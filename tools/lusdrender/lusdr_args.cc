@@ -265,7 +265,8 @@ void PrintUsage(const char *prog) {
       << "  -streamMotionQuality <n>  Motion JPEG quality 1-100 (default 45).\n"
       << "  -streamIdleMs <ms>     Input-quiet time before the lossless refine\n"
       << "                         frame is rendered (default 320).\n"
-      << "  -vk                   Use the Vulkan rasterizer backend.\n"
+      << "  -vk                   Use the Vulkan compute intersection backend.\n"
+      << "  -vkRaster             Use the shared offscreen Vulkan raster backend.\n"
       << "  -vkr                  Use the Vulkan ray-tracing backend.\n"
       << "  -distantSolidAngle    Scale unnormalized DistantLights by their cone's solid\n"
          "                        angle (UsdLux/Storm semantics; vkr path).\n"
@@ -1026,6 +1027,16 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
       opt->vulkan = true;
       opt->backend_explicit = true;
     }
+    OPT_MATCH(a == "-vkRaster" || a == "--vk-raster") {
+#ifndef HAVE_SHARED_VK_RASTER
+      std::cerr << "Vulkan raster was not built. Enable the Vulkan lusdview target.\n";
+      return false;
+#else
+      opt->vulkan = true;
+      opt->vulkan_raster = true;
+      opt->backend_explicit = true;
+#endif
+    }
     OPT_MATCH(a == "-distantSolidAngle" || a == "--distantSolidAngle") {
       opt->distant_solid_angle = true;
     }
@@ -1309,6 +1320,12 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
   if (opt->mtlx_file.empty()) {
     opt->input = positional[0];
     opt->output = positional.size() > 1 ? positional[1] : std::string();
+  }
+  if (opt->vulkan_raster && (opt->vulkan_rt || opt->hip || opt->cuda ||
+      opt->use_d3d || opt->path_trace ||
+      (opt->rt_debug_aov != 0 && opt->rt_debug_aov != 14))) {
+    std::cerr << "-vkRaster supports shaded and base-color captures.\n";
+    return false;
   }
   if (opt->path_trace && opt->mtlx_file.empty() && !opt->cuda && !opt->hip && !opt->vulkan_rt) {
     std::cerr << "--path-trace requires --mtlx, -vkr, -cuda, or -hip.\n";

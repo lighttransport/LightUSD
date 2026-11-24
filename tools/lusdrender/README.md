@@ -12,6 +12,11 @@ accepted with a warning and ignored.
 lusdrender scene.usd out.png -rtPreview -w 960 -height 540 -autoframe
 ```
 
+The shared native Vulkan raster pass is available with `-vkRaster` when
+`lusdview` is also built with Vulkan. Use the
+[renderer comparison MCP server](../render_compare/README.md) to capture this
+pass, the descriptor-backed Vulkan RT path, and the shared HIP RT path.
+
 ### MaterialX validation preview
 
 ```sh
@@ -104,6 +109,7 @@ Common flags:
 |------|---------|
 | `-rtPreview` | ray-traced preview (the default for every CPU render; kept for compatibility) |
 | `-vk` / `-vkr` / `-d3d` | GPU backends — Vulkan compute / Vulkan ray query / Direct3D 11 compute — see [`doc/lusdrender.md`](../../doc/lusdrender.md) for status + testing |
+| `-vkRaster` | Shared offscreen Vulkan raster with MaterialX/OpenPBR shaders |
 | `-vkDevice N` | Select a Vulkan physical-device index for explicit multi-GPU validation (`-1`/omitted means automatic selection) |
 | `-cuda` / `-hip` | Headless RT using the GUI-free lusdview core, including packed MaterialX/OpenPBR preview shading |
 | `--path-trace` | Production path tracing on `-vkr`/`-cuda`/`-hip`; tune with `--pt-quality`, `--pt-samples`, `--pt-max-depth`, and `--pt-rr-depth` |

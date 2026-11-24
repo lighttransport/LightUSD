@@ -774,6 +774,7 @@ struct Options {
   float rt_lod_full_px{64.0f};     // -rtLodFullPx
   float rt_lod_cull_px{2.0f};      // -rtLodCullPx
   bool vulkan{false};              // -vk: use Vulkan backend
+  bool vulkan_raster{false};       // -vkRaster: shared offscreen Vulkan raster
   bool vulkan_rt{false};           // -vkr: use Vulkan ray tracing backend
   // -referenceCameraLight: ignore authored lights and use only the
   // UsdAppUtilsFrameRecorder camera light (constant attenuation, radiance 1).
@@ -1226,6 +1227,7 @@ struct MeshJobCore {
   ScalarTex displacement_tex;            // inputs:displacement texture + channel
   bool has_openpbr{false};
   lightusd::tydra::LightRtOpenPBRParams openpbr;
+  std::string material_path;
   std::string materialx_graph_json;
   // Present only for an authored material:binding:back. Shared across copies
   // made while expanding instances/subsets; no per-triangle memory cost.
@@ -1310,6 +1312,7 @@ struct ResolvedMat {
   ScalarTex displacement_tex;
   bool has_openpbr{false};
   lightusd::tydra::LightRtOpenPBRParams openpbr;
+  std::string material_path;
   std::string materialx_graph_json;
 };
 

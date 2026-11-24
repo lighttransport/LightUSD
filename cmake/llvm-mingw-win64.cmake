@@ -6,6 +6,8 @@ ELSE ()
   SET(LLVM_MINGW_ROOT "C:/ProgramData/llvm-mingw")
 ENDIF()
 
+STRING(REPLACE "\\" "/" LLVM_MINGW_ROOT "${LLVM_MINGW_ROOT}")
+
 SET(CMAKE_C_COMPILER ${LLVM_MINGW_ROOT}/bin/x86_64-w64-mingw32-clang.exe)
 SET(CMAKE_CXX_COMPILER ${LLVM_MINGW_ROOT}/bin/x86_64-w64-mingw32-clang++.exe)
 SET(CMAKE_RC_COMPILER ${LLVM_MINGW_ROOT}/bin/x86_64-w64-mingw32-windres.exe)

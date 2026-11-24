@@ -12,12 +12,15 @@
 
 namespace ld3d12 {
 
+enum class MaterialAov { Shaded, Albedo, Roughness, Metallic };
+
 struct FrameParams {
   float view_proj[16];  // column-major proj * view
   float eye[3];
   float exposure_stops = 0.0f;
   bool wireframe = false;
   bool shadows = true;
+  MaterialAov material_aov = MaterialAov::Shaded;
 };
 
 class MeshRenderer {

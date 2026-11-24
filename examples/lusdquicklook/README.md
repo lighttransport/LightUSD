@@ -38,9 +38,9 @@ because the event loop treats a moving camera as work and would otherwise never
 go idle. Smoothing is forced off under `--screenshot` and by `--no-smoothing`,
 so headless output can never depend on how many frames happened to elapse.
 
-`LIGHTUSD_BUILD_QUICKLOOK` is independent of `LIGHTUSD_BUILD_GUI_VIEWER`: this
-target shares no code with lusdview and pulls in no window-system or GPU
-dependency.
+A Quick Look-only build provides CPU ray tracing and runtime-loaded OpenGL
+without pulling in the lusdview windowing stack. Both viewers use the shared
+MaterialX and OpenPBR module.
 
 **One caveat to that independence.** `LIGHTUSD_BUILD_QUICKLOOK=ON` force-sets
 `LIGHTUSD_WITH_TEXTOOLS=OFF` (top-level `CMakeLists.txt`) to keep this target
@@ -50,6 +50,12 @@ quicklook silently costs *lusdview* its dome lighting, and
 `-DLIGHTUSD_BUILD_QUICKLOOK_WITH_TEXTOOLS=ON`. Note that the `FORCE` writes the
 cache, so an existing build directory also needs `-DLIGHTUSD_WITH_TEXTOOLS=ON`
 to clear the stale value.
+
+Vulkan raster is available with `--backend vk` on Linux and Windows when
+the build also enables `LIGHTUSD_BUILD_GUI_VIEWER` and Vulkan in `lusdview`.
+Quick Look shares that viewer's offscreen raster pass. The
+[renderer comparison MCP server](../../tools/render_compare/README.md)
+captures the viewport directly and can inspect the selected material.
 
 ## What it is built on
 

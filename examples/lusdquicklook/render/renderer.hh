@@ -40,6 +40,7 @@ struct RenderSettings {
 
   ShadingMode mode = ShadingMode::Shaded;
   bool ibl = true;
+  bool capture_foreground = false;
   float exposure = 0.0f;  // stops
 };
 
@@ -106,5 +107,9 @@ std::unique_ptr<Renderer> CreateGlRenderer(int width, int height,
                                            uint64_t max_gpu_mem_bytes,
                                            GlProbeResult* probe,
                                            std::string* err);
+
+#ifdef LUSDQUICKLOOK_HAVE_VULKAN
+std::unique_ptr<Renderer> CreateVulkanRenderer(uint64_t gpu_budget);
+#endif
 
 }  // namespace lusdql

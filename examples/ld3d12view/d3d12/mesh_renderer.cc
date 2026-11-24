@@ -1,3 +1,4 @@
+#include "raster_surface.hh"
 #include "mesh_renderer.hh"
 
 #include <d3dcompiler.h>
@@ -66,6 +67,8 @@ struct Material {
   float4 thin;          // thin film weight, thickness nm, thin film ior, anisotropy
   Slot slots[7];        // base, metallic, roughness, normal, emission, opacity,
                         // coat normal
+  int4 graph_images;
+  int4 graph_offset;
 };
 struct Light {
   float4 position_type;    // xyz position, w = type (1 directional, 2 spot)
@@ -483,7 +486,8 @@ float3 LightRadiance(Light light, float3 wpos, float3 n, out float3 to_light) {
 }
 
 )hlsl"
-R"hlsl(float4 PSMain(VSOut i) : SV_Target {
+R"hlsl(/* MATERIAL_GRAPH */
+float4 PSMain(VSOut i) : SV_Target {
   Material m = materials[material_index];
 
   // Gradients of every slot's texture coordinate, in uniform control flow.
@@ -528,22 +532,34 @@ R"hlsl(float4 PSMain(VSOut i) : SV_Target {
   tangent = normalize(tangent);
   float3 bitangent = cross(N, tangent);
 
-  float alpha = m.extra.y * i.col.a;
+  float alpha = m.extra.y;
   if (m.slots[5].index >= 0) alpha *= Channel(tv[5], m.slots[5].flags);
-  if (m.params.z == 1.0 && alpha < m.params.w) discard;
 
-  // A connected texture replaces the constant colour (the constant is only the
-  // fallback: UsdPreviewSurface leaves its 0.18 default in the packed material
-  // when diffuseColor is textured); weight and vertex colour still apply.
-  float3 base_color = (m.slots[0].index >= 0 ? tv[0].rgb : m.base.rgb) * i.col.rgb;
-  base_color *= m.base.a;
+  float3 base_color = m.slots[0].index >= 0 ? tv[0].rgb : m.base.rgb;
   float metal = m.params.x;
   if (m.slots[1].index >= 0) metal = Channel(tv[1], m.slots[1].flags);
   float rough = m.params.y;
   if (m.slots[2].index >= 0) rough = Channel(tv[2], m.slots[2].flags);
+  float3 emission = m.slots[4].index >= 0 ? tv[4].rgb : m.emission.rgb;
+  if (m.graph_offset.x >= 0) {
+    float4 values[GRAPH_NODES];
+    EvaluateRasterGraph(i.uv0, i.uv1, values);
+    base_color = RasterGraphOutput(0, float4(base_color, 1.0), values).rgb;
+    metal = RasterGraphOutput(1, GraphSplat(metal), values).x;
+    rough = RasterGraphOutput(2, GraphSplat(rough), values).x;
+    alpha = RasterGraphOutput(3, GraphSplat(alpha), values).x;
+    emission = RasterGraphOutput(4, float4(emission, 1.0), values).rgb;
+  }
+  alpha *= i.col.a;
+  if (m.params.z == 1.0 && alpha < m.params.w) discard;
+  base_color *= m.base.a * i.col.rgb;
+  emission *= m.emission.w;
   metal = saturate(metal);
   rough = clamp(rough, 0.02, 1.0);
-  float3 emission = (m.slots[4].index >= 0 ? tv[4].rgb : m.emission.rgb) * m.emission.w;
+
+  if (tone.y == 1.0) return float4(LinearToSRGB(saturate(base_color)), 1.0);
+  if (tone.y == 2.0) return float4(LinearToSRGB(rough.xxx), 1.0);
+  if (tone.y == 3.0) return float4(LinearToSRGB(metal.xxx), 1.0);
 
   float n_dot_v = max(saturate(dot(N, V)), 1e-4);
   // Dielectric reflectance from the material's IOR (1.5 -> 0.04).
@@ -682,11 +698,39 @@ bool Fail(std::string* err, const char* what, HRESULT hr,
 #define D3DCOMPILE_ENABLE_UNBOUNDED_DESCRIPTOR_TABLES (1 << 20)
 #endif
 
+const char kGraphPreamble[] = R"hlsl(
+#define V2 float2
+#define V3 float3
+#define V4 float4
+#define GRAPH_MIX lerp
+#define GRAPH_FRACT frac
+StructuredBuffer<float> graph_rows : register(t10);
+float GraphRow(int index) {
+  return graph_rows[materials[material_index].graph_offset.x + index];
+}
+float4 GraphSample(int slot, float2 uv) {
+  int image = materials[material_index].graph_images[slot];
+  uv.y = 1.0 - uv.y;
+  return g_tex[NonUniformResourceIndex(image)].SampleLevel(s_wrap, uv, 0);
+}
+)hlsl";
+
 bool Compile(const char* entry, const char* target, ComPtr<ID3DBlob>* out,
              std::string* err) {
   ComPtr<ID3DBlob> messages;
+  static const std::string shader = [] {
+    const std::string marker = "/* MATERIAL_GRAPH */";
+    std::string source = kShader;
+    const std::string defines =
+        "\n#define GRAPH_NODES " + std::to_string(LIGHTUSD_GPU_GRAPH_MAX_NODES) +
+        "\n#define GRAPH_HEADER " + std::to_string(LIGHTUSD_GPU_GRAPH_HEADER_FLOATS) +
+        "\n#define GRAPH_NODE_STRIDE " + std::to_string(LIGHTUSD_GPU_GRAPH_NODE_FLOATS) + "\n";
+    source.replace(source.find(marker), marker.size(), defines + kGraphPreamble +
+                   lightusd::render_material::RasterSurfaceShader());
+    return source;
+  }();
   const HRESULT hr =
-      D3DCompile(kShader, sizeof(kShader) - 1, "mesh.hlsl", nullptr, nullptr,
+      D3DCompile(shader.data(), shader.size(), "mesh.hlsl", nullptr, nullptr,
                  entry, target,
                  D3DCOMPILE_ENABLE_STRICTNESS |
                      D3DCOMPILE_ENABLE_UNBOUNDED_DESCRIPTOR_TABLES,
@@ -731,7 +775,7 @@ bool MeshRenderer::Init(ID3D12Device* device, std::string* err) {
   shadow_range.OffsetInDescriptorsFromTableStart =
       D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
 
-  D3D12_ROOT_PARAMETER params[15] = {};
+  D3D12_ROOT_PARAMETER params[16] = {};
   params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;  // Frame
   params[0].Descriptor.ShaderRegister = 0;
   params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -779,6 +823,10 @@ bool MeshRenderer::Init(ID3D12Device* device, std::string* err) {
   params[14].Descriptor.ShaderRegister = 9;
   params[14].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
 
+  params[15].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+  params[15].Descriptor.ShaderRegister = 10;
+  params[15].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
   D3D12_STATIC_SAMPLER_DESC samplers[5] = {};
   const D3D12_TEXTURE_ADDRESS_MODE modes[4] = {
       D3D12_TEXTURE_ADDRESS_MODE_WRAP, D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
@@ -803,7 +851,7 @@ bool MeshRenderer::Init(ID3D12Device* device, std::string* err) {
   samplers[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
   D3D12_ROOT_SIGNATURE_DESC rsd = {};
-  rsd.NumParameters = 15;
+  rsd.NumParameters = 16;
   rsd.pParameters = params;
   rsd.NumStaticSamplers = 5;
   rsd.pStaticSamplers = samplers;
@@ -1077,6 +1125,7 @@ void MeshRenderer::Draw(Device& device, ID3D12GraphicsCommandList* list,
   cb.shadow_params[3] = 0.65f;  // shadow strength
   cb.env_params[0] = 1.0f;
   cb.tone[0] = frame.exposure_stops;
+  cb.tone[1] = static_cast<float>(frame.material_aov);
   for (int r = 0; r < 3; ++r)
     for (int c = 0; c < 3; ++c) cb.cm[r][c] = gpu.color_matrix[r * 3 + c];
   std::memcpy(cb.sh, gpu.sh, sizeof(cb.sh));
@@ -1125,6 +1174,8 @@ void MeshRenderer::Draw(Device& device, ID3D12GraphicsCommandList* list,
       12, gpu.udim_lut_buffer ? gpu.udim_lut_buffer->GetGPUVirtualAddress() : no_data);
   list->SetGraphicsRootShaderResourceView(
       13, gpu.ptex_rect_buffer ? gpu.ptex_rect_buffer->GetGPUVirtualAddress() : no_data);
+  list->SetGraphicsRootShaderResourceView(
+      15, gpu.graph_buffer ? gpu.graph_buffer->GetGPUVirtualAddress() : no_data);
   D3D12_GPU_DESCRIPTOR_HANDLE shadow_handle = heap_start;  // placeholder: white
   if (gpu.shadow_srv_index >= 0) {
     const UINT stride = device.device()->GetDescriptorHandleIncrementSize(

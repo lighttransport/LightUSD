@@ -386,10 +386,46 @@ int App::RunHeadless() {
     }
   }
 
+  if (!opts_.camera.empty() && !FindCaptureCamera()) {
+    lvg_surface_destroy(surf);
+    err_ = "authored camera not found: " + opts_.camera;
+    return 1;
+  }
+  const bool diagnostics = std::getenv("LIGHTUSD_RENDER_DIAGNOSTICS") != nullptr;
   for (int i = 0; i < opts_.frames; i++) {
-    DrawFrame(surf);
+    if (diagnostics) {
+      lvg_canvas_t canvas;
+      lvg_canvas_init(&canvas, surf);
+      DrawViewport(&canvas, {0, 0, surf_w_, surf_h_});
+    } else {
+      DrawFrame(surf);
+    }
   }
 
+  if (opts_.backend == BackendChoice::Vulkan && live_backend_ != BackendChoice::Vulkan) {
+    lvg_surface_destroy(surf);
+    err_ = "Vulkan did not produce the frame";
+    return 1;
+  }
+  if (diagnostics) {
+    if (!renderer_ || !scene_complete_ || !render_status_.converged || scene_.meshes.empty()) {
+      lvg_surface_destroy(surf);
+      err_ = "capture requires a complete scene and finished frame";
+      return 1;
+    }
+    for (const auto& material : scene_.materials) {
+      if (material.material_path.empty()) continue;
+      const bool executable = !material.graph_rows.empty() &&
+                              (live_backend_ == BackendChoice::Gl ||
+                               live_backend_ == BackendChoice::Vulkan);
+      const char* mode = executable ? "executable-graph" :
+          (!material.graph_diagnostic.empty() || !material.graph_rows.empty())
+              ? "fallback" : material.openpbr ? "constant-openpbr" : "preview-surface";
+      std::fprintf(stderr, "LIGHTUSD_MATERIAL %s %s %s\n",
+                   material.material_path.c_str(), mode,
+                   material.graph_diagnostic.c_str());
+    }
+  }
   const int rc = lvg_surface_save_png(surf, opts_.screenshot.c_str());
   lvg_surface_destroy(surf);
   if (rc != 0) {
@@ -2003,6 +2039,8 @@ RenderSettings App::CurrentRenderSettings() const {
   rs.ao = opts_.ao;
   rs.mode = shading_mode_;
   rs.ibl = ibl_enabled_;
+  rs.capture_foreground = headless_ && shading_mode_ != ShadingMode::Shaded &&
+                          std::getenv("LIGHTUSD_RENDER_DIAGNOSTICS");
   rs.exposure = exposure_;
   return rs;
 }
@@ -2025,7 +2063,8 @@ BackendChoice App::ResolveBackend() const {
     return (GlAffordable() && !gl_unavailable) ? BackendChoice::Gl
                                                : BackendChoice::Cpu;
   }
-  if (desired_backend_ == BackendChoice::Gl && gl_unavailable) {
+  if ((desired_backend_ == BackendChoice::Gl && gl_unavailable) ||
+      (desired_backend_ == BackendChoice::Vulkan && vk_disabled_)) {
     return BackendChoice::Cpu;
   }
   return desired_backend_;
@@ -2047,6 +2086,11 @@ bool App::CreateRenderer(BackendChoice backend, const lvg_rect_t& viewport,
     next = CreateGlRenderer(viewport.width, viewport.height, rs, needed,
                             opts_.max_gpu_mem_bytes, &gl_probe_, err);
     if (!next) return false;
+#ifdef LUSDQUICKLOOK_HAVE_VULKAN
+  } else if (backend == BackendChoice::Vulkan) {
+    next = CreateVulkanRenderer(opts_.max_gpu_mem_bytes);
+    if (!next->Init(viewport.width, viewport.height, rs, err)) return false;
+#endif
   } else {
     next = CreateCpuRenderer(accel_);
     if (!next) {
@@ -2120,11 +2164,26 @@ void App::SwitchBackend(BackendChoice backend, const lvg_rect_t& viewport) {
     return;
   }
 
+  if (backend == BackendChoice::Vulkan) {
+    vk_disabled_ = true;
+    std::fprintf(stderr, "[lusdquicklook] Vulkan unavailable: %s\n", err.c_str());
+    if (!headless_) CreateRenderer(BackendChoice::Cpu, viewport, &err);
+    return;
+  }
+
   std::fprintf(stderr, "[lusdquicklook] renderer unavailable: %s\n",
                err.c_str());
 }
 
 void App::DemoteToCpu(const std::string& why, const lvg_rect_t& viewport) {
+  if (live_backend_ == BackendChoice::Vulkan) {
+    vk_disabled_ = true;
+    std::fprintf(stderr, "[lusdquicklook] Vulkan backend lost: %s\n", why.c_str());
+    renderer_.reset();
+    std::string err;
+    CreateRenderer(BackendChoice::Cpu, viewport, &err);
+    return;
+  }
   // Device loss is permanent for this session. A resource-cap refusal, on the
   // other hand, only blocks GL for the current scene.
   const bool budget_failure = IsGlBudgetError(why);
@@ -2181,7 +2240,7 @@ bool App::PickAt(const lvg_rect_t& viewport, int x, int y) {
 }
 
 std::string App::BackendStatusText() const {
-  std::string s = (live_backend_ == BackendChoice::Gl) ? "gl" : "cpu";
+  std::string s = renderer_ ? renderer_->Name() : "cpu";
   if (!live_device_.empty()) {
     // GL_RENDERER carries transport/ISA noise ("NVIDIA GeForce RTX 5060
     // Ti/PCIe/SSE2"); the model name is the useful part.
@@ -2203,7 +2262,8 @@ void App::CycleBackend() {
   switch (desired_backend_) {
     case BackendChoice::Auto: desired_backend_ = BackendChoice::Cpu; break;
     case BackendChoice::Cpu:  desired_backend_ = BackendChoice::Gl;  break;
-    case BackendChoice::Gl:   desired_backend_ = BackendChoice::Auto; break;
+    case BackendChoice::Gl:
+    case BackendChoice::Vulkan: desired_backend_ = BackendChoice::Auto; break;
   }
   // A deliberate request to try GL again clears a previous failure: the user
   // may have fixed the driver, or just wants the error re-reported.
@@ -2231,6 +2291,15 @@ bool App::EnsureRenderer(const lvg_rect_t& viewport) {
   return true;
 }
 
+const QlCameraDesc* App::FindCaptureCamera() const {
+  if (scene_.cameras.empty()) return nullptr;
+  if (opts_.camera.empty()) return &scene_.cameras.front();
+  for (const auto& camera : scene_.cameras) {
+    if (camera.name == opts_.camera || camera.prim_path == opts_.camera) return &camera;
+  }
+  return nullptr;
+}
+
 void App::AutoFrameIfNeeded(const lvg_rect_t& viewport) {
   if (camera_user_controlled_) return;
   if (!scene_.bounds.valid) return;
@@ -2252,8 +2321,9 @@ void App::AutoFrameIfNeeded(const lvg_rect_t& viewport) {
   const float aspect =
       viewport.height > 0 ? float(viewport.width) / float(viewport.height)
                           : 1.0f;
-  if (!scene_.cameras.empty() && !camera_framed_) {
-    camera_.FromDesc(scene_.cameras.front(), scene_.bounds);
+  const auto* authored_camera = FindCaptureCamera();
+  if (authored_camera && !camera_framed_) {
+    camera_.FromDesc(*authored_camera, scene_.bounds);
   } else {
     camera_.FrameBounds(scene_.bounds, aspect);
   }

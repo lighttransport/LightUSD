@@ -150,44 +150,7 @@ if(UNIX AND NOT APPLE)
                               PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden")
 endif()
 
-# Compile the vendored LightRT MaterialX/OpenPBR evaluator core. The viewer uses
-# the same texture-cache implementation as LightRT now; the cache is populated
-# from the material's asset directory before evaluation and owns its decoded
-# image lifetime. `material_bind.c` stays vendored but is excluded because it is
-# glTF-specific rather than USD-facing.
 set(LUSDVIEW_LIGHTRT_MTLX_DIR ${PROJECT_SOURCE_DIR}/src/external/lightrt/mtlxrender)
-add_library(lusdview_lightrt_mtlx OBJECT
-    ${LUSDVIEW_LIGHTRT_MTLX_DIR}/bsdf.c
-    ${LUSDVIEW_LIGHTRT_MTLX_DIR}/color.c
-    ${LUSDVIEW_LIGHTRT_MTLX_DIR}/env.c
-    ${LUSDVIEW_LIGHTRT_MTLX_DIR}/mtlx_doc.c
-    ${LUSDVIEW_LIGHTRT_MTLX_DIR}/mtlx_eval.c
-    ${LUSDVIEW_LIGHTRT_MTLX_DIR}/mtlx_xml.c
-    ${LUSDVIEW_LIGHTRT_MTLX_DIR}/texture.c
-    lightrt_mtlx_image_impl.c)
-target_include_directories(lusdview_lightrt_mtlx PRIVATE
-    ${LUSDVIEW_LIGHTRT_MTLX_DIR}
-    ${PROJECT_SOURCE_DIR}/src/external
-    ${PROJECT_SOURCE_DIR}/src/external/tinyexr/include)
-target_compile_features(lusdview_lightrt_mtlx PRIVATE c_std_11)
-if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
-  target_compile_options(lusdview_lightrt_mtlx PRIVATE -w)
-endif()
-
-add_library(lusdview_lightrt_mtlx_const OBJECT
-    ${LUSDVIEW_LIGHTRT_MTLX_DIR}/color.c
-    ${LUSDVIEW_LIGHTRT_MTLX_DIR}/mtlx_doc.c
-    ${LUSDVIEW_LIGHTRT_MTLX_DIR}/mtlx_eval.c
-    ${LUSDVIEW_LIGHTRT_MTLX_DIR}/mtlx_xml.c
-    ${LUSDVIEW_LIGHTRT_MTLX_DIR}/texture.c
-    lightrt_mtlx_image_impl.c)
-target_include_directories(lusdview_lightrt_mtlx_const PRIVATE
-    ${LUSDVIEW_LIGHTRT_MTLX_DIR}
-    ${PROJECT_SOURCE_DIR}/src/external)
-target_compile_features(lusdview_lightrt_mtlx_const PRIVATE c_std_11)
-if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
-  target_compile_options(lusdview_lightrt_mtlx_const PRIVATE -w)
-endif()
 
 # ---------------------------------------------------------------------------
 # CUDA/HIP trace kernel source (shared by cuda/cuda_raytracer.cc and
@@ -272,27 +235,7 @@ if(MSVC)
        kernel_resource.cc raytracer_kernel_resource.rc)
 endif()
 
-# Material compilation is backend-independent. Reuse its objects in the
-# renderer and the six headless tests instead of optimizing it seven times.
-add_library(lusdview_material_objects OBJECT
-    lightrt_mtlx_bridge.cc
-    lightrt_mtlx_graph_compile.cc
-    lightrt_mtlx_graph_phases.cc
-    lightrt_mtlx_pack.cc)
-target_compile_features(lusdview_material_objects PRIVATE cxx_std_17)
-target_include_directories(lusdview_material_objects PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/src
-    ${PROJECT_SOURCE_DIR}/src/external ${COMMON_DIR})
-if(COMMAND add_sanitizers)
-  add_sanitizers(lusdview_material_objects)
-endif()
-list(APPEND LIGHTUSD_GPU_RT_COMMON_SOURCES
-    $<TARGET_OBJECTS:lusdview_material_objects>)
-
-add_library(lightusd_gpu_rt_common STATIC
-    ${LIGHTUSD_GPU_RT_COMMON_SOURCES}
-    $<TARGET_OBJECTS:lusdview_lightrt_mtlx_const>)
-add_dependencies(lightusd_gpu_rt_common lusdview_lightrt_mtlx)
+add_library(lightusd_gpu_rt_common STATIC ${LIGHTUSD_GPU_RT_COMMON_SOURCES})
 target_compile_features(lightusd_gpu_rt_common PUBLIC cxx_std_17)
 target_include_directories(lightusd_gpu_rt_common PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -313,8 +256,7 @@ if(NOT MSVC)
       ${CMAKE_CURRENT_BINARY_DIR}/generated)
 endif()
 target_link_libraries(lightusd_gpu_rt_common PUBLIC
-    lightusd_preview_images tydra lightusd_core
-    tydra
+    lightusd_render_material lightusd_preview_images tydra lightusd_core
     ${CMAKE_DL_LIBS})
 if(Threads_FOUND)
   target_link_libraries(lightusd_gpu_rt_common PUBLIC Threads::Threads)
@@ -341,7 +283,6 @@ add_custom_command(TARGET ${EXAMPLE_TARGET} POST_BUILD
             $<TARGET_FILE:${EXAMPLE_TARGET}>
             $<TARGET_FILE_DIR:${EXAMPLE_TARGET}>/vchar$<TARGET_FILE_SUFFIX:${EXAMPLE_TARGET}>
     COMMENT "Creating vchar virtual-human renderer profile")
-add_dependencies(${EXAMPLE_TARGET} lusdview_lightrt_mtlx)
 if(NOT MSVC)
   target_include_directories(${EXAMPLE_TARGET} PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 endif()
@@ -384,7 +325,6 @@ function(lusdview_set_warning_flags target)
   target_compile_options(${target} PRIVATE
       $<$<COMPILE_LANGUAGE:CXX>:${_flags_list}>)
 endfunction()
-lusdview_set_warning_flags(lusdview_material_objects)
 
 if(LIGHTUSD_BUILD_TESTS)
   find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -452,8 +392,7 @@ if(LIGHTUSD_BUILD_TESTS)
       ${PROJECT_SOURCE_DIR}/src/image-loader.cc
       ${PROJECT_SOURCE_DIR}/src/io-util.cc
       ${PROJECT_SOURCE_DIR}/src/external/miniz.c
-      displacement_bake.cc
-      $<TARGET_OBJECTS:lusdview_lightrt_mtlx_const>)
+      displacement_bake.cc)
   target_compile_features(lusdview_lightrt_bridge_test PRIVATE cxx_std_17)
   lusdview_set_warning_flags(lusdview_lightrt_bridge_test)
   target_include_directories(lusdview_lightrt_bridge_test PRIVATE
@@ -625,8 +564,7 @@ if(LIGHTUSD_BUILD_TESTS)
   add_executable(lusdview_scene_safety_test
       tests/scene_safety_test.cc
       scene_optimize.cc
-      ${LUSDVIEW_LIGHTRT_MTLX_DIR}/bsdf.c
-      $<TARGET_OBJECTS:lusdview_lightrt_mtlx_const>)
+      ${LUSDVIEW_LIGHTRT_MTLX_DIR}/bsdf.c)
   target_compile_features(lusdview_scene_safety_test PRIVATE cxx_std_17)
   lusdview_set_warning_flags(lusdview_scene_safety_test)
   target_include_directories(lusdview_scene_safety_test PRIVATE
@@ -642,7 +580,7 @@ if(LIGHTUSD_BUILD_TESTS)
 
   foreach(material_test
       lusdview_lightrt_bridge_test lusdview_scene_safety_test)
-    target_sources(${material_test} PRIVATE $<TARGET_OBJECTS:lusdview_material_objects>)
+    target_link_libraries(${material_test} PRIVATE lightusd_render_material)
   endforeach()
 
   # Register the lusdview unit tests with ctest. They were built here but never
@@ -876,6 +814,8 @@ endif()
 
 # Vulkan backend (optional) - SPIR-V generation + vk_renderer + imgui_impl_vulkan
 # ---------------------------------------------------------------------------
+option(LUSDVIEW_ENABLE_GL_THREAD
+       "Build the dedicated GL/Vulkan render thread (--threaded)" ON)
 if(LUSDVIEW_WITH_VULKAN)
   include(${CMAKE_CURRENT_SOURCE_DIR}/vk/vulkan.cmake)
 endif()
@@ -966,8 +906,6 @@ endif()
 # single-threaded path. OFF by default — the single-threaded path is unchanged when
 # off. See doc/threading-stage2.md. (Macro name kept GL_THREAD for compat.)
 # ---------------------------------------------------------------------------
-option(LUSDVIEW_ENABLE_GL_THREAD
-       "Build the dedicated GL/Vulkan render thread (--threaded)" ON)
 if(LUSDVIEW_ENABLE_GL_THREAD)
   target_compile_definitions(${EXAMPLE_TARGET} PRIVATE LUSDVIEW_ENABLE_GL_THREAD=1)
   if(UNIX)
@@ -1022,15 +960,6 @@ set_source_files_properties(
 
 set_target_properties(${EXAMPLE_TARGET} PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  # The closure-lowering function is dominated by compiler-generated control
-  # flow and GCC still spends over a minute optimizing it at -O1. It runs only
-  # while importing MaterialX graphs, so keep that TU at -O0. The independently
-  # compiled packing/order phase is small enough to use the target's normal
-  # Release optimization level.
-  set_source_files_properties(lightrt_mtlx_graph_compile.cc PROPERTIES
-    COMPILE_OPTIONS "$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-O0>")
-endif()
 
 if(LIGHTUSD_BUILD_TESTS)
   include(${CMAKE_CURRENT_LIST_DIR}/tests.cmake)

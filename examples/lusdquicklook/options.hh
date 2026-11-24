@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace lusdql {
@@ -13,6 +14,7 @@ enum class BackendChoice {
   Auto,  // GL raster when a capable GPU is present, else CPU
   Cpu,
   Gl,
+  Vulkan,
 };
 
 // What the viewport shows. Everything but Shaded is a debug AOV: a direct view
@@ -38,6 +40,8 @@ constexpr int kShadingModeCount = 7;
 struct Options {
   // File or directory to open. Empty = current directory.
   std::string path;
+  std::string camera;
+  std::optional<double> time_code;
 
   // Process-wide preview memory cap. Clamped at startup against
   // ComputeResourceBudget(MemAvailable) so a huge --max-mem cannot promise

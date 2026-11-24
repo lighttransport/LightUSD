@@ -63,7 +63,7 @@
 #include "lightusd-core.hh"
 #include "types/value.hh"
 #include "../../src/tydra/scene-access.hh"
-#include "../../examples/lusdview/lightrt_mtlx_bridge.hh"
+#include "lightrt_mtlx_bridge.hh"
 
 extern "C" {
 #include "lightrt_c_tri.h"
@@ -2457,6 +2457,7 @@ int main(int argc, char **argv) {
         // "presence" is true coverage; ResolveOpacityPresenceCore already
         // distinguishes them for non-PreviewSurface materials as well.
         resolved.openpbr.opacityTransparent = !job.opacity_presence;
+        resolved.material_path = job.material_path;
         resolved.materialx_graph_json = job.materialx_graph_json;
         resolved.uv_primvar = job.uv_primvar;
         resolved.uv_primvar1 = job.uv_primvar1;
@@ -2833,6 +2834,13 @@ int main(int argc, char **argv) {
         return EXIT_FAILURE;
       }
       return EXIT_SUCCESS;
+    }
+#endif
+#ifdef HAVE_SHARED_VK_RASTER
+    if (opt.vulkan_raster) {
+      return RunSharedVulkanRaster(opt, base_colors, geos, gpu_materials,
+                                   gpu_textures, gpu_lights, camera, out_height)
+                 ? EXIT_SUCCESS : EXIT_FAILURE;
     }
 #endif
 #ifdef HAVE_VULKAN

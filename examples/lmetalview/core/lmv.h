@@ -349,6 +349,12 @@ typedef struct lmv_material_view {
 lmv_status lmv_scene_material(const lmv_scene* scene, uint32_t index,
                               lmv_material_view* out);
 
+#ifdef _WIN32
+/* Borrowed surface graph for the native D3D12 renderer. */
+const char* lmv_scene_material_surface_graph(const lmv_scene* scene,
+                                             uint32_t index);
+#endif
+
 /* ------------------------------------------------------------------------- */
 /* Textures / images                                                         */
 /* ------------------------------------------------------------------------- */

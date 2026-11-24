@@ -1,8 +1,7 @@
 # lusdquicklook minimal portable USD Quick Look viewer.
 #
-# Deliberately independent of examples/lusdview: no ImGui, no GLFW, no glslang,
-# no volk/cuew. The UI is the vendored software-rendered lightui; the default
-# renderer is the CPU ray tracer built on the vendored lightrt C API.
+# The standalone build uses lightui and LightRT CPU ray tracing. Combined
+# builds can also link the offscreen Vulkan renderer from lusdview.
 
 set(EXAMPLE_TARGET lusdquicklook)
 
@@ -39,6 +38,7 @@ list(APPEND LUSDQUICKLOOK_SOURCES
 )
 
 add_executable(${EXAMPLE_TARGET} ${LUSDQUICKLOOK_SOURCES})
+target_compile_features(${EXAMPLE_TARGET} PRIVATE c_std_11)
 add_sanitizers(${EXAMPLE_TARGET})
 
 option(LUSDQUICKLOOK_ENABLE_MCP
@@ -100,12 +100,19 @@ target_link_libraries(${EXAMPLE_TARGET} PRIVATE
     lightui
     ${LIGHTUSD_ALLOCATOR_LIB}
     lightusd_core
+    lightusd_render_material
     tydra
 )
 # tydra's lazy image decoding uses the shared image loader/writer
 # (src/image-loader.cc, ...), built by the core as lightusd_preview_images;
 # keep that archive last so single-pass static linkers resolve it.
 target_link_libraries(${EXAMPLE_TARGET} PRIVATE lightusd_preview_images)
+
+if(LUSDQUICKLOOK_WITH_VULKAN AND TARGET lightusd_vulkan_preview)
+  target_sources(${EXAMPLE_TARGET} PRIVATE render/vk_raster.cc)
+  target_compile_definitions(${EXAMPLE_TARGET} PRIVATE LUSDQUICKLOOK_HAVE_VULKAN=1)
+  target_link_libraries(${EXAMPLE_TARGET} PRIVATE lightusd_vulkan_preview)
+endif()
 
 find_package(Threads REQUIRED)
 target_link_libraries(${EXAMPLE_TARGET} PRIVATE Threads::Threads)
@@ -115,6 +122,24 @@ set_target_properties(${EXAMPLE_TARGET} PROPERTIES
     CXX_STANDARD_REQUIRED ON
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
 )
+
+if(LIGHTUSD_BUILD_TESTS)
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    set(material_backends gl)
+    if(LUSDQUICKLOOK_WITH_VULKAN AND TARGET lightusd_vulkan_preview)
+      list(APPEND material_backends vk)
+    endif()
+    foreach(backend IN LISTS material_backends)
+      add_test(NAME example-lusdquicklook-material-compare-${backend}
+        COMMAND ${Python3_EXECUTABLE}
+          ${PROJECT_SOURCE_DIR}/tools/render_compare/check_render_compare.py
+          $<TARGET_FILE:${EXAMPLE_TARGET}> ${backend})
+      set_tests_properties(example-lusdquicklook-material-compare-${backend}
+        PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 77 LABELS "lusdquicklook;materialx;mcp")
+    endforeach()
+  endif()
+endif()
 
 # Headless smoke test. Runs with no display and no GPU (that is the whole point
 # of --screenshot), so it is safe in CI.

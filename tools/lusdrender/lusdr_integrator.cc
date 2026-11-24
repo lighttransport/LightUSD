@@ -15,7 +15,7 @@
 #include "image-writer.hh"
 #include "lusdr_context.hh"
 #include "tydra/materialx.hh"
-#include "../../examples/lusdview/lightrt_mtlx_bridge.hh"
+#include "lightrt_mtlx_bridge.hh"
 
 extern "C" {
 #include "mtlxrender/bsdf.h"

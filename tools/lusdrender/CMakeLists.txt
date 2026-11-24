@@ -19,24 +19,6 @@ option(LUSDRENDER_USE_FAST_LINKER
 if(NOT TARGET lightusd_gpu_rt_common)
   set(LIGHTUSD_GPU_RT_VIEW_DIR ${PROJECT_SOURCE_DIR}/examples/lusdview)
   set(LIGHTUSD_GPU_RT_COMMON_DIR ${PROJECT_SOURCE_DIR}/examples/common)
-  set(LIGHTUSD_GPU_RT_MTLX_DIR ${PROJECT_SOURCE_DIR}/src/external/lightrt/mtlxrender)
-
-  if(NOT TARGET lusdview_lightrt_mtlx_const)
-    add_library(lusdview_lightrt_mtlx_const OBJECT
-      ${LIGHTUSD_GPU_RT_MTLX_DIR}/color.c
-      ${LIGHTUSD_GPU_RT_MTLX_DIR}/mtlx_doc.c
-      ${LIGHTUSD_GPU_RT_MTLX_DIR}/mtlx_eval.c
-      ${LIGHTUSD_GPU_RT_MTLX_DIR}/mtlx_xml.c
-      ${LIGHTUSD_GPU_RT_MTLX_DIR}/texture.c
-      ${LIGHTUSD_GPU_RT_VIEW_DIR}/lightrt_mtlx_image_impl.c)
-    target_include_directories(lusdview_lightrt_mtlx_const PRIVATE
-      ${LIGHTUSD_GPU_RT_MTLX_DIR} ${PROJECT_SOURCE_DIR}/src/external)
-    target_compile_features(lusdview_lightrt_mtlx_const PRIVATE c_std_11)
-    if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
-      target_compile_options(lusdview_lightrt_mtlx_const PRIVATE -w)
-    endif()
-  endif()
-
   set(LIGHTUSD_GPU_RT_KERNEL_DIR ${CMAKE_CURRENT_BINARY_DIR}/shared_gpu_generated)
   file(MAKE_DIRECTORY ${LIGHTUSD_GPU_RT_KERNEL_DIR})
   if(NOT MSVC)
@@ -56,10 +38,6 @@ if(NOT TARGET lightusd_gpu_rt_common)
     ${LIGHTUSD_PTEX_C_FILE_SOURCES}
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/ptex_atlas.cc
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/texture_tools.cc
-    ${LIGHTUSD_GPU_RT_VIEW_DIR}/lightrt_mtlx_bridge.cc
-    ${LIGHTUSD_GPU_RT_VIEW_DIR}/lightrt_mtlx_graph_compile.cc
-    ${LIGHTUSD_GPU_RT_VIEW_DIR}/lightrt_mtlx_graph_phases.cc
-    ${LIGHTUSD_GPU_RT_VIEW_DIR}/lightrt_mtlx_pack.cc
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/displacement_bake.cc
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/rt_bvh.cc
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/rt_scene_build.cc
@@ -74,9 +52,7 @@ if(NOT TARGET lightusd_gpu_rt_common)
       ${LIGHTUSD_GPU_RT_VIEW_DIR}/kernel_resource.cc
       ${LIGHTUSD_GPU_RT_VIEW_DIR}/raytracer_kernel_resource.rc)
   endif()
-  add_library(lightusd_gpu_rt_common STATIC
-    ${LIGHTUSD_GPU_RT_SOURCES}
-    $<TARGET_OBJECTS:lusdview_lightrt_mtlx_const>)
+  add_library(lightusd_gpu_rt_common STATIC ${LIGHTUSD_GPU_RT_SOURCES})
   target_compile_features(lightusd_gpu_rt_common PUBLIC cxx_std_17)
   target_include_directories(lightusd_gpu_rt_common PUBLIC
     ${LIGHTUSD_GPU_RT_VIEW_DIR}
@@ -91,7 +67,7 @@ if(NOT TARGET lightusd_gpu_rt_common)
       ${LIGHTUSD_GPU_RT_KERNEL_DIR})
   endif()
   target_link_libraries(lightusd_gpu_rt_common PUBLIC
-    lightusd_preview_images tydra lightusd_core ${CMAKE_DL_LIBS})
+    lightusd_render_material lightusd_preview_images tydra lightusd_core ${CMAKE_DL_LIBS})
   if(LIGHTUSD_WITH_TEXTOOLS)
     target_link_libraries(lightusd_gpu_rt_common PUBLIC lightusd_textools)
     target_compile_definitions(lightusd_gpu_rt_common PRIVATE LUSDVIEW_WITH_TEXTOOLS=1)
@@ -382,6 +358,27 @@ endif()
 option(LUSDRENDER_WITH_VULKAN "Build the Vulkan GPU-interop backend" ON)
 if(LUSDRENDER_WITH_VULKAN)
   set(LIGHTRT_VK_SRC ${PROJECT_SOURCE_DIR}/src/external/lightrt)
+  # The LightRT compute loader and the shared raster backend's volk loader
+  # coexist in lusdrender. Each must retain its own device dispatch pointers.
+  set(vkew_header "${LIGHTRT_VK_SRC}/lightrt_vkew.h")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${vkew_header}")
+  file(STRINGS "${vkew_header}" vkew_declarations REGEX "^extern PFN_vk")
+  set(vkew_defines "")
+  foreach(declaration IN LISTS vkew_declarations)
+    if(declaration MATCHES "^extern PFN_vk[A-Za-z0-9_]+ (vk[A-Za-z0-9_]+)")
+      string(APPEND vkew_defines "#define ${CMAKE_MATCH_1} lrt_${CMAKE_MATCH_1}\n")
+    endif()
+  endforeach()
+  set(vkew_prefix "${CMAKE_CURRENT_BINARY_DIR}/lightrt_vk_prefix.h")
+  file(GENERATE OUTPUT "${vkew_prefix}" CONTENT "${vkew_defines}")
+  if(MSVC)
+    set(vkew_force_include "/FI${vkew_prefix}")
+  else()
+    set(vkew_force_include -include "${vkew_prefix}")
+  endif()
+  set_property(SOURCE "${LIGHTRT_VK_SRC}/lightrt_c_vk.c"
+                      "${LIGHTRT_VK_SRC}/lightrt_vkew.c"
+               APPEND PROPERTY COMPILE_OPTIONS ${vkew_force_include})
   add_library(lightrt_c_vk STATIC
     ${LIGHTRT_VK_SRC}/lightrt_c_vk.c
     ${LIGHTRT_VK_SRC}/lightrt_c_vk.h
@@ -449,11 +446,6 @@ if(MINGW)
     target_link_options(lusdrender PRIVATE -static)
     message(STATUS "lusdrender: static C++ runtime (-static) for MinGW build")
   endif()
-endif()
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  set_source_files_properties(
-    ${LIGHTUSD_GPU_RT_VIEW_DIR}/lightrt_mtlx_graph_compile.cc PROPERTIES
-    COMPILE_OPTIONS "$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-O0>")
 endif()
 
 # ---------------------------------------------------------------------------

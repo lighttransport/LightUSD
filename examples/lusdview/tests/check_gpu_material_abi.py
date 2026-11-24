@@ -12,8 +12,8 @@ def require(text: str, pattern: str, label: str) -> None:
 
 
 root = Path(sys.argv[1]).resolve()
-abi = (root / "examples/lusdview/gpu_material_abi.h").read_text(encoding="utf-8")
-bridge = (root / "examples/lusdview/lightrt_mtlx_bridge.hh").read_text(encoding="utf-8")
+abi = (root / "examples/common/render-material/gpu_material_abi.h").read_text(encoding="utf-8")
+bridge = (root / "examples/common/render-material/lightrt_mtlx_bridge.hh").read_text(encoding="utf-8")
 kernel = (root / "examples/lusdview/raytracer_kernel_src.txt").read_text(encoding="utf-8")
 cpu = (root / "examples/lusdview/cpu/cpu_raytracer.cc").read_text(encoding="utf-8")
 shader = (root / "src/external/lightrt/vk/shaders/trace_materialx_path.comp").read_text(encoding="utf-8")

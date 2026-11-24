@@ -6,6 +6,7 @@
 #include "lusdr_gpu_common.hh"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -1374,6 +1375,26 @@ bool ShadeAndWriteGaussianImage(
     return false;
   }
   return true;
+}
+
+void ReportGpuMaterialGraphs(const std::vector<ResolvedMat>& materials,
+                             const lusdview::DrawScene& scene) {
+  if (!std::getenv("LIGHTUSD_RENDER_DIAGNOSTICS")) return;
+  const size_t count = std::min(materials.size(), scene.materials.size());
+  for (size_t i = 0; i < count; ++i) {
+    if (materials[i].material_path.empty()) continue;
+    const auto& material = scene.materials[i];
+    const auto& graph = material.materialXGraph;
+    const bool active = graph.valid &&
+        std::any_of(graph.output.begin(), graph.output.end(), [](int lane) { return lane >= 0; });
+    const bool missing_image = std::any_of(graph.nodes.begin(), graph.nodes.end(),
+        [](const auto& node) { return !node.imagePath.empty() && node.textureId < 0; });
+    const char* mode = active && !missing_image ? "executable-graph" :
+        !material.materialXNodeGraphJson.empty() ? "fallback" :
+        material.hasOpenPBRSurface ? "constant-openpbr" : "preview-surface";
+    std::cerr << "LIGHTUSD_MATERIAL " << materials[i].material_path << " " << mode
+              << " nodes=" << graph.nodes.size() << "\n";
+  }
 }
 
 }  // namespace lusdr

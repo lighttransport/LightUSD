@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <thread>
 #include <type_traits>
 
 #include "texcomp.h"
+#include "raster_surface.hh"
 
 namespace ld3d12 {
 namespace {
@@ -681,6 +683,21 @@ bool SceneGPU::Build(Device& device, const lmv_scene* scene,
                  D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &ptex_rect_buffer, err))
     return false;
 
+  using namespace lightusd::render_material;
+  std::vector<RasterGraphImage> graph_images;
+  for (uint32_t t = 0; t < tex_aux.size(); ++t) {
+    lmv_texture_view tv = {};
+    lmv_image_view iv = {};
+    if (lmv_scene_texture(scene, t, &tv) != LMV_OK ||
+        tv.udim_tile_count != 0 || tv.is_ptex || tv.image_id < 0 ||
+        lmv_scene_image(scene, static_cast<uint32_t>(tv.image_id), &iv) != LMV_OK)
+      continue;
+    graph_images.push_back({tv.asset_path ? tv.asset_path : "",
+                            iv.resolved_path ? iv.resolved_path : "",
+                            tv.image_id, iv.srgb != 0});
+  }
+  std::vector<float> graph_rows;
+
   // Materials.
   const uint32_t material_count = lmv_scene_material_count(scene);
   materials.assign(material_count + 1, MaterialGPU());  // + fallback
@@ -688,6 +705,29 @@ bool SceneGPU::Build(Device& device, const lmv_scene* scene,
     lmv_material_view mv = {};
     if (lmv_scene_material(scene, i, &mv) != LMV_OK || !mv.pbr) continue;
     MaterialGPU& g = materials[i];
+    const auto graph = BuildRasterSurfaceGraph(
+        lmv_scene_material_surface_graph(scene, i), graph_images, 0x1fu, true);
+    bool graph_bound = !graph.rows.empty();
+    for (size_t j = 0; graph_bound && j < graph.images.size(); ++j) {
+      if (graph.images[j] < 0) continue;
+      const int slot = images.Get(graph.images[j], err);
+      graph_bound = slot >= 0;
+      if (graph_bound) g.graph_images[j] = slot;
+    }
+    if (graph_bound) {
+      g.graph_offset[0] = static_cast<int32_t>(graph_rows.size());
+      graph_rows.insert(graph_rows.end(), graph.rows.begin(), graph.rows.end());
+    } else if (!graph.reason.empty() || !graph.rows.empty()) {
+      std::fprintf(stderr, "ld3d12view: MaterialX fallback for %s: %s\n",
+                   mv.prim_path, graph.reason.empty() ? "image upload failed" : graph.reason.c_str());
+    }
+    if (std::getenv("LIGHTUSD_RENDER_DIAGNOSTICS") && mv.prim_path && *mv.prim_path) {
+      const char* mode = graph_bound ? "executable-graph" :
+          !graph.reason.empty() || !graph.rows.empty() ? "fallback" :
+          mv.shader_type == 2 ? "constant-openpbr" : "preview-surface";
+      std::fprintf(stderr, "LIGHTUSD_MATERIAL %s %s %s\n",
+                   mv.prim_path, mode, graph.reason.c_str());
+    }
     const float* p = mv.pbr;
     for (int c = 0; c < 3; ++c) {
       g.base[c] = p[LMV_PBR_BASE_COLOR + c];
@@ -698,6 +738,7 @@ bool SceneGPU::Build(Device& device, const lmv_scene* scene,
     g.params[0] = Clamp01(p[LMV_PBR_METALNESS]);
     g.params[1] = Clamp01(p[LMV_PBR_SPECULAR_ROUGHNESS]);
     g.params[2] = static_cast<float>(mv.alpha_mode);
+    if (graph_bound && graph.rows[4] >= 0 && mv.alpha_mode == 0) g.params[2] = 2.0f;
     g.params[3] = mv.alpha_cutoff;
     g.extra[0] = mv.normal_scale != 0.0f ? mv.normal_scale : 1.0f;
     g.extra[1] = Clamp01(p[LMV_PBR_OPACITY]);
@@ -864,6 +905,10 @@ bool SceneGPU::Build(Device& device, const lmv_scene* scene,
   texture_count = images.count();
   bc7_textures = images.stats.bc7_encoded;
   bc7_saved_bytes = images.stats.rgba8_bytes - std::min(images.stats.rgba8_bytes, images.stats.bc7_bytes);
+  if (!graph_rows.empty() &&
+      !up.Buffer(graph_rows.data(), graph_rows.size() * sizeof(float),
+                 D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &graph_buffer, err))
+    return false;
   if (!up.Buffer(materials.data(), materials.size() * sizeof(MaterialGPU),
                  D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &material_buffer,
                  err))

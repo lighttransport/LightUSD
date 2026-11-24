@@ -804,6 +804,18 @@ void App::writeRenderReport(const std::string& scenePath, int exitCode) const {
       {"skipped", diagnostics.skipped},
       {"other", diagnostics.other},
       {"actionable", diagnostics.actionable()}};
+  if (std::getenv("LIGHTUSD_RENDER_DIAGNOSTICS")) {
+    auto& materials = report["materials"] = json::object();
+    for (const auto& material : draw_.materials) {
+      if (material.absPath.empty()) continue;
+      materials[material.absPath] = {
+          {"mode", "resolved"},
+          {"openpbr", material.hasOpenPBRSurface},
+          {"retained_graph", !material.materialXNodeGraphJson.empty()},
+          {"graph_nodes", material.materialXGraph.nodes.size()},
+          {"graph_outputs", material.materialXGraph.output}};
+    }
+  }
   report["backend"] = json::object();
   if (renderer_) {
     const RendererCaps& caps = renderer_->caps();

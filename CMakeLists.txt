@@ -208,9 +208,19 @@ unset(_lightusd_default_usd_assets_root)
 option(LIGHTUSD_LUSDVIEW_NVIDIA_OFFLOAD
        "Apply NVIDIA PRIME/GLVND offload variables to lusdview CTest cases when the NVIDIA device is visible"
        OFF)
+option(LIGHTUSD_BUILD_TOOLS "Build command-line tools (lusdchecker, ...)" OFF)
+option(LIGHTUSD_BUILD_QUICKLOOK
+       "Build the minimal portable USD Quick Look viewer 'lusdquicklook'."
+       OFF)
+option(LUSDQUICKLOOK_WITH_VULKAN
+       "Enable the shared offscreen Vulkan backend when lusdview is built" ON)
 option(LIGHTUSD_BUILD_GUI_VIEWER
        "Build the interactive GUI USD viewer example 'lusdview' (requires OpenGL/GLFW; Vulkan optional). Pulls in window-system deps; keep OFF for headless CI."
        OFF)
+if(NOT TARGET lightusd_render_material AND LIGHTUSD_WITH_TYDRA AND
+   (LIGHTUSD_BUILD_GUI_VIEWER OR LIGHTUSD_BUILD_TOOLS OR LIGHTUSD_BUILD_QUICKLOOK))
+  add_subdirectory(examples/common/render-material)
+endif()
 # lusdview defines the full shared GPU-RT library, so it precedes lusdrender
 # (which adds a GUI-free variant only when lusdview is absent).
 if(LIGHTUSD_BUILD_GUI_VIEWER AND LIGHTUSD_WITH_TYDRA)
@@ -219,7 +229,6 @@ if(LIGHTUSD_BUILD_GUI_VIEWER AND LIGHTUSD_WITH_TYDRA)
   endif()
   add_subdirectory(examples/lusdview)
 endif()
-option(LIGHTUSD_BUILD_TOOLS "Build command-line tools (lusdchecker, ...)" OFF)
 if(LIGHTUSD_BUILD_TOOLS)
   add_subdirectory(tools/lusdchecker)
   add_subdirectory(tools/lusddeps)
@@ -288,9 +297,6 @@ if(LIGHTUSD_BUILD_TESTS AND TARGET lusddeps AND TARGET quickstart AND TARGET lus
   endif()
 endif()
 
-option(LIGHTUSD_BUILD_QUICKLOOK
-       "Build the minimal portable USD Quick Look viewer 'lusdquicklook' (software UI via vendored lightui, CPU ray tracing; no GPU required)."
-       OFF)
 if(LIGHTUSD_BUILD_QUICKLOOK)
   add_subdirectory(examples/lusdquicklook)
 endif()

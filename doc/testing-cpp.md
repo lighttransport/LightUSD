@@ -730,6 +730,15 @@ returns skip code 77; shader or pixel failures fail. Run with GPU access when a
 sandbox hides Metal devices. See [Native Metal on macOS](lusdview.md#native-metal-on-macos)
 for configuration, CLI screenshots and current feature limits.
 
+## Renderer material captures
+
+The [renderer comparison MCP guide](../tools/render_compare/README.md) lists
+the supported native capture paths and how to compare their outputs. The
+`example-lusdquicklook-material-compare-*` checks require the selected GPU
+backend to execute the typed MaterialX swizzle and verify the captured
+albedo. `ld3d12view-materialx-graph-warp` exercises the same graph through the
+offscreen D3D12 path with the debug layer when available.
+
 ## Regression Test Procedure
 
 Local edits can require composition even when a layer has no external arcs.

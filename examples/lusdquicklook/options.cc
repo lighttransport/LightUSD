@@ -2,6 +2,7 @@
 #include "options.hh"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
@@ -72,7 +73,9 @@ const char* UsageText() {
       "\n"
       "  --max-mem <MB>          preview memory cap (default 512)\n"
       "  --max-gpu-mem <MB>      GL GPU residency cap (default 512)\n"
-      "  --backend auto|cpu|gl   renderer selection (default auto)\n"
+      "  --camera NAME           use an authored camera name or path\n"
+      "  --time CODE             evaluate the scene at a USD time code\n"
+      "  --backend auto|cpu|gl|vk   renderer selection (default auto)\n"
       "  --spp <N>               progressive sample target (default 16)\n"
       "  --threads <N>           worker threads (default 4 UI / 8 headless)\n"
       "  --no-shadows            disable shadow rays\n"
@@ -150,10 +153,26 @@ bool ParseOptions(int argc, char** argv, Options* opts, bool* want_help,
         return false;
       }
       opts->max_gpu_mem_bytes = static_cast<uint64_t>(mb) << 20;
+    } else if (a == "--camera") {
+      const char* v = Value(argc, argv, &i);
+      if (!v || !*v) {
+        *err = "--camera requires an authored camera name or path";
+        return false;
+      }
+      opts->camera = v;
+    } else if (a == "--time") {
+      const char* v = Value(argc, argv, &i);
+      char* end = nullptr;
+      const double value = v ? std::strtod(v, &end) : 0.0;
+      if (!v || end == v || *end || !std::isfinite(value)) {
+        *err = "--time requires a finite USD time code";
+        return false;
+      }
+      opts->time_code = value;
     } else if (a == "--backend") {
       const char* v = Value(argc, argv, &i);
       if (!v) {
-        *err = "--backend requires auto|cpu|gl";
+        *err = "--backend requires auto|cpu|gl|vk";
         return false;
       }
       const std::string b = v;
@@ -163,8 +182,15 @@ bool ParseOptions(int argc, char** argv, Options* opts, bool* want_help,
         opts->backend = BackendChoice::Cpu;
       } else if (b == "gl") {
         opts->backend = BackendChoice::Gl;
+      } else if (b == "vk" || b == "vulkan") {
+#if defined(LUSDQUICKLOOK_HAVE_VULKAN)
+        opts->backend = BackendChoice::Vulkan;
+#else
+        *err = "Vulkan backend was not built";
+        return false;
+#endif
       } else {
-        *err = "--backend must be one of: auto, cpu, gl";
+        *err = "--backend must be one of: auto, cpu, gl, vk";
         return false;
       }
     } else if (a == "--spp") {

@@ -30,6 +30,7 @@ const char* BackendName(BackendChoice backend) {
     case BackendChoice::Auto: return "auto";
     case BackendChoice::Cpu: return "cpu";
     case BackendChoice::Gl: return "gl";
+    case BackendChoice::Vulkan: return "vk";
   }
   return "auto";
 }

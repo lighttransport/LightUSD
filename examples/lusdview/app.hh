@@ -195,6 +195,7 @@ class App
   void setUseCoreLoader(bool on) { useCoreLoader_ = on; }
   void setCullEnabled(bool on) { gui_.setCullEnabled(on); }
   void setShowGrid(bool on) { gui_.setShowGrid(on); }
+  void setShowAxes(bool on) { gui_.setShowAxes(on); }
   void setShowSkeleton(bool on) { gui_.setShowSkeleton(on); }
   void setVirtualHumanProfile(bool on) {
     virtualHumanProfile_ = on;

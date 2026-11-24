@@ -25,6 +25,7 @@
 #include "lusdr_camera.hh"
 #include "image-writer.hh"
 #include "lusdr_context.hh"
+#include "lusdr_gpu_common.hh"
 
 namespace lusdr {
 namespace {
@@ -706,6 +707,7 @@ bool RunSharedRT(const char *backend, const Options &opt,
               << written.error() << "\n";
     return false;
   }
+  ReportGpuMaterialGraphs(materials, scene);
   std::cerr << "backend: shared " << backend << " RT (" << tracer.deviceName()
             << ")";
   if (path_trace.enabled) std::cerr << ", path samples=" << rendered_samples;

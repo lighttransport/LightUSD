@@ -2296,6 +2296,7 @@ void AssignResolvedToJob(const ResolvedMat &r, MeshJobCore *job) {
   job->displacement_tex = r.displacement_tex;
   job->has_openpbr = r.has_openpbr;
   job->openpbr = r.openpbr;
+  job->material_path = r.material_path;
   job->materialx_graph_json = r.materialx_graph_json;
 }
 
@@ -2334,6 +2335,7 @@ ResolvedMat CaptureResolvedFromJob(const MeshJobCore &job) {
   r.displacement_tex = job.displacement_tex;
   r.has_openpbr = job.has_openpbr;
   r.openpbr = job.openpbr;
+  r.material_path = job.material_path;
   r.materialx_graph_json = job.materialx_graph_json;
   return r;
 }
@@ -2587,6 +2589,7 @@ bool ResolveMeshMaterialTydraCore(const lightusd::Stage &stage,
   // PreviewSurface: the shared converter preserves conventional authored PBR
   // constants/textures around the unsupported node. Consume it here instead of
   // discarding those values and switching to the hand-rolled legacy resolver.
+  resolved.material_path = bindPath;
   if (degraded) *degraded = rm.default_fallback;
   for (const auto &diagnostic : rm.diagnostics) {
     using Kind = lightusd::tydra::MaterialDiagnosticKind;

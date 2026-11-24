@@ -697,6 +697,7 @@ bool RunVulkanLightRT(const Options &opt, const std::vector<Vec3> &base_colors,
         const bool material_path_ok =
             RunMaterialXPath(vk, rtx, opt, s, shared_scene, camera, height);
         if (material_path_ok) {
+          ReportGpuMaterialGraphs(materials, shared_scene);
           lrt_vk_rtx_scene_free(vk, rtx);
           if (s.scene) lrt_tri_scene_free(s.scene);
           lrt_vk_engine_destroy(vk);

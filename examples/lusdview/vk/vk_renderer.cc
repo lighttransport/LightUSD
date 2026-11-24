@@ -16218,6 +16218,10 @@ void VulkanRenderer::patchMdiIndirect() {
 
 void VulkanRenderer::present() { presentImpl(ImGui::GetDrawData(), 0, 0); }
 
+void VulkanRenderer::presentOffscreen() {
+  if (headless_) presentImpl(nullptr, 0, 0);
+}
+
 #if defined(LUSDVIEW_ENABLE_GL_THREAD)
 void VulkanRenderer::presentThreaded(ImDrawData* drawData, int fbW, int fbH) {
   presentImpl(drawData, fbW, fbH);
@@ -17771,7 +17775,7 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
   rp.clearValueCount = 1;
   rp.pClearValues = &clear;
   vkCmdBeginRenderPass(cb, &rp, VK_SUBPASS_CONTENTS_INLINE);
-  ImGui_ImplVulkan_RenderDrawData(drawData, cb);
+  if (drawData) ImGui_ImplVulkan_RenderDrawData(drawData, cb);
   vkCmdEndRenderPass(cb);
   if (timeGpu && gpuQueryPool_ && gpuQueriesArmed_) {
     vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, gpuQueryPool_, 3);

@@ -416,12 +416,12 @@ void evalRasterMaterialXGraphs(vec2 uv, out vec4 result[49]) {
   for (int i = 0; i < count; ++i) {
       uint p = base + 51u + uint(i) * 21u;
       int op = int(mgraph.graphRows[p] + 0.5);
-      int a = int(mgraph.graphRows[p + 1u] + 0.5);
-      int b = int(mgraph.graphRows[p + 2u] + 0.5);
-      int c = int(mgraph.graphRows[p + 3u] + 0.5);
-      vec4 av = (a >= 0 && a < count) ? v[a] : vec4(mgraph.graphRows[p + 4u], mgraph.graphRows[p + 5u], mgraph.graphRows[p + 6u], mgraph.graphRows[p + 7u]);
-      vec4 bv = (b >= 0 && b < count) ? v[b] : vec4(mgraph.graphRows[p + 8u], mgraph.graphRows[p + 9u], mgraph.graphRows[p + 10u], mgraph.graphRows[p + 11u]);
-      vec4 cv = (c >= 0 && c < count) ? v[c] : vec4(mgraph.graphRows[p + 12u], mgraph.graphRows[p + 13u], mgraph.graphRows[p + 14u], mgraph.graphRows[p + 15u]);
+      int a = int(mgraph.graphRows[p + 1u]);
+      int b = int(mgraph.graphRows[p + 2u]);
+      int c = int(mgraph.graphRows[p + 3u]);
+      vec4 av = (a >= 0 && a < i) ? v[a] : vec4(mgraph.graphRows[p + 4u], mgraph.graphRows[p + 5u], mgraph.graphRows[p + 6u], mgraph.graphRows[p + 7u]);
+      vec4 bv = (b >= 0 && b < i) ? v[b] : vec4(mgraph.graphRows[p + 8u], mgraph.graphRows[p + 9u], mgraph.graphRows[p + 10u], mgraph.graphRows[p + 11u]);
+      vec4 cv = (c >= 0 && c < i) ? v[c] : vec4(mgraph.graphRows[p + 12u], mgraph.graphRows[p + 13u], mgraph.graphRows[p + 14u], mgraph.graphRows[p + 15u]);
       vec4 value = av;
       int encoded = int(mgraph.graphRows[p + 16u] + (mgraph.graphRows[p + 16u] < 0.0 ? -0.5 : 0.5));
       vec2 graphUv = uv;
@@ -484,7 +484,7 @@ void evalRasterMaterialXGraphs(vec2 uv, out vec4 result[49]) {
       else if (op == 18) v[i] = cos(av);
       else if (op == 19) { float l = dot(av.xyz, vec3(0.2126, 0.7152, 0.0722)); v[i] = vec4(l, l, l, av.w); }
       else if (op == 20) v[i] = av.x >= 0.5 ? bv : cv;
-      else if (op == 21) v[i] = vec4(mgraph.graphRows[p + 14u] > 0.5 ? vUV1 : uv,
+      else if (op == 21) v[i] = vec4((c >= 0 ? cv.x == 1.0 : mgraph.graphRows[p + 14u] > 0.5) ? vUV1 : uv,
                                       0.0, 1.0);
       else if (op == 22) v[i] = floor(av);
       else if (op == 23) v[i] = ceil(av);
@@ -534,6 +534,20 @@ void evalRasterMaterialXGraphs(vec2 uv, out vec4 result[49]) {
         v[i] = vec4(av.xy * vec2(mgraph.graphRows[p + 17u], mgraph.graphRows[p + 18u]) +
                     vec2(mgraph.graphRows[p + 19u], mgraph.graphRows[p + 20u]),
                     av.zw);
+      }
+      else if (op == 44) v[i] = vec4(av.x, bv.x, cv.x, 1.0);
+      else if (op == 45) v[i] = vec4(av[clamp(int(round(bv.x)), 0, 3)]);
+      else if (op == 53) {
+        vec4 swizzled;
+        for (int lane = 0; lane < 4; ++lane) {
+          int source = clamp(int(round(bv[lane])), 0, 5);
+          swizzled[lane] = source < 4 ? av[source] : (source == 5 ? 1.0 : 0.0);
+        }
+        v[i] = swizzled;
+      }
+      else if (op == 59 || op == 60) {
+        vec2 st = c >= 0 ? cv.xy : uv;
+        v[i] = mix(av, bv, clamp(op == 59 ? st.x : st.y, 0.0, 1.0));
       }
       else if (op == 70) {
         int width = clamp(int(floor(mgraph.graphRows[p + 3u] + 0.5)), 1, 4);
@@ -999,8 +1013,8 @@ void shadeFragment() {
     }
     if (fr.mode.x == 5) { outColor = vec4(fract(vUV), 0.0, 1.0); return; }
     if (fr.mode.x == 7) {  // albedo (unlit)
-      vec3 a = hasGraphRoute(0) ? graphBase.rgb : sampleBaseColor(vUV).rgb;
-      outColor = vec4(pc.baseColor.rgb * vColor.rgb * a, 1.0);
+      vec3 a = hasGraphRoute(0) ? graphBase.rgb : pc.baseColor.rgb * sampleBaseColor(vUV).rgb;
+      outColor = vec4(vColor.rgb * a, 1.0);
       return;
     }
     if (fr.mode.x == 8) {  // facing
@@ -1010,13 +1024,17 @@ void shadeFragment() {
     if (fr.mode.x == 9) {
       MaterialTexParam m = matTexParam();
       vec4 rt = sampleRoughness(vUV);
-      outColor = vec4(vec3(pc.matAux.y * (channelOf(rt, m.scalar0.y) * m.scalar1.x + m.scalar1.y)), 1.0);
+      float rough = hasGraphRoute(2) ? graphRough.x :
+          pc.matAux.y * (channelOf(rt, m.scalar0.y) * m.scalar1.x + m.scalar1.y);
+      outColor = vec4(vec3(clamp(rough, 0.02, 1.0)), 1.0);
       return;
     }
     if (fr.mode.x == 10) {
       MaterialTexParam m = matTexParam();
       vec4 mt = sampleMetallic(vUV);
-      outColor = vec4(vec3(pc.matAux.x * (channelOf(mt, m.scalar0.x) * m.scalar0.z + m.scalar0.w)), 1.0);
+      float metal = hasGraphRoute(1) ? graphMetal.x :
+          pc.matAux.x * (channelOf(mt, m.scalar0.x) * m.scalar0.z + m.scalar0.w);
+      outColor = vec4(vec3(clamp(metal, 0.0, 1.0)), 1.0);
       return;
     }
     if (fr.mode.x == 11) {                                                            // emissive
