@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // The backend supplies GraphRow and GraphSample and maps the vector intrinsics.
+#ifndef GRAPH_ROW_PARAM
+#define GRAPH_ROW_PARAM
+#define GRAPH_ROW_ARG
+#define GRAPH_TEXTURE_PARAMS
+#define GRAPH_OUT out
+#define GRAPH_VALUES V4 values[GRAPH_NODES]
+#endif
+
 V4 GraphSplat(float x) { return V4(x, x, x, x); }
 
-V4 GraphRead4(int base) {
+V4 GraphRead4(int base GRAPH_ROW_PARAM) {
   return V4(GraphRow(base), GraphRow(base + 1),
             GraphRow(base + 2), GraphRow(base + 3));
 }
@@ -45,7 +53,7 @@ V3 GraphColor(V3 c, int primaries, int transfer) {
   return c;
 }
 
-void EvaluateRasterGraph(V2 uv0, V2 uv1, out V4 values[GRAPH_NODES]) {
+void EvaluateRasterGraph(V2 uv0, V2 uv1, GRAPH_OUT V4 values[GRAPH_NODES] GRAPH_ROW_PARAM GRAPH_TEXTURE_PARAMS) {
   int count = int(GraphRow(0));
   for (int i = 0; i < GRAPH_NODES; ++i) values[i] = GraphSplat(0.0);
   for (int i = 0; i < count; ++i) {
@@ -54,9 +62,9 @@ void EvaluateRasterGraph(V2 uv0, V2 uv1, out V4 values[GRAPH_NODES]) {
     int ia = int(GraphRow(p + 1));
     int ib = int(GraphRow(p + 2));
     int ic = int(GraphRow(p + 3));
-    V4 a = ia >= 0 && ia < i ? values[ia] : GraphRead4(p + 4);
-    V4 b = ib >= 0 && ib < i ? values[ib] : GraphRead4(p + 8);
-    V4 c = ic >= 0 && ic < i ? values[ic] : GraphRead4(p + 12);
+    V4 a = ia >= 0 && ia < i ? values[ia] : GraphRead4(p + 4 GRAPH_ROW_ARG);
+    V4 b = ib >= 0 && ib < i ? values[ib] : GraphRead4(p + 8 GRAPH_ROW_ARG);
+    V4 c = ic >= 0 && ic < i ? values[ic] : GraphRead4(p + 12 GRAPH_ROW_ARG);
     V4 result = a;
     if (op == 1 || op == 2) {
       int coord = int(GraphRow(p + 15));
@@ -123,7 +131,7 @@ void EvaluateRasterGraph(V2 uv0, V2 uv1, out V4 values[GRAPH_NODES]) {
   }
 }
 
-V4 RasterGraphOutput(int route, V4 fallback, V4 values[GRAPH_NODES]) {
+V4 RasterGraphOutput(int route, V4 fallback, GRAPH_VALUES GRAPH_ROW_PARAM) {
   int node = int(GraphRow(1 + route));
   return node >= 0 && node < int(GraphRow(0)) ? values[node] : fallback;
 }

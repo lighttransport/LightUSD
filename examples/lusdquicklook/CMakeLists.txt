@@ -109,9 +109,23 @@ target_link_libraries(${EXAMPLE_TARGET} PRIVATE
 target_link_libraries(${EXAMPLE_TARGET} PRIVATE lightusd_preview_images)
 
 if(LUSDQUICKLOOK_WITH_VULKAN AND TARGET lightusd_vulkan_preview)
-  target_sources(${EXAMPLE_TARGET} PRIVATE render/vk_raster.cc)
   target_compile_definitions(${EXAMPLE_TARGET} PRIVATE LUSDQUICKLOOK_HAVE_VULKAN=1)
   target_link_libraries(${EXAMPLE_TARGET} PRIVATE lightusd_vulkan_preview)
+endif()
+
+include(${PROJECT_SOURCE_DIR}/examples/lusdview/metal/offscreen.cmake)
+if(TARGET lightusd_metal_preview)
+  target_compile_definitions(${EXAMPLE_TARGET} PRIVATE LUSDQUICKLOOK_HAVE_METAL=1)
+  target_link_libraries(${EXAMPLE_TARGET} PRIVATE lightusd_metal_preview)
+  if(NOT (LUSDQUICKLOOK_WITH_VULKAN AND TARGET lightusd_vulkan_preview))
+    target_sources(${EXAMPLE_TARGET} PRIVATE ${PROJECT_SOURCE_DIR}/examples/common/light3d/math.cpp)
+  endif()
+endif()
+
+if(TARGET lightusd_metal_preview OR
+   (LUSDQUICKLOOK_WITH_VULKAN AND TARGET lightusd_vulkan_preview))
+  target_sources(${EXAMPLE_TARGET} PRIVATE render/shared_raster.cc)
+  target_compile_definitions(${EXAMPLE_TARGET} PRIVATE LUSDQUICKLOOK_HAVE_SHARED_RASTER=1)
 endif()
 
 find_package(Threads REQUIRED)
@@ -126,10 +140,15 @@ set_target_properties(${EXAMPLE_TARGET} PROPERTIES
 if(LIGHTUSD_BUILD_TESTS)
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
-    set(material_backends gl)
+    if(TARGET lightusd_metal_preview)
+      set(material_backends metal)
+    else()
+      set(material_backends gl)
+    endif()
     if(LUSDQUICKLOOK_WITH_VULKAN AND TARGET lightusd_vulkan_preview)
       list(APPEND material_backends vk)
     endif()
+    list(APPEND material_backends cpu)
     foreach(backend IN LISTS material_backends)
       add_test(NAME example-lusdquicklook-material-compare-${backend}
         COMMAND ${Python3_EXECUTABLE}

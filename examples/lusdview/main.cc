@@ -1523,6 +1523,12 @@ int main(int argc, char** argv) {
     }
   }
 
+#if defined(__APPLE__)
+  if (backendExplicit && backend == lusdview::Backend::GL) {
+    LOGW("OpenGL is deprecated on macOS. Select --backend metal for native GPU rendering.");
+  }
+#endif
+
   if (viewDirExplicit && !cameraName.empty()) {
     LOGE("--view-dir cannot be combined with --camera");
     return 1;

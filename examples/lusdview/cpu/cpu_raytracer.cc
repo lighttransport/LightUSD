@@ -13,6 +13,7 @@
 #include "lightrt_c_tri.h"
 #include "lightrt_mtlx_bridge.hh"  // kRtMaterialTexSlots
 #include "ptex-sample.hh"
+#include "raster_surface.hh"
 #include "shading-normal.hh"
 
 namespace lusdview {
@@ -1019,6 +1020,9 @@ std::array<float, 4> EvalCpuMaterialXGraph(
       const int textureId = static_cast<int>(std::floor(
           scene.matGraph[p + 16] + 0.5f));
       auto& dst = values[i];
+      if (lightusd::render_material::EvaluateRasterGraphOperation(
+              op, a, b, c, vectorComponents, ic >= 0, u, v, u1, v1, dst))
+        continue;
       if (op == static_cast<int>(MaterialXGraphOpCPU::Constant)) dst = fallback(0);
       else if (op == static_cast<int>(MaterialXGraphOpCPU::GeomProp)) {
         dst = fallback(0);  // MaterialX default when the mesh has no stream.
@@ -1082,84 +1086,6 @@ std::array<float, 4> EvalCpuMaterialXGraph(
                                                        ny / length * 0.5f + 0.5f,
                                                        nz / length * 0.5f + 0.5f,
                                                        a[3]} : a;
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Add)) {
-        for (int cidx = 0; cidx < 4; ++cidx) dst[cidx] = a[cidx] + b[cidx];
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Subtract)) {
-        for (int cidx = 0; cidx < 4; ++cidx) dst[cidx] = a[cidx] - b[cidx];
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Multiply)) {
-        for (int cidx = 0; cidx < 4; ++cidx) dst[cidx] = a[cidx] * b[cidx];
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Divide)) {
-        for (int cidx = 0; cidx < 4; ++cidx)
-          dst[cidx] = a[cidx] / std::max(std::fabs(b[cidx]), 1.0e-6f);
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Mix)) {
-        for (int cidx = 0; cidx < 4; ++cidx) dst[cidx] = a[cidx] + (b[cidx] - a[cidx]) * c[cidx];
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Clamp)) {
-        for (int cidx = 0; cidx < 4; ++cidx) dst[cidx] = std::clamp(a[cidx], b[cidx], c[cidx]);
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Dot)) {
-        float d = 0.0f;
-        for (int lane = 0; lane < vectorComponents; ++lane)
-          d += a[lane] * b[lane];
-        dst = {d, d, d, d};
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Normalized)) {
-        float squaredLength = 0.0f;
-        for (int lane = 0; lane < vectorComponents; ++lane)
-          squaredLength += a[lane] * a[lane];
-        const float length = std::sqrt(squaredLength);
-        dst = a;
-        if (length > 1.0e-6f)
-          for (int lane = 0; lane < vectorComponents; ++lane)
-            dst[lane] = a[lane] / length;
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Power)) {
-        for (int cidx = 0; cidx < 4; ++cidx)
-          dst[cidx] = std::pow(std::max(a[cidx], 0.0f), b[cidx]);
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::SafePower)) {
-        for (int cidx = 0; cidx < 4; ++cidx)
-          dst[cidx] = a[cidx] == 0.0f ? 0.0f :
-              std::copysign(std::pow(std::fabs(a[cidx]), b[cidx]), a[cidx]);
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Minimum)) {
-        for (int cidx = 0; cidx < 4; ++cidx) dst[cidx] = std::min(a[cidx], b[cidx]);
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Maximum)) {
-        for (int cidx = 0; cidx < 4; ++cidx) dst[cidx] = std::max(a[cidx], b[cidx]);
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Absolute)) {
-        for (int cidx = 0; cidx < 4; ++cidx) dst[cidx] = std::fabs(a[cidx]);
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::SquareRoot)) {
-        for (int cidx = 0; cidx < 4; ++cidx) dst[cidx] = std::sqrt(std::max(a[cidx], 0.0f));
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Sine)) {
-        for (int cidx = 0; cidx < 4; ++cidx) dst[cidx] = std::sin(a[cidx]);
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Cosine)) {
-        for (int cidx = 0; cidx < 4; ++cidx) dst[cidx] = std::cos(a[cidx]);
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Luminance)) {
-        const float l = a[0] * 0.2126f + a[1] * 0.7152f + a[2] * 0.0722f;
-        dst = {l, l, l, a[3]};
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Select)) {
-        dst = (a[0] >= 0.5f) ? b : c;
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Texcoord)) {
-        const bool secondSet = ic >= 0 ? c[0] == 1.0f : c[2] > 0.5f;
-        dst = {secondSet ? u1 : u, secondSet ? v1 : v, 0.0f, 1.0f};
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Floor)) {
-        for (int cidx = 0; cidx < 4; ++cidx) dst[cidx] = std::floor(a[cidx]);
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Ceil)) {
-        for (int cidx = 0; cidx < 4; ++cidx) dst[cidx] = std::ceil(a[cidx]);
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Fract)) {
-        for (int cidx = 0; cidx < 4; ++cidx) dst[cidx] = a[cidx] - std::floor(a[cidx]);
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Step)) {
-        for (int cidx = 0; cidx < 4; ++cidx) dst[cidx] = a[cidx] < b[cidx] ? 0.0f : 1.0f;
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Smoothstep)) {
-        for (int cidx = 0; cidx < 4; ++cidx) {
-          const float t = std::clamp((a[cidx] - b[cidx]) /
-                                         std::max(c[cidx] - b[cidx], 1.0e-6f),
-                                     0.0f, 1.0f);
-          dst[cidx] = t * t * (3.0f - 2.0f * t);
-        }
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Cross)) {
-        dst = {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
-               a[0] * b[1] - a[1] * b[0], a[3]};
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Length)) {
-        float squaredLength = 0.0f;
-        for (int lane = 0; lane < vectorComponents; ++lane)
-          squaredLength += a[lane] * a[lane];
-        const float l = std::sqrt(squaredLength);
-        dst = {l, l, l, l};
       } else if (op == static_cast<int>(MaterialXGraphOpCPU::Noise2D)) {
         const int channels=std::clamp(static_cast<int>(std::floor(c[3]+.5f)),1,4);
         dst={0,0,0,0};
@@ -1187,8 +1113,6 @@ std::array<float, 4> EvalCpuMaterialXGraph(
           dst[cidx] = a[cidx] > 0.0f ? 1.0f : (a[cidx] < 0.0f ? -1.0f : 0.0f);
       } else if (op == static_cast<int>(MaterialXGraphOpCPU::Round)) {
         for (int cidx = 0; cidx < 4; ++cidx) dst[cidx] = std::round(a[cidx]);
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Invert)) {
-        for (int cidx = 0; cidx < 4; ++cidx) dst[cidx] = 1.0f - a[cidx];
       } else if (op == static_cast<int>(MaterialXGraphOpCPU::Remap)) {
         for (int cidx = 0; cidx < 4; ++cidx) {
           const float t = (a[cidx] - b[cidx]) / std::max(c[cidx] - b[cidx], 1.0e-6f);
@@ -1217,13 +1141,6 @@ std::array<float, 4> EvalCpuMaterialXGraph(
         const float angle = scene.matGraph[p + 15] * 0.0174532925199433f;
         const float cs = std::cos(angle), sn = std::sin(angle);
         dst = {tx * cs - ty * sn, tx * sn + ty * cs, a[2], a[3]};
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Combine)) {
-        dst = {a[0], b[0], c[0], 1.0f};
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Extract)) {
-        const int lane = std::clamp(static_cast<int>(std::floor(b[0] + 0.5f)), 0, 3);
-        dst = {a[lane], a[lane], a[lane], a[lane]};
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Convert)) {
-        dst = a;
       } else if (op == static_cast<int>(MaterialXGraphOpCPU::Position)) {
         dst = position ? std::array<float, 4>{position[0], position[1], position[2], 1.0f}
                        : std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f};
@@ -1351,14 +1268,6 @@ std::array<float, 4> EvalCpuMaterialXGraph(
                           : c[cidx] * (b[cidx] / (1.0f - a[cidx])) +
                                 (1.0f - c[cidx]) * b[cidx];
         }
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::RampLR) ||
-                 op == static_cast<int>(MaterialXGraphOpCPU::RampTB)) {
-        const float coord = op == static_cast<int>(MaterialXGraphOpCPU::RampLR)
-                                ? (ic >= 0 ? c[0] : u)
-                                : (ic >= 0 ? c[1] : v);
-        const float t = std::clamp(coord, 0.0f, 1.0f);
-        for (int cidx = 0; cidx < 4; ++cidx)
-          dst[cidx] = a[cidx] + t * (b[cidx] - a[cidx]);
       } else if (op == static_cast<int>(MaterialXGraphOpCPU::SplitLR) ||
                  op == static_cast<int>(MaterialXGraphOpCPU::SplitTB)) {
         const auto coordValue = textureId >= 0 && textureId < count
@@ -1594,13 +1503,6 @@ std::array<float, 4> EvalCpuMaterialXGraph(
         }
         for (int lane = 0; lane < 4; ++lane)
           dst[lane] = b[lane] + c[lane] * (q[lane] - b[lane]);
-      } else if (op == static_cast<int>(MaterialXGraphOpCPU::Swizzle)) {
-        for (int cidx = 0; cidx < 4; ++cidx) {
-          const int selector = std::clamp(
-              static_cast<int>(std::floor(b[cidx] + 0.5f)), 0, 5);
-          dst[cidx] = selector < 4 ? a[selector]
-                                   : (selector == 5 ? 1.0f : 0.0f);
-        }
       } else dst = fallback(0);
   }
   return values[wanted];

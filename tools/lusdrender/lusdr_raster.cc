@@ -6,7 +6,10 @@
 #include <iostream>
 #include <utility>
 
-#include "../../examples/lusdview/vk/vk_renderer.hh"
+#include "renderer.hh"
+#ifdef HAVE_SHARED_VK_RASTER
+#include "vk/vk_renderer.hh"
+#endif
 #include "gpu_material_abi.h"
 #include "image-writer.hh"
 #include "light3d/math.h"
@@ -15,8 +18,9 @@
 namespace lusdr {
 
 namespace {
+#ifdef HAVE_SHARED_VK_RASTER
 
-bool supportsRasterGraph(const lusdview::MaterialXGraphRuntimeCPU& graph) {
+bool supportsVulkanRasterGraph(const lusdview::MaterialXGraphRuntimeCPU& graph) {
   using Op = lusdview::MaterialXGraphOpCPU;
   if (!graph.valid || graph.nodes.size() > LIGHTUSD_GPU_GRAPH_MAX_NODES) return false;
   std::set<int> images;
@@ -31,44 +35,69 @@ bool supportsRasterGraph(const lusdview::MaterialXGraphRuntimeCPU& graph) {
   return images.size() <= 8;
 }
 
+#endif
 }  // namespace
 
-bool RunSharedVulkanRaster(const Options& options,
+bool RunSharedRaster(const Options& options,
                            const std::vector<Vec3>& base_colors,
                            const std::vector<RTPreviewStats::MeshGeometry>& geometry,
                            const std::vector<ResolvedMat>& materials,
                            const std::vector<Texture>& textures,
                            const LightCache& lights, const CameraFrame& camera,
                            int height) {
+  const char* name = options.metal_raster ? "Metal" : "Vulkan";
+  std::unique_ptr<lusdview::Renderer> renderer;
+#ifdef HAVE_SHARED_METAL_RASTER
+  if (options.metal_raster) renderer = lusdview::CreateMetalRenderer();
+#endif
+#ifdef HAVE_SHARED_VK_RASTER
+  if (options.vulkan_raster) {
+    renderer = std::make_unique<lusdview::VulkanRenderer>();
+    if (options.vulkan_device >= 0) {
+      lusdview::RendererDevicePreference preference;
+      preference.vulkanDevice = std::to_string(options.vulkan_device);
+      renderer->setDevicePreference(preference);
+    }
+  }
+#endif
+  if (!renderer) return false;
   lusdview::DrawScene scene;
   if (!BuildSharedDrawScene(base_colors, geometry, materials, textures, lights,
                             options.input, &scene)) {
-    std::cerr << "No compatible geometry for Vulkan raster.\n";
+    std::cerr << "No compatible geometry for " << name << " raster.\n";
     return false;
   }
-  for (auto& material : scene.materials) {
-    if (material.materialXGraph.valid && !supportsRasterGraph(material.materialXGraph))
-      material.materialXGraph = {};
+#ifdef HAVE_SHARED_VK_RASTER
+  if (options.vulkan_raster) {
+    for (auto& material : scene.materials) {
+      if (material.materialXGraph.valid && !supportsVulkanRasterGraph(material.materialXGraph))
+        material.materialXGraph = {};
+    }
+  }
+#endif
+  if (options.metal_raster) {
+    // BuildSharedDrawScene uses the asset filename while resolving graph
+    // images. The diagnostic contract reports the material's USD prim path.
+    for (size_t i = 0; i < std::min(materials.size(), scene.materials.size()); ++i)
+      scene.materials[i].absPath = materials[i].material_path;
   }
   const int width = options.width;
-  lusdview::VulkanRenderer renderer;
-  if (options.vulkan_device >= 0) {
-    lusdview::RendererDevicePreference preference;
-    preference.vulkanDevice = std::to_string(options.vulkan_device);
-    renderer.setDevicePreference(preference);
-  }
-  renderer.setHeadlessSize(width, height);
+  renderer->setHeadlessSize(width, height);
   std::string error;
-  if (!renderer.init(nullptr, &error)) {
-    std::cerr << "Offscreen Vulkan raster unavailable: " << error << "\n";
+  if (!renderer->init(nullptr, &error)) {
+    std::cerr << "Offscreen " << name << " raster unavailable: " << error << "\n";
     return false;
   }
-  renderer.resizeViewport(width, height);
-  renderer.beginScene(scene.materials, static_cast<int>(scene.textures.size()));
+  renderer->resizeViewport(width, height);
+  renderer->beginScene(scene.materials, static_cast<int>(scene.textures.size()));
   for (size_t i = 0; i < scene.textures.size(); ++i)
-    renderer.uploadTexture(static_cast<int>(i), scene.textures[i]);
-  for (const auto& mesh : scene.meshes) renderer.appendMesh(mesh);
-  renderer.setLights(scene.lights, scene.meshes.size());
+    renderer->uploadTexture(static_cast<int>(i), scene.textures[i]);
+  for (const auto& mesh : scene.meshes) renderer->appendMesh(mesh);
+  renderer->setLights(scene.lights, scene.meshes.size());
+  if (!renderer->sceneUploadError().empty()) {
+    std::cerr << name << " scene upload failed: " << renderer->sceneUploadError() << "\n";
+    return false;
+  }
   const light3d::Vec3 eye{camera.origin.x, camera.origin.y, camera.origin.z};
   const light3d::Vec3 forward{camera.forward.x, camera.forward.y, camera.forward.z};
   const light3d::Vec3 up{camera.up.x, camera.up.y, camera.up.z};
@@ -89,12 +118,12 @@ bool RunSharedVulkanRaster(const Options& options,
   params.clearColor[1] = options.bg.y;
   params.clearColor[2] = options.bg.z;
   if (params.mode == lusdview::RenderMode::Albedo) params.clearColor[3] = 0.0f;
-  renderer.renderFrame(params);
-  renderer.presentOffscreen();
+  renderer->renderFrame(params);
+  renderer->presentOffscreen();
   std::vector<uint8_t> rgba;
   int capture_width = 0, capture_height = 0;
-  if (!renderer.captureViewport(&rgba, &capture_width, &capture_height)) {
-    std::cerr << "Vulkan raster readback failed.\n";
+  if (!renderer->captureViewport(&rgba, &capture_width, &capture_height)) {
+    std::cerr << name << " raster readback failed.\n";
     return false;
   }
   lightusd::Image image;
@@ -107,11 +136,11 @@ bool RunSharedVulkanRaster(const Options& options,
   write.format = lightusd::image::WriteImageFormat::Autodetect;
   const auto result = lightusd::image::WriteImageToFile(options.output, image, write);
   if (!result) {
-    std::cerr << "Vulkan raster image write failed: " << result.error() << "\n";
+    std::cerr << name << " raster image write failed: " << result.error() << "\n";
     return false;
   }
-  ReportGpuMaterialGraphs(materials, scene);
-  std::cerr << "backend: shared Vulkan raster (" << renderer.caps().gpu_name << ")\n";
+  if (options.vulkan_raster) ReportGpuMaterialGraphs(materials, scene);
+  std::cerr << "backend: shared " << name << " raster (" << renderer->caps().gpu_name << ")\n";
   return true;
 }
 

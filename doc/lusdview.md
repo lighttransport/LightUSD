@@ -105,14 +105,16 @@ Headless Metal renders both the viewport and ImGui composite into readable offsc
 textures without a Cocoa window. CPU ray tracing can upload its image to the
 Metal viewport through the common renderer interface.
 
-The initial Metal renderer supports indexed polygon meshes, material subsets,
+The Metal renderer supports indexed polygon meshes, material subsets,
 GPU instancing and per-instance colors/opacity, vertex colors, constant
-metallic/roughness/emissive materials, base-color RGBA8 textures (including sRGB
+metallic/roughness/emissive materials, RGBA8 material textures (including sRGB
 decode), live texture region updates/eviction, CPU-deformed vertex updates,
 world transforms, visibility, user clipping planes, wireframe, helper/selection
 lines, common debug AOVs, Retina presentation and screenshot readback. Shading
-uses a directional-light GGX preview; it does not yet match the full GL/Vulkan
-lighting and MaterialX pipelines. Points/curves/volumes, Metal ray tracing,
+uses a directional-light GGX preview. The shared Metal surface evaluator
+handles bounded MaterialX graphs for base color, metallic, roughness, opacity,
+and emission. OpenGL is deprecated on macOS and remains available through
+`--backend gl`. Points/curves/volumes, Metal ray tracing,
 GPU skinning, advanced texture semantics, mipmapped filtering and sorted/OIT
 transparency are not implemented. Alpha blending currently follows draw order.
 The backend reports these GPU features as unavailable.

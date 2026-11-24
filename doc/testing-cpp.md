@@ -734,9 +734,10 @@ for configuration, CLI screenshots and current feature limits.
 
 The [renderer comparison MCP guide](../tools/render_compare/README.md) lists
 the supported native capture paths and how to compare their outputs. The
-`example-lusdquicklook-material-compare-*` checks require the selected GPU
-backend to execute the typed MaterialX swizzle and verify the captured
-albedo. `ld3d12view-materialx-graph-warp` exercises the same graph through the
+`example-lusdquicklook-material-compare-*` checks require the selected backend
+to execute the typed MaterialX swizzle and verify the captured albedo.
+The macOS `*-metal-material-compare` checks cover `lusdview`, `lusdrender`,
+and `lmetalview` through the same MCP workflow. `ld3d12view-materialx-graph-warp` exercises the same graph through the
 offscreen D3D12 path with the debug layer when available.
 
 ## Regression Test Procedure

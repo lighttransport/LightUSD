@@ -774,6 +774,7 @@ struct Options {
   float rt_lod_full_px{64.0f};     // -rtLodFullPx
   float rt_lod_cull_px{2.0f};      // -rtLodCullPx
   bool vulkan{false};              // -vk: use Vulkan backend
+  bool metal_raster{false};        // -metal: shared offscreen Metal raster
   bool vulkan_raster{false};       // -vkRaster: shared offscreen Vulkan raster
   bool vulkan_rt{false};           // -vkr: use Vulkan ray tracing backend
   // -referenceCameraLight: ignore authored lights and use only the

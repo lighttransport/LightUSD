@@ -20,7 +20,7 @@
 
 #include "budget.hh"
 
-#ifdef LUSDQUICKLOOK_HAVE_VULKAN
+#ifdef LUSDQUICKLOOK_HAVE_SHARED_RASTER
 #include "gpu_scene.hh"
 #endif
 
@@ -103,9 +103,9 @@ struct QlMaterial {
   QlVec<float> graph_rows;
   std::array<int, 4> graph_images{{-1, -1, -1, -1}};
 
-#ifdef LUSDQUICKLOOK_HAVE_VULKAN
-  std::shared_ptr<const lusdview::MaterialXGraphRuntimeCPU> vk_graph;
-  lightusd::tydra::RealtimePbrMaterial vk_pbr;
+#ifdef LUSDQUICKLOOK_HAVE_SHARED_RASTER
+  std::shared_ptr<const lusdview::MaterialXGraphRuntimeCPU> raster_graph;
+  lightusd::tydra::RealtimePbrMaterial raster_pbr;
 #endif
 
   bool needs_tangents() const { return normal_tex >= 0; }

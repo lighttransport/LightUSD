@@ -682,6 +682,10 @@ class Renderer {
   // Must be called after ImGui::Render().
   virtual void present() = 0;
 
+  // Flush a frame recorded by an offscreen renderer. Synchronous backends
+  // complete it in renderFrame().
+  virtual void presentOffscreen() {}
+
 #if defined(LUSDVIEW_ENABLE_GL_THREAD)
   // --- Experimental threaded GL rendering (LUSDVIEW_ENABLE_GL_THREAD) ---
   // Threaded composite: like present() but renders the supplied (deep-copied) ImGui

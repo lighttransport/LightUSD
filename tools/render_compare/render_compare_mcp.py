@@ -15,9 +15,10 @@ import sys
 import uuid
 
 BACKENDS = {
-    "lusdview": ("gl", "vk", "vkr", "hip"),
-    "lusdrender": ("cpu", "vk", "vkraster", "vkr", "hip", "d3d11"),
-    "lusdquicklook": ("cpu", "gl", "vk"),
+    "lusdview": ("gl", "vk", "vkr", "hip", "metal"),
+    "lusdrender": ("cpu", "vk", "vkraster", "vkr", "hip", "d3d11", "metal"),
+    "lusdquicklook": ("cpu", "gl", "vk", "metal"),
+    "lmetalview": ("metal",),
     "ld3d12view": ("d3d12", "warp"),
 }
 
@@ -58,7 +59,9 @@ TOOLS = [
 
 
 def host_backends(app):
-    omitted = ("hip",) if os.name == "nt" else ("d3d11", "d3d12", "warp")
+    if sys.platform == "darwin":
+        return tuple(backend for backend in BACKENDS[app] if backend in ("cpu", "metal"))
+    omitted = ("hip", "metal") if os.name == "nt" else ("d3d11", "d3d12", "warp", "metal")
     return tuple(backend for backend in BACKENDS[app] if backend not in omitted)
 
 
@@ -89,11 +92,12 @@ def native_args(app, backend, spec, output):
     width, height = str(spec["width"]), str(spec["height"])
     size = f"{width}x{height}"
     if app == "lusdview":
+        native_backend = {"hip": "gl", "vkr": "vk"}.get(backend, backend)
         args = [scene, "--size", size, "--frames", "1", "--screenshot", str(output),
-                "--backend", "gl" if backend in ("gl", "hip") else "vk",
+                "--backend", native_backend,
                 "--render-report", str(output.with_name("native-report.json")),
                 "--no-grid", "--no-axes", "--no-skeleton"]
-        if backend in ("vk", "vkr"):
+        if backend in ("vk", "vkr", "metal"):
             args += ["--headless"]
         if backend == "vkr":
             args += ["--rt"]
@@ -106,13 +110,14 @@ def native_args(app, backend, spec, output):
         return args + (["--camera", camera] if camera is not None else []) + (
             ["--time", str(time)] if time is not None else [])
     if app == "lusdrender":
-        if mode != "shaded" and (backend not in ("vkr", "vkraster") or mode != "albedo"):
-            raise ValueError("lusdrender exposes shaded captures and the Vulkan RT albedo AOV")
+        if mode != "shaded" and (backend not in ("vkr", "vkraster", "metal") or mode != "albedo"):
+            raise ValueError("lusdrender exposes shaded captures and albedo on Metal and supported Vulkan paths")
         args = [scene, str(output), "-w", width, "-height", height, "-stats"]
         args += {
             "cpu": [], "vk": ["-vk"], "vkraster": ["-vkRaster"],
             "vkr": ["-vkr", "-gpuShade", "preview"],
             "hip": ["-hip", "-gpuShade", "preview"], "d3d11": ["-d3d"],
+            "metal": ["-metal"],
         }[backend]
         if mode == "albedo":
             args += ["-rtDebugAov", "base"]
@@ -123,6 +128,14 @@ def native_args(app, backend, spec, output):
     if app == "lusdquicklook":
         args = [scene, "--screenshot", str(output), "--size", size, "--frames", "8",
                 "--backend", backend, "--shading-mode", mode, "--verbose"]
+        return args + (["--camera", camera] if camera is not None else []) + (
+            ["--time", str(time)] if time is not None else [])
+    if app == "lmetalview":
+        if mode not in ("shaded", "albedo"):
+            raise ValueError("lmetalview exposes shaded and albedo captures")
+        args = [scene, "--headless", "--size", size, "--screenshot", str(output), "--no-grid"]
+        if mode == "albedo":
+            args += ["--material-aov", mode, "--no-background"]
         return args + (["--camera", camera] if camera is not None else []) + (
             ["--time", str(time)] if time is not None else [])
     if camera is not None and (not camera.isascii() or not camera.isdecimal()):
@@ -141,6 +154,9 @@ def capture_backend(app, requested, log):
     if app == "lusdquicklook":
         hits = re.findall(r"\[lusdquicklook\] renderer: (\w+) \((.*)\)", log)
         return hits[-1] if hits else (None, None)
+    if app == "lmetalview":
+        found = re.search(r"lmetalview: renderer: metal \((.*)\)", log)
+        return ("metal", found[1]) if found else (None, None)
     if app == "ld3d12view":
         found = re.search(r'ld3d12view: adapter "([^"]+)"', log)
         if found:
@@ -157,6 +173,8 @@ def capture_backend(app, requested, log):
             name, device = found.groups()
             if "opengl" in name.lower() or name == "GL":
                 return "gl", device
+            if name == "Metal":
+                return "metal", device
             if "vulkan" in name.lower():
                 caps = re.findall(r"backend=vulkan [^\r\n]*?\brt=(\S+)", log)
                 if caps:
@@ -168,6 +186,7 @@ def capture_backend(app, requested, log):
     patterns = {
         "vk": r"Vulkan device: ([^\r\n]+)",
         "vkr": r"Vulkan device: ([^\r\n]+)",
+        "metal": r"backend: shared Metal raster \((.*)\)",
         "vkraster": r"backend: shared Vulkan raster \((.*)\)",
         "hip": r"(?:HIP device: |HIP device\[\d+\]: )([^\r\n]+)",
         "d3d11": r"Direct3D 11 device: ([^\r\n]+)",
@@ -199,10 +218,10 @@ def read_float_aov(path, dimensions):
         return values
 
 
-def material_encoding(backend, linear_aov):
+def material_encoding(backend, linear_aov, mode):
     if linear_aov:
         return "linear-f32"
-    if backend in ("vk", "vkr", "vkraster"):
+    if backend in ("vk", "vkr", "vkraster") or (backend == "metal" and mode != "albedo"):
         return "linear-u8"
     return "srgb-u8"
 
@@ -288,9 +307,9 @@ class CaptureServer:
                         image=str(output), log=str(log_path), materials=materials,
                         linear_aov=str(linear) if linear.is_file() else None)
         if spec["mode"] != "shaded":
-            manifest["encoding"] = material_encoding(backend, manifest["linear_aov"])
-            manifest["foreground_alpha"] = (backend == "vkraster" or app == "ld3d12view"
-                                             or (app == "lusdquicklook" and backend in ("gl", "vk")))
+            manifest["encoding"] = material_encoding(backend, manifest["linear_aov"], spec["mode"])
+            manifest["foreground_alpha"] = (backend in ("vkraster", "metal") or app == "ld3d12view"
+                                             or app == "lusdquicklook")
         (directory / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         return manifest
 

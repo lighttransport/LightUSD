@@ -131,8 +131,10 @@ if(NOT APPLE AND ((LIGHTUSD_BUILD_QUICKLOOK AND LUSDQUICKLOOK_WITH_VULKAN)
     target_compile_definitions(lightusd_vulkan_preview INTERFACE LUSDVIEW_ENABLE_GL_THREAD=1)
   endif()
   if(TARGET lusdrender AND LUSDRENDER_WITH_VULKAN)
-    target_sources(lusdrender PRIVATE
-        ${PROJECT_SOURCE_DIR}/tools/lusdrender/lusdr_vk_raster.cc)
+    if(NOT TARGET lightusd_metal_preview)
+      target_sources(lusdrender PRIVATE
+          ${PROJECT_SOURCE_DIR}/tools/lusdrender/lusdr_raster.cc)
+    endif()
     target_compile_definitions(lusdrender PRIVATE HAVE_SHARED_VK_RASTER=1)
     target_link_libraries(lusdrender lightusd_vulkan_preview)
   endif()

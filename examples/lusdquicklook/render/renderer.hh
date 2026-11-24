@@ -108,6 +108,9 @@ std::unique_ptr<Renderer> CreateGlRenderer(int width, int height,
                                            GlProbeResult* probe,
                                            std::string* err);
 
+#ifdef LUSDQUICKLOOK_HAVE_METAL
+std::unique_ptr<Renderer> CreateMetalRenderer(uint64_t gpu_budget);
+#endif
 #ifdef LUSDQUICKLOOK_HAVE_VULKAN
 std::unique_ptr<Renderer> CreateVulkanRenderer(uint64_t gpu_budget);
 #endif

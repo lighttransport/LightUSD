@@ -4,7 +4,10 @@
 #include <algorithm>
 #include <cstring>
 
-#include "../../lusdview/vk/vk_renderer.hh"
+#include "../../lusdview/renderer.hh"
+#ifdef LUSDQUICKLOOK_HAVE_VULKAN
+#include "vk/vk_renderer.hh"
+#endif
 #include "light3d/math.h"
 #include "lightrt_mtlx_bridge.hh"
 
@@ -47,10 +50,10 @@ DrawMaterialCPU convertMaterial(const QlMaterial& src) {
   dst.metallicChannel = src.metallic_channel;
   dst.opacityChannel = src.opacity_channel;
   dst.hasOpenPBRSurface = src.openpbr;
-  if (src.vk_graph) dst.materialXGraph = *src.vk_graph;
+  if (src.raster_graph) dst.materialXGraph = *src.raster_graph;
   if (src.openpbr) {
     dst.hasLightRtOpenPBR = true;
-    dst.lightRtOpenPBR = src.vk_pbr;
+    dst.lightRtOpenPBR = src.raster_pbr;
     auto& pbr = dst.lightRtOpenPBR;
     if (dst.baseColorTex >= 0) std::fill_n(pbr.baseColor, 3, 1.0f);
     if (dst.emissiveTex >= 0) std::fill_n(pbr.emissionColor, 3, 1.0f);
@@ -63,18 +66,20 @@ DrawMaterialCPU convertMaterial(const QlMaterial& src) {
   return dst;
 }
 
-class VkRasterRenderer final : public Renderer {
+class SharedRasterRenderer final : public Renderer {
  public:
-  explicit VkRasterRenderer(uint64_t gpu_budget) : gpu_budget_(gpu_budget) {}
+  SharedRasterRenderer(std::unique_ptr<lusdview::Renderer> renderer,
+                       const char* name, uint64_t gpu_budget)
+      : renderer_(std::move(renderer)), name_(name), gpu_budget_(gpu_budget) {}
 
   bool Init(int width, int height, const RenderSettings& settings,
             std::string* error) override {
     width_ = width;
     height_ = height;
     settings_ = settings;
-    renderer_.setHeadlessSize(width, height);
-    if (!renderer_.init(nullptr, error)) return false;
-    renderer_.resizeViewport(width, height);
+    renderer_->setHeadlessSize(width, height);
+    if (!renderer_->init(nullptr, error)) return false;
+    renderer_->resizeViewport(width, height);
     return true;
   }
 
@@ -82,12 +87,14 @@ class VkRasterRenderer final : public Renderer {
     if (width == width_ && height == height_) return;
     width_ = width;
     height_ = height;
-    renderer_.resizeViewport(width, height);
+    renderer_->resizeViewport(width, height);
     dirty_ = true;
   }
 
   void SetScene(const QlScene* scene) override {
     scene_ = scene;
+    error_.clear();
+    renderer_->clearSceneUploadError();
     resources_ready_ = false;
     dirty_ = true;
   }
@@ -97,7 +104,7 @@ class VkRasterRenderer final : public Renderer {
     const auto frame_bytes = uint64_t(width_) * uint64_t(height_) * 32u;
     const auto scene_bytes = scene_->ByteSize();
     if (scene_bytes > gpu_budget_ || frame_bytes > gpu_budget_ - scene_bytes) {
-      error_ = "scene exceeds Vulkan preview budget";
+      error_ = std::string("scene exceeds ") + name_ + " preview budget";
       return;
     }
     if (!resources_ready_) {
@@ -127,8 +134,9 @@ class VkRasterRenderer final : public Renderer {
       }
       mesh.indices.assign(src.indices.begin(), src.indices.end());
       mesh.submeshes.push_back({0, uint32_t(mesh.indices.size()), src.material_id});
-      renderer_.appendMesh(mesh);
+      renderer_->appendMesh(mesh);
     }
+    if (!renderer_->sceneUploadError().empty()) error_ = renderer_->sceneUploadError();
     dirty_ = true;
   }
 
@@ -169,11 +177,11 @@ class VkRasterRenderer final : public Renderer {
     if (settings_.capture_foreground) std::fill_n(params.clearColor, 4, 0.0f);
     params.exposure = settings_.exposure;
     std::copy_n(eye, 3, params.cameraPos);
-    renderer_.renderFrame(params);
-    renderer_.presentOffscreen();
+    renderer_->renderFrame(params);
+    renderer_->presentOffscreen();
     int w = 0, h = 0;
-    if (!renderer_.captureViewport(&rgba_, &w, &h) || w != width_ || h != height_) {
-      error_ = "Vulkan viewport readback failed";
+    if (!renderer_->captureViewport(&rgba_, &w, &h) || w != width_ || h != height_) {
+      error_ = std::string(name_) + " viewport readback failed";
       status.device_lost = true;
       status.error = error_;
       return status;
@@ -193,15 +201,15 @@ class VkRasterRenderer final : public Renderer {
   const uint32_t* Pixels() const override { return pixels_.data(); }
   int width() const override { return width_; }
   int height() const override { return height_; }
-  const char* Name() const override { return "vk"; }
-  const char* DeviceName() const override { return renderer_.caps().gpu_name.c_str(); }
+  const char* Name() const override { return name_; }
+  const char* DeviceName() const override { return renderer_->caps().gpu_name.c_str(); }
 
  private:
   void UploadResources() {
     std::vector<DrawMaterialCPU> materials;
     materials.reserve(scene_->materials.size());
     for (const auto& material : scene_->materials) materials.push_back(convertMaterial(material));
-    renderer_.beginScene(materials, static_cast<int>(scene_->textures.size()));
+    renderer_->beginScene(materials, static_cast<int>(scene_->textures.size()));
     for (size_t i = 0; i < scene_->textures.size(); ++i) {
       const auto& src = scene_->textures[i];
       if (!src.valid()) continue;
@@ -211,7 +219,7 @@ class VkRasterRenderer final : public Renderer {
       texture.image.channels = 4;
       texture.image.data.assign(src.rgba.begin(), src.rgba.end());
       texture.srgb = src.srgb;
-      renderer_.uploadTexture(static_cast<int>(i), texture);
+      renderer_->uploadTexture(static_cast<int>(i), texture);
     }
     std::vector<lusdview::DrawLightCPU> lights;
     for (const auto& src : scene_->lights) {
@@ -226,10 +234,11 @@ class VkRasterRenderer final : public Renderer {
         light.normalizedColor[lane] = light.effectiveColor[lane] = src.color[lane] * src.intensity;
       lights.push_back(light);
     }
-    renderer_.setLights(lights, scene_->meshes.size());
+    renderer_->setLights(lights, scene_->meshes.size());
   }
 
-  lusdview::VulkanRenderer renderer_;
+  std::unique_ptr<lusdview::Renderer> renderer_;
+  const char* const name_;
   const QlScene* scene_ = nullptr;
   const uint64_t gpu_budget_;
   OrbitCamera camera_;
@@ -244,8 +253,18 @@ class VkRasterRenderer final : public Renderer {
 
 }  // namespace
 
+#ifdef LUSDQUICKLOOK_HAVE_VULKAN
 std::unique_ptr<Renderer> CreateVulkanRenderer(uint64_t gpu_budget) {
-  return std::make_unique<VkRasterRenderer>(gpu_budget);
+  return std::make_unique<SharedRasterRenderer>(
+      std::make_unique<lusdview::VulkanRenderer>(), "vk", gpu_budget);
 }
+#endif
+
+#ifdef LUSDQUICKLOOK_HAVE_METAL
+std::unique_ptr<Renderer> CreateMetalRenderer(uint64_t gpu_budget) {
+  return std::make_unique<SharedRasterRenderer>(
+      lusdview::CreateMetalRenderer(), "metal", gpu_budget);
+}
+#endif
 
 }  // namespace lusdql

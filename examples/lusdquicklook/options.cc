@@ -75,7 +75,7 @@ const char* UsageText() {
       "  --max-gpu-mem <MB>      GL GPU residency cap (default 512)\n"
       "  --camera NAME           use an authored camera name or path\n"
       "  --time CODE             evaluate the scene at a USD time code\n"
-      "  --backend auto|cpu|gl|vk   renderer selection (default auto)\n"
+      "  --backend auto|cpu|metal|vk|gl   renderer selection (default auto)\n"
       "  --spp <N>               progressive sample target (default 16)\n"
       "  --threads <N>           worker threads (default 4 UI / 8 headless)\n"
       "  --no-shadows            disable shadow rays\n"
@@ -172,7 +172,7 @@ bool ParseOptions(int argc, char** argv, Options* opts, bool* want_help,
     } else if (a == "--backend") {
       const char* v = Value(argc, argv, &i);
       if (!v) {
-        *err = "--backend requires auto|cpu|gl|vk";
+        *err = "--backend requires auto|cpu|metal|vk|gl";
         return false;
       }
       const std::string b = v;
@@ -182,6 +182,13 @@ bool ParseOptions(int argc, char** argv, Options* opts, bool* want_help,
         opts->backend = BackendChoice::Cpu;
       } else if (b == "gl") {
         opts->backend = BackendChoice::Gl;
+      } else if (b == "metal") {
+#ifdef LUSDQUICKLOOK_HAVE_METAL
+        opts->backend = BackendChoice::Metal;
+#else
+        *err = "Metal backend was not built";
+        return false;
+#endif
       } else if (b == "vk" || b == "vulkan") {
 #if defined(LUSDQUICKLOOK_HAVE_VULKAN)
         opts->backend = BackendChoice::Vulkan;
@@ -190,7 +197,7 @@ bool ParseOptions(int argc, char** argv, Options* opts, bool* want_help,
         return false;
 #endif
       } else {
-        *err = "--backend must be one of: auto, cpu, gl, vk";
+        *err = "--backend must be one of: auto, cpu, metal, vk, gl";
         return false;
       }
     } else if (a == "--spp") {

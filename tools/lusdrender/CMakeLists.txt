@@ -421,6 +421,13 @@ if(TARGET lightusd_gpu_rt_common)
       ${PROJECT_SOURCE_DIR}/examples/common)
 endif()
 
+include(${PROJECT_SOURCE_DIR}/examples/lusdview/metal/offscreen.cmake)
+if(TARGET lightusd_metal_preview)
+  target_sources(lusdrender PRIVATE lusdr_raster.cc)
+  target_compile_definitions(lusdrender PRIVATE HAVE_SHARED_METAL_RASTER=1)
+  target_link_libraries(lusdrender lightusd_metal_preview)
+endif()
+
 # --- LightRT Direct3D 11 backend (Windows only) ----------------------------
 # A D3D11 compute trace path mirroring the Vulkan one (the trace shader is
 # decompiled from the Vulkan SPIR-V via SPIRV-Cross). d3d11 + d3dcompiler +

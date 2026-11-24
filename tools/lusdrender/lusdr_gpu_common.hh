@@ -169,8 +169,8 @@ bool ShadeAndWriteGaussianImage(
 void ReportGpuMaterialGraphs(const std::vector<ResolvedMat>& materials,
                              const lusdview::DrawScene& scene);
 
-#ifdef HAVE_SHARED_VK_RASTER
-bool RunSharedVulkanRaster(const Options& options,
+#if defined(HAVE_SHARED_VK_RASTER) || defined(HAVE_SHARED_METAL_RASTER)
+bool RunSharedRaster(const Options& options,
                            const std::vector<Vec3>& base_colors,
                            const std::vector<RTPreviewStats::MeshGeometry>& geometry,
                            const std::vector<ResolvedMat>& materials,

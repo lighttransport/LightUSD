@@ -779,7 +779,7 @@ if(LUSDVIEW_WITH_METAL)
       COMPILE_OPTIONS "-fno-objc-arc")
   target_compile_definitions(${EXAMPLE_TARGET} PRIVATE HAVE_METAL=1)
   target_include_directories(${EXAMPLE_TARGET} SYSTEM PRIVATE ${COMMON_DIR}/metalcpp)
-  target_link_libraries(${EXAMPLE_TARGET} PRIVATE
+  target_link_libraries(${EXAMPLE_TARGET} PRIVATE lightusd_render_material
       "-framework Metal" "-framework QuartzCore" "-framework Cocoa" "-framework Foundation")
   if(LIGHTUSD_BUILD_TESTS)
     add_executable(lusdview_metal_renderer_test
@@ -793,7 +793,7 @@ if(LUSDVIEW_WITH_METAL)
     target_include_directories(lusdview_metal_renderer_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/src
         ${PROJECT_SOURCE_DIR}/src/external ${COMMON_DIR} ${COMMON_DIR}/imgui)
-    target_link_libraries(lusdview_metal_renderer_test PRIVATE glfw
+    target_link_libraries(lusdview_metal_renderer_test PRIVATE glfw lightusd_render_material
         "-framework Metal" "-framework QuartzCore" "-framework Cocoa" "-framework Foundation")
     set_target_properties(lusdview_metal_renderer_test PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
@@ -860,6 +860,7 @@ target_compile_definitions(${EXAMPLE_TARGET} PRIVATE
     LUSDVIEW_RT_PTEXTURE_IMAGE_CAP=${LUSDVIEW_RT_PTEXTURE_IMAGE_CAP})
 target_link_libraries(${EXAMPLE_TARGET} PRIVATE ${CMAKE_DL_LIBS})
 if(UNIX)
+  find_package(Threads REQUIRED)
   target_link_libraries(${EXAMPLE_TARGET} PRIVATE Threads::Threads)
 elseif(WIN32)
   target_link_libraries(${EXAMPLE_TARGET} PRIVATE ws2_32)  # civetweb Winsock

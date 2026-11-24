@@ -15,11 +15,13 @@
 // transmission. Subsurface/thin-film/anisotropy are intentionally not evaluated
 // in this preview.
 import Foundation
+import LMV
 
 enum Shaders {
-    static let source = #"""
+    static let source = """
 #include <metal_stdlib>
 using namespace metal;
+""" + "\n" + String(cString: lmv_metal_material_shader()) + #"""
 
 // ---------------------------------------------------------------------------
 // Layout shared with Swift (Types.swift) and the C core (core/lmv.h)
@@ -510,7 +512,12 @@ fragment float4 meshFragment(VSOut in [[stage_in]],
                              texture2d_array<float> arr5 [[texture(14)]],
                              texture2d_array<float> arr6 [[texture(15)]],
                              constant int* udimLut [[buffer(5)]],
-                             constant float4* ptexRects [[buffer(6)]]) {
+                             constant float4* ptexRects [[buffer(6)]],
+                             const device float* graphRows [[buffer(7)]],
+                             texture2d<float> graph0 [[texture(16)]],
+                             texture2d<float> graph1 [[texture(17)]],
+                             texture2d<float> graph2 [[texture(18)]],
+                             texture2d<float> graph3 [[texture(19)]]) {
   float3 n = normalize(in.normal);
   if (!frontFacing) n = -n;
   const float3 v = normalize(frame.cameraPos.xyz - in.worldPos);
@@ -574,13 +581,12 @@ fragment float4 meshFragment(VSOut in [[stage_in]],
                   n * nrmSample.z);
   }
 
-  float3 baseColor = mat.baseColor.rgb * in.color.rgb;
+  float3 baseColor = mat.baseColor.rgb;
   if (mat.slots[0].meta.w != 0) {
     const float3 rgb =
         mat.slots[0].meta.y != 0 ? srgbToLinear(s0.rgb) : s0.rgb;
     baseColor *= rgb;
   }
-  baseColor *= mat.baseColor.w;
 
   float metalness = mat.p0.x;
   if (mat.slots[1].meta.w != 0) {
@@ -590,23 +596,31 @@ fragment float4 meshFragment(VSOut in [[stage_in]],
   if (mat.slots[2].meta.w != 0) {
     roughness = channelValue(s2, mat.slots[2].meta.z);
   }
-  roughness = clamp(roughness, 0.02f, 1.0f);
-  metalness = saturatef(metalness);
 
   float alpha = mat.p1.w;
   if (mat.slots[5].meta.w != 0) {
     alpha *= channelValue(s5, mat.slots[5].meta.z);
   }
+  float3 emission = mat.emission.rgb;
+  if (mat.slots[4].meta.w != 0) {
+    const float3 rgb = mat.slots[4].meta.y != 0 ? srgbToLinear(s4.rgb) : s4.rgb;
+    emission *= rgb;
+  }
+
+  ApplyMetalRasterGraph(in.uv, in.uv1, baseColor, metalness, roughness,
+                        alpha, emission GRAPH_ROW_ARG GRAPH_TEXTURE_ARGS);
+  baseColor *= in.color.rgb;
+  emission *= mat.emission.w;
+  roughness = clamp(roughness, 0.02f, 1.0f);
+  metalness = saturatef(metalness);
   alpha *= in.color.a;
   const int alphaMode = int(mat.p2.x + 0.5f);
   if (alphaMode == 1 && alpha < mat.p2.y) discard_fragment();
   if (alphaMode == 0) alpha = 1.0f;
 
-  float3 emission = mat.emission.rgb * mat.emission.w;
-  if (mat.slots[4].meta.w != 0) {
-    const float3 rgb = mat.slots[4].meta.y != 0 ? srgbToLinear(s4.rgb) : s4.rgb;
-    emission *= rgb;
-  }
+  if (frame.toneParams.y > 0.5f)
+    return float4(linearToSrgb(clamp(baseColor, 0.0f, 1.0f)), alpha);
+  baseColor *= mat.baseColor.w;
 
   const float nDotV = max(saturatef(dot(n, v)), 1e-4f);
   float3 f0 = mix(float3(0.04f) * mat.specular.w, baseColor, metalness) *

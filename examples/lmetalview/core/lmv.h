@@ -349,10 +349,27 @@ typedef struct lmv_material_view {
 lmv_status lmv_scene_material(const lmv_scene* scene, uint32_t index,
                               lmv_material_view* out);
 
-#ifdef _WIN32
-/* Borrowed surface graph for the native D3D12 renderer. */
+#if defined(_WIN32) || defined(__APPLE__)
+/* Borrowed surface graph for native GPU renderers. */
 const char* lmv_scene_material_surface_graph(const lmv_scene* scene,
                                              uint32_t index);
+#endif
+
+#ifdef __APPLE__
+typedef struct lmv_metal_materials lmv_metal_materials;
+typedef struct lmv_metal_graph_view {
+  const float* rows;
+  size_t row_count;
+  int32_t images[4];
+  const char* reason;
+} lmv_metal_graph_view;
+
+lmv_metal_materials* lmv_metal_materials_create(const lmv_scene* scene);
+void lmv_metal_materials_destroy(lmv_metal_materials* materials);
+/* Results borrow storage from materials until the next compile or destroy. */
+void lmv_metal_material_compile(lmv_metal_materials* materials, uint32_t index,
+                                lmv_metal_graph_view* out);
+const char* lmv_metal_material_shader(void);
 #endif
 
 /* ------------------------------------------------------------------------- */

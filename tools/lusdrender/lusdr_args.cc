@@ -266,6 +266,7 @@ void PrintUsage(const char *prog) {
       << "  -streamIdleMs <ms>     Input-quiet time before the lossless refine\n"
       << "                         frame is rendered (default 320).\n"
       << "  -vk                   Use the Vulkan compute intersection backend.\n"
+      << "  -metal                Use the shared offscreen Metal raster backend (macOS).\n"
       << "  -vkRaster             Use the shared offscreen Vulkan raster backend.\n"
       << "  -vkr                  Use the Vulkan ray-tracing backend.\n"
       << "  -distantSolidAngle    Scale unnormalized DistantLights by their cone's solid\n"
@@ -1037,6 +1038,15 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
       opt->backend_explicit = true;
 #endif
     }
+    OPT_MATCH(a == "-metal" || a == "--metal") {
+#ifndef HAVE_SHARED_METAL_RASTER
+      std::cerr << "Metal raster was not built. Enable LIGHTUSD_WITH_METAL_RASTER on macOS.\n";
+      return false;
+#else
+      opt->metal_raster = true;
+      opt->backend_explicit = true;
+#endif
+    }
     OPT_MATCH(a == "-distantSolidAngle" || a == "--distantSolidAngle") {
       opt->distant_solid_angle = true;
     }
@@ -1295,6 +1305,7 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
   }
   if (!opt->mtlx_file.empty() &&
       (opt->vulkan || opt->vulkan_rt || opt->vulkan_instanced || opt->use_d3d ||
+       opt->metal_raster ||
        opt->cuda || opt->hip)) {
     std::cerr << "--mtlx validation mode currently uses the CPU renderer only.\n";
     return false;
@@ -1320,6 +1331,14 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
   if (opt->mtlx_file.empty()) {
     opt->input = positional[0];
     opt->output = positional.size() > 1 ? positional[1] : std::string();
+  }
+  if (opt->metal_raster && (opt->vulkan || opt->vulkan_rt || opt->use_d3d ||
+      opt->hip || opt->cuda || opt->path_trace || opt->rt_preview ||
+      opt->aov_explicit || opt->diagnostic_emission ||
+      opt->diagnostic_material != MaterialDiagnostic::None ||
+      (opt->rt_debug_aov != 0 && opt->rt_debug_aov != 14))) {
+    std::cerr << "-metal supports shaded and base-color raster captures.\n";
+    return false;
   }
   if (opt->vulkan_raster && (opt->vulkan_rt || opt->hip || opt->cuda ||
       opt->use_d3d || opt->path_trace ||

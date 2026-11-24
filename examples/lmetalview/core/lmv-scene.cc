@@ -209,7 +209,7 @@ struct DrawData {
 };
 
 struct MaterialData {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
   std::string surface_graph;
 #endif
   std::string name;
@@ -1982,7 +1982,7 @@ void BuildMaterialData(lightusd_render_scene* scene, int32_t material_id,
   out->double_sided = info.double_sided;
   out->default_fallback = info.default_fallback;
   out->alpha_cutoff = info.alpha_cutoff;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
   if (info.shader_type == 2) {
     size_t size = 0;
     lightusd_render_material_nodegraph_copy(scene, material_id, 0, nullptr, 0,
@@ -4862,7 +4862,7 @@ lmv_status lmv_scene_draw(const lmv_scene* scene, uint32_t index,
   return LMV_OK;
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 const char* lmv_scene_material_surface_graph(const lmv_scene* scene,
                                              uint32_t index) {
   if (!scene || index >= scene->data.materials.size()) return "";

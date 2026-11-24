@@ -95,7 +95,9 @@ extern "C" {
 #include "lusdr_context.hh"
 #include "lusdr_generated.hh"
 #include "lusdr_rt_lod.hh"
-#if defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_HIP) || defined(HAVE_CUDA_RT)
+#if defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_HIP) || defined(HAVE_CUDA_RT) || \
+    defined(HAVE_SHARED_METAL_RASTER)
+#define LUSDR_HAVE_GPU_RENDERING
 #include "lusdr_gpu_common.hh"  // GpuInstancedScene, RunVulkanLightRTInstanced
 #endif
 
@@ -366,7 +368,7 @@ lightusd::Image MakeBlankImage(const Options &opt, int height) {
   return img;
 }
 
-#if defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_HIP) || defined(HAVE_CUDA_RT)
+#ifdef LUSDR_HAVE_GPU_RENDERING
 // GPU triangle backends share the CPU LightRT curve tessellator. This must not
 // be Vulkan-only: HIP/ROCm and D3D11 use the same bounded triangle fallback for
 // round curves when no analytic curve primitive is exposed by their API.
@@ -846,6 +848,7 @@ static void ApplyLargeSceneProfile(Options *opt) {
             << " resolved: backend="
             << (opt->vulkan_instanced ? "vkr+vkInstanced"
                 : opt->vulkan_rt ? "vkr"
+                : opt->metal_raster ? "metal"
                 : opt->vulkan ? "vk"
                 : opt->hip ? "hip"
                 : opt->use_d3d ? "d3d"
@@ -1957,7 +1960,7 @@ int main(int argc, char **argv) {
   // districts / compose error) opt.input is left untouched and we render as-is.
   std::string lod_wrapper;
   if (opt.lod_stream) {
-    if (!opt.rt_preview && !opt.vulkan && !opt.vulkan_rt && !opt.use_d3d &&
+    if (!opt.rt_preview && !opt.vulkan && !opt.vulkan_rt && !opt.use_d3d && !opt.metal_raster &&
         !opt.hip && !opt.cuda) {
       opt.rt_preview = true;  // default the LOD render to the CPU rtPreview path
     }
@@ -1965,7 +1968,7 @@ int main(int argc, char **argv) {
   }
 
   // Every CPU render uses the core streaming path.
-  if (!opt.vulkan && !opt.use_d3d && !opt.hip && !opt.cuda) {
+  if (!opt.vulkan && !opt.use_d3d && !opt.hip && !opt.cuda && !opt.metal_raster) {
     return RunRTPreviewCore(opt);
   }
 
@@ -1993,10 +1996,9 @@ int main(int argc, char **argv) {
     return EXIT_FAILURE;
   }
 
-#if defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_HIP) || defined(HAVE_CUDA_RT)
-  // GPU backends (Vulkan / Direct3D 11 / HIP): load the scene through the `core`
-  // lazy loader, build the geometry once, then trace on the selected GPU backend.
-  if (opt.vulkan || opt.use_d3d || opt.hip || opt.cuda) {
+#ifdef LUSDR_HAVE_GPU_RENDERING
+  // All GPU paths share the lazy loader and geometry conversion.
+  if (opt.vulkan || opt.use_d3d || opt.hip || opt.cuda || opt.metal_raster) {
     // Load through core loader.
     lightusd::Stage stage;
     lightusd::ValueClipStageLoader clip_stage_loader;
@@ -2531,8 +2533,8 @@ int main(int argc, char **argv) {
       return true;
     });
 
-#if defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_HIP) || defined(HAVE_CUDA_RT)
-    const bool gpu_backend = opt.vulkan || opt.use_d3d || opt.hip || opt.cuda;
+#ifdef LUSDR_HAVE_GPU_RENDERING
+    const bool gpu_backend = opt.vulkan || opt.use_d3d || opt.hip || opt.cuda || opt.metal_raster;
     if (gpu_backend && has_direct_curves) {
       // LightRT's Vulkan API does not yet expose the CUDA analytic curve
       // primitives. Build the same direct round-linear scene used by the next
@@ -2653,8 +2655,8 @@ int main(int argc, char **argv) {
       camera = MakeCameraFrame(auto_opt, bounds, out_height, usdUp);
     }
 
-#if defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_HIP) || defined(HAVE_CUDA_RT)
-    if ((opt.vulkan || opt.use_d3d || opt.hip || opt.cuda) && has_flat_curves) {
+#ifdef LUSDR_HAVE_GPU_RENDERING
+    if ((opt.vulkan || opt.use_d3d || opt.hip || opt.cuda || opt.metal_raster) && has_flat_curves) {
       if (!BuildCoreFlatCurveMeshes(gpu_curve_jobs, opt.timecode,
                                     clip_stage_loader, camera, opt, &geos,
                                     &base_colors)) {
@@ -2806,7 +2808,7 @@ int main(int argc, char **argv) {
       // lights are deliberately ignored because the SDK capture ignores them.
       gpu_lights = LightCache{};
       gpu_lights.finite.push_back(make_reference_camera_light());
-    } else if (opt.vulkan) {
+    } else if (opt.vulkan || opt.metal_raster) {
       if (opt.distant_solid_angle) {
         for (PreviewLight &l : gpu_lights.finite) {
           if (l.kind == PreviewLight::Kind::Distant) {
@@ -2836,9 +2838,9 @@ int main(int argc, char **argv) {
       return EXIT_SUCCESS;
     }
 #endif
-#ifdef HAVE_SHARED_VK_RASTER
-    if (opt.vulkan_raster) {
-      return RunSharedVulkanRaster(opt, base_colors, geos, gpu_materials,
+#if defined(HAVE_SHARED_VK_RASTER) || defined(HAVE_SHARED_METAL_RASTER)
+    if (opt.vulkan_raster || opt.metal_raster) {
+      return RunSharedRaster(opt, base_colors, geos, gpu_materials,
                                    gpu_textures, gpu_lights, camera, out_height)
                  ? EXIT_SUCCESS : EXIT_FAILURE;
     }

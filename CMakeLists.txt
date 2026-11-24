@@ -301,6 +301,29 @@ if(LIGHTUSD_BUILD_QUICKLOOK)
   add_subdirectory(examples/lusdquicklook)
 endif()
 
+if(APPLE AND LIGHTUSD_BUILD_TESTS)
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    function(add_metal_material_capture app)
+      add_test(NAME ${app}-metal-material-compare
+        COMMAND ${Python3_EXECUTABLE}
+          ${PROJECT_SOURCE_DIR}/tools/render_compare/check_render_compare.py
+          $<TARGET_FILE:${app}> metal ${app})
+      set_tests_properties(${app}-metal-material-compare PROPERTIES
+        TIMEOUT 150 SKIP_RETURN_CODE 77 LABELS "materialx;mcp;metal")
+    endfunction()
+    if(TARGET lusdview AND LUSDVIEW_WITH_METAL)
+      add_metal_material_capture(lusdview)
+    endif()
+    if(TARGET lusdrender AND TARGET lightusd_metal_preview)
+      add_metal_material_capture(lusdrender)
+    endif()
+    if(TARGET lmetalview)
+      add_metal_material_capture(lmetalview)
+    endif()
+  endif()
+endif()
+
 # ---- Legacy (optional; compiled, not tested) -------------------------------
 if(LIGHTUSD_BUILD_LEGACY)
   set(_LIGHTUSD_CONFIGURE_LEGACY_PRODUCT ON)

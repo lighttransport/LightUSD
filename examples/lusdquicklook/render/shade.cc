@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "raster_surface.hh"
+
 namespace lusdql {
 
 namespace {
@@ -148,7 +150,7 @@ void BuildLightRig(const QlScene& scene, const float eye[3],
 void SampleTexture(const QlTexture& tex, float u, float v, float out_rgba[4]) {
   out_rgba[0] = out_rgba[1] = out_rgba[2] = 0.0f;
   out_rgba[3] = 1.0f;
-  if (!tex.valid()) return;
+  if (!tex.valid() || !std::isfinite(u) || !std::isfinite(v)) return;
 
   // USD st has v=0 at the bottom; image rows run top-down.
   float su = u;
@@ -449,6 +451,27 @@ void EvaluateMaterial(const ShadingContext& ctx, const SurfaceHit& hit,
   }
   if (sample(mat.opacity_tex, rgba)) {
     out->alpha = mat.opacity * channel(rgba, mat.opacity_channel);
+  }
+
+  if (!mat.graph_rows.empty()) {
+    struct GraphTextures {
+      const QlMaterial& material;
+      const QlScene& scene;
+    } bindings{mat, *ctx.scene};
+    const auto sample_graph = [](const void* data, int slot, float u, float v,
+                                 float color[4]) {
+      const auto& bindings = *static_cast<const GraphTextures*>(data);
+      const int index = bindings.material.graph_images[size_t(slot)];
+      if (index >= 0 && size_t(index) < bindings.scene.textures.size())
+        SampleTexture(bindings.scene.textures[size_t(index)], u, v, color);
+    };
+    const auto graph = lightusd::render_material::EvaluateRasterSurfaceGraph(
+        mat.graph_rows.data(), hit.uv[0], hit.uv[1], sample_graph, &bindings);
+    if (graph.routes & 1u) std::copy_n(graph.values[0].begin(), 3, out->base);
+    if (graph.routes & 2u) out->metallic = graph.values[1][0];
+    if (graph.routes & 4u) out->roughness = graph.values[2][0];
+    if (graph.routes & 8u) out->alpha = graph.values[3][0];
+    if (graph.routes & 16u) std::copy_n(graph.values[4].begin(), 3, out->emissive);
   }
 
   out->roughness = std::max(0.02f, std::min(1.0f, out->roughness));

@@ -14,13 +14,13 @@ except ImportError:
     sys.exit(77)
 
 
-def run(binary, backend):
+def run(binary, backend, app="lusdquicklook"):
     folder = Path(__file__).resolve().parent
     scene = folder.parents[1] / "tests/usda/lusdview-materialx-swizzle.usda"
     with tempfile.TemporaryDirectory(prefix="lightusd-render-compare-") as temp:
         with subprocess.Popen(
             [sys.executable, str(folder / "render_compare_mcp.py"),
-             "--lusdquicklook", binary, "--artifacts", temp, "--timeout", "60"],
+             f"--{app}", binary, "--artifacts", temp, "--timeout", "60"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         ) as server:
             def request(method, params):
@@ -36,7 +36,10 @@ def run(binary, backend):
                 if result.get("isError"):
                     for log in Path(temp).glob("*/renderer.log"):
                         details = log.read_text(encoding="utf-8", errors="replace")
-                        if "GL backend unavailable" in details or "Vulkan unavailable:" in details:
+                        if any(message in details for message in (
+                            "GL backend unavailable", "Vulkan unavailable:", "vk unavailable:",
+                            "no Metal device", "No native Metal device available",
+                        )):
                             print(details)
                             sys.exit(77)
                     raise RuntimeError(content)
@@ -44,7 +47,7 @@ def run(binary, backend):
 
             try:
                 request("initialize", {"protocolVersion": "2025-03-26"})
-                args = dict(app="lusdquicklook", backend=backend, scene=str(scene),
+                args = dict(app=app, backend=backend, scene=str(scene),
                             width=480, height=360, mode="albedo",
                             require_graph="/World/Material")
                 capture = invoke("capture", args)
@@ -55,7 +58,9 @@ def run(binary, backend):
                 with Image.open(capture["image"]) as image:
                     bands = image.convert("RGB")
                     r, g, b = bands.getpixel((bands.width // 2, bands.height // 2))
-                    assert r > 2 * g and g > 2 * b and r > 100, (r, g, b)
+                    target = (153, 20, 3) if capture["encoding"] == "linear-u8" else (203, 80, 25)
+                    assert all(abs(value - expected) <= 3
+                               for value, expected in zip((r, g, b), target)), (r, g, b)
                 result = invoke("compare", {"left": capture["id"], "right": capture["id"]})
                 assert result["max_absolute_error"] == 0 and Path(result["image"]).is_file()
                 assert result["region"] == "matching foreground"

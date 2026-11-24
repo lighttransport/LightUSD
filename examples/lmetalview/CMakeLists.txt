@@ -155,6 +155,13 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_Swift_COMPILER)
 enable_language(Swift)
 
+if(NOT TARGET lightusd_render_material)
+  add_subdirectory("${LMV_REPO_ROOT}/examples/common/render-material"
+                   "${CMAKE_BINARY_DIR}/lmetalview_render_material")
+endif()
+target_sources(lmetalview_core PRIVATE core/lmv-metal-material.cc)
+target_link_libraries(lmetalview_core PRIVATE lightusd_render_material)
+
 set(LMV_SWIFT_SOURCES
     swift/main.swift
     swift/AppDelegate.swift

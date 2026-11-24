@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>LightUSD Render Review</title>
+  <link rel="stylesheet" href="viewer.css">
+  <script src="viewer.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>LIGHTUSD</span></div>
+    <button id="refresh" type="button">Refresh captures</button>
+  </header>
+  <main>
+    <div class="intro">
+      <div><h1>Render review</h1><p>Compare backend captures and inspect material execution.</p></div>
+      <span class="count" id="capture-count" role="status"></span>
+    </div>
+    <form id="comparison-form" class="panel selectors">
+      <label><span><b class="side a">A</b> Reference</span><select id="left" required aria-label="Reference capture"></select></label>
+      <label><span><b class="side b">B</b> Candidate</span><select id="right" required aria-label="Candidate capture"></select></label>
+      <button class="primary" id="compare" type="submit">Compare</button>
+      <label class="option" title="Confirm both captures use the same USD asset before enabling this.">
+        <input type="checkbox" id="match-filename"> Match scene by filename across hosts
+      </label>
+      <p id="message" class="message" role="status"></p>
+    </form>
+    <div class="workspace">
+      <section class="panel review" aria-labelledby="visual-title">
+        <header class="section-head">
+          <div><h2 id="visual-title">Visual comparison</h2><p id="scene-summary"></p></div>
+          <div id="views" class="segmented" aria-label="Comparison view">
+            <button type="button" data-view="split" aria-pressed="true">Side by side</button>
+            <button type="button" data-view="wipe" aria-pressed="false">Wipe</button>
+            <button type="button" data-view="diff" aria-pressed="false" disabled>Difference</button>
+          </div>
+        </header>
+        <div id="stage" class="stage"></div>
+        <div class="image-controls">
+          <label id="wipe-control" hidden>Wipe <input id="wipe" type="range" min="0" max="100" value="50"><output id="wipe-value" for="wipe">50%</output></label>
+          <label id="gain-control" hidden>Difference gain <input id="gain" type="range" min="1" max="32" value="8"><output id="gain-value" for="gain">8×</output></label>
+          <output id="pixel" aria-label="Pixel at pointer"></output>
+        </div>
+        <dl id="metrics" class="metrics"></dl>
+      </section>
+      <aside class="panel diagnostics" aria-labelledby="diagnostics-title">
+        <header class="section-head"><div><h2 id="diagnostics-title">Diagnostics</h2><p id="diagnostic-context"></p></div></header>
+        <div class="diagnostics-body">
+          <div class="segmented" id="diagnostic-tabs" aria-label="Diagnostic view">
+            <button type="button" data-tab="materials" aria-pressed="true">Materials</button>
+            <button type="button" data-tab="log" aria-pressed="false">Logs</button>
+            <button type="button" data-tab="settings" aria-pressed="false">Settings</button>
+          </div>
+          <div id="diagnostic-content"></div>
+        </div>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>

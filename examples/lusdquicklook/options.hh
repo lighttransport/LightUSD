@@ -15,6 +15,7 @@ enum class BackendChoice {
   Cpu,
   Gl,
   Vulkan,
+  Metal,
 };
 
 // What the viewport shows. Everything but Shaded is a debug AOV: a direct view

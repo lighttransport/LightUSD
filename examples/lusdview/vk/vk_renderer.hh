@@ -143,7 +143,7 @@ class VulkanRenderer final : public Renderer {
   ViewportTexHandle viewportTexture() const override;
   ViewportTexHandle comparisonImage(int slot, const light3d::Image* image = nullptr) override;
   void present() override;
-  void presentOffscreen();
+  void presentOffscreen() override;
 #if defined(LUSDVIEW_ENABLE_GL_THREAD)
   void presentThreaded(ImDrawData* drawData, int fbW, int fbH) override;
   bool initImGuiPlatform(GLFWwindow* window, std::string* err) override;

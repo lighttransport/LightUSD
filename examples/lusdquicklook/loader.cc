@@ -456,8 +456,8 @@ QlMaterial ConvertMaterial(const tyn::RenderMaterial& src,
     dst.openpbr = true;
     tyn::RealtimePbrMaterial pbr;
     tyn::BuildRealtimePbrMaterial(src, &pbr);
-#ifdef LUSDQUICKLOOK_HAVE_VULKAN
-    dst.vk_pbr = pbr;
+#ifdef LUSDQUICKLOOK_HAVE_SHARED_RASTER
+    dst.raster_pbr = pbr;
 #endif
     if (s.base_color.is_texture()) {
       dst.base_color_tex = resolve_texture(s.base_color.texture_id);
@@ -735,9 +735,9 @@ class QlSceneSink : public tyn::SceneSink {
       if (!material.openpbr || material.shader_type !=
                                    tyn::RenderMaterial::ShaderType::OpenPBR) continue;
       // Base, metalness, roughness, opacity, and emission.
-#ifdef LUSDQUICKLOOK_HAVE_VULKAN
-      lusdview::MaterialXGraphRuntimeCPU vk_graph;
-      auto* scene_graph = &vk_graph;
+#ifdef LUSDQUICKLOOK_HAVE_SHARED_RASTER
+      lusdview::MaterialXGraphRuntimeCPU raster_graph;
+      auto* scene_graph = &raster_graph;
 #else
       auto* scene_graph = static_cast<lusdview::MaterialXGraphRuntimeCPU*>(nullptr);
 #endif
@@ -749,9 +749,9 @@ class QlSceneSink : public tyn::SceneSink {
         try {
           preview.graph_rows.assign(graph.rows.begin(), graph.rows.end());
           preview.graph_images = graph.images;
-#ifdef LUSDQUICKLOOK_HAVE_VULKAN
-          preview.vk_graph =
-              std::make_shared<lusdview::MaterialXGraphRuntimeCPU>(std::move(vk_graph));
+#ifdef LUSDQUICKLOOK_HAVE_SHARED_RASTER
+          preview.raster_graph =
+              std::make_shared<lusdview::MaterialXGraphRuntimeCPU>(std::move(raster_graph));
 #endif
           if (graph.rows[4] >= 0 && preview.alpha_mode == QlMaterial::AlphaMode::Opaque) {
             preview.alpha_mode = QlMaterial::AlphaMode::Blend;

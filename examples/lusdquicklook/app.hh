@@ -256,6 +256,7 @@ class App
   // and the UI can say why instead of silently rendering on the CPU.
   bool gl_disabled_ = false;
   bool vk_disabled_ = false;
+  bool metal_disabled_ = false;
   // A residency-cap refusal is scene-specific, not a broken driver. Keep the
   // CPU fallback for this scene without retrying every frame; PreviewFile()
   // clears it when the user selects another asset.

@@ -83,9 +83,9 @@ uint64_t QlScene::ByteSize() const {
   }
   for (const QlMaterial& m : materials) {
     total = budget_detail::SaturatingAdd(total, m.graph_rows.size() * sizeof(float));
-#ifdef LUSDQUICKLOOK_HAVE_VULKAN
-    if (m.vk_graph) {
-      for (const auto& node : m.vk_graph->nodes) {
+#ifdef LUSDQUICKLOOK_HAVE_SHARED_RASTER
+    if (m.raster_graph) {
+      for (const auto& node : m.raster_graph->nodes) {
         total = budget_detail::SaturatingAdd(total, sizeof(node) +
             node.name.size() + node.imagePath.size() + node.colorSpaceToken.size() +
             node.geomPropName.size());

@@ -35,6 +35,30 @@ RasterSurfaceGraph BuildRasterSurfaceGraph(
     unsigned routes, bool has_secondary_uv,
     lusdview::MaterialXGraphRuntimeCPU* scene_graph = nullptr);
 
+using RasterGraphValue = std::array<float, 4>;
+bool EvaluateRasterGraphOperation(
+    int op, const RasterGraphValue& a, const RasterGraphValue& b,
+    const RasterGraphValue& c, int vector_components, bool has_third_input,
+    float u, float v, float u1, float v1, RasterGraphValue& result);
+
+struct RasterGraphOutputs {
+  unsigned routes = 0;
+  std::array<RasterGraphValue, 5> values{};
+};
+using RasterGraphTextureSampler =
+    void (*)(const void* user, int slot, float u, float v, float rgba[4]);
+// Rows must come from BuildRasterSurfaceGraph. This preview API uses UV set 0.
+RasterGraphOutputs EvaluateRasterSurfaceGraph(
+    const float* rows, float u, float v, RasterGraphTextureSampler sample,
+    const void* user);
+
 const char* RasterSurfaceShader();
+RasterSurfaceGraph PackRasterSurfaceGraph(
+    const lusdview::MaterialXGraphRuntimeCPU& graph,
+    unsigned routes, bool has_secondary_uv);
+
+#ifdef __APPLE__
+const char* MetalRasterSurfaceShader();
+#endif
 
 }  // namespace lightusd::render_material
