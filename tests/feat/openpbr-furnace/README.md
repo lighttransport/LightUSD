@@ -82,9 +82,11 @@ OpenPBR nodedef names (`fuzz_*`, `geometry_opacity`, `geometry_thin_walled`,
 (roughness, color).
 
 **Textured (strict)** — a generated two-color checker drives `base_color`
-(`ND_image_color3`) and `specular_roughness` (`ND_image_float`), with one case
-scaling the UVs through `ND_multiply_vector2FA`, plus a distant-light textured
-variant. Image nodes author both `inputs:colorspace` and the asset `colorSpace`
+(`ND_image_color3`) and `specular_roughness` (`ND_image_float`), with cases
+scaling (`ND_multiply_vector2FA`), offsetting (`ND_add_vector2`) and composing
+both UV transforms, plus a distant-light textured variant. Each transform case
+must visibly differ from its reference (`different_from` + `min_mae`), so an
+ignored UV node fails even when the two renderers agree with each other. Image nodes author both `inputs:colorspace` and the asset `colorSpace`
 metadata so Storm (which defaults MaterialX images to raw) and LightUSD decode
 the 8-bit texture the same way.
 
@@ -111,7 +113,8 @@ mistaken for a renderer difference.
 
 * Vulkan raster availability (`--require-gpu`; ctest skips 77 without it),
 * hidden dome background (`< 2` sRGB in the background band),
-* absolute furnace means for the control cases,
+* absolute furnace means for the control cases and absolute emission values
+  (`emission_luminance` 1.0/0.5 and a colored emitter),
 * dome-intensity linearity,
 * energy ≤ 1.05 for strict opaque cases,
 * CPU vs Vulkan-raster foreground MAE. Known residuals are recorded in

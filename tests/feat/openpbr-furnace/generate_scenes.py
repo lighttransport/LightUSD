@@ -286,12 +286,19 @@ def scene_text(matrix: dict, node: str, inputs: dict, light: dict,
                  "        {\n"
                  f'            uniform token info:id = "{node}"\n')
     types = input_types if input_types is not None else INPUT_TYPES
+    normalmap = bool(graph and graph.get("normalmap"))
     for name, value in inputs.items():
         if name not in types:
             fail(f"{node} input {name!r} has no declared type")
         if graph and name == graph["target"]:
-            lines.append(f"            {types[name]} inputs:{name}.connect = "
-                         "</World/Material/Image.outputs:out>\n")
+            if normalmap:
+                lines.append("            float3 inputs:geometry_normal.connect = "
+                             "</World/Material/NormalGraph.outputs:normal_out>\n")
+                lines.append("            float3 inputs:geometry_tangent.connect = "
+                             "</World/Material/NormalGraph.outputs:tangent_out>\n")
+            else:
+                lines.append(f"            {types[name]} inputs:{name}.connect = "
+                             "</World/Material/Image.outputs:out>\n")
             continue
         lines.append(f"            {types[name]} "
                      f"inputs:{name} = {fmt(value)}\n")
@@ -299,41 +306,65 @@ def scene_text(matrix: dict, node: str, inputs: dict, light: dict,
                  "        }\n")
     if graph:
         lines.append("\n")
+        base = "/World/Material/NormalGraph" if normalmap else "/World/Material"
+        ind = "            " if normalmap else "        "
+
+        def node(name: str, body: list[str]) -> None:
+            lines.append(f'{ind}def Shader "{name}"\n{ind}{{\n')
+            for item in body:
+                lines.append(f"{ind}    {item}\n")
+            lines.append(f"{ind}}}\n")
+
+        if normalmap:
+            lines.append('        def NodeGraph "NormalGraph"\n'
+                         "        {\n"
+                         f"            float3 outputs:normal_out.connect = "
+                         f"<{base}/NormalMap.outputs:out>\n"
+                         f"            float3 outputs:tangent_out.connect = "
+                         f"<{base}/TangentNormalize.outputs:out>\n")
         uv_scale = float(graph.get("uv_scale", 1.0))
-        lines.append('        def Shader "UV"\n'
-                     "        {\n"
-                     '            uniform token info:id = "ND_texcoord_vector2"\n'
-                     "            int inputs:index = 0\n"
-                     "            float2 outputs:out\n"
-                     "        }\n")
+        node("UV", ['uniform token info:id = "ND_texcoord_vector2"',
+                    "int inputs:index = 0", "float2 outputs:out"])
         texcoord = "UV"
         if uv_scale != 1.0:
-            lines.append('        def Shader "Scale"\n'
-                         "        {\n"
-                         '            uniform token info:id = "ND_multiply_vector2FA"\n'
-                         "            float2 inputs:in1.connect = "
-                         "</World/Material/UV.outputs:out>\n"
-                         f"            float inputs:in2 = {fmt(uv_scale)}\n"
-                         "            float2 outputs:out\n"
-                         "        }\n")
+            node("Scale", ['uniform token info:id = "ND_multiply_vector2FA"',
+                           f"float2 inputs:in1.connect = <{base}/UV.outputs:out>",
+                           f"float inputs:in2 = {fmt(uv_scale)}",
+                           "float2 outputs:out"])
             texcoord = "Scale"
+        uv_offset = graph.get("uv_offset")
+        if uv_offset and any(float(v) != 0.0 for v in uv_offset):
+            node("Offset", ['uniform token info:id = "ND_add_vector2"',
+                            f"float2 inputs:in1.connect = <{base}/{texcoord}.outputs:out>",
+                            f"float2 inputs:in2 = {fmt(uv_offset)}",
+                            "float2 outputs:out"])
+            texcoord = "Offset"
         image_node = graph["node"]
-        out_type = ("float" if image_node == "ND_image_float" else "color3f")
-        # Storm defaults an unauthored MaterialX image node to raw; LightUSD
-        # defaults 8-bit to sRGB. Author the token so both decoders agree.
+        out_type = ("float" if image_node == "ND_image_float" else
+                    "float3" if normalmap else "color3f")
         colorspace = graph.get(
-            "colorspace", "raw" if out_type == "float" else "srgb_texture")
-        lines.append('        def Shader "Image"\n'
-                     "        {\n"
-                     f'            uniform token info:id = "{image_node}"\n'
-                     f"            token inputs:colorspace = \"{colorspace}\"\n"
-                     f"            asset inputs:file = @../../_shared/{graph['file']}@ (\n"
-                     f"                colorSpace = \"{colorspace}\"\n"
-                     "            )\n"
-                     "            float2 inputs:texcoord.connect = "
-                     f"</World/Material/{texcoord}.outputs:out>\n"
-                     f"            {out_type} outputs:out\n"
-                     "        }\n")
+            "colorspace",
+            "raw" if out_type == "float" or normalmap else "srgb_texture")
+        node("Image", [f'uniform token info:id = "{image_node}"',
+                       f'token inputs:colorspace = "{colorspace}"',
+                       f"asset inputs:file = @../../_shared/{graph['file']}@ (",
+                       f'    colorSpace = "{colorspace}"',
+                       ")",
+                       f"float2 inputs:texcoord.connect = <{base}/{texcoord}.outputs:out>",
+                       f"{out_type} outputs:out"])
+        if normalmap:
+            node("NormalMap", ['uniform token info:id = "ND_normalmap_float"',
+                               f"float3 inputs:in.connect = <{base}/Image.outputs:out>",
+                               "float inputs:scale = 1",
+                               "float3 outputs:out"])
+            node("Tangent", ['uniform token info:id = "ND_tangent_vector3"',
+                             'string inputs:space = "world"',
+                             "float3 outputs:out"])
+            node("TangentNormalize",
+                 ['uniform token info:id = "ND_normalize_vector3"',
+                  f"float3 inputs:in.connect = <{base}/Tangent.outputs:out>",
+                  "float3 outputs:out"])
+            lines.append("        }\n")
     lines.append("    }\n"
                  "}\n")
     return "".join(lines)
@@ -564,14 +595,30 @@ def main() -> int:
         if not args.check:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8")
-    texture = out / SCENE_ROOT / "_shared" / matrix["dome"]["texture"]
+    # Remove generated scenes that are no longer in matrix.json.
+    expected = {str(path) for path in files}
+    stale = [path for path in (out / SCENE_ROOT).rglob("*.usda")
+             if str(path.relative_to(out)) not in expected]
+    for path in stale:
+        changed.append(path)
+        if not args.check:
+            path.unlink()
+    shared = out / SCENE_ROOT / "_shared"
+    expected_textures = {matrix["dome"]["texture"], "checker_color.png",
+                         "checker_rough.png"}
+    for path in shared.glob("*.png"):
+        if path.name in expected_textures:
+            continue
+        changed.append(path)
+        if not args.check:
+            path.unlink()
+    texture = shared / matrix["dome"]["texture"]
     if args.check:
         if not texture.is_file():
             changed.append(texture)
     else:
         texture.parent.mkdir(parents=True, exist_ok=True)
         write_png(texture, 512, 256, DOME_PIXEL_VALUE)
-        shared = texture.parent
         write_checker(shared / "checker_color.png", 8, 128,
                       [(0.8, 0.15, 0.05), (0.05, 0.35, 0.8)], srgb=True)
         write_checker(shared / "checker_rough.png", 8, 128,

@@ -573,12 +573,20 @@
       },
       "cases": [
         {
-          "id": "base"
+          "id": "base",
+          "expect": {
+            "mean_linear": 1.0,
+            "tolerance": 0.02
+          }
         },
         {
           "id": "luminance_0p50",
           "changes": {
             "emission_luminance": 0.5
+          },
+          "expect": {
+            "mean_linear": 0.5,
+            "tolerance": 0.01
           }
         },
         {
@@ -589,6 +597,10 @@
               0.1,
               0.05
             ]
+          },
+          "expect": {
+            "mean_linear": 0.38333333333333336,
+            "tolerance": 0.01
           }
         }
       ]
@@ -776,6 +788,10 @@
             "target": "base_color",
             "node": "ND_image_color3",
             "uv_scale": 2.0
+          },
+          "expect": {
+            "different_from": "strict/textured_base_color/base",
+            "min_mae": 5.0
           }
         }
       ]
@@ -805,6 +821,51 @@
             "file": "checker_color.png",
             "target": "base_color",
             "node": "ND_image_color3"
+          }
+        }
+      ]
+    },
+    {
+      "id": "textured_uv_offset",
+      "tier": "strict",
+      "cases": [
+        {
+          "id": "0p0625",
+          "graph": {
+            "file": "checker_color.png",
+            "target": "base_color",
+            "node": "ND_image_color3",
+            "uv_offset": [
+              0.0625,
+              0.0
+            ]
+          },
+          "expect": {
+            "different_from": "strict/textured_base_color/base",
+            "min_mae": 5.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "textured_uv_scale_offset",
+      "tier": "strict",
+      "cases": [
+        {
+          "id": "2p00_0p03",
+          "graph": {
+            "file": "checker_color.png",
+            "target": "base_color",
+            "node": "ND_image_color3",
+            "uv_scale": 2.0,
+            "uv_offset": [
+              0.03,
+              0.02
+            ]
+          },
+          "expect": {
+            "different_from": "strict/textured_uv_scale/2p00",
+            "min_mae": 5.0
           }
         }
       ]

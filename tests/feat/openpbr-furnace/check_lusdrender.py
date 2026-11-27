@@ -163,6 +163,21 @@ def main() -> int:
                     if abs(mid / inner - 1.0) > 0.02:
                         failures.append(f"{label}: mid/inner ratio "
                                         f"{mid / inner:.4f}, expected 1.0")
+            different = expect.get("different_from")
+            if different:
+                other_key = (f"test_assets/openpbr-furnace/{different}.usda",
+                             backend)
+                other = captured.get(other_key)
+                if other is None:
+                    failures.append(f"{label}: missing different_from reference "
+                                    f"{different}")
+                else:
+                    delta = metrics.masked_mae(rgb, other[1], disk)
+                    minimum = float(expect.get("min_mae", 1.0))
+                    if delta < minimum:
+                        failures.append(
+                            f"{label}: no visible change vs {different} "
+                            f"(MAE {delta:.2f} < {minimum:.1f})")
             relative = expect.get("relative_to")
             if relative is not None:
                 other_key = (f"test_assets/openpbr-furnace/{relative}.usda",

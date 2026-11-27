@@ -164,6 +164,7 @@ def main() -> int:
                 failures.append(f"{label}: dome painted the background "
                                 f"(max {values['background_max']:.1f} sRGB)")
             expect = entry_meta.get("expect")
+            change = None
             if expect and "mean_linear" in expect:
                 got = float(np.mean(values["inner_linear"]))
                 want = float(expect["mean_linear"])
@@ -171,6 +172,22 @@ def main() -> int:
                 if abs(got - want) > tolerance:
                     failures.append(f"{label}: furnace {got:.4f}, expected "
                                     f"{want:.4f} +/- {tolerance:.3f}")
+            if expect and expect.get("different_from"):
+                different = expect["different_from"]
+                other_key = (f"test_assets/openpbr-furnace/{different}.usda",
+                             record["app"], record["profile"], record["backend"])
+                other = index.get(other_key)
+                if other is None:
+                    failures.append(f"{label}: missing different_from reference "
+                                    f"{different}")
+                else:
+                    delta = metrics.masked_mae(record["rgb"], other["rgb"], disk)
+                    minimum = float(expect.get("min_mae", 1.0))
+                    if delta < minimum:
+                        failures.append(
+                            f"{label}: no visible change vs {different} "
+                            f"(MAE {delta:.2f} < {minimum:.1f})")
+                    change = {"scene": different, "mae": delta}
             if expect and expect.get("relative_to"):
                 relative = expect["relative_to"]
                 base_key = (f"test_assets/openpbr-furnace/{relative}.usda",
@@ -195,6 +212,8 @@ def main() -> int:
                 "background_max": values["background_max"],
                 "mae_vs_reference": mae,
             }
+            if change is not None:
+                row["change_vs_reference"] = change
             key = capture_key(record)
             previous = baseline_captures.get(key)
             if previous is not None:
