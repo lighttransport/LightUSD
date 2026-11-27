@@ -1432,7 +1432,15 @@ __device__ F3 productionPath(
       if(normalTex>=0){float uu=tu0*w0+tu1*bu+tu2*bv,vv=tv0*w0+tv1*bu+tv2*bv;
         F4 nt=sampleMaterialTexture(texels,textures,numTextures,normalTex,uu,vv,(unsigned)tri,0.f,mk4(.5f,.5f,1.f,1.f));
         tangentNormal=tp?mk(nt.x*tp[44]+tp[48],nt.y*tp[45]+tp[49],nt.z*tp[46]+tp[50]):mk(nt.x*2.f-1.f,nt.y*2.f-1.f,nt.z*2.f-1.f);hasTangentNormal=true;}
-      int gb=mid*LIGHTUSD_GPU_GRAPH_FLOATS;if(matGraph&&matGraph[gb+6]>=0.f){float u=uv0[0]*w0+uv0[2]*bu+uv0[4]*bv,v=uv0[1]*w0+uv0[3]*bu+uv0[5]*bv,u1=uv1v[0]*w0+uv1v[2]*bu+uv1v[4]*bv,v1=uv1v[1]*w0+uv1v[3]*bu+uv1v[5]*bv;F4 q=evalMaterialXGraphUv(matGraph,mid,5,u,v,u1,v1,tri,texels,textures,numTextures);tangentNormal=mk(q.x*2.f-1.f,q.y*2.f-1.f,q.z*2.f-1.f);hasTangentNormal=true;}
+      int gb=mid*LIGHTUSD_GPU_GRAPH_FLOATS;if(matGraph&&matGraph[gb+6]>=0.f){float u=uv0[0]*w0+uv0[2]*bu+uv0[4]*bv,v=uv0[1]*w0+uv0[3]*bu+uv0[5]*bv,u1=uv1v[0]*w0+uv1v[2]*bu+uv1v[4]*bv,v1=uv1v[1]*w0+uv1v[3]*bu+uv1v[5]*bv;F4 q=evalMaterialXGraphUv(matGraph,mid,5,u,v,u1,v1,tri,texels,textures,numTextures);
+        // Only MaterialX normalmap nodes return an encoded [0,1] normal.
+        // UsdUVTexture applies the authored scale/bias in the image node and
+        // already produces [-1,1], so decoding it again flattens the map.
+        int normalNode=(int)floorf(matGraph[gb+6]+.5f);bool encodedNormal=false;
+        int normalOffset=gb+LIGHTUSD_GPU_GRAPH_HEADER_FLOATS+normalNode*LIGHTUSD_GPU_GRAPH_NODE_FLOATS;
+        if(normalNode>=0&&normalNode<(int)floorf(matGraph[gb]+.5f)&&normalOffset+1<LIGHTUSD_GPU_GRAPH_FLOATS)
+          encodedNormal=((int)floorf(matGraph[normalOffset]+.5f)==3);
+        tangentNormal=encodedNormal?mk(q.x*2.f-1.f,q.y*2.f-1.f,q.z*2.f-1.f):mk(q.x,q.y,q.z);hasTangentNormal=true;}
       if(hasTangentNormal)n=norm3(add(add(scale(tangent,tangentNormal.x),scale(bitangent,tangentNormal.y)),scale(n,tangentNormal.z)));
       coatN=n;int coatNormalTex=matTex?matTex[mid*LIGHTUSD_GPU_MATERIAL_TEX_SLOTS+11]:-1;if(coatNormalTex>=0&&tp){const float* cuv=(int)(tp[146]+.5f)==1&&uvs1?uv1v:uv0;float cu=cuv[0]*w0+cuv[2]*bu+cuv[4]*bv,cv=cuv[1]*w0+cuv[3]*bu+cuv[5]*bv;xformUv(tp,140,cu,cv,&cu,&cv);F4 cn=sampleMaterialTexture(texels,textures,numTextures,coatNormalTex,cu,cv,(unsigned)tri,0.f,mk4(.5f,.5f,1.f,1.f));F3 ctn=mk(cn.x*tp[147]+tp[151],cn.y*tp[148]+tp[152],cn.z*tp[149]+tp[153]);coatN=norm3(add(add(scale(tangent,ctn.x),scale(bitangent,ctn.y)),scale(n,ctn.z)));}
     }

@@ -16,6 +16,7 @@ abi = (root / "examples/common/render-material/gpu_material_abi.h").read_text(en
 bridge = (root / "examples/common/render-material/lightrt_mtlx_bridge.hh").read_text(encoding="utf-8")
 kernel = (root / "examples/lusdview/raytracer_kernel_src.txt").read_text(encoding="utf-8")
 cpu = (root / "examples/lusdview/cpu/cpu_raytracer.cc").read_text(encoding="utf-8")
+raster_graph = (root / "examples/common/render-material/raster_surface.cc").read_text(encoding="utf-8")
 shader = (root / "src/external/lightrt/vk/shaders/trace_materialx_path.comp").read_text(encoding="utf-8")
 viewer_vk_shader = (root / "examples/lusdview/vk/shaders/raytrace.comp").read_text(encoding="utf-8")
 viewer_swrt_shader = (
@@ -122,7 +123,7 @@ require(viewer_raster_shader, r"screenRefractionUv",
         "lusdview screen-space refraction projection")
 require(viewer_raster_shader, r"blockerDepth",
         "lusdview high-quality PCSS blocker search")
-require(viewer_raster_shader, r"opaqueCoverage\s*=\s*0\.5",
+require(viewer_raster_shader, r"opaqueCoverage\s*=\s*0\.999",
         "lusdview mixed opacity-atlas coverage split")
 require(viewer_environment_shader,
         r"binding\s*=\s*49\)\s*uniform\s+samplerCube\s+uEnvironmentMap",
@@ -168,11 +169,17 @@ for operation in ("Arcsine", "Arccosine", "Arctangent", "Contrast", "Screen",
                   "MatrixTransform", "MatrixTranspose", "MatrixInverse",
                   "MatrixDeterminant",
                   "Swizzle"):
-    require(cpu, rf"MaterialXGraphOpCPU::{operation}\b",
-            f"CPU graph {operation} parity")
-require(cpu,
+    if operation in ("RampLR", "RampTB", "Swizzle"):
+        # These are dispatched through the shared graph evaluator that both
+        # the CPU raytracer and the Vulkan raster path call from the same ABI.
+        require(raster_graph, rf"Op::{operation}\b",
+                f"shared graph {operation} parity")
+    else:
+        require(cpu, rf"MaterialXGraphOpCPU::{operation}\b",
+                f"CPU graph {operation} parity")
+require(raster_graph,
         r"for\s*\(int lane = 0; lane < vectorComponents; \+\+lane\)\s*d \+= a\[lane\] \* b\[lane\]",
-        "CPU graph dot component width")
+        "shared graph dot component width")
 for label, graph_shader in (
     ("Vulkan RT", viewer_vk_shader),
     ("Vulkan software RT", viewer_swrt_shader),

@@ -153,7 +153,9 @@ bool PackMaterialXGraphRuntimePhase(
     }
     const std::string cat = NormalizeMtlxCategory(JsonString(node, "category"), type);
     if (cat == "constant") out.op = MaterialXGraphOpCPU::Constant;
-    else if (cat == "image" || cat == "gltf_image" || cat == "gltf_colorimage") {
+    else if (cat == "image" || cat == "gltf_image" ||
+             cat == "gltf_colorimage" || cat == "UsdUVTexture" ||
+             cat == "usduvtexture") {
       out.op = MaterialXGraphOpCPU::Image;
       graph.hasImages = true;
     } else if (cat == "tiledimage" || cat == "hextiledimage") {
@@ -199,6 +201,21 @@ bool PackMaterialXGraphRuntimePhase(
       // of the third fallback value is otherwise unused by texcoord nodes;
       // the w lane remains reserved for image UV-input routing.
       out.value[2][2] = (cat == "texcoord1") ? 1.0f : 0.0f;
+    }
+    else if (cat.rfind("UsdPrimvarReader_", 0) == 0) {
+      // UsdUVTexture's UV reader is a first-class USD shader. Its varname
+      // selects the primvar stream; map the common UV names onto the graph's
+      // Texcoord op so the executable GPU graph keeps the texture wiring.
+      const std::string varname =
+          JsonString(InputNamed(node, "varname", nlohmann::json::object()),
+                     "value");
+      if (varname == "st" || varname == "texcoord" || varname == "uv0") {
+        out.op = MaterialXGraphOpCPU::Texcoord;
+      } else if (varname == "st1" || varname == "texcoord1" ||
+                 varname == "uv" || varname == "uv1") {
+        out.op = MaterialXGraphOpCPU::Texcoord;
+        out.value[2][2] = 1.0f;  // second UV set
+      }
     }
     else if (cat == "floor") out.op = MaterialXGraphOpCPU::Floor;
     else if (cat == "ceil" || cat == "ceiling") out.op = MaterialXGraphOpCPU::Ceil;
@@ -391,6 +408,10 @@ bool PackMaterialXGraphRuntimePhase(
     int nextInput = 0;
     int uvInput = -1;
     bool usedInput[3]{false, false, false};
+    float tiledUvTiling[2] = {1.0f, 1.0f};
+    float tiledUvOffset[2] = {0.0f, 0.0f};
+    float realWorldImageSize[2] = {1.0f, 1.0f};
+    float realWorldTileSize[2] = {1.0f, 1.0f};
     if (inputsIt != node.end() && inputsIt->is_array()) {
       for (const nlohmann::json& input : *inputsIt) {
         const std::string inputName = JsonString(input, "name");
@@ -466,7 +487,9 @@ bool PackMaterialXGraphRuntimePhase(
           continue;
         }
         if ((cat == "image" || cat == "tiledimage" ||
-             cat == "hextiledimage") && inputName == "colorspace") {
+             cat == "hextiledimage" || cat == "UsdUVTexture" ||
+             cat == "usduvtexture") &&
+            (inputName == "colorspace" || inputName == "sourceColorSpace")) {
           out.colorSpaceToken = JsonString(input, "value");
           continue;
         }
@@ -474,8 +497,22 @@ bool PackMaterialXGraphRuntimePhase(
         // image node. Keep these controls out of the value-input arity so the
         // graph's arithmetic inputs retain their canonical indices.
         const bool uvControlNode = cat == "image" || cat == "tiledimage" ||
-            cat == "hextiledimage" || cat == "transform2d" ||
+            cat == "hextiledimage" || cat == "UsdUVTexture" ||
+            cat == "usduvtexture" || cat == "transform2d" ||
             cat == "place2d" || cat == "place2dtransform";
+        if (cat == "tiledimage" && valueIt != input.end() &&
+            valueIt->is_array() &&
+            (inputName == "uvtiling" || inputName == "uvoffset" ||
+             inputName == "realworldimagesize" ||
+             inputName == "realworldtilesize")) {
+          float* dst = inputName == "uvtiling" ? tiledUvTiling :
+                       inputName == "uvoffset" ? tiledUvOffset :
+                       inputName == "realworldimagesize" ? realWorldImageSize :
+                                                            realWorldTileSize;
+          for (size_t c = 0; c < valueIt->size() && c < 2; ++c)
+            if ((*valueIt)[c].is_number()) dst[c] = (*valueIt)[c].get<float>();
+          continue;
+        }
         if (uvControlNode && valueIt != input.end() && valueIt->is_array() &&
             (inputName == "scale" || inputName == "uv_scale" ||
              inputName == "offset" || inputName == "uv_offset")) {
@@ -619,7 +656,8 @@ bool PackMaterialXGraphRuntimePhase(
         if ((inputName == "texcoord" || inputName == "uv" ||
              inputName == "st" || inputName == "coord") &&
             (cat == "image" || cat == "tiledimage" ||
-             cat == "hextiledimage")) {
+             cat == "hextiledimage" || cat == "UsdUVTexture" ||
+             cat == "usduvtexture")) {
           uvInput = inputSlot;
         }
         std::string source = JsonString(input, "nodename");
@@ -647,6 +685,22 @@ bool PackMaterialXGraphRuntimePhase(
                 out.value[inputSlot][c] = (*valueIt)[c].get<float>();
           }
         }
+      }
+    }
+    if (cat == "tiledimage") {
+      // MaterialX tiledimage maps its authored UVs by
+      // (uv * uvtiling - uvoffset) * realworldtilesize /
+      // realworldimagesize. Units are metadata on these numeric values; match
+      // the numerical transform OpenUSD's generated shader uses.
+      for (int lane = 0; lane < 2; ++lane) {
+        const float imageSize = realWorldImageSize[lane];
+        const float scale = std::fabs(imageSize) > 1.0e-8f
+                                ? realWorldTileSize[lane] / imageSize
+                                : 0.0f;
+        out.uvScale[lane] *= tiledUvTiling[lane] * scale;
+        out.uvOffset[lane] =
+            (out.uvOffset[lane] * tiledUvTiling[lane] - tiledUvOffset[lane]) *
+            scale;
       }
     }
     if (cat == "fractal2dcore" || cat == "fractal3dcore") {
@@ -746,8 +800,9 @@ bool PackMaterialXGraphRuntimePhase(
         for (const auto& lane : closure->second) {
           const auto route = closureLaneOutput.find(lane.first);
           const auto node = nodeIds.find(lane.second);
-          if (route != closureLaneOutput.end() && node != nodeIds.end())
+          if (route != closureLaneOutput.end() && node != nodeIds.end()) {
             graph.output[static_cast<size_t>(route->second)] = node->second;
+          }
         }
         continue;
       }
