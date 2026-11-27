@@ -76,6 +76,8 @@ CAPTURE_SCHEMA = {
                             "Scale distant lights by their solid angle for Storm-style lighting."},
     "disable_camera_light": {"type": "boolean", "description":
                             "Pass --disableCameraLight to usdrecord for authored-light-only references."},
+    "dome_light_visible": {"type": "boolean", "description":
+                           "Render the DomeLight texture in the camera background (usdrecord hides it like FrameRecorder; usdview defaults to visible). False also passes -hideDome to lusdrender."},
     "mode": {"type": "string", "enum": ["shaded", "albedo", "roughness", "metallic"]},
     "display_transform": {"type": "string", "enum": ["srgb", "filmic"], "description":
                           "Shaded lusdrender CPU PNG transform. sRGB also selects the OpenUSD GPU default."},
@@ -239,6 +241,9 @@ def settings(args, remote=False):
     disable_camera_light = args.get("disable_camera_light", False)
     if type(disable_camera_light) is not bool:
         raise ValueError("disable_camera_light must be a boolean")
+    dome_light_visible = args.get("dome_light_visible")
+    if dome_light_visible is not None and type(dome_light_visible) is not bool:
+        raise ValueError("dome_light_visible must be a boolean")
     return dict(scene=source, capture_scene=capture_scene, width=width, height=height, camera=camera,
                 view_dir=list(view_dir) if view_dir is not None else None,
                 time=time, frame_label=frame_label, mode=mode, sphere_subdivisions=sphere_subdivisions,
@@ -250,6 +255,7 @@ def settings(args, remote=False):
                 path_trace_max_depth=path_trace_max_depth,
                 no_shadows=no_shadows,
                 disable_camera_light=disable_camera_light,
+                dome_light_visible=dome_light_visible,
                 exposure_stops=exposure_stops,
                 raster_transparency=raster_transparency,
                 autoframe=autoframe, fit_scale=fit_scale, reference_camera_light=reference_camera_light,
@@ -318,6 +324,10 @@ def native_args(app, backend, spec, output, display_transform=None):
             "hip": ["-hip", "-gpuShade", "preview"], "d3d11": ["-d3d"],
             "metal": ["-metal"],
         }[backend]
+        if spec.get("dome_light_visible") is False:
+            # Match usdrecord's FrameRecorder: light with the dome, but do not
+            # paint it behind the geometry. The GPU raster always hides it.
+            args += ["-hideDome"]
         if spec["sphere_subdivisions"] is not None:
             args += ["-sphereSubdivisions", str(spec["sphere_subdivisions"])]
         if spec.get("openusd_sphere"):

@@ -374,6 +374,25 @@ is byte-identical for this deterministic scene. The 1% normalized-RMSE allowance
 covers minor driver/compiler variation without accepting a flattened or missing
 lobe.
 
+### OpenPBR white-furnace set (`tests/feat/openpbr-furnace`)
+
+`tool-lusdrender-openpbr-furnace` renders one shaded sphere under a uniform
+white latlong `DomeLight` with lusdrender CPU and Vulkan raster. A white
+Lambertian and a white rough metal must return 1.0 (energy conservation); the
+control cases also check that dome intensity scales linearly and that the dome
+never paints the camera background. It needs no OpenUSD install and skips with
+77 when the Vulkan raster is unavailable.
+
+The same scenes are captured through `usdrecord` (Storm) and `usdview` by
+`tool-render-compare-openpbr-furnace` (core tier, `dev` profile). The suite
+changes exactly one OpenPBR input per case, derives the foreground mask from the
+authored camera analytically, and writes `openpbr-furnace-report.{json,md}` plus
+a metric-only `baseline.json`. See `tests/feat/openpbr-furnace/README.md` for
+the matrix, known residuals and the viewer command. The shared batch takes
+`--test-set`, and the scenes author both `outputs:surface` and
+`outputs:mtlx:surface` plus `MaterialBindingAPI`: Storm resolves the MaterialX
+render context and will otherwise render the fallback material.
+
 The three GLVND variables route OpenGL only. `LUSDVIEW_VK_DEVICE=nvidia` is a
 test-harness variable that forwards `--vk-device nvidia`; direct viewer runs
 should use the command-line option. True headless Vulkan/CUDA/HIP tests do not

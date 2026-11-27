@@ -1511,6 +1511,24 @@ void shadeFragment() {
                       clamp(coatAffectColor, 0.0, 1.0));
   float ci = max(coatIor, 1.0);
   float cd = (ci - 1.0) / (ci + 1.0);
+  // OpenPBR coat darkening: the coat's internal Fresnel traps part of the
+  // substrate energy. Kcoat (see bsdf.c) is 1 - (1 - F0) / coatIor^2 and the
+  // bounded ratio is (1 - K) / (1 - substrateAlbedo * K), applied as
+  // 1 + coat_weight * coat_darkening * (factor - 1).
+  float coatF0Scalar = cd * cd;
+  float coatDarkeningK =
+      1.0 - (1.0 - coatF0Scalar) / max(coatIor * coatIor, 1.0e-6);
+  vec3 coatSubstrateAlbedo = mix(
+      mix(base, subsurfaceColor, clamp(subsurfaceWeight, 0.0, 1.0)),
+      base * clamp(specularWeight, 0.0, 1.0), met);
+  vec3 coatDarken = vec3(1.0);
+  if (cw > 0.0 && coatDarkening > 0.0) {
+    vec3 factor = vec3(1.0 - coatDarkeningK) /
+                  max(vec3(1.0) - coatSubstrateAlbedo * coatDarkeningK,
+                      vec3(1.0e-4));
+    coatDarken = vec3(1.0) + cw * clamp(coatDarkening, 0.0, 1.0) *
+                                (factor - vec3(1.0));
+  }
   vec3 direct = vec3(0.0);
 #ifdef LUSDVIEW_OIT
   vec3 retained = vec3(0.0);
@@ -1655,7 +1673,7 @@ void shadeFragment() {
     vec3 coatSpecular = coatD * coatG * coatF /
                         max(4.0 * coatNoV * coatNoL, 1e-5);
     vec3 baseDiffuseBrdf = (diffuse + sheen + subsurface) *
-                           (1.0 - clamp(coatDarkening, 0.0, 1.0) * cw) * lc.w;
+                           coatDarken * lc.w;
     vec3 baseBrdf = baseDiffuseBrdf +
                     specular * (vec3(1.0) - coatF * cw) * ss.x;
     vec3 coatBrdf = coatSpecular * coatTint * cw * ss.x;
@@ -1700,7 +1718,7 @@ void shadeFragment() {
   // energy is zero (for example, because they omit intensity) while disabling
   // ambient fill. Keep the raster preview readable with its studio key light
   // whenever the authored rig contributes nothing to this fragment.
-  if (fr.rasterLightInfo.x == 0u) {
+  if (fr.rasterLightInfo.x == 0u && fr.iblColor.w < 0.5) {
     vec3 L = (dot(fr.lightDir.xyz, fr.lightDir.xyz) > 1e-8)
                  ? normalize(fr.lightDir.xyz)
                  : normalize(vec3(0.3, 0.5, 0.8));
@@ -1757,8 +1775,7 @@ void shadeFragment() {
     vec3 coatSpecular = coatD * geometrySchlickGGX(coatNoV, coatRgh) *
                         geometrySchlickGGX(coatNoL, coatRgh) * coatF /
                         max(4.0 * coatNoV * coatNoL, 1e-5);
-    vec3 baseBrdf = (diffuse + subsurface) *
-                        (1.0 - clamp(coatDarkening, 0.0, 1.0) * cw) +
+    vec3 baseBrdf = (diffuse + subsurface) * coatDarken +
                     specular * (vec3(1.0) - coatF * cw);
     vec3 coatBrdf = coatSpecular * coatTint * cw;
     direct = (baseBrdf * NoL + coatBrdf * coatNoL + transmitted) * lightColor;
@@ -1778,22 +1795,32 @@ void shadeFragment() {
     vec3 irr = texture(uIrradianceMap, Ne).rgb;
     vec3 pref = textureLod(uPrefilteredMap, Re, rgh * (fr.iblParams.x - 1.0)).rgb;
     vec2 dfg = texture(uBrdfLut, vec2(max(dot(Nf, V), 0.0), rgh)).rg;
-    vec3 specularIbl = pref * (F0 * dfg.x + F90 * dfg.y);
-    vec3 baseIbl = base * (1.0 - met) * baseWeight * diffuseOpacity * irr +
-                   specularIbl;
+    // OpenPBR specular_weight scales the dielectric specular lobe (the metal
+    // lobe stays at base). The direct loop already applies this; without it the
+    // IBL added a Fresnel rim even for specular_weight=0.
+    float specularScale = standardSurface ? mix(specularWeight, 1.0, met)
+                                          : mix(clamp(specularWeight, 0.0, 1.0),
+                                                1.0, met);
+    vec3 specularIbl = pref * (F0 * dfg.x + F90 * dfg.y) *
+                       clamp(specularScale, 0.0, 1.0);
+    vec3 baseIbl = (base * (1.0 - met) * baseWeight * diffuseOpacity * irr +
+                    specularIbl) * coatDarken;
     vec3 coatPref = textureLod(uPrefilteredMap, Re,
         cr * (fr.iblParams.x - 1.0)).rgb;
     vec2 coatDfg = texture(uBrdfLut,
                            vec2(max(dot(Nf, V), 0.0), cr)).rg;
     vec3 coatF0 = vec3(cd * cd);
-    vec3 coatIbl = coatPref * (coatF0 * coatDfg.x + coatDfg.y) *
-                   coatTint * cw;
+    // Directional coat reflection albedo from the split-sum LUT. The substrate
+    // receives (1 - cw * albedo), not just (1 - cw * F0): a rough coat traps
+    // noticeably more energy than the normal-incidence Fresnel alone.
+    vec3 coatFr = coatF0 * coatDfg.x + vec3(coatDfg.y);
+    vec3 coatIbl = coatPref * coatFr * coatTint * cw;
     // A colored coat filters the layers beneath it as well as contributing its
     // own reflection (matching the CPU split-sum path and Storm's layered
     // Standard Surface result). Without this the brass coat texture only tints
     // the sharp highlight and leaves a pale metallic body.
     vec3 coatThroughput = mix(vec3(1.0), sampledCoatTint, cw) *
-                          (vec3(1.0) - cw * coatF0);
+                          (vec3(1.0) - cw * coatFr);
     ambient = (baseIbl * coatThroughput + coatIbl) *
               fr.iblColor.rgb;
 #ifdef LUSDVIEW_OIT

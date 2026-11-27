@@ -449,6 +449,8 @@ def launch(request):
         args += ["--renderer", renderer_backend.capitalize()]
     if request["app"] == "usdrecord" and spec.get("disable_camera_light"):
         args += ["--disableCameraLight"]
+    if request["app"] == "usdrecord" and spec.get("dome_light_visible") is True:
+        args += ["--enableDomeLightVisibility"]
     if spec["camera"] is not None:
         args += ["--camera", spec["camera"]]
     if spec.get("complexity") is not None:
@@ -488,8 +490,17 @@ def launch(request):
             view_settings.selHighlightMode = SelectionHighlightModes.NEVER
             view_settings.colorCorrectionMode = "sRGB"
             report["display_transform"] = "srgb"
+            if spec.get("disable_camera_light"):
+                # Only affects usdview's selected-prim preview light; scene
+                # lights still come from the stage.
+                view_settings.ambientLightOnly = False
+            if spec.get("dome_light_visible") is not None:
+                view_settings.domeLightTexturesVisible = bool(
+                    spec["dome_light_visible"])
             report["camera_light_enabled"] = bool(view_settings.ambientLightOnly)
             report["dome_light_enabled"] = bool(view_settings.domeLightEnabled)
+            report["dome_light_visible"] = bool(
+                view_settings.domeLightTexturesVisible)
             report["viewport_overlays"] = False
             app.processEvents()
             view.SetPhysicalWindowSize(spec["width"], spec["height"])
@@ -546,6 +557,7 @@ def launch(request):
                 # default; this capture wrapper does not pass
                 # --disableCameraLight.
                 report["camera_light_enabled"] = not spec.get("disable_camera_light", False)
+                report["dome_light_visible"] = spec.get("dome_light_visible") is True
                 report["requested_backend"] = backend
                 if backend == "embree":
                     report["material_support"] = (

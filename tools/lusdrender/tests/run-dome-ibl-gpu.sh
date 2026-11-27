@@ -111,7 +111,11 @@ def mean_sum(path):
     return s / max(n, 1)
 dome = mean_sum(sys.argv[1]); nolight = mean_sum(sys.argv[2])
 print(f"mean brightness: dome={dome:.1f} nolight={nolight:.1f}")
-if dome < nolight + 5.0 or dome < nolight * 1.3:
+# The no-dome scene now gets the studio key-light fallback, while a scene with a
+# baked IBL deliberately suppresses it (the dome alone must light the surface).
+# The dome still has to be measurably brighter than that fallback; if the dome
+# texture were ignored the fallback would make both images identical.
+if dome < nolight + 5.0 or dome < nolight * 1.05:
     raise SystemExit("FAIL: textured DomeLight did not light the raster scene")
 print("PASS: textured DomeLight lights the Vulkan raster scene")
 PY

@@ -54,7 +54,7 @@ layout(push_constant) uniform InstPushC { ivec4 draw; } pc;  // .x = baseDraw (u
 
 #ifdef LUSDVIEW_OIT
 layout(location = 0) out vec4 outAccum;
-layout(location = 1) out float outReveal;
+layout(location = 1) out vec4 outReveal;
 vec4 outColor;
 #else
 layout(location = 0) out vec4 outColor;
@@ -205,7 +205,7 @@ void shadeFragment() {
       vec3 toLight = samplePos - vWorldPos;
       float dist2 = max(dot(toLight, toLight), 1e-6);
       L = toLight * inversesqrt(dist2);
-      attenuation = 1.0 / dist2;
+      attenuation = (lightType == 0 && da.w < 0.0) ? 1.0 : 1.0 / dist2;
     }
     float shape = 1.0;
     if (ss.w > 0.5 && lightType != 5) {
@@ -250,7 +250,7 @@ void shadeFragment() {
               (attenuation * shape * ies * nl) / float(sampleCount);
     }
   }
-  if (fr.rasterLightInfo.x == 0u) {
+  if (fr.rasterLightInfo.x == 0u && fr.iblColor.w < 0.5) {
     vec3 L = (dot(fr.lightDir.xyz, fr.lightDir.xyz) > 1e-8)
                  ? normalize(fr.lightDir.xyz)
                  : normalize(vec3(0.3, 0.5, 0.8));
@@ -283,7 +283,7 @@ void main() {
           pow(1.0 - gl_FragCoord.z * 0.9, 3.0),
       1.0e-2, 3.0e3);
   outAccum = vec4(outColor.rgb * alpha, alpha) * weight;
-  outReveal = alpha;
+  outReveal = vec4(0.0, 0.0, 0.0, alpha);
 }
 #else
 void main() { shadeFragment(); }

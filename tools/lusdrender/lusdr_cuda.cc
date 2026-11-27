@@ -152,6 +152,28 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
           if (lusdview::TexToolsBuildDomeIbl(rgb.data(), sw, sh, false, &ibl)) {
             dst.domeTextureFormat =
                 lusdview::DrawLightCPU::DomeTextureFormat::Latlong;
+            // LIGHTUSD_DOME_IBL_DEBUG prints the baked cube means so a dim or
+            // over-bright dome can be traced to the bake rather than the
+            // split-sum shader.
+            if (std::getenv("LIGHTUSD_DOME_IBL_DEBUG")) {
+              const auto mean_of = [](const std::vector<float> &v) {
+                double sum = 0.0;
+                for (float x : v) sum += x;
+                return v.empty() ? 0.0 : sum / double(v.size());
+              };
+              std::fprintf(stderr,
+                           "dome ibl: radiance=%.4f,%.4f,%.4f irr_mean=%.4f "
+                           "spec0_mean=%.4f specN_mean=%.4f lut_mean=%.4f "
+                           "faces=%d/%d\n",
+                           double(color[0]), double(color[1]), double(color[2]),
+                           mean_of(ibl.irradiance),
+                           ibl.specLevels.empty() ? 0.0
+                                                  : mean_of(ibl.specLevels.front()),
+                           ibl.specLevels.empty() ? 0.0
+                                                  : mean_of(ibl.specLevels.back()),
+                           mean_of(ibl.brdfLut), ibl.irrFaceSize,
+                           ibl.specFaceSize);
+            }
             dst.ibl = std::move(ibl);
           }
         }

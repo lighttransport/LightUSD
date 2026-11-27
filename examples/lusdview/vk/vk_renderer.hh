@@ -788,6 +788,11 @@ class VulkanRenderer final : public Renderer {
   VkImageView dofView_{VK_NULL_HANDLE};
   bool dofImageInitialized_{false};
   VkSampler sampler_{VK_NULL_HANDLE};
+  // Dedicated sampler for the split-sum BRDF LUT: the LUT is indexed by
+  // (NdotV, roughness) and NdotV reaches exactly 1.0 at the centre of a sphere.
+  // The shared `sampler_` uses REPEAT, so u=1.0 wrapped to 0 (grazing) and
+  // inflated the whole specular IBL term. CLAMP + a single mip is correct.
+  VkSampler iblLutSampler_{VK_NULL_HANDLE};
   // Material samplers are keyed by DrawTextureCPU wrapS/wrapT (4x4). Scene
   // helpers keep using `sampler_`; material descriptors select from this cache.
   std::array<VkSampler, 16> materialSamplers_{};

@@ -2820,7 +2820,11 @@ int main(int argc, char **argv) {
         for (PreviewLight &l : gpu_lights.finite) l.shadow_enable = false;
       }
       if (!opt.gpu_no_dome) {
-        CollectDomeLightForGpu(stage, opt.timecode, &gpu_lights, &gpu_textures);
+        const std::string base_dir = opt.asset_base_dir.empty()
+                                         ? DirName(opt.input)
+                                         : opt.asset_base_dir;
+        CollectDomeLightForGpu(stage, opt.timecode, base_dir, &gpu_lights,
+                               &gpu_textures);
       }
     }
     // -referenceCameraLightAdd: the same camera light, kept IN ADDITION to the

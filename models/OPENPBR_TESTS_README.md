@@ -99,11 +99,21 @@ def Scope "_materials"
 - **UsdUVTexture**: Texture sampler (info:id = "UsdUVTexture")
 - **UsdPrimvarReader_float2**: UV coordinate reader (info:id = "UsdPrimvarReader_float2")
 
-**Note**: MaterialX node definition IDs (e.g., "ND_open_pbr_surface_surfaceshader") are not currently supported. Use the simplified USD shader IDs above.
+**Note**: both spellings are accepted by LightUSD. The MaterialX node definition
+ID `ND_open_pbr_surface_surfaceshader` is the portable choice: OpenUSD Storm
+resolves it through the `mtlx` render context, which requires
+`outputs:mtlx:surface` on the Material plus `MaterialBindingAPI` on the bound
+prim. The simplified `OpenPBRSurface` id is a LightUSD-only alias and renders as
+the fallback material in Storm. See
+`tests/feat/openpbr-furnace/README.md` for the white-furnace verification set
+that authors the portable form.
 
 ## Tydra RenderScene Conversion Notes
 
-The Tydra render converter currently only detects materials bound to **explicit Mesh primitives**. Parametric primitives (Sphere, Cube) are not converted, so their materials won't appear in RenderScene.
+The legacy Tydra exporter used by `lusdquicklook`/the web converter only detects
+materials bound to **explicit Mesh primitives**; `lusdrender` and `lusdview`
+tessellate parametric primitives themselves. Prefer explicit meshes when a
+fixture must feed both paths (the white-furnace set uses an explicit mesh).
 
 **Files with detectable materials:**
 - openpbr-emissive-plane.usda (uses Mesh)

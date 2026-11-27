@@ -8,15 +8,35 @@ host="${LIGHTUSD_COMPARE_HOST:-127.0.0.1}"
 export LIGHTUSD_COMPARE_ARTIFACTS="${LIGHTUSD_COMPARE_ARTIFACTS:-${repo_root}/build_ninja/render-compare-usd-assets-linux}"
 assets_root="${LIGHTUSD_COMPARE_ASSETS:-${USD_ASSETS_ROOT:-/path/to/usd-wg-assets}}"
 
+# --assets-root DIR points the viewer at another suite's test_assets tree
+# (for example tests/feat/openpbr-furnace) without setting an env var.
+capture_dirs=()
+while (($#)); do
+  case "$1" in
+    --assets-root)
+      [[ $# -ge 2 ]] || { echo "error: --assets-root needs a directory" >&2; exit 2; }
+      assets_root="$2"; shift 2 ;;
+    --assets-root=*) assets_root="${1#*=}"; shift ;;
+    *) capture_dirs+=("$1"); shift ;;
+  esac
+done
+if ((${#capture_dirs[@]})); then
+  set -- "${capture_dirs[@]}"
+else
+  set --
+fi
+
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   cat <<'USAGE'
 Launch the local LightUSD comparison viewer.
 
 Usage:
-  scripts/run-render-compare-viewer.sh [capture-directory ...]
+  scripts/run-render-compare-viewer.sh [--assets-root DIR] [capture-directory ...]
 
 With no directories, serves build_ninja/render-compare-usd-assets-linux.
-Pass one or more roots to browse other capture sets together.
+Pass one or more roots to browse other capture sets together. --assets-root
+selects the suite whose test_assets tree provides scene references (for
+example tests/feat/openpbr-furnace).
 
 Environment:
   LIGHTUSD_COMPARE_PORT       Listen port (default: 8787)

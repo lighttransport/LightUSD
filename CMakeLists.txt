@@ -297,6 +297,24 @@ if(LIGHTUSD_BUILD_TESTS AND TARGET lusddeps AND TARGET quickstart AND TARGET lus
   endif()
 endif()
 
+# End-to-end OpenPBR white-furnace set: usdrecord + usdview + lusdrender CPU and
+# Vulkan raster. Skips (77) when the OpenUSD installs or a usable GPU are absent.
+if(LIGHTUSD_BUILD_TESTS AND TARGET lusdrender AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME tool-render-compare-openpbr-furnace
+      COMMAND ${LIGHTUSD_BASH_CMD}
+              ${PROJECT_SOURCE_DIR}/tests/feat/openpbr-furnace/run-batch.sh
+              --lusdrender $<TARGET_FILE:lusdrender>
+              --suite core --ctest --openusd-profiles dev)
+    set_tests_properties(tool-render-compare-openpbr-furnace PROPERTIES
+      SKIP_RETURN_CODE 77
+      TIMEOUT 3600
+      RESOURCE_LOCK lusdview_semantic_gpu
+      LABELS "tools;render-compare;materialx;openpbr;furnace")
+  endif()
+endif()
+
 if(LIGHTUSD_BUILD_QUICKLOOK)
   add_subdirectory(examples/lusdquicklook)
 endif()

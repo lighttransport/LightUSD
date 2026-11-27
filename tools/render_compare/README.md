@@ -289,6 +289,23 @@ python3 tools/render_compare/capture_usd_assets_test_set.py \
   --require-gpu-name 'RX 9070 XT'
 ```
 
+`--test-set PATH` selects another scene list; the scenes resolve relative to
+`--assets-root` (which must still contain a `test_assets/` directory so the
+viewer can key and reference them). `--skip-openusd` captures only lusdrender
+and does not require the OpenUSD installs, while `--openusd-profiles` and
+`--openusd-apps` focus a run (for example `--openusd-profiles dev
+--openusd-apps usdrecord`).
+
+`tests/feat/openpbr-furnace` is a self-contained set that uses this batch: one
+sphere under a uniform white `DomeLight`, one OpenPBR input changed per case,
+rendered by `usdrecord`, `usdview`, lusdrender CPU and Vulkan raster, then
+verified against the furnace expectation and the Storm reference. `--assets-root
+tests/feat/openpbr-furnace --test-set tests/feat/openpbr-furnace/test-set.json`
+plus `LIGHTUSD_COMPARE_ASSETS=$PWD/tests/feat/openpbr-furnace` (or the launcher's
+`--assets-root`) puts it in the viewer. Scenes author `outputs:mtlx:surface`
+and `MaterialBindingAPI`; without them Storm renders the fallback material
+instead of the OpenPBR shader.
+
 The default `--display-mode headless-gpu` runs `usdview` through
 `scripts/xctest.sh` on a private Xvfb display, so no window appears on the
 desktop. Mesa Zink routes its OpenGL viewport through Vulkan; the capture
@@ -370,6 +387,13 @@ against that color. Storm's transparent sRGB premultiplied PNG is composited
 in linear space after capture, with black as the default. This preserves
 specular RGB even at zero alpha. The original is retained as
 `capture-uncomposited.png`, and the native report records the composition.
+`dome_light_visible: false` hides the DomeLight texture from the camera
+background while still lighting the scene. `usdrecord` already does this
+(FrameRecorder hides the dome by default); the option sets
+`domeLightTexturesVisible=False` for `usdview`, passes `--enableDomeLightVisibility`
+when true for `usdrecord`, and passes `-hideDome` to lusdrender CPU/RT. The
+white-furnace set uses it so every renderer produces the same black backdrop.
+
 This post-processing uses 8-bit PNG values and may differ by a quantization
 step from rendering directly against the background. The alpha blend sorting
 scene selects a shared dark gray background in the batch configuration.

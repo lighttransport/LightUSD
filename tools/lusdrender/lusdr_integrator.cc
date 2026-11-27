@@ -1766,6 +1766,11 @@ Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
   if (!tri_hit && !direct_hit.hit) {
     if (primary_hit_t) *primary_hit_t = camera.zfar;
     if (opt.aov != CaptureAov::Color) return Vec3{0, 0, 0};
+    // UsdAppUtilsFrameRecorder (usdrecord) lets the DomeLight light the scene
+    // but renders the camera background without it. -hideDome reproduces that
+    // for the CPU/RT paths; indirect rays still see the environment so
+    // reflections keep the dome radiance.
+    if (!indirect && opt.hide_dome) return opt.bg;
     // An escaping BSDF bounce must not bring the ENVIRONMENT back with it: the
     // surface that spawned it already integrated the dome over this very lobe
     // (the split-sum IBL term, or the flat dome term), so returning it here

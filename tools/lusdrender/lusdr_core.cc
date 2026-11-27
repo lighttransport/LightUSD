@@ -7454,7 +7454,7 @@ bool BuildCoreIbl(const lightusd::Stage &stage, const Options &opt,
 // FrameRecorder renders against an explicit backdrop, and a previously absent
 // dome never painted the background here either.
 bool CollectDomeLightForGpu(const lightusd::Stage &stage, double time,
-                            LightCache *cache,
+                            const std::string &base_dir, LightCache *cache,
                             std::vector<Texture> *textures) {
   if (!cache || !textures || cache->has_dome) return false;
   lightusd::UsdPrim dome;
@@ -7488,8 +7488,15 @@ bool CollectDomeLightForGpu(const lightusd::Stage &stage, double time,
     if (t) format = *t;
   }
   if (!file.empty() && (format.empty() || format == "automatic" || format == "latlong")) {
-    const std::string path = lightusd::AssetResolver::IsAbsolutePath(file)
-                                 ? file : AnchorAssetCore(dome, file);
+    // Resolve relative to the layer that authored the dome (the root-layer
+    // anchor covers most assets), then fall back to the scene directory the
+    // same way the CPU IBL path does. Without the fallback a relative
+    // DomeLight texture was silently dropped on the GPU paths.
+    std::string path = lightusd::AssetResolver::IsAbsolutePath(file)
+                           ? file : AnchorAssetCore(dome, file);
+    if (!lightusd::AssetResolver::IsAbsolutePath(path) && !base_dir.empty()) {
+      path = lightusd::AssetResolver::JoinPath(base_dir, path);
+    }
     auto res = lightusd::image::LoadImageFromFile(path);
     if (res && res.value().image.bpp == 8 && res.value().image.width > 0 &&
         res.value().image.height > 0 && res.value().image.channels > 0 &&

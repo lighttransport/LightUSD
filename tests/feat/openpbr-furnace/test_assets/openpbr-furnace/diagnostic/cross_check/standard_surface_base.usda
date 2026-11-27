@@ -1,0 +1,59 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Y"
+    doc = "OpenPBR furnace cross-check: ND_standard_surface_surfaceshader"
+)
+
+def Xform "World" (
+    references = @../../_shared/sphere.usda@
+)
+{
+    over "Sphere" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </World/Material>
+    }
+
+    def Camera "Camera"
+    {
+        float2 clippingRange = (0.1, 100)
+        float focalLength = 50
+        float horizontalAperture = 36
+        float verticalAperture = 27
+        float fStop = 0
+        double3 xformOp:translate = (0, 0, 4.2)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def DomeLight "Dome"
+    {
+        float inputs:intensity = 1
+        asset inputs:texture:file = @../../_shared/env_white_furnace.png@
+        token inputs:texture:format = "latlong"
+    }
+
+    def Material "Material" (
+        prepend apiSchemas = ["MaterialXConfigAPI"]
+    )
+    {
+        token outputs:surface.connect = </World/Material/Surface.outputs:surface>
+        token outputs:mtlx:surface.connect = </World/Material/Surface.outputs:surface>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_standard_surface_surfaceshader"
+            float inputs:base = 1
+            color3f inputs:base_color = (0.8, 0.8, 0.8)
+            float inputs:diffuse_roughness = 0
+            float inputs:metalness = 0
+            float inputs:specular = 1
+            color3f inputs:specular_color = (1, 1, 1)
+            float inputs:specular_roughness = 0.3
+            float inputs:specular_IOR = 1.5
+            token outputs:surface
+        }
+    }
+}

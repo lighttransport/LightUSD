@@ -1,0 +1,1230 @@
+{
+  "version": 1,
+  "reference": "usdrecord:dev:gl",
+  "captures": {
+    "test_assets/openpbr-furnace/strict/control/base.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/control/base.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.7912979403326675,
+      "limb_ratio": 1.0220163196576393,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/control/base.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/control/base.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.7912979403326675,
+      "limb_ratio": 1.0220163196576393,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/control/base.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/control/base.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.8074112446847471,
+      "limb_ratio": 1.0000003241555828,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/control/base.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/control/base.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.8387990117407743,
+      "limb_ratio": 1.0811174179180396,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/control/white_diffuse.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/control/white_diffuse.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.9822505503327376,
+      "limb_ratio": 1.0000000000000258,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/control/white_diffuse.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/control/white_diffuse.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.9822505503327376,
+      "limb_ratio": 1.0000000000000258,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/control/white_diffuse.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/control/white_diffuse.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 1.0,
+      "limb_ratio": 0.9306226613844263,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/control/white_diffuse.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/control/white_diffuse.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 1.0,
+      "limb_ratio": 1.0,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/control/white_metal.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/control/white_metal.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 1.0,
+      "limb_ratio": 1.0,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/control/white_metal.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/control/white_metal.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 1.0,
+      "limb_ratio": 1.0,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/control/white_metal.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/control/white_metal.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 1.0,
+      "limb_ratio": 0.9845848390979004,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/control/white_metal.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/control/white_metal.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 1.0,
+      "limb_ratio": 1.0,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/control/dome_intensity_0p25.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/control/dome_intensity_0p25.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.19806931956003107,
+      "limb_ratio": 1.0226786785632764,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/control/dome_intensity_0p25.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/control/dome_intensity_0p25.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.19806931956003107,
+      "limb_ratio": 1.0226786785632764,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/control/dome_intensity_0p25.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/control/dome_intensity_0p25.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.20166385035188364,
+      "limb_ratio": 1.0001415182520608,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/control/dome_intensity_0p25.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/control/dome_intensity_0p25.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.20863687014541485,
+      "limb_ratio": 1.084833974511756,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/control/dome_intensity_0p50.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/control/dome_intensity_0p50.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.39675523072579183,
+      "limb_ratio": 1.0194354889782473,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/control/dome_intensity_0p50.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/control/dome_intensity_0p50.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.39675523072579183,
+      "limb_ratio": 1.0194354889782473,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/control/dome_intensity_0p50.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/control/dome_intensity_0p50.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.40221235141983497,
+      "limb_ratio": 1.0002621889109131,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/control/dome_intensity_0p50.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/control/dome_intensity_0p50.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.4178850708484227,
+      "limb_ratio": 1.0846285355016327,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_color/warm.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/base_color/warm.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.4480506313311543,
+      "limb_ratio": 1.0857705828339748,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_color/warm.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/base_color/warm.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.4480506313311543,
+      "limb_ratio": 1.0857705828339748,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_color/warm.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/base_color/warm.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.45607782532550784,
+      "limb_ratio": 1.0506726909500657,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_color/warm.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/base_color/warm.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.473857724077064,
+      "limb_ratio": 1.1399629239293247,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_color/cool.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/base_color/cool.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.44805063133115425,
+      "limb_ratio": 1.0857705828339748,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_color/cool.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/base_color/cool.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.44805063133115425,
+      "limb_ratio": 1.0857705828339748,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_color/cool.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/base_color/cool.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.4560733125655451,
+      "limb_ratio": 1.0506606690757128,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_color/cool.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/base_color/cool.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.473857724077064,
+      "limb_ratio": 1.1399629239293247,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_color/white.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/base_color/white.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.9822505503327376,
+      "limb_ratio": 1.000574980214762,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_color/white.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/base_color/white.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.9822505503327376,
+      "limb_ratio": 1.000574980214762,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_color/white.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/base_color/white.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 1.0,
+      "limb_ratio": 0.9859585661959752,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_color/white.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/base_color/white.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 1.0,
+      "limb_ratio": 1.0,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_weight/0p00.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/base_weight/0p00.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.04051160323201979,
+      "limb_ratio": 2.607396824742041,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_weight/0p00.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/base_weight/0p00.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.04051160323201979,
+      "limb_ratio": 2.607396824742041,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_weight/0p00.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/base_weight/0p00.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.039546235276720944,
+      "limb_ratio": 2.3125912904394634,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_weight/0p00.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/base_weight/0p00.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.039546235276720944,
+      "limb_ratio": 2.7068868284772702,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_weight/0p50.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/base_weight/0p50.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.4178850708484227,
+      "limb_ratio": 1.0946803703870691,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_weight/0p50.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/base_weight/0p50.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.4178850708484227,
+      "limb_ratio": 1.0946803703870691,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_weight/0p50.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/base_weight/0p50.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.4234090830864345,
+      "limb_ratio": 1.0614406826936598,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_weight/0p50.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/base_weight/0p50.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.4396571738410977,
+      "limb_ratio": 1.1527778136228446,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_diffuse_roughness/0p50.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/base_diffuse_roughness/0p50.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.7758222183173992,
+      "limb_ratio": 1.0302110104440967,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_diffuse_roughness/0p50.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/base_diffuse_roughness/0p50.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.7758222183173992,
+      "limb_ratio": 1.0302110104440967,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_diffuse_roughness/0p50.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/base_diffuse_roughness/0p50.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.8093581017265451,
+      "limb_ratio": 0.9451403084855016,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_diffuse_roughness/0p50.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/base_diffuse_roughness/0p50.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.8387990117407743,
+      "limb_ratio": 1.06192709395866,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_diffuse_roughness/1p00.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/base_diffuse_roughness/1p00.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.7559492760954901,
+      "limb_ratio": 1.0455964823296175,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_diffuse_roughness/1p00.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/base_diffuse_roughness/1p00.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.7559492760954901,
+      "limb_ratio": 1.0455964823296175,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_diffuse_roughness/1p00.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/base_diffuse_roughness/1p00.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.8088815056277691,
+      "limb_ratio": 0.9027349857783543,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_diffuse_roughness/1p00.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/base_diffuse_roughness/1p00.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.8387990117407743,
+      "limb_ratio": 1.036994410223888,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_metalness/0p50.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/base_metalness/0p50.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.7991027380146325,
+      "limb_ratio": 1.0108121603466345,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_metalness/0p50.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/base_metalness/0p50.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.7991027380146325,
+      "limb_ratio": 1.0108121603466345,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_metalness/0p50.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/base_metalness/0p50.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.7993362935472126,
+      "limb_ratio": 0.9372150542359287,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_metalness/0p50.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/base_metalness/0p50.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.8148465722160824,
+      "limb_ratio": 1.0466144230120946,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_metalness/1p00.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/base_metalness/1p00.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.7991027380146325,
+      "limb_ratio": 1.0096127921357116,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_metalness/1p00.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/base_metalness/1p00.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.7991027380146325,
+      "limb_ratio": 1.0096127921357116,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_metalness/1p00.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/base_metalness/1p00.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.7911991639998769,
+      "limb_ratio": 0.8733738452533955,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/base_metalness/1p00.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/base_metalness/1p00.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.7912979403326675,
+      "limb_ratio": 1.0101220629110277,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_weight/0p00.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_weight/0p00.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.7835377915256195,
+      "limb_ratio": 1.0222481363786327,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_weight/0p00.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_weight/0p00.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.7835377915256195,
+      "limb_ratio": 1.0222481363786327,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_weight/0p00.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_weight/0p00.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.7993935842272304,
+      "limb_ratio": 0.9313593227011008,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_weight/0p00.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_weight/0p00.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.7991027380146325,
+      "limb_ratio": 0.999999999999817,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_weight/0p50.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_weight/0p50.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.7912979403326675,
+      "limb_ratio": 1.0173029504778313,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_weight/0p50.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_weight/0p50.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.7912979403326675,
+      "limb_ratio": 1.0173029504778313,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_weight/0p50.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_weight/0p50.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.8048550892509329,
+      "limb_ratio": 0.9644185386143482,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_weight/0p50.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_weight/0p50.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.822785754396761,
+      "limb_ratio": 1.036703836652666,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_color/red.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_color/red.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.7691093014505141,
+      "limb_ratio": 0.9675033260495254,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_color/red.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_color/red.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.7691093014505141,
+      "limb_ratio": 0.9675033260495254,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_color/red.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_color/red.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.7821020736928516,
+      "limb_ratio": 1.0066185347700671,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_color/red.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_color/red.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.8149513358083125,
+      "limb_ratio": 1.0849972439110525,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_color/cyan.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_color/cyan.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.7742085393310404,
+      "limb_ratio": 0.9836168457611674,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_color/cyan.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_color/cyan.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.7742085393310404,
+      "limb_ratio": 0.9836168457611674,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_color/cyan.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_color/cyan.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.7892260540101176,
+      "limb_ratio": 1.0040703440347318,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_color/cyan.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_color/cyan.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.8202291680507225,
+      "limb_ratio": 1.0854595183975437,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p00.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_roughness/0p00.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.7928121305136577,
+      "limb_ratio": 1.020720815037019,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p00.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_roughness/0p00.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.7928121305136577,
+      "limb_ratio": 1.020720815037019,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p00.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_roughness/0p00.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.8073997515762749,
+      "limb_ratio": 1.0227125753216788,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p00.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_roughness/0p00.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.8387990117407743,
+      "limb_ratio": 1.0875686682387704,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p15.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_roughness/0p15.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.7924586472086131,
+      "limb_ratio": 1.0221061307892116,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p15.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_roughness/0p15.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.7924586472086131,
+      "limb_ratio": 1.0221061307892116,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p15.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_roughness/0p15.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.8073485655689093,
+      "limb_ratio": 1.0162267061694283,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p15.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_roughness/0p15.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.8387990117407743,
+      "limb_ratio": 1.087647258649627,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p60.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_roughness/0p60.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.7912979403326675,
+      "limb_ratio": 1.0098632857284293,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p60.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_roughness/0p60.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.7912979403326675,
+      "limb_ratio": 1.0098632857284293,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p60.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_roughness/0p60.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.807354550809498,
+      "limb_ratio": 0.9904067418927391,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p60.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_roughness/0p60.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.8307698767748478,
+      "limb_ratio": 1.0379296156871838,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p90.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_roughness/0p90.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.7912979403326675,
+      "limb_ratio": 1.0001169646799584,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p90.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_roughness/0p90.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.7912979403326675,
+      "limb_ratio": 1.0001169646799584,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p90.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_roughness/0p90.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.7996516081889201,
+      "limb_ratio": 0.9999538171773937,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p90.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_roughness/0p90.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.8148465722160824,
+      "limb_ratio": 1.0158439270669164,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_ior/1p00.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_ior/1p00.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.7835377915256195,
+      "limb_ratio": 1.0222481363786327,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_ior/1p00.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_ior/1p00.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.7835377915256195,
+      "limb_ratio": 1.0222481363786327,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_ior/1p00.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_ior/1p00.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.7994934597829917,
+      "limb_ratio": 1.0075129037501342,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_ior/1p00.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_ior/1p00.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.7991027380146325,
+      "limb_ratio": 1.0889154798053198,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_ior/1p30.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_ior/1p30.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.7912979403326675,
+      "limb_ratio": 1.016804685200656,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_ior/1p30.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_ior/1p30.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.7912979403326675,
+      "limb_ratio": 1.016804685200656,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_ior/1p30.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_ior/1p30.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.8021801456852726,
+      "limb_ratio": 1.0062582977790249,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_ior/1p30.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_ior/1p30.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.8148465722160824,
+      "limb_ratio": 1.086963388043078,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_ior/2p00.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_ior/2p00.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.8069522576695308,
+      "limb_ratio": 1.0189921335570782,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_ior/2p00.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_ior/2p00.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.8069522576695308,
+      "limb_ratio": 1.0189921335570782,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_ior/2p00.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_ior/2p00.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.8231751765354508,
+      "limb_ratio": 0.9878652690690716,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/specular_ior/2p00.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/specular_ior/2p00.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.9130986517929744,
+      "limb_ratio": 1.0607924877273414,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/base.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/base.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.6375968739942469,
+      "limb_ratio": 1.0534044073227193,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/base.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/base.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.6375968739942469,
+      "limb_ratio": 1.0534044073227193,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/base.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/base.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.6442212754540976,
+      "limb_ratio": 0.9373870281536535,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/base.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/base.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.6724431569576196,
+      "limb_ratio": 1.1090387992933286,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/roughness_0p00.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/roughness_0p00.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.6375968739942469,
+      "limb_ratio": 1.0534044073227193,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/roughness_0p00.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/roughness_0p00.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.6375968739942469,
+      "limb_ratio": 1.0534044073227193,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/roughness_0p00.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/roughness_0p00.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.6442212754540976,
+      "limb_ratio": 0.9373870281536535,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/roughness_0p00.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/roughness_0p00.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.6724431569576196,
+      "limb_ratio": 1.1090387992933286,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/roughness_0p50.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/roughness_0p50.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.6342819619125114,
+      "limb_ratio": 1.0268642456661892,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/roughness_0p50.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/roughness_0p50.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.6342819619125114,
+      "limb_ratio": 1.0268642456661892,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/roughness_0p50.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/roughness_0p50.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.6447218290403222,
+      "limb_ratio": 1.00967946341893,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/roughness_0p50.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/roughness_0p50.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.6724431569576196,
+      "limb_ratio": 1.0952953840396853,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/color_red.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/color_red.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.2993126054631819,
+      "limb_ratio": 1.1778828717109537,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/color_red.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/color_red.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.2993126054631819,
+      "limb_ratio": 1.1778828717109537,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/color_red.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/color_red.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.2788228554615231,
+      "limb_ratio": 0.9384853116340903,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/color_red.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/color_red.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.3151096804127691,
+      "limb_ratio": 1.2278989088583614,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/ior_2p00.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/ior_2p00.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.5271151257056996,
+      "limb_ratio": 1.0717133648668475,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/ior_2p00.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/ior_2p00.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.5271151257056996,
+      "limb_ratio": 1.0717133648668475,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/ior_2p00.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/ior_2p00.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.44521136344028917,
+      "limb_ratio": 0.9637891283195087,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/ior_2p00.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/ior_2p00.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.5520114015122166,
+      "limb_ratio": 1.115382808151932,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/darkening_0p00.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/darkening_0p00.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.794597634634895,
+      "limb_ratio": 1.0350620331006954,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/darkening_0p00.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/darkening_0p00.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.794597634634895,
+      "limb_ratio": 1.0350620331006954,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/darkening_0p00.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/darkening_0p00.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.8067117423296487,
+      "limb_ratio": 0.922757254784139,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/coat/darkening_0p00.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/coat/darkening_0p00.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.8468732315095847,
+      "limb_ratio": 1.0818191894403755,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/fuzz/base.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/fuzz/base.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.7991027380146325,
+      "limb_ratio": 1.058778916770254,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/fuzz/base.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/fuzz/base.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.7991027380146325,
+      "limb_ratio": 1.058778916770254,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/fuzz/base.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/fuzz/base.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.8894650904148432,
+      "limb_ratio": 1.082495892652886,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/fuzz/base.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/fuzz/base.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.8631572134544708,
+      "limb_ratio": 1.0796407308131046,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/fuzz/roughness_0p10.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/fuzz/roughness_0p10.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.7912979403326675,
+      "limb_ratio": 1.0220088916615808,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/fuzz/roughness_0p10.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/fuzz/roughness_0p10.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.7912979403326675,
+      "limb_ratio": 1.0220088916615808,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/fuzz/roughness_0p10.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/fuzz/roughness_0p10.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.8241324084656375,
+      "limb_ratio": 1.1999067910251593,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/fuzz/roughness_0p10.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/fuzz/roughness_0p10.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.8631572134544708,
+      "limb_ratio": 1.0796407308131046,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/fuzz/color_red.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/strict/fuzz/color_red.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.7840501110241962,
+      "limb_ratio": 0.9280763174162469,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/fuzz/color_red.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/strict/fuzz/color_red.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.7840501110241962,
+      "limb_ratio": 0.9280763174162469,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/fuzz/color_red.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/strict/fuzz/color_red.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.8314040449375986,
+      "limb_ratio": 0.9491541237296893,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/strict/fuzz/color_red.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/strict/fuzz/color_red.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "inner_linear": 0.84960981890161,
+      "limb_ratio": 1.0800709378003075,
+      "background_max": 0.0
+    }
+  }
+}

@@ -958,6 +958,18 @@ if(LIGHTUSD_BUILD_TESTS)
                            TIMEOUT 180
                            RESOURCE_LOCK lusdview_semantic_gpu
                            LABELS "lusdrender;gpu;rt;materialx;openpbr;parity")
+      # Analytic white-furnace response on the CPU and Vulkan raster paths.
+      # Exposes the OpenPBR sphere set to ctest without requiring OpenUSD.
+      add_test(
+        NAME tool-lusdrender-openpbr-furnace
+        COMMAND ${LUSDR_PYTHON}
+                ${PROJECT_SOURCE_DIR}/tests/feat/openpbr-furnace/check_lusdrender.py
+                --lusdrender "$<TARGET_FILE:lusdrender>" --require-gpu)
+      set_tests_properties(tool-lusdrender-openpbr-furnace PROPERTIES
+                           SKIP_RETURN_CODE 77
+                           TIMEOUT 900
+                           RESOURCE_LOCK lusdview_semantic_gpu
+                           LABELS "lusdrender;gpu;raster;materialx;openpbr;furnace")
     endif()
     set(LUSDR_SHELL_TESTS
         backplate

@@ -210,6 +210,8 @@ void PrintUsage(const char *prog) {
       << "  -forceVkrFallback      Force Vulkan compute fallback.\n"
       << "  -forceWide             Force wide instancing.\n"
       << "  -noPtex / -gpuNoDome    Disable Ptex loading / GPU dome.\n"
+      << "  -hideDome              Light with the DomeLight but render the bg color\n"
+      << "                         (matches usdrecord's frame recorder).\n"
       << "  -coherentColors        Store BLAS colors in leaf order.\n"
       << "  -lightDoubleCount      Enable diagnostic legacy indirect-light counting.\n"
       << "  -noLightNee            Disable area-light next-event estimation.\n"
@@ -369,6 +371,7 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
     if (a == "-forceVkrFallback") { opt->force_vkr_fallback = true; continue; }
     if (a == "-forceWide") { opt->force_wide = true; continue; }
     if (a == "-gpuNoDome") { opt->gpu_no_dome = true; continue; }
+    if (a == "-hideDome" || a == "--hide-dome") { opt->hide_dome = true; continue; }
     if (a == "-noPtex") { opt->no_ptex = true; continue; }
     if (a == "-ptexMipLevels" || a == "--ptex-mip-levels") {
       const char *v = need_value(a.c_str());

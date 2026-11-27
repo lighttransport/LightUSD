@@ -666,7 +666,7 @@ bool BuildCoreIbl(const lightusd::Stage &stage, const Options &opt,
 // Vulkan descriptor path: add the stage DomeLight as an analytic dome entry
 // (plus its latlong texture) instead of IBL. No-op if one is already present.
 bool CollectDomeLightForGpu(const lightusd::Stage &stage, double time,
-                            LightCache *cache,
+                            const std::string &base_dir, LightCache *cache,
                             std::vector<Texture> *textures);
 
 bool ParseFrameSpec(const std::string &spec, std::vector<double> *times);

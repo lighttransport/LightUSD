@@ -4219,6 +4219,17 @@ bool VulkanRenderer::createSampler(std::string* err) {
   ci.anisotropyEnable = samplerAnisotropySupported_ ? VK_TRUE : VK_FALSE;
   ci.maxAnisotropy = maxSamplerAnisotropy_;
   VK_CHECK(vkCreateSampler(device_, &ci, nullptr, &sampler_), "sampler");
+  VkSamplerCreateInfo lutCi{};
+  lutCi.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+  lutCi.magFilter = VK_FILTER_LINEAR;
+  lutCi.minFilter = VK_FILTER_LINEAR;
+  lutCi.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  lutCi.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  lutCi.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  lutCi.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+  lutCi.maxLod = 0.0f;
+  VK_CHECK(vkCreateSampler(device_, &lutCi, nullptr, &iblLutSampler_),
+           "ibl lut sampler");
   auto addressMode = [](int wrap) {
     switch (static_cast<WrapMode>(wrap)) {
       case WrapMode::Repeat: return VK_SAMPLER_ADDRESS_MODE_REPEAT;
@@ -4981,6 +4992,7 @@ void VulkanRenderer::updateMaterialDescriptor(size_t materialId) {
   VkWriteDescriptorSet writes[kMaterialBindingCount]{};
   for (uint32_t i = 0; i < kMaterialBindingCount; ++i) {
     infos[i].sampler = sampler_;
+    if (i == 14 && iblLutSampler_) infos[i].sampler = iblLutSampler_;
     const DrawTexSampleCPU* sample = sampleForBinding(i);
     if (sample) {
       const int s = std::max(0, std::min(3, static_cast<int>(sample->wrapS)));
@@ -12325,7 +12337,7 @@ void VulkanRenderer::rebuildTlas() {
   // Binding 10: split-sum BRDF LUT (RG16F; black 2D fallback = zero scale/bias,
   // which zeroes the specular IBL when no dome is baked).
   VkDescriptorImageInfo lutInfo{};
-  lutInfo.sampler = sampler_;
+  lutInfo.sampler = iblLutSampler_ ? iblLutSampler_ : sampler_;
   lutInfo.imageView = iblLutView_ != VK_NULL_HANDLE ? iblLutView_ : blackView_;
   lutInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   w[8].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -13470,7 +13482,7 @@ void VulkanRenderer::rebuildSwBvh() {
                                                       : blackCubeView_;
   prefInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   VkDescriptorImageInfo lutInfo{};
-  lutInfo.sampler = sampler_;
+  lutInfo.sampler = iblLutSampler_ ? iblLutSampler_ : sampler_;
   lutInfo.imageView = iblLutView_ != VK_NULL_HANDLE ? iblLutView_ : blackView_;
   lutInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   VkDescriptorBufferInfo texelInfo{rtTexelBuf_, 0, VK_WHOLE_SIZE};
@@ -18364,6 +18376,7 @@ void VulkanRenderer::shutdown() {
   if (dofPool_) { vkDestroyDescriptorPool(device_, dofPool_, nullptr); dofPool_ = VK_NULL_HANDLE; dofSet_ = VK_NULL_HANDLE; }
   if (dofSetLayout_) { vkDestroyDescriptorSetLayout(device_, dofSetLayout_, nullptr); dofSetLayout_ = VK_NULL_HANDLE; }
   if (sampler_) { vkDestroySampler(device_, sampler_, nullptr); sampler_ = VK_NULL_HANDLE; }
+  if (iblLutSampler_) { vkDestroySampler(device_, iblLutSampler_, nullptr); iblLutSampler_ = VK_NULL_HANDLE; }
   for (VkSampler& materialSampler : materialSamplers_) {
     if (materialSampler) vkDestroySampler(device_, materialSampler, nullptr);
     materialSampler = VK_NULL_HANDLE;
