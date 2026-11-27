@@ -1529,6 +1529,9 @@ void shadeFragment() {
     coatDarken = vec3(1.0) + cw * clamp(coatDarkening, 0.0, 1.0) *
                                 (factor - vec3(1.0));
   }
+  // A colored coat filters the substrate (OpenPBR coat_color): Storm and the
+  // CPU reference multiply diffuse and substrate specular by the same tint.
+  vec3 coatAttenuation = mix(vec3(1.0), sampledCoatTint, cw);
   vec3 direct = vec3(0.0);
 #ifdef LUSDVIEW_OIT
   vec3 retained = vec3(0.0);
@@ -1673,9 +1676,9 @@ void shadeFragment() {
     vec3 coatSpecular = coatD * coatG * coatF /
                         max(4.0 * coatNoV * coatNoL, 1e-5);
     vec3 baseDiffuseBrdf = (diffuse + sheen + subsurface) *
-                           coatDarken * lc.w;
+                           coatDarken * coatAttenuation * lc.w;
     vec3 baseBrdf = baseDiffuseBrdf +
-                    specular * (vec3(1.0) - coatF * cw) * ss.x;
+                    specular * (vec3(1.0) - coatF * cw) * coatAttenuation * ss.x;
     vec3 coatBrdf = coatSpecular * coatTint * cw * ss.x;
     float visibility = (int(li) == int(fr.iblParams.z + 0.5))
                            ? sampleShadow(vWorldPos, Nf, L) : 1.0;
@@ -1775,8 +1778,8 @@ void shadeFragment() {
     vec3 coatSpecular = coatD * geometrySchlickGGX(coatNoV, coatRgh) *
                         geometrySchlickGGX(coatNoL, coatRgh) * coatF /
                         max(4.0 * coatNoV * coatNoL, 1e-5);
-    vec3 baseBrdf = (diffuse + subsurface) * coatDarken +
-                    specular * (vec3(1.0) - coatF * cw);
+    vec3 baseBrdf = (diffuse + subsurface) * coatDarken * coatAttenuation +
+                    specular * (vec3(1.0) - coatF * cw) * coatAttenuation;
     vec3 coatBrdf = coatSpecular * coatTint * cw;
     direct = (baseBrdf * NoL + coatBrdf * coatNoL + transmitted) * lightColor;
 #ifdef LUSDVIEW_OIT

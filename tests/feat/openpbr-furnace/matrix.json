@@ -5,30 +5,62 @@
     "node": "ND_open_pbr_surface_surfaceshader",
     "defaults": {
       "base_weight": 1.0,
-      "base_color": [0.8, 0.8, 0.8],
+      "base_color": [
+        0.8,
+        0.8,
+        0.8
+      ],
       "base_diffuse_roughness": 0.0,
       "base_metalness": 0.0,
       "specular_weight": 1.0,
-      "specular_color": [1.0, 1.0, 1.0],
+      "specular_color": [
+        1.0,
+        1.0,
+        1.0
+      ],
       "specular_roughness": 0.3,
       "specular_ior": 1.5,
       "specular_roughness_anisotropy": 0.0,
       "transmission_weight": 0.0,
-      "transmission_color": [1.0, 1.0, 1.0],
+      "transmission_color": [
+        1.0,
+        1.0,
+        1.0
+      ],
       "transmission_depth": 0.0,
-      "transmission_scatter": [0.0, 0.0, 0.0],
+      "transmission_scatter": [
+        0.0,
+        0.0,
+        0.0
+      ],
       "transmission_scatter_anisotropy": 0.0,
       "transmission_dispersion_scale": 0.0,
       "subsurface_weight": 0.0,
-      "subsurface_color": [0.8, 0.8, 0.8],
+      "subsurface_color": [
+        0.8,
+        0.8,
+        0.8
+      ],
       "subsurface_radius": 1.0,
-      "subsurface_radius_scale": [1.0, 1.0, 1.0],
+      "subsurface_radius_scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
       "subsurface_scatter_anisotropy": 0.0,
       "fuzz_weight": 0.0,
-      "fuzz_color": [1.0, 1.0, 1.0],
+      "fuzz_color": [
+        1.0,
+        1.0,
+        1.0
+      ],
       "fuzz_roughness": 0.5,
       "coat_weight": 0.0,
-      "coat_color": [1.0, 1.0, 1.0],
+      "coat_color": [
+        1.0,
+        1.0,
+        1.0
+      ],
       "coat_roughness": 0.0,
       "coat_roughness_anisotropy": 0.0,
       "coat_ior": 1.5,
@@ -37,18 +69,33 @@
       "thin_film_thickness": 0.0,
       "thin_film_ior": 1.5,
       "emission_luminance": 0.0,
-      "emission_color": [1.0, 1.0, 1.0],
+      "emission_color": [
+        1.0,
+        1.0,
+        1.0
+      ],
       "geometry_opacity": 1.0,
       "geometry_thin_walled": false,
-      "geometry_normal": [0.0, 0.0, 1.0]
+      "geometry_normal": [
+        0.0,
+        0.0,
+        1.0
+      ]
     }
   },
   "camera": {
-    "translate": [0.0, 0.0, 4.2],
+    "translate": [
+      0.0,
+      0.0,
+      4.2
+    ],
     "focal_length": 50.0,
     "horizontal_aperture": 36.0,
     "vertical_aperture": 27.0,
-    "clipping_range": [0.1, 100.0]
+    "clipping_range": [
+      0.1,
+      100.0
+    ]
   },
   "sphere": {
     "segments": 64,
@@ -69,26 +116,62 @@
       "tier": "strict",
       "single": false,
       "cases": [
-        {"id": "base"},
+        {
+          "id": "base"
+        },
         {
           "id": "white_diffuse",
-          "changes": {"base_color": [1.0, 1.0, 1.0], "specular_weight": 0.0},
-          "expect": {"mean_linear": 1.0, "tolerance": 0.02, "uniform": true}
+          "changes": {
+            "base_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_weight": 0.0
+          },
+          "expect": {
+            "mean_linear": 1.0,
+            "tolerance": 0.02,
+            "uniform": true
+          }
         },
         {
           "id": "white_metal",
-          "changes": {"base_color": [1.0, 1.0, 1.0], "base_metalness": 1.0, "specular_roughness": 0.1},
-          "expect": {"mean_linear": 1.0, "tolerance": 0.05}
+          "changes": {
+            "base_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "base_metalness": 1.0,
+            "specular_roughness": 0.1
+          },
+          "expect": {
+            "mean_linear": 1.0,
+            "tolerance": 0.05
+          }
         },
         {
           "id": "dome_intensity_0p25",
-          "light": {"intensity": 0.25},
-          "expect": {"relative_to": "strict/control/base", "factor": 0.25, "tolerance": 0.01}
+          "light": {
+            "intensity": 0.25
+          },
+          "expect": {
+            "relative_to": "strict/control/base",
+            "factor": 0.25,
+            "tolerance": 0.01
+          }
         },
         {
           "id": "dome_intensity_0p50",
-          "light": {"intensity": 0.5},
-          "expect": {"relative_to": "strict/control/base", "factor": 0.5, "tolerance": 0.01}
+          "light": {
+            "intensity": 0.5
+          },
+          "expect": {
+            "relative_to": "strict/control/base",
+            "factor": 0.5,
+            "tolerance": 0.01
+          }
         }
       ]
     },
@@ -96,156 +179,634 @@
       "id": "base_color",
       "tier": "strict",
       "cases": [
-        {"id": "warm", "changes": {"base_color": [0.8, 0.35, 0.15]}},
-        {"id": "cool", "changes": {"base_color": [0.15, 0.35, 0.8]}},
-        {"id": "white", "changes": {"base_color": [1.0, 1.0, 1.0]}}
+        {
+          "id": "warm",
+          "changes": {
+            "base_color": [
+              0.8,
+              0.35,
+              0.15
+            ]
+          }
+        },
+        {
+          "id": "cool",
+          "changes": {
+            "base_color": [
+              0.15,
+              0.35,
+              0.8
+            ]
+          }
+        },
+        {
+          "id": "white",
+          "changes": {
+            "base_color": [
+              1.0,
+              1.0,
+              1.0
+            ]
+          }
+        }
       ]
     },
     {
       "id": "base_weight",
       "tier": "strict",
       "cases": [
-        {"id": "0p00", "changes": {"base_weight": 0.0}},
-        {"id": "0p50", "changes": {"base_weight": 0.5}}
+        {
+          "id": "0p00",
+          "changes": {
+            "base_weight": 0.0
+          }
+        },
+        {
+          "id": "0p50",
+          "changes": {
+            "base_weight": 0.5
+          }
+        }
       ]
     },
     {
       "id": "base_diffuse_roughness",
       "tier": "strict",
       "cases": [
-        {"id": "0p50", "changes": {"base_diffuse_roughness": 0.5}},
-        {"id": "1p00", "changes": {"base_diffuse_roughness": 1.0}}
+        {
+          "id": "0p50",
+          "changes": {
+            "base_diffuse_roughness": 0.5
+          }
+        },
+        {
+          "id": "1p00",
+          "changes": {
+            "base_diffuse_roughness": 1.0
+          }
+        }
       ]
     },
     {
       "id": "base_metalness",
       "tier": "strict",
       "cases": [
-        {"id": "0p50", "changes": {"base_metalness": 0.5}},
-        {"id": "1p00", "changes": {"base_metalness": 1.0}}
+        {
+          "id": "0p50",
+          "changes": {
+            "base_metalness": 0.5
+          }
+        },
+        {
+          "id": "1p00",
+          "changes": {
+            "base_metalness": 1.0
+          }
+        }
       ]
     },
     {
       "id": "specular_weight",
       "tier": "strict",
       "cases": [
-        {"id": "0p00", "changes": {"specular_weight": 0.0}},
-        {"id": "0p50", "changes": {"specular_weight": 0.5}}
+        {
+          "id": "0p00",
+          "changes": {
+            "specular_weight": 0.0
+          }
+        },
+        {
+          "id": "0p50",
+          "changes": {
+            "specular_weight": 0.5
+          }
+        }
       ]
     },
     {
       "id": "specular_color",
       "tier": "strict",
       "cases": [
-        {"id": "red", "changes": {"specular_color": [1.0, 0.1, 0.05]}},
-        {"id": "cyan", "changes": {"specular_color": [0.05, 0.6, 1.0]}}
+        {
+          "id": "red",
+          "changes": {
+            "specular_color": [
+              1.0,
+              0.1,
+              0.05
+            ]
+          }
+        },
+        {
+          "id": "cyan",
+          "changes": {
+            "specular_color": [
+              0.05,
+              0.6,
+              1.0
+            ]
+          }
+        }
       ]
     },
     {
       "id": "specular_roughness",
       "tier": "strict",
       "cases": [
-        {"id": "0p00", "changes": {"specular_roughness": 0.0}},
-        {"id": "0p15", "changes": {"specular_roughness": 0.15}},
-        {"id": "0p60", "changes": {"specular_roughness": 0.6}},
-        {"id": "0p90", "changes": {"specular_roughness": 0.9}}
+        {
+          "id": "0p00",
+          "changes": {
+            "specular_roughness": 0.0
+          }
+        },
+        {
+          "id": "0p15",
+          "changes": {
+            "specular_roughness": 0.15
+          }
+        },
+        {
+          "id": "0p60",
+          "changes": {
+            "specular_roughness": 0.6
+          }
+        },
+        {
+          "id": "0p90",
+          "changes": {
+            "specular_roughness": 0.9
+          }
+        }
       ]
     },
     {
       "id": "specular_ior",
       "tier": "strict",
       "cases": [
-        {"id": "1p00", "changes": {"specular_ior": 1.0}},
-        {"id": "1p30", "changes": {"specular_ior": 1.3}},
-        {"id": "2p00", "changes": {"specular_ior": 2.0}}
+        {
+          "id": "1p00",
+          "changes": {
+            "specular_ior": 1.0
+          }
+        },
+        {
+          "id": "1p30",
+          "changes": {
+            "specular_ior": 1.3
+          }
+        },
+        {
+          "id": "2p00",
+          "changes": {
+            "specular_ior": 2.0
+          }
+        }
       ]
     },
     {
       "id": "specular_roughness_anisotropy",
       "tier": "diagnostic",
       "cases": [
-        {"id": "0p80", "changes": {"specular_roughness_anisotropy": 0.8}}
+        {
+          "id": "0p80",
+          "changes": {
+            "specular_roughness_anisotropy": 0.8
+          }
+        }
       ]
     },
     {
       "id": "coat",
       "tier": "strict",
-      "baseline": {"coat_weight": 1.0},
+      "baseline": {
+        "coat_weight": 1.0
+      },
       "cases": [
-        {"id": "base"},
-        {"id": "roughness_0p00", "changes": {"coat_roughness": 0.0}},
-        {"id": "roughness_0p50", "changes": {"coat_roughness": 0.5}},
-        {"id": "color_red", "changes": {"coat_color": [1.0, 0.2, 0.1]}},
-        {"id": "ior_2p00", "changes": {"coat_ior": 2.0}},
-        {"id": "darkening_0p00", "changes": {"coat_darkening": 0.0}}
+        {
+          "id": "base"
+        },
+        {
+          "id": "roughness_0p00",
+          "changes": {
+            "coat_roughness": 0.0
+          }
+        },
+        {
+          "id": "roughness_0p50",
+          "changes": {
+            "coat_roughness": 0.5
+          }
+        },
+        {
+          "id": "color_red",
+          "changes": {
+            "coat_color": [
+              1.0,
+              0.2,
+              0.1
+            ]
+          }
+        },
+        {
+          "id": "ior_2p00",
+          "changes": {
+            "coat_ior": 2.0
+          }
+        },
+        {
+          "id": "darkening_0p00",
+          "changes": {
+            "coat_darkening": 0.0
+          }
+        }
       ]
     },
     {
       "id": "fuzz",
       "tier": "strict",
-      "baseline": {"fuzz_weight": 1.0},
+      "baseline": {
+        "fuzz_weight": 1.0
+      },
       "cases": [
-        {"id": "base"},
-        {"id": "roughness_0p10", "changes": {"fuzz_roughness": 0.1}},
-        {"id": "color_red", "changes": {"fuzz_color": [1.0, 0.2, 0.1]}}
+        {
+          "id": "base"
+        },
+        {
+          "id": "roughness_0p10",
+          "changes": {
+            "fuzz_roughness": 0.1
+          }
+        },
+        {
+          "id": "color_red",
+          "changes": {
+            "fuzz_color": [
+              1.0,
+              0.2,
+              0.1
+            ]
+          }
+        }
       ]
     },
     {
       "id": "transmission",
       "tier": "diagnostic",
-      "baseline": {"transmission_weight": 1.0},
+      "baseline": {
+        "transmission_weight": 1.0
+      },
       "cases": [
-        {"id": "base", "render": {"path_trace_max_depth": 8}},
-        {"id": "weight_0p50", "changes": {"transmission_weight": 0.5}, "render": {"path_trace_max_depth": 8}},
-        {"id": "color_blue", "changes": {"transmission_color": [0.2, 0.45, 1.0]}, "render": {"path_trace_max_depth": 8}},
-        {"id": "thin_walled", "changes": {"geometry_thin_walled": true}, "render": {"path_trace_max_depth": 8}}
+        {
+          "id": "base",
+          "render": {
+            "path_trace_max_depth": 8
+          }
+        },
+        {
+          "id": "weight_0p50",
+          "changes": {
+            "transmission_weight": 0.5
+          },
+          "render": {
+            "path_trace_max_depth": 8
+          }
+        },
+        {
+          "id": "color_blue",
+          "changes": {
+            "transmission_color": [
+              0.2,
+              0.45,
+              1.0
+            ]
+          },
+          "render": {
+            "path_trace_max_depth": 8
+          }
+        },
+        {
+          "id": "thin_walled",
+          "changes": {
+            "geometry_thin_walled": true
+          },
+          "render": {
+            "path_trace_max_depth": 8
+          }
+        }
       ]
     },
     {
       "id": "subsurface",
       "tier": "diagnostic",
-      "baseline": {"subsurface_weight": 1.0, "subsurface_radius_scale": [1.0, 0.5, 0.25]},
+      "baseline": {
+        "subsurface_weight": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          0.5,
+          0.25
+        ]
+      },
       "cases": [
-        {"id": "base", "render": {"path_trace_max_depth": 8}},
-        {"id": "weight_0p50", "changes": {"subsurface_weight": 0.5}, "render": {"path_trace_max_depth": 8}},
-        {"id": "radius_scale", "changes": {"subsurface_radius_scale": [0.2, 0.4, 1.0]}, "render": {"path_trace_max_depth": 8}}
+        {
+          "id": "base",
+          "render": {
+            "path_trace_max_depth": 8
+          }
+        },
+        {
+          "id": "weight_0p50",
+          "changes": {
+            "subsurface_weight": 0.5
+          },
+          "render": {
+            "path_trace_max_depth": 8
+          }
+        },
+        {
+          "id": "radius_scale",
+          "changes": {
+            "subsurface_radius_scale": [
+              0.2,
+              0.4,
+              1.0
+            ]
+          },
+          "render": {
+            "path_trace_max_depth": 8
+          }
+        }
       ]
     },
     {
       "id": "thin_film",
       "tier": "diagnostic",
-      "baseline": {"thin_film_weight": 1.0, "thin_film_thickness": 550.0},
+      "baseline": {
+        "thin_film_weight": 1.0,
+        "thin_film_thickness": 550.0
+      },
       "cases": [
-        {"id": "base"},
-        {"id": "thickness_300", "changes": {"thin_film_thickness": 300.0}},
-        {"id": "thickness_700", "changes": {"thin_film_thickness": 700.0}}
+        {
+          "id": "base"
+        },
+        {
+          "id": "thickness_300",
+          "changes": {
+            "thin_film_thickness": 300.0
+          }
+        },
+        {
+          "id": "thickness_700",
+          "changes": {
+            "thin_film_thickness": 700.0
+          }
+        }
       ]
     },
     {
       "id": "emission",
       "tier": "diagnostic",
-      "baseline": {"emission_luminance": 1.0},
-      "light": {"intensity": 0.0},
+      "baseline": {
+        "emission_luminance": 1.0
+      },
+      "light": {
+        "intensity": 0.0
+      },
       "cases": [
-        {"id": "base"},
-        {"id": "luminance_0p50", "changes": {"emission_luminance": 0.5}},
-        {"id": "color_red", "changes": {"emission_color": [1.0, 0.1, 0.05]}}
+        {
+          "id": "base"
+        },
+        {
+          "id": "luminance_0p50",
+          "changes": {
+            "emission_luminance": 0.5
+          }
+        },
+        {
+          "id": "color_red",
+          "changes": {
+            "emission_color": [
+              1.0,
+              0.1,
+              0.05
+            ]
+          }
+        }
       ]
     },
     {
       "id": "geometry_opacity",
       "tier": "diagnostic",
       "cases": [
-        {"id": "0p50", "changes": {"geometry_opacity": 0.5}}
+        {
+          "id": "0p50",
+          "changes": {
+            "geometry_opacity": 0.5
+          }
+        }
       ]
     },
     {
       "id": "geometry_normal",
       "tier": "diagnostic",
-      "baseline": {"specular_roughness": 0.1},
+      "baseline": {
+        "specular_roughness": 0.1
+      },
       "cases": [
-        {"id": "z", "changes": {"geometry_normal": [0.0, 0.0, 1.0]}},
-        {"id": "tilted", "changes": {"geometry_normal": [0.4, 0.0, 0.916515]}}
+        {
+          "id": "z",
+          "changes": {
+            "geometry_normal": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        },
+        {
+          "id": "tilted",
+          "changes": {
+            "geometry_normal": [
+              0.4,
+              0.0,
+              0.916515
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "direct_base",
+      "tier": "strict",
+      "lighting": "distant",
+      "cases": [
+        {
+          "id": "base"
+        }
+      ]
+    },
+    {
+      "id": "direct_base_color",
+      "tier": "strict",
+      "lighting": "distant",
+      "cases": [
+        {
+          "id": "warm",
+          "changes": {
+            "base_color": [
+              0.8,
+              0.35,
+              0.15
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "direct_specular_roughness",
+      "tier": "strict",
+      "lighting": "distant",
+      "cases": [
+        {
+          "id": "0p10",
+          "changes": {
+            "specular_roughness": 0.1
+          }
+        },
+        {
+          "id": "0p60",
+          "changes": {
+            "specular_roughness": 0.6
+          }
+        }
+      ]
+    },
+    {
+      "id": "direct_base_metalness",
+      "tier": "strict",
+      "lighting": "distant",
+      "cases": [
+        {
+          "id": "1p00",
+          "changes": {
+            "base_metalness": 1.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "direct_specular_ior",
+      "tier": "strict",
+      "lighting": "distant",
+      "cases": [
+        {
+          "id": "2p00",
+          "changes": {
+            "specular_ior": 2.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "direct_coat",
+      "tier": "strict",
+      "lighting": "distant",
+      "cases": [
+        {
+          "id": "base"
+        }
+      ],
+      "baseline": {
+        "coat_weight": 1.0,
+        "coat_color": [
+          1.0,
+          0.2,
+          0.1
+        ],
+        "coat_roughness": 0.1
+      }
+    },
+    {
+      "id": "direct_fuzz",
+      "tier": "strict",
+      "lighting": "distant",
+      "cases": [
+        {
+          "id": "base"
+        }
+      ],
+      "baseline": {
+        "fuzz_weight": 1.0
+      }
+    },
+    {
+      "id": "direct_diffuse_roughness",
+      "tier": "strict",
+      "lighting": "distant",
+      "cases": [
+        {
+          "id": "1p00",
+          "changes": {
+            "base_diffuse_roughness": 1.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "textured_base_color",
+      "tier": "strict",
+      "cases": [
+        {
+          "id": "base",
+          "graph": {
+            "file": "checker_color.png",
+            "target": "base_color",
+            "node": "ND_image_color3"
+          }
+        }
+      ]
+    },
+    {
+      "id": "textured_uv_scale",
+      "tier": "strict",
+      "cases": [
+        {
+          "id": "2p00",
+          "graph": {
+            "file": "checker_color.png",
+            "target": "base_color",
+            "node": "ND_image_color3",
+            "uv_scale": 2.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "textured_roughness",
+      "tier": "strict",
+      "cases": [
+        {
+          "id": "base",
+          "graph": {
+            "file": "checker_rough.png",
+            "target": "specular_roughness",
+            "node": "ND_image_float"
+          }
+        }
+      ]
+    },
+    {
+      "id": "direct_textured_base_color",
+      "tier": "strict",
+      "lighting": "distant",
+      "cases": [
+        {
+          "id": "base",
+          "graph": {
+            "file": "checker_color.png",
+            "target": "base_color",
+            "node": "ND_image_color3"
+          }
+        }
       ]
     }
   ],
@@ -255,11 +816,19 @@
       "node": "ND_standard_surface_surfaceshader",
       "inputs": {
         "base": 1.0,
-        "base_color": [0.8, 0.8, 0.8],
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
         "diffuse_roughness": 0.0,
         "metalness": 0.0,
         "specular": 1.0,
-        "specular_color": [1.0, 1.0, 1.0],
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
         "specular_roughness": 0.3,
         "specular_IOR": 1.5
       }
@@ -269,10 +838,18 @@
       "node": "ND_standard_surface_surfaceshader",
       "inputs": {
         "base": 1.0,
-        "base_color": [0.8, 0.8, 0.8],
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
         "specular_roughness": 0.3,
         "coat": 1.0,
-        "coat_color": [1.0, 0.2, 0.1],
+        "coat_color": [
+          1.0,
+          0.2,
+          0.1
+        ],
         "coat_roughness": 0.1
       }
     },
@@ -280,11 +857,24 @@
       "id": "usd_preview/base",
       "node": "UsdPreviewSurface",
       "inputs": {
-        "diffuseColor": [0.8, 0.8, 0.8],
+        "diffuseColor": [
+          0.8,
+          0.8,
+          0.8
+        ],
         "roughness": 0.3,
         "metallic": 0.0,
         "ior": 1.5
       }
     }
-  ]
+  ],
+  "direct_light": {
+    "intensity": 4200.0,
+    "angle": 1.0,
+    "rotate": [
+      0.0,
+      30.0,
+      0.0
+    ]
+  }
 }

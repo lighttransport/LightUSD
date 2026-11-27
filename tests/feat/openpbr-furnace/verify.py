@@ -31,6 +31,7 @@ DEFAULT_REFERENCE = "usdrecord:dev:gl"
 # suite fails on a regression instead of on a documented model difference.
 GROUP_MAE_LIMITS = {
     "base_diffuse_roughness": 12.0,
+    "direct_diffuse_roughness": 15.0,
     "coat": 30.0,
     "fuzz": 17.0,
     "specular_color": 12.0,
@@ -88,6 +89,8 @@ def main() -> int:
     parser.add_argument("--tier", choices=("strict", "all"), default="strict")
     parser.add_argument("--max-mae", type=float, default=10.0,
                         help="default maximum cross-renderer sRGB MAE")
+    parser.add_argument("--profile-mae", type=float, default=3.0,
+                        help="maximum sRGB MAE between OpenUSD profiles for the same app/backend")
     parser.add_argument("--json", type=pathlib.Path,
                         help="report path (default: <results>/openpbr-furnace-report.json)")
     parser.add_argument("--markdown", type=pathlib.Path,
@@ -115,6 +118,8 @@ def main() -> int:
 
     reference_app, reference_profile, reference_backend = (
         args.reference.split(":") + ["", ""])[:3]
+    index = {(record["scene"], record["app"], record["profile"],
+              record["backend"]): record for record in records}
     failures: list[str] = []
     rows: list[dict] = []
     baseline = {}
@@ -161,6 +166,22 @@ def main() -> int:
                 if abs(got - want) > tolerance:
                     failures.append(f"{label}: furnace {got:.4f}, expected "
                                     f"{want:.4f} +/- {tolerance:.3f}")
+            if expect and expect.get("relative_to"):
+                relative = expect["relative_to"]
+                base_key = (f"test_assets/openpbr-furnace/{relative}.usda",
+                            record["app"], record["profile"], record["backend"])
+                base = index.get(base_key)
+                if base is None:
+                    failures.append(f"{label}: missing relative reference {relative}")
+                else:
+                    ratio = (float(np.mean(values["inner_linear"])) /
+                             max(float(np.mean(base["metrics"]["inner_linear"])),
+                                 1.0e-6))
+                    want = float(expect["factor"])
+                    tolerance = float(expect.get("tolerance", 0.01))
+                    if abs(ratio - want) > tolerance:
+                        failures.append(f"{label}: dome ratio {ratio:.4f}, "
+                                        f"expected {want:.3f} +/- {tolerance:.3f}")
             row = {
                 "scene": scene,
                 "capture": label,
@@ -179,12 +200,41 @@ def main() -> int:
                                     f"{BASELINE_TOLERANCE:.1f}")
             rows.append(row)
 
+    # Cross-profile parity: the same app/backend on two OpenUSD builds should
+    # agree for this deterministic asset; differences point at a translation
+    # regression rather than at the renderer.
+    profile_rows = []
+    grouped: dict[tuple[str, str, str], list[dict]] = {}
+    for record in records:
+        if not record["profile"]:
+            continue
+        grouped.setdefault((record["scene"], record["app"], record["backend"]),
+                           []).append(record)
+    for (scene, app, backend), entries in sorted(grouped.items()):
+        if len(entries) < 2:
+            continue
+        entries.sort(key=lambda item: item["profile"])
+        for first, second in zip(entries, entries[1:]):
+            mae = metrics.masked_mae(first["rgb"], second["rgb"], disk)
+            profile_rows.append({
+                "scene": scene,
+                "app": app,
+                "backend": backend,
+                "profiles": [first["profile"], second["profile"]],
+                "mae": mae,
+            })
+            if mae > args.profile_mae:
+                failures.append(
+                    f"{scene} [{app}/{backend}]: profile {first['profile']} vs "
+                    f"{second['profile']} MAE {mae:.2f} > {args.profile_mae:.1f}")
+
     report = {
         "suite": str(suite),
         "results": str(results),
         "reference": args.reference,
         "tier": args.tier,
         "captures": rows,
+        "profile_parity": profile_rows,
         "failures": failures,
     }
     json_path = args.json or (results / "openpbr-furnace-report.json")

@@ -384,10 +384,11 @@ never paints the camera background. It needs no OpenUSD install and skips with
 77 when the Vulkan raster is unavailable.
 
 The same scenes are captured through `usdrecord` (Storm) and `usdview` by
-`tool-render-compare-openpbr-furnace` (core tier, `dev` profile). The suite
-changes exactly one OpenPBR input per case, derives the foreground mask from the
-authored camera analytically, and writes `openpbr-furnace-report.{json,md}` plus
-a metric-only `baseline.json`. See `tests/feat/openpbr-furnace/README.md` for
+`tool-render-compare-openpbr-furnace` (core tier, `dev` profile). A second
+group repeats the material sweeps under a distant light, isolating the direct
+BRDF from the image-based path. The suite changes exactly one OpenPBR input per
+case, derives the foreground mask from the authored camera analytically, and
+writes `openpbr-furnace-report.{json,md}` plus a metric-only `baseline.json`. See `tests/feat/openpbr-furnace/README.md` for
 the matrix, known residuals and the viewer command. The shared batch takes
 `--test-set`, and the scenes author both `outputs:surface` and
 `outputs:mtlx:surface` plus `MaterialBindingAPI`: Storm resolves the MaterialX

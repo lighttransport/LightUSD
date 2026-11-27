@@ -52,6 +52,19 @@
     "test_assets/openpbr-furnace/diagnostic/geometry_opacity/0p50.usda",
     "test_assets/openpbr-furnace/diagnostic/geometry_normal/z.usda",
     "test_assets/openpbr-furnace/diagnostic/geometry_normal/tilted.usda",
+    "test_assets/openpbr-furnace/strict/direct_base/base.usda",
+    "test_assets/openpbr-furnace/strict/direct_base_color/warm.usda",
+    "test_assets/openpbr-furnace/strict/direct_specular_roughness/0p10.usda",
+    "test_assets/openpbr-furnace/strict/direct_specular_roughness/0p60.usda",
+    "test_assets/openpbr-furnace/strict/direct_base_metalness/1p00.usda",
+    "test_assets/openpbr-furnace/strict/direct_specular_ior/2p00.usda",
+    "test_assets/openpbr-furnace/strict/direct_coat/base.usda",
+    "test_assets/openpbr-furnace/strict/direct_fuzz/base.usda",
+    "test_assets/openpbr-furnace/strict/direct_diffuse_roughness/1p00.usda",
+    "test_assets/openpbr-furnace/strict/textured_base_color/base.usda",
+    "test_assets/openpbr-furnace/strict/textured_uv_scale/2p00.usda",
+    "test_assets/openpbr-furnace/strict/textured_roughness/base.usda",
+    "test_assets/openpbr-furnace/strict/direct_textured_base_color/base.usda",
     "test_assets/openpbr-furnace/diagnostic/cross_check/standard_surface_base.usda",
     "test_assets/openpbr-furnace/diagnostic/cross_check/standard_surface_coat.usda",
     "test_assets/openpbr-furnace/diagnostic/cross_check/usd_preview_base.usda"
@@ -761,6 +774,188 @@
       "camera": "/World/Camera",
       "disable_camera_light": true,
       "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/direct_base/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "distant_solid_angle": true,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/direct_base_color/warm.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "distant_solid_angle": true,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/direct_specular_roughness/0p10.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "distant_solid_angle": true,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/direct_specular_roughness/0p60.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "distant_solid_angle": true,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/direct_base_metalness/1p00.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "distant_solid_angle": true,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/direct_specular_ior/2p00.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "distant_solid_angle": true,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/direct_coat/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "distant_solid_angle": true,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/direct_fuzz/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "distant_solid_angle": true,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/direct_diffuse_roughness/1p00.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "distant_solid_angle": true,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/textured_base_color/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/textured_uv_scale/2p00.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/textured_roughness/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/direct_textured_base_color/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "distant_solid_angle": true,
       "background": [
         0.0,
         0.0,

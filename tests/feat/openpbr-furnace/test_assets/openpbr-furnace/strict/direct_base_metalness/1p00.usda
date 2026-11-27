@@ -1,0 +1,89 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Y"
+    doc = "OpenPBR furnace direct_base_metalness/1p00"
+)
+
+def Xform "World" (
+    references = @../../_shared/sphere.usda@
+)
+{
+    over "Sphere" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </World/Material>
+    }
+
+    def Camera "Camera"
+    {
+        float2 clippingRange = (0.1, 100)
+        float focalLength = 50
+        float horizontalAperture = 36
+        float verticalAperture = 27
+        float fStop = 0
+        double3 xformOp:translate = (0, 0, 4.2)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def DistantLight "Key"
+    {
+        float inputs:intensity = 4200
+        float inputs:angle = 1
+        float3 xformOp:rotateXYZ = (0, 30, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def Material "Material" (
+        prepend apiSchemas = ["MaterialXConfigAPI"]
+    )
+    {
+        token outputs:surface.connect = </World/Material/Surface.outputs:surface>
+        token outputs:mtlx:surface.connect = </World/Material/Surface.outputs:surface>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            float inputs:base_weight = 1
+            color3f inputs:base_color = (0.8, 0.8, 0.8)
+            float inputs:base_diffuse_roughness = 0
+            float inputs:base_metalness = 1
+            float inputs:specular_weight = 1
+            color3f inputs:specular_color = (1, 1, 1)
+            float inputs:specular_roughness = 0.3
+            float inputs:specular_ior = 1.5
+            float inputs:specular_roughness_anisotropy = 0
+            float inputs:transmission_weight = 0
+            color3f inputs:transmission_color = (1, 1, 1)
+            float inputs:transmission_depth = 0
+            color3f inputs:transmission_scatter = (0, 0, 0)
+            float inputs:transmission_scatter_anisotropy = 0
+            float inputs:transmission_dispersion_scale = 0
+            float inputs:subsurface_weight = 0
+            color3f inputs:subsurface_color = (0.8, 0.8, 0.8)
+            float inputs:subsurface_radius = 1
+            color3f inputs:subsurface_radius_scale = (1, 1, 1)
+            float inputs:subsurface_scatter_anisotropy = 0
+            float inputs:fuzz_weight = 0
+            color3f inputs:fuzz_color = (1, 1, 1)
+            float inputs:fuzz_roughness = 0.5
+            float inputs:coat_weight = 0
+            color3f inputs:coat_color = (1, 1, 1)
+            float inputs:coat_roughness = 0
+            float inputs:coat_roughness_anisotropy = 0
+            float inputs:coat_ior = 1.5
+            float inputs:coat_darkening = 1
+            float inputs:thin_film_weight = 0
+            float inputs:thin_film_thickness = 0
+            float inputs:thin_film_ior = 1.5
+            float inputs:emission_luminance = 0
+            color3f inputs:emission_color = (1, 1, 1)
+            float inputs:geometry_opacity = 1
+            bool inputs:geometry_thin_walled = 0
+            float3 inputs:geometry_normal = (0, 0, 1)
+            token outputs:surface
+        }
+    }
+}

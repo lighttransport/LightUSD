@@ -106,19 +106,50 @@ def uv_sphere(segments: int, rings: int, radius: float):
     return points, oriented, normals, uvs
 
 
-def write_png(path: pathlib.Path, width: int, height: int, value: int) -> None:
-    """Write a uniform 8-bit RGB PNG without requiring Pillow."""
-    raw = b"".join(b"\x00" + bytes([value, value, value]) * width
-                   for _ in range(height))
+def write_rgb_png(path: pathlib.Path, width: int, height: int,
+                  rows: list[bytes]) -> None:
+    """Write an 8-bit RGB PNG (one filter-0 byte followed by RGB rows)."""
 
     def chunk(kind: bytes, payload: bytes) -> bytes:
         return (struct.pack(">I", len(payload)) + kind + payload +
                 struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF))
 
+    raw = b"".join(b"\x00" + row for row in rows)
     header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) +
                      chunk(b"IDAT", zlib.compress(raw, 9)) +
                      chunk(b"IEND", b""))
+
+
+def write_png(path: pathlib.Path, width: int, height: int, value: int) -> None:
+    """Write a uniform 8-bit RGB PNG without requiring Pillow."""
+    write_rgb_png(path, width, height,
+                  [bytes([value, value, value]) * width for _ in range(height)])
+
+
+def srgb_byte(linear: float) -> int:
+    v = max(0.0, min(1.0, linear))
+    out = v * 12.92 if v <= 0.0031308 else 1.055 * v ** (1.0 / 2.4) - 0.055
+    return int(round(out * 255.0))
+
+
+def write_checker(path: pathlib.Path, cells: int, size: int,
+                  colors: list[tuple[float, float, float]],
+                  srgb: bool) -> None:
+    """Alternating two-color checker; `colors` are scene-linear unless raw."""
+    cell = max(1, size // cells)
+    rows = []
+    for y in range(size):
+        row = bytearray()
+        for x in range(size):
+            color = colors[((x // cell) + (y // cell)) % 2]
+            if srgb:
+                row.extend(srgb_byte(channel) for channel in color)
+            else:
+                row.extend(int(round(max(0.0, min(1.0, channel)) * 255.0))
+                           for channel in color)
+        rows.append(bytes(row))
+    write_rgb_png(path, size, size, rows)
 
 
 def fmt(value) -> str:
@@ -201,8 +232,9 @@ def usda_header(doc: str) -> str:
             ")\n\n")
 
 
-def scene_text(matrix: dict, node: str, inputs: dict, dome_intensity: float,
-               doc: str, input_types: dict | None = None) -> str:
+def scene_text(matrix: dict, node: str, inputs: dict, light: dict,
+               doc: str, input_types: dict | None = None,
+               graph: dict | None = None) -> str:
     camera = matrix["camera"]
     dome = matrix["dome"]
     lines = [usda_header(doc)]
@@ -228,12 +260,22 @@ def scene_text(matrix: dict, node: str, inputs: dict, dome_intensity: float,
                  f"        double3 xformOp:translate = {fmt(camera['translate'])}\n"
                  '        uniform token[] xformOpOrder = ["xformOp:translate"]\n'
                  "    }\n\n")
-    lines.append('    def DomeLight "Dome"\n'
-                 "    {\n"
-                 f"        float inputs:intensity = {fmt(dome_intensity)}\n"
-                 f"        asset inputs:texture:file = @../../_shared/{dome['texture']}@\n"
-                 '        token inputs:texture:format = "latlong"\n'
-                 "    }\n\n")
+    if light.get("mode", "dome") == "distant":
+        rotate = light.get("rotate", [0.0, 0.0, 0.0])
+        lines.append('    def DistantLight "Key"\n'
+                     "    {\n"
+                     f"        float inputs:intensity = {fmt(light['intensity'])}\n"
+                     f"        float inputs:angle = {fmt(light.get('angle', 1.0))}\n"
+                     f"        float3 xformOp:rotateXYZ = {fmt(rotate)}\n"
+                     '        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]\n'
+                     "    }\n\n")
+    else:
+        lines.append('    def DomeLight "Dome"\n'
+                     "    {\n"
+                     f"        float inputs:intensity = {fmt(light['intensity'])}\n"
+                     f"        asset inputs:texture:file = @../../_shared/{dome['texture']}@\n"
+                     '        token inputs:texture:format = "latlong"\n'
+                     "    }\n\n")
     lines.append('    def Material "Material" (\n'
                  '        prepend apiSchemas = ["MaterialXConfigAPI"]\n'
                  "    )\n"
@@ -247,11 +289,52 @@ def scene_text(matrix: dict, node: str, inputs: dict, dome_intensity: float,
     for name, value in inputs.items():
         if name not in types:
             fail(f"{node} input {name!r} has no declared type")
+        if graph and name == graph["target"]:
+            lines.append(f"            {types[name]} inputs:{name}.connect = "
+                         "</World/Material/Image.outputs:out>\n")
+            continue
         lines.append(f"            {types[name]} "
                      f"inputs:{name} = {fmt(value)}\n")
     lines.append("            token outputs:surface\n"
-                 "        }\n"
-                 "    }\n"
+                 "        }\n")
+    if graph:
+        lines.append("\n")
+        uv_scale = float(graph.get("uv_scale", 1.0))
+        lines.append('        def Shader "UV"\n'
+                     "        {\n"
+                     '            uniform token info:id = "ND_texcoord_vector2"\n'
+                     "            int inputs:index = 0\n"
+                     "            float2 outputs:out\n"
+                     "        }\n")
+        texcoord = "UV"
+        if uv_scale != 1.0:
+            lines.append('        def Shader "Scale"\n'
+                         "        {\n"
+                         '            uniform token info:id = "ND_multiply_vector2FA"\n'
+                         "            float2 inputs:in1.connect = "
+                         "</World/Material/UV.outputs:out>\n"
+                         f"            float inputs:in2 = {fmt(uv_scale)}\n"
+                         "            float2 outputs:out\n"
+                         "        }\n")
+            texcoord = "Scale"
+        image_node = graph["node"]
+        out_type = ("float" if image_node == "ND_image_float" else "color3f")
+        # Storm defaults an unauthored MaterialX image node to raw; LightUSD
+        # defaults 8-bit to sRGB. Author the token so both decoders agree.
+        colorspace = graph.get(
+            "colorspace", "raw" if out_type == "float" else "srgb_texture")
+        lines.append('        def Shader "Image"\n'
+                     "        {\n"
+                     f'            uniform token info:id = "{image_node}"\n'
+                     f"            token inputs:colorspace = \"{colorspace}\"\n"
+                     f"            asset inputs:file = @../../_shared/{graph['file']}@ (\n"
+                     f"                colorSpace = \"{colorspace}\"\n"
+                     "            )\n"
+                     "            float2 inputs:texcoord.connect = "
+                     f"</World/Material/{texcoord}.outputs:out>\n"
+                     f"            {out_type} outputs:out\n"
+                     "        }\n")
+    lines.append("    }\n"
                  "}\n")
     return "".join(lines)
 
@@ -261,7 +344,8 @@ def cross_scene_text(matrix: dict, node: str, inputs: dict) -> str:
     unknown = sorted(set(inputs) - set(typed))
     if unknown:
         fail(f"cross-check {node} has unknown input(s): {unknown}")
-    return scene_text(matrix, node, inputs, matrix["dome"]["intensity"],
+    return scene_text(matrix, node, inputs,
+                      {"mode": "dome", "intensity": matrix["dome"]["intensity"]},
                       f"OpenPBR furnace cross-check: {node}", typed)
 
 
@@ -300,15 +384,20 @@ def expand(matrix: dict):
             unknown = sorted(set(changes) - set(INPUT_TYPES))
             if unknown:
                 fail(f"group {group_id}/{case_id}: unknown inputs {unknown}")
-            if single and case_id != "base" and len(changes) != 1:
+            variations = len(changes) + (1 if case.get("graph") else 0)
+            if single and case_id != "base" and variations != 1:
                 fail(f"group {group_id}/{case_id}: expected exactly one change, "
                      f"got {sorted(changes)}")
             material = dict(baseline)
             material.update(changes)
-            light_intensity = float(group_light.get(
-                "intensity", matrix["dome"]["intensity"]))
-            light_intensity = float(case.get("light", {}).get(
-                "intensity", light_intensity))
+            if group.get("lighting") == "distant":
+                light = {"mode": "distant", **matrix["direct_light"]}
+            else:
+                light_intensity = float(group_light.get(
+                    "intensity", matrix["dome"]["intensity"]))
+                light = {"mode": "dome",
+                         "intensity": float(case.get("light", {}).get(
+                             "intensity", light_intensity))}
             render = dict(matrix["render"])
             render.update(group.get("render", {}))
             render.update(case.get("render", {}))
@@ -323,8 +412,9 @@ def expand(matrix: dict):
                 "case": case_id,
                 "node": matrix["material"]["node"],
                 "inputs": material,
-                "dome_intensity": light_intensity,
+                "light": light,
                 "render": render,
+                "graph": case.get("graph"),
                 "expect": case.get("expect"),
             })
     relative_ids = {f"{case['tier']}/{case['group']}/{case['case']}"
@@ -353,7 +443,8 @@ def expand(matrix: dict):
             "case": entry["id"],
             "node": node,
             "inputs": entry["inputs"],
-            "dome_intensity": float(matrix["dome"]["intensity"]),
+            "light": {"mode": "dome",
+                      "intensity": float(matrix["dome"]["intensity"])},
             "render": render,
             "expect": None,
         })
@@ -400,8 +491,9 @@ def expected_files(matrix: dict, cases: list) -> dict[pathlib.Path, str]:
             text = cross_scene_text(matrix, case["node"], case["inputs"])
         else:
             text = scene_text(matrix, case["node"], case["inputs"],
-                              case["dome_intensity"],
-                              f"OpenPBR furnace {case['group']}/{case['case']}")
+                              case["light"],
+                              f"OpenPBR furnace {case['group']}/{case['case']}",
+                              graph=case.get("graph"))
         files[pathlib.Path(case["scene"])] = text
 
     # test-set.json consumed by tools/render_compare/capture_usd_assets_test_set.py
@@ -411,7 +503,9 @@ def expected_files(matrix: dict, cases: list) -> dict[pathlib.Path, str]:
         options[case["scene"]] = {
             "camera": "/World/Camera",
             "disable_camera_light": True,
-            "dome_light_visible": False,
+            **({"dome_light_visible": False}
+               if case["light"]["mode"] == "dome" else
+               {"distant_solid_angle": True}),
             "background": [0.0, 0.0, 0.0],
             "ambient": 0,
             "material_shading": "lightrt-bsdf",
@@ -437,8 +531,9 @@ def expected_files(matrix: dict, cases: list) -> dict[pathlib.Path, str]:
                 "case": case["case"],
                 "node": case["node"],
                 "inputs": case["inputs"],
-                "dome_intensity": case["dome_intensity"],
+                "light": case["light"],
                 "render": case["render"],
+                "graph": case.get("graph"),
                 "expect": case["expect"],
             }
             for case in cases
@@ -476,6 +571,11 @@ def main() -> int:
     else:
         texture.parent.mkdir(parents=True, exist_ok=True)
         write_png(texture, 512, 256, DOME_PIXEL_VALUE)
+        shared = texture.parent
+        write_checker(shared / "checker_color.png", 8, 128,
+                      [(0.8, 0.15, 0.05), (0.05, 0.35, 0.8)], srgb=True)
+        write_checker(shared / "checker_rough.png", 8, 128,
+                      [(0.0, 0.0, 0.0), (1.0, 1.0, 1.0)], srgb=False)
     if args.check and changed:
         print("generated fixtures are stale; run generate_scenes.py:", file=sys.stderr)
         for target in changed[:10]:

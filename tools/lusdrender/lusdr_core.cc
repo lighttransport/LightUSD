@@ -1999,33 +1999,102 @@ std::string ResolveUvPrimvarCore(const lightusd::Stage& stage,
   return {};
 }
 
-// Read the rotation, scale and translation of a connected UsdTransform2d.
+const lightusd::Value* ShaderInputValue(const lightusd::Stage& stage,
+                                        const lightusd::UsdPrim& prim,
+                                        const std::string& input) {
+  if (const lightusd::PrimSpec* spec = prim.GetPrimSpec()) {
+    if (const auto* connections = spec->connection(input);
+        connections && !connections->empty()) {
+      const lightusd::Path& target = connections->front();
+      const auto source = stage.GetPrimAtPath(target.prim_path());
+      if (source.IsValid() && target.has_property())
+        return source.GetPropertyValue(target.property_name());
+      return nullptr;
+    }
+  }
+  return prim.GetPropertyValue(input);
+}
+
+// Resolve a complete UsdTransform2d chain. The shader output applies each
+// node to its input, so transforms encountered from the texture toward the
+// primvar reader compose on the right.
 UvXform ResolveUvXform(const lightusd::Stage& stage,
                        const lightusd::UsdPrim& uvtex) {
   UvXform x;
-  lightusd::UsdPrim st = ConnectedPrimCore(stage, uvtex, "inputs:st");
-  if (!st.IsValid()) return x;
-  const lightusd::Value* idv = st.GetPropertyValue("info:id");
-  auto id = idv ? idv->as_token() : nullptr;
-  if (!id || *id != "UsdTransform2d") return x;
-  float rot = 0.0f, sx = 1.0f, sy = 1.0f, tx = 0.0f, ty = 0.0f;
-  if (const lightusd::Value *v = st.GetPropertyValue("inputs:rotation"))
-    if (const float *f = v->as_float()) rot = *f;
-  if (const lightusd::Value *v = st.GetPropertyValue("inputs:scale"))
-    if (const float *f = v->as_float2()) { sx = f[0]; sy = f[1]; }
-  if (const lightusd::Value *v = st.GetPropertyValue("inputs:translation"))
-    if (const float *f = v->as_float2()) { tx = f[0]; ty = f[1]; }
-  if (rot == 0.0f && sx == 1.0f && sy == 1.0f && tx == 0.0f && ty == 0.0f) {
-    return x;  // identity
+  lightusd::UsdPrim node = ConnectedPrimCore(stage, uvtex, "inputs:st");
+  for (unsigned depth = 0; node.IsValid() && depth < 32; ++depth) {
+    const lightusd::Value* idv = node.GetPropertyValue("info:id");
+    const auto id = idv ? idv->as_token() : nullptr;
+    if (!id || *id != "UsdTransform2d") break;
+
+    float rot = 0.0f, sx = 1.0f, sy = 1.0f, tx = 0.0f, ty = 0.0f;
+    if (const lightusd::Value* value = ShaderInputValue(stage, node, "inputs:rotation"))
+      if (const float* v = value->as_float()) rot = *v;
+    if (const lightusd::Value* value = ShaderInputValue(stage, node, "inputs:scale"))
+      if (const float* v = value->as_float2()) { sx = v[0]; sy = v[1]; }
+    if (const lightusd::Value* value = ShaderInputValue(stage, node, "inputs:translation"))
+      if (const float* v = value->as_float2()) { tx = v[0]; ty = v[1]; }
+
+    const float rad = rot * 3.14159265358979f / 180.0f;
+    const float c = std::cos(rad), s = std::sin(rad);
+    const float a00 = c * sx, a01 = -s * sy;
+    const float a10 = s * sx, a11 = c * sy;
+    const float old00 = x.m00, old01 = x.m01;
+    const float old10 = x.m10, old11 = x.m11;
+    x.tx += old00 * tx + old01 * ty;
+    x.ty += old10 * tx + old11 * ty;
+    x.m00 = old00 * a00 + old01 * a10;
+    x.m01 = old00 * a01 + old01 * a11;
+    x.m10 = old10 * a00 + old11 * a10;
+    x.m11 = old10 * a01 + old11 * a11;
+    node = ConnectedPrimCore(stage, node, "inputs:in");
   }
-  float rad = rot * 3.14159265358979f / 180.0f;
-  x.rc = std::cos(rad);
-  x.rs = std::sin(rad);
-  x.sx = sx;
-  x.sy = sy;
-  x.tx = tx;
-  x.ty = ty;
-  x.identity = false;
+  // MaterialX image nodes put the UV chain on inputs:texcoord and transform it
+  // with stdlib math nodes. Fold the constant scale (multiply_vector2[FA]) and
+  // offset (add_vector2[FA]) into the same affine the CPU renderers consume.
+  if (!node.IsValid()) {
+    node = ConnectedPrimCore(stage, uvtex, "inputs:texcoord");
+    for (unsigned depth = 0; node.IsValid() && depth < 32; ++depth) {
+      const lightusd::Value* idv = node.GetPropertyValue("info:id");
+      const auto id = idv ? idv->as_token() : nullptr;
+      if (!id) break;
+      float sx = 1.0f, sy = 1.0f, tx = 0.0f, ty = 0.0f;
+      bool known = false;
+      if (*id == "ND_multiply_vector2FA") {
+        if (const lightusd::Value* v =
+                ShaderInputValue(stage, node, "inputs:in2"))
+          if (const float* f = v->as_float()) sx = sy = *f;
+        known = true;
+      } else if (*id == "ND_multiply_vector2") {
+        if (const lightusd::Value* v =
+                ShaderInputValue(stage, node, "inputs:in2"))
+          if (const float* f = v->as_float2()) { sx = f[0]; sy = f[1]; }
+        known = true;
+      } else if (*id == "ND_add_vector2FA") {
+        if (const lightusd::Value* v =
+                ShaderInputValue(stage, node, "inputs:in2"))
+          if (const float* f = v->as_float()) tx = ty = *f;
+        known = true;
+      } else if (*id == "ND_add_vector2") {
+        if (const lightusd::Value* v =
+                ShaderInputValue(stage, node, "inputs:in2"))
+          if (const float* f = v->as_float2()) { tx = f[0]; ty = f[1]; }
+        known = true;
+      }
+      if (!known) break;
+      const float old00 = x.m00, old01 = x.m01;
+      const float old10 = x.m10, old11 = x.m11;
+      x.tx += old00 * tx + old01 * ty;
+      x.ty += old10 * tx + old11 * ty;
+      x.m00 = old00 * sx;
+      x.m01 = old01 * sy;
+      x.m10 = old10 * sx;
+      x.m11 = old11 * sy;
+      node = ConnectedPrimCore(stage, node, "inputs:in1");
+    }
+  }
+  x.identity = x.m00 == 1.0f && x.m01 == 0.0f && x.m10 == 0.0f &&
+               x.m11 == 1.0f && x.tx == 0.0f && x.ty == 0.0f;
   return x;
 }
 

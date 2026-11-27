@@ -44,7 +44,7 @@ def fail(message: str) -> None:
 
 
 def render(server, scene: pathlib.Path, backend: str, width: int, height: int,
-           samples: int) -> tuple[dict | None, str]:
+           samples: int, distant: bool = False) -> tuple[dict | None, str]:
     request = {
         "app": "lusdrender",
         "backend": backend,
@@ -116,8 +116,9 @@ def main() -> int:
             failures.append(f"{key}: scene file is missing (run generate_scenes.py)")
             continue
         for backend in BACKENDS:
-            capture, error = render(server, scene, backend, args.width, args.height,
-                                    args.samples)
+            capture, error = render(
+                server, scene, backend, args.width, args.height, args.samples,
+                entry.get("light", {}).get("mode") == "distant")
             if capture is None:
                 if backend == "vkraster":
                     gpu_available = False

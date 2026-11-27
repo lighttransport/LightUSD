@@ -81,10 +81,29 @@ OpenPBR nodedef names (`fuzz_*`, `geometry_opacity`, `geometry_thin_walled`,
 `specular_ior`, plus `coat_*` (roughness, color, IOR, darkening) and `fuzz_*`
 (roughness, color).
 
+**Textured (strict)** — a generated two-color checker drives `base_color`
+(`ND_image_color3`) and `specular_roughness` (`ND_image_float`), with one case
+scaling the UVs through `ND_multiply_vector2FA`, plus a distant-light textured
+variant. Image nodes author both `inputs:colorspace` and the asset `colorSpace`
+metadata so Storm (which defaults MaterialX images to raw) and LightUSD decode
+the 8-bit texture the same way.
+
+**Direct (strict)** — the same sphere and materials under a 1° distant light
+(angle/intensity authored so Storm's solid-angle scaling matches lusdrender
+with `-distantSolidAngle`), covering `base_color`, `specular_roughness`,
+`base_metalness`, `specular_ior`, `coat_color`, `fuzz` and
+`base_diffuse_roughness`. The furnace only exercises IBL; this group isolates
+the direct BRDF. The CPU matches Storm to ~0.1 sRGB here, and the group exposed
+the missing coat tint on the raster substrate.
+
 **Diagnostic** — `specular_roughness_anisotropy`, transmission (weight, color,
 thin-walled), subsurface (weight, radius), thin film (thickness), emission,
 `geometry_opacity`, `geometry_normal`, and `cross_check` Standard Surface /
 UsdPreviewSurface equivalents for Storm-side translations.
+
+The verifier also compares the `v26.11` and `dev` OpenUSD profiles for the same
+app/backend (`--profile-mae`, default 3 sRGB) so a translation regression is not
+mistaken for a renderer difference.
 
 ## Checks
 
@@ -161,7 +180,16 @@ The set was added together with fixes it exercised:
 * `specular_weight` did not scale the raster dielectric IBL lobe, leaving a
   Fresnel rim on `specular_weight = 0`,
 * raster IBL lacked OpenPBR coat darkening and used normal-incidence `coatF0`
-  instead of the directional coat albedo for substrate attenuation.
+  instead of the directional coat albedo for substrate attenuation,
+* the raster direct path did not tint the substrate by `coat_color` (a coated
+  distant-light case was 2.4x too bright until fixed),
+* MaterialX image color space was not portable: Storm defaulted an unauthored
+  `ND_image_*` to raw while LightUSD decoded 8-bit as sRGB. LightUSD now honours
+  `inputs:colorspace`, and the suite authors the `colorSpace` metadata Storm
+  reads.
+* the CPU ignored `ND_multiply_vector2FA`/`ND_add_vector2FA` UV nodes on
+  `inputs:texcoord` (the UV-scaled checker was 52 sRGB MAE off; about 3 after
+  folding them into the affine).
 
 Remaining measured differences (see `RASTER_MAE_LIMITS`/`GROUP_MAE_LIMITS`):
 Oren-Nayar `base_diffuse_roughness`, the coat grazing rim, the sheen/fuzz lobe,
