@@ -23,8 +23,12 @@ def wait_reload(client, backend, predicate, timeout=180.0,
     deadline = time.monotonic() + timeout
     last = {}
     while time.monotonic() < deadline:
-        last = backend_state(client.call("shader_reload", {"action": "status"}),
-                             backend)
+        # A HIP/hipRTC compile can block the MCP event loop for tens of
+        # seconds, especially under ctest -j8. Do not let a 30 s status poll
+        # turn a slow-but-successful compile into a reload timeout.
+        last = backend_state(
+            client.call("shader_reload", {"action": "status"}, timeout=120.0),
+            backend)
         if not last.get("pending"):
             if predicate(last):
                 return last
@@ -105,7 +109,8 @@ def main():
         lifecycle = (initial_info.get("window_generation"),
                      initial_info.get("renderer_generation"))
         initial = backend_state(
-            client.call("shader_reload", {"action": "status"}), args.backend)
+            client.call("shader_reload", {"action": "status"}, timeout=120.0),
+            args.backend)
         initial_generation = int(initial.get("generation", 0))
         initial_successes = int(initial.get("successes", 0))
 
@@ -177,7 +182,8 @@ def main():
                         {"action": "watch", "backend": args.backend,
                          "source": str(watched), "watch": True})
             before_watch = backend_state(
-                client.call("shader_reload", {"action": "status"}), args.backend)
+                client.call("shader_reload", {"action": "status"}, timeout=120.0),
+                args.backend)
             watch_attempts = int(before_watch.get("attempts", 0))
             watch_successes = int(before_watch.get("successes", 0))
             time.sleep(0.35)
