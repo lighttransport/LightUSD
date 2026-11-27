@@ -312,6 +312,14 @@ if(LIGHTUSD_BUILD_TESTS AND TARGET lusdrender AND CMAKE_SYSTEM_NAME STREQUAL "Li
       TIMEOUT 3600
       RESOURCE_LOCK lusdview_semantic_gpu
       LABELS "tools;render-compare;materialx;openpbr;furnace")
+    add_test(NAME tool-render-compare-openpbr-profile-parity
+      COMMAND ${Python3_EXECUTABLE}
+              ${PROJECT_SOURCE_DIR}/tests/feat/openpbr-furnace/check_profiles.py)
+    set_tests_properties(tool-render-compare-openpbr-profile-parity PROPERTIES
+      SKIP_RETURN_CODE 77
+      TIMEOUT 300
+      RESOURCE_LOCK lusdview_semantic_gpu
+      LABELS "tools;render-compare;materialx;openpbr;parity")
   endif()
 endif()
 

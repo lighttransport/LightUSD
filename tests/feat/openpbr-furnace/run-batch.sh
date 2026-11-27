@@ -86,15 +86,19 @@ fi
 
 mkdir -p "$ARTIFACTS"
 echo "==> capturing into $ARTIFACTS"
-"$PYTHON" "$REPO/tools/render_compare/capture_usd_assets_test_set.py" \
-  --lusdrender "$LUSDRENDER" \
-  --artifacts "$ARTIFACTS" \
-  --assets-root "$HERE" \
-  --test-set "$HERE/test-set.json" \
-  --display-mode headless-gpu \
-  --openusd-release "${LIGHTUSD_OPENUSD_RELEASE_ROOT:-/mnt/data/work/OpenUSD/v26.11}" \
-  --openusd-dev "${LIGHTUSD_OPENUSD_DEV_ROOT:-/mnt/data/work/OpenUSD/dev}" \
-  "${PASSTHROUGH[@]:-}"
+capture_args=(
+  --lusdrender "$LUSDRENDER"
+  --artifacts "$ARTIFACTS"
+  --assets-root "$HERE"
+  --test-set "$HERE/test-set.json"
+  --display-mode headless-gpu
+  --openusd-release "${LIGHTUSD_OPENUSD_RELEASE_ROOT:-/mnt/data/work/OpenUSD/v26.11}"
+  --openusd-dev "${LIGHTUSD_OPENUSD_DEV_ROOT:-/mnt/data/work/OpenUSD/dev}"
+)
+if ((${#PASSTHROUGH[@]})); then
+  capture_args+=("${PASSTHROUGH[@]}")
+fi
+"$PYTHON" "$REPO/tools/render_compare/capture_usd_assets_test_set.py" "${capture_args[@]}"
 capture_status=$?
 
 if [[ "$CAPTURE_ONLY" == 1 ]]; then

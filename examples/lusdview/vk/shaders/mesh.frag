@@ -1269,7 +1269,9 @@ void shadeFragment() {
                    (channelOf(mt, m.scalar0.x) * m.scalar0.z + m.scalar0.w);
   float roughness = pbrRoughness *
                     (channelOf(rt, m.scalar0.y) * m.scalar1.x + m.scalar1.y);
-  vec3 emissiveConstant = pbrValid ? pbr.p[8].rgb * max(pbr.p[8].w, 0.0)
+  // p[8].rgb is emission_color; p[8].w is emission_luminance and is applied
+  // once below. Multiplying it in here squared the luminance (0.5 -> 0.25).
+  vec3 emissiveConstant = pbrValid ? max(pbr.p[8].rgb, vec3(0.0))
                                    : pc.emissive.xyz;
   vec3 emissive = emissiveConstant * sampleEmissive(vUV).rgb;
   if (hasGraphRoute(1)) metallic = clamp(graphMetal.x, 0.0, 1.0);

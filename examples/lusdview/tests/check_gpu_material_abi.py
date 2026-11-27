@@ -126,6 +126,13 @@ require(viewer_raster_shader, r"blockerDepth",
 require(viewer_raster_shader,
         r"coatThroughput = mix\(vec3\(1\.0\), sampledCoatTint, cw\)",
         "lusdview raster coat tint on substrate IBL")
+require(viewer_raster_shader,
+        r"coatAttenuation = mix\(vec3\(1\.0\), sampledCoatTint, cw\)",
+        "lusdview raster coat tint on direct substrate")
+# The studio fill light must not fire when a DomeLight IBL is active.
+require(viewer_raster_shader,
+        r"rasterLightInfo\.x == 0u && fr\.iblColor\.w < 0\.5",
+        "lusdview raster studio fallback suppressed by IBL")
 require(viewer_raster_shader, r"opaqueCoverage\s*=\s*0\.999",
         "lusdview mixed opacity-atlas coverage split")
 require(viewer_environment_shader,

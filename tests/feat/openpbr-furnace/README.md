@@ -140,6 +140,9 @@ tests/feat/openpbr-furnace/run-batch.sh --suite all --update-baseline
 # generate / verify fixtures only
 python3 tests/feat/openpbr-furnace/generate_scenes.py --check
 
+# OpenUSD profile parity only (ctest: tool-render-compare-openpbr-profile-parity)
+python3 tests/feat/openpbr-furnace/check_profiles.py
+
 # fast LightUSD-only analytic check (also ctest: tool-lusdrender-openpbr-furnace)
 python3 tests/feat/openpbr-furnace/check_lusdrender.py \
   --lusdrender build_ninja/lusdview_lightrt_c_build/lusdrender --require-gpu
@@ -166,6 +169,9 @@ scripts/xctest.sh ctest --test-dir build_ninja -R 'openpbr-furnace' --output-on-
 
 `tool-render-compare-openpbr-furnace` runs the core tier on the `dev` profile
 and returns `77` when the OpenUSD installs or a usable GPU are unavailable.
+`tool-render-compare-openpbr-profile-parity` captures a few control, coat and
+textured scenes with `usdrecord` on both installed profiles and requires the
+MaterialX/OpenPBR translation to be pixel-identical (default limit 1 sRGB MAE).
 
 ## What it already caught
 
@@ -189,11 +195,19 @@ The set was added together with fixes it exercised:
   reads.
 * the CPU ignored `ND_multiply_vector2FA`/`ND_add_vector2FA` UV nodes on
   `inputs:texcoord` (the UV-scaled checker was 52 sRGB MAE off; about 3 after
-  folding them into the affine).
+  folding them into the affine),
+* the raster applied `emission_luminance` twice (0.5 authored -> 0.25 output;
+  the luminance-0.5 case now matches Storm to 0.05 sRGB),
+* a dielectric StandardSurface converted through the explicit
+  conductor/specular lobes had no diffuse lobe, so it rendered black under IBL
+  (CPU 0.056 vs Storm 0.79 linear; now 2.7 sRGB MAE).
 
 Remaining measured differences (see `RASTER_MAE_LIMITS`/`GROUP_MAE_LIMITS`):
 Oren-Nayar `base_diffuse_roughness`, the coat grazing rim, the sheen/fuzz lobe,
-and `specular_ior = 2`. The CPU coat energy compensation at high coat IOR is
+and `specular_ior = 2`. The diagnostic tier additionally records the raster
+transmission/refraction gap, thin film and subsurface approximations, opacity
+blending, and the StandardSurface coat energy split; run `verify.py --tier all`
+and `check_lusdrender.py --all` to see them. The CPU coat energy compensation at high coat IOR is
 about 15% darker than Storm and the raster (which agree with each other), and
 the CPU fuzz/sheen lobe is brighter than Storm. These are reported on every run
 rather than hidden behind a blanket tolerance.

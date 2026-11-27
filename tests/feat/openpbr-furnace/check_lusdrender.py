@@ -36,6 +36,12 @@ RASTER_MAE_LIMITS = {
     "coat": 26.0,
     "fuzz": 12.0,
     "specular_ior": 14.0,
+    # Diagnostic tier (used by --all); known model gaps, still regression-gated.
+    "cross_check": 30.0,
+    "geometry_opacity": 25.0,
+    "subsurface": 20.0,
+    "thin_film": 22.0,
+    "transmission": 180.0,
 }
 
 
