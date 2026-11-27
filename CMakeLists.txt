@@ -317,6 +317,11 @@ if(LIGHTUSD_BUILD_TESTS AND TARGET lusdrender AND CMAKE_SYSTEM_NAME STREQUAL "Li
               ${PROJECT_SOURCE_DIR}/tools/render_compare/test_viewer.py)
     set_tests_properties(tool-render-compare-viewer-unit PROPERTIES
       TIMEOUT 60 LABELS "tools;render-compare;viewer")
+    add_test(NAME tool-render-compare-reference-framing
+      COMMAND ${Python3_EXECUTABLE}
+              ${PROJECT_SOURCE_DIR}/tools/render_compare/test_reference_framing.py)
+    set_tests_properties(tool-render-compare-reference-framing PROPERTIES
+      TIMEOUT 60 LABELS "tools;render-compare;capture")
     add_test(NAME tool-render-compare-openpbr-profile-parity
       COMMAND ${Python3_EXECUTABLE}
               ${PROJECT_SOURCE_DIR}/tests/feat/openpbr-furnace/check_profiles.py)
