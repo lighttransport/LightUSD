@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Review existing renderer captures through a loopback-only web server."""
+"""Review existing renderer captures through a local web server."""
 import argparse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import tempfile
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from render_compare_mcp import CaptureServer
+from render_compare_mcp import CaptureServer, validate_openusd_time
 
 VIEWER = Path(__file__).with_name("viewer")
 CAPTURE_ID = re.compile(r"[0-9a-f]{32}")
@@ -41,6 +42,13 @@ def load_capture(root, ident):
         record = json.load(file)
     if not isinstance(record, dict) or not isinstance(record.get("settings"), dict):
         raise ValueError("invalid capture manifest")
+    if record.get("app") in ("usdview", "usdrecord"):
+        report_path = local_file(folder, "native-report.json")
+        if report_path:
+            with report_path.open(encoding="utf-8") as file:
+                report = json.load(file)
+            if "time" in report:
+                validate_openusd_time(record["settings"], report)
     record["image"] = str(image)
     if record.get("linear_aov"):
         linear = local_file(folder, "material.rgba32f")
@@ -61,7 +69,17 @@ def summarize(root, index, folder):
     return {
         "key": key, "source": root.name, "status": "captured",
         "app": record.get("app"), "backend": record.get("actual_backend"),
+        "operating_system": record.get("operating_system"),
         "requested_backend": record.get("requested_backend"),
+        "gpu_backend": record.get("gpu_backend"),
+        "profile": record.get("profile"), "machine": record.get("machine"),
+        "openusd_version": record.get("openusd_version"),
+        "build_revision": record.get("build_revision"),
+        "checkout_revision": record.get("checkout_revision"),
+        "delegate": record.get("delegate"), "hgi": record.get("hgi"),
+        "material_support": record.get("material_support"),
+        "graphics_context": record.get("graphics_context"),
+        "display_transform": record.get("display_transform"),
         "adapter": record.get("adapter"), "settings": record["settings"],
         "materials": record.get("materials", {}), "encoding": record.get("encoding"),
         "image": base_url + "capture.png",
@@ -71,9 +89,33 @@ def summarize(root, index, folder):
     }
 
 
+def capture_identity(record):
+    """Stable identity for one rendering variant, ignoring capture run age.
+
+    Repeated batch runs leave several captures with the same scene/settings.
+    The viewer lists the newest one so a scene has one tile per rendering.
+    """
+    settings = record.get("settings", {})
+    keys = ("scene", "mode", "time", "frame_label", "camera", "width", "height",
+            "material_shading", "display_transform", "reference_camera_light",
+            "reference_camera_light_add", "distant_solid_angle", "ambient",
+            "exposure_stops", "raster_transparency", "complexity", "background",
+            "samples", "path_trace_max_depth", "smooth", "reference_foreground")
+    boolean_keys = {"reference_camera_light", "reference_camera_light_add",
+                    "distant_solid_angle", "no_shadows"}
+    values = [False if key in boolean_keys and settings.get(key) is None
+              else settings.get(key) for key in keys]
+    return json.dumps([
+        record.get("app"), record.get("requested_backend"), record.get("backend"),
+        record.get("gpu_backend"), record.get("profile"),
+        record.get("operating_system"), record.get("machine"), record.get("adapter"),
+        values,
+    ], sort_keys=True, default=str)
+
+
 def compatible(left, right, match_filename):
     first, second = left["settings"], right["settings"]
-    if not match_filename or first == second:
+    if not match_filename or first.get("scene") == second.get("scene"):
         return
     # Only relax the machine-local scene path. Keep all other settings exact.
     if scene_name(first.get("scene")) != scene_name(second.get("scene")):
@@ -81,7 +123,7 @@ def compatible(left, right, match_filename):
     right["settings"] = {**second, "scene": first.get("scene")}
 
 
-def handler_for(roots, comparer):
+def handler_for(roots, comparer, assets_root=None, batch_only=False, host="127.0.0.1"):
     class ViewerHandler(BaseHTTPRequestHandler):
         def send_data(self, payload, mime, status=HTTPStatus.OK):
             self.send_response(status)
@@ -98,9 +140,11 @@ def handler_for(roots, comparer):
             self.send_data(json.dumps(value).encode(), "application/json", status)
 
         def valid_host(self):
-            return self.headers.get("Host") in {
-                f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"
-            }
+            port = self.server.server_port
+            allowed = {f"127.0.0.1:{port}", f"localhost:{port}"}
+            if host not in ("127.0.0.1", "localhost"):
+                allowed.add(f"{host}:{port}")
+            return self.headers.get("Host") in allowed
 
         def capture_folder(self, key):
             source, sep, ident = key.partition("-")
@@ -117,7 +161,20 @@ def handler_for(roots, comparer):
         def list_captures(self):
             records = []
             for index, root in enumerate(roots):
-                for folder in root.iterdir():
+                if batch_only:
+                    report = local_file(root, "usd-assets-test-set-results.json")
+                    if report is None:
+                        continue
+                    try:
+                        scenes = json.loads(report.read_text(encoding="utf-8"))["scenes"]
+                        ids = {cid for scene in scenes for cid in scene["captures"]
+                               if isinstance(cid, str) and CAPTURE_ID.fullmatch(cid)}
+                    except (OSError, ValueError, KeyError, TypeError):
+                        continue
+                    folders = (root / cid for cid in ids)
+                else:
+                    folders = root.iterdir()
+                for folder in folders:
                     if not CAPTURE_ID.fullmatch(folder.name) or folder.is_symlink() or not folder.is_dir():
                         continue
                     try:
@@ -130,7 +187,40 @@ def handler_for(roots, comparer):
                                   "log": f"/capture/{key}/renderer.log"}
                     records.append((folder.stat().st_mtime, record))
             records.sort(key=lambda pair: pair[0], reverse=True)
-            return [record for _, record in records]
+            seen = set()
+            unique = []
+            for _, record in records:
+                if record["status"] == "captured":
+                    identity = capture_identity(record)
+                    if identity in seen:
+                        continue
+                    seen.add(identity)
+                unique.append(record)
+            return unique
+
+        def list_references(self, scene):
+            if assets_root is None or not scene:
+                return []
+            relative = PurePosixPath(scene)
+            if relative.is_absolute() or any(part in ("", ".", "..") for part in relative.parts):
+                raise ValueError("invalid scene path")
+            scene_file = (assets_root / "test_assets" / Path(*relative.parts)).resolve()
+            allowed = (assets_root / "test_assets").resolve()
+            if not scene_file.is_relative_to(allowed) or not scene_file.is_file():
+                return []
+            folders = (scene_file.parent / "screenshot", scene_file.parent / "screenshots")
+            images = []
+            for folder in folders:
+                if folder.is_symlink() or not folder.is_dir():
+                    continue
+                for image in sorted(folder.iterdir(), key=lambda item: item.name.casefold()):
+                    if image.is_symlink() or not image.is_file() or image.suffix.lower() not in {
+                        ".png", ".jpg", ".jpeg", ".gif", ".webp"
+                    }:
+                        continue
+                    images.append({"src": "/asset/" + quote(image.relative_to(assets_root).as_posix(), safe="/"),
+                                   "caption": f"{scene_file.parent.name} · {image.name}"})
+            return images
 
         def do_GET(self):
             if not self.valid_host():
@@ -139,6 +229,13 @@ def handler_for(roots, comparer):
             route = urlsplit(self.path).path
             if route == "/api/captures":
                 self.json_response(self.list_captures())
+                return
+            if route == "/api/references":
+                try:
+                    scene = parse_qs(urlsplit(self.path).query).get("scene", [""])[0]
+                    self.json_response({"images": self.list_references(scene)})
+                except ValueError as error:
+                    self.json_response({"error": str(error)}, HTTPStatus.BAD_REQUEST)
                 return
             try:
                 segments = route.strip("/").split("/")
@@ -155,6 +252,17 @@ def handler_for(roots, comparer):
                             prefix = b"[Showing the last 256 KiB]\n" if offset else b""
                             self.send_data(prefix + log.read(MAX_LOG), "text/plain; charset=utf-8")
                         return
+                elif route.startswith("/asset/") and assets_root is not None:
+                    relative = PurePosixPath(unquote(route[len("/asset/"):]))
+                    if relative.is_absolute() or any(part in ("", ".", "..") for part in relative.parts):
+                        raise FileNotFoundError(route)
+                    path = (assets_root / Path(*relative.parts)).resolve()
+                    if not path.is_relative_to(assets_root) or path.suffix.lower() not in {
+                        ".png", ".jpg", ".jpeg", ".gif", ".webp"
+                    }:
+                        raise FileNotFoundError(route)
+                    mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                            ".gif": "image/gif", ".webp": "image/webp"}[path.suffix.lower()]
                 elif len(segments) == 2 and segments[0] == "diff" and DIFF_NAME.fullmatch(segments[1]):
                     path, mime = local_file(comparer.artifacts, segments[1]), "image/png"
                 else:
@@ -183,7 +291,7 @@ def handler_for(roots, comparer):
                     root, folder = self.capture_folder(request[side])
                     captures.append(load_capture(root, folder.name))
                 compatible(*captures, request.get("match_filename") is True)
-                result = comparer.compare(*captures)
+                result = comparer.compare(*captures, resize=request.get("resize") is True)
                 result["image"] = f"/diff/{Path(result['image']).name}"
                 self.json_response(result)
             except (ValueError, TypeError, KeyError, OSError, ImportError, AttributeError) as error:
@@ -195,15 +303,28 @@ def handler_for(roots, comparer):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("artifacts", type=Path, nargs="+", help="MCP capture directories")
-    parser.add_argument("--port", type=int, default=8787, help="Loopback port, or 0 for an available port")
+    parser.add_argument("--port", type=int, default=8787, help="Listen port, or 0 for an available port")
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="Listen address and hostname used in the URL (default: 127.0.0.1)")
+    parser.add_argument("--batch-only", action="store_true",
+                        help="List only captures indexed by each root's USD asset batch report")
+    parser.add_argument("--assets-root", type=Path,
+                        default=Path(os.environ["USD_ASSETS_ROOT"]) if os.environ.get("USD_ASSETS_ROOT") else None,
+                        help="USD assets root containing test_assets/ screenshots")
     args = parser.parse_args()
     roots = [path.resolve() for path in args.artifacts]
     if any(not root.is_dir() for root in roots):
         parser.error("every capture root must be an existing directory")
+    assets_root = args.assets_root.expanduser().resolve() if args.assets_root else None
+    if assets_root is not None and not (assets_root / "test_assets").is_dir():
+        parser.error("--assets-root must contain a test_assets directory")
     with tempfile.TemporaryDirectory(prefix="lightusd-viewer-") as scratch:
         comparer = CaptureServer({}, Path(scratch), 0)
-        with ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(roots, comparer)) as server:
-            print(f"Local: http://127.0.0.1:{server.server_port}", flush=True)
+        handler = handler_for(roots, comparer, assets_root, batch_only=args.batch_only,
+                              host=args.host)
+        with ThreadingHTTPServer((args.host, args.port), handler) as server:
+            display_host = f"[{args.host}]" if ":" in args.host else args.host
+            print(f"Viewer: http://{display_host}:{server.server_port}", flush=True)
             try:
                 server.serve_forever()
             except KeyboardInterrupt:

@@ -815,6 +815,9 @@ struct DrawMaterialCPU {
   float alpha{1.0f};
   int alphaMode{static_cast<int>(AlphaMode::Opaque)};
   float alphaCutoff{0.5f};
+  // Storm fallback used only in Vulkan reference-camera captures.
+  float referenceCameraFallback{0.0f};
+  bool referenceCameraPreviewSurface{false};
   // True when Mask was inferred only because an opacity map is JPEG coverage,
   // rather than authored through opacityThreshold. A fractional
   // displayOpacity must be allowed to promote this heuristic to Blend.
@@ -979,6 +982,7 @@ struct DrawTextureCPU {
   bool isHDR{false};
   std::string assetIdentifier;  // Tydra TextureImage::asset_identifier, if known
   bool deferredDecode{false};  // slot exists; pixels arrive asynchronously
+  bool inferSrgb{false};       // Resolve automatic colorspace when decoding.
   // Native Ptex source. `image` is a bounded face atlas when residency permits,
   // or a representative-face fallback after the cumulative budget is spent.
   bool isPtex{false};
@@ -1204,6 +1208,10 @@ struct DrawLightCPU {
   float angle{0.53f};
   std::string textureFile;
   int envmapTexture{-1};  // DrawScene::textures index when decoded/uploadable
+  // FrameRecorder hides DomeLights from the camera by default while keeping
+  // them as lighting. Capture backends set this false; viewer scenes keep the
+  // authored/default visible environment background.
+  bool domeCameraVisible{true};
   int renderEnvmapImage{-1};  // Tydra RenderScene::images index for DomeLight
   DomeTextureFormat domeTextureFormat{DomeTextureFormat::Automatic};
   DomeIblCPU ibl;  // split-sum IBL bake (Dome only; empty when disabled)

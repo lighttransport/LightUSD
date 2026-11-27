@@ -19,8 +19,22 @@
       <span class="count" id="capture-count" role="status"></span>
     </div>
     <form id="comparison-form" class="panel selectors">
-      <label><span><b class="side a">A</b> Reference</span><select id="left" required aria-label="Reference capture"></select></label>
-      <label><span><b class="side b">B</b> Candidate</span><select id="right" required aria-label="Candidate capture"></select></label>
+      <section class="scene-picker" aria-labelledby="scene-title"><h2 id="scene-title">Scene</h2><div id="scene-tree" class="scene-tree" aria-label="Scenes"></div></section>
+      <section id="reference-screenshots" class="reference-screenshots" hidden aria-labelledby="reference-title">
+        <h2 id="reference-title">Asset reference screenshots</h2>
+        <div id="reference-images" class="reference-images"></div>
+      </section>
+      <div class="capture-picker">
+        <div class="picker-heading"><div><h2>Choose renderings</h2><p>Assign any capture to A or B. A choice carries to other scenes when that rendering is available.</p></div>
+          <div class="picker-status">
+            <span id="selection-a" class="side a">A · Empty</span>
+            <label class="option lock" title="Keep this app/backend when switching scenes"><input type="checkbox" id="lock-a"> Lock A</label>
+            <span id="selection-b" class="side b">B · Empty</span>
+            <label class="option lock" title="Keep this app/backend when switching scenes"><input type="checkbox" id="lock-b"> Lock B</label>
+          </div>
+        </div>
+        <div id="capture-tiles" class="capture-tiles" aria-label="Available renderings"></div>
+      </div>
       <button class="primary" id="compare" type="submit">Compare</button>
       <label class="option" title="Confirm both captures use the same USD asset before enabling this.">
         <input type="checkbox" id="match-filename"> Match scene by filename across hosts
@@ -39,8 +53,25 @@
         </header>
         <div id="stage" class="stage"></div>
         <div class="image-controls">
-          <label id="wipe-control" hidden>Wipe <input id="wipe" type="range" min="0" max="100" value="50"><output id="wipe-value" for="wipe">50%</output></label>
-          <label id="gain-control" hidden>Difference gain <input id="gain" type="range" min="1" max="32" value="8"><output id="gain-value" for="gain">8×</output></label>
+          <div id="wipe-control" class="image-options" hidden>
+            <label>Orientation
+              <select id="wipe-orientation">
+                <option value="vertical">Vertical</option>
+                <option value="horizontal">Horizontal</option>
+                <option value="diagonal">Diagonal (45°)</option>
+              </select>
+            </label>
+            <label>Wipe <input id="wipe" type="range" min="0" max="100" step="0.1" value="50"><output id="wipe-value" for="wipe">50%</output></label>
+          </div>
+          <div id="gain-control" class="image-options" hidden>
+            <label>Colors
+              <select id="diff-colors">
+                <option value="false-color">False color</option>
+                <option value="rgb">RGB channels</option>
+              </select>
+            </label>
+            <label>Difference gain <input id="gain" type="range" min="1" max="32" value="8"><output id="gain-value" for="gain">8×</output></label>
+          </div>
           <output id="pixel" aria-label="Pixel at pointer"></output>
         </div>
         <dl id="metrics" class="metrics"></dl>

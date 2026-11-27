@@ -394,12 +394,20 @@ bool LoadEnvImageFromFile(const std::string &path, const Vec3 &scale,
     }
   } else if (img.bpp == 8) {
     if (img.data.size() < n * ch) return false;
+    // LDR environment maps carry sRGB-encoded texels; IBL precompute works in
+    // scene-linear radiance. Using the encoded values directly made 8-bit domes
+    // much brighter than Storm and washed out their glossy response.
+    const auto linearize = [](uint8_t byte) {
+      const float c = float(byte) / 255.0f;
+      return c <= 0.04045f ? c / 12.92f
+                           : std::pow((c + 0.055f) / 1.055f, 2.4f);
+    };
     for (size_t i = 0; i < n; i++) {
       const uint8_t *p = img.data.data() + i * ch;
       e.pixels[i] =
-          Vec3{float(p[0]) / 255.0f * scale.x,
-               float(p[std::min<size_t>(1, ch - 1)]) / 255.0f * scale.y,
-               float(p[std::min<size_t>(2, ch - 1)]) / 255.0f * scale.z};
+          Vec3{linearize(p[0]) * scale.x,
+               linearize(p[std::min<size_t>(1, ch - 1)]) * scale.y,
+               linearize(p[std::min<size_t>(2, ch - 1)]) * scale.z};
     }
   } else {
     std::cerr << "WARN: unsupported environment-map format: " << path << "\n";

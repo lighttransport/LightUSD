@@ -459,6 +459,16 @@ endif()
 # Tests (CPU checks run headless; GPU checks skip with 77 without a device).
 # ---------------------------------------------------------------------------
 if(LIGHTUSD_BUILD_TESTS)
+  add_executable(lusdrender-texture-addressing check_texture_addressing.cc)
+  target_compile_features(lusdrender-texture-addressing PRIVATE cxx_std_17)
+  target_link_libraries(lusdrender-texture-addressing PRIVATE lightusd_core)
+  target_include_directories(lusdrender-texture-addressing PRIVATE
+    ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/src
+    ${PROJECT_SOURCE_DIR}/src/external ${PROJECT_SOURCE_DIR}/src/external/lightrt
+    ${PROJECT_SOURCE_DIR}/examples/common ${PROJECT_SOURCE_DIR}/examples/lusdview)
+  add_test(NAME tool-lusdrender-texture-addressing
+    COMMAND $<TARGET_FILE:lusdrender-texture-addressing>)
+  set_tests_properties(tool-lusdrender-texture-addressing PROPERTIES LABELS "lusdrender;cpu;texture")
   set(LUSDR_MTLX_BSDF_DIR
       ${PROJECT_SOURCE_DIR}/src/external/lightrt/mtlxrender)
   add_executable(lusdrender-texture-sampling
@@ -964,6 +974,7 @@ if(LIGHTUSD_BUILD_TESTS)
         diagnostic-opacity-cpu-chunks
         diagnostic-opacity-gpu
         dome-format
+        dome-ibl-gpu
         double-sided-cull
         frames-framespec
         geomsubset-materials

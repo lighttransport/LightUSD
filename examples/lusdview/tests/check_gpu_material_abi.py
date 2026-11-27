@@ -123,11 +123,18 @@ require(viewer_raster_shader, r"screenRefractionUv",
         "lusdview screen-space refraction projection")
 require(viewer_raster_shader, r"blockerDepth",
         "lusdview high-quality PCSS blocker search")
+require(viewer_raster_shader,
+        r"coatThroughput = mix\(vec3\(1\.0\), sampledCoatTint, cw\)",
+        "lusdview raster coat tint on substrate IBL")
 require(viewer_raster_shader, r"opaqueCoverage\s*=\s*0\.999",
         "lusdview mixed opacity-atlas coverage split")
 require(viewer_environment_shader,
         r"binding\s*=\s*49\)\s*uniform\s+samplerCube\s+uEnvironmentMap",
         "lusdview raster environment background")
+require(viewer_environment_shader, r"fr\.mode\[3\] < 1",
+        "lusdview raster dome camera visibility")
+require(viewer_vk_source, r"fr->mode\[3\] = iblCameraVisible_",
+        "lusdview raster dome camera visibility transport")
 for rt_shader, label in ((viewer_vk_shader, "hardware ray query"),
                          (viewer_swrt_shader, "compute BVH")):
     require(rt_shader, r"dielectricBlend",

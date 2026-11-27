@@ -1187,6 +1187,7 @@ class VulkanRenderer final : public Renderer {
   VkImageView blackCubeView_{VK_NULL_HANDLE};
   VkDescriptorSet blackCubeDesc_{VK_NULL_HANDLE};
   bool iblActive_{false};
+  bool iblCameraVisible_{true};
   int iblLods_{0};
   float iblColor_[3]{1.0f, 1.0f, 1.0f};
   float iblRotation_[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
@@ -1364,6 +1365,7 @@ class VulkanRenderer final : public Renderer {
   bool rtActive_{false};      // RT technique currently selected
   uint32_t rtMaxInstanceCount_{0};  // VK acceleration-structure limit
   int rtMode_{0};             // RenderMode (wireframe/matId/AOV) for RT + raster
+  float rasterAmbient_{0.12f};
   int wireMode_{0};           // 0 shaded, 1 wire only, 2 wire over shaded
   bool wireXray_{false};      // draw wireframe through surfaces
   float depthScale_{1.0f};    // depth-AOV normalizer (scene extent)

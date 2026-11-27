@@ -1412,8 +1412,7 @@ bool VulkanRenderer::createDevice(std::string* err) {
   };
   weightedOitSupported_ =
       supported.independentBlend &&
-      formatSupportsOit(VK_FORMAT_R16G16B16A16_SFLOAT) &&
-      formatSupportsOit(VK_FORMAT_R16_SFLOAT);
+      formatSupportsOit(VK_FORMAT_R16G16B16A16_SFLOAT);
   VkFormatProperties colorProperties{};
   vkGetPhysicalDeviceFormatProperties(phys_, colorFormat_, &colorProperties);
   weightedOitSupported_ = weightedOitSupported_ &&
@@ -1899,7 +1898,7 @@ bool VulkanRenderer::createOitRenderPass(std::string* err) {
   atts[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
   atts[0].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   atts[1] = atts[0];
-  atts[1].format = VK_FORMAT_R16_SFLOAT;
+  atts[1].format = VK_FORMAT_R16G16B16A16_SFLOAT;
   atts[2].format = depthFormat_;
   atts[2].samples = VK_SAMPLE_COUNT_1_BIT;
   atts[2].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
@@ -2082,10 +2081,11 @@ VkPipeline VulkanRenderer::compileOitRecipe(
   attachments[0].colorBlendOp = attachments[0].alphaBlendOp = VK_BLEND_OP_ADD;
   attachments[0].colorWriteMask = 0xf;
   attachments[1].blendEnable = VK_TRUE;
-  attachments[1].dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
-  attachments[1].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+  attachments[1].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+  attachments[1].dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+  attachments[1].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
   attachments[1].colorBlendOp = attachments[1].alphaBlendOp = VK_BLEND_OP_ADD;
-  attachments[1].colorWriteMask = VK_COLOR_COMPONENT_R_BIT;
+  attachments[1].colorWriteMask = 0xf;
   VkPipelineColorBlendStateCreateInfo blend{};
   blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
   blend.attachmentCount = 2;
@@ -4233,7 +4233,7 @@ bool VulkanRenderer::createSampler(std::string* err) {
       VkSamplerCreateInfo materialCi = ci;
       materialCi.addressModeU = addressMode(s);
       materialCi.addressModeV = addressMode(t);
-      materialCi.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
+      materialCi.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
       VK_CHECK(vkCreateSampler(device_, &materialCi, nullptr,
                                &materialSamplers_[static_cast<size_t>(s * 4 + t)]),
                "material sampler");
@@ -8377,6 +8377,7 @@ void VulkanRenderer::setLights(const std::vector<DrawLightCPU>& lights,
     return;
   }
   iblLods_ = static_cast<int>(ibl.specLevels.size());
+  iblCameraVisible_ = dome->domeCameraVisible;
   iblColor_[0] = dome->effectiveColor[0];
   iblColor_[1] = dome->effectiveColor[1];
   iblColor_[2] = dome->effectiveColor[2];
@@ -14540,7 +14541,7 @@ bool VulkanRenderer::createOitAttachments() {
         &oitAccumImg_, &oitAccumMem_, &oitAccumView_);
     const bool revealOk = makeImage(
         static_cast<uint32_t>(vpW_), static_cast<uint32_t>(vpH_),
-        VK_FORMAT_R16_SFLOAT, oitUsage, VK_IMAGE_ASPECT_COLOR_BIT,
+        VK_FORMAT_R16G16B16A16_SFLOAT, oitUsage, VK_IMAGE_ASPECT_COLOR_BIT,
         &oitRevealImg_, &oitRevealMem_, &oitRevealView_);
     if (accumOk && revealOk) {
       VkImageView oitAttachments[3] = {oitAccumView_, oitRevealView_,
@@ -14573,7 +14574,7 @@ bool VulkanRenderer::createOitAttachments() {
             transparencyMode_ != TransparencyMode::Sorted;
         caps_.oitAttachmentBytes =
             static_cast<uint64_t>(vpW_) * static_cast<uint64_t>(vpH_) *
-            (8u + 2u);  // RGBA16F accumulation + R16F revealage
+            (8u + 8u);  // RGBA16F accumulation and RGBA16F additive/revealage
         LOGD("Vulkan weighted OIT resources ready (%llu attachment bytes; "
              "per-frame activity is reported separately)",
              static_cast<unsigned long long>(caps_.oitAttachmentBytes));
@@ -15080,6 +15081,7 @@ void VulkanRenderer::renderFrame(const RenderFrameParams& params) {
   for (int i = 0; i < 4; ++i) clear_[i] = params.clearColor[i];
   hasParams_ = (params.view && params.proj);
   rtMode_ = static_cast<int>(params.mode);
+  rasterAmbient_ = params.rasterAmbient;
   wireMode_ = params.wireMode;
   wireXray_ = params.wireXray;
   depthScale_ = params.depthScale;
@@ -16826,7 +16828,15 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
           static_cast<size_t>(materialId) >= matOpacityTex_.size() ||
           matOpacityTex_[static_cast<size_t>(materialId)] < 0) return false;
       const size_t alpha = static_cast<size_t>(materialId) * 12 + 3;
-      return alpha < matColor_.size() && matColor_[alpha] >= 0.999f;
+      if (alpha >= matColor_.size() || matColor_[alpha] < 0.999f ||
+          static_cast<size_t>(materialId) >= rtMaterialsCpu_.size()) return false;
+      const auto& material = rtMaterialsCpu_[static_cast<size_t>(materialId)];
+      // A texture scaled below one cannot contain opaque islands. Promoting
+      // texels over 0.5 to opaque would punch dark holes in a fully blended
+      // surface, even when the unscaled image itself contains alpha=1.
+      const float maxOpacity = std::max(material.opacityTexBias,
+                                        material.opacityTexBias + material.opacityTexScale);
+      return std::isfinite(maxOpacity) && maxOpacity >= 0.999f;
     };
     uint64_t oitDrawCalls = 0;
     auto drawMeshPass = [&](int apass, VkPipeline meshPl) {
@@ -16877,6 +16887,7 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
           fr->rasterLightInfo[3] = 0u;
       fr->mode[0] = rtMode_;
       fr->mode[1] = rasterQualityHigh_ ? 1 : 0;
+      std::memcpy(&fr->mode[2], &rasterAmbient_, sizeof(rasterAmbient_));
       std::memcpy(fr->envRot, iblRotation_, sizeof(fr->envRot));
       fr->iblColor[0] = iblColor_[0];
       fr->iblColor[1] = iblColor_[1];
@@ -16884,6 +16895,7 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
       fr->iblColor[3] = iblActive_ ? 1.0f : 0.0f;
       fr->iblParams[0] = static_cast<float>(iblLods_);
       fr->iblParams[1] = exposure_;
+      fr->mode[3] = iblCameraVisible_ ? 1 : 0;
       std::memcpy(fr->clippingPlanes, clippingPlanes_.data(),
                   sizeof(fr->clippingPlanes));
       fr->clippingInfo[0] = clippingPlaneCount_;
@@ -17598,7 +17610,7 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
       VkClearValue oitClears[3]{};
       oitClears[0].color = {{0.0f, 0.0f, 0.0f, 0.0f}};
       // Multiplicative revealage starts fully visible and approaches zero.
-      oitClears[1].color = {{1.0f, 0.0f, 0.0f, 0.0f}};
+      oitClears[1].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
       oitClears[2].depthStencil = {1.0f, 0};  // LOAD op ignores this value.
       VkRenderPassBeginInfo oitBegin{};
       oitBegin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
