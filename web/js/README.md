@@ -36,6 +36,29 @@ $ npm run dev
 $ bun run dev
 ```
 
+## Render API and the Tydra feature
+
+`RenderStream`, `FlattenSession`, `AssetStore` and `LayerDocument` are owned by
+the independently linked `lightusd_tydra` WASM module, not by the core module.
+The core module resolves them through `loadFeature('tydra')` at creation time
+and forwards the corresponding C hooks to the feature that owns the objects.
+Both modules ship `.js` / `.wasm` files, including `_64` variants.
+
+For direct use, load the feature explicitly:
+
+```javascript
+import { createLightUSD } from 'lightusd/core';
+
+const core = await createLightUSD();
+const tydra = await core.loadFeature('tydra');
+const stream = new tydra.RenderStream();
+const result = stream.begin(usdBytes);
+stream.delete();
+```
+
+Tests that pass objects or heap views between core and render APIs should use
+`tests/helpers/tydra-heap.mjs` (`loadTydra`, `renderHeap`, `stageBytes`).
+
 ## Memory Limit Configuration
 
 LightUSDLoader now supports memory limit configuration to prevent memory exhaustion attacks when loading potentially malicious USD files.

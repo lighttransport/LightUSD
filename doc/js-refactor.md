@@ -54,11 +54,13 @@ still open. The work is **not ready to merge** yet.
 
 ## Remaining items
 
-1. **Test-hook migration hardening.** C-level hooks in several tests were
-   moved from `module` to the tydra module and buffer views now use
-   `stream.__lightusdModule.HEAPU8`. This works but is scattered; a shared
-   test helper would be cleaner, and any new render test must use the feature
-   heap explicitly.
+1. **Test-hook migration hardening (in progress).** C-level hooks in several
+   tests were moved from `module` to the tydra module and buffer views now use
+   `stream.__lightusdModule.HEAPU8`. A shared helper
+   (`web/js/tests/helpers/tydra-heap.mjs`) now provides `loadTydra`,
+   `renderHeap` and `stageBytes`, and the main migrated tests use it. Further
+   tests added in future should use the helper rather than reaching into the
+   core heap for render buffers.
 2. **Browser GPU gate.** `core-materialx-demos.test.mjs` cannot run on this
    headless host: Vulkan/SwiftShader flags give WebGL1 only (three.js r185
    needs WebGL2), and flag sets that give WebGL2 expose no WebGPU adapter.

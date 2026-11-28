@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Raw C-boundary contracts, including callers that bypass the JS wrappers.
 import assert from 'node:assert/strict';
+import {loadTydra} from './helpers/tydra-heap.mjs';
 
 const wasm64 = process.env.LIGHTUSD_WASM64 === '1';
 const {default: createModule} = await import(new URL(
   wasm64 ? '../src/lightusd/lightusd_64.js' : '../src/lightusd/lightusd.js',
   import.meta.url));
 const module = await createModule();
-const tydra = await module.loadFeature('tydra');
+const tydra = await loadTydra(module);
 const nil = wasm64 ? 0n : 0;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
