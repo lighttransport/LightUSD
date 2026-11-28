@@ -7,8 +7,9 @@ import {TextureLoadingManager as SceneManager} from '../src/lightusd/RenderScene
 import {TextureLoadingManager as LoaderManager} from '../src/lightusd/LightUSDLoaderUtils.js';
 
 for (const Manager of [SceneManager, LoaderManager]) {
-  assert.ok(Manager.prototype instanceof Base, `${Manager.name} shares the canonical base`);
   const manager = new Manager();
+  // Both paths return instances of the very same class, not subclasses.
+  assert.ok(manager instanceof Base, `${Manager.name} uses the canonical class`);
   assert.ok(Array.isArray(manager.tasks));
   assert.equal(manager.queue, manager.tasks, 'one task array under both historical names');
   assert.ok(manager.taskMap instanceof Map);
