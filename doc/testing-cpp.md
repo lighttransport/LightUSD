@@ -2930,8 +2930,11 @@ interfaces have been removed.
 The independent WASM feature contracts are in
 [web regression documentation](../web/js/docs/regression.md#independent-next-feature-modules).
 Build and ship the complete `lightusd_core_distribution`, including geometry,
-raytrace, validator and EXR for each pointer width. `loadFeature(name)` is the
-feature loader; constructors and functions belong to its returned module.
+raytrace, validator, EXR and Tydra for each pointer width. `loadFeature(name)`
+is the feature loader; constructors and functions belong to its returned
+module. Tydra owns the render API; core resolves `RenderStream`,
+`FlattenSession`, `AssetStore` and `LayerDocument` from it and forwards C hooks
+to the module that owns the objects.
 
 ### Viewer, examples and tool consumers
 
