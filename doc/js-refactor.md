@@ -38,6 +38,9 @@ still open. The work is **not ready to merge** yet.
   factory excludes render/flatten kinds via `LIGHTUSD_WASM_CORE_ONLY`;
   `lightusd.js` exports no `_lightusd_wasm_render_*` / `_flatten_*` symbols
   (tydra exports all of them).
+- **Lower baseline WASM memory**: core and Tydra modules link with
+  `-sINITIAL_MEMORY=4194304`, reducing each module's initial heap from ~17.7 MB
+  to 4.2 MB (measured `HEAPU8.byteLength`) while keeping growth enabled.
 - **Further TU splits**: `render-api.js` split into `render-api.js` +
   `render-api-core.js` at a boundary with a single shared decoder;
   `LightUSDLoaderUtils.js` now delegates its texture manager to
