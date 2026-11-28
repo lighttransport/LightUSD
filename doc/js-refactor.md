@@ -60,24 +60,22 @@ still open. The work is **not ready to merge** yet.
   no native code changed after that run).
 - `git diff --check` clean; all changed JS files pass `node --check`.
 
-## Remaining items
+## Status before merge
 
-1. **Test-hook migration hardening (in progress).** C-level hooks in several
-   tests were moved from `module` to the tydra module and buffer views now use
-   `stream.__lightusdModule.HEAPU8`. A shared helper
-   (`web/js/tests/helpers/tydra-heap.mjs`) now provides `loadTydra`,
-   `renderHeap` and `stageBytes`, the main migrated tests use it, and
-   `tydra-heap-helper.test.mjs` pins its contract on both pointer widths. Further
-   tests added in future should use the helper rather than reaching into the
-   core heap for render buffers.
-2. **Browser GPU gate.** `core-materialx-demos.test.mjs` cannot run on this
-   headless host: Vulkan/SwiftShader flags give WebGL1 only (three.js r185
-   needs WebGL2), and flag sets that give WebGL2 expose no WebGPU adapter.
-   Evidence is recorded in `web/js/docs/regression.md`. Needs a GPU-backed
-   run on a developer machine.
-3. **Docs / status hygiene**: update module-level JSDoc and any published API
-   inventory JSONs for the new delegated classes; re-run the full web/WASM
-   regression profiles on a GPU host before merging.
-4. **Commit hygiene**: generated glue `lightusd_tydra{,_64}.js` is tracked in
-   source (matching the existing glue files); `.wasm` binaries stay ignored.
-   Confirm nothing unrelated is staged before merge.
+1. **Test-hook migration hardening — done.** No test reaches into
+   `stream.__lightusdModule` directly; the shared helper
+   (`web/js/tests/helpers/tydra-heap.mjs`) provides `loadTydra`, `renderHeap`
+   and `stageBytes`, the main migrated tests use it, and
+   `tydra-heap-helper.test.mjs` pins its contract on both pointer widths.
+2. **Browser GPU gate — deferred.** `core-materialx-demos.test.mjs` cannot run
+   on this headless host (Vulkan/SwiftShader gives WebGL1 only; WebGL2 flag
+   sets expose no WebGPU adapter). Evidence is in `web/js/docs/regression.md`.
+   Needs a GPU-backed run on a developer machine.
+3. **Docs / status hygiene — done for this environment.** Module-level
+   comments cover every new module; the API inventory JSONs contain no render
+   C exports, so no updates were required. Re-running the full browser
+   regression profiles remains part of item 2 on a GPU host.
+4. **Commit hygiene — verified.** Generated glue `lightusd_tydra{,_64}.js` is
+   tracked in source (matching existing glue files), `.wasm` binaries stay
+   ignored, and a fresh clean WASM rebuild produces zero diff in
+   `web/js/src/lightusd/`. Working tree is clean.
