@@ -693,5 +693,3 @@ class FlattenSession {
   size_t asset_path_remap_bytes_ = 0;
   bool rebase_asset_paths_ = false;
 };
-
-
