@@ -5,15 +5,16 @@ import fs from 'node:fs';
 const wasm64 = process.env.LIGHTUSD_WASM64 === '1';
 // Legacy returns size_t asset counts/sizes as Numbers on wasm32 and BigInts on memory64.
 const cacheSize = value => wasm64 ? BigInt(value) : value;
+import {loadTydra} from './helpers/tydra-heap.mjs';
+
 const {default: createModule} = await import(wasm64
   ? '../src/lightusd/lightusd_64.js'
   : '../src/lightusd/lightusd.js');
 const module = await createModule();
 const validator = await module.loadFeature('validator');
-const tydra = await module.loadFeature('tydra');
 // RenderStream now lives in the feature module; its EXR bridge is installed
 // there by loading the EXR feature on that module.
-await tydra.loadFeature('exr');
+const tydra = await loadTydra(module, {exr: true});
 const exr = await module.loadFeature('exr');
 const encode = text => new TextEncoder().encode(text);
 const assertAggregateHeadroomRejectsBeforeBuild = (stream, aggregateMethod,
