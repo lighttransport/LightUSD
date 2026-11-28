@@ -456,6 +456,7 @@ binding-udim.cc binding-core-udim.cc
     set(LIGHTUSD_CORE_EMCC_LINK_FLAGS "-g4 -sENVIRONMENT='web,worker,node' \
      -sMALLOC=dlmalloc \
      -sSTACK_SIZE=512000 \
+     -sINITIAL_MEMORY=4194304 \
      -sALLOW_MEMORY_GROWTH=1 \
      -sMEMORY_GROWTH_GEOMETRIC_STEP=0.1 \
      -sFILESYSTEM=0 \
@@ -471,6 +472,7 @@ binding-udim.cc binding-core-udim.cc
     set(LIGHTUSD_CORE_EMCC_LINK_FLAGS "${LIGHTUSD_CORE_EMCC_LINK_OPT_FLAGS}-sENVIRONMENT='web,worker,node' \
      -sMALLOC=dlmalloc \
      -sSTACK_SIZE=512000 \
+     -sINITIAL_MEMORY=4194304 \
      -sALLOW_MEMORY_GROWTH=1 \
      -sMEMORY_GROWTH_GEOMETRIC_STEP=0.1 \
      -sFILESYSTEM=0 \
