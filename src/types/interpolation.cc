@@ -78,14 +78,25 @@ Value TimeInterpolator::InterpolateValues(const Value& a, const Value& b, double
       return a;
     }
 
+    // Time samples may be shared by many skinned meshes. Array access on a
+    // lazy Value materializes it in place, so doing that on the stored samples
+    // from parallel evaluations races. Decode private copies instead.
+    Value local_a, local_b;
+    const bool lazy_a = a.is_lazy(), lazy_b = b.is_lazy();
+    if (lazy_a) local_a = a.materialized_copy();
+    if (lazy_b) local_b = b.materialized_copy();
+    const Value& lhs = lazy_a ? local_a : a;
+    const Value& rhs = lazy_b ? local_b : b;
+    if (!lhs.is_array() || !rhs.is_array()) return Value();
+
     const size_t comps = GetComponentCount(type);
 
     // Quaternion arrays: per-element slerp. Elementwise lerp is wrong for
     // rotations between keys (SkelAnimation `rotations` is quatf[]); quath
     // arrays materialize into the float buffer like the other half types.
     if (type == TypeId::Quatf || type == TypeId::Quath) {
-      auto arr_a = a.as_float_array();
-      auto arr_b = b.as_float_array();
+      auto arr_a = lhs.as_float_array();
+      auto arr_b = rhs.as_float_array();
       if (arr_a && arr_b && arr_a->size() == arr_b->size() &&
           (arr_a->size() % 4) == 0) {
         std::vector<float> result(arr_a->size());
@@ -98,8 +109,8 @@ Value TimeInterpolator::InterpolateValues(const Value& a, const Value& b, double
       return Value();
     }
     if (type == TypeId::Quatd) {
-      auto arr_a = a.as_double_array();
-      auto arr_b = b.as_double_array();
+      auto arr_a = lhs.as_double_array();
+      auto arr_b = rhs.as_double_array();
       if (arr_a && arr_b && arr_a->size() == arr_b->size() &&
           (arr_a->size() % 4) == 0) {
         std::vector<double> result(arr_a->size());
@@ -114,8 +125,8 @@ Value TimeInterpolator::InterpolateValues(const Value& a, const Value& b, double
 
     // Any float-backed array (float/half scalars, vectors, matrices — half
     // element types materialize into the float buffer): lerp all lanes.
-    if (auto arr_a = a.as_float_array()) {
-      auto arr_b = b.as_float_array();
+    if (auto arr_a = lhs.as_float_array()) {
+      auto arr_b = rhs.as_float_array();
       if (arr_b && arr_a->size() == arr_b->size() && comps > 0) {
         std::vector<float> result(arr_a->size());
         LerpFloatN(result.data(), arr_a->data(), arr_b->data(), tf,
@@ -130,8 +141,8 @@ Value TimeInterpolator::InterpolateValues(const Value& a, const Value& b, double
     }
 
     // Double-backed arrays.
-    if (auto arr_a = a.as_double_array()) {
-      auto arr_b = b.as_double_array();
+    if (auto arr_a = lhs.as_double_array()) {
+      auto arr_b = rhs.as_double_array();
       if (arr_b && arr_a->size() == arr_b->size() && comps > 0) {
         std::vector<double> result(arr_a->size());
         LerpDoubleN(result.data(), arr_a->data(), arr_b->data(), t,

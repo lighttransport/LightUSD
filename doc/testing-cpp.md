@@ -977,6 +977,29 @@ Major source groups in `tests/unit/` (see `tests/unit/CMakeLists.txt` for the fu
 - Reader/writer coverage: `unit-usda-reader`, `unit-usdc-reader`, `unit-usdc-reconstruct`, `unit-usda-writer`, `unit-usda-roundtrip`, `unit-usdz-writer`, `unit-usdc-writer`, `unit-crate-writer`, `unit-usd-validation`
 - Tydra coverage: `unit-tydra`, `unit-tydra-renderscene`, `unit-tydra-shader`, `unit-materialx`
 - Subdivision: `feat-subdiv` (tinysubdiv feature test under tests/feat/subdiv)
+  For GPU raster subdivision, run `tools/lusdrender/check_gpu_subdivision.py`
+  with a built `lusdrender` and a closed Catmull–Clark test scene. It compares
+  CPU and Vulkan silhouettes and verifies that refinement changes the cage;
+  it requires a Vulkan device. Subdivided GPU meshes with Ptex are rejected
+  until Ptex subface coordinates are supported.
+  `tools/lusdrender/check_subdivision_normals.py` checks that CPU refinement
+  produces smooth normals by default while polygon meshes remain flat unless
+  smooth shading is requested.
+  `tools/lusdrender/check_subdivision_cracks.py` checks for isolated primary-ray
+  holes on the refined Catmull–Clark reference mesh with shadows disabled.
+  `tools/lusdrender/check_gpu_subdivision_materials.py` checks GPU material
+  subsets and primary and secondary face-varying texture coordinates, with
+  and without refinement, on Vulkan raster and ray query; it requires a
+  Vulkan ray-query device.
+  `tools/lusdrender/check_raster_background.py` checks that a linear `-bg`
+  color has the same sRGB PNG encoding on CPU and Vulkan raster.
+  `tools/lusdrender/check_weighted_alpha_asset.py` compares sorted and weighted
+  Vulkan transparency against CPU on the alpha sorting reference asset and
+  checks that scaled translucent texels are not promoted to opaque.
+  `tools/lusdrender/check_mixed_opacity.py` checks a texture containing both
+  fractional and fully opaque texels in sorted and weighted Vulkan raster.
+  `tools/lusdrender/check_gpu_sidedness.py` checks front and back visibility
+  for single- and double-sided meshes on CPU and Vulkan raster.
 - Physics / simulation: `unit-physics`, `unit-ik`, `unit-rb-collision`, `unit-rb-dynamics`
 - Security and utility coverage: `unit-security`, `unit-task-queue`, `unit-tiny-container`, `unit-tiny-hashmap`, `unit-handle-allocator`, `unit-ioutil`, `unit-pathutil`, `unit-pprint`
 - PXR compat API: `unit-pxr-compat-api` (conditionally compiled with `LIGHTUSD_WITH_PXR_COMPAT_API`)
@@ -3916,6 +3939,27 @@ analytic transfer function, not an SDK screenshot. The GPU variant runs the same
 contract through Vulkan; force `-gpuTriangleChunk 1` to test preservation of
 material IDs and UVs across chunks.
 
+`tool-lusdrender-texture-addressing` checks CPU wrap modes, transparent black
+borders, linear-light sRGB and wide-gamut filtering, mip interpolation, and
+UDIM sampling, including grayscale-plus-alpha channel mapping.
+For a GPU-backed rendered check, run
+`python3 tools/lusdrender/check_color_filtering.py build_ninja/lusdview_lightrt_c_build/lusdrender`;
+it compares a known black/white texture midpoint on CPU and Vulkan raster.
+`check_uvtexture_colorspace_tiles.py` accepts `--backend vkraster` to compare
+all 25 USD Preview Surface color-space asset tiles with their analytic target.
+It writes a temporary emission-only layer so lights do not affect the result.
+Raster color-converted textures currently use 8-bit sRGB storage, which clips
+values outside the display-linear [0, 1] range before sampling.
+`check_grayscale_texture.py` compares a grayscale-plus-alpha image against an
+equivalent RGBA image on CPU, Vulkan raster and Vulkan ray preview, including
+the `TextureFileFormatTests` asset. Its opaque control proves the generated
+cutout actually affects the image, and a rear surface verifies ray continuation
+through the cutout and respects the camera far plane; a presence-mode scene
+also checks fractional opacity. `--vkr-cpu-shade` checks CPU-shaded Vulkan ray
+preview, and `--gpu-chunk 1` forces continuation across one-triangle chunks.
+Ptex opacity in CPU-shaded continuation and chunked compute-only continuation
+are currently reported as unsupported.
+
 Material-channel validation uses `-diagnosticEmission`: unlit emission with
 standard display sRGB and no photographic tone map. This isolates the source
 channel from BRDF/light differences. CPU and flat Vulkan are calibrated;
@@ -3936,6 +3980,38 @@ allocation failures, crashes and validation errors remain failures. The shared
 classifier is tested by `tool-lusdrender-gpu-test-status`, including negative
 controls for out-of-memory and device-loss messages. Headless controller tests
 also run without Pillow; image decoding/comparison imports it on demand.
+
+`run-opacity-texture-alpha.sh` checks that a texture connected to opacity
+changes the foreground/background blend. It defaults to the CPU backend; pass
+`-vkRaster` as its second argument to check the shared Vulkan raster path:
+
+```sh
+bash tools/lusdrender/tests/run-opacity-texture-alpha.sh \
+  build_ninja/lusdview_lightrt_c_build/lusdrender -vkRaster
+```
+
+For the USD-WG roughness asset, this checks the camera-light highlight on the
+0.33 roughness row using Vulkan raster:
+
+```sh
+python3 tools/lusdrender/check_raster_roughness_asset.py \
+  build_ninja/lusdview_lightrt_c_build/lusdrender \
+  "$USD_ASSETS/test_assets/RoughnessTest/RoughnessTest.usdz" --vk-device 0
+```
+
+The tangent frame and distant-light scaling can be checked with:
+
+```sh
+python3 tools/lusdrender/check_raster_normal_handedness.py \
+  build_ninja/lusdview_lightrt_c_build/lusdrender --vk-device 0
+python3 tools/lusdrender/check_distant_solid_angle.py \
+  build_ninja/lusdview_lightrt_c_build/lusdrender \
+  "$USD_ASSETS/test_assets/NormalsTextureBiasAndScale/NormalsTextureBiasAndScale.usdz"
+python3 tools/lusdrender/check_normal_asset_parity.py \
+  build_ninja/lusdview_lightrt_c_build/lusdrender \
+  "$USD_ASSETS/test_assets/NormalsTextureBiasAndScale/NormalsTextureBiasAndScale.usdz" \
+  --vk-device 0
+```
 
 `tool-lusdrender-diagnostic-opacity-chunks-gpu` forces one triangle per Vulkan
 chunk and checks two-layer compositing against independent math. Continuation

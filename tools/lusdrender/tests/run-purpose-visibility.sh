@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Regression test: purpose filtering (-showGuide / -purpose), visibility =
-# "invisible" pruning, and constant inputs:opacity on the CPU path.
+# "invisible" and abstract class pruning, and constant inputs:opacity.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -36,6 +36,13 @@ def Xform "World" {
         int[] faceVertexCounts = [3]
         int[] faceVertexIndices = [0,1,2]
         point3f[] points = [(-4,-1,0),(-2,-1,0),(-3,1,0)]
+    }
+    class Scope "Prefabs" {
+        def Mesh "Template" {
+            int[] faceVertexCounts = [3]
+            int[] faceVertexIndices = [0,1,2]
+            point3f[] points = [(-4,-1,0),(-2,-1,0),(-3,1,0)]
+        }
     }
     def Camera "Cam" {
         float focalLength = 15
@@ -94,10 +101,10 @@ go=$(lit "$TMP/gonly.png")
 [ "$go" -gt 0 ] && [ "$go" -lt "$g" ] \
   || fail "-purpose guide wrong: $go lit px (default=$d, showGuide=$g)"
 
-# 3. Core path: the invisible mesh must be pruned from the stats.
+# 3. Core path: invisible and abstract meshes must be pruned from the stats.
 tris=$("$R" "$TMP/scene.usda" "$TMP/next.png" -rtPreview -w 32 -height 32 -samples 1 -autoframe -stats 2>&1 | grep -E "^triangles:" | grep -oE "[0-9]+")
 [ "$tris" = "2" ] \
-  || fail "core path collected $tris triangles; expected 2 (invisible pruned, guide kept-but-tagged)"
+  || fail "core path collected $tris triangles; expected 2 (invisible and abstract pruned)"
 
 # 4. Constant inputs:opacity renders differently from opaque.
 cat > "$TMP/op.usda" <<'USDA'
@@ -126,5 +133,5 @@ sed 's/inputs:opacity = 0.15/inputs:opacity = 1.0/' "$TMP/op.usda" > "$TMP/opq.u
 cmp -s "$TMP/op.png" "$TMP/opq.png" \
   && fail "constant inputs:opacity is dropped (0.15 renders identical to 1.0)"
 
-echo "PASS: purpose/visibility/constant-opacity honored"
+echo "PASS: purpose, visibility, class pruning, and constant opacity honored"
 exit 0

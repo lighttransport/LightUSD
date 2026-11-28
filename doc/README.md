@@ -104,6 +104,8 @@ notes are removed rather than archived; find them in Git history.
 
 - [build-and-examples.md](build-and-examples.md) — Build commands, CMake
   options, examples and tools.
+- [openusd-build.md](openusd-build.md) — OpenUSD release and dev builds,
+  renderer comparison setup, and Windows SSH captures.
 - [developer.md](developer.md) — PyPI and npm build/publish workflow details
   (wheels.yml / wasmPublish.yml, local verification, release checklist).
 - [testing-cpp.md](testing-cpp.md) — C++ test infrastructure and regression

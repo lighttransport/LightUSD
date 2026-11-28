@@ -3419,12 +3419,16 @@ static inline int tri_isect_lane(const float *f, int bw, int lane,
     float tvy = rc->org[1] - f[1 * bw + lane];
     float tvz = rc->org[2] - f[2 * bw + lane];
     float uu = (tvx * px + tvy * py + tvz * pz) * inv_det;
-    if (uu < 0.0f || uu > 1.0f) return 0;
+    /* Adjacent triangles independently round their stored edges and the
+     * barycentric arithmetic. Permit a few fp32 ulps at shared edges so a
+     * ray on the boundary cannot fall through both triangles. */
+    const float edge_eps = 1.0e-6f;
+    if (uu < -edge_eps || uu > 1.0f + edge_eps) return 0;
     float qx = tvy * e1z - tvz * e1y;
     float qy = tvz * e1x - tvx * e1z;
     float qz = tvx * e1y - tvy * e1x;
     float vv = (rc->dir[0] * qx + rc->dir[1] * qy + rc->dir[2] * qz) * inv_det;
-    if (vv < 0.0f || uu + vv > 1.0f) return 0;
+    if (vv < -edge_eps || uu + vv > 1.0f + edge_eps) return 0;
     float tt = (e2x * qx + e2y * qy + e2z * qz) * inv_det;
     if (tt < rc->tmin || tt >= t_best) return 0;
     *t = tt;

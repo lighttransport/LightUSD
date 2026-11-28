@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iostream>
 #include <vector>
 
 namespace lusdview {
@@ -33,6 +34,107 @@ void StoreUvVec4Rows(const DrawUvXformCPU& uv, float* dst) {
   dst[7] = 0.0f;
 }
 }  // namespace
+
+void RouteSemanticTextures(DrawMaterialCPU *mat) {
+  if (!mat) return;
+  using Node = MaterialXGraphNodeCPU;
+  using Op = MaterialXGraphOpCPU;
+  auto &graph = mat->materialXGraph;
+  const auto append = [&](const Node &node) {
+    graph.nodes.push_back(node);
+    return static_cast<int>(graph.nodes.size() - 1);
+  };
+  std::vector<std::pair<DrawTexSampleCPU, int>> coordinates;
+  const auto route = [&](int lane, const DrawTexSampleCPU &sample) {
+    if (sample.tex < 0 || graph.output[lane] >= 0) return;
+    int coord = -1;
+    for (const auto &entry : coordinates) {
+      const auto &old = entry.first;
+      if (old.uvSet == sample.uvSet && old.uv.m00 == sample.uv.m00 &&
+          old.uv.m01 == sample.uv.m01 && old.uv.m10 == sample.uv.m10 &&
+          old.uv.m11 == sample.uv.m11) coord = entry.second;
+    }
+    const size_t needed = (coord < 0 ? 4u : 0u) +
+                          (sample.channel >= 0 ? 4u : 3u);
+    if (graph.nodes.size() + needed >
+        static_cast<size_t>(kRtMaterialGraphMaxNodes)) {
+      std::cerr << "Semantic texture route exceeds graph capacity: " << lane << "\n";
+      return;
+    }
+    if (coord < 0) {
+      Node uv;
+      uv.op = Op::Texcoord;
+      uv.value[2][2] = static_cast<float>(sample.uvSet);
+      const int source = append(uv);
+      Node row;
+      row.op = Op::Dot;
+      row.input[0] = source;
+      // The raster graph stores the dot width in input[2]. Leave it at the
+      // default and the shader clamps the width to one, dropping the v
+      // coordinate and turning UV textures into vertical bands.
+      row.input[2] = 2;
+      row.value[1][0] = sample.uv.m00;
+      row.value[1][1] = sample.uv.m01;
+      row.value[1][2] = row.value[1][3] = 0.0f;
+      const int u = append(row);
+      row.value[1][0] = sample.uv.m10;
+      row.value[1][1] = sample.uv.m11;
+      const int v = append(row);
+      Node pair;
+      pair.op = Op::Combine;
+      pair.input[0] = u;
+      pair.input[1] = v;
+      coord = append(pair);
+      coordinates.emplace_back(sample, coord);
+    }
+    Node image;
+    image.op = Op::Image;
+    image.input[0] = coord;
+    image.value[2][3] = 0.0f;  // image UVs come from input 0
+    image.textureId = sample.tex;
+    image.isUdim = sample.isUdim;
+    image.uvOffset[0] = sample.uv.tx;
+    image.uvOffset[1] = sample.uv.ty;
+    int value = append(image);
+    if (sample.channel >= 0) {
+      Node channel;
+      channel.op = Op::Extract;
+      channel.input[0] = value;
+      channel.value[1][0] = static_cast<float>(sample.channel);
+      value = append(channel);
+    }
+    Node scale;
+    scale.op = Op::Multiply;
+    scale.input[0] = value;
+    std::copy(sample.scale, sample.scale + 4, scale.value[1]);
+    const int scaled = append(scale);
+    Node bias;
+    bias.op = Op::Add;
+    bias.input[0] = scaled;
+    std::copy(sample.bias, sample.bias + 4, bias.value[1]);
+    graph.output[lane] = append(bias);
+    graph.valid = true;
+    graph.hasImages = true;
+  };
+  route(0, mat->baseColorSample);
+  route(1, mat->metallicSample);
+  route(2, mat->roughnessSample);
+  route(3, mat->opacitySample);
+  route(4, mat->emissiveSample);
+  const bool had_normal_route = graph.output[5] >= 0;
+  route(5, mat->normalSample);
+  // The normal route's tangent basis must follow the UV set that feeds its
+  // normal map. Only the semantic fallback knows that here; an authored graph
+  // keeps its primary-set tangent.
+  if (!had_normal_route && mat->normalSample.tex >= 0)
+    graph.normal_uv_set = mat->normalSample.uvSet;
+  route(10, mat->specularColorSample);
+  route(13, mat->coatWeightSample);
+  route(15, mat->coatRoughnessSample);
+  if (mat->emissiveSample.tex >= 0 && mat->lightRtOpenPBR.emission == 0.0f)
+    mat->lightRtOpenPBR.emission = 1.0f;
+}
+
 
 void PackLightRtOpenPBR(const DrawMaterialCPU& mat, float* dst) {
   if (!dst) return;
@@ -461,6 +563,8 @@ void PackRasterMaterialTextureParams(const DrawMaterialCPU& mat, float* dst) {
   dst[40 * 4 + 3] = static_cast<float>(mat.coatRoughnessSample.uvSet);
   dst[41 * 4 + 0] = static_cast<float>(mat.specularColorSample.uvSet);
   dst[41 * 4 + 1] = static_cast<float>(mat.coatColorSample.uvSet);
+  dst[41 * 4 + 2] = mat.referenceCameraFallback;
+  dst[41 * 4 + 3] = mat.referenceCameraPreviewSurface ? 1.0f : 0.0f;
   Store4(mat.specularColorSample.scale, dst + 42 * 4);
   Store4(mat.specularColorSample.bias, dst + 43 * 4);
   Store4(mat.coatWeightSample.scale, dst + 44 * 4);

@@ -94,7 +94,8 @@ void MakeConstantOpenPBRMaterial(DrawMaterialCPU* mat);
 // texture table when Tydra did not extract a direct slot. The retained graph
 // IR is also packed separately for descriptor-indexed runtime evaluation; this
 // bake remains the raster/legacy compatibility path.
-void BakeMaterialXGraphTextures(DrawMaterialCPU* mat, DrawScene* scene);
+void BakeMaterialXGraphTextures(DrawMaterialCPU* mat, DrawScene* scene,
+                                bool flipLoadedImages = false);
 
 // Parse the retained JSON graph into the canonical runtime IR. Returns false
 // for malformed graphs; callers retain the semantic/bake fallback in that case.
@@ -218,6 +219,10 @@ void PackRtMaterialTextureParams(const DrawMaterialCPU& mat, float* dst);
 void PackMaterialXGraphRuntime(
     const DrawMaterialCPU& mat, float* dst,
     const std::vector<int>* sourceToTable = nullptr);
+
+// Descriptor ray shaders consume semantic texture inputs through graph routes.
+// Fill any missing routes from the legacy material texture slots.
+void RouteSemanticTextures(DrawMaterialCPU* mat);
 
 // Raster uses a bounded per-material image table rather than the RT scene-wide
 // texture table. Image-node texture ids are rewritten to local slots [0, 7].

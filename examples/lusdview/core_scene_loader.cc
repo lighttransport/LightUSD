@@ -3707,15 +3707,17 @@ void TonemapHDRToRGBA8(const std::vector<float>& rgb, uint32_t width,
 // Decode an asset into an RGBA8 light3d::Image through the shared decoder.
 bool DecodeCoreImage(CoreTexCache& tc, const std::string& asset,
                      bool srgb, light3d::Image* out,
-                     std::vector<float>* hdrRGB = nullptr) {
+                     std::vector<float>* hdrRGB = nullptr,
+                     bool* inferredSrgb = nullptr) {
   if (!tc.decoder || asset.empty()) return false;
   tydn::DecodedImage img;
-  if (!tc.decoder->Decode(asset, srgb, &img)) return false;
+  if (!tc.decoder->Decode(asset, srgb, &img, inferredSrgb != nullptr)) return false;
   if (img.hdr) {
     if (hdrRGB) *hdrRGB = img.float_pixels;
     TonemapHDRToRGBA8(img.float_pixels, img.width, img.height, out);
     return !out->data.empty();
   }
+  if (inferredSrgb) *inferredSrgb = img.srgb;
   out->width = static_cast<int>(img.width);
   out->height = static_cast<int>(img.height);
   out->channels = 4;
@@ -3739,7 +3741,8 @@ bool DecodeDeferredDrawTextureImpl(const DrawTextureCPU& placeholder,
   options.budget_bytes = budgetBytes;
   tydn::TextureDecoder decoder(options);
   tydn::DecodedImage image;
-  if (!decoder.Decode(placeholder.assetIdentifier, placeholder.srgb, &image))
+  if (!decoder.Decode(placeholder.assetIdentifier, placeholder.srgb, &image,
+                      placeholder.inferSrgb))
     return false;
 
   *decoded = placeholder;
@@ -3752,6 +3755,7 @@ bool DecodeDeferredDrawTextureImpl(const DrawTextureCPU& placeholder,
     TonemapHDRToRGBA8(decoded->hdrRGB, image.width, image.height,
                       &decoded->image);
   } else {
+    if (placeholder.inferSrgb) decoded->srgb = image.srgb;
     decoded->image.data = std::move(image.pixels);
     decoded->hdrRGB.clear();
     decoded->isHDR = false;
@@ -3961,7 +3965,8 @@ int LoadCoreTexture(CoreTexCache& tc, DrawScene* draw,
     }
   }
   if (asset.empty()) return -1;
-  const std::string key = asset + (srgb ? "|s" : "|l") + "|" +
+  const bool inferSrgb = rt.source_color_space.empty() || rt.source_color_space == "auto";
+  const std::string key = asset + (inferSrgb ? "|auto" : "") + (srgb ? "|s" : "|l") + "|" +
       std::to_string(static_cast<int>(rt.wrap_s)) + "," +
       std::to_string(static_cast<int>(rt.wrap_t));
   auto it = tc.byKey.find(key);
@@ -3980,6 +3985,7 @@ int LoadCoreTexture(CoreTexCache& tc, DrawScene* draw,
             ? asset
             : lightusd::io::JoinPath(tc.decoder->options().base_dir, asset);
     dt.srgb = srgb;
+    dt.inferSrgb = inferSrgb;
     dt.wrapS = CoreWrapToDraw(rt.wrap_s);
     dt.wrapT = CoreWrapToDraw(rt.wrap_t);
     dt.deferredDecode = true;
@@ -4115,7 +4121,8 @@ int LoadCoreTexture(CoreTexCache& tc, DrawScene* draw,
     }
   }
 #endif
-  if (!built && !DecodeCoreImage(tc, asset, srgb, &dt.image, &dt.hdrRGB)) {
+  if (!built && !DecodeCoreImage(tc, asset, srgb, &dt.image, &dt.hdrRGB,
+                                inferSrgb ? &srgb : nullptr)) {
     tc.byKey[key] = -1;  // negative-cache the miss
     if (tc.progress) tc.progress->texturesDone.fetch_add(1);
     return -1;
@@ -4915,6 +4922,24 @@ int BuildCoreMaterial(const lightusd_stage* stageHandle,
                        : tydn::RenderMaterial::ShaderType::OpenPBR;
   lightusd::tydra::RealtimePbrMaterial pbr;
   if (tydn::BuildRealtimePbrMaterial(rm, &pbr)) {
+    if (usePreview && dm.alphaMode == static_cast<int>(AlphaMode::Blend)) {
+      const std::string shaderPath = PublicMaterialShaderPath(
+          stageHandle, materialPath, LIGHTUSD_MATERIAL_SHADER_SURFACE);
+      lightusd::api::Value shaderId;
+      lightusd_sv id{};
+      if (PublicShaderPortValue(stageHandle, shaderPath, "info:id", &shaderId) &&
+          lightusd::api::ValueString(shaderId, &id) == LIGHTUSD_OK &&
+          PublicString(id) == "UsdPreviewSurface") {
+        lightusd::api::Value modeValue;
+        lightusd_sv mode{};
+        const bool presence =
+            PublicShaderPortValue(stageHandle, shaderPath, "inputs:opacityMode",
+                                  &modeValue) &&
+            lightusd::api::ValueString(modeValue, &mode) == LIGHTUSD_OK &&
+            PublicString(mode) == "presence";
+        pbr.opacityTransparent = !presence;
+      }
+    }
     // BuildRealtimePbrMaterial preserves authored constants from the typed
     // core material. Once a live texture slot is resolved those constants
     // are multiplicative fallbacks, so make them neutral before publishing the
@@ -10261,6 +10286,26 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
       needsPtex = needsPtex || MaterialUsesPtex(*draw, mid.first) ||
                   MaterialUsesPtex(*draw, mid.second);
     }
+    auto isBlendMaterial = [&](int materialId) {
+      return materialId >= 0 &&
+             static_cast<size_t>(materialId) < draw->materials.size() &&
+             draw->materials[static_cast<size_t>(materialId)].alphaMode ==
+                 static_cast<int>(AlphaMode::Blend);
+    };
+    bool needsBlendSortIsolation = isBlendMaterial(wholeMat) ||
+                                   isBlendMaterial(wholeBackMat);
+    for (const MaterialPair& mid : triMat) {
+      needsBlendSortIsolation = needsBlendSortIsolation ||
+                                isBlendMaterial(mid.first) ||
+                                isBlendMaterial(mid.second);
+    }
+    // Keep each translucent source prim in its own DrawMesh. The Vulkan
+    // sorted-alpha pass orders DrawMeshes by camera depth; batching two Blend
+    // prims with the same material collapses their depths and makes their
+    // submesh order depend on scene traversal instead.
+    const int sourceBatchIsolationId =
+        morphBatchId != 0 ? morphBatchId
+                          : (needsBlendSortIsolation ? ++nextMorphBatchId : 0);
     if (needsPtex && !ExpandPtexCorners(m, &loc)) {
       LOGW("Ptex material on '%s' requires unsupported non-quad or mismatched "
            "topology; using texture fallback",
@@ -10389,10 +10434,9 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
       // different texture's namespace. Skinned meshes need no isolation: their
       // bone rows are absolute indices into the shared skinning palette, so a
       // batch can mix them (unskinned vertices simply carry zero weights).
-      const int batchIsolationId =
-          morphBatchId != 0
-              ? morphBatchId
-              : (needsPtex ? ++nextMorphBatchId : 0);
+      const int batchIsolationId = sourceBatchIsolationId != 0
+          ? sourceBatchIsolationId
+          : (needsPtex ? ++nextMorphBatchId : 0);
       Batch& b = getBatch({purpose, loc.geometricNormal,
                            meshRecord.proxyFallback, m.double_sided,
                            canonicalMaterialId(wholeMat),
@@ -10699,10 +10743,9 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
       const size_t numTris = loc.indices.size() / 3;
       bool firstGroup = true;
       for (const MaterialPair& gm : groups) {
-        const int batchIsolationId =
-            morphBatchId != 0
-                ? morphBatchId
-                : (needsPtex ? ++nextMorphBatchId : 0);
+        const int batchIsolationId = sourceBatchIsolationId != 0
+            ? sourceBatchIsolationId
+            : (needsPtex ? ++nextMorphBatchId : 0);
         Batch& b = getBatch({purpose, loc.geometricNormal,
                              meshRecord.proxyFallback, m.double_sided,
                              canonicalMaterialId(gm.first),

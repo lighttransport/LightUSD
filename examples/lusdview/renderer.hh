@@ -236,6 +236,10 @@ enum class RenderMode : int {
   CoatRoughness = 38,     // evaluated coat-layer roughness
   SpecularF0 = 39,        // evaluated specular-workflow reflectance
   IorF0 = 40,             // dielectric F0 derived from authored IOR
+  GraphNormal = 41,       // raw connected material-graph normal output
+  NormalTexture = 42,     // sampled semantic normal texture after scale/bias
+  BaseNormal = 43,        // interpolated shading normal before texture mapping
+  MaterialTerms = 44,     // base weight, specular weight, roughness, occlusion
 };
 enum class SkinningMode : int { Auto = 0, CPU = 1, GPU = 2 };
 
@@ -287,6 +291,7 @@ struct RenderFrameParams {
   const float* proj{nullptr};  // column-major 4x4 (GL: Z[-1,1]; VK: Z[0,1])
   float cameraPos[3]{0, 0, 0};
   float exposure{0.0f};  // photographic exposure in stops (linear multiplier 2^x)
+  float rasterAmbient{0.12f};  // no-IBL raster preview floor
   float materialXTime{0.0f};   // MaterialX time in seconds
   float materialXFrame{0.0f};  // MaterialX frame/timeCode
   RtCameraLens cameraLens;

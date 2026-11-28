@@ -74,14 +74,21 @@ bool ReadExplicitPackageBytes(const TextureDecodeOptions& opt,
 
 bool LoadSourceImage(const TextureDecodeOptions& opt, const std::string& asset,
                      const std::vector<size_t>* usdz_candidates,
-                     ::lightusd::Image* out) {
+                     ::lightusd::Image* out, uint32_t* source_channels) {
   if (asset.empty()) return false;
+  auto read_channels = [&](const uint8_t* bytes, size_t size,
+                           const std::string& name) {
+    if (!source_channels) return;
+    auto info = ::lightusd::image::GetImageInfoFromMemory(bytes, size, name);
+    if (info) *source_channels = info.value().channels;
+  };
   if (::lightusd::AssetResolver::IsPackagePath(asset)) {
     std::vector<uint8_t> bytes;
     if (!ReadExplicitPackageBytes(opt, asset, &bytes) ||
         !SourceImageWithinLimit(opt, bytes.data(), bytes.size(), asset)) return false;
     auto result = ::lightusd::image::LoadImageFromMemory(bytes.data(), bytes.size(), asset);
     if (!result) return false;
+    read_channels(bytes.data(), bytes.size(), asset);
     *out = std::move(result.value().image);
     return true;
   }
@@ -99,6 +106,8 @@ bool LoadSourceImage(const TextureDecodeOptions& opt, const std::string& asset,
           opt.usdz->EntryData(i), opt.usdz->EntrySize(i),
           opt.usdz->EntryName(i));
       if (!res) return false;
+      read_channels(opt.usdz->EntryData(i), opt.usdz->EntrySize(i),
+                    opt.usdz->EntryName(i));
       *out = std::move(res.value().image);
       return true;
     }
@@ -121,6 +130,7 @@ bool LoadSourceImage(const TextureDecodeOptions& opt, const std::string& asset,
     }
     auto info = ::lightusd::image::GetImageInfoFromFile(path);
     if (!info) return false;
+    if (source_channels) *source_channels = info.value().channels;
     size_t pixels = 0;
     size_t samples = 0;
     size_t decoded_bytes = 0;
@@ -134,6 +144,10 @@ bool LoadSourceImage(const TextureDecodeOptions& opt, const std::string& asset,
   }
   auto res = ::lightusd::image::LoadImageFromFile(path);
   if (!res) return false;
+  if (source_channels && *source_channels == 0) {
+    auto info = ::lightusd::image::GetImageInfoFromFile(path);
+    if (info) *source_channels = info.value().channels;
+  }
   *out = std::move(res.value().image);
   return true;
 }
@@ -450,15 +464,25 @@ bool TextureDecoder::AttachBudgetLease(DecodedImage* image, bool srgb) {
 }
 
 bool TextureDecoder::Decode(const std::string& asset, bool srgb,
-                            DecodedImage* out) {
+                            DecodedImage* out, bool infer_srgb) {
   if (!out) return false;
 
   ::lightusd::Image src;
-  if (!LoadSourceImage(options_, asset, UsdzCandidates(asset), &src)) return false;
+  uint32_t source_channels = 0;
+  if (!LoadSourceImage(options_, asset, UsdzCandidates(asset), &src,
+                       infer_srgb && srgb ? &source_channels : nullptr)) return false;
+  if (infer_srgb && srgb) {
+    const uint32_t channels =
+        source_channels ? source_channels : uint32_t(src.channels);
+    // Preserve the color-slot default for integer RGB, including 16-bit
+    // PNG. Grayscale and scene-linear float images use linear filtering.
+    srgb = src.format != ::lightusd::Image::PixelFormat::Float && channels >= 3;
+  }
   if (!NarrowTo8Bit(&src)) return false;
 
   DecodedImage img;
   if (!ToDecoded(&src, options_.force_rgba, &img)) return false;
+  img.srgb = srgb && !img.hdr;
   src.data.clear();
   src.data.shrink_to_fit();
 

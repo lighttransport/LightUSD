@@ -45,6 +45,10 @@ struct MeshConfig {
   // converter default so backend switches do not expose faceted silhouettes.
   // Clamped to [0, 6] by the converter.
   int sphere_subdivisions = 4;
+  bool openusd_sphere = false;
+  // Use the tessellation density of OpenUSD's implicit-surface adapters for
+  // generated Capsule, Cone, Cylinder, and Sphere prims.
+  bool openusd_primitive_tessellation = false;
 
   // Triangulation
   bool triangulate = true;

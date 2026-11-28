@@ -3,7 +3,9 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0, rgba8) uniform image2D opaqueColor;
 layout(set = 0, binding = 1, rgba16f) readonly uniform image2D accumulation;
-layout(set = 0, binding = 2, r16f) readonly uniform image2D revealage;
+// RGB holds the additive part of transparent PreviewSurface reflections and
+// emission. A holds multiplicative revealage for every transparent primitive.
+layout(set = 0, binding = 2, rgba16f) readonly uniform image2D revealage;
 
 vec3 srgbToLinear(vec3 c) {
   bvec3 lo = lessThanEqual(c, vec3(0.04045));
@@ -26,14 +28,16 @@ void main() {
   if (any(greaterThanEqual(pixel, extent))) return;
 
   vec4 accum = imageLoad(accumulation, pixel);
-  float reveal = clamp(imageLoad(revealage, pixel).r, 0.0, 1.0);
+  vec4 additiveReveal = imageLoad(revealage, pixel);
+  float reveal = clamp(additiveReveal.a, 0.0, 1.0);
   float alpha = 1.0 - reveal;
-  if (alpha <= 1.0e-5 || accum.a <= 1.0e-5) return;
+  if ((alpha <= 1.0e-5 || accum.a <= 1.0e-5) &&
+      !any(greaterThan(additiveReveal.rgb, vec3(0.0)))) return;
 
   vec4 encodedOpaque = imageLoad(opaqueColor, pixel);
   vec3 opaque = srgbToLinear(encodedOpaque.rgb);
   vec3 transparent = accum.rgb / max(accum.a, 1.0e-5);
-  vec3 composed = transparent * alpha + opaque * reveal;
+  vec3 composed = transparent * alpha + opaque * reveal + additiveReveal.rgb;
   imageStore(opaqueColor, pixel,
              vec4(linearToSrgb(composed),
                   alpha + encodedOpaque.a * reveal));

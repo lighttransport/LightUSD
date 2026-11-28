@@ -3360,7 +3360,10 @@ int lrt_vk_rtx_scene_render_materialx_path(
     stage = "descriptors";
     if(!material_path_bind(e,pipe->dsl,s->tlas.as,b,&pool,&set)) goto done;
     memset(&pc,0,sizeof(pc)); memcpy(pc.inv_view_proj,d->inv_view_proj,sizeof(pc.inv_view_proj));
-    memcpy(pc.camera,d->camera,3u*sizeof(float)); memcpy(pc.clear_color,d->clear_color,3u*sizeof(float));
+    memcpy(pc.camera,d->camera,3u*sizeof(float));
+    pc.camera[3] = d->orthographic_camera
+                       ? -d->scene_ray_limit : d->scene_ray_limit;
+    memcpy(pc.clear_color,d->clear_color,3u*sizeof(float));
     pc.clear_color[3]=d->exposure; pc.frame[0]=d->width; pc.frame[1]=d->height;
     pc.context[0]=d->scene_time; pc.context[1]=d->scene_frame;
     pc.context[3]=(float)d->debug_aov;

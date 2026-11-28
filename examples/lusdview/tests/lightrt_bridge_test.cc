@@ -1209,6 +1209,52 @@ int main() {
     std::fprintf(stderr, "MaterialX graph source texture remapping failed\n");
     return 1;
   }
+  lusdview::DrawMaterialCPU tiledImageMat;
+  tiledImageMat.materialXNodeGraphJson = R"json({
+    "nodegraph": {"nodes": [
+      {"name":"img", "category":"tiledimage", "type":"color3",
+       "inputs":[{"name":"file", "type":"filename", "value":"x.png"},
+                  {"name":"uvtiling", "value":[4.0,3.0]},
+                  {"name":"uvoffset", "value":[0.25,0.5]},
+                  {"name":"realworldimagesize", "value":[0.5,0.25]},
+                  {"name":"realworldtilesize", "value":[1.0,2.0]}]}
+    ], "outputs":[{"name":"base", "nodename":"img"}]},
+    "connections":[{"input":"base_color", "nodegraph":"nodegraph",
+                     "output":"base"}]
+  })json";
+  std::string tiledImageError;
+  if (!lusdview::CompileMaterialXGraphRuntime(&tiledImageMat,
+                                               &tiledImageError) ||
+      tiledImageMat.materialXGraph.nodes.size() != 1 ||
+      !Near(tiledImageMat.materialXGraph.nodes[0].uvScale[0], 8.0f) ||
+      !Near(tiledImageMat.materialXGraph.nodes[0].uvScale[1], 24.0f) ||
+      !Near(tiledImageMat.materialXGraph.nodes[0].uvOffset[0], -0.5f) ||
+      !Near(tiledImageMat.materialXGraph.nodes[0].uvOffset[1], -4.0f)) {
+    std::fprintf(stderr, "MaterialX tiledimage UV transform failed: %s\n",
+                 tiledImageError.c_str());
+    return 1;
+  }
+  std::vector<float> tiledImagePack(lusdview::kRtMaterialGraphFloats, 0.0f);
+  lusdview::PackMaterialXGraphRuntime(tiledImageMat, tiledImagePack.data());
+  const size_t tiledImageNode = lusdview::kRtMaterialGraphHeaderFloats;
+  if (!Near(tiledImagePack[tiledImageNode + 17], 8.0f) ||
+      !Near(tiledImagePack[tiledImageNode + 18], 24.0f) ||
+      !Near(tiledImagePack[tiledImageNode + 19], -0.5f) ||
+      !Near(tiledImagePack[tiledImageNode + 20], -4.0f)) {
+    std::fprintf(stderr, "MaterialX tiledimage UV transform packing failed\n");
+    return 1;
+  }
+  tiledImageMat.materialXGraph.nodes[0].textureId = 0;
+  std::vector<float> tiledRasterPack(lusdview::kRtMaterialGraphFloats, 0.0f);
+  lusdview::PackRasterMaterialXGraphRuntime(tiledImageMat,
+                                             tiledRasterPack.data());
+  if (!Near(tiledRasterPack[tiledImageNode + 17], 8.0f) ||
+      !Near(tiledRasterPack[tiledImageNode + 18], 24.0f) ||
+      !Near(tiledRasterPack[tiledImageNode + 19], -0.5f) ||
+      !Near(tiledRasterPack[tiledImageNode + 20], -4.0f)) {
+    std::fprintf(stderr, "MaterialX tiledimage raster packing failed\n");
+    return 1;
+  }
   lusdview::BakeLightRtOpenPBR(&imageGraphMat);
   if (!imageGraphMat.hasLightRtOpenPBR ||
       !imageGraphMat.lightRtOpenPBR.hasTextureInputs) {

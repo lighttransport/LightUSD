@@ -5,6 +5,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
@@ -66,6 +67,49 @@ struct Vec3 {
   float z{0.0f};
 };
 
+// 2D UV transform (UsdTransform2d): out = Rotate(rotation) * (st * scale) +
+// translation. Kept as a full affine because chained non-uniform scale and
+// rotation can introduce shear.
+struct UvXform {
+  bool identity{true};
+  float m00{1.0f}, m01{0.0f}, m10{0.0f}, m11{1.0f};
+  float tx{0.0f}, ty{0.0f};
+  void apply(float *u, float *v) const {
+    if (identity) return;
+    const float a = *u, b = *v;
+    *u = m00 * a + m01 * b + tx;
+    *v = m10 * a + m11 * b + ty;
+  }
+  bool operator==(const UvXform &other) const {
+    return identity == other.identity && m00 == other.m00 &&
+           m01 == other.m01 && m10 == other.m10 && m11 == other.m11 &&
+           tx == other.tx && ty == other.ty;
+  }
+};
+
+enum RtTexUvLane : uint32_t {
+  kRtTexUvBase = 0,
+  kRtTexUvSpecular,
+  kRtTexUvNormal,
+  kRtTexUvCoatNormal,
+  kRtTexUvDisplacement,
+  kRtTexUvRoughness,
+  kRtTexUvMetallic,
+  kRtTexUvEmissive,
+  kRtTexUvOcclusion,
+  kRtTexUvOpacity,
+  kRtTexUvCoatWeight,
+  kRtTexUvCoatRoughness,
+  kRtTexUvLaneCount
+};
+inline uint32_t RtTexUvSet(uint32_t bits, uint32_t lane) {
+  return (bits >> (lane * 2u)) & 3u;
+}
+inline void SetRtTexUvSet(uint32_t *bits, uint32_t lane, uint32_t set) {
+  const uint32_t shift = lane * 2u;
+  *bits = (*bits & ~(3u << shift)) | ((set & 3u) << shift);
+}
+
 struct MaterialXHitContext {
   bool has_uv{false};
   bool has_uv_derivatives{false};
@@ -92,6 +136,7 @@ static constexpr uint32_t kPurposeDefaultBit = 1u << 0u;
 static constexpr uint32_t kPurposeRenderBit = 1u << 1u;
 static constexpr uint32_t kPurposeProxyBit = 1u << 2u;
 static constexpr uint32_t kPurposeGuideBit = 1u << 3u;
+static constexpr uint32_t kPurposeOtherBit = 1u << 4u;
 static constexpr uint32_t kPurposeDefaultMask =
     kPurposeDefaultBit | kPurposeRenderBit | kPurposeProxyBit;
 static constexpr uint32_t kNoOpenPBRMaterial = UINT32_MAX;
@@ -131,6 +176,8 @@ inline void SetUvLaneSlot(uint32_t *bits, uint32_t lane, uint32_t slot) {
   *bits = (*bits & ~(3u << shift)) | ((slot & 3u) << shift);
 }
 
+enum class FallbackMaterial : uint8_t { None, DefaultColor, DisplayColor };
+
 struct TriInfo {
   uint32_t capture_prim_id{0};
   Vec3 p0;
@@ -141,11 +188,13 @@ struct TriInfo {
   uint8_t double_sided{1};
   bool opacity_presence{true}; // Emissive diagnostic: PreviewSurface presence versus transparent.
   Vec3 base_color{0.18f, 0.18f, 0.18f};
+  Vec3 coat_color{1.0f, 1.0f, 1.0f};
   Vec3 emission{0.0f, 0.0f, 0.0f};
   float roughness{0.55f};
   float metallic{0.0f};
   uint32_t purpose_bit{kPurposeDefaultBit};
   int32_t tex_id{-1};  // diffuse texture index, or -1 for a flat base_color
+  uint8_t tex_id_is_coat_color_fallback{0};
   int32_t normal_tex_id{-1};  // tangent-space normal map, or -1
   int32_t rough_tex_id{-1};   // roughness texture, or -1
   int32_t metal_tex_id{-1};   // metallic texture, or -1
@@ -182,8 +231,11 @@ struct TriInfo {
   // 2 bits per LegacyUvLane: which mesh texcoord slot each textured lane
   // samples. 0 = primary stream, 1 = secondary (see UvLaneSlot).
   uint32_t uv_lane_slot{0};
+  std::array<UvXform, kRtTexUvLaneCount> uv_xforms{};
   float ior{1.5f};                   // inputs:ior; dielectric F0 = ((ior-1)/(ior+1))^2
   uint8_t use_specular_workflow{0};  // inputs:useSpecularWorkflow
+  uint8_t is_preview_surface{0};
+  FallbackMaterial fallback_material{FallbackMaterial::None};
   uint32_t openpbr_id{kNoOpenPBRMaterial};  // optional side-table OpenPBR block
   // This triangle is part of an emissive mesh that is ALSO registered as an
   // analytic mesh light (LightCache::mesh). Its emission is therefore already
@@ -200,10 +252,12 @@ struct TriInfo {
 struct TriMat {
   uint32_t capture_prim_id{0};
   Vec3 base_color{0.18f, 0.18f, 0.18f};
+  Vec3 coat_color{1.0f, 1.0f, 1.0f};
   Vec3 emission{0.0f, 0.0f, 0.0f};
   float roughness{0.55f};
   float metallic{0.0f};
   int32_t tex_id{-1};
+  uint8_t tex_id_is_coat_color_fallback{0};
   int32_t normal_tex_id{-1};
   int32_t rough_tex_id{-1};
   int32_t metal_tex_id{-1};
@@ -239,8 +293,11 @@ struct TriMat {
   Vec3 specular_color{0.0f, 0.0f, 0.0f}; // inputs:specularColor (specular workflow)
   int32_t specular_tex_id{-1};
   uint32_t uv_lane_slot{0};
+  std::array<UvXform, kRtTexUvLaneCount> uv_xforms{};
   float ior{1.5f};
   uint8_t use_specular_workflow{0};
+  uint8_t is_preview_surface{0};
+  FallbackMaterial fallback_material{FallbackMaterial::None};
   uint32_t openpbr_id{kNoOpenPBRMaterial};  // optional side-table OpenPBR block
   // Optional index into the SAME material table for a ray hitting the authored
   // back face. Stored once per mesh-job material, not once per triangle.
@@ -286,10 +343,12 @@ struct FlatTri {
 inline TriInfo CombineTriMat(const TriMat &m) {
   TriInfo t;
   t.base_color = m.base_color;
+  t.coat_color = m.coat_color;
   t.emission = m.emission;
   t.roughness = m.roughness;
   t.metallic = m.metallic;
   t.tex_id = m.tex_id;
+  t.tex_id_is_coat_color_fallback = m.tex_id_is_coat_color_fallback;
   t.normal_tex_id = m.normal_tex_id;
   t.rough_tex_id = m.rough_tex_id;
   t.metal_tex_id = m.metal_tex_id;
@@ -325,8 +384,11 @@ inline TriInfo CombineTriMat(const TriMat &m) {
   t.specular_color = m.specular_color;
   t.specular_tex_id = m.specular_tex_id;
   t.uv_lane_slot = m.uv_lane_slot;
+  t.uv_xforms = m.uv_xforms;
   t.ior = m.ior;
   t.use_specular_workflow = m.use_specular_workflow;
+  t.is_preview_surface = m.is_preview_surface;
+  t.fallback_material = m.fallback_material;
   t.openpbr_id = m.openpbr_id;
   t.area_light = m.area_light;
   t.capture_prim_id = m.capture_prim_id;
@@ -341,10 +403,12 @@ inline TriMat ExtractTriMat(const TriInfo &t) {
   TriMat m;
   m.capture_prim_id = t.capture_prim_id;
   m.base_color = t.base_color;
+  m.coat_color = t.coat_color;
   m.emission = t.emission;
   m.roughness = t.roughness;
   m.metallic = t.metallic;
   m.tex_id = t.tex_id;
+  m.tex_id_is_coat_color_fallback = t.tex_id_is_coat_color_fallback;
   m.normal_tex_id = t.normal_tex_id;
   m.rough_tex_id = t.rough_tex_id;
   m.metal_tex_id = t.metal_tex_id;
@@ -380,8 +444,11 @@ inline TriMat ExtractTriMat(const TriInfo &t) {
   m.specular_color = t.specular_color;
   m.specular_tex_id = t.specular_tex_id;
   m.uv_lane_slot = t.uv_lane_slot;
+  m.uv_xforms = t.uv_xforms;
   m.ior = t.ior;
   m.use_specular_workflow = t.use_specular_workflow;
+  m.is_preview_surface = t.is_preview_surface;
+  m.fallback_material = t.fallback_material;
   m.openpbr_id = t.openpbr_id;
   m.area_light = t.area_light;
   return m;
@@ -413,16 +480,20 @@ inline void SplitTriInfos(const std::vector<TriInfo> &tris,
 
 inline bool SameTriMat(const TriMat &a, const TriMat &b) {
   return a.base_color.x == b.base_color.x && a.base_color.y == b.base_color.y &&
-         a.base_color.z == b.base_color.z && a.emission.x == b.emission.x &&
+         a.base_color.z == b.base_color.z &&
+         a.coat_color.x == b.coat_color.x && a.coat_color.y == b.coat_color.y &&
+         a.coat_color.z == b.coat_color.z && a.emission.x == b.emission.x &&
          a.emission.y == b.emission.y && a.emission.z == b.emission.z &&
          a.roughness == b.roughness && a.metallic == b.metallic &&
          a.tex_id == b.tex_id && a.normal_tex_id == b.normal_tex_id &&
+         a.tex_id_is_coat_color_fallback == b.tex_id_is_coat_color_fallback &&
          a.rough_tex_id == b.rough_tex_id && a.metal_tex_id == b.metal_tex_id &&
          a.emission_tex_id == b.emission_tex_id && a.occ_tex_id == b.occ_tex_id &&
          a.occlusion == b.occlusion && a.opacity == b.opacity &&
          a.opacity_tex_id == b.opacity_tex_id &&
          a.opacity_threshold == b.opacity_threshold &&
          a.opacity_presence == b.opacity_presence &&
+         a.fallback_material == b.fallback_material &&
          a.clearcoat == b.clearcoat &&
          a.clearcoat_roughness == b.clearcoat_roughness &&
          a.clearcoat_tex_id == b.clearcoat_tex_id &&
@@ -447,7 +518,8 @@ inline bool SameTriMat(const TriMat &a, const TriMat &b) {
          a.specular_color.y == b.specular_color.y &&
          a.specular_color.z == b.specular_color.z &&
          a.specular_tex_id == b.specular_tex_id &&
-         a.uv_lane_slot == b.uv_lane_slot && a.ior == b.ior &&
+         a.uv_lane_slot == b.uv_lane_slot && a.uv_xforms == b.uv_xforms &&
+         a.ior == b.ior &&
          a.use_specular_workflow == b.use_specular_workflow &&
          a.openpbr_id == b.openpbr_id &&
          a.backface_id == b.backface_id && a.area_light == b.area_light;
@@ -463,6 +535,7 @@ struct ScalarTex {
   // scalar inputs apply it at hit time.
   float scale{1.0f};
   float bias{0.0f};
+  UvXform uv_xform;
 };
 
 // Budget-tracked, pooled vectors for the big render buffers (triangle positions,

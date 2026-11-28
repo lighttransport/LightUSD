@@ -15,6 +15,8 @@ Storm comparison frame cannot certify color management; this check asserts the
 asset's own target instead. Rendering uses `-vkr -diagnosticEmission` (unlit
 emissive channel, sRGB-encoded, no tone map).
 
+With --backend vkraster, a temporary layer removes diffuse/specular lighting
+from the tile materials, leaving their authored emission unchanged.
 Asset location: argv[2], $LIGHTUSD_USD_ASSETS, or <repo>/../usd-assets.
 Exit 77 (ctest SKIP) when the asset or a usable Vulkan renderer is missing.
 
@@ -67,6 +69,7 @@ def main():
     parser.add_argument('lusdrender')
     parser.add_argument('assets', nargs='?')
     parser.add_argument('--output', default=None)
+    parser.add_argument('--backend', choices=('vkr', 'vkraster', 'cpu'), default='vkr')
     args = parser.parse_args()
 
     root = Path(args.assets or os.environ.get('LIGHTUSD_USD_ASSETS')
@@ -77,9 +80,30 @@ def main():
     out_dir = Path(args.output) if args.output else Path(tempfile.mkdtemp(prefix='uvtexture-cs-'))
     out_dir.mkdir(parents=True, exist_ok=True)
     image = out_dir / 'tiles.png'
-    command = [args.lusdrender, str(asset), str(image), '-camera', '/Camera',
-               '-w', str(WIDTH), '-height', str(HEIGHT), '-bg', '0,0,0',
-               '-diagnosticEmission', '-vkr']
+    scene = asset
+    options = ['-diagnosticEmission', '-vkr'] if args.backend == 'vkr' else [
+        '-diagnosticEmission', '-rtPreview']
+    if args.backend == 'vkraster':
+        # Isolate emission while preserving the original texture connections.
+        # The sublayer keeps relative texture paths anchored to the asset.
+        scene = out_dir / 'emission-only.usda'
+        overrides = []
+        for row in range(5):
+            for col in range(5):
+                material = f'Material_{row * 5 + col + 1:02d}_R{row}C{col}'
+                overrides.append(f'''over "{material}" {{
+                    over "PBRShader" {{
+                        color3f inputs:diffuseColor = (0,0,0)
+                        color3f inputs:specularColor = (0,0,0)
+                        int inputs:useSpecularWorkflow = 1
+                    }}
+                }}''')
+        scene.write_text('#usda 1.0\n(subLayers = [@' + str(asset.resolve()) + '@])\n'
+                         'over "ColorSpaceTest" { over "Materials" {\n' +
+                         '\n'.join(overrides) + '\n} }\n')
+        options = ['-vkRaster', '-ambient', '0', '-exposure', '0']
+    command = [args.lusdrender, str(scene), str(image), '-camera', '/Camera',
+               '-w', str(WIDTH), '-height', str(HEIGHT), '-bg', '0,0,0'] + options
     run = subprocess.run(command, capture_output=True, text=True, timeout=180)
     log = run.stdout + run.stderr
     if run.returncode != 0 or not image.is_file():

@@ -17,6 +17,15 @@
 
 namespace lusdr {
 
+struct GeneratedMeshCore;
+bool RefinePreviewMeshCore(
+    const lightusd::UsdPrim &prim,
+    const lightusd::tydra::ValueArrayRead<float> &points,
+    const lightusd::tydra::ValueArrayRead<int32_t> &counts,
+    const lightusd::tydra::ValueArrayRead<int32_t> &indices,
+    const lightusd::tydra::MeshFloatAttribute *st, double time,
+    GeneratedMeshCore *out, std::vector<uint32_t> *face_source);
+
 struct RenderContext {
   lightusd::Stage stage;  // keeps the lazy point/index arrays alive
   // Loader used by procedural/value-clip curves. It is populated while the
@@ -385,7 +394,8 @@ bool BuildSharedDrawScene(
     const std::vector<RTPreviewStats::MeshGeometry> &geos,
     const std::vector<ResolvedMat> &materials,
     const std::vector<Texture> &textures, const LightCache &lights,
-    const std::string &asset_path, lusdview::DrawScene *scene);
+    const std::string &asset_path, lusdview::DrawScene *scene,
+    bool flip_texture_rows = false);
 bool RunCudaSharedRT(const Options &opt,
                      const std::vector<Vec3> &base_colors,
                      std::vector<RTPreviewStats::MeshGeometry> &geos,
@@ -403,6 +413,9 @@ matrix4d Mat4FromArray(const double d[16]);
 // -subdiv level for the CPU / GPU mesh streams (lusdr_core.cc).
 void SetPreviewSubdivisionLevel(int level);
 int PreviewSubdivisionLevel();
+void SetPreviewSphereSubdivisions(int level, bool openusd_sphere,
+                                  bool openusd_primitive_tessellation = false);
+int PreviewSphereSubdivisions();
 
 // Auto-fit camera framing `bounds` (lusdr_scene.cc).
 CameraFrame MakeCameraFrame(const Options &opt, const Bounds &bounds,
@@ -451,6 +464,7 @@ void ResolveMeshMaterialCore(const lightusd::Stage &stage,
                              TextureCache &tc, Vec3 *base_color, int32_t *tex_id,
                              float *roughness, float *metallic,
                              int32_t *normal_tex_id, UvXform *uv_xform,
+                             std::array<UvXform, kRtTexUvLaneCount> *uv_xforms,
                              ScalarTex *rough_tex, ScalarTex *metal_tex,
                              Vec3 *emission, int32_t *emission_tex_id,
                              float *occlusion, ScalarTex *occ_tex,
@@ -473,6 +487,9 @@ void ResolveMeshMaterialCached(
     const lightusd::Stage &stage, const lightusd::UsdPrim &mesh,
     TextureCache &tc, std::unordered_map<std::string, ResolvedMat> &cache,
     MeshJobCore *job);
+
+void ExpandGeomSubsetJobsCore(const lightusd::Stage &stage, double time,
+                              std::vector<MeshJobCore> *jobs);
 
 bool PathMatchesMask(const std::string &path,
                      const std::vector<std::string> &mask);
@@ -656,7 +673,7 @@ void ExpandBoundsByTransformedO2W(Bounds *g, const Bounds &local,
 void CollectLightsCore(const lightusd::Stage &stage,
                        const lightusd::UsdPrim &prim,
                        const matrix4d &parent_world, double time,
-                       LightCache *cache);
+                       LightCache *cache, bool parent_visible = true);
 
 lightusd::UsdPrim FindDomeLightRec(const lightusd::UsdPrim &prim);
 

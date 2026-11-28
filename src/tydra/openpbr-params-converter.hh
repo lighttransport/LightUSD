@@ -67,18 +67,83 @@ inline bool BuildRealtimePbrMaterial(
   } else if (rm.shader_type == RenderMaterial::ShaderType::OpenPBR &&
              rm.openpbr) {
     const OpenPBRSurfaceShader &s = *rm.openpbr;
-    p.openPbrCoatRemap = 1;
+    // Standard Surface uses a separate conductor lobe. The CPU OpenPBR
+    // material model uses exact dielectric and conductor closures. Preserve
+    // those explicitly instead of treating its metalness as OpenPBR's
+    // Schlick base lobe.
+    p.openPbrCoatRemap = s.is_standard_surface ? 0 : 1;
+    p.standardSurface = s.is_standard_surface;
     // Authored coat_darkening (OpenPBR nodedef default 1.0).
     p.coatDarkening = s.coat_darkening.value.x;
     p.baseWeight = s.base_weight.value.x;
     CopyShaderParam3ToOpenPBR(s.base_color, p.baseColor);
     p.diffuseRoughness = s.base_diffuse_roughness.value.x;
-    p.diffuseModel = 1; // MTLX_DIFFUSE_EON
+    p.diffuseModel = s.is_standard_surface ? 2 : 1; // Oren-Nayar / EON
     p.metalness = s.base_metalness.value.x;
     p.specularWeight = s.specular_weight.value.x;
     CopyShaderParam3ToOpenPBR(s.specular_color, p.specularColor);
     p.specularRoughness = s.specular_roughness.value.x;
     p.specularIor = s.specular_ior.value.x > 0.0f ? s.specular_ior.value.x : 1.5f;
+    if (s.is_standard_surface) {
+      const float roughness = std::clamp(p.specularRoughness, 0.01f, 1.0f);
+      const float alpha = roughness * roughness;
+      const float anisotropy = std::clamp(s.specular_anisotropy.value.x,
+                                          0.0f, 0.98f);
+      const float aspect = std::sqrt(1.0f - anisotropy);
+      const float alphaX = std::min(alpha / aspect, 1.0f);
+      const float alphaY = alpha * aspect;
+
+      p.specularLobeCount = 1;
+      RealtimeSpecularLobe& specular = p.specularLobes[0];
+      specular.model = 0; // MTLX_SPECULAR_DIELECTRIC
+      specular.frame.ior[0] = specular.frame.ior[1] =
+          specular.frame.ior[2] = p.specularIor;
+      specular.frame.weight = p.specularWeight * (1.0f - p.metalness);
+      specular.frame.roughness = alphaX;
+      specular.frame.roughnessY = alphaY;
+      specular.frame.thinfilmThickness = p.thinFilmThicknessNm;
+      specular.frame.thinfilmIor = p.thinFilmIor;
+      std::copy(std::begin(p.specularColor), std::end(p.specularColor),
+                std::begin(specular.tint));
+
+      // lang=StandardSurface fills an explicit conductor + specular lobe; the
+      // reference BSDF zeroes the implicit base whenever an explicit conductor
+      // exists, so the substrate diffuse must be carried by a diffuse lobe.
+      // Without it a dielectric standard_surface rendered black under IBL.
+      p.diffuseLobeCount = 1;
+      RealtimeDiffuseLobe& diffuse = p.diffuseLobes[0];
+      for (int lane = 0; lane < 3; ++lane) {
+        diffuse.color[lane] = p.baseColor[lane];
+        diffuse.weightColor[lane] = 1.0f;
+      }
+      diffuse.weight = p.baseWeight * (1.0f - std::clamp(p.metalness, 0.0f, 1.0f));
+      diffuse.roughness = p.diffuseRoughness;
+      diffuse.model = p.diffuseModel;
+
+      p.conductorLobeCount = 1;
+      RealtimeConductorLobe& conductor = p.conductorLobes[0];
+      conductor.weight = p.metalness;
+      conductor.roughness = alphaX;
+      conductor.roughnessY = alphaY;
+      conductor.thinfilmThickness = p.thinFilmThicknessNm;
+      conductor.thinfilmIor = p.thinFilmIor;
+      for (int lane = 0; lane < 3; ++lane) {
+        const float reflectivity = std::clamp(
+            p.baseColor[lane] * p.baseWeight, 0.0f, 0.99f);
+        const float edge = p.specularColor[lane] * p.specularWeight;
+        const float root = std::sqrt(reflectivity);
+        const float etaMin = (1.0f - reflectivity) / (1.0f + reflectivity);
+        const float etaMax = (1.0f + root) / (1.0f - root);
+        const float eta = etaMax + (etaMin - etaMax) * edge;
+        const float etaPlus = eta + 1.0f;
+        const float etaMinus = eta - 1.0f;
+        const float k2 = std::max(
+            ((etaPlus * etaPlus * reflectivity - etaMinus * etaMinus) /
+             (1.0f - reflectivity)), 0.0f);
+        conductor.ior[lane] = eta;
+        conductor.extinction[lane] = std::sqrt(k2);
+      }
+    }
     p.transmission = s.transmission_weight.value.x;
     CopyShaderParam3ToOpenPBR(s.transmission_color, p.transmissionColor);
     p.transmissionDepth = s.transmission_depth.value.x;

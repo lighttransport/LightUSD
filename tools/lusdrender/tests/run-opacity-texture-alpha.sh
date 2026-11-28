@@ -9,6 +9,7 @@ SKIP=77
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 LUSDRENDER="${1:-${LUSDRENDER:-$REPO_ROOT/build/tools/lusdrender/lusdrender}}"
+BACKEND="${2:--rtPreview}"
 
 if [ ! -x "$LUSDRENDER" ]; then
   echo "SKIP: lusdrender binary not found at $LUSDRENDER"
@@ -101,7 +102,7 @@ USD
 
 OUT="$TMP/out.png"
 LOG="$TMP/render.log"
-"$LUSDRENDER" "$TMP/scene.usda" "$OUT" -rtPreview -w 64 -height 64 \
+"$LUSDRENDER" "$TMP/scene.usda" "$OUT" "$BACKEND" -w 64 -height 64 \
   -viewDir 0,0,-1 -bg 0,0,1 -ambient 1 -noShadows -samples 1 \
   >"$LOG" 2>&1
 rc=$?

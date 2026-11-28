@@ -97,6 +97,7 @@ struct DecodedImage {
   uint32_t width = 0;
   uint32_t height = 0;
   uint8_t channels = 4;
+  bool srgb = false;  // Transfer function used when filtering decoded pixels.
   std::vector<uint8_t> pixels;  // width * height * channels
   // HDR images are retained as linear RGB float texels for GPU BC6H upload.
   // LDR callers continue to use pixels above.
@@ -174,7 +175,8 @@ class TextureDecoder {
   /// Decode `asset` into `out`. `srgb` selects the resize filter's color space
   /// (sRGB data is filtered in linear light). Returns false when the asset
   /// cannot be resolved or decoded; `out` is left untouched.
-  bool Decode(const std::string& asset, bool srgb, DecodedImage* out);
+  bool Decode(const std::string& asset, bool srgb, DecodedImage* out,
+              bool infer_srgb = false);
 
   /// Build a round-up box-filtered linear-RGBA chain, charging all mip pixel
   /// storage to this decoder's resident budget. The output is unchanged on

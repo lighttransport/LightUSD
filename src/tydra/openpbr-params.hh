@@ -115,6 +115,7 @@ struct RealtimePbrMaterial {
   float coatDarkening{0.0f};
   // Identifies the OpenPBR source model for CPU remaps and parameter bounds.
   int openPbrCoatRemap{0};
+  bool standardSurface{false};
   float volumeDensity{0.0f};
   float volumeAlbedo[3]{0.5f, 0.5f, 0.5f};
   float volumeEmission[3]{0.0f, 0.0f, 0.0f};
@@ -213,7 +214,9 @@ inline void PackRealtimePbrMaterial(const RealtimePbrMaterial& p,
   dst[48] = p.thinFilmWeight;
   dst[49] = p.thinFilmThicknessNm;
   dst[50] = p.thinFilmIor;
-  dst[51] = valid ? 1.0f : 0.0f;
+  // Values above 0.5 indicate a valid packet. Raster also uses bit 1 to
+  // distinguish the Standard Surface conductor from the OpenPBR lobe.
+  dst[51] = valid ? (p.standardSurface ? 3.0f : 1.0f) : 0.0f;
   dst[52] = p.hasTextureInputs ? 1.0f : 0.0f;
   dst[53] = p.hasNormalInput ? 1.0f : 0.0f;
   dst[54] = alpha_mode;

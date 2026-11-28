@@ -44,7 +44,7 @@ layout(push_constant) uniform Push {
 
 #ifdef LUSDVIEW_OIT
 layout(location = 0) out vec4 outAccum;
-layout(location = 1) out float outReveal;
+layout(location = 1) out vec4 outReveal;
 vec4 fragColor;
 #else
 layout(location = 0) out vec4 fragColor;
@@ -286,7 +286,7 @@ void main() {
           pow(1.0 - gl_FragCoord.z * 0.9, 3.0),
       1.0e-2, 3.0e3);
   outAccum = vec4(fragColor.rgb * alpha, alpha) * weight;
-  outReveal = alpha;
+  outReveal = vec4(0.0, 0.0, 0.0, alpha);
 }
 #else
 void main() { shadeFragment(); }

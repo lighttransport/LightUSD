@@ -266,6 +266,10 @@ typedef struct lrt_vk_material_path_desc {
     uint32_t nptex_tri;
     float inv_view_proj[16];
     float camera[3];
+    /* Optional conservative upper bound for ray travel within the scene.
+     * Zero leaves the inverse-projection far distance unchanged. */
+    float scene_ray_limit;
+    uint32_t orthographic_camera;
     float clear_color[3];
     float exposure;
     float scene_time;

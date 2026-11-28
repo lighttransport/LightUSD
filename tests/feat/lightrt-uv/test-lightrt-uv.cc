@@ -121,6 +121,23 @@ int main() {
     lrt_tri_scene_free(scene);
     return 1;
   }
+  // Multi-hit traversal uses the scalar leaf test. Near a shared diagonal,
+  // independently rounded adjacent edges can otherwise reject both faces.
+  lrt_ray edge_ray = coverage_rays.front();
+  edge_ray.org[0] = 0.5f;
+  edge_ray.org[1] = 0.50000024f;
+  lrt_hit edge_hits[2]{};
+  if (lrt_tri_intersect_n(scene, &edge_ray, edge_hits, 2) != 1) {
+    std::fprintf(stderr, "multi-hit shared-edge tolerance mismatch\n");
+    lrt_tri_scene_free(scene);
+    return 1;
+  }
+  edge_ray.org[1] = 0.50001f;
+  if (lrt_tri_intersect_n(scene, &edge_ray, edge_hits, 2) != 0) {
+    std::fprintf(stderr, "multi-hit accepted a clearly outside ray\n");
+    lrt_tri_scene_free(scene);
+    return 1;
+  }
   uint8_t occluded[2] = {0, 0};
   lrt_tri_occluded1N(scene, rays, occluded, 2, LRT_TRI_BATCH_INCOHERENT);
   if (occluded[0] != 1 || occluded[1] != 0) {

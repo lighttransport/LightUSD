@@ -414,6 +414,7 @@ void CopyLightRtEval(const OpenPBRParams& src, DrawLightRtOpenPBRCPU* dst) {
   dst->coatIor = src.coat_ior;
   dst->coatDarkening = src.coat_darkening;
   dst->openPbrCoatRemap = src.openpbr_coat_remap;
+  dst->standardSurface = src.standard_surface != 0;
   dst->sheenWeight = src.sheen_weight;
   CopyV3(src.sheen_color, dst->sheenColor);
   dst->sheenRoughness = src.sheen_roughness;
@@ -1752,7 +1753,8 @@ bool EvaluateMaterialXStringToLightRtVolumeWithBaseDir(
 }
 
 
-void BakeMaterialXGraphTextures(DrawMaterialCPU* mat, DrawScene* scene) {
+void BakeMaterialXGraphTextures(DrawMaterialCPU* mat, DrawScene* scene,
+                                bool flipLoadedImages) {
   if (!mat || !scene || mat->materialXNodeGraphJson.empty()) return;
   if (!mat->materialXGraph.valid) {
     std::string compileError;
@@ -1802,6 +1804,26 @@ void BakeMaterialXGraphTextures(DrawMaterialCPU* mat, DrawScene* scene) {
     return (!value.empty() && (value[0] == '/' || value[0] == '\\')) ||
            (value.size() > 1 && value[1] == ':');
   };
+  auto collapseDuplicateDirectories = [](const std::string& path) {
+    std::vector<std::string> parts;
+    size_t begin = 0;
+    while (begin < path.size()) {
+      while (begin < path.size() && path[begin] == '/') ++begin;
+      size_t end = path.find('/', begin);
+      if (end == std::string::npos) end = path.size();
+      std::string part = path.substr(begin, end - begin);
+      if (!part.empty() && part != ".") {
+        if (parts.empty() || parts.back() != part) parts.push_back(part);
+      }
+      begin = end + 1;
+    }
+    std::string result = path.empty() || path.front() != '/' ? "" : "/";
+    for (const std::string& part : parts) {
+      if (!result.empty() && result.back() != '/') result.push_back('/');
+      result += part;
+    }
+    return result;
+  };
   // Infer the color-data subgraph for images that must be loaded here.  The
   // normal scene texture table already carries authored sRGB metadata, but a
   // graph image that was not discovered by the loader needs the same choice:
@@ -1844,9 +1866,24 @@ void BakeMaterialXGraphTextures(DrawMaterialCPU* mat, DrawScene* scene) {
       }
     }
     if (node.textureId < 0) {
-      const std::string assetPath = normalizePath(
+      std::string assetPath = normalizePath(
           isAbsolutePath(wanted) ? wanted : baseDir + "/" + wanted);
       auto loaded = lightusd::image::LoadImageFromFile(assetPath);
+      if (!loaded) {
+        // Some MaterialX USD exporters preserve both fileprefix and a filename
+        // that already contains the same directory (for example,
+        // textures/./textures/albedo.jpg). Try the de-duplicated relative path
+        // only after the authored path fails, so intentional nested layouts
+        // keep their exact-path behavior.
+        const std::string compact = collapseDuplicateDirectories(assetPath);
+        if (compact != assetPath) {
+          auto compactLoaded = lightusd::image::LoadImageFromFile(compact);
+          if (compactLoaded) {
+            assetPath = compact;
+            loaded = std::move(compactLoaded);
+          }
+        }
+      }
       if (loaded) {
         const lightusd::Image& image = loaded.value().image;
         if (image.width > 0 && image.height > 0 && image.bpp == 8 &&
@@ -1866,7 +1903,13 @@ void BakeMaterialXGraphTextures(DrawMaterialCPU* mat, DrawScene* scene) {
           for (size_t p = 0, n = static_cast<size_t>(image.width) *
                                        static_cast<size_t>(image.height);
                p < n; ++p) {
-            const uint8_t* src = image.data.data() + p * image.channels;
+            const size_t sourcePixel = flipLoadedImages
+                ? (static_cast<size_t>(image.height - 1) -
+                   p / static_cast<size_t>(image.width)) *
+                      static_cast<size_t>(image.width) +
+                      p % static_cast<size_t>(image.width)
+                : p;
+            const uint8_t* src = image.data.data() + sourcePixel * image.channels;
             uint8_t* dst = texture.image.data.data() + p * 4u;
             dst[0] = src[0];
             dst[1] = image.channels > 1 ? src[1] : src[0];

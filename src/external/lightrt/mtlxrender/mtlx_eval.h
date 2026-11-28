@@ -110,6 +110,7 @@ typedef struct {
     float coat_ior;
     float coat_darkening; /* OpenPBR coat darkening amount, 0..1 */
     int openpbr_coat_remap; /* apply OpenPBR's coat/IOR and roughness graph */
+    int standard_surface; /* use Standard Surface's dielectric coat Fresnel */
     /* sheen */
     float sheen_weight;
     v3    sheen_color;

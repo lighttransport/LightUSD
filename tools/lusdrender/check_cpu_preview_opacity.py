@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CPU-preview regression for UsdPreviewSurface transparent vs presence opacity.
+"""Renderer regression for UsdPreviewSurface transparent vs presence opacity.
 
 `opacityMode="transparent"` (the schema default) attenuates only the
 diffuse/subsurface lobes and keeps the surface opaque; `"presence"` is coverage,
@@ -125,25 +125,28 @@ def half_ratio(low, high, width, height, x0, x1):
     return low_sum / high_sum, count
 
 
-def render(renderer, path, output):
+def render(renderer, path, output, vulkan_mode=None):
     cmd = [str(renderer), str(path), str(output),
            '-camera', '/World/Cam', '-w', '160', '-height', '120',
            '-timecode', '0', '-purpose', 'default,render', '-bg', '0,0,0',
-           '-smooth', '-rtPreview', '-materialShading', 'lightrt-bsdf',
            '-ambient', '0']
+    if vulkan_mode:
+        cmd += ['-vkRaster', '-rasterTransparency', vulkan_mode]
+    else:
+        cmd += ['-smooth', '-rtPreview', '-materialShading', 'lightrt-bsdf']
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL)
 
 
-def measure(renderer, root, mode):
+def measure(renderer, root, mode, vulkan_mode=None):
     low_scene = root / (mode + '-025.usda')
     high_scene = root / (mode + '-100.usda')
     low_scene.write_text(scene(0.25, mode))
     high_scene.write_text(scene(1.0, mode))
     low_png = root / (mode + '-025.png')
     high_png = root / (mode + '-100.png')
-    render(renderer, low_scene, low_png)
-    render(renderer, high_scene, high_png)
+    render(renderer, low_scene, low_png, vulkan_mode)
+    render(renderer, high_scene, high_png, vulkan_mode)
     wl, hl, low = luminance(low_png)
     wh, hh, high = luminance(high_png)
     if (wl, hl) != (wh, hh):
@@ -157,13 +160,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('renderer', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--vulkan-raster', action='store_true')
+    parser.add_argument('--weighted', action='store_true',
+                        help='Select weighted blending with --vulkan-raster')
     args = parser.parse_args()
+    if args.weighted and not args.vulkan_raster:
+        parser.error('--weighted requires --vulkan-raster')
+    vulkan_mode = ('weighted' if args.weighted else 'sorted') if args.vulkan_raster else None
     args.renderer = args.renderer.resolve()
     args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=True)
 
-    diffuse_t, metal_t = measure(args.renderer, args.output, 'transparent')
-    diffuse_p, metal_p = measure(args.renderer, args.output, 'presence')
+    diffuse_t, metal_t = measure(args.renderer, args.output, 'transparent',
+                                 vulkan_mode)
+    diffuse_p, metal_p = measure(args.renderer, args.output, 'presence',
+                                 vulkan_mode)
     print('transparent: diffuse ratio %.3f, metal ratio %.3f'
           % (diffuse_t, metal_t))
     print('presence:    diffuse ratio %.3f, metal ratio %.3f'
@@ -173,7 +184,21 @@ def main():
     assert diffuse_t <= 0.75, 'transparent opacity must attenuate the diffuse lobe'
     assert metal_t - diffuse_t >= 0.20, 'transparent opacity did not split diff/spec'
     assert metal_p <= 0.75, 'presence opacity must attenuate the whole shade'
-    print('PASS: CPU preview honours UsdPreviewSurface transparent vs presence opacity')
+    if vulkan_mode:
+        for mode in ('transparent', 'presence'):
+            path = args.output / (mode + '-000.usda')
+            output = path.with_suffix('.png')
+            path.write_text(scene(0.0, mode))
+            render(args.renderer, path, output, vulkan_mode)
+        width, height, zero_transparent = luminance(args.output / 'transparent-000.png')
+        _, _, zero_presence = luminance(args.output / 'presence-000.png')
+        _, _, opaque = luminance(args.output / 'transparent-100.png')
+        zero_metal, _ = half_ratio(zero_transparent, opaque, width, height,
+                                   width // 2, width)
+        assert zero_metal >= 0.98, 'zero opacity must retain the transparent specular lobe'
+        assert max(zero_presence) <= 1.0, 'zero presence must clear both lobes'
+    backend = f'Vulkan raster ({vulkan_mode})' if vulkan_mode else 'CPU preview'
+    print(f'PASS: {backend} honours UsdPreviewSurface transparent vs presence opacity')
 
 
 if __name__ == '__main__':

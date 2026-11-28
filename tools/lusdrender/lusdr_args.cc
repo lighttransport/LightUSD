@@ -133,6 +133,7 @@ void PrintUsage(const char *prog) {
       << "  -w, -width <N>         Output width (default 960).\n"
       << "  -height <N>            Output height (default from aspect or 540).\n"
       << "  -camera <path|name>    Camera absolute path or camera name.\n"
+      << "  -assetBaseDir <dir>    Resolve relative assets from this directory.\n"
       << "  -renderSettings <path> Select a UsdRender RenderSettings prim.\n"
       << "  --aov <color|depth|worldNormal|geometricNormal|shadingNormal|primId|mtlxNode:NAME|mtlxDiffuseWeight|mtlxSpecularWeight|mtlxCoatWeight|mtlxTransmissionWeight> capture (.pfm for data)\n"
       << "  --all-products        Render settings products; output is a filename prefix.\n"
@@ -148,9 +149,12 @@ void PrintUsage(const char *prog) {
       << "  -timecode <value>      USD timecode to evaluate.\n"
       << "  -samples <N>           Deterministic supersamples per pixel (default 1).\n"
       << "  -bg <r,g,b>            Background color in linear RGB (default 0,0,0).\n"
-      << "  -ambient <value>       Ambient diffuse term (default 0.05).\n"
+      << "  -rasterTransparency sorted|weighted  Vulkan raster transparency (default sorted).\n"
+      << "  -ambient <value>       CPU ambient term or Vulkan raster no-IBL floor\n"
+      << "                         (defaults: CPU 0.05, Vulkan raster 0.12).\n"
       << "  -noShadows             Disable hard shadow rays.\n"
-      << "  -smooth                Interpolate authored normals (smooth shading)\n"
+      << "  -smooth                Interpolate authored normals (default)\n"
+      << "  -flat                  Use per-face geometric normals for polygon meshes\n"
       << "  -volumeLevelSet <surface|fog>\n"
       << "                         Shade UsdVol levelSet fields as an isosurface\n"
       << "                         (default) or as fog with density = clamp(-sdf).\n"
@@ -170,6 +174,11 @@ void PrintUsage(const char *prog) {
       << "  -diagnosticMaterial NAME  Resolved native roughness/metallic, sRGB/no tone map\n"
       << "  -subdiv <N>            Subdivision level for Mesh subdivisionScheme\n"
       << "                         catmullClark/loop/bilinear (default 0).\n"
+      << "  -openusdSphere        Use the OpenUSD adapter sphere tessellation.\n"
+      << "  -openusdPrimitives    Match OpenUSD implicit-surface tessellation for\n"
+      << "                         generated Capsule, Cone, Cylinder, and Sphere.\n"
+      << "  -sphereSubdivisions <N> Icosphere tessellation level for USD Sphere\n"
+      << "                         prims, 0..6 (default 4; 20*4^N triangles).\n"
       << "  -complexity <low|medium|high|veryhigh>\n"
       << "                         usdrecord refinement preset -> subdiv 0/1/2/3.\n"
       << "  -autoframe             usdrecord-style auto camera framing.\n"
@@ -272,14 +281,14 @@ void PrintUsage(const char *prog) {
       << "  -vkRaster             Use the shared offscreen Vulkan raster backend.\n"
       << "  -vkr                  Use the Vulkan ray-tracing backend.\n"
       << "  -distantSolidAngle    Scale unnormalized DistantLights by their cone's solid\n"
-         "                        angle (UsdLux/Storm semantics; vkr path).\n"
+         "                        angle (UsdLux/Storm semantics; CPU, Vulkan and shared raster).\n"
       << "  -distantScale <F>     Extra factor on -distantSolidAngle lights (default 1).\n"
       << "  -noLightShadows       Authored distant lights cast no shadows (Storm\n"
          "                        default; vkr path).\n"
       << "  -referenceCameraLightAdd Add the reference camera light to the authored\n"
-         "                        lights instead of replacing them (vkr path).\n"
+         "                        lights instead of replacing them.\n"
       << "  -referenceCameraLight Use only UsdAppUtilsFrameRecorder's camera\n"
-      << "                        light (constant attenuation, radiance 1),\n"
+      << "                        light (constant attenuation),\n"
       << "                        ignoring authored lights; for paired\n"
       << "                        usdrecord beauty captures.\n"
       << "  -vkDevice <N>         Select Vulkan physical-device index (default auto).\n"
@@ -392,7 +401,9 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
       const char* names[] = {"off", "material", "uv", "opacity", "behind_material",
           "behind_depth", "", "emission", "lit_diffuse", "lit_spec", "route4",
           "route44", "route4_tex", "ptex", "base", "ptexmip",
-          "ptexuvperpixel", "ptexrect"};
+          "ptexuvperpixel", "ptexrect", "normal", "normal_texture",
+          "graph_normal", "base_normal", "material_terms", "roughness", "metallic",
+          "coat_color", "coat_roughness"};
       bool found = false;
       for (uint32_t k = 0; k < sizeof(names) / sizeof(names[0]); ++k) {
         if (*names[k] && std::strcmp(value, names[k]) == 0) {
@@ -533,6 +544,14 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
       if (!v) return false;
       opt->render_pass = v;
     }
+    OPT_MATCH(a == "-assetBaseDir" || a == "--assetBaseDir") {
+      const char *v = need_value(a.c_str());
+      if (!v || !*v) {
+        std::cerr << "Invalid assetBaseDir.\n";
+        return false;
+      }
+      opt->asset_base_dir = v;
+    }
     OPT_MATCH(a == "-fitScale" || a == "--fitScale") {
       const char *v = need_value(a.c_str());
       // std::stof threw (uncaught -> SIGABRT) on non-numeric/out-of-range input.
@@ -625,6 +644,7 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
         std::cerr << "Invalid ambient value.\n";
         return false;
       }
+      opt->ambient_explicit = true;
     }
     OPT_MATCH(a == "-diagnosticEmission" || a == "--diagnostic-emission") {
       opt->diagnostic_emission = true;
@@ -645,6 +665,9 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
     }
     OPT_MATCH(a == "-smooth" || a == "--smooth") {
       opt->smooth = true;
+    }
+    OPT_MATCH(a == "-flat" || a == "--flat") {
+      opt->smooth = false;
     }
     OPT_MATCH(a == "-volumeLevelSet" || a == "--volume-level-set") {
       const char *v = need_value(a.c_str());
@@ -964,6 +987,21 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
         return false;
       }
     }
+    OPT_MATCH(a == "-openusdSphere" || a == "--openusd-sphere") {
+      opt->openusd_sphere = true;
+    }
+    OPT_MATCH(a == "-openusdPrimitives" || a == "--openusd-primitives") {
+      opt->openusd_primitive_tessellation = true;
+    }
+    OPT_MATCH(a == "-sphereSubdivisions" || a == "--sphere-subdivisions" ||
+              a == "-sphereLevel" || a == "--sphere-level") {
+      const char *v = need_value(a.c_str());
+      if (!v || !ParseIntStrict(v, &opt->sphere_subdivisions) ||
+          opt->sphere_subdivisions < 0 || opt->sphere_subdivisions > 6) {
+        std::cerr << "Invalid sphere subdivision level. Expected 0..6.\n";
+        return false;
+      }
+    }
     OPT_MATCH(a == "-autoframe" || a == "--autoframe") {
       opt->autoframe = true;
     }
@@ -1040,6 +1078,16 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
       opt->vulkan_raster = true;
       opt->backend_explicit = true;
 #endif
+    }
+    OPT_MATCH(a == "-rasterTransparency" || a == "--raster-transparency") {
+      const char *value = need_value(a.c_str());
+      if (!value || (std::strcmp(value, "sorted") != 0 &&
+                     std::strcmp(value, "weighted") != 0)) {
+        std::cerr << "-rasterTransparency must be sorted or weighted.\n";
+        return false;
+      }
+      opt->raster_weighted_transparency = std::strcmp(value, "weighted") == 0;
+      opt->raster_transparency_explicit = true;
     }
     OPT_MATCH(a == "-metal" || a == "--metal") {
 #ifndef HAVE_SHARED_METAL_RASTER
@@ -1140,6 +1188,7 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
         return false;
       }
       opt->exposure = static_cast<float>(parsed);
+      opt->exposure_explicit = true;
     }
     OPT_MATCH(a == "-path-trace" || a == "--path-trace") {
       opt->path_trace = true;
@@ -1345,8 +1394,21 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
   }
   if (opt->vulkan_raster && (opt->vulkan_rt || opt->hip || opt->cuda ||
       opt->use_d3d || opt->path_trace ||
-      (opt->rt_debug_aov != 0 && opt->rt_debug_aov != 14))) {
-    std::cerr << "-vkRaster supports shaded and base-color captures.\n";
+      (opt->rt_debug_aov != 0 && opt->rt_debug_aov != 14 &&
+       opt->rt_debug_aov != 18 && opt->rt_debug_aov != 19 &&
+       opt->rt_debug_aov != 20 && opt->rt_debug_aov != 21 &&
+       opt->rt_debug_aov != 22 && opt->rt_debug_aov != 23 &&
+       opt->rt_debug_aov != 24 && opt->rt_debug_aov != 25 &&
+       opt->rt_debug_aov != 26))) {
+    std::cerr << "-vkRaster does not support the requested debug capture.\n";
+    return false;
+  }
+  if (opt->vulkan_raster && opt->aov != CaptureAov::Color) {
+    std::cerr << "--aov data captures are not supported with -vkRaster.\n";
+    return false;
+  }
+  if (opt->raster_transparency_explicit && !opt->vulkan_raster) {
+    std::cerr << "-rasterTransparency requires -vkRaster.\n";
     return false;
   }
   if (opt->path_trace && opt->mtlx_file.empty() && !opt->cuda && !opt->hip && !opt->vulkan_rt) {

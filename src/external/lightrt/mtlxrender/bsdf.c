@@ -626,7 +626,7 @@ typedef struct {
     int specular_lobe_count;
     const MtlxSpecularLobe *specular_lobes;
     v3    coat_color, coat_base_albedo; float coat_alpha, coat_w, coat_f0, coat_Ri, coat_darkening, coat_ior;
-    int openpbr, openpbr_base;
+    int openpbr, openpbr_base, standard_surface;
     float base_ior, base_metalness, base_specular_weight;
     v3 base_tint, base_metal_color;
     float tf_weight, tf_thickness, tf_ior; /* thin-film iridescence */
@@ -715,6 +715,7 @@ static Layers extract(const OpenPBRParams *p) {
     L.specular_lobes = p->specular_lobes;
 
     L.openpbr = p->openpbr_coat_remap;
+    L.standard_surface = p->standard_surface;
     L.coat_ior = coat_ior;
     L.coat_w = clampf(p->coat_weight, 0.0f, 1.0f);
     L.coat_darkening = clampf(p->coat_darkening, 0.0f, 1.0f);
@@ -828,7 +829,19 @@ static float interior_reflection_albedo(float mu, float alpha, float eta);
 static v3 coat_substrate_attenuation(const Layers *L, float ndotv,
                                      float *out_comp, v3 *out_coat_atten) {
     float comp = 1.0f;
-    float coat_fr = L->coat_w * fresnel_schlick_s(ndotv, L->coat_f0);
+    float coat_fresnel = L->standard_surface
+        ? fresnel_dielectric(ndotv, 1.0f / maxf(L->coat_ior, 1.0001f))
+        : fresnel_schlick_s(ndotv, L->coat_f0);
+    float coat_fr = L->coat_w * coat_fresnel;
+    if (L->standard_surface && L->coat_w > 0.0f) {
+        /* MaterialX Standard Surface is a vertically layered interface: the
+         * substrate receives the coat's directional transmittance (1 - E_o),
+         * where E_o is the rough GGX coat reflection albedo at this view. */
+        float coat_albedo = interior_reflection_albedo(
+            clampf(ndotv, 0.0f, 1.0f), L->coat_alpha,
+            1.0f / maxf(L->coat_ior, 1.0001f));
+        coat_fr = L->coat_w * coat_albedo;
+    }
     if (L->openpbr && L->coat_w > 0.0f) {
         double a,b,ess=materialx_ggx_directional_terms(ndotv,L->coat_alpha,&a,&b);
         if (ess>0.0 && isfinite(ess)) {
@@ -1173,7 +1186,10 @@ static v3 eval_reflection_split(const Layers *L, v3 N, v3 wo, v3 wi, float *pdf,
     v3 coat = v3_splat(0.0f);
     if (L->coat_w > 0.0f) {
         float Dc = ggx_D(NdotH, L->coat_alpha), Gc = ggx_G(NdotV, NdotL, L->coat_alpha);
-        float Fc = L->coat_w * fresnel_schlick_s(VdotH, L->coat_f0);
+        float coat_fresnel = L->standard_surface
+            ? fresnel_dielectric(VdotH, 1.0f / maxf(L->coat_ior, 1.0001f))
+            : fresnel_schlick_s(VdotH, L->coat_f0);
+        float Fc = L->coat_w * coat_fresnel;
         if (L->openpbr && isfinite(L->coat_ior) && L->coat_ior>0.0f)
             Fc = (float)(L->coat_w * materialx_conductor_fresnel(VdotH,L->coat_ior,0.0));
         coat = v3_splat(fuzz_throughput * Fc * Dc * Gc * (g_energy_mode == 1 ? 1.0f : coat_comp) /

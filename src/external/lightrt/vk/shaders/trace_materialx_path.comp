@@ -23,7 +23,7 @@ layout(binding=10, scalar) readonly buffer PtexTri { uint ptexTri[]; };
 
 layout(push_constant, scalar) uniform Push {
   mat4 invViewProj;
-  vec4 camera;       // xyz origin
+  vec4 camera;       // xyz origin; w signed scene ray bound (negative = ortho)
   vec4 clearColor;   // rgb miss, w exposure
   vec4 context;      // MaterialX time, frame, reserved, reserved
   uvec4 frame;       // width,height,samples,maxDepth
@@ -288,6 +288,7 @@ void evalGraphAll(uint matId, vec2 uv, vec2 uvb, vec3 normal, vec3 position,
 
 struct Hit { float t; uint prim; vec2 bary; vec3 p; vec3 n; vec3 tangent; vec3 tangentb; vec2 uv; vec2 uvb; uint mat; };
 bool traceClosest(vec3 o, vec3 d, float tmin, float tmax, out Hit h) {
+  if(abs(pc.camera.w)>0.0)tmax=min(tmax,abs(pc.camera.w));
   rayQueryEXT q; rayQueryInitializeEXT(q,scene,gl_RayFlagsOpaqueEXT,0xff,o,tmin,d,tmax);
   while(rayQueryProceedEXT(q)){}
   if(rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionNoneEXT) return false;
@@ -356,7 +357,7 @@ vec3 ggxBrdf(vec3 n,vec3 tangent,vec3 v,vec3 l,float rough,float aniso,float rot
 float ggxPdf(vec3 n,vec3 tangent,vec3 v,vec3 l,float rough,float aniso,float rotation){if(dot(n,l)<=0.0)return 0.0;vec3 h=normalize(v+l),t,b;rotatedBasis(n,tangent,rotation,t,b);float nh=max(dot(n,h),0.0),vh=max(dot(v,h),1e-6);return ggxDAniso(nh,dot(h,t),dot(h,b),rough,aniso)*nh/max(4.0*vh,1e-6);}
 vec3 thinFilm(vec3 f0,float ct,float weight,float thickness,float filmIor){float w=clamp(weight,0.0,1.0);if(w<=0.0||thickness<=0.0)return f0;float phase=2.0*PI*max(filmIor,1.0)*thickness*(1.0-clamp(ct,0.0,1.0));vec3 film=0.5+0.5*cos(phase*vec3(1.0,1.17,1.35)+vec3(0.0,2.1,4.2));return mix(f0,clamp(f0+(vec3(1)-f0)*film*0.65,vec3(0),vec3(1)),w);}
 float spectralIor(float iorD,float abbe,float dispersion,int channel){if(dispersion<=0.0||abbe<=0.0)return iorD;float lc=0.6562725,ld=0.5875618,lf=0.4861327,delta=(iorD-1.0)/max(abbe,1.0)*dispersion,ic=1.0/(lc*lc),id=1.0/(ld*ld),iff=1.0/(lf*lf),B=delta/max(iff-ic,1e-6),A=iorD-B*id,lambda=channel==0?lc:(channel==1?ld:lf);return max(A+B/(lambda*lambda),1.0001);}
-vec3 applyGraphNormal(vec3 n,vec3 tangent,vec3 encoded){vec3 t,b;rotatedBasis(n,tangent,0.0,t,b);vec3 q=encoded*2.0-1.0;return normalize(t*q.x+b*q.y+n*q.z);}
+vec3 applyGraphNormal(vec3 n,vec3 tangent,vec3 normalValue,bool encoded){vec3 t,b;rotatedBasis(n,tangent,0.0,t,b);vec3 q=encoded?normalValue*2.0-1.0:normalValue;return normalize(t*q.x+b*q.y+n*q.z);}
 // Dome frame: a rotated dome packs its local X/Y axes (world space) in the
 // position/direction slots; an all-zero slot means identity. lights[lb+13] > 0.5
 // hides the dome from primary (camera) rays while it still lights the scene.
@@ -472,11 +473,22 @@ void main(){
     ndc.y=-ndc.y; // Output rows use top-left image coordinates.
     vec4 n=pc.invViewProj*vec4(ndc,0,1); n/=n.w;
     vec4 f=pc.invViewProj*vec4(ndc,1,1); f/=f.w;
-    vec3 o=n.xyz,d=normalize(f.xyz-n.xyz);
+    vec3 o=n.xyz;
+    // For perspective cameras, derive direction from the near-plane point and
+    // camera origin. Unprojecting the far-plane point becomes numerically
+    // unstable when the authored far clip is extremely large. Orthographic
+    // rays use the parallel near-to-far direction instead.
+    vec3 d=pc.camera.w<0.0?normalize(f.xyz-n.xyz):normalize(n.xyz-pc.camera.xyz);
     float primaryLimit=length(f.xyz-n.xyz);
+    // USD cameras often author an extremely large far clip (for example
+    // 10,000,000). The host supplies a conservative scene-distance bound so
+    // ray-query traversal never needs the far clip to reach scene geometry.
+    if(abs(pc.camera.w)>0.0)primaryLimit=min(primaryLimit,abs(pc.camera.w));
+    float primaryRemaining=primaryLimit;
+    uint cutoutSkips=0u;
     vec3 beta=vec3(1),radiance=vec3(0),mediumExt=vec3(0),mediumSigmaS=vec3(0),mediumEmission=vec3(0);float mediumIor=1.0,mediumG=0.0,previousPdf=0.0;int heroChannel=-1;bool previousDelta=true;
     for(uint depth=0u;depth<max(pc.frame.w,1u);++depth){
-      Hit h;if(!traceClosest(o,d,1e-4,depth==0u?primaryLimit:1e30,h)){float mis=previousDelta?1.0:powerHeuristic(previousPdf,environmentPdf());radiance+=beta*environmentRadiance(d,depth==0u)*mis;break;}setPtexHit(h);if(depth==0u)updatePtexFootprint(o,d,vec2(px));
+      Hit h;if(!traceClosest(o,d,1e-4,depth==0u?primaryRemaining:1e30,h)){float mis=previousDelta?1.0:powerHeuristic(previousPdf,environmentPdf());radiance+=beta*environmentRadiance(d,depth==0u)*mis;break;}setPtexHit(h);if(depth==0u)updatePtexFootprint(o,d,vec2(px));
       if(mediumIor>1.0001){float sigmaT=max(mediumExt.r,max(mediumExt.g,mediumExt.b)),scatterT=sigmaT>1e-6?-log(max(1.0-rnd(seed),1e-6))/sigmaT:1e30,segment=min(scatterT,h.t);vec3 transmittance=exp(-mediumExt*segment);radiance+=beta*mediumEmission*(vec3(1)-transmittance)/max(mediumExt,vec3(1e-6));beta*=transmittance;if(scatterT<h.t&&max(mediumSigmaS.r,max(mediumSigmaS.g,mediumSigmaS.b))>1e-6){vec3 sp=o+d*scatterT;beta*=mediumSigmaS/max(sigmaT,1e-6);if(pc.path.w>0u){float selectionPdf;uint li=sampleLightIndex(seed,selectionPdf);vec3 l,lr;float lightT,lightConditional;bool lightDelta;int targetTri;if(sampleDirectLight(li,sp,seed,l,lr,lightT,lightConditional,lightDelta,targetTri)){Hit sh;bool blocked=traceClosest(sp+l*1e-4,l,1e-4,lightT,sh),visible=!blocked||(targetTri>=0&&sh.prim==uint(targetTri));if(visible){float phase=hgPhase(dot(d,l),mediumG),lightPdf=lightConditional*selectionPdf,mis=lightDelta?1.0:powerHeuristic(lightPdf,phase);radiance+=beta*lr*phase*mis/max(lightPdf,1e-8);}}}float phasePdf;d=sampleHg(d,mediumG,seed,phasePdf);o=sp+d*1e-4;previousPdf=phasePdf;previousDelta=false;continue;}}
       bool front=dot(h.n,-d)>=0.0;if(!front)h.n=-h.n; uint mb=h.mat*MAT_STRIDE;
       vec3 base=max(vec3(materials[mb],materials[mb+1u],materials[mb+2u])*materials[mb+3u],vec3(0));
@@ -508,7 +520,23 @@ void main(){
         if(graphs[gb+3u]>=0.0)rough=clamp(gr[2].x,0.02,1.0);
         if(graphs[gb+4u]>=0.0)opacity=clamp(gr[3].x,0.0,1.0);
         if(graphs[gb+5u]>=0.0)emission=max(gr[4].rgb,vec3(0))*max(materials[mb+35u],0.0);
-        if(graphs[gb+6u]>=0.0)h.n=applyGraphNormal(h.n,graphs[gb+50u]>=0.5?h.tangentb:h.tangent,gr[5].xyz);
+        if(graphs[gb+6u]>=0.0){
+          // Direct UsdUVTexture -> UsdPreviewSurface normal connections have
+          // already applied the authored scale and bias in the graph image
+          // node (typically producing [-1,1]). MaterialX normalmap nodes
+          // instead return an encoded [0,1] vector. Decode only that node;
+          // treating every normal as encoded flattened biased USD maps.
+          int normalNode=int(round(graphs[gb+6u]));
+          bool encodedNormal=false;
+          if(normalNode>=0&&normalNode<int(GRAPH_NODES)){
+            uint normalOffset=gb+GRAPH_HEADER+uint(normalNode)*GRAPH_NODE;
+            encodedNormal=int(round(graphs[normalOffset]))==3;
+          }
+          vec3 normalValue=gr[5].xyz;
+          if(encodedNormal)normalValue=normalize(normalValue*2.0-1.0)*0.5+0.5;
+          h.n=applyGraphNormal(h.n,graphs[gb+50u]>=0.5?h.tangentb:h.tangent,
+                               normalValue,encodedNormal);
+        }
         if(graphs[gb+7u]>=0.0)subsurface=clamp(gr[6].x,0.0,1.0);
         if(graphs[gb+8u]>=0.0)subsurfaceColor=max(gr[7].rgb,vec3(0));
         if(graphs[gb+9u]>=0.0)subsurfaceRadius=max(gr[8].rgb,vec3(1e-5));
@@ -560,13 +588,31 @@ void main(){
       }
       int alphaMode=int(round(materials[mb+54u]));
       // UsdPreviewSurface opacityMode: "transparent" (slot 56 = 1) attenuates
-      // only diffuse/subsurface/sheen and keeps the specular surface opaque;
-      // "presence" is true coverage and may drop the hit. A textured opacity
-      // arrives through the graph's opacity route (3) and must not be forced
-      // back to 1 by the material-level Opaque alphaMode.
+      // diffuse response in favor of transparency while retaining specular
+      // and emission. A path tracer samples those two contributions separately:
+      // the surface branch keeps diffuse weighted by opacity, and the
+      // continuation branch contributes the transparent fraction. "presence"
+      // is true coverage and uses the same continuation with authored opacity.
+      // A textured opacity arrives through graph route (3) and must not be
+      // forced back to 1 by material-level Opaque alphaMode.
       bool opacityTransparent=materials[mb+56u]>0.5;
       if(opacityTransparent){
         opacity=clamp(opacity,0.0,1.0);
+        if(opacity<1.0){
+          // Reserve 10% of samples for the surface even at zero opacity, where
+          // specular/emission remain visible. The other branch has constant
+          // throughput weight 1/0.9, avoiding high-variance diffuse coverage.
+          float surfaceProbability=0.1+0.9*opacity;
+          if(rnd(seed)>=surfaceProbability){
+            beta*=1.1111111111;
+            if(++cutoutSkips>64u) break;
+            if(depth==0u) primaryRemaining=max(0.0,primaryRemaining-h.t-1e-4);
+            o=h.p+d*1e-4;
+            --depth;
+            continue;
+          }
+          beta/=surfaceProbability;
+        }
       }else{
         // Opaque materials stay opaque unless the opacity is graph-routed
         // (a sampled opacity is coverage even under a material-level Opaque
@@ -574,7 +620,15 @@ void main(){
         // before, so existing OpenPBR/MaterialX assets are unchanged.
         if(alphaMode==0&&!(graphs[gb]>0.0&&graphs[gb+4u]>=0.0))opacity=1.0;
         else if(alphaMode==1)opacity=opacity>=materials[mb+55u]?1.0:0.0;
-        if(opacity<1.0&&rnd(seed)>opacity){o=h.p+d*1e-4;continue;}
+        if(opacity<1.0&&rnd(seed)>opacity){
+          // A coverage rejection is not a light bounce. Keep the original
+          // bounce depth (and primary far plane) while advancing the ray.
+          if(++cutoutSkips>64u) break;
+          if(depth==0u) primaryRemaining=max(0.0,primaryRemaining-h.t-1e-4);
+          o=h.p+d*1e-4;
+          --depth; // unsigned wrap at zero is restored by the loop increment
+          continue;
+        }
       }
       // Diagnostic AOVs (pc.context.w): 1 = material id, 2 = UV. Written
       // instead of shaded radiance so the host can attribute a pixel to a

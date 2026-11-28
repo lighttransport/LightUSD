@@ -1,0 +1,52 @@
+#usda 1.0
+(defaultPrim = "World" upAxis = "Y")
+def Xform "World" {
+ def Mesh "M" {
+  uniform token subdivisionScheme = "bilinear"
+  point3f[] points = [(-2,-1,0),(0,-1,0),(2,-1,0),(-2,1,0),(0,1,0),(2,1,0)]
+  int[] faceVertexCounts = [4,4]
+  int[] faceVertexIndices = [0,1,4,3, 1,2,5,4]
+  texCoord2f[] primvars:st = [(0,0),(1,0),(1,1),(0,1), (0,0),(1,0),(1,1),(0,1)] (interpolation = "faceVarying")
+  def GeomSubset "Left" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+   uniform token elementType = "face"
+   uniform token familyName = "materialBind"
+   int[] indices = [0]
+   rel material:binding = </World/Tex>
+  }
+  def GeomSubset "Right" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+   uniform token elementType = "face"
+   uniform token familyName = "materialBind"
+   int[] indices = [1]
+   rel material:binding = </World/Green>
+  }
+ }
+ def Material "Tex" {
+  token outputs:surface.connect = </World/Tex/S.outputs:surface>
+  def Shader "S" { uniform token info:id = "UsdPreviewSurface"
+   color3f inputs:diffuseColor = (0,0,0)
+   color3f inputs:emissiveColor.connect = </World/Tex/T.outputs:rgb>
+   token outputs:surface }
+  def Shader "T" { uniform token info:id = "UsdUVTexture"
+   asset inputs:file = @../../models/textures/parity-quadrants.png@
+   token inputs:sourceColorSpace = "raw"
+   float2 inputs:st.connect = </World/Tex/UV.outputs:result>
+   float3 outputs:rgb }
+  def Shader "UV" { uniform token info:id = "UsdPrimvarReader_float2"
+   string inputs:varname = "st"
+   float2 outputs:result }
+ }
+ def Material "Green" {
+  token outputs:surface.connect = </World/Green/S.outputs:surface>
+  def Shader "S" { uniform token info:id = "UsdPreviewSurface"
+   color3f inputs:diffuseColor = (0,0,0)
+   color3f inputs:emissiveColor = (0,1,0)
+   token outputs:surface }
+ }
+}
+def Camera "C" {
+ double3 xformOp:translate = (0,0,5)
+ uniform token[] xformOpOrder = ["xformOp:translate"]
+ float focalLength = 32
+ float horizontalAperture = 36
+ float verticalAperture = 24
+}

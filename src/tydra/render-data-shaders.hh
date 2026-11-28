@@ -52,6 +52,7 @@ struct PreviewSurfaceShader {
 // OpenPBR Surface shader (MaterialX)
 //
 struct OpenPBRSurfaceShader {
+  bool is_standard_surface = false;
   // Base
   ShaderParam base_weight = {-1, {1, 0, 0, 0}};
   ShaderParam base_color = {-1, {0.8f, 0.8f, 0.8f, 1}};

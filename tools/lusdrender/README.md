@@ -110,6 +110,8 @@ Common flags:
 | `-rtPreview` | ray-traced preview (the default for every CPU render; kept for compatibility) |
 | `-vk` / `-vkr` / `-d3d` | GPU backends — Vulkan compute / Vulkan ray query / Direct3D 11 compute — see [`doc/lusdrender.md`](../../doc/lusdrender.md) for status + testing |
 | `-vkRaster` | Shared offscreen Vulkan raster with MaterialX/OpenPBR shaders |
+| `-distantSolidAngle` | Apply the distant-light cone solid angle on CPU, Vulkan compute, Vulkan ray query, and shared raster captures |
+| `-ambient N` | CPU ambient term or Vulkan raster no-IBL floor; Vulkan raster retains its 0.12 preview default when omitted |
 | `-vkDevice N` | Select a Vulkan physical-device index for explicit multi-GPU validation (`-1`/omitted means automatic selection) |
 | `-cuda` / `-hip` | Headless RT using the GUI-free lusdview core, including packed MaterialX/OpenPBR preview shading |
 | `--path-trace` | Production path tracing on `-vkr`/`-cuda`/`-hip`; tune with `--pt-quality`, `--pt-samples`, `--pt-max-depth`, and `--pt-rr-depth` |
@@ -119,13 +121,52 @@ Common flags:
 | `-camera <path>` | render through a named `UsdGeomCamera` |
 | `-mask <prim,...>` | restrict to these prim subtrees; defer payloads that cannot intersect the selected subtrees |
 
+To compare texture orientation, transforms, and clamping against the CPU
+renderer using an external usd-assets checkout:
+
+```sh
+python3 tools/lusdrender/check_texture_transform_asset.py \
+  build_ninja/lusdview_lightrt_c_build/lusdrender \
+  "$USD_ASSETS/test_assets/TextureTransformTest/TextureTransformTest.usd" \
+  --vk-device 0
+```
+
+The check compares the six panel interiors. The USD asset's marker meshes are
+root siblings with their original glTF local translations, so their positions
+do not match the nested marker positions in the original glTF reference.
+Pass `--backend vkr` to check the Vulkan ray-tracing path instead of raster.
+
+To verify the unlit color of an unbound `displayColor` prim on Vulkan raster:
+
+```sh
+python3 tools/lusdrender/check_raster_display_color.py \
+  build_ninja/lusdview_lightrt_c_build/lusdrender
+```
+
+`tools/lusdrender/check_raster_ambient.py` verifies the Vulkan raster ambient
+control and its unchanged default with the same renderer argument.
+`tools/lusdrender/check_raster_texture_mips.py` checks Vulkan texture
+minification using the renderer's mip chain.
+
+For repeated parallel skinning captures with the external USD asset set:
+
+```sh
+python3 tools/lusdrender/check_skinned_lazy_samples.py \
+  build_ninja/lusdview_lightrt_c_build/lusdrender \
+  "$USD_ASSETS/test_assets/USDZ/BrainStem/BrainStem.usdz"
+```
+
 When `-mask` is used with the core loader, payloads whose authored
 prim path is outside (and does not contain) the requested subtree are left
 deferred during composition. This keeps a per-element render from first
 materializing the whole payload set; a selected payload may still contain its
 own nested payloads. The loader reports the number of deferred payloads.
 | `-complexity low\|med\|high\|veryhigh` | subdivision preset |
-| `-smooth` | interpolate authored normals (smooth shading) |
+| `-sphereSubdivisions N` | generated `Sphere` icosphere level, 0..6 (default 4; triangle count is `20 * 4^N`). Use this to tune parametric sphere density independently of subdivision-surface complexity. |
+| `-openusdPrimitives` | use the OpenUSD implicit-surface adapter tessellation for generated Capsule, Cone, Cylinder, and Sphere prims (10 radial segments; Capsule caps use 4 axial segments). Useful for image comparisons against `usdrecord`. |
+| `-rasterTransparency sorted\|weighted` | Vulkan raster transparency (default sorted). Weighted blends in linear light and approximates ordering of overlapping surfaces; capture waits for the weighted pipeline and fails if it is unavailable. |
+| `-smooth` | interpolate authored normals (default) |
+| `-flat` | use per-face geometric normals for polygon meshes |
 | `-threads N` | cap build and CPU shade-after-hit worker threads (`0` = auto) |
 | `-displaceScale <f>` | `UsdPreviewSurface` displacement multiplier (default 1.0; `-noDisplace` disables) |
 | `-materialResolver legacy\|tydra\|compare` | core material resolver. `tydra` is the default shared path; `legacy` keeps the hand-rolled compatibility path; `compare` renders legacy and reports resolver field differences. |
@@ -378,9 +419,9 @@ analytic curve API is available.
   / `displayOpacity` are honored — constant (per-mesh) and per-vertex/faceVarying/
   uniform (barycentrically interpolated per hit), with opacity blended see-through.
   Geom-only assets (e.g. Animal Logic ALab) render in color with transparent
-  glass. UsdGeomBasisCurves, HermiteCurves, and NurbsCurves render as LightRT hair. `-smooth`
-  interpolates authored `normals` for smooth shading (default is per-face
-  geometric normals, which keeps the lean 4 B/triangle instanced footprint).
+  glass. UsdGeomBasisCurves, HermiteCurves, and NurbsCurves render as LightRT hair.
+  Authored `normals` are interpolated by default to match USD shading; `-flat`
+  selects per-face geometric normals for polygon meshes.
   The default `-materialResolver tydra` path uses the shared material
   converter. The legacy and compare modes remain migration aids for the
   shared material-eval layer; measure coverage on usd-assets with:
@@ -413,6 +454,11 @@ analytic curve API is available.
   is image-based lighting (`--env` overrides it). Scenes with no lights fall back
   to a camera headlight. This lights interiors a dome can't reach (e.g. ALab's
   shot lighting rig, which renders the full lit shot directly from `entry.usda`).
+  For `-vkRaster`, the DomeLight latlong is baked into split-sum IBL (diffuse
+  irradiance, GGX prefiltered mip chain, BRDF LUT); 8-bit maps are decoded from
+  sRGB and HDR/RGBE maps stay scene-linear. Like OpenUSD's FrameRecorder, the
+  dome lights the scene but is hidden from the camera background. `-gpuNoDome`
+  still disables it.
 * **Memory cap** — the shared automatic host policy caps the target at 32 GiB
   and reserves 2 GiB for the OS/driver (30 GiB process cap; override with
   `-maxMem`). StageSession composition receives 55% of that cap, leaving room
@@ -481,7 +527,7 @@ The analytic nonuniform-scale fixture has been checked on AMD hardware; CPU
 agreement alone does not establish GPU traversal correctness.
 
 
-`-smooth` respects mesh subdivision semantics: authored polygon normals are
+Smooth shading respects mesh subdivision semantics: authored polygon normals are
 interpolated when present; absent normals on `none` and `bilinear` meshes remain
 flat, while supported smooth subdivision schemes generate vertex normals.
 Authored +Z Plane texture coordinates are remapped from the canonical USD quad
@@ -516,7 +562,15 @@ All counts below must be positive when provided; omitted flags retain defaults.
 
 `-rtDebugAov NAME` accepts `off`, `material`, `uv`, `opacity`,
 `behind_material`, `behind_depth`, `emission`, `lit_diffuse`, `lit_spec`,
-`route4`, `route44`, `route4_tex`, `ptex`, or `base`.
+`route4`, `route44`, `route4_tex`, `ptex`, or `base`. Vulkan raster also
+accepts `normal` to display the final shading normal, `normal_texture` for the
+semantic texture sample after scale/bias, and `graph_normal` for the connected
+graph output (each encoded to display RGB). `base_normal` displays the
+pre-map normal; `material_terms` displays base weight, specular weight,
+roughness, and occlusion in RGBA.
+`roughness` and `metallic` show the corresponding sampled scalar channels.
+`coat_color` and `coat_roughness` show the raster coat layer's evaluated tint
+and roughness; these are useful when checking MaterialX coat routes.
 Preview compute exposes `--preview-software`, `--preview-debug-validate`, and
 `--preview-trace-pipeline`. Pass an explicit preview cache directory when a
 user-specific cache root is required.

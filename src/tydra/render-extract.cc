@@ -646,26 +646,30 @@ bool EvaluateSkinnedPoints(const ::lightusd::Stage& stage,
       const float* q = sample.rotations.data() + 4 * k;
       double w = q[0], x = q[1], y = q[2], z = q[3];
       double length = std::sqrt(w * w + x * x + y * y + z * z);
-      if (!std::isfinite(length) || length < 1e-12)
-        return fail("invalid animation quaternion");
-      w /= length;
-      x /= length;
-      y /= length;
-      z /= length;
-      Identity(local);
-      local[0] = 1 - 2 * (y * y + z * z);
-      local[1] = 2 * (x * y + w * z);
-      local[2] = 2 * (x * z - w * y);
-      local[4] = 2 * (x * y - w * z);
-      local[5] = 1 - 2 * (x * x + z * z);
-      local[6] = 2 * (y * z + w * x);
-      local[8] = 2 * (x * z + w * y);
-      local[9] = 2 * (y * z - w * x);
-      local[10] = 1 - 2 * (x * x + y * y);
-      for (size_t r = 0; r < 3; ++r) {
-        for (size_t c = 0; c < 3; ++c)
-          local[4 * r + c] *= sample.scales[3 * k + r];
-        local[12 + r] = sample.translations[3 * k + r];
+      if (!std::isfinite(length) || length < 1e-12) {
+        if (!std::isnan(time)) return fail("invalid animation quaternion");
+        // At the USD default time, animation channels without a usable default
+        // value fall back to the skeleton's authored rest transform.
+      } else {
+        w /= length;
+        x /= length;
+        y /= length;
+        z /= length;
+        Identity(local);
+        local[0] = 1 - 2 * (y * y + z * z);
+        local[1] = 2 * (x * y + w * z);
+        local[2] = 2 * (x * z - w * y);
+        local[4] = 2 * (x * y - w * z);
+        local[5] = 1 - 2 * (x * x + z * z);
+        local[6] = 2 * (y * z + w * x);
+        local[8] = 2 * (x * z + w * y);
+        local[9] = 2 * (y * z - w * x);
+        local[10] = 1 - 2 * (x * x + y * y);
+        for (size_t r = 0; r < 3; ++r) {
+          for (size_t c = 0; c < 3; ++c)
+            local[4 * r + c] *= sample.scales[3 * k + r];
+          local[12 + r] = sample.translations[3 * k + r];
+        }
       }
     }
     if (parents[j] >= 0) {
