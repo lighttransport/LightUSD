@@ -58,18 +58,8 @@ const renderSceneDriver = {
       errorName: error?.name || undefined
     }));
   },
-  yield: () => new Promise(resolve => setTimeout(resolve, 0)),
-  finished(manager) {
-    const adapters = manager.pendingReleaseAdapters;
-    manager.pendingReleaseAdapters = new Set();
-    manager.releaseAdapters(adapters);
-  }
-};
 
-export class TextureLoadingManager extends BaseTextureLoadingManager {
-  constructor() { super(renderSceneDriver); }
-
-  queueTexture(
+  queue(manager,
     material, mapProperty, adapter, assetPath, colorRole = 'data', sampler = null,
     materialXOps = null, colorTransform = null) {
     if (!assetPath) return;
@@ -79,32 +69,32 @@ export class TextureLoadingManager extends BaseTextureLoadingManager {
     const opsKey = materialXTextureOpsKey(materialXOps);
     const transformKey = textureColorTransformKey(colorTransform);
     const key = `${role}:${wrapS}:${wrapT}:${assetPath}:${opsKey}:${transformKey}`;
-    let task = this.taskMap.get(key);
+    let task = manager.taskMap.get(key);
     if (!task) {
       task = {
         adapter, assetPath, colorRole: role, wrapS, wrapT,
         materialXOps: materialXOps || [], colorTransform, bindings: []
       };
-      this.taskMap.set(key, task);
-      this.tasks.push(task);
+      manager.taskMap.set(key, task);
+      manager.tasks.push(task);
     }
     task.bindings.push({ material, mapProperty });
-    this.total = this.tasks.length;
-  }
+    manager.total = manager.tasks.length;
+  },
 
-  async loadTexture(task) {
+  async load(manager, task) {
     const role = task.colorRole === 'color' ? 'color' : 'data';
     const sourceKey = `${role}:${task.wrapS}:${task.wrapT}:${task.assetPath}`;
-    if (!this.promiseCache.has(sourceKey)) {
-      this.promiseCache.set(
+    if (!manager.promiseCache.has(sourceKey)) {
+      manager.promiseCache.set(
         sourceKey, loadArchiveTexture(task.adapter, task.assetPath, role, task));
     }
     const opsKey = materialXTextureOpsKey(task.materialXOps);
-    if (!opsKey) return this.promiseCache.get(sourceKey);
+    if (!opsKey) return manager.promiseCache.get(sourceKey);
 
     const instanceKey = `${sourceKey}:${opsKey}`;
-    if (!this.promiseCache.has(instanceKey)) {
-      this.promiseCache.set(instanceKey, this.promiseCache.get(sourceKey).then((source) => {
+    if (!manager.promiseCache.has(instanceKey)) {
+      manager.promiseCache.set(instanceKey, manager.promiseCache.get(sourceKey).then((source) => {
         const texture = source.clone();
         // Texture.clone() may share its Source with the original. Baking by
         // assigning texture.image would then rewrite every material using the
@@ -115,8 +105,20 @@ export class TextureLoadingManager extends BaseTextureLoadingManager {
         return texture;
       }));
     }
-    return this.promiseCache.get(instanceKey);
+    return manager.promiseCache.get(instanceKey);
+  },
+  yield: () => new Promise(resolve => setTimeout(resolve, 0)),
+  finished(manager) {
+    const adapters = manager.pendingReleaseAdapters;
+    manager.pendingReleaseAdapters = new Set();
+    manager.releaseAdapters(adapters);
   }
+};
+
+// This module supplies its path-specific hooks through the shared manager's
+// driver; there is only one TextureLoadingManager implementation.
+export function TextureLoadingManager() {
+  return new BaseTextureLoadingManager(renderSceneDriver);
 }
 
 export function isScene(usd) {

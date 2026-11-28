@@ -25,8 +25,9 @@ still open. The work is **not ready to merge** yet.
   so core-only post-JS files cannot leak into feature modules.
 - **One canonical texture manager**: `TextureLoadingManager.js` owns the
   queue/dedup/concurrency/lifecycle; `RenderSceneUtils.js` and
-  `LightUSDLoaderUtils.js` extend it with path-specific drivers. Cache keys
-  unified in `TextureCacheKeys.js`.
+  `LightUSDLoaderUtils.js` supply path-specific queue/decode hooks through a
+  driver and both return instances of the *same* class (no subclasses). Cache
+  keys unified in `TextureCacheKeys.js`.
 - **`MeshBatching`** exported from the npm package and covered by tests.
 - **Three-free `lightusd/core` entry**: `web/npm/core.js`, verified by a smoke
   fixture with no `three` installed.
@@ -67,12 +68,9 @@ still open. The work is **not ready to merge** yet.
    needs WebGL2), and flag sets that give WebGL2 expose no WebGPU adapter.
    Evidence is recorded in `web/js/docs/regression.md`. Needs a GPU-backed
    run on a developer machine.
-3. **Two TextureLoadingManager subclasses remain** (one base, two path
-   drivers). Further collapse into a single class with a generic loader hook
-   is optional follow-up, not required for P0~P2.
-4. **Docs / status hygiene**: update module-level JSDoc and any published API
+3. **Docs / status hygiene**: update module-level JSDoc and any published API
    inventory JSONs for the new delegated classes; re-run the full web/WASM
    regression profiles on a GPU host before merging.
-5. **Commit hygiene**: generated glue `lightusd_tydra{,_64}.js` is tracked in
+4. **Commit hygiene**: generated glue `lightusd_tydra{,_64}.js` is tracked in
    source (matching the existing glue files); `.wasm` binaries stay ignored.
    Confirm nothing unrelated is staged before merge.

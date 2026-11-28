@@ -106,6 +106,11 @@ export class TextureLoadingManager {
     this.releaseAdapters(adapters);
   }
 
+  // Path-specific queue/decode hooks. Both call sites use this one class;
+  // only the driver differs, so there is no second manager implementation.
+  queueTexture(...args) {
+    return this.driver.queue(this, ...args);
+  }
   // Overridable by callers/tests; the default dispatches to the driver.
   loadTexture(task, options) {
     return this.driver.load(this, task, options);
