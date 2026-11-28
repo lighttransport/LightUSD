@@ -605,3 +605,9 @@ old-vs-new; `tests/tydra/diff_harness.*` reports line differences.
   scratch after the prior build directory was cleared; CPU ctest subset,
   pytest, Lean and golden/vector diffs pass. GPU tests intentionally skipped
   per user request.
+- **Rational interpolation / normalization and morph-skin linearity**:
+  new `Tydra/RatInterp.lean` proves `rat_norm_unit` (rational squared norm
+  divided by itself is 1) and `lerpR_zero` / `lerpR_one` (exact rational lerp
+  endpoints). `Tydra/SkinWeights.lean` proves `blendZ_morph` (morph offsets and
+  skinning commute). Vectors `skin_morph_skin` replay the latter; reflection
+  gate now 94. CPU ctest subset, pytest, Lean and golden/vector diffs pass.
