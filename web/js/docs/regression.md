@@ -270,7 +270,7 @@ that writes elsewhere (for example a CMake cache with
 leaves stale modules behind and the parity suites fail against the old glue
 instead of the current source. After such a build, copy the generated
 `lightusd.*`, `lightusd_64.*` and the
-`lightusd_{exr,validator,geometry,raytrace,mcp}[_64].*` feature modules into
+`lightusd_{exr,validator,geometry,raytrace,tydra,mcp}[_64].*` feature modules into
 `web/js/src/lightusd/`, or re-run the preparation script above.
 
 The memory64 modules require Node 23 or newer
@@ -429,8 +429,8 @@ for build options and the browser API. Legacy validation parity remains covered
 separately by `core-validation-parity.test.mjs`.
 ## Independent core feature modules
 
-Build `lightusd_wasm_distribution` to produce the main core module plus geometry,
-raytrace, validator and EXR, for each required pointer width. These are separate
+Build `lightusd_core_distribution` to produce the main core module plus geometry,
+raytrace, validator, EXR and Tydra, for each required pointer width. These are separate
 WASM heaps. Feature consumers use `await module.loadFeature(name)` and call the
 returned object. See [the packaging documentation](../../npm/README.md) for the
 API migration and custom module locations.
@@ -441,7 +441,7 @@ Run with `LIGHTUSD_WASM64=1` for memory64.
 and module Workers. Both are registered in the regression runner. Coverage
 includes all ABI metadata mismatches, failed-load retry, promise deduplication,
 independent heaps, core-to-feature array transfers, subdivision, simplification,
-ray hits, validation and EXR encoding/decoding. No external models are needed.
+ray hits, validation, EXR encoding/decoding and the Tydra-owned render API. No external models are needed.
 
 ## USD-WG corpus parsing
 
