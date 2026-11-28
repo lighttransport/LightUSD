@@ -1843,8 +1843,12 @@ uint8_t* DiffJSON(const lightusd_wasm_diff_options* options,
 void* CreateObject(uint32_t kind) {
   switch (kind) {
     case 1: return new (std::nothrow) USDZConverterNative;
+#ifndef LIGHTUSD_WASM_CORE_ONLY
+    // Render/flatten objects are created in the Tydra feature module, whose
+    // heap owns them. The core module only serves converter/asset/layer kinds.
     case 3: return new (std::nothrow) FlattenSession;
     case 4: return new (std::nothrow) RenderStream;
+#endif
     case 5: return new (std::nothrow) AssetStore;
     case 6: return new (std::nothrow) LayerDocument;
     default: return nullptr;
@@ -1853,8 +1857,10 @@ void* CreateObject(uint32_t kind) {
 void DestroyObject(uint32_t kind, void* object) {
   switch (kind) {
     case 1: delete static_cast<USDZConverterNative*>(object); return;
+#ifndef LIGHTUSD_WASM_CORE_ONLY
     case 3: delete static_cast<FlattenSession*>(object); return;
     case 4: delete static_cast<RenderStream*>(object); return;
+#endif
     case 5: delete static_cast<AssetStore*>(object); return;
     case 6: delete static_cast<LayerDocument*>(object); return;
     default: return;
