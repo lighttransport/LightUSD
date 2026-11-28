@@ -58,7 +58,8 @@ still open. The work is **not ready to merge** yet.
    tests were moved from `module` to the tydra module and buffer views now use
    `stream.__lightusdModule.HEAPU8`. A shared helper
    (`web/js/tests/helpers/tydra-heap.mjs`) now provides `loadTydra`,
-   `renderHeap` and `stageBytes`, and the main migrated tests use it. Further
+   `renderHeap` and `stageBytes`, the main migrated tests use it, and
+   `tydra-heap-helper.test.mjs` pins its contract on both pointer widths. Further
    tests added in future should use the helper rather than reaching into the
    core heap for render buffers.
 2. **Browser GPU gate.** `core-materialx-demos.test.mjs` cannot run on this

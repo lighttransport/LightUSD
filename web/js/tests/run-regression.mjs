@@ -52,6 +52,7 @@ const NODE_TESTS = [
   ['three.js mesh batching', 'tests/mesh-batching.test.mjs'],
   ['canonical texture cache keys', 'tests/texture-cache-keys.test.mjs'],
   ['canonical texture loading manager', 'tests/texture-loading-manager.test.mjs'],
+  ['shared tydra heap helper', 'tests/tydra-heap-helper.test.mjs'],
   ['core C dispatch', 'tests/core-c-dispatch.test.mjs'],
   ['core mesh budget cache', 'tests/core-mesh-budget-cache.test.mjs'],
   ['core binding copy contracts', 'tests/core-binding-copy-contracts.test.mjs'],
