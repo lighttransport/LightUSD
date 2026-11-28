@@ -30,6 +30,13 @@ still open. The work is **not ready to merge** yet.
 - **`MeshBatching`** exported from the npm package and covered by tests.
 - **Three-free `lightusd/core` entry**: `web/npm/core.js`, verified by a smoke
   fixture with no `three` installed.
+- **True C++ ownership split**: render/flatten C exports moved from
+  `binding-core-api.cc` into `binding-core-api-render.cc`; the shared handle
+  table lives in `binding-core-slots.hh` so handles created by
+  `lightusd_wasm_create` are visible to both TUs in a module. Core's object
+  factory excludes render/flatten kinds via `LIGHTUSD_WASM_CORE_ONLY`;
+  `lightusd.js` exports no `_lightusd_wasm_render_*` / `_flatten_*` symbols
+  (tydra exports all of them).
 - **CMake**: `web/cmake/LightUSDWasm.cmake` helper with `EXCLUDE_FROM_ALL`,
   shared binding source lists for core and tydra, and correct `LINK_DEPENDS`
   for every post-JS file.
@@ -47,28 +54,22 @@ still open. The work is **not ready to merge** yet.
 
 ## Remaining items
 
-1. **True C++ ownership split.** Core still *compiles* the render binding TUs
-   and `binding-core-api.cc` (154 `RenderStream` references). Removing them
-   from the core target fails to link because the object-dispatch TU is
-   shared. The public JS API is delegated, but the C++ code is still duplicated
-   in both modules. Needs an internal split of `binding-core-api.cc` /
-   `binding-core.cc` / `binding-core-scene.cc` into render and non-render TUs.
-2. **Test-hook migration hardening.** C-level hooks in several tests were
+1. **Test-hook migration hardening.** C-level hooks in several tests were
    moved from `module` to the tydra module and buffer views now use
    `stream.__lightusdModule.HEAPU8`. This works but is scattered; a shared
    test helper would be cleaner, and any new render test must use the feature
    heap explicitly.
-3. **Browser GPU gate.** `core-materialx-demos.test.mjs` cannot run on this
+2. **Browser GPU gate.** `core-materialx-demos.test.mjs` cannot run on this
    headless host: Vulkan/SwiftShader flags give WebGL1 only (three.js r185
    needs WebGL2), and flag sets that give WebGL2 expose no WebGPU adapter.
    Evidence is recorded in `web/js/docs/regression.md`. Needs a GPU-backed
    run on a developer machine.
-4. **Two TextureLoadingManager subclasses remain** (one base, two path
+3. **Two TextureLoadingManager subclasses remain** (one base, two path
    drivers). Further collapse into a single class with a generic loader hook
    is optional follow-up, not required for P0~P2.
-5. **Docs / status hygiene**: update module-level JSDoc and any published API
+4. **Docs / status hygiene**: update module-level JSDoc and any published API
    inventory JSONs for the new delegated classes; re-run the full web/WASM
    regression profiles on a GPU host before merging.
-6. **Commit hygiene**: generated glue `lightusd_tydra{,_64}.js` is tracked in
+5. **Commit hygiene**: generated glue `lightusd_tydra{,_64}.js` is tracked in
    source (matching the existing glue files); `.wasm` binaries stay ignored.
    Confirm nothing unrelated is staged before merge.

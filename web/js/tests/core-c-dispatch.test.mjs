@@ -411,7 +411,7 @@ assert.equal(coreAssets.deleteAsset('raw-pointer.bin'), true);
 const rawGuardHandle = tydra['_lightusd_wasm_create'](5) >>> 0;
 assert.ok(rawGuardHandle);
 const invalidRawHeapPointer = typeof rawAssetPointer === 'bigint'
-  ? BigInt(module.HEAPU8.byteLength - 1) : module.HEAPU8.byteLength - 1;
+  ? BigInt(tydra.HEAPU8.byteLength - 1) : tydra.HEAPU8.byteLength - 1;
 assert.equal(tydra['_lightusd_wasm_asset_store_set_raw'](
   rawGuardHandle, typeof invalidRawHeapPointer === 'bigint' ? 0n : 0,
   0, invalidRawHeapPointer, 4), -1,

@@ -325,12 +325,13 @@ binding-udim.cc binding-core-udim.cc
     binding-core-render-material-key.cc
     binding-core-render-material.cc
     binding-core-render-merge.cc
-    binding-core-render-material-output.cc)
+    binding-core-render-material-output.cc
+    binding-core-api-render.cc)
 
-  # The C exports are retained in core only so the shared object-dispatch TU
-  # links; the render JS API is exposed exclusively by the Tydra feature.
-  add_executable(lightusd_core_wasm
-    ${LIGHTUSD_CORE_BINDING_SOURCES} ${LIGHTUSD_RENDER_BINDING_SOURCES})
+  # Render/flatten C exports live only in the Tydra feature; core keeps the
+  # non-render object dispatch (converter, assets, layers, diff).
+  add_executable(lightusd_core_wasm ${LIGHTUSD_CORE_BINDING_SOURCES})
+  target_compile_definitions(lightusd_core_wasm PRIVATE LIGHTUSD_WASM_CORE_ONLY=1)
   set_source_files_properties(${PROJECT_SOURCE_DIR}/../src/image-writer.cc PROPERTIES
     COMPILE_DEFINITIONS "LIGHTUSD_NO_STB_IMAGE_WRITE_IMPLEMENTATION=1")
   target_sources(lightusd_core_wasm PRIVATE binding-exr-bridge.cc)
