@@ -133,6 +133,3 @@ const nativeTextureDriver = {
 export function TextureLoadingManager() {
   return new BaseTextureLoadingManager(nativeTextureDriver);
 }
-
-
-
