@@ -121,6 +121,7 @@ def main : IO Unit := do
   emit "  {\"kind\":\"skin_blend_translate\",\"indices\":[0,1,2],\"weights\":[1,3,2],\"point\":[1,2],\"translation\":[4,-1]},"
   emit "  {\"kind\":\"skin_blend_sum\",\"weights\":[1,3,2],\"points\":[[1,2],[3,-1],[-2,4]]},"
   emit "  {\"kind\":\"material_range_flat\",\"ranges\":[[0,2],[2,3]],\"expected\":[0,1,2,3,4]},"
+  emit "  {\"kind\":\"skin_morph_skin\",\"weights\":[1,3,2],\"point\":[1,2],\"offsets\":[[3,-1],[-2,4]]},"
   emit "  {\"kind\":\"normal_fallback\",\"expected\":[0,1,0]}"
   emit "]"
   emit ")TYDRA\";"

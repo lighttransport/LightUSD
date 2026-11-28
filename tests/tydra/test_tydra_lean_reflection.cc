@@ -13,7 +13,7 @@ int main() {
     assert(e.invariant && e.invariant[0]);
     ++checked;
   }
-  assert(checked >= 89);
+  assert(checked >= 94);
   std::cout << "test_tydra_lean_reflection OK (" << checked << " entries)\n";
   return 0;
 }

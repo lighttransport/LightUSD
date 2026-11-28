@@ -237,3 +237,18 @@ theorem blendZ_sum (ws : List Int) (ps : List (Int × Int)) :
 #print axioms blendZ_sum
 
 end Tydra
+
+namespace Tydra
+
+/-- Morph-then-skin linearity: blending a rest point plus a sum of morph
+    offsets equals the skinned rest point plus the sum of the skinned offsets. -/
+theorem blendZ_morph (ws : List Int) (p : Int × Int)
+    (offsets : List (Int × Int)) :
+    blendZ ws (p.1 + (ptSum offsets).1, p.2 + (ptSum offsets).2) =
+      ((blendZ ws p).1 + (ptSum (offsets.map fun o => blendZ ws o)).1,
+       (blendZ ws p).2 + (ptSum (offsets.map fun o => blendZ ws o)).2) := by
+  rw [blendZ_add, blendZ_sum]
+
+#print axioms blendZ_morph
+
+end Tydra

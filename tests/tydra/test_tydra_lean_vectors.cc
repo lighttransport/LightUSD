@@ -781,6 +781,19 @@ int main() {
       for(const auto& r : ranges)
         for(int i=0;i<r[1];++i) out.push_back(r[0]+i);
       assert(out==e);
+    } else if (kind == "skin_morph_skin") {
+      auto ws=j.at("weights").get<std::vector<double>>();
+      auto p=j.at("point").get<std::vector<double>>();
+      auto os=j.at("offsets").get<std::vector<std::vector<double>>>();
+      double sumo[2]={0,0},bp[2]={0,0},bsumo[2]={0,0},bos[2]={0,0};
+      for(const auto& o : os){sumo[0]+=o[0];sumo[1]+=o[1];}
+      for(double w : ws){
+        bp[0]+=w*p[0];bp[1]+=w*p[1];
+        bsumo[0]+=w*(p[0]+sumo[0]);bsumo[1]+=w*(p[1]+sumo[1]);
+        for(const auto& o : os){bos[0]+=w*o[0];bos[1]+=w*o[1];}
+      }
+      assert(std::fabs(bsumo[0]-(bp[0]+bos[0]))<1e-12);
+      assert(std::fabs(bsumo[1]-(bp[1]+bos[1]))<1e-12);
     } else if (kind == "primvar_expand_indexed") {
       std::vector<float> data=j.at("data").get<std::vector<float>>();
       std::vector<int32_t> idx=j.at("indices").get<std::vector<int32_t>>();

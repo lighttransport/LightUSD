@@ -39,3 +39,5 @@ import Tydra.SkinWeights
 import Tydra.Interpolation
 
 import Tydra.DualQuat
+
+import Tydra.RatInterp
