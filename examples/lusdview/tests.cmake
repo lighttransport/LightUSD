@@ -495,6 +495,21 @@ if(UNIX AND NOT APPLE AND TARGET lusdview)
     set_tests_properties(lusdview-rt-blas-refit PROPERTIES
                          SKIP_RETURN_CODE 77 TIMEOUT 420)
 
+    # Genuine GPU vs CPU prototype-BVH scene parity: the Vulkan compute-BVH
+    # fallback (canonicalized HostScene BLAS/TLAS upload) and the LightRT CPU
+    # tracer must trace the same triangle count, with non-empty silhouettes.
+    add_test(
+      NAME lusdview-gpu-cpu-bvh-parity
+      COMMAND ${LUSDR_PYTHON}
+              ${PROJECT_SOURCE_DIR}/tests/lusdview/check-gpu-cpu-bvh-parity.py
+              "$<TARGET_FILE:lusdview>"
+              "${PROJECT_SOURCE_DIR}/tests/usda"
+              "${CMAKE_BINARY_DIR}/Testing/lusdview-gpu-cpu-bvh-parity"
+      )
+    set_tests_properties(lusdview-gpu-cpu-bvh-parity PROPERTIES
+                         SKIP_RETURN_CODE 77 TIMEOUT 300
+                         LABELS "lusdview;gpu;vulkan")
+
     # A non-instanced blendshaped mesh must morph: the static batch path used to
     # build no morph channels at all, so it rendered its rest shape forever.
     add_test(

@@ -10,6 +10,8 @@
 #include "fast-mikktspace.hh"
 #include "mikktspace-tangent.hh"
 #include "tangent-quantize.hh"
+#include "kernel/tangents.hh"
+#include "kernel/corner-tangents.hh"
 
 #include <algorithm>
 #include <cmath>
@@ -79,79 +81,21 @@ bool RenderSceneConverter::Impl::ComputeVertexTangents(RenderMesh* mesh) {
     return false;
   }
 
-  std::vector<float> tan(np * 3, 0.0f);
-  std::vector<float> bit(np * 3, 0.0f);
   const size_t ntris = mesh->triangulated_indices.size() / 3;
   if (config_.mesh.tangent_method == MeshConfig::TangentComputationMethod::Lengyel &&
       vertex_normals && vertex_uvs) {
-  for (size_t t = 0; t < ntris; ++t) {
-    const uint32_t i0 = mesh->triangulated_indices[t * 3 + 0];
-    const uint32_t i1 = mesh->triangulated_indices[t * 3 + 1];
-    const uint32_t i2 = mesh->triangulated_indices[t * 3 + 2];
-    if (i0 >= np || i1 >= np || i2 >= np) continue;
-    // Copy out, never `&chunked[i]` + offset: an xyz/uv run straddles the
-    // chunk boundary (see ChunkedArray::read_n).
-    float p0[3], p1[3], p2[3], u0[2], u1[2], u2[2];
-    mesh->points.read3(i0 * 3, p0);
-    mesh->points.read3(i1 * 3, p1);
-    mesh->points.read3(i2 * 3, p2);
-    mesh->texcoords_0.read2(i0 * 2, u0);
-    mesh->texcoords_0.read2(i1 * 2, u1);
-    mesh->texcoords_0.read2(i2 * 2, u2);
-    const float e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
-    const float e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
-    const float du1 = u1[0] - u0[0], dv1 = u1[1] - u0[1];
-    const float du2 = u2[0] - u0[0], dv2 = u2[1] - u0[1];
-    const float det = du1 * dv2 - du2 * dv1;
-    const float r = (std::fabs(det) > 1e-12f) ? 1.0f / det : 0.0f;
-    const float sdir[3] = {(dv2 * e1[0] - dv1 * e2[0]) * r,
-                           (dv2 * e1[1] - dv1 * e2[1]) * r,
-                           (dv2 * e1[2] - dv1 * e2[2]) * r};
-    const float tdir[3] = {(du1 * e2[0] - du2 * e1[0]) * r,
-                           (du1 * e2[1] - du2 * e1[1]) * r,
-                           (du1 * e2[2] - du2 * e1[2]) * r};
-    for (uint32_t vi : {i0, i1, i2}) {
-      tan[vi * 3 + 0] += sdir[0];
-      tan[vi * 3 + 1] += sdir[1];
-      tan[vi * 3 + 2] += sdir[2];
-      bit[vi * 3 + 0] += tdir[0];
-      bit[vi * 3 + 1] += tdir[1];
-      bit[vi * 3 + 2] += tdir[2];
-    }
-  }
-
-  std::vector<float> out_tan(np * 4, 0.0f);
-  for (size_t v = 0; v < np; ++v) {
-    float n[3];
-    mesh->normals.read3(v * 3, n);
-    const float* tv = &tan[v * 3];
-    // Gram-Schmidt orthogonalize t against n.
-    const float ndt = n[0] * tv[0] + n[1] * tv[1] + n[2] * tv[2];
-    float tx = tv[0] - n[0] * ndt;
-    float ty = tv[1] - n[1] * ndt;
-    float tz = tv[2] - n[2] * ndt;
-    const float len = std::sqrt(tx * tx + ty * ty + tz * tz);
-    if (len > 1e-12f) {
-      tx /= len; ty /= len; tz /= len;
-    } else {
-      tx = 1.0f; ty = 0.0f; tz = 0.0f;
-    }
-    // Handedness: sign of dot(cross(n, t), bitangent).
-    const float* bv = &bit[v * 3];
-    const float cx = n[1] * tz - n[2] * ty;
-    const float cy = n[2] * tx - n[0] * tz;
-    const float cz = n[0] * ty - n[1] * tx;
-    const float w = (cx * bv[0] + cy * bv[1] + cz * bv[2]) < 0.0f ? -1.0f : 1.0f;
-    out_tan[v * 4 + 0] = tx;
-    out_tan[v * 4 + 1] = ty;
-    out_tan[v * 4 + 2] = tz;
-    out_tan[v * 4 + 3] = w;
-  }
-  mesh->tangents.clear();
-  mesh->tangents.append_exact(out_tan.data(), out_tan.size());
-  mesh->tangents_interp = Interpolation::Vertex;
-  mesh->tangents_triangulated = false;
-  return true;
+    kernel::TangentInput in;
+    in.points = mesh->points.flatten();
+    in.normals = mesh->normals.flatten();
+    in.texcoords_0 = mesh->texcoords_0.flatten();
+    in.triangulated_indices = mesh->triangulated_indices.flatten();
+    kernel::TangentResult result = kernel::ComputeVertexTangentsLengyel(in);
+    if (!result.ok) return false;
+    mesh->tangents.clear();
+    mesh->tangents.append_exact(result.tangents.data(), result.tangents.size());
+    mesh->tangents_interp = Interpolation::Vertex;
+    mesh->tangents_triangulated = false;
+    return true;
   }
 
   std::vector<value::float3> fv_positions(tri_corner_count);
@@ -201,75 +145,31 @@ bool RenderSceneConverter::Impl::ComputeVertexTangents(RenderMesh* mesh) {
     fv_uvs[c] = {mesh->texcoords_0[uv2 + 0], mesh->texcoords_0[uv2 + 1]};
   }
 
-  std::vector<value::float3> fv_tangents;
-  std::vector<value::float3> fv_binormals;
-  std::string tangent_error;
-  bool tangent_ok = false;
-
+  kernel::CornerTangentInput tangent_input;
+  tangent_input.positions = std::move(fv_positions);
+  tangent_input.normals = std::move(fv_normals);
+  tangent_input.texcoords = std::move(fv_uvs);
+  tangent_input.face_vertex_counts = std::move(tri_counts);
+  kernel::CornerTangentMethod method = kernel::CornerTangentMethod::Hybrid;
   switch (config_.mesh.tangent_method) {
     case MeshConfig::TangentComputationMethod::MikkTSpace:
-      tangent_ok = ::lightusd::tydra::ComputeTangentsMikkTSpace(
-          fv_positions, fv_normals, fv_uvs, tri_counts, &fv_tangents,
-          &fv_binormals, &tangent_error);
-      break;
+      method = kernel::CornerTangentMethod::MikkTSpace; break;
     case MeshConfig::TangentComputationMethod::FastMikkTSpace:
-      tangent_ok = ::lightusd::tydra::fast_mikkt::ComputeTangentsFastMikkTSpace(
-          fv_positions, fv_normals, fv_uvs, tri_counts, &fv_tangents,
-          &fv_binormals, &tangent_error);
-      break;
-    case MeshConfig::TangentComputationMethod::Hybrid: {
-      ::lightusd::tydra::fast_mikkt::HybridStats stats = {};
-      tangent_ok = ::lightusd::tydra::fast_mikkt::ComputeTangentsHybrid(
-          fv_positions, fv_normals, fv_uvs, tri_counts, &fv_tangents,
-          &fv_binormals, &stats, &tangent_error);
-      break;
-    }
+      method = kernel::CornerTangentMethod::FastMikkTSpace; break;
+    case MeshConfig::TangentComputationMethod::Hybrid:
     case MeshConfig::TangentComputationMethod::Lengyel:
-      // Face-varying Lengyel is intentionally not duplicated here; Hybrid is
-      // the O(n) seam-aware fallback for non-vertex data.
-      tangent_ok = ::lightusd::tydra::fast_mikkt::ComputeTangentsHybrid(
-          fv_positions, fv_normals, fv_uvs, tri_counts, &fv_tangents,
-          &fv_binormals, nullptr, &tangent_error);
-      break;
+      method = kernel::CornerTangentMethod::Hybrid; break;
   }
-
-  if (!tangent_ok || fv_tangents.size() != tri_corner_count ||
-      fv_binormals.size() != tri_corner_count) {
-    if (!tangent_error.empty()) {
+  kernel::CornerTangentResult tangent_result =
+      kernel::ComputeCornerTangents(tangent_input, method);
+  if (!tangent_result.ok) {
+    if (!tangent_result.error.empty()) {
       AddWarning("Tangent computation failed for mesh '" +
-                          mesh->prim_path + "': " + tangent_error);
+                 mesh->prim_path + "': " + tangent_result.error);
     }
     return false;
   }
-
-  // Positions, UVs and the face-size list are dead once the tangent call
-  // returns; release them BEFORE allocating fv_out so the two do not stack
-  // (24 B/corner, i.e. ~720 MB on a 30M-corner mesh).
-  { std::vector<value::float3>().swap(fv_positions); }
-  { std::vector<value::float2>().swap(fv_uvs); }
-  { std::vector<uint32_t>().swap(tri_counts); }
-
-  std::vector<float> fv_out(tri_corner_count * 4, 0.0f);
-  for (size_t i = 0; i < tri_corner_count; ++i) {
-    const value::float3& n = fv_normals[i];
-    const value::float3& t = fv_tangents[i];
-    const value::float3& b = fv_binormals[i];
-    const float cx = n[1] * t[2] - n[2] * t[1];
-    const float cy = n[2] * t[0] - n[0] * t[2];
-    const float cz = n[0] * t[1] - n[1] * t[0];
-    const float sign =
-        (cx * b[0] + cy * b[1] + cz * b[2]) < 0.0f ? -1.0f : 1.0f;
-    fv_out[i * 4 + 0] = t[0];
-    fv_out[i * 4 + 1] = t[1];
-    fv_out[i * 4 + 2] = t[2];
-    fv_out[i * 4 + 3] = sign;
-  }
-
-  // Same again: normals/tangents/binormals are consumed by the loop above and
-  // must not stay resident alongside vertex_out below (36 B/corner).
-  { std::vector<value::float3>().swap(fv_normals); }
-  { std::vector<value::float3>().swap(fv_tangents); }
-  { std::vector<value::float3>().swap(fv_binormals); }
+  std::vector<float> fv_out = std::move(tangent_result.tangents4);
 
   if (vertex_normals && vertex_uvs) {
     std::vector<float> vertex_out(np * 4, 0.0f);

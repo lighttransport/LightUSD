@@ -342,7 +342,17 @@ bool HipRayTracer::build(const DrawScene& scene, size_t maxTris,
                       textureBudgetBytes_, nullptr, purposeVisibleMask)) {
     if (err) *err = "HIP: " + *err;
     retained_.reset();
+    refitMap_ = RefitMap{};
     return false;
+  }
+  {
+    std::string canon_err;
+    if (!CanonicalizeHostSoA(&hs, &canon_err)) {
+      if (err) *err = "HIP: canonical HostScene: " + canon_err;
+      retained_.reset();
+      refitMap_ = RefitMap{};
+      return false;
+    }
   }
   truncated_ = hs.truncated;
   triCount_ = hs.triCount;

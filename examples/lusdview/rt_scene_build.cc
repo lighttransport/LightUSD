@@ -1433,6 +1433,291 @@ std::vector<DrawMeshCPU> BuildNonMeshRtProxyMeshes(const DrawScene& scene,
   return proxies;
 }
 
+bool BuildPrototypeRtBvh(
+    const lightusd::tydra::HostPrototypeMesh& proto, uint32_t first_tri,
+    std::vector<Node>* nodes,
+    std::vector<lightusd::tydra::kernel::Triangle>* triangles_out,
+    std::vector<int>* leaf_order, int* root) {
+  if (!nodes || !triangles_out || !leaf_order || !root ||
+      !proto.bvh.valid || proto.bvh.nodes.empty())
+    return false;
+  nodes->clear();
+  nodes->reserve(proto.bvh.nodes.size());
+  for (const lightusd::tydra::kernel::BvhNode& src : proto.bvh.nodes) {
+    Node dst{};
+    for (int k = 0; k < 3; ++k) {
+      dst.bmin[k] = src.bounds.bmin[k];
+      dst.bmax[k] = src.bounds.bmax[k];
+    }
+    if (src.leaf()) {
+      dst.left = static_cast<int>(first_tri + src.start);
+      dst.count = static_cast<int>(src.count);
+    } else {
+      dst.left = static_cast<int>(src.left);
+      dst.right = static_cast<int>(src.right);
+      dst.count = 0;
+    }
+    nodes->push_back(dst);
+  }
+  triangles_out->clear();
+  triangles_out->reserve(proto.bvh.order.size());
+  leaf_order->clear();
+  leaf_order->reserve(proto.bvh.order.size());
+  for (uint32_t tri : proto.bvh.order) {
+    if (tri >= proto.triangles.size()) return false;
+    triangles_out->push_back(proto.triangles[tri]);
+    leaf_order->push_back(static_cast<int>(tri));
+  }
+  *root = 0;
+  return true;
+}
+
+bool CanonicalizeHostSoA(HostScene* hs, std::string* err) {
+  if (!hs || hs->canonical.prototypes.size() != hs->prototypes.size()) {
+    if (err) *err = "canonical prototypes missing";
+    return false;
+  }
+  std::vector<float> outTris, outNrms, outCols, outUv, outUv1;
+  std::vector<int> outMat, outBackMat, outFace;
+  std::vector<uint8_t> outEmask;
+  std::vector<float> outTan, outBin, outInfl, outDomw;
+  std::vector<int> outDomj;
+  std::vector<Node> outBlas;
+  std::vector<int> newRoots(hs->prototypes.size(), -1);
+  for (size_t p = 0; p < hs->prototypes.size(); ++p) {
+    const HostPrototype& hp = hs->prototypes[p];
+    const lightusd::tydra::HostPrototypeMesh& proto = hs->canonical.prototypes[p];
+    std::vector<Node> nodes;
+    std::vector<lightusd::tydra::kernel::Triangle> tris;
+    std::vector<int> order;
+    int root = -1;
+    if (!BuildPrototypeRtBvh(proto, static_cast<uint32_t>(hp.triOffset), &nodes,
+                             &tris, &order, &root))
+      { if (err) *err = "adapter failed"; return false; }
+    const size_t nodeOff = outBlas.size();
+    for (Node n : nodes) {
+      if (n.count == 0) { n.left += static_cast<int>(nodeOff); n.right += static_cast<int>(nodeOff); }
+      outBlas.push_back(n);
+    }
+    newRoots[p] = static_cast<int>(nodeOff + root);
+    if (hs->canonical_leaf_order.size() <= p) hs->canonical_leaf_order.resize(p + 1);
+    hs->canonical_leaf_order[p].assign(order.begin(), order.end());
+    const size_t base = hp.triOffset;
+    const size_t n = hp.triCount;
+    for (int t : order) {
+      if (t < 0 || static_cast<size_t>(t) >= n) { if (err) *err = "leaf order OOB"; return false; }
+      const size_t s = base + static_cast<size_t>(t);
+      outTris.insert(outTris.end(), &hs->tris[s * 9], &hs->tris[s * 9 + 9]);
+      if (hs->nrms.size() >= (s + 1) * 9)
+        outNrms.insert(outNrms.end(), &hs->nrms[s * 9], &hs->nrms[s * 9 + 9]);
+      if (hs->cols.size() >= (s + 1) * 12)
+        outCols.insert(outCols.end(), &hs->cols[s * 12], &hs->cols[s * 12 + 12]);
+      if (hs->uv.size() >= (s + 1) * 6)
+        outUv.insert(outUv.end(), &hs->uv[s * 6], &hs->uv[s * 6 + 6]);
+      if (hs->uv1.size() >= (s + 1) * 6)
+        outUv1.insert(outUv1.end(), &hs->uv1[s * 6], &hs->uv1[s * 6 + 6]);
+      outMat.push_back(hs->mat[s]);
+      if (!hs->backMat.empty()) outBackMat.push_back(hs->backMat[s]);
+      if (hs->face.size() > s) outFace.push_back(hs->face[s]);
+      if (hs->emask.size() > s) outEmask.push_back(hs->emask[s]);
+      if (hs->tan.size() >= (s + 1) * 9)
+        outTan.insert(outTan.end(), &hs->tan[s * 9], &hs->tan[s * 9 + 9]);
+      if (hs->bin.size() >= (s + 1) * 9)
+        outBin.insert(outBin.end(), &hs->bin[s * 9], &hs->bin[s * 9 + 9]);
+      if (hs->infl.size() >= (s + 1) * 3)
+        outInfl.insert(outInfl.end(), &hs->infl[s * 3], &hs->infl[s * 3 + 3]);
+      if (hs->domw.size() >= (s + 1) * 3)
+        outDomw.insert(outDomw.end(), &hs->domw[s * 3], &hs->domw[s * 3 + 3]);
+      if (hs->domj.size() > s) outDomj.push_back(hs->domj[s]);
+    }
+  }
+  // Geomprop streams are per-triangle-corner.
+  std::vector<HostGeomProp> outGeomProps;
+  outGeomProps.reserve(hs->geomProps.size());
+  for (const HostGeomProp& prop : hs->geomProps) {
+    HostGeomProp dst = prop;
+    dst.values.clear();
+    const size_t comps = prop.components;
+    if (prop.values.size() == hs->triCount * 3u * comps) {
+      dst.values.reserve(prop.values.size());
+      for (size_t p = 0; p < hs->prototypes.size(); ++p) {
+        const HostPrototype& hp = hs->prototypes[p];
+        const size_t base = hp.triOffset;
+        std::vector<Node> nodes; std::vector<lightusd::tydra::kernel::Triangle> tris;
+        std::vector<int> order; int root = -1;
+        if (!BuildPrototypeRtBvh(hs->canonical.prototypes[p],
+                                 static_cast<uint32_t>(base), &nodes, &tris,
+                                 &order, &root)) { if (err) *err = "adapter failed"; return false; }
+        for (int t : order) {
+          const size_t s = base + static_cast<size_t>(t);
+          dst.values.insert(dst.values.end(), &prop.values[s * 3 * comps],
+                            &prop.values[(s + 1) * 3 * comps]);
+        }
+      }
+    }
+    outGeomProps.push_back(std::move(dst));
+  }
+
+  hs->tris = std::move(outTris);
+  hs->nrms = std::move(outNrms);
+  hs->cols = std::move(outCols);
+  hs->uv = std::move(outUv);
+  hs->uv1 = std::move(outUv1);
+  hs->mat = std::move(outMat);
+  hs->backMat = std::move(outBackMat);
+  hs->face = std::move(outFace);
+  hs->emask = std::move(outEmask);
+  hs->tan = std::move(outTan);
+  hs->bin = std::move(outBin);
+  hs->infl = std::move(outInfl);
+  hs->domw = std::move(outDomw);
+  hs->domj = std::move(outDomj);
+  hs->geomProps = std::move(outGeomProps);
+  hs->blas = std::move(outBlas);
+  for (size_t i = 0; i < hs->instances.size() && i < hs->instancePrototype.size(); ++i) {
+    const uint32_t p = hs->instancePrototype[i];
+    if (p < newRoots.size()) hs->instances[i].blasRoot = newRoots[p];
+  }
+  // Rebuild TLAS over the new BLAS roots.
+  std::vector<float> aabb(hs->instances.size() * 6), cent(hs->instances.size() * 3);
+  for (size_t i = 0; i < hs->instances.size(); ++i) {
+    const Inst& in = hs->instances[i];
+    float wlo[3], whi[3];
+    if (in.blasRoot < 0 || static_cast<size_t>(in.blasRoot) >= hs->blas.size())
+      { if (err) *err = "invalid BLAS root"; return false; }
+    const Node& root = hs->blas[static_cast<size_t>(in.blasRoot)];
+    O2WAabb(in.o2w, root.bmin, root.bmax, wlo, whi);
+    for (int k = 0; k < 3; ++k) {
+      aabb[i * 6 + k] = wlo[k]; aabb[i * 6 + 3 + k] = whi[k];
+      cent[i * 3 + k] = 0.5f * (wlo[k] + whi[k]);
+    }
+  }
+  std::vector<int> tlasIdx(hs->instances.size());
+  for (size_t i = 0; i < tlasIdx.size(); ++i) tlasIdx[i] = static_cast<int>(i);
+  hs->tlas = BuildTlas(tlasIdx, static_cast<int>(hs->instances.size()), cent, aabb);
+  hs->blasNodeCount = hs->blas.size();
+  hs->tlasNodeCount = hs->tlas.size();
+  return true;
+}
+
+bool BuildPortableHostSceneFromDrawScene(const DrawScene& scene,
+                                         PortableHostScene* out,
+                                         std::string* err) {
+  if (!out) { if (err) *err = "null output"; return false; }
+  out->triangles.clear();
+  out->instances.clear();
+  out->bvh = lightusd::tydra::kernel::Bvh{};
+  out->source_mesh_count = scene.meshes.size();
+  for (const DrawMeshCPU& mesh : scene.meshes) {
+    if (mesh.indices.size() % 3 != 0) {
+      if (err) *err = "mesh index count is not triangles";
+      return false;
+    }
+    const float* W = mesh.world;
+    const bool identity =
+        W[0] == 1.0f && W[1] == 0.0f && W[2] == 0.0f &&
+        W[4] == 0.0f && W[5] == 1.0f && W[6] == 0.0f &&
+        W[8] == 0.0f && W[9] == 0.0f && W[10] == 1.0f &&
+        W[12] == 0.0f && W[13] == 0.0f && W[14] == 0.0f;
+    int material_id = mesh.submeshes.empty() ? -1
+                                              : mesh.submeshes.front().materialId;
+    for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+      lightusd::tydra::kernel::Triangle tri;
+      for (int k = 0; k < 3; ++k) {
+        const uint32_t vi = mesh.indices[t + k];
+        if (vi >= mesh.vertices.size()) {
+          if (err) *err = "mesh index out of range";
+          return false;
+        }
+        const DrawVertex& v = mesh.vertices[vi];
+        float p[3];
+        if (identity) {
+          p[0] = v.px; p[1] = v.py; p[2] = v.pz;
+        } else {
+          p[0] = W[0]*v.px + W[4]*v.py + W[8]*v.pz + W[12];
+          p[1] = W[1]*v.px + W[5]*v.py + W[9]*v.pz + W[13];
+          p[2] = W[2]*v.px + W[6]*v.py + W[10]*v.pz + W[14];
+        }
+        if (k == 0) { tri.v0[0]=p[0]; tri.v0[1]=p[1]; tri.v0[2]=p[2]; }
+        if (k == 1) { tri.v1[0]=p[0]; tri.v1[1]=p[1]; tri.v1[2]=p[2]; }
+        if (k == 2) { tri.v2[0]=p[0]; tri.v2[1]=p[1]; tri.v2[2]=p[2]; }
+      }
+      // Resolve material from the triangle's submesh run.
+      for (const DrawSubmesh& sub : mesh.submeshes) {
+        if (t >= sub.indexOffset && t < sub.indexOffset + sub.indexCount) {
+          material_id = sub.materialId;
+          break;
+        }
+      }
+      tri.material_id = material_id;
+      tri.double_sided = false;
+      out->triangles.push_back(tri);
+    }
+  }
+  out->triangle_count = out->triangles.size();
+  out->bvh = lightusd::tydra::kernel::BuildBvh(out->triangles);
+
+  // Attribute-aware canonical prototypes, parallel to scene.meshes.
+  out->prototypes.clear();
+  out->prototypes.reserve(scene.meshes.size());
+  for (const DrawMeshCPU& mesh : scene.meshes) {
+    lightusd::tydra::HostPrototypeMesh proto;
+    const float* W = mesh.world;
+    const bool identity =
+        W[0] == 1.0f && W[1] == 0.0f && W[2] == 0.0f &&
+        W[4] == 0.0f && W[5] == 1.0f && W[6] == 0.0f &&
+        W[8] == 0.0f && W[9] == 0.0f && W[10] == 1.0f &&
+        W[12] == 0.0f && W[13] == 0.0f && W[14] == 0.0f;
+    for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+      int material_id = mesh.submeshes.empty() ? -1 : mesh.submeshes.front().materialId;
+      for (const DrawSubmesh& sub : mesh.submeshes)
+        if (t >= sub.indexOffset && t < sub.indexOffset + sub.indexCount)
+          material_id = sub.materialId;
+      for (int k = 0; k < 3; ++k) {
+        const DrawVertex& v = mesh.vertices[mesh.indices[t + k]];
+        if (identity) {
+          proto.positions.insert(proto.positions.end(), {v.px, v.py, v.pz});
+        } else {
+          proto.positions.insert(proto.positions.end(), {
+              W[0]*v.px + W[4]*v.py + W[8]*v.pz + W[12],
+              W[1]*v.px + W[5]*v.py + W[9]*v.pz + W[13],
+              W[2]*v.px + W[6]*v.py + W[10]*v.pz + W[14]});
+        }
+        proto.normals.insert(proto.normals.end(), {v.nx, v.ny, v.nz});
+        proto.uvs.insert(proto.uvs.end(), {v.u, v.v});
+        const float r = mesh.vertexColors.size() >= (mesh.indices[t + k] + 1) * 3
+                            ? mesh.vertexColors[mesh.indices[t + k] * 3 + 0] : 1.0f;
+        const float g = mesh.vertexColors.size() >= (mesh.indices[t + k] + 1) * 3
+                            ? mesh.vertexColors[mesh.indices[t + k] * 3 + 1] : 1.0f;
+        const float b = mesh.vertexColors.size() >= (mesh.indices[t + k] + 1) * 3
+                            ? mesh.vertexColors[mesh.indices[t + k] * 3 + 2] : 1.0f;
+        const float a = mesh.vertexAlpha.size() > mesh.indices[t + k]
+                            ? mesh.vertexAlpha[mesh.indices[t + k]] : 1.0f;
+        proto.colors.insert(proto.colors.end(), {r, g, b, a});
+        const bool has_tan = mesh.tangents.size() >= (mesh.indices[t + k] + 1) * 3;
+        proto.tangents.insert(proto.tangents.end(), {
+            has_tan ? mesh.tangents[mesh.indices[t + k] * 3 + 0] : 0.0f,
+            has_tan ? mesh.tangents[mesh.indices[t + k] * 3 + 1] : 0.0f,
+            has_tan ? mesh.tangents[mesh.indices[t + k] * 3 + 2] : 0.0f, 0.0f});
+      }
+      proto.material.push_back(material_id);
+      proto.face.push_back(static_cast<uint32_t>(t / 3));
+    }
+    std::vector<lightusd::tydra::kernel::Triangle> tris;
+    for (size_t t = 0; t < proto.positions.size() / 9; ++t) {
+      lightusd::tydra::kernel::Triangle tri;
+      for (int k = 0; k < 3; ++k)
+        for (int c = 0; c < 3; ++c)
+          (k == 0 ? tri.v0[c] : (k == 1 ? tri.v1[c] : tri.v2[c])) =
+              proto.positions[t * 9 + k * 3 + c];
+      tris.push_back(tri);
+    }
+    proto.bvh = lightusd::tydra::kernel::BuildBvh(tris);
+    out->prototypes.push_back(std::move(proto));
+  }
+  return true;
+}
+
 bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
                     float displacementScale, HostScene* out, std::string* err,
                     BuildProgress* progress, RefitMap* refitOut,
@@ -2125,6 +2410,60 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
           *out, &out->lightParams[i * kRtLightParamFloats]);
   }
   if (recordRefit) refitOut->valid = true;
+  std::string canonical_err;
+  if (!BuildPortableHostSceneFromDrawScene(scene, &out->canonical,
+                                           &canonical_err)) {
+    LOGW("portable HostScene build failed: %s", canonical_err.c_str());
+  }
+  // Replace the DrawScene-derived prototypes with exact slices of the legacy
+  // prototype SoA, so canonical triangle ids map 1:1 to legacy `src` ids.
+  out->canonical.prototypes.clear();
+  out->canonical.prototypes.reserve(out->prototypes.size());
+  for (const HostPrototype& legacy : out->prototypes) {
+    lightusd::tydra::HostPrototypeMesh proto;
+    proto.legacy_tri_offset = static_cast<uint32_t>(legacy.triOffset);
+    const size_t n = legacy.triCount;
+    const size_t base = legacy.triOffset;
+    proto.positions.assign(out->tris.begin() + base * 9,
+                           out->tris.begin() + (base + n) * 9);
+    if (out->nrms.size() >= (base + n) * 9)
+      proto.normals.assign(out->nrms.begin() + base * 9,
+                           out->nrms.begin() + (base + n) * 9);
+    else proto.normals.resize(n * 9, 0.0f);
+    if (out->uv.size() >= (base + n) * 6)
+      proto.uvs.assign(out->uv.begin() + base * 6,
+                       out->uv.begin() + (base + n) * 6);
+    else proto.uvs.resize(n * 6, 0.0f);
+    if (!out->cols.empty() && out->cols.size() >= (base + n) * 12)
+      proto.colors.assign(out->cols.begin() + base * 12,
+                          out->cols.begin() + (base + n) * 12);
+    else proto.colors.resize(n * 12, 1.0f);
+    if (!out->tan.empty() && out->tan.size() >= (base + n) * 9) {
+      proto.tangents.reserve(n * 12);
+      for (size_t t = 0; t < n; ++t)
+        for (int k = 0; k < 3; ++k) {
+          const size_t o = (base + t) * 9 + k * 3;
+          proto.tangents.insert(proto.tangents.end(),
+                                {out->tan[o], out->tan[o + 1], out->tan[o + 2], 0.0f});
+        }
+    } else proto.tangents.resize(n * 12, 0.0f);
+    proto.material.assign(out->mat.begin() + base, out->mat.begin() + base + n);
+    if (out->face.size() >= base + n)
+      proto.face.assign(out->face.begin() + base, out->face.begin() + base + n);
+    else for (size_t t = 0; t < n; ++t) proto.face.push_back(static_cast<uint32_t>(t));
+    proto.triangles.reserve(n);
+    for (size_t t = 0; t < n; ++t) {
+      lightusd::tydra::kernel::Triangle tri;
+      for (int k = 0; k < 3; ++k)
+        for (int c = 0; c < 3; ++c)
+          (k == 0 ? tri.v0[c] : (k == 1 ? tri.v1[c] : tri.v2[c])) =
+              proto.positions[t * 9 + k * 3 + c];
+      tri.material_id = proto.material.empty() ? -1 : proto.material[t];
+      proto.triangles.push_back(tri);
+    }
+    proto.bvh = lightusd::tydra::kernel::BuildBvh(proto.triangles);
+    out->canonical.prototypes.push_back(std::move(proto));
+  }
   return true;
 }
 
@@ -2147,6 +2486,34 @@ bool UpdateHostMaterialConstants(HostScene* scene, int materialId,
                           &scene->matLightRt[i * kLightRtOpenPBRFloats]);
   return true;
 }
+
+namespace {
+// Refresh canonical prototype positions/BVH after RefitHostScene rewrote the
+// canonical-order SoA. No reordering is performed.
+void RefreshCanonicalPrototypesFromSoA(HostScene* hs) {
+  if (!hs || hs->canonical.prototypes.size() != hs->prototypes.size()) return;
+  for (size_t p = 0; p < hs->prototypes.size(); ++p) {
+    const HostPrototype& hp = hs->prototypes[p];
+    lightusd::tydra::HostPrototypeMesh& proto = hs->canonical.prototypes[p];
+    proto.legacy_tri_offset = static_cast<uint32_t>(hp.triOffset);
+    proto.positions.assign(hs->tris.begin() + hp.triOffset * 9,
+                           hs->tris.begin() + (hp.triOffset + hp.triCount) * 9);
+    proto.triangles.clear();
+    proto.triangles.reserve(hp.triCount);
+    for (size_t t = 0; t < hp.triCount; ++t) {
+      lightusd::tydra::kernel::Triangle tri;
+      for (int k = 0; k < 3; ++k)
+        for (int c = 0; c < 3; ++c)
+          (k == 0 ? tri.v0[c] : (k == 1 ? tri.v1[c] : tri.v2[c])) =
+              proto.positions[t * 9 + k * 3 + c];
+      tri.material_id = (hp.triOffset + t) < hs->mat.size()
+                            ? hs->mat[hp.triOffset + t] : -1;
+      proto.triangles.push_back(tri);
+    }
+    proto.bvh = lightusd::tydra::kernel::BuildBvh(proto.triangles);
+  }
+}
+} // namespace
 
 bool RefitHostScene(const DrawScene& scene, const RefitMap& map, HostScene* hs,
                     std::string* err) {
@@ -2188,8 +2555,17 @@ bool RefitHostScene(const DrawScene& scene, const RefitMap& map, HostScene* hs,
     Mat4ToO2W(m.world, worldO2W);
     const bool invertible = Affine3x4Inverse(worldO2W, worldW2O);
     const size_t triCount = rm.leafOrder.size();
+    size_t prototype_index = hs->prototypes.size();
+    for (size_t p = 0; p < hs->prototypes.size(); ++p)
+      if (hs->prototypes[p].triOffset == rm.triOffset) { prototype_index = p; break; }
+    const std::vector<uint32_t>* canon =
+        prototype_index < hs->canonical_leaf_order.size() &&
+                !hs->canonical_leaf_order[prototype_index].empty()
+            ? &hs->canonical_leaf_order[prototype_index]
+            : nullptr;
     for (size_t o = 0; o < triCount; ++o) {
-      const size_t s = static_cast<size_t>(rm.leafOrder[o]);
+      const size_t source_slot = canon && o < canon->size() ? (*canon)[o] : o;
+      const size_t s = static_cast<size_t>(rm.leafOrder[source_slot]);
       float* tp = &hs->tris[(rm.triOffset + o) * 9];
       float* np = &hs->nrms[(rm.triOffset + o) * 9];
       for (int k = 0; k < 3; ++k) {
@@ -2293,6 +2669,9 @@ bool RefitHostScene(const DrawScene& scene, const RefitMap& map, HostScene* hs,
       }
     }
   }
+
+  if (!hs->canonical_leaf_order.empty())
+    RefreshCanonicalPrototypesFromSoA(hs);
 
   if (std::getenv("LUSDVIEW_RT_TIMING")) {
     std::fprintf(stderr, "[rt_scene_build] refit: %zu meshes, %zu tris: %.2f ms\n",

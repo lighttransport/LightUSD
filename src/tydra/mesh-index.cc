@@ -9,6 +9,8 @@
 #include <vector>
 
 #include "core/safe-arithmetic.hh"
+#include "kernel/dedup.hh"
+#include "kernel/morph.hh"
 
 namespace lightusd {
 namespace tydra {
@@ -123,6 +125,12 @@ size_t Components(VertexFormat format) {
 }  // namespace
 bool BuildVertexIndices(RenderMesh* mesh, const MeshIndexOptions& options,
                         std::string* error) {
+  return BuildVertexIndices(mesh, options, error, nullptr);
+}
+
+bool BuildVertexIndices(RenderMesh* mesh, const MeshIndexOptions& options,
+                        std::string* error,
+                        std::vector<uint32_t>* vertex_source_corners) {
   const auto fail = [&](const char* text) {
     if (error) *error = text;
     return false;
@@ -350,51 +358,47 @@ bool BuildVertexIndices(RenderMesh* mesh, const MeshIndexOptions& options,
     target.interpolation = Interpolation::Vertex;
     if (c.size()) channels.push_back(c);
   }
-  std::unordered_map<uint32_t, std::vector<uint32_t>> buckets;
-  std::vector<size_t> unique_sources;
-  unique_sources.reserve(count);
-  UInt32Chunked output_indices;
+  std::vector<uint32_t> point_ids(count);
   for (size_t i = 0; i < count; i++) {
-    const auto& corner = corners[i];
+    point_ids[i] = corners[i].point;
     for (const auto& c : channels) {
       size_t index = 0;
-      if (!c.index(corner, i, &index))
+      if (!c.index(corners[i], i, &index))
         return fail("Vertex attribute index out of range");
     }
-    uint32_t id = std::numeric_limits<uint32_t>::max();
-    auto& bucket = buckets[corner.point];
-    if (options.deduplicate)
-      for (uint32_t candidate : bucket) {
-        const size_t source = unique_sources[candidate];
-        bool equal = true;
-        for (const auto& c : channels)
-          if (!c.equal(corner, i, corners[source], source, options.epsilon)) {
-            equal = false;
-            break;
-          }
-        if (equal) {
-          id = candidate;
-          break;
-        }
-      }
-    if (id == std::numeric_limits<uint32_t>::max()) {
-      id = static_cast<uint32_t>(unique_sources.size());
-      unique_sources.push_back(i);
-      if (options.deduplicate &&
-          bucket.size() < options.max_candidates_per_point)
-        bucket.push_back(id);
-      for (size_t c = 0; c < 3; c++) {
-        const float value = mesh->points[size_t(corner.point) * 3 + c];
-        if (!std::isfinite(value)) return fail("Non-finite position");
-        result.points.push_back(value);
-      }
-      if (result.points.alloc_failed()) return fail("Point allocation failure");
-      for (const auto& c : channels)
-        if (!c.append(corner, i))
-          return fail("Invalid attribute or allocation failure");
-    }
-    output_indices.push_back(id);
   }
+  kernel::DedupOptions dedup_options;
+  dedup_options.deduplicate = options.deduplicate;
+  dedup_options.max_candidates_per_point = options.max_candidates_per_point;
+  const auto equal = [&](size_t a, size_t b) -> bool {
+    for (const auto& c : channels)
+      if (!c.equal(corners[a], a, corners[b], b, options.epsilon)) return false;
+    return true;
+  };
+  kernel::DedupResult dedup =
+      kernel::DedupCorners(point_ids, dedup_options, equal);
+  if (!dedup.ok) return fail("Vertex indexing deduplication failure");
+  std::vector<uint32_t> unique_points;
+  unique_points.reserve(dedup.unique_corners.size());
+  for (uint32_t id : dedup.unique_corners)
+    unique_points.push_back(corners[id].point);
+  for (uint32_t id = 0; id < dedup.unique_corners.size(); ++id) {
+    const size_t source = dedup.unique_corners[id];
+    const auto& corner = corners[source];
+    for (size_t c = 0; c < 3; c++) {
+      const float value = mesh->points[size_t(corner.point) * 3 + c];
+      if (!std::isfinite(value)) return fail("Non-finite position");
+      result.points.push_back(value);
+    }
+    if (result.points.alloc_failed()) return fail("Point allocation failure");
+    for (const auto& c : channels)
+      if (!c.append(corner, source))
+        return fail("Invalid attribute or allocation failure");
+  }
+  UInt32Chunked output_indices;
+  if (!output_indices.append_exact(dedup.indices.data(),
+                                   dedup.indices.size()))
+    return fail("Vertex indexing allocation failure");
   if (result.has_alloc_failure() || output_indices.alloc_failed())
     return fail("Vertex indexing allocation failure");
   result.normals_interp = result.tangents_interp = result.texcoords_0_interp =
@@ -470,7 +474,7 @@ bool BuildVertexIndices(RenderMesh* mesh, const MeshIndexOptions& options,
     result.skin = std::make_shared<RenderMesh::SkinBinding>(source);
     result.skin->joint_indices = UInt16Chunked{};
     result.skin->joint_weights = FloatChunked{};
-    for (size_t index : unique_sources)
+    for (uint32_t index : dedup.unique_corners)
       for (size_t c = 0; c < width; c++) {
         const size_t i = size_t(corners[index].point) * width + c;
         const float weight = source.joint_weights[i];
@@ -482,54 +486,28 @@ bool BuildVertexIndices(RenderMesh* mesh, const MeshIndexOptions& options,
   for (size_t b = 0; b < mesh->blend_shapes.size(); b++) {
     const auto& source = mesh->blend_shapes[b];
     auto& target = result.blend_shapes[b];
-    const bool sparse = !source.point_indices.empty();
-    const size_t elements =
-        sparse ? source.point_indices.size() : mesh->point_count();
-    if (source.point_offsets.size() / 3 != elements ||
-        source.point_offsets.size() % 3 ||
-        (!source.normal_offsets.empty() &&
-         (source.normal_offsets.size() / 3 != elements ||
-          source.normal_offsets.size() % 3)))
-      return fail("Invalid morph offsets");
-    for (const auto& inbetween : source.inbetweens)
-      if (inbetween.point_offsets.size() != source.point_offsets.size())
-        return fail("Invalid morph inbetween");
-    std::unordered_map<uint32_t, size_t> sparse_map;
-    if (sparse)
-      for (size_t i = 0; i < source.point_indices.size(); i++) {
-        if (source.point_indices[i] >= mesh->point_count() ||
-            !sparse_map.emplace(source.point_indices[i], i).second)
-          return fail("Invalid sparse morph index");
-      }
-    std::vector<uint32_t>().swap(target.point_indices);
+    kernel::MorphInput in;
+    in.source_point_count = mesh->point_count();
+    in.point_indices = source.point_indices;
+    in.point_offsets = source.point_offsets.flatten();
+    in.normal_offsets = source.normal_offsets.flatten();
+    in.inbetween_offsets.reserve(source.inbetweens.size());
+    for (const auto& ib : source.inbetweens)
+      in.inbetween_offsets.push_back(ib.point_offsets.flatten());
+    kernel::MorphOutput remapped =
+        kernel::RemapMorphOffsets(in, unique_points);
+    if (!remapped.ok) return fail("Invalid morph offsets");
+    target.point_indices = std::move(remapped.point_indices);
     target.point_offsets = FloatChunked{};
     target.normal_offsets = FloatChunked{};
-    for (auto& inbetween : target.inbetweens)
-      inbetween.point_offsets = FloatChunked{};
-    for (size_t v = 0; v < unique_sources.size(); v++) {
-      const auto point = corners[unique_sources[v]].point;
-      size_t slot = point;
-      if (sparse) {
-        const auto it = sparse_map.find(point);
-        if (it == sparse_map.end()) continue;
-        slot = it->second;
-        target.point_indices.push_back(static_cast<uint32_t>(v));
-      }
-      for (size_t c = 0; c < 3; c++) {
-        const float offset = source.point_offsets[slot * 3 + c];
-        if (!std::isfinite(offset)) return fail("Non-finite morph offset");
-        target.point_offsets.push_back(offset);
-        if (!source.normal_offsets.empty()) {
-          const float n = source.normal_offsets[slot * 3 + c];
-          if (!std::isfinite(n)) return fail("Non-finite morph normal");
-          target.normal_offsets.push_back(n);
-        }
-        for (size_t j = 0; j < source.inbetweens.size(); j++) {
-          const float x = source.inbetweens[j].point_offsets[slot * 3 + c];
-          if (!std::isfinite(x)) return fail("Non-finite morph inbetween");
-          target.inbetweens[j].point_offsets.push_back(x);
-        }
-      }
+    target.point_offsets.append_exact(remapped.point_offsets.data(),
+                                      remapped.point_offsets.size());
+    target.normal_offsets.append_exact(remapped.normal_offsets.data(),
+                                       remapped.normal_offsets.size());
+    for (size_t j = 0; j < target.inbetweens.size(); ++j) {
+      target.inbetweens[j].point_offsets = FloatChunked{};
+      const auto& v = remapped.inbetween_offsets[j];
+      target.inbetweens[j].point_offsets.append_exact(v.data(), v.size());
     }
   }
   if (result.has_alloc_failure())
@@ -537,6 +515,12 @@ bool BuildVertexIndices(RenderMesh* mesh, const MeshIndexOptions& options,
   result.compact();
   if (result.has_alloc_failure())
     return fail("Vertex indexing compaction failure");
+  if (vertex_source_corners) {
+    vertex_source_corners->clear();
+    vertex_source_corners->reserve(dedup.unique_corners.size());
+    for (uint32_t source : dedup.unique_corners)
+      vertex_source_corners->push_back(source);
+  }
   *mesh = std::move(result);
   return true;
 }

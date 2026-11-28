@@ -1,0 +1,4 @@
+# Golden corpus manifest. Add one USD input path + golden output per line.
+# Format: <input-usd> <golden-json>
+# Use golden_capture <input-usd> > <golden-json> to (re)generate.
+tests/usda/cube.usda tests/tydra/golden/cube.json

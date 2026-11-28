@@ -7,6 +7,7 @@
 #include "schema/usd-vol.hh"
 #include "schema/usd-geom-camera.hh"
 #include "render-converter-internal.hh"
+#include "kernel/interpolate.hh"
 #include "mem-budget.hh"
 #include "schema/color-space.hh"
 #include "eval/value-clip.hh"
@@ -677,7 +678,7 @@ bool EvalMtlxConstantNode(const Stage& stage, const UsdPrim& node,
         !input("mix", &amount)) return false;
     const float t = amount.component(0);
     *out = MtlxBinary(bg, fg, [t](float x, float y) {
-      return x * (1.0f - t) + y * t;
+      return kernel::LerpScalar(x, y, t);
     });
     return true;
   }

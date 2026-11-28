@@ -267,11 +267,28 @@ static PyObject* RMesh_repr(PyObject* self) {
       (unsigned long long)info.face_count);
 }
 
+static PyObject* RMesh_validate(PyObject* self, PyObject* noargs) {
+  (void)noargs;
+  LightUSDRenderItem* it = (LightUSDRenderItem*)self;
+  lightusd_state* st = lightusd_state_from_obj(self);
+  if (!st) return NULL;
+  lightusd_render_validation v;
+  memset(&v, 0, sizeof(v));
+  v.struct_size = sizeof(v);
+  if (lightusd_render_mesh_validate(item_scene(it), it->id, &v) != LIGHTUSD_OK)
+    return lightusd_raise(st, LIGHTUSD_ERR_INTERNAL, "mesh validation");
+  return Py_BuildValue("{s:O,s:K}", "valid",
+                       PyBool_FromLong(v.valid ? 1 : 0), "issue_count",
+                       (unsigned long long)v.issue_count);
+}
+
 static PyMethodDef RMesh_methods[] = {
     {"primvar", RMesh_primvar, METH_VARARGS,
      "primvar(index) -> {name, interpolation, data, indices}"},
     {"blend_shape", RMesh_blend_shape, METH_VARARGS,
      "blend_shape(index) -> {name, weight, point_offsets, normal_offsets}"},
+    {"validate", RMesh_validate, METH_NOARGS,
+     "validate() -> {valid, issue_count}"},
     {NULL, NULL, 0, NULL},
 };
 
@@ -1183,6 +1200,21 @@ static PyObject* RScene_particle_fields(PyObject* self, PyObject* noargs) {  (vo
   return out;
 }
 
+static PyObject* RScene_validate(PyObject* self, PyObject* noargs) {
+  (void)noargs;
+  LightUSDRenderScene* s = (LightUSDRenderScene*)self;
+  lightusd_state* st = lightusd_state_from_obj(self);
+  if (!st) return NULL;
+  lightusd_render_validation v;
+  memset(&v, 0, sizeof(v));
+  v.struct_size = sizeof(v);
+  if (lightusd_render_scene_validate(s->scene, &v) != LIGHTUSD_OK)
+    return lightusd_raise(st, LIGHTUSD_ERR_INTERNAL, "scene validation");
+  return Py_BuildValue("{s:O,s:K}", "valid",
+                       PyBool_FromLong(v.valid ? 1 : 0), "issue_count",
+                       (unsigned long long)v.issue_count);
+}
+
 static PyMethodDef RScene_methods[] = {
     {"volumes", RScene_volumes, METH_NOARGS,
      "UsdVol Volumes: list of dicts (prim_path, world_matrix, extent, material, fields)."},
@@ -1206,6 +1238,8 @@ static PyMethodDef RScene_methods[] = {
      "material_by_path(prim_path) -> RenderMaterial | None"},
     {"warnings", RScene_warnings, METH_NOARGS,
      "Conversion warnings (list of str)."},
+    {"validate", RScene_validate, METH_NOARGS,
+     "validate() -> {valid, issue_count}"},
     {NULL, NULL, 0, NULL},
 };
 

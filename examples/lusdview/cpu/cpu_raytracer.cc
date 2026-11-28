@@ -15,6 +15,8 @@
 #include "lightrt_mtlx_bridge.hh"  // kRtMaterialTexSlots
 #include "ptex-sample.hh"
 #include "shading-normal.hh"
+#include "tydra/kernel/raytracing.hh"
+#include "tydra/kernel/transform.hh"
 
 namespace lusdview {
 
@@ -117,6 +119,69 @@ int CpuRayTracer::SrcForInstancePrim(int inst, uint32_t prim) const {
 
 bool CpuRayTracer::Intersect(const lrt_ray& ray, float* t, float* u, float* v,
                              int* inst, int* src) const {
+  // Canonical per-prototype BVH path. Hit triangles map 1:1 to legacy `src`
+  // via HostPrototypeMesh::legacy_tri_offset; instance transforms come from
+  // the legacy Inst table so shading arrays stay unchanged.
+  if (!hs_.canonical.prototypes.empty() &&
+      hs_.canonical.prototypes.size() == hs_.prototypes.size() &&
+      hs_.instancePrototype.size() == hs_.instances.size()) {
+    float best = ray.tmax;
+    int best_inst = -1, best_src = -1;
+    float best_u = 0, best_v = 0;
+    for (size_t i = 0; i < hs_.instances.size(); ++i) {
+      const Inst& in = hs_.instances[i];
+      const uint32_t proto_id = hs_.instancePrototype[i];
+      if (proto_id >= hs_.canonical.prototypes.size()) continue;
+      const lightusd::tydra::HostPrototypeMesh& proto =
+          hs_.canonical.prototypes[proto_id];
+      const float* o = in.o2w;
+      float m[16] = {o[0], o[1], o[2], 0.0f,
+                     o[4], o[5], o[6], 0.0f,
+                     o[8], o[9], o[10], 0.0f,
+                     o[3], o[7], o[11], 1.0f};
+      float inv[16];
+      if (!lightusd::tydra::kernel::InvertMatrix4(m, inv)) continue;
+      float lo[3], ld[3];
+      lightusd::tydra::kernel::TransformPoint(inv, ray.org[0], ray.org[1],
+                                              ray.org[2], lo);
+      ld[0] = inv[0]*ray.dir[0] + inv[4]*ray.dir[1] + inv[8]*ray.dir[2];
+      ld[1] = inv[1]*ray.dir[0] + inv[5]*ray.dir[1] + inv[9]*ray.dir[2];
+      ld[2] = inv[2]*ray.dir[0] + inv[6]*ray.dir[1] + inv[10]*ray.dir[2];
+      lightusd::tydra::kernel::Ray lr;
+      lr.origin[0] = lo[0]; lr.origin[1] = lo[1]; lr.origin[2] = lo[2];
+      lr.direction[0] = ld[0]; lr.direction[1] = ld[1]; lr.direction[2] = ld[2];
+      lr.tmin = ray.tmin; lr.tmax = best;
+      const lightusd::tydra::kernel::RayHit hit =
+          lightusd::tydra::kernel::RaycastBvh(proto.triangles, proto.bvh, lr);
+      if (!hit.hit || hit.t >= best) continue;
+      best = hit.t;
+      best_inst = static_cast<int>(i);
+      best_src = static_cast<int>(proto.legacy_tri_offset + hit.triangle_index);
+      const lightusd::tydra::kernel::Triangle& tri =
+          proto.triangles[hit.triangle_index];
+      float px = lo[0] + hit.t * ld[0];
+      float py = lo[1] + hit.t * ld[1];
+      float pz = lo[2] + hit.t * ld[2];
+      const float e1x = tri.v1[0]-tri.v0[0], e1y = tri.v1[1]-tri.v0[1], e1z = tri.v1[2]-tri.v0[2];
+      const float e2x = tri.v2[0]-tri.v0[0], e2y = tri.v2[1]-tri.v0[1], e2z = tri.v2[2]-tri.v0[2];
+      const float vx = px-tri.v0[0], vy = py-tri.v0[1], vz = pz-tri.v0[2];
+      const float d00 = e1x*e1x+e1y*e1y+e1z*e1z;
+      const float d01 = e1x*e2x+e1y*e2y+e1z*e2z;
+      const float d11 = e2x*e2x+e2y*e2y+e2z*e2z;
+      const float d20 = vx*e1x+vy*e1y+vz*e1z;
+      const float d21 = vx*e2x+vy*e2y+vz*e2z;
+      const float denom = d00*d11 - d01*d01;
+      if (std::fabs(denom) > 1e-20f) {
+        best_v = (d11*d20 - d01*d21) / denom;
+        best_u = (d00*d21 - d01*d20) / denom;
+      }
+    }
+    if (best_inst >= 0) {
+      *t = best; *u = best_u; *v = best_v;
+      *inst = best_inst; *src = best_src;
+      return true;
+    }
+  }
   if (!tlas_) return false;
   lrt_tlas_hit h{};
   if (!lrt_tlas_intersect1(tlas_, &ray, 0xFFFFFFFFu, &h)) return false;

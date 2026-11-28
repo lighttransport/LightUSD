@@ -17,8 +17,35 @@
 #include <memory>
 #include "lightrt_c_gsplat.h"
 #include "tydra/gsplat-tracer.hh"
+#include "tydra/raytracing/host-scene.hh"  // shared portable HostScene/BVH core
 
 namespace lusdview {
+
+// Portable core promoted to src/tydra/raytracing/host-scene.*; the viewer
+// keeps its GPU/refit/backend-specific HostScene fields and consumes this
+// shared builder for RenderScene -> world triangles + BVH.
+using PortableHostScene = lightusd::tydra::HostScene;
+
+// Production DrawScene -> shared Tydra HostScene/BVH path. Meshes are world-
+// baked with their per-frame `world` matrix (column-major, as GL uses).
+bool BuildPortableHostSceneFromDrawScene(const DrawScene& scene,
+                                         PortableHostScene* out,
+                                         std::string* err);
+
+// Adapter: canonical HostPrototypeMesh/kernel::Bvh -> legacy rt_bvh::Node BLAS.
+// Leaves are rebased by `first_tri`; `triangles_out` is reordered to BVH leaf
+// order so the existing GPU kernels can consume it unchanged.
+bool BuildPrototypeRtBvh(const lightusd::tydra::HostPrototypeMesh& proto,
+                         uint32_t first_tri, std::vector<Node>* nodes,
+                         std::vector<lightusd::tydra::kernel::Triangle>* triangles_out,
+                         std::vector<int>* leaf_order, int* root);
+
+// Rewrites an existing HostScene's attributed SoA + BLAS/TLAS/instances into
+// canonical leaf order via BuildPrototypeRtBvh. Attributes, materials, faces
+// and geomprop streams are permuted in lockstep; refit maps are invalidated
+// (callers must rebuild when topology/animation changes).
+struct HostScene;
+bool CanonicalizeHostSoA(HostScene* scene, std::string* err);
 
 // 20 vec4 per light: 10 rows of packed DrawLightCPU params, 3 rows holding
 // the world->environment rotation (rows of R^T; dome env sampling on miss),
@@ -235,6 +262,11 @@ struct HostScene {
   int numVols = 0;
   size_t triCount = 0, instCount = 0, blasNodeCount = 0, tlasNodeCount = 0;
   bool truncated = false;
+  // Shared Tydra canonical triangle/BVH view of the same DrawScene. Populated
+  // by BuildHostScene so CPU/verification consumers use the promoted path.
+  PortableHostScene canonical;
+  // Pre-canonical -> canonical leaf permutation per prototype.
+  std::vector<std::vector<uint32_t>> canonical_leaf_order;
 };
 
 bool UpdateHostMaterialConstants(HostScene* scene, int materialId,

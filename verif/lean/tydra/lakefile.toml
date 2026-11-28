@@ -1,0 +1,10 @@
+name = "tydra"
+version = "0.1.0"
+defaultTargets = ["Tydra"]
+
+[[lean_lib]]
+name = "Tydra"
+
+[[lean_exe]]
+name = "tydra-gen"
+root = "GenVectors"

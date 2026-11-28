@@ -4,6 +4,7 @@
 // Shared render-oriented extraction helpers for ::lightusd::Stage.
 
 #include "render-extract.hh"
+#include "kernel/quaternion.hh"
 #include "layer/prim-spec.hh"
 
 #include <algorithm>
@@ -526,12 +527,7 @@ bool DqFromMatrix(const double* m, JointDq* out) {
 
 // Rotate `p` by unit quaternion q (Hamilton q p q*).
 void DqRotate(const double q[4], const double p[3], double o[3]) {
-  const double v[4] = {0, p[0], p[1], p[2]};
-  const double conj[4] = {q[0], -q[1], -q[2], -q[3]};
-  double t[4], r[4];
-  DqQuatMul(q, v, t);
-  DqQuatMul(t, conj, r);
-  o[0] = r[1]; o[1] = r[2]; o[2] = r[3];
+  kernel::QuatRotate(q, p, o);
 }
 
 }  // namespace
@@ -833,16 +829,14 @@ bool EvaluateSkinnedPoints(const ::lightusd::Stage& stage,
         for (size_t c = 0; c < 3; ++c)
           for (size_t r = 0; r < 3; ++r) scaled[c] += w * initial[r] * dq.scale[r][c];
       const double* pr = joint_dq[size_t(pivot)].real;
-      if (dq.real[0] * pr[0] + dq.real[1] * pr[1] + dq.real[2] * pr[2] + dq.real[3] * pr[3] < 0)
-        w = -w;
+      if (kernel::QuatNeedsSignFlip(dq.real, pr)) w = -w;
       for (int c = 0; c < 4; ++c) {
         real[c] += w * dq.real[c];
         dual[c] += w * dq.dual[c];
       }
     }
     if (!any_joint_scale) std::copy(initial, initial + 3, scaled);
-    const double len = std::sqrt(real[0] * real[0] + real[1] * real[1] + real[2] * real[2] +
-                                 real[3] * real[3]);
+    const double len = std::sqrt(kernel::QuatDot4(real, real));
     if (!(len >= 1e-12)) {
       real[0] = 1; real[1] = real[2] = real[3] = 0;
       dual[0] = dual[1] = dual[2] = dual[3] = 0;
@@ -852,11 +846,10 @@ bool EvaluateSkinnedPoints(const ::lightusd::Stage& stage,
       for (int c = 0; c < 4; ++c) dual[c] -= d * real[c];
     }
     // translation = 2 * (dual * conj(real)).imaginary
-    const double conj[4] = {real[0], -real[1], -real[2], -real[3]};
-    double tq[4], skel_p[3];
-    DqQuatMul(dual, conj, tq);
+    double tq[3], skel_p[3];
+    kernel::DualQuatTranslation(real, dual, tq);
     DqRotate(real, scaled, skel_p);
-    for (int c = 0; c < 3; ++c) skel_p[c] += 2 * tq[c + 1];
+    for (int c = 0; c < 3; ++c) skel_p[c] += tq[c];
     for (size_t c = 0; c < 3; ++c) {
       double v = to_mesh[12 + c];
       for (size_t r = 0; r < 3; ++r) v += skel_p[r] * to_mesh[4 * r + c];

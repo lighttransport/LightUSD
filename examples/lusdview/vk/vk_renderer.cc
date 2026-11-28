@@ -11672,6 +11672,8 @@ void VulkanRenderer::rebuildTlas() {
   rtPointNodeCount_ = static_cast<uint32_t>(pointNodes.size());
   rtPointChunkCount_ = static_cast<uint32_t>(pointChunks.size());
   rtGsplatCycles_ = gsActive;
+  LOGI("Vulkan RT point carriers: %u point(s), %u node(s), %u chunk(s)",
+       rtPointCount_, rtPointNodeCount_, rtPointChunkCount_);
   if (gsActive) {
     rtPointCount_ = gsData.splatCount;
     rtPointNodeCount_ = gsData.nodeCount;
@@ -13392,6 +13394,17 @@ void VulkanRenderer::rebuildSwBvh() {
     tlasDirty_ = false;
     return;
   }
+  if (!hostSceneSource_->meshes.empty() && !CanonicalizeHostSoA(&hs, &buildErr)) {
+    LOGW("compute-BVH: canonical HostScene conversion failed: %s",
+         buildErr.c_str());
+    tlasDirty_ = false;
+    return;
+  }
+  if (!hostSceneSource_->meshes.empty())
+    LOGI("compute-BVH: canonical HostScene: %zu world triangles, %zu prototypes",
+         hs.triCount, hs.canonical.prototypes.size());
+  LOGI("compute-BVH: carriers: %zu point samples, %u gaussian splats",
+       hs.pointCount, gs.splatCount);
 
   const auto destroySwBvhBuffers = [&]() {
     destroySwGsBuffers();

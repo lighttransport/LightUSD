@@ -4,6 +4,7 @@
 // Tydra - Mesh primvar extraction
 
 #include "render-converter-internal.hh"
+#include "kernel/primvar.hh"
 #include "layer/prim-spec.hh"
 
 #include <algorithm>
@@ -17,12 +18,30 @@ using ::lightusd::Value;
 
 namespace {
 
+Interpolation FromKernelInterp(kernel::PrimvarInterpolation i) {
+  switch (i) {
+    case kernel::PrimvarInterpolation::Constant: return Interpolation::Constant;
+    case kernel::PrimvarInterpolation::Uniform: return Interpolation::Uniform;
+    case kernel::PrimvarInterpolation::FaceVarying: return Interpolation::FaceVarying;
+    case kernel::PrimvarInterpolation::Varying: return Interpolation::Varying;
+    case kernel::PrimvarInterpolation::Vertex:
+    default: return Interpolation::Vertex;
+  }
+}
+
+kernel::PrimvarInterpolation ToKernelInterp(Interpolation i) {
+  switch (i) {
+    case Interpolation::Constant: return kernel::PrimvarInterpolation::Constant;
+    case Interpolation::Uniform: return kernel::PrimvarInterpolation::Uniform;
+    case Interpolation::FaceVarying: return kernel::PrimvarInterpolation::FaceVarying;
+    case Interpolation::Varying: return kernel::PrimvarInterpolation::Varying;
+    case Interpolation::Vertex:
+    default: return kernel::PrimvarInterpolation::Vertex;
+  }
+}
+
 Interpolation ParsePrimvarInterp(const std::string& s) {
-  if (s == "constant") return Interpolation::Constant;
-  if (s == "uniform") return Interpolation::Uniform;
-  if (s == "faceVarying") return Interpolation::FaceVarying;
-  if (s == "varying") return Interpolation::Varying;
-  return Interpolation::Vertex;
+  return FromKernelInterp(kernel::ParsePrimvarInterpolation(s));
 }
 
 // Flatten a primvar Value into floats (float/half/double backed, any comps).
@@ -123,34 +142,18 @@ bool RenderSceneConverter::Impl::ExtractMeshPrimvars(const UsdPrim& prim,
   const size_t npoints = mesh->point_count();
   const size_t nfaces = mesh->face_count();
   const size_t ncorners = mesh->face_vertex_indices.size();
+  const kernel::PrimvarDomains domains{npoints, nfaces, ncorners};
 
   auto expected_elems = [&](Interpolation it) -> size_t {
-    switch (it) {
-      case Interpolation::Constant: return 1;
-      case Interpolation::Uniform: return nfaces;
-      case Interpolation::FaceVarying: return ncorners;
-      case Interpolation::Vertex:
-      case Interpolation::Varying:
-      default: return npoints;
-    }
+    return kernel::ExpectedPrimvarElementCount(ToKernelInterp(it), domains);
   };
 
   // Expand an indexed primvar to direct form; false on any out-of-range index.
   auto expand_indexed = [](::lightusd::ValueArrayView<const float> data, size_t stride,
                            ::lightusd::ValueArrayView<const int32_t> idxs,
                            std::vector<float>* out) -> bool {
-    if (stride == 0 || idxs.size() > out->max_size() / stride) return false;
-    const size_t elems = data.size() / stride;
-    out->clear();
-    for (int32_t raw : idxs) {
-      if (raw < 0 || static_cast<size_t>(raw) >= elems) return false;
-    }
-    out->reserve(idxs.size() * stride);
-    for (int32_t raw : idxs) {
-      const float* src = data.data() + static_cast<size_t>(raw) * stride;
-      out->insert(out->end(), src, src + stride);
-    }
-    return true;
+    return kernel::ExpandIndexedPrimvar(data.data(), data.size(), stride,
+                                        idxs.data(), idxs.size(), out);
   };
 
   // Authored `normals` attribute (primvars:normals, handled in the loop
@@ -208,12 +211,8 @@ bool RenderSceneConverter::Impl::ExtractMeshPrimvars(const UsdPrim& prim,
     // sized per-point/per-corner/per-face are common in the wild though, so
     // infer the mode from the LOGICAL element count for those.
     auto resolve_interp = [&](size_t elems) -> Interpolation {
-      if (!pv.interpolation_authored && elems > 1) {
-        if (elems == npoints) return Interpolation::Vertex;
-        if (elems == ncorners) return Interpolation::FaceVarying;
-        if (elems == nfaces) return Interpolation::Uniform;
-      }
-      return ParsePrimvarInterp(pv.interpolation);
+      return FromKernelInterp(kernel::ResolvePrimvarInterpolation(
+          pv.interpolation_authored, pv.interpolation, elems, domains));
     };
 
     if (comps == 0) {

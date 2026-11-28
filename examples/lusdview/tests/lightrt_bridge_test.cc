@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "lightrt_mtlx_bridge.hh"
+#include "load-usd.hh"
+#include "tydra/render-converter.hh"
 #include "rt_scene_build.hh"
+#include "cpu/cpu_raytracer.hh"
+#include "lightrt_c_tri.h"
 #include "tydra/materialx.hh"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cassert>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -59,6 +64,202 @@ std::string MaterialTextureDir() {
     }
   }
   return {};
+}
+
+}  // namespace
+
+namespace {
+
+std::vector<lightusd::tydra::kernel::Ray> PrototypeRays(
+    const lightusd::tydra::HostPrototypeMesh& proto) {
+  std::vector<lightusd::tydra::kernel::Ray> rays;
+  if (proto.triangle_count() == 0) return rays;
+  float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+  for (const auto& t : proto.triangles) {
+    const float* vs[3] = {t.v0, t.v1, t.v2};
+    for (int k = 0; k < 3; ++k)
+      for (int c = 0; c < 3; ++c) {
+        lo[c] = std::min(lo[c], vs[k][c]);
+        hi[c] = std::max(hi[c], vs[k][c]);
+      }
+  }
+  float extent = 0.0f;
+  for (int c = 0; c < 3; ++c) extent = std::max(extent, hi[c] - lo[c]);
+  if (!(extent > 0.0f)) return rays;
+  float center[3];
+  for (int c = 0; c < 3; ++c) center[c] = 0.5f * (lo[c] + hi[c]);
+  const float radius = 0.5f * extent;
+  const float dirs[26][3] = {
+      {1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1},
+      {1,1,0},{-1,1,0},{1,-1,0},{-1,-1,0},
+      {1,0,1},{-1,0,1},{1,0,-1},{-1,0,-1},
+      {0,1,1},{0,-1,1},{0,1,-1},{0,-1,-1},
+      {1,1,1},{-1,1,1},{1,-1,1},{-1,-1,1},
+      {1,1,-1},{-1,1,-1},{1,-1,-1},{-1,-1,-1}};
+  for (const auto& d : dirs) {
+    const float len = std::sqrt(d[0]*d[0] + d[1]*d[1] + d[2]*d[2]);
+    lightusd::tydra::kernel::Ray r;
+    for (int c = 0; c < 3; ++c) {
+      r.direction[c] = d[c] / len;
+      r.origin[c] = center[c] - r.direction[c] * (radius * 2.5f + 1e-3f);
+    }
+    rays.push_back(r);
+    lightusd::tydra::kernel::Ray inside = r;
+    for (int c = 0; c < 3; ++c) inside.origin[c] = center[c];
+    rays.push_back(inside);
+  }
+  return rays;
+}
+
+bool CheckPrototypeRtBvh(const lightusd::tydra::HostPrototypeMesh& proto) {
+  std::vector<lusdview::Node> nodes;
+  std::vector<lightusd::tydra::kernel::Triangle> tris;
+  std::vector<int> order;
+  int root = -1;
+  if (!lusdview::BuildPrototypeRtBvh(proto, 0, &nodes, &tris, &order, &root))
+    return false;
+  if (root != 0 || nodes.size() != proto.bvh.nodes.size() ||
+      order.size() != proto.bvh.order.size() || tris.size() != order.size())
+    return false;
+  for (size_t i = 0; i < nodes.size(); ++i) {
+    const lusdview::Node& a = nodes[i];
+    const lightusd::tydra::kernel::BvhNode& b = proto.bvh.nodes[i];
+    for (int c = 0; c < 3; ++c)
+      if (a.bmin[c] != b.bounds.bmin[c] || a.bmax[c] != b.bounds.bmax[c])
+        return false;
+    if (b.leaf()) {
+      if (a.count != static_cast<int>(b.count) ||
+          a.left != static_cast<int>(b.start))
+        return false;
+    } else {
+      if (a.count != 0 || a.left != static_cast<int>(b.left) ||
+          a.right != static_cast<int>(b.right))
+        return false;
+    }
+  }
+  for (size_t i = 0; i < order.size(); ++i) {
+    if (order[i] != static_cast<int>(proto.bvh.order[i])) return false;
+    const auto& src = proto.triangles[proto.bvh.order[i]];
+    for (int c = 0; c < 3; ++c)
+      if (tris[i].v0[c] != src.v0[c] || tris[i].v1[c] != src.v1[c] ||
+          tris[i].v2[c] != src.v2[c])
+        return false;
+    if (tris[i].material_id != src.material_id) return false;
+  }
+  lightusd::tydra::kernel::Bvh abvh;
+  abvh.valid = true;
+  abvh.nodes.resize(nodes.size());
+  abvh.order.resize(tris.size());
+  for (size_t i = 0; i < nodes.size(); ++i) {
+    auto& dst = abvh.nodes[i];
+    for (int c = 0; c < 3; ++c) {
+      dst.bounds.bmin[c] = nodes[i].bmin[c];
+      dst.bounds.bmax[c] = nodes[i].bmax[c];
+    }
+    dst.bounds.empty = false;
+    if (nodes[i].count > 0) {
+      dst.start = static_cast<uint32_t>(nodes[i].left);
+      dst.count = static_cast<uint32_t>(nodes[i].count);
+    } else {
+      dst.left = static_cast<uint32_t>(nodes[i].left);
+      dst.right = static_cast<uint32_t>(nodes[i].right);
+    }
+  }
+  for (size_t i = 0; i < tris.size(); ++i) abvh.order[i] = static_cast<uint32_t>(i);
+  for (const auto& ray : PrototypeRays(proto)) {
+    const auto a = lightusd::tydra::kernel::RaycastBruteForce(tris, ray);
+    const auto b = lightusd::tydra::kernel::RaycastBvh(tris, abvh, ray);
+    if (a.hit != b.hit) return false;
+    if (a.hit && (std::fabs(a.t - b.t) > 1e-4f ||
+                  a.material_id != b.material_id))
+      return false;
+  }
+  return true;
+}
+
+bool CheckCanonicalSoA(const lightusd::tydra::HostScene& host) {
+  lusdview::HostScene shim;
+  shim.canonical.prototypes = host.prototypes;
+  size_t tri_off = 0;
+  for (const auto& proto : host.prototypes) {
+    lusdview::HostPrototype hp;
+    hp.triOffset = tri_off;
+    hp.triCount = proto.triangle_count();
+    shim.prototypes.push_back(hp);
+    shim.tris.insert(shim.tris.end(), proto.positions.begin(),
+                     proto.positions.end());
+    shim.mat.insert(shim.mat.end(), proto.material.begin(),
+                    proto.material.end());
+    shim.face.insert(shim.face.end(), proto.face.begin(), proto.face.end());
+    lusdview::Inst inst{};
+    inst.o2w[0] = 1.0f; inst.o2w[5] = 1.0f; inst.o2w[10] = 1.0f;
+    inst.w2o[0] = 1.0f; inst.w2o[5] = 1.0f; inst.w2o[10] = 1.0f;
+    inst.blasRoot = 0;
+    inst.instId = static_cast<int>(shim.instances.size());
+    shim.instances.push_back(inst);
+    shim.instancePrototype.push_back(
+        static_cast<uint32_t>(shim.prototypes.size() - 1));
+    tri_off += proto.triangle_count();
+  }
+  shim.triCount = tri_off;
+  shim.instCount = shim.instances.size();
+  std::string err;
+  if (!lusdview::CanonicalizeHostSoA(&shim, &err)) return false;
+  if (shim.canonical_leaf_order.size() != shim.prototypes.size()) return false;
+  size_t node_off = 0;
+  for (size_t p = 0; p < shim.prototypes.size(); ++p) {
+    const lusdview::HostPrototype& hp = shim.prototypes[p];
+    const auto& proto = shim.canonical.prototypes[p];
+    std::vector<lusdview::Node> nodes;
+    std::vector<lightusd::tydra::kernel::Triangle> tris;
+    std::vector<int> order;
+    int root = -1;
+    if (!lusdview::BuildPrototypeRtBvh(
+            proto, static_cast<uint32_t>(hp.triOffset), &nodes, &tris, &order,
+            &root))
+      return false;
+    if (root != 0 || shim.canonical_leaf_order[p].size() != order.size())
+      return false;
+    for (size_t i = 0; i < order.size(); ++i)
+      if (shim.canonical_leaf_order[p][i] !=
+          static_cast<uint32_t>(order[i]))
+        return false;
+    if (node_off + nodes.size() > shim.blas.size()) return false;
+    for (size_t i = 0; i < nodes.size(); ++i) {
+      const lusdview::Node& a = shim.blas[node_off + i];
+      const lusdview::Node& b = nodes[i];
+      for (int c = 0; c < 3; ++c)
+        if (a.bmin[c] != b.bmin[c] || a.bmax[c] != b.bmax[c]) return false;
+      if (b.count > 0) {
+        if (a.count != b.count || a.left != b.left) return false;
+      } else {
+        if (a.count != 0 || a.left != b.left + static_cast<int>(node_off) ||
+            a.right != b.right + static_cast<int>(node_off))
+          return false;
+      }
+    }
+    for (size_t t = 0; t < tris.size(); ++t) {
+      const size_t base = (hp.triOffset + t) * 9;
+      const float* v[3] = {tris[t].v0, tris[t].v1, tris[t].v2};
+      for (int k = 0; k < 3; ++k)
+        for (int c = 0; c < 3; ++c)
+          if (shim.tris[base + k * 3 + c] != v[k][c]) return false;
+    }
+    node_off += nodes.size();
+  }
+  if (node_off != shim.blas.size()) return false;
+  std::vector<lightusd::tydra::kernel::Ray> all_rays;
+  for (const auto& proto : shim.canonical.prototypes) {
+    const auto rays = PrototypeRays(proto);
+    all_rays.insert(all_rays.end(), rays.begin(), rays.end());
+  }
+  size_t mismatches = 0;
+  if (!all_rays.empty() &&
+      (!lightusd::tydra::VerifyHostPrototypeParity(shim.canonical, all_rays,
+                                                   1e-4f, &mismatches) ||
+       mismatches != 0))
+    return false;
+  return true;
 }
 
 }  // namespace
@@ -515,6 +716,191 @@ int main() {
       host.instancePrototype.empty() || host.instancePrototype[0] != 0) {
     std::fprintf(stderr, "hardware RT prototype/instance mapping failed\n");
     return 1;
+  }
+  if (host.canonical.triangles.size() != host.triCount ||
+      host.canonical.bvh.nodes.empty()) {
+    std::fprintf(stderr, "production HostScene canonical path mismatch\n");
+    return 1;
+  }
+  if (host.canonical.prototypes.size() != 1 ||
+      host.canonical.prototypes[0].positions != host.tris ||
+      host.canonical.prototypes[0].normals != host.nrms ||
+      host.canonical.prototypes[0].uvs != host.uv ||
+      host.canonical.prototypes[0].material != host.mat) {
+    std::fprintf(stderr, "canonical prototype/legacy SoA mismatch\n");
+    return 1;
+  }
+  // CPU tracer cutover: Intersect resolves through the canonical prototype
+  // BVH and maps the hit back to the legacy source triangle.
+  lusdview::CpuRayTracer cpu;
+  if (!cpu.build(scene, 0, 0, &err)) {
+    std::fprintf(stderr, "CPU tracer build failed: %s\n", err.c_str());
+    return 1;
+  }
+  lrt_ray cpu_ray{};
+  cpu_ray.org[0] = 0.2f; cpu_ray.org[1] = 0.2f; cpu_ray.org[2] = 1.0f;
+  cpu_ray.dir[2] = -1.0f; cpu_ray.tmin = 0.0f; cpu_ray.tmax = 1.0e30f;
+  float cpu_t = 0, cpu_u = 0, cpu_v = 0;
+  int cpu_inst = -1, cpu_src = -1;
+  if (!cpu.Intersect(cpu_ray, &cpu_t, &cpu_u, &cpu_v, &cpu_inst, &cpu_src) ||
+      cpu_inst != 0 || cpu_src != 0 || std::fabs(cpu_t - 1.0f) > 1e-4f) {
+    std::fprintf(stderr, "CPU canonical intersect mismatch\n");
+    return 1;
+  }
+
+  // Production DrawScene -> shared Tydra HostScene path.
+  lusdview::HostScene refit_host;
+  lusdview::RefitMap refit_map;
+  assert(lusdview::BuildHostScene(scene, 0, 0, 0.0f, &refit_host, &err,
+                                  nullptr, &refit_map));
+  assert(lusdview::CanonicalizeHostSoA(&refit_host, &err));
+  assert(lusdview::RefitHostScene(scene, refit_map, &refit_host, &err));
+  assert(refit_host.canonical.prototypes.size() == 1);
+  assert(refit_host.canonical.prototypes[0].positions == refit_host.tris);
+
+  lusdview::HostScene canonical_host = host;
+  assert(lusdview::CanonicalizeHostSoA(&canonical_host, &err));
+  assert(canonical_host.triCount == host.triCount);
+  assert(!canonical_host.blas.empty() && !canonical_host.tlas.empty());
+  assert(canonical_host.tris.size() == host.tris.size());
+
+  std::vector<lusdview::Node> adapter_nodes;
+  std::vector<lightusd::tydra::kernel::Triangle> adapter_tris;
+  std::vector<int> adapter_order;
+  int adapter_root = -1;
+  assert(lusdview::BuildPrototypeRtBvh(
+      host.canonical.prototypes[0], 0, &adapter_nodes, &adapter_tris,
+      &adapter_order, &adapter_root));
+  assert(adapter_root == 0 && !adapter_nodes.empty() &&
+         adapter_order.size() == adapter_tris.size());
+
+  lusdview::PortableHostScene portable;
+  if (!lusdview::BuildPortableHostSceneFromDrawScene(scene, &portable, &err)) {
+    std::fprintf(stderr, "portable HostScene failed: %s\n", err.c_str());
+    return 1;
+  }
+  if (portable.triangles.size() != 1 || !portable.bvh.valid ||
+      portable.source_mesh_count != 1) {
+    std::fprintf(stderr, "portable HostScene shape mismatch\n");
+    return 1;
+  }
+  std::vector<lightusd::tydra::kernel::Ray> portable_rays(1);
+  portable_rays[0].origin[0] = 0.2f;
+  portable_rays[0].origin[1] = 0.2f;
+  portable_rays[0].origin[2] = 1.0f;
+  portable_rays[0].direction[2] = -1.0f;
+  size_t portable_mismatch = 0;
+  if (!lightusd::tydra::VerifyHostSceneParity(portable, portable_rays, 1e-4f,
+                                              &portable_mismatch) ||
+      portable_mismatch != 0) {
+    std::fprintf(stderr, "portable HostScene BVH parity failed\n");
+    return 1;
+  }
+
+  // Fixture-driven multi-mesh/world-transform production path.
+  lusdview::DrawScene multi_scene = scene;
+  lusdview::DrawMeshCPU translated = mesh;
+  translated.name = "tri-translated";
+  Identity(translated.world);
+  translated.world[12] = 3.0f;  // column-major translation x=3
+  multi_scene.meshes.push_back(translated);
+  lusdview::PortableHostScene multi_portable;
+  if (!lusdview::BuildPortableHostSceneFromDrawScene(
+          multi_scene, &multi_portable, &err)) {
+    std::fprintf(stderr, "multi portable HostScene failed: %s\n", err.c_str());
+    return 1;
+  }
+  if (multi_portable.source_mesh_count != 2 ||
+      multi_portable.triangles.size() != 2 || !multi_portable.bvh.valid) {
+    std::fprintf(stderr, "multi portable HostScene shape mismatch\n");
+    return 1;
+  }
+  std::vector<lightusd::tydra::kernel::Ray> multi_rays(2);
+  for (int i = 0; i < 2; ++i) {
+    multi_rays[i].origin[0] = i == 0 ? 0.2f : 3.2f;
+    multi_rays[i].origin[1] = 0.2f;
+    multi_rays[i].origin[2] = 1.0f;
+    multi_rays[i].direction[2] = -1.0f;
+  }
+  size_t multi_mismatch = 0;
+  if (!lightusd::tydra::VerifyHostSceneParity(multi_portable, multi_rays, 1e-4f,
+                                              &multi_mismatch) ||
+      multi_mismatch != 0) {
+    std::fprintf(stderr, "multi portable HostScene BVH parity failed\n");
+    return 1;
+  }
+  if (!lightusd::tydra::kernel::RaycastBvh(multi_portable.triangles,
+                                           multi_portable.bvh,
+                                           multi_rays[1]).hit) {
+    std::fprintf(stderr, "translated mesh not reachable through BVH\n");
+    return 1;
+  }
+
+  // CanonicalizeHostSoA must reproduce BuildPrototypeRtBvh exactly: BLAS node
+  // bounds/counts/indices, canonical leaf-order maps, and reordered triangles.
+  {
+    lusdview::HostScene canonical_host;
+    if (!lusdview::BuildHostScene(multi_scene, 0, 0, 0.0f, &canonical_host,
+                                  &err)) {
+      std::fprintf(stderr, "multi canonical HostScene build failed: %s\n",
+                   err.c_str());
+      return 1;
+    }
+    if (!lusdview::CanonicalizeHostSoA(&canonical_host, &err)) {
+      std::fprintf(stderr, "CanonicalizeHostSoA failed: %s\n", err.c_str());
+      return 1;
+    }
+    assert(canonical_host.canonical.prototypes.size() ==
+           canonical_host.prototypes.size());
+    size_t node_off = 0;
+    for (size_t p = 0; p < canonical_host.prototypes.size(); ++p) {
+      const lusdview::HostPrototype& hp = canonical_host.prototypes[p];
+      const lightusd::tydra::HostPrototypeMesh& proto =
+          canonical_host.canonical.prototypes[p];
+      std::vector<lusdview::Node> nodes;
+      std::vector<lightusd::tydra::kernel::Triangle> tris;
+      std::vector<int> order;
+      int root = -1;
+      if (!lusdview::BuildPrototypeRtBvh(proto, static_cast<uint32_t>(hp.triOffset),
+                                         &nodes, &tris, &order, &root))
+        return 1;
+      assert(root == 0);
+      assert(canonical_host.canonical_leaf_order.size() > p);
+      assert(canonical_host.canonical_leaf_order[p].size() == order.size());
+      for (size_t i = 0; i < order.size(); ++i)
+        assert(canonical_host.canonical_leaf_order[p][i] ==
+               static_cast<uint32_t>(order[i]));
+      assert(node_off + nodes.size() <= canonical_host.blas.size());
+      for (size_t i = 0; i < nodes.size(); ++i) {
+        const lusdview::Node& a = canonical_host.blas[node_off + i];
+        const lusdview::Node& b = nodes[i];
+        for (int c = 0; c < 3; ++c)
+          assert(a.bmin[c] == b.bmin[c] && a.bmax[c] == b.bmax[c]);
+        if (b.count > 0) {
+          assert(a.count == b.count && a.left == b.left);
+        } else {
+          assert(a.count == 0);
+          assert(a.left == b.left + static_cast<int>(node_off));
+          assert(a.right == b.right + static_cast<int>(node_off));
+        }
+      }
+      for (size_t t = 0; t < tris.size(); ++t) {
+        const size_t base = (hp.triOffset + t) * 9;
+        const float* v[3] = {tris[t].v0, tris[t].v1, tris[t].v2};
+        for (int k = 0; k < 3; ++k)
+          for (int c = 0; c < 3; ++c)
+            assert(canonical_host.tris[base + k * 3 + c] == v[k][c]);
+      }
+      node_off += nodes.size();
+    }
+    assert(node_off == canonical_host.blas.size());
+    size_t proto_mismatch = 0;
+    if (!lightusd::tydra::VerifyHostPrototypeParity(
+            canonical_host.canonical, multi_rays, 1e-4f, &proto_mismatch) ||
+        proto_mismatch != 0) {
+      std::fprintf(stderr, "canonicalized prototype BVH parity failed\n");
+      return 1;
+    }
   }
 
   // Ordinary meshes are world-baked into RT prototype vertices and therefore
@@ -3379,5 +3765,73 @@ int main() {
     return 1;
   }
 
+  // Corpus-wide rt_bvh adapter parity: BuildPrototypeRtBvh must preserve the
+  // canonical HostPrototypeMesh BVH (nodes/bounds/leaf order/triangles) and
+  // produce identical ray hits for all 20 fixture prototypes.
+  {
+    const std::vector<std::string> fixtures = {
+        "cube.usda",
+        "instancing-001.usda",
+        "usdskel-001.usda",
+        "skelanimation-full-001.usda",
+        "blendshape-full-001.usda",
+        "inbetween-blendshape-001.usda",
+        "ue-skinned-blendshape.usda",
+        "pointinstancer-full-001.usda",
+        "pointinstancer-expand-001.usda",
+        "points-full-001.usda",
+        "lusdview-gaussian-points.usda",
+        "curves.usda",
+        "view-control-instanced-curves.usda",
+        "primvar-interpolation-001.usda",
+        "render_vol_placeholder.usda",
+        "gsplat-schema-sh-degrees.usda",
+        "usdlux_advanced_features.usda",
+        "dome-light-1.usda",
+        "lusdrender-backplate-001.usda",
+        "lusdview-raster-shadow.usda",
+    };
+    size_t checked = 0;
+    for (const std::string& name : fixtures) {
+      const std::string path =
+          std::string(LIGHTUSD_TEST_USDA_DIR) + "/" + name;
+      lightusd::Stage stage;
+      std::string warn, load_err;
+      if (!lightusd::LoadUSDComposed(path, &stage, &warn, &load_err)) {
+        std::fprintf(stderr, "%s: load failed: %s\n", name.c_str(),
+                     load_err.c_str());
+        return 1;
+      }
+      lightusd::tydra::ConverterConfig cfg;
+      cfg.material.load_textures = false;
+      cfg.material.allow_missing_textures = true;
+      lightusd::tydra::RenderSceneConverter converter(cfg);
+      lightusd::tydra::ConvertResult converted = converter.Convert(stage);
+      if (!converted.success) {
+        std::fprintf(stderr, "%s: convert failed: %s\n", name.c_str(),
+                     converted.error.c_str());
+        return 1;
+      }
+      const lightusd::tydra::HostScene host =
+          lightusd::tydra::BuildHostScene(converted.scene);
+      for (const auto& proto : host.prototypes) {
+        if (proto.triangle_count() == 0) continue;
+        if (!CheckPrototypeRtBvh(proto)) {
+          std::fprintf(stderr, "%s: rt_bvh adapter parity failed\n",
+                       name.c_str());
+          return 1;
+        }
+        ++checked;
+      }
+      if (!host.prototypes.empty() && !CheckCanonicalSoA(host)) {
+        std::fprintf(stderr, "%s: CanonicalizeHostSoA parity failed\n",
+                     name.c_str());
+        return 1;
+      }
+    }
+    assert(checked > 0);
+  }
+
   return 0;
 }
+

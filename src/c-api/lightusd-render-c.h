@@ -499,6 +499,20 @@ LIGHTUSD_API lightusd_status lightusd_render_scene_get_info(const lightusd_rende
 LIGHTUSD_API size_t lightusd_render_scene_memory_bytes(
     const lightusd_render_scene* scene);
 
+/* Pure RenderScene / RenderMesh consistency verification. issue_count is the
+ * number of diagnostics; the first is not exposed through this compact ABI. */
+typedef struct lightusd_render_validation {
+  uint32_t struct_size;
+  uint8_t valid;
+  uint8_t reserved[3];
+  uint64_t issue_count;
+} lightusd_render_validation;
+LIGHTUSD_API lightusd_status lightusd_render_scene_validate(
+    const lightusd_render_scene* scene, lightusd_render_validation* out);
+LIGHTUSD_API lightusd_status lightusd_render_mesh_validate(
+    const lightusd_render_scene* scene, int32_t mesh_id,
+    lightusd_render_validation* out);
+
 typedef struct lightusd_render_stats {
   uint64_t node_count;
   uint64_t mesh_count;

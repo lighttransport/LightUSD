@@ -442,8 +442,54 @@ if(LIGHTUSD_BUILD_TESTS)
   target_link_libraries(lusdview_ptex_atlas_test PRIVATE
       tydra lightusd_core lightusd_preview_images)
 
+  add_executable(lusdview_core_scene_canonical_test
+      tests/core_scene_canonical_test.cc
+      core_scene_loader.cc
+      core_mesh_adapter.cc
+      viewer_document.cc
+      public_stage_queries.cc
+      scene_optimize.cc
+      mesh_build.cc
+      parametric_tess.cc
+      incremental_scene_update.cc
+      preview_cache.cc
+      texture_residency_policy.cc
+      dome_light.cc
+      lod_stream.cc
+      prototype_lod.cc
+      rt_lod.cc
+      gpu_budget_lod.cc
+      camera_stereo.cc
+      vchar_control_map.cc
+      ${COMMON_DIR}/light3d/camera.cpp
+      ${PROJECT_SOURCE_DIR}/examples/vchar/autorigger_client.cc
+      ${PROJECT_SOURCE_DIR}/src/external/meshoptimizer/allocator.cpp
+      ${PROJECT_SOURCE_DIR}/src/external/meshoptimizer/simplifier.cpp
+      ${PROJECT_SOURCE_DIR}/src/external/meshoptimizer/vcacheoptimizer.cpp
+      ${PROJECT_SOURCE_DIR}/src/image-loader.cc
+      ${PROJECT_SOURCE_DIR}/src/io-util.cc
+      ${PROJECT_SOURCE_DIR}/src/external/miniz.c)
+  target_compile_features(lusdview_core_scene_canonical_test PRIVATE cxx_std_17)
+  lusdview_set_warning_flags(lusdview_core_scene_canonical_test)
+  target_include_directories(lusdview_core_scene_canonical_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}
+      ${PROJECT_SOURCE_DIR}/src
+      ${PROJECT_SOURCE_DIR}/src/external
+      ${PROJECT_SOURCE_DIR}/src/external/lightrt
+      ${COMMON_DIR})
+  target_compile_definitions(lusdview_core_scene_canonical_test PRIVATE
+      LIGHTUSD_TEST_USDA_DIR="${PROJECT_SOURCE_DIR}/tests/usda")
+  target_link_libraries(lusdview_core_scene_canonical_test PRIVATE
+      lightusd_gpu_rt_common lightusd_render_c lightusd_core tydra
+      lightusd_preview_images lightrt_c)
+  if(UNIX AND NOT APPLE)
+    find_package(Threads REQUIRED)
+    target_link_libraries(lusdview_core_scene_canonical_test PRIVATE Threads::Threads)
+  endif()
+
   add_executable(lusdview_lightrt_bridge_test
       tests/lightrt_bridge_test.cc
+      cpu/cpu_raytracer.cc
       lighting_ies.cc
       rt_scene_build.cc
       rt_bvh.cc
@@ -461,10 +507,13 @@ if(LIGHTUSD_BUILD_TESTS)
   lusdview_set_warning_flags(lusdview_lightrt_bridge_test)
   target_include_directories(lusdview_lightrt_bridge_test PRIVATE
       ${CMAKE_CURRENT_SOURCE_DIR}
+      ${CMAKE_CURRENT_SOURCE_DIR}/cpu
       ${PROJECT_SOURCE_DIR}/src
       ${PROJECT_SOURCE_DIR}/src/external
       ${PROJECT_SOURCE_DIR}/src/external/lightrt
       ${COMMON_DIR})
+  target_compile_definitions(lusdview_lightrt_bridge_test PRIVATE
+      LIGHTUSD_TEST_USDA_DIR="${PROJECT_SOURCE_DIR}/tests/usda")
   target_link_libraries(lusdview_lightrt_bridge_test PRIVATE tydra lightusd_preview_images
                         lightrt_c)
   if(MSVC)
@@ -657,6 +706,7 @@ if(LIGHTUSD_BUILD_TESTS)
   # (no GPU/display) and take no arguments; non-zero exit == failure.
   foreach(tv_test
       lusdview_ptex_atlas_test
+      lusdview_core_scene_canonical_test
       lusdview_lightrt_bridge_test
       lusdview_lightrt_mtlx_eval_test
       lusdview_lightrt_mtlx_graph_connection_test

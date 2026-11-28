@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "render-converter-internal.hh"
+#include "kernel/material-binding.hh"
 #include "schema/usd-shade.hh"
 #include <algorithm>
 #include <memory>
@@ -79,6 +80,7 @@ void RenderSceneConverter::Impl::AssignMeshMaterialBinding(const Stage& stage,
                                                      const RenderScene& scene,
                                                      RenderMesh* mesh) {
   if (!mesh) return;
+  mesh->material_subsets.clear();
   const std::string material_path =
       FindInheritedMaterialBinding(stage, mesh->prim_path,
                                    config_.material.binding_purpose);
@@ -149,22 +151,21 @@ void RenderSceneConverter::Impl::AssignMeshMaterialBinding(const Stage& stage,
   // even when sanitization dropped faces.
   if (!mesh->material_subsets.empty() &&
       !mesh->face_triangle_offsets.empty()) {
-    const std::vector<uint32_t>& offs = mesh->face_triangle_offsets;
-    const uint32_t nfaces_tri =
-        static_cast<uint32_t>(offs.size() > 0 ? offs.size() - 1 : 0);
-    std::vector<RenderMesh::MaterialSubset> remapped;
-    remapped.reserve(mesh->material_subsets.size());
+    std::vector<kernel::MaterialSubset> in;
+    in.reserve(mesh->material_subsets.size());
     for (const RenderMesh::MaterialSubset& ms : mesh->material_subsets) {
-      if (ms.face_start >= nfaces_tri) continue;
-      const uint32_t face_end =
-          std::min(ms.face_start + ms.face_count, nfaces_tri);
-      const uint32_t tri_start = offs[ms.face_start];
-      const uint32_t tri_count = offs[face_end] - tri_start;
-      if (tri_count == 0) continue;
-      remapped.push_back(
-          RenderMesh::MaterialSubset{tri_start, tri_count, ms.material_id, ms.name});
+      in.push_back(kernel::MaterialSubset{ms.face_start, ms.face_count,
+                                          ms.material_id, ms.name});
     }
-    mesh->material_subsets = std::move(remapped);
+    const auto remapped = kernel::RemapMaterialSubsetsToTriangles(
+        in, mesh->face_triangle_offsets);
+    std::vector<RenderMesh::MaterialSubset> out;
+    out.reserve(remapped.size());
+    for (const kernel::MaterialSubset& ms : remapped) {
+      out.push_back(RenderMesh::MaterialSubset{ms.face_start, ms.face_count,
+                                               ms.material_id, ms.name});
+    }
+    mesh->material_subsets = std::move(out);
   }
 }
 

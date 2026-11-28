@@ -1274,6 +1274,15 @@ if(LIGHTUSD_WITH_TYDRA)
         target_compile_options(fuzz_core_import PRIVATE ${CORE_FUZZ_BIN_FLAGS})
         target_link_options(fuzz_core_import PRIVATE ${CORE_FUZZ_BIN_FLAGS})
     endif()
+    if(LIGHTUSD_BUILD_TESTS)
+        add_executable(test_lightusd_render_validate
+            ${CMAKE_CURRENT_SOURCE_DIR}/../tests/c-api/test_lightusd_render_validate.c)
+        set_target_properties(test_lightusd_render_validate PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO LINKER_LANGUAGE CXX)
+        target_include_directories(test_lightusd_render_validate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/c-api)
+        target_link_libraries(test_lightusd_render_validate PRIVATE lightusd_render_c lightusd_c)
+        add_test(NAME core_test_render_validate_c COMMAND test_lightusd_render_validate)
+        set_tests_properties(core_test_render_validate_c PROPERTIES LABELS "core;c-api;render")
+    endif()
     if(LIGHTUSD_BUILD_C_API_EXAMPLE)
         add_executable(core_render_session_example
                        ../examples/c_api_example/core-render-session-example.c)
@@ -1405,6 +1414,20 @@ if(LIGHTUSD_BUILD_SHARED_C_API)
         # lightusd_render_c lose the internal C++ helpers (LNK2019).
         set_target_properties(lightusd_c PROPERTIES OUTPUT_NAME lightusd_c_static)
     endif()
+        if(TARGET lightusd_c_shared AND Python3_EXECUTABLE)
+            add_test(NAME core_test_render_validate_python_ctypes
+                     COMMAND ${Python3_EXECUTABLE}
+                             ${CMAKE_CURRENT_SOURCE_DIR}/../python/tests/test_c_api_validation_ctypes.py)
+            set_tests_properties(core_test_render_validate_python_ctypes PROPERTIES
+                                 LABELS "core;c-api;render;python"
+                                 ENVIRONMENT "LIGHTUSD_C_SHARED=$<TARGET_FILE:lightusd_c_shared>")
+            add_test(NAME core_python_ext_smoke
+                     COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/test-python-ext-smoke.sh
+                             $<TARGET_FILE_DIR:lightusd_c_shared>/python-ext-smoke)
+            set_tests_properties(core_python_ext_smoke PROPERTIES
+                                 LABELS "core;python;render"
+                                 ENVIRONMENT "LIGHTUSD_C_SHARED=$<TARGET_FILE:lightusd_c_shared>;PYTHON=${Python3_EXECUTABLE}")
+        endif()
     list(APPEND LIGHTUSD_C_TARGETS lightusd_c_shared)
 endif()
 

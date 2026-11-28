@@ -21,6 +21,10 @@ set(TYDRA_SOURCES
     scene-preview-volume.cc
     chunk-storage.cc
     render-data.cc
+    render-scene-validate.cc
+    canonical-mesh.cc
+    render-mesh-validate.cc
+    render-scene-dump.cc
     gltf-export.cc
     mesh-index.cc
     obj-export.cc
@@ -40,6 +44,20 @@ set(TYDRA_SOURCES
     render-converter-clip.cc
     render-converter-tangents.cc
     render-converter-topology.cc
+    kernel/sanitize-topology.cc
+    kernel/triangulate.cc
+    kernel/material-binding.cc
+    kernel/skinning.cc
+    kernel/dedup.cc
+    kernel/morph.cc
+    kernel/raytracing.cc
+    kernel/corner-tangents.cc
+    kernel/primvar.cc
+    kernel/normals.cc
+    kernel/tangents.cc
+    kernel/transform.cc
+    raytracing/raytracing-scene-build.cc
+    raytracing/host-scene.cc
     render-converter-mesh-data.cc
     render-converter-primvars.cc
     render-converter-triangulate.cc
@@ -88,6 +106,7 @@ set(TYDRA_HEADERS
     scene-preview.hh
     chunked-array.hh
     render-data.hh
+    render-scene-dump.hh
     mesh-index.hh
     obj-export.hh
     usd-export.hh
@@ -394,4 +413,239 @@ if(LIGHTUSD_BUILD_TESTS)
   add_executable(test_rb_solver ${CMAKE_CURRENT_LIST_DIR}/../../tests/core/test_rb_solver.cc)
   target_link_libraries(test_rb_solver PRIVATE lightusd_rb_solver)
   add_test(NAME core_test_rb_solver COMMAND test_rb_solver)
+endif()
+
+# Phase 0 (Tydra refactor): canonical RenderScene serialization.
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  if(NOT TARGET test_render_scene_dump)
+    add_executable(test_render_scene_dump ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/test_render_scene_dump.cc)
+    target_link_libraries(test_render_scene_dump PRIVATE tydra lightusd_core)
+    target_include_directories(test_render_scene_dump PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    add_test(NAME core_render_scene_dump COMMAND test_render_scene_dump)
+  endif()
+endif()
+
+# Phase 0 (Tydra refactor): golden capture + differential harness.
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  add_library(tydra_diff_harness ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/diff_harness.cc)
+  target_include_directories(tydra_diff_harness PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra)
+  if(NOT TARGET test_tydra_diff)
+    add_executable(test_tydra_diff ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/test_tydra_diff.cc)
+    target_link_libraries(test_tydra_diff PRIVATE tydra_diff_harness)
+    add_test(NAME core_tydra_diff COMMAND test_tydra_diff)
+  endif()
+  if(NOT TARGET golden_capture)
+    add_executable(golden_capture ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/golden_capture.cc)
+    target_link_libraries(golden_capture PRIVATE tydra lightusd_core ${LIGHTUSD_ALLOCATOR_LIB})
+    target_include_directories(golden_capture PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    if(TARGET lightusd)
+      target_link_libraries(golden_capture PRIVATE lightusd)
+    endif()
+  endif()
+endif()
+
+# Phase 2 start: pure tydra::kernel.
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  if(NOT TARGET test_sanitize_topology)
+    add_executable(test_sanitize_topology ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/kernel/test_sanitize_topology.cc)
+    target_link_libraries(test_sanitize_topology PRIVATE tydra lightusd_core)
+    target_include_directories(test_sanitize_topology PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    add_test(NAME core_kernel_sanitize_topology COMMAND test_sanitize_topology)
+  endif()
+endif()
+
+# Phase 3 start: USD -> raytracing projection (not legacy RaytracingScene).
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  if(NOT TARGET test_raytracing_scene)
+    add_executable(test_raytracing_scene ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/raytracing/test_raytracing_scene.cc)
+    target_link_libraries(test_raytracing_scene PRIVATE tydra lightusd_core)
+    target_include_directories(test_raytracing_scene PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    target_compile_definitions(test_raytracing_scene PRIVATE LIGHTUSD_TEST_USDA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../tests/usda")
+    add_test(NAME core_raytracing_scene COMMAND test_raytracing_scene)
+  endif()
+endif()
+
+# Pure kernel::triangulate (corner map + material-subset remap).
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  if(NOT TARGET test_triangulate_kernel)
+    add_executable(test_triangulate_kernel ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/kernel/test_triangulate.cc)
+    target_link_libraries(test_triangulate_kernel PRIVATE tydra lightusd_core)
+    target_include_directories(test_triangulate_kernel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    add_test(NAME core_kernel_triangulate COMMAND test_triangulate_kernel)
+  endif()
+endif()
+
+# Pure kernel::primvar domain/interpolation + indexed expansion.
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  if(NOT TARGET test_primvar_kernel)
+    add_executable(test_primvar_kernel ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/kernel/test_primvar.cc)
+    target_link_libraries(test_primvar_kernel PRIVATE tydra lightusd_core)
+    target_include_directories(test_primvar_kernel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    add_test(NAME core_kernel_primvar COMMAND test_primvar_kernel)
+  endif()
+endif()
+
+# Pure kernel::normals.
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  if(NOT TARGET test_normals_kernel)
+    add_executable(test_normals_kernel ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/kernel/test_normals.cc)
+    target_link_libraries(test_normals_kernel PRIVATE tydra lightusd_core)
+    target_include_directories(test_normals_kernel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    add_test(NAME core_kernel_normals COMMAND test_normals_kernel)
+  endif()
+endif()
+
+# Pure kernel::tangents (Lengyel per-vertex path).
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  if(NOT TARGET test_tangents_kernel)
+    add_executable(test_tangents_kernel ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/kernel/test_tangents.cc)
+    target_link_libraries(test_tangents_kernel PRIVATE tydra lightusd_core)
+    target_include_directories(test_tangents_kernel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    add_test(NAME core_kernel_tangents COMMAND test_tangents_kernel)
+  endif()
+endif()
+
+# Pure kernel::transform.
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  if(NOT TARGET test_transform_kernel)
+    add_executable(test_transform_kernel ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/kernel/test_transform.cc)
+    target_link_libraries(test_transform_kernel PRIVATE tydra lightusd_core)
+    target_include_directories(test_transform_kernel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    add_test(NAME core_kernel_transform COMMAND test_transform_kernel)
+  endif()
+endif()
+
+# Lean-generated Tydra kernel conformance vectors.
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  if(NOT TARGET test_tydra_lean_vectors)
+    add_executable(test_tydra_lean_vectors ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/test_tydra_lean_vectors.cc)
+    target_link_libraries(test_tydra_lean_vectors PRIVATE tydra lightusd_core)
+    target_include_directories(test_tydra_lean_vectors PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/..
+      ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra)
+    add_test(NAME core_tydra_lean_vectors COMMAND test_tydra_lean_vectors)
+  endif()
+endif()
+
+# Tydra Lean reflection table.
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  if(NOT TARGET test_tydra_lean_reflection)
+    add_executable(test_tydra_lean_reflection ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/test_tydra_lean_reflection.cc)
+    target_link_libraries(test_tydra_lean_reflection PRIVATE lightusd_core)
+    target_include_directories(test_tydra_lean_reflection PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    add_test(NAME core_tydra_lean_reflection COMMAND test_tydra_lean_reflection)
+  endif()
+endif()
+
+# Pure kernel::material-binding.
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  if(NOT TARGET test_material_binding_kernel)
+    add_executable(test_material_binding_kernel ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/kernel/test_material_binding.cc)
+    target_link_libraries(test_material_binding_kernel PRIVATE tydra lightusd_core)
+    target_include_directories(test_material_binding_kernel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    add_test(NAME core_kernel_material_binding COMMAND test_material_binding_kernel)
+  endif()
+endif()
+
+# Pure kernel::skinning.
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  if(NOT TARGET test_skinning_kernel)
+    add_executable(test_skinning_kernel ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/kernel/test_skinning.cc)
+    target_link_libraries(test_skinning_kernel PRIVATE tydra lightusd_core)
+    target_include_directories(test_skinning_kernel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    add_test(NAME core_kernel_skinning COMMAND test_skinning_kernel)
+  endif()
+endif()
+
+# Pure kernel::dedup.
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  if(NOT TARGET test_dedup_kernel)
+    add_executable(test_dedup_kernel ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/kernel/test_dedup.cc)
+    target_link_libraries(test_dedup_kernel PRIVATE tydra lightusd_core)
+    target_include_directories(test_dedup_kernel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    add_test(NAME core_kernel_dedup COMMAND test_dedup_kernel)
+  endif()
+endif()
+
+# Pure kernel::morph.
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  if(NOT TARGET test_morph_kernel)
+    add_executable(test_morph_kernel ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/kernel/test_morph.cc)
+    target_link_libraries(test_morph_kernel PRIVATE tydra lightusd_core)
+    target_include_directories(test_morph_kernel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    add_test(NAME core_kernel_morph COMMAND test_morph_kernel)
+  endif()
+endif()
+
+# Pure kernel::raytracing (ray/triangle + BVH parity).
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  if(NOT TARGET test_raytracing_kernel)
+    add_executable(test_raytracing_kernel ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/kernel/test_raytracing.cc)
+    target_link_libraries(test_raytracing_kernel PRIVATE tydra lightusd_core)
+    target_include_directories(test_raytracing_kernel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    add_test(NAME core_kernel_raytracing COMMAND test_raytracing_kernel)
+  endif()
+endif()
+
+# Pure kernel::corner-tangents.
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  if(NOT TARGET test_corner_tangents_kernel)
+    add_executable(test_corner_tangents_kernel ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/kernel/test_corner_tangents.cc)
+    target_link_libraries(test_corner_tangents_kernel PRIVATE tydra lightusd_core)
+    target_include_directories(test_corner_tangents_kernel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    add_test(NAME core_kernel_corner_tangents COMMAND test_corner_tangents_kernel)
+  endif()
+endif()
+
+# Shared Tydra HostScene + real-scene BVH parity.
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  if(NOT TARGET test_host_scene_parity)
+    add_executable(test_host_scene_parity ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/raytracing/test_host_scene_parity.cc)
+    target_link_libraries(test_host_scene_parity PRIVATE tydra lightusd_core)
+    target_include_directories(test_host_scene_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    target_compile_definitions(test_host_scene_parity PRIVATE LIGHTUSD_TEST_USDA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../tests/usda")
+    add_test(NAME core_host_scene_parity COMMAND test_host_scene_parity)
+  endif()
+endif()
+
+# Pure RenderScene consistency verifier.
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  if(NOT TARGET test_render_scene_validate)
+    add_executable(test_render_scene_validate ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/test_render_scene_validate.cc)
+    target_link_libraries(test_render_scene_validate PRIVATE tydra lightusd_core)
+    target_include_directories(test_render_scene_validate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    target_compile_definitions(test_render_scene_validate PRIVATE LIGHTUSD_TEST_USDA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../tests/usda")
+    add_test(NAME core_render_scene_validate COMMAND test_render_scene_validate)
+  endif()
+endif()
+
+# Pure RenderMesh invariant checker.
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  if(NOT TARGET test_render_mesh_validate)
+    add_executable(test_render_mesh_validate ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/test_render_mesh_validate.cc)
+    target_link_libraries(test_render_mesh_validate PRIVATE tydra lightusd_core)
+    target_include_directories(test_render_mesh_validate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    add_test(NAME core_render_mesh_validate COMMAND test_render_mesh_validate)
+  endif()
+endif()
+
+# Corpus-wide RenderScene/RenderMesh validation over real fixtures.
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  if(NOT TARGET test_render_scene_corpus)
+    add_executable(test_render_scene_corpus ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/test_render_scene_corpus.cc)
+    target_link_libraries(test_render_scene_corpus PRIVATE tydra lightusd_core)
+    target_include_directories(test_render_scene_corpus PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    target_compile_definitions(test_render_scene_corpus PRIVATE LIGHTUSD_TEST_USDA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../tests/usda")
+    add_test(NAME core_render_scene_corpus COMMAND test_render_scene_corpus)
+  endif()
+endif()
+
+# Canonical mesh view (unified index + corner map + material ranges).
+if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_TYDRA_BUILD_TESTS)
+  if(NOT TARGET test_canonical_mesh)
+    add_executable(test_canonical_mesh ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/tydra/test_canonical_mesh.cc)
+    target_link_libraries(test_canonical_mesh PRIVATE tydra lightusd_core)
+    target_include_directories(test_canonical_mesh PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    add_test(NAME core_canonical_mesh COMMAND test_canonical_mesh)
+  endif()
 endif()

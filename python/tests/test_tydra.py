@@ -83,3 +83,13 @@ def test_array_keeps_scene_alive(simple_stage):
 
     gc.collect()
     assert a.sum() > 0  # memory still valid
+
+
+
+def test_validation(render_scene):
+    report = render_scene.validate()
+    assert report["valid"] is True
+    assert report["issue_count"] == 0
+    mesh_report = render_scene.meshes[0].validate()
+    assert mesh_report["valid"] is True
+    assert mesh_report["issue_count"] == 0

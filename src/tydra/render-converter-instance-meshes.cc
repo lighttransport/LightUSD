@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "render-converter-internal.hh"
 #include "render-converter-instance-meshes.hh"
+#include "kernel/transform.hh"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -16,24 +17,15 @@ void CopyChunkedArray(const Chunked& src, Chunked* dst) {
 }
 
 Float3 TransformPoint(const Matrix4& m, float x, float y, float z) {
-  return Float3(
-      x * m.m[0] + y * m.m[4] + z * m.m[8] + m.m[12],
-      x * m.m[1] + y * m.m[5] + z * m.m[9] + m.m[13],
-      x * m.m[2] + y * m.m[6] + z * m.m[10] + m.m[14]);
+  float out[3];
+  kernel::TransformPoint(m.m, x, y, z, out);
+  return Float3(out[0], out[1], out[2]);
 }
 
 Float3 TransformDirection(const Matrix4& m, float x, float y, float z) {
-  Float3 d(
-      x * m.m[0] + y * m.m[4] + z * m.m[8],
-      x * m.m[1] + y * m.m[5] + z * m.m[9],
-      x * m.m[2] + y * m.m[6] + z * m.m[10]);
-  const float len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
-  if (len > 1.0e-8f) {
-    d.x /= len;
-    d.y /= len;
-    d.z /= len;
-  }
-  return d;
+  float out[3];
+  kernel::TransformDirectionNormalize(m.m, x, y, z, out);
+  return Float3(out[0], out[1], out[2]);
 }
 
 void CopyVertexAttribute(const VertexAttribute& src, VertexAttribute* dst) {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "render-converter-internal.hh"
 #include "render-converter-assembly.hh"
+#include "kernel/transform.hh"
 #include <limits>
 #include <unordered_set>
 #include <vector>
@@ -128,15 +129,7 @@ void ResolveSkeletalAnimationTargets(RenderScene* scene) {
 namespace {
 Matrix4 MulMatrix4(const Matrix4& a, const Matrix4& b) {
   Matrix4 r;
-  for (int i = 0; i < 4; ++i) {
-    for (int j = 0; j < 4; ++j) {
-      r.m[i * 4 + j] =
-          a.m[i * 4 + 0] * b.m[0 * 4 + j] +
-          a.m[i * 4 + 1] * b.m[1 * 4 + j] +
-          a.m[i * 4 + 2] * b.m[2 * 4 + j] +
-          a.m[i * 4 + 3] * b.m[3 * 4 + j];
-    }
-  }
+  kernel::MultiplyMatrix4(a.m, b.m, r.m);
   return r;
 }
 

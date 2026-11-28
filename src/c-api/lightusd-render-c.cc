@@ -26,6 +26,8 @@
 #include "tydra/render-converter.hh"
 #include "tydra/render-extract.hh"
 #include "tydra/render-session.hh"
+#include "tydra/render-scene-validate.hh"
+#include "tydra/render-mesh-validate.hh"
 #include "core/safe-arithmetic.hh"
 #include "../tydra/render-data.hh"
 #include "tydra/resource-budget.hh"
@@ -1681,6 +1683,28 @@ lightusd_status lightusd_render_buffer_pin(const lightusd_render_scene* scene,
   pin->view.nbytes = view->nbytes;
   lightusd_render_scene_retain(const_cast<lightusd_render_scene*>(scene));
   *out = pin; return LIGHTUSD_OK;
+}
+
+lightusd_status lightusd_render_scene_validate(
+    const lightusd_render_scene* scene, lightusd_render_validation* out) {
+  if (!scene || !out) return Fail(LIGHTUSD_ERR_INVALID_ARG, "scene/out is null");
+  const auto v = td::ValidateRenderScene(scene->data());
+  out->valid = v.ok ? 1 : 0;
+  out->issue_count = v.issues.size();
+  return LIGHTUSD_OK;
+}
+
+lightusd_status lightusd_render_mesh_validate(
+    const lightusd_render_scene* scene, int32_t mesh_id,
+    lightusd_render_validation* out) {
+  if (!scene || !out || mesh_id < 0) return Fail(LIGHTUSD_ERR_INVALID_ARG, "scene/out/mesh id is null");
+  const td::RenderScene& s = scene->data();
+  if (static_cast<size_t>(mesh_id) >= s.meshes.size())
+    return Fail(LIGHTUSD_ERR_NOT_FOUND, "mesh id out of range");
+  const auto v = td::ValidateRenderMesh(s.meshes[static_cast<size_t>(mesh_id)]);
+  out->valid = v.ok ? 1 : 0;
+  out->issue_count = v.issues.size();
+  return LIGHTUSD_OK;
 }
 
 lightusd_status lightusd_render_scene_warnings(const lightusd_render_scene* scene,

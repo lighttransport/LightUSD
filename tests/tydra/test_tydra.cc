@@ -33,6 +33,7 @@
 #include "tydra/materialx.hh"
 #include "tydra/openpbr-params-converter.hh"
 #include "../../../src/tydra/render-data.hh"
+#include "../../../src/tydra/render-scene-validate.hh"
 #include "../../../src/tydra/scene-access.hh"
 #include "tydra/render-extract.hh"
 #include "tydra/render-converter.hh"
@@ -10046,6 +10047,66 @@ static void TestLevelSetGridChoice() {
   std::cout << "  Level-set grid choice: PASSED\n";
 }
 
+// Generated-VDB corpus: convert a Volume bound to a temp .vdb through
+// RenderSceneConverter, validate volume/field/material/extent invariants and
+// sample the decoded field at inside/outside points.
+static void TestGeneratedVolumeConvertAndSample() {
+  namespace fs = std::filesystem;
+  std::cout << "Generated VDB volume conversion/sampling\n";
+  const fs::path path = WriteSphereLevelSet("converter_volume");
+  const std::string usda =
+      "#usda 1.0\n"
+      "def Volume \"V\" {\n"
+      "  rel field:density = </density>\n"
+      "  float3[] extent = [(-1.1,-1.1,-1.1),(1.1,1.1,1.1)]\n"
+      "}\n"
+      "def OpenVDBAsset \"density\" {\n"
+      "  asset filePath = @" + path.string() + "@\n"
+      "  token fieldName = \"sdf\"\n"
+      "}\n";
+  LoadResult lr = LoadUSDAFromString(usda);
+  assert(lr.success);
+  ConverterConfig cfg;
+  cfg.material.load_textures = false;
+  cfg.material.allow_missing_textures = true;
+  RenderSceneConverter converter(cfg);
+  ConvertResult result = converter.Convert(lr.stage);
+  assert(result.success);
+  assert(result.scene.volumes.size() == 1);
+  const RenderVolume& volume = result.scene.volumes[0];
+  assert(volume.fields.size() == 1);
+  const RenderVolumeField& field = volume.fields[0];
+  assert(field.binding == "density");
+  assert(field.resolution_error.empty());
+  assert(field.field.request.field_name == "sdf");
+  assert(field.field.level_set);
+  assert(volume.has_extent);
+  assert(volume.extent_min[0] <= volume.extent_max[0]);
+  assert(volume.extent_min[1] <= volume.extent_max[1]);
+  assert(volume.extent_min[2] <= volume.extent_max[2]);
+  assert(result.scene.volume_cache);
+
+  const double inside[3] = {0.0, 0.0, 0.0};
+  const double outside[3] = {3.0, 0.0, 0.0};
+  std::vector<float> values;
+  int components = 0;
+  std::string err;
+  assert(result.scene.volume_cache->SampleWorld(
+      field.field, inside, 1, true, &values, &components, &err));
+  assert(components == 1 && values.size() == 1);
+  assert(std::isfinite(values[0]) && values[0] < 0.0f);
+  values.clear();
+  assert(result.scene.volume_cache->SampleWorld(
+      field.field, outside, 1, true, &values, &components, &err));
+  assert(components == 1 && values.size() == 1);
+  assert(std::isfinite(values[0]) && values[0] > 0.0f);
+
+  const RenderSceneValidation validation = ValidateRenderScene(result.scene);
+  assert(validation.ok);
+  fs::remove(path);
+  std::cout << "  generated VDB volume: PASSED\n";
+}
+
 static void TestFieldFallbackAndDenseBox() {
   std::cout << "Field fallback rules and dense box\n";
   namespace fs = std::filesystem;
@@ -10426,6 +10487,7 @@ int main() {
   TestInactiveVolumeFieldTarget();
   TestOpenUsdVdbVolumeFixtures();
   TestLevelSetFieldMesh();
+  TestGeneratedVolumeConvertAndSample();
   TestFieldFallbackAndDenseBox();
   TestLevelSetGridChoice();
 

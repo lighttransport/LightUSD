@@ -2,6 +2,7 @@
 #pragma once
 #include <cstddef>
 #include <string>
+#include <vector>
 
 #include "render-data.hh"
 namespace lightusd {
@@ -20,5 +21,10 @@ struct MeshIndexOptions {
 // refusal.
 bool BuildVertexIndices(RenderMesh* mesh, const MeshIndexOptions& options = {},
                         std::string* error = nullptr);
+// Extended form: optionally returns the first input corner for each unique
+// output vertex (index into the triangulated/canonical corner order).
+bool BuildVertexIndices(RenderMesh* mesh, const MeshIndexOptions& options,
+                        std::string* error,
+                        std::vector<uint32_t>* vertex_source_corners);
 }  // namespace tydra
 }  // namespace lightusd

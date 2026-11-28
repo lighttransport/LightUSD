@@ -2,6 +2,7 @@
 // Copyright 2024-Present Light Transport Entertainment Inc.
 // Tydra - Mesh conversion orchestration
 #include "render-converter-internal.hh"
+#include "kernel/skinning.hh"
 #include "render-converter-prop-read.hh"
 #include "core/safe-arithmetic.hh"
 #include <cstring>
@@ -371,8 +372,6 @@ bool RenderSceneConverter::Impl::ConvertMesh(const Stage& stage, const UsdPrim& 
                             prim.GetPath().str());
       } else {
         size_t output_influences = influences;
-        std::vector<int32_t> reduced_indices;
-        std::vector<float> reduced_weights;
         size_t reduced_count = 0;
         size_t reduced_bytes = 0;
         const bool reduction_size_valid =
@@ -386,33 +385,21 @@ bool RenderSceneConverter::Impl::ConvertMesh(const Stage& stage, const UsdPrim& 
             // ~8B per point-influence pair of temporaries; on a nearly-full
             // heap keep the authored influences instead of abort()ing.
             reduction_size_valid && ProbeAlloc(reduced_bytes)) {
-          output_influences = config_.mesh.target_bone_count;
-          reduced_indices.resize(reduced_count, 0);
-          reduced_weights.resize(reduced_count, 0.0f);
-          std::vector<std::pair<float, int32_t>> ranked(influences);
-          for (size_t point = 0; point < point_count; ++point) {
-            const size_t source = point * influences;
-            for (size_t i = 0; i < influences; ++i) {
-              ranked[i] = {sb.joint_weights[source + i],
-                           sb.joint_indices[source + i]};
-            }
-            std::stable_sort(
-                ranked.begin(), ranked.end(),
-                [](const auto& a, const auto& b) { return a.first > b.first; });
-            float sum = 0.0f;
-            for (size_t i = 0; i < output_influences; ++i) {
-              sum += std::max(0.0f, ranked[i].first);
-            }
-            for (size_t i = 0; i < output_influences; ++i) {
-              const size_t destination = point * output_influences + i;
-              reduced_indices[destination] = ranked[i].second;
-              reduced_weights[destination] =
-                  sum > 0.0f ? std::max(0.0f, ranked[i].first) / sum
-                             : (i == 0 ? 1.0f : 0.0f);
-            }
+          kernel::InfluenceInput influence_input;
+          influence_input.point_count = point_count;
+          influence_input.influences_per_vertex = influences;
+          influence_input.joint_indices = sb.joint_indices;
+          influence_input.joint_weights = sb.joint_weights;
+          kernel::InfluenceResult reduced = kernel::ReduceInfluences(
+              influence_input, static_cast<size_t>(config_.mesh.target_bone_count));
+          if (reduced.ok) {
+            output_influences = reduced.influences_per_vertex;
+            sb.joint_indices = std::move(reduced.joint_indices);
+            sb.joint_weights = std::move(reduced.joint_weights);
+          } else {
+            AddWarning("Bone reduction failed on " + prim.GetPath().str() +
+                       "; keeping authored influences");
           }
-          sb.joint_indices = std::move(reduced_indices);
-          sb.joint_weights = std::move(reduced_weights);
         } else if (config_.mesh.round_bone_count &&
                    !config_.mesh.enable_bone_reduction) {
           static constexpr uint32_t kStandardInfluenceCounts[] = {
