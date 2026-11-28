@@ -3,9 +3,51 @@
 // texture_tools.hh; keep all textools includes confined to this TU.
 #include "texture_tools.hh"
 
-#if defined(LUSDVIEW_WITH_TEXTOOLS)
-
+#include <algorithm>
 #include <cmath>
+
+namespace lusdview {
+namespace {
+
+void EncodeDomeLatlong(const float* equirectRgb, int width, int height,
+                       bool highQuality, DomeIblCPU* out) {
+  // RGBE preserves HDR range in the ray tracers' packed four-byte texels.
+  // Bound the working set independently of the authored image size.
+  const int dstW = std::min(width, highQuality ? 2048 : 1024);
+  const int dstH = std::max(1, int((int64_t(height) * dstW) / width));
+  out->envLatlongWidth = dstW;
+  out->envLatlongHeight = dstH;
+  out->envLatlongRgbe.resize(size_t(dstW) * size_t(dstH) * 4u);
+  for (int y = 0; y < dstH; ++y) {
+    const int sy = std::min(height - 1, int((int64_t(y) * height) / dstH));
+    for (int x = 0; x < dstW; ++x) {
+      const int sx = std::min(width - 1, int((int64_t(x) * width) / dstW));
+      const float* src = equirectRgb + (size_t(sy) * width + sx) * 3u;
+      uint8_t* dst = out->envLatlongRgbe.data() +
+                     (size_t(y) * dstW + x) * 4u;
+      const float peak = std::max(src[0], std::max(src[1], src[2]));
+      if (!(peak > 1.0e-32f) || !std::isfinite(peak)) {
+        dst[0] = dst[1] = dst[2] = dst[3] = 0;
+        continue;
+      }
+      int exponent = 0;
+      const float mantissa = std::frexp(peak, &exponent);
+      const float encode = mantissa * 256.0f / peak;
+      dst[0] = static_cast<uint8_t>(std::min(255.0f,
+                                             std::max(0.0f, src[0] * encode)));
+      dst[1] = static_cast<uint8_t>(std::min(255.0f,
+                                             std::max(0.0f, src[1] * encode)));
+      dst[2] = static_cast<uint8_t>(std::min(255.0f,
+                                             std::max(0.0f, src[2] * encode)));
+      dst[3] = static_cast<uint8_t>(std::max(0, std::min(255, exponent + 128)));
+    }
+  }
+}
+
+}  // namespace
+}  // namespace lusdview
+
+#if defined(LUSDVIEW_WITH_TEXTOOLS)
 #include <cstring>
 #include <thread>
 #include <vector>
@@ -510,6 +552,8 @@ bool TexToolsProbeToEquirect(const float* rgb, int width, int height,
       em_uv_to_dir(EM_PROJ_EQUIRECT, 0,
                    (static_cast<float>(x) + 0.5f) / static_cast<float>(W),
                    (static_cast<float>(y) + 0.5f) / static_cast<float>(H), dir);
+      // Convert the Textools projection to OpenEXR/UsdLux longitude.
+      std::swap(dir[0], dir[2]);
       float u = 0.5f, v = 0.5f;
       if (format == 2) {
         // Mirrored ball, photographed along -Z: the ball normal reflecting
@@ -546,41 +590,7 @@ bool TexToolsBuildDomeIbl(const float* equirectRgb, int width, int height,
   if (!out || !equirectRgb || width <= 0 || height <= 0) return false;
   *out = DomeIblCPU{};
 
-  // Retain a bounded HDR latlong for the software RT backends. Their compact
-  // texture table is byte-addressed, so Radiance RGBE preserves the useful HDR
-  // range at the same bandwidth as RGBA8. Downsampling here also makes a dome
-  // lookup substantially friendlier to the CUDA texture working set.
-  {
-    const int dstW = std::min(width, highQuality ? 2048 : 1024);
-    const int dstH = std::max(1, int((int64_t(height) * dstW) / width));
-    out->envLatlongWidth = dstW;
-    out->envLatlongHeight = dstH;
-    out->envLatlongRgbe.resize(size_t(dstW) * size_t(dstH) * 4u);
-    for (int y = 0; y < dstH; ++y) {
-      const int sy = std::min(height - 1, int((int64_t(y) * height) / dstH));
-      for (int x = 0; x < dstW; ++x) {
-        const int sx = std::min(width - 1, int((int64_t(x) * width) / dstW));
-        const float* src = equirectRgb + (size_t(sy) * width + sx) * 3u;
-        uint8_t* dst = out->envLatlongRgbe.data() +
-                       (size_t(y) * dstW + x) * 4u;
-        const float peak = std::max(src[0], std::max(src[1], src[2]));
-        if (!(peak > 1.0e-32f) || !std::isfinite(peak)) {
-          dst[0] = dst[1] = dst[2] = dst[3] = 0;
-          continue;
-        }
-        int exponent = 0;
-        const float mantissa = std::frexp(peak, &exponent);
-        const float encode = mantissa * 256.0f / peak;
-        dst[0] = static_cast<uint8_t>(std::min(255.0f,
-                                               std::max(0.0f, src[0] * encode)));
-        dst[1] = static_cast<uint8_t>(std::min(255.0f,
-                                               std::max(0.0f, src[1] * encode)));
-        dst[2] = static_cast<uint8_t>(std::min(255.0f,
-                                               std::max(0.0f, src[2] * encode)));
-        dst[3] = static_cast<uint8_t>(std::max(0, std::min(255, exponent + 128)));
-      }
-    }
-  }
+  EncodeDomeLatlong(equirectRgb, width, height, highQuality, out);
 
   em_image equirect{};
   equirect.proj = EM_PROJ_EQUIRECT;
@@ -594,8 +604,21 @@ bool TexToolsBuildDomeIbl(const float* equirectRgb, int width, int height,
   // cube resample of the (possibly multi-K) equirect.
   const int srcCube = highQuality ? 256 : 128;
   em_image cube{};
-  if (!EM_OK(em_convert(nullptr, &equirect, EM_PROJ_CUBE, srcCube, &cube))) {
+  if (!EM_OK(em_image_alloc(nullptr, &cube, EM_PROJ_CUBE, srcCube, srcCube, 3))) {
     return false;
+  }
+  for (int face = 0; face < cube.faces; ++face) {
+    for (int y = 0; y < srcCube; ++y) {
+      for (int x = 0; x < srcCube; ++x) {
+        float direction[3];
+        em_uv_to_dir(EM_PROJ_CUBE, face, (x + 0.5f) / srcCube,
+                     (y + 0.5f) / srcCube, direction);
+        // UsdLux places longitude zero at +Z and decreases it toward the
+        // right of the image. Textools places zero at +X.
+        const float texToolsDirection[3] = {direction[2], direction[1], direction[0]};
+        em_sample(&equirect, texToolsDirection, em_image_texel(&cube, face, x, y));
+      }
+    }
   }
 
   // Keep the full-resolution, un-clamped cube for env backgrounds (RT miss
@@ -789,7 +812,12 @@ bool TexToolsBuildMips(const light3d::Image&, const TexUsage&,
   return false;
 }
 
-bool TexToolsBuildDomeIbl(const float*, int, int, bool, DomeIblCPU*) {
+bool TexToolsBuildDomeIbl(const float* rgb, int width, int height,
+                          bool highQuality, DomeIblCPU* out) {
+  if (out && rgb && width > 0 && height > 0) {
+    *out = DomeIblCPU{};
+    EncodeDomeLatlong(rgb, width, height, highQuality, out);
+  }
   return false;
 }
 

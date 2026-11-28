@@ -102,7 +102,7 @@ require(shader, r"vec4 context;\s*// MaterialX time, frame",
 require(shader, r"pc\.context\.x,pc\.context\.y,gr",
         "Vulkan MaterialX time/frame transport")
 require(viewer_vk_shader,
-        r"evalMaterialXGraphContext\([^)]*graphNormal[^)]*graphPosition[^)]*graphViewDirection",
+        r"evalMaterialXGraphNodes\([^)]*graphNormal[^)]*graphPosition[^)]*graphViewDirection",
         "lusdview Vulkan MaterialX hit context")
 require(viewer_vk_shader, r"vec4 context;\s*// MaterialX time, frame",
         "lusdview Vulkan MaterialX context ABI")
@@ -138,9 +138,9 @@ require(viewer_raster_shader, r"opaqueCoverage\s*=\s*0\.999",
 require(viewer_environment_shader,
         r"binding\s*=\s*49\)\s*uniform\s+samplerCube\s+uEnvironmentMap",
         "lusdview raster environment background")
-require(viewer_environment_shader, r"fr\.mode\[3\] < 1",
+require(viewer_environment_shader, r"\(fr\.mode\.w\s*&\s*1\)\s*==\s*0",
         "lusdview raster dome camera visibility")
-require(viewer_vk_source, r"fr->mode\[3\] = iblCameraVisible_",
+require(viewer_vk_source, r"fr->mode\[3\] = \(iblCameraVisible_ && !captureBlackBackground_ \? 1 : 0\)",
         "lusdview raster dome camera visibility transport")
 for rt_shader, label in ((viewer_vk_shader, "hardware ray query"),
                          (viewer_swrt_shader, "compute BVH")):

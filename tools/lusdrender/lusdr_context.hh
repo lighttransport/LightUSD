@@ -258,39 +258,8 @@ bool ResolveTLASHit(const lrt_tlas_hit &th, const std::vector<Blas> &blas,
                     const lightusd::tydra::LightRtOpenPBRParams **out_openpbr =
                         nullptr);
 
-Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
-           const std::vector<FlatTri> &tris, const std::vector<TriMat> &mats,
-           const LightCache &lights, const IblCache *ibl,
-           const CameraFrame &camera,
-           const Options &opt, const Vec3 &ray_org, const Vec3 &ray_dir,
-           const std::vector<Texture> *textures = nullptr,
-           const std::vector<float> *tri_uvs = nullptr,
-           const std::vector<float> *tri_uvs1 = nullptr,
-           const lrt_tlas *tlas = nullptr,
-           const std::vector<Blas> *blas = nullptr,
-           const std::vector<InstanceRT> *instances = nullptr,
-           const RayDiff &rd = RayDiff{}, int depth = 0,
-           const ByteVec *tri_colors = nullptr,
-           const std::vector<float> *tri_normals = nullptr,
-           const std::vector<lightusd::tydra::LightRtOpenPBRParams>
-               *openpbr_mats = nullptr,
-           // This ray is a BSDF-sampled indirect bounce, not a camera/transmission
-           // ray. Two contributions are then already accounted for at the surface
-           // that spawned it and must NOT be gathered again:
-           //   - the environment / dome, which the split-sum IBL term integrates
-           //     over the whole lobe, so an escaping bounce contributes nothing;
-           //   - the emission of an analytic mesh light, which direct lighting
-           //     already delivers (TriInfo::area_light marks those triangles).
-           // Without this, both are counted twice in `-materialShading lightrt-bsdf`.
-           bool indirect = false,
-           const std::vector<TriangleSceneChunk> *triangle_chunks = nullptr,
-           float *primary_hit_t = nullptr,
-           std::atomic<bool>* diagnostic_exhausted = nullptr,
-           uint64_t path_seed = 0,
-           std::atomic<bool>* materialx_error = nullptr,
-           const std::vector<MtlxGeomPropRequest>* geomprop_requests = nullptr,
-           const std::vector<float>* tri_geomprops = nullptr,
-           const ByteVec* tri_geomprops_valid = nullptr);
+bool WriteLinearPathImage(const std::string &path, const std::vector<float> &rgba,
+                          int width, int height);
 
 uint8_t ToSRGB8(float linear, bool srgb_display_transform);
 
@@ -389,13 +358,15 @@ bool RunHipGaussianLightRT(const Options &opt, DirectScene *direct,
 #endif
 
 #ifdef HAVE_CUDA_RT
+enum class GpuTextureTarget { NativeVulkan, SharedRayTracer, Raster };
+
 bool BuildSharedDrawScene(
     const std::vector<Vec3> &base_colors,
     const std::vector<RTPreviewStats::MeshGeometry> &geos,
     const std::vector<ResolvedMat> &materials,
     const std::vector<Texture> &textures, const LightCache &lights,
     const std::string &asset_path, lusdview::DrawScene *scene,
-    bool flip_texture_rows = false);
+    GpuTextureTarget texture_target);
 bool RunCudaSharedRT(const Options &opt,
                      const std::vector<Vec3> &base_colors,
                      std::vector<RTPreviewStats::MeshGeometry> &geos,
@@ -680,11 +651,9 @@ lightusd::UsdPrim FindDomeLightRec(const lightusd::UsdPrim &prim);
 bool BuildCoreIbl(const lightusd::Stage &stage, const Options &opt,
                   const std::string &base_dir, double time, IblCache *ibl);
 
-// Vulkan descriptor path: add the stage DomeLight as an analytic dome entry
-// (plus its latlong texture) instead of IBL. No-op if one is already present.
+// Decode the authored dome into scene-linear latlong radiance for GPU paths.
 bool CollectDomeLightForGpu(const lightusd::Stage &stage, double time,
-                            const std::string &base_dir, LightCache *cache,
-                            std::vector<Texture> *textures);
+                            const std::string &base_dir, LightCache *cache);
 
 bool ParseFrameSpec(const std::string &spec, std::vector<double> *times);
 

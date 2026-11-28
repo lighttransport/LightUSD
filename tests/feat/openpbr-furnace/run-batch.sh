@@ -8,7 +8,7 @@
 # Options:
 #   --lusdrender PATH     lusdrender binary (default: $LUSDRENDER or build_ninja)
 #   --artifacts DIR       capture directory (default: $LIGHTUSD_FURNACE_ARTIFACTS)
-#   --suite core|extended|all
+#   --suite core|all|transmission|transmission-native (extended is also accepted)
 #   --update-baseline     replace baseline.json from this run
 #   --capture-only        skip verify.py
 #   --ctest               return 77 when OpenUSD/GPU prerequisites are missing
@@ -44,6 +44,19 @@ while (($#)); do
   esac
 done
 
+case "$SUITE" in
+  core|all|extended) ;;
+  transmission)
+    PASSTHROUGH+=(--lusdview "$REPO/build_ninja/lusdview"
+                  --raster-transmission-modes native,storm-opacity)
+    ;;
+  transmission-native)
+    PASSTHROUGH+=(--skip-openusd --lightusd-backends vkraster
+                  --lusdview "$REPO/build_ninja/lusdview")
+    ;;
+  *) echo "Unknown furnace suite: $SUITE" >&2; exit 2 ;;
+esac
+
 if [[ ! -x "$LUSDRENDER" ]]; then
   echo "SKIP: lusdrender not found: $LUSDRENDER"
   [[ "$CTEST" == 1 ]] && exit "$SKIP"
@@ -65,21 +78,33 @@ if [[ "$skip_openusd" == 0 ]]; then
   done
 fi
 
+if [[ "$CTEST" == 1 ]] && ! compgen -G '/dev/dri/renderD*' >/dev/null; then
+  echo "SKIP: no GPU render device is visible"
+  exit "$SKIP"
+fi
+
 if [[ ! -f "$HERE/expectations.json" || ! -d "$HERE/test_assets" ]]; then
   echo "==> generating scenes"
   "$PYTHON" "$HERE/generate_scenes.py" || exit 1
 fi
 "$PYTHON" "$HERE/generate_scenes.py" --check || exit 1
 
-if [[ "$SUITE" == "core" ]]; then
+if [[ "$SUITE" != "all" && "$SUITE" != "extended" ]]; then
   scenes=()
   while IFS= read -r scene; do
-    [[ "$scene" == */strict/* ]] && scenes+=(--scene "$scene")
-  done < <("$PYTHON" - "$HERE/test-set.json" <<'PY'
-import json, sys
-for scene in json.load(open(sys.argv[1]))["scenes"]:
-    print(scene)
-PY
+    scenes+=(--scene "$scene")
+  done < <("$PYTHON" - "$HERE/expectations.json" "$SUITE" <<'PY_SELECT'
+import json
+import sys
+with open(sys.argv[1]) as source:
+    scenes = json.load(source)["scenes"]
+for path, scene in scenes.items():
+    if (sys.argv[2] == "core" and scene["tier"] == "strict" or
+            sys.argv[2] == "transmission" and scene["group"] == "transmission" or
+            sys.argv[2] == "transmission-native" and scene["group"] in
+            ("transmission_energy", "transmission_pattern")):
+        print(path)
+PY_SELECT
 )
   PASSTHROUGH+=("${scenes[@]}")
 fi
@@ -106,7 +131,7 @@ if [[ "$CAPTURE_ONLY" == 1 ]]; then
 fi
 
 verify_args=(--results "$ARTIFACTS" --suite "$HERE" --tier strict)
-if [[ "$SUITE" == "all" ]]; then
+if [[ "$SUITE" != "core" && "$SUITE" != "extended" ]]; then
   verify_args=(--results "$ARTIFACTS" --suite "$HERE" --tier all)
 fi
 if [[ "$UPDATE_BASELINE" == 1 ]]; then

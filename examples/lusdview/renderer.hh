@@ -43,6 +43,8 @@ enum class Backend { GL, Vulkan, Metal };
 inline const char* BackendName(Backend b) {
   return b == Backend::Metal ? "metal" : b == Backend::Vulkan ? "vulkan" : "gl";
 }
+enum class RasterTransmissionMode { Native, StormOpacity };
+
 enum class TransparencyMode { Auto, Weighted, Sorted };
 
 // Thread-safe renderer snapshot for runtime transparency requests.
@@ -415,6 +417,8 @@ class Renderer {
       const RendererDevicePreference& /*preference*/) {}
   virtual void setTransparencyMode(TransparencyMode /*mode*/) {}
   virtual TransparencyStatus transparencyStatus() const { return {}; }
+  virtual void setRasterTransmissionMode(RasterTransmissionMode) {}
+  virtual void setCaptureBlackBackground(bool) {}
   virtual void setRasterQualityHigh(bool /*high*/) {}
 
   // Resize the headless composite at runtime (recreate the offscreen swap images
@@ -765,6 +769,7 @@ class Renderer {
   virtual bool rayTracingAvailable() const { return false; }
   // Whether the ray-tracing technique is currently active.
   virtual bool rayTracingActive() const { return false; }
+  virtual bool rayTracingPathActive() const { return false; }
   // Number of samples represented by the current progressive RT image. Zero
   // for raster/backends without progressive accumulation.
   virtual uint32_t rayTracingAccumulatedSamples() const { return 0; }
@@ -803,6 +808,8 @@ class Renderer {
   virtual bool rayTracingUsesProceduralMaterialX() const { return true; }
   virtual void setMaterialXVulkanShaderLimits(size_t /*maxSourceBytes*/,
                                                int /*compileTimeoutSec*/) {}
+  // A single shaded capture can use a shader without preview or AOV modes.
+  virtual void setPathOnlyShaderAllowed(bool /*allowed*/) {}
   // Switch the active technique between rasterization (false) and ray tracing
   // (true). No-op / ignored when ray tracing is unavailable. Both techniques
   // consume the same uploaded scene, so toggling needs no reload.

@@ -34,6 +34,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.8387990117407743,
       "limb_ratio": 1.0811174179180396,
       "background_max": 0.0
@@ -88,6 +89,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 1.0,
       "limb_ratio": 1.0,
       "background_max": 0.0
@@ -142,6 +144,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 1.0,
       "limb_ratio": 1.0,
       "background_max": 0.0
@@ -196,6 +199,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.20863687014541485,
       "limb_ratio": 1.084833974511756,
       "background_max": 0.0
@@ -250,6 +254,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.4178850708484227,
       "limb_ratio": 1.0846285355016327,
       "background_max": 0.0
@@ -304,6 +309,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.473857724077064,
       "limb_ratio": 1.1399629239293247,
       "background_max": 0.0
@@ -358,6 +364,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.473857724077064,
       "limb_ratio": 1.1399629239293247,
       "background_max": 0.0
@@ -412,6 +419,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 1.0,
       "limb_ratio": 1.0,
       "background_max": 0.0
@@ -466,6 +474,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.039546235276720944,
       "limb_ratio": 2.7068868284772702,
       "background_max": 0.0
@@ -520,6 +529,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.4396571738410977,
       "limb_ratio": 1.1527778136228446,
       "background_max": 0.0
@@ -574,6 +584,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.8387990117407743,
       "limb_ratio": 1.06192709395866,
       "background_max": 0.0
@@ -628,6 +639,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.8387990117407743,
       "limb_ratio": 1.036994410223888,
       "background_max": 0.0
@@ -682,6 +694,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.8148465722160824,
       "limb_ratio": 1.0466144230120946,
       "background_max": 0.0
@@ -736,6 +749,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.7912979403326675,
       "limb_ratio": 1.0101220629110277,
       "background_max": 0.0
@@ -790,6 +804,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.7991027380146325,
       "limb_ratio": 0.999999999999817,
       "background_max": 0.0
@@ -844,6 +859,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.822785754396761,
       "limb_ratio": 1.036703836652666,
       "background_max": 0.0
@@ -898,6 +914,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.8149513358083125,
       "limb_ratio": 1.0849972439110525,
       "background_max": 0.0
@@ -952,6 +969,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.8202291680507225,
       "limb_ratio": 1.0854595183975437,
       "background_max": 0.0
@@ -1006,6 +1024,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.8387990117407743,
       "limb_ratio": 1.0875686682387704,
       "background_max": 0.0
@@ -1060,6 +1079,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.8387990117407743,
       "limb_ratio": 1.087647258649627,
       "background_max": 0.0
@@ -1114,6 +1134,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.8307698767748478,
       "limb_ratio": 1.0379296156871838,
       "background_max": 0.0
@@ -1168,6 +1189,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.8148465722160824,
       "limb_ratio": 1.0158439270669164,
       "background_max": 0.0
@@ -1222,6 +1244,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.7991027380146325,
       "limb_ratio": 1.0889154798053198,
       "background_max": 0.0
@@ -1276,6 +1299,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.8148465722160824,
       "limb_ratio": 1.086963388043078,
       "background_max": 0.0
@@ -1330,6 +1354,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.9130986517929744,
       "limb_ratio": 1.0607924877273414,
       "background_max": 0.0
@@ -1384,6 +1409,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.8387990117407743,
       "limb_ratio": 1.0811174179180396,
       "background_max": 0.0
@@ -1429,8 +1455,8 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "cpu",
-      "inner_linear": 0.6442212754540976,
-      "limb_ratio": 0.9373870281536535,
+      "inner_linear": 0.6815613042483694,
+      "limb_ratio": 1.0512996222411382,
       "background_max": 0.0
     },
     "test_assets/openpbr-furnace/strict/coat/base.usda|lusdrender||vkraster": {
@@ -1438,6 +1464,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.6724431569576196,
       "limb_ratio": 1.1090387992933286,
       "background_max": 0.0
@@ -1483,8 +1510,8 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "cpu",
-      "inner_linear": 0.6442212754540976,
-      "limb_ratio": 0.9373870281536535,
+      "inner_linear": 0.6815613042483694,
+      "limb_ratio": 1.0512996222411382,
       "background_max": 0.0
     },
     "test_assets/openpbr-furnace/strict/coat/roughness_0p00.usda|lusdrender||vkraster": {
@@ -1492,6 +1519,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.6724431569576196,
       "limb_ratio": 1.1090387992933286,
       "background_max": 0.0
@@ -1537,8 +1565,8 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "cpu",
-      "inner_linear": 0.6447218290403222,
-      "limb_ratio": 1.00967946341893,
+      "inner_linear": 0.6799062224350717,
+      "limb_ratio": 1.0481768224205468,
       "background_max": 0.0
     },
     "test_assets/openpbr-furnace/strict/coat/roughness_0p50.usda|lusdrender||vkraster": {
@@ -1546,6 +1574,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.6724431569576196,
       "limb_ratio": 1.0952953840396853,
       "background_max": 0.0
@@ -1591,8 +1620,8 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "cpu",
-      "inner_linear": 0.2788228554615231,
-      "limb_ratio": 0.9384853116340903,
+      "inner_linear": 0.3181812479084866,
+      "limb_ratio": 1.1762475762389042,
       "background_max": 0.0
     },
     "test_assets/openpbr-furnace/strict/coat/color_red.usda|lusdrender||vkraster": {
@@ -1600,6 +1629,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.3151096804127691,
       "limb_ratio": 1.2278989088583614,
       "background_max": 0.0
@@ -1645,8 +1675,8 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "cpu",
-      "inner_linear": 0.44521136344028917,
-      "limb_ratio": 0.9637891283195087,
+      "inner_linear": 0.5562740803289914,
+      "limb_ratio": 1.0918073238483337,
       "background_max": 0.0
     },
     "test_assets/openpbr-furnace/strict/coat/ior_2p00.usda|lusdrender||vkraster": {
@@ -1654,6 +1684,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.5520114015122166,
       "limb_ratio": 1.115382808151932,
       "background_max": 0.0
@@ -1699,8 +1730,8 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "cpu",
-      "inner_linear": 0.8067117423296487,
-      "limb_ratio": 0.922757254784139,
+      "inner_linear": 0.8473175429590784,
+      "limb_ratio": 1.011705402850145,
       "background_max": 0.0
     },
     "test_assets/openpbr-furnace/strict/coat/darkening_0p00.usda|lusdrender||vkraster": {
@@ -1708,6 +1739,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.8468732315095847,
       "limb_ratio": 1.0818191894403755,
       "background_max": 0.0
@@ -1762,6 +1794,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.8631572134544708,
       "limb_ratio": 1.0796407308131046,
       "background_max": 0.0
@@ -1816,6 +1849,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.8631572134544708,
       "limb_ratio": 1.0796407308131046,
       "background_max": 0.0
@@ -1870,6 +1904,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.84960981890161,
       "limb_ratio": 1.0800709378003075,
       "background_max": 0.0
@@ -1924,6 +1959,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 1.0,
       "limb_ratio": 1.0,
       "background_max": 0.0
@@ -1978,8 +2014,9 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
-      "inner_linear": 1.0,
-      "limb_ratio": 1.0,
+      "raster_transmission": "native",
+      "inner_linear": 0.9215818562770942,
+      "limb_ratio": 1.0346568101679154,
       "background_max": 0.0
     },
     "test_assets/openpbr-furnace/diagnostic/transmission/weight_0p50.usda|usdrecord|dev|gl": {
@@ -2032,8 +2069,9 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
-      "inner_linear": 1.0,
-      "limb_ratio": 1.0,
+      "raster_transmission": "native",
+      "inner_linear": 0.5680905148906527,
+      "limb_ratio": 1.052732608048211,
       "background_max": 0.0
     },
     "test_assets/openpbr-furnace/diagnostic/transmission/color_blue.usda|usdrecord|dev|gl": {
@@ -2086,6 +2124,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 1.0,
       "limb_ratio": 1.0,
       "background_max": 0.0
@@ -2106,6 +2145,391 @@
       "backend": "default",
       "inner_linear": 0.16852309038294241,
       "limb_ratio": 1.3208335387832606,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/base.usda|usdrecord|v26.11|gl": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/base.usda",
+      "app": "usdrecord",
+      "profile": "v26.11",
+      "backend": "gl",
+      "inner_linear": 0.08437469443934091,
+      "limb_ratio": 1.319302496525242,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/base.usda|usdview|v26.11|default": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/base.usda",
+      "app": "usdview",
+      "profile": "v26.11",
+      "backend": "default",
+      "inner_linear": 0.08437469443934091,
+      "limb_ratio": 1.319302496525242,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/base.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/base.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.057036821737753894,
+      "limb_ratio": 1.2155535581100805,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/base.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/base.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "raster_transmission": "native",
+      "inner_linear": 0.5028864580326553,
+      "limb_ratio": 0.9999999999999982,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/base.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/base.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.08437469443934091,
+      "limb_ratio": 1.319302496525242,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/base.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/base.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.08437469443934091,
+      "limb_ratio": 1.319302496525242,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/opaque.usda|usdrecord|v26.11|gl": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/opaque.usda",
+      "app": "usdrecord",
+      "profile": "v26.11",
+      "backend": "gl",
+      "inner_linear": 0.39675523072579183,
+      "limb_ratio": 1.0194354889782473,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/opaque.usda|usdview|v26.11|default": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/opaque.usda",
+      "app": "usdview",
+      "profile": "v26.11",
+      "backend": "default",
+      "inner_linear": 0.39675523072579183,
+      "limb_ratio": 1.0194354889782473,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/opaque.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/opaque.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.40221235141983497,
+      "limb_ratio": 1.0002621889109131,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/opaque.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/opaque.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "raster_transmission": "native",
+      "inner_linear": 0.4178850708484227,
+      "limb_ratio": 1.0846285355016327,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/opaque.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/opaque.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.39675523072579183,
+      "limb_ratio": 1.0194354889782473,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/opaque.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/opaque.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.39675523072579183,
+      "limb_ratio": 1.0194354889782473,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/half.usda|usdrecord|v26.11|gl": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/half.usda",
+      "app": "usdrecord",
+      "profile": "v26.11",
+      "backend": "gl",
+      "inner_linear": 0.3266538598501304,
+      "limb_ratio": 1.0290277762991173,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/half.usda|usdview|v26.11|default": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/half.usda",
+      "app": "usdview",
+      "profile": "v26.11",
+      "backend": "default",
+      "inner_linear": 0.3266538598501304,
+      "limb_ratio": 1.0290277762991173,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/half.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/half.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.3712023331797667,
+      "limb_ratio": 0.9748211327640506,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/half.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/half.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "raster_transmission": "native",
+      "inner_linear": 0.4620769996545027,
+      "limb_ratio": 1.0312658870768554,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/half.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/half.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.3266538598501304,
+      "limb_ratio": 1.0290277762991173,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/half.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/half.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.3266538598501304,
+      "limb_ratio": 1.0290277762991173,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/blue.usda|usdrecord|v26.11|gl": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/blue.usda",
+      "app": "usdrecord",
+      "profile": "v26.11",
+      "backend": "gl",
+      "inner_linear": 0.04796581601950975,
+      "limb_ratio": 1.7397427082813914,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/blue.usda|usdview|v26.11|default": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/blue.usda",
+      "app": "usdview",
+      "profile": "v26.11",
+      "backend": "default",
+      "inner_linear": 0.04796581601950975,
+      "limb_ratio": 1.7397427082813914,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/blue.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/blue.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.03966241829323799,
+      "limb_ratio": 1.475176760627889,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/blue.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/blue.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "raster_transmission": "native",
+      "inner_linear": 0.2848025693174034,
+      "limb_ratio": 1.0530845297762441,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/blue.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/blue.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.04796581601950975,
+      "limb_ratio": 1.7397427082813914,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/blue.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_energy/blue.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.04796581601950975,
+      "limb_ratio": 1.7397427082813914,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/base.usda|usdrecord|v26.11|gl": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_pattern/base.usda",
+      "app": "usdrecord",
+      "profile": "v26.11",
+      "backend": "gl",
+      "inner_linear": 0.0,
+      "limb_ratio": 0.0,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/base.usda|usdview|v26.11|default": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_pattern/base.usda",
+      "app": "usdview",
+      "profile": "v26.11",
+      "backend": "default",
+      "inner_linear": 0.0,
+      "limb_ratio": 0.0,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/base.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_pattern/base.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.015708046222158573,
+      "limb_ratio": 1.831789768331165,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/base.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_pattern/base.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "raster_transmission": "native",
+      "inner_linear": 0.38689578173481287,
+      "limb_ratio": 0.8102001391470409,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/base.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_pattern/base.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.0,
+      "limb_ratio": 0.0,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/base.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_pattern/base.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.0,
+      "limb_ratio": 0.0,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/thin_walled.usda|usdrecord|v26.11|gl": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_pattern/thin_walled.usda",
+      "app": "usdrecord",
+      "profile": "v26.11",
+      "backend": "gl",
+      "inner_linear": 0.0,
+      "limb_ratio": 0.0,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/thin_walled.usda|usdview|v26.11|default": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_pattern/thin_walled.usda",
+      "app": "usdview",
+      "profile": "v26.11",
+      "backend": "default",
+      "inner_linear": 0.0,
+      "limb_ratio": 0.0,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/thin_walled.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_pattern/thin_walled.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.015708046222158573,
+      "limb_ratio": 1.831789768331165,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/thin_walled.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_pattern/thin_walled.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "raster_transmission": "native",
+      "inner_linear": 0.3754275371650427,
+      "limb_ratio": 0.8339926938092844,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/thin_walled.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_pattern/thin_walled.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.0,
+      "limb_ratio": 0.0,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/thin_walled.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_pattern/thin_walled.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.0,
+      "limb_ratio": 0.0,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/ior_one.usda|usdrecord|v26.11|gl": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_pattern/ior_one.usda",
+      "app": "usdrecord",
+      "profile": "v26.11",
+      "backend": "gl",
+      "inner_linear": 0.0,
+      "limb_ratio": 0.0,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/ior_one.usda|usdview|v26.11|default": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_pattern/ior_one.usda",
+      "app": "usdview",
+      "profile": "v26.11",
+      "backend": "default",
+      "inner_linear": 0.0,
+      "limb_ratio": 0.0,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/ior_one.usda|lusdrender||cpu": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_pattern/ior_one.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "cpu",
+      "inner_linear": 0.055722928889476574,
+      "limb_ratio": 1.1864270381519506,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/ior_one.usda|lusdrender||vkraster": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_pattern/ior_one.usda",
+      "app": "lusdrender",
+      "profile": null,
+      "backend": "vkraster",
+      "raster_transmission": "native",
+      "inner_linear": 0.37543200120144044,
+      "limb_ratio": 0.8340430687866194,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/ior_one.usda|usdrecord|dev|gl": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_pattern/ior_one.usda",
+      "app": "usdrecord",
+      "profile": "dev",
+      "backend": "gl",
+      "inner_linear": 0.0,
+      "limb_ratio": 0.0,
+      "background_max": 0.0
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/ior_one.usda|usdview|dev|default": {
+      "scene": "test_assets/openpbr-furnace/diagnostic/transmission_pattern/ior_one.usda",
+      "app": "usdview",
+      "profile": "dev",
+      "backend": "default",
+      "inner_linear": 0.0,
+      "limb_ratio": 0.0,
       "background_max": 0.0
     },
     "test_assets/openpbr-furnace/diagnostic/subsurface/base.usda|usdrecord|v26.11|gl": {
@@ -2140,6 +2564,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.938685728458148,
       "limb_ratio": 1.053310829960739,
       "background_max": 0.0
@@ -2194,6 +2619,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.8879231178824187,
       "limb_ratio": 1.0739345596892294,
       "background_max": 0.0
@@ -2248,6 +2674,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.938685728458148,
       "limb_ratio": 1.053310829960739,
       "background_max": 0.0
@@ -2302,6 +2729,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.964787821590163,
       "limb_ratio": 1.0190842186272173,
       "background_max": 0.0
@@ -2356,6 +2784,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.963722918308456,
       "limb_ratio": 1.019962430572105,
       "background_max": 0.0
@@ -2410,6 +2839,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.9640426803043677,
       "limb_ratio": 1.0197809910918736,
       "background_max": 0.0
@@ -2464,6 +2894,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 1.0,
       "limb_ratio": 1.0,
       "background_max": 0.0
@@ -2518,6 +2949,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.5028864580326553,
       "limb_ratio": 0.9999999999999982,
       "background_max": 0.0
@@ -2572,6 +3004,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.3832017647437178,
       "limb_ratio": 1.0000000000000255,
       "background_max": 0.0
@@ -2626,6 +3059,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.5093961862729041,
       "limb_ratio": 0.9745944939324237,
       "background_max": 0.0
@@ -2680,6 +3114,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.8387990117407743,
       "limb_ratio": 1.0876192805827747,
       "background_max": 0.0
@@ -2734,6 +3169,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.8387990117407743,
       "limb_ratio": 1.0876192805827747,
       "background_max": 0.0
@@ -2788,6 +3224,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.2227801416987051,
       "limb_ratio": 0.5763268092804061,
       "background_max": 0.0
@@ -2842,6 +3279,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.12844916872572107,
       "limb_ratio": 0.54178601461124,
       "background_max": 0.0
@@ -2896,6 +3334,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.2110354415800595,
       "limb_ratio": 0.6079602376341147,
       "background_max": 0.0
@@ -2950,6 +3389,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.2151701200588129,
       "limb_ratio": 0.6010364368539249,
       "background_max": 0.0
@@ -3004,6 +3444,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.1812815515802583,
       "limb_ratio": 0.009809963225874947,
       "background_max": 0.0
@@ -3058,6 +3499,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.23627490002759344,
       "limb_ratio": 0.5039724851808385,
       "background_max": 0.0
@@ -3112,6 +3554,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.08251123564486715,
       "limb_ratio": 0.5316569071603922,
       "background_max": 0.0
@@ -3166,6 +3609,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.2478248910389935,
       "limb_ratio": 0.6430979575189882,
       "background_max": 0.0
@@ -3220,6 +3664,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.2163831867632634,
       "limb_ratio": 0.5965279209038868,
       "background_max": 0.0
@@ -3274,6 +3719,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.40632515071338043,
       "limb_ratio": 1.1668142347463095,
       "background_max": 0.0
@@ -3328,6 +3774,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.40630935401733925,
       "limb_ratio": 1.166735531551784,
       "background_max": 0.0
@@ -3382,6 +3829,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.8318201871002838,
       "limb_ratio": 1.0518551260663178,
       "background_max": 0.0
@@ -3436,6 +3884,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.11143892028661602,
       "limb_ratio": 0.5296378682493027,
       "background_max": 0.0
@@ -3490,6 +3939,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.40606845021694543,
       "limb_ratio": 1.1678382988887888,
       "background_max": 0.0
@@ -3544,6 +3994,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.40522973333912615,
       "limb_ratio": 1.1671177199649982,
       "background_max": 0.0
@@ -3598,6 +4049,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.8387990117407743,
       "limb_ratio": 1.0811174179180396,
       "background_max": 0.0
@@ -3643,8 +4095,8 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "cpu",
-      "inner_linear": 0.26776436396457176,
-      "limb_ratio": 0.920701300403816,
+      "inner_linear": 0.30870487840317473,
+      "limb_ratio": 1.158528729853042,
       "background_max": 0.0
     },
     "test_assets/openpbr-furnace/diagnostic/cross_check/standard_surface_coat.usda|lusdrender||vkraster": {
@@ -3652,6 +4104,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.3151096804127691,
       "limb_ratio": 1.227960298647936,
       "background_max": 0.0
@@ -3706,6 +4159,7 @@
       "app": "lusdrender",
       "profile": null,
       "backend": "vkraster",
+      "raster_transmission": "native",
       "inner_linear": 0.8387990117407743,
       "limb_ratio": 1.0811174179180396,
       "background_max": 0.0

@@ -19,7 +19,9 @@ DIFF_NAME = re.compile(r"diff-[0-9a-f]{32}\.png")
 ASSETS = {"index.html": "text/html", "viewer.css": "text/css",
           "viewer.js": "text/javascript"}
 CAPTURE_FILES = {"capture.png": "image/png", "renderer.log": "text/plain",
-                 "native-report.json": "application/json"}
+                 "native-report.json": "application/json",
+                 "subsurface-analysis.png": "image/png", "linear.exr": "application/octet-stream",
+                 "offline-crops.png": "image/png"}
 MAX_LOG = 256 * 1024
 
 
@@ -79,11 +81,18 @@ def summarize(root, index, folder):
         "delegate": record.get("delegate"), "hgi": record.get("hgi"),
         "material_support": record.get("material_support"),
         "graphics_context": record.get("graphics_context"),
+        "look": record.get("look"), "look_description": record.get("look_description"),
+        "look_material": record.get("look_material"),
         "display_transform": record.get("display_transform"),
         "adapter": record.get("adapter"), "settings": record["settings"],
         "materials": record.get("materials", {}), "encoding": record.get("encoding"),
         "image": base_url + "capture.png",
         "log": base_url + "renderer.log" if local_file(folder, "renderer.log") else None,
+        "offline_crops": (base_url + "offline-crops.png"
+                          if local_file(folder, "offline-crops.png") else None),
+        "linear_image": (base_url + "linear.exr" if local_file(folder, "linear.exr") else None),
+        "subsurface_analysis": (base_url + "subsurface-analysis.png"
+                                if local_file(folder, "subsurface-analysis.png") else None),
         "native_report": (base_url + "native-report.json"
                           if local_file(folder, "native-report.json") else None),
     }
@@ -98,16 +107,20 @@ def capture_identity(record):
     settings = record.get("settings", {})
     keys = ("scene", "mode", "time", "frame_label", "camera", "width", "height",
             "material_shading", "display_transform", "reference_camera_light",
+            "cpu_subsurface", "subsurface_seed", "integrator", "seed", "max_depth", "lens",
             "reference_camera_light_add", "distant_solid_angle", "ambient",
-            "exposure_stops", "raster_transparency", "complexity", "background",
+            "exposure_stops", "raster_transparency", "raster_transmission", "complexity", "background",
             "samples", "path_trace_max_depth", "smooth", "reference_foreground")
     boolean_keys = {"reference_camera_light", "reference_camera_light_add",
                     "distant_solid_angle", "no_shadows"}
+    if (record.get("app"), record.get("requested_backend")) in (
+            ("lusdrender", "vkraster"), ("lusdview", "vk")):
+        settings = {**settings, "raster_transmission": settings.get("raster_transmission") or "native"}
     values = [False if key in boolean_keys and settings.get(key) is None
               else settings.get(key) for key in keys]
     return json.dumps([
         record.get("app"), record.get("requested_backend"), record.get("backend"),
-        record.get("gpu_backend"), record.get("profile"),
+        record.get("gpu_backend"), record.get("profile"), record.get("look"),
         record.get("operating_system"), record.get("machine"), record.get("adapter"),
         values,
     ], sort_keys=True, default=str)
@@ -204,8 +217,10 @@ def handler_for(roots, comparer, assets_root=None, batch_only=False, host="127.0
             relative = PurePosixPath(scene)
             if relative.is_absolute() or any(part in ("", ".", "..") for part in relative.parts):
                 raise ValueError("invalid scene path")
-            scene_file = (assets_root / "test_assets" / Path(*relative.parts)).resolve()
-            allowed = (assets_root / "test_assets").resolve()
+            tree = "full_assets" if relative.parts[0] == "full_assets" else "test_assets"
+            tail = relative.parts[1:] if tree == "full_assets" else relative.parts
+            scene_file = (assets_root / tree / Path(*tail)).resolve()
+            allowed = (assets_root / tree).resolve()
             if not scene_file.is_relative_to(allowed) or not scene_file.is_file():
                 return []
             folders = (scene_file.parent / "screenshot", scene_file.parent / "screenshots")
@@ -310,14 +325,15 @@ def main():
                         help="List only captures indexed by each root's USD asset batch report")
     parser.add_argument("--assets-root", type=Path,
                         default=Path(os.environ["USD_ASSETS_ROOT"]) if os.environ.get("USD_ASSETS_ROOT") else None,
-                        help="USD assets root containing test_assets/ screenshots")
+                        help="USD assets root containing test_assets/ or full_assets/")
     args = parser.parse_args()
     roots = [path.resolve() for path in args.artifacts]
     if any(not root.is_dir() for root in roots):
         parser.error("every capture root must be an existing directory")
     assets_root = args.assets_root.expanduser().resolve() if args.assets_root else None
-    if assets_root is not None and not (assets_root / "test_assets").is_dir():
-        parser.error("--assets-root must contain a test_assets directory")
+    if assets_root is not None and not any((assets_root / part).is_dir()
+                                           for part in ("test_assets", "full_assets")):
+        parser.error("--assets-root must contain test_assets or full_assets")
     with tempfile.TemporaryDirectory(prefix="lightusd-viewer-") as scratch:
         comparer = CaptureServer({}, Path(scratch), 0)
         handler = handler_for(roots, comparer, assets_root, batch_only=args.batch_only,

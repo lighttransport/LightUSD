@@ -46,6 +46,7 @@
 #include "lusdr_generated.hh"
 #include "lusdr_rt_lod.hh"
 #include "lightrt_mtlx_bridge.hh"
+#include "usdlux_color.hh"
 
 namespace lusdr {
 
@@ -2439,6 +2440,68 @@ void ApplyDisplayPrimvarsCore(const lightusd::UsdPrim &mesh,
   }
 }
 
+void ApplyConstantPrimvarDiffuse(const lightusd::Stage &stage,
+                                 const lightusd::UsdPrim &mesh,
+                                 const std::string &material_path, double time,
+                                 Vec3 *diffuse,
+                                 lightusd::tydra::LightRtOpenPBRParams *pbr) {
+  const auto material = stage.GetPrimAtPath(material_path);
+  const std::string surface = lightusd::ComputeTerminalSource(stage, material, {});
+  if (surface.empty()) return;
+  auto reader = stage.GetPrimAtPath(lightusd::Path(surface).prim_path());
+  std::string port = "inputs:diffuseColor";
+  lightusd::AttributeEval eval(&stage);
+  for (int depth = 0; depth < 16; ++depth) {
+    const std::string source = eval.GetConnectionPath(reader, port);
+    if (source.empty()) return;
+    const lightusd::Path path(source);
+    reader = stage.GetPrimAtPath(path.prim_path());
+    if (!reader.IsValid()) return;
+    port = path.property_name();
+    if (lightusd::IsShader(reader)) break;
+  }
+  const auto *id = reader.GetPropertyValue("info:id");
+  if (!id || !id->as_token() || *id->as_token() != "UsdPrimvarReader_float3" ||
+      port != "outputs:result") return;
+
+  Vec3 color{0.0f, 0.0f, 0.0f};
+  lightusd::Value fallback;
+  if (lightusd::ResolveShaderPortValue(stage, reader, "inputs:fallback", &fallback, time))
+    ReadVec3Value(fallback, &color);
+  const std::string name = lightusd::GetPrimvarReaderVarname(stage, reader);
+  if (!name.empty()) {
+    const std::string attribute_name = "primvars:" + name;
+    lightusd::EvalOptions options;
+    options.time = std::isfinite(time) ? lightusd::TimeQuery::Numeric(time)
+                                       : lightusd::TimeQuery::Default();
+    options.follow_connections = false;
+    for (auto owner = mesh; owner.IsValid(); owner = owner.GetParent()) {
+      if (!owner.HasAuthoredProperty(attribute_name)) continue;
+      lightusd::tydra::MeshFloatAttribute attr;
+      if (lightusd::tydra::ReadMeshFloatAttribute(
+              owner, attribute_name, options, 3, 0, 0, &attr)) {
+        // Varying data belongs in the geometry stream.
+        if (attr.interpolation != "constant") return;
+        size_t index = 0;
+        if (attr.TupleIndex(0, 0, 0, &index))
+          color = {attr.values[index * 3], attr.values[index * 3 + 1],
+                   attr.values[index * 3 + 2]};
+      } else {
+        const auto value = eval.EvalWith(owner, attribute_name, options);
+        const auto *tuple = value.success ? value.value.as_float3() : nullptr;
+        if (tuple) color = {tuple[0], tuple[1], tuple[2]};
+      }
+      break;
+    }
+  }
+  *diffuse = color;
+  if (pbr) {
+    pbr->baseColor[0] = color.x;
+    pbr->baseColor[1] = color.y;
+    pbr->baseColor[2] = color.z;
+  }
+}
+
 void AssignResolvedToJob(const ResolvedMat &r, MeshJobCore *job) {
   if (!job) return;
   job->uv_primvar = r.uv_primvar;
@@ -3414,6 +3477,12 @@ void ResolveMeshMaterialCached(
     job->opacity_presence = ResolveOpacityPresenceCore(stage, key);
     cache.emplace(key, CaptureResolvedFromJob(*job));
   }
+  const double time = tc.options ? tc.options->timecode
+                                  : std::numeric_limits<double>::quiet_NaN();
+  if (job->is_preview_surface && !key.empty()) {
+    ApplyConstantPrimvarDiffuse(stage, mesh_in, key, time, &job->base_color,
+                                job->has_openpbr ? &job->openpbr : nullptr);
+  }
 
   // Back-face purpose is exact: if absent, the integrator uses the front
   // material. Resolve it through the shared converter even when the selected
@@ -3427,25 +3496,30 @@ void ResolveMeshMaterialCached(
   auto back_it = cache.find(back_key);
   if (back_it != cache.end()) {
     job->back_material = std::make_shared<ResolvedMat>(back_it->second);
-    return;
-  }
-  MeshJobCore back_job = input_job;
-  back_job.back_material.reset();
-  std::string back_err;
-  bool back_degraded = false;
-  if (!ResolveMeshMaterialTydraCore(stage, mesh, tc, &back_job, &back_err,
-                                    &back_degraded, back_key)) {
-    if (!back_err.empty()) {
-      std::cerr << "materialResolver back-face failed for " << back_key
-                << ": " << back_err << "; using front material.\n";
+  } else {
+    MeshJobCore back_job = input_job;
+    back_job.back_material.reset();
+    std::string back_err;
+    bool back_degraded = false;
+    if (!ResolveMeshMaterialTydraCore(stage, mesh, tc, &back_job, &back_err,
+                                      &back_degraded, back_key)) {
+      if (!back_err.empty()) {
+        std::cerr << "materialResolver back-face failed for " << back_key
+                  << ": " << back_err << "; using front material.\n";
+      }
+      return;
     }
-    return;
+    if (back_degraded && tc.degraded_materials) (*tc.degraded_materials)++;
+    back_job.opacity_presence = ResolveOpacityPresenceCore(stage, back_key);
+    ResolvedMat back = CaptureResolvedFromJob(back_job);
+    cache.emplace(back_key, back);
+    job->back_material = std::make_shared<ResolvedMat>(std::move(back));
   }
-  if (back_degraded && tc.degraded_materials) (*tc.degraded_materials)++;
-  back_job.opacity_presence = ResolveOpacityPresenceCore(stage, back_key);
-  ResolvedMat back = CaptureResolvedFromJob(back_job);
-  cache.emplace(back_key, back);
-  job->back_material = std::make_shared<ResolvedMat>(std::move(back));
+  auto &back = *job->back_material;
+  if (back.is_preview_surface) {
+    ApplyConstantPrimvarDiffuse(stage, mesh_in, back_key, time, &back.base_color,
+                                back.has_openpbr ? &back.openpbr : nullptr);
+  }
 }
 
 // Split each job whose mesh has material-bound face GeomSubsets into one job
@@ -7617,6 +7691,20 @@ void CollectMeshLightsCore(RenderContext &ctx) {
   AppendPowerCdf(&ctx.lights.mesh, &ctx.lights.mesh_cdf);
 }
 
+Vec3 ReadLuxColor(const lightusd::Stage &stage, const lightusd::UsdPrim &prim,
+                  double time) {
+  lightusd::AttributeEval eval(&stage);
+  eval.SetTime(time);
+  float color[]{1.0f, 1.0f, 1.0f};
+  eval.EvalFloat3(prim, "inputs:color", color);
+  if (eval.EvalOr(prim, "inputs:enableColorTemperature", false)) {
+    const auto tint = lusdview::UsdLuxBlackbodyRgb(
+        eval.EvalOr(prim, "inputs:colorTemperature", 6500.0f));
+    for (int channel = 0; channel < 3; ++channel) color[channel] *= tint[channel];
+  }
+  return Vec3{color[0], color[1], color[2]};
+}
+
 void CollectLightsCore(const lightusd::Stage &stage,
                        const lightusd::UsdPrim &prim,
                        const matrix4d &parent_world, double time,
@@ -7648,11 +7736,16 @@ void CollectLightsCore(const lightusd::Stage &stage,
   else is_light = false;
 
   if (is_light && visible) {
+    if (kind == PreviewLight::Kind::Sphere) {
+      lightusd::AttributeEval eval(&stage);
+      eval.SetTime(time);
+      if (eval.EvalOr(prim, "treatAsPoint", false)) {
+        kind = PreviewLight::Kind::Point;
+      }
+    }
     const float intensity = ReadCamFloatCore(prim, "inputs:intensity", 1.0f);
     const float exposure = ReadCamFloatCore(prim, "inputs:exposure", 0.0f);
-    Vec3 color{1.0f, 1.0f, 1.0f};
-    if (const lightusd::Value *v = prim.GetPropertyValue("inputs:color"))
-      if (const float *f = v->as_float3()) color = Vec3{f[0], f[1], f[2]};
+    const Vec3 color = ReadLuxColor(stage, prim, time);
     const float scale = intensity * std::pow(2.0f, exposure);
     PreviewLight dst;
     dst.kind = kind;
@@ -7677,7 +7770,7 @@ void CollectLightsCore(const lightusd::Stage &stage,
     const float height = ReadCamFloatCore(prim, "inputs:height", 1.0f);
     const float length = ReadCamFloatCore(prim, "inputs:length", 1.0f);
     constexpr float kPi = 3.14159265358979323846f;
-    dst.radius = radius;
+    dst.radius = kind == PreviewLight::Kind::Point ? 0.0f : radius;
     dst.width = width;
     dst.height = height;
     dst.length = length;
@@ -7717,10 +7810,12 @@ void CollectLightsCore(const lightusd::Stage &stage,
     // applies exactly this factor (hdSt/light.cpp), which turns the 50000
     // schema fallback into ~3.4. It is only RECORDED here; -distantSolidAngle
     // applies it, because the default contract treats intensity as irradiance.
-    if (kind == PreviewLight::Kind::Distant && !normalize) {
-      const float angle_deg = ReadCamFloatCore(prim, "inputs:angle", 0.53f);
-      dst.solid_angle_scale =
-          2.0f * kPi * (1.0f - std::cos(angle_deg / 180.0f * kPi * 0.5f));
+    if (kind == PreviewLight::Kind::Distant) {
+      dst.distant_angle = ReadCamFloatCore(prim, "inputs:angle", 0.53f);
+      if (!normalize) {
+        dst.solid_angle_scale =
+            2.0f * kPi * (1.0f - std::cos(dst.distant_angle / 360.0f * kPi));
+      }
     }
     dst.power = std::max(0.0f, Luminance(dst.radiance) * std::max(1.0f, dst.area));
     cache->finite.push_back(std::move(dst));
@@ -7797,9 +7892,7 @@ bool BuildCoreIbl(const lightusd::Stage &stage, const Options &opt,
       float exposure = 0.0f;
       if (const lightusd::Value *v = dome.GetPropertyValue("inputs:exposure"))
         if (const float *f = v->as_float()) exposure = *f;
-      Vec3 color{1.0f, 1.0f, 1.0f};
-      if (const lightusd::Value *v = dome.GetPropertyValue("inputs:color"))
-        if (const float *f = v->as_float3()) color = Vec3{f[0], f[1], f[2]};
+      const Vec3 color = ReadLuxColor(stage, dome, time);
       const float e = intensity * std::exp2(exposure);
       scale = Vec3{color.x * e, color.y * e, color.z * e};
       // Dome orientation: the dome's local axes in world space (rows of the world
@@ -7864,16 +7957,10 @@ bool BuildCoreIbl(const lightusd::Stage &stage, const Options &opt,
   return true;
 }
 
-// GPU descriptor path: the first DomeLight as an analytic dome entry of the
-// LightCache plus its latlong texture appended to *textures. The CPU path takes
-// the dome as IBL (BuildCoreIbl) and must not see this entry, so this is only
-// called by the Vulkan caller. The dome is hidden from camera rays: UsdAppUtils
-// FrameRecorder renders against an explicit backdrop, and a previously absent
-// dome never painted the background here either.
+// Keep dome lighting separate from the camera backdrop, as in FrameRecorder.
 bool CollectDomeLightForGpu(const lightusd::Stage &stage, double time,
-                            const std::string &base_dir, LightCache *cache,
-                            std::vector<Texture> *textures) {
-  if (!cache || !textures || cache->has_dome) return false;
+                            const std::string &base_dir, LightCache *cache) {
+  if (!cache || cache->has_dome) return false;
   lightusd::UsdPrim dome;
   matrix4d dome_world = matrix4d::identity();
   for (const lightusd::UsdPrim &root : stage.GetRootPrims()) {
@@ -7883,9 +7970,7 @@ bool CollectDomeLightForGpu(const lightusd::Stage &stage, double time,
   if (!dome.IsValid()) return false;
   const float intensity = ReadCamFloatCore(dome, "inputs:intensity", 1.0f);
   const float exposure = ReadCamFloatCore(dome, "inputs:exposure", 0.0f);
-  Vec3 color{1.0f, 1.0f, 1.0f};
-  if (const lightusd::Value *v = dome.GetPropertyValue("inputs:color"))
-    if (const float *f = v->as_float3()) color = Vec3{f[0], f[1], f[2]};
+  const Vec3 color = ReadLuxColor(stage, dome, time);
   const float e = intensity * std::exp2(exposure);
   PreviewLight light;
   light.kind = PreviewLight::Kind::Dome;
@@ -7904,7 +7989,9 @@ bool CollectDomeLightForGpu(const lightusd::Stage &stage, double time,
     if (!t) t = v->as_string();
     if (t) format = *t;
   }
-  if (!file.empty() && (format.empty() || format == "automatic" || format == "latlong")) {
+  const bool latlong = format.empty() || format == "automatic" || format == "latlong";
+  const int probe_format = format == "mirroredBall" ? 2 : format == "angular" ? 3 : 0;
+  if (!file.empty() && (latlong || probe_format != 0)) {
     // Resolve relative to the layer that authored the dome (the root-layer
     // anchor covers most assets), then fall back to the scene directory the
     // same way the CPU IBL path does. Without the fallback a relative
@@ -7914,26 +8001,9 @@ bool CollectDomeLightForGpu(const lightusd::Stage &stage, double time,
     if (!lightusd::AssetResolver::IsAbsolutePath(path) && !base_dir.empty()) {
       path = lightusd::AssetResolver::JoinPath(base_dir, path);
     }
-    auto res = lightusd::image::LoadImageFromFile(path);
-    if (res && res.value().image.bpp == 8 && res.value().image.width > 0 &&
-        res.value().image.height > 0 && res.value().image.channels > 0 &&
-        res.value().image.data.size() >=
-            size_t(res.value().image.width) * size_t(res.value().image.height) *
-                size_t(res.value().image.channels)) {
-      const lightusd::Image &img = res.value().image;
-      Texture tex;
-      tex.width = img.width;
-      tex.height = img.height;
-      tex.channels = img.channels;
-      tex.pixels = img.data;
-      tex.srgb = true;
-      tex.wrap_s = WrapMode::Repeat;
-      tex.wrap_t = WrapMode::Clamp;
-      light.texture_id = int(textures->size());
-      textures->push_back(std::move(tex));
-    } else {
-      std::cerr << "WARN: GPU dome texture not usable (8-bit latlong only): "
-                << path << "\n";
+    EnvImage env;
+    if (LoadEnvImageFromFile(path, Vec3{1.0f, 1.0f, 1.0f}, &env)) {
+      cache->dome_image = RemapProbeToLatlong(std::move(env), probe_format);
     }
   } else if (!file.empty()) {
     std::cerr << "WARN: GPU dome texture format '" << format

@@ -591,13 +591,20 @@ struct PreviewLight {
   // light mode sets this.
   bool constant_attenuation{false};
   int tri_id{-1};
-  int texture_id{-1};
   std::string texture_file;
   // Dome only: lights the scene but is not painted on primary-ray misses.
   bool camera_hidden{false};
+  // Distant only: the full angular diameter in degrees.
+  float distant_angle{0.0f};
   // Distant only: UsdLux solid-angle factor (1 when normalized); applied only
   // under -distantSolidAngle.
   float solid_angle_scale{1.0f};
+};
+
+struct EnvImage {
+  int width{0};
+  int height{0};
+  std::vector<Vec3> pixels;
 };
 
 struct LightCache {
@@ -608,6 +615,7 @@ struct LightCache {
   std::vector<float> env_cdf;
   bool has_dome{false};
   PreviewLight dome;
+  EnvImage dome_image;
   // Dome orientation (local axes in world, normalized rows of the dome's world
   // rotation); copied into IblCache::rx/ry/rz so authored dome rotations
   // orient the environment. Identity + !rotated when untransformed.
@@ -621,12 +629,6 @@ struct LightCache {
   // 3 Angular). Automatic/Latlong sample the image as-is; the probe formats
   // are resampled to latlong before the IBL bake (RemapProbeToLatlong).
   int dome_texture_format{0};
-};
-
-struct EnvImage {
-  int width{0};
-  int height{0};
-  std::vector<Vec3> pixels;
 };
 
 struct BackPlateImage {
@@ -864,6 +866,8 @@ struct Options {
   bool vulkan{false};              // -vk: use Vulkan backend
   bool metal_raster{false};        // -metal: shared offscreen Metal raster
   bool vulkan_raster{false};       // -vkRaster: shared offscreen Vulkan raster
+  bool raster_transmission_explicit{false};
+  bool raster_storm_opacity{false};
   bool raster_weighted_transparency{false};
   bool raster_transparency_explicit{false};
   bool vulkan_rt{false};           // -vkr: use Vulkan ray tracing backend
@@ -887,12 +891,14 @@ struct Options {
   enum class GpuShadeMode { Auto, Cpu, Preview };
   GpuShadeMode gpu_shade{GpuShadeMode::Auto};  // -gpuShade cpu|preview
   bool path_trace{false};
+  std::string linear_output;
   enum class PathTraceQuality { Interactive, Final };
   PathTraceQuality path_trace_quality{PathTraceQuality::Interactive};
   uint32_t path_trace_samples{0};
   uint32_t path_trace_max_depth{6};
   uint32_t path_trace_rr_depth{3};
   uint32_t path_trace_seed{1};
+  bool cpu_subsurface_random_walk{false};
   uint32_t path_trace_max_subsurface_events{16};
   uint32_t path_trace_max_volume_events{16};
   float path_trace_variance{0.02f};

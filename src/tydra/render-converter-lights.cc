@@ -187,12 +187,16 @@ bool RenderSceneConverter::Impl::ConvertLight(
     case LightType::Sphere: {
       out->params.sphere.radius = 0.5f;
       GetFloat(eval, prim, "inputs:radius", &out->params.sphere.radius);
-      out->spot_source_radius = out->params.sphere.radius;
+      bool treat_as_point = false;
+      GetBool(eval, prim, "treatAsPoint", &treat_as_point);
+      out->spot_source_radius = treat_as_point ? 0.0f : out->params.sphere.radius;
       // Cone shaping on a sphere light makes it a spot light.
       float cone_angle = 0.0f;
       if (GetFloat(eval, prim, "inputs:shaping:cone:angle", &cone_angle)) {
         out->type = LightType::Spot;
         out->params.spot.angle = cone_angle * 3.14159265358979323846f / 180.0f;
+      } else if (treat_as_point) {
+        out->type = LightType::Point;
       }
       break;
     }

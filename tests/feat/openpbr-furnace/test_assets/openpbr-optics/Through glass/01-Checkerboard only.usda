@@ -1,0 +1,23 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Y"
+    doc = "Undistorted screen-space reference"
+)
+
+def Xform "World" (
+    references = [@../_shared/checkerboard.usda@]
+)
+{
+    def Camera "Camera"
+    {
+        float2 clippingRange = (0.1, 100)
+        float focalLength = 50
+        float horizontalAperture = 36
+        float verticalAperture = 27
+        float fStop = 0
+        double3 xformOp:translate = (0, 0, 4.4)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}

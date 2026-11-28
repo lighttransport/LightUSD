@@ -25,7 +25,6 @@ sys.path.insert(0, str(HERE))
 
 import furnace_metrics as metrics  # noqa: E402
 
-DEFAULT_REFERENCE = "usdrecord:dev:gl"
 # Known cross-renderer residuals (sRGB MAE over the sphere). Diagnostics remain
 # visible in the report; the strict gate uses these recorded limits so the
 # suite fails on a regression instead of on a documented model difference.
@@ -44,20 +43,90 @@ GROUP_MAE_LIMITS = {
     "transmission": 180.0,
 }
 BASELINE_TOLERANCE = 2.0
+STORM_TRANSMISSION_MAE = 10.0
+NATIVE_TRANSMISSION_GROUPS = {"transmission_energy", "transmission_pattern"}
+RASTER_APPS = {("lusdrender", "vkraster"), ("lusdview", "vk")}
 
 
 def capture_key(record: dict) -> str:
-    return "|".join((record["scene"], record["app"], record["profile"] or "",
-                     record["backend"] or ""))
+    parts = (record["scene"], record["app"], record["profile"] or "",
+             record["backend"] or "")
+    # Native retains the existing baseline keys and old manifests remain valid.
+    if record.get("raster_transmission") == "storm-opacity":
+        parts += ("storm-opacity",)
+    return "|".join(parts)
 
 
-def load_captures(results: pathlib.Path, suite: pathlib.Path) -> list[dict]:
-    report = results / "usd-assets-test-set-results.json"
-    if not report.is_file():
-        raise SystemExit(f"missing capture report: {report}")
-    data = json.loads(report.read_text(encoding="utf-8"))
+def capture_variant(record: dict) -> tuple:
+    return (record["app"], record["profile"], record["backend"],
+            record["raster_transmission"])
+
+
+def required_variants(batch: dict) -> set[tuple]:
+    modes = batch.get("raster_transmission_modes", ["native"])
+    variants = {
+        ("lusdrender", None, backend, mode)
+        for backend in batch.get("lightusd_backends", [])
+        for mode in (modes if backend == "vkraster" else [None])
+    }
+    if batch.get("lightusd_viewer"):
+        variants.update(("lusdview", None, "vk", mode) for mode in modes)
+    variants.update((app, profile, batch[f"openusd_backend" if app == "usdrecord" else "usdview_backend"], None)
+                    for profile in batch.get("profiles", [])
+                    for app in batch.get("openusd_apps", []))
+    return variants
+
+
+def check_native_transmission(index: dict, disk: np.ndarray, failures: list[str]) -> dict:
+    checks = {}
+    for app, backend in sorted(RASTER_APPS):
+        for group in sorted(NATIVE_TRANSMISSION_GROUPS):
+            captures = {
+                scene.rsplit("/", 1)[-1].removesuffix(".usda"): record
+                for (scene, capture_app, _, capture_backend, mode), record in index.items()
+                if f"/{group}/" in scene and (capture_app, capture_backend) == (app, backend)
+                and mode == "native"
+            }
+            if not captures:
+                continue
+            label = f"{group} [{app}/{backend}/native]"
+            if group == "transmission_energy":
+                names = {"base", "half", "opaque", "blue"}
+                if not names <= captures.keys():
+                    failures.append(f"{label}: capture the energy control as a complete group")
+                    continue
+                levels = {name: captures[name]["metrics"]["inner_linear"] for name in names}
+                full, half, opaque = (float(np.mean(levels[name]))
+                                      for name in ("base", "half", "opaque"))
+                if abs(full - 0.5) > 0.05:
+                    failures.append(f"{label}: clear transmission {full:.3f}, expected 0.50 ± 0.05")
+                if not min(full, opaque) < half < max(full, opaque):
+                    failures.append(f"{label}: half weight {half:.3f} is outside {opaque:.3f}–{full:.3f}")
+                red, green, blue = levels["blue"]
+                checks[label] = {"clear_linear": full, "half_linear": half,
+                                 "opaque_linear": opaque, "tinted_linear": levels["blue"]}
+                if min(green - red, blue - green) < 0.05:
+                    failures.append(f"{label}: expected blue > green > red, got {levels['blue']}")
+            else:
+                if not {"base", "thin_walled", "ior_one"} <= captures.keys():
+                    failures.append(f"{label}: capture the pattern control as a complete group")
+                    continue
+                straight = captures["ior_one"]["rgb"]
+                thick = metrics.masked_mae(captures["base"]["rgb"], straight, disk)
+                thin = metrics.masked_mae(captures["thin_walled"]["rgb"], straight, disk)
+                checks[label] = {"thick_mae": thick, "thin_mae": thin}
+                if thick < 10.0 or thin > 5.0:
+                    failures.append(f"{label}: thick MAE {thick:.2f}, thin MAE {thin:.2f} "
+                                    "(expected thick ≥10 and thin ≤5)")
+    return checks
+
+
+def load_captures(results: pathlib.Path, data: dict) -> list[dict]:
+    requested_scenes = data.get("requested_scenes")
     records = []
     for scene in data.get("scenes", []):
+        if requested_scenes is not None and scene["scene"] not in requested_scenes:
+            continue
         for capture_id in scene.get("captures", []):
             folder = results / capture_id
             manifest_path = folder / "manifest.json"
@@ -66,14 +135,17 @@ def load_captures(results: pathlib.Path, suite: pathlib.Path) -> list[dict]:
                 continue
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             settings = manifest.get("settings", {})
+            backend = manifest.get("requested_backend") or manifest.get("actual_backend")
+            raster_mode = (settings.get("raster_transmission") or "native"
+                           if (manifest.get("app"), backend) in RASTER_APPS else None)
             records.append({
                 "scene": scene["scene"],
                 "app": manifest.get("app", ""),
                 "profile": manifest.get("profile"),
                 # Use the requested backend for pairing (usdrecord reports the
                 # concrete HdStorm delegate as actual_backend="storm").
-                "backend": manifest.get("requested_backend") or
-                           manifest.get("actual_backend"),
+                "backend": backend,
+                "raster_transmission": raster_mode,
                 "image": image,
                 "manifest": manifest,
                 "settings": settings,
@@ -85,8 +157,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--results", type=pathlib.Path, required=True)
     parser.add_argument("--suite", type=pathlib.Path, default=HERE)
-    parser.add_argument("--reference", default=DEFAULT_REFERENCE,
-                        help="app:profile:backend used as the Storm reference")
+    parser.add_argument("--reference",
+                        help="Storm app:profile:backend (prefers usdrecord:dev:gl)")
     parser.add_argument("--baseline", type=pathlib.Path,
                         help="metric baseline JSON; drift is only checked when given")
     parser.add_argument("--write-baseline", action="store_true",
@@ -106,7 +178,11 @@ def main() -> int:
     results = args.results.expanduser().resolve()
     expectations = metrics.load_expectations(suite / "expectations.json")
     scenes = expectations["scenes"]
-    records = load_captures(results, suite)
+    batch_path = results / "usd-assets-test-set-results.json"
+    if not batch_path.is_file():
+        raise SystemExit(f"missing capture report: {batch_path}")
+    batch = json.loads(batch_path.read_text(encoding="utf-8"))
+    records = load_captures(results, batch)
     if not records:
         raise SystemExit(f"no captures with images in {results}")
 
@@ -121,13 +197,36 @@ def main() -> int:
         record["metrics"] = metrics.image_metrics(record["rgb"], masks)
         by_scene.setdefault(record["scene"], []).append(record)
 
-    reference_app, reference_profile, reference_backend = (
-        args.reference.split(":") + ["", ""])[:3]
-    index = {(record["scene"], record["app"], record["profile"],
-              record["backend"]): record for record in records}
+    reference_name = args.reference
+    if reference_name is None:
+        candidates = {(r["app"], r["profile"], r["backend"]) for r in records
+                      if r["app"] in ("usdrecord", "usdview") and r["profile"]}
+        if candidates:
+            chosen = min(candidates, key=lambda r: (r[0] != "usdrecord", r[1] != "dev", r))
+            reference_name = ":".join(chosen)
+    reference_variant = None
+    if reference_name:
+        parts = reference_name.split(":")
+        if len(parts) != 3 or not all(parts):
+            parser.error("--reference must be app:profile:backend")
+        reference_variant = (*parts, None)
+    index = {(record["scene"], *capture_variant(record)): record for record in records}
     failures: list[str] = []
     rows: list[dict] = []
+    expected = required_variants(batch)
+    for scene in batch.get("requested_scenes", []):
+        captures = by_scene.get(scene, [])
+        actual = {capture_variant(record) for record in captures}
+        for variant in sorted(expected - actual, key=str):
+            failures.append(f"{scene}: missing requested capture {variant}")
+        if len(actual) != len(captures):
+            failures.append(f"{scene}: duplicate capture variant")
     baseline = {}
+    if args.write_baseline and (args.tier != "all" or set(by_scene) != set(scenes) or
+                                set(batch.get("profiles", [])) != {"dev", "v26.11"} or
+                                set(batch.get("openusd_apps", [])) != {"usdrecord", "usdview"} or
+                                not {"cpu", "vkraster"} <= set(batch.get("lightusd_backends", []))):
+        raise SystemExit("baseline refresh requires the complete all-tier CPU/raster and both-app Storm batch")
     if args.baseline and not args.write_baseline:
         if not args.baseline.is_file():
             raise SystemExit(f"missing baseline: {args.baseline}")
@@ -140,26 +239,34 @@ def main() -> int:
             continue
         if args.tier == "strict" and entry_meta["tier"] != "strict":
             continue
-        reference = next(
-            (item for item in entries
-             if item["app"] == reference_app and
-             item["profile"] == reference_profile and
-             item["backend"] == reference_backend), None)
-        if reference is None:
-            print(f"WARN: {scene}: missing reference "
-                  f"{reference_app}/{reference_profile}/{reference_backend}")
+        reference = index.get((scene, *reference_variant)) if reference_variant else None
+        if reference_variant and reference is None:
+            failures.append(f"{scene}: missing reference {reference_name}")
         for record in entries:
             values = record["metrics"]
             label = (f"{entry_meta['group']}/{entry_meta['case']} "
                      f"[{record['app']}"
                      f"{'/' + record['profile'] if record['profile'] else ''}"
                      f"/{record['backend']}]")
+            mode = record["raster_transmission"]
+            if mode is not None:
+                label += f"/{mode}"
             mae = None
+            storm_mae = {}
             if reference is not None and record is not reference:
                 mae = metrics.masked_mae(record["rgb"], reference["rgb"], disk)
                 limit = GROUP_MAE_LIMITS.get(entry_meta["group"], args.max_mae)
-                if mae > limit:
+                if entry_meta["group"] not in NATIVE_TRANSMISSION_GROUPS and mae > limit:
                     failures.append(f"{label}: MAE vs reference {mae:.2f} > {limit:.1f}")
+            if mode == "storm-opacity" and entry_meta["group"] == "transmission":
+                for storm in entries:
+                    if storm["app"] not in ("usdrecord", "usdview"):
+                        continue
+                    ref_label = f"{storm['app']}/{storm['profile']}"
+                    delta = metrics.masked_mae(record["rgb"], storm["rgb"], disk)
+                    storm_mae[ref_label] = delta
+                    if delta >= STORM_TRANSMISSION_MAE:
+                        failures.append(f"{label}: MAE vs {ref_label} {delta:.2f} ≥ {STORM_TRANSMISSION_MAE:g}")
             if values["background_max"] > 2.0:
                 failures.append(f"{label}: dome painted the background "
                                 f"(max {values['background_max']:.1f} sRGB)")
@@ -175,7 +282,7 @@ def main() -> int:
             if expect and expect.get("different_from"):
                 different = expect["different_from"]
                 other_key = (f"test_assets/openpbr-furnace/{different}.usda",
-                             record["app"], record["profile"], record["backend"])
+                             *capture_variant(record))
                 other = index.get(other_key)
                 if other is None:
                     failures.append(f"{label}: missing different_from reference "
@@ -191,7 +298,7 @@ def main() -> int:
             if expect and expect.get("relative_to"):
                 relative = expect["relative_to"]
                 base_key = (f"test_assets/openpbr-furnace/{relative}.usda",
-                            record["app"], record["profile"], record["backend"])
+                            *capture_variant(record))
                 base = index.get(base_key)
                 if base is None:
                     failures.append(f"{label}: missing relative reference {relative}")
@@ -211,18 +318,27 @@ def main() -> int:
                 "limb_ratio": values["limb_ratio"],
                 "background_max": values["background_max"],
                 "mae_vs_reference": mae,
+                "raster_transmission": mode,
+                "storm_mae": storm_mae,
             }
             if change is not None:
                 row["change_vs_reference"] = change
             key = capture_key(record)
             previous = baseline_captures.get(key)
-            if previous is not None:
-                drift = abs(row["inner_linear"] - previous["inner_linear"])
+            legacy_native_transmission = (mode == "native" and entry_meta["group"] == "transmission"
+                                          and previous is not None
+                                          and "raster_transmission" not in previous)
+            if previous is not None and not legacy_native_transmission:
+                actual_srgb = metrics.linear_to_srgb(np.asarray(row["inner_linear"]))
+                baseline_srgb = metrics.linear_to_srgb(np.asarray(previous["inner_linear"]))
+                drift = 255.0 * float(abs(actual_srgb - baseline_srgb))
                 row["baseline_drift"] = drift
                 if drift > BASELINE_TOLERANCE:
                     failures.append(f"{label}: baseline drift {drift:.3f} > "
                                     f"{BASELINE_TOLERANCE:.1f}")
             rows.append(row)
+
+    native_checks = check_native_transmission(index, disk, failures) if args.tier == "all" else {}
 
     # Cross-profile parity: the same app/backend on two OpenUSD builds should
     # agree for this deterministic asset; differences point at a translation
@@ -255,10 +371,11 @@ def main() -> int:
     report = {
         "suite": str(suite),
         "results": str(results),
-        "reference": args.reference,
+        "reference": reference_name,
         "tier": args.tier,
         "captures": rows,
         "profile_parity": profile_rows,
+        "native_transmission": native_checks,
         "failures": failures,
     }
     json_path = args.json or (results / "openpbr-furnace-report.json")
@@ -267,7 +384,7 @@ def main() -> int:
     lines = [
         "# OpenPBR white-furnace report",
         "",
-        f"Reference: `{args.reference}` · tier: `{args.tier}`",
+        f"Reference: `{reference_name or 'native controls'}` · tier: `{args.tier}`",
         "",
         "| scene | renderer | inner linear | limb/inner | bg max | MAE vs ref |",
         "|---|---|---:|---:|---:|---:|",
@@ -283,16 +400,18 @@ def main() -> int:
         lines += ["", "## Failures", ""] + [f"- {item}" for item in failures]
     markdown_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    if args.write_baseline:
+    if args.write_baseline and not failures:
         baseline = {
             "version": 1,
-            "reference": args.reference,
+            "reference": reference_name,
             "captures": {
                 capture_key(record): {
                     "scene": record["scene"],
                     "app": record["app"],
                     "profile": record["profile"],
                     "backend": record["backend"],
+                    **({"raster_transmission": record["raster_transmission"]}
+                       if record["raster_transmission"] else {}),
                     "inner_linear": float(np.mean(record["metrics"]["inner_linear"])),
                     "limb_ratio": record["metrics"]["limb_ratio"],
                     "background_max": record["metrics"]["background_max"],

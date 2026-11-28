@@ -11,20 +11,25 @@ const pathParts = scene => String(scene ?? "").replaceAll("\\", "/").split("/").
 const sceneName = scene => pathParts(scene).pop() || "Unknown scene";
 function sceneKey(capture) {
   const parts = pathParts(capture?.settings?.scene);
-  const anchor = parts.lastIndexOf("test_assets");
+  const anchor = Math.max(parts.lastIndexOf("test_assets"), parts.lastIndexOf("full_assets"));
   return anchor >= 0 ? parts.slice(anchor).join("/") : (parts.at(-1) || "Unknown scene");
 }
 const transformLabel = capture => ({ srgb: "sRGB", filmic: "Reinhard + sRGB", disabled: "Disabled" })[capture?.display_transform];
 const operatingSystem = capture => capture?.operating_system ||
   (/^windows/i.test(capture?.profile ?? "") ? "Windows" : /^macos/i.test(capture?.source ?? "") ? "macOS" : "Linux");
+const integratorLabel = capture => capture.settings?.integrator === "path"
+  ? ["Path trace", capture.settings.samples + " spp", capture.settings.lens].filter(Boolean).join(" · ")
+  : sceneKey(capture).startsWith("full_assets/") ? "GPU preview" : null;
 const title = capture => capture?.app
   ? [capture.app, capture.requested_backend ?? capture.backend ?? "unknown",
     capture.gpu_backend && capture.gpu_backend !== capture.requested_backend ? capture.gpu_backend : null,
-    operatingSystem(capture), imageSize(capture), capture.profile, capture.settings?.mode,
+    operatingSystem(capture), imageSize(capture), capture.profile, capture.look, capture.settings?.mode,
     transformLabel(capture), capture.settings?.complexity ? `Complexity ${capture.settings.complexity}` : null,
     capture.settings?.background ? "Custom background" : null,
     capture.settings?.ambient != null ? `Ambient ${capture.settings.ambient}` : null,
     capture.settings?.exposure_stops != null ? `Exposure ${capture.settings.exposure_stops} stops` : null,
+    capture.settings?.raster_transmission, capture.settings?.cpu_subsurface,
+    integratorLabel(capture),
     capture.settings?.raster_transparency ? `${capture.settings.raster_transparency} transparency` : null,
     capture.settings?.reference_camera_light ? "Camera light" : null,
     capture.settings?.distant_solid_angle ? "Distant solid angle" : null].filter(Boolean).join(" · ")
@@ -35,6 +40,10 @@ function renderSceneTree(scenes) {
   for (const scene of scenes) {
     let node = root;
     const parts = scene.split("/");
+    if (parts[0] === "full_assets") {
+      const offline = ["StandardShaderBall", "OpenChessSet"].includes(parts[1]);
+      parts.splice(0, 1, "Full Assets", offline ? "Tier 2 · Offline" : "Tier 1 · GPU preview");
+    }
     for (const folder of parts.slice(0, -1)) {
       if (!node.folders.has(folder)) node.folders.set(folder, { folders: new Map(), scenes: [] });
       node = node.folders.get(folder);
@@ -131,8 +140,17 @@ function resolutionDistance(a, b) {
   return Math.abs(a.settings.width - b.settings.width) + Math.abs(a.settings.height - b.settings.height);
 }
 
+function rasterTransmission(capture) {
+  return capture?.settings?.raster_transmission ?? "native";
+}
+
 function sameRendering(a, b) {
-  return Boolean(a && b && ["app", "backend", "requested_backend", "gpu_backend",
+  return Boolean(a && b && rasterTransmission(a) === rasterTransmission(b) &&
+    (a.look ?? "") === (b.look ?? "") &&
+    (a.settings?.cpu_subsurface ?? "surface") === (b.settings?.cpu_subsurface ?? "surface") &&
+    (a.settings?.integrator ?? "preview") === (b.settings?.integrator ?? "preview") &&
+    (a.settings?.lens ?? "pinhole") === (b.settings?.lens ?? "pinhole") &&
+    ["app", "backend", "requested_backend", "gpu_backend",
     "operating_system", "machine", "profile"].every(key =>
     (a[key] ?? "") === (b[key] ?? "")));
 }
@@ -161,6 +179,24 @@ const defaultRendering = { left: { app: "lusdrender", backend: "vkraster" },
   right: { app: "usdrecord", backend: "gl" } };
 
 function preferredCapture(side, candidates, anchor) {
+  const subsurfaceMode = side === "left" ? "surface" : "random-walk";
+  const subsurface = candidates.filter(capture => capture.settings?.cpu_subsurface === subsurfaceMode);
+  if (subsurface.length) {
+    subsurface.sort((a, b) => resolutionDistance(a, anchor ?? b) - resolutionDistance(b, anchor ?? a));
+    return subsurface[0];
+  }
+  if (candidates.some(capture => sceneKey(capture).startsWith("full_assets/"))) {
+    const pathBackend = side === "left" ? "vkr" : "hip";
+    const path = candidates.find(capture => capture.app === "lusdview" &&
+      capture.requested_backend === pathBackend && capture.settings?.integrator === "path" &&
+      capture.settings?.lens === "pinhole");
+    if (path) return path;
+    if (side === "left") {
+      const preview = candidates.find(capture => capture.app === "lusdview" &&
+        capture.requested_backend === "vkr" && capture.settings?.integrator !== "path");
+      if (preview) return preview;
+    }
+  }
   const wanted = defaultRendering[side];
   let matches = candidates.filter(capture => capture.app === wanted.app &&
     String(capture.requested_backend ?? capture.backend ?? "").toLowerCase() === wanted.backend);
@@ -215,8 +251,22 @@ function renderCaptureTiles() {
     image.loading = "lazy";
     preview.append(image);
     const details = element("div", undefined, "capture-info");
-    details.append(element("strong", `${capture.app} · ${capture.gpu_backend ?? capture.backend}`),
-      element("span", [capture.settings.mode, capture.settings.material_shading, capture.settings.frame_label, capture.operating_system, imageSize(capture), capture.profile].filter(Boolean).join(" · ")),
+    const renderer = `${capture.app} · ${capture.gpu_backend ?? capture.backend}`;
+    const heading = element("div", undefined, "capture-heading");
+    const info = element("button", "ⓘ", "capture-information");
+    info.type = "button";
+    info.title = "Information";
+    info.setAttribute("aria-label", `Information for ${renderer}`);
+    info.setAttribute("aria-haspopup", "dialog");
+    info.addEventListener("click", () => {
+      const content = ui["capture-dialog-content"];
+      content.replaceChildren();
+      showSettings(content, [[capture]]);
+      ui["capture-dialog"].showModal();
+    });
+    heading.append(element("strong", renderer), info);
+    details.append(heading,
+      element("span", [capture.look, capture.settings.mode, capture.settings.material_shading, capture.settings.cpu_subsurface, integratorLabel(capture), capture.settings.frame_label, capture.operating_system, imageSize(capture), capture.profile].filter(Boolean).join(" · ")),
       element("span", [capture.machine, capture.adapter].filter(Boolean).join(" · ") || capture.source));
     const actions = element("div", undefined, "capture-actions");
     for (const [side, label] of [["left", "A"], ["right", "B"]]) {
@@ -265,7 +315,7 @@ async function loadCaptures() {
       if (!state.selected.right) {
         const anchor = record("left");
         const preferred = sceneCaptures.filter(capture => capture !== anchor && sameSettings(anchor, capture));
-        preferred.sort((a, b) => resolutionDistance(a, anchor) - resolutionDistance(b, anchor));
+        preferred.sort((a, b) => resolutionDistance(a, anchor ?? b) - resolutionDistance(b, anchor ?? a));
         const candidate = preferred.find(capture => title(capture) !== title(anchor)) || preferred[0];
         if (candidate) state.selected.right = candidate.key;
       }
@@ -357,6 +407,168 @@ function imageSize(capture) {
   return `${capture.settings.width} × ${capture.settings.height}`;
 }
 
+const fullImage = { x: 0, y: 0, width: 1, height: 1 };
+const imageView = { scene: null, region: null, crop: fullImage, zoom: 1, selecting: false, drag: null, panDrag: null };
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+const imageFrame = target => target.closest(".frame[data-image-aspect]");
+
+function framePoint(frame, event) {
+  const bounds = frame.getBoundingClientRect();
+  return {
+    x: clamp((event.clientX - bounds.left) / bounds.width, 0, 1),
+    y: clamp((event.clientY - bounds.top) / bounds.height, 0, 1),
+  };
+}
+
+function updateImageView() {
+  const frames = ui.stage.querySelectorAll(".frame[data-image-aspect]");
+  const region = imageView.region ?? fullImage;
+  const { crop, selecting, zoom } = imageView;
+  const transform = `translate(${-100 * crop.x / crop.width}%, ${-100 * crop.y / crop.height}%) scale(${1 / crop.width}, ${1 / crop.height})`;
+  for (const frame of frames) {
+    const aspect = Number(frame.dataset.imageAspect) * region.width / region.height;
+    frame.style.aspectRatio = aspect;
+    frame.style.setProperty("--frame-aspect", aspect);
+    frame.classList.toggle("region-cropped", Boolean(imageView.region));
+    frame.classList.toggle("magnified", Boolean(imageView.region) || zoom > 1);
+    for (const canvas of frame.querySelectorAll("canvas")) canvas.style.transform = transform;
+  }
+  ui.stage.classList.toggle("selecting-region", selecting);
+  const pannable = frames.length > 0 && (Boolean(imageView.region) || zoom > 1);
+  ui.stage.classList.toggle("pannable", pannable);
+  ui.stage.classList.toggle("panning", Boolean(imageView.panDrag));
+  ui.zoom.disabled = ui["select-region"].disabled = !frames.length;
+  ui.zoom.value = Math.round(zoom * 100);
+  ui["zoom-value"].value = `${ui.zoom.value}%`;
+  ui["select-region"].setAttribute("aria-pressed", String(selecting));
+  ui["reset-region"].disabled = !imageView.region;
+  ui["region-status"].textContent = selecting ? "Drag a box on either image. Esc cancels."
+    : pannable ? "Drag an image to pan · Scroll to zoom further." : "Scroll over an image to zoom.";
+  updateWipe();
+}
+
+function zoomImage(value, anchor = { x: 0.5, y: 0.5 }) {
+  const region = imageView.region ?? fullImage;
+  const source = imageView.crop;
+  const zoom = clamp(value, 1, Number(ui.zoom.max) / 100);
+  const width = region.width / zoom;
+  const height = region.height / zoom;
+  imageView.zoom = zoom;
+  imageView.crop = {
+    x: clamp(source.x + anchor.x * (source.width - width), region.x, region.x + region.width - width),
+    y: clamp(source.y + anchor.y * (source.height - height), region.y, region.y + region.height - height),
+    width, height,
+  };
+  ui.pixel.value = "";
+  updateImageView();
+}
+
+function resetRegion(region = null) {
+  clearPanDrag();
+  imageView.region = region;
+  imageView.crop = region ?? fullImage;
+  imageView.zoom = 1;
+  imageView.selecting = false;
+  ui.pixel.value = "";
+  updateImageView();
+}
+
+function beginPan(event) {
+  const frame = imageFrame(event.target);
+  if (imageView.selecting || !frame || !event.isPrimary || event.button !== 0 ||
+      (!imageView.region && imageView.zoom <= 1) || event.target.closest(".wipe-marker, .wipe-knob")) return;
+  event.preventDefault();
+  imageView.panDrag = {
+    id: event.pointerId,
+    frame,
+    x: event.clientX,
+    y: event.clientY,
+    crop: { ...imageView.crop },
+  };
+  ui.stage.setPointerCapture(event.pointerId);
+  updateImageView();
+}
+
+function movePan(event) {
+  const drag = imageView.panDrag;
+  if (drag?.id !== event.pointerId) return;
+  const bounds = drag.frame.getBoundingClientRect();
+  const region = imageView.region ?? fullImage;
+  const { crop } = drag;
+  imageView.crop = {
+    x: clamp(crop.x - (event.clientX - drag.x) * crop.width / bounds.width,
+      region.x, region.x + region.width - crop.width),
+    y: clamp(crop.y - (event.clientY - drag.y) * crop.height / bounds.height,
+      region.y, region.y + region.height - crop.height),
+    width: crop.width,
+    height: crop.height,
+  };
+  updateImageView();
+}
+
+function clearPanDrag() {
+  const drag = imageView.panDrag;
+  if (!drag) return;
+  imageView.panDrag = null;
+  if (ui.stage.hasPointerCapture(drag.id)) ui.stage.releasePointerCapture(drag.id);
+  ui.stage.classList.remove("panning");
+}
+
+function finishPan(event) {
+  if (imageView.panDrag?.id !== event.pointerId) return;
+  clearPanDrag();
+}
+
+function beginRegion(event) {
+  const frame = imageFrame(event.target);
+  if (!imageView.selecting || !frame || !event.isPrimary || event.button !== 0) return;
+  event.preventDefault();
+  const start = framePoint(frame, event);
+  const outline = element("span", undefined, "region-outline");
+  outline.setAttribute("aria-hidden", "true");
+  frame.append(outline);
+  imageView.drag = { id: event.pointerId, frame, start, outline };
+  ui.stage.setPointerCapture(event.pointerId);
+  moveRegion(event);
+}
+
+function regionBounds(start, end) {
+  return { x: Math.min(start.x, end.x), y: Math.min(start.y, end.y),
+    width: Math.abs(start.x - end.x), height: Math.abs(start.y - end.y) };
+}
+
+function moveRegion(event) {
+  const drag = imageView.drag;
+  if (drag?.id !== event.pointerId) return;
+  const box = regionBounds(drag.start, framePoint(drag.frame, event));
+  Object.assign(drag.outline.style, {
+    left: `${100 * box.x}%`, top: `${100 * box.y}%`,
+    width: `${100 * box.width}%`, height: `${100 * box.height}%`,
+  });
+}
+
+function clearRegionDrag() {
+  const drag = imageView.drag;
+  if (!drag) return;
+  imageView.drag = null;
+  drag.outline.remove();
+  if (ui.stage.hasPointerCapture(drag.id)) ui.stage.releasePointerCapture(drag.id);
+}
+
+function finishRegion(event) {
+  const drag = imageView.drag;
+  if (drag?.id !== event.pointerId) return;
+  const box = regionBounds(drag.start, framePoint(drag.frame, event));
+  const bounds = drag.frame.getBoundingClientRect();
+  clearRegionDrag();
+  if (box.width * bounds.width < 6 || box.height * bounds.height < 6) return;
+  const crop = imageView.crop;
+  const canvas = drag.frame.querySelector("canvas");
+  if (box.width * crop.width * canvas.width < 1 || box.height * crop.height * canvas.height < 1) return;
+  resetRegion({ x: crop.x + box.x * crop.width, y: crop.y + box.y * crop.height,
+    width: box.width * crop.width, height: box.height * crop.height });
+}
+
 function updateWipe() {
   const position = Number(ui.wipe.value);
   ui["wipe-value"].value = `${Math.round(position)}%`;
@@ -429,7 +641,7 @@ const wipeResize = new ResizeObserver(updateWipe);
 
 function beginWipeDrag(event) {
   const handle = event.target.closest(".wipe-knob, .wipe-marker");
-  if (!handle || !event.isPrimary || event.button !== 0) return;
+  if (imageView.selecting || !handle || !event.isPrimary || event.button !== 0) return;
   event.preventDefault();
   if (handle.classList.contains("wipe-knob")) handle.focus({ preventScroll: true });
   wipeDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, position: Number(ui.wipe.value) };
@@ -459,6 +671,7 @@ function differencePreview(figure, frame, pixels) {
   canvas.height = pixels.height;
   canvas.setAttribute("role", "img");
   canvas.setAttribute("aria-label", "Absolute difference image");
+  frame.dataset.imageAspect = pixels.width / pixels.height;
   frame.append(canvas);
   const legend = element("div", undefined, "diff-legend");
   const ramp = element("div", undefined, "diff-legend-ramp");
@@ -512,14 +725,16 @@ function updateGain() {
 
 function inspectPixel(frame, images) {
   frame.addEventListener("pointermove", event => {
-    const bounds = frame.getBoundingClientRect();
+    const point = framePoint(frame, event);
+    const crop = imageView.crop;
+    const u = crop.x + point.x * crop.width;
+    const v = crop.y + point.y * crop.height;
     const first = images[0][1];
-    const x = Math.floor((event.clientX - bounds.left) / bounds.width * first.width);
-    const y = Math.floor((event.clientY - bounds.top) / bounds.height * first.height);
-    if (x < 0 || y < 0 || x >= first.width || y >= first.height) return;
+    const coordinate = (value, size) => Math.min(size - 1, Math.floor(value * size));
+    const x = coordinate(u, first.width);
+    const y = coordinate(v, first.height);
     const samples = images.map(([label, image]) => {
-      if (x >= image.width || y >= image.height) return `${label} out of frame`;
-      const offset = (y * image.width + x) * 4;
+      const offset = (coordinate(v, image.height) * image.width + coordinate(u, image.width)) * 4;
       return `${label} ${image.data[offset + 3] ? [...image.data.slice(offset, offset + 3)].join(", ") : "background"}`;
     });
     ui.pixel.value = `(${x}, ${y}) · PNG RGB · ${samples.join(" / ")}`;
@@ -534,9 +749,11 @@ async function addCanvas(frame, capture, label, overlay = false, targetSize = nu
   canvas.height = targetSize?.height ?? display.height;
   canvas.setAttribute("role", "img");
   canvas.setAttribute("aria-label", `${label} ${title(capture)}`);
-  if (overlay) canvas.className = "overlay";
+  frame.dataset.imageAspect = canvas.width / canvas.height;
   canvas.getContext("2d").drawImage(display, 0, 0, canvas.width, canvas.height);
-  frame.append(canvas);
+  const plane = element("div", undefined, overlay ? "image-plane overlay" : "image-plane");
+  plane.append(canvas);
+  frame.append(plane);
   return [label, pixels];
 }
 
@@ -549,8 +766,15 @@ async function renderStage() {
   ui.stage.className = `stage ${view}`;
   drawDifference = null;
   wipeResize.disconnect();
+  clearRegionDrag();
   ui.stage.replaceChildren();
   ui.pixel.value = "";
+  if (imageView.scene !== state.scene) {
+    imageView.scene = state.scene;
+    resetRegion();
+  } else {
+    updateImageView();
+  }
   const settings = left?.settings || right?.settings;
   ui["scene-summary"].textContent = settings
     ? `${sceneName(settings.scene)} · ${settings.mode} · ${settings.width} × ${settings.height}` : "";
@@ -567,6 +791,7 @@ async function renderStage() {
       drawDifference = differencePreview(figure, frame, pixels);
       ui.stage.append(figure);
       updateGain();
+      updateImageView();
       return;
     }
     if (view === "wipe" && left?.image && right?.image) {
@@ -589,7 +814,7 @@ async function renderStage() {
       if (generation !== stageGeneration) return;
       ui.stage.append(figure);
       inspectPixel(frame, [a, b]);
-      updateWipe();
+      updateImageView();
       wipeResize.observe(frame);
       return;
     }
@@ -605,6 +830,7 @@ async function renderStage() {
       if (!capture?.image) figure.append(element("p", capture ? "See Logs for this capture." : "Choose a capture.", "empty"));
       if (generation !== stageGeneration) return;
       ui.stage.append(figure);
+      updateImageView();
     }
   } catch (error) {
     if (generation === stageGeneration) ui.message.textContent = `Could not load capture image: ${error.message}`;
@@ -785,12 +1011,16 @@ function showLogs(container, left, right) {
 function showSettings(container, captures) {
   for (const [capture, name] of captures) {
     if (!capture) continue;
-    container.append(element("strong", `${name} · ${title(capture)}`));
+    container.append(element("strong", name ? `${name} · ${title(capture)}` : title(capture)));
     const list = element("dl", undefined, "settings-list");
     const settings = capture.settings || {};
     for (const [label, value] of [
       ["Scene", settings.scene], ["Camera", settings.camera], ["Time code", settings.time],
-      ["Mode", settings.mode], ["Machine", capture.machine],
+      ["Mode", settings.mode], ["Frame", settings.frame_label], ["Look", capture.look],
+      ["Look description", capture.look_description], ["Material", capture.look_material],
+      ["Machine", capture.machine],
+      ["Operating system", operatingSystem(capture)], ["Capture source", capture.source],
+      ["Backend", capture.backend], ["Integrator", settings.integrator], ["Lens", settings.lens],
       ["CPU material shading", settings.material_shading],
       ["CPU shadow rays", settings.no_shadows ? "Disabled" : null],
       ["Ambient", settings.ambient],
@@ -804,6 +1034,10 @@ function showSettings(container, captures) {
       ["Graphics context", capture.graphics_context],
       ["Display transform", transformLabel(capture)],
       ["Linear background", settings.background?.join(", ")],
+      ["CPU subsurface", settings.cpu_subsurface],
+      ["Subsurface seed", settings.subsurface_seed],
+      ["Samples per pixel", settings.samples],
+      ["Raster transmission", settings.raster_transmission],
       ["Raster transparency", settings.raster_transparency],
       ["Mesh complexity", settings.complexity],
       ["Lighting", settings.reference_camera_light ? "Reference camera light" : null],
@@ -816,6 +1050,22 @@ function showSettings(container, captures) {
       if (value != null) list.append(element("dt", label), element("dd", value));
     }
     container.append(list);
+    for (const [name, url] of [["Scene-linear EXR", capture.linear_image],
+                               ["Offline detail crops", capture.offline_crops]]) {
+      if (!url) continue;
+      const link = element("a", name);
+      link.href = url;
+      link.target = "_blank";
+      link.rel = "noopener";
+      container.append(link, element("hr"));
+    }
+    if (capture.subsurface_analysis) {
+      const link = element("a", "Open subsurface crops and shadow profiles");
+      link.href = capture.subsurface_analysis;
+      link.target = "_blank";
+      link.rel = "noopener";
+      container.append(link, element("hr"));
+    }
     if (capture.native_report) {
       const link = element("a", "Open native JSON report");
       link.href = capture.native_report;
@@ -847,12 +1097,18 @@ ui["scene-tree"].addEventListener("click", event => {
   if (!button || button.dataset.scene === state.scene) return;
   const previous = { left: record("left"), right: record("right") };
   state.scene = button.dataset.scene;
-  renderSceneTree([...new Set(state.captures.filter(capture => capture.image).map(sceneKey))]);
+  ui["scene-tree"].querySelector('button[data-scene][aria-pressed="true"]')
+    ?.setAttribute("aria-pressed", "false");
+  button.setAttribute("aria-pressed", "true");
   loadReferences(state.scene);
   const sceneCaptures = state.captures.filter(capture => capture.image && sceneKey(capture) === state.scene);
   for (const side of ["left", "right"]) {
     const source = state.locks[side] && state.pinned[side] ? state.pinned[side] : previous[side];
-    state.selected[side] = remapSelection(source, sceneCaptures);
+    state.selected[side] = remapSelection(source, sceneCaptures) ??
+      (!state.locks[side] && sceneCaptures.some(capture => capture.settings?.cpu_subsurface ||
+        sceneKey(capture).startsWith("full_assets/"))
+        ? preferredCapture(side, sceneCaptures, record(side === "left" ? "right" : "left"))?.key ?? null
+        : null);
     if (state.locks[side] && state.selected[side]) state.pinned[side] = record(side);
   }
   updateSelection();
@@ -882,10 +1138,41 @@ ui["diagnostic-tabs"].addEventListener("click", event => {
 });
 ui.wipe.addEventListener("input", updateWipe);
 ui["wipe-orientation"].addEventListener("change", updateWipe);
+ui.zoom.addEventListener("input", () => zoomImage(Number(ui.zoom.value) / 100));
+ui["select-region"].addEventListener("click", () => {
+  clearRegionDrag();
+  imageView.selecting = !imageView.selecting;
+  updateImageView();
+});
+ui["reset-region"].addEventListener("click", () => {
+  clearRegionDrag();
+  resetRegion();
+});
+ui.stage.addEventListener("wheel", event => {
+  const frame = imageFrame(event.target);
+  if (!frame || event.ctrlKey || event.metaKey || !event.deltaY || imageView.drag || imageView.panDrag) return;
+  event.preventDefault();
+  const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? frame.clientHeight : 1;
+  zoomImage(imageView.zoom * Math.exp(-event.deltaY * units * 0.002), framePoint(frame, event));
+}, { passive: false });
+ui.stage.addEventListener("pointerdown", beginRegion);
+ui.stage.addEventListener("pointerdown", beginPan);
 ui.stage.addEventListener("pointerdown", beginWipeDrag);
+ui.stage.addEventListener("pointermove", moveRegion);
+ui.stage.addEventListener("pointermove", movePan);
 ui.stage.addEventListener("pointermove", moveWipeDrag);
+ui.stage.addEventListener("pointerup", finishRegion);
+ui.stage.addEventListener("pointerup", finishPan);
 ui.stage.addEventListener("lostpointercapture", event => {
   if (wipeDrag?.id === event.pointerId) wipeDrag = null;
+  if (imageView.drag?.id === event.pointerId) clearRegionDrag();
+  if (imageView.panDrag?.id === event.pointerId) clearPanDrag();
+});
+document.addEventListener("keydown", event => {
+  if (event.key !== "Escape" || !imageView.selecting) return;
+  clearRegionDrag();
+  imageView.selecting = false;
+  updateImageView();
 });
 ui.gain.addEventListener("input", updateGain);
 ui["diff-colors"].addEventListener("change", updateGain);

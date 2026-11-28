@@ -110,6 +110,7 @@ Common flags:
 | `-rtPreview` | ray-traced preview (the default for every CPU render; kept for compatibility) |
 | `-vk` / `-vkr` / `-d3d` | GPU backends — Vulkan compute / Vulkan ray query / Direct3D 11 compute — see [`doc/lusdrender.md`](../../doc/lusdrender.md) for status + testing |
 | `-vkRaster` | Shared offscreen Vulkan raster with MaterialX/OpenPBR shaders |
+| `--raster-transmission native\|storm-opacity` | OpenPBR Vulkan mesh transmission. Defaults to native refraction. |
 | `-distantSolidAngle` | Apply the distant-light cone solid angle on CPU, Vulkan compute, Vulkan ray query, and shared raster captures |
 | `-ambient N` | CPU ambient term or Vulkan raster no-IBL floor; Vulkan raster retains its 0.12 preview default when omitted |
 | `-vkDevice N` | Select a Vulkan physical-device index for explicit multi-GPU validation (`-1`/omitted means automatic selection) |
@@ -171,10 +172,18 @@ own nested payloads. The loader reports the number of deferred payloads.
 | `-displaceScale <f>` | `UsdPreviewSurface` displacement multiplier (default 1.0; `-noDisplace` disables) |
 | `-materialResolver legacy\|tydra\|compare` | core material resolver. `tydra` is the default shared path; `legacy` keeps the hand-rolled compatibility path; `compare` renders legacy and reports resolver field differences. |
 | `-materialShading legacy\|lightrt-bsdf` | CPU shading path. `lightrt-bsdf` is experimental and evaluates direct-light/headlight response through the shared LightRT OpenPBR BSDF; `legacy` remains the default. |
+| `--cpu-subsurface surface\|random-walk` | CPU USD rendering with `-materialShading lightrt-bsdf`. `surface` is the default. |
 | `-maxMem <GiB>` | memory cap override (automatic policy reserves 2 GiB on the 32 GiB target) |
 | `-texMaxSize <N>` | longest texture edge cap; derived automatically from the host/VRAM budget unless explicitly set |
 | `-texBudgetMb <N>` | decoded texture residency budget; derived automatically from the host/VRAM budget unless explicitly set |
 | `-stats` | print mesh/triangle/memory/timing stats |
+
+The opt-in CPU subsurface random walk uses a closed, consistently oriented
+OpenPBR mesh with homogeneous inputs, an index-matched interface, and distant
+or dome lighting. It samples the per-channel scattering distance in stage
+units. Use `-samples` for paths per pixel and `--pt-seed` for repeatable
+sampling. Unsupported surfaces fall back to the BSDF approximation and emit a
+diagnostic. The walk uses Russian roulette and caps each path at 64 collisions.
 
 The headless MaterialX/OpenPBR parity regression runs the production Vulkan
 ray-query, CUDA, and HIP paths when they are available:
@@ -456,9 +465,12 @@ analytic curve API is available.
   shot lighting rig, which renders the full lit shot directly from `entry.usda`).
   For `-vkRaster`, the DomeLight latlong is baked into split-sum IBL (diffuse
   irradiance, GGX prefiltered mip chain, BRDF LUT); 8-bit maps are decoded from
-  sRGB and HDR/RGBE maps stay scene-linear. Like OpenUSD's FrameRecorder, the
-  dome lights the scene but is hidden from the camera background. `-gpuNoDome`
-  still disables it.
+  sRGB. Vulkan and HIP path tracing retain linear radiance from HDR and
+  half-float OpenEXR maps in reflections and refractions. Like OpenUSD's
+  FrameRecorder, the dome illuminates the scene with the camera backdrop
+  hidden. `-gpuNoDome` disables dome lighting. The finite lights honor
+  `inputs:shadow:enable` and use a luminance-normalized temperature tint when
+  `inputs:enableColorTemperature` is authored.
 * **Memory cap** — the shared automatic host policy caps the target at 32 GiB
   and reserves 2 GiB for the OS/driver (30 GiB process cap; override with
   `-maxMem`). StageSession composition receives 55% of that cap, leaving room

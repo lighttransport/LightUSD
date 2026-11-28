@@ -58,6 +58,10 @@ CAPTURE_SCHEMA = {
                 "description": "Optional CPU ambient term or Vulkan raster no-IBL floor."},
     "samples": {"type": "integer", "minimum": 1, "maximum": 64,
                 "description": "Deterministic samples per pixel for lusdrender CPU captures."},
+    "cpu_subsurface": {"type": "string", "enum": ["surface", "random-walk"],
+                       "description": "Subsurface mode for lusdrender CPU."},
+    "subsurface_seed": {"type": "integer", "minimum": 0, "maximum": 1000000,
+                        "description": "CPU random-walk seed."},
     "path_trace_max_depth": {"type": "integer", "minimum": 1, "maximum": 64,
                              "description": "Maximum CPU LightRT BSDF path depth; use 1 for direct-only comparison."},
     "smooth": {"type": "boolean", "description": "Interpolate authored normals in lusdrender CPU captures (default true; set false for flat shading)."},
@@ -66,6 +70,8 @@ CAPTURE_SCHEMA = {
                          "description": "CPU lusdrender shading path. lightrt-bsdf uses the experimental LightRT BSDF for closer comparison with GPU raster shading."},
     "exposure_stops": {"type": "number", "minimum": -8, "maximum": 8,
                        "description": "Vulkan raster exposure in stops (comparison default 0)."},
+    "raster_transmission": {"type": "string", "enum": ["native", "storm-opacity"],
+                            "description": "OpenPBR Vulkan mesh transmission mode."},
     "raster_transparency": {"type": "string", "enum": ["sorted", "weighted"],
                             "description": "Vulkan raster transparency method; weighted composites in linear light."},
     "reference_camera_light_add": {"type": "boolean", "description":
@@ -192,6 +198,19 @@ def settings(args, remote=False):
             raise ValueError("samples must be an integer in [1, 64]")
         if args.get("app") != "lusdrender" or args.get("backend") != "cpu":
             raise ValueError("samples requires lusdrender backend cpu")
+    cpu_subsurface = args.get("cpu_subsurface")
+    subsurface_seed = args.get("subsurface_seed")
+    if cpu_subsurface is not None:
+        if cpu_subsurface not in ("surface", "random-walk"):
+            raise ValueError("cpu_subsurface must be surface or random-walk")
+        if (args.get("app"), args.get("backend")) != ("lusdrender", "cpu"):
+            raise ValueError("cpu_subsurface requires lusdrender backend cpu")
+        if cpu_subsurface == "random-walk" and args.get("material_shading") != "lightrt-bsdf":
+            raise ValueError("random-walk requires lightrt-bsdf material shading")
+    if subsurface_seed is not None and (
+            cpu_subsurface != "random-walk" or type(subsurface_seed) is not int or
+            not 0 <= subsurface_seed <= 1000000):
+        raise ValueError("subsurface_seed requires random-walk and an integer in [0, 1000000]")
     path_trace_max_depth = args.get("path_trace_max_depth")
     if path_trace_max_depth is not None and (
             type(path_trace_max_depth) is not int or
@@ -218,6 +237,9 @@ def settings(args, remote=False):
                                        not math.isfinite(exposure_stops) or
                                        not -8 <= exposure_stops <= 8):
         raise ValueError("exposure_stops must be finite and in [-8, 8]")
+    raster_transmission = args.get("raster_transmission")
+    if raster_transmission is not None and raster_transmission not in ("native", "storm-opacity"):
+        raise ValueError("raster_transmission must be native or storm-opacity")
     raster_transparency = args.get("raster_transparency")
     if raster_transparency is not None and raster_transparency not in ("sorted", "weighted"):
         raise ValueError("raster_transparency must be sorted or weighted")
@@ -253,10 +275,14 @@ def settings(args, remote=False):
                 ambient=ambient,
                 material_shading=material_shading, smooth=smooth, samples=samples,
                 path_trace_max_depth=path_trace_max_depth,
+                **({"cpu_subsurface": cpu_subsurface} if cpu_subsurface is not None else {}),
+                **({"subsurface_seed": subsurface_seed if subsurface_seed is not None else 1}
+                   if cpu_subsurface == "random-walk" else {}),
                 no_shadows=no_shadows,
                 disable_camera_light=disable_camera_light,
                 dome_light_visible=dome_light_visible,
                 exposure_stops=exposure_stops,
+                raster_transmission=raster_transmission,
                 raster_transparency=raster_transparency,
                 autoframe=autoframe, fit_scale=fit_scale, reference_camera_light=reference_camera_light,
                 reference_camera_light_add=reference_camera_light_add,
@@ -277,8 +303,15 @@ def native_args(app, backend, spec, output, display_transform=None):
                 "--backend", native_backend,
                 "--render-report", str(output.with_name("native-report.json")),
                 "--no-grid", "--no-axes", "--no-skeleton"]
-        if backend in ("vk", "vkr", "metal"):
+        if backend in ("vk", "vkr", "metal", "hip"):
             args += ["--headless"]
+        if backend == "vk":
+            if spec.get("raster_transmission"):
+                args += ["--raster-transmission", spec["raster_transmission"]]
+            if spec.get("raster_transparency"):
+                args += ["--transparency", spec["raster_transparency"]]
+        if backend in ("vk", "vkr", "hip") and spec.get("background") == [0.0, 0.0, 0.0] and spec.get("dome_light_visible") is False:
+            args += ["--capture-black-background"]
         if backend == "vkr":
             args += ["--rt"]
         if backend == "hip":
@@ -345,6 +378,8 @@ def native_args(app, backend, spec, output, display_transform=None):
         if backend == "vkraster" and mode == "shaded":
             args += ["-exposure", str(spec["exposure_stops"]
                                       if spec["exposure_stops"] is not None else 0)]
+        if spec.get("raster_transmission") is not None:
+            args += ["--raster-transmission", spec["raster_transmission"]]
         if spec["raster_transparency"] is not None:
             args += ["-rasterTransparency", spec["raster_transparency"]]
         if spec["reference_camera_light"]:
@@ -367,6 +402,10 @@ def native_args(app, backend, spec, output, display_transform=None):
             args += ["-noShadows"]
         if spec.get("samples") is not None:
             args += ["-samples", str(spec["samples"])]
+        if spec.get("cpu_subsurface"):
+            args += ["--cpu-subsurface", spec["cpu_subsurface"]]
+        if spec.get("subsurface_seed") is not None:
+            args += ["--pt-seed", str(spec["subsurface_seed"])]
         if spec.get("path_trace_max_depth") is not None:
             args += ["--pt-max-depth", str(spec["path_trace_max_depth"])]
         if mode == "albedo":
@@ -561,7 +600,7 @@ class CaptureServer:
         self.timeout = timeout
         self.openusd_profiles = openusd_profiles or {}
 
-    def capture(self, args):
+    def capture(self, args, *, native_extra=()):
         if args.get("openusd_sphere") and args.get("app") != "lusdrender":
             raise ValueError("openusd_sphere requires lusdrender")
         if (args.get("openusd_primitive_tessellation") and
@@ -579,11 +618,16 @@ class CaptureServer:
                 app != "lusdrender" or args.get("backend") != "vkraster" or
                 args.get("mode", "shaded") != "shaded"):
             raise ValueError("exposure_stops requires shaded lusdrender vkraster")
-        if args.get("raster_transparency") is not None and (
-                app != "lusdrender" or args.get("backend") != "vkraster"):
-            raise ValueError("raster_transparency requires lusdrender vkraster")
+        if (args.get("raster_transmission") is not None or
+                args.get("raster_transparency") is not None) and (
+                (app, args.get("backend")) not in (("lusdrender", "vkraster"), ("lusdview", "vk"))):
+            raise ValueError("raster transmission and transparency require Vulkan raster")
         if args.get("background") is not None and app not in ("lusdrender", *openusd_capture.APPS):
-            raise ValueError("background is supported for lusdrender, usdrecord, and usdview")
+            black_vulkan_view = (app == "lusdview" and args.get("backend") in ("vk", "vkr", "hip") and
+                                 args.get("dome_light_visible") is False and
+                                 args["background"] in ([0, 0, 0], (0, 0, 0)))
+            if not black_vulkan_view:
+                raise ValueError("lusdview Vulkan and HIP support a black background with a hidden dome")
         if args.get("complexity") is not None and app not in ("lusdrender", *openusd_capture.APPS):
             raise ValueError("complexity is supported for lusdrender, usdrecord, and usdview")
         if (args.get("reference_camera_light") or args.get("reference_camera_light_add")) and app != "lusdrender":
@@ -616,14 +660,14 @@ class CaptureServer:
         ident = uuid.uuid4().hex
         directory = self.artifacts / ident
         output = directory / "capture.png"
-        command = native_args(app, backend, spec, output, display_transform)
+        command = native_args(app, backend, spec, output, display_transform) + list(native_extra)
         directory.mkdir()
         log_path = directory / "renderer.log"
         env = os.environ.copy()
         env["LIGHTUSD_RENDER_DIAGNOSTICS"] = "1"
         launch = [str(self.binaries[app]), *command]
         if sys.platform.startswith("linux") and app == "lusdview" and backend in ("gl", "hip"):
-            wrapper = Path(__file__).resolve().parents[2] / "scripts" / "xctest.sh"
+            wrapper = Path(os.environ.get("LIGHTUSD_ROOT", Path(__file__).resolve().parents[2])) / "scripts" / "xctest.sh"
             launch.insert(0, str(wrapper))
         with log_path.open("wb") as log_file:
             with subprocess.Popen(launch, stdin=subprocess.DEVNULL, stdout=log_file,

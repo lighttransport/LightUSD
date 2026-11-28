@@ -225,6 +225,8 @@ class App
   void setDevicePreference(const RendererDevicePreference& preference) {
     devicePreference_ = preference;
   }
+  void setRasterTransmissionMode(RasterTransmissionMode mode) { rasterTransmissionMode_ = mode; }
+  void setCaptureBlackBackground(bool enabled) { captureBlackBackground_ = enabled; }
   void setTransparencyMode(TransparencyMode mode) { transparencyMode_ = mode; }
   void setRasterQualityHigh(bool high) { rasterQualityHigh_ = high; }
   void setStartupEnvmap(const std::string& path, float intensity,
@@ -573,6 +575,8 @@ class App
   Backend backend_;
   bool allowBackendFallback_{false};
   RendererDevicePreference devicePreference_;
+  RasterTransmissionMode rasterTransmissionMode_{RasterTransmissionMode::Native};
+  bool captureBlackBackground_{false};
   TransparencyMode transparencyMode_{TransparencyMode::Auto};
   bool rasterQualityHigh_{false};
   GLFWwindow* window_{nullptr};

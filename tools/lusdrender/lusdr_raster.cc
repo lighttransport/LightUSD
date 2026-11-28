@@ -56,7 +56,11 @@ bool RunSharedRaster(const Options& options,
 #endif
 #ifdef HAVE_SHARED_VK_RASTER
   if (options.vulkan_raster) {
-    renderer = std::make_unique<lusdview::VulkanRenderer>();
+    auto vulkan = std::make_unique<lusdview::VulkanRenderer>();
+    vulkan->setRasterTransmissionMode(options.raster_storm_opacity
+        ? lusdview::RasterTransmissionMode::StormOpacity
+        : lusdview::RasterTransmissionMode::Native);
+    renderer = std::move(vulkan);
     if (options.vulkan_device >= 0) {
       lusdview::RendererDevicePreference preference;
       preference.vulkanDevice = std::to_string(options.vulkan_device);
@@ -75,7 +79,7 @@ bool RunSharedRaster(const Options& options,
                             options.asset_base_dir.empty()
                                 ? options.input
                                 : options.asset_base_dir + "/scene.usda",
-                            &scene, true)) {
+                            &scene, GpuTextureTarget::Raster)) {
     std::cerr << "No compatible geometry for " << name << " raster.\n";
     return false;
   }

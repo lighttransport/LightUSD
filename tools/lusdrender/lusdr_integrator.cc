@@ -9,6 +9,8 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <map>
+#include <numeric>
 #include <thread>
 #include <vector>
 
@@ -1443,7 +1445,150 @@ bool ResolveTLASHit(const lrt_tlas_hit &th, const std::vector<Blas> &blas,
   return true;
 }
 
-Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
+using SubsurfaceBoundary =
+    std::unique_ptr<lrt_tri_scene, decltype(&lrt_tri_scene_free)>;
+
+struct SubsurfaceBoundaries {
+  std::map<std::pair<uint32_t, uint32_t>, SubsurfaceBoundary> meshes;
+  mutable std::atomic<bool> warned{false};
+};
+
+bool SupportsSubsurfaceWalk(const lightusd::tydra::LightRtOpenPBRParams &p) {
+  return p.openPbrCoatRemap && p.subsurface > 0.0f &&
+         !p.hasTextureInputs && !p.geometryThinWalled && p.opacity == 1.0f &&
+         (p.specularWeight == 0.0f || p.specularIor == 1.0f) &&
+         p.specularLobeCount == 0 && p.conductorLobeCount == 0 &&
+         p.metalness == 0.0f && p.transmission == 0.0f && p.coatWeight == 0.0f &&
+         p.sheenWeight == 0.0f && p.sheenLobeCount == 0 && p.thinFilmWeight == 0.0f &&
+         p.emission == 0.0f;
+}
+
+SubsurfaceBoundary BuildSubsurfaceBoundary(const std::vector<float> &vertices) {
+  // Check that welded triangles form one consistently oriented closed shell.
+  using Point = std::array<float, 3>;
+  struct Edge { size_t face; bool forward; bool paired = false; };
+  std::map<std::pair<Point, Point>, Edge> edges;
+  const size_t count = vertices.size() / 9;
+  std::vector<size_t> components(count);
+  std::iota(components.begin(), components.end(), size_t{0});
+  auto root = [&](size_t face) {
+    while (components[face] != face) {
+      components[face] = components[components[face]];
+      face = components[face];
+    }
+    return face;
+  };
+  for (size_t face = 0; face < count; ++face) {
+    const float *v = vertices.data() + 9 * face;
+    for (size_t i = 0; i < 3; ++i) {
+      const float *a = v + i * 3;
+      const float *b = v + ((i + 1) % 3) * 3;
+      Point p{a[0], a[1], a[2]}, q{b[0], b[1], b[2]};
+      if (!FiniteColor({a[0], a[1], a[2]}) || !FiniteColor({b[0], b[1], b[2]}) ||
+          p == q) return {nullptr, lrt_tri_scene_free};
+      const bool forward = p < q;
+      if (!forward) std::swap(p, q);
+      auto [edge, inserted] = edges.try_emplace({p, q}, Edge{face, forward});
+      if (inserted) continue;
+      if (edge->second.paired || edge->second.forward == forward)
+        return {nullptr, lrt_tri_scene_free};
+      edge->second.paired = true;
+      components[root(face)] = root(edge->second.face);
+    }
+  }
+  if (count < 4 || std::any_of(edges.begin(), edges.end(),
+                               [](const auto &edge) { return !edge.second.paired; }))
+    return {nullptr, lrt_tri_scene_free};
+  for (size_t face = 1; face < count; ++face)
+    if (root(face) != root(0)) return {nullptr, lrt_tri_scene_free};
+  return {lrt_tri_scene_build(vertices.data(), count, nullptr, nullptr),
+          lrt_tri_scene_free};
+}
+
+template <class OccludedFn>
+Vec3 WalkSubsurface(const lrt_tri_scene *boundary,
+                    const lightusd::tydra::LightRtOpenPBRParams &material,
+                    const LightCache &lights, const IblCache *ibl,
+                    const Vec3 &entry, Vec3 dir, uint64_t seed,
+                    bool shadows, const OccludedFn &occluded) {
+  constexpr float pi = 3.14159265358979323846f;
+  pcg32 rng;
+  pcg32_seed(&rng, seed, Mix64(seed ^ 0x6ae8ddca3cbe14d1ULL));
+  const int channel = std::min(2, int(3.0f * pcg32_f(&rng)));
+  const float radius = material.subsurfaceScale * material.subsurfaceRadius[channel];
+  if (!(radius > 0.0f) || !std::isfinite(radius)) return {};
+  const float sigma = 1.0f / std::max(1.0e-6f, radius);
+  const float color = std::clamp(material.subsurfaceColor[channel], 0.0f, 1.0f);
+  const float g = std::clamp(material.subsurfaceScatterAnisotropy, -0.95f, 0.95f);
+  const float s = 4.09712f + 4.20863f * color -
+                  std::sqrt(9.59217f + 41.6808f * color + 17.7126f * color * color);
+  const float albedo = std::clamp((1.0f - s * s) / (1.0f - g * s * s), 0.0f, 1.0f);
+  auto lane = [channel](const Vec3 &rgb) {
+    return channel == 0 ? rgb.x : channel == 1 ? rgb.y : rgb.z;
+  };
+  auto boundary_distance = [&](const Vec3 &origin, const Vec3 &direction,
+                               float t_min) {
+    lrt_ray ray{{origin.x, origin.y, origin.z}, t_min,
+                {direction.x, direction.y, direction.z}, 1.0e30f};
+    lrt_hit hit;
+    return lrt_tri_intersect1(boundary, &ray, &hit) ? hit.t : 0.0f;
+  };
+  // The camera and boundary BVHs can round coplanar triangle hits differently.
+  const float magnitude = std::max({std::fabs(entry.x), std::fabs(entry.y),
+                                    std::fabs(entry.z)});
+  const float entry_near = std::max(
+      1.0e-4f, 32.0f * std::numeric_limits<float>::epsilon() * magnitude);
+  Vec3 p = entry;
+  float beta = 1.0f, result = 0.0f;
+  for (int event = 0; event < 64; ++event) {
+    const float exit = boundary_distance(p, dir, event == 0 ? entry_near : 0.0f);
+    if (exit <= 0.0f) break;
+    const float flight = -std::log1p(-std::min(pcg32_f(&rng), 0.99999994f)) / sigma;
+    if (flight >= exit) {
+      const Vec3 q = Add(p, Mul(dir, exit));
+      if (event > 0 && ((ibl && ibl->valid) || lights.has_dome) &&
+          !occluded(q, dir, dir, 1.0e30f)) {
+        const Vec3 env = ibl && ibl->valid
+            ? SampleEnv(ibl->env, EnvDir(*ibl, dir)) : lights.env_color;
+        result += beta * lane(env);
+      }
+      break;
+    }
+    p = Add(p, Mul(dir, flight));
+    beta *= albedo;
+    for (const PreviewLight &light : lights.finite) {
+      if (light.kind != PreviewLight::Kind::Distant) continue;
+      const Vec3 wi = Normalize(Mul(light.direction, -1.0f));
+      const float distance = boundary_distance(p, wi, 0.0f);
+      if (distance <= 0.0f) continue;
+      const Vec3 q = Add(p, Mul(wi, distance));
+      if (shadows && light.shadow_enable && occluded(q, wi, wi, 1.0e30f)) continue;
+      const float h = 1.0f + g * g - 2.0f * g * Dot(dir, wi);
+      const float phase = (1.0f - g * g) / (4.0f * pi * h * std::sqrt(h));
+      result += beta * std::exp(-sigma * distance) * phase * lane(light.radiance);
+    }
+    if (event >= 7) {
+      const float survive = std::clamp(beta, 0.05f, 0.95f);
+      if (pcg32_f(&rng) >= survive) break;
+      beta /= survive;
+    }
+    const float u = pcg32_f(&rng), phi = 2.0f * pi * pcg32_f(&rng);
+    const float ratio = (1.0f - g * g) / (1.0f - g + 2.0f * g * u);
+    const float cos_theta = std::fabs(g) < 1.0e-3f ? 2.0f * u - 1.0f
+        : std::clamp((1.0f + g * g - ratio * ratio) / (2.0f * g), -1.0f, 1.0f);
+    const float sin_theta = std::sqrt(std::max(0.0f, 1.0f - cos_theta * cos_theta));
+    const Vec3 axis = std::fabs(dir.z) < 0.9f ? Vec3{0, 0, 1} : Vec3{0, 1, 0};
+    const Vec3 tangent = Normalize(Cross(axis, dir));
+    const Vec3 bitangent = Cross(dir, tangent);
+    dir = Normalize(Add(Mul(dir, cos_theta),
+        Mul(Add(Mul(tangent, std::cos(phi)), Mul(bitangent, std::sin(phi))), sin_theta)));
+  }
+  result *= 3.0f * material.subsurface;
+  return {channel == 0 ? result : 0.0f, channel == 1 ? result : 0.0f,
+          channel == 2 ? result : 0.0f};
+}
+
+static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
            const std::vector<FlatTri> &tris, const std::vector<TriMat> &mats,
            const LightCache &lights, const IblCache *ibl,
            const CameraFrame &camera,
@@ -1465,7 +1610,8 @@ Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
            uint64_t path_seed, std::atomic<bool>* materialx_error,
            const std::vector<MtlxGeomPropRequest>* geomprop_requests,
            const std::vector<float>* tri_geomprops,
-           const ByteVec* tri_geomprops_valid) {
+           const ByteVec* tri_geomprops_valid,
+           const SubsurfaceBoundaries *subsurface_boundaries) {
   lrt_ray ray;
   ray.org[0] = ray_org.x;
   ray.org[1] = ray_org.y;
@@ -1478,6 +1624,7 @@ Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
   // Primary triangle hit. Two-level (TLAS/instanced) path resolves the hit into
   // a world-space TriInfo; the flat path indexes the shared tris[] directly.
   bool tri_hit = false;
+  std::pair<uint32_t, uint32_t> boundary_key{UINT32_MAX, UINT32_MAX};
   float tri_t = camera.zfar;
   TriInfo hit_tri;
   MaterialXHitContext materialx_hit;
@@ -1491,6 +1638,9 @@ Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
                        &hit_tri, &hit_openpbr, &hit_geometric_normal,
                        &hit_shading_normal, &materialx_hit,
                        geomprop_requests, &materialx_geomprop_values)) {
+      const Blas &hit_blas = (*blas)[(*instances)[th.inst_id].blas_id];
+      if (!hit_blas.is_curve && th.prim_id < hit_blas.tris.size())
+        boundary_key = {th.inst_id, hit_blas.tris[th.prim_id].mat_id};
       tri_t = th.t;
       tri_hit = true;
     }
@@ -1508,6 +1658,7 @@ Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
       // its material table entry, exactly the record the flat path stored inline
       // before the material was hoisted into flat_mats.
       const FlatTri &ft = tris[size_t(hit.prim_id)];
+      boundary_key.second = ft.mat_id;
       uint32_t mid = ft.mat_id;
       if (size_t(mid) < mats.size() && Dot(ft.n, ray_dir) > 0.0f) {
         const uint32_t back = mats[mid].backface_id;
@@ -1939,7 +2090,7 @@ Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
           Add(p,Mul(ray_dir,eps)),ray_dir,textures,tri_uvs,tri_uvs1,tlas,blas,
           instances,next_rd,depth+1,tri_colors,tri_normals,openpbr_mats,true,
           triangle_chunks,nullptr,diagnostic_exhausted,Mix64(rng.state),materialx_error,
-          geomprop_requests,tri_geomprops,tri_geomprops_valid);
+          geomprop_requests,tri_geomprops,tri_geomprops_valid,subsurface_boundaries);
     }
     if (static_cast<unsigned>(depth)>=max_depth) return tri.emission;
     const Vec3 view=Normalize(Mul(ray_dir,-1.0f));
@@ -1965,7 +2116,7 @@ Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
         Add(p,Mul(wi,eps)),wi,textures,tri_uvs,tri_uvs1,tlas,blas,instances,
         next_rd,depth+1,tri_colors,tri_normals,openpbr_mats,true,triangle_chunks,
         &next_hit,diagnostic_exhausted,Mix64(rng.state),materialx_error,
-        geomprop_requests,tri_geomprops,tri_geomprops_valid);
+        geomprop_requests,tri_geomprops,tri_geomprops_valid,subsurface_boundaries);
     if (sample.transmission && sample.crossed && next_hit<next_camera.zfar) {
       const VolumeMedium medium=transmission_medium(&params);
       incoming.x*=std::exp(-medium.sigma_t.x*next_hit);
@@ -1998,7 +2149,7 @@ Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
               depth + 1,
               tri_colors, tri_normals, openpbr_mats, indirect, triangle_chunks,
               nullptr, diagnostic_exhausted, path_seed, materialx_error,
-              geomprop_requests, tri_geomprops, tri_geomprops_valid);
+              geomprop_requests, tri_geomprops, tri_geomprops_valid, subsurface_boundaries);
     return Add(Mul(col, a), Mul(behind, 1.0f - a));
   };
   if (opt.diagnostic_emission) {
@@ -2027,6 +2178,33 @@ Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
                 : Occluded(scene, tris, op, on, ol, omax, direct,
                            opt.purpose_mask, triangle_chunks);
   };
+  float surface_share = 1.0f;
+  Vec3 subsurface_light{};
+  lightusd::tydra::LightRtOpenPBRParams surface_only;
+  if (subsurface_boundaries && tri_openpbr && tri_openpbr->subsurface > 0.0f) {
+    const auto boundary = subsurface_boundaries->meshes.find(boundary_key);
+    const bool entering = Dot(hit_geometric_normal, ray_dir) < 0.0f;
+    const bool supported = tri.opacity == 1.0f &&
+                           SupportsSubsurfaceWalk(*tri_openpbr) &&
+                           boundary != subsurface_boundaries->meshes.end();
+    if (entering && supported) {
+      const float correction = Dot(Sub(tri.p0, p), hit_geometric_normal) /
+                               Dot(ray_dir, hit_geometric_normal);
+      const Vec3 entry = Add(p, Mul(ray_dir, correction));
+      subsurface_light = WalkSubsurface(boundary->second.get(), *tri_openpbr,
+          lights, ibl, entry, ray_dir, Mix64(path_seed ^ uint64_t(depth)),
+          opt.shadows, occluded);
+      surface_share = 1.0f - tri_openpbr->subsurface;
+      surface_only = *tri_openpbr;
+      surface_only.subsurface = 0.0f;
+      tri_openpbr = &surface_only;
+      if (surface_share == 0.0f) return subsurface_light;
+    } else if (!supported &&
+               !subsurface_boundaries->warned.exchange(true, std::memory_order_relaxed)) {
+      std::cerr << "CPU subsurface random walk: unsupported material or boundary; "
+                   "using surface shading for affected hits.\n";
+    }
+  }
   Vec3 n = tri.n;
   if (Dot(n, ray_dir) > 0.0f) {
     n = Mul(n, -1.0f);
@@ -2201,24 +2379,25 @@ Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
     }
     if (opt.material_shading == Options::MaterialShading::LightRtBsdf &&
         tri_openpbr) {
-      // The path-traced BSDF attenuates every layer beneath a coat by the
-      // coat's Fresnel reflectance and tints it with coat_color. The split-sum
-      // IBL path evaluated the lobes directly, so a colored coat (e.g.
-      // standard_surface copper/brass) left a white/blue metallic reflection.
+      // Filter the substrate with the coat's directional throughput, then add
+      // the coat's own dielectric reflection with its own environment mip.
+      // MaterialX uses coat_color to tint the substrate under a neutral coat.
       const OpenPBRParams pbr = OpenPBRParamsForMaterial(tri, n, tri_openpbr);
       const float coat_weight = std::clamp(pbr.coat_weight, 0.0f, 1.0f);
       if (coat_weight > 0.0f) {
         const float coat_ior = std::isfinite(pbr.coat_ior) && pbr.coat_ior > 0.0f
                                    ? pbr.coat_ior : 1.5f;
         const float f = (coat_ior - 1.0f) / (coat_ior + 1.0f);
-        const float m = 1.0f - ndotv;
-        const float reflectance = f * f + (1.0f - f * f) *
-            m * m * m * m * m;
-        const float transmission = 1.0f - coat_weight * reflectance;
-        spec = Vec3{
-            spec.x * (1.0f - coat_weight + coat_weight * pbr.coat_color.x) * transmission,
-            spec.y * (1.0f - coat_weight + coat_weight * pbr.coat_color.y) * transmission,
-            spec.z * (1.0f - coat_weight + coat_weight * pbr.coat_color.z) * transmission};
+        const float roughness = std::isfinite(pbr.coat_roughness)
+                                    ? std::clamp(pbr.coat_roughness, 0.02f, 1.0f)
+                                    : 1.0f;
+        float a = 1.0f, b = 0.0f;
+        SampleBrdfLut(*ibl, ndotv, roughness, &a, &b);
+        const float coat_reflection = coat_weight * std::clamp(f * f * a + b, 0.0f, 1.0f);
+        const Vec3 coat_tint = Lerp(Vec3{1.0f, 1.0f, 1.0f}, FromMtlxV3(pbr.coat_color), coat_weight);
+        const Vec3 coat_env = SampleIblMip(ibl->prefiltered, env_refl, roughness);
+        spec = Add(Mul(Mul(spec, coat_tint), 1.0f - coat_reflection),
+                   Mul(coat_env, coat_reflection));
       }
     }
     Vec3 kd = Mul(Vec3{1.0f - f0.x, 1.0f - f0.y, 1.0f - f0.z},
@@ -2335,7 +2514,7 @@ Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
                         tri_normals, openpbr_mats, /*indirect=*/true,
                         triangle_chunks, &bounce_hit_t, diagnostic_exhausted,
                         path_seed, materialx_error, geomprop_requests,
-                        tri_geomprops, tri_geomprops_valid);
+                        tri_geomprops, tri_geomprops_valid, subsurface_boundaries);
     // OpenPBR transmission_depth defines a homogeneous interior medium. Apply
     // Beer-Lambert extinction over the actual continuation-ray distance instead
     // of tinting only at the interface; this makes thick glass absorb more than
@@ -2386,7 +2565,7 @@ Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
     c = Add(c, sample_bsdf_bounce());
     if (transparent_opacity)
       return Add(Sub(c, c_diffuse), apply_opacity(c_diffuse));
-    return apply_opacity(c);
+    return apply_opacity(Add(Mul(c, surface_share), subsurface_light));
   }
   // NEE: sample a point on the light, weigh the estimate against the chance the
   // BSDF sampler would have found the same direction on its own. The power
@@ -2494,7 +2673,24 @@ Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
   // specular at full weight.
   if (transparent_opacity)
     return Add(Sub(c, c_diffuse), apply_opacity(c_diffuse));
-  return apply_opacity(c);
+  return apply_opacity(Add(Mul(c, surface_share), subsurface_light));
+}
+
+bool WriteLinearPathImage(const std::string &path, const std::vector<float> &rgba,
+                          int width, int height) {
+  lightusd::Image img;
+  img.width = width;
+  img.height = height;
+  img.channels = 4;
+  img.bpp = 32;
+  img.format = lightusd::Image::PixelFormat::Float;
+  img.data.resize(rgba.size() * sizeof(float));
+  std::memcpy(img.data.data(), rgba.data(), img.data.size());
+  lightusd::image::WriteOption options;
+  options.format = lightusd::image::WriteImageFormat::EXR;
+  auto result = lightusd::image::WriteImageToFile(path, img, options);
+  if (!result) std::cerr << "Linear path output: " << result.error() << '\n';
+  return bool(result);
 }
 
 uint8_t ToSRGB8(float linear, bool srgb_display_transform) {
@@ -3338,6 +3534,48 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
         (opt.path_trace_quality==Options::PathTraceQuality::Final ? 256u : 32u);
     spp=static_cast<int>(requested);
   }
+  SubsurfaceBoundaries subsurface_boundaries;
+  if (opt.cpu_subsurface_random_walk && !data_aov) {
+    std::map<std::pair<uint32_t, uint32_t>, std::vector<float>> soups;
+    auto eligible = [](const TriMat &mat, const auto &params) {
+      return mat.openpbr_id < params.size() && SupportsSubsurfaceWalk(params[mat.openpbr_id]);
+    };
+    auto append = [&](uint32_t instance, uint32_t mat, const Vec3 &a,
+                      const Vec3 &b, const Vec3 &c) {
+      auto &soup = soups[{instance, mat}];
+      soup.insert(soup.end(), {a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z});
+    };
+    if (tlas && blas && instances) {
+      for (size_t id = 0; id < instances->size(); ++id) {
+        const auto &instance = (*instances)[id];
+        if (instance.blas_id >= blas->size()) continue;
+        const auto &mesh = (*blas)[instance.blas_id];
+        if (mesh.is_curve || !mesh.scene) continue;
+        for (size_t i = 0; i < mesh.tris.size(); ++i) {
+          const uint32_t mat = mesh.tris[i].mat_id;
+          if (mat >= mesh.mat_table.size() || !eligible(mesh.mat_table[mat], mesh.openpbr_table))
+            continue;
+          float v[9];
+          if (!lrt_tri_get_verts(mesh.scene, static_cast<uint32_t>(i), v, v + 3, v + 6))
+            continue;
+          auto world = [&](const float *p) {
+            return TransformPointO2W(instance.o2w, Vec3{p[0], p[1], p[2]});
+          };
+          append(static_cast<uint32_t>(id), mat, world(v), world(v + 3), world(v + 6));
+        }
+      }
+    } else if (openpbr_mats) {
+      for (const auto &tri : tris) {
+        if (tri.mat_id < mats.size() && eligible(mats[tri.mat_id], *openpbr_mats) &&
+            PurposeVisible(tri.purpose_bit, opt.purpose_mask))
+          append(UINT32_MAX, tri.mat_id, tri.p0, tri.p1, tri.p2);
+      }
+    }
+    for (const auto &[key, soup] : soups) {
+      auto boundary = BuildSubsurfaceBoundary(soup);
+      if (boundary) subsurface_boundaries.meshes.emplace(key, std::move(boundary));
+    }
+  }
   std::atomic<bool> diagnostic_exhausted{false};
   std::atomic<bool> materialx_error{false};
   std::atomic<bool> volume_material_error{false};
@@ -3403,13 +3641,14 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
                             openpbr_mats,
                             false, triangle_chunks, &primary_hit_t,
                             opt.diagnostic_emission ? &diagnostic_exhausted : nullptr,
-                            opt.path_trace && opt.mtlx_runtime ?
+                            (opt.path_trace && opt.mtlx_runtime) || opt.cpu_subsurface_random_walk ?
                                 Mix64(uint64_t(opt.path_trace_seed) ^
                                       Mix64(uint64_t(y)*uint64_t(img.width)+uint64_t(x)) ^
                                       Mix64(uint64_t(s)+0x9e3779b97f4a7c15ULL)) : 0,
                             opt.mtlx_runtime ? &materialx_error : nullptr,
                             geomprop_requests, tri_geomprops,
-                            tri_geomprops_valid);
+                            tri_geomprops_valid,
+                            opt.cpu_subsurface_random_walk ? &subsurface_boundaries : nullptr);
           if (!data_aov && backplates) {
             for (const BackPlateImage &backplate : *backplates) {
               if (!backplate.valid()) continue;

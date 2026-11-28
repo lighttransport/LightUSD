@@ -2074,16 +2074,8 @@ void BakeMaterialXGraphTextures(DrawMaterialCPU* mat, DrawScene* scene,
     if (!ok) continue;
     *lane.slot = static_cast<int>(scene->textures.size());
     scene->textures.push_back(std::move(tex));
-    for (size_t nodeIndex = 0; nodeIndex < mat->materialXGraph.nodes.size();
-         ++nodeIndex) {
-      if (outputs[laneIndex] == static_cast<int>(nodeIndex)) {
-        mat->materialXGraph.nodes[nodeIndex].textureId = *lane.slot;
-        // The compatibility bake already evaluated the authored colorspace
-        // conversion into linear Rec.709 pixels.
-        mat->materialXGraph.nodes[nodeIndex].colorSpaceToken.clear();
-        mat->materialXGraph.nodes[nodeIndex].colorSpaceTransferCorrection = 0;
-      }
-    }
+    // Keep the baked terminal value in its semantic slot. The executable
+    // graph still needs the original image and its sampling controls.
     if (std::strcmp(lane.name, "base_color") == 0) {
       mat->baseColor[0] = mat->baseColor[1] = mat->baseColor[2] = 1.0f;
     } else if (std::strcmp(lane.name, "base_metalness") == 0) {

@@ -51,6 +51,12 @@
             <button type="button" data-view="diff" aria-pressed="false" disabled>Difference</button>
           </div>
         </header>
+        <div class="image-controls">
+          <label>Zoom <input id="zoom" type="range" min="100" max="1600" step="1" value="100" disabled><output id="zoom-value" for="zoom">100%</output></label>
+          <button id="select-region" type="button" aria-pressed="false" disabled>Select region</button>
+          <button id="reset-region" type="button" disabled>Reset region</button>
+          <span id="region-status" role="status">Scroll over an image to zoom.</span>
+        </div>
         <div id="stage" class="stage"></div>
         <div class="image-controls">
           <div id="wipe-control" class="image-options" hidden>
@@ -89,5 +95,12 @@
       </aside>
     </div>
   </main>
+  <dialog id="capture-dialog" aria-labelledby="capture-dialog-title">
+    <header>
+      <h2 id="capture-dialog-title">Rendering information</h2>
+      <form method="dialog"><button autofocus>Close</button></form>
+    </header>
+    <div id="capture-dialog-content"></div>
+  </dialog>
 </body>
 </html>

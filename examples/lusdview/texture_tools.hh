@@ -4,8 +4,8 @@
 //
 // This is the only lusdview header/TU pair that touches the textools C API, so
 // the rest of the app stays independent of LIGHTUSD_WITH_TEXTOOLS. Every entry
-// point returns false (leaving outputs untouched) when lusdview is built
-// without LUSDVIEW_WITH_TEXTOOLS; callers fall back to the legacy paths.
+// point returns false when built without LUSDVIEW_WITH_TEXTOOLS. Dome IBL
+// still returns the encoded latlong used by the ray tracers.
 #pragma once
 
 #include <string>

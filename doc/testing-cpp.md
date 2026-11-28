@@ -374,6 +374,54 @@ is byte-identical for this deterministic scene. The 1% normalized-RMSE allowance
 covers minor driver/compiler variation without accepting a flattened or missing
 lobe.
 
+### GPU UsdLux area-light direction check
+
+The opt-in fixture rotates a UsdLux area light by 180 degrees and compares
+the receiver against an unlit control. Run it with hardware GPU access.
+
+```sh
+python3 tools/render_compare/test_rect_light_direction.py \
+  build_ninja/lusdview_lightrt_c_build/lusdrender --backend vkr
+python3 tools/render_compare/test_rect_light_direction.py \
+  build_ninja/lusdview --backend hip --viewer
+```
+
+Pass `--light DiskLight` to test the disk emitter.
+Pass `--check-roll` to test a narrow panel rotated about its normal.
+`--check-specular` checks scene-linear radiance from a glossy reflector under
+a wide panel and uses FFmpeg to read the EXR.
+`--light CylinderLight --check-roll` checks that the cylinder follows its
+local X axis. `--light SphereLight --check-point` compares two authored radii
+under the punctual-light hint with a finite sphere control.
+
+### GPU HDR DomeLight orientation
+
+The fixture reflects a latlong HDR dome from three cardinal directions and
+checks both the color of the authored longitude band and its linear radiance.
+It uses FFmpeg to decode the EXR.
+
+```sh
+python3 tools/render_compare/test_hdr_dome.py \
+  build_ninja/lusdview_lightrt_c_build/lusdrender --backend vkr
+python3 tools/render_compare/test_hdr_dome.py \
+  build_ninja/lusdview --viewer --backend hip
+```
+
+### GPU MaterialX image fallback and emission
+
+The fixture routes a MaterialX image through vector-to-color and channel
+extraction nodes to drive OpenPBR emission color and luminance. An unset
+image with no default must render black. An unset or unreadable image with
+an authored default must match the equivalent constant-emission control.
+The same fixture checks an asymmetric texture for correct row orientation.
+
+```sh
+python3 tools/render_compare/test_mtlx_emission_fallback.py \
+  build_ninja/lusdview_lightrt_c_build/lusdrender --backend vkr
+python3 tools/render_compare/test_mtlx_emission_fallback.py \
+  build_ninja/lusdview --backend hip --viewer
+```
+
 ### OpenPBR white-furnace set (`tests/feat/openpbr-furnace`)
 
 `tool-lusdrender-openpbr-furnace` renders one shaded sphere under a uniform
@@ -395,6 +443,18 @@ the matrix, known residuals and the viewer command. The shared batch takes
 `--test-set`, and the scenes author both `outputs:surface` and
 `outputs:mtlx:surface` plus `MaterialBindingAPI`: Storm resolves the MaterialX
 render context and will otherwise render the fallback material.
+
+The focused transmission suite measures Storm-opacity parity. The native
+transmission suite verifies energy,
+tint and ray direction. Run the two `run-batch.sh` profiles with
+`--suite transmission` and `--suite transmission-native`.
+[OpenPBR furnace commands](../tests/feat/openpbr-furnace/README.md#transmission-verification)
+
+`tool-lusdrender-openpbr-subsurface` checks CPU random-walk transport on ten
+paired specimens at two sample counts and seeds. It measures thickness
+contrast, RGB mean free path response, and lateral spread under a cast shadow.
+The companion capture set compares the CPU modes with Vulkan raster and Storm.
+[OpenPBR subsurface commands](../tests/feat/openpbr-furnace/README.md#subsurface-verification)
 
 The three GLVND variables route OpenGL only. `LUSDVIEW_VK_DEVICE=nvidia` is a
 test-harness variable that forwards `--vk-device nvidia`; direct viewer runs

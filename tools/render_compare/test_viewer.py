@@ -74,10 +74,42 @@ class CaptureIdentityTests(unittest.TestCase):
         second["settings"]["samples"] = 8
         self.assertNotEqual(self.identity(first), self.identity(second))
 
+    def test_subsurface_modes_and_seeds_participate(self):
+        surface = capture()
+        surface["settings"]["cpu_subsurface"] = "surface"
+        walk = copy.deepcopy(surface)
+        walk["settings"].update(cpu_subsurface="random-walk", subsurface_seed=1)
+        other_seed = copy.deepcopy(walk)
+        other_seed["settings"]["subsurface_seed"] = 7
+        self.assertNotEqual(self.identity(surface), self.identity(walk))
+        self.assertNotEqual(self.identity(walk), self.identity(other_seed))
+
+    def test_integrator_and_lens_participate(self):
+        preview = capture()
+        offline = copy.deepcopy(preview)
+        offline["settings"].update(integrator="path", lens="pinhole")
+        lens = copy.deepcopy(offline)
+        lens["settings"]["lens"] = "f/4"
+        self.assertNotEqual(self.identity(preview), self.identity(offline))
+        self.assertNotEqual(self.identity(offline), self.identity(lens))
+
     def test_backend_participates(self):
         first = capture()
         second = capture(requested_backend="vkraster", backend="vkraster")
         self.assertNotEqual(self.identity(first), self.identity(second))
+
+    def test_material_look_participates(self):
+        anisotropic = capture(look="Anisotropic")
+        isotropic = capture(look="Isotropic control")
+        self.assertNotEqual(self.identity(anisotropic), self.identity(isotropic))
+
+    def test_raster_transmission_dedupes_legacy_native_only(self):
+        legacy = capture(requested_backend="vkraster", backend="vkraster")
+        explicit = copy.deepcopy(legacy)
+        explicit["settings"]["raster_transmission"] = "native"
+        self.assertEqual(self.identity(legacy), self.identity(explicit))
+        explicit["settings"]["raster_transmission"] = "storm-opacity"
+        self.assertNotEqual(self.identity(legacy), self.identity(explicit))
 
     def test_profile_participates(self):
         first = capture(app="usdrecord", requested_backend="gl", profile="dev")

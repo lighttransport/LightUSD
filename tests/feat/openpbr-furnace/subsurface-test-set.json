@@ -1,0 +1,133 @@
+{
+  "name": "OpenPBR subsurface controls",
+  "scenes": [
+    "test_assets/openpbr-subsurface/01-Rear light/01-Thickness.usda",
+    "test_assets/openpbr-subsurface/01-Rear light/02-RGB radius.usda",
+    "test_assets/openpbr-subsurface/02-Shadow stripe/01-Short radius.usda",
+    "test_assets/openpbr-subsurface/02-Shadow stripe/02-Long radius.usda",
+    "test_assets/openpbr-subsurface/03-Dome/01-Neutral environment.usda",
+    "test_assets/openpbr-subsurface/03-Dome/02-Checkerboard background.usda"
+  ],
+  "scene_options": {
+    "test_assets/openpbr-subsurface/01-Rear light/01-Thickness.usda": {
+      "camera": "/World/Camera",
+      "camera_aspect": 2.3333333333333335,
+      "background": [
+        0,
+        0,
+        0
+      ],
+      "ambient": 0,
+      "disable_camera_light": true,
+      "reference_camera_light": false,
+      "dome_light_visible": false,
+      "material_shading": "lightrt-bsdf",
+      "cpu_subsurface_modes": [
+        "surface",
+        "random-walk"
+      ],
+      "samples": 64,
+      "subsurface_seed": 1
+    },
+    "test_assets/openpbr-subsurface/01-Rear light/02-RGB radius.usda": {
+      "camera": "/World/Camera",
+      "camera_aspect": 2.3333333333333335,
+      "background": [
+        0,
+        0,
+        0
+      ],
+      "ambient": 0,
+      "disable_camera_light": true,
+      "reference_camera_light": false,
+      "dome_light_visible": false,
+      "material_shading": "lightrt-bsdf",
+      "cpu_subsurface_modes": [
+        "surface",
+        "random-walk"
+      ],
+      "samples": 64,
+      "subsurface_seed": 1
+    },
+    "test_assets/openpbr-subsurface/02-Shadow stripe/01-Short radius.usda": {
+      "camera": "/World/Camera",
+      "camera_aspect": 2.3333333333333335,
+      "background": [
+        0,
+        0,
+        0
+      ],
+      "ambient": 0,
+      "disable_camera_light": true,
+      "reference_camera_light": false,
+      "dome_light_visible": false,
+      "material_shading": "lightrt-bsdf",
+      "cpu_subsurface_modes": [
+        "surface",
+        "random-walk"
+      ],
+      "samples": 64,
+      "subsurface_seed": 1
+    },
+    "test_assets/openpbr-subsurface/02-Shadow stripe/02-Long radius.usda": {
+      "camera": "/World/Camera",
+      "camera_aspect": 2.3333333333333335,
+      "background": [
+        0,
+        0,
+        0
+      ],
+      "ambient": 0,
+      "disable_camera_light": true,
+      "reference_camera_light": false,
+      "dome_light_visible": false,
+      "material_shading": "lightrt-bsdf",
+      "cpu_subsurface_modes": [
+        "surface",
+        "random-walk"
+      ],
+      "samples": 64,
+      "subsurface_seed": 1
+    },
+    "test_assets/openpbr-subsurface/03-Dome/01-Neutral environment.usda": {
+      "camera": "/World/Camera",
+      "camera_aspect": 2.3333333333333335,
+      "background": [
+        0,
+        0,
+        0
+      ],
+      "ambient": 0,
+      "disable_camera_light": true,
+      "reference_camera_light": false,
+      "dome_light_visible": false,
+      "material_shading": "lightrt-bsdf",
+      "cpu_subsurface_modes": [
+        "surface",
+        "random-walk"
+      ],
+      "samples": 64,
+      "subsurface_seed": 1
+    },
+    "test_assets/openpbr-subsurface/03-Dome/02-Checkerboard background.usda": {
+      "camera": "/World/Camera",
+      "camera_aspect": 2.3333333333333335,
+      "background": [
+        0,
+        0,
+        0
+      ],
+      "ambient": 0,
+      "disable_camera_light": true,
+      "reference_camera_light": false,
+      "dome_light_visible": false,
+      "material_shading": "lightrt-bsdf",
+      "cpu_subsurface_modes": [
+        "surface",
+        "random-walk"
+      ],
+      "samples": 64,
+      "subsurface_seed": 1
+    }
+  }
+}

@@ -958,6 +958,16 @@ if(LIGHTUSD_BUILD_TESTS)
                            TIMEOUT 180
                            RESOURCE_LOCK lusdview_semantic_gpu
                            LABELS "lusdrender;gpu;rt;materialx;openpbr;parity")
+      add_test(
+        NAME tool-lusdrender-openpbr-subsurface
+        COMMAND ${LUSDR_PYTHON}
+                ${PROJECT_SOURCE_DIR}/tests/feat/openpbr-furnace/check_subsurface.py
+                "$<TARGET_FILE:lusdrender>"
+                "${CMAKE_CURRENT_BINARY_DIR}/subsurface-check")
+      set_tests_properties(tool-lusdrender-openpbr-subsurface PROPERTIES
+                           SKIP_RETURN_CODE 77
+                           TIMEOUT 240
+                           LABELS "lusdrender;cpu;materialx;openpbr")
       # Analytic white-furnace response on the CPU and Vulkan raster paths.
       # Exposes the OpenPBR sphere set to ctest without requiring OpenUSD.
       add_test(

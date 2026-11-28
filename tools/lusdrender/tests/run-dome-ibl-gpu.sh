@@ -2,8 +2,8 @@
 # Regression test: a textured DomeLight must light a surface through the
 # shared Vulkan raster backend. lusdrender uploaded the dome texture but left
 # DrawLightCPU::ibl empty, so the shader skipped IBL entirely and ignored the
-# environment. This renders a gray card with an 8-bit latlong dome and without
-# it; the dome image must be markedly brighter.
+# environment. Render a gray card with a tinted 8-bit latlong at two intensities
+# and check both the texture's tint and its linear response.
 set -uo pipefail
 SKIP=77
 
@@ -69,7 +69,8 @@ def Xform "World"
     }
 }
 USDA
-sed '/def DomeLight/,/^    }/d' "$TMP/scene.usda" > "$TMP/nolight.usda"
+sed 's/float inputs:intensity = 1/float inputs:intensity = 0.5/' \
+  "$TMP/scene.usda" > "$TMP/half.usda"
 
 R() {
   "$LUSDRENDER" "$1" "$2" -vkRaster -camera Cam -ambient 0 -w 64 -height 64 \
@@ -79,11 +80,16 @@ R() {
   fi
 }
 R "$TMP/scene.usda" "$TMP/dome.png"
-R "$TMP/nolight.usda" "$TMP/nolight.png"
+R "$TMP/half.usda" "$TMP/half.png"
 
-python3 - "$TMP/dome.png" "$TMP/nolight.png" <<'PY' || exit $?
+python3 - "$TMP/dome.png" "$TMP/half.png" <<'PY' || exit $?
 import struct, sys, zlib
-def mean_sum(path):
+def srgb_to_linear(byte):
+    value = byte / 255.0
+    return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
+
+def mean_rgb(path):
     d = open(path, "rb").read(); pos = 8; w = h = None; idat = b""; color = None
     while pos + 8 <= len(d):
         ln = struct.unpack(">I", d[pos:pos+4])[0]; t = d[pos+4:pos+8]
@@ -93,7 +99,8 @@ def mean_sum(path):
         elif t == b"IEND": break
         pos += 12 + ln
     nch = 3 if color == 2 else 4
-    raw = zlib.decompress(idat); stride = w * nch; prev = bytearray(stride); p = 0; s = n = 0
+    raw = zlib.decompress(idat); stride = w * nch; prev = bytearray(stride); p = 0
+    totals = [0.0, 0.0, 0.0]
     for _ in range(h):
         f = raw[p]; p += 1; line = bytearray(raw[p:p+stride]); p += stride
         for i in range(stride):
@@ -107,15 +114,17 @@ def mean_sum(path):
                 line[i] = (line[i] + (a if (pa <= pb and pa <= pc) else
                                       (bb if pb <= pc else c))) & 0xff
         prev = line
-        for i in range(0, stride, nch): s += line[i] + line[i+1] + line[i+2]; n += 1
-    return s / max(n, 1)
-dome = mean_sum(sys.argv[1]); nolight = mean_sum(sys.argv[2])
-print(f"mean brightness: dome={dome:.1f} nolight={nolight:.1f}")
-# The no-dome scene now gets the studio key-light fallback, while a scene with a
-# baked IBL deliberately suppresses it (the dome alone must light the surface).
-# The dome still has to be measurably brighter than that fallback; if the dome
-# texture were ignored the fallback would make both images identical.
-if dome < nolight + 5.0 or dome < nolight * 1.05:
-    raise SystemExit("FAIL: textured DomeLight did not light the raster scene")
+        for i in range(0, stride, nch):
+            for channel in range(3):
+                totals[channel] += srgb_to_linear(line[i + channel])
+    return [total / (w * h) for total in totals]
+
+
+full, half = map(mean_rgb, sys.argv[1:])
+print(f"mean linear RGB: dome={full}, half={half}")
+if full[2] <= full[0] + 0.05:
+    raise SystemExit("FAIL: Vulkan raster did not pick up the dome texture's blue tint")
+if any(abs(h - f * 0.5) > max(0.002, f * 0.03) for h, f in zip(half, full)):
+    raise SystemExit("FAIL: halving textured DomeLight intensity did not halve linear RGB")
 print("PASS: textured DomeLight lights the Vulkan raster scene")
 PY

@@ -1137,7 +1137,7 @@ void shadeFragment() {
                              ? pc.matAux.w
                              : (1.0 / 255.0);
       if (pickOpacity < pickCutoff) discard;
-      outColor = vec4(idColor(pc.ids.z & 0x1fffffff), 1.0);
+      outColor = vec4(idColor(pc.ids.z & 0x0fffffff), 1.0);
       return;
     }
     if (fr.mode.x == 19) {  // missing normals
@@ -1401,6 +1401,12 @@ void shadeFragment() {
                     clamp(m.coatParams.w, 0.0, 1.0));
     return;
   }
+  bool openPbr = (uint(pc.ids.z) & 0x10000000u) != 0u;
+  bool linearBlendTarget = (fr.mode.w & 2) != 0;
+  bool stormOpacity = openPbr && linearBlendTarget;
+  float substrateTransmission = openPbr ? transmissionWeight : 0.0;
+  baseWeight *= 1.0 - substrateTransmission;
+  subsurfaceWeight *= 1.0 - substrateTransmission;
   float volumeOpacity = clamp(1.0 - exp(-volumeDensity * 0.1), 0.0, 1.0);
   base = mix(base, base * volumeAlbedo, volumeOpacity);
   emissive = emissive * emissionLuminance +
@@ -1660,7 +1666,7 @@ void shadeFragment() {
     vec3 dispersionTint = vec3(1.0 + 0.35 * dispersion,
                                 1.0, 1.0 - 0.25 * dispersion);
     vec3 transmitted = transmissionColor * dispersionTint * transmissionMedium *
-                       clamp(transmissionWeight, 0.0, 1.0) * backNoL *
+                       (stormOpacity ? 0.0 : transmissionWeight) * backNoL *
                        (1.0 - met) / kPi;
     float coatNoL = max(dot(coatNf, L), 0.0);
     float coatNoV = max(dot(coatNf, V), 1e-4);
@@ -1684,7 +1690,26 @@ void shadeFragment() {
     vec3 coatBrdf = coatSpecular * coatTint * cw * ss.x;
     float visibility = (int(li) == int(fr.iblParams.z + 0.5))
                            ? sampleShadow(vWorldPos, Nf, L) : 1.0;
-    float lightScale = (attenuation * shape * ies * visibility) / float(sampleCount);
+    // Disk and rectangle samples are uniform over their emitting area. Their
+    // contribution therefore needs the area-to-solid-angle Jacobian (A*cos/r²)
+    // in addition to inverse-square falloff. Omitting it made ordinary Lux
+    // area lights almost invisible, leaving preview renders at the ambient
+    // floor and making smooth meshes look flat. `colorDiffuse` already carries
+    // intensity/area when normalize is authored, so multiplying by A also
+    // preserves normalized-light behavior.
+    float emitterArea = 1.0;
+    float emitterCosine = 1.0;
+    if (lightType == 2) { // DiskLight
+      float radius = max(fr.rasterLights[li].areaParams.x, 0.0);
+      emitterArea = 3.14159265359 * radius * radius;
+      emitterCosine = max(dot(normalize(da.xyz), -L), 0.0);
+    } else if (lightType == 3) { // RectLight
+      emitterArea = max(fr.rasterLights[li].areaParams.y, 0.0) *
+                    max(fr.rasterLights[li].areaParams.z, 0.0);
+      emitterCosine = max(dot(normalize(da.xyz), -L), 0.0);
+    }
+    float lightScale = (attenuation * shape * ies * visibility *
+                        emitterArea * emitterCosine) / float(sampleCount);
     if (m.extraUvSets.w > 0.5) {
       // Match HdSt's UsdPreviewSurface GGX direct-light equations for the
       // reference-camera-light comparison path. The simpleLighting shader's
@@ -1764,7 +1789,7 @@ void shadeFragment() {
     vec3 dispersionTint = vec3(1.0 + 0.35 * dispersion,
                                 1.0, 1.0 - 0.25 * dispersion);
     vec3 transmitted = transmissionColor * dispersionTint * transmissionMedium *
-                       clamp(transmissionWeight, 0.0, 1.0) * backNoL *
+                       (stormOpacity ? 0.0 : transmissionWeight) * backNoL *
                        (1.0 - met) / kPi;
     float coatNoL = max(dot(coatNf, L), 0.0);
     float coatNoV = max(dot(coatNf, V), 1e-4);
@@ -1794,6 +1819,7 @@ void shadeFragment() {
   // Ambient: DomeLight split-sum IBL when baked, else the constant floor
   // (matches the GL raster path in light3d/material.cpp).
   vec3 ambient;
+  vec3 transmissionThroughput = vec3(1.0);
   if (fr.iblColor.w > 0.5 && dot(fr.iblColor.rgb, fr.iblColor.rgb) > 1e-8) {
     vec3 Ne = normalize(mat3(fr.envRot) * Nf);
     vec3 Re = normalize(mat3(fr.envRot) * reflect(-V, Nf));
@@ -1826,6 +1852,8 @@ void shadeFragment() {
     // the sharp highlight and leaves a pale metallic body.
     vec3 coatThroughput = mix(vec3(1.0), sampledCoatTint, cw) *
                           (vec3(1.0) - cw * coatFr);
+    transmissionThroughput = coatThroughput *
+        clamp(vec3(1.0) - (F0 * dfg.x + F90 * dfg.y), 0.0, 1.0);
     ambient = (baseIbl * coatThroughput + coatIbl) *
               fr.iblColor.rgb;
 #ifdef LUSDVIEW_OIT
@@ -1843,8 +1871,8 @@ void shadeFragment() {
   // Keep the advanced lobes visible in ambient-only preview as well. With an
   // IBL, transmission uses a refracted environment sample; without one the
   // neutral floor receives a bounded colored contribution.
-  float lobeWeight = clamp(transmissionWeight, 0.0, 1.0) * (1.0 - met);
-  if (fr.iblColor.w > 0.5 && lobeWeight > 0.0) {
+  float lobeWeight = transmissionWeight * (1.0 - met);
+  if (!openPbr && fr.iblColor.w > 0.5 && lobeWeight > 0.0) {
     vec3 T = refract(-V, Nf, 1.0 / max(specularIor, 1.001));
     vec3 transmittedIbl = textureLod(uPrefilteredMap, normalize(T),
                                      rgh * (fr.iblParams.x - 1.0)).rgb;
@@ -1860,7 +1888,7 @@ void shadeFragment() {
                                 1.0, 1.0 - 0.25 * dispersion);
     ambient += transmittedIbl * transmissionColor * dispersionTint * medium *
                lobeWeight * fr.iblColor.rgb;
-  } else {
+  } else if (!openPbr) {
     vec3 medium = exp(-max(transmissionScatter, vec3(0.0)) *
                       max(transmissionDepth, 0.0));
     ambient += transmissionColor * medium * lobeWeight * 0.04;
@@ -1878,7 +1906,7 @@ void shadeFragment() {
   // refraction pass can refine this later; this environment-space result is a
   // stable physically-directed fallback for off-screen rays and makes authored
   // PreviewSurface opacity+IOR glass respond to the HDR dome immediately.
-  if (fr.mode.y != 0 && fr.iblColor.w > 0.5) {
+  if (!openPbr && fr.mode.y != 0 && fr.iblColor.w > 0.5) {
     float ior = max(specularIor, 1.0001);
     float authoredTransmission = clamp(transmissionWeight, 0.0, 1.0);
     float previewTransmission = (ior > 1.01) ? (1.0 - opacity) : 0.0;
@@ -1941,13 +1969,56 @@ void shadeFragment() {
 #endif
     }
   }
+  if (openPbr && lobeWeight > 0.0) {
+    float ior = max(specularIor, 1.0001);
+    float sceneScale = max(fr.camPos.w, 1.0e-3);
+    float travel = sceneScale * 0.01 / max(NoV, 0.2);
+    vec3 direction = thinWalled ? -V : refract(-V, Nf, 1.0 / ior);
+    vec3 tint = clamp(transmissionColor, 0.0, 1.0);
+    if (!thinWalled && transmissionDepth > 0.0) {
+      tint = pow(max(tint, vec3(1.0e-6)), vec3(travel / transmissionDepth));
+    }
+    if (stormOpacity) {
+      vec3 closure = transmissionDepth > 0.0 ? vec3(1.0) : transmissionColor;
+      float transmittance = dot(closure * transmissionThroughput, vec3(0.3333));
+      c *= opacity;
+      opacity *= 1.0 - clamp(lobeWeight * transmittance, 0.0, 1.0);
+    } else if (dot(direction, direction) > 1.0e-6) {
+      vec3 incoming = vec3(0.0);
+      if (fr.iblColor.w > 0.5) {
+        vec3 envDirection = normalize(mat3(fr.envRot) * direction);
+        incoming = textureLod(uPrefilteredMap, envDirection,
+            rgh * (fr.iblParams.x - 1.0)).rgb * fr.iblColor.rgb;
+      }
+#ifdef LUSDVIEW_OIT
+      // The opaque pass is already available to the weighted mesh variant.
+      // A clear pixel has no scene sample. Keep environment lighting there.
+      vec2 uv = gl_FragCoord.xy / vec2(textureSize(uOpaqueSceneColor, 0));
+      if (!thinWalled) {
+        vec4 fromClip = fr.viewProj * vec4(vWorldPos, 1.0);
+        vec4 toClip = fr.viewProj * vec4(vWorldPos + direction * travel, 1.0);
+        uv += (toClip.xy / max(abs(toClip.w), 1.0e-5) -
+               fromClip.xy / max(abs(fromClip.w), 1.0e-5)) * vec2(0.5, -0.5);
+      }
+      if (all(greaterThan(uv, vec2(0.002))) && all(lessThan(uv, vec2(0.998)))) {
+        vec4 sceneSample = texture(uOpaqueSceneColor, uv);
+        if (sceneSample.a > 0.999) incoming = srgbToLinear(sceneSample.rgb);
+      }
+#endif
+      c += incoming * tint * transmissionThroughput * lobeWeight *
+           exp2(fr.iblParams.y);
+    }
+  }
 #ifndef LUSDVIEW_OIT
-  c = linearToSrgb(fr.mode.y != 0 ? acesFitted(c) : c);
-  if (pc.matAux.z > 1.5 && opacity < 1.0 && !transparentOpacity) {
+  if (fr.mode.y != 0) c = acesFitted(c);
+  if (!linearBlendTarget) c = linearToSrgb(c);
+  if (pc.matAux.z > 1.5 && opacity < 1.0 && !transparentOpacity &&
+      !(stormOpacity && lobeWeight > 0.0)) {
     c *= opacity;  // pipeline uses premultiplied alpha blending
   }
 #else
   vec3 retainedLinear = (retained + emissive) * exp2(fr.iblParams.y);
+  if (stormOpacity && lobeWeight > 0.0) c /= max(opacity, 1.0e-4);
   if (transparentOpacity) {
     uncoveredRadiance = fr.mode.y != 0
         ? max(acesFitted(c) - acesFitted(max(c - retainedLinear, vec3(0.0))),

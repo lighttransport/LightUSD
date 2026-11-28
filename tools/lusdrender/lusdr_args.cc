@@ -278,6 +278,7 @@ void PrintUsage(const char *prog) {
       << "                         frame is rendered (default 320).\n"
       << "  -vk                   Use the Vulkan compute intersection backend.\n"
       << "  -metal                Use the shared offscreen Metal raster backend (macOS).\n"
+      << "  --raster-transmission native|storm-opacity  OpenPBR Vulkan mesh transmission.\n"
       << "  -vkRaster             Use the shared offscreen Vulkan raster backend.\n"
       << "  -vkr                  Use the Vulkan ray-tracing backend.\n"
       << "  -distantSolidAngle    Scale unnormalized DistantLights by their cone's solid\n"
@@ -305,11 +306,13 @@ void PrintUsage(const char *prog) {
       << "  -hip                  Use the HIP/ROCm GPU-compute backend (AMD).\n"
       << "  -cuda                 Use the shared CUDA/NVRTC RT backend (NVIDIA).\n"
       << "  --path-trace          Trace paths on GPU, or on CPU with --mtlx.\n"
+      << "  --linear-output FILE.exr   Write scene-linear GPU path-trace output.\n"
       << "  --pt-quality interactive|final\n"
       << "  --pt-samples <N>      Path-trace sample target (0 = backend default).\n"
       << "  --pt-max-depth <N>    Maximum path depth (1..64).\n"
       << "  --pt-rr-depth <N>     Russian-roulette start depth.\n"
-      << "  --pt-seed <N>         Deterministic path-trace seed.\n"
+      << "  --pt-seed <N>         Deterministic path-trace and subsurface seed.\n"
+      << "  --cpu-subsurface <surface|random-walk>  CPU LightRT BSDF subsurface mode.\n"
       << "  --pt-variance <f>     Relative convergence threshold (0 disables).\n"
       << "  -texMaxSize <N>       Downsize loaded textures whose longest edge exceeds N\n"
       << "                         (auto-bounded unless explicitly set).\n"
@@ -1079,6 +1082,16 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
       opt->backend_explicit = true;
 #endif
     }
+    OPT_MATCH(a == "--raster-transmission") {
+      const char* value = need_value(a.c_str());
+      if (!value || (std::strcmp(value, "native") != 0 &&
+                     std::strcmp(value, "storm-opacity") != 0)) {
+        std::cerr << "--raster-transmission must be native or storm-opacity.\n";
+        return false;
+      }
+      opt->raster_transmission_explicit = true;
+      opt->raster_storm_opacity = std::strcmp(value, "storm-opacity") == 0;
+    }
     OPT_MATCH(a == "-rasterTransparency" || a == "--raster-transparency") {
       const char *value = need_value(a.c_str());
       if (!value || (std::strcmp(value, "sorted") != 0 &&
@@ -1190,8 +1203,21 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
       opt->exposure = static_cast<float>(parsed);
       opt->exposure_explicit = true;
     }
+    OPT_MATCH(a == "--cpu-subsurface") {
+      const char *v = need_value(a.c_str());
+      if (!v || (std::string(v) != "surface" && std::string(v) != "random-walk")) {
+        std::cerr << "--cpu-subsurface must be surface or random-walk.\n";
+        return false;
+      }
+      opt->cpu_subsurface_random_walk = std::string(v) == "random-walk";
+    }
     OPT_MATCH(a == "-path-trace" || a == "--path-trace") {
       opt->path_trace = true;
+    }
+    OPT_MATCH(a == "--linear-output") {
+      const char *v = need_value(a.c_str());
+      if (!v) return false;
+      opt->linear_output = v;
     }
     OPT_MATCH(a == "-pt-quality" || a == "--pt-quality") {
       const char *v = need_value(a.c_str());
@@ -1407,8 +1433,30 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
     std::cerr << "--aov data captures are not supported with -vkRaster.\n";
     return false;
   }
+  if (opt->raster_transmission_explicit && !opt->vulkan_raster) {
+    std::cerr << "--raster-transmission requires -vkRaster.\n";
+    return false;
+  }
   if (opt->raster_transparency_explicit && !opt->vulkan_raster) {
     std::cerr << "-rasterTransparency requires -vkRaster.\n";
+    return false;
+  }
+  if (!opt->linear_output.empty() &&
+      (!opt->path_trace || !(opt->vulkan_rt || opt->hip || opt->cuda) ||
+       opt->aov != CaptureAov::Color || opt->rt_debug_aov != 0 ||
+       opt->linear_output == opt->output ||
+       opt->linear_output.size() < 4 ||
+       opt->linear_output.substr(opt->linear_output.size() - 4) != ".exr")) {
+    std::cerr << "--linear-output requires a separate .exr path and GPU path tracing.\n";
+    return false;
+  }
+  if (opt->cpu_subsurface_random_walk &&
+      (opt->material_shading != Options::MaterialShading::LightRtBsdf ||
+       opt->vulkan || opt->vulkan_raster || opt->vulkan_rt || opt->cuda ||
+       opt->hip || opt->metal_raster || opt->use_d3d || opt->path_trace ||
+       !opt->mtlx_file.empty())) {
+    std::cerr << "--cpu-subsurface random-walk requires CPU USD preview with "
+                 "-materialShading lightrt-bsdf.\n";
     return false;
   }
   if (opt->path_trace && opt->mtlx_file.empty() && !opt->cuda && !opt->hip && !opt->vulkan_rt) {

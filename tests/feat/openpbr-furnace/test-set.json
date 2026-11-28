@@ -40,6 +40,13 @@
     "test_assets/openpbr-furnace/diagnostic/transmission/weight_0p50.usda",
     "test_assets/openpbr-furnace/diagnostic/transmission/color_blue.usda",
     "test_assets/openpbr-furnace/diagnostic/transmission/thin_walled.usda",
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/base.usda",
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/opaque.usda",
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/half.usda",
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/blue.usda",
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/base.usda",
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/thin_walled.usda",
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/ior_one.usda",
     "test_assets/openpbr-furnace/diagnostic/subsurface/base.usda",
     "test_assets/openpbr-furnace/diagnostic/subsurface/weight_0p50.usda",
     "test_assets/openpbr-furnace/diagnostic/subsurface/radius_scale.usda",
@@ -617,6 +624,104 @@
       "material_shading": "lightrt-bsdf",
       "samples": 32,
       "path_trace_max_depth": 8
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/opaque.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/half.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/blue.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/thin_walled.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/ior_one.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
     },
     "test_assets/openpbr-furnace/diagnostic/subsurface/base.usda": {
       "camera": "/World/Camera",

@@ -496,6 +496,77 @@
       ]
     },
     {
+      "id": "transmission_energy",
+      "tier": "diagnostic",
+      "light": {
+        "intensity": 0.5
+      },
+      "baseline": {
+        "transmission_weight": 1.0
+      },
+      "cases": [
+        {
+          "id": "base"
+        },
+        {
+          "id": "opaque",
+          "changes": {
+            "transmission_weight": 0.0
+          }
+        },
+        {
+          "id": "half",
+          "changes": {
+            "transmission_weight": 0.5
+          }
+        },
+        {
+          "id": "blue",
+          "changes": {
+            "transmission_color": [
+              0.2,
+              0.45,
+              1.0
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "transmission_pattern",
+      "tier": "diagnostic",
+      "light": {
+        "texture": "env_transmission_pattern.png"
+      },
+      "baseline": {
+        "transmission_weight": 1.0,
+        "specular_weight": 1.0,
+        "specular_roughness": 0.02,
+        "specular_color": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "cases": [
+        {
+          "id": "base"
+        },
+        {
+          "id": "thin_walled",
+          "changes": {
+            "geometry_thin_walled": true
+          }
+        },
+        {
+          "id": "ior_one",
+          "changes": {
+            "specular_ior": 1.0
+          }
+        }
+      ]
+    },
+    {
       "id": "subsurface",
       "tier": "diagnostic",
       "baseline": {

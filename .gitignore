@@ -539,6 +539,8 @@ python/lightusd/_version.py
 # Private notes / scratch docs (may reference proprietary asset names) — never commit
 priv/
 resume.md
+# Per-machine host paths and configuration.
+/.local/
 # Root-level scratch notes only.
 /resume-lusdview.md
 gpu-task.md

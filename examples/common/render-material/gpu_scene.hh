@@ -791,6 +791,7 @@ struct DrawMaterialCPU {
   std::string absPath;
   std::string displayName;
   bool hasUsdPreviewSurface{false};
+  bool previewDiffuseReadsDisplayColor{false};
   bool hasOpenPBRSurface{false};
   bool hasDisplacementOutput{false};
   bool hasVolumeOutput{false};

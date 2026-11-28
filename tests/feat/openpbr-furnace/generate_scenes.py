@@ -47,7 +47,7 @@ def load_matrix(path: pathlib.Path) -> dict:
 # Geometry / textures
 # ---------------------------------------------------------------------------
 
-def uv_sphere(segments: int, rings: int, radius: float):
+def uv_sphere(segments: int, rings: int, radius: float, *, legacy_caps: bool = False):
     """Watertight-looking UV sphere with a duplicated seam and authored normals.
 
     Returns (points, faces, normals, uvs). Faces are wound outward.
@@ -80,15 +80,16 @@ def uv_sphere(segments: int, rings: int, radius: float):
         return j * (segments + 1)
 
     faces = []
+    first_pole, last_pole = (south, north) if legacy_caps else (north, south)
     for i in range(segments):
-        faces.append([south, ring(0) + i, ring(0) + i + 1])
+        faces.append([first_pole, ring(0) + i, ring(0) + i + 1])
     for j in range(rings - 2):
         for i in range(segments):
             faces.append([ring(j) + i, ring(j + 1) + i,
                           ring(j + 1) + i + 1, ring(j) + i + 1])
     last = ring(rings - 2)
     for i in range(segments):
-        faces.append([last + i, north, last + i + 1])
+        faces.append([last + i, last_pole, last + i + 1])
 
     # USD/OpenGL winding is counter-clockwise when seen from outside. Fix any
     # face whose geometric normal points toward the sphere centre.
@@ -236,7 +237,7 @@ def scene_text(matrix: dict, node: str, inputs: dict, light: dict,
                doc: str, input_types: dict | None = None,
                graph: dict | None = None) -> str:
     camera = matrix["camera"]
-    dome = matrix["dome"]
+    dome_texture = light.get("texture", matrix["dome"]["texture"])
     lines = [usda_header(doc)]
     lines.append('def Xform "World" (\n'
                  "    references = @../../_shared/sphere.usda@\n"
@@ -273,7 +274,7 @@ def scene_text(matrix: dict, node: str, inputs: dict, light: dict,
         lines.append('    def DomeLight "Dome"\n'
                      "    {\n"
                      f"        float inputs:intensity = {fmt(light['intensity'])}\n"
-                     f"        asset inputs:texture:file = @../../_shared/{dome['texture']}@\n"
+                     f"        asset inputs:texture:file = @../../_shared/{dome_texture}@\n"
                      '        token inputs:texture:format = "latlong"\n'
                      "    }\n\n")
     lines.append('    def Material "Material" (\n'
@@ -288,6 +289,8 @@ def scene_text(matrix: dict, node: str, inputs: dict, light: dict,
     types = input_types if input_types is not None else INPUT_TYPES
     normalmap = bool(graph and graph.get("normalmap"))
     for name, value in inputs.items():
+        if "texture" in light and name == "geometry_normal":
+            continue
         if name not in types:
             fail(f"{node} input {name!r} has no declared type")
         if graph and name == graph["target"]:
@@ -427,6 +430,7 @@ def expand(matrix: dict):
                 light_intensity = float(group_light.get(
                     "intensity", matrix["dome"]["intensity"]))
                 light = {"mode": "dome",
+                         **({"texture": group_light["texture"]} if "texture" in group_light else {}),
                          "intensity": float(case.get("light", {}).get(
                              "intensity", light_intensity))}
             render = dict(matrix["render"])
@@ -486,7 +490,8 @@ def expected_files(matrix: dict, cases: list) -> dict[pathlib.Path, str]:
     files: dict[pathlib.Path, str] = {}
     sphere = matrix["sphere"]
     points, faces, normals, uvs = uv_sphere(
-        int(sphere["segments"]), int(sphere["rings"]), float(sphere["radius"]))
+        int(sphere["segments"]), int(sphere["rings"]), float(sphere["radius"]),
+        legacy_caps=True)
     mesh = ["#usda 1.0\n(\n"
             '    defaultPrim = "World"\n'
             "    metersPerUnit = 1\n"
@@ -605,7 +610,7 @@ def main() -> int:
             path.unlink()
     shared = out / SCENE_ROOT / "_shared"
     expected_textures = {matrix["dome"]["texture"], "checker_color.png",
-                         "checker_rough.png"}
+                         "checker_rough.png", "env_transmission_pattern.png"}
     for path in shared.glob("*.png"):
         if path.name in expected_textures:
             continue
@@ -614,13 +619,18 @@ def main() -> int:
             path.unlink()
     texture = shared / matrix["dome"]["texture"]
     if args.check:
-        if not texture.is_file():
-            changed.append(texture)
+        for name in sorted(expected_textures):
+            if not (shared / name).is_file():
+                changed.append(shared / name)
     else:
         texture.parent.mkdir(parents=True, exist_ok=True)
         write_png(texture, 512, 256, DOME_PIXEL_VALUE)
         write_checker(shared / "checker_color.png", 8, 128,
                       [(0.8, 0.15, 0.05), (0.05, 0.35, 0.8)], srgb=True)
+        # Azimuthal bars show a measurable displacement through a thick sphere.
+        bands = ((235, 55, 20), (40, 210, 65), (35, 65, 240), (230, 210, 45))
+        row = b"".join(bytes(bands[(x // 8) % len(bands)]) for x in range(512))
+        write_rgb_png(shared / "env_transmission_pattern.png", 512, 256, [row] * 256)
         write_checker(shared / "checker_rough.png", 8, 128,
                       [(0.0, 0.0, 0.0), (1.0, 1.0, 1.0)], srgb=False)
     if args.check and changed:

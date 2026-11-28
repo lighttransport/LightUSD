@@ -3371,9 +3371,47 @@ int lrt_vk_rtx_scene_render_materialx_path(
     pc.frame[2]=d->samples?d->samples:1u; pc.frame[3]=d->max_depth?d->max_depth:1u;
     pc.path[0]=d->rr_depth; pc.path[1]=d->seed; pc.path[2]=d->nmaterials; pc.path[3]=d->nlights;
     stage = "dispatch";
-    if(!vk_dispatch(e,pipe,set,&pc,(uint32_t)sizeof(pc),(pixels+63u)/64u)) goto done;
-    stage = "readback";
-    if(!vk_buffer_read(e,&b[8],out_rgba,sizes[8])) goto done; ok=1;
+    if (d->display_transform == 2u && d->debug_aov == 0u) {
+        /* Long, monolithic path dispatches can return incomplete frames on
+         * some drivers. Read back bounded sample batches with independent,
+         * deterministic streams and accumulate before any display transform. */
+        const uint32_t total_samples = pc.frame[2];
+        float *batch = (float *)malloc(sizes[8]);
+        if (!batch) goto done;
+        memset(out_rgba, 0, sizes[8]);
+        uint32_t first;
+        for (first = 0; first < total_samples;) {
+            pc.frame[2] = total_samples - first;
+            if (pc.frame[2] > 16u) pc.frame[2] = 16u;
+            pc.path[1] = d->seed + first * 2654435761u;
+            memset(batch, 0, sizes[8]);
+            if (!vk_buffer_write(e, &b[8], batch, sizes[8]) ||
+                !vk_dispatch(e, pipe, set, &pc, (uint32_t)sizeof(pc), (pixels + 63u) / 64u) ||
+                !vk_buffer_read(e, &b[8], batch, sizes[8])) break;
+            const float weight = (float)pc.frame[2] / (float)total_samples;
+            uint32_t pixel;
+            for (pixel = 0; pixel < pixels; ++pixel) {
+                const size_t dst = (size_t)pixel * 4u;
+                if (batch[dst + 3u] != 1.0f) break;
+                for (size_t channel = 0; channel < 3; ++channel)
+                    out_rgba[dst + channel] += batch[dst + channel] * weight;
+                out_rgba[dst + 3u] = 1.0f;
+            }
+            if (pixel != pixels) {
+                vk_set_err(e, "incomplete material path sample batch");
+                break;
+            }
+            first += pc.frame[2];
+        }
+        ok = first == total_samples;
+        free(batch);
+    } else {
+        if (!vk_dispatch(e, pipe, set, &pc, (uint32_t)sizeof(pc), (pixels + 63u) / 64u)) goto done;
+        stage = "readback";
+        if (!vk_buffer_read(e, &b[8], out_rgba, sizes[8])) goto done;
+        ok = 1;
+    }
+
 done:
     if (!ok && e->err[0] == '\0') vk_set_err(e, stage);
     if(pool!=VK_NULL_HANDLE&&!e->device_lost)vkDestroyDescriptorPool(e->device,pool,NULL);

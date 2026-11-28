@@ -22,8 +22,9 @@ ARTIFACT_LIMIT = 32 * 1024 * 1024
 
 
 def default_roots():
-    root = Path("D:/work/OpenUSD" if os.name == "nt" else "/mnt/data/work/OpenUSD")
-    return {name: root / name for name in ("v26.11", "dev")}
+    return {name: Path(os.environ[variable]) for name, variable in
+            (("v26.11", "OPENUSD_RELEASE_ROOT"), ("dev", "OPENUSD_DEV_ROOT"))
+            if os.environ.get(variable)}
 
 
 def install_root(profile):
@@ -133,7 +134,7 @@ def environment(profile, root):
 def display_command(command, env):
     if not sys.platform.startswith("linux"):
         return command
-    wrapper = Path(__file__).resolve().parent.parent.parent / "scripts/xctest.sh"
+    wrapper = Path(os.environ.get("LIGHTUSD_ROOT", Path(__file__).resolve().parents[2])) / "scripts/xctest.sh"
     if not wrapper.is_file():
         raise RuntimeError(
             "Linux usdview capture requires scripts/xctest.sh to keep its Qt window "
@@ -258,11 +259,11 @@ def render(profile, app, backend, spec, scene_path, directory, timeout):
             report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
 
-def inspect_scene(profile, scene_path, framing_prims=None):
+def inspect_scene(profile, scene_path, framing_prims=None, bounds_time=None):
     """Read camera, time range, and world bounds with the selected OpenUSD runtime."""
     root = install_root(profile)
     executable = launcher(profile, "usdrecord", root)
-    code = r'''import json, sys
+    code = r'''import json, os, sys
 from pxr import Gf, Usd, UsdGeom, UsdLux, UsdSkel
 stage = Usd.Stage.Open(sys.argv[1])
 if not stage:
@@ -300,7 +301,8 @@ for prim in stage.Traverse():
         root = UsdSkel.Root(prim)
         if skel_cache.Populate(root, Usd.PrimDefaultPredicate):
             skin_bindings.extend(skel_cache.ComputeSkelBindings(root, Usd.PrimDefaultPredicate))
-for value in times:
+bounds_time = os.environ.get("LIGHTUSD_INSPECT_BOUNDS_TIME")
+for value in times if bounds_time is None else [float(bounds_time)]:
     code = Usd.TimeCode.Default() if value is None else Usd.TimeCode(value)
     cache = UsdGeom.BBoxCache(code, [UsdGeom.Tokens.default_, UsdGeom.Tokens.render,
                                      UsdGeom.Tokens.proxy], useExtentsHint=False)
@@ -338,6 +340,8 @@ print(json.dumps({"start": start, "end": end, "animated": animated,
                   "bounds": [list(bound.GetMin()), list(bound.GetMax())] if not bound.IsEmpty() else None}))
 '''
     env = environment(profile, root)
+    if bounds_time is not None:
+        env["LIGHTUSD_INSPECT_BOUNDS_TIME"] = str(bounds_time)
     completed = subprocess.run([runtime(profile, executable, root), "-c", code,
                                 str(Path(scene_path).expanduser().resolve(strict=True)),
                                 *(framing_prims or ())],

@@ -420,6 +420,9 @@ int main(int argc, char** argv) {
   textureOptions.generateMips = true;
   bool domeIblExplicit = false;
   bool rasterQualityHigh = false;
+  auto rasterTransmissionMode = lusdview::RasterTransmissionMode::Native;
+  bool rasterTransmissionExplicit = false;
+  bool captureBlackBackground = false;
   std::string materialPurpose = "preview";
   bool materialPurposeExplicit = false;
   std::string envmapPath;
@@ -908,6 +911,20 @@ int main(int argc, char** argv) {
         LOGE("--dome-ibl must be off, low or high");
         return 1;
       }
+    } if (std::strcmp(argv[i], "--raster-transmission") == 0) {
+      if (++i >= argc || (std::strcmp(argv[i], "native") != 0 &&
+                         std::strcmp(argv[i], "storm-opacity") != 0)) {
+        LOGE("--raster-transmission must be native or storm-opacity");
+        return 1;
+      }
+      rasterTransmissionExplicit = true;
+      if (std::strcmp(argv[i], "storm-opacity") == 0) {
+        rasterTransmissionMode = lusdview::RasterTransmissionMode::StormOpacity;
+      } else {
+        rasterTransmissionMode = lusdview::RasterTransmissionMode::Native;
+      }
+    } if (std::strcmp(argv[i], "--capture-black-background") == 0) {
+      captureBlackBackground = true;
     } if (std::strcmp(argv[i], "--raster-quality") == 0 && (i + 1) < argc) {
       const char* quality = argv[++i];
       if (std::strcmp(quality, "current") == 0) {
@@ -1349,6 +1366,8 @@ int main(int argc, char** argv) {
           "  --dome-ibl off|low|high  Control DomeLight IBL precomputation.\n"
           "  --envmap PATH  Override authored DomeLights with an HDR/EXR/image.\n"
           "  --envmap-intensity N / --envmap-rotation DEG  Environment controls.\n"
+          "  --raster-transmission native|storm-opacity  OpenPBR Vulkan mesh transmission.\n"
+          "  --capture-black-background  Use a black camera backdrop in Vulkan, CUDA, and HIP captures.\n"
           "  --raster-quality current|high  Opt into filmic PBR raster shading.\n"
           "  --material-purpose preview|full  Select UsdShade binding purpose.\n"
           "  --large-scene-profile off|auto|balanced|instance-heavy|"
@@ -2189,10 +2208,23 @@ int main(int argc, char** argv) {
   app.setWindowShot(windowShot);
   app.setRequestRayTracing(wantRt);
   app.setDevicePreference(devicePreference);
+  if (rasterTransmissionExplicit &&
+      (backend != lusdview::Backend::Vulkan || wantRt || wantCuda || wantHip || wantCpuRt)) {
+    LOGE("Raster transmission requires Vulkan raster");
+    return 1;
+  }
+  if (captureBlackBackground &&
+      ((!wantCuda && !wantHip && backend != lusdview::Backend::Vulkan) || wantCpuRt)) {
+    LOGE("Black capture background requires Vulkan, CUDA, or HIP");
+    return 1;
+  }
+  app.setRasterTransmissionMode(rasterTransmissionMode);
+  app.setCaptureBlackBackground(captureBlackBackground);
   app.setTransparencyMode(transparencyMode);
   app.setRasterQualityHigh(rasterQualityHigh);
   app.setStartupEnvmap(envmapPath, envmapIntensity, envmapRotation);
-  app.setAllowBackendFallback(!backendExplicit && backend == lusdview::Backend::Vulkan);
+  app.setAllowBackendFallback(!backendExplicit && !rasterTransmissionExplicit &&
+                              !captureBlackBackground && backend == lusdview::Backend::Vulkan);
   app.setSkinningMode(skinningMode);
   app.setPlayAnimation(playAnim);
   app.setMcpStdio(mcpStdio);

@@ -163,17 +163,56 @@ bool RunMaterialXPath(lrt_vk_engine *vk, lrt_vk_rtx_scene *rtx,
   std::vector<float> lights;
   size_t geometry_lights = 0;
   for (const lusdview::DrawLightCPU &light : scene.lights) {
+    int env_texture = light.envmapTexture;
+    const auto& ibl = light.ibl;
+    if (light.type == lusdview::DrawLightCPU::Type::Dome &&
+        !ibl.envLatlongRgbe.empty()) {
+      env_texture = static_cast<int>(texture_descs.size() / 8u);
+      texture_descs.insert(texture_descs.end(), {
+          static_cast<int32_t>(texels.size()), ibl.envLatlongWidth,
+          ibl.envLatlongHeight, 1, 0, 2, 0, 0});
+      // RGBE encodes scene-linear HDR radiance in the same storage as RGBA8.
+      const std::vector<uint8_t>& data = ibl.envLatlongRgbe;
+      for (size_t offset = 0; offset < data.size(); offset += 4) {
+        texels.push_back(uint32_t(data[offset]) |
+                         (uint32_t(data[offset + 1]) << 8u) |
+                         (uint32_t(data[offset + 2]) << 16u) |
+                         (uint32_t(data[offset + 3]) << 24u));
+      }
+    }
     const bool geometry_light = light.type == lusdview::DrawLightCPU::Type::Geometry;
+    const bool distant_light = light.type == lusdview::DrawLightCPU::Type::Distant;
+    // The cylinder has no emitting face along -Z. Its axial direction is +X.
+    const float *axis = light.type == lusdview::DrawLightCPU::Type::Cylinder
+                            ? light.transform : light.direction;
+    float orientation = light.angle;
+    if (light.type == lusdview::DrawLightCPU::Type::Rect) {
+      // Encode the local X axis as a roll about the emission direction.
+      // The shader reconstructs it from the same reference frame.
+      const Vec3 local_x{light.transform[0], light.transform[1], light.transform[2]};
+      const Vec3 emission{axis[0], axis[1], axis[2]};
+      const Vec3 reference = std::abs(emission.z) < 0.9f ? Vec3{0, 0, 1}
+                                                         : Vec3{0, 1, 0};
+      const Vec3 tangent = Normalize(Cross(reference, emission));
+      const Vec3 bitangent = Cross(emission, tangent);
+      orientation = std::atan2(Dot(local_x, bitangent), Dot(local_x, tangent)) *
+                    57.2957795131f;
+    }
+    // Non-dome lights use the otherwise unused texture lane for shadow flags.
+    const float texture_or_shadow = light.type == lusdview::DrawLightCPU::Type::Dome
+                                        ? static_cast<float>(env_texture)
+                                        : (light.shadowEnable ? -1.0f : -2.0f);
     geometry_lights += geometry_light ? 1u : 0u;
     lights.insert(lights.end(), {
         light.position[0], light.position[1], light.position[2],
         static_cast<float>(light.type),
-        light.direction[0], light.direction[1], light.direction[2],
+        axis[0], axis[1], axis[2],
         geometry_light ? static_cast<float>(light.geometryTriOffset) : light.radius,
         light.effectiveColor[0], light.effectiveColor[1],
         light.effectiveColor[2], geometry_light ? light.area : light.width,
-        light.height, light.length, light.angle,
-        static_cast<float>(light.envmapTexture)});
+        light.height, distant_light ? (opt.path_trace ? light.angle : 0.0f) : light.length,
+        orientation,
+        texture_or_shadow});
   }
   if (opt.stats) {
     std::cerr << "Vulkan descriptor lights: count=" << lights.size() / 16u
@@ -218,7 +257,7 @@ bool RunMaterialXPath(lrt_vk_engine *vk, lrt_vk_rtx_scene *rtx,
   desc.texels = texels.empty() ? nullptr : texels.data();
   desc.ntexels = static_cast<uint32_t>(texels.size());
   desc.texture_descs = texture_descs.empty() ? nullptr : texture_descs.data();
-  desc.ntextures = static_cast<uint32_t>(scene.textures.size());
+  desc.ntextures = static_cast<uint32_t>(texture_descs.size() / 8u);
   desc.lights = lights.empty() ? nullptr : lights.data();
   if (!geometry.flat_ptex.empty()) {
     desc.ptex_tri = geometry.flat_ptex.data();
@@ -269,7 +308,9 @@ bool RunMaterialXPath(lrt_vk_engine *vk, lrt_vk_rtx_scene *rtx,
   desc.orthographic_camera = camera.ortho ? 1u : 0u;
   desc.clear_color[1] = opt.bg.y; desc.clear_color[2] = opt.bg.z;
   desc.exposure = opt.exposure; desc.width = static_cast<uint32_t>(width);
-  desc.display_transform = opt.srgb_display_transform ? 1u : 0u;
+  const bool linear_output = !opt.linear_output.empty();
+  const bool linear_dispatch = opt.path_trace && opt.rt_debug_aov == 0;
+  desc.display_transform = linear_dispatch ? 2u : opt.srgb_display_transform ? 1u : 0u;
   desc.scene_frame = std::isfinite(opt.timecode)
                          ? static_cast<float>(opt.timecode) : 0.0f;
   desc.scene_time = desc.scene_frame / 24.0f;
@@ -285,6 +326,23 @@ bool RunMaterialXPath(lrt_vk_engine *vk, lrt_vk_rtx_scene *rtx,
     std::cerr << "Vulkan MaterialX/path dispatch failed (" << int(err) << "): "
               << lrt_vk_engine_last_error(vk) << "\n";
     return false;
+  }
+  if (linear_dispatch) {
+    if (linear_output &&
+        !WriteLinearPathImage(opt.linear_output, rgba, width, h)) return false;
+    for (size_t i = 0; i < rgba.size(); ++i) {
+      if (i % 4 == 3) continue;
+      const float x = std::max(0.0f, rgba[i]);
+      if (opt.srgb_display_transform) {
+        rgba[i] = x <= 0.0031308f ? x * 12.92f
+                                 : 1.055f * std::pow(x, 1.0f / 2.4f) - 0.055f;
+      } else {
+        const float exposed = x * std::exp2(opt.exposure);
+        const float mapped = (exposed * (2.51f * exposed + 0.03f)) /
+                             (exposed * (2.43f * exposed + 0.59f) + 0.14f);
+        rgba[i] = std::pow(std::clamp(mapped, 0.0f, 1.0f), 1.0f / 2.2f);
+      }
+    }
   }
   // -vkDumpF32 <file>: raw float RGBA (int32 w, int32 h, then w*h*4 floats)
   // before 8-bit conversion, so debug AOVs can carry exact values (ids, linear
@@ -701,7 +759,8 @@ bool RunVulkanLightRT(const Options &opt, const std::vector<Vec3> &base_colors,
 
   lusdview::DrawScene shared_scene;
   const bool have_shared_scene = BuildSharedDrawScene(
-      base_colors, geos, materials, textures, lights, opt.input, &shared_scene);
+      base_colors, geos, materials, textures, lights, opt.input, &shared_scene,
+      GpuTextureTarget::NativeVulkan);
   if (have_shared_scene && opt.displace && opt.displace_scale != 0.0f) {
     const size_t count = std::min(geos.size(), shared_scene.meshes.size());
     for (size_t i = 0; i < count; ++i) {

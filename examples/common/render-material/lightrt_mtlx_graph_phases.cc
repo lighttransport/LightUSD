@@ -401,9 +401,14 @@ bool PackMaterialXGraphRuntimePhase(
       if (err) *err = "Unsupported MaterialX graph node category: " + cat;
       return false;
     }
-    if (out.op == MaterialXGraphOpCPU::Image ||
-        out.op == MaterialXGraphOpCPU::TiledImage)
+    const bool imageNode = out.op == MaterialXGraphOpCPU::Image ||
+                           out.op == MaterialXGraphOpCPU::TiledImage;
+    if (imageNode) {
       out.value[2][3] = -1.0f;
+      if (out.components == 4 &&
+          (cat == "image" || cat == "tiledimage" || cat == "hextiledimage"))
+        out.value[0][3] = 0.0f;
+    }
     const auto inputsIt = node.find("inputs");
     int nextInput = 0;
     int uvInput = -1;
@@ -534,7 +539,19 @@ bool PackMaterialXGraphRuntimePhase(
           continue;
         }
         int inputSlot = -1;
-        if ((cat == "rotate3d" || cat == "rotate") && inputName == "amount")
+        if (imageNode) {
+          // Image evaluators read the default from input 0 and select the
+          // UV input independently. Other image ports must not overwrite them.
+          if (inputName == "default" || inputName == "fallback") {
+            inputSlot = 0;
+          } else if (inputName == "texcoord" || inputName == "uv" ||
+                     inputName == "st" || inputName == "coord") {
+            inputSlot = 1;
+            uvInput = inputSlot;
+          } else {
+            continue;
+          }
+        } else if ((cat == "rotate3d" || cat == "rotate") && inputName == "amount")
           inputSlot = 0;
         else if ((cat == "rotate3d" || cat == "rotate") && inputName == "axis")
           inputSlot = 1;
@@ -650,16 +667,6 @@ bool PackMaterialXGraphRuntimePhase(
         if (inputSlot < 0 || inputSlot >= 3) continue;
         usedInput[inputSlot] = true;
         nextInput = std::max(nextInput, inputSlot + 1);
-        // Preserve connected graph coordinates for image nodes. The runtime
-        // interpreters use this metadata instead of silently sampling the hit
-        // UV whenever an image has a texcoord/place2d input.
-        if ((inputName == "texcoord" || inputName == "uv" ||
-             inputName == "st" || inputName == "coord") &&
-            (cat == "image" || cat == "tiledimage" ||
-             cat == "hextiledimage" || cat == "UsdUVTexture" ||
-             cat == "usduvtexture")) {
-          uvInput = inputSlot;
-        }
         std::string source = JsonString(input, "nodename");
         const std::string sourceOutput = JsonString(input, "output");
         if(!source.empty()&&!sourceOutput.empty()&&sourceOutput!="out")

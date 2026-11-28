@@ -16,7 +16,7 @@ python3 tools/render_compare/render_compare_mcp.py \
 Use `--ld3d12view` with the built executable on Windows. D3D12 captures use
 offscreen render targets and work without a DXGI swapchain. Choose `warp`
 explicitly to test the software adapter. On Linux the server uses
-`scripts/xctest.sh` for the windowed OpenGL and HIP capture paths in `lusdview`.
+`scripts/xctest.sh` for windowed OpenGL captures and uses headless HIP captures in `lusdview`.
 
 | App | Capture backends | Material views |
 | --- | --- | --- |
@@ -219,13 +219,12 @@ deprecated compatibility selection on macOS.
 
 See the [OpenUSD build and setup guide](../../doc/openusd-build.md) for Linux
 and Windows builds and a capture smoke test.
+Machine-specific Windows checkout and USD-assets paths for local comparison
+runs are recorded in [`.local/host-info.md`](../../.local/host-info.md). That
+file is ignored by Git and is not included in public checkouts.
 
-The server detects installed OpenUSD tools under these checkout roots.
-
-| Host platform | Release profile `v26.11` | Development profile `dev` |
-| --- | --- | --- |
-| Linux | `/mnt/data/work/OpenUSD/v26.11` | `/mnt/data/work/OpenUSD/dev` |
-| Windows | `D:\work\OpenUSD\v26.11` | `D:\work\OpenUSD\dev` |
+Set `OPENUSD_RELEASE_ROOT` and `OPENUSD_DEV_ROOT` to the checkout roots for
+the release and development profiles, respectively.
 
 Install to `install/` or `dist/` inside each checkout, or pass an installation
 prefix with `--openusd-release` or `--openusd-dev`. The tools use OpenUSD's
@@ -326,9 +325,9 @@ The capture isolates OpenUSD scene-index and skinned-normal switches from
 inherited shell settings; set them through the capture options or configured
 profile environment. Batch results record `openusd_skinned_normals` so the
 chosen comparison mode is explicit.
-The assets root defaults to `/path/to/usd-wg-assets`; set
-`USD_ASSETS_ROOT` or `--assets-root` for another checkout. The default
-OpenUSD roots can likewise be changed with `--openusd-release` and
+The assets-repository copy defaults to its `usd-wg/assets` submodule; set
+`USD_ASSETS_ROOT` or `--assets-root` for another checkout. Configure OpenUSD
+roots with the environment variables above or `--openusd-release` and
 `--openusd-dev`.
 
 The USD-WG transform fixture authors `/World/axis` as ordinary referenced
@@ -492,11 +491,11 @@ briefly on that desktop.
 ```json
 {
   "linux-dev": {
-    "root": "/mnt/data/work/OpenUSD/dev",
+    "root": "/path/to/openusd/dev",
     "python": "/path/to/openusd/venv/bin/python"
   },
   "windows-release": {
-    "root": "D:/work/OpenUSD/v26.11",
+    "root": "D:/path/to/openusd/v26.11",
     "python": "D:/path/to/venv/Scripts/python.exe",
     "usdview": "D:/work/OpenUSD/v26.11/install/bin/usdview",
     "usdrecord": "D:/work/OpenUSD/v26.11/install/bin/usdrecord",
@@ -548,7 +547,11 @@ side's app/backend so scene changes keep that renderer instead of following a
 manually chosen tile. **Wipe** scales B to A's dimensions
 when the resolutions differ. Drag the line or its handle to reveal either
 capture. A is on the left and B is on the right in the vertical wipe.
-**Orientation** also offers horizontal and 45° diagonal wipes. **Compare**
+**Orientation** also offers horizontal and 45° diagonal wipes. Scroll over
+an image or use the **Zoom** slider to magnify both captures together. Drag
+either magnified image to pan both captures in sync.
+Use **Select region** and drag a box to fit that area in the image views,
+including **Wipe**. **Reset region** restores the full frame. **Compare**
 resizes B to A's resolution and reports the source and comparison sizes. The **Difference**
 view shows each pixel's largest absolute channel difference in false color.
 The legend updates its saturation threshold as you adjust preview gain.
@@ -888,7 +891,7 @@ setting to an OpenUSD profile's `env` map, for example:
 ```json
 {
   "dev": {
-    "root": "/mnt/data/work/OpenUSD/dev",
+    "root": "/path/to/openusd/dev",
     "env": { "USDSKELIMAGING_ENABLE_NORMAL_COMPUTATIONS": "1" }
   }
 }
@@ -1037,3 +1040,87 @@ remain consistent across the captures.
 The source capture set and per-frame manifests remain in
 `/tmp/texturing-followup-gpu` for review; this was a read-only render of the
 USD assets.
+
+## USD WG full-assets GPU review
+
+Run these phases from the repository root on a host with Vulkan ray query,
+HIP, and the headless OpenUSD profiles available. The batch requires NumPy and
+Pillow. FFmpeg decodes the offline EXRs for the comparison images and metrics.
+When using the canonical copy in lightusd-assets, set `LIGHTUSD_ROOT` to the
+LightUSD checkout and `USD_ASSETS_ROOT` to its `usd-wg/assets` submodule. Set
+`OPENUSD_RELEASE_ROOT` and `OPENUSD_DEV_ROOT` to the OpenUSD installations;
+the full-assets runner also accepts `--openusd-release` and `--openusd-dev`.
+Select a Vulkan ICD with `--vulkan-icd` only when the host requires one.
+
+```sh
+out=build_ninja/full-assets-compare
+runner=tools/render_compare/capture_full_assets.py
+python3 "$runner" --artifacts "$out" --phase preview --tier 1
+python3 "$runner" --artifacts "$out" --phase preview --tier 2
+python3 "$runner" --artifacts build_ninja/full-assets-preflight --phase offline --size 256 --samples 16
+python3 "$runner" --artifacts "$out" --phase offline
+python3 "$runner" --artifacts "$out" --phase cycles --blender /path/to/blender
+python3 tools/render_compare/serve_viewer.py --assets-root "$USD_ASSETS_ROOT" "$out" --batch-only
+```
+
+Set `LD_LIBRARY_PATH` to your ROCm runtime location if needed. Each phase skips
+completed captures at the requested settings. Use `--scene` to retry a single
+root stage and `--replace` to regenerate a completed capture. Run one phase at
+a time for each output root. The viewer groups references under `full_assets`,
+and preview and path-traced captures have independent settings and tiles.
+
+Tier 1 includes `SubdivisionSurfaces/Creases_SpinningPyramids.usda` at frame
+24 with its authored camera. Tier 2 includes StandardShaderBall looks for
+bubblegum, glass, gold, and plastic in Standard Surface and OpenPBR. The
+runner reads the constant inputs from the asset checkout's
+`StandardShaderBall/example_materials/*.mtlx` files and writes named USDA
+shots under the artifact directory. For example, select
+`--scene StandardShaderBall/gold_openpbr.usda`. Use `--replace` after changing
+the source material. Cycles maps the example materials to Principled BSDF and
+records approximations. The neutral core uses the selected OpenPBR network's
+default base color and zero specular weight; for glass with zero base weight,
+the transmission tint maps to the Principled base color.
+
+The repository-owned [subsurface anisotropic MaterialX look](materials/shaderball-subsurface-anisotropic.mtlx)
+and its [configuration](materials/shaderball-subsurface-anisotropic.json) add
+`StandardShaderBall/lightusd_subsurface_anisotropic.usda`. Its amber shell
+combines subsurface scattering with partial transmission so the internal bars
+remain visible, and uses anisotropic specular roughness. The configuration also
+generates an isotropic control from the same material. Both appear under the
+anisotropic scene in the viewer; select the look on each tile to compare them.
+Use `--scene StandardShaderBall/lightusd_subsurface_anisotropic.usda` and
+`--scene StandardShaderBall/lightusd_subsurface_isotropic.usda` together with
+each phase above to regenerate both. Cycles uses Principled BSDF's random-walk
+subsurface and shared base tint, so the separate MaterialX transmission tint is
+an approximation in that reference.
+
+`--phase offline --backend vkr` requires hardware ray query. On the first
+`lusdview` hardware run after a shader change, set
+`LUSDVIEW_RT_ALLOW_COLD_COMPILE=1` to populate the device's pipeline cache.
+Use
+`--phase offline --backend vksw` to capture the full MaterialX compute-BVH
+path separately. The first compute-BVH run may spend time compiling the
+shader. The report records the reference capture used for each scene.
+
+The offline captures share a pinhole camera. The ChessSet uses a closer crop and
+a black camera backdrop while keeping the dome illumination. Its
+depth-of-field images are a separate f/4 view. Offline EXRs retain scene-linear RGB and the viewer
+PNGs use the same Reinhard tone curve followed by sRGB. The capture folder
+contains the native logs and the Cycles scene. The ChessSet Cycles material
+mapping reports Standard Surface inputs without a direct Principled equivalent.
+
+The Cycles repro script accepts `LIGHTUSD_CYCLES_PREPARE_ONLY=1` to save the
+configured blend without rendering. For manual invocations, pass the source
+or wrapper path, USD camera path, asset checkout root, existing output
+directory, square frame size, sample count, and focus distance after Blender's
+`--` separator. A focus distance of zero selects the pinhole camera.
+
+For other USD-WG files, run Blender in background with
+`--python tools/render_compare/repro_usd_wg_cycles.py -- INPUT.usd OUTPUT.blend`.
+This generic setup imports Preview Surface, retains authored cameras and lights,
+and adds a camera or light if needed. Inspect the accompanying JSON notes:
+MaterialX and unsupported USD features may require scene-specific work.
+Generated blends are local artifacts. `probe_usd_wg_blender.py` can test every
+USD file and record import failures, including non-renderable component layers.
+Cycles uses standard HIP by default. Set `LIGHTUSD_CYCLES_HIPRT=1` to request
+HIPRT. The comparison report calculates EXR differences for matching image sizes.

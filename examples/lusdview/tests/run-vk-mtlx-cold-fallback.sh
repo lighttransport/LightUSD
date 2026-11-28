@@ -64,7 +64,7 @@ if command -v timeout >/dev/null 2>&1; then
     "$LUSDVIEW" --headless --backend vk --vk-device nvidia --rt \
     --path-trace --pt-samples 1 \
     --frames 1 --size 32x32 --materialx-vk-shader-max-kib 256 \
-    --screenshot "$OUT" "$ASSET" >"$LOGFILE" 2>&1
+    --render-report "$TMP/report.json" --screenshot "$OUT" "$ASSET" >"$LOGFILE" 2>&1
 else
   env LUSDVIEW_VK_PIPELINE_CACHE_DIR="$TMP/cache" \
     LUSDVIEW_RT_ALLOW_COLD_COMPILE=0 \
@@ -72,14 +72,14 @@ else
     "$LUSDVIEW" --headless --backend vk --vk-device nvidia --rt \
     --path-trace --pt-samples 1 \
     --frames 1 --size 32x32 --materialx-vk-shader-max-kib 256 \
-    --screenshot "$OUT" "$ASSET" >"$LOGFILE" 2>&1
+    --render-report "$TMP/report.json" --screenshot "$OUT" "$ASSET" >"$LOGFILE" 2>&1
 fi
 RC=$?
 set -e
 cat "$LOGFILE"
 
-if [ "$RC" -ne 0 ]; then
-  echo "FAIL: cold MaterialX fallback command failed (exit $RC)"
+if [ "$RC" -ne 1 ]; then
+  echo "FAIL: cold offline capture should reject a preview-only shader (exit $RC)"
   exit 1
 fi
 if ! grep -q 'device=discrete rt=hardware' "$LOGFILE"; then
@@ -90,9 +90,9 @@ if ! grep -q 'requires a cold driver compile' "$LOGFILE"; then
   echo "FAIL: full shader did not report compile-required fallback"
   exit 1
 fi
-if [ ! -s "$OUT" ]; then
-  echo "FAIL: compact fallback did not produce a screenshot"
+if [ -e "$OUT" ] || ! grep -q '"integrator": "preview"' "$TMP/report.json"; then
+  echo "FAIL: rejected offline capture wrote an image or mislabeled the integrator"
   exit 1
 fi
 
-echo "PASS: cold full MaterialX pipeline failed fast and compact RT rendered"
+echo "PASS: cold path-traced capture failed without publishing a preview"

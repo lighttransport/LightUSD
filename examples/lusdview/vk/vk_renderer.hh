@@ -48,6 +48,8 @@ class VulkanRenderer final : public Renderer {
   }
   void setTransparencyMode(TransparencyMode mode) override;
   TransparencyStatus transparencyStatus() const override;
+  void setRasterTransmissionMode(RasterTransmissionMode mode) override { rasterTransmissionMode_ = mode; }
+  void setCaptureBlackBackground(bool enabled) override { captureBlackBackground_ = enabled; }
   void setRasterQualityHigh(bool high) override { rasterQualityHigh_ = high; }
   bool init(GLFWwindow* window, std::string* err) override;
   void setHeadlessSize(int w, int h) override {
@@ -174,7 +176,16 @@ class VulkanRenderer final : public Renderer {
       std::vector<uint32_t> words,
       std::shared_ptr<AsyncShaderReloadResult> result,
       std::string* err) override;
+  bool rayTracingPathActive() const override {
+    return rtActive_ && pathTrace_.enabled &&
+           (rayTracingIsHardware()
+                ? rtPipeline_ != VK_NULL_HANDLE && !rtUsesInteractiveShader_
+                : swRtPathPipeline_ != VK_NULL_HANDLE);
+  }
   bool rayTracingUsesFullShader() const override { return rtUsesFullShader_; }
+  void setPathOnlyShaderAllowed(bool allowed) override {
+    pathOnlyShaderAllowed_ = allowed;
+  }
   bool rayTracingUsesProceduralMaterialX() const override {
     return rtUsesProceduralMaterialX_;
   }
@@ -750,6 +761,11 @@ class VulkanRenderer final : public Renderer {
   VkRenderPass overlayLoadPass_{VK_NULL_HANDLE};  // draw overlays over the RT image
   VkImage colorImg_{VK_NULL_HANDLE};
   VkDeviceMemory colorMem_{VK_NULL_HANDLE};
+  VkFormat rasterColorFormat() const {
+    return rasterTransmissionMode_ == RasterTransmissionMode::StormOpacity
+        ? VK_FORMAT_R8G8B8A8_SRGB : colorFormat_;
+  }
+  VkImageView rasterColorView_{VK_NULL_HANDLE};
   VkImageView colorView_{VK_NULL_HANDLE};
   VkImage depthImg_{VK_NULL_HANDLE};
   VkDeviceMemory depthMem_{VK_NULL_HANDLE};
@@ -824,15 +840,19 @@ class VulkanRenderer final : public Renderer {
   bool samplerAnisotropySupported_{false};
   bool weightedOitSupported_{false};
   TransparencyMode transparencyMode_{TransparencyMode::Auto};
+  RasterTransmissionMode rasterTransmissionMode_{RasterTransmissionMode::Native};
+  bool captureBlackBackground_{false};
   bool rasterQualityHigh_{false};
   float maxSamplerAnisotropy_{1.0f};
   // VK_EXT_extended_dynamic_state: per-draw cull mode, so single-sided meshes
   // back-face-cull like the GL backend. Optional; false = no culling (legacy).
   bool dynCullSupported_{false};
   PFN_vkCmdSetCullModeEXT vkCmdSetCullMode_{nullptr};
-  // multiDrawIndirect + drawIndirectFirstInstance + shaderDrawParameters all
-  // present -> the instanced raster pass can draw via vkCmdDrawIndexedIndirect
-  // batches (per-draw meshId/flags come from a gl_DrawIDARB-indexed SSBO).
+  // shaderDrawParameters enables the instanced vertex shader's per-draw metadata
+  // lookup. The multi-draw optimization additionally requires multiDrawIndirect
+  // and drawIndirectFirstInstance; lack of those must keep the direct per-mesh
+  // instanced path available.
+  bool shaderDrawParametersSupported_{false};
   bool mdiSupported_{false};
   // Translucent (Blend-material) variant of the main mesh pipeline: premultiplied
   // "over" blend + depth-write-off. Drawn back-to-front after the opaque pass.
@@ -1550,6 +1570,8 @@ class VulkanRenderer final : public Renderer {
   // (built with LUSDVIEW_RT_INTERACTIVE_ONLY, i.e. without the production path
   // tracer). Entering path tracing must swap it for the full/fast shader.
   bool rtUsesInteractiveShader_{false};
+  bool rtPathPromotionAttempted_{false};
+  bool pathOnlyShaderAllowed_{false};
   bool rtUsesProceduralMaterialX_{false};
   size_t materialXShaderMaxSourceBytes_{129u * 1024u};
   int materialXShaderCompileTimeoutSec_{30};

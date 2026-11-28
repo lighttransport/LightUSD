@@ -10,6 +10,7 @@
 #include "envmap.h"
 #endif
 
+#include "c/lightusd-core-c.h"
 #include "image-loader.hh"
 #include "lusdr_context.hh"
 
@@ -36,7 +37,7 @@ void AppendPowerCdf(std::vector<PreviewLight> *lights, std::vector<float> *cdf) 
 
 Vec3 DirectionFromLatlong(float u, float v) {
   constexpr float kPi = 3.14159265358979323846f;
-  float phi = (u - 0.5f) * 2.0f * kPi;
+  float phi = (0.5f - u) * 2.0f * kPi;
   float theta = v * kPi;
   float st = std::sin(theta);
   return Normalize(Vec3{st * std::sin(phi), std::cos(theta), st * std::cos(phi)});
@@ -47,7 +48,7 @@ void LatlongUV(const Vec3 &dir, float *u, float *v) {
   Vec3 d = Normalize(dir);
   float phi = std::atan2(d.x, d.z);
   float theta = std::acos(ClampFloat(d.y, -1.0f, 1.0f));
-  if (u) *u = phi / (2.0f * kPi) + 0.5f;
+  if (u) *u = 0.5f - phi / (2.0f * kPi);
   if (v) *v = theta / kPi;
 }
 
@@ -363,9 +364,7 @@ bool BuildIblFromEnv(EnvImage &&env, IblCache *ibl) {
 }
 
 
-// Load a lat-long environment map (HDR float, or 8-bit) from a file into an
-// EnvImage, scaled by `scale` (dome intensity * color). 8-bit is treated as
-// already-linear (matching DecodeTextureToEnvImage).
+// Decode a latlong map to scene-linear RGB, scaled by the dome's emission.
 bool LoadEnvImageFromFile(const std::string &path, const Vec3 &scale,
                           EnvImage *out) {
   auto res = lightusd::image::LoadImageFromFile(path);
@@ -380,38 +379,42 @@ bool LoadEnvImageFromFile(const std::string &path, const Vec3 &scale,
   }
   const size_t n = size_t(img.width) * size_t(img.height);
   const size_t ch = size_t(img.channels);
+  const bool floating = img.format == lightusd::Image::PixelFormat::Float;
+  if ((floating && img.bpp != 16 && img.bpp != 32) ||
+      (!floating && img.bpp != 8 && img.bpp != 16)) {
+    std::cerr << "WARN: unsupported environment-map format: " << path << "\n";
+    return false;
+  }
+  const size_t stride = size_t(img.bpp) / 8u;
+  if (img.data.size() / stride / ch < n) return false;
+
+  const auto read_channel = [&img, floating, stride](size_t index) {
+    const uint8_t *p = img.data.data() + index * stride;
+    if (stride == 4) {
+      float value;
+      std::memcpy(&value, p, sizeof(value));
+      return value;
+    }
+    float encoded = float(p[0]) / 255.0f;
+    if (stride == 2) {
+      uint16_t value;
+      std::memcpy(&value, p, sizeof(value));
+      if (floating) return lu_half_to_float(value);
+      encoded = float(value) / 65535.0f;
+    }
+    return encoded <= 0.04045f ? encoded / 12.92f
+                                : std::pow((encoded + 0.055f) / 1.055f, 2.4f);
+  };
   EnvImage e;
   e.width = img.width;
   e.height = img.height;
   e.pixels.resize(n);
-  if (img.format == lightusd::Image::PixelFormat::Float && img.bpp == 32) {
-    if (img.data.size() < n * ch * sizeof(float)) return false;
-    const float *src = reinterpret_cast<const float *>(img.data.data());
-    for (size_t i = 0; i < n; i++) {
-      const float *p = src + i * ch;
-      e.pixels[i] = Vec3{p[0] * scale.x, p[std::min<size_t>(1, ch - 1)] * scale.y,
-                         p[std::min<size_t>(2, ch - 1)] * scale.z};
-    }
-  } else if (img.bpp == 8) {
-    if (img.data.size() < n * ch) return false;
-    // LDR environment maps carry sRGB-encoded texels; IBL precompute works in
-    // scene-linear radiance. Using the encoded values directly made 8-bit domes
-    // much brighter than Storm and washed out their glossy response.
-    const auto linearize = [](uint8_t byte) {
-      const float c = float(byte) / 255.0f;
-      return c <= 0.04045f ? c / 12.92f
-                           : std::pow((c + 0.055f) / 1.055f, 2.4f);
-    };
-    for (size_t i = 0; i < n; i++) {
-      const uint8_t *p = img.data.data() + i * ch;
-      e.pixels[i] =
-          Vec3{linearize(p[0]) * scale.x,
-               linearize(p[std::min<size_t>(1, ch - 1)]) * scale.y,
-               linearize(p[std::min<size_t>(2, ch - 1)]) * scale.z};
-    }
-  } else {
-    std::cerr << "WARN: unsupported environment-map format: " << path << "\n";
-    return false;
+  for (size_t i = 0; i < n; ++i) {
+    const size_t index = i * ch;
+    const float r = read_channel(index);
+    const float g = ch >= 3 ? read_channel(index + 1) : r;
+    const float b = ch >= 3 ? read_channel(index + 2) : r;
+    e.pixels[i] = Vec3{r * scale.x, g * scale.y, b * scale.z};
   }
   *out = std::move(e);
   return true;

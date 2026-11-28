@@ -170,6 +170,7 @@ def Xform "World" {
 
   def DistantLight "Key" {
     float inputs:intensity = 5
+    float inputs:angle = 0
     float3 xformOp:rotateXYZ = (0,25,0)
     uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
   }

@@ -253,8 +253,15 @@ typedef struct lrt_vk_material_path_desc {
     uint32_t graph_stride_floats;
     const uint32_t *texels;
     uint32_t ntexels;
+    /* Texture descriptor word 5 is the encoding: 0 linear RGBA8, 1 sRGB
+     * RGBA8, 2 RGBE (scene-linear HDR environment). */
     const int32_t *texture_descs;
     uint32_t ntextures;
+    /* 16 floats per light: position/type, direction/radius, radiance/width,
+     * then height, length, orientation and the auxiliary value. For
+     * rectangles orientation is roll in degrees about the light direction.
+     * The auxiliary value is the dome texture index or -2 to disable shadows
+     * on a finite or distant light. */
     const float *lights;
     uint32_t nlights;
     /* Optional per-triangle Ptex reference, one uint32 per triangle in triangle
@@ -279,7 +286,7 @@ typedef struct lrt_vk_material_path_desc {
     /* Diagnostic AOV written instead of shaded radiance (0 = colour):
      * 1 = material id, 2 = first texture id of the material, 3 = UV. */
     uint32_t debug_aov;
-    /* Display transform: 0 = filmic beauty curve, 1 = plain sRGB encode
+    /* Display transform: 0 = filmic beauty curve, 1 = plain sRGB encode, 2 = scene-linear
      * (usdrecord's colorCorrectionMode=sRGB). */
     uint32_t display_transform;
 } lrt_vk_material_path_desc;

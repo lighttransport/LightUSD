@@ -2062,6 +2062,42 @@ void ReadPublicShaderColor(const lightusd_stage* stage,
   std::copy_n(color, 3, out);
 }
 
+bool ReadPreviewDisplayColorFallback(const lightusd_stage* stage,
+                                     const std::string& materialPath,
+                                     float fallback[3]) {
+  const auto shaderSource = [&](std::string path, std::string port) {
+    for (int depth = 0; depth < 16; ++depth) {
+      const lightusd_prim prim = lightusd_stage_prim_at_path(stage, path.c_str());
+      if (!lightusd_prim_is_valid(prim)) break;
+      if (depth > 0 && PublicString(lightusd_prim_type_name(prim)) == "Shader")
+        return path;
+      const std::string source =
+          PublicString(lightusd_attr_connection(prim, port.c_str(), 0));
+      const size_t dot = source.rfind('.');
+      if (dot == std::string::npos) break;
+      path = source.substr(0, dot);
+      port = source.substr(dot + 1);
+    }
+    return std::string{};
+  };
+  const std::string surface = shaderSource(materialPath, "outputs:surface");
+  if (surface.empty()) return false;
+  const std::string reader = shaderSource(surface, "inputs:diffuseColor");
+  if (reader.empty()) return false;
+  const auto portEquals = [&](const char* name, const char* expected) {
+    lightusd::api::Value value;
+    lightusd_sv str{};
+    return PublicShaderPortValue(stage, reader, name, &value) &&
+           lightusd::api::ValueString(value, &str) == LIGHTUSD_OK &&
+           PublicString(str) == expected;
+  };
+  if (!portEquals("info:id", "UsdPrimvarReader_float3") ||
+      !portEquals("inputs:varname", "displayColor")) return false;
+  std::fill_n(fallback, 3, 0.0f);
+  ReadPublicShaderColor(stage, reader, "inputs:fallback", fallback);
+  return true;
+}
+
 
 std::vector<std::string> ReadPublicTokens(lightusd_prim prim, const char* name,
                                          double time) {
@@ -4770,6 +4806,8 @@ int BuildCoreMaterial(const lightusd_stage* stageHandle,
     const tydn::PreviewSurfaceShader& s = *rm.preview_surface;
     dm.hasUsdPreviewSurface = true;
     setRGB(dm.baseColor, s.diffuse_color.value, 1.0f);
+    dm.previewDiffuseReadsDisplayColor =
+        ReadPreviewDisplayColorFallback(stageHandle, materialPath, dm.baseColor);
     dm.metallic = s.metallic.value.x;
     dm.roughness = s.roughness.value.x;
     setRGB(dm.emissive, s.emissive_color.value, 1.0f);
@@ -4946,7 +4984,9 @@ int BuildCoreMaterial(const lightusd_stage* stageHandle,
     // canonical RT block. Without this, Vulkan ray query/CUDA use e.g.
     // metallic=0 or emission=(0,0,0) from the USD fallback and erase the
     // sampled texture even though raster uses the correct DrawMaterialCPU lane.
-    if (dm.baseColorTex >= 0) {
+    if (dm.previewDiffuseReadsDisplayColor) {
+      std::copy_n(dm.baseColor, 3, pbr.baseColor);
+    } else if (dm.baseColorTex >= 0) {
       pbr.baseColor[0] = pbr.baseColor[1] = pbr.baseColor[2] = 1.0f;
     }
     if (dm.metallicTex >= 0) pbr.metalness = 1.0f;
@@ -6090,7 +6130,11 @@ void BuildCoreLights(const lightusd_stage* stage_handle,
       case LIGHTUSD_RENDER_LIGHT_DISK: dst->radius = src.shape[0]; break;
       case LIGHTUSD_RENDER_LIGHT_SPHERE: dst->radius = src.shape[0]; break;
       case LIGHTUSD_RENDER_LIGHT_SPOT:
-        dst->shapingConeAngle = src.shape[0] * 57.2957795131f; break;
+        dst->shapingConeAngle = src.shape[0] * 57.2957795131f;
+        dst->radius = src.shape[1];
+        if (dst->radius <= 0.0f) dst->type = DrawLightCPU::Type::Point;
+        break;
+      case LIGHTUSD_RENDER_LIGHT_POINT: dst->radius = 0.0f; break;
       case LIGHTUSD_RENDER_LIGHT_CYLINDER:
         dst->radius = src.shape[0];
         dst->length = src.shape[1]; break;
@@ -6392,7 +6436,7 @@ void BuildCoreLights(const lightusd_stage* stage_handle,
       if (isLight) {
         DrawLightCPU light;
         if (fillConverted(publicPrim, &light)) {
-          light.type = lt;
+          if (lt != DrawLightCPU::Type::Sphere) light.type = lt;
 
           double w16[16];
           const bool haveXf = lightusd_prim_world_transform(
@@ -8823,6 +8867,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   // existing material alpha without mutating a material other meshes share.
   std::map<std::pair<int, int>, int> matAlphaVariants;
   int displayColorFallbackMaterial = -1;
+  std::unordered_map<int, int> displayColorVariants;
   size_t varyingOpacityMeshes = 0;
   // Back-purpose bindings are usually authored on an ancestor. Cache the
   // inherited result per parent path so sibling meshes do not each walk the
@@ -8870,6 +8915,23 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     displayColorFallbackMaterial = static_cast<int>(draw->materials.size());
     draw->materials.push_back(std::move(pass));
     return displayColorFallbackMaterial;
+  };
+  auto materialWithDisplayColor = [&](int base) {
+    if (base < 0 || static_cast<size_t>(base) >= draw->materials.size() ||
+        !draw->materials[static_cast<size_t>(base)].previewDiffuseReadsDisplayColor)
+      return base;
+    auto cached = displayColorVariants.find(base);
+    if (cached != displayColorVariants.end()) return cached->second;
+    DrawMaterialCPU variant = draw->materials[static_cast<size_t>(base)];
+    // The raster and RT draw streams already carry displayColor as a vertex
+    // multiplier. Neutralize only the material whose diffuse port reads it.
+    variant.previewDiffuseReadsDisplayColor = false;
+    std::fill_n(variant.baseColor, 3, 1.0f);
+    std::fill_n(variant.lightRtOpenPBR.baseColor, 3, 1.0f);
+    const int id = static_cast<int>(draw->materials.size());
+    draw->materials.push_back(std::move(variant));
+    displayColorVariants.emplace(base, id);
+    return id;
   };
   auto materialWithAlpha = [&](int base, float alpha) -> int {
     if (base < 0 || static_cast<size_t>(base) >= draw->materials.size()) return base;
@@ -10177,8 +10239,10 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     // With no bound material, displayColor is the authored surface-color
     // fallback. Use a white material multiplier only for those meshes; changing
     // the shared gray default would also brighten every uncolored/unbound mesh.
-    if (wholeMat == 0 && !loc.vertexColors.empty()) {
-      wholeMat = displayColorMaterial();
+    if (!loc.vertexColors.empty()) {
+      wholeMat = wholeMat == 0 ? displayColorMaterial()
+                               : materialWithDisplayColor(wholeMat);
+      wholeBackMat = materialWithDisplayColor(wholeBackMat);
     }
 
     // USD `primvars:displayOpacity`. When it does not actually vary, fold it
@@ -10272,6 +10336,12 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     if (hasSubsetMaterialBindings) {
       buildTriMaterials(meshPath, m, loc.indices.size() / 3, loc.sourceFaceId,
                         {wholeMat, wholeBackMat}, &triMat);
+    }
+    if (!loc.vertexColors.empty()) {
+      for (MaterialPair& mid : triMat) {
+        mid.first = materialWithDisplayColor(mid.first);
+        mid.second = materialWithDisplayColor(mid.second);
+      }
     }
     if (!loc.vertexAlpha.empty()) {
       for (MaterialPair& mid : triMat) {

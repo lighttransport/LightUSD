@@ -212,7 +212,7 @@ typedef enum lightusd_render_light_type {
 } lightusd_render_light_type;
 
 /* Converter-backed light schema sample for one prim. `shape[0..1]` means
- * distant angle, spot angle in radians, rect width/height, cylinder
+ * distant angle, spot angle in radians and source radius, rect width/height, cylinder
  * radius/length, or the applicable radius for disk/sphere. Flags: bit 0
  * normalize, bit 1 color temperature enabled, bit 2 IES normalize, bit 3
  * shadows enabled. IES asset and relationship targets remain available via

@@ -70,8 +70,11 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
                    const std::vector<Texture> &textures,
                    const LightCache &lights,
                    const std::string &asset_path,
-                   lusdview::DrawScene *scene, bool flip_texture_rows) {
+                   lusdview::DrawScene *scene,
+                   GpuTextureTarget texture_target) {
   if (!scene) return false;
+  const bool raster = texture_target == GpuTextureTarget::Raster;
+  const bool flip_texture_rows = texture_target != GpuTextureTarget::NativeVulkan;
   *scene = lusdview::DrawScene{};
   const auto append_light = [&](const PreviewLight &src) {
     lusdview::DrawLightCPU dst;
@@ -102,85 +105,77 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
     dst.length = src.length;
     dst.area = src.area;
     dst.invArea = src.area > 0.0f ? 1.0f / src.area : 0.0f;
+    if (src.kind == PreviewLight::Kind::Rect ||
+        src.kind == PreviewLight::Kind::Disk ||
+        src.kind == PreviewLight::Kind::Cylinder) {
+      const Vec3 basis[] = {src.axis_u, src.axis_v, Mul(src.direction, -1.0f)};
+      for (int axis = 0; axis < 3; ++axis) {
+        dst.transform[axis * 4] = basis[axis].x;
+        dst.transform[axis * 4 + 1] = basis[axis].y;
+        dst.transform[axis * 4 + 2] = basis[axis].z;
+      }
+    }
     if (src.kind == PreviewLight::Kind::Mesh) {
       dst.geometryTriOffset = src.tri_id;
       dst.geometryTriCount = src.tri_id >= 0 ? 1 : 0;
     }
     if (src.kind == PreviewLight::Kind::Dome) {
-      dst.envmapTexture = src.texture_id;
       dst.domeCameraVisible = !src.camera_hidden;
-      // The shared raster/RT backends only light surfaces from a dome when its
-      // DrawLight carries a baked split-sum IBL. lusdrender previously passed
-      // the envmap texture but never baked it, so HDR/8-bit domes lit nothing
-      // (only the reference camera highlight was visible). Bake it here from
-      // the same latlong pixels uploaded to the GPU.
-      if (src.texture_id >= 0 &&
-          static_cast<size_t>(src.texture_id) < textures.size()) {
-        const Texture& dome = textures[static_cast<size_t>(src.texture_id)];
-        if (dome.width > 0 && dome.height > 0 && dome.channels > 0 &&
-            dome.pixels.size() >= static_cast<size_t>(dome.width) *
-                                      static_cast<size_t>(dome.height) *
-                                      static_cast<size_t>(dome.channels)) {
-          const int sw = std::min(dome.width, 1024);
-          const int sh = std::min(dome.height, 512);
-          // TexToolsBuildDomeIbl consumes scene-linear radiance; an 8-bit
-          // latlong is sRGB-encoded, so decode it before baking or the dome
-          // lights the surface roughly a stop too brightly.
-          const auto linearize = [](uint8_t byte) {
-            const float c = float(byte) / 255.0f;
-            return c <= 0.04045f ? c / 12.92f
-                                 : std::pow((c + 0.055f) / 1.055f, 2.4f);
-          };
-          std::vector<float> rgb(static_cast<size_t>(sw) * sh * 3u);
-          for (int y = 0; y < sh; ++y) {
-            const int sy = static_cast<int>(static_cast<int64_t>(y) * dome.height / sh);
-            for (int x = 0; x < sw; ++x) {
-              const int sx = static_cast<int>(static_cast<int64_t>(x) * dome.width / sw);
-              const size_t src_index =
-                  (static_cast<size_t>(sy) * dome.width + sx) *
-                  static_cast<size_t>(dome.channels);
-              const size_t dst_index = (static_cast<size_t>(y) * sw + x) * 3u;
-              const float r = linearize(dome.pixels[src_index]);
-              rgb[dst_index + 0] = r;
-              rgb[dst_index + 1] = dome.channels > 1
-                                       ? linearize(dome.pixels[src_index + 1]) : r;
-              rgb[dst_index + 2] = dome.channels > 2
-                                       ? linearize(dome.pixels[src_index + 2]) : r;
-            }
+      const EnvImage &dome = lights.dome_image;
+      if (!dome.pixels.empty()) {
+        const int width = std::min(dome.width, 1024);
+        const int height = std::min(dome.height, 512);
+        std::vector<float> rgb(static_cast<size_t>(width) * height * 3u);
+        for (int y = 0; y < height; ++y) {
+          const int sy = static_cast<int>(static_cast<int64_t>(y) * dome.height / height);
+          for (int x = 0; x < width; ++x) {
+            const int sx = static_cast<int>(static_cast<int64_t>(x) * dome.width / width);
+            const Vec3 &pixel = dome.pixels[static_cast<size_t>(sy) * dome.width + sx];
+            const size_t dst_index = (static_cast<size_t>(y) * width + x) * 3u;
+            rgb[dst_index] = pixel.x;
+            rgb[dst_index + 1] = pixel.y;
+            rgb[dst_index + 2] = pixel.z;
           }
-          lusdview::DomeIblCPU ibl;
-          if (lusdview::TexToolsBuildDomeIbl(rgb.data(), sw, sh, false, &ibl)) {
-            dst.domeTextureFormat =
-                lusdview::DrawLightCPU::DomeTextureFormat::Latlong;
-            // LIGHTUSD_DOME_IBL_DEBUG prints the baked cube means so a dim or
-            // over-bright dome can be traced to the bake rather than the
-            // split-sum shader.
-            if (std::getenv("LIGHTUSD_DOME_IBL_DEBUG")) {
-              const auto mean_of = [](const std::vector<float> &v) {
-                double sum = 0.0;
-                for (float x : v) sum += x;
-                return v.empty() ? 0.0 : sum / double(v.size());
-              };
-              std::fprintf(stderr,
-                           "dome ibl: radiance=%.4f,%.4f,%.4f irr_mean=%.4f "
-                           "spec0_mean=%.4f specN_mean=%.4f lut_mean=%.4f "
-                           "faces=%d/%d\n",
-                           double(color[0]), double(color[1]), double(color[2]),
-                           mean_of(ibl.irradiance),
-                           ibl.specLevels.empty() ? 0.0
-                                                  : mean_of(ibl.specLevels.front()),
-                           ibl.specLevels.empty() ? 0.0
-                                                  : mean_of(ibl.specLevels.back()),
-                           mean_of(ibl.brdfLut), ibl.irrFaceSize,
-                           ibl.specFaceSize);
-            }
-            dst.ibl = std::move(ibl);
+        }
+        if (lusdview::TexToolsBuildDomeIbl(rgb.data(), width, height, false, &dst.ibl)) {
+          dst.domeTextureFormat =
+              lusdview::DrawLightCPU::DomeTextureFormat::Latlong;
+          // LIGHTUSD_DOME_IBL_DEBUG prints the baked cube means so a dim or
+          // over-bright dome can be traced to the bake rather than the
+          // split-sum shader.
+          if (std::getenv("LIGHTUSD_DOME_IBL_DEBUG")) {
+            const auto mean_of = [](const std::vector<float> &v) {
+              double sum = 0.0;
+              for (float x : v) sum += x;
+              return v.empty() ? 0.0 : sum / double(v.size());
+            };
+            std::fprintf(stderr,
+                         "dome ibl: radiance=%.4f,%.4f,%.4f irr_mean=%.4f "
+                         "spec0_mean=%.4f specN_mean=%.4f lut_mean=%.4f "
+                         "faces=%d/%d\n",
+                         double(color[0]), double(color[1]), double(color[2]),
+                         mean_of(dst.ibl.irradiance),
+                         dst.ibl.specLevels.empty() ? 0.0
+                                                : mean_of(dst.ibl.specLevels.front()),
+                         dst.ibl.specLevels.empty() ? 0.0
+                                                : mean_of(dst.ibl.specLevels.back()),
+                         mean_of(dst.ibl.brdfLut), dst.ibl.irrFaceSize,
+                         dst.ibl.specFaceSize);
           }
         }
       }
       // The Vulkan descriptor path reads length as "hidden from camera" and
       // position/direction as the dome's local X/Y axes (zero = identity).
       dst.length = src.camera_hidden ? 1.0f : 0.0f;
+      // Raster IBL reads the world-space basis from the matrix, while the
+      // compact ray-tracing light descriptor also uses position/direction.
+      const Vec3 basis[] = {lights.dome_rx, lights.dome_ry, lights.dome_rz};
+      for (int col = 0; col < 3; ++col) {
+        dst.transform[4 * col] = basis[col].x;
+        dst.transform[4 * col + 1] = basis[col].y;
+        dst.transform[4 * col + 2] = basis[col].z;
+      }
+      dst.transform[15] = 1.0f;
       if (lights.dome_rotated) {
         dst.position[0] = lights.dome_rx.x; dst.position[1] = lights.dome_rx.y;
         dst.position[2] = lights.dome_rx.z;
@@ -191,10 +186,7 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
     dst.shadowEnable = src.shadow_enable;
     // angle is unused for point lights; -1 marks constant (no 1/d^2) falloff
     // for the reference camera light.
-    dst.angle = src.constant_attenuation ? -1.0f : 0.0f;
-    // Distant lights: angle == -2 tells the Vulkan descriptor path to skip the
-    // shadow ray (Storm renders without shadows by default).
-    if (src.kind == PreviewLight::Kind::Distant && !src.shadow_enable) dst.angle = -2.0f;
+    dst.angle = src.constant_attenuation ? -1.0f : src.distant_angle;
     scene->lights.push_back(std::move(dst));
   };
   for (const PreviewLight &light : lights.finite) append_light(light);
@@ -216,7 +208,7 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
     // textures to sRGB/Rec.709 on upload so hardware filtering operates in
     // the renderer's linear shading space. Ray paths retain their own color
     // management and use this function without row flipping.
-    const bool convert_color = flip_texture_rows && !src.is_ptex &&
+    const bool convert_color = raster && !src.is_ptex &&
                                !src.color_transform.bypass;
     if (convert_color) dst.srgb = true;
     dst.wrapS = src.wrap_s == WrapMode::Clamp ? 0
@@ -233,10 +225,9 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
       image->channels = 4;
       image->data.resize(size_t(width) * size_t(height) * 4u, 255u);
       for (size_t p = 0; p < size_t(width) * size_t(height); ++p) {
-        // Texture pixels are stored top-to-bottom; USD texture coordinates
-        // have their origin at the lower left. The CPU sampler flips V at
-        // lookup time. Raster GPU samplers need the rows flipped on upload;
-        // the ray-tracing samplers already invert V during lookup.
+        // USD shader UVs start at the lower left; decoded images start at the
+        // upper left. Native Vulkan flips V at lookup. The shared ray tracer
+        // and raster paths sample bottom-up GPU textures directly.
         const size_t source_pixel = flip_texture_rows ?
             (size_t(height - 1) - p / size_t(width)) * size_t(width) +
             p % size_t(width) : p;
@@ -314,7 +305,7 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
       convert_image(src.width, src.height, src.channels, src.pixels, &dst.image);
       if (convert_color) {
         converted_mips(dst.image, &dst.mipImages);
-      } else if (flip_texture_rows) {
+      } else if (raster) {
         dst.mipImages.reserve(src.mips.size());
         for (const Texture::Mip &mip : src.mips) {
           light3d::Image image;
@@ -333,7 +324,7 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
                       &out_tile.image);
         if (convert_color) {
           converted_mips(out_tile.image, &out_tile.mipImages);
-        } else if (flip_texture_rows) {
+        } else if (raster) {
           out_tile.mipImages.reserve(tile.mips.size());
           for (const Texture::Mip &mip : tile.mips) {
             light3d::Image image;
@@ -672,9 +663,9 @@ bool BuildSharedDrawScene(
     const std::vector<ResolvedMat> &materials,
     const std::vector<Texture> &textures, const LightCache &lights,
     const std::string &asset_path, lusdview::DrawScene *scene,
-    bool flip_texture_rows) {
+    GpuTextureTarget texture_target) {
   return MakeDrawScene(base_colors, geos, materials, textures, lights,
-                       asset_path, scene, flip_texture_rows);
+                       asset_path, scene, texture_target);
 }
 
 template <class Tracer>
@@ -691,7 +682,7 @@ bool RunSharedRT(const char *backend, const Options &opt,
                                       ? opt.input
                                       : opt.asset_base_dir + "/scene.usda";
   if (!BuildSharedDrawScene(base_colors, geos, materials, textures, lights,
-                            asset_scene, &scene) &&
+                            asset_scene, &scene, GpuTextureTarget::SharedRayTracer) &&
       !(geos.empty() && ellipses && !ellipses->empty())) {
     std::cerr << backend << " RT scene conversion failed.\n";
     return false;
@@ -810,6 +801,8 @@ bool RunSharedRT(const char *backend, const Options &opt,
     return false;
   }
   if (path_trace.enabled) {
+    if (!opt.linear_output.empty() &&
+        !WriteLinearPathImage(opt.linear_output, linear_rgba, w, h)) return false;
     rgba = ToneMapLinear(linear_rgba, w, h, 1.0f);
   }
   lightusd::Image image;

@@ -2943,7 +2943,8 @@ int main(int argc, char **argv) {
       // camera-light-only comparisons.
       gpu_lights = LightCache{};
       gpu_lights.finite.push_back(make_reference_camera_light());
-    } else if (opt.vulkan || opt.vulkan_raster || opt.metal_raster) {
+    } else if (opt.vulkan || opt.vulkan_raster || opt.metal_raster ||
+               opt.hip || opt.cuda) {
       if (opt.distant_solid_angle) {
         for (PreviewLight &l : gpu_lights.finite) {
           if (l.kind == PreviewLight::Kind::Distant) {
@@ -2958,8 +2959,7 @@ int main(int argc, char **argv) {
         const std::string base_dir = opt.asset_base_dir.empty()
                                          ? DirName(opt.input)
                                          : opt.asset_base_dir;
-        CollectDomeLightForGpu(stage, opt.timecode, base_dir, &gpu_lights,
-                               &gpu_textures);
+        CollectDomeLightForGpu(stage, opt.timecode, base_dir, &gpu_lights);
       }
     }
     // -referenceCameraLightAdd: the same camera light, kept IN ADDITION to the

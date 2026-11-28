@@ -62,18 +62,26 @@ select {
 .picker-status { display: flex; flex-wrap: wrap; gap: .35rem; }
 .picker-status .side { margin: 0; padding: 0 .45rem; white-space: nowrap; }
 .picker-status .lock { margin: 0; white-space: nowrap; font-size: .8rem; }
-.capture-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr)); gap: .55rem; max-height: 19rem; overflow: auto; padding: .15rem .15rem .4rem; }
-.capture-tile { display: grid; grid-template-rows: 5.2rem auto auto; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: #12151a; }
+.capture-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr)); gap: .55rem; max-height: 28rem; overflow: auto; padding: .15rem .15rem .4rem; }
+.capture-tile { display: grid; grid-template-rows: auto 1fr auto; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: #12151a; }
 .capture-tile.selected-a { border-color: var(--accent); box-shadow: 0 0 0 1px #bcec7970; }
 .capture-tile.selected-b { border-color: var(--candidate); box-shadow: 0 0 0 1px #9ac7ff70; }
-.capture-thumb { display: grid; place-items: center; overflow: hidden; background: #0b0d10; }
-.capture-thumb img { width: 100%; height: 100%; object-fit: contain; }
+.capture-thumb { position: relative; aspect-ratio: 1; overflow: hidden; background: #0b0d10; }
+.capture-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .capture-thumb .shaded-thumb { background: #000; }
 .capture-thumb .empty { padding: .3rem; font-size: .75rem; }
 .capture-info { min-width: 0; padding: .38rem .45rem .25rem; }
+.capture-heading { display: flex; align-items: center; gap: .3rem; }
 .capture-info strong, .capture-info span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .capture-info strong { font-size: .84rem; }
 .capture-info span { color: var(--muted); font-size: .74rem; }
+.capture-information { flex: none; display: grid; place-items: center; width: 1.5rem; height: 1.5rem; padding: 0; line-height: 1; color: var(--candidate); }
+#capture-dialog {
+  width: min(34rem, calc(100% - 2rem)); padding: 1rem; border: 1px solid var(--line);
+  border-radius: 12px; background: var(--surface); color: inherit; overflow-wrap: anywhere;
+}
+#capture-dialog::backdrop { background: #080a0dcc; }
+#capture-dialog header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-bottom: .7rem; }
 .capture-actions { display: grid; grid-template-columns: 1fr 1fr; gap: .3rem; padding: 0 .4rem .4rem; }
 .capture-actions button { padding: .2rem; font-size: .75rem; }
 .capture-actions [aria-pressed="true"][data-side="left"] { color: #1b2410; background: var(--accent); border-color: var(--accent); }
@@ -99,8 +107,16 @@ h2 { margin: 0; font-size: 1.12rem; letter-spacing: -.015em; }
 figure { width: 100%; margin: 0; min-width: 0; }
 figcaption { padding: .48rem .2rem 0; color: var(--muted); overflow-wrap: anywhere; font-size: .875rem; }
 .frame { position: relative; display: grid; overflow: hidden; border-radius: 6px; background: repeating-conic-gradient(#262932 0 25%, #1c1f27 0 50%) 0 0 / 18px 18px; }
-.frame canvas, .frame img { grid-area: 1 / 1; width: 100%; height: auto; display: block; }
-.frame.wiping canvas { background: inherit; }
+.frame[data-image-aspect] { width: 100%; margin-inline: auto; }
+.frame.region-cropped { max-width: min(100%, calc(70vh * var(--frame-aspect))); }
+.frame .image-plane { position: absolute; inset: 0; overflow: hidden; }
+.frame canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; transform-origin: top left; }
+.frame.magnified canvas { image-rendering: pixelated; }
+.stage.pannable .frame { cursor: grab; }
+.stage.panning .frame { cursor: grabbing; touch-action: none; user-select: none; }
+.stage.selecting-region .frame, .stage.selecting-region .frame :is(.wipe-marker, .wipe-knob) { cursor: crosshair; touch-action: none; }
+.region-outline { position: absolute; z-index: 2; border: 1px solid #fff; box-shadow: 0 0 0 1px #13171e; background: #a6cfff24; pointer-events: none; }
+.frame.wiping .image-plane { background: inherit; }
 .wipe-marker, .wipe-knob { touch-action: none; cursor: ew-resize; }
 .wipe-marker { position: absolute; height: 1rem; }
 .wipe-marker::before { content: ""; position: absolute; inset: calc(50% - 1px) 0 auto; height: 2px; background: #fff; box-shadow: 0 0 5px #000; }

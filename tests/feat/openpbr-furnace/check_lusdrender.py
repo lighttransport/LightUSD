@@ -23,6 +23,7 @@ REPO = HERE.parents[2]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO / "tools" / "render_compare"))
 
+from verify import NATIVE_TRANSMISSION_GROUPS, check_native_transmission
 import furnace_metrics as metrics  # noqa: E402
 import render_compare_mcp as compare  # noqa: E402
 
@@ -115,13 +116,14 @@ def main() -> int:
     failures: list[str] = []
     gpu_available = True
     for key, entry in scenes.items():
-        if entry["tier"] != "strict" and not args.all:
+        native_control = entry["group"] in NATIVE_TRANSMISSION_GROUPS
+        if entry["tier"] != "strict" and not (args.all or native_control):
             continue
         scene = suite / key
         if not scene.is_file():
             failures.append(f"{key}: scene file is missing (run generate_scenes.py)")
             continue
-        for backend in BACKENDS:
+        for backend in (("vkraster",) if native_control else BACKENDS):
             capture, error = render(
                 server, scene, backend, args.width, args.height, args.samples,
                 entry.get("light", {}).get("mode") == "distant")
@@ -148,6 +150,10 @@ def main() -> int:
         if values["background_max"] > 2.0:
             failures.append(f"{label}: dome painted the background "
                             f"(max {values['background_max']:.1f} sRGB)")
+        if (backend == "cpu" and entry["group"] == "coat" and
+                entry["case"] == "base" and values["limb_ratio"] < 1.025):
+            failures.append(f"{label}: missing grazing coat reflection "
+                            f"(limb/inner {values['limb_ratio']:.4f} < 1.025)")
         expect = entry.get("expect")
         if expect:
             if "mean_linear" in expect:
@@ -214,6 +220,14 @@ def main() -> int:
         if mae > limit:
             failures.append(f"{entry['group']}/{entry['case']}: CPU/raster MAE "
                             f"{mae:.3f} > {limit:.1f}")
+
+    native_controls = {
+        (key, "lusdrender", None, backend, "native"):
+        {"metrics": metrics.image_metrics(rgb, masks), "rgb": rgb}
+        for (key, backend), (_, rgb) in captured.items()
+        if scenes[key]["group"] in NATIVE_TRANSMISSION_GROUPS
+    }
+    check_native_transmission(native_controls, disk, failures)
 
     print(f"checked {checked} captures, {len(failures)} failure(s); "
           f"artifacts: {artifacts}")

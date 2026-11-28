@@ -7,6 +7,7 @@ import json
 import math
 import os
 import platform
+import subprocess
 from pathlib import Path
 import sys
 import time
@@ -15,6 +16,14 @@ import uuid
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import render_compare_mcp as compare  # noqa: E402
+
+
+def git_revision(path):
+    try:
+        return subprocess.check_output(['git', '-C', str(path), 'rev-parse', 'HEAD'],
+                                       text=True, stderr=subprocess.DEVNULL).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
 
 
 FRAME_LABELS = ("default/rest", "start", "end", "middle", "1/4", "3/4")
@@ -355,12 +364,15 @@ def main():
                         default=Path(os.environ.get(
                             "USD_ASSETS_ROOT",
                             os.environ.get("LIGHTUSD_COMPARE_ASSETS",
-                                           "/path/to/usd-wg-assets"))))
+                                           str(HERE.parents[1] / "usd-wg/assets")))))
     parser.add_argument("--openusd-release", type=Path,
-                        default=Path("/mnt/data/work/OpenUSD/v26.11"))
+                        default=os.environ.get("OPENUSD_RELEASE_ROOT"))
     parser.add_argument("--openusd-dev", type=Path,
-                        default=Path("/mnt/data/work/OpenUSD/dev"))
+                        default=os.environ.get("OPENUSD_DEV_ROOT"))
     parser.add_argument("--lusdrender", type=Path, required=True)
+    parser.add_argument("--lusdview", type=Path, help="include headless Vulkan raster captures")
+    parser.add_argument("--raster-transmission-modes", default="native",
+                        help="comma-separated native and/or storm-opacity modes")
     parser.add_argument("--artifacts", type=Path, required=True)
     parser.add_argument("--width", type=int, default=640)
     parser.add_argument("--fit-scale", type=float, default=0.4,
@@ -438,6 +450,9 @@ def main():
     if args.skip_openusd:
         openusd_apps = []
         openusd_profiles = []
+    missing_profiles = [name for name in openusd_profiles if not known_profiles[name]]
+    if missing_profiles:
+        parser.error(f"configure an OpenUSD root for profile: {missing_profiles[0]}")
     root = args.assets_root.expanduser().resolve(strict=True)
     scene_root = root / "test_assets"
     if not scene_root.is_dir():
@@ -477,7 +492,13 @@ def main():
     if not backends or any(value not in compare.BACKENDS["lusdrender"] for value in backends):
         parser.error("--lightusd-backends must contain lusdrender backends")
 
-    server = compare.CaptureServer({"lusdrender": binary}, artifacts, args.timeout, profiles)
+    modes = list(dict.fromkeys(args.raster_transmission_modes.split(",")))
+    if any(mode not in ("native", "storm-opacity") for mode in modes):
+        parser.error("--raster-transmission-modes must contain native and/or storm-opacity")
+    binaries = {"lusdrender": binary}
+    if args.lusdview is not None:
+        binaries["lusdview"] = args.lusdview.expanduser().resolve(strict=True)
+    server = compare.CaptureServer(binaries, artifacts, args.timeout, profiles)
     if args.selected_scenes is None:
         selected_scenes = [scene for scene in definition["scenes"]
                            if scene not in PROTECTED_LEAN_SCENES]
@@ -500,6 +521,9 @@ def main():
             previous = None
     results = {
         "name": definition["name"],
+        "asset_revision": git_revision(root),
+        "comparison_tools_revision": git_revision(HERE.parents[1]),
+        "lightusd_revision": git_revision(Path(os.environ.get("LIGHTUSD_ROOT", HERE.parents[1]))),
         "platform": "Linux",
         "assets_root": str(root),
         "profiles": list(profiles),
@@ -519,6 +543,10 @@ def main():
             "usdrecord": "surfaceless EGL with the default OpenGL driver",
         }),
         "lightusd_backends": backends,
+        "lightusd_viewer": args.lusdview is not None,
+        "raster_transmission_modes": modes,
+        "requested_scenes": selected_scenes,
+        "openusd_apps": openusd_apps,
         "excluded_protected_scenes": sorted(set(definition["scenes"]) & PROTECTED_LEAN_SCENES),
         "width": args.width,
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -611,7 +639,10 @@ def main():
         for frame in frames:
             frame_entry = {**frame, "captures": [], "errors": []}
             lightusd_captures = set()
-            capture_width, capture_height = args.width, round(args.width * 0.75)
+            # An authored chart can specify its camera aspect for LightUSD-only
+            # runs. When usdrecord is available, its actual size takes precedence.
+            capture_width = args.width
+            capture_height = round(args.width / scene_options.get("camera_aspect", 4 / 3))
             # With --skip-openusd there are no profiles, but the LightUSD
             # captures still need one pass.
             for profile in (list(profiles) or [None]):
@@ -650,10 +681,20 @@ def main():
                     except Exception as error:
                         frame_entry["errors"].append(f"{profile}/usdview/{args.usdview_backend}: {error}")
                         print(f"FAIL {frame['label']} {profile}/usdview/{args.usdview_backend} {relative}: {error}", flush=True)
-                for backend in backends:
+                lightusd_variants = [
+                    ("lusdrender", backend, mode, subsurface)
+                    for backend in backends
+                    for mode in (modes if backend == "vkraster" else [None])
+                    for subsurface in (scene_options.get("cpu_subsurface_modes", [None])
+                                       if backend == "cpu" else [None])
+                ]
+                if args.lusdview is not None:
+                    lightusd_variants.extend(("lusdview", "vk", mode, None) for mode in modes)
+                for app, backend, transmission_mode, cpu_subsurface in lightusd_variants:
+                    variant = transmission_mode or cpu_subsurface or "default"
                     # OpenUSD profiles can derive different heights from the
                     # same camera. Render LightUSD once per distinct size.
-                    capture_key = (backend, capture_width, capture_height)
+                    capture_key = (app, backend, variant, capture_width, capture_height)
                     if capture_key in lightusd_captures:
                         continue
                     cpu_smooth = scene_options.get("smooth")
@@ -666,46 +707,64 @@ def main():
                         # interpolation instead of the default flat control.
                         cpu_smooth = True
                     try:
-                        capture = server.capture({**shared, "width": capture_width,
-                            "height": capture_height, "app": "lusdrender", "backend": backend,
-                            "autoframe": False, "fit_scale": None,
-                            **({"openusd_primitive_tessellation": True}
-                               if scene_options.get("openusd_primitive_tessellation") else {}),
-                            **({"smooth": cpu_smooth}
-                               if cpu_smooth is not None and backend == "cpu" else {}),
-                            **({"no_shadows": True}
-                               if scene_options.get("no_shadows") and backend == "cpu" else {}),
-                            **({"samples": scene_options["samples"]}
-                               if "samples" in scene_options and backend == "cpu" else {}),
-                            **({"material_shading": scene_options["material_shading"]}
-                               if "material_shading" in scene_options and backend == "cpu" else {}),
-                            **({"path_trace_max_depth": scene_options["path_trace_max_depth"]}
-                               if "path_trace_max_depth" in scene_options and backend == "cpu" else {}),
-                            **({"raster_transparency": scene_options.get(
-                                   "raster_transparency", "sorted")}
-                               if backend == "vkraster" else {}),
-                            **({"ambient": scene_options.get("ambient", USDRECORD_SCENE_AMBIENT)}
-                               if backend in ("cpu", "vkraster")
-                               and ("ambient" in scene_options or reference_camera_light
-                                    or scene_options.get("reference_camera_light_add")) else {}),
-                            **({"reference_camera_light": True}
-                               if reference_camera_light
-                               and backend in ("cpu", "vk", "vkr", "vkraster", "hip", "metal") else {}),
-                            **({"reference_camera_light_add": True}
-                               if not reference_camera_light and scene_options.get("reference_camera_light_add")
-                               and backend in ("cpu", "vkr", "vkraster") else {}),
-                            **({"exposure_stops": scene_options["exposure_stops"]}
-                               if "exposure_stops" in scene_options
-                               and backend == "vkraster" else {}),
-                            **({"distant_solid_angle": True} if scene_options.get("distant_solid_angle")
-                               and backend in ("cpu", "vk", "vkr", "vkraster", "metal") else {}),
-                            **({"display_transform": "srgb"} if backend == "cpu" else {})})
+                        raster_options = {}
+                        if transmission_mode is not None:
+                            raster_options = {
+                                "raster_transmission": transmission_mode,
+                                "raster_transparency": scene_options.get("raster_transparency", "sorted"),
+                            }
+                        if app == "lusdview":
+                            view_options = dict(shared)
+                            if view_options.get("dome_light_visible") is not False:
+                                view_options.pop("background", None)
+                            view_options.pop("complexity", None)
+                            capture = server.capture({**view_options, **raster_options,
+                                "width": capture_width, "height": capture_height,
+                                "app": app, "backend": backend})
+                        else:
+                            capture = server.capture({**shared, **raster_options, "width": capture_width,
+                                "height": capture_height, "app": "lusdrender", "backend": backend,
+                                "autoframe": False, "fit_scale": None,
+                                **({"cpu_subsurface": cpu_subsurface} if cpu_subsurface else {}),
+                                **({"subsurface_seed": scene_options.get("subsurface_seed", 1)}
+                                   if cpu_subsurface == "random-walk" else {}),
+                                **({"openusd_primitive_tessellation": True}
+                                   if scene_options.get("openusd_primitive_tessellation") else {}),
+                                **({"smooth": cpu_smooth}
+                                   if cpu_smooth is not None and backend == "cpu" else {}),
+                                **({"no_shadows": True}
+                                   if scene_options.get("no_shadows") and backend == "cpu" else {}),
+                                **({"samples": scene_options["samples"]}
+                                   if "samples" in scene_options and backend == "cpu" else {}),
+                                **({"material_shading": scene_options["material_shading"]}
+                                   if "material_shading" in scene_options and backend == "cpu" else {}),
+                                **({"path_trace_max_depth": scene_options["path_trace_max_depth"]}
+                                   if "path_trace_max_depth" in scene_options and backend == "cpu" else {}),
+                                **({"ambient": scene_options.get("ambient", USDRECORD_SCENE_AMBIENT)}
+                                   if backend in ("cpu", "vkraster")
+                                   and ("ambient" in scene_options or reference_camera_light
+                                        or scene_options.get("reference_camera_light_add")) else {}),
+                                **({"reference_camera_light": True}
+                                   if reference_camera_light
+                                   and backend in ("cpu", "vk", "vkr", "vkraster", "hip", "metal") else {}),
+                                **({"reference_camera_light_add": True}
+                                   if not reference_camera_light and scene_options.get("reference_camera_light_add")
+                                   and backend in ("cpu", "vkr", "vkraster") else {}),
+                                **({"exposure_stops": scene_options["exposure_stops"]}
+                                   if "exposure_stops" in scene_options
+                                   and backend == "vkraster" else {}),
+                                **({"distant_solid_angle": True} if scene_options.get("distant_solid_angle")
+                                   and backend in ("cpu", "vk", "vkr", "vkraster", "metal") else {}),
+                                **({"display_transform": "srgb"} if backend == "cpu" else {})})
+                        if expected_gpu and backend != "cpu" and (
+                                expected_gpu.casefold() not in (capture.get("adapter") or "").casefold()):
+                            raise ValueError(f"expected GPU {expected_gpu}, got {capture.get('adapter')}")
                         frame_entry["captures"].append(capture["id"])
                         lightusd_captures.add(capture_key)
-                        print(f"OK {frame['label']} lusdrender/{backend} {relative} {capture['id']}", flush=True)
+                        print(f"OK {frame['label']} {app}/{backend}/{variant} {relative} {capture['id']}", flush=True)
                     except Exception as error:
-                        frame_entry["errors"].append(f"lusdrender/{backend}: {error}")
-                        print(f"FAIL {frame['label']} lusdrender/{backend} {relative}: {error}", flush=True)
+                        frame_entry["errors"].append(f"{app}/{backend}/{variant}: {error}")
+                        print(f"FAIL {frame['label']} {app}/{backend}/{variant} {relative}: {error}", flush=True)
             entry["frames"].append(frame_entry)
             entry["captures"].extend(frame_entry["captures"])
             entry["errors"].extend(frame_entry["errors"])
