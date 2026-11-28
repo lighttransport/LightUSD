@@ -38,6 +38,13 @@ still open. The work is **not ready to merge** yet.
   factory excludes render/flatten kinds via `LIGHTUSD_WASM_CORE_ONLY`;
   `lightusd.js` exports no `_lightusd_wasm_render_*` / `_flatten_*` symbols
   (tydra exports all of them).
+- **Further TU splits**: `render-api.js` split into `render-api.js` +
+  `render-api-core.js` at a boundary with a single shared decoder;
+  `LightUSDLoaderUtils.js` now delegates its texture manager to
+  `LightUSDLoaderTextureManager.js`; `LightUSDMaterialX.js` exports its
+  self-contained node-graph optimizer from `LightUSDMaterialXOptimizer.js`;
+  `binding-core.cc` split into a converter/factory TU plus
+  `binding-core-flatten.{hh,cc}` (Tydra-only).
 - **CMake**: `web/cmake/LightUSDWasm.cmake` helper with `EXCLUDE_FROM_ALL`,
   shared binding source lists for core and tydra, and correct `LINK_DEPENDS`
   for every post-JS file.

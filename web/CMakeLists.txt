@@ -326,6 +326,7 @@ binding-udim.cc binding-core-udim.cc
     binding-core-render-material.cc
     binding-core-render-merge.cc
     binding-core-render-material-output.cc
+    binding-core-flatten.cc
     binding-core-api-render.cc)
 
   # Render/flatten C exports live only in the Tydra feature; core keeps the
@@ -502,7 +503,7 @@ binding-udim.cc binding-core-udim.cc
   # post-JS bridge. Derive their flags once so a later API split cannot leave
   # a core-only file behind and break every feature module.
   set(LIGHTUSD_FEATURE_EMCC_LINK_FLAGS "${LIGHTUSD_CORE_EMCC_LINK_FLAGS}")
-  foreach(core_only_api core-api render-api render-delegate image-api)
+  foreach(core_only_api core-api render-api render-api-core render-delegate image-api)
     string(REPLACE " --post-js \"${PROJECT_SOURCE_DIR}/${core_only_api}.js\"" ""
       LIGHTUSD_FEATURE_EMCC_LINK_FLAGS "${LIGHTUSD_FEATURE_EMCC_LINK_FLAGS}")
   endforeach()
@@ -553,15 +554,15 @@ binding-udim.cc binding-core-udim.cc
   string(REPLACE " --post-js \"${PROJECT_SOURCE_DIR}/render-delegate.js\"" ""
     TYDRA_LINK_FLAGS "${TYDRA_LINK_FLAGS}")
   string(APPEND TYDRA_LINK_FLAGS
-    " --post-js \"${PROJECT_SOURCE_DIR}/render-api.js\" --post-js \"${PROJECT_SOURCE_DIR}/tydra-api.js\"")
+    " --post-js \"${PROJECT_SOURCE_DIR}/render-api.js\" --post-js \"${PROJECT_SOURCE_DIR}/render-api-core.js\" --post-js \"${PROJECT_SOURCE_DIR}/tydra-api.js\"")
   set_target_properties(lightusd_tydra_wasm PROPERTIES
     OUTPUT_NAME ${TYDRA_OUTPUT} SUFFIX ".js"
     RUNTIME_OUTPUT_DIRECTORY ${OUTPUT_WASM_DIR}
     LINK_FLAGS "${TYDRA_LINK_FLAGS}")
   set_property(TARGET lightusd_tydra_wasm APPEND PROPERTY LINK_DEPENDS
     "${PROJECT_SOURCE_DIR}/feature-runtime.js" "${PROJECT_SOURCE_DIR}/core-api.js"
-    "${PROJECT_SOURCE_DIR}/render-api.js" "${PROJECT_SOURCE_DIR}/image-api.js"
-    "${PROJECT_SOURCE_DIR}/tydra-api.js")
+    "${PROJECT_SOURCE_DIR}/render-api.js" "${PROJECT_SOURCE_DIR}/render-api-core.js"
+    "${PROJECT_SOURCE_DIR}/image-api.js" "${PROJECT_SOURCE_DIR}/tydra-api.js")
   if(TARGET lightusd_exr_wasm)
     string(REPLACE "validator" "exr" EXR_OUTPUT "${VALIDATOR_OUTPUT}")
     set(EXR_LINK_FLAGS "${LIGHTUSD_FEATURE_EMCC_LINK_FLAGS}")
