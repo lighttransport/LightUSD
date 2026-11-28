@@ -2084,7 +2084,7 @@ if(LIGHTUSD_BUILD_TESTS)
     if(DEFINED ENV{USD_WG_ASSETS_DIR})
         set(CORE_CORPUS_ASSETS_DIR "$ENV{USD_WG_ASSETS_DIR}")
     else()
-        set(CORE_CORPUS_ASSETS_DIR "/path/to/usd-wg-assets")
+        set(CORE_CORPUS_ASSETS_DIR "")
     endif()
     if(LIGHTUSD_CORE_NODE_EXECUTABLE AND EXISTS "${CORE_CORPUS_ASSETS_DIR}")
         add_test(
