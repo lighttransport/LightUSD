@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { weldMeshGeometry } from './src/mjcf-mesh-weld.js';
@@ -5593,6 +5594,67 @@ setupDragAndDrop();
 if (!document.body.hasAttribute('data-menagerie')) setupURLAutoload();
 animate();
 
+let menagerieGizmo = null;
+function setupMenagerieGizmo(onPose, onBase) {
+  const overlay = document.createElement('div');
+  overlay.style.cssText = 'position:fixed;inset:0 auto 0 0;width:50%;z-index:2;touch-action:none;display:none';
+  document.body.appendChild(overlay);
+  const target = new THREE.Object3D();
+  sourceView.scene.add(target);
+  const gizmo = new TransformControls(camera, overlay);
+  sourceView.scene.add(gizmo.getHelper());
+  gizmo.attach(target);
+  gizmo.enabled = false;
+  gizmo.getHelper().visible = false;
+  let mode = 'off';
+  const position = object => object.getWorldPosition(new THREE.Vector3());
+  gizmo.addEventListener('objectChange', () => {
+    if (mode === 'base') {
+      robotGroup.position.copy(target.position);
+      usdGroup.position.copy(target.position);
+      onBase?.(target.position.toArray());
+      return;
+    }
+    const hand = state.robot?.links?.hand;
+    if (!hand) return;
+    const names = Object.keys(state.joints).filter(name => /^joint[1-7]$/.test(name)).reverse();
+    // Damped finite-difference coordinate descent, limited to Panda's arm.
+    for (let iteration = 0; iteration < 12; iteration++) {
+      for (const name of names) {
+        const joint = state.joints[name];
+        const current = state.jointValues[name] ?? 0;
+        const [min, max] = jointLimits(joint);
+        sourceView.scene.updateMatrixWorld(true);
+        const before = position(hand);
+        setJointValue(name, current + 0.002);
+        sourceView.scene.updateMatrixWorld(true);
+        const derivative = position(hand).sub(before).multiplyScalar(500);
+        const delta = target.position.clone().sub(before).dot(derivative) / (derivative.lengthSq() + 0.01);
+        setJointValue(name, THREE.MathUtils.clamp(current + THREE.MathUtils.clamp(delta, -0.2, 0.2), min, max));
+      }
+    }
+    onPose({...state.jointValues});
+  });
+  menagerieGizmo = {
+    moveBy(delta) { target.position.add(new THREE.Vector3(...delta)); gizmo.dispatchEvent({type:'objectChange'}); },
+    target() { return target.position.toArray(); },
+    hand() { sourceView.scene.updateMatrixWorld(true); return state.robot?.links?.hand ? position(state.robot.links.hand).toArray() : []; },
+    resetBase() { robotGroup.position.set(0, 0, 0); usdGroup.position.set(0, 0, 0); },
+    setMode(next) {
+      mode = next;
+      overlay.style.display = next === 'off' ? 'none' : 'block';
+      gizmo.enabled = next !== 'off';
+      gizmo.getHelper().visible = next !== 'off';
+      if (next === 'base') target.position.copy(robotGroup.position);
+      else if (next === 'ik' && state.robot?.links?.hand) {
+        sourceView.scene.updateMatrixWorld(true);
+        target.position.copy(position(state.robot.links.hand));
+      }
+    }
+  };
+  return menagerieGizmo;
+}
+
 // The Menagerie page reuses the converter and articulated preview without
 // changing the standalone converter's default input or interaction behavior.
 export const menagerieViewer = {
@@ -5602,6 +5664,7 @@ export const menagerieViewer = {
     await convertSourceToUSD('usdc');
   },
   jointNames() { return Object.keys(state.joints); },
+  setupGizmo: setupMenagerieGizmo,
   setJointValue,
   status: setStatus,
 };

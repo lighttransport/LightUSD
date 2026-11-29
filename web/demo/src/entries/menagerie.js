@@ -76,7 +76,9 @@ function makeSimulation(mj, files, model) {
     options.delete();
     if (!(timestep > 0)) { data.delete(); mjModel.delete(); throw new Error('Invalid MuJoCo timestep.'); }
     mj.mj_forward(mjModel, data);
-    return { mj, model: mjModel, data, joints, timestep };
+    const baseId = mj.mj_name2id(mjModel, mj.mjtObj.mjOBJ_BODY.value, 'link0');
+    const baseOffset = baseId >= 0 ? Array.from(mjModel.body_pos.slice(baseId * 3, baseId * 3 + 3)) : null;
+    return { mj, model: mjModel, data, joints, timestep, baseId, baseOffset };
   });
 }
 function applyPose() {
@@ -85,9 +87,10 @@ function applyPose() {
 }
 async function load() {
   if (busy) return;
-  busy = true; running = false; $('menagerie-load').disabled = true; $('menagerie-play').disabled = true; $('menagerie-reset').disabled = true;
+  busy = true; running = false; $('menagerie-mode').disabled = true; $('menagerie-load').disabled = true; $('menagerie-play').disabled = true; $('menagerie-reset').disabled = true;
   disposeSimulation();
   try {
+    $('menagerie-mode').value = 'off'; gizmo.setMode('off'); gizmo.resetBase();
     const model = models[$('menagerie-model').value];
     viewer.status('Fetching Menagerie model and initializing MuJoCo…');
     const [files, mj] = await Promise.all([downloadModel(model), getMuJoCo()]);
@@ -97,12 +100,31 @@ async function load() {
     viewer.status('Compiling the MuJoCo simulation…');
     simulation = await makeSimulation(mj, files, model);
     applyPose(); accumulator = 0; lastFrame = 0; running = true;
-    $('menagerie-play').textContent = 'Pause simulation'; $('menagerie-play').disabled = false; $('menagerie-reset').disabled = false;
+    $('menagerie-mode').disabled = false; $('menagerie-play').textContent = 'Pause simulation'; $('menagerie-play').disabled = false; $('menagerie-reset').disabled = false;
     viewer.status(`Simulating ${model.xml} · ${simulation.joints.length} joints · MJCF and converted USD`);
   } catch (error) {
     console.error(error); viewer.status(`Menagerie load failed: ${error.message}`);
   } finally { busy = false; $('menagerie-load').disabled = false; }
 }
+const gizmo = viewer.setupGizmo(values => {
+  if (!simulation) return;
+  running = false;
+  $('menagerie-play').textContent = 'Play simulation';
+  for (const [name, address] of simulation.joints) if (Number.isFinite(values[name])) simulation.data.qpos[address] = values[name];
+  simulation.data.qvel.fill(0);
+  simulation.mj.mj_forward(simulation.model, simulation.data);
+}, position => {
+  if (!simulation || simulation.baseId < 0) return;
+  const offset = simulation.baseId * 3, base = simulation.baseOffset;
+  // The preview is Y-up; MuJoCo's authored model is Z-up.
+  simulation.model.body_pos.set([base[0] + position[0], base[1] - position[2], base[2] + position[1]], offset);
+  simulation.mj.mj_forward(simulation.model, simulation.data);
+});
+$('menagerie-mode').onchange = event => {
+  gizmo.setMode(event.target.value);
+  if (event.target.value !== 'off') { running = false; $('menagerie-play').textContent = 'Play simulation'; viewer.status(event.target.value === 'ik' ? 'Drag the arrows in the left view to move the IK target.' : 'Drag the arrows in the left view to move the robot base.'); } else if (simulation) viewer.status('Orbit mode. Drag to rotate the view.');
+};
+window.__menagerieControls = { moveBy: delta => gizmo.moveBy(delta), hand: () => gizmo.hand(), target: () => gizmo.target(), qpos: () => simulation ? Array.from(simulation.data.qpos) : [], base: () => simulation?.baseId >= 0 ? Array.from(simulation.model.body_pos.slice(simulation.baseId * 3, simulation.baseId * 3 + 3)) : [] };
 $('menagerie-load').onclick = load;
 $('menagerie-play').onclick = () => { running = !running; lastFrame = 0; $('menagerie-play').textContent = running ? 'Pause simulation' : 'Play simulation'; };
 $('menagerie-reset').onclick = () => { if (!simulation) return; simulation.mj.mj_resetData(simulation.model, simulation.data); simulation.mj.mj_forward(simulation.model, simulation.data); accumulator = 0; $('simulation-time').textContent = '0.00 s'; applyPose(); };

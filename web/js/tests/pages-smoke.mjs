@@ -54,6 +54,8 @@ try {
   assert.equal(await page.$eval('a.button', e => e.getAttribute('href')), './demos/');
   await page.goto(`${base}demos/`, {waitUntil:'networkidle2'});
   assert.equal(await page.$$eval('.demo-card', cards => cards.length), 5);
+  assert.deepEqual(await page.$$eval('.demo-card a.demo-link', links => links.map(link => link.getAttribute('href'))), ['./usd-viewer.html', './usd-assets.html', './menagerie.html', './openchess.html', './validation.html']);
+  assert.match(await page.$$eval('.demo-card', cards => cards[3].textContent), /26 MB/);
   for (const href of ['usd-viewer.html', 'usd-assets.html', 'openchess.html', 'validation.html', 'menagerie.html']) {
     assert.ok(await page.$(`a[href$="${href}"]`), href);
   }
@@ -81,6 +83,8 @@ try {
   assert.doesNotMatch(await page.$eval('#details', e => e.textContent), /^0 meshes/);
   await page.waitForFunction(() => document.querySelector('#progress')?.hidden, {timeout:90000});
   assert.doesNotMatch(await page.$eval('#status', e => e.textContent), /Missing assets|texture\(s\) failed/i);
+  assert.ok(Number(await page.$eval('#demo-root', e => e.dataset.pieceMaterials)) > 0, 'OpenChess pieces must receive materials');
+  assert.ok(Number(await page.$eval('#demo-root', e => e.dataset.texturedPieceMaterials)) > 0, 'OpenChess pieces must receive textures');
   await page.goto(`${base}demos/menagerie.html`, {waitUntil:'domcontentloaded'});
   await page.waitForFunction(() => /^(Simulating|Menagerie load failed)/.test(document.querySelector('#status')?.textContent || ''), {timeout:240000});
   const status = await page.$eval('#status', e => e.textContent);
@@ -90,6 +94,13 @@ try {
   await page.click('#menagerie-play');
   assert.equal(await page.$eval('#menagerie-play', e => e.textContent), 'Play simulation');
   await page.click('#menagerie-reset');
+  await page.select('#menagerie-mode', 'ik');
+  assert.equal(await page.$eval('#menagerie-mode', e => e.value), 'ik');
+  assert.ok(await page.evaluate(() => { const c = window.__menagerieControls, before = c.qpos(); c.moveBy([0.04, 0, 0]); const distance = Math.hypot(...c.target().map((v, i) => v - c.hand()[i])); return distance < 0.04 && c.qpos().some((v, i) => Math.abs(v - before[i]) > 1e-5); }), 'IK should move the hand towards its target and update MuJoCo coordinates');
+  await page.select('#menagerie-mode', 'base');
+  assert.equal(await page.$eval('#menagerie-mode', e => e.value), 'base');
+  assert.ok(await page.evaluate(() => { const before = window.__menagerieControls.base(); window.__menagerieControls.moveBy([0.1, 0, 0]); return Math.abs(window.__menagerieControls.base()[0] - before[0] - 0.1) < 1e-5; }), 'base gizmo should update the MuJoCo body position');
+  await page.select('#menagerie-mode', 'off');
   rejectMenagerie = true;
   await page.$eval('#menagerie-load', e => e.click());
   await page.waitForFunction(() => document.querySelector('#status')?.textContent.startsWith('Menagerie load failed:'), {timeout:30000});

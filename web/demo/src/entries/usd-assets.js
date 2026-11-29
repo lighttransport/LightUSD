@@ -13,6 +13,7 @@ import { buildCoreScene } from '../core-scene.js';
 import { disposeSceneResources } from '../scene-disposal.js';
 import { AssetBudget, FileAssetResolver, HttpAssetResolver, chooseRootFile, composeLayer, MAX_ASSET_BYTES } from '../online-usd-viewer.js';
 import { catalog, verifiedStages, sourceUrl, sourcePage } from '../usd-assets-source.js';
+import { applyOpenChessPieceMaterials } from '../openchess-piece-materials.js';
 
 const local = __LIGHTUSD_ASSETS_LOCAL__;
 const root = document.getElementById('demo-root');
@@ -113,7 +114,7 @@ async function load(bytes, filename, resolver, budget, asset, token, timings) {
   const instance = await ensureLoader();
   const missing = [];
   const next = await composeLayer({loader:instance, bytes, filename, resolver,
-    renderOptions: {materialDedup: false, cacheMaterials: true, dedupGeometry: false, batchNodes: true, scopeMeshCopies: true}, onProgress: info => progress(info, token), onStatus: message => { progress({message}, token); if (message.startsWith('Asset missing (skipped):')) missing.push(message.slice('Asset missing (skipped):'.length).trim()); if (token === generation) status(message); }});
+    renderOptions: {materialDedup: false, cacheMaterials: true, dedupGeometry: false, batchNodes: !root.dataset.openchess, scopeMeshCopies: true}, onProgress: info => progress(info, token), onStatus: message => { progress({message}, token); if (message.startsWith('Asset missing (skipped):')) missing.push(message.slice('Asset missing (skipped):'.length).trim()); if (token === generation) status(message); }});
   if (token !== generation) { next.layer?.delete?.(); return; }
   status(`Building ${filename}…`);
   let built;
@@ -131,6 +132,13 @@ async function load(bytes, filename, resolver, budget, asset, token, timings) {
     built.textureReady.then(() => next.layer?.delete?.(), () => next.layer?.delete?.());
     return;
   }
+  if (root.dataset.openchess && asset?.path === 'full_assets/OpenChessSet/chess_set.usda') {
+    await built.textureReady;
+    const pieces = await applyOpenChessPieceMaterials(built.node, resolver, local);
+    root.dataset.pieceMaterials = String(pieces.meshes);
+    root.dataset.texturedPieceMaterials = String(pieces.texturedMaterials);
+  }
+  if (token !== generation) { built.textureManager?.abort?.(); built.textureManager?.reset?.(); disposeSceneResources(built.node); built.textureReady.then(() => next.layer?.delete?.(), () => next.layer?.delete?.()); return; }
   clear(); next.textureReady = built.textureReady; record = next; textureManager = built.textureManager;
   const metadata = getUSDSceneMetadata(next.layer);
   world.rotation.set(metadata.fileUpAxis === 'Z' ? -Math.PI / 2 : 0, 0, 0); world.add(built.node); world.updateMatrixWorld(true);

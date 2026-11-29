@@ -4,12 +4,12 @@ function escapeHTML(v) {
   return String(v).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
-const curatedIds = new Set(['usd-viewer', 'usd-assets', 'materialx-openchess', 'validation', 'usd-physics']);
+const curatedIds = ['usd-viewer', 'usd-assets', 'usd-physics', 'materialx-openchess', 'validation'];
 const overrides = {
-  'materialx-openchess': { title: 'OpenChessSet', subtitle: 'Explore the USD Working Group chess scene, loaded from GitHub.' },
+  'materialx-openchess': { title: 'OpenChessSet', subtitle: 'Explore the USD Working Group chess scene. Notice: approximately 26 MB of data will be loaded.' },
   'usd-physics': { title: 'USD Physics + MuJoCo', subtitle: 'Convert a Menagerie robot to USD and simulate its joints with MuJoCo.' }
 };
-const curated = DEMOS.filter(demo => curatedIds.has(demo.id)).map(demo => ({ ...demo, ...overrides[demo.id] }));
+const curated = curatedIds.map(id => DEMOS.find(demo => demo.id === id)).filter(Boolean).map(demo => ({ ...demo, ...overrides[demo.id] }));
 const grid = document.querySelector('[data-demo-grid]');
 const searchInput = document.getElementById('demo-search');
 const countsEl = document.getElementById('demo-counts');

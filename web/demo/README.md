@@ -348,7 +348,7 @@ and normal development build. OpenChess and the assets browser retrieve the
 pinned USD Working Group and LightUSD root assets through the GitHub Contents API; referenced layers and textures use GitHub raw content to avoid exhausting the API quota.
 The physics demo lists a pinned MuJoCo Menagerie revision using that API and
 fetches its file bodies from GitHub's raw content host. The initial supported
-robot is Franka Panda; asset licenses are in the upstream repositories. GitHub
+robot is Franka Panda; asset licenses are in the upstream repositories. In the physics demo, choose IK target or Move base and drag the arrows in the left view. Manipulation pauses the simulation; IK uses a bounded approximate solver, and the base move updates the MuJoCo model as well as both previews. GitHub
 API rate limits or blocked network access are reported in the demo.
 
 `web/site/build-pages.sh` builds LightUSD's JS/WASM from this checkout and
