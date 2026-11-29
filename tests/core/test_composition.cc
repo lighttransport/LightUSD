@@ -593,6 +593,53 @@ static void test_variant_ref_payload_chain() {
   }
 }
 
+// An option may be present in both the host and its payload. A stronger
+// display-only option must retain a weaker option's geometry reference.
+static void test_variant_option_reference_across_payload() {
+  Layer root;
+  PrimSpec item = MakePrim("/Item", "Xform");
+  item.meta().payloads.push_back("@asset@</Item>");
+  item.meta().variantSelection = "model=chosen";
+  PrimVariantSetData strong_set;
+  strong_set.name = "model";
+  PrimVariantData strong_option;
+  strong_option.name = "chosen";
+  strong_option.doc = "strong option";
+  strong_set.variants.push_back(strong_option);
+  item.meta().variantSets().push_back(strong_set);
+  root.add_prim(std::move(item));
+  root.finalize();
+
+  Compositor comp;
+  comp.SetLayerLoader([](const std::string& path, std::string*) {
+    auto layer = std::make_unique<Layer>();
+    if (path.find("asset") != std::string::npos) {
+      PrimSpec asset = MakePrim("/Item", "Xform");
+      PrimVariantSetData set;
+      set.name = "model";
+      PrimVariantData option;
+      option.name = "chosen";
+      option.references.push_back("@geometry@</Geometry>");
+      set.variants.push_back(option);
+      asset.meta().variantSets().push_back(set);
+      layer->add_prim(std::move(asset));
+    } else {
+      PrimSpec geometry = MakePrim("/Geometry", "Xform");
+      geometry.add_property("fromGeometry", Value(int32_t(42)));
+      layer->add_prim(std::move(geometry));
+    }
+    layer->finalize();
+    return layer;
+  });
+  auto result = comp.Compose(root);
+  const Value* geometry = result ? PropOf(*result, "/Item", "fromGeometry") : nullptr;
+  CHECK(geometry && geometry->as_int() && *geometry->as_int() == 42,
+        "weaker selected option contributes its geometry reference");
+  const PrimSpec* composed = result ? result->prim_at_path("/Item") : nullptr;
+  CHECK(composed && composed->meta().doc() == "strong option",
+        "stronger option metadata remains in effect");
+}
+
 // Subtree-scoped external composition: a SELF-CONTAINED arc-bearing prim of a
 // multi-prim library composes alone (only its subtree is materialized; the
 // library's other prims are not needed) and yields the same result as composing
@@ -1511,6 +1558,7 @@ int main() {
   test_variant_selection_over_reference();
   test_many_variant_bearing_references();
   test_variant_ref_payload_chain();
+  test_variant_option_reference_across_payload();
   test_extref_self_contained_subtree();
   test_extref_non_self_contained_fallback();
   test_variant_selected_field_over_reference();

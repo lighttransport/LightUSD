@@ -50,6 +50,9 @@ bool CombineUDIMTileImages(RenderScene* scene,
                            size_t resident_limit, int32_t* image_id,
                            Float2* uv_scale, Float2* uv_offset,
                            std::string* error);
+void TraceTextureStChain(const Stage& stage, const UsdPrim& texture_prim,
+                         TextureNodeData* out);
+
 bool ExtractTextureNodeData(const Stage& stage,
                             const UsdPrim& texture_prim,
                             double time_code,

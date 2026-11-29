@@ -84,6 +84,7 @@
   "getAllImages",
   "getAllLights",
   "getAllMaterials",
+  "getAllNodes",
   "getAllSkeletons",
   "getAllTextures",
   "getAnimation",
@@ -383,5 +384,6 @@
   "unsupportedRenderableTypeName",
   "warn",
   "warning",
-  "wasCancelled"
+  "wasCancelled",
+  "withMeshCopyScope"
 ]

@@ -7,6 +7,7 @@
 #include "layer/prim-spec.hh"
 #include "layer/asset-anchor.hh"
 #include "schema/usd-shade.hh"
+#include "tydra/render-converter-shader-param.hh"
 namespace lightusd {
 namespace web_core {
 std::string RenderStream::normTexKey_(const std::string &path) {
@@ -71,6 +72,12 @@ RenderStream::TextureMeta RenderStream::texMeta_(const std::string &connPath) {
     }
     read_tokenish("inputs:wrapS", &meta.wrap_s);
     read_tokenish("inputs:wrapT", &meta.wrap_t);
+    tr::shader_param_detail::TextureNodeData uv;
+    tr::shader_param_detail::TraceTextureStChain(stage_, tex, &uv);
+    meta.has_uv_transform = uv.has_transform2d;
+    std::copy(uv.uv_scale, uv.uv_scale + 2, meta.uv_scale);
+    std::copy(uv.uv_translation, uv.uv_translation + 2, meta.uv_translation);
+    meta.uv_rotation_degrees = uv.uv_rotation;
     meta.is_udim = isUdimPath_(meta.path);
     // Source-to-display transform, as the RenderSceneConverter records it on
     // RenderTexture (custom ColorSpaceDefinitionAPI spaces are stage-local, so
@@ -113,6 +120,16 @@ void RenderStream::appendMaterialKey_(const MaterialRecord &m,
     *ss << "|occtex=" << normTexKey_(m.occlusion_texture);
     *ss << "|emittex=" << normTexKey_(m.emissive_texture);
     *ss << "|opacitytex=" << normTexKey_(m.opacity_texture);
+    auto samplerKey = [&](const TextureMeta &meta) {
+      *ss << "|sampler=" << meta.wrap_s << "," << meta.wrap_t;
+      if (meta.has_uv_transform)
+        *ss << ",uv=" << fmtFloat_(meta.uv_scale[0]) << "," << fmtFloat_(meta.uv_scale[1])
+            << "," << fmtFloat_(meta.uv_translation[0]) << "," << fmtFloat_(meta.uv_translation[1])
+            << "," << fmtFloat_(meta.uv_rotation_degrees);
+    };
+    samplerKey(m.base_color_meta); samplerKey(m.normal_meta);
+    samplerKey(m.roughness_meta); samplerKey(m.metallic_meta);
+    samplerKey(m.occlusion_meta); samplerKey(m.emissive_meta); samplerKey(m.opacity_meta);
     if (m.has_hair) {
       *ss << "|hair=" << fmtFloat_(m.hair_tint_r[0]) << ","
           << fmtFloat_(m.hair_tint_r[1]) << ","

@@ -68,12 +68,16 @@ const renderSceneDriver = {
     const wrapT = textureWrapMode(sampler?.wrapT);
     const opsKey = materialXTextureOpsKey(materialXOps);
     const transformKey = textureColorTransformKey(colorTransform);
-    const key = `${role}:${wrapS}:${wrapT}:${assetPath}:${opsKey}:${transformKey}`;
+    const uvTransform = sampler?.hasTransform2d ? {
+      scale: sampler.uvScale || [1, 1], translation: sampler.uvTranslation || [0, 0],
+      rotationDegrees: sampler.uvRotationDegrees || 0
+    } : null;
+    const key = `${role}:${wrapS}:${wrapT}:${assetPath}:${opsKey}:${transformKey}:${JSON.stringify(uvTransform)}`;
     let task = manager.taskMap.get(key);
     if (!task) {
       task = {
         adapter, assetPath, colorRole: role, wrapS, wrapT,
-        materialXOps: materialXOps || [], colorTransform, bindings: []
+        materialXOps: materialXOps || [], colorTransform, uvTransform, bindings: []
       };
       manager.taskMap.set(key, task);
       manager.tasks.push(task);
@@ -90,18 +94,33 @@ const renderSceneDriver = {
         sourceKey, loadArchiveTexture(task.adapter, task.assetPath, role, task));
     }
     const opsKey = materialXTextureOpsKey(task.materialXOps);
-    if (!opsKey) return manager.promiseCache.get(sourceKey);
+    if (!opsKey && !task.uvTransform) return manager.promiseCache.get(sourceKey);
 
-    const instanceKey = `${sourceKey}:${opsKey}`;
+    const instanceKey = `${sourceKey}:${opsKey}:${JSON.stringify(task.uvTransform)}`;
     if (!manager.promiseCache.has(instanceKey)) {
       manager.promiseCache.set(instanceKey, manager.promiseCache.get(sourceKey).then((source) => {
         const texture = source.clone();
-        // Texture.clone() may share its Source with the original. Baking by
-        // assigning texture.image would then rewrite every material using the
-        // deduplicated archive image (e.g. direct, gamma, and inverse-gamma
-        // variants of one PNG). Give the transformed instance its own Source.
-        texture.source = new THREE.Source(source.image);
-        bakeMaterialXTextureOps(texture, task.materialXOps);
+        if (opsKey) {
+          // Image operations modify pixel data; do not mutate other users of
+          // the cached source image.
+          texture.source = new THREE.Source(source.image);
+          bakeMaterialXTextureOps(texture, task.materialXOps);
+        }
+        if (task.uvTransform) {
+          const {scale, translation, rotationDegrees} = task.uvTransform;
+          texture.repeat.set(scale[0], scale[1]);
+          texture.offset.set(translation[0], translation[1]);
+          texture.rotation = THREE.MathUtils.degToRad(rotationDegrees);
+          texture.center.set(0, 0);
+          // USD applies R * scale, then translation. Three.js's automatic
+          // texture matrix uses the opposite rotation and order for unequal
+          // scales, so install the authored affine transform explicitly.
+          const c = Math.cos(texture.rotation), s = Math.sin(texture.rotation);
+          texture.matrix.set(c * scale[0], -s * scale[1], translation[0],
+            s * scale[0], c * scale[1], translation[1], 0, 0, 1);
+          texture.matrixAutoUpdate = false;
+          texture.needsUpdate = true;
+        }
         return texture;
       }));
     }

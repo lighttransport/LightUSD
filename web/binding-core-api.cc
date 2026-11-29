@@ -33,7 +33,7 @@ static_assert(offsetof(lightusd_wasm_output_material_info, value) == 16 &&
               "output material info must match the JS view");
 static_assert(offsetof(lightusd_wasm_output_texture_meta,
                        source_to_display_linear) == 16 &&
-                  sizeof(lightusd_wasm_output_texture_meta) == 52,
+                  sizeof(lightusd_wasm_output_texture_meta) == 72,
               "output texture metadata must match the JS view");
 static_assert(sizeof(lightusd_wasm_blend_shape_info) == 16,
               "blend-shape info must match the JS view");

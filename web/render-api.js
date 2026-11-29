@@ -437,6 +437,7 @@
       const state = live.get(this);
       if (!state?.handle || state.kind !== 4) throw new TypeError('Invalid LightUSD receiver');
       if (arguments.length !== 0) throw new TypeError(name + ': wrong argument count');
+      if (state.meshCopyScopeActive) throw new TypeError(name + ': object has an active copy scope');
       ++state.busy;
       try {
         if (Module['_lightusd_wasm_render_control'](state.handle, kind) !== 0) {

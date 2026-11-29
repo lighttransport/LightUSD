@@ -149,7 +149,7 @@ export const DEMOS = [
   {
     id: 'usd-assets',
     title: 'USD Assets Browser',
-    subtitle: 'Browse and preview curated USD assets from the usd-wg/assets corpus over HTTP.',
+    subtitle: 'Browse and preview stages from lightusd-assets and the USD Working Group corpus.',
     defaultAsset: '',
     preferredMaterialType: 'auto',
     image: './assets/previews/usd-assets.svg',

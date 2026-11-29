@@ -462,6 +462,37 @@ input/resident limit. `--max-fail 0`, supplied by the npm command, fails on any
 rejected input; a missing loader API is an error. The pinned corpus currently
 contains 280 USD-family files.
 
+### Scene nodes and PreviewSurface texture transforms
+
+`core-node-batch.test.mjs` compares batched and individual node copies and
+checks memory limits and scope cleanup. `core-preview-uv-transform.test.mjs`
+checks the PreviewSurface output bridge and texture cache for authored
+UsdTransform2d scale, translation and rotation, including two materials
+sharing one image with different transforms.
+
+### Scene adapter geometry and material deduplication
+
+`core-adapter-dedup.test.mjs` checks that exact duplicate unskinned geometry is
+shared and distinct geometry remains separate, while cached material conversion
+preserves material values and per-mesh records. Geometry sharing is opt-in:
+its typed arrays are writable and must be treated as immutable by callers. The
+asset browser keeps geometry and material deduplication off, and the test also
+checks independent geometry ownership with its default settings. The optional
+local `assets-browser-optimization.mjs` browser check compares a frozen textured
+CarbonFrameBike viewport with scoped copying and material caching on and off.
+
+### Scene adapter heap ownership
+
+`core-skinning-rest-bind.test.mjs` verifies that an authored rest pose which
+differs from the bind pose deforms a skinned mesh correctly, including a
+transformed skeleton parent.
+
+`core-adapter-animation-heap.test.mjs` checks skeletal animation values across
+successive scene loads. RenderStream's descriptors refer to its Tydra WASM
+heap, which is separate from the core module heap. The asset-browser smoke test
+also supports `LIGHTUSD_ASSETS_EXTENDED=1` to switch between textured USDZ,
+skeletal USDZ, and referenced USD stages against a prepared local server.
+
 ### Composed-load dependency failures
 
 A core RenderStream composed load fails when an external reference or payload

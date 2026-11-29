@@ -28,6 +28,7 @@ import * as THREE from 'three';
 export function createThreeSkeletonFromUSD(usdSkeleton, options = {}) {
   const useBindTransforms = options.useBindTransforms !== undefined ? options.useBindTransforms : true;
   const skelId = options.skelId !== undefined ? options.skelId : 0;
+  const logger = options.logger || console;
 
   const bones = [];
   const boneMap = new Map();
@@ -211,7 +212,7 @@ export function createThreeSkeletonFromUSD(usdSkeleton, options = {}) {
     }
   }
 
-  console.log(`Built skeleton with ${allBones.length} bones, ${boneInverses.length} inverse bind matrices`);
+  logger.log(`Built skeleton with ${allBones.length} bones, ${boneInverses.length} inverse bind matrices`);
 
   return { bones: allBones, boneMap, rootBone, boneInverses };
 }

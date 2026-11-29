@@ -24,7 +24,8 @@ export function extractUSDSceneAnimations(usdScene, options = {}) {
     usdAnimations = convertUSDSkeletalAnimationsToThreeJS(
       usdScene,
       boneMaps,
-      timeCodesPerSecond
+      timeCodesPerSecond,
+      logger
     );
     logger.log(
       `Converted ${usdAnimations.length} skeletal animations (fps: ${timeCodesPerSecond})`
@@ -33,7 +34,7 @@ export function extractUSDSceneAnimations(usdScene, options = {}) {
     logger.log('No skeleton data available - skipping skeletal animation extraction');
   }
 
-  const usdNodeAnimations = convertUSDNodeAnimationsToThreeJS(usdScene, nodeIndexMap);
+  const usdNodeAnimations = convertUSDNodeAnimationsToThreeJS(usdScene, nodeIndexMap, logger);
   if (usdNodeAnimations.length > 0) {
     logger.log(
       `Extracted ${usdNodeAnimations.length} node animation clip(s) for scene graph xformOps`
@@ -43,7 +44,7 @@ export function extractUSDSceneAnimations(usdScene, options = {}) {
   // Morph-target (blendShapeWeights) clips join the node-animation set so
   // they play alongside skeletal clips in every demo's playback path.
   if (options.threeRoot) {
-    const morphAnimations = convertUSDMorphAnimationsToThreeJS(usdScene, options.threeRoot);
+    const morphAnimations = convertUSDMorphAnimationsToThreeJS(usdScene, options.threeRoot, logger);
     if (morphAnimations.length > 0) {
       logger.log(`Extracted ${morphAnimations.length} morph (blendshape) animation clip(s)`);
       usdNodeAnimations.push(...morphAnimations);
@@ -58,6 +59,7 @@ export function extractUSDSceneAnimations(usdScene, options = {}) {
       `Extracted ${totalClips} animation clip(s): ${usdAnimations.length} skeletal, ${usdNodeAnimations.length} node`
     );
 
+    if (options.verbose !== false) {
     logger.log('=== Animation-to-Skeleton Targeting ===');
     const numAnimations = usdScene.numAnimations ? usdScene.numAnimations() : 0;
     for (let i = 0; i < numAnimations; i++) {
@@ -80,6 +82,7 @@ export function extractUSDSceneAnimations(usdScene, options = {}) {
       );
     }
     logger.log('=== End Animation Targeting ===');
+    }
   }
 
   const animationEnabled = usdAnimations.map((clip) => clip.duration > 0);

@@ -1,0 +1,1779 @@
+{
+  "version": 1,
+  "sources": [
+    {
+      "id": "lightusd",
+      "revision": "2ef07c9982ee633255c65a79b12b4fd708ede34c"
+    },
+    {
+      "id": "usd-wg",
+      "revision": "091bb5c6f8eb665ad4cf9d6c10025cecc07eda88"
+    }
+  ],
+  "stages": [
+    {
+      "source": "lightusd",
+      "path": "mtlx/mtlx-geomsubset.usda",
+      "readme": "README.md",
+      "license": "mtlx/LICENSE"
+    },
+    {
+      "source": "lightusd",
+      "path": "mtlx/mtlx-normalmap-cube.usda",
+      "readme": "README.md",
+      "license": "mtlx/LICENSE"
+    },
+    {
+      "source": "lightusd",
+      "path": "mtlx/mtlx-normalmap-cube.usdz",
+      "readme": "README.md",
+      "license": "mtlx/LICENSE"
+    },
+    {
+      "source": "lightusd",
+      "path": "mtlx/mtlx-normalmap-multi.usda",
+      "readme": "README.md",
+      "license": "mtlx/LICENSE"
+    },
+    {
+      "source": "lightusd",
+      "path": "mtlx/mtlx-normalmap-multi.usdz",
+      "readme": "README.md",
+      "license": "mtlx/LICENSE"
+    },
+    {
+      "source": "lightusd",
+      "path": "mtlx/mtlx-normalmap-plane.usda",
+      "readme": "README.md",
+      "license": "mtlx/LICENSE"
+    },
+    {
+      "source": "lightusd",
+      "path": "mtlx/mtlx-normalmap-plane.usdz",
+      "readme": "README.md",
+      "license": "mtlx/LICENSE"
+    },
+    {
+      "source": "lightusd",
+      "path": "mtlx/mtlx-normalmap-sphere.usda",
+      "readme": "README.md",
+      "license": "mtlx/LICENSE"
+    },
+    {
+      "source": "lightusd",
+      "path": "mtlx/mtlx-normalmap-sphere.usdz",
+      "readme": "README.md",
+      "license": "mtlx/LICENSE"
+    },
+    {
+      "source": "lightusd",
+      "path": "mtlx/NormalsTextureBiasAndScale-mtlx.usdz",
+      "readme": "README.md",
+      "license": "mtlx/LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/PayloadAndReference/problem/animation.usda",
+      "readme": "docs/CompositionPuzzles/PayloadAndReference/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/PayloadAndReference/problem/animCache.usda",
+      "readme": "docs/CompositionPuzzles/PayloadAndReference/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/PayloadAndReference/problem/layout.usda",
+      "readme": "docs/CompositionPuzzles/PayloadAndReference/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/PayloadAndReference/problem/model.usda",
+      "readme": "docs/CompositionPuzzles/PayloadAndReference/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/PayloadAndReference/problem/shot.usda",
+      "readme": "docs/CompositionPuzzles/PayloadAndReference/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/PayloadAndReference/solution/animation.usda",
+      "readme": "docs/CompositionPuzzles/PayloadAndReference/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/PayloadAndReference/solution/animCache.usda",
+      "readme": "docs/CompositionPuzzles/PayloadAndReference/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/PayloadAndReference/solution/layout.usda",
+      "readme": "docs/CompositionPuzzles/PayloadAndReference/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/PayloadAndReference/solution/model.usda",
+      "readme": "docs/CompositionPuzzles/PayloadAndReference/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/PayloadAndReference/solution/shot.usda",
+      "readme": "docs/CompositionPuzzles/PayloadAndReference/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/VariantSetAndLocal1/puzzle_1.usda",
+      "readme": "docs/CompositionPuzzles/VariantSetAndLocal1/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/VariantSetAndLocal2/ball_defaults.usda",
+      "readme": "docs/CompositionPuzzles/VariantSetAndLocal2/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/VariantSetAndLocal2/ball_variants.usda",
+      "readme": "docs/CompositionPuzzles/VariantSetAndLocal2/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/VariantSetAndLocal2/puzzle_2.usda",
+      "readme": "docs/CompositionPuzzles/VariantSetAndLocal2/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/VariantSetAndLocal3/ball_defaults.usda",
+      "readme": "docs/CompositionPuzzles/VariantSetAndLocal3/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/VariantSetAndLocal3/puzzle_3.usda",
+      "readme": "docs/CompositionPuzzles/VariantSetAndLocal3/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/PrimvarInterpolation/primvar_interpolation.usda",
+      "readme": "docs/PrimvarInterpolation/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/CarbonFrameBike/CarbonFrameBike.usdz",
+      "readme": "full_assets/CarbonFrameBike/Readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/ElephantWithMonochord/SoC-ElephantWithMonochord_thumbnail.usda",
+      "readme": "full_assets/ElephantWithMonochord/Readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/ElephantWithMonochord/SoC-ElephantWithMonochord.usdc",
+      "readme": "full_assets/ElephantWithMonochord/Readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/McUsd/McUsd_10cm.usda",
+      "readme": "full_assets/McUsd/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/McUsd/McUsd_10cm.usdz",
+      "readme": "full_assets/McUsd/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/McUsd/McUsd.usda",
+      "readme": "full_assets/McUsd/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/McUsd/McUsd.usdz",
+      "readme": "full_assets/McUsd/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Bishop/Bishop_geom.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Bishop/Bishop_look.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Bishop/Bishop_payload.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Bishop/Bishop.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Chessboard/Chessboard_geom.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Chessboard/Chessboard_look.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Chessboard/Chessboard_payload.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Chessboard/Chessboard.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/King/King_geom.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/King/King_look.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/King/King_payload.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/King/King.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Knight/Knight_geom.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Knight/Knight_look.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Knight/Knight_payload.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Knight/Knight.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Pawn/Pawn_geom.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Pawn/Pawn_look.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Pawn/Pawn_payload.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Pawn/Pawn.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Queen/Queen_geom.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Queen/Queen_look.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Queen/Queen_payload.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Queen/Queen.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Rook/Rook_geom.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Rook/Rook_look.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Rook/Rook_payload.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Rook/Rook.usd",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/chess_set.usda",
+      "readme": "full_assets/OpenChessSet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/StandardShaderBall/layers/camera.usda",
+      "readme": "full_assets/StandardShaderBall/README.md",
+      "license": "full_assets/StandardShaderBall/LICENCE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/StandardShaderBall/layers/environment.usda",
+      "readme": "full_assets/StandardShaderBall/README.md",
+      "license": "full_assets/StandardShaderBall/LICENCE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/StandardShaderBall/layers/example_materials.usda",
+      "readme": "full_assets/StandardShaderBall/README.md",
+      "license": "full_assets/StandardShaderBall/LICENCE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/StandardShaderBall/layers/shaderball.usda",
+      "readme": "full_assets/StandardShaderBall/README.md",
+      "license": "full_assets/StandardShaderBall/LICENCE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/StandardShaderBall/material_surface_geo/subdiv.usda",
+      "readme": "full_assets/StandardShaderBall/README.md",
+      "license": "full_assets/StandardShaderBall/LICENCE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/StandardShaderBall/material_surface_geo/triangulated.usda",
+      "readme": "full_assets/StandardShaderBall/README.md",
+      "license": "full_assets/StandardShaderBall/LICENCE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/StandardShaderBall/standard_shader_ball_scene.usda",
+      "readme": "full_assets/StandardShaderBall/README.md",
+      "license": "full_assets/StandardShaderBall/LICENCE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/SubdivisionSurfaces/Creases_SpinningPyramids.usda",
+      "readme": "full_assets/SubdivisionSurfaces/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/SubdivisionSurfaces/Pyramid/geo.usda",
+      "readme": "full_assets/SubdivisionSurfaces/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/SubdivisionSurfaces/Pyramid/mtl.usda",
+      "readme": "full_assets/SubdivisionSurfaces/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/SubdivisionSurfaces/Pyramid/payload.usda",
+      "readme": "full_assets/SubdivisionSurfaces/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/SubdivisionSurfaces/Pyramid/Pyramid.usd",
+      "readme": "full_assets/SubdivisionSurfaces/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Teapot/DrawModes.usd",
+      "readme": "full_assets/Teapot/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Teapot/geo/FancyTeapot.usd",
+      "readme": "full_assets/Teapot/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Teapot/geo/UtahTeapot.usd",
+      "readme": "full_assets/Teapot/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Teapot/Teapot_Geometry.usd",
+      "readme": "full_assets/Teapot/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Teapot/Teapot_Materials.usd",
+      "readme": "full_assets/Teapot/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Teapot/Teapot_Payload.usd",
+      "readme": "full_assets/Teapot/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Teapot/Teapot.usd",
+      "readme": "full_assets/Teapot/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/UsdCookie/UsdCookie_thumbnail.usda",
+      "readme": "README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/UsdCookie/UsdCookie.usdz",
+      "readme": "README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/4wd/asset/4wdBodyAsset.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/4wd/asset/4wdFullAsset.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/4wd/geo/4wdGeo.usd",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/ambulance/asset/ambulanceBodyAsset.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/ambulance/asset/ambulanceFullAsset.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/ambulance/geo/ambulanceGeo.usd",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/formula/asset/formulaBodyAsset.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/formula/asset/formulaFullAsset.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/formula/geo/formulaGeo.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/sedan/asset/sedanBodyAsset.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/sedan/asset/sedanFullAsset.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/sedan/geo/sedanGeo.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/tractor/asset/tractorBodyAsset.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/tractor/asset/tractorFullAsset.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/tractor/geo/tractorGeo.usd",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/truckFlat/asset/truckFlatBodyAsset.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/truckFlat/asset/truckFlatFullAsset.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/truckFlat/geo/flatTruckGeo.usd",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/van/asset/vanBodyAsset.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/van/asset/vanFullAsset.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/van/geo/vanGeo.usd",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/vehicleVariants.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelBlack/asset/wheelBlackAsset.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelBlack/geo/wheelBlackGeo.usd",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelLargeRim/asset/wheelLargeRimAsset.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelLargeRim/geo/wheelLargeRimGeo.usd",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelNormal/asset/wheelNormalAsset.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelNormal/geo/wheelNormalGeo.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelRed/asset/wheelRedAsset.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelRed/geo/wheelRedGeo.usd",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelVariants.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelVintage/asset/wheelVintageAsset.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelVintage/geo/wheelVintageGeo.usd",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelWide/asset/wheelWideAsset.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelWide/geo/wheelWideGeo.usd",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/materials/backLight.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/materials/blue.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/materials/frontLight.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/materials/green.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/materials/lightGrey.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/materials/mediumGrey.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/materials/red.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/materials/white.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/materials/window.usda",
+      "readme": "full_assets/Vehicles/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/assets/simpleAsset/geo.usd",
+      "readme": "intent-vfx/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/assets/simpleAsset/mtl.usd",
+      "readme": "intent-vfx/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/assets/simpleAsset/payload.usd",
+      "readme": "intent-vfx/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/assets/simpleAsset/simpleAsset.usd",
+      "readme": "intent-vfx/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/assets/teapot/geo.usd",
+      "readme": "intent-vfx/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/assets/teapot/geo/UtahTeapot.usd",
+      "readme": "intent-vfx/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/assets/teapot/mtl.usd",
+      "readme": "intent-vfx/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/assets/teapot/payload.usd",
+      "readme": "intent-vfx/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/assets/teapot/teapot_animCycle.usd",
+      "readme": "intent-vfx/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/assets/teapot/teapot.usd",
+      "readme": "intent-vfx/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/scenes/simpleAssetScene.usd",
+      "readme": "intent-vfx/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/scenes/teapotScene_animCycle.usd",
+      "readme": "intent-vfx/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/scenes/teapotScene_camera.usd",
+      "readme": "intent-vfx/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/scenes/teapotScene_layout.usd",
+      "readme": "intent-vfx/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/scenes/teapotScene_layoutOverrides.usd",
+      "readme": "intent-vfx/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/scenes/teapotScene.usd",
+      "readme": "intent-vfx/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/_common/animated_cube_translation.usda",
+      "readme": "test_assets/_common/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/_common/axis.usda",
+      "readme": "test_assets/_common/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/_common/teapot.usda",
+      "readme": "test_assets/_common/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/AlphaBlendModeTest/AlphaBlendModeTest.usd",
+      "readme": "test_assets/AlphaBlendModeTest/Readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/AlphaBlendSortTest/AlphaBlendSortTest.usda",
+      "readme": "test_assets/AlphaBlendSortTest/Readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/AlphaBlendSortTest/geometries/Geometry_7.usd",
+      "readme": "test_assets/AlphaBlendSortTest/Readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/AlphaBlendSortTest/geometries/Geometry_8.usd",
+      "readme": "test_assets/AlphaBlendSortTest/Readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/ColorSpaceTests/MaterialX/mtlx_by_reference.usda",
+      "readme": "test_assets/ColorSpaceTests/MaterialX/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/ColorSpaceTests/MaterialX/orange_squares_8x6_lin_rec709_csapi.usda",
+      "readme": "test_assets/ColorSpaceTests/MaterialX/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/ColorSpaceTests/MaterialX/orange_squares_8x6_lin_rec709.usda",
+      "readme": "test_assets/ColorSpaceTests/MaterialX/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/ColorSpaceTests/UsdPreviewSurface/usduvtexture_color_test.usda",
+      "readme": "test_assets/ColorSpaceTests/UsdPreviewSurface/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/_parent_stage.usda",
+      "readme": "test_assets/foundation/stage_composition/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/active.usda",
+      "readme": "test_assets/foundation/stage_composition/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/class_inherit.usda",
+      "readme": "test_assets/foundation/stage_composition/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/inherit_and_specialize.usda",
+      "readme": "test_assets/foundation/stage_composition/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/over.usda",
+      "readme": "test_assets/foundation/stage_composition/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/payload/_children/_child_stage.usda",
+      "readme": "test_assets/foundation/stage_composition/payload/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/payload/_stage.usda",
+      "readme": "test_assets/foundation/stage_composition/payload/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/payload/payload_child_folder.usda",
+      "readme": "test_assets/foundation/stage_composition/payload/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/payload/payload_invalid.usda",
+      "readme": "test_assets/foundation/stage_composition/payload/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/payload/payload_parent_folder.usda",
+      "readme": "test_assets/foundation/stage_composition/payload/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/payload/payload_same_folder.usda",
+      "readme": "test_assets/foundation/stage_composition/payload/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/purpose.usda",
+      "readme": "test_assets/foundation/stage_composition/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/references_prim/_stage.usda",
+      "readme": "test_assets/foundation/stage_composition/references_prim/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/references_prim/reference_prim_in_other_file.usda",
+      "readme": "test_assets/foundation/stage_composition/references_prim/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/references_prim/reference_prim_in_same_file.usda",
+      "readme": "test_assets/foundation/stage_composition/references_prim/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/references/_children/_child_stage.usda",
+      "readme": "test_assets/foundation/stage_composition/references/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/references/_stage.usda",
+      "readme": "test_assets/foundation/stage_composition/references/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/references/reference_child_folder.usda",
+      "readme": "test_assets/foundation/stage_composition/references/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/references/reference_invalid.usda",
+      "readme": "test_assets/foundation/stage_composition/references/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/references/reference_parent_folder.usda",
+      "readme": "test_assets/foundation/stage_composition/references/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/references/reference_same_folder.usda",
+      "readme": "test_assets/foundation/stage_composition/references/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/subLayer/_children/_child_stage.usda",
+      "readme": "test_assets/foundation/stage_composition/subLayer/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/subLayer/_stage.usda",
+      "readme": "test_assets/foundation/stage_composition/subLayer/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/subLayer/sublayer_child_folder.usda",
+      "readme": "test_assets/foundation/stage_composition/subLayer/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/subLayer/sublayer_invalid.usda",
+      "readme": "test_assets/foundation/stage_composition/subLayer/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/subLayer/sublayer_parent_folder.usda",
+      "readme": "test_assets/foundation/stage_composition/subLayer/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/subLayer/sublayer_same_folder.usda",
+      "readme": "test_assets/foundation/stage_composition/subLayer/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond_timeCodesPerSecond_mixed/24_24.usda",
+      "readme": "test_assets/foundation/stage_configuration/framesPerSecond_timeCodesPerSecond_mixed/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond_timeCodesPerSecond_mixed/24_48.usda",
+      "readme": "test_assets/foundation/stage_configuration/framesPerSecond_timeCodesPerSecond_mixed/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond_timeCodesPerSecond_mixed/48_24.usda",
+      "readme": "test_assets/foundation/stage_configuration/framesPerSecond_timeCodesPerSecond_mixed/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond_timeCodesPerSecond_mixed/48_48.usda",
+      "readme": "test_assets/foundation/stage_configuration/framesPerSecond_timeCodesPerSecond_mixed/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond/framesPerSecond_-1.usda",
+      "readme": "test_assets/foundation/stage_configuration/framesPerSecond/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond/framesPerSecond_0.usda",
+      "readme": "test_assets/foundation/stage_configuration/framesPerSecond/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond/framesPerSecond_1.usda",
+      "readme": "test_assets/foundation/stage_configuration/framesPerSecond/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond/framesPerSecond_100.usda",
+      "readme": "test_assets/foundation/stage_configuration/framesPerSecond/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond/framesPerSecond_101.usda",
+      "readme": "test_assets/foundation/stage_configuration/framesPerSecond/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond/framesPerSecond_128.usda",
+      "readme": "test_assets/foundation/stage_configuration/framesPerSecond/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond/framesPerSecond_24.usda",
+      "readme": "test_assets/foundation/stage_configuration/framesPerSecond/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond/framesPerSecond_48.usda",
+      "readme": "test_assets/foundation/stage_configuration/framesPerSecond/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/invalid_defaultPrim/invalid_defaultPrim.usda",
+      "readme": "test_assets/foundation/stage_configuration/invalid_defaultPrim/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/metersPerUnit/metersPerUnit_1.usda",
+      "readme": "test_assets/foundation/stage_configuration/metersPerUnit/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/metersPerUnit/metersPerUnit_10.usda",
+      "readme": "test_assets/foundation/stage_configuration/metersPerUnit/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/metersPerUnit/metersPerUnit_mix.usda",
+      "readme": "test_assets/foundation/stage_configuration/metersPerUnit/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/multiple_root_prims/multiple_root_prims_no_defaultPrim.usda",
+      "readme": "test_assets/foundation/stage_configuration/multiple_root_prims/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/multiple_root_prims/multiple_root_prims_with_defaultPrim.usda",
+      "readme": "test_assets/foundation/stage_configuration/multiple_root_prims/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/start_end_timeCode/large_start_end_timeCodes.usda",
+      "readme": "test_assets/foundation/stage_configuration/start_end_timeCode/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/start_end_timeCode/missing_endTimeCode.usda",
+      "readme": "test_assets/foundation/stage_configuration/start_end_timeCode/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/start_end_timeCode/missing_start_end_timeCodes.usda",
+      "readme": "test_assets/foundation/stage_configuration/start_end_timeCode/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/start_end_timeCode/missing_startTimeCode.usda",
+      "readme": "test_assets/foundation/stage_configuration/start_end_timeCode/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/start_end_timeCode/negative_start_end_timeCodes.usda",
+      "readme": "test_assets/foundation/stage_configuration/start_end_timeCode/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/start_end_timeCode/start_end_timeCodes_subset.usda",
+      "readme": "test_assets/foundation/stage_configuration/start_end_timeCode/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/start_end_timeCode/start_end_timeCodes_superset.usda",
+      "readme": "test_assets/foundation/stage_configuration/start_end_timeCode/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/start_end_timeCode/start_end_timeCodes_swapped.usda",
+      "readme": "test_assets/foundation/stage_configuration/start_end_timeCode/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/timeCodesPerSecond/timeCodesPerSecond_-1.usda",
+      "readme": "test_assets/foundation/stage_configuration/timeCodesPerSecond/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/timeCodesPerSecond/timeCodesPerSecond_0.usda",
+      "readme": "test_assets/foundation/stage_configuration/timeCodesPerSecond/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/timeCodesPerSecond/timeCodesPerSecond_1.usda",
+      "readme": "test_assets/foundation/stage_configuration/timeCodesPerSecond/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/timeCodesPerSecond/timeCodesPerSecond_100.usda",
+      "readme": "test_assets/foundation/stage_configuration/timeCodesPerSecond/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/timeCodesPerSecond/timeCodesPerSecond_101.usda",
+      "readme": "test_assets/foundation/stage_configuration/timeCodesPerSecond/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/timeCodesPerSecond/timeCodesPerSecond_128.usda",
+      "readme": "test_assets/foundation/stage_configuration/timeCodesPerSecond/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/timeCodesPerSecond/timeCodesPerSecond_24.usda",
+      "readme": "test_assets/foundation/stage_configuration/timeCodesPerSecond/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/timeCodesPerSecond/timeCodesPerSecond_48.usda",
+      "readme": "test_assets/foundation/stage_configuration/timeCodesPerSecond/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/upAxis/upAxis_invalid.usda",
+      "readme": "test_assets/foundation/stage_configuration/upAxis/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/upAxis/upAxis_X.usda",
+      "readme": "test_assets/foundation/stage_configuration/upAxis/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/upAxis/upAxis_Y.usda",
+      "readme": "test_assets/foundation/stage_configuration/upAxis/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/upAxis/upAxis_Z.usda",
+      "readme": "test_assets/foundation/stage_configuration/upAxis/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/MaterialXTest/basic_flatten.usda",
+      "readme": "test_assets/MaterialXTest/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/MaterialXTest/basic.usda",
+      "readme": "test_assets/MaterialXTest/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/MaterialXTest/basicTextured_flatten.usda",
+      "readme": "test_assets/MaterialXTest/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/MaterialXTest/basicTextured.usda",
+      "readme": "test_assets/MaterialXTest/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/NormalsTextureBiasAndScale/NormalsTextureBiasAndScale.usda",
+      "readme": "test_assets/NormalsTextureBiasAndScale/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/NormalsTextureBiasAndScale/NormalsTextureBiasAndScale.usdz",
+      "readme": "test_assets/NormalsTextureBiasAndScale/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/References/OverridingReferencedInternalReferencesTest.usda",
+      "readme": "test_assets/References/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/References/OverridingReferencedInternalReferencesTest/ComponentWithInternalReferences.usda",
+      "readme": "test_assets/References/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/References/utils/Environment.usda",
+      "readme": "test_assets/References/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RelationshipEncapsulationTests/ExternalReferenceBadTargetTest.usda",
+      "readme": "test_assets/RelationshipEncapsulationTests/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RelationshipEncapsulationTests/ExternalReferenceBadTargetTest/bolt.usda",
+      "readme": "test_assets/RelationshipEncapsulationTests/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RelationshipEncapsulationTests/ExternalReferenceBadTargetTest/washer.usda",
+      "readme": "test_assets/RelationshipEncapsulationTests/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RelationshipEncapsulationTests/InternalReferenceTest.usda",
+      "readme": "test_assets/RelationshipEncapsulationTests/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RelationshipEncapsulationTests/ReferencedAssembliesWithInternalReferencesTest.usda",
+      "readme": "test_assets/RelationshipEncapsulationTests/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RelationshipEncapsulationTests/ReferencedAssembliesWithInternalReferencesTest/InternalReferenceEncapsulatedPrototypes.usda",
+      "readme": "test_assets/RelationshipEncapsulationTests/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RelationshipEncapsulationTests/ReferencedAssembliesWithInternalReferencesTest/InternalReferenceUnencapsulatedPrototypes.usda",
+      "readme": "test_assets/RelationshipEncapsulationTests/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RelationshipEncapsulationTests/SublayeredInternalReferenceTest.usda",
+      "readme": "test_assets/RelationshipEncapsulationTests/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RelationshipEncapsulationTests/SublayeredInternalReferenceTest/hardware.modeling.usda",
+      "readme": "test_assets/RelationshipEncapsulationTests/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RelationshipEncapsulationTests/SublayeredInternalReferenceTest/hardware.shading.usda",
+      "readme": "test_assets/RelationshipEncapsulationTests/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RelationshipEncapsulationTests/utils/Environment.usda",
+      "readme": "test_assets/RelationshipEncapsulationTests/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RoughnessTest/RoughnessTest.usdz",
+      "readme": "test_assets/RoughnessTest/readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/extent/inverse_extent.usda",
+      "readme": "test_assets/schemaTests/usdGeom/extent/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/extent/no_extent.usda",
+      "readme": "test_assets/schemaTests/usdGeom/extent/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/extent/regular_extent.usda",
+      "readme": "test_assets/schemaTests/usdGeom/extent/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/extent/scaled_extent.usda",
+      "readme": "test_assets/schemaTests/usdGeom/extent/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/extent/zero_extent.usda",
+      "readme": "test_assets/schemaTests/usdGeom/extent/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/5_face/5_face.usda",
+      "readme": "test_assets/schemaTests/usdGeom/meshes/5_face/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/doubleSided/doubleSided_quad.usda",
+      "readme": "test_assets/schemaTests/usdGeom/meshes/doubleSided/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/empty_mesh/empty.usda",
+      "readme": "test_assets/schemaTests/usdGeom/meshes/empty_mesh/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/mixed_faceVertexCounts/mixed.usda",
+      "readme": "test_assets/schemaTests/usdGeom/meshes/mixed_faceVertexCounts/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/normals_types/normalsTypes.usda",
+      "readme": "test_assets/schemaTests/usdGeom/meshes/normals_types/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/points_types/pointsTypes.usda",
+      "readme": "test_assets/schemaTests/usdGeom/meshes/points_types/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/quad_mesh/quads.usda",
+      "readme": "test_assets/schemaTests/usdGeom/meshes/quad_mesh/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/singleSided/singleSided.usda",
+      "readme": "test_assets/schemaTests/usdGeom/meshes/singleSided/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/subdiv_bilinear/subdiv_bilinear.usda",
+      "readme": "test_assets/schemaTests/usdGeom/meshes/subdiv_bilinear/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/subdiv_catmullClark/subdiv_catmullClark.usda",
+      "readme": "test_assets/schemaTests/usdGeom/meshes/subdiv_catmullClark/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/subdiv_loop_quads/subdiv_loop_quads.usda",
+      "readme": "test_assets/schemaTests/usdGeom/meshes/subdiv_loop_quads/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/subdiv_loop_triangles/subdiv_loop_triangles.usda",
+      "readme": "test_assets/schemaTests/usdGeom/meshes/subdiv_loop_triangles/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/subdiv_none/subdiv_none.usda",
+      "readme": "test_assets/schemaTests/usdGeom/meshes/subdiv_none/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/triangled_mesh/triangles.usda",
+      "readme": "test_assets/schemaTests/usdGeom/meshes/triangled_mesh/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/primitives/all_primitives.usda",
+      "readme": "test_assets/schemaTests/usdGeom/primitives/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/primitives/capsule.usda",
+      "readme": "test_assets/schemaTests/usdGeom/primitives/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/primitives/cone.usda",
+      "readme": "test_assets/schemaTests/usdGeom/primitives/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/primitives/cube.usda",
+      "readme": "test_assets/schemaTests/usdGeom/primitives/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/primitives/cylinder.usda",
+      "readme": "test_assets/schemaTests/usdGeom/primitives/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/primitives/sphere.usda",
+      "readme": "test_assets/schemaTests/usdGeom/primitives/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/transforms/complex_transform.usda",
+      "readme": "test_assets/schemaTests/usdGeom/transforms/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/transforms/matrix_transform.usda",
+      "readme": "test_assets/schemaTests/usdGeom/transforms/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/transforms/scopes_and_xforms_nested.usda",
+      "readme": "test_assets/schemaTests/usdGeom/transforms/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/transforms/simple_transform.usda",
+      "readme": "test_assets/schemaTests/usdGeom/transforms/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/transforms/weird_matrix_transform.usda",
+      "readme": "test_assets/schemaTests/usdGeom/transforms/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/transforms/xforms_nested.usda",
+      "readme": "test_assets/schemaTests/usdGeom/transforms/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureCoordinateTest/TextureCoordinateTest.usda",
+      "readme": "test_assets/TextureCoordinateTest/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureCoordinateTest/TextureCoordinateTestMaterialX.usda",
+      "readme": "test_assets/TextureCoordinateTest/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureFileFormatTests/_scene.usda",
+      "readme": "test_assets/TextureFileFormatTests/Readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureFileFormatTests/all_files.usda",
+      "readme": "test_assets/TextureFileFormatTests/Readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureFileFormatTests/jpeg_cmyk_8-bit.usda",
+      "readme": "test_assets/TextureFileFormatTests/Readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureFileFormatTests/jpeg_grayscale_8-bit.usda",
+      "readme": "test_assets/TextureFileFormatTests/Readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureFileFormatTests/jpeg_rgb_8-bit.usda",
+      "readme": "test_assets/TextureFileFormatTests/Readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureFileFormatTests/png_grayscale_16-bit.usda",
+      "readme": "test_assets/TextureFileFormatTests/Readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureFileFormatTests/png_grayscale_8-bit.usda",
+      "readme": "test_assets/TextureFileFormatTests/Readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureFileFormatTests/png_rgb_16-bit.usda",
+      "readme": "test_assets/TextureFileFormatTests/Readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureFileFormatTests/png_rgb_32-bit.usda",
+      "readme": "test_assets/TextureFileFormatTests/Readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureFileFormatTests/png_rgb_8-bit.usda",
+      "readme": "test_assets/TextureFileFormatTests/Readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureTransformTest/TextureTransformTest.usd",
+      "readme": "test_assets/TextureTransformTest/Readme.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/USDZ/AnimatedCube/AnimatedCube.usdz",
+      "readme": "test_assets/USDZ/AnimatedCube/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/USDZ/AnimatedTriangle/AnimatedTriangle.usdz",
+      "readme": "test_assets/USDZ/AnimatedTriangle/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/USDZ/BoxAnimated/BoxAnimated.usdz",
+      "readme": "test_assets/USDZ/BoxAnimated/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/USDZ/BrainStem/BrainStem.usdz",
+      "readme": "test_assets/USDZ/BrainStem/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/USDZ/CesiumMan/CesiumMan.usdz",
+      "readme": "test_assets/USDZ/CesiumMan/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/USDZ/DamagedHelmet/DamagedHelmet.usdz",
+      "readme": "test_assets/USDZ/DamagedHelmet/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/USDZ/InterpolationTest/InterpolationTest.usdz",
+      "readme": "test_assets/USDZ/InterpolationTest/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/USDZ/RiggedFigure/RiggedFigure.usdz",
+      "readme": "test_assets/USDZ/RiggedFigure/README.md",
+      "license": "LICENSE"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/USDZ/RiggedSimple/RiggedSimple.usdz",
+      "readme": "test_assets/USDZ/RiggedSimple/README.md",
+      "license": "LICENSE"
+    }
+  ]
+}

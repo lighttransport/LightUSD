@@ -152,6 +152,7 @@
     if (state.assetStore) stream.importAssetStore(state.assetStore);
   }
   function beginRenderBytes(stream, state, source, sourceURI = '') {
+    if (state.meshCopyScopeActive) throw new TypeError('begin: object has an active copy scope');
     if (sourceURI.includes('\0')) throw new TypeError('begin: source URI contains NUL');
     const sourceURIBytes = assetEncoder.encode(sourceURI);
     if (sourceURIBytes.length > 0x100000) throw new RangeError('begin: source URI exceeds 1 MiB');
@@ -1911,52 +1912,92 @@
     if (!Number.isInteger(nodeId) || nodeId < 0 || nodeId >= nodeCount) {
       return {error: 'invalid node index'};
     }
-    const typeCode = this.nodeType(nodeId);
-    const childCount = this.nodeChildCount(nodeId);
-    if (childCount < 0) return {error: 'invalid node index'};
-    const queryStringSize = (symbol, args) => {
-      try { return Module[symbol](state.handle, ...args, 0, 0); }
-      catch (error) {
-        if (!(error instanceof TypeError)) throw error;
-        return Module[symbol](state.handle, ...args, BigInt(0), 0);
+    // getNode performs several bounded copies. Keep the stage-memory
+    // accounting cached for this synchronous read, with epoch checks and the
+    // same scope used by mesh copying. Other active scopes keep their own state.
+    const scope = Module['_lightusd_wasm_render_mesh_copy_scope'];
+    const scoped = typeof scope === 'function' && this.numMeshes() > 0 &&
+      scope(state.handle, 0, 1) === 0;
+    try {
+      const typeCode = this.nodeType(nodeId);
+      const childCount = this.nodeChildCount(nodeId);
+      if (childCount < 0) return {error: 'invalid node index'};
+      const queryStringSize = (symbol, args) => {
+        try { return Module[symbol](state.handle, ...args, 0, 0); }
+        catch (error) {
+          if (!(error instanceof TypeError)) throw error;
+          return Module[symbol](state.handle, ...args, BigInt(0), 0);
+        }
+      };
+      let payloadEstimate = 2048 + childCount * 8;
+      for (const [symbol, args] of [
+        ['_lightusd_wasm_render_resource_name', [0, nodeId]],
+        ['_lightusd_wasm_render_node_path', [nodeId]],
+        ['_lightusd_wasm_render_node_prototype_path', [nodeId]]
+      ]) {
+        const bytes = queryStringSize(symbol, args);
+        if (!Number.isSafeInteger(bytes) || bytes < 0) {
+          throw new RangeError('getNode: string size query failed');
+        }
+        payloadEstimate += bytes * 2 + 64;
       }
-    };
-    let payloadEstimate = 2048 + childCount * 8;
-    for (const [symbol, args] of [
-      ['_lightusd_wasm_render_resource_name', [0, nodeId]],
-      ['_lightusd_wasm_render_node_path', [nodeId]],
-      ['_lightusd_wasm_render_node_prototype_path', [nodeId]]
-    ]) {
-      const bytes = queryStringSize(symbol, args);
-      if (!Number.isSafeInteger(bytes) || bytes < 0) {
-        throw new RangeError('getNode: string size query failed');
+      if (!Number.isSafeInteger(payloadEstimate) || payloadEstimate > 0x20000000) {
+        throw new RangeError('getNode: node payload exceeds 512 MiB limit');
       }
-      payloadEstimate += bytes * 2 + 64;
+      const children = [];
+      for (let i = 0; i < childCount; ++i) {
+        const child = this.nodeChildId(nodeId, i);
+        if (child < 0) return {error: 'invalid child index'};
+        children.push(child);
+      }
+      return {
+        index: nodeId,
+        name: nodeDecoder.decode(this.resourceNameBuffer(0, nodeId)),
+        primPath: nodeDecoder.decode(this.nodePathBuffer(nodeId)),
+        type: nodeTypeNames[typeCode] || 'unknown',
+        visible: this.nodeVisible(nodeId) !== 0,
+        hasResetXform: this.nodeHasResetXform(nodeId) !== 0,
+        isInstance: this.nodeIsInstance(nodeId) !== 0,
+        prototypePath: this.nodePrototypePathBuffer(nodeId),
+        dataId: this.nodeDataId(nodeId),
+        parentId: this.nodeParentId(nodeId),
+        localMatrix: Array.from(this.nodeLocalTransformBuffer(nodeId)),
+        worldMatrix: Array.from(this.nodeWorldTransformBuffer(nodeId)),
+        children
+      };
+    } finally {
+      if (scoped) scope(state.handle, 0, 0);
     }
-    if (!Number.isSafeInteger(payloadEstimate) || payloadEstimate > 0x20000000) {
-      throw new RangeError('getNode: node payload exceeds 512 MiB limit');
+  }});
+  // Copy the node table under one synchronous memory-accounting scope. The
+  // materialization epoch still invalidates the cached stage estimate whenever
+  // a lazy value is decoded during this operation.
+  Object.defineProperty(Module.RenderStream.prototype, 'getAllNodes', {value: function() {
+    const state = live.get(this);
+    if (!state?.handle || state.kind !== 4) throw new TypeError('Invalid LightUSD receiver');
+    if (arguments.length !== 0) throw new TypeError('getAllNodes: wrong argument count');
+    const count = this.nodeCount();
+    if (!Number.isSafeInteger(count) || count < 0 || count > 1048576) throw new RangeError('getAllNodes: invalid or excessive node count');
+    const scope = Module['_lightusd_wasm_render_mesh_copy_scope'];
+    const scoped = typeof scope === 'function' && this.numMeshes() > 0 && scope(state.handle, 0, 1) === 0;
+    let total = 0;
+    ++state.busy;
+    try {
+      const nodes = [];
+      for (let i = 0; i < count; ++i) {
+        const node = this.getNode(i);
+        if (!node || node.error) throw new Error(`getAllNodes: node ${i} failed`);
+        total += 2048 + (node.children?.length || 0) * 8 +
+          ((node.name?.length || 0) + (node.primPath?.length || 0) + (node.prototypePath?.length || 0)) * 2;
+        if (!Number.isSafeInteger(total) || total > 0x20000000) throw new RangeError('getAllNodes: aggregate exceeds 512 MiB limit');
+        preflightRenderAggregate(state, total, 'getAllNodes');
+        nodes.push(node);
+      }
+      return nodes;
+    } finally {
+      if (scoped) scope(state.handle, 0, 0);
+      --state.busy;
     }
-    const children = [];
-    for (let i = 0; i < childCount; ++i) {
-      const child = this.nodeChildId(nodeId, i);
-      if (child < 0) return {error: 'invalid child index'};
-      children.push(child);
-    }
-    return {
-      index: nodeId,
-      name: nodeDecoder.decode(this.resourceNameBuffer(0, nodeId)),
-      primPath: nodeDecoder.decode(this.nodePathBuffer(nodeId)),
-      type: nodeTypeNames[typeCode] || 'unknown',
-      visible: this.nodeVisible(nodeId) !== 0,
-      hasResetXform: this.nodeHasResetXform(nodeId) !== 0,
-      isInstance: this.nodeIsInstance(nodeId) !== 0,
-      prototypePath: this.nodePrototypePathBuffer(nodeId),
-      dataId: this.nodeDataId(nodeId),
-      parentId: this.nodeParentId(nodeId),
-      localMatrix: Array.from(this.nodeLocalTransformBuffer(nodeId)),
-      worldMatrix: Array.from(this.nodeWorldTransformBuffer(nodeId)),
-      children
-    };
   }});
   Object.defineProperty(Module.RenderStream.prototype, 'getRootNode', {value: function(rootIndex) {
     const state = live.get(this);
@@ -4128,11 +4169,14 @@
       throw new TypeError('outputTextureMeta: expected numeric material id and slot');
     }
     const bytes = outputPod(this, '_lightusd_wasm_render_output_texture_meta_get',
-      [materialId, slot], 52, 'outputTextureMeta');
+      [materialId, slot], 72, 'outputTextureMeta');
     const view = new DataView(bytes.buffer);
     return {flags: view.getUint32(4, true), sourceGamma: view.getFloat32(8, true),
       sourceLinearBias: view.getFloat32(12, true),
-      sourceToDisplayLinear: Array.from(new Float32Array(bytes.buffer, 16, 9))};
+      sourceToDisplayLinear: Array.from(new Float32Array(bytes.buffer, 16, 9)),
+      uvScale: [view.getFloat32(52, true), view.getFloat32(56, true)],
+      uvTranslation: [view.getFloat32(60, true), view.getFloat32(64, true)],
+      uvRotationDegrees: view.getFloat32(68, true)};
   }});
   Object.defineProperty(Module.RenderStream.prototype, 'outputTextureString', {value: function(materialId, slot, kind) {
     if (arguments.length !== 3 || typeof materialId !== 'number' ||
@@ -4207,7 +4251,9 @@
         isUdim: !!(meta.flags & 2), colorTransformValid: !!(meta.flags & 4),
         colorTransformBypass: !!(meta.flags & 8), sourceColorIsData: !!(meta.flags & 16),
         sourceGamma: meta.sourceGamma, sourceLinearBias: meta.sourceLinearBias,
-        sourceToDisplayLinear: meta.sourceToDisplayLinear};
+        sourceToDisplayLinear: meta.sourceToDisplayLinear,
+        hasTransform2d: !!(meta.flags & 32), uvScale: meta.uvScale,
+        uvTranslation: meta.uvTranslation, uvRotationDegrees: meta.uvRotationDegrees};
     });
     out.textureMetadata = metadata;
     return out;
@@ -4398,6 +4444,31 @@
         normalOffsets: this.meshBlendShapeOffsets(meshId, shapeId, -1, 1),
         pointIndices: [], inbetweens};
     });
+  }});
+  // Keep the render stream's existing mesh-copy scope around a synchronous
+  // adapter copy. This avoids rebuilding the same mesh for its position,
+  // color, and opacity views while preserving its memory-budget checks.
+  Object.defineProperty(Module.RenderStream.prototype, 'withMeshCopyScope', {value: function(meshId, callback) {
+    const state = live.get(this);
+    if (!state?.handle || state.kind !== 4) throw new TypeError('Invalid LightUSD receiver');
+    if (arguments.length !== 2 || !Number.isInteger(meshId) || typeof callback !== 'function') {
+      throw new TypeError('withMeshCopyScope: expected a mesh id and callback');
+    }
+    const scope = Module['_lightusd_wasm_render_mesh_copy_scope'];
+    if (typeof scope !== 'function' || scope(state.handle, meshId, 1) !== 0) {
+      throw new RangeError('withMeshCopyScope: unable to begin mesh copy scope');
+    }
+    state.meshCopyScopeActive = true;
+    ++state.busy;
+    try {
+      const result = callback();
+      if (result && typeof result.then === 'function') throw new TypeError('withMeshCopyScope: callback must be synchronous');
+      return result;
+    } finally {
+      scope(state.handle, meshId, 0);
+      state.meshCopyScopeActive = false;
+      --state.busy;
+    }
   }});
   Object.defineProperty(Module.RenderStream.prototype, 'getMesh', {value: function(meshId) {
     const state = live.get(this);

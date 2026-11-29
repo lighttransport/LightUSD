@@ -43,8 +43,9 @@ export async function buildCoreScene(usd, {
     releaseBuildData,
     onProgress,
   });
+  let textureLoad = hydration;
   if (built.textureManager) {
-    const textureLoad = hydration.then(() => {
+    textureLoad = hydration.then(() => {
       if (built.textureManager.aborted) return null;
       return built.textureManager.startLoading({
         concurrency: LightUSDLoaderUtils.defaultTextureConcurrency(),
@@ -58,10 +59,12 @@ export async function buildCoreScene(usd, {
         onProgress,
       });
     });
-    if (awaitTextures) await textureLoad;
-    else textureLoad.catch((error) => console.warn('Texture loading failed:', error));
-  } else if (awaitTextures) await hydration;
-  else hydration.catch((error) => console.warn('Texture hydration failed:', error));
+  }
+  // Expose completion separately so the scene can render while image decoding
+  // continues, while callers can still report failures and completion timing.
+  built.textureReady = textureLoad;
+  if (awaitTextures) await textureLoad;
+  else textureLoad.catch((error) => console.warn('Texture loading failed:', error));
   built.node.traverse((object) => {
     const materials = object.material
       ? (Array.isArray(object.material) ? object.material : [object.material])

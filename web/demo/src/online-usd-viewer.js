@@ -132,7 +132,7 @@ export class HttpAssetResolver {
       const { done, value } = await reader.read();
       if (done) break;
       chunks.push(value); size += value.byteLength;
-      if (!declared && !this.budget.records.has(url)) this.budget.claim(url, size);
+      if (!declared) this.budget.claim(`${url}#chunk:${chunks.length}`, value.byteLength);
       this.onProgress({ assetPath, loaded: size, total: declared, url });
       this.onStatus(`Downloading ${assetPath}: ${formatBytes(size)}`);
     }
@@ -145,14 +145,16 @@ export class HttpAssetResolver {
   }
 }
 
-export async function composeLayer({ loader, bytes, filename, resolver, onStatus = () => {} }) {
+export async function composeLayer({ loader, bytes, filename, resolver, onStatus = () => {}, onProgress = () => {}, renderOptions = {} }) {
+  const started = performance.now();
   const flattened = await flattenOverHttp({
     renderer: { native: loader.native_ }, rootBytes: bytes, filename, resolver, onStatus,
   });
-  const layer = await new Promise((resolve, reject) => {
-    loader.parse(flattened.usdz, 'scene.usdz', resolve, reject, {
-      backend: 'core', maxMemoryLimitMB: 512,
-    });
+  const compositionMs = performance.now() - started;
+  const conversionStart = performance.now();
+  const layer = await loader.parseAsync(flattened.usdz, 'scene.usdz', {
+    backend: 'core', maxMemoryLimitMB: 512, ...renderOptions, onProgress,
   });
-  return { layer, composition: 'references and payloads' };
+  return { layer, composition: 'references and payloads', compositionMs,
+    conversionMs: performance.now() - conversionStart };
 }

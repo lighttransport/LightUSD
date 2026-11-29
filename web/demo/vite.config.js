@@ -2,15 +2,18 @@ import { defineConfig } from 'vite'
 import path from 'path'
 import { copyLocalWasmProducts } from '../build-utils.mjs'
 import { compression } from 'vite-plugin-compression2'
+import { assetDevServer } from './asset-dev-server.mjs'
 
 // Do not minify(we want to make demo website simple)
 // base: "./" => make asset path relative(required for static hosting of lightusd demo page at github pages)
-export default defineConfig(() => {
+export default defineConfig(({ command }) => {
+  const assetRoot = command === 'serve' ? process.env.LIGHTUSD_ASSETS_ROOT : '';
   const lightusdRoot = path.resolve(__dirname, '../js/src/lightusd');
   const coreUtils = path.resolve(lightusdRoot, 'RenderSceneUtils.js');
 
   return {
     base: "./",
+    define: { __LIGHTUSD_ASSETS_LOCAL__: JSON.stringify(Boolean(assetRoot)) },
     server: {
         fs: {
             allow: [__dirname, path.resolve(__dirname, '../js')],
@@ -71,6 +74,7 @@ export default defineConfig(() => {
     },
     // Use only gzip here. Vite will emit the WASM referenced by the npm package.
     plugins: [
+      assetDevServer(assetRoot),
       compression({algorithms: ['gzip']}),
       copyLocalWasmProducts(lightusdRoot),
     ],

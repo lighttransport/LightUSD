@@ -1,0 +1,995 @@
+{
+  "version": 1,
+  "sources": [
+    {
+      "id": "lightusd",
+      "revision": "2ef07c9982ee633255c65a79b12b4fd708ede34c"
+    },
+    {
+      "id": "usd-wg",
+      "revision": "091bb5c6f8eb665ad4cf9d6c10025cecc07eda88"
+    }
+  ],
+  "stages": [
+    {
+      "source": "lightusd",
+      "path": "mtlx/mtlx-geomsubset.usda"
+    },
+    {
+      "source": "lightusd",
+      "path": "mtlx/mtlx-normalmap-cube.usda"
+    },
+    {
+      "source": "lightusd",
+      "path": "mtlx/mtlx-normalmap-cube.usdz"
+    },
+    {
+      "source": "lightusd",
+      "path": "mtlx/mtlx-normalmap-multi.usda"
+    },
+    {
+      "source": "lightusd",
+      "path": "mtlx/mtlx-normalmap-multi.usdz"
+    },
+    {
+      "source": "lightusd",
+      "path": "mtlx/mtlx-normalmap-plane.usda"
+    },
+    {
+      "source": "lightusd",
+      "path": "mtlx/mtlx-normalmap-sphere.usda"
+    },
+    {
+      "source": "lightusd",
+      "path": "mtlx/mtlx-normalmap-sphere.usdz"
+    },
+    {
+      "source": "lightusd",
+      "path": "mtlx/NormalsTextureBiasAndScale-mtlx.usdz"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/PayloadAndReference/problem/animation.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/PayloadAndReference/problem/animCache.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/PayloadAndReference/problem/layout.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/PayloadAndReference/problem/model.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/PayloadAndReference/problem/shot.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/PayloadAndReference/solution/animation.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/PayloadAndReference/solution/animCache.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/PayloadAndReference/solution/layout.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/PayloadAndReference/solution/model.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/PayloadAndReference/solution/shot.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/VariantSetAndLocal1/puzzle_1.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/VariantSetAndLocal2/ball_defaults.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/VariantSetAndLocal2/puzzle_2.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/VariantSetAndLocal3/ball_defaults.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/CompositionPuzzles/VariantSetAndLocal3/puzzle_3.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "docs/PrimvarInterpolation/primvar_interpolation.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/CarbonFrameBike/CarbonFrameBike.usdz"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/ElephantWithMonochord/SoC-ElephantWithMonochord_thumbnail.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/ElephantWithMonochord/SoC-ElephantWithMonochord.usdc"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/McUsd/McUsd_10cm.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/McUsd/McUsd_10cm.usdz"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/McUsd/McUsd.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/McUsd/McUsd.usdz"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Bishop/Bishop_geom.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Bishop/Bishop_payload.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Bishop/Bishop.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Chessboard/Chessboard_geom.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Chessboard/Chessboard_payload.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Chessboard/Chessboard.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/King/King_geom.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/King/King_payload.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/King/King.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Knight/Knight_geom.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Knight/Knight_payload.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Knight/Knight.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Pawn/Pawn_geom.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Pawn/Pawn_payload.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Pawn/Pawn.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Queen/Queen_geom.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Queen/Queen_payload.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Queen/Queen.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Rook/Rook_geom.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Rook/Rook_payload.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/assets/Rook/Rook.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/OpenChessSet/chess_set.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/StandardShaderBall/layers/environment.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/StandardShaderBall/layers/shaderball.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/StandardShaderBall/material_surface_geo/subdiv.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/StandardShaderBall/material_surface_geo/triangulated.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/StandardShaderBall/standard_shader_ball_scene.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/SubdivisionSurfaces/Pyramid/geo.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Teapot/DrawModes.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Teapot/geo/FancyTeapot.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Teapot/geo/UtahTeapot.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Teapot/Teapot_Geometry.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Teapot/Teapot_Payload.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Teapot/Teapot.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/UsdCookie/UsdCookie_thumbnail.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/UsdCookie/UsdCookie.usdz"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/4wd/asset/4wdBodyAsset.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/4wd/geo/4wdGeo.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/ambulance/asset/ambulanceBodyAsset.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/ambulance/geo/ambulanceGeo.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/formula/asset/formulaBodyAsset.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/formula/geo/formulaGeo.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/sedan/asset/sedanBodyAsset.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/sedan/geo/sedanGeo.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/tractor/asset/tractorBodyAsset.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/tractor/geo/tractorGeo.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/truckFlat/asset/truckFlatBodyAsset.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/truckFlat/geo/flatTruckGeo.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/van/asset/vanBodyAsset.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/vehicles/van/geo/vanGeo.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelBlack/asset/wheelBlackAsset.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelBlack/geo/wheelBlackGeo.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelLargeRim/asset/wheelLargeRimAsset.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelLargeRim/geo/wheelLargeRimGeo.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelNormal/asset/wheelNormalAsset.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelNormal/geo/wheelNormalGeo.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelRed/asset/wheelRedAsset.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelRed/geo/wheelRedGeo.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelVariants.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelVintage/asset/wheelVintageAsset.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelVintage/geo/wheelVintageGeo.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelWide/asset/wheelWideAsset.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "full_assets/Vehicles/USD_Mini_Car_Kit/assets/wheels/wheelWide/geo/wheelWideGeo.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/assets/simpleAsset/geo.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/assets/simpleAsset/mtl.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/assets/simpleAsset/payload.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/assets/simpleAsset/simpleAsset.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/assets/teapot/geo.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/assets/teapot/geo/UtahTeapot.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/assets/teapot/mtl.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/assets/teapot/payload.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "intent-vfx/assets/teapot/teapot.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/_common/animated_cube_translation.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/_common/axis.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/_common/teapot.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/AlphaBlendModeTest/AlphaBlendModeTest.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/AlphaBlendSortTest/AlphaBlendSortTest.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/AlphaBlendSortTest/geometries/Geometry_7.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/AlphaBlendSortTest/geometries/Geometry_8.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/ColorSpaceTests/MaterialX/mtlx_by_reference.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/ColorSpaceTests/MaterialX/orange_squares_8x6_lin_rec709_csapi.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/ColorSpaceTests/MaterialX/orange_squares_8x6_lin_rec709.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/ColorSpaceTests/UsdPreviewSurface/usduvtexture_color_test.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/_parent_stage.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/active.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/class_inherit.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/inherit_and_specialize.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/over.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/payload/_children/_child_stage.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/payload/_stage.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/payload/payload_child_folder.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/payload/payload_parent_folder.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/payload/payload_same_folder.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/purpose.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/references_prim/_stage.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/references/_children/_child_stage.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/references/_stage.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/references/reference_child_folder.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/references/reference_parent_folder.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/references/reference_same_folder.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/subLayer/_children/_child_stage.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/subLayer/_stage.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/subLayer/sublayer_child_folder.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/subLayer/sublayer_parent_folder.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_composition/subLayer/sublayer_same_folder.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond_timeCodesPerSecond_mixed/24_24.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond_timeCodesPerSecond_mixed/24_48.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond_timeCodesPerSecond_mixed/48_24.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond_timeCodesPerSecond_mixed/48_48.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond/framesPerSecond_-1.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond/framesPerSecond_0.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond/framesPerSecond_1.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond/framesPerSecond_100.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond/framesPerSecond_101.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond/framesPerSecond_128.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond/framesPerSecond_24.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/framesPerSecond/framesPerSecond_48.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/invalid_defaultPrim/invalid_defaultPrim.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/metersPerUnit/metersPerUnit_1.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/metersPerUnit/metersPerUnit_10.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/metersPerUnit/metersPerUnit_mix.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/multiple_root_prims/multiple_root_prims_no_defaultPrim.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/multiple_root_prims/multiple_root_prims_with_defaultPrim.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/start_end_timeCode/large_start_end_timeCodes.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/start_end_timeCode/missing_endTimeCode.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/start_end_timeCode/missing_start_end_timeCodes.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/start_end_timeCode/missing_startTimeCode.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/start_end_timeCode/negative_start_end_timeCodes.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/start_end_timeCode/start_end_timeCodes_subset.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/start_end_timeCode/start_end_timeCodes_superset.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/start_end_timeCode/start_end_timeCodes_swapped.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/timeCodesPerSecond/timeCodesPerSecond_-1.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/timeCodesPerSecond/timeCodesPerSecond_0.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/timeCodesPerSecond/timeCodesPerSecond_1.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/timeCodesPerSecond/timeCodesPerSecond_100.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/timeCodesPerSecond/timeCodesPerSecond_101.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/timeCodesPerSecond/timeCodesPerSecond_128.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/timeCodesPerSecond/timeCodesPerSecond_24.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/timeCodesPerSecond/timeCodesPerSecond_48.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/upAxis/upAxis_invalid.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/upAxis/upAxis_X.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/upAxis/upAxis_Y.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/foundation/stage_configuration/upAxis/upAxis_Z.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/MaterialXTest/basic_flatten.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/MaterialXTest/basic.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/MaterialXTest/basicTextured_flatten.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/NormalsTextureBiasAndScale/NormalsTextureBiasAndScale.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/NormalsTextureBiasAndScale/NormalsTextureBiasAndScale.usdz"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/References/OverridingReferencedInternalReferencesTest.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/References/OverridingReferencedInternalReferencesTest/ComponentWithInternalReferences.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/References/utils/Environment.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RelationshipEncapsulationTests/ExternalReferenceBadTargetTest.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RelationshipEncapsulationTests/ExternalReferenceBadTargetTest/bolt.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RelationshipEncapsulationTests/ExternalReferenceBadTargetTest/washer.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RelationshipEncapsulationTests/InternalReferenceTest.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RelationshipEncapsulationTests/ReferencedAssembliesWithInternalReferencesTest.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RelationshipEncapsulationTests/ReferencedAssembliesWithInternalReferencesTest/InternalReferenceEncapsulatedPrototypes.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RelationshipEncapsulationTests/ReferencedAssembliesWithInternalReferencesTest/InternalReferenceUnencapsulatedPrototypes.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RelationshipEncapsulationTests/SublayeredInternalReferenceTest.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RelationshipEncapsulationTests/SublayeredInternalReferenceTest/hardware.modeling.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RelationshipEncapsulationTests/utils/Environment.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/RoughnessTest/RoughnessTest.usdz"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/extent/inverse_extent.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/extent/no_extent.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/extent/regular_extent.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/extent/scaled_extent.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/extent/zero_extent.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/5_face/5_face.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/doubleSided/doubleSided_quad.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/mixed_faceVertexCounts/mixed.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/normals_types/normalsTypes.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/quad_mesh/quads.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/singleSided/singleSided.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/subdiv_bilinear/subdiv_bilinear.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/subdiv_catmullClark/subdiv_catmullClark.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/subdiv_loop_quads/subdiv_loop_quads.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/subdiv_loop_triangles/subdiv_loop_triangles.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/subdiv_none/subdiv_none.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/meshes/triangled_mesh/triangles.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/primitives/all_primitives.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/primitives/capsule.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/primitives/cone.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/primitives/cube.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/primitives/cylinder.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/primitives/sphere.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/transforms/complex_transform.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/transforms/matrix_transform.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/transforms/scopes_and_xforms_nested.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/transforms/simple_transform.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/transforms/weird_matrix_transform.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/schemaTests/usdGeom/transforms/xforms_nested.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureCoordinateTest/TextureCoordinateTest.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureCoordinateTest/TextureCoordinateTestMaterialX.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureFileFormatTests/_scene.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureFileFormatTests/all_files.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureFileFormatTests/jpeg_cmyk_8-bit.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureFileFormatTests/jpeg_grayscale_8-bit.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureFileFormatTests/jpeg_rgb_8-bit.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureFileFormatTests/png_grayscale_16-bit.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureFileFormatTests/png_grayscale_8-bit.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureFileFormatTests/png_rgb_16-bit.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureFileFormatTests/png_rgb_32-bit.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureFileFormatTests/png_rgb_8-bit.usda"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/TextureTransformTest/TextureTransformTest.usd"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/USDZ/AnimatedCube/AnimatedCube.usdz"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/USDZ/AnimatedTriangle/AnimatedTriangle.usdz"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/USDZ/BoxAnimated/BoxAnimated.usdz"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/USDZ/BrainStem/BrainStem.usdz"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/USDZ/CesiumMan/CesiumMan.usdz"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/USDZ/DamagedHelmet/DamagedHelmet.usdz"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/USDZ/InterpolationTest/InterpolationTest.usdz"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/USDZ/RiggedFigure/RiggedFigure.usdz"
+    },
+    {
+      "source": "usd-wg",
+      "path": "test_assets/USDZ/RiggedSimple/RiggedSimple.usdz"
+    }
+  ]
+}

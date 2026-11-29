@@ -324,8 +324,14 @@ export function applyUSDSceneSkinningPipeline(options = {}) {
     // Skeleton ancestor transform (scale/orientation) and matches Three.js's
     // world-space bind() contract; using raw USD inverses here double-applies
     // transforms such as Mixamo's 0.01 Armature scale.
-    for (const skeleton of skeletons.values()) {
-      skeleton.calculateInverses();
+    // Preserve the authored bind pose when the skeleton starts in its USD
+    // rest pose; the two poses can differ (for example, flexible cables).
+    for (const data of skeletonDataArray) {
+      const skeleton = skeletons.get(data.skelId);
+      if (data.useAuthoredRestPose && data.rootBone?.parent) {
+        const parentInverse = data.rootBone.parent.matrixWorld.clone().invert();
+        skeleton.boneInverses = data.boneInverses.map(inverse => inverse.clone().multiply(parentInverse));
+      } else skeleton.calculateInverses();
     }
 
     for (const mesh of allMeshes) {
@@ -398,7 +404,10 @@ export function applyUSDSceneSkinningPipeline(options = {}) {
           enableShadows
         );
 
-        newSkinnedMesh.bind(meshSkeleton);
+        // Passing an explicit bind matrix prevents Three.js from silently
+        // replacing the authored inverse binds with the current rest pose.
+        newSkinnedMesh.updateMatrixWorld(true);
+        newSkinnedMesh.bind(meshSkeleton, newSkinnedMesh.matrixWorld);
         logger.log(
           `  Bound to skeleton ${meshSkelId} (bindMatrix = mesh.matrixWorld)`
         );

@@ -110,21 +110,21 @@ function expandArraySkeletalChannels(usdAnimation, samplers) {
  * @param {number} [timeCodesPerSecond=24] - USD timeCodesPerSecond for time conversion
  * @returns {Array<THREE.AnimationClip>} Array of Three.js AnimationClips
  */
-export function convertUSDSkeletalAnimationsToThreeJS(usdLoader, boneMaps, timeCodesPerSecond = 24) {
+export function convertUSDSkeletalAnimationsToThreeJS(usdLoader, boneMaps, timeCodesPerSecond = 24, logger = console) {
 	const animationClips = [];
 
 	// Get number of animations
 	const numAnimations = usdLoader.numAnimations();
-	console.log(`Found ${numAnimations} animations in USD file`);
+	logger.log(`Found ${numAnimations} animations in USD file`);
 
 	// Get summary of all animations
 	const animationInfos = usdLoader.getAllAnimationInfos();
-	console.log('Animation summaries:', animationInfos);
+	logger.log('Animation summaries:', animationInfos);
 
 	// Convert each animation to Three.js format
 	for (let i = 0; i < numAnimations; i++) {
 		const usdAnimation = usdLoader.getAnimation(i);
-		console.log(`Processing animation ${i}: ${usdAnimation.name}`);
+		logger.log(`Processing animation ${i}: ${usdAnimation.name}`);
 
 		if (!usdAnimation.channels || !usdAnimation.samplers) {
 			console.warn(`Animation ${i} missing channels or samplers`);
@@ -143,11 +143,11 @@ export function convertUSDSkeletalAnimationsToThreeJS(usdLoader, boneMaps, timeC
 		}).concat(expandedArrayChannels);
 
 		if (skeletalChannels.length === 0) {
-			console.log(`Animation ${i} has no SkeletonJoint channels (skipping node-only animation)`);
+			logger.log(`Animation ${i} has no SkeletonJoint channels (skipping node-only animation)`);
 			continue;
 		}
 
-		console.log(`Animation ${i}: ${skeletalChannels.length} skeletal channels (${usdAnimation.channels.length - skeletalChannels.length} node channels skipped)`);
+		logger.log(`Animation ${i}: ${skeletalChannels.length} skeletal channels (${usdAnimation.channels.length - skeletalChannels.length} node channels skipped)`);
 
 		// Create Three.js KeyframeTracks from USD skeletal animation channels
 		const keyframeTracks = [];
@@ -166,7 +166,7 @@ export function convertUSDSkeletalAnimationsToThreeJS(usdLoader, boneMaps, timeC
 			const joint = jointChannels.get(key);
 			joint.channels[channel.path] = channel;
 		}
-		console.log(`Animation ${i} (${usdAnimation.name}): targets skeleton IDs: ${Array.from(skelIdsInAnimation).sort().join(', ')}`);
+		logger.log(`Animation ${i} (${usdAnimation.name}): targets skeleton IDs: ${Array.from(skelIdsInAnimation).sort().join(', ')}`);
 
 		// Process each joint's animation
 		// Animation values are absolute joint-local transforms from SkelAnimation.
@@ -291,7 +291,7 @@ export function convertUSDSkeletalAnimationsToThreeJS(usdLoader, boneMaps, timeC
 			);
 
 			animationClips.push(clip);
-			console.log(`Created skeletal clip: ${clip.name}, duration: ${clip.duration} frames (auto-calc from tracks), USD duration: ${usdAnimation.duration || 'N/A'}`);
+			logger.log(`Created skeletal clip: ${clip.name}, duration: ${clip.duration} frames (auto-calc from tracks), USD duration: ${usdAnimation.duration || 'N/A'}`);
 		}
 	}
 
@@ -328,7 +328,7 @@ export function buildNodeIndexMap(threeNode) {
  * @param {Map<number, THREE.Object3D>} nodeIndexMap - Pre-built DFS index → Object3D map
  * @returns {Array<THREE.AnimationClip>} Array of Three.js AnimationClips for node animations
  */
-export function convertUSDNodeAnimationsToThreeJS(usdLoader, nodeIndexMap) {
+export function convertUSDNodeAnimationsToThreeJS(usdLoader, nodeIndexMap, logger = console) {
 	const animationClips = [];
 
 	const numAnimations = usdLoader.numAnimations();
@@ -437,12 +437,12 @@ export function convertUSDNodeAnimationsToThreeJS(usdLoader, nodeIndexMap) {
 			);
 
 			animationClips.push(clip);
-			console.log(`Created node animation clip: ${clip.name}, duration: ${clip.duration} frames, ${keyframeTracks.length} tracks (targeting ${nodeChannels.length} SceneNode channels)`);
+			logger.log(`Created node animation clip: ${clip.name}, duration: ${clip.duration} frames, ${keyframeTracks.length} tracks (targeting ${nodeChannels.length} SceneNode channels)`);
 		}
 	}
 
 	if (animationClips.length > 0) {
-		console.log(`Extracted ${animationClips.length} node animation clip(s)`);
+		logger.log(`Extracted ${animationClips.length} node animation clip(s)`);
 	}
 
 	return animationClips;
@@ -468,7 +468,7 @@ export function convertUSDNodeAnimationsToThreeJS(usdLoader, nodeIndexMap) {
  * @param {THREE.Object3D} threeRoot - Built three.js scene root
  * @returns {Array<THREE.AnimationClip>} morph animation clips
  */
-export function convertUSDMorphAnimationsToThreeJS(usdLoader, threeRoot) {
+export function convertUSDMorphAnimationsToThreeJS(usdLoader, threeRoot, logger = console) {
 	const animationClips = [];
 	if (!usdLoader || !threeRoot || typeof usdLoader.numAnimations !== 'function') {
 		return animationClips;
@@ -590,7 +590,7 @@ export function convertUSDMorphAnimationsToThreeJS(usdLoader, threeRoot) {
 				keyframeTracks
 			);
 			animationClips.push(clip);
-			console.log(`Created morph animation clip: ${clip.name}, duration: ${clip.duration} frames, ${keyframeTracks.length} tracks`);
+			logger.log(`Created morph animation clip: ${clip.name}, duration: ${clip.duration} frames, ${keyframeTracks.length} tracks`);
 		}
 	}
 

@@ -507,6 +507,9 @@ The Vulkan render smoke also requires meshes with custom scalar float/int and
 vector rest-position primvars to survive the public API buffer copy. Sizes are
 measured in scalar elements; using the chunk-container size discards geometry
 such as the composed public Teapot asset even though composition succeeds.
+`core_test_composition` also checks that a selected variant in a payload can
+supply a geometry reference to an option already declared by a stronger layer;
+the stronger option's metadata must remain intact.
 The CPU `lusdview_core_mesh_adapter_test` checks copied bounds, independently
 interpolated UV sets, indexed/custom primvars, proxies, and ownership after the
 temporary render record and stage are destroyed. Secondary-UV interpolation
