@@ -10,6 +10,25 @@ JOBS="${JOBS:-16}"
 export EM_CACHE="${EM_CACHE:-${WEB_DIR}/build_ninja/emscripten-cache}"
 mkdir -p "${EM_CACHE}"
 
+# Only CI may opt into an exact-key cache hit. Check every product before
+# skipping compilation; a partial or evicted cache is rebuilt normally.
+if [[ "${LIGHTUSD_WASM_CACHE_HIT:-false}" == true ]]; then
+  cache_complete=true
+  for name in lightusd lightusd_tydra lightusd_validator lightusd_exr lightusd_geometry lightusd_raytrace lightusd_mcp; do
+    for ext in js wasm; do
+      [[ -f "${WEB_DIR}/js/src/lightusd/${name}.${ext}" ]] || cache_complete=false
+    done
+  done
+  for artifact in texcomp_web.mjs texcomp_web.wasm; do
+    [[ -f "${WEB_DIR}/js/texcomp/${artifact}" ]] || cache_complete=false
+  done
+  if [[ "$cache_complete" == true ]]; then
+    echo "Using cached LightUSD and texture codec products."
+    exit 0
+  fi
+  echo "Cached LightUSD products are incomplete; rebuilding."
+fi
+
 for tool in emcmake cmake ninja; do
   if ! command -v "${tool}" >/dev/null 2>&1; then
     echo "error: ${tool} is required for local LightUSD demo development." >&2

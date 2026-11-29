@@ -371,3 +371,11 @@ and run `web/js/tests/pages-smoke.mjs` with `PAGES_TEST_URL`,
 `LIGHTUSD_ASSETS_MOCK_ROOT`, and `MENAGERIE_MOCK_ROOT` pointing to the URL and
 pinned local checkouts. The test intercepts GitHub requests; it checks Pages
 navigation, OpenChess loading, conversion, and simulation controls.
+
+Pages builds cache exact-match LightUSD and MuJoCo JS/WASM products separately,
+and cache Bun downloads. A default-branch workflow warms the caches so a
+`pages-v*` deployment can restore them; a cache miss builds from source. The
+keys include source/build inputs, the pinned MuJoCo revision, the Emscripten
+version, and the runner platform. Missing LightUSD products force a rebuild.
+The build still runs Vite for every deployment. GitHub may evict caches or
+restrict access by ref, so a cache is an optimization rather than a dependency.

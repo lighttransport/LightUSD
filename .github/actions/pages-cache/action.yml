@@ -1,0 +1,57 @@
+name: Cache Pages build products
+description: Restore exact-match WebAssembly products and Bun downloads for Pages builds.
+inputs:
+  emscripten-version:
+    description: Emscripten SDK version used by the build
+    required: true
+  build-type:
+    description: LightUSD CMake build type
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Cache Bun downloads
+      uses: actions/cache@v4
+      with:
+        path: ~/.bun/install/cache
+        key: pages-bun-${{ runner.os }}-${{ hashFiles('web/demo/package-lock.json', 'web/demo/package.json') }}
+        restore-keys: pages-bun-${{ runner.os }}-
+    - name: Cache LightUSD WebAssembly products
+      id: lightusd
+      uses: actions/cache@v4
+      with:
+        path: |
+          web/js/src/lightusd/lightusd.js
+          web/js/src/lightusd/lightusd.wasm
+          web/js/src/lightusd/lightusd_tydra.js
+          web/js/src/lightusd/lightusd_tydra.wasm
+          web/js/src/lightusd/lightusd_validator.js
+          web/js/src/lightusd/lightusd_validator.wasm
+          web/js/src/lightusd/lightusd_exr.js
+          web/js/src/lightusd/lightusd_exr.wasm
+          web/js/src/lightusd/lightusd_geometry.js
+          web/js/src/lightusd/lightusd_geometry.wasm
+          web/js/src/lightusd/lightusd_raytrace.js
+          web/js/src/lightusd/lightusd_raytrace.wasm
+          web/js/src/lightusd/lightusd_mcp.js
+          web/js/src/lightusd/lightusd_mcp.wasm
+          web/js/texcomp/texcomp_web.mjs
+          web/js/texcomp/texcomp_web.wasm
+        key: pages-lightusd-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-${{ inputs.emscripten-version }}-${{ inputs.build-type }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'web/CMakeLists.txt', 'web/cmake/**', 'web/*.c', 'web/*.cc', 'web/*.h', 'web/*.hh', 'web/demo/scripts/prepare-local-lightusd.sh', 'web/js/texcomp/**') }}
+    - name: Cache MuJoCo WebAssembly products
+      id: mujoco
+      uses: actions/cache@v4
+      with:
+        path: web/.pages-cache/mujoco
+        key: pages-mujoco-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-${{ inputs.emscripten-version }}-${{ hashFiles('web/site/mujoco-revision.txt', 'web/site/build-pages.sh') }}
+    - name: Configure restored products
+      shell: bash
+      env:
+        LIGHTUSD_HIT: ${{ steps.lightusd.outputs.cache-hit }}
+        MUJOCO_HIT: ${{ steps.mujoco.outputs.cache-hit }}
+      run: |
+        echo "LIGHTUSD_WASM_CACHE_HIT=${LIGHTUSD_HIT}" >> "$GITHUB_ENV"
+        echo "MUJOCO_WASM_CACHE_DIR=${GITHUB_WORKSPACE}/web/.pages-cache/mujoco" >> "$GITHUB_ENV"
+        if [[ "$MUJOCO_HIT" == true && -f "${GITHUB_WORKSPACE}/web/.pages-cache/mujoco/mujoco.js" && -f "${GITHUB_WORKSPACE}/web/.pages-cache/mujoco/mujoco.wasm" ]]; then
+          echo "MUJOCO_WASM_DIST=${GITHUB_WORKSPACE}/web/.pages-cache/mujoco" >> "$GITHUB_ENV"
+        fi

@@ -1,0 +1,37 @@
+# Populate caches on the default branch, where deployment tags can restore them.
+name: Warm Pages caches
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pages-cache-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  EMSDK_VERSION: 7.0.0
+  CMAKE_BUILD_TYPE: MinSizeRel
+jobs:
+  warm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Restore Pages caches
+        uses: ./.github/actions/pages-cache
+        with:
+          emscripten-version: ${{ env.EMSDK_VERSION }}
+          build-type: ${{ env.CMAKE_BUILD_TYPE }}
+      - name: Setup Emscripten SDK
+        run: |
+          git clone https://github.com/emscripten-core/emsdk.git
+          ./emsdk/emsdk install "$EMSDK_VERSION"
+          ./emsdk/emsdk activate "$EMSDK_VERSION"
+      - name: Build cache products
+        run: |
+          source ./emsdk/emsdk_env.sh
+          (cd web/demo && bun install)
+          bash web/site/build-pages.sh
