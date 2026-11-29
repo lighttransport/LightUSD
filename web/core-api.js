@@ -174,16 +174,23 @@
       typeof assetStore?.readMemoryAsset === 'function';
     if (assetStore !== null && !store && !foreignStore)
       throw new TypeError('checkUSD: assetStore must be a live AssetStore');
-    // Asset queries may grow the core heap; snapshot a heap-backed root first.
-    if (bytes.buffer === Module.HEAPU8.buffer)
+    const owner = foreignStore ? assetStore.__lightusdModule : Module;
+    const foreignState = foreignStore && owner?.__lightusdApiInternals?.live?.get(assetStore);
+    // Snapshot roots borrowed from either heap before queries can grow it.
+    if (bytes.buffer === Module.HEAPU8.buffer || bytes.buffer === owner?.HEAPU8?.buffer)
       bytes = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength).slice();
     let snapshot = null;
-    if (store) {
-      const ptr = Module['_lightusd_wasm_asset_store_snapshot'](store.handle);
+    if (store || (foreignState?.handle && foreignState.kind === 5)) {
+      const source = store ? Module : owner;
+      const state = store || foreignState;
+      const ptr = source['_lightusd_wasm_asset_store_snapshot'](state.handle);
       if (!ptr) throw new RangeError('checkUSD: asset metadata exceeds limits');
       let metadata;
-      try { metadata = JSON.parse(UTF8ToString(Number(ptr))); }
-      finally { Module['_lightusd_wasm_free'](ptr); }
+      try {
+        const start = Number(ptr), end = source.HEAPU8.indexOf(0, start);
+        if (end < start) throw new RangeError('checkUSD: invalid asset metadata');
+        metadata = JSON.parse(new TextDecoder().decode(source.HEAPU8.subarray(start, end)));
+      } finally { source['_lightusd_wasm_free'](ptr); }
       snapshot = {metadata, read: name => assetStore.readMemoryAsset(name)};
     } else if (foreignStore) {
       const assets = assetStore.assetIdentifiers().map(name =>

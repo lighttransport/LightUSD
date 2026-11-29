@@ -57,6 +57,34 @@ function packageBytes(entries) {
 }
 try {
   assert.equal(typeof validator.checkUSD, 'function');
+  // Public AssetStore belongs to the render feature's heap. Its resolver
+  // metadata must accompany its bytes when passed to the validator feature.
+  store.registerMemoryAsset('real-reference.usda', encode(header + 'def Xform "World" {}'));
+  store.setAlias('alias-reference.usda', 'real-reference.usda');
+  const aliasRoot = header + 'def Xform "World" ( references = @alias-reference.usda@</World> ) {}';
+  const aliasReport = validator.checkUSD(encode(aliasRoot), 'root.usda', {profile:'strict', composed:true}, store);
+  assert.ok(!aliasReport.issues.some(i => i.ruleId === 'core.composition.error' || i.ruleId === 'core.dependency.unresolvable'), JSON.stringify(aliasReport));
+  const configuredStore = new module.AssetStore();
+  try {
+    configuredStore.registerMemoryAsset('real.usda', encode(clean));
+    configuredStore.setAlias('alias.usda', 'real.usda');
+    configuredStore.setBaseWorkingPath('assets');
+    configuredStore.addAssetSearchPath('search');
+    configuredStore.setAllowParentRelativeAssetPaths(true);
+    const original = validator.runValidation;
+    let metadata;
+    try {
+      validator.runValidation = (_bytes, _name, _options, _checker, snapshot) => {
+        metadata = snapshot.metadata;
+        return '{}';
+      };
+      validator.checkUSD(encode(clean), 'root.usda', {}, configuredStore);
+    } finally { validator.runValidation = original; }
+    assert.equal(metadata.aliases['alias.usda'], 'real.usda');
+    assert.equal(metadata.workingDirectory, 'assets');
+    assert.deepEqual(metadata.searchPaths, ['search']);
+    assert.equal(metadata.allowParentPaths, true);
+  } finally { configuredStore.delete(); }
   assert.equal(check('clean.usda', clean).valid, true);
   assert.equal(validator.checkUSD(encode(clean), 'bundle.usdz[root.usda]').valid, true,
     'explicitly supplied package-member bytes must take precedence over archive lookup');

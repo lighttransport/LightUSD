@@ -108,7 +108,7 @@ def capture_identity(record):
     keys = ("scene", "mode", "time", "frame_label", "camera", "width", "height",
             "material_shading", "display_transform", "reference_camera_light",
             "cpu_subsurface", "subsurface_seed", "integrator", "seed", "max_depth", "lens",
-            "reference_camera_light_add", "distant_solid_angle", "ambient",
+            "reference_camera_light_add", "distant_solid_angle", "no_shadows", "ambient",
             "exposure_stops", "raster_transparency", "raster_transmission", "complexity", "background",
             "samples", "path_trace_max_depth", "smooth", "reference_foreground")
     boolean_keys = {"reference_camera_light", "reference_camera_light_add",

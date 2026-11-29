@@ -74,6 +74,14 @@ class CaptureIdentityTests(unittest.TestCase):
         second["settings"]["samples"] = 8
         self.assertNotEqual(self.identity(first), self.identity(second))
 
+    def test_shadow_setting_participates(self):
+        first = capture()
+        second = copy.deepcopy(first)
+        second["settings"]["no_shadows"] = True
+        self.assertNotEqual(self.identity(first), self.identity(second))
+        second["settings"]["no_shadows"] = False
+        self.assertEqual(self.identity(first), self.identity(second))
+
     def test_subsurface_modes_and_seeds_participate(self):
         surface = capture()
         surface["settings"]["cpu_subsurface"] = "surface"

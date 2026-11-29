@@ -26,6 +26,8 @@ export class TextureLoadingManager {
     this.aborted = false;
     this.isLoading = false;
     this.pendingReleaseAdapters = new Set();
+    this.generation = 0;
+    this.activeSession = null;
     this.textureSignatureCache = new Map();
     this.driver.init?.(this);
   }
@@ -85,13 +87,15 @@ export class TextureLoadingManager {
   abort() { this.aborted = true; }
 
   reset() {
+    ++this.generation;
     const adapters = new Set();
     for (const task of this.tasks) {
       if (task.adapter && typeof task.adapter.releaseArchiveTextureBytes === 'function') {
         adapters.add(task.adapter);
       }
     }
-    this.tasks.length = 0;
+    this.tasks = [];
+    this.queue = this.tasks;
     this.taskMap.clear();
     this.promiseCache.clear();
     this.textureSignatureCache.clear();
@@ -130,6 +134,11 @@ export class TextureLoadingManager {
     }
     this.isLoading = true;
     this.aborted = false;
+    const generation = this.generation;
+    const session = {};
+    const tasks = this.tasks;
+    this.activeSession = session;
+    const isCurrent = () => generation === this.generation && !this.aborted;
     let lastYieldTime = now();
     if (onProgress && driver.initialProgress) onProgress(driver.initialProgress(this));
     // No await when the driver has no initial yield: callers may rely on the
@@ -138,12 +147,13 @@ export class TextureLoadingManager {
 
     let nextIndex = 0;
     const worker = async () => {
-      while (!this.aborted && nextIndex < this.tasks.length) {
-        const task = this.tasks[nextIndex++];
+      while (isCurrent() && nextIndex < tasks.length) {
+        const task = tasks[nextIndex++];
         task.status = 'loading';
         try {
           const texture = await this.loadTexture(task, {onTextureLoaded, loadTexture});
-          if (texture && !this.aborted) {
+          if (!isCurrent()) return;
+          if (texture) {
             for (const binding of task.bindings) {
               driver.apply(this, binding, task, texture, {onTextureLoaded});
             }
@@ -154,11 +164,12 @@ export class TextureLoadingManager {
             this.loaded++;
           }
         } catch (error) {
+          if (!isCurrent()) return;
           task.status = 'failed';
           this.failed++;
           driver.onError?.(this, task, error);
         }
-        if (onProgress && !this.aborted && driver.taskProgress) {
+        if (onProgress && isCurrent() && driver.taskProgress) {
           onProgress(driver.taskProgress(this, task));
         }
         const current = now();
@@ -171,10 +182,13 @@ export class TextureLoadingManager {
     try {
       await Promise.all(Array.from({length: Math.max(1, concurrency)}, worker));
     } finally {
-      this.isLoading = false;
-      driver.finished?.(this);
+      if (this.activeSession === session) {
+        this.isLoading = false;
+        this.activeSession = null;
+        driver.finished?.(this);
+      }
     }
-    if (onProgress && driver.finalProgress) onProgress(driver.finalProgress(this));
+    if (isCurrent() && onProgress && driver.finalProgress) onProgress(driver.finalProgress(this));
     return this.getStatus();
   }
 }

@@ -404,9 +404,14 @@ standard library.
 `tests/core-checker.test.mjs` exercises the shared native/WASM checker engine:
 strict and AOUSD profiles, missing coverage, run-local JSON definitions,
 coherent time samples, dependency variants, stored packages, baselines, SARIF,
-and counted/heap-view input contracts. It runs in the Node profile on wasm32
+asset-store aliases and resolver settings across WASM heaps, and counted/heap-view
+input contracts. It runs in the Node profile on wasm32
 and memory64. When `LUSDCHECKER_PATH` (default `../../build_ninja/lusdchecker`)
 is available, it compares complete reports with the native executable.
+
+`tests/texture-loading-manager.test.mjs` checks that resetting an in-flight
+texture load isolates the next session. `tests/core-texture-bindings.test.mjs`
+also verifies deferred archive release and prevents stale texture bindings.
 
 `tests/validation-browser.test.mjs` exercises **both** `web/js/validation.html`
 and `web/demo/validation.html`, including strict profile controls, missing
