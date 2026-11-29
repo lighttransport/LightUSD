@@ -19,3 +19,13 @@ const sampleCatalog = {sources:[{id:'x',revision:'one'}], stages:[{source:'x',pa
 assert.deepEqual(verifiedStages(sampleCatalog, {sources:[{id:'x',revision:'one'}],stages:[{source:'x',path:'scene.usda'}]}), [sampleCatalog.stages[0]]);
 assert.deepEqual(verifiedStages(sampleCatalog, {sources:[{id:'x',revision:'old'}],stages:[{source:'x',path:'scene.usda'}]}), []);
 console.log('online USD viewer helpers: ok');
+
+// A connected OpenPBR emission color must not override an authored zero
+// emission luminance when a texture finishes loading.
+const THREE = await import('three');
+const { applyUSDMaterialFeatures } = await import('../src/usd-material-features.js');
+const darkOpenPBR = new THREE.MeshPhysicalMaterial({emissive: 0xffffff});
+darkOpenPBR.userData.rawData = {hasOpenPBR:true};
+darkOpenPBR.emissiveIntensity = 0;
+applyUSDMaterialFeatures(darkOpenPBR, 'emissiveMap');
+assert.equal(darkOpenPBR.emissiveIntensity, 0);

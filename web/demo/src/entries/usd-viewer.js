@@ -17,6 +17,8 @@ import {
   formatBytes, MAX_ASSET_BYTES
 } from '../online-usd-viewer.js';
 import { applyUSDMaterialFeatures } from '../usd-material-features.js';
+import { sourceUrl } from '../usd-assets-source.js';
+import { applyOpenChessPieceMaterials } from '../openchess-piece-materials.js';
 
 // Three.js r183 provides the ACES 1.x-era filmic approximation but not the
 // ACES 2 rendering transform. Reuse the compact WebGL approximation from the
@@ -42,12 +44,13 @@ const TONE_MAPS = {
   raw: THREE.NoToneMapping
 };
 
+const sampleUrl = path => sourceUrl('usd-wg', path, {local: __LIGHTUSD_ASSETS_LOCAL__});
 const REMOTE_SAMPLES = [
   ['Choose a usd-assets sample…', ''],
-  ['Cesium Man (animated USDZ)', 'https://raw.githubusercontent.com/usd-wg/assets/main/test_assets/USDZ/CesiumMan/CesiumMan.usdz'],
-  ['Teapot (payload + UsdPreviewSurface)', 'https://usd-assets.needle.tools/full_assets/Teapot/Teapot/Teapot.usd'],
-  ['OpenChessSet (MaterialX)', 'https://usd-assets.needle.tools/full_assets/OpenChessSet/chess_set/chess_set.usda'],
-  ['Damaged Helmet (GitHub API)', 'https://raw.githubusercontent.com/usd-wg/assets/main/test_assets/USDZ/DamagedHelmet/DamagedHelmet.usdz']
+  ['Cesium Man (animated USDZ)', sampleUrl('test_assets/USDZ/CesiumMan/CesiumMan.usdz')],
+  ['Teapot (payload + UsdPreviewSurface)', sampleUrl('full_assets/Teapot/Teapot.usd')],
+  ['OpenChessSet (MaterialX)', sampleUrl('full_assets/OpenChessSet/chess_set.usda')],
+  ['Damaged Helmet (GitHub API)', sampleUrl('test_assets/USDZ/DamagedHelmet/DamagedHelmet.usdz')]
 ];
 
 const root = document.getElementById('demo-root');
@@ -66,6 +69,7 @@ root.innerHTML = `
 </div>`;
 
 const $ = (id) => document.getElementById(id);
+const sceneLogger = { log() {}, warn: (...args) => console.warn(...args), error: (...args) => console.error(...args) };
 const viewport = $('viewport');
 const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0e0e10);
 const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 200); camera.position.set(3, 2.5, 4);
@@ -77,7 +81,7 @@ const controls = new OrbitControls(camera, renderer.domElement); controls.enable
 // differences and make rough surfaces look polished.
 // PMREM already supplies diffuse ambient light. Keep only a very faint fill;
 // a stronger hemisphere light flattens curved surfaces and normal-map detail.
-scene.add(new THREE.HemisphereLight(0xdde8f6, 0x24272c, 0.05)); const key = new THREE.DirectionalLight(0xffffff, 1.1); key.position.set(4, 6, 5); key.castShadow = true; key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -0.00015; key.shadow.normalBias = 0.025; key.shadow.radius = 5; key.shadow.blurSamples = 16; scene.add(key); scene.add(key.target);
+scene.add(new THREE.HemisphereLight(0xdde8f6, 0x24272c, 0.05)); const key = new THREE.DirectionalLight(0xffffff, 1.1); key.position.set(4, 6, 5); key.castShadow = true; key.shadow.autoUpdate = false; key.shadow.needsUpdate = true; key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -0.00015; key.shadow.normalBias = 0.025; key.shadow.radius = 5; key.shadow.blurSamples = 16; scene.add(key); scene.add(key.target);
 const grid = new THREE.GridHelper(10, 20, 0x44444a, 0x26262b); grid.visible = false; scene.add(grid);
 const groundPlane = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial({ color: 0x30343b, metalness: 0, roughness: 0.92 })); groundPlane.name = 'ViewerGroundPlane'; groundPlane.rotation.x = -Math.PI / 2; groundPlane.receiveShadow = true; groundPlane.visible = false; groundPlane.renderOrder = -1; scene.add(groundPlane);
 const world = new THREE.Group(); scene.add(world);
@@ -388,7 +392,7 @@ function applyMaterialFeatures(material, mapProperty = '') {
   applyUSDMaterialFeatures(material, mapProperty);
   updateMaterialDisplay(material);
 }
-async function buildScene(layer) {
+async function buildScene(layer, openChess = false, resolver = null) {
   clearWorld(); state.clips = [];
   const metadata = getUSDSceneMetadata(layer);
   world.rotation.set(metadata.fileUpAxis === 'Z' ? -Math.PI / 2 : 0, 0, 0);
@@ -402,11 +406,16 @@ async function buildScene(layer) {
     built = await buildCoreScene(layer, {
       envMap: scene.environment,
       awaitTextures: false,
-      onProgress: (info) => { if (building) status(info.message || 'Building scene…'); },
+      onProgress: (info) => { if (info.currentTexture) key.shadow.needsUpdate = true; if (building) status(info.message || 'Building scene…'); },
     });
   } finally { building = false; }
   state.textureManager = built.textureManager;
   const rootNode = built.node;
+  if (openChess) {
+    await built.textureReady;
+    const result = await applyOpenChessPieceMaterials(rootNode, resolver, __LIGHTUSD_ASSETS_LOCAL__);
+    rootNode.userData.openChessTexturedMaterials = result.texturedMaterials;
+  }
   world.add(rootNode);
   rootNode.traverse((object) => {
     const materials = Array.isArray(object.material) ? object.material : [object.material];
@@ -414,10 +423,10 @@ async function buildScene(layer) {
   });
   fetchProgress(null);
   try {
-    const skin = extractSkinnedMeshData(layer, { logger: console, verbose: false }); const skel = buildSkeletonDataFromUSD(layer, { logger: console, hasSkinnedMeshData: skin.hasSkinnedMeshData });
+    const skin = extractSkinnedMeshData(layer, { logger: sceneLogger, verbose: false }); const skel = buildSkeletonDataFromUSD(layer, { logger: sceneLogger, hasSkinnedMeshData: skin.hasSkinnedMeshData });
     const nodeIndexMap = built.nodeIndexMap || buildNodeIndexMap(rootNode);
-    applyUSDSceneSkinningPipeline({ threeNode: rootNode, characterGroup: world, helperScene: scene, skeletonDataArray: skel.skeletonDataArray, allSkinnedMeshUSDData: skin.allSkinnedMeshUSDData, skinnedMeshDataByName: skin.skinnedMeshDataByName, usdScene: layer, showMesh: true, logger: console });
-    const anim = extractUSDSceneAnimations(layer, { boneMaps: skel.boneMaps, nodeIndexMap, timeCodesPerSecond: metadata.timeCodesPerSecond, logger: console }); state.clips = [...anim.usdAnimations, ...anim.usdNodeAnimations];
+    applyUSDSceneSkinningPipeline({ threeNode: rootNode, characterGroup: world, helperScene: scene, skeletonDataArray: skel.skeletonDataArray, allSkinnedMeshUSDData: skin.allSkinnedMeshUSDData, skinnedMeshDataByName: skin.skinnedMeshDataByName, usdScene: layer, showMesh: true, logger: sceneLogger });
+    const anim = extractUSDSceneAnimations(layer, { boneMaps: skel.boneMaps, nodeIndexMap, timeCodesPerSecond: metadata.timeCodesPerSecond, logger: sceneLogger }); state.clips = [...anim.usdAnimations, ...anim.usdNodeAnimations];
   } catch (error) { console.warn('Animation extraction skipped:', error); }
   if (state.clips.length) {
     state.mixer = new THREE.AnimationMixer(world); state.mixer.timeScale = state.animationFPS * state.playbackSpeed; state.actions = state.clips.map((clip) => state.mixer.clipAction(clip)); state.duration = Math.max(...state.clips.map((clip) => clip.duration), 0); $('clip-select').innerHTML = state.clips.map((clip, i) => `<option value="${i}">${clip.name || `Clip ${i}`}</option>`).join(''); $('timeline').hidden = false; state.actions[0]?.play(); state.playing = true; $('play-btn').textContent = 'Pause';
@@ -433,9 +442,10 @@ async function loadBytes(bytes, filename, resolver, budget, label) {
     // parse so long files never look like a frozen page.
     await new Promise((resolve) => requestAnimationFrame(() => resolve()));
     status(`Parsing ${filename}…`); await ensureLoader();
-    const record = await composeLayer({ loader: state.loader, bytes, filename, resolver, onStatus: status });
+    const openChess = /\/full_assets\/OpenChessSet\/chess_set\.usda(?:[?#]|$)/i.test(state.sourceName);
+    const record = await composeLayer({ loader: state.loader, bytes, filename, resolver, onStatus: status, renderOptions: openChess ? {batchNodes:false, scopeMeshCopies:true} : {} });
     if (token !== state.generation) { disposeRecord(record); resolver.clearCache?.(); return; }
-    disposeRecord(state.record); state.record = record; status(`Building ${filename}…`); await buildScene(record.layer);
+    disposeRecord(state.record); state.record = record; status(`Building ${filename}…`); await buildScene(record.layer, openChess, resolver);
     if (token !== state.generation) return;
     status(`Loaded ${filename} — references and payloads ready.`);
   } finally {
@@ -447,7 +457,7 @@ async function loadFile(file, files = [file]) {
   catch (error) { console.error(error); status(`Failed: ${error.message}`); }
 }
 async function loadURL(url) {
-  try { const budget = new AssetBudget(MAX_ASSET_BYTES); const clean = new URL(url, document.baseURI); const resolver = new HttpAssetResolver(new URL('.', clean).href, budget, status, fetchProgress); const [, bytes] = await resolver.resolveAsync(clean.href); await loadBytes(bytes, clean.pathname.split('/').pop() || 'scene.usd', resolver, budget, clean.href); }
+  try { const budget = new AssetBudget(MAX_ASSET_BYTES); const clean = new URL(url, document.baseURI); const resolver = new HttpAssetResolver(new URL('.', clean).href, budget, status, fetchProgress, {githubRawDependencies:true}); const [, bytes] = await resolver.resolveAsync(clean.href); await loadBytes(bytes, clean.pathname.split('/').pop() || 'scene.usd', resolver, budget, clean.href); }
   catch (error) { console.error(error); status(`Failed: ${error.message}`); }
 }
 $('open-btn').onclick = () => $('file-input').click(); $('folder-btn').onclick = () => $('folder-input').click(); $('clear-btn').onclick = resetViewer; $('fit-btn').onclick = () => fitScene('current');
@@ -481,14 +491,15 @@ $('play-btn').onclick = () => { state.playing = !state.playing; $('play-btn').te
   // Assigning AnimationAction.time alone does not update bound object values.
   // A zero-delta mixer evaluation applies the requested pose while paused
   // without advancing the USD time-code timeline.
-  state.mixer?.update(0);
+  state.mixer?.update(0); key.shadow.needsUpdate = true;
 };
 
-window.__usdViewer = { loadFile, loadURL, loadFolder: (files) => loadFile(chooseRootFile(files), files), state, world };
+window.__usdViewer = { loadFile, loadURL, loadFolder: (files) => loadFile(chooseRootFile(files), files), state, world, renderer, key };
 function resizeRenderer() {
   const width = Math.max(1, Math.floor(viewport.clientWidth || viewport.getBoundingClientRect().width));
   const height = Math.max(1, Math.floor(viewport.clientHeight || viewport.getBoundingClientRect().height));
   const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  if (renderer.getPixelRatio() !== pixelRatio) renderer.setPixelRatio(pixelRatio);
   const targetWidth = Math.floor(width * pixelRatio);
   const targetHeight = Math.floor(height * pixelRatio);
   if (renderer.domElement.width !== targetWidth || renderer.domElement.height !== targetHeight) {
@@ -501,7 +512,22 @@ function resizeRenderer() {
 window.addEventListener('resize', resizeRenderer);
 const resizeObserver = new ResizeObserver(resizeRenderer); resizeObserver.observe(viewport);
 const timer = new Timer(); timer.connect(document);
-function animate(timestamp) { requestAnimationFrame(animate); timer.update(timestamp); const dt = Math.min(timer.getDelta(), 0.05); if (state.playing) { state.mixer?.update(dt); if (state.duration) $('scrub').value = String((state.actions[0]?.time || 0) / state.duration); } controls.update(); resizeRenderer(); renderer.render(scene, camera); }
+let lastTimelineUpdate = 0;
+function animate(timestamp) {
+  requestAnimationFrame(animate);
+  timer.update(timestamp);
+  const dt = Math.min(timer.getDelta(), 0.05);
+  if (state.playing && state.mixer) {
+    state.mixer.update(dt);
+    key.shadow.needsUpdate = true;
+    if (state.duration && timestamp - lastTimelineUpdate >= 100) {
+      $('scrub').value = String((state.actions[Number($('clip-select').value)]?.time || 0) / state.duration);
+      lastTimelineUpdate = timestamp;
+    }
+  }
+  controls.update();
+  renderer.render(scene, camera);
+}
 void selectEnvironment('goegap');
 applyDisplayTransform();
 animate();

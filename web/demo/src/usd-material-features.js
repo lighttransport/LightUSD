@@ -23,7 +23,9 @@ export function applyUSDMaterialFeatures(material, mapProperty = '', {
     if (material.emissive?.isColor && material.emissive.getHex() === 0) {
       material.emissive.setRGB(1, 1, 1);
     }
-    if (!Number.isFinite(material.emissiveIntensity) || material.emissiveIntensity === 0) {
+    const raw = material.userData?.rawData;
+    const isOpenPBR = raw?.shaderType === 'OpenPBR' || (raw?.shaderType !== 'PreviewSurface' && raw?.hasOpenPBR);
+    if (!Number.isFinite(material.emissiveIntensity) || (material.emissiveIntensity === 0 && !isOpenPBR)) {
       material.emissiveIntensity = 1;
     }
   }

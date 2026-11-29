@@ -497,6 +497,22 @@ await test('core connected emissive textures replace black PreviewSurface fallba
   assert.deepEqual(queued, [['emissiveMap', 'emissive.png']]);
 });
 
+await test('connected PreviewSurface textures replace scalar and color fallbacks', () => {
+  const manager = { queueTexture() {} };
+  const entry = { material: { metallic: 0, roughness: 0.5, opacity: 0.2, emissive: [0.2, 0.3, 0.4] },
+    texturePaths: { metallic: 'mr.png', roughness: 'mr.png', opacity: 'mask.png', emissive: 'emissive.png' } };
+  const material = createMaterial(entry, {}, manager, false);
+  assert.equal(material.metalness, 1);
+  assert.equal(material.roughness, 1);
+  assert.equal(material.opacity, 1);
+  assert.deepEqual(material.emissive.toArray(), [1, 1, 1]);
+  assert.equal(material.emissiveIntensity, 1);
+  const withoutTextures = createMaterial(entry, {}, manager, true);
+  assert.equal(withoutTextures.metalness, 0);
+  assert.equal(withoutTextures.roughness, 0.5);
+  assert.equal(withoutTextures.opacity, 0.2);
+});
+
 await test('core textures preserve authored USD wrap modes', () => {
   assert.equal(textureWrapMode('black'), THREE.ClampToEdgeWrapping);
   assert.equal(textureWrapMode('clamp'), THREE.ClampToEdgeWrapping);

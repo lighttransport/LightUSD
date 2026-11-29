@@ -816,18 +816,18 @@ export function createMaterial(entry, adapter, textureManager, skipTextures) {
       (paths.baseColor && !skipTextures ? new THREE.Color(1, 1, 1) :
       new THREE.Color(displayBaseColor?.[0] ?? 0.8,
         displayBaseColor?.[1] ?? 0.8, displayBaseColor?.[2] ?? 0.8)),
-    metalness: src.metallic ?? 0,
-    roughness: isDefaultMaterial ? 0.6 : (src.roughness ?? 0.5),
+    metalness: paths.metallic && !skipTextures ? 1 : (src.metallic ?? 0),
+    roughness: isDefaultMaterial ? 0.6 : (paths.roughness && !skipTextures ? 1 : (src.roughness ?? 0.5)),
     emissive: new THREE.Color(displayEmissive?.[0] ?? 0,
       displayEmissive?.[1] ?? 0, displayEmissive?.[2] ?? 0),
     transparent: (src.opacity ?? 1) < 1 || hasOpacityMap,
-    opacity: src.opacity ?? 1,
+    opacity: hasOpacityMap ? 1 : (src.opacity ?? 1),
     // Discard effectively-zero opacity before PBR lighting. Large VFX cards
     // otherwise shade millions of invisible fragments and can dominate frame
     // time even though their final composited contribution is zero.
     alphaTest: authoredAlphaTest || (hasOpacityMap ? 1 / 255 : 0)
   });
-  if (paths.emissive && !skipTextures && material.emissive.getHex() === 0) {
+  if (paths.emissive && !skipTextures) {
     material.emissive.setRGB(1, 1, 1);
     material.emissiveIntensity = 1;
   }
@@ -873,7 +873,7 @@ export function createMaterial(entry, adapter, textureManager, skipTextures) {
     // is zero. Three.js defaults emissiveIntensity to one, so omitting this
     // mapping makes every unlit OpenPBR material appear white. PreviewSurface
     // has no separate luminance control and keeps the Three.js unit intensity.
-    material.emissiveIntensity = rawData.hasOpenPBR
+    material.emissiveIntensity = (rawData.shaderType === 'OpenPBR' || (rawData.shaderType !== 'PreviewSurface' && rawData.hasOpenPBR))
       ? Math.max(0, scalar('emission_luminance', 0.0))
       : 1.0;
     // MeshPhysicalMaterial has no equivalent for rotating an authored tangent
