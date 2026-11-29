@@ -1309,6 +1309,9 @@ if((LIGHTUSD_BUILD_LMETALVIEW OR
     add_subdirectory(../examples/lmetalview lmetalview_example)
 endif()
 if(LIGHTUSD_BUILD_LD3D12VIEW AND LIGHTUSD_WITH_TYDRA AND WIN32)
+    if(NOT TARGET lightusd_render_material)
+        add_subdirectory(../examples/common/render-material render_material)
+    endif()
     add_subdirectory(../examples/ld3d12view ld3d12view_example)
 endif()
 
@@ -2087,7 +2090,7 @@ if(LIGHTUSD_BUILD_TESTS)
     if(DEFINED ENV{USD_WG_ASSETS_DIR})
         set(CORE_CORPUS_ASSETS_DIR "$ENV{USD_WG_ASSETS_DIR}")
     else()
-        set(CORE_CORPUS_ASSETS_DIR "/mnt/nvme02/work/usd/assets")
+        set(CORE_CORPUS_ASSETS_DIR "")
     endif()
     if(LIGHTUSD_CORE_NODE_EXECUTABLE AND EXISTS "${CORE_CORPUS_ASSETS_DIR}")
         add_test(

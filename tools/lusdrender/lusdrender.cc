@@ -63,7 +63,7 @@
 #include "lightusd-core.hh"
 #include "types/value.hh"
 #include "../../src/tydra/scene-access.hh"
-#include "../../examples/lusdview/lightrt_mtlx_bridge.hh"
+#include "lightrt_mtlx_bridge.hh"
 
 extern "C" {
 #include "lightrt_c_tri.h"
@@ -96,7 +96,9 @@ extern "C" {
 #include "lusdr_generated.hh"
 #include "lusdr_rt_lod.hh"
 #include "lusdr_gsplat_cycles.hh"
-#if defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_HIP) || defined(HAVE_CUDA_RT)
+#if defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_HIP) || defined(HAVE_CUDA_RT) || \
+    defined(HAVE_SHARED_METAL_RASTER)
+#define LUSDR_HAVE_GPU_RENDERING
 #include "lusdr_gpu_common.hh"  // GpuInstancedScene, RunVulkanLightRTInstanced
 #endif
 
@@ -367,7 +369,98 @@ lightusd::Image MakeBlankImage(const Options &opt, int height) {
   return img;
 }
 
-#if defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_HIP) || defined(HAVE_CUDA_RT)
+#ifdef LUSDR_HAVE_GPU_RENDERING
+// Use the same subdivision evaluator as the CPU before building GPU buffers.
+// Face provenance keeps material subsets attached to their authored faces.
+bool RefineGpuMesh(const MeshJobCore &job,
+                   const lightusd::tydra::ValueArrayRead<float> &points,
+                   const lightusd::EvalOptions &eval, double time,
+                   RTPreviewStats::MeshGeometry *geo) {
+  using namespace lightusd::tydra;
+  ValueArrayRead<int32_t> counts, indices;
+  ReadIntArray(job.prim, "faceVertexCounts", eval, &counts);
+  ReadIntArray(job.prim, "faceVertexIndices", eval, &indices);
+  if (counts.empty() || indices.empty()) return false;
+  MeshFloatAttribute st, st1;
+  bool have_st = !job.uv_primvar.empty() && ReadMeshFloatAttribute(
+      job.prim, "primvars:" + job.uv_primvar, eval, 2, points.size() / 3,
+      indices.size(), &st);
+  if (!have_st) for (const auto &name : MeshConfig{}.uv_primvar_names) {
+    if (ReadMeshFloatAttribute(job.prim, "primvars:" + name, eval, 2,
+                               points.size() / 3, indices.size(), &st)) {
+      have_st = true;
+      break;
+    }
+  }
+  const bool have_st1 = !job.uv_primvar1.empty() && ReadMeshFloatAttribute(
+      job.prim, "primvars:" + job.uv_primvar1, eval, 2, points.size() / 3,
+      indices.size(), &st1);
+  GeneratedMeshCore refined;
+  std::vector<uint32_t> source;
+  if (!RefinePreviewMeshCore(job.prim, points, counts, indices,
+                             have_st ? &st : nullptr, time, &refined, &source))
+    return false;
+  if (MeshUsesGeneratedSmoothNormals(job.prim)) {
+    ValueArrayRead<float> rp;
+    ValueArrayRead<int32_t> rc, ri;
+    rp.view = {refined.points.data(), refined.points.size(), false};
+    rc.view = {refined.counts.data(), refined.counts.size(), false};
+    ri.view = {refined.indices.data(), refined.indices.size(), false};
+    const auto *orientation = job.prim.GetPropertyValue("orientation");
+    const bool left = orientation && orientation->as_token() &&
+                      *orientation->as_token() == "leftHanded";
+    ComputeMeshSmoothNormals(rp, rc, ri, left, &refined.normals);
+  }
+  ExpandGeneratedMeshCornersCore(refined, &geo->positions, &geo->normals,
+                                  &geo->uvs, &geo->indices);
+  if (have_st1) {
+    GeneratedMeshCore second;
+    std::vector<uint32_t> second_source, temporary_indices;
+    std::vector<float> temporary_points, temporary_normals;
+    if (!RefinePreviewMeshCore(job.prim, points, counts, indices, &st1, time,
+                                &second, &second_source) ||
+        second.indices != refined.indices || second_source != source) {
+      std::cerr << "Failed to refine secondary UVs: " << job.prim.GetPath().str() << "\n";
+      return false;
+    }
+    ExpandGeneratedMeshCornersCore(second, &temporary_points, &temporary_normals,
+                                    &geo->uvs1, &temporary_indices);
+  }
+  if (!job.subset_faces.empty()) {
+    std::vector<uint32_t> selected;
+    size_t tri = 0;
+    for (size_t face = 0; face < refined.counts.size(); ++face) {
+      const int32_t n = refined.counts[face];
+      const bool include = face < source.size() && source[face] < job.subset_faces.size() &&
+                           job.subset_faces[source[face]];
+      for (int32_t k = 1; k + 1 < n; ++k, ++tri)
+        if (include && tri * 3 + 2 < geo->indices.size())
+          selected.insert(selected.end(), geo->indices.begin() + tri * 3,
+                          geo->indices.begin() + tri * 3 + 3);
+    }
+    geo->indices.swap(selected);
+  }
+  matrix4d inverse_world;
+  const bool invertible = lusdr::inverse(job.world, inverse_world, 1.0e-12);
+  for (size_t i = 0; i < geo->positions.size() / 3; ++i) {
+    const Vec3 p = TransformPoint(job.world, {geo->positions[3*i], geo->positions[3*i+1], geo->positions[3*i+2]});
+    geo->positions[3*i] = p.x; geo->positions[3*i+1] = p.y; geo->positions[3*i+2] = p.z;
+    if (invertible) {
+      const Vec3 n{geo->normals[3*i], geo->normals[3*i+1], geo->normals[3*i+2]};
+      Vec3 w{float(n.x*inverse_world.m[0][0]+n.y*inverse_world.m[0][1]+n.z*inverse_world.m[0][2]),
+             float(n.x*inverse_world.m[1][0]+n.y*inverse_world.m[1][1]+n.z*inverse_world.m[1][2]),
+             float(n.x*inverse_world.m[2][0]+n.y*inverse_world.m[2][1]+n.z*inverse_world.m[2][2])};
+      if (Length(w) > 1.0e-12f) w = Normalize(w);
+      geo->normals[3*i] = w.x; geo->normals[3*i+1] = w.y; geo->normals[3*i+2] = w.z;
+    }
+  }
+  const auto *orientation = job.prim.GetPropertyValue("orientation");
+  if (orientation && orientation->as_token() && *orientation->as_token() == "leftHanded")
+    for (size_t i = 0; i + 2 < geo->indices.size(); i += 3)
+      std::swap(geo->indices[i+1], geo->indices[i+2]);
+  return true;
+}
+
 // GPU triangle backends share the CPU LightRT curve tessellator. This must not
 // be Vulkan-only: HIP/ROCm and D3D11 use the same bounded triangle fallback for
 // round curves when no analytic curve primitive is exposed by their API.
@@ -846,6 +939,7 @@ static void ApplyLargeSceneProfile(Options *opt) {
             << " resolved: backend="
             << (opt->vulkan_instanced ? "vkr+vkInstanced"
                 : opt->vulkan_rt ? "vkr"
+                : opt->metal_raster ? "metal"
                 : opt->vulkan ? "vk"
                 : opt->hip ? "hip"
                 : opt->use_d3d ? "d3d"
@@ -1106,7 +1200,9 @@ static bool ExtractProtoGeo(
   } else if (lightusd::tydra::IsAnalyticGeomTypeName(
                  prim.GetTypeName())) {
     GeneratedMeshCore generated;
-    if (!GenerateAnalyticMeshCore(stage, prim, opt.timecode, &generated))
+    if (!GenerateAnalyticMeshCore(stage, prim, opt.timecode, &generated,
+                                  opt.sphere_subdivisions, opt.openusd_sphere,
+                                  opt.openusd_primitive_tessellation))
       return false;
     std::vector<float> normals;
     ExpandGeneratedMeshCornersCore(generated, &out->verts, &normals,
@@ -1156,7 +1252,7 @@ static bool ExtractProtoGeo(
                                   prim, "normals", evaluation, 3, nv,
                                   index_values.size(), &normals));
     std::vector<float> generated_smooth_normals;
-    if (!have_normals && opt.smooth &&
+    if (!have_normals &&
         lightusd::tydra::MeshUsesGeneratedSmoothNormals(prim)) {
       lightusd::tydra::ValueArrayRead<float> posed_points;
       posed_points.view={out->verts.data(),out->verts.size(),false};
@@ -1426,7 +1522,8 @@ static int TryRunInstancedVk(const lightusd::Stage &stage,
   std::unordered_map<std::string, bool> ptex_material_cache;
   TextureCache tc;
   tc.textures = &material_textures;
-  tc.base_dir = DirName(opt.input);
+  tc.base_dir = opt.asset_base_dir.empty() ? DirName(opt.input)
+                                           : opt.asset_base_dir;
   tc.usdz = nullptr;
   tc.options = &opt;
   // Append a prototype + its object-space AABB; returns its index.
@@ -1889,6 +1986,8 @@ int main(int argc, char **argv) {
   }
   SetIblBackendEnvmap(opt.ibl_envmap);
   SetPreviewSubdivisionLevel(opt.subdivision_level);
+  SetPreviewSphereSubdivisions(opt.sphere_subdivisions, opt.openusd_sphere,
+                               opt.openusd_primitive_tessellation);
   // The application explicitly opts into host memory observations.
   opt.host_services = lightusd::CreateNativeHostServices();
   ApplyLargeSceneProfile(&opt);
@@ -1957,7 +2056,7 @@ int main(int argc, char **argv) {
   // districts / compose error) opt.input is left untouched and we render as-is.
   std::string lod_wrapper;
   if (opt.lod_stream) {
-    if (!opt.rt_preview && !opt.vulkan && !opt.vulkan_rt && !opt.use_d3d &&
+    if (!opt.rt_preview && !opt.vulkan && !opt.vulkan_rt && !opt.use_d3d && !opt.metal_raster &&
         !opt.hip && !opt.cuda) {
       opt.rt_preview = true;  // default the LOD render to the CPU rtPreview path
     }
@@ -2062,7 +2161,7 @@ int main(int argc, char **argv) {
   }
 
   // Every CPU render uses the core streaming path.
-  if (!opt.vulkan && !opt.use_d3d && !opt.hip && !opt.cuda) {
+  if (!opt.vulkan && !opt.use_d3d && !opt.hip && !opt.cuda && !opt.metal_raster) {
     return RunRTPreviewCore(opt);
   }
 
@@ -2090,10 +2189,9 @@ int main(int argc, char **argv) {
     return EXIT_FAILURE;
   }
 
-#if defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_HIP) || defined(HAVE_CUDA_RT)
-  // GPU backends (Vulkan / Direct3D 11 / HIP): load the scene through the `core`
-  // lazy loader, build the geometry once, then trace on the selected GPU backend.
-  if (opt.vulkan || opt.use_d3d || opt.hip || opt.cuda) {
+#ifdef LUSDR_HAVE_GPU_RENDERING
+  // All GPU paths share the lazy loader and geometry conversion.
+  if (opt.vulkan || opt.use_d3d || opt.hip || opt.cuda || opt.metal_raster) {
     // Load through core loader.
     lightusd::Stage stage;
     lightusd::ValueClipStageLoader clip_stage_loader;
@@ -2160,7 +2258,8 @@ int main(int argc, char **argv) {
       // intentionally root-local below.
       TextureCache tc;
       tc.textures = &gpu_textures;
-      tc.base_dir = DirName(opt.input);
+      tc.base_dir = opt.asset_base_dir.empty() ? DirName(opt.input)
+                                               : opt.asset_base_dir;
       tc.usdz = nullptr;
       tc.options = &opt;
       std::unordered_map<std::string, ResolvedMat> material_cache;
@@ -2180,6 +2279,7 @@ int main(int argc, char **argv) {
                                    lusdr::Purpose::Default, opt.timecode,
                                    opt.mask, &mesh_jobs,
                                    /*expand_instancers=*/true);
+        ExpandGeomSubsetJobsCore(stage, opt.timecode, &mesh_jobs);
 
         // Stream geometry in WORLD space.
         for (MeshJobCore &job : mesh_jobs) {
@@ -2202,7 +2302,9 @@ int main(int argc, char **argv) {
         if (lightusd::tydra::IsAnalyticGeomTypeName(
                 prim.GetTypeName())) {
           GeneratedMeshCore generated;
-          if (!GenerateAnalyticMeshCore(stage, prim, opt.timecode, &generated))
+          if (!GenerateAnalyticMeshCore(stage, prim, opt.timecode, &generated,
+                                        opt.sphere_subdivisions, opt.openusd_sphere,
+                                        opt.openusd_primitive_tessellation))
             continue;
           ExpandGeneratedMeshCornersCore(generated, &geo.positions,
                                           &geo.normals, &geo.uvs, &geo.indices);
@@ -2237,6 +2339,27 @@ int main(int argc, char **argv) {
         }
         if (!skinned_points.empty())
           point_values.view = {skinned_points.data(), skinned_points.size(), false};
+        if (opt.subdivision_level > 0) {
+          const auto *scheme = prim.GetPropertyValue("subdivisionScheme");
+          const bool is_subdiv = scheme && scheme->as_token() && *scheme->as_token() != "none";
+          const int32_t ids[] = {job.tex_id, job.normal_tex_id, job.coat_normal_tex_id,
+              job.rough_tex.id, job.metal_tex.id, job.emission_tex_id, job.occ_tex.id,
+              job.opacity_tex.id, job.clearcoat_tex.id, job.clearcoat_rough_tex.id,
+              job.specular_tex_id, job.displacement_tex.id};
+          for (int32_t id : ids) {
+            if (id >= 0 && size_t(id) < gpu_textures.size() && gpu_textures[size_t(id)].is_ptex &&
+                is_subdiv) {
+              std::cerr << "GPU subdivision with Ptex is not supported: " << prim.GetPath().str() << "\n";
+              return EXIT_FAILURE;
+            }
+          }
+        }
+        const bool refined_gpu = opt.subdivision_level > 0 &&
+            RefineGpuMesh(job, point_values, mesh_eval, opt.timecode, &geo);
+        if (refined_gpu) {
+          nv = uint32_t(geo.positions.size() / 3);
+        } else {
+        geo = RTPreviewStats::MeshGeometry{};
         const auto *pts = &point_values;
         if (!pts || pts->empty()) continue;
         nv = uint32_t(pts->size() / 3);
@@ -2285,8 +2408,8 @@ int main(int argc, char **argv) {
             ReadMeshFloatAttribute(prim, "normals", mesh_eval,
             3, nv, index_values.size(), &normals));
         std::vector<float> generated_smooth_normals;
-        if (!have_normals && opt.smooth &&
-        lightusd::tydra::MeshUsesGeneratedSmoothNormals(prim)) {
+        if (!have_normals &&
+            lightusd::tydra::MeshUsesGeneratedSmoothNormals(prim)) {
           const auto* orientation=prim.GetPropertyValue("orientation");
           const bool left_handed=orientation && orientation->as_token() && *orientation->as_token()=="leftHanded";
           if (lightusd::tydra::ComputeMeshSmoothNormals(point_values,count_values,index_values,
@@ -2425,6 +2548,13 @@ int main(int argc, char **argv) {
           }
 
         }
+        }
+
+        // Gprim doubleSided defaults to false. Preserve two-sided back-material
+        // jobs; the separate back material requires both faces to be traceable.
+        geo.double_sided = job.back_material != nullptr;
+        if (const lightusd::Value *v = prim.GetPropertyValue("doubleSided"))
+          if (const bool *value = v->as_bool()) geo.double_sided |= *value;
 
         for (uint32_t index : geo.indices) {
           if (index >= nv) {
@@ -2512,11 +2642,16 @@ int main(int argc, char **argv) {
           if (dc && dc->size() >= 3)
             display_color = Vec3{(*dc)[0], (*dc)[1], (*dc)[2]};
         }
-        const Vec3 bc{job.base_color.x * display_color.x,
-                      job.base_color.y * display_color.y,
-                      job.base_color.z * display_color.z};
+        // Without a material binding, resolution already uses displayColor as
+        // the fallback base color. Applying it again squares the primvar.
+        const Vec3 bc = job.material_path.empty()
+                            ? job.base_color
+                            : Vec3{job.base_color.x * display_color.x,
+                                   job.base_color.y * display_color.y,
+                                   job.base_color.z * display_color.z};
         base_colors.push_back(bc);
         ResolvedMat resolved;
+        resolved.fallback_material = job.fallback_material;
         // Preserve the same material * constant displayColor composition used
         // by the CPU/GPU flat path. Per-vertex displayColor needs a parallel
         // streaming attribute; the constant form can be folded losslessly.
@@ -2527,6 +2662,7 @@ int main(int argc, char **argv) {
         resolved.normal_tex_id = job.normal_tex_id;
         resolved.coat_normal_tex_id = job.coat_normal_tex_id;
         resolved.uv_xform = job.uv_xform;
+        resolved.uv_xforms = job.uv_xforms;
         resolved.rough_tex = job.rough_tex;
         resolved.metal_tex = job.metal_tex;
         resolved.emission = job.emission;
@@ -2548,12 +2684,14 @@ int main(int argc, char **argv) {
         resolved.displacement = job.displacement;
         resolved.displacement_tex = job.displacement_tex;
         resolved.has_openpbr = job.has_openpbr;
+        resolved.is_preview_surface = job.is_preview_surface;
         resolved.openpbr = job.openpbr;
         // UsdPreviewSurface's default opacityMode is "transparent": alpha
-        // attenuates the diffuse lobe and the surface stays opaque. Only
-        // "presence" is true coverage; ResolveOpacityPresenceCore already
-        // distinguishes them for non-PreviewSurface materials as well.
-        resolved.openpbr.opacityTransparent = !job.opacity_presence;
+        // attenuates the diffuse lobe and the surface stays opaque. Presence
+        // and a positive opacity threshold instead use coverage/cutout.
+        resolved.openpbr.opacityTransparent =
+            !job.opacity_presence && job.opacity_threshold <= 0.0f;
+        resolved.material_path = job.material_path;
         resolved.materialx_graph_json = job.materialx_graph_json;
         resolved.uv_primvar = job.uv_primvar;
         resolved.uv_primvar1 = job.uv_primvar1;
@@ -2627,8 +2765,8 @@ int main(int argc, char **argv) {
       return true;
     });
 
-#if defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_HIP) || defined(HAVE_CUDA_RT)
-    const bool gpu_backend = opt.vulkan || opt.use_d3d || opt.hip || opt.cuda;
+#ifdef LUSDR_HAVE_GPU_RENDERING
+    const bool gpu_backend = opt.vulkan || opt.use_d3d || opt.hip || opt.cuda || opt.metal_raster;
     if (gpu_backend && has_direct_curves) {
       // LightRT's Vulkan API does not yet expose the CUDA analytic curve
       // primitives. Build the same direct round-linear scene used by the next
@@ -2753,8 +2891,8 @@ int main(int argc, char **argv) {
       camera = MakeCameraFrame(auto_opt, bounds, out_height, usdUp);
     }
 
-#if defined(HAVE_VULKAN) || defined(HAVE_D3D11) || defined(HAVE_HIP) || defined(HAVE_CUDA_RT)
-    if ((opt.vulkan || opt.use_d3d || opt.hip || opt.cuda) && has_flat_curves) {
+#ifdef LUSDR_HAVE_GPU_RENDERING
+    if ((opt.vulkan || opt.use_d3d || opt.hip || opt.cuda || opt.metal_raster) && has_flat_curves) {
       if (!BuildCoreFlatCurveMeshes(gpu_curve_jobs, opt.timecode,
                                     clip_stage_loader, camera, opt, &geos,
                                     &base_colors)) {
@@ -2913,22 +3051,23 @@ int main(int argc, char **argv) {
       camera_light.kind = PreviewLight::Kind::Point;
       camera_light.position = camera.origin;
       camera_light.direction = camera.forward;
-      camera_light.radiance.x = 1.0f;
-      camera_light.radiance.y = 1.0f;
-      camera_light.radiance.z = 1.0f;
+      // Hydra defines SimpleLight color by the response of a white Lambertian
+      // surface at normal incidence. Convert it to radiance for the raster
+      // BRDF in both camera-light modes.
+      constexpr float kPi = 3.14159265358979323846f;
+      const float radiance = opt.vulkan_raster ? kPi : 1.0f;
+      camera_light.radiance = Vec3{radiance, radiance, radiance};
       camera_light.constant_attenuation = true;
       camera_light.shadow_enable = false;
       return camera_light;
     };
     if (opt.reference_camera_light) {
-      // UsdAppUtilsFrameRecorder replaces the stage lighting with a single
-      // camera-attached GlfSimpleLight (diffuse/specular 1, attenuation
-      // (1,0,0) = constant) plus SCENE_AMBIENT. Reproduce that light here so
-      // the paired usdrecord capture compares one lighting model. Authored
-      // lights are deliberately ignored because the SDK capture ignores them.
+      // Reproduce FrameRecorder's camera-attached GlfSimpleLight for
+      // camera-light-only comparisons.
       gpu_lights = LightCache{};
       gpu_lights.finite.push_back(make_reference_camera_light());
-    } else if (opt.vulkan) {
+    } else if (opt.vulkan || opt.vulkan_raster || opt.metal_raster ||
+               opt.hip || opt.cuda) {
       if (opt.distant_solid_angle) {
         for (PreviewLight &l : gpu_lights.finite) {
           if (l.kind == PreviewLight::Kind::Distant) {
@@ -2940,7 +3079,10 @@ int main(int argc, char **argv) {
         for (PreviewLight &l : gpu_lights.finite) l.shadow_enable = false;
       }
       if (!opt.gpu_no_dome) {
-        CollectDomeLightForGpu(stage, opt.timecode, &gpu_lights, &gpu_textures);
+        const std::string base_dir = opt.asset_base_dir.empty()
+                                         ? DirName(opt.input)
+                                         : opt.asset_base_dir;
+        CollectDomeLightForGpu(stage, opt.timecode, base_dir, &gpu_lights);
       }
     }
     // -referenceCameraLightAdd: the same camera light, kept IN ADDITION to the
@@ -2956,6 +3098,13 @@ int main(int argc, char **argv) {
         return EXIT_FAILURE;
       }
       return EXIT_SUCCESS;
+    }
+#endif
+#if defined(HAVE_SHARED_VK_RASTER) || defined(HAVE_SHARED_METAL_RASTER)
+    if (opt.vulkan_raster || opt.metal_raster) {
+      return RunSharedRaster(opt, base_colors, geos, gpu_materials,
+                                   gpu_textures, gpu_lights, camera, out_height)
+                 ? EXIT_SUCCESS : EXIT_FAILURE;
     }
 #endif
 #ifdef HAVE_VULKAN

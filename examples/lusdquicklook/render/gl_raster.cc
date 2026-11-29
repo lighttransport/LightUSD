@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "raster_surface.hh"
 #include "render/gl_context.hh"
 #include "render/renderer.hh"
 #include "render/shade.hh"
@@ -38,8 +39,8 @@ using GLsizei = int;
 using GLfloat = float;
 using GLboolean = unsigned char;
 using GLchar = char;
-using GLintptr = long;
-using GLsizeiptr = long;
+using GLintptr = std::intptr_t;
+using GLsizeiptr = std::intptr_t;
 
 constexpr GLenum GL_COLOR_BUFFER_BIT = 0x00004000;
 constexpr GLenum GL_DEPTH_BUFFER_BIT = 0x00000100;
@@ -52,6 +53,9 @@ constexpr GLenum GL_UNSIGNED_BYTE = 0x1401;
 constexpr GLenum GL_ARRAY_BUFFER = 0x8892;
 constexpr GLenum GL_ELEMENT_ARRAY_BUFFER = 0x8893;
 constexpr GLenum GL_STATIC_DRAW = 0x88E4;
+constexpr GLenum GL_STREAM_DRAW = 0x88E0;
+constexpr GLenum GL_TEXTURE_BUFFER = 0x8C2A;
+constexpr GLenum GL_R32F = 0x822E;
 constexpr GLenum GL_VERTEX_SHADER = 0x8B31;
 constexpr GLenum GL_FRAGMENT_SHADER = 0x8B30;
 constexpr GLenum GL_COMPILE_STATUS = 0x8B81;
@@ -102,6 +106,7 @@ struct Gl {
   void (*DeleteBuffers)(GLsizei, const GLuint*) = nullptr;
   void (*BindBuffer)(GLenum, GLuint) = nullptr;
   void (*BufferData)(GLenum, GLsizeiptr, const void*, GLenum) = nullptr;
+  void (*TexBuffer)(GLenum, GLenum, GLuint) = nullptr;
   void (*GenVertexArrays)(GLsizei, GLuint*) = nullptr;
   void (*DeleteVertexArrays)(GLsizei, const GLuint*) = nullptr;
   void (*BindVertexArray)(GLuint) = nullptr;
@@ -165,7 +170,7 @@ bool Gl::Load(GlGetProcFn get) {
   };
 #define BIND(name) bind(name, "gl" #name)
   BIND(Viewport); BIND(ClearColor); BIND(Clear); BIND(Enable); BIND(Disable);
-  BIND(DrawElements); BIND(DrawArrays); BIND(GenBuffers); BIND(DeleteBuffers); BIND(BindBuffer);
+  BIND(TexBuffer); BIND(DrawElements); BIND(DrawArrays); BIND(GenBuffers); BIND(DeleteBuffers); BIND(BindBuffer);
   BIND(BufferData); BIND(GenVertexArrays); BIND(DeleteVertexArrays);
   BIND(BindVertexArray); BIND(EnableVertexAttribArray);
   BIND(DisableVertexAttribArray);
@@ -213,7 +218,29 @@ void main() {
 
 // Mirrors render/shade.cc: Lambert + GGX with the same Smith visibility and
 // Schlick Fresnel, the same hemispheric ambient, and the same three-light rig.
-const char* kFragmentShader = R"(#version 330 core
+const char* kGraphPreamble = R"glsl(
+#define V2 vec2
+#define V3 vec3
+#define V4 vec4
+#define GRAPH_MIX mix
+#define GRAPH_FRACT fract
+uniform samplerBuffer u_graph_table;
+uniform sampler2D u_graph_image0;
+uniform sampler2D u_graph_image1;
+uniform sampler2D u_graph_image2;
+uniform sampler2D u_graph_image3;
+float GraphRow(int index) { return texelFetch(u_graph_table, index).r; }
+vec4 GraphSample(int slot, vec2 uv) {
+  uv.y = 1.0 - uv.y;
+  if (slot == 0) return texture(u_graph_image0, uv);
+  if (slot == 1) return texture(u_graph_image1, uv);
+  if (slot == 2) return texture(u_graph_image2, uv);
+  return texture(u_graph_image3, uv);
+}
+uniform bool u_graph_active;
+)glsl";
+
+const char* kFragmentShader = R"(
 in vec3 v_world;
 in vec3 v_normal;
 in vec2 v_uv;
@@ -386,6 +413,16 @@ void main() {
   vec3 emissive = u_emissive;
   if (u_has_emissive_map != 0) {
     emissive = u_emissive * texture(u_emissive_tex, tex_uv).rgb;
+  }
+
+  if (u_graph_active) {
+    vec4 values[GRAPH_NODES];
+    EvaluateRasterGraph(v_uv, v_uv, values);
+    base = RasterGraphOutput(0, vec4(base, 1.0), values).rgb;
+    metallic = RasterGraphOutput(1, vec4(metallic), values).x;
+    roughness = RasterGraphOutput(2, vec4(roughness), values).x;
+    alpha = RasterGraphOutput(3, vec4(alpha), values).x;
+    emissive = RasterGraphOutput(4, vec4(emissive, 1.0), values).rgb;
   }
 
   roughness = clamp(roughness, 0.02, 1.0);
@@ -603,6 +640,8 @@ class GlRasterRenderer final : public Renderer {
   std::vector<uint32_t> pixels_;
   std::vector<uint8_t> row_scratch_;
 
+  GLuint graph_buffer_ = 0;
+  GLuint graph_texture_ = 0;
   GLuint program_ = 0;
   GLuint bg_program_ = 0;
   GLuint empty_vao_ = 0;
@@ -723,7 +762,14 @@ bool GlRasterRenderer::CreateProgram(std::string* err) {
 
   GLuint vs = 0, fs = 0;
   if (!compile(GL_VERTEX_SHADER, kVertexShader, &vs)) return false;
-  if (!compile(GL_FRAGMENT_SHADER, kFragmentShader, &fs)) {
+  const std::string graph_defines =
+      "#version 330 core\n#define GRAPH_NODES " +
+      std::to_string(LIGHTUSD_GPU_GRAPH_MAX_NODES) +
+      "\n#define GRAPH_HEADER " + std::to_string(LIGHTUSD_GPU_GRAPH_HEADER_FLOATS) +
+      "\n#define GRAPH_NODE_STRIDE " + std::to_string(LIGHTUSD_GPU_GRAPH_NODE_FLOATS) + "\n";
+  const std::string fragment = graph_defines + kGraphPreamble +
+      lightusd::render_material::RasterSurfaceShader() + kFragmentShader;
+  if (!compile(GL_FRAGMENT_SHADER, fragment.c_str(), &fs)) {
     gl_.DeleteShader(vs);
     return false;
   }
@@ -831,6 +877,8 @@ void GlRasterRenderer::ReleaseGpu() {
     gl_.DeleteTextures(GLsizei(textures_.size()), textures_.data());
     textures_.clear();
   }
+  if (graph_texture_) gl_.DeleteTextures(1, &graph_texture_);
+  if (graph_buffer_) gl_.DeleteBuffers(1, &graph_buffer_);
   ReleaseTargets();
   if (empty_vao_) gl_.DeleteVertexArrays(1, &empty_vao_), empty_vao_ = 0;
   if (bg_program_) gl_.DeleteProgram(bg_program_), bg_program_ = 0;
@@ -1135,11 +1183,12 @@ RenderStatus GlRasterRenderer::RenderStep(double /*budget_ms*/) {
   gl_.Disable(GL_CULL_FACE);  // preview content has inconsistent winding
   gl_.Enable(GL_FRAMEBUFFER_SRGB);
 
+  gl_.ClearColor(0.0f, 0.0f, 0.0f, settings_.capture_foreground ? 0.0f : 1.0f);
   gl_.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
   // Background gradient, evaluated from the same primary-ray direction the CPU
   // tracer uses, so the two backends agree on the background.
-  if (bg_program_ && empty_vao_) {
+  if (!settings_.capture_foreground && bg_program_ && empty_vao_) {
     gl_.Disable(GL_DEPTH_TEST);
     gl_.UseProgram(bg_program_);
     float bottom[3], top[3];
@@ -1320,6 +1369,16 @@ RenderStatus GlRasterRenderer::RenderStep(double /*budget_ms*/) {
     return live;
   };
 
+  constexpr int kGraphBufferUnit = 10;
+  constexpr int kGraphFirstImageUnit = 11;
+  const GLint u_graph_active = gl_.GetUniformLocation(program_, "u_graph_active");
+  gl_.Uniform1i(gl_.GetUniformLocation(program_, "u_graph_table"), kGraphBufferUnit);
+  for (int i = 0; i < lightusd::render_material::kRasterGraphImages; ++i) {
+    const std::string uniform = "u_graph_image" + std::to_string(i);
+    gl_.Uniform1i(gl_.GetUniformLocation(program_, uniform.c_str()),
+                  kGraphFirstImageUnit + i);
+  }
+
   auto draw_mesh = [&](const GlMesh& m) {
     const QlMaterial& mat = material_of(m);
 
@@ -1347,6 +1406,25 @@ RenderStatus GlRasterRenderer::RenderStep(double /*budget_ms*/) {
     gl_.Uniform1i(u_has_uv, m.has_uv ? 1 : 0);
     gl_.Uniform1i(u_has_tan, m.has_tangent ? 1 : 0);
 
+    const bool graph_active = !mat.graph_rows.empty();
+    gl_.Uniform1i(u_graph_active, graph_active ? 1 : 0);
+    if (graph_active) {
+      if (graph_buffer_ == 0) gl_.GenBuffers(1, &graph_buffer_);
+      if (graph_texture_ == 0) gl_.GenTextures(1, &graph_texture_);
+      gl_.BindBuffer(GL_TEXTURE_BUFFER, graph_buffer_);
+      gl_.BufferData(GL_TEXTURE_BUFFER, mat.graph_rows.size() * sizeof(float),
+                     mat.graph_rows.data(), GL_STREAM_DRAW);
+      gl_.ActiveTexture(GL_TEXTURE0 + kGraphBufferUnit);
+      gl_.BindTexture(GL_TEXTURE_BUFFER, graph_texture_);
+      gl_.TexBuffer(GL_TEXTURE_BUFFER, GL_R32F, graph_buffer_);
+      for (int i = 0; i < lightusd::render_material::kRasterGraphImages; ++i) {
+        const int image = mat.graph_images[size_t(i)];
+        gl_.ActiveTexture(GL_TEXTURE0 + kGraphFirstImageUnit + GLenum(i));
+        const GLuint texture = image >= 0 && size_t(image) < textures_.size()
+                                   ? textures_[size_t(image)] : 0;
+        gl_.BindTexture(GL_TEXTURE_2D, texture);
+      }
+    }
     gl_.BindVertexArray(m.vao);
     gl_.DrawElements(GL_TRIANGLES, m.index_count, GL_UNSIGNED_INT, nullptr);
   };
@@ -1416,7 +1494,8 @@ RenderStatus GlRasterRenderer::RenderStep(double /*budget_ms*/) {
   // while packing RGBA8 into 0xAARRGGBB.
   auto pack_row = [&](const uint8_t* src, uint32_t* dst) {
     for (int x = 0; x < width_; x++) {
-      dst[x] = 0xFF000000u | (uint32_t(src[x * 4 + 0]) << 16) |
+      const uint32_t alpha = settings_.capture_foreground ? src[x * 4 + 3] : 255u;
+      dst[x] = (alpha << 24) | (uint32_t(src[x * 4 + 0]) << 16) |
                (uint32_t(src[x * 4 + 1]) << 8) | uint32_t(src[x * 4 + 2]);
     }
   };

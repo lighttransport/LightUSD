@@ -39,25 +39,37 @@ size_t GpuTriangleCount(
   return n;
 }
 
+bool NeedsOpacityContinuation(const Options &opt,
+                              const std::vector<ResolvedMat> &materials) {
+  if (opt.aov != CaptureAov::Color || opt.diagnostic_emission ||
+      opt.gpu_shade != Options::GpuShadeMode::Cpu) return false;
+  return std::any_of(materials.begin(), materials.end(), [](const ResolvedMat &m) {
+    return m.opacity < 1.0f || m.opacity_tex.id >= 0 || m.opacity_threshold > 0.0f;
+  });
+}
+
 bool RunMaterialXPath(lrt_vk_engine *vk, lrt_vk_rtx_scene *rtx,
                       const Options &opt, const GpuTriScene &geometry,
                       const lusdview::DrawScene &scene,
                       const CameraFrame &camera, int height, const MixedGsplatFrame* splats) {
-  const size_t material_count = std::max<size_t>(scene.materials.size(), 1u);
+  std::vector<lusdview::DrawMaterialCPU> ray_materials = scene.materials;
+  for (lusdview::DrawMaterialCPU &material : ray_materials)
+    lusdview::RouteSemanticTextures(&material);
+  const size_t material_count = std::max<size_t>(ray_materials.size(), 1u);
   std::vector<float> materials(
       material_count * static_cast<size_t>(lusdview::kLightRtOpenPBRFloats),
       0.0f);
   std::vector<float> graphs(material_count * lusdview::kRtMaterialGraphFloats,
                             0.0f);
-  for (size_t i = 0; i < scene.materials.size(); ++i) {
-    const lusdview::DrawMaterialCPU &m = scene.materials[i];
+  for (size_t i = 0; i < ray_materials.size(); ++i) {
+    const lusdview::DrawMaterialCPU &m = ray_materials[i];
     float *dst = materials.data() +
                  i * static_cast<size_t>(lusdview::kLightRtOpenPBRFloats);
     lusdview::PackLightRtOpenPBR(m, dst);
     lusdview::PackMaterialXGraphRuntime(
         m, graphs.data() + i * lusdview::kRtMaterialGraphFloats);
   }
-  if (scene.materials.empty()) {
+  if (ray_materials.empty()) {
     materials[0] = materials[1] = materials[2] = 0.5f;
     materials[3] = 1.0f;   // base weight
     materials[7] = 1.0f;   // specular weight
@@ -152,17 +164,56 @@ bool RunMaterialXPath(lrt_vk_engine *vk, lrt_vk_rtx_scene *rtx,
   std::vector<float> lights;
   size_t geometry_lights = 0;
   for (const lusdview::DrawLightCPU &light : scene.lights) {
+    int env_texture = light.envmapTexture;
+    const auto& ibl = light.ibl;
+    if (light.type == lusdview::DrawLightCPU::Type::Dome &&
+        !ibl.envLatlongRgbe.empty()) {
+      env_texture = static_cast<int>(texture_descs.size() / 8u);
+      texture_descs.insert(texture_descs.end(), {
+          static_cast<int32_t>(texels.size()), ibl.envLatlongWidth,
+          ibl.envLatlongHeight, 1, 0, 2, 0, 0});
+      // RGBE encodes scene-linear HDR radiance in the same storage as RGBA8.
+      const std::vector<uint8_t>& data = ibl.envLatlongRgbe;
+      for (size_t offset = 0; offset < data.size(); offset += 4) {
+        texels.push_back(uint32_t(data[offset]) |
+                         (uint32_t(data[offset + 1]) << 8u) |
+                         (uint32_t(data[offset + 2]) << 16u) |
+                         (uint32_t(data[offset + 3]) << 24u));
+      }
+    }
     const bool geometry_light = light.type == lusdview::DrawLightCPU::Type::Geometry;
+    const bool distant_light = light.type == lusdview::DrawLightCPU::Type::Distant;
+    // The cylinder has no emitting face along -Z. Its axial direction is +X.
+    const float *axis = light.type == lusdview::DrawLightCPU::Type::Cylinder
+                            ? light.transform : light.direction;
+    float orientation = light.angle;
+    if (light.type == lusdview::DrawLightCPU::Type::Rect) {
+      // Encode the local X axis as a roll about the emission direction.
+      // The shader reconstructs it from the same reference frame.
+      const Vec3 local_x{light.transform[0], light.transform[1], light.transform[2]};
+      const Vec3 emission{axis[0], axis[1], axis[2]};
+      const Vec3 reference = std::abs(emission.z) < 0.9f ? Vec3{0, 0, 1}
+                                                         : Vec3{0, 1, 0};
+      const Vec3 tangent = Normalize(Cross(reference, emission));
+      const Vec3 bitangent = Cross(emission, tangent);
+      orientation = std::atan2(Dot(local_x, bitangent), Dot(local_x, tangent)) *
+                    57.2957795131f;
+    }
+    // Non-dome lights use the otherwise unused texture lane for shadow flags.
+    const float texture_or_shadow = light.type == lusdview::DrawLightCPU::Type::Dome
+                                        ? static_cast<float>(env_texture)
+                                        : (light.shadowEnable ? -1.0f : -2.0f);
     geometry_lights += geometry_light ? 1u : 0u;
     lights.insert(lights.end(), {
         light.position[0], light.position[1], light.position[2],
         static_cast<float>(light.type),
-        light.direction[0], light.direction[1], light.direction[2],
+        axis[0], axis[1], axis[2],
         geometry_light ? static_cast<float>(light.geometryTriOffset) : light.radius,
         light.effectiveColor[0], light.effectiveColor[1],
         light.effectiveColor[2], geometry_light ? light.area : light.width,
-        light.height, light.length, light.angle,
-        static_cast<float>(light.envmapTexture)});
+        light.height, distant_light ? (opt.path_trace ? light.angle : 0.0f) : light.length,
+        orientation,
+        texture_or_shadow});
   }
   if (opt.stats) {
     std::cerr << "Vulkan descriptor lights: count=" << lights.size() / 16u
@@ -225,7 +276,7 @@ bool RunMaterialXPath(lrt_vk_engine *vk, lrt_vk_rtx_scene *rtx,
   desc.texels = texels.empty() ? nullptr : texels.data();
   desc.ntexels = static_cast<uint32_t>(texels.size());
   desc.texture_descs = texture_descs.empty() ? nullptr : texture_descs.data();
-  desc.ntextures = static_cast<uint32_t>(scene.textures.size());
+  desc.ntextures = static_cast<uint32_t>(texture_descs.size() / 8u);
   desc.lights = lights.empty() ? nullptr : lights.data();
   if (!geometry.flat_ptex.empty()) {
     desc.ptex_tri = geometry.flat_ptex.data();
@@ -252,9 +303,33 @@ bool RunMaterialXPath(lrt_vk_engine *vk, lrt_vk_rtx_scene *rtx,
   std::memcpy(desc.inv_view_proj, inv_vp.m, sizeof(desc.inv_view_proj));
   desc.camera[0] = camera.origin.x; desc.camera[1] = camera.origin.y;
   desc.camera[2] = camera.origin.z; desc.clear_color[0] = opt.bg.x;
+  float maxCameraVertexDistance2 = 0.0f;
+  for (size_t vertex = 0; vertex < desc.nverts; ++vertex) {
+    const float dx = geometry.flat_attrs[vertex * 10u] - camera.origin.x;
+    const float dy = geometry.flat_attrs[vertex * 10u + 1u] - camera.origin.y;
+    const float dz = geometry.flat_attrs[vertex * 10u + 2u] - camera.origin.z;
+    maxCameraVertexDistance2 = std::max(
+        maxCameraVertexDistance2, dx * dx + dy * dy + dz * dz);
+  }
+  const float maxCameraVertexDistance = std::sqrt(maxCameraVertexDistance2);
+  const float nearDistance = std::max(camera.znear, 1.0e-4f);
+  const float tanHalfY = std::tan(0.5f * camera.yfov);
+  const float tanHalfX = tanHalfY * static_cast<float>(width) /
+                         static_cast<float>(h);
+  const float nearPlaneOffset = camera.ortho ? nearDistance :
+      nearDistance * std::sqrt(1.0f + tanHalfX * tanHalfX +
+                               tanHalfY * tanHalfY);
+  // Two camera-to-vertex radii conservatively bound any segment between
+  // points inside the scene bounds, including secondary and shadow rays.
+  desc.scene_ray_limit = 2.0f * maxCameraVertexDistance +
+      nearPlaneOffset +
+      std::max(1.0e-3f, maxCameraVertexDistance * 1.0e-5f);
+  desc.orthographic_camera = camera.ortho ? 1u : 0u;
   desc.clear_color[1] = opt.bg.y; desc.clear_color[2] = opt.bg.z;
   desc.exposure = opt.exposure; desc.width = static_cast<uint32_t>(width);
-  desc.display_transform = opt.srgb_display_transform ? 1u : 0u;
+  const bool linear_output = !opt.linear_output.empty();
+  const bool linear_dispatch = opt.path_trace && opt.rt_debug_aov == 0;
+  desc.display_transform = linear_dispatch ? 2u : opt.srgb_display_transform ? 1u : 0u;
   const bool linear_exr = splats && opt.output.size() >= 4 &&
                           opt.output.substr(opt.output.size() - 4) == ".exr";
   if (linear_exr) desc.display_transform = 2u;
@@ -273,6 +348,23 @@ bool RunMaterialXPath(lrt_vk_engine *vk, lrt_vk_rtx_scene *rtx,
     std::cerr << "Vulkan MaterialX/path dispatch failed (" << int(err) << "): "
               << lrt_vk_engine_last_error(vk) << "\n";
     return false;
+  }
+  if (linear_dispatch && linear_output &&
+      !WriteLinearPathImage(opt.linear_output, rgba, width, h)) return false;
+  if (linear_dispatch && !linear_exr) {
+    for (size_t i = 0; i < rgba.size(); ++i) {
+      if (i % 4 == 3) continue;
+      const float x = std::max(0.0f, rgba[i]);
+      if (opt.srgb_display_transform) {
+        rgba[i] = x <= 0.0031308f ? x * 12.92f
+                                 : 1.055f * std::pow(x, 1.0f / 2.4f) - 0.055f;
+      } else {
+        const float exposed = x * std::exp2(opt.exposure);
+        const float mapped = (exposed * (2.51f * exposed + 0.03f)) /
+                             (exposed * (2.43f * exposed + 0.59f) + 0.14f);
+        rgba[i] = std::pow(std::clamp(mapped, 0.0f, 1.0f), 1.0f / 2.2f);
+      }
+    }
   }
   // -vkDumpF32 <file>: raw float RGBA (int32 w, int32 h, then w*h*4 floats)
   // before 8-bit conversion, so debug AOVs can carry exact values (ids, linear
@@ -359,13 +451,22 @@ bool RunVulkanLightRTChunked(
   std::unordered_map<uint32_t, std::array<Vec3, 3>> ptex_positions;
   GpuTriScene shade;
   struct DiagnosticChunk {
+    struct CpuSceneDeleter {
+      void operator()(GpuTriScene* scene) const {
+        if (!scene) return;
+        if (scene->scene) lrt_tri_scene_free(scene->scene);
+        delete scene;
+      }
+    };
     uint32_t first{0};
     uint32_t count{0};
     std::vector<float> positions;
     std::vector<uint32_t> indices;
+    std::unique_ptr<GpuTriScene, CpuSceneDeleter> cpu_scene;
   };
   std::vector<DiagnosticChunk> diagnostic_chunks;
   const size_t total_triangles = GpuTriangleCount(geos);
+  const bool opacity_continuation = NeedsOpacityContinuation(opt, materials);
   if (!ValidateGpuTriangleCount(total_triangles, "Vulkan")) {
     lrt_vk_engine_destroy(vk);
     return false;
@@ -397,7 +498,7 @@ bool RunVulkanLightRTChunked(
     shade.normals.insert(shade.normals.end(), scene.normals.begin(),
                          scene.normals.end());
     AppendGpuSmoothNormals(scene, &shade, global_first);
-    if(opt.aov==CaptureAov::Color && (opt.diagnostic_emission || opt.gpu_shade!=Options::GpuShadeMode::Cpu)) {
+    if(opt.aov==CaptureAov::Color && (opt.diagnostic_emission || opacity_continuation || opt.gpu_shade!=Options::GpuShadeMode::Cpu)) {
       shade.material_ids.insert(shade.material_ids.end(),scene.material_ids.begin(),scene.material_ids.end());
       shade.tri_uvs.insert(shade.tri_uvs.end(),scene.tri_uvs.begin(),scene.tri_uvs.end());
       if (!scene.flat_ptex.empty() || !shade.flat_ptex.empty()) {
@@ -495,8 +596,10 @@ bool RunVulkanLightRTChunked(
       if (!visible_ptex.count(it->first)) it = ptex_positions.erase(it);
       else ++it;
     }
-    if (scene.scene) lrt_tri_scene_free(scene.scene);
-    if (opt.diagnostic_emission) {
+    const bool retain_cpu_scene =
+        (opt.diagnostic_emission || opacity_continuation) && !use_hw_rt;
+    if (scene.scene && !retain_cpu_scene) lrt_tri_scene_free(scene.scene);
+    if (opt.diagnostic_emission || opacity_continuation) {
       // Keep only CPU indexed positions for bounded continuation rebuilds and
       // texture footprints. GPU acceleration structures stay chunk-resident.
       DiagnosticChunk retained;
@@ -504,12 +607,15 @@ bool RunVulkanLightRTChunked(
       retained.count = scene.ntris;
       retained.positions = std::move(scene.flat_verts);
       retained.indices = std::move(scene.flat_idx);
+      if (!use_hw_rt) {
+        retained.cpu_scene.reset(new GpuTriScene(std::move(scene)));
+      }
       diagnostic_chunks.push_back(std::move(retained));
     }
     global_first += chunk_tris;
     ++chunk_count;
   }
-  const bool shade_materials=opt.diagnostic_emission || opt.gpu_shade!=Options::GpuShadeMode::Cpu;
+  const bool shade_materials=opt.diagnostic_emission || opacity_continuation || opt.gpu_shade!=Options::GpuShadeMode::Cpu;
   GpuTraceContinuation continuation;
   GpuTrianglePositions triangle_positions;
   if (!ptex_positions.empty()) {
@@ -520,7 +626,7 @@ bool RunVulkanLightRTChunked(
       return true;
     };
   }
-  if (opt.diagnostic_emission) {
+  if (opt.diagnostic_emission || opacity_continuation) {
     triangle_positions = [&diagnostic_chunks](uint32_t id, Vec3* positions) {
       auto end = std::upper_bound(
           diagnostic_chunks.begin(), diagnostic_chunks.end(), id,
@@ -580,6 +686,37 @@ bool RunVulkanLightRTChunked(
         }
         return true;
       };
+    } else {
+      continuation = [vk, &diagnostic_chunks](const std::vector<lrt_ray>& secondary,
+                                              std::vector<lrt_hit>* secondary_hits) {
+        lrt_hit missing{};
+        missing.t = std::numeric_limits<float>::max();
+        missing.prim_id = LRT_TRI_NO_HIT;
+        secondary_hits->assign(secondary.size(), missing);
+        std::vector<lrt_hit> local_hits(secondary.size(), missing);
+        for (const auto& chunk : diagnostic_chunks) {
+          if (!chunk.cpu_scene || !chunk.cpu_scene->scene) return false;
+          lrt_result error = LRT_RESULT_OK;
+          std::fill(local_hits.begin(), local_hits.end(), missing);
+          const int traced = lrt_vk_trace_scene(
+              vk, chunk.cpu_scene->scene, secondary.data(),
+              uint32_t(secondary.size()), local_hits.data(), &error);
+          if (traced < 0) {
+            std::cerr << "Vulkan compute chunk continuation failed: "
+                      << int(error) << "\n";
+            return false;
+          }
+          for (size_t ray = 0; ray < secondary.size(); ++ray) {
+            const auto& hit = local_hits[ray];
+            if (hit.prim_id != LRT_TRI_NO_HIT && hit.t < (*secondary_hits)[ray].t) {
+              if (hit.prim_id >= chunk.count) return false;
+              (*secondary_hits)[ray] = hit;
+              (*secondary_hits)[ray].prim_id += chunk.first;
+            }
+          }
+        }
+        return true;
+      };
     }
   }
   const bool ok = ShadeAndWriteImage(opt, shade, rays, hits, w, h, spp,
@@ -610,6 +747,7 @@ bool RunVulkanLightRT(const Options &opt, const std::vector<Vec3> &base_colors,
                       const LightCache &lights,
                       const CameraFrame &camera, int height, MixedGsplatFrame* splats) {
   const size_t total_triangles = GpuTriangleCount(geos);
+  const bool opacity_continuation = NeedsOpacityContinuation(opt, materials);
   const size_t chunk_limit = opt.gpu_triangle_chunk;
   const bool want_material_path =
       opt.aov == CaptureAov::Color && !opt.diagnostic_emission &&
@@ -651,7 +789,8 @@ bool RunVulkanLightRT(const Options &opt, const std::vector<Vec3> &base_colors,
 
   lusdview::DrawScene shared_scene;
   const bool have_shared_scene = BuildSharedDrawScene(
-      base_colors, geos, materials, textures, lights, opt.input, &shared_scene);
+      base_colors, geos, materials, textures, lights, opt.input, &shared_scene,
+      GpuTextureTarget::NativeVulkan);
   if (have_shared_scene && opt.displace && opt.displace_scale != 0.0f) {
     const size_t count = std::min(geos.size(), shared_scene.meshes.size());
     for (size_t i = 0; i < count; ++i) {
@@ -743,6 +882,7 @@ bool RunVulkanLightRT(const Options &opt, const std::vector<Vec3> &base_colors,
         const bool material_path_ok =
             RunMaterialXPath(vk, rtx, opt, s, shared_scene, camera, height, splats);
         if (material_path_ok) {
+          ReportGpuMaterialGraphs(materials, shared_scene);
           lrt_vk_rtx_scene_free(vk, rtx);
           if (s.scene) lrt_tri_scene_free(s.scene);
           lrt_vk_engine_destroy(vk);
@@ -767,7 +907,7 @@ bool RunVulkanLightRT(const Options &opt, const std::vector<Vec3> &base_colors,
                                         hits.data(), &trerr);
       }
       trace_s = SecsSince(t0);
-      if (traced >= 0 && opt.diagnostic_emission) continuation_rtx = rtx;
+      if (traced >= 0 && (opt.diagnostic_emission || opacity_continuation)) continuation_rtx = rtx;
       else lrt_vk_rtx_scene_free(vk, rtx);
     }
     if (traced >= 0) {
@@ -811,9 +951,9 @@ bool RunVulkanLightRT(const Options &opt, const std::vector<Vec3> &base_colors,
 
   t0 = std::chrono::steady_clock::now();
   const bool preview_shade =
-      opt.diagnostic_emission || opt.gpu_shade != Options::GpuShadeMode::Cpu;
+      opt.diagnostic_emission || opacity_continuation || opt.gpu_shade != Options::GpuShadeMode::Cpu;
   GpuTraceContinuation continuation;
-  if (opt.diagnostic_emission) {
+  if (opt.diagnostic_emission || opacity_continuation) {
     continuation = [vk, continuation_rtx, &s](const std::vector<lrt_ray>& secondary,
                                             std::vector<lrt_hit>* secondary_hits) {
       lrt_result error = LRT_RESULT_OK;

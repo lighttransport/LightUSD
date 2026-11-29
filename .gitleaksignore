@@ -35,3 +35,5 @@ src/external/xxhash.h:generic-api-key:4990
 src/external/xxhash.h:generic-api-key:5039
 src/external/zstd.c:generic-api-key:13015
 src/external/zstd.c:generic-api-key:13064
+# MaterialX color-space tokens, not API credentials.
+aee89a6eddad15d09677b39d10c4d7909a2e8257:examples/common/render-material/gpu_scene.hh:generic-api-key:666

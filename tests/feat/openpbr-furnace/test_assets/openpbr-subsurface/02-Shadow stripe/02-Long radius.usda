@@ -1,0 +1,95 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Y"
+    doc = "OpenPBR subsurface thickness and lateral spread controls"
+)
+
+def Xform "World" (
+    prepend references = @../_shared/chart.usda@
+)
+{
+    def Camera "Camera"
+    {
+        token projection = "orthographic"
+        float horizontalAperture = 49
+        float verticalAperture = 21
+        float2 clippingRange = (0.1, 30)
+        double3 xformOp:translate = (0, 0, 5)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Material "Surface"
+    {
+        token outputs:surface.connect = </World/Surface/Shader.outputs:surface>
+        token outputs:mtlx:surface.connect = </World/Surface/Shader.outputs:surface>
+        def Shader "Shader"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            float inputs:base_weight = 1
+            color3f inputs:base_color = (0.55, 0.55, 0.55)
+            float inputs:base_metalness = 0
+            float inputs:specular_weight = 0
+            float inputs:specular_ior = 1
+            float inputs:transmission_weight = 0
+            float inputs:coat_weight = 0
+            float inputs:fuzz_weight = 0
+            float inputs:emission_luminance = 0
+            float inputs:geometry_opacity = 1
+            bool inputs:geometry_thin_walled = 0
+            float inputs:subsurface_weight = 0
+            color3f inputs:subsurface_color = (0.55, 0.55, 0.55)
+            float inputs:subsurface_radius = 0.11
+            color3f inputs:subsurface_radius_scale = (1, 1, 1)
+            float inputs:subsurface_scatter_anisotropy = 0
+            token outputs:surface
+        }
+    }
+
+    def Material "Subsurface"
+    {
+        token outputs:surface.connect = </World/Subsurface/Shader.outputs:surface>
+        token outputs:mtlx:surface.connect = </World/Subsurface/Shader.outputs:surface>
+        def Shader "Shader"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            float inputs:base_weight = 1
+            color3f inputs:base_color = (0.55, 0.55, 0.55)
+            float inputs:base_metalness = 0
+            float inputs:specular_weight = 0
+            float inputs:specular_ior = 1
+            float inputs:transmission_weight = 0
+            float inputs:coat_weight = 0
+            float inputs:fuzz_weight = 0
+            float inputs:emission_luminance = 0
+            float inputs:geometry_opacity = 1
+            bool inputs:geometry_thin_walled = 0
+            float inputs:subsurface_weight = 1
+            color3f inputs:subsurface_color = (0.55, 0.55, 0.55)
+            float inputs:subsurface_radius = 0.11
+            color3f inputs:subsurface_radius_scale = (1, 1, 1)
+            float inputs:subsurface_scatter_anisotropy = 0
+            token outputs:surface
+        }
+    }
+
+    def DistantLight "Key"
+    {
+        float inputs:angle = 0.1
+        bool inputs:normalize = 1
+        float inputs:intensity = 3
+        float xformOp:rotateY = 65
+        uniform token[] xformOpOrder = ["xformOp:rotateY"]
+    }
+
+    def Mesh "StripeBlocker"
+    {
+
+        uniform bool doubleSided = 1
+        uniform token subdivisionScheme = "none"
+        point3f[] points = [(2.84681661, -0.57, 2.4), (7.44681661, -0.57, 2.4), (7.44681661, -0.35, 2.4), (2.84681661, -0.35, 2.4), (2.84681661, 0.35, 2.4), (7.44681661, 0.35, 2.4), (7.44681661, 0.57, 2.4), (2.84681661, 0.57, 2.4)]
+        int[] faceVertexCounts = [4, 4]
+        int[] faceVertexIndices = [0, 1, 2, 3, 4, 5, 6, 7]
+    }
+}

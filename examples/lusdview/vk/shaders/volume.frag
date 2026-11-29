@@ -10,7 +10,7 @@
 layout(location = 0) in vec3 vWorld;
 #ifdef LUSDVIEW_OIT
 layout(location = 0) out vec4 outAccum;
-layout(location = 1) out float outReveal;
+layout(location = 1) out vec4 outReveal;
 #else
 layout(location = 0) out vec4 fragColor;
 #endif
@@ -127,7 +127,7 @@ void main() {
             pow(1.0 - gl_FragCoord.z * 0.9, 3.0),
         1.0e-2, 3.0e3);
     outAccum = vec4(srgb, 1.0) * weight;
-    outReveal = 1.0;
+    outReveal = vec4(0.0, 0.0, 0.0, 1.0);
 #else
     fragColor = vec4(srgb, 1.0);  // premultiplied, opaque
 #endif
@@ -171,7 +171,7 @@ void main() {
           pow(1.0 - gl_FragCoord.z * 0.9, 3.0),
       1.0e-2, 3.0e3);
   outAccum = vec4(color * alpha, alpha) * weight;
-  outReveal = alpha;
+  outReveal = vec4(0.0, 0.0, 0.0, alpha);
 #else
   fragColor = vec4(L, alpha);  // premultiplied
 #endif

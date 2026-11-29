@@ -23,6 +23,13 @@ vec3 acesFitted(vec3 x) {
                    (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 void main() {
+  // FrameRecorder-style captures hide the dome from the camera while keeping
+  // it as lighting. The raster background must follow that flag; otherwise an
+  // env-lit capture shows the HDR sky while OpenUSD renders a black background.
+  if ((fr.mode.w & 1) == 0) {
+    outColor = vec4(0.0, 0.0, 0.0, (fr.mode.w & 4) == 0 ? 1.0 : 0.0);
+    return;
+  }
   vec4 world = pc.invViewProj * vec4(vNdc, 1.0, 1.0);
   vec3 direction = normalize(world.xyz / max(abs(world.w), 1.0e-6) -
                              fr.camPos.xyz);
@@ -30,5 +37,6 @@ void main() {
   vec3 color = textureLod(uEnvironmentMap, direction, 0.0).rgb *
                fr.iblColor.rgb * exp2(fr.iblParams.y);
   if (fr.mode.y != 0) color = acesFitted(color);
-  outColor = vec4(linearToSrgb(color), 1.0);
+  outColor = vec4((fr.mode.w & 2) != 0 ? color : linearToSrgb(color),
+                  (fr.mode.w & 4) == 0 ? 1.0 : 0.0);
 }

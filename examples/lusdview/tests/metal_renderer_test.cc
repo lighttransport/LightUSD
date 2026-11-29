@@ -16,7 +16,7 @@ void Check(bool ok, const char* message) {
   }
 }
 lusdview::DrawMeshCPU Quad(float z, int material) {
-  lusdview::DrawMeshCPU m;
+  lusdview::DrawMeshCPU m{};
   m.vertices = {{-.8f, -.8f, z, 0, 0, 1, 0, 1},
                 {.8f, -.8f, z, 0, 0, 1, 1, 1},
                 {.8f, .8f, z, 0, 0, 1, 1, 0},

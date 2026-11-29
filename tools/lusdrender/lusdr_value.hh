@@ -10,7 +10,7 @@
 namespace lusdr {
 
 // UsdGeomImageable purpose.
-enum class Purpose { Default, Render, Proxy, Guide };
+enum class Purpose { Default, Render, Proxy, Guide, Other };
 
 // Stage up axis.
 enum class Axis { X, Y, Z, Invalid };

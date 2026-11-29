@@ -542,6 +542,10 @@ class RenderStream {
     std::string wrap_s = "useMetadata";
     std::string wrap_t = "useMetadata";
     bool is_udim = false;
+    bool has_uv_transform = false;
+    float uv_scale[2] = {1.0f, 1.0f};
+    float uv_translation[2] = {0.0f, 0.0f};
+    float uv_rotation_degrees = 0.0f;
     bool color_transform_valid = false;
     bool color_transform_bypass = true;
     bool source_color_is_data = false;

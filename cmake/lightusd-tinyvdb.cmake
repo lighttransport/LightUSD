@@ -54,8 +54,10 @@ if(NOT TARGET lightusd_tinyvdb)
   if(UNIX)
     target_link_libraries(lightusd_tinyvdb PUBLIC m)
   endif()
-  if(EMSCRIPTEN)
-    # No C11 thread runtime in single-threaded WASM builds: serial tasks.
+  if(MINGW AND CMAKE_USE_PTHREADS_INIT)
+    # llvm-mingw supplies pthreads but its UCRT lacks C11 <threads.h>.
+    target_compile_definitions(lightusd_tinyvdb PRIVATE TINYVDB_THREAD_PTHREAD=1)
+  elseif(EMSCRIPTEN OR MINGW)
     target_compile_definitions(lightusd_tinyvdb PUBLIC TINYVDB_THREAD_NONE=1)
   endif()
   # Optional CUDA/HIP level sets and stuffing (tinyvdb_gpu_compute): the

@@ -322,6 +322,9 @@ export class RenderSceneAdapter {
         return entries.find((entry) => this._isUsdName(entry.name));
     }
 
+    // dedupGeometry is opt-in: equal unskinned meshes share writable typed
+    // arrays, so callers must treat their geometry as immutable. The asset
+    // browser leaves it disabled to preserve independent mesh ownership.
     static async create(native, bytes, filename = 'scene.usdz', options = {}) {
         if (!native || typeof native.RenderStream !== 'function') {
             throw new Error('LightUSD core backend is unavailable in this WASM module.');
@@ -590,24 +593,32 @@ export class RenderSceneAdapter {
 
             const animationCopyStart = now();
             const animations = [];
-            for (let i = 0; i < animationCount; i++) {
-                const getAnimation = typeof renderStream.getAnimationView === 'function'
-                    ? renderStream.getAnimationView.bind(renderStream)
-                    : (typeof renderStream.getAnimation === 'function'
-                        ? renderStream.getAnimation.bind(renderStream)
-                        : null);
-                if (getAnimation) {
-                    const item = getAnimation(i);
-                    if (!item || item.error) {
-                        if (item?.error) {
-                            console.warn(`RenderSceneAdapter: getAnimation(${i}) returned ${item.error}`);
+            const copyAnimations = () => {
+                for (let i = 0; i < animationCount; i++) {
+                    const getAnimation = typeof renderStream.getAnimationView === 'function'
+                        ? renderStream.getAnimationView.bind(renderStream)
+                        : (typeof renderStream.getAnimation === 'function'
+                            ? renderStream.getAnimation.bind(renderStream)
+                            : null);
+                    if (getAnimation) {
+                        const item = getAnimation(i);
+                        if (!item || item.error) {
+                            if (item?.error) {
+                                console.warn(`RenderSceneAdapter: getAnimation(${i}) returned ${item.error}`);
+                            }
+                            continue;
                         }
-                        continue;
+                        animations[i] = typeof renderStream.getAnimationView === 'function'
+                            ? this._copyAnimationView(renderStream.__lightusdModule || native, item)
+                            : item;
                     }
-                    animations[i] = typeof renderStream.getAnimationView === 'function'
-                        ? this._copyAnimationView(native, item)
-                        : item;
                 }
+            };
+            if (animationCount && meshCount && options.scopeMeshCopies &&
+                typeof renderStream.withMeshCopyScope === 'function') {
+                renderStream.withMeshCopyScope(0, copyAnimations);
+            } else {
+                copyAnimations();
             }
             timings.animationCopyMs = now() - animationCopyStart;
 
@@ -632,8 +643,9 @@ export class RenderSceneAdapter {
                 }
             }
 
-            const nodes = [];
-            for (let i = 0; i < nodeCount; i++) {
+            const nodes = options.batchNodes && typeof renderStream.getAllNodes === 'function'
+                ? renderStream.getAllNodes() : [];
+            for (let i = nodes.length; i < nodeCount; i++) {
                 if (typeof renderStream.getNode === 'function') {
                     const item = renderStream.getNode(i);
                     if (!item || item.error) {
@@ -668,7 +680,7 @@ export class RenderSceneAdapter {
                         }
                         continue;
                     }
-                    points[i] = this._copyPoints(native, item, i);
+                    points[i] = this._copyPoints(renderStream.__lightusdModule || native, item, i);
                 }
             }
             const curves = [];
@@ -681,7 +693,7 @@ export class RenderSceneAdapter {
                         }
                         continue;
                     }
-                    curves[i] = this._copyCurves(native, item, i);
+                    curves[i] = this._copyCurves(renderStream.__lightusdModule || native, item, i);
                 }
             }
             const cameras = [];
@@ -742,6 +754,58 @@ export class RenderSceneAdapter {
             timings.entityCopyMs = now() - entityCopyStart;
             const meshCopyStart = now();
             const meshes = [];
+            // Material conversion is expensive and the same RenderScene material
+            // is commonly bound to hundreds of meshes. Cache it per stream,
+            // while giving each returned mesh its own mutable JS record.
+            const materialCache = options.cacheMaterials ? new Map() : null;
+            const geometryCache = options.dedupGeometry ? new Map() : null;
+            let geometryDedupCount = 0;
+            const geometryFields = ['points', 'indices', 'normals', 'uv0', 'tangents', 'vertexColors', 'opacities'];
+            const dedupGeometry = (mesh) => {
+                if (!geometryCache || mesh.jointIndices?.length || mesh.jointWeights?.length || mesh.blendShapes?.length) return;
+                let hash = 2166136261;
+                for (const name of geometryFields) {
+                    const value = mesh[name];
+                    hash = Math.imul(hash ^ (value?.length || 0), 16777619);
+                    if (!value) continue;
+                    const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+                    for (let i = 0; i < bytes.length; ++i) hash = Math.imul(hash ^ bytes[i], 16777619);
+                }
+                const bucket = geometryCache.get(hash) || [];
+                const equal = (a, b) => {
+                    if (!a || !b) return !a && !b;
+                    if (a.constructor !== b.constructor || a.length !== b.length) return false;
+                    const x = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+                    const y = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+                    return x.every((value, i) => value === y[i]);
+                };
+                const prior = bucket.find(other => geometryFields.every(name => equal(mesh[name], other[name])));
+                if (prior) {
+                    for (const name of geometryFields) mesh[name] = prior[name];
+                    geometryDedupCount++;
+                } else { bucket.push(mesh); geometryCache.set(hash, bucket); }
+            };
+            const getMesh = (index) => {
+                if (!materialCache || typeof renderStream.getMeshGeometryView !== 'function' ||
+                    typeof renderStream.getOutputMaterial !== 'function' ||
+                    typeof renderStream.getMeshSubsetOutput !== 'function' ||
+                    typeof renderStream.getMeshBlendShapes !== 'function' ||
+                    typeof renderStream.meshPurpose !== 'function') return renderStream.getMesh(index);
+                const geometry = renderStream.getMeshGeometryView(index);
+                if (!geometry || geometry.error) return geometry;
+                if (!materialCache.has(geometry.materialId)) {
+                    materialCache.set(geometry.materialId, renderStream.getOutputMaterial(geometry.materialId));
+                }
+                const original = materialCache.get(geometry.materialId);
+                const material = typeof structuredClone === 'function'
+                    ? structuredClone(original) : JSON.parse(JSON.stringify(original));
+                const mesh = {...geometry, material, purpose: renderStream.meshPurpose(index)};
+                const subsets = renderStream.getMeshSubsetOutput(index);
+                if (subsets) Object.assign(mesh, subsets);
+                const shapes = renderStream.getMeshBlendShapes(index);
+                if (shapes) mesh.blendShapes = shapes;
+                return mesh;
+            };
             for (let i = 0; i < meshCount; i++) {
                 if (i === 0 || (i & 31) === 0) {
                     report('mesh-copy',
@@ -752,21 +816,27 @@ export class RenderSceneAdapter {
                     await yieldForProgress();
                     timings.meshYieldMs += now() - yieldStart;
                 }
-                const meshGetStart = now();
-                const mesh = renderStream.getMesh(i);
-                timings.nativeMeshGetMs += now() - meshGetStart;
-                if (!mesh || mesh.error) {
-                    throw new Error(mesh?.error || `RenderStream mesh ${i} failed`);
-                }
-                const meshJsCopyStart = now();
-                const copiedMesh = this._copyMesh(native, mesh, i);
-                if (typeof renderStream.meshColorsBuffer === 'function')
-                    copiedMesh.vertexColors = renderStream.meshColorsBuffer(i);
-                if (typeof renderStream.meshOpacitiesBuffer === 'function')
-                    copiedMesh.opacities = renderStream.meshOpacitiesBuffer(i);
-                timings.jsMeshCopyMs += now() - meshJsCopyStart;
+                const materialize = () => {
+                    const meshGetStart = now();
+                    const mesh = getMesh(i);
+                    timings.nativeMeshGetMs += now() - meshGetStart;
+                    if (!mesh || mesh.error) {
+                        throw new Error(mesh?.error || `RenderStream mesh ${i} failed`);
+                    }
+                    const meshJsCopyStart = now();
+                    const copiedMesh = this._copyMesh(native, mesh, i, renderStream);
+                    if (typeof renderStream.meshColorsBuffer === 'function')
+                        copiedMesh.vertexColors = renderStream.meshColorsBuffer(i);
+                    if (typeof renderStream.meshOpacitiesBuffer === 'function')
+                        copiedMesh.opacities = renderStream.meshOpacitiesBuffer(i);
+                    timings.jsMeshCopyMs += now() - meshJsCopyStart;
+                    return copiedMesh;
+                };
+                const copiedMesh = options.scopeMeshCopies && typeof renderStream.withMeshCopyScope === 'function'
+                    ? renderStream.withMeshCopyScope(i, materialize) : materialize();
                 const udimStart = now();
                 this._applyUDIMLayout(copiedMesh, archiveEntries);
+                dedupGeometry(copiedMesh);
                 timings.meshUdimMs += now() - udimStart;
                 meshes.push(copiedMesh);
             }
@@ -779,6 +849,8 @@ export class RenderSceneAdapter {
                 : {};
             timings.totalMs = now() - createStart;
             stats.timings = timings;
+            stats.geometryDeduplicated = geometryDedupCount;
+            stats.materialCacheEntries = materialCache?.size || 0;
             report('complete', 100, 'Core scene ready.');
             try { renderStream.end(); } catch (_) {}
             try { renderStream.delete(); } catch (_) {}
@@ -881,8 +953,9 @@ export class RenderSceneAdapter {
         return { ...animation, channels, samplers, tracks };
     }
 
-    static _copyMesh(native, mesh, index) {
-        const copy = (desc, Type) => copyWasmArray(native, desc, Type);
+    static _copyMesh(native, mesh, index, stream = null) {
+        const bufferModule = stream?.__lightusdModule || native;
+        const copy = (desc, Type) => copyWasmArray(bufferModule, desc, Type);
         const normalizeMaterial = (source) => {
             const material = source || {};
             const texturePaths = {

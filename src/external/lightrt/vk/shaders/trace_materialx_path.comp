@@ -36,7 +36,7 @@ uint gsKeyCount() { return max(1u, floatBitsToUint(gsF[3])); }
 
 layout(push_constant, scalar) uniform Push {
   mat4 invViewProj;
-  vec4 camera;       // xyz origin
+  vec4 camera;       // xyz origin; w signed scene ray bound (negative = ortho)
   vec4 clearColor;   // rgb miss, w exposure
   vec4 context;      // MaterialX time, frame, reserved, reserved
   uvec4 frame;       // width,height,samples,maxDepth
@@ -136,12 +136,12 @@ vec4 samplePtexAtlas(int off,int w,int h,int tableTexel,int packedFaces,int srgb
   if(srgb!=0)r.rgb=srgbToLinear(r.rgb);
   return r;
 }
-vec4 sampleTexture(int id, vec2 uv) {
+vec4 sampleTexture(int id, vec2 uv, vec4 fallback) {
   gPtexLastWasPtex=false;
   uint d=uint(id)*TEX_DESC_STRIDE;
-  if (id < 0 || d+5u >= textureDescs.length()) return vec4(1.0);
+  if (id < 0 || d+7u >= textureDescs.length()) return fallback;
   int off=textureDescs[d], w=textureDescs[d+1u], h=textureDescs[d+2u];
-  if (off < 0 || w < 1 || h < 1) return vec4(1.0);
+  if (off < 0 || w < 1 || h < 1) return fallback;
   float x,y;
   int udimMeta=textureDescs[d+6u];
   if(udimMeta>0)return samplePtexAtlas(off,w,h,udimMeta-1,textureDescs[d+7u],textureDescs[d+5u]);
@@ -168,10 +168,23 @@ vec4 sampleTexture(int id, vec2 uv) {
   ivec2 p0=ivec2(floor(x),floor(y)); ivec2 p1=min(p0+1,ivec2(w-1,h-1));
   vec2 f=fract(vec2(x,y));
   vec4 c[4]; ivec2 p[4]=ivec2[4](p0,ivec2(p1.x,p0.y),ivec2(p0.x,p1.y),p1);
-  for(int i=0;i<4;++i){ uint q=texels[uint(off+p[i].y*w+p[i].x)]; c[i]=vec4(q&255u,(q>>8)&255u,(q>>16)&255u,(q>>24)&255u)/255.0; }
+  int encoding = textureDescs[d+5u];
+  for(int i=0;i<4;++i){
+    uint q=texels[uint(off+p[i].y*w+p[i].x)];
+    vec3 rgb=vec3(q&255u,(q>>8)&255u,(q>>16)&255u);
+    uint exponent=q>>24u;
+    if(encoding==2){
+      rgb=exponent==0u?vec3(0.0):(rgb+0.5)*exp2(float(exponent)-136.0);
+      c[i]=vec4(rgb,1.0);
+    }else c[i]=vec4(rgb,float(exponent))/255.0;
+  }
   vec4 r=mix(mix(c[0],c[1],f.x),mix(c[2],c[3],f.x),f.y);
-  if(textureDescs[d+5u]!=0) r.rgb=srgbToLinear(r.rgb);
+  if(encoding==1) r.rgb=srgbToLinear(r.rgb);
   return r;
+}
+
+vec4 sampleTexture(int id, vec2 uv) {
+  return sampleTexture(id, uv, vec4(1.0));
 }
 
 vec4 graphInput(int idx, vec4 fallback, vec4 values[64], int count) {
@@ -202,7 +215,7 @@ void evalGraphAll(uint matId, vec2 uv, vec2 uvb, vec3 normal, vec3 position,
     if(uvInput==0)graphUv=a.xy;else if(uvInput==1)graphUv=b.xy;else if(uvInput==2)graphUv=c.xy;
     vec2 tuv=graphUv*vec2(graphs[p+17u],graphs[p+18u])+vec2(graphs[p+19u],graphs[p+20u]);
     if(op==0) value[i]=a;
-    else if(op==1||op==2){value[i]=sampleTexture(int(round(graphs[p+16u])),tuv);if(gPtexLastWasPtex)nodeMip[i]=float(gPtexLastMip);}
+    else if(op==1||op==2){value[i]=sampleTexture(int(round(graphs[p+16u])),tuv,a);if(gPtexLastWasPtex)nodeMip[i]=float(gPtexLastMip);}
     else if(op==3) value[i]=vec4(normalize(a.xyz*2.0-1.0)*0.5+0.5,a.w);
     else if(op==4) value[i]=a+b; else if(op==5) value[i]=a-b;
     else if(op==6) value[i]=a*b; else if(op==7) value[i]=a/max(abs(b),vec4(1e-6));
@@ -299,8 +312,9 @@ void evalGraphAll(uint matId, vec2 uv, vec2 uvb, vec3 normal, vec3 position,
   if(wanted0>=0&&wanted0<count&&nodeMip[wanted0]>=0.0)gPtexBaseMip=uint(round(nodeMip[wanted0]));
 }
 
-struct Hit { float t; uint prim; vec2 bary; vec3 p; vec3 n; vec3 tangent; vec3 tangentb; vec2 uv; vec2 uvb; uint mat; };
+struct Hit { float t; uint prim; vec2 bary; vec3 p; vec3 n; vec3 ng; vec3 tangent; vec3 tangentb; vec2 uv; vec2 uvb; uint mat; };
 bool traceClosest(vec3 o, vec3 d, float tmin, float tmax, out Hit h) {
+  if(abs(pc.camera.w)>0.0)tmax=min(tmax,abs(pc.camera.w));
   rayQueryEXT q; rayQueryInitializeEXT(q,scene,gl_RayFlagsOpaqueEXT,0xff,o,tmin,d,tmax);
   while(rayQueryProceedEXT(q)){}
   if(rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionNoneEXT) return false;
@@ -317,7 +331,8 @@ bool traceClosest(vec3 o, vec3 d, float tmin, float tmax, out Hit h) {
   vec3 interpolated=n0*w+n1*h.bary.x+n2*h.bary.y;
   // Test the unnormalized vector: normalize(0) can produce NaNs and hide
   // emissive diagnostic geometry when the source has no usable normals.
-  h.n=dot(interpolated,interpolated)>1e-12?normalize(interpolated):normalize(cross(p1-p0,p2-p0));
+  h.ng=normalize(cross(p1-p0,p2-p0));
+  h.n=dot(interpolated,interpolated)>1e-12?normalize(interpolated):h.ng;
   vec2 uv0=vec2(vertices[i0*10u+6u],vertices[i0*10u+7u]),uv1=vec2(vertices[i1*10u+6u],vertices[i1*10u+7u]),uv2=vec2(vertices[i2*10u+6u],vertices[i2*10u+7u]);
   h.uv=uv0*w+uv1*h.bary.x+uv2*h.bary.y;
   vec2 uw0=vec2(vertices[i0*10u+8u],vertices[i0*10u+9u]),uw1=vec2(vertices[i1*10u+8u],vertices[i1*10u+9u]),uw2=vec2(vertices[i2*10u+8u],vertices[i2*10u+9u]);
@@ -369,7 +384,7 @@ vec3 ggxBrdf(vec3 n,vec3 tangent,vec3 v,vec3 l,float rough,float aniso,float rot
 float ggxPdf(vec3 n,vec3 tangent,vec3 v,vec3 l,float rough,float aniso,float rotation){if(dot(n,l)<=0.0)return 0.0;vec3 h=normalize(v+l),t,b;rotatedBasis(n,tangent,rotation,t,b);float nh=max(dot(n,h),0.0),vh=max(dot(v,h),1e-6);return ggxDAniso(nh,dot(h,t),dot(h,b),rough,aniso)*nh/max(4.0*vh,1e-6);}
 vec3 thinFilm(vec3 f0,float ct,float weight,float thickness,float filmIor){float w=clamp(weight,0.0,1.0);if(w<=0.0||thickness<=0.0)return f0;float phase=2.0*PI*max(filmIor,1.0)*thickness*(1.0-clamp(ct,0.0,1.0));vec3 film=0.5+0.5*cos(phase*vec3(1.0,1.17,1.35)+vec3(0.0,2.1,4.2));return mix(f0,clamp(f0+(vec3(1)-f0)*film*0.65,vec3(0),vec3(1)),w);}
 float spectralIor(float iorD,float abbe,float dispersion,int channel){if(dispersion<=0.0||abbe<=0.0)return iorD;float lc=0.6562725,ld=0.5875618,lf=0.4861327,delta=(iorD-1.0)/max(abbe,1.0)*dispersion,ic=1.0/(lc*lc),id=1.0/(ld*ld),iff=1.0/(lf*lf),B=delta/max(iff-ic,1e-6),A=iorD-B*id,lambda=channel==0?lc:(channel==1?ld:lf);return max(A+B/(lambda*lambda),1.0001);}
-vec3 applyGraphNormal(vec3 n,vec3 tangent,vec3 encoded){vec3 t,b;rotatedBasis(n,tangent,0.0,t,b);vec3 q=encoded*2.0-1.0;return normalize(t*q.x+b*q.y+n*q.z);}
+vec3 applyGraphNormal(vec3 n,vec3 tangent,vec3 normalValue,bool encoded){vec3 t,b;rotatedBasis(n,tangent,0.0,t,b);vec3 q=encoded?normalValue*2.0-1.0:normalValue;return normalize(t*q.x+b*q.y+n*q.z);}
 // Dome frame: a rotated dome packs its local X/Y axes (world space) in the
 // position/direction slots; an all-zero slot means identity. lights[lb+13] > 0.5
 // hides the dome from primary (camera) rays while it still lights the scene.
@@ -383,7 +398,25 @@ vec2 ptexUvAt(vec3 p){vec3 e0=gPtexP1-gPtexP0,e1=gPtexP2-gPtexP0,e2=p-gPtexP0;fl
 // Neighbor primary-ray direction for the differential footprint estimate.
 vec3 ptexCameraDir(vec2 p){vec2 ndc=(p+vec2(0.5))/vec2(pc.frame.xy)*2.0-1.0;ndc.y=-ndc.y;vec4 n=pc.invViewProj*vec4(ndc,0,1);n/=n.w;vec4 f=pc.invViewProj*vec4(ndc,1,1);f/=f.w;return normalize(f.xyz-n.xyz);}
 void updatePtexFootprint(vec3 o,vec3 d,vec2 pixel){gPtexUvPerPixel=0.0;if(gPtexFace==0xffffffffu)return;vec3 n=normalize(cross(gPtexP1-gPtexP0,gPtexP2-gPtexP0));float dn=dot(n,d);if(abs(dn)<1e-8)return;vec3 dx=ptexCameraDir(pixel+vec2(1.0,0.0)),dy=ptexCameraDir(pixel+vec2(0.0,1.0));float tx=dot(n,gPtexP0-o)/dot(n,dx),ty=dot(n,gPtexP0-o)/dot(n,dy);if(isnan(tx)||isinf(tx)||isnan(ty)||isinf(ty))return;vec2 ux=ptexUvAt(o+dx*tx),uy=ptexUvAt(o+dy*ty);float per=max(length(ux-gPtexUV),length(uy-gPtexUV));if(!isnan(per)&&!isinf(per)&&per>0.0)gPtexUvPerPixel=per;}
-vec3 environmentRadiance(vec3 dir,bool primary){vec3 result=vec3(0);for(uint li=0u;li<pc.path.w;++li){uint lb=li*LIGHT_STRIDE;if(int(round(lights[lb+3u]))!=6)continue;if(primary&&lights[lb+13u]>0.5)continue;vec3 c=vec3(lights[lb+8u],lights[lb+9u],lights[lb+10u]);int tid=int(round(lights[lb+15u]));if(tid>=0){vec3 ld=domeToLocal(lb,dir);vec2 uv=vec2(atan(ld.z,ld.x)/(2.0*PI)+0.5,acos(clamp(ld.y,-1.0,1.0))/PI);c*=sampleTexture(tid,uv).rgb;}result+=c;}return dot(result,result)>1e-12?result:pc.clearColor.rgb;}
+// UsdLux latlong follows OpenEXR. +Z is longitude zero and +X lies a
+// quarter of the way from the left. The general texture sampler flips v.
+vec2 domeTextureUv(vec3 d) {
+  return vec2(0.5-atan(d.x,d.z)/(2.0*PI),1.0-acos(clamp(d.y,-1.0,1.0))/PI);
+}
+vec3 environmentRadiance(vec3 dir,bool primary) {
+  vec3 result=vec3(0.0);
+  bool visibleDome=false;
+  for(uint li=0u;li<pc.path.w;++li){
+    uint lb=li*LIGHT_STRIDE;
+    if(int(round(lights[lb+3u]))!=6||(primary&&lights[lb+13u]>0.5))continue;
+    visibleDome=true;
+    vec3 color=vec3(lights[lb+8u],lights[lb+9u],lights[lb+10u]);
+    int tid=int(round(lights[lb+15u]));
+    if(tid>=0)color*=sampleTexture(tid,domeTextureUv(domeToLocal(lb,dir))).rgb;
+    result+=color;
+  }
+  return visibleDome?result:pc.clearColor.rgb;
+}
 float rawLightWeight(uint li){uint lb=li*LIGHT_STRIDE;int type=int(round(lights[lb+3u]));float lum=max(dot(vec3(lights[lb+8u],lights[lb+9u],lights[lb+10u]),vec3(0.2126,0.7152,0.0722)),0.0),area=1.0;if(type==1){float r=max(lights[lb+7u],0.0);area=4.0*PI*r*r;}else if(type==2){float r=max(lights[lb+7u],0.0);area=PI*r*r;}else if(type==3)area=max(lights[lb+11u]*lights[lb+12u],0.0);else if(type==4)area=2.0*PI*max(lights[lb+7u],0.0)*max(lights[lb+13u],0.0);else if(type==6)area=4.0*PI;else if(type==7)area=max(lights[lb+11u],0.0);else if(type==8)return 0.0;return lum*max(area,1e-6);}
 // A dome is picked as often as all other lights together (power-weighting by
 // 4*pi*radiance would starve a distant/point key light); with no other light it
@@ -405,22 +438,42 @@ float totalStochWeight(){float total=0.0;for(uint li=0u;li<pc.path.w;++li)total+
 uint sampleStochIndex(inout uint seed,out float selectionPdf){float total=totalStochWeight();selectionPdf=0.0;if(total<=1e-12)return 0u;float target=rnd(seed)*total,accum=0.0;uint last=0u;for(uint li=0u;li<pc.path.w;++li){float w=stochWeight(li);if(w<=0.0)continue;last=li;accum+=w;if(target<=accum){selectionPdf=w/total;return li;}}selectionPdf=stochWeight(last)/total;return last;}
 float environmentPdf(){float total=totalStochWeight(),dome=0.0;for(uint li=0u;li<pc.path.w;++li)if(int(round(lights[li*LIGHT_STRIDE+3u]))==6)dome+=stochWeight(li);return total>1e-12?dome/(total*4.0*PI):0.0;}
 float powerHeuristic(float a,float b){float aa=a*a,bb=b*b;return aa/max(aa+bb,1e-20);}
+bool lightCastsShadow(uint lightIndex) {
+  uint base = lightIndex * LIGHT_STRIDE;
+  // Older callers encoded this setting only for distant lights in word 14.
+  return lights[base+15u]>=-1.5 &&
+         !(int(round(lights[base+3u]))==5 && lights[base+14u]<-1.5);
+}
 bool sampleDirectLight(uint li,vec3 p,inout uint seed,out vec3 l,
                        out vec3 radiance,out float tmax,
-                       out float conditionalPdf,out bool delta,
+                       out float conditionalPdf,out bool useMis,
                        out int targetTri){
   uint lb=li*LIGHT_STRIDE;int type=int(round(lights[lb+3u]));
   radiance=vec3(lights[lb+8u],lights[lb+9u],lights[lb+10u]);
-  conditionalPdf=1.0;delta=true;targetTri=-1;if(type==8)return false;
+  conditionalPdf=1.0;useMis=false;targetTri=-1;if(type==8)return false;
   if(type==6){
     float z=1.0-2.0*rnd(seed),phi=2.0*PI*rnd(seed),r=sqrt(max(0.0,1.0-z*z));
     vec3 ld=vec3(r*cos(phi),z,r*sin(phi));l=domeToWorld(lb,ld);int tid=int(round(lights[lb+15u]));
-    if(tid>=0){vec2 uv=vec2(atan(ld.z,ld.x)/(2.0*PI)+0.5,
-        acos(clamp(ld.y,-1.0,1.0))/PI);radiance*=sampleTexture(tid,uv).rgb;}
-    tmax=1e30;conditionalPdf=1.0/(4.0*PI);delta=false;return true;
+    if(tid>=0)radiance*=sampleTexture(tid,domeTextureUv(ld)).rgb;
+    tmax=1e30;conditionalPdf=1.0/(4.0*PI);useMis=true;return true;
   }
-  if(type==5){l=normalize(-vec3(lights[lb+4u],lights[lb+5u],
-      lights[lb+6u]));tmax=1e30;return true;}
+  if(type==5){
+    l=normalize(-vec3(lights[lb+4u],lights[lb+5u],lights[lb+6u]));
+    float limit=cos(radians(clamp(lights[lb+13u],0.0,360.0)*0.5));
+    if(limit<1.0){
+      vec3 t,b;
+      t=normalize(abs(l.z)<0.9?cross(l,vec3(0,0,1)):cross(l,vec3(0,1,0)));
+      b=cross(l,t);
+      float z=mix(1.0,limit,rnd(seed)), phi=2.0*PI*rnd(seed);
+      float r=sqrt(max(0.0,1.0-z*z));
+      l=l*z+r*(t*cos(phi)+b*sin(phi));
+      // The cone is sampled only here. Fold its inverse PDF and projected
+      // solid angle into the contribution to preserve normalized illuminance.
+      radiance*=limit>=0.0?2.0/(1.0+limit):2.0*(1.0-limit)/(1.0+limit*limit);
+    }
+    tmax=1e30;
+    return true;
+  }
   vec3 center=vec3(lights[lb],lights[lb+1u],lights[lb+2u]);
   vec3 samplePos=center,lightNormal=vec3(0);float area=0.0;
   if(type==7){
@@ -432,25 +485,25 @@ bool sampleDirectLight(uint li,vec3 p,inout uint seed,out vec3 l,
       vec3 p2=vec3(vertices[i2*10u],vertices[i2*10u+1u],vertices[i2*10u+2u]);
       float su=sqrt(rnd(seed)),v=rnd(seed);samplePos=p0*(1.0-su)+p1*(su*(1.0-v))+p2*(su*v);
       vec3 crossE=cross(p1-p0,p2-p0);area=0.5*length(crossE);if(area<=1e-10)return false;
-      lightNormal=normalize(crossE);delta=false;targetTri=triId;
-    }else{
-      // Instanced emitters whose source triangle is not in this flattened AS
-      // retain their centroid/power as a bounded point-light fallback.
-      delta=true;
+      lightNormal=normalize(crossE);useMis=true;targetTri=triId;
     }
   }else if(type>=1&&type<=4){
-    delta=false;vec3 axis=normalize(vec3(lights[lb+4u],lights[lb+5u],
-        lights[lb+6u]));vec3 t,b;vec3 axisT=abs(axis.z)<0.9?cross(vec3(0,0,1),axis):cross(vec3(0,1,0),axis);rotatedBasis(axis,axisT,0.0,t,b);
+    // Analytic shapes are sampled in solid angle, but only their direct-light
+    // technique can reach them. A BSDF ray traverses the mesh TLAS and dome.
+    vec3 axis=normalize(vec3(lights[lb+4u],lights[lb+5u],
+        lights[lb+6u]));vec3 t,b;vec3 axisT=abs(axis.z)<0.9?cross(vec3(0,0,1),axis):cross(vec3(0,1,0),axis);
+    float roll=type==3?lights[lb+14u]:0.0;
+    rotatedBasis(axis,axisT,roll,t,b);
     if(type==1){float z=1.0-2.0*rnd(seed),phi=2.0*PI*rnd(seed);
       float rr=sqrt(max(0.0,1.0-z*z));lightNormal=vec3(rr*cos(phi),z,rr*sin(phi));
       float radius=max(lights[lb+7u],1e-5);samplePos+=lightNormal*radius;
       area=4.0*PI*radius*radius;
     }else if(type==2){float radius=max(lights[lb+7u],1e-5),r=sqrt(rnd(seed))*radius,
       phi=2.0*PI*rnd(seed);samplePos+=t*(r*cos(phi))+b*(r*sin(phi));
-      lightNormal=-axis;area=PI*radius*radius;
+      lightNormal=axis;area=PI*radius*radius;
     }else if(type==3){float width=max(lights[lb+11u],1e-5),
       height=max(lights[lb+12u],1e-5);samplePos+=t*((rnd(seed)-0.5)*width)+
-      b*((rnd(seed)-0.5)*height);lightNormal=-axis;area=width*height;
+      b*((rnd(seed)-0.5)*height);lightNormal=axis;area=width*height;
     }else{float radius=max(lights[lb+7u],1e-5),
       length=max(lights[lb+13u],1e-5),phi=2.0*PI*rnd(seed);
       lightNormal=t*cos(phi)+b*sin(phi);samplePos+=lightNormal*radius+
@@ -460,11 +513,15 @@ bool sampleDirectLight(uint li,vec3 p,inout uint seed,out vec3 l,
   l=deltaP*inversesqrt(d2);tmax=sqrt(d2)-1e-4;
   // The UsdAppUtilsFrameRecorder camera light uses GlfSimpleLight attenuation
   // (1,0,0): constant, flagged by angle=-1 on point lights.
-  if(delta){
+  if(area==0.0){
+    // Instanced mesh emitters absent from the flattened TLAS keep a
+    // centroid/power point-light fallback.
     if(type==0&&lights[lb+14u]<-0.5) { /* constant attenuation */ }
     else radiance/=max(d2,1e-6);
   }
-  else{float cosine=abs(dot(lightNormal,-l));if(cosine<1e-6)return false;
+  else{float cosine=dot(lightNormal,-l);
+    if(type==7)cosine=abs(cosine);
+    if(cosine<1e-6)return false;
     conditionalPdf=d2/max(cosine*area,1e-8);}
   return true;
 }
@@ -485,10 +542,12 @@ void main(){
     ndc.y=-ndc.y; // Output rows use top-left image coordinates.
     vec4 n=pc.invViewProj*vec4(ndc,0,1); n/=n.w;
     vec4 f=pc.invViewProj*vec4(ndc,1,1); f/=f.w;
+    bool animatedCamera = false;
 #ifdef LRT_PATH_GSPLAT
     if (gsChunkCount() > 0u || gsCameras.length() > 1)
       g_gsTime = (float(s) + rnd(seed)) / float(max(pc.frame.z, 1u));
     if (gsCameras.length() > 1) {
+      animatedCamera = true;
       float t = g_gsTime * float(gsCameras.length() - 1);
       int k = min(int(t), gsCameras.length() - 2);
       mat4 a = gsCameras[k], b = gsCameras[k + 1];
@@ -498,23 +557,39 @@ void main(){
       f = mix(fa / fa.w, fb / fb.w, t - float(k));
     }
 #endif
-    vec3 o=n.xyz,d=normalize(f.xyz-n.xyz);
+    vec3 o=n.xyz;
+    // For perspective cameras, derive direction from the near-plane point and
+    // camera origin. Unprojecting the far-plane point becomes numerically
+    // unstable when the authored far clip is extremely large. Orthographic
+    // rays use the parallel near-to-far direction instead.
+    vec3 d=(pc.camera.w<0.0||animatedCamera)?normalize(f.xyz-n.xyz):normalize(n.xyz-pc.camera.xyz);
     float primaryLimit=length(f.xyz-n.xyz);
+    // USD cameras often author an extremely large far clip (for example
+    // 10,000,000). The host supplies a conservative scene-distance bound so
+    // ray-query traversal never needs the far clip to reach scene geometry.
+    if(abs(pc.camera.w)>0.0)primaryLimit=min(primaryLimit,abs(pc.camera.w));
+    float primaryRemaining=primaryLimit;
+    uint cutoutSkips=0u;
     vec3 beta=vec3(1),radiance=vec3(0),mediumExt=vec3(0),mediumSigmaS=vec3(0),mediumEmission=vec3(0);float mediumIor=1.0,mediumG=0.0,previousPdf=0.0;int heroChannel=-1;bool previousDelta=true;
     for(uint depth=0u;depth<max(pc.frame.w,1u);++depth){
       Hit h;
-      float limit = depth == 0u ? primaryLimit : 1e30;
+      float limit = depth == 0u ? primaryRemaining : 1e30;
       bool meshHit = traceClosest(o,d,1e-4,limit,h);
 #ifdef LRT_PATH_GSPLAT
       if (gsChunkCount() > 0u) {
         int splat;
-        traceCyclesSplats(o, d, meshHit ? h.t : limit, hashU(seed ^ depth), splat);
-        if (splat >= 0) { radiance += beta * cyclesSplatRadiance(splat, d); break; }
+        traceCyclesSplats(o,d,meshHit ? h.t : limit,hashU(seed ^ depth),splat);
+        if (splat >= 0) { radiance += beta * cyclesSplatRadiance(splat,d); break; }
       }
 #endif
       if(!meshHit){float mis=previousDelta?1.0:powerHeuristic(previousPdf,environmentPdf());radiance+=beta*environmentRadiance(d,depth==0u)*mis;break;}setPtexHit(h);if(depth==0u)updatePtexFootprint(o,d,vec2(px));
-      if(mediumIor>1.0001){float sigmaT=max(mediumExt.r,max(mediumExt.g,mediumExt.b)),scatterT=sigmaT>1e-6?-log(max(1.0-rnd(seed),1e-6))/sigmaT:1e30,segment=min(scatterT,h.t);vec3 transmittance=exp(-mediumExt*segment);radiance+=beta*mediumEmission*(vec3(1)-transmittance)/max(mediumExt,vec3(1e-6));beta*=transmittance;if(scatterT<h.t&&max(mediumSigmaS.r,max(mediumSigmaS.g,mediumSigmaS.b))>1e-6){vec3 sp=o+d*scatterT;beta*=mediumSigmaS/max(sigmaT,1e-6);if(pc.path.w>0u){float selectionPdf;uint li=sampleLightIndex(seed,selectionPdf);vec3 l,lr;float lightT,lightConditional;bool lightDelta;int targetTri;if(sampleDirectLight(li,sp,seed,l,lr,lightT,lightConditional,lightDelta,targetTri)){Hit sh;bool blocked=traceClosest(sp+l*1e-4,l,1e-4,lightT,sh),visible=!blocked||(targetTri>=0&&sh.prim==uint(targetTri));if(visible){float phase=hgPhase(dot(d,l),mediumG),lightPdf=lightConditional*selectionPdf,mis=lightDelta?1.0:powerHeuristic(lightPdf,phase);radiance+=beta*lr*phase*mis/max(lightPdf,1e-8);}}}float phasePdf;d=sampleHg(d,mediumG,seed,phasePdf);o=sp+d*1e-4;previousPdf=phasePdf;previousDelta=false;continue;}}
-      bool front=dot(h.n,-d)>=0.0;if(!front)h.n=-h.n; uint mb=h.mat*MAT_STRIDE;
+      if(mediumIor>1.0001){float sigmaT=max(mediumExt.r,max(mediumExt.g,mediumExt.b)),scatterT=sigmaT>1e-6?-log(max(1.0-rnd(seed),1e-6))/sigmaT:1e30,segment=min(scatterT,h.t);vec3 transmittance=exp(-mediumExt*segment);radiance+=beta*mediumEmission*(vec3(1)-transmittance)/max(mediumExt,vec3(1e-6));beta*=transmittance;if(scatterT<h.t&&max(mediumSigmaS.r,max(mediumSigmaS.g,mediumSigmaS.b))>1e-6){vec3 sp=o+d*scatterT;beta*=mediumSigmaS/max(sigmaT,1e-6);if(pc.path.w>0u){float selectionPdf;uint li=sampleLightIndex(seed,selectionPdf);vec3 l,lr;float lightT,lightConditional;bool useLightMis;int targetTri;if(sampleDirectLight(li,sp,seed,l,lr,lightT,lightConditional,useLightMis,targetTri)){Hit sh;bool blocked=lightCastsShadow(li)&&traceClosest(sp+l*1e-4,l,1e-4,lightT,sh),visible=!blocked||(targetTri>=0&&sh.prim==uint(targetTri));if(visible){float phase=hgPhase(dot(d,l),mediumG),lightPdf=lightConditional*selectionPdf,mis=useLightMis?powerHeuristic(lightPdf,phase):1.0;radiance+=beta*lr*phase*mis/max(lightPdf,1e-8);}}}float phasePdf;d=sampleHg(d,mediumG,seed,phasePdf);o=sp+d*1e-4;previousPdf=phasePdf;previousDelta=false;continue;}}
+      bool front=dot(h.ng,-d)>=0.0;
+      if(!front)h.ng=-h.ng;
+      if(dot(h.n,h.ng)<0.0)h.n=-h.n;
+      if(!(dot(h.n,-d)>1e-6))h.n=h.ng;
+      const vec3 smoothNormal=h.n;
+      uint mb=h.mat*MAT_STRIDE;
       vec3 base=max(vec3(materials[mb],materials[mb+1u],materials[mb+2u])*materials[mb+3u],vec3(0));
       vec3 specColor=max(vec3(materials[mb+4u],materials[mb+5u],materials[mb+6u]),vec3(0)); float specWeight=clamp(materials[mb+7u],0.0,1.0);
       vec3 transmissionColor=max(vec3(materials[mb+8u],materials[mb+9u],materials[mb+10u]),vec3(0)); float transmission=clamp(materials[mb+11u],0.0,1.0);
@@ -544,7 +619,26 @@ void main(){
         if(graphs[gb+3u]>=0.0)rough=clamp(gr[2].x,0.02,1.0);
         if(graphs[gb+4u]>=0.0)opacity=clamp(gr[3].x,0.0,1.0);
         if(graphs[gb+5u]>=0.0)emission=max(gr[4].rgb,vec3(0))*max(materials[mb+35u],0.0);
-        if(graphs[gb+6u]>=0.0)h.n=applyGraphNormal(h.n,graphs[gb+50u]>=0.5?h.tangentb:h.tangent,gr[5].xyz);
+        if(graphs[gb+6u]>=0.0){
+          // Direct UsdUVTexture -> UsdPreviewSurface normal connections have
+          // already applied the authored scale and bias in the graph image
+          // node (typically producing [-1,1]). MaterialX normalmap nodes
+          // instead return an encoded [0,1] vector. Decode only that node;
+          // treating every normal as encoded flattened biased USD maps.
+          int normalNode=int(round(graphs[gb+6u]));
+          bool encodedNormal=false;
+          if(normalNode>=0&&normalNode<int(GRAPH_NODES)){
+            uint normalOffset=gb+GRAPH_HEADER+uint(normalNode)*GRAPH_NODE;
+            encodedNormal=int(round(graphs[normalOffset]))==3;
+          }
+          vec3 normalValue=gr[5].xyz;
+          if(encodedNormal)normalValue=normalize(normalValue*2.0-1.0)*0.5+0.5;
+          h.n=applyGraphNormal(h.n,graphs[gb+50u]>=0.5?h.tangentb:h.tangent,
+                               normalValue,encodedNormal);
+          // A normal map stays in the geometric hemisphere facing the
+          // incoming ray. An invalid normal gives GGX a zero sampling PDF.
+          if(!(dot(h.n,h.ng)>0.0 && dot(h.n,-d)>1e-6))h.n=smoothNormal;
+        }
         if(graphs[gb+7u]>=0.0)subsurface=clamp(gr[6].x,0.0,1.0);
         if(graphs[gb+8u]>=0.0)subsurfaceColor=max(gr[7].rgb,vec3(0));
         if(graphs[gb+9u]>=0.0)subsurfaceRadius=max(gr[8].rgb,vec3(1e-5));
@@ -596,13 +690,31 @@ void main(){
       }
       int alphaMode=int(round(materials[mb+54u]));
       // UsdPreviewSurface opacityMode: "transparent" (slot 56 = 1) attenuates
-      // only diffuse/subsurface/sheen and keeps the specular surface opaque;
-      // "presence" is true coverage and may drop the hit. A textured opacity
-      // arrives through the graph's opacity route (3) and must not be forced
-      // back to 1 by the material-level Opaque alphaMode.
+      // diffuse response in favor of transparency while retaining specular
+      // and emission. A path tracer samples those two contributions separately:
+      // the surface branch keeps diffuse weighted by opacity, and the
+      // continuation branch contributes the transparent fraction. "presence"
+      // is true coverage and uses the same continuation with authored opacity.
+      // A textured opacity arrives through graph route (3) and must not be
+      // forced back to 1 by material-level Opaque alphaMode.
       bool opacityTransparent=materials[mb+56u]>0.5;
       if(opacityTransparent){
         opacity=clamp(opacity,0.0,1.0);
+        if(opacity<1.0){
+          // Reserve 10% of samples for the surface even at zero opacity, where
+          // specular/emission remain visible. The other branch has constant
+          // throughput weight 1/0.9, avoiding high-variance diffuse coverage.
+          float surfaceProbability=0.1+0.9*opacity;
+          if(rnd(seed)>=surfaceProbability){
+            beta*=1.1111111111;
+            if(++cutoutSkips>64u) break;
+            if(depth==0u) primaryRemaining=max(0.0,primaryRemaining-h.t-1e-4);
+            o=h.p+d*1e-4;
+            --depth;
+            continue;
+          }
+          beta/=surfaceProbability;
+        }
       }else{
         // Opaque materials stay opaque unless the opacity is graph-routed
         // (a sampled opacity is coverage even under a material-level Opaque
@@ -610,7 +722,15 @@ void main(){
         // before, so existing OpenPBR/MaterialX assets are unchanged.
         if(alphaMode==0&&!(graphs[gb]>0.0&&graphs[gb+4u]>=0.0))opacity=1.0;
         else if(alphaMode==1)opacity=opacity>=materials[mb+55u]?1.0:0.0;
-        if(opacity<1.0&&rnd(seed)>opacity){o=h.p+d*1e-4;continue;}
+        if(opacity<1.0&&rnd(seed)>opacity){
+          // A coverage rejection is not a light bounce. Keep the original
+          // bounce depth (and primary far plane) while advancing the ray.
+          if(++cutoutSkips>64u) break;
+          if(depth==0u) primaryRemaining=max(0.0,primaryRemaining-h.t-1e-4);
+          o=h.p+d*1e-4;
+          --depth; // unsigned wrap at zero is restored by the loop increment
+          continue;
+        }
       }
       // Diagnostic AOVs (pc.context.w): 1 = material id, 2 = UV. Written
       // instead of shaded radiance so the host can attribute a pixel to a
@@ -677,38 +797,39 @@ void main(){
       // Storm's metal layer uses generalized Schlick with F90 = the combined
       // specular color; the dielectric layer keeps F90 = 1.
       bool preview=materials[mb+41u]>1.5;
-      vec3 f90=preview?mix(vec3(1.0),base,metal):vec3(1.0);
+      vec3 f90=preview?mix(vec3(1.0),base,metal):vec3(mix(specWeight,1.0,metal));
       float coatF=(coatIor-1.0)/(coatIor+1.0); vec3 coatF0=coatColor*(coatF*coatF),coatEnergy=coatF0*coatWeight;
       vec3 sheen=sheenColor*sheenWeight*(0.5+0.5*sheenRough)*(1.0-metal)*(1.0-transmission)*diffuseOpacity;
       // With a non-zero transmission depth, color describes Beer absorption
       // through the medium, not a second tint at the dielectric interface.
       vec3 interfaceTransmission=transmissionDepth>0.0?vec3(1):transmissionColor;
       float wd=max(dot(diffuseColor+sheen,vec3(0.2126,0.7152,0.0722)),0.0),wss=max(dot(subsurfaceBrdf,vec3(0.2126,0.7152,0.0722)),0.0),wt=max(dot(interfaceTransmission,vec3(0.2126,0.7152,0.0722))*transmission*(1.0-metal),0.0),wg=max(dot(f0,vec3(0.2126,0.7152,0.0722)),0.0),wc=max(dot(coatEnergy,vec3(0.2126,0.7152,0.0722)),0.0),ws=wd+wss+wt+wg+wc;
-      if(depth==0u) radiance+=beta*(diffuseColor+subsurfaceBrdf+sheen*0.25)*(0.015+0.025*max(h.n.y,0.0));
+      if(depth==0u&&pc.context.z<1.5) radiance+=beta*(diffuseColor+subsurfaceBrdf+sheen*0.25)*(0.015+0.025*max(h.n.y,0.0));
       // Descriptor-backed analytic lights use the shared 16-float record.
       vec3 view=-d;
       // Diagnostic: split the camera-light response into its diffuse and
       // specular/coat parts so the lit term can be measured separately from
       // the (already exact) emissive.
       vec3 dbgDiffuseLit=vec3(0.0),dbgSpecLit=vec3(0.0);
-      uint deltaCount=pc.path.w>0u?deltaLightCount():0u;for(uint dk=0u;pc.path.w>0u&&dk<=deltaCount;++dk){float selectionPdf=1.0;uint li=0u;if(dk<deltaCount)li=deltaLightIndex(dk);else{li=sampleStochIndex(seed,selectionPdf);if(selectionPdf<=0.0)break;}vec3 l,lr;float lightT,conditionalPdf;bool lightDelta;int targetTri;if(sampleDirectLight(li,h.p,seed,l,lr,lightT,conditionalPdf,lightDelta,targetTri)){float nl=max(dot(h.n,l),0.0);Hit sh;// The host marks the UsdAppUtilsFrameRecorder camera light
-        bool noShadow=int(round(lights[li*LIGHT_STRIDE+3u]))==5&&lights[li*LIGHT_STRIDE+14u]<-1.5;bool blocked=!noShadow&&traceClosest(h.p+h.n*1e-4,l,1e-4,lightT,sh);bool visible=!blocked||(targetTri>=0&&sh.prim==uint(targetTri));
+      uint deltaCount=pc.path.w>0u?deltaLightCount():0u;for(uint dk=0u;pc.path.w>0u&&dk<=deltaCount;++dk){float selectionPdf=1.0;uint li=0u;if(dk<deltaCount)li=deltaLightIndex(dk);else{li=sampleStochIndex(seed,selectionPdf);if(selectionPdf<=0.0)break;}vec3 l,lr;float lightT,conditionalPdf;bool useLightMis;int targetTri;if(sampleDirectLight(li,h.p,seed,l,lr,lightT,conditionalPdf,useLightMis,targetTri)){float nl=max(dot(h.n,l),0.0);Hit sh;// The host marks the UsdAppUtilsFrameRecorder camera light
+        bool blocked=lightCastsShadow(li)&&traceClosest(h.p+h.ng*1e-4,l,1e-4,lightT,sh);bool visible=!blocked||(targetTri>=0&&sh.prim==uint(targetTri));
 #ifdef LRT_PATH_GSPLAT
-        if (visible && !noShadow && gsChunkCount() > 0u) {
+        if (visible && lightCastsShadow(li) && gsChunkCount() > 0u) {
           int splat;
-          traceCyclesSplats(h.p+h.n*1e-4, l, lightT, hashU(seed ^ li), splat);
+          traceCyclesSplats(h.p+h.ng*1e-4, l, lightT, hashU(seed ^ li), splat);
           visible = splat < 0;
         }
 #endif
-        if(nl>0.0&&visible){float lightPdf=conditionalPdf*selectionPdf,bsdfPdf=(wd/max(ws,1e-6))*nl/PI+(wg/max(ws,1e-6))*ggxPdf(h.n,h.tangent,view,l,rough,aniso,anisoRotation)+(wc/max(ws,1e-6))*ggxPdf(h.n,h.tangent,view,l,coatRough,coatAniso,coatRotation),mis=lightDelta?1.0:powerHeuristic(lightPdf,bsdfPdf);vec3 spec=ggxBrdf(h.n,h.tangent,view,l,rough,aniso,anisoRotation,f0,f90,preview);vec3 coat=ggxBrdf(h.n,h.tangent,view,l,coatRough,coatAniso,coatRotation,coatF0,vec3(1),preview)*coatWeight;vec3 litScale=beta*lr*nl*mis/max(lightPdf,1e-8);dbgDiffuseLit+=litScale*((diffuseColor+subsurfaceBrdf+sheen)/PI);dbgSpecLit+=litScale*(spec+coat);radiance+=litScale*((diffuseColor+subsurfaceBrdf+sheen)/PI+spec+coat);}}}
+        if(nl>0.0&&dot(h.ng,l)>0.0&&visible){float lightPdf=conditionalPdf*selectionPdf,bsdfPdf=(wd/max(ws,1e-6))*nl/PI+(wg/max(ws,1e-6))*ggxPdf(h.n,h.tangent,view,l,rough,aniso,anisoRotation)+(wc/max(ws,1e-6))*ggxPdf(h.n,h.tangent,view,l,coatRough,coatAniso,coatRotation),mis=useLightMis?powerHeuristic(lightPdf,bsdfPdf):1.0;vec3 spec=ggxBrdf(h.n,h.tangent,view,l,rough,aniso,anisoRotation,f0,f90,preview);vec3 coat=ggxBrdf(h.n,h.tangent,view,l,coatRough,coatAniso,coatRotation,coatF0,vec3(1),preview)*coatWeight;vec3 litScale=beta*lr*nl*mis/max(lightPdf,1e-8);dbgDiffuseLit+=litScale*((diffuseColor+subsurfaceBrdf+sheen)/PI);dbgSpecLit+=litScale*(spec+coat);radiance+=litScale*((diffuseColor+subsurfaceBrdf+sheen)/PI+spec+coat);}}}
       if(depth==0u&&pc.context.w>7.5&&pc.context.w<9.5){radiance=pc.context.w<8.5?dbgDiffuseLit:dbgSpecLit;beta=vec3(0.0);break;}
       float xi=rnd(seed)*max(ws,1e-6),side=1.0;
       if(xi<wt){if(heroChannel<0&&dispersion>0.0&&dispersionAbbe>0.0){heroChannel=min(int(rnd(seed)*3.0),2);beta*=heroChannel==0?vec3(3,0,0):(heroChannel==1?vec3(0,3,0):vec3(0,0,3));}float spectral=spectralIor(ior,dispersionAbbe,dispersion,heroChannel<0?1:heroChannel),targetIor=front?spectral:1.0,eta=mediumIor/targetIor;vec3 q=refract(d,h.n,eta);bool tir=length(q)<0.1;if(tir)q=reflect(d,h.n);else{mediumIor=targetIor;if(front){vec3 absorption=transmissionDepth>0.0?-log(clamp(transmissionColor,vec3(1e-6),vec3(1)))/transmissionDepth:vec3(0);mediumSigmaS=transmissionScatter+volumeAlbedo*volumeDensity;mediumExt=absorption+mediumSigmaS+max(vec3(1)-volumeAlbedo,vec3(0))*volumeDensity;mediumEmission=volumeEmission*volumeEmissionScale;mediumG=transmissionScatterG;}else{mediumExt=vec3(0);mediumSigmaS=vec3(0);mediumEmission=vec3(0);mediumG=0.0;}}d=normalize(q);beta*=interfaceTransmission/max(wt/ws,1e-6);side=tir?1.0:-1.0;previousDelta=true;previousPdf=0.0;}
       else if(xi<wt+wss){d=cosineHemisphere(-h.n,seed);beta*=subsurfaceBrdf/max(wss/ws,1e-6);side=-1.0;previousDelta=true;previousPdf=0.0;}
-      else if(xi<wt+wss+wg){float pdf;d=sampleGgx(h.n,h.tangent,view,rough,aniso,anisoRotation,seed,pdf);float nl=max(dot(h.n,d),0.0);vec3 brdf=ggxBrdf(h.n,h.tangent,view,d,rough,aniso,anisoRotation,f0,f90,preview);float selectedPdf=pdf*(wg/max(ws,1e-6));previousPdf=(wd/max(ws,1e-6))*nl/PI+selectedPdf+(wc/max(ws,1e-6))*ggxPdf(h.n,h.tangent,view,d,coatRough,coatAniso,coatRotation);previousDelta=false;beta*=brdf*nl/max(selectedPdf,1e-6);}
-      else if(xi<wt+wss+wg+wc){float pdf;d=sampleGgx(h.n,h.tangent,view,coatRough,coatAniso,coatRotation,seed,pdf);float nl=max(dot(h.n,d),0.0);vec3 brdf=ggxBrdf(h.n,h.tangent,view,d,coatRough,coatAniso,coatRotation,coatF0,vec3(1),preview)*coatWeight;float selectedPdf=pdf*(wc/max(ws,1e-6));previousPdf=(wd/max(ws,1e-6))*nl/PI+(wg/max(ws,1e-6))*ggxPdf(h.n,h.tangent,view,d,rough,aniso,anisoRotation)+selectedPdf;previousDelta=false;beta*=brdf*nl/max(selectedPdf,1e-6);}
+      else if(xi<wt+wss+wg){float pdf;d=sampleGgx(h.n,h.tangent,view,rough,aniso,anisoRotation,seed,pdf);float nl=max(dot(h.n,d),0.0);vec3 brdf=ggxBrdf(h.n,h.tangent,view,d,rough,aniso,anisoRotation,f0,f90,preview);if(!(pdf>0.0 && nl>0.0))break;float selectedPdf=pdf*(wg/max(ws,1e-6));previousPdf=(wd/max(ws,1e-6))*nl/PI+selectedPdf+(wc/max(ws,1e-6))*ggxPdf(h.n,h.tangent,view,d,coatRough,coatAniso,coatRotation);previousDelta=false;beta*=brdf*nl/max(selectedPdf,1e-6);}
+      else if(xi<wt+wss+wg+wc){float pdf;d=sampleGgx(h.n,h.tangent,view,coatRough,coatAniso,coatRotation,seed,pdf);float nl=max(dot(h.n,d),0.0);vec3 brdf=ggxBrdf(h.n,h.tangent,view,d,coatRough,coatAniso,coatRotation,coatF0,vec3(1),preview)*coatWeight;if(!(pdf>0.0 && nl>0.0))break;float selectedPdf=pdf*(wc/max(ws,1e-6));previousPdf=(wd/max(ws,1e-6))*nl/PI+(wg/max(ws,1e-6))*ggxPdf(h.n,h.tangent,view,d,rough,aniso,anisoRotation)+selectedPdf;previousDelta=false;beta*=brdf*nl/max(selectedPdf,1e-6);}
       else {d=cosineHemisphere(h.n,seed);float nl=max(dot(h.n,d),0.0);previousPdf=(wd/max(ws,1e-6))*nl/PI+(wg/max(ws,1e-6))*ggxPdf(h.n,h.tangent,view,d,rough,aniso,anisoRotation)+(wc/max(ws,1e-6))*ggxPdf(h.n,h.tangent,view,d,coatRough,coatAniso,coatRotation);previousDelta=false;beta*=(diffuseColor+sheen)/max(wd/ws,1e-6);}
-      o=h.p+h.n*(side*1e-4);
+      if(side*dot(h.ng,d)<=0.0)break;
+      o=h.p+h.ng*(side*1e-4);
       if(depth>=pc.path.x){float p=clamp(max(beta.r,max(beta.g,beta.b)),0.05,0.95);if(rnd(seed)>p)break;beta/=p;}
     }
     sum+=radiance;

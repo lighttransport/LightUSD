@@ -24,6 +24,35 @@ namespace fs = std::filesystem;
 
 namespace {
 
+constexpr BackendChoice kBackendChoices[] = {
+    BackendChoice::Auto, BackendChoice::Cpu,
+#ifdef LUSDQUICKLOOK_HAVE_METAL
+    BackendChoice::Metal,
+#elif !defined(__APPLE__)
+    BackendChoice::Gl,
+#endif
+#ifdef LUSDQUICKLOOK_HAVE_VULKAN
+    BackendChoice::Vulkan,
+#endif
+};
+
+const char* BackendLabel(BackendChoice choice) {
+  switch (choice) {
+    case BackendChoice::Auto: return "auto";
+    case BackendChoice::Cpu: return "cpu";
+    case BackendChoice::Gl: return "gl";
+    case BackendChoice::Metal: return "metal";
+    case BackendChoice::Vulkan: return "vk";
+  }
+  return "";
+}
+
+int BackendIndex(BackendChoice choice) {
+  const auto* end = std::end(kBackendChoices);
+  const auto* found = std::find(std::begin(kBackendChoices), end, choice);
+  return found == end ? -1 : int(found - std::begin(kBackendChoices));
+}
+
 // Toolbar control widths. Wide enough for the longest label ("roughness",
 // "auto") at the theme font size without measuring at layout time.
 constexpr int kModeComboW = 104;
@@ -291,6 +320,10 @@ bool App::Busy() const {
 }
 
 int App::Run() {
+#ifdef __APPLE__
+  if (opts_.backend == BackendChoice::Gl)
+    std::fprintf(stderr, "[lusdquicklook] OpenGL is deprecated on macOS. Select Metal or CPU.\n");
+#endif
   // Paint BEFORE blocking for input, not after. The obvious ordering (wait for
   // an event, then draw) never paints the first frame: at startup there is
   // nothing pending, so the loop blocks in wait_event and the window stays
@@ -386,10 +419,47 @@ int App::RunHeadless() {
     }
   }
 
+  if (!opts_.camera.empty() && !FindCaptureCamera()) {
+    lvg_surface_destroy(surf);
+    err_ = "authored camera not found: " + opts_.camera;
+    return 1;
+  }
+  const bool diagnostics = std::getenv("LIGHTUSD_RENDER_DIAGNOSTICS") != nullptr;
   for (int i = 0; i < opts_.frames; i++) {
-    DrawFrame(surf);
+    if (diagnostics) {
+      lvg_canvas_t canvas;
+      lvg_canvas_init(&canvas, surf);
+      DrawViewport(&canvas, {0, 0, surf_w_, surf_h_});
+    } else {
+      DrawFrame(surf);
+    }
   }
 
+  if ((opts_.backend == BackendChoice::Vulkan || opts_.backend == BackendChoice::Metal) &&
+      live_backend_ != opts_.backend) {
+    lvg_surface_destroy(surf);
+    err_ = std::string(BackendLabel(opts_.backend)) + " did not produce the frame";
+    return 1;
+  }
+  if (diagnostics) {
+    if (!renderer_ || !scene_complete_ || !render_status_.converged || scene_.meshes.empty()) {
+      lvg_surface_destroy(surf);
+      err_ = "capture requires a complete scene and finished frame";
+      return 1;
+    }
+    for (const auto& material : scene_.materials) {
+      if (material.material_path.empty()) continue;
+      const bool executable = !material.graph_rows.empty();
+      // Metal reports whether the actual draw had all of its graph resources.
+      if (executable && live_backend_ == BackendChoice::Metal) continue;
+      const char* mode = executable ? "executable-graph" :
+          (!material.graph_diagnostic.empty() || !material.graph_rows.empty())
+              ? "fallback" : material.openpbr ? "constant-openpbr" : "preview-surface";
+      std::fprintf(stderr, "LIGHTUSD_MATERIAL %s %s %s\n",
+                   material.material_path.c_str(), mode,
+                   material.graph_diagnostic.c_str());
+    }
+  }
   const int rc = lvg_surface_save_png(surf, opts_.screenshot.c_str());
   lvg_surface_destroy(surf);
   if (rc != 0) {
@@ -852,10 +922,10 @@ void App::OnModeComboChanged(int index, const char* /*item*/, void* user) {
 
 void App::OnBackendComboChanged(int index, const char* /*item*/, void* user) {
   App* self = static_cast<App*>(user);
-  const BackendChoice choices[3] = {BackendChoice::Auto, BackendChoice::Cpu,
-                                    BackendChoice::Gl};
-  if (index < 0 || index > 2) return;
-  self->desired_backend_ = choices[index];
+  if (index < 0 || size_t(index) >= std::size(kBackendChoices)) return;
+  self->desired_backend_ = kBackendChoices[index];
+  if (self->desired_backend_ == BackendChoice::Metal) self->metal_disabled_ = false;
+  if (self->desired_backend_ == BackendChoice::Vulkan) self->vk_disabled_ = false;
   if (self->desired_backend_ == BackendChoice::Gl) {
     // An explicit retry clears a previous failure, same as the 'g' hotkey.
     self->gl_disabled_ = false;
@@ -883,13 +953,9 @@ void App::InitWidgets() {
 
   lui_combo_init(&backend_combo_);
   backend_combo_.font = font_;
-  lui_combo_add_item(&backend_combo_, "auto");
-  lui_combo_add_item(&backend_combo_, "cpu");
-  lui_combo_add_item(&backend_combo_, "gl");
-  lui_combo_set_selected(
-      &backend_combo_, desired_backend_ == BackendChoice::Auto ? 0
-                       : desired_backend_ == BackendChoice::Cpu ? 1
-                                                                : 2);
+  for (const auto choice : kBackendChoices)
+    lui_combo_add_item(&backend_combo_, BackendLabel(choice));
+  lui_combo_set_selected(&backend_combo_, BackendIndex(desired_backend_));
   backend_combo_.on_change = &App::OnBackendComboChanged;
   backend_combo_.on_change_user = this;
 
@@ -945,10 +1011,7 @@ void App::SyncWidgetState() {
   // The widgets mirror app state rather than owning it, so a hotkey and a
   // click land in the same place.
   lui_combo_set_selected(&mode_combo_, static_cast<int>(shading_mode_));
-  lui_combo_set_selected(
-      &backend_combo_, desired_backend_ == BackendChoice::Auto ? 0
-                       : desired_backend_ == BackendChoice::Cpu ? 1
-                                                                : 2);
+  lui_combo_set_selected(&backend_combo_, BackendIndex(desired_backend_));
 
   lui_statusbar_set_text(&statusbar_, 0,
                          status_right_.empty() ? "ready"
@@ -2003,6 +2066,8 @@ RenderSettings App::CurrentRenderSettings() const {
   rs.ao = opts_.ao;
   rs.mode = shading_mode_;
   rs.ibl = ibl_enabled_;
+  rs.capture_foreground = headless_ && shading_mode_ != ShadingMode::Shaded &&
+                          std::getenv("LIGHTUSD_RENDER_DIAGNOSTICS");
   rs.exposure = exposure_;
   return rs;
 }
@@ -2022,10 +2087,18 @@ bool App::GlAffordable() const {
 BackendChoice App::ResolveBackend() const {
   const bool gl_unavailable = gl_disabled_ || gl_budget_blocked_;
   if (desired_backend_ == BackendChoice::Auto) {
-    return (GlAffordable() && !gl_unavailable) ? BackendChoice::Gl
-                                               : BackendChoice::Cpu;
+#ifdef __APPLE__
+#ifdef LUSDQUICKLOOK_HAVE_METAL
+    if (!metal_disabled_) return BackendChoice::Metal;
+#endif
+    return BackendChoice::Cpu;
+#else
+    return (GlAffordable() && !gl_unavailable) ? BackendChoice::Gl : BackendChoice::Cpu;
+#endif
   }
-  if (desired_backend_ == BackendChoice::Gl && gl_unavailable) {
+  if ((desired_backend_ == BackendChoice::Gl && gl_unavailable) ||
+      (desired_backend_ == BackendChoice::Vulkan && vk_disabled_) ||
+      (desired_backend_ == BackendChoice::Metal && metal_disabled_)) {
     return BackendChoice::Cpu;
   }
   return desired_backend_;
@@ -2047,6 +2120,16 @@ bool App::CreateRenderer(BackendChoice backend, const lvg_rect_t& viewport,
     next = CreateGlRenderer(viewport.width, viewport.height, rs, needed,
                             opts_.max_gpu_mem_bytes, &gl_probe_, err);
     if (!next) return false;
+#ifdef LUSDQUICKLOOK_HAVE_METAL
+  } else if (backend == BackendChoice::Metal) {
+    next = CreateMetalRenderer(opts_.max_gpu_mem_bytes);
+    if (!next->Init(viewport.width, viewport.height, rs, err)) return false;
+#endif
+#ifdef LUSDQUICKLOOK_HAVE_VULKAN
+  } else if (backend == BackendChoice::Vulkan) {
+    next = CreateVulkanRenderer(opts_.max_gpu_mem_bytes);
+    if (!next->Init(viewport.width, viewport.height, rs, err)) return false;
+#endif
   } else {
     next = CreateCpuRenderer(accel_);
     if (!next) {
@@ -2120,11 +2203,29 @@ void App::SwitchBackend(BackendChoice backend, const lvg_rect_t& viewport) {
     return;
   }
 
+  if (backend == BackendChoice::Vulkan || backend == BackendChoice::Metal) {
+    (backend == BackendChoice::Metal ? metal_disabled_ : vk_disabled_) = true;
+    std::fprintf(stderr, "[lusdquicklook] %s unavailable: %s\n",
+                 BackendLabel(backend), err.c_str());
+    if (!headless_ || desired_backend_ == BackendChoice::Auto)
+      CreateRenderer(BackendChoice::Cpu, viewport, &err);
+    return;
+  }
+
   std::fprintf(stderr, "[lusdquicklook] renderer unavailable: %s\n",
                err.c_str());
 }
 
 void App::DemoteToCpu(const std::string& why, const lvg_rect_t& viewport) {
+  if (live_backend_ == BackendChoice::Vulkan || live_backend_ == BackendChoice::Metal) {
+    (live_backend_ == BackendChoice::Metal ? metal_disabled_ : vk_disabled_) = true;
+    std::fprintf(stderr, "[lusdquicklook] %s backend lost: %s\n",
+                 BackendLabel(live_backend_), why.c_str());
+    renderer_.reset();
+    std::string err;
+    CreateRenderer(BackendChoice::Cpu, viewport, &err);
+    return;
+  }
   // Device loss is permanent for this session. A resource-cap refusal, on the
   // other hand, only blocks GL for the current scene.
   const bool budget_failure = IsGlBudgetError(why);
@@ -2181,7 +2282,7 @@ bool App::PickAt(const lvg_rect_t& viewport, int x, int y) {
 }
 
 std::string App::BackendStatusText() const {
-  std::string s = (live_backend_ == BackendChoice::Gl) ? "gl" : "cpu";
+  std::string s = renderer_ ? renderer_->Name() : "cpu";
   if (!live_device_.empty()) {
     // GL_RENDERER carries transport/ISA noise ("NVIDIA GeForce RTX 5060
     // Ti/PCIe/SSE2"); the model name is the useful part.
@@ -2200,11 +2301,10 @@ std::string App::BackendStatusText() const {
 }
 
 void App::CycleBackend() {
-  switch (desired_backend_) {
-    case BackendChoice::Auto: desired_backend_ = BackendChoice::Cpu; break;
-    case BackendChoice::Cpu:  desired_backend_ = BackendChoice::Gl;  break;
-    case BackendChoice::Gl:   desired_backend_ = BackendChoice::Auto; break;
-  }
+  const auto next = size_t(BackendIndex(desired_backend_) + 1) % std::size(kBackendChoices);
+  desired_backend_ = kBackendChoices[next];
+  if (desired_backend_ == BackendChoice::Metal) metal_disabled_ = false;
+  if (desired_backend_ == BackendChoice::Vulkan) vk_disabled_ = false;
   // A deliberate request to try GL again clears a previous failure: the user
   // may have fixed the driver, or just wants the error re-reported.
   if (desired_backend_ == BackendChoice::Gl) {
@@ -2231,6 +2331,15 @@ bool App::EnsureRenderer(const lvg_rect_t& viewport) {
   return true;
 }
 
+const QlCameraDesc* App::FindCaptureCamera() const {
+  if (scene_.cameras.empty()) return nullptr;
+  if (opts_.camera.empty()) return &scene_.cameras.front();
+  for (const auto& camera : scene_.cameras) {
+    if (camera.name == opts_.camera || camera.prim_path == opts_.camera) return &camera;
+  }
+  return nullptr;
+}
+
 void App::AutoFrameIfNeeded(const lvg_rect_t& viewport) {
   if (camera_user_controlled_) return;
   if (!scene_.bounds.valid) return;
@@ -2252,8 +2361,9 @@ void App::AutoFrameIfNeeded(const lvg_rect_t& viewport) {
   const float aspect =
       viewport.height > 0 ? float(viewport.width) / float(viewport.height)
                           : 1.0f;
-  if (!scene_.cameras.empty() && !camera_framed_) {
-    camera_.FromDesc(scene_.cameras.front(), scene_.bounds);
+  const auto* authored_camera = FindCaptureCamera();
+  if (authored_camera && !camera_framed_) {
+    camera_.FromDesc(*authored_camera, scene_.bounds);
   } else {
     camera_.FrameBounds(scene_.bounds, aspect);
   }

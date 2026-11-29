@@ -701,9 +701,8 @@ def Mesh "root"
         raise RuntimeError(
             f"per-vertex displayColor not interpolated: {p_bl} vs {p_tr}")
 
-    # -smooth: authored normals interpolated for smooth shading. A coarse sphere
-    # with radial per-vertex normals must shade differently with -smooth (round)
-    # than without (faceted).
+    # Authored normals are interpolated by default. -flat restores faceted
+    # geometric-normal shading for this coarse sphere.
     import math
     nu, nv = 12, 8
     sp_pts, sp_nrm = [], []
@@ -731,18 +730,26 @@ def Mesh "root"
         f'    point3f[] points = [{fmt3(sp_pts)}]\n'
         f'    normal3f[] normals = [{fmt3(sp_nrm)}] (interpolation = "vertex")\n'
         '}\n')
-    sph_a, sph_b = outdir / "lusdrender-faceted.png", outdir / "lusdrender-smooth.png"
+    sph_a = outdir / "lusdrender-smooth-default.png"
+    sph_b = outdir / "lusdrender-flat.png"
+    sph_c = outdir / "lusdrender-smooth-explicit.png"
     base_args = [str(sph_scene), "-w", "80", "-height", "80", "-rtPreview",
                  "-autoframe", "-ambient", "0.3"]
     subprocess.run([exe] + base_args[:1] + [str(sph_a)] + base_args[1:],
                    check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     subprocess.run([exe] + base_args[:1] + [str(sph_b)] + base_args[1:] +
+                   ["-flat"], check=True, stdout=subprocess.PIPE,
+                   stderr=subprocess.PIPE)
+    subprocess.run([exe] + base_args[:1] + [str(sph_c)] + base_args[1:] +
                    ["-smooth"], check=True, stdout=subprocess.PIPE,
                    stderr=subprocess.PIPE)
-    _, _, fac = read_png_rgba(sph_a)
-    _, _, smo = read_png_rgba(sph_b)
+    _, _, smo = read_png_rgba(sph_a)
+    _, _, fac = read_png_rgba(sph_b)
+    _, _, explicit_smo = read_png_rgba(sph_c)
+    if bytes(smo) != bytes(explicit_smo):
+        raise RuntimeError("smooth default differs from explicit -smooth")
     if bytes(fac) == bytes(smo):
-        raise RuntimeError("-smooth did not change shading vs faceted")
+        raise RuntimeError("-flat did not change shading vs smooth default")
 
     env_png = outdir / "lusdrender-env.png"
     env_pixels = bytearray()

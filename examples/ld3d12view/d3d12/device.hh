@@ -28,13 +28,15 @@ using Microsoft::WRL::ComPtr;
 constexpr UINT kFrameCount = 3;
 constexpr DXGI_FORMAT kBackbufferFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 constexpr DXGI_FORMAT kDepthFormat = DXGI_FORMAT_D32_FLOAT;
+inline constexpr float kViewportClearColor[4] = {0.10f, 0.11f, 0.13f, 1.0f};
 
 struct DeviceDesc {
-  HWND hwnd = nullptr;
+  HWND hwnd = nullptr;  // null selects offscreen render targets
   UINT width = 0;
   UINT height = 0;
   bool debug = false;  // enable the D3D12 debug layer when available
   bool warp = false;   // force the WARP software adapter
+  const float* clear_color = kViewportClearColor;
 };
 
 struct Image {
@@ -104,6 +106,7 @@ class Device {
   UINT rtv_stride_ = 0;
   UINT width_ = 0;
   UINT height_ = 0;
+  float color_clear_[4] = {};
   std::string adapter_name_;
   ComPtr<ID3D12InfoQueue> info_queue_;
   uint32_t validation_errors_ = 0;

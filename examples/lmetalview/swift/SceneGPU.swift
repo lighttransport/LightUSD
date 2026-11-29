@@ -75,6 +75,8 @@ struct AuthoredCamera {
 
 final class MaterialGPU {
     var uniforms = MaterialUniformsSwift()
+    var graphBuffer: MTLBuffer?
+    var graphTextures: [MTLTexture?] = Array(repeating: nil, count: 4)
     // Slot order: base color, metallic, roughness, normal, emission, opacity.
     var textures: [MTLTexture?] = Array(repeating: nil, count: 7)
     var arrayTextures: [MTLTexture?] = Array(repeating: nil, count: 7)
@@ -221,11 +223,14 @@ final class SceneBuilder {
     private let queue: MTLCommandQueue
     private let dummyTexture: MTLTexture
     private let dummyArray: MTLTexture
+    private let cameraName: String?
 
-    init(device: MTLDevice, queue: MTLCommandQueue, dummy: MTLTexture) {
+    init(device: MTLDevice, queue: MTLCommandQueue, dummy: MTLTexture,
+         cameraName: String? = nil) {
         self.device = device
         self.queue = queue
         self.dummyTexture = dummy
+        self.cameraName = cameraName
         self.dummyArray = makeWhiteArrayTexture(device: device) ?? dummy
     }
 
@@ -462,10 +467,12 @@ final class SceneBuilder {
 
         // Materials.
         let materialCount = Int(lmv_scene_material_count(scene))
+        let graphCompiler = lmv_metal_materials_create(scene)
+        defer { lmv_metal_materials_destroy(graphCompiler) }
         var materials: [MaterialGPU] = []
         materials.reserveCapacity(materialCount)
         for i in 0..<materialCount {
-            materials.append(buildMaterial(scene: scene, index: i,
+            materials.append(buildMaterial(scene: scene, index: i, graphCompiler: graphCompiler,
                                            imageTextures: imageTextures,
                                            udimArrays: udimArrays,
                                            ptexSlots: ptexSlots))
@@ -659,10 +666,20 @@ final class SceneBuilder {
     }
 
     private func buildAuthoredCamera(scene: OpaquePointer) -> AuthoredCamera? {
-        guard Int(lmv_scene_camera_count(scene)) > 0 else { return nil }
+        let count = lmv_scene_camera_count(scene)
         var view = lmv_camera_view()
-        guard lmv_scene_camera(scene, 0, &view) == LMV_OK,
-              let transform = view.transform else { return nil }
+        var selected = false
+        for i in 0..<count {
+            guard lmv_scene_camera(scene, i, &view) == LMV_OK else { continue }
+            if let cameraName {
+                let name = view.name.map { String(cString: $0) }
+                let path = view.prim_path.map { String(cString: $0) }
+                if name != cameraName && path != cameraName && String(i) != cameraName { continue }
+            }
+            selected = true
+            break
+        }
+        guard selected, let transform = view.transform else { return nil }
         var m = [Float](repeating: 0, count: 16)
         for i in 0..<16 { m[i] = transform[i] }
         return AuthoredCamera(
@@ -682,6 +699,7 @@ final class SceneBuilder {
     // MARK: - Materials
 
     private func buildMaterial(scene: OpaquePointer, index: Int,
+                               graphCompiler: OpaquePointer?,
                                imageTextures: [Int: MTLTexture],
                                udimArrays: [Int: MTLTexture],
                                ptexSlots: [Int: Int]) -> MaterialGPU {
@@ -789,6 +807,34 @@ final class SceneBuilder {
             if tex.image_id >= 0, let texture = imageTextures[Int(tex.image_id)] {
                 material.textures[slotIndex] = texture
             }
+        }
+        var graph = lmv_metal_graph_view()
+        if let graphCompiler {
+            lmv_metal_material_compile(graphCompiler, UInt32(index), &graph)
+        }
+        var graphError = graph.reason.map { String(cString: $0) } ?? ""
+        if let rows = graph.rows, graph.row_count > 0 {
+            let images = [graph.images.0, graph.images.1, graph.images.2, graph.images.3]
+            if images.allSatisfy({ $0 < 0 || imageTextures[Int($0)] != nil }) {
+                material.graphTextures = images.map { imageTextures[Int($0)] }
+                material.graphBuffer = device.makeBuffer(
+                    bytes: rows, length: graph.row_count * MemoryLayout<Float>.stride,
+                    options: .storageModeShared)
+                if material.graphBuffer == nil {
+                    graphError = "Metal graph buffer allocation failed"
+                } else if rows[4] >= 0 && u.p2.x == 0 {
+                    u.p2.x = 2
+                }
+            } else {
+                graphError = "Metal graph texture upload failed"
+            }
+        }
+        if ProcessInfo.processInfo.environment["LIGHTUSD_RENDER_DIAGNOSTICS"] != nil,
+           let path = view.prim_path.map({ String(cString: $0) }), !path.isEmpty {
+            let mode = material.graphBuffer != nil ? "executable-graph" :
+                !graphError.isEmpty ? "fallback" :
+                view.shader_type == 2 ? "constant-openpbr" : "preview-surface"
+            FileHandle.standardError.write(Data("LIGHTUSD_MATERIAL \(path) \(mode) \(graphError)\n".utf8))
         }
         u.slots = slotParams
         material.uniforms = u

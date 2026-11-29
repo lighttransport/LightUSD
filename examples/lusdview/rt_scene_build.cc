@@ -535,16 +535,23 @@ static void CachePackedDomeTextureProposal(const HostScene& scene, float* p) {
     float ez = p[48] * dx + p[49] * dy + p[50] * dz;
     const float len = std::sqrt(ex * ex + ey * ey + ez * ez);
     if (len > 1.0e-12f) { ex /= len; ey /= len; ez /= len; }
-    float u = std::atan2(ex, -ez) * 0.15915494309f + 0.5f;
+    float u = 0.5f - std::atan2(ex, ez) * 0.15915494309f;
+    u -= std::floor(u);
     float v = std::acos(std::max(-1.0f, std::min(1.0f, ey))) *
               0.31830988618f;
-    const int x = std::min(td.width - 1,
-        std::max(0, static_cast<int>(u * static_cast<float>(td.width))));
-    const int y = std::min(td.height - 1,
-        std::max(0, static_cast<int>(v * static_cast<float>(td.height))));
-    const float r = texel(x, y, 0) * p[16];
-    const float g = texel(x, y, 1) * p[17];
-    const float b = texel(x, y, 2) * p[18];
+    const float fx = u * (td.width - 1), fy = v * (td.height - 1);
+    const int x = static_cast<int>(fx), y = static_cast<int>(fy);
+    const int x1 = std::min(x + 1, td.width - 1);
+    const int y1 = std::min(y + 1, td.height - 1);
+    const float tx = fx - x, ty = fy - y;
+    const auto filtered = [&](int channel) {
+      const float a = texel(x, y, channel) * (1.0f - tx) + texel(x1, y, channel) * tx;
+      const float b = texel(x, y1, channel) * (1.0f - tx) + texel(x1, y1, channel) * tx;
+      return a * (1.0f - ty) + b * ty;
+    };
+    const float r = filtered(0) * p[16];
+    const float g = filtered(1) * p[17];
+    const float b = filtered(2) * p[18];
     const float weight = std::max(1.0e-6f,
         0.2126f * r + 0.7152f * g + 0.0722f * b);
     total += weight;
@@ -567,6 +574,8 @@ void PackRtLightParams(const DrawLightCPU& light, int mappedEnvmapTexture,
   if (light.ibl.valid) flags |= 1 << 7;  // baked IBL env cube (VK RT miss)
   if (light.lightLinksAll) flags |= 1 << 5;
   if (light.shadowLinksAll) flags |= 1 << 6;
+  if (light.type == DrawLightCPU::Type::Dome && !light.domeCameraVisible)
+    flags |= 1 << 9;
 
   p[0] = static_cast<float>(light.type);
   p[1] = static_cast<float>(flags);

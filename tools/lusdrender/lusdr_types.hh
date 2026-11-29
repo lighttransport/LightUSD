@@ -83,6 +83,7 @@ inline void PtexTriUv(uint32_t ref, float b1, float b2, float *u, float *v) {
 
 struct Texture {
   int width{0}, height{0}, channels{0};
+  std::string asset_path;
   std::vector<uint8_t> pixels;  // mip 0: width*height*channels, top-left
   // Box-filtered mip chain (levels 1..N); level k halves the previous. Built on
   // load so ray-differential LOD can avoid texture minification aliasing.
@@ -133,6 +134,7 @@ struct Texture {
 
   static float ApplyWrap(float x, WrapMode m, bool* in_bounds) {
     *in_bounds = true;
+    if (!std::isfinite(x)) { *in_bounds = false; return 0.0f; }
     switch (m) {
       case WrapMode::Repeat:
         return x - std::floor(x);
@@ -145,8 +147,9 @@ struct Texture {
         return (k & 1) ? (1.0f - f) : f;
       }
       case WrapMode::Black:
-        if (x < 0.0f || x > 1.0f) *in_bounds = false;
-        return std::min(1.0f, std::max(0.0f, x));
+        // Preserve the half-texel border transition for bilinear filtering;
+        // limit extreme coordinates before converting them to integer texels.
+        return std::min(2.0f, std::max(-1.0f, x));
     }
     return x - std::floor(x);
   }
@@ -155,8 +158,35 @@ struct Texture {
                          : std::pow((c + 0.055f) / 1.055f, 2.4f);
   }
 
-  // Box-filter mip 0 down to 1x1 (filtered in the stored space).
+  // Box-filter mip 0 down to 1x1 in linear light for color textures. Alpha
+  // and raw data channels remain linear.
   void build_mips() {
+    static const std::array<float, 256> srgb_decode = [] {
+      std::array<float, 256> table{};
+      for (size_t i = 0; i < table.size(); ++i)
+        table[i] = SrgbToLinear(float(i) / 255.0f);
+      return table;
+    }();
+    static const std::array<uint8_t, 4097> srgb_encode = [] {
+      std::array<uint8_t, 4097> table{};
+      for (size_t i = 0; i < table.size(); ++i) {
+        const float linear = float(i) / 4096.0f;
+        const float encoded = linear <= 0.0031308f ? 12.92f * linear
+            : 1.055f * std::pow(linear, 1.0f / 2.4f) - 0.055f;
+        table[i] = uint8_t(std::lround(encoded * 255.0f));
+      }
+      return table;
+    }();
+    lightusd::color::ColorTransform inverse;
+    // The simple sRGB path below is equivalent and uses lookup tables. Other
+    // authored transforms need their transfer function and primaries applied
+    // before averaging, then the inverse to store the mip in source space.
+    const bool simple_srgb = srgb && color_transform.source.name == "srgb_rec709_scene" &&
+                             color_transform.destination.name == "lin_rec709_scene";
+    const bool managed = channels >= 1 && !color_transform.bypass && !simple_srgb &&
+        lightusd::color::BuildColorTransform(color_transform.destination,
+                                             color_transform.source, &inverse);
+    const int managed_channels = channels < 3 ? 1 : 3;
     mips.clear();
     int sw = width, sh = height;
     const uint8_t *src = pixels.data();
@@ -170,12 +200,43 @@ struct Texture {
         int y0 = std::min(2 * y, sh - 1), y1 = std::min(2 * y + 1, sh - 1);
         for (int x = 0; x < dw; ++x) {
           int x0 = std::min(2 * x, sw - 1), x1 = std::min(2 * x + 1, sw - 1);
+          if (managed) {
+            const size_t offsets[4] = {
+                (size_t(y0) * sw + x0) * channels,
+                (size_t(y0) * sw + x1) * channels,
+                (size_t(y1) * sw + x0) * channels,
+                (size_t(y1) * sw + x1) * channels};
+            float mean[3] = {0.0f, 0.0f, 0.0f};
+            for (size_t offset : offsets) {
+              float rgb[3] = {float(src[offset]) / 255.0f,
+                              float(src[offset + (channels >= 3 ? 1 : 0)]) / 255.0f,
+                              float(src[offset + (channels >= 3 ? 2 : 0)]) / 255.0f};
+              lightusd::color::TransformRGB(color_transform, rgb);
+              for (int c = 0; c < 3; ++c) mean[c] += rgb[c] * 0.25f;
+            }
+            lightusd::color::TransformRGB(inverse, mean);
+            for (int c = 0; c < managed_channels; ++c) {
+              const float value = std::isfinite(mean[c]) ? mean[c] : 0.0f;
+              m.data[(size_t(y) * dw + x) * channels + c] = uint8_t(
+                  std::lround(std::max(0.0f, std::min(1.0f, value)) * 255.0f));
+            }
+          }
           for (int c = 0; c < channels; ++c) {
-            int s = src[(size_t(y0) * sw + x0) * channels + c] +
-                    src[(size_t(y0) * sw + x1) * channels + c] +
-                    src[(size_t(y1) * sw + x0) * channels + c] +
-                    src[(size_t(y1) * sw + x1) * channels + c];
-            m.data[(size_t(y) * dw + x) * channels + c] = uint8_t((s + 2) / 4);
+            if (managed && c < managed_channels) continue;
+            const uint8_t a = src[(size_t(y0) * sw + x0) * channels + c];
+            const uint8_t b = src[(size_t(y0) * sw + x1) * channels + c];
+            const uint8_t d = src[(size_t(y1) * sw + x0) * channels + c];
+            const uint8_t e = src[(size_t(y1) * sw + x1) * channels + c];
+            const bool color_channel = srgb && c < 3 && !(channels == 2 && c == 1);
+            if (color_channel) {
+              const float mean = (srgb_decode[a] + srgb_decode[b] +
+                                  srgb_decode[d] + srgb_decode[e]) * 0.25f;
+              const size_t index = size_t(std::lround(mean * 4096.0f));
+              m.data[(size_t(y) * dw + x) * channels + c] = srgb_encode[index];
+            } else {
+              m.data[(size_t(y) * dw + x) * channels + c] =
+                  uint8_t((int(a) + int(b) + int(d) + int(e) + 2) / 4);
+            }
           }
         }
       }
@@ -201,18 +262,42 @@ struct Texture {
     return nullptr;
   }
 
+  static bool AddressTexel(int* index, int size, WrapMode mode) {
+    if (mode == WrapMode::Repeat) {
+      *index = ((*index % size) + size) % size;
+    } else if (mode == WrapMode::Black) {
+      if (*index < 0 || *index >= size) return false;
+    } else {
+      // Mirror coordinates are already folded by ApplyWrap; their edge taps
+      // repeat the edge texel, just like clamp-to-edge.
+      *index = std::max(0, std::min(size - 1, *index));
+    }
+    return true;
+  }
+
   static Vec3 bilinear_level_data(const uint8_t *d, int w, int h, int ch,
-                                  float wu, float wv) {
+                                  float wu, float wv, WrapMode ws, WrapMode wt,
+                                  bool srgb = false,
+                                  const lightusd::color::ColorTransform *color_transform = nullptr) {
     float fu = wu * float(w) - 0.5f, fv = wv * float(h) - 0.5f;
     int x0 = int(std::floor(fu)), y0 = int(std::floor(fv));
     float tx = fu - float(x0), ty = fv - float(y0);
     auto texel = [&](int x, int y) -> Vec3 {
-      x = ((x % w) + w) % w;
-      y = ((y % h) + h) % h;
+      if (!AddressTexel(&x, w, ws) || !AddressTexel(&y, h, wt))
+        return Vec3{0.0f, 0.0f, 0.0f};
       const uint8_t *p = &d[(size_t(y) * w + x) * size_t(ch)];
-      return Vec3{float(p[0]) / 255.0f,
-                  float(ch > 1 ? p[1] : p[0]) / 255.0f,
-                  float(ch > 2 ? p[2] : p[0]) / 255.0f};
+      const uint8_t r = p[0], g = ch >= 3 ? p[1] : p[0], b = ch >= 3 ? p[2] : p[0];
+      if (srgb && (!color_transform || color_transform->bypass)) {
+        static const std::array<float, 256> decoded = [] {
+          std::array<float, 256> values{};
+          for (size_t i = 0; i < values.size(); ++i)
+            values[i] = SrgbToLinear(float(i) / 255.0f);
+          return values;
+        }();
+        return Vec3{decoded[r], decoded[g], decoded[b]};
+      }
+      return ApplyColorTransform(Vec3{float(r) / 255.0f, float(g) / 255.0f,
+                                      float(b) / 255.0f}, srgb, color_transform);
     };
     auto lerp = [](const Vec3 &a, const Vec3 &b, float t) {
       return Vec3{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
@@ -224,15 +309,18 @@ struct Texture {
   }
 
   static float bilinear_channel_data(const uint8_t *d, int w, int h, int ch,
-                                     float wu, float wv, int chan) {
-    if (chan >= ch) return chan == 3 ? 1.0f : 0.0f;
+                                     float wu, float wv, int chan,
+                                     WrapMode ws, WrapMode wt) {
+    if (chan < 0) return 0.0f;
     float fu = wu * float(w) - 0.5f, fv = wv * float(h) - 0.5f;
     int x0 = int(std::floor(fu)), y0 = int(std::floor(fv));
     float tx = fu - float(x0), ty = fv - float(y0);
     auto texel = [&](int x, int y) -> float {
-      x = ((x % w) + w) % w;
-      y = ((y % h) + h) % h;
-      return float(d[(size_t(y) * w + x) * size_t(ch) + size_t(chan)]) / 255.0f;
+      if (!AddressTexel(&x, w, ws) || !AddressTexel(&y, h, wt)) return 0.0f;
+      const uint8_t *p = &d[(size_t(y) * w + x) * size_t(ch)];
+      if (chan < 3) return float(p[ch >= 3 ? chan : 0]) / 255.0f;
+      if (chan == 3) return ch == 2 || ch == 4 ? float(p[ch - 1]) / 255.0f : 1.0f;
+      return 0.0f;
     };
     float c00 = texel(x0, y0), c10 = texel(x0 + 1, y0);
     float c01 = texel(x0, y0 + 1), c11 = texel(x0 + 1, y0 + 1);
@@ -271,10 +359,10 @@ struct Texture {
     const float f = L - float(l0);
     auto level = [&](int lvl) -> Vec3 {
       if (lvl <= 0 || mips.empty()) {
-        return bilinear_level_data(pixels, width, height, channels, wu, wv);
+        return bilinear_level_data(pixels, width, height, channels, wu, wv, wrap_s, wrap_t, srgb, color_transform);
       }
       const Mip &m = mips[std::min(size_t(lvl) - 1, mips.size() - 1)];
-      return bilinear_level_data(m.data.data(), m.w, m.h, channels, wu, wv);
+      return bilinear_level_data(m.data.data(), m.w, m.h, channels, wu, wv, wrap_s, wrap_t, srgb, color_transform);
     };
     Vec3 c = level(l0);
     if (f > 0.0f && float(l0) < maxlvl) {
@@ -282,7 +370,7 @@ struct Texture {
       c = Vec3{c.x + (c1.x - c.x) * f, c.y + (c1.y - c.y) * f,
                c.z + (c1.z - c.z) * f};
     }
-    return ApplyColorTransform(c, srgb, color_transform);
+    return c;
   }
 
   static float sample_channel_data(const uint8_t *pixels, int width, int height,
@@ -300,10 +388,10 @@ struct Texture {
     const float f = L - float(l0);
     auto level = [&](int lvl) -> float {
       if (lvl <= 0 || mips.empty()) {
-        return bilinear_channel_data(pixels, width, height, channels, wu, wv, chan);
+        return bilinear_channel_data(pixels, width, height, channels, wu, wv, chan, wrap_s, wrap_t);
       }
       const Mip &m = mips[std::min(size_t(lvl) - 1, mips.size() - 1)];
-      return bilinear_channel_data(m.data.data(), m.w, m.h, channels, wu, wv, chan);
+      return bilinear_channel_data(m.data.data(), m.w, m.h, channels, wu, wv, chan, wrap_s, wrap_t);
     };
     float c = level(l0);
     if (f > 0.0f && float(l0) < maxlvl) {
@@ -312,7 +400,7 @@ struct Texture {
     return c;
   }
 
-  // Bilinear lookup in a single level (raw, no sRGB), at pre-wrapped (wu,wv).
+  // Bilinear lookup in linear shading space at pre-wrapped (wu,wv).
   Vec3 bilinear_level(int lvl, float wu, float wv) const {
     int w, h;
     const uint8_t *d;
@@ -326,7 +414,8 @@ struct Texture {
       h = m.h;
       d = m.data.data();
     }
-    return bilinear_level_data(d, w, h, channels, wu, wv);
+    return bilinear_level_data(d, w, h, channels, wu, wv, wrap_s, wrap_t,
+                               srgb, &color_transform);
   }
 
   // Trilinear sample at mip level `lod` (lod<=0 = full res); wrap + sRGB applied.
@@ -348,7 +437,7 @@ struct Texture {
     bool su = true, sv = true;
     float wu = ApplyWrap(u, wrap_s, &su);
     float wv = ApplyWrap(1.0f - v, wrap_t, &sv);
-    if (!su || !sv) return Vec3{0.0f, 0.0f, 0.0f};  // Black wrap, out of bounds
+    if (!su || !sv) return Vec3{0.0f, 0.0f, 0.0f};  // Non-finite UV.
     const float maxlvl = float(mips.size());
     const float L = std::max(0.0f, std::min(lod, maxlvl));
     const int l0 = int(std::floor(L));
@@ -359,7 +448,7 @@ struct Texture {
       c = Vec3{c.x + (c1.x - c.x) * f, c.y + (c1.y - c.y) * f,
                c.z + (c1.z - c.z) * f};
     }
-    return ApplyColorTransform(c, srgb, &color_transform);
+    return c;
   }
 
   // Anisotropic sample: the UV footprint is a parallelogram whose axes are the
@@ -410,8 +499,7 @@ struct Texture {
       const Mip &m = mips[std::min(size_t(lvl) - 1, mips.size() - 1)];
       w = m.w; h = m.h; d = m.data.data();
     }
-    if (ch >= channels) return ch == 3 ? 1.0f : 0.0f;
-    return bilinear_channel_data(d, w, h, channels, wu, wv, ch);
+    return bilinear_channel_data(d, w, h, channels, wu, wv, ch, wrap_s, wrap_t);
   }
 
   // RGB outputs retain the texture's authored source color transform even when
@@ -436,7 +524,7 @@ struct Texture {
     bool su = true, sv = true;
     float wu = ApplyWrap(u, wrap_s, &su);
     float wv = ApplyWrap(1.0f - v, wrap_t, &sv);
-    if (!su || !sv) return 0.0f;  // Black wrap, out of bounds
+    if (!su || !sv) return 0.0f;  // Non-finite UV.
     const float maxlvl = float(mips.size());
     const float L = std::max(0.0f, std::min(lod, maxlvl));
     const int l0 = int(std::floor(L));
@@ -477,20 +565,6 @@ struct Texture {
   }
 };
 
-// 2D UV transform (UsdTransform2d): out = Rotate(rotation) * (st * scale) +
-// translation. Baked into tri_uvs at build time (no per-hit cost).
-struct UvXform {
-  bool identity{true};
-  float rc{1.0f}, rs{0.0f};  // cos/sin(rotation)
-  float sx{1.0f}, sy{1.0f}, tx{0.0f}, ty{0.0f};
-  void apply(float *u, float *v) const {
-    if (identity) return;
-    float a = *u * sx, b = *v * sy;
-    *u = a * rc - b * rs + tx;
-    *v = a * rs + b * rc + ty;
-  }
-};
-
 struct PreviewLight {
   enum class Kind { Point, Distant, Sphere, Rect, Disk, Cylinder, Mesh, Dome };
   Kind kind{Kind::Point};
@@ -519,13 +593,20 @@ struct PreviewLight {
   // light mode sets this.
   bool constant_attenuation{false};
   int tri_id{-1};
-  int texture_id{-1};
   std::string texture_file;
   // Dome only: lights the scene but is not painted on primary-ray misses.
   bool camera_hidden{false};
+  // Distant only: the full angular diameter in degrees.
+  float distant_angle{0.0f};
   // Distant only: UsdLux solid-angle factor (1 when normalized); applied only
   // under -distantSolidAngle.
   float solid_angle_scale{1.0f};
+};
+
+struct EnvImage {
+  int width{0};
+  int height{0};
+  std::vector<Vec3> pixels;
 };
 
 struct LightCache {
@@ -536,6 +617,7 @@ struct LightCache {
   std::vector<float> env_cdf;
   bool has_dome{false};
   PreviewLight dome;
+  EnvImage dome_image;
   // Dome orientation (local axes in world, normalized rows of the dome's world
   // rotation); copied into IblCache::rx/ry/rz so authored dome rotations
   // orient the environment. Identity + !rotated when untransformed.
@@ -549,12 +631,6 @@ struct LightCache {
   // 3 Angular). Automatic/Latlong sample the image as-is; the probe formats
   // are resampled to latlong before the IBL bake (RemapProbeToLatlong).
   int dome_texture_format{0};
-};
-
-struct EnvImage {
-  int width{0};
-  int height{0};
-  std::vector<Vec3> pixels;
 };
 
 struct BackPlateImage {
@@ -656,6 +732,11 @@ struct Options {
   bool force_vkr_fallback{false};
   bool force_wide{false};
   bool gpu_no_dome{false};
+  // -hideDome: keep the DomeLight lighting the scene but render the camera
+  // background as `bg`, matching UsdAppUtilsFrameRecorder (usdrecord). The
+  // shared GPU raster backend always hides the dome; the CPU preview and the
+  // GPU ray-tracing backends show it unless this is set.
+  bool hide_dome{false};
   bool no_ptex{false};
   // Per-face minification levels packed into the descriptor Ptex atlas. 1
   // reproduces the historical single-level atlas; 3 is the default.
@@ -675,12 +756,16 @@ struct Options {
   // Exposure applied before the filmic curve (exp2). 1.0 is the historical
   // default; lower values bring the preview closer to a plain sRGB encode.
   float exposure{1.0f};
+  bool exposure_explicit{false};
   bool aov_explicit{false};
   bool ambient_explicit{false};
   bool material_shading_explicit{false};
   bool all_render_products{false};
   std::string input;
   std::string output;
+  // Optional root for relative assets when `input` is a temporary wrapper layer
+  // (for example, a comparison camera sublayer around the real scene).
+  std::string asset_base_dir;
   std::string camera;
   int width{960};
   int height{0};
@@ -716,7 +801,7 @@ struct Options {
   bool scene_preview_albedo{false};
   bool diagnostic_emission{false}; // unlit channel wrapper, sRGB without tone map
   MaterialDiagnostic diagnostic_material{MaterialDiagnostic::None};
-  bool smooth{false};       // interpolate authored normals (smooth shading)
+  bool smooth{true};        // interpolate authored normals (smooth shading)
   bool ibl_envmap{false};   // -ibl envmap: vendored envmap-lib IBL precompute
   bool progress{false};
   enum class MaterialResolver { Legacy, Tydra, Compare };
@@ -731,6 +816,10 @@ struct Options {
   lrt_tri_quality quality{LRT_TRI_BUILD_FAST};
   int threads{0};
   int subdivision_level{0};
+  // Icosphere subdivision level for generated USD Sphere prims (0..6).
+  int sphere_subdivisions{4};
+  bool openusd_sphere{false};
+  bool openusd_primitive_tessellation{false};
   bool autoframe{false};  // OpenUSD usdrecord-style auto camera framing
   // Gaussian splat kernel: false = analytic disc (default), true = the
   // Blender Cycles 3D ellipsoid with stochastic opacity (CPU reference).
@@ -790,6 +879,12 @@ struct Options {
   float rt_lod_full_px{64.0f};     // -rtLodFullPx
   float rt_lod_cull_px{2.0f};      // -rtLodCullPx
   bool vulkan{false};              // -vk: use Vulkan backend
+  bool metal_raster{false};        // -metal: shared offscreen Metal raster
+  bool vulkan_raster{false};       // -vkRaster: shared offscreen Vulkan raster
+  bool raster_transmission_explicit{false};
+  bool raster_storm_opacity{false};
+  bool raster_weighted_transparency{false};
+  bool raster_transparency_explicit{false};
   bool vulkan_rt{false};           // -vkr: use Vulkan ray tracing backend
   // -referenceCameraLight: ignore authored lights and use only the
   // UsdAppUtilsFrameRecorder camera light (constant attenuation, radiance 1).
@@ -811,12 +906,14 @@ struct Options {
   enum class GpuShadeMode { Auto, Cpu, Preview };
   GpuShadeMode gpu_shade{GpuShadeMode::Auto};  // -gpuShade cpu|preview
   bool path_trace{false};
+  std::string linear_output;
   enum class PathTraceQuality { Interactive, Final };
   PathTraceQuality path_trace_quality{PathTraceQuality::Interactive};
   uint32_t path_trace_samples{0};
   uint32_t path_trace_max_depth{6};
   uint32_t path_trace_rr_depth{3};
   uint32_t path_trace_seed{1};
+  bool cpu_subsurface_random_walk{false};
   uint32_t path_trace_max_subsurface_events{16};
   uint32_t path_trace_max_volume_events{16};
   float path_trace_variance{0.02f};
@@ -971,6 +1068,9 @@ struct DirectScene {
 
 struct RTPreviewStats {
   struct MeshGeometry {
+    // Generated curve/point proxies remain two-sided; USD Mesh jobs override
+    // this with the Gprim's authored (default false) doubleSided value.
+    bool double_sided{true};
     std::vector<float> positions;
     std::vector<float> normals;
     std::vector<float> uvs;
@@ -1203,6 +1303,7 @@ inline float SampleVolumeDensity(const VolumeData &vd, const Vec3 &p) {
 struct ResolvedMat;
 
 struct MeshJobCore {
+  FallbackMaterial fallback_material{FallbackMaterial::None};
   lightusd::UsdPrim prim;
   matrix4d world{matrix4d::identity()};
   lusdr::Purpose purpose{lusdr::Purpose::Default};
@@ -1217,6 +1318,7 @@ struct MeshJobCore {
   lightusd::UsdPrim bind_prim;
   Vec3 base_color{0.55f, 0.55f, 0.55f};  // resolved diffuse constant
   int32_t tex_id{-1};                    // resolved diffuse texture, or -1
+  bool tex_id_is_coat_color_fallback{false};
   float roughness{0.55f};                // resolved inputs:roughness
   float metallic{0.0f};                  // resolved inputs:metallic
   int32_t normal_tex_id{-1};             // resolved tangent-space normal map
@@ -1228,6 +1330,7 @@ struct MeshJobCore {
   float occlusion{1.0f};                 // resolved inputs:occlusion
   ScalarTex occ_tex;                     // occlusion texture + channel
   UvXform uv_xform;                      // UsdTransform2d on the st chain
+  std::array<UvXform, kRtTexUvLaneCount> uv_xforms{};
   // The UV set the bound base-color texture reads (RenderTexture::uv_primvar,
   // i.e. its UsdPrimvarReader varname). Empty = fall back to the exporter
   // preference list. Used to pick which mesh primvar feeds `st` so a texture
@@ -1255,7 +1358,11 @@ struct MeshJobCore {
   float displacement{0.0f};              // inputs:displacement constant (scene units)
   ScalarTex displacement_tex;            // inputs:displacement texture + channel
   bool has_openpbr{false};
+  // PreviewSurface roughness is the specular roughness input. MaterialX/OpenPBR
+  // may use the legacy roughness lane for diffuse roughness instead.
+  bool is_preview_surface{false};
   lightusd::tydra::LightRtOpenPBRParams openpbr;
+  std::string material_path;
   std::string materialx_graph_json;
   // Present only for an authored material:binding:back. Shared across copies
   // made while expanding instances/subsets; no per-triangle memory cost.
@@ -1278,44 +1385,20 @@ struct TextureCache {
   size_t *texture_mip_fallbacks{nullptr};
 };
 
-// Semantic texture lanes whose UV set the descriptor material path can select.
-// Two bits per lane; 0 = the job's primary UV stream, 1 = the secondary stream.
-// Matches the DrawTexSampleCPU slots that MakeDrawScene stamps and the
-// MaterialX Texcoord node's second-set flag.
-enum RtTexUvLane : uint32_t {
-  kRtTexUvBase = 0,
-  kRtTexUvSpecular,
-  kRtTexUvNormal,
-  kRtTexUvCoatNormal,
-  kRtTexUvDisplacement,
-  kRtTexUvRoughness,
-  kRtTexUvMetallic,
-  kRtTexUvEmissive,
-  kRtTexUvOcclusion,
-  kRtTexUvOpacity,
-  kRtTexUvCoatWeight,
-  kRtTexUvCoatRoughness,
-  kRtTexUvLaneCount
-};
-inline uint32_t RtTexUvSet(uint32_t bits, uint32_t lane) {
-  return (bits >> (lane * 2u)) & 3u;
-}
-inline void SetRtTexUvSet(uint32_t *bits, uint32_t lane, uint32_t set) {
-  const uint32_t shift = lane * 2u;
-  *bits = (*bits & ~(3u << shift)) | ((set & 3u) << shift);
-}
-
 struct ResolvedMat {
+  FallbackMaterial fallback_material{FallbackMaterial::None};
   std::string uv_primvar;
   std::string uv_primvar1;
   uint32_t uv_set_bits{0};
   Vec3 base_color{0.55f, 0.55f, 0.55f};
   int32_t tex_id{-1};
+  bool tex_id_is_coat_color_fallback{false};
   float roughness{0.55f};
   float metallic{0.0f};
   int32_t normal_tex_id{-1};
   int32_t coat_normal_tex_id{-1};
   UvXform uv_xform;
+  std::array<UvXform, kRtTexUvLaneCount> uv_xforms{};
   ScalarTex rough_tex;
   ScalarTex metal_tex;
   Vec3 emission{0.0f, 0.0f, 0.0f};
@@ -1339,7 +1422,9 @@ struct ResolvedMat {
   float displacement{0.0f};
   ScalarTex displacement_tex;
   bool has_openpbr{false};
+  bool is_preview_surface{false};
   lightusd::tydra::LightRtOpenPBRParams openpbr;
+  std::string material_path;
   std::string materialx_graph_json;
 };
 

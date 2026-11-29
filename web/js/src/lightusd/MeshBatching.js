@@ -120,11 +120,11 @@ function isBatchable(mesh, skip) {
 }
 
 // Replace eligible meshes under `root` with THREE.BatchedMesh groupings keyed on
-// material identity + attribute signature. Per-instance transforms are baked
-// into BatchedMesh instance matrices (world space) and identity is preserved in
+// material identity + attribute signature. Per-instance transforms are stored
+// relative to root, and identity is preserved in
 // userData.batchedInstances. Returns batching statistics.
 export function batchByMaterial(root) {
-	root.updateMatrixWorld(true);
+	root.updateWorldMatrix(true, true);
 
 	const skipReasons = {
 		skinned: 0, materialArray: 0, noIndex: 0, noMaterial: 0, singletonGroup: 0
@@ -132,7 +132,7 @@ export function batchByMaterial(root) {
 
 	const eligible = [];
 	root.traverse((obj) => {
-		if (obj.isMesh && !obj.isBatchedMesh && isBatchable(obj, skipReasons)) {
+		if (obj !== root && obj.isMesh && !obj.isBatchedMesh && isBatchable(obj, skipReasons)) {
 			eligible.push(obj);
 		}
 	});
@@ -174,7 +174,13 @@ export function batchByMaterial(root) {
 			try {
 				const geomId = batched.addGeometry(mesh.geometry);
 				const instanceId = batched.addInstance(geomId);
-				batched.setMatrixAt(instanceId, mesh.matrixWorld);
+				// Compose the local matrices below root. This also works for
+				// singular root transforms, which cannot be inverted.
+				const relative = new THREE.Matrix4();
+				for (let node = mesh; node !== root; node = node.parent) {
+					relative.premultiply(node.matrix);
+				}
+				batched.setMatrixAt(instanceId, relative);
 				instances.set(instanceId, { name: mesh.name, userData: { ...mesh.userData } });
 				mesh.removeFromParent();
 				batchedMeshCount++;
@@ -189,8 +195,7 @@ export function batchByMaterial(root) {
 		batchCount++;
 	}
 
-	// BatchedMesh world transform is identity; per-instance matrices already hold
-	// the original world-space transforms.
+	// The batch inherits root's world transform; its instance matrices are local.
 	for (const b of batches) {
 		root.add(b);
 	}

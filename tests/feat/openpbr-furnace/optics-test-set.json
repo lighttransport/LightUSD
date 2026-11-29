@@ -1,0 +1,183 @@
+{
+  "name": "OpenPBR visual optics controls",
+  "scenes": [
+    "test_assets/openpbr-optics/Coat/01-Dark base.usda",
+    "test_assets/openpbr-optics/Coat/02-Clear coat.usda",
+    "test_assets/openpbr-optics/Reflection/01-Sharp mirror.usda",
+    "test_assets/openpbr-optics/Reflection/02-Rough mirror.usda",
+    "test_assets/openpbr-optics/Environment refraction/01-IOR one.usda",
+    "test_assets/openpbr-optics/Environment refraction/02-Thick glass.usda",
+    "test_assets/openpbr-optics/Environment refraction/03-Thin wall.usda",
+    "test_assets/openpbr-optics/Environment refraction/04-Blue glass.usda",
+    "test_assets/openpbr-optics/Through glass/01-Checkerboard only.usda",
+    "test_assets/openpbr-optics/Through glass/02-Thin wall.usda",
+    "test_assets/openpbr-optics/Through glass/03-Thick glass.usda"
+  ],
+  "scene_options": {
+    "test_assets/openpbr-optics/Coat/01-Dark base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0,
+        0,
+        0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 8,
+      "raster_transparency": "sorted"
+    },
+    "test_assets/openpbr-optics/Coat/02-Clear coat.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0,
+        0,
+        0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 8,
+      "raster_transparency": "sorted"
+    },
+    "test_assets/openpbr-optics/Reflection/01-Sharp mirror.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0,
+        0,
+        0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 8,
+      "raster_transparency": "sorted"
+    },
+    "test_assets/openpbr-optics/Reflection/02-Rough mirror.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0,
+        0,
+        0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 8,
+      "raster_transparency": "sorted"
+    },
+    "test_assets/openpbr-optics/Environment refraction/01-IOR one.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0,
+        0,
+        0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 8,
+      "raster_transparency": "sorted"
+    },
+    "test_assets/openpbr-optics/Environment refraction/02-Thick glass.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0,
+        0,
+        0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 8,
+      "raster_transparency": "sorted"
+    },
+    "test_assets/openpbr-optics/Environment refraction/03-Thin wall.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0,
+        0,
+        0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 8,
+      "raster_transparency": "sorted"
+    },
+    "test_assets/openpbr-optics/Environment refraction/04-Blue glass.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0,
+        0,
+        0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 8,
+      "raster_transparency": "sorted"
+    },
+    "test_assets/openpbr-optics/Through glass/01-Checkerboard only.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0,
+        0,
+        0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 8,
+      "raster_transparency": "weighted"
+    },
+    "test_assets/openpbr-optics/Through glass/02-Thin wall.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0,
+        0,
+        0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 8,
+      "raster_transparency": "weighted"
+    },
+    "test_assets/openpbr-optics/Through glass/03-Thick glass.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0,
+        0,
+        0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 8,
+      "raster_transparency": "weighted"
+    }
+  }
+}

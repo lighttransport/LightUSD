@@ -61,6 +61,8 @@ ap.add_argument("--colour-only", action="store_true",
                      "offset): Cycles then uses the frame-time colour")
 ap.add_argument("--exr", action="store_true",
                 help="write references as 32-bit scene-linear EXR (no view transform)")
+ap.add_argument("--export-only", action="store_true",
+                help="write the deterministic USD scene without rendering references")
 a = ap.parse_args(argv)
 os.makedirs(a.out, exist_ok=True)
 DEGREE = a.degree
@@ -417,6 +419,10 @@ if UNIFORM:
 
 if not BLUR:
     bpy.ops.wm.usd_export(filepath=os.path.join(a.out, "blender_native.usda"))
+
+if a.export_only:
+    print("EXPORTED", n, "splats to", a.out)
+    sys.exit(0)
 
 # ---- Cycles references ------------------------------------------------------
 world = bpy.data.worlds.new("W")

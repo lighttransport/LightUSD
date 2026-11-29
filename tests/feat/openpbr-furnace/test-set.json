@@ -1,0 +1,1147 @@
+{
+  "name": "OpenPBR white-furnace single-parameter comparison",
+  "scenes": [
+    "test_assets/openpbr-furnace/strict/control/base.usda",
+    "test_assets/openpbr-furnace/strict/control/white_diffuse.usda",
+    "test_assets/openpbr-furnace/strict/control/white_metal.usda",
+    "test_assets/openpbr-furnace/strict/control/dome_intensity_0p25.usda",
+    "test_assets/openpbr-furnace/strict/control/dome_intensity_0p50.usda",
+    "test_assets/openpbr-furnace/strict/base_color/warm.usda",
+    "test_assets/openpbr-furnace/strict/base_color/cool.usda",
+    "test_assets/openpbr-furnace/strict/base_color/white.usda",
+    "test_assets/openpbr-furnace/strict/base_weight/0p00.usda",
+    "test_assets/openpbr-furnace/strict/base_weight/0p50.usda",
+    "test_assets/openpbr-furnace/strict/base_diffuse_roughness/0p50.usda",
+    "test_assets/openpbr-furnace/strict/base_diffuse_roughness/1p00.usda",
+    "test_assets/openpbr-furnace/strict/base_metalness/0p50.usda",
+    "test_assets/openpbr-furnace/strict/base_metalness/1p00.usda",
+    "test_assets/openpbr-furnace/strict/specular_weight/0p00.usda",
+    "test_assets/openpbr-furnace/strict/specular_weight/0p50.usda",
+    "test_assets/openpbr-furnace/strict/specular_color/red.usda",
+    "test_assets/openpbr-furnace/strict/specular_color/cyan.usda",
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p00.usda",
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p15.usda",
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p60.usda",
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p90.usda",
+    "test_assets/openpbr-furnace/strict/specular_ior/1p00.usda",
+    "test_assets/openpbr-furnace/strict/specular_ior/1p30.usda",
+    "test_assets/openpbr-furnace/strict/specular_ior/2p00.usda",
+    "test_assets/openpbr-furnace/diagnostic/specular_roughness_anisotropy/0p80.usda",
+    "test_assets/openpbr-furnace/strict/coat/base.usda",
+    "test_assets/openpbr-furnace/strict/coat/roughness_0p00.usda",
+    "test_assets/openpbr-furnace/strict/coat/roughness_0p50.usda",
+    "test_assets/openpbr-furnace/strict/coat/color_red.usda",
+    "test_assets/openpbr-furnace/strict/coat/ior_2p00.usda",
+    "test_assets/openpbr-furnace/strict/coat/darkening_0p00.usda",
+    "test_assets/openpbr-furnace/strict/fuzz/base.usda",
+    "test_assets/openpbr-furnace/strict/fuzz/roughness_0p10.usda",
+    "test_assets/openpbr-furnace/strict/fuzz/color_red.usda",
+    "test_assets/openpbr-furnace/diagnostic/transmission/base.usda",
+    "test_assets/openpbr-furnace/diagnostic/transmission/weight_0p50.usda",
+    "test_assets/openpbr-furnace/diagnostic/transmission/color_blue.usda",
+    "test_assets/openpbr-furnace/diagnostic/transmission/thin_walled.usda",
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/base.usda",
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/opaque.usda",
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/half.usda",
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/blue.usda",
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/base.usda",
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/thin_walled.usda",
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/ior_one.usda",
+    "test_assets/openpbr-furnace/diagnostic/subsurface/base.usda",
+    "test_assets/openpbr-furnace/diagnostic/subsurface/weight_0p50.usda",
+    "test_assets/openpbr-furnace/diagnostic/subsurface/radius_scale.usda",
+    "test_assets/openpbr-furnace/diagnostic/thin_film/base.usda",
+    "test_assets/openpbr-furnace/diagnostic/thin_film/thickness_300.usda",
+    "test_assets/openpbr-furnace/diagnostic/thin_film/thickness_700.usda",
+    "test_assets/openpbr-furnace/diagnostic/emission/base.usda",
+    "test_assets/openpbr-furnace/diagnostic/emission/luminance_0p50.usda",
+    "test_assets/openpbr-furnace/diagnostic/emission/color_red.usda",
+    "test_assets/openpbr-furnace/diagnostic/geometry_opacity/0p50.usda",
+    "test_assets/openpbr-furnace/diagnostic/geometry_normal/z.usda",
+    "test_assets/openpbr-furnace/diagnostic/geometry_normal/tilted.usda",
+    "test_assets/openpbr-furnace/strict/direct_base/base.usda",
+    "test_assets/openpbr-furnace/strict/direct_base_color/warm.usda",
+    "test_assets/openpbr-furnace/strict/direct_specular_roughness/0p10.usda",
+    "test_assets/openpbr-furnace/strict/direct_specular_roughness/0p60.usda",
+    "test_assets/openpbr-furnace/strict/direct_base_metalness/1p00.usda",
+    "test_assets/openpbr-furnace/strict/direct_specular_ior/2p00.usda",
+    "test_assets/openpbr-furnace/strict/direct_coat/base.usda",
+    "test_assets/openpbr-furnace/strict/direct_fuzz/base.usda",
+    "test_assets/openpbr-furnace/strict/direct_diffuse_roughness/1p00.usda",
+    "test_assets/openpbr-furnace/strict/textured_base_color/base.usda",
+    "test_assets/openpbr-furnace/strict/textured_uv_scale/2p00.usda",
+    "test_assets/openpbr-furnace/strict/textured_roughness/base.usda",
+    "test_assets/openpbr-furnace/strict/direct_textured_base_color/base.usda",
+    "test_assets/openpbr-furnace/strict/textured_uv_offset/0p0625.usda",
+    "test_assets/openpbr-furnace/strict/textured_uv_scale_offset/2p00_0p03.usda",
+    "test_assets/openpbr-furnace/diagnostic/cross_check/standard_surface_base.usda",
+    "test_assets/openpbr-furnace/diagnostic/cross_check/standard_surface_coat.usda",
+    "test_assets/openpbr-furnace/diagnostic/cross_check/usd_preview_base.usda"
+  ],
+  "scene_options": {
+    "test_assets/openpbr-furnace/strict/control/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/control/white_diffuse.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/control/white_metal.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/control/dome_intensity_0p25.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/control/dome_intensity_0p50.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/base_color/warm.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/base_color/cool.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/base_color/white.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/base_weight/0p00.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/base_weight/0p50.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/base_diffuse_roughness/0p50.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/base_diffuse_roughness/1p00.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/base_metalness/0p50.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/base_metalness/1p00.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/specular_weight/0p00.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/specular_weight/0p50.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/specular_color/red.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/specular_color/cyan.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p00.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p15.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p60.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p90.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/specular_ior/1p00.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/specular_ior/1p30.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/specular_ior/2p00.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/specular_roughness_anisotropy/0p80.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/coat/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/coat/roughness_0p00.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/coat/roughness_0p50.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/coat/color_red.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/coat/ior_2p00.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/coat/darkening_0p00.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/fuzz/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/fuzz/roughness_0p10.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/fuzz/color_red.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 8
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission/weight_0p50.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 8
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission/color_blue.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 8
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission/thin_walled.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 8
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/opaque.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/half.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/blue.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/thin_walled.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/ior_one.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/subsurface/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 8
+    },
+    "test_assets/openpbr-furnace/diagnostic/subsurface/weight_0p50.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 8
+    },
+    "test_assets/openpbr-furnace/diagnostic/subsurface/radius_scale.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 8
+    },
+    "test_assets/openpbr-furnace/diagnostic/thin_film/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/thin_film/thickness_300.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/thin_film/thickness_700.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/emission/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/emission/luminance_0p50.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/emission/color_red.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/geometry_opacity/0p50.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/geometry_normal/z.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/geometry_normal/tilted.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/direct_base/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "distant_solid_angle": true,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/direct_base_color/warm.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "distant_solid_angle": true,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/direct_specular_roughness/0p10.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "distant_solid_angle": true,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/direct_specular_roughness/0p60.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "distant_solid_angle": true,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/direct_base_metalness/1p00.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "distant_solid_angle": true,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/direct_specular_ior/2p00.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "distant_solid_angle": true,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/direct_coat/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "distant_solid_angle": true,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/direct_fuzz/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "distant_solid_angle": true,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/direct_diffuse_roughness/1p00.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "distant_solid_angle": true,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/textured_base_color/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/textured_uv_scale/2p00.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/textured_roughness/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/direct_textured_base_color/base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "distant_solid_angle": true,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/textured_uv_offset/0p0625.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/strict/textured_uv_scale_offset/2p00_0p03.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/cross_check/standard_surface_base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/cross_check/standard_surface_coat.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    },
+    "test_assets/openpbr-furnace/diagnostic/cross_check/usd_preview_base.usda": {
+      "camera": "/World/Camera",
+      "disable_camera_light": true,
+      "dome_light_visible": false,
+      "background": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ambient": 0,
+      "material_shading": "lightrt-bsdf",
+      "samples": 32,
+      "path_trace_max_depth": 4
+    }
+  }
+}

@@ -47,6 +47,8 @@ uint32_t PurposeBit(lusdr::Purpose purpose) {
       return kPurposeProxyBit;
     case lusdr::Purpose::Guide:
       return kPurposeGuideBit;
+    case lusdr::Purpose::Other:
+      return kPurposeOtherBit;
     case lusdr::Purpose::Default:
     default:
       return kPurposeDefaultBit;

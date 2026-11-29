@@ -11,6 +11,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <set>
 #include <thread>
 #include <unordered_map>
@@ -49,6 +50,7 @@
 #include "lusdr_generated.hh"
 #include "lusdr_rt_lod.hh"
 #include "lightrt_mtlx_bridge.hh"
+#include "usdlux_color.hh"
 
 namespace lusdr {
 
@@ -296,8 +298,18 @@ float ReadCamFloatCore(const lightusd::UsdPrim &prim, const char *name,
 // -subdiv: uniform refinement level for meshes with an authored
 // subdivisionScheme other than "none" (0 = off). Set once per run.
 static int g_subdivision_level = 0;
+static int g_sphere_subdivisions = 4;
+static bool g_openusd_sphere = false;
+static bool g_openusd_primitive_tessellation = false;
 void SetPreviewSubdivisionLevel(int level) { g_subdivision_level = level; }
 int PreviewSubdivisionLevel() { return g_subdivision_level; }
+void SetPreviewSphereSubdivisions(int level, bool openusd_sphere,
+                                  bool openusd_primitive_tessellation) {
+  g_openusd_sphere = openusd_sphere;
+  g_openusd_primitive_tessellation = openusd_primitive_tessellation;
+  g_sphere_subdivisions = std::max(0, std::min(level, 6));
+}
+int PreviewSphereSubdivisions() { return g_sphere_subdivisions; }
 
 namespace {
 
@@ -652,6 +664,17 @@ bool RefineSubdivisionMeshCore(const lightusd::UsdPrim &prim,
 
 }  // namespace
 
+bool RefinePreviewMeshCore(
+    const lightusd::UsdPrim &prim,
+    const lightusd::tydra::ValueArrayRead<float> &points,
+    const lightusd::tydra::ValueArrayRead<int32_t> &counts,
+    const lightusd::tydra::ValueArrayRead<int32_t> &indices,
+    const lightusd::tydra::MeshFloatAttribute *st, double time,
+    GeneratedMeshCore *out, std::vector<uint32_t> *face_source) {
+  return RefineSubdivisionMeshCore(prim, points, counts, indices, st, time,
+                                   out, face_source, nullptr);
+}
+
 // Templated on the output buffer type so the flat path can stream into plain
 // std::vector (ctx.tris) while the instanced path streams into the budget-tracked
 // Blas FloatVec/TriVec (so the big instanced geometry is capped/pooled).
@@ -672,7 +695,8 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
                           const ScalarTex &clearcoat_rough_tex,
                           const Vec3 &specular_color, int32_t specular_tex_id,
                           float ior, uint8_t use_specular_workflow,
-                          const UvXform &uv_xform, bool want_uvs,
+                          const std::array<UvXform, kRtTexUvLaneCount> &uv_xforms,
+                          bool want_uvs,
                           bool force_uvs,
                           FVec *vertices, TVec *tris, FVec *tri_uvs,
                           Bounds *bounds, RTPreviewStats *stats,
@@ -710,7 +734,10 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
                           const std::vector<MtlxGeomPropRequest>*
                               geomprop_requests = nullptr,
                           FVec* tri_geomprops = nullptr,
-                          ByteVec* tri_geomprops_valid = nullptr) {
+                          ByteVec* tri_geomprops_valid = nullptr,
+                          bool smooth_normal_policy = true,
+                          bool tex_id_is_coat_color_fallback = false,
+                          Vec3 coat_color = Vec3{1.0f, 1.0f, 1.0f}) {
   auto readFloatCopy = [&](const lightusd::UsdPrim& p, const char* name, double t) {
     if (!evaluation) return ReadFloatArrayLazy(p, name, t);
     lightusd::tydra::ValueArrayRead<float> values;
@@ -795,11 +822,14 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
   // is emitted once into out_job_mat and each triangle stores only its mat_id.
   if (out_job_mat) {
     out_job_mat->base_color = base_color;
+    out_job_mat->coat_color = coat_color;
     out_job_mat->emission = mesh_emission;
     out_job_mat->area_light = mesh_area_light;
     out_job_mat->roughness = roughness;
     out_job_mat->metallic = metallic;
     out_job_mat->tex_id = tex_id;
+    out_job_mat->tex_id_is_coat_color_fallback =
+        tex_id_is_coat_color_fallback ? 1 : 0;
     out_job_mat->normal_tex_id = normal_tex_id;
     out_job_mat->rough_tex_id = rough_tex.id;
     out_job_mat->metal_tex_id = metal_tex.id;
@@ -834,6 +864,7 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
     out_job_mat->clearcoat_rough_tex_bias = clearcoat_rough_tex.bias;
     out_job_mat->specular_color = specular_color;
     out_job_mat->specular_tex_id = specular_tex_id;
+    out_job_mat->uv_xforms = uv_xforms;
     out_job_mat->ior = ior;
     out_job_mat->use_specular_workflow = use_specular_workflow;
   }
@@ -846,8 +877,14 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
   GeneratedMeshCore generated;
   const bool analytic_prim = lightusd::tydra::IsAnalyticGeomTypeName(
       prim.GetTypeName());
+  // USD analytic geometry carries generated normals independently of the
+  // optional -smooth behavior for polygon meshes. Keep Sphere shading smooth
+  // by default instead of falling back to each tessellated triangle's normal.
+  want_normals = want_normals || analytic_prim;
   if (analytic_prim) {
-    if (!stage || !GenerateAnalyticMeshCore(*stage, prim, time, &generated)) {
+    if (!stage || !GenerateAnalyticMeshCore(*stage, prim, time, &generated,
+                                             g_sphere_subdivisions, g_openusd_sphere,
+                                             g_openusd_primitive_tessellation)) {
       stats->skipped_meshes++;
       return;
     }
@@ -890,9 +927,18 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
   std::vector<float> skinned_points;
   std::vector<double> skin_normals;
   std::string skin_error;
-  if (stage && !lightusd::tydra::EvaluateSkinnedPoints(
-          *stage, prim, time, points, &skinned_points, &skin_error,
-          (prim.GetPropertyValue("normals") || prim.GetPropertyValue("primvars:normals")) ? &skin_normals : nullptr)) {
+  bool skin_ok = true;
+  if (stage) {
+    // Mesh jobs can share a skeleton and its lazy bind/rest arrays. Until all
+    // stage-backed skinning reads are non-mutating, serialize their evaluation
+    // rather than racing to materialize the same shared Value.
+    static std::mutex skinning_mutex;
+    const std::lock_guard<std::mutex> lock(skinning_mutex);
+    skin_ok = lightusd::tydra::EvaluateSkinnedPoints(
+        *stage, prim, time, points, &skinned_points, &skin_error,
+        (prim.GetPropertyValue("normals") || prim.GetPropertyValue("primvars:normals")) ? &skin_normals : nullptr);
+  }
+  if (!skin_ok) {
     std::cerr << "Skinning failed: " << prim.GetPath().str()
               << ": " << skin_error << "\n";
     stats->skipped_meshes++;
@@ -905,16 +951,20 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
   // primvars no longer match the topology).
   std::vector<uint32_t> subdiv_face_source;
   std::vector<char> subdiv_face_mask;
+  GeneratedMeshCore subdiv_secondary;
+  bool have_subdiv_secondary = false;
   bool generated_from_subdivision = false;
   bool analytic = analytic_prim;
   if (!analytic && g_subdivision_level > 0) {
     lightusd::tydra::MeshFloatAttribute cage_st;
-    bool have_cage_st = false;
-    for (const std::string &name :
+    lightusd::EvalOptions st_eval;
+    st_eval.time = lightusd::TimeQuery::Numeric(time);
+    st_eval.follow_connections = false;
+    bool have_cage_st = !preferred_uv.empty() && ReadMeshFloatAttribute(
+        prim, "primvars:" + preferred_uv, evaluation ? *evaluation : st_eval,
+        2, npts, indices.size(), &cage_st);
+    if (!have_cage_st) for (const std::string &name :
          lightusd::tydra::MeshConfig{}.uv_primvar_names) {
-      lightusd::EvalOptions st_eval;
-      st_eval.time = lightusd::TimeQuery::Numeric(time);
-      st_eval.follow_connections = false;
       if (ReadMeshFloatAttribute(prim, "primvars:" + name,
                                  evaluation ? *evaluation : st_eval, 2, npts,
                                  indices.size(), &cage_st)) {
@@ -926,6 +976,28 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
                                   have_cage_st ? &cage_st : nullptr, time,
                                   &generated, &subdiv_face_source,
                                   geomprop_requests)) {
+      if (tri_uvs1 && want_uvs) {
+        lightusd::tydra::MeshFloatAttribute cage_st1;
+        std::vector<std::string> candidates;
+        if (!uv_primvar1.empty()) candidates.push_back(uv_primvar1);
+        else if (materialx_needs_texcoord1) {
+          candidates = {"st1", "uv1", "UVMap1", "map2"};
+          for (const auto &name : lightusd::tydra::MeshConfig{}.uv_primvar_names)
+            if (name != preferred_uv) candidates.push_back(name);
+        }
+        for (const auto &name : candidates) {
+          if (name == preferred_uv || !ReadMeshFloatAttribute(
+                  prim, "primvars:" + name, evaluation ? *evaluation : st_eval,
+                  2, npts, indices.size(), &cage_st1)) continue;
+          std::vector<uint32_t> secondary_source;
+          have_subdiv_secondary = RefineSubdivisionMeshCore(
+              prim, points, counts, indices, &cage_st1, time, &subdiv_secondary,
+              &secondary_source, nullptr) &&
+              subdiv_secondary.indices == generated.indices &&
+              secondary_source == subdiv_face_source && !subdiv_secondary.uvs.empty();
+          break;
+        }
+      }
       points.view = {generated.points.data(), generated.points.size(), false};
       counts.view = {generated.counts.data(), generated.counts.size(), false};
       indices.view = {generated.indices.data(), generated.indices.size(), false};
@@ -1055,6 +1127,12 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
   };
   MeshFloatAttribute st1;
   bool have_st1 = false;
+  if (generated_from_subdivision && have_subdiv_secondary) {
+    st1.components = 2;
+    st1.values.view = {subdiv_secondary.uvs.data(), subdiv_secondary.uvs.size(), false};
+    st1.interpolation = subdiv_secondary.uvs_facevarying ? "faceVarying" : "vertex";
+    have_st1 = true;
+  }
   if (tri_uvs1 && want_uvs && !analytic) {
     std::vector<std::string> candidates;
     if (!uv_primvar1.empty()) {
@@ -1192,8 +1270,8 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
               continue;
             std::pair<float, float> auv = uv_at(a_fv, a);
             std::pair<float, float> buv = uv_at(b_fv, b);
-            uv_xform.apply(&auv.first, &auv.second);
-            uv_xform.apply(&buv.first, &buv.second);
+            uv_xforms[kRtTexUvDisplacement].apply(&auv.first, &auv.second);
+            uv_xforms[kRtTexUvDisplacement].apply(&buv.first, &buv.second);
             // Use authored (unwrapped) UV deltas. A triangle spanning exactly
             // one repeat period genuinely covers a full tile; folding the
             // delta to its shortest wrapped distance would incorrectly select
@@ -1220,7 +1298,7 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
             (need_fv && first_fv[i] >= 0)
                 ? uv_at(size_t(first_fv[i]), int32_t(i))
                 : uv_at(0, int32_t(i));
-        uv_xform.apply(&uv.first, &uv.second);
+        uv_xforms[kRtTexUvDisplacement].apply(&uv.first, &uv.second);
         d = dtex->sample_channel(uv.first, uv.second, displacement_lod[i],
                                  displacement_ch) *
                 displacement_tex_scale +
@@ -1268,7 +1346,13 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
   MeshFloatAttribute normal_attribute;
   std::vector<float> generated_smooth_normals;
   bool have_normal_attribute = false;
-  if (want_normals && !do_displace) {
+  // Catmull-Clark and Loop define smooth surface normals even when the
+  // caller leaves subdivision tessellation at level zero. Honor that schema
+  // behavior independently of the optional polygon smoothing policy.
+  const bool shade_smooth = smooth_normal_policy || analytic_prim ||
+                            generated_from_subdivision ||
+                            lightusd::tydra::MeshUsesGeneratedSmoothNormals(prim);
+  if (want_normals && shade_smooth && !do_displace) {
     have_normal_attribute =
         lightusd::tydra::MeshUsesAuthoredNormals(prim) &&
         (ReadMeshFloatAttribute(prim, "primvars:normals", attribute_evaluation,
@@ -1284,7 +1368,7 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
       have_normal_attribute = true;
     }
   }
-  if (want_normals && !do_displace && !have_normal_attribute &&
+  if (want_normals && shade_smooth && !do_displace && !have_normal_attribute &&
       lightusd::tydra::MeshUsesGeneratedSmoothNormals(prim)) {
     const auto* orientation = prim.GetPropertyValue("orientation");
     const bool left_handed = orientation && orientation->as_token() &&
@@ -1382,7 +1466,10 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
   TriInfo tmpl;
   tmpl.double_sided = ds_flag;
   tmpl.base_color = base_color;
+  tmpl.coat_color = coat_color;
   tmpl.tex_id = tex_id;
+  tmpl.tex_id_is_coat_color_fallback =
+      tex_id_is_coat_color_fallback ? 1 : 0;
   tmpl.normal_tex_id = normal_tex_id;
   tmpl.roughness = roughness;
   tmpl.metallic = metallic;
@@ -1423,6 +1510,7 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
   tmpl.specular_tex_id = specular_tex_id;
   tmpl.ior = ior;
   tmpl.use_specular_workflow = use_specular_workflow;
+  tmpl.uv_xforms = uv_xforms;
   tmpl.purpose_bit = purpose_bit;
 
   lightusd::tydra::ValueArrayRead<int32_t> hole_values;
@@ -1536,21 +1624,15 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
         auto uv0 = uv_at(cursor + 0, i0);
         auto uv1 = uv_at(corner1, i1);
         auto uv2 = uv_at(corner2, i2);
-        // Bake the UsdTransform2d (if any) into the stored UVs.
-        uv_xform.apply(&uv0.first, &uv0.second);
-        uv_xform.apply(&uv1.first, &uv1.second);
-        uv_xform.apply(&uv2.first, &uv2.second);
+        // Keep mesh UVs in source space. Each texture slot applies its own
+        // UsdTransform2d at sampling time; MaterialX graph transforms also
+        // consume these unmodified coordinates.
         tri_uvs->insert(tri_uvs->end(), {uv0.first, uv0.second, uv1.first,
                                          uv1.second, uv2.first, uv2.second});
         if (tri_uvs1) {
           auto s0 = uv1_at(cursor + 0, i0);
           auto s1 = uv1_at(corner1, i1);
           auto s2 = uv1_at(corner2, i2);
-          if (!materialx_needs_texcoord1) {
-            uv_xform.apply(&s0.first, &s0.second);
-            uv_xform.apply(&s1.first, &s1.second);
-            uv_xform.apply(&s2.first, &s2.second);
-          }
           tri_uvs1->insert(tri_uvs1->end(), {s0.first, s0.second, s1.first,
                                              s1.second, s2.first, s2.second});
         }
@@ -1661,13 +1743,14 @@ int32_t LoadTextureCached(TextureCache &tc, const std::string &asset_path,
                           const Vec3 &scale = Vec3{1.0f, 1.0f, 1.0f},
                           const Vec3 &bias = Vec3{0.0f, 0.0f, 0.0f},
                           const lightusd::color::ColorTransform *color_transform =
-                              nullptr) {
+                              nullptr, bool infer_srgb = false) {
   // Key on ALL scale/bias channels: keying only .x collided two materials
   // sharing a file with equal red-scale but different green/blue scale, so the
   // second silently reused the first's tint.
   std::string key =
       asset_path + "|" + std::to_string(int(ws)) + "," +
-      std::to_string(int(wt)) + (srgb ? "|s" : "|r") + "|" +
+      std::to_string(int(wt)) + (infer_srgb ? "|auto" : "") +
+      (srgb ? "|s" : "|r") + "|" +
       std::to_string(scale.x) + "," + std::to_string(scale.y) + "," +
       std::to_string(scale.z) + "|" + std::to_string(bias.x) + "," +
       std::to_string(bias.y) + "," + std::to_string(bias.z) + "|" +
@@ -1697,13 +1780,14 @@ int32_t LoadTextureCached(TextureCache &tc, const std::string &asset_path,
                           Texture *out) -> bool {
     if (!out) return false;
     lightusd::tydra::DecodedImage img;
-    if (!DecoderFor(tc).Decode(asset, srgb, &img)) return false;
+    if (!DecoderFor(tc).Decode(asset, srgb, &img, infer_srgb)) return false;
     if (tc.options &&
         tc.options->texture_compress == Options::TextureCompress::BCn) {
       std::cerr << "WARN: -texCompress bc requested; " << label
                 << " is currently kept as resized 8-bit texels in lusdrender\n";
     }
     Texture t;
+    t.asset_path = asset_path;
     t.width = int(img.width);
     t.height = int(img.height);
     t.channels = int(img.channels);
@@ -1730,7 +1814,7 @@ int32_t LoadTextureCached(TextureCache &tc, const std::string &asset_path,
     }
     t.wrap_s = ws;
     t.wrap_t = wt;
-    t.srgb = srgb;
+    t.srgb = img.srgb;
     if (color_transform) t.color_transform = *color_transform;
     t.scale = scale;
     t.bias = bias;
@@ -1998,6 +2082,7 @@ void ResolveScalarTextureCore(const lightusd::Stage& stage,
   int32_t id = LoadColorTextureCore(tex, tc, false);
   if (id < 0) return;
   out->id = id;
+  out->uv_xform = ResolveUvXform(stage, tex);
   const std::string prop = target.property_name();  // e.g. "outputs:g"
   if (!prop.empty()) {
     switch (prop.back()) {
@@ -2054,33 +2139,102 @@ std::string ResolveUvPrimvarCore(const lightusd::Stage& stage,
   return {};
 }
 
-// Read the rotation, scale and translation of a connected UsdTransform2d.
+const lightusd::Value* ShaderInputValue(const lightusd::Stage& stage,
+                                        const lightusd::UsdPrim& prim,
+                                        const std::string& input) {
+  if (const lightusd::PrimSpec* spec = prim.GetPrimSpec()) {
+    if (const auto* connections = spec->connection(input);
+        connections && !connections->empty()) {
+      const lightusd::Path& target = connections->front();
+      const auto source = stage.GetPrimAtPath(target.prim_path());
+      if (source.IsValid() && target.has_property())
+        return source.GetPropertyValue(target.property_name());
+      return nullptr;
+    }
+  }
+  return prim.GetPropertyValue(input);
+}
+
+// Resolve a complete UsdTransform2d chain. The shader output applies each
+// node to its input, so transforms encountered from the texture toward the
+// primvar reader compose on the right.
 UvXform ResolveUvXform(const lightusd::Stage& stage,
                        const lightusd::UsdPrim& uvtex) {
   UvXform x;
-  lightusd::UsdPrim st = ConnectedPrimCore(stage, uvtex, "inputs:st");
-  if (!st.IsValid()) return x;
-  const lightusd::Value* idv = st.GetPropertyValue("info:id");
-  auto id = idv ? idv->as_token() : nullptr;
-  if (!id || *id != "UsdTransform2d") return x;
-  float rot = 0.0f, sx = 1.0f, sy = 1.0f, tx = 0.0f, ty = 0.0f;
-  if (const lightusd::Value *v = st.GetPropertyValue("inputs:rotation"))
-    if (const float *f = v->as_float()) rot = *f;
-  if (const lightusd::Value *v = st.GetPropertyValue("inputs:scale"))
-    if (const float *f = v->as_float2()) { sx = f[0]; sy = f[1]; }
-  if (const lightusd::Value *v = st.GetPropertyValue("inputs:translation"))
-    if (const float *f = v->as_float2()) { tx = f[0]; ty = f[1]; }
-  if (rot == 0.0f && sx == 1.0f && sy == 1.0f && tx == 0.0f && ty == 0.0f) {
-    return x;  // identity
+  lightusd::UsdPrim node = ConnectedPrimCore(stage, uvtex, "inputs:st");
+  for (unsigned depth = 0; node.IsValid() && depth < 32; ++depth) {
+    const lightusd::Value* idv = node.GetPropertyValue("info:id");
+    const auto id = idv ? idv->as_token() : nullptr;
+    if (!id || *id != "UsdTransform2d") break;
+
+    float rot = 0.0f, sx = 1.0f, sy = 1.0f, tx = 0.0f, ty = 0.0f;
+    if (const lightusd::Value* value = ShaderInputValue(stage, node, "inputs:rotation"))
+      if (const float* v = value->as_float()) rot = *v;
+    if (const lightusd::Value* value = ShaderInputValue(stage, node, "inputs:scale"))
+      if (const float* v = value->as_float2()) { sx = v[0]; sy = v[1]; }
+    if (const lightusd::Value* value = ShaderInputValue(stage, node, "inputs:translation"))
+      if (const float* v = value->as_float2()) { tx = v[0]; ty = v[1]; }
+
+    const float rad = rot * 3.14159265358979f / 180.0f;
+    const float c = std::cos(rad), s = std::sin(rad);
+    const float a00 = c * sx, a01 = -s * sy;
+    const float a10 = s * sx, a11 = c * sy;
+    const float old00 = x.m00, old01 = x.m01;
+    const float old10 = x.m10, old11 = x.m11;
+    x.tx += old00 * tx + old01 * ty;
+    x.ty += old10 * tx + old11 * ty;
+    x.m00 = old00 * a00 + old01 * a10;
+    x.m01 = old00 * a01 + old01 * a11;
+    x.m10 = old10 * a00 + old11 * a10;
+    x.m11 = old10 * a01 + old11 * a11;
+    node = ConnectedPrimCore(stage, node, "inputs:in");
   }
-  float rad = rot * 3.14159265358979f / 180.0f;
-  x.rc = std::cos(rad);
-  x.rs = std::sin(rad);
-  x.sx = sx;
-  x.sy = sy;
-  x.tx = tx;
-  x.ty = ty;
-  x.identity = false;
+  // MaterialX image nodes put the UV chain on inputs:texcoord and transform it
+  // with stdlib math nodes. Fold the constant scale (multiply_vector2[FA]) and
+  // offset (add_vector2[FA]) into the same affine the CPU renderers consume.
+  if (!node.IsValid()) {
+    node = ConnectedPrimCore(stage, uvtex, "inputs:texcoord");
+    for (unsigned depth = 0; node.IsValid() && depth < 32; ++depth) {
+      const lightusd::Value* idv = node.GetPropertyValue("info:id");
+      const auto id = idv ? idv->as_token() : nullptr;
+      if (!id) break;
+      float sx = 1.0f, sy = 1.0f, tx = 0.0f, ty = 0.0f;
+      bool known = false;
+      if (*id == "ND_multiply_vector2FA") {
+        if (const lightusd::Value* v =
+                ShaderInputValue(stage, node, "inputs:in2"))
+          if (const float* f = v->as_float()) sx = sy = *f;
+        known = true;
+      } else if (*id == "ND_multiply_vector2") {
+        if (const lightusd::Value* v =
+                ShaderInputValue(stage, node, "inputs:in2"))
+          if (const float* f = v->as_float2()) { sx = f[0]; sy = f[1]; }
+        known = true;
+      } else if (*id == "ND_add_vector2FA") {
+        if (const lightusd::Value* v =
+                ShaderInputValue(stage, node, "inputs:in2"))
+          if (const float* f = v->as_float()) tx = ty = *f;
+        known = true;
+      } else if (*id == "ND_add_vector2") {
+        if (const lightusd::Value* v =
+                ShaderInputValue(stage, node, "inputs:in2"))
+          if (const float* f = v->as_float2()) { tx = f[0]; ty = f[1]; }
+        known = true;
+      }
+      if (!known) break;
+      const float old00 = x.m00, old01 = x.m01;
+      const float old10 = x.m10, old11 = x.m11;
+      x.tx += old00 * tx + old01 * ty;
+      x.ty += old10 * tx + old11 * ty;
+      x.m00 = old00 * sx;
+      x.m01 = old01 * sy;
+      x.m10 = old10 * sx;
+      x.m11 = old11 * sy;
+      node = ConnectedPrimCore(stage, node, "inputs:in1");
+    }
+  }
+  x.identity = x.m00 == 1.0f && x.m01 == 0.0f && x.m10 == 0.0f &&
+               x.m11 == 1.0f && x.tx == 0.0f && x.ty == 0.0f;
   return x;
 }
 
@@ -2089,6 +2243,7 @@ void ResolveMeshMaterialCore(const lightusd::Stage &stage,
                              TextureCache &tc, Vec3 *base_color, int32_t *tex_id,
                              float *roughness, float *metallic,
                              int32_t *normal_tex_id, UvXform *uv_xform,
+                             std::array<UvXform, kRtTexUvLaneCount> *uv_xforms,
                              ScalarTex *rough_tex, ScalarTex *metal_tex,
                              Vec3 *emission, int32_t *emission_tex_id,
                              float *occlusion, ScalarTex *occ_tex,
@@ -2147,6 +2302,10 @@ void ResolveMeshMaterialCore(const lightusd::Stage &stage,
     ResolveScalarTextureCore(stage, surf, "inputs:roughness", tc, rough_tex);
   if (metal_tex)
     ResolveScalarTextureCore(stage, surf, "inputs:metallic", tc, metal_tex);
+  if (uv_xforms) {
+    if (rough_tex) (*uv_xforms)[kRtTexUvRoughness] = rough_tex->uv_xform;
+    if (metal_tex) (*uv_xforms)[kRtTexUvMetallic] = metal_tex->uv_xform;
+  }
 
   // Occlusion (AO) scalar + optional texture.
   if (const lightusd::Value *o = surf.GetPropertyValue("inputs:occlusion"))
@@ -2154,6 +2313,8 @@ void ResolveMeshMaterialCore(const lightusd::Stage &stage,
       if (occlusion) *occlusion = std::min(1.0f, std::max(0.0f, *f));
   if (occ_tex)
     ResolveScalarTextureCore(stage, surf, "inputs:occlusion", tc, occ_tex);
+  if (uv_xforms && occ_tex)
+    (*uv_xforms)[kRtTexUvOcclusion] = occ_tex->uv_xform;
 
   // Displacement: UsdPreviewSurface inputs:displacement offsets the surface along
   // its normal (scene units). A scalar constant and/or a channel-aware height
@@ -2166,6 +2327,8 @@ void ResolveMeshMaterialCore(const lightusd::Stage &stage,
   if (displacement_tex)
     ResolveScalarTextureCore(stage, surf, "inputs:displacement", tc,
                              displacement_tex);
+  if (uv_xforms && displacement_tex)
+    (*uv_xforms)[kRtTexUvDisplacement] = displacement_tex->uv_xform;
 
   // Transparency: UsdPreviewSurface inputs:opacity (scalar const, multiplied into
   // any displayOpacity) + optional channel-aware texture (commonly the diffuse
@@ -2178,6 +2341,8 @@ void ResolveMeshMaterialCore(const lightusd::Stage &stage,
         *opacity *= std::min(1.0f, std::max(0.0f, *f));
   if (opacity_tex)
     ResolveScalarTextureCore(stage, surf, "inputs:opacity", tc, opacity_tex);
+  if (uv_xforms && opacity_tex)
+    (*uv_xforms)[kRtTexUvOpacity] = opacity_tex->uv_xform;
   if (const lightusd::Value *ot =
           surf.GetPropertyValue("inputs:opacityThreshold"))
     if (const float *f = ot->as_float())
@@ -2199,6 +2364,12 @@ void ResolveMeshMaterialCore(const lightusd::Stage &stage,
   if (clearcoat_rough_tex)
     ResolveScalarTextureCore(stage, surf, "inputs:clearcoatRoughness", tc,
                              clearcoat_rough_tex);
+  if (uv_xforms) {
+    if (clearcoat_tex)
+      (*uv_xforms)[kRtTexUvCoatWeight] = clearcoat_tex->uv_xform;
+    if (clearcoat_rough_tex)
+      (*uv_xforms)[kRtTexUvCoatRoughness] = clearcoat_rough_tex->uv_xform;
+  }
 
   // Specular workflow: inputs:useSpecularWorkflow swaps the metallic F0 derivation
   // for an explicit inputs:specularColor (constant + optional color texture).
@@ -2223,6 +2394,8 @@ void ResolveMeshMaterialCore(const lightusd::Stage &stage,
       if(id>=0) {
         *specular_tex_id=id;
         if(specular_color)*specular_color=Vec3{1,1,1};
+        if (uv_xforms)
+          (*uv_xforms)[kRtTexUvSpecular] = ResolveUvXform(stage, texture);
         if(uv_xform && uv_xform->identity)*uv_xform=ResolveUvXform(stage,texture);
       }
     }
@@ -2240,6 +2413,8 @@ void ResolveMeshMaterialCore(const lightusd::Stage &stage,
       if(id>=0) {
         *emission_tex_id=id;
         if(emission)*emission=Vec3{1,1,1};
+        if (uv_xforms)
+          (*uv_xforms)[kRtTexUvEmissive] = ResolveUvXform(stage, texture);
         if(uv_xform && uv_xform->identity)*uv_xform=ResolveUvXform(stage,texture);
       }
     }
@@ -2261,6 +2436,8 @@ void ResolveMeshMaterialCore(const lightusd::Stage &stage,
     if(id>=0) {
       *tex_id=id;
       *base_color=Vec3{1,1,1};
+      if (uv_xforms)
+        (*uv_xforms)[kRtTexUvBase] = ResolveUvXform(stage, tex);
       if(uv_xform)*uv_xform=ResolveUvXform(stage,tex);
     }
   }
@@ -2290,6 +2467,8 @@ void ResolveMeshMaterialCore(const lightusd::Stage &stage,
             LoadTextureCached(tc, AnchorAssetCore(ntex, *ap), ws, wt, /*srgb=*/false, scale, bias);
         if (id >= 0) {
           *normal_tex_id = id;
+          if (uv_xforms)
+            (*uv_xforms)[kRtTexUvNormal] = ResolveUvXform(stage, ntex);
           if (uv_xform && uv_xform->identity)
             *uv_xform = ResolveUvXform(stage, ntex);
         }
@@ -2316,6 +2495,68 @@ void ApplyDisplayPrimvarsCore(const lightusd::UsdPrim &mesh,
   }
 }
 
+void ApplyConstantPrimvarDiffuse(const lightusd::Stage &stage,
+                                 const lightusd::UsdPrim &mesh,
+                                 const std::string &material_path, double time,
+                                 Vec3 *diffuse,
+                                 lightusd::tydra::LightRtOpenPBRParams *pbr) {
+  const auto material = stage.GetPrimAtPath(material_path);
+  const std::string surface = lightusd::ComputeTerminalSource(stage, material, {});
+  if (surface.empty()) return;
+  auto reader = stage.GetPrimAtPath(lightusd::Path(surface).prim_path());
+  std::string port = "inputs:diffuseColor";
+  lightusd::AttributeEval eval(&stage);
+  for (int depth = 0; depth < 16; ++depth) {
+    const std::string source = eval.GetConnectionPath(reader, port);
+    if (source.empty()) return;
+    const lightusd::Path path(source);
+    reader = stage.GetPrimAtPath(path.prim_path());
+    if (!reader.IsValid()) return;
+    port = path.property_name();
+    if (lightusd::IsShader(reader)) break;
+  }
+  const auto *id = reader.GetPropertyValue("info:id");
+  if (!id || !id->as_token() || *id->as_token() != "UsdPrimvarReader_float3" ||
+      port != "outputs:result") return;
+
+  Vec3 color{0.0f, 0.0f, 0.0f};
+  lightusd::Value fallback;
+  if (lightusd::ResolveShaderPortValue(stage, reader, "inputs:fallback", &fallback, time))
+    ReadVec3Value(fallback, &color);
+  const std::string name = lightusd::GetPrimvarReaderVarname(stage, reader);
+  if (!name.empty()) {
+    const std::string attribute_name = "primvars:" + name;
+    lightusd::EvalOptions options;
+    options.time = std::isfinite(time) ? lightusd::TimeQuery::Numeric(time)
+                                       : lightusd::TimeQuery::Default();
+    options.follow_connections = false;
+    for (auto owner = mesh; owner.IsValid(); owner = owner.GetParent()) {
+      if (!owner.HasAuthoredProperty(attribute_name)) continue;
+      lightusd::tydra::MeshFloatAttribute attr;
+      if (lightusd::tydra::ReadMeshFloatAttribute(
+              owner, attribute_name, options, 3, 0, 0, &attr)) {
+        // Varying data belongs in the geometry stream.
+        if (attr.interpolation != "constant") return;
+        size_t index = 0;
+        if (attr.TupleIndex(0, 0, 0, &index))
+          color = {attr.values[index * 3], attr.values[index * 3 + 1],
+                   attr.values[index * 3 + 2]};
+      } else {
+        const auto value = eval.EvalWith(owner, attribute_name, options);
+        const auto *tuple = value.success ? value.value.as_float3() : nullptr;
+        if (tuple) color = {tuple[0], tuple[1], tuple[2]};
+      }
+      break;
+    }
+  }
+  *diffuse = color;
+  if (pbr) {
+    pbr->baseColor[0] = color.x;
+    pbr->baseColor[1] = color.y;
+    pbr->baseColor[2] = color.z;
+  }
+}
+
 void AssignResolvedToJob(const ResolvedMat &r, MeshJobCore *job) {
   if (!job) return;
   job->uv_primvar = r.uv_primvar;
@@ -2323,11 +2564,13 @@ void AssignResolvedToJob(const ResolvedMat &r, MeshJobCore *job) {
   job->uv_set_bits = r.uv_set_bits;
   job->base_color = r.base_color;
   job->tex_id = r.tex_id;
+  job->tex_id_is_coat_color_fallback = r.tex_id_is_coat_color_fallback;
   job->roughness = r.roughness;
   job->metallic = r.metallic;
   job->normal_tex_id = r.normal_tex_id;
   job->coat_normal_tex_id = r.coat_normal_tex_id;
   job->uv_xform = r.uv_xform;
+  job->uv_xforms = r.uv_xforms;
   job->rough_tex = r.rough_tex;
   job->metal_tex = r.metal_tex;
   job->emission = r.emission;
@@ -2350,7 +2593,9 @@ void AssignResolvedToJob(const ResolvedMat &r, MeshJobCore *job) {
   job->displacement = r.displacement;
   job->displacement_tex = r.displacement_tex;
   job->has_openpbr = r.has_openpbr;
+  job->is_preview_surface = r.is_preview_surface;
   job->openpbr = r.openpbr;
+  job->material_path = r.material_path;
   job->materialx_graph_json = r.materialx_graph_json;
 }
 
@@ -2361,11 +2606,13 @@ ResolvedMat CaptureResolvedFromJob(const MeshJobCore &job) {
   r.uv_set_bits = job.uv_set_bits;
   r.base_color = job.base_color;
   r.tex_id = job.tex_id;
+  r.tex_id_is_coat_color_fallback = job.tex_id_is_coat_color_fallback;
   r.roughness = job.roughness;
   r.metallic = job.metallic;
   r.normal_tex_id = job.normal_tex_id;
   r.coat_normal_tex_id = job.coat_normal_tex_id;
   r.uv_xform = job.uv_xform;
+  r.uv_xforms = job.uv_xforms;
   r.rough_tex = job.rough_tex;
   r.metal_tex = job.metal_tex;
   r.emission = job.emission;
@@ -2388,7 +2635,9 @@ ResolvedMat CaptureResolvedFromJob(const MeshJobCore &job) {
   r.displacement = job.displacement;
   r.displacement_tex = job.displacement_tex;
   r.has_openpbr = job.has_openpbr;
+  r.is_preview_surface = job.is_preview_surface;
   r.openpbr = job.openpbr;
+  r.material_path = job.material_path;
   r.materialx_graph_json = job.materialx_graph_json;
   return r;
 }
@@ -2436,6 +2685,7 @@ TriMat TriMatFromResolved(const ResolvedMat &r) {
   m.specular_tex_id = r.specular_tex_id;
   m.ior = r.ior;
   m.use_specular_workflow = r.use_specular_workflow;
+  m.is_preview_surface = r.is_preview_surface ? 1 : 0;
   return m;
 }
 
@@ -2497,14 +2747,14 @@ bool LoadRenderTexture(const lightusd::tydra::RenderScene &scene,
   // disagreeing with the legacy resolver, which honors the attribute.
   bool effective_srgb = srgb;
   std::string source_space = tex.source_color_space;
-  if (source_space.empty() || source_space == "auto") {
-    source_space = srgb ? "srgb_rec709_scene" : "raw";
-  }
+  const bool infer_srgb = source_space.empty() || source_space == "auto";
   lightusd::color::ColorSpaceDesc source_desc;
   lightusd::color::ColorSpaceDesc display_desc;
   lightusd::color::ColorTransform color_transform;
   const lightusd::color::ColorTransform *color_transform_ptr = nullptr;
-  if (tex.color_transform_valid &&
+  if (infer_srgb) {
+    // The decoder can inspect the source before expanding grayscale channels.
+  } else if (tex.color_transform_valid &&
       lightusd::color::GetBuiltinColorSpace("lin_rec709_scene", &display_desc)) {
     source_desc.name = source_space;
     source_desc.gamma = tex.source_gamma;
@@ -2540,7 +2790,7 @@ bool LoadRenderTexture(const lightusd::tydra::RenderScene &scene,
   const int32_t id =
       LoadTextureCached(tc, asset, ToTusdrWrap(tex.wrap_s),
                         ToTusdrWrap(tex.wrap_t), effective_srgb, scale, bias,
-                        color_transform_ptr);
+                        color_transform_ptr, infer_srgb);
   if (id < 0) return false;
   *out = id;
   return true;
@@ -2585,6 +2835,161 @@ void ApplyRenderTextureUvXform(const lightusd::Stage &stage,
   *out = ResolveUvXform(stage, tex);
 }
 
+void ComposeUvXform(UvXform *out, float scale_u, float scale_v,
+                    float offset_u, float offset_v) {
+  if (!out) return;
+  const float m00 = out->m00, m01 = out->m01;
+  const float m10 = out->m10, m11 = out->m11;
+  const float tx = out->tx, ty = out->ty;
+  out->m00 = scale_u * m00;
+  out->m01 = scale_u * m01;
+  out->m10 = scale_v * m10;
+  out->m11 = scale_v * m11;
+  out->tx = scale_u * tx + offset_u;
+  out->ty = scale_v * ty + offset_v;
+  out->identity = out->m00 == 1.0f && out->m01 == 0.0f &&
+                   out->m10 == 0.0f && out->m11 == 1.0f &&
+                   out->tx == 0.0f && out->ty == 0.0f;
+}
+
+void ApplyMaterialXGraphUvXforms(
+    const lightusd::tydra::OpenPBRSurfaceShader &shader,
+    const lightusd::tydra::RenderScene &scene,
+    const std::string &material_path,
+    std::array<UvXform, kRtTexUvLaneCount> *uv_xforms) {
+  if (!uv_xforms || shader.nodegraph_json.empty()) return;
+  lusdview::DrawMaterialCPU material;
+  material.materialXNodeGraphJson = shader.nodegraph_json;
+  std::string error;
+  if (!lusdview::CompileMaterialXGraphRuntime(&material, &error)) return;
+
+  struct TextureLane {
+    int32_t texture_id;
+    uint32_t lane;
+  };
+  std::vector<TextureLane> lanes;
+  const auto add = [&](const lightusd::tydra::ShaderParam &input,
+                       uint32_t lane) {
+    if (input.texture_id >= 0 && lane < kRtTexUvLaneCount)
+      lanes.push_back({input.texture_id, lane});
+  };
+  add(shader.base_color, kRtTexUvBase);
+  if (shader.base_color.texture_id < 0)
+    add(shader.coat_color, kRtTexUvBase);
+  add(shader.specular_color, kRtTexUvSpecular);
+  add(shader.normal, kRtTexUvNormal);
+  add(shader.coat_normal, kRtTexUvCoatNormal);
+  add(shader.displacement, kRtTexUvDisplacement);
+  add(shader.is_standard_surface ? shader.specular_roughness
+                                 : shader.base_roughness,
+      kRtTexUvRoughness);
+  add(shader.base_metalness, kRtTexUvMetallic);
+  add(shader.emission_color, kRtTexUvEmissive);
+  add(shader.opacity, kRtTexUvOpacity);
+  add(shader.coat_weight, kRtTexUvCoatWeight);
+  add(shader.coat_roughness, kRtTexUvCoatRoughness);
+  if (lanes.empty()) return;
+
+  const auto normalize = [](std::string path) {
+    std::replace(path.begin(), path.end(), '\\', '/');
+    while (path.compare(0, 2, "./") == 0) path.erase(0, 2);
+    return path;
+  };
+  const auto basename = [](const std::string &path) {
+    const size_t slash = path.find_last_of('/');
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+  };
+  const auto belongs_to_material = [&](const lightusd::tydra::RenderTexture &tex) {
+    if (material_path.empty() || tex.prim_path.empty()) return false;
+    return tex.prim_path.compare(0, material_path.size(), material_path) == 0 &&
+           tex.prim_path.size() > material_path.size() &&
+           tex.prim_path[material_path.size()] == '/';
+  };
+  for (const lusdview::MaterialXGraphNodeCPU &node :
+       material.materialXGraph.nodes) {
+    if ((node.op != lusdview::MaterialXGraphOpCPU::Image &&
+         node.op != lusdview::MaterialXGraphOpCPU::TiledImage) ||
+        node.imagePath.empty()) continue;
+    const std::string wanted = normalize(node.imagePath);
+    std::vector<size_t> matches;
+    // Resolve the image among this material's texture records first. A single
+    // image node can have multiple RenderTexture records when several shader
+    // inputs connect to it; all of those records need the same graph UV map.
+    // Matching only by asset path across the whole scene can also confuse
+    // different materials that reuse a filename with different transforms.
+    std::vector<size_t> candidates;
+    for (size_t texture_id = 0; texture_id < scene.textures.size();
+         ++texture_id) {
+      if (belongs_to_material(scene.textures[texture_id]))
+        candidates.push_back(texture_id);
+    }
+    if (candidates.empty()) {
+      candidates.resize(scene.textures.size());
+      for (size_t i = 0; i < candidates.size(); ++i) candidates[i] = i;
+    }
+    for (size_t texture_id : candidates) {
+      if (scene.textures[texture_id].name == node.name)
+        matches.push_back(texture_id);
+    }
+    if (matches.empty()) {
+      for (size_t texture_id = 0; texture_id < scene.textures.size();
+           ++texture_id) {
+        if (!candidates.empty() &&
+            std::find(candidates.begin(), candidates.end(), texture_id) ==
+                candidates.end()) continue;
+        const auto &texture = scene.textures[texture_id];
+        const std::string asset = normalize(texture.asset_path);
+        if (!asset.empty() && asset == wanted) matches.push_back(texture_id);
+      }
+    }
+    if (matches.empty()) {
+      for (size_t texture_id = 0; texture_id < scene.textures.size();
+           ++texture_id) {
+        if (!candidates.empty() &&
+            std::find(candidates.begin(), candidates.end(), texture_id) ==
+                candidates.end()) continue;
+        const auto &texture = scene.textures[texture_id];
+        const std::string asset = normalize(texture.asset_path);
+        if (!asset.empty() &&
+            ((asset.size() > wanted.size() &&
+              asset.compare(asset.size() - wanted.size(), wanted.size(),
+                            wanted) == 0) ||
+             (wanted.size() > asset.size() &&
+              wanted.compare(wanted.size() - asset.size(), asset.size(),
+                             asset) == 0)))
+          matches.push_back(texture_id);
+      }
+    }
+    if (matches.empty()) {
+      matches.clear();
+      const std::string file = basename(wanted);
+      std::set<std::string> asset_paths;
+      for (size_t texture_id = 0; texture_id < scene.textures.size();
+           ++texture_id) {
+        if (!candidates.empty() &&
+            std::find(candidates.begin(), candidates.end(), texture_id) ==
+                candidates.end()) continue;
+        const std::string asset = normalize(scene.textures[texture_id].asset_path);
+        if (basename(asset) == file) {
+          matches.push_back(texture_id);
+          asset_paths.insert(asset);
+        }
+      }
+      // Basename matching is safe only if it names one logical file. Keep all
+      // repeated records of that file so shared graph outputs update every
+      // shader lane that points at the node.
+      if (asset_paths.size() > 1) matches.clear();
+    }
+    for (size_t texture_id : matches) {
+      for (const TextureLane &entry : lanes) {
+        if (entry.texture_id != static_cast<int32_t>(texture_id)) continue;
+        ComposeUvXform(&(*uv_xforms)[entry.lane], node.uvScale[0],
+                       node.uvScale[1], node.uvOffset[0], node.uvOffset[1]);
+      }
+    }
+  }
+}
+
 void ApplyLightRtOpenPBRParamsToJob(
     const lightusd::tydra::LightRtOpenPBRParams &p,
     MeshJobCore *job) {
@@ -2611,6 +3016,7 @@ bool ResolveMeshMaterialTydraCore(const lightusd::Stage &stage,
   if (!job) return false;
   if (degraded) *degraded = false;
   MeshJobCore resolved = *job;
+  resolved.tex_id_is_coat_color_fallback = false;
   ApplyDisplayPrimvarsCore(mesh, &resolved);
 
   const std::string bindPath = binding_override.empty()
@@ -2642,6 +3048,7 @@ bool ResolveMeshMaterialTydraCore(const lightusd::Stage &stage,
   // PreviewSurface: the shared converter preserves conventional authored PBR
   // constants/textures around the unsupported node. Consume it here instead of
   // discarding those values and switching to the hand-rolled legacy resolver.
+  resolved.material_path = bindPath;
   if (degraded) *degraded = rm.default_fallback;
   for (const auto &diagnostic : rm.diagnostics) {
     using Kind = lightusd::tydra::MaterialDiagnosticKind;
@@ -2678,6 +3085,7 @@ bool ResolveMeshMaterialTydraCore(const lightusd::Stage &stage,
   if (rm.shader_type == CoreMat::ShaderType::PreviewSurface &&
       rm.preview_surface) {
     const auto &s = *rm.preview_surface;
+    resolved.is_preview_surface = true;
     lightusd::tydra::LightRtOpenPBRParams p;
     if (lightusd::tydra::BuildLightRtOpenPBRParams(rm, &p)) {
       ApplyLightRtOpenPBRParamsToJob(p, &resolved);
@@ -2692,7 +3100,7 @@ bool ResolveMeshMaterialTydraCore(const lightusd::Stage &stage,
                           nullptr, nullptr, &resolved.tex_id)) {
       resolved.base_color = Vec3{1.0f, 1.0f, 1.0f};
       ApplyRenderTextureUvXform(stage, scratch, s.diffuse_color.texture_id,
-                                false, &resolved.uv_xform);
+                                false, &resolved.uv_xforms[kRtTexUvBase]);
       // Which UV set the base-color texture reads (its UsdPrimvarReader
       // varname). Drives the mesh's `st` selection so a texture bound to a
       // secondary set (`uvSet1`) samples that set, not the primary.
@@ -2706,8 +3114,9 @@ bool ResolveMeshMaterialTydraCore(const lightusd::Stage &stage,
       // A connected color replaces the shader input's fallback; multiplying
       // the texture by that fallback (usually black) erased CPU emission.
       resolved.emission=Vec3{1,1,1};
+      ApplyRenderTextureUvXform(stage, scratch, s.emissive_color.texture_id,
+                                false, &resolved.uv_xforms[kRtTexUvEmissive]);
       if(resolved.tex_id<0) {
-        ApplyRenderTextureUvXform(stage,scratch,s.emissive_color.texture_id,false,&resolved.uv_xform);
         resolved.uv_primvar=scratch.textures[size_t(s.emissive_color.texture_id)].uv_primvar;
       }
     }
@@ -2717,20 +3126,41 @@ bool ResolveMeshMaterialTydraCore(const lightusd::Stage &stage,
                       &normal_scale, &normal_bias,
                       &resolved.normal_tex_id);
     ApplyRenderTextureUvXform(stage, scratch, s.normal.texture_id,
-                              true, &resolved.uv_xform);
+                              false, &resolved.uv_xforms[kRtTexUvNormal]);
     if (LoadRenderTexture(scratch, s.specular_color.texture_id, tc, true,
                           nullptr, nullptr, &resolved.specular_tex_id))
       resolved.specular_color=Vec3{1,1,1};
-    LoadRenderScalarTexture(scratch, s.roughness, tc, false, &resolved.rough_tex);
-    LoadRenderScalarTexture(scratch, s.metallic, tc, false, &resolved.metal_tex);
-    LoadRenderScalarTexture(scratch, s.occlusion, tc, false, &resolved.occ_tex);
-    LoadRenderScalarTexture(scratch, s.opacity, tc, false, &resolved.opacity_tex);
-    LoadRenderScalarTexture(scratch, s.clearcoat, tc, false,
+    ApplyRenderTextureUvXform(stage, scratch, s.specular_color.texture_id,
+                              false, &resolved.uv_xforms[kRtTexUvSpecular]);
+    // UsdPreviewSurface's connected scalar inputs still sample a UsdUVTexture
+    // according to that texture's sourceColorSpace. The default "auto" is
+    // image-based in Storm (RGB/RGBA byte images decode as sRGB), even when a
+    // scalar channel is selected. Keep that as the fallback here; an authored
+    // sourceColorSpace="raw" is carried on RenderTexture and overrides it.
+    LoadRenderScalarTexture(scratch, s.roughness, tc, true, &resolved.rough_tex);
+    LoadRenderScalarTexture(scratch, s.metallic, tc, true, &resolved.metal_tex);
+    LoadRenderScalarTexture(scratch, s.occlusion, tc, true, &resolved.occ_tex);
+    LoadRenderScalarTexture(scratch, s.opacity, tc, true, &resolved.opacity_tex);
+    LoadRenderScalarTexture(scratch, s.clearcoat, tc, true,
                             &resolved.clearcoat_tex);
-    LoadRenderScalarTexture(scratch, s.clearcoat_roughness, tc, false,
+    LoadRenderScalarTexture(scratch, s.clearcoat_roughness, tc, true,
                             &resolved.clearcoat_rough_tex);
-    LoadRenderScalarTexture(scratch, s.displacement, tc, false,
+    LoadRenderScalarTexture(scratch, s.displacement, tc, true,
                             &resolved.displacement_tex);
+    ApplyRenderTextureUvXform(stage, scratch, s.roughness.texture_id, false,
+                              &resolved.uv_xforms[kRtTexUvRoughness]);
+    ApplyRenderTextureUvXform(stage, scratch, s.metallic.texture_id, false,
+                              &resolved.uv_xforms[kRtTexUvMetallic]);
+    ApplyRenderTextureUvXform(stage, scratch, s.occlusion.texture_id, false,
+                              &resolved.uv_xforms[kRtTexUvOcclusion]);
+    ApplyRenderTextureUvXform(stage, scratch, s.opacity.texture_id, false,
+                              &resolved.uv_xforms[kRtTexUvOpacity]);
+    ApplyRenderTextureUvXform(stage, scratch, s.clearcoat.texture_id, false,
+                              &resolved.uv_xforms[kRtTexUvCoatWeight]);
+    ApplyRenderTextureUvXform(stage, scratch, s.clearcoat_roughness.texture_id,
+                              false, &resolved.uv_xforms[kRtTexUvCoatRoughness]);
+    ApplyRenderTextureUvXform(stage, scratch, s.displacement.texture_id, false,
+                              &resolved.uv_xforms[kRtTexUvDisplacement]);
     note_uv_set(kRtTexUvBase, s.diffuse_color.texture_id);
     note_uv_set(kRtTexUvSpecular, s.specular_color.texture_id);
     note_uv_set(kRtTexUvNormal, s.normal.texture_id);
@@ -2744,6 +3174,8 @@ bool ResolveMeshMaterialTydraCore(const lightusd::Stage &stage,
     note_uv_set(kRtTexUvCoatRoughness, s.clearcoat_roughness.texture_id);
   } else if (rm.shader_type == CoreMat::ShaderType::OpenPBR && rm.openpbr) {
     const auto &s = *rm.openpbr;
+    const auto &roughness_input =
+        s.is_standard_surface ? s.specular_roughness : s.base_roughness;
     resolved.materialx_graph_json = s.nodegraph_json;
     lightusd::tydra::LightRtOpenPBRParams p;
     if (lightusd::tydra::BuildLightRtOpenPBRParams(rm, &p)) {
@@ -2756,7 +3188,15 @@ bool ResolveMeshMaterialTydraCore(const lightusd::Stage &stage,
                           &resolved.tex_id)) {
       resolved.base_color = Vec3{1.0f, 1.0f, 1.0f};
       ApplyRenderTextureUvXform(stage, scratch, s.base_color.texture_id,
-                                false, &resolved.uv_xform);
+                                false, &resolved.uv_xforms[kRtTexUvBase]);
+    } else if (LoadRenderTexture(scratch, s.coat_color.texture_id, tc, true,
+                                 nullptr, nullptr, &resolved.tex_id)) {
+      // Keep the texture available to the raster fallback. The CPU evaluator
+      // routes this legacy texture slot to the OpenPBR coat-color lobe below.
+      resolved.base_color = Vec3{1.0f, 1.0f, 1.0f};
+      resolved.tex_id_is_coat_color_fallback = true;
+      ApplyRenderTextureUvXform(stage, scratch, s.coat_color.texture_id,
+                                false, &resolved.uv_xforms[kRtTexUvBase]);
     }
     LoadRenderTexture(scratch, s.emission_color.texture_id, tc, true,
                       nullptr, nullptr,
@@ -2770,8 +3210,10 @@ bool ResolveMeshMaterialTydraCore(const lightusd::Stage &stage,
                       &normal_scale, &normal_bias,
                       &resolved.coat_normal_tex_id);
     ApplyRenderTextureUvXform(stage, scratch, s.normal.texture_id,
-                              true, &resolved.uv_xform);
-    LoadRenderScalarTexture(scratch, s.base_roughness, tc, false,
+                              false, &resolved.uv_xforms[kRtTexUvNormal]);
+    ApplyRenderTextureUvXform(stage, scratch, s.coat_normal.texture_id,
+                              false, &resolved.uv_xforms[kRtTexUvCoatNormal]);
+    LoadRenderScalarTexture(scratch, roughness_input, tc, false,
                             &resolved.rough_tex);
     LoadRenderScalarTexture(scratch, s.base_metalness, tc, false,
                             &resolved.metal_tex);
@@ -2781,15 +3223,32 @@ bool ResolveMeshMaterialTydraCore(const lightusd::Stage &stage,
                             &resolved.clearcoat_tex);
     LoadRenderScalarTexture(scratch, s.coat_roughness, tc, false,
                             &resolved.clearcoat_rough_tex);
+    LoadRenderTexture(scratch, s.specular_color.texture_id, tc, true,
+                      nullptr, nullptr, &resolved.specular_tex_id);
+    ApplyRenderTextureUvXform(stage, scratch, s.emission_color.texture_id,
+                              false, &resolved.uv_xforms[kRtTexUvEmissive]);
+    ApplyRenderTextureUvXform(stage, scratch, roughness_input.texture_id,
+                              false, &resolved.uv_xforms[kRtTexUvRoughness]);
+    ApplyRenderTextureUvXform(stage, scratch, s.base_metalness.texture_id,
+                              false, &resolved.uv_xforms[kRtTexUvMetallic]);
+    ApplyRenderTextureUvXform(stage, scratch, s.opacity.texture_id, false,
+                              &resolved.uv_xforms[kRtTexUvOpacity]);
+    ApplyRenderTextureUvXform(stage, scratch, s.coat_weight.texture_id, false,
+                              &resolved.uv_xforms[kRtTexUvCoatWeight]);
+    ApplyRenderTextureUvXform(stage, scratch, s.coat_roughness.texture_id,
+                              false, &resolved.uv_xforms[kRtTexUvCoatRoughness]);
     note_uv_set(kRtTexUvBase, s.base_color.texture_id);
+    if (s.base_color.texture_id < 0)
+      note_uv_set(kRtTexUvBase, s.coat_color.texture_id);
     note_uv_set(kRtTexUvNormal, s.normal.texture_id);
     note_uv_set(kRtTexUvCoatNormal, s.coat_normal.texture_id);
-    note_uv_set(kRtTexUvRoughness, s.base_roughness.texture_id);
+    note_uv_set(kRtTexUvRoughness, roughness_input.texture_id);
     note_uv_set(kRtTexUvMetallic, s.base_metalness.texture_id);
     note_uv_set(kRtTexUvEmissive, s.emission_color.texture_id);
     note_uv_set(kRtTexUvOpacity, s.opacity.texture_id);
     note_uv_set(kRtTexUvCoatWeight, s.coat_weight.texture_id);
     note_uv_set(kRtTexUvCoatRoughness, s.coat_roughness.texture_id);
+    ApplyMaterialXGraphUvXforms(s, scratch, bindPath, &resolved.uv_xforms);
   }
 
   // Data-only materials (notably opacity-only diagnostics) still choose the
@@ -2813,7 +3272,6 @@ bool ResolveMeshMaterialTydraCore(const lightusd::Stage &stage,
   resolved.base_color = to_display(resolved.base_color);
   resolved.emission = to_display(resolved.emission);
   resolved.specular_color = to_display(resolved.specular_color);
-
   *job = resolved;
   return true;
 }
@@ -2967,6 +3425,13 @@ void ResolveMeshMaterialCached(
   job->back_material.reset();
   const std::string key =
       lightusd::GetInheritedBoundMaterialPath(stage, mesh.GetPath().str());
+  job->fallback_material = FallbackMaterial::None;
+  if (key.empty()) {
+    const bool has_display_color =
+        mesh_in.GetPropertyValueOrEarliestTimeSample("primvars:displayColor") != nullptr;
+    job->fallback_material = has_display_color ? FallbackMaterial::DisplayColor
+                                               : FallbackMaterial::DefaultColor;
+  }
   bool front_cached = false;
   if (!key.empty()) {
     auto it = cache.find(key);
@@ -2979,7 +3444,8 @@ void ResolveMeshMaterialCached(
   auto resolve_legacy = [&]() {
     ResolveMeshMaterialCore(
         stage, mesh, tc, &job->base_color, &job->tex_id, &job->roughness,
-        &job->metallic, &job->normal_tex_id, &job->uv_xform, &job->rough_tex,
+        &job->metallic, &job->normal_tex_id, &job->uv_xform,
+        &job->uv_xforms, &job->rough_tex,
         &job->metal_tex, &job->emission, &job->emission_tex_id, &job->occlusion,
         &job->occ_tex, &job->opacity, &job->opacity_tex,
         &job->opacity_threshold, &job->clearcoat, &job->clearcoat_roughness,
@@ -3004,11 +3470,6 @@ void ResolveMeshMaterialCached(
       const auto texture = ConnectedPrimCore(stage, surface, input.first);
       const std::string uv = ResolveUvPrimvarCore(stage, texture);
       if (uv.empty()) continue;
-      if (job->uv_primvar.empty()) {
-        job->uv_primvar = uv;
-        if (job->uv_xform.identity)
-          job->uv_xform = ResolveUvXform(stage, texture);
-      }
       const uint32_t lane =
           std::strcmp(input.first, "inputs:diffuseColor") == 0 ? kRtTexUvBase
           : std::strcmp(input.first, "inputs:emissiveColor") == 0 ? kRtTexUvEmissive
@@ -3016,6 +3477,12 @@ void ResolveMeshMaterialCached(
           : std::strcmp(input.first, "inputs:opacity") == 0 ? kRtTexUvOpacity
           : std::strcmp(input.first, "inputs:roughness") == 0 ? kRtTexUvRoughness
           : kRtTexUvMetallic;
+      job->uv_xforms[lane] = ResolveUvXform(stage, texture);
+      if (job->uv_primvar.empty()) {
+        job->uv_primvar = uv;
+        if (job->uv_xform.identity)
+          job->uv_xform = ResolveUvXform(stage, texture);
+      }
       lane_uvs.push_back({lane, uv});
     }
     for (const LaneUv &entry : lane_uvs) {
@@ -3065,6 +3532,12 @@ void ResolveMeshMaterialCached(
     job->opacity_presence = ResolveOpacityPresenceCore(stage, key);
     cache.emplace(key, CaptureResolvedFromJob(*job));
   }
+  const double time = tc.options ? tc.options->timecode
+                                  : std::numeric_limits<double>::quiet_NaN();
+  if (job->is_preview_surface && !key.empty()) {
+    ApplyConstantPrimvarDiffuse(stage, mesh_in, key, time, &job->base_color,
+                                job->has_openpbr ? &job->openpbr : nullptr);
+  }
 
   // Back-face purpose is exact: if absent, the integrator uses the front
   // material. Resolve it through the shared converter even when the selected
@@ -3078,25 +3551,30 @@ void ResolveMeshMaterialCached(
   auto back_it = cache.find(back_key);
   if (back_it != cache.end()) {
     job->back_material = std::make_shared<ResolvedMat>(back_it->second);
-    return;
-  }
-  MeshJobCore back_job = input_job;
-  back_job.back_material.reset();
-  std::string back_err;
-  bool back_degraded = false;
-  if (!ResolveMeshMaterialTydraCore(stage, mesh, tc, &back_job, &back_err,
-                                    &back_degraded, back_key)) {
-    if (!back_err.empty()) {
-      std::cerr << "materialResolver back-face failed for " << back_key
-                << ": " << back_err << "; using front material.\n";
+  } else {
+    MeshJobCore back_job = input_job;
+    back_job.back_material.reset();
+    std::string back_err;
+    bool back_degraded = false;
+    if (!ResolveMeshMaterialTydraCore(stage, mesh, tc, &back_job, &back_err,
+                                      &back_degraded, back_key)) {
+      if (!back_err.empty()) {
+        std::cerr << "materialResolver back-face failed for " << back_key
+                  << ": " << back_err << "; using front material.\n";
+      }
+      return;
     }
-    return;
+    if (back_degraded && tc.degraded_materials) (*tc.degraded_materials)++;
+    back_job.opacity_presence = ResolveOpacityPresenceCore(stage, back_key);
+    ResolvedMat back = CaptureResolvedFromJob(back_job);
+    cache.emplace(back_key, back);
+    job->back_material = std::make_shared<ResolvedMat>(std::move(back));
   }
-  if (back_degraded && tc.degraded_materials) (*tc.degraded_materials)++;
-  back_job.opacity_presence = ResolveOpacityPresenceCore(stage, back_key);
-  ResolvedMat back = CaptureResolvedFromJob(back_job);
-  cache.emplace(back_key, back);
-  job->back_material = std::make_shared<ResolvedMat>(std::move(back));
+  auto &back = *job->back_material;
+  if (back.is_preview_surface) {
+    ApplyConstantPrimvarDiffuse(stage, mesh_in, back_key, time, &back.base_color,
+                                back.has_openpbr ? &back.openpbr : nullptr);
+  }
 }
 
 // Split each job whose mesh has material-bound face GeomSubsets into one job
@@ -3229,8 +3707,8 @@ bool PrimHasAnimatedXform(const lightusd::UsdPrim &prim) {
 
 // True if a renderable prim's authored per-frame data is time-sampled. Points/
 // topology affect the BVH directly; authored normals affect the parallel
-// smooth-shading buffer, which is rebuilt alongside geometry when `-smooth` is
-// active.
+// smooth-shading buffer, which is rebuilt alongside geometry when smooth
+// shading is active.
 bool GeometryPrimHasAnimatedData(const lightusd::UsdPrim &prim) {
   const std::string &type = prim.GetTypeName();
   if (lightusd::tydra::IsAnalyticGeomTypeName(type)) {
@@ -3313,6 +3791,22 @@ bool SceneGeometryAnimated(const lightusd::Stage &stage,
   return false;
 }
 
+// Only an authored purpose overrides the inherited value. Schema fallback
+// "default" must not erase an ancestor's authored purpose.
+static lusdr::Purpose LocalPurposeCore(const lightusd::UsdPrim &prim,
+                                       lusdr::Purpose inherited) {
+  const lightusd::PrimSpec *spec = prim.GetPrimSpec();
+  const lightusd::Value *value = spec ? spec->property_value("purpose") : nullptr;
+  if (!value) return inherited;
+  const auto token = value->as_token();
+  if (!token) return inherited;
+  if (*token == "default") return lusdr::Purpose::Default;
+  if (*token == "render") return lusdr::Purpose::Render;
+  if (*token == "proxy") return lusdr::Purpose::Proxy;
+  if (*token == "guide") return lusdr::Purpose::Guide;
+  return lusdr::Purpose::Other;
+}
+
 // Serial walk: resolve parent-dependent world matrices (at `time`) + purpose and
 // flatten Mesh prims into jobs. `mask` (if non-empty) restricts emission to
 // meshes at/under those prim paths (usdrecord --mask); the full tree is still
@@ -3386,7 +3880,8 @@ static void CollectPreviewImplCore(const lightusd::Stage &stage,
                                    std::vector<MeshJobCore> *jobs,
                                    const RtInstanceSink *sink, size_t *emitted,
                                    bool expand_instancers, size_t max_jobs) {
-  if (!prim.IsActive()) return;  // inactive prim + its subtree are pruned
+  if (!prim.IsActive() || prim.GetSpecifier() == lightusd::PrimSpecifier::Class)
+    return;
   // visibility="invisible" prunes the prim and its subtree, exactly like the
   // legacy path (BuildLegacyPurposeVisibility) and per UsdGeomImageable. It
   // used to be ignored here, so invisible prims rendered.
@@ -3403,19 +3898,7 @@ static void CollectPreviewImplCore(const lightusd::Stage &stage,
   const bool reset = lightusd::tydra::HasResetXformStack(prim);
   const matrix4d world = reset ? local : (local * parent_world);
 
-  lusdr::Purpose purpose = inherited_purpose;
-  if (const lightusd::Value *pv = prim.GetPropertyValue("purpose")) {
-    if (auto t = pv->as_token()) {
-      if (*t == "render") {
-        purpose = lusdr::Purpose::Render;
-      } else if (*t == "proxy") {
-        purpose = lusdr::Purpose::Proxy;
-      } else if (*t == "guide") {
-        purpose = lusdr::Purpose::Guide;
-      }
-      // "default"/unknown: keep the inherited purpose.
-    }
-  }
+  lusdr::Purpose purpose = LocalPurposeCore(prim, inherited_purpose);
 
   // Nested instancing: a prototype subtree may itself contain a PointInstancer or a
   // scenegraph (instanceable) instance. That geometry is NOT baked into this
@@ -5057,14 +5540,7 @@ void CollectCurvesCoreRec(const lightusd::UsdPrim &prim,
   const matrix4d local = Mat4FromArray(dmat);
   const bool reset = lightusd::tydra::HasResetXformStack(prim);
   const matrix4d world = reset ? local : (local * parent_world);
-  lusdr::Purpose purpose = inherited_purpose;
-  if (const lightusd::Value *pv = prim.GetPropertyValue("purpose")) {
-    if (auto t = pv->as_token()) {
-      if (*t == "render") purpose = lusdr::Purpose::Render;
-      else if (*t == "proxy") purpose = lusdr::Purpose::Proxy;
-      else if (*t == "guide") purpose = lusdr::Purpose::Guide;
-    }
-  }
+  lusdr::Purpose purpose = LocalPurposeCore(prim, inherited_purpose);
   // Nested instancers under a prototype are NOT baked into its curve BLAS -- their
   // (curve) instancing is flattened separately, like the mesh path (else the nested
   // instancer's scatter collapses to a single curve copy). No-op for plain curve
@@ -5264,7 +5740,8 @@ void CollectSceneSplit(const lightusd::Stage &stage,
                        std::vector<CurveJobCore> *curve_jobs,
                        CurveProtoCollect *curve_inst, RTPreviewStats *stats,
                        const std::unordered_set<std::string> *proto_holders) {
-  if (!prim.IsActive()) return;  // inactive prim + its subtree are pruned
+  if (!prim.IsActive() || prim.GetSpecifier() == lightusd::PrimSpecifier::Class)
+    return;
   // visibility="invisible" prunes the prim and its subtree (parity with the
   // legacy path and UsdGeomImageable).
   if (const lightusd::Value *vv = prim.GetPropertyValue("visibility")) {
@@ -5278,14 +5755,7 @@ void CollectSceneSplit(const lightusd::Stage &stage,
   const bool reset = lightusd::tydra::HasResetXformStack(prim);
   const matrix4d world = reset ? local : (local * parent_world);
 
-  lusdr::Purpose purpose = inherited_purpose;
-  if (const lightusd::Value *pv = prim.GetPropertyValue("purpose")) {
-    if (auto t = pv->as_token()) {
-      if (*t == "render") purpose = lusdr::Purpose::Render;
-      else if (*t == "proxy") purpose = lusdr::Purpose::Proxy;
-      else if (*t == "guide") purpose = lusdr::Purpose::Guide;
-    }
-  }
+  lusdr::Purpose purpose = LocalPurposeCore(prim, inherited_purpose);
 
   const lightusd::PrimSpec *spec = prim.GetPrimSpec();
   std::string proto_path = spec ? spec->meta().instance_prototype() : std::string();
@@ -5392,14 +5862,7 @@ void CollectProtoMeshNestingRec(
   const bool reset = lightusd::tydra::HasResetXformStack(prim);
   const matrix4d world = reset ? local : (local * parent_world);
 
-  lusdr::Purpose purpose = inherited_purpose;
-  if (const lightusd::Value *pv = prim.GetPropertyValue("purpose")) {
-    if (auto t = pv->as_token()) {
-      if (*t == "render") purpose = lusdr::Purpose::Render;
-      else if (*t == "proxy") purpose = lusdr::Purpose::Proxy;
-      else if (*t == "guide") purpose = lusdr::Purpose::Guide;
-    }
-  }
+  lusdr::Purpose purpose = LocalPurposeCore(prim, inherited_purpose);
 
   // Nested scenegraph instance: record a placement + queue its prototype.
   const lightusd::PrimSpec *spec = prim.GetPrimSpec();
@@ -5855,7 +6318,12 @@ bool BuildCurveBlas(const lightusd::Stage &stage,
 inline size_t EstimateTrisForJob(const lightusd::UsdPrim &prim,
                                  double time) {
   if (prim.GetTypeName() == "Cube") return 12;
-  if (prim.GetTypeName() == "Sphere") return 5120;  // shared subdivision level 4
+  if (prim.GetTypeName() == "Sphere") {
+    size_t triangles = 20;
+    for (int level = 0; level < g_sphere_subdivisions; ++level)
+      triangles *= 4;
+    return triangles;
+  }
   const std::vector<int32_t> counts =
       ReadIntArrayLazy(prim, "faceVertexCounts", time);
   size_t est = 0;
@@ -5901,6 +6369,13 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
                     FVec* out_tri_geomprops = nullptr,
                     ByteVec* out_tri_geomprops_valid = nullptr) {
   const bool indexed = (out_uverts && out_indices);
+  // Normal buffers must remain parallel to triangles even when only some jobs
+  // need generated subdivision/analytic normals. Other jobs store flat normals.
+  const bool store_normals = out_tri_normals && (want_normals ||
+      g_subdivision_level > 0 || std::any_of(jobs.begin(), jobs.end(),
+          [](const MeshJobCore &job) {
+            return lightusd::tydra::IsAnalyticGeomTypeName(job.prim.GetTypeName());
+          }));
   struct R {
     FVec v;
     TVec t;
@@ -5945,7 +6420,7 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
     if (want_uvs) out_tri_uvs->reserve(out_tri_uvs->size() + est_tris * 6);
     if (want_colors && out_tri_colors)
       out_tri_colors->reserve(out_tri_colors->size() + est_tris * 12);
-    if (want_normals && out_tri_normals)
+    if (store_normals)
       out_tri_normals->reserve(out_tri_normals->size() + est_tris * 9);
     if (geomprop_requests && !geomprop_requests->empty() &&
         out_tri_geomprops && out_tri_geomprops_valid) {
@@ -6015,12 +6490,12 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
                 job.clearcoat_roughness, job.clearcoat_tex,
                 job.clearcoat_rough_tex, job.specular_color,
                 job.specular_tex_id, job.ior, job.use_specular_workflow,
-                job.uv_xform,
+                job.uv_xforms,
                 want_uvs, force_uvs, &r.v, &r.t, &r.uv, &r.b, &r.s,
                 job.uv_primvar,
                 job.subset_faces.empty() ? nullptr : &job.subset_faces,
                 purpose_cull, &r.mat,
-                job.opacity, want_colors, &r.col, want_normals, &r.nrm,
+                job.opacity, want_colors, &r.col, store_normals, &r.nrm,
                 indexed ? &r.uvv : nullptr, indexed ? &r.idx : nullptr,
                 indexed ? &jvb : nullptr, job.displacement,
                 job.displacement_tex.id, job.displacement_tex.ch, tex_pool,
@@ -6028,7 +6503,12 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
                 job.displacement_tex.bias, &evaluation, job.opacity_presence,
                 (want_uvs && out_tri_uvs1) ? &r.uv1 : nullptr,
                 job.uv_primvar1, materialx_needs_texcoord1,
-                geomprop_requests, &r.geomprops, &r.geomprops_valid);
+                geomprop_requests, &r.geomprops, &r.geomprops_valid,
+                want_normals, job.tex_id_is_coat_color_fallback,
+                job.has_openpbr
+                    ? Vec3{job.openpbr.coatColor[0], job.openpbr.coatColor[1],
+                           job.openpbr.coatColor[2]}
+                    : Vec3{1.0f, 1.0f, 1.0f});
             r.mat.capture_prim_id = CapturePrimId(job.prim.GetPath().str());
             if (!r.uv1.empty()) {
               // Material lanes (RtTexUvLane) -> CPU shader lane slots.
@@ -6048,6 +6528,8 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
                               RtTexUvSet(job.uv_set_bits, m.first) ? 1u : 0u);
             }
             r.has_openpbr = job.has_openpbr;
+            r.mat.is_preview_surface = job.is_preview_surface ? 1 : 0;
+            r.mat.fallback_material = job.fallback_material;
             r.openpbr = job.openpbr;
             if (job.back_material) {
               r.back_mat = TriMatFromResolved(*job.back_material);
@@ -6122,7 +6604,7 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
         if (want_colors && out_tri_colors)
           out_tri_colors->insert(out_tri_colors->end(), r.col.begin(),
                                  r.col.end());
-        if (want_normals && out_tri_normals)
+        if (store_normals)
           out_tri_normals->insert(out_tri_normals->end(), r.nrm.begin(),
                                   r.nrm.end());
         if (geomprop_requests && out_tri_geomprops && out_tri_geomprops_valid) {
@@ -6288,7 +6770,8 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
     {
       TextureCache tc;
       tc.textures = &ctx.textures;
-      tc.base_dir = DirName(opt.input);
+      tc.base_dir = opt.asset_base_dir.empty() ? DirName(opt.input)
+                                               : opt.asset_base_dir;
       tc.usdz = usdz_ptr;
       tc.options = &opt;
       tc.degraded_materials = &ctx.stats.degraded_materials;
@@ -6431,7 +6914,8 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   {
     TextureCache tc;
     tc.textures = &ctx.textures;
-    tc.base_dir = DirName(opt.input);
+    tc.base_dir = opt.asset_base_dir.empty() ? DirName(opt.input)
+                                             : opt.asset_base_dir;
     tc.usdz = usdz_ptr;
     tc.options = &opt;
     tc.degraded_materials = &ctx.stats.degraded_materials;
@@ -7263,15 +7747,39 @@ void CollectMeshLightsCore(RenderContext &ctx) {
   AppendPowerCdf(&ctx.lights.mesh, &ctx.lights.mesh_cdf);
 }
 
+Vec3 ReadLuxColor(const lightusd::Stage &stage, const lightusd::UsdPrim &prim,
+                  double time) {
+  lightusd::AttributeEval eval(&stage);
+  eval.SetTime(time);
+  float color[]{1.0f, 1.0f, 1.0f};
+  eval.EvalFloat3(prim, "inputs:color", color);
+  if (eval.EvalOr(prim, "inputs:enableColorTemperature", false)) {
+    const auto tint = lusdview::UsdLuxBlackbodyRgb(
+        eval.EvalOr(prim, "inputs:colorTemperature", 6500.0f));
+    for (int channel = 0; channel < 3; ++channel) color[channel] *= tint[channel];
+  }
+  return Vec3{color[0], color[1], color[2]};
+}
+
 void CollectLightsCore(const lightusd::Stage &stage,
                        const lightusd::UsdPrim &prim,
                        const matrix4d &parent_world, double time,
-                       LightCache *cache) {
+                       LightCache *cache, bool parent_visible) {
   double dmat[16];
   lightusd::tydra::ComputeLocalTransform(prim, dmat, time);
   const matrix4d local = Mat4FromArray(dmat);
   const bool reset = lightusd::tydra::HasResetXformStack(prim);
   const matrix4d world = reset ? local : (local * parent_world);
+
+  // UsdLux prims use the regular inherited visibility property. Do not let an
+  // invisible light continue contributing just because light collection walks
+  // the stage independently from geometry visibility.
+  bool visible = parent_visible;
+  if (const lightusd::Value *v = prim.GetPropertyValue("visibility")) {
+    auto visibility = v->as_token();
+    if (!visibility) visibility = v->as_string();
+    if (visibility && *visibility == "invisible") visible = false;
+  }
 
   const std::string &t = prim.GetTypeName();
   PreviewLight::Kind kind = PreviewLight::Kind::Dome;
@@ -7283,12 +7791,17 @@ void CollectLightsCore(const lightusd::Stage &stage,
   else if (t == "DistantLight") kind = PreviewLight::Kind::Distant;
   else is_light = false;
 
-  if (is_light) {
+  if (is_light && visible) {
+    if (kind == PreviewLight::Kind::Sphere) {
+      lightusd::AttributeEval eval(&stage);
+      eval.SetTime(time);
+      if (eval.EvalOr(prim, "treatAsPoint", false)) {
+        kind = PreviewLight::Kind::Point;
+      }
+    }
     const float intensity = ReadCamFloatCore(prim, "inputs:intensity", 1.0f);
     const float exposure = ReadCamFloatCore(prim, "inputs:exposure", 0.0f);
-    Vec3 color{1.0f, 1.0f, 1.0f};
-    if (const lightusd::Value *v = prim.GetPropertyValue("inputs:color"))
-      if (const float *f = v->as_float3()) color = Vec3{f[0], f[1], f[2]};
+    const Vec3 color = ReadLuxColor(stage, prim, time);
     const float scale = intensity * std::pow(2.0f, exposure);
     PreviewLight dst;
     dst.kind = kind;
@@ -7313,7 +7826,7 @@ void CollectLightsCore(const lightusd::Stage &stage,
     const float height = ReadCamFloatCore(prim, "inputs:height", 1.0f);
     const float length = ReadCamFloatCore(prim, "inputs:length", 1.0f);
     constexpr float kPi = 3.14159265358979323846f;
-    dst.radius = radius;
+    dst.radius = kind == PreviewLight::Kind::Point ? 0.0f : radius;
     dst.width = width;
     dst.height = height;
     dst.length = length;
@@ -7353,16 +7866,18 @@ void CollectLightsCore(const lightusd::Stage &stage,
     // applies exactly this factor (hdSt/light.cpp), which turns the 50000
     // schema fallback into ~3.4. It is only RECORDED here; -distantSolidAngle
     // applies it, because the default contract treats intensity as irradiance.
-    if (kind == PreviewLight::Kind::Distant && !normalize) {
-      const float angle_deg = ReadCamFloatCore(prim, "inputs:angle", 0.53f);
-      dst.solid_angle_scale =
-          2.0f * kPi * (1.0f - std::cos(angle_deg / 180.0f * kPi * 0.5f));
+    if (kind == PreviewLight::Kind::Distant) {
+      dst.distant_angle = ReadCamFloatCore(prim, "inputs:angle", 0.53f);
+      if (!normalize) {
+        dst.solid_angle_scale =
+            2.0f * kPi * (1.0f - std::cos(dst.distant_angle / 360.0f * kPi));
+      }
     }
     dst.power = std::max(0.0f, Luminance(dst.radiance) * std::max(1.0f, dst.area));
     cache->finite.push_back(std::move(dst));
   }
   for (const lightusd::UsdPrim &c : prim.GetChildren())
-    CollectLightsCore(stage, c, world, time, cache);
+    CollectLightsCore(stage, c, world, time, cache, visible);
 }
 
 // Load the scene via next, then stream + build the BVH at the initial time.
@@ -7433,9 +7948,7 @@ bool BuildCoreIbl(const lightusd::Stage &stage, const Options &opt,
       float exposure = 0.0f;
       if (const lightusd::Value *v = dome.GetPropertyValue("inputs:exposure"))
         if (const float *f = v->as_float()) exposure = *f;
-      Vec3 color{1.0f, 1.0f, 1.0f};
-      if (const lightusd::Value *v = dome.GetPropertyValue("inputs:color"))
-        if (const float *f = v->as_float3()) color = Vec3{f[0], f[1], f[2]};
+      const Vec3 color = ReadLuxColor(stage, dome, time);
       const float e = intensity * std::exp2(exposure);
       scale = Vec3{color.x * e, color.y * e, color.z * e};
       // Dome orientation: the dome's local axes in world space (rows of the world
@@ -7500,16 +8013,10 @@ bool BuildCoreIbl(const lightusd::Stage &stage, const Options &opt,
   return true;
 }
 
-// GPU descriptor path: the first DomeLight as an analytic dome entry of the
-// LightCache plus its latlong texture appended to *textures. The CPU path takes
-// the dome as IBL (BuildCoreIbl) and must not see this entry, so this is only
-// called by the Vulkan caller. The dome is hidden from camera rays: UsdAppUtils
-// FrameRecorder renders against an explicit backdrop, and a previously absent
-// dome never painted the background here either.
+// Keep dome lighting separate from the camera backdrop, as in FrameRecorder.
 bool CollectDomeLightForGpu(const lightusd::Stage &stage, double time,
-                            LightCache *cache,
-                            std::vector<Texture> *textures) {
-  if (!cache || !textures || cache->has_dome) return false;
+                            const std::string &base_dir, LightCache *cache) {
+  if (!cache || cache->has_dome) return false;
   lightusd::UsdPrim dome;
   matrix4d dome_world = matrix4d::identity();
   for (const lightusd::UsdPrim &root : stage.GetRootPrims()) {
@@ -7519,9 +8026,7 @@ bool CollectDomeLightForGpu(const lightusd::Stage &stage, double time,
   if (!dome.IsValid()) return false;
   const float intensity = ReadCamFloatCore(dome, "inputs:intensity", 1.0f);
   const float exposure = ReadCamFloatCore(dome, "inputs:exposure", 0.0f);
-  Vec3 color{1.0f, 1.0f, 1.0f};
-  if (const lightusd::Value *v = dome.GetPropertyValue("inputs:color"))
-    if (const float *f = v->as_float3()) color = Vec3{f[0], f[1], f[2]};
+  const Vec3 color = ReadLuxColor(stage, dome, time);
   const float e = intensity * std::exp2(exposure);
   PreviewLight light;
   light.kind = PreviewLight::Kind::Dome;
@@ -7540,29 +8045,21 @@ bool CollectDomeLightForGpu(const lightusd::Stage &stage, double time,
     if (!t) t = v->as_string();
     if (t) format = *t;
   }
-  if (!file.empty() && (format.empty() || format == "automatic" || format == "latlong")) {
-    const std::string path = lightusd::AssetResolver::IsAbsolutePath(file)
-                                 ? file : AnchorAssetCore(dome, file);
-    auto res = lightusd::image::LoadImageFromFile(path);
-    if (res && res.value().image.bpp == 8 && res.value().image.width > 0 &&
-        res.value().image.height > 0 && res.value().image.channels > 0 &&
-        res.value().image.data.size() >=
-            size_t(res.value().image.width) * size_t(res.value().image.height) *
-                size_t(res.value().image.channels)) {
-      const lightusd::Image &img = res.value().image;
-      Texture tex;
-      tex.width = img.width;
-      tex.height = img.height;
-      tex.channels = img.channels;
-      tex.pixels = img.data;
-      tex.srgb = true;
-      tex.wrap_s = WrapMode::Repeat;
-      tex.wrap_t = WrapMode::Clamp;
-      light.texture_id = int(textures->size());
-      textures->push_back(std::move(tex));
-    } else {
-      std::cerr << "WARN: GPU dome texture not usable (8-bit latlong only): "
-                << path << "\n";
+  const bool latlong = format.empty() || format == "automatic" || format == "latlong";
+  const int probe_format = format == "mirroredBall" ? 2 : format == "angular" ? 3 : 0;
+  if (!file.empty() && (latlong || probe_format != 0)) {
+    // Resolve relative to the layer that authored the dome (the root-layer
+    // anchor covers most assets), then fall back to the scene directory the
+    // same way the CPU IBL path does. Without the fallback a relative
+    // DomeLight texture was silently dropped on the GPU paths.
+    std::string path = lightusd::AssetResolver::IsAbsolutePath(file)
+                           ? file : AnchorAssetCore(dome, file);
+    if (!lightusd::AssetResolver::IsAbsolutePath(path) && !base_dir.empty()) {
+      path = lightusd::AssetResolver::JoinPath(base_dir, path);
+    }
+    EnvImage env;
+    if (LoadEnvImageFromFile(path, Vec3{1.0f, 1.0f, 1.0f}, &env)) {
+      cache->dome_image = RemapProbeToLatlong(std::move(env), probe_format);
     }
   } else if (!file.empty()) {
     std::cerr << "WARN: GPU dome texture format '" << format
@@ -8020,24 +8517,41 @@ bool BuildRenderContext(const Options &opt, RenderContext &ctx) {
   ResolveBackPlateCore(ctx);
 
   // Image-based lighting: an explicit --env override wins, else the first
-  // UsdLuxDomeLight's texture (scaled by intensity*color). Enables the glossy
-  // BRDF (roughness/metallic) + env background; absent -> camera headlight.
-  BuildCoreIbl(ctx.stage, ctx.opt, DirName(ctx.opt.input), init_time, &ctx.ibl);
+  // UsdLuxDomeLight's texture (scaled by intensity*color). Camera-light-only
+  // comparisons suppress authored lighting, including a stage DomeLight, but
+  // retain an explicitly requested --env.
+  if (!ctx.opt.reference_camera_light || !ctx.opt.env_file.empty()) {
+    BuildCoreIbl(ctx.stage, ctx.opt, DirName(ctx.opt.input), init_time,
+                  &ctx.ibl);
+  }
   if (ctx.opt.stats && ctx.ibl.valid) {
     std::cerr << "ibl: " << ctx.ibl.env.width << "x" << ctx.ibl.env.height
               << " (" << (ctx.opt.env_file.empty() ? "DomeLight" : "--env") << ")\n";
   }
   // Finite UsdLux lights (Rect/Sphere/Disk/Cylinder/Distant) -> ctx.lights, so the
   // shading path lights interiors that the dome can't reach (e.g. ALab's shot rig).
-  ctx.lights.finite.clear();
-  for (const lightusd::UsdPrim &root : ctx.stage.GetRootPrims())
-    CollectLightsCore(ctx.stage, root, matrix4d::identity(), init_time,
-                      &ctx.lights);
+  ctx.lights = LightCache{};
+  if (!ctx.opt.reference_camera_light) {
+    for (const lightusd::UsdPrim &root : ctx.stage.GetRootPrims())
+      CollectLightsCore(ctx.stage, root, matrix4d::identity(), init_time,
+                        &ctx.lights);
+    if (ctx.opt.distant_solid_angle) {
+      for (PreviewLight &light : ctx.lights.finite) {
+        if (light.kind != PreviewLight::Kind::Distant) continue;
+        const float scale = light.solid_angle_scale * ctx.opt.distant_scale;
+        light.radiance = Mul(light.radiance, scale);
+        light.power *= scale;
+      }
+    }
+  }
+  // RenderImage owns the reference-camera light so it can apply the same
+  // override in all shading modes. Keep the stage light cache free of it here:
+  // reference-camera-add copies this cache and adds the camera light itself.
   AppendPowerCdf(&ctx.lights.finite, &ctx.lights.finite_cdf);
   if (ctx.opt.stats && !ctx.lights.finite.empty())
     std::cerr << "rt finite lights: " << ctx.lights.finite.size() << "\n";
 
-  CollectMeshLightsCore(ctx);
+  if (!ctx.opt.reference_camera_light) CollectMeshLightsCore(ctx);
   if (opt.stats && !ctx.lights.mesh.empty())
     std::cerr << "rt mesh light triangles: " << ctx.lights.mesh.size() << "\n";
 

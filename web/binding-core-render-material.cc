@@ -87,6 +87,12 @@ RenderStream::MaterialRecord RenderStream::materialRecordForPrim_(
               default: return std::string("clamp");
             }
           };
+          meta.has_uv_transform = texture->has_transform2d;
+          meta.uv_scale[0] = texture->tx_scale.x;
+          meta.uv_scale[1] = texture->tx_scale.y;
+          meta.uv_translation[0] = texture->tx_translation.x;
+          meta.uv_translation[1] = texture->tx_translation.y;
+          meta.uv_rotation_degrees = texture->tx_rotation;
           meta.wrap_s = wrapName(texture->wrap_s);
           meta.wrap_t = wrapName(texture->wrap_t);
           meta.is_udim = isUdimPath_(meta.path);

@@ -33,6 +33,7 @@
 #include "reader/usdc-reader.hh"
 #include "resolver/asset-resolver.hh"
 #include "stage/stage.hh"
+#include "types/interpolation.hh"
 #include "types/value.hh"
 #include "types/value-view.hh"
 #include "writer/stream-writer.hh"
@@ -168,6 +169,24 @@ static void TestLazyFloat3Range() {
 }
 
 int main() {
+  // Interpolation must not materialize shared time samples in place. This
+  // matters when multiple skinned meshes evaluate one animation concurrently.
+  {
+    const CrateVersion version{0, 8, 0};
+    std::string bytes(16, '\0');
+    const uint64_t count = 2;
+    const float values[] = {2.0f, 6.0f};
+    bytes.append(reinterpret_cast<const char*>(&count), sizeof(count));
+    bytes.append(reinterpret_cast<const char*>(values), sizeof(values));
+    auto source = CrateDataSource::Adopt(std::move(bytes), version);
+    LazyArrayRef ref;
+    assert(ProbeArrayBlock(source, ValueRep::Make(CrateTypeId::Float, 16, true), 2, &ref));
+    Value a = Value::MakeLazyArray(ref), b = Value::MakeLazyArray(ref);
+    Value result = TimeInterpolator::InterpolateValues(a, b, 0.5);
+    assert(a.is_lazy() && b.is_lazy());
+    auto floats = result.as_float_array();
+    assert(floats && floats->size() == 2 && (*floats)[0] == 2.0f && (*floats)[1] == 6.0f);
+  }
   TestLazyFloat3Range();
   TestSharedDeferredBudget();
   // Crate 0.4 arrays have a rank word before the count. Check the eager

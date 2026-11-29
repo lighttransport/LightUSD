@@ -44,7 +44,7 @@ configure_build "${CORE_BUILD_DIR}/mcp" lightusd_mcp_wasm \
   -DLIGHTUSD_WASM_DEMODEV=OFF \
   -DLIGHTUSD_WASM64=OFF
 
-for artifact in lightusd_mcp.js lightusd_mcp.wasm lightusd.js lightusd.wasm lightusd_validator.js lightusd_validator.wasm lightusd_exr.js lightusd_exr.wasm lightusd_geometry.js lightusd_geometry.wasm lightusd_raytrace.js lightusd_raytrace.wasm; do
+for artifact in lightusd_mcp.js lightusd_mcp.wasm lightusd.js lightusd.wasm lightusd_tydra.js lightusd_tydra.wasm lightusd_validator.js lightusd_validator.wasm lightusd_exr.js lightusd_exr.wasm lightusd_geometry.js lightusd_geometry.wasm lightusd_raytrace.js lightusd_raytrace.wasm; do
   if [[ ! -f "${WEB_DIR}/js/src/lightusd/${artifact}" ]]; then
     echo "error: local LightUSD build did not produce ${artifact}." >&2
     exit 1

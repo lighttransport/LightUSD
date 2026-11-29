@@ -164,6 +164,7 @@ class Gui {
   void setBudget(LoadControl* b) { budget_ = b; }
   void setLoadOptions(LoadOptions* options) { loadOptions_ = options; }
   void setShowGrid(bool on) { showGrid_ = on; }
+  void setShowAxes(bool on) { showAxes_ = on; }
   void setShowSkeleton(bool on) { showSkeleton_ = on; }
   void setVirtualHumanProfile(bool on) { virtualHumanProfile_ = on; }
   void setAutoriggerConfigured(bool on) { autoriggerConfigured_ = on; }

@@ -54,7 +54,7 @@ layout(push_constant) uniform InstPushC { ivec4 draw; } pc;  // .x = baseDraw (u
 
 #ifdef LUSDVIEW_OIT
 layout(location = 0) out vec4 outAccum;
-layout(location = 1) out float outReveal;
+layout(location = 1) out vec4 outReveal;
 vec4 outColor;
 #else
 layout(location = 0) out vec4 outColor;
@@ -205,7 +205,7 @@ void shadeFragment() {
       vec3 toLight = samplePos - vWorldPos;
       float dist2 = max(dot(toLight, toLight), 1e-6);
       L = toLight * inversesqrt(dist2);
-      attenuation = 1.0 / dist2;
+      attenuation = (lightType == 0 && da.w < 0.0) ? 1.0 : 1.0 / dist2;
     }
     float shape = 1.0;
     if (ss.w > 0.5 && lightType != 5) {
@@ -240,17 +240,33 @@ void shadeFragment() {
     }
     float nl = max(dot(Nf, L), 0.0);
     if (nl <= 0.0 || shape <= 0.0) continue;
+    // Rect/Disk samples are uniform over their emitting area. Convert their
+    // sampled-area contribution to solid angle with A*cos(theta)/r^2, matching
+    // mesh.frag. Without this factor, disk/rect lights under-report direct
+    // energy on instanced meshes compared with the regular mesh path.
+    float emitterArea = 1.0;
+    float emitterCosine = 1.0;
+    if (lightType == 2) { // DiskLight
+      float radius = max(fr.rasterLights[li].areaParams.x, 0.0);
+      emitterArea = 3.14159265359 * radius * radius;
+      emitterCosine = max(dot(normalize(da.xyz), -L), 0.0);
+    } else if (lightType == 3) { // RectLight
+      emitterArea = max(fr.rasterLights[li].areaParams.y, 0.0) *
+                    max(fr.rasterLights[li].areaParams.z, 0.0);
+      emitterCosine = max(dot(normalize(da.xyz), -L), 0.0);
+    }
+    float lightScale = (attenuation * shape * ies * emitterArea *
+                        emitterCosine) / float(sampleCount);
     vec3 H = normalize(L + V);
     float nh = max(dot(Nf, H), 0.0), vh = max(dot(V, H), 0.0);
     vec3 F = fresnel(vh, vec3(0.04));
     vec3 spec = ggxD(nh, r) * ggxG1(nv, r) * ggxG1(nl, r) * F /
                 max(4.0 * nv * nl, 1e-5);
     vec3 diff = (vec3(1.0) - F) * vColor * (1.0 / 3.14159265);
-    direct += (diff * lc.w + spec * ss.x) * lc.rgb *
-              (attenuation * shape * ies * nl) / float(sampleCount);
+    direct += (diff * lc.w + spec * ss.x) * lc.rgb * lightScale * nl;
     }
   }
-  if (fr.rasterLightInfo.x == 0u) {
+  if (fr.rasterLightInfo.x == 0u && fr.iblColor.w < 0.5) {
     vec3 L = (dot(fr.lightDir.xyz, fr.lightDir.xyz) > 1e-8)
                  ? normalize(fr.lightDir.xyz)
                  : normalize(vec3(0.3, 0.5, 0.8));
@@ -283,7 +299,7 @@ void main() {
           pow(1.0 - gl_FragCoord.z * 0.9, 3.0),
       1.0e-2, 3.0e3);
   outAccum = vec4(outColor.rgb * alpha, alpha) * weight;
-  outReveal = alpha;
+  outReveal = vec4(0.0, 0.0, 0.0, alpha);
 }
 #else
 void main() { shadeFragment(); }

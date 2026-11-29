@@ -860,6 +860,11 @@ void Compositor::CopyLocalOpinions(
             }
           }
         }
+        // A stronger option may only author display metadata while a weaker
+        // option contributes the geometry arc. Preserve that arc just like
+        // the other fill-absent option opinions.
+        if (tvar->references.empty()) tvar->references = svar.references;
+        if (tvar->payloads.empty()) tvar->payloads = svar.payloads;
         if (!tvar->content && svar.content) tvar->content = svar.content;
         if (tvar->doc.empty() && !svar.doc.empty()) tvar->doc = svar.doc;
         if (tvar->variantSets.empty() && !svar.variantSets.empty()) {

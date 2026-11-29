@@ -233,6 +233,92 @@ void TraceTextureStChain(const Stage& stage, const UsdPrim& texture_prim,
   }
 }
 
+// MaterialX image nodes carry the UV chain on `inputs:texcoord` and commonly
+// transform it with stdlib math nodes instead of UsdTransform2d. The CPU
+// renderers only carry a translate/scale texture transform, so fold the
+// constant scale (ND_multiply_vector2[FA]) and offset (ND_add_vector2[FA])
+// nodes into that model. Walking from the image towards the texcoord reader:
+//   texture_uv = S * uv + T  (S/T are updated per deeper node).
+void TraceMtlxTexcoordChain(const Stage& stage, const UsdPrim& texture_prim,
+                            TextureNodeData* out) {
+  UsdPrim cur = texture_prim;
+  std::string prop = "inputs:texcoord";
+  double S[2] = {1.0, 1.0};
+  double T[2] = {0.0, 0.0};
+  bool transformed = false;
+  for (int hop = 0; hop < 8 && cur.IsValid(); ++hop) {
+    const ::lightusd::PrimSpec* spec = cur.GetPrimSpec();
+    const std::vector<::lightusd::Path>* conns =
+        spec ? spec->connection(prop) : nullptr;
+    if (!conns || conns->empty()) break;
+    UsdPrim np = stage.GetPrimAtPath(
+        SourcePrimPathFromConnection((*conns)[0].str()));
+    if (!np.IsValid()) break;
+    std::string id;
+    GetToken(np, "info:id", &id);
+    if (id.rfind("ND_multiply_vector2", 0) == 0) {
+      double s[2] = {1.0, 1.0};
+      bool have = false;
+      if (id == "ND_multiply_vector2FA") {
+        float f = 1.0f;
+        if (GetFloat(np, "inputs:in2", &f)) {
+          s[0] = s[1] = double(f);
+          have = true;
+        }
+      } else {
+        float v[2] = {1.0f, 1.0f};
+        if (GetFloat2Local(np, "inputs:in2", v)) {
+          s[0] = double(v[0]);
+          s[1] = double(v[1]);
+          have = true;
+        }
+      }
+      if (have) {
+        S[0] *= s[0];
+        S[1] *= s[1];
+        transformed = true;
+      }
+    } else if (id.rfind("ND_add_vector2", 0) == 0) {
+      double o[2] = {0.0, 0.0};
+      bool have = false;
+      if (id == "ND_add_vector2FA") {
+        float f = 0.0f;
+        if (GetFloat(np, "inputs:in2", &f)) {
+          o[0] = o[1] = double(f);
+          have = true;
+        }
+      } else {
+        float v[2] = {0.0f, 0.0f};
+        if (GetFloat2Local(np, "inputs:in2", v)) {
+          o[0] = double(v[0]);
+          o[1] = double(v[1]);
+          have = true;
+        }
+      }
+      if (have) {
+        T[0] += S[0] * o[0];
+        T[1] += S[1] * o[1];
+        transformed = true;
+      }
+    } else if (id.rfind("ND_texcoord", 0) == 0 || id == "texcoord") {
+      break;
+    } else {
+      // Unknown utility node: fall back to the semantic texture route rather
+      // than silently applying a partial transform.
+      return;
+    }
+    cur = np;
+    prop = "inputs:in1";
+  }
+  if (transformed) {
+    out->has_transform2d = true;
+    out->uv_scale[0] = static_cast<float>(S[0]);
+    out->uv_scale[1] = static_cast<float>(S[1]);
+    out->uv_translation[0] = static_cast<float>(T[0]);
+    out->uv_translation[1] = static_cast<float>(T[1]);
+  }
+}
+
 bool ExtractTextureNodeData(const Stage& stage,
                             const UsdPrim& texture_prim,
                             double time_code,
@@ -396,6 +482,19 @@ bool ExtractTextureNodeData(const Stage& stage,
   }
   if (std::optional<std::string> cs = eval.EvalToken(texture_prim, "inputs:sourceColorSpace")) {
     out->source_color_space = *cs;
+  }
+  if (materialx_image) {
+    // MaterialX image nodes carry the color space in `inputs:colorspace`.
+    // Storm defaults an unauthored image node to raw; honouring the authored
+    // token is what keeps a textured OpenPBR graph on the same decode path.
+    if (std::optional<std::string> cs =
+            eval.EvalToken(texture_prim, "inputs:colorspace")) {
+      if (!cs->empty()) out->source_color_space = *cs;
+    } else if (std::optional<std::string> cs =
+                   eval.EvalString(texture_prim, "inputs:colorspace")) {
+      if (!cs->empty()) out->source_color_space = *cs;
+    }
+    TraceMtlxTexcoordChain(stage, texture_prim, out);
   }
   apply_file_metadata(fileOwner, fileAttribute);
   // Follow the interface connection to the prim that authors the value; its

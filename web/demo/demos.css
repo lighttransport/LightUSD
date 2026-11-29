@@ -613,7 +613,7 @@ button {
     gap: 8px;
 }
 
-#asset-search {
+#asset-search, #search {
     flex: 1;
     min-width: 0;
     padding: 7px 10px;
@@ -626,11 +626,11 @@ button {
     transition: border-color 0.12s;
 }
 
-#asset-search::placeholder {
+#asset-search::placeholder, #search::placeholder {
     color: var(--dim);
 }
 
-#asset-search:focus {
+#asset-search:focus, #search:focus {
     border-color: var(--accent);
 }
 
@@ -764,6 +764,10 @@ button {
 
 /* ── Viewport side ── */
 
+.assets-exposure { display:flex; align-items:center; gap:10px; padding:8px 12px; color:var(--text); font-size:.8rem; }
+.assets-exposure label { white-space:nowrap; }
+.assets-exposure input { width:140px; max-width:40%; }
+.assets-exposure button { font:inherit; }
 .assets-viewport-wrap {
     display: flex;
     flex-direction: column;
@@ -1645,3 +1649,8 @@ input[type="range"] { height:18px; accent-color:var(--accent); }
 }
 .gui-container .lil-gui.root > .title { border-radius:0; background:var(--panel-2); font-weight:650; }
 code, pre, #scene-json { background:#0c0f13 !important; border-color:var(--line) !important; }
+
+/* Asset-browser controls occupy their own row instead of covering the canvas. */
+.usd-assets-page #timeline { position: static; flex: 0 0 auto; height: auto; min-height: 48px; flex-wrap: wrap; padding: 8px 12px; }
+.usd-assets-page #timeline[hidden], .usd-assets-page #progress[hidden] { display: none; }
+.usd-assets-page #scrub { flex: 1; min-width: 120px; }

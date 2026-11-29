@@ -172,7 +172,7 @@ bool BuildSunSkyDome(bool highQuality, DrawLightCPU* out, std::string* err) {
   for (int y = 0; y < height; ++y) {
     const float elevation = (0.5f - (float(y) + 0.5f) / height) * 3.14159265f;
     for (int x = 0; x < width; ++x) {
-      const float azimuth = ((float(x) + 0.5f) / width - 0.5f) * 6.28318531f;
+      const float azimuth = (0.5f - (float(x) + 0.5f) / width) * 6.28318531f;
       const float dx = std::cos(elevation) * std::sin(azimuth);
       const float dy = std::sin(elevation);
       const float dz = std::cos(elevation) * std::cos(azimuth);

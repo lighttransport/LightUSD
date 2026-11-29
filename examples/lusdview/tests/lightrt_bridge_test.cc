@@ -1209,6 +1209,52 @@ int main() {
     std::fprintf(stderr, "MaterialX graph source texture remapping failed\n");
     return 1;
   }
+  lusdview::DrawMaterialCPU tiledImageMat;
+  tiledImageMat.materialXNodeGraphJson = R"json({
+    "nodegraph": {"nodes": [
+      {"name":"img", "category":"tiledimage", "type":"color3",
+       "inputs":[{"name":"file", "type":"filename", "value":"x.png"},
+                  {"name":"uvtiling", "value":[4.0,3.0]},
+                  {"name":"uvoffset", "value":[0.25,0.5]},
+                  {"name":"realworldimagesize", "value":[0.5,0.25]},
+                  {"name":"realworldtilesize", "value":[1.0,2.0]}]}
+    ], "outputs":[{"name":"base", "nodename":"img"}]},
+    "connections":[{"input":"base_color", "nodegraph":"nodegraph",
+                     "output":"base"}]
+  })json";
+  std::string tiledImageError;
+  if (!lusdview::CompileMaterialXGraphRuntime(&tiledImageMat,
+                                               &tiledImageError) ||
+      tiledImageMat.materialXGraph.nodes.size() != 1 ||
+      !Near(tiledImageMat.materialXGraph.nodes[0].uvScale[0], 8.0f) ||
+      !Near(tiledImageMat.materialXGraph.nodes[0].uvScale[1], 24.0f) ||
+      !Near(tiledImageMat.materialXGraph.nodes[0].uvOffset[0], -0.5f) ||
+      !Near(tiledImageMat.materialXGraph.nodes[0].uvOffset[1], -4.0f)) {
+    std::fprintf(stderr, "MaterialX tiledimage UV transform failed: %s\n",
+                 tiledImageError.c_str());
+    return 1;
+  }
+  std::vector<float> tiledImagePack(lusdview::kRtMaterialGraphFloats, 0.0f);
+  lusdview::PackMaterialXGraphRuntime(tiledImageMat, tiledImagePack.data());
+  const size_t tiledImageNode = lusdview::kRtMaterialGraphHeaderFloats;
+  if (!Near(tiledImagePack[tiledImageNode + 17], 8.0f) ||
+      !Near(tiledImagePack[tiledImageNode + 18], 24.0f) ||
+      !Near(tiledImagePack[tiledImageNode + 19], -0.5f) ||
+      !Near(tiledImagePack[tiledImageNode + 20], -4.0f)) {
+    std::fprintf(stderr, "MaterialX tiledimage UV transform packing failed\n");
+    return 1;
+  }
+  tiledImageMat.materialXGraph.nodes[0].textureId = 0;
+  std::vector<float> tiledRasterPack(lusdview::kRtMaterialGraphFloats, 0.0f);
+  lusdview::PackRasterMaterialXGraphRuntime(tiledImageMat,
+                                             tiledRasterPack.data());
+  if (!Near(tiledRasterPack[tiledImageNode + 17], 8.0f) ||
+      !Near(tiledRasterPack[tiledImageNode + 18], 24.0f) ||
+      !Near(tiledRasterPack[tiledImageNode + 19], -0.5f) ||
+      !Near(tiledRasterPack[tiledImageNode + 20], -4.0f)) {
+    std::fprintf(stderr, "MaterialX tiledimage raster packing failed\n");
+    return 1;
+  }
   lusdview::BakeLightRtOpenPBR(&imageGraphMat);
   if (!imageGraphMat.hasLightRtOpenPBR ||
       !imageGraphMat.lightRtOpenPBR.hasTextureInputs) {
@@ -1589,7 +1635,7 @@ int main() {
   if(!lusdview::CompileMaterialXGraphRuntime(&latlongMat,&latlongError)||
      latlongMat.materialXGraph.nodes.size()!=14||
      latlongMat.materialXGraph.nodes.back().op!=lusdview::MaterialXGraphOpCPU::Image||
-     latlongMat.materialXGraph.nodes.back().input[0]!=12||
+     latlongMat.materialXGraph.nodes.back().input[1]!=12||
      latlongMat.materialXGraph.nodes.back().imagePath!="environment.png"){
     std::fprintf(stderr,"MaterialX latlongimage lowering failed: %s (nodes=%zu)\n",latlongError.c_str(),latlongMat.materialXGraph.nodes.size());return 1;
   }
@@ -2093,7 +2139,7 @@ int main() {
       placedImageMat.materialXGraph.nodes[0].value[2][2] != 1.0f ||
       placedImageMat.materialXGraph.nodes[2].colorSpaceToken !=
           "lin_ap1_scene" ||
-      placedImageMat.materialXGraph.nodes[2].value[2][3] != 0.0f) {
+      placedImageMat.materialXGraph.nodes[2].value[2][3] != 1.0f) {
     std::fprintf(stderr, "MaterialX placed image graph failed: %s\n",
                  placedError.c_str());
     return 1;
@@ -2106,7 +2152,11 @@ int main() {
                                  lusdview::kRtMaterialGraphNodeFloats;
   if (placedPack[placedNode] !=
           static_cast<float>(lusdview::MaterialXGraphOpCPU::Image) ||
-      placedPack[placedNode + 15] != 0.0f ||
+      placedPack[placedNode + 15] != 1.0f ||
+      placedPack[placedNode + 2] != 1.0f ||
+      !Near(placedPack[placedNode + 4], 0.2f) ||
+      !Near(placedPack[placedNode + 5], 0.3f) ||
+      !Near(placedPack[placedNode + 6], 0.4f) ||
       placedPack[placedNode + 12] != 1.0f ||
       !Near(placedPack[placedTransform + 15], 30.0f)) {
     std::fprintf(stderr, "MaterialX placed image graph packing failed\n");
@@ -2281,8 +2331,10 @@ int main() {
   if (graphBakeMat.baseColorTex < 0 || graphBakeScene.textures.size() != 2 ||
       static_cast<size_t>(graphBakeMat.baseColorTex) >=
           graphBakeScene.textures.size() ||
+      graphBakeMat.materialXGraph.nodes[0].textureId ==
+          graphBakeMat.baseColorTex ||
       graphBakeMat.materialXGraph.nodes[0].colorSpaceTransferCorrection != 0 ||
-      !graphBakeMat.materialXGraph.nodes[0].colorSpaceToken.empty() ||
+      graphBakeMat.materialXGraph.nodes[0].colorSpaceToken != "srgb_rec709_scene" ||
       graphBakeScene.textures[static_cast<size_t>(graphBakeMat.baseColorTex)]
               .image.width != 16 ||
       graphBakeScene.textures[static_cast<size_t>(graphBakeMat.baseColorTex)]

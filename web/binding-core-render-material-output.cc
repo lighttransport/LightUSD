@@ -655,21 +655,28 @@ int RenderStream::lightFormatStringCopy(int light_id, uint8_t format,
 
 int RenderStream::outputTextureMeta(
     int material_id, uint8_t slot, lightusd_wasm_output_texture_meta* out) const {
-  if (!out || out->struct_size < sizeof(*out)) return -1;
+  constexpr size_t kLegacyTextureMetaSize = 52;
+  if (!out || out->struct_size < kLegacyTextureMetaSize) return -1;
   const TextureMeta* meta = outputTextureMeta_(material_id, slot);
   if (!meta) return -1;
   const uint32_t requested_size = out->struct_size;
-  std::memset(out, 0, sizeof(*out));
+  std::memset(out, 0, std::min<size_t>(requested_size, sizeof(*out)));
   out->struct_size = requested_size;
   if (!meta->path.empty()) out->flags |= 1u;
   if (meta->is_udim) out->flags |= 2u;
   if (meta->color_transform_valid) out->flags |= 4u;
   if (meta->color_transform_bypass) out->flags |= 8u;
   if (meta->source_color_is_data) out->flags |= 16u;
+  if (meta->has_uv_transform) out->flags |= 32u;
   out->source_gamma = meta->source_gamma;
   out->source_linear_bias = meta->source_linear_bias;
   std::copy(meta->source_to_display_linear.begin(),
             meta->source_to_display_linear.end(), out->source_to_display_linear);
+  if (requested_size >= sizeof(*out)) {
+    std::copy(meta->uv_scale, meta->uv_scale + 2, out->uv_scale);
+    std::copy(meta->uv_translation, meta->uv_translation + 2, out->uv_translation);
+    out->uv_rotation_degrees = meta->uv_rotation_degrees;
+  }
   return 0;
 }
 

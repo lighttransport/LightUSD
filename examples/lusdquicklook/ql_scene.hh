@@ -12,11 +12,17 @@
 // growing until the kernel intervenes.
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "budget.hh"
+
+#ifdef LUSDQUICKLOOK_HAVE_SHARED_RASTER
+#include "gpu_scene.hh"
+#endif
 
 namespace lusdql {
 
@@ -91,6 +97,17 @@ struct QlMaterial {
   AlphaMode alpha_mode = AlphaMode::Opaque;
   float alpha_cutoff = 0.5f;
 
+  std::string material_path;
+  std::string graph_diagnostic;
+  bool openpbr = false;
+  QlVec<float> graph_rows;
+  std::array<int, 4> graph_images{{-1, -1, -1, -1}};
+
+#ifdef LUSDQUICKLOOK_HAVE_SHARED_RASTER
+  std::shared_ptr<const lusdview::MaterialXGraphRuntimeCPU> raster_graph;
+  lightusd::tydra::RealtimePbrMaterial raster_pbr;
+#endif
+
   bool needs_tangents() const { return normal_tex >= 0; }
 };
 
@@ -162,6 +179,7 @@ struct QlSceneStats {
 // An authored camera worth offering as a viewpoint.
 struct QlCameraDesc {
   std::string name;
+  std::string prim_path;
   float world_from_camera[16] = {1, 0, 0, 0, 0, 1, 0, 0,
                                  0, 0, 1, 0, 0, 0, 0, 1};
   float fov_y_radians = 0.7f;

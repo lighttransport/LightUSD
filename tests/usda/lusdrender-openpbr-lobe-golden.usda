@@ -5,15 +5,22 @@
 )
 
 def Xform "World" {
-  def Mesh "PanelBase" {
+  def Mesh "PanelBase" (
+      prepend apiSchemas = ["MaterialBindingAPI"]
+  )
+  {
     uniform bool doubleSided = 1
     point3f[] points = [(-6,-1,0), (-4.2,-1,0), (-4.2,1,0), (-6,1,0)]
     int[] faceVertexCounts = [4]
     int[] faceVertexIndices = [0,1,2,3]
     rel material:binding = </World/MatBase>
   }
-  def Material "MatBase" {
+  def Material "MatBase" (
+      prepend apiSchemas = ["MaterialXConfigAPI"]
+  )
+  {
     token outputs:surface.connect = </World/MatBase/P.outputs:surface>
+    token outputs:mtlx:surface.connect = </World/MatBase/P.outputs:surface>
     def Shader "P" {
       uniform token info:id = "ND_open_pbr_surface_surfaceshader"
       float inputs:base_weight = 1
@@ -23,15 +30,22 @@ def Xform "World" {
     }
   }
 
-  def Mesh "PanelCoat" {
+  def Mesh "PanelCoat" (
+      prepend apiSchemas = ["MaterialBindingAPI"]
+  )
+  {
     uniform bool doubleSided = 1
     point3f[] points = [(-4,-1,0), (-2.2,-1,0), (-2.2,1,0), (-4,1,0)]
     int[] faceVertexCounts = [4]
     int[] faceVertexIndices = [0,1,2,3]
     rel material:binding = </World/MatCoat>
   }
-  def Material "MatCoat" {
+  def Material "MatCoat" (
+      prepend apiSchemas = ["MaterialXConfigAPI"]
+  )
+  {
     token outputs:surface.connect = </World/MatCoat/P.outputs:surface>
+    token outputs:mtlx:surface.connect = </World/MatCoat/P.outputs:surface>
     def Shader "P" {
       uniform token info:id = "ND_open_pbr_surface_surfaceshader"
       float inputs:base_weight = 1
@@ -44,15 +58,22 @@ def Xform "World" {
     }
   }
 
-  def Mesh "PanelTransmission" {
+  def Mesh "PanelTransmission" (
+      prepend apiSchemas = ["MaterialBindingAPI"]
+  )
+  {
     uniform bool doubleSided = 1
     point3f[] points = [(-2,-1,0), (-0.2,-1,0), (-0.2,1,0), (-2,1,0)]
     int[] faceVertexCounts = [4]
     int[] faceVertexIndices = [0,1,2,3]
     rel material:binding = </World/MatTransmission>
   }
-  def Material "MatTransmission" {
+  def Material "MatTransmission" (
+      prepend apiSchemas = ["MaterialXConfigAPI"]
+  )
+  {
     token outputs:surface.connect = </World/MatTransmission/P.outputs:surface>
+    token outputs:mtlx:surface.connect = </World/MatTransmission/P.outputs:surface>
     def Shader "P" {
       uniform token info:id = "ND_open_pbr_surface_surfaceshader"
       float inputs:base_weight = 1
@@ -65,15 +86,22 @@ def Xform "World" {
     }
   }
 
-  def Mesh "PanelSubsurface" {
+  def Mesh "PanelSubsurface" (
+      prepend apiSchemas = ["MaterialBindingAPI"]
+  )
+  {
     uniform bool doubleSided = 1
     point3f[] points = [(0,-1,0), (1.8,-1,0), (1.8,1,0), (0,1,0)]
     int[] faceVertexCounts = [4]
     int[] faceVertexIndices = [0,1,2,3]
     rel material:binding = </World/MatSubsurface>
   }
-  def Material "MatSubsurface" {
+  def Material "MatSubsurface" (
+      prepend apiSchemas = ["MaterialXConfigAPI"]
+  )
+  {
     token outputs:surface.connect = </World/MatSubsurface/P.outputs:surface>
+    token outputs:mtlx:surface.connect = </World/MatSubsurface/P.outputs:surface>
     def Shader "P" {
       uniform token info:id = "ND_open_pbr_surface_surfaceshader"
       float inputs:base_weight = 1
@@ -87,15 +115,22 @@ def Xform "World" {
     }
   }
 
-  def Mesh "PanelEmission" {
+  def Mesh "PanelEmission" (
+      prepend apiSchemas = ["MaterialBindingAPI"]
+  )
+  {
     uniform bool doubleSided = 1
     point3f[] points = [(2,-1,0), (3.8,-1,0), (3.8,1,0), (2,1,0)]
     int[] faceVertexCounts = [4]
     int[] faceVertexIndices = [0,1,2,3]
     rel material:binding = </World/MatEmission>
   }
-  def Material "MatEmission" {
+  def Material "MatEmission" (
+      prepend apiSchemas = ["MaterialXConfigAPI"]
+  )
+  {
     token outputs:surface.connect = </World/MatEmission/P.outputs:surface>
+    token outputs:mtlx:surface.connect = </World/MatEmission/P.outputs:surface>
     def Shader "P" {
       uniform token info:id = "ND_open_pbr_surface_surfaceshader"
       float inputs:base_weight = 1
@@ -107,15 +142,22 @@ def Xform "World" {
     }
   }
 
-  def Mesh "PanelOpacity" {
+  def Mesh "PanelOpacity" (
+      prepend apiSchemas = ["MaterialBindingAPI"]
+  )
+  {
     uniform bool doubleSided = 1
     point3f[] points = [(4,-1,0), (5.8,-1,0), (5.8,1,0), (4,1,0)]
     int[] faceVertexCounts = [4]
     int[] faceVertexIndices = [0,1,2,3]
     rel material:binding = </World/MatOpacity>
   }
-  def Material "MatOpacity" {
+  def Material "MatOpacity" (
+      prepend apiSchemas = ["MaterialXConfigAPI"]
+  )
+  {
     token outputs:surface.connect = </World/MatOpacity/P.outputs:surface>
+    token outputs:mtlx:surface.connect = </World/MatOpacity/P.outputs:surface>
     def Shader "P" {
       uniform token info:id = "ND_open_pbr_surface_surfaceshader"
       float inputs:base_weight = 1
@@ -128,6 +170,7 @@ def Xform "World" {
 
   def DistantLight "Key" {
     float inputs:intensity = 5
+    float inputs:angle = 0
     float3 xformOp:rotateXYZ = (0,25,0)
     uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
   }

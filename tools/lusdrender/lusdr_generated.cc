@@ -49,14 +49,19 @@ bool IsTriangleMeshCore(const lightusd::UsdPrim &prim) {
 
 bool GenerateAnalyticMeshCore(const lightusd::Stage &stage,
                               const lightusd::UsdPrim &prim, double time,
-                              GeneratedMeshCore *out) {
+                              GeneratedMeshCore *out,
+                              int sphere_subdivisions, bool openusd_sphere,
+                              bool openusd_primitive_tessellation) {
   if (!out || !lightusd::tydra::IsAnalyticGeomTypeName(
                   prim.GetTypeName())) return false;
   *out = GeneratedMeshCore{};
   lightusd::tydra::ConverterConfig config;
   config.time_code = time;
+  config.mesh.sphere_subdivisions = std::max(0, std::min(sphere_subdivisions, 6));
   // Keep polygon corners so generated face-varying normals/UVs stay aligned.
   // The consumers perform the same fan triangulation as for authored Meshes.
+  config.mesh.openusd_sphere = openusd_sphere;
+  config.mesh.openusd_primitive_tessellation = openusd_primitive_tessellation;
   config.mesh.triangulate = false;
   lightusd::tydra::RenderSceneConverter converter(config);
   lightusd::tydra::RenderMesh mesh;

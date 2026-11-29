@@ -763,13 +763,18 @@ int32_t lightusd_wasm_render_light_format_string(
     uint32_t cap);
 /* Texture slot: 0=base color, 1=normal, 2=roughness, 3=metallic,
  * 4=occlusion, 5=emissive, 6=opacity. Flags: 0=metadata path present,
- * 1=UDIM, 2=color transform valid, 3=transform bypass, 4=source is data. */
+ * 1=UDIM, 2=color transform valid, 3=transform bypass, 4=source is data,
+ * 5=authored UV transform. */
 typedef struct lightusd_wasm_output_texture_meta {
   uint32_t struct_size;
   uint32_t flags;
   float source_gamma;
   float source_linear_bias;
   float source_to_display_linear[9];
+  // Optional UsdTransform2d, appended for struct_size compatibility.
+  float uv_scale[2];
+  float uv_translation[2];
+  float uv_rotation_degrees;
 } lightusd_wasm_output_texture_meta;
 int32_t lightusd_wasm_render_output_texture_meta_get(
     uint32_t handle, int32_t material_id, uint8_t slot,

@@ -114,12 +114,14 @@ export class HttpAssetResolver {
         : '';
       throw new Error(`HTTP ${response.status} while fetching '${assetPath}'${hint}.`);
     }
-    const declared = Number(response.headers.get('content-length')) || 0;
+    const lengthHeader = Number(response.headers.get('content-length'));
+    const declared = Number.isSafeInteger(lengthHeader) && lengthHeader > 0 ? lengthHeader : 0;
     if (declared) this.budget.claim(url, declared);
     if (!response.body) {
       this.onProgress({ assetPath, loaded: 0, total: declared, url });
       const bytes = new Uint8Array(await response.arrayBuffer());
       if (!declared) this.budget.claim(url, bytes.byteLength);
+      else if (bytes.byteLength > declared) this.budget.claim(`${url}#actual`, bytes.byteLength - declared);
       this.setAsset(assetPath, bytes, url);
       this.onProgress({ assetPath, loaded: bytes.byteLength, total: bytes.byteLength, url, done: true });
       return [assetPath, bytes, url];
@@ -128,15 +130,24 @@ export class HttpAssetResolver {
     const chunks = [];
     let size = 0;
     this.onProgress({ assetPath, loaded: 0, total: declared, url });
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value); size += value.byteLength;
-      if (!declared && !this.budget.records.has(url)) this.budget.claim(url, size);
-      this.onProgress({ assetPath, loaded: size, total: declared, url });
-      this.onStatus(`Downloading ${assetPath}: ${formatBytes(size)}`);
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const nextSize = size + value.byteLength;
+        if (!Number.isSafeInteger(nextSize)) throw new Error('Asset size is too large');
+        // Fetch exposes decoded bytes, while Content-Length may describe a
+        // much smaller compressed transfer. Charge excess before retaining it.
+        const excess = Math.max(0, nextSize - declared) - Math.max(0, size - declared);
+        if (excess) this.budget.claim(`${url}#chunk:${chunks.length + 1}`, excess);
+        chunks.push(value); size = nextSize;
+        this.onProgress({ assetPath, loaded: size, total: declared, url });
+        this.onStatus(`Downloading ${assetPath}: ${formatBytes(size)}`);
+      }
+    } catch (error) {
+      try { await reader.cancel(); } catch (_) { /* preserve the original error */ }
+      throw error;
     }
-    if (declared && size > declared) this.budget.claim(`${url}#actual`, size - declared);
     const bytes = new Uint8Array(size);
     let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
     this.setAsset(assetPath, bytes, url);
@@ -145,14 +156,16 @@ export class HttpAssetResolver {
   }
 }
 
-export async function composeLayer({ loader, bytes, filename, resolver, onStatus = () => {} }) {
+export async function composeLayer({ loader, bytes, filename, resolver, onStatus = () => {}, onProgress = () => {}, renderOptions = {} }) {
+  const started = performance.now();
   const flattened = await flattenOverHttp({
     renderer: { native: loader.native_ }, rootBytes: bytes, filename, resolver, onStatus,
   });
-  const layer = await new Promise((resolve, reject) => {
-    loader.parse(flattened.usdz, 'scene.usdz', resolve, reject, {
-      backend: 'core', maxMemoryLimitMB: 512,
-    });
+  const compositionMs = performance.now() - started;
+  const conversionStart = performance.now();
+  const layer = await loader.parseAsync(flattened.usdz, 'scene.usdz', {
+    backend: 'core', maxMemoryLimitMB: 512, ...renderOptions, onProgress,
   });
-  return { layer, composition: 'references and payloads' };
+  return { layer, composition: 'references and payloads', compositionMs,
+    conversionMs: performance.now() - conversionStart };
 }

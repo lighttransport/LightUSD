@@ -1,0 +1,16 @@
+{
+  "scene": "StandardShaderBall/lightusd_subsurface_anisotropic.usda",
+  "material": "shaderball-subsurface-anisotropic.mtlx",
+  "description": "Amber shell with subsurface scattering, partial transmission of the internal bars, and an anisotropic specular highlight. StandardShaderBall stage distances are centimeters.",
+  "controls": [
+    {
+      "scene": "StandardShaderBall/lightusd_subsurface_isotropic.usda",
+      "overrides": {
+        "specular_roughness_anisotropy": 0.0
+      },
+      "description": "Same subsurface and partial-transmission material with isotropic specular roughness.",
+      "label": "Isotropic control"
+    }
+  ],
+  "label": "Anisotropic"
+}

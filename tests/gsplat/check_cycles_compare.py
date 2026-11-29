@@ -17,9 +17,11 @@ variants: like roundtrip (USDA only) for SH degrees 0/1/2, a non-uniform
          object scale, an orthographic camera, a coloured world background
          (lusdrender -bg) and motion blur (animated object, camera shutter);
          each within 1.1x the noise floor and 1% mean.
-refs:    the variants against references checked in under tests/gsplat/refs/
-         (no Blender needed): each case holds the Blender-exported scene
-         (scene.usdc), Blender's seed-0 render (ref.npz, float16) and the
+refs:    compare against the bundled fixture or the full assets-repository set.
+         Set LIGHTUSD_ASSETS_ROOT or LIGHTUSD_GSPLAT_REFS for the full set.
+         Supply generated source scenes through LIGHTUSD_GSPLAT_REFERENCE_SCENES,
+         or set LIGHTUSD_BLENDER to regenerate missing scenes on demand. Each
+         case holds Blender's seed-0 render (ref.npz, float16) and the
          seed-to-seed noise floor (meta.json). Same 1.1x floor / 1% mean criteria.
          Regenerate with: variants --write-refs (needs Blender and --lusdcat).
 Exit 77 (skip) when Blender or Pillow (numpy for refs) is unavailable.
@@ -38,9 +40,10 @@ import sys
 import json
 import shutil
 import tempfile
+from reference_paths import reference_root
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REFS = os.path.join(HERE, "refs")
+REFS = str(reference_root())
 
 
 def compare_np(ours, ref, floor, mean, tol):
@@ -287,7 +290,7 @@ def write_ref(name, d, largs, spp, lusdcat):
 
 
 def run_refs(lusdrender, lusdview="", lv_backend="vk"):
-    """Variants against the checked-in references; no Blender needed."""
+    """Variants against the checked-in images and generated source scenes."""
     import numpy as np
     sys.path.insert(0, HERE)
     import exr_np
@@ -300,6 +303,19 @@ def run_refs(lusdrender, lusdview="", lv_backend="vk"):
     if not cases:
         print("SKIP: no references under %s" % REFS)
         return 77
+    source_root = os.environ.get("LIGHTUSD_GSPLAT_REFERENCE_SCENES", "")
+    blender = os.environ.get("LIGHTUSD_BLENDER", "")
+    variant_args = {name: args for name, args, _ in VARIANTS}
+    builtin_root = os.path.join(HERE, "..", "feat", "gsplat-reference")
+    missing = [name for name in cases
+               if not os.path.isfile(os.path.join(REFS, name, "scene.usdc"))
+               and not os.path.isfile(os.path.join(builtin_root, name + ".usda"))
+               and not (source_root and os.path.isfile(
+                   os.path.join(source_root, name, "splats.usda")))]
+    if missing and not (blender and os.path.isfile(blender)):
+        print("SKIP: reference USD scenes unavailable; set LIGHTUSD_BLENDER "
+              "or LIGHTUSD_GSPLAT_REFERENCE_SCENES")
+        return 77
     ok = True
     for name in cases:
         c = os.path.join(REFS, name)
@@ -309,6 +325,17 @@ def run_refs(lusdrender, lusdview="", lv_backend="vk"):
         largs = meta["lusdrender_args"]
         spp, w, h = meta["spp"], meta["width"], meta["height"]
         with tempfile.TemporaryDirectory(prefix="gsplat-ref-") as d:
+            if not os.path.isfile(scene):
+                candidate = os.path.join(source_root, name, "splats.usda") if source_root else ""
+                if not candidate or not os.path.isfile(candidate):
+                    candidate = os.path.join(builtin_root, name + ".usda")
+                if candidate and os.path.isfile(candidate):
+                    scene = candidate
+                else:
+                    run([blender, "-b", "--factory-startup", "--python",
+                         os.path.join(HERE, "blender_make_and_export.py"), "--", d,
+                         "--width", str(w), "--height", str(h), "--export-only"] + variant_args[name])
+                    scene = os.path.join(d, "splats.usda")
             out = os.path.join(d, "ours.exr")
             run([lusdrender, scene, out] + BACKEND +
                 ["--gsplat-kernel", "cycles", "--gsplat-colorspace", "srgb",

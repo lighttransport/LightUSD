@@ -34,4 +34,41 @@ assert.notEqual(shader.fragmentShader,replacement.fragmentShader);
 assert.match(shader.fragmentShader,/texelColor.rgb =/);
 assert.ok(!shader.fragmentShader.includes('emission *= texture2D(emissiveMap, vUv).rgb;'));
 manager.reset();
+let releaseCount = 0, finishOld;
+const archive = {releaseArchiveTextureBytes() { releaseCount++; }};
+const oldMaterial = new THREE.MeshPhysicalMaterial();
+manager.loadTexture = () => new Promise(resolve => { finishOld = resolve; });
+manager.queueTexture(oldMaterial, 'map', archive, 'old.png', 'color');
+const oldLoading = manager.startLoading();
+manager.reset();
+assert.equal(releaseCount, 0, 'archive must remain alive while decoding');
+finishOld(new THREE.Texture());
+await oldLoading;
+assert.equal(releaseCount, 1, 'reset archive released after decode completes');
+assert.equal(oldMaterial.map, null, 'reset does not bind stale textures');
+assert.equal(manager.isLoading, false);
+// Exceptions from progress reporting must drain in-flight workers before
+// releasing their shared archive bytes.
+let releaseAfterFailure = 0;
+const busyArchive = {releaseArchiveTextureBytes() { releaseAfterFailure++; }};
+const pending = [];
+manager.loadTexture = () => new Promise(resolve => pending.push(resolve));
+manager.queueTexture(new THREE.MeshPhysicalMaterial(), 'map', busyArchive, 'a.png', 'color');
+manager.queueTexture(new THREE.MeshPhysicalMaterial(), 'map', busyArchive, 'b.png', 'color');
+const failedLoad = manager.startLoading({concurrency:2, onProgress: info => {
+  if (!info.isStart) throw new Error('progress failed');
+}}).then(() => null, error => error);
+assert.equal(pending.length, 2);
+pending[0](new THREE.Texture());
+await new Promise(resolve => setTimeout(resolve, 0));
+manager.reset();
+assert.equal(releaseAfterFailure, 0);
+pending[1](new THREE.Texture());
+assert.match((await failedLoad).message, /progress failed/);
+assert.equal(releaseAfterFailure, 1);
+assert.equal(manager.isLoading, false);
+const initialFailure = manager.startLoading({onProgress: () => { throw new Error('initial progress failed'); }})
+  .then(() => null, error => error);
+assert.match((await initialFailure).message, /initial progress failed/);
+assert.equal(manager.isLoading, false);
 console.log('PASS: pending textures follow material clones and replacements');

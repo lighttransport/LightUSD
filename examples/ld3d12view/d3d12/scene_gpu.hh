@@ -58,7 +58,7 @@ struct SlotGPU {
   float scale[4] = {1.0f, 1.0f, 1.0f, 1.0f};
 };
 
-// Mirrors `Material` in the mesh shader (StructuredBuffer element, 640 bytes):
+// Mirrors `Material` in the mesh shader (StructuredBuffer element, 672 bytes):
 // the packed OpenPBR parameters the preview shader evaluates, plus the texture
 // slots.
 struct MaterialGPU {
@@ -81,8 +81,10 @@ struct MaterialGPU {
   float thin[4] = {0.0f, 0.0f, 1.0f, 0.0f};  // thin film weight, thickness nm,
                                              // thin film ior, anisotropy
   SlotGPU slots[kSlotCount];
+  int32_t graph_images[4] = {0, 0, 0, 0};
+  int32_t graph_offset[4] = {-1, 0, 0, 0};
 };
-static_assert(sizeof(MaterialGPU) == 640, "MaterialGPU must match the shader");
+static_assert(sizeof(MaterialGPU) == 672, "MaterialGPU must match the shader");
 
 class SceneGPU {
  public:
@@ -95,6 +97,7 @@ class SceneGPU {
     return static_cast<uint32_t>(materials.size()) - 1;
   }
   ComPtr<ID3D12Resource> material_buffer;
+  ComPtr<ID3D12Resource> graph_buffer;
   // UDIM tile LUTs (100 ints per UDIM texture, -1 = no tile) and Ptex rect
   // tables (float4 per face, preceded by a header holding the face count).
   ComPtr<ID3D12Resource> udim_lut_buffer;

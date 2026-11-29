@@ -60,9 +60,11 @@ struct Options {
   bool debug = false;
   bool warp = false;
   bool hidden = false;
+  bool offscreen = false;
   bool wireframe = false;
   bool grid = true;
   bool shadows = true;
+  ld3d12::MaterialAov material_aov = ld3d12::MaterialAov::Shaded;
   bool compress_textures = true;  // BC7-encode large 8-bit images at load
   bool has_time = false;
   double time = 0.0;
@@ -103,8 +105,8 @@ struct Options {
 void Usage() {
   std::fprintf(stderr,
                "usage: ld3d12view [--size WxH] [--frames N] [--debug] "
-               "[--warp] [--hidden] [--wireframe] [--no-grid] [--no-shadows] [--no-compress-textures] [--preset 0-6]\n"
-               "                   [--time T] [--animate-from T] [--play] [--paused] [--no-hud] [--no-background] [--load-delay-ms N] [--simulate-cancel] [--capture-loading] [--no-loop] "
+               "[--warp] [--hidden] [--offscreen] [--wireframe] [--no-grid] [--no-shadows] [--no-compress-textures] [--preset 0-6]\n"
+               "                   [--time T] [--animate-from T] [--play] [--paused] [--no-hud] [--no-background] [--material-aov albedo|roughness|metallic] [--load-delay-ms N] [--simulate-cancel] [--capture-loading] [--no-loop] "
                "[--speed X] [--authored-camera] [--simulate-drop file] [--simulate-space] [--simulate-click play|timeline=F] [--simulate-pick fx,fy] [--outliner] [--variant set=name] [--camera N] [--output-dir DIR] [--turntable N] [--turntable-frames N] [--simulate-resize WxH] "
                "[--screenshot out.png] [file.usd]\n");
 }
@@ -132,6 +134,15 @@ bool ParseArgs(int argc, char** argv, Options* o) {
       o->wireframe = true;
     } else if (a == "--preset" && i + 1 < argc) {
       o->preset = std::atoi(argv[++i]);
+    } else if (a == "--offscreen") {
+      o->offscreen = true;
+      o->hidden = true;
+    } else if (a == "--material-aov" && i + 1 < argc) {
+      const std::string mode = argv[++i];
+      if (mode == "albedo") o->material_aov = ld3d12::MaterialAov::Albedo;
+      else if (mode == "roughness") o->material_aov = ld3d12::MaterialAov::Roughness;
+      else if (mode == "metallic") o->material_aov = ld3d12::MaterialAov::Metallic;
+      else return false;
     } else if (a == "--time" && i + 1 < argc) {
       o->has_time = true;
       o->time = std::atof(argv[++i]);
@@ -497,7 +508,11 @@ int main(int argc, char** argv) {
     scene_gpu.compress_textures = opt.compress_textures;
     std::string err;
     ld3d12::DeviceDesc dd;
-    dd.hwnd = reinterpret_cast<HWND>(handle);
+    const float material_clear[4] = {};
+    const float* clear = opt.material_aov == ld3d12::MaterialAov::Shaded
+                             ? ld3d12::kViewportClearColor : material_clear;
+    dd.clear_color = clear;
+    dd.hwnd = opt.offscreen ? nullptr : reinterpret_cast<HWND>(handle);
     dd.width = static_cast<UINT>(pw);
     dd.height = static_cast<UINT>(ph);
     dd.debug = opt.debug;
@@ -982,7 +997,6 @@ int main(int argc, char** argv) {
       int logged_phase = -1;
       if (opt.outliner) hud.SetOutlineVisible(true);
       if (!opt.path.empty()) request_load(opt.path, opt.variants);
-      const float clear[4] = {0.10f, 0.11f, 0.13f, 1.0f};
 
       // P saves a screenshot (without the HUD; Shift+P keeps it). T records a
       // turntable: a full 360 degree orbit as a PNG sequence, one fixed yaw step
@@ -1260,6 +1274,7 @@ int main(int argc, char** argv) {
         Mul(cf.proj, cf.view, fp.view_proj);
         std::memcpy(fp.eye, cf.eye, sizeof(fp.eye));
         fp.wireframe = wireframe;
+        fp.material_aov = opt.material_aov;
         fp.shadows = shadows;
         fp.exposure_stops = cf.exposure;
 

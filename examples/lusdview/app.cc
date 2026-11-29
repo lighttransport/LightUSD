@@ -822,6 +822,18 @@ void App::writeRenderReport(const std::string& scenePath, int exitCode) const {
       {"skipped", diagnostics.skipped},
       {"other", diagnostics.other},
       {"actionable", diagnostics.actionable()}};
+  if (std::getenv("LIGHTUSD_RENDER_DIAGNOSTICS")) {
+    auto& materials = report["materials"] = json::object();
+    for (const auto& material : draw_.materials) {
+      if (material.absPath.empty()) continue;
+      materials[material.absPath] = {
+          {"mode", "resolved"},
+          {"openpbr", material.hasOpenPBRSurface},
+          {"retained_graph", !material.materialXNodeGraphJson.empty()},
+          {"graph_nodes", material.materialXGraph.nodes.size()},
+          {"graph_outputs", material.materialXGraph.output}};
+    }
+  }
   report["backend"] = json::object();
   if (renderer_) {
     const RendererCaps& caps = renderer_->caps();
@@ -1028,8 +1040,12 @@ void App::writeRenderReport(const std::string& scenePath, int exitCode) const {
       renderer_ ? renderer_->rayTracingAccumulatedSamples() : 0u;
   const bool rtBuildIncomplete =
       renderer_ && renderer_->rayTracingBuildIncomplete();
+  const bool pathActive = pathTrace_.enabled &&
+      (cudaRt_ || hipRt_ ? pathTraceRenderedSamples_ > 0
+                       : renderer_ && renderer_->rayTracingPathActive());
   report["render"] = {
-      {"integrator", pathTrace_.enabled ? "path" : "preview"},
+      {"integrator", pathActive ? "path" : "preview"},
+      {"requested_integrator", pathTrace_.enabled ? "path" : "preview"},
       {"quality", PathTraceQualityLabel(pathTrace_.quality)},
       {"target_samples", pathTrace_.targetSamples},
       {"min_samples", pathTrace_.minSamples},
@@ -1156,6 +1172,11 @@ void CopyPreviewLightDir(const DrawScene& draw, float out[3]) {
     out[1] = 0.64257544f;
     out[2] = 0.48193160f;
   }
+}
+
+const float* CaptureClearColor(bool black, const float* viewportColor) {
+  static constexpr float background[3] = {0.0f, 0.0f, 0.0f};
+  return black ? background : viewportColor;
 }
 
 // Write top-down RGBA8 rows as a binary PPM (RGB).
@@ -2864,7 +2885,14 @@ void App::applyLoaded(bool ok, bool progressive, bool alreadyUploaded) {
     camera_.setUpAxis((up == "Z" || up == "z") ? 2 : 1);
   }
 
-  if (ok) PrepareRasterGeometryLightSamples(&draw_.lights, draw_.meshes);
+  if (ok) {
+    if (captureBlackBackground_) {
+      for (DrawLightCPU& light : draw_.lights) {
+        if (light.type == DrawLightCPU::Type::Dome) light.domeCameraVisible = false;
+      }
+    }
+    PrepareRasterGeometryLightSamples(&draw_.lights, draw_.meshes);
+  }
 
   if (ok && hipInteractive_) {
     // Windowed --hip: no raster upload (the HIP tracer renders the viewport from
@@ -5587,6 +5615,7 @@ void App::applyDomeLightRequest(const Gui::DomeLightRequest& request) {
     DrawLightCPU controlled;
     ApplyDomeLightControls(request.intensity, request.rotationDegrees, selected,
                            &controlled);
+    if (captureBlackBackground_) controlled.domeCameraVisible = false;
     lights.push_back(std::move(controlled));
     const std::string active = "Active: " + lights.back().displayName;
     status = status.empty() ? active : active + ". " + status;
@@ -5802,6 +5831,11 @@ bool App::createAndInitRenderer(Backend backend, std::string* err) {
   renderer_->setDevicePreference(devicePreference_);
   renderer_->setTransparencyMode(transparencyMode_);
   renderer_->setRasterQualityHigh(rasterQualityHigh_);
+  renderer_->setRasterTransmissionMode(rasterTransmissionMode_);
+  renderer_->setCaptureBlackBackground(captureBlackBackground_);
+  renderer_->setPathOnlyShaderAllowed(headless_ && modeSweep_.empty() &&
+                                      !mcpStdio_ && mcpHttpPort_ <= 0 &&
+                                      streamHttpPort_ <= 0);
   renderer_->setMaterialXVulkanShaderLimits(
       materialXVulkanShaderMaxSourceBytes_,
       materialXVulkanCompileTimeoutSec_);
@@ -6167,8 +6201,7 @@ bool App::renderHipViewport() {
   const light3d::Mat4 pv = camera_.proj(/*zeroToOneDepth=*/true) * camera_.view();
   float lightDir[3];
   CopyPreviewLightDir(draw_, lightDir);
-  const float clear[3] = {gui_.clearColorRgb()[0], gui_.clearColorRgb()[1],
-                           gui_.clearColorRgb()[2]};  // viewport background
+  const float* clear = CaptureClearColor(captureBlackBackground_, gui_.clearColorRgb());
   const int rmode = static_cast<int>(gui_.renderMode());
   float depthScale = 1.0f;
   float sceneMin[3] = {0, 0, 0}, sceneExtent[3] = {1, 1, 1};
@@ -6491,8 +6524,7 @@ bool App::renderCudaViewport() {
   const light3d::Mat4 pv = camera_.proj(/*zeroToOneDepth=*/true) * camera_.view();
   float lightDir[3];
   CopyPreviewLightDir(draw_, lightDir);
-  const float clear[3] = {gui_.clearColorRgb()[0], gui_.clearColorRgb()[1],
-                           gui_.clearColorRgb()[2]};  // viewport background
+  const float* clear = CaptureClearColor(captureBlackBackground_, gui_.clearColorRgb());
   const int rmode = static_cast<int>(gui_.renderMode());
   float depthScale = 1.0f;
   float sceneMin[3] = {0, 0, 0}, sceneExtent[3] = {1, 1, 1};
@@ -7447,6 +7479,11 @@ int App::run(const std::string& initialFile, int maxFrames,
     renderer_->setDevicePreference(devicePreference_);
     renderer_->setTransparencyMode(transparencyMode_);
     renderer_->setRasterQualityHigh(rasterQualityHigh_);
+    renderer_->setRasterTransmissionMode(rasterTransmissionMode_);
+    renderer_->setCaptureBlackBackground(captureBlackBackground_);
+    renderer_->setPathOnlyShaderAllowed(headless_ && modeSweep_.empty() &&
+                                        !mcpStdio_ && mcpHttpPort_ <= 0 &&
+                                        streamHttpPort_ <= 0);
     renderer_->setMaterialXVulkanShaderLimits(
         materialXVulkanShaderMaxSourceBytes_,
         materialXVulkanCompileTimeoutSec_);
@@ -8910,6 +8947,10 @@ int App::run(const std::string& initialFile, int maxFrames,
       // turning a batch render into an infinite process.
       const uint32_t accepted =
           renderer_ ? renderer_->rayTracingAccumulatedSamples() : 0u;
+      if (accepted > 0 && !renderer_->rayTracingPathActive()) {
+        LOGE("Vulkan production path tracing unavailable; screenshot and EXR were not written");
+        return finishRun(1);
+      }
       fixedFrameBudgetReached = accepted >= pathTrace_.targetSamples;
       // Shutter motion is rendered as one segment per accepted sample
       // (round robin). Converging mid-cycle would weight the segments
@@ -9126,8 +9167,7 @@ int App::run(const std::string& initialFile, int maxFrames,
       camera_.setAspect(static_cast<float>(w) / static_cast<float>(h));
       float lightDir[3];
       CopyPreviewLightDir(draw_, lightDir);
-      const float clear[3] = {gui_.clearColorRgb()[0], gui_.clearColorRgb()[1],
-                           gui_.clearColorRgb()[2]};  // viewport background
+      const float* clear = CaptureClearColor(captureBlackBackground_, gui_.clearColorRgb());
       const int rmode = static_cast<int>(gui_.renderMode());
       float depthScale = 1.0f;
       float sceneMin[3] = {0, 0, 0}, sceneExtent[3] = {1, 1, 1};
@@ -9332,8 +9372,7 @@ int App::run(const std::string& initialFile, int maxFrames,
       camera_.setAspect(static_cast<float>(w) / static_cast<float>(h));
       float lightDir[3];
       CopyPreviewLightDir(draw_, lightDir);
-      const float clear[3] = {gui_.clearColorRgb()[0], gui_.clearColorRgb()[1],
-                           gui_.clearColorRgb()[2]};  // viewport background
+      const float* clear = CaptureClearColor(captureBlackBackground_, gui_.clearColorRgb());
       const int rmode = static_cast<int>(gui_.renderMode());
       float depthScale = 1.0f;
       float sceneMin[3] = {0, 0, 0}, sceneExtent[3] = {1, 1, 1};
@@ -9642,6 +9681,10 @@ int App::run(const std::string& initialFile, int maxFrames,
   bool wrotePathDisplay = false;
   if (pathTrace_.enabled && renderer_ &&
       (!screenshot.empty() || !linearOutput_.empty())) {
+    if (!renderer_->rayTracingPathActive()) {
+      LOGE("Vulkan production path tracing unavailable; screenshot and EXR were not written");
+      return finishRun(1);
+    }
     std::vector<float> linear;
     int w = 0, h = 0;
     std::string linearErr;

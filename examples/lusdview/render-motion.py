@@ -100,9 +100,16 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="lusdview-motion-") as temp_name:
         temp = pathlib.Path(temp_name)
-        common = [str(binary), "--headless", "--backend", args.backend,
-                  "--frames", "1", "--size", f"{width}x{height}",
-                  "--camera", args.camera, "--no-raster-motion"]
+        common = [str(binary)]
+        # The native raster motion path is windowed for GL and headless for
+        # Vulkan. Capture companion samples the same way: a headless software-GL
+        # context can produce a different image than the windowed one, which
+        # would measure context setup rather than shutter accumulation.
+        if args.backend == "vk":
+            common.append("--headless")
+        common += ["--backend", args.backend,
+                   "--frames", "1", "--size", f"{width}x{height}",
+                   "--camera", args.camera, "--no-raster-motion"]
         if args.core_loader:
             common.append("--core")
         report_path = temp / "report.json"

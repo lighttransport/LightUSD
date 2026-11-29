@@ -28,6 +28,9 @@
 #ifndef LUSDVIEW_RT_INTERACTIVE_ONLY
 #define LUSDVIEW_RT_INTERACTIVE_ONLY 0
 #endif
+#ifndef LUSDVIEW_RT_PATH_ONLY
+#define LUSDVIEW_RT_PATH_ONLY 0
+#endif
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -250,9 +253,9 @@ vec3 sampleLightPosition(uint li, int lightType, inout uint seed) {
   }
   if (lightType == 4 && radius > 1e-7 && dimensions.z > 1e-7) {
     float a = 6.28318530718 * rnd(seed);
-    return center + axisX * (radius * cos(a)) +
-           axisY * (radius * sin(a)) +
-           axisZ * ((rnd(seed) - 0.5) * dimensions.z);
+    return center + axisY * (radius * cos(a)) +
+           axisZ * (radius * sin(a)) +
+           axisX * ((rnd(seed) - 0.5) * dimensions.z);
   }
   return center;
 }
@@ -304,7 +307,8 @@ vec3 rtDomeRadiance(vec3 direction) {
   uint count = uint(lightRows.length()) / RT_LIGHT_ROWS;
   for (uint li = 0u; li < count; ++li) {
     if (int(light(li, 0u).x + 0.5) != 6) continue;
-    if ((int(light(li, 0u).y + 0.5) & (1 << 7)) == 0)
+    int flags = int(light(li, 0u).y + 0.5);
+    if ((flags & (1 << 7)) == 0)
       return max(light(li, 4u).rgb, vec3(0.0));
     vec3 d = normalize(vec3(dot(light(li, 10u).xyz, direction),
                             dot(light(li, 11u).xyz, direction),
@@ -872,21 +876,26 @@ vec4 evalMaterialXGraph(uint mid, int route, vec2 uv0, vec2 uv1, uint face) {
   if (route < 0 || route >= 49 ||
       base + 1u + uint(route) >= uint(graphRows.length()))
     return vec4(0.0);
-  int wanted = int(graphRows[base + 1u + uint(route)] + 0.5);
+  int wanted = int(graphRows[base + 1u + uint(route)]);
   int count = int(clamp(graphRows[base], 0.0, 64.0));
   if (wanted < 0 || wanted >= count) return vec4(0.0);
   uint p = base + 51u + uint(wanted) * 21u;
   int op = int(graphRows[p] + 0.5);
   bool normalMap = op == 3;
   if (normalMap) {
-    wanted = int(graphRows[p + 1u] + 0.5);
+    wanted = int(graphRows[p + 1u]);
     if (wanted < 0 || wanted >= count) return vec4(0.0);
     p = base + 51u + uint(wanted) * 21u;
     op = int(graphRows[p] + 0.5);
   }
   if (op != 1 && op != 2) return vec4(0.0);
-  int tex = int(graphRows[p + 16u] + 0.5);
-  vec2 graphUv = graphRows[p + 15u] > 0.5 ? uv1 : uv0;
+  int tex = int(graphRows[p + 16u]);
+  int uvInput = int(graphRows[p + 15u]);
+  vec2 graphUv = uv0;
+  if (uvInput >= 0 && uvInput < 3) {
+    uint offset = p + 4u + uint(uvInput) * 4u;
+    graphUv = vec2(graphRows[offset], graphRows[offset + 1u]);
+  }
   graphUv = graphUv * vec2(graphRows[p + 17u], graphRows[p + 18u]) +
             vec2(graphRows[p + 19u], graphRows[p + 20u]);
   vec4 fallback = vec4(graphRows[p + 4u], graphRows[p + 5u],
@@ -920,33 +929,29 @@ vec3 mtlxColorPrimariesToRec709(vec3 c, int mode) {
                              0.0, -0.0, 1.04292905) * c;
   return c;
 }
-vec4 evalMaterialXGraphContext(uint mid, int route, vec2 uv0, vec2 uv1,
-                               uint face, vec3 graphNormal,
-                               vec3 graphPosition, vec3 graphViewDirection,
-                               float sceneTime, float sceneFrame,
-                               MeshDesc geomMesh, uint geomI0, uint geomI1,
-                               uint geomI2, vec2 geomBc) {
+int evalMaterialXGraphNodes(uint mid, vec2 uv0, vec2 uv1, uint face,
+                            vec3 graphNormal, vec3 graphPosition,
+                            vec3 graphViewDirection, float sceneTime,
+                            float sceneFrame, MeshDesc geomMesh,
+                            uint geomI0, uint geomI1, uint geomI2, vec2 geomBc,
+                            out vec4 v[64]) {
   const uint STRIDE = 1395u;
   uint base = mid * STRIDE;
-  if (route < 0 || route >= 49 ||
-      base + 1u + uint(route) >= uint(graphRows.length())) return vec4(0.0);
+  if (base + STRIDE > uint(graphRows.length())) return 0;
   int count = int(clamp(graphRows[base], 0.0, 64.0));
-  int wanted = int(graphRows[base + 1u + uint(route)] + 0.5);
-  if (count <= 0 || wanted < 0 || wanted >= count) return vec4(0.0);
-  vec4 v[64];
   // The CPU packer guarantees dependency-first order. One runtime-bounded pass
   // avoids the former fixed-point nest and its pathological driver-JIT cost.
   [[dont_unroll]] for (int i = 0; i < count; ++i) {
       uint p = base + 51u + uint(i) * 21u;
       int op = int(graphRows[p] + 0.5);
-      int a = int(graphRows[p + 1u] + 0.5);
-      int b = int(graphRows[p + 2u] + 0.5);
-      int c = int(graphRows[p + 3u] + 0.5);
-      vec4 av = (a >= 0 && a < count) ? v[a] : vec4(graphRows[p + 4u], graphRows[p + 5u], graphRows[p + 6u], graphRows[p + 7u]);
-      vec4 bv = (b >= 0 && b < count) ? v[b] : vec4(graphRows[p + 8u], graphRows[p + 9u], graphRows[p + 10u], graphRows[p + 11u]);
-      vec4 cv = (c >= 0 && c < count) ? v[c] : vec4(graphRows[p + 12u], graphRows[p + 13u], graphRows[p + 14u], graphRows[p + 15u]);
+      int a = int(graphRows[p + 1u]);
+      int b = int(graphRows[p + 2u]);
+      int c = int(graphRows[p + 3u]);
+      vec4 av = (a >= 0 && a < i) ? v[a] : vec4(graphRows[p + 4u], graphRows[p + 5u], graphRows[p + 6u], graphRows[p + 7u]);
+      vec4 bv = (b >= 0 && b < i) ? v[b] : vec4(graphRows[p + 8u], graphRows[p + 9u], graphRows[p + 10u], graphRows[p + 11u]);
+      vec4 cv = (c >= 0 && c < i) ? v[c] : vec4(graphRows[p + 12u], graphRows[p + 13u], graphRows[p + 14u], graphRows[p + 15u]);
       vec4 value = av;
-      int tex = int(graphRows[p + 16u] + 0.5);
+      int tex = int(graphRows[p + 16u]);
       vec2 graphUv = uv0;
       // floor preserves the -1 sentinel used when an image has no explicit
       // texcoord input; truncation would turn -1 into zero and pin sampling
@@ -1407,14 +1412,25 @@ vec4 evalMaterialXGraphContext(uint mid, int route, vec2 uv0, vec2 uv1,
       }
       else v[i] = value;
   }
-  return v[wanted];
+  return count;
+}
+
+vec4 materialXGraphRoute(uint base, int route, int count, vec4 v[64]) {
+  if (count == 0) return vec4(0.0);
+  int node = int(graphRows[base + 1u + uint(route)]);
+  return node >= 0 && node < count ? v[node] : vec4(0.0);
 }
 
 vec4 evalMaterialXGraph(uint mid, int route, vec2 uv0, vec2 uv1, uint face) {
-  return evalMaterialXGraphContext(mid, route, uv0, uv1, face,
-                                   vec3(0.0, 0.0, 1.0), vec3(0.0),
-                                   vec3(0.0, 0.0, 1.0), 0.0, 0.0,
-                                   meshes[0], 0u, 0u, 0u, vec2(0.0));
+  const uint stride = 1395u;
+  uint base = mid * stride;
+  if (route < 0 || route >= 49 || base + stride > uint(graphRows.length()) ||
+      graphRows[base + 1u + uint(route)] < 0.0) return vec4(0.0);
+  vec4 values[64];
+  int count = evalMaterialXGraphNodes(
+      mid, uv0, uv1, face, vec3(0, 0, 1), vec3(0), vec3(0, 0, 1), 0.0, 0.0,
+      meshes[0], 0u, 0u, 0u, vec2(0), values);
+  return materialXGraphRoute(base, route, count, values);
 }
 #endif
 
@@ -2006,7 +2022,7 @@ float tracePointEllipses(vec3 o, vec3 d, out int hit, out float gaussianWeight) 
 #if !LUSDVIEW_RT_INTERACTIVE_ONLY
 struct PtSurface {
   vec3 coatDark;
-  vec3 p; vec3 n; vec3 coatN; vec3 tangent; vec3 bitangent;
+  vec3 p; vec3 n; vec3 ng; vec3 coatN; vec3 tangent; vec3 bitangent;
   vec3 base; vec3 emission;
   vec3 transmissionColor; vec3 subsurfaceColor; vec3 subsurfaceRadius;
   vec3 specularColor; vec3 coatColor; vec3 sheenColor;
@@ -2067,7 +2083,7 @@ vec3 ptCoatDarkening(vec3 base, vec3 ssColor, float ss, float metal, float specW
 
 #if !LUSDVIEW_RT_INTERACTIVE_ONLY
 void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
-                      out PtSurface s) {
+                      vec3 viewDir, out PtSurface s) {
   InstInfo ii = insts[iid];
   MeshDesc md = meshes[ii.meshId];
   Verts vb = Verts(md.vtxAddr);
@@ -2080,6 +2096,7 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
   vec3 p2 = o2w * vec4(fetchPos(vb, i2), 1.0);
   s.p = p0 * w0 + p1 * bc.x + p2 * bc.y;
   vec3 geometricNormal = normalize(cross(p1 - p0, p2 - p0));
+  s.ng = dot(geometricNormal, viewDir) >= 0.0 ? geometricNormal : -geometricNormal;
   if ((md.geometricNormal & 1u) != 0u) s.n = geometricNormal;
   else {
     vec3 nObj = fetchNrm(vb, i0) * w0 + fetchNrm(vb, i1) * bc.x +
@@ -2089,8 +2106,8 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
                             : mat3(md.nrm0.xyz, md.nrm1.xyz, md.nrm2.xyz);
     s.n = normalize(normalMatrix * nObj);
   }
-  if (dot(s.n, geometricNormal) < 0.0) s.n = -s.n;
-  if (!front) s.n = -s.n;
+  if (dot(s.n, s.ng) < 0.0) s.n = -s.n;
+  if (!(dot(s.n, viewDir) > 1.0e-6)) s.n = s.ng;
   s.base = vec3(0.6) * ii.tint.rgb;
   s.emission = vec3(0.0);
   s.transmissionColor = vec3(1.0);
@@ -2157,7 +2174,7 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
     s.coatWeight = clamp(lrt(mid, 6u).w, 0.0, 1.0);
     s.sheenColor = max(lrt(mid, 7u).rgb, vec3(0.0));
     s.sheenWeight = clamp(lrt(mid, 7u).w, 0.0, 1.0);
-    s.emission += max(lrt(mid, 8u).rgb * lrt(mid, 8u).w, vec3(0.0));
+    s.emission = max(lrt(mid, 8u).rgb * lrt(mid, 8u).w, vec3(0.0));
     s.ior = max(lrt(mid, 10u).w, 1.0001);
     s.coatRoughness = clamp(lrt(mid, 11u).x, 0.02, 1.0);
     s.coatIor = max(lrt(mid, 11u).y, 1.0001);
@@ -2180,73 +2197,85 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
     s.volumeEmission = max(lrt(mid, 19u).rgb * lrt(mid, 19u).w, vec3(0.0));
   }
   uint gb = mid * 1395u, face = uint(max(prim, 0));
-#if !LUSDVIEW_RT_DISABLE_MTLX
-#define evalMaterialXGraph(mid_, route_, uv0_, uv1_, face_)                  \
-  evalMaterialXGraphContext(mid_, route_, uv0_, uv1_, face_, s.n, s.p,      \
-                            normalize(pc.camPos.xyz - s.p),                  \
-                            pc.context.x, pc.context.y, md, i0, i1, i2, bc)
+#if LUSDVIEW_RT_DISABLE_MTLX
+#define readPtGraph(route) evalMaterialXGraph(mid, route, uv0, uv1, face)
+#else
+  vec4 graphValues[64];
+  int graphCount = evalMaterialXGraphNodes(
+      mid, uv0, uv1, face, s.n, s.p, viewDir, pc.context.x, pc.context.y,
+      md, i0, i1, i2, bc, graphValues);
+#define readPtGraph(route) materialXGraphRoute(gb, route, graphCount, graphValues)
 #endif
   if (gb + 49u < uint(graphRows.length())) {
     if (graphRows[gb + 1u] >= 0.0)
-      s.base = max(evalMaterialXGraph(mid, 0, uv0, uv1, face).rgb, vec3(0.0));
+      s.base = max(readPtGraph(0).rgb, vec3(0.0));
     if (graphRows[gb + 2u] >= 0.0)
-      s.metallic = clamp(evalMaterialXGraph(mid, 1, uv0, uv1, face).x, 0.0, 1.0);
+      s.metallic = clamp(readPtGraph(1).x, 0.0, 1.0);
     if (graphRows[gb + 3u] >= 0.0)
-      s.roughness = clamp(evalMaterialXGraph(mid, 2, uv0, uv1, face).x, 0.02, 1.0);
-    if (graphRows[gb + 5u] >= 0.0)
-      s.emission = max(evalMaterialXGraph(mid, 4, uv0, uv1, face).rgb, vec3(0.0));
+      s.roughness = clamp(readPtGraph(2).x, 0.02, 1.0);
+    bool graphEmissionColor = graphRows[gb + 5u] >= 0.0;
+#if !LUSDVIEW_RT_DISABLE_MTLX
+    bool graphEmissionLuminance = graphRows[gb + 45u] >= 0.0;
+#else
+    bool graphEmissionLuminance = false;
+#endif
+    if (graphEmissionColor || graphEmissionLuminance) {
+      vec4 emission = lrt(mid, 8u);
+      if (graphEmissionColor)
+        emission.rgb = readPtGraph(4).rgb;
+      if (graphEmissionLuminance)
+        emission.w = readPtGraph(44).x;
+      s.emission = max(emission.rgb, vec3(0.0)) * max(emission.w, 0.0);
+    }
     if (graphRows[gb + 7u] >= 0.0)
-      s.subsurface = clamp(evalMaterialXGraph(mid, 6, uv0, uv1, face).x, 0.0, 1.0);
+      s.subsurface = clamp(readPtGraph(6).x, 0.0, 1.0);
     if (graphRows[gb + 8u] >= 0.0)
-      s.subsurfaceColor = max(evalMaterialXGraph(mid, 7, uv0, uv1, face).rgb,
+      s.subsurfaceColor = max(readPtGraph(7).rgb,
                               vec3(0.0));
     if (graphRows[gb + 9u] >= 0.0)
       s.subsurfaceRadius = max(
-          evalMaterialXGraph(mid, 8, uv0, uv1, face).rgb *
+          readPtGraph(8).rgb *
               max(lrt(mid, 5u).w, 0.0),
           vec3(1.0e-5));
     if (graphRows[gb + 10u] >= 0.0)
-      s.specularWeight = clamp(evalMaterialXGraph(mid, 9, uv0, uv1, face).x,
+      s.specularWeight = clamp(readPtGraph(9).x,
                                0.0, 1.0);
     if (graphRows[gb + 11u] >= 0.0)
-      s.specularColor = max(evalMaterialXGraph(mid, 10, uv0, uv1, face).rgb,
+      s.specularColor = max(readPtGraph(10).rgb,
                             vec3(0.0));
     if (graphRows[gb + 12u] >= 0.0)
-      s.transmission = clamp(evalMaterialXGraph(mid, 11, uv0, uv1, face).x,
+      s.transmission = clamp(readPtGraph(11).x,
                              0.0, 1.0);
     if (graphRows[gb + 13u] >= 0.0)
-      s.transmissionColor = max(evalMaterialXGraph(mid, 12, uv0, uv1, face).rgb,
+      s.transmissionColor = max(readPtGraph(12).rgb,
                                 vec3(0.0));
     if (graphRows[gb + 14u] >= 0.0)
-      s.coatWeight = clamp(evalMaterialXGraph(mid, 13, uv0, uv1, face).x,
+      s.coatWeight = clamp(readPtGraph(13).x,
                            0.0, 1.0);
     if (graphRows[gb + 15u] >= 0.0)
-      s.coatColor = max(evalMaterialXGraph(mid, 14, uv0, uv1, face).rgb,
+      s.coatColor = max(readPtGraph(14).rgb,
                         vec3(0.0));
     if (graphRows[gb + 16u] >= 0.0)
-      s.coatRoughness = clamp(evalMaterialXGraph(mid, 15, uv0, uv1, face).x,
+      s.coatRoughness = clamp(readPtGraph(15).x,
                               0.02, 1.0);
     if (graphRows[gb + 17u] >= 0.0)
-      s.sheenWeight = clamp(evalMaterialXGraph(mid, 16, uv0, uv1, face).x,
+      s.sheenWeight = clamp(readPtGraph(16).x,
                             0.0, 1.0);
     if (graphRows[gb + 18u] >= 0.0)
-      s.sheenColor = max(evalMaterialXGraph(mid, 17, uv0, uv1, face).rgb,
+      s.sheenColor = max(readPtGraph(17).rgb,
                          vec3(0.0));
     if (graphRows[gb + 19u] >= 0.0)
-      s.sheenRoughness = clamp(evalMaterialXGraph(mid, 18, uv0, uv1, face).x,
+      s.sheenRoughness = clamp(readPtGraph(18).x,
                                0.02, 1.0);
     if (graphRows[gb + 20u] >= 0.0)
-      s.ior = max(evalMaterialXGraph(mid, 19, uv0, uv1, face).x, 1.0001);
+      s.ior = max(readPtGraph(19).x, 1.0001);
     if (graphRows[gb + 27u] >= 0.0)
       s.subsurfaceAnisotropy = clamp(
-          evalMaterialXGraph(mid, 26, uv0, uv1, face).x, -0.95, 0.95);
+          readPtGraph(26).x, -0.95, 0.95);
     if (graphRows[gb + 49u] >= 0.0)
       s.subsurfaceScatterAnisotropy = clamp(
-          evalMaterialXGraph(mid, 48, uv0, uv1, face).x, -0.95, 0.95);
+          readPtGraph(48).x, -0.95, 0.95);
   }
-#if !LUSDVIEW_RT_DISABLE_MTLX
-#undef evalMaterialXGraph
-#endif
   vec3 tangent;
   vec2 d1 = fetchUV(vb, i1) - fetchUV(vb, i0);
   vec2 d2 = fetchUV(vb, i2) - fetchUV(vb, i0);
@@ -2277,12 +2306,19 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
     hasTangentNormal = true;
   }
   if (gb + 6u < uint(graphRows.length()) && graphRows[gb + 6u] >= 0.0) {
-    tangentNormal = evalMaterialXGraph(mid, 5, uv0, uv1, face).xyz * 2.0 - 1.0;
+    int normalNode = int(graphRows[gb + 6u]);
+    uint normalOffset = gb + 51u + uint(normalNode) * 21u;
+    tangentNormal = readPtGraph(5).xyz;
+    if (normalNode < int(graphRows[gb]) && int(graphRows[normalOffset]) == 3)
+      tangentNormal = tangentNormal * 2.0 - 1.0;
     hasTangentNormal = true;
   }
-  if (hasTangentNormal)
-    s.n = normalize(tangent * tangentNormal.x +
-                    bitangent * tangentNormal.y + s.n * tangentNormal.z);
+  vec3 smoothNormal = s.n;
+  if (hasTangentNormal) {
+    vec3 mapped = normalize(tangent * tangentNormal.x +
+                            bitangent * tangentNormal.y + smoothNormal * tangentNormal.z);
+    if (dot(mapped, s.ng) > 0.0 && dot(mapped, viewDir) > 1.0e-6) s.n = mapped;
+  }
   s.coatN = s.n;
   int coatNormalTexture = matTexIds[tb + 11u];
   if (coatNormalTexture >= 0) {
@@ -2299,7 +2335,8 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
                    matTexParams[pb + 149u], matTexParams[pb + 150u]) +
          vec4(matTexParams[pb + 151u], matTexParams[pb + 152u],
               matTexParams[pb + 153u], matTexParams[pb + 154u]);
-    s.coatN = normalize(tangent * cn.x + bitangent * cn.y + s.n * cn.z);
+    vec3 mapped = normalize(tangent * cn.x + bitangent * cn.y + smoothNormal * cn.z);
+    if (dot(mapped, s.ng) > 0.0 && dot(mapped, viewDir) > 1.0e-6) s.coatN = mapped;
   }
   float resolvedMode = 0.0;
   float resolvedOpacity = materialOpacityAtHit(iid, prim, bc, front,
@@ -2311,7 +2348,7 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
   {
     float coatDarkening = clamp(lrt(mid, 17u).z, 0.0, 1.0);
     if (gb + 49u < uint(graphRows.length()) && graphRows[gb + 48u] >= 0.0)
-      coatDarkening = clamp(evalMaterialXGraph(mid, 47, uv0, uv1, face).x, 0.0, 1.0);
+      coatDarkening = clamp(readPtGraph(47).x, 0.0, 1.0);
     s.coatDark = ptCoatDarkening(s.base, s.subsurfaceColor, s.subsurface, s.metallic,
                               s.specularWeight, s.coatIor, s.coatWeight * coatDarkening);
   }
@@ -2322,6 +2359,8 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
     s.roughness = (1.0 - cw) * s.roughness +
                   cw * pow(min(1.0, 2.0 * cr * cr * cr * cr + sr * sr * sr * sr), 0.25);
   }
+#undef readPtGraph
+
   // The instance tint (display colour fallback) applies only to material-less
   // hits (see the early return above), as in the compute-BVH and HIP path
   // tracers. Multiplying it into a bound material's base colour darkened
@@ -2453,14 +2492,14 @@ vec3 ptEvaluateReflection(PtSurface s, vec3 v, vec3 l,
   float coatNh = max(dot(s.coatN, coatH), 0.0);
   vec3 coatAlb; vec3 coatComp = ptCoatComp(coatNv, s.coatRoughness, coatF0, coatAlb);
   vec3 coatF = fresnelSchlick(max(dot(v, coatH), 0.0), coatF0) * coatComp;
-  vec3 coat = coatF * coatWeight *
+  vec3 coat = coatNl > 0.0 ? coatF * coatWeight *
               ggxDAniso(coatNh, dot(coatH, ct), dot(coatH, cb),
                         s.coatRoughness, s.coatAnisotropy) *
               ggxG1Aniso(coatNv, dot(v, ct), dot(v, cb), s.coatRoughness,
                          s.coatAnisotropy) *
               ggxG1Aniso(max(coatNl, 1.0e-6), dot(l, ct), dot(l, cb),
                          s.coatRoughness, s.coatAnisotropy) /
-              max(4.0 * coatNv * max(coatNl, 1.0e-6), 1.0e-6);
+              max(4.0 * coatNv * coatNl, 1.0e-6) : vec3(0.0);
   vec3 sheen = sheenCoefficient *
                (0.5 + 0.5 * s.sheenRoughness) *
                pow(1.0 - nl, 5.0) / 3.14159265359;
@@ -2517,9 +2556,70 @@ float ptSpectralIor(float iorD, float abbe, float dispersion, int channel) {
   return max(A + B / (lambda * lambda), 1.0001);
 }
 
-vec3 ptEnvironment(vec3 d) {
-  vec3 env = rtDomeRadiance(d);
-  return dot(env, env) > 1.0e-12 ? env : srgbToLinear(pc.clearColor.rgb);
+vec3 ptEnvironment(vec3 d, bool cameraRay) {
+  uint count = uint(lightRows.length()) / RT_LIGHT_ROWS;
+  for (uint li = 0u; li < count; ++li) {
+    vec4 source = light(li, 0u);
+    if (int(source.x + 0.5) != 6) continue;
+    int flags = int(source.y + 0.5);
+    if (cameraRay && (flags & (1 << 9)) != 0) continue;
+    vec3 emission = max(light(li, 4u).rgb, vec3(0.0));
+    if ((flags & (1 << 7)) == 0) return emission;
+    vec3 local = vec3(dot(light(li, 10u).xyz, d),
+                      dot(light(li, 11u).xyz, d),
+                      dot(light(li, 12u).xyz, d));
+    // Preserve the same environment detail for misses, glossy paths, and
+    // direct-light samples. Diffuse SH is only suitable for the preview.
+    return max(textureLod(uEnvCube, local, 0.0).rgb, vec3(0.0)) * emission;
+  }
+  return srgbToLinear(pc.clearColor.rgb);
+}
+
+// Analytic area lights are not in the geometry acceleration structure. A
+// delta reflection or refraction must still be able to see their emitting
+// surfaces. Non-delta paths use explicit light sampling instead.
+bool ptDeltaAreaLight(vec3 origin, vec3 direction, float maxT, uint lightMask,
+                      out vec3 emission, out float lightT) {
+  bool found = false;
+  uint count = uint(lightRows.length()) / RT_LIGHT_ROWS;
+  for (uint li = 0u; li < count; ++li) {
+    int type = int(light(li, 0u).x + 0.5);
+    int flags = int(light(li, 0u).y + 0.5);
+    bool linked = li < 32u ? (lightMask & (1u << li)) != 0u
+                           : (flags & (1 << 5)) != 0;
+    if ((type != 2 && type != 3) || !linked) continue;
+    vec3 normal = normalize(light(li, 2u).xyz);
+    float denominator = dot(direction, normal);
+    if (denominator >= -1.0e-6) continue;
+    vec3 center = light(li, 1u).xyz;
+    float t = dot(center - origin, normal) / denominator;
+    if (t <= 1.0e-4 || t >= maxT) continue;
+    vec3 offset = origin + t * direction - center;
+    float x = dot(offset, normalize(light(li, 10u).xyz));
+    float y = dot(offset, normalize(light(li, 11u).xyz));
+    vec4 dimensions = light(li, 5u);
+    float radius = light(li, 1u).w;
+    bool inside = type == 2 ? x * x + y * y <= radius * radius
+                            : abs(x) <= dimensions.x * 0.5 &&
+                              abs(y) <= dimensions.y * 0.5;
+    if (!inside) continue;
+    float shape = 1.0;
+    if ((flags & 4) != 0) {
+      float coneCos = dot(normal, -direction);
+      float angle = clamp(light(li, 6u).x, 0.0, 180.0);
+      float softness = clamp(light(li, 6u).y, 0.0, 1.0);
+      float outer = cos(radians(angle));
+      float inner = cos(radians(angle * (1.0 - softness)));
+      shape = smoothstep(outer, max(inner, outer + 1.0e-5), coneCos) *
+              pow(max(coneCos, 0.0), max(light(li, 6u).z, 0.0));
+    }
+    shape *= rtIesFactor(li, -direction);
+    maxT = t;
+    lightT = t;
+    emission = max(light(li, 3u).rgb, vec3(0.0)) * shape;
+    found = true;
+  }
+  return found;
 }
 
 vec3 ptEnvironmentCellDirection(int cell, vec2 jitter) {
@@ -2532,18 +2632,7 @@ vec3 ptEnvironmentCellDirection(int cell, vec2 jitter) {
 
 float ptEnvironmentCellWeight(int cell) {
   return max(ptLuminance(ptEnvironment(
-      ptEnvironmentCellDirection(cell, vec2(0.5)))), 1.0e-6);
-}
-
-vec2 ptEnvironmentProposalBounds() {
-  uint count = uint(lightRows.length()) / RT_LIGHT_ROWS;
-  for (uint li = 0u; li < count; ++li) {
-    if (int(light(li, 0u).x + 0.5) != 6) continue;
-    // p[79] = 8x4 proposal normalization, p[51] = maximum cell
-    // weight. Both are packed on the CPU from the same rotated SH function.
-    return vec2(light(li, 19u).w, light(li, 12u).w);
-  }
-  return vec2(0.0);
+      ptEnvironmentCellDirection(cell, vec2(0.5)), false)), 1.0e-6);
 }
 
 vec3 ptSampleEnvironment(inout uint seed, out float pdf) {
@@ -2584,7 +2673,7 @@ vec3 ptShadowVisibility(PtSurface s, vec3 direction, float maxT,
   // Evaluate a committed hit after each compact ray query. Keeping the full
   // material interpreter outside the candidate loop avoids the pathological
   // NVIDIA compile expansion while matching compute-BVH colored visibility.
-  vec3 origin = s.p + s.n * 1.0e-4;
+  vec3 origin = s.p + s.ng * 1.0e-4;
   float cursor = 1.0e-4;
   vec3 visibility = vec3(1.0);
   if (gsShadow(origin, direction, maxT,
@@ -2605,6 +2694,9 @@ vec3 ptShadowVisibility(PtSurface s, vec3 direction, float maxT,
     float mode = 0.0;
     float alpha = materialOpacityAtHit(iid, prim, bc, front, mode);
     if (mode > 0.5 && mode < 1.5 && alpha <= 0.0) continue;
+    // Environment sampling (lightIndex 32) treats transmissive hits as occluders: the BSDF path already carries the
+    // light through the refraction (see raytrace_swbvh.comp swPtVisibility).
+    if (mode > 1.5 && lightIndex == 32u) return vec3(0.0);
     if (mode > 1.5) {
       MeshDesc md = meshes[insts[iid].meshId];
       uint mid = selectedMaterial(md, prim, front);
@@ -2660,7 +2752,18 @@ vec3 ptSampleDirect(PtSurface s, uint iid, vec3 viewDir, inout uint seed) {
   vec3 toLight;
   float maxT = 1.0e30, attenuation = 1.0, emitterCosine = 1.0;
   if (lightType == 5) {
-    toLight = -normalize(light(li, 2u).xyz);
+    vec4 axisAngle = light(li, 2u);
+    toLight = -normalize(axisAngle.xyz);
+    float limit = cos(radians(clamp(axisAngle.w, 0.0, 360.0) * 0.5));
+    if (limit < 1.0) {
+      vec3 t, b;
+      ptBasis(toLight, t, b);
+      float z = mix(1.0, limit, rnd(seed)), phi = 6.28318530718 * rnd(seed);
+      float r = sqrt(max(0.0, 1.0 - z * z));
+      toLight = toLight * z + r * (t * cos(phi) + b * sin(phi));
+      attenuation = limit >= 0.0 ? 2.0 / (1.0 + limit)
+                                : 2.0 * (1.0 - limit) / (1.0 + limit * limit);
+    }
   } else {
     vec3 lightPosition = sampleLightPosition(li, lightType, seed);
     vec3 delta = lightPosition - s.p;
@@ -2671,13 +2774,16 @@ vec3 ptSampleDirect(PtSurface s, uint iid, vec3 viewDir, inout uint seed) {
     vec3 center = light(li, 1u).xyz;
     vec3 axisZ = normalize(light(li, 12u).xyz);
     if (lightType == 1)
-      emitterCosine = abs(dot(normalize(lightPosition - center), -toLight));
-    else if (lightType == 2 || lightType == 3 || lightType == 8)
+      emitterCosine = max(dot(normalize(lightPosition - center), -toLight), 0.0);
+    else if (lightType == 2 || lightType == 3)
+      emitterCosine = max(dot(normalize(light(li, 2u).xyz), -toLight), 0.0);
+    else if (lightType == 8)
       emitterCosine = abs(dot(axisZ, -toLight));
     else if (lightType == 4) {
+      vec3 axisX = normalize(light(li, 10u).xyz);
       vec3 fromCenter = lightPosition - center;
-      vec3 radial = fromCenter - axisZ * dot(fromCenter, axisZ);
-      emitterCosine = abs(dot(normalize(radial), -toLight));
+      vec3 radial = fromCenter - axisX * dot(fromCenter, axisX);
+      emitterCosine = max(dot(normalize(radial), -toLight), 0.0);
     }
   }
   float nl = max(dot(s.n, toLight), 0.0);
@@ -2693,7 +2799,7 @@ vec3 ptSampleDirect(PtSurface s, uint iid, vec3 viewDir, inout uint seed) {
             pow(max(coneCos, 0.0), max(light(li, 6u).z, 0.0));
   }
   shape *= rtIesFactor(li, -toLight);
-  if (nl <= 0.0 || emitterCosine <= 0.0 || shape <= 0.0)
+  if (nl <= 0.0 || dot(s.ng, toLight) <= 0.0 || emitterCosine <= 0.0 || shape <= 0.0)
     return vec3(0.0);
   vec3 visibility = (flags & 2) != 0
       ? ptShadowVisibility(s, toLight, max(maxT - 2.0e-4, 1.0e-4), li, flags)
@@ -2733,6 +2839,7 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
   float subsurfaceG = 0.0;
   float previousBsdfPdf = 0.0, previousEnvironmentPdf = 0.0;
   bool previousDelta = true;
+  uint previousLightMask = 0xffffffffu;
   float mediumIor[8]; vec3 mediumSigma[8]; vec3 mediumEmission[8];
   int mediumInstance[8]; int mediumDepth = 0; int heroChannel = -1;
   mediumIor[0] = 1.0; mediumSigma[0] = vec3(0.0);
@@ -2748,8 +2855,26 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
     if (gsplatCyclesMode() && !inSubsurface)
       gsT = traceCyclesSplats(ro, rd, 1.0e30,
                               hashU(floatBitsToUint(rnd(seed)) ^ bounce), gsId);
-    if (!traceAcceptedPrimary(ro, rd, 1.0e-4, gsId >= 0 ? gsT : 1.0e30, iid,
-                              prim, bc, front, o2w, hitT)) {
+    bool hitSurface = traceAcceptedPrimary(ro, rd, 1.0e-4, gsId >= 0 ? gsT : 1.0e30, iid, prim, bc,
+                                           front, o2w, hitT);
+    if (!hitSurface) hitT = gsId >= 0 ? gsT : 1.0e30;
+    vec3 lightEmission; float lightT;
+    if (bounce > 0u && previousDelta && !inSubsurface &&
+        ptDeltaAreaLight(ro, rd, hitT, previousLightMask, lightEmission, lightT)) {
+      if (mediumDepth > 0) {
+        vec3 sigma = mediumSigma[mediumDepth];
+        vec3 segmentTr = exp(-sigma * lightT);
+        vec3 integral = vec3(
+            sigma.x > 1.0e-6 ? (1.0 - segmentTr.x) / sigma.x : lightT,
+            sigma.y > 1.0e-6 ? (1.0 - segmentTr.y) / sigma.y : lightT,
+            sigma.z > 1.0e-6 ? (1.0 - segmentTr.z) / sigma.z : lightT);
+        radiance += throughput * mediumEmission[mediumDepth] * integral;
+        throughput *= segmentTr;
+      }
+      radiance += throughput * lightEmission;
+      break;
+    }
+    if (!hitSurface) {
       if (gsId >= 0) {
         radiance += throughput * cyclesSplatRadiance(gsId, rd);
         break;
@@ -2759,7 +2884,7 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
                         ? 1.0
                         : ptPowerHeuristic(previousBsdfPdf,
                                            previousEnvironmentPdf);
-        radiance += throughput * ptEnvironment(rd) * mis;
+        radiance += throughput * ptEnvironment(rd, bounce == 0u) * mis;
       }
       break;
     }
@@ -2822,13 +2947,14 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
       continue;
     }
     PtSurface s;
-    resolvePtSurface(iid, prim, bc, front, o2w, s);
-    if (dot(s.n, rd) > 0.0) s.n = -s.n;
+    resolvePtSurface(iid, prim, bc, front, o2w, -rd, s);
     radiance += throughput * s.emission;
-    // One-light next-event estimate, matching the CUDA/HIP production path.
-    // Multiplication by the light count compensates for uniform light choice;
-    // accepted cutouts participate in the visibility query.
-    radiance += throughput * ptSampleDirect(s, iid, -rd, seed);
+    bool dielectricDelta = s.transmission > 0.999 && s.metallic < 0.001 &&
+                           s.roughness <= 0.021 && s.coatWeight <= 0.0;
+    // A delta interface is evaluated by its sampled ray, including analytic
+    // emitters. Sampling its finite-width GGX approximation here would count
+    // the same reflection a second time.
+    if (!dielectricDelta) radiance += throughput * ptSampleDirect(s, iid, -rd, seed);
     float dielectricF0 = pow((s.ior - 1.0) / (s.ior + 1.0), 2.0);
     vec3 dielectric = s.specularColor * dielectricF0 * s.specularWeight;
     vec3 f0 = mix(dielectric, s.base, s.metallic);
@@ -2872,13 +2998,16 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
                           ptLuminance(sheenCoefficient);
     float transmissionEnergy = ptLuminance(transmissionCoefficient);
     float subsurfaceEnergy = ptLuminance(subsurfaceCoefficient);
-    float glossyEnergy = ptLuminance(f0);
+    // A nearly smooth transmissive interface is sampled as a dielectric
+    // delta. Its reflection probability must use the same angle-dependent
+    // Fresnel factor as transmission, including total internal reflection.
+    float glossyEnergy = ptLuminance(dielectricDelta ? interfaceF : f0);
     float coatEnergy = ptLuminance(coatCoefficient);
     float energySum = diffuseEnergy + transmissionEnergy + subsurfaceEnergy +
                       glossyEnergy + coatEnergy;
     if (energySum <= 1.0e-7) break;
     float diffuseProbability = diffuseEnergy / energySum;
-    float glossyProbability = glossyEnergy / energySum;
+    float glossyProbability = dielectricDelta ? 0.0 : glossyEnergy / energySum;
     float coatProbability = coatEnergy / energySum;
 
     // Explicit environment next-event sampling from a luminance-weighted,
@@ -2889,7 +3018,7 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
     float environmentPdf = 0.0;
     vec3 environmentDirection = ptSampleEnvironment(seed, environmentPdf);
     float environmentNoL = max(dot(s.n, environmentDirection), 0.0);
-    if (environmentNoL > 0.0) {
+    if (!dielectricDelta && environmentNoL > 0.0 && dot(s.ng, environmentDirection) > 0.0) {
       float reflectionPdf = 0.0;
       vec3 reflection = ptEvaluateReflection(
           s, -rd, environmentDirection, diffuseCoefficient, f0,
@@ -2902,12 +3031,12 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
               environmentVisibility.b) > 1.0e-4) {
         float mis = ptPowerHeuristic(environmentPdf, reflectionPdf);
         radiance += throughput * environmentVisibility * reflection * environmentNoL *
-                    ptEnvironment(environmentDirection) *
+                    ptEnvironment(environmentDirection, false) *
                     (mis / environmentPdf);
       }
     }
     float choose = rnd(seed) * energySum;
-    vec3 nextDir, weight; float side = 1.0;
+    vec3 nextDir, weight;
     bool reflectionSample = false;
     if ((choose -= transmissionEnergy) < 0.0) {
       float probability = transmissionEnergy / energySum;
@@ -2932,7 +3061,6 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
       bool totalInternalReflection = dot(nextDir, nextDir) < 1.0e-8;
       if (totalInternalReflection) nextDir = reflect(rd, s.n);
       weight = transmissionCoefficient / max(probability, 1.0e-6);
-      side = dot(nextDir, s.n) < 0.0 ? -1.0 : 1.0;
       if (!totalInternalReflection && !s.thinWalled) {
         if (!boundaryExiting && mediumDepth < 7) {
           ++mediumDepth;
@@ -2978,7 +3106,7 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
           max(vec3(1.0) - scatterG * similarity2, vec3(1.0e-6)),
           vec3(0.0), vec3(0.999999));
       subsurfaceG = scatterG;
-      ro = s.p - s.n * 1.0e-4;
+      ro = s.p - s.ng * 1.0e-4;
       rd = ptCosineDirection(-s.n, seed);
       throughput *= max(weight, vec3(0.0));
       inSubsurface = true;
@@ -2994,18 +3122,25 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
       if (nl <= 0.0 || pdf <= 1.0e-8) break;
       reflectionSample = true; previousDelta = false;
     } else if ((choose -= glossyEnergy) < 0.0) {
-      float pdf;
-      vec3 v = -rd;
-      nextDir = ptSampleGgx(s.n, v, s.roughness, s.anisotropy,
-                            s.anisotropyRotation, seed, pdf);
-      float nl = max(dot(s.n, nextDir), 0.0);
-      if (nl <= 0.0 || pdf <= 1.0e-8) break;
-      reflectionSample = true; previousDelta = false;
+      if (dielectricDelta) {
+        nextDir = reflect(rd, s.n);
+        weight = interfaceF / max(glossyEnergy / energySum, 1.0e-6);
+        previousDelta = true;
+      } else {
+        float pdf;
+        vec3 v = -rd;
+        nextDir = ptSampleGgx(s.n, v, s.roughness, s.anisotropy,
+                              s.anisotropyRotation, seed, pdf);
+        float nl = max(dot(s.n, nextDir), 0.0);
+        if (nl <= 0.0 || pdf <= 1.0e-8) break;
+        reflectionSample = true; previousDelta = false;
+      }
     } else {
       nextDir = ptCosineDirection(s.n, seed);
       reflectionSample = true; previousDelta = false;
     }
     if (reflectionSample) {
+      if (dot(s.ng, nextDir) <= 0.0) break;
       float mixturePdf = 0.0;
       vec3 reflection = ptEvaluateReflection(
           s, -rd, nextDir, diffuseCoefficient, f0, sheenCoefficient,
@@ -3029,7 +3164,8 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
       if (rnd(seed) > survive) break;
       throughput /= survive;
     }
-    if (side != 0.0) ro = s.p + s.n * side * 1.0e-4;
+    previousLightMask = insts[iid].directLightMask;
+    ro = s.p + s.ng * sign(dot(s.ng, nextDir)) * 1.0e-4;
     rd = nextDir;
   }
   return max(radiance, vec3(0.0));
@@ -3126,12 +3262,12 @@ void main() {
   }
 #endif
 
+  float primaryT = 1e30;
   bool primaryHit = false;
   uint primaryIid = 0u;
   int primaryPrim = 0;
   vec2 primaryBc = vec2(0.0);
   bool primaryFront = true;
-  float primaryT = 1e30;
   mat4x3 primaryO2w;
   bool primaryPoint = false;
   int pointId = -1;
@@ -3165,6 +3301,7 @@ void main() {
     primaryO2w = triangleO2w;
   }
 
+#if !LUSDVIEW_RT_PATH_ONLY
   // Dome env background on miss (shaded mode only): sample the baked env cube
   // scaled by the dome's effectiveColor.
   if (int(pc.camPos.w + 0.5) == 0 &&
@@ -3173,6 +3310,7 @@ void main() {
     for (uint li = 0u; li < numL; ++li) {
       vec4 l0 = light(li, 0u);  // .x type, .y flags, .z mapped envmap tex
       if (int(l0.x + 0.5) != 6) continue;             // DomeLight
+      if ((int(l0.y + 0.5) & (1 << 9)) != 0) continue; // hidden from camera
       // Bit 4: 8-bit envmap texture mapped; bit 7: baked IBL env cube bound.
       if ((int(l0.y + 0.5) & (16 | 128)) == 0) continue;
       vec4 l4 = light(li, 4u);                        // effectiveColor.rgb
@@ -3655,7 +3793,17 @@ void main() {
                pref * (materialF0 * dfg.x + dfg.y) * envColor * occlusion;
         break;
       }
-      if (alphaMode > 1.5 && materialOpacity < 1.0) {
+      float explicitTransmission = primaryLayerTransmissionWeight(
+          primaryIid, primaryPrim, primaryFront, primaryBc);
+      if (explicitTransmission > 0.0 && materialOpacity >= 0.999) {
+        vec3 refractedOrigin, refractedDir;
+        vec3 refracted = primaryLayerRefractedColor(
+            primaryIid, primaryPrim, primaryBc, primaryFront, primaryO2w,
+            origin, dir, refractedOrigin, refractedDir);
+        float fresnel = clamp(dot(fresnelSchlick(max(dot(N, V), 0.0), materialF0),
+                                  vec3(0.333333)), 0.0, 1.0);
+        outc = lit + refracted * explicitTransmission * (1.0 - fresnel);
+      } else if (alphaMode > 1.5 && materialOpacity < 1.0) {
         float transmission = primaryLayerTransmissionWeight(
             primaryIid, primaryPrim, primaryFront, primaryBc);
         vec3 refractedOrigin, refractedDir;
@@ -4466,6 +4614,14 @@ void main() {
     if (rmode == 0) {
       if (alphaMode > 0.5 && alphaMode < 1.5 && materialOpacity <= 0.0) {
         outc = bgc;
+      } else if (transmission > 0.0 && materialOpacity >= 0.999) {
+        vec3 refractedOrigin, refractedDir;
+        vec3 refracted = primaryLayerRefractedColor(
+            primaryIid, primaryPrim, primaryBc, primaryFront, primaryO2w,
+            origin, dir, refractedOrigin, refractedDir);
+        float fresnel = clamp(dot(fresnelSchlick(max(dot(N, V), 0.0), materialF0),
+                                  vec3(0.333333)), 0.0, 1.0);
+        outc += refracted * transmission * (1.0 - fresnel);
       } else if (alphaMode > 1.5 && materialOpacity < 1.0) {
         vec3 layerColor[8];
         float layerAlpha[8];
@@ -4780,6 +4936,7 @@ void main() {
   }
 #endif
 
+#endif  // !LUSDVIEW_RT_PATH_ONLY
   // Progressive accumulation: add this sample's radiance to the running sum and
   // display the average. fi==0 (or accumulation off) overwrites, so a stale or
   // uninitialised accum buffer never bleeds into a fresh trace.

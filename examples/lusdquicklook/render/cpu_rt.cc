@@ -139,7 +139,7 @@ class CpuRenderer final : public Renderer {
   }
 
   // Trace one primary ray; returns linear RGB.
-  void TracePixel(int px, int py, int sample_index, float out_rgb[3]) const;
+  void TracePixel(int px, int py, int sample_index, float out_rgb[3], bool* foreground) const;
 
   bool Occluded(const float origin[3], const float direction[3],
                 float max_distance) const;
@@ -387,7 +387,8 @@ bool CpuRenderer::OccludedThunk(void* user, const float origin[3],
 }
 
 void CpuRenderer::TracePixel(int px, int py, int sample_index,
-                             float out_rgb[3]) const {
+                             float out_rgb[3], bool* foreground) const {
+  *foreground = false;
   // Deterministic stratified jitter: the same (pixel, sample) always produces
   // the same offset, so --threads changes cannot change the image.
   float jx = 0.5f, jy = 0.5f;
@@ -542,6 +543,7 @@ void CpuRenderer::TracePixel(int px, int py, int sample_index,
     const float dx = surf.position[0] - eye[0];
     const float dy = surf.position[1] - eye[1];
     const float dz = surf.position[2] - eye[2];
+    *foreground = true;
     ShadeAov(shading_, surf, direction,
              std::sqrt(dx * dx + dy * dy + dz * dz), out_rgb);
     return;
@@ -603,8 +605,10 @@ void CpuRenderer::RenderCoarse() {
         const int px = std::min(width_ - 1, bx * kCoarseFactor + kCoarseFactor / 2);
         const int py = std::min(height_ - 1, by * kCoarseFactor + kCoarseFactor / 2);
         float rgb[3];
-        TracePixel(px, py, 0, rgb);
-        const uint32_t packed = PackLinearToArgb(rgb);
+        bool foreground;
+        TracePixel(px, py, 0, rgb, &foreground);
+        const uint32_t packed = settings_.capture_foreground && !foreground
+                                    ? 0 : PackLinearToArgb(rgb);
 
         const int x0 = bx * kCoarseFactor;
         const int y0 = by * kCoarseFactor;
@@ -632,7 +636,8 @@ void CpuRenderer::RenderTile(int tile_index, int sample_index) {
   for (int y = y0; y < y1; y++) {
     for (int x = x0; x < x1; x++) {
       float rgb[3];
-      TracePixel(x, y, sample_index, rgb);
+      bool foreground;
+      TracePixel(x, y, sample_index, rgb, &foreground);
 
       const size_t ai = (size_t(y) * width_ + size_t(x)) * 3;
       float avg[3];
@@ -640,7 +645,8 @@ void CpuRenderer::RenderTile(int tile_index, int sample_index) {
         accum_[ai + i] += rgb[i];
         avg[i] = accum_[ai + i] * inv_n;
       }
-      pixels_[size_t(y) * width_ + size_t(x)] = PackLinearToArgb(avg);
+      pixels_[size_t(y) * width_ + size_t(x)] =
+          settings_.capture_foreground && !foreground ? 0 : PackLinearToArgb(avg);
     }
   }
 }

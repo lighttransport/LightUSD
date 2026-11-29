@@ -243,6 +243,19 @@ def main():
                         raise RuntimeError(
                             f"{name}/{suffix}: unknown capture reference "
                             f"{different_from!r}")
+                    # A screenshot requested immediately after a render-mode /
+                    # settings change can still contain the previous frame when
+                    # the GPU is busy (for example under ctest -j8). Retry
+                    # briefly; identical bytes after the retries remain a real
+                    # regression.
+                    attempts = 0
+                    while image_bytes == reference and attempts < 10:
+                        time.sleep(0.05)
+                        shot.unlink(missing_ok=True)
+                        capture_when_ready(client, shot)
+                        check_ppm(shot)
+                        image_bytes = shot.read_bytes()
+                        attempts += 1
                     if image_bytes == reference:
                         raise RuntimeError(
                             f"{name}/{suffix}: image did not change from "

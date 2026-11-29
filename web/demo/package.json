@@ -18,7 +18,10 @@
     "dev": "bash scripts/prepare-local-lightusd.sh && vite --mode development",
     "build": "bash scripts/prepare-local-lightusd.sh && npm run check:openchess && npm run test:metahuman-demo && vite build",
     "preview": "vite preview",
-    "capture-previews": "node scripts/capture-previews.mjs"
+    "capture-previews": "node scripts/capture-previews.mjs",
+    "generate:assets-catalog": "node scripts/generate-lightusd-assets-catalog.mjs",
+    "check:assets-catalog": "node scripts/generate-lightusd-assets-catalog.mjs --check",
+    "audit:assets-catalog": "node scripts/audit-renderable-assets.mjs"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.15.1",

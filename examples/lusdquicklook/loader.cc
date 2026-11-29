@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "raster_surface.hh"
+#include "tydra/openpbr-params-converter.hh"
+
 #include "loader.hh"
 
 #include <algorithm>
@@ -362,6 +365,7 @@ QlMaterial ConvertMaterial(const tyn::RenderMaterial& src,
                            const std::vector<int>& image_to_texture) {
   QlMaterial dst;
   dst.double_sided = src.double_sided;
+  dst.material_path = src.prim_path;
 
   auto resolve_texture = [&](int32_t texture_id) -> int {
     if (texture_id < 0 ||
@@ -449,28 +453,34 @@ QlMaterial ConvertMaterial(const tyn::RenderMaterial& src,
   } else if (src.shader_type == tyn::RenderMaterial::ShaderType::OpenPBR &&
              src.openpbr) {
     const tyn::OpenPBRSurfaceShader& s = *src.openpbr;
+    dst.openpbr = true;
+    tyn::RealtimePbrMaterial pbr;
+    tyn::BuildRealtimePbrMaterial(src, &pbr);
+#ifdef LUSDQUICKLOOK_HAVE_SHARED_RASTER
+    dst.raster_pbr = pbr;
+#endif
     if (s.base_color.is_texture()) {
       dst.base_color_tex = resolve_texture(s.base_color.texture_id);
       dst.base_color[0] = dst.base_color[1] = dst.base_color[2] = 0.8f;
     } else {
-      dst.base_color[0] = s.base_color.value.x;
-      dst.base_color[1] = s.base_color.value.y;
-      dst.base_color[2] = s.base_color.value.z;
+      dst.base_color[0] = pbr.baseColor[0] * pbr.baseWeight;
+      dst.base_color[1] = pbr.baseColor[1] * pbr.baseWeight;
+      dst.base_color[2] = pbr.baseColor[2] * pbr.baseWeight;
     }
     if (s.specular_roughness.is_value()) {
-      dst.roughness = s.specular_roughness.as_float();
+      dst.roughness = pbr.specularRoughness;
     } else if (s.specular_roughness.is_texture()) {
       dst.roughness_tex = resolve_texture(s.specular_roughness.texture_id);
       dst.roughness_channel = resolve_channel(s.specular_roughness.texture_id, 1);
     }
     if (s.base_metalness.is_value()) {
-      dst.metallic = s.base_metalness.as_float();
+      dst.metallic = pbr.metalness;
     } else if (s.base_metalness.is_texture()) {
       dst.metallic_tex = resolve_texture(s.base_metalness.texture_id);
       dst.metallic_channel = resolve_channel(s.base_metalness.texture_id, 2);
     }
     if (s.opacity.is_value()) {
-      dst.opacity = s.opacity.as_float();
+      dst.opacity = pbr.opacity;
     } else if (s.opacity.is_texture()) {
       dst.opacity_tex = resolve_texture(s.opacity.texture_id);
       dst.opacity_channel = resolve_channel(s.opacity.texture_id, 3);
@@ -603,6 +613,7 @@ bool ConvertLight(const tyn::RenderLight& src, QlLight* out) {
 QlCameraDesc ConvertCamera(const tyn::RenderCamera& src) {
   QlCameraDesc d;
   d.name = src.name.empty() ? src.prim_path : src.name;
+  d.prim_path = src.prim_path;
   std::memcpy(d.world_from_camera, src.transform.m, sizeof(d.world_from_camera));
   d.fov_y_radians = src.fov_y();
   d.near_clip = src.near_clip;
@@ -707,6 +718,49 @@ class QlSceneSink : public tyn::SceneSink {
         force_linear(m.roughness_tex);
         force_linear(m.metallic_tex);
         force_linear(m.opacity_tex);
+      }
+    }
+
+    using namespace lightusd::render_material;
+    std::vector<RasterGraphImage> graph_images;
+    for (size_t i = 0; i < image_to_texture.size(); ++i) {
+      const int slot = image_to_texture[i];
+      if (slot < 0) continue;
+      const auto& image = catalog_.images[i];
+      graph_images.push_back({image.asset_identifier, image.resolved_path,
+                              slot, ev.textures[size_t(slot)].srgb});
+    }
+    for (size_t i = 0; i < catalog_.materials.size(); ++i) {
+      const auto& material = catalog_.materials[i];
+      if (!material.openpbr || material.shader_type !=
+                                   tyn::RenderMaterial::ShaderType::OpenPBR) continue;
+      // Base, metalness, roughness, opacity, and emission.
+#ifdef LUSDQUICKLOOK_HAVE_SHARED_RASTER
+      lusdview::MaterialXGraphRuntimeCPU raster_graph;
+      auto* scene_graph = &raster_graph;
+#else
+      auto* scene_graph = static_cast<lusdview::MaterialXGraphRuntimeCPU*>(nullptr);
+#endif
+      auto graph = BuildRasterSurfaceGraph(material.openpbr->nodegraph_json,
+                                           graph_images, 0x1fu, false, scene_graph);
+      auto& preview = ev.materials[i];
+      preview.graph_diagnostic = std::move(graph.reason);
+      if (!graph.rows.empty()) {
+        try {
+          preview.graph_rows.assign(graph.rows.begin(), graph.rows.end());
+          preview.graph_images = graph.images;
+#ifdef LUSDQUICKLOOK_HAVE_SHARED_RASTER
+          preview.raster_graph =
+              std::make_shared<lusdview::MaterialXGraphRuntimeCPU>(std::move(raster_graph));
+#endif
+          if (graph.rows[4] >= 0 && preview.alpha_mode == QlMaterial::AlphaMode::Opaque) {
+            preview.alpha_mode = QlMaterial::AlphaMode::Blend;
+          }
+        } catch (const std::bad_alloc&) {
+          preview.graph_rows.clear();
+          preview.graph_diagnostic = "material graph budget reached";
+          degraded_.detail = preview.graph_diagnostic;
+        }
       }
     }
 
@@ -1392,6 +1446,7 @@ void RunLoad(const std::string& path, const Options& opts,
     }
     return true;
   };
+  if (opts.time_code) cfg.time_code = *opts.time_code;
   cfg.material.assign_default_material = true;
   // Preview shading works in linear; textures are tagged so the sampler can
   // decode sRGB itself.

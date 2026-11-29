@@ -133,6 +133,7 @@ void PrintUsage(const char *prog) {
       << "  -w, -width <N>         Output width (default 960).\n"
       << "  -height <N>            Output height (default from aspect or 540).\n"
       << "  -camera <path|name>    Camera absolute path or camera name.\n"
+      << "  -assetBaseDir <dir>    Resolve relative assets from this directory.\n"
       << "  -renderSettings <path> Select a UsdRender RenderSettings prim.\n"
       << "  --aov <color|depth|worldNormal|geometricNormal|shadingNormal|primId|mtlxNode:NAME|mtlxDiffuseWeight|mtlxSpecularWeight|mtlxCoatWeight|mtlxTransmissionWeight> capture (.pfm for data)\n"
       << "  --all-products        Render settings products; output is a filename prefix.\n"
@@ -158,9 +159,12 @@ void PrintUsage(const char *prog) {
       << "  --gsplat-motion-steps N  Motion-blur samples per splat across the camera\n"
       << "      shutter (shutter:open/close), as Cycles motion steps (default 3, 1 = off).\n"
       << "  -bg <r,g,b>            Background color in linear RGB (default 0,0,0).\n"
-      << "  -ambient <value>       Ambient diffuse term (default 0.05).\n"
+      << "  -rasterTransparency sorted|weighted  Vulkan raster transparency (default sorted).\n"
+      << "  -ambient <value>       CPU ambient term or Vulkan raster no-IBL floor\n"
+      << "                         (defaults: CPU 0.05, Vulkan raster 0.12).\n"
       << "  -noShadows             Disable hard shadow rays.\n"
-      << "  -smooth                Interpolate authored normals (smooth shading)\n"
+      << "  -smooth                Interpolate authored normals (default)\n"
+      << "  -flat                  Use per-face geometric normals for polygon meshes\n"
       << "  -volumeLevelSet <surface|fog>\n"
       << "                         Shade UsdVol levelSet fields as an isosurface\n"
       << "                         (default) or as fog with density = clamp(-sdf).\n"
@@ -180,6 +184,11 @@ void PrintUsage(const char *prog) {
       << "  -diagnosticMaterial NAME  Resolved native roughness/metallic, sRGB/no tone map\n"
       << "  -subdiv <N>            Subdivision level for Mesh subdivisionScheme\n"
       << "                         catmullClark/loop/bilinear (default 0).\n"
+      << "  -openusdSphere        Use the OpenUSD adapter sphere tessellation.\n"
+      << "  -openusdPrimitives    Match OpenUSD implicit-surface tessellation for\n"
+      << "                         generated Capsule, Cone, Cylinder, and Sphere.\n"
+      << "  -sphereSubdivisions <N> Icosphere tessellation level for USD Sphere\n"
+      << "                         prims, 0..6 (default 4; 20*4^N triangles).\n"
       << "  -complexity <low|medium|high|veryhigh>\n"
       << "                         usdrecord refinement preset -> subdiv 0/1/2/3.\n"
       << "  -autoframe             usdrecord-style auto camera framing.\n"
@@ -220,6 +229,8 @@ void PrintUsage(const char *prog) {
       << "  -forceVkrFallback      Force Vulkan compute fallback.\n"
       << "  -forceWide             Force wide instancing.\n"
       << "  -noPtex / -gpuNoDome    Disable Ptex loading / GPU dome.\n"
+      << "  -hideDome              Light with the DomeLight but render the bg color\n"
+      << "                         (matches usdrecord's frame recorder).\n"
       << "  -coherentColors        Store BLAS colors in leaf order.\n"
       << "  -lightDoubleCount      Enable diagnostic legacy indirect-light counting.\n"
       << "  -noLightNee            Disable area-light next-event estimation.\n"
@@ -275,17 +286,20 @@ void PrintUsage(const char *prog) {
       << "  -streamMotionQuality <n>  Motion JPEG quality 1-100 (default 45).\n"
       << "  -streamIdleMs <ms>     Input-quiet time before the lossless refine\n"
       << "                         frame is rendered (default 320).\n"
-      << "  -vk                   Use the Vulkan rasterizer backend.\n"
+      << "  -vk                   Use the Vulkan compute intersection backend.\n"
+      << "  -metal                Use the shared offscreen Metal raster backend (macOS).\n"
+      << "  --raster-transmission native|storm-opacity  OpenPBR Vulkan mesh transmission.\n"
+      << "  -vkRaster             Use the shared offscreen Vulkan raster backend.\n"
       << "  -vkr                  Use the Vulkan ray-tracing backend.\n"
       << "  -distantSolidAngle    Scale unnormalized DistantLights by their cone's solid\n"
-         "                        angle (UsdLux/Storm semantics; vkr path).\n"
+         "                        angle (UsdLux/Storm semantics; CPU, Vulkan and shared raster).\n"
       << "  -distantScale <F>     Extra factor on -distantSolidAngle lights (default 1).\n"
       << "  -noLightShadows       Authored distant lights cast no shadows (Storm\n"
          "                        default; vkr path).\n"
       << "  -referenceCameraLightAdd Add the reference camera light to the authored\n"
-         "                        lights instead of replacing them (vkr path).\n"
+         "                        lights instead of replacing them.\n"
       << "  -referenceCameraLight Use only UsdAppUtilsFrameRecorder's camera\n"
-      << "                        light (constant attenuation, radiance 1),\n"
+      << "                        light (constant attenuation),\n"
       << "                        ignoring authored lights; for paired\n"
       << "                        usdrecord beauty captures.\n"
       << "  -vkDevice <N>         Select Vulkan physical-device index (default auto).\n"
@@ -302,11 +316,13 @@ void PrintUsage(const char *prog) {
       << "  -hip                  Use the HIP/ROCm GPU-compute backend (AMD).\n"
       << "  -cuda                 Use the shared CUDA/NVRTC RT backend (NVIDIA).\n"
       << "  --path-trace          Trace paths on GPU, or on CPU with --mtlx.\n"
+      << "  --linear-output FILE.exr   Write scene-linear GPU path-trace output.\n"
       << "  --pt-quality interactive|final\n"
       << "  --pt-samples <N>      Path-trace sample target (0 = backend default).\n"
       << "  --pt-max-depth <N>    Maximum path depth (1..64).\n"
       << "  --pt-rr-depth <N>     Russian-roulette start depth.\n"
-      << "  --pt-seed <N>         Deterministic path-trace seed.\n"
+      << "  --pt-seed <N>         Deterministic path-trace and subsurface seed.\n"
+      << "  --cpu-subsurface <surface|random-walk>  CPU LightRT BSDF subsurface mode.\n"
       << "  --pt-variance <f>     Relative convergence threshold (0 disables).\n"
       << "  -texMaxSize <N>       Downsize loaded textures whose longest edge exceeds N\n"
       << "                         (auto-bounded unless explicitly set).\n"
@@ -377,6 +393,7 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
     if (a == "-forceVkrFallback") { opt->force_vkr_fallback = true; continue; }
     if (a == "-forceWide") { opt->force_wide = true; continue; }
     if (a == "-gpuNoDome") { opt->gpu_no_dome = true; continue; }
+    if (a == "-hideDome" || a == "--hide-dome") { opt->hide_dome = true; continue; }
     if (a == "-noPtex") { opt->no_ptex = true; continue; }
     if (a == "-ptexMipLevels" || a == "--ptex-mip-levels") {
       const char *v = need_value(a.c_str());
@@ -397,7 +414,9 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
       const char* names[] = {"off", "material", "uv", "opacity", "behind_material",
           "behind_depth", "", "emission", "lit_diffuse", "lit_spec", "route4",
           "route44", "route4_tex", "ptex", "base", "ptexmip",
-          "ptexuvperpixel", "ptexrect"};
+          "ptexuvperpixel", "ptexrect", "normal", "normal_texture",
+          "graph_normal", "base_normal", "material_terms", "roughness", "metallic",
+          "coat_color", "coat_roughness"};
       bool found = false;
       for (uint32_t k = 0; k < sizeof(names) / sizeof(names[0]); ++k) {
         if (*names[k] && std::strcmp(value, names[k]) == 0) {
@@ -538,6 +557,14 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
       if (!v) return false;
       opt->render_pass = v;
     }
+    OPT_MATCH(a == "-assetBaseDir" || a == "--assetBaseDir") {
+      const char *v = need_value(a.c_str());
+      if (!v || !*v) {
+        std::cerr << "Invalid assetBaseDir.\n";
+        return false;
+      }
+      opt->asset_base_dir = v;
+    }
     OPT_MATCH(a == "-fitScale" || a == "--fitScale") {
       const char *v = need_value(a.c_str());
       // std::stof threw (uncaught -> SIGABRT) on non-numeric/out-of-range input.
@@ -651,6 +678,9 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
     }
     OPT_MATCH(a == "-smooth" || a == "--smooth") {
       opt->smooth = true;
+    }
+    OPT_MATCH(a == "-flat" || a == "--flat") {
+      opt->smooth = false;
     }
     OPT_MATCH(a == "-volumeLevelSet" || a == "--volume-level-set") {
       const char *v = need_value(a.c_str());
@@ -971,6 +1001,21 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
         return false;
       }
     }
+    OPT_MATCH(a == "-openusdSphere" || a == "--openusd-sphere") {
+      opt->openusd_sphere = true;
+    }
+    OPT_MATCH(a == "-openusdPrimitives" || a == "--openusd-primitives") {
+      opt->openusd_primitive_tessellation = true;
+    }
+    OPT_MATCH(a == "-sphereSubdivisions" || a == "--sphere-subdivisions" ||
+              a == "-sphereLevel" || a == "--sphere-level") {
+      const char *v = need_value(a.c_str());
+      if (!v || !ParseIntStrict(v, &opt->sphere_subdivisions) ||
+          opt->sphere_subdivisions < 0 || opt->sphere_subdivisions > 6) {
+        std::cerr << "Invalid sphere subdivision level. Expected 0..6.\n";
+        return false;
+      }
+    }
     OPT_MATCH(a == "-gsplatMotionSteps" || a == "--gsplat-motion-steps") {
       const char *v = need_value(a.c_str());
       int n = 0;
@@ -1067,6 +1112,45 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
       opt->vulkan = true;
       opt->backend_explicit = true;
     }
+    OPT_MATCH(a == "-vkRaster" || a == "--vk-raster") {
+#ifndef HAVE_SHARED_VK_RASTER
+      std::cerr << "Vulkan raster was not built. Enable the Vulkan lusdview target.\n";
+      return false;
+#else
+      opt->vulkan = true;
+      opt->vulkan_raster = true;
+      opt->backend_explicit = true;
+#endif
+    }
+    OPT_MATCH(a == "--raster-transmission") {
+      const char* value = need_value(a.c_str());
+      if (!value || (std::strcmp(value, "native") != 0 &&
+                     std::strcmp(value, "storm-opacity") != 0)) {
+        std::cerr << "--raster-transmission must be native or storm-opacity.\n";
+        return false;
+      }
+      opt->raster_transmission_explicit = true;
+      opt->raster_storm_opacity = std::strcmp(value, "storm-opacity") == 0;
+    }
+    OPT_MATCH(a == "-rasterTransparency" || a == "--raster-transparency") {
+      const char *value = need_value(a.c_str());
+      if (!value || (std::strcmp(value, "sorted") != 0 &&
+                     std::strcmp(value, "weighted") != 0)) {
+        std::cerr << "-rasterTransparency must be sorted or weighted.\n";
+        return false;
+      }
+      opt->raster_weighted_transparency = std::strcmp(value, "weighted") == 0;
+      opt->raster_transparency_explicit = true;
+    }
+    OPT_MATCH(a == "-metal" || a == "--metal") {
+#ifndef HAVE_SHARED_METAL_RASTER
+      std::cerr << "Metal raster was not built. Enable LIGHTUSD_WITH_METAL_RASTER on macOS.\n";
+      return false;
+#else
+      opt->metal_raster = true;
+      opt->backend_explicit = true;
+#endif
+    }
     OPT_MATCH(a == "-distantSolidAngle" || a == "--distantSolidAngle") {
       opt->distant_solid_angle = true;
     }
@@ -1157,9 +1241,23 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
         return false;
       }
       opt->exposure = static_cast<float>(parsed);
+      opt->exposure_explicit = true;
+    }
+    OPT_MATCH(a == "--cpu-subsurface") {
+      const char *v = need_value(a.c_str());
+      if (!v || (std::string(v) != "surface" && std::string(v) != "random-walk")) {
+        std::cerr << "--cpu-subsurface must be surface or random-walk.\n";
+        return false;
+      }
+      opt->cpu_subsurface_random_walk = std::string(v) == "random-walk";
     }
     OPT_MATCH(a == "-path-trace" || a == "--path-trace") {
       opt->path_trace = true;
+    }
+    OPT_MATCH(a == "--linear-output") {
+      const char *v = need_value(a.c_str());
+      if (!v) return false;
+      opt->linear_output = v;
     }
     OPT_MATCH(a == "-pt-quality" || a == "--pt-quality") {
       const char *v = need_value(a.c_str());
@@ -1325,6 +1423,7 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
   }
   if (!opt->mtlx_file.empty() &&
       (opt->vulkan || opt->vulkan_rt || opt->vulkan_instanced || opt->use_d3d ||
+       opt->metal_raster ||
        opt->cuda || opt->hip)) {
     std::cerr << "--mtlx validation mode currently uses the CPU renderer only.\n";
     return false;
@@ -1350,6 +1449,56 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
   if (opt->mtlx_file.empty()) {
     opt->input = positional[0];
     opt->output = positional.size() > 1 ? positional[1] : std::string();
+  }
+  if (opt->metal_raster && (opt->vulkan || opt->vulkan_rt || opt->use_d3d ||
+      opt->hip || opt->cuda || opt->path_trace || opt->rt_preview ||
+      opt->aov_explicit || opt->diagnostic_emission ||
+      opt->diagnostic_material != MaterialDiagnostic::None ||
+      (opt->rt_debug_aov != 0 && opt->rt_debug_aov != 14))) {
+    std::cerr << "-metal supports shaded and base-color raster captures.\n";
+    return false;
+  }
+  if (opt->vulkan_raster && (opt->vulkan_rt || opt->hip || opt->cuda ||
+      opt->use_d3d || opt->path_trace ||
+      (opt->rt_debug_aov != 0 && opt->rt_debug_aov != 14 &&
+       opt->rt_debug_aov != 18 && opt->rt_debug_aov != 19 &&
+       opt->rt_debug_aov != 20 && opt->rt_debug_aov != 21 &&
+       opt->rt_debug_aov != 22 && opt->rt_debug_aov != 23 &&
+       opt->rt_debug_aov != 24 && opt->rt_debug_aov != 25 &&
+       opt->rt_debug_aov != 26))) {
+    std::cerr << "-vkRaster does not support the requested debug capture.\n";
+    return false;
+  }
+  if (opt->vulkan_raster && opt->aov != CaptureAov::Color) {
+    std::cerr << "--aov data captures are not supported with -vkRaster.\n";
+    return false;
+  }
+  if (opt->raster_transmission_explicit && !opt->vulkan_raster) {
+    std::cerr << "--raster-transmission requires -vkRaster.\n";
+    return false;
+  }
+  if (opt->raster_transparency_explicit && !opt->vulkan_raster) {
+    std::cerr << "-rasterTransparency requires -vkRaster.\n";
+    return false;
+  }
+  if (!opt->linear_output.empty() &&
+      (!opt->path_trace || !(opt->vulkan_rt || opt->hip || opt->cuda ||
+                            (opt->vulkan && opt->gsplat_cycles)) ||
+       opt->aov != CaptureAov::Color || opt->rt_debug_aov != 0 ||
+       opt->linear_output == opt->output ||
+       opt->linear_output.size() < 4 ||
+       opt->linear_output.substr(opt->linear_output.size() - 4) != ".exr")) {
+    std::cerr << "--linear-output requires a separate .exr path and GPU path tracing.\n";
+    return false;
+  }
+  if (opt->cpu_subsurface_random_walk &&
+      (opt->material_shading != Options::MaterialShading::LightRtBsdf ||
+       opt->vulkan || opt->vulkan_raster || opt->vulkan_rt || opt->cuda ||
+       opt->hip || opt->metal_raster || opt->use_d3d || opt->path_trace ||
+       !opt->mtlx_file.empty())) {
+    std::cerr << "--cpu-subsurface random-walk requires CPU USD preview with "
+                 "-materialShading lightrt-bsdf.\n";
+    return false;
   }
   if (opt->path_trace && opt->mtlx_file.empty() && !opt->cuda && !opt->hip && !opt->vulkan_rt &&
       !(opt->vulkan && opt->gsplat_cycles)) {

@@ -520,6 +520,12 @@ bool RenderSceneConverter::Impl::ConvertGeomPrimitive(const UsdPrim& prim,
     ::lightusd::tydra::GenerateCubeMesh(
         ReadDoubleProperty(prim, "size", 2.0, config_.time_code), points, face_counts,
         face_indices, normals, uvs);
+  } else if (type == "Sphere" &&
+             (config_.mesh.openusd_sphere ||
+              config_.mesh.openusd_primitive_tessellation)) {
+    ::lightusd::tydra::GenerateOpenUsdSphereMesh(
+        ReadDoubleProperty(prim, "radius", 1.0, config_.time_code),
+        points, face_counts, face_indices, normals, uvs);
   } else if (type == "Sphere") {
     ::lightusd::tydra::GenerateIcosphereMesh(
         // USD's Sphere.radius default is 1 (Cube.size is 2). Normally the
@@ -539,13 +545,15 @@ bool RenderSceneConverter::Impl::ConvertGeomPrimitive(const UsdPrim& prim,
                             "': tapered radii are approximated with max radius");
       }
     }
+    const int radial_segments = config_.mesh.openusd_primitive_tessellation ? 10 : 24;
     ::lightusd::tydra::GenerateCylinderMesh(
-        radius, ReadDoubleProperty(prim, "height", 2.0, config_.time_code), 24, 1, points,
+        radius, ReadDoubleProperty(prim, "height", 2.0, config_.time_code), radial_segments, 1, points,
         face_counts, face_indices, normals, uvs);
   } else if (type == "Cone") {
+    const int radial_segments = config_.mesh.openusd_primitive_tessellation ? 10 : 24;
     ::lightusd::tydra::GenerateConeMesh(
         ReadDoubleProperty(prim, "radius", 1.0, config_.time_code),
-        ReadDoubleProperty(prim, "height", 2.0, config_.time_code), 24, points, face_counts,
+        ReadDoubleProperty(prim, "height", 2.0, config_.time_code), radial_segments, points, face_counts,
         face_indices, normals, uvs);
   } else if (type == "Capsule" || type == "Capsule_1") {
     double radius = ReadDoubleProperty(prim, "radius", 0.5, config_.time_code);
@@ -559,9 +567,11 @@ bool RenderSceneConverter::Impl::ConvertGeomPrimitive(const UsdPrim& prim,
                             "': asymmetric radii are approximated with max radius");
       }
     }
-    ::lightusd::tydra::GenerateCapsuleMesh(radius, height, 24, 1, points,
-                                           face_counts, face_indices, normals,
-                                           uvs);
+    const int radial_segments = config_.mesh.openusd_primitive_tessellation ? 10 : 24;
+    const int cap_axial_segments = config_.mesh.openusd_primitive_tessellation ? 4 : 0;
+    ::lightusd::tydra::GenerateCapsuleMesh(radius, height, radial_segments, 1,
+                                           points, face_counts, face_indices,
+                                           normals, uvs, cap_axial_segments);
   } else if (type == "Plane") {
     ::lightusd::tydra::GeneratePlaneMesh(
         ReadDoubleProperty(prim, "width", 2.0, config_.time_code),

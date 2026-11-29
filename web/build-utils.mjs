@@ -11,7 +11,7 @@ export function copyLocalWasmProducts(sourceDir,{includeMCP=false}={}) {
   return {name:'copy-local-wasm-products',apply:'build',async writeBundle(output) {
     const assetsDir=path.join(output.dir || 'dist','assets');
     await mkdir(assetsDir,{recursive:true});
-    const names=['lightusd','lightusd_geometry','lightusd_raytrace','lightusd_validator','lightusd_exr'];
+    const names=['lightusd','lightusd_tydra','lightusd_geometry','lightusd_raytrace','lightusd_validator','lightusd_exr'];
     const copyPair=async name=>{
       for(const extension of ['js','wasm']) {
         const filename=`${name}.${extension}`;

@@ -270,7 +270,7 @@ that writes elsewhere (for example a CMake cache with
 leaves stale modules behind and the parity suites fail against the old glue
 instead of the current source. After such a build, copy the generated
 `lightusd.*`, `lightusd_64.*` and the
-`lightusd_{exr,validator,geometry,raytrace,mcp}[_64].*` feature modules into
+`lightusd_{exr,validator,geometry,raytrace,tydra,mcp}[_64].*` feature modules into
 `web/js/src/lightusd/`, or re-run the preparation script above.
 
 The memory64 modules require Node 23 or newer
@@ -404,9 +404,19 @@ standard library.
 `tests/core-checker.test.mjs` exercises the shared native/WASM checker engine:
 strict and AOUSD profiles, missing coverage, run-local JSON definitions,
 coherent time samples, dependency variants, stored packages, baselines, SARIF,
-and counted/heap-view input contracts. It runs in the Node profile on wasm32
+asset-store aliases and resolver settings across WASM heaps, and counted/heap-view
+input contracts. It runs in the Node profile on wasm32
 and memory64. When `LUSDCHECKER_PATH` (default `../../build_ninja/lusdchecker`)
 is available, it compares complete reports with the native executable.
+
+`tests/texture-loading-manager.test.mjs` checks that resetting an in-flight
+texture load isolates the next session. `tests/core-texture-bindings.test.mjs`
+also verifies deferred archive release, including callback failures with other
+decoders still active, and prevents stale texture bindings. The
+`tests/demo-resource-disposal.test.mjs` fixture checks disposal of scene-owned
+textures, materials, geometry, and skeleton resources shared by meshes.
+`tests/mesh-batching.test.mjs` checks batched world transforms under transformed
+ancestors and roots, including singular root scales and subsequent root motion.
 
 `tests/validation-browser.test.mjs` exercises **both** `web/js/validation.html`
 and `web/demo/validation.html`, including strict profile controls, missing
@@ -429,8 +439,8 @@ for build options and the browser API. Legacy validation parity remains covered
 separately by `core-validation-parity.test.mjs`.
 ## Independent core feature modules
 
-Build `lightusd_wasm_distribution` to produce the main core module plus geometry,
-raytrace, validator and EXR, for each required pointer width. These are separate
+Build `lightusd_core_distribution` to produce the main core module plus geometry,
+raytrace, validator, EXR and Tydra, for each required pointer width. These are separate
 WASM heaps. Feature consumers use `await module.loadFeature(name)` and call the
 returned object. See [the packaging documentation](../../npm/README.md) for the
 API migration and custom module locations.
@@ -441,7 +451,7 @@ Run with `LIGHTUSD_WASM64=1` for memory64.
 and module Workers. Both are registered in the regression runner. Coverage
 includes all ABI metadata mismatches, failed-load retry, promise deduplication,
 independent heaps, core-to-feature array transfers, subdivision, simplification,
-ray hits, validation and EXR encoding/decoding. No external models are needed.
+ray hits, validation, EXR encoding/decoding and the Tydra-owned render API. No external models are needed.
 
 ## USD-WG corpus parsing
 
@@ -461,6 +471,37 @@ without composition or rendering. The core document API enforces its 512 MiB
 input/resident limit. `--max-fail 0`, supplied by the npm command, fails on any
 rejected input; a missing loader API is an error. The pinned corpus currently
 contains 280 USD-family files.
+
+### Scene nodes and PreviewSurface texture transforms
+
+`core-node-batch.test.mjs` compares batched and individual node copies and
+checks memory limits and scope cleanup. `core-preview-uv-transform.test.mjs`
+checks the PreviewSurface output bridge and texture cache for authored
+UsdTransform2d scale, translation and rotation, including two materials
+sharing one image with different transforms.
+
+### Scene adapter geometry and material deduplication
+
+`core-adapter-dedup.test.mjs` checks that exact duplicate unskinned geometry is
+shared and distinct geometry remains separate, while cached material conversion
+preserves material values and per-mesh records. Geometry sharing is opt-in:
+its typed arrays are writable and must be treated as immutable by callers. The
+asset browser keeps geometry and material deduplication off, and the test also
+checks independent geometry ownership with its default settings. The optional
+local `assets-browser-optimization.mjs` browser check compares a frozen textured
+CarbonFrameBike viewport with scoped copying and material caching on and off.
+
+### Scene adapter heap ownership
+
+`core-skinning-rest-bind.test.mjs` verifies that an authored rest pose which
+differs from the bind pose deforms a skinned mesh correctly, including a
+transformed skeleton parent.
+
+`core-adapter-animation-heap.test.mjs` checks skeletal animation values across
+successive scene loads. RenderStream's descriptors refer to its Tydra WASM
+heap, which is separate from the core module heap. The asset-browser smoke test
+also supports `LIGHTUSD_ASSETS_EXTENDED=1` to switch between textured USDZ,
+skeletal USDZ, and referenced USD stages against a prepared local server.
 
 ### Composed-load dependency failures
 
@@ -536,7 +577,14 @@ This gate supplies a generated textured USDZ and HDR environment, checks metadat
 and Z-up conversion, renders both physical/OpenPBR TSL modes, and requires a live
 GPU device with no browser errors. Linux forces SwiftShader for Vulkan, ANGLE
 and WebGPU together; forcing only a WebGL SwiftShader backend can leave Chromium
-without a compatible WebGPU swapchain backing. See
+without a compatible WebGPU swapchain backing. On headless Linux hosts with no
+GPU device this gate is environment-blocked: Chrome with the Vulkan SwiftShader
+flags creates only a WebGL1 context (three.js r185 requires WebGL2, so the
+debug page throws `Error creating WebGL context`), while flag combinations that
+do provide WebGL2 expose no `navigator.gpu` adapter at all. Verified with
+`--use-angle=vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader`
+versus `--use-angle=swiftshader`; `core-features-browser.test.mjs` still runs
+in both widths on such hosts. See
 [Chromium's SwiftShader configuration](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/docs/gpu/swiftshader.md).
 The browser profile includes this gate and the standalone export/validation/GL
 inspector gate before any optional Menagerie assets.

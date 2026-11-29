@@ -70,6 +70,12 @@
 #include "raytrace_interactive_comp.spv.h"
 #define LUSDVIEW_HAVE_INTERACTIVE_RT_SHADER 1
 #endif
+#if __has_include("raytrace_path_comp.spv.h") && \
+    __has_include("raytrace_path_fast_comp.spv.h")
+#include "raytrace_path_comp.spv.h"
+#include "raytrace_path_fast_comp.spv.h"
+#define LUSDVIEW_HAVE_PATH_ONLY_RT_SHADERS 1
+#endif
 #endif
 #if defined(LUSDVIEW_HAVE_SWRT_SHADER) && LUSDVIEW_HAVE_SWRT_SHADER
 #include "raytrace_swbvh_comp.spv.h"  // compute-BVH fallback (no hardware ray query needed)
@@ -676,7 +682,8 @@ struct FrameUBO {
   float lightColor[4];  // .rgb preview key light color/intensity
   RasterLightGPU rasterLights[kMaxRasterLights];
   uint32_t rasterLightInfo[4];  // .x direct-light count
-  int32_t mode[4];      // .x renderMode
+  int32_t mode[4];      // .x renderMode, .y high quality, .z ambient bits
+                        // .w flags: 1 visible dome, 2 Storm opacity, 4 clear mask
   float envRot[16];     // world -> environment rotation (dome IBL; mat4)
   float iblColor[4];    // .rgb dome effectiveColor, .w = hasIbl (0/1)
   float iblParams[4];   // .x = prefiltered mip count
@@ -1335,16 +1342,10 @@ bool VulkanRenderer::createDevice(std::string* err) {
     ci.pNext = &v12;
   }
 
-  // shaderDrawParameters (Vulkan 1.1) exposes gl_DrawIDARB / gl_BaseInstance in the
-  // vertex shader, which the multi-draw-indirect instanced path uses to fetch
-  // per-draw metadata (meshId/flags) from an SSBO instead of a per-draw push
-  // constant. Query it, and chain the feature struct in front of whatever pNext the
-  // RT path set (or nothing). MDI itself needs the two core VkPhysicalDeviceFeatures
-  // flags enabled below. mesh_inst.vert hard-requires shaderDrawParameters, so this
-  // gates the whole instanced pipeline (not just the MDI batch vs per-mesh draw
-  // strategy): absent -> mdiSupported_ stays false, createInstPipeline() skips
-  // building instPipeline_, and instanced prototypes are not drawn. Ubiquitous on
-  // desktop GPUs (the target), so this is a safety net, not an expected path.
+  // shaderDrawParameters exposes gl_DrawIDARB, used to select per-draw metadata in
+  // the instanced vertex shader. Enable it independently from MDI: a device that
+  // lacks multiDrawIndirect or drawIndirectFirstInstance can still draw instances
+  // with the direct per-mesh fallback. MDI itself needs those two core features.
   VkPhysicalDeviceShaderDrawParametersFeatures sdp{};
   sdp.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
   {
@@ -1354,12 +1355,13 @@ bool VulkanRenderer::createDevice(std::string* err) {
     f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     f2.pNext = &sdpQuery;
     vkGetPhysicalDeviceFeatures2(phys_, &f2);
-    if (sdpQuery.shaderDrawParameters && f2.features.multiDrawIndirect &&
-        f2.features.drawIndirectFirstInstance) {
-      mdiSupported_ = true;
+    if (sdpQuery.shaderDrawParameters) {
+      shaderDrawParametersSupported_ = true;
       sdp.shaderDrawParameters = VK_TRUE;
       sdp.pNext = const_cast<void*>(ci.pNext);  // preserve the RT chain (or null)
       ci.pNext = &sdp;
+      mdiSupported_ = f2.features.multiDrawIndirect &&
+                      f2.features.drawIndirectFirstInstance;
     }
   }
   {
@@ -1412,8 +1414,7 @@ bool VulkanRenderer::createDevice(std::string* err) {
   };
   weightedOitSupported_ =
       supported.independentBlend &&
-      formatSupportsOit(VK_FORMAT_R16G16B16A16_SFLOAT) &&
-      formatSupportsOit(VK_FORMAT_R16_SFLOAT);
+      formatSupportsOit(VK_FORMAT_R16G16B16A16_SFLOAT);
   VkFormatProperties colorProperties{};
   vkGetPhysicalDeviceFormatProperties(phys_, colorFormat_, &colorProperties);
   weightedOitSupported_ = weightedOitSupported_ &&
@@ -1813,7 +1814,7 @@ bool VulkanRenderer::createSwapchainFramebuffers(std::string* err) {
 
 bool VulkanRenderer::createOffscreenRenderPass(std::string* err) {
   VkAttachmentDescription atts[2]{};
-  atts[0].format = colorFormat_;
+  atts[0].format = rasterColorFormat();
   atts[0].samples = VK_SAMPLE_COUNT_1_BIT;
   atts[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
   atts[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -1899,7 +1900,7 @@ bool VulkanRenderer::createOitRenderPass(std::string* err) {
   atts[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
   atts[0].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   atts[1] = atts[0];
-  atts[1].format = VK_FORMAT_R16_SFLOAT;
+  atts[1].format = VK_FORMAT_R16G16B16A16_SFLOAT;
   atts[2].format = depthFormat_;
   atts[2].samples = VK_SAMPLE_COUNT_1_BIT;
   atts[2].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
@@ -1955,7 +1956,7 @@ bool VulkanRenderer::createOitRenderPass(std::string* err) {
   }
   if (result == VK_SUCCESS) {
     VkAttachmentDescription overlayAtts[2]{};
-    overlayAtts[0].format = colorFormat_;
+    overlayAtts[0].format = rasterColorFormat();
     overlayAtts[0].samples = VK_SAMPLE_COUNT_1_BIT;
     overlayAtts[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
     overlayAtts[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -2082,10 +2083,11 @@ VkPipeline VulkanRenderer::compileOitRecipe(
   attachments[0].colorBlendOp = attachments[0].alphaBlendOp = VK_BLEND_OP_ADD;
   attachments[0].colorWriteMask = 0xf;
   attachments[1].blendEnable = VK_TRUE;
-  attachments[1].dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
-  attachments[1].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+  attachments[1].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+  attachments[1].dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+  attachments[1].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
   attachments[1].colorBlendOp = attachments[1].alphaBlendOp = VK_BLEND_OP_ADD;
-  attachments[1].colorWriteMask = VK_COLOR_COMPONENT_R_BIT;
+  attachments[1].colorWriteMask = 0xf;
   VkPipelineColorBlendStateCreateInfo blend{};
   blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
   blend.attachmentCount = 2;
@@ -2486,7 +2488,7 @@ bool VulkanRenderer::createRasterDofPipeline(std::string* err) {
 // are compatible; depth is unused (RT produces none, so only no-depth lines draw).
 bool VulkanRenderer::createOverlayLoadPass(std::string* err) {
   VkAttachmentDescription atts[2]{};
-  atts[0].format = colorFormat_;
+  atts[0].format = rasterColorFormat();
   atts[0].samples = VK_SAMPLE_COUNT_1_BIT;
   atts[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
   atts[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -3213,13 +3215,11 @@ void VulkanRenderer::createTessPipeline() {
 // drawn with vkCmdDrawIndexed(indexCount, instanceCount, ...). Uses only push
 // constants (no descriptor sets), so it has its own pipeline layout.
 bool VulkanRenderer::createInstPipeline(std::string* err) {
-  // mesh_inst.vert unconditionally declares the shaderDrawParameters capability
-  // (gl_DrawIDARB), so this pipeline is only valid when that feature was enabled at
-  // device creation (mdiSupported_). If it is absent, skip building the pipeline and
-  // leave instPipeline_ null -- the instanced draw sites all null-guard it, so
-  // instanced prototypes are simply not drawn on such a device (graceful skip, not an
-  // init failure). This is not the target hardware (desktop GPUs all expose it).
-  if (!mdiSupported_ || !bufferDeviceAddressSupported_) {
+  // mesh_inst.vert declares the shaderDrawParameters capability (gl_DrawIDARB).
+  // This pipeline also needs buffer references for its optional skinning data.
+  // MDI is only a batching optimization; when it is unavailable the direct per-mesh
+  // vkCmdDrawIndexed path still uses this pipeline with gl_DrawIDARB == 0.
+  if (!shaderDrawParametersSupported_ || !bufferDeviceAddressSupported_) {
     instPipeline_ = VK_NULL_HANDLE;
     instTranslucentPipeline_ = VK_NULL_HANDLE;
     return true;
@@ -4219,6 +4219,17 @@ bool VulkanRenderer::createSampler(std::string* err) {
   ci.anisotropyEnable = samplerAnisotropySupported_ ? VK_TRUE : VK_FALSE;
   ci.maxAnisotropy = maxSamplerAnisotropy_;
   VK_CHECK(vkCreateSampler(device_, &ci, nullptr, &sampler_), "sampler");
+  VkSamplerCreateInfo lutCi{};
+  lutCi.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+  lutCi.magFilter = VK_FILTER_LINEAR;
+  lutCi.minFilter = VK_FILTER_LINEAR;
+  lutCi.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  lutCi.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  lutCi.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  lutCi.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+  lutCi.maxLod = 0.0f;
+  VK_CHECK(vkCreateSampler(device_, &lutCi, nullptr, &iblLutSampler_),
+           "ibl lut sampler");
   auto addressMode = [](int wrap) {
     switch (static_cast<WrapMode>(wrap)) {
       case WrapMode::Repeat: return VK_SAMPLER_ADDRESS_MODE_REPEAT;
@@ -4233,7 +4244,7 @@ bool VulkanRenderer::createSampler(std::string* err) {
       VkSamplerCreateInfo materialCi = ci;
       materialCi.addressModeU = addressMode(s);
       materialCi.addressModeV = addressMode(t);
-      materialCi.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
+      materialCi.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
       VK_CHECK(vkCreateSampler(device_, &materialCi, nullptr,
                                &materialSamplers_[static_cast<size_t>(s * 4 + t)]),
                "material sampler");
@@ -4981,6 +4992,7 @@ void VulkanRenderer::updateMaterialDescriptor(size_t materialId) {
   VkWriteDescriptorSet writes[kMaterialBindingCount]{};
   for (uint32_t i = 0; i < kMaterialBindingCount; ++i) {
     infos[i].sampler = sampler_;
+    if (i == 14 && iblLutSampler_) infos[i].sampler = iblLutSampler_;
     const DrawTexSampleCPU* sample = sampleForBinding(i);
     if (sample) {
       const int s = std::max(0, std::min(3, static_cast<int>(sample->wrapS)));
@@ -8379,6 +8391,7 @@ void VulkanRenderer::setLights(const std::vector<DrawLightCPU>& lights,
     return;
   }
   iblLods_ = static_cast<int>(ibl.specLevels.size());
+  iblCameraVisible_ = dome->domeCameraVisible;
   iblColor_[0] = dome->effectiveColor[0];
   iblColor_[1] = dome->effectiveColor[1];
   iblColor_[2] = dome->effectiveColor[2];
@@ -12380,7 +12393,7 @@ void VulkanRenderer::rebuildTlas() {
   // Binding 10: split-sum BRDF LUT (RG16F; black 2D fallback = zero scale/bias,
   // which zeroes the specular IBL when no dome is baked).
   VkDescriptorImageInfo lutInfo{};
-  lutInfo.sampler = sampler_;
+  lutInfo.sampler = iblLutSampler_ ? iblLutSampler_ : sampler_;
   lutInfo.imageView = iblLutView_ != VK_NULL_HANDLE ? iblLutView_ : blackView_;
   lutInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   w[8].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -12645,6 +12658,7 @@ bool VulkanRenderer::createRtResources(std::string* err) {
 #endif
 #endif
   rtUsesInteractiveShader_ = interactiveShader;
+  rtPathPromotionAttempted_ = false;
   VkShaderModule cs = createShader(rtShaderCode, rtShaderBytes);
   if (!cs) {
     if (err) *err = "rt shader module";
@@ -12833,10 +12847,13 @@ void VulkanRenderer::selectFullRtShaderIfNeeded(
     const std::vector<DrawMaterialCPU>& materials) {
 #if defined(LUSDVIEW_HAVE_SWRT_FULL_SHADER) && LUSDVIEW_HAVE_SWRT_FULL_SHADER
   if (rtTechnique_ == RtTechnique::kComputeBvh && !rtUsesFullShader_ &&
-      MaterialsNeedFullRtShader(materials) && swRtPipeline_ != VK_NULL_HANDLE &&
+      MaterialsNeedFullRtShader(materials) &&
+      (swRtPipeline_ != VK_NULL_HANDLE || swRtPathPipeline_ != VK_NULL_HANDLE) &&
       swRtPipelineLayout_ != VK_NULL_HANDLE) {
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(phys_, &properties);
+    const char* coldCompile = std::getenv("LUSDVIEW_RT_ALLOW_COLD_COMPILE");
+    const bool allowColdCompile = coldCompile && std::atoi(coldCompile) != 0;
     auto createFull = [&](const void* code, size_t bytes,
                           const char* label, VkPipeline* destination) -> bool {
       VkShaderModule module = createShader(code, bytes);
@@ -12860,9 +12877,9 @@ void VulkanRenderer::selectFullRtShaderIfNeeded(
       // A full software-RT promotion is optional too. Keep the compact BVH
       // pipeline until this shader has completed compilation. The shared cache
       // may contain only unrelated raster or compact pipelines.
-      if (pipelineCompileRequiredSupported_ &&
-          (initial.empty() || readyPath.empty() ||
-           !std::filesystem::is_regular_file(readyPath))) {
+      const bool warm = !initial.empty() && !readyPath.empty() &&
+                        std::filesystem::is_regular_file(readyPath);
+      if (pipelineCompileRequiredSupported_ && !allowColdCompile && !warm) {
         vkDestroyShaderModule(device_, module, nullptr);
         LOGW("Vulkan compute-BVH full %s pipeline requires a cold driver "
              "compile; active pipeline retained", label);
@@ -12884,8 +12901,10 @@ void VulkanRenderer::selectFullRtShaderIfNeeded(
       info.stage.module = module;
       info.stage.pName = "main";
       info.layout = swRtPipelineLayout_;
-      if (pipelineCompileRequiredSupported_) {
+      if (pipelineCompileRequiredSupported_ && !allowColdCompile) {
         info.flags = VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+      } else if (!warm) {
+        info.flags = VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
       }
       VkPipeline pipeline = VK_NULL_HANDLE;
       const auto pipelineStart = std::chrono::steady_clock::now();
@@ -12937,9 +12956,10 @@ void VulkanRenderer::selectFullRtShaderIfNeeded(
     const auto start = std::chrono::steady_clock::now();
     VkPipeline fullPreview = VK_NULL_HANDLE;
     VkPipeline fullPath = VK_NULL_HANDLE;
-    if (!createFull(raytrace_swbvh_full_comp_spv,
-                    sizeof(raytrace_swbvh_full_comp_spv), "preview",
-                    &fullPreview) ||
+    if ((swRtPipeline_ &&
+         !createFull(raytrace_swbvh_full_comp_spv,
+                     sizeof(raytrace_swbvh_full_comp_spv), "preview",
+                     &fullPreview)) ||
         !createFull(raytrace_swbvh_path_full_comp_spv,
                     sizeof(raytrace_swbvh_path_full_comp_spv),
                     "path",
@@ -12949,11 +12969,12 @@ void VulkanRenderer::selectFullRtShaderIfNeeded(
       LOGW("cannot select full compute-BVH MaterialX shaders");
       return;
     }
-    retiredRtPipelines_.push_back(swRtPipeline_);
+    if (swRtPipeline_) retiredRtPipelines_.push_back(swRtPipeline_);
     if (swRtPathPipeline_) retiredRtPipelines_.push_back(swRtPathPipeline_);
     swRtPipeline_ = fullPreview;
     swRtPathPipeline_ = fullPath;
     rtUsesFullShader_ = true;
+    caps_.rtShaderVariant = "compute-bvh-full";
     LOGD("Vulkan compute-BVH selected full MaterialX shaders in %.3f s",
          std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
              .count());
@@ -12995,6 +13016,8 @@ void VulkanRenderer::selectFullRtShaderIfNeeded(
     return;
   }
   rtUsesFullShader_ = true;
+  rtUsesInteractiveShader_ = false;
+  caps_.rtShaderVariant = "full";
   LOGI("Vulkan RT selected full MaterialX/textured shader for loaded scene");
 #else
   (void)materials;
@@ -13008,6 +13031,7 @@ void VulkanRenderer::selectFullRtShaderIfNeeded(
 // as real traversal + shading are ported in.
 bool VulkanRenderer::createSwRtResources(std::string* err) {
 #if defined(LUSDVIEW_HAVE_SWRT_SHADER) && LUSDVIEW_HAVE_SWRT_SHADER
+  rtUsesFullShader_ = false;
   // Bindings 1,3,5,6,7,8-14 are numbered to MATCH the hardware layout
   // (createRtResources(), same binding numbers) even though this is a wholly
   // separate VkDescriptorSetLayout -- raytrace.comp's shared (non-#ifdef'd)
@@ -13561,7 +13585,7 @@ void VulkanRenderer::rebuildSwBvh() {
                                                       : blackCubeView_;
   prefInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   VkDescriptorImageInfo lutInfo{};
-  lutInfo.sampler = sampler_;
+  lutInfo.sampler = iblLutSampler_ ? iblLutSampler_ : sampler_;
   lutInfo.imageView = iblLutView_ != VK_NULL_HANDLE ? iblLutView_ : blackView_;
   lutInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   VkDescriptorBufferInfo texelInfo{rtTexelBuf_, 0, VK_WHOLE_SIZE};
@@ -14193,11 +14217,7 @@ bool VulkanRenderer::reloadRayTracingShader(const uint32_t* words,
   // entering the driver compiler on the render thread.
   // LUSDVIEW_RT_ALLOW_COLD_COMPILE=1 (the same opt-in that lets the initial
   // hardware pipeline compile cold) also permits a cold compile here.
-  const bool allowColdReload = [this] {
-    const char* value = std::getenv("LUSDVIEW_RT_ALLOW_COLD_COMPILE");
-    return (value != nullptr && std::atoi(value) != 0) || gsplatCycles_;
-  }();
-  if (pipelineCompileRequiredSupported_ && !allowColdReload &&
+  if (pipelineCompileRequiredSupported_ && !allowColdCompileHere &&
       (cacheBlob.empty() || readyPath.empty() ||
        !std::filesystem::is_regular_file(readyPath))) {
     vkDestroyShaderModule(device_, shader, nullptr);
@@ -14571,6 +14591,8 @@ void VulkanRenderer::destroyOffscreen() {
   if (oitRevealView_) { vkDestroyImageView(device_, oitRevealView_, nullptr); oitRevealView_ = VK_NULL_HANDLE; }
   if (oitRevealImg_) { vkDestroyImage(device_, oitRevealImg_, nullptr); oitRevealImg_ = VK_NULL_HANDLE; }
   if (oitRevealMem_) { vkFreeMemory(device_, oitRevealMem_, nullptr); oitRevealMem_ = VK_NULL_HANDLE; }
+  if (rasterColorView_) vkDestroyImageView(device_, rasterColorView_, nullptr);
+  rasterColorView_ = VK_NULL_HANDLE;
   if (colorView_) { vkDestroyImageView(device_, colorView_, nullptr); colorView_ = VK_NULL_HANDLE; }
   if (colorImg_) { vkDestroyImage(device_, colorImg_, nullptr); colorImg_ = VK_NULL_HANDLE; }
   if (colorMem_) { vkFreeMemory(device_, colorMem_, nullptr); colorMem_ = VK_NULL_HANDLE; }
@@ -14648,7 +14670,7 @@ bool VulkanRenderer::createOitAttachments() {
         &oitAccumImg_, &oitAccumMem_, &oitAccumView_);
     const bool revealOk = makeImage(
         static_cast<uint32_t>(vpW_), static_cast<uint32_t>(vpH_),
-        VK_FORMAT_R16_SFLOAT, oitUsage, VK_IMAGE_ASPECT_COLOR_BIT,
+        VK_FORMAT_R16G16B16A16_SFLOAT, oitUsage, VK_IMAGE_ASPECT_COLOR_BIT,
         &oitRevealImg_, &oitRevealMem_, &oitRevealView_);
     if (accumOk && revealOk) {
       VkImageView oitAttachments[3] = {oitAccumView_, oitRevealView_,
@@ -14681,7 +14703,7 @@ bool VulkanRenderer::createOitAttachments() {
             transparencyMode_ != TransparencyMode::Sorted;
         caps_.oitAttachmentBytes =
             static_cast<uint64_t>(vpW_) * static_cast<uint64_t>(vpH_) *
-            (8u + 2u);  // RGBA16F accumulation + R16F revealage
+            (8u + 8u);  // RGBA16F accumulation and RGBA16F additive/revealage
         LOGD("Vulkan weighted OIT resources ready (%llu attachment bytes; "
              "per-frame activity is reported separately)",
              static_cast<unsigned long long>(caps_.oitAttachmentBytes));
@@ -14750,6 +14772,8 @@ void VulkanRenderer::resizeViewport(int width, int height) {
                        VkImage* img, VkDeviceMemory* mem, VkImageView* view) -> bool {
     VkImageCreateInfo ici{};
     ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    if (img == &colorImg_ && rasterColorFormat() != fmt)
+      ici.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
     ici.imageType = VK_IMAGE_TYPE_2D;
     ici.format = fmt;
     ici.extent = {width, height, 1};
@@ -14921,7 +14945,27 @@ void VulkanRenderer::resizeViewport(int width, int height) {
     vkUpdateDescriptorSets(device_, 3, writes, 0, nullptr);
   }
 
-  VkImageView atts[2] = {colorView_, depthView_};
+  // Blend scene-linear fragments using an sRGB attachment. Sampling and
+  // storage passes keep the UNORM view and see the encoded bytes as before.
+  if (rasterColorFormat() != colorFormat_) {
+    VkImageViewUsageCreateInfo usage{};
+    usage.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO;
+    usage.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    VkImageViewCreateInfo view{};
+    view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    view.pNext = &usage;
+    view.image = colorImg_;
+    view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    view.format = rasterColorFormat();
+    view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    if (vkCreateImageView(device_, &view, nullptr, &rasterColorView_) != VK_SUCCESS) {
+      LOGE("[vk] Failed to create the sRGB raster attachment");
+      destroyOffscreen();
+      vpW_ = vpH_ = 0;
+      return;
+    }
+  }
+  VkImageView atts[2] = {rasterColorView_ ? rasterColorView_ : colorView_, depthView_};
   VkFramebufferCreateInfo fci{};
   fci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
   fci.renderPass = offscreenPass_;
@@ -15135,7 +15179,10 @@ void VulkanRenderer::renderFrame(const RenderFrameParams& params) {
   pathTrace_ = params.pathTrace;
   // Initial scene upload precedes the first frame's path-tracing parameters.
   // Revisit optional graph promotion when path tracing becomes active.
-  if (enteringPathTrace) selectFullRtShaderIfNeeded(rtMaterialsCpu_);
+  if (enteringPathTrace) {
+    rtPathPromotionAttempted_ = false;
+    if (!rtUsesInteractiveShader_) selectFullRtShaderIfNeeded(rtMaterialsCpu_);
+  }
 #if defined(LUSDVIEW_HAVE_INTERACTIVE_RT_SHADER) && \
     LUSDVIEW_HAVE_INTERACTIVE_RT_SHADER
   // The hardware ray-query pipeline starts as the interactive-only variant,
@@ -15143,28 +15190,43 @@ void VulkanRenderer::renderFrame(const RenderFrameParams& params) {
   // flat preview shade (materialx-conformance issues/lightusd/05). Swap in the
   // full (MaterialX graphs) or fast variant when path tracing starts.
   if (params.pathTrace.enabled && rtTechnique_ == RtTechnique::kHardware &&
-      rtUsesInteractiveShader_ && rtPipeline_ != VK_NULL_HANDLE) {
+      rtUsesInteractiveShader_ && !rtPathPromotionAttempted_ &&
+      rtPipeline_ != VK_NULL_HANDLE) {
+    rtPathPromotionAttempted_ = true;
     // LUSDVIEW_RT_FULL_SHADER=1 forces the full variant (diagnostics).
     const char* forceFull = std::getenv("LUSDVIEW_RT_FULL_SHADER");
     const bool graphs = MaterialsNeedFullRtShader(rtMaterialsCpu_) ||
                         (forceFull && std::atoi(forceFull) != 0);
 #if defined(LUSDVIEW_HAVE_FAST_RT_SHADER) && LUSDVIEW_HAVE_FAST_RT_SHADER
     const uint32_t* words = graphs ? raytrace_comp_spv : raytrace_fast_comp_spv;
-    const size_t count = graphs ? sizeof(raytrace_comp_spv) / sizeof(uint32_t)
+    size_t count = graphs ? sizeof(raytrace_comp_spv) / sizeof(uint32_t)
                                 : sizeof(raytrace_fast_comp_spv) / sizeof(uint32_t);
 #else
     const uint32_t* words = raytrace_comp_spv;
-    const size_t count = sizeof(raytrace_comp_spv) / sizeof(uint32_t);
+    size_t count = sizeof(raytrace_comp_spv) / sizeof(uint32_t);
+#endif
+    bool usePathOnly = false;
+    bool useFull = words == raytrace_comp_spv;
+#if defined(LUSDVIEW_HAVE_PATH_ONLY_RT_SHADERS)
+    usePathOnly = pathOnlyShaderAllowed_ && params.mode == RenderMode::Shaded;
+    if (usePathOnly) {
+      words = graphs ? raytrace_path_comp_spv : raytrace_path_fast_comp_spv;
+      count = (graphs ? sizeof(raytrace_path_comp_spv)
+                      : sizeof(raytrace_path_fast_comp_spv)) /
+              sizeof(uint32_t);
+      useFull = graphs;
+    }
 #endif
     std::string reloadErr;
     if (reloadRayTracingShader(words, count, &reloadErr)) {
       rtUsesInteractiveShader_ = false;
-      rtUsesFullShader_ = graphs;
+      rtUsesFullShader_ = useFull;
+      caps_.rtShaderVariant = usePathOnly ? (useFull ? "path-full" : "path-fast")
+                                         : (useFull ? "full" : "fast");
       LOGI("Vulkan ray query: path tracing uses the %s shader",
-           graphs ? "full" : "fast");
+           caps_.rtShaderVariant.c_str());
     } else {
-      // Try once per pipeline; do not retry (and warn) every frame.
-      rtUsesInteractiveShader_ = false;
+      // Preserve the effective preview state for capture and reporting.
       LOGW("Vulkan ray query: cannot switch to the path-tracing shader (%s); "
            "path tracing stays on the interactive preview shader",
            reloadErr.c_str());
@@ -15186,8 +15248,10 @@ void VulkanRenderer::renderFrame(const RenderFrameParams& params) {
   for (int i = 0; i < 3; ++i) lightDir_[i] = params.lightDir[i];
   for (int i = 0; i < 3; ++i) lightColor_[i] = params.lightColor[i];
   for (int i = 0; i < 4; ++i) clear_[i] = params.clearColor[i];
+  if (captureBlackBackground_) std::fill_n(clear_, 3, 0.0f);
   hasParams_ = (params.view && params.proj);
   rtMode_ = static_cast<int>(params.mode);
+  rasterAmbient_ = params.rasterAmbient;
   wireMode_ = params.wireMode;
   wireXray_ = params.wireXray;
   depthScale_ = params.depthScale;
@@ -16326,6 +16390,10 @@ void VulkanRenderer::patchMdiIndirect() {
 
 void VulkanRenderer::present() { presentImpl(ImGui::GetDrawData(), 0, 0); }
 
+void VulkanRenderer::presentOffscreen() {
+  if (headless_) presentImpl(nullptr, 0, 0);
+}
+
 #if defined(LUSDVIEW_ENABLE_GL_THREAD)
 void VulkanRenderer::presentThreaded(ImDrawData* drawData, int fbW, int fbH) {
   presentImpl(drawData, fbW, fbH);
@@ -16894,8 +16962,23 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
       vkCmdEndRenderPass(cb);
       }
     }
+    const auto hasOpenPbrTransmission = [](const DrawMaterialCPU& material) {
+      return material.lightRtOpenPBR.openPbrCoatRemap &&
+          (material.lightRtOpenPBR.transmission > 0.0f ||
+           (material.materialXGraph.valid && material.materialXGraph.output[11] >= 0));
+    };
+    const auto translucentTransmission = [&](int materialId) {
+      return materialId >= 0 && static_cast<size_t>(materialId) < rtMaterialsCpu_.size() &&
+          (rasterTransmissionMode_ == RasterTransmissionMode::StormOpacity ||
+           rasterQualityHigh_ || oitEffective_) &&
+          hasOpenPbrTransmission(rtMaterialsCpu_[static_cast<size_t>(materialId)]);
+    };
+    const bool transparentClear = oitEffective_ &&
+        rasterTransmissionMode_ == RasterTransmissionMode::Native &&
+        std::any_of(rtMaterialsCpu_.begin(), rtMaterialsCpu_.end(), hasOpenPbrTransmission);
     VkClearValue clears[2];
-    clears[0].color = {{clear_[0], clear_[1], clear_[2], clear_[3]}};
+    clears[0].color = {{clear_[0], clear_[1], clear_[2],
+                        transparentClear ? 0.0f : clear_[3]}};
     clears[1].depthStencil = {1.0f, 0};
     VkRenderPassBeginInfo rp{};
     rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
@@ -16921,16 +17004,25 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
     // (Blend) materials back-to-front with premultiplied "over" blend + depth
     // write off. Only in the lit mode (rtMode_ 0) and when the pipeline built.
     auto subTranslucent = [&](int materialId) -> bool {
+      if (translucentTransmission(materialId)) return true;
       const size_t k = static_cast<size_t>(materialId) * 12 + 6;
       return materialId >= 0 && k < matColor_.size() &&
              static_cast<int>(matColor_[k] + 0.5f) == 2;  // Blend
     };
     auto subMixedOpacity = [&](int materialId) -> bool {
-      if (!subTranslucent(materialId) || materialId < 0 ||
+      if (translucentTransmission(materialId) || !subTranslucent(materialId) || materialId < 0 ||
           static_cast<size_t>(materialId) >= matOpacityTex_.size() ||
           matOpacityTex_[static_cast<size_t>(materialId)] < 0) return false;
       const size_t alpha = static_cast<size_t>(materialId) * 12 + 3;
-      return alpha < matColor_.size() && matColor_[alpha] >= 0.999f;
+      if (alpha >= matColor_.size() || matColor_[alpha] < 0.999f ||
+          static_cast<size_t>(materialId) >= rtMaterialsCpu_.size()) return false;
+      const auto& material = rtMaterialsCpu_[static_cast<size_t>(materialId)];
+      // A texture scaled below one cannot contain opaque islands. Promoting
+      // texels over 0.5 to opaque would punch dark holes in a fully blended
+      // surface, even when the unscaled image itself contains alpha=1.
+      const float maxOpacity = std::max(material.opacityTexBias,
+                                        material.opacityTexBias + material.opacityTexScale);
+      return std::isfinite(maxOpacity) && maxOpacity >= 0.999f;
     };
     uint64_t oitDrawCalls = 0;
     auto drawMeshPass = [&](int apass, VkPipeline meshPl) {
@@ -16981,6 +17073,7 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
           fr->rasterLightInfo[3] = 0u;
       fr->mode[0] = rtMode_;
       fr->mode[1] = rasterQualityHigh_ ? 1 : 0;
+      std::memcpy(&fr->mode[2], &rasterAmbient_, sizeof(rasterAmbient_));
       std::memcpy(fr->envRot, iblRotation_, sizeof(fr->envRot));
       fr->iblColor[0] = iblColor_[0];
       fr->iblColor[1] = iblColor_[1];
@@ -16988,6 +17081,9 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
       fr->iblColor[3] = iblActive_ ? 1.0f : 0.0f;
       fr->iblParams[0] = static_cast<float>(iblLods_);
       fr->iblParams[1] = exposure_;
+      fr->mode[3] = (iblCameraVisible_ && !captureBlackBackground_ ? 1 : 0) |
+          (rasterTransmissionMode_ == RasterTransmissionMode::StormOpacity ? 2 : 0) |
+          (transparentClear ? 4 : 0);
       std::memcpy(fr->clippingPlanes, clippingPlanes_.data(),
                   sizeof(fr->clippingPlanes));
       fr->clippingInfo[0] = clippingPlaneCount_;
@@ -17241,6 +17337,11 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
             rasterLogicalToCanonical_, materialId, dispMatCapacity_));
         pc.ids[1] = flags;
         pc.ids[2] = static_cast<int>(mi);
+        if (materialId >= 0 && static_cast<size_t>(materialId) < rtMaterialsCpu_.size() &&
+            rtMaterialsCpu_[static_cast<size_t>(materialId)].lightRtOpenPBR.openPbrCoatRemap) {
+          pc.ids[2] |= 1 << 28;  // OpenPBR source model for the mesh shader
+          if (translucentTransmission(materialId) && pc.matAux[2] < 0.5f) pc.matAux[2] = 2.0f;
+        }
         // A single texture atlas may contain both opaque metal and glass. Draw
         // its opaque texels into the depth-writing pass, then only its fractional
         // texels into the transparent pass. Otherwise weighted OIT averages rear
@@ -17702,7 +17803,7 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
       VkClearValue oitClears[3]{};
       oitClears[0].color = {{0.0f, 0.0f, 0.0f, 0.0f}};
       // Multiplicative revealage starts fully visible and approaches zero.
-      oitClears[1].color = {{1.0f, 0.0f, 0.0f, 0.0f}};
+      oitClears[1].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
       oitClears[2].depthStencil = {1.0f, 0};  // LOAD op ignores this value.
       VkRenderPassBeginInfo oitBegin{};
       oitBegin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
@@ -17879,7 +17980,7 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
   rp.clearValueCount = 1;
   rp.pClearValues = &clear;
   vkCmdBeginRenderPass(cb, &rp, VK_SUBPASS_CONTENTS_INLINE);
-  ImGui_ImplVulkan_RenderDrawData(drawData, cb);
+  if (drawData) ImGui_ImplVulkan_RenderDrawData(drawData, cb);
   vkCmdEndRenderPass(cb);
   if (timeGpu && gpuQueryPool_ && gpuQueriesArmed_) {
     vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, gpuQueryPool_, 3);
@@ -18456,6 +18557,7 @@ void VulkanRenderer::shutdown() {
   if (dofPool_) { vkDestroyDescriptorPool(device_, dofPool_, nullptr); dofPool_ = VK_NULL_HANDLE; dofSet_ = VK_NULL_HANDLE; }
   if (dofSetLayout_) { vkDestroyDescriptorSetLayout(device_, dofSetLayout_, nullptr); dofSetLayout_ = VK_NULL_HANDLE; }
   if (sampler_) { vkDestroySampler(device_, sampler_, nullptr); sampler_ = VK_NULL_HANDLE; }
+  if (iblLutSampler_) { vkDestroySampler(device_, iblLutSampler_, nullptr); iblLutSampler_ = VK_NULL_HANDLE; }
   for (VkSampler& materialSampler : materialSamplers_) {
     if (materialSampler) vkDestroySampler(device_, materialSampler, nullptr);
     materialSampler = VK_NULL_HANDLE;

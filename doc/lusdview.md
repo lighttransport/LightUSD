@@ -105,14 +105,16 @@ Headless Metal renders both the viewport and ImGui composite into readable offsc
 textures without a Cocoa window. CPU ray tracing can upload its image to the
 Metal viewport through the common renderer interface.
 
-The initial Metal renderer supports indexed polygon meshes, material subsets,
+The Metal renderer supports indexed polygon meshes, material subsets,
 GPU instancing and per-instance colors/opacity, vertex colors, constant
-metallic/roughness/emissive materials, base-color RGBA8 textures (including sRGB
+metallic/roughness/emissive materials, RGBA8 material textures (including sRGB
 decode), live texture region updates/eviction, CPU-deformed vertex updates,
 world transforms, visibility, user clipping planes, wireframe, helper/selection
 lines, common debug AOVs, Retina presentation and screenshot readback. Shading
-uses a directional-light GGX preview; it does not yet match the full GL/Vulkan
-lighting and MaterialX pipelines. Points/curves/volumes, Metal ray tracing,
+uses a directional-light GGX preview. The shared Metal surface evaluator
+handles bounded MaterialX graphs for base color, metallic, roughness, opacity,
+and emission. OpenGL is deprecated on macOS and remains available through
+`--backend gl`. Points/curves/volumes, Metal ray tracing,
 GPU skinning, advanced texture semantics, mipmapped filtering and sorted/OIT
 transparency are not implemented. Alpha blending currently follows draw order.
 The backend reports these GPU features as unavailable.
@@ -834,14 +836,26 @@ backface-distance sample is available. PreviewSurface Blend opacity is used to
 classify legacy glass, but is not applied again as volume extinction, preventing
 the washed-out semi-transparent metal/glass mixture seen on shared ALab atlases.
 
-The combined hardware ray-query compute module can block inside NVIDIA's
-`vkCreateComputePipelines` for minutes, and a device-wide Vulkan cache file does
-not prove this particular shader is present. Normal `--rt` startup therefore
-does not enter a potentially blocking hardware compile: it immediately selects
-the Vulkan compute-BVH pipeline, including the path-only shader for
-`--path-trace`. Set `LUSDVIEW_RT_ALLOW_COLD_COMPILE=1` only for an intentional
-hardware pipeline cache-warming run. This opt-in may take minutes; API tracing
-will show the time inside `vkCreateComputePipelines`.
+Interactive Vulkan ray query uses a compact preview shader during startup.
+Cold optional promotions continue to fail fast, since pipeline compilation
+can block inside the driver. Set `LUSDVIEW_RT_ALLOW_COLD_COMPILE=1` to
+allow a blocking compile of the production shader. If only the preview shader
+is available, an offline path capture fails without writing a mislabeled
+screenshot or EXR. The render report records the requested and effective
+integrators. A single shaded headless path capture also uses a smaller
+ray-query shader that keeps the production integrator and primary depth.
+Its render report identifies the `path-full` MaterialX or `path-fast`
+graph-free variant.
+
+Use `--capture-black-background` for a black camera backdrop in Vulkan,
+CUDA, or HIP. Dome illumination and its appearance in reflections and
+refractions remain available. Vulkan ray-query path tracing samples the
+sharp environment cubemap using the authored UsdLux latlong orientation.
+
+Production GPU path tracing samples the angular extent of a UsdLux
+`DistantLight`. The authored angle is the full diameter in degrees. A zero
+angle uses a single direction. A finite cone softens shadows and preserves
+the illuminance along the axis of a normalized light.
 
 For an intermittent Vulkan driver stall, set `LUSDVIEW_VK_API_TRACE=1`. Zero
 disables tracing (`LUSDVIEW_VK_API_TRACE=0`); only a nonzero value enables it. The

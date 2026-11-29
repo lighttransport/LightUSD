@@ -138,6 +138,7 @@ class App
   // Create the renderer (once) and keep its target sized to the viewport.
   bool EnsureRenderer(const lvg_rect_t& viewport);
   // Frame the scene bounds unless the user has taken control of the camera.
+  const QlCameraDesc* FindCaptureCamera() const;
   void AutoFrameIfNeeded(const lvg_rect_t& viewport);
   // Reset the viewport framing and rebuild shading/light caches.
   void ResetShadingAndViewport();
@@ -254,6 +255,8 @@ class App
   // Set once GL has failed at the driver/context level, so `auto` stops trying
   // and the UI can say why instead of silently rendering on the CPU.
   bool gl_disabled_ = false;
+  bool vk_disabled_ = false;
+  bool metal_disabled_ = false;
   // A residency-cap refusal is scene-specific, not a broken driver. Keep the
   // CPU fallback for this scene without retrying every frame; PreviewFile()
   // clears it when the user selects another asset.

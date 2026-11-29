@@ -7,6 +7,7 @@
 #include "ptex_atlas.hh"
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <iostream>
 #include <limits>
 #include <string>
@@ -20,12 +21,14 @@
 #include "hip/hip_raytracer.hh"
 #endif
 #include "rt_scene_build.hh"
+#include "texture_tools.hh"
 #include "lightrt_mtlx_bridge.hh"
 #include "light3d/math.h"
 #include "lusdr_camera.hh"
 #include "lusdr_gsplat_cycles.hh"
 #include "image-writer.hh"
 #include "lusdr_context.hh"
+#include "lusdr_gpu_common.hh"
 
 namespace lusdr {
 namespace {
@@ -33,101 +36,6 @@ namespace {
 // Descriptor ray tracing consumes graph routes rather than the legacy texture
 // slots. Preserve connected PreviewSurface inputs when no retained graph route
 // supplies that lane (MaterialX graphs remain authoritative).
-void RouteSemanticTextures(lusdview::DrawMaterialCPU *mat) {
-  using Node = lusdview::MaterialXGraphNodeCPU;
-  using Op = lusdview::MaterialXGraphOpCPU;
-  auto &graph = mat->materialXGraph;
-  const auto append = [&](const Node &node) {
-    graph.nodes.push_back(node);
-    return static_cast<int>(graph.nodes.size() - 1);
-  };
-  std::vector<std::pair<lusdview::DrawTexSampleCPU, int>> coordinates;
-  const auto route = [&](int lane, const lusdview::DrawTexSampleCPU &sample) {
-    if (sample.tex < 0 || graph.output[lane] >= 0) return;
-    int coord = -1;
-    for (const auto &entry : coordinates) {
-      const auto &old = entry.first;
-      if (old.uvSet == sample.uvSet && old.uv.m00 == sample.uv.m00 &&
-          old.uv.m01 == sample.uv.m01 && old.uv.m10 == sample.uv.m10 &&
-          old.uv.m11 == sample.uv.m11) coord = entry.second;
-    }
-    const size_t needed = (coord < 0 ? 4u : 0u) +
-                          (sample.channel >= 0 ? 4u : 3u);
-    if (graph.nodes.size() + needed >
-        static_cast<size_t>(lusdview::kRtMaterialGraphMaxNodes)) {
-      std::cerr << "Semantic texture route exceeds graph capacity: " << lane << "\n";
-      return;
-    }
-    if (coord < 0) {
-      Node uv;
-      uv.op = Op::Texcoord;
-      uv.value[2][2] = static_cast<float>(sample.uvSet);
-      const int source = append(uv);
-      Node row;
-      row.op = Op::Dot;
-      row.input[0] = source;
-      row.value[1][0] = sample.uv.m00;
-      row.value[1][1] = sample.uv.m01;
-      row.value[1][2] = row.value[1][3] = 0.0f;
-      const int u = append(row);
-      row.value[1][0] = sample.uv.m10;
-      row.value[1][1] = sample.uv.m11;
-      const int v = append(row);
-      Node pair;
-      pair.op = Op::Combine;
-      pair.input[0] = u;
-      pair.input[1] = v;
-      coord = append(pair);
-      coordinates.emplace_back(sample, coord);
-    }
-    Node image;
-    image.op = Op::Image;
-    image.input[0] = coord;
-    image.value[2][3] = 0.0f;  // image UVs come from input 0
-    image.textureId = sample.tex;
-    image.isUdim = sample.isUdim;
-    image.uvOffset[0] = sample.uv.tx;
-    image.uvOffset[1] = sample.uv.ty;
-    int value = append(image);
-    if (sample.channel >= 0) {
-      Node channel;
-      channel.op = Op::Extract;
-      channel.input[0] = value;
-      channel.value[1][0] = static_cast<float>(sample.channel);
-      value = append(channel);
-    }
-    Node scale;
-    scale.op = Op::Multiply;
-    scale.input[0] = value;
-    std::copy(sample.scale, sample.scale + 4, scale.value[1]);
-    const int scaled = append(scale);
-    Node bias;
-    bias.op = Op::Add;
-    bias.input[0] = scaled;
-    std::copy(sample.bias, sample.bias + 4, bias.value[1]);
-    graph.output[lane] = append(bias);
-    graph.valid = true;
-    graph.hasImages = true;
-  };
-  route(0, mat->baseColorSample);
-  route(1, mat->metallicSample);
-  route(2, mat->roughnessSample);
-  route(3, mat->opacitySample);
-  route(4, mat->emissiveSample);
-  const bool had_normal_route = graph.output[5] >= 0;
-  route(5, mat->normalSample);
-  // The normal route's tangent basis must follow the UV set that feeds its
-  // normal map. Only the semantic fallback knows that here; an authored graph
-  // keeps its primary-set tangent.
-  if (!had_normal_route && mat->normalSample.tex >= 0)
-    graph.normal_uv_set = mat->normalSample.uvSet;
-  route(10, mat->specularColorSample);
-  route(13, mat->coatWeightSample);
-  route(15, mat->coatRoughnessSample);
-  if (mat->emissiveSample.tex >= 0 && mat->lightRtOpenPBR.emission == 0.0f)
-    mat->lightRtOpenPBR.emission = 1.0f;
-}
-
 void SetIdentity(float m[16]) {
   std::fill(m, m + 16, 0.0f);
   m[0] = m[5] = m[10] = m[15] = 1.0f;
@@ -163,8 +71,11 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
                    const std::vector<Texture> &textures,
                    const LightCache &lights,
                    const std::string &asset_path,
-                   lusdview::DrawScene *scene) {
+                   lusdview::DrawScene *scene,
+                   GpuTextureTarget texture_target) {
   if (!scene) return false;
+  const bool raster = texture_target == GpuTextureTarget::Raster;
+  const bool flip_texture_rows = texture_target != GpuTextureTarget::NativeVulkan;
   *scene = lusdview::DrawScene{};
   const auto append_light = [&](const PreviewLight &src) {
     lusdview::DrawLightCPU dst;
@@ -195,15 +106,77 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
     dst.length = src.length;
     dst.area = src.area;
     dst.invArea = src.area > 0.0f ? 1.0f / src.area : 0.0f;
+    if (src.kind == PreviewLight::Kind::Rect ||
+        src.kind == PreviewLight::Kind::Disk ||
+        src.kind == PreviewLight::Kind::Cylinder) {
+      const Vec3 basis[] = {src.axis_u, src.axis_v, Mul(src.direction, -1.0f)};
+      for (int axis = 0; axis < 3; ++axis) {
+        dst.transform[axis * 4] = basis[axis].x;
+        dst.transform[axis * 4 + 1] = basis[axis].y;
+        dst.transform[axis * 4 + 2] = basis[axis].z;
+      }
+    }
     if (src.kind == PreviewLight::Kind::Mesh) {
       dst.geometryTriOffset = src.tri_id;
       dst.geometryTriCount = src.tri_id >= 0 ? 1 : 0;
     }
     if (src.kind == PreviewLight::Kind::Dome) {
-      dst.envmapTexture = src.texture_id;
+      dst.domeCameraVisible = !src.camera_hidden;
+      const EnvImage &dome = lights.dome_image;
+      if (!dome.pixels.empty()) {
+        const int width = std::min(dome.width, 1024);
+        const int height = std::min(dome.height, 512);
+        std::vector<float> rgb(static_cast<size_t>(width) * height * 3u);
+        for (int y = 0; y < height; ++y) {
+          const int sy = static_cast<int>(static_cast<int64_t>(y) * dome.height / height);
+          for (int x = 0; x < width; ++x) {
+            const int sx = static_cast<int>(static_cast<int64_t>(x) * dome.width / width);
+            const Vec3 &pixel = dome.pixels[static_cast<size_t>(sy) * dome.width + sx];
+            const size_t dst_index = (static_cast<size_t>(y) * width + x) * 3u;
+            rgb[dst_index] = pixel.x;
+            rgb[dst_index + 1] = pixel.y;
+            rgb[dst_index + 2] = pixel.z;
+          }
+        }
+        if (lusdview::TexToolsBuildDomeIbl(rgb.data(), width, height, false, &dst.ibl)) {
+          dst.domeTextureFormat =
+              lusdview::DrawLightCPU::DomeTextureFormat::Latlong;
+          // LIGHTUSD_DOME_IBL_DEBUG prints the baked cube means so a dim or
+          // over-bright dome can be traced to the bake rather than the
+          // split-sum shader.
+          if (std::getenv("LIGHTUSD_DOME_IBL_DEBUG")) {
+            const auto mean_of = [](const std::vector<float> &v) {
+              double sum = 0.0;
+              for (float x : v) sum += x;
+              return v.empty() ? 0.0 : sum / double(v.size());
+            };
+            std::fprintf(stderr,
+                         "dome ibl: radiance=%.4f,%.4f,%.4f irr_mean=%.4f "
+                         "spec0_mean=%.4f specN_mean=%.4f lut_mean=%.4f "
+                         "faces=%d/%d\n",
+                         double(color[0]), double(color[1]), double(color[2]),
+                         mean_of(dst.ibl.irradiance),
+                         dst.ibl.specLevels.empty() ? 0.0
+                                                : mean_of(dst.ibl.specLevels.front()),
+                         dst.ibl.specLevels.empty() ? 0.0
+                                                : mean_of(dst.ibl.specLevels.back()),
+                         mean_of(dst.ibl.brdfLut), dst.ibl.irrFaceSize,
+                         dst.ibl.specFaceSize);
+          }
+        }
+      }
       // The Vulkan descriptor path reads length as "hidden from camera" and
       // position/direction as the dome's local X/Y axes (zero = identity).
       dst.length = src.camera_hidden ? 1.0f : 0.0f;
+      // Raster IBL reads the world-space basis from the matrix, while the
+      // compact ray-tracing light descriptor also uses position/direction.
+      const Vec3 basis[] = {lights.dome_rx, lights.dome_ry, lights.dome_rz};
+      for (int col = 0; col < 3; ++col) {
+        dst.transform[4 * col] = basis[col].x;
+        dst.transform[4 * col + 1] = basis[col].y;
+        dst.transform[4 * col + 2] = basis[col].z;
+      }
+      dst.transform[15] = 1.0f;
       if (lights.dome_rotated) {
         dst.position[0] = lights.dome_rx.x; dst.position[1] = lights.dome_rx.y;
         dst.position[2] = lights.dome_rx.z;
@@ -214,10 +187,7 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
     dst.shadowEnable = src.shadow_enable;
     // angle is unused for point lights; -1 marks constant (no 1/d^2) falloff
     // for the reference camera light.
-    dst.angle = src.constant_attenuation ? -1.0f : 0.0f;
-    // Distant lights: angle == -2 tells the Vulkan descriptor path to skip the
-    // shadow ray (Storm renders without shadows by default).
-    if (src.kind == PreviewLight::Kind::Distant && !src.shadow_enable) dst.angle = -2.0f;
+    dst.angle = src.constant_attenuation ? -1.0f : src.distant_angle;
     scene->lights.push_back(std::move(dst));
   };
   for (const PreviewLight &light : lights.finite) append_light(light);
@@ -232,14 +202,23 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
   scene->textures.reserve(textures.size());
   for (const Texture &src : textures) {
     lusdview::DrawTextureCPU dst;
+    dst.assetIdentifier = src.asset_path;
     dst.srgb = src.srgb;
+    // Raster texture samplers can decode sRGB, but cannot apply an arbitrary
+    // USD color-space transfer function and primaries matrix. Convert those
+    // textures to sRGB/Rec.709 on upload so hardware filtering operates in
+    // the renderer's linear shading space. Ray paths retain their own color
+    // management and use this function without row flipping.
+    const bool convert_color = raster && !src.is_ptex &&
+                               !src.color_transform.bypass;
+    if (convert_color) dst.srgb = true;
     dst.wrapS = src.wrap_s == WrapMode::Clamp ? 0
                 : src.wrap_s == WrapMode::Mirror ? 2
                 : src.wrap_s == WrapMode::Black ? 3 : 1;
     dst.wrapT = src.wrap_t == WrapMode::Clamp ? 0
                 : src.wrap_t == WrapMode::Mirror ? 2
                 : src.wrap_t == WrapMode::Black ? 3 : 1;
-    auto convert_image = [](int width, int height, int channels,
+    auto convert_image = [flip_texture_rows, convert_color, &src](int width, int height, int channels,
                             const std::vector<uint8_t> &pixels,
                             light3d::Image *image) {
       image->width = width;
@@ -247,11 +226,49 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
       image->channels = 4;
       image->data.resize(size_t(width) * size_t(height) * 4u, 255u);
       for (size_t p = 0; p < size_t(width) * size_t(height); ++p) {
+        // USD shader UVs start at the lower left; decoded images start at the
+        // upper left. Native Vulkan flips V at lookup. The shared ray tracer
+        // and raster paths sample bottom-up GPU textures directly.
+        const size_t source_pixel = flip_texture_rows ?
+            (size_t(height - 1) - p / size_t(width)) * size_t(width) +
+            p % size_t(width) : p;
         for (int c = 0; c < 3; ++c) {
-          const int source = channels == 1 ? 0 : std::min(c, channels - 1);
-          image->data[p * 4u + size_t(c)] = pixels[p * size_t(channels) + size_t(source)];
+          const int source = channels < 3 ? 0 : c;
+          image->data[p * 4u + size_t(c)] = pixels[source_pixel * size_t(channels) + size_t(source)];
         }
-        if (channels > 3) image->data[p * 4u + 3u] = pixels[p * size_t(channels) + 3u];
+        if (convert_color) {
+          float rgb[3] = {float(image->data[p * 4u]) / 255.0f,
+                          float(image->data[p * 4u + 1u]) / 255.0f,
+                          float(image->data[p * 4u + 2u]) / 255.0f};
+          lightusd::color::TransformRGB(src.color_transform, rgb);
+          for (int c = 0; c < 3; ++c) {
+            const float x = std::max(0.0f, std::min(1.0f, rgb[c]));
+            const float encoded = x <= 0.0031308f ? 12.92f * x
+                : 1.055f * std::pow(x, 1.0f / 2.4f) - 0.055f;
+            image->data[p * 4u + size_t(c)] = uint8_t(std::lround(encoded * 255.0f));
+          }
+        }
+        if (channels == 2 || channels == 4)
+          image->data[p * 4u + 3u] = pixels[source_pixel * size_t(channels) + size_t(channels - 1)];
+      }
+    };
+    auto converted_mips = [](const light3d::Image &image,
+                             std::vector<light3d::Image> *out) {
+      Texture linear_mips;
+      linear_mips.width = image.width;
+      linear_mips.height = image.height;
+      linear_mips.channels = 4;
+      linear_mips.srgb = true;
+      linear_mips.pixels = image.data;
+      linear_mips.build_mips();
+      out->reserve(linear_mips.mips.size());
+      for (Texture::Mip &mip : linear_mips.mips) {
+        light3d::Image result;
+        result.width = mip.w;
+        result.height = mip.h;
+        result.channels = 4;
+        result.data = std::move(mip.data);
+        out->push_back(std::move(result));
       }
     };
     if (src.is_ptex) {
@@ -287,6 +304,16 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
       }
     } else if (!src.is_udim) {
       convert_image(src.width, src.height, src.channels, src.pixels, &dst.image);
+      if (convert_color) {
+        converted_mips(dst.image, &dst.mipImages);
+      } else if (raster) {
+        dst.mipImages.reserve(src.mips.size());
+        for (const Texture::Mip &mip : src.mips) {
+          light3d::Image image;
+          convert_image(mip.w, mip.h, src.channels, mip.data, &image);
+          dst.mipImages.push_back(std::move(image));
+        }
+      }
     } else {
       dst.isUdim = true;
       for (const Texture::UdimTile &tile : src.udim_tiles) {
@@ -296,6 +323,16 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
         out_tile.v = static_cast<uint32_t>((tile.udim - 1001) / 10);
         convert_image(tile.width, tile.height, tile.channels, tile.pixels,
                       &out_tile.image);
+        if (convert_color) {
+          converted_mips(out_tile.image, &out_tile.mipImages);
+        } else if (raster) {
+          out_tile.mipImages.reserve(tile.mips.size());
+          for (const Texture::Mip &mip : tile.mips) {
+            light3d::Image image;
+            convert_image(mip.w, mip.h, tile.channels, mip.data, &image);
+            out_tile.mipImages.push_back(std::move(image));
+          }
+        }
         dst.udimTiles.push_back(std::move(out_tile));
       }
     }
@@ -344,7 +381,8 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
       mat.alphaCutoff = material_src.opacity_threshold;
       mat.alphaMode = material_src.opacity_threshold > 0.0f
                           ? static_cast<int>(lusdview::AlphaMode::Mask)
-                          : material_src.opacity < 1.0f
+                          : (material_src.opacity < 1.0f ||
+                             material_src.opacity_tex.id >= 0)
                                 ? static_cast<int>(lusdview::AlphaMode::Blend)
                                 : static_cast<int>(lusdview::AlphaMode::Opaque);
       mat.coatWeight = material_src.clearcoat;
@@ -362,6 +400,7 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
       mat.ior = material_src.ior;
       mat.useSpecularWorkflow = material_src.use_specular_workflow != 0;
       mat.hasOpenPBRSurface = material_src.has_openpbr;
+      mat.hasUsdPreviewSurface = material_src.is_preview_surface;
       mat.hasLightRtOpenPBR = material_src.has_openpbr;
       mat.lightRtOpenPBR = material_src.openpbr;
       mat.materialXNodeGraphJson = material_src.materialx_graph_json;
@@ -376,13 +415,22 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
         // Texcoord node's second-set flag consumed by the vkr shader.
         sample->uvSet =
             static_cast<int>(RtTexUvSet(material_src.uv_set_bits, lane));
-        sample->uv.m00 = material_src.uv_xform.rc * material_src.uv_xform.sx;
-        sample->uv.m01 = -material_src.uv_xform.rs * material_src.uv_xform.sy;
-        sample->uv.m10 = material_src.uv_xform.rs * material_src.uv_xform.sx;
-        sample->uv.m11 = material_src.uv_xform.rc * material_src.uv_xform.sy;
-        sample->uv.tx = material_src.uv_xform.tx;
-        sample->uv.ty = material_src.uv_xform.ty;
-        if (color_slot && texture>=0 && size_t(texture)<textures.size()) {
+        const UvXform &uv = material_src.uv_xforms[lane];
+        sample->uv.m00 = uv.m00;
+        sample->uv.m01 = uv.m01;
+        sample->uv.m10 = uv.m10;
+        sample->uv.m11 = uv.m11;
+        sample->uv.tx = uv.tx;
+        sample->uv.ty = uv.ty;
+        if (texture >= 0 && size_t(texture) < scene->textures.size()) {
+          const auto &image = scene->textures[size_t(texture)];
+          sample->wrapS = static_cast<lusdview::WrapMode>(image.wrapS);
+          sample->wrapT = static_cast<lusdview::WrapMode>(image.wrapT);
+        }
+        const bool vector_slot = lane == kRtTexUvNormal ||
+                                 lane == kRtTexUvCoatNormal;
+        if ((color_slot || vector_slot) && texture >= 0 &&
+            size_t(texture) < textures.size()) {
           const Texture& source=textures[size_t(texture)];
           sample->scale[0]=source.scale.x;sample->scale[1]=source.scale.y;sample->scale[2]=source.scale.z;
           sample->bias[0]=source.bias.x;sample->bias[1]=source.bias.y;sample->bias[2]=source.bias.z;
@@ -443,19 +491,76 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
                     << graph_error << "\n";
         }
       }
+      // The PreviewSurface compatibility conversion can reuse an OpenPBR
+      // coat-color image as its diffuse texture. The CPU preview needs that
+      // fallback, but the executable MaterialX coat route already evaluates
+      // the authored image. Detect that shared image in the coat route before
+      // RouteSemanticTextures turns the fallback into an extra base-color
+      // graph output.
+      bool coat_route_uses_base_texture = false;
+      const auto& graph = mat.materialXGraph;
+      if (graph.valid && graph.output[0] < 0 && graph.output[14] >= 0 &&
+          mat.baseColorTex >= 0) {
+        const auto normalize_asset = [&](std::filesystem::path path) {
+          if (path.is_relative() && !mat.absPath.empty())
+            path = std::filesystem::path(mat.absPath).parent_path() / path;
+          std::error_code error;
+          const auto absolute = std::filesystem::absolute(path, error);
+          return (error ? path : absolute).lexically_normal();
+        };
+        std::filesystem::path base_asset;
+        if (size_t(mat.baseColorTex) < scene->textures.size()) {
+          base_asset = normalize_asset(
+              scene->textures[size_t(mat.baseColorTex)].assetIdentifier);
+        }
+        std::vector<int> pending{graph.output[14]};
+        std::vector<uint8_t> visited(graph.nodes.size(), 0);
+        while (!pending.empty()) {
+          const int node_id = pending.back();
+          pending.pop_back();
+          if (node_id < 0 || size_t(node_id) >= graph.nodes.size() ||
+              visited[size_t(node_id)]) continue;
+          visited[size_t(node_id)] = 1;
+          const auto& node = graph.nodes[size_t(node_id)];
+          bool same_texture = node.textureId == mat.baseColorTex;
+          if (!same_texture && !node.imagePath.empty() &&
+              !base_asset.empty() && !mat.absPath.empty()) {
+            const auto graph_asset = normalize_asset(node.imagePath);
+            same_texture = graph_asset == base_asset;
+          }
+          if (same_texture) {
+            coat_route_uses_base_texture = true;
+            break;
+          }
+          for (int input : node.input) if (input >= 0) pending.push_back(input);
+          if (node.auxInput >= 0) pending.push_back(node.auxInput);
+        }
+      }
+      if (mat.materialXGraph.valid && mat.materialXGraph.output[14] >= 0 &&
+          mat.materialXGraph.output[0] >= 0 && coat_route_uses_base_texture &&
+          !material_src.tex_id_is_coat_color_fallback) {
+        mat.baseColorTex = -1;
+        mat.baseColorSample.tex = -1;
+      }
     }
-    RouteSemanticTextures(&mat);
+    lusdview::RouteSemanticTextures(&mat);
+    if (mi < materials.size() &&
+        materials[mi].tex_id_is_coat_color_fallback) {
+      // Keep the CPU preview's coat-image-as-base fallback in raster shading.
+      // RouteSemanticTextures can install an equivalent graph route at output
+      // 0; overriding it here lets the ordinary base-color sampler consume the
+      // fallback without discarding the authored coat-color graph route.
+      mat.materialXGraph.output[0] = -1;
+    }
     if (!mat.hasLightRtOpenPBR) lusdview::BakeRealtimePbrMaterial(&mat);
     scene->materials.push_back(std::move(mat));
 
     lusdview::DrawMeshCPU mesh;
     mesh.name = "lusdrender_mesh_" + std::to_string(mi);
     SetIdentity(mesh.world);
-    // MeshGeometry currently does not retain the authored doubleSided bit.
-    // Match the viewer's streamed/proxy scene builder and keep both windings
-    // traceable until that bit becomes part of the streaming contract.
-    mesh.doubleSided = true;
+    mesh.doubleSided = src.double_sided;
     mesh.vertices.resize(nv);
+    if (src.uvs1.size() == nv * 2u) mesh.uv1 = src.uvs1;
     for (size_t vi = 0; vi < nv; ++vi) {
       lusdview::DrawVertex &v = mesh.vertices[vi];
       v.px = src.positions[vi * 3u + 0u];
@@ -543,7 +648,9 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
   scene->hasBounds = true;
   for (lusdview::DrawMaterialCPU &material : scene->materials) {
     if (!material.materialXNodeGraphJson.empty()) {
-      lusdview::BakeMaterialXGraphTextures(&material, scene);
+      // Match the orientation of the textures converted above. The bridge
+      // flips only newly decoded images, before making any derived copies.
+      lusdview::BakeMaterialXGraphTextures(&material, scene, flip_texture_rows);
     }
   }
   return true;
@@ -556,9 +663,10 @@ bool BuildSharedDrawScene(
     const std::vector<RTPreviewStats::MeshGeometry> &geos,
     const std::vector<ResolvedMat> &materials,
     const std::vector<Texture> &textures, const LightCache &lights,
-    const std::string &asset_path, lusdview::DrawScene *scene) {
+    const std::string &asset_path, lusdview::DrawScene *scene,
+    GpuTextureTarget texture_target) {
   return MakeDrawScene(base_colors, geos, materials, textures, lights,
-                       asset_path, scene);
+                       asset_path, scene, texture_target);
 }
 
 template <class Tracer>
@@ -572,8 +680,11 @@ bool RunSharedRT(const char *backend, const Options &opt,
                  const std::vector<EllipseSceneChunk>* ellipses = nullptr,
                  MixedGsplatFrame* mixed = nullptr) {
   lusdview::DrawScene scene;
+  const std::string asset_scene = opt.asset_base_dir.empty()
+                                      ? opt.input
+                                      : opt.asset_base_dir + "/scene.usda";
   if (!BuildSharedDrawScene(base_colors, geos, materials, textures, lights,
-                            opt.input, &scene) &&
+                            asset_scene, &scene, GpuTextureTarget::SharedRayTracer) &&
       !(geos.empty() && ellipses && !ellipses->empty())) {
     std::cerr << backend << " RT scene conversion failed.\n";
     return false;
@@ -732,6 +843,8 @@ bool RunSharedRT(const char *backend, const Options &opt,
     linear_rgba.swap(total);
   }
   if (path_trace.enabled) {
+    if (!opt.linear_output.empty() &&
+        !WriteLinearPathImage(opt.linear_output, linear_rgba, w, h)) return false;
     rgba = ToneMapLinear(linear_rgba, w, h, 1.0f);
   }
   lightusd::Image image;
@@ -756,6 +869,7 @@ bool RunSharedRT(const char *backend, const Options &opt,
               << written.error() << "\n";
     return false;
   }
+  ReportGpuMaterialGraphs(materials, scene);
   std::cerr << "backend: shared " << backend << " RT (" << tracer.deviceName()
             << ")";
   if (path_trace.enabled) std::cerr << ", path samples=" << rendered_samples;

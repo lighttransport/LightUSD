@@ -4,6 +4,7 @@
 #include "usd-render.hh"
 
 #include "eval/attribute-eval.hh"
+#include "layer/prim-spec.hh"
 
 namespace lightusd {
 namespace {

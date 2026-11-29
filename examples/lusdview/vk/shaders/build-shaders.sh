@@ -194,6 +194,21 @@ else
   echo "==> WARNING: interactive-only RT shader omitted"
 fi
 rm -f "$RAYTRACE_INTERACTIVE_TMP"
+
+# Headless shaded captures use only the production integrator. Keeping the
+# preview paths out of these modules reduces driver compilation work.
+if [ -n "$GLSLC_FAST" ] && [ -x "$GLSLC_FAST" ]; then
+  emitGlslcCHeader "$GLSLC_FAST" raytrace_path_comp_spv \
+    "$OUT/raytrace_path_comp.spv.h" --target-env=vulkan1.2 \
+    "$RT_SHADER_DEFINE" -DLUSDVIEW_RT_PATH_ONLY=1 "$HERE/raytrace.comp"
+  emitGlslcCHeader "$GLSLC_FAST" raytrace_path_fast_comp_spv \
+    "$OUT/raytrace_path_fast_comp.spv.h" --target-env=vulkan1.2 \
+    "$RT_SHADER_DEFINE" -DLUSDVIEW_RT_PATH_ONLY=1 -DLUSDVIEW_RT_FAST_MATERIAL=1 \
+    -DLUSDVIEW_RT_DISABLE_MTLX=1 -DLUSDVIEW_RT_DISABLE_DEBUG_RAYS=1 \
+    "$HERE/raytrace.comp"
+else
+  rm -f "$OUT/raytrace_path_comp.spv.h" "$OUT/raytrace_path_fast_comp.spv.h"
+fi
 cleanup_raytrace_fast_tmp
 trap - EXIT
 cleanup_raytrace_tmp

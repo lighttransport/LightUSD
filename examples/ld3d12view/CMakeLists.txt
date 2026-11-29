@@ -45,7 +45,7 @@ target_include_directories(ld3d12view PRIVATE
 target_compile_definitions(ld3d12view PRIVATE
     NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(ld3d12view PRIVATE
-    lmetalview_core lmetalview_textools lightui d3d12 dxgi d3dcompiler user32
+    lightusd_render_material lmetalview_core lmetalview_textools lightui d3d12 dxgi d3dcompiler user32
     gdi32)
 if(MSVC)
   target_compile_options(ld3d12view PRIVATE /W4 /utf-8)
@@ -68,6 +68,15 @@ if(LIGHTUSD_BUILD_TESTS OR LIGHTUSD_BUILD_TESTS)
       COMMAND ld3d12view --hidden --warp --size 320x240 --frames 3 --wireframe
               --screenshot ${CMAKE_CURRENT_BINARY_DIR}/ld3d12view-instanced.png
               ${LD3D_REPO_ROOT}/tests/usda/pointinstancer-full-001.usda)
+  add_test(NAME ld3d12view-materialx-graph-warp
+      COMMAND ld3d12view --offscreen --warp --no-hud --no-background
+              --material-aov albedo --size 480x360 --frames 4
+              --screenshot ${CMAKE_CURRENT_BINARY_DIR}/ld3d12view-materialx-graph.png
+              ${LD3D_REPO_ROOT}/tests/usda/lusdview-materialx-swizzle.usda)
+  set_tests_properties(ld3d12view-materialx-graph-warp PROPERTIES
+      ENVIRONMENT "LIGHTUSD_RENDER_DIAGNOSTICS=1"
+      PASS_REGULAR_EXPRESSION "LIGHTUSD_MATERIAL /World/Material executable-graph"
+      LABELS "ld3d12view;gpu;d3d12;materialx" TIMEOUT 120)
   # Texture paths: 8-bit sRGB PNG/JPG, float EXR, and BC1 from KTX2.
   foreach(tex IN ITEMS
       "textured|${LD3D_REPO_ROOT}/models/cube-mtlx-texture.usda"

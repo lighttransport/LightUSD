@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<materialx version="1.39" colorspace="lin_rec709">
+  <!-- Stage distances are centimeters. Transmission preserves a partial view
+       of the internal bars; the subsurface lobe softens light in the shell. -->
+  <open_pbr_surface name="wax_surface" type="surfaceshader">
+    <input name="base_weight" type="float" value="1.0" />
+    <input name="base_color" type="color3" value="0.78, 0.64, 0.48" />
+    <input name="subsurface_weight" type="float" value="0.70" />
+    <input name="subsurface_color" type="color3" value="0.78, 0.64, 0.48" />
+    <input name="subsurface_radius" type="float" value="0.35" />
+    <input name="subsurface_radius_scale" type="color3" value="1.0, 0.65, 0.4" />
+    <input name="specular_weight" type="float" value="1.0" />
+    <input name="specular_ior" type="float" value="1.60" />
+    <input name="specular_roughness" type="float" value="0.32" />
+    <input name="specular_roughness_anisotropy" type="float" value="0.90" />
+    <input name="transmission_weight" type="float" value="0.75" />
+    <input name="transmission_color" type="color3" value="0.94, 0.90, 0.82" />
+  </open_pbr_surface>
+  <surfacematerial name="ShaderBallSubsurfaceAnisotropic" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="wax_surface" />
+  </surfacematerial>
+</materialx>

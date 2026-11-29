@@ -209,6 +209,9 @@ struct DrawData {
 };
 
 struct MaterialData {
+#if defined(_WIN32) || defined(__APPLE__)
+  std::string surface_graph;
+#endif
   std::string name;
   std::string prim_path;
   uint32_t shader_type = 0;
@@ -1979,6 +1982,19 @@ void BuildMaterialData(lightusd_render_scene* scene, int32_t material_id,
   out->double_sided = info.double_sided;
   out->default_fallback = info.default_fallback;
   out->alpha_cutoff = info.alpha_cutoff;
+#if defined(_WIN32) || defined(__APPLE__)
+  if (info.shader_type == 2) {
+    size_t size = 0;
+    lightusd_render_material_nodegraph_copy(scene, material_id, 0, nullptr, 0,
+                                            &size);
+    if (size != 0) {
+      out->surface_graph.resize(size);
+      if (lightusd_render_material_nodegraph_copy(
+              scene, material_id, 0, out->surface_graph.data(), size, &size) !=
+          LIGHTUSD_OK) out->surface_graph.clear();
+    }
+  }
+#endif
   float normal_scale = 1.0f;
   float coat_normal_scale = 1.0f;
   lightusd_render_material_normal_scales(scene, material_id, &normal_scale,
@@ -4845,6 +4861,14 @@ lmv_status lmv_scene_draw(const lmv_scene* scene, uint32_t index,
   out->world = draw.world;
   return LMV_OK;
 }
+
+#if defined(_WIN32) || defined(__APPLE__)
+const char* lmv_scene_material_surface_graph(const lmv_scene* scene,
+                                             uint32_t index) {
+  if (!scene || index >= scene->data.materials.size()) return "";
+  return scene->data.materials[index].surface_graph.c_str();
+}
+#endif
 
 lmv_status lmv_scene_material(const lmv_scene* scene, uint32_t index,
                               lmv_material_view* out) {

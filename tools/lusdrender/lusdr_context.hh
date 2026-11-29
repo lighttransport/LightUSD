@@ -17,6 +17,14 @@
 
 namespace lusdr {
 
+struct GeneratedMeshCore;
+bool RefinePreviewMeshCore(
+    const lightusd::UsdPrim &prim,
+    const lightusd::tydra::ValueArrayRead<float> &points,
+    const lightusd::tydra::ValueArrayRead<int32_t> &counts,
+    const lightusd::tydra::ValueArrayRead<int32_t> &indices,
+    const lightusd::tydra::MeshFloatAttribute *st, double time,
+    GeneratedMeshCore *out, std::vector<uint32_t> *face_source);
 struct MixedGsplatFrame;
 
 struct RenderContext {
@@ -251,39 +259,8 @@ bool ResolveTLASHit(const lrt_tlas_hit &th, const std::vector<Blas> &blas,
                     const lightusd::tydra::LightRtOpenPBRParams **out_openpbr =
                         nullptr);
 
-Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
-           const std::vector<FlatTri> &tris, const std::vector<TriMat> &mats,
-           const LightCache &lights, const IblCache *ibl,
-           const CameraFrame &camera,
-           const Options &opt, const Vec3 &ray_org, const Vec3 &ray_dir,
-           const std::vector<Texture> *textures = nullptr,
-           const std::vector<float> *tri_uvs = nullptr,
-           const std::vector<float> *tri_uvs1 = nullptr,
-           const lrt_tlas *tlas = nullptr,
-           const std::vector<Blas> *blas = nullptr,
-           const std::vector<InstanceRT> *instances = nullptr,
-           const RayDiff &rd = RayDiff{}, int depth = 0,
-           const ByteVec *tri_colors = nullptr,
-           const std::vector<float> *tri_normals = nullptr,
-           const std::vector<lightusd::tydra::LightRtOpenPBRParams>
-               *openpbr_mats = nullptr,
-           // This ray is a BSDF-sampled indirect bounce, not a camera/transmission
-           // ray. Two contributions are then already accounted for at the surface
-           // that spawned it and must NOT be gathered again:
-           //   - the environment / dome, which the split-sum IBL term integrates
-           //     over the whole lobe, so an escaping bounce contributes nothing;
-           //   - the emission of an analytic mesh light, which direct lighting
-           //     already delivers (TriInfo::area_light marks those triangles).
-           // Without this, both are counted twice in `-materialShading lightrt-bsdf`.
-           bool indirect = false,
-           const std::vector<TriangleSceneChunk> *triangle_chunks = nullptr,
-           float *primary_hit_t = nullptr,
-           std::atomic<bool>* diagnostic_exhausted = nullptr,
-           uint64_t path_seed = 0,
-           std::atomic<bool>* materialx_error = nullptr,
-           const std::vector<MtlxGeomPropRequest>* geomprop_requests = nullptr,
-           const std::vector<float>* tri_geomprops = nullptr,
-           const ByteVec* tri_geomprops_valid = nullptr);
+bool WriteLinearPathImage(const std::string &path, const std::vector<float> &rgba,
+                          int width, int height);
 
 uint8_t ToSRGB8(float linear, bool srgb_display_transform);
 
@@ -384,12 +361,15 @@ bool RunHipGaussianLightRT(const Options &opt, DirectScene *direct,
 #endif
 
 #ifdef HAVE_CUDA_RT
+enum class GpuTextureTarget { NativeVulkan, SharedRayTracer, Raster };
+
 bool BuildSharedDrawScene(
     const std::vector<Vec3> &base_colors,
     const std::vector<RTPreviewStats::MeshGeometry> &geos,
     const std::vector<ResolvedMat> &materials,
     const std::vector<Texture> &textures, const LightCache &lights,
-    const std::string &asset_path, lusdview::DrawScene *scene);
+    const std::string &asset_path, lusdview::DrawScene *scene,
+    GpuTextureTarget texture_target);
 bool RunCudaSharedRT(const Options &opt,
                      const std::vector<Vec3> &base_colors,
                      std::vector<RTPreviewStats::MeshGeometry> &geos,
@@ -407,6 +387,9 @@ matrix4d Mat4FromArray(const double d[16]);
 // -subdiv level for the CPU / GPU mesh streams (lusdr_core.cc).
 void SetPreviewSubdivisionLevel(int level);
 int PreviewSubdivisionLevel();
+void SetPreviewSphereSubdivisions(int level, bool openusd_sphere,
+                                  bool openusd_primitive_tessellation = false);
+int PreviewSphereSubdivisions();
 
 // Auto-fit camera framing `bounds` (lusdr_scene.cc).
 CameraFrame MakeCameraFrame(const Options &opt, const Bounds &bounds,
@@ -465,6 +448,7 @@ void ResolveMeshMaterialCore(const lightusd::Stage &stage,
                              TextureCache &tc, Vec3 *base_color, int32_t *tex_id,
                              float *roughness, float *metallic,
                              int32_t *normal_tex_id, UvXform *uv_xform,
+                             std::array<UvXform, kRtTexUvLaneCount> *uv_xforms,
                              ScalarTex *rough_tex, ScalarTex *metal_tex,
                              Vec3 *emission, int32_t *emission_tex_id,
                              float *occlusion, ScalarTex *occ_tex,
@@ -487,6 +471,9 @@ void ResolveMeshMaterialCached(
     const lightusd::Stage &stage, const lightusd::UsdPrim &mesh,
     TextureCache &tc, std::unordered_map<std::string, ResolvedMat> &cache,
     MeshJobCore *job);
+
+void ExpandGeomSubsetJobsCore(const lightusd::Stage &stage, double time,
+                              std::vector<MeshJobCore> *jobs);
 
 bool PathMatchesMask(const std::string &path,
                      const std::vector<std::string> &mask);
@@ -670,18 +657,16 @@ void ExpandBoundsByTransformedO2W(Bounds *g, const Bounds &local,
 void CollectLightsCore(const lightusd::Stage &stage,
                        const lightusd::UsdPrim &prim,
                        const matrix4d &parent_world, double time,
-                       LightCache *cache);
+                       LightCache *cache, bool parent_visible = true);
 
 lightusd::UsdPrim FindDomeLightRec(const lightusd::UsdPrim &prim);
 
 bool BuildCoreIbl(const lightusd::Stage &stage, const Options &opt,
                   const std::string &base_dir, double time, IblCache *ibl);
 
-// Vulkan descriptor path: add the stage DomeLight as an analytic dome entry
-// (plus its latlong texture) instead of IBL. No-op if one is already present.
+// Decode the authored dome into scene-linear latlong radiance for GPU paths.
 bool CollectDomeLightForGpu(const lightusd::Stage &stage, double time,
-                            LightCache *cache,
-                            std::vector<Texture> *textures);
+                            const std::string &base_dir, LightCache *cache);
 
 bool ParseFrameSpec(const std::string &spec, std::vector<double> *times);
 

@@ -31,6 +31,9 @@ private struct Arguments {
     var grid = true
     var wireframe = false
     var authoredCamera = false
+    var cameraName: String?
+    var albedo = false
+    var background = true
 
     static func parse(_ argv: [String]) -> Arguments? {
         var args = Arguments()
@@ -44,7 +47,8 @@ private struct Arguments {
                        lmetalview --headless [--size WxH] [--screenshot out.png]
                                   [--time T] [--animate-from T0] [--exposure E]
                                   [--no-shadows] [--no-grid] [--wireframe]
-                                  [--authored-camera] file
+                                  [--material-aov albedo] [--no-background]
+                                  [--authored-camera | --camera NAME] file
                 """)
                 return nil
             case "--headless":
@@ -76,8 +80,19 @@ private struct Arguments {
                 args.shadows = false
             case "--no-grid":
                 args.grid = false
+            case "--material-aov":
+                index += 1
+                guard index < argv.count, argv[index] == "albedo" else { return nil }
+                args.albedo = true
+            case "--no-background":
+                args.background = false
             case "--wireframe":
                 args.wireframe = true
+            case "--camera":
+                index += 1
+                guard index < argv.count else { return nil }
+                args.authoredCamera = true
+                args.cameraName = argv[index]
             case "--authored-camera":
                 args.authoredCamera = true
             default:
@@ -114,6 +129,7 @@ private func runHeadless(_ args: Arguments) -> Int32 {
         FileHandle.standardError.write(Data("lmetalview: no Metal device; skipping\n".utf8))
         return 77
     }
+    print("lmetalview: renderer: metal (\(device.name))")
     guard let renderer = Renderer(device: device) else { return 1 }
     if let error = renderer.loadLibrary() {
         FileHandle.standardError.write(Data("lmetalview: \(error)\n".utf8))
@@ -124,7 +140,8 @@ private func runHeadless(_ args: Arguments) -> Int32 {
         return 1
     }
     guard let dummy = makeWhiteTexture(device: device) else { return 1 }
-    let builder = SceneBuilder(device: device, queue: renderer.queue, dummy: dummy)
+    let builder = SceneBuilder(device: device, queue: renderer.queue, dummy: dummy,
+                               cameraName: args.cameraName)
 
     var options = lmv_load_options()
     lmv_load_options_init(&options)
@@ -146,6 +163,10 @@ private func runHeadless(_ args: Arguments) -> Int32 {
         FileHandle.standardError.write(Data("lmetalview: GPU scene build failed\n".utf8))
         return 1
     }
+    if let name = args.cameraName, gpu.authoredCamera == nil {
+        FileHandle.standardError.write(Data("lmetalview: camera \(name) was not found\n".utf8))
+        return 2
+    }
     guard let camera = CameraController() else { return 1 }
     camera.setUpAxis(zUp: gpu.upAxisZ)
     if args.authoredCamera, let authored = gpu.authoredCamera {
@@ -160,6 +181,8 @@ private func runHeadless(_ args: Arguments) -> Int32 {
     settings.shadows = args.shadows
     settings.grid = args.grid
     settings.wireframe = args.wireframe
+    settings.albedo = args.albedo
+    settings.backgroundColor = args.background
     renderer.settings = settings
     renderer.camera = camera
 

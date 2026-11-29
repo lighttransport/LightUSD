@@ -105,6 +105,7 @@ bool RenderSceneConverter::Impl::ExtractStandardSurfaceAsOpenPBR(
     const Stage& stage, const UsdPrim& shader_prim, OpenPBRSurfaceShader* out,
     RenderScene* scene) {
   if (!out || !::lightusd::IsShader(shader_prim)) return false;
+  out->is_standard_surface = true;
 
   // Base layer
   // AttributeEval can return a successful zero-valued result for an

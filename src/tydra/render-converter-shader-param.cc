@@ -473,9 +473,18 @@ bool RenderSceneConverter::Impl::ExtractShaderParam(const Stage& stage,
       // ignore the error and treat it as if it were set to auto"). Resolving
       // such a token as a real colour space instead diverged from the SDK.
       {
+        // UsdUVTexture only accepts raw/sRGB/auto. MaterialX image nodes use
+        // the wider MaterialX color-space vocabulary (srgb_texture,
+        // lin_rec709_scene, ...), which ParseColorSpace already understands.
+        std::string texture_id;
+        (void)GetToken(texture_prim, "info:id", &texture_id);
+        const bool materialx_image =
+            texture_id.rfind("ND_image_", 0) == 0 ||
+            texture_id.rfind("ND_tiledimage_", 0) == 0 ||
+            texture_id == "image" || texture_id == "tiledimage";
         std::string &cs = tex_data.source_color_space;
-        if (!cs.empty() && cs != "auto" && cs != "raw" && cs != "sRGB" &&
-            cs != "srgb") {
+        if (!materialx_image && !cs.empty() && cs != "auto" &&
+            cs != "raw" && cs != "sRGB" && cs != "srgb") {
           cs = "auto";
         }
       }

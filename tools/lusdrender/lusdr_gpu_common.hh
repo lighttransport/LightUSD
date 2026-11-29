@@ -165,4 +165,18 @@ bool ShadeAndWriteGaussianImage(
     const std::vector<lrt_ray> &rays, const std::vector<lrt_hit> &hits, int w,
     int h, int spp);
 
+// Capture diagnostics from a successfully submitted native MaterialX shader.
+void ReportGpuMaterialGraphs(const std::vector<ResolvedMat>& materials,
+                             const lusdview::DrawScene& scene);
+
+#if defined(HAVE_SHARED_VK_RASTER) || defined(HAVE_SHARED_METAL_RASTER)
+bool RunSharedRaster(const Options& options,
+                           const std::vector<Vec3>& base_colors,
+                           const std::vector<RTPreviewStats::MeshGeometry>& geometry,
+                           const std::vector<ResolvedMat>& materials,
+                           const std::vector<Texture>& textures,
+                           const LightCache& lights, const CameraFrame& camera,
+                           int height);
+#endif
+
 }  // namespace lusdr

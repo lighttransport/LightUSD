@@ -138,7 +138,7 @@ struct MaterialTexParam {
   vec4 coatRoughUv0; vec4 coatRoughUv1;
   // coatWeightChannel, coatRoughnessChannel, coatWeightUvSet, coatRoughUvSet
   vec4 coatTexParams;
-  // specColorUvSet, coatColorUvSet, unused, unused
+  // specColorUvSet, coatColorUvSet, reference camera fallback/PreviewSurface
   vec4 extraUvSets;
   vec4 specColorScale; vec4 specColorBias;
   vec4 coatWeightScale; vec4 coatWeightBias;
@@ -186,8 +186,9 @@ layout(push_constant) uniform PushConstants {
 
 #ifdef LUSDVIEW_OIT
 layout(location = 0) out vec4 outAccum;
-layout(location = 1) out float outReveal;
+layout(location = 1) out vec4 outReveal;
 vec4 outColor;
+vec3 uncoveredRadiance = vec3(0.0);
 #else
 layout(location = 0) out vec4 outColor;
 #endif
@@ -416,12 +417,12 @@ void evalRasterMaterialXGraphs(vec2 uv, out vec4 result[49]) {
   for (int i = 0; i < count; ++i) {
       uint p = base + 51u + uint(i) * 21u;
       int op = int(mgraph.graphRows[p] + 0.5);
-      int a = int(mgraph.graphRows[p + 1u] + 0.5);
-      int b = int(mgraph.graphRows[p + 2u] + 0.5);
-      int c = int(mgraph.graphRows[p + 3u] + 0.5);
-      vec4 av = (a >= 0 && a < count) ? v[a] : vec4(mgraph.graphRows[p + 4u], mgraph.graphRows[p + 5u], mgraph.graphRows[p + 6u], mgraph.graphRows[p + 7u]);
-      vec4 bv = (b >= 0 && b < count) ? v[b] : vec4(mgraph.graphRows[p + 8u], mgraph.graphRows[p + 9u], mgraph.graphRows[p + 10u], mgraph.graphRows[p + 11u]);
-      vec4 cv = (c >= 0 && c < count) ? v[c] : vec4(mgraph.graphRows[p + 12u], mgraph.graphRows[p + 13u], mgraph.graphRows[p + 14u], mgraph.graphRows[p + 15u]);
+      int a = int(mgraph.graphRows[p + 1u]);
+      int b = int(mgraph.graphRows[p + 2u]);
+      int c = int(mgraph.graphRows[p + 3u]);
+      vec4 av = (a >= 0 && a < i) ? v[a] : vec4(mgraph.graphRows[p + 4u], mgraph.graphRows[p + 5u], mgraph.graphRows[p + 6u], mgraph.graphRows[p + 7u]);
+      vec4 bv = (b >= 0 && b < i) ? v[b] : vec4(mgraph.graphRows[p + 8u], mgraph.graphRows[p + 9u], mgraph.graphRows[p + 10u], mgraph.graphRows[p + 11u]);
+      vec4 cv = (c >= 0 && c < i) ? v[c] : vec4(mgraph.graphRows[p + 12u], mgraph.graphRows[p + 13u], mgraph.graphRows[p + 14u], mgraph.graphRows[p + 15u]);
       vec4 value = av;
       int encoded = int(mgraph.graphRows[p + 16u] + (mgraph.graphRows[p + 16u] < 0.0 ? -0.5 : 0.5));
       vec2 graphUv = uv;
@@ -484,7 +485,7 @@ void evalRasterMaterialXGraphs(vec2 uv, out vec4 result[49]) {
       else if (op == 18) v[i] = cos(av);
       else if (op == 19) { float l = dot(av.xyz, vec3(0.2126, 0.7152, 0.0722)); v[i] = vec4(l, l, l, av.w); }
       else if (op == 20) v[i] = av.x >= 0.5 ? bv : cv;
-      else if (op == 21) v[i] = vec4(mgraph.graphRows[p + 14u] > 0.5 ? vUV1 : uv,
+      else if (op == 21) v[i] = vec4((c >= 0 ? cv.x == 1.0 : mgraph.graphRows[p + 14u] > 0.5) ? vUV1 : uv,
                                       0.0, 1.0);
       else if (op == 22) v[i] = floor(av);
       else if (op == 23) v[i] = ceil(av);
@@ -535,6 +536,20 @@ void evalRasterMaterialXGraphs(vec2 uv, out vec4 result[49]) {
                     vec2(mgraph.graphRows[p + 19u], mgraph.graphRows[p + 20u]),
                     av.zw);
       }
+      else if (op == 44) v[i] = vec4(av.x, bv.x, cv.x, 1.0);
+      else if (op == 45) v[i] = vec4(av[clamp(int(round(bv.x)), 0, 3)]);
+      else if (op == 53) {
+        vec4 swizzled;
+        for (int lane = 0; lane < 4; ++lane) {
+          int source = clamp(int(round(bv[lane])), 0, 5);
+          swizzled[lane] = source < 4 ? av[source] : (source == 5 ? 1.0 : 0.0);
+        }
+        v[i] = swizzled;
+      }
+      else if (op == 59 || op == 60) {
+        vec2 st = c >= 0 ? cv.xy : uv;
+        v[i] = mix(av, bv, clamp(op == 59 ? st.x : st.y, 0.0, 1.0));
+      }
       else if (op == 70) {
         int width = clamp(int(floor(mgraph.graphRows[p + 3u] + 0.5)), 1, 4);
         float d = width == 1 ? distance(av.x, bv.x)
@@ -584,8 +599,8 @@ float distributionAnisotropicGGX(float NoH, float ToH, float BoH,
                           0.05));
   float ax = max(a / aspect, 0.002);
   float ay = max(a * aspect, 0.002);
-  float q = (ToH * ToH) / ax + (BoH * BoH) / ay + NoH * NoH;
-  return 1.0 / max(kPi * sqrt(ax * ay) * q * q, 1e-6);
+  float q = (ToH * ToH) / (ax * ax) + (BoH * BoH) / (ay * ay) + NoH * NoH;
+  return 1.0 / max(kPi * ax * ay * q * q, 1e-6);
 }
 
 float geometrySchlickGGX(float NoX, float roughness) {
@@ -594,9 +609,9 @@ float geometrySchlickGGX(float NoX, float roughness) {
   return NoX / max(NoX * (1.0 - k) + k, 1e-6);
 }
 
-vec3 fresnelSchlick(float VoH, vec3 f0) {
+vec3 fresnelSchlick(float VoH, vec3 f0, vec3 f90) {
   float f = pow(1.0 - clamp(VoH, 0.0, 1.0), 5.0);
-  return f0 + (vec3(1.0) - f0) * f;
+  return f0 + (f90 - f0) * f;
 }
 
 // Compact thin-film approximation shared with the GL raster preview. It keeps
@@ -745,6 +760,8 @@ vec4 sampleEmissive(vec2 uv) {
   return c * m.emissiveScale + m.emissiveBias;
 }
 
+vec3 applyTangentNormal(vec3 n, vec3 tangentNormal, vec2 normalUv);
+
 vec3 applyCoatNormalMap(vec3 n) {
   MaterialTexParam m = matTexParam();
   if (m.coatNormalScale.w < 0.5) return n;
@@ -756,14 +773,7 @@ vec3 applyCoatNormalMap(vec3 n) {
       : texture(uCoatNormalTex, uv);
   vec3 nm = (sampledNormal * m.coatNormalScale +
              m.coatNormalBias).xyz;
-  vec3 dp1 = dFdx(vWorldPos), dp2 = dFdy(vWorldPos);
-  vec2 du1 = dFdx(uv), du2 = dFdy(uv);
-  float r = du1.x * du2.y - du2.x * du1.y;
-  vec3 t = dp1 * du2.y - dp2 * du1.y;
-  t = (abs(r) > 1e-8) ? t / r : dp1;
-  t = normalize(t - n * dot(n, t));
-  vec3 b = normalize(cross(n, t)) * (r < 0.0 ? -1.0 : 1.0);
-  return normalize(mat3(t, b, n) * nm);
+  return applyTangentNormal(n, nm, uv);
 }
 
 float sampleOpacity(vec2 uv) {
@@ -920,6 +930,9 @@ float sampleShadow(vec3 worldPos, vec3 normal, vec3 lightDir) {
 }
 
 vec3 applyTangentNormal(vec3 n, vec3 tangentNormal, vec2 normalUv) {
+  if (any(isnan(n)) || any(isinf(n)) || any(isnan(tangentNormal)) ||
+      any(isinf(tangentNormal)))
+    return vec3(0.0, 0.0, 1.0);
   // Build the tangent frame from the exact coordinates used for the normal
   // sample. Using raw vUV here makes UV1-routed or transformed normal maps
   // fetch the right texel but interpret its tangent-space vector in the wrong
@@ -930,14 +943,35 @@ vec3 applyTangentNormal(vec3 n, vec3 tangentNormal, vec2 normalUv) {
   vec2 du2 = dFdy(normalUv);
   float r = du1.x * du2.y - du2.x * du1.y;
   vec3 t = dp1 * du2.y - dp2 * du1.y;
-  t = (abs(r) > 1e-8) ? t / r : dp1;
-  t = normalize(t - n * dot(n, t));
-  vec3 b = normalize(cross(n, t)) * (r < 0.0 ? -1.0 : 1.0);
+  if (abs(r) > 1e-8 && dot(t, t) > 1e-16) {
+    t /= r;
+  } else {
+    vec3 ref = (abs(n.z) < 0.9) ? vec3(0.0, 0.0, 1.0)
+                                : vec3(0.0, 1.0, 0.0);
+    t = cross(ref, n);
+  }
+  t -= n * dot(n, t);
+  if (dot(t, t) <= 1e-16) {
+    vec3 ref = (abs(n.z) < 0.9) ? vec3(0.0, 0.0, 1.0)
+                                : vec3(0.0, 1.0, 0.0);
+    t = cross(ref, n);
+  }
+  t = normalize(t);
+  vec3 b = normalize(cross(n, t));
+  if (abs(r) > 1e-8) {
+    // dP/dv carries the UV and geometric orientation. The screen-space UV
+    // determinant alone also changes sign when the viewport or face flips.
+    vec3 dpdv = (dp2 * du1.x - dp1 * du2.x) / r;
+    if (dot(b, dpdv) < 0.0) b = -b;
+  }
   return normalize(mat3(t, b, n) * tangentNormal);
 }
 
 vec3 applyNormalMap(vec3 n) {
-  if ((pc.ids.w & 16) == 0) {
+  // Graph-connected normal inputs are evaluated after the base normal below.
+  // The semantic slot mirrors the same USD texture for compatibility, so
+  // applying both would perturb the surface twice.
+  if ((pc.ids.w & 16) == 0 || hasGraphRoute(5)) {
     return n;
   }
   MaterialTexParam m = matTexParam();
@@ -957,9 +991,22 @@ void shadeFragment() {
   // bit 0. Normalizing that zero vector poisoned the lit path with NaNs, making
   // non-subdivision displayColor meshes render black. Derive their geometric
   // normal from screen-space position derivatives, matching the GL path.
-  vec3 Nbase = ((pc.ids.y & 1) != 0)
-                   ? normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)))
-                   : normalize(vNormalW);
+  vec3 geometricCross = cross(dFdx(vWorldPos), dFdy(vWorldPos));
+  float geometricLength2 = dot(geometricCross, geometricCross);
+  vec3 geometricNormal = geometricLength2 > 1e-16
+                             ? geometricCross * inversesqrt(geometricLength2)
+                             : vec3(0.0, 0.0, 1.0);
+  // Screen derivatives reverse with viewport orientation. Orient the fallback
+  // toward the visible side before constructing a tangent frame; flipping the
+  // mapped normal later also flips its tangent-space X and Y components.
+  if (dot(geometricNormal, fr.camPos.xyz - vWorldPos) < 0.0)
+    geometricNormal = -geometricNormal;
+  float shadingLength2 = dot(vNormalW, vNormalW);
+  bool invalidShadingNormal = !(shadingLength2 > 1e-16) ||
+                              any(isnan(vNormalW)) || any(isinf(vNormalW));
+  vec3 Nbase = ((pc.ids.y & 1) != 0 || invalidShadingNormal)
+                   ? geometricNormal
+                   : vNormalW * inversesqrt(shadingLength2);
   vec3 N = applyNormalMap(Nbase);
   // All outputs share the same topologically ordered graph and UV input.
   // Evaluate once instead of asking the driver to inline nine interpreters.
@@ -978,7 +1025,23 @@ void shadeFragment() {
     MaterialTexParam gm = matTexParam();
     vec2 graphSourceUv = (gm.uvSets.z > 0.5) ? vUV1 : vUV;
     vec2 graphNormalUv = xformUv(graphSourceUv, gm.normalUv0, gm.normalUv1);
-    N = applyTangentNormal(N, graphNormal.xyz * 2.0 - 1.0, graphNormalUv);
+    // A direct UsdPreviewSurface `inputs:normal` graph carries the authored
+    // scale/bias result already (commonly [-1,1]). MaterialX `normalmap`
+    // nodes instead produce an encoded [0,1] vector. Decode only the latter;
+    // applying the preview-surface decode twice made biased normal maps point
+    // mostly away from the surface and produced broken, nearly flat shading.
+    vec3 tangentNormal = graphNormal.xyz;
+#ifndef LUSDVIEW_GRAPH_FREE
+    int materialId = max(pc.ids.x, 0);
+    uint graphBase = uint(materialId) * 1395u;
+    int normalNode = int(mgraph.graphRows[graphBase + 6u] + 0.5);
+    if (normalNode >= 0 && normalNode < 64) {
+      uint opOffset = graphBase + 51u + uint(normalNode) * 21u;
+      if (int(mgraph.graphRows[opOffset] + 0.5) == 3)
+        tangentNormal = tangentNormal * 2.0 - 1.0;
+    }
+#endif
+    N = applyTangentNormal(N, tangentNormal, graphNormalUv);
   }
   vec3 coatN = applyCoatNormalMap(N);
   // Debug AOVs.
@@ -986,6 +1049,18 @@ void shadeFragment() {
       fr.mode.x != 38 && fr.mode.x != 39 && fr.mode.x != 40) {
     vec3 Ngeo = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
     if (fr.mode.x == 2) { outColor = vec4(N * 0.5 + 0.5, 1.0); return; }
+    if (fr.mode.x == 41) {
+      outColor = vec4(graphNormal.xyz * 0.5 + 0.5, 1.0);
+      return;
+    }
+    if (fr.mode.x == 42) {
+      outColor = vec4(sampleNormal(vUV).xyz * 0.5 + 0.5, 1.0);
+      return;
+    }
+    if (fr.mode.x == 43) {
+      outColor = vec4(Nbase * 0.5 + 0.5, 1.0);
+      return;
+    }
     if (fr.mode.x == 35) { outColor = vec4(coatN * 0.5 + 0.5, 1.0); return; }
     if (fr.mode.x == 3) {
       outColor = vec4(idColor(logicalMaterialId()), 1.0);
@@ -999,8 +1074,8 @@ void shadeFragment() {
     }
     if (fr.mode.x == 5) { outColor = vec4(fract(vUV), 0.0, 1.0); return; }
     if (fr.mode.x == 7) {  // albedo (unlit)
-      vec3 a = hasGraphRoute(0) ? graphBase.rgb : sampleBaseColor(vUV).rgb;
-      outColor = vec4(pc.baseColor.rgb * vColor.rgb * a, 1.0);
+      vec3 a = hasGraphRoute(0) ? graphBase.rgb : pc.baseColor.rgb * sampleBaseColor(vUV).rgb;
+      outColor = vec4(vColor.rgb * a, 1.0);
       return;
     }
     if (fr.mode.x == 8) {  // facing
@@ -1010,17 +1085,27 @@ void shadeFragment() {
     if (fr.mode.x == 9) {
       MaterialTexParam m = matTexParam();
       vec4 rt = sampleRoughness(vUV);
-      outColor = vec4(vec3(pc.matAux.y * (channelOf(rt, m.scalar0.y) * m.scalar1.x + m.scalar1.y)), 1.0);
+      float rough = hasGraphRoute(2) ? graphRough.x :
+          pc.matAux.y * (channelOf(rt, m.scalar0.y) * m.scalar1.x + m.scalar1.y);
+      outColor = vec4(vec3(clamp(rough, 0.02, 1.0)), 1.0);
       return;
     }
     if (fr.mode.x == 10) {
       MaterialTexParam m = matTexParam();
       vec4 mt = sampleMetallic(vUV);
-      outColor = vec4(vec3(pc.matAux.x * (channelOf(mt, m.scalar0.x) * m.scalar0.z + m.scalar0.w)), 1.0);
+      float metal = hasGraphRoute(1) ? graphMetal.x :
+          pc.matAux.x * (channelOf(mt, m.scalar0.x) * m.scalar0.z + m.scalar0.w);
+      outColor = vec4(vec3(clamp(metal, 0.0, 1.0)), 1.0);
       return;
     }
-    if (fr.mode.x == 11) {                                                            // emissive
-      outColor = vec4(pc.emissive.xyz * sampleEmissive(vUV).rgb, 1.0); return;
+    if (fr.mode.x == 11) {  // emissive
+      vec3 emission = hasGraphRoute(4)
+          ? max(graphEmission.rgb, vec3(0.0))
+          : pc.emissive.xyz * sampleEmissive(vUV).rgb;
+      if (hasGraphRoute(4) && hasGraphRoute(44))
+        emission *= max(graphResults[44].x, 0.0);
+      outColor = vec4(emission, 1.0);
+      return;
     }
     if (fr.mode.x == 12) {
       float opacity = clamp(pc.baseColor.a * sampleBaseColor(vUV).a *
@@ -1052,7 +1137,7 @@ void shadeFragment() {
                              ? pc.matAux.w
                              : (1.0 / 255.0);
       if (pickOpacity < pickCutoff) discard;
-      outColor = vec4(idColor(pc.ids.z & 0x1fffffff), 1.0);
+      outColor = vec4(idColor(pc.ids.z & 0x0fffffff), 1.0);
       return;
     }
     if (fr.mode.x == 19) {  // missing normals
@@ -1124,6 +1209,7 @@ void shadeFragment() {
   RasterPbrParam pbr = rpbr.p[max(pc.ids.x, 0)];
   MaterialTexParam m = matTexParam();
   bool pbrValid = pbr.p[12].w > 0.5;
+  bool standardSurface = pbr.p[12].w > 2.5;
   vec3 pbrBaseColor = pbrValid ? pbr.p[0].rgb : pc.baseColor.rgb;
   float pbrBaseWeight = pbrValid ? clamp(pbr.p[0].w, 0.0, 1.0) : 1.0;
   float pbrOpacity = pbrValid ? clamp(pbr.p[9].w, 0.0, 1.0) : pc.baseColor.a;
@@ -1139,18 +1225,42 @@ void shadeFragment() {
   // Mixed opaque/glass atlases are submitted to both passes. The high bits of
   // ids.z select the complementary coverage so opaque texels write depth and
   // transparent texels alone enter sorted/weighted blending.
-  // This path is specifically for a single atlas mixing opaque and transparent
-  // islands. ALab's full-quality mask stores some solid painted-metal islands
-  // around 0.6--0.8 rather than one, while its glass is near zero; use the
-  // conventional coverage split instead of interpreting the metal as alpha.
-  const float opaqueCoverage = 0.5;
+  // Split only effectively opaque texels. Fractional opacity remains blended;
+  // classifying a 0.5--0.8 texel as opaque changes authored USD opacity.
+  const float opaqueCoverage = 0.999;
   if ((pc.ids.z & (1 << 30)) != 0 && opacity < opaqueCoverage) discard;
   if ((pc.ids.z & (1 << 29)) != 0 && opacity >= opaqueCoverage) discard;
   if ((pc.ids.z & (1 << 30)) != 0) opacity = 1.0;
+  bool transparentOpacity = pbr.p[14].x > 0.5 && pc.matAux.z > 1.5;
+#ifdef LUSDVIEW_OIT
+  // Storm's PreviewSurface shader attenuates diffuseColor by opacity before
+  // its translucent OIT pass composites with the same opacity coverage. Keep
+  // that two-stage behavior here so weighted raster agrees with usdrecord.
+  float diffuseOpacity = transparentOpacity ? opacity : 1.0;
+#else
+  float diffuseOpacity = transparentOpacity ? opacity : 1.0;
+#endif
   // Per-vertex displayColor multiplies the base color (GL parity: attrib 9's
   // vColor does the same in material.cpp). White when the mesh has none.
   vec3 base = (hasGraphRoute(0) ? graphBase.rgb :
                pbrBaseColor * baseSample.rgb) * vColor.rgb;
+  if (fr.mode.x == 0 && m.extraUvSets.z > 0.5) {
+    vec3 wi = normalize(fr.camPos.xyz - vWorldPos);
+    vec3 n = dot(N, wi) < 0.0 ? -N : N;
+    // The projected depth row points along camera forward in both projection modes.
+    vec3 towardEye = -normalize(vec3(fr.viewProj[0][2], fr.viewProj[1][2],
+                                     fr.viewProj[2][2]));
+    float diffuse = max(0.0, dot(n, wi));
+    float specular = 0.1 * pow(max(0.0, dot(n, normalize(wi + towardEye))), 32.0);
+    float fill = specular + 0.4 * max(intBitsToFloat(fr.mode.z), 0.0);
+    vec3 color = (mix(vec3(0.5), base, step(1.5, m.extraUvSets.z)) *
+                  diffuse + vec3(fill)) * exp2(fr.iblParams.y);
+#ifndef LUSDVIEW_OIT
+    color = linearToSrgb(color) * opacity;
+#endif
+    outColor = vec4(color, opacity);
+    return;
+  }
   vec4 mt = sampleMetallic(vUV);
   vec4 rt = sampleRoughness(vUV);
   float pbrMetallic = pbrValid ? clamp(pbr.p[10].x, 0.0, 1.0) : pc.matAux.x;
@@ -1159,7 +1269,9 @@ void shadeFragment() {
                    (channelOf(mt, m.scalar0.x) * m.scalar0.z + m.scalar0.w);
   float roughness = pbrRoughness *
                     (channelOf(rt, m.scalar0.y) * m.scalar1.x + m.scalar1.y);
-  vec3 emissiveConstant = pbrValid ? pbr.p[8].rgb * max(pbr.p[8].w, 0.0)
+  // p[8].rgb is emission_color; p[8].w is emission_luminance and is applied
+  // once below. Multiplying it in here squared the luminance (0.5 -> 0.25).
+  vec3 emissiveConstant = pbrValid ? max(pbr.p[8].rgb, vec3(0.0))
                                    : pc.emissive.xyz;
   vec3 emissive = emissiveConstant * sampleEmissive(vUV).rgb;
   if (hasGraphRoute(1)) metallic = clamp(graphMetal.x, 0.0, 1.0);
@@ -1175,7 +1287,11 @@ void shadeFragment() {
                                 : encodedSpecularIor;
   float specularIor = pbrValid ? max(pbr.p[10].w, 1.0) :
                                  max(legacySpecularIor, 1.0);
-  float diffuseRoughness = pbrValid ? clamp(pbr.p[10].y, 0.0, 1.0) : 0.0;
+  // The packet uses 2 to identify the PreviewSurface metallic workflow.
+  // PreviewSurface has no authored diffuse roughness.
+  bool previewMetallic = pbrValid && pbr.p[10].y == 2.0;
+  float diffuseRoughness = pbrValid && !previewMetallic
+      ? clamp(pbr.p[10].y, 0.0, 1.0) : 0.0;
   float transmissionWeight = pbrValid ? clamp(pbr.p[2].w, 0.0, 1.0) :
                                          clamp(m.transmissionParams.x, 0.0, 1.0);
   vec3 transmissionColor = pbrValid ? max(pbr.p[2].rgb, vec3(0.0)) :
@@ -1278,6 +1394,19 @@ void shadeFragment() {
   if (hasGraphRoute(47)) coatDarkening = clamp(graphResults[47].x, 0.0, 1.0);
   if (hasGraphRoute(48)) subsurfaceScatterAnisotropy =
       clamp(graphResults[48].x, -1.0, 1.0);
+  if (fr.mode.x == 44) {
+    outColor = vec4(clamp(baseWeight, 0.0, 1.0),
+                    clamp(specularWeight, 0.0, 1.0),
+                    clamp(roughness, 0.0, 1.0),
+                    clamp(m.coatParams.w, 0.0, 1.0));
+    return;
+  }
+  bool openPbr = (uint(pc.ids.z) & 0x10000000u) != 0u;
+  bool linearBlendTarget = (fr.mode.w & 2) != 0;
+  bool stormOpacity = openPbr && linearBlendTarget;
+  float substrateTransmission = openPbr ? transmissionWeight : 0.0;
+  baseWeight *= 1.0 - substrateTransmission;
+  subsurfaceWeight *= 1.0 - substrateTransmission;
   float volumeOpacity = clamp(1.0 - exp(-volumeDensity * 0.1), 0.0, 1.0);
   base = mix(base, base * volumeAlbedo, volumeOpacity);
   emissive = emissive * emissionLuminance +
@@ -1286,13 +1415,18 @@ void shadeFragment() {
   vec3 Nf = (dot(N, V) < 0.0) ? -N : N;
   vec3 coatNf = (dot(coatN, V) < 0.0) ? -coatN : coatN;
   vec3 tangent = dFdx(vWorldPos);
-  tangent = normalize(tangent - Nf * dot(tangent, Nf));
-  if (dot(tangent, tangent) < 1e-8) {
+  tangent -= Nf * dot(tangent, Nf);
+  float tangentLength2 = dot(tangent, tangent);
+  if (!(tangentLength2 > 1e-8) || any(isnan(tangent)) || any(isinf(tangent))) {
     vec3 axis = abs(Nf.y) < 0.95 ? vec3(0.0, 1.0, 0.0)
                                  : vec3(1.0, 0.0, 0.0);
-    tangent = normalize(cross(axis, Nf));
+    tangent = cross(axis, Nf);
+    tangentLength2 = max(dot(tangent, tangent), 1e-8);
   }
-  vec3 bitangent = normalize(cross(Nf, tangent));
+  tangent *= inversesqrt(tangentLength2);
+  vec3 bitangentRaw = cross(Nf, tangent);
+  float bitangentLength2 = max(dot(bitangentRaw, bitangentRaw), 1e-8);
+  vec3 bitangent = bitangentRaw * inversesqrt(bitangentLength2);
   float tangentAngle = radians(specularRotation);
   vec3 rotatedTangent = tangent * cos(tangentAngle) +
                          bitangent * sin(tangentAngle);
@@ -1314,6 +1448,14 @@ void shadeFragment() {
   bool openPbrSpecular = pbrValid || m.specParams.w > 100.0;
   vec3 F0 = computeF0(base, met, specularColor, specularIor,
                       specularWorkflow, openPbrSpecular);
+  vec3 F90 = vec3(1.0);
+  if (previewMetallic) {
+    // PreviewSurface uses the metallic tint at both ends of Schlick Fresnel.
+    // Transparent opacity attenuates diffuse, not the specular response.
+    F90 = mix(vec3(1.0), base, met);
+    float iorF0 = (specularIor - 1.0) / (specularIor + 1.0);
+    F0 = mix(iorF0 * iorF0, 1.0, met) * F90;
+  }
   // inputs:specularColor texture modulates F0 in the specular/OpenPBR lanes.
   // Vulkan has a dedicated sampler for this slot, including the UDIM array.
   if (specularWorkflow || openPbrSpecular) {
@@ -1377,7 +1519,31 @@ void shadeFragment() {
                       clamp(coatAffectColor, 0.0, 1.0));
   float ci = max(coatIor, 1.0);
   float cd = (ci - 1.0) / (ci + 1.0);
+  // OpenPBR coat darkening: the coat's internal Fresnel traps part of the
+  // substrate energy. Kcoat (see bsdf.c) is 1 - (1 - F0) / coatIor^2 and the
+  // bounded ratio is (1 - K) / (1 - substrateAlbedo * K), applied as
+  // 1 + coat_weight * coat_darkening * (factor - 1).
+  float coatF0Scalar = cd * cd;
+  float coatDarkeningK =
+      1.0 - (1.0 - coatF0Scalar) / max(coatIor * coatIor, 1.0e-6);
+  vec3 coatSubstrateAlbedo = mix(
+      mix(base, subsurfaceColor, clamp(subsurfaceWeight, 0.0, 1.0)),
+      base * clamp(specularWeight, 0.0, 1.0), met);
+  vec3 coatDarken = vec3(1.0);
+  if (cw > 0.0 && coatDarkening > 0.0) {
+    vec3 factor = vec3(1.0 - coatDarkeningK) /
+                  max(vec3(1.0) - coatSubstrateAlbedo * coatDarkeningK,
+                      vec3(1.0e-4));
+    coatDarken = vec3(1.0) + cw * clamp(coatDarkening, 0.0, 1.0) *
+                                (factor - vec3(1.0));
+  }
+  // A colored coat filters the substrate (OpenPBR coat_color): Storm and the
+  // CPU reference multiply diffuse and substrate specular by the same tint.
+  vec3 coatAttenuation = mix(vec3(1.0), sampledCoatTint, cw);
   vec3 direct = vec3(0.0);
+#ifdef LUSDVIEW_OIT
+  vec3 retained = vec3(0.0);
+#endif
   uint lightMask = uint(pc.ids.w) >> 16u;
   for (uint li = 0u; li < min(fr.rasterLightInfo.x, 16u); ++li) {
     if ((lightMask & (1u << li)) == 0u) continue;
@@ -1426,7 +1592,7 @@ void shadeFragment() {
       vec3 toLight = samplePos - vWorldPos;
       float dist2 = max(dot(toLight, toLight), 1e-6);
       L = toLight * inversesqrt(dist2);
-      attenuation = 1.0 / dist2;
+      attenuation = (lightType == 0 && da.w < 0.0) ? 1.0 : 1.0 / dist2;
     }
     float shape = 1.0;
     if (ss.w > 0.5 && lightType != 5) {
@@ -1464,15 +1630,17 @@ void shadeFragment() {
     if ((NoL <= 0.0 && backNoL <= 0.0) || shape <= 0.0) continue;
     vec3 H = normalize(L + V);
     float NoH = max(dot(Nf, H), 0.0), VoH = max(dot(V, H), 0.0);
-    vec3 F = fresnelSchlick(VoH, F0);
+    vec3 F = fresnelSchlick(VoH, F0, F90);
     float D = distributionAnisotropicGGX(
         NoH, dot(H, rotatedTangent), dot(H, rotatedBitangent), rgh,
         specularAnisotropy + specularRoughnessAnisotropy * 0.5);
     float G = geometrySchlickGGX(NoV, rgh) *
               geometrySchlickGGX(NoL, rgh);
-    vec3 specular = D * G * F * clamp(specularWeight, 0.0, 1.0) /
+    float specularScale = standardSurface ? mix(specularWeight, 1.0, met)
+                                          : specularWeight;
+    vec3 specular = D * G * F * clamp(specularScale, 0.0, 1.0) /
                     max(4.0 * NoV * NoL, 1e-5);
-    vec3 diffuse = (vec3(1.0) - F) * (1.0 - met) * base * baseWeight / kPi;
+    vec3 diffuse = (vec3(1.0) - F) * (1.0 - met) * base * baseWeight * diffuseOpacity / kPi;
     float sheenGrazing = pow(1.0 - max(NoL, 0.0), 5.0);
     vec3 sheen = sheenColor * clamp(sheenWeight, 0.0, 1.0) *
                  (0.5 + 0.5 * clamp(sheenRoughness, 0.0, 1.0)) *
@@ -1498,12 +1666,12 @@ void shadeFragment() {
     vec3 dispersionTint = vec3(1.0 + 0.35 * dispersion,
                                 1.0, 1.0 - 0.25 * dispersion);
     vec3 transmitted = transmissionColor * dispersionTint * transmissionMedium *
-                       clamp(transmissionWeight, 0.0, 1.0) * backNoL *
+                       (stormOpacity ? 0.0 : transmissionWeight) * backNoL *
                        (1.0 - met) / kPi;
     float coatNoL = max(dot(coatNf, L), 0.0);
     float coatNoV = max(dot(coatNf, V), 1e-4);
     float coatNoH = max(dot(coatNf, H), 0.0);
-    vec3 coatF = fresnelSchlick(VoH, vec3(cd * cd));
+    vec3 coatF = fresnelSchlick(VoH, vec3(cd * cd), vec3(1.0));
     float coatAngle = radians(coatRotation);
     vec3 coatT = tangent * cos(coatAngle) + bitangent * sin(coatAngle);
     vec3 coatB = normalize(cross(coatNf, coatT));
@@ -1515,18 +1683,72 @@ void shadeFragment() {
                   geometrySchlickGGX(coatNoL, coatRgh);
     vec3 coatSpecular = coatD * coatG * coatF /
                         max(4.0 * coatNoV * coatNoL, 1e-5);
-    vec3 baseBrdf = (diffuse + sheen + subsurface) *
-                        (1.0 - clamp(coatDarkening, 0.0, 1.0) * cw) * lc.w +
-                    specular * (vec3(1.0) - coatF * cw) * ss.x;
+    vec3 baseDiffuseBrdf = (diffuse + sheen + subsurface) *
+                           coatDarken * coatAttenuation * lc.w;
+    vec3 baseBrdf = baseDiffuseBrdf +
+                    specular * (vec3(1.0) - coatF * cw) * coatAttenuation * ss.x;
     vec3 coatBrdf = coatSpecular * coatTint * cw * ss.x;
     float visibility = (int(li) == int(fr.iblParams.z + 0.5))
                            ? sampleShadow(vWorldPos, Nf, L) : 1.0;
-    direct += (baseBrdf * NoL + coatBrdf * coatNoL +
-               transmitted) * lc.rgb *
-              (attenuation * shape * ies * visibility) / float(sampleCount);
+    // Disk and rectangle samples are uniform over their emitting area. Their
+    // contribution therefore needs the area-to-solid-angle Jacobian (A*cos/r²)
+    // in addition to inverse-square falloff. Omitting it made ordinary Lux
+    // area lights almost invisible, leaving preview renders at the ambient
+    // floor and making smooth meshes look flat. `colorDiffuse` already carries
+    // intensity/area when normalize is authored, so multiplying by A also
+    // preserves normalized-light behavior.
+    float emitterArea = 1.0;
+    float emitterCosine = 1.0;
+    if (lightType == 2) { // DiskLight
+      float radius = max(fr.rasterLights[li].areaParams.x, 0.0);
+      emitterArea = 3.14159265359 * radius * radius;
+      emitterCosine = max(dot(normalize(da.xyz), -L), 0.0);
+    } else if (lightType == 3) { // RectLight
+      emitterArea = max(fr.rasterLights[li].areaParams.y, 0.0) *
+                    max(fr.rasterLights[li].areaParams.z, 0.0);
+      emitterCosine = max(dot(normalize(da.xyz), -L), 0.0);
+    }
+    float lightScale = (attenuation * shape * ies * visibility *
+                        emitterArea * emitterCosine) / float(sampleCount);
+    if (m.extraUvSets.w > 0.5) {
+      // Match HdSt's UsdPreviewSurface GGX direct-light equations for the
+      // reference-camera-light comparison path. The simpleLighting shader's
+      // Blinn-Phong lobe is for fallback/simple materials; connected
+      // UsdPreviewSurface networks use previewSurface.glslfx instead.
+      float stormRoughness = max(clamp(roughness, 0.0, 1.0), 0.001);
+      float stormAlpha = stormRoughness * stormRoughness;
+      float stormAlpha2 = stormAlpha * stormAlpha;
+      float stormNdotH2 = NoH * NoH;
+      float stormDenom = stormNdotH2 * (stormAlpha2 - 1.0) + 1.0;
+      float stormD = (stormAlpha2 + 0.001) /
+                     max(kPi * stormDenom * stormDenom, 1e-8);
+      float stormK = stormAlpha * 0.5;
+      float stormGv = NoV / max(NoV * (1.0 - stormK) + stormK, 1e-6);
+      float stormGl = NoL / max(NoL * (1.0 - stormK) + stormK, 1e-6);
+      vec3 stormSpecular = stormD * stormGv * stormGl * F *
+                           clamp(specularScale, 0.0, 1.0) /
+                           (4.0 * NoL * NoV + 0.001);
+      float stormOcclusion = sampleOcclusion(vUV);
+      direct += (baseDiffuseBrdf * NoL + coatBrdf * coatNoL + transmitted) *
+                    (lc.rgb * lightScale * stormOcclusion) +
+                stormSpecular * ss.x * NoL * lc.rgb * lightScale * stormOcclusion;
+    } else {
+      direct += (baseBrdf * NoL + coatBrdf * coatNoL +
+                 transmitted) * lc.rgb * lightScale;
+    }
+#ifdef LUSDVIEW_OIT
+    if (transparentOpacity) {
+      retained += (specular * (vec3(1.0) - coatF * cw) * ss.x * NoL +
+                   coatBrdf * coatNoL) * lc.rgb * lightScale;
+    }
+#endif
     }
   }
-  if (fr.rasterLightInfo.x == 0u) {
+  // AUSD viewport scenes can carry light prims whose resolved diffuse/specular
+  // energy is zero (for example, because they omit intensity) while disabling
+  // ambient fill. Keep the raster preview readable with its studio key light
+  // whenever the authored rig contributes nothing to this fragment.
+  if (fr.rasterLightInfo.x == 0u && fr.iblColor.w < 0.5) {
     vec3 L = (dot(fr.lightDir.xyz, fr.lightDir.xyz) > 1e-8)
                  ? normalize(fr.lightDir.xyz)
                  : normalize(vec3(0.3, 0.5, 0.8));
@@ -1535,15 +1757,16 @@ void shadeFragment() {
     float NoL = max(dot(Nf, L), 0.0);
     vec3 H = normalize(L + V);
     float NoH = max(dot(Nf, H), 0.0), VoH = max(dot(V, H), 0.0);
-    vec3 F = fresnelSchlick(VoH, F0);
+    vec3 F = fresnelSchlick(VoH, F0, F90);
     float D = distributionAnisotropicGGX(
         NoH, dot(H, rotatedTangent), dot(H, rotatedBitangent), rgh,
         specularAnisotropy + specularRoughnessAnisotropy * 0.5);
     vec3 specular = D * geometrySchlickGGX(NoV, rgh) *
                     geometrySchlickGGX(NoL, rgh) * F *
-                    clamp(specularWeight, 0.0, 1.0) /
+                    clamp(standardSurface ? mix(specularWeight, 1.0, met)
+                                          : specularWeight, 0.0, 1.0) /
                     max(4.0 * NoV * NoL, 1e-5);
-    vec3 diffuse = (vec3(1.0) - F) * (1.0 - met) * base * baseWeight / kPi;
+    vec3 diffuse = (vec3(1.0) - F) * (1.0 - met) * base * baseWeight * diffuseOpacity / kPi;
     float backNoL = max(dot(-Nf, L), 0.0);
     float wrap = clamp(subsurfaceWeight, 0.0, 1.0) *
                  (0.5 + 0.25 * abs(clamp(subsurfaceAnisotropy, -1.0, 1.0)) +
@@ -1566,12 +1789,12 @@ void shadeFragment() {
     vec3 dispersionTint = vec3(1.0 + 0.35 * dispersion,
                                 1.0, 1.0 - 0.25 * dispersion);
     vec3 transmitted = transmissionColor * dispersionTint * transmissionMedium *
-                       clamp(transmissionWeight, 0.0, 1.0) * backNoL *
+                       (stormOpacity ? 0.0 : transmissionWeight) * backNoL *
                        (1.0 - met) / kPi;
     float coatNoL = max(dot(coatNf, L), 0.0);
     float coatNoV = max(dot(coatNf, V), 1e-4);
     float coatNoH = max(dot(coatNf, H), 0.0);
-    vec3 coatF = fresnelSchlick(VoH, vec3(cd * cd));
+    vec3 coatF = fresnelSchlick(VoH, vec3(cd * cd), vec3(1.0));
     float coatAngle = radians(coatRotation);
     vec3 coatT = tangent * cos(coatAngle) + bitangent * sin(coatAngle);
     vec3 coatB = normalize(cross(coatNf, coatT));
@@ -1582,43 +1805,74 @@ void shadeFragment() {
     vec3 coatSpecular = coatD * geometrySchlickGGX(coatNoV, coatRgh) *
                         geometrySchlickGGX(coatNoL, coatRgh) * coatF /
                         max(4.0 * coatNoV * coatNoL, 1e-5);
-    vec3 baseBrdf = (diffuse + subsurface) *
-                        (1.0 - clamp(coatDarkening, 0.0, 1.0) * cw) +
-                    specular * (vec3(1.0) - coatF * cw);
+    vec3 baseBrdf = (diffuse + subsurface) * coatDarken * coatAttenuation +
+                    specular * (vec3(1.0) - coatF * cw) * coatAttenuation;
     vec3 coatBrdf = coatSpecular * coatTint * cw;
     direct = (baseBrdf * NoL + coatBrdf * coatNoL + transmitted) * lightColor;
+#ifdef LUSDVIEW_OIT
+    if (transparentOpacity) {
+      retained = (specular * (vec3(1.0) - coatF * cw) * NoL +
+                  coatBrdf * coatNoL) * lightColor;
+    }
+#endif
   }
   // Ambient: DomeLight split-sum IBL when baked, else the constant floor
   // (matches the GL raster path in light3d/material.cpp).
   vec3 ambient;
-  if (fr.iblColor.w > 0.5) {
+  vec3 transmissionThroughput = vec3(1.0);
+  if (fr.iblColor.w > 0.5 && dot(fr.iblColor.rgb, fr.iblColor.rgb) > 1e-8) {
     vec3 Ne = normalize(mat3(fr.envRot) * Nf);
     vec3 Re = normalize(mat3(fr.envRot) * reflect(-V, Nf));
     vec3 irr = texture(uIrradianceMap, Ne).rgb;
     vec3 pref = textureLod(uPrefilteredMap, Re, rgh * (fr.iblParams.x - 1.0)).rgb;
     vec2 dfg = texture(uBrdfLut, vec2(max(dot(Nf, V), 0.0), rgh)).rg;
-    vec3 baseIbl = base * (1.0 - met) * baseWeight * irr +
-                   pref * (F0 * dfg.x + dfg.y);
+    // OpenPBR specular_weight scales the dielectric specular lobe (the metal
+    // lobe stays at base). The direct loop already applies this; without it the
+    // IBL added a Fresnel rim even for specular_weight=0.
+    float specularScale = standardSurface ? mix(specularWeight, 1.0, met)
+                                          : mix(clamp(specularWeight, 0.0, 1.0),
+                                                1.0, met);
+    vec3 specularIbl = pref * (F0 * dfg.x + F90 * dfg.y) *
+                       clamp(specularScale, 0.0, 1.0);
+    vec3 baseIbl = (base * (1.0 - met) * baseWeight * diffuseOpacity * irr +
+                    specularIbl) * coatDarken;
     vec3 coatPref = textureLod(uPrefilteredMap, Re,
         cr * (fr.iblParams.x - 1.0)).rgb;
     vec2 coatDfg = texture(uBrdfLut,
                            vec2(max(dot(Nf, V), 0.0), cr)).rg;
     vec3 coatF0 = vec3(cd * cd);
-    vec3 coatIbl = coatPref * (coatF0 * coatDfg.x + coatDfg.y) *
-                   coatTint * cw;
-    ambient = (baseIbl * (vec3(1.0) - cw * coatF0) + coatIbl) *
+    // Directional coat reflection albedo from the split-sum LUT. The substrate
+    // receives (1 - cw * albedo), not just (1 - cw * F0): a rough coat traps
+    // noticeably more energy than the normal-incidence Fresnel alone.
+    vec3 coatFr = coatF0 * coatDfg.x + vec3(coatDfg.y);
+    vec3 coatIbl = coatPref * coatFr * coatTint * cw;
+    // A colored coat filters the layers beneath it as well as contributing its
+    // own reflection (matching the CPU split-sum path and Storm's layered
+    // Standard Surface result). Without this the brass coat texture only tints
+    // the sharp highlight and leaves a pale metallic body.
+    vec3 coatThroughput = mix(vec3(1.0), sampledCoatTint, cw) *
+                          (vec3(1.0) - cw * coatFr);
+    transmissionThroughput = coatThroughput *
+        clamp(vec3(1.0) - (F0 * dfg.x + F90 * dfg.y), 0.0, 1.0);
+    ambient = (baseIbl * coatThroughput + coatIbl) *
               fr.iblColor.rgb;
+#ifdef LUSDVIEW_OIT
+    if (transparentOpacity) {
+      retained += (specularIbl * coatThroughput + coatIbl) * fr.iblColor.rgb *
+                  (clamp(m.coatParams.w, 0.0, 1.0) * sampleOcclusion(vUV));
+    }
+#endif
   } else {
     // Match the full OpenGL material shader's no-IBL preview floor. Keeping
     // this backend-neutral is especially important for light-linked meshes:
     // channels excluded from a light expose the ambient term directly.
-    ambient = base * 0.12;
+    ambient = base * diffuseOpacity * max(intBitsToFloat(fr.mode.z), 0.0);
   }
   // Keep the advanced lobes visible in ambient-only preview as well. With an
   // IBL, transmission uses a refracted environment sample; without one the
   // neutral floor receives a bounded colored contribution.
-  float lobeWeight = clamp(transmissionWeight, 0.0, 1.0) * (1.0 - met);
-  if (fr.iblColor.w > 0.5 && lobeWeight > 0.0) {
+  float lobeWeight = transmissionWeight * (1.0 - met);
+  if (!openPbr && fr.iblColor.w > 0.5 && lobeWeight > 0.0) {
     vec3 T = refract(-V, Nf, 1.0 / max(specularIor, 1.001));
     vec3 transmittedIbl = textureLod(uPrefilteredMap, normalize(T),
                                      rgh * (fr.iblParams.x - 1.0)).rgb;
@@ -1634,7 +1888,7 @@ void shadeFragment() {
                                 1.0, 1.0 - 0.25 * dispersion);
     ambient += transmittedIbl * transmissionColor * dispersionTint * medium *
                lobeWeight * fr.iblColor.rgb;
-  } else {
+  } else if (!openPbr) {
     vec3 medium = exp(-max(transmissionScatter, vec3(0.0)) *
                       max(transmissionDepth, 0.0));
     ambient += transmissionColor * medium * lobeWeight * 0.04;
@@ -1652,7 +1906,7 @@ void shadeFragment() {
   // refraction pass can refine this later; this environment-space result is a
   // stable physically-directed fallback for off-screen rays and makes authored
   // PreviewSurface opacity+IOR glass respond to the HDR dome immediately.
-  if (fr.mode.y != 0 && fr.iblColor.w > 0.5) {
+  if (!openPbr && fr.mode.y != 0 && fr.iblColor.w > 0.5) {
     float ior = max(specularIor, 1.0001);
     float authoredTransmission = clamp(transmissionWeight, 0.0, 1.0);
     float previewTransmission = (ior > 1.01) ? (1.0 - opacity) : 0.0;
@@ -1715,12 +1969,62 @@ void shadeFragment() {
 #endif
     }
   }
+  if (openPbr && lobeWeight > 0.0) {
+    float ior = max(specularIor, 1.0001);
+    float sceneScale = max(fr.camPos.w, 1.0e-3);
+    float travel = sceneScale * 0.01 / max(NoV, 0.2);
+    vec3 direction = thinWalled ? -V : refract(-V, Nf, 1.0 / ior);
+    vec3 tint = clamp(transmissionColor, 0.0, 1.0);
+    if (!thinWalled && transmissionDepth > 0.0) {
+      tint = pow(max(tint, vec3(1.0e-6)), vec3(travel / transmissionDepth));
+    }
+    if (stormOpacity) {
+      vec3 closure = transmissionDepth > 0.0 ? vec3(1.0) : transmissionColor;
+      float transmittance = dot(closure * transmissionThroughput, vec3(0.3333));
+      c *= opacity;
+      opacity *= 1.0 - clamp(lobeWeight * transmittance, 0.0, 1.0);
+    } else if (dot(direction, direction) > 1.0e-6) {
+      vec3 incoming = vec3(0.0);
+      if (fr.iblColor.w > 0.5) {
+        vec3 envDirection = normalize(mat3(fr.envRot) * direction);
+        incoming = textureLod(uPrefilteredMap, envDirection,
+            rgh * (fr.iblParams.x - 1.0)).rgb * fr.iblColor.rgb;
+      }
+#ifdef LUSDVIEW_OIT
+      // The opaque pass is already available to the weighted mesh variant.
+      // A clear pixel has no scene sample. Keep environment lighting there.
+      vec2 uv = gl_FragCoord.xy / vec2(textureSize(uOpaqueSceneColor, 0));
+      if (!thinWalled) {
+        vec4 fromClip = fr.viewProj * vec4(vWorldPos, 1.0);
+        vec4 toClip = fr.viewProj * vec4(vWorldPos + direction * travel, 1.0);
+        uv += (toClip.xy / max(abs(toClip.w), 1.0e-5) -
+               fromClip.xy / max(abs(fromClip.w), 1.0e-5)) * vec2(0.5, -0.5);
+      }
+      if (all(greaterThan(uv, vec2(0.002))) && all(lessThan(uv, vec2(0.998)))) {
+        vec4 sceneSample = texture(uOpaqueSceneColor, uv);
+        if (sceneSample.a > 0.999) incoming = srgbToLinear(sceneSample.rgb);
+      }
+#endif
+      c += incoming * tint * transmissionThroughput * lobeWeight *
+           exp2(fr.iblParams.y);
+    }
+  }
 #ifndef LUSDVIEW_OIT
-  c = linearToSrgb(fr.mode.y != 0 ? acesFitted(c) : c);
-  if (pc.matAux.z > 1.5 && opacity < 1.0) {
+  if (fr.mode.y != 0) c = acesFitted(c);
+  if (!linearBlendTarget) c = linearToSrgb(c);
+  if (pc.matAux.z > 1.5 && opacity < 1.0 && !transparentOpacity &&
+      !(stormOpacity && lobeWeight > 0.0)) {
     c *= opacity;  // pipeline uses premultiplied alpha blending
   }
 #else
+  vec3 retainedLinear = (retained + emissive) * exp2(fr.iblParams.y);
+  if (stormOpacity && lobeWeight > 0.0) c /= max(opacity, 1.0e-4);
+  if (transparentOpacity) {
+    uncoveredRadiance = fr.mode.y != 0
+        ? max(acesFitted(c) - acesFitted(max(c - retainedLinear, vec3(0.0))),
+              vec3(0.0))
+        : retainedLinear;
+  }
   if (fr.mode.y != 0) c = acesFitted(c);
 #ifdef LUSDVIEW_OIT
   if (fr.mode.y != 0 && screenTransmission > 1.0e-4 &&
@@ -1764,13 +2068,14 @@ void shadeFragment() {
 void main() {
   shadeFragment();
   float alpha = clamp(outColor.a, 0.0, 1.0);
-  if (alpha <= 1.0e-4) discard;
+  vec3 uncovered = uncoveredRadiance * (1.0 - alpha);
+  if (alpha <= 1.0e-4 && !any(greaterThan(uncovered, vec3(0.0)))) discard;
   float weight = clamp(
       pow(min(1.0, alpha * 10.0) + 0.01, 3.0) * 1.0e8 *
           pow(1.0 - gl_FragCoord.z * 0.9, 3.0),
       1.0e-2, 3.0e3);
   outAccum = vec4(outColor.rgb * alpha, alpha) * weight;
-  outReveal = alpha;
+  outReveal = vec4(uncovered, alpha);
 }
 #else
 void main() { shadeFragment(); }

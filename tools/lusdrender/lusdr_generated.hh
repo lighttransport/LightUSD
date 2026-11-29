@@ -35,6 +35,8 @@ void ExpandGeneratedMeshCornersCore(const GeneratedMeshCore &mesh,
 bool IsTriangleMeshCore(const lightusd::UsdPrim &prim);
 bool GenerateAnalyticMeshCore(const lightusd::Stage &stage,
                               const lightusd::UsdPrim &prim, double time,
-                              GeneratedMeshCore *out);
+                              GeneratedMeshCore *out,
+                              int sphere_subdivisions = 4, bool openusd_sphere = false,
+                              bool openusd_primitive_tessellation = false);
 
 }  // namespace lusdr

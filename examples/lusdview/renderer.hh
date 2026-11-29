@@ -43,6 +43,8 @@ enum class Backend { GL, Vulkan, Metal };
 inline const char* BackendName(Backend b) {
   return b == Backend::Metal ? "metal" : b == Backend::Vulkan ? "vulkan" : "gl";
 }
+enum class RasterTransmissionMode { Native, StormOpacity };
+
 enum class TransparencyMode { Auto, Weighted, Sorted };
 
 // Thread-safe renderer snapshot for runtime transparency requests.
@@ -236,6 +238,10 @@ enum class RenderMode : int {
   CoatRoughness = 38,     // evaluated coat-layer roughness
   SpecularF0 = 39,        // evaluated specular-workflow reflectance
   IorF0 = 40,             // dielectric F0 derived from authored IOR
+  GraphNormal = 41,       // raw connected material-graph normal output
+  NormalTexture = 42,     // sampled semantic normal texture after scale/bias
+  BaseNormal = 43,        // interpolated shading normal before texture mapping
+  MaterialTerms = 44,     // base weight, specular weight, roughness, occlusion
 };
 enum class SkinningMode : int { Auto = 0, CPU = 1, GPU = 2 };
 
@@ -287,6 +293,7 @@ struct RenderFrameParams {
   const float* proj{nullptr};  // column-major 4x4 (GL: Z[-1,1]; VK: Z[0,1])
   float cameraPos[3]{0, 0, 0};
   float exposure{0.0f};  // photographic exposure in stops (linear multiplier 2^x)
+  float rasterAmbient{0.12f};  // no-IBL raster preview floor
   float materialXTime{0.0f};   // MaterialX time in seconds
   float materialXFrame{0.0f};  // MaterialX frame/timeCode
   RtCameraLens cameraLens;
@@ -410,6 +417,8 @@ class Renderer {
       const RendererDevicePreference& /*preference*/) {}
   virtual void setTransparencyMode(TransparencyMode /*mode*/) {}
   virtual TransparencyStatus transparencyStatus() const { return {}; }
+  virtual void setRasterTransmissionMode(RasterTransmissionMode) {}
+  virtual void setCaptureBlackBackground(bool) {}
   virtual void setRasterQualityHigh(bool /*high*/) {}
   // --gsplat-kernel cycles: trace Gaussian splats with the Blender Cycles
   // kernel (RT backends that support it); srgb = Blender's colour convention.
@@ -688,6 +697,10 @@ class Renderer {
   // Must be called after ImGui::Render().
   virtual void present() = 0;
 
+  // Flush a frame recorded by an offscreen renderer. Synchronous backends
+  // complete it in renderFrame().
+  virtual void presentOffscreen() {}
+
 #if defined(LUSDVIEW_ENABLE_GL_THREAD)
   // --- Experimental threaded GL rendering (LUSDVIEW_ENABLE_GL_THREAD) ---
   // Threaded composite: like present() but renders the supplied (deep-copied) ImGui
@@ -762,6 +775,7 @@ class Renderer {
   virtual bool rayTracingAvailable() const { return false; }
   // Whether the ray-tracing technique is currently active.
   virtual bool rayTracingActive() const { return false; }
+  virtual bool rayTracingPathActive() const { return false; }
   // Number of samples represented by the current progressive RT image. Zero
   // for raster/backends without progressive accumulation.
   virtual uint32_t rayTracingAccumulatedSamples() const { return 0; }
@@ -800,6 +814,8 @@ class Renderer {
   virtual bool rayTracingUsesProceduralMaterialX() const { return true; }
   virtual void setMaterialXVulkanShaderLimits(size_t /*maxSourceBytes*/,
                                                int /*compileTimeoutSec*/) {}
+  // A single shaded capture can use a shader without preview or AOV modes.
+  virtual void setPathOnlyShaderAllowed(bool /*allowed*/) {}
   // Switch the active technique between rasterization (false) and ray tracing
   // (true). No-op / ignored when ray tracing is unavailable. Both techniques
   // consume the same uploaded scene, so toggling needs no reload.

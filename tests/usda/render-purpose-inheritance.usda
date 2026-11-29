@@ -1,0 +1,37 @@
+#usda 1.0
+(
+    upAxis = "Y"
+)
+
+def Xform "GuideGroup" {
+    token purpose = "guide"
+    def Cube "InheritedGuide" {
+        color3f[] primvars:displayColor = [(1, 0, 0)]
+        double3 xformOp:translate = (-3, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "ExplicitDefault" {
+        token purpose = "default"
+        color3f[] primvars:displayColor = [(0, 1, 0)]
+        double3 xformOp:translate = (-1, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
+def Cube "Other" {
+    token purpose = "other"
+    color3f[] primvars:displayColor = [(0, 0, 1)]
+    double3 xformOp:translate = (1, 0, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}
+def Cube "Proxy" {
+    token purpose = "proxy"
+    color3f[] primvars:displayColor = [(0, 1, 1)]
+    double3 xformOp:translate = (3, 0, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}
+def Cube "Render" {
+    token purpose = "render"
+    color3f[] primvars:displayColor = [(1, 1, 0)]
+    double3 xformOp:translate = (5, 0, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}

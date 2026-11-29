@@ -1,0 +1,7185 @@
+{
+  "name": "OpenPBR white-furnace single-parameter comparison",
+  "camera": {
+    "translate": [
+      0.0,
+      0.0,
+      4.2
+    ],
+    "focal_length": 50.0,
+    "horizontal_aperture": 36.0,
+    "vertical_aperture": 27.0,
+    "clipping_range": [
+      0.1,
+      100.0
+    ]
+  },
+  "sphere": {
+    "segments": 64,
+    "rings": 32,
+    "radius": 1.0
+  },
+  "dome": {
+    "texture": "env_white_furnace.png",
+    "intensity": 1.0
+  },
+  "scenes": {
+    "test_assets/openpbr-furnace/strict/control/base.usda": {
+      "tier": "strict",
+      "group": "control",
+      "case": "base",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/control/white_diffuse.usda": {
+      "tier": "strict",
+      "group": "control",
+      "case": "white_diffuse",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 0.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": {
+        "mean_linear": 1.0,
+        "tolerance": 0.02,
+        "uniform": true
+      }
+    },
+    "test_assets/openpbr-furnace/strict/control/white_metal.usda": {
+      "tier": "strict",
+      "group": "control",
+      "case": "white_metal",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 1.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.1,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": {
+        "mean_linear": 1.0,
+        "tolerance": 0.05
+      }
+    },
+    "test_assets/openpbr-furnace/strict/control/dome_intensity_0p25.usda": {
+      "tier": "strict",
+      "group": "control",
+      "case": "dome_intensity_0p25",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 0.25
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": {
+        "relative_to": "strict/control/base",
+        "factor": 0.25,
+        "tolerance": 0.01
+      }
+    },
+    "test_assets/openpbr-furnace/strict/control/dome_intensity_0p50.usda": {
+      "tier": "strict",
+      "group": "control",
+      "case": "dome_intensity_0p50",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 0.5
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": {
+        "relative_to": "strict/control/base",
+        "factor": 0.5,
+        "tolerance": 0.01
+      }
+    },
+    "test_assets/openpbr-furnace/strict/base_color/warm.usda": {
+      "tier": "strict",
+      "group": "base_color",
+      "case": "warm",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.35,
+          0.15
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/base_color/cool.usda": {
+      "tier": "strict",
+      "group": "base_color",
+      "case": "cool",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.15,
+          0.35,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/base_color/white.usda": {
+      "tier": "strict",
+      "group": "base_color",
+      "case": "white",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/base_weight/0p00.usda": {
+      "tier": "strict",
+      "group": "base_weight",
+      "case": "0p00",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 0.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/base_weight/0p50.usda": {
+      "tier": "strict",
+      "group": "base_weight",
+      "case": "0p50",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 0.5,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/base_diffuse_roughness/0p50.usda": {
+      "tier": "strict",
+      "group": "base_diffuse_roughness",
+      "case": "0p50",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.5,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/base_diffuse_roughness/1p00.usda": {
+      "tier": "strict",
+      "group": "base_diffuse_roughness",
+      "case": "1p00",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 1.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/base_metalness/0p50.usda": {
+      "tier": "strict",
+      "group": "base_metalness",
+      "case": "0p50",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.5,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/base_metalness/1p00.usda": {
+      "tier": "strict",
+      "group": "base_metalness",
+      "case": "1p00",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 1.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/specular_weight/0p00.usda": {
+      "tier": "strict",
+      "group": "specular_weight",
+      "case": "0p00",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 0.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/specular_weight/0p50.usda": {
+      "tier": "strict",
+      "group": "specular_weight",
+      "case": "0p50",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 0.5,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/specular_color/red.usda": {
+      "tier": "strict",
+      "group": "specular_color",
+      "case": "red",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          0.1,
+          0.05
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/specular_color/cyan.usda": {
+      "tier": "strict",
+      "group": "specular_color",
+      "case": "cyan",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          0.05,
+          0.6,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p00.usda": {
+      "tier": "strict",
+      "group": "specular_roughness",
+      "case": "0p00",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.0,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p15.usda": {
+      "tier": "strict",
+      "group": "specular_roughness",
+      "case": "0p15",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.15,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p60.usda": {
+      "tier": "strict",
+      "group": "specular_roughness",
+      "case": "0p60",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.6,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/specular_roughness/0p90.usda": {
+      "tier": "strict",
+      "group": "specular_roughness",
+      "case": "0p90",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.9,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/specular_ior/1p00.usda": {
+      "tier": "strict",
+      "group": "specular_ior",
+      "case": "1p00",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.0,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/specular_ior/1p30.usda": {
+      "tier": "strict",
+      "group": "specular_ior",
+      "case": "1p30",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.3,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/specular_ior/2p00.usda": {
+      "tier": "strict",
+      "group": "specular_ior",
+      "case": "2p00",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 2.0,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/specular_roughness_anisotropy/0p80.usda": {
+      "tier": "diagnostic",
+      "group": "specular_roughness_anisotropy",
+      "case": "0p80",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.8,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/coat/base.usda": {
+      "tier": "strict",
+      "group": "coat",
+      "case": "base",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 1.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/coat/roughness_0p00.usda": {
+      "tier": "strict",
+      "group": "coat",
+      "case": "roughness_0p00",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 1.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/coat/roughness_0p50.usda": {
+      "tier": "strict",
+      "group": "coat",
+      "case": "roughness_0p50",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 1.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.5,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/coat/color_red.usda": {
+      "tier": "strict",
+      "group": "coat",
+      "case": "color_red",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 1.0,
+        "coat_color": [
+          1.0,
+          0.2,
+          0.1
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/coat/ior_2p00.usda": {
+      "tier": "strict",
+      "group": "coat",
+      "case": "ior_2p00",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 1.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 2.0,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/coat/darkening_0p00.usda": {
+      "tier": "strict",
+      "group": "coat",
+      "case": "darkening_0p00",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 1.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 0.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/fuzz/base.usda": {
+      "tier": "strict",
+      "group": "fuzz",
+      "case": "base",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 1.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/fuzz/roughness_0p10.usda": {
+      "tier": "strict",
+      "group": "fuzz",
+      "case": "roughness_0p10",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 1.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.1,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/fuzz/color_red.usda": {
+      "tier": "strict",
+      "group": "fuzz",
+      "case": "color_red",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 1.0,
+        "fuzz_color": [
+          1.0,
+          0.2,
+          0.1
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission/base.usda": {
+      "tier": "diagnostic",
+      "group": "transmission",
+      "case": "base",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 1.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 8
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission/weight_0p50.usda": {
+      "tier": "diagnostic",
+      "group": "transmission",
+      "case": "weight_0p50",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.5,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 8
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission/color_blue.usda": {
+      "tier": "diagnostic",
+      "group": "transmission",
+      "case": "color_blue",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 1.0,
+        "transmission_color": [
+          0.2,
+          0.45,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 8
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission/thin_walled.usda": {
+      "tier": "diagnostic",
+      "group": "transmission",
+      "case": "thin_walled",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 1.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": true,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 8
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/base.usda": {
+      "tier": "diagnostic",
+      "group": "transmission_energy",
+      "case": "base",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 1.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 0.5
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/opaque.usda": {
+      "tier": "diagnostic",
+      "group": "transmission_energy",
+      "case": "opaque",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 0.5
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/half.usda": {
+      "tier": "diagnostic",
+      "group": "transmission_energy",
+      "case": "half",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.5,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 0.5
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_energy/blue.usda": {
+      "tier": "diagnostic",
+      "group": "transmission_energy",
+      "case": "blue",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 1.0,
+        "transmission_color": [
+          0.2,
+          0.45,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 0.5
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/base.usda": {
+      "tier": "diagnostic",
+      "group": "transmission_pattern",
+      "case": "base",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "specular_roughness": 0.02,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 1.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "texture": "env_transmission_pattern.png",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/thin_walled.usda": {
+      "tier": "diagnostic",
+      "group": "transmission_pattern",
+      "case": "thin_walled",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "specular_roughness": 0.02,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 1.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": true,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "texture": "env_transmission_pattern.png",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/transmission_pattern/ior_one.usda": {
+      "tier": "diagnostic",
+      "group": "transmission_pattern",
+      "case": "ior_one",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "specular_roughness": 0.02,
+        "specular_ior": 1.0,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 1.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "texture": "env_transmission_pattern.png",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/subsurface/base.usda": {
+      "tier": "diagnostic",
+      "group": "subsurface",
+      "case": "base",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 1.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          0.5,
+          0.25
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 8
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/subsurface/weight_0p50.usda": {
+      "tier": "diagnostic",
+      "group": "subsurface",
+      "case": "weight_0p50",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.5,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          0.5,
+          0.25
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 8
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/subsurface/radius_scale.usda": {
+      "tier": "diagnostic",
+      "group": "subsurface",
+      "case": "radius_scale",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 1.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          0.2,
+          0.4,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 8
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/thin_film/base.usda": {
+      "tier": "diagnostic",
+      "group": "thin_film",
+      "case": "base",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 1.0,
+        "thin_film_thickness": 550.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/thin_film/thickness_300.usda": {
+      "tier": "diagnostic",
+      "group": "thin_film",
+      "case": "thickness_300",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 1.0,
+        "thin_film_thickness": 300.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/thin_film/thickness_700.usda": {
+      "tier": "diagnostic",
+      "group": "thin_film",
+      "case": "thickness_700",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 1.0,
+        "thin_film_thickness": 700.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/emission/base.usda": {
+      "tier": "diagnostic",
+      "group": "emission",
+      "case": "base",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 1.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 0.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": {
+        "mean_linear": 1.0,
+        "tolerance": 0.02
+      }
+    },
+    "test_assets/openpbr-furnace/diagnostic/emission/luminance_0p50.usda": {
+      "tier": "diagnostic",
+      "group": "emission",
+      "case": "luminance_0p50",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.5,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 0.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": {
+        "mean_linear": 0.5,
+        "tolerance": 0.01
+      }
+    },
+    "test_assets/openpbr-furnace/diagnostic/emission/color_red.usda": {
+      "tier": "diagnostic",
+      "group": "emission",
+      "case": "color_red",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 1.0,
+        "emission_color": [
+          1.0,
+          0.1,
+          0.05
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 0.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": {
+        "mean_linear": 0.38333333333333336,
+        "tolerance": 0.01
+      }
+    },
+    "test_assets/openpbr-furnace/diagnostic/geometry_opacity/0p50.usda": {
+      "tier": "diagnostic",
+      "group": "geometry_opacity",
+      "case": "0p50",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 0.5,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/geometry_normal/z.usda": {
+      "tier": "diagnostic",
+      "group": "geometry_normal",
+      "case": "z",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.1,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/geometry_normal/tilted.usda": {
+      "tier": "diagnostic",
+      "group": "geometry_normal",
+      "case": "tilted",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.1,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.4,
+          0.0,
+          0.916515
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/direct_base/base.usda": {
+      "tier": "strict",
+      "group": "direct_base",
+      "case": "base",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "distant",
+        "intensity": 4200.0,
+        "angle": 1.0,
+        "rotate": [
+          0.0,
+          30.0,
+          0.0
+        ]
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/direct_base_color/warm.usda": {
+      "tier": "strict",
+      "group": "direct_base_color",
+      "case": "warm",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.35,
+          0.15
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "distant",
+        "intensity": 4200.0,
+        "angle": 1.0,
+        "rotate": [
+          0.0,
+          30.0,
+          0.0
+        ]
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/direct_specular_roughness/0p10.usda": {
+      "tier": "strict",
+      "group": "direct_specular_roughness",
+      "case": "0p10",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.1,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "distant",
+        "intensity": 4200.0,
+        "angle": 1.0,
+        "rotate": [
+          0.0,
+          30.0,
+          0.0
+        ]
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/direct_specular_roughness/0p60.usda": {
+      "tier": "strict",
+      "group": "direct_specular_roughness",
+      "case": "0p60",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.6,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "distant",
+        "intensity": 4200.0,
+        "angle": 1.0,
+        "rotate": [
+          0.0,
+          30.0,
+          0.0
+        ]
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/direct_base_metalness/1p00.usda": {
+      "tier": "strict",
+      "group": "direct_base_metalness",
+      "case": "1p00",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 1.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "distant",
+        "intensity": 4200.0,
+        "angle": 1.0,
+        "rotate": [
+          0.0,
+          30.0,
+          0.0
+        ]
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/direct_specular_ior/2p00.usda": {
+      "tier": "strict",
+      "group": "direct_specular_ior",
+      "case": "2p00",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 2.0,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "distant",
+        "intensity": 4200.0,
+        "angle": 1.0,
+        "rotate": [
+          0.0,
+          30.0,
+          0.0
+        ]
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/direct_coat/base.usda": {
+      "tier": "strict",
+      "group": "direct_coat",
+      "case": "base",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 1.0,
+        "coat_color": [
+          1.0,
+          0.2,
+          0.1
+        ],
+        "coat_roughness": 0.1,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "distant",
+        "intensity": 4200.0,
+        "angle": 1.0,
+        "rotate": [
+          0.0,
+          30.0,
+          0.0
+        ]
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/direct_fuzz/base.usda": {
+      "tier": "strict",
+      "group": "direct_fuzz",
+      "case": "base",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 1.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "distant",
+        "intensity": 4200.0,
+        "angle": 1.0,
+        "rotate": [
+          0.0,
+          30.0,
+          0.0
+        ]
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/direct_diffuse_roughness/1p00.usda": {
+      "tier": "strict",
+      "group": "direct_diffuse_roughness",
+      "case": "1p00",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 1.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "distant",
+        "intensity": 4200.0,
+        "angle": 1.0,
+        "rotate": [
+          0.0,
+          30.0,
+          0.0
+        ]
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/textured_base_color/base.usda": {
+      "tier": "strict",
+      "group": "textured_base_color",
+      "case": "base",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": {
+        "file": "checker_color.png",
+        "target": "base_color",
+        "node": "ND_image_color3"
+      },
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/textured_uv_scale/2p00.usda": {
+      "tier": "strict",
+      "group": "textured_uv_scale",
+      "case": "2p00",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": {
+        "file": "checker_color.png",
+        "target": "base_color",
+        "node": "ND_image_color3",
+        "uv_scale": 2.0
+      },
+      "expect": {
+        "different_from": "strict/textured_base_color/base",
+        "min_mae": 5.0
+      }
+    },
+    "test_assets/openpbr-furnace/strict/textured_roughness/base.usda": {
+      "tier": "strict",
+      "group": "textured_roughness",
+      "case": "base",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": {
+        "file": "checker_rough.png",
+        "target": "specular_roughness",
+        "node": "ND_image_float"
+      },
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/direct_textured_base_color/base.usda": {
+      "tier": "strict",
+      "group": "direct_textured_base_color",
+      "case": "base",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "distant",
+        "intensity": 4200.0,
+        "angle": 1.0,
+        "rotate": [
+          0.0,
+          30.0,
+          0.0
+        ]
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": {
+        "file": "checker_color.png",
+        "target": "base_color",
+        "node": "ND_image_color3"
+      },
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/strict/textured_uv_offset/0p0625.usda": {
+      "tier": "strict",
+      "group": "textured_uv_offset",
+      "case": "0p0625",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": {
+        "file": "checker_color.png",
+        "target": "base_color",
+        "node": "ND_image_color3",
+        "uv_offset": [
+          0.0625,
+          0.0
+        ]
+      },
+      "expect": {
+        "different_from": "strict/textured_base_color/base",
+        "min_mae": 5.0
+      }
+    },
+    "test_assets/openpbr-furnace/strict/textured_uv_scale_offset/2p00_0p03.usda": {
+      "tier": "strict",
+      "group": "textured_uv_scale_offset",
+      "case": "2p00_0p03",
+      "node": "ND_open_pbr_surface_surfaceshader",
+      "inputs": {
+        "base_weight": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "base_diffuse_roughness": 0.0,
+        "base_metalness": 0.0,
+        "specular_weight": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_ior": 1.5,
+        "specular_roughness_anisotropy": 0.0,
+        "transmission_weight": 0.0,
+        "transmission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "transmission_depth": 0.0,
+        "transmission_scatter": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "transmission_scatter_anisotropy": 0.0,
+        "transmission_dispersion_scale": 0.0,
+        "subsurface_weight": 0.0,
+        "subsurface_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "subsurface_radius": 1.0,
+        "subsurface_radius_scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "subsurface_scatter_anisotropy": 0.0,
+        "fuzz_weight": 0.0,
+        "fuzz_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "fuzz_roughness": 0.5,
+        "coat_weight": 0.0,
+        "coat_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coat_roughness": 0.0,
+        "coat_roughness_anisotropy": 0.0,
+        "coat_ior": 1.5,
+        "coat_darkening": 1.0,
+        "thin_film_weight": 0.0,
+        "thin_film_thickness": 0.0,
+        "thin_film_ior": 1.5,
+        "emission_luminance": 0.0,
+        "emission_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "geometry_opacity": 1.0,
+        "geometry_thin_walled": false,
+        "geometry_normal": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": {
+        "file": "checker_color.png",
+        "target": "base_color",
+        "node": "ND_image_color3",
+        "uv_scale": 2.0,
+        "uv_offset": [
+          0.03,
+          0.02
+        ]
+      },
+      "expect": {
+        "different_from": "strict/textured_uv_scale/2p00",
+        "min_mae": 5.0
+      }
+    },
+    "test_assets/openpbr-furnace/diagnostic/cross_check/standard_surface_base.usda": {
+      "tier": "diagnostic",
+      "group": "cross_check",
+      "case": "standard_surface/base",
+      "node": "ND_standard_surface_surfaceshader",
+      "inputs": {
+        "base": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "diffuse_roughness": 0.0,
+        "metalness": 0.0,
+        "specular": 1.0,
+        "specular_color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "specular_roughness": 0.3,
+        "specular_IOR": 1.5
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/cross_check/standard_surface_coat.usda": {
+      "tier": "diagnostic",
+      "group": "cross_check",
+      "case": "standard_surface/coat",
+      "node": "ND_standard_surface_surfaceshader",
+      "inputs": {
+        "base": 1.0,
+        "base_color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "specular_roughness": 0.3,
+        "coat": 1.0,
+        "coat_color": [
+          1.0,
+          0.2,
+          0.1
+        ],
+        "coat_roughness": 0.1
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    },
+    "test_assets/openpbr-furnace/diagnostic/cross_check/usd_preview_base.usda": {
+      "tier": "diagnostic",
+      "group": "cross_check",
+      "case": "usd_preview/base",
+      "node": "UsdPreviewSurface",
+      "inputs": {
+        "diffuseColor": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "roughness": 0.3,
+        "metallic": 0.0,
+        "ior": 1.5
+      },
+      "light": {
+        "mode": "dome",
+        "intensity": 1.0
+      },
+      "render": {
+        "samples": 32,
+        "path_trace_max_depth": 4
+      },
+      "graph": null,
+      "expect": null
+    }
+  }
+}

@@ -1170,7 +1170,10 @@ lightusd_status lightusd_render_query_light(
   if (light.enable_shadow) result.flags |= 1u << 3;
   switch (light.type) {
     case td::LightType::Directional: result.shape[0] = light.params.distant.angle; break;
-    case td::LightType::Spot: result.shape[0] = light.params.spot.angle; break;
+    case td::LightType::Spot:
+      result.shape[0] = light.params.spot.angle;
+      result.shape[1] = light.spot_source_radius;
+      break;
     case td::LightType::Rect:
       result.shape[0] = light.params.rect.width;
       result.shape[1] = light.params.rect.height;

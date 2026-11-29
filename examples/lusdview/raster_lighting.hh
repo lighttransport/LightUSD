@@ -25,7 +25,7 @@ constexpr int kMaxRasterLights = 16;
 struct alignas(16) RasterLightGPU {
   float positionType[4]{};   // xyz position, w DrawLightCPU::Type
   float directionAngle[4]{}; // xyz direction, w shaping cone angle in degrees
-  float colorDiffuse[4]{};   // rgb normalized radiance, w diffuse multiplier
+  float colorDiffuse[4]{};   // rgb raster light intensity, w diffuse multiplier
   float specularShape[4]{};  // x specular, y cone softness, z focus, w hasShaping
   float areaParams[4]{};     // radius, width, height, length
   float iesAxisX[4]{};       // authored photometric +X axis, xyz
@@ -198,6 +198,13 @@ inline RasterLightSet PackRasterLights(const std::vector<DrawLightCPU>& src,
       }
     }
     RasterLightGPU& dst = out.lights[static_cast<size_t>(slot)];
+    const bool sphere = light.type == DrawLightCPU::Type::Sphere;
+    const bool punctualSphere = sphere && light.radius <= 1.0e-5f;
+    // The raster shaders approximate a sphere at its center with inverse-square
+    // falloff. Convert radiance to intensity using its projected disk area.
+    constexpr float kPi = 3.14159265358979323846f;
+    const float projectedArea =
+        sphere && !punctualSphere ? kPi * light.radius * light.radius : 1.0f;
     for (int i = 0; i < 3; ++i) {
       dst.positionType[i] = light.position[i];
       // DrawLightCPU stores the emission direction. Distant-light shading needs
@@ -206,10 +213,15 @@ inline RasterLightSet PackRasterLights(const std::vector<DrawLightCPU>& src,
       dst.directionAngle[i] =
           light.type == DrawLightCPU::Type::Distant ? -light.direction[i]
                                                      : light.direction[i];
-      dst.colorDiffuse[i] = light.normalizedColor[i];
+      dst.colorDiffuse[i] = projectedArea *
+          (punctualSphere ? light.effectiveColor[i] : light.normalizedColor[i]);
     }
     dst.positionType[3] = static_cast<float>(light.type);
-    dst.directionAngle[3] = light.shapingConeAngle;
+    // A point light with angle -1 is the reference camera light, whose
+    // intensity does not fall off with distance. Its shaping cone is unused.
+    dst.directionAngle[3] = light.type == DrawLightCPU::Type::Point &&
+                                    light.angle == -1.0f
+                                ? -1.0f : light.shapingConeAngle;
     dst.colorDiffuse[3] = light.diffuse;
     dst.specularShape[0] = light.specular;
     dst.specularShape[1] = light.shapingConeSoftness;

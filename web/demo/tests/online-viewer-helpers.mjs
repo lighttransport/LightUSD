@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { AssetBudget, chooseRootFile, formatBytes, normalizeAssetKey } from '../src/online-usd-viewer-core.js';
+import { verifiedStages } from '../src/renderable-filter.js';
 import { githubContentsRequest } from '../src/online-usd-viewer-core.js';
 
 assert.equal(normalizeAssetKey('./folder\\scene.usda'), 'folder/scene.usda');
@@ -14,4 +15,7 @@ assert.equal(githubContentsRequest('https://raw.githubusercontent.com/usd-wg/ass
 assert.equal(githubContentsRequest('https://github.com/usd-wg/assets/blob/main/test_assets/a.usda').headers.Accept,
   'application/vnd.github.raw+json');
 assert.equal(githubContentsRequest('https://example.com/a.usda'), null);
+const sampleCatalog = {sources:[{id:'x',revision:'one'}], stages:[{source:'x',path:'scene.usda'}, {source:'x',path:'material.usda'}]};
+assert.deepEqual(verifiedStages(sampleCatalog, {sources:[{id:'x',revision:'one'}],stages:[{source:'x',path:'scene.usda'}]}), [sampleCatalog.stages[0]]);
+assert.deepEqual(verifiedStages(sampleCatalog, {sources:[{id:'x',revision:'old'}],stages:[{source:'x',path:'scene.usda'}]}), []);
 console.log('online USD viewer helpers: ok');

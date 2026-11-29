@@ -6,6 +6,7 @@
 #include "lusdr_gpu_common.hh"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -344,6 +345,7 @@ bool BuildGpuTriChunk(
     }
     const size_t take = std::min(limit - *chunk_triangles, ntri - *tri_index);
     RTPreviewStats::MeshGeometry dst;
+    dst.double_sided = src.double_sided;
     if(source_mesh>UINT32_MAX)return false;
     dst.source_material_id=src.source_material_id==UINT32_MAX?static_cast<uint32_t>(source_mesh):src.source_material_id;
     const bool per_vertex_normals = src.normals.size() == nv * 3u;
@@ -1165,6 +1167,93 @@ bool ShadeAndWriteImage(const Options &opt, const GpuTriScene &s,
       if (!trace_continuation(active_rays, &active_hits)) return false;
     }
   }
+  struct PreviewLayer {
+    lrt_hit hit;
+    float weight;
+    float opacity;
+    bool presence;
+  };
+  std::vector<std::vector<PreviewLayer>> preview_layers;
+  if (!opt.diagnostic_emission && trace_continuation && materials) {
+    preview_layers.resize(rays.size());
+    std::vector<lrt_ray> active_rays = rays;
+    std::vector<lrt_hit> active_hits = hits;
+    std::vector<size_t> indices(rays.size());
+    std::vector<float> weights(rays.size(), 1.0f);
+    for (size_t i = 0; i < indices.size(); ++i) indices[i] = i;
+    for (unsigned layer = 0; !indices.empty(); ++layer) {
+      std::vector<lrt_ray> next_rays;
+      std::vector<size_t> next_indices;
+      std::vector<float> next_weights;
+      for (size_t i = 0; i < indices.size(); ++i) {
+        const lrt_hit &hit = active_hits[i];
+        const lrt_ray &ray = active_rays[i];
+        const size_t pixel = indices[i];
+        float opacity = 1.0f;
+        bool presence = true;
+        if (hit.prim_id != LRT_TRI_NO_HIT && hit.prim_id < s.material_ids.size() &&
+            s.material_ids[hit.prim_id] < materials->size()) {
+          const ResolvedMat &mat = (*materials)[s.material_ids[hit.prim_id]];
+          opacity = mat.opacity;
+          presence = mat.opacity_presence || mat.opacity_threshold > 0.0f;
+          if (textures && mat.opacity_tex.id >= 0 &&
+              size_t(mat.opacity_tex.id) < textures->size() &&
+              size_t(hit.prim_id) * 6u + 5u < s.tri_uvs.size()) {
+            const Texture &texture = (*textures)[size_t(mat.opacity_tex.id)];
+            const size_t uv = size_t(hit.prim_id) * 6u;
+            const float a = 1.0f - hit.u - hit.v;
+            float u = s.tri_uvs[uv] * a + s.tri_uvs[uv + 2] * hit.u + s.tri_uvs[uv + 4] * hit.v;
+            float v = s.tri_uvs[uv + 1] * a + s.tri_uvs[uv + 3] * hit.u + s.tri_uvs[uv + 5] * hit.v;
+            mat.uv_xforms[kRtTexUvOpacity].apply(&u, &v);
+            float value = 1.0f;
+            bool sampled = false;
+            if (texture.is_ptex) {
+              const size_t screen = pixel / size_t(spp);
+              sampled = SampleGpuPtexScalar(
+                  texture, s, triangle_positions, rays, w, h, spp,
+                  int(screen % size_t(w)), int(screen / size_t(w)),
+                  int(pixel % size_t(spp)), hit, int(mat.opacity_tex.ch), &value);
+            } else {
+              value = texture.sample_channel(u, v, 0.0f, int(mat.opacity_tex.ch));
+              sampled = true;
+            }
+            if (sampled) opacity *= value * mat.opacity_tex.scale + mat.opacity_tex.bias;
+          }
+          opacity = std::isfinite(opacity) ? std::clamp(opacity, 0.0f, 1.0f) : 1.0f;
+          if (mat.opacity_threshold > 0.0f)
+            opacity = opacity < mat.opacity_threshold ? 0.0f : 1.0f;
+        }
+        preview_layers[pixel].push_back({hit, weights[i], opacity, presence});
+        if (hit.prim_id == LRT_TRI_NO_HIT || opacity >= 0.99999f) continue;
+        if (layer >= 63) {
+          std::cerr << "CPU-shaded GPU opacity continuation exceeded 64 layers.\n";
+          return false;
+        }
+        lrt_ray behind = ray;
+        float magnitude = 0.0f;
+        float position[3];
+        for (unsigned c = 0; c < 3; ++c) {
+          position[c] = ray.org[c] + ray.dir[c] * hit.t;
+          magnitude = std::max(magnitude, std::fabs(position[c]));
+        }
+        const float epsilon = std::max(1.0e-4f, magnitude * 3.0e-6f);
+        for (unsigned c = 0; c < 3; ++c) behind.org[c] = position[c] + ray.dir[c] * epsilon;
+        behind.tmin = epsilon;
+        behind.tmax = ray.tmax - hit.t - epsilon;
+        const float remaining = weights[i] * (1.0f - opacity);
+        if (behind.tmax <= behind.tmin) {
+          lrt_hit miss{}; miss.prim_id = LRT_TRI_NO_HIT;
+          preview_layers[pixel].push_back({miss, remaining, 1.0f, true});
+        } else {
+          next_rays.push_back(behind); next_indices.push_back(pixel); next_weights.push_back(remaining);
+        }
+      }
+      if (next_rays.empty()) break;
+      active_rays.swap(next_rays); indices.swap(next_indices); weights.swap(next_weights);
+      active_hits.assign(active_rays.size(), lrt_hit{});
+      if (!trace_continuation(active_rays, &active_hits)) return false;
+    }
+  }
   const float ambient = opt.ambient;
   const Vec3 light = Normalize(Vec3{0.5f, 0.8f, 0.6f});
 
@@ -1185,7 +1274,12 @@ bool ShadeAndWriteImage(const Options &opt, const GpuTriScene &s,
             color = Add(color, diagnostic[base + size_t(sp)]);
             continue;
           }
-          const lrt_hit &hit = hits[base + size_t(sp)];
+          const size_t ray_index = base + size_t(sp);
+          const size_t count = preview_layers.empty() ? 1 : preview_layers[ray_index].size();
+          for (size_t layer_index = 0; layer_index < count; ++layer_index) {
+          const PreviewLayer fallback{hits[ray_index], 1.0f, 1.0f, true};
+          const PreviewLayer &layer = preview_layers.empty() ? fallback : preview_layers[ray_index][layer_index];
+          const lrt_hit &hit = layer.hit;
           if (hit.prim_id != 0xFFFFFFFFu && hit.prim_id < s.ntris) {
             Vec3 bc = hit.prim_id < s.base_colors.size()
                           ? s.base_colors[hit.prim_id]
@@ -1205,24 +1299,35 @@ bool ShadeAndWriteImage(const Options &opt, const GpuTriScene &s,
                 const float w0=1-hit.u-hit.v;
                 u=s.tri_uvs[uv]*w0+s.tri_uvs[uv+2]*hit.u+s.tri_uvs[uv+4]*hit.v;
                 v=s.tri_uvs[uv+1]*w0+s.tri_uvs[uv+3]*hit.u+s.tri_uvs[uv+5]*hit.v;
-                mat->uv_xform.apply(&u,&v);
               }
-              auto sample_scalar = [&](const ScalarTex &lane, float fallback) {
+              auto transformed_uv = [&](uint32_t slot) {
+                float tu = u, tv = v;
+                mat->uv_xforms[slot].apply(&tu, &tv);
+                return std::pair<float, float>{tu, tv};
+              };
+              auto sample_scalar = [&](const ScalarTex &lane, float default_value) {
                 if (!textures || lane.id < 0 ||
                     size_t(lane.id) >= textures->size())
-                  return fallback;
+                  return default_value;
                 const Texture &texture = (*textures)[size_t(lane.id)];
-                float value = fallback;
+                float value = default_value;
                 bool sampled = false;
                 if (texture.is_ptex) {
                   sampled = SampleGpuPtexScalar(
                       texture, s, triangle_positions, rays, w, h, spp, x, y, sp,
                       hit, int(lane.ch), &value);
                 } else if (have_uv) {
-                  value = texture.sample_channel(u, v, 0, int(lane.ch));
+                  uint32_t slot = kRtTexUvRoughness;
+                  if (&lane == &mat->metal_tex) slot = kRtTexUvMetallic;
+                  else if (&lane == &mat->occ_tex) slot = kRtTexUvOcclusion;
+                  else if (&lane == &mat->opacity_tex) slot = kRtTexUvOpacity;
+                  else if (&lane == &mat->clearcoat_tex) slot = kRtTexUvCoatWeight;
+                  else if (&lane == &mat->clearcoat_rough_tex) slot = kRtTexUvCoatRoughness;
+                  const auto uv = transformed_uv(slot);
+                  value = texture.sample_channel(uv.first, uv.second, 0, int(lane.ch));
                   sampled = true;
                 }
-                return sampled ? value * lane.scale + lane.bias : fallback;
+                return sampled ? value * lane.scale + lane.bias : default_value;
               };
               roughness = sample_scalar(mat->rough_tex, mat->roughness);
               metallic = sample_scalar(mat->metal_tex, mat->metallic);
@@ -1233,7 +1338,8 @@ bool ShadeAndWriteImage(const Options &opt, const GpuTriScene &s,
                 if(texture.is_ptex) {
                   sampled=SampleGpuPtexBase(texture,size_t(mat->tex_id),s,triangle_positions,rays,w,h,spp,x,y,sp,hit,&texel,&probe);
                 } else if(have_uv) {
-                  texel=texture.apply_value_transform(texture.sample(u,v));
+                  const auto uv = transformed_uv(kRtTexUvBase);
+                  texel=texture.apply_value_transform(texture.sample(uv.first,uv.second));
                   sampled=true;
                 }
                 if(sampled) bc=Vec3{bc.x*texel.x,bc.y*texel.y,bc.z*texel.z};
@@ -1245,7 +1351,8 @@ bool ShadeAndWriteImage(const Options &opt, const GpuTriScene &s,
                 if(texture.is_ptex) {
                   sampled=SampleGpuPtexBase(texture,size_t(mat->emission_tex_id),s,triangle_positions,rays,w,h,spp,x,y,sp,hit,&texel,nullptr);
                 } else if(have_uv) {
-                  texel=texture.apply_value_transform(texture.sample(u,v));
+                  const auto uv = transformed_uv(kRtTexUvEmissive);
+                  texel=texture.apply_value_transform(texture.sample(uv.first,uv.second));
                   sampled=true;
                 }
                 if(sampled) emission=Vec3{emission.x*texel.x,emission.y*texel.y,emission.z*texel.z};
@@ -1281,12 +1388,15 @@ bool ShadeAndWriteImage(const Options &opt, const GpuTriScene &s,
                                   (1.0f - metallic);
             const float specular = std::pow(head, 2.0f +
                 126.0f * (1.0f - std::max(0.0f, std::min(1.0f, roughness))));
-            Vec3 shaded = Add(Mul(bc, diffuse),
-                              Mul(Vec3{1.0f, 1.0f, 1.0f},
-                                  specular * (0.04f + 0.96f * metallic)));
-            shaded = Add(shaded, emission);
-            color = Add(color, shaded);
-          } else color=Add(color,opt.bg);
+            Vec3 diffuse_color = Mul(bc, diffuse);
+            Vec3 other = Add(Mul(Vec3{1.0f, 1.0f, 1.0f},
+                                 specular * (0.04f + 0.96f * metallic)), emission);
+            Vec3 shaded = layer.presence
+                ? Mul(Add(diffuse_color, other), layer.opacity)
+                : Add(Mul(diffuse_color, layer.opacity), other);
+            color = Add(color, Mul(shaded, layer.weight));
+          } else color=Add(color,Mul(opt.bg, layer.weight));
+          }
         }
         color = Mul(color, 1.0f / float(spp));
         size_t pi = (size_t(y) * size_t(w) + size_t(x)) * 4;
@@ -1374,6 +1484,30 @@ bool ShadeAndWriteGaussianImage(
     return false;
   }
   return true;
+}
+
+void ReportGpuMaterialGraphs(const std::vector<ResolvedMat>& materials,
+                             const lusdview::DrawScene& scene) {
+  if (!std::getenv("LIGHTUSD_RENDER_DIAGNOSTICS")) return;
+  const size_t count = std::min(materials.size(), scene.materials.size());
+  for (size_t i = 0; i < count; ++i) {
+    if (materials[i].material_path.empty()) continue;
+    const auto& material = scene.materials[i];
+    const auto& graph = material.materialXGraph;
+    const bool active = graph.valid &&
+        std::any_of(graph.output.begin(), graph.output.end(),
+                    [](int lane) { return lane >= 0; });
+    const bool missing_image = std::any_of(
+        graph.nodes.begin(), graph.nodes.end(),
+        [](const auto& node) {
+          return !node.imagePath.empty() && node.textureId < 0;
+        });
+    const char* mode = active && !missing_image ? "executable-graph" :
+        !material.materialXNodeGraphJson.empty() ? "fallback" :
+        material.hasOpenPBRSurface ? "constant-openpbr" : "preview-surface";
+    std::cerr << "LIGHTUSD_MATERIAL " << materials[i].material_path << " "
+              << mode << " nodes=" << graph.nodes.size() << "\n";
+  }
 }
 
 }  // namespace lusdr

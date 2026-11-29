@@ -416,6 +416,7 @@ CMakeUserPresets.json
 # LightUSD/Crate-Writer specific
 *.usdc
 *.usda
+!tests/feat/gsplat-reference/*.usda
 # Note: the former
 #   !web/demo/public/assets/metahuman-fixture/
 #   !web/demo/public/assets/metahuman-fixture/*.usda
@@ -509,6 +510,10 @@ tests/feat/*/**_bench
 !tests/feat/*/test_*.cpp
 !tests/feat/**/*_bench.cc
 !tests/feat/**/*_bench.cpp
+# The OpenPBR furnace suite keeps its captured-scene fixtures in test_assets/
+# so the shared capture batch and viewer can resolve them like a USD asset set.
+!tests/feat/openpbr-furnace/test_assets/
+!tests/feat/openpbr-furnace/test_assets/**
 
 # Derived spec text files (generated from PDF)
 aousd/spec/
@@ -535,6 +540,8 @@ python/lightusd/_version.py
 # Private notes / scratch docs (may reference proprietary asset names) — never commit
 priv/
 resume.md
+# Per-machine host paths and configuration.
+/.local/
 # Root-level scratch notes only.
 /resume-lusdview.md
 gpu-task.md

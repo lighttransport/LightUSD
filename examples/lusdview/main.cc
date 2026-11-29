@@ -398,6 +398,7 @@ int main(int argc, char** argv) {
   bool minRenderScaleExplicit = false;
   bool useCoreLoader = true;              // core is the default scene path
   bool noCull = false;                     // --no-cull: disable frustum culling
+  bool showAxes = true;
   bool showGrid = true;                    // --no-grid: deterministic clean capture
   std::string backgroundPreset;            // --background black|white
   bool showSkeleton = true;                // --no-skeleton: hide skeleton helpers
@@ -422,6 +423,9 @@ int main(int argc, char** argv) {
   textureOptions.generateMips = true;
   bool domeIblExplicit = false;
   bool rasterQualityHigh = false;
+  auto rasterTransmissionMode = lusdview::RasterTransmissionMode::Native;
+  bool rasterTransmissionExplicit = false;
+  bool captureBlackBackground = false;
   std::string materialPurpose = "preview";
   bool materialPurposeExplicit = false;
   std::string envmapPath;
@@ -711,6 +715,9 @@ int main(int argc, char** argv) {
       LOGW("--legacy-load was removed; every scene uses the core loader");
     } if (std::strcmp(argv[i], "--no-cull") == 0) {
       noCull = true;
+    } if (std::strcmp(argv[i], "--no-axes") == 0) {
+      showAxes = false;
+      continue;
     } if (std::strcmp(argv[i], "--background") == 0 && i + 1 < argc) {
       backgroundPreset = argv[++i];
       if (backgroundPreset != "black" && backgroundPreset != "white") {
@@ -913,6 +920,20 @@ int main(int argc, char** argv) {
         LOGE("--dome-ibl must be off, low or high");
         return 1;
       }
+    } if (std::strcmp(argv[i], "--raster-transmission") == 0) {
+      if (++i >= argc || (std::strcmp(argv[i], "native") != 0 &&
+                         std::strcmp(argv[i], "storm-opacity") != 0)) {
+        LOGE("--raster-transmission must be native or storm-opacity");
+        return 1;
+      }
+      rasterTransmissionExplicit = true;
+      if (std::strcmp(argv[i], "storm-opacity") == 0) {
+        rasterTransmissionMode = lusdview::RasterTransmissionMode::StormOpacity;
+      } else {
+        rasterTransmissionMode = lusdview::RasterTransmissionMode::Native;
+      }
+    } if (std::strcmp(argv[i], "--capture-black-background") == 0) {
+      captureBlackBackground = true;
     } if (std::strcmp(argv[i], "--raster-quality") == 0 && (i + 1) < argc) {
       const char* quality = argv[++i];
       if (std::strcmp(quality, "current") == 0) {
@@ -1369,11 +1390,14 @@ int main(int argc, char** argv) {
           "  --no-cull / --no-robust-frame  Disable frustum culling or robust "
           "outlier-resistant auto framing.\n"
           "  --no-grid     Hide the ground grid (useful for deterministic captures).\n"
+          "  --no-axes     Hide the world axes.\n"
           "  --background black|white  Viewport background / RT environment colour.\n"
           "  --no-skeleton Hide skeleton helper overlays (useful for AOV comparisons).\n"
           "  --dome-ibl off|low|high  Control DomeLight IBL precomputation.\n"
           "  --envmap PATH  Override authored DomeLights with an HDR/EXR/image.\n"
           "  --envmap-intensity N / --envmap-rotation DEG  Environment controls.\n"
+          "  --raster-transmission native|storm-opacity  OpenPBR Vulkan mesh transmission.\n"
+          "  --capture-black-background  Use a black camera backdrop in Vulkan, CUDA, and HIP captures.\n"
           "  --raster-quality current|high  Opt into filmic PBR raster shading.\n"
           "  --material-purpose preview|full  Select UsdShade binding purpose.\n"
           "  --large-scene-profile off|auto|balanced|instance-heavy|"
@@ -1547,6 +1571,12 @@ int main(int argc, char** argv) {
       file = argv[i];
     }
   }
+
+#if defined(__APPLE__)
+  if (backendExplicit && backend == lusdview::Backend::GL) {
+    LOGW("OpenGL is deprecated on macOS. Select --backend metal for native GPU rendering.");
+  }
+#endif
 
   if (viewDirExplicit && !cameraName.empty()) {
     LOGE("--view-dir cannot be combined with --camera");
@@ -2210,16 +2240,30 @@ int main(int argc, char** argv) {
     app.setScenePreviewLods(scenePreview.lods,scenePreview.lod_pixel_error);
   app.setCullEnabled(!noCull);
   app.setShowGrid(showGrid);
+  app.setShowAxes(showAxes);
   if (!backgroundPreset.empty()) app.setBackgroundPreset(backgroundPreset == "white");
   app.setShowSkeleton(showSkeleton || virtualHumanProfile);
   app.setCamDolly(camDolly);
   app.setWindowShot(windowShot);
   app.setRequestRayTracing(wantRt);
   app.setDevicePreference(devicePreference);
+  if (rasterTransmissionExplicit &&
+      (backend != lusdview::Backend::Vulkan || wantRt || wantCuda || wantHip || wantCpuRt)) {
+    LOGE("Raster transmission requires Vulkan raster");
+    return 1;
+  }
+  if (captureBlackBackground &&
+      ((!wantCuda && !wantHip && backend != lusdview::Backend::Vulkan) || wantCpuRt)) {
+    LOGE("Black capture background requires Vulkan, CUDA, or HIP");
+    return 1;
+  }
+  app.setRasterTransmissionMode(rasterTransmissionMode);
+  app.setCaptureBlackBackground(captureBlackBackground);
   app.setTransparencyMode(transparencyMode);
   app.setRasterQualityHigh(rasterQualityHigh);
   app.setStartupEnvmap(envmapPath, envmapIntensity, envmapRotation);
-  app.setAllowBackendFallback(!backendExplicit && backend == lusdview::Backend::Vulkan);
+  app.setAllowBackendFallback(!backendExplicit && !rasterTransmissionExplicit &&
+                              !captureBlackBackground && backend == lusdview::Backend::Vulkan);
   app.setSkinningMode(skinningMode);
   app.setPlayAnimation(playAnim);
   app.setMcpStdio(mcpStdio);

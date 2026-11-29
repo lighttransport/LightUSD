@@ -21,6 +21,7 @@ struct RenderSettings {
     var grid = true
     var shadows = true
     var backgroundColor = true
+    var albedo = false
 }
 
 final class Renderer: NSObject, MTKViewDelegate {
@@ -41,6 +42,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var depthAlways: MTLDepthStencilState?
     private var pipelineKey: String = ""
 
+    private let emptyGraph: MTLBuffer
     private var shadowMap: MTLTexture?
     private let shadowSize = 2048
     private var gridVertices: MTLBuffer?
@@ -55,7 +57,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var viewSize = SIMD2<Int>(1, 1)
 
     init?(device: MTLDevice) {
-        guard let queue = device.makeCommandQueue() else { return nil }
+        var zero: Float = 0
+        guard let queue = device.makeCommandQueue(),
+              let emptyGraph = device.makeBuffer(bytes: &zero, length: MemoryLayout<Float>.stride)
+        else { return nil }
+        self.emptyGraph = emptyGraph
         self.device = device
         self.queue = queue
         super.init()
@@ -304,7 +310,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         uniforms.invViewProj = (uniforms.proj * uniforms.view).inverse
         uniforms.cameraPos = SIMD4<Float>(frame.eye.0, frame.eye.1, frame.eye.2, 0)
-        uniforms.toneParams = SIMD4<Float>(settings.exposure + frame.exposure, 0, 0, 0)
+        uniforms.toneParams = SIMD4<Float>(settings.exposure + frame.exposure, settings.albedo ? 1 : 0, 0, 0)
         uniforms.envParams = SIMD4<Float>(0, 1, 0, 0)
         uniforms.misc = SIMD4<Float>(Float(activeLights(scene).count),
                                      scene.envTexture != nil ? 1 : 0, 0, 0)
@@ -582,6 +588,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
             encoder.setFragmentBuffer(scene.udimLut, offset: 0, index: 5)
             encoder.setFragmentBuffer(scene.ptexRects, offset: 0, index: 6)
+            encoder.setFragmentBuffer(material.graphBuffer ?? emptyGraph, offset: 0, index: 7)
+            for (slot, texture) in material.graphTextures.enumerated() {
+                encoder.setFragmentTexture(texture ?? scene.dummyTexture, index: 16 + slot)
+            }
             encoder.setFragmentTexture(shadowMap, index: 7)
             encoder.setFragmentTexture(scene.envTexture ?? scene.dummyTexture, index: 8)
         }
@@ -790,7 +800,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         pass.colorAttachments[0].resolveTexture = sampleCount > 1 ? resolve : nil
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].storeAction = sampleCount > 1 ? .multisampleResolve : .store
-        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0.08, green: 0.085, blue: 0.095, alpha: 1)
+        pass.colorAttachments[0].clearColor = settings.backgroundColor
+            ? MTLClearColor(red: 0.08, green: 0.085, blue: 0.095, alpha: 1)
+            : MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         pass.depthAttachment.texture = depth
         pass.depthAttachment.loadAction = .clear
         pass.depthAttachment.storeAction = .dontCare
@@ -801,6 +813,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     descriptor: pass, width: width, height: height)
         commandBuffer.commit()
         commandBuffer.waitUntilCompleted()
+        guard commandBuffer.status == .completed else { return nil }
 
         let rowBytes = width * 4
         var bytes = [UInt8](repeating: 0, count: rowBytes * height)

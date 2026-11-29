@@ -148,6 +148,63 @@ inline void GenerateCubeMesh(
 }
 
 ///
+// Closed latitude-longitude mesh with a single vertex at each pole,
+// matching the ring layout used by the OpenUSD Sphere adapter.
+inline void GenerateOpenUsdSphereMesh(
+    double radius, std::vector<value::float3> &points,
+    std::vector<int> &counts, std::vector<int> &indices,
+    std::vector<value::float3> &normals, std::vector<value::float2> &uvs) {
+  constexpr int radial = 10;
+  constexpr int axial = 10;
+  points.clear();
+  counts.clear();
+  indices.clear();
+  normals.clear();
+  uvs.clear();
+  std::vector<value::float3> directions{{0, 0, -1}};
+  for (int j = 1; j < axial; ++j) {
+    const double latitude = kPI * (double(j) / axial - 0.5);
+    for (int i = 0; i < radial; ++i) {
+      const double longitude = 2 * kPI * double(i) / radial;
+      directions.push_back({float(std::cos(latitude) * std::cos(longitude)),
+                            float(std::cos(latitude) * std::sin(longitude)),
+                            float(std::sin(latitude))});
+    }
+  }
+  const int top = int(directions.size());
+  directions.push_back({0, 0, 1});
+  for (const auto &n : directions)
+    points.push_back({float(radius * double(n[0])), float(radius * double(n[1])),
+                      float(radius * double(n[2]))});
+  auto corner = [&](int index, float u, float v) {
+    indices.push_back(index);
+    normals.push_back(directions[size_t(index)]);
+    uvs.push_back({u, v});
+  };
+  for (int i = 0; i < radial; ++i) {
+    const int next = (i + 1) % radial;
+    const float u0 = float(i) / radial;
+    const float u1 = float(i + 1) / radial;
+    counts.push_back(3);
+    corner(0, (u0 + u1) * 0.5f, 0);
+    corner(1 + next, u1, 1.0f / axial);
+    corner(1 + i, u0, 1.0f / axial);
+    for (int j = 1; j < axial - 1; ++j) {
+      const int lower = 1 + (j - 1) * radial;
+      const int upper = lower + radial;
+      counts.push_back(4);
+      corner(lower + i, u0, float(j) / axial);
+      corner(lower + next, u1, float(j) / axial);
+      corner(upper + next, u1, float(j + 1) / axial);
+      corner(upper + i, u0, float(j + 1) / axial);
+    }
+    counts.push_back(3);
+    corner(top - radial + i, u0, float(axial - 1) / axial);
+    corner(top - radial + next, u1, float(axial - 1) / axial);
+    corner(top, (u0 + u1) * 0.5f, 1);
+  }
+}
+
 /// Generate UV sphere mesh geometry (latitude/longitude grid)
 ///
 /// @param[in] radius Sphere radius
@@ -540,8 +597,8 @@ inline void GenerateConeMesh(
     float nx = std::cos(angle);
     float nz = std::sin(angle);
     float slope = r / h;
-    float len = std::sqrt(nx * nx + 1.0f + nz * nz);
-    normals.push_back({nx / len, 1.0f / len * slope, nz / len});
+    float len = std::sqrt(1.0f + slope * slope);
+    normals.push_back({nx / len, slope / len, nz / len});
     uvs.push_back({u, 0.0f});
   }
 
@@ -579,6 +636,17 @@ inline void GenerateConeMesh(
 
   ExpandIndexedVertexDataToFaceVarying(faceVertexIndices, normals, &normals);
   ExpandIndexedVertexDataToFaceVarying(faceVertexIndices, uvs, &uvs);
+  // OpenUSD duplicates the apex point once per radial segment and gives each
+  // copy that segment's side normal. A shared apex index cannot store those
+  // face-varying normals, so set each triangle's apex corner after expansion.
+  const float slope = r / h;
+  const float normal_len = std::sqrt(1.0f + slope * slope);
+  for (int i = 0; i < rs; ++i) {
+    const float angle = float(i + 1) * 2.0f * float(kPI) / float(rs);
+    normals[size_t(i) * 3] = {
+        std::cos(angle) / normal_len, slope / normal_len,
+        std::sin(angle) / normal_len};
+  }
 }
 
 ///
@@ -601,14 +669,17 @@ inline void GenerateCapsuleMesh(
     std::vector<int> &faceVertexCounts,
     std::vector<int> &faceVertexIndices,
     std::vector<value::float3> &normals,
-    std::vector<value::float2> &uvs) {
+    std::vector<value::float2> &uvs,
+    int capAxialSegments = 0) {
 
   const float r = float(radius);
   const float heightf = float(height);
   const float halfCyl = heightf * 0.5f;
   const int rs = std::max(radialSegments, 3);
   const int hs = std::max(heightSegments, 1);
-  const int halfSegs = std::max(rs / 2, 2);
+  const int halfSegs = capAxialSegments > 0
+                           ? std::max(capAxialSegments, 2)
+                           : std::max(rs / 2, 2);
 
   points.clear();
   faceVertexCounts.clear();
@@ -671,17 +742,25 @@ inline void GenerateCapsuleMesh(
   }
 
   // Build quad faces for all sections
-  int totalRings = halfSegs + hs + halfSegs;
+  // Each hemisphere and the cylinder section keep a duplicate boundary ring
+  // so their normals/UV seams remain independent. Connect every adjacent pair.
+  int totalRings = 2 * halfSegs + hs + 2;
   for (int j = 0; j < totalRings; ++j) {
+    // The top hemisphere advances toward +Y, but the cylinder and bottom
+    // hemisphere advance toward -Y. The same corner order therefore gives
+    // those latter sections inward-facing quads. Normalize each section here
+    // so the converter's whole-mesh signed-volume check does not leave a
+    // partially inverted capsule.
+    const bool reverse_winding = j > halfSegs;
     for (int i = 0; i < rs; ++i) {
       int a = j * (rs + 1) + i;
       int b = a + rs + 1;
       int c = b + 1;
       int d = a + 1;
       faceVertexIndices.push_back(a);
-      faceVertexIndices.push_back(b);
+      faceVertexIndices.push_back(reverse_winding ? d : b);
       faceVertexIndices.push_back(c);
-      faceVertexIndices.push_back(d);
+      faceVertexIndices.push_back(reverse_winding ? b : d);
       faceVertexCounts.push_back(4);
     }
   }

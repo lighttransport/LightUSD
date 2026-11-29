@@ -66,7 +66,8 @@ export function buildSkeletonDataFromUSD(usdScene, options = {}) {
       const skelAbsPath = usdSkeleton.abs_path || usdSkeleton.primPath || null;
       logger.log(`USD Skeleton ${skelId}: ${skelAbsPath || '(no path)'}`, usdSkeleton);
 
-      const skeletonData = createThreeSkeletonFromUSD(usdSkeleton, { skelId });
+      const useAuthoredRestPose = !!options.useAuthoredRestPose && Array.isArray(usdSkeleton.joints) && usdSkeleton.joints.length > 0 && usdSkeleton.joints.every(j => j.bindMatrix?.length === 16 && j.restMatrix?.length === 16);
+      const skeletonData = createThreeSkeletonFromUSD(usdSkeleton, { skelId, useBindTransforms: !useAuthoredRestPose, logger });
       const skelBones = skeletonData.bones;
       const skelBoneMap = skeletonData.boneMap;
       const skelRootBone = skeletonData.rootBone;
@@ -76,6 +77,7 @@ export function buildSkeletonDataFromUSD(usdScene, options = {}) {
         skelId,
         bones: skelBones,
         boneInverses: skeletonData.boneInverses,
+        useAuthoredRestPose,
         rootBone: skelRootBone,
         skeletonAbsPath: skelAbsPath,
         boneMap: skelBoneMap

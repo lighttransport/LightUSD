@@ -374,6 +374,88 @@ is byte-identical for this deterministic scene. The 1% normalized-RMSE allowance
 covers minor driver/compiler variation without accepting a flattened or missing
 lobe.
 
+### GPU UsdLux area-light direction check
+
+The opt-in fixture rotates a UsdLux area light by 180 degrees and compares
+the receiver against an unlit control. Run it with hardware GPU access.
+
+```sh
+python3 tools/render_compare/test_rect_light_direction.py \
+  build_ninja/lusdview_lightrt_c_build/lusdrender --backend vkr
+python3 tools/render_compare/test_rect_light_direction.py \
+  build_ninja/lusdview --backend hip --viewer
+```
+
+Pass `--light DiskLight` to test the disk emitter.
+Pass `--check-roll` to test a narrow panel rotated about its normal.
+`--check-specular` checks scene-linear radiance from a glossy reflector under
+a wide panel and uses FFmpeg to read the EXR.
+`--light CylinderLight --check-roll` checks that the cylinder follows its
+local X axis. `--light SphereLight --check-point` compares two authored radii
+under the punctual-light hint with a finite sphere control.
+
+### GPU HDR DomeLight orientation
+
+The fixture reflects a latlong HDR dome from three cardinal directions and
+checks both the color of the authored longitude band and its linear radiance.
+It uses FFmpeg to decode the EXR.
+
+```sh
+python3 tools/render_compare/test_hdr_dome.py \
+  build_ninja/lusdview_lightrt_c_build/lusdrender --backend vkr
+python3 tools/render_compare/test_hdr_dome.py \
+  build_ninja/lusdview --viewer --backend hip
+```
+
+### GPU MaterialX image fallback and emission
+
+The fixture routes a MaterialX image through vector-to-color and channel
+extraction nodes to drive OpenPBR emission color and luminance. An unset
+image with no default must render black. An unset or unreadable image with
+an authored default must match the equivalent constant-emission control.
+The same fixture checks an asymmetric texture for correct row orientation.
+
+```sh
+python3 tools/render_compare/test_mtlx_emission_fallback.py \
+  build_ninja/lusdview_lightrt_c_build/lusdrender --backend vkr
+python3 tools/render_compare/test_mtlx_emission_fallback.py \
+  build_ninja/lusdview --backend hip --viewer
+```
+
+### OpenPBR white-furnace set (`tests/feat/openpbr-furnace`)
+
+`tool-lusdrender-openpbr-furnace` renders one shaded sphere under a uniform
+white latlong `DomeLight` with lusdrender CPU and Vulkan raster. A white
+Lambertian and a white rough metal must return 1.0 (energy conservation); the
+control cases also check that dome intensity scales linearly and that the dome
+never paints the camera background. It needs no OpenUSD install and skips with
+77 when the Vulkan raster is unavailable.
+
+The same scenes are captured through `usdrecord` (Storm) and `usdview` by
+`tool-render-compare-openpbr-furnace` (core tier, `dev` profile), and
+`tool-render-compare-openpbr-profile-parity` checks the same control/coat/
+textured scenes on both installed OpenUSD profiles. A second group repeats the
+material sweeps under a distant light, isolating the direct BRDF from the
+image-based path. The suite changes exactly one OpenPBR input per
+case, derives the foreground mask from the authored camera analytically, and
+writes `openpbr-furnace-report.{json,md}` plus a metric-only `baseline.json`. See `tests/feat/openpbr-furnace/README.md` for
+the matrix, known residuals and the viewer command. The shared batch takes
+`--test-set`, and the scenes author both `outputs:surface` and
+`outputs:mtlx:surface` plus `MaterialBindingAPI`: Storm resolves the MaterialX
+render context and will otherwise render the fallback material.
+
+The focused transmission suite measures Storm-opacity parity. The native
+transmission suite verifies energy,
+tint and ray direction. Run the two `run-batch.sh` profiles with
+`--suite transmission` and `--suite transmission-native`.
+[OpenPBR furnace commands](../tests/feat/openpbr-furnace/README.md#transmission-verification)
+
+`tool-lusdrender-openpbr-subsurface` checks CPU random-walk transport on ten
+paired specimens at two sample counts and seeds. It measures thickness
+contrast, RGB mean free path response, and lateral spread under a cast shadow.
+The companion capture set compares the CPU modes with Vulkan raster and Storm.
+[OpenPBR subsurface commands](../tests/feat/openpbr-furnace/README.md#subsurface-verification)
+
 The three GLVND variables route OpenGL only. `LUSDVIEW_VK_DEVICE=nvidia` is a
 test-harness variable that forwards `--vk-device nvidia`; direct viewer runs
 should use the command-line option. True headless Vulkan/CUDA/HIP tests do not
@@ -425,6 +507,9 @@ The Vulkan render smoke also requires meshes with custom scalar float/int and
 vector rest-position primvars to survive the public API buffer copy. Sizes are
 measured in scalar elements; using the chunk-container size discards geometry
 such as the composed public Teapot asset even though composition succeeds.
+`core_test_composition` also checks that a selected variant in a payload can
+supply a geometry reference to an option already declared by a stronger layer;
+the stronger option's metadata must remain intact.
 The CPU `lusdview_core_mesh_adapter_test` checks copied bounds, independently
 interpolated UV sets, indexed/custom primvars, proxies, and ownership after the
 temporary render record and stage are destroyed. Secondary-UV interpolation
@@ -730,6 +815,16 @@ returns skip code 77; shader or pixel failures fail. Run with GPU access when a
 sandbox hides Metal devices. See [Native Metal on macOS](lusdview.md#native-metal-on-macos)
 for configuration, CLI screenshots and current feature limits.
 
+## Renderer material captures
+
+The [renderer comparison MCP guide](../tools/render_compare/README.md) lists
+the supported native capture paths and how to compare their outputs. The
+`example-lusdquicklook-material-compare-*` checks require the selected backend
+to execute the typed MaterialX swizzle and verify the captured albedo.
+The macOS `*-metal-material-compare` checks cover `lusdview`, `lusdrender`,
+and `lmetalview` through the same MCP workflow. `ld3d12view-materialx-graph-warp` exercises the same graph through the
+offscreen D3D12 path with the debug layer when available.
+
 ## Regression Test Procedure
 
 Local edits can require composition even when a layer has no external arcs.
@@ -945,6 +1040,29 @@ Major source groups in `tests/unit/` (see `tests/unit/CMakeLists.txt` for the fu
 - Reader/writer coverage: `unit-usda-reader`, `unit-usdc-reader`, `unit-usdc-reconstruct`, `unit-usda-writer`, `unit-usda-roundtrip`, `unit-usdz-writer`, `unit-usdc-writer`, `unit-crate-writer`, `unit-usd-validation`
 - Tydra coverage: `unit-tydra`, `unit-tydra-renderscene`, `unit-tydra-shader`, `unit-materialx`
 - Subdivision: `feat-subdiv` (tinysubdiv feature test under tests/feat/subdiv)
+  For GPU raster subdivision, run `tools/lusdrender/check_gpu_subdivision.py`
+  with a built `lusdrender` and a closed Catmull–Clark test scene. It compares
+  CPU and Vulkan silhouettes and verifies that refinement changes the cage;
+  it requires a Vulkan device. Subdivided GPU meshes with Ptex are rejected
+  until Ptex subface coordinates are supported.
+  `tools/lusdrender/check_subdivision_normals.py` checks that CPU refinement
+  produces smooth normals by default while polygon meshes remain flat unless
+  smooth shading is requested.
+  `tools/lusdrender/check_subdivision_cracks.py` checks for isolated primary-ray
+  holes on the refined Catmull–Clark reference mesh with shadows disabled.
+  `tools/lusdrender/check_gpu_subdivision_materials.py` checks GPU material
+  subsets and primary and secondary face-varying texture coordinates, with
+  and without refinement, on Vulkan raster and ray query; it requires a
+  Vulkan ray-query device.
+  `tools/lusdrender/check_raster_background.py` checks that a linear `-bg`
+  color has the same sRGB PNG encoding on CPU and Vulkan raster.
+  `tools/lusdrender/check_weighted_alpha_asset.py` compares sorted and weighted
+  Vulkan transparency against CPU on the alpha sorting reference asset and
+  checks that scaled translucent texels are not promoted to opaque.
+  `tools/lusdrender/check_mixed_opacity.py` checks a texture containing both
+  fractional and fully opaque texels in sorted and weighted Vulkan raster.
+  `tools/lusdrender/check_gpu_sidedness.py` checks front and back visibility
+  for single- and double-sided meshes on CPU and Vulkan raster.
 - Physics / simulation: `unit-physics`, `unit-ik`, `unit-rb-collision`, `unit-rb-dynamics`
 - Security and utility coverage: `unit-security`, `unit-task-queue`, `unit-tiny-container`, `unit-tiny-hashmap`, `unit-handle-allocator`, `unit-ioutil`, `unit-pathutil`, `unit-pprint`
 - PXR compat API: `unit-pxr-compat-api` (conditionally compiled with `LIGHTUSD_WITH_PXR_COMPAT_API`)
@@ -2930,8 +3048,11 @@ interfaces have been removed.
 The independent WASM feature contracts are in
 [web regression documentation](../web/js/docs/regression.md#independent-next-feature-modules).
 Build and ship the complete `lightusd_core_distribution`, including geometry,
-raytrace, validator and EXR for each pointer width. `loadFeature(name)` is the
-feature loader; constructors and functions belong to its returned module.
+raytrace, validator, EXR and Tydra for each pointer width. `loadFeature(name)`
+is the feature loader; constructors and functions belong to its returned
+module. Tydra owns the render API; core resolves `RenderStream`,
+`FlattenSession`, `AssetStore` and `LayerDocument` from it and forwards C hooks
+to the module that owns the objects.
 
 ### Viewer, examples and tool consumers
 
@@ -3893,6 +4014,27 @@ analytic transfer function, not an SDK screenshot. The GPU variant runs the same
 contract through Vulkan; force `-gpuTriangleChunk 1` to test preservation of
 material IDs and UVs across chunks.
 
+`tool-lusdrender-texture-addressing` checks CPU wrap modes, transparent black
+borders, linear-light sRGB and wide-gamut filtering, mip interpolation, and
+UDIM sampling, including grayscale-plus-alpha channel mapping.
+For a GPU-backed rendered check, run
+`python3 tools/lusdrender/check_color_filtering.py build_ninja/lusdview_lightrt_c_build/lusdrender`;
+it compares a known black/white texture midpoint on CPU and Vulkan raster.
+`check_uvtexture_colorspace_tiles.py` accepts `--backend vkraster` to compare
+all 25 USD Preview Surface color-space asset tiles with their analytic target.
+It writes a temporary emission-only layer so lights do not affect the result.
+Raster color-converted textures currently use 8-bit sRGB storage, which clips
+values outside the display-linear [0, 1] range before sampling.
+`check_grayscale_texture.py` compares a grayscale-plus-alpha image against an
+equivalent RGBA image on CPU, Vulkan raster and Vulkan ray preview, including
+the `TextureFileFormatTests` asset. Its opaque control proves the generated
+cutout actually affects the image, and a rear surface verifies ray continuation
+through the cutout and respects the camera far plane; a presence-mode scene
+also checks fractional opacity. `--vkr-cpu-shade` checks CPU-shaded Vulkan ray
+preview, and `--gpu-chunk 1` forces continuation across one-triangle chunks.
+Ptex opacity in CPU-shaded continuation and chunked compute-only continuation
+are currently reported as unsupported.
+
 Material-channel validation uses `-diagnosticEmission`: unlit emission with
 standard display sRGB and no photographic tone map. This isolates the source
 channel from BRDF/light differences. CPU and flat Vulkan are calibrated;
@@ -3913,6 +4055,38 @@ allocation failures, crashes and validation errors remain failures. The shared
 classifier is tested by `tool-lusdrender-gpu-test-status`, including negative
 controls for out-of-memory and device-loss messages. Headless controller tests
 also run without Pillow; image decoding/comparison imports it on demand.
+
+`run-opacity-texture-alpha.sh` checks that a texture connected to opacity
+changes the foreground/background blend. It defaults to the CPU backend; pass
+`-vkRaster` as its second argument to check the shared Vulkan raster path:
+
+```sh
+bash tools/lusdrender/tests/run-opacity-texture-alpha.sh \
+  build_ninja/lusdview_lightrt_c_build/lusdrender -vkRaster
+```
+
+For the USD-WG roughness asset, this checks the camera-light highlight on the
+0.33 roughness row using Vulkan raster:
+
+```sh
+python3 tools/lusdrender/check_raster_roughness_asset.py \
+  build_ninja/lusdview_lightrt_c_build/lusdrender \
+  "$USD_ASSETS/test_assets/RoughnessTest/RoughnessTest.usdz" --vk-device 0
+```
+
+The tangent frame and distant-light scaling can be checked with:
+
+```sh
+python3 tools/lusdrender/check_raster_normal_handedness.py \
+  build_ninja/lusdview_lightrt_c_build/lusdrender --vk-device 0
+python3 tools/lusdrender/check_distant_solid_angle.py \
+  build_ninja/lusdview_lightrt_c_build/lusdrender \
+  "$USD_ASSETS/test_assets/NormalsTextureBiasAndScale/NormalsTextureBiasAndScale.usdz"
+python3 tools/lusdrender/check_normal_asset_parity.py \
+  build_ninja/lusdview_lightrt_c_build/lusdrender \
+  "$USD_ASSETS/test_assets/NormalsTextureBiasAndScale/NormalsTextureBiasAndScale.usdz" \
+  --vk-device 0
+```
 
 `tool-lusdrender-diagnostic-opacity-chunks-gpu` forces one triangle per Vulkan
 chunk and checks two-layer compositing against independent math. Continuation
@@ -6859,7 +7033,11 @@ The offline mixed-scene reference tests exercise visibility and emitted light
 with fixed geometry, moving splats, and a moving camera on CPU, Vulkan ray
 queries, and HIP. The Vulkan compute-BVH path also runs the pure and mixed
 viewer references with software traversal forced. Set `LIGHTUSD_BLENDER` to
-the Blender 5.3 executable to run the live comparisons. CUDA kernel
+the Blender 5.3 executable to run the live comparisons and regenerate missing
+pure-splat reference scenes, or set `LIGHTUSD_GSPLAT_REFERENCE_SCENES` to
+pre-generated `<case>/splats.usda` files. Two references are bundled; set
+`LIGHTUSD_ASSETS_ROOT` or `LIGHTUSD_GSPLAT_REFS` for the full 13-case set in
+the assets repository. CUDA kernel
 compilation runs independently of NVIDIA runtime qualification.
 
 `tool-lusdpreview-sharded-replay` compares cold exports from the default

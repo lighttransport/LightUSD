@@ -38,9 +38,12 @@ because the event loop treats a moving camera as work and would otherwise never
 go idle. Smoothing is forced off under `--screenshot` and by `--no-smoothing`,
 so headless output can never depend on how many frames happened to elapse.
 
-`LIGHTUSD_BUILD_QUICKLOOK` is independent of `LIGHTUSD_BUILD_GUI_VIEWER`: this
-target shares no code with lusdview and pulls in no window-system or GPU
-dependency.
+A Quick Look-only build provides CPU ray tracing, runtime-loaded OpenGL, and
+native Metal rasterization on macOS without the lusdview windowing stack.
+These renderers use the shared MaterialX and OpenPBR module.
+On macOS, `--backend auto` prefers Metal and falls back to CPU.
+Use `--backend metal` for explicit GPU captures and `--backend cpu` for
+reference captures. OpenGL is deprecated on macOS.
 
 **One caveat to that independence.** `LIGHTUSD_BUILD_QUICKLOOK=ON` force-sets
 `LIGHTUSD_WITH_TEXTOOLS=OFF` (top-level `CMakeLists.txt`) to keep this target
@@ -50,6 +53,12 @@ quicklook silently costs *lusdview* its dome lighting, and
 `-DLIGHTUSD_BUILD_QUICKLOOK_WITH_TEXTOOLS=ON`. Note that the `FORCE` writes the
 cache, so an existing build directory also needs `-DLIGHTUSD_WITH_TEXTOOLS=ON`
 to clear the stale value.
+
+Vulkan raster is available with `--backend vk` on Linux and Windows when
+the build also enables `LIGHTUSD_BUILD_GUI_VIEWER` and Vulkan in `lusdview`.
+Quick Look shares that viewer's offscreen raster pass. The
+[renderer comparison MCP server](../../tools/render_compare/README.md)
+captures the viewport directly and can inspect the selected material.
 
 ## What it is built on
 
@@ -86,7 +95,7 @@ asserts it.
 
 ## Renderers
 
-**CPU ray tracer** (default, always available). One BLAS per mesh plus a TLAS
+**CPU ray tracer** (always available). One BLAS per mesh plus a TLAS
 with identity transforms — positions are baked to world space by the loader, so
 the TLAS exists to key a hit back to its mesh, and geometry arriving during a
 progressive load only costs a TLAS rebuild. Progression is an eighth-resolution
@@ -96,7 +105,12 @@ Shading is direct lighting only: Lambert + GGX from `UsdPreviewSurface` /
 OpenPBR, shadow rays, and a camera-locked three-point rig when the stage
 authors no lights (which is most asset files).
 
-**GL raster** (optional, `--backend gl`, or `auto` when the budget allows).
+**Metal raster** (`--backend metal` on macOS). Quick Look submits the same
+offscreen pass used by `lusdview` and reads back the viewport for lightui.
+The Metal shader uses the shared material graph evaluator.
+
+**GL raster** (optional, `--backend gl`, or `auto` on Linux and Windows when
+the budget allows).
 Deliberately **offscreen**: lightui has no GL window path and exposes no native
 handle, so instead of patching the vendored UI, this creates a headless context
 (EGL surfaceless / WGL / CGL, all `dlopen`ed at runtime), renders into an FBO and

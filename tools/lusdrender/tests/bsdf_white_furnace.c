@@ -331,6 +331,85 @@ int main(void) {
   lambert.sheen_roughness = 0.5f;
   lambert.normal = v3_make(0.0f, 0.0f, 1.0f);
   lambert.opacity = 1.0f;
+  // Matrix-aligned oracle cases: tests/feat/openpbr-furnace sweeps the same
+  // OpenPBR inputs one at a time. Check the analytic energy bounds and the
+  // OpenPBR coat-darkening direction so an image regression can be attributed
+  // to the renderer rather than to a changed graph expectation.
+  {
+    const float specular_iors[] = {1.0f, 1.3f, 1.5f, 2.0f};
+    for (size_t i = 0; i < sizeof(specular_iors) / sizeof(specular_iors[0]);
+         ++i) {
+      OpenPBRParams p;
+      memset(&p, 0, sizeof(p));
+      p.base_weight = 1.0f;
+      p.base_color = v3_splat(0.8f);
+      p.specular_weight = 1.0f;
+      p.specular_color = v3_splat(1.0f);
+      p.specular_roughness = 0.3f;
+      p.specular_ior = specular_iors[i];
+      p.transmission_color = v3_splat(1.0f);
+      p.subsurface_color = v3_splat(1.0f);
+      p.subsurface_radius = v3_splat(1.0f);
+      p.coat_color = v3_splat(1.0f);
+      p.coat_ior = 1.5f;
+      p.sheen_color = v3_splat(1.0f);
+      p.sheen_roughness = 0.5f;
+      p.normal = v3_make(0.0f, 0.0f, 1.0f);
+      p.opacity = 1.0f;
+      const v3 total = integrate(&p, 1.0f, 0);
+      const float energy[] = {total.x, total.y, total.z};
+      for (size_t c = 0; c < 3; ++c) {
+        if (!isfinite(energy[c]) || energy[c] < 0.0f ||
+            energy[c] > 1.0f + tolerance) {
+          fprintf(stderr,
+                  "FAIL: specular_ior=%.2f channel=%zu energy=%.6f\n",
+                  specular_iors[i], c, energy[c]);
+          return 1;
+        }
+      }
+      printf("PASS: specular_ior=%.2f furnace=(%.5f,%.5f,%.5f)\n",
+             specular_iors[i], total.x, total.y, total.z);
+    }
+  }
+  {
+    const float coat_iors[] = {1.2f, 1.5f, 2.0f};
+    float previous_diffuse = 2.0f;
+    for (size_t i = 0; i < sizeof(coat_iors) / sizeof(coat_iors[0]); ++i) {
+      OpenPBRParams p;
+      memset(&p, 0, sizeof(p));
+      p.base_weight = 1.0f;
+      p.base_color = v3_splat(0.8f);
+      p.specular_weight = 1.0f;
+      p.specular_color = v3_splat(1.0f);
+      p.specular_roughness = 0.3f;
+      p.specular_ior = 1.5f;
+      p.transmission_color = v3_splat(1.0f);
+      p.subsurface_color = v3_splat(1.0f);
+      p.subsurface_radius = v3_splat(1.0f);
+      p.coat_weight = 1.0f;
+      p.coat_color = v3_splat(1.0f);
+      p.coat_roughness = 0.1f;
+      p.coat_ior = coat_iors[i];
+      p.coat_darkening = 1.0f;
+      p.sheen_color = v3_splat(1.0f);
+      p.sheen_roughness = 0.5f;
+      p.normal = v3_make(0.0f, 0.0f, 1.0f);
+      p.opacity = 1.0f;
+      const v3 diffuse = integrate(&p, 1.0f, 1);
+      if (!isfinite(diffuse.x) || diffuse.x < 0.0f ||
+          diffuse.x > previous_diffuse + 1.0e-3f) {
+        fprintf(stderr,
+                "FAIL: coat_ior=%.2f substrate diffuse=%.6f is not monotonically "
+                "darkened (previous %.6f)\n",
+                coat_iors[i], diffuse.x, previous_diffuse);
+        return 1;
+      }
+      previous_diffuse = diffuse.x;
+      printf("PASS: coat_ior=%.2f substrate diffuse=%.5f\n", coat_iors[i],
+             diffuse.x);
+    }
+  }
+
   const v3 expected = lambert.base_color;
   const float lambert_views[] = {1.0f, 0.2f};
   for (size_t vi = 0;

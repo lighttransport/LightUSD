@@ -81,8 +81,16 @@ endif()
 set(LUSDVIEW_VULKAN_INCLUDE ${COMMON_DIR}/vulkan-headers/include)
 set(LUSDVIEW_VOLK_DIR ${COMMON_DIR}/volk)
 
+add_library(lightusd_vulkan_renderer OBJECT vk/vk_renderer.cc)
+target_compile_features(lightusd_vulkan_renderer PRIVATE cxx_std_17)
+target_compile_definitions(lightusd_vulkan_renderer PRIVATE
+    $<TARGET_PROPERTY:${EXAMPLE_TARGET},COMPILE_DEFINITIONS>)
+target_compile_options(lightusd_vulkan_renderer PRIVATE
+    $<TARGET_PROPERTY:${EXAMPLE_TARGET},COMPILE_OPTIONS>)
+target_include_directories(lightusd_vulkan_renderer PRIVATE
+    $<TARGET_PROPERTY:${EXAMPLE_TARGET},INCLUDE_DIRECTORIES>)
 target_sources(${EXAMPLE_TARGET} PRIVATE
-    vk/vk_renderer.cc
+    $<TARGET_OBJECTS:lightusd_vulkan_renderer>
     ${LUSDVIEW_VOLK_DIR}/volk.c
     ${COMMON_DIR}/imgui/imgui_impl_vulkan.cpp)
 target_compile_definitions(${EXAMPLE_TARGET} PRIVATE HAVE_VULKAN=1
@@ -94,6 +102,43 @@ target_include_directories(${EXAMPLE_TARGET} PRIVATE
     ${LUSDVIEW_SHADER_EMBED_DIR}
     ${LUSDVIEW_VULKAN_INCLUDE}
     ${LUSDVIEW_VOLK_DIR})
+
+# Quick Look can use the same windowless color pass and shader objects as
+# lusdview. Keep the preview-specific adapter separate from Vulkan scene upload.
+if(NOT APPLE AND ((LIGHTUSD_BUILD_QUICKLOOK AND LUSDQUICKLOOK_WITH_VULKAN)
+                  OR (TARGET lusdrender AND LUSDRENDER_WITH_VULKAN)))
+  add_library(lightusd_vulkan_preview STATIC
+      $<TARGET_OBJECTS:lightusd_vulkan_renderer>
+      ${LUSDVIEW_VOLK_DIR}/volk.c
+      ${COMMON_DIR}/imgui/imgui.cpp
+      ${COMMON_DIR}/imgui/imgui_draw.cpp
+      ${COMMON_DIR}/imgui/imgui_tables.cpp
+      ${COMMON_DIR}/imgui/imgui_widgets.cpp
+      ${COMMON_DIR}/imgui/imgui_impl_glfw.cpp
+      ${COMMON_DIR}/imgui/imgui_impl_vulkan.cpp
+      ${COMMON_DIR}/light3d/camera.cpp
+      ${CMAKE_CURRENT_SOURCE_DIR}/rt_lod.cc
+      ${CMAKE_CURRENT_SOURCE_DIR}/scene_optimize.cc)
+  target_compile_features(lightusd_vulkan_preview PRIVATE cxx_std_17)
+  target_compile_definitions(lightusd_vulkan_preview PRIVATE
+      VK_NO_PROTOTYPES IMGUI_IMPL_VULKAN_USE_VOLK)
+  target_include_directories(lightusd_vulkan_preview PUBLIC
+      ${LUSDVIEW_VULKAN_INCLUDE} ${LUSDVIEW_VOLK_DIR}
+      PRIVATE ${COMMON_DIR}/imgui ${PROJECT_SOURCE_DIR}/src)
+  target_link_libraries(lightusd_vulkan_preview PUBLIC
+      lightusd_gpu_rt_common PRIVATE glfw ${CMAKE_DL_LIBS})
+  if(LUSDVIEW_ENABLE_GL_THREAD)
+    target_compile_definitions(lightusd_vulkan_preview INTERFACE LUSDVIEW_ENABLE_GL_THREAD=1)
+  endif()
+  if(TARGET lusdrender AND LUSDRENDER_WITH_VULKAN)
+    if(NOT TARGET lightusd_metal_preview)
+      target_sources(lusdrender PRIVATE
+          ${PROJECT_SOURCE_DIR}/tools/lusdrender/lusdr_raster.cc)
+    endif()
+    target_compile_definitions(lusdrender PRIVATE HAVE_SHARED_VK_RASTER=1)
+    target_link_libraries(lusdrender lightusd_vulkan_preview)
+  endif()
+endif()
 
 # Optional GPU texture preprocessing.  This reuses the headless processor used
 # by tools/lusdview-texture-bench, but its Vulkan commands use a local volk

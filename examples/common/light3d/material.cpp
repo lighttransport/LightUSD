@@ -712,9 +712,9 @@ void evalMaterialXGraph(vec2 uv) {
             int ia = int(uGraphNode0[i].y + (uGraphNode0[i].y < 0.0 ? -0.5 : 0.5));
             int ib = int(uGraphNode0[i].z + (uGraphNode0[i].z < 0.0 ? -0.5 : 0.5));
             int ic = int(uGraphNode0[i].w + (uGraphNode0[i].w < 0.0 ? -0.5 : 0.5));
-            vec4 a = ia >= 0 && ia < uGraphNodeCount ? values[ia] : uGraphNode1[i];
-            vec4 b = ib >= 0 && ib < uGraphNodeCount ? values[ib] : uGraphNode2[i];
-            vec4 c = ic >= 0 && ic < uGraphNodeCount ? values[ic] : uGraphNode3[i];
+            vec4 a = ia >= 0 && ia < i ? values[ia] : uGraphNode1[i];
+            vec4 b = ib >= 0 && ib < i ? values[ib] : uGraphNode2[i];
+            vec4 c = ic >= 0 && ic < i ? values[ic] : uGraphNode3[i];
             vec4 value = a;
             if (op == 0) values[i] = a;
             else if (op == 1 || op == 2) {
@@ -794,6 +794,19 @@ void evalMaterialXGraph(vec2 uv) {
                 values[i] = vec4(vec2(t.x * cos(a2) - t.y * sin(a2),
                                       t.x * sin(a2) + t.y * cos(a2)), a.zw);
             }
+            else if (op == 44) values[i] = vec4(a.x, b.x, c.x, 1.0);
+            else if (op == 45) values[i] = vec4(a[clamp(int(round(b.x)), 0, 3)]);
+            else if (op == 53) {
+                for (int lane = 0; lane < 4; ++lane) {
+                    int source = clamp(int(round(b[lane])), 0, 5);
+                    value[lane] = source < 4 ? a[source] : (source == 5 ? 1.0 : 0.0);
+                }
+                values[i] = value;
+            }
+            else if (op == 59 || op == 60) {
+                vec2 st = ic >= 0 ? c.xy : uv;
+                values[i] = mix(a, b, clamp(op == 59 ? st.x : st.y, 0.0, 1.0));
+            }
             else values[i] = value;
     }
     for (int route = 0; route < 49; ++route) {
@@ -861,8 +874,8 @@ float distributionAnisotropicGGX(float NoH, float ToH, float BoH,
                             0.05));
     float ax = max(a / aspect, 0.002);
     float ay = max(a * aspect, 0.002);
-    float q = (ToH * ToH) / ax + (BoH * BoH) / ay + NoH * NoH;
-    return 1.0 / max(kPi * sqrt(ax * ay) * q * q, 1e-6);
+    float q = (ToH * ToH) / (ax * ax) + (BoH * BoH) / (ay * ay) + NoH * NoH;
+    return 1.0 / max(kPi * ax * ay * q * q, 1e-6);
 }
 
 float geometrySchlickGGX(float NoX, float roughness) {
@@ -1187,7 +1200,8 @@ void main() {
             t = cross(ref, N);
         }
         t = normalize(t - N * dot(N, t));
-        vec3 b = normalize(cross(N, t)) * (r < 0.0 ? -1.0 : 1.0);
+        vec3 b = normalize(cross(N, t));
+        if (abs(r) > 1e-8 && dot(b, (dp2 * du1.x - dp1 * du2.x) / r) < 0.0) b = -b;
         N = normalize(mat3(t, b, N) * tangentNormal);
     }
     if (hasGraphRoute(5)) N = normalize(graphNormal.xyz * 2.0 - 1.0);
@@ -1214,7 +1228,8 @@ void main() {
             t = cross(ref, N);
         }
         t = normalize(t - N * dot(N, t));
-        vec3 b = normalize(cross(N, t)) * (rr < 0.0 ? -1.0 : 1.0);
+        vec3 b = normalize(cross(N, t));
+        if (abs(rr) > 1e-8 && dot(b, (dp2 * du1.x - dp1 * du2.x) / rr) < 0.0) b = -b;
         coatN = normalize(mat3(t, b, N) * tn);
     }
     if (hasGraphRoute(3)) opacity = clamp(uAlpha * graphOpacity.x * displayOpacity, 0.0, 1.0);
@@ -1934,8 +1949,10 @@ void main() {
         else tangent = cross(abs(N.z) < 0.9 ? vec3(0.0, 0.0, 1.0)
                                             : vec3(0.0, 1.0, 0.0), N);
         tangent = normalize(tangent - N * dot(N, tangent));
-        vec3 bitangent = normalize(cross(N, tangent)) *
-                         (determinant < 0.0 ? -1.0 : 1.0);
+        vec3 bitangent = normalize(cross(N, tangent));
+        if (abs(determinant) > 1e-8 &&
+            dot(bitangent, (dp2 * du1.x - dp1 * du2.x) / determinant) < 0.0)
+            bitangent = -bitangent;
         N = normalize(mat3(tangent, bitangent, N) * normalize(mapped));
     }
     if (uHasMetallicTex) {
@@ -2009,8 +2026,10 @@ void main() {
         else tangent = cross(abs(N.z) < 0.9 ? vec3(0.0, 0.0, 1.0)
                                             : vec3(0.0, 1.0, 0.0), N);
         tangent = normalize(tangent - N * dot(N, tangent));
-        vec3 bitangent = normalize(cross(N, tangent)) *
-                         (determinant < 0.0 ? -1.0 : 1.0);
+        vec3 bitangent = normalize(cross(N, tangent));
+        if (abs(determinant) > 1e-8 &&
+            dot(bitangent, (dp2 * du1.x - dp1 * du2.x) / determinant) < 0.0)
+            bitangent = -bitangent;
         coatN = normalize(mat3(tangent, bitangent, N) * normalize(mapped));
     }
     if (uRenderMode == 2) { fragColor = vec4(N * 0.5 + 0.5, 1.0); return; }

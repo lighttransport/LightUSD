@@ -369,6 +369,7 @@ export class StreamingUSDRenderer {
     if (!usd) throw new Error('renderComposedNative: no native instance.');
     this._disposeScene();
     this.usd = usd;
+    this._renderHeap = usd.__lightusdModule || this.native;
     this._inputSize = opts.inputBytes || 0;
     // Map<imageId, Uint8Array> of HTTP-fetched encoded bytes for textures the
     // WASM side could not resolve (buffer_id == -1). Consumed by _uploadImage.
@@ -390,6 +391,7 @@ export class StreamingUSDRenderer {
   // to the GPU, then reset() the WASM scene. Fills `mem` and returns
   // { meshes, textures, materials, memory }.
   async _uploadRenderScene(mem, snap) {
+    this._renderHeap = this.usd.__lightusdModule || this.native;
     const numMeshes = this.usd.numMeshes();
     const numMaterials = this.usd.numMaterials();
     const numImages = this.usd.numImages();
@@ -466,6 +468,7 @@ export class StreamingUSDRenderer {
     snap('baseline');
 
     const rs = new this.native.RenderStream();
+    this._renderHeap = rs.__lightusdModule || this.native;
     let r;
     try {
       if(texEntries.size) {
@@ -584,7 +587,7 @@ export class StreamingUSDRenderer {
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
     this._uploadAttrib(0, m.points, 3);
-    this._growBBox(heapView(this.native, m.points),m.worldMatrix);
+    this._growBBox(heapView(this._renderHeap, m.points),m.worldMatrix);
     if (m.normals && m.normals.length) this._uploadAttrib(1, m.normals, 3);
     else { gl.disableVertexAttribArray(1); gl.vertexAttrib3f(1, 0, 1, 0); }
     if (m.uv0 && m.uv0.length) this._uploadAttrib(2, m.uv0, 2);
@@ -594,7 +597,7 @@ export class StreamingUSDRenderer {
     if (m.indices && m.indices.length) {
       const ib = this._createBuffer();
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, heapView(this.native, m.indices), gl.STATIC_DRAW);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, heapView(this._renderHeap, m.indices), gl.STATIC_DRAW);
       count = m.indices.length; mode = 'elements';
     } else {
       count = m.points.length / 3;
@@ -820,7 +823,7 @@ export class StreamingUSDRenderer {
 
     // Positions (attrib 0). Accumulate the scene bbox while the view is live.
     this._uploadAttrib(0, m.points, 3);
-    this._growBBox(heapView(this.native, m.points),m.worldMatrix);
+    this._growBBox(heapView(this._renderHeap, m.points),m.worldMatrix);
 
     // Normals (attrib 1) — from the mesh, or computed if absent.
     if (m.normals && m.normals.length) {
@@ -846,9 +849,9 @@ export class StreamingUSDRenderer {
     // Indices — triangulate if the mesh is not already triangle-only.
     let count, indexType = gl.UNSIGNED_INT, mode = 'elements';
     if (m.indices && m.indices.length) {
-      let idx = heapView(this.native, m.indices); // u32 view
+      let idx = heapView(this._renderHeap, m.indices); // u32 view
       if (!m.triangulated && m.faceVertexCounts && m.faceVertexCounts.length) {
-        idx = this._triangulate(idx, heapView(this.native, m.faceVertexCounts));
+        idx = this._triangulate(idx, heapView(this._renderHeap, m.faceVertexCounts));
       }
       const ib = this._createBuffer();
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
@@ -873,7 +876,7 @@ export class StreamingUSDRenderer {
 
   _uploadAttrib(location, desc, comps) {
     const gl = this.gl;
-    const view = heapView(this.native, desc);
+    const view = heapView(this._renderHeap, desc);
     const b = this._createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, b);
     gl.bufferData(gl.ARRAY_BUFFER, view, gl.STATIC_DRAW); // GL copies into GPU now
@@ -908,12 +911,12 @@ export class StreamingUSDRenderer {
   }
 
   _computeNormals(m) {
-    const pos = heapView(this.native, m.points);
+    const pos = heapView(this._renderHeap, m.points);
     const nv = pos.length / 3;
     const out = new Float32Array(pos.length);
-    let idx = m.indices && m.indices.length ? heapView(this.native, m.indices) : null;
+    let idx = m.indices && m.indices.length ? heapView(this._renderHeap, m.indices) : null;
     if (idx && !m.triangulated && m.faceVertexCounts && m.faceVertexCounts.length) {
-      idx = this._triangulate(idx, heapView(this.native, m.faceVertexCounts));
+      idx = this._triangulate(idx, heapView(this._renderHeap, m.faceVertexCounts));
     }
     const tri = idx || (() => { const a = new Uint32Array(nv); for (let i = 0; i < nv; i++) a[i] = i; return a; })();
     for (let t = 0; t < tri.length; t += 3) {

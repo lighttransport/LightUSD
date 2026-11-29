@@ -2062,6 +2062,42 @@ void ReadPublicShaderColor(const lightusd_stage* stage,
   std::copy_n(color, 3, out);
 }
 
+bool ReadPreviewDisplayColorFallback(const lightusd_stage* stage,
+                                     const std::string& materialPath,
+                                     float fallback[3]) {
+  const auto shaderSource = [&](std::string path, std::string port) {
+    for (int depth = 0; depth < 16; ++depth) {
+      const lightusd_prim prim = lightusd_stage_prim_at_path(stage, path.c_str());
+      if (!lightusd_prim_is_valid(prim)) break;
+      if (depth > 0 && PublicString(lightusd_prim_type_name(prim)) == "Shader")
+        return path;
+      const std::string source =
+          PublicString(lightusd_attr_connection(prim, port.c_str(), 0));
+      const size_t dot = source.rfind('.');
+      if (dot == std::string::npos) break;
+      path = source.substr(0, dot);
+      port = source.substr(dot + 1);
+    }
+    return std::string{};
+  };
+  const std::string surface = shaderSource(materialPath, "outputs:surface");
+  if (surface.empty()) return false;
+  const std::string reader = shaderSource(surface, "inputs:diffuseColor");
+  if (reader.empty()) return false;
+  const auto portEquals = [&](const char* name, const char* expected) {
+    lightusd::api::Value value;
+    lightusd_sv str{};
+    return PublicShaderPortValue(stage, reader, name, &value) &&
+           lightusd::api::ValueString(value, &str) == LIGHTUSD_OK &&
+           PublicString(str) == expected;
+  };
+  if (!portEquals("info:id", "UsdPrimvarReader_float3") ||
+      !portEquals("inputs:varname", "displayColor")) return false;
+  std::fill_n(fallback, 3, 0.0f);
+  ReadPublicShaderColor(stage, reader, "inputs:fallback", fallback);
+  return true;
+}
+
 
 std::vector<std::string> ReadPublicTokens(lightusd_prim prim, const char* name,
                                          double time) {
@@ -3707,15 +3743,17 @@ void TonemapHDRToRGBA8(const std::vector<float>& rgb, uint32_t width,
 // Decode an asset into an RGBA8 light3d::Image through the shared decoder.
 bool DecodeCoreImage(CoreTexCache& tc, const std::string& asset,
                      bool srgb, light3d::Image* out,
-                     std::vector<float>* hdrRGB = nullptr) {
+                     std::vector<float>* hdrRGB = nullptr,
+                     bool* inferredSrgb = nullptr) {
   if (!tc.decoder || asset.empty()) return false;
   tydn::DecodedImage img;
-  if (!tc.decoder->Decode(asset, srgb, &img)) return false;
+  if (!tc.decoder->Decode(asset, srgb, &img, inferredSrgb != nullptr)) return false;
   if (img.hdr) {
     if (hdrRGB) *hdrRGB = img.float_pixels;
     TonemapHDRToRGBA8(img.float_pixels, img.width, img.height, out);
     return !out->data.empty();
   }
+  if (inferredSrgb) *inferredSrgb = img.srgb;
   out->width = static_cast<int>(img.width);
   out->height = static_cast<int>(img.height);
   out->channels = 4;
@@ -3739,7 +3777,8 @@ bool DecodeDeferredDrawTextureImpl(const DrawTextureCPU& placeholder,
   options.budget_bytes = budgetBytes;
   tydn::TextureDecoder decoder(options);
   tydn::DecodedImage image;
-  if (!decoder.Decode(placeholder.assetIdentifier, placeholder.srgb, &image))
+  if (!decoder.Decode(placeholder.assetIdentifier, placeholder.srgb, &image,
+                      placeholder.inferSrgb))
     return false;
 
   *decoded = placeholder;
@@ -3752,6 +3791,7 @@ bool DecodeDeferredDrawTextureImpl(const DrawTextureCPU& placeholder,
     TonemapHDRToRGBA8(decoded->hdrRGB, image.width, image.height,
                       &decoded->image);
   } else {
+    if (placeholder.inferSrgb) decoded->srgb = image.srgb;
     decoded->image.data = std::move(image.pixels);
     decoded->hdrRGB.clear();
     decoded->isHDR = false;
@@ -3961,7 +4001,8 @@ int LoadCoreTexture(CoreTexCache& tc, DrawScene* draw,
     }
   }
   if (asset.empty()) return -1;
-  const std::string key = asset + (srgb ? "|s" : "|l") + "|" +
+  const bool inferSrgb = rt.source_color_space.empty() || rt.source_color_space == "auto";
+  const std::string key = asset + (inferSrgb ? "|auto" : "") + (srgb ? "|s" : "|l") + "|" +
       std::to_string(static_cast<int>(rt.wrap_s)) + "," +
       std::to_string(static_cast<int>(rt.wrap_t));
   auto it = tc.byKey.find(key);
@@ -3980,6 +4021,7 @@ int LoadCoreTexture(CoreTexCache& tc, DrawScene* draw,
             ? asset
             : lightusd::io::JoinPath(tc.decoder->options().base_dir, asset);
     dt.srgb = srgb;
+    dt.inferSrgb = inferSrgb;
     dt.wrapS = CoreWrapToDraw(rt.wrap_s);
     dt.wrapT = CoreWrapToDraw(rt.wrap_t);
     dt.deferredDecode = true;
@@ -4115,7 +4157,8 @@ int LoadCoreTexture(CoreTexCache& tc, DrawScene* draw,
     }
   }
 #endif
-  if (!built && !DecodeCoreImage(tc, asset, srgb, &dt.image, &dt.hdrRGB)) {
+  if (!built && !DecodeCoreImage(tc, asset, srgb, &dt.image, &dt.hdrRGB,
+                                inferSrgb ? &srgb : nullptr)) {
     tc.byKey[key] = -1;  // negative-cache the miss
     if (tc.progress) tc.progress->texturesDone.fetch_add(1);
     return -1;
@@ -4763,6 +4806,8 @@ int BuildCoreMaterial(const lightusd_stage* stageHandle,
     const tydn::PreviewSurfaceShader& s = *rm.preview_surface;
     dm.hasUsdPreviewSurface = true;
     setRGB(dm.baseColor, s.diffuse_color.value, 1.0f);
+    dm.previewDiffuseReadsDisplayColor =
+        ReadPreviewDisplayColorFallback(stageHandle, materialPath, dm.baseColor);
     dm.metallic = s.metallic.value.x;
     dm.roughness = s.roughness.value.x;
     setRGB(dm.emissive, s.emissive_color.value, 1.0f);
@@ -4915,13 +4960,33 @@ int BuildCoreMaterial(const lightusd_stage* stageHandle,
                        : tydn::RenderMaterial::ShaderType::OpenPBR;
   lightusd::tydra::RealtimePbrMaterial pbr;
   if (tydn::BuildRealtimePbrMaterial(rm, &pbr)) {
+    if (usePreview && dm.alphaMode == static_cast<int>(AlphaMode::Blend)) {
+      const std::string shaderPath = PublicMaterialShaderPath(
+          stageHandle, materialPath, LIGHTUSD_MATERIAL_SHADER_SURFACE);
+      lightusd::api::Value shaderId;
+      lightusd_sv id{};
+      if (PublicShaderPortValue(stageHandle, shaderPath, "info:id", &shaderId) &&
+          lightusd::api::ValueString(shaderId, &id) == LIGHTUSD_OK &&
+          PublicString(id) == "UsdPreviewSurface") {
+        lightusd::api::Value modeValue;
+        lightusd_sv mode{};
+        const bool presence =
+            PublicShaderPortValue(stageHandle, shaderPath, "inputs:opacityMode",
+                                  &modeValue) &&
+            lightusd::api::ValueString(modeValue, &mode) == LIGHTUSD_OK &&
+            PublicString(mode) == "presence";
+        pbr.opacityTransparent = !presence;
+      }
+    }
     // BuildRealtimePbrMaterial preserves authored constants from the typed
     // core material. Once a live texture slot is resolved those constants
     // are multiplicative fallbacks, so make them neutral before publishing the
     // canonical RT block. Without this, Vulkan ray query/CUDA use e.g.
     // metallic=0 or emission=(0,0,0) from the USD fallback and erase the
     // sampled texture even though raster uses the correct DrawMaterialCPU lane.
-    if (dm.baseColorTex >= 0) {
+    if (dm.previewDiffuseReadsDisplayColor) {
+      std::copy_n(dm.baseColor, 3, pbr.baseColor);
+    } else if (dm.baseColorTex >= 0) {
       pbr.baseColor[0] = pbr.baseColor[1] = pbr.baseColor[2] = 1.0f;
     }
     if (dm.metallicTex >= 0) pbr.metalness = 1.0f;
@@ -6065,7 +6130,11 @@ void BuildCoreLights(const lightusd_stage* stage_handle,
       case LIGHTUSD_RENDER_LIGHT_DISK: dst->radius = src.shape[0]; break;
       case LIGHTUSD_RENDER_LIGHT_SPHERE: dst->radius = src.shape[0]; break;
       case LIGHTUSD_RENDER_LIGHT_SPOT:
-        dst->shapingConeAngle = src.shape[0] * 57.2957795131f; break;
+        dst->shapingConeAngle = src.shape[0] * 57.2957795131f;
+        dst->radius = src.shape[1];
+        if (dst->radius <= 0.0f) dst->type = DrawLightCPU::Type::Point;
+        break;
+      case LIGHTUSD_RENDER_LIGHT_POINT: dst->radius = 0.0f; break;
       case LIGHTUSD_RENDER_LIGHT_CYLINDER:
         dst->radius = src.shape[0];
         dst->length = src.shape[1]; break;
@@ -6367,7 +6436,7 @@ void BuildCoreLights(const lightusd_stage* stage_handle,
       if (isLight) {
         DrawLightCPU light;
         if (fillConverted(publicPrim, &light)) {
-          light.type = lt;
+          if (lt != DrawLightCPU::Type::Sphere) light.type = lt;
 
           double w16[16];
           const bool haveXf = lightusd_prim_world_transform(
@@ -8941,6 +9010,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   // existing material alpha without mutating a material other meshes share.
   std::map<std::pair<int, int>, int> matAlphaVariants;
   int displayColorFallbackMaterial = -1;
+  std::unordered_map<int, int> displayColorVariants;
   size_t varyingOpacityMeshes = 0;
   // Back-purpose bindings are usually authored on an ancestor. Cache the
   // inherited result per parent path so sibling meshes do not each walk the
@@ -8988,6 +9058,23 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     displayColorFallbackMaterial = static_cast<int>(draw->materials.size());
     draw->materials.push_back(std::move(pass));
     return displayColorFallbackMaterial;
+  };
+  auto materialWithDisplayColor = [&](int base) {
+    if (base < 0 || static_cast<size_t>(base) >= draw->materials.size() ||
+        !draw->materials[static_cast<size_t>(base)].previewDiffuseReadsDisplayColor)
+      return base;
+    auto cached = displayColorVariants.find(base);
+    if (cached != displayColorVariants.end()) return cached->second;
+    DrawMaterialCPU variant = draw->materials[static_cast<size_t>(base)];
+    // The raster and RT draw streams already carry displayColor as a vertex
+    // multiplier. Neutralize only the material whose diffuse port reads it.
+    variant.previewDiffuseReadsDisplayColor = false;
+    std::fill_n(variant.baseColor, 3, 1.0f);
+    std::fill_n(variant.lightRtOpenPBR.baseColor, 3, 1.0f);
+    const int id = static_cast<int>(draw->materials.size());
+    draw->materials.push_back(std::move(variant));
+    displayColorVariants.emplace(base, id);
+    return id;
   };
   auto materialWithAlpha = [&](int base, float alpha) -> int {
     if (base < 0 || static_cast<size_t>(base) >= draw->materials.size()) return base;
@@ -10295,8 +10382,10 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     // With no bound material, displayColor is the authored surface-color
     // fallback. Use a white material multiplier only for those meshes; changing
     // the shared gray default would also brighten every uncolored/unbound mesh.
-    if (wholeMat == 0 && !loc.vertexColors.empty()) {
-      wholeMat = displayColorMaterial();
+    if (!loc.vertexColors.empty()) {
+      wholeMat = wholeMat == 0 ? displayColorMaterial()
+                               : materialWithDisplayColor(wholeMat);
+      wholeBackMat = materialWithDisplayColor(wholeBackMat);
     }
 
     // USD `primvars:displayOpacity`. When it does not actually vary, fold it
@@ -10391,6 +10480,12 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
       buildTriMaterials(meshPath, m, loc.indices.size() / 3, loc.sourceFaceId,
                         {wholeMat, wholeBackMat}, &triMat);
     }
+    if (!loc.vertexColors.empty()) {
+      for (MaterialPair& mid : triMat) {
+        mid.first = materialWithDisplayColor(mid.first);
+        mid.second = materialWithDisplayColor(mid.second);
+      }
+    }
     if (!loc.vertexAlpha.empty()) {
       for (MaterialPair& mid : triMat) {
         mid.first = materialWithAlpha(mid.first, 1.0f);
@@ -10404,6 +10499,26 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
       needsPtex = needsPtex || MaterialUsesPtex(*draw, mid.first) ||
                   MaterialUsesPtex(*draw, mid.second);
     }
+    auto isBlendMaterial = [&](int materialId) {
+      return materialId >= 0 &&
+             static_cast<size_t>(materialId) < draw->materials.size() &&
+             draw->materials[static_cast<size_t>(materialId)].alphaMode ==
+                 static_cast<int>(AlphaMode::Blend);
+    };
+    bool needsBlendSortIsolation = isBlendMaterial(wholeMat) ||
+                                   isBlendMaterial(wholeBackMat);
+    for (const MaterialPair& mid : triMat) {
+      needsBlendSortIsolation = needsBlendSortIsolation ||
+                                isBlendMaterial(mid.first) ||
+                                isBlendMaterial(mid.second);
+    }
+    // Keep each translucent source prim in its own DrawMesh. The Vulkan
+    // sorted-alpha pass orders DrawMeshes by camera depth; batching two Blend
+    // prims with the same material collapses their depths and makes their
+    // submesh order depend on scene traversal instead.
+    const int sourceBatchIsolationId =
+        morphBatchId != 0 ? morphBatchId
+                          : (needsBlendSortIsolation ? ++nextMorphBatchId : 0);
     if (needsPtex && !ExpandPtexCorners(m, &loc)) {
       LOGW("Ptex material on '%s' requires unsupported non-quad or mismatched "
            "topology; using texture fallback",
@@ -10532,10 +10647,9 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
       // different texture's namespace. Skinned meshes need no isolation: their
       // bone rows are absolute indices into the shared skinning palette, so a
       // batch can mix them (unskinned vertices simply carry zero weights).
-      const int batchIsolationId =
-          morphBatchId != 0
-              ? morphBatchId
-              : (needsPtex ? ++nextMorphBatchId : 0);
+      const int batchIsolationId = sourceBatchIsolationId != 0
+          ? sourceBatchIsolationId
+          : (needsPtex ? ++nextMorphBatchId : 0);
       Batch& b = getBatch({purpose, loc.geometricNormal,
                            meshRecord.proxyFallback, m.double_sided,
                            canonicalMaterialId(wholeMat),
@@ -10842,10 +10956,9 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
       const size_t numTris = loc.indices.size() / 3;
       bool firstGroup = true;
       for (const MaterialPair& gm : groups) {
-        const int batchIsolationId =
-            morphBatchId != 0
-                ? morphBatchId
-                : (needsPtex ? ++nextMorphBatchId : 0);
+        const int batchIsolationId = sourceBatchIsolationId != 0
+            ? sourceBatchIsolationId
+            : (needsPtex ? ++nextMorphBatchId : 0);
         Batch& b = getBatch({purpose, loc.geometricNormal,
                              meshRecord.proxyFallback, m.double_sided,
                              canonicalMaterialId(gm.first),
