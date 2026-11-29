@@ -5590,5 +5590,18 @@ updateLabels();
 updateJointPanelFold();
 updateLoadStatsPanel(beginLoadStats('-', 0));
 setupDragAndDrop();
-setupURLAutoload();
+if (!document.body.hasAttribute('data-menagerie')) setupURLAutoload();
 animate();
+
+// The Menagerie page reuses the converter and articulated preview without
+// changing the standalone converter's default input or interaction behavior.
+export const menagerieViewer = {
+  async load(files, root) {
+    rebuildAssetFiles(files);
+    await loadRobotFile(root);
+    await convertSourceToUSD('usdc');
+  },
+  jointNames() { return Object.keys(state.joints); },
+  setJointValue,
+  status: setStatus,
+};

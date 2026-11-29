@@ -4,6 +4,12 @@ function escapeHTML(v) {
   return String(v).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
+const curatedIds = new Set(['usd-viewer', 'usd-assets', 'materialx-openchess', 'validation', 'usd-physics']);
+const overrides = {
+  'materialx-openchess': { title: 'OpenChessSet', subtitle: 'Explore the USD Working Group chess scene, loaded from GitHub.' },
+  'usd-physics': { title: 'USD Physics + MuJoCo', subtitle: 'Convert a Menagerie robot to USD and simulate its joints with MuJoCo.' }
+};
+const curated = DEMOS.filter(demo => curatedIds.has(demo.id)).map(demo => ({ ...demo, ...overrides[demo.id] }));
 const grid = document.querySelector('[data-demo-grid]');
 const searchInput = document.getElementById('demo-search');
 const countsEl = document.getElementById('demo-counts');
@@ -11,12 +17,12 @@ const countsEl = document.getElementById('demo-counts');
 function renderDemos(filter = '') {
   const q = filter.toLowerCase().trim();
   const filtered = q
-    ? DEMOS.filter((d) =>
+    ? curated.filter((d) =>
         d.title.toLowerCase().includes(q) ||
         d.subtitle.toLowerCase().includes(q) ||
         d.id.toLowerCase().includes(q)
       )
-    : DEMOS;
+    : curated;
 
   grid.innerHTML = filtered.map((demo) => {
     const image = demo.image
@@ -29,7 +35,7 @@ function renderDemos(filter = '') {
           <h3 class="demo-title">${escapeHTML(demo.title)}</h3>
           <p class="demo-description">${escapeHTML(demo.subtitle)}</p>
           <div class="demo-links">
-            <a href="${demo.href}" class="demo-link">Open Demo</a>
+            <a href="${demo.id === 'materialx-openchess' ? './openchess.html' : demo.id === 'usd-physics' ? './menagerie.html' : demo.href}" class="demo-link">Open Demo</a>
           </div>
         </div>
       </article>
@@ -37,9 +43,9 @@ function renderDemos(filter = '') {
   }).join('');
 
   // Update count
-  countsEl.innerHTML = DEMOS.length === filtered.length
-    ? `<span style="font-size:.82rem;color:var(--dim)">${DEMOS.length} demos</span>`
-    : `<span style="font-size:.82rem;color:var(--accent);font-weight:600">${filtered.length}</span><span style="font-size:.82rem;color:var(--dim)"> / ${DEMOS.length} demos</span>`;
+  countsEl.innerHTML = curated.length === filtered.length
+    ? `<span style="font-size:.82rem;color:var(--dim)">${curated.length} demos</span>`
+    : `<span style="font-size:.82rem;color:var(--accent);font-weight:600">${filtered.length}</span><span style="font-size:.82rem;color:var(--dim)"> / ${curated.length} demos</span>`;
 }
 
 // Search with debounce

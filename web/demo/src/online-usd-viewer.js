@@ -69,7 +69,9 @@ export class FileAssetResolver {
 }
 
 export class HttpAssetResolver {
-  constructor(baseUrl, budget, onStatus = () => {}, onProgress = () => {}) {
+  constructor(baseUrl, budget, onStatus = () => {}, onProgress = () => {}, { githubRawDependencies = false } = {}) {
+    this.githubRawDependencies = githubRawDependencies;
+    this.githubRootRequested = false;
     this.baseUrl = baseUrl;
     this.budget = budget;
     this.onStatus = onStatus;
@@ -102,10 +104,20 @@ export class HttpAssetResolver {
     for (const key of aliases(assetPath)) if (this.cache.has(key)) return [assetPath, this.cache.get(key), this.urlCache.get(key)];
     const url = this.rewrite(assetPath, parentAssetPath);
     const github = githubContentsRequest(url);
-    const requestUrl = github?.url || url;
-    const requestHeaders = github?.headers || { Accept: '*/*' };
+    const rawDependency = this.githubRawDependencies && this.githubRootRequested && url.startsWith('https://raw.githubusercontent.com/');
+    if (github) this.githubRootRequested = true;
+    const useApi = github && !rawDependency;
+    const requestUrl = useApi ? github.url : url;
+    const requestHeaders = useApi ? github.headers : { Accept: '*/*' };
     let response;
-    try { response = await fetch(requestUrl, { cache: 'no-store', headers: requestHeaders }); }
+    try {
+      response = await fetch(requestUrl, { cache: 'no-store', headers: requestHeaders });
+      // A public raw URL remains usable when the unauthenticated API quota is
+      // exhausted. Dependencies normally use it directly to conserve quota.
+      if (useApi && this.githubRawDependencies && (response.status === 403 || response.status === 429) && url.startsWith('https://raw.githubusercontent.com/')) {
+        response = await fetch(url, { cache: 'no-store', headers: { Accept: '*/*' } });
+      }
+    }
     catch (error) { throw new Error(`Could not fetch '${assetPath}'. The server may block cross-origin access (CORS): ${error.message}`); }
     if (!response.ok && response.status !== 206) {
       const remaining = response.headers.get('x-ratelimit-remaining');

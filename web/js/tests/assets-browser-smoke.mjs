@@ -15,6 +15,14 @@ try {
     await page.setRequestInterception(true);
     page.on('request', req => {
       const u = new URL(req.url());
+      if (u.hostname === 'raw.githubusercontent.com') {
+        const parts = u.pathname.split('/').filter(Boolean);
+        if (!['lighttransport/lightusd-assets', 'usd-wg/assets'].includes(parts.slice(0, 2).join('/'))) return req.continue();
+        const base = parts[0] === 'usd-wg' ? path.join(repoRoot, 'usd-wg/assets') : repoRoot;
+        const file = path.resolve(base, decodeURIComponent(parts.slice(3).join('/')));
+        if (!file.startsWith(base + path.sep) || !fs.existsSync(file)) return req.respond({status:404, headers:{'access-control-allow-origin':'*'}, body:'missing'});
+        return req.respond({status:200, headers:{'access-control-allow-origin':'*', 'content-type':'application/octet-stream'}, body:fs.readFileSync(file)});
+      }
       if (u.hostname !== 'api.github.com') return req.continue();
       if (req.method() === 'OPTIONS') return req.respond({status:204, headers:{'access-control-allow-origin':'*', 'access-control-allow-methods':'GET, OPTIONS', 'access-control-allow-headers':'*'}});
       const m = /^\/repos\/(lighttransport\/lightusd-assets|usd-wg\/assets)\/contents\/(.+)$/.exec(u.pathname);

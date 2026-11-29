@@ -3,7 +3,7 @@ name: Deploy static content to Pages
 
 on:
   push:
-    branches: ["web", "npm-refactor", "npm"]
+    tags: ["pages-v*"]
 
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
@@ -45,7 +45,6 @@ jobs:
         run: |
           source ../../emsdk/emsdk_env.sh
           bun install
-          bun run prepare:openchess
           cd ../..
           bash web/site/build-pages.sh
 

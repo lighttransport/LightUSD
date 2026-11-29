@@ -19,10 +19,31 @@ fi
 
 (
   cd "${DEMO_DIR}"
-  bun run build
+  bash scripts/prepare-local-lightusd.sh
+  LIGHTUSD_PAGES_BUILD=1 bunx vite build
 )
+
+# MuJoCo's full bindings compile MJCF at runtime. Build from a pinned source
+# checkout unless a previously built distribution was explicitly supplied.
+MUJOCO_REV=dd4eef721cca65d12619266efdf91893f138b33e
+if [[ -z "${MUJOCO_WASM_DIST:-}" ]]; then
+  MUJOCO_TMP="$(mktemp -d)"
+  trap 'rm -rf "${MUJOCO_TMP}"' EXIT
+  git clone --filter=blob:none --no-checkout https://github.com/lighttransport/mujoco.git "${MUJOCO_TMP}/mujoco"
+  git -C "${MUJOCO_TMP}/mujoco" checkout --detach "${MUJOCO_REV}"
+  emcmake cmake -S "${MUJOCO_TMP}/mujoco" -B "${MUJOCO_TMP}/build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DMUJOCO_ENABLE_FETCHCONTENT=ON -DMUJOCO_BUILD_PHYSICS_WASM=OFF -DMUJOCO_BUILD_TESTS_WASM=OFF
+  cmake --build "${MUJOCO_TMP}/build" --target mujoco_wasm --parallel "${JOBS:-4}"
+  MUJOCO_WASM_DIST="${MUJOCO_TMP}/mujoco/wasm/dist"
+fi
+for file in mujoco.js mujoco.wasm; do
+  [[ -f "${MUJOCO_WASM_DIST}/${file}" ]] || { echo "Missing MuJoCo artifact: ${MUJOCO_WASM_DIST}/${file}" >&2; exit 1; }
+done
 
 mkdir -p "${DIST_DIR}/demos"
 cp -R "${DEMO_DIST_DIR}/." "${DIST_DIR}/demos/"
+rm -rf "${DIST_DIR}/demos/assets/openchess"
+mkdir -p "${DIST_DIR}/demos/mujoco"
+cp "${MUJOCO_WASM_DIST}/mujoco.js" "${MUJOCO_WASM_DIST}/mujoco.wasm" "${DIST_DIR}/demos/mujoco/"
 
 echo "Staged GitHub Pages site at ${DIST_DIR}"

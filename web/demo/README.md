@@ -268,7 +268,7 @@ Vite server above, then run from `web/js`:
 
 For a production bundle served by `vite preview`, set
 `LIGHTUSD_ASSETS_MOCK_ROOT` to the same checkout when running the test to mock
-GitHub Contents API responses with local files.
+GitHub Contents API and raw-content responses with local files.
 
 To compare the optimized and unoptimized CarbonFrameBike paths in the local
 browser, run `../../scripts/xctest.sh node tests/assets-browser-optimization.mjs`
@@ -339,3 +339,35 @@ Open `validation.html` for the same validation UI as `web/js/validation.html`.
 It shares the worker and full core-WASM lusdchecker API, including strict and
 AOUSD profiles, dependency folders, custom JSON definitions, coverage reporting,
 and JSON/SARIF downloads. See [the checker API guide](../../tools/lusdchecker/README.md#javascript--wasm).
+
+### GitHub Pages
+
+The Pages site contains the USD viewer, assets browser, OpenChessSet,
+validation, and the Menagerie physics demo. Other demos remain in the source
+and normal development build. OpenChess and the assets browser retrieve the
+pinned USD Working Group and LightUSD root assets through the GitHub Contents API; referenced layers and textures use GitHub raw content to avoid exhausting the API quota.
+The physics demo lists a pinned MuJoCo Menagerie revision using that API and
+fetches its file bodies from GitHub's raw content host. The initial supported
+robot is Franka Panda; asset licenses are in the upstream repositories. GitHub
+API rate limits or blocked network access are reported in the demo.
+
+`web/site/build-pages.sh` builds LightUSD's JS/WASM from this checkout and
+copies it into the Pages artifact. It also builds full MuJoCo WASM from the
+pinned Light Transport MuJoCo revision; set `MUJOCO_WASM_DIST` to a compatible
+already-built `wasm/dist` directory to reuse it locally. Emscripten, CMake,
+Ninja, Bun and network access for source/dependency downloads are required.
+The result is `web/site/dist/`, suitable for hosting under a project subpath.
+
+`.github/workflows/static.yml` deploys only on `pages-v*` tag pushes or manual
+`workflow_dispatch`, not on branch pushes. Configure Pages to use GitHub
+Actions and allow the selected tag/ref in the `github-pages` environment's
+deployment protection rules. Create and push a deployment tag only after the
+repository's required push approval and audit; Pages tags are separate from
+release tags. A manual run deploys the selected ref and is subject to the same
+environment rules.
+
+For an offline browser smoke test, serve `web/site/dist` at a project subpath
+and run `web/js/tests/pages-smoke.mjs` with `PAGES_TEST_URL`,
+`LIGHTUSD_ASSETS_MOCK_ROOT`, and `MENAGERIE_MOCK_ROOT` pointing to the URL and
+pinned local checkouts. The test intercepts GitHub requests; it checks Pages
+navigation, OpenChess loading, conversion, and simulation controls.

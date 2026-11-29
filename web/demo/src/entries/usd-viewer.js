@@ -396,11 +396,15 @@ async function buildScene(layer) {
   state.animationFPS = metadata.framesPerSecond;
   stat('stat-fps', `${state.animationFPS} fps`);
   await applyDomeEnvironment(layer);
-  const built = await buildCoreScene(layer, {
-    envMap: scene.environment,
-    awaitTextures: false,
-    onProgress: (info) => status(info.message || 'Building scene…'),
-  });
+  let building = true;
+  let built;
+  try {
+    built = await buildCoreScene(layer, {
+      envMap: scene.environment,
+      awaitTextures: false,
+      onProgress: (info) => { if (building) status(info.message || 'Building scene…'); },
+    });
+  } finally { building = false; }
   state.textureManager = built.textureManager;
   const rootNode = built.node;
   world.add(rootNode);

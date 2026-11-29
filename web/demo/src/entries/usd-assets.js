@@ -17,7 +17,7 @@ import { catalog, verifiedStages, sourceUrl, sourcePage } from '../usd-assets-so
 const local = __LIGHTUSD_ASSETS_LOCAL__;
 const root = document.getElementById('demo-root');
 root.innerHTML = `<div class="demo-shell assets-shell">
-<header class="demo-toolbar"><div><a class="demo-back" href="./">Demos</a><h1>USD Assets Browser</h1><p>Explore <a href="https://github.com/lighttransport/lightusd-assets">lightusd-assets</a> and <a href="https://github.com/usd-wg/assets">USD Working Group assets</a> with Three.js WebGL2. Asset licenses vary; see the source links.</p></div><div class="demo-actions"><button id="open">Open USD</button><button id="folder">Open folder</button><button id="fit">Fit</button></div></header>
+<header class="demo-toolbar"><div><a class="demo-back" href="./">Demos</a><h1>${root.dataset.openchess ? 'OpenChessSet' : 'USD Assets Browser'}</h1><p>Explore <a href="https://github.com/lighttransport/lightusd-assets">lightusd-assets</a> and <a href="https://github.com/usd-wg/assets">USD Working Group assets</a> with Three.js WebGL2. Asset licenses vary; see the source links.</p></div><div class="demo-actions"><button id="open">Open USD</button><button id="folder">Open folder</button><button id="fit">Fit</button></div></header>
 <main class="assets-main"><aside class="assets-catalog"><div class="assets-toolbar"><div class="assets-categories" id="categories"></div><div class="assets-search-row"><input id="search" type="search" placeholder="Filter by path…" aria-label="Filter assets"><span id="count" class="assets-count"></span></div></div><div id="assets" class="assets-grid"></div><div class="assets-status-bar" id="source-mode"></div></aside>
 <section class="assets-viewport-wrap"><div class="assets-canvas-wrap" id="viewport"><div id="placeholder" class="assets-viewer-overlay"><div class="assets-viewer-placeholder"><p>Select a stage to preview, or drop local USD files here.</p></div></div></div><div class="assets-exposure"><label for="exposure">Exposure <output id="exposure-value" for="exposure">+0.7 EV</output></label><input id="exposure" type="range" min="-3" max="3" step="0.1" value="0.7"><button id="exposure-reset" type="button">Reset</button></div><div id="timeline" class="timeline-bar" hidden><button id="play">Pause</button><span id="track-count"></span><input id="scrub" type="range" min="0" max="1" step="0.001" value="0" aria-label="Animation time"><span id="time-label"></span></div><div id="progress" class="assets-status" hidden><span id="progress-label"></span> <progress id="progress-bar" max="100"></progress></div><div id="status" class="assets-status" role="status">Select an asset.</div><div id="details" class="assets-stats" style="padding:12px"></div></section></main>
 <input id="file" type="file" accept=".usd,.usda,.usdc,.usdz" hidden><input id="files" type="file" webkitdirectory directory multiple hidden></div>`;
@@ -170,7 +170,7 @@ async function loadCatalogAsset(asset) {
   const token = ++generation; const timings = {start:performance.now(), download:0}; selected = `${asset.source}/${asset.path}`; drawCatalog();
   try {
     const url = sourceUrl(asset.source, asset.path, {local}); const budget = new AssetBudget(MAX_ASSET_BYTES);
-    const resolver = new HttpAssetResolver(new URL('.', url).href, budget, message => { if (token === generation) status(message); }, info => progress(info, token));
+    const resolver = new HttpAssetResolver(new URL('.', url).href, budget, message => { if (token === generation) status(message); }, info => progress(info, token), {githubRawDependencies:true});
     status(`Fetching ${asset.path}…`); const [, bytes] = await resolver.resolveAsync(url);
     timings.download = performance.now() - timings.start; if (token === generation) await queueLoad(bytes, asset.path.split('/').pop(), resolver, budget, asset, token, timings);
   } catch (error) { if (token === generation) { $('progress').hidden = true; console.error(error); status(`Failed to load ${asset.path}: ${error.message}`); } }
@@ -183,3 +183,8 @@ async function loadFiles(files) {
 $('open').onclick = () => $('file').click(); $('folder').onclick = () => $('files').click();
 for (const id of ['file', 'files']) $(id).onchange = event => { const files = [...event.target.files]; if (files.length) loadFiles(files); event.target.value = ''; };
 $('viewport').ondragover = event => event.preventDefault(); $('viewport').ondrop = event => { event.preventDefault(); const files = [...event.dataTransfer.files]; if (files.length) loadFiles(files); };
+if (root.dataset.openchess === 'true') {
+  const chess = renderableStages.find(item => item.source === 'usd-wg' && item.path === 'full_assets/OpenChessSet/chess_set.usda');
+  if (chess) loadCatalogAsset(chess);
+  else status('OpenChess is not present in the verified asset catalog.');
+}
