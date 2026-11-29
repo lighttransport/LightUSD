@@ -416,6 +416,7 @@ CMakeUserPresets.json
 # LightUSD/Crate-Writer specific
 *.usdc
 *.usda
+!tests/feat/gsplat-reference/*.usda
 # Note: the former
 #   !web/demo/public/assets/metahuman-fixture/
 #   !web/demo/public/assets/metahuman-fixture/*.usda

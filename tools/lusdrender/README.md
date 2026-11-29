@@ -510,11 +510,13 @@ roundtrip --backend cpu|vk|hip`, 320x180, 1024 spp, scene-linear EXR): every
 backend is at 0.94x Blender's seed-to-seed noise floor, with mean brightness
 within 0.3%. `test_lightrt_gsplat` checks the BVH against brute force, chunked
 against single-chunk, GPU against CPU, and rejection of an over-budget chunk.
-The ctest references under `tests/gsplat/refs/` include Blender images and
-noise floors. For the pure-splat reference tests, set `LIGHTUSD_BLENDER` to a
-Blender 5.3 executable to regenerate the missing source scenes, or point
-`LIGHTUSD_GSPLAT_REFERENCE_SCENES` to pre-generated `<case>/splats.usda` files.
-Without either, those tests skip. Set `LIGHTUSD_BLENDER` for the live
+The two bundled ctest references under `tests/gsplat/refs/` include Blender
+images and noise floors. Set `LIGHTUSD_ASSETS_ROOT` to the `lightusd-assets`
+checkout, or `LIGHTUSD_GSPLAT_REFS` to its `lightusd/gsplat/refs` directory,
+to use the full reference set. The bundled pure-splat scene needs no Blender;
+for other pure-splat cases set `LIGHTUSD_BLENDER` to regenerate their source
+scenes or `LIGHTUSD_GSPLAT_REFERENCE_SCENES` to pre-generated
+`<case>/splats.usda` files. Tests with missing inputs skip. Set `LIGHTUSD_BLENDER` for the live
 `*-blender-*` tests or to regenerate the references
 (see [doc/gsplat-rendering-spec.md](../../doc/gsplat-rendering-spec.md)).
 

@@ -18,8 +18,9 @@ usage: check_mixed_scene.py LUSDRENDER [--spp N] [--motion|--camera-motion]
 --refs: no Blender. Renders the checked-in scenes
         tests/usda/gsplat-mixed[-VARIANT]-{plain,black,full}.usda and compares
         them with Blender's seed-0 renders stored in
-        tests/gsplat/refs/mixed[-VARIANT]/ (float16 npz) and the noise floors
-        in its meta.json. --write-refs regenerates those from Blender (and
+        the bundled or assets-repository references (float16 npz) and their
+        noise floors. Set LIGHTUSD_ASSETS_ROOT or LIGHTUSD_GSPLAT_REFS to use
+        the full set. --write-refs regenerates those from Blender (and
         checks that Blender's exported scenes still equal the fixtures).
 Exit 77 when Blender (or numpy for --refs) is unavailable.
 """
@@ -30,6 +31,7 @@ import subprocess
 import sys
 import json
 import tempfile
+from reference_paths import reference_root
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -113,7 +115,7 @@ def main():
     bflags = (["--motion"] if a.motion else []) + \
              (["--camera-motion"] if a.camera_motion else [])
     variant = "motion" if a.motion else ("cammotion" if a.camera_motion else "")
-    refdir = os.path.join(HERE, "refs", "mixed" + ("-" + variant if variant else ""))
+    refdir = os.path.join(reference_root(), "mixed" + ("-" + variant if variant else ""))
     fixture = lambda k: os.path.join(
         ROOT, "tests/usda/gsplat-mixed-%s%s.usda" % (variant + "-" if variant else "", k))
     def lus(usda, out):

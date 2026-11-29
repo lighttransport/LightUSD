@@ -117,15 +117,21 @@ Blender's own seed-to-seed noise floor (1.1x for lusdrender, 1.3x for the
 lusdview path tracer, 1.2x for mixed-scene visibility/emission), with mean
 brightness within 1–2%.
 
-- **Reference tests:** `tests/gsplat/refs/` holds Blender's seed-0 render
+- **Reference tests:** `tests/gsplat/refs/` holds two small Blender fixtures:
+  pure splats and mixed-scene camera motion. The full 13-case set lives in
+  the `lightusd-assets` repository under `lightusd/gsplat/refs`; set
+  `LIGHTUSD_ASSETS_ROOT` to that checkout or `LIGHTUSD_GSPLAT_REFS` directly
+  to its reference directory. Each reference contains a seed-0 render
   (`ref.npz`, float16, full resolution) and the noise floor
   (`meta.json`). Tests: `tool-lusdrender-gsplat-cycles-refs[-vk|-hip]`,
   `tool-lusdrender-gsplat-mixed-refs[-motion|-camera-motion][-vk|-hip]`,
   `lusdview-gsplat-refs-{vk,hip,sw}`. `tests/gsplat/exr_np.py` reads the EXRs
   without OpenEXR. Mixed-scene inputs are in `tests/usda/`. Pure-splat
-  source scenes are not checked in: set `LIGHTUSD_BLENDER` to generate them
-  on demand, or set `LIGHTUSD_GSPLAT_REFERENCE_SCENES` to a directory with
-  `<case>/splats.usda` for each variant. Without either, those tests skip.
+  source scene for the bundled pure-splat case is in
+  `tests/feat/gsplat-reference/`. For the other cases, set `LIGHTUSD_BLENDER`
+  to generate scenes on demand, or set `LIGHTUSD_GSPLAT_REFERENCE_SCENES` to
+  a directory with `<case>/splats.usda` for each variant. Without either,
+  tests needing missing scenes skip.
 - **With Blender:** set `LIGHTUSD_BLENDER` to a Blender 5.3 executable. The
   `*-blender-*` tests then render the references live. To regenerate the
   checked-in references, run:

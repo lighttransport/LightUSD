@@ -17,7 +17,8 @@ variants: like roundtrip (USDA only) for SH degrees 0/1/2, a non-uniform
          object scale, an orthographic camera, a coloured world background
          (lusdrender -bg) and motion blur (animated object, camera shutter);
          each within 1.1x the noise floor and 1% mean.
-refs:    the variants against references checked in under tests/gsplat/refs/.
+refs:    compare against the bundled fixture or the full assets-repository set.
+         Set LIGHTUSD_ASSETS_ROOT or LIGHTUSD_GSPLAT_REFS for the full set.
          Supply generated source scenes through LIGHTUSD_GSPLAT_REFERENCE_SCENES,
          or set LIGHTUSD_BLENDER to regenerate missing scenes on demand. Each
          case holds Blender's seed-0 render (ref.npz, float16) and the
@@ -39,9 +40,10 @@ import sys
 import json
 import shutil
 import tempfile
+from reference_paths import reference_root
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REFS = os.path.join(HERE, "refs")
+REFS = str(reference_root())
 
 
 def compare_np(ours, ref, floor, mean, tol):
@@ -304,8 +306,10 @@ def run_refs(lusdrender, lusdview="", lv_backend="vk"):
     source_root = os.environ.get("LIGHTUSD_GSPLAT_REFERENCE_SCENES", "")
     blender = os.environ.get("LIGHTUSD_BLENDER", "")
     variant_args = {name: args for name, args, _ in VARIANTS}
+    builtin_root = os.path.join(HERE, "..", "feat", "gsplat-reference")
     missing = [name for name in cases
                if not os.path.isfile(os.path.join(REFS, name, "scene.usdc"))
+               and not os.path.isfile(os.path.join(builtin_root, name + ".usda"))
                and not (source_root and os.path.isfile(
                    os.path.join(source_root, name, "splats.usda")))]
     if missing and not (blender and os.path.isfile(blender)):
@@ -323,6 +327,8 @@ def run_refs(lusdrender, lusdview="", lv_backend="vk"):
         with tempfile.TemporaryDirectory(prefix="gsplat-ref-") as d:
             if not os.path.isfile(scene):
                 candidate = os.path.join(source_root, name, "splats.usda") if source_root else ""
+                if not candidate or not os.path.isfile(candidate):
+                    candidate = os.path.join(builtin_root, name + ".usda")
                 if candidate and os.path.isfile(candidate):
                     scene = candidate
                 else:

@@ -7032,7 +7032,9 @@ queries, and HIP. The Vulkan compute-BVH path also runs the pure and mixed
 viewer references with software traversal forced. Set `LIGHTUSD_BLENDER` to
 the Blender 5.3 executable to run the live comparisons and regenerate missing
 pure-splat reference scenes, or set `LIGHTUSD_GSPLAT_REFERENCE_SCENES` to
-pre-generated `<case>/splats.usda` files. CUDA kernel
+pre-generated `<case>/splats.usda` files. Two references are bundled; set
+`LIGHTUSD_ASSETS_ROOT` or `LIGHTUSD_GSPLAT_REFS` for the full 13-case set in
+the assets repository. CUDA kernel
 compilation runs independently of NVIDIA runtime qualification.
 
 `tool-lusdpreview-sharded-replay` compares cold exports from the default
