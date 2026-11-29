@@ -16,7 +16,14 @@ import pathlib
 import sys
 import tempfile
 
-import numpy as np
+try:
+    import numpy as np
+    import PIL  # noqa: F401 - furnace_metrics reads images through Pillow
+except ModuleNotFoundError as error:
+    if error.name not in ("numpy", "PIL"):
+        raise
+    print(f"SKIP: optional Python dependency {error.name} is unavailable")
+    sys.exit(77)
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[2]

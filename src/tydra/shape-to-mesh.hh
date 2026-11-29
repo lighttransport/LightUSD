@@ -174,8 +174,8 @@ inline void GenerateOpenUsdSphereMesh(
   const int top = int(directions.size());
   directions.push_back({0, 0, 1});
   for (const auto &n : directions)
-    points.push_back({float(radius * n[0]), float(radius * n[1]),
-                      float(radius * n[2])});
+    points.push_back({float(radius * double(n[0])), float(radius * double(n[1])),
+                      float(radius * double(n[2]))});
   auto corner = [&](int index, float u, float v) {
     indices.push_back(index);
     normals.push_back(directions[size_t(index)]);

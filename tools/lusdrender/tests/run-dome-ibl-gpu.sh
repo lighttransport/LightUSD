@@ -73,8 +73,13 @@ sed 's/float inputs:intensity = 1/float inputs:intensity = 0.5/' \
   "$TMP/scene.usda" > "$TMP/half.usda"
 
 R() {
-  "$LUSDRENDER" "$1" "$2" -vkRaster -camera Cam -ambient 0 -w 64 -height 64 \
-      > "$TMP/log" 2>&1 || fail "render failed for $1: $(cat "$TMP/log")"
+  if ! "$LUSDRENDER" "$1" "$2" -vkRaster -camera Cam -ambient 0 -w 64 -height 64 \
+      > "$TMP/log" 2>&1; then
+    if grep -Eqi 'Vulkan raster was not built|Vulkan.*unavailable|no Vulkan' "$TMP/log"; then
+      echo "SKIP: Vulkan raster unavailable"; exit $SKIP
+    fi
+    fail "render failed for $1: $(cat "$TMP/log")"
+  fi
   if grep -Eqi 'Vulkan.*(unavailable|failed)|no Vulkan' "$TMP/log"; then
     echo "SKIP: Vulkan unavailable"; exit $SKIP
   fi

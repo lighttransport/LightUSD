@@ -1305,12 +1305,12 @@ bool ShadeAndWriteImage(const Options &opt, const GpuTriScene &s,
                 mat->uv_xforms[slot].apply(&tu, &tv);
                 return std::pair<float, float>{tu, tv};
               };
-              auto sample_scalar = [&](const ScalarTex &lane, float fallback) {
+              auto sample_scalar = [&](const ScalarTex &lane, float default_value) {
                 if (!textures || lane.id < 0 ||
                     size_t(lane.id) >= textures->size())
-                  return fallback;
+                  return default_value;
                 const Texture &texture = (*textures)[size_t(lane.id)];
-                float value = fallback;
+                float value = default_value;
                 bool sampled = false;
                 if (texture.is_ptex) {
                   sampled = SampleGpuPtexScalar(
@@ -1327,7 +1327,7 @@ bool ShadeAndWriteImage(const Options &opt, const GpuTriScene &s,
                   value = texture.sample_channel(uv.first, uv.second, 0, int(lane.ch));
                   sampled = true;
                 }
-                return sampled ? value * lane.scale + lane.bias : fallback;
+                return sampled ? value * lane.scale + lane.bias : default_value;
               };
               roughness = sample_scalar(mat->rough_tex, mat->roughness);
               metallic = sample_scalar(mat->metal_tex, mat->metallic);
