@@ -1,14 +1,13 @@
 # LightUSD
 
+[Website and browser demos](https://lighttransport.github.io/LightUSD/)
+
 LightUSD is a full-featured, dependency-free, lightweight USD library written
 in C++17. It reads and writes USDA, USDC, and USDZ, and includes MaterialX and USD Physics support.
 (Previously known as TinyUSDZ)
 
 The core library (`src/`) is what native, Python, and WASM (`lightusd.js`)
-consumers build against. The pre-1.1 implementation lives in `src/legacy/`
-(namespace `lightusd::legacy`); it still compiles with
-`-DLIGHTUSD_BUILD_LEGACY=ON` but is not tested or published. See
-[doc/core.md](doc/core.md#migrating-from-next) for the 1.1 renames.
+consumers build against.
 
 LightUSD is designed for applications that need USD to be compact, portable,
 and fast: high-performance 3D interchange and DCC tools, render and asset
