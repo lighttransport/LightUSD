@@ -155,7 +155,11 @@ def handler_for(roots, comparer, assets_root=None, batch_only=False, host="127.0
         def valid_host(self):
             port = self.server.server_port
             allowed = {f"127.0.0.1:{port}", f"localhost:{port}"}
-            if host not in ("127.0.0.1", "localhost"):
+            if host == "0.0.0.0":
+                # Wildcard binding receives connections on a concrete local
+                # interface. Accept that address, not arbitrary Host names.
+                allowed.add(f"{self.connection.getsockname()[0]}:{port}")
+            elif host not in ("127.0.0.1", "localhost"):
                 allowed.add(f"{host}:{port}")
             return self.headers.get("Host") in allowed
 

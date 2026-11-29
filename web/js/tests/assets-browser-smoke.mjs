@@ -27,6 +27,29 @@ try {
   }
   await page.goto(url, {waitUntil:'networkidle2'});
   await page.waitForSelector('.asset-card');
+  const budgetCheck = await page.evaluate(async () => {
+    const {HttpAssetResolver, AssetBudget} = await import('/src/online-usd-viewer.js');
+    const originalFetch = window.fetch;
+    let reads = 0, cancelled = false;
+    window.fetch = async () => ({ok:true, status:200, headers:new Headers({'content-length':'2'}),
+      body:{getReader:() => ({
+        read:async () => { reads++; return {done:false, value:new Uint8Array(4)}; },
+        cancel:async () => { cancelled = true; }
+      })}});
+    const budget = new AssetBudget(5), progress = [];
+    try {
+      const resolver = new HttpAssetResolver('https://example.test/', budget, () => {}, p => progress.push(p.loaded));
+      await resolver.resolveAsync('scene.usda');
+      return {error:'unexpected success', reads, cancelled, used:budget.used, progress};
+    } catch (error) {
+      return {error:error.message, reads, cancelled, used:budget.used, progress};
+    } finally { window.fetch = originalFetch; }
+  });
+  assert.match(budgetCheck.error, /Asset budget exceeded/);
+  assert.equal(budgetCheck.reads, 2);
+  assert.equal(budgetCheck.cancelled, true);
+  assert.equal(budgetCheck.used, 4);
+  assert.deepEqual(budgetCheck.progress, [0, 4]);
   assert.match(await page.$eval('#count', e => e.textContent), /\d+ stages/);
   await page.type('#search', 'full_assets/OpenChessSet/assets/Bishop/Bishop_look.usd');
   assert.equal(await page.$$eval('.asset-card', e => e.length), 0, 'material-only layer must be hidden');

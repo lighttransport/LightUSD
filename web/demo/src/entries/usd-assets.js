@@ -10,6 +10,7 @@ import { buildSkeletonDataFromUSD } from 'lightusd/USDSkeletonData.js';
 import { applyUSDSceneSkinningPipeline } from 'lightusd/USDSceneSkinningPipeline.js';
 import { buildNodeIndexMap } from 'lightusd/USDAnimationConverter.js';
 import { buildCoreScene } from '../core-scene.js';
+import { disposeSceneResources } from '../scene-disposal.js';
 import { AssetBudget, FileAssetResolver, HttpAssetResolver, chooseRootFile, composeLayer, MAX_ASSET_BYTES } from '../online-usd-viewer.js';
 import { catalog, verifiedStages, sourceUrl, sourcePage } from '../usd-assets-source.js';
 
@@ -70,16 +71,11 @@ async function ensureLoader() {
   if (!loader) { const instance = new LightUSDLoader(null, {maxMemoryLimitMB:512}); await instance.init({backend:'core', useZstdCompressedWasm:false, useMemory64:false}); LightUSDLoaderUtils.setLightUSD(instance.native_); setMaterialXLightUSD(instance.native_); loader = instance; }
   return loader;
 }
-function disposeNode(node) {
-  node?.traverse?.(object => {
-    object.geometry?.dispose?.();
-    for (const material of (Array.isArray(object.material) ? object.material : [object.material])) material?.dispose?.();
-  });
-}
 function clear() {
   mixer?.stopAllAction(); mixer = null; actions = []; clips = []; playing = false; $('timeline').hidden = true;
   textureManager?.abort?.(); textureManager?.reset?.(); textureManager = null;
-  while (world.children.length) { const child = world.children[0]; world.remove(child); disposeNode(child); }
+  disposeSceneResources(world);
+  while (world.children.length) world.remove(world.children[0]);
   const previous = record; record = null;
   if (previous?.textureReady) {
     // Archive bytes are still read by in-flight texture decoders. Abort their
@@ -131,7 +127,7 @@ async function load(bytes, filename, resolver, budget, asset, token, timings) {
     throw error;
   }
   if (token !== generation) {
-    built.textureManager?.abort?.(); built.textureManager?.reset?.(); disposeNode(built.node);
+    built.textureManager?.abort?.(); built.textureManager?.reset?.(); disposeSceneResources(built.node);
     built.textureReady.then(() => next.layer?.delete?.(), () => next.layer?.delete?.());
     return;
   }

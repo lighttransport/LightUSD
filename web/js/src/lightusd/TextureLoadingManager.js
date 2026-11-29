@@ -138,13 +138,9 @@ export class TextureLoadingManager {
     const session = {};
     const tasks = this.tasks;
     this.activeSession = session;
-    const isCurrent = () => generation === this.generation && !this.aborted;
+    let workerFailed = false;
+    const isCurrent = () => generation === this.generation && !this.aborted && !workerFailed;
     let lastYieldTime = now();
-    if (onProgress && driver.initialProgress) onProgress(driver.initialProgress(this));
-    // No await when the driver has no initial yield: callers may rely on the
-    // first loadTexture call happening synchronously during startLoading().
-    if (driver.initialYield) await driver.initialYield();
-
     let nextIndex = 0;
     const worker = async () => {
       while (isCurrent() && nextIndex < tasks.length) {
@@ -180,7 +176,16 @@ export class TextureLoadingManager {
       }
     };
     try {
-      await Promise.all(Array.from({length: Math.max(1, concurrency)}, worker));
+      if (onProgress && driver.initialProgress) onProgress(driver.initialProgress(this));
+      // Preserve synchronous first-load dispatch when no initial yield exists.
+      if (driver.initialYield) await driver.initialYield();
+      // A progress callback or yield may throw while other decoders are still
+      // using archive bytes. Stop scheduling and drain every worker before
+      // releasing adapters, then propagate the original failure.
+      const results = await Promise.allSettled(Array.from({length: Math.max(1, concurrency)}, () =>
+        worker().catch(error => { workerFailed = true; throw error; })));
+      const rejected = results.find(result => result.status === 'rejected');
+      if (rejected) throw rejected.reason;
     } finally {
       if (this.activeSession === session) {
         this.isLoading = false;

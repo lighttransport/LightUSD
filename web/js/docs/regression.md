@@ -411,7 +411,12 @@ is available, it compares complete reports with the native executable.
 
 `tests/texture-loading-manager.test.mjs` checks that resetting an in-flight
 texture load isolates the next session. `tests/core-texture-bindings.test.mjs`
-also verifies deferred archive release and prevents stale texture bindings.
+also verifies deferred archive release, including callback failures with other
+decoders still active, and prevents stale texture bindings. The
+`tests/demo-resource-disposal.test.mjs` fixture checks disposal of scene-owned
+textures, materials, geometry, and skeleton resources shared by meshes.
+`tests/mesh-batching.test.mjs` checks batched world transforms under transformed
+ancestors and roots, including singular root scales and subsequent root motion.
 
 `tests/validation-browser.test.mjs` exercises **both** `web/js/validation.html`
 and `web/demo/validation.html`, including strict profile controls, missing

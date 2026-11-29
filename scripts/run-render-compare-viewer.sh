@@ -44,7 +44,8 @@ example tests/feat/openpbr-furnace).
 Environment:
   LIGHTUSD_COMPARE_PORT       Listen port (default: 8787)
   LIGHTUSD_COMPARE_HOST       Listen/print hostname (default: 127.0.0.1).
-                              Use a resolvable name or 0.0.0.0 for remote access.
+                              Use a resolvable name or 0.0.0.0 for remote access;
+                              with 0.0.0.0 connect using the server's IP address.
   LIGHTUSD_COMPARE_ARTIFACTS  Default capture directory
   LIGHTUSD_COMPARE_ASSETS     USD assets root for scene references
   USD_ASSETS_ROOT             Fallback USD assets root

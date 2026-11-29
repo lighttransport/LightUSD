@@ -55,6 +55,7 @@ const NODE_TESTS = [
   ['core independent feature modules', 'tests/core-features.test.mjs'],
   ['core Tydra feature', 'tests/core-tydra-feature.test.mjs'],
   ['three.js mesh batching', 'tests/mesh-batching.test.mjs'],
+  ['demo scene resource disposal', 'tests/demo-resource-disposal.test.mjs'],
   ['canonical texture cache keys', 'tests/texture-cache-keys.test.mjs'],
   ['canonical texture loading manager', 'tests/texture-loading-manager.test.mjs'],
   ['shared tydra heap helper', 'tests/tydra-heap-helper.test.mjs'],

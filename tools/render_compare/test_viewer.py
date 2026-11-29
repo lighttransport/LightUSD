@@ -8,6 +8,7 @@ import os
 import pathlib
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -141,6 +142,19 @@ class CaptureIdentityTests(unittest.TestCase):
         second = copy.deepcopy(first)
         second["adapter"] = "RADV GFX1201"
         self.assertNotEqual(self.identity(first), self.identity(second))
+
+
+class ViewerHostTests(unittest.TestCase):
+    def test_wildcard_binding_accepts_only_local_interface_and_loopback(self):
+        handler = object.__new__(serve_viewer.handler_for([], None, host="0.0.0.0"))
+        handler.server = SimpleNamespace(server_port=8787)
+        handler.connection = SimpleNamespace(getsockname=lambda: ("100.64.1.2", 8787))
+        for host in ("100.64.1.2:8787", "127.0.0.1:8787", "localhost:8787"):
+            handler.headers = {"Host": host}
+            self.assertTrue(handler.valid_host(), host)
+        for host in ("attacker.example:8787", "100.64.1.3:8787", "100.64.1.2:80"):
+            handler.headers = {"Host": host}
+            self.assertFalse(handler.valid_host(), host)
 
 
 class CompatibleTests(unittest.TestCase):

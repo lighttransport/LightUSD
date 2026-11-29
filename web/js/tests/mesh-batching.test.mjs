@@ -53,4 +53,49 @@ assert.equal(skipped.skipReasons.skinned, 1);
 assert.equal(skipped.skipReasons.noIndex, 1);
 assert.equal(skipped.skippedMeshCount, 0, 'ineligible meshes are filtered before batching');
 
+// Fixture: a transformed ancestor, a transformed root and nested mesh parents.
+// A batch under root must preserve world transforms and continue to follow root.
+for (const singular of [false, true]) {
+  const ancestor = new THREE.Group();
+  ancestor.position.set(4, -2, 3);
+  ancestor.rotation.y = 0.3;
+  const transformedRoot = new THREE.Group();
+  transformedRoot.position.set(10, 2, -1);
+  transformedRoot.rotation.z = 0.4;
+  transformedRoot.scale.set(singular ? 0 : 2, 3, 1);
+  ancestor.add(transformedRoot);
+  const group = new THREE.Group();
+  group.position.set(1, 2, 3);
+  group.rotation.x = 0.2;
+  transformedRoot.add(group);
+  const shared = new THREE.MeshStandardMaterial();
+  const expected = [];
+  for (const x of [1, 2]) {
+    const mesh = new THREE.Mesh(indexedQuad(), shared);
+    mesh.position.x = x;
+    group.add(mesh);
+  }
+  ancestor.updateMatrixWorld(true);
+  for (const mesh of group.children) expected.push(mesh.matrixWorld.clone());
+  assert.equal(batchByMaterial(transformedRoot).batchedMeshCount, 2);
+  ancestor.updateMatrixWorld(true);
+  const transformedBatch = transformedRoot.children.find(obj => obj.isBatchedMesh);
+  const instance = new THREE.Matrix4();
+  for (let i = 0; i < 2; i++) {
+    transformedBatch.getMatrixAt(i, instance);
+    const actual = new THREE.Matrix4().multiplyMatrices(transformedBatch.matrixWorld, instance);
+    actual.elements.forEach((value, index) => assert.ok(
+      Math.abs(value - expected[i].elements[index]) < 1e-5,
+      `world matrix differs at ${index} (singular=${singular})`));
+  }
+  transformedRoot.position.x += 5;
+  ancestor.updateMatrixWorld(true);
+  transformedBatch.getMatrixAt(0, instance);
+  const moved = new THREE.Matrix4().multiplyMatrices(transformedBatch.matrixWorld, instance);
+  const expectedOffset = new THREE.Vector3(5, 0, 0).transformDirection(ancestor.matrixWorld).multiplyScalar(5);
+  const actualOffset = new THREE.Vector3().setFromMatrixPosition(moved)
+    .sub(new THREE.Vector3().setFromMatrixPosition(expected[0]));
+  assert.ok(actualOffset.distanceTo(expectedOffset) < 1e-5, 'batch follows root motion');
+}
+
 console.log('ok - MeshBatching content dedup and BatchedMesh grouping');

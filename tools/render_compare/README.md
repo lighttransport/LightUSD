@@ -527,7 +527,9 @@ The launcher defaults to port `8787` and the existing
 `LIGHTUSD_COMPARE_PORT`, `LIGHTUSD_COMPARE_HOST`, or
 `LIGHTUSD_COMPARE_ARTIFACTS` to change those defaults. The host defaults to
 `127.0.0.1`; set it to a resolvable hostname or `0.0.0.0` to open the viewer
-from another machine. Pass multiple capture roots to compare runs from
+from another machine. With `0.0.0.0`, use the server's LAN or Tailscale IP
+in the browser URL; wildcard binding does not accept arbitrary hostnames.
+Pass multiple capture roots to compare runs from
 different machines, or run without arguments to open the default directory:
 
 ```sh
@@ -536,7 +538,8 @@ LIGHTUSD_COMPARE_HOST=0.0.0.0 scripts/run-render-compare-viewer.sh
 scripts/run-render-compare-viewer.sh /tmp/lightusd-captures build_ninja/openusd-captures
 ```
 
-Open the printed address and choose a scene. Capture tiles show a
+Open the printed address (replacing `0.0.0.0` with a reachable server IP when
+using wildcard binding) and choose a scene. Capture tiles show a
 thumbnail, app/backend, machine, and resolution; assign any tile to A or B.
 Repeated captures of the same scene, app, backend, and settings are collapsed
 to the newest one so a scene has one tile per rendering. By default A selects
