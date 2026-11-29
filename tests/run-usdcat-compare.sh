@@ -182,12 +182,13 @@ run_usdchecker_pass() {
   tmpdir=$(mktemp -d)
   local checked=0 skipped=0 failed=0
 
-  # Relative references/payloads/sublayers in the fixtures must resolve from
-  # the written .usdc exactly as they do from the source .usda, or resolver
-  # lints (UnresolvableDependency) fire differently on the two and produce
-  # false parity diffs. Symlink the fixture directory's contents next to the
-  # crates we write.
-  ln -s "$SCRIPT_DIR"/usda/* "$tmpdir"/ 2>/dev/null || true
+  # Mirror the source directory depth as well as its siblings: fixtures may
+  # refer to both neighboring layers and ../../models textures.
+  local fixture_dir="$tmpdir/tests/usda"
+  mkdir -p "$fixture_dir"
+  ln -s "$SCRIPT_DIR"/usda/* "$fixture_dir"/ 2>/dev/null || true
+  ln -s "$SCRIPT_DIR/usdc" "$tmpdir/tests/usdc"
+  ln -s "$SCRIPT_DIR/../models" "$tmpdir/models"
 
   # Rule multiset: "count (validator:Rule.Name)" lines. "Failed to open stage."
   # has no rule token; represent it explicitly so an unreadable crate FAILS
@@ -211,7 +212,7 @@ run_usdchecker_pass() {
     base=$(basename "$f")
 
     # shellcheck disable=SC2086  # LUSDCAT_ARGS is a word list
-    if ! "$LUSDCAT_PATH" $LUSDCAT_ARGS --output-format usdc -o "$tmpdir/$base.usdc" "$f" >/dev/null 2>&1; then
+    if ! "$LUSDCAT_PATH" $LUSDCAT_ARGS --output-format usdc -o "$fixture_dir/$base.usdc" "$f" >/dev/null 2>&1; then
       skipped=$((skipped+1))   # fixture lusdcat cannot write standalone
       echo -e "${YELLOW}- usdchecker skip: $base (lusdcat cannot write standalone)${NC}"
       continue
@@ -223,7 +224,7 @@ run_usdchecker_pass() {
       echo -e "${YELLOW}- usdchecker skip: $base (OpenUSD cannot open source USDA)${NC}"
       continue
     fi
-    checker_rules "$tmpdir/$base.usdc" > "$tmpdir/b.rules"
+    checker_rules "$fixture_dir/$base.usdc" > "$tmpdir/b.rules"
 
     checked=$((checked+1))
     if ! cmp -s "$tmpdir/a.rules" "$tmpdir/b.rules"; then
@@ -231,7 +232,7 @@ run_usdchecker_pass() {
       echo -e "${RED}✗ usdchecker parity: $base${NC}"
       diff "$tmpdir/a.rules" "$tmpdir/b.rules" | sed 's/^/    /'
     fi
-    rm -f "$tmpdir/$base.usdc"
+    rm -f "$fixture_dir/$base.usdc"
   done
   rm -rf "$tmpdir"
 

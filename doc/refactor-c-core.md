@@ -6336,10 +6336,13 @@ with a loaded library, compare both core major and layout revision, pointer
 width, and the reported sizes/alignment/offsets against the consumer's headers.
 Use `lu_abi_get()` directly or the `core` member of `lightusd_abi_get()`.
 
-The WASM next distribution has five independently linked modules: the main
-scene/edit/composition/writer/URDF/Tydra module and geometry, raytrace, validator
-and EXR features. Geometry owns streaming subdivision and mesh simplification;
-raytrace owns LightRT. Tydra still uses subdivision internally. Only
+The WASM next distribution has six independently linked modules: the main
+scene/edit/composition/writer/URDF module and geometry, raytrace, validator,
+EXR and Tydra features. Geometry owns streaming subdivision and mesh
+simplification; raytrace owns LightRT. Tydra owns the render conversion API
+(`RenderStream`, `AssetStore`, `LayerDocument`, `FlattenSession`); the core
+module resolves those classes through `loadFeature('tydra')` and forwards the
+matching C hooks to that module. Tydra still uses subdivision internally. Only
 `await module.loadFeature(name)` loads optional features; it returns their
 module object, deduplicates promises, supports retry and checks ABI/layout/
 pointer-width metadata. Heaps stay separate and wrappers transfer counted data.

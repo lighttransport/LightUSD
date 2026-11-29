@@ -1283,6 +1283,18 @@ struct DrawPointsCPU {
   std::vector<float> ellipseRadii;
   std::vector<float> ellipseNormals;
   std::vector<float> ellipseMajorAxes;
+  // Gaussian kernel attributes and shutter samples, parallel to points.
+  std::vector<float> gaussianScales;
+  std::vector<float> gaussianRotations;
+  std::vector<float> gaussianSh;
+  int gaussianShDegree{0};
+  int gaussianMotionKeys{1};
+  std::vector<float> gaussianMotionPositions;
+  std::vector<float> gaussianMotionRotations;
+  std::vector<float> gaussianMotionScales;
+  std::vector<float> gaussianMotionOpacities;
+  std::vector<float> gaussianMotionWorld;
+  std::vector<float> gaussianMotionDc;
   int colorsInterpolation{0};
   int opacitiesInterpolation{0};
   int materialId{-1};

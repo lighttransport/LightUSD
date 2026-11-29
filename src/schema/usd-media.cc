@@ -4,6 +4,7 @@
 // LightUSD - UsdMedia Schema Implementation
 
 #include "usd-media.hh"
+#include "layer/prim-spec.hh"
 
 namespace lightusd {
 

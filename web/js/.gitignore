@@ -25,6 +25,8 @@ src/lightusd/lightusd_geometry.js
 src/lightusd/lightusd_geometry_64.js
 src/lightusd/lightusd_raytrace.js
 src/lightusd/lightusd_raytrace_64.js
+src/lightusd/lightusd_tydra.js
+src/lightusd/lightusd_tydra_64.js
 src/lightusd/lightusd_legacy.js
 src/lightusd/lightusd_legacy_64.js
 src/lightusd/lightusd_combined.js

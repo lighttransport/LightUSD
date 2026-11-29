@@ -160,11 +160,16 @@ def SkelRoot "Rig" {
   token[] blendShapes = ["fallback"]
   float[] blendShapeWeights = [0.75]
  }
- def Scope "Parent" (active = false) {
+ def Scope "Parent" {
   rel skel:animationSource = </External>
   def Mesh "Explicit"
 {
 }
+ }
+ def Scope "Inactive" (active = false) {
+  def Mesh "Pruned"
+  {
+  }
  }
  def Mesh "FallbackMesh"
 {
@@ -210,8 +215,10 @@ def Mesh "Unbound"
   assert(blend("/Rig/Parent/Explicit", -1).at("smile") == 0);
   assert(blend("/Rig/Parent/Explicit", 3).at("smile") == 1);
   assert(blend("/Rig/FallbackMesh", 1).at("fallback") == 0.75f);
-  // Retain the existing outermost-SkelRoot fallback and inactive traversal.
+  // Retain the existing outermost-SkelRoot fallback. Composed stages prune
+  // descendants of inactive prims, while retaining the inactive prim itself.
   assert(blend("/Rig/Nested/Mesh", 1).at("fallback") == 0.75f);
+  assert(!lightusd_prim_is_valid(lightusd_stage_prim_at_path(blends.get(), "/Rig/Inactive/Pruned")));
   assert(blend("/Mismatch/Mesh", 1).at("only") == 0.25f);
   assert(blend("/EmptyNames/Mesh", 1).at("defaultName") == 0.5f);
   assert(blend("/Unbound", 1).empty() && blend("/Missing", 1).empty());
