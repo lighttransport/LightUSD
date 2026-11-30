@@ -110,6 +110,8 @@ set(LIGHTUSD_CORE_SOURCES
     # value-type layer, value-types.hh + typed-array-core.hh, into every core
     # translation unit).
     c/path-expr.c
+    # C11 core: bounded Pike-VM regex (replaces std::regex; wrapped by simple-regex.hh).
+    c/simple-regex.c
     # C11 core: generated checker tables (schema inventory) and their lookups.
     # Type system
     types/value-view.cc
@@ -1652,10 +1654,19 @@ if(LIGHTUSD_BUILD_TESTS)
 
     # Bounded Pike-VM regex used by corpus/text tooling (no std::regex).
     add_executable(test_simple_regex ../tests/core/test_simple_regex.cc)
+    target_link_libraries(test_simple_regex PRIVATE lightusd_core_c)
     target_include_directories(test_simple_regex PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_features(test_simple_regex PRIVATE cxx_std_17)
     add_test(NAME core_test_simple_regex COMMAND test_simple_regex)
     set_tests_properties(core_test_simple_regex PROPERTIES LABELS "core;regex")
+
+    # The C11 engine itself (no C++ in the TU).
+    add_executable(test_regex_c ../tests/core/test_regex_c.c)
+    target_link_libraries(test_regex_c PRIVATE lightusd_core_c)
+    target_include_directories(test_regex_c PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    set_target_properties(test_regex_c PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    add_test(NAME core_test_regex_c COMMAND test_regex_c)
+    set_tests_properties(core_test_regex_c PROPERTIES LABELS "core;regex")
 
     # SimReady physics corpus check (read-only, memory only). Skips with exit 0
     # when SIMREADY_ASSETS_DIR is unset or missing.
