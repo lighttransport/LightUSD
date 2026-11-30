@@ -18,7 +18,8 @@ bool PhysicsName(const std::string& name) {
   return false;
 }
 bool PhysicsSchema(const std::string& name) {
-  return Starts(name, "Physics") || Starts(name, "Mjc") || Starts(name, "Newton");
+  return Starts(name, "Physics") || Starts(name, "Physx") || Starts(name, "Mjc") ||
+         Starts(name, "Newton");
 }
 void Group(PhysicsRecord& record, PhysicsGroup group) {
   record.groups |= uint64_t(1) << static_cast<uint8_t>(group);

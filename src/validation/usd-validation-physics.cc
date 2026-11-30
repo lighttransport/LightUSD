@@ -332,7 +332,18 @@ void ValidatePhysicsApproximation(const PrimSpec &ps,
   static const std::set<std::string> kApproximation = {
       "convexDecomposition", "convexHull",     "meshSimplification",
       "boundingCube",        "boundingSphere", "none"};
-  ValidateTokenSetProperty(ps, "physics:approximation", kApproximation,
+  // PhysxSDFMeshCollisionAPI extends the allowed tokens with "sdf" (NVIDIA
+  // PhysX schema; SimReady assets author it this way).
+  static const std::set<std::string> kApproximationSdf = [] {
+    auto tokens = kApproximation;
+    tokens.insert("sdf");
+    return tokens;
+  }();
+  const auto &apis = ps.meta().apiSchemas();
+  const bool physx_sdf = std::find(apis.begin(), apis.end(),
+                                   "PhysxSDFMeshCollisionAPI") != apis.end();
+  ValidateTokenSetProperty(ps, "physics:approximation",
+                           physx_sdf ? kApproximationSdf : kApproximation,
                            "physics.collision.approximation", prim_location,
                            result);
 }

@@ -170,8 +170,29 @@ def Xform "Robot" {
         number("/Robot/Ball", "physics:mass", 0) == 2, "round trip restores the stage");
   lightusd_stage_destroy(stage);
 }
+// A prim whose only physics content is an engine (Physx*) API schema must still
+// produce a record (SimReady roots author just PhysxArticulationAPI).
+void PhysxApiOnly() {
+  const char* text = R"(#usda 1.0
+def Xform "Root" (apiSchemas = ["PhysxArticulationAPI"]) {}
+def Xform "Plain" {}
+)";
+  lightusd_stage* stage = nullptr;
+  Check(lightusd_stage_load_from_memory(reinterpret_cast<const uint8_t*>(text), std::strlen(text), nullptr, &stage) == LIGHTUSD_OK, "load physx-only stage");
+  lightusd_physics_snapshot* snapshot = nullptr;
+  Check(lightusd_stage_query_physics(stage, nullptr, &snapshot) == LIGHTUSD_OK, "query physx-only");
+  Check(lightusd_physics_snapshot_size(snapshot) == 1, "Physx*-only prim retained, plain prim dropped");
+  lightusd_physics_record_info info{};
+  Check(lightusd_physics_snapshot_record(snapshot, 0, &info) == LIGHTUSD_OK && Same(info.prim_path, "/Root") && info.schema_count == 1,
+        "physx record");
+  lightusd_sv schema{};
+  Check(lightusd_physics_snapshot_schema(snapshot, 0, 0, &schema) == LIGHTUSD_OK && Same(schema, "PhysxArticulationAPI"), "physx schema name");
+  lightusd_physics_snapshot_destroy(snapshot);
+  lightusd_stage_destroy(stage);
+}
 int main() {
   CQuery();
+  PhysxApiOnly();
   NativeQuery();
   CConvertUnits();
   std::cout << "Typed physics snapshots, arrays, groups, time, limits and unit conversion passed\n";
