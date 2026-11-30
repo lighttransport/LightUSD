@@ -41,9 +41,10 @@ function registerMeshVisibility(
 ) {
   mesh.castShadow = enableShadows;
   mesh.receiveShadow = enableShadows;
-  mesh.visible = showMesh;
+  const authoredVisible = mesh.visible;
+  mesh.visible = showMesh && authoredVisible;
   allSceneMeshes.push(mesh);
-  meshVisibility.set(mesh, true);
+  meshVisibility.set(mesh, authoredVisible);
 }
 
 function collectUsedSkinBones(skeleton, sceneMeshes) {

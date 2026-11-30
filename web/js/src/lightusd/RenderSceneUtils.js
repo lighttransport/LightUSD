@@ -1116,6 +1116,7 @@ export function buildThreeNode(adapter, {
     for (const skeleton of adapter.skeletons || []) {
       addPathAndAncestors(skeleton?.primPath);
     }
+    for (const camera of adapter.cameras || []) addPathAndAncestors(camera?.primPath);
     // The draw table is attached to the instancer node, which need not have a
     // mesh of its own. Its prototype nodes must remain available to hide the
     // authored prototypes and preserve hierarchy and visibility.

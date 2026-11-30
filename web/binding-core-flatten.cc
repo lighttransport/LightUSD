@@ -119,6 +119,10 @@ int FlattenSetRebaseAssetPaths(void* object, bool enabled) {
   return static_cast<FlattenSession*>(object)->setRebaseAssetPaths(enabled);
 }
 
+int FlattenSetCollectPrimInfo(void* object, bool enabled) {
+  return static_cast<FlattenSession*>(object)->setCollectPrimInfo(enabled);
+}
+
 int FlattenSetAssetPathRemap(void* object, const uint8_t* json,
                                 uint32_t json_size) {
   if (json_size && !json) return -1;

@@ -10,10 +10,12 @@ import { buildSkeletonDataFromUSD } from 'lightusd/USDSkeletonData.js';
 import { applyUSDSceneSkinningPipeline } from 'lightusd/USDSceneSkinningPipeline.js';
 import { buildNodeIndexMap } from 'lightusd/USDAnimationConverter.js';
 import { buildCoreScene } from '../core-scene.js';
+import { createDemoRenderer } from '../demo-renderer.js';
 import { disposeSceneResources } from '../scene-disposal.js';
 import { AssetBudget, FileAssetResolver, HttpAssetResolver, chooseRootFile, composeLayer, MAX_ASSET_BYTES } from '../online-usd-viewer.js';
 import { catalog, verifiedStages, sourceUrl, sourcePage } from '../usd-assets-source.js';
 import { applyOpenChessPieceMaterials } from '../openchess-piece-materials.js';
+import { formatLoadTimings, formatConversionTimings } from '../viewer-diagnostics.js';
 
 const local = __LIGHTUSD_ASSETS_LOCAL__;
 const root = document.getElementById('demo-root');
@@ -45,16 +47,15 @@ function drawCatalog() {
 $('search').oninput = drawCatalog; drawCatalog();
 const scene = new THREE.Scene(); scene.background = new THREE.Color(0x20242b);
 const camera = new THREE.PerspectiveCamera(45, 1, 0.001, 10000); camera.position.set(3, 2, 4);
-const renderer = new THREE.WebGLRenderer({ antialias:true }); renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping;
+const { renderer } = createDemoRenderer($('viewport'), camera);
 function updateExposure() { const ev = Number($('exposure').value); renderer.toneMappingExposure = 2 ** ev; $('exposure-value').textContent = `${ev > 0 ? '+' : ''}${ev.toFixed(1)} EV`; }
 $('exposure').oninput = updateExposure;
 $('exposure-reset').onclick = () => { $('exposure').value = '0.7'; updateExposure(); };
 updateExposure();
-$('viewport').prepend(renderer.domElement); renderer.domElement.style.cssText = 'width:100%;height:100%;display:block';
+renderer.domElement.style.cssText = 'width:100%;height:100%;display:block';
 const controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true;
 scene.add(new THREE.HemisphereLight(0xdceaff, 0x505060, 2)); const key = new THREE.DirectionalLight(0xffffff, 2.5); key.position.set(4, 7, 5); scene.add(key);
 const world = new THREE.Group(); scene.add(world);
-new ResizeObserver(() => { const box = $('viewport'); const w = box.clientWidth, h = box.clientHeight; if (w && h) { renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); } }).observe($('viewport'));
 let mixer = null, actions = [], clips = [], playing = false, duration = 0, activeClip = 0, previousFrame = 0;
 renderer.setAnimationLoop(now => {
   const dt = previousFrame ? Math.min((now - previousFrame) / 1000, 0.1) : 0; previousFrame = now;
@@ -93,11 +94,11 @@ $('fit').onclick = fit;
 function details(asset, budget, layer, timings) {
   const div = $('details'); div.replaceChildren();
   const text = document.createElement('span'); text.textContent = `${layer.numMeshes?.() ?? '—'} meshes · ${layer.numMaterials?.() ?? '—'} materials · ${budget.label()} fetched`; div.append(text);
-  const timing = document.createElement('span'); timing.style.cssText = 'display:block;margin-top:6px'; timing.textContent = `Download ${(timings.download / 1000).toFixed(2)} s · Compose ${(timings.composition / 1000).toFixed(2)} s · Convert ${(timings.conversion / 1000).toFixed(2)} s · Build ${(timings.build / 1000).toFixed(2)} s · Interactive ${(timings.total / 1000).toFixed(2)} s${Number.isFinite(timings.textures) ? ` · Textures ${(timings.textures / 1000).toFixed(2)} s` : ''}`; div.append(timing);
+  const timing = document.createElement('span'); timing.style.cssText = 'display:block;margin-top:6px'; timing.textContent = formatLoadTimings(timings); div.append(timing);
   const conversion = layer.getStats?.()?.timings;
   if (conversion) {
     const detail = document.createElement('span'); detail.style.cssText = 'display:block;margin-top:4px;font-size:.8em;opacity:.75';
-    detail.textContent = `Convert: native ${((conversion.nativeBeginMs || 0) / 1000).toFixed(2)} s · scene records ${((conversion.entityCopyMs || 0) / 1000).toFixed(2)} s · meshes ${((conversion.meshCopyMs || 0) / 1000).toFixed(2)} s · animation ${((conversion.animationCopyMs || 0) / 1000).toFixed(2)} s`;
+    detail.textContent = `Convert: ${formatConversionTimings(conversion)}`;
     div.append(detail);
   }
   if (asset) for (const [label, path] of [['Source', asset.path], ['README', asset.readme], ['License', asset.license]]) if (path) { const link = document.createElement('a'); link.href = sourcePage(asset.source, path); link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = label; link.style.marginLeft = '14px'; div.append(link); }

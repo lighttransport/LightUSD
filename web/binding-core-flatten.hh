@@ -68,6 +68,12 @@ class FlattenSession {
     return 1;
   }
 
+  int setCollectPrimInfo(bool enabled) {
+    if (!began_) { error_ = "session not started (call begin first)"; return 0; }
+    collect_prim_info_ = enabled;
+    return 1;
+  }
+
   int setAssetPathRemapJSON(const uint8_t* data, uint32_t size) {
     if (!began_) {
       error_ = "session not started (call begin first)";
@@ -444,6 +450,54 @@ class FlattenSession {
     opts.composition.resolve_specializes = (composition_mask_ & 16) != 0;
     opts.composition.resolve_variants = (composition_mask_ & 32) != 0;
     opts.composition.preserve_unresolved_arcs = composition_mask_ != 63;
+    struct ObservedVariant {
+      std::string prim_path, set_name, selected;
+      std::vector<std::string> names;
+    };
+    std::map<std::pair<std::string, std::string>, ObservedVariant> observed_variants;
+    size_t observed_bytes = 0;
+    size_t observed_names = 0;
+    bool variants_truncated = false;
+    std::vector<std::pair<std::string, std::string>> observed_prims;
+    bool prims_truncated = false;
+    if (collect_prim_info_) {
+      opts.layer_observer = [&](const tn::Layer& layer) {
+        size_t bytes = 0;
+        for (const auto& prim : layer.prims()) {
+          const std::string path = prim.path().str();
+          const std::string& type = prim.type_name();
+          if (observed_prims.size() >= 100000 || path.size() + type.size() > size_t(8 * 1024 * 1024) - bytes) {
+            prims_truncated = true; break;
+          }
+          bytes += path.size() + type.size();
+          observed_prims.emplace_back(path, type);
+        }
+      };
+    }
+    opts.composition.variant_observer = [&](const std::string& path,
+        const tn::PrimVariantSetData& set, const std::string& selected) {
+      const auto key = std::make_pair(path, set.name);
+      if (observed_variants.count(key)) return;
+      if (set.variants.size() > 4096 || observed_names > size_t(100000) - set.variants.size()) {
+        variants_truncated = true; return;
+      }
+      size_t bytes = path.size() + set.name.size() + selected.size();
+      for (const auto& variant : set.variants) {
+        if (variant.name.size() > size_t(4 * 1024 * 1024) - std::min(bytes, size_t(4 * 1024 * 1024))) {
+          variants_truncated = true; return;
+        }
+        bytes += variant.name.size();
+      }
+      if (observed_variants.size() >= 10000 || bytes > size_t(4 * 1024 * 1024) ||
+          observed_bytes > size_t(4 * 1024 * 1024) - bytes) {
+        variants_truncated = true; return;
+      }
+      ObservedVariant info{path, set.name, selected, {}};
+      for (const auto& variant : set.variants) info.names.push_back(variant.name);
+      observed_bytes += bytes;
+      observed_names += set.variants.size();
+      observed_variants.emplace(key, std::move(info));
+    };
     opts.asset_path_remap = asset_path_remap_;
     opts.anchor_relative_asset_remap = rebase_asset_paths_ || !asset_path_remap_.empty();
     opts.write.max_file_size_bytes = max_output_bytes_;
@@ -582,6 +636,36 @@ class FlattenSession {
     }
 
     result->status = 3;
+    {
+      std::ostringstream json;
+      json << "{\"truncated\":" << (variants_truncated ? "true" : "false") << ",\"sets\":[";
+      bool first = true;
+      for (const auto& pair : observed_variants) {
+        const auto& info = pair.second;
+        if (!first) json << ',';
+        first = false;
+        json << "{\"primPath\":\"" << lightusd::web_core::JsonEscape(info.prim_path)
+             << "\",\"setName\":\"" << lightusd::web_core::JsonEscape(info.set_name)
+             << "\",\"selected\":\"" << lightusd::web_core::JsonEscape(info.selected) << "\",\"variants\":[";
+        for (size_t i = 0; i < info.names.size(); ++i) {
+          if (i) json << ',';
+          json << '"' << lightusd::web_core::JsonEscape(info.names[i]) << '"';
+        }
+        json << "]}";
+      }
+      json << ']';
+      if (collect_prim_info_) {
+        json << ",\"primsTruncated\":" << (prims_truncated ? "true" : "false") << ",\"prims\":[";
+        for (size_t i = 0; i < observed_prims.size(); ++i) {
+          if (i) json << ',';
+          json << "{\"primPath\":\"" << lightusd::web_core::JsonEscape(observed_prims[i].first)
+               << "\",\"typeName\":\"" << lightusd::web_core::JsonEscape(observed_prims[i].second) << "\"}";
+        }
+        json << ']';
+      }
+      json << '}';
+      last_step_variants_ = json.str();
+    }
     if (buffered) last_step_data_ = std::move(output_bytes);
     last_step_assets_ = std::move(stats.referenced_assets);
     last_step_composition_errors_ = std::move(stats.composition_errors);
@@ -623,6 +707,8 @@ class FlattenSession {
       auto dependency = last_step_layer_dependencies_->begin();
       std::advance(dependency, index);
       value = &*dependency;
+    } else if (kind == 5 && index == 0) {
+      value = &last_step_variants_;
     } else {
       return -1;
     }
@@ -649,6 +735,7 @@ class FlattenSession {
     std::vector<std::string>().swap(last_step_composition_errors_);
     last_step_layer_dependencies_.reset();
     last_step_key_.clear();
+    last_step_variants_.clear();
   }
 
   void end() { reset_(); }
@@ -668,6 +755,7 @@ class FlattenSession {
     asset_path_remap_.clear();
     rebase_asset_paths_ = false;
     composition_mask_ = 63;
+    collect_prim_info_ = false;
     asset_path_remap_bytes_ = 0;
     error_.clear();
   }
@@ -677,6 +765,7 @@ class FlattenSession {
   bool lazy_arrays_ = true;
   bool began_ = false;
   uint32_t composition_mask_ = 63;
+  bool collect_prim_info_ = false;
   std::string error_;
   uint32_t max_input_bytes_ = 512u * 1024u * 1024u;
   uint32_t max_output_bytes_ = 512u * 1024u * 1024u;
@@ -686,6 +775,7 @@ class FlattenSession {
   std::vector<std::string> last_step_composition_errors_;
   std::shared_ptr<std::set<std::string>> last_step_layer_dependencies_;
   std::string last_step_key_;
+  std::string last_step_variants_;
   std::map<std::string, std::string> layers_;
   std::map<std::string, std::shared_ptr<tn::Layer>> parsed_layers_;
   std::map<std::string, std::string> variant_overrides_;

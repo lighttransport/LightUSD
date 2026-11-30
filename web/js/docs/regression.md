@@ -500,10 +500,20 @@ run from `web/js` under `scripts/xctest.sh`:
 
 ```sh
 ../../scripts/xctest.sh node tests/online-viewer-progress.mjs
+../../scripts/xctest.sh node tests/online-viewer-cancel.mjs
+../../scripts/xctest.sh node tests/online-viewer-animation-cancel.mjs
 ../../scripts/xctest.sh node tests/online-viewer-render-idle.mjs
 ../../scripts/xctest.sh node tests/online-viewer-optimization.mjs
 ../../scripts/xctest.sh node tests/online-viewer-bounds-performance.mjs
 ../../scripts/xctest.sh node tests/online-viewer-clip-transforms.mjs
+../../scripts/xctest.sh node tests/online-viewer-inspector.mjs
+../../scripts/xctest.sh node tests/online-viewer-export.mjs
+../../scripts/xctest.sh node tests/online-viewer-diagnostics.mjs
+../../scripts/xctest.sh node tests/online-viewer-camera.mjs
+../../scripts/xctest.sh node tests/online-viewer-variants.mjs
+../../scripts/xctest.sh node tests/online-viewer-worker.mjs
+../../scripts/xctest.sh node tests/online-viewer-benchmark.mjs
+../../scripts/xctest.sh node tests/online-viewer-worker-benchmark.mjs
 ```
 
 The optimization test compares rendered pixels, scene counts, draw calls, and
@@ -512,6 +522,19 @@ skinned scene. Set `VIEWER_OPT_ASSETS` to a comma-separated list of USD-WG
 asset paths to run a subset. The bounds and clip-transform tests compare
 animation results and report the work performed. Timings depend on the machine
 and are diagnostic only.
+
+`VIEWER_BENCH_ASSETS` selects comma-separated USD-WG paths;
+`VIEWER_BENCH_WORKER=1` benchmarks the worker path. The benchmark reports the
+actual WebGL renderer and CPU submission time. `VIEWER_BENCH_CHROME_ARGS`
+accepts a JSON array of additional Chromium flags for controlled experiments.
+`VIEWER_BENCH_BATCH=1` enables multi-draw in the benchmark.
+Set `VIEWER_MEASURE_GPU=1` on the optimization comparison to report optional
+GPU timer-query and CPU submission measurements for both configurations.
+Set `VIEWER_COMPARE_BATCH_ONLY=1` to compare the multi-draw switch while
+holding the other viewer optimizations constant.
+The worker responsiveness benchmark also samples Linux browser-process-tree
+RSS; shared pages may be counted more than once, so it is an estimate.
+Do not interpret SwiftShader results as hardware GPU frame times.
 
 ### Scene adapter heap ownership
 

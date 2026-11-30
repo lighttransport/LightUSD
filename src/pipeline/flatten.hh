@@ -17,6 +17,7 @@
 #include "../pcp/layer-registry.hh"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -48,6 +49,9 @@ struct FlattenOptions {
   CrateReadOptions read;            // lazy_arrays defaults true
   CrateWriteOptions write;          // version must stay in the supported range
   CompositionOptions composition;   // LIVRPS / payload / variant options
+  // Borrowed synchronous inspection of the composed layer before writing.
+  // The callback must not retain the layer or mutate it.
+  std::function<void(const Layer&)> layer_observer;
   bool flatten = true;              // false => just re-serialize the root layer
 
   // Multi-file composition: external reference/payload arcs resolve through

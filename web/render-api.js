@@ -739,6 +739,14 @@
     if (status !== 1) throw new RangeError('setRebaseAssetPaths: ' + this.error());
     return {success: true};
   }});
+  Object.defineProperty(Module.FlattenSession.prototype, 'setCollectPrimInfo', {value: function(enabled) {
+    const state = live.get(this);
+    if (!state?.handle || state.kind !== 3) throw new TypeError('Invalid LightUSD receiver');
+    if (arguments.length !== 1 || typeof enabled !== 'boolean') throw new TypeError('setCollectPrimInfo: expected a boolean');
+    const status = Module['_lightusd_wasm_flatten_set_collect_prim_info'](state.handle, Number(enabled));
+    if (status !== 1) throw new RangeError('setCollectPrimInfo: ' + this.error());
+    return {success: true};
+  }});
   Object.defineProperty(Module.FlattenSession.prototype, 'setAssetPathRemap', {value: function(remap) {
     const state = live.get(this);
     if (!state?.handle || state.kind !== 3) throw new TypeError('Invalid LightUSD receiver');
@@ -903,6 +911,13 @@
       }
       if (status !== 3) throw new RangeError('step: invalid status');
       const output = {success: true, status: 'done'};
+      try {
+        const bytes = copy(5, 0);
+        if (bytes.length) output.variants = JSON.parse(flattenDecoder.decode(bytes));
+      } catch (error) {
+        // Older core modules do not expose variant observations.
+        if (!(error instanceof RangeError) || error.message !== 'step: invalid output buffer') throw error;
+      }
       if (!callbackId) output.data = copy(0, 0);
       Object.assign(output, stats);
       output.assetPaths = [];

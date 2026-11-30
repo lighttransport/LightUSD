@@ -12,9 +12,11 @@ async function run(cached) {
     if (!new URL(request.url()).pathname.endsWith('/src/entries/usd-viewer.js')) return request.continue();
     try {
       const response = await fetch(request.url()); let body = await response.text();
-      const original = 'if (state.actions.length) animatedSceneBounds(!cache.reason);';
+      const original = 'useCachedStaticBounds:!cache.reason';
       assert.ok(body.includes(original));
-      body = body.replace(original, `if (state.actions.length) { const start = performance.now(); animatedSceneBounds(${cached ? '!cache.reason' : 'false'}); window.__boundsTime = performance.now() - start; }`);
+      body = body.replace(original, `useCachedStaticBounds:${cached ? '!cache.reason' : 'false'}`);
+      body = body.replace('state.preparingAnimation = true;', 'window.__boundsStart = performance.now(); state.preparingAnimation = true;');
+      body = body.replace("state.preparingAnimation = false; $('timeline').inert", "window.__boundsTime = performance.now() - window.__boundsStart; state.preparingAnimation = false; $('timeline').inert");
       await request.respond({status:200, contentType:'application/javascript', body});
     } catch { await request.abort(); }
   });

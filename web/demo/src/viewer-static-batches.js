@@ -4,7 +4,7 @@ import * as THREE from 'three';
 // Batch static descendants only within their nearest live transform. The
 // common ancestor remains in the hierarchy, so its animation still moves the
 // batch. Keep unusual materials, partial geometry and dynamic meshes intact.
-export function batchViewerStaticMeshes(root, {maxExtraBytes = 64 * 1024 * 1024} = {}) {
+export function batchViewerStaticMeshes(root, {maxExtraBytes = 64 * 1024 * 1024, perObjectCulling = true} = {}) {
   const candidates = new Map();
   root.traverse(mesh => {
     const material = mesh.material, geometry = mesh.geometry;
@@ -53,7 +53,9 @@ export function batchViewerStaticMeshes(root, {maxExtraBytes = 64 * 1024 * 1024}
       batch.name = `${first.name}:multi-draw`;
       batch.castShadow = first.castShadow; batch.receiveShadow = first.receiveShadow;
       batch.renderOrder = first.renderOrder; batch.layers.mask = first.layers.mask; batch.frustumCulled = first.frustumCulled;
-      batch.perObjectFrustumCulled = first.frustumCulled;
+      batch.perObjectFrustumCulled = first.frustumCulled && perObjectCulling;
+      // Candidates are opaque; avoid per-frame depth sorting within the batch.
+      batch.sortObjects = false;
       batch.updateMatrix(); batch.matrixAutoUpdate = false;
       batch.userData.batchedInstances = new Map();
       for (const {mesh, relative} of items) {

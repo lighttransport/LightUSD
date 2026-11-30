@@ -1050,6 +1050,9 @@ int32_t lightusd_wasm_flatten_set_composition_mask(uint32_t handle, uint32_t mas
  * composition, even when no replacement map is supplied. Call after begin. */
 int32_t lightusd_wasm_flatten_set_rebase_asset_paths(uint32_t handle,
                                                    uint8_t enabled);
+/* Opt in to bounded composed prim path/type metadata in step buffer kind 5. */
+int32_t lightusd_wasm_flatten_set_collect_prim_info(uint32_t handle,
+                                                   uint8_t enabled);
 /* Atomically replace the root's asset-valued property remap from a JSON
  * object. Returns 1 on success, 0 on parse/budget failure, -1 on bad handle. */
 int32_t lightusd_wasm_flatten_set_asset_path_remap(
@@ -1099,7 +1102,8 @@ int32_t lightusd_wasm_flatten_step(uint32_t handle, uint32_t callback_id,
                                   lightusd_wasm_flatten_step_info* out);
 /* step_buffer kind: 0=buffered output, 1=needed layer key,
  * 2=referenced asset path, 3=composition diagnostic,
- * 4=loaded layer dependency identifier. */
+ * 4=loaded layer dependency identifier, 5=observed variant-set JSON plus
+ * optional composed prim path/type metadata. */
 int32_t lightusd_wasm_flatten_step_buffer(uint32_t handle, uint8_t kind,
                                          uint32_t index, uint8_t* out,
                                          uint32_t cap);
@@ -1126,6 +1130,7 @@ int FlattenAddPrimArc(void* object, uint8_t kind, uint8_t list_op,
                           const uint8_t* target_path, uint32_t target_size);
 int FlattenSetCompositionMask(void* object, uint32_t mask);
 int FlattenSetRebaseAssetPaths(void* object, bool enabled);
+int FlattenSetCollectPrimInfo(void* object, bool enabled);
 int FlattenSetAssetPathRemap(void* object, const uint8_t* json,
                                 uint32_t json_size);
 int FlattenRemapLayerAssetPaths(void* object, const uint8_t* json,

@@ -9,6 +9,9 @@
   <style>
     @keyframes viewer-progress { from { transform: translateX(-100%); } to { transform: translateX(285%); } }
     #fetch-progress-fill.indeterminate { animation: viewer-progress 1.3s ease-in-out infinite; }
+    #timeline[hidden] { display: none; }
+    #scene-tree button[aria-pressed="true"] { border-color: var(--accent); }
+    #scene-tree button { font-size: .75rem; padding: 3px 6px; text-align: left; }
     @media (prefers-reduced-motion: reduce) { #fetch-progress-fill.indeterminate { animation: none; } }
   </style>
 </head>

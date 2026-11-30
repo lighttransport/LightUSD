@@ -33,6 +33,7 @@ export async function buildCoreScene(usd, {
   awaitTextures = true,
   sourceUrl = null,
   pruneEmptyNodes = false,
+  textureConcurrency = null,
 } = {}) {
   if (!isScene(usd)) {
     throw new Error('The demo requires a core RenderStream scene.');
@@ -50,7 +51,7 @@ export async function buildCoreScene(usd, {
     textureLoad = hydration.then(() => {
       if (built.textureManager.aborted) return null;
       return built.textureManager.startLoading({
-        concurrency: LightUSDLoaderUtils.defaultTextureConcurrency(),
+        concurrency: Number.isInteger(textureConcurrency) && textureConcurrency > 0 ? textureConcurrency : LightUSDLoaderUtils.defaultTextureConcurrency(),
         onTextureLoaded: (material, _texture, task) => {
           for (const binding of task?.bindings || []) {
             if (binding.material === material) {

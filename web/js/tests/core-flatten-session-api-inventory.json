@@ -12,6 +12,7 @@
   "provideLayer",
   "remapLayerAssetPaths",
   "setAssetPathRemap",
+  "setCollectPrimInfo",
   "setCompositionMask",
   "setMaxInputBytes",
   "setMaxOutputBytes",
