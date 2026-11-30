@@ -77,7 +77,7 @@ expected<PhysicsSnapshot, std::string> QueryPhysics(const Stage& stage, const Ph
   EvalOptions evaluation;
   evaluation.time = options.time;
   eval.SetOptions(evaluation);
-  stage.Traverse([&](const UsdPrim& prim) {
+  const auto visit = [&](const UsdPrim& prim) {
     const auto* spec = prim.GetPrimSpec();
     if (!spec) return true;
     bool relevant = PhysicsSchema(prim.GetTypeName());
@@ -150,7 +150,20 @@ expected<PhysicsSnapshot, std::string> QueryPhysics(const Stage& stage, const Ph
     Classify(record);
     snapshot.records.push_back(std::move(record));
     return true;
-  });
+  };
+  // Depth-first pre-order over composed children. Stage::Traverse walks layer
+  // specs and skips native-instance proxies, whose children come from the
+  // prototype; physics on instanced bodies/colliders must be reported at each
+  // instance path.
+  std::vector<std::pair<std::vector<UsdPrim>, size_t>> stack;
+  stack.emplace_back(stage.GetRootPrims(), 0);
+  while (!stack.empty() && error.empty()) {
+    auto& top = stack.back();
+    if (top.second >= top.first.size()) { stack.pop_back(); continue; }
+    UsdPrim prim = top.first[top.second++];
+    if (!visit(prim)) break;
+    stack.emplace_back(prim.GetChildren(), 0);
+  }
   if (!error.empty()) return make_unexpected(std::move(error));
   return snapshot;
 }

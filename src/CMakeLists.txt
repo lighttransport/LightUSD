@@ -1650,20 +1650,22 @@ if(LIGHTUSD_BUILD_TESTS)
     target_link_libraries(test_physics_query PRIVATE lightusd_c)
     add_test(NAME core_test_physics_query COMMAND test_physics_query)
 
+    # Bounded Pike-VM regex used by corpus/text tooling (no std::regex).
+    add_executable(test_simple_regex ../tests/core/test_simple_regex.cc)
+    target_include_directories(test_simple_regex PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_features(test_simple_regex PRIVATE cxx_std_17)
+    add_test(NAME core_test_simple_regex COMMAND test_simple_regex)
+    set_tests_properties(core_test_simple_regex PROPERTIES LABELS "core;regex")
+
     # SimReady physics corpus check (read-only, memory only). Skips with exit 0
     # when SIMREADY_ASSETS_DIR is unset or missing.
     add_executable(test_simready_physics ../tests/core/test_simready_physics.cc)
     target_link_libraries(test_simready_physics PRIVATE lightusd_c)
     target_compile_features(test_simready_physics PRIVATE cxx_std_17)
-    # Composed roots are flattened with lusdcat (stdout pipe only) when it is built.
-    if(TARGET lusdcat)
-        add_test(NAME core_test_simready_physics
-                 COMMAND test_simready_physics --lusdcat $<TARGET_FILE:lusdcat>)
-    else()
-        add_test(NAME core_test_simready_physics COMMAND test_simready_physics)
-    endif()
+    # Composed roots are flattened in memory through the C API (all variants).
+    add_test(NAME core_test_simready_physics COMMAND test_simready_physics)
     set_tests_properties(core_test_simready_physics PROPERTIES
-        LABELS "core;physics;corpus" TIMEOUT 900
+        LABELS "core;physics;corpus" TIMEOUT 3600
         SKIP_REGULAR_EXPRESSION "SKIPPED")
 
     add_executable(test_validation_report ../tests/core/test_validation_report.cc)
