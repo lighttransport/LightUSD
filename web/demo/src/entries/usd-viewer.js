@@ -19,6 +19,11 @@ import {
 import { applyUSDMaterialFeatures } from '../usd-material-features.js';
 import { sourceUrl } from '../usd-assets-source.js';
 import { applyOpenChessPieceMaterials } from '../openchess-piece-materials.js';
+import { cacheViewerTransforms, createClipTransformController } from '../viewer-transform-cache.js';
+import { batchViewerPointInstances } from '../viewer-point-instances.js';
+import { batchViewerStaticMeshes } from '../viewer-static-batches.js';
+import { computeViewerBounds, createViewerBoundsSampler } from '../viewer-bounds.js';
+import { disposeSceneResources } from '../scene-disposal.js';
 
 // Three.js r183 provides the ACES 1.x-era filmic approximation but not the
 // ACES 2 rendering transform. Reuse the compact WebGL approximation from the
@@ -60,7 +65,7 @@ root.innerHTML = `
     <p>Drop a USD file or folder. References and payloads load together.</p></div>
     <div class="demo-actions"><button id="open-btn">Open USD</button><button id="folder-btn">Open Folder</button><button id="clear-btn">Clear</button><button id="fit-btn">Fit</button></div>
   </header>
-  <main class="demo-main"><section class="viewport-wrap"><div id="viewport" class="viewport"></div><div id="drop-zone" class="drop-hint">Drop USD, USDZ, or a folder here</div><div id="status" class="status">Choose a USD file, folder, or URL below.</div><div id="fetch-progress" style="display:none;position:absolute;left:18px;right:18px;bottom:18px;padding:8px 10px;background:rgba(10,12,18,.86);border:1px solid rgba(148,163,184,.25);border-radius:6px"><div id="fetch-progress-label" style="font-size:.76rem;color:#cbd5e1;margin-bottom:5px">Fetching asset…</div><div style="height:5px;background:#263244;border-radius:4px;overflow:hidden"><div id="fetch-progress-fill" style="height:100%;width:0;background:#38bdf8;transition:width .12s ease"></div></div></div>
+  <main class="demo-main"><section class="viewport-wrap"><div id="viewport" class="viewport"></div><div id="drop-zone" class="drop-hint">Drop USD, USDZ, or a folder here</div><div id="status" class="status">Choose a USD file, folder, or URL below.</div><div id="fetch-progress" role="status" aria-live="polite" style="display:none;position:absolute;left:18px;right:18px;bottom:18px;padding:8px 10px;background:rgba(10,12,18,.86);border:1px solid rgba(148,163,184,.25);border-radius:6px"><div id="fetch-progress-label" style="font-size:.76rem;color:#cbd5e1;margin-bottom:5px">Fetching asset…</div><div style="height:5px;background:#263244;border-radius:4px;overflow:hidden"><div id="fetch-progress-fill" role="progressbar" aria-label="Loading progress" style="height:100%;width:0;background:#38bdf8;transition:width .12s ease"></div></div></div>
     <div id="timeline" class="timeline-bar" hidden><button id="play-btn">Play</button><label>Clip <select id="clip-select"></select></label><label>Speed <select id="speed-select"><option>0.25</option><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select>×</label><input id="scrub" type="range" min="0" max="1" step="0.001" value="0"><span class="muted">F current · A all</span></div>
   </section><aside class="info-panel" style="overflow:auto"><h2>Source</h2><select id="sample-select" style="width:100%">${REMOTE_SAMPLES.map(([label, url]) => `<option value="${url}">${label}</option>`).join('')}</select><input id="url-input" placeholder="https://…/scene.usd" style="width:100%;box-sizing:border-box;margin-top:8px"><button id="url-btn" style="margin-top:8px">Load URL</button><p id="source-note" class="muted">GitHub-hosted assets use the GitHub Contents API. Other hosts still need CORS; 403/429 responses are shown here.</p>
     <h2>Shading</h2><p class="muted">Authored material networks are selected automatically.</p><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">Environment<select id="environment-select" style="width:100%;margin-top:4px"><option value="goegap">Goegap HDRI (default)</option><option value="sunsky">Synthetic Sun / Sky</option><option value="furnace">White Furnace</option></select></label><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">Rotation <span id="environment-rotation-value">0°</span><input id="environment-rotation" type="range" min="-180" max="180" step="1" value="0" style="width:100%"></label><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">Lighting intensity <span id="environment-intensity-value">1.00</span><input id="environment-intensity" type="range" min="0" max="4" step="0.05" value="1" style="width:100%"></label><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">Background intensity <span id="background-intensity-value">1.00</span><input id="background-intensity" type="range" min="0" max="2" step="0.05" value="1" style="width:100%"></label><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">Background blur <span id="background-blur-value">0.00</span><input id="background-blur" type="range" min="0" max="1" step="0.01" value="0" style="width:100%"></label><label style="display:flex;align-items:center;gap:7px;margin-top:8px;font-size:.8rem;color:#cbd5e1"><input id="background-visible" type="checkbox" checked> Show background</label><label style="display:flex;align-items:center;gap:7px;margin-top:6px;font-size:.8rem;color:#cbd5e1"><input id="ground-visible" type="checkbox"> Show ground plane</label><label style="display:flex;align-items:center;gap:7px;margin-top:6px;font-size:.8rem;color:#cbd5e1"><input id="environment-shadow" type="checkbox" checked> Soft contact shadow</label><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">AOV<select id="aov-select" style="width:100%;margin-top:4px"><option value="beauty">Beauty</option><option value="baseColor">Base Color</option><option value="normal">Normal</option><option value="roughness">Roughness</option><option value="metalness">Metalness</option><option value="occlusion">Ambient Occlusion</option><option value="emission">Emission</option><option value="opacity">Opacity</option></select></label><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">Display transform<select id="tone-map-select" style="width:100%;margin-top:4px"><option value="aces2">ACES 2.0 (approx)</option><option value="aces1">ACES 1.x Filmic</option><option value="srgb">sRGB</option><option value="raw">RAW (linear)</option></select></label><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">Exposure <span id="exposure-value">0.0 EV</span><input id="exposure" type="range" min="-4" max="4" step="0.1" value="0" style="width:100%"></label>
@@ -71,11 +76,21 @@ root.innerHTML = `
 const $ = (id) => document.getElementById(id);
 const sceneLogger = { log() {}, warn: (...args) => console.warn(...args), error: (...args) => console.error(...args) };
 const viewport = $('viewport');
-const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0e0e10);
+const scene = new THREE.Scene(); scene.matrixAutoUpdate = false; scene.updateMatrix(); scene.background = new THREE.Color(0x0e0e10);
 const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 200); camera.position.set(3, 2.5, 4);
 const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.CustomToneMapping; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; viewport.appendChild(renderer.domElement);
 const pmremGenerator = new THREE.PMREMGenerator(renderer);
+let renderNeeded = true, renderFrame = null;
+function invalidateRender() {
+  renderNeeded = true;
+  if (renderFrame === null) renderFrame = requestAnimationFrame(animate);
+}
 const controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true;
+controls.addEventListener('change', invalidateRender);
+renderer.domElement.addEventListener('webglcontextrestored', invalidateRender);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) invalidateRender(); });
+// UI changes can affect camera, lighting, display transforms, or animation.
+for (const type of ['click', 'input', 'change']) root.addEventListener(type, invalidateRender);
 // Keep helper lights restrained: the PMREM environment is the primary source
 // for PreviewSurface specular. Strong unfiltered lights wash out roughness-mip
 // differences and make rough surfaces look polished.
@@ -84,52 +99,76 @@ const controls = new OrbitControls(camera, renderer.domElement); controls.enable
 scene.add(new THREE.HemisphereLight(0xdde8f6, 0x24272c, 0.05)); const key = new THREE.DirectionalLight(0xffffff, 1.1); key.position.set(4, 6, 5); key.castShadow = true; key.shadow.autoUpdate = false; key.shadow.needsUpdate = true; key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -0.00015; key.shadow.normalBias = 0.025; key.shadow.radius = 5; key.shadow.blurSamples = 16; scene.add(key); scene.add(key.target);
 const grid = new THREE.GridHelper(10, 20, 0x44444a, 0x26262b); grid.visible = false; scene.add(grid);
 const groundPlane = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial({ color: 0x30343b, metalness: 0, roughness: 0.92 })); groundPlane.name = 'ViewerGroundPlane'; groundPlane.rotation.x = -Math.PI / 2; groundPlane.receiveShadow = true; groundPlane.visible = false; groundPlane.renderOrder = -1; scene.add(groundPlane);
-const world = new THREE.Group(); scene.add(world);
+const world = new THREE.Group(); world.matrixAutoUpdate = false; world.updateMatrix(); scene.add(world);
 
-const state = { loader: null, record: null, resolver: null, budget: null, sourceName: '', environmentPreset: 'goegap', environmentRotation: 0, environmentIntensity: 1, backgroundIntensity: 1, backgroundBlur: 0, backgroundVisible: true, groundVisible: false, environmentShadow: true, aov: 'beauty', toneMap: 'aces2', exposureEV: 0, generation: 0, mixer: null, actions: [], clips: [], playing: false, duration: 0, animationFPS: 24, playbackSpeed: 1, textureManager: null, domeEnvironment: null, activeEnvironment: null, animationBounds: null, framingBounds: null, loadProgressTimer: 0, loadProgressInterval: 0 };
+const state = { loader: null, record: null, resolver: null, budget: null, sourceName: '', environmentPreset: 'goegap', environmentRotation: 0, environmentIntensity: 1, backgroundIntensity: 1, backgroundBlur: 0, backgroundVisible: true, groundVisible: false, environmentShadow: true, aov: 'beauty', toneMap: 'aces2', exposureEV: 0, generation: 0, mixer: null, actions: [], clips: [], clipTransformController: null, playing: false, duration: 0, animationFPS: 24, playbackSpeed: 1, textureManager: null, domeEnvironment: null, activeEnvironment: null, animationBounds: null, framingBounds: null, loadProgressInterval: 0 };
 function status(message) { $('status').textContent = message; }
-function beginDelayedLoadProgress(label) {
-  endDelayedLoadProgress(false);
-  const started = performance.now();
-  const update = () => {
-    const elapsed = Math.floor((performance.now() - started) / 1000);
-    fetchProgress({ assetPath: elapsed >= 3 ? `${label} (${elapsed}s)` : label, loaded: 0, total: 0 });
-  };
-  update();
-  state.loadProgressInterval = window.setInterval(update, 1000);
+let progressState = null;
+function renderProgress() {
+  const box = $('fetch-progress'), fill = $('fetch-progress-fill'), label = $('fetch-progress-label');
+  if (!progressState) { box.style.display = 'none'; return; }
+  const { stage, detail, loaded, total, percentage, started } = progressState;
+  const elapsed = Math.floor((performance.now() - started) / 1000);
+  const percent = Number.isFinite(percentage) ? Math.max(0, Math.min(100, percentage))
+    : total > 0 ? Math.max(0, Math.min(100, loaded / total * 100)) : null;
+  box.style.display = 'block';
+  fill.style.width = percent === null ? '35%' : `${percent}%`;
+  fill.style.opacity = percent === null ? '.65' : '1';
+  fill.classList.toggle('indeterminate', percent === null);
+  if (percent === null) fill.removeAttribute('aria-valuenow');
+  else fill.setAttribute('aria-valuenow', String(Math.round(percent)));
+  const amount = total > 0 && (stage === 'Downloading' || stage === 'Reading file') ? ` — ${formatBytes(loaded)} / ${formatBytes(total)}` : '';
+  label.textContent = `${stage}${detail ? `: ${detail}` : ''}${amount} · ${elapsed}s`;
 }
-function endDelayedLoadProgress(hide = true) {
-  clearTimeout(state.loadProgressTimer); clearInterval(state.loadProgressInterval);
-  state.loadProgressTimer = 0; state.loadProgressInterval = 0;
-  if (hide) fetchProgress(null);
+function beginProgress(stage) {
+  endProgress();
+  progressState = {stage, detail:'', loaded:0, total:0, percentage:null, started:performance.now()};
+  renderProgress();
+  state.loadProgressInterval = window.setInterval(renderProgress, 1000);
+}
+function setProgress(stage, detail = '', info = {}) {
+  if (!progressState) return;
+  Object.assign(progressState, {stage, detail, loaded:Number(info.loaded) || 0,
+    total:Number(info.total) || 0, percentage:Number.isFinite(info.percentage) ? info.percentage : null});
+  renderProgress();
+}
+function endProgress() {
+  clearInterval(state.loadProgressInterval);
+  state.loadProgressInterval = 0;
+  progressState = null;
+  renderProgress();
 }
 function fetchProgress(info) {
-  const box = $('fetch-progress'); const fill = $('fetch-progress-fill'); const label = $('fetch-progress-label');
-  if (!info) { box.style.display = 'none'; return; }
-  box.style.display = 'block';
-  const loaded = Number(info.loaded) || 0; const total = Number(info.total) || 0;
-  fill.style.width = total > 0 ? `${Math.min(100, (loaded / total) * 100)}%` : '35%';
-  fill.style.opacity = total > 0 ? '1' : '.65';
-  label.textContent = total > 0
-    ? `Fetching ${info.assetPath || 'asset'} — ${formatBytes(loaded)} / ${formatBytes(total)}`
-    : `Fetching ${info.assetPath || 'asset'} — ${formatBytes(loaded)}`;
+  if (!info) return;
+  setProgress('Downloading', info.assetPath || 'asset', info);
 }
 function stat(id, value) { $(id).textContent = value; }
 function updateStats(layer, composition = 'references') {
   stat('stat-source', state.sourceName || '—'); stat('stat-budget', state.budget?.label() || '—'); stat('stat-compose', composition);
   stat('stat-meshes', layer?.numMeshes?.() ?? '—'); stat('stat-materials', layer?.numMaterials?.() ?? '—'); stat('stat-textures', layer?.numTextures?.() ?? '—'); stat('stat-anims', state.clips.length || 0);
 }
+let loaderPromise = null;
 async function ensureLoader() {
   if (state.loader) return state.loader;
-  status('Initializing LightUSD…'); state.loader = new LightUSDLoader(null, { maxMemoryLimitMB: 512 });
-  await state.loader.init({ backend: 'core', useZstdCompressedWasm: false, useMemory64: false });
-  LightUSDLoaderUtils.setLightUSD(state.loader.native_); setMaterialXLightUSD(state.loader.native_); state.loader.setMaxMemoryLimitMB?.(512); return state.loader;
+  if (!loaderPromise) {
+    status('Initializing LightUSD…');
+    loaderPromise = (async () => {
+      const loader = new LightUSDLoader(null, { maxMemoryLimitMB: 512 });
+      await loader.init({ backend: 'core', useZstdCompressedWasm: false, useMemory64: false });
+      LightUSDLoaderUtils.setLightUSD(loader.native_); setMaterialXLightUSD(loader.native_); loader.setMaxMemoryLimitMB?.(512);
+      state.loader = loader;
+      return loader;
+    })().catch(error => { loaderPromise = null; throw error; });
+  }
+  return loaderPromise;
 }
 function clearWorld() {
-  endDelayedLoadProgress();
+  invalidateRender();
+  key.shadow.needsUpdate = true;
   state.textureManager?.abort?.(); state.textureManager?.reset?.(); state.textureManager = null;
-  state.mixer?.stopAllAction?.(); state.mixer = null; state.actions = []; state.clips = []; state.duration = 0; state.playing = false; state.animationBounds = null; state.framingBounds = null; $('timeline').hidden = true; $('play-btn').textContent = 'Play'; $('scrub').value = '0';
-  while (world.children.length) { const item = world.children.pop(); item.traverse?.((o) => { o.geometry?.dispose?.(); const ms = Array.isArray(o.material) ? o.material : [o.material]; ms.forEach((m) => m?.dispose?.()); }); }
+  state.mixer?.stopAllAction?.(); state.mixer = null; state.actions = []; state.clips = []; state.clipTransformController = null; state.duration = 0; state.playing = false; state.animationBounds = null; state.framingBounds = null; $('timeline').hidden = true; $('play-btn').textContent = 'Play'; $('scrub').value = '0';
+  disposeSceneResources(world, {preserveTextures:[scene.environment, scene.background, state.activeEnvironment?.texture, state.activeEnvironment?.sourceTexture]});
+  while (world.children.length) world.remove(world.children[0]);
 }
 function disposeRecord(record) {
   record?.layer?.delete?.();
@@ -143,14 +182,13 @@ function resetViewer() {
   state.animationFPS = 24; state.playbackSpeed = 1;
   $('speed-select').value = '1'; $('sample-select').value = ''; $('url-input').value = '';
   for (const id of ['stat-source', 'stat-budget', 'stat-meshes', 'stat-materials', 'stat-textures', 'stat-anims', 'stat-fps', 'stat-compose']) stat(id, '—');
-  fetchProgress(null);
+  endProgress();
   status('Scene cleared. Choose a USD file, folder, or URL.');
 }
 function currentSceneBounds() {
-  world.updateMatrixWorld(true);
-  return new THREE.Box3().setFromObject(world, true);
+  return computeViewerBounds(world);
 }
-function animatedSceneBounds() {
+function animatedSceneBounds(useCachedStaticBounds = false) {
   if (!state.mixer || !state.actions.length) return currentSceneBounds();
   if (state.animationBounds) return state.animationBounds.clone();
   const snapshots = state.actions.map((action) => ({
@@ -162,11 +200,19 @@ function animatedSceneBounds() {
   state.actions.forEach((action) => {
     const duration = Math.max(action.getClip().duration, 0);
     action.reset().play(); action.enabled = true; action.paused = false; action.setEffectiveWeight(1);
+    // Only this clip is active while sampling. Other animated nodes stay at
+    // their restored pose and can be included in the fixed bounds.
+    let sampleBounds = currentSceneBounds;
+    if (useCachedStaticBounds) {
+      const targets = new Set();
+      for (const track of action.getClip().tracks) targets.add(THREE.PropertyBinding.parseTrackName(track.name).nodeName);
+      sampleBounds = createViewerBoundsSampler(world, {targets});
+    }
     const samples = Math.max(2, Math.min(24, Math.ceil(duration) + 1));
     for (let index = 0; index < samples; index++) {
       action.time = duration * index / (samples - 1);
       state.mixer.update(0);
-      result.union(currentSceneBounds());
+      result.union(sampleBounds());
     }
     action.stop();
   });
@@ -209,6 +255,7 @@ function fitScene(mode = 'current') {
   const size = box.getSize(new THREE.Vector3()); const center = box.getCenter(new THREE.Vector3()); const radius = Math.max(size.length() * 0.5, 0.1); const floorY = box.min.y - radius * 0.01; grid.position.y = floorY; groundPlane.position.set(center.x, floorY - radius * 0.002, center.z); groundPlane.scale.setScalar(radius * 8); camera.near = Math.max(radius / 100, 0.001); camera.far = radius * 100; const fitDistance = radius / Math.sin(THREE.MathUtils.degToRad(camera.fov * 0.5)) * 1.12; const viewDirection = new THREE.Vector3(1.4, .9, 1.6).normalize(); camera.position.copy(center).addScaledVector(viewDirection, fitDistance); camera.lookAt(center); controls.target.copy(center); controls.update(); updateEnvironmentDisplay();
 }
 function updateEnvironmentDisplay() {
+  invalidateRender();
   const environment = state.activeEnvironment;
   const rotation = THREE.MathUtils.degToRad(state.environmentRotation);
   scene.environmentRotation.set(0, rotation, 0);
@@ -236,6 +283,7 @@ function updateEnvironmentDisplay() {
   });
 }
 function activateEnvironment(environment) {
+  invalidateRender();
   state.activeEnvironment = environment;
   scene.environment = environment?.texture || null;
   world.traverse((object) => {
@@ -380,6 +428,7 @@ function updateAllMaterialDisplays() {
   });
 }
 function applyDisplayTransform() {
+  invalidateRender();
   renderer.outputColorSpace = state.toneMap === 'raw'
     ? THREE.LinearSRGBColorSpace : THREE.SRGBColorSpace;
   renderer.toneMapping = state.aov === 'beauty'
@@ -392,10 +441,12 @@ function applyMaterialFeatures(material, mapProperty = '') {
   applyUSDMaterialFeatures(material, mapProperty);
   updateMaterialDisplay(material);
 }
-async function buildScene(layer, openChess = false, resolver = null) {
+async function buildScene(layer, openChess = false, resolver = null, token = state.generation) {
   clearWorld(); state.clips = [];
   const metadata = getUSDSceneMetadata(layer);
   world.rotation.set(metadata.fileUpAxis === 'Z' ? -Math.PI / 2 : 0, 0, 0);
+  world.matrixAutoUpdate = false;
+  world.updateMatrix();
   world.updateMatrixWorld(true);
   state.animationFPS = metadata.framesPerSecond;
   stat('stat-fps', `${state.animationFPS} fps`);
@@ -406,22 +457,25 @@ async function buildScene(layer, openChess = false, resolver = null) {
     built = await buildCoreScene(layer, {
       envMap: scene.environment,
       awaitTextures: false,
-      onProgress: (info) => { if (info.currentTexture) key.shadow.needsUpdate = true; if (building) status(info.message || 'Building scene…'); },
+      pruneEmptyNodes: true,
+      onProgress: (info) => { if (token !== state.generation) return; if (info.currentTexture) { key.shadow.needsUpdate = true; invalidateRender(); setProgress('Loading textures', info.currentTexture, info); } else if (building) { status(info.message || 'Building scene…'); setProgress('Building scene', info.message || '', info); } },
     });
   } finally { building = false; }
   state.textureManager = built.textureManager;
   const rootNode = built.node;
   if (openChess) {
     await built.textureReady;
+    if (token === state.generation) setProgress('Loading chess materials');
     const result = await applyOpenChessPieceMaterials(rootNode, resolver, __LIGHTUSD_ASSETS_LOCAL__);
     rootNode.userData.openChessTexturedMaterials = result.texturedMaterials;
   }
   world.add(rootNode);
+  invalidateRender();
   rootNode.traverse((object) => {
     const materials = Array.isArray(object.material) ? object.material : [object.material];
     materials.forEach((item) => applyMaterialFeatures(item));
   });
-  fetchProgress(null);
+  if (token === state.generation) setProgress('Preparing animation');
   try {
     const skin = extractSkinnedMeshData(layer, { logger: sceneLogger, verbose: false }); const skel = buildSkeletonDataFromUSD(layer, { logger: sceneLogger, hasSkinnedMeshData: skin.hasSkinnedMeshData });
     const nodeIndexMap = built.nodeIndexMap || buildNodeIndexMap(rootNode);
@@ -429,36 +483,75 @@ async function buildScene(layer, openChess = false, resolver = null) {
     const anim = extractUSDSceneAnimations(layer, { boneMaps: skel.boneMaps, nodeIndexMap, timeCodesPerSecond: metadata.timeCodesPerSecond, logger: sceneLogger }); state.clips = [...anim.usdAnimations, ...anim.usdNodeAnimations];
   } catch (error) { console.warn('Animation extraction skipped:', error); }
   if (state.clips.length) {
-    state.mixer = new THREE.AnimationMixer(world); state.mixer.timeScale = state.animationFPS * state.playbackSpeed; state.actions = state.clips.map((clip) => state.mixer.clipAction(clip)); state.duration = Math.max(...state.clips.map((clip) => clip.duration), 0); $('clip-select').innerHTML = state.clips.map((clip, i) => `<option value="${i}">${clip.name || `Clip ${i}`}</option>`).join(''); $('timeline').hidden = false; state.actions[0]?.play(); state.playing = true; $('play-btn').textContent = 'Pause';
+    state.mixer = new THREE.AnimationMixer(world); state.mixer.timeScale = state.animationFPS * state.playbackSpeed; state.actions = state.clips.map((clip) => state.mixer.clipAction(clip)); state.duration = state.clips[0]?.duration || 0; $('clip-select').innerHTML = state.clips.map((clip, i) => `<option value="${i}">${clip.name || `Clip ${i}`}</option>`).join(''); $('timeline').hidden = false; state.actions[0]?.play(); state.playing = true; $('play-btn').textContent = 'Pause';
   }
-  if (state.actions.length) animatedSceneBounds();
-  fitScene('current'); updateStats(layer, 'references and payloads');
+  // Keep animated targets, bones, and skinned meshes live; cache only local
+  // matrices with no animation binding. World transforms still propagate.
+  const cache = cacheViewerTransforms(rootNode, world, state.clips);
+  if (state.actions.length) animatedSceneBounds(!cache.reason);
+  if (!cache.reason) batchViewerPointInstances(rootNode);
+  if (!cache.reason && renderer.extensions.has('WEBGL_multi_draw')) batchViewerStaticMeshes(rootNode);
+  if (!cache.reason && state.actions.length) {
+    state.clipTransformController = createClipTransformController(world, state.clips);
+    state.clipTransformController?.select(0);
+  }
+  fitScene('current'); updateStats(layer, 'references and payloads'); invalidateRender();
+  if (token === state.generation && state.textureManager?.isLoading) setProgress('Loading textures');
+  return built.textureReady;
 }
-async function loadBytes(bytes, filename, resolver, budget, label) {
-  const token = ++state.generation; state.budget = budget; state.resolver = resolver; state.sourceName = label || filename;
-  beginDelayedLoadProgress(`Loading ${filename}`);
+async function loadBytes(bytes, filename, resolver, budget, label, token) {
+  if (token !== state.generation) return;
+  state.budget = budget; state.resolver = resolver; state.sourceName = label || filename;
+  setProgress('Initializing', filename);
   try {
     // Paint the indeterminate indicator before entering a synchronous WASM
     // parse so long files never look like a frozen page.
     await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    if (token !== state.generation) return;
     status(`Parsing ${filename}…`); await ensureLoader();
+    if (token !== state.generation) return;
+    setProgress('Composing', filename);
+    await new Promise(resolve => requestAnimationFrame(resolve));
     const openChess = /\/full_assets\/OpenChessSet\/chess_set\.usda(?:[?#]|$)/i.test(state.sourceName);
-    const record = await composeLayer({ loader: state.loader, bytes, filename, resolver, onStatus: status, renderOptions: openChess ? {batchNodes:false, scopeMeshCopies:true} : {} });
+    const record = await composeLayer({ loader: state.loader, bytes, filename, resolver, onStatus: message => { if (token === state.generation) { status(message); setProgress('Composing', message); } }, onProgress: info => { if (token === state.generation) setProgress('Converting', info.message || filename, info); }, renderOptions: {materialDedup:false, cacheMaterials:true, dedupGeometry:false, batchNodes:!openChess, scopeMeshCopies:true} });
     if (token !== state.generation) { disposeRecord(record); resolver.clearCache?.(); return; }
-    disposeRecord(state.record); state.record = record; status(`Building ${filename}…`); await buildScene(record.layer, openChess, resolver);
+    disposeRecord(state.record); state.record = record; status(`Building ${filename}…`); setProgress('Building scene', filename); const textures = await buildScene(record.layer, openChess, resolver, token);
     if (token !== state.generation) return;
     status(`Loaded ${filename} — references and payloads ready.`);
+    await textures;
   } finally {
-    endDelayedLoadProgress();
+    if (token === state.generation) endProgress();
   }
 }
 async function loadFile(file, files = [file]) {
-  try { const budget = new AssetBudget(MAX_ASSET_BYTES); if (files.length > 1) for (const item of files) budget.claim(item.webkitRelativePath || item.name, item.size); const rootFile = files.length > 1 ? chooseRootFile(files) : file; if (files.length === 1) budget.claim(rootFile.name, rootFile.size); fetchProgress({ assetPath: rootFile.name, loaded: 0, total: rootFile.size }); const bytes = new Uint8Array(await rootFile.arrayBuffer()); fetchProgress({ assetPath: rootFile.name, loaded: bytes.byteLength, total: bytes.byteLength, done: true }); const resolver = new FileAssetResolver(files, budget, fetchProgress); await loadBytes(bytes, rootFile.name, resolver, budget, rootFile.webkitRelativePath || rootFile.name); }
-  catch (error) { console.error(error); status(`Failed: ${error.message}`); }
+  const token = ++state.generation;
+  beginProgress('Reading file');
+  const progress = info => { if (token === state.generation) setProgress('Reading file', info.assetPath || '', info); };
+  try {
+    const budget = new AssetBudget(MAX_ASSET_BYTES);
+    if (files.length > 1) for (const item of files) budget.claim(item.webkitRelativePath || item.name, item.size);
+    const rootFile = files.length > 1 ? chooseRootFile(files) : file;
+    if (files.length === 1) budget.claim(rootFile.name, rootFile.size);
+    progress({assetPath:rootFile.name, loaded:0, total:rootFile.size});
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    const bytes = new Uint8Array(await rootFile.arrayBuffer());
+    progress({assetPath:rootFile.name, loaded:bytes.byteLength, total:bytes.byteLength});
+    const resolver = new FileAssetResolver(files, budget, progress);
+    await loadBytes(bytes, rootFile.name, resolver, budget, rootFile.webkitRelativePath || rootFile.name, token);
+  } catch (error) { if (token === state.generation) { console.error(error); status(`Failed: ${error.message}`); endProgress(); } }
 }
 async function loadURL(url) {
-  try { const budget = new AssetBudget(MAX_ASSET_BYTES); const clean = new URL(url, document.baseURI); const resolver = new HttpAssetResolver(new URL('.', clean).href, budget, status, fetchProgress, {githubRawDependencies:true}); const [, bytes] = await resolver.resolveAsync(clean.href); await loadBytes(bytes, clean.pathname.split('/').pop() || 'scene.usd', resolver, budget, clean.href); }
-  catch (error) { console.error(error); status(`Failed: ${error.message}`); }
+  const token = ++state.generation;
+  beginProgress('Downloading');
+  const progress = info => { if (token === state.generation) fetchProgress(info); };
+  try {
+    const budget = new AssetBudget(MAX_ASSET_BYTES);
+    const clean = new URL(url, document.baseURI);
+    const resolver = new HttpAssetResolver(new URL('.', clean).href, budget,
+      message => { if (token === state.generation) status(message); }, progress, {githubRawDependencies:true});
+    const [, bytes] = await resolver.resolveAsync(clean.href);
+    await loadBytes(bytes, clean.pathname.split('/').pop() || 'scene.usd', resolver, budget, clean.href, token);
+  } catch (error) { if (token === state.generation) { console.error(error); status(`Failed: ${error.message}`); endProgress(); } }
 }
 $('open-btn').onclick = () => $('file-input').click(); $('folder-btn').onclick = () => $('folder-input').click(); $('clear-btn').onclick = resetViewer; $('fit-btn').onclick = () => fitScene('current');
 $('sample-select').onchange = (event) => { $('url-input').value = event.target.value; }; $('url-btn').onclick = () => { if ($('url-input').value.trim()) loadURL($('url-input').value.trim()); }; $('environment-select').onchange = (event) => selectEnvironment(event.target.value);
@@ -481,20 +574,37 @@ window.addEventListener('keydown', (event) => {
   if (event.key.toLowerCase() === 'f') { event.preventDefault(); fitScene('current'); }
   if (event.key.toLowerCase() === 'a') { event.preventDefault(); fitScene('all'); }
 });
-$('play-btn').onclick = () => { state.playing = !state.playing; $('play-btn').textContent = state.playing ? 'Pause' : 'Play'; if (state.playing) state.actions.forEach((action) => action.play()); }; $('speed-select').onchange = (event) => { state.playbackSpeed = Number(event.target.value); if (state.mixer) state.mixer.timeScale = state.animationFPS * state.playbackSpeed; }; $('clip-select').onchange = (event) => { state.actions.forEach((action, i) => action.reset().stop()); state.actions[Number(event.target.value)]?.play(); }; $('scrub').oninput = (event) => {
-  const time = Number(event.target.value) * state.duration;
-  state.actions.forEach((action) => {
-    const clipDuration = action.getClip?.().duration || state.duration;
-    const lastSampleTime = Math.max(0, clipDuration - 1e-6);
-    action.time = Math.min(time, lastSampleTime);
-  });
-  // Assigning AnimationAction.time alone does not update bound object values.
-  // A zero-delta mixer evaluation applies the requested pose while paused
-  // without advancing the USD time-code timeline.
-  state.mixer?.update(0); key.shadow.needsUpdate = true;
+function selectedAction() { return state.actions[Number($('clip-select').value)] || null; }
+$('play-btn').onclick = () => {
+  state.playing = !state.playing;
+  $('play-btn').textContent = state.playing ? 'Pause' : 'Play';
+  if (state.playing) selectedAction()?.play();
+};
+$('speed-select').onchange = event => {
+  state.playbackSpeed = Number(event.target.value);
+  if (state.mixer) state.mixer.timeScale = state.animationFPS * state.playbackSpeed;
+};
+$('clip-select').onchange = () => {
+  state.actions.forEach(action => action.reset().stop());
+  state.clipTransformController?.select(Number($('clip-select').value));
+  const action = selectedAction();
+  state.duration = action?.getClip().duration || 0;
+  $('scrub').value = '0';
+  action?.play();
+  state.mixer?.update(0);
+  key.shadow.needsUpdate = true;
+};
+$('scrub').oninput = event => {
+  const action = selectedAction();
+  if (!action) return;
+  const lastSampleTime = Math.max(0, state.duration - 1e-6);
+  action.time = Math.min(Number(event.target.value) * state.duration, lastSampleTime);
+  // Apply the selected pose immediately even while playback is paused.
+  state.mixer?.update(0);
+  key.shadow.needsUpdate = true;
 };
 
-window.__usdViewer = { loadFile, loadURL, loadFolder: (files) => loadFile(chooseRootFile(files), files), state, world, renderer, key };
+window.__usdViewer = { loadFile, loadURL, loadFolder: (files) => loadFile(chooseRootFile(files), files), state, world, renderer, key, camera };
 function resizeRenderer() {
   const width = Math.max(1, Math.floor(viewport.clientWidth || viewport.getBoundingClientRect().width));
   const height = Math.max(1, Math.floor(viewport.clientHeight || viewport.getBoundingClientRect().height));
@@ -507,6 +617,7 @@ function resizeRenderer() {
     renderer.setViewport(0, 0, width, height);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
+    invalidateRender();
   }
 }
 window.addEventListener('resize', resizeRenderer);
@@ -514,7 +625,7 @@ const resizeObserver = new ResizeObserver(resizeRenderer); resizeObserver.observ
 const timer = new Timer(); timer.connect(document);
 let lastTimelineUpdate = 0;
 function animate(timestamp) {
-  requestAnimationFrame(animate);
+  renderFrame = null;
   timer.update(timestamp);
   const dt = Math.min(timer.getDelta(), 0.05);
   if (state.playing && state.mixer) {
@@ -526,8 +637,12 @@ function animate(timestamp) {
     }
   }
   controls.update();
-  renderer.render(scene, camera);
+  if (renderNeeded || (state.playing && state.mixer)) {
+    renderNeeded = false;
+    renderer.render(scene, camera);
+  }
+  if (state.playing && state.mixer) invalidateRender();
 }
 void selectEnvironment('goegap');
 applyDisplayTransform();
-animate();
+invalidateRender();

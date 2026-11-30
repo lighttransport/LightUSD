@@ -491,6 +491,28 @@ checks independent geometry ownership with its default settings. The optional
 local `assets-browser-optimization.mjs` browser check compares a frozen textured
 CarbonFrameBike viewport with scoped copying and material caching on and off.
 
+### Online viewer rendering
+
+The Node profile covers hierarchy pruning, point-instance batching, transform
+caching, and disposal. For browser checks, start the demo Vite server with
+`LIGHTUSD_ASSETS_ROOT` pointing at a prepared lightusd-assets checkout, then
+run from `web/js` under `scripts/xctest.sh`:
+
+```sh
+../../scripts/xctest.sh node tests/online-viewer-progress.mjs
+../../scripts/xctest.sh node tests/online-viewer-render-idle.mjs
+../../scripts/xctest.sh node tests/online-viewer-optimization.mjs
+../../scripts/xctest.sh node tests/online-viewer-bounds-performance.mjs
+../../scripts/xctest.sh node tests/online-viewer-clip-transforms.mjs
+```
+
+The optimization test compares rendered pixels, scene counts, draw calls, and
+load time with optimization enabled and disabled for the bike, chess, and a
+skinned scene. Set `VIEWER_OPT_ASSETS` to a comma-separated list of USD-WG
+asset paths to run a subset. The bounds and clip-transform tests compare
+animation results and report the work performed. Timings depend on the machine
+and are diagnostic only.
+
 ### Scene adapter heap ownership
 
 `core-skinning-rest-bind.test.mjs` verifies that an authored rest pose which

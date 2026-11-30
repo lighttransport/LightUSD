@@ -1116,6 +1116,13 @@ export function buildThreeNode(adapter, {
     for (const skeleton of adapter.skeletons || []) {
       addPathAndAncestors(skeleton?.primPath);
     }
+    // The draw table is attached to the instancer node, which need not have a
+    // mesh of its own. Its prototype nodes must remain available to hide the
+    // authored prototypes and preserve hierarchy and visibility.
+    for (const instancer of adapter.pointInstancers || []) {
+      addPathAndAncestors(instancer?.primPath);
+      for (const prototypePath of instancer?.prototypePaths || []) addPathAndAncestors(prototypePath);
+    }
     const nodeByIndex = new Map();
     for (const node of adapter.nodes || []) {
       if (node && Number.isFinite(node.index)) nodeByIndex.set(node.index, node);

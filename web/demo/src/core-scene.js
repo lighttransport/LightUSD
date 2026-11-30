@@ -32,6 +32,7 @@ export async function buildCoreScene(usd, {
   releaseBuildData = false,
   awaitTextures = true,
   sourceUrl = null,
+  pruneEmptyNodes = false,
 } = {}) {
   if (!isScene(usd)) {
     throw new Error('The demo requires a core RenderStream scene.');
@@ -41,6 +42,7 @@ export async function buildCoreScene(usd, {
     skipTextures: false,
     lazyTextures: true,
     releaseBuildData,
+    pruneEmptyNodes,
     onProgress,
   });
   let textureLoad = hydration;

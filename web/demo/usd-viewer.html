@@ -6,6 +6,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./demos.css">
+  <style>
+    @keyframes viewer-progress { from { transform: translateX(-100%); } to { transform: translateX(285%); } }
+    #fetch-progress-fill.indeterminate { animation: viewer-progress 1.3s ease-in-out infinite; }
+    @media (prefers-reduced-motion: reduce) { #fetch-progress-fill.indeterminate { animation: none; } }
+  </style>
 </head>
 <body class="demo-view">
   <div id="demo-root"></div>
