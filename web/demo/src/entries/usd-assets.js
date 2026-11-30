@@ -1,16 +1,12 @@
 import * as THREE from 'three';
+import { getUSDSceneMetadata } from 'lightusd/USDSceneMetadata.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { LightUSDLoader } from 'lightusd/LightUSDLoader.js';
 import { LightUSDLoaderUtils } from 'lightusd/LightUSDLoaderUtils.js';
 import { setLightUSD as setMaterialXLightUSD } from 'lightusd/LightUSDMaterialX.js';
-import { getUSDSceneMetadata } from 'lightusd/USDSceneMetadata.js';
-import { extractUSDSceneAnimations } from 'lightusd/USDSceneAnimationPipeline.js';
-import { extractSkinnedMeshData } from 'lightusd/USDSceneSkinningData.js';
-import { buildSkeletonDataFromUSD } from 'lightusd/USDSkeletonData.js';
-import { applyUSDSceneSkinningPipeline } from 'lightusd/USDSceneSkinningPipeline.js';
-import { buildNodeIndexMap } from 'lightusd/USDAnimationConverter.js';
 import { buildCoreScene } from '../core-scene.js';
 import { createDemoRenderer } from '../demo-renderer.js';
+import { setupUSDSceneAnimation } from '../usd-scene-animation.js';
 import { disposeSceneResources } from '../scene-disposal.js';
 import { AssetBudget, FileAssetResolver, HttpAssetResolver, chooseRootFile, composeLayer, MAX_ASSET_BYTES } from '../online-usd-viewer.js';
 import { catalog, verifiedStages, sourceUrl, sourcePage } from '../usd-assets-source.js';
@@ -144,12 +140,15 @@ async function load(bytes, filename, resolver, budget, asset, token, timings) {
   const metadata = getUSDSceneMetadata(next.layer);
   world.rotation.set(metadata.fileUpAxis === 'Z' ? -Math.PI / 2 : 0, 0, 0); world.add(built.node); world.updateMatrixWorld(true);
   try {
-    const skin = extractSkinnedMeshData(next.layer, {logger:sceneLogger, verbose:false});
-    const skel = buildSkeletonDataFromUSD(next.layer, {logger:sceneLogger, hasSkinnedMeshData:skin.hasSkinnedMeshData, useAuthoredRestPose:true});
-    const nodeIndexMap = built.nodeIndexMap || buildNodeIndexMap(built.node);
-    applyUSDSceneSkinningPipeline({threeNode:built.node, characterGroup:world, helperScene:scene, skeletonDataArray:skel.skeletonDataArray, allSkinnedMeshUSDData:skin.allSkinnedMeshUSDData, skinnedMeshDataByName:skin.skinnedMeshDataByName, usdScene:next.layer, showMesh:true, textureLoadingManager:built.textureManager, logger:sceneLogger});
-    const animation = extractUSDSceneAnimations(next.layer, {boneMaps:skel.boneMaps, nodeIndexMap, timeCodesPerSecond:metadata.timeCodesPerSecond, threeRoot:built.node, logger:sceneLogger, verbose:false});
-    clips = [...animation.usdAnimations, ...animation.usdNodeAnimations];
+    const animation = setupUSDSceneAnimation(next.layer, built.node, {
+      characterGroup: world,
+      helperScene: scene,
+      logger: sceneLogger,
+      useAuthoredRestPose: true,
+      textureLoadingManager: built.textureManager,
+      nodeIndexMap: built.nodeIndexMap,
+    });
+    clips = animation.clips;
     if (clips.length) {
       mixer = new THREE.AnimationMixer(world); mixer.timeScale = metadata.framesPerSecond || 24;
       actions = clips.map(clip => mixer.clipAction(clip)); activeClip = 0; duration = Math.max(...clips.map(clip => clip.duration)); actions.forEach(action => action.play()); mixer.update(0); playing = true;

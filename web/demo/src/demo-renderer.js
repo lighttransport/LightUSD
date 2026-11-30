@@ -13,15 +13,17 @@ export function createDemoRenderer(container, camera, {
   shadows = false,
   shadowType = THREE.PCFSoftShadowMap,
   colorSpace = THREE.SRGBColorSpace,
+  alpha = false,
+  canvas = null,
 } = {}) {
-  const renderer = new THREE.WebGLRenderer({ antialias });
+  const renderer = new THREE.WebGLRenderer({ antialias, alpha, ...(canvas ? { canvas } : {}) });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxPixelRatio));
   renderer.outputColorSpace = colorSpace;
   renderer.toneMapping = toneMapping;
   renderer.toneMappingExposure = exposure;
   renderer.shadowMap.enabled = shadows;
   renderer.shadowMap.type = shadowType;
-  container.appendChild(renderer.domElement);
+  if (!canvas) container.appendChild(renderer.domElement);
 
   const resize = () => {
     const width = Math.max(1, Math.floor(container.clientWidth));

@@ -13,12 +13,6 @@ import {
   setLightUSD as setMaterialXLightUSD
 } from 'lightusd/LightUSDMaterialX.js';
 import { MtlxMaterialConverter } from 'lightusd/LightUSDOpenPBR_WebGL.js';
-import { extractSkinnedMeshData } from 'lightusd/USDSceneSkinningData.js';
-import { buildSkeletonDataFromUSD } from 'lightusd/USDSkeletonData.js';
-import { applyUSDSceneSkinningPipeline } from 'lightusd/USDSceneSkinningPipeline.js';
-import { getUSDSceneMetadata } from 'lightusd/USDSceneMetadata.js';
-import { buildNodeIndexMap } from 'lightusd/USDAnimationConverter.js';
-import { extractUSDSceneAnimations } from 'lightusd/USDSceneAnimationPipeline.js';
 import {
   buildThreeNode,
   isScene,
@@ -27,6 +21,9 @@ import {
 } from 'lightusd-core-demo-utils';
 import { Report } from './app-report.js';
 import { applyUSDMaterialFeatures } from './usd-material-features.js';
+import { createDemoRenderer } from './demo-renderer.js';
+import { disposeSceneResources } from './scene-disposal.js';
+import { setupUSDSceneAnimation } from './usd-scene-animation.js';
 
 RectAreaLightUniformsLib.init();
 
@@ -105,6 +102,8 @@ class DemoApp {
     this.usdLights = [];
     this.nodeGraphStats = null;
     this.sceneChangedCallbacks = new Set();
+    this.disposed = false;
+    this.renderInvalidated = true;
     this.params = {
       grid: true,
       defaultLights: this.config.useDefaultLights !== false,
@@ -123,6 +122,8 @@ class DemoApp {
     document.title = `${this.config.title} - LightUSD Demo`;
     this.createShell();
     this.setupThree();
+    this.onPageHide = () => this.dispose();
+    window.addEventListener('pagehide', this.onPageHide, { once: true });
     this.setupEvents();
     this.setupGUI();
     await this.loadDefaultEnvironment();
@@ -207,19 +208,16 @@ class DemoApp {
     this.camera = new THREE.PerspectiveCamera(50, 1, 0.01, 1000);
     this.camera.position.set(3, 2.2, 4);
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.0;
-    this.renderer.shadowMap.enabled = true;
-    this.viewport.appendChild(this.renderer.domElement);
+    this.rendererLifecycle = createDemoRenderer(this.viewport, this.camera, { shadows: true });
+    this.renderer = this.rendererLifecycle.renderer;
 
     this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
+    this.onControlsChange = () => this.invalidateRender();
+    this.controls.addEventListener('change', this.onControlsChange);
 
     this.ambientLight = new THREE.AmbientLight(0xffffff, this.params.ambient);
     this.keyLight = new THREE.DirectionalLight(0xffffff, this.params.keyLight);
@@ -228,7 +226,8 @@ class DemoApp {
     this.fillLight.position.set(-4, 3, -3);
     this.lightGroup.add(this.ambientLight, this.keyLight, this.fillLight);
 
-    window.addEventListener('resize', () => this.resize());
+    this.onResize = () => this.resize();
+    window.addEventListener('resize', this.onResize);
     this.resize();
     this.renderer.setAnimationLoop(() => this.render());
   }
@@ -272,6 +271,7 @@ class DemoApp {
 
   setupGUI() {
     this.gui = new GUI({ title: this.config.title, container: this.guiContainer });
+    this.gui.onChange(() => this.invalidateRender());
     this.gui.add({ open: () => this.fileInput.click() }, 'open').name('Open USD');
     this.gui.add({ sample: () => this.loadDefaultAsset() }, 'sample').name('Load sample');
     this.gui.add({ fit: () => this.fitScene() }, 'fit').name('Fit scene (F)');
@@ -596,6 +596,7 @@ class DemoApp {
       await this.applySkinningAndAnimation(usd, sceneRoot, builtScene.nodeIndexMap);
     } else {
       this.world.add(sceneRoot);
+      this.invalidateRender();
     }
 
     if (this.config.useUsdLux) {
@@ -828,50 +829,26 @@ class DemoApp {
   }
 
   async applySkinningAndAnimation(usd, threeNode, coreNodeIndexMap = null) {
-    const metadata = getUSDSceneMetadata(usd);
-    const skinningData = extractSkinnedMeshData(usd, { logger: console, verbose: false });
-    const skeletonData = buildSkeletonDataFromUSD(usd, {
-      logger: console,
-      hasSkinnedMeshData: skinningData.hasSkinnedMeshData
-    });
-
-    const nodeIndexMap = coreNodeIndexMap || buildNodeIndexMap(threeNode);
-    const skinningResult = applyUSDSceneSkinningPipeline({
-      threeNode,
+    const setup = setupUSDSceneAnimation(usd, threeNode, {
       characterGroup: this.world,
       helperScene: this.world,
-      skeletonDataArray: skeletonData.skeletonDataArray,
-      allSkinnedMeshUSDData: skinningData.allSkinnedMeshUSDData,
-      skinnedMeshDataByName: skinningData.skinnedMeshDataByName,
-      usdScene: usd,
-      showMesh: true,
       showSkeleton: this.params.showSkeleton,
-      useWASMBoneTexture: false,
-      logger: console
+      enableAnimation: this.config.enableAnimation,
+      nodeIndexMap: coreNodeIndexMap,
     });
-    this.skeletonHelpers = skinningResult.skeletonHelpers || [];
-
-    if (this.config.enableAnimation) {
-      const animData = extractUSDSceneAnimations(usd, {
-        boneMaps: skeletonData.boneMaps,
-        nodeIndexMap,
-        timeCodesPerSecond: metadata.timeCodesPerSecond,
-        logger: console
+    this.skeletonHelpers = setup.skinningResult.skeletonHelpers || [];
+    if (setup.clips.length > 0) {
+      this.mixer = new THREE.AnimationMixer(this.world);
+      this.mixer.timeScale = setup.metadata.timeCodesPerSecond;
+      this.actions = setup.clips.map((clip) => {
+        const action = this.mixer.clipAction(clip);
+        action.play();
+        return action;
       });
-      const clips = [...animData.usdAnimations, ...animData.usdNodeAnimations];
-      if (clips.length > 0) {
-        this.mixer = new THREE.AnimationMixer(this.world);
-        this.mixer.timeScale = metadata.timeCodesPerSecond;
-        this.actions = clips.map((clip) => {
-          const action = this.mixer.clipAction(clip);
-          action.play();
-          return action;
-        });
-        this.setNotes([
-          `${clips.length} animation clip(s) loaded.`,
-          'Use the GUI Animation folder to pause or change playback speed.'
-        ]);
-      }
+      this.setNotes([
+        `${setup.clips.length} animation clip(s) loaded.`,
+        'Use the GUI Animation folder to pause or change playback speed.'
+      ]);
     }
   }
 
@@ -887,6 +864,7 @@ class DemoApp {
         this.scene.environment = dome.texture;
         this.scene.background = dome.sourceTexture || dome.texture;
         this.params.envIntensity = dome.intensity || this.params.envIntensity;
+        this.invalidateRender();
         return;
       }
     } catch (error) {
@@ -968,6 +946,7 @@ class DemoApp {
         light.quaternion.copy(quaternion);
       }
       this.world.add(light);
+      this.invalidateRender();
       this.usdLights.push(light);
     }
   }
@@ -1114,6 +1093,7 @@ class DemoApp {
       this.currentUsd.releaseBuildData();
     }
     this.world.clear();
+    this.invalidateRender();
     this.world.rotation.set(0, 0, 0);
     for (const light of this.usdLights) {
       this.scene.remove(light);
@@ -1221,23 +1201,41 @@ class DemoApp {
   }
 
   resize() {
-    const rect = this.viewport.getBoundingClientRect();
-    const width = Math.max(1, rect.width);
-    const height = Math.max(1, rect.height);
-    this.camera.aspect = width / height;
-    this.camera.updateProjectionMatrix();
-    this.renderer.setSize(width, height, false);
+    this.rendererLifecycle?.resize();
+  }
+
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    window.removeEventListener('resize', this.onResize);
+    this.rendererLifecycle?.dispose();
+    this.controls?.dispose();
+    this.gui?.destroy();
+    this.pmremGenerator?.dispose();
+    this.environmentSource?.dispose?.();
+    this.envMap?.dispose?.();
+    this.domeEnvironment?.dispose?.();
+    disposeSceneResources(this.world);
+    this.clearSceneObjects();
+    this.sceneChangedCallbacks.clear();
   }
 
   render() {
     const now = performance.now();
     const delta = Math.min((now - this.lastRenderTime) / 1000, 0.1);
     this.lastRenderTime = now;
-    if (this.mixer && this.params.play) {
+    const animating = Boolean(this.mixer && this.params.play);
+    if (animating) {
       this.mixer.update(delta * this.params.speed);
     }
     this.controls.update();
+    if (!animating && !this.renderInvalidated && typeof this.renderOverride !== 'function') return;
     if (typeof this.renderOverride === 'function') this.renderOverride();
     else this.renderer.render(this.scene, this.camera);
+    this.renderInvalidated = false;
+  }
+
+  invalidateRender() {
+    this.renderInvalidated = true;
   }
 }
