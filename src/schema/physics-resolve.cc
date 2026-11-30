@@ -91,7 +91,8 @@ ResolvedPhysics ResolvePhysics(const Stage& stage) {
   const float mpu = static_cast<float>(stage.GetMetersPerUnit());
   std::map<std::string, size_t> merge_index;
 
-  stage.Traverse([&](const UsdPrim& prim) {
+  // Instance proxies included: bodies/colliders inside native instances resolve per instance.
+  stage.TraverseInstanceProxies([&](const UsdPrim& prim) {
     const std::string& type = prim.GetTypeName();
     const std::string path = prim.GetPath().str();
     if (type == "PhysicsScene") {

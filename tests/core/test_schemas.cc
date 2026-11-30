@@ -1,6 +1,7 @@
 /// Schema tests for the next library.
 /// Tests detection functions (IsMesh, IsCamera, etc.) and data getters.
 
+#include <map>
 #include "schema/geom-mesh.hh"
 #include "schema/geom-boundable.hh"
 #include "schema/physics-resolve.hh"
@@ -12,6 +13,7 @@
 #include "schema/usd-lux.hh"
 #include "schema/usd-shade.hh"
 #include "layer/layer.hh"
+#include "load-usd.hh"
 #include "reader/usda-reader.hh"
 #include "stage/stage.hh"
 #include "types/interpolation.hh"
@@ -527,6 +529,48 @@ def PhysicsCollisionGroup "G" {
       r.joints[0].body0 != "/On" || r.collision_groups.size() != 1 ||
       r.collision_groups[0].invert_filtered_groups) {
     FAIL("unexpected resolved physics");
+    return;
+  }
+  PASS();
+}
+
+// Physics under native instances (children come from the prototype) must be
+// resolved at every instance path, not only at the prototype.
+void test_resolve_physics_instances() {
+  TEST("ResolvePhysics (native instances)");
+  auto loaded = LoadUSDAFromString(R"usd(#usda 1.0
+def Xform "Proto" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+) {
+    def Cube "Col" (
+        prepend apiSchemas = ["PhysicsCollisionAPI"]
+    ) {}
+}
+def Xform "A" (
+    instanceable = true
+    references = </Proto>
+) {}
+def Xform "B" (
+    instanceable = true
+    references = </Proto>
+) {}
+)usd");
+  if (!loaded.success) { FAIL("failed to load instanced physics scene"); return; }
+  // Resolve the internal references as native instances (same policy as the C API loader).
+  pcp::CompositionOptions co;
+  co.flatten_instances = true;
+  co.instance_flatten_mode = pcp::InstanceFlattenMode::Holder;
+  std::string warn, err;
+  if (!ComposeLoadedStage(&loaded.stage, &warn, &err, &co, "<memory>")) {
+    FAIL(("composition failed: " + err).c_str());
+    return;
+  }
+  const ResolvedPhysics r = ResolvePhysics(loaded.stage);
+  std::map<std::string, std::string> body_of;  // collider path -> body
+  for (const auto& c : r.colliders) body_of[c.path] = c.rigid_body;
+  if (r.bodies.size() != 3 || body_of.size() != 3 || body_of["/Proto/Col"] != "/Proto" ||
+      body_of["/A/Col"] != "/A" || body_of["/B/Col"] != "/B") {
+    FAIL("colliders/bodies under native instances were not resolved");
     return;
   }
   PASS();
@@ -1172,6 +1216,7 @@ int main() {
   test_point_instancer_layout_and_motion();
   test_compute_extent();
   test_resolve_physics();
+  test_resolve_physics_instances();
   test_compute_render_spec();
   test_mesh_xform_timecode_interpolation();
   test_xform_schema();

@@ -988,6 +988,20 @@ void Stage::Traverse(void* context, VisitFn callback) const {
   }
 }
 
+void Stage::TraverseInstanceProxies(void* context, VisitFn callback) const {
+  if (!root_layer_ || !callback) return;
+  // Depth-first pre-order over composed children (explicit stack, no recursion).
+  std::vector<std::pair<std::vector<UsdPrim>, size_t>> stack;
+  stack.emplace_back(GetRootPrims(), 0);
+  while (!stack.empty()) {
+    auto& top = stack.back();
+    if (top.second >= top.first.size()) { stack.pop_back(); continue; }
+    UsdPrim prim = top.first[top.second++];
+    if (!callback(context, prim)) return;
+    stack.emplace_back(prim.GetChildren(), 0);
+  }
+}
+
 Stage::Stage() = default;
 Stage::~Stage() = default;
 

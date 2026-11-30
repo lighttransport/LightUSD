@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <memory>
 #include <limits>
 #include <unordered_set>
@@ -5062,6 +5063,62 @@ def Xform "Root"
 // indexed off that pointer, which runs past the chunk allocation once a mesh
 // exceeds kElementsPerChunk/3 (~5461) points. Build a grid well past that and
 // require every tangent to come out finite and correct.
+// Physics annotations must cover prims inside native instances (instance
+// proxies), reported at each instance path.
+void TestPhysicsAnnotationsInstances() {
+  std::cout << "Testing USD Physics annotations under native instances...\n";
+  const char* usda = R"(#usda 1.0
+(
+    defaultPrim = "Proto"
+    upAxis = "Z"
+)
+
+def Xform "Proto" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+)
+{
+    def Cube "Col" (
+        prepend apiSchemas = ["PhysicsCollisionAPI"]
+    )
+    {
+    }
+}
+
+def Xform "A" (
+    instanceable = true
+    references = </Proto>
+)
+{
+}
+
+def Xform "B" (
+    instanceable = true
+    references = </Proto>
+)
+{
+}
+)";
+  LoadResult lr = LoadUSDAFromString(usda, std::strlen(usda));
+  assert(lr.success);
+  pcp::CompositionOptions co;
+  co.flatten_instances = true;
+  co.instance_flatten_mode = pcp::InstanceFlattenMode::Holder;
+  std::string warn, err;
+  const bool composed = ComposeLoadedStage(&lr.stage, &warn, &err, &co, "<memory>");
+  assert(composed);
+  (void)composed;
+
+  RenderSceneConverter conv;
+  ConvertResult res = conv.Convert(lr.stage);
+  assert(res.success);
+  std::set<std::string> bodies, colliders;
+  for (const auto& b : res.scene.physics.rigid_bodies) bodies.insert(b.prim_path);
+  for (const auto& c : res.scene.physics.colliders) colliders.insert(c.prim_path);
+  assert((bodies == std::set<std::string>{"/Proto", "/A", "/B"}));
+  assert((colliders == std::set<std::string>{"/Proto/Col", "/A/Col", "/B/Col"}));
+  std::cout << "  TestPhysicsAnnotationsInstances PASSED" << std::endl;
+}
+
 void TestLargeMeshTangents() {
   std::cout << "Testing tangents on a multi-chunk mesh...\n";
 
@@ -10389,6 +10446,7 @@ int main() {
   TestAudit2026_07();
   TestAudit2026_07_Gaps();
   TestPhysicsAnnotations();
+  TestPhysicsAnnotationsInstances();
   TestRenderConverterCurves();
   TestConverterMemoryBudget();
   TestLightLinkCollectionRanges();
