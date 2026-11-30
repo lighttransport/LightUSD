@@ -215,6 +215,11 @@ The core (`src/`, `tests/core/`) is also a standalone CMake project (`cmake -S s
 
 ### Web/WASM regression procedure
 
+Start with [web/docs/README.md](web/docs/README.md) for the current web demo
+and WASM/JS architecture, documentation index, and remote browser profiling
+workflow. Machine-specific hosts and checkout paths belong in the ignored
+`.local/host-info.md`.
+
 The complete procedure is maintained in
 [web/js/docs/regression.md](web/js/docs/regression.md). That document is the
 single source of truth for setup, WASM builds, Node/physics/browser profiles,

@@ -27,7 +27,7 @@ self.onmessage = async ({data}) => {
     let lastProgress = 0;
     const progress = info => {
       const now = performance.now();
-      if (now - lastProgress < 100 && info?.percentage !== 100 && !info?.done) return;
+      if (now - lastProgress < 100 && info?.phase !== 'asset-batch' && info?.percentage !== 100 && !info?.done) return;
       lastProgress = now; self.postMessage({type:'progress', info});
     };
     const status = message => self.postMessage({type:'status', message});

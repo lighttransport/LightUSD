@@ -176,7 +176,7 @@ export async function composeLayer({ loader, bytes, filename, resolver, onStatus
   const started = performance.now();
   const sourceLayers = new Map();
   const flattened = await flattenOverHttp({
-    renderer: { native: loader.native_ }, rootBytes: bytes, filename, resolver, onStatus, variantOverrides, collectPrimInfo,
+    renderer: { native: loader.native_ }, rootBytes: bytes, filename, resolver, onStatus, onProgress, variantOverrides, collectPrimInfo,
     onLayer: (key, layerBytes) => sourceLayers.set(key, layerBytes),
   });
   const compositionMs = performance.now() - started;

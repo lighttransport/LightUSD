@@ -23,11 +23,14 @@ try {
     window.progressMessages = [];
     new MutationObserver(() => window.progressMessages.push(document.querySelector('#fetch-progress-label').textContent))
       .observe(document.querySelector('#fetch-progress-label'), {childList:true, subtree:true, characterData:true});
+    document.querySelector('#timeline').hidden = false;
     window.__usdViewer.loadURL('https://example.test/slow.usda');
   });
   await page.waitForFunction(() => document.querySelector('#fetch-progress').style.display === 'block');
+  assert.equal(await page.$eval('#timeline', el => el.hidden), true, 'loading hides the previous animation controls');
   await page.waitForFunction(() => /Downloading.*10 B/.test(document.querySelector('#fetch-progress-label').textContent), {timeout:10000});
   assert.ok(Number(await page.$eval('#fetch-progress-fill', el => el.getAttribute('aria-valuenow'))) > 0);
+  assert.match(await page.$eval('#fetch-progress-label', el => el.textContent), /\d+%/);
   await page.waitForFunction(() => /^(Loaded|Failed:)/.test(document.querySelector('#status').textContent), {timeout:90000});
   assert.match(await page.$eval('#status', el => el.textContent), /^Loaded/);
   await page.waitForFunction(() => document.querySelector('#fetch-progress').style.display === 'none', {timeout:30000});

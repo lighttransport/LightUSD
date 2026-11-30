@@ -66,3 +66,6 @@ For repeatable tests and diagnostic benchmarks, see
 hardware measurements only with the display and GPU procedure required by the
 repository's test instructions; headless SwiftShader numbers are not GPU
 performance measurements.
+
+For the remote PC and Chrome setup, capture commands, and trace interpretation,
+see [Remote browser profiling and debugging](../../docs/remote-browser-profiling.md).

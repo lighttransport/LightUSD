@@ -19,12 +19,9 @@ There are three entry points, all sharing one library
 
 ## Build the WASM module
 
-```bash
-# 32-bit glue (default): web/js/src/lightusd/lightusd.js
-ninja -C web/build_ninja lightusd.js
-# 64-bit glue (MEMORY64): web/js/src/lightusd/lightusd_64.js
-ninja -C web/build_64_ninja lightusd_64.js
-```
+Follow the [web regression procedure](../js/docs/regression.md) for the
+current Emscripten environment, core WASM build, generated glue, and optional
+memory64 configuration. The preferred agent build directory is `web/build_ninja/`.
 
 ---
 
@@ -201,9 +198,8 @@ Which low-heap path runs depends on `arkitCompatible` and `opts.lowHeapStageMode
 The `flatten-layer` and `layer` paths are both faithful (PrimSpecs written
 as-authored — no typed-input loss) and markedly lighter than `stage` (which
 copies the whole layer in `getStageFromLayer` and rebuilds a typed Stage). For
-large scenes, `flatten-layer` cuts peak RSS by several hundred MB and avoids the
-OOM. See [`../../usdzconvert.md`](../../usdzconvert.md) (local report, not
-committed) for measurements.
+large scenes, `flatten-layer` can reduce peak RSS. Actual memory use depends on
+the input and conversion options.
 
 ### Tuning knobs
 

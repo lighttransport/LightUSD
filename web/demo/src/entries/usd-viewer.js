@@ -298,6 +298,12 @@ function showTimings(layer) {
 }
 function status(message) { $('status').textContent = message; }
 let progressState = null;
+let profilingEnabled = false;
+let lastProfileStage = '';
+let profileFrameCount = 0;
+function profileMarker(name) {
+  if (profilingEnabled) console.timeStamp(`LightUSD: ${name}`);
+}
 function renderProgress() {
   const box = $('fetch-progress'), fill = $('fetch-progress-fill'), label = $('fetch-progress-label');
   if (!progressState) { box.style.display = 'none'; return; }
@@ -312,25 +318,31 @@ function renderProgress() {
   if (percent === null) fill.removeAttribute('aria-valuenow');
   else fill.setAttribute('aria-valuenow', String(Math.round(percent)));
   const amount = total > 0 && (stage === 'Downloading' || stage === 'Reading file') ? ` — ${formatBytes(loaded)} / ${formatBytes(total)}` : '';
-  label.textContent = `${stage}${detail ? `: ${detail}` : ''}${amount} · ${elapsed}s`;
+  label.textContent = `${stage}${detail ? `: ${detail}` : ''}${amount}${percent === null ? '' : ` · ${Math.round(percent)}%`} · ${elapsed}s`;
 }
 function beginProgress(stage) {
   endProgress();
+  $('timeline').hidden = true;
+  lastProfileStage = '';
+  profileMarker('load start');
   progressState = {stage, detail:'', loaded:0, total:0, percentage:null, started:performance.now()};
   renderProgress();
   state.loadProgressInterval = window.setInterval(renderProgress, 1000);
 }
 function setProgress(stage, detail = '', info = {}) {
   if (!progressState) return;
+  if (stage !== lastProfileStage) { profileMarker(`load ${stage}`); lastProfileStage = stage; }
   Object.assign(progressState, {stage, detail, loaded:Number(info.loaded) || 0,
     total:Number(info.total) || 0, percentage:Number.isFinite(info.percentage) ? info.percentage : null});
   renderProgress();
 }
 function endProgress() {
+  if (progressState) profileMarker('load end');
   clearInterval(state.loadProgressInterval);
   state.loadProgressInterval = 0;
   progressState = null;
   renderProgress();
+  $('timeline').hidden = !state.clips.length;
 }
 function fetchProgress(info) {
   if (!info) return;
@@ -713,7 +725,7 @@ async function buildScene(layer, openChess = false, resolver = null, token = sta
     const anim = extractUSDSceneAnimations(layer, { boneMaps: skel.boneMaps, nodeIndexMap, timeCodesPerSecond: metadata.timeCodesPerSecond, logger: sceneLogger }); state.clips = [...anim.usdAnimations, ...anim.usdNodeAnimations];
   } catch (error) { console.warn('Animation extraction skipped:', error); }
   if (state.clips.length) {
-    state.mixer = new THREE.AnimationMixer(world); state.mixer.timeScale = state.animationFPS * state.playbackSpeed; state.actions = state.clips.map((clip) => state.mixer.clipAction(clip)); state.duration = state.clips[0]?.duration || 0; $('clip-select').replaceChildren(...state.clips.map((clip, i) => new Option(clip.name || `Clip ${i}`, String(i)))); $('timeline').hidden = false; state.actions[0]?.play(); state.playing = true; $('play-btn').textContent = 'Pause';
+    state.mixer = new THREE.AnimationMixer(world); state.mixer.timeScale = state.animationFPS * state.playbackSpeed; state.actions = state.clips.map((clip) => state.mixer.clipAction(clip)); state.duration = state.clips[0]?.duration || 0; $('clip-select').replaceChildren(...state.clips.map((clip, i) => new Option(clip.name || `Clip ${i}`, String(i)))); state.actions[0]?.play(); state.playing = true; $('play-btn').textContent = 'Pause';
   }
   buildDetail.animation = performance.now() - stageStart; stageStart = performance.now();
   // Keep animated targets, bones, and skinned meshes live; cache only local
@@ -764,7 +776,19 @@ async function loadBytes(bytes, filename, resolver, budget, label, token) {
     if (token !== state.generation) return;
     const openChess = /\/full_assets\/OpenChessSet\/chess_set\.usda(?:[?#]|$)/i.test(state.sourceName);
     const missing = [];
-    const options = { loader: state.loader, bytes, filename, resolver, budget, collectPrimInfo:true, signal:activeLoad?.signal, variantOverrides:sourceContext?.variantOverrides || {}, onStatus: message => { if (token === state.generation) { if (message.startsWith('Asset missing (skipped):')) missing.push(message.slice('Asset missing (skipped):'.length).trim()); status(message); setProgress('Composing', message); } }, onProgress: info => { if (token === state.generation) setProgress(info.assetPath ? 'Downloading' : 'Converting', info.assetPath || info.message || filename, info); }, renderOptions: {materialDedup:false, cacheMaterials:true, dedupGeometry:false, batchNodes:!openChess, scopeMeshCopies:true} };
+    let assetBatch = null;
+    const options = { loader: state.loader, bytes, filename, resolver, budget, collectPrimInfo:true, signal:activeLoad?.signal, variantOverrides:sourceContext?.variantOverrides || {}, onStatus: message => { if (token === state.generation) { if (message.startsWith('Asset missing (skipped):')) missing.push(message.slice('Asset missing (skipped):'.length).trim()); status(message); if (!assetBatch) setProgress('Composing', message); } }, onProgress: info => {
+      if (token !== state.generation) return;
+      if (info.phase === 'asset-batch') {
+        assetBatch = info;
+        setProgress('Fetching referenced files', `${info.completedFiles} / ${info.totalFiles}`, {percentage:100 * info.completedFiles / info.totalFiles});
+      } else if (assetBatch && info.assetPath) {
+        setProgress('Fetching referenced files', `${assetBatch.completedFiles} / ${assetBatch.totalFiles} · ${info.assetPath}`, {percentage:100 * assetBatch.completedFiles / assetBatch.totalFiles});
+      } else {
+        assetBatch = null;
+        setProgress(info.assetPath ? 'Downloading' : 'Converting', info.assetPath || info.message || filename, info);
+      }
+    }, renderOptions: {materialDedup:false, cacheMaterials:true, dedupGeometry:false, batchNodes:!openChess, scopeMeshCopies:true} };
     const record = $('worker-load').checked ? await composeInWorker(options) : await composeLayer(options);
     if (token !== state.generation) { disposeRecord(record); resolver.clearCache?.(); return; }
     if (sourceContext) { sourceContext.sourceLayers = record.sourceLayers; sourceContext.variants = record.variants; }
@@ -910,7 +934,8 @@ $('scrub').oninput = event => {
   key.shadow.needsUpdate = true;
 };
 
-window.__usdViewer = { loadFile, loadURL, loadFolder: (files) => loadFile(chooseRootFile(files), files), state, world, renderer, key, camera };
+window.__usdViewer = { loadFile, loadURL, loadFolder: (files) => loadFile(chooseRootFile(files), files), state, world, renderer, key, camera,
+  setProfiling(enabled) { profilingEnabled = Boolean(enabled); lastProfileStage = ''; profileFrameCount = 0; } };
 function resizeRenderer() {
   const width = Math.max(1, Math.floor(viewport.clientWidth || viewport.getBoundingClientRect().width));
   const height = Math.max(1, Math.floor(viewport.clientHeight || viewport.getBoundingClientRect().height));
@@ -932,6 +957,8 @@ const timer = new Timer(); timer.connect(document);
 let lastTimelineUpdate = 0;
 function animate(timestamp) {
   renderFrame = null;
+  const traceFrame = profilingEnabled && profileFrameCount++ % 30 === 0;
+  if (traceFrame) profileMarker('frame start');
   const measure = $('performance-panel').open;
   const frameStart = measure ? performance.now() : 0;
   let mixerMs = 0, renderMs = 0;
@@ -953,6 +980,7 @@ function animate(timestamp) {
     renderNeeded = false;
     const start = measure ? performance.now() : 0;
     renderer.render(scene, camera);
+    if (traceFrame) profileMarker('render submitted');
     if (measure) renderMs = performance.now() - start;
   }
   if (measure) {
@@ -962,6 +990,7 @@ function animate(timestamp) {
       wasmBytes:state.loader?.native_?.HEAPU8?.byteLength, jsBytes:performance.memory?.usedJSHeapSize});
     if (text) $('frame-timings').textContent = text;
   }
+  if (traceFrame) profileMarker('frame end');
   if (state.playing && state.mixer && !state.preparingAnimation) invalidateRender();
 }
 void selectEnvironment('goegap');

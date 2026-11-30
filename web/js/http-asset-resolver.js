@@ -264,7 +264,7 @@ async function resolveCoreAsset(resolver, assetPath) {
   throw lastError || new Error(`Could not resolve ${assetPath}`);
 }
 
-export async function flattenOverHttp({ renderer, rootBytes, filename, resolver, onStatus, onLayer, preloadedAssets = [], packageAssets = true, variantOverrides = {}, collectPrimInfo = false }) {
+export async function flattenOverHttp({ renderer, rootBytes, filename, resolver, onStatus, onLayer, onProgress, preloadedAssets = [], packageAssets = true, variantOverrides = {}, collectPrimInfo = false }) {
   const native = renderer.native;
   if (!native?.FlattenSession) throw new Error('Core HTTP composition requires FlattenSession');
   const prepared = prepareCoreRoot(rootBytes, filename, resolver);
@@ -309,8 +309,11 @@ export async function flattenOverHttp({ renderer, rootBytes, filename, resolver,
     const remap = {};
     const packaged = new Map();
     let fetchedAssets = 0;
-    for (const assetPath of referencedAssets) {
-      if (!assetPath || isUsdName(assetPath)) continue;
+    const packagePaths = referencedAssets.filter(path => path && !isUsdName(path));
+    let completedAssets = 0;
+    const reportAssets = () => onProgress?.({phase:'asset-batch', completedFiles:completedAssets, totalFiles:packagePaths.length});
+    if (packagePaths.length) reportAssets();
+    for (const assetPath of packagePaths) {
       let bytes = findAssetByKey(prepared.seedAssets, assetPath);
       let identity = assetPath;
       let fetchedPayload = false;
@@ -323,7 +326,7 @@ export async function flattenOverHttp({ renderer, rootBytes, filename, resolver,
         } catch (error) {
           if (error?.name === 'AbortError') throw error;
           onStatus?.(`Asset missing (skipped): ${assetPath}`);
-          continue;
+          completedAssets++; reportAssets(); continue;
         }
       }
       let name = packaged.get(identity);
@@ -335,6 +338,7 @@ export async function flattenOverHttp({ renderer, rootBytes, filename, resolver,
         packaged.set(identity, name);
       }
       remap[assetPath] = name;
+      completedAssets++; reportAssets();
     }
     session.setAssetPathRemap(remap);
     const final = session.step(null);
