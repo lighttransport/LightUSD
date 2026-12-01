@@ -59,7 +59,22 @@ def mujoco_counts(scene, mujoco_path):
         "connect=int(sum(1 for t in m.eq_type if t==0)),weld=int(sum(1 for t in m.eq_type if t==1)),"
         "version=mujoco.__version__,\n"
         "values=dict(\n"
-        "  bodies=[[float(m.body_mass[b]),[float(x) for x in m.body_inertia[b]]] for b in range(1,m.nbody)],\n"
+        "  bodies=[[float(m.body_mass[b]),[float(x) for x in m.body_inertia[b]],[float(x) for x in m.body_ipos[b]]] for b in range(1,m.nbody)],\n"
+        "  geoms=[dict(friction=[float(x) for x in m.geom_friction[g]],solref=[float(x) for x in m.geom_solref[g]],\n"
+        "    solimp=[float(x) for x in m.geom_solimp[g]],solmix=float(m.geom_solmix[g]),margin=float(m.geom_margin[g]),\n"
+        "    gap=float(m.geom_gap[g]),condim=int(m.geom_condim[g]),priority=int(m.geom_priority[g]))\n"
+        "    for g in range(m.ngeom) if m.geom_contype[g] or m.geom_conaffinity[g]],\n"
+        "  dynamics=[dict(name=m.joint(j).name,type=int(m.jnt_type[j]),damping=float(m.dof_damping[m.jnt_dofadr[j]]),\n"
+        "    armature=float(m.dof_armature[m.jnt_dofadr[j]]),friction=float(m.dof_frictionloss[m.jnt_dofadr[j]]),\n"
+        "    stiffness=float(m.jnt_stiffness[j]),iw0=float(m.dof_invweight0[m.jnt_dofadr[j]]))\n"
+        "    for j in range(m.njnt) if m.jnt_type[j]!=0],\n"
+        "  equalities=[dict(type=int(m.eq_type[e]),solref=[float(x) for x in m.eq_solref[e]],\n"
+        "    solimp=[float(x) for x in m.eq_solimp[e]],active=bool(m.eq_active0[e]),\n"
+        "    anchor=[float(x) for x in (m.site_pos[m.eq_obj1id[e]] if m.eq_objtype[e]==6 else m.eq_data[e][:3])])\n"
+        "    for e in range(m.neq)],\n"
+        "  tendons=[dict(kind='fixed' if m.wrap_type[m.tendon_adr[t]]==1 else 'spatial',limited=bool(m.tendon_limited[t]),\n"
+        "    range=[float(x) for x in m.tendon_range[t]],width=float(m.tendon_width[t]),wraps=int(m.tendon_num[t]))\n"
+        "    for t in range(m.ntendon)],\n"
         "  joints=[[int(m.jnt_type[j]),[float(x) for x in m.jnt_range[j]],m.joint(j).name] for j in range(m.njnt)\n"
         "          if m.jnt_limited[j] and m.jnt_type[j] in (2,3)],\n"
         "  actuators=[dict(name=m.actuator(a).name,iw0=(float(m.dof_invweight0[m.jnt_dofadr[int(m.actuator_trnid[a][0])]]) if m.actuator_trntype[a] in (0,1) else 0.0),target=(m.joint(int(m.actuator_trnid[a][0])).name if m.actuator_trntype[a] in (0,1) else m.tendon(int(m.actuator_trnid[a][0])).name if m.actuator_trntype[a]==3 else ''),gain=[float(x) for x in m.actuator_gainprm[a]],bias=[float(x) for x in m.actuator_biasprm[a]],\n"
@@ -327,18 +342,24 @@ def compare_values(mj, probe):
     if not mj or not probe or "error" in probe:
         return [], []
     v, issues, notes = mj["values"], [], []
-    got_b = [(b["mass"], sorted(b["inertia"] or [0.0] * 3)) for b in probe["bodies"]
+    got_b = [(b["mass"], sorted(b["inertia"] or [0.0] * 3), b["com"] or [0.0] * 3) for b in probe["bodies"]
              if b.get("rigid") and b["mass"] and b["mass"] > 0]
-    want_b = [(m, sorted(i)) for m, i in v["bodies"] if m > 0]
+    want_b = [(m, sorted(i), c) for m, i, c in v["bodies"] if m > 0]
     if len(got_b) != len(want_b):
         issues.append(f"mass bodies {len(got_b)} != MuJoCo {len(want_b)}")
     else:
         # assignment by tolerance (mirrored bodies share masses to ~5 digits, so sorting is unstable)
-        free, bad_m, bad_i = list(got_b), 0, 0
-        for wm, wi in sorted(want_b):
-            hit = next((g for g in free if close(g[0], wm) and vec_close(g[1], wi, rtol=1e-3, atol=1e-9)), None)
+        free, bad_m, bad_i, bad_c = list(got_b), 0, 0, 0
+        for wm, wi, wc in sorted(want_b, key=lambda b: (float(f"{b[0]:.4g}"), b[1])):
+            hit = next((g for g in free if close(g[0], wm) and vec_close(g[1], wi, rtol=1e-3, atol=1e-9)
+                        and vec_close(g[2], wc, rtol=1e-3, atol=1e-7)), None)
             if hit:
                 free.remove(hit)
+                continue
+            near = next((g for g in free if close(g[0], wm) and vec_close(g[1], wi, rtol=1e-3, atol=1e-9)), None)
+            if near:
+                free.remove(near)
+                bad_c += 1
                 continue
             near = next((g for g in free if close(g[0], wm)), None)
             if near:
@@ -350,6 +371,8 @@ def compare_values(mj, probe):
             issues.append(f"{bad_m}/{len(want_b)} body masses differ")
         if bad_i:
             issues.append(f"{bad_i}/{len(want_b)} diagonal inertias differ")
+        if bad_c:
+            issues.append(f"{bad_c}/{len(want_b)} centers of mass differ")
 
     def lim(j):
         lo, up = j["lower"], j["upper"]
@@ -454,6 +477,198 @@ def compare_values(mj, probe):
     return issues, notes
 
 
+SOLIMP_DEFAULT = [0.9, 0.95, 0.001, 0.5, 2.0]
+
+
+def contact_key(mj_geom):
+    """What the USD must carry for one MuJoCo geom, derived from the geom's compiled values."""
+    tc, dr = mj_geom["solref"][0], mj_geom["solref"][1]
+    if tc < 0 and dr < 0:
+        ke, kd = -tc, -dr
+    elif tc > 0 and dr > 0:
+        ke, kd = 1.0 / (tc * tc * dr * dr), 2.0 / tc
+    else:
+        ke = kd = None  # the converter has no stiffness/damping for other solref forms
+    return {"friction": mj_geom["friction"], "ke": ke, "kd": kd, "margin": mj_geom["margin"], "gap": mj_geom["gap"],
+            "condim": mj_geom["condim"], "priority": mj_geom["priority"], "solimp": mj_geom["solimp"]}
+
+
+def usd_contact(c):
+    m = c["material"] or {}
+    solimp = c["solimp"] if c["solimp"] else SOLIMP_DEFAULT
+    first = lambda *xs: next((x for x in xs if x is not None), None)
+    return {"static": m.get("static"), "dynamic": m.get("dynamic"), "torsional": m.get("torsional"),
+            "rolling": m.get("rolling"), "ke": m.get("stiffness"), "kd": m.get("damping"),
+            "margin": first(c["margin"], c["mjc_margin"], 0.0), "gap": first(c["gap"], c["mjc_gap"], 0.0),
+            "condim": int(first(c["condim"], 3)), "priority": int(first(c["priority"], 0)), "solimp": solimp}
+
+
+def contact_mismatch(want, got):
+    """Names of the properties of one collider that differ from MuJoCo's geom (empty when equal)."""
+    bad = []
+    f = want["friction"]
+    if got["static"] is None or not (close(got["static"], f[0], 1e-3, 1e-6)
+                                     and close(got["dynamic"] if got["dynamic"] is not None else got["static"], f[0], 1e-3, 1e-6)):
+        bad.append("sliding friction")
+    # torsional / rolling live in the Newton namespace; unauthored reads as MuJoCo's defaults only in that profile
+    for name, mj_value, key in (("torsional friction", f[1], "torsional"), ("rolling friction", f[2], "rolling")):
+        if got[key] is None:
+            bad.append(name + " not authored")
+        elif not close(got[key], mj_value, 1e-3, 1e-7):
+            bad.append(name)
+    if want["ke"] is not None:
+        if got["ke"] is None or got["kd"] is None:
+            bad.append("contact stiffness/damping not authored")
+        elif not (close(got["ke"], want["ke"], 1e-3, 1e-6) and close(got["kd"], want["kd"], 1e-3, 1e-6)):
+            bad.append("contact stiffness/damping")
+    if not close(got["margin"], want["margin"], 1e-3, 1e-7):
+        bad.append("margin")
+    if not close(got["gap"], want["gap"], 1e-3, 1e-7):
+        bad.append("gap")
+    if got["condim"] != want["condim"]:
+        bad.append("condim")
+    if got["priority"] != want["priority"]:
+        bad.append("priority")
+    if not vec_close(got["solimp"], want["solimp"], rtol=1e-3, atol=1e-6):
+        bad.append("solimp")
+    return bad
+
+
+def compare_contacts(mj, probe):
+    """Friction and contact parameters of every collider against MuJoCo's geoms (multiset assignment).
+
+    Returns (hard mismatches, notes). A property that exists only in the Newton namespace is a note
+    in profiles that author no Newton data at all (`openusd`), a mismatch otherwise.
+    """
+    if not mj or not probe or "error" in probe or "colliders" not in probe:
+        return [], []
+    want = [contact_key(g) for g in mj["values"]["geoms"]]
+    got = [usd_contact(c) for c in probe["colliders"]]
+    if len(want) != len(got):
+        return [f"colliders {len(got)} != MuJoCo {len(want)}"], []
+    newton = any(c["material"] and (c["material"].get("torsional") is not None or c["material"].get("stiffness") is not None)
+                 for c in probe["colliders"])
+    counts, free = Counter(), list(got)
+    for w in sorted(want, key=lambda x: (x["friction"], x["margin"], x["condim"])):
+        best = min(free, key=lambda g: len(contact_mismatch(w, g)))
+        free.remove(best)
+        for b in contact_mismatch(w, best):
+            counts[b] += 1
+    issues, notes = [], []
+    for name, n in sorted(counts.items()):
+        text = f"{name} x{n}/{len(want)}"
+        (notes if (not newton and ("not authored" in name or "contact stiffness" in name)) else issues).append(text)
+    return issues, notes
+
+
+def compare_constraints(mj, probe):
+    """Joint dynamics, equality constraints and tendons against MuJoCo. Returns (issues, notes)."""
+    if not mj or not probe or "error" in probe or "equalities" not in probe:
+        return [], []
+    v, issues, notes = mj["values"], [], []
+    # ---- joint dynamics: damping / armature / friction loss, matched by joint name
+    usd = {sanitize(j["path"].rsplit("/", 1)[-1]): j for j in probe["joints"]}
+    conventions, counts = Counter(), Counter()
+    named = [d for d in v["dynamics"] if d["name"]]
+    for d in named:
+        j = usd.get(sanitize(d["name"]))
+        if j is None:
+            counts["joint prim missing"] += 1
+            continue
+        # Newton data (newton:*) when the profile authors it, MuJoCo's own units (mjc:*) otherwise.
+        j = dict(j, damping=j["damping"] if j["damping"] is not None else j.get("mjc_damping"),
+                 armature=j["armature"] if j["armature"] is not None else j.get("mjc_armature"),
+                 friction=j["friction"] if j["friction"] is not None else j.get("mjc_friction"))
+        if d["type"] in (1, 3) and d["damping"] > 0:   # hinge/ball: per-radian in MuJoCo, per-degree or per-radian in USD
+            got = j["damping"]
+            sd = j.get("springdamper")
+            if got is None and sd and len(sd) >= 2 and sd[0] > 0 and sd[1] > 0 and d["iw0"] > 0:
+                # deferred like dampratio: MuJoCo resolves damping = 2 m / timeconst, stiffness = m / (timeconst dampratio)^2
+                # with m = 1 / invweight0
+                m_eff = 1.0 / d["iw0"]
+                ok = close(2.0 * m_eff / sd[0], d["damping"], 2e-3, 1e-12) and \
+                    close(m_eff / (sd[0] * sd[1]) ** 2, d["stiffness"], 2e-3, 1e-12)
+                notes.append("springdamper resolves to MuJoCo damping/stiffness" if ok else "springdamper does NOT resolve")
+                if not ok:
+                    counts["springdamper"] += 1
+            elif got is None:
+                counts["damping not authored"] += 1
+            elif close(got, d["damping"], 1e-3, 1e-9):
+                conventions["damping per radian"] += 1
+            elif close(got, d["damping"] * math.pi / 180.0, 1e-3, 1e-9):
+                conventions["damping per degree"] += 1
+            else:
+                counts["damping"] += 1
+        elif d["damping"] > 0:
+            if j["damping"] is None:
+                counts["damping not authored"] += 1
+            elif not close(j["damping"], d["damping"], 1e-3, 1e-9):
+                counts["damping"] += 1
+        for key, name in (("armature", "armature"), ("friction", "friction loss")):
+            if d[key] > 0:
+                if j[key] is None:
+                    counts[f"{name} not authored"] += 1
+                elif not close(j[key], d[key], 1e-3, 1e-9):
+                    counts[name] += 1
+    if len(conventions) > 1:
+        counts["damping unit convention mixed"] += 1
+    for k, n in sorted(counts.items()):
+        issues.append(f"joint {k} x{n}")
+    if conventions:
+        notes.append("angular damping " + conventions.most_common(1)[0][0].replace("damping ", ""))
+    # ---- equality constraints
+    kinds = {0: "connect", 1: "weld", 2: "joint", 3: "tendon"}
+    want = [dict(e, kind=kinds.get(e["type"], "other")) for e in v["equalities"]]
+    got = probe["equalities"]
+    for kind in sorted({e["kind"] for e in want} | {e["kind"] for e in got}):
+        w = [e for e in want if e["kind"] == kind]
+        g = [e for e in got if e["kind"] == kind]
+        if len(w) != len(g):
+            issues.append(f"equality {kind} {len(g)} != MuJoCo {len(w)}")
+            continue
+        free, bad = list(g), 0
+        for e in w:
+            hit = next((x for x in free
+                        if vec_close(x["solref"] or [0.02, 1.0], e["solref"][:2], rtol=1e-3, atol=1e-7)
+                        and vec_close(x["solimp"] or SOLIMP_DEFAULT, e["solimp"], rtol=1e-3, atol=1e-6)
+                        and (x["active"] is None or x["active"] == e["active"])
+                        and (kind != "connect" or vec_close(x["anchor"] or [0, 0, 0], e["anchor"], rtol=1e-3, atol=1e-6))),
+                       None)
+            if hit:
+                free.remove(hit)
+            else:
+                bad += 1
+        if bad:
+            issues.append(f"equality {kind}: {bad}/{len(w)} differ in solref/solimp/active/anchor")
+    # ---- tendons
+    want_t, got_t = v["tendons"], probe["tendons"]
+    if len(want_t) != len(got_t):
+        issues.append(f"tendons {len(got_t)} != MuJoCo {len(want_t)}")
+    else:
+        def usd_key(t):
+            lo, hi = t["range"]
+            limited = t["limited"] == "true" or (t["limited"] in (None, "auto") and lo is not None and hi is not None
+                                                 and (lo, hi) != (0.0, 0.0))
+            return (t["type"] or "spatial", limited, (lo or 0.0, hi or 0.0) if limited else (0.0, 0.0),
+                    0.003 if t["width"] is None else t["width"], t["paths"])
+
+        def mj_key(t):
+            return (t["kind"], t["limited"], tuple(t["range"]) if t["limited"] else (0.0, 0.0), t["width"], t["wraps"])
+        free, bad = [usd_key(t) for t in got_t], 0
+        for t in sorted(want_t, key=lambda t: (t["kind"], t["wraps"], t["width"])):
+            k = mj_key(t)
+            # a spatial tendon path lists sites/geoms; its wrap count is not 1:1 with `paths` (sidesites, pulleys)
+            hit = next((x for x in free if x[0] == k[0] and x[1] == k[1] and vec_close(list(x[2]), list(k[2]), rtol=1e-3, atol=1e-7)
+                        and close(x[3], k[3], 1e-3, 1e-7) and (k[0] != "fixed" or x[4] == k[4])), None)
+            if hit:
+                free.remove(hit)
+            else:
+                bad += 1
+        if bad:
+            issues.append(f"tendons {bad}/{len(want_t)} differ in type/limited/range/width/fixed-wraps")
+    return issues, sorted(set(notes))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("menagerie", type=Path, nargs="?")
@@ -552,6 +767,26 @@ def main():
                 print(f"\nNoted, not counted as mismatches ({len(nt)} scenes):")
                 for r, n in nt:
                     print(f"  - `{r['model']}`: " + "; ".join(n))
+            kc = [(r, compare_constraints(r["mujoco"], p["probe"])) for r, p in probed]
+            km = [(r, m) for r, (m, _) in kc if m]
+            print(f"\nJoint dynamics, equality constraints and tendons vs MuJoCo: "
+                  f"{len(probed) - len(km)}/{len(probed)} scenes match")
+            for r, m in km:
+                print(f"  - `{r['model']}`: " + "; ".join(m))
+            conv = Counter(n for r, (_, ns) in kc for n in ns)
+            if conv:
+                print("  units: " + "; ".join(f"{n} in {c} scenes" for n, c in conv.items()))
+            cc = [(r, compare_contacts(r["mujoco"], p["probe"])) for r, p in probed]
+            cm = [(r, m) for r, (m, _) in cc if m]
+            cn = [(r, n) for r, (_, n) in cc if n]
+            print(f"\nCollider contact parameters vs MuJoCo geoms (friction, solref, solimp, margin, gap, condim, "
+                  f"priority): {len(probed) - len(cm)}/{len(probed)} scenes match")
+            for r, m in cm:
+                print(f"  - `{r['model']}`: " + "; ".join(m))
+            if cn:
+                print(f"Noted, not counted ({len(cn)} scenes, Newton-namespace data this profile does not author):")
+                for r, n in cn[:5]:
+                    print(f"  - `{r['model']}`: " + "; ".join(n))
         if args.snapshot_tool:
             snapped = [(r, p) for r, p in ok if p.get("snap") and "error" not in p["snap"]]
             print(f"\nQueryPhysics snapshot: {len(snapped)}/{len(ok)} scenes queried; "
@@ -608,6 +843,10 @@ def strict_failures(args, results):
                         bad.append(f"{where}: reference validator {ident} {path}")
                     issues, _ = compare_values(r["mujoco"], probe)
                     bad += [f"{where}: value {m}" for m in issues]
+                    issues, _ = compare_contacts(r["mujoco"], probe)
+                    bad += [f"{where}: contact {m}" for m in issues]
+                    issues, _ = compare_constraints(r["mujoco"], probe)
+                    bad += [f"{where}: constraint {m}" for m in issues]
             snap = p.get("snap")
             if args.snapshot_tool:
                 if not snap or "error" in snap:
@@ -624,13 +863,13 @@ def self_test():
     import copy
     mj = {"bodies": 1, "joints": 1, "free": 0, "geoms": 1, "collide": 1, "actuators": 1, "jointless": 0,
           "connect": 0, "weld": 0,
-          "values": {"bodies": [[2.0, [0.1, 0.2, 0.3]]],
+          "values": {"bodies": [[2.0, [0.1, 0.2, 0.3], [0.0, 0.0, 0.1]]],
                      "joints": [[3, [-1.0, 1.0], "j"]],
                      "actuators": [{"name": "a", "target": "j", "iw0": 0.0, "gain": [10.0] + [0.0] * 9,
                                     "bias": [0.0, -10.0, -1.0] + [0.0] * 7, "gear": [1.0] + [0.0] * 5,
                                     "ctrl": [-1.0, 1.0], "force": None}]}}
     deg = 180.0 / math.pi
-    probe = {"bodies": [{"path": "/b", "mass": 2.0, "inertia": [0.3, 0.1, 0.2], "com": [0, 0, 0], "rigid": True}],
+    probe = {"bodies": [{"path": "/b", "mass": 2.0, "inertia": [0.3, 0.1, 0.2], "com": [0, 0, 0.1], "rigid": True}],
              "joints": [{"path": "/j", "type": "PhysicsRevoluteJoint", "lower": -deg, "upper": deg,
                          "body0": [], "body1": []}],
              "actuators": [{"path": "/a", "gain": [10.0] + [0.0] * 9, "bias": [0.0, -10.0, -1.0] + [0.0] * 7,
@@ -646,6 +885,7 @@ def self_test():
     for name, mutate in [
         ("mass", lambda m, p: p["bodies"][0].__setitem__("mass", 2.1)),
         ("inertia", lambda m, p: p["bodies"][0].__setitem__("inertia", [0.1, 0.2, 0.4])),
+        ("center of mass", lambda m, p: p["bodies"][0].__setitem__("com", [0.0, 0.0, 0.2])),
         ("joint limit", lambda m, p: p["joints"][0].__setitem__("upper", 2 * deg)),
         ("actuator gain", lambda m, p: p["actuators"][0].__setitem__("gain", [11.0] + [0.0] * 9)),
         ("actuator ctrlrange", lambda m, p: p["actuators"][0].__setitem__("ctrl", [-2.0, 1.0])),
@@ -660,6 +900,51 @@ def self_test():
     expect("inheritRange resolves", compare_values(m, p)[0], False)
     p["actuators"][0]["inherit"] = 0.5
     expect("inheritRange wrong", compare_values(m, p)[0], True)
+    # contact parameters
+    geom = {"friction": [0.6, 0.005, 0.0001], "solref": [0.02, 1.0], "solimp": [0.9, 0.95, 0.001, 0.5, 2.0],
+            "solmix": 1.0, "margin": 0.001, "gap": 0.0, "condim": 3, "priority": 0}
+    cmj = {"values": {"geoms": [geom]}}
+    cprobe = {"colliders": [{"path": "/c", "condim": None, "priority": None, "solimp": None, "solmix": None,
+                             "margin": 0.001, "gap": None, "mjc_margin": None, "mjc_gap": None,
+                             "material": {"static": 0.6, "dynamic": 0.6, "torsional": 0.005, "rolling": 0.0001,
+                                          "stiffness": 2500.0, "damping": 100.0}}]}
+    expect("contacts consistent", compare_contacts(cmj, cprobe)[0], False)
+    for name, mutate in [
+        ("friction", lambda c: c["material"].__setitem__("static", 0.7)),
+        ("rolling", lambda c: c["material"].__setitem__("rolling", 0.1)),
+        ("stiffness", lambda c: c["material"].__setitem__("stiffness", 1000.0)),
+        ("margin", lambda c: c.__setitem__("margin", 0.01)),
+        ("condim", lambda c: c.__setitem__("condim", 6)),
+        ("solimp", lambda c: c.__setitem__("solimp", [0.5, 0.5, 0.001, 0.5, 2.0])),
+    ]:
+        c = copy.deepcopy(cprobe)
+        mutate(c["colliders"][0])
+        expect(f"mutated contact {name}", compare_contacts(cmj, c)[0], True)
+    # joint dynamics, equalities, tendons
+    kmj = {"values": {
+        "dynamics": [{"name": "j", "type": 3, "damping": 2.0, "armature": 0.1, "friction": 0.2}],
+        "equalities": [{"type": 0, "solref": [0.005, 1.0], "solimp": SOLIMP_DEFAULT, "active": True, "anchor": [0.0, 0.0, 0.1]}],
+        "tendons": [{"kind": "spatial", "limited": True, "range": [0.0, 0.02], "width": 0.001, "wraps": 2}]}}
+    kprobe = {"joints": [{"path": "/j", "damping": 2.0 * math.pi / 180.0, "armature": 0.1, "friction": 0.2}],
+              "equalities": [{"path": "/e", "kind": "connect", "solref": [0.005, 1.0], "solimp": None, "active": None,
+                              "anchor": [0.0, 0.0, 0.1]}],
+              "tendons": [{"path": "/t", "type": "spatial", "limited": "true", "range": [0.0, 0.02], "width": 0.001,
+                           "paths": 2}]}
+    expect("constraints consistent", compare_constraints(kmj, kprobe)[0], False)
+    for name, mutate in [
+        ("damping", lambda p: p["joints"][0].__setitem__("damping", 5.0)),
+        ("armature", lambda p: p["joints"][0].__setitem__("armature", 0.2)),
+        ("friction loss", lambda p: p["joints"][0].__setitem__("friction", None)),
+        ("equality solref", lambda p: p["equalities"][0].__setitem__("solref", [0.01, 1.0])),
+        ("equality anchor", lambda p: p["equalities"][0].__setitem__("anchor", [0.0, 0.0, 0.5])),
+        ("missing equality", lambda p: p["equalities"].clear()),
+        ("tendon range", lambda p: p["tendons"][0].__setitem__("range", [0.0, 0.5])),
+        ("tendon width", lambda p: p["tendons"][0].__setitem__("width", 0.01)),
+        ("missing tendon", lambda p: p["tendons"].clear()),
+    ]:
+        k = copy.deepcopy(kprobe)
+        mutate(k)
+        expect(f"mutated constraint {name}", compare_constraints(kmj, k)[0], True)
     # snapshot group counts
     snap = {"groups": {"rigid_bodies": 1, "rigid_api": 1, "mass_only": 0, "colliders": 1, "actuators": 1, "joints": 1},
             "bodies": probe["bodies"], "joints": probe["joints"], "actuators": probe["actuators"]}

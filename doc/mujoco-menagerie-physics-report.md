@@ -35,6 +35,8 @@ lightusd snapshot.
 | structure mismatches vs MuJoCo | 0 | 0 |
 | reference OpenUSD physics validators (usd-core 26.11) | 62 / 62 clean | 62 / 62 clean |
 | value mismatches vs MuJoCo (mass, inertia, limits, actuators) | 0 | 0 |
+| joint dynamics, equality constraints, tendons vs MuJoCo | 62 / 62 match | 62 / 62 match |
+| collider friction and contact parameters vs MuJoCo geoms | 62 / 62 match | 62 / 62 match |
 | `QueryPhysics` snapshot: group counts vs MuJoCo, values vs stock OpenUSD | 62 / 62 agree | 62 / 62 agree |
 | `QueryPhysics` snapshot values vs MuJoCo | 62 / 62 match | 62 / 62 match |
 | converter warnings | 0 | 0 |
@@ -76,6 +78,35 @@ A consumer that does not run MuJoCo's compiler (for example one that reads only 
 That is a property of the schema contract, not a conversion error; it is listed because it is the
 only place where the USD does not carry MuJoCo's compiled value.
 
+### Contacts, joint dynamics, equalities, tendons (all 62 scenes, both profiles)
+
+Matched by tolerance against the compiled model (names are rewritten, so colliders are assigned as a multiset;
+joints and actuators by name):
+
+- **Center of mass**: `physics:centerOfMass` equals `body_ipos` for every positive-mass body.
+- **Colliders** (every geom with a contact bit; 1.0k+ colliders): sliding friction from the bound physics
+  material's `physics:staticFriction`/`dynamicFriction`; torsional and rolling friction
+  (`newton:torsionalFriction`, `newton:rollingFriction`); `newton:contactStiffness/Damping` from `solref`
+  (`1/(t²d²)`, `2/t`, or the direct negative form); `mjc:solimp`, `mjc:condim`, `mjc:priority`;
+  `newton:contactMargin/Gap`.
+- **Joint dynamics**: damping, armature and friction loss. The `newton` profile authors them as `newton:damping`
+  (per degree for angular joints), `newton:armature`, `newton:friction`; the `openusd` profile authors MuJoCo's own
+  `mjc:damping/armature/frictionloss` (per radian). Both equal MuJoCo after the unit conversion.
+- **Equality constraints**: kind counts, `solref`, `solimp`, active flag, and connect anchors (site-based connects
+  use the site position). `MjcEqualityJointAPI` on the joint prim carries the joint-equality values.
+- **Tendons** (including the 700 muscle tendons of `ms_human_700`): fixed/spatial type, limited and range, width,
+  and the wrap count of fixed tendons.
+
+Three more attributes are deferred to the consumer, like `inheritRange` and `dampratio`: a hinge with
+`springdamper` has no damping/stiffness in USD (`mjc:springdamper` is authored); resolving it with MuJoCo's rule
+(`damping = 2m/timeconst`, `stiffness = m/(timeconst·dampratio)²`, `m = 1/dof_invweight0`) gives MuJoCo's
+compiled values (`flybody`, 2 joints).
+
+**Profile difference.** The `openusd` profile authors no Newton data: `newton:torsionalFriction`,
+`newton:rollingFriction` and `newton:contactStiffness/Damping` are absent in 61 of 62 scenes, and the values are
+not reachable through any other attribute (UsdPhysics has no rolling or torsional friction and no contact
+stiffness). This is listed as a note, not a mismatch.
+
 ### `QueryPhysics` snapshots (all 62 scenes, both profiles)
 
 12.6k records per profile. Checked per scene:
@@ -110,10 +141,9 @@ Fixtures: `tests/usda/validation/valid/physics-mjc-tendon-sidesites.usda`,
 
 ## Not covered
 
-- Friction, contact parameters (`solref`/`solimp`), tendon geometry and center-of-mass are not compared.
-- Ball/free-joint limits and weld/connect constraint parameters are not compared.
+- Weld equality constraints (none in the dataset), ball/free-joint limits (no limited ball joint in the
+  dataset), tendon stiffness/damping, `solmix`, geom `fluid`/`shellinertia` options, sensors and keyframes.
 - Counts for the structure contract come from the USDA text.
 - Snapshots are queried at numeric time 0 on the default load; composed variants and time samples are not
   exercised (the converter writes none).
-- Dampratio is verified for joint transmissions only (tendon-driven actuators with `dampratio` are not
-  resolved by the check).
+- `dampratio`/`springdamper` are verified for joint transmissions and hinge/ball joints only.
