@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// A dispatch advances at most four vertices. Surviving paths are never truncated.
-export const pathStateWGSL = /* wgsl */`
-struct PathState { origin: vec4f, direction: vec4f, beta: vec4f, radiance: vec4f, state: vec4u, previous: vec4f, iorsLo: vec4f, iorsHi: vec4f, mediaLo: vec4u, mediaHi: vec4u }
+// The split kernel advances one event per dispatch sequence.
+const common = /* wgsl */`
+struct PathState { origin: vec4f, direction: vec4f, beta: vec4f, radiance: vec4f, state: vec4u, previous: vec4f, iorsLo: vec4f, iorsHi: vec4f, mediaLo: vec4u, mediaHi: vec4u __HIT_FIELDS__ }
 @group(0) @binding(5) var<storage,read_write> paths: array<PathState>;
 @group(0) @binding(6) var<storage,read_write> pathCounters: array<atomic<u32>>;
 @group(0) @binding(7) var<storage,read_write> moments: array<vec4f>;
@@ -25,7 +25,8 @@ fn finishPath(index: u32, p: ptr<function,PathState>) {
   moments[index]+=vec4f(delta*(color-sum/count),0);
   accumulation[index]=vec4f(sum,count); (*p).state.w=1u;
 }
-@compute @workgroup_size(8,8) fn tracePhysical(@builtin(global_invocation_id) id: vec3u) {
+`;
+const initialize = /* wgsl */`
   if(any(id.xy>=cfg.dimensions.xy)) { return; }
   let index=id.y*cfg.dimensions.x+id.x;
   var p=paths[index];
@@ -35,18 +36,18 @@ fn finishPath(index: u32, p: ptr<function,PathState>) {
     let pixel=vec2f(id.xy)+vec2f(random(&rng),random(&rng));
     let uv=pixel/vec2f(cfg.dimensions.xy)*2.0-1.0;
     let d=normalize(cfg.forward.xyz+cfg.right.xyz*uv.x*cfg.right.w-cfg.up.xyz*uv.y*cfg.up.w);
-    p=PathState(vec4f(cfg.origin.xyz,0),vec4f(d,0),vec4f(1),vec4f(0),vec4u(rng,0u,u32(cfg.display.w),0u),vec4f(0,0,f32(cfg.dimensions.z),0),vec4f(1),vec4f(1),vec4u(0),vec4u(0));
+    p=PathState(vec4f(cfg.origin.xyz,0),vec4f(d,0),vec4f(1),vec4f(0),vec4u(rng,0u,u32(cfg.display.w),0u),vec4f(0,0,f32(cfg.dimensions.z),0),vec4f(1),vec4f(1),vec4u(0),vec4u(0)__HIT_INIT__);
     p.previous.x=360.0+470.0*random(&rng); p.previous.y=max(2.0*cfg.right.w/f32(cfg.dimensions.x),2.0*cfg.up.w/f32(cfg.dimensions.y)); p.state.x=rng;
   }
-  if(p.state.w!=0u) { paths[index]=p; return; }
-  var rng=p.state.x;
-  for(var step=0u;step<4u;step++) {
+`;
+const depthLimit = /* wgsl */`
     // Russian roulette normally bounds physical path depth after five events.
     // Keep a finite guard as a last resort for degenerate authored normals or
     // delta chains; this terminates a path, never a dispatch, and is reported
     // separately so reference runs can detect pathological materials.
     if(p.state.y>=64u){atomicAdd(&pathCounters[3],1u);finishPath(index,&p);break;}
-    let h=intersect(p.origin.xyz,p.direction.xyz);
+`;
+const medium = /* wgsl */`
     let mediumDepth=u32(p.previous.w);
     var homogeneous=true;
     if(mediumDepth>0u && mediumMajorant(mediumId(&p,mediumDepth)-1u)>0.0) {
@@ -130,6 +131,8 @@ fn finishPath(index: u32, p: ptr<function,PathState>) {
       }
       p.beta=vec4f(p.beta.xyz*tr/max(1e-30,dot(tr,vec3f(1.0/3.0))),p.beta.w);
     }
+`;
+const surface = /* wgsl */`
     if(h.id==0xffffffffu) {
       var mis=1.0; if(p.state.y>0u && p.direction.w>0.0) { mis=powerHeuristic(p.direction.w,1.0/(4.0*PI)); }
       var sky=environment(p.direction.xyz); if(cfg.dimensions.w==2u) { sky=vec3f(rgbSpectrum(sky,p.previous.x,true)); }
@@ -207,8 +210,8 @@ fn finishPath(index: u32, p: ptr<function,PathState>) {
         let pdf=triangleLightPDF(emitter,distance,direction);
         let ev=closureEval(surface.bsdf,wo,local,eta,wavelength);
         let lightCtx=context(Hit(distance,b1,b2,lo),ctx.position,direction,p.previous.y);
-        var emission=getMaterial(u32(emitter.a.uv.z),lightCtx);
         let emissionSurface=getSurface(u32(emitter.a.uv.z),lightCtx);
+        var emission=primaryLobe(emissionSurface);
         if(cfg.dimensions.w==2u){emission=spectralMaterial(emission,u32(emitter.a.uv.z),p.previous.x);}
         let emitterNormal=normalize(cross(emitter.b.p.xyz-emitter.a.p.xyz,emitter.c.p.xyz-emitter.a.p.xyz));
         emission.emission*=emissionFactor(emissionSurface,-direction)*emissionSidedness(u32(emitter.a.uv.z),emitterNormal,direction);
@@ -240,8 +243,60 @@ fn finishPath(index: u32, p: ptr<function,PathState>) {
     }
     p.origin=vec4f(ctx.position+gn*select(-eps,eps,sample.wi.z>0.0),0);
     p.direction=vec4f(normalize(frame*sample.wi),select(sample.pdf,0.0,sample.delta!=0u));
-  }
+`;
+
+const entry = name => `@compute @workgroup_size(8,8) fn ${name}(@builtin(global_invocation_id) id: vec3u) {`;
+const load = /* wgsl */`
+  if(any(id.xy>=cfg.dimensions.xy)) { return; }
+  let index=id.y*cfg.dimensions.x+id.x;
+  var p=paths[index];
+`;
+const save = /* wgsl */`
   p.state.x=rng; paths[index]=p;
   if(p.state.w==0u) { atomicAdd(&pathCounters[0],1u); }
-}
 `;
+
+export const pathStateWGSL = common.replace('__HIT_FIELDS__', '') + entry('tracePhysical')
+  + initialize.replace('__HIT_INIT__', '') + /* wgsl */`
+  if(p.state.w!=0u) { paths[index]=p; return; }
+  var rng=p.state.x;
+  for(var step=0u;step<4u;step++) {
+    ${depthLimit}
+    let h=intersect(p.origin.xyz,p.direction.xyz);
+    ${medium}${surface}
+  }
+  ${save}
+}`;
+
+// surfaceReady=1 means the ray is still at its surface hit after medium evaluation.
+// A medium scattering/null event instead resumes at the next intersection.
+export const splitPathStateWGSL = common.replace('__HIT_FIELDS__', ', hit: Hit, surfaceReady: u32')
+  + entry('traceIntersect') + initialize.replace('__HIT_INIT__', ', Hit(0,0,0,0u), 0u') + /* wgsl */`
+  if(p.state.w==0u) {
+    p.hit=intersect(p.origin.xyz,p.direction.xyz);
+    p.surfaceReady=0u;
+  }
+  paths[index]=p;
+}
+${entry('traceMedium')}${load}
+  if(p.state.w!=0u) { return; }
+  let h=p.hit;
+  var rng=p.state.x;
+  for(var step=0u;step<1u;step++) {
+    ${depthLimit}${medium}
+    p.surfaceReady=1u;
+  }
+  p.state.x=rng;
+  paths[index]=p;
+}
+${entry('tracePhysical')}${load}
+  if(p.state.w!=0u) { return; }
+  let h=p.hit;
+  var rng=p.state.x;
+  if(p.surfaceReady==1u) {
+    for(var step=0u;step<1u;step++) {
+      ${surface}
+    }
+  }
+  ${save}
+}`;

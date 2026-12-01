@@ -139,6 +139,27 @@ fn sheenZeltnerTransform(wo:vec3f,wi:vec3f,r:f32)->vec4f {let nv=clamp(wo.z,0.0,
 fn sheenZeltnerBRDF(wo:vec3f,wi:vec3f,r:f32)->f32 {let t=sheenZeltnerTransform(wo,wi,r);return max(0.0,t.z)/PI*pow(sheenZeltnerAInv(clamp(wo.z,0.0,1.0),r)/t.w,2.0);}
 fn sheenZeltnerPDF(wo:vec3f,wi:vec3f,r:f32)->f32 {let t=sheenZeltnerTransform(wo,wi,r);let a=sheenZeltnerAInv(clamp(wo.z,0.0,1.0),r);let z=max(0.0,t.z/sqrt(t.w));return z/PI*pow(a*t.w,2.0);}
 fn sheenZeltnerSample(wo:vec3f,r:f32,rng:ptr<function,u32>)->vec3f {let nv=clamp(wo.z,0.0,1.0);let rr=sqrt(random(rng));let phi=2.0*PI*random(rng);let local=vec3f(rr*cos(phi),rr*sin(phi),sqrt(max(0.0,1.0-rr*rr)));let a=sheenZeltnerAInv(nv,r);let b=sheenZeltnerBInv(nv,r);let raw=vec3f(local.x/a-local.z*b/a,local.y/a,local.z);let w=raw/sqrt(max(1e-8,dot(raw,raw)));let tx=safeNormal(vec3f(wo.x,wo.y,0),vec3f(1,0,0));let ty=vec3f(-tx.y,tx.x,0);return tx*w.x+ty*w.y+vec3f(0,0,w.z);}
+// Energy-compensated Fujii diffuse from the OpenPBR Surface reference.
+fn fujiiDirectionalAlbedo(cosTheta:f32, roughness:f32)->f32 {
+  let cosine=clamp(cosTheta,1e-4,1.0);
+  let sine=sqrt(max(0.0,1.0-cosine*cosine));
+  let a=1.0/(1.0+(0.5-2.0/(3.0*PI))*roughness);
+  // 1 - sin³ = cos² * (1 + sin + sin²) / (1 + sin).
+  let g=sine*(acos(cosine)-sine*cosine)
+    + (2.0/3.0)*(sine*cosine*(1.0+sine+sine*sine)/(1.0+sine)-sine);
+  return a*(1.0+roughness*g/PI);
+}
+fn compensatedDiffuse(m:Lobe, wo:vec3f, wi:vec3f, s:f32)->vec3f {
+  let roughness=clamp(m.roughness,0.0,1.0);
+  if(roughness==0.0){return m.base;}
+  let a=1.0/(1.0+(0.5-2.0/(3.0*PI))*roughness);
+  let single=m.base*a*(1.0+roughness*select(s,s/max(wi.z,wo.z),s>0.0));
+  let average=a*(1.0+(2.0/3.0-28.0/(15.0*PI))*roughness);
+  let compensation=max(0.0,1.0-fujiiDirectionalAlbedo(wo.z,roughness))
+    *max(0.0,1.0-fujiiDirectionalAlbedo(wi.z,roughness))/max(1e-6,1.0-average);
+  let multiple=m.base*m.base*average/max(vec3f(1e-6),vec3f(1)-m.base*(1.0-average));
+  return single+multiple*compensation;
+}
 fn nativeEval(m:Lobe,wo:vec3f,wi:vec3f,eta:f32,wavelength:f32)->vec4f {
   if(m.kind==5u) {
     if(wi.z<=0.0){return vec4f(0);}
@@ -179,7 +200,9 @@ fn nativeEval(m:Lobe,wo:vec3f,wi:vec3f,eta:f32,wavelength:f32)->vec4f {
   }
   if(m.kind==3u) {
     if(wi.z<=0.0){return vec4f(0);}
-    let s=dot(wo,wi)-wo.z*wi.z;let sigma=m.roughness*m.roughness;
+    let s=dot(wo,wi)-wo.z*wi.z;
+    if(m.scatterMode==1u){return vec4f(m.weight*compensatedDiffuse(m,wo,wi,s)/PI,wi.z/PI);}
+    let sigma=m.roughness*m.roughness;
     let a=1.0-.5*sigma/(sigma+.33);let b=.45*sigma/(sigma+.09);
     return vec4f(m.weight*m.base*(a+b*max(0.0,s)/max(wo.z,wi.z))/PI,wi.z/PI);
   }

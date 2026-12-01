@@ -4,7 +4,7 @@ function escapeHTML(v) {
   return String(v).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
-const curatedIds = ['usd-viewer', 'usd-assets', 'usd-physics', 'materialx-openchess', 'validation'];
+const curatedIds = ['usd-viewer', 'webgpu-viewer', 'usd-assets', 'usd-physics', 'materialx-openchess', 'validation'];
 const overrides = {
   'materialx-openchess': { title: 'OpenChessSet', subtitle: 'Explore the USD Working Group chess scene. Notice: approximately 26 MB of data will be loaded.' },
   'usd-physics': { title: 'USD Physics + MuJoCo', subtitle: 'Convert a Menagerie robot to USD and simulate its joints with MuJoCo.' }

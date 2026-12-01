@@ -152,6 +152,34 @@ export function compileGraph(document, { output, library = {}, material = false,
     return result;
     } finally { portDepth--; }
   }
+  // Surface graphs often contain inactive lobes driven by literal interface
+  // weights. Fold only scalar arithmetic with known values and units.
+  function constantWeight(p, scope, env, depth = 0) {
+    if (!p || depth >= 32) return undefined;
+    const read = value => constantWeight(value, scope, env, depth + 1);
+    if (p.interfacename) {
+      const binding = env[p.interfacename];
+      return binding ? constantWeight(binding.port, binding.scope, binding.env, depth + 1) : undefined;
+    }
+    if (p.nodegraph || p.defaultgeomprop || p.unit) return undefined;
+    if (!p.nodename) {
+      return p.type === 'float' && p.value !== '' && Number.isFinite(Number(p.value)) ? Number(p.value) : undefined;
+    }
+    const node = map(scope).get(p.nodename);
+    if (!node || node.type !== 'float' || p.output && p.output !== 'out') return undefined;
+    const inputs = node.inputs || {};
+    if (node.category === 'constant') return read(inputs.value);
+    if (node.category === 'dot') return read(inputs.in);
+    const first = read(inputs.in1), second = read(inputs.in2);
+    if (node.category === 'multiply' && (first === 0 || second === 0)) return 0;
+    if (first === undefined || second === undefined) return undefined;
+    switch (node.category) {
+      case 'multiply': return Math.fround(first * second);
+      case 'add': return Math.fround(first + second);
+      case 'subtract': return Math.fround(first - second);
+      default: return undefined;
+    }
+  }
   function evaluate(name, out, scope, env) {
     const n = map(scope).get(name);
     if (!n) fail('NODE', name, 'unknown node');
@@ -295,12 +323,14 @@ export function compileGraph(document, { output, library = {}, material = false,
           normal = ins.normal ? x('normal', undefined, 'vector3') : null;
           if(ins.retroreflective && ![false,'false'].includes(ins.retroreflective.value))fail('UNSUPPORTED',key,'retroreflection is not implemented');
           tangent = ins.tangent ? x('tangent', undefined, 'vector3') : null;
-          if (n.category === 'oren_nayar_diffuse_bsdf' && ins.energy_compensation && ![false, 'false'].includes(ins.energy_compensation.value)) fail('UNSUPPORTED', key, 'energy-compensated Oren-Nayar is not implemented');
           const filmThicknessInput=ins.thinfilm_thickness||ins.thin_film_thickness;
           const filmIORInput=ins.thinfilm_IOR||ins.thinfilm_ior||ins.thin_film_IOR||ins.thin_film_ior;
           if(ins.distribution && ins.distribution.value!=='ggx')fail('UNSUPPORTED',key,'only GGX microfacets are implemented');
           if(n.category==='oren_nayar_diffuse_bsdf') {
-            code=`nativeDiffuse(${x('color',[.18,.18,.18],'color3')},${x('weight',1,'float')},${x('roughness',0,'float')})`;
+            const diffuse = `nativeDiffuse(${x('color',[.18,.18,.18],'color3')},${x('weight',1,'float')},${x('roughness',0,'float')})`;
+            code = ins.energy_compensation
+              ? `withDiffuseEnergyCompensation(${diffuse}, ${x('energy_compensation', false, 'boolean')})`
+              : diffuse;
           } else if (n.category === 'burley_diffuse_bsdf') {
             code=`nativeBurley(${x('color',[.18,.18,.18],'color3')},${x('weight',1,'float')},${x('roughness',0,'float')})`;
           } else if(n.category==='conductor_bsdf') {
@@ -712,6 +742,14 @@ export function compileGraph(document, { output, library = {}, material = false,
         case 'atan2': code = `atan2(${same('iny')},${same('inx')})`; break;
         case 'clamp': { const fallback=v=>widths[type]===1?v:Array(widths[type]).fill(v); code=`clamp(${same('in')},${scalarOrSame('low',fallback(0))},${scalarOrSame('high',fallback(1))})`; break; }
         case 'mix': {
+          const weight = document.foldStaticBranches && ['BSDF', 'VDF'].includes(type)
+            ? constantWeight(ins.mix, scope, env)
+            : undefined;
+          if (weight === 0 || weight === 1) {
+            const selected = input(weight === 0 ? 'bg' : 'fg', undefined, type);
+            ({code, closureCount, hasInterior, interiorCategories, normal, tangent} = selected);
+            break;
+          }
           if(type==='BSDF'){const a=input('bg',undefined,'BSDF'),b=input('fg',undefined,'BSDF');if(a.hasInterior&&b.hasInterior)fail('SEMANTICS',key,'BSDF mix cannot combine two interior-bearing closures');code=`${a.hasInterior||b.hasInterior?'closureMixPreservingInterior':'closureMix'}(${a.code},${b.code},clamp(${x('mix',0,'float')},0.0,1.0))`;closureCount=(a.closureCount||0)+(b.closureCount||0);hasInterior=a.hasInterior||b.hasInterior;interiorCategories=a.hasInterior?a.interiorCategories:b.interiorCategories;}
           else if(type==='VDF') {const a=input('bg',undefined,'VDF'),b=input('fg',undefined,'VDF'),w=`clamp(${x('mix',0,'float')},0.0,1.0)`;code=`mediumBlend(${a.code},${b.code},1.0-${w},${w})`;}
           else code = `mix(${same('bg')},${same('fg')},${x('mix',0,'float')})`; break;
@@ -1481,6 +1519,11 @@ fn withSpecularColor(lobe:Lobe,color:vec3f)->Lobe {var m=lobe;m.schlickColor90=m
 fn withSpecularColorMode(lobe:Lobe,color:vec3f,enabled:bool)->Lobe {var m=lobe;m.specularColor=max(vec3f(0),color);m.specularColorEnabled=select(0u,1u,enabled);return m;}
 fn withSpecularColorTint(lobe:Lobe,color:vec3f)->Lobe {var m=lobe;let f0=mix(vec3f(pow((m.ior-1.0)/(m.ior+1.0),2.0)),m.base,m.metal);m.specularColor=clamp(f0*max(vec3f(0),color),vec3f(0),vec3f(1));m.specularColorEnabled=1u;return m;}
 fn nativeDiffuse(color:vec3f,weight:f32,rough:f32)->Lobe {var m=makeMaterial(color,0,rough,1.5,0,vec3f(0),0,0,vec3f(1),0u,0.0,1.5);m.kind=3u;m.weight=weight;return m;}
+fn withDiffuseEnergyCompensation(m:Lobe, enabled:bool)->Lobe {
+  var result=m;
+  result.scatterMode=select(0u,1u,enabled);
+  return result;
+}
 fn nativeBurley(color:vec3f,weight:f32,rough:f32)->Lobe {var m=makeMaterial(color,0,rough,1.5,0,vec3f(0),0,0,vec3f(1),0u,0.0,1.5);m.kind=9u;m.weight=weight;return m;}
 fn nativeSubsurface(color:vec3f,weight:f32,radius:vec3f,anisotropy:f32)->Lobe {var m=makeMaterial(color,0,1.0,1.3,0,vec3f(0),0,0,vec3f(1),0u,0.0,1.5);m.kind=6u;m.weight=weight;m.anisotropy=clamp(anisotropy,-.9,.9);m.subsurfaceRadius=max(vec3f(.02),radius);m.alpha=vec2f(max(.02,max(m.subsurfaceRadius.x,max(m.subsurfaceRadius.y,m.subsurfaceRadius.z))),max(.02,m.subsurfaceRadius.x));return m;}
 fn nativeTranslucent(color:vec3f,weight:f32)->Lobe {var m=makeMaterial(color,0,1.0,1.0,1,vec3f(0),0,0,vec3f(1),1u,0.0,1.5);m.kind=7u;m.weight=weight;return m;}

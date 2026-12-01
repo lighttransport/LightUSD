@@ -296,7 +296,7 @@ export async function flattenOverHttp({ renderer, rootBytes, filename, resolver,
       else throw new Error(`Unexpected core flatten status: ${step.status}`);
     }
     const referencedAssets = Array.from(result.assetPaths || []);
-    if(!packageAssets)return {rootBytes:new Uint8Array(result.data),stats:result,
+    if(!packageAssets)return {rootBytes:new Uint8Array(result.data),stats:result, seedAssets:prepared.seedAssets,
       fetchedAssets:0,packagedAssets:0,referencedAssets:referencedAssets.length};
     // The packaged output is written by a second flatten step. Keep its prim
     // metadata from the first step, but release the unused first crate buffer

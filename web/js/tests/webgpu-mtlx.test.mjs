@@ -289,7 +289,7 @@ test('USD rect lights preserve world-space area, radiance and negative-Z orienta
   assert.equal(r.provenance.rectLights[0].worldArea,36);
   assert.deepEqual(r.provenance.rectLights[0].radiance,[2/3,1/3,1/6]);
   assert.equal(r.lighting.areaLights.length,1);assert.deepEqual(r.lighting.areaLights[0].position,[1,2,3]);
-  assert.match(shaderSource(syntheticScene('default').materials,{},r.lighting),/authoredAreaDirect/);
+  assert.match(shaderSource(syntheticScene('default').materials,{},r.lighting),/const analyticLights = array/);
   assert.equal(r.normals[2],-1);assert.equal(r.positions[2],3);assert.equal(scene.positions.length,0);
   assert.equal(r.materials[0].twoSidedEmission,false);
   assert.throws(()=>appendRectLights(scene,[{...light,textureFile:'light.exr'}]),/Unsupported/);
@@ -338,7 +338,7 @@ test('authored point lights become bounded emissive geometry', () => {
   assert.equal(r.positions.length,18);assert.equal(r.indices.length,24);assert.equal(r.materialIds.length,8);
   assert.deepEqual(r.provenance.pointLights[0].position,[1,2,3]);
   assert.deepEqual(r.lighting.pointLights[0].position,[1,2,3]);
-  assert.match(shaderSource(syntheticScene('default').materials,{},r.lighting),/authoredPointDirect/);
+  assert.match(shaderSource(syntheticScene('default').materials,{},r.lighting),/const analyticLights = array/);
   assert.equal(r.materials[0].twoSidedEmission,true);
   assert.throws(()=>appendRectLights(scene,[{type:'point',position:[0,0,0],radius:0}]),/radius must be positive/);
   const transformed=appendRectLights(scene,[{type:'sphere',transform:[1,0,0,0,0,1,0,0,0,0,1,0,-2,4,6,1],radius:.25}]);
@@ -365,7 +365,7 @@ test('authored cylinder lights preserve transformed side emission', () => {
   assert.equal(r.positions.length,24*2*3);assert.equal(r.indices.length,24*6);assert.equal(r.materialIds.length,48);
   assert.equal(r.provenance.cylinderLights.length,1);assert.equal(r.lighting.areaLights[0].shape,'cylinder');
   assert.ok(Math.abs(r.provenance.cylinderLights[0].worldArea-2*Math.PI*1*2*2.5)<0.5);
-  assert.match(shaderSource(syntheticScene('default').materials,{},r.lighting),/authoredAreaDirect/);
+  assert.match(shaderSource(syntheticScene('default').materials,{},r.lighting),/const analyticLights = array/);
   assert.equal(r.materials[0].twoSidedEmission,false);
   assert.throws(()=>appendRectLights(scene,[{type:'cylinder',radius:0,length:1}]),/Invalid cylinder/);
 });
@@ -375,7 +375,7 @@ test('shaped sphere lights preserve spot cone emission', () => {
   assert.equal(r.positions.length,18);assert.equal(r.indices.length,24);assert.equal(r.provenance.pointLights[0].type,'spot');
   assert.deepEqual(r.provenance.pointLights[0].coneDirection,[0,0,-1]);
   assert.equal(r.materials[0].nodes[0].category,'conical_edf');
-  assert.match(shaderSource(syntheticScene('default').materials,{},r.lighting),/coneWeight/);
+  assert.match(shaderSource(syntheticScene('default').materials,{},r.lighting),/smoothstep\(light.outer,light.inner/);
   assert.throws(()=>appendRectLights(scene,[{type:'spot',angle:0,transform:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}]),/Invalid spot light cone/);
 });
 test('geometry lights duplicate bounded target mesh emission', () => {
@@ -383,7 +383,7 @@ test('geometry lights duplicate bounded target mesh emission', () => {
   const result=appendRectLights(scene,[{type:'Geometry',absPath:'/Light',properties:{geometryTargetPath:'/Target',materialSyncMode:'materialGlowTintsLight'},intensity:4,exposure:1,color:[1,.5,.25],normalize:true}]);
   assert.equal(result.positions.length,18); assert.equal(result.indices.length,6); assert.equal(result.materialIds.length,2);
   assert.equal(result.lighting.areaLights[0].shape,'geometry'); assert.equal(result.provenance.geometryLights[0].targetPath,'/Target');
-  assert.match(shaderSource(result.materials,{},result.lighting),/authoredAreaDirect/);
+  assert.match(shaderSource(result.materials,{},result.lighting),/const analyticLights = array/);
   assert.throws(()=>appendRectLights(scene,[{type:'geometry',geometryTargetPath:'/Missing'}]),/bounded mesh target binding/);
 });
 test('resource fetch enforces streaming budgets and HTTP errors',async()=>{
@@ -523,7 +523,7 @@ test('native closures compile and unsupported uniform inputs are diagnosed',()=>
   const oren={nodes:[{name:'o',category:'oren_nayar_diffuse_bsdf',type:'BSDF',inputs:{roughness:{type:'float',value:.4}}}]};
   assert.match(compileGraph(oren,{material:true}).body,/nativeDiffuse/);
   oren.nodes[0].inputs.energy_compensation={type:'boolean',value:true};
-  assert.throws(()=>compileGraph(oren,{material:true}),/energy-compensated Oren-Nayar/);
+  assert.match(compileGraph(oren,{material:true}).body,/withDiffuseEnergyCompensation\(nativeDiffuse\(.*true\)/);
   const dielectricTangent={nodes:[{name:'d',category:'dielectric_bsdf',type:'BSDF',inputs:{tangent:{type:'vector3',value:[1,0,0]}}}]};
   assert.doesNotThrow(()=>compileGraph(dielectricTangent,{material:true}));
   const hairTangent={nodes:[{name:'h',category:'chiang_hair_bsdf',type:'BSDF',inputs:{tangent:{type:'vector3',value:[1,0,0]}}}]};

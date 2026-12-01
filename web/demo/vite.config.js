@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import path from 'path'
 import { copyLocalWasmProducts, localWasmProductsBuildId } from '../build-utils.mjs'
 import { compression } from 'vite-plugin-compression2'
@@ -64,6 +64,7 @@ export default defineConfig(async ({ command }) => {
             { find: 'lightusd', replacement: lightusdRoot },
             { find: 'fzstd', replacement: path.resolve(__dirname, 'node_modules/fzstd') },
             { find: 'urdf-loader', replacement: path.resolve(__dirname, 'node_modules/urdf-loader') },
+            { find: 'three/addons', replacement: path.resolve(__dirname, 'node_modules/three/examples/jsm') },
             { find: 'three', replacement: path.resolve(__dirname, 'node_modules/three') },
             { find: 'lightusd-js', replacement: path.resolve(__dirname, '../js') },
         ],
@@ -76,6 +77,7 @@ export default defineConfig(async ({ command }) => {
             validation: path.resolve(__dirname, 'validation.html'),
             usd_assets: path.resolve(__dirname, 'usd-assets.html'),
             usd_viewer: path.resolve(__dirname, 'usd-viewer.html'),
+            webgpu_viewer: path.resolve(__dirname, 'webgpu-viewer.html'),
             openchess: path.resolve(__dirname, 'openchess.html'),
             menagerie: path.resolve(__dirname, 'menagerie.html'),
           } : {
@@ -102,6 +104,7 @@ export default defineConfig(async ({ command }) => {
             streaming_viz: path.resolve(__dirname, 'streaming-viz.html'),
             viewer_toolkit: path.resolve(__dirname, 'viewer-toolkit.html'),
             usd_viewer: path.resolve(__dirname, 'usd-viewer.html'),
+            webgpu_viewer: path.resolve(__dirname, 'webgpu-viewer.html'),
             openchess: path.resolve(__dirname, 'openchess.html'),
             menagerie: path.resolve(__dirname, 'menagerie.html'),
             animation_blending: path.resolve(__dirname, 'animation-blending.html'),
@@ -115,11 +118,27 @@ export default defineConfig(async ({ command }) => {
         cssMinify: true,
     },
     optimizeDeps: {
-        exclude: ['lightusd', '@lighttransport/mujoco-wasm'],
+        exclude: ['lightusd', '@lighttransport/mujoco-wasm', '@meimu/mutracer', '@meimu/mutracer/materialx'],
     },
     // Use only gzip here. Vite will emit the WASM referenced by the npm package.
     plugins: [
       assetDevServer(assetRoot),
+      {
+        name: 'mutracer-notices',
+        generateBundle() {
+          const root = path.resolve(__dirname, 'node_modules/@meimu/mutracer');
+          const files = ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'oidn/weights/LICENSE.txt',
+            ...readdirSync(path.join(root, 'LICENSES')).map(name => `LICENSES/${name}`)];
+          for (const name of files) this.emitFile({
+            type: 'asset', fileName: `licenses/mutracer/${name}`,
+            source: readFileSync(path.join(root, name)),
+          });
+          this.emitFile({
+            type: 'asset', fileName: 'licenses/oidn-webgpu/LICENSE',
+            source: readFileSync(path.resolve(__dirname, 'node_modules/oidn-webgpu/LICENSE')),
+          });
+        },
+      },
       compression({algorithms: ['gzip']}),
       copyLocalWasmProducts(lightusdRoot),
     ],

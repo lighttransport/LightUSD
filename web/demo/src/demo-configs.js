@@ -232,6 +232,14 @@ export const DEMOS = [
     href: './usd-viewer.html'
   },
   {
+    id: 'webgpu-viewer',
+    title: 'WebGPU USD Viewer',
+    subtitle: 'Open a USD stage, edit MaterialX inputs, and switch between raster and two progressive path tracers.',
+    defaultAsset: '',
+    image: './assets/previews/usd-viewer.svg',
+    href: './webgpu-viewer.html'
+  },
+  {
     id: 'animation-blending',
     title: 'Animation Blending',
     subtitle: 'Crossfade and blend between USD skeletal animation clips with per-clip weights, timeline scrub, and smooth transitions.',

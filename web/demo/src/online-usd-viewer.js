@@ -78,8 +78,9 @@ export class FileAssetResolver {
 }
 
 export class HttpAssetResolver {
-  constructor(baseUrl, budget, onStatus = () => {}, onProgress = () => {}, { githubRawDependencies = false, signal = null } = {}) {
+  constructor(baseUrl, budget, onStatus = () => {}, onProgress = () => {}, { githubRawDependencies = false, preferRawGithub = false, signal = null } = {}) {
     this.githubRawDependencies = githubRawDependencies;
+    this.preferRawGithub = preferRawGithub;
     this.githubRootRequested = false;
     this.signal = signal;
     this.baseUrl = baseUrl;
@@ -115,7 +116,8 @@ export class HttpAssetResolver {
     for (const key of aliases(assetPath)) if (this.cache.has(key)) return [assetPath, this.cache.get(key), this.urlCache.get(key)];
     const url = this.rewrite(assetPath, parentAssetPath);
     const github = githubContentsRequest(url);
-    const rawDependency = this.githubRawDependencies && this.githubRootRequested && url.startsWith('https://raw.githubusercontent.com/');
+    const rawDependency = (this.preferRawGithub || (this.githubRawDependencies && this.githubRootRequested))
+      && url.startsWith('https://raw.githubusercontent.com/');
     if (github) this.githubRootRequested = true;
     const useApi = github && !rawDependency;
     const requestUrl = useApi ? github.url : url;

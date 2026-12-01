@@ -1,0 +1,31 @@
+:root { color-scheme: dark; font: 100% system-ui, sans-serif; background: #14171b; color: #e9edf1; }
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 18rem; }
+header, .status { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .75rem 1.25rem; }
+header { border-bottom: 1px solid #363f48; flex-wrap: wrap; }
+a { color: #9cd6ff; text-underline-offset: .2em; }
+h1, h2 { margin: 0; font-size: 1.125rem; font-weight: 600; }
+h2 { margin-bottom: .75rem; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 22rem); min-height: calc(100dvh - 4rem); }
+.stage { display: grid; grid-template-rows: minmax(16rem, 1fr) auto; background: #101216; min-width: 0; }
+#viewport { position: relative; touch-action: none; overflow: hidden; }
+canvas { position: absolute; width: 100%; height: 100%; object-fit: contain; }
+.status { min-height: 3.5rem; background: #191e25; color: #c2ccd6; font-size: .875rem; }
+aside { padding: 1rem; background: #20262e; border-left: 1px solid #363f48; height: calc(100dvh - 4rem); overflow: auto; }
+aside section { padding: 0 0 1rem; margin-bottom: 1rem; border-bottom: 1px solid #414b55; }
+aside label { display: grid; gap: .35rem; margin-bottom: .6rem; overflow-wrap: anywhere; font-size: .875rem; }
+header label { display: flex; align-items: center; gap: .5rem; }
+input, select, button { font: inherit; min-width: 0; max-width: 100%; accent-color: #9cd6ff; }
+input:not([type="file"], [type="range"], [type="checkbox"]), select, button { padding: .4rem .6rem; border: 1px solid #526171; border-radius: .25rem; background: #12161b; color: inherit; }
+button { cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+#url-form { margin-bottom: 1rem; }
+#parameters { max-height: 45vh; overflow: auto; }
+#error { color: #ffc3ad; overflow-wrap: anywhere; }
+#diagnostics { font-size: .875rem; overflow-wrap: anywhere; margin-bottom: 1rem; }
+:focus-visible { outline: 2px solid #9cd6ff; outline-offset: 2px; }
+@media (max-width: 48rem) {
+  main { display: block; }
+  .stage { height: 65dvh; }
+  aside { height: auto; border-left: 0; }
+}

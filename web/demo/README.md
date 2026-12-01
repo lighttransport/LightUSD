@@ -379,3 +379,46 @@ keys include source/build inputs, the pinned MuJoCo revision, the Emscripten
 version, and the runner platform. Missing LightUSD products force a rebuild.
 The build still runs Vite for every deployment. GitHub may evict caches or
 restrict access by ref, so a cache is an optimization rather than a dependency.
+
+### WebGPU USD Viewer
+
+Run `npm ci` and `npm run dev` in `web/demo`, then open
+`webgpu-viewer.html` on localhost. The viewer starts with the USD-WG
+[StandardShaderBall](https://github.com/usd-wg/assets/tree/main/full_assets/StandardShaderBall)
+and its OpenPBR plastic look. Use the scene and material selectors to try
+the gold, glass, and bubblegum looks and edit their inputs. Open a single
+USD file, select sidecar files or a folder, or provide an HTTP(S) asset URL.
+The default scene and the MaterialX 1.39.5 library are fetched at pinned
+revisions. The demo uses the existing local asset server when configured.
+
+Raster and LightRT use the repository's WGSL MaterialX evaluator. LightRT
+builds its triangle hierarchy in WASM and runs traversal and progressive
+shading on WebGPU. Opaque looks use its fast path preview, while media and
+transmissive looks request the split transport pipeline. MuTracer uses the
+pinned `@meimu/mutracer` 0.4.0 package and translates supported graphs into
+MuTracer materials. Both paths currently cover a bounded, tested MaterialX
+subset; this demo does not claim complete 1.39.5 node or closure parity across
+the renderers. Scene diagnostics report unresolved graphs and textures.
+Displacement uses the shared geometry bake. Standalone volume graphs, UDIM
+textures, and arbitrary closure graphs still need support in the MuTracer
+adapter. Raster uses approximate direct lighting and refraction. The physical
+LightRT path for transmissive looks is experimental; the opaque StandardShaderBall
+preview is the hardware-validated LightRT path.
+The page requires WebGPU and a secure context.
+
+Run the browser smoke test from the repository root with a production
+demo serving `webgpu-viewer.html` on loopback. Set `CHROME_PATH` to use
+the installed Chrome and `LIGHTUSD_WEBGPU_URL` to the served URL.
+
+```sh
+XCTEST_GPU=1 scripts/xctest.sh node web/js/tests/webgpu-viewer-chrome.mjs --hardware
+```
+
+The test captures GPU pixels from all three modes and checks that material
+edits change the image. Set `LIGHTUSD_USD_WG_REPO` and
+`LIGHTUSD_MATERIALX_REPO` to local Git checkouts to serve the pinned fixtures
+through the harness. For Windows Chrome, use the
+[loopback SSH procedure](../docs/remote-browser-profiling.md) and set
+`LIGHTUSD_CHROME_CDP` to the forwarded DevTools URL. Blender 5.3 Cycles
+references use the [full asset capture scripts](../../tools/render_compare/README.md).
+Set `LIGHTUSD_CYCLES_DEVICE=CPU` for CPU reference rendering.

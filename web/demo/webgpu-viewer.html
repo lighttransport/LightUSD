@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="View USD scenes with WebGPU raster and progressive path tracing.">
+  <link rel="icon" href="./favicon.svg">
+  <title>WebGPU USD Viewer · LightUSD</title>
+  <link rel="stylesheet" href="./src/webgpu-viewer/viewer.css">
+</head>
+<body>
+  <header>
+    <a href="./index.html">LightUSD Demos</a>
+    <h1>WebGPU USD Viewer</h1>
+    <label>Renderer <select id="backend">
+      <option value="raster">Raster</option>
+      <option value="mutracer">MuTracer</option>
+      <option value="lightrt">LightRT</option>
+    </select></label>
+  </header>
+  <main>
+    <section class="stage" aria-label="3D viewport">
+      <div id="viewport" tabindex="0" aria-label="Orbit by dragging and zoom with the mouse wheel"></div>
+      <div class="status">
+        <span id="status" role="status">Starting WebGPU…</span>
+        <button id="reset-camera" type="button">Reset camera</button>
+      </div>
+    </section>
+    <aside>
+      <section>
+        <h2>Scene</h2>
+        <label>StandardShaderBall <select id="look">
+          <option value="plastic">Plastic</option><option value="gold">Gold</option>
+          <option value="glass">Glass</option><option value="bubblegum">Bubblegum</option>
+        </select></label>
+        <form id="url-form">
+          <label>USD URL <input id="url" type="url" placeholder="https://…"></label>
+          <button type="submit">Load URL</button>
+        </form>
+        <label>Open USD files <input id="files" type="file" multiple></label>
+        <label>Open USD folder <input id="folder" type="file" webkitdirectory multiple></label>
+      </section>
+      <section>
+        <h2>Display</h2>
+        <label>Exposure (EV) <input id="exposure" type="range" min="-8" max="8" step="0.1" value="0"></label>
+      </section>
+      <section>
+        <h2>Material</h2>
+        <label>Material binding <select id="material" disabled></select></label>
+        <form id="parameters"></form>
+        <button id="reset-material" type="button" disabled>Reset material</button>
+      </section>
+      <details id="diagnostics" hidden><summary>Scene diagnostics</summary><ul></ul></details>
+      <p id="error" role="alert" hidden></p>
+    </aside>
+  </main>
+  <script type="module" src="./src/entries/webgpu-viewer.js"></script>
+</body>
+</html>

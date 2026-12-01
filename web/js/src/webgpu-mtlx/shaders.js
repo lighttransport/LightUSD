@@ -2,7 +2,7 @@
 import { compileGraph, contextWGSL, literal } from './graph.js';
 import { packImages, imageWGSL, imageWGSLCompact } from './textures.js';
 import { transportWGSL } from './transport.js';
-import { pathStateWGSL } from './path-state.js';
+import { pathStateWGSL, splitPathStateWGSL } from './path-state.js';
 import { pathStateCompactWGSL } from './path-state-compact.js';
 import { spectrumWGSL } from './spectrum.js';
 import { volumeWGSL } from './volume.js';
@@ -79,16 +79,20 @@ export function shaderSource(materials, resources = {}, lighting = {}, textureOp
     : environmentImage ? `imageSample(${environmentImage.offset}u,vec2u(${environmentImage.width}u,${environmentImage.height}u),${environmentImage.levels}u,uv,0.0,vec2u(2u,1u),true,vec4f(0.0))` : '';
   const directionalFns = directionalLights.map((light,i)=>`case ${i}u:{return normalize(${literal('vector3',light.direction)});}`).join('');
   const directionalRadianceFns = directionalLights.map((light,i)=>`case ${i}u:{return ${literal('color3',light.radiance)};}`).join('');
-  const authoredPointDirect = pointLights.map(light => {
-    const position=literal('vector3',light.position), radiance=literal('color3',light.radiance.map(v=>v*light.worldArea*.5));
-    const cone=light.coneDirection ? `let coneCos=dot(${literal('vector3',light.coneDirection)},-wi);let coneWeight=smoothstep(${Number(light.coneOuterCos)},${Number(light.coneInnerCos)},coneCos);` : 'let coneWeight=1.0;';
-    return `{let to=${position}-p;let d2=max(1e-8,dot(to,to));let dist=sqrt(d2);let wi=to/dist;${cone}if(dot(n,wi)>0.0&&coneWeight>0.0&&intersect(p+n*max(1e-4,length(p)*1e-5),wi).id==0xffffffffu){let f=bsdf(m,n,wo,wi);value+=f.xyz*max(0.0,dot(n,wi))*${radiance}*coneWeight/d2;}}`;
-  }).join('');
-  const authoredAreaDirect = areaLights.map(light => {
-    const position=literal('vector3',light.position), normal=literal('vector3',light.normal), radiance=literal('color3',light.radiance.map(v=>v*light.worldArea));
-    const facing=light.twoSided?'1.0':'max(0.0,dot('+normal+',-wi))';
-    return `{let to=${position}-p;let d2=max(1e-8,dot(to,to));let dist=sqrt(d2);let wi=to/dist;let lightCos=${facing};if(dot(n,wi)>0.0&&lightCos>0.0&&intersect(p+n*max(1e-4,length(p)*1e-5),wi).id==0xffffffffu){let f=bsdf(m,n,wo,wi);value+=f.xyz*max(0.0,dot(n,wi))*${radiance}*lightCos/d2;}}`;
-  }).join('');
+  const analyticLights = [
+    ...pointLights.map(light => ({...light, point: true})),
+    ...areaLights.map(light => ({...light, point: false})),
+  ];
+  const analyticLightRows = analyticLights.map(light => {
+    const position = literal('vector3', light.position);
+    const direction = literal('vector3', light.coneDirection || light.normal || [0, 0, 0]);
+    const radiance = literal('color3', light.radiance.map(value => value * light.worldArea * (light.point ? 0.5 : 1)));
+    const kind = light.coneDirection ? 1 : light.point || light.twoSided ? 0 : 2;
+    const inner = literal('float', light.coneInnerCos ?? 0);
+    const outer = literal('float', light.coneOuterCos ?? 0);
+    const material = Number.isInteger(light.materialId) ? light.materialId : 0xffffffff;
+    return `AnalyticLight(${position}, ${direction}, ${radiance}, ${kind}u, ${inner}, ${outer}, ${material}u)`;
+  });
   return /* wgsl */`
 ${contextWGSL}
 ${spectrumWGSL(materials, resources)}
@@ -112,7 +116,7 @@ const PI = 3.141592653589793;
 ${transportWGSL}
 ${closureTransportWGSL}
 ${volumeWGSL}
-${includePhysical ? (physicalKernel === 'compact' ? pathStateCompactWGSL : pathStateWGSL) : ''}
+${includePhysical ? (physicalKernel === 'compact' ? pathStateCompactWGSL : textureOptions.splitPhysical ? splitPathStateWGSL : pathStateWGSL) : ''}
 fn hash(v0: u32) -> u32 { var v = v0; v = (v ^ (v >> 16u)) * 0x7feb352du; v = (v ^ (v >> 15u)) * 0x846ca68bu; return v ^ (v >> 16u); }
 fn random(state: ptr<function,u32>) -> f32 { *state = hash(*state + 0x9e3779b9u); return min(0.9999999403953552,(f32(*state >> 8u) + 0.5) / 16777216.0); }
 fn intersect(o: vec3f, d: vec3f) -> Hit {
@@ -204,8 +208,46 @@ fn bsdf(m: Lobe, n: vec3f, wo: vec3f, wi: vec3f) -> vec4f {
   let prob = mix(0.25,0.9,m.metal); let pdf = prob*D*nh/(4.0*vh)+(1.0-prob)*nl/PI;
   return vec4f(spec+diff,pdf);
 }
-fn authoredPointDirect(m:Lobe,n:vec3f,wo:vec3f,p:vec3f)->vec3f {var value=vec3f(0);${authoredPointDirect}return value;}
-fn authoredAreaDirect(m:Lobe,n:vec3f,wo:vec3f,p:vec3f)->vec3f {var value=vec3f(0);${authoredAreaDirect}return value;}
+fn lightVisible(p:vec3f,n:vec3f,wi:vec3f,distance:f32,emitter:u32)->bool {
+  let eps=max(1e-4,length(p)*1e-5);
+  let hit=intersect(p+n*eps,wi);
+  if(hit.id==0xffffffffu || hit.t>=distance-2.0*eps){return true;}
+  return u32(triangles[hit.id].a.uv.z)==emitter;
+}
+fn rasterLobe(surface:Material)->Lobe {
+  var m=primaryLobe(surface);
+  var diffuse=vec3f(0);
+  for(var i=0u;i<surface.bsdf.count;i++){
+    let lobe=surface.bsdf.lobes[i];
+    if(lobe.kind==3u || lobe.kind==6u || lobe.kind==9u){
+      diffuse+=surface.bsdf.scales[i]*lobe.weight*lobe.base;
+    }
+  }
+  if(any(diffuse>vec3f(0))){m.base=diffuse;}
+  return m;
+}
+struct AnalyticLight {
+  position: vec3f, direction: vec3f, radiance: vec3f, kind: u32,
+  inner: f32, outer: f32, material: u32,
+}
+${analyticLights.length ? `const analyticLights = array(${analyticLightRows.join(',')});` : ''}
+fn authoredDirect(material:Lobe,n:vec3f,wo:vec3f,p:vec3f)->vec3f {
+  var value=vec3f(0);
+  ${analyticLights.length ? `for(var i=0u;i<${analyticLights.length}u;i++){
+    let light=analyticLights[i];
+    let to=light.position-p;
+    let d2=max(1e-8,dot(to,to));
+    let distance=sqrt(d2);
+    let wi=to/distance;
+    var weight=1.0;
+    if(light.kind==1u){weight=smoothstep(light.outer,light.inner,dot(light.direction,-wi));}
+    if(light.kind==2u){weight=max(0.0,dot(light.direction,-wi));}
+    if(weight>0.0 && dot(n,wi)>0.0 && lightVisible(p,n,wi,distance,light.material)){
+      value+=bsdf(material,n,wo,wi).xyz*max(0.0,dot(n,wi))*light.radiance*(weight/d2);
+    }
+  }` : ''}
+  return value;
+}
 fn sampleDirection(m: Lobe, n: vec3f, wo: vec3f, rng: ptr<function,u32>) -> vec3f {
   if (random(rng) >= mix(0.25,0.9,m.metal)) { return cosine(n,rng); }
   let a = max(0.001,m.roughness*m.roughness); let u = random(rng); let phi = 2.0*PI*random(rng);
@@ -218,13 +260,13 @@ fn preview(o0: vec3f, d0: vec3f, rng: ptr<function,u32>, realtime: bool) -> vec3
     let h = intersect(o,d);
     if (h.id == 0xffffffffu) { radiance += beta*environment(d); break; }
     var ctx = context(h,o,d,0.0); if (dot(ctx.normal,d)>0.0) { ctx.normal = -ctx.normal; }
-    let surface = getSurface(u32(triangles[h.id].a.uv.z),ctx); let opacity=clamp(surface.opacity,0.0,1.0); if(opacity<=0.001){if(realtime){break;}o=ctx.position+d*max(1e-4,length(ctx.position)*1e-5);continue;} if(!realtime && opacity<1.0 && random(rng)>opacity){o=ctx.position+d*max(1e-4,length(ctx.position)*1e-5);continue;} let contributionOpacity=select(1.0,opacity,realtime); let geometricNormal=ctx.normal; ctx.normal=safeNormal(surface.normal,geometricNormal); if(dot(ctx.normal,geometricNormal)<0.0){ctx.normal=-ctx.normal;} if(dot(ctx.normal,d)>0.0){ctx.normal=-ctx.normal;} let m = primaryLobe(surface);
+    let surface = getSurface(u32(triangles[h.id].a.uv.z),ctx); let opacity=clamp(surface.opacity,0.0,1.0); if(opacity<=0.001){if(realtime){break;}o=ctx.position+d*max(1e-4,length(ctx.position)*1e-5);continue;} if(!realtime && opacity<1.0 && random(rng)>opacity){o=ctx.position+d*max(1e-4,length(ctx.position)*1e-5);continue;} let contributionOpacity=select(1.0,opacity,realtime); let geometricNormal=ctx.normal; ctx.normal=safeNormal(surface.normal,geometricNormal); if(dot(ctx.normal,geometricNormal)<0.0){ctx.normal=-ctx.normal;} if(dot(ctx.normal,d)>0.0){ctx.normal=-ctx.normal;} let m = ${textureOptions.splitPhysical ? 'rasterLobe' : 'primaryLobe'}(surface);
     let eps = max(1e-4,length(ctx.position)*1e-5);
     let emittingTriangle=triangles[h.id];let emittingNormal=normalize(cross(emittingTriangle.b.p.xyz-emittingTriangle.a.p.xyz,emittingTriangle.c.p.xyz-emittingTriangle.a.p.xyz));
     radiance += beta*m.emission*m.emissionWeight*emissionFactor(surface,-d)*emissionSidedness(u32(triangles[h.id].a.uv.z),emittingNormal,d)*contributionOpacity;
     var direct=vec3f(0);
     for(var directionalIndex=0u;directionalIndex<directionalCount();directionalIndex++){let light=directionalDirectionAt(directionalIndex);if(intersect(ctx.position+ctx.normal*eps,light).id==0xffffffffu){direct+=bsdf(m,ctx.normal,-d,light).xyz*max(0.0,dot(ctx.normal,light))*directionalRadianceAt(directionalIndex)*contributionOpacity;}}
-    if (realtime) { direct += (authoredPointDirect(m,ctx.normal,-d,ctx.position)+authoredAreaDirect(m,ctx.normal,-d,ctx.position))*contributionOpacity; }
+    if (realtime) { direct += authoredDirect(m,ctx.normal,-d,ctx.position)*contributionOpacity; }
     radiance += beta*direct;
     if (realtime) { radiance += beta*(m.base*(1.0-m.metal)*0.22+fresnel(max(0.0,dot(ctx.normal,-d)),mix(vec3f(0.04),m.base,m.metal))*environment(reflect(d,ctx.normal)))*contributionOpacity; break; }
     let wi = sampleDirection(m,ctx.normal,-d,rng); let f = bsdf(m,ctx.normal,-d,wi);
@@ -259,13 +301,12 @@ ${physicalOnly ? '' : `struct RasterVertex { @builtin(position) clip: vec4f, @lo
   let derivatives=mxSurfaceDerivatives(geomN,dpdx(v.position),dpdy(v.position),dpdx(v.uv),dpdy(v.uv));
   let hasT=length(v.tangent.xyz)>1e-5;let t=safeNormal(v.tangent.xyz-geomN*dot(geomN,v.tangent.xyz),frame[0]);let handed=select(1.0,select(-1.0,1.0,v.tangent.w>=0.0),hasT);let bt=select(frame[1],normalize(cross(geomN,t))*handed,hasT);
   var ctx = ShadingContext(v.position,geomN,select(frame[0],t,hasT),bt,v.uv,cfg.animation.x,cfg.animation.y,dpdx(v.uv),dpdy(v.uv),derivatives[0],derivatives[1],normalize(cfg.origin.xyz-v.position),v.color,v.geomprop,v.geomprop1,v.geomprop2,v.geomprop3,v.geomprop4,v.geomprop5,v.geomprop6,v.geomprop7);
-  let surface=getSurface(v.material,ctx); if(surface.opacity<=0.001){discard;} var n=safeNormal(surface.normal,geomN); if(dot(n,geomN)<0.0){n=-n;} ctx.normal=n; let m = primaryLobe(surface); let wo = normalize(cfg.origin.xyz-v.position);
+  let surface=getSurface(v.material,ctx); if(surface.opacity<=0.001){discard;} var n=safeNormal(surface.normal,geomN); if(dot(n,geomN)<0.0){n=-n;} ctx.normal=n; let m = rasterLobe(surface); let wo = normalize(cfg.origin.xyz-v.position);
   var color = m.emission*m.emissionWeight*emissionFactor(surface,wo)*emissionSidedness(v.material,geomN,-wo)+m.base*(1.0-m.metal)*0.22+fresnel(max(0.0,dot(n,wo)),mix(vec3f(0.04),m.base,m.metal))*environment(reflect(-wo,n));
   let transmission=clamp((1.0-m.metal)*m.transmission,0.0,1.0);
   let refracted=refract(-wo,n,1.0/max(1.0001,m.ior));
   color=mix(color,m.transmissionColor*environment(refracted),transmission)*clamp(surface.opacity,0.0,1.0);
-  color += authoredPointDirect(m,n,wo,v.position)*clamp(surface.opacity,0.0,1.0);
-  color += authoredAreaDirect(m,n,wo,v.position)*clamp(surface.opacity,0.0,1.0);
+  color += authoredDirect(m,n,wo,v.position)*clamp(surface.opacity,0.0,1.0);
   for(var directionalIndex=0u;directionalIndex<directionalCount();directionalIndex++){let light=directionalDirectionAt(directionalIndex);if(intersect(v.position+geomN*max(1e-4,length(v.position)*1e-5),light).id==0xffffffffu){color+=bsdf(m,n,wo,light).xyz*max(0.0,dot(n,light))*directionalRadianceAt(directionalIndex)*clamp(surface.opacity,0.0,1.0);}}
   let linear = max(vec3f(0),color*exp2(cfg.display.x)); let mapped=linear/(1.0+linear);
   return vec4f(select(12.92*mapped,1.055*pow(mapped,vec3f(1.0/2.4))-0.055,mapped>vec3f(0.0031308)),1);
