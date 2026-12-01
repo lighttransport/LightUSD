@@ -703,13 +703,19 @@ void ValidateMjcPhysics(const PrimSpec &ps,
       ps, "mjc:sideSites:indices", "mjc:sideSites",
       "physics.extension.mjc.array", prim_location, result);
 
+  // An MjcActuator's transmission target may be a joint, tendon, site or body
+  // (mjcPhysics schema.usda: "Actuator transmission target"), so only its
+  // existence is checked; other owners keep the joint-only requirement.
   ValidatePhysicsRelationship(ps, "mjc:target",
                               "physics.extension.mjc.relationship",
                               prim_location, prim_types,
-                              {"PhysicsJoint", "PhysicsRevoluteJoint",
-                               "PhysicsPrismaticJoint",
-                               "PhysicsSphericalJoint", "PhysicsFixedJoint",
-                               "PhysicsDistanceJoint"},
+                              ps.type_name() == "MjcActuator"
+                                  ? std::set<std::string>{}
+                                  : std::set<std::string>{
+                                        "PhysicsJoint", "PhysicsRevoluteJoint",
+                                        "PhysicsPrismaticJoint",
+                                        "PhysicsSphericalJoint", "PhysicsFixedJoint",
+                                        "PhysicsDistanceJoint"},
                               result);
   for (const char *prop_name :
        {"mjc:refSite", "mjc:sliderSite", "mjc:path", "mjc:sideSites"}) {

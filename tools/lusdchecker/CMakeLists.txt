@@ -53,6 +53,16 @@ if(LIGHTUSD_BUILD_TESTS)
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule physics.joint.bodyTarget -- $<TARGET_FILE:lusdchecker> --groups physics
             ${PROJECT_SOURCE_DIR}/tests/usda/validation/invalid/physics-joint-target-over-only.usda)
 
+  add_test(NAME lusdchecker_physics_mjc_tendon_sidesites
+    COMMAND lusdchecker --groups physics
+            ${PROJECT_SOURCE_DIR}/tests/usda/validation/valid/physics-mjc-tendon-sidesites.usda)
+  set_tests_properties(lusdchecker_physics_mjc_tendon_sidesites PROPERTIES
+    PASS_REGULAR_EXPRESSION "Result: PASSED - no issues found")
+
+  add_test(NAME lusdchecker_physics_mjc_sidesites_bad
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule physics.extension.mjc.array -- $<TARGET_FILE:lusdchecker> --groups physics
+            ${PROJECT_SOURCE_DIR}/tests/usda/validation/invalid/physics-mjc-sidesites-bad.usda)
+
   add_test(NAME lusdchecker_json
     COMMAND lusdchecker --json --groups core
             ${PROJECT_SOURCE_DIR}/tests/usda/cube.usda)

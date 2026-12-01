@@ -468,6 +468,32 @@ void ValidateIntArrayLengthMatchesRelationship(
                array_prop + " must cover every path target");
     return;
   }
+  if (array_prop == "mjc:sideSites:indices") {
+    // Parallel to the tendon route (mjcPhysics schema.usda): entry i names the
+    // side site, as a position in the unique mjc:sideSites table, used by route
+    // element i, or -1 for none. The route is mjc:path:indices when authored
+    // (the path relationship is a unique table), else the path targets.
+    std::vector<int32_t> route;
+    size_t route_size = 0;
+    if (HasProperty(ps, "mjc:path:indices") && GetIntArrayProperty(ps, "mjc:path:indices", &route))
+      route_size = route.size();
+    else
+      GetRelationshipTargetCount(ps, "mjc:path", &route_size);
+    if (values.size() != route_size) {
+      AddError(result, rule_id, location,
+               array_prop + " has " + std::to_string(values.size()) +
+                   " elements, but the tendon route has " + std::to_string(route_size));
+      return;
+    }
+    for (int32_t index : values) {
+      if (index < -1 || (index >= 0 && static_cast<size_t>(index) >= target_count)) {
+        AddError(result, rule_id, location,
+                 array_prop + " contains an out-of-range side-site index");
+        return;
+      }
+    }
+    return;
+  }
   if (values.size() != target_count) {
     AddError(result, rule_id, location,
              array_prop + " has " + std::to_string(values.size()) +
