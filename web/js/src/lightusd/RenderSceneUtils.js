@@ -495,7 +495,7 @@ export async function loadArchiveTexture(adapter, assetPath, role = 'data', samp
   if (udim?.tiles?.length) {
     const images = await Promise.all(udim.tiles.map(async (tile) => {
       const mimeType = browserTextureMimeType(tile.path);
-      const blob = new Blob([tile.bytes], mimeType ? { type: mimeType } : undefined);
+      const blob = tile.bytes instanceof Blob ? tile.bytes.slice(0, tile.bytes.size, mimeType) : new Blob([tile.bytes], mimeType ? { type: mimeType } : undefined);
       const blobUrl = URL.createObjectURL(blob);
       try {
         const image = await new THREE.ImageLoader().loadAsync(blobUrl);
@@ -547,7 +547,7 @@ export async function loadArchiveTexture(adapter, assetPath, role = 'data', samp
     throw new Error(`texture asset not found in archive: ${assetPath}`);
   }
   const mimeType = browserTextureMimeType(assetPath);
-  const blob = new Blob([bytes], mimeType ? { type: mimeType } : undefined);
+  const blob = bytes instanceof Blob ? bytes.slice(0, bytes.size, mimeType) : new Blob([bytes], mimeType ? { type: mimeType } : undefined);
   const blobUrl = URL.createObjectURL(blob);
   try {
     const texture = await new THREE.TextureLoader().loadAsync(blobUrl);
@@ -1142,7 +1142,8 @@ export function buildThreeNode(adapter, {
     const g = new THREE.Group();
     g.name = node.primName || node.displayName || 'node';
     g.userData['primMeta.absPath'] = node.absPath || '';
-    if (Array.isArray(node.localMatrix) && node.localMatrix.length === 16) {
+    if ((Array.isArray(node.localMatrix) || ArrayBuffer.isView(node.localMatrix)) &&
+        node.localMatrix.length === 16) {
       applyUsdRowMajorMatrix(g, node.localMatrix);
     }
     if (node.visible === false) g.visible = false;

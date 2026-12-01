@@ -432,16 +432,20 @@ export function applyUSDSceneSkinningPipeline(options = {}) {
         const previousMaterial = newSkinnedMesh.material;
         if (applyExtendedSkinningIfNeeded(newSkinnedMesh, { wasmBoneTexture })) {
           const replacementMaterial = newSkinnedMesh.material;
-          if (textureLoadingManager?.rebindMaterial) {
+          if (textureLoadingManager?.cloneMaterialBindings || textureLoadingManager?.rebindMaterial) {
             const previousMaterials = Array.isArray(previousMaterial)
               ? previousMaterial : [previousMaterial];
             const replacementMaterials = Array.isArray(replacementMaterial)
               ? replacementMaterial : [replacementMaterial];
             previousMaterials.forEach((item, index) => {
-              textureLoadingManager.rebindMaterial(
-                item,
-                replacementMaterials[index] || replacementMaterials[0]
-              );
+              const replacement = replacementMaterials[index] || replacementMaterials[0];
+              // A material can be shared by several meshes, including meshes
+              // still using the original material or another skinning clone.
+              if (textureLoadingManager.cloneMaterialBindings) {
+                textureLoadingManager.cloneMaterialBindings(item, replacement);
+              } else {
+                textureLoadingManager.rebindMaterial(item, replacement);
+              }
             });
           }
           logger.log('  Extended skinning material applied');

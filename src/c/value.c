@@ -628,8 +628,11 @@ int lu_value_materialize(lu_value* v) {
     lu_value_destroy(&decoded);
     return 0;
   }
-  publish(v, &decoded);
-  lu_storage_note_materialization();
+  {
+    const size_t bytes = lu_value_heap_bytes(&decoded);
+    publish(v, &decoded);
+    lu_storage_note_decoded_array(bytes);
+  }
   return 1;
 }
 

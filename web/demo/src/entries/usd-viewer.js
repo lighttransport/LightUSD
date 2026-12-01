@@ -14,7 +14,7 @@ import { buildNodeIndexMap } from 'lightusd/USDAnimationConverter.js';
 import { getUSDSceneMetadata } from 'lightusd/USDSceneMetadata.js';
 import {
   AssetBudget, FileAssetResolver, HttpAssetResolver, chooseRootFile, composeLayer,
-  formatBytes, MAX_ASSET_BYTES
+  formatBytes, viewerAssetLimit
 } from '../online-usd-viewer.js';
 import { applyUSDMaterialFeatures } from '../usd-material-features.js';
 import { sourceUrl } from '../usd-assets-source.js';
@@ -75,12 +75,12 @@ root.innerHTML = `
   <main class="demo-main"><section class="viewport-wrap"><div id="viewport" class="viewport"></div><div id="drop-zone" class="drop-hint">Drop USD, USDZ, or a folder here</div><div id="status" class="status">Choose a USD file, folder, or URL below.</div><div id="fetch-progress" role="status" aria-live="polite" style="display:none;position:absolute;left:18px;right:18px;bottom:18px;padding:8px 10px;background:rgba(10,12,18,.86);border:1px solid rgba(148,163,184,.25);border-radius:6px"><div id="fetch-progress-label" style="font-size:.76rem;color:#cbd5e1;margin-bottom:5px">Fetching asset…</div><div style="height:5px;background:#263244;border-radius:4px;overflow:hidden"><div id="fetch-progress-fill" role="progressbar" aria-label="Loading progress" style="height:100%;width:0;background:#38bdf8;transition:width .12s ease"></div></div></div>
     <div id="timeline" class="timeline-bar" hidden><button id="play-btn">Play</button><label>Clip <select id="clip-select"></select></label><label>Speed <select id="speed-select"><option>0.25</option><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select>×</label><input id="scrub" type="range" min="0" max="1" step="0.001" value="0"><span class="muted">F current · A all</span></div>
   </section><aside class="info-panel" style="overflow:auto"><h2>Source</h2><select id="sample-select" style="width:100%">${REMOTE_SAMPLES.map(([label, url]) => `<option value="${url}">${label}</option>`).join('')}</select><input id="url-input" placeholder="https://…/scene.usd" style="width:100%;box-sizing:border-box;margin-top:8px"><button id="url-btn" style="margin-top:8px">Load URL</button><p id="source-note" class="muted">GitHub-hosted assets use the GitHub Contents API. Other hosts still need CORS; 403/429 responses are shown here.</p>
-    <h2>Shading</h2><p class="muted">Authored material networks are selected automatically.</p><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">Environment<select id="environment-select" style="width:100%;margin-top:4px"><option value="goegap">Goegap HDRI (default)</option><option value="sunsky">Synthetic Sun / Sky</option><option value="furnace">White Furnace</option></select></label><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">Rotation <span id="environment-rotation-value">0°</span><input id="environment-rotation" type="range" min="-180" max="180" step="1" value="0" style="width:100%"></label><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">Lighting intensity <span id="environment-intensity-value">1.00</span><input id="environment-intensity" type="range" min="0" max="4" step="0.05" value="1" style="width:100%"></label><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">Background intensity <span id="background-intensity-value">1.00</span><input id="background-intensity" type="range" min="0" max="2" step="0.05" value="1" style="width:100%"></label><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">Background blur <span id="background-blur-value">0.00</span><input id="background-blur" type="range" min="0" max="1" step="0.01" value="0" style="width:100%"></label><label style="display:flex;align-items:center;gap:7px;margin-top:8px;font-size:.8rem;color:#cbd5e1"><input id="background-visible" type="checkbox" checked> Show background</label><label style="display:flex;align-items:center;gap:7px;margin-top:6px;font-size:.8rem;color:#cbd5e1"><input id="ground-visible" type="checkbox"> Show ground plane</label><label style="display:flex;align-items:center;gap:7px;margin-top:6px;font-size:.8rem;color:#cbd5e1"><input id="environment-shadow" type="checkbox" checked> Soft contact shadow</label><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">AOV<select id="aov-select" style="width:100%;margin-top:4px"><option value="beauty">Beauty</option><option value="baseColor">Base Color</option><option value="normal">Normal</option><option value="roughness">Roughness</option><option value="metalness">Metalness</option><option value="occlusion">Ambient Occlusion</option><option value="emission">Emission</option><option value="opacity">Opacity</option></select></label><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">Display transform<select id="tone-map-select" style="width:100%;margin-top:4px"><option value="aces2">ACES 2.0 (approx)</option><option value="aces1">ACES 1.x Filmic</option><option value="srgb">sRGB</option><option value="raw">RAW (linear)</option></select></label><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">Exposure <span id="exposure-value">0.0 EV</span><input id="exposure" type="range" min="-4" max="4" step="0.1" value="0" style="width:100%"></label>
+    <h2>Shading</h2><p class="muted">Authored material networks are selected automatically.</p><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">Environment<select id="environment-select" style="width:100%;margin-top:4px"><option value="goegap">Goegap HDRI (default)</option><option value="sunsky">Synthetic Sun / Sky</option><option value="furnace">White Furnace</option></select></label><label id="dome-environment-control" hidden style="align-items:center;gap:7px;margin-top:8px;font-size:.8rem;color:#cbd5e1"><input id="use-dome-environment" type="checkbox" checked> Use USD DomeLight environment</label><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">Rotation <span id="environment-rotation-value">0°</span><input id="environment-rotation" type="range" min="-180" max="180" step="1" value="0" style="width:100%"></label><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">Lighting intensity <span id="environment-intensity-value">1.00</span><input id="environment-intensity" type="range" min="0" max="4" step="0.05" value="1" style="width:100%"></label><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">Background intensity <span id="background-intensity-value">1.00</span><input id="background-intensity" type="range" min="0" max="2" step="0.05" value="1" style="width:100%"></label><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">Background blur <span id="background-blur-value">0.00</span><input id="background-blur" type="range" min="0" max="1" step="0.01" value="0" style="width:100%"></label><label style="display:flex;align-items:center;gap:7px;margin-top:8px;font-size:.8rem;color:#cbd5e1"><input id="background-visible" type="checkbox" checked> Show background</label><label style="display:flex;align-items:center;gap:7px;margin-top:6px;font-size:.8rem;color:#cbd5e1"><input id="ground-visible" type="checkbox"> Show ground plane</label><label style="display:flex;align-items:center;gap:7px;margin-top:6px;font-size:.8rem;color:#cbd5e1"><input id="environment-shadow" type="checkbox" checked> Soft contact shadow</label><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">AOV<select id="aov-select" style="width:100%;margin-top:4px"><option value="beauty">Beauty</option><option value="baseColor">Base Color</option><option value="normal">Normal</option><option value="roughness">Roughness</option><option value="metalness">Metalness</option><option value="occlusion">Ambient Occlusion</option><option value="emission">Emission</option><option value="opacity">Opacity</option></select></label><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">Display transform<select id="tone-map-select" style="width:100%;margin-top:4px"><option value="aces2">ACES 2.0 (approx)</option><option value="aces1">ACES 1.x Filmic</option><option value="srgb">sRGB</option><option value="raw">RAW (linear)</option></select></label><label style="display:block;margin-top:8px;font-size:.8rem;color:#cbd5e1">Exposure <span id="exposure-value">0.0 EV</span><input id="exposure" type="range" min="-4" max="4" step="0.1" value="0" style="width:100%"></label>
     <h2>Scene</h2><dl><dt>Source</dt><dd id="stat-source">—</dd><dt>Budget</dt><dd id="stat-budget">—</dd><dt>Meshes</dt><dd id="stat-meshes">—</dd><dt>Materials</dt><dd id="stat-materials">—</dd><dt>Textures</dt><dd id="stat-textures">—</dd><dt>Animations</dt><dd id="stat-anims">—</dd><dt>Playback FPS</dt><dd id="stat-fps">—</dd><dt>Composition</dt><dd id="stat-compose">—</dd></dl>
     <details id="scene-panel"><summary>Scene tree</summary><p class="muted">Select a prim in the tree or click it in the viewport.</p><input id="scene-filter" type="search" placeholder="Filter prim paths" aria-label="Filter prim paths" style="width:100%"><div id="scene-tree" style="max-height:22rem;overflow:auto"></div><div id="prim-details" class="muted">No prim selected.</div><pre id="material-details" class="muted" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre><button id="frame-selection" type="button">Frame selected</button><button id="toggle-prim" type="button">Hide selected</button><button id="clear-selection" type="button">Clear selection</button><p><label><input type="checkbox" data-purpose="default" checked> Default</label> <label><input type="checkbox" data-purpose="render" checked> Render</label> <label><input type="checkbox" data-purpose="proxy" checked> Proxy</label> <label><input type="checkbox" data-purpose="guide"> Guide</label></p><label>Authored camera <select id="authored-camera"><option value="">Free camera</option></select></label><p class="muted">Selecting a camera copies its current view.</p></details>
     <details id="variant-panel"><summary>Variants</summary><p class="muted">Find choices in the composed scene. Choices in unselected branches appear after selecting their parent.</p><button id="discover-variants" type="button">Find variants</button><div id="variant-options"></div></details><details id="diagnostics-panel"><summary>Load diagnostics</summary><p id="load-warnings" class="muted" style="white-space:pre-wrap;overflow-wrap:anywhere">No scene loaded.</p></details>
-    <details id="performance-panel"><summary>Performance</summary><p id="load-timings" class="muted">Load a scene to see timings.</p><p id="conversion-timings" class="muted"></p><p id="build-timings" class="muted"></p><p id="frame-timings" class="muted">CPU frame timings appear during interaction or playback.</p><p class="muted">Render submission is CPU time; GPU execution may continue afterward.</p><label>Pixel ratio <select id="pixel-ratio"><option value="auto">Auto (up to 2)</option><option value="0.5">0.5</option><option value="1">1</option><option value="1.5">1.5</option><option value="2">2</option></select></label><label> Shadow quality <select id="shadow-quality"><option value="0">Off</option><option value="512">Low</option><option value="1024">Medium</option><option value="2048" selected>High</option></select></label><label style="display:block">Texture decode concurrency (next load) <select id="texture-concurrency"><option value="0">Auto</option><option value="1">1</option><option value="2">2</option><option value="4">4</option></select></label><label style="display:block"><input id="multi-draw" type="checkbox"> Multi-draw batching (next load)</label><label style="display:block"><input id="batch-culling" type="checkbox" checked> Cull objects inside batches (next load)</label><label style="display:block"><input id="worker-load" type="checkbox"> Load in worker (experimental)</label></details>
-  </aside></main><input id="file-input" type="file" accept=".usd,.usda,.usdc,.usdz" hidden><input id="folder-input" type="file" webkitdirectory directory multiple hidden>
+    <details id="performance-panel"><summary>Performance</summary><p id="load-timings" class="muted">Load a scene to see timings.</p><p id="conversion-timings" class="muted"></p><p id="build-timings" class="muted"></p><p id="frame-timings" class="muted">CPU frame timings appear during interaction or playback.</p><p class="muted">Render submission is CPU time; GPU execution may continue afterward.</p><label>Pixel ratio <select id="pixel-ratio"><option value="auto">Auto (up to 2)</option><option value="0.5">0.5</option><option value="1">1</option><option value="1.5">1.5</option><option value="2">2</option></select></label><label> Shadow quality <select id="shadow-quality"><option value="0">Off</option><option value="512">Low</option><option value="1024">Medium</option><option value="2048" selected>High</option></select></label><label style="display:block">Texture decode concurrency (next load) <select id="texture-concurrency"><option value="0">Auto</option><option value="1">1</option><option value="2">2</option><option value="4">4</option></select></label><label style="display:block"><input id="material-dedup" type="checkbox" checked> Deduplicate materials (next load)</label><label style="display:block"><input id="multi-draw" type="checkbox"> Multi-draw batching (next load)</label><label style="display:block"><input id="batch-culling" type="checkbox" checked> Cull objects inside batches (next load)</label><label style="display:block">Local USDZ loading (next load) <select id="usdz-memory"><option value="auto">Auto</option><option value="range">Read file ranges</option><option value="buffered">Read full file</option></select></label><label style="display:block"><input id="worker-load" type="checkbox"> Load in worker (experimental)</label></details>
+  </aside></main><dialog id="load-error-dialog" aria-labelledby="load-error-title"><h2 id="load-error-title">USD input limit exceeded</h2><p id="load-error-message"></p><form method="dialog"><button>Close</button></form></dialog><input id="file-input" type="file" accept=".usd,.usda,.usdc,.usdz" hidden><input id="folder-input" type="file" webkitdirectory directory multiple hidden>
 </div>`;
 
 const $ = (id) => document.getElementById(id);
@@ -129,7 +129,7 @@ $('shadow-quality').onchange = event => {
   key.shadow.needsUpdate = true; invalidateRender();
 };
 
-const state = { loader: null, record: null, resolver: null, budget: null, sourceName: '', environmentPreset: 'goegap', environmentRotation: 0, environmentIntensity: 1, backgroundIntensity: 1, backgroundBlur: 0, backgroundVisible: true, groundVisible: false, environmentShadow: true, aov: 'beauty', toneMap: 'aces2', exposureEV: 0, generation: 0, mixer: null, actions: [], clips: [], clipTransformController: null, shadowClipDirty: [], preparingAnimation: false, playing: false, duration: 0, animationFPS: 24, playbackSpeed: 1, textureManager: null, domeEnvironment: null, activeEnvironment: null, animationBounds: null, framingBounds: null, loadProgressInterval: 0 };
+const state = { loader: null, record: null, resolver: null, budget: null, sourceName: '', environmentPreset: 'goegap', environmentRotation: 0, environmentIntensity: 1, backgroundIntensity: 1, backgroundBlur: 0, backgroundVisible: true, groundVisible: false, environmentShadow: true, aov: 'beauty', toneMap: 'aces2', exposureEV: 0, generation: 0, mixer: null, actions: [], clips: [], clipTransformController: null, shadowClipDirty: [], preparingAnimation: false, playing: false, duration: 0, animationFPS: 24, playbackSpeed: 1, textureManager: null, domeEnvironment: null, useDomeEnvironment: true, activeEnvironment: null, animationBounds: null, framingBounds: null, loadProgressInterval: 0 };
 const frameDiagnostics = createFrameDiagnostics();
 let loadTimings = null;
 let activeLoad = null;
@@ -144,10 +144,9 @@ async function reloadSource(stage = 'Reloading scene') {
   const source = sourceContext;
   if (!source) { status('Load a scene first.'); return; }
   const token = ++state.generation; activeLoad?.abort(); activeLoad = new AbortController();
-  state.textureManager?.abort?.(); source.resolver.signal = activeLoad.signal;
   loadTimings = {start:performance.now(), download:0}; beginProgress(stage);
-  try { await queueLoad(source.bytes, source.filename, source.resolver, source.budget, source.label, token); }
-  catch (error) { if (token === state.generation) { status(`Failed: ${error.message}`); endProgress(); } }
+  try { await retireScene({preserveSource:true}); if (token === state.generation) { source.resolver.signal = activeLoad.signal; await queueLoad(source.bytes, source.filename, source.resolver, source.budget, source.label, token); } }
+  catch (error) { if (token === state.generation) { reportLoadError(error); } }
 }
 let sceneIndex = createSceneIndex(null), selectedIdentity = null;
 let purposeFilter = null;
@@ -321,6 +320,7 @@ function renderProgress() {
   label.textContent = `${stage}${detail ? `: ${detail}` : ''}${amount}${percent === null ? '' : ` · ${Math.round(percent)}%`} · ${elapsed}s`;
 }
 function beginProgress(stage) {
+  if ($('load-error-dialog').open) $('load-error-dialog').close();
   endProgress();
   $('timeline').hidden = true;
   lastProfileStage = '';
@@ -343,6 +343,14 @@ function endProgress() {
   progressState = null;
   renderProgress();
   $('timeline').hidden = !state.clips.length;
+}
+function reportLoadError(error) {
+  status(`Failed: ${error.message}`);
+  if (error?.code === 'ASSET_BUDGET_EXCEEDED') {
+    $('load-error-message').textContent = error.message;
+    if (!$('load-error-dialog').open) $('load-error-dialog').showModal();
+  }
+  endProgress();
 }
 function fetchProgress(info) {
   if (!info) return;
@@ -379,18 +387,43 @@ function clearWorld() {
   installSceneIndex(null);
 }
 function disposeRecord(record) {
-  if (!record || record.disposing) return;
-  record.disposing = true;
+  if (!record) return Promise.resolve();
+  if (record.disposing) return record.disposing;
   const finish = () => record.layer?.delete?.();
-  if (record.building) record.building.then(result => result?.textureReady, () => null).then(finish, finish);
-  else if (record.textureReady) record.textureReady.then(finish, finish);
-  else finish();
+  if (record.building) record.disposing = record.building.then(result => result?.textureReady, () => null).then(finish, finish);
+  else if (record.textureReady) record.disposing = record.textureReady.then(finish, finish);
+  else { finish(); record.disposing = Promise.resolve(); }
+  return record.disposing;
+}
+let retiredScene = Promise.resolve();
+function retireScene({preserveSource = false} = {}) {
+  const record = state.record, resolver = state.resolver, pending = loadQueue;
+  clearWorld();
+  releaseDomeEnvironment();
+  state.record = null; state.resolver = null; state.budget = null; state.sourceName = '';
+  if (!preserveSource) { sourceContext = null; $('variant-options').replaceChildren(); }
+  const released = disposeRecord(record);
+  retiredScene = Promise.allSettled([retiredScene, pending, released]).then(() => {
+    if (!preserveSource) resolver?.clearCache?.();
+  });
+  return retiredScene;
+}
+function releaseDomeEnvironment() {
+  const dome = state.domeEnvironment;
+  state.domeEnvironment = null;
+  $('dome-environment-control').hidden = true;
+  if (!dome) return;
+  if (state.activeEnvironment === dome) activateEnvironment(null);
+  dome.sourceTexture?.dispose?.();
+  dome.texture?.dispose?.();
+  void selectEnvironment(state.environmentPreset);
 }
 function resetViewer() {
   state.generation++;
   activeLoad?.abort(); activeLoad = null;
   sourceContext = null; $('variant-options').replaceChildren();
   clearWorld();
+  releaseDomeEnvironment();
   disposeRecord(state.record);
   state.resolver?.clearCache?.();
   state.record = null; state.resolver = null; state.budget = null; state.sourceName = '';
@@ -575,7 +608,7 @@ async function selectEnvironment(key) {
   state.environmentPreset = key;
   try {
     const environment = await loadEnvironmentPreset(key);
-    if (!state.domeEnvironment && state.environmentPreset === key) activateEnvironment(environment);
+    if ((!state.domeEnvironment || !state.useDomeEnvironment) && state.environmentPreset === key) activateEnvironment(environment);
   } catch (error) {
     console.warn(`Environment '${key}' unavailable:`, error);
   }
@@ -584,6 +617,7 @@ async function applyDomeEnvironment(layer, token = state.generation) {
   state.domeEnvironment?.sourceTexture?.dispose?.();
   state.domeEnvironment?.texture?.dispose?.();
   state.domeEnvironment = null;
+  $('dome-environment-control').hidden = true;
   if (!layer?.numLights || layer.numLights() === 0) {
     await selectEnvironment(state.environmentPreset);
     return;
@@ -596,8 +630,13 @@ async function applyDomeEnvironment(layer, token = state.generation) {
       return;
     }
     state.domeEnvironment = dome;
-    activateEnvironment({ ...dome, intensity: dome.intensity || 1 });
-    status(`Using DomeLight environment${dome.name ? `: ${dome.name}` : ''}…`);
+    $('dome-environment-control').hidden = false;
+    if (state.useDomeEnvironment) {
+      activateEnvironment(dome);
+      status(`Using DomeLight environment${dome.name ? `: ${dome.name}` : ''}…`);
+    } else {
+      await selectEnvironment(state.environmentPreset);
+    }
   } catch (error) {
     console.warn('DomeLight environment skipped:', error);
     await selectEnvironment(state.environmentPreset);
@@ -721,7 +760,7 @@ async function buildScene(layer, openChess = false, resolver = null, token = sta
   try {
     const skin = extractSkinnedMeshData(layer, { logger: sceneLogger, verbose: false }); const skel = buildSkeletonDataFromUSD(layer, { logger: sceneLogger, hasSkinnedMeshData: skin.hasSkinnedMeshData });
     const nodeIndexMap = built.nodeIndexMap || buildNodeIndexMap(rootNode);
-    applyUSDSceneSkinningPipeline({ threeNode: rootNode, characterGroup: world, helperScene: scene, skeletonDataArray: skel.skeletonDataArray, allSkinnedMeshUSDData: skin.allSkinnedMeshUSDData, skinnedMeshDataByName: skin.skinnedMeshDataByName, usdScene: layer, showMesh: true, logger: sceneLogger });
+    applyUSDSceneSkinningPipeline({ threeNode: rootNode, characterGroup: world, helperScene: scene, skeletonDataArray: skel.skeletonDataArray, allSkinnedMeshUSDData: skin.allSkinnedMeshUSDData, skinnedMeshDataByName: skin.skinnedMeshDataByName, usdScene: layer, showMesh: true, textureLoadingManager: built.textureManager, logger: sceneLogger });
     const anim = extractUSDSceneAnimations(layer, { boneMaps: skel.boneMaps, nodeIndexMap, timeCodesPerSecond: metadata.timeCodesPerSecond, logger: sceneLogger }); state.clips = [...anim.usdAnimations, ...anim.usdNodeAnimations];
   } catch (error) { console.warn('Animation extraction skipped:', error); }
   if (state.clips.length) {
@@ -788,7 +827,7 @@ async function loadBytes(bytes, filename, resolver, budget, label, token) {
         assetBatch = null;
         setProgress(info.assetPath ? 'Downloading' : 'Converting', info.assetPath || info.message || filename, info);
       }
-    }, renderOptions: {materialDedup:false, cacheMaterials:true, dedupGeometry:false, batchNodes:!openChess, scopeMeshCopies:true} };
+    }, renderOptions: {materialDedup:$('material-dedup').checked, cacheMaterials:true, dedupGeometry:false, batchNodes:!openChess, scopeMeshCopies:true} };
     const record = $('worker-load').checked ? await composeInWorker(options) : await composeLayer(options);
     if (token !== state.generation) { disposeRecord(record); resolver.clearCache?.(); return; }
     if (sourceContext) { sourceContext.sourceLayers = record.sourceLayers; sourceContext.variants = record.variants; }
@@ -816,35 +855,40 @@ async function loadBytes(bytes, filename, resolver, budget, label, token) {
 async function loadFile(file, files = [file]) {
   const token = ++state.generation;
   activeLoad?.abort(); activeLoad = new AbortController();
-  state.textureManager?.abort?.();
   loadTimings = {start:performance.now()};
   beginProgress('Reading file');
   const progress = info => { if (token === state.generation) setProgress('Reading file', info.assetPath || '', info); };
   try {
-    const budget = new AssetBudget(MAX_ASSET_BYTES);
+    await retireScene();
+    if (token !== state.generation) return;
+    const budget = new AssetBudget(viewerAssetLimit(location.hostname));
     if (files.length > 1) for (const item of files) budget.claim(item.webkitRelativePath || item.name, item.size);
     const rootFile = files.length > 1 ? chooseRootFile(files) : file;
     if (files.length === 1) budget.claim(rootFile.name, rootFile.size);
     progress({assetPath:rootFile.name, loaded:0, total:rootFile.size});
     await new Promise(resolve => requestAnimationFrame(resolve));
-    const bytes = new Uint8Array(await rootFile.arrayBuffer());
+    const memoryMode = $('usdz-memory').value;
+    const ranged = files.length === 1 && /\.usdz$/i.test(rootFile.name) &&
+      (memoryMode === 'range' || (memoryMode === 'auto' && rootFile.size >= 64 * 1024 * 1024));
+    const bytes = ranged ? rootFile : new Uint8Array(await rootFile.arrayBuffer());
     if (token === state.generation) loadTimings.download = performance.now() - loadTimings.start;
-    progress({assetPath:rootFile.name, loaded:bytes.byteLength, total:bytes.byteLength});
+    progress({assetPath:rootFile.name, loaded:ranged ? 0 : bytes.byteLength, total:rootFile.size});
     const resolver = new FileAssetResolver(files, budget, progress);
     resolver.signal = activeLoad.signal;
     if (token === state.generation) { sourceContext = {bytes, filename:rootFile.name, resolver, budget, label:rootFile.webkitRelativePath || rootFile.name, variantOverrides:{}}; $('variant-options').replaceChildren(); }
     await queueLoad(bytes, rootFile.name, resolver, budget, rootFile.webkitRelativePath || rootFile.name, token);
-  } catch (error) { if (token === state.generation) { console.error(error); status(`Failed: ${error.message}`); endProgress(); } }
+  } catch (error) { if (token === state.generation) { console.error(error); reportLoadError(error); } }
 }
 async function loadURL(url) {
   const token = ++state.generation;
   activeLoad?.abort(); activeLoad = new AbortController();
-  state.textureManager?.abort?.();
   loadTimings = {start:performance.now()};
   beginProgress('Downloading');
   const progress = info => { if (token === state.generation) fetchProgress(info); };
   try {
-    const budget = new AssetBudget(MAX_ASSET_BYTES);
+    await retireScene();
+    if (token !== state.generation) return;
+    const budget = new AssetBudget(viewerAssetLimit(location.hostname));
     const clean = new URL(url, document.baseURI);
     const resolver = new HttpAssetResolver(new URL('.', clean).href, budget,
       message => { if (token === state.generation) status(message); }, progress, {githubRawDependencies:true, signal:activeLoad.signal});
@@ -852,7 +896,7 @@ async function loadURL(url) {
     if (token === state.generation) loadTimings.download = performance.now() - loadTimings.start;
     if (token === state.generation) { sourceContext = {bytes, filename:clean.pathname.split('/').pop() || 'scene.usd', resolver, budget, label:clean.href, variantOverrides:{}}; $('variant-options').replaceChildren(); }
     await queueLoad(bytes, clean.pathname.split('/').pop() || 'scene.usd', resolver, budget, clean.href, token);
-  } catch (error) { if (token === state.generation) { console.error(error); status(`Failed: ${error.message}`); endProgress(); } }
+  } catch (error) { if (token === state.generation) { console.error(error); reportLoadError(error); } }
 }
 $('open-btn').onclick = () => $('file-input').click(); $('folder-btn').onclick = () => $('folder-input').click(); $('reload-btn').onclick = () => reloadSource(); $('clear-btn').onclick = resetViewer; $('fit-btn').onclick = () => fitScene('current');
 function downloadBlob(blob, filename) {
@@ -873,7 +917,7 @@ $('save-image').onclick = () => {
 $('save-view').onclick = () => {
   const settings = {source:state.sourceName, camera:{position:camera.position.toArray(), quaternion:camera.quaternion.toArray(),
     target:controls.target.toArray(), fov:camera.fov, near:camera.near, far:camera.far},
-    environment:{preset:state.environmentPreset, rotation:state.environmentRotation, intensity:state.environmentIntensity,
+    environment:{preset:state.environmentPreset, useDome:state.useDomeEnvironment && !!state.domeEnvironment, rotation:state.environmentRotation, intensity:state.environmentIntensity,
       backgroundIntensity:state.backgroundIntensity, backgroundBlur:state.backgroundBlur, backgroundVisible:state.backgroundVisible,
       groundVisible:state.groundVisible, contactShadow:state.environmentShadow},
     display:{aov:state.aov, toneMap:state.toneMap, exposureEV:state.exposureEV,
@@ -883,6 +927,11 @@ $('save-view').onclick = () => {
   downloadBlob(new Blob([JSON.stringify(settings, null, 2)], {type:'application/json'}), 'lightusd-view.json');
 };
 $('sample-select').onchange = (event) => { $('url-input').value = event.target.value; }; $('url-btn').onclick = () => { if ($('url-input').value.trim()) loadURL($('url-input').value.trim()); }; $('environment-select').onchange = (event) => selectEnvironment(event.target.value);
+$('use-dome-environment').onchange = (event) => {
+  state.useDomeEnvironment = event.target.checked;
+  if (state.useDomeEnvironment && state.domeEnvironment) activateEnvironment(state.domeEnvironment);
+  else void selectEnvironment(state.environmentPreset);
+};
 $('environment-rotation').oninput = (event) => { state.environmentRotation = Number(event.target.value); $('environment-rotation-value').textContent = `${state.environmentRotation.toFixed(0)}°`; updateEnvironmentDisplay(); };
 $('environment-intensity').oninput = (event) => { state.environmentIntensity = Number(event.target.value); $('environment-intensity-value').textContent = state.environmentIntensity.toFixed(2); updateEnvironmentDisplay(); };
 $('background-intensity').oninput = (event) => { state.backgroundIntensity = Number(event.target.value); $('background-intensity-value').textContent = state.backgroundIntensity.toFixed(2); updateEnvironmentDisplay(); };

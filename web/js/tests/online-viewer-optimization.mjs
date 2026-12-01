@@ -23,7 +23,7 @@ async function capture(asset, baseline) {
       if (!new URL(request.url()).pathname.endsWith('/src/entries/usd-viewer.js')) return request.continue();
       try {
         const response = await fetch(request.url()); let body = await response.text();
-        const options = 'materialDedup:false, cacheMaterials:true, dedupGeometry:false, batchNodes:!openChess, scopeMeshCopies:true';
+        const options = "materialDedup:$('material-dedup').checked, cacheMaterials:true, dedupGeometry:false, batchNodes:!openChess, scopeMeshCopies:true";
         const batchCall = "if (!cache.reason && $('multi-draw').checked && renderer.extensions.has('WEBGL_multi_draw')) batchViewerStaticMeshes(rootNode, {perObjectCulling:$('batch-culling').checked});";
         assert.ok(body.includes(options) && body.includes('pruneEmptyNodes: true') && body.includes('batchViewerPointInstances(rootNode);') && body.includes(batchCall), 'viewer optimization options not found');
         body = body.replace(options, 'materialDedup:false, cacheMaterials:false, dedupGeometry:false, batchNodes:false, scopeMeshCopies:false');

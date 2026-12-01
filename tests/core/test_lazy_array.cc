@@ -74,6 +74,25 @@ static std::shared_ptr<CrateDataSource> MakeBudgetSource(LazyArrayRef* ref) {
   return source;
 }
 
+static void TestSharedLazyTimeSamples() {
+  LazyArrayRef ref;
+  auto source = MakeBudgetSource(&ref);
+  const Value shared = Value::MakeLazyArray(ref);
+  const Value independent = Value::MakeLazyArray(ref);
+  PrimSpec prim("Animated", "Mesh");
+  const auto attr = GetPropNameTable().intern("points");
+  prim.add_time_sample(attr, 0.0, shared);
+  prim.add_time_sample(attr, 1.0, shared);
+  prim.add_time_sample(attr, 2.0, independent);
+  const auto* samples = prim.time_samples(attr);
+  assert(samples && samples->size() == 3);
+  assert((*samples)[0].second == (*samples)[1].second);
+  assert((*samples)[1].second != (*samples)[2].second);
+  for (const auto& entry : *samples) {
+    assert(prim.time_sample_value(entry.second)->is_lazy());
+  }
+}
+
 static void TestSharedDeferredBudget() {
   LazyArrayRef ref;
   auto source = MakeBudgetSource(&ref);
@@ -189,6 +208,7 @@ int main() {
   }
   TestLazyFloat3Range();
   TestSharedDeferredBudget();
+  TestSharedLazyTimeSamples();
   // Crate 0.4 arrays have a rank word before the count. Check the eager
   // decoder, lazy count, borrowed view and text printer against explicit bytes.
   {

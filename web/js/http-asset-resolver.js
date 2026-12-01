@@ -257,7 +257,7 @@ async function resolveCoreAsset(resolver, assetPath) {
       }
       return [result[0], bytes, result[2]];
     } catch (error) {
-      if (error?.name === 'AbortError') throw error;
+      if (error?.name === 'AbortError' || error?.code === 'ASSET_BUDGET_EXCEEDED') throw error;
       lastError = error;
     }
   }
@@ -324,7 +324,7 @@ export async function flattenOverHttp({ renderer, rootBytes, filename, resolver,
           identity = url || assetPath;
           fetchedPayload = true;
         } catch (error) {
-          if (error?.name === 'AbortError') throw error;
+          if (error?.name === 'AbortError' || error?.code === 'ASSET_BUDGET_EXCEEDED') throw error;
           onStatus?.(`Asset missing (skipped): ${assetPath}`);
           completedAssets++; reportAssets(); continue;
         }

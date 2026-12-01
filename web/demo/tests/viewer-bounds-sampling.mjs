@@ -28,4 +28,14 @@ for (const x of [0, 3, -2]) {
   assert.ok(actual.min.distanceTo(expected.min) < 1e-8 && actual.max.distanceTo(expected.max) < 1e-8);
 }
 assert.equal(fixedVertexReads, initialReads * 4, 'sampling must not reread fixed vertices');
+const fixedBoundsCache = new WeakMap();
+createViewerBoundsSampler(root, {targets:new Set(['animated']), fixedBoundsCache});
+const readsAfterFirstClip = fixedVertexReads;
+createViewerBoundsSampler(root, {targets:new Set(['animated']), fixedBoundsCache});
+assert.equal(fixedVertexReads, readsAfterFirstClip, 'unchanged fixed geometry should be reused between clips');
+fixed.position.x = -12; fixed.updateMatrix();
+const changed = createViewerBoundsSampler(root, {targets:new Set(['animated']), fixedBoundsCache})();
+assert.ok(fixedVertexReads > readsAfterFirstClip, 'a changed world transform must invalidate cached bounds');
+const expectedChanged = computeViewerBounds(root);
+assert.ok(changed.min.distanceTo(expectedChanged.min) < 1e-8 && changed.max.distanceTo(expectedChanged.max) < 1e-8);
 console.log('PASS: sampled animation bounds reuse static geometry and follow moving parents');

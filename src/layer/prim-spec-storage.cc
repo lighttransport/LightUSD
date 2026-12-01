@@ -756,16 +756,12 @@ uint32_t TimeSampleBlock::find_or_store(Value value) {
   // Compute hash
   uint64_t h = value.hash();
 
-  // Check for existing value with same hash
-  auto it = hash_to_offsets_.find(h);
-  if (it != hash_to_offsets_.end()) {
-    // Check each offset for equality (handle hash collisions)
-    for (uint32_t offset : it->second) {
-      if (values_[offset] == value) {
-        // Found duplicate - reuse existing offset
-        ++dedup_count_;
-        return offset;
-      }
+  const auto candidates = hash_to_offsets_.equal_range(h);
+  for (auto it = candidates.first; it != candidates.second; ++it) {
+    const uint32_t offset = it->second;
+    if (values_[offset] == value) {
+      ++dedup_count_;
+      return offset;
     }
   }
 
@@ -774,7 +770,7 @@ uint32_t TimeSampleBlock::find_or_store(Value value) {
   values_.push_back(std::move(value));
 
   // Add to hash table
-  hash_to_offsets_[h].push_back(offset);
+  hash_to_offsets_.emplace(h, offset);
 
   return offset;
 }
@@ -805,14 +801,19 @@ uint32_t TimeSampleBlock::add(PropNameId name_id, double time, Value value) {
 }
 
 uint32_t TimeSampleBlock::add_dedup(PropNameId name_id, double time, Value value) {
-  // Lazy (crate-backed) arrays: skip content dedup. find_or_store() hashes the
-  // value, and Value::hash() forces an in-place materialize — decoding every
-  // array-valued time sample into the heap at parse time, which is the dominant
-  // peak-RSS cost on animation-heavy scenes (e.g. Scene C). Store the lazy ref
-  // as-is via the no-dedup path so it stays a cheap byte-range reference until
-  // the writer decodes it transiently. (Scalar samples are never lazy, so they
-  // keep deduping through the path below.)
-  if (value.is_lazy()) {
+  // Hashing lazy arrays would decode their contents. Reuse an adjacent
+  // sample only when it already shares the exact same backing reference.
+  // This covers repeated crate ValueReps without growing a second dedup map.
+  if (const auto* ref = value.lazy_ref()) {
+    const auto property = samples_.find(name_id.id);
+    if (property != samples_.end() && !property->second.empty()) {
+      const uint32_t previous = property->second.back().second;
+      if (values_[previous].lazy_ref() == ref) {
+        insert_sample(name_id, time, previous);
+        ++dedup_count_;
+        return previous;
+      }
+    }
     return add(name_id, time, std::move(value));
   }
   // Store with deduplication (good for repeated array values)
@@ -929,9 +930,11 @@ size_t TimeSampleBlock::memory_usage() const {
                              sizeof(std::pair<double, uint32_t>)));
   }
 
-  // Hash table
-  for (const auto& kv : hash_to_offsets_) {
-    add(safe::saturating_mul(kv.second.capacity(), sizeof(uint32_t)));
+  // Hash-table buckets and a conservative allowance for each node's links.
+  if (!hash_to_offsets_.empty()) {
+    add(safe::saturating_mul(hash_to_offsets_.bucket_count(), sizeof(void*)));
+    add(safe::saturating_mul(hash_to_offsets_.size(),
+        sizeof(decltype(hash_to_offsets_)::value_type) + 2 * sizeof(void*)));
   }
 
   return size;

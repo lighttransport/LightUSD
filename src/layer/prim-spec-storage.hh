@@ -131,8 +131,9 @@ private:
   // Value storage
   std::vector<Value> values_;
 
-  // Deduplication: hash -> list of (offset, hash) for collision handling
-  std::unordered_map<uint64_t, std::vector<uint32_t>> hash_to_offsets_;
+  // Each distinct sample is normally the only value for its hash. Store
+  // offsets directly so the common case needs no vector or second allocation.
+  std::unordered_multimap<uint64_t, uint32_t> hash_to_offsets_;
 
   // Stats
   size_t dedup_count_ = 0;

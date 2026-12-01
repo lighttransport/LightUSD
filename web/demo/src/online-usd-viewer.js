@@ -1,6 +1,12 @@
 import { flattenOverHttp } from 'lightusd-js/http-asset-resolver.js';
-export { AssetBudget, chooseRootFile, formatBytes, githubContentsRequest, MAX_ASSET_BYTES, normalizeAssetKey } from './online-usd-viewer-core.js';
-import { AssetBudget, chooseRootFile, formatBytes, githubContentsRequest, MAX_ASSET_BYTES, normalizeAssetKey } from './online-usd-viewer-core.js';
+import {
+  AssetBudget, chooseRootFile, formatBytes, githubContentsRequest,
+  MAX_ASSET_BYTES, viewerAssetLimit, normalizeAssetKey,
+} from './online-usd-viewer-core.js';
+export {
+  AssetBudget, chooseRootFile, formatBytes, githubContentsRequest,
+  MAX_ASSET_BYTES, viewerAssetLimit, normalizeAssetKey,
+};
 
 function aliases(uri) {
   const raw = String(uri || '');
@@ -174,6 +180,28 @@ export class HttpAssetResolver {
 
 export async function composeLayer({ loader, bytes, filename, resolver, onStatus = () => {}, onProgress = () => {}, renderOptions = {}, variantOverrides = {}, signal = null, collectPrimInfo = false }) {
   const started = performance.now();
+  if (bytes instanceof Blob && !Object.keys(variantOverrides).length) {
+    const sets = [];
+    const layer = await loader.parseAsync(bytes, filename, {
+      backend: 'core', maxMemoryLimitMB: bytes.size > 256 * 1024 * 1024 ? 1024 : 512,
+      includeCustomAnimation: false, deferPackageMedia: true, compactNodeMatrices: true,
+      omitNodeWorldMatrices: true,
+      ...renderOptions, onProgress, signal,
+      onVariants: variants => {
+        for (const {primPath, variantSets} of variants) {
+          for (const set of variantSets) {
+            sets.push({primPath, setName: set.name, selected: set.selection, variants: set.options});
+          }
+        }
+      },
+      onCompositionReport: report => {
+        for (const issue of report.issues) onStatus(issue.message);
+      },
+    });
+    return {layer, sourceLayers: null, variants: {sets}, composition: 'package ranges',
+      compositionMs: 0, conversionMs: performance.now() - started};
+  }
+  if (bytes instanceof Blob) bytes = new Uint8Array(await bytes.arrayBuffer());
   const sourceLayers = new Map();
   const flattened = await flattenOverHttp({
     renderer: { native: loader.native_ }, rootBytes: bytes, filename, resolver, onStatus, onProgress, variantOverrides, collectPrimInfo,
@@ -182,7 +210,7 @@ export async function composeLayer({ loader, bytes, filename, resolver, onStatus
   const compositionMs = performance.now() - started;
   const conversionStart = performance.now();
   const layer = await loader.parseAsync(flattened.usdz, 'scene.usdz', {
-    backend: 'core', maxMemoryLimitMB: 512, ...renderOptions, onProgress, signal,
+    backend: 'core', maxMemoryLimitMB: 512, includeCustomAnimation: false, deferPackageMedia: true, streamRootLayer: true, compactNodeMatrices: true, omitNodeWorldMatrices: true, ...renderOptions, onProgress, signal,
   });
   return { layer, sourceLayers:flattened.stats?.variants ? null : sourceLayers, variants:flattened.stats?.variants, composition: 'references and payloads', compositionMs,
     conversionMs: performance.now() - conversionStart };

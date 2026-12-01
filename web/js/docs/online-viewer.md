@@ -3,8 +3,18 @@
 The online viewer composes USD/USDZ inputs and displays the resulting scene
 with Three.js WebGL. It accepts a single file, a folder, or a URL. Referenced
 assets must be present in the folder or accessible to the browser; remote
-servers must allow cross-origin requests. The input and dependency budget is
-200 MiB and the native conversion limit is 512 MiB.
+servers must allow cross-origin requests. The combined input and dependency
+budget is 200 MiB on public hosts and 400 MiB on loopback, private IPv4, or
+Tailscale IPv4 hosts. The default conversion limit is 512 MiB; large USDZ
+packages loaded by file range use 1 GiB. Input budget is not a guarantee that a
+scene fits in the conversion or browser memory budget.
+
+Use **640 MiB process peak RSS** as the default target for local large-scene
+viewer load measurements with Node.js 26 and file-backed USDZ input. Measure a
+fresh process (for example, with `/usr/bin/time -v`) so the result is comparable
+to the recorded regression runs. This is a performance target, not a process or
+browser memory cap. Keep it separate from the converter's memory budget, which
+can be raised for large range-loaded packages.
 
 The **Scene tree** uses bounded composed prim path/type metadata, supplemented
 by render-scene nodes, rather than the optimized draw hierarchy. Select a row or click the viewport, then use **Frame
@@ -15,6 +25,9 @@ filters and hide/show are viewer display settings, not USD edits. Hiding a
 selected point instance hides its instancer. Authored perspective
 cameras can be copied into the interactive camera; this is a snapshot and
 does not follow subsequent authored camera animation.
+When a USD scene provides a usable DomeLight, **Use USD DomeLight environment**
+selects its lighting and background. Turn it off to use the chosen viewer
+environment preset. The preference is retained when another scene is loaded.
 **Save PNG** captures the current viewport; **Save view** exports camera,
 lighting and display settings as JSON alongside it.
 
@@ -36,6 +49,8 @@ current scene. Fewer draw calls do not guarantee faster frames on every GPU, so
 compare the available timings. Per-object culling inside batches is separately
 configurable: disabling it can reduce submission overhead but may render more
 offscreen geometry.
+Material deduplication is enabled by default for new loads; disable it in the
+Performance panel and reload to compare behavior.
 
 **Load in worker** is an experimental opt-in. It moves composition and
 conversion to a dedicated worker, transfers owned scene arrays and texture
@@ -69,3 +84,12 @@ performance measurements.
 
 For the remote PC and Chrome setup, capture commands, and trace interpretation,
 see [Remote browser profiling and debugging](../../docs/remote-browser-profiling.md).
+
+For a single local USDZ, **Performance → Local USDZ loading** defaults to
+**Auto**. Auto reads file ranges for archives of 64 MiB or larger. Choose
+**Read file ranges** to try it on a smaller archive or **Read full file** to
+use the buffered path. Range mode reads the ZIP directory and entry headers,
+streams the root layer to WASM, and keeps texture entries backed by the file
+until decode. Packages larger than 256 MiB get a 1 GiB converter budget in
+range mode. That budget is separate from total process memory. URL loads,
+file sets with sidecars, and variant recomposition use the buffered path.

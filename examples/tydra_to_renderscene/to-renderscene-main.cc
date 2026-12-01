@@ -8,7 +8,9 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 
 #include "image-loader.hh"
 #include "load-usd.hh"
@@ -251,40 +253,65 @@ int main(int argc, char** argv) {
   config.material.load_textures = o.texload && !o.noar;
   config.animation.enabled = o.animation;
   size_t decoded_bytes = 0;
+  // Keep one bounded package open across texture requests. Reading and parsing
+  // the whole USDZ for every image turns a texture-heavy scene into repeated
+  // full-archive I/O. A single-entry cache also bounds retained archive bytes.
+  std::mutex texture_mutex;
+  std::string cached_package;
+  std::vector<uint8_t> cached_package_bytes;
+  lightusd::USDZReader cached_archive;
+  std::unordered_map<std::string, size_t> cached_entries;
   if (config.material.load_textures)
     config.material.custom_texture_loader = [&](const std::string& path,
                                                 r::TextureImage* out) {
+      std::lock_guard<std::mutex> lock(texture_mutex);
       std::vector<uint8_t> bytes;
       std::string why;
-      if (!resolver.ReadAsset(path, &bytes, &why) ||
-          bytes.size() > config.limits.max_asset_bytes)
-        return false;
       std::string package, entry;
       std::string hint = path;
       if (lightusd::AssetResolver::ParsePackagePath(path, &package, &entry)) {
+        lightusd::USDZReadOptions limits;
+        limits.max_archive_size = config.limits.max_asset_bytes;
+        limits.max_entry_size = config.limits.max_asset_bytes;
+        if (cached_package != package || cached_package_bytes.empty()) {
+          cached_package.clear();
+          cached_entries.clear();
+          cached_package_bytes.clear();
+          if (!resolver.ReadAsset(package, &cached_package_bytes, &why) ||
+              cached_package_bytes.size() > config.limits.max_asset_bytes ||
+              !cached_archive.Open(cached_package_bytes.data(), cached_package_bytes.size(), limits))
+            return false;
+          for (size_t i = 0; i < cached_archive.NumEntries(); ++i)
+            cached_entries.emplace(cached_archive.EntryName(i), i);
+          cached_package = package;
+        }
         bool extracted = false;
         for (size_t depth = 0; depth < 16; depth++) {
           std::string nested, next;
           const bool more =
               lightusd::AssetResolver::ParsePackagePath(entry, &nested, &next);
           const std::string wanted = more ? nested : entry;
-          lightusd::USDZReader archive;
-          lightusd::USDZReadOptions limits;
-          limits.max_archive_size = config.limits.max_asset_bytes;
-          limits.max_entry_size = config.limits.max_asset_bytes;
-          if (!archive.Open(bytes.data(), bytes.size(), limits)) return false;
-          bool found = false;
-          for (size_t i = 0; i < archive.NumEntries(); i++)
-            if (archive.EntryName(i) == wanted) {
-              const auto* data = archive.EntryData(i);
-              const size_t size = archive.EntrySize(i);
-              if (!data || !size) return false;
-              std::vector<uint8_t> content(data, data + size);
-              bytes.swap(content);
-              found = true;
-              break;
+          lightusd::USDZReader nested_archive;
+          const lightusd::USDZReader* archive = &cached_archive;
+          if (depth != 0) {
+            if (!nested_archive.Open(bytes.data(), bytes.size(), limits)) return false;
+            archive = &nested_archive;
+          }
+          size_t index = archive->NumEntries();
+          if (depth == 0) {
+            const auto cached_entry = cached_entries.find(wanted);
+            if (cached_entry != cached_entries.end()) index = cached_entry->second;
+          } else {
+            for (size_t i = 0; i < archive->NumEntries(); i++) {
+              if (archive->EntryName(i) == wanted) { index = i; break; }
             }
-          if (!found) return false;
+          }
+          if (index == archive->NumEntries()) return false;
+          const auto* data = archive->EntryData(index);
+          const size_t size = archive->EntrySize(index);
+          if (!data || !size) return false;
+          std::vector<uint8_t> content(data, data + size);
+          bytes.swap(content);
           hint = wanted;
           if (!more) {
             extracted = true;
@@ -293,6 +320,9 @@ int main(int argc, char** argv) {
           entry = next;
         }
         if (!extracted) return false;
+      } else if (!resolver.ReadAsset(path, &bytes, &why) ||
+                 bytes.size() > config.limits.max_asset_bytes) {
+        return false;
       }
       const size_t cap = config.limits.max_resident_bytes;
       if (decoded_bytes >= cap) return false;

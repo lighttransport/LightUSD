@@ -23,7 +23,8 @@ constexpr size_t kMaxTriangulationCornerCount = 150'000'000u;
 constexpr uint32_t kEarcutMaxVertices = 16384;
 }  // namespace
 
-bool RenderSceneConverter::Impl::TriangulateMesh(RenderMesh* mesh) {
+bool RenderSceneConverter::Impl::TriangulateMesh(RenderMesh* mesh,
+                                                 bool corner_remap_only) {
   if (mesh->face_vertex_counts.empty()) return false;
 
   // Triangulation roughly doubles the index storage (triangulated_indices +
@@ -31,13 +32,15 @@ bool RenderSceneConverter::Impl::TriangulateMesh(RenderMesh* mesh) {
   // authored corners. The per-mesh kMaxTempAllocBytes check below bounds ONE
   // mesh; this bounds the scene.
   if (BudgetWouldExceed(
-          SaturatingMul(mesh->face_vertex_indices.size(), 2 * sizeof(uint32_t)),
+          SaturatingMul(mesh->face_vertex_indices.size(),
+                        (corner_remap_only ? 1 : 2) * sizeof(uint32_t)),
           "triangulation")) {
     AddWarning("Mesh '" + mesh->prim_path +
                         "' not triangulated: memory budget reached");
     return false;
   }
 
+  mesh->implicit_triangle_corners = 0;
   mesh->triangulated_indices.clear();  // re-entry / failure-path hardening
   mesh->triangulated_face_vertex_indices.clear();
 
@@ -57,6 +60,11 @@ bool RenderSceneConverter::Impl::TriangulateMesh(RenderMesh* mesh) {
       mesh->face_triangle_offsets[f] = static_cast<uint32_t>(f);
     }
     const size_t n = mesh->face_vertex_indices.size();
+    if (corner_remap_only) {
+      mesh->implicit_triangle_corners = n;
+      mesh->is_triangulated = true;
+      return true;
+    }
     if (WouldOverflowSizeMul(n, sizeof(uint32_t)) ||
         (n * sizeof(uint32_t)) > kMaxTempAllocBytes * 4u) {
       AddWarning("Mesh '" + mesh->prim_path +
@@ -110,7 +118,7 @@ bool RenderSceneConverter::Impl::TriangulateMesh(RenderMesh* mesh) {
     return false;
   }
 
-  if (!mesh->triangulated_indices.reserve_exact(tri_corner_count) ||
+  if ((!corner_remap_only && !mesh->triangulated_indices.reserve_exact(tri_corner_count)) ||
       !mesh->triangulated_face_vertex_indices.reserve_exact(tri_corner_count)) {
     AddWarning("Out of memory triangulating mesh '" +
                         mesh->prim_path + "'");
@@ -129,7 +137,7 @@ bool RenderSceneConverter::Impl::TriangulateMesh(RenderMesh* mesh) {
 
   for (size_t f = 0; f < mesh->face_vertex_counts.size(); ++f) {
     mesh->face_triangle_offsets[f] =
-        static_cast<uint32_t>(mesh->triangulated_indices.size() / 3);
+        static_cast<uint32_t>(mesh->triangulated_face_vertex_indices.size() / 3);
     const uint32_t nverts = mesh->face_vertex_counts[f];
     if (idx_offset + nverts > mesh->face_vertex_indices.size()) return false;
 
@@ -167,8 +175,10 @@ bool RenderSceneConverter::Impl::TriangulateMesh(RenderMesh* mesh) {
         if (mesh->left_handed) std::swap(b, c);
         const uint32_t corners[3] = {a, b, c};
         for (uint32_t corner : corners) {
-          mesh->triangulated_indices.push_back(
-              mesh->face_vertex_indices[idx_offset + corner]);
+          if (!corner_remap_only) {
+            mesh->triangulated_indices.push_back(
+                mesh->face_vertex_indices[idx_offset + corner]);
+          }
           mesh->triangulated_face_vertex_indices.push_back(
               static_cast<uint32_t>(idx_offset + corner));
         }
@@ -316,7 +326,7 @@ bool RenderSceneConverter::Impl::TriangulateMesh(RenderMesh* mesh) {
     idx_offset += nverts;
   }
   mesh->face_triangle_offsets[mesh->face_vertex_counts.size()] =
-      static_cast<uint32_t>(mesh->triangulated_indices.size() / 3);
+      static_cast<uint32_t>(mesh->triangulated_face_vertex_indices.size() / 3);
 
   if (oob_faces > 0) {
     AddWarning(

@@ -94,6 +94,7 @@ void ReleaseMeshGeometry(RenderMesh* mesh, bool keep_binding_inputs,
   mesh->colors = FloatChunked();
   mesh->opacities = FloatChunked();
   if (!keep_triangulation) {
+    mesh->implicit_triangle_corners = 0;
     mesh->triangulated_indices = UInt32Chunked();
     mesh->triangulated_face_vertex_indices = UInt32Chunked();
   }
@@ -218,9 +219,11 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
     ExtractPhysicsAnnotations(stage, &result.scene);
     result.scene.unsupported_renderables.reserve(
         std::min<size_t>(extracted.records.size(), 128));
+    const bool has_value_clips =
+        config_.animation.enabled && stage.HasValueClips();
     const bool emit_animations =
         config_.animation.enabled &&
-        (stage.HasTimeSamples() || stage.HasValueClips());
+        (has_value_clips || stage.HasTimeSamples());
     if (emit_animations) {
       result.scene.animations.reserve(extracted.records.size());
     }
@@ -275,7 +278,7 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
       }
 
       if (!has_time_samples ||
-          (!stage.HasValueClips() &&
+          (!has_value_clips &&
            (!rec.prim.GetPrimSpec() ||
             !rec.prim.GetPrimSpec()->has_any_time_samples()))) {
         continue;
@@ -306,7 +309,7 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
     // SetLastError()/BudgetWouldExceed() under state_mu_ above. So the actual
     // per-mesh conversion runs on a worker pool, in batches sized to the
     // hardware; scene bookkeeping (id assignment, mesh_by_path, node linking,
-    // geometry-retention trimming) stays serial and in original prim order so
+    // registration) stays serial and in original prim order so
     // output stays byte-identical to the single-threaded path.
     //
     // The budget check is still made on the main thread, one mesh at a time,
@@ -367,9 +370,23 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
         mesh_budget_hit.store(true, std::memory_order_relaxed);
         return;
       }
-      mesh_ok[mi] =
-          ConvertRenderableMesh(stage, extracted.meshes[mi].prim,
-                                &mesh_out[mi]) ? 1 : 0;
+      const UsdPrim& prim = extracted.meshes[mi].prim;
+      RenderMesh& mesh = mesh_out[mi];
+      if (!ConvertRenderableMesh(stage, prim, &mesh)) {
+        mesh = RenderMesh();
+        return;
+      }
+      mesh_ok[mi] = 1;
+      if (mesh.has_alloc_failure()) return;
+      const bool analytic = prim.GetTypeName() != "Mesh";
+      if (!config_.mesh.retain_geometry &&
+          !(analytic && config_.mesh.retain_analytic_geometry)) {
+        // Drop draw buffers before this output waits for the ordered merge.
+        // Otherwise even a single-worker run retains every mesh's geometry
+        // until the last conversion completes.
+        ReleaseMeshGeometry(&mesh, true, config_.mesh.retain_triangulation);
+      }
+      mesh.compact();
     });
 
     const bool budget_latched = mesh_budget_hit.load(std::memory_order_relaxed);
@@ -407,18 +424,6 @@ ConvertResult RenderSceneConverter::Impl::Convert(const Stage& stage) {
                             "'; the prim was skipped", ConversionDisposition::Failed);
         continue;
       }
-      const bool analytic = mesh_prim.GetTypeName() != "Mesh";
-      if (!config_.mesh.retain_geometry &&
-          !(analytic && config_.mesh.retain_analytic_geometry)) {
-        // Retain only the small inputs still required by the later material
-        // binding and UV-selection passes. This bounds conversion memory by
-        // one source mesh instead of accumulating the whole render scene.
-        ReleaseMeshGeometry(&mesh, true,
-                            config_.mesh.retain_triangulation);
-      }
-      // Release chunk-allocation slack before retaining: thousands of small
-      // meshes each holding 64KB-minimum chunks otherwise OOM wasm32.
-      mesh.compact();
       int32_t mesh_id = static_cast<int32_t>(result.scene.meshes.size());
       result.scene.mesh_by_path[mesh.prim_path] = mesh_id;
       result.scene.meshes.push_back(std::move(mesh));

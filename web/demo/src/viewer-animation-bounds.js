@@ -23,6 +23,7 @@ export async function sampleAnimationBounds({root, mixer, actions, useCachedStat
   const snapshots = actions.map(action => ({time:action.time, enabled:action.enabled, paused:action.paused,
     weight:action.getEffectiveWeight(), running:action.isRunning()}));
   const result = new THREE.Box3();
+  const fixedBoundsCache = new WeakMap();
   let lastYield = performance.now(), lastProgress = 0;
   actions.forEach(action => action.stop());
   try {
@@ -33,7 +34,7 @@ export async function sampleAnimationBounds({root, mixer, actions, useCachedStat
       if (useCachedStaticBounds) {
         const targets = new Set();
         for (const track of action.getClip().tracks) targets.add(THREE.PropertyBinding.parseTrackName(track.name).nodeName);
-        sampleBounds = createViewerBoundsSampler(root, {targets});
+        sampleBounds = createViewerBoundsSampler(root, {targets, fixedBoundsCache});
       }
       const samples = Math.max(2, Math.min(24, Math.ceil(duration) + 1));
       for (let index = 0; index < samples; index++) {

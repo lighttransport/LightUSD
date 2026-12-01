@@ -15,6 +15,12 @@ extern "C" {
 LU_CORE_API size_t lu_storage_materialization_epoch(void);
 LU_CORE_API void lu_storage_note_materialization(void);
 
+/* Conservative cumulative charge for decoded arrays, with a separate
+ * generation for footprint changes that cannot be counted incrementally. */
+LU_CORE_API uint64_t lu_storage_decoded_bytes(void);
+LU_CORE_API size_t lu_storage_index_epoch(void);
+LU_CORE_API void lu_storage_note_decoded_array(size_t bytes);
+
 typedef struct lu_budget lu_budget;
 typedef struct lu_buffer lu_buffer;
 

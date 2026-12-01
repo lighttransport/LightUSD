@@ -45,6 +45,11 @@ try {
   await new Promise(resolve => setTimeout(resolve, 800));
   assert.equal(await page.$eval('#fetch-progress', el => el.style.display), 'none');
   assert.match(await page.$eval('#status', el => el.textContent), /^Scene cleared/);
+  await page.evaluate(() => window.__usdViewer.loadFile({name:'oversized.usdz', size:401 * 1024 * 1024}));
+  assert.equal(await page.$eval('#load-error-dialog', el => el.open), true);
+  assert.match(await page.$eval('#load-error-message', el => el.textContent), /400\.0 MiB/);
+  await page.click('#load-error-dialog button');
+  assert.equal(await page.$eval('#load-error-dialog', el => el.open), false);
   assert.deepEqual(errors, []);
   console.log('PASS: viewer progress, failure cleanup, and cancellation');
 } finally { await browser.close(); }

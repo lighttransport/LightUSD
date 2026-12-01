@@ -107,6 +107,9 @@ struct MeshConfig {
   // Metadata-only consumers may still need the converter's robust polygon
   // triangulation without retaining authored points and vertex attributes.
   bool retain_triangulation = false;
+  // Metadata-only consumers can reconstruct point indices from authored
+  // topology and this corner remap. Triangle-only identity maps are implicit.
+  bool retain_only_triangle_corner_remap = false;
 
   // Generated geometric primitives have no authored Mesh arrays for a lazy
   // consumer to rebuild from. Keep their generated payload when requested.
@@ -168,6 +171,9 @@ struct PointInstancerConfig {
 };
 
 struct AnimationConfig {
+  // Custom channels are useful for export. Viewers that only play node and
+  // skeletal animation can skip them before reading any sample values.
+  bool include_custom_properties = true;
   // Bake value clips into ordinary AnimationClip channels. Clip layers are
   // supplied by the application so the converter remains filesystem- and
   // archive-agnostic.

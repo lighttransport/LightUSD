@@ -42,7 +42,7 @@ self.onmessage = async ({data}) => {
     }
     const loader = new LightUSDLoader(null, {maxMemoryLimitMB:512});
     await loader.init({backend:'core', useZstdCompressedWasm:false, useMemory64:false});
-    const record = await composeLayer({loader, bytes:new Uint8Array(data.bytes), filename:data.filename, resolver,
+    const record = await composeLayer({loader, bytes:data.bytes instanceof Blob ? data.bytes : new Uint8Array(data.bytes), filename:data.filename, resolver,
       renderOptions:data.renderOptions, variantOverrides:data.variantOverrides, collectPrimInfo:data.collectPrimInfo, onProgress:progress, onStatus:status});
     layer = record.layer;
     const payload = {filename:layer.filename, archiveEntries:layer.archiveEntries,
@@ -55,6 +55,6 @@ self.onmessage = async ({data}) => {
       budgetRecords:[...budget.records]};
     self.postMessage(message, [...collectBuffers(message)]);
   } catch (error) {
-    self.postMessage({type:'error', message:error?.message || String(error)});
+    self.postMessage({type:'error', message:error?.message || String(error), code:error?.code || ''});
   } finally { layer?.delete?.(); }
 };

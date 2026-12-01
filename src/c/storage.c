@@ -3,14 +3,51 @@
 #include <string.h>
 
 static lu_atomic_size materialization_epoch = 1;
+#if defined(_MSC_VER) && !defined(__clang__)
+static volatile LONG64 decoded_bytes = 0;
+#else
+static _Atomic(uint64_t) decoded_bytes = 0;
+#endif
+static lu_atomic_size index_epoch = 1;
+
+static void saturating_increment(lu_atomic_size* counter, size_t amount) {
+  size_t current = lu_atomic_load(counter);
+  while (current != SIZE_MAX &&
+         !lu_atomic_cas(counter, &current,
+                        amount > SIZE_MAX - current ? SIZE_MAX : current + amount)) {}
+}
+uint64_t lu_storage_decoded_bytes(void) {
+#if defined(_MSC_VER) && !defined(__clang__)
+  return (uint64_t)InterlockedCompareExchange64(&decoded_bytes, 0, 0);
+#else
+  return atomic_load_explicit(&decoded_bytes, memory_order_acquire);
+#endif
+}
+size_t lu_storage_index_epoch(void) { return lu_atomic_load(&index_epoch); }
+void lu_storage_note_decoded_array(size_t bytes) {
+  uint64_t current = lu_storage_decoded_bytes();
+  while (current != UINT64_MAX) {
+    const uint64_t next = bytes > UINT64_MAX - current ? UINT64_MAX : current + bytes;
+#if defined(_MSC_VER) && !defined(__clang__)
+    const uint64_t seen = (uint64_t)InterlockedCompareExchange64(
+        &decoded_bytes, (LONG64)next, (LONG64)current);
+    if (seen == current) break;
+    current = seen;
+#else
+    if (atomic_compare_exchange_weak_explicit(&decoded_bytes, &current, next,
+                                              memory_order_acq_rel,
+                                              memory_order_acquire)) break;
+#endif
+  }
+  saturating_increment(&materialization_epoch, 1);
+}
 size_t lu_storage_materialization_epoch(void) {
   const size_t epoch = lu_atomic_load(&materialization_epoch);
   return epoch == SIZE_MAX ? 0 : epoch;
 }
 void lu_storage_note_materialization(void) {
-  size_t epoch = lu_atomic_load(&materialization_epoch);
-  while (epoch != SIZE_MAX &&
-         !lu_atomic_cas(&materialization_epoch, &epoch, epoch + 1)) {}
+  saturating_increment(&index_epoch, 1);
+  saturating_increment(&materialization_epoch, 1);
 }
 
 struct lu_budget {

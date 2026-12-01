@@ -184,29 +184,32 @@ function writeCentralDirectory(out, offset, entries) {
 
 // Parse a STORE-only USDZ/ZIP archive into ordered entry descriptors. Entry
 // `data` fields are subarray views into the original archive bytes.
-export function parseUSDZEntries(bytes) {
-  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  if (u8.length < 22) throw new Error('Not a valid USDZ/ZIP (too small).');
-  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+function* readUSDZDirectory(size) {
+  if (size < 22) throw new Error('Not a valid USDZ/ZIP (too small).');
+  const view = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const td = new TextDecoder();
 
   // Work is shared across candidates: forged comment records must not cause
   // unbounded reparsing of a large directory.
-  let work = Math.max(65536, Math.ceil(u8.length / ZIP_CENTRAL_DIR_HEADER_SIZE) * 4);
-  const readDirectory = (eocd) => {
-  const count = dv.getUint16(eocd + 10, true);
-  if (dv.getUint16(eocd + 4, true) !== 0 ||
-      dv.getUint16(eocd + 6, true) !== 0 ||
-      dv.getUint16(eocd + 8, true) !== count) {
+  let work = Math.max(65536, Math.ceil(size / ZIP_CENTRAL_DIR_HEADER_SIZE) * 4);
+  const tailStart = Math.max(0, size - 22 - 0xffff);
+  const tail = view(yield [tailStart, size]);
+  const readDirectory = function* (eocd) {
+  const offset = eocd - tailStart;
+  const count = tail.getUint16(offset + 10, true);
+  if (tail.getUint16(offset + 4, true) !== 0 ||
+      tail.getUint16(offset + 6, true) !== 0 ||
+      tail.getUint16(offset + 8, true) !== count) {
     throw new Error('Unsupported USDZ: multi-disk ZIP archive.');
   }
-  const centralStart = dv.getUint32(eocd + 16, true);
-  const centralSize = dv.getUint32(eocd + 12, true);
-  const centralEnd = centralStart + centralSize;
-  if (centralEnd !== eocd || centralSize < count * ZIP_CENTRAL_DIR_HEADER_SIZE) {
+  const centralStart = tail.getUint32(offset + 16, true);
+  const centralEnd = tail.getUint32(offset + 12, true);
+  if (centralStart + centralEnd !== eocd || centralEnd < count * ZIP_CENTRAL_DIR_HEADER_SIZE) {
     throw new Error('Corrupt USDZ: invalid central directory range.');
   }
-  let off = centralStart;
+  const central = yield [centralStart, eocd];
+  const dv = view(central);
+  let off = 0;
   const entries = [];
   const names = new Set();
   const ranges = [];
@@ -229,7 +232,7 @@ export function parseUSDZEntries(bytes) {
         centralEnd) {
       throw new Error('Corrupt USDZ: truncated central directory entry.');
     }
-    const name = td.decode(u8.subarray(off + 46, off + 46 + nameLen));
+    const name = td.decode(central.subarray(off + 46, off + 46 + nameLen));
     if (!name || names.has(name)) {
       throw new Error(`Corrupt USDZ: empty or duplicate entry name "${name}".`);
     }
@@ -247,24 +250,27 @@ export function parseUSDZEntries(bytes) {
       if (compSize !== uncompSize) {
         throw new Error(`USDZ entry "${name}" has mismatched compressed/uncompressed size.`);
       }
-      if (lho + ZIP_LOCAL_HEADER_SIZE > centralStart ||
-          dv.getUint32(lho, true) !== 0x04034b50) {
+      const headerEnd = lho + ZIP_LOCAL_HEADER_SIZE + nameLen;
+      if (headerEnd > centralStart) throw new Error('Corrupt USDZ: truncated local header.');
+      const header = yield [lho, headerEnd];
+      const local = view(header);
+      if (local.getUint32(0, true) !== 0x04034b50) {
         throw new Error(`Corrupt USDZ: bad local header for "${name}".`);
       }
-      const lNameLen = dv.getUint16(lho + 26, true);
-      const lExtraLen = dv.getUint16(lho + 28, true);
+      const lNameLen = local.getUint16(26, true);
+      const lExtraLen = local.getUint16(28, true);
       const dataStart = lho + ZIP_LOCAL_HEADER_SIZE + lNameLen + lExtraLen;
       const dataEnd = dataStart + compSize;
       if (dataEnd > centralStart) {
         throw new Error(`Corrupt USDZ: truncated data for "${name}".`);
       }
-      if (dv.getUint16(lho + 6, true) !== flags ||
-          dv.getUint16(lho + 8, true) !== method || lNameLen !== nameLen ||
-          u8.subarray(lho + 30, lho + 30 + lNameLen).some(
-            (byte, i) => byte !== u8[off + 46 + i]) ||
-          (!(flags & 8) && (dv.getUint32(lho + 14, true) !== crc ||
-            dv.getUint32(lho + 18, true) !== compSize ||
-            dv.getUint32(lho + 22, true) !== uncompSize))) {
+      if (local.getUint16(6, true) !== flags ||
+          local.getUint16(8, true) !== method || lNameLen !== nameLen ||
+          header.subarray(30).some(
+            (byte, i) => byte !== central[off + 46 + i]) ||
+          (!(flags & 8) && (local.getUint32(14, true) !== crc ||
+            local.getUint32(18, true) !== compSize ||
+            local.getUint32(22, true) !== uncompSize))) {
         throw new Error(`Corrupt USDZ: local header disagrees with directory for "${name}".`);
       }
       if (dataStart % USDZ_ALIGNMENT !== 0) {
@@ -272,7 +278,7 @@ export function parseUSDZEntries(bytes) {
       }
       entries.push({
         name,
-        data: u8.subarray(dataStart, dataEnd),
+        dataOffset: dataStart,
         size: compSize,
         crc32: crc >>> 0,
         index: n,
@@ -280,14 +286,15 @@ export function parseUSDZEntries(bytes) {
       });
       let recordEnd = dataEnd;
       if (flags & 8) {
-        const signed = recordEnd + 4 <= centralStart && dv.getUint32(recordEnd, true) === 0x08074b50;
-        const descriptor = recordEnd + (signed ? 4 : 0);
-        if (descriptor + 12 > centralStart || dv.getUint32(descriptor, true) !== crc ||
-            dv.getUint32(descriptor + 4, true) !== compSize ||
-            dv.getUint32(descriptor + 8, true) !== uncompSize) {
+        if (recordEnd + 12 > centralStart) throw new Error('Corrupt USDZ: truncated data descriptor.');
+        const descriptor = view(yield [recordEnd, Math.min(recordEnd + 16, centralStart)]);
+        const skip = descriptor.getUint32(0, true) === 0x08074b50 ? 4 : 0;
+        if (skip + 12 > descriptor.byteLength || descriptor.getUint32(skip, true) !== crc ||
+            descriptor.getUint32(skip + 4, true) !== compSize ||
+            descriptor.getUint32(skip + 8, true) !== uncompSize) {
           throw new Error(`Corrupt USDZ: bad data descriptor for "${name}".`);
         }
-        recordEnd = descriptor + 12;
+        recordEnd += skip + 12;
       }
       ranges.push([lho, recordEnd]);
     }
@@ -314,17 +321,40 @@ export function parseUSDZEntries(bytes) {
   };
 
   let candidateError = null;
-  const minStart = Math.max(0, u8.length - 22 - 0xffff);
-  for (let i = u8.length - 22; i >= minStart; i--) {
-    if (dv.getUint32(i, true) !== 0x06054b50 ||
-        i + 22 + dv.getUint16(i + 20, true) !== u8.length) continue;
-    try { return readDirectory(i); }
+  for (let i = tail.byteLength - 22; i >= 0; i--) {
+    if (tail.getUint32(i, true) !== 0x06054b50 ||
+        i + 22 + tail.getUint16(i + 20, true) !== tail.byteLength) continue;
+    try { return yield* readDirectory(tailStart + i); }
     catch (error) {
       candidateError = error;
       if (work < 0) throw error;
     }
   }
   throw candidateError || new Error('Not a valid USDZ/ZIP (no EOCD record).');
+}
+
+export function parseUSDZEntries(bytes) {
+  const input = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const reader = readUSDZDirectory(input.length);
+  let result = reader.next();
+  while (!result.done) result = reader.next(input.subarray(...result.value));
+  return result.value.map(({dataOffset, ...entry}) => ({...entry,
+    data: input.subarray(dataOffset, dataOffset + entry.size)}));
+}
+
+export async function parseUSDZBlobEntries(blob, signal) {
+  const reader = readUSDZDirectory(blob.size);
+  let remaining = 64 * 1024 * 1024;
+  let result = reader.next();
+  while (!result.done) {
+    signal?.throwIfAborted();
+    const [start, end] = result.value;
+    remaining -= end - start;
+    if (remaining < 0) throw new Error('USDZ directory reads exceed 64 MiB.');
+    result = reader.next(new Uint8Array(await blob.slice(start, end).arrayBuffer()));
+  }
+  signal?.throwIfAborted();
+  return result.value;
 }
 
 // Match the native reader: the first physical entry is the package root,

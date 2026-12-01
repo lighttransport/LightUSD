@@ -600,7 +600,9 @@ bool RenderSceneConverter::Impl::ConvertMesh(const Stage& stage, const UsdPrim& 
   if ((config_.mesh.retain_geometry || config_.mesh.retain_triangulation) &&
       config_.mesh.triangulate &&
       !out->is_triangulated) {
-    if (!TriangulateMesh(out) && !out->face_vertex_counts.empty()) {
+    const bool corner_remap_only = !config_.mesh.retain_geometry &&
+        config_.mesh.retain_only_triangle_corner_remap;
+    if (!TriangulateMesh(out, corner_remap_only) && !out->face_vertex_counts.empty()) {
       AddWarning("Failed to triangulate mesh '" + out->prim_path +
                           "'; skipping it to avoid conversion abort");
       return false;

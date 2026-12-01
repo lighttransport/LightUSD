@@ -30,7 +30,7 @@ export function composeInWorker({bytes, filename, resolver, budget, renderOption
     worker.onmessage = ({data}) => {
       if (data.type === 'progress') onProgress?.(data.info);
       else if (data.type === 'status') onStatus?.(data.message);
-      else if (data.type === 'error') finish(new Error(data.message));
+      else if (data.type === 'error') { const error = new Error(data.message); error.code = data.code; finish(error); }
       else if (data.type === 'result') {
         try {
           for (const [key, size] of data.budgetRecords) budget.claim(key, size);
@@ -40,10 +40,11 @@ export function composeInWorker({bytes, filename, resolver, budget, renderOption
         } catch (error) { finish(error); }
       }
     };
-    const copy = bytes.slice();
+    const file = bytes instanceof Blob;
+  const copy = file ? bytes : bytes.slice();
     try {
-      worker.postMessage({type:'load', bytes:copy.buffer, filename, resolver:descriptor, maxBytes:budget.maxBytes,
-        budgetRecords:[...budget.records], renderOptions, variantOverrides, collectPrimInfo}, [copy.buffer]);
+      worker.postMessage({type:'load', bytes:file ? copy : copy.buffer, filename, resolver:descriptor, maxBytes:budget.maxBytes,
+        budgetRecords:[...budget.records], renderOptions, variantOverrides, collectPrimInfo}, file ? [] : [copy.buffer]);
     } catch (error) { finish(error); }
   });
 }

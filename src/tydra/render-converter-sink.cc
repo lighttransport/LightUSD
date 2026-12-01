@@ -174,9 +174,11 @@ StreamConvertResult RenderSceneConverter::Impl::ConvertToSink(Stage& stage,
     result.error = "render extraction limit exceeded";
     return result;
   }
+  const bool has_value_clips =
+      config_.animation.enabled && stage.HasValueClips();
   const bool emit_animations =
       config_.animation.enabled &&
-      (stage.HasTimeSamples() || stage.HasValueClips());
+      (has_value_clips || stage.HasTimeSamples());
   const bool has_time_samples = emit_animations;
   if (cancellation_requested()) {
     result.status = ::lightusd::OperationStatus::Cancelled;
@@ -219,7 +221,7 @@ StreamConvertResult RenderSceneConverter::Impl::ConvertToSink(Stage& stage,
     }
 
     if (!has_time_samples ||
-        (!stage.HasValueClips() &&
+        (!has_value_clips &&
          (!rec.prim.GetPrimSpec() ||
           !rec.prim.GetPrimSpec()->has_any_time_samples()))) {
       continue;

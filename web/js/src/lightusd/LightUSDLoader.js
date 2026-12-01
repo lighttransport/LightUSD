@@ -1,6 +1,6 @@
 import {transferCoreChunks,responseChunks} from './CoreStreamTransfer.js';
 import { Loader } from 'three'; // or https://cdn.jsdelivr.net/npm/three/build/three.module.js';
-import { parseUSDZEntries } from '../usdzconvert.js';
+import { isAudioName, isImageName, parseUSDZBlobEntries, parseUSDZEntries } from '../usdzconvert.js';
 import { copyWasmArray, markOwnedFloat32Array } from './TypedArrayOwnership.js';
 
 // lightusd module are dynamically imported at LightUSDLoader
@@ -378,7 +378,9 @@ export class RenderSceneAdapter {
         };
         const archiveStart = now();
 
-        const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+        const packageBlob = typeof Blob !== 'undefined' && bytes instanceof Blob ? bytes : null;
+        if (packageBlob && !/\.usdz$/i.test(filename)) throw new TypeError('Blob input requires USDZ');
+        const u8 = packageBlob ? null : (bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
         let crate = u8;
         let rootAssetName = '';
         const archiveEntries = new Map();
@@ -388,7 +390,9 @@ export class RenderSceneAdapter {
 
         if (/\.usdz$/i.test(filename)) {
             report('archive', 4, 'Reading USDZ archive...');
-            const entries = parseUSDZEntries(u8);
+            const entries = packageBlob
+                ? await parseUSDZBlobEntries(packageBlob, options.signal)
+                : parseUSDZEntries(u8);
             const root = this._rootEntry(entries);
             if (!root) {
                 throw new Error('LightUSD core backend could not find a USD root layer in the USDZ archive.');
@@ -397,11 +401,15 @@ export class RenderSceneAdapter {
             // RenderStream consumes a root layer, not the surrounding archive.
             // Pass either USDA or USDC bytes directly; archive entries remain
             // available below for textures and dependent USD layers.
-            crate = root.data;
+            crate = packageBlob
+                ? packageBlob.slice(root.dataOffset, root.dataOffset + root.size)
+                : root.data;
             let copiedEntries = 0;
             for (const entry of entries) {
-                if (!entry.name.endsWith('/')) {
-                    archiveEntries.set(this._normTexPathStatic(entry.name), entry.data);
+                if (!entry.name.endsWith('/') && (!packageBlob || entry !== root)) {
+                    archiveEntries.set(this._normTexPathStatic(entry.name), packageBlob
+                        ? packageBlob.slice(entry.dataOffset, entry.dataOffset + entry.size)
+                        : entry.data);
                 }
                 copiedEntries++;
                 if ((copiedEntries & 255) === 0) {
@@ -437,6 +445,10 @@ export class RenderSceneAdapter {
                 typeof renderStream.setFlattenRenderTree === 'function') {
                 renderStream.setFlattenRenderTree(!!options.flattenRenderTree);
             }
+            if (options.includeCustomAnimation !== undefined &&
+                typeof renderStream.setIncludeCustomAnimation === 'function') {
+                renderStream.setIncludeCustomAnimation(!!options.includeCustomAnimation);
+            }
             if (options.meshOnly !== undefined &&
                 typeof renderStream.setMeshOnly === 'function') {
                 renderStream.setMeshOnly(!!options.meshOnly);
@@ -453,16 +465,24 @@ export class RenderSceneAdapter {
                 typeof renderStream.setTangentMethod === 'function') {
                 renderStream.setTangentMethod(String(options.tangentMethod));
             }
-            // Supply every package entry to the resolver, including images.
-            // The root identifier anchors references and authored texture paths.
+            // Keep media identifiers available for native path resolution.
+            // Browser viewers can keep media payloads solely in the archive
+            // views used by this adapter for deferred decoding.
             if (archiveEntries.size && typeof native.AssetStore === 'function') {
                 const store = new native.AssetStore();
                 try {
                     store.setMemoryLimitBytes(Math.min(options.maxMemoryLimitMB ?? 512, 1024) * 1024 * 1024);
                     const slash = rootAssetName.lastIndexOf('/');
                     if (slash >= 0) store.setBaseWorkingPath(rootAssetName.slice(0, slash));
+                    const deferredMedia = new Uint8Array(0);
                     for (const [name, bytes] of archiveEntries) {
-                        if (name !== rootAssetName) store.registerMemoryAsset(name, bytes);
+                        if (name === rootAssetName) continue;
+                        const defer = options.deferPackageMedia &&
+                            (isImageName(name) || isAudioName(name) || /\.(mp4|m4v|mov|webm)$/i.test(name));
+                        const payload = defer ? deferredMedia : packageBlob
+                            ? new Uint8Array(await bytes.arrayBuffer()) : bytes;
+                        checkAbort();
+                        store.registerMemoryAsset(name, payload);
                     }
                     renderStream.importAssetStore(store);
                 } finally { store.delete(); }
@@ -481,6 +501,30 @@ export class RenderSceneAdapter {
             // Native callbacks are module-global. Install them only across the
             // synchronous native call, so concurrent async loads cannot retain
             // or restore each other's callbacks across JavaScript yields.
+            if (packageBlob) {
+                const identifier = rootAssetName;
+                if (crate.size === 0 || crate.size > renderStream.maxInputBytes()) {
+                    throw new Error('USD root layer is empty or exceeds the configured input limit');
+                }
+                if (!renderStream.startStreamingAsset(identifier, crate.size)) {
+                    throw new Error(renderStream.error() || 'Could not allocate USD root layer');
+                }
+                const chunkSize = 2 * 1024 * 1024;
+                for (let offset = 0; offset < crate.size; offset += chunkSize) {
+                    checkAbort();
+                    const chunk = new Uint8Array(await crate.slice(offset, offset + chunkSize).arrayBuffer());
+                    checkAbort();
+                    renderStream.getStreamingAssetViewAt(identifier, offset, chunk.length).set(chunk);
+                    if ((offset / chunkSize) % 8 === 0 || offset + chunk.length === crate.size) {
+                        report('native-load', 24, 'Reading USD root layer', {
+                            loaded: offset + chunk.length, total: crate.size
+                        });
+                    }
+                }
+                if (!renderStream.markStreamingAssetBytesWritten(identifier, crate.size)) {
+                    throw new Error('Could not complete USD root layer transfer');
+                }
+            }
             const previousCrateProgress = native.onCrateProgress;
             if (onProgress) {
                 native.onCrateProgress = (info = {}) => {
@@ -497,9 +541,27 @@ export class RenderSceneAdapter {
                 };
             }
             try {
-                beginResult = typeof native._lightusd_wasm_render_begin_named === 'function'
-                    ? renderStream.begin(crate, rootAssetName || filename)
-                    : renderStream.begin(crate);
+                const identifier = rootAssetName || filename;
+                if (packageBlob) {
+                    beginResult = renderStream.beginStreamedAsset(identifier);
+                } else if (options.streamRootLayer && rootAssetName && crate.byteLength > 0 &&
+                    crate.buffer !== native.HEAPU8?.buffer &&
+                    typeof renderStream.beginStreamedAsset === 'function') {
+                    // Fill the final native allocation directly. begin() also
+                    // stages a full temporary buffer before making its owned copy.
+                    if (!renderStream.startStreamingAsset(identifier, crate.byteLength)) {
+                        throw new Error(renderStream.error() || 'Could not allocate USD root layer');
+                    }
+                    renderStream.getStreamingAssetViewAt(identifier, 0, crate.byteLength).set(crate);
+                    if (!renderStream.markStreamingAssetBytesWritten(identifier, crate.byteLength)) {
+                        throw new Error('Could not complete USD root layer transfer');
+                    }
+                    beginResult = renderStream.beginStreamedAsset(identifier);
+                } else {
+                    beginResult = typeof native._lightusd_wasm_render_begin_named === 'function'
+                        ? renderStream.begin(crate, identifier)
+                        : renderStream.begin(crate);
+                }
             } finally {
                 if (onProgress) native.onCrateProgress = previousCrateProgress;
             }
@@ -510,6 +572,11 @@ export class RenderSceneAdapter {
             report('native-load', 48, 'Constructed render stream.');
             await yieldForProgress();
             timings.nativeBeginMs = now() - nativeBeginStart;
+
+            if (typeof options.onCompositionReport === 'function' &&
+                typeof renderStream.compositionReport === 'function') {
+                options.onCompositionReport(renderStream.compositionReport());
+            }
 
             // Surface authored variant sets in the legacy extractVariants()
             // shape: [{primPath, variantSets: [{name, selection, options}]}].
@@ -643,11 +710,23 @@ export class RenderSceneAdapter {
                 }
             }
 
+            const nodeCopyOptions = options.compactNodeMatrices
+                ? {
+                    compactMatrices: true,
+                    // The viewer needs node world matrices for animations,
+                    // skeletons, points, and curves. Other renderable records
+                    // carry their own transforms, so static mesh scenes can
+                    // omit this duplicate matrix from each node record.
+                    omitWorldMatrix: options.omitNodeWorldMatrices &&
+                        animationCount === 0 && skeletonCount === 0 &&
+                        pointsCount === 0 && curvesCount === 0
+                } : undefined;
             const nodes = options.batchNodes && typeof renderStream.getAllNodes === 'function'
-                ? renderStream.getAllNodes() : [];
+                ? (nodeCopyOptions ? renderStream.getAllNodes(nodeCopyOptions) : renderStream.getAllNodes()) : [];
             for (let i = nodes.length; i < nodeCount; i++) {
                 if (typeof renderStream.getNode === 'function') {
-                    const item = renderStream.getNode(i);
+                    const item = nodeCopyOptions
+                        ? renderStream.getNode(i, nodeCopyOptions) : renderStream.getNode(i);
                     if (!item || item.error) {
                         if (item?.error) {
                             console.warn(`RenderSceneAdapter: getNode(${i}) returned ${item.error}`);
@@ -832,7 +911,7 @@ export class RenderSceneAdapter {
                     timings.jsMeshCopyMs += now() - meshJsCopyStart;
                     return copiedMesh;
                 };
-                const copiedMesh = options.scopeMeshCopies && typeof renderStream.withMeshCopyScope === 'function'
+                const copiedMesh = (options.scopeMeshCopies ?? options.mergeMeshes) && typeof renderStream.withMeshCopyScope === 'function'
                     ? renderStream.withMeshCopyScope(i, materialize) : materialize();
                 const udimStart = now();
                 this._applyUDIMLayout(copiedMesh, archiveEntries);
@@ -1397,13 +1476,17 @@ export class RenderSceneAdapter {
         const node = this.nodes[nodeId];
         if (!node || node.error) return null;
         const children = [];
-        if (Array.isArray(node.children)) {
+        if (Array.isArray(node.children) || ArrayBuffer.isView(node.children)) {
             for (const childId of node.children) {
                 const child = this._nodeToLegacyTree(childId, seen);
                 if (child) children.push(child);
             }
         }
         const nodeType = node.type === 'pointInstancer' ? 'pointinstancer' : (node.type || 'xform');
+        const copyMatrix = matrix => Array.isArray(matrix)
+            ? matrix.slice(0, 16)
+            : ArrayBuffer.isView(matrix) && matrix.length >= 16
+                ? Array.from(matrix.subarray(0, 16)) : null;
         return {
             index: node.index ?? nodeId,
             primName: node.name || '',
@@ -1414,8 +1497,8 @@ export class RenderSceneAdapter {
             nodeCategory: node.type || nodeType,
             contentId: Number.isFinite(node.dataId) ? node.dataId : -1,
             materialId: Number.isFinite(node.materialId) ? node.materialId : -1,
-            localMatrix: Array.isArray(node.localMatrix) ? node.localMatrix.slice(0, 16) : null,
-            worldMatrix: Array.isArray(node.worldMatrix) ? node.worldMatrix.slice(0, 16) : null,
+            localMatrix: copyMatrix(node.localMatrix),
+            worldMatrix: copyMatrix(node.worldMatrix),
             visible: node.visible !== false,
             children
         };
