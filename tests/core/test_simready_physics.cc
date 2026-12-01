@@ -8,6 +8,7 @@
 //   * authored attribute / relationship counts per physics-namespace property
 //     (the same namespaces QueryPhysics retains: physics:, physx*, mjc:,
 //     newton:, state:, urdf:, drive/limit:*:physics:*, ...),
+//   * authored relationship targets (single-line lists, order kept) per rel name,
 //   * authored values of every single-line property, compared by type-agnostic
 //     token (number / quoted string) multiset per property name.
 // Mismatches mean a dropped, duplicated or mangled property.
@@ -156,6 +157,8 @@ struct Counts {
   std::map<std::string, size_t> attrs;  // attr name -> prim count
   std::map<std::string, size_t> rels;   // rel name -> prim count
   std::map<std::string, std::vector<Toks>> values;  // attr name -> authored values
+  std::map<std::string, std::vector<Toks>> targets;  // rel name -> authored target lists (in order)
+  std::set<std::string> target_unsafe;  // rels with a form the text scan cannot read (multi-line, edits)
   std::set<std::string> value_unsafe;   // names whose text form is not comparable
 };
 
@@ -207,7 +210,14 @@ Counts ScanStream(std::istream& in) {
       continue;
     }
     if (type == "rel") {
-      if (seen_rel.insert({prim, name}).second) c.rels[name]++;
+      if (seen_rel.insert({prim, name}).second) {
+        c.rels[name]++;
+        if (eq == std::string::npos) continue;  // declaration without targets
+        const std::string rhs = line.substr(eq + 1);
+        // Single-line target lists only: a list continued on following lines is unreadable here.
+        if (!Balanced(rhs)) c.target_unsafe.insert(name);
+        else c.targets[name].push_back(Tokenize(rhs));
+      }
     } else if (seen_attr.insert({prim, name}).second) {
       c.attrs[name]++;
       if (eq == std::string::npos) continue;  // declaration without a value
@@ -277,7 +287,12 @@ SnapInfo ScanSnapshot(const lightusd_physics_snapshot* snap) {
       lightusd_sv name{};
       lightusd_strlist* t = nullptr;
       if (lightusd_physics_snapshot_relationship(snap, r, i, &name, &t) == LIGHTUSD_OK) {
-        if (IsPhysicsName(Str(name))) s.counts.rels[Str(name)]++;
+        if (IsPhysicsName(Str(name))) {
+          s.counts.rels[Str(name)]++;
+          Toks list;
+          for (size_t k = 0; k < lightusd_strlist_size(t); ++k) list.push_back({false, 0, Str(lightusd_strlist_get(t, k))});
+          s.counts.targets[Str(name)].push_back(std::move(list));
+        }
         lightusd_strlist_destroy(t);
       }
     }
@@ -295,6 +310,8 @@ void DiffMap(const char* what, const std::map<std::string, size_t>& want,
     if (w != g) out.push_back(std::string(what) + " " + k + ": text=" + std::to_string(w) + " snapshot=" + std::to_string(g));
   }
 }
+
+size_t g_target_lists_compared = 0, g_target_lists_skipped = 0;  // coverage of the target check
 
 std::vector<std::string> Compare(const Counts& text, const Counts& snap) {
   std::vector<std::string> d;
@@ -319,6 +336,25 @@ std::vector<std::string> Compare(const Counts& text, const Counts& snap) {
     size_t bad = 0;
     for (size_t i = 0; i < sa.size(); ++i) bad += !SameToks(sa[i], sb[i]);
     if (bad) d.push_back("values " + k + ": " + std::to_string(bad) + "/" + std::to_string(a.size()) + " differ");
+  }
+  // Relationship targets: every authored target list must reach the snapshot, in order.
+  // Rels authored with no targets (`rel x` declarations, `= None`) have an empty list on both sides.
+  for (const auto& kv : text.targets) {
+    const std::string& k = kv.first;
+    if (text.target_unsafe.count(k) || text.value_unsafe.count(k)) {
+      g_target_lists_skipped += kv.second.size();
+      continue;
+    }
+    auto it = snap.targets.find(k);
+    static const std::vector<Toks> none;
+    std::vector<Toks> sa = kv.second, sb = it == snap.targets.end() ? none : it->second;
+    if (sa.size() != sb.size()) continue;  // already reported as a rel count diff
+    std::sort(sa.begin(), sa.end(), TokLess);
+    std::sort(sb.begin(), sb.end(), TokLess);
+    size_t bad = 0;
+    g_target_lists_compared += sa.size();
+    for (size_t i = 0; i < sa.size(); ++i) bad += !SameToks(sa[i], sb[i]);
+    if (bad) d.push_back("targets " + k + ": " + std::to_string(bad) + "/" + std::to_string(sa.size()) + " differ");
   }
   return d;
 }
@@ -462,5 +498,7 @@ int main(int argc, char** argv) {
   for (auto& kv : total_api) std::printf("# api %s %zu\n", kv.first.c_str(), kv.second);
   for (auto& kv : total_attr) std::printf("# attr %s %zu\n", kv.first.c_str(), kv.second);
   for (auto& kv : total_rel) std::printf("# rel %s %zu\n", kv.first.c_str(), kv.second);
+  std::printf("# rel target lists compared %zu, skipped (multi-line) %zu\n", g_target_lists_compared,
+              g_target_lists_skipped);
   return fail ? 1 : 0;
 }
