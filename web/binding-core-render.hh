@@ -780,6 +780,7 @@ class RenderStream {
       const lightusd::UsdPrim &mat);
 
   int32_t registerMaterial_(const lightusd::UsdPrim &mat);
+  lightusd::UsdPrim boundMeshMaterial_(const lightusd::UsdPrim& prim) const;
 
   int32_t materialIdForBoundPrim_(const lightusd::UsdPrim &prim);
 

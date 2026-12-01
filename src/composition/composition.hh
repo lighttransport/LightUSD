@@ -308,6 +308,7 @@ private:
   };
   std::vector<PendingGraft> pending_graft_;
   std::set<std::string> graft_paths_;
+  std::map<const Layer*, std::set<std::string>> grafted_variant_content_;
 
   // Internal composition methods
   bool ComposeLayer(Layer& target, const Layer& source_layer,
@@ -328,7 +329,8 @@ private:
   // Graft the descendant subtree of `src_root` in `src` under `dst_root`.
   void GraftSubtree(const Layer& src, const std::string& src_anchor,
                     const std::string& src_root, const std::string& dst_root,
-                    double t_offset = 0.0, double t_scale = 1.0);
+                    double t_offset = 0.0, double t_scale = 1.0,
+                    bool variant_content = false);
   bool ApplyVariants(PrimSpec& prim, const Layer& layer,
                      const std::string& anchor_path, int depth,
                      size_t pending_graft_begin);

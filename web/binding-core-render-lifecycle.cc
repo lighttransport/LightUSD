@@ -263,7 +263,7 @@ bool RenderStream::beginOwned(std::string &&crate, const std::string& source_uri
       bool has_unbound_mesh = false;
       for (const auto& mesh : meshes_) {
         const lightusd::UsdPrim& prim = mesh.GetPrim();
-        const lightusd::UsdPrim bound = lightusd::GetBoundMaterial(stage_, prim);
+        const lightusd::UsdPrim bound = boundMeshMaterial_(prim);
         if (bound.IsValid()) (void)registerMaterial_(bound);
         else has_unbound_mesh = true;
         for (const lightusd::UsdPrim& child : prim.GetChildren()) {

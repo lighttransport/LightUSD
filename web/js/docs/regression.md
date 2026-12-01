@@ -493,6 +493,51 @@ CarbonFrameBike viewport with scoped copying and material caching on and off.
 
 ### Online viewer rendering
 
+#### Public USD-WG asset regression
+
+The [public asset test](../tests/online-viewer-public-assets.mjs) runs the
+Online USD Viewer in its OffscreenCanvas worker. It replaces scenes in the
+same tab and checks rendered geometry, texture records on textured models,
+animation clips on the bike, and nonuniform viewport pixels. The curated
+`full_assets` set covers CarbonFrameBike, OpenChessSet, UsdCookie,
+ElephantWithMonochord, and StandardShaderBall. ShaderBall covers the default
+scene and all four MaterialX looks (bubblegum, glass, gold, plastic) with
+both `standard_surface` and `OpenPBRSurface`. The test selects the authored
+variants, verifies the corresponding local `.mtlx` responses, and checks
+that the rendered ShaderBall surface uses the converted material. It frames
+the surface and requires distinct captures for the four looks within each
+shader model. These checks exercise viewer integration and preview shading.
+
+Use a local [lightusd-assets checkout](https://github.com/lighttransport/lightusd-assets)
+with its [USD-WG submodule](https://github.com/usd-wg/assets) initialized.
+Set `LIGHTUSD_ASSETS_ROOT` to the top of that checkout. The test starts its
+own loopback Vite server and uses its local asset route for the models and
+dependencies. Machine-specific paths and browser configuration belong in the
+ignored repository-root `.local/host-info.md`.
+
+Run from the LightUSD repository root after installing the web dependencies
+and preparing the WASM artifacts:
+
+```sh
+git -C "$LIGHTUSD_ASSETS_ROOT" submodule update --init usd-wg/assets
+scripts/xctest.sh node web/js/tests/online-viewer-public-assets.mjs
+XCTEST_GPU=1 scripts/xctest.sh node web/js/tests/online-viewer-public-assets.mjs --hardware
+```
+
+Export `LIGHTUSD_ASSETS_ROOT` before running the commands. The default uses
+SwiftShader. On Linux, `--hardware` requests ANGLE/Vulkan in headless Chrome
+and fails if the worker reports a software WebGL renderer. Linux needs the
+GPU render device visible to the test process and a working Vulkan driver.
+Check `vulkaninfo --summary` in the same execution environment. A restricted
+container may need GPU device passthrough. Xvfb isolates the test from the
+desktop while ANGLE uses the hardware render device. See
+[headless hardware browser setup](headless-hw-browser.md) for driver details.
+Set `PUPPETEER_EXECUTABLE_PATH` to use an installed Chrome or Chromium.
+Set `LIGHTUSD_REGRESSION_OUT` to save PNG captures and JSON timings. Timings
+are diagnostic and have no fixed pass threshold.
+
+#### Focused viewer tests
+
 The Node profile covers hierarchy pruning, point-instance batching, transform
 caching, and disposal. For browser checks, start the demo Vite server with
 `LIGHTUSD_ASSETS_ROOT` pointing at a prepared lightusd-assets checkout, then

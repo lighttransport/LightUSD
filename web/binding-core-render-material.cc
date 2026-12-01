@@ -31,9 +31,17 @@ void PreviewColorToWorking(const lightusd::UsdPrim &shader, const char *attr,
 
 }  // namespace
 
+lightusd::UsdPrim RenderStream::boundMeshMaterial_(
+    const lightusd::UsdPrim& prim) const {
+  if (!prim.IsValid()) return {};
+  const std::string path = lightusd::GetInheritedBoundMaterialPathForPurpose(
+      stage_, prim.GetPath().str(), "preview");
+  return path.empty() ? lightusd::UsdPrim() : stage_.GetPrimAtPath(path);
+}
+
 int32_t RenderStream::materialIdForBoundPrim_(
     const lightusd::UsdPrim& prim) {
-  return registerMaterial_(lightusd::GetBoundMaterial(stage_, prim));
+  return registerMaterial_(boundMeshMaterial_(prim));
 }
 
 RenderStream::MaterialRecord RenderStream::materialRecordForPrim_(
