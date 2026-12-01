@@ -5119,6 +5119,45 @@ def Xform "B" (
   std::cout << "  TestPhysicsAnnotationsInstances PASSED" << std::endl;
 }
 
+// FindPrimsByType/FindLights must report prims at every native instance path.
+void TestFindPrimsUnderInstances() {
+  std::cout << "Testing prim lookup under native instances...\n";
+  const char* usda = R"(#usda 1.0
+def Xform "Proto" {
+    def SphereLight "L" {
+    }
+    def Mesh "M" {
+    }
+}
+def Xform "A" (
+    instanceable = true
+    references = </Proto>
+)
+{
+}
+def Xform "B" (
+    instanceable = true
+    references = </Proto>
+)
+{
+}
+)";
+  LoadResult lr = LoadUSDAFromString(usda, std::strlen(usda));
+  assert(lr.success);
+  pcp::CompositionOptions co;
+  co.flatten_instances = true;
+  co.instance_flatten_mode = pcp::InstanceFlattenMode::Holder;
+  std::string warn, err;
+  const bool composed = ComposeLoadedStage(&lr.stage, &warn, &err, &co, "<memory>");
+  assert(composed);
+  std::set<std::string> lights, meshes;
+  for (const auto& p : FindPrimsByType(lr.stage, "SphereLight")) lights.insert(p.GetPath().str());
+  for (const auto& p : FindPrimsByType(lr.stage, "Mesh")) meshes.insert(p.GetPath().str());
+  assert((lights == std::set<std::string>{"/Proto/L", "/A/L", "/B/L"}));
+  assert((meshes == std::set<std::string>{"/Proto/M", "/A/M", "/B/M"}));
+  std::cout << "  TestFindPrimsUnderInstances PASSED" << std::endl;
+}
+
 void TestLargeMeshTangents() {
   std::cout << "Testing tangents on a multi-chunk mesh...\n";
 
@@ -10447,6 +10486,7 @@ int main() {
   TestAudit2026_07_Gaps();
   TestPhysicsAnnotations();
   TestPhysicsAnnotationsInstances();
+  TestFindPrimsUnderInstances();
   TestRenderConverterCurves();
   TestConverterMemoryBudget();
   TestLightLinkCollectionRanges();

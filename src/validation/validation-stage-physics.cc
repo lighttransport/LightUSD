@@ -21,6 +21,22 @@ std::string Parent(const std::string& path) {
   const size_t slash = path.rfind('/');
   return slash == 0 || slash == std::string::npos ? "/" : path.substr(0, slash);
 }
+bool HasArcs(const PrimSpec& p) {
+  const auto& m = p.meta();
+  return !m.references.empty() || !m.payloads.empty() || !m.inherits.empty() ||
+         !m.specializes.empty() || !m.variantSets().empty() || !m.variantSelections().empty();
+}
+// True when an ancestor of `path` in `layer` carries a composition arc, i.e. the
+// prim at `path` could be defined by composition rather than by this layer.
+bool UnderCompositionArc(const Layer& layer, std::string path) {
+  while (path.size() > 1) {
+    path = Parent(path);
+    if (path == "/") break;
+    const PrimSpec* a = layer.prim_at_path(path);
+    if (a && HasArcs(*a)) return true;
+  }
+  return false;
+}
 }
 void ValidateRegisteredPhysics(const Layer& layer, const ValidationOptions& options,
                                USDValidationResult* result) {
@@ -139,8 +155,18 @@ void ValidateRegisteredPhysics(const Layer& layer, const ValidationOptions& opti
         // A forwarding relationship is not a direct body endpoint.
         for (const auto& target : *targets) {
           const auto* target_prim = layer.prim_at_path(target.str());
-          if (!target_prim) {
-            error("physics.joint.bodyTarget", "Joint body target does not resolve to a prim: " + target.str());
+          // An `over` with no type never defines a prim: the composed stage has
+          // no prim there, so the target is as unresolved as a missing path.
+          const bool undefined = target_prim && target_prim->specifier() == PrimSpecifier::Over &&
+                                 target_prim->type_name().empty();
+          if (!target_prim || undefined) {
+            // On an uncomposed layer the target may be introduced by an arc
+            // (reference, payload, inherit, specialize, variant) on an ancestor:
+            // composition decides, so report only when no ancestor can supply it.
+            if (UnderCompositionArc(layer, target.str())) continue;
+            error("physics.joint.bodyTarget", std::string("Joint body target does not resolve to a ") +
+                                                   (undefined ? "defined prim (only an `over`): " : "prim: ") +
+                                                   target.str());
           } else if (!registry.InheritsFrom(target_prim->type_name(), "Xformable")) {
             error("physics.joint.bodyTarget", "Joint body target must be Xformable: " + target.str());
           }

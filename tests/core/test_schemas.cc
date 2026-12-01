@@ -518,6 +518,17 @@ def Xform "On" (prepend apiSchemas = ["PhysicsRigidBodyAPI"]) {
 def PhysicsFixedJoint "J" {
     rel physics:body0 = </On/Off/Col>
 }
+def PhysicsFixedJoint "JMissing" {
+    rel physics:body0 = </Nope>
+}
+def Xform "Geo" {
+    over "OnlyOver" {}
+}
+def PhysicsFixedJoint "JOver" {
+    rel physics:body0 = </Geo/OnlyOver>
+}
+def PhysicsFixedJoint "JAnchor" {
+}
 def PhysicsCollisionGroup "G" {
 }
 )usd");
@@ -525,10 +536,25 @@ def PhysicsCollisionGroup "G" {
   const ResolvedPhysics r = ResolvePhysics(loaded.stage);
   if (r.scenes.size() != 1 || std::fabs(r.scenes[0].gravity_magnitude - 981.0f) > 1e-3f ||
       r.scenes[0].gravity_direction[2] != -1.0f || r.colliders.size() != 1 ||
-      r.colliders[0].rigid_body != "/On" || r.joints.size() != 1 ||
+      r.colliders[0].rigid_body != "/On" || r.joints.size() != 4 ||
       r.joints[0].body0 != "/On" || r.collision_groups.size() != 1 ||
       r.collision_groups[0].invert_filtered_groups) {
     FAIL("unexpected resolved physics");
+    return;
+  }
+  // A dangling or over-only target resolves to the same empty body as no target
+  // (OpenUSD parity: a world anchor) but is flagged as unresolved.
+  std::map<std::string, const ResolvedPhysics::Joint*> joint;
+  for (const auto& j : r.joints) joint[j.path] = &j;
+  const auto* ok = joint["/J"];
+  const auto* missing = joint["/JMissing"];
+  const auto* over = joint["/JOver"];
+  const auto* anchor = joint["/JAnchor"];
+  if (!ok || !missing || !over || !anchor || ok->target0_unresolved ||
+      !missing->target0_unresolved || !over->target0_unresolved || anchor->target0_unresolved ||
+      !missing->body0.empty() || !over->body0.empty() || !anchor->body0.empty() ||
+      missing->rel0 != "/Nope") {
+    FAIL("unresolved joint targets were not flagged");
     return;
   }
   PASS();

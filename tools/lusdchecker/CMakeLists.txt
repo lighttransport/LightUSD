@@ -42,6 +42,17 @@ if(LIGHTUSD_BUILD_TESTS)
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule core.layer.metersPerUnit -- $<TARGET_FILE:lusdchecker> --groups core
             ${CMAKE_CURRENT_SOURCE_DIR}/testdata/invalid-layer.usda)
 
+  # Joint body targets: an uncomposed target below a composition arc may be supplied
+  # by composition (no finding); a target that is only a typeless `over` is unresolved.
+  add_test(NAME lusdchecker_physics_joint_target_under_arc
+    COMMAND lusdchecker --groups physics
+            ${PROJECT_SOURCE_DIR}/tests/usda/validation/valid/physics-joint-target-under-arc.usda)
+  set_tests_properties(lusdchecker_physics_joint_target_under_arc PROPERTIES
+    PASS_REGULAR_EXPRESSION "Result: PASSED")
+  add_test(NAME lusdchecker_physics_joint_target_over_only
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule physics.joint.bodyTarget -- $<TARGET_FILE:lusdchecker> --groups physics
+            ${PROJECT_SOURCE_DIR}/tests/usda/validation/invalid/physics-joint-target-over-only.usda)
+
   add_test(NAME lusdchecker_json
     COMMAND lusdchecker --json --groups core
             ${PROJECT_SOURCE_DIR}/tests/usda/cube.usda)
