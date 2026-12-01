@@ -763,6 +763,17 @@ test('image packing preserves bounded decoded image layers', () => {
   assert.throws(() => compileGraph({ nodes: [{ name: 'tex', category: 'image', type: 'color3', inputs: { file: { type: 'filename', value: 'flat' }, layer: { type: 'integer', value: 1 } } }] }, { imageDescriptors: { flat } }), /decoded layered image/);
   assert.throws(() => packImages([{ ...layer(.2), frames: [layer(.4)], layers: [layer(.8)] }]), /combine layers and frames/);
 });
+test('empty MaterialX image layer defaults select the ordinary image resource', () => {
+  const document = { nodes: [{ name: 'tex', category: 'image', type: 'color3', inputs: {
+    file: { type: 'filename', value: 'flat' }, layer: { type: 'string', value: '' },
+  } }] };
+  const imageDescriptors = { flat: { offset: 0, width: 2, height: 2, levels: 1 } };
+  const compiled = compileGraph(document, { imageDescriptors });
+  assert.match(compiled.body, /imageSample\(0u/);
+  assert.throws(() => compileGraph({ ...document, nodes: [{ ...document.nodes[0], inputs: {
+    ...document.nodes[0].inputs, layer: { type: 'string', value: 'coat' },
+  } }] }, { imageDescriptors }), /decoded layered image/);
+});
 test('image budgets, finite float32, dimensions and color interpretation are validated', () => {
   const image = { width: 1, height: 1, data: [0,0,0,1] };
   assert.throws(() => packImages([image], { maxBytes: 15 }), /budget/);

@@ -116,7 +116,10 @@ export async function createMuTracer(canvas, {maxSamples, warn}) {
   try {
     await engine.init();
     engine.display.toneMapping = 'reinhard';
-    render = new Render(engine, {maxSamples, resolutionScale: 0.5, maxBounces: 8});
+    render = new Render(engine, {
+      maxSamples, resolutionScale: 0.5, maxBounces: 8,
+      denoiser: {type: 'jnlm', schedule: 'progressive'},
+    });
     engine.camera = new Camera({projection: 'perspective'});
     engine.on('error', error => warn(error.message));
     async function loadScene(scene) {

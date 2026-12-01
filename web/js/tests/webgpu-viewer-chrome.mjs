@@ -13,6 +13,7 @@ const args = process.argv.slice(2);
 const hardware = args.includes('--hardware');
 const modes = process.env.LIGHTUSD_WEBGPU_MODE ? [process.env.LIGHTUSD_WEBGPU_MODE] : ['raster', 'mutracer', 'lightrt'];
 const samples = Math.max(1, Math.min(256, Number.parseInt(process.env.LIGHTUSD_WEBGPU_SAMPLES || '4', 10) || 4));
+const timeout = Math.max(1000, Number.parseInt(process.env.LIGHTUSD_WEBGPU_TIMEOUT || '150000', 10) || 150000);
 const output = process.env.LIGHTUSD_WEBGPU_OUTPUT || path.resolve('.local/webgpu-viewer-chrome');
 const server = process.env.LIGHTUSD_WEBGPU_URL ? null : process.env.LIGHTUSD_WEBGPU_DIST
   ? await preview({root: demo, build: {outDir: process.env.LIGHTUSD_WEBGPU_DIST}, preview: {host: '127.0.0.1', port: 0}})
@@ -66,7 +67,7 @@ try {
       return status?.errors.length || status?.mode === mode && status.ready && status.frames > 0
         && (revision === undefined || status.revision >= revision)
         && (mode === 'raster' || status.samples >= samples);
-    }, {timeout: 150000}, {mode, revision, samples});
+    }, {timeout}, {mode, revision, samples});
   }
   async function capture(mode) {
     const encoded = await page.evaluate(() => window.__webgpuViewer.capture());
@@ -103,7 +104,8 @@ try {
     const startImage = await capture(mode);
     console.log(result.status);
     if (args.includes('--no-edits')) continue;
-    const selector = '#parameters [data-input="base_color"]';
+    const inputName = process.env.LIGHTUSD_WEBGPU_LOOK === 'glass' ? 'transmission_color' : 'base_color';
+    const selector = `#parameters [data-input="${inputName}"]`;
     await page.waitForSelector(selector);
     await page.$eval(selector, input => {
       input.value = '.9, .08, .02';

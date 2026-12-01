@@ -54,6 +54,7 @@ async function makeRenderer(mode, target) {
   });
   instance.setMode('realtime');
   instance.addEventListener('diagnostic', event => { if (target === canvas) warn(event.detail); });
+  instance.addEventListener('progress', event => { if (target === canvas) $('status').textContent = event.detail; });
   const selectPath = () => {
     if (mode === 'lightrt') instance.setMode(instance.scene.requiresSpectral
       ? 'path-spectral' : instance.scene.requiresPhysical ? 'path-physical' : 'path-preview');

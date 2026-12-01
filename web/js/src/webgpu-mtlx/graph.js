@@ -501,9 +501,10 @@ export function compileGraph(document, { output, library = {}, material = false,
           const frames=descriptor.frames;
           const layers=descriptor.layers;
           const authored = p => p && (p.value !== undefined || p.nodename || p.nodegraph || p.interfacename);
+          const selectsLayer = p => p && (p.nodename || p.nodegraph || p.interfacename || p.value !== undefined && String(p.value).trim() !== '');
           if (frames && layers) fail('RESOURCE', key, 'image resource cannot combine layers and frames');
-          if (authored(ins.layer) && !layers) fail('RESOURCE', key, 'image layer selection requires a decoded layered image');
-          if (authored(ins.layer) && ins.layer.value !== undefined && !ins.layer.nodename && !ins.layer.nodegraph && !ins.layer.interfacename && !Number.isInteger(Number(ins.layer.value))) fail('SEMANTICS', key, 'image layer must be an integer');
+          if (selectsLayer(ins.layer) && !layers) fail('RESOURCE', key, 'image layer selection requires a decoded layered image');
+          if (selectsLayer(ins.layer) && ins.layer.value !== undefined && !ins.layer.nodename && !ins.layer.nodegraph && !ins.layer.interfacename && !Number.isInteger(Number(ins.layer.value))) fail('SEMANTICS', key, 'image layer must be an integer');
           if (!frames && (authored(ins.framerange) || authored(ins.frameoffset) || authored(ins.frameendaction))) {
             for (const name of ['framerange','frameoffset']) if (authored(ins[name]) && (ins[name].nodename || ins[name].nodegraph || ins[name].interfacename || !['', '0', 0].includes(ins[name].value))) fail('UNSUPPORTED', key, `image ${name} requires decoded sequence frames`);
             if (authored(ins.frameendaction) && (ins.frameendaction.nodename || ins.frameendaction.nodegraph || ins.frameendaction.interfacename || ins.frameendaction.value !== undefined && ins.frameendaction.value !== 'constant')) fail('UNSUPPORTED', key, 'image frameendaction requires decoded sequence frames');
@@ -541,7 +542,7 @@ export function compileGraph(document, { output, library = {}, material = false,
             : (udim ? `imageSampleUDIM(${d.offset}u,vec2u(${d.width}u,${d.height}u),${d.levels}u,${uv},${grid},${lod},${filter === 'linear'},${fill})` : `imageSample(${d.offset}u,vec2u(${d.width}u,${d.height}u),${d.levels}u,${uv},${lod},vec2u(${address('uaddressmode')},${address('vaddressmode')}),${filter === 'linear'},${fill})`);
           let sample=sampleFor(descriptor);
           if (layers) {
-            const layerInput=authored(ins.layer)?x('layer',0,'integer'):'0i';
+            const layerInput=selectsLayer(ins.layer)?x('layer',0,'integer'):'0i';
             const layerIndex=`u32(clamp(${layerInput},0i,${layers.length-1}i))`;
             sample=layers.map(layer=>sampleFor(layer)).reduce((value,layer,index)=>index?`select(${value},${layer},${layerIndex}==${index}u)`:layer);
           }

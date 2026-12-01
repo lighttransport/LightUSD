@@ -396,14 +396,17 @@ builds its triangle hierarchy in WASM and runs traversal and progressive
 shading on WebGPU. Opaque looks use its fast path preview, while media and
 transmissive looks request the split transport pipeline. MuTracer uses the
 pinned `@meimu/mutracer` 0.4.0 package and translates supported graphs into
-MuTracer materials. Both paths currently cover a bounded, tested MaterialX
+MuTracer materials, with progressive JNLM denoising enabled. Both paths
+currently cover a bounded, tested MaterialX
 subset; this demo does not claim complete 1.39.5 node or closure parity across
 the renderers. Scene diagnostics report unresolved graphs and textures.
 Displacement uses the shared geometry bake. Standalone volume graphs, UDIM
 textures, and arbitrary closure graphs still need support in the MuTracer
 adapter. Raster uses approximate direct lighting and refraction. The physical
-LightRT path for transmissive looks is experimental; the opaque StandardShaderBall
-preview is the hardware-validated LightRT path.
+LightRT path for transmissive looks is experimental: the glass ShaderBall
+render completed on Linux hardware after about three minutes of cold shader
+compilation. The viewer reports that wait while compilation runs. The opaque
+StandardShaderBall preview is hardware-validated on both Linux and Windows.
 The page requires WebGPU and a secure context.
 
 Run the browser smoke test from the repository root with a production
