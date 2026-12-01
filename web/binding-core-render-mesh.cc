@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2024-Present Light Transport Entertainment Inc.
 #include "binding-core-render.hh"
+#include "core/safe-arithmetic.hh"
 #include "tydra/render-extract.hh"
 #include "tydra/render-converter-clip.hh"
 namespace lightusd {
@@ -15,7 +16,8 @@ int RenderStream::meshCopyScope(int mesh_id, bool begin) {
       if (mesh_copy_scope_id_ != mesh_id) return -1;
       mesh_copy_scope_id_ = -1;
     }
-    invalidateCopyPreparation_();
+    mesh_copy_prepared_ = false;
+    stage_budget_cache_valid_ = false;
     return 0;
 }
 
@@ -49,7 +51,7 @@ bool RenderStream::buildRenderMesh_(const lightusd::UsdPrim &prim, bool *soup_ou
     // Every real build replaces shared scratch, including unscoped callers
     // (merge, other mesh views and failures). Only a successful scoped
     // preparation may publish it for reuse.
-    invalidateCopyPreparation_();
+    mesh_copy_prepared_ = false;
     mesh_view_source_id_ = -1;
     if (soup_out) *soup_out = false;
     tr::ValueArrayRead<float> P;
@@ -89,7 +91,7 @@ bool RenderStream::buildRenderMesh_(const lightusd::UsdPrim &prim, bool *soup_ou
     // this path too: the converter's retained-scene budget does not cover the
     // scratch vectors used by mesh views and per-buffer copies.
     size_t materialize_bytes = 0;
-    const size_t max_materialize_bytes = remainingMemoryLimitBytes();
+    size_t max_materialize_bytes = remainingMemoryLimitBytes();
     auto addEstimate = [&](size_t count, size_t element_size) {
       if (element_size != 0 &&
           count > (std::numeric_limits<size_t>::max)() / element_size) {
@@ -100,15 +102,26 @@ bool RenderStream::buildRenderMesh_(const lightusd::UsdPrim &prim, bool *soup_ou
       materialize_bytes += bytes;
       return true;
     };
-    if (!addEstimate(P.size(), sizeof(float)) ||
-        !addEstimate(fvc.size(), sizeof(int32_t)) ||
-        !addEstimate(fvi.size(), sizeof(int32_t)) ||
-        !addEstimate(N.size(), sizeof(float)) ||
-        !addEstimate(UV.size(), sizeof(float)) ||
-        !addEstimate(stIdx.size(), sizeof(int32_t)) ||
-        !addEstimate(vtxCount, 8 * sizeof(float) + sizeof(uint32_t)) ||
-        !addEstimate(faceVtx, 3 * sizeof(uint32_t))) {
-      return fail("Mesh materialization exceeds configured memory limit");
+    const auto fits = [&] {
+      materialize_bytes = 0;
+      return addEstimate(P.size(), sizeof(float)) &&
+             addEstimate(fvc.size(), sizeof(int32_t)) &&
+             addEstimate(fvi.size(), sizeof(int32_t)) &&
+             addEstimate(N.size(), sizeof(float)) &&
+             addEstimate(UV.size(), sizeof(float)) &&
+             addEstimate(stIdx.size(), sizeof(int32_t)) &&
+             addEstimate(vtxCount, 8 * sizeof(float) + sizeof(uint32_t)) &&
+             addEstimate(faceVtx, 3 * sizeof(uint32_t));
+    };
+    if (!fits()) {
+      if (!useIncrementalStageBudget_())
+        return fail("Mesh materialization exceeds configured memory limit");
+      // The conservative stage estimate can include released storage or
+      // allocations from other stages. Confirm before rejecting geometry.
+      incremental_budget_index_epoch_ = 0;
+      max_materialize_bytes = remainingMemoryLimitBytes();
+      if (!fits())
+        return fail("Mesh materialization exceeds configured memory limit");
     }
 
     // The next render converter already performs robust earcut triangulation,
@@ -123,16 +136,15 @@ bool RenderStream::buildRenderMesh_(const lightusd::UsdPrim &prim, bool *soup_ou
           static_cast<size_t>(it->second) < render_scene_.meshes.size()) {
         const tr::RenderMesh &candidate =
             render_scene_.meshes[static_cast<size_t>(it->second)];
+        const size_t implicit = candidate.implicit_triangle_corners;
+        const size_t corners = candidate.triangulated_face_vertex_indices.size();
         if (candidate.is_triangulated &&
             (candidate.points.empty() || candidate.points.size() == P.size()) &&
-            (candidate.triangulated_indices.size() % 3) == 0 &&
-            candidate.triangulated_face_vertex_indices.size() ==
-                candidate.triangulated_indices.size()) {
+            (implicit ? implicit == faceVtx && implicit % 3 == 0
+                      : corners % 3 == 0)) {
           bool valid = true;
-          for (size_t corner = 0;
-               corner < candidate.triangulated_indices.size(); ++corner) {
-            if (candidate.triangulated_indices[corner] >= vtxCount ||
-                candidate.triangulated_face_vertex_indices[corner] >= faceVtx) {
+          for (size_t corner = 0; corner < corners; ++corner) {
+            if (candidate.triangulated_face_vertex_indices[corner] >= faceVtx) {
               valid = false;
               break;
             }
@@ -237,6 +249,15 @@ bool RenderStream::buildRenderMesh_(const lightusd::UsdPrim &prim, bool *soup_ou
       }
     }
 
+    const size_t converted_corners = !converted_mesh ? 0
+        : converted_mesh->implicit_triangle_corners
+              ? converted_mesh->implicit_triangle_corners
+              : converted_mesh->triangulated_face_vertex_indices.size();
+    const auto authored_corner = [&](size_t corner) {
+      return converted_mesh->implicit_triangle_corners ? corner
+          : static_cast<size_t>(converted_mesh->triangulated_face_vertex_indices[corner]);
+    };
+
     const bool uvFaceVarying = !UV.empty() && uvCount != vtxCount &&
                                (uvCount == faceVtx || !stIdx.empty());
     const bool nFaceVarying = !N.empty() && nCount != vtxCount && nCount == faceVtx;
@@ -252,9 +273,9 @@ bool RenderStream::buildRenderMesh_(const lightusd::UsdPrim &prim, bool *soup_ou
         s_point_source_indices_[i] = static_cast<uint32_t>(i);
       }
       if (converted_mesh) {
-        s_indices_.resize(converted_mesh->triangulated_indices.size());
+        s_indices_.resize(converted_corners);
         for (size_t i = 0; i < s_indices_.size(); ++i) {
-          s_indices_[i] = converted_mesh->triangulated_indices[i];
+          s_indices_[i] = static_cast<uint32_t>(fvi[authored_corner(i)]);
         }
       } else {
         triangulate_(P, fvi, fvc, s_indices_);
@@ -332,7 +353,7 @@ bool RenderStream::buildRenderMesh_(const lightusd::UsdPrim &prim, bool *soup_ou
     // request an index strategy.
     const bool doWeld = build_vertex_indices_set_ ? build_vertex_indices_ : [&]() {
       size_t triCount = converted_mesh
-                            ? converted_mesh->triangulated_indices.size() / 3
+                            ? converted_corners / 3
                             : 0;
       if (!converted_mesh) {
         for (int32_t nn : fvc) {
@@ -356,12 +377,7 @@ bool RenderStream::buildRenderMesh_(const lightusd::UsdPrim &prim, bool *soup_ou
     if (!doWeld) {
       // Non-indexed triangle soup (the minimal form for unique-per-corner UVs).
       std::vector<size_t> slots;
-      if (converted_mesh) {
-        slots.resize(converted_mesh->triangulated_face_vertex_indices.size());
-        for (size_t i = 0; i < slots.size(); ++i) {
-          slots[i] = converted_mesh->triangulated_face_vertex_indices[i];
-        }
-      } else {
+      if (!converted_mesh) {
         size_t b = 0;
         for (int32_t n : fvc) {
           if (faceSpanAvailable(b, n, faceVtx)) {
@@ -383,7 +399,7 @@ bool RenderStream::buildRenderMesh_(const lightusd::UsdPrim &prim, bool *soup_ou
           b = advanceFaceBase(b, n);
         }
       }
-      const size_t corners = slots.size();
+      const size_t corners = converted_mesh ? converted_corners : slots.size();
       // Pre-flight the expanded-soup buffers (~44B per corner incl. this
       // scratch) so a huge mesh in a nearly-full heap fails this mesh with an
       // error instead of abort()ing the module (-fno-exceptions).
@@ -397,7 +413,7 @@ bool RenderStream::buildRenderMesh_(const lightusd::UsdPrim &prim, bool *soup_ou
       if (!UV.empty()) s_uv_.assign(corners * 2, 0.0f);
       if (haveN) s_normals_.resize(corners * 3);
       for (size_t c = 0; c < corners; ++c) {
-        const size_t slot = slots[c];
+        const size_t slot = converted_mesh ? authored_corner(c) : slots[c];
         const int32_t vi = (slot < faceVtx) ? fvi[slot] : -1;
         if (vi >= 0) s_point_source_indices_[c] = static_cast<uint32_t>(vi);
         float px = 0.0f, py = 0.0f, pz = 0.0f;
@@ -425,40 +441,43 @@ bool RenderStream::buildRenderMesh_(const lightusd::UsdPrim &prim, bool *soup_ou
     // De-index + weld: emit one welded vertex per unique (pos[,uv][,normal])
     // corner, producing an INDEXED mesh. Built inline as faces are walked, so the
     // full per-corner soup never exists — peak ~= welded verts + index buffer.
-    struct WeldKey {
-      uint32_t b[8];
-      bool operator==(const WeldKey &o) const { return std::memcmp(b, o.b, sizeof(b)) == 0; }
+    // The output streams already hold the full vertex key. Keep only its
+    // hash and index in the table, and compare the stored bits on collisions.
+    const auto weldHash = [](const uint32_t (&words)[8]) {
+      uint64_t h = 1469598103934665603ull;
+      for (uint32_t word : words) { h ^= word; h *= 1099511628211ull; }
+      return static_cast<uint32_t>(h ^ (h >> 32));
     };
-    struct WeldHash {
-      size_t operator()(const WeldKey &k) const {
-        uint64_t h = 1469598103934665603ull;  // FNV-1a (folded to size_t for wasm32)
-        for (uint32_t w : k.b) { h ^= w; h *= 1099511628211ull; }
-        return static_cast<size_t>(h ^ (h >> 32));
-      }
-    };
-    std::unordered_map<WeldKey, uint32_t, WeldHash> weld;
+    std::unordered_multimap<uint32_t, uint32_t> weld;
     // Pre-flight a coarse budget for the weld structures: the index buffer is
-    // ~4B per corner and the weld map ~56B per unique vertex (worst case one
+    // ~4B per corner and the weld map up to ~32B per unique vertex (one
     // per corner). This turns the realistic huge-mesh OOM into a per-mesh
     // error instead of an allocator abort; the map still grows incrementally.
     {
-      size_t weld_corners = converted_mesh
-                                ? converted_mesh->triangulated_indices.size()
-                                : 0;
+      size_t weld_corners = converted_corners;
       if (!converted_mesh) {
         for (int32_t nn : fvc) {
-          if (nn >= 3) weld_corners += static_cast<size_t>(nn - 2) * 3;
+          if (nn >= 3) {
+            weld_corners = safe::saturating_add(weld_corners,
+                safe::saturating_mul(static_cast<size_t>(nn - 2), size_t{3}));
+          }
         }
       }
-      const size_t probe = weld_corners * 4 +
-                           std::min(weld_corners, vtxCount ? vtxCount * 2 : weld_corners) * 56;
-      if (!tr::ProbeAlloc(probe)) {
+      const size_t estimated_vertices = vtxCount
+          ? std::min(weld_corners, safe::saturating_mul(vtxCount, size_t{2}))
+          : weld_corners;
+      const size_t probe = safe::saturating_add(
+          safe::saturating_mul(weld_corners, sizeof(uint32_t)),
+          safe::saturating_mul(estimated_vertices, size_t{32}));
+      if (weld_corners > s_indices_.max_size() || !tr::ProbeAlloc(probe)) {
         if (err) *err = "Out of memory welding mesh vertices";
         return false;
       }
+      // The corner count is known before welding. Avoid geometric growth of
+      // the index buffer and the old/new allocations overlapping on resize.
+      s_indices_.reserve(weld_corners);
     }
-    // Welded vertices are bounded below by the point count; reserve to cut
-    // rehash spikes (which transiently inflate the peak).
+    // Use the authored point count as a starting estimate for the weld table.
     constexpr size_t kMaxInitialWeldReserve = size_t(1) << 20;
     weld.reserve(vtxCount ? std::min(vtxCount, kMaxInitialWeldReserve) : 1024);
 
@@ -476,14 +495,21 @@ bool RenderStream::buildRenderMesh_(const lightusd::UsdPrim &prim, bool *soup_ou
         const int32_t ni = nFaceVarying ? indexFromSlot(slot) : vi;
         (void)readVec3(N, ni, &nx, &ny, &nz);
       }
-      WeldKey key;
-      std::memcpy(&key.b[0], &px, 4); std::memcpy(&key.b[1], &py, 4); std::memcpy(&key.b[2], &pz, 4);
-      std::memcpy(&key.b[3], &u, 4); std::memcpy(&key.b[4], &v, 4);
-      std::memcpy(&key.b[5], &nx, 4); std::memcpy(&key.b[6], &ny, 4); std::memcpy(&key.b[7], &nz, 4);
-      auto it = weld.find(key);
-      if (it != weld.end()) {
-        s_indices_.push_back(it->second);
-        return true;
+      const float key[8] = {px, py, pz, u, v, nx, ny, nz};
+      uint32_t words[8];
+      std::memcpy(words, key, sizeof(words));
+      const uint32_t hash = weldHash(words);
+      const auto matches = weld.equal_range(hash);
+      for (auto it = matches.first; it != matches.second; ++it) {
+        const size_t index = it->second;
+        if (std::memcmp(s_points_.data() + index * 3, key, 3 * sizeof(float)) == 0 &&
+            (UV.empty() || std::memcmp(s_uv_.data() + index * 2,
+                                      key + 3, 2 * sizeof(float)) == 0) &&
+            (!haveN || std::memcmp(s_normals_.data() + index * 3,
+                                   key + 5, 3 * sizeof(float)) == 0)) {
+          s_indices_.push_back(it->second);
+          return true;
+        }
       }
       const size_t nextIdx = s_points_.size() / 3;
       if (nextIdx >= kMaxEmittedVertices ||
@@ -496,16 +522,16 @@ bool RenderStream::buildRenderMesh_(const lightusd::UsdPrim &prim, bool *soup_ou
           vi < 0 ? uint32_t(0) : static_cast<uint32_t>(vi));
       if (!UV.empty()) { s_uv_.push_back(u); s_uv_.push_back(v); }
       if (haveN) { s_normals_.push_back(nx); s_normals_.push_back(ny); s_normals_.push_back(nz); }
-      weld.emplace(key, idx);
+      weld.emplace(hash, idx);
       s_indices_.push_back(idx);
       return true;
     };
 
     if (converted_mesh) {
       for (size_t corner = 0;
-           corner < converted_mesh->triangulated_face_vertex_indices.size();
+           corner < converted_corners;
            ++corner) {
-        if (!emit(converted_mesh->triangulated_face_vertex_indices[corner])) {
+        if (!emit(authored_corner(corner))) {
           s_points_.clear(); s_normals_.clear(); s_uv_.clear(); s_indices_.clear();
           if (err) *err = "Mesh exceeds RenderStream emitted-vertex limit";
           return false;

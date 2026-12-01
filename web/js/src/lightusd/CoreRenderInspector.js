@@ -16,24 +16,28 @@ export async function createCoreRenderInspector(native, input, filename='', opti
     stream.setLoadTextureInNative(options.loadTextures!==false);
     let root=bytes;
     let sourceURI=filename;
+    let entries=[];
     if(bytes.length>=4 && bytes[0]===0x50 && bytes[1]===0x4b && bytes[2]===3 && bytes[3]===4) {
-      const entries=parseUSDZEntries(bytes);
+      entries=parseUSDZEntries(bytes);
       if(options.loadTextures!==false && entries.some(entry=>/\.exr$/i.test(entry.name))) {
         if(typeof native.loadFeature!=='function')throw Error('EXR textures require the core EXR feature');
         await native.loadFeature('exr');
       }
       const layer=entries[0];
       if(!layer||!/\.(usd|usda|usdc)$/i.test(layer.name))throw Error('USDZ has no root layer');
+      root=layer.data;
+      sourceURI=layer.name;
+    }
+    if(entries.length || options.memoryAssets?.size) {
       store=new native.AssetStore();
       store.setMemoryLimitBytes(Math.min(limit*1024*1024,1024*1024*1024));
-      const slash=layer.name.lastIndexOf('/');
-      if(slash>=0)store.setBaseWorkingPath(layer.name.slice(0,slash));
+      const slash=sourceURI.lastIndexOf('/');
+      if(slash>=0)store.setBaseWorkingPath(sourceURI.slice(0,slash));
       for(const entry of entries) {
         if(!entry.name.endsWith('/'))store.registerMemoryAsset(entry.name,options.omitTexturePayloads&&isImageName(entry.name)?new Uint8Array():entry.data);
       }
+      for(const [name, data] of options.memoryAssets || []) store.registerMemoryAsset(name,data);
       stream.importAssetStore(store);
-      root=layer.data;
-      sourceURI=layer.name;
     }
     const result=stream.begin(root,sourceURI);
     if(!result.success)throw Error(result.error||`Failed to parse ${filename}`);

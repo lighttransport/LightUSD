@@ -1,4 +1,17 @@
 export const MAX_ASSET_BYTES = 200 * 1024 * 1024;
+export const LOCAL_ASSET_BYTES = 400 * 1024 * 1024;
+
+export function viewerAssetLimit(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === 'localhost' || host === '::1' || host.endsWith('.localhost')) return LOCAL_ASSET_BYTES;
+  const parts = host.split('.').map(Number);
+  if (parts.length === 4 && parts.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
+    const [a, b] = parts;
+    if (a === 127 || a === 10 || (a === 192 && b === 168) ||
+        (a === 172 && b >= 16 && b <= 31) || (a === 100 && b >= 64 && b <= 127)) return LOCAL_ASSET_BYTES;
+  }
+  return MAX_ASSET_BYTES;
+}
 
 export function githubContentsRequest(url) {
   let parsed;
@@ -46,7 +59,11 @@ export class AssetBudget {
   claim(key, bytes) {
     const canonical = String(key || ''); if (this.records.has(canonical)) return false;
     const amount = Number(bytes) || 0;
-    if (this.used + amount > this.maxBytes) throw new Error(`Asset budget exceeded (${formatBytes(this.used + amount)} > ${formatBytes(this.maxBytes)}).`);
+    if (this.used + amount > this.maxBytes) {
+      const error = new Error(`Asset budget exceeded (${formatBytes(this.used + amount)} > ${formatBytes(this.maxBytes)}).`);
+      error.code = 'ASSET_BUDGET_EXCEEDED';
+      throw error;
+    }
     this.records.set(canonical, amount); this.used += amount; return true;
   }
   label() { return `${formatBytes(this.used)} / ${formatBytes(this.maxBytes)}`; }

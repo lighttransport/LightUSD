@@ -263,7 +263,7 @@ bool RenderStream::beginOwned(std::string &&crate, const std::string& source_uri
       bool has_unbound_mesh = false;
       for (const auto& mesh : meshes_) {
         const lightusd::UsdPrim& prim = mesh.GetPrim();
-        const lightusd::UsdPrim bound = lightusd::GetBoundMaterial(stage_, prim);
+        const lightusd::UsdPrim bound = boundMeshMaterial_(prim);
         if (bound.IsValid()) (void)registerMaterial_(bound);
         else has_unbound_mesh = true;
         for (const lightusd::UsdPrim& child : prim.GetChildren()) {
@@ -278,6 +278,7 @@ bool RenderStream::beginOwned(std::string &&crate, const std::string& source_uri
     }
     if (mesh_merge_) {
       const double optimize_start_ms = emscripten_get_now();
+      incremental_budget_index_epoch_ = 0;
       buildOptimizedOutputs_();
       stats_.optimize_ms = emscripten_get_now() - optimize_start_ms;
     }
@@ -376,7 +377,6 @@ int RenderStream::setMaxMemoryLimitMB(int32_t limit_mb) {
 
 
 size_t RenderStream::stageMemoryForBudget_() const {
-    if (mesh_copy_scope_id_ < 0) return stage_.GetMemoryUsage();
     // On-demand opinion fillers can edit arbitrary C++ metadata as well as
     // values. Keep their accounting uncached rather than infer completeness.
     if (stage_.GetRootLayer() && stage_.GetRootLayer()->prim_filler())
@@ -384,6 +384,31 @@ size_t RenderStream::stageMemoryForBudget_() const {
     for (size_t i = 0; i < stage_.GetSubLayerCount(); ++i)
       if (stage_.GetSubLayer(i) && stage_.GetSubLayer(i)->prim_filler())
         return stage_.GetMemoryUsage();
+    if (useIncrementalStageBudget_()) {
+      // Output reads can decode arrays and increase the stage footprint.
+      // Charge the full allocation. Recount on index changes, when these
+      // charges accumulate, or when there is little budget left. A stage
+      // with sublayers can count a shared layer more than once.
+      const size_t index_epoch = lu_storage_index_epoch();
+      const uint64_t decoded = lu_storage_decoded_bytes();
+      if (index_epoch == SIZE_MAX || decoded == UINT64_MAX) return stage_.GetMemoryUsage();
+      if (index_epoch == incremental_budget_index_epoch_) {
+        const uint64_t growth = decoded - incremental_budget_decoded_bytes_;
+        const size_t estimate = safe::saturating_add(
+            incremental_budget_stage_bytes_, static_cast<size_t>(
+                std::min<uint64_t>(growth, SIZE_MAX)));
+        const size_t limit = maxMemoryLimitBytes();
+        const size_t input = stats_.input_bytes;
+        if (growth == 0 ||
+            (growth < (size_t{32} << 20) && input < limit &&
+             estimate < (limit - input) / 2)) return estimate;
+      }
+      incremental_budget_index_epoch_ = index_epoch;
+      incremental_budget_decoded_bytes_ = decoded;
+      incremental_budget_stage_bytes_ = stage_.GetMemoryUsage();
+      return incremental_budget_stage_bytes_;
+    }
+    if (mesh_copy_scope_id_ < 0) return stage_.GetMemoryUsage();
     const size_t epoch = lu_storage_materialization_epoch();
     if (epoch == 0) return stage_.GetMemoryUsage();
     if (!stage_budget_cache_valid_ || stage_budget_cache_epoch_ != epoch) {
@@ -619,6 +644,7 @@ void RenderStream::buildRenderScene_() {
     cfg.mesh.retain_geometry = false;
     cfg.mesh.retain_custom_primvars = true;
     cfg.mesh.retain_triangulation = true;
+    cfg.mesh.retain_only_triangle_corner_remap = true;
     cfg.mesh.retain_analytic_geometry = true;
     cfg.material.load_textures = load_texture_in_native_;
     cfg.material.combine_udim_tiles = combine_udim_tiles_;
@@ -684,6 +710,7 @@ void RenderStream::buildRenderScene_() {
     cfg.point_instancer.duplicate_meshes = false;
     cfg.animation.clip_stage_loader = valueClipLoader_();
     cfg.animation.bake_value_clips = enable_value_clips_;
+    cfg.animation.include_custom_properties = include_custom_animation_;
     cfg.animation.value_clip_sample_rate = value_clip_sample_rate_;
     cfg.animation.value_clip_use_time_range = value_clip_use_time_range_;
     cfg.animation.value_clip_start_time = value_clip_start_time_;

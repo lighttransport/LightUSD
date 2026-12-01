@@ -239,7 +239,7 @@ export function syntheticScene(preset = 'copper') {
 }
 
 /** Stackless median BVH. Immutable copied scene data, no references into WASM. */
-export function packScene(scene, { maxTriangles = 2_000_000 } = {}) {
+export function packScene(scene, { maxTriangles = 2_000_000, topology } = {}) {
   const { positions, indices, normals, uvs, uvSets, tangents, colors, geompropSets, materialIds, materials } = scene;
   const hasColors = !!colors?.length;
   if (!positions || !indices || positions.length % 3 || indices.length % 3 || indices.length === 0) throw new Error('Invalid triangle mesh');
@@ -281,7 +281,12 @@ export function packScene(scene, { maxTriangles = 2_000_000 } = {}) {
     }
     node.escape = nodes.length; return idx;
   }
-  build(tris);
+  if (topology) {
+    for (const node of topology.nodes) nodes.push(node);
+    for (const id of topology.order) ordered.push(tris[id]);
+  } else {
+    build(tris);
+  }
   const nodeData = new Float32Array(nodes.length * 12);
   nodes.forEach((n, i) => nodeData.set([...n.lo, n.first, ...n.hi, n.count, n.escape, 0, 0, 0], i * 12));
   const triangleData = new Float32Array(ordered.length * 156);

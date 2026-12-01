@@ -93,7 +93,7 @@ export function appendRectLights(scene, lights) {
       for(let i=0;i<vertices.length;i++){result.positions.push(...vertices[i].toArray());result.normals.push(...normal.toArray());result.uvs.push(i?0.5+0.5*Math.cos((i-1)*2*Math.PI/segments):0.5,i?0.5+0.5*Math.sin((i-1)*2*Math.PI/segments):0.5);result.colors.push(0,0,0,1);}
       for(let i=0;i<segments;i++){const a=offset,b=offset+1+i,c=offset+1+(i+1)%segments;result.indices.push(...(new Vector3().subVectors(vertices[b-offset],vertices[a-offset]).cross(new Vector3().subVectors(vertices[c-offset],vertices[a-offset])).dot(normal)>0?[a,b,c]:[a,c,b]));result.materialIds.push(material);}
       disks.push({path:light.absPath,radius,worldArea:area,radiance,materialId:material});
-      areaLights.push({path:light.absPath,position:vertices[0].toArray(),normal:normal.toArray(),worldArea:area,radiance,twoSided:false});continue;
+      areaLights.push({path:light.absPath,position:vertices[0].toArray(),normal:normal.toArray(),worldArea:area,radiance,materialId:material,twoSided:false});continue;
     }
     if(lightType==='cylinder') {
       if(light.textureFile||light.enableColorTemperature||light.shapingIesFile||light.shapingFocus>0||light.shapingConeAngle<90||light.diffuse!==undefined&&light.diffuse!==1||light.specular!==undefined&&light.specular!==1||light.shadowEnable===false)throw new Error('Unsupported cylinder light texture, shaping, temperature, or contribution controls');
@@ -112,7 +112,7 @@ export function appendRectLights(scene, lights) {
       for(let i=0;i<segments;i++) { const next=(i+1)%segments,a=offset+i*2,b=a+1,c=offset+next*2+1,d=offset+next*2;result.indices.push(a,d,b,d,c,b);result.materialIds.push(material,material); }
       cylinders.push({path:light.absPath,radius,length,worldArea:area,radiance,materialId:material});
       const center=vertices.reduce((sum,v)=>sum.add(v),new Vector3()).multiplyScalar(1/vertices.length),sampleNormal=new Vector3(1,0,0).applyMatrix3(normalMatrix).normalize();
-      areaLights.push({path:light.absPath,position:center.toArray(),normal:sampleNormal.toArray(),worldArea:area,radiance,twoSided:true,shape:'cylinder'});continue;
+      areaLights.push({path:light.absPath,position:center.toArray(),normal:sampleNormal.toArray(),worldArea:area,radiance,materialId:material,twoSided:true,shape:'cylinder'});continue;
     }
     if(lightType==='geometry') {
       const targetPath=light.geometryTargetPath||light.geometry_target_path||light.properties?.geometryTargetPath||light.properties?.geometry_target_path;
@@ -129,7 +129,7 @@ export function appendRectLights(scene, lights) {
       const material=result.materials.length;result.materials.push({twoSidedEmission:false,nodes:[{name:'emission',category:'uniform_edf',type:'EDF',inputs:{color:{type:'color3',value:radiance}}},{name:'surface',category:'surface',type:'surfaceshader',inputs:{edf:{nodename:'emission'}}}]});
       for(let v=0;v<vc;v++){const src=vo+v;result.positions.push(...sourcePositions.slice(src*3,src*3+3));result.normals.push(...sourceNormals.slice(src*3,src*3+3));result.uvs.push(...sourceUVs.slice(src*2,src*2+2));if(result.tangents.length)result.tangents.push(...(scene.tangents?.slice(src*4,src*4+4)||[0,0,0,1]));if(result.colors.length)result.colors.push(...(scene.colors?.slice(src*4,src*4+4)||[0,0,0,1]));for(const [name,values] of Object.entries(result.geompropSets))values.push(...(scene.geompropSets?.[name]?.slice(src*4,src*4+4)||[0,0,0,0]));for(let slot=0;slot<result.uvSets.length;slot++)result.uvSets[slot].push(...(scene.uvSets?.[slot]?.slice(src*2,src*2+2)||[0,0]));}
       for(let t=io;t<io+ic;t++)result.indices.push(scene.indices[t]-vo+offset);for(let t=io;t<io+ic;t+=3)result.materialIds.push(material);
-      geometryLights.push({path:light.absPath,targetPath,worldArea:area,radiance,materialId:material,materialSyncMode:light.materialSyncMode||light.material_sync_mode||'materialGlowTintsLight'});areaLights.push({path:light.absPath,position:center.toArray(),normal:normal.toArray(),worldArea:area,radiance,twoSided:false,shape:'geometry'});continue;
+      geometryLights.push({path:light.absPath,targetPath,worldArea:area,radiance,materialId:material,materialSyncMode:light.materialSyncMode||light.material_sync_mode||'materialGlowTintsLight'});areaLights.push({path:light.absPath,position:center.toArray(),normal:normal.toArray(),worldArea:area,radiance,materialId:material,twoSided:false,shape:'geometry'});continue;
     }
     if(lightType!=='rect')throw new Error(`Unsupported authored light type: ${light.type}`);
     if(light.textureFile||light.enableColorTemperature||light.shapingIesFile||light.shapingFocus>0||light.shapingConeAngle<90||light.diffuse!==undefined&&light.diffuse!==1||light.specular!==undefined&&light.specular!==1||light.shadowEnable===false)throw new Error('Unsupported rect light texture, shaping, temperature, or contribution controls');
@@ -154,7 +154,7 @@ export function appendRectLights(scene, lights) {
     result.indices.push(...winding.map(i=>i+offset));result.materialIds.push(material,material);
     const center=vertices.reduce((sum,v)=>sum.add(v),new Vector3()).multiplyScalar(.25);
     imported.push({path:light.absPath,worldArea:area,radiance,materialId:material});
-    areaLights.push({path:light.absPath,position:center.toArray(),normal:normal.toArray(),worldArea:area,radiance,twoSided:false});
+    areaLights.push({path:light.absPath,position:center.toArray(),normal:normal.toArray(),worldArea:area,radiance,materialId:material,twoSided:false});
   }
   if(texturedDomes.length>1) {
     const first=texturedDomes[0].image, pixelCount=first.width*first.height;
@@ -165,6 +165,16 @@ export function appendRectLights(scene, lights) {
       for(let i=0;i<data.length;i+=4) { data[i]+=image.data[i]*radiance[0]; data[i+1]+=image.data[i+1]*radiance[1]; data[i+2]+=image.data[i+2]*radiance[2]; data[i+3]=Math.max(data[i+3],image.data[i+3]); }
     }
     environmentTexture={...first,data,colorspace:first.colorspace||'lin_rec709',scale:[1,1,1]};
+  }
+  const vertexCount = result.positions.length / 3;
+  for (const set of result.uvSets) {
+    for (let i = set.length; i < vertexCount * 2; i++) set.push(result.uvs[i]);
+  }
+  if (result.tangents.length) {
+    while (result.tangents.length < vertexCount * 4) result.tangents.push(0, 0, 0, 1);
+  }
+  for (const values of Object.values(result.geompropSets)) {
+    while (values.length < vertexCount * 4) values.push(0, 0, 0, 0);
   }
   const directional=distantLights[0]||{radiance:[0,0,0]};
   result.lighting={environment,directional,directionalLights:distantLights.length?distantLights:[directional],pointLights:points,areaLights,...(environmentTexture?{environmentTexture}: {})};

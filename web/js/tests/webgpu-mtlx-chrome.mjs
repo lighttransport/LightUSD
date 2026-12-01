@@ -10,10 +10,28 @@ import viteConfig from '../vite.webgpu-mtlx.config.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const hardware = process.argv.includes('--hardware');
 const shaderball = process.argv.includes('--shaderball');
+const compileProfile = process.argv.find(argument => argument.startsWith('--compile-profile='))?.split('=', 2)[1];
+const validateOnly = process.argv.includes('--validate-only');
+const chromeEndpoint = process.env.WEBGPU_MTLX_CHROME_ENDPOINT;
 const executablePath = process.env.CHROME_PATH || (process.platform === 'win32' ? 'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe' : undefined);
 const extraChromeArgs = (process.env.WEBGPU_MTLX_CHROME_ARGS || '').split(/\s+/).filter(Boolean);
 const port = Number(process.env.WEBGPU_MTLX_TEST_PORT || 5198);
-const server = await createServer({ configFile: false, ...viteConfig, server: { ...viteConfig.server, port, hmr: false } });
+const validationPage = '/__numeric_validation__.html';
+const validationPagePlugin = {
+  name: 'webgpu-validation-page',
+  configureServer(server) {
+    server.middlewares.use(validationPage, (_request, response) => {
+      response.setHeader('Content-Type', 'text/html');
+      response.end('<!doctype html><title>MaterialX validation</title>');
+    });
+  },
+};
+const server = await createServer({
+  configFile: false,
+  ...viteConfig,
+  plugins: [...viteConfig.plugins, validationPagePlugin],
+  server: { ...viteConfig.server, port, hmr: false, watch: null },
+});
 await server.listen();
 let browser, page, profileDir; const browserLog=[];
 try {
@@ -21,20 +39,62 @@ try {
   for (let i = 0; i < 100; i++) { try { if ((await fetch(`http://127.0.0.1:${port}/webgpu-mtlx.html`)).ok) { started = true; break; } } catch {} await new Promise(r => setTimeout(r, 100)); }
   if (!started) throw new Error('Vite failed to serve webgpu-mtlx.html');
   profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webgpu-mtlx-chrome-'));
-  browser = await puppeteer.launch({ executablePath, userDataDir: profileDir, headless: true, timeout: 60000, protocolTimeout: 600000, args: [...(hardware ? ['--no-sandbox'] : ['--no-sandbox', '--enable-unsafe-webgpu', '--use-angle=swiftshader', '--enable-unsafe-swiftshader']), ...extraChromeArgs] });
+  browser = chromeEndpoint
+    ? await puppeteer.connect({ browserURL: chromeEndpoint, protocolTimeout: 600000 })
+    : await puppeteer.launch({ executablePath, userDataDir: profileDir, headless: true, timeout: 60000, protocolTimeout: 600000, args: [...(hardware ? ['--no-sandbox'] : ['--no-sandbox', '--enable-unsafe-webgpu', '--use-angle=swiftshader', '--enable-unsafe-swiftshader']), ...extraChromeArgs] });
   page = await browser.newPage(); await page.setViewport({ width: 1100, height: 700 });
   page.on('console',msg=>{browserLog.push(msg.text());if(browserLog.length>30)browserLog.shift();});
   const errors = []; page.on('pageerror', e => errors.push(e.message));
-  if (process.argv.includes('--numeric-only') || process.argv.includes('--library-only') || process.argv.includes('--opacity-only') || process.argv.includes('--frames-only') || process.argv.includes('--bump-only') || process.argv.includes('--transport-only')) {
-    // Avoid renderer pipeline compilation: isolate graph/WGSL numeric failures.
-    const numericURL = `http://127.0.0.1:${port}/__numeric_validation__.html`;
-    await page.setRequestInterception(true);
-    page.on('request', request => {
-      if (request.url() === numericURL) request.respond({ status: 200, contentType: 'text/html', body: '<!doctype html><title>MaterialX numeric validation</title>' });
-      else request.continue();
-    });
-    await page.goto(numericURL, { waitUntil: 'domcontentloaded' });
-    const numericReport = await page.evaluate(async ({renderValidation,libraryOnly,transportOnlyFromHost}) => {
+  if (compileProfile) {
+    await page.exposeFunction('reportCompileProgress', message => console.log(message));
+  }
+  if (compileProfile || process.argv.includes('--numeric-only') || process.argv.includes('--library-only') || process.argv.includes('--opacity-only') || process.argv.includes('--frames-only') || process.argv.includes('--bump-only') || process.argv.includes('--transport-only')) {
+    await page.goto(`http://127.0.0.1:${port}${validationPage}`, { waitUntil: 'domcontentloaded' });
+    if (compileProfile && !['glass', 'shaderball'].includes(compileProfile)) throw new Error('--compile-profile must be glass or shaderball');
+    const numericReport = await page.evaluate(async ({renderValidation,libraryOnly,transportOnlyFromHost,compileProfile:compileCase,validateOnly:validateModules}) => {
+      if (compileCase) {
+        const [{createRenderer}, sceneModule, {shaderSource}, {wgslModulesForEntryPoints}] = await Promise.all([
+          import('/src/webgpu-mtlx/renderer.js'), import('/src/webgpu-mtlx/scene.js'),
+          import('/src/webgpu-mtlx/shaders.js'), import('/src/webgpu-mtlx/wgsl-modules.js'),
+        ]);
+        const canvas=document.createElement('canvas');canvas.width=64;canvas.height=64;document.body.append(canvas);
+        const renderer=await createRenderer(canvas,{lightRT:true,resolutionScale:1});
+        renderer.addEventListener('progress', ({detail}) => {
+          if (typeof detail === 'string') void globalThis.reportCompileProgress(detail);
+        });
+        try {
+          const scene=compileCase==='glass'
+            ? sceneModule.syntheticScene('glass')
+            : await (await import('/src/webgpu-mtlx/usd-scene.js')).loadShaderBallGeometry();
+          if(validateModules){
+            const entries=['traceIntersect','traceMedium','tracePhysical'];
+            const shaderStart=performance.now();
+            const source=shaderSource(scene.materials,{},scene.lighting||{},{physical:true,physicalOnly:true,splitPhysical:true,compact:true});
+            const shaderGenerationMilliseconds=performance.now()-shaderStart;
+            const modules=wgslModulesForEntryPoints(source,entries);const validation=[];
+            for(const entryPoint of entries){
+              const start=performance.now();await renderer.module(modules[entryPoint]);
+              validation.push({entryPoint,sourceBytes:new TextEncoder().encode(modules[entryPoint]).byteLength,moduleValidationMilliseconds:performance.now()-start});
+            }
+            return {compileCase,adapter:renderer.stats.adapter,triangles:scene.triangleCount||scene.indices?.length/3,
+              shaderGenerationMilliseconds,sourceBytes:new TextEncoder().encode(source).byteLength,validation,errors:renderer.errors};
+          }
+          const loadStart=performance.now();
+          await renderer.loadScene(scene);
+          const sceneLoadMilliseconds=performance.now()-loadStart;
+          renderer.setMode('path-physical');
+          await renderer.ensurePhysicalPipeline();
+          for (let step = 0; step < 256 && renderer.samples === 0; step++) {
+            await renderer.renderStep();
+          }
+          if (renderer.samples === 0) throw new Error('No physical sample completed within 256 dispatches');
+          if(renderer.errors.length)throw new Error(renderer.errors.join('\n'));
+          const capture=await renderer.capture({format:'float32'});
+          if(!capture.pixels.every(Number.isFinite))throw new Error('Physical render produced non-finite pixels');
+          return {compileCase,adapter:renderer.stats.adapter,triangles:renderer.stats.triangles,sceneLoadMilliseconds,
+            physicalCompilation:renderer.stats.physicalCompilation,samples:renderer.samples,errors:renderer.errors};
+        } finally {renderer.dispose();}
+      }
       if (renderValidation) {
         const { createRenderer } = await import('/src/webgpu-mtlx/renderer.js');
         const { validateOpacityScenes, validateSurfaceFrameScenes } = await import('/src/webgpu-mtlx/reference-validation.js');
@@ -61,10 +121,20 @@ try {
         if (gpuErrors.length) throw new Error(gpuErrors.join('\n'));
         return { numeric, libraryGraphs, transport, adapter: { vendor: adapter.info.vendor, architecture: adapter.info.architecture, isFallbackAdapter: adapter.info.isFallbackAdapter } };
       } finally { device.destroy(); }
-    }, {renderValidation:process.argv.includes('--bump-only')?'bump':process.argv.includes('--frames-only')?'frames':process.argv.includes('--opacity-only')?'opacity':null,libraryOnly:process.argv.includes('--library-only'),transportOnlyFromHost:process.argv.includes('--transport-only')});
-    if (hardware) assert.equal(numericReport.adapter.isFallbackAdapter, false);
-    assert.deepEqual(errors, []);
+    }, {renderValidation:process.argv.includes('--bump-only')?'bump':process.argv.includes('--frames-only')?'frames':process.argv.includes('--opacity-only')?'opacity':null,libraryOnly:process.argv.includes('--library-only'),transportOnlyFromHost:process.argv.includes('--transport-only'),compileProfile,validateOnly});
     console.log(JSON.stringify({ browser: await browser.version(), ...numericReport }, null, 2));
+    if (hardware) assert.equal(numericReport.adapter.isFallbackAdapter, false);
+    if (compileProfile) {
+      assert.deepEqual(numericReport.errors,[]);
+      if(validateOnly)assert.equal(numericReport.validation.length,3);
+      else {
+        assert.equal(numericReport.physicalCompilation.stages.length,3);
+        assert.ok(numericReport.samples>0);
+      }
+      if (hardware && !validateOnly) assert.ok(numericReport.physicalCompilation.totalMilliseconds<=10000,
+        `${compileProfile} cold LightRT compile took ${numericReport.physicalCompilation.totalMilliseconds}ms`);
+    }
+    assert.deepEqual(errors, []);
   } else {
   await page.goto(`http://127.0.0.1:${port}/webgpu-mtlx.html?manual&width=96&height=64`, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForFunction(() => window.__webgpuMtlx?.ready || window.__webgpuMtlx?.errors.length, { timeout: 60000 });
@@ -278,4 +348,4 @@ try {
 } catch(e) {
   const state=await page?.evaluate(()=>({url:location.href,status:document.getElementById('status')?.textContent,ready:window.__webgpuMtlx?.ready,errors:window.__webgpuMtlx?.errors})).catch(()=>null);
   console.error(JSON.stringify({failure:e.message,state,browserLog},null,2));throw e;
-} finally { await browser?.close(); await server?.close(); if (typeof profileDir === 'string') fs.rmSync(profileDir, { recursive: true, force: true }); }
+} finally { if (chromeEndpoint) { await page?.close().catch(() => {}); browser?.disconnect(); } else await browser?.close(); await server?.close(); if (typeof profileDir === 'string') fs.rmSync(profileDir, { recursive: true, force: true }); }

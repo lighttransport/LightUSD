@@ -98,6 +98,21 @@ with tempfile.TemporaryDirectory(prefix='lightusd-render-example-') as directory
             info=zipfile.ZipInfo(name);pad=(-z.fp.tell()-30-len(name.encode())-4)%64
             info.extra=struct.pack('<HH',0x1986,pad)+b'\0'*pad;z.writestr(info,data)
     archived=load('--texload',input=archive);assert archived['buffers'][0]['bytes']==4
+    two_maps=source.replace('token outputs:surface\n  }',
+        'float inputs:roughness.connect=</World/Look/Tex2.outputs:r>\n   token outputs:surface\n  }', 1)
+    two_maps=two_maps.replace('  def Shader "Tex" {', '''  def Shader "Tex2" {
+   uniform token info:id="UsdUVTexture"
+   asset inputs:file=@blue.png@
+   float outputs:r
+  }
+  def Shader "Tex" {''')
+    two_archive=root/'two.usdz'
+    with zipfile.ZipFile(two_archive,'w',compression=zipfile.ZIP_STORED) as z:
+        for name,data in [('nested/root.usda',two_maps.encode()),('nested/red.png',png()),('nested/blue.png',png())]:
+            info=zipfile.ZipInfo(name);pad=(-z.fp.tell()-30-len(name.encode())-4)%64
+            info.extra=struct.pack('<HH',0x1986,pad)+b'\0'*pad;z.writestr(info,data)
+    images=load('--texload',input=two_archive)['images']
+    assert len(images)==2 and all(image['decoded'] for image in images)
     dependent=root/'ref.usda';dependent.write_text('#usda 1.0\ndef Xform "Ref" (references=@scene.usda@</World>) {}\n')
     assert load(input=dependent)['summary']['num_meshes']==1
     payload=root/'payload.usda';payload.write_text('#usda 1.0\ndef Xform "Payload" (prepend payload=@scene.usda@</World>) {}\n')

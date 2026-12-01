@@ -77,6 +77,10 @@ stream.delete();
 assert.deepEqual([...image.data],[12,34,56,255]);
 const loose=await createCoreRenderInspector(native,new TextEncoder().encode('#usda 1.0\ndef Cube "Box" {}\n'),'box.usda');
 assert.equal(loose.numMeshes(),1);loose.delete();
+const looseRef=new TextEncoder().encode('#usda 1.0\ndef Xform "Parent" (references=@child.usda@</World>) {}\n');
+const withMemoryAsset=await createCoreRenderInspector(native,looseRef,'root.usda',{
+  loadTextures:false,memoryAssets:new Map([['child.usda',source]])});
+assert.equal(withMemoryAsset.numMeshes(),1);withMemoryAsset.delete();
 const cache=new native.AssetStore();
 cache.registerMemoryAsset('nested/root.usda',source);
 cache.registerMemoryAsset('nested/textures/check.png',encode([12,34,56,255]));

@@ -238,15 +238,24 @@ def main():
         scene.camera.data.dof.focus_distance = focus
     scene.render.engine = "CYCLES"
     preferences = bpy.context.preferences.addons["cycles"].preferences
-    preferences.compute_device_type = "HIP"
-    preferences.use_hiprt = os.environ.get("LIGHTUSD_CYCLES_HIPRT", "0") == "1"
-    preferences.refresh_devices()
-    devices = [device for device in preferences.devices if device.type == "HIP"]
-    if not devices:
-        raise RuntimeError("Cycles did not find a HIP GPU")
-    for device in preferences.devices:
-        device.use = device == devices[0]
-    scene.cycles.device = "GPU"
+    backend = os.environ.get("LIGHTUSD_CYCLES_DEVICE", "HIP").upper()
+    hiprt = backend == "HIP" and os.environ.get("LIGHTUSD_CYCLES_HIPRT", "0") == "1"
+    if backend == "CPU":
+        scene.cycles.device = "CPU"
+        device_name = "CPU"
+    elif backend == "HIP":
+        preferences.compute_device_type = backend
+        preferences.use_hiprt = hiprt
+        preferences.refresh_devices()
+        devices = [device for device in preferences.devices if device.type == backend]
+        if not devices:
+            raise RuntimeError("Cycles did not find a HIP GPU")
+        for device in preferences.devices:
+            device.use = device == devices[0]
+        scene.cycles.device = "GPU"
+        device_name = devices[0].name
+    else:
+        raise ValueError(f"Unsupported Cycles device {backend!r}")
     scene.cycles.samples = samples
     scene.cycles.seed = 1
     scene.cycles.max_bounces = 12
@@ -270,8 +279,8 @@ def main():
     bpy.ops.render.render(write_still=True)
     scene.render.image_settings.file_format = "PNG"
     bpy.data.images["Render Result"].save_render(str(output / "capture.png"), scene=scene)
-    report = {"backend": "HIP", "device": devices[0].name, "samples": samples,
-              "blender": bpy.app.version_string, "hiprt_requested": preferences.use_hiprt,
+    report = {"backend": backend, "device": device_name, "samples": samples,
+              "blender": bpy.app.version_string, "hiprt_requested": hiprt,
               "material_sources": mapped,
               "approximations": approximations, "camera": camera}
     (output / "native-report.json").write_text(json.dumps(report, indent=2))

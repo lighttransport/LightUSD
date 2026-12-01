@@ -12,6 +12,7 @@ import { refineDisplacementScene } from '../src/webgpu-mtlx/displacement.js';
 import { fetchResource, inspectEXR, inspectEXRHeader, decodeImage, atlasUDIMImages, collectMaterialXNodes, expandMaterialXFrameFilename } from '../src/webgpu-mtlx/resources.js';
 import { appendRectLights } from '../src/webgpu-mtlx/usd-lights.js';
 import { mayEmit } from '../src/webgpu-mtlx/emission.js';
+import { wgslModuleForEntryPoint, wgslModulesForEntryPoints } from '../src/webgpu-mtlx/wgsl-modules.js';
 import { materialXFromUSD } from '../src/webgpu-mtlx/usd-graph.js';
 import { USDTextureSources } from '../src/webgpu-mtlx/usd-texture-sources.js';
 import { parseIES, iesTiltReference } from '../src/webgpu-mtlx/ies.js';
@@ -289,7 +290,7 @@ test('USD rect lights preserve world-space area, radiance and negative-Z orienta
   assert.equal(r.provenance.rectLights[0].worldArea,36);
   assert.deepEqual(r.provenance.rectLights[0].radiance,[2/3,1/3,1/6]);
   assert.equal(r.lighting.areaLights.length,1);assert.deepEqual(r.lighting.areaLights[0].position,[1,2,3]);
-  assert.match(shaderSource(syntheticScene('default').materials,{},r.lighting),/authoredAreaDirect/);
+  assert.match(shaderSource(syntheticScene('default').materials,{},r.lighting),/const analyticLights = array/);
   assert.equal(r.normals[2],-1);assert.equal(r.positions[2],3);assert.equal(scene.positions.length,0);
   assert.equal(r.materials[0].twoSidedEmission,false);
   assert.throws(()=>appendRectLights(scene,[{...light,textureFile:'light.exr'}]),/Unsupported/);
@@ -338,7 +339,7 @@ test('authored point lights become bounded emissive geometry', () => {
   assert.equal(r.positions.length,18);assert.equal(r.indices.length,24);assert.equal(r.materialIds.length,8);
   assert.deepEqual(r.provenance.pointLights[0].position,[1,2,3]);
   assert.deepEqual(r.lighting.pointLights[0].position,[1,2,3]);
-  assert.match(shaderSource(syntheticScene('default').materials,{},r.lighting),/authoredPointDirect/);
+  assert.match(shaderSource(syntheticScene('default').materials,{},r.lighting),/const analyticLights = array/);
   assert.equal(r.materials[0].twoSidedEmission,true);
   assert.throws(()=>appendRectLights(scene,[{type:'point',position:[0,0,0],radius:0}]),/radius must be positive/);
   const transformed=appendRectLights(scene,[{type:'sphere',transform:[1,0,0,0,0,1,0,0,0,0,1,0,-2,4,6,1],radius:.25}]);
@@ -365,7 +366,7 @@ test('authored cylinder lights preserve transformed side emission', () => {
   assert.equal(r.positions.length,24*2*3);assert.equal(r.indices.length,24*6);assert.equal(r.materialIds.length,48);
   assert.equal(r.provenance.cylinderLights.length,1);assert.equal(r.lighting.areaLights[0].shape,'cylinder');
   assert.ok(Math.abs(r.provenance.cylinderLights[0].worldArea-2*Math.PI*1*2*2.5)<0.5);
-  assert.match(shaderSource(syntheticScene('default').materials,{},r.lighting),/authoredAreaDirect/);
+  assert.match(shaderSource(syntheticScene('default').materials,{},r.lighting),/const analyticLights = array/);
   assert.equal(r.materials[0].twoSidedEmission,false);
   assert.throws(()=>appendRectLights(scene,[{type:'cylinder',radius:0,length:1}]),/Invalid cylinder/);
 });
@@ -375,7 +376,7 @@ test('shaped sphere lights preserve spot cone emission', () => {
   assert.equal(r.positions.length,18);assert.equal(r.indices.length,24);assert.equal(r.provenance.pointLights[0].type,'spot');
   assert.deepEqual(r.provenance.pointLights[0].coneDirection,[0,0,-1]);
   assert.equal(r.materials[0].nodes[0].category,'conical_edf');
-  assert.match(shaderSource(syntheticScene('default').materials,{},r.lighting),/coneWeight/);
+  assert.match(shaderSource(syntheticScene('default').materials,{},r.lighting),/smoothstep\(light.outer,light.inner/);
   assert.throws(()=>appendRectLights(scene,[{type:'spot',angle:0,transform:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}]),/Invalid spot light cone/);
 });
 test('geometry lights duplicate bounded target mesh emission', () => {
@@ -383,7 +384,7 @@ test('geometry lights duplicate bounded target mesh emission', () => {
   const result=appendRectLights(scene,[{type:'Geometry',absPath:'/Light',properties:{geometryTargetPath:'/Target',materialSyncMode:'materialGlowTintsLight'},intensity:4,exposure:1,color:[1,.5,.25],normalize:true}]);
   assert.equal(result.positions.length,18); assert.equal(result.indices.length,6); assert.equal(result.materialIds.length,2);
   assert.equal(result.lighting.areaLights[0].shape,'geometry'); assert.equal(result.provenance.geometryLights[0].targetPath,'/Target');
-  assert.match(shaderSource(result.materials,{},result.lighting),/authoredAreaDirect/);
+  assert.match(shaderSource(result.materials,{},result.lighting),/const analyticLights = array/);
   assert.throws(()=>appendRectLights(scene,[{type:'geometry',geometryTargetPath:'/Missing'}]),/bounded mesh target binding/);
 });
 test('resource fetch enforces streaming budgets and HTTP errors',async()=>{
@@ -496,6 +497,83 @@ test('closure composition preserves lobe bounds and interior ownership',()=>{
     {name:'layer',category:'layer',type:'BSDF',inputs:{top:{nodename:'leaf'},base:{nodename:'empty'}}}]};
   assert.match(compileGraph(emptyLayer).body,/nativeDiffuse/);
 });
+test('physical closure storage is specialized to the compiled material bound',()=>{
+  const leaf={name:'leaf',category:'oren_nayar_diffuse_bsdf',type:'BSDF'};
+  const surface={name:'surface',category:'surface',type:'surfaceshader',inputs:{bsdf:{nodename:'leaf'}}};
+  const single=shaderSource([{nodes:[leaf,surface],output:{nodename:'surface'}}],{},undefined,{physical:true,physicalOnly:true});
+  assert.match(single,/lobes:array<Lobe,1>, scales:array<vec3f,1>/);
+  assert.match(single,/nodes:array<ClosureNode,1>/);
+  const composed=shaderSource([{nodes:[leaf,{name:'other',category:'sheen_bsdf',type:'BSDF'},
+    {name:'sum',category:'add',type:'BSDF',inputs:{in1:{nodename:'leaf'},in2:{nodename:'other'}}},
+    {...surface,inputs:{bsdf:{nodename:'sum'}}}],output:{nodename:'surface'}}],{},undefined,{physical:true,physicalOnly:true});
+  assert.match(composed,/lobes:array<Lobe,2>, scales:array<vec3f,2>/);
+  assert.match(composed,/nodes:array<ClosureNode,1>/);
+  assert.match(composed,/c\.count>2u\|\|c\.nodeCount>1u/);
+  const defaultOpenPbr={nodes:[{name:'surface',category:'open_pbr_surface',type:'surfaceshader'}]};
+  const defaultOpenGraph=compileGraph(defaultOpenPbr,{material:true});
+  assert.equal(defaultOpenGraph.closureCount,1);assert.equal(defaultOpenGraph.closureNodeCount,0);
+  assert.doesNotMatch(defaultOpenGraph.body,/closureMix|closureLayer|nativeSubsurface|nativeDielectric|nativeSheen/);
+  const openPbr=shaderSource([defaultOpenPbr],{},undefined,{physical:true,physicalOnly:true});
+  assert.match(openPbr,/lobes:array<Lobe,1>, scales:array<vec3f,1>/);
+  assert.match(openPbr,/nodes:array<ClosureNode,1>/);
+  const empty={name:'empty',category:'constant',type:'BSDF',inputs:{value:{type:'BSDF',value:''}}};
+  const sparse=shaderSource([{nodes:[leaf,empty,
+    {name:'sum1',category:'add',type:'BSDF',inputs:{in1:{nodename:'leaf'},in2:{nodename:'empty'}}},
+    {name:'sum2',category:'add',type:'BSDF',inputs:{in1:{nodename:'sum1'},in2:{nodename:'empty'}}},
+    {...surface,inputs:{bsdf:{nodename:'sum2'}}}]}],{},undefined,{physical:true,physicalOnly:true});
+  assert.match(sparse,/lobes:array<Lobe,1>, scales:array<vec3f,1>/);
+  assert.match(sparse,/nodes:array<ClosureNode,2>/);
+});
+test('folding a BSDF mix preserves the selected closure tree bound', () => {
+  const doc = {
+    foldStaticBranches: true,
+    nodes: [
+      {name: 'diffuse', category: 'oren_nayar_diffuse_bsdf', type: 'BSDF'},
+      {name: 'sum', category: 'add', type: 'BSDF', inputs: {
+        in1: {nodename: 'diffuse'}, in2: {nodename: 'diffuse'},
+      }},
+      {name: 'mix', category: 'mix', type: 'BSDF', inputs: {
+        bg: {nodename: 'sum'}, fg: {nodename: 'diffuse'}, mix: {type: 'float', value: 0},
+      }},
+      {name: 'surface', category: 'surface', type: 'surfaceshader', inputs: {bsdf: {nodename: 'mix'}}},
+    ],
+    output: {nodename: 'surface'},
+  };
+  const graph = compileGraph(doc, {material: true});
+  assert.equal(graph.closureCount, 2);
+  assert.equal(graph.closureNodeCount, 1);
+});
+test('LightRT WGSL modules retain only each pass entry point and its function dependencies',()=>{
+  const source=`struct Data { value:f32 }
+const LIMIT=4u;
+fn shared()->f32 { return helper(); } fn helper()->f32 { return 1.0; }
+fn unused()->f32 { /* } comment */ return 2.0; }
+@compute @workgroup_size(1) fn intersectPass() { let value=shared(); }
+@compute @workgroup_size(1) fn shadePass() { let value=helper(); }
+`;
+  const modules=wgslModulesForEntryPoints(source,['intersectPass','shadePass']);
+  assert.match(modules.intersectPass,/struct Data/);
+  assert.match(modules.intersectPass,/const LIMIT/);
+  assert.match(modules.intersectPass,/fn shared/);
+  assert.match(modules.intersectPass,/fn helper/);
+  assert.match(modules.intersectPass,/@compute @workgroup_size\(1\) fn intersectPass/);
+  assert.doesNotMatch(modules.intersectPass,/fn unused|fn shadePass/);
+  assert.match(modules.shadePass,/fn helper/);
+  assert.doesNotMatch(modules.shadePass,/return helper\(\)/);
+  assert.doesNotMatch(modules.shadePass,/fn shared|fn unused|fn intersectPass/);
+  assert.throws(()=>wgslModuleForEntryPoint(source,'missingPass'),/entry point not found/);
+  const shader=shaderSource(syntheticScene('glass').materials,{},undefined,{physical:true,physicalOnly:true,splitPhysical:true});
+  const physical=wgslModulesForEntryPoints(shader,['traceIntersect','traceMedium','tracePhysical']);
+  assert.doesNotMatch(physical.traceIntersect,/fn traceMedium|fn tracePhysical|fn rasterVertex/);
+  assert.doesNotMatch(physical.traceMedium,/fn traceIntersect|fn tracePhysical|fn rasterVertex/);
+  assert.doesNotMatch(physical.tracePhysical,/fn traceIntersect|fn traceMedium|fn rasterVertex/);
+  assert.ok(physical.tracePhysical.length < shader.length);
+  assert.doesNotMatch(physical.traceMedium, /mediumMajorant\(|fn material\d+\(/);
+  const materials = syntheticScene('glass').materials;
+  materials[1].mediumMajorant = 1;
+  const heterogeneous = shaderSource(materials, {}, undefined, {physicalOnly: true, splitPhysical: true});
+  assert.match(wgslModuleForEntryPoint(heterogeneous, 'traceMedium'), /mediumMajorant\(/);
+});
 test('native closures compile and unsupported uniform inputs are diagnosed',()=>{
   for(const preset of ['native-copper','native-glass']) {
     const resources={};const source=shaderSource(syntheticScene(preset).materials,resources);
@@ -523,7 +601,7 @@ test('native closures compile and unsupported uniform inputs are diagnosed',()=>
   const oren={nodes:[{name:'o',category:'oren_nayar_diffuse_bsdf',type:'BSDF',inputs:{roughness:{type:'float',value:.4}}}]};
   assert.match(compileGraph(oren,{material:true}).body,/nativeDiffuse/);
   oren.nodes[0].inputs.energy_compensation={type:'boolean',value:true};
-  assert.throws(()=>compileGraph(oren,{material:true}),/energy-compensated Oren-Nayar/);
+  assert.match(compileGraph(oren,{material:true}).body,/withDiffuseEnergyCompensation\(nativeDiffuse\(.*true\)/);
   const dielectricTangent={nodes:[{name:'d',category:'dielectric_bsdf',type:'BSDF',inputs:{tangent:{type:'vector3',value:[1,0,0]}}}]};
   assert.doesNotThrow(()=>compileGraph(dielectricTangent,{material:true}));
   const hairTangent={nodes:[{name:'h',category:'chiang_hair_bsdf',type:'BSDF',inputs:{tangent:{type:'vector3',value:[1,0,0]}}}]};
@@ -762,6 +840,17 @@ test('image packing preserves bounded decoded image layers', () => {
   const flat = packImages([layer(.2)]).descriptors[0];
   assert.throws(() => compileGraph({ nodes: [{ name: 'tex', category: 'image', type: 'color3', inputs: { file: { type: 'filename', value: 'flat' }, layer: { type: 'integer', value: 1 } } }] }, { imageDescriptors: { flat } }), /decoded layered image/);
   assert.throws(() => packImages([{ ...layer(.2), frames: [layer(.4)], layers: [layer(.8)] }]), /combine layers and frames/);
+});
+test('empty MaterialX image layer defaults select the ordinary image resource', () => {
+  const document = { nodes: [{ name: 'tex', category: 'image', type: 'color3', inputs: {
+    file: { type: 'filename', value: 'flat' }, layer: { type: 'string', value: '' },
+  } }] };
+  const imageDescriptors = { flat: { offset: 0, width: 2, height: 2, levels: 1 } };
+  const compiled = compileGraph(document, { imageDescriptors });
+  assert.match(compiled.body, /imageSample\(0u/);
+  assert.throws(() => compileGraph({ ...document, nodes: [{ ...document.nodes[0], inputs: {
+    ...document.nodes[0].inputs, layer: { type: 'string', value: 'coat' },
+  } }] }, { imageDescriptors }), /decoded layered image/);
 });
 test('image budgets, finite float32, dimensions and color interpretation are validated', () => {
   const image = { width: 1, height: 1, data: [0,0,0,1] };

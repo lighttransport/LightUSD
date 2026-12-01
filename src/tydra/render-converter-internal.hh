@@ -88,7 +88,7 @@ class RenderSceneConverter::Impl {
   // Robustly triangulate an already-populated RenderMesh. Custom/lazy
   // pipelines can share the converter's earcut, quad-diagonal, winding and
   // hole handling without constructing a complete RenderScene.
-  bool TriangulateMesh(RenderMesh* mesh);
+  bool TriangulateMesh(RenderMesh* mesh, bool corner_remap_only = false);
 
   // Texture loading
   bool LoadTexture(const std::string& asset_path, TextureImage* out);

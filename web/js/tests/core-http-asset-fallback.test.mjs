@@ -44,4 +44,17 @@ const result = await flattenOverHttp({
 assert.deepEqual(requested, ['assets/dep.usda', 'dep.usda']);
 assert.equal(provided, true);
 assert.equal(parseUSDZEntries(result.usdz)[0].name, 'root.usdc');
+const batches = [];
+class AssetSession extends FlattenSession {
+  step() { return {success:true, status:'done', data:encode('PXR-USDC'), assetPaths:['first.png','missing.png','second.png']}; }
+}
+await flattenOverHttp({
+  renderer:{native:{FlattenSession:AssetSession}}, rootBytes:encode('#usda 1.0\n'), filename:'root.usda',
+  resolver:{setAsset() {}, async resolveAsync(path) {
+    if (path.includes('missing')) throw Error('missing');
+    return [path, encode('image'), path];
+  }},
+  onProgress: info => batches.push([info.completedFiles, info.totalFiles]),
+});
+assert.deepEqual(batches, [[0,3],[1,3],[2,3],[3,3]]);
 console.log('ok - core HTTP flatten rejects an HTML fallback and resolves a prefixed dependency');

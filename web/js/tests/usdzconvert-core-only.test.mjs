@@ -1451,6 +1451,61 @@ def Xform "Second" (
   }
 });
 
+await testAsync('viewer animation omits custom samples but keeps node and skeletal tracks', async () => {
+  const fixture = ENTITY_SCENE_USDA.replace(
+    'uniform token[] xformOpOrder = ["xformOp:translate"]',
+    `uniform token[] xformOpOrder = ["xformOp:translate"]
+     custom float[] unused.timeSamples = { 0: [1, 2, 3], 1: [4, 5, 6] }`);
+  const read = (includeCustom) => {
+    const stream = new native.RenderStream();
+    try {
+      stream.setIncludeCustomAnimation(includeCustom);
+      const result = stream.begin(new TextEncoder().encode(fixture));
+      assert.ok(result?.success, result?.error || stream.error());
+      return Array.from({length: stream.numAnimations()}, (_, i) => stream.getAnimation(i));
+    } finally {
+      stream.delete();
+    }
+  };
+  const full = read(true);
+  const viewer = read(false);
+  const channels = (clips) => clips.flatMap((clip) =>
+    clip.channels.map(({sampler, ...channel}, i) => {
+      const {index, ...sample} = clip.samplers[i];
+      return [channel, sample];
+    }));
+  assert.ok(channels(full).some(([channel]) => channel.propertyName === 'unused'));
+  assert.ok(channels(viewer).some(([channel]) => channel.propertyName === 'xformOp:translate'));
+  assert.ok(channels(viewer).some(([channel]) => channel.propertyName === 'translations'));
+  assert.deepEqual(channels(viewer),
+    channels(full).filter(([channel]) => channel.propertyName !== 'unused'));
+});
+
+await testAsync('core compact triangulation preserves authored corners and winding', async () => {
+  const fixture = `#usda 1.0
+def Mesh "Plain" {
+    point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [2,0,1]
+}
+def Mesh "WithHole" {
+    point3f[] points = [(0,0,0), (1,0,0), (1,1,0), (0,1,0)]
+    int[] faceVertexCounts = [3,3]
+    int[] faceVertexIndices = [0,1,2,0,2,3]
+    int[] holeIndices = [0]
+    uniform token orientation = "leftHanded"
+}
+`;
+  const stream = new native.RenderStream();
+  try {
+    const result = stream.begin(new TextEncoder().encode(fixture));
+    assert.ok(result?.success, result?.error || stream.error());
+    assert.equal(stream.meshCount(), 2);
+    assert.deepEqual(Array.from(stream.getMeshCopy(0).indices), [2,0,1]);
+    assert.deepEqual(Array.from(stream.getMeshCopy(1).indices), [0,3,2]);
+  } finally { stream.delete(); }
+});
+
 await testAsync('core mesh-only path uses robust concave triangulation', async () => {
   const stream = new native.RenderStream();
   try {
@@ -1985,6 +2040,34 @@ async function convertEntityScene(rootLayerFormat) {
     reencode: false,
   });
 }
+
+await testAsync('viewer streams the root and retains deferred package textures', async () => {
+  const {usdz} = await convert('usdc');
+  const loader = new LightUSDLoader({suppressNativeInfoLogs: true});
+  await loader.init({useMemory64: wasm64});
+  const load = (options, data = usdz) => new Promise((resolve, reject) =>
+    loader.parse(data, 'package.usdz', resolve, reject, {backend: 'core', ...options}));
+  const regular = await load({});
+  try {
+    const compact = await load({streamRootLayer: true, deferPackageMedia: true});
+    try {
+      assert.equal(compact.numMeshes(), regular.numMeshes());
+      assert.deepEqual(compact.getMeshCopy(0).texturePaths, regular.getMeshCopy(0).texturePaths);
+      assert.deepEqual(compact.getArchiveTextureBytes('textures/dummy.png'),
+        new Uint8Array([137, 80, 78, 71]));
+      assert.ok(compact.getStats().providedAssetBytes < regular.getStats().providedAssetBytes);
+    } finally { compact.delete(); }
+    const ranged = await load({deferPackageMedia: true}, new Blob([usdz]));
+    try {
+      assert.equal(ranged.numMeshes(), regular.numMeshes());
+      assert.deepEqual(ranged.getMeshCopy(0).texturePaths, regular.getMeshCopy(0).texturePaths);
+      const texture = ranged.getArchiveTextureBytes('textures/dummy.png');
+      assert.ok(texture instanceof Blob);
+      assert.deepEqual(new Uint8Array(await texture.arrayBuffer()),
+        new Uint8Array([137, 80, 78, 71]));
+    } finally { ranged.delete(); }
+  } finally { regular.delete(); }
+});
 
 await testAsync('core WASM usdzconvert writes USDA root USDZ', async () => {
   const { usdz, stats } = await convert('usda');

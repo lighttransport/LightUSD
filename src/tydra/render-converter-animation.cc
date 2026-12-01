@@ -605,6 +605,8 @@ bool RenderSceneConverter::Impl::ConvertAnimation(const Stage& stage,
             config_.animation.value_clip_start_time,
             config_.animation.value_clip_end_time);
         for (const std::string& property : properties) {
+          if (!config_.animation.include_custom_properties &&
+              !IsXformAnimationProperty(property)) continue;
           if (!baked_properties.insert(property).second) continue;
           const auto prop_id =
               ::lightusd::GetPropNameTable().find(property);
@@ -815,10 +817,10 @@ bool RenderSceneConverter::Impl::ConvertAnimation(const Stage& stage,
   for (const auto& prop_id : sampled_props) {
     const std::string prop_name(
         ::lightusd::GetPropNameTable().get(prop_id));
+    const bool is_xform = IsXformAnimationProperty(prop_name);
+    if (!is_xform && !config_.animation.include_custom_properties) continue;
     const auto* samples = prim.GetTimeSamples(prop_id);
     if (!samples || samples->empty()) continue;
-
-    const bool is_xform = IsXformAnimationProperty(prop_name);
     AnimationChannel channel;
     channel.target_path = is_xform ? TargetPathForXformOp(prop_name)
                                    : AnimationChannel::TargetPath::CustomProperty;

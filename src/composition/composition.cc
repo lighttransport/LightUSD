@@ -55,6 +55,7 @@ std::unique_ptr<Layer> Compositor::Compose(const Layer& root_layer,
   arc_resolved_.clear();
   pending_graft_.clear();
   graft_paths_.clear();
+  grafted_variant_content_.clear();
   // Top-level entry only (Compose re-enters itself for sublayers): reset the
   // stronger-layer arc-delete map, then seed it from this layer so weaker
   // sublayers see the deletes while THEIR arcs resolve.
@@ -108,6 +109,7 @@ std::unique_ptr<Layer> Compositor::Compose(const Layer& root_layer,
     // rebuilt below, so two grafts landing on one new path (different source
     // layers: variant payload + reference) must merge here, not both be added.
     std::unordered_map<std::string, uint32_t> batch_added;
+    std::map<std::string, size_t> added_paths;
     for (auto& g : batch) {
       std::string gp = g.prim.path().str();
       // Variant-holder prims and unselected variant content keep a "{...}"
@@ -118,17 +120,26 @@ std::unique_ptr<Layer> Compositor::Compose(const Layer& root_layer,
       if (options_.resolve_variants && gp.find('{') != std::string::npos) {
         continue;
       }
-      if (PrimSpec* existing = result->prim_at_path_mutable(gp)) {
+      auto added_path = added_paths.find(gp);
+      const uint32_t index = added_path == added_paths.end()
+          ? result->index_at_path(gp)
+          : static_cast<uint32_t>(added[added_path->second].first);
+      if (PrimSpec* existing = result->prim_mutable(index)) {
         // A local spec already exists at this path (e.g. the root layer
         // authors `over "LOD1"` material-binding overrides on a prim whose
-        // definition arrives via a referenced file's variant). Local opinions
-        // win; the graft fills in type/properties/children content.
-        CopyLocalOpinions(*existing, g.prim);
-        const uint32_t existing_index = result->index_at_path(gp);
-        if (existing_index != UINT32_MAX) {
+        // definition arrives via a referenced file's variant). Merge the
+        // graft's arcs as weaker opinions too, so the pass below can resolve
+        // references authored on an existing child by the selected variant.
+        if (added_path == added_paths.end()) {
+          if (!grafted_variant_content_.empty()) added_paths.emplace(gp, added.size());
           arc_resolved_.erase(gp);
-          added.emplace_back(existing_index, g.anchor);
+          added.emplace_back(index, g.anchor);
+        } else if (!PrimHasComposableArcs(*existing) &&
+                   PrimHasComposableArcs(g.prim)) {
+          // Earlier variant opinions on this child had no arcs to anchor.
+          added[added_path->second].second = g.anchor;
         }
+        ComposePrim(*existing, *result, g.prim, g.anchor, 0);
         continue;
       }
       if (const auto dup = batch_added.find(gp); dup != batch_added.end()) {
@@ -140,6 +151,7 @@ std::unique_ptr<Layer> Compositor::Compose(const Layer& root_layer,
         continue;
       }
       batch_added.emplace(gp, static_cast<uint32_t>(result->prim_count()));
+      if (!grafted_variant_content_.empty()) added_paths.emplace(std::move(gp), added.size());
       added.emplace_back(result->prim_count(), g.anchor);
       result->add_prim(std::move(g.prim));
     }
@@ -152,6 +164,7 @@ std::unique_ptr<Layer> Compositor::Compose(const Layer& root_layer,
   }
   pending_graft_.clear();
   graft_paths_.clear();
+  grafted_variant_content_.clear();
 
   // The flattened output has all sublayer opinions baked in: keeping the
   // subLayers list would re-apply (now stale) layers on re-read. Stage
@@ -660,7 +673,7 @@ void Compositor::ResolveRefArc(Layer& layer, PrimSpec& prim,
 void Compositor::GraftSubtree(const Layer& src, const std::string& src_anchor,
                               const std::string& src_root,
                               const std::string& dst_root, double t_offset,
-                              double t_scale) {
+                              double t_scale, bool variant_content) {
   // Copy every descendant of src_root in `src` to the matching path under
   // dst_root, buffered in pending_graft_ (added after pass 2). Local overrides
   // already present in the result win (checked when appending).
@@ -668,6 +681,10 @@ void Compositor::GraftSubtree(const Layer& src, const std::string& src_anchor,
   // Prefer the child-index hierarchy when it proves valid for this subtree. Some
   // composed/intermediate layers can carry stale child indices after cloned or
   // renamed prims, so fall back to the path-prefix scan when validation fails.
+  // Several selected sets can contribute opinions to the same child. Dedup
+  // variant content by source layer and destination so each contributes once.
+  if (variant_content && !grafted_variant_content_[&src].insert(dst_root).second)
+    return;
   const std::string prefix = src_root + "/";
   auto graft_descendant = [&](const PrimSpec& d) {
     const std::string& dp = d.path().str();
@@ -676,7 +693,7 @@ void Compositor::GraftSubtree(const Layer& src, const std::string& src_anchor,
       return;  // not a descendant of src_root
     }
     std::string new_path = dst_root + dp.substr(src_root.size());
-    if (!graft_paths_.insert(GraftKey(src_anchor, new_path)).second) return;  // already grafted from this source
+    if (!graft_paths_.insert(GraftKey(src_anchor, new_path)).second && !variant_content) return;  // already grafted from this source
     PrimSpec g = d.Clone();
     g.set_path(Path(new_path));
     // Retarget relationship/connection paths that point inside the grafted

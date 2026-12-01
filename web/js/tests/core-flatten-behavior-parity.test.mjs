@@ -97,4 +97,41 @@ for (const root of [singleUSDA, singleUSDC, rootUSDA]) {
 }
 assert.notEqual(layerText(flatten(singleUSDC, {overrides: variants})),
   layerText(flatten(singleUSDC)), 'variant overrides change authored output');
+// Observed variants retain the composed namespace of referenced layers.
+const variantDep = encode(`#usda 1.0
+def Xform "Asset" (prepend variantSets="shape"; variants={string shape="round"}) {
+ variantSet "shape" = { "round" { def Sphere "S" {} } "square" { def Cube "C" {} } }
+}`);
+const observer = new coreModule.FlattenSession();
+try {
+  observer.setVariantOverride('/Inst{shape}', 'square');
+  assert.equal(observer.begin(rootUSDA, 'root.usda', true).success, true);
+  let result = observer.step(null); assert.equal(result.status, 'need-layer');
+  assert.equal(observer.provideLayer(result.key, variantDep).success, true);
+  result = observer.step(null); assert.equal(result.status, 'done');
+  assert.deepEqual(result.variants, {truncated:false, sets:[{primPath:'/Inst', setName:'shape', selected:'square', variants:['round','square']}]});
+  assert.match(layerText(result.data), /def Cube "C"/);
+} finally { observer.delete(); }
+const primObserver = new coreModule.FlattenSession();
+try {
+  assert.throws(() => primObserver.setCollectPrimInfo(true), /session not started/);
+  assert.equal(primObserver.begin(rootUSDA, 'root.usda', true).success, true);
+  assert.throws(() => primObserver.setCollectPrimInfo(1), /boolean/);
+  primObserver.setCollectPrimInfo(true);
+  let result = primObserver.step(null); assert.equal(result.status, 'need-layer');
+  primObserver.provideLayer(result.key, variantDep);
+  result = primObserver.step(null); assert.equal(result.status, 'done');
+  assert.equal(result.variants.primsTruncated, false);
+  assert.ok(result.variants.prims.some(prim => prim.primPath === '/Inst/S' && prim.typeName === 'Sphere'));
+} finally { primObserver.delete(); }
+const manyVariants = encode(`#usda 1.0
+def Xform "Many" (prepend variantSets="choice"; variants={string choice="v0"}) {
+ variantSet "choice" = { ${Array.from({length:4097}, (_, i) => `"v${i}" {}`).join(' ')} }
+}`);
+const bounded = new coreModule.FlattenSession();
+try {
+  assert.equal(bounded.begin(manyVariants, 'many.usda', true).success, true);
+  const result = bounded.step(null); assert.equal(result.status, 'done');
+  assert.equal(result.variants.truncated, true, 'oversized metadata must be bounded');
+} finally { bounded.delete(); }
 console.log('ok - core flatten USDA/USDC, sparse edits, remaps, variants, dependency protocol and sinks');

@@ -202,6 +202,8 @@ bool FlattenLayer(std::unique_ptr<Layer> root_owner, size_t input_bytes,
     }
   }
 
+  if (opts.layer_observer) opts.layer_observer(*layer);
+
   CrateWriter writer(opts.write);
   CrateWriteResult wr = sink ? writer.WriteLayerToSink(*sink, *layer)
                              : writer.WriteLayerToMemory(*out, *layer);

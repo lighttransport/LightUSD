@@ -137,6 +137,13 @@ EMSCRIPTEN_KEEPALIVE int32_t lightusd_wasm_flatten_set_rebase_asset_paths(
       slot->object, enabled != 0);
 }
 
+EMSCRIPTEN_KEEPALIVE int32_t lightusd_wasm_flatten_set_collect_prim_info(
+    uint32_t handle, uint8_t enabled) {
+  const Slot* slot = Lookup(handle);
+  if (!slot || slot->kind != 3 || enabled > 1) return -1;
+  return lightusd::web_core::FlattenSetCollectPrimInfo(slot->object, enabled != 0);
+}
+
 EMSCRIPTEN_KEEPALIVE int32_t lightusd_wasm_flatten_set_asset_path_remap(
     uint32_t handle, const uint8_t* json, uint32_t json_size) {
   const Slot* slot = Lookup(handle);
@@ -275,6 +282,7 @@ EMSCRIPTEN_KEEPALIVE int32_t lightusd_wasm_render_set_flag(
     case 8: stream->setEnableValueClips(value); break;
     case 9: stream->setLoadTextureInNative(value); break;
     case 10: stream->setCombineUDIMTiles(value); break;
+    case 11: stream->setIncludeCustomAnimation(value); break;
     default: return -1;
   }
   return 0;

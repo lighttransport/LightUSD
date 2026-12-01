@@ -33,7 +33,7 @@ void RenderStream::buildAnalyticOutputs_() {
                 .prim_path);
       }
       if (!material.IsValid()) {
-        material = lightusd::GetBoundMaterial(stage_, prim);
+        material = boundMeshMaterial_(prim);
       }
       out.material_id = registerMaterial_(material);
 

@@ -1,6 +1,13 @@
 import { flattenOverHttp } from 'lightusd-js/http-asset-resolver.js';
-export { AssetBudget, chooseRootFile, formatBytes, githubContentsRequest, MAX_ASSET_BYTES, normalizeAssetKey } from './online-usd-viewer-core.js';
-import { AssetBudget, chooseRootFile, formatBytes, githubContentsRequest, MAX_ASSET_BYTES, normalizeAssetKey } from './online-usd-viewer-core.js';
+import { viewerMemoryProcessingOptions } from './viewer-performance-settings.js';
+import {
+  AssetBudget, chooseRootFile, formatBytes, githubContentsRequest,
+  MAX_ASSET_BYTES, viewerAssetLimit, normalizeAssetKey,
+} from './online-usd-viewer-core.js';
+export {
+  AssetBudget, chooseRootFile, formatBytes, githubContentsRequest,
+  MAX_ASSET_BYTES, viewerAssetLimit, normalizeAssetKey,
+};
 
 function aliases(uri) {
   const raw = String(uri || '');
@@ -53,6 +60,7 @@ export class FileAssetResolver {
   clearCache() { this.cache.clear(); this.urlCache.clear(); }
 
   async resolveAsync(assetPath, { parentAssetPath = '' } = {}) {
+    if (this.signal?.aborted) throw new DOMException('Load cancelled', 'AbortError');
     for (const key of aliases(assetPath)) if (this.cache.has(key)) return [assetPath, this.cache.get(key), key];
     const key = relativeKey(assetPath, parentAssetPath);
     const file = this.files.get(key) || this.files.get(normalizeAssetKey(assetPath));
@@ -60,6 +68,7 @@ export class FileAssetResolver {
     const canonical = normalizeAssetKey(file.webkitRelativePath || file.name);
     this.onProgress({ assetPath, loaded: 0, total: file.size || 0 });
     const bytes = new Uint8Array(await file.arrayBuffer());
+    if (this.signal?.aborted) throw new DOMException('Load cancelled', 'AbortError');
     this.onProgress({ assetPath, loaded: bytes.byteLength, total: bytes.byteLength });
     this.budget.claim(canonical, bytes.byteLength);
     this.setAsset(assetPath, bytes);
@@ -69,9 +78,12 @@ export class FileAssetResolver {
 }
 
 export class HttpAssetResolver {
-  constructor(baseUrl, budget, onStatus = () => {}, onProgress = () => {}, { githubRawDependencies = false } = {}) {
+  constructor(baseUrl, budget, onStatus = () => {}, onProgress = () => {}, { githubRawDependencies = false, preferRawGithub = false, signal = null, sharedAssets = null } = {}) {
     this.githubRawDependencies = githubRawDependencies;
+    this.preferRawGithub = preferRawGithub;
     this.githubRootRequested = false;
+    this.sharedAssets = sharedAssets;
+    this.signal = signal;
     this.baseUrl = baseUrl;
     this.budget = budget;
     this.onStatus = onStatus;
@@ -101,24 +113,32 @@ export class HttpAssetResolver {
   }
 
   async resolveAsync(assetPath, { parentAssetPath = '' } = {}) {
+    if (this.signal?.aborted) throw new DOMException('Load cancelled', 'AbortError');
     for (const key of aliases(assetPath)) if (this.cache.has(key)) return [assetPath, this.cache.get(key), this.urlCache.get(key)];
     const url = this.rewrite(assetPath, parentAssetPath);
+    const cached = this.sharedAssets?.get(url);
+    if (cached) {
+      this.budget.claim(url, cached.byteLength);
+      this.setAsset(assetPath, cached, url);
+      return [assetPath, cached, url];
+    }
     const github = githubContentsRequest(url);
-    const rawDependency = this.githubRawDependencies && this.githubRootRequested && url.startsWith('https://raw.githubusercontent.com/');
+    const rawDependency = (this.preferRawGithub || (this.githubRawDependencies && this.githubRootRequested))
+      && url.startsWith('https://raw.githubusercontent.com/');
     if (github) this.githubRootRequested = true;
     const useApi = github && !rawDependency;
     const requestUrl = useApi ? github.url : url;
     const requestHeaders = useApi ? github.headers : { Accept: '*/*' };
     let response;
     try {
-      response = await fetch(requestUrl, { cache: 'no-store', headers: requestHeaders });
+      response = await fetch(requestUrl, { cache: 'no-store', headers: requestHeaders, signal:this.signal });
       // A public raw URL remains usable when the unauthenticated API quota is
       // exhausted. Dependencies normally use it directly to conserve quota.
       if (useApi && this.githubRawDependencies && (response.status === 403 || response.status === 429) && url.startsWith('https://raw.githubusercontent.com/')) {
-        response = await fetch(url, { cache: 'no-store', headers: { Accept: '*/*' } });
+        response = await fetch(url, { cache: 'no-store', headers: { Accept: '*/*' }, signal:this.signal });
       }
     }
-    catch (error) { throw new Error(`Could not fetch '${assetPath}'. The server may block cross-origin access (CORS): ${error.message}`); }
+    catch (error) { if (error?.name === 'AbortError') throw error; throw new Error(`Could not fetch '${assetPath}'. The server may block cross-origin access (CORS): ${error.message}`); }
     if (!response.ok && response.status !== 206) {
       const remaining = response.headers.get('x-ratelimit-remaining');
       const hint = response.status === 403 || response.status === 429
@@ -135,6 +155,7 @@ export class HttpAssetResolver {
       if (!declared) this.budget.claim(url, bytes.byteLength);
       else if (bytes.byteLength > declared) this.budget.claim(`${url}#actual`, bytes.byteLength - declared);
       this.setAsset(assetPath, bytes, url);
+      this.sharedAssets?.set(url, bytes);
       this.onProgress({ assetPath, loaded: bytes.byteLength, total: bytes.byteLength, url, done: true });
       return [assetPath, bytes, url];
     }
@@ -163,21 +184,48 @@ export class HttpAssetResolver {
     const bytes = new Uint8Array(size);
     let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
     this.setAsset(assetPath, bytes, url);
+    this.sharedAssets?.set(url, bytes);
     this.onProgress({ assetPath, loaded: size, total: size, url, done: true });
     return [assetPath, bytes, url];
   }
 }
 
-export async function composeLayer({ loader, bytes, filename, resolver, onStatus = () => {}, onProgress = () => {}, renderOptions = {} }) {
+export async function composeLayer({ loader, bytes, filename, resolver, onStatus = () => {}, onProgress = () => {}, renderOptions = {}, variantOverrides = {}, signal = null, collectPrimInfo = false }) {
   const started = performance.now();
+  const {lowMemoryMode = true, ...loaderOptions} = renderOptions;
+  const memoryOptions = viewerMemoryProcessingOptions(lowMemoryMode);
+  if (bytes instanceof Blob && !Object.keys(variantOverrides).length) {
+    const sets = [];
+    const layer = await loader.parseAsync(bytes, filename, {
+      backend: 'core', maxMemoryLimitMB: bytes.size > 256 * 1024 * 1024 ? 1024 : 512,
+      includeCustomAnimation: false, ...memoryOptions,
+      ...loaderOptions, onProgress, signal,
+      onVariants: variants => {
+        for (const {primPath, variantSets} of variants) {
+          for (const set of variantSets) {
+            sets.push({primPath, setName: set.name, selected: set.selection, variants: set.options});
+          }
+        }
+      },
+      onCompositionReport: report => {
+        for (const issue of report.issues) onStatus(issue.message);
+      },
+    });
+    return {layer, sourceLayers: null, variants: {sets}, composition: 'package ranges',
+      compositionMs: 0, conversionMs: performance.now() - started};
+  }
+  if (bytes instanceof Blob) bytes = new Uint8Array(await bytes.arrayBuffer());
+  const sourceLayers = new Map();
   const flattened = await flattenOverHttp({
-    renderer: { native: loader.native_ }, rootBytes: bytes, filename, resolver, onStatus,
+    renderer: { native: loader.native_ }, rootBytes: bytes, filename, resolver, onStatus, onProgress, variantOverrides, collectPrimInfo,
+    onLayer: (key, layerBytes) => sourceLayers.set(key, layerBytes),
   });
   const compositionMs = performance.now() - started;
   const conversionStart = performance.now();
   const layer = await loader.parseAsync(flattened.usdz, 'scene.usdz', {
-    backend: 'core', maxMemoryLimitMB: 512, ...renderOptions, onProgress,
+    backend: 'core', maxMemoryLimitMB: 512, includeCustomAnimation: false,
+    ...memoryOptions, ...loaderOptions, onProgress, signal,
   });
-  return { layer, composition: 'references and payloads', compositionMs,
+  return { layer, sourceLayers:flattened.stats?.variants ? null : sourceLayers, variants:flattened.stats?.variants, composition: 'references and payloads', compositionMs,
     conversionMs: performance.now() - conversionStart };
 }

@@ -48,6 +48,7 @@ class RenderStream {
   void setEnableValueClips(bool enabled) { enable_value_clips_ = enabled; }
   void setLoadTextureInNative(bool enabled) { load_texture_in_native_ = enabled; }
   void setCombineUDIMTiles(bool enabled) { combine_udim_tiles_ = enabled; }
+  void setIncludeCustomAnimation(bool enabled) { include_custom_animation_ = enabled; }
   int renderFlag(uint8_t kind) const {
     switch (kind) {
       case 0: return material_dedup_ ? 1 : 0;
@@ -61,6 +62,7 @@ class RenderStream {
       case 8: return enable_value_clips_ ? 1 : 0;
       case 9: return load_texture_in_native_ ? 1 : 0;
       case 10: return combine_udim_tiles_ ? 1 : 0;
+      case 11: return include_custom_animation_ ? 1 : 0;
       default: return -1;
     }
   }
@@ -729,6 +731,12 @@ class RenderStream {
   void invalidateCopyPreparation_() {
     mesh_copy_prepared_ = false;
     stage_budget_cache_valid_ = false;
+    incremental_budget_index_epoch_ = 0;
+  }
+  bool useIncrementalStageBudget_() const {
+    const auto* root = stage_.GetRootLayer();
+    return stage_.GetSubLayerCount() == 0 &&
+           (mesh_merge_ || (root && root->prim_count() >= 1024));
   }
   size_t stageMemoryForBudget_() const;
 
@@ -772,6 +780,7 @@ class RenderStream {
       const lightusd::UsdPrim &mat);
 
   int32_t registerMaterial_(const lightusd::UsdPrim &mat);
+  lightusd::UsdPrim boundMeshMaterial_(const lightusd::UsdPrim& prim) const;
 
   int32_t materialIdForBoundPrim_(const lightusd::UsdPrim &prim);
 
@@ -1012,6 +1021,7 @@ class RenderStream {
   bool build_vertex_indices_set_ = false;
   bool enable_composition_ = true;
   bool enable_value_clips_ = true;
+  bool include_custom_animation_ = true;
   bool load_texture_in_native_ = false;
   bool combine_udim_tiles_ = false;
   bool enable_bone_reduction_ = false;
@@ -1037,6 +1047,9 @@ class RenderStream {
   // Only a synchronous, single-owner copy scope reuses the structurally
   // immutable loaded Stage's footprint. Lazy materializations invalidate it;
   // all other budget components are accounted live on every query.
+  mutable size_t incremental_budget_index_epoch_ = 0;
+  mutable uint64_t incremental_budget_decoded_bytes_ = 0;
+  mutable size_t incremental_budget_stage_bytes_ = 0;
   mutable bool stage_budget_cache_valid_ = false;
   mutable size_t stage_budget_cache_epoch_ = 0;
   mutable size_t stage_budget_cache_bytes_ = 0;

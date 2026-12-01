@@ -491,6 +491,97 @@ checks independent geometry ownership with its default settings. The optional
 local `assets-browser-optimization.mjs` browser check compares a frozen textured
 CarbonFrameBike viewport with scoped copying and material caching on and off.
 
+### Online viewer rendering
+
+#### Public USD-WG asset regression
+
+The [public asset test](../tests/online-viewer-public-assets.mjs) runs the
+Online USD Viewer in its OffscreenCanvas worker. It replaces scenes in the
+same tab and checks rendered geometry, texture records on textured models,
+animation clips on the bike, and nonuniform viewport pixels. The curated
+`full_assets` set covers CarbonFrameBike, OpenChessSet, UsdCookie,
+ElephantWithMonochord, and StandardShaderBall. ShaderBall covers the default
+scene and all four MaterialX looks (bubblegum, glass, gold, plastic) with
+both `standard_surface` and `OpenPBRSurface`. The test selects the authored
+variants, verifies the corresponding local `.mtlx` responses, and checks
+that the rendered ShaderBall surface uses the converted material. It frames
+the surface and requires distinct captures for the four looks within each
+shader model. These checks exercise viewer integration and preview shading.
+
+Use a local [lightusd-assets checkout](https://github.com/lighttransport/lightusd-assets)
+with its [USD-WG submodule](https://github.com/usd-wg/assets) initialized.
+Set `LIGHTUSD_ASSETS_ROOT` to the top of that checkout. The test starts its
+own loopback Vite server and uses its local asset route for the models and
+dependencies. Machine-specific paths and browser configuration belong in the
+ignored repository-root `.local/host-info.md`.
+
+Run from the LightUSD repository root after installing the web dependencies
+and preparing the WASM artifacts:
+
+```sh
+git -C "$LIGHTUSD_ASSETS_ROOT" submodule update --init usd-wg/assets
+scripts/xctest.sh node web/js/tests/online-viewer-public-assets.mjs
+XCTEST_GPU=1 scripts/xctest.sh node web/js/tests/online-viewer-public-assets.mjs --hardware
+```
+
+Export `LIGHTUSD_ASSETS_ROOT` before running the commands. The default uses
+SwiftShader. On Linux, `--hardware` requests ANGLE/Vulkan in headless Chrome
+and fails if the worker reports a software WebGL renderer. Linux needs the
+GPU render device visible to the test process and a working Vulkan driver.
+Check `vulkaninfo --summary` in the same execution environment. A restricted
+container may need GPU device passthrough. Xvfb isolates the test from the
+desktop while ANGLE uses the hardware render device. See
+[headless hardware browser setup](headless-hw-browser.md) for driver details.
+Set `PUPPETEER_EXECUTABLE_PATH` to use an installed Chrome or Chromium.
+Set `LIGHTUSD_REGRESSION_OUT` to save PNG captures and JSON timings. Timings
+are diagnostic and have no fixed pass threshold.
+
+#### Focused viewer tests
+
+The Node profile covers hierarchy pruning, point-instance batching, transform
+caching, and disposal. For browser checks, start the demo Vite server with
+`LIGHTUSD_ASSETS_ROOT` pointing at a prepared lightusd-assets checkout, then
+run from `web/js` under `scripts/xctest.sh`:
+
+```sh
+../../scripts/xctest.sh node tests/online-viewer-progress.mjs
+../../scripts/xctest.sh node tests/online-viewer-cancel.mjs
+../../scripts/xctest.sh node tests/online-viewer-animation-cancel.mjs
+../../scripts/xctest.sh node tests/online-viewer-render-idle.mjs
+../../scripts/xctest.sh node tests/online-viewer-optimization.mjs
+../../scripts/xctest.sh node tests/online-viewer-bounds-performance.mjs
+../../scripts/xctest.sh node tests/online-viewer-clip-transforms.mjs
+../../scripts/xctest.sh node tests/online-viewer-inspector.mjs
+../../scripts/xctest.sh node tests/online-viewer-export.mjs
+../../scripts/xctest.sh node tests/online-viewer-diagnostics.mjs
+../../scripts/xctest.sh node tests/online-viewer-camera.mjs
+../../scripts/xctest.sh node tests/online-viewer-variants.mjs
+../../scripts/xctest.sh node tests/online-viewer-worker.mjs
+../../scripts/xctest.sh node tests/online-viewer-benchmark.mjs
+../../scripts/xctest.sh node tests/online-viewer-worker-benchmark.mjs
+```
+
+The optimization test compares rendered pixels, scene counts, draw calls, and
+load time with optimization enabled and disabled for the bike, chess, and a
+skinned scene. Set `VIEWER_OPT_ASSETS` to a comma-separated list of USD-WG
+asset paths to run a subset. The bounds and clip-transform tests compare
+animation results and report the work performed. Timings depend on the machine
+and are diagnostic only.
+
+`VIEWER_BENCH_ASSETS` selects comma-separated USD-WG paths. The frame benchmark
+uses the compatibility renderer to measure WebGL submission and GPU time
+directly. The worker responsiveness benchmark compares first-frame timing in
+both rendering modes. `VIEWER_BENCH_CHROME_ARGS`
+accepts a JSON array of additional Chromium flags for controlled experiments.
+`VIEWER_BENCH_BATCH=1` enables multi-draw in the benchmark.
+Set `VIEWER_MEASURE_GPU=1` on the optimization comparison to report optional
+GPU timer-query and CPU submission measurements for both configurations.
+Set `VIEWER_COMPARE_BATCH_ONLY=1` to compare the multi-draw switch while
+holding the other viewer optimizations constant.
+The worker responsiveness benchmark also samples Linux browser-process-tree
+RSS; shared pages may be counted more than once, so it is an estimate.
+Do not interpret SwiftShader results as hardware GPU frame times.
+
 ### Scene adapter heap ownership
 
 `core-skinning-rest-bind.test.mjs` verifies that an authored rest pose which

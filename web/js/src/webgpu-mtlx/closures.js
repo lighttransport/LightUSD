@@ -62,15 +62,35 @@ fn closureSample(c:Closure,wo:vec3f,eta:f32,rng:ptr<function,u32>,wavelength:f32
   if(s.delta!=0u){s.weight*=c.scales[selected]*select(vec3f(1),closureLayerAttenuation(c,selected,wo,eta,wavelength),c.rootKind!=0u)/probability;s.pdf*=probability;return s;}
   let f=closureEval(c,wo,s.wi,eta,wavelength);s.pdf=f.w;s.weight=f.xyz*abs(s.wi.z)/max(1e-30,f.w);return s;
 }
-fn validClosure(c:Closure)->bool {
-  if(c.count>16u||c.nodeCount>32u){return false;}
+fn closureValidation(c:Closure)->u32 {
+  if(c.count>16u||c.nodeCount>32u){return 1u;}
   var interfaceIOR=0.0;
   for(var i=0u;i<c.count;i++){
     let l=c.lobes[i];
-    if(!all(c.scales[i]>=vec3f(0))||!all(c.scales[i]<=vec3f(3e37))||!(l.weight>=0.0&&l.weight<=3e37&&l.ior>0.0&&l.ior<=3e37&&l.roughness>=0.0&&l.roughness<=3e37&&l.transmissionDepth>=0.0&&l.transmissionDepth<=3e37)||!all(l.alpha>=vec2f(0))||!all(l.alpha<=vec2f(3e37))){return false;}
-    if(!all(l.base>=vec3f(0))||!all(l.base<=vec3f(3e37))||!all(l.specularColor>=vec3f(0))||!all(l.specularColor<=vec3f(3e37))||!all(l.transmissionColor>=vec3f(0))||!all(l.transmissionColor<=vec3f(3e37))||!all(l.transmissionScatter>=vec3f(0))||!all(l.transmissionScatter<=vec3f(3e37))||!all(l.schlickColor82>=vec3f(0))||!all(l.schlickColor82<=vec3f(3e37))||!all(l.schlickColor90>=vec3f(0))||!all(l.schlickColor90<=vec3f(3e37))||!(l.schlickExponent>=0.0&&l.schlickExponent<=3e37)||!all(l.complexIOR>=vec3f(0))||!all(l.complexIOR<=vec3f(3e37))||!all(l.extinction>=vec3f(0))||!all(l.extinction<=vec3f(3e37))||!(l.metal>=0.0&&l.metal<=1.0&&l.transmission>=0.0&&l.transmission<=1.0&&l.specularColorEnabled<=1u)){return false;}
-    if(l.transmission>0.0&&closureImportance(c,i)>0.0){if(interfaceIOR>0.0&&abs(interfaceIOR-l.ior)>1e-5){return false;}interfaceIOR=l.ior;}
+    if(!all(c.scales[i]>=vec3f(0))||!all(c.scales[i]<=vec3f(3e37))||!(l.weight>=0.0&&l.weight<=3e37&&l.ior>0.0&&l.ior<=3e37&&l.roughness>=0.0&&l.roughness<=3e37&&l.transmissionDepth>=0.0&&l.transmissionDepth<=3e37)||!all(l.alpha>=vec2f(0))||!all(l.alpha<=vec2f(3e37))){return 2u;}
+    if(!all(l.base>=vec3f(0))||!all(l.base<=vec3f(3e37))||!all(l.specularColor>=vec3f(0))||!all(l.specularColor<=vec3f(3e37))||!all(l.transmissionColor>=vec3f(0))||!all(l.transmissionColor<=vec3f(3e37))||!all(l.transmissionScatter>=vec3f(0))||!all(l.transmissionScatter<=vec3f(3e37))||!all(l.schlickColor82>=vec3f(0))||!all(l.schlickColor82<=vec3f(3e37))||!all(l.schlickColor90>=vec3f(0))||!all(l.schlickColor90<=vec3f(3e37))||!(l.schlickExponent>=0.0&&l.schlickExponent<=3e37)||!all(l.complexIOR>=vec3f(0))||!all(l.complexIOR<=vec3f(3e37))||!all(l.extinction>=vec3f(0))||!all(l.extinction<=vec3f(3e37))||!(l.metal>=0.0&&l.metal<=1.0&&l.transmission>=0.0&&l.transmission<=1.0&&l.specularColorEnabled<=1u)){return 3u;}
+    if(l.transmission>0.0&&closureImportance(c,i)>0.0){if(interfaceIOR>0.0&&abs(interfaceIOR-l.ior)>1e-5){return 4u;}interfaceIOR=l.ior;}
   }
-  return true;
+  return 0u;
 }
+fn validClosure(c:Closure)->bool {return closureValidation(c)==0u;}
 `;
+
+// Add and mix bake their weights into the lobe scales. Without a layer
+// operator, evaluating the resulting lobe array is equivalent to walking
+// its closure tree and avoids expanding the tree evaluator in each light loop.
+export function flatClosureWGSL(source) {
+  return source
+    .replace(/fn closureCombine\([^\n]*\n/, `fn closureCombine(a:Closure,b:Closure,kind:u32,mix:f32)->Closure {
+  var c=a;
+  for (var i=0u;i<b.count;i++) {c.lobes[c.count+i]=b.lobes[i];c.scales[c.count+i]=b.scales[i];}
+  c.count+=b.count;
+  return c;
+}
+`)
+    .replace(/fn closureEval\([\s\S]*?(?=fn closureSample)/, `fn closureEval(c:Closure,wo:vec3f,wi:vec3f,eta:f32,wavelength:f32)->vec4f {
+  return closureRangeEval(c,0u,c.count,wo,wi,eta,wavelength);
+}
+`)
+    .replace('select(vec3f(1),closureLayerAttenuation(c,selected,wo,eta,wavelength),c.rootKind!=0u)', 'vec3f(1)');
+}

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { buildCoreScene } from '../core-scene.js';
+import { createDemoRenderer } from '../demo-renderer.js';
 import { showLoader, hideLoader } from "../lightusd-loader.js";
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
@@ -119,14 +120,10 @@ const camera = new THREE.PerspectiveCamera(46, 1, 0.01, 100);
 camera.up.set(0, 0, 1);
 camera.position.set(2.6, -3.0, 2.1);
 
-const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.0;
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFShadowMap;
-viewport.appendChild(renderer.domElement);
+const { renderer } = createDemoRenderer(viewport, camera, {
+  shadows: true,
+  shadowType: THREE.PCFShadowMap,
+});
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(0.65, 0, 0.55);
@@ -705,20 +702,6 @@ async function main() {
   }
   requestAnimationFrame(anim);
 }
-
-function onResize() {
-  const width = Math.max(1, Math.floor(viewport.clientWidth));
-  const height = Math.max(1, Math.floor(viewport.clientHeight));
-  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
-  renderer.setPixelRatio(pixelRatio);
-  camera.aspect = width / height;
-  camera.updateProjectionMatrix();
-  renderer.setSize(width, height, false);
-}
-window.addEventListener('resize', onResize);
-const resizeObserver = new ResizeObserver(onResize);
-resizeObserver.observe(viewport);
-onResize();
 
 main().catch((err) => {
   console.error(err);

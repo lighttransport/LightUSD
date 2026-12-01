@@ -227,105 +227,108 @@ async function phaseBrowser() {
   const baseUrl = `http://localhost:${addr.port}`;
   console.log(`    ${dim('server:')} ${baseUrl}`);
 
-  // Launch browser
-  const browser = await puppeteer.launch({
-    headless: 'new',
-    executablePath: chromePath,
-    args: ['--no-sandbox', '--disable-dev-shm-usage', '--enable-unsafe-swiftshader', '--window-size=1280,720'],
-  });
-
-  const configPath2 = path.join(DEMO_DIR, 'src', 'demo-configs.js');
-  const configUrl2 = `file://${configPath2}`;
-  const mod = await import(configUrl2);
-  const DEMOS = mod.DEMOS;
-
-  const screenshotDir = path.join(DIST_DIR, 'qa-screenshots');
-  fs.mkdirSync(screenshotDir, { recursive: true });
-
-  // Filter patterns for benign console noise
-  const benignErrors = [
-    'favicon.ico',
-    'Failed to load resource: net::ERR_NAME_NOT_RESOLVED',
-    'Failed to load resource: net::ERR_CONNECTION_REFUSED',
-    'Module "module" has been externalized',
-    'application/octet-stream', // WASM content-type warning
-  ];
-
-  let pagePass = 0, pageFail = 0;
-
-  for (const demo of DEMOS) {
-    const url = `${baseUrl}/${demo.href}`;
-    const page = await browser.newPage();
-    const errors2 = [];
-    const warnings2 = [];
-    const consoleLines = [];
-    let loadStart = 0;
-
-    page.on('console', (msg) => {
-      const t = msg.text();
-      consoleLines.push(`[${msg.type()}] ${t}`);
-      if (msg.type() === 'error') errors2.push(t);
-      if (msg.type() === 'warning') warnings2.push(t);
+  let browser;
+  try {
+    // Launch browser
+    browser = await puppeteer.launch({
+      headless: 'new',
+      executablePath: chromePath,
+      args: ['--no-sandbox', '--disable-dev-shm-usage', '--enable-unsafe-swiftshader', '--window-size=1280,720'],
     });
-    page.on('pageerror', (err2) => errors2.push(err2.message));
 
-    let status = 'pass';
-    let statusDetail = '';
-    let loadTime = 0;
+    const configPath2 = path.join(DEMO_DIR, 'src', 'demo-configs.js');
+    const configUrl2 = `file://${configPath2}`;
+    const mod = await import(configUrl2);
+    const DEMOS = mod.DEMOS;
 
-    try {
-      loadStart = Date.now();
-      await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+    const screenshotDir = path.join(DIST_DIR, 'qa-screenshots');
+    fs.mkdirSync(screenshotDir, { recursive: true });
 
-      // Wait for WASM to init
-      await new Promise((r) => setTimeout(r, 3000));
-      loadTime = Date.now() - loadStart;
+    // Filter patterns for benign console noise
+    const benignErrors = [
+      'favicon.ico',
+      'Failed to load resource: net::ERR_NAME_NOT_RESOLVED',
+      'Failed to load resource: net::ERR_CONNECTION_REFUSED',
+      'Module "module" has been externalized',
+      'application/octet-stream', // WASM content-type warning
+    ];
 
-      // Filter out benign errors
-      const critical = errors2.filter((e) =>
-        !benignErrors.some((b) => e.includes(b))
-      );
+    let pagePass = 0, pageFail = 0;
 
-      if (critical.length > 0) {
+    for (const demo of DEMOS) {
+      const url = `${baseUrl}/${demo.href}`;
+      const page = await browser.newPage();
+      const errors2 = [];
+      const warnings2 = [];
+      const consoleLines = [];
+      let loadStart = 0;
+
+      page.on('console', (msg) => {
+        const t = msg.text();
+        consoleLines.push(`[${msg.type()}] ${t}`);
+        if (msg.type() === 'error') errors2.push(t);
+        if (msg.type() === 'warning') warnings2.push(t);
+      });
+      page.on('pageerror', (err2) => errors2.push(err2.message));
+
+      let status = 'pass';
+      let statusDetail = '';
+      let loadTime = 0;
+
+      try {
+        loadStart = Date.now();
+        await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+
+        // Wait for WASM to init
+        await new Promise((r) => setTimeout(r, 3000));
+        loadTime = Date.now() - loadStart;
+
+        // Filter out benign errors
+        const critical = errors2.filter((e) =>
+          !benignErrors.some((b) => e.includes(b))
+        );
+
+        if (critical.length > 0) {
+          status = 'fail';
+          statusDetail = critical.slice(0, 3).join('; ').slice(0, 120);
+        } else if (errors2.length > 0) {
+          // Only benign errors
+          status = 'pass';
+        }
+
+        // Check for key globals
+        const hasApp = await page.evaluate(() => {
+          return !!(window.__lightusdDemoApp || window.__usdAssetsViewer || window.__usdAssetsBrowser || window.__vizRenderer || window.__usdAssetsBrowser?.renderer);
+        }).catch(() => false);
+
+        // Screenshot
+        await page.screenshot({ path: path.join(screenshotDir, `${demo.id}.png`), type: 'png' });
+
+      } catch (e) {
         status = 'fail';
-        statusDetail = critical.slice(0, 3).join('; ').slice(0, 120);
-      } else if (errors2.length > 0) {
-        // Only benign errors
-        status = 'pass';
+        const isTimeout = e.message?.includes('timeout') || e.message?.includes('Timeout');
+        statusDetail = isTimeout ? `timed out (${timeout}ms)` : e.message.slice(0, 120);
+        loadTime = Date.now() - loadStart;
       }
 
-      // Check for key globals
-      const hasApp = await page.evaluate(() => {
-        return !!(window.__lightusdDemoApp || window.__usdAssetsViewer || window.__usdAssetsBrowser || window.__vizRenderer || window.__usdAssetsBrowser?.renderer);
-      }).catch(() => false);
+      report(`page ${demo.id}`, status, statusDetail, loadTime > 0 ? `${loadTime}ms` : '');
+      if (status === 'pass') pagePass++;
+      else pageFail++;
 
-      // Screenshot
-      await page.screenshot({ path: path.join(screenshotDir, `${demo.id}.png`), type: 'png' });
+      const icon = status === 'pass' ? ok('✓') : err('✗');
+      console.log(`    ${icon} ${bold(demo.id.padEnd(22))} ${status === 'pass' ? dim(`${loadTime}ms`) : dim(statusDetail)}`);
 
-    } catch (e) {
-      status = 'fail';
-      const isTimeout = e.message?.includes('timeout') || e.message?.includes('Timeout');
-      statusDetail = isTimeout ? `timed out (${timeout}ms)` : e.message.slice(0, 120);
-      loadTime = Date.now() - loadStart;
+      await page.close();
     }
 
-    report(`page ${demo.id}`, status, statusDetail, loadTime > 0 ? `${loadTime}ms` : '');
-    if (status === 'pass') pagePass++;
-    else pageFail++;
-
-    const icon = status === 'pass' ? ok('✓') : err('✗');
-    console.log(`    ${icon} ${bold(demo.id.padEnd(22))} ${status === 'pass' ? dim(`${loadTime}ms`) : dim(statusDetail)}`);
-
-    await page.close();
+    const summary = `${pagePass}/${DEMOS.length} pages pass` +
+      (pageFail > 0 ? `, ${err(`${pageFail} fail`)}` : '');
+    console.log(`\n    ${pageFail === 0 ? ok('✓ ' + summary) : err('✗ ' + summary)}`);
+    return pageFail === 0;
+  } finally {
+    await browser?.close().catch(() => {});
+    await server.close();
   }
-
-  await browser.close();
-  await server.close();
-
-  const summary = `${pagePass}/${DEMOS.length} pages pass` +
-    (pageFail > 0 ? `, ${err(`${pageFail} fail`)}` : '');
-  console.log(`\n    ${pageFail === 0 ? ok('✓ ' + summary) : err('✗ ' + summary)}`);
-  return pageFail === 0;
 }
 
 // ============================================================================

@@ -22,18 +22,18 @@ tr::MeshConfig::TangentComputationMethod RenderStream::tangentMethod_() const {
   }
 
 bool RenderStream::hasNormalMap_(const lightusd::UsdPrim &prim) const {
-    const auto bound_has_normal_map = [&](const lightusd::UsdPrim &bound) {
-      const lightusd::UsdPrim mat = lightusd::GetBoundMaterial(stage_, bound);
+    const auto material_has_normal_map = [&](const lightusd::UsdPrim &mat) {
       if (!mat.IsValid()) return false;
       const auto it = material_path_to_id_.find(mat.GetPath().str());
       return it != material_path_to_id_.end() && it->second >= 0 &&
              static_cast<size_t>(it->second) < materials_.size() &&
              !materials_[static_cast<size_t>(it->second)].normal_texture.empty();
     };
-    if (bound_has_normal_map(prim)) return true;
+    if (material_has_normal_map(boundMeshMaterial_(prim))) return true;
     for (const lightusd::UsdPrim &child : prim.GetChildren()) {
       if (child.IsValid() && child.GetTypeName() == "GeomSubset" &&
-          bound_has_normal_map(child)) return true;
+          material_has_normal_map(lightusd::GetBoundMaterial(stage_, child)))
+        return true;
     }
     return false;
 }

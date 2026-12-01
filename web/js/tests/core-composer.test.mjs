@@ -90,4 +90,41 @@ def Xform "Item" (
   assert.equal(LightUSDComposer.hasSublayer(layer),true);
  }finally{layer.delete();}
 }
-console.log('PASS core public composer: nested anchors, references, optional payloads, prefetch, partial composition and failures');
+{
+  const session = new native.FlattenSession();
+  const layer = new native.LayerDocument();
+  try {
+    const root = enc(`#usda 1.0
+(subLayers = [@layers/looks.usda@])
+def Xform "Root" (prepend variantSets = "geometry"; variants = {string geometry = "mesh"}) {
+  def Xform "Part" {}
+  variantSet "geometry" = {
+    "mesh" { over "Part" { float geometryOpinion = 1; } }
+  }
+}`);
+    const looks = enc(`#usda 1.0
+over "Root" (prepend variantSets = "look"; variants = {string look = "paint"}) {
+  variantSet "look" = {
+    "paint" {
+      over "Part" (prepend references = @./paint.usda@</Asset>) {}
+    }
+  }
+}`);
+    assert.equal(session.begin(root, 'root.usda', true).success, true);
+    assert.equal(session.step(null).key, 'layers/looks.usda');
+    assert.equal(session.provideLayer('layers/looks.usda', looks).success, true);
+    assert.equal(session.step(null).key, 'layers/paint.usda');
+    assert.equal(session.provideLayer('layers/paint.usda',
+      enc('#usda 1.0\ndef Xform "Asset" { float paintOpinion = 2; }')).success, true);
+    const result = session.step(null);
+    assert.equal(result.status, 'done', result.error);
+    assert.equal(layer.load(result.data).success, true);
+    const text = layer.exportUSDA().text;
+    assert.match(text, /float geometryOpinion = 1/);
+    assert.match(text, /float paintOpinion = 2/);
+  } finally {
+    layer.delete();
+    session.delete();
+  }
+}
+console.log('PASS core public composer: nested anchors, references, optional payloads, variant child arcs, prefetch, partial composition and failures');

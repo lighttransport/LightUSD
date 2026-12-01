@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import {createPurposeFilter} from '../src/viewer-purpose.js';
+const root = new THREE.Group(), geometry = new THREE.BoxGeometry(), material = new THREE.MeshBasicMaterial();
+const guide = new THREE.Mesh(geometry, material); guide.userData.usdMesh = {purpose:'guide'}; guide.visible = false; root.add(guide);
+const render = new THREE.Mesh(geometry, material); render.userData.usdMesh = {purpose:'render', primPath:'/World/Render'}; root.add(render);
+const batch = new THREE.BatchedMesh(2, geometry.attributes.position.count, geometry.index.count, material);
+const geometryId = batch.addGeometry(geometry), defaultId = batch.addInstance(geometryId), proxyId = batch.addInstance(geometryId);
+batch.userData.batchedInstances = new Map([[defaultId,{userData:{usdMesh:{purpose:'default'}}}], [proxyId,{userData:{usdMesh:{purpose:'proxy'}}}]]); root.add(batch);
+const filter = createPurposeFilter(root);
+filter(new Set(['default','render','proxy'])); assert.equal(guide.visible, false); assert.equal(render.visible, true);
+filter(new Set(['guide'])); assert.equal(guide.visible, true); assert.equal(render.visible, false);
+assert.equal(batch.getVisibleAt(defaultId), false); assert.equal(batch.getVisibleAt(proxyId), false);
+filter(new Set(['default'])); assert.equal(batch.getVisibleAt(defaultId), true); assert.equal(batch.getVisibleAt(proxyId), false);
+filter(new Set(['render']), new Set(['/World'])); assert.equal(render.layers.mask, 0, 'hidden parent should suppress child draws');
+filter(new Set(['render'])); assert.equal(render.layers.mask, 1, 'show should restore the original render layers');
+console.log('PASS: purpose filtering respects guide default and selected purpose');

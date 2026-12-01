@@ -145,7 +145,8 @@ export function isScene(usd) {
 }
 
 export function textureColorRoleForMap(mapProperty) {
-  return (mapProperty === 'map' || mapProperty === 'emissiveMap') ? 'color' : 'data';
+  return (mapProperty === 'map' || mapProperty === 'emissiveMap' ||
+    mapProperty === 'specularColorMap') ? 'color' : 'data';
 }
 
 export function textureWrapMode(wrap) {
@@ -495,7 +496,12 @@ export async function loadArchiveTexture(adapter, assetPath, role = 'data', samp
   if (udim?.tiles?.length) {
     const images = await Promise.all(udim.tiles.map(async (tile) => {
       const mimeType = browserTextureMimeType(tile.path);
-      const blob = new Blob([tile.bytes], mimeType ? { type: mimeType } : undefined);
+      const blob = tile.bytes instanceof Blob ? tile.bytes.slice(0, tile.bytes.size, mimeType) : new Blob([tile.bytes], mimeType ? { type: mimeType } : undefined);
+      // Tiles are copied into the atlas in image coordinates. Decode without
+      // flipping here, since CanvasTexture flips the completed atlas on upload.
+      if (typeof window === 'undefined' && typeof createImageBitmap === 'function') {
+        return { ...tile, image: await createImageBitmap(blob, { colorSpaceConversion: 'none' }) };
+      }
       const blobUrl = URL.createObjectURL(blob);
       try {
         const image = await new THREE.ImageLoader().loadAsync(blobUrl);
@@ -517,6 +523,7 @@ export async function loadArchiveTexture(adapter, assetPath, role = 'data', samp
     for (const tile of images) {
       const y = (udim.rows - 1 - tile.v) * tileHeight;
       context.drawImage(tile.image, tile.u * tileWidth, y, tileWidth, tileHeight);
+      tile.image.close?.();
     }
     const texture = new THREE.CanvasTexture(canvas);
     texture.name = `${assetPath} [${images.map((tile) => tile.id).join(',')}]`;
@@ -547,7 +554,7 @@ export async function loadArchiveTexture(adapter, assetPath, role = 'data', samp
     throw new Error(`texture asset not found in archive: ${assetPath}`);
   }
   const mimeType = browserTextureMimeType(assetPath);
-  const blob = new Blob([bytes], mimeType ? { type: mimeType } : undefined);
+  const blob = bytes instanceof Blob ? bytes.slice(0, bytes.size, mimeType) : new Blob([bytes], mimeType ? { type: mimeType } : undefined);
   const blobUrl = URL.createObjectURL(blob);
   try {
     const texture = await new THREE.TextureLoader().loadAsync(blobUrl);
@@ -747,6 +754,11 @@ export function normalizeMaterialData(materialRecord = {}, texturePaths = {}) {
     openPBR.base_metalness.texture = texturePaths.metallic;
     openPBR.base_metalness.textureId = -1;
   }
+  if (texturePaths.specularColor) {
+    openPBR.specular_color.texturePath = texturePaths.specularColor;
+    openPBR.specular_color.texture = texturePaths.specularColor;
+    openPBR.specular_color.textureId = -1;
+  }
   if (texturePaths.emissive) {
     openPBR.emission_color.texturePath = texturePaths.emissive;
     openPBR.emission_color.texture = texturePaths.emissive;
@@ -910,6 +922,7 @@ export function createMaterial(entry, adapter, textureManager, skipTextures) {
     metalnessMap: 'metallic',
     aoMap: 'occlusion',
     emissiveMap: 'emissive',
+    specularColorMap: 'specularColor',
     alphaMap: 'opacity'
   };
   const queue = (mapProperty, assetPath) => {
@@ -921,6 +934,7 @@ export function createMaterial(entry, adapter, textureManager, skipTextures) {
       roughnessMap: 'specular_roughness',
       metalnessMap: 'base_metalness',
       emissiveMap: 'emission_color',
+      specularColorMap: 'specular_color',
       alphaMap: 'geometry_opacity'
     };
     let graphSpec = materialXTextureSpecForParam(
@@ -949,6 +963,7 @@ export function createMaterial(entry, adapter, textureManager, skipTextures) {
   queue('metalnessMap', paths.metallic);
   queue('aoMap', paths.occlusion);
   queue('emissiveMap', paths.emissive);
+  queue('specularColorMap', paths.specularColor);
   // When opacity and base color use the same plain RGBA image, Three.js's map
   // already carries its alpha. A MaterialX opacity connection can instead
   // extract/transform an RGB channel from that same image (laser beams and
@@ -1116,6 +1131,14 @@ export function buildThreeNode(adapter, {
     for (const skeleton of adapter.skeletons || []) {
       addPathAndAncestors(skeleton?.primPath);
     }
+    for (const camera of adapter.cameras || []) addPathAndAncestors(camera?.primPath);
+    // The draw table is attached to the instancer node, which need not have a
+    // mesh of its own. Its prototype nodes must remain available to hide the
+    // authored prototypes and preserve hierarchy and visibility.
+    for (const instancer of adapter.pointInstancers || []) {
+      addPathAndAncestors(instancer?.primPath);
+      for (const prototypePath of instancer?.prototypePaths || []) addPathAndAncestors(prototypePath);
+    }
     const nodeByIndex = new Map();
     for (const node of adapter.nodes || []) {
       if (node && Number.isFinite(node.index)) nodeByIndex.set(node.index, node);
@@ -1134,7 +1157,8 @@ export function buildThreeNode(adapter, {
     const g = new THREE.Group();
     g.name = node.primName || node.displayName || 'node';
     g.userData['primMeta.absPath'] = node.absPath || '';
-    if (Array.isArray(node.localMatrix) && node.localMatrix.length === 16) {
+    if ((Array.isArray(node.localMatrix) || ArrayBuffer.isView(node.localMatrix)) &&
+        node.localMatrix.length === 16) {
       applyUsdRowMajorMatrix(g, node.localMatrix);
     }
     if (node.visible === false) g.visible = false;

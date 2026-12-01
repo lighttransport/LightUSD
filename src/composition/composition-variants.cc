@@ -7,6 +7,7 @@
 #include "composition-internal.hh"
 #include "layer/array-edit.hh"
 #include "layer/arc-reference.hh"
+#include "layer/asset-anchor.hh"
 #include "layer/listop-field-table.hh"
 #include "external/fast_float/include/fast_float/fast_float.h"
 
@@ -68,7 +69,13 @@ void Compositor::ApplyOneVariant(PrimSpec& prim, const Layer& layer,
     if (const PrimSpec* self_spec = content.prim_at_path("/__self__")) {
       CopyLocalOpinions(prim, *self_spec);
     }
-    GraftSubtree(content, anchor_path, "/__self__", prim.path().str());
+    const std::string& source_dir = AssetAnchorPath(content.source_asset_anchor_id());
+    // The selected option may come from a sublayer. The resolver takes an
+    // anchor identifier, so a trailing slash makes it retain this directory.
+    const std::string source_anchor = source_dir.empty() ? anchor_path :
+        (AssetResolver::IsPackagePath(source_dir) ? source_dir : source_dir + "/");
+    GraftSubtree(content, source_anchor, "/__self__", prim.path().str(),
+                 0.0, 1.0, true);
   }
 
   // Composition arcs authored on the option (XGen-style geometry payloads).

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Typed, deterministic MaterialX value-graph compiler. No shader-source eval.
-import { closureTypesWGSL, MAX_CLOSURE_LOBES } from './closures.js';
+import { closureTypesWGSL, MAX_CLOSURE_LOBES, MAX_CLOSURE_NODES } from './closures.js';
 import { colorToLinearRec709, normalizeColorSpace } from './color.js';
 export const MATERIALX_VERSION = '1.39.5';
 export class GraphError extends Error {
@@ -152,6 +152,34 @@ export function compileGraph(document, { output, library = {}, material = false,
     return result;
     } finally { portDepth--; }
   }
+  // Surface graphs often contain inactive lobes driven by literal interface
+  // weights. Fold only scalar arithmetic with known values and units.
+  function constantWeight(p, scope, env, depth = 0) {
+    if (!p || depth >= 32) return undefined;
+    const read = value => constantWeight(value, scope, env, depth + 1);
+    if (p.interfacename) {
+      const binding = env[p.interfacename];
+      return binding ? constantWeight(binding.port, binding.scope, binding.env, depth + 1) : undefined;
+    }
+    if (p.nodegraph || p.defaultgeomprop || p.unit) return undefined;
+    if (!p.nodename) {
+      return p.type === 'float' && p.value !== '' && Number.isFinite(Number(p.value)) ? Number(p.value) : undefined;
+    }
+    const node = map(scope).get(p.nodename);
+    if (!node || node.type !== 'float' || p.output && p.output !== 'out') return undefined;
+    const inputs = node.inputs || {};
+    if (node.category === 'constant') return read(inputs.value);
+    if (node.category === 'dot') return read(inputs.in);
+    const first = read(inputs.in1), second = read(inputs.in2);
+    if (node.category === 'multiply' && (first === 0 || second === 0)) return 0;
+    if (first === undefined || second === undefined) return undefined;
+    switch (node.category) {
+      case 'multiply': return Math.fround(first * second);
+      case 'add': return Math.fround(first + second);
+      case 'subtract': return Math.fround(first - second);
+      default: return undefined;
+    }
+  }
   function evaluate(name, out, scope, env) {
     const n = map(scope).get(name);
     if (!n) fail('NODE', name, 'unknown node');
@@ -196,7 +224,7 @@ export function compileGraph(document, { output, library = {}, material = false,
         fail('TYPE',key,`expected ${type} or scalar float for ${k}`);
       };
       const binary = op => `(${same('in1')} ${op} ${scalarOrSame('in2')})`;
-      let code, closureCount = 0, hasInterior = false, interiorCategories=[], emissionCone = null, emissionSchlick = null, emissionProfile = null, lightInfo = null, volumeEmission = false, normal = null, tangent = null;
+      let code, closureCount = 0, closureNodeCount = 0, hasInterior = false, interiorCategories=[], emissionCone = null, emissionSchlick = null, emissionProfile = null, lightInfo = null, volumeEmission = false, normal = null, tangent = null;
       switch (n.category) {
         case 'uniform_edf': code = x('color',[1,1,1],'color3'); break;
         case 'light': {
@@ -282,7 +310,7 @@ export function compileGraph(document, { output, library = {}, material = false,
           const opacity = ins.opacity ? x('opacity', 1, 'float') : '1.0';
           const thin = ins.thin_walled ? `select(0u,1u,${x('thin_walled', false, 'boolean')})` : '0u';
           const bsdfValue=ins.bsdf?.value===''||!ins.bsdf ? null : input('bsdf',undefined,'BSDF');
-          const bsdf=bsdfValue?.code||'emptyClosure()';hasInterior=bsdfValue?.hasInterior||false;interiorCategories=bsdfValue?.interiorCategories||[];
+          const bsdf=bsdfValue?.code||'emptyClosure()';closureCount=bsdfValue?.closureCount||0;closureNodeCount=bsdfValue?.closureNodeCount||0;hasInterior=bsdfValue?.hasInterior||false;interiorCategories=bsdfValue?.interiorCategories||[];
           const surfaceNormal=ins.normal ? x('normal',undefined,'vector3') : (bsdfValue?.normal || 'ctx.normal');
           const surfaceTangent=bsdfValue?.tangent || 'ctx.tangent';
           const surfaceBitangent=bsdfValue?.tangent ? `normalize(cross(${surfaceNormal},${surfaceTangent}))` : 'ctx.bitangent';
@@ -295,12 +323,14 @@ export function compileGraph(document, { output, library = {}, material = false,
           normal = ins.normal ? x('normal', undefined, 'vector3') : null;
           if(ins.retroreflective && ![false,'false'].includes(ins.retroreflective.value))fail('UNSUPPORTED',key,'retroreflection is not implemented');
           tangent = ins.tangent ? x('tangent', undefined, 'vector3') : null;
-          if (n.category === 'oren_nayar_diffuse_bsdf' && ins.energy_compensation && ![false, 'false'].includes(ins.energy_compensation.value)) fail('UNSUPPORTED', key, 'energy-compensated Oren-Nayar is not implemented');
           const filmThicknessInput=ins.thinfilm_thickness||ins.thin_film_thickness;
           const filmIORInput=ins.thinfilm_IOR||ins.thinfilm_ior||ins.thin_film_IOR||ins.thin_film_ior;
           if(ins.distribution && ins.distribution.value!=='ggx')fail('UNSUPPORTED',key,'only GGX microfacets are implemented');
           if(n.category==='oren_nayar_diffuse_bsdf') {
-            code=`nativeDiffuse(${x('color',[.18,.18,.18],'color3')},${x('weight',1,'float')},${x('roughness',0,'float')})`;
+            const diffuse = `nativeDiffuse(${x('color',[.18,.18,.18],'color3')},${x('weight',1,'float')},${x('roughness',0,'float')})`;
+            code = ins.energy_compensation
+              ? `withDiffuseEnergyCompensation(${diffuse}, ${x('energy_compensation', false, 'boolean')})`
+              : diffuse;
           } else if (n.category === 'burley_diffuse_bsdf') {
             code=`nativeBurley(${x('color',[.18,.18,.18],'color3')},${x('weight',1,'float')},${x('roughness',0,'float')})`;
           } else if(n.category==='conductor_bsdf') {
@@ -387,14 +417,14 @@ export function compileGraph(document, { output, library = {}, material = false,
           const top=input('top',undefined,'BSDF'),base=input('base');
           if (base.type==='BSDF') {
             if ((base.closureCount || 0) === 0) {
-              code=top.code;closureCount=top.closureCount||0;hasInterior=top.hasInterior||false;interiorCategories=top.interiorCategories||[];break;
+              code=top.code;closureCount=top.closureCount||0;closureNodeCount=top.closureNodeCount||0;hasInterior=top.hasInterior||false;interiorCategories=top.interiorCategories||[];break;
             }
             if ((top.closureCount || 0) + (base.closureCount || 0) > MAX_CLOSURE_LOBES) fail('LIMIT', key, `layered closure exceeds ${MAX_CLOSURE_LOBES} stored lobes`);
-            code=`closureLayer(${top.code},${base.code})`;closureCount=(top.closureCount||0)+(base.closureCount||0);hasInterior=top.hasInterior||base.hasInterior||false;interiorCategories=[...(top.interiorCategories||[]),...(base.interiorCategories||[])];break;
+            code=`closureLayer(${top.code},${base.code})`;closureCount=(top.closureCount||0)+(base.closureCount||0);closureNodeCount=(top.closureNodeCount||0)+(base.closureNodeCount||0)+1;hasInterior=top.hasInterior||base.hasInterior||false;interiorCategories=[...(top.interiorCategories||[]),...(base.interiorCategories||[])];break;
           }
           if(base.type!=='VDF')fail('UNSUPPORTED',key,'layer base must be a VDF or BSDF closure');
           if(top.hasInterior)fail('SEMANTICS',key,'closure already has an interior');
-          code=`closureInterior(${top.code},${base.code})`;closureCount=top.closureCount||0;hasInterior=true;interiorCategories=base.categories||[];break;
+          code=`closureInterior(${top.code},${base.code})`;closureCount=top.closureCount||0;closureNodeCount=top.closureNodeCount||0;hasInterior=true;interiorCategories=base.categories||[];break;
         }
         case 'anisotropic_vdf': {
           const absorption=ins.absorption ? input('absorption') : {type:'color3',code:'vec3f(0)'}, scattering=ins.scattering ? input('scattering') : {type:'color3',code:'vec3f(0)'};
@@ -471,9 +501,10 @@ export function compileGraph(document, { output, library = {}, material = false,
           const frames=descriptor.frames;
           const layers=descriptor.layers;
           const authored = p => p && (p.value !== undefined || p.nodename || p.nodegraph || p.interfacename);
+          const selectsLayer = p => p && (p.nodename || p.nodegraph || p.interfacename || p.value !== undefined && String(p.value).trim() !== '');
           if (frames && layers) fail('RESOURCE', key, 'image resource cannot combine layers and frames');
-          if (authored(ins.layer) && !layers) fail('RESOURCE', key, 'image layer selection requires a decoded layered image');
-          if (authored(ins.layer) && ins.layer.value !== undefined && !ins.layer.nodename && !ins.layer.nodegraph && !ins.layer.interfacename && !Number.isInteger(Number(ins.layer.value))) fail('SEMANTICS', key, 'image layer must be an integer');
+          if (selectsLayer(ins.layer) && !layers) fail('RESOURCE', key, 'image layer selection requires a decoded layered image');
+          if (selectsLayer(ins.layer) && ins.layer.value !== undefined && !ins.layer.nodename && !ins.layer.nodegraph && !ins.layer.interfacename && !Number.isInteger(Number(ins.layer.value))) fail('SEMANTICS', key, 'image layer must be an integer');
           if (!frames && (authored(ins.framerange) || authored(ins.frameoffset) || authored(ins.frameendaction))) {
             for (const name of ['framerange','frameoffset']) if (authored(ins[name]) && (ins[name].nodename || ins[name].nodegraph || ins[name].interfacename || !['', '0', 0].includes(ins[name].value))) fail('UNSUPPORTED', key, `image ${name} requires decoded sequence frames`);
             if (authored(ins.frameendaction) && (ins.frameendaction.nodename || ins.frameendaction.nodegraph || ins.frameendaction.interfacename || ins.frameendaction.value !== undefined && ins.frameendaction.value !== 'constant')) fail('UNSUPPORTED', key, 'image frameendaction requires decoded sequence frames');
@@ -511,7 +542,7 @@ export function compileGraph(document, { output, library = {}, material = false,
             : (udim ? `imageSampleUDIM(${d.offset}u,vec2u(${d.width}u,${d.height}u),${d.levels}u,${uv},${grid},${lod},${filter === 'linear'},${fill})` : `imageSample(${d.offset}u,vec2u(${d.width}u,${d.height}u),${d.levels}u,${uv},${lod},vec2u(${address('uaddressmode')},${address('vaddressmode')}),${filter === 'linear'},${fill})`);
           let sample=sampleFor(descriptor);
           if (layers) {
-            const layerInput=authored(ins.layer)?x('layer',0,'integer'):'0i';
+            const layerInput=selectsLayer(ins.layer)?x('layer',0,'integer'):'0i';
             const layerIndex=`u32(clamp(${layerInput},0i,${layers.length-1}i))`;
             sample=layers.map(layer=>sampleFor(layer)).reduce((value,layer,index)=>index?`select(${value},${layer},${layerIndex}==${index}u)`:layer);
           }
@@ -634,7 +665,7 @@ export function compileGraph(document, { output, library = {}, material = false,
           code=x('in',widths[type]===1?0:Array(widths[type]).fill(0),type); break;
         }
         case 'add': {
-          if(type==='BSDF') {const a=input('in1',undefined,'BSDF'),b=input('in2',undefined,'BSDF');if(a.hasInterior&&b.hasInterior)fail('SEMANTICS',key,'BSDF add cannot combine two interior-bearing closures');code=`${a.hasInterior||b.hasInterior?'closureAddPreservingInterior':'closureAdd'}(${a.code},${b.code})`;closureCount=(a.closureCount||0)+(b.closureCount||0);hasInterior=a.hasInterior||b.hasInterior;interiorCategories=a.hasInterior?a.interiorCategories:b.interiorCategories;}
+          if(type==='BSDF') {const a=input('in1',undefined,'BSDF'),b=input('in2',undefined,'BSDF');if(a.hasInterior&&b.hasInterior)fail('SEMANTICS',key,'BSDF add cannot combine two interior-bearing closures');code=`${a.hasInterior||b.hasInterior?'closureAddPreservingInterior':'closureAdd'}(${a.code},${b.code})`;closureCount=(a.closureCount||0)+(b.closureCount||0);closureNodeCount=(a.closureNodeCount||0)+(b.closureNodeCount||0)+1;hasInterior=a.hasInterior||b.hasInterior;interiorCategories=a.hasInterior?a.interiorCategories:b.interiorCategories;}
           else if(type==='VDF') {const a=input('in1',undefined,'VDF'),b=input('in2',undefined,'VDF');code=`mediumBlend(${a.code},${b.code},1.0,1.0)`;}
           else code = binary('+'); break;
         }
@@ -686,7 +717,7 @@ export function compileGraph(document, { output, library = {}, material = false,
           const a = input('in1', undefined, type), b = input('in2');
           if(type==='BSDF') {
             if(n.category!=='multiply'||!['float','color3'].includes(b.type))fail('TYPE',key,'BSDF weighting requires float or color3 multiplication');
-            code=`closureScale(${a.code},${b.type==='float'?`vec3f(${b.code})`:b.code})`;closureCount=a.closureCount||0;hasInterior=a.hasInterior||false;interiorCategories=a.interiorCategories||[];break;
+            code=`closureScale(${a.code},${b.type==='float'?`vec3f(${b.code})`:b.code})`;closureCount=a.closureCount||0;closureNodeCount=a.closureNodeCount||0;hasInterior=a.hasInterior||false;interiorCategories=a.interiorCategories||[];break;
           }
           if(type==='VDF') {
             if(n.category!=='multiply'||!['float','color3'].includes(b.type))fail('TYPE',key,'VDF weighting requires float or color3 multiplication');
@@ -712,7 +743,15 @@ export function compileGraph(document, { output, library = {}, material = false,
         case 'atan2': code = `atan2(${same('iny')},${same('inx')})`; break;
         case 'clamp': { const fallback=v=>widths[type]===1?v:Array(widths[type]).fill(v); code=`clamp(${same('in')},${scalarOrSame('low',fallback(0))},${scalarOrSame('high',fallback(1))})`; break; }
         case 'mix': {
-          if(type==='BSDF'){const a=input('bg',undefined,'BSDF'),b=input('fg',undefined,'BSDF');if(a.hasInterior&&b.hasInterior)fail('SEMANTICS',key,'BSDF mix cannot combine two interior-bearing closures');code=`${a.hasInterior||b.hasInterior?'closureMixPreservingInterior':'closureMix'}(${a.code},${b.code},clamp(${x('mix',0,'float')},0.0,1.0))`;closureCount=(a.closureCount||0)+(b.closureCount||0);hasInterior=a.hasInterior||b.hasInterior;interiorCategories=a.hasInterior?a.interiorCategories:b.interiorCategories;}
+          const weight = document.foldStaticBranches && ['BSDF', 'VDF'].includes(type)
+            ? constantWeight(ins.mix, scope, env)
+            : undefined;
+          if (weight === 0 || weight === 1) {
+            const selected = input(weight === 0 ? 'bg' : 'fg', undefined, type);
+            ({code, closureCount, closureNodeCount, hasInterior, interiorCategories, normal, tangent} = selected);
+            break;
+          }
+          if(type==='BSDF'){const a=input('bg',undefined,'BSDF'),b=input('fg',undefined,'BSDF');if(a.hasInterior&&b.hasInterior)fail('SEMANTICS',key,'BSDF mix cannot combine two interior-bearing closures');code=`${a.hasInterior||b.hasInterior?'closureMixPreservingInterior':'closureMix'}(${a.code},${b.code},clamp(${x('mix',0,'float')},0.0,1.0))`;closureCount=(a.closureCount||0)+(b.closureCount||0);closureNodeCount=(a.closureNodeCount||0)+(b.closureNodeCount||0)+1;hasInterior=a.hasInterior||b.hasInterior;interiorCategories=a.hasInterior?a.interiorCategories:b.interiorCategories;}
           else if(type==='VDF') {const a=input('bg',undefined,'VDF'),b=input('fg',undefined,'VDF'),w=`clamp(${x('mix',0,'float')},0.0,1.0)`;code=`mediumBlend(${a.code},${b.code},1.0-${w},${w})`;}
           else code = `mix(${same('bg')},${same('fg')},${x('mix',0,'float')})`; break;
         }
@@ -723,7 +762,7 @@ export function compileGraph(document, { output, library = {}, material = false,
           if(whenTrue.type!==whenFalse.type||whenTrue.type!==type)fail('TYPE',key,'select branches must match output type');
           if(type==='BSDF') {
             if(Boolean(whenTrue.hasInterior)!==Boolean(whenFalse.hasInterior))fail('SEMANTICS',key,'BSDF select branches must agree on interior state');
-            code=`closureSelect(${whenFalse.code},${whenTrue.code},${condition})`;closureCount=Math.max(whenTrue.closureCount||0,whenFalse.closureCount||0);hasInterior=whenTrue.hasInterior||false;interiorCategories=(whenTrue.hasInterior?whenTrue:whenFalse).interiorCategories||[];
+            code=`closureSelect(${whenFalse.code},${whenTrue.code},${condition})`;closureCount=Math.max(whenTrue.closureCount||0,whenFalse.closureCount||0);closureNodeCount=Math.max(whenTrue.closureNodeCount||0,whenFalse.closureNodeCount||0);hasInterior=whenTrue.hasInterior||false;interiorCategories=(whenTrue.hasInterior?whenTrue:whenFalse).interiorCategories||[];
             if(whenTrue.normal&&whenTrue.normal===whenFalse.normal)normal=whenTrue.normal;
             if(whenTrue.tangent&&whenTrue.tangent===whenFalse.tangent)tangent=whenTrue.tangent;
           } else code=type==='VDF'?`mediumSelect(${whenFalse.code},${whenTrue.code},${condition})`:`select(${whenFalse.code},${whenTrue.code},${condition})`; break;
@@ -736,7 +775,7 @@ export function compileGraph(document, { output, library = {}, material = false,
             const branches=[branch('in10')];let selected=branches[0],maxCount=selected.closureCount||0,interior=selected.hasInterior||false;
             for(let i=9;i>=1;i--){const value=branch(`in${i}`);branches.push(value);if(Boolean(value.hasInterior)!==interior)fail('SEMANTICS',key,'BSDF switch branches must agree on interior state');maxCount=Math.max(maxCount,value.closureCount||0);selected={...selected,code:`closureSelect(${value.code},${selected.code},${which}>=${i}.0)`};}
             const interiorBranch=branches.find(value=>value.hasInterior);
-            code=selected.code;closureCount=maxCount;hasInterior=interior;interiorCategories=interiorBranch?.interiorCategories||[];
+            code=selected.code;closureCount=maxCount;closureNodeCount=Math.max(...branches.map(branch=>branch.closureNodeCount||0));hasInterior=interior;interiorCategories=interiorBranch?.interiorCategories||[];
             const normals=branches.map(value=>value.normal).filter(Boolean),tangents=branches.map(value=>value.tangent).filter(Boolean);
             if(normals.length&&normals.every(value=>value===normals[0]))normal=normals[0];
             if(tangents.length&&tangents.every(value=>value===tangents[0]))tangent=tangents[0];
@@ -1236,7 +1275,7 @@ export function compileGraph(document, { output, library = {}, material = false,
           // expected by the MaterialX normalmap operation before evaluating the
           // preview-surface closures in the shading frame.
           const normal = ins.normal ? `mxNormalmap((${x('normal', undefined, 'vector3')}*0.5+vec3f(0.5)),vec2f(1.0),ctx.normal,ctx.tangent,ctx.bitangent)` : 'ctx.normal';
-          code=`materialFromClosure(${closure},${emission},${alpha},${normal},ctx.tangent,ctx.bitangent)`; break;
+          code=`materialFromClosure(${closure},${emission},${alpha},${normal},ctx.tangent,ctx.bitangent)`;closureCount=3;closureNodeCount=2;break;
         }
         case 'surface_unlit': {
           if (!material) fail('CONTEXT', key, 'surface_unlit requires material compilation');
@@ -1244,7 +1283,7 @@ export function compileGraph(document, { output, library = {}, material = false,
           for(const k of Object.keys(n.inputs||{})) if(!allowed.has(k)) fail('UNSUPPORTED',`${key}/${k}`,'surface_unlit input not implemented');
           const emission=x('emission',1,'float'), emissionColor=x('emission_color',[1,1,1],'color3'), transmission=x('transmission',0,'float'), transmissionColor=x('transmission_color',[1,1,1],'color3');
           const bsdf=`closureLeaf(nativeDielectric(${transmissionColor},1.0,vec2f(0.0),clamp(${transmission},0.0,1.0),2u))`;
-          code=`materialFromClosure(${bsdf},${emissionColor}*max(0.0,${emission}),clamp(${x('opacity',1,'float')},0.0,1.0),ctx.normal,ctx.tangent,ctx.bitangent)`; break;
+          code=`materialFromClosure(${bsdf},${emissionColor}*max(0.0,${emission}),clamp(${x('opacity',1,'float')},0.0,1.0),ctx.normal,ctx.tangent,ctx.bitangent)`;closureCount=1;break;
         }
         case 'standard_surface': case 'open_pbr_surface': {
           if (!material) fail('CONTEXT', key, 'surface requires material compilation');
@@ -1276,19 +1315,40 @@ export function compileGraph(document, { output, library = {}, material = false,
           const transmissionScatter = ins.transmission_scatter ? x('transmission_scatter', [0, 0, 0], 'color3') : 'vec3f(0)';
           const weightedTransmission = `withSpecular(withTransmission(${baseLobe},${transmissionDepth},${transmissionScatter}),${specularWeight})`;
           const transmittedLobe = ins.specular_color ? `withSpecularColorTint(${weightedTransmission},${specularColor})` : weightedTransmission;
-          const closure = `closureMix(closureLeaf(${transmittedLobe}),closureLeaf(nativeSubsurface(${subsurfaceColor},1.0,${subsurfaceRadius},${subsurfaceAnisotropy})),clamp(${subsurfaceWeight},0.0,1.0))`;
+          const isStaticallyZero = (name, fallback) => {
+            const port = ins[name];
+            if (!port) return fallback === 0;
+            if (port.nodename || port.nodegraph || port.interfacename || port.value === undefined) return false;
+            const value = Number(port.value);
+            return Number.isFinite(value) && value <= 0;
+          };
+          const hasSubsurface = !isStaticallyZero(open ? 'subsurface_weight' : 'subsurface', 0);
+          let closure = `closureLeaf(${transmittedLobe})`;
+          let closureLobes = 1, closureNodes = 0;
+          if (hasSubsurface) {
+            closure = `closureMix(${closure},closureLeaf(nativeSubsurface(${subsurfaceColor},1.0,${subsurfaceRadius},${subsurfaceAnisotropy})),clamp(${subsurfaceWeight},0.0,1.0))`;
+            closureLobes = 2; closureNodes = 1;
+          }
           const coatWeight = open ? (ins.coat_weight ? x('coat_weight', 0, 'float') : '0.0') : (ins.coat ? x('coat', 0, 'float') : '0.0');
           const coatColor = ins.coat_color ? x('coat_color', [1, 1, 1], 'color3') : 'vec3f(1)';
           const coatRoughness = ins.coat_roughness ? x('coat_roughness', .1, 'float') : '.1';
           const coatIOR = open ? (ins.coat_ior ? x('coat_ior', 1.5, 'float') : '1.5') : (ins.coat_IOR ? x('coat_IOR', 1.5, 'float') : '1.5');
-          const coatLayer = `closureLayer(closureLeaf(nativeDielectric(${coatColor},${coatIOR},vec2f(${coatRoughness}*${coatRoughness}),1.0,0u)),${closure})`;
-          const coated = `closureMix(${closure},${coatLayer},clamp(${coatWeight},0.0,1.0))`;
+          let coated = closure;
+          if (!isStaticallyZero(open ? 'coat_weight' : 'coat', 0)) {
+            const coatLayer = `closureLayer(closureLeaf(nativeDielectric(${coatColor},${coatIOR},vec2f(${coatRoughness}*${coatRoughness}),1.0,0u)),${closure})`;
+            coated = `closureMix(${closure},${coatLayer},clamp(${coatWeight},0.0,1.0))`;
+            closureLobes = closureLobes * 2 + 1; closureNodes = closureNodes * 2 + 2;
+          }
           const sheenWeight = open ? (ins.fuzz ? x('fuzz', 0, 'float') : '0.0') : (ins.sheen ? x('sheen', 0, 'float') : '0.0');
           const sheenColor = open ? (ins.fuzz_color ? x('fuzz_color', [1, 1, 1], 'color3') : 'vec3f(1)') : (ins.sheen_color ? x('sheen_color', [1, 1, 1], 'color3') : 'vec3f(1)');
           const sheenRoughness = open ? (ins.fuzz_roughness ? x('fuzz_roughness', .6, 'float') : '.6') : (ins.sheen_roughness ? x('sheen_roughness', .6, 'float') : '.6');
-          const finalClosure = `closureAdd(${coated},closureScale(closureLeaf(nativeSheen(${sheenColor},1.0,clamp(${sheenRoughness},0.02,1.0),0u)),vec3f(clamp(${sheenWeight},0.0,1.0))))`;
+          let finalClosure = coated;
+          if (!isStaticallyZero(open ? 'fuzz' : 'sheen', 0)) {
+            finalClosure = `closureAdd(${coated},closureScale(closureLeaf(nativeSheen(${sheenColor},1.0,clamp(${sheenRoughness},0.02,1.0),0u)),vec3f(clamp(${sheenWeight},0.0,1.0))))`;
+            closureLobes++; closureNodes++;
+          }
           const normal = ins.normal ? x('normal', undefined, 'vector3') : ins.geometry_normal ? x('geometry_normal', undefined, 'vector3') : 'ctx.normal';
-          code = `materialFromClosure(${finalClosure},${fields[5]}*${fields[6]},clamp(${opacity},0.0,1.0),normalize(${normal}),ctx.tangent,ctx.bitangent)`; break;
+          code = `materialFromClosure(${finalClosure},${fields[5]}*${fields[6]},clamp(${opacity},0.0,1.0),normalize(${normal}),ctx.tangent,ctx.bitangent)`;closureCount=closureLobes;closureNodeCount=closureNodes;break;
         }
         case 'surfacematerial': result = input('surfaceshader'); break;
         case 'volumematerial': result = input('volumeshader'); break;
@@ -1296,20 +1356,21 @@ export function compileGraph(document, { output, library = {}, material = false,
       }
       if (!result) {
         if(closureCount>MAX_CLOSURE_LOBES)fail('LIMIT',key,`closure exceeds ${MAX_CLOSURE_LOBES} lobes`);
+        if(closureNodeCount>MAX_CLOSURE_NODES)fail('LIMIT',key,`closure exceeds ${MAX_CLOSURE_NODES} combination nodes`);
         const target = materialCategories.has(n.category) ? 'Material' : type==='EDF' ? 'vec3f' : types[type];
         if (!target) fail('TYPE', key, `unsupported output type ${type}`);
         const id = `n${serial++}`;
         if(serial>32768)fail('LIMIT',key,'expanded graph exceeds 32768 expressions');
         lines.push(`let ${id}: ${target} = ${code.replace(/\bctx\b/g,contextName)};`);
         const replaceContext = value => typeof value === 'string' ? value.replace(/\bctx\b/g, contextName) : value;
-        result = { type, code: id, closureCount, hasInterior, interiorCategories, categories:[...dependencies], ...(volumeEmission ? { volumeEmission: true } : {}), ...(normal ? { normal: replaceContext(normal) } : {}), ...(tangent ? { tangent: replaceContext(tangent) } : {}), ...(lightInfo ? { lightInfo: Object.fromEntries(Object.entries(lightInfo).map(([key, value]) => [key, replaceContext(value)])) } : {}), ...(emissionCone ? { emissionCone: { direction: replaceContext(emissionCone.direction), innerCos: replaceContext(emissionCone.innerCos), outerCos: replaceContext(emissionCone.outerCos) } } : {}), ...(emissionSchlick ? { emissionSchlick: { color0: replaceContext(emissionSchlick.color0), color90: replaceContext(emissionSchlick.color90), exponent: replaceContext(emissionSchlick.exponent) } } : {}), ...(emissionProfile ? { emissionProfile: { direction: replaceContext(emissionProfile.direction), id: emissionProfile.id } } : {}) };
+        result = { type, code: id, closureCount, closureNodeCount, hasInterior, interiorCategories, categories:[...dependencies], ...(volumeEmission ? { volumeEmission: true } : {}), ...(normal ? { normal: replaceContext(normal) } : {}), ...(tangent ? { tangent: replaceContext(tangent) } : {}), ...(lightInfo ? { lightInfo: Object.fromEntries(Object.entries(lightInfo).map(([key, value]) => [key, replaceContext(value)])) } : {}), ...(emissionCone ? { emissionCone: { direction: replaceContext(emissionCone.direction), innerCos: replaceContext(emissionCone.innerCos), outerCos: replaceContext(emissionCone.outerCos) } } : {}), ...(emissionSchlick ? { emissionSchlick: { color0: replaceContext(emissionSchlick.color0), color90: replaceContext(emissionSchlick.color90), exponent: replaceContext(emissionSchlick.exponent) } } : {}), ...(emissionProfile ? { emissionProfile: { direction: replaceContext(emissionProfile.direction), id: emissionProfile.id } } : {}) };
       }
     }
     used.add(n.category); active.delete(key); cached.set(key, result); return result;
   }
   const selected = output || { nodename: document.nodes.at(-1)?.name };
   const value = port(selected, root, {}, undefined, '$output');
-  return { body: lines.join('\n'), expression: value.code, type: value.type, categories: [...used].sort(), hasInterior:value.hasInterior||false,interiorCategories:value.interiorCategories||[], volumeEmission:value.volumeEmission||false, ...(value.lightInfo ? { lightInfo: value.lightInfo } : {}), diagnostics: [], referenceReady: false };
+  return { body: lines.join('\n'), expression: value.code, type: value.type, closureCount:value.closureCount||0, closureNodeCount:value.closureNodeCount||0, categories: [...used].sort(), hasInterior:value.hasInterior||false,interiorCategories:value.interiorCategories||[], volumeEmission:value.volumeEmission||false, ...(value.lightInfo ? { lightInfo: value.lightInfo } : {}), diagnostics: [], referenceReady: false };
 }
 
 export const contextWGSL = `struct ShadingContext { position: vec3f, normal: vec3f, tangent: vec3f, bitangent: vec3f, uv: vec2f, time: f32, frame: f32, uvDx: vec2f, uvDy: vec2f, dpdu:vec3f, dpdv:vec3f, viewdir:vec3f, geomcolor:vec4f, geomprop:vec4f, geomprop1:vec4f, geomprop2:vec4f, geomprop3:vec4f, geomprop4:vec4f, geomprop5:vec4f, geomprop6:vec4f, geomprop7:vec4f }
@@ -1481,6 +1542,11 @@ fn withSpecularColor(lobe:Lobe,color:vec3f)->Lobe {var m=lobe;m.schlickColor90=m
 fn withSpecularColorMode(lobe:Lobe,color:vec3f,enabled:bool)->Lobe {var m=lobe;m.specularColor=max(vec3f(0),color);m.specularColorEnabled=select(0u,1u,enabled);return m;}
 fn withSpecularColorTint(lobe:Lobe,color:vec3f)->Lobe {var m=lobe;let f0=mix(vec3f(pow((m.ior-1.0)/(m.ior+1.0),2.0)),m.base,m.metal);m.specularColor=clamp(f0*max(vec3f(0),color),vec3f(0),vec3f(1));m.specularColorEnabled=1u;return m;}
 fn nativeDiffuse(color:vec3f,weight:f32,rough:f32)->Lobe {var m=makeMaterial(color,0,rough,1.5,0,vec3f(0),0,0,vec3f(1),0u,0.0,1.5);m.kind=3u;m.weight=weight;return m;}
+fn withDiffuseEnergyCompensation(m:Lobe, enabled:bool)->Lobe {
+  var result=m;
+  result.scatterMode=select(0u,1u,enabled);
+  return result;
+}
 fn nativeBurley(color:vec3f,weight:f32,rough:f32)->Lobe {var m=makeMaterial(color,0,rough,1.5,0,vec3f(0),0,0,vec3f(1),0u,0.0,1.5);m.kind=9u;m.weight=weight;return m;}
 fn nativeSubsurface(color:vec3f,weight:f32,radius:vec3f,anisotropy:f32)->Lobe {var m=makeMaterial(color,0,1.0,1.3,0,vec3f(0),0,0,vec3f(1),0u,0.0,1.5);m.kind=6u;m.weight=weight;m.anisotropy=clamp(anisotropy,-.9,.9);m.subsurfaceRadius=max(vec3f(.02),radius);m.alpha=vec2f(max(.02,max(m.subsurfaceRadius.x,max(m.subsurfaceRadius.y,m.subsurfaceRadius.z))),max(.02,m.subsurfaceRadius.x));return m;}
 fn nativeTranslucent(color:vec3f,weight:f32)->Lobe {var m=makeMaterial(color,0,1.0,1.0,1,vec3f(0),0,0,vec3f(1),1u,0.0,1.5);m.kind=7u;m.weight=weight;return m;}

@@ -257,13 +257,14 @@ async function resolveCoreAsset(resolver, assetPath) {
       }
       return [result[0], bytes, result[2]];
     } catch (error) {
+      if (error?.name === 'AbortError' || error?.code === 'ASSET_BUDGET_EXCEEDED') throw error;
       lastError = error;
     }
   }
   throw lastError || new Error(`Could not resolve ${assetPath}`);
 }
 
-export async function flattenOverHttp({ renderer, rootBytes, filename, resolver, onStatus, preloadedAssets = [], packageAssets = true, variantOverrides = {} }) {
+export async function flattenOverHttp({ renderer, rootBytes, filename, resolver, onStatus, onLayer, onProgress, preloadedAssets = [], packageAssets = true, variantOverrides = {}, collectPrimInfo = false }) {
   const native = renderer.native;
   if (!native?.FlattenSession) throw new Error('Core HTTP composition requires FlattenSession');
   const prepared = prepareCoreRoot(rootBytes, filename, resolver);
@@ -277,14 +278,17 @@ export async function flattenOverHttp({ renderer, rootBytes, filename, resolver,
   }
   const session = openFlattenSession(native, prepared);
   try {
+    if (collectPrimInfo && typeof session.setCollectPrimInfo === 'function') session.setCollectPrimInfo(true);
     for(const [key,selection] of Object.entries(variantOverrides))session.setVariantOverride(key,selection);
     let result;
     for (;;) {
+      if (resolver.signal?.aborted) throw new DOMException('Load cancelled', 'AbortError');
       const step = session.step(null);
       if (!step?.success) throw new Error(`Core flatten failed: ${step?.error || 'unknown'}`);
       if (step.status === 'need-layer') {
         const key = step.key;
         const bytes = findAssetByKey(prepared.seedAssets, key) || (await resolveCoreAsset(resolver, key))[1];
+        onLayer?.(key, bytes);
         const provided = session.provideLayer(key, bytes);
         if (!provided?.success) throw new Error(`Core dependency failed: ${key}: ${provided?.error || 'unknown'}`);
         onStatus?.(`Resolved dependency layer: ${key}`);
@@ -292,14 +296,24 @@ export async function flattenOverHttp({ renderer, rootBytes, filename, resolver,
       else throw new Error(`Unexpected core flatten status: ${step.status}`);
     }
     const referencedAssets = Array.from(result.assetPaths || []);
-    if(!packageAssets)return {rootBytes:new Uint8Array(result.data),stats:result,
+    if(!packageAssets)return {rootBytes:new Uint8Array(result.data),stats:result, seedAssets:prepared.seedAssets,
       fetchedAssets:0,packagedAssets:0,referencedAssets:referencedAssets.length};
+    // The packaged output is written by a second flatten step. Keep its prim
+    // metadata from the first step, but release the unused first crate buffer
+    // and avoid rebuilding that metadata during the remap pass.
+    const primInfo = result.variants?.prims;
+    const primsTruncated = result.variants?.primsTruncated;
+    if (collectPrimInfo && typeof session.setCollectPrimInfo === 'function') session.setCollectPrimInfo(false);
+    result = null;
     const entries = [];
     const remap = {};
     const packaged = new Map();
     let fetchedAssets = 0;
-    for (const assetPath of referencedAssets) {
-      if (!assetPath || isUsdName(assetPath)) continue;
+    const packagePaths = referencedAssets.filter(path => path && !isUsdName(path));
+    let completedAssets = 0;
+    const reportAssets = () => onProgress?.({phase:'asset-batch', completedFiles:completedAssets, totalFiles:packagePaths.length});
+    if (packagePaths.length) reportAssets();
+    for (const assetPath of packagePaths) {
       let bytes = findAssetByKey(prepared.seedAssets, assetPath);
       let identity = assetPath;
       let fetchedPayload = false;
@@ -310,8 +324,9 @@ export async function flattenOverHttp({ renderer, rootBytes, filename, resolver,
           identity = url || assetPath;
           fetchedPayload = true;
         } catch (error) {
+          if (error?.name === 'AbortError' || error?.code === 'ASSET_BUDGET_EXCEEDED') throw error;
           onStatus?.(`Asset missing (skipped): ${assetPath}`);
-          continue;
+          completedAssets++; reportAssets(); continue;
         }
       }
       let name = packaged.get(identity);
@@ -323,10 +338,12 @@ export async function flattenOverHttp({ renderer, rootBytes, filename, resolver,
         packaged.set(identity, name);
       }
       remap[assetPath] = name;
+      completedAssets++; reportAssets();
     }
     session.setAssetPathRemap(remap);
     const final = session.step(null);
     if (!final?.success || !final.data) throw new Error(`Core asset remap failed: ${final?.error || final?.status || 'unknown'}`);
+    if (primInfo && final.variants) { final.variants.prims = primInfo; final.variants.primsTruncated = primsTruncated; }
     return {
       usdz: buildUsdzFromEntries('root.usdc', new Uint8Array(final.data), entries),
       stats: final, fetchedAssets, packagedAssets: entries.length,

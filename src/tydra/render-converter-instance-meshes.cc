@@ -69,6 +69,7 @@ void CopyRenderMeshCommon(const RenderMesh& src, RenderMesh* dst) {
   dst->material_id = src.material_id;
   dst->material_subsets = src.material_subsets;
   dst->is_triangulated = src.is_triangulated;
+  dst->implicit_triangle_corners = src.implicit_triangle_corners;
   dst->hole_faces = src.hole_faces;
   dst->left_handed = src.left_handed;
   dst->bbox_min = src.bbox_min;

@@ -268,8 +268,8 @@ def offline_capture(args, app, backend, spec, lens=False):
     if app == "cycles":
         report = json.loads(native.read_text())
         adapter = report["device"]
-        if report["samples"] != args.samples or report["backend"] != "HIP":
-            raise ValueError(f"Cycles HIP settings were not confirmed; see {log}")
+        if report["samples"] != args.samples or report["backend"] != backend.upper():
+            raise ValueError(f"Cycles device and sample settings were not confirmed; see {log}")
     else:
         actual, adapter = compare.capture_backend(app, backend, log_text)
         detected_backend = "vkr" if backend == "vksw" else backend
@@ -501,9 +501,10 @@ def main():
                 if scene == CHESS and args.samples > 16:
                     renderers.append(("lusdview", "vksw", None, True))
         else:
-            renderers = [("cycles", "hip", None, False)]
+            cycles_backend = os.environ.get("LIGHTUSD_CYCLES_DEVICE", "HIP").lower()
+            renderers = [("cycles", cycles_backend, None, False)]
             if scene == CHESS and args.samples > 16:
-                renderers.append(("cycles", "hip", None, True))
+                renderers.append(("cycles", cycles_backend, None, True))
         for app, backend, profile, lens in renderers:
             if (args.app and app != args.app) or (args.backend and backend != args.backend):
                 continue

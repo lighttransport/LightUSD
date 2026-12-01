@@ -6,7 +6,9 @@ try {
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.goto(process.env.VIEWER_TEST_URL || 'http://127.0.0.1:4175/usd-viewer.html');
+  const viewerURL = new URL(process.env.VIEWER_TEST_URL || 'http://127.0.0.1:4175/usd-viewer.html');
+  viewerURL.searchParams.set('main-thread', '');
+  await page.goto(viewerURL.href);
   await page.waitForSelector('#sample-select');
   for (const label of ['Teapot', 'OpenChessSet', 'Damaged Helmet']) {
     const value = await page.$eval('#sample-select', (el, label) => [...el.options].find(option => option.text.includes(label))?.value, label);

@@ -139,6 +139,27 @@ fn sheenZeltnerTransform(wo:vec3f,wi:vec3f,r:f32)->vec4f {let nv=clamp(wo.z,0.0,
 fn sheenZeltnerBRDF(wo:vec3f,wi:vec3f,r:f32)->f32 {let t=sheenZeltnerTransform(wo,wi,r);return max(0.0,t.z)/PI*pow(sheenZeltnerAInv(clamp(wo.z,0.0,1.0),r)/t.w,2.0);}
 fn sheenZeltnerPDF(wo:vec3f,wi:vec3f,r:f32)->f32 {let t=sheenZeltnerTransform(wo,wi,r);let a=sheenZeltnerAInv(clamp(wo.z,0.0,1.0),r);let z=max(0.0,t.z/sqrt(t.w));return z/PI*pow(a*t.w,2.0);}
 fn sheenZeltnerSample(wo:vec3f,r:f32,rng:ptr<function,u32>)->vec3f {let nv=clamp(wo.z,0.0,1.0);let rr=sqrt(random(rng));let phi=2.0*PI*random(rng);let local=vec3f(rr*cos(phi),rr*sin(phi),sqrt(max(0.0,1.0-rr*rr)));let a=sheenZeltnerAInv(nv,r);let b=sheenZeltnerBInv(nv,r);let raw=vec3f(local.x/a-local.z*b/a,local.y/a,local.z);let w=raw/sqrt(max(1e-8,dot(raw,raw)));let tx=safeNormal(vec3f(wo.x,wo.y,0),vec3f(1,0,0));let ty=vec3f(-tx.y,tx.x,0);return tx*w.x+ty*w.y+vec3f(0,0,w.z);}
+// Energy-compensated Fujii diffuse from the OpenPBR Surface reference.
+fn fujiiDirectionalAlbedo(cosTheta:f32, roughness:f32)->f32 {
+  let cosine=clamp(cosTheta,1e-4,1.0);
+  let sine=sqrt(max(0.0,1.0-cosine*cosine));
+  let a=1.0/(1.0+(0.5-2.0/(3.0*PI))*roughness);
+  // 1 - sin³ = cos² * (1 + sin + sin²) / (1 + sin).
+  let g=sine*(acos(cosine)-sine*cosine)
+    + (2.0/3.0)*(sine*cosine*(1.0+sine+sine*sine)/(1.0+sine)-sine);
+  return a*(1.0+roughness*g/PI);
+}
+fn compensatedDiffuse(m:Lobe, wo:vec3f, wi:vec3f, s:f32)->vec3f {
+  let roughness=clamp(m.roughness,0.0,1.0);
+  if(roughness==0.0){return m.base;}
+  let a=1.0/(1.0+(0.5-2.0/(3.0*PI))*roughness);
+  let single=m.base*a*(1.0+roughness*select(s,s/max(wi.z,wo.z),s>0.0));
+  let average=a*(1.0+(2.0/3.0-28.0/(15.0*PI))*roughness);
+  let compensation=max(0.0,1.0-fujiiDirectionalAlbedo(wo.z,roughness))
+    *max(0.0,1.0-fujiiDirectionalAlbedo(wi.z,roughness))/max(1e-6,1.0-average);
+  let multiple=m.base*m.base*average/max(vec3f(1e-6),vec3f(1)-m.base*(1.0-average));
+  return single+multiple*compensation;
+}
 fn nativeEval(m:Lobe,wo:vec3f,wi:vec3f,eta:f32,wavelength:f32)->vec4f {
   if(m.kind==5u) {
     if(wi.z<=0.0){return vec4f(0);}
@@ -179,7 +200,9 @@ fn nativeEval(m:Lobe,wo:vec3f,wi:vec3f,eta:f32,wavelength:f32)->vec4f {
   }
   if(m.kind==3u) {
     if(wi.z<=0.0){return vec4f(0);}
-    let s=dot(wo,wi)-wo.z*wi.z;let sigma=m.roughness*m.roughness;
+    let s=dot(wo,wi)-wo.z*wi.z;
+    if(m.scatterMode==1u){return vec4f(m.weight*compensatedDiffuse(m,wo,wi,s)/PI,wi.z/PI);}
+    let sigma=m.roughness*m.roughness;
     let a=1.0-.5*sigma/(sigma+.33);let b=.45*sigma/(sigma+.09);
     return vec4f(m.weight*m.base*(a+b*max(0.0,s)/max(wo.z,wi.z))/PI,wi.z/PI);
   }
@@ -217,3 +240,62 @@ fn nativeSample(m:Lobe,wo:vec3f,eta:f32,rng:ptr<function,u32>,wavelength:f32)->S
   let f=nativeEval(m,wo,wi,eta,wavelength);return Scatter(wi,f.w,f.xyz*abs(wi.z)/max(1e-30,f.w),0u,select(eta,1.0,wi.z>0.0));
 }
 `;
+
+function matchingBrace(source, open) {
+  let depth=0;
+  for(let i=open;i<source.length;i++){
+    if(source.startsWith('//',i)){const end=source.indexOf('\n',i+2);i=end<0?source.length:end;continue;}
+    if(source.startsWith('/*',i)){const end=source.indexOf('*/',i+2);if(end<0)throw new Error('Unterminated WGSL comment');i=end+1;continue;}
+    if(source[i]==='{')depth++;
+    else if(source[i]==='}'&&--depth===0)return i+1;
+  }
+  throw new Error('Unterminated WGSL block');
+}
+
+function replaceFunction(source,name,transform){
+  const declaration=new RegExp(`fn\\s+${name}\\s*\\(`).exec(source);
+  if(!declaration)return source;
+  const start=declaration.index;const open=source.indexOf('{',start);const end=matchingBrace(source,open);
+  return source.slice(0,start)+transform(source.slice(start,end))+source.slice(end);
+}
+
+function removeKindBranches(functionSource,kinds,{keepFalseBranch=false}={}){
+  const pattern=/if\s*\(\s*m\.kind\s*==\s*(\d+)u\s*\)\s*\{/g;let result='';let cursor=0;
+  for(let match;(match=pattern.exec(functionSource));){
+    if(kinds.has(Number(match[1]))){continue;}
+    const end=matchingBrace(functionSource,pattern.lastIndex - 1);result+=functionSource.slice(cursor,match.index);
+    if(keepFalseBranch)result+='if(false){}';cursor=end;pattern.lastIndex=end;
+  }
+  return result+functionSource.slice(cursor);
+}
+
+export function specializeTransportWGSL(source,kinds){
+  const active=new Set([...kinds].filter(kind=>kind!==0));
+  if(!active.size){
+    return source
+      .replace('if(m.kind!=0u){return nativeEval(m,wo,wi,eta,wavelength);}','')
+      .replace('if(m.kind!=0u){return nativeSample(m,wo,eta,rng,wavelength);}','');
+  }
+  let specialized=replaceFunction(source,'nativeEval',body=>{
+    let result=removeKindBranches(body,active);
+    if(!active.has(1)){
+      const fallback=result.indexOf('if(max(m.alpha.x,max(m.alpha.y))<=0.0001)');
+      if(fallback>=0){const close=result.lastIndexOf('}');result=result.slice(0,fallback)+'return vec4f(0);'+result.slice(close);}
+    }
+    return result;
+  });
+  specialized=replaceFunction(specialized,'nativeSample',body=>{
+    let result=body.replace('if(m.kind==8u && m.scatterMode==1u)','if('+ (active.has(8)?'m.kind==8u && m.scatterMode==1u':'false') +')');
+    const diffuseKinds=[3,4,6,8,9].filter(kind=>active.has(kind));
+    const diffuseTest=diffuseKinds.length?diffuseKinds.map(kind=>`m.kind==${kind}u`).join('||'):'false';
+    result=result.replace('m.kind==3u || m.kind==4u || m.kind==6u || m.kind==8u || m.kind==9u',diffuseTest);
+    if(!active.has(7))result=result.replace('else if(m.kind==7u)','else if(false)');
+    result=removeKindBranches(result,active,{keepFalseBranch:true});
+    if(!active.has(1)&&!active.has(2)&&!active.has(5)){
+      const marker='else {\n    var h=vec3f(0,0,1);';const start=result.indexOf(marker);
+      if(start>=0){const open=result.indexOf('{',start);result=result.slice(0,start)+result.slice(matchingBrace(result,open));}
+    }
+    return result;
+  });
+  return specialized;
+}

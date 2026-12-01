@@ -28,7 +28,9 @@ const tr::ShaderParam* CommonMaterialParam(const tr::RenderMaterial& material,
       case 0: return &s.base_color;
       case 1: return &s.emission_color;
       case 2: return &s.base_metalness;
-      case 3: return &s.base_roughness;
+      // Roughness slot: the value and texture id reported to the browser must
+      // come from the same input the renderer uses (specular_roughness).
+      case 3: return &s.specular_roughness;
       case 4: return &s.opacity;
     }
   }

@@ -160,6 +160,8 @@ struct RenderMesh {
   // triangulated_indices (same length). Empty until TriangulateMesh runs.
   UInt32Chunked triangulated_face_vertex_indices;
   bool is_triangulated = false;
+  // Nonzero only for metadata-only triangulation with an identity corner map.
+  size_t implicit_triangle_corners = 0;
 
   // Bounding box
   Float3 bbox_min;

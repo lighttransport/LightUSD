@@ -1520,7 +1520,8 @@
       }
     }});
   }
-  const copyRenderBuffer = (receiver, symbol, args, name, ArrayType, invalidMessage) => {
+  const copyRenderBuffer = (receiver, symbol, args, name, ArrayType, invalidMessage,
+                            output = null, outputOffset = 0) => {
     const state = live.get(receiver);
     if (!state?.handle || state.kind !== 4) throw new TypeError('Invalid LightUSD receiver');
     ++state.busy;
@@ -1540,6 +1541,12 @@
           bytes % ArrayType.BYTES_PER_ELEMENT !== 0) {
         throw new RangeError(name + ': invalid buffer size');
       }
+      const length = bytes / ArrayType.BYTES_PER_ELEMENT;
+      if (output && (!(output instanceof ArrayType) ||
+          !Number.isSafeInteger(outputOffset) || outputOffset < 0 ||
+          outputOffset + length > output.length)) {
+        throw new RangeError(name + ': output range is invalid');
+      }
       if (bytes === 0) return new ArrayType(0);
       if (bytes > 0x20000000) {
         throw new RangeError(name + ': buffer exceeds 512 MiB limit');
@@ -1551,6 +1558,10 @@
       ptr = Module['_lightusd_wasm_alloc'](bytes);
       if (!ptr) throw new RangeError(name + ': allocation failed');
       if (query(ptr, bytes) !== bytes) throw new RangeError(name + ': copy failed');
+      if (output) {
+        output.set(new ArrayType(Module.HEAPU8.buffer, Number(ptr), length), outputOffset);
+        return output.subarray(outputOffset, outputOffset + length);
+      }
       return new ArrayType(new Uint8Array(
         Module.HEAPU8.buffer, Number(ptr), bytes).slice().buffer);
     } finally {
@@ -1865,9 +1876,9 @@
     return outputString(this, '_lightusd_wasm_render_node_prototype_path',
       [nodeId], 'nodePrototypePathBuffer');
   }});
-  const nodeTransformBuffer = (receiver, nodeId, kind, name) =>
+  const nodeTransformBuffer = (receiver, nodeId, kind, name, output = null, outputOffset = 0) =>
     copyRenderBuffer(receiver, '_lightusd_wasm_render_node_transform',
-      [nodeId, kind], name, Float32Array, 'invalid node id');
+      [nodeId, kind], name, Float32Array, 'invalid node id', output, outputOffset);
   for (const [name, kind] of [['nodeLocalTransformBuffer', 0], ['nodeWorldTransformBuffer', 1]]) {
     Object.defineProperty(Module.RenderStream.prototype, name, {value: function(nodeId) {
       if (arguments.length !== 1 || typeof nodeId !== 'number') {
@@ -1902,12 +1913,16 @@
     'diskLight', 'domeLight', 'sphereLight', 'skeleton', 'curves'
   ];
   const nodeDecoder = new TextDecoder();
-  Object.defineProperty(Module.RenderStream.prototype, 'getNode', {value: function(nodeId) {
+  const emptyCompactNodeChildren = new Uint32Array(0);
+  Object.defineProperty(Module.RenderStream.prototype, 'getNode', {value: function(nodeId, options) {
     const state = live.get(this);
     if (!state?.handle || state.kind !== 4) throw new TypeError('Invalid LightUSD receiver');
-    if (arguments.length !== 1 || typeof nodeId !== 'number') {
-      throw new TypeError('getNode: expected one numeric node id');
+    if (arguments.length < 1 || arguments.length > 2 || typeof nodeId !== 'number' ||
+        (arguments.length === 2 && (!options || typeof options !== 'object' || Array.isArray(options)))) {
+      throw new TypeError('getNode: expected a node id and optional options object');
     }
+    const compactMatrices = options?.compactMatrices === true;
+    const omitWorldMatrix = compactMatrices && options?.omitWorldMatrix === true;
     const nodeCount = this.nodeCount();
     if (!Number.isInteger(nodeId) || nodeId < 0 || nodeId >= nodeCount) {
       return {error: 'invalid node index'};
@@ -1944,11 +1959,43 @@
       if (!Number.isSafeInteger(payloadEstimate) || payloadEstimate > 0x20000000) {
         throw new RangeError('getNode: node payload exceeds 512 MiB limit');
       }
-      const children = [];
+      const children = compactMatrices && childCount === 0
+        ? emptyCompactNodeChildren : [];
       for (let i = 0; i < childCount; ++i) {
         const child = this.nodeChildId(nodeId, i);
         if (child < 0) return {error: 'invalid child index'};
         children.push(child);
+      }
+      const matrixStorage = compactMatrices ? options?._matrixStorage : null;
+      const matrixOffset = compactMatrices ? options?._matrixOffset : 0;
+      const matrixStride = omitWorldMatrix ? 16 : 32;
+      if (matrixStorage && (!(matrixStorage instanceof Float32Array) ||
+          !Number.isSafeInteger(matrixOffset) || matrixOffset < 0 ||
+          matrixOffset + matrixStride > matrixStorage.length)) {
+        throw new RangeError('getNode: compact matrix storage range is invalid');
+      }
+      const localMatrix = compactMatrices
+        ? nodeTransformBuffer(this, nodeId, 0, 'nodeLocalTransformBuffer', matrixStorage, matrixOffset)
+        : this.nodeLocalTransformBuffer(nodeId);
+      const worldMatrix = omitWorldMatrix ? null : compactMatrices
+        ? nodeTransformBuffer(this, nodeId, 1, 'nodeWorldTransformBuffer', matrixStorage,
+            matrixStorage ? matrixOffset + 16 : 0)
+        : this.nodeWorldTransformBuffer(nodeId);
+      if (omitWorldMatrix) {
+        // Static non-skeletal viewers consume node hierarchy, visibility, and
+        // local transforms. Other renderable records carry their own world
+        // transforms, so the repeated node metadata can be omitted here.
+        return {
+          name: nodeDecoder.decode(this.resourceNameBuffer(0, nodeId)),
+          primPath: nodeDecoder.decode(this.nodePathBuffer(nodeId)),
+          type: nodeTypeNames[typeCode] || 'unknown',
+          visible: this.nodeVisible(nodeId) !== 0,
+          dataId: this.nodeDataId(nodeId),
+          parentId: this.nodeParentId(nodeId),
+          localMatrix,
+          worldMatrix: null,
+          children
+        };
       }
       return {
         index: nodeId,
@@ -1961,8 +2008,11 @@
         prototypePath: this.nodePrototypePathBuffer(nodeId),
         dataId: this.nodeDataId(nodeId),
         parentId: this.nodeParentId(nodeId),
-        localMatrix: Array.from(this.nodeLocalTransformBuffer(nodeId)),
-        worldMatrix: Array.from(this.nodeWorldTransformBuffer(nodeId)),
+        // Large scenes can contain tens of thousands of nodes. Float32Array
+        // matrices preserve the native precision while using half the payload
+        // of boxed JS number arrays. Keep the array form as the public default.
+        localMatrix: compactMatrices ? localMatrix : Array.from(localMatrix),
+        worldMatrix: compactMatrices ? worldMatrix : Array.from(worldMatrix),
         children
       };
     } finally {
@@ -1972,12 +2022,25 @@
   // Copy the node table under one synchronous memory-accounting scope. The
   // materialization epoch still invalidates the cached stage estimate whenever
   // a lazy value is decoded during this operation.
-  Object.defineProperty(Module.RenderStream.prototype, 'getAllNodes', {value: function() {
+  Object.defineProperty(Module.RenderStream.prototype, 'getAllNodes', {value: function(options) {
     const state = live.get(this);
     if (!state?.handle || state.kind !== 4) throw new TypeError('Invalid LightUSD receiver');
-    if (arguments.length !== 0) throw new TypeError('getAllNodes: wrong argument count');
+    if (arguments.length > 1 || (arguments.length === 1 &&
+        (!options || typeof options !== 'object' || Array.isArray(options)))) {
+      throw new TypeError('getAllNodes: expected an optional options object');
+    }
     const count = this.nodeCount();
     if (!Number.isSafeInteger(count) || count < 0 || count > 1048576) throw new RangeError('getAllNodes: invalid or excessive node count');
+    const compactMatrices = options?.compactMatrices === true;
+    const omitWorldMatrix = compactMatrices && options?.omitWorldMatrix === true;
+    if (compactMatrices) {
+      preflightRenderAggregate(state, count * (omitWorldMatrix ? 64 : 128),
+        'getAllNodes compact matrices');
+    }
+    const matrixStride = omitWorldMatrix ? 16 : 32;
+    const matrixStorage = compactMatrices ? new Float32Array(count * matrixStride) : null;
+    const nodeOptions = options ? {...options} : null;
+    if (matrixStorage) nodeOptions._matrixStorage = matrixStorage;
     const scope = Module['_lightusd_wasm_render_mesh_copy_scope'];
     const scoped = typeof scope === 'function' && this.numMeshes() > 0 && scope(state.handle, 0, 1) === 0;
     let total = 0;
@@ -1985,7 +2048,8 @@
     try {
       const nodes = [];
       for (let i = 0; i < count; ++i) {
-        const node = this.getNode(i);
+        if (matrixStorage) nodeOptions._matrixOffset = i * matrixStride;
+        const node = nodeOptions ? this.getNode(i, nodeOptions) : this.getNode(i);
         if (!node || node.error) throw new Error(`getAllNodes: node ${i} failed`);
         total += 2048 + (node.children?.length || 0) * 8 +
           ((node.name?.length || 0) + (node.primPath?.length || 0) + (node.prototypePath?.length || 0)) * 2;
