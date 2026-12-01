@@ -4,6 +4,7 @@ import { normalize, sub, cross } from './scene.js';
 import { encodeEXR } from './capture.js';
 import { bakeDisplacement } from './displacement.js';
 import { mayEmit } from './emission.js';
+import { wgslModulesForEntryPoints } from './wgsl-modules.js';
 
 function lightRTNeedsFullTransport(materials) {
   const active = port => port && (port.nodename || port.nodegraph || port.interfacename || Number(port.value) !== 0);
@@ -13,6 +14,32 @@ function lightRTNeedsFullTransport(materials) {
       || node.category === 'dielectric_bsdf' && (inputs.scatter_mode?.value || 'R') !== 'R'
       || ['subsurface_bsdf', 'translucent_bsdf', 'sheen_bsdf', 'chiang_hair_bsdf', 'hair_bsdf'].includes(node.category);
   }));
+}
+
+async function compilePhysicalPipelines(renderer, source, entries, layout, generation, shaderGenerationMilliseconds = 0, onProgress = false) {
+  const generatedAt = performance.now();
+  const modules = wgslModulesForEntryPoints(source, entries);
+  const generationMilliseconds = performance.now() - generatedAt;
+  const stages = [];
+  const pipelines = [];
+  for (const [index, entryPoint] of entries.entries()) {
+    if (onProgress) renderer.dispatchEvent(new CustomEvent('progress', {detail: `Compiling LightRT physical pass ${index + 1}/${entries.length}: ${entryPoint}…`}));
+    const moduleSource = modules[entryPoint];
+    const validationStart = performance.now();
+    const module = await renderer.module(moduleSource);
+    const moduleValidationMilliseconds = performance.now() - validationStart;
+    const pipelineStart = performance.now();
+    const pipeline = await renderer.device.createComputePipelineAsync({layout, compute: {module, entryPoint}});
+    const pipelineMilliseconds = performance.now() - pipelineStart;
+    pipelines.push(pipeline);
+    stages.push({entryPoint, sourceBytes: new TextEncoder().encode(moduleSource).byteLength, moduleValidationMilliseconds, pipelineMilliseconds});
+    if (generation !== renderer.sceneGeneration || renderer.disposed) return {cancelled: true};
+  }
+  return {pipelines, timing: {
+    shaderGenerationMilliseconds, moduleSpecializationMilliseconds: generationMilliseconds,
+    sourceBytes: new TextEncoder().encode(source).byteLength, stages,
+    totalMilliseconds: shaderGenerationMilliseconds + performance.now() - generatedAt,
+  }};
 }
 
 export async function createRenderer(canvas, { lightRT = false, rasterOnly = false, ...options } = {}) {
@@ -97,18 +124,19 @@ class MaterialXRenderer extends EventTarget {
     catch (e) { allocated.forEach(b => b.destroy()); throw e; }
     this.resources.forEach(b => b.destroy()); this.resources = allocated;
     this.scene = packed; this.compute = compute; this.raster = raster; this.displayPipeline = display; this.blit = blit;
-    this.physical = null; this.physicalError = null; this.physicalPending = null; let physicalModule = null;
+    this.physical = null; this.physicalError = null; this.physicalPending = null;
     this.ensurePhysicalPipeline = async () => {
       if (this.physical) return this.physical;
       if (!this.physicalPending) this.physicalPending = (async () => {
-        if (this.lightRT) this.dispatchEvent(new CustomEvent('progress', {detail: 'Compiling LightRT physical shaders. First use can take a few minutes…'}));
-        physicalModule = physicalModule || await this.module(shaderSource(packed.materials, {}, packed.lighting, { ...shaderOptions, physical: true, physicalOnly: true })); const entries = this.lightRT ? ['traceIntersect', 'traceMedium', 'tracePhysical'] : ['tracePhysical'];
-        const pipelines = [];
-        for (const [index, entryPoint] of entries.entries()) {
-          if (this.lightRT) this.dispatchEvent(new CustomEvent('progress', {detail: `Compiling LightRT physical pass ${index + 1}/${entries.length}: ${entryPoint}…`}));
-          pipelines.push(await this.device.createComputePipelineAsync({layout, compute: {module: physicalModule, entryPoint}}));
-        }
-        return pipelines;
+        if (this.lightRT) this.dispatchEvent(new CustomEvent('progress', {detail: 'Preparing LightRT physical shaders…'}));
+        const shaderGenerationStart = performance.now();
+        const source = shaderSource(packed.materials, {}, packed.lighting, { ...shaderOptions, physical: true, physicalOnly: true });
+        const shaderGenerationMilliseconds = performance.now() - shaderGenerationStart;
+        const entries = this.lightRT ? ['traceIntersect', 'traceMedium', 'tracePhysical'] : ['tracePhysical'];
+        const compiled = await compilePhysicalPipelines(this, source, entries, layout, generation, shaderGenerationMilliseconds, this.lightRT);
+        if (compiled.cancelled) return null;
+        this.stats.physicalCompilation = compiled.timing;
+        return compiled.pipelines;
       })().then(p => { if (generation === this.sceneGeneration && !this.disposed) this.physical = p; return p; }, e => { if (generation === this.sceneGeneration) this.physicalError = e; return null; });
       this.physical = await this.physicalPending;
       if (!this.physical) throw this.physicalError || new Error('Physical pipeline compilation failed');
@@ -161,13 +189,19 @@ class MaterialXRenderer extends EventTarget {
     this.resources[2].destroy();
     this.resources[3].destroy();
     this.resources.splice(2, 2, ...replacements);
-    this.compute = compute; this.physical = null; this.physicalError = null; this.physicalPending = null; let physicalModule = null; this.raster = raster; this.scene.materials = materials;
+    this.compute = compute; this.physical = null; this.physicalError = null; this.physicalPending = null; this.raster = raster; this.scene.materials = materials;
     this.ensurePhysicalPipeline = async () => {
       if (this.physical) return this.physical;
-      if (!this.physicalPending) this.physicalPending = (async () => { physicalModule = physicalModule || await this.module(shaderSource(materials, {}, this.scene.lighting, { ...shaderOptions, physical: true, physicalOnly: true })); const entries = this.lightRT ? ['traceIntersect', 'traceMedium', 'tracePhysical'] : ['tracePhysical'];
-        return Promise.all(entries.map(entryPoint => this.device.createComputePipelineAsync({
-          layout, compute: {module: physicalModule, entryPoint},
-        }))); })().then(p => { if (generation === this.sceneGeneration && !this.disposed) this.physical = p; return p; }, e => { if (generation === this.sceneGeneration) this.physicalError = e; return null; });
+      if (!this.physicalPending) this.physicalPending = (async () => {
+        const shaderGenerationStart = performance.now();
+        const source = shaderSource(materials, {}, this.scene.lighting, { ...shaderOptions, physical: true, physicalOnly: true });
+        const shaderGenerationMilliseconds = performance.now() - shaderGenerationStart;
+        const entries = this.lightRT ? ['traceIntersect', 'traceMedium', 'tracePhysical'] : ['tracePhysical'];
+        const compiled = await compilePhysicalPipelines(this, source, entries, layout, generation, shaderGenerationMilliseconds, this.lightRT);
+        if (compiled.cancelled) return null;
+        this.stats.physicalCompilation = compiled.timing;
+        return compiled.pipelines;
+      })().then(p => { if (generation === this.sceneGeneration && !this.disposed) this.physical = p; return p; }, e => { if (generation === this.sceneGeneration) this.physicalError = e; return null; });
       this.physical = await this.physicalPending;
       if (!this.physical) throw this.physicalError || new Error('Physical pipeline compilation failed');
       return this.physical;

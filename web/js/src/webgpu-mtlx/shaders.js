@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 import { compileGraph, contextWGSL, literal } from './graph.js';
 import { packImages, imageWGSL, imageWGSLCompact } from './textures.js';
-import { transportWGSL } from './transport.js';
+import { transportWGSL, specializeTransportWGSL } from './transport.js';
 import { pathStateWGSL, splitPathStateWGSL } from './path-state.js';
 import { pathStateCompactWGSL } from './path-state-compact.js';
 import { spectrumWGSL } from './spectrum.js';
 import { volumeWGSL } from './volume.js';
-import { closureTransportWGSL, closureTypesWGSL, MAX_CLOSURE_LOBES, MAX_CLOSURE_NODES } from './closures.js';
+import { closureTransportWGSL, MAX_CLOSURE_LOBES, MAX_CLOSURE_NODES } from './closures.js';
+
+const closureKindsByEmitter = {
+  makeMaterial: [0], nativeDielectric: [1], nativeConductor: [2], nativeDiffuse: [3], nativeHair: [4],
+  nativeGeneralizedSchlick: [5], nativeSubsurface: [6], nativeTranslucent: [7], nativeSheen: [8], nativeBurley: [9],
+};
 
 export function measuredProfileWGSL(materials) {
   const profiles = new Map(); let next = 1;
@@ -60,12 +65,16 @@ export function shaderSource(materials, resources = {}, lighting = {}, textureOp
   let imageIndex = 0;
   let closureLobeCapacity = 1;
   let closureNodeCapacity = 1;
+  const closureKinds = new Set();
   const functions = materials.map((doc, i) => {
     const imageDescriptors = Object.fromEntries(Object.entries(doc.images || {}).map(([name, image]) => [name, { ...packed.descriptors[imageIndex++], colorspace: image.colorspace || 'lin_rec709' }]));
     const uvIndex = Number.isInteger(doc.uvIndex) && doc.uvIndex >= 0 ? doc.uvIndex : 0;
     const c = compileGraph(doc, { material: true, imageDescriptors, output: doc.output, uvIndex, measuredProfileIds, geompropNames: doc.geompropNames || (doc.geompropName ? [doc.geompropName] : []) });
     closureLobeCapacity = Math.max(closureLobeCapacity, c.closureCount || 0);
     closureNodeCapacity = Math.max(closureNodeCapacity, c.closureNodeCount || 0);
+    for (const match of c.body.matchAll(/\b(makeMaterial|nativeDielectric|nativeConductor|nativeDiffuse|nativeHair|nativeGeneralizedSchlick|nativeSubsurface|nativeTranslucent|nativeSheen|nativeBurley)\s*\(/g)) {
+      for (const kind of closureKindsByEmitter[match[1]]) closureKinds.add(kind);
+    }
     if(c.categories.some(c=>['dielectric_bsdf','conductor_bsdf','oren_nayar_diffuse_bsdf','burley_diffuse_bsdf'].includes(c)))resources.requiresPhysical=true;
     if (!['surfaceshader', 'material'].includes(c.type)) throw new Error('Material graph must produce a surface');
     const medium = doc.mediumOutput ? compileGraph(doc, { output: doc.mediumOutput, imageDescriptors, uvIndex, geompropNames: doc.geompropNames || (doc.geompropName ? [doc.geompropName] : []) }) : null;
@@ -88,7 +97,7 @@ export function shaderSource(materials, resources = {}, lighting = {}, textureOp
     .replaceAll('array<vec4f,32>', `array<vec4f,${closureNodeCapacity}>`)
     .replaceAll('c.count>16u', `c.count>${closureLobeCapacity}u`)
     .replaceAll('c.nodeCount>32u', `c.nodeCount>${closureNodeCapacity}u`);
-  const closureTypes = specializeClosureWGSL(closureTypesWGSL);
+  const shadingContext = specializeClosureWGSL(contextWGSL);
   const closureTransport = specializeClosureWGSL(closureTransportWGSL);
   const environmentImage = environmentImageIndex >= 0 ? packed.descriptors[environmentImageIndex] : null;
   if (environmentImage?.udim && (!Number.isInteger(environmentImage.udim.columns) || !Number.isInteger(environmentImage.udim.rows) || environmentImage.udim.columns < 1 || environmentImage.udim.rows < 1)) throw new Error('Invalid environment UDIM atlas descriptor');
@@ -112,7 +121,7 @@ export function shaderSource(materials, resources = {}, lighting = {}, textureOp
     return `AnalyticLight(${position}, ${direction}, ${radiance}, ${kind}u, ${inner}, ${outer}, ${material}u)`;
   });
   return /* wgsl */`
-${contextWGSL}
+${shadingContext}
 ${spectrumWGSL(materials, resources)}
 ${textureOptions.compact ? imageWGSLCompact : imageWGSL}
 ${functions}
@@ -131,8 +140,7 @@ struct Hit { t: f32, u: f32, v: f32, id: u32 }
 @group(0) @binding(2) var<storage,read> triangles: array<Triangle>;
 @group(0) @binding(3) var<storage,read_write> accumulation: array<vec4f>;
 const PI = 3.141592653589793;
-${transportWGSL}
-${closureTypes}
+${specializeTransportWGSL(transportWGSL, closureKinds)}
 ${closureTransport}
 ${volumeWGSL}
 ${includePhysical ? (physicalKernel === 'compact' ? pathStateCompactWGSL : textureOptions.splitPhysical ? splitPathStateWGSL : pathStateWGSL) : ''}

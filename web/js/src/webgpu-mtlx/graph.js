@@ -1315,19 +1315,40 @@ export function compileGraph(document, { output, library = {}, material = false,
           const transmissionScatter = ins.transmission_scatter ? x('transmission_scatter', [0, 0, 0], 'color3') : 'vec3f(0)';
           const weightedTransmission = `withSpecular(withTransmission(${baseLobe},${transmissionDepth},${transmissionScatter}),${specularWeight})`;
           const transmittedLobe = ins.specular_color ? `withSpecularColorTint(${weightedTransmission},${specularColor})` : weightedTransmission;
-          const closure = `closureMix(closureLeaf(${transmittedLobe}),closureLeaf(nativeSubsurface(${subsurfaceColor},1.0,${subsurfaceRadius},${subsurfaceAnisotropy})),clamp(${subsurfaceWeight},0.0,1.0))`;
+          const isStaticallyZero = (name, fallback) => {
+            const port = ins[name];
+            if (!port) return fallback === 0;
+            if (port.nodename || port.nodegraph || port.interfacename || port.value === undefined) return false;
+            const value = Number(port.value);
+            return Number.isFinite(value) && value <= 0;
+          };
+          const hasSubsurface = !isStaticallyZero(open ? 'subsurface_weight' : 'subsurface', 0);
+          let closure = `closureLeaf(${transmittedLobe})`;
+          let closureLobes = 1, closureNodes = 0;
+          if (hasSubsurface) {
+            closure = `closureMix(${closure},closureLeaf(nativeSubsurface(${subsurfaceColor},1.0,${subsurfaceRadius},${subsurfaceAnisotropy})),clamp(${subsurfaceWeight},0.0,1.0))`;
+            closureLobes = 2; closureNodes = 1;
+          }
           const coatWeight = open ? (ins.coat_weight ? x('coat_weight', 0, 'float') : '0.0') : (ins.coat ? x('coat', 0, 'float') : '0.0');
           const coatColor = ins.coat_color ? x('coat_color', [1, 1, 1], 'color3') : 'vec3f(1)';
           const coatRoughness = ins.coat_roughness ? x('coat_roughness', .1, 'float') : '.1';
           const coatIOR = open ? (ins.coat_ior ? x('coat_ior', 1.5, 'float') : '1.5') : (ins.coat_IOR ? x('coat_IOR', 1.5, 'float') : '1.5');
-          const coatLayer = `closureLayer(closureLeaf(nativeDielectric(${coatColor},${coatIOR},vec2f(${coatRoughness}*${coatRoughness}),1.0,0u)),${closure})`;
-          const coated = `closureMix(${closure},${coatLayer},clamp(${coatWeight},0.0,1.0))`;
+          let coated = closure;
+          if (!isStaticallyZero(open ? 'coat_weight' : 'coat', 0)) {
+            const coatLayer = `closureLayer(closureLeaf(nativeDielectric(${coatColor},${coatIOR},vec2f(${coatRoughness}*${coatRoughness}),1.0,0u)),${closure})`;
+            coated = `closureMix(${closure},${coatLayer},clamp(${coatWeight},0.0,1.0))`;
+            closureLobes = closureLobes * 2 + 1; closureNodes = closureNodes * 2 + 2;
+          }
           const sheenWeight = open ? (ins.fuzz ? x('fuzz', 0, 'float') : '0.0') : (ins.sheen ? x('sheen', 0, 'float') : '0.0');
           const sheenColor = open ? (ins.fuzz_color ? x('fuzz_color', [1, 1, 1], 'color3') : 'vec3f(1)') : (ins.sheen_color ? x('sheen_color', [1, 1, 1], 'color3') : 'vec3f(1)');
           const sheenRoughness = open ? (ins.fuzz_roughness ? x('fuzz_roughness', .6, 'float') : '.6') : (ins.sheen_roughness ? x('sheen_roughness', .6, 'float') : '.6');
-          const finalClosure = `closureAdd(${coated},closureScale(closureLeaf(nativeSheen(${sheenColor},1.0,clamp(${sheenRoughness},0.02,1.0),0u)),vec3f(clamp(${sheenWeight},0.0,1.0))))`;
+          let finalClosure = coated;
+          if (!isStaticallyZero(open ? 'fuzz' : 'sheen', 0)) {
+            finalClosure = `closureAdd(${coated},closureScale(closureLeaf(nativeSheen(${sheenColor},1.0,clamp(${sheenRoughness},0.02,1.0),0u)),vec3f(clamp(${sheenWeight},0.0,1.0))))`;
+            closureLobes++; closureNodes++;
+          }
           const normal = ins.normal ? x('normal', undefined, 'vector3') : ins.geometry_normal ? x('geometry_normal', undefined, 'vector3') : 'ctx.normal';
-          code = `materialFromClosure(${finalClosure},${fields[5]}*${fields[6]},clamp(${opacity},0.0,1.0),normalize(${normal}),ctx.tangent,ctx.bitangent)`;closureCount=6;closureNodeCount=5;break;
+          code = `materialFromClosure(${finalClosure},${fields[5]}*${fields[6]},clamp(${opacity},0.0,1.0),normalize(${normal}),ctx.tangent,ctx.bitangent)`;closureCount=closureLobes;closureNodeCount=closureNodes;break;
         }
         case 'surfacematerial': result = input('surfaceshader'); break;
         case 'volumematerial': result = input('volumeshader'); break;

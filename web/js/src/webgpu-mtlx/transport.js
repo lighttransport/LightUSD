@@ -240,3 +240,62 @@ fn nativeSample(m:Lobe,wo:vec3f,eta:f32,rng:ptr<function,u32>,wavelength:f32)->S
   let f=nativeEval(m,wo,wi,eta,wavelength);return Scatter(wi,f.w,f.xyz*abs(wi.z)/max(1e-30,f.w),0u,select(eta,1.0,wi.z>0.0));
 }
 `;
+
+function matchingBrace(source, open) {
+  let depth=0;
+  for(let i=open;i<source.length;i++){
+    if(source.startsWith('//',i)){const end=source.indexOf('\n',i+2);i=end<0?source.length:end;continue;}
+    if(source.startsWith('/*',i)){const end=source.indexOf('*/',i+2);if(end<0)throw new Error('Unterminated WGSL comment');i=end+1;continue;}
+    if(source[i]==='{')depth++;
+    else if(source[i]==='}'&&--depth===0)return i+1;
+  }
+  throw new Error('Unterminated WGSL block');
+}
+
+function replaceFunction(source,name,transform){
+  const declaration=new RegExp(`fn\\s+${name}\\s*\\(`).exec(source);
+  if(!declaration)return source;
+  const start=declaration.index;const open=source.indexOf('{',start);const end=matchingBrace(source,open);
+  return source.slice(0,start)+transform(source.slice(start,end))+source.slice(end);
+}
+
+function removeKindBranches(functionSource,kinds,{keepFalseBranch=false}={}){
+  const pattern=/if\s*\(\s*m\.kind\s*==\s*(\d+)u\s*\)\s*\{/g;let result='';let cursor=0;
+  for(let match;(match=pattern.exec(functionSource));){
+    if(kinds.has(Number(match[1]))){continue;}
+    const end=matchingBrace(functionSource,pattern.lastIndex);result+=functionSource.slice(cursor,match.index);
+    if(keepFalseBranch)result+='if(false){}';cursor=end;pattern.lastIndex=end;
+  }
+  return result+functionSource.slice(cursor);
+}
+
+export function specializeTransportWGSL(source,kinds){
+  const active=new Set([...kinds].filter(kind=>kind!==0));
+  if(!active.size){
+    return source
+      .replace('if(m.kind!=0u){return nativeEval(m,wo,wi,eta,wavelength);}','')
+      .replace('if(m.kind!=0u){return nativeSample(m,wo,eta,rng,wavelength);}','');
+  }
+  let specialized=replaceFunction(source,'nativeEval',body=>{
+    let result=removeKindBranches(body,active);
+    if(!active.has(1)){
+      const fallback=result.indexOf('if(max(m.alpha.x,max(m.alpha.y))<=0.0001)');
+      if(fallback>=0){const close=result.lastIndexOf('}');result=result.slice(0,fallback)+'return vec4f(0);'+result.slice(close);}
+    }
+    return result;
+  });
+  specialized=replaceFunction(specialized,'nativeSample',body=>{
+    let result=body.replace('if(m.kind==8u && m.scatterMode==1u)','if('+ (active.has(8)?'m.kind==8u && m.scatterMode==1u':'false') +')');
+    const diffuseKinds=[3,4,6,8,9].filter(kind=>active.has(kind));
+    const diffuseTest=diffuseKinds.length?diffuseKinds.map(kind=>`m.kind==${kind}u`).join('||'):'false';
+    result=result.replace('m.kind==3u || m.kind==4u || m.kind==6u || m.kind==8u || m.kind==9u',diffuseTest);
+    if(!active.has(7))result=result.replace('else if(m.kind==7u)','else if(false)');
+    result=removeKindBranches(result,active,{keepFalseBranch:true});
+    if(!active.has(1)&&!active.has(2)&&!active.has(5)){
+      const marker='else {\n    var h=vec3f(0,0,1);';const start=result.indexOf(marker);
+      if(start>=0){const open=result.indexOf('{',start);result=result.slice(0,start)+result.slice(matchingBrace(result,open));}
+    }
+    return result;
+  });
+  return specialized;
+}

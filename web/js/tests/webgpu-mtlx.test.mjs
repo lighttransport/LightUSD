@@ -12,6 +12,7 @@ import { refineDisplacementScene } from '../src/webgpu-mtlx/displacement.js';
 import { fetchResource, inspectEXR, inspectEXRHeader, decodeImage, atlasUDIMImages, collectMaterialXNodes, expandMaterialXFrameFilename } from '../src/webgpu-mtlx/resources.js';
 import { appendRectLights } from '../src/webgpu-mtlx/usd-lights.js';
 import { mayEmit } from '../src/webgpu-mtlx/emission.js';
+import { wgslModuleForEntryPoint, wgslModulesForEntryPoints } from '../src/webgpu-mtlx/wgsl-modules.js';
 import { materialXFromUSD } from '../src/webgpu-mtlx/usd-graph.js';
 import { USDTextureSources } from '../src/webgpu-mtlx/usd-texture-sources.js';
 import { parseIES, iesTiltReference } from '../src/webgpu-mtlx/ies.js';
@@ -508,9 +509,13 @@ test('physical closure storage is specialized to the compiled material bound',()
   assert.match(composed,/lobes:array<Lobe,2>, scales:array<vec3f,2>/);
   assert.match(composed,/nodes:array<ClosureNode,1>/);
   assert.match(composed,/c\.count>2u\|\|c\.nodeCount>1u/);
-  const openPbr=shaderSource([{nodes:[{name:'surface',category:'open_pbr_surface',type:'surfaceshader'}]}],{},undefined,{physical:true,physicalOnly:true});
-  assert.match(openPbr,/lobes:array<Lobe,6>, scales:array<vec3f,6>/);
-  assert.match(openPbr,/nodes:array<ClosureNode,5>/);
+  const defaultOpenPbr={nodes:[{name:'surface',category:'open_pbr_surface',type:'surfaceshader'}]};
+  const defaultOpenGraph=compileGraph(defaultOpenPbr,{material:true});
+  assert.equal(defaultOpenGraph.closureCount,1);assert.equal(defaultOpenGraph.closureNodeCount,0);
+  assert.doesNotMatch(defaultOpenGraph.body,/closureMix|closureLayer|nativeSubsurface|nativeDielectric|nativeSheen/);
+  const openPbr=shaderSource([defaultOpenPbr],{},undefined,{physical:true,physicalOnly:true});
+  assert.match(openPbr,/lobes:array<Lobe,1>, scales:array<vec3f,1>/);
+  assert.match(openPbr,/nodes:array<ClosureNode,1>/);
   const empty={name:'empty',category:'constant',type:'BSDF',inputs:{value:{type:'BSDF',value:''}}};
   const sparse=shaderSource([{nodes:[leaf,empty,
     {name:'sum1',category:'add',type:'BSDF',inputs:{in1:{nodename:'leaf'},in2:{nodename:'empty'}}},
@@ -518,6 +523,32 @@ test('physical closure storage is specialized to the compiled material bound',()
     {...surface,inputs:{bsdf:{nodename:'sum2'}}}]}],{},undefined,{physical:true,physicalOnly:true});
   assert.match(sparse,/lobes:array<Lobe,1>, scales:array<vec3f,1>/);
   assert.match(sparse,/nodes:array<ClosureNode,2>/);
+});
+test('LightRT WGSL modules retain only each pass entry point and its function dependencies',()=>{
+  const source=`struct Data { value:f32 }
+const LIMIT=4u;
+fn shared()->f32 { return helper(); }
+fn helper()->f32 { return 1.0; }
+fn unused()->f32 { /* } comment */ return 2.0; }
+@compute @workgroup_size(1) fn intersectPass() { let value=shared(); }
+@compute @workgroup_size(1) fn shadePass() { let value=helper(); }
+`;
+  const modules=wgslModulesForEntryPoints(source,['intersectPass','shadePass']);
+  assert.match(modules.intersectPass,/struct Data/);
+  assert.match(modules.intersectPass,/const LIMIT/);
+  assert.match(modules.intersectPass,/fn shared/);
+  assert.match(modules.intersectPass,/fn helper/);
+  assert.match(modules.intersectPass,/@compute @workgroup_size\(1\) fn intersectPass/);
+  assert.doesNotMatch(modules.intersectPass,/fn unused|fn shadePass/);
+  assert.match(modules.shadePass,/fn helper/);
+  assert.doesNotMatch(modules.shadePass,/fn shared|fn unused|fn intersectPass/);
+  assert.throws(()=>wgslModuleForEntryPoint(source,'missingPass'),/entry point not found/);
+  const shader=shaderSource(syntheticScene('glass').materials,{},undefined,{physical:true,physicalOnly:true,splitPhysical:true});
+  const physical=wgslModulesForEntryPoints(shader,['traceIntersect','traceMedium','tracePhysical']);
+  assert.doesNotMatch(physical.traceIntersect,/fn traceMedium|fn tracePhysical|fn rasterVertex/);
+  assert.doesNotMatch(physical.traceMedium,/fn traceIntersect|fn tracePhysical|fn rasterVertex/);
+  assert.doesNotMatch(physical.tracePhysical,/fn traceIntersect|fn traceMedium|fn rasterVertex/);
+  assert.ok(physical.tracePhysical.length < shader.length);
 });
 test('native closures compile and unsupported uniform inputs are diagnosed',()=>{
   for(const preset of ['native-copper','native-glass']) {
