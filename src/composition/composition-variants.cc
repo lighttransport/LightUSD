@@ -245,7 +245,7 @@ bool Compositor::ApplyVariants(PrimSpec& prim, const Layer& layer,
         if (pp.size() > hprefix.size() &&
             pp.compare(0, hprefix.size(), hprefix) == 0) {
           std::string new_path = dst + "/" + pp.substr(hprefix.size());
-          graft_paths_.insert(new_path);
+          graft_paths_.insert(GraftKey(pg.anchor, new_path));
           pg.prim.remap_target_prefix(hp, dst);
           pg.prim.remap_target_prefix(holder_alt, dst);
           pg.prim.set_path(Path(new_path));

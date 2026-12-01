@@ -11,6 +11,7 @@
 #include "layer/arc-reference.hh"
 #include "layer/listop-field-table.hh"
 #include "external/fast_float/include/fast_float/fast_float.h"
+#include <unordered_map>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -103,6 +104,10 @@ std::unique_ptr<Layer> Compositor::Compose(const Layer& root_layer,
     std::vector<PendingGraft> batch = std::move(pending_graft_);
     pending_graft_.clear();
     std::vector<std::pair<size_t, std::string>> added;  // index in result, anchor
+    // Prims appended by THIS batch are not in the path index until it is
+    // rebuilt below, so two grafts landing on one new path (different source
+    // layers: variant payload + reference) must merge here, not both be added.
+    std::unordered_map<std::string, uint32_t> batch_added;
     for (auto& g : batch) {
       std::string gp = g.prim.path().str();
       // Variant-holder prims and unselected variant content keep a "{...}"
@@ -126,6 +131,15 @@ std::unique_ptr<Layer> Compositor::Compose(const Layer& root_layer,
         }
         continue;
       }
+      if (const auto dup = batch_added.find(gp); dup != batch_added.end()) {
+        // Earlier graft in this batch is stronger (pending order is LIVRPS
+        // order): fill only what it lacks.
+        if (PrimSpec* earlier = result->prim_mutable(dup->second)) {
+          CopyLocalOpinions(*earlier, g.prim);
+        }
+        continue;
+      }
+      batch_added.emplace(gp, static_cast<uint32_t>(result->prim_count()));
       added.emplace_back(result->prim_count(), g.anchor);
       result->add_prim(std::move(g.prim));
     }
@@ -662,7 +676,7 @@ void Compositor::GraftSubtree(const Layer& src, const std::string& src_anchor,
       return;  // not a descendant of src_root
     }
     std::string new_path = dst_root + dp.substr(src_root.size());
-    if (!graft_paths_.insert(new_path).second) return;  // already grafted
+    if (!graft_paths_.insert(GraftKey(src_anchor, new_path)).second) return;  // already grafted from this source
     PrimSpec g = d.Clone();
     g.set_path(Path(new_path));
     // Retarget relationship/connection paths that point inside the grafted

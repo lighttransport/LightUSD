@@ -307,7 +307,15 @@ private:
     std::string anchor;
   };
   std::vector<PendingGraft> pending_graft_;
+  // Destinations already grafted, keyed by (source anchor, destination path):
+  // the same source subtree reaching one destination through two routes is
+  // grafted once, but a DIFFERENT source layer (e.g. a variant payload and the
+  // reference arc it overlays) must still graft onto that destination so its
+  // weaker opinions fill in. Keying on the destination alone dropped them.
   std::set<std::string> graft_paths_;
+  static std::string GraftKey(const std::string& anchor, const std::string& path) {
+    return anchor + '\n' + path;
+  }
 
   // Internal composition methods
   bool ComposeLayer(Layer& target, const Layer& source_layer,
