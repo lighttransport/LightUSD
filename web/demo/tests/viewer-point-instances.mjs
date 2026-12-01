@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import {batchViewerPointInstances} from '../src/viewer-point-instances.js';
+import {batchViewerPointInstances, createPointInstanceOrbitPreview} from '../src/viewer-point-instances.js';
 const root = new THREE.Group(), parent = new THREE.Group();
 parent.userData.usdPointInstancer = {primPath:'/World/Instances'}; root.add(parent);
 const geometry = new THREE.BoxGeometry(), opaque = new THREE.MeshStandardMaterial(), transparent = new THREE.MeshStandardMaterial({transparent:true});
@@ -36,3 +36,25 @@ const customMaterial = new THREE.ShaderMaterial();
 for (let i=0;i<2;i++) { const mesh = new THREE.Mesh(geometry, customMaterial); mesh.userData.usdPointInstance = {instanceIndex:i}; customGroup.add(mesh); }
 assert.equal(batchViewerPointInstances(customGroup).batched, 0, 'custom shader draws must remain separate');
 console.log('PASS: opaque point draws batch without changing instance transforms or unsafe draws');
+
+const mask = new THREE.Texture(), foliage = new THREE.MeshStandardMaterial({
+  transparent:true, depthWrite:false, alphaMap:mask, side:THREE.DoubleSide,
+});
+const leaf1 = add(7, foliage), leaf2 = add(8, foliage);
+const preview = createPointInstanceOrbitPreview(root, {minimum:2});
+assert.ok(preview);
+assert.equal(leaf1.parent.visible, true);
+assert.ok(preview.setActive(true));
+const cutout = parent.children.find(object => object.name.endsWith(':orbit-preview'));
+assert.equal(leaf1.parent, leaf2.parent);
+assert.equal(leaf1.parent.visible, false);
+assert.equal(cutout.count, 2);
+assert.equal(cutout.material.alphaMap, mask, 'preview must share GPU textures');
+assert.equal(cutout.material.transparent, false);
+assert.equal(foliage.transparent, true, 'the settled material must retain blending');
+cutout.getMatrixAt(1, matrix);
+assert.equal(matrix.elements[12], 8);
+preview.dispose();
+assert.equal(cutout.parent, null);
+assert.equal(leaf1.parent.visible, true);
+assert.ok(parent.children.includes(glass), 'non-masked transparent surfaces must retain their draws');

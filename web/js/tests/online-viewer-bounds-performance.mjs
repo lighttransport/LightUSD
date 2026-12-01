@@ -12,11 +12,9 @@ async function run(cached) {
     if (!new URL(request.url()).pathname.endsWith('/src/viewer-engine.js')) return request.continue();
     try {
       const response = await fetch(request.url()); let body = await response.text();
-      const original = 'useCachedStaticBounds:!cache.reason';
+      const original = 'useCachedStaticBounds:canCacheMotionBounds';
       assert.ok(body.includes(original));
-      body = body.replace(original, `useCachedStaticBounds:${cached ? '!cache.reason' : 'false'}`);
-      body = body.replace('state.preparingAnimation = true;', 'window.__boundsStart = performance.now(); state.preparingAnimation = true;');
-      body = body.replace("state.preparingAnimation = false; $('timeline').inert", "window.__boundsTime = performance.now() - window.__boundsStart; state.preparingAnimation = false; $('timeline').inert");
+      body = body.replace(original, `useCachedStaticBounds:${cached ? 'canCacheMotionBounds' : 'false'}`);
       await request.respond({status:200, contentType:'application/javascript', body});
     } catch { await request.abort(); }
   });
@@ -24,9 +22,15 @@ async function run(cached) {
     await page.goto(new URL('usd-viewer.html?main-thread', base).href, {waitUntil:'networkidle2'});
     await page.evaluate(url => window.__usdViewer.loadURL(url), new URL(`__lightusd_assets/usd-wg/${asset}`, base).href);
     assert.match(await page.$eval('#status', element => element.textContent), /^Loaded/);
-    return await page.evaluate(() => {
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('#fetch-progress')).display === 'none');
+    return await page.evaluate(async () => {
+      const viewer = window.__usdViewer;
+      if (viewer.state.animationBounds !== null) throw Error('Motion bounds sampled during load');
+      const start = performance.now();
+      await viewer.fitScene('all');
+      const ms = performance.now() - start;
       const bounds = window.__usdViewer.state.animationBounds;
-      return {ms:window.__boundsTime, bounds:[bounds.min.toArray(), bounds.max.toArray()]};
+      return {ms, bounds:[bounds.min.toArray(), bounds.max.toArray()]};
     });
   } finally { await page.close(); }
 }

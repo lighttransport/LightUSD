@@ -99,3 +99,20 @@ review them before sharing or committing them.
 Close the temporary browser, SSH tunnel, and server when finished. Do not stop
 an existing user browser or server. Local traces and screenshots are generated
 artifacts and should stay outside the repository.
+
+## Planned timing markers
+
+Extend the existing opt-in `setProfiling(true)` timeline markers and the
+profile runner to record the UI thread, render worker, and GPU separately.
+
+- Add paired User Timing spans per load generation for root I/O, native
+  conversion, mesh and animation copying, Three.js scene construction,
+  animation binding, current-pose bounds, textures, and first scene submit.
+  Record full-motion sampling as a separate span with clip and pose counts.
+- Include worker CPU samples in the exported profile. Keep page long tasks
+  and worker render submission separate, and use GPU timer queries where
+  available. Treat compositor presentation as a separate measurement.
+- Export durations and scene counts in the JSON summary. Cap frame sampling
+  and keep asset names, paths, and texture URLs out of marker labels.
+  Regression checks should verify that first-frame submission precedes any
+  optional motion bounds span.

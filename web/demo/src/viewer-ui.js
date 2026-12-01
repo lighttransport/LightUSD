@@ -2,9 +2,9 @@
 export const controlEvents = {
   'rss-target-mib':'change', 'pixel-ratio':'change', 'shadow-quality':'change',
   'scene-filter':'input', 'clear-selection':'click', 'toggle-prim':'click',
-  'discover-variants':'click', 'authored-camera':'change', 'fit-btn':'click',
+  'discover-variants':'click', 'authored-camera':'change', 'fit-btn':'click', 'fit-motion-btn':'click',
   'save-image':'click', 'save-view':'click', 'sample-select':'change',
-  'environment-select':'change', 'use-dome-environment':'change',
+  'environment-select':'change', 'use-dome-environment':'change', 'balance-usd-dome':'change',
   'environment-rotation':'input', 'environment-intensity':'input',
   'background-intensity':'input', 'background-blur':'input',
   'background-visible':'change', 'ground-visible':'change', 'environment-shadow':'change',

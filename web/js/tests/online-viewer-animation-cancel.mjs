@@ -9,9 +9,11 @@ try {
     const page = await browser.newPage();
     try {
       await page.goto(new URL(worker ? 'usd-viewer.html' : 'usd-viewer.html?main-thread', base).href, {waitUntil:'networkidle2'});
-      await page.evaluate(url => { window.pendingLoad = window.__usdViewer.loadURL(url); }, new URL(`__lightusd_assets/usd-wg/${asset}`, base).href);
-      await page.waitForFunction(() => /Preparing animation/.test(document.querySelector('#fetch-progress-label').textContent), {timeout:180000});
-      await page.click('#clear-btn'); await page.evaluate(() => window.pendingLoad);
+      await page.evaluate(url => window.__usdViewer.loadURL(url), new URL(`__lightusd_assets/usd-wg/${asset}`, base).href);
+      await page.waitForFunction(() => !!window.__usdViewer.lastFrame && getComputedStyle(document.querySelector('#fetch-progress')).display === 'none', {timeout:180000});
+      await page.click('#fit-motion-btn');
+      await page.waitForFunction(() => document.querySelector('#fit-motion-btn').disabled);
+      await page.click('#clear-btn');
       await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('Scene cleared'));
       const state = await page.evaluate(() => ({
         meshes:document.querySelector('#stat-meshes').textContent,

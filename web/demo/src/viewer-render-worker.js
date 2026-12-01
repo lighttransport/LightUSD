@@ -31,6 +31,14 @@ ImageLoader.prototype.load = function (url, onLoad, _onProgress, onError) {
 
 let engine, input, frameGeneration, ratio = 1, viewportRect, enabledPurposes;
 const send = (type, payload = {}) => self.postMessage({type, ...payload});
+let lastProgressStage, lastProgressTime = -Infinity;
+function progress(value) {
+  const now = performance.now();
+  if (value && value.stage === lastProgressStage && now - lastProgressTime < 80) return;
+  lastProgressStage = value?.stage;
+  lastProgressTime = now;
+  send('progress', {value});
+}
 const update = (id, operation, ...args) => send('field', {id, operation, args});
 
 function createWorkerUI(fields) {
@@ -52,10 +60,6 @@ function createWorkerUI(fields) {
         if (!optionCount++) values.value = option[1];
         update(id, 'addOption', option);
       },
-      style: new Proxy({}, {set(_, key, value) { update(id, 'style', key, value); return true; }}),
-      classList: {toggle: (...args) => update(id, 'class', ...args)},
-      setAttribute: (...args) => update(id, 'attribute', ...args),
-      removeAttribute: (...args) => update(id, 'removeAttribute', ...args),
       showModal() { values.open = true; update(id, 'dialog', true); },
       close() { values.open = false; update(id, 'dialog', false); },
     };
@@ -110,7 +114,7 @@ self.onmessage = async ({data}) => {
           ui, canvas:data.canvas, input, baseURI:data.baseURI, pixelRatio:() => ratio,
           nextPaint:() => new Promise(resolve => setTimeout(resolve, 0)),
           capture:() => data.canvas.convertToBlob(),
-          loading: active => send('loading', {active}),
+          progress,
           frame(info, renderMs) {
             if (frameGeneration === engine.state.generation || !engine.world.children.length || !engine.world.visible) return;
             frameGeneration = engine.state.generation;

@@ -14,14 +14,14 @@ import { buildNodeIndexMap } from 'lightusd/USDAnimationConverter.js';
 import { getUSDSceneMetadata } from 'lightusd/USDSceneMetadata.js';
 import {
   AssetBudget, FileAssetResolver, HttpAssetResolver, chooseRootFile, composeLayer,
-  formatBytes, viewerAssetLimit
+  viewerAssetLimit
 } from './online-usd-viewer.js';
 import { applyUSDMaterialFeatures } from './usd-material-features.js';
 import { applyOpenChessPieceMaterials } from './openchess-piece-materials.js';
 import { cacheViewerTransforms, createClipTransformController } from './viewer-transform-cache.js';
-import { batchViewerPointInstances } from './viewer-point-instances.js';
+import { batchViewerPointInstances, createPointInstanceOrbitPreview } from './viewer-point-instances.js';
 import { batchViewerStaticMeshes } from './viewer-static-batches.js';
-import { computeViewerBounds, createViewerBoundsSampler } from './viewer-bounds.js';
+import { computeViewerBounds } from './viewer-bounds.js';
 import { disposeSceneResources } from './scene-disposal.js';
 import { formatLoadTimings, formatConversionTimings, createFrameDiagnostics } from './viewer-diagnostics.js';
 import { createSceneIndex, identityFromIntersection, selectionBounds } from './viewer-scene-inspector.js';
@@ -83,14 +83,23 @@ export function startViewer(platform) {
     if (renderFrame === null) renderFrame = requestAnimationFrame(animate);
   }
   const controls = new OrbitControls(camera, input); controls.enableDamping = true;
-  controls.addEventListener('change', invalidateRender);
+  let orbitPreview = null, lastCameraMotion = -Infinity, settleTimer;
+  controls.addEventListener('change', () => {
+    lastCameraMotion = performance.now();
+    invalidateRender();
+    if (orbitPreview) {
+      clearTimeout(settleTimer);
+      settleTimer = setTimeout(invalidateRender, 150);
+    }
+  });
   canvas.addEventListener('webglcontextrestored', invalidateRender);
   // Keep helper lights restrained: the PMREM environment is the primary source
   // for PreviewSurface specular. Strong unfiltered lights wash out roughness-mip
   // differences and make rough surfaces look polished.
   // PMREM already supplies diffuse ambient light. Keep only a very faint fill;
   // a stronger hemisphere light flattens curved surfaces and normal-map detail.
-  scene.add(new THREE.HemisphereLight(0xdde8f6, 0x24272c, 0.05)); const key = new THREE.DirectionalLight(0xffffff, 1.1); key.position.set(4, 6, 5); key.castShadow = true; key.shadow.autoUpdate = false; key.shadow.needsUpdate = true; key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -0.00015; key.shadow.normalBias = 0.025; key.shadow.radius = 5; key.shadow.blurSamples = 16; scene.add(key); scene.add(key.target);
+  const fillLight = new THREE.HemisphereLight(0xdde8f6, 0x24272c, 0.05);
+  scene.add(fillLight); const key = new THREE.DirectionalLight(0xffffff, 1.1); key.position.set(4, 6, 5); key.castShadow = true; key.shadow.autoUpdate = false; key.shadow.needsUpdate = true; key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -0.00015; key.shadow.normalBias = 0.025; key.shadow.radius = 5; key.shadow.blurSamples = 16; scene.add(key); scene.add(key.target);
   const grid = new THREE.GridHelper(10, 20, 0x44444a, 0x26262b); grid.visible = false; scene.add(grid);
   const groundPlane = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial({ color: 0x30343b, metalness: 0, roughness: 0.92 })); groundPlane.name = 'ViewerGroundPlane'; groundPlane.rotation.x = -Math.PI / 2; groundPlane.receiveShadow = true; groundPlane.visible = false; groundPlane.renderOrder = -1; scene.add(groundPlane);
   const world = new THREE.Group(); world.matrixAutoUpdate = false; world.updateMatrix(); scene.add(world);
@@ -109,7 +118,7 @@ export function startViewer(platform) {
     key.shadow.needsUpdate = true; invalidateRender();
   };
 
-  const state = { loader: null, record: null, resolver: null, budget: null, sourceName: '', environmentPreset: 'goegap', environmentRotation: 0, environmentIntensity: 1, backgroundIntensity: 1, backgroundBlur: 0, backgroundVisible: true, groundVisible: false, environmentShadow: true, aov: 'beauty', toneMap: 'aces2', exposureEV: 0, generation: 0, mixer: null, actions: [], clips: [], clipTransformController: null, shadowClipDirty: [], preparingAnimation: false, playing: false, duration: 0, animationFPS: 24, playbackSpeed: 1, textureManager: null, domeEnvironment: null, useDomeEnvironment: true, animationBounds: null, framingBounds: null, deferRenderUntilTextures: false, loadProgressInterval: 0 };
+  const state = { loader: null, record: null, resolver: null, budget: null, sourceName: '', environmentPreset: 'goegap', environmentRotation: 0, environmentIntensity: 1, backgroundIntensity: 1, backgroundBlur: 0, backgroundVisible: true, groundVisible: false, environmentShadow: true, aov: 'beauty', toneMap: 'aces2', exposureEV: 0, generation: 0, mixer: null, actions: [], clips: [], clipTransformController: null, shadowClipDirty: [], preparingAnimation: false, playing: false, duration: 0, animationFPS: 24, playbackSpeed: 1, textureManager: null, domeEnvironment: null, useDomeEnvironment: true, animationBounds: null, framingBounds: null, deferRenderUntilTextures: false };
   const frameDiagnostics = createFrameDiagnostics();
   let loadTimings = null;
   let activeLoad = null;
@@ -231,6 +240,7 @@ export function startViewer(platform) {
     await reloadSource('Recomposing variant');
   }
   function applyPurposeFilter() {
+    orbitPreview?.setActive(false);
     purposeFilter?.(ui.purposes(), hiddenPaths); key.shadow.needsUpdate = true;
     if (selectedIdentity) updateSelectionHighlight();
     invalidateRender();
@@ -274,28 +284,12 @@ export function startViewer(platform) {
     $('build-timings').textContent = loadTimings?.buildDetail ? `Build: ${Object.entries(loadTimings.buildDetail).map(([key, value]) => `${key} ${(value / 1000).toFixed(2)} s`).join(' · ')}` : '';
   }
   function status(message) { $('status').textContent = message; }
-  let progressState = null;
+  let progressState = null, pendingPresentation = null;
   let profilingEnabled = false;
   let lastProfileStage = '';
   let profileFrameCount = 0;
   function profileMarker(name) {
     if (profilingEnabled) console.timeStamp(`LightUSD: ${name}`);
-  }
-  function renderProgress() {
-    const box = $('fetch-progress'), fill = $('fetch-progress-fill'), label = $('fetch-progress-label');
-    if (!progressState) { box.style.display = 'none'; return; }
-    const { stage, detail, loaded, total, percentage, started } = progressState;
-    const elapsed = Math.floor((performance.now() - started) / 1000);
-    const percent = Number.isFinite(percentage) ? Math.max(0, Math.min(100, percentage))
-      : total > 0 ? Math.max(0, Math.min(100, loaded / total * 100)) : null;
-    box.style.display = 'block';
-    fill.style.width = percent === null ? '35%' : `${percent}%`;
-    fill.style.opacity = percent === null ? '.65' : '1';
-    fill.classList.toggle('indeterminate', percent === null);
-    if (percent === null) fill.removeAttribute('aria-valuenow');
-    else fill.setAttribute('aria-valuenow', String(Math.round(percent)));
-    const amount = total > 0 && (stage === 'Downloading' || stage === 'Reading file') ? ` — ${formatBytes(loaded)} / ${formatBytes(total)}` : '';
-    label.textContent = `${stage}${detail ? `: ${detail}` : ''}${amount}${percent === null ? '' : ` · ${Math.round(percent)}%`} · ${elapsed}s`;
   }
   function beginProgress(stage) {
     if ($('load-error-dialog').open) $('load-error-dialog').close();
@@ -303,27 +297,21 @@ export function startViewer(platform) {
     $('timeline').hidden = true;
     lastProfileStage = '';
     profileMarker('load start');
-    progressState = {stage, detail:'', loaded:0, total:0, percentage:null, started:performance.now()};
-    renderProgress();
-    state.loadProgressInterval = setInterval(renderProgress, 1000);
-    platform.loading?.(true);
+    progressState = {stage, detail:'', loaded:0, total:0, percentage:null, started:Date.now()};
+    platform.progress(progressState);
   }
   function setProgress(stage, detail = '', info = {}) {
     if (!progressState) return;
     if (stage !== lastProfileStage) { profileMarker(`load ${stage}`); lastProfileStage = stage; }
     Object.assign(progressState, {stage, detail, loaded:Number(info.loaded) || 0,
       total:Number(info.total) || 0, percentage:Number.isFinite(info.percentage) ? info.percentage : null});
-    renderProgress();
+    platform.progress(progressState);
   }
   function endProgress() {
-    if (progressState) {
-      profileMarker('load end');
-      platform.loading?.(false);
-    }
-    clearInterval(state.loadProgressInterval);
-    state.loadProgressInterval = 0;
+    pendingPresentation = null;
+    if (progressState) profileMarker('load end');
     progressState = null;
-    renderProgress();
+    platform.progress(null);
     $('timeline').hidden = !state.clips.length;
   }
   function reportLoadError(error) {
@@ -359,6 +347,14 @@ export function startViewer(platform) {
     return loaderPromise;
   }
   function clearWorld() {
+    state.preparingAnimation = false;
+    canCacheMotionBounds = false;
+    $('timeline').inert = false;
+    $('fit-motion-btn').hidden = true;
+    $('fit-motion-btn').disabled = false;
+    clearTimeout(settleTimer);
+    orbitPreview?.dispose();
+    orbitPreview = null;
     state.deferRenderUntilTextures = false;
     invalidateRender();
     key.shadow.needsUpdate = true;
@@ -423,43 +419,42 @@ export function startViewer(platform) {
   function currentSceneBounds() {
     return computeViewerBounds(world);
   }
-  function animatedSceneBounds(useCachedStaticBounds = false) {
-    if (!state.mixer || !state.actions.length) return currentSceneBounds();
-    if (state.animationBounds) return state.animationBounds.clone();
-    const snapshots = state.actions.map((action) => ({
-      time: action.time, enabled: action.enabled, paused: action.paused,
-      weight: action.getEffectiveWeight(), running: action.isRunning()
-    }));
-    const result = new THREE.Box3();
-    state.actions.forEach((action) => action.stop());
-    state.actions.forEach((action) => {
-      const duration = Math.max(action.getClip().duration, 0);
-      action.reset().play(); action.enabled = true; action.paused = false; action.setEffectiveWeight(1);
-      // Only this clip is active while sampling. Other animated nodes stay at
-      // their restored pose and can be included in the fixed bounds.
-      let sampleBounds = currentSceneBounds;
-      if (useCachedStaticBounds) {
-        const targets = new Set();
-        for (const track of action.getClip().tracks) targets.add(THREE.PropertyBinding.parseTrackName(track.name).nodeName);
-        sampleBounds = createViewerBoundsSampler(world, {targets});
+  let canCacheMotionBounds = false;
+  async function fitMotion() {
+    if (progressState || state.preparingAnimation) return;
+    if (!state.actions.length || state.animationBounds) {
+      fitBox(state.animationBounds ?? currentSceneBounds());
+      return;
+    }
+    const token = state.generation;
+    state.preparingAnimation = true;
+    $('timeline').inert = true;
+    $('fit-motion-btn').disabled = true;
+    status('Sampling motion bounds…');
+    profileMarker('motion bounds start');
+    try {
+      const bounds = await sampleAnimationBounds({root:world, mixer:state.mixer, actions:state.actions,
+        useCachedStaticBounds:canCacheMotionBounds, isCancelled:() => token !== state.generation,
+        onProgress:(current, total) => {
+          if (token === state.generation) status(`Sampling motion bounds: clip ${current} / ${total}`);
+        }});
+      if (token !== state.generation) return;
+      state.animationBounds = bounds;
+      fitBox(bounds);
+      status('Framed the sampled animation range.');
+    } catch (error) {
+      if (token === state.generation && error?.name !== 'AbortError') {
+        status(`Could not frame animation: ${error.message}`);
       }
-      const samples = Math.max(2, Math.min(24, Math.ceil(duration) + 1));
-      for (let index = 0; index < samples; index++) {
-        action.time = duration * index / (samples - 1);
-        state.mixer.update(0);
-        result.union(sampleBounds());
+    } finally {
+      profileMarker('motion bounds end');
+      if (token === state.generation) {
+        state.preparingAnimation = false;
+        $('timeline').inert = false;
+        $('fit-motion-btn').disabled = false;
+        invalidateRender();
       }
-      action.stop();
-    });
-    state.actions.forEach((action, index) => {
-      const saved = snapshots[index];
-      action.reset(); action.enabled = saved.enabled; action.paused = saved.paused;
-      action.setEffectiveWeight(saved.weight); action.time = saved.time;
-      if (saved.running) action.play();
-    });
-    state.mixer.update(0);
-    state.animationBounds = result.clone();
-    return result;
+    }
   }
   function updateShadowFrustum(box, center, radius) {
     const rotation = THREE.MathUtils.degToRad(state.environmentRotation);
@@ -484,11 +479,21 @@ export function startViewer(platform) {
     key.shadow.camera.updateProjectionMatrix(); key.shadow.needsUpdate = true;
   }
   function fitScene(mode = 'current') {
-    if (state.preparingAnimation) { status('Preparing animation bounds…'); return; }
-    const box = mode === 'all' ? animatedSceneBounds() : currentSceneBounds();
+    if (mode === 'all') return fitMotion();
+    if (!state.preparingAnimation) fitBox(currentSceneBounds());
+  }
+  function fitBox(box) {
     if (box.isEmpty()) return;
     state.framingBounds = box.clone();
     const size = box.getSize(new THREE.Vector3()); const center = box.getCenter(new THREE.Vector3()); const radius = Math.max(size.length() * 0.5, 0.1); const floorY = box.min.y - radius * 0.01; grid.position.y = floorY; groundPlane.position.set(center.x, floorY - radius * 0.002, center.z); groundPlane.scale.setScalar(radius * 8); camera.near = Math.max(radius / 100, 0.001); camera.far = radius * 100; camera.updateProjectionMatrix(); const fitDistance = radius / Math.sin(THREE.MathUtils.degToRad(camera.fov * 0.5)) * 1.12; const viewDirection = new THREE.Vector3(1.4, .9, 1.6).normalize(); camera.position.copy(center).addScaledVector(viewDirection, fitDistance); camera.lookAt(center); controls.target.copy(center); controls.update(); updateEnvironmentDisplay();
+  }
+  function environmentIntensity(environment = state.activeEnvironment) {
+    const authored = environment?.intensity ?? 1;
+    const solid = environment === state.domeEnvironment && environment?.constantColor;
+    const peak = solid ? Math.max(...environment.constantColor, 0) : 0;
+    const gain = solid && $('balance-usd-dome').checked && authored * peak > 1
+      ? 1 / peak : authored;
+    return gain * state.environmentIntensity;
   }
   function updateEnvironmentDisplay() {
     invalidateRender();
@@ -499,6 +504,8 @@ export function startViewer(platform) {
     scene.background = state.backgroundVisible ? (environment?.sourceTexture || new THREE.Color(0x0e0e10)) : new THREE.Color(0x0e0e10);
     scene.backgroundBlurriness = state.backgroundBlur;
     scene.backgroundIntensity = state.backgroundIntensity;
+    scene.environmentIntensity = environmentIntensity(environment);
+    $('balance-dome-control').hidden = !(environment && environment === state.domeEnvironment && environment.constantColor);
     grid.visible = state.groundVisible;
     groundPlane.visible = state.groundVisible;
     groundPlane.receiveShadow = state.environmentShadow && state.aov === 'beauty';
@@ -511,11 +518,14 @@ export function startViewer(platform) {
       const radius = Math.max(lightBounds.getSize(new THREE.Vector3()).length() * 0.5, 0.1);
       updateShadowFrustum(lightBounds, center, radius);
     }
-    key.intensity = 1.1 * state.environmentIntensity;
+    const authoredDome = environment && environment === state.domeEnvironment;
+    key.intensity = authoredDome ? 0 : 1.1 * state.environmentIntensity;
+    key.visible = !authoredDome;
+    fillLight.visible = !authoredDome;
     world.traverse((object) => {
       if (object.isMesh) { object.castShadow = true; object.receiveShadow = true; }
       const materials = Array.isArray(object.material) ? object.material : [object.material];
-      materials.forEach((material) => { if (material && 'envMapIntensity' in material) material.envMapIntensity = (environment?.intensity ?? 1) * state.environmentIntensity; });
+      materials.forEach((material) => { if (material && 'envMapIntensity' in material) material.envMapIntensity = environmentIntensity(environment); });
     });
   }
   function activateEnvironment(environment) {
@@ -527,7 +537,7 @@ export function startViewer(platform) {
       materials.forEach((material) => {
         if (!material) return;
         if ('envMap' in material) material.envMap = scene.environment;
-        if ('envMapIntensity' in material) material.envMapIntensity = (environment?.intensity ?? 1) * state.environmentIntensity;
+        if ('envMapIntensity' in material) material.envMapIntensity = environmentIntensity(environment);
         material.needsUpdate = true;
       });
     });
@@ -757,23 +767,15 @@ export function startViewer(platform) {
     // Keep animated targets, bones, and skinned meshes live; cache only local
     // matrices with no animation binding. World transforms still propagate.
     const cache = cacheViewerTransforms(rootNode, world, state.clips);
-    if (state.actions.length) {
-      state.preparingAnimation = true; $('timeline').inert = true; world.visible = false;
-      try {
-        state.animationBounds = await sampleAnimationBounds({root:world, mixer:state.mixer, actions:state.actions,
-          useCachedStaticBounds:!cache.reason, isCancelled:() => token !== state.generation,
-          onProgress:(current, total) => { if (token === state.generation) setProgress('Preparing animation', `clip ${current} / ${total}`); }});
-      } catch (error) {
-        if (error?.name !== 'AbortError') { discard(); throw error; }
-        return discard();
-      } finally {
-        state.preparingAnimation = false; $('timeline').inert = false; world.visible = true;
-      }
-      if (token !== state.generation) return discard();
-    }
+    canCacheMotionBounds = !cache.reason;
+    $('fit-motion-btn').hidden = !state.actions.length;
     buildDetail.bounds = performance.now() - stageStart; stageStart = performance.now();
+    profileMarker('batching start');
     if (!cache.reason) batchViewerPointInstances(rootNode);
     if (!cache.reason && $('multi-draw').checked && renderer.extensions.has('WEBGL_multi_draw')) batchViewerStaticMeshes(rootNode, {perObjectCulling:$('batch-culling').checked});
+    buildDetail.batching = performance.now() - stageStart;
+    profileMarker('batching end');
+    stageStart = performance.now();
     purposeFilter = createPurposeFilter(rootNode); applyPurposeFilter();
     for (const [index, camera] of (layer.cameras || []).entries()) $('authored-camera').add(ui.option(camera.primPath || `Camera ${index + 1}`, String(index)));
     if (!cache.reason && state.actions.length) {
@@ -781,8 +783,12 @@ export function startViewer(platform) {
       if (allClipsEnabled()) state.clipTransformController?.restore();
       else state.clipTransformController?.select(0);
     }
+    buildDetail.sceneControls = performance.now() - stageStart;
+    profileMarker('initial pose fit start');
+    stageStart = performance.now();
     fitScene('current'); updateStats(layer, 'references and payloads'); invalidateRender();
-    buildDetail.batchAndFit = performance.now() - stageStart;
+    buildDetail.initialFit = performance.now() - stageStart;
+    profileMarker('initial pose fit end');
     state.shadowClipDirty = classifyShadowAnimations(world, state.clips);
     if (token === state.generation && state.textureManager?.isLoading) setProgress('Loading textures');
     return {textureReady: built.textureReady, textureTiming, buildDetail};
@@ -813,6 +819,14 @@ export function startViewer(platform) {
           setProgress('Fetching referenced files', `${assetBatch.completedFiles} / ${assetBatch.totalFiles} · ${info.assetPath}`, {percentage:100 * assetBatch.completedFiles / assetBatch.totalFiles});
         } else {
           assetBatch = null;
+          if (info.stage === 'root-read') {
+            setProgress('Reading USD root layer', '', {loaded:info.loaded, total:info.total});
+            return;
+          }
+          if (info.stage === 'native-load') {
+            setProgress('Parsing and converting USD', info.message, info);
+            return;
+          }
           setProgress(info.assetPath ? 'Downloading' : 'Converting', info.assetPath || info.message || filename, info);
         }
       }, renderOptions: {materialDedup:$('material-dedup').checked, cacheMaterials:true, dedupGeometry:false, batchNodes:!openChess, scopeMeshCopies:true, lowMemoryMode:$('low-memory-mode').checked} };
@@ -837,6 +851,14 @@ export function startViewer(platform) {
       await textureReady;
       if (token === state.generation) {
         loadTimings.textures = await textureTiming;
+        if (state.deferRenderUntilTextures && !state.clips.length && $('orbit-preview').checked && world.children.length) {
+          orbitPreview = createPointInstanceOrbitPreview(world.children[0]);
+          lastCameraMotion = -Infinity;
+        }
+        if (state.deferRenderUntilTextures) {
+          pendingPresentation = token;
+          setProgress('Rendering first frame');
+        }
         state.deferRenderUntilTextures = false;
         key.shadow.needsUpdate = true;
         invalidateRender();
@@ -845,7 +867,7 @@ export function startViewer(platform) {
     } finally {
       if (token === state.generation) {
         state.deferRenderUntilTextures = false;
-        endProgress();
+        if (pendingPresentation !== token) endProgress();
         invalidateRender();
       }
     }
@@ -897,9 +919,11 @@ export function startViewer(platform) {
     } catch (error) { if (token === state.generation) { console.error(error); reportLoadError(error); } }
   }
   $('fit-btn').onclick = () => fitScene('current');
+  $('fit-motion-btn').onclick = () => fitScene('all');
   $('save-image').onclick = async () => {
     if (state.preparingAnimation) { status('Preparing animation bounds…'); return; }
     try {
+      if (orbitPreview?.setActive(false)) invalidateRender();
       renderer.render(scene, camera);
       const blob = await platform.capture();
       if (blob) ui.download(blob, 'lightusd-view.png');
@@ -910,7 +934,7 @@ export function startViewer(platform) {
     const settings = {source:state.sourceName, camera:{position:camera.position.toArray(), quaternion:camera.quaternion.toArray(),
       target:controls.target.toArray(), fov:camera.fov, near:camera.near, far:camera.far},
       environment:{preset:state.environmentPreset, useDome:state.useDomeEnvironment && !!state.domeEnvironment, rotation:state.environmentRotation, intensity:state.environmentIntensity,
-        backgroundIntensity:state.backgroundIntensity, backgroundBlur:state.backgroundBlur, backgroundVisible:state.backgroundVisible,
+        backgroundIntensity:state.backgroundIntensity, backgroundBlur:state.backgroundBlur, backgroundVisible:state.backgroundVisible, balanceUsdDome:$('balance-usd-dome').checked,
         groundVisible:state.groundVisible, contactShadow:state.environmentShadow},
       display:{aov:state.aov, toneMap:state.toneMap, exposureEV:state.exposureEV,
         pixelRatio:renderer.getPixelRatio(), shadows:renderer.shadowMap.enabled ? key.shadow.mapSize.x : 0},
@@ -919,6 +943,7 @@ export function startViewer(platform) {
     ui.download(new Blob([JSON.stringify(settings, null, 2)], {type:'application/json'}), 'lightusd-view.json');
   };
   $('sample-select').onchange = (event) => { $('url-input').value = event.target.value; }; $('environment-select').onchange = (event) => selectEnvironment(event.target.value);
+  $('balance-usd-dome').onchange = updateEnvironmentDisplay;
   $('use-dome-environment').onchange = (event) => {
     state.useDomeEnvironment = event.target.checked;
     if (state.useDomeEnvironment && state.domeEnvironment) activateEnvironment(state.domeEnvironment);
@@ -1037,10 +1062,21 @@ export function startViewer(platform) {
       }
     }
     controls.update();
-    if (!state.deferRenderUntilTextures && (renderNeeded || (state.playing && state.mixer && !state.preparingAnimation))) {
+    const previewing = !!orbitPreview && state.aov === 'beauty' && performance.now() - lastCameraMotion < 150;
+    if (orbitPreview?.setActive(previewing)) {
+      renderNeeded = true;
+    }
+    if (!state.preparingAnimation && !state.deferRenderUntilTextures && (renderNeeded || (state.playing && state.mixer))) {
       renderNeeded = false;
       const start = measure || platform.frame ? performance.now() : 0;
-      renderer.render(scene, camera);
+      const shadowDirty = key.shadow.needsUpdate;
+      if (previewing) key.shadow.needsUpdate = false;
+      try { renderer.render(scene, camera); }
+      finally { if (previewing) key.shadow.needsUpdate = shadowDirty; }
+      if (pendingPresentation === state.generation) {
+        profileMarker('first complete frame submitted');
+        endProgress();
+      }
       renderMs = start ? performance.now() - start : 0;
       platform.frame?.(renderer.info.render, renderMs);
       if (traceFrame) profileMarker('render submitted');

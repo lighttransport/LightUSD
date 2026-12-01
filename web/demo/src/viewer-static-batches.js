@@ -1,6 +1,55 @@
 // SPDX-License-Identifier: Apache-2.0
 import * as THREE from 'three';
 
+function hashGeometry(geometry) {
+  let hash = 2166136261;
+  for (const attribute of [geometry.index, ...Object.values(geometry.attributes)]) {
+    const array = attribute.array;
+    const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
+    hash = Math.imul(hash ^ bytes.length, 16777619);
+    // This is only a candidate lookup. Verify every byte before sharing.
+    const step = Math.max(1, Math.floor(bytes.length / 32));
+    for (let i = 0; i < bytes.length; i += step) {
+      hash = Math.imul(hash ^ bytes[i], 16777619);
+    }
+  }
+  return hash;
+}
+
+function equalArrayBytes(a, b) {
+  if (a === b) return true;
+  if (a.byteLength !== b.byteLength) return false;
+  if (a.byteOffset % 4 === 0 && b.byteOffset % 4 === 0 && a.byteLength % 4 === 0) {
+    a = new Uint32Array(a.buffer, a.byteOffset, a.byteLength / 4);
+    b = new Uint32Array(b.buffer, b.byteOffset, b.byteLength / 4);
+  } else {
+    a = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+    b = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+  }
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function packedGeometrySources(items) {
+  const buckets = new Map(), sources = new Map();
+  for (const {mesh} of items) {
+    const geometry = mesh.geometry;
+    if (sources.has(geometry)) continue;
+    const hash = hashGeometry(geometry);
+    const bucket = buckets.get(hash) || [];
+    const match = bucket.find(candidate => equalArrayBytes(geometry.index.array, candidate.index.array) &&
+      Object.entries(geometry.attributes).every(([name, attr]) =>
+        equalArrayBytes(attr.array, candidate.attributes[name].array)));
+    sources.set(geometry, match || geometry);
+    // Bound comparisons even if unrelated geometry hashes to the same value.
+    if (!match && bucket.length < 8) {
+      bucket.push(geometry);
+      buckets.set(hash, bucket);
+    }
+  }
+  return sources;
+}
+
 // Batch static descendants only within their nearest live transform. The
 // common ancestor remains in the hierarchy, so its animation still moves the
 // batch. Keep unusual materials, partial geometry and dynamic meshes intact.
@@ -39,11 +88,13 @@ export function batchViewerStaticMeshes(root, {maxExtraBytes = 64 * 1024 * 1024,
   for (const items of candidates.values()) {
     if (items.length < 2) continue;
     const first = items[0].mesh;
+    const sources = packedGeometrySources(items);
+    const geometries = new Set(sources.values());
     let vertices = 0, indices = 0, bytes = 0;
-    for (const {mesh} of items) {
-      vertices += mesh.geometry.attributes.position.count;
-      indices += mesh.geometry.index.count;
-      for (const attr of Object.values(mesh.geometry.attributes)) bytes += attr.array.byteLength;
+    for (const geometry of geometries) {
+      vertices += geometry.attributes.position.count;
+      indices += geometry.index.count;
+      for (const attr of Object.values(geometry.attributes)) bytes += attr.array.byteLength;
     }
     bytes += indices * 4;
     if (!Number.isSafeInteger(bytes) || extraBytes + bytes > maxExtraBytes) continue;
@@ -58,8 +109,10 @@ export function batchViewerStaticMeshes(root, {maxExtraBytes = 64 * 1024 * 1024,
       batch.sortObjects = false;
       batch.updateMatrix(); batch.matrixAutoUpdate = false;
       batch.userData.batchedInstances = new Map();
+      const geometryIds = new Map();
+      for (const geometry of geometries) geometryIds.set(geometry, batch.addGeometry(geometry));
       for (const {mesh, relative} of items) {
-        const geometryId = batch.addGeometry(mesh.geometry);
+        const geometryId = geometryIds.get(sources.get(mesh.geometry));
         const id = batch.addInstance(geometryId);
         batch.setMatrixAt(id, relative);
         batch.userData.batchedInstances.set(id, {name:mesh.name, userData:{...mesh.userData}});

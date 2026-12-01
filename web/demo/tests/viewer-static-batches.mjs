@@ -28,6 +28,7 @@ assert.ok(actualBounds.min.distanceTo(expectedBounds.min) < 1e-6 && actualBounds
 assert.equal(result.batched, 2); assert.equal(result.draws, 1); assert.ok(result.extraBytes > 0);
 const batch = moving.children.find(object => object.isBatchedMesh);
 assert.ok(batch); assert.equal(batch.instanceCount, 2);
+assert.equal(batch.getGeometryIdAt(0), batch.getGeometryIdAt(1), 'identical transforms can share packed geometry');
 assert.deepEqual([...batch.userData.batchedInstances.values()].map(item => item.name), ['first','second']);
 assert.equal(first.parent, null); assert.equal(second.parent, null);
 assert.equal(sharedDisposals, 0, 'geometry used by another scene branch must remain available');

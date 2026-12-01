@@ -21,7 +21,7 @@ const yieldToUI = () => new Promise(resolve => {
 export async function sampleAnimationBounds({root, mixer, actions, useCachedStaticBounds = false,
   isCancelled = () => false, onProgress = () => {}, yieldControl = yieldToUI, sliceMs = 8}) {
   const snapshots = actions.map(action => ({time:action.time, enabled:action.enabled, paused:action.paused,
-    weight:action.getEffectiveWeight(), running:action.isRunning()}));
+    weight:action.getEffectiveWeight(), scheduled:action.isScheduled()}));
   const result = new THREE.Box3();
   const fixedBoundsCache = new WeakMap();
   let lastYield = performance.now(), lastProgress = 0;
@@ -52,7 +52,7 @@ export async function sampleAnimationBounds({root, mixer, actions, useCachedStat
       const saved = snapshots[index];
       action.reset(); action.enabled = saved.enabled; action.paused = saved.paused;
       action.setEffectiveWeight(saved.weight); action.time = saved.time;
-      if (saved.running) action.play();
+      if (saved.scheduled) action.play();
     });
     mixer.update(0);
   }

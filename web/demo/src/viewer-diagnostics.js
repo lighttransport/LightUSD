@@ -11,7 +11,7 @@ export function formatLoadTimings(timings = {}) {
 
 export function formatConversionTimings(timings) {
   if (!timings) return '';
-  return [['native', 'nativeBeginMs'], ['scene records', 'entityCopyMs'], ['meshes', 'meshCopyMs'], ['animation', 'animationCopyMs']]
+  return [['root read', 'rootReadMs'], ['native', 'nativeBeginMs'], ['scene records', 'entityCopyMs'], ['meshes', 'meshCopyMs'], ['animation', 'animationCopyMs']]
     .filter(([, key]) => Number.isFinite(timings[key]))
     .map(([label, key]) => `${label} ${seconds(timings[key])}`).join(' · ');
 }

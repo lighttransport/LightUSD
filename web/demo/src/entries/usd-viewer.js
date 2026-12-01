@@ -1,3 +1,4 @@
+import { createViewerProgress } from '../viewer-progress.js';
 import { mountViewer } from '../viewer-markup.js';
 import { controlEvents, createDOMViewerUI } from '../viewer-ui.js';
 import {
@@ -9,6 +10,7 @@ const root = document.getElementById('demo-root');
 mountViewer(root);
 const $ = id => document.getElementById(id);
 const viewport = $('viewport');
+const displayProgress = createViewerProgress($);
 const sidebar = root.querySelector('.info-panel');
 const shading = [...sidebar.querySelectorAll('h2')].find(node => node.textContent === 'Shading');
 for (const id of ['scene-panel', 'variant-panel', 'diagnostics-panel', 'performance-panel']) {
@@ -38,11 +40,11 @@ const pending = new Map();
 const ui = createDOMViewerUI((method, ...args) => invoke(method, ...args));
 const workerOperations = new Set(['tree', 'selected', 'variants', 'download']);
 const settings = [
-  'pixel-ratio', 'shadow-quality', 'environment-select', 'use-dome-environment',
+  'pixel-ratio', 'shadow-quality', 'environment-select', 'use-dome-environment', 'balance-usd-dome',
   'environment-rotation', 'environment-intensity', 'background-intensity', 'background-blur',
   'background-visible', 'ground-visible', 'environment-shadow', 'aov-select', 'tone-map-select', 'exposure',
 ];
-const extraFields = ['material-dedup', 'multi-draw', 'batch-culling', 'texture-concurrency',
+const extraFields = ['material-dedup', 'multi-draw', 'orbit-preview', 'batch-culling', 'texture-concurrency',
   'low-memory-mode', 'usdz-memory', 'performance-panel', 'url-input', 'load-error-dialog'];
 const viewportSize = () => ({
   rect:canvas.getBoundingClientRect().toJSON(),
@@ -60,10 +62,6 @@ function applyField({id, operation, args}) {
   const node = $(id);
   switch (operation) {
     case 'set': node[args[0]] = args[1]; break;
-    case 'style': node.style[args[0]] = args[1]; break;
-    case 'class': node.classList.toggle(...args); break;
-    case 'attribute': node.setAttribute(...args); break;
-    case 'removeAttribute': node.removeAttribute(...args); break;
     case 'options': node.replaceChildren(...args[0].map(([label, value]) => new Option(label, value))); break;
     case 'addOption': node.add(new Option(...args)); break;
     case 'dialog':
@@ -79,6 +77,7 @@ function discardWorker() {
   worker?.terminate();
   worker = null;
   workerReady = workerLoading = false;
+  displayProgress(null);
   pendingMove = null;
   moveInFlight = false;
   for (const resolve of pending.values()) resolve();
@@ -99,11 +98,12 @@ async function startFallback(reason = '') {
     nextPaint:() => new Promise(resolve => requestAnimationFrame(resolve)),
     capture:() => new Promise(resolve => canvas.toBlob(resolve, 'image/png')),
     visibilityDocument:document,
+    progress: displayProgress,
     frame:recordFrame,
   });
   $('rendering-mode').textContent = reason ? `Main thread rendering (${reason})` : 'Main thread rendering';
   Object.assign(window.__usdViewer, {
-    state:engine.state, world:engine.world, renderer:engine.renderer, key:engine.key, camera:engine.camera,
+    fitScene:engine.fitScene, state:engine.state, world:engine.world, renderer:engine.renderer, key:engine.key, camera:engine.camera,
   });
   restoreSettings();
 }
@@ -163,7 +163,6 @@ function startWorker() {
         needsSourceReplay = true;
         window.__usdViewer.lastFrame = null;
         $('status').textContent = `${message} Reload to restore the scene.`;
-        $('fetch-progress').style.display = 'none';
         ready = startRendering();
       }
     }
@@ -182,7 +181,10 @@ function startWorker() {
         case 'field': applyField(data); break;
         case 'ui': if (workerOperations.has(data.operation)) ui[data.operation](...data.args); break;
         case 'frame': recordFrame(data.info); break;
-        case 'loading': workerLoading = data.active; break;
+        case 'progress':
+          workerLoading = Boolean(data.value);
+          displayProgress(data.value);
+          break;
         case 'pointerAck': moveInFlight = false; flushMove(); break;
         case 'fatal': fail(data.message); break;
         case 'error': $('status').textContent = `Failed: ${data.message}`; break;

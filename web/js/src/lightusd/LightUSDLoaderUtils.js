@@ -2683,20 +2683,52 @@ class LightUSDLoaderUtils extends LoaderUtils {
     }
 
     /**
-     * Ensure texture meets minimum size for PMREM processing
+     * The equirectangular source needs at least 64 pixels across for
+     * Three.js's 16-pixel minimum CubeUV face. Keep the authored texels,
+     * including HDR values in tiny constant EXR probes.
      */
     static ensureMinimumTextureSize(texture) {
-        const origWidth = texture.image?.width || 0;
-        const origHeight = texture.image?.height || 0;
+        const image = texture.image;
+        const srcWidth = image?.width || 0;
+        const srcHeight = image?.height || 0;
+        if (srcWidth >= this.MIN_PMREM_SIZE || !srcWidth || !srcHeight) return texture;
 
-        if (origWidth >= this.MIN_PMREM_SIZE && origHeight >= this.MIN_PMREM_SIZE) {
-            return texture;
+        const width = this.MIN_PMREM_SIZE, height = Math.max(1, Math.round(srcHeight * width / srcWidth));
+        const targetHeight = Math.min(height, this.MIN_PMREM_SIZE);
+        let resized;
+        if (texture.isDataTexture && texture.format === THREE.RGBAFormat) {
+            const data = new image.data.constructor(width * targetHeight * 4);
+            for (let y = 0; y < targetHeight; y++) {
+                const sy = Math.floor(y * srcHeight / targetHeight);
+                for (let x = 0; x < width; x++) {
+                    const sx = Math.floor(x * srcWidth / width);
+                    const from = (sy * srcWidth + sx) * 4;
+                    const to = (y * width + x) * 4;
+                    for (let c = 0; c < 4; c++) data[to + c] = image.data[from + c];
+                }
+            }
+            resized = new THREE.DataTexture(data, width, targetHeight, texture.format, texture.type);
+            resized.flipY = texture.flipY;
+        } else {
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = targetHeight;
+            const context = canvas.getContext('2d');
+            if (!context) return texture;
+            context.drawImage(image, 0, 0, width, targetHeight);
+            resized = new THREE.CanvasTexture(canvas);
+            // Worker ImageLoader decodes bitmaps pre-flipped for WebGL. The
+            // atlas now contains that orientation, so do not flip it again.
+            resized.flipY = typeof ImageBitmap === 'undefined' || !(image instanceof ImageBitmap)
+                ? texture.flipY : false;
         }
-
-        const avgColor = this.extractAverageColor(texture, origWidth, origHeight);
+        resized.colorSpace = texture.colorSpace;
+        resized.mapping = texture.mapping;
+        resized.minFilter = resized.magFilter = THREE.LinearFilter;
+        resized.generateMipmaps = false;
+        resized.needsUpdate = true;
         texture.dispose();
-
-        return this.createSolidColorTexture(avgColor, this.MIN_PMREM_SIZE);
+        return resized;
     }
 
     /**
@@ -2892,6 +2924,7 @@ class LightUSDLoaderUtils extends LoaderUtils {
                 const objectUrl = URL.createObjectURL(blob);
                 try {
                     texture = await new THREE.TextureLoader().loadAsync(objectUrl);
+                    texture.colorSpace = THREE.SRGBColorSpace;
                 } finally {
                     URL.revokeObjectURL(objectUrl);
                 }
@@ -3064,6 +3097,7 @@ class LightUSDLoaderUtils extends LoaderUtils {
             }
 
             texture.mapping = THREE.EquirectangularReflectionMapping;
+            texture = this.ensureMinimumTextureSize(texture);
             const envMap = pmremGenerator.fromEquirectangular(texture).texture;
 
             const intensity = this.calculateDomeLightIntensity(light);
@@ -3092,15 +3126,27 @@ class LightUSDLoaderUtils extends LoaderUtils {
     static loadDomeLightAsConstantColor(light, pmremGenerator) {
         if (!light.color || light.color.length < 3) return null;
 
-        const colorHex = this.rgbToHex(light.color[0], light.color[1], light.color[2]);
-        const envMap = this.createConstantColorEnvironment(colorHex, 'linear', pmremGenerator);
-        const intensity = this.calculateDomeLightIntensity(light);
+        // Preserve the authored linear color without clipping or rounding
+        // through an 8-bit canvas.
+        const constantColor = Array.from(light.color).slice(0, 3).map(value =>
+            Number.isFinite(value) ? Math.min(65504, Math.max(0, value)) : 0);
+        const width = 128, height = 64;
+        const data = new Uint16Array(width * height * 4);
+        const rgba = [...constantColor, 1].map(THREE.DataUtils.toHalfFloat);
+        for (let i = 0; i < data.length; i += 4) data.set(rgba, i);
+        const sourceTexture = new THREE.DataTexture(
+            data, width, height, THREE.RGBAFormat, THREE.HalfFloatType);
+        sourceTexture.mapping = THREE.EquirectangularReflectionMapping;
+        sourceTexture.colorSpace = THREE.LinearSRGBColorSpace;
+        sourceTexture.minFilter = sourceTexture.magFilter = THREE.LinearFilter;
+        sourceTexture.needsUpdate = true;
 
         return {
-            texture: envMap,
-            sourceTexture: envMap.userData.sourceTexture,
-            intensity,
-            colorHex,
+            texture: pmremGenerator.fromEquirectangular(sourceTexture).texture,
+            sourceTexture,
+            intensity: this.calculateDomeLightIntensity(light),
+            colorHex: this.rgbToHex(...constantColor),
+            constantColor,
             name: light.name,
             color: light.color,
             exposure: light.exposure
@@ -3122,6 +3168,29 @@ class LightUSDLoaderUtils extends LoaderUtils {
         if (envmapTextureId !== undefined && envmapTextureId >= 0) {
             const result = await this.loadDomeLightFromTextureId(light, usdLoader, envmapTextureId, textureFile, pmremGenerator);
             if (result) return result;
+        }
+
+        // The core render adapter retains package textures as deferred byte
+        // ranges. Resolve the authored path there before using the network.
+        if (textureFile) {
+            const bytes = usdLoader.getArchiveTextureBytes?.(textureFile);
+            if (bytes) {
+                const buffer = typeof Blob !== 'undefined' && bytes instanceof Blob
+                    ? await bytes.arrayBuffer() : bytes;
+                const decoded = await this.decodeEnvmapFromBuffer(buffer, textureFile);
+                if (decoded) {
+                    const sourceTexture = this.ensureMinimumTextureSize(decoded);
+                    return {
+                        texture: pmremGenerator.fromEquirectangular(sourceTexture).texture,
+                        sourceTexture,
+                        intensity: this.calculateDomeLightIntensity(light),
+                        name: light.name,
+                        textureFile,
+                        color: light.color,
+                        exposure: light.exposure
+                    };
+                }
+            }
         }
 
         // Check for Blender-convention constant-color filename (color_RRGGBB.exr)

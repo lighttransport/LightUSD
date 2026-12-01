@@ -73,6 +73,9 @@ def Xform "World" {
   assert.equal(await page.$eval('#play-all-clips', node => node.checked), true);
   await page.click('#play-btn');
   await wait(() => document.querySelector('#play-btn').textContent.startsWith('Play'));
+  await page.click('#fit-motion-btn');
+  await wait(() => document.querySelector('#status').textContent === 'Framed the sampled animation range.');
+  assert.equal(await page.$eval('#timeline', node => node.inert), false);
 
   await page.click('#scene-panel summary');
   await page.click('[data-prim-path="/World/Box"]');

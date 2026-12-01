@@ -72,6 +72,28 @@ and rendering. The Performance panel shows the active mode. Open
 Replacing or clearing a scene during a load can restart the worker so the page
 can interrupt synchronous WASM conversion.
 
+Animated scenes initially frame the current pose. Use **Fit motion** or
+press **A** to sample the full animation range and fit the camera and shadow
+frustum to it. Sampling pauses scene updates and is reused on later requests.
+
+For range-loaded packages, the viewer shows root-layer bytes read separately
+from WASM parsing and conversion. Performance reports root read and native
+time separately.
+
+The authored DomeLight uses its packaged texture when available. Solid-color
+domes default to a balanced preview that limits the peak light value. Clear
+**Balance bright solid-color USD domes** to use full authored intensity and
+exposure. The viewer presets include supplemental lights, which are disabled
+when the authored dome is active.
+
+The page keeps the progress clock running independently of the worker and
+shows when the first full frame is being rendered. Multi-draw batching is
+enabled by default where supported. The orbit preview uses cutouts for
+eligible textured point instances in large static scenes. When the camera
+settles, the viewer restores the original alpha blending. PNG exports also
+use the original materials. Disable the orbit preview in Performance and
+reload to retain blended materials during camera movement.
+
 To run the browser smoke test, serve the demo production build and pass its
 viewer URL to the test script. It uses the Puppeteer dependency in `web/js`.
 

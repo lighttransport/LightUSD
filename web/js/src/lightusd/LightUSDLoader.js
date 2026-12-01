@@ -366,6 +366,7 @@ export class RenderSceneAdapter {
         const createStart = now();
         const timings = {
             archiveMs: 0,
+            rootReadMs: 0,
             nativeBeginMs: 0,
             animationCopyMs: 0,
             entityCopyMs: 0,
@@ -495,14 +496,14 @@ export class RenderSceneAdapter {
                     String(options.variantSelection.variantSet),
                     String(options.variantSelection.variantName ?? ''));
             }
-            report('native-load', 24, 'Starting USD crate reader...');
-            await yieldForProgress();
-            const nativeBeginStart = now();
             // Native callbacks are module-global. Install them only across the
             // synchronous native call, so concurrent async loads cannot retain
             // or restore each other's callbacks across JavaScript yields.
             if (packageBlob) {
                 const identifier = rootAssetName;
+                const rootReadStart = now();
+                report('root-read', 24, 'Reading USD root layer', {loaded:0, total:crate.size});
+                await yieldForProgress();
                 if (crate.size === 0 || crate.size > renderStream.maxInputBytes()) {
                     throw new Error('USD root layer is empty or exceeds the configured input limit');
                 }
@@ -516,7 +517,7 @@ export class RenderSceneAdapter {
                     checkAbort();
                     renderStream.getStreamingAssetViewAt(identifier, offset, chunk.length).set(chunk);
                     if ((offset / chunkSize) % 8 === 0 || offset + chunk.length === crate.size) {
-                        report('native-load', 24, 'Reading USD root layer', {
+                        report('root-read', 24, 'Reading USD root layer', {
                             loaded: offset + chunk.length, total: crate.size
                         });
                     }
@@ -524,7 +525,11 @@ export class RenderSceneAdapter {
                 if (!renderStream.markStreamingAssetBytesWritten(identifier, crate.size)) {
                     throw new Error('Could not complete USD root layer transfer');
                 }
+                timings.rootReadMs = now() - rootReadStart;
             }
+            report('native-load', 24, 'Starting USD root layer parser');
+            await yieldForProgress();
+            const nativeBeginStart = now();
             const previousCrateProgress = native.onCrateProgress;
             if (onProgress) {
                 native.onCrateProgress = (info = {}) => {
