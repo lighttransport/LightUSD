@@ -496,6 +496,29 @@ test('closure composition preserves lobe bounds and interior ownership',()=>{
     {name:'layer',category:'layer',type:'BSDF',inputs:{top:{nodename:'leaf'},base:{nodename:'empty'}}}]};
   assert.match(compileGraph(emptyLayer).body,/nativeDiffuse/);
 });
+test('physical closure storage is specialized to the compiled material bound',()=>{
+  const leaf={name:'leaf',category:'oren_nayar_diffuse_bsdf',type:'BSDF'};
+  const surface={name:'surface',category:'surface',type:'surfaceshader',inputs:{bsdf:{nodename:'leaf'}}};
+  const single=shaderSource([{nodes:[leaf,surface],output:{nodename:'surface'}}],{},undefined,{physical:true,physicalOnly:true});
+  assert.match(single,/lobes:array<Lobe,1>, scales:array<vec3f,1>/);
+  assert.match(single,/nodes:array<ClosureNode,1>/);
+  const composed=shaderSource([{nodes:[leaf,{name:'other',category:'sheen_bsdf',type:'BSDF'},
+    {name:'sum',category:'add',type:'BSDF',inputs:{in1:{nodename:'leaf'},in2:{nodename:'other'}}},
+    {...surface,inputs:{bsdf:{nodename:'sum'}}}],output:{nodename:'surface'}}],{},undefined,{physical:true,physicalOnly:true});
+  assert.match(composed,/lobes:array<Lobe,2>, scales:array<vec3f,2>/);
+  assert.match(composed,/nodes:array<ClosureNode,1>/);
+  assert.match(composed,/c\.count>2u\|\|c\.nodeCount>1u/);
+  const openPbr=shaderSource([{nodes:[{name:'surface',category:'open_pbr_surface',type:'surfaceshader'}]}],{},undefined,{physical:true,physicalOnly:true});
+  assert.match(openPbr,/lobes:array<Lobe,6>, scales:array<vec3f,6>/);
+  assert.match(openPbr,/nodes:array<ClosureNode,5>/);
+  const empty={name:'empty',category:'constant',type:'BSDF',inputs:{value:{type:'BSDF',value:''}}};
+  const sparse=shaderSource([{nodes:[leaf,empty,
+    {name:'sum1',category:'add',type:'BSDF',inputs:{in1:{nodename:'leaf'},in2:{nodename:'empty'}}},
+    {name:'sum2',category:'add',type:'BSDF',inputs:{in1:{nodename:'sum1'},in2:{nodename:'empty'}}},
+    {...surface,inputs:{bsdf:{nodename:'sum2'}}}]}],{},undefined,{physical:true,physicalOnly:true});
+  assert.match(sparse,/lobes:array<Lobe,1>, scales:array<vec3f,1>/);
+  assert.match(sparse,/nodes:array<ClosureNode,2>/);
+});
 test('native closures compile and unsupported uniform inputs are diagnosed',()=>{
   for(const preset of ['native-copper','native-glass']) {
     const resources={};const source=shaderSource(syntheticScene(preset).materials,resources);

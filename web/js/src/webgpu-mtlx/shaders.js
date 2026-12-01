@@ -6,7 +6,7 @@ import { pathStateWGSL, splitPathStateWGSL } from './path-state.js';
 import { pathStateCompactWGSL } from './path-state-compact.js';
 import { spectrumWGSL } from './spectrum.js';
 import { volumeWGSL } from './volume.js';
-import { closureTransportWGSL } from './closures.js';
+import { closureTransportWGSL, closureTypesWGSL, MAX_CLOSURE_LOBES, MAX_CLOSURE_NODES } from './closures.js';
 
 export function measuredProfileWGSL(materials) {
   const profiles = new Map(); let next = 1;
@@ -58,10 +58,14 @@ export function shaderSource(materials, resources = {}, lighting = {}, textureOp
   if (lighting.environmentTexture) images.push(lighting.environmentTexture);
   const packed = packImages(images, textureOptions); resources.imageData = packed.data;
   let imageIndex = 0;
+  let closureLobeCapacity = 1;
+  let closureNodeCapacity = 1;
   const functions = materials.map((doc, i) => {
     const imageDescriptors = Object.fromEntries(Object.entries(doc.images || {}).map(([name, image]) => [name, { ...packed.descriptors[imageIndex++], colorspace: image.colorspace || 'lin_rec709' }]));
     const uvIndex = Number.isInteger(doc.uvIndex) && doc.uvIndex >= 0 ? doc.uvIndex : 0;
     const c = compileGraph(doc, { material: true, imageDescriptors, output: doc.output, uvIndex, measuredProfileIds, geompropNames: doc.geompropNames || (doc.geompropName ? [doc.geompropName] : []) });
+    closureLobeCapacity = Math.max(closureLobeCapacity, c.closureCount || 0);
+    closureNodeCapacity = Math.max(closureNodeCapacity, c.closureNodeCount || 0);
     if(c.categories.some(c=>['dielectric_bsdf','conductor_bsdf','oren_nayar_diffuse_bsdf','burley_diffuse_bsdf'].includes(c)))resources.requiresPhysical=true;
     if (!['surfaceshader', 'material'].includes(c.type)) throw new Error('Material graph must produce a surface');
     const medium = doc.mediumOutput ? compileGraph(doc, { output: doc.mediumOutput, imageDescriptors, uvIndex, geompropNames: doc.geompropNames || (doc.geompropName ? [doc.geompropName] : []) }) : null;
@@ -72,6 +76,20 @@ export function shaderSource(materials, resources = {}, lighting = {}, textureOp
     if(!medium&&c.interiorCategories.some(c=>['position','normal','tangent','bitangent','texcoord','image'].includes(c))&&!doc.mediumMajorant)throw new Error('Spatially varying layered media require a conservative mediumMajorant');
     return `fn material${i}(ctx: ShadingContext) -> Material { ${c.body}\nreturn ${c.expression}; }\nfn medium${i}(ctx:ShadingContext)->Medium { ${medium ? `${medium.body}\nreturn ${medium.expression};` : `return material${i}(ctx).bsdf.interior;`} }`;
   }).join('\n');
+  // The graph compiler tracks both independent bounds: empty branches can
+  // still add combination nodes without adding lobes. Keep one slot for an
+  // empty/single-lobe closure and preserve the compiler's supported limits.
+  if (closureLobeCapacity > MAX_CLOSURE_LOBES || closureNodeCapacity > MAX_CLOSURE_NODES) throw new Error('Compiled closure capacity exceeds the supported bound');
+  const specializeClosureWGSL = source => source
+    .replaceAll('array<Lobe,16>', `array<Lobe,${closureLobeCapacity}>`)
+    .replaceAll('array<vec3f,16>', `array<vec3f,${closureLobeCapacity}>`)
+    .replaceAll('array<ClosureNode,32>', `array<ClosureNode,${closureNodeCapacity}>`)
+    .replaceAll('array<vec3f,32>', `array<vec3f,${closureNodeCapacity}>`)
+    .replaceAll('array<vec4f,32>', `array<vec4f,${closureNodeCapacity}>`)
+    .replaceAll('c.count>16u', `c.count>${closureLobeCapacity}u`)
+    .replaceAll('c.nodeCount>32u', `c.nodeCount>${closureNodeCapacity}u`);
+  const closureTypes = specializeClosureWGSL(closureTypesWGSL);
+  const closureTransport = specializeClosureWGSL(closureTransportWGSL);
   const environmentImage = environmentImageIndex >= 0 ? packed.descriptors[environmentImageIndex] : null;
   if (environmentImage?.udim && (!Number.isInteger(environmentImage.udim.columns) || !Number.isInteger(environmentImage.udim.rows) || environmentImage.udim.columns < 1 || environmentImage.udim.rows < 1)) throw new Error('Invalid environment UDIM atlas descriptor');
   const environmentSample = environmentImage?.udim
@@ -114,7 +132,8 @@ struct Hit { t: f32, u: f32, v: f32, id: u32 }
 @group(0) @binding(3) var<storage,read_write> accumulation: array<vec4f>;
 const PI = 3.141592653589793;
 ${transportWGSL}
-${closureTransportWGSL}
+${closureTypes}
+${closureTransport}
 ${volumeWGSL}
 ${includePhysical ? (physicalKernel === 'compact' ? pathStateCompactWGSL : textureOptions.splitPhysical ? splitPathStateWGSL : pathStateWGSL) : ''}
 fn hash(v0: u32) -> u32 { var v = v0; v = (v ^ (v >> 16u)) * 0x7feb352du; v = (v ^ (v >> 15u)) * 0x846ca68bu; return v ^ (v >> 16u); }
