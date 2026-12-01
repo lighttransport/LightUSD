@@ -28,6 +28,40 @@ if(LIGHTUSD_BUILD_TESTS)
   add_test(NAME lusdchecker_validation_contracts
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test-validation.py $<TARGET_FILE:lusdchecker>
       --custom-checker $<TARGET_FILE:lusdchecker_custom_example>)
+  # MuJoCo Menagerie MJCF -> USD physics verification (doc/mujoco-menagerie-physics-report.md).
+  # Skips (exit 77) unless the dataset and the MuJoCo / usd-core python wheels are given:
+  #   -DLIGHTUSD_MENAGERIE_DIR=<mujoco_menagerie checkout>
+  #   -DLIGHTUSD_MENAGERIE_MUJOCO_PATH=<dir with the mujoco wheel>
+  #   -DLIGHTUSD_MENAGERIE_USD_CORE=<usd-core site-packages>
+  # (environment MUJOCO_MENAGERIE_DIR is the default for the first). The full dataset takes
+  # minutes; the ctest runs a four-model subset, `--self-test` runs without any dataset.
+  set(LIGHTUSD_MENAGERIE_DIR "$ENV{MUJOCO_MENAGERIE_DIR}" CACHE PATH "MuJoCo Menagerie checkout")
+  set(LIGHTUSD_MENAGERIE_MUJOCO_PATH "" CACHE PATH "Directory holding the mujoco python wheel")
+  set(LIGHTUSD_MENAGERIE_USD_CORE "" CACHE PATH "Site-packages of the stock usd-core wheel")
+  add_test(NAME tool-menagerie-physics-self-test
+    COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/mujoco-menagerie-physics.py --self-test)
+  set_tests_properties(tool-menagerie-physics-self-test PROPERTIES LABELS "tools;physics")
+  if(TARGET urdf-to-usd AND TARGET physics_snapshot_dump)
+    if(LIGHTUSD_MENAGERIE_DIR)
+      set(_menagerie "${LIGHTUSD_MENAGERIE_DIR}")
+    else()
+      set(_menagerie "/nonexistent-menagerie")
+    endif()
+    set(_menagerie_args --strict --jobs 4 --snapshot-tool $<TARGET_FILE:physics_snapshot_dump>
+        --include "/(universal_robots_ur5e|franka_emika_panda|unitree_g1|trossen_wx250s)/")
+    if(LIGHTUSD_MENAGERIE_MUJOCO_PATH)
+      list(APPEND _menagerie_args --mujoco-path ${LIGHTUSD_MENAGERIE_MUJOCO_PATH})
+    endif()
+    if(LIGHTUSD_MENAGERIE_USD_CORE)
+      list(APPEND _menagerie_args --usd-core ${LIGHTUSD_MENAGERIE_USD_CORE})
+    endif()
+    add_test(NAME tool-menagerie-physics
+      COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/mujoco-menagerie-physics.py ${_menagerie}
+              $<TARGET_FILE:urdf-to-usd> $<TARGET_FILE:lusdchecker> ${_menagerie_args})
+    set_tests_properties(tool-menagerie-physics PROPERTIES
+      SKIP_RETURN_CODE 77 LABELS "tools;physics;corpus" TIMEOUT 900)
+  endif()
+
   add_test(NAME lusdchecker_definition_export
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test-export-definitions.py)
   add_test(NAME lusdchecker_definition_tables

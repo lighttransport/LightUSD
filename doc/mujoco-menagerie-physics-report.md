@@ -13,6 +13,12 @@ python3 -I tests/mujoco-menagerie-physics.py <menagerie> <urdf-to-usd> <lusdchec
     --snapshot-tool <build>/src/physics_snapshot_dump --jobs 6 [--json out.json]
 ```
 
+As ctest (registered in `tools/lusdchecker/CMakeLists.txt` when `urdf-to-usd` is built, i.e. with
+`-DLIGHTUSD_BUILD_EXAMPLES=ON`): `tool-menagerie-physics` runs `--strict` on four models (about 15 s) and skips
+(exit 77) unless `-DLIGHTUSD_MENAGERIE_DIR` (or `$MUJOCO_MENAGERIE_DIR`), `-DLIGHTUSD_MENAGERIE_MUJOCO_PATH` and
+`-DLIGHTUSD_MENAGERIE_USD_CORE` are set. `tool-menagerie-physics-self-test` (`--self-test`) needs no dataset: it
+checks that every comparison reports a perturbed value.
+
 Per scene and per profile (`newton`, `openusd`) it converts MJCF → USDA, runs
 `lusdchecker --groups physics`, compares structure counts with MuJoCo and, with `--usd-core`
 (the stock OpenUSD wheel, driven by `tests/menagerie-usd-probe.py`), runs the reference

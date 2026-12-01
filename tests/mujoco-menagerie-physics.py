@@ -21,6 +21,11 @@ Usage:
       [--include REGEX] [--json OUT.json] [--usd-core SITE_PACKAGES] [--snapshot-tool PHYSICS_SNAPSHOT_DUMP]
 
 Prints a markdown report on stdout. Exit 0 always (the report is the result), 2 on usage.
+  --strict     exit 1 when anything is not clean: a conversion failure, a physics finding, a
+               structure or value mismatch, a reference-validator finding, a snapshot
+               disagreement. Exit 77 (ctest skip) when the dataset, MuJoCo or a tool is missing.
+  --self-test  check the comparison functions on synthetic data (a perturbed value must be
+               reported); needs no dataset.
 """
 import argparse
 import json
@@ -451,9 +456,11 @@ def compare_values(mj, probe):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("menagerie", type=Path)
-    ap.add_argument("urdf_to_usd")
-    ap.add_argument("lusdchecker")
+    ap.add_argument("menagerie", type=Path, nargs="?")
+    ap.add_argument("urdf_to_usd", nargs="?")
+    ap.add_argument("lusdchecker", nargs="?")
+    ap.add_argument("--strict", action="store_true")
+    ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--profiles", default="newton,openusd")
     ap.add_argument("--mujoco-path", default="")
@@ -463,11 +470,25 @@ def main():
     ap.add_argument("--snapshot-tool", default="", help="physics_snapshot_dump binary")
     ap.add_argument("--usd-core", default="", help="site-packages dir of the stock usd-core wheel")
     args = ap.parse_args()
+    if args.self_test:
+        sys.exit(self_test())
+    if not (args.menagerie and args.urdf_to_usd and args.lusdchecker):
+        ap.error("MENAGERIE_DIR URDF_TO_USD LUSDCHECKER are required")
     args.profiles = [p for p in args.profiles.split(",") if p]
+    if args.strict:
+        missing = [str(x) for x in (args.menagerie, args.urdf_to_usd, args.lusdchecker, args.mujoco_path or None,
+                                    args.usd_core or None, args.snapshot_tool or None)
+                   if x and not Path(x).exists()]
+        if missing:
+            print("SKIP: missing " + ", ".join(missing))
+            sys.exit(77)
     scenes = sorted(args.menagerie.glob("**/scene.xml"))
     if args.include:
         scenes = [s for s in scenes if re.search(args.include, s.as_posix())]
     if not scenes:
+        if args.strict:
+            print("SKIP: no scene.xml selected")
+            sys.exit(77)
         sys.exit("no scene.xml found")
 
     with ThreadPoolExecutor(args.jobs) as ex:
@@ -551,6 +572,108 @@ def main():
             for r, m in svm:
                 print(f"  - `{r['model']}`: " + "; ".join(m))
         print()
+    if args.strict:
+        bad = strict_failures(args, results)
+        if all(not r["mujoco"] for r in results):
+            print("SKIP: MuJoCo is not importable")
+            sys.exit(77)
+        for line in bad:
+            print("STRICT FAIL: " + line)
+        print(f"strict: {'FAIL' if bad else 'ok'} ({len(bad)} problem(s))")
+        sys.exit(1 if bad else 0)
+
+
+def strict_failures(args, results):
+    bad = []
+    for r in results:
+        if not r["mujoco"]:
+            bad.append(f"{r['model']}: MuJoCo could not load ({r.get('mujoco_error', '')})")
+        for profile, p in r["profiles"].items():
+            where = f"{r['model']}/{profile}"
+            if p["convert"] != "ok":
+                bad.append(f"{where}: convert {p['convert']} {p.get('error', '')}")
+                continue
+            for sev, rule, loc, msg in p["findings"]:
+                bad.append(f"{where}: {sev} {rule} {loc}")
+            if p.get("checker_rc") not in (0, None):
+                bad.append(f"{where}: lusdchecker exit {p['checker_rc']}")
+            for m in compare(r["mujoco"], p["usd"]):
+                bad.append(f"{where}: structure {m}")
+            probe = p.get("probe")
+            if args.usd_core:
+                if not probe or "error" in probe:
+                    bad.append(f"{where}: stock OpenUSD probe failed {(probe or {}).get('error', '')}")
+                else:
+                    for ident, sev, path, msg in probe["validators"]:
+                        bad.append(f"{where}: reference validator {ident} {path}")
+                    issues, _ = compare_values(r["mujoco"], probe)
+                    bad += [f"{where}: value {m}" for m in issues]
+            snap = p.get("snap")
+            if args.snapshot_tool:
+                if not snap or "error" in snap:
+                    bad.append(f"{where}: snapshot failed {(snap or {}).get('error', '')}")
+                else:
+                    bad += [f"{where}: snapshot {m}" for m in snapshot_checks(r["mujoco"], snap, probe)]
+                    issues, _ = compare_values(r["mujoco"], snap)
+                    bad += [f"{where}: snapshot value {m}" for m in issues]
+    return bad
+
+
+def self_test():
+    """The comparisons must accept consistent data and reject a perturbation of each kind."""
+    import copy
+    mj = {"bodies": 1, "joints": 1, "free": 0, "geoms": 1, "collide": 1, "actuators": 1, "jointless": 0,
+          "connect": 0, "weld": 0,
+          "values": {"bodies": [[2.0, [0.1, 0.2, 0.3]]],
+                     "joints": [[3, [-1.0, 1.0], "j"]],
+                     "actuators": [{"name": "a", "target": "j", "iw0": 0.0, "gain": [10.0] + [0.0] * 9,
+                                    "bias": [0.0, -10.0, -1.0] + [0.0] * 7, "gear": [1.0] + [0.0] * 5,
+                                    "ctrl": [-1.0, 1.0], "force": None}]}}
+    deg = 180.0 / math.pi
+    probe = {"bodies": [{"path": "/b", "mass": 2.0, "inertia": [0.3, 0.1, 0.2], "com": [0, 0, 0], "rigid": True}],
+             "joints": [{"path": "/j", "type": "PhysicsRevoluteJoint", "lower": -deg, "upper": deg,
+                         "body0": [], "body1": []}],
+             "actuators": [{"path": "/a", "gain": [10.0] + [0.0] * 9, "bias": [0.0, -10.0, -1.0] + [0.0] * 7,
+                            "gear": [1.0] + [0.0] * 5, "ctrl": [-1.0, 1.0], "force": [None, None],
+                            "inherit": None, "target": ["/j"]}], "validators": []}
+    failures = []
+
+    def expect(name, issues, want):
+        if bool(issues) != want:
+            failures.append(f"{name}: expected {'a finding' if want else 'no finding'}, got {issues}")
+
+    expect("consistent", compare_values(mj, probe)[0], False)
+    for name, mutate in [
+        ("mass", lambda m, p: p["bodies"][0].__setitem__("mass", 2.1)),
+        ("inertia", lambda m, p: p["bodies"][0].__setitem__("inertia", [0.1, 0.2, 0.4])),
+        ("joint limit", lambda m, p: p["joints"][0].__setitem__("upper", 2 * deg)),
+        ("actuator gain", lambda m, p: p["actuators"][0].__setitem__("gain", [11.0] + [0.0] * 9)),
+        ("actuator ctrlrange", lambda m, p: p["actuators"][0].__setitem__("ctrl", [-2.0, 1.0])),
+        ("missing actuator", lambda m, p: p["actuators"].clear()),
+    ]:
+        m, p = copy.deepcopy(mj), copy.deepcopy(probe)
+        mutate(m, p)
+        expect(f"mutated {name}", compare_values(m, p)[0], True)
+    # deferred attributes: inheritRange must resolve to MuJoCo's ctrlrange, a wrong one must be reported
+    m, p = copy.deepcopy(mj), copy.deepcopy(probe)
+    p["actuators"][0].update(ctrl=[None, None], inherit=1.0)
+    expect("inheritRange resolves", compare_values(m, p)[0], False)
+    p["actuators"][0]["inherit"] = 0.5
+    expect("inheritRange wrong", compare_values(m, p)[0], True)
+    # snapshot group counts
+    snap = {"groups": {"rigid_bodies": 1, "rigid_api": 1, "mass_only": 0, "colliders": 1, "actuators": 1, "joints": 1},
+            "bodies": probe["bodies"], "joints": probe["joints"], "actuators": probe["actuators"]}
+    expect("snapshot consistent", snapshot_checks(mj, snap, probe), False)
+    bad = copy.deepcopy(snap)
+    bad["groups"]["colliders"] = 2
+    expect("snapshot group count", snapshot_checks(mj, bad, probe), True)
+    bad = copy.deepcopy(snap)
+    bad["bodies"][0]["mass"] = 3.0
+    expect("snapshot vs stock", snapshot_checks(mj, bad, probe), True)
+    for f in failures:
+        print("SELF-TEST FAIL: " + f)
+    print(f"self-test: {'FAIL' if failures else 'ok'}")
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":
