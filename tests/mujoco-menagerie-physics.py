@@ -5,19 +5,23 @@ For every `scene.xml` under a MuJoCo Menagerie checkout (read-only input):
   1. load it with MuJoCo (oracle counts: bodies, joints, geoms, meshes, actuators),
   2. convert it to USDA with `urdf-to-usd --input-format mjcf` (one run per profile),
   3. validate the result with `lusdchecker --groups physics`,
-  4. compare structure counts of the USD with the MuJoCo model.
+  4. compare structure counts of the USD with the MuJoCo model,
+  5. (with --usd-core) run the stock OpenUSD physics validators on the USD and compare
+     values with MuJoCo: body masses and diagonal inertias, hinge/slide joint limits,
+     actuator gain/bias/gear/ctrl/force ranges.
 Temporary outputs go to a private temp directory and are deleted after each scene;
 nothing is written next to the dataset.
 
 Usage:
   python3 -I mujoco-menagerie-physics.py MENAGERIE_DIR URDF_TO_USD LUSDCHECKER
       [--jobs N] [--profiles newton,openusd] [--mujoco-path DIR] [--timeout S]
-      [--include REGEX] [--json OUT.json]
+      [--include REGEX] [--json OUT.json] [--usd-core SITE_PACKAGES]
 
 Prints a markdown report on stdout. Exit 0 always (the report is the result), 2 on usage.
 """
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -45,7 +49,16 @@ def mujoco_counts(scene, mujoco_path):
         "collide=int(sum(1 for i in range(m.ngeom) if m.geom_contype[i] or m.geom_conaffinity[i])),"
         "jointless=int(sum(1 for b in range(1,m.nbody) if m.body_jntnum[b]==0 and m.body_mocapid[b]<0)),"
         "connect=int(sum(1 for t in m.eq_type if t==0)),weld=int(sum(1 for t in m.eq_type if t==1)),"
-        "version=mujoco.__version__)))\n")
+        "version=mujoco.__version__,\n"
+        "values=dict(\n"
+        "  bodies=[[float(m.body_mass[b]),[float(x) for x in m.body_inertia[b]]] for b in range(1,m.nbody)],\n"
+        "  joints=[[int(m.jnt_type[j]),[float(x) for x in m.jnt_range[j]],m.joint(j).name] for j in range(m.njnt)\n"
+        "          if m.jnt_limited[j] and m.jnt_type[j] in (2,3)],\n"
+        "  actuators=[dict(name=m.actuator(a).name,iw0=(float(m.dof_invweight0[m.jnt_dofadr[int(m.actuator_trnid[a][0])]]) if m.actuator_trntype[a] in (0,1) else 0.0),target=(m.joint(int(m.actuator_trnid[a][0])).name if m.actuator_trntype[a] in (0,1) else m.tendon(int(m.actuator_trnid[a][0])).name if m.actuator_trntype[a]==3 else ''),gain=[float(x) for x in m.actuator_gainprm[a]],bias=[float(x) for x in m.actuator_biasprm[a]],\n"
+        "    gear=[float(x) for x in m.actuator_gear[a]],\n"
+        "    ctrl=[float(x) for x in m.actuator_ctrlrange[a]] if m.actuator_ctrllimited[a] else None,\n"
+        "    force=[float(x) for x in m.actuator_forcerange[a]] if m.actuator_forcelimited[a] else None)\n"
+        "    for a in range(m.nu)]))))\n")
     env = dict(os.environ)
     if mujoco_path:
         env["PYTHONPATH"] = mujoco_path
@@ -116,6 +129,18 @@ def run_scene(args, scene):
             rec["convert"] = "ok"
             rec["bytes"] = usda.stat().st_size
             rec["usd"] = dict(usd_counts(usda))
+            if args.usd_core:
+                probe = Path(__file__).with_name("menagerie-usd-probe.py")
+                try:
+                    q = subprocess.run([sys.executable, "-I", str(probe), str(usda), args.usd_core],
+                                       capture_output=True, text=True, timeout=args.timeout,
+                                       stdin=subprocess.DEVNULL)
+                    rec["probe"] = json.loads(q.stdout) if q.returncode == 0 and q.stdout.strip() else {
+                        "error": (q.stderr.strip().splitlines() or ["probe failed"])[-1][:200]}
+                except subprocess.TimeoutExpired:
+                    rec["probe"] = {"error": "timeout"}
+                except json.JSONDecodeError:
+                    rec["probe"] = {"error": "bad probe output"}
             try:
                 c = subprocess.run([args.lusdchecker, "--groups", "physics", "-s", str(usda)],
                                    capture_output=True, text=True, timeout=args.timeout,
@@ -158,6 +183,157 @@ def compare(mj, usd):
     return issues
 
 
+def close(a, b, rtol=2e-4, atol=1e-9):
+    return abs(a - b) <= atol + rtol * max(abs(a), abs(b))
+
+
+def vec_close(a, b, **kw):
+    return len(a) == len(b) and all(close(x, y, **kw) for x, y in zip(a, b))
+
+
+def sanitize(name):
+    return re.sub(r"\W", "_", name)
+
+
+def compare_values(mj, probe):
+    """Value comparison of the USD (read through stock OpenUSD) with the MuJoCo model.
+
+    Bodies are compared as sorted multisets (MJCF names are rewritten by the converter);
+    joints and actuators are matched by sanitized name, falling back to the sorted multiset.
+    Only positive-mass bodies and limited hinge/slide joints are compared; revolute limits
+    are degrees in USD and radians in MuJoCo. Unauthored actuator gain/gear read as MuJoCo's
+    defaults. Returns (hard mismatches, known-by-design notes) as lists of strings.
+    """
+    if not mj or not probe or "error" in probe:
+        return [], []
+    v, issues, notes = mj["values"], [], []
+    got_b = [(b["mass"], sorted(b["inertia"] or [0.0] * 3)) for b in probe["bodies"]
+             if b.get("rigid") and b["mass"] and b["mass"] > 0]
+    want_b = [(m, sorted(i)) for m, i in v["bodies"] if m > 0]
+    if len(got_b) != len(want_b):
+        issues.append(f"mass bodies {len(got_b)} != MuJoCo {len(want_b)}")
+    else:
+        # assignment by tolerance (mirrored bodies share masses to ~5 digits, so sorting is unstable)
+        free, bad_m, bad_i = list(got_b), 0, 0
+        for wm, wi in sorted(want_b):
+            hit = next((g for g in free if close(g[0], wm) and vec_close(g[1], wi, rtol=1e-3, atol=1e-9)), None)
+            if hit:
+                free.remove(hit)
+                continue
+            near = next((g for g in free if close(g[0], wm)), None)
+            if near:
+                free.remove(near)
+                bad_i += 1
+            else:
+                bad_m += 1
+        if bad_m:
+            issues.append(f"{bad_m}/{len(want_b)} body masses differ")
+        if bad_i:
+            issues.append(f"{bad_i}/{len(want_b)} diagonal inertias differ")
+
+    def lim(j):
+        lo, up = j["lower"], j["upper"]
+        if lo is None or up is None or abs(lo) > 1e30 or abs(up) > 1e30:
+            return None
+        rev = j["type"] == "PhysicsRevoluteJoint"
+        k = math.pi / 180.0 if rev else 1.0
+        return (rev, lo * k, up * k)
+
+    usd_j_full = {sanitize(j["path"].rsplit("/", 1)[-1]): j for j in probe["joints"]}
+    usd_j = {k: lim(j) for k, j in usd_j_full.items()}
+    want_j = [(sanitize(n), t == 3, r) for t, r, n in v["joints"]]
+    if all(n in usd_j for n, _, _ in want_j) and len({n for n, _, _ in want_j}) == len(want_j):
+        miss = sum(1 for n, _, _ in want_j if usd_j[n] is None)
+        bad = sum(1 for n, rev, r in want_j if usd_j[n] is not None and
+                  (usd_j[n][0] != rev or not close(usd_j[n][1], r[0], rtol=1e-3) or
+                   not close(usd_j[n][2], r[1], rtol=1e-3)))
+        if miss:
+            issues.append(f"{miss}/{len(want_j)} limited joints have no finite limit in USD")
+        if bad:
+            issues.append(f"{bad}/{len(want_j)} joint limits differ")
+    else:
+        got = sorted(l for l in (lim(j) for j in probe["joints"]) if l)
+        wl = sorted((rev, r[0], r[1]) for _, rev, r in want_j)
+        if len(got) != len(wl):
+            issues.append(f"limited joints {len(got)} != MuJoCo {len(wl)}")
+        elif sum(1 for a, b in zip(got, wl) if a[0] != b[0] or not close(a[1], b[1], rtol=1e-3)
+                 or not close(a[2], b[2], rtol=1e-3)):
+            issues.append("joint limits differ (multiset)")
+
+    def akey(name, target):
+        return sanitize(name) if name else "@" + sanitize(target)
+
+    groups = defaultdict(list)
+    for a in probe["actuators"]:
+        tgt = a["target"][0].rsplit("/", 1)[-1] if a["target"] else ""
+        groups[akey(a["path"].rsplit("/", 1)[-1], tgt)].append(a)
+    pairs, unmatched = [], 0
+    mj_groups = defaultdict(list)
+    for w in v["actuators"]:
+        mj_groups[akey(w["name"], w["target"])].append(w)
+    # an unnamed MuJoCo actuator is paired through its target joint/tendon: the converter
+    # names it `<type>_<target>`, so retry the USD side keyed by target.
+    usd_by_target = defaultdict(list)
+    for a in probe["actuators"]:
+        usd_by_target["@" + sanitize(a["target"][0].rsplit("/", 1)[-1] if a["target"] else "")].append(a)
+    for k, ws in mj_groups.items():
+        us = groups.get(k) or usd_by_target.get(k) or []
+        if len(us) != len(ws):
+            unmatched += len(ws)
+            continue
+        order = lambda x: (x["gain"][0], x["bias"][1], x["gear"][0])
+        us = sorted(us, key=lambda u: ((u["gain"] or [1.0])[0], (u["bias"] or [0, 0])[1], (u["gear"] or [1.0])[0]))
+        pairs += list(zip(sorted(ws, key=order), us))
+    if len(probe["actuators"]) != len(v["actuators"]):
+        issues.append(f"actuators {len(probe['actuators'])} != MuJoCo {len(v['actuators'])}")
+    elif unmatched:
+        issues.append(f"{unmatched}/{len(v['actuators'])} actuators could not be paired with a USD actuator")
+    else:
+        c = Counter()
+        for w, u in pairs:
+            g, b, ge = (u["gain"] or [1.0] + [0.0] * 9), (u["bias"] or [0.0] * 10), (u["gear"] or [1.0] + [0.0] * 5)
+            if not close(g[0], w["gain"][0], 1e-3, 1e-6):
+                c["gain"] += 1
+            if not close(b[1], w["bias"][1], 1e-3, 1e-6):
+                c["bias kp"] += 1
+            if not close(b[2], w["bias"][2], 1e-3, 1e-6) and not (b[2] > 0 and w["bias"][2] < 0):
+                c["bias kv"] += 1  # a positive value is the deferred dampratio, checked below
+            if not close(ge[0], w["gear"][0], 1e-3, 1e-6):
+                c["gear"] += 1
+            # Deferred attributes: mjc:inheritRange and a positive biasPrm[2] (dampratio) are
+            # resolved by the consumer. Resolve them here and compare with MuJoCo's values.
+            if b[2] > 0 and w["bias"][2] < 0 and w["iw0"] > 0 and w["bias"][1] < 0:
+                # MuJoCo: kv = dampratio * 2 * sqrt(kp * m), m = reflected joint inertia 1/invweight0
+                # seen through the transmission (divided by gear^2)
+                expect = 2.0 * b[2] * math.sqrt(-w["bias"][1] / (w["iw0"] * w["gear"][0] ** 2))
+                c["dampratio resolves to MuJoCo kv" if close(-expect, w["bias"][2], 2e-3, 1e-6)
+                  else "dampratio does NOT resolve to MuJoCo kv"] += 1
+            if u.get("inherit") and w["ctrl"] and not (u["ctrl"] and u["ctrl"][0] is not None):
+                j = usd_j_full.get(sanitize(u["target"][0].rsplit("/", 1)[-1]) if u["target"] else "")
+                lo, up = (lim(j) or (0, 0, 0))[1:] if j else (0, 0)
+                mid, half = 0.5 * (lo + up), 0.5 * (up - lo) * u["inherit"]
+                if close(mid - half, w["ctrl"][0], 1e-3, 1e-5) and close(mid + half, w["ctrl"][1], 1e-3, 1e-5):
+                    c["inheritRange resolves to MuJoCo ctrlrange"] += 1
+                else:
+                    c["inheritRange does NOT resolve to MuJoCo ctrlrange"] += 1
+                skip_ctrl = True
+            else:
+                skip_ctrl = False
+            for key in ("ctrl", "force"):
+                if key == "ctrl" and skip_ctrl:
+                    continue
+                uv = u[key] if u[key] and u[key][0] is not None else None
+                if w[key] and not uv:
+                    c[f"{key}range not authored"] += 1
+                elif w[key] and not vec_close(uv, w[key], rtol=1e-3, atol=1e-6):
+                    c[f"{key}range value"] += 1
+                elif uv and not w[key] and any(x != 0 for x in uv):
+                    c[f"{key}range unexpected"] += 1
+        for k, n in sorted(c.items()):
+            (notes if " resolves " in k else issues).append(f"{k} x{n}/{len(v['actuators'])}")
+    return issues, notes
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("menagerie", type=Path)
@@ -169,6 +345,7 @@ def main():
     ap.add_argument("--timeout", type=float, default=600)
     ap.add_argument("--include", default="")
     ap.add_argument("--json", default="")
+    ap.add_argument("--usd-core", default="", help="site-packages dir of the stock usd-core wheel")
     args = ap.parse_args()
     args.profiles = [p for p in args.profiles.split(",") if p]
     scenes = sorted(args.menagerie.glob("**/scene.xml"))
@@ -210,6 +387,34 @@ def main():
         print(f"\nStructure comparison vs MuJoCo: {len(mism)} scenes with mismatches")
         for r, m in mism:
             print(f"  - `{r['model']}`: " + "; ".join(m))
+        if args.usd_core:
+            probed = [(r, p) for r, p in ok if p.get("probe") and "error" not in p["probe"]]
+            print(f"\nStock OpenUSD read: {len(probed)}/{len(ok)} scenes probed")
+            for r, p in ok:
+                if p.get("probe", {}).get("error"):
+                    print(f"  - probe error `{r['model']}`: {p['probe']['error']}")
+            vrule = defaultdict(list)
+            for r, p in probed:
+                for ident, sev, path, msg in p["probe"]["validators"]:
+                    vrule[ident].append((r["model"], path, msg))
+            print(f"Reference physics validators: {sum(1 for r, p in probed if not p['probe']['validators'])}"
+                  f"/{len(probed)} scenes clean")
+            if vrule:
+                print("\n| validator | findings | scenes | example |\n| --- | --- | --- | --- |")
+                for ident, items in sorted(vrule.items(), key=lambda kv: -len(kv[1])):
+                    print(f"| `{ident}` | {len(items)} | {len({i[0] for i in items})} | "
+                          f"{items[0][0]}: {items[0][2][:90].replace('|', '/')} |")
+            cv = [(r, compare_values(r["mujoco"], p["probe"])) for r, p in probed]
+            vm = [(r, m) for r, (m, _) in cv if m]
+            nt = [(r, n) for r, (_, n) in cv if n]
+            print(f"\nValue comparison vs MuJoCo (mass, inertia, limits, actuator gains): "
+                  f"{len(probed) - len(vm)}/{len(probed)} scenes match; {len(vm)} differ")
+            for r, m in vm:
+                print(f"  - `{r['model']}`: " + "; ".join(m))
+            if nt:
+                print(f"\nNoted, not counted as mismatches ({len(nt)} scenes):")
+                for r, n in nt:
+                    print(f"  - `{r['model']}`: " + "; ".join(n))
         print()
 
 

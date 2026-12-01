@@ -9,11 +9,14 @@ Reproduce (`urdf-to-usd` needs `-DLIGHTUSD_BUILD_EXAMPLES=ON`):
 
 ```sh
 python3 -I tests/mujoco-menagerie-physics.py <menagerie> <urdf-to-usd> <lusdchecker> \
-    --mujoco-path <dir with the mujoco wheel> --jobs 6 [--json out.json]
+    --mujoco-path <dir with the mujoco wheel> --usd-core <usd-core 26.11 site-packages> \
+    --jobs 6 [--json out.json]
 ```
 
 Per scene and per profile (`newton`, `openusd`) it converts MJCF → USDA, runs
-`lusdchecker --groups physics`, and compares structure counts with MuJoCo.
+`lusdchecker --groups physics`, compares structure counts with MuJoCo and, with `--usd-core`
+(the stock OpenUSD wheel, driven by `tests/menagerie-usd-probe.py`), runs the reference
+`usdPhysicsValidators:*` and compares values read through stock `UsdPhysics`.
 
 ## Result
 
@@ -22,6 +25,8 @@ Per scene and per profile (`newton`, `openusd`) it converts MJCF → USDA, runs
 | converted | 62 / 62 | 62 / 62 |
 | physics-clean (`lusdchecker --groups physics`) | 62 / 62 | 62 / 62 |
 | structure mismatches vs MuJoCo | 0 | 0 |
+| reference OpenUSD physics validators (usd-core 26.11) | 62 / 62 clean | 62 / 62 clean |
+| value mismatches vs MuJoCo (mass, inertia, limits, actuators) | 0 | 0 |
 | converter warnings | 0 | 0 |
 
 Totals over the 62 scenes (identical for both profiles): 1149 rigid bodies, 1656 colliders,
@@ -36,6 +41,30 @@ MuJoCo reports 31 free joints, no weld constraints.
 | `PhysicsCollisionAPI` prims | geoms with `contype` or `conaffinity` ≠ 0 |
 | actuator prims | actuators |
 | joint prims | non-free joints + jointless bodies (fixed joint to the parent) + `connect` equality constraints (spherical joint) |
+
+### Values (all 62 scenes, both profiles)
+
+Read through stock OpenUSD and compared with the compiled MuJoCo model (tolerance 1e-3 relative;
+1130 positive-mass bodies, 943 limited hinge/slide joints, 1436 actuators):
+
+- body `physics:mass` and `physics:diagonalInertia` (assignment by tolerance; mirrored bodies share
+  masses to five digits, so sorting is not a stable pairing);
+- joint `physics:lowerLimit/upperLimit` (degrees in USD for revolute, converted to radians);
+- actuator `mjc:gainPrm[0]`, `biasPrm[1..2]`, `gear[0]`, `ctrlRange`, `forceRange`, matched by
+  actuator name, or through the target joint/tendon when MuJoCo's actuator is unnamed.
+
+Two actuator attributes are intentionally **deferred to the consumer** and are authored as the MJCF
+value, not the compiled one. The check resolves them with MuJoCo's rule and compares:
+
+| authored | MuJoCo resolves it as | scenes / actuators | result |
+| --- | --- | --- | --- |
+| `mjc:inheritRange` (no `ctrlRange`) | `ctrlrange = mid ± inheritrange · halfwidth` of the target joint range | 18 / 192 | all equal MuJoCo's `ctrlrange` |
+| positive `mjc:biasPrm[2]` (`dampratio`) | `kv = dampratio · 2 · sqrt(kp · m)`, `m = 1 / (dof_invweight0 · gear²)` | 7 / 57 | all equal MuJoCo's `kv` |
+
+A consumer that does not run MuJoCo's compiler (for example one that reads only `ctrlRange` or
+`biasPrm[2]` as a plain number) sees no control range or a wrong damping for these 18 and 7 scenes.
+That is a property of the schema contract, not a conversion error; it is listed because it is the
+only place where the USD does not carry MuJoCo's compiled value.
 
 ## Findings
 
@@ -57,6 +86,8 @@ Fixtures: `tests/usda/validation/valid/physics-mjc-tendon-sidesites.usda`,
 
 ## Not covered
 
-- Values are not compared (masses, inertias, limits, gains, friction): only counts and validator rules.
-- The reference OpenUSD physics validators were not run on these outputs.
+- Friction, contact parameters (`solref`/`solimp`), tendon geometry and center-of-mass are not compared.
+- Ball/free-joint limits and weld/connect constraint parameters are not compared.
 - Counts come from the USDA text; `QueryPhysics` snapshots were not compared.
+- Dampratio is verified for joint transmissions only (tendon-driven actuators with `dampratio` are not
+  resolved by the check).
