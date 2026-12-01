@@ -78,10 +78,11 @@ export class FileAssetResolver {
 }
 
 export class HttpAssetResolver {
-  constructor(baseUrl, budget, onStatus = () => {}, onProgress = () => {}, { githubRawDependencies = false, preferRawGithub = false, signal = null } = {}) {
+  constructor(baseUrl, budget, onStatus = () => {}, onProgress = () => {}, { githubRawDependencies = false, preferRawGithub = false, signal = null, sharedAssets = null } = {}) {
     this.githubRawDependencies = githubRawDependencies;
     this.preferRawGithub = preferRawGithub;
     this.githubRootRequested = false;
+    this.sharedAssets = sharedAssets;
     this.signal = signal;
     this.baseUrl = baseUrl;
     this.budget = budget;
@@ -115,6 +116,12 @@ export class HttpAssetResolver {
     if (this.signal?.aborted) throw new DOMException('Load cancelled', 'AbortError');
     for (const key of aliases(assetPath)) if (this.cache.has(key)) return [assetPath, this.cache.get(key), this.urlCache.get(key)];
     const url = this.rewrite(assetPath, parentAssetPath);
+    const cached = this.sharedAssets?.get(url);
+    if (cached) {
+      this.budget.claim(url, cached.byteLength);
+      this.setAsset(assetPath, cached, url);
+      return [assetPath, cached, url];
+    }
     const github = githubContentsRequest(url);
     const rawDependency = (this.preferRawGithub || (this.githubRawDependencies && this.githubRootRequested))
       && url.startsWith('https://raw.githubusercontent.com/');
@@ -148,6 +155,7 @@ export class HttpAssetResolver {
       if (!declared) this.budget.claim(url, bytes.byteLength);
       else if (bytes.byteLength > declared) this.budget.claim(`${url}#actual`, bytes.byteLength - declared);
       this.setAsset(assetPath, bytes, url);
+      this.sharedAssets?.set(url, bytes);
       this.onProgress({ assetPath, loaded: bytes.byteLength, total: bytes.byteLength, url, done: true });
       return [assetPath, bytes, url];
     }
@@ -176,6 +184,7 @@ export class HttpAssetResolver {
     const bytes = new Uint8Array(size);
     let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
     this.setAsset(assetPath, bytes, url);
+    this.sharedAssets?.set(url, bytes);
     this.onProgress({ assetPath, loaded: size, total: size, url, done: true });
     return [assetPath, bytes, url];
   }

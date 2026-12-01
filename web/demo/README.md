@@ -380,7 +380,7 @@ version, and the runner platform. Missing LightUSD products force a rebuild.
 The build still runs Vite for every deployment. GitHub may evict caches or
 restrict access by ref, so a cache is an optimization rather than a dependency.
 
-### WebGPU USD Viewer
+### WebGPU USD Viewer (experimental)
 
 Run `npm ci` and `npm run dev` in `web/demo`, then open
 `webgpu-viewer.html` on localhost. The viewer starts with the USD-WG

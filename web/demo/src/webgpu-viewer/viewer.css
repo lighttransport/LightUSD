@@ -29,3 +29,25 @@ button:disabled { opacity: .5; cursor: default; }
   .stage { height: 65dvh; }
   aside { height: auto; border-left: 0; }
 }
+
+.status-message { display: flex; align-items: center; gap: .5rem; }
+.status-spinner {
+  display: none;
+  width: .85em;
+  height: .85em;
+  flex: none;
+  box-sizing: border-box;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+}
+.status-message[data-preparing] .status-spinner {
+  display: inline-block;
+  animation: status-spin .8s linear infinite;
+}
+@keyframes status-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .status-message[data-preparing] .status-spinner { animation: none; }
+}
+
+.stage-actions { display: flex; gap: .5rem; flex: none; }

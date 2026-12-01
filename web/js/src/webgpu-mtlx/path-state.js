@@ -47,8 +47,7 @@ const depthLimit = /* wgsl */`
     // separately so reference runs can detect pathological materials.
     if(p.state.y>=64u){atomicAdd(&pathCounters[3],1u);finishPath(index,&p);break;}
 `;
-const medium = /* wgsl */`
-    let mediumDepth=u32(p.previous.w);
+const heterogeneousMedium = /* wgsl */`
     var homogeneous=true;
     if(mediumDepth>0u && mediumMajorant(mediumId(&p,mediumDepth)-1u)>0.0) {
       homogeneous=false;
@@ -90,7 +89,11 @@ const medium = /* wgsl */`
         continue;
       }
     }
-    if(mediumDepth>0u && homogeneous) {
+`;
+const medium = includeHeterogeneous => /* wgsl */`
+    let mediumDepth=u32(p.previous.w);
+    ${includeHeterogeneous ? heterogeneousMedium : ''}
+    if(mediumDepth>0u${includeHeterogeneous ? ' && homogeneous' : ''}) {
       let mediumContext=ShadingContext(p.origin.xyz,-p.direction.xyz,vec3f(1,0,0),vec3f(0,1,0),vec2f(0),cfg.animation.x,cfg.animation.y,vec2f(0),vec2f(0),vec3f(1,0,0),vec3f(0,1,0),-p.direction.xyz,vec4f(0,0,0,1),vec4f(0),vec4f(0),vec4f(0),vec4f(0),vec4f(0),vec4f(0),vec4f(0),vec4f(0));
       let medium=mediumAt(mediumId(&p,mediumDepth)-1u,mediumContext,p.previous.x,cfg.dimensions.w==2u);
       let sigmaT=medium.absorption+medium.scattering;
@@ -132,7 +135,7 @@ const medium = /* wgsl */`
       p.beta=vec4f(p.beta.xyz*tr/max(1e-30,dot(tr,vec3f(1.0/3.0))),p.beta.w);
     }
 `;
-const surface = /* wgsl */`
+const surface = (hasDirectional, hasEmitters) => /* wgsl */`
     if(h.id==0xffffffffu) {
       var mis=1.0; if(p.state.y>0u && p.direction.w>0.0) { mis=powerHeuristic(p.direction.w,1.0/(4.0*PI)); }
       var sky=environment(p.direction.xyz); if(cfg.dimensions.w==2u) { sky=vec3f(rgbSpectrum(sky,p.previous.x,true)); }
@@ -147,7 +150,56 @@ const surface = /* wgsl */`
     ctx.normal=gn;
     let uvFrame=mxSurfaceFrame(gn,tri.b.p.xyz-tri.a.p.xyz,tri.c.p.xyz-tri.a.p.xyz,tri.b.uv.xy-tri.a.uv.xy,tri.c.uv.xy-tri.a.uv.xy);
     ctx.tangent=uvFrame[0];ctx.bitangent=uvFrame[1];
-    var surface=getSurface(materialID,ctx);
+    ${hasEmitters ? /* wgsl */`
+    // Prepare the triangle proposal before shading so both surface contexts
+    // can use the same MaterialX dispatch in a single loop.
+    var emitterId=0xffffffffu;
+    var emitterDirection=vec3f(0);
+    var emitterDistance=0.0;
+    var emitterPDF=0.0;
+    var lightCtx=ctx;
+    let totalArea=triangles[arrayLength(&triangles)-1u].b.p.w;
+    if(totalArea>0.0) {
+      let threshold=random(&rng)*totalArea;var lo=0u;var hi=arrayLength(&triangles)-1u;
+      loop{if(lo>=hi){break;}let mid=(lo+hi)/2u;if(triangles[mid].b.p.w<=threshold){lo=mid+1u;}else{hi=mid;}}
+      let emitter=triangles[lo];let r=sqrt(random(&rng));let b1=r*(1.0-random(&rng));let b2=r-b1;
+      let point=emitter.a.p.xyz*(1.0-r)+emitter.b.p.xyz*b1+emitter.c.p.xyz*b2;
+      let delta=point-ctx.position;let distance=length(delta);
+      if(distance>max(1e-5,length(ctx.position)*2e-6) && lo!=h.id) {
+        let direction=delta/distance;
+        let pdf=triangleLightPDF(emitter,distance,direction);
+        if(pdf>0.0) {
+          emitterId=lo;
+          emitterDirection=direction;
+          emitterDistance=distance;
+          emitterPDF=pdf;
+          lightCtx=context(Hit(distance,b1,b2,lo),ctx.position,direction,p.previous.y);
+        }
+      }
+    }
+    var surface:Material;
+    var emitterRadiance=vec3f(0);
+    let evaluations=select(1u,2u,emitterId!=0xffffffffu);
+    for(var evaluationIndex=0u;evaluationIndex<evaluations;evaluationIndex++) {
+      var evaluationContext=ctx;
+      var evaluationMaterial=materialID;
+      if(evaluationIndex==1u){
+        evaluationContext=lightCtx;
+        evaluationMaterial=u32(triangles[emitterId].a.uv.z);
+      }
+      let evaluated=getSurface(evaluationMaterial,evaluationContext);
+      if(evaluationIndex==0u){ surface=evaluated; }
+      else {
+        let emitter=triangles[emitterId];
+        var emission=primaryLobe(evaluated);
+        if(cfg.dimensions.w==2u){emission=spectralMaterial(emission,evaluationMaterial,p.previous.x);}
+        let emitterNormal=normalize(cross(emitter.b.p.xyz-emitter.a.p.xyz,emitter.c.p.xyz-emitter.a.p.xyz));
+        emitterRadiance=emission.emission*emission.emissionWeight*emissionFactor(evaluated,-emitterDirection)
+          *emissionSidedness(evaluationMaterial,emitterNormal,emitterDirection);
+      }
+    }
+    ` : 'var surface=getSurface(materialID,ctx);'}
+
     if(cfg.dimensions.w==2u) { surface=spectralSurface(surface,materialID,p.previous.x); }
     // MaterialX normal/normalmap outputs are evaluated after geometric
     // orientation and before transport. Keep the geometric normal for ray
@@ -165,9 +217,10 @@ const surface = /* wgsl */`
       // Dividing beta by opacity here would over-brighten accepted surfaces.
     }
     let m=primaryLobe(surface);
-    if(!validClosure(surface.bsdf)){atomicAdd(&pathCounters[2],1u);p.state.w=1u;break;}
+    let closureError=closureValidation(surface.bsdf);
+    if(closureError!=0u){atomicAdd(&pathCounters[4],1u);atomicOr(&pathCounters[6],1u<<closureError);p.state.w=1u;break;}
     if(m.ior<=0.0 || m.roughness<0.0 || m.weight<0.0 || any(m.alpha<vec2f(0)) || any(m.complexIOR<vec3f(0)) || any(m.extinction<vec3f(0)) || m.metal<0.0 || m.metal>1.0 || m.transmission<0.0 || m.transmission>1.0 || any(m.base<vec3f(0)) || any(m.transmissionColor<vec3f(0))) {
-      atomicAdd(&pathCounters[2],1u); p.state.w=1u; break;
+      atomicAdd(&pathCounters[5],1u); p.state.w=1u; break;
     }
     let depth=u32(p.previous.w); var etaI=mediumIor(&p,depth); var etaT=m.ior;
     if(!entering) {
@@ -180,45 +233,48 @@ const surface = /* wgsl */`
     p.radiance+=vec4f(p.beta.xyz*m.emission*m.emissionWeight*emissionFactor(surface,-p.direction.xyz)*emitterMIS*emissionSidedness(materialID,outward,p.direction.xyz),0);
     let eps=max(1e-5,length(ctx.position)*2e-6);
     let wavelength=select(0.0,p.previous.x,cfg.dimensions.w==2u);
-    for(var directionalIndex=0u;directionalIndex<directionalCount();directionalIndex++){
-      let light=directionalDirectionAt(directionalIndex); let lightLocal=transpose(frame)*light;
-      let direct=closureEval(surface.bsdf,wo,lightLocal,eta,wavelength);
-      let lightOrigin=ctx.position+gn*select(-eps,eps,lightLocal.z>0.0);
-      var lightColor=directionalRadianceAt(directionalIndex); if(cfg.dimensions.w==2u) { lightColor=vec3f(rgbSpectrum(lightColor,p.previous.x,true)); }
-      if(intersect(lightOrigin,light).id==0xffffffffu) { p.radiance+=vec4f(p.beta.xyz*direct.xyz*abs(lightLocal.z)*lightColor,0); }
-    }
-    // Uniform environment sampling plus power-heuristic BSDF sampling.
-    let z=1.0-2.0*random(&rng); let phi=2.0*PI*random(&rng); let rr=sqrt(max(0.0,1.0-z*z));
-    let envDirection=vec3f(rr*cos(phi),z,rr*sin(phi)); let envLocal=transpose(frame)*envDirection;
-    let f=closureEval(surface.bsdf,wo,envLocal,eta,wavelength); let envPDF=1.0/(4.0*PI);
-    let envOrigin=ctx.position+gn*select(-eps,eps,envLocal.z>0.0);
-    if(f.w>0.0 && intersect(envOrigin,envDirection).id==0xffffffffu) {
-      var sky=environment(envDirection); if(cfg.dimensions.w==2u) { sky=vec3f(rgbSpectrum(sky,p.previous.x,true)); }
-      p.radiance+=vec4f(p.beta.xyz*f.xyz*abs(envLocal.z)*sky*(powerHeuristic(envPDF,f.w)/envPDF),0);
-    }
-    // Area-weighted triangle sampling includes all geometry, so graph-driven
-    // emission cannot be accidentally omitted from the light distribution.
-    let totalArea=triangles[arrayLength(&triangles)-1u].b.p.w;
-    if(totalArea>0.0) {
-      let threshold=random(&rng)*totalArea;var lo=0u;var hi=arrayLength(&triangles)-1u;
-      loop{if(lo>=hi){break;}let mid=(lo+hi)/2u;if(triangles[mid].b.p.w<=threshold){lo=mid+1u;}else{hi=mid;}}
-      let emitter=triangles[lo];let r=sqrt(random(&rng));let b1=r*(1.0-random(&rng));let b2=r-b1;
-      let point=emitter.a.p.xyz*(1.0-r)+emitter.b.p.xyz*b1+emitter.c.p.xyz*b2;
-      let delta=point-ctx.position;let distance=length(delta);
-      if(distance>eps && lo!=h.id) {
-        let direction=delta/distance;let local=transpose(frame)*direction;
-        let pdf=triangleLightPDF(emitter,distance,direction);
-        let ev=closureEval(surface.bsdf,wo,local,eta,wavelength);
-        let lightCtx=context(Hit(distance,b1,b2,lo),ctx.position,direction,p.previous.y);
-        let emissionSurface=getSurface(u32(emitter.a.uv.z),lightCtx);
-        var emission=primaryLobe(emissionSurface);
-        if(cfg.dimensions.w==2u){emission=spectralMaterial(emission,u32(emitter.a.uv.z),p.previous.x);}
-        let emitterNormal=normalize(cross(emitter.b.p.xyz-emitter.a.p.xyz,emitter.c.p.xyz-emitter.a.p.xyz));
-        emission.emission*=emissionFactor(emissionSurface,-direction)*emissionSidedness(u32(emitter.a.uv.z),emitterNormal,direction);
-        if(pdf>0.0 && ev.w>0.0 && any(emission.emission*emission.emissionWeight>vec3f(0))) {
-          let shadow=intersect(ctx.position+gn*select(-eps,eps,local.z>0.0),direction);
-          if(shadow.id==lo||shadow.t>=distance-eps*2.0){p.radiance+=vec4f(p.beta.xyz*ev.xyz*abs(local.z)*emission.emission*emission.emissionWeight*(powerHeuristic(pdf,ev.w)/pdf),0);}
-        }
+    // Use one BSDF evaluation and one visibility traversal in the shader
+    // for directional, environment and triangle light samples.
+    let directionalSamples=${hasDirectional ? 'directionalCount()' : '0u'};
+    for(var lightIndex=0u;lightIndex<directionalSamples+1u${hasEmitters ? '+1u' : ''};lightIndex++) {
+      var direction=vec3f(0);
+      var radiance=vec3f(0);
+      var lightPDF=0.0;
+      var lightDistance=1e30;
+      var sampledEmitter=0xffffffffu;
+      let directional=lightIndex<directionalSamples;
+      if(directional) {
+        direction=directionalDirectionAt(lightIndex);
+        radiance=directionalRadianceAt(lightIndex);
+        if(cfg.dimensions.w==2u){radiance=vec3f(rgbSpectrum(radiance,p.previous.x,true));}
+      } else if(lightIndex==directionalSamples) {
+        let z=1.0-2.0*random(&rng);let phi=2.0*PI*random(&rng);let rr=sqrt(max(0.0,1.0-z*z));
+        direction=vec3f(rr*cos(phi),z,rr*sin(phi));
+        radiance=environment(direction);
+        if(cfg.dimensions.w==2u){radiance=vec3f(rgbSpectrum(radiance,p.previous.x,true));}
+        lightPDF=1.0/(4.0*PI);
+      }
+      ${hasEmitters ? /* wgsl */`
+      else {
+        if(emitterId==0xffffffffu){continue;}
+        direction=emitterDirection;
+        radiance=emitterRadiance;
+        lightPDF=emitterPDF;
+        lightDistance=emitterDistance;
+        sampledEmitter=emitterId;
+      }
+      ` : ''}
+      if(!any(radiance>vec3f(0))){continue;}
+      let local=transpose(frame)*direction;
+      let evaluation=closureEval(surface.bsdf,wo,local,eta,wavelength);
+      if(!directional && evaluation.w<=0.0){continue;}
+      let shadow=intersect(ctx.position+gn*select(-eps,eps,local.z>0.0),direction);
+      var visible=shadow.id==0xffffffffu;
+      if(sampledEmitter!=0xffffffffu){visible=visible||shadow.id==sampledEmitter||shadow.t>=lightDistance-eps*2.0;}
+      if(visible){
+        var mis=1.0;
+        if(!directional){mis=powerHeuristic(lightPDF,evaluation.w)/lightPDF;}
+        p.radiance+=vec4f(p.beta.xyz*evaluation.xyz*abs(local.z)*radiance*mis,0);
       }
     }
     let sample=closureSample(surface.bsdf,wo,eta,&rng,wavelength);
@@ -256,21 +312,21 @@ const save = /* wgsl */`
   if(p.state.w==0u) { atomicAdd(&pathCounters[0],1u); }
 `;
 
-export const pathStateWGSL = common.replace('__HIT_FIELDS__', '') + entry('tracePhysical')
+export const pathStateWGSL = (includeHeterogeneous, hasDirectional, hasEmitters) => common.replace('__HIT_FIELDS__', '') + entry('tracePhysical')
   + initialize.replace('__HIT_INIT__', '') + /* wgsl */`
   if(p.state.w!=0u) { paths[index]=p; return; }
   var rng=p.state.x;
   for(var step=0u;step<4u;step++) {
     ${depthLimit}
     let h=intersect(p.origin.xyz,p.direction.xyz);
-    ${medium}${surface}
+    ${medium(includeHeterogeneous)}${surface(hasDirectional, hasEmitters)}
   }
   ${save}
 }`;
 
 // surfaceReady=1 means the ray is still at its surface hit after medium evaluation.
 // A medium scattering/null event instead resumes at the next intersection.
-export const splitPathStateWGSL = common.replace('__HIT_FIELDS__', ', hit: Hit, surfaceReady: u32')
+export const splitPathStateWGSL = (includeHeterogeneous, hasDirectional, hasEmitters) => common.replace('__HIT_FIELDS__', ', hit: Hit, surfaceReady: u32')
   + entry('traceIntersect') + initialize.replace('__HIT_INIT__', ', Hit(0,0,0,0u), 0u') + /* wgsl */`
   if(p.state.w==0u) {
     p.hit=intersect(p.origin.xyz,p.direction.xyz);
@@ -283,7 +339,7 @@ ${entry('traceMedium')}${load}
   let h=p.hit;
   var rng=p.state.x;
   for(var step=0u;step<1u;step++) {
-    ${depthLimit}${medium}
+    ${depthLimit}${medium(includeHeterogeneous)}
     p.surfaceReady=1u;
   }
   p.state.x=rng;
@@ -295,7 +351,7 @@ ${entry('tracePhysical')}${load}
   var rng=p.state.x;
   if(p.surfaceReady==1u) {
     for(var step=0u;step<1u;step++) {
-      ${surface}
+      ${surface(hasDirectional, hasEmitters)}
     }
   }
   ${save}

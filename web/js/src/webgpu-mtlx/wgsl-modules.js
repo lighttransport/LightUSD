@@ -61,16 +61,25 @@ function functionsIn(source) {
   const searchable = visible.join('');
   for (let match; (match = pattern.exec(searchable));) {
     const name = match[1];
-    let start = source.lastIndexOf('\n', match.index - 1) + 1;
+    const previousFunctionEnd = functions.at(-1)?.end ?? 0;
+    const lineStart = source.lastIndexOf('\n', match.index - 1) + 1;
+    let start = Math.max(lineStart, previousFunctionEnd);
+    // Generated declarations may share a line. Include attributes, but
+    // preserve any preceding declaration on that same line.
+    const prefix = searchable.slice(start, match.index);
+    const attributes = /(?:@[A-Za-z_]\w*(?:\([^;{}\n]*?\))?\s*)+$/.exec(prefix);
+    start = attributes ? start + attributes.index : match.index;
     // Include WGSL attributes that may be placed on preceding lines.
-    while (start > 0) {
-      const previousEnd = start - 1;
+    if (!searchable.slice(lineStart, start).trim()) start = lineStart;
+    while (start > previousFunctionEnd && source[start - 1] === '\n') {
+      const previousEnd = source.lastIndexOf('\n', start - 1);
+      if (previousEnd < previousFunctionEnd) break;
       const previousStart = source.lastIndexOf('\n', previousEnd - 1) + 1;
       const previous = source.slice(previousStart, previousEnd).trim();
       // Only function attributes belong to the function. Resource declarations
       // also start with @group/@binding, so requiring an attribute-only line
       // prevents a function range from swallowing preceding module globals.
-      if (!/^@[A-Za-z_]\w*(?:\([^\n]*\))?$/.test(previous)) break;
+      if (!/^(?:@[A-Za-z_]\w*(?:\([^;{}\n]*?\))?\s*)+$/.test(previous)) break;
       start = previousStart;
     }
     let open = skipTrivia(source, pattern.lastIndex);

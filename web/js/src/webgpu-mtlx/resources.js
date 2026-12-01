@@ -238,10 +238,15 @@ export async function decodeImage(bytes, { filename = '', colorspace, maxPixels 
       const width = Math.max(1, Math.floor(dimensions.width / scale)), height = Math.max(1, Math.floor(dimensions.height / scale));
       const data = new Float32Array(width * height * 4), source = image.data;
       for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-        const sx = Math.min(dimensions.width - 1, Math.floor((x + .5) * dimensions.width / width));
-        const sy = Math.min(dimensions.height - 1, Math.floor((y + .5) * dimensions.height / height));
-        const si = (sy * dimensions.width + sx) * 4, di = (y * width + x) * 4;
-        for (let c = 0; c < 4; c++) data[di + c] = DataUtils.fromHalfFloat(source[si + c]);
+        // Sample four points across the output footprint before building
+        // mipmaps. A single source texel aliases fine lines in large EXRs.
+        const di = (y * width + x) * 4;
+        for (const dy of [.25, .75]) for (const dx of [.25, .75]) {
+          const sx = Math.floor((x + dx) * dimensions.width / width);
+          const sy = Math.floor((y + dy) * dimensions.height / height);
+          const si = (sy * dimensions.width + sx) * 4;
+          for (let c = 0; c < 4; c++) data[di + c] += .25 * DataUtils.fromHalfFloat(source[si + c]);
+        }
       }
       return { width, height, data, colorspace: normalizeColorSpace(colorspace || header.colorSpace || 'lin_rec709'), exrColorSpace: header.colorSpace, resizedFrom: dimensions };
     }

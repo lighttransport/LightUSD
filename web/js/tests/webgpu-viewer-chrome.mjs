@@ -11,7 +11,7 @@ import {PNG} from 'pngjs';
 const demo = fileURLToPath(new URL('../../demo/', import.meta.url));
 const args = process.argv.slice(2);
 const hardware = args.includes('--hardware');
-const modes = process.env.LIGHTUSD_WEBGPU_MODE ? [process.env.LIGHTUSD_WEBGPU_MODE] : ['raster', 'mutracer', 'lightrt'];
+const modes = (process.env.LIGHTUSD_WEBGPU_MODE || 'raster,mutracer,lightrt').split(',');
 const samples = Math.max(1, Math.min(256, Number.parseInt(process.env.LIGHTUSD_WEBGPU_SAMPLES || '4', 10) || 4));
 const timeout = Math.max(1000, Number.parseInt(process.env.LIGHTUSD_WEBGPU_TIMEOUT || '150000', 10) || 150000);
 const output = process.env.LIGHTUSD_WEBGPU_OUTPUT || path.resolve('.local/webgpu-viewer-chrome');
@@ -59,6 +59,7 @@ try {
   await page.setViewport({width: 900, height: 680});
   const viewerURL = new URL(url);
   viewerURL.searchParams.set('samples', String(samples));
+  if (modes.length === 1) viewerURL.searchParams.set('backend', modes[0]);
   if (process.env.LIGHTUSD_WEBGPU_LOOK) viewerURL.searchParams.set('look', process.env.LIGHTUSD_WEBGPU_LOOK);
   await page.goto(viewerURL.href);
   async function waitForFrame(mode, revision) {
@@ -84,7 +85,7 @@ try {
     return bytes;
   }
   for (const mode of modes) {
-    if (mode !== 'raster') await page.select('#backend', mode);
+    if (await page.$eval('#backend', element => element.value) !== mode) await page.select('#backend', mode);
     await waitForFrame(mode);
     const result = await page.evaluate(() => ({
       ...window.__webgpuViewer,

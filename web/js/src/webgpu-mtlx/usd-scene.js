@@ -9,7 +9,7 @@ import { appendRectLights } from './usd-lights.js';
 import { USDTextureSources } from './usd-texture-sources.js';
 import { loadUSDMaterialXLibrary, materialXFromUSD } from './usd-graph.js';
 import { compileGraph } from './graph.js';
-import { fetchResource, decodeImage, inspectEXRHeader, atlasUDIMImages } from './resources.js';
+import { fetchResource, decodeImage, atlasUDIMImages } from './resources.js';
 import { parseIES, iesTiltReference } from './ies.js';
 export const SHADERBALL_COMMIT = '3b75c2dad6a494897557dcca0098257bcf42a8c6';
 function materialNodes(document) {
@@ -141,7 +141,8 @@ export async function loadShaderBallGeometry(onStatus = () => {}, { authoredLigh
 
 export async function loadUSDRenderScene({
   native, bytes, filename, resolver, onStatus = () => {}, variantOverrides = {},
-  authoredLights = true, authoredMaterials = true, diagnostic = false, library, geometryFallback,
+  authoredLights = true, authoredMaterials = true, diagnostic = false, library, geometryFallbacks = [],
+  imageCache, texturePixelLimit = () => 256 * 1024,
 }) {
   const sourceURL = new URL(filename, globalThis.location.href);
   const packaged = /\.usdz$/i.test(sourceURL.pathname);
@@ -158,8 +159,20 @@ export async function loadUSDRenderScene({
     if (options?.maxBytes && data.byteLength > options.maxBytes) throw new Error('USD texture exceeds the byte budget');
     return data;
   };
+  const loadImage = async (url, colorspace, maxPixels) => {
+    resolver.signal?.throwIfAborted();
+    const cacheKey = JSON.stringify([url, colorspace, maxPixels]);
+    const cached = imageCache?.get(cacheKey);
+    if (cached) return cached;
+    const bytes = await loadAsset(url);
+    const image = await decodeImage(bytes, { filename: url, colorspace, maxPixels, allowDownsample: true });
+    resolver.signal?.throwIfAborted();
+    imageCache?.set(cacheKey, image);
+    return image;
+  };
   const document=new native.LayerDocument();
-  let layer, fallbackLayer;
+  let layer;
+  const fallbackLayers = new Map(), fallbackMeshes = new Map();
   try {
     const loaded=document.load(flattened.rootBytes);
     if(!loaded.success)throw Error(loaded.error||document.error());
@@ -168,9 +181,35 @@ export async function loadUSDRenderScene({
       : !resolver.baseUrl ? new URL(filename, 'https://local.invalid/').href : sourceURL.href;
     textures.register(shadingGraph, textureBase);
     layer=await createCoreRenderInspector(native,flattened.rootBytes,filename,{loadTextures:false});
-    if (geometryFallback) {
-      const url = new URL(geometryFallback.url, sourceURL).href;
-      fallbackLayer = await createCoreRenderInspector(native, await loadAsset(url), url, {loadTextures: false});
+    for (const fallback of geometryFallbacks) {
+      const url = new URL(fallback.url, sourceURL).href;
+      let fallbackLayer = fallbackLayers.get(url);
+      if (!fallbackLayer) {
+        let rootBytes = await loadAsset(url);
+        if (fallback.variantOverrides) {
+          ({rootBytes} = await flattenOverHttp({
+            renderer: {native}, rootBytes, filename: url, resolver, onStatus,
+            packageAssets: false, variantOverrides: fallback.variantOverrides,
+          }));
+        }
+        fallbackLayer = await createCoreRenderInspector(native, rootBytes, url, {loadTextures: false});
+        fallbackLayers.set(url, fallbackLayer);
+      }
+      function find(node) {
+        if (node.absPath === (fallback.sourcePath || fallback.path) && node.nodeType?.toLowerCase() === 'mesh') {
+          return node;
+        }
+        for (const child of node.children || []) {
+          const match = find(child);
+          if (match) return match;
+        }
+      }
+      for (let i = 0; i < fallbackLayer.numRootNodes(); i++) {
+        const node = find(fallbackLayer.getRootNode(i));
+        if (!node) continue;
+        fallbackMeshes.set(fallback.path, {node, layer: fallbackLayer, materialPath: fallback.materialPath});
+        break;
+      }
     }
     const primvarSnapshots = {};
     const collectPrimvars = node => {
@@ -209,11 +248,12 @@ export async function loadUSDRenderScene({
           if (!neededAssetKeys.has(key)) continue;
         }
         try {
-          const decode = async (bytes, filename) => {
-            let resizedFrom;
-            if (/\.exr(?:$|[?#])/i.test(filename)) resizedFrom = inspectEXRHeader(bytes, Number.MAX_SAFE_INTEGER).dimensions;
-            const image = await decodeImage(bytes, { filename, colorspace: request.colorspace, maxPixels: 256 * 1024, allowDownsample: true });
-            if (resizedFrom && (resizedFrom.width !== image.width || resizedFrom.height !== image.height)) textureDiagnostics.push({ key, url: filename, diagnostic: 'bounded downsample applied', resizedFrom, size: { width: image.width, height: image.height } });
+          const decode = async filename => {
+            const image = await loadImage(filename, request.colorspace, texturePixelLimit(filename));
+            if (image.resizedFrom) textureDiagnostics.push({
+              key, url: filename, diagnostic: 'bounded downsample applied',
+              resizedFrom: image.resizedFrom, size: { width: image.width, height: image.height },
+            });
             return image;
           };
           let image;
@@ -224,7 +264,7 @@ export async function loadUSDRenderScene({
               const tileName = request.authored.replace(/<UDIM>/ig, String(id)).replace(/<UVTILE>/ig, `u${u + 1}_v${v + 1}`).replace(/%04d/ig, String(id).padStart(4, '0')).replace(/%\(UDIM\)d/ig, String(id));
               const tileURL = new URL(tileName, source).href;
               try {
-                const tileImage = await decode(await loadAsset(tileURL), tileURL);
+                const tileImage = await decode(tileURL);
                 decodedBytes += tileImage.data.byteLength;
                 if (decodedBytes > 48 * 1024 * 1024) throw new Error('UDIM images exceed decoded byte budget');
                 tiles.push({ id, image: tileImage });
@@ -234,7 +274,7 @@ export async function loadUSDRenderScene({
             if (!tiles.length) throw new Error(`No UDIM tiles found for ${request.authored}`);
             image = atlasUDIMImages(tiles);
           } else {
-            image = await decode(await loadAsset(request.url), request.url);
+            image = await decode(request.url);
           }
           authoredImages[key] = image;
           imageDescriptors[key] = { offset: 0, width: image.width, height: image.height, levels: 1, colorspace: request.colorspace, ...(image.udim ? { udim: image.udim } : {}) };
@@ -268,8 +308,7 @@ export async function loadUSDRenderScene({
     for (const light of authored.lights.filter(light => light.type === 'dome' && light.textureFile)) {
       const key = textures.resolveAsset(light.textureFile, { propertyPath: `${light.absPath || '/dome'}.textureFile`, colorspace: 'lin_rec709' });
       const request = textures.requests.get(key);
-      const bytes = await loadAsset(request.url);
-      light.textureImage = await decodeImage(bytes, { filename: request.url, colorspace: request.colorspace, maxPixels: 256 * 1024, allowDownsample: true });
+      light.textureImage = await loadImage(request.url, request.colorspace, 256 * 1024);
     }
     const customGeompropNames = [...new Set(Object.values(authoredDocuments).flatMap(document => document.geompropNames || (document.geompropName ? [document.geompropName] : [])))];
     const geompropSets = Object.fromEntries(customGeompropNames.map(name => [name, []]));
@@ -285,8 +324,8 @@ export async function loadUSDRenderScene({
     };
     let camera;
     const geoBounds = new Box3(), vertex = new Vector3();
-    const fallbackMaterialId = geometryFallback && authored.materialPaths[geometryFallback.materialPath];
-    let usedFallback = false;
+    const usedFallbacks = [];
+    const loadedMeshPaths = new Set();
     function visit(node) {
       const matrix = new Matrix4().fromArray(node.globalMatrix || new Matrix4().elements);
       if (!camera && node.nodeType?.toLowerCase() === 'camera') {
@@ -297,11 +336,15 @@ export async function loadUSDRenderScene({
         const index = node.contentId;
         let mesh = Number.isInteger(index) && index >= 0 && index < layer.numMeshes()
           ? getCoreInspectorMesh(layer, index) : null;
-        if (!mesh?.points?.length && fallbackLayer && node.absPath === geometryFallback.path) {
-          const fallback = getCoreInspectorMesh(fallbackLayer, 0);
-          if (fallbackMaterialId === undefined) throw new Error('ShaderBall look material was not composed');
-          mesh = {...fallback, absPath: node.absPath, materialId: fallbackMaterialId};
-          usedFallback = true;
+        const fallback = fallbackMeshes.get(node.absPath);
+        if (!mesh?.points?.length && fallback) {
+          const original = getCoreInspectorMesh(fallback.layer, fallback.node.contentId);
+          const materialId = authored.materialPaths[fallback.materialPath];
+          if (materialId === undefined) throw new Error(`Missing ShaderBall material: ${fallback.materialPath}`);
+          if (original?.points?.length) {
+            mesh = {...original, absPath: node.absPath, materialId, submeshes: []};
+            usedFallbacks.push(node.absPath);
+          }
         }
         if (!mesh?.points?.length) {
           for (const child of node.children || []) visit(child);
@@ -314,6 +357,7 @@ export async function loadUSDRenderScene({
         if (!ix.length) return;
         if (indices.length + ix.length > 6_000_000) throw new Error('USD scene exceeds the triangle budget');
         authored.bindings.push(binding);
+        loadedMeshPaths.add(mesh.absPath);
         if(p.length%3 || ix.length%3 || ix.some(index=>!Number.isInteger(index)||index<0||index>=p.length/3))throw Error(`Invalid core triangle mesh: ${mesh.absPath}`);
         const geo = new BufferGeometry(); geo.setAttribute('position', new BufferAttribute(p, 3)); geo.setIndex(new BufferAttribute(ix, 1));
         const n = read(mesh.normals), uv = read(mesh.uv0), tangent = read(mesh.tangents), color = read(mesh.colors || mesh.color), opacity = read(mesh.colorOpacities);
@@ -360,6 +404,9 @@ export async function loadUSDRenderScene({
       for (const child of node.children || []) visit(child);
     }
     for (let i = 0; i < layer.numRootNodes(); i++) visit(layer.getRootNode(i));
+    for (const [path, fallback] of fallbackMeshes) {
+      if (!loadedMeshPaths.has(path)) visit({...fallback.node, absPath: path, contentId: -1});
+    }
     if (!indices.length) throw new Error('USD conversion produced no triangles');
     if (diagnostic && !camera) throw new Error('ShaderBall authored camera was not found');
     if (!camera) {
@@ -370,10 +417,10 @@ export async function loadUSDRenderScene({
       camera = {target, origin: target.map((value, axis) => value + radius * [0.9, 0.65, 1.1][axis]), fov: 45};
     }
     onStatus(`Prepared ${indices.length / 3} triangles and ${Object.keys(authoredDocuments).length} authored materials`);
-    if (usedFallback) authored.geometryDiagnostic = 'ShaderBall shell geometry read from its authored triangulated USD layer';
+    if (usedFallbacks.length) authored.geometryDiagnostic = `Recovered authored ShaderBall meshes: ${usedFallbacks.map(path => path.split('/').at(-1)).join(', ')}`;
     const materialCount = materialIds.reduce((count, id) => Math.max(count, id + 1), Math.max(2, authored.materials.length));
     const materials = Array.from({ length: materialCount }, (_, id) => authoredDocuments[id] || (diagnostic && id === 1 ? surfaceDocument([0.8, 0.45, 0.15], 1, 0.25) : surfaceDocument([0.35, 0.35, 0.35], 0, 0.7)));
     const scene={ positions, normals, uvs, uvSets, tangents, colors, indices, materialIds, geompropSets, authored, materials, camera, provenance: { asset: diagnostic ? 'StandardShaderBall' : filename, ...(diagnostic ? {commit: SHADERBALL_COMMIT, variant: 'triangulated'} : {}), materialOverride: authoredMaterials ? 'partial-authored' : true, authoredMaterialCount: Object.keys(authoredDocuments).length, lightingOverride: true, referenceReady: false } };
     return authoredLights && authored.lights.length ? appendRectLights(scene,authored.lights) : scene;
-  } finally { fallbackLayer?.delete(); layer?.delete(); document.delete(); }
+  } finally { for (const fallbackLayer of fallbackLayers.values()) fallbackLayer.delete(); layer?.delete(); document.delete(); }
 }

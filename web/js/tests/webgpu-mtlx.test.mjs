@@ -524,11 +524,29 @@ test('physical closure storage is specialized to the compiled material bound',()
   assert.match(sparse,/lobes:array<Lobe,1>, scales:array<vec3f,1>/);
   assert.match(sparse,/nodes:array<ClosureNode,2>/);
 });
+test('folding a BSDF mix preserves the selected closure tree bound', () => {
+  const doc = {
+    foldStaticBranches: true,
+    nodes: [
+      {name: 'diffuse', category: 'oren_nayar_diffuse_bsdf', type: 'BSDF'},
+      {name: 'sum', category: 'add', type: 'BSDF', inputs: {
+        in1: {nodename: 'diffuse'}, in2: {nodename: 'diffuse'},
+      }},
+      {name: 'mix', category: 'mix', type: 'BSDF', inputs: {
+        bg: {nodename: 'sum'}, fg: {nodename: 'diffuse'}, mix: {type: 'float', value: 0},
+      }},
+      {name: 'surface', category: 'surface', type: 'surfaceshader', inputs: {bsdf: {nodename: 'mix'}}},
+    ],
+    output: {nodename: 'surface'},
+  };
+  const graph = compileGraph(doc, {material: true});
+  assert.equal(graph.closureCount, 2);
+  assert.equal(graph.closureNodeCount, 1);
+});
 test('LightRT WGSL modules retain only each pass entry point and its function dependencies',()=>{
   const source=`struct Data { value:f32 }
 const LIMIT=4u;
-fn shared()->f32 { return helper(); }
-fn helper()->f32 { return 1.0; }
+fn shared()->f32 { return helper(); } fn helper()->f32 { return 1.0; }
 fn unused()->f32 { /* } comment */ return 2.0; }
 @compute @workgroup_size(1) fn intersectPass() { let value=shared(); }
 @compute @workgroup_size(1) fn shadePass() { let value=helper(); }
@@ -541,6 +559,7 @@ fn unused()->f32 { /* } comment */ return 2.0; }
   assert.match(modules.intersectPass,/@compute @workgroup_size\(1\) fn intersectPass/);
   assert.doesNotMatch(modules.intersectPass,/fn unused|fn shadePass/);
   assert.match(modules.shadePass,/fn helper/);
+  assert.doesNotMatch(modules.shadePass,/return helper\(\)/);
   assert.doesNotMatch(modules.shadePass,/fn shared|fn unused|fn intersectPass/);
   assert.throws(()=>wgslModuleForEntryPoint(source,'missingPass'),/entry point not found/);
   const shader=shaderSource(syntheticScene('glass').materials,{},undefined,{physical:true,physicalOnly:true,splitPhysical:true});
@@ -549,6 +568,11 @@ fn unused()->f32 { /* } comment */ return 2.0; }
   assert.doesNotMatch(physical.traceMedium,/fn traceIntersect|fn tracePhysical|fn rasterVertex/);
   assert.doesNotMatch(physical.tracePhysical,/fn traceIntersect|fn traceMedium|fn rasterVertex/);
   assert.ok(physical.tracePhysical.length < shader.length);
+  assert.doesNotMatch(physical.traceMedium, /mediumMajorant\(|fn material\d+\(/);
+  const materials = syntheticScene('glass').materials;
+  materials[1].mediumMajorant = 1;
+  const heterogeneous = shaderSource(materials, {}, undefined, {physicalOnly: true, splitPhysical: true});
+  assert.match(wgslModuleForEntryPoint(heterogeneous, 'traceMedium'), /mediumMajorant\(/);
 });
 test('native closures compile and unsupported uniform inputs are diagnosed',()=>{
   for(const preset of ['native-copper','native-glass']) {

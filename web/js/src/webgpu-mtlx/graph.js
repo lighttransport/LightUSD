@@ -748,7 +748,7 @@ export function compileGraph(document, { output, library = {}, material = false,
             : undefined;
           if (weight === 0 || weight === 1) {
             const selected = input(weight === 0 ? 'bg' : 'fg', undefined, type);
-            ({code, closureCount, hasInterior, interiorCategories, normal, tangent} = selected);
+            ({code, closureCount, closureNodeCount, hasInterior, interiorCategories, normal, tangent} = selected);
             break;
           }
           if(type==='BSDF'){const a=input('bg',undefined,'BSDF'),b=input('fg',undefined,'BSDF');if(a.hasInterior&&b.hasInterior)fail('SEMANTICS',key,'BSDF mix cannot combine two interior-bearing closures');code=`${a.hasInterior||b.hasInterior?'closureMixPreservingInterior':'closureMix'}(${a.code},${b.code},clamp(${x('mix',0,'float')},0.0,1.0))`;closureCount=(a.closureCount||0)+(b.closureCount||0);closureNodeCount=(a.closureNodeCount||0)+(b.closureNodeCount||0)+1;hasInterior=a.hasInterior||b.hasInterior;interiorCategories=a.hasInterior?a.interiorCategories:b.interiorCategories;}

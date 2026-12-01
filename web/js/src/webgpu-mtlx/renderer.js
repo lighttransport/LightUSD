@@ -22,37 +22,44 @@ async function compilePhysicalPipelines(renderer, source, entries, layout, gener
   const generationMilliseconds = performance.now() - generatedAt;
   const stages = [];
   const pipelines = [];
+  const encoder = new TextEncoder();
+  const timing = {
+    shaderGenerationMilliseconds,
+    moduleSpecializationMilliseconds: generationMilliseconds,
+    sourceBytes: encoder.encode(source).byteLength,
+    stages,
+    totalMilliseconds: null,
+  };
+  renderer.stats.physicalCompilation = timing;
   for (const [index, entryPoint] of entries.entries()) {
-    if (onProgress) renderer.dispatchEvent(new CustomEvent('progress', {detail: `Compiling LightRT physical pass ${index + 1}/${entries.length}: ${entryPoint}…`}));
     const moduleSource = modules[entryPoint];
+    const stage = {entryPoint, sourceBytes: encoder.encode(moduleSource).byteLength};
+    stages.push(stage);
+    if (onProgress) renderer.dispatchEvent(new CustomEvent('progress', {detail: `Compiling LightRT physical pass ${index + 1}/${entries.length}: ${entryPoint}…`}));
     const validationStart = performance.now();
     const module = await renderer.module(moduleSource);
-    const moduleValidationMilliseconds = performance.now() - validationStart;
+    stage.moduleValidationMilliseconds = performance.now() - validationStart;
     const pipelineStart = performance.now();
     const pipeline = await renderer.device.createComputePipelineAsync({layout, compute: {module, entryPoint}});
-    const pipelineMilliseconds = performance.now() - pipelineStart;
+    stage.pipelineMilliseconds = performance.now() - pipelineStart;
     pipelines.push(pipeline);
-    stages.push({entryPoint, sourceBytes: new TextEncoder().encode(moduleSource).byteLength, moduleValidationMilliseconds, pipelineMilliseconds});
     if (generation !== renderer.sceneGeneration || renderer.disposed) return {cancelled: true};
   }
-  return {pipelines, timing: {
-    shaderGenerationMilliseconds, moduleSpecializationMilliseconds: generationMilliseconds,
-    sourceBytes: new TextEncoder().encode(source).byteLength, stages,
-    totalMilliseconds: shaderGenerationMilliseconds + performance.now() - generatedAt,
-  }};
+  timing.totalMilliseconds = shaderGenerationMilliseconds + performance.now() - generatedAt;
+  return {pipelines, timing};
 }
 
-export async function createRenderer(canvas, { lightRT = false, rasterOnly = false, ...options } = {}) {
+export async function createRenderer(canvas, { lightRT = false, rasterOnly = false, rasterShadows = true, ...options } = {}) {
   if (!navigator.gpu) throw new Error('WebGPU unavailable: use Chrome on localhost with an enabled GPU');
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) throw new Error('No WebGPU adapter');
   const device = await adapter.requestDevice();
-  try { return new MaterialXRenderer(canvas, adapter, device, options, lightRT, rasterOnly); }
+  try { return new MaterialXRenderer(canvas, adapter, device, options, lightRT, rasterOnly, rasterShadows); }
   catch (e) { device.destroy(); throw e; }
 }
 class MaterialXRenderer extends EventTarget {
-  constructor(canvas, adapter, device, options, lightRT, rasterOnly) {
-    super(); this.lightRT = lightRT; this.rasterOnly = rasterOnly; this.canvas = canvas; this.device = device; this.adapter = adapter;
+  constructor(canvas, adapter, device, options, lightRT, rasterOnly, rasterShadows) {
+    super(); this.lightRT = lightRT; this.rasterOnly = rasterOnly; this.rasterShadows = rasterShadows; this.canvas = canvas; this.device = device; this.adapter = adapter;
     this.context = canvas.getContext('webgpu'); this.format = navigator.gpu.getPreferredCanvasFormat();
     this.context.configure({ device, format: this.format, alphaMode: 'opaque',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
@@ -85,6 +92,67 @@ class MaterialXRenderer extends EventTarget {
     if (errors.length) throw new Error(errors.map(m => `${m.lineNum}:${m.linePos} ${m.message}`).join('\n'));
     return module;
   }
+  async compileScenePipelines(source, layout, requiresPhysical) {
+    const entries = [];
+    if (!this.rasterOnly && !(this.lightRT && requiresPhysical)) entries.push('trace');
+    if (!this.lightRT) entries.push('rasterVertex', 'rasterFragment');
+    const start = performance.now();
+    const modules = entries.length ? wgslModulesForEntryPoints(source, entries) : {};
+    const compilePreview = async () => {
+      if (!modules.trace) return null;
+      const module = await this.module(modules.trace);
+      return this.device.createComputePipelineAsync({ layout, compute: { module, entryPoint: 'trace' } });
+    };
+    const compileRaster = async () => {
+      if (!modules.rasterVertex) return null;
+      const [vertex, fragment] = await Promise.all([
+        this.module(modules.rasterVertex),
+        this.module(modules.rasterFragment),
+      ]);
+      return this.device.createRenderPipelineAsync({
+        layout,
+        vertex: { module: vertex, entryPoint: 'rasterVertex' },
+        fragment: { module: fragment, entryPoint: 'rasterFragment', targets: [{ format: this.format }] },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+      });
+    };
+    const [compute, raster] = await Promise.all([compilePreview(), compileRaster()]);
+    const encoder = new TextEncoder();
+    const sceneCompilation = {
+      sourceBytes: encoder.encode(source).byteLength,
+      modules: entries.map(entryPoint => ({ entryPoint, sourceBytes: encoder.encode(modules[entryPoint]).byteLength })),
+      milliseconds: performance.now() - start,
+    };
+    return {compute, raster, sceneCompilation};
+  }
+  preparePhysicalPipeline(materials, lighting, shaderOptions, layout, generation) {
+    const variants = new Map();
+    this.stats.physicalCompilation = null;
+    this.ensurePhysicalPipeline = async () => {
+      const color = this.mode === 'path-spectral' ? 'spectral' : 'rgb';
+      if (!variants.has(color)) {
+        const pending = (async () => {
+          if (this.lightRT) this.dispatchEvent(new CustomEvent('progress', {detail: 'Preparing LightRT physical shaders…'}));
+          const start = performance.now();
+          const source = shaderSource(materials, {}, lighting, {
+            ...shaderOptions, physical: true, physicalOnly: true, physicalColor: color,
+          });
+          const generationMilliseconds = performance.now() - start;
+          const entries = this.lightRT ? ['traceIntersect', 'traceMedium', 'tracePhysical'] : ['tracePhysical'];
+          const compiled = await compilePhysicalPipelines(this, source, entries, layout, generation, generationMilliseconds, this.lightRT);
+          if (compiled.cancelled) return null;
+          return compiled;
+        })();
+        variants.set(color, pending);
+        void pending.catch(() => variants.delete(color));
+      }
+      const compiled = await variants.get(color);
+      if (!compiled || this.disposed || generation !== this.sceneGeneration) return null;
+      this.stats.physicalCompilation = compiled.timing;
+      return compiled.pipelines;
+    };
+  }
   async loadScene(scene) {
     this.check(); const generation = ++this.sceneGeneration;
     this.pendingBuild?.cancel();
@@ -100,14 +168,11 @@ class MaterialXRenderer extends EventTarget {
       try { worker.postMessage({ scene, options: { lightRT: this.lightRT } }); } catch (e) { worker.terminate(); reject(e); }
     });
     if (!packed || generation !== this.sceneGeneration || this.disposed) return { cancelled: true };
-    const textures = {}; const shaderOptions = { maxDimension: this.options.textureMaxDimension || undefined, maxBytes: this.options.textureMaxBytes, compact: this.options.textureStorage === 'half', physical: false, physicalKernel: this.options.physicalKernel, splitPhysical: this.lightRT }; const code = shaderSource(packed.materials, textures, packed.lighting, shaderOptions);
+    const textures = {}; const shaderOptions = { maxDimension: this.options.textureMaxDimension || undefined, maxBytes: this.options.textureMaxBytes, compact: this.options.textureStorage === 'half', physical: false, rasterShadows: this.rasterShadows, physicalKernel: this.options.physicalKernel, splitPhysical: this.lightRT }; const code = shaderSource(packed.materials, textures, packed.lighting, shaderOptions);
     if (this.lightRT) textures.requiresPhysical = lightRTNeedsFullTransport(packed.materials);
-    const module = await this.module(code);
     const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.sceneLayout] });
-    const [compute, raster, displayModule] = await Promise.all([
-      this.rasterOnly || (this.lightRT && textures.requiresPhysical) ? null
-        : this.device.createComputePipelineAsync({ layout, compute: { module, entryPoint: 'trace' } }),
-      this.lightRT ? null : this.device.createRenderPipelineAsync({ layout, vertex: { module, entryPoint: 'rasterVertex' }, fragment: { module, entryPoint: 'rasterFragment', targets: [{ format: this.format }] }, primitive: { topology: 'triangle-list', cullMode: 'none' }, depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' } }),
+    const [{compute, raster, sceneCompilation}, displayModule] = await Promise.all([
+      this.compileScenePipelines(code, layout, textures.requiresPhysical),
       this.module(displayShader),
     ]);
     if (generation !== this.sceneGeneration || this.disposed) return { cancelled: true };
@@ -124,24 +189,8 @@ class MaterialXRenderer extends EventTarget {
     catch (e) { allocated.forEach(b => b.destroy()); throw e; }
     this.resources.forEach(b => b.destroy()); this.resources = allocated;
     this.scene = packed; this.compute = compute; this.raster = raster; this.displayPipeline = display; this.blit = blit;
-    this.physical = null; this.physicalError = null; this.physicalPending = null;
-    this.ensurePhysicalPipeline = async () => {
-      if (this.physical) return this.physical;
-      if (!this.physicalPending) this.physicalPending = (async () => {
-        if (this.lightRT) this.dispatchEvent(new CustomEvent('progress', {detail: 'Preparing LightRT physical shaders…'}));
-        const shaderGenerationStart = performance.now();
-        const source = shaderSource(packed.materials, {}, packed.lighting, { ...shaderOptions, physical: true, physicalOnly: true });
-        const shaderGenerationMilliseconds = performance.now() - shaderGenerationStart;
-        const entries = this.lightRT ? ['traceIntersect', 'traceMedium', 'tracePhysical'] : ['tracePhysical'];
-        const compiled = await compilePhysicalPipelines(this, source, entries, layout, generation, shaderGenerationMilliseconds, this.lightRT);
-        if (compiled.cancelled) return null;
-        this.stats.physicalCompilation = compiled.timing;
-        return compiled.pipelines;
-      })().then(p => { if (generation === this.sceneGeneration && !this.disposed) this.physical = p; return p; }, e => { if (generation === this.sceneGeneration) this.physicalError = e; return null; });
-      this.physical = await this.physicalPending;
-      if (!this.physical) throw this.physicalError || new Error('Physical pipeline compilation failed');
-      return this.physical;
-    };
+    this.stats.sceneCompilation = sceneCompilation;
+    this.preparePhysicalPipeline(packed.materials, packed.lighting, shaderOptions, layout, generation);
     this.sourceScene = sourceScene;
     this.scene.requiresPhysical = textures.requiresPhysical;
     this.scene.requiresSpectral = packed.materials.some(m=>m.mediumMajorant);
@@ -160,14 +209,10 @@ class MaterialXRenderer extends EventTarget {
     }
     const materials = this.scene.materials.slice(); materials[index] = document;
     const generation = ++this.sceneGeneration;
-    const textures = {}; const shaderOptions = { maxDimension: this.options.textureMaxDimension || undefined, maxBytes: this.options.textureMaxBytes, compact: this.options.textureStorage === 'half', physical: false, physicalKernel: this.options.physicalKernel, splitPhysical: this.lightRT }; const module = await this.module(shaderSource(materials, textures, this.scene.lighting, shaderOptions));
+    const textures = {}; const shaderOptions = { maxDimension: this.options.textureMaxDimension || undefined, maxBytes: this.options.textureMaxBytes, compact: this.options.textureStorage === 'half', physical: false, rasterShadows: this.rasterShadows, physicalKernel: this.options.physicalKernel, splitPhysical: this.lightRT }; const code = shaderSource(materials, textures, this.scene.lighting, shaderOptions);
     if (this.lightRT) textures.requiresPhysical = lightRTNeedsFullTransport(materials);
     const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.sceneLayout] });
-    const [compute, raster] = await Promise.all([
-      this.rasterOnly || (this.lightRT && textures.requiresPhysical) ? null
-        : this.device.createComputePipelineAsync({ layout, compute: { module, entryPoint: 'trace' } }),
-      this.lightRT ? null : this.device.createRenderPipelineAsync({ layout, vertex: { module, entryPoint: 'rasterVertex' }, fragment: { module, entryPoint: 'rasterFragment', targets: [{ format: this.format }] }, primitive: { topology: 'triangle-list' }, depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' } }),
-    ]);
+    const {compute, raster, sceneCompilation} = await this.compileScenePipelines(code, layout, textures.requiresPhysical);
     if (generation !== this.sceneGeneration || this.disposed) return { cancelled: true };
     const data = [textures.imageData, textures.spectralData];
     if (data.some(buffer => buffer.byteLength > this.device.limits.maxStorageBufferBindingSize)) {
@@ -189,23 +234,9 @@ class MaterialXRenderer extends EventTarget {
     this.resources[2].destroy();
     this.resources[3].destroy();
     this.resources.splice(2, 2, ...replacements);
-    this.compute = compute; this.physical = null; this.physicalError = null; this.physicalPending = null; this.raster = raster; this.scene.materials = materials;
-    this.ensurePhysicalPipeline = async () => {
-      if (this.physical) return this.physical;
-      if (!this.physicalPending) this.physicalPending = (async () => {
-        const shaderGenerationStart = performance.now();
-        const source = shaderSource(materials, {}, this.scene.lighting, { ...shaderOptions, physical: true, physicalOnly: true });
-        const shaderGenerationMilliseconds = performance.now() - shaderGenerationStart;
-        const entries = this.lightRT ? ['traceIntersect', 'traceMedium', 'tracePhysical'] : ['tracePhysical'];
-        const compiled = await compilePhysicalPipelines(this, source, entries, layout, generation, shaderGenerationMilliseconds, this.lightRT);
-        if (compiled.cancelled) return null;
-        this.stats.physicalCompilation = compiled.timing;
-        return compiled.pipelines;
-      })().then(p => { if (generation === this.sceneGeneration && !this.disposed) this.physical = p; return p; }, e => { if (generation === this.sceneGeneration) this.physicalError = e; return null; });
-      this.physical = await this.physicalPending;
-      if (!this.physical) throw this.physicalError || new Error('Physical pipeline compilation failed');
-      return this.physical;
-    };
+    this.compute = compute; this.raster = raster; this.scene.materials = materials;
+    this.stats.sceneCompilation = sceneCompilation;
+    this.preparePhysicalPipeline(materials, this.scene.lighting, shaderOptions, layout, generation);
     this.sourceScene = { ...this.sourceScene, materials };
     this.scene.requiresPhysical = textures.requiresPhysical;
     this.scene.requiresSpectral = materials.some(m=>m.mediumMajorant);
@@ -263,8 +294,8 @@ class MaterialXRenderer extends EventTarget {
     if (pathBytes > this.device.limits.maxStorageBufferBindingSize) throw new Error('Path states exceed WebGPU buffer limit; reduce resolution');
     this.paths?.destroy(); this.pathCounters?.destroy(); this.pathReadback?.destroy(); this.moments?.destroy();
     this.paths = this.device.createBuffer({ size: pathBytes, usage: GPUBufferUsage.STORAGE });
-    this.pathCounters = this.device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
-    this.pathReadback = this.device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    this.pathCounters = this.device.createBuffer({ size: 28, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+    this.pathReadback = this.device.createBuffer({ size: 28, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
     this.moments = this.device.createBuffer({ size: ['path-physical', 'path-spectral'].includes(this.mode) ? width * height * 16 : 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
     this.accumulation?.destroy(); this.depth?.destroy(); this.rasterTarget?.destroy(); this.width = width; this.height = height;
     this.displayWidth = this.canvas.width; this.displayHeight = this.canvas.height;
@@ -276,7 +307,7 @@ class MaterialXRenderer extends EventTarget {
     this.displayGroup = this.device.createBindGroup({ layout: this.displayPipeline.getBindGroupLayout(0), entries: [this.uniform, this.accumulation].map((buffer, binding) => ({ binding, resource: { buffer } })) });
     this.resetAccumulation();
   }
-  async renderStep(readback = null) {
+  async renderStep(readback = null, { advance = true } = {}) {
     this.check(); if (this.busy || !this.scene) return false;
     if(this.transportError)throw this.transportError;
     this.resize(); this.busy = true; let finishRender;this.renderCompletion=new Promise(resolve=>{finishRender=resolve;}); const start = performance.now(); const generation = this.generation;
@@ -290,29 +321,30 @@ class MaterialXRenderer extends EventTarget {
       f.set([this.options.exposure, this.canvas.width, this.canvas.height, this.generation], 20);u.set([this.options.seed,0,0,0],24);f.set([this.options.time,this.options.frame,0,0],28); this.device.queue.writeBuffer(this.uniform, 0, data);
       const encoder = this.device.createCommandEncoder();
       const physical = ['path-physical', 'path-spectral'].includes(this.mode);
-      const tracing = this.mode !== 'realtime' && this.samples < this.options.maxSamples;
+      const tracing = advance && this.mode !== 'realtime' && this.samples < this.options.maxSamples;
       if (tracing) {
-        if (physical) await this.ensurePhysicalPipeline();
-        if (generation !== this.generation || this.disposed) return false;
+        const pipelines = physical ? await this.ensurePhysicalPipeline() : [this.compute];
+        if (!pipelines || generation !== this.generation || this.disposed) return false;
         if (physical) encoder.clearBuffer(this.pathCounters);
-        for (const pipeline of physical ? this.physical : [this.compute]) {
+        for (const pipeline of pipelines) {
           const pass = encoder.beginComputePass();
           pass.setPipeline(pipeline);
           pass.setBindGroup(0, this.sceneGroup);
           pass.dispatchWorkgroups(Math.ceil(this.width / 8), Math.ceil(this.height / 8));
           pass.end();
         }
-        if (physical) encoder.copyBufferToBuffer(this.pathCounters, 0, this.pathReadback, 0, 16);
+        if (physical) encoder.copyBufferToBuffer(this.pathCounters, 0, this.pathReadback, 0, 28);
       }
       const outputTexture = this.context.getCurrentTexture();
       const target = outputTexture.createView();
-      const descriptor = { colorAttachments: [{ view: this.mode === 'realtime' ? this.rasterTarget.createView() : target, clearValue: [0.09, 0.12, 0.16, 1], loadOp: 'clear', storeOp: 'store' }] };
+      const needsRasterBlit = this.mode === 'realtime' && (this.width !== outputTexture.width || this.height !== outputTexture.height);
+      const descriptor = { colorAttachments: [{ view: needsRasterBlit ? this.rasterTarget.createView() : target, clearValue: [0.09, 0.12, 0.16, 1], loadOp: 'clear', storeOp: 'store' }] };
       if (this.mode === 'realtime') descriptor.depthStencilAttachment = { view: this.depth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' };
       const pass = encoder.beginRenderPass(descriptor);
       pass.setPipeline(this.mode === 'realtime' ? this.raster : this.displayPipeline);
       pass.setBindGroup(0, this.mode === 'realtime' ? this.sceneGroup : this.displayGroup);
       pass.draw(this.mode === 'realtime' ? this.scene.triangleCount * 3 : 3); pass.end();
-      if (this.mode === 'realtime') {
+      if (needsRasterBlit) {
         const blit = encoder.beginRenderPass({ colorAttachments: [{ view: target, loadOp: 'clear', storeOp: 'store' }] });
         blit.setPipeline(this.blit); blit.setBindGroup(0, this.blitGroup); blit.draw(3); blit.end();
       }
@@ -327,7 +359,10 @@ class MaterialXRenderer extends EventTarget {
           const counters = new Uint32Array(this.pathReadback.getMappedRange()).slice(); this.pathReadback.unmap();
           this.stats.activePaths = counters[0];
           this.stats.depthTerminated = counters[3];
-          if (counters[1] || counters[2]) {this.transportError=new Error(`Physical transport invalid: ${counters[1]} medium stack errors, ${counters[2]} invalid values`);throw this.transportError;}
+          if (counters[1] || counters[2] || counters[4] || counters[5]) {
+            this.transportError = new Error(`Physical transport invalid: ${counters[1]} medium stack errors, ${counters[2]} invalid values, ${counters[4]} invalid closures (flags ${counters[6]}), ${counters[5]} invalid primary lobes`);
+            throw this.transportError;
+          }
           if (counters[0] === 0) this.samples++;
         } else this.samples++;
       }
@@ -343,7 +378,7 @@ class MaterialXRenderer extends EventTarget {
       this.dispatchEvent(new CustomEvent('progress', { detail: { ...this.stats } })); return true;
     } finally { this.busy = false; finishRender(); }
   }
-  async capture({ format = 'exr' } = {}) {
+  async capture({ format = 'exr', advance = true } = {}) {
     this.check();
     if(this.transportError)throw this.transportError;
     if (this.busy) await this.renderCompletion;
@@ -355,7 +390,7 @@ class MaterialXRenderer extends EventTarget {
       const buffer = this.device.createBuffer({size: bytesPerRow * height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
       const data = new Uint8ClampedArray(width * height * 4);
       try {
-        if (!await this.renderStep({buffer, bytesPerRow})) throw new Error('Frame is busy');
+        if (!await this.renderStep({buffer, bytesPerRow}, {advance})) throw new Error('Frame is busy');
         await buffer.mapAsync(GPUMapMode.READ);
         const mapped = new Uint8Array(buffer.getMappedRange());
         for (let y = 0; y < height; y++) {

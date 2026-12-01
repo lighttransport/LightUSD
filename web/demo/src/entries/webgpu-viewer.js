@@ -5,7 +5,7 @@ import {loadScene} from '../webgpu-viewer/source.js';
 const $ = id => document.getElementById(id);
 const viewport = $('viewport');
 const diagnostics = new Set();
-const state = window.__webgpuViewer = {mode: 'raster', ready: false, revision: 0, samples: 0, errors: []};
+const state = window.__webgpuViewer = {mode: 'raster', ready: false, revision: 0, samples: 0, paused: false, errors: []};
 const params = new URLSearchParams(location.search);
 const maxSamples = Math.max(1, Math.min(256, Number.parseInt(params.get('samples'), 10) || 64));
 let source, scene, camera, renderer, canvas, activeLoad, frame;
@@ -21,9 +21,16 @@ function warn(message) {
   panel.querySelector('ul').append(item);
   panel.hidden = false;
 }
+function setStatus(message, preparing = false) {
+  const status = $('status');
+  status.textContent = message;
+  status.parentElement.toggleAttribute('data-preparing', preparing);
+}
 function report(error) {
   const message = error.message || String(error);
   state.errors.push(message);
+  updatePauseButton();
+  if ($('status').parentElement.hasAttribute('data-preparing')) setStatus('Rendering stopped');
   $('error').textContent = message;
   $('error').hidden = false;
 }
@@ -51,10 +58,16 @@ async function makeRenderer(mode, target) {
   }
   const instance = await createRenderer(target, {
     lightRT: mode === 'lightrt', rasterOnly: mode === 'raster', maxSamples, resolutionScale: mode === 'raster' ? 1 : 0.5,
+    rasterShadows: params.get('rasterShadows') === '1',
+    ...(source?.look ? {textureMaxBytes: 96 * 1024 * 1024} : {}),
   });
   instance.setMode('realtime');
   instance.addEventListener('diagnostic', event => { if (target === canvas) warn(event.detail); });
-  instance.addEventListener('progress', event => { if (target === canvas) $('status').textContent = event.detail; });
+  instance.addEventListener('progress', event => {
+    if (target !== canvas || typeof event.detail !== 'string') return;
+    state.compilation = {scene: instance.stats.sceneCompilation, physical: instance.stats.physicalCompilation};
+    setStatus(event.detail, true);
+  });
   const selectPath = () => {
     if (mode === 'lightrt') instance.setMode(instance.scene.requiresSpectral
       ? 'path-spectral' : instance.scene.requiresPhysical ? 'path-physical' : 'path-preview');
@@ -63,6 +76,10 @@ async function makeRenderer(mode, target) {
     get samples() { return instance.samples; },
     get adapter() { return instance.stats.adapter; },
     get integrator() { return instance.mode; },
+    get frameMilliseconds() { return instance.stats.milliseconds; },
+    get compilation() {
+      return {scene: instance.stats.sceneCompilation, physical: instance.stats.physicalCompilation};
+    },
     async loadScene(next) {
       await instance.loadScene(next);
       selectPath();
@@ -75,14 +92,31 @@ async function makeRenderer(mode, target) {
     setExposure: exposure => instance.setOptions({exposure}),
     resize(width, height) { target.width = width; target.height = height; },
     frame: () => instance.renderStep(),
-    async capture() { return (await instance.capture({format: 'png'})).bytes; },
+    async capture() { return (await instance.capture({format: 'png', advance: !state.paused})).bytes; },
     dispose: () => instance.dispose(),
   };
 }
 
+function updatePauseButton() {
+  const button = $('pause-samples');
+  button.hidden = state.mode === 'raster';
+  button.disabled = !state.ready || !state.frames || state.errors.length > 0
+    || (!state.paused && state.samples >= maxSamples);
+  button.textContent = state.paused ? 'Resume' : 'Pause';
+}
+
+function showFrameStatus() {
+  const name = state.integrator === 'path-preview' ? 'LightRT preview' : $('backend').selectedOptions[0].text;
+  let status = `${name} · ${scene.indices.length / 3} triangles`;
+  if (state.mode !== 'raster') status += ` · ${state.samples}/${maxSamples} spp`;
+  if (state.paused) status += ' · Paused';
+  setStatus(status);
+  updatePauseButton();
+}
+
 function invalidate() {
   dirty = true;
-  if (animationFrame || rendering === generation || !state.ready || capturing) return;
+  if (animationFrame || rendering === generation || !state.ready || capturing || state.paused) return;
   animationFrame = requestAnimationFrame(() => {
     animationFrame = 0;
     void renderLoop(generation);
@@ -90,7 +124,7 @@ function invalidate() {
 }
 
 async function renderLoop(token) {
-  if (token !== generation || !state.ready || capturing) return;
+  if (token !== generation || !state.ready || capturing || state.paused) return;
   const current = renderer;
   rendering = token;
   dirty = false;
@@ -100,10 +134,10 @@ async function renderLoop(token) {
     if (token !== generation) return;
     state.samples = current.samples;
     state.integrator = current.integrator;
+    state.compilation = current.compilation;
+    state.frameMilliseconds = current.frameMilliseconds;
     state.frames++;
-    const rendererName = current.integrator === 'path-preview' ? 'LightRT preview' : $('backend').selectedOptions[0].text;
-    $('status').textContent = `${rendererName} · ${scene.indices.length / 3} triangles`
-      + (state.mode === 'raster' ? '' : ` · ${state.samples}/${maxSamples} spp`);
+    showFrameStatus();
   } catch (error) {
     if (token === generation) report(error);
   } finally {
@@ -121,7 +155,9 @@ async function startRenderer(token) {
   state.samples = 0;
   state.frames = 0;
   state.mode = mode;
-  $('status').textContent = `Preparing ${$('backend').selectedOptions[0].text}…`;
+  state.paused = false;
+  updatePauseButton();
+  setStatus(`Preparing ${$('backend').selectedOptions[0].text}…`, true);
   const old = renderer;
   renderer = null;
   canvas = null;
@@ -153,12 +189,14 @@ async function open(next) {
   const controller = activeLoad = new AbortController();
   const token = ++generation;
   state.ready = false;
+  state.paused = false;
+  updatePauseButton();
   loading = true;
   clearError();
-  $('status').textContent = 'Loading USD…';
+  setStatus('Loading USD…', true);
   try {
     const loaded = await loadScene(next, controller.signal, message => {
-      if (token === generation) $('status').textContent = message;
+      if (token === generation) setStatus(message, true);
     });
     if (token !== generation) return;
     scene = loaded;
@@ -173,7 +211,11 @@ async function open(next) {
     for (const item of scene.authored.translationDiagnostics) {
       if (usedMaterials.has(scene.authored.materialPaths[item.path])) warn(`${item.path} · ${item.error}`);
     }
-    for (const item of scene.authored.textureDiagnostics) warn(`${item.url} · ${item.error || item.diagnostic}`);
+    for (const item of scene.authored.textureDiagnostics) {
+      const dimensions = item.resizedFrom && item.size
+        ? ` (${item.resizedFrom.width}×${item.resizedFrom.height} → ${item.size.width}×${item.size.height})` : '';
+      warn(`${item.url} · ${item.error || item.diagnostic}${dimensions}`);
+    }
     const entries = scene.authored.materials.filter(item => usedMaterials.has(item.id));
     $('material').replaceChildren(...entries.map(({path, id}) => new Option(path || `Material ${id}`, id)));
     const surface = entries.find(item => scene.materials[item.id]?.nodes.some(node => node.category === 'open_pbr_surface')
@@ -185,7 +227,7 @@ async function open(next) {
     await startRenderer(token);
   } catch (error) {
     if (token === generation && !controller.signal.aborted) {
-      $('status').textContent = 'Scene unavailable';
+      setStatus('Scene unavailable');
       report(error);
     }
   } finally {
@@ -235,10 +277,12 @@ async function setMaterial(index, next) {
   const token = ++generation;
   const current = renderer;
   state.ready = false;
+  state.paused = false;
+  updatePauseButton();
   state.frames = 0;
   state.samples = 0;
   clearError();
-  $('status').textContent = 'Updating material…';
+  setStatus('Updating material…', true);
   try {
     if (frame) await frame.catch(() => {});
     if (token !== generation) return;
@@ -277,6 +321,13 @@ Object.defineProperty(state, 'capture', {value: async () => {
     if (dirty) invalidate();
   }
 }});
+
+$('pause-samples').onclick = () => {
+  if ($('pause-samples').disabled) return;
+  state.paused = !state.paused;
+  showFrameStatus();
+  if (!state.paused) invalidate();
+};
 
 $('backend').onchange = () => {
   if (!scene || !source || loading) return;
@@ -346,6 +397,8 @@ window.addEventListener('pagehide', () => {
   renderer?.dispose();
 }, {once: true});
 if (navigator.gpu) {
+  const backend = params.get('backend');
+  if (['raster', 'mutracer', 'lightrt'].includes(backend)) $('backend').value = backend;
   if (['plastic', 'gold', 'glass', 'bubblegum'].includes(params.get('look'))) $('look').value = params.get('look');
   void open(params.has('usd') ? {url: params.get('usd')} : {look: $('look').value});
 }

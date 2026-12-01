@@ -6,7 +6,8 @@ import { pathStateWGSL, splitPathStateWGSL } from './path-state.js';
 import { pathStateCompactWGSL } from './path-state-compact.js';
 import { spectrumWGSL } from './spectrum.js';
 import { volumeWGSL } from './volume.js';
-import { closureTransportWGSL, MAX_CLOSURE_LOBES, MAX_CLOSURE_NODES } from './closures.js';
+import { mayEmit } from './emission.js';
+import { flatClosureWGSL, closureTransportWGSL, MAX_CLOSURE_LOBES, MAX_CLOSURE_NODES } from './closures.js';
 
 const closureKindsByEmitter = {
   makeMaterial: [0], nativeDielectric: [1], nativeConductor: [2], nativeDiffuse: [3], nativeHair: [4],
@@ -65,12 +66,16 @@ export function shaderSource(materials, resources = {}, lighting = {}, textureOp
   let imageIndex = 0;
   let closureLobeCapacity = 1;
   let closureNodeCapacity = 1;
+  let hasLayeredClosures = false;
   const closureKinds = new Set();
+  const mediumMaterialIds = [];
+  const surfaceBodies = [];
   const functions = materials.map((doc, i) => {
     const imageDescriptors = Object.fromEntries(Object.entries(doc.images || {}).map(([name, image]) => [name, { ...packed.descriptors[imageIndex++], colorspace: image.colorspace || 'lin_rec709' }]));
     const uvIndex = Number.isInteger(doc.uvIndex) && doc.uvIndex >= 0 ? doc.uvIndex : 0;
     const c = compileGraph(doc, { material: true, imageDescriptors, output: doc.output, uvIndex, measuredProfileIds, geompropNames: doc.geompropNames || (doc.geompropName ? [doc.geompropName] : []) });
     closureLobeCapacity = Math.max(closureLobeCapacity, c.closureCount || 0);
+    hasLayeredClosures ||= /\bclosureLayer\s*\(/.test(c.body);
     closureNodeCapacity = Math.max(closureNodeCapacity, c.closureNodeCount || 0);
     for (const match of c.body.matchAll(/\b(makeMaterial|nativeDielectric|nativeConductor|nativeDiffuse|nativeHair|nativeGeneralizedSchlick|nativeSubsurface|nativeTranslucent|nativeSheen|nativeBurley)\s*\(/g)) {
       for (const kind of closureKindsByEmitter[match[1]]) closureKinds.add(kind);
@@ -83,8 +88,42 @@ export function shaderSource(materials, resources = {}, lighting = {}, textureOp
     if(doc.mediumMajorant!==undefined && (!Number.isFinite(doc.mediumMajorant)||doc.mediumMajorant<=0))throw new Error('Medium majorant must be finite and positive');
     if(medium && medium.categories.some(c=>['position','normal','tangent','bitangent','texcoord','image'].includes(c)) && !doc.mediumMajorant) throw new Error('Spatially varying media require a conservative mediumMajorant');
     if(!medium&&c.interiorCategories.some(c=>['position','normal','tangent','bitangent','texcoord','image'].includes(c))&&!doc.mediumMajorant)throw new Error('Spatially varying layered media require a conservative mediumMajorant');
-    return `fn material${i}(ctx: ShadingContext) -> Material { ${c.body}\nreturn ${c.expression}; }\nfn medium${i}(ctx:ShadingContext)->Medium { ${medium ? `${medium.body}\nreturn ${medium.expression};` : `return material${i}(ctx).bsdf.interior;`} }`;
+    const body = `${c.body}\nreturn ${c.expression};`;
+    surfaceBodies.push(body);
+    const surfaceFunction = `fn material${i}(ctx: ShadingContext) -> Material { ${body} }`;
+    if (!medium && !c.hasInterior) return surfaceFunction;
+    mediumMaterialIds.push(i);
+    const mediumBody = medium ? `${medium.body}\nreturn ${medium.expression};` : `return material${i}(ctx).bsdf.interior;`;
+    return `${surfaceFunction}\nfn medium${i}(ctx:ShadingContext)->Medium { ${mediumBody} }`;
   }).join('\n');
+  // Share one material evaluation call for graphs that differ only in the
+  // packed image offsets, such as the ShaderBall room's textured walls.
+  const surfaceGroups = new Map();
+  for (const [id, body] of surfaceBodies.entries()) {
+    const offsets = [];
+    const pattern = body.replace(/(\bimageSample(?:Cubic)?\()(\d+)u,/g, (_match, call, offset) => {
+      offsets.push(offset);
+      return `${call}imageOffset${offsets.length - 1},`;
+    });
+    if (!surfaceGroups.has(pattern)) surfaceGroups.set(pattern, []);
+    surfaceGroups.get(pattern).push({id, offsets});
+  }
+  const groupedFunctions = [], surfaceCases = [];
+  for (const [pattern, group] of surfaceGroups) {
+    if (group.length === 1 || !group[0].offsets.length) {
+      for (const {id} of group) surfaceCases.push(`case ${id}u:{return material${id}(ctx);}`);
+      continue;
+    }
+    const name = `materialGroup${groupedFunctions.length}`;
+    const parameters = group[0].offsets.map((_, index) => `imageOffset${index}`);
+    groupedFunctions.push(`fn ${name}(ctx:ShadingContext,${parameters.map(p => `${p}:u32`).join(',')})->Material { ${pattern} }`);
+    const ids = group.map(({id}) => `${id}u`);
+    const offsetArguments = parameters.map((_, index) => {
+      const values = group.map(({offsets}) => `${offsets[index]}u`);
+      return values.slice(1).reduce((expr, value, row) => `select(${expr},${value},materialID==${ids[row + 1]})`, values[0]);
+    });
+    surfaceCases.push(`case ${ids.join(',')}:{return ${name}(ctx,${offsetArguments.join(',')});}`);
+  }
   // The graph compiler tracks both independent bounds: empty branches can
   // still add combination nodes without adding lobes. Keep one slot for an
   // empty/single-lobe closure and preserve the compiler's supported limits.
@@ -97,8 +136,9 @@ export function shaderSource(materials, resources = {}, lighting = {}, textureOp
     .replaceAll('array<vec4f,32>', `array<vec4f,${closureNodeCapacity}>`)
     .replaceAll('c.count>16u', `c.count>${closureLobeCapacity}u`)
     .replaceAll('c.nodeCount>32u', `c.nodeCount>${closureNodeCapacity}u`);
-  const shadingContext = specializeClosureWGSL(contextWGSL);
-  const closureTransport = specializeClosureWGSL(closureTransportWGSL);
+  const specializeClosure = source => specializeClosureWGSL(hasLayeredClosures ? source : flatClosureWGSL(source));
+  const shadingContext = specializeClosure(contextWGSL);
+  const closureTransport = specializeClosure(closureTransportWGSL);
   const environmentImage = environmentImageIndex >= 0 ? packed.descriptors[environmentImageIndex] : null;
   if (environmentImage?.udim && (!Number.isInteger(environmentImage.udim.columns) || !Number.isInteger(environmentImage.udim.rows) || environmentImage.udim.columns < 1 || environmentImage.udim.rows < 1)) throw new Error('Invalid environment UDIM atlas descriptor');
   const environmentSample = environmentImage?.udim
@@ -120,11 +160,24 @@ export function shaderSource(materials, resources = {}, lighting = {}, textureOp
     const material = Number.isInteger(light.materialId) ? light.materialId : 0xffffffff;
     return `AnalyticLight(${position}, ${direction}, ${radiance}, ${kind}u, ${inner}, ${outer}, ${material}u)`;
   });
+  const includeHeterogeneous = materials.some(doc => doc.mediumMajorant !== undefined);
+  const fullPathState = textureOptions.splitPhysical ? splitPathStateWGSL : pathStateWGSL;
+  const emitterIds = materials.flatMap((doc, id) => mayEmit(doc) ? [id] : []);
+  const hasDirectional = directionalLights.some(light => light.radiance.some(value => value > 0));
+  const rgbOnly = textureOptions.physicalColor === 'rgb';
+  let pathState = physicalKernel === 'compact' ? pathStateCompactWGSL
+    : fullPathState(includeHeterogeneous, hasDirectional, emitterIds.length > 0);
+  if (rgbOnly) {
+    // These guards in the physical kernels contain single statements.
+    pathState = pathState.replaceAll(/if\(cfg\.dimensions\.w==2u\)\s*\{[^{}]*\}/g, '')
+      .replaceAll('cfg.dimensions.w==2u', 'false');
+  }
   return /* wgsl */`
 ${shadingContext}
 ${spectrumWGSL(materials, resources)}
 ${textureOptions.compact ? imageWGSLCompact : imageWGSL}
 ${functions}
+${groupedFunctions.join('\n')}
 ${measuredProfileWGSL(materials)}
 fn emissionSidedness(id:u32,normal:vec3f,direction:vec3f)->f32 {
   switch id { ${materials.map((doc,i)=>doc.twoSidedEmission?`case ${i}u:{return 1.0;}`:'').join('\n')} default:{} }
@@ -142,8 +195,10 @@ struct Hit { t: f32, u: f32, v: f32, id: u32 }
 const PI = 3.141592653589793;
 ${specializeTransportWGSL(transportWGSL, closureKinds)}
 ${closureTransport}
-${volumeWGSL}
-${includePhysical ? (physicalKernel === 'compact' ? pathStateCompactWGSL : textureOptions.splitPhysical ? splitPathStateWGSL : pathStateWGSL) : ''}
+${rgbOnly ? volumeWGSL.slice(0, volumeWGSL.indexOf('fn mediumAt')) + `
+fn mediumAt(id:u32,ctx:ShadingContext,lambda:f32,spectral:bool)->Medium {return getMedium(id,ctx);}
+` : volumeWGSL}
+${includePhysical ? pathState : ''}
 fn hash(v0: u32) -> u32 { var v = v0; v = (v ^ (v >> 16u)) * 0x7feb352du; v = (v ^ (v >> 15u)) * 0x846ca68bu; return v ^ (v >> 16u); }
 fn random(state: ptr<function,u32>) -> f32 { *state = hash(*state + 0x9e3779b9u); return min(0.9999999403953552,(f32(*state >> 8u) + 0.5) / 16777216.0); }
 fn intersect(o: vec3f, d: vec3f) -> Hit {
@@ -197,11 +252,12 @@ fn context(h: Hit, o: vec3f, d: vec3f, rayCone:f32) -> ShadingContext {
   return ShadingContext(o+d*h.t,n,tangent,bitangent,tri.a.uv.xy*w+tri.b.uv.xy*h.u+tri.c.uv.xy*h.v,cfg.animation.x,cfg.animation.y,vec2f(footprint,0),vec2f(0,footprint),derivatives[0],derivatives[1],-d,tri.a.color*w+tri.b.color*h.u+tri.c.color*h.v,tri.a.geomprop*w+tri.b.geomprop*h.u+tri.c.geomprop*h.v,tri.a.geomprop1*w+tri.b.geomprop1*h.u+tri.c.geomprop1*h.v,tri.a.geomprop2*w+tri.b.geomprop2*h.u+tri.c.geomprop2*h.v,tri.a.geomprop3*w+tri.b.geomprop3*h.u+tri.c.geomprop3*h.v,tri.a.geomprop4*w+tri.b.geomprop4*h.u+tri.c.geomprop4*h.v,tri.a.geomprop5*w+tri.b.geomprop5*h.u+tri.c.geomprop5*h.v,tri.a.geomprop6*w+tri.b.geomprop6*h.u+tri.c.geomprop6*h.v,tri.a.geomprop7*w+tri.b.geomprop7*h.u+tri.c.geomprop7*h.v);
 }
 fn getSurface(id: u32, ctx: ShadingContext) -> Material {
-  switch id { ${materials.map((_, i) => `case ${i}u: { return material${i}(ctx); }`).join('\n')} default: { return material0(ctx); } }
+  let materialID=select(0u,id,id<${materials.length}u);
+  switch materialID { ${surfaceCases.join('\n')} default:{return materialFromClosure(emptyClosure(),vec3f(0),1.0,ctx.normal,ctx.tangent,ctx.bitangent);} }
 }
 fn getMaterial(id:u32,ctx:ShadingContext)->Lobe {return primaryLobe(getSurface(id,ctx));}
 fn getMedium(id:u32,ctx:ShadingContext)->Medium {
-  switch id { ${materials.map((_,i)=>`case ${i}u: {return medium${i}(ctx);}`).join('\n')} default:{return Medium(vec3f(0),vec3f(0),0,vec3f(0));} }
+  switch id { ${mediumMaterialIds.map(i=>`case ${i}u: {return medium${i}(ctx);}`).join('\n')} default:{return Medium(vec3f(0),vec3f(0),0,vec3f(0));} }
 }
 fn mediumMajorant(id:u32)->f32 {switch id {${materials.map((doc,i)=>`case ${i}u:{return ${literal('float',doc.mediumMajorant||0)};}`).join('\n')}default:{return 0.0;}}}
 fn environment(d: vec3f) -> vec3f {
@@ -258,7 +314,7 @@ struct AnalyticLight {
   inner: f32, outer: f32, material: u32,
 }
 ${analyticLights.length ? `const analyticLights = array(${analyticLightRows.join(',')});` : ''}
-fn authoredDirect(material:Lobe,n:vec3f,wo:vec3f,p:vec3f)->vec3f {
+${(textureOptions.rasterShadows === false ? [true, false] : [true]).map(shadows => `fn ${shadows ? 'authoredDirect' : 'authoredDirectUnshadowed'}(material:Lobe,n:vec3f,wo:vec3f,p:vec3f)->vec3f {
   var value=vec3f(0);
   ${analyticLights.length ? `for(var i=0u;i<${analyticLights.length}u;i++){
     let light=analyticLights[i];
@@ -269,12 +325,12 @@ fn authoredDirect(material:Lobe,n:vec3f,wo:vec3f,p:vec3f)->vec3f {
     var weight=1.0;
     if(light.kind==1u){weight=smoothstep(light.outer,light.inner,dot(light.direction,-wi));}
     if(light.kind==2u){weight=max(0.0,dot(light.direction,-wi));}
-    if(weight>0.0 && dot(n,wi)>0.0 && lightVisible(p,n,wi,distance,light.material)){
+    if(weight>0.0 && dot(n,wi)>0.0${shadows ? ' && lightVisible(p,n,wi,distance,light.material)' : ''}){
       value+=bsdf(material,n,wo,wi).xyz*max(0.0,dot(n,wi))*light.radiance*(weight/d2);
     }
   }` : ''}
   return value;
-}
+}`).join('\n')}
 fn sampleDirection(m: Lobe, n: vec3f, wo: vec3f, rng: ptr<function,u32>) -> vec3f {
   if (random(rng) >= mix(0.25,0.9,m.metal)) { return cosine(n,rng); }
   let a = max(0.001,m.roughness*m.roughness); let u = random(rng); let phi = 2.0*PI*random(rng);
@@ -333,8 +389,8 @@ ${physicalOnly ? '' : `struct RasterVertex { @builtin(position) clip: vec4f, @lo
   let transmission=clamp((1.0-m.metal)*m.transmission,0.0,1.0);
   let refracted=refract(-wo,n,1.0/max(1.0001,m.ior));
   color=mix(color,m.transmissionColor*environment(refracted),transmission)*clamp(surface.opacity,0.0,1.0);
-  color += authoredDirect(m,n,wo,v.position)*clamp(surface.opacity,0.0,1.0);
-  for(var directionalIndex=0u;directionalIndex<directionalCount();directionalIndex++){let light=directionalDirectionAt(directionalIndex);if(intersect(v.position+geomN*max(1e-4,length(v.position)*1e-5),light).id==0xffffffffu){color+=bsdf(m,n,wo,light).xyz*max(0.0,dot(n,light))*directionalRadianceAt(directionalIndex)*clamp(surface.opacity,0.0,1.0);}}
+  color += ${textureOptions.rasterShadows === false ? 'authoredDirectUnshadowed' : 'authoredDirect'}(m,n,wo,v.position)*clamp(surface.opacity,0.0,1.0);
+  for(var directionalIndex=0u;directionalIndex<directionalCount();directionalIndex++){let light=directionalDirectionAt(directionalIndex);${textureOptions.rasterShadows === false ? '' : 'if(intersect(v.position+geomN*max(1e-4,length(v.position)*1e-5),light).id==0xffffffffu)'}{color+=bsdf(m,n,wo,light).xyz*max(0.0,dot(n,light))*directionalRadianceAt(directionalIndex)*clamp(surface.opacity,0.0,1.0);}}
   let linear = max(vec3f(0),color*exp2(cfg.display.x)); let mapped=linear/(1.0+linear);
   return vec4f(select(12.92*mapped,1.055*pow(mapped,vec3f(1.0/2.4))-0.055,mapped>vec3f(0.0031308)),1);
 }`}

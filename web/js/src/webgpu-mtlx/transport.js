@@ -263,7 +263,7 @@ function removeKindBranches(functionSource,kinds,{keepFalseBranch=false}={}){
   const pattern=/if\s*\(\s*m\.kind\s*==\s*(\d+)u\s*\)\s*\{/g;let result='';let cursor=0;
   for(let match;(match=pattern.exec(functionSource));){
     if(kinds.has(Number(match[1]))){continue;}
-    const end=matchingBrace(functionSource,pattern.lastIndex);result+=functionSource.slice(cursor,match.index);
+    const end=matchingBrace(functionSource,pattern.lastIndex - 1);result+=functionSource.slice(cursor,match.index);
     if(keepFalseBranch)result+='if(false){}';cursor=end;pattern.lastIndex=end;
   }
   return result+functionSource.slice(cursor);

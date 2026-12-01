@@ -19,6 +19,37 @@ const shaderBallURL = __LIGHTUSD_ASSETS_LOCAL__
   ? new URL(`./__lightusd_assets/usd-wg/${assetSuffix}`, document.baseURI).href
   : `https://raw.githubusercontent.com/usd-wg/assets/${SHADERBALL_COMMIT}/${assetSuffix}`;
 
+// Retain only bounded, completed assets from the pinned example across looks.
+function assetCache(maxBytes, sizeOf) {
+  const entries = new Map();
+  let bytes = 0;
+  return {
+    get(key) {
+      const entry = entries.get(key);
+      if (!entry) return undefined;
+      entries.delete(key);
+      entries.set(key, entry);
+      return entry.value;
+    },
+    set(key, value) {
+      const size = sizeOf(value);
+      if (size > maxBytes) return;
+      bytes -= entries.get(key)?.size ?? 0;
+      entries.delete(key);
+      while (bytes + size > maxBytes) {
+        const [oldest, entry] = entries.entries().next().value;
+        entries.delete(oldest);
+        bytes -= entry.size;
+      }
+      entries.set(key, {value, size});
+      bytes += size;
+    },
+  };
+}
+const shaderBallAssets = assetCache(96 * 1024 * 1024, bytes => bytes.byteLength);
+const shaderBallImages = assetCache(112 * 1024 * 1024, image => image.data.byteLength);
+const shaderBallFloorURL = new URL('maps/ground.ACEScg.exr', shaderBallURL).href;
+
 let library, native;
 function materialXLibrary() {
   library ??= Promise.all(libraryFiles.map(async name => {
@@ -55,7 +86,7 @@ export async function loadScene(source, signal, onStatus) {
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
       throw new Error('Enter an HTTP or HTTPS USD URL without credentials.');
     }
-    resolver = new HttpAssetResolver(new URL('.', url).href, budget, onStatus, progress, {signal, githubRawDependencies: true, preferRawGithub: Boolean(source.look)});
+    resolver = new HttpAssetResolver(new URL('.', url).href, budget, onStatus, progress, {signal, githubRawDependencies: true, preferRawGithub: Boolean(source.look), sharedAssets: source.look ? shaderBallAssets : null});
     filename = url.href;
     [, bytes] = await resolver.resolveAsync(filename);
     if (source.look) {
@@ -113,10 +144,21 @@ over "standard_shader_ball_scene" {
   signal.throwIfAborted();
   return loadUSDRenderScene({
     native: await native, bytes, filename, resolver, variantOverrides, onStatus, library: materialXLibrary,
-    geometryFallback: source.look ? {
-      url: 'material_surface_geo/triangulated.usda',
-      path: `${rootPath}/shader_ball/material_surface`,
-      materialPath: '/ShaderBallOpenPBR',
-    } : undefined,
+    imageCache: source.look ? shaderBallImages : null,
+    texturePixelLimit: source.look ? url => url === shaderBallFloorURL ? 2048 ** 2 : 256 * 1024 : undefined,
+    geometryFallbacks: source.look ? [
+      {
+        url: 'material_surface_geo/triangulated.usda',
+        sourcePath: '/shader_ball/material_surface',
+        path: `${rootPath}/shader_ball/material_surface`,
+        materialPath: '/ShaderBallOpenPBR',
+      },
+      {
+        url: 'layers/shaderball.usda',
+        variantOverrides,
+        path: `${rootPath}/shader_ball/neutral_objects/base`,
+        materialPath: `${rootPath}/materials/neutral`,
+      },
+    ] : [],
   });
 }

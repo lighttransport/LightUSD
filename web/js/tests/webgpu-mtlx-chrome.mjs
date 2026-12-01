@@ -16,7 +16,22 @@ const chromeEndpoint = process.env.WEBGPU_MTLX_CHROME_ENDPOINT;
 const executablePath = process.env.CHROME_PATH || (process.platform === 'win32' ? 'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe' : undefined);
 const extraChromeArgs = (process.env.WEBGPU_MTLX_CHROME_ARGS || '').split(/\s+/).filter(Boolean);
 const port = Number(process.env.WEBGPU_MTLX_TEST_PORT || 5198);
-const server = await createServer({ configFile: false, ...viteConfig, server: { ...viteConfig.server, port, hmr: false } });
+const validationPage = '/__numeric_validation__.html';
+const validationPagePlugin = {
+  name: 'webgpu-validation-page',
+  configureServer(server) {
+    server.middlewares.use(validationPage, (_request, response) => {
+      response.setHeader('Content-Type', 'text/html');
+      response.end('<!doctype html><title>MaterialX validation</title>');
+    });
+  },
+};
+const server = await createServer({
+  configFile: false,
+  ...viteConfig,
+  plugins: [...viteConfig.plugins, validationPagePlugin],
+  server: { ...viteConfig.server, port, hmr: false, watch: null },
+});
 await server.listen();
 let browser, page, profileDir; const browserLog=[];
 try {
@@ -30,15 +45,11 @@ try {
   page = await browser.newPage(); await page.setViewport({ width: 1100, height: 700 });
   page.on('console',msg=>{browserLog.push(msg.text());if(browserLog.length>30)browserLog.shift();});
   const errors = []; page.on('pageerror', e => errors.push(e.message));
+  if (compileProfile) {
+    await page.exposeFunction('reportCompileProgress', message => console.log(message));
+  }
   if (compileProfile || process.argv.includes('--numeric-only') || process.argv.includes('--library-only') || process.argv.includes('--opacity-only') || process.argv.includes('--frames-only') || process.argv.includes('--bump-only') || process.argv.includes('--transport-only')) {
-    // Avoid renderer pipeline compilation: isolate graph/WGSL numeric failures.
-    const numericURL = `http://127.0.0.1:${port}/__numeric_validation__.html`;
-    await page.setRequestInterception(true);
-    page.on('request', request => {
-      if (request.url() === numericURL) request.respond({ status: 200, contentType: 'text/html', body: '<!doctype html><title>MaterialX numeric validation</title>' });
-      else request.continue();
-    });
-    await page.goto(numericURL, { waitUntil: 'domcontentloaded' });
+    await page.goto(`http://127.0.0.1:${port}${validationPage}`, { waitUntil: 'domcontentloaded' });
     if (compileProfile && !['glass', 'shaderball'].includes(compileProfile)) throw new Error('--compile-profile must be glass or shaderball');
     const numericReport = await page.evaluate(async ({renderValidation,libraryOnly,transportOnlyFromHost,compileProfile:compileCase,validateOnly:validateModules}) => {
       if (compileCase) {
@@ -48,6 +59,9 @@ try {
         ]);
         const canvas=document.createElement('canvas');canvas.width=64;canvas.height=64;document.body.append(canvas);
         const renderer=await createRenderer(canvas,{lightRT:true,resolutionScale:1});
+        renderer.addEventListener('progress', ({detail}) => {
+          if (typeof detail === 'string') void globalThis.reportCompileProgress(detail);
+        });
         try {
           const scene=compileCase==='glass'
             ? sceneModule.syntheticScene('glass')
@@ -70,8 +84,10 @@ try {
           const sceneLoadMilliseconds=performance.now()-loadStart;
           renderer.setMode('path-physical');
           await renderer.ensurePhysicalPipeline();
-          await renderer.renderStep();
-          await renderer.device.queue.onSubmittedWorkDone();
+          for (let step = 0; step < 256 && renderer.samples === 0; step++) {
+            await renderer.renderStep();
+          }
+          if (renderer.samples === 0) throw new Error('No physical sample completed within 256 dispatches');
           if(renderer.errors.length)throw new Error(renderer.errors.join('\n'));
           const capture=await renderer.capture({format:'float32'});
           if(!capture.pixels.every(Number.isFinite))throw new Error('Physical render produced non-finite pixels');
@@ -106,6 +122,7 @@ try {
         return { numeric, libraryGraphs, transport, adapter: { vendor: adapter.info.vendor, architecture: adapter.info.architecture, isFallbackAdapter: adapter.info.isFallbackAdapter } };
       } finally { device.destroy(); }
     }, {renderValidation:process.argv.includes('--bump-only')?'bump':process.argv.includes('--frames-only')?'frames':process.argv.includes('--opacity-only')?'opacity':null,libraryOnly:process.argv.includes('--library-only'),transportOnlyFromHost:process.argv.includes('--transport-only'),compileProfile,validateOnly});
+    console.log(JSON.stringify({ browser: await browser.version(), ...numericReport }, null, 2));
     if (hardware) assert.equal(numericReport.adapter.isFallbackAdapter, false);
     if (compileProfile) {
       assert.deepEqual(numericReport.errors,[]);
@@ -118,7 +135,6 @@ try {
         `${compileProfile} cold LightRT compile took ${numericReport.physicalCompilation.totalMilliseconds}ms`);
     }
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ browser: await browser.version(), ...numericReport }, null, 2));
   } else {
   await page.goto(`http://127.0.0.1:${port}/webgpu-mtlx.html?manual&width=96&height=64`, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForFunction(() => window.__webgpuMtlx?.ready || window.__webgpuMtlx?.errors.length, { timeout: 60000 });
@@ -332,4 +348,4 @@ try {
 } catch(e) {
   const state=await page?.evaluate(()=>({url:location.href,status:document.getElementById('status')?.textContent,ready:window.__webgpuMtlx?.ready,errors:window.__webgpuMtlx?.errors})).catch(()=>null);
   console.error(JSON.stringify({failure:e.message,state,browserLog},null,2));throw e;
-} finally { await browser?.close(); await server?.close(); if (typeof profileDir === 'string') fs.rmSync(profileDir, { recursive: true, force: true }); }
+} finally { if (chromeEndpoint) { await page?.close().catch(() => {}); browser?.disconnect(); } else await browser?.close(); await server?.close(); if (typeof profileDir === 'string') fs.rmSync(profileDir, { recursive: true, force: true }); }

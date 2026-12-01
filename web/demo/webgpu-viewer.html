@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="View USD scenes with WebGPU raster and progressive path tracing.">
   <link rel="icon" href="./favicon.svg">
-  <title>WebGPU USD Viewer · LightUSD</title>
+  <title>Experimental WebGPU USD Viewer · LightUSD</title>
   <link rel="stylesheet" href="./src/webgpu-viewer/viewer.css">
 </head>
 <body>
   <header>
     <a href="./index.html">LightUSD Demos</a>
-    <h1>WebGPU USD Viewer</h1>
+    <h1>WebGPU USD Viewer <small>(Experimental)</small></h1>
     <label>Renderer <select id="backend">
       <option value="raster">Raster</option>
       <option value="mutracer">MuTracer</option>
@@ -22,8 +22,14 @@
     <section class="stage" aria-label="3D viewport">
       <div id="viewport" tabindex="0" aria-label="Orbit by dragging and zoom with the mouse wheel"></div>
       <div class="status">
-        <span id="status" role="status">Starting WebGPU…</span>
-        <button id="reset-camera" type="button">Reset camera</button>
+        <div class="status-message" data-preparing>
+          <span class="status-spinner" aria-hidden="true"></span>
+          <span id="status" role="status">Starting WebGPU…</span>
+        </div>
+        <div class="stage-actions">
+          <button id="pause-samples" type="button" hidden>Pause</button>
+          <button id="reset-camera" type="button">Reset camera</button>
+        </div>
       </div>
     </section>
     <aside>
