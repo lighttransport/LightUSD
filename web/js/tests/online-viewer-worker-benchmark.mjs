@@ -21,9 +21,8 @@ for (const worker of [false, true]) {
   const browser = await puppeteer.launch({headless:true, protocolTimeout:300000, args:['--no-sandbox',...extraArgs]});
   try {
     const page = await browser.newPage();
-    await page.goto(new URL('usd-viewer.html', base).href, {waitUntil:'domcontentloaded', timeout:120000});
+    await page.goto(new URL(worker ? 'usd-viewer.html' : 'usd-viewer.html?main-thread', base).href, {waitUntil:'domcontentloaded', timeout:120000});
     await page.waitForFunction(() => !!window.__usdViewer, {timeout:120000});
-    await page.$eval('#worker-load', (element, enabled) => { element.checked = enabled; }, worker);
     let peakRss = 0, pendingRss = Promise.resolve(), measuring = false;
     const sampleRss = () => {
       if (measuring) return;
@@ -36,13 +35,19 @@ for (const worker of [false, true]) {
       const samples = []; let last = performance.now(), phase = '';
       const timer = setInterval(() => { const now = performance.now(); samples.push({delay:now - last, phase}); last = now; phase = document.querySelector('#fetch-progress-label').textContent; }, 25);
       const start = performance.now();
-      try { await window.__usdViewer.loadURL(url); }
+      try {
+        await window.__usdViewer.loadURL(url);
+        while (!window.__usdViewer.lastFrame && /^Loaded/.test(document.querySelector('#status').textContent)) {
+          if (performance.now() - start > 180000) throw Error('First frame timed out');
+          await new Promise(resolve => setTimeout(resolve, 25));
+        }
+      }
       finally { clearInterval(timer); }
       const sorted = samples.slice().sort((a,b) => a.delay-b.delay);
-      const gl = window.__usdViewer.renderer.getContext(), ext = gl.getExtension('WEBGL_debug_renderer_info');
       return {loadMs:performance.now() - start, longestTick:sorted.at(-1) || null,
         p95TickMs:sorted[Math.floor(sorted.length * .95)]?.delay || 0,
-        renderer:ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
+        mode:document.querySelector('#rendering-mode').textContent,
+        firstFrame:window.__usdViewer.lastFrame,
         userAgent:navigator.userAgent,
         status:document.querySelector('#status').textContent,
         loadStages:document.querySelector('#load-timings').textContent, buildStages:document.querySelector('#build-timings').textContent};

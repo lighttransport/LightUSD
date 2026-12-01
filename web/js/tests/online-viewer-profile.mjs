@@ -12,7 +12,7 @@ const page = await browser.newPage();
 let cdp;
 try {
   await page.setViewport({width:1280, height:800, deviceScaleFactor:1});
-  await page.goto(new URL('usd-viewer.html', base).href, {waitUntil:'networkidle2'});
+  await page.goto(new URL('usd-viewer.html?main-thread', base).href, {waitUntil:'networkidle2'});
   await page.waitForFunction(() => !!window.__usdViewer);
   await page.evaluate(() => window.__usdViewer.setProfiling(true));
   cdp = await page.createCDPSession();

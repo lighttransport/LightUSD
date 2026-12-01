@@ -6,7 +6,9 @@ const browser = await puppeteer.launch({headless:true, args:['--no-sandbox','--e
 try {
   const page = await browser.newPage();
   await page.setViewport({width:1280,height:800});
-  await page.goto(process.env.VIEWER_TEST_URL || 'http://127.0.0.1:4175/usd-viewer.html');
+  const viewerURL = new URL(process.env.VIEWER_TEST_URL || 'http://127.0.0.1:4175/usd-viewer.html');
+  viewerURL.searchParams.set('main-thread', '');
+  await page.goto(viewerURL.href);
   await page.waitForFunction(() => !!window.__usdViewer);
   await (await page.$('#file-input')).uploadFile(path.resolve('../../tests/usda/alpha-billboard-sidedness.usda'));
   await page.waitForFunction(() => /^(Loaded|Failed:)/.test(document.querySelector('#status').textContent), {timeout:90000});
@@ -73,6 +75,9 @@ try {
   await page.click('#play-btn');
   await page.evaluate(() => {
     const v = window.__usdViewer;
+    const playAll = document.querySelector('#play-all-clips');
+    playAll.checked = false;
+    playAll.dispatchEvent(new Event('change', {bubbles:true}));
     for (let i = 0; i < 4; i++) {
       const clip = v.state.clips[0].clone(); clip.name = `test clip ${i}`; clip.duration = i + 1;
       v.state.clips.push(clip); v.state.actions.push(v.state.mixer.clipAction(clip));

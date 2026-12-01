@@ -9,12 +9,14 @@ Tailscale IPv4 hosts. The default conversion limit is 512 MiB; large USDZ
 packages loaded by file range use 1 GiB. Input budget is not a guarantee that a
 scene fits in the conversion or browser memory budget.
 
-Use **640 MiB process peak RSS** as the default target for local large-scene
-viewer load measurements with Node.js 26 and file-backed USDZ input. Measure a
-fresh process (for example, with `/usr/bin/time -v`) so the result is comparable
-to the recorded regression runs. This is a performance target, not a process or
-browser memory cap. Keep it separate from the converter's memory budget, which
-can be raised for large range-loaded packages.
+The Performance panel lets you set the **process peak RSS target**, defaulting
+to **640 MiB**. The target is saved in this browser and guides local large-scene
+measurements; the viewer cannot read process RSS. Measure a Node.js CLI run
+externally (for example, with `/usr/bin/time -v` in a fresh Node.js 26 process),
+or monitor the browser process with the operating system. Changing the target
+does not change the converter's memory budget or impose a browser memory cap.
+The panel also shows the HTML/JS commit or source hash and a separate SHA-256
+prefix for the copied WASM artifact set.
 
 The **Scene tree** uses bounded composed prim path/type metadata, supplemented
 by render-scene nodes, rather than the optimized draw hierarchy. Select a row or click the viewport, then use **Frame
@@ -30,6 +32,12 @@ selects its lighting and background. Turn it off to use the chosen viewer
 environment preset. The preference is retained when another scene is loaded.
 **Save PNG** captures the current viewport; **Save view** exports camera,
 lighting and display settings as JSON alongside it.
+
+Scenes with multiple animation clips play all clips together on load by default.
+The **Play all clips together** toggle switches between concurrent playback and
+the selected clip; the Play button label reflects the active mode. The selected
+clip controls the timeline scrubber, and the toggle preference is saved in this
+browser.
 
 **Find variants** shows choices observed in the composed scene, including
 referenced layers. Nested choices in unselected branches become available after
@@ -51,25 +59,32 @@ configurable: disabling it can reduce submission overhead but may render more
 offscreen geometry.
 Material deduplication is enabled by default for new loads; disable it in the
 Performance panel and reload to compare behavior.
+**Low-memory processing** is enabled by default. It streams root-layer input,
+keeps package media deferred, and uses compact node records. Turn it off in the
+Performance panel to compare loading behavior; this affects package and node
+copying, not the converter memory limit. File-range USDZ loading still streams
+its root layer when **Read file ranges** is selected.
 
-**Load in worker** is an experimental opt-in. It moves composition and
-conversion to a dedicated worker, transfers owned scene arrays and texture
-bytes, and terminates the worker when the load is cancelled. The normal path
-remains available if a browser or scene exposes a worker-specific issue. A
-worker may use more peak memory, since the root input is copied for transfer
-and the browser holds a separate WASM instance.
+**Offscreen rendering** runs by default when the browser supports WebGL in a
+dedicated worker. The worker owns the canvas, USD conversion, textures, scene,
+and rendering. The Performance panel shows the active mode. Open
+`usd-viewer.html?main-thread` to compare against the compatibility renderer.
+Replacing or clearing a scene during a load can restart the worker so the page
+can interrupt synchronous WASM conversion.
 
-One headless Chrome measurement on a Radeon RX 9070 XT illustrates these
-tradeoffs; it is not a cross-device benchmark. For CarbonFrameBike, batching
-reduced draw calls from 332 to 185, but CPU submission and GPU time varied
-with batch culling and between runs. In a separate load measurement, the
-worker reduced the longest observed main-thread scheduling delay from about
-781 ms to 227 ms, while interactive load time increased from 4.8 s to 8.2 s.
-Estimated aggregate process RSS rose from 1.15 GB to 1.21 GB; that estimate
-can count shared memory more than once. Test your own scenes and device before
-enabling either option.
+To run the browser smoke test, serve the demo production build and pass its
+viewer URL to the test script. It uses the Puppeteer dependency in `web/js`.
 
-A second headless run on Windows with Edge and an RX 570 (ANGLE Direct3D 11)
+```sh
+LIGHTUSD_VIEWER_URL=http://localhost:4173/usd-viewer.html \
+  node web/js/tests/online-viewer-offscreen.test.mjs
+```
+
+A headless Chrome measurement on a Radeon RX 9070 XT found that batching
+reduced CarbonFrameBike draw calls from 332 to 185. CPU submission and GPU time
+varied with batch culling and between runs.
+
+A headless run on Windows with Edge and an RX 570 (ANGLE Direct3D 11)
 also found identical initial images for the bike, chess set and CesiumMan.
 For the bike, batching changed CPU submission from 2.32 to 2.46 ms and GPU
 time from 1.45 to 2.30 ms. For the chess set, the corresponding values were

@@ -6,7 +6,9 @@ try {
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.goto(process.env.VIEWER_TEST_URL || 'http://127.0.0.1:4175/usd-viewer.html');
+  const viewerURL = new URL(process.env.VIEWER_TEST_URL || 'http://127.0.0.1:4175/usd-viewer.html');
+  viewerURL.searchParams.set('main-thread', '');
+  await page.goto(viewerURL.href);
   await page.waitForFunction(() => !!window.__usdViewer);
   await page.evaluate(() => {
     const original = window.fetch;

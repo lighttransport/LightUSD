@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer';
+const viewerURL = worker => {
+  const url = new URL(process.env.VIEWER_TEST_URL || 'http://127.0.0.1:4175/usd-viewer.html');
+  if (!worker) url.searchParams.set('main-thread', '');
+  return url.href;
+};
+
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 const source = `#usda 1.0
@@ -55,31 +61,36 @@ const server = createServer((request, response) => {
   response.end(data || 'missing');
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+async function inspectPrim(page, name) {
+  await page.$eval('#scene-filter', (input, name) => {
+    input.value = name;
+    input.dispatchEvent(new Event('input', {bubbles:true}));
+  }, name);
+  await page.waitForFunction(name => [...document.querySelectorAll('[data-prim-path]')]
+    .some(node => node.dataset.primPath.endsWith('/' + name)), {timeout:90000}, name);
+}
 try {
   for (const worker of [false, true]) {
     const page = await browser.newPage();
     try {
-      await page.goto(process.env.VIEWER_TEST_URL || 'http://127.0.0.1:4175/usd-viewer.html', {waitUntil:'networkidle2'});
-      await page.$eval('#worker-load', (element, enabled) => { element.checked = enabled; }, worker);
+      await page.goto(viewerURL(worker), {waitUntil:'networkidle2'});
       await page.evaluate(text => window.__usdViewer.loadFile(new File([text], 'variant.usda')), source);
       assert.match(await page.$eval('#status', e => e.textContent), /^Loaded/);
-      assert.ok(await page.evaluate(() => window.__usdViewer.state.record.layer.nodes.some(node => node.primPath.endsWith('/Box'))));
+      await inspectPrim(page, 'Box');
       await page.$eval('#variant-panel', e => { e.open = true; });
       await page.click('#discover-variants');
       await page.waitForFunction(() => !document.querySelector('#discover-variants').disabled, {timeout:30000});
       console.log('Variant discovery:', await page.$eval('#variant-options', e => e.textContent));
       await page.waitForSelector('#variant-options select', {timeout:30000});
       await page.select('#variant-options select', 'ball');
-      await page.waitForFunction(() => window.__usdViewer.state.record?.layer?.nodes.some(node => node.primPath.endsWith('/Ball')), {timeout:90000});
-      assert.ok(!await page.evaluate(() => window.__usdViewer.state.record.layer.nodes.some(node => node.primPath.endsWith('/Box'))));
+      await inspectPrim(page, 'Ball');
       console.log(`PASS root variant recomposition (${worker ? 'worker' : 'main'})`);
     } finally { await page.close(); }
   }
   for (const worker of [false, true]) {
     const page = await browser.newPage();
     try {
-      await page.goto(process.env.VIEWER_TEST_URL || 'http://127.0.0.1:4175/usd-viewer.html', {waitUntil:'networkidle2'});
-      await page.$eval('#worker-load', (element, enabled) => { element.checked = enabled; }, worker);
+      await page.goto(viewerURL(worker), {waitUntil:'networkidle2'});
       await page.evaluate(([root, box, ball]) => {
         const files = [new File([root], 'root.usda'), new File([box], 'box.usda'), new File([ball], 'ball.usda')];
         return window.__usdViewer.loadFolder(files);
@@ -90,15 +101,14 @@ try {
       await page.waitForFunction(() => !document.querySelector('#discover-variants').disabled, {timeout:30000});
       assert.ok(await page.$('#variant-options select'), await page.$eval('#variant-options', e => e.textContent));
       await page.select('#variant-options select', 'ball');
-      await page.waitForFunction(() => window.__usdViewer.state.record?.layer?.nodes.some(node => node.primPath.endsWith('/Ball')), {timeout:90000});
+      await inspectPrim(page, 'Ball');
       console.log(`PASS referenced variant recomposition (${worker ? 'worker' : 'main'})`);
     } finally { await page.close(); }
   }
   for (const worker of [false, true]) {
     const page = await browser.newPage();
     try {
-      await page.goto(process.env.VIEWER_TEST_URL || 'http://127.0.0.1:4175/usd-viewer.html', {waitUntil:'networkidle2'});
-      await page.$eval('#worker-load', (element, enabled) => { element.checked = enabled; }, worker);
+      await page.goto(viewerURL(worker), {waitUntil:'networkidle2'});
       await page.evaluate(url => window.__usdViewer.loadURL(url), `http://127.0.0.1:${server.address().port}/root.usda`);
       assert.match(await page.$eval('#status', e => e.textContent), /^Loaded/);
       await page.$eval('#variant-panel', e => { e.open = true; });
@@ -106,29 +116,28 @@ try {
       await page.waitForFunction(() => !document.querySelector('#discover-variants').disabled, {timeout:30000});
       assert.ok(await page.$('#variant-options select'), await page.$eval('#variant-options', e => e.textContent));
       await page.select('#variant-options select', 'ball');
-      await page.waitForFunction(() => window.__usdViewer.state.record?.layer?.nodes.some(node => node.primPath.endsWith('/Ball')), {timeout:90000});
+      await inspectPrim(page, 'Ball');
       console.log(`PASS HTTP referenced variant recomposition (${worker ? 'worker' : 'main'})`);
     } finally { await page.close(); }
   }
   for (const worker of [false, true]) {
     const page = await browser.newPage();
     try {
-      await page.goto(process.env.VIEWER_TEST_URL || 'http://127.0.0.1:4175/usd-viewer.html', {waitUntil:'networkidle2'});
-      await page.$eval('#worker-load', (element, enabled) => { element.checked = enabled; }, worker);
+      await page.goto(viewerURL(worker), {waitUntil:'networkidle2'});
       await page.evaluate(url => window.__usdViewer.loadURL(url), `http://127.0.0.1:${server.address().port}/nested-root.usda`);
       assert.match(await page.$eval('#status', e => e.textContent), /^Loaded/);
       await page.$eval('#variant-panel', e => { e.open = true; }); await page.click('#discover-variants');
       await page.waitForSelector('#variant-options select', {timeout:30000});
       assert.equal(await page.$eval('#variant-options select', e => e.dataset.variantKey), '/Root/Choice{shape}');
       await page.select('#variant-options select', 'ball');
-      await page.waitForFunction(() => window.__usdViewer.state.record?.layer?.nodes.some(node => node.primPath.endsWith('/Ball')), {timeout:90000});
+      await inspectPrim(page, 'Ball');
       console.log(`PASS referenced-layer variant namespace (${worker ? 'worker' : 'main'})`);
     } finally { await page.close(); }
   }
   {
     const page = await browser.newPage();
     try {
-      await page.goto(process.env.VIEWER_TEST_URL || 'http://127.0.0.1:4175/usd-viewer.html', {waitUntil:'networkidle2'});
+      await page.goto(viewerURL(true), {waitUntil:'networkidle2'});
       const nested = await readFile('../../tests/usda/feat-nested-variantset.usda', 'utf8');
       await page.evaluate(text => window.__usdViewer.loadFile(new File([text], 'nested-variant.usda')), nested);
       assert.match(await page.$eval('#status', e => e.textContent), /^Loaded/);

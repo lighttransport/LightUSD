@@ -9,7 +9,7 @@ async function run(cached) {
   const page = await browser.newPage();
   await page.setRequestInterception(true);
   page.on('request', async request => {
-    if (!new URL(request.url()).pathname.endsWith('/src/entries/usd-viewer.js')) return request.continue();
+    if (!new URL(request.url()).pathname.endsWith('/src/viewer-engine.js')) return request.continue();
     try {
       const response = await fetch(request.url()); let body = await response.text();
       const original = 'useCachedStaticBounds:!cache.reason';
@@ -21,7 +21,7 @@ async function run(cached) {
     } catch { await request.abort(); }
   });
   try {
-    await page.goto(new URL('usd-viewer.html', base).href, {waitUntil:'networkidle2'});
+    await page.goto(new URL('usd-viewer.html?main-thread', base).href, {waitUntil:'networkidle2'});
     await page.evaluate(url => window.__usdViewer.loadURL(url), new URL(`__lightusd_assets/usd-wg/${asset}`, base).href);
     assert.match(await page.$eval('#status', element => element.textContent), /^Loaded/);
     return await page.evaluate(() => {

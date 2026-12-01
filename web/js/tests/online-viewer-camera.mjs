@@ -25,7 +25,9 @@ def Xform "World" {
 const browser = await puppeteer.launch({headless:true, args:['--no-sandbox','--enable-unsafe-swiftshader']});
 try {
   const page = await browser.newPage();
-  await page.goto(process.env.VIEWER_TEST_URL || 'http://127.0.0.1:4175/usd-viewer.html', {waitUntil:'networkidle2'});
+  const viewerURL = new URL(process.env.VIEWER_TEST_URL || 'http://127.0.0.1:4175/usd-viewer.html');
+  viewerURL.searchParams.set('main-thread', '');
+  await page.goto(viewerURL.href, {waitUntil:'networkidle2'});
   await page.evaluate(text => window.__usdViewer.loadFile(new File([text], 'camera.usda')), source);
   assert.match(await page.$eval('#status', e => e.textContent), /^Loaded/);
   await page.$eval('#scene-panel', e => { e.open = true; });

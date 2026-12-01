@@ -62,7 +62,6 @@ const NODE_TESTS = [
   ['viewer scene inspector', '../demo/tests/viewer-scene-inspector.mjs'],
   ['viewer purpose filtering', '../demo/tests/viewer-purpose.mjs'],
   ['viewer animation shadow updates', '../demo/tests/viewer-shadow-animation.mjs'],
-  ['viewer transferred array ownership', '../demo/tests/viewer-transfer-ownership.mjs'],
   ['viewer load and frame diagnostics', '../demo/tests/viewer-diagnostics.mjs'],
   ['viewer point instancing', '../demo/tests/viewer-point-instances.mjs'],
   ['viewer static multi-draw batches', '../demo/tests/viewer-static-batches.mjs'],

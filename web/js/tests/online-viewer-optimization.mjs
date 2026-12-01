@@ -20,7 +20,7 @@ async function capture(asset, baseline) {
   if (baseline && !batchOnly) {
     await page.setRequestInterception(true);
     page.on('request', async request => {
-      if (!new URL(request.url()).pathname.endsWith('/src/entries/usd-viewer.js')) return request.continue();
+      if (!new URL(request.url()).pathname.endsWith('/src/viewer-engine.js')) return request.continue();
       try {
         const response = await fetch(request.url()); let body = await response.text();
         const options = "materialDedup:$('material-dedup').checked, cacheMaterials:true, dedupGeometry:false, batchNodes:!openChess, scopeMeshCopies:true";
@@ -35,7 +35,7 @@ async function capture(asset, baseline) {
     });
   }
   try {
-    await page.goto(new URL('usd-viewer.html', base).href, {waitUntil:'networkidle2'});
+    await page.goto(new URL('usd-viewer.html?main-thread', base).href, {waitUntil:'networkidle2'});
     await page.waitForFunction(() => !!window.__usdViewer);
     await page.$eval('#multi-draw', (element, enabled) => { element.checked = enabled; }, !batchOnly || !baseline);
     const start = Date.now();

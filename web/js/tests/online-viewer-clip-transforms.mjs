@@ -7,7 +7,7 @@ const extraArgs = process.env.VIEWER_BENCH_CHROME_ARGS ? JSON.parse(process.env.
 const browser = await puppeteer.launch({headless:true, protocolTimeout:300000, args:['--no-sandbox',...extraArgs]});
 try {
   const page = await browser.newPage();
-  await page.goto(new URL('usd-viewer.html', base).href, {waitUntil:'networkidle2'});
+  await page.goto(new URL('usd-viewer.html?main-thread', base).href, {waitUntil:'networkidle2'});
   await page.$eval('#multi-draw', element => { element.checked = true; });
   await page.evaluate(url => window.__usdViewer.loadURL(url), new URL(`__lightusd_assets/usd-wg/${asset}`, base).href);
   assert.match(await page.$eval('#status', element => element.textContent), /^Loaded/);

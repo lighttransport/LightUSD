@@ -523,9 +523,10 @@ asset paths to run a subset. The bounds and clip-transform tests compare
 animation results and report the work performed. Timings depend on the machine
 and are diagnostic only.
 
-`VIEWER_BENCH_ASSETS` selects comma-separated USD-WG paths;
-`VIEWER_BENCH_WORKER=1` benchmarks the worker path. The benchmark reports the
-actual WebGL renderer and CPU submission time. `VIEWER_BENCH_CHROME_ARGS`
+`VIEWER_BENCH_ASSETS` selects comma-separated USD-WG paths. The frame benchmark
+uses the compatibility renderer to measure WebGL submission and GPU time
+directly. The worker responsiveness benchmark compares first-frame timing in
+both rendering modes. `VIEWER_BENCH_CHROME_ARGS`
 accepts a JSON array of additional Chromium flags for controlled experiments.
 `VIEWER_BENCH_BATCH=1` enables multi-draw in the benchmark.
 Set `VIEWER_MEASURE_GPU=1` on the optimization comparison to report optional

@@ -12,18 +12,36 @@ async function capture(worker) {
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   try {
     await page.setViewport({width:1280,height:800});
-    await page.goto(new URL('usd-viewer.html', base).href, {waitUntil:'networkidle2'});
-    await page.$eval('#worker-load', (element, enabled) => { element.checked = enabled; }, worker);
+    await page.goto(new URL(worker ? 'usd-viewer.html' : 'usd-viewer.html?main-thread', base).href, {waitUntil:'networkidle2'});
     await page.evaluate(url => window.__usdViewer.loadURL(url), new URL(`__lightusd_assets/usd-wg/${asset}`, assetBase).href);
     assert.match(await page.$eval('#status', e => e.textContent), /^Loaded/);
-    const stats = await page.evaluate(() => {
-      const v = window.__usdViewer; let meshes=0, skins=0;
-      v.world.traverse(object => { if (object.isMesh) meshes++; if (object.isSkinnedMesh) skins++; });
-      return {meshes, skins, clips:v.state.clips.length, nodes:v.state.record.layer.nodes.length};
-    });
-    if (stats.clips) { await page.click('#play-btn'); await page.$eval('#scrub', e => { e.value='0.5'; e.dispatchEvent(new Event('input', {bubbles:true})); }); }
-    await new Promise(resolve => setTimeout(resolve, 500));
-    const image = PNG.sync.read(await (await page.$('#viewport')).screenshot({type:'png'}));
+    await page.waitForFunction(() => window.__usdViewer.lastFrame?.calls > 1);
+    const stats = await page.evaluate(() => Object.fromEntries(
+      ['meshes', 'materials', 'textures', 'anims'].map(key => [key, Number(document.querySelector('#stat-' + key).textContent)])
+    ));
+    if (stats.anims) {
+      await page.click('#play-btn');
+      await page.waitForFunction(() => document.querySelector('#play-btn').textContent.startsWith('Play'));
+      await page.$eval('#scrub', e => { e.value='0.5'; e.dispatchEvent(new Event('input', {bubbles:true})); });
+    }
+    const pixels = await page.evaluate(() => new Promise((resolve, reject) => {
+      const createObjectURL = URL.createObjectURL;
+      const timeout = setTimeout(() => {
+        URL.createObjectURL = createObjectURL;
+        reject(new Error('PNG export timed out'));
+      }, 15000);
+      URL.createObjectURL = blob => {
+        const url = createObjectURL(blob);
+        if (blob.type === 'image/png') {
+          URL.createObjectURL = createObjectURL;
+          clearTimeout(timeout);
+          blob.arrayBuffer().then(bytes => resolve(Array.from(new Uint8Array(bytes))), reject);
+        }
+        return url;
+      };
+      document.querySelector('#save-image').click();
+    }));
+    const image = PNG.sync.read(Buffer.from(pixels));
     assert.deepEqual(errors, []);
     return {stats,image};
   } finally { await page.close(); }
@@ -31,26 +49,28 @@ async function capture(worker) {
 try {
   const main = await capture(false), worker = await capture(true);
   assert.deepEqual(worker.stats, main.stats);
+  assert.deepEqual([worker.image.width, worker.image.height], [main.image.width, main.image.height]);
   const diff = pixelmatch(main.image.data, worker.image.data, null, main.image.width, main.image.height, {threshold:0.1});
   assert.ok(diff / (main.image.width * main.image.height) < 0.001, `${diff} pixels differ`);
   console.log(`PASS worker scene, animation and image parity: ${diff} pixels differ`);
   const page = await browser.newPage();
   try {
-    await page.goto(new URL('usd-viewer.html', base).href, {waitUntil:'networkidle2'});
-    await page.$eval('#worker-load', element => { element.checked = true; });
-    await page.evaluate(url => {
-      const OriginalWorker = window.Worker; window.workerTerminations = 0;
+    await page.evaluateOnNewDocument(() => {
+      const OriginalWorker = window.Worker;
+      window.workerTerminations = 0;
       window.Worker = class extends OriginalWorker {
-        constructor(...args) { super(...args); window.workerStarted = true; }
         terminate() { window.workerTerminations++; return super.terminate(); }
       };
-      window.pendingLoad = window.__usdViewer.loadURL(url);
-    }, new URL(`__lightusd_assets/usd-wg/${asset}`, assetBase).href);
-    await page.waitForFunction(() => window.workerStarted, {timeout:90000});
+    });
+    await page.goto(new URL('usd-viewer.html', base).href, {waitUntil:'networkidle2'});
+    await page.waitForFunction(() => document.querySelector('#rendering-mode').textContent.startsWith('Offscreen'));
+    await page.evaluate(url => { window.pendingLoad = window.__usdViewer.loadURL(url); },
+      new URL(`__lightusd_assets/usd-wg/${asset}`, assetBase).href);
+    await page.waitForFunction(() => document.querySelector('#fetch-progress').style.display === 'block');
     await page.click('#clear-btn');
     await page.evaluate(() => window.pendingLoad);
     assert.ok(await page.evaluate(() => window.workerTerminations > 0), 'cancellation must terminate the worker');
-    assert.match(await page.$eval('#status', e => e.textContent), /^Scene cleared/);
+    await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('Scene cleared'));
     await page.evaluate(url => window.__usdViewer.loadURL(url), new URL(`__lightusd_assets/usd-wg/${asset}`, assetBase).href);
     assert.match(await page.$eval('#status', e => e.textContent), /^Loaded/);
     console.log('PASS worker cancellation, cleanup and subsequent load');

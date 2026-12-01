@@ -496,6 +496,11 @@ export async function loadArchiveTexture(adapter, assetPath, role = 'data', samp
     const images = await Promise.all(udim.tiles.map(async (tile) => {
       const mimeType = browserTextureMimeType(tile.path);
       const blob = tile.bytes instanceof Blob ? tile.bytes.slice(0, tile.bytes.size, mimeType) : new Blob([tile.bytes], mimeType ? { type: mimeType } : undefined);
+      // Tiles are copied into the atlas in image coordinates. Decode without
+      // flipping here, since CanvasTexture flips the completed atlas on upload.
+      if (typeof window === 'undefined' && typeof createImageBitmap === 'function') {
+        return { ...tile, image: await createImageBitmap(blob, { colorSpaceConversion: 'none' }) };
+      }
       const blobUrl = URL.createObjectURL(blob);
       try {
         const image = await new THREE.ImageLoader().loadAsync(blobUrl);
@@ -517,6 +522,7 @@ export async function loadArchiveTexture(adapter, assetPath, role = 'data', samp
     for (const tile of images) {
       const y = (udim.rows - 1 - tile.v) * tileHeight;
       context.drawImage(tile.image, tile.u * tileWidth, y, tileWidth, tileHeight);
+      tile.image.close?.();
     }
     const texture = new THREE.CanvasTexture(canvas);
     texture.name = `${assetPath} [${images.map((tile) => tile.id).join(',')}]`;

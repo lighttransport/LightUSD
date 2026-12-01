@@ -14,10 +14,9 @@ for (const asset of assets) {
     const page = await browser.newPage();
     try {
       await page.setViewport({width:1280,height:800});
-      await page.goto(new URL('usd-viewer.html', base).href, {waitUntil:'domcontentloaded', timeout:120000});
+      await page.goto(new URL('usd-viewer.html?main-thread', base).href, {waitUntil:'domcontentloaded', timeout:120000});
       await page.waitForFunction(() => !!window.__usdViewer, {timeout:120000});
       if (process.env.VIEWER_BENCH_BATCH === '1') await page.$eval('#multi-draw', element => { element.checked = true; });
-      if (process.env.VIEWER_BENCH_WORKER === '1') await page.$eval('#worker-load', element => { element.checked = true; });
       const start = Date.now();
       await page.evaluate(url => window.__usdViewer.loadURL(url), new URL(`__lightusd_assets/usd-wg/${asset}`, base).href);
       const loadMs = Date.now() - start;

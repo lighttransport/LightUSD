@@ -146,7 +146,7 @@ function nextAnimationFrame() {
         // visible (headless/Xvfb and background tabs). Worker conversion only
         // needs to yield to its task queue; reserve rAF for the window where it
         // actually synchronizes UI progress with painting.
-        if (typeof document !== 'undefined' &&
+        if (typeof window !== 'undefined' &&
             typeof requestAnimationFrame === 'function') {
             requestAnimationFrame(() => resolve());
         } else {

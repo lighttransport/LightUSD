@@ -1,20 +1,54 @@
 import { defineConfig } from 'vite'
+import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import path from 'path'
-import { copyLocalWasmProducts } from '../build-utils.mjs'
+import { copyLocalWasmProducts, localWasmProductsBuildId } from '../build-utils.mjs'
 import { compression } from 'vite-plugin-compression2'
 import { assetDevServer } from './asset-dev-server.mjs'
 
+function htmlBuildId(repoRoot, demoDir) {
+  const supplied = process.env.LIGHTUSD_HTML_BUILD_ID || process.env.LIGHTUSD_BUILD_HASH || process.env.GITHUB_SHA
+  if (supplied) return supplied.slice(0, 12)
+  try {
+    const revision = execFileSync('git', ['rev-parse', '--short=12', 'HEAD'], {
+      cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    const changes = execFileSync('git', ['status', '--porcelain', '--untracked-files=no'], {
+      cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    return `${revision}${changes ? '-dirty' : ''}`
+  } catch {
+    const hash = createHash('sha256')
+    for (const relative of [
+      'src/entries/usd-viewer.js', 'src/online-usd-viewer.js',
+      'src/viewer-performance-settings.js', 'vite.config.js', '../build-utils.mjs',
+    ]) {
+      try { hash.update(readFileSync(path.join(demoDir, relative))) }
+      catch { hash.update(`${relative}:missing`) }
+    }
+    return `src-${hash.digest('hex').slice(0, 12)}`
+  }
+}
+
 // Do not minify(we want to make demo website simple)
 // base: "./" => make asset path relative(required for static hosting of lightusd demo page at github pages)
-export default defineConfig(({ command }) => {
+export default defineConfig(async ({ command }) => {
   const pagesBuild = process.env.LIGHTUSD_PAGES_BUILD === '1';
   const assetRoot = command === 'serve' ? process.env.LIGHTUSD_ASSETS_ROOT : '';
   const lightusdRoot = path.resolve(__dirname, '../js/src/lightusd');
   const coreUtils = path.resolve(lightusdRoot, 'RenderSceneUtils.js');
+  const repoRoot = path.resolve(__dirname, '../..');
+  const htmlId = htmlBuildId(repoRoot, __dirname);
+  const wasmId = await localWasmProductsBuildId(lightusdRoot);
 
   return {
     base: "./",
-    define: { __LIGHTUSD_ASSETS_LOCAL__: JSON.stringify(Boolean(assetRoot)) },
+    define: {
+      __LIGHTUSD_ASSETS_LOCAL__: JSON.stringify(Boolean(assetRoot)),
+      __LIGHTUSD_HTML_BUILD_ID__: JSON.stringify(htmlId),
+      __LIGHTUSD_WASM_BUILD_ID__: JSON.stringify(wasmId),
+    },
     server: {
         fs: {
             allow: [__dirname, path.resolve(__dirname, '../js')],

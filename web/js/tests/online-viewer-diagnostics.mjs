@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer';
+const viewerURL = worker => {
+  const url = new URL(process.env.VIEWER_TEST_URL || 'http://127.0.0.1:4175/usd-viewer.html');
+  if (!worker) url.searchParams.set('main-thread', '');
+  return url.href;
+};
+
 const source = `#usda 1.0
 def Xform "World" {
  def Shader "Texture" {
@@ -17,8 +23,7 @@ try {
   for (const worker of [false, true]) {
     const page = await browser.newPage();
     try {
-      await page.goto(process.env.VIEWER_TEST_URL || 'http://127.0.0.1:4175/usd-viewer.html');
-      await page.$eval('#worker-load', (element, enabled) => { element.checked = enabled; }, worker);
+      await page.goto(viewerURL(worker));
       await page.evaluate(text => window.__usdViewer.loadFile(new File([text], 'missing-texture.usda')), source);
       assert.match(await page.$eval('#status', element => element.textContent), /^Loaded.*diagnostic/);
       assert.match(await page.$eval('#load-warnings', element => element.textContent), /Missing asset:.*missing\.png/);

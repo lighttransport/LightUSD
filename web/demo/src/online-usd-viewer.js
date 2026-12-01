@@ -1,4 +1,5 @@
 import { flattenOverHttp } from 'lightusd-js/http-asset-resolver.js';
+import { viewerMemoryProcessingOptions } from './viewer-performance-settings.js';
 import {
   AssetBudget, chooseRootFile, formatBytes, githubContentsRequest,
   MAX_ASSET_BYTES, viewerAssetLimit, normalizeAssetKey,
@@ -180,13 +181,14 @@ export class HttpAssetResolver {
 
 export async function composeLayer({ loader, bytes, filename, resolver, onStatus = () => {}, onProgress = () => {}, renderOptions = {}, variantOverrides = {}, signal = null, collectPrimInfo = false }) {
   const started = performance.now();
+  const {lowMemoryMode = true, ...loaderOptions} = renderOptions;
+  const memoryOptions = viewerMemoryProcessingOptions(lowMemoryMode);
   if (bytes instanceof Blob && !Object.keys(variantOverrides).length) {
     const sets = [];
     const layer = await loader.parseAsync(bytes, filename, {
       backend: 'core', maxMemoryLimitMB: bytes.size > 256 * 1024 * 1024 ? 1024 : 512,
-      includeCustomAnimation: false, deferPackageMedia: true, compactNodeMatrices: true,
-      omitNodeWorldMatrices: true,
-      ...renderOptions, onProgress, signal,
+      includeCustomAnimation: false, ...memoryOptions,
+      ...loaderOptions, onProgress, signal,
       onVariants: variants => {
         for (const {primPath, variantSets} of variants) {
           for (const set of variantSets) {
@@ -210,7 +212,8 @@ export async function composeLayer({ loader, bytes, filename, resolver, onStatus
   const compositionMs = performance.now() - started;
   const conversionStart = performance.now();
   const layer = await loader.parseAsync(flattened.usdz, 'scene.usdz', {
-    backend: 'core', maxMemoryLimitMB: 512, includeCustomAnimation: false, deferPackageMedia: true, streamRootLayer: true, compactNodeMatrices: true, omitNodeWorldMatrices: true, ...renderOptions, onProgress, signal,
+    backend: 'core', maxMemoryLimitMB: 512, includeCustomAnimation: false,
+    ...memoryOptions, ...loaderOptions, onProgress, signal,
   });
   return { layer, sourceLayers:flattened.stats?.variants ? null : sourceLayers, variants:flattened.stats?.variants, composition: 'references and payloads', compositionMs,
     conversionMs: performance.now() - conversionStart };

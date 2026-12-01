@@ -5,7 +5,9 @@ import puppeteer from 'puppeteer';
 const browser = await puppeteer.launch({headless:true, args:['--no-sandbox','--enable-unsafe-swiftshader']});
 try {
   const page = await browser.newPage();
-  await page.goto(process.env.VIEWER_TEST_URL || 'http://127.0.0.1:4175/usd-viewer.html');
+  const viewerURL = new URL(process.env.VIEWER_TEST_URL || 'http://127.0.0.1:4175/usd-viewer.html');
+  viewerURL.searchParams.set('main-thread', '');
+  await page.goto(viewerURL.href);
   await (await page.$('#file-input')).uploadFile(path.resolve('../../tests/usda/alpha-billboard-sidedness.usda'));
   await page.waitForFunction(() => /^(Loaded|Failed:)/.test(document.querySelector('#status').textContent), {timeout:90000});
   assert.match(await page.$eval('#status', e => e.textContent), /^Loaded/);

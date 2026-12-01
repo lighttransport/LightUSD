@@ -35,9 +35,8 @@ export function cacheViewerTransforms(root, animationRoot, clips) {
   return {cached, reason:''};
 }
 
-// The viewer plays one clip at a time. Nodes targeted only by other clips do
-// not need to rebuild local/world matrices on every frame. Keep bones and
-// skinned meshes live, and restore all candidates if the clip is unknown.
+// Selected-clip mode can skip matrix updates for targets used by other clips.
+// All-clips mode restores every candidate so every animation target stays live.
 export function createClipTransformController(animationRoot, clips) {
   const targetsByClip = [];
   try {

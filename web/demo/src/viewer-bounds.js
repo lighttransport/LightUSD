@@ -1,6 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 import * as THREE from 'three';
 
+const ENVIRONMENT_BOUNDS_NAME = /(?:^|[\/._\-\s])(?:sky(?:box|dome)?|background|environment(?:dome|sphere|box)|env(?:dome|sphere|box))(?:$|[\/._\-\s])/i;
+
+function boundsGeometryObjects(root) {
+  const all = [], content = [];
+  root.traverse(object => {
+    if (!object.geometry) return;
+    all.push(object);
+    const metadata = object.userData?.usdMesh;
+    const names = [metadata?.primName, metadata?.primPath, object.name];
+    if (!names.some(name => typeof name === 'string' && ENVIRONMENT_BOUNDS_NAME.test(name))) {
+      content.push(object);
+    }
+  });
+  // Keep sky-only files frameable, while avoiding distant sky shells pulling
+  // ordinary scenes far away from their useful geometry.
+  return content.length ? content : all;
+}
+
 // Box3's precise path does not account for BatchedMesh instance transforms.
 // Match its per-vertex bounds for normal meshes, and apply each multi-draw
 // instance matrix to its own vertex range. Point instancers use their existing
@@ -50,9 +68,7 @@ function boundsForObjects(root, objects, force = true, cache = null) {
 }
 
 export function computeViewerBounds(root) {
-  const objects = [];
-  root.traverse(object => { if (object.geometry) objects.push(object); });
-  return boundsForObjects(root, objects);
+  return boundsForObjects(root, boundsGeometryObjects(root));
 }
 
 // Used only while sampling animation with frozen, known-static local matrices.
@@ -60,11 +76,12 @@ export function computeViewerBounds(root) {
 // skinned and morphable geometry must always be evaluated at each pose.
 export function createViewerBoundsSampler(root, {targets = null, fixedBoundsCache = null} = {}) {
   const dynamicNodes = new Set(), fixed = [], moving = [];
+  const framedObjects = new Set(boundsGeometryObjects(root));
   root.traverse(object => {
     const animated = targets ? targets.has(object.name) || targets.has(object.uuid) : object.matrixAutoUpdate;
     const dynamic = dynamicNodes.has(object.parent) || animated || object.isBone || object.isSkinnedMesh;
     if (dynamic) dynamicNodes.add(object);
-    if (object.geometry) {
+    if (object.geometry && framedObjects.has(object)) {
       const morphable = Object.values(object.geometry.morphAttributes || {}).some(attributes => attributes.length);
       (dynamic || morphable || object.isInstancedMesh || object.isBatchedMesh ? moving : fixed).push(object);
     }

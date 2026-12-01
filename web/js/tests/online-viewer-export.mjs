@@ -18,6 +18,7 @@ try {
   const png = await page.evaluate(async () => [...new Uint8Array(await window.exportedBlobs[0].slice(0,8).arrayBuffer())]);
   assert.deepEqual(png, [137,80,78,71,13,10,26,10]);
   await page.click('#save-view');
+  await page.waitForFunction(() => window.exportedBlobs.length === 2);
   const view = await page.evaluate(async () => JSON.parse(await window.exportedBlobs[1].text()));
   assert.equal(view.camera.position.length, 3); assert.equal(view.camera.quaternion.length, 4);
   assert.ok(Number.isFinite(view.display.exposureEV)); assert.ok(view.environment.preset);
