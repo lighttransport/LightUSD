@@ -211,9 +211,9 @@ export function compileGraph(document, { output, library = {}, material = false,
         const code = x(k, fallback, 'float');
         return String(ins[k]?.unit || '').toLowerCase() === 'radian' ? `(${code}*57.29577951308232)` : code;
       };
-      const nanometer = (k, fallback) => {
+      const nanometer = (k, fallback, defaultUnit = '') => {
         const code = x(k, fallback, 'float');
-        const scale = ({ micron: 1e3, micrometer: 1e3, millimeter: 1e6, centimeter: 1e7, meter: 1e9, inch: 2.54e7 })[String(ins[k]?.unit || '').toLowerCase()];
+        const scale = ({ micron: 1e3, micrometer: 1e3, millimeter: 1e6, centimeter: 1e7, meter: 1e9, inch: 2.54e7 })[String(ins[k]?.unit || defaultUnit).toLowerCase()];
         return scale ? `(${code}*${scale})` : code;
       };
       const same = k => x(k, undefined, type);
@@ -1293,20 +1293,25 @@ export function compileGraph(document, { output, library = {}, material = false,
           const baseColorInput = pick(['base_color'], [0.8, 0.8, 0.8], 'color3');
           const baseWeight = open ? (ins.base_weight ? x('base_weight', 1, 'float') : '1.0') : (ins.base ? x('base', 1, 'float') : '1.0');
           const baseColor = `(${baseColorInput} * vec3f(${baseWeight}))`;
-          const fields = [baseColor, pick(open ? ['base_metalness'] : ['metalness'], 0, 'float'), pick(open ? ['specular_roughness', 'base_diffuse_roughness'] : ['specular_roughness', 'diffuse_roughness'], 0.3, 'float'), pick(open ? ['specular_ior'] : ['specular_IOR', 'specular_ior'], 1.5, 'float'), pick(open ? ['transmission_weight'] : ['transmission'], 0, 'float'), pick(['emission_color'], [1, 1, 1], 'color3'), pick(open ? ['emission_luminance'] : ['emission'], 0, 'float'), pick(open ? ['specular_roughness_anisotropy'] : ['specular_anisotropy'], 0, 'float'), pick(['transmission_color'], [1,1,1], 'color3')];
-          const supported = new Set(open ? ['base_weight', 'base_color', 'base_diffuse_roughness', 'base_metalness', 'specular_weight', 'specular_color', 'specular_roughness', 'specular_ior', 'specular_roughness_anisotropy', 'transmission_weight', 'transmission_color', 'transmission_depth', 'transmission_scatter', 'subsurface_weight', 'subsurface_color', 'subsurface_radius', 'subsurface_scale', 'subsurface_anisotropy', 'coat_weight', 'coat_color', 'coat_roughness', 'coat_ior', 'fuzz', 'fuzz_color', 'fuzz_roughness', 'thin_film_weight', 'thin_film_thickness', 'thin_film_ior', 'emission_color', 'emission_luminance', 'geometry_opacity', 'geometry_thin_walled', 'normal', 'geometry_normal'] : ['base', 'base_color', 'diffuse_roughness', 'metalness', 'specular', 'specular_color', 'specular_roughness', 'specular_IOR', 'specular_ior', 'specular_anisotropy', 'transmission', 'transmission_color', 'transmission_depth', 'transmission_scatter', 'subsurface', 'subsurface_color', 'subsurface_radius', 'subsurface_anisotropy', 'coat', 'coat_color', 'coat_roughness', 'coat_IOR', 'sheen', 'sheen_color', 'sheen_roughness', 'emission_color', 'emission', 'opacity', 'thin_walled', 'normal', 'thin_film_thickness', 'thin_film_IOR']);
+          const fields = [baseColor, pick(open ? ['base_metalness'] : ['metalness'], 0, 'float'), pick(['specular_roughness'], 0.3, 'float'), pick(open ? ['specular_ior'] : ['specular_IOR', 'specular_ior'], 1.5, 'float'), pick(open ? ['transmission_weight'] : ['transmission'], 0, 'float'), pick(['emission_color'], [1, 1, 1], 'color3'), pick(open ? ['emission_luminance'] : ['emission'], 0, 'float'), pick(open ? ['specular_roughness_anisotropy'] : ['specular_anisotropy'], 0, 'float'), pick(['transmission_color'], [1,1,1], 'color3')];
+          const supported = new Set(open ? ['base_weight', 'base_color', 'base_diffuse_roughness', 'base_metalness', 'specular_weight', 'specular_color', 'specular_roughness', 'specular_ior', 'specular_roughness_anisotropy', 'transmission_weight', 'transmission_color', 'transmission_depth', 'transmission_scatter', 'subsurface_weight', 'subsurface_color', 'subsurface_radius', 'subsurface_radius_scale', 'subsurface_scale', 'subsurface_anisotropy', 'coat_weight', 'coat_color', 'coat_roughness', 'coat_ior', 'fuzz_weight', 'fuzz', 'fuzz_color', 'fuzz_roughness', 'thin_film_weight', 'thin_film_thickness', 'thin_film_ior', 'emission_color', 'emission_luminance', 'geometry_opacity', 'geometry_thin_walled', 'normal', 'geometry_normal'] : ['base', 'base_color', 'diffuse_roughness', 'metalness', 'specular', 'specular_color', 'specular_roughness', 'specular_IOR', 'specular_ior', 'specular_anisotropy', 'transmission', 'transmission_color', 'transmission_depth', 'transmission_scatter', 'subsurface', 'subsurface_color', 'subsurface_radius', 'subsurface_anisotropy', 'coat', 'coat_color', 'coat_roughness', 'coat_IOR', 'sheen', 'sheen_color', 'sheen_roughness', 'emission_color', 'emission', 'opacity', 'thin_walled', 'normal', 'thin_film_thickness', 'thin_film_IOR']);
           for (const k of Object.keys(n.inputs || {})) if (!supported.has(k)) fail('UNSUPPORTED', `${key}/${k}`, 'surface input not yet implemented');
           const opacityInput = open ? 'geometry_opacity' : 'opacity';
           const opacity = ins[opacityInput] ? x(opacityInput, 1, 'float') : '1.0';
           const thin = open ? (ins.geometry_thin_walled ? `select(0u,1u,${x('geometry_thin_walled', false, 'boolean')})` : '0u') : (ins.thin_walled ? `select(0u,1u,${x('thin_walled', false, 'boolean')})` : '0u');
-          const filmThickness = open && ins.thin_film_weight && ins.thin_film_thickness ? `(${nanometer('thin_film_thickness', 0)}*clamp(${x('thin_film_weight', 0, 'float')},0.0,1.0))` : !open && ins.thin_film_thickness ? nanometer('thin_film_thickness', 0) : '0.0';
-          const filmIOR = open && ins.thin_film_ior ? x('thin_film_ior', 1.5, 'float') : !open && ins.thin_film_IOR ? x('thin_film_IOR', 1.5, 'float') : '1.5';
+          const filmThickness = open && ins.thin_film_weight ? `(${nanometer('thin_film_thickness', .5, 'micrometer')}*clamp(${x('thin_film_weight', 0, 'float')},0.0,1.0))` : !open && ins.thin_film_thickness ? nanometer('thin_film_thickness', 0) : '0.0';
+          const filmIOR = open && ins.thin_film_ior ? x('thin_film_ior', 1.5, 'float') : !open && ins.thin_film_IOR ? x('thin_film_IOR', 1.5, 'float') : open ? '1.4' : '1.5';
           const specularWeight = open ? (ins.specular_weight ? x('specular_weight', 1, 'float') : '1.0') : (ins.specular ? x('specular', 1, 'float') : '1.0');
           const specularColor = ins.specular_color ? x('specular_color', [1, 1, 1], 'color3') : 'vec3f(1)';
           const subsurfaceWeight = open ? (ins.subsurface_weight ? x('subsurface_weight', 0, 'float') : '0.0') : (ins.subsurface ? x('subsurface', 0, 'float') : '0.0');
           const subsurfaceColor = ins.subsurface_color ? x('subsurface_color', [0.8, 0.8, 0.8], 'color3') : fields[0];
-          const authoredSubsurfaceRadius = ins.subsurface_radius ? x('subsurface_radius', [1, 1, 1], 'color3') : 'vec3f(1)';
-          const subsurfaceScale = open && ins.subsurface_scale ? `max(0.0,${x('subsurface_scale', 1, 'float')})` : '1.0';
+          // Older demo graphs stored the RGB radius in subsurface_radius.
+          const canonicalRadius = open && ins.subsurface_radius?.type !== 'color3';
+          const authoredSubsurfaceRadius = canonicalRadius
+            ? pick(['subsurface_radius_scale'], [1, .5, .25], 'color3')
+            : pick(['subsurface_radius'], [1, 1, 1], 'color3');
+          const scalePort = canonicalRadius ? 'subsurface_radius' : 'subsurface_scale';
+          const subsurfaceScale = open && ins[scalePort] ? `max(0.0,${x(scalePort, 1, 'float')})` : '1.0';
           const subsurfaceRadius = `(${authoredSubsurfaceRadius}*${subsurfaceScale})`;
           const subsurfaceAnisotropy = ins.subsurface_anisotropy ? x('subsurface_anisotropy', 0, 'float') : '0.0';
           const subsurfaceRoughness = `clamp(max(max(${subsurfaceRadius}.x,${subsurfaceRadius}.y),${subsurfaceRadius}.z),0.02,1.0)`;
@@ -1332,18 +1337,19 @@ export function compileGraph(document, { output, library = {}, material = false,
           const coatWeight = open ? (ins.coat_weight ? x('coat_weight', 0, 'float') : '0.0') : (ins.coat ? x('coat', 0, 'float') : '0.0');
           const coatColor = ins.coat_color ? x('coat_color', [1, 1, 1], 'color3') : 'vec3f(1)';
           const coatRoughness = ins.coat_roughness ? x('coat_roughness', .1, 'float') : '.1';
-          const coatIOR = open ? (ins.coat_ior ? x('coat_ior', 1.5, 'float') : '1.5') : (ins.coat_IOR ? x('coat_IOR', 1.5, 'float') : '1.5');
+          const coatIOR = open ? (ins.coat_ior ? x('coat_ior', 1.6, 'float') : '1.6') : (ins.coat_IOR ? x('coat_IOR', 1.5, 'float') : '1.5');
           let coated = closure;
           if (!isStaticallyZero(open ? 'coat_weight' : 'coat', 0)) {
             const coatLayer = `closureLayer(closureLeaf(nativeDielectric(${coatColor},${coatIOR},vec2f(${coatRoughness}*${coatRoughness}),1.0,0u)),${closure})`;
             coated = `closureMix(${closure},${coatLayer},clamp(${coatWeight},0.0,1.0))`;
             closureLobes = closureLobes * 2 + 1; closureNodes = closureNodes * 2 + 2;
           }
-          const sheenWeight = open ? (ins.fuzz ? x('fuzz', 0, 'float') : '0.0') : (ins.sheen ? x('sheen', 0, 'float') : '0.0');
+          const fuzzPort = ins.fuzz_weight ? 'fuzz_weight' : 'fuzz';
+          const sheenWeight = open ? (ins[fuzzPort] ? x(fuzzPort, 0, 'float') : '0.0') : (ins.sheen ? x('sheen', 0, 'float') : '0.0');
           const sheenColor = open ? (ins.fuzz_color ? x('fuzz_color', [1, 1, 1], 'color3') : 'vec3f(1)') : (ins.sheen_color ? x('sheen_color', [1, 1, 1], 'color3') : 'vec3f(1)');
-          const sheenRoughness = open ? (ins.fuzz_roughness ? x('fuzz_roughness', .6, 'float') : '.6') : (ins.sheen_roughness ? x('sheen_roughness', .6, 'float') : '.6');
+          const sheenRoughness = open ? (ins.fuzz_roughness ? x('fuzz_roughness', .5, 'float') : '.5') : (ins.sheen_roughness ? x('sheen_roughness', .6, 'float') : '.6');
           let finalClosure = coated;
-          if (!isStaticallyZero(open ? 'fuzz' : 'sheen', 0)) {
+          if (!isStaticallyZero(open ? fuzzPort : 'sheen', 0)) {
             finalClosure = `closureAdd(${coated},closureScale(closureLeaf(nativeSheen(${sheenColor},1.0,clamp(${sheenRoughness},0.02,1.0),0u)),vec3f(clamp(${sheenWeight},0.0,1.0))))`;
             closureLobes++; closureNodes++;
           }

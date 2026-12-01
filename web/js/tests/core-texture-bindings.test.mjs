@@ -1,14 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import {TextureLoadingManager} from '../src/lightusd/RenderSceneUtils.js';
+import {createMaterial, TextureLoadingManager} from '../src/lightusd/RenderSceneUtils.js';
 import {installTextureColorTransform} from '../src/lightusd/ColorSpaceUtils.js';
 import {OpenPBRMaterial} from '../src/lightusd/LightUSDOpenPBRSimple.js';
+const materialRecord = {shaderType: 'OpenPBR', roughness: .7,
+  materialXJson: JSON.stringify({openPBR: {
+    baseDiffuseRoughness: {value: [.1, 0, 0, 0]}, specularRoughness: {value: [.7, 0, 0, 0]},
+    thinFilmThickness: {value: [.45, 0, 0, 0]}, specularColor: {value: [.2, .3, .4, 1], textureId: 4},
+    emissionLuminance: {value: [2, 0, 0, 0]}, emissionColor: {value: [.25, .5, 1, 1]}
+  }})};
+const physical = createMaterial({material: materialRecord, texturePaths: {specularColor: 'highlight.png'}},
+  {}, {queueTexture() {}}, false);
+assert.equal(physical.userData.rawData.openPBR.base_diffuse_roughness.value[0], .1);
+assert.equal(physical.userData.rawData.openPBR.specular_roughness.value[0], .7);
+assert.equal(physical.userData.rawData.openPBR.specular_color.textureId, 4);
+assert.deepEqual(physical.specularColor.toArray(), [1, 1, 1]);
+assert.deepEqual(physical.iridescenceThicknessRange, [450, 450]);
+assert.equal(physical.emissiveIntensity, 2);
+assert.deepEqual(physical.emissive.toArray(), [.25, .5, 1]);
 const manager=new TextureLoadingManager();
 let finish;
 manager.loadTexture=()=>new Promise(resolve=>{finish=resolve;});
 const source=new THREE.MeshPhysicalMaterial();
-manager.queueTexture(source,'map',{},'texture.png','color');
+manager.queueTexture(source,'specularColorMap',{},'highlight.png','color');
 const colored=source.clone();
 manager.cloneMaterialBindings(source,colored);
 manager.cloneMaterialBindings(source,colored);
@@ -21,9 +36,10 @@ manager.replaceMaterials(new Map([[colored,replacement]]));
 const texture=new THREE.Texture();
 finish(texture);
 await loading;
-assert.equal(source.map,texture);
-assert.equal(replacement.map,texture);
-assert.equal(colored.map,null);
+assert.equal(source.specularColorMap,texture);
+assert.equal(replacement.uniforms.specularColorMap.value,texture);
+assert.equal(replacement.uniforms.specularColorMapTransform.value,texture.matrix);
+assert.equal(colored.specularColorMap,null);
 const transform={sourceColorSpace:'lin_ap1_scene',targetColorSpace:'lin_rec709_scene',
   matrix:[1,0,0,0,1,0,0,0,1]};
 installTextureColorTransform(replacement,'map',transform);

@@ -10,6 +10,8 @@ import { createOpenPBRMaterial, MtlxNodes, MtlxNodeGraphProcessor } from 'lightu
 import {
     createColor,
     extractValue,
+    extractScalar,
+    applyOpenPBRThinFilm,
     hasTexture,
     getTextureId,
     applyOpenPBRNormalMapFromGetter,
@@ -543,6 +545,19 @@ function updateEnvIntensity() {
 // OpenPBR to NodeMaterial (TSL) Conversion
 // ============================================================================
 
+async function applySpecularColor(material, param, scene, cache) {
+    const value = extractValue(param);
+    if (Array.isArray(value)) material.specularColor.setRGB(value[0], value[1], value[2]);
+    if (!scene || !hasTexture(param)) return;
+    const textureId = getTextureId(param);
+    const texture = await loadTextureFromUSD(scene, textureId, cache);
+    if (!texture) return;
+    if (texture.userData.lightusdImageColorSpace === undefined) texture.colorSpace = THREE.SRGBColorSpace;
+    material.specularColor.setRGB(1, 1, 1);
+    material.specularColorMap = texture;
+    material.userData.textures.specularColorMap = {textureId, texture};
+}
+
 /**
  * Convert OpenPBR material data to custom OpenPBRNodeMaterial (TSL)
  *
@@ -592,9 +607,9 @@ async function convertOpenPBRToTSLMaterial(materialData, usdScene = null, option
 
     // ========== Base Layer ==========
     const baseColorValue = extractValue(getParam('base_color', 'base')) || [0.8, 0.8, 0.8];
-    const baseWeight = extractValue(getParam('base_weight', 'base')) ?? 1.0;
-    const baseMetalness = extractValue(getParam('base_metalness', 'base')) ?? 0.0;
-    const baseDiffuseRoughness = extractValue(getParam('base_diffuse_roughness', 'base')) ?? 0.0;
+    const baseWeight = extractScalar(getParam('base_weight', 'base')) ?? 1.0;
+    const baseMetalness = extractScalar(getParam('base_metalness', 'base')) ?? 0.0;
+    const baseDiffuseRoughness = extractScalar(getParam('base_diffuse_roughness', 'base')) ?? 0.0;
 
     // Set MeshPhysicalMaterial properties
     if (Array.isArray(baseColorValue)) {
@@ -611,6 +626,7 @@ async function convertOpenPBRToTSLMaterial(materialData, usdScene = null, option
         if (texture) {
             if (texture.userData.lightusdImageColorSpace === undefined)
                 texture.colorSpace = THREE.SRGBColorSpace;
+            material.color.setRGB(1, 1, 1);
             material.map = texture;
             material.userData.textures.map = { textureId: getTextureId(baseColorParam), texture };
         }
@@ -621,48 +637,52 @@ async function convertOpenPBRToTSLMaterial(materialData, usdScene = null, option
     if (usdScene && hasTexture(metalnessParam)) {
         const texture = await loadTextureFromUSD(usdScene, getTextureId(metalnessParam), textureCache);
         if (texture) {
+            material.metalness = 1;
             material.metalnessMap = texture;
             material.userData.textures.metalnessMap = { textureId: getTextureId(metalnessParam), texture };
         }
     }
 
     // ========== Specular Layer ==========
-    const specularRoughness = extractValue(getParam('specular_roughness', 'specular')) ?? 0.5;
-    const specularIOR = extractValue(getParam('specular_ior', 'specular')) ?? 1.5;
-    const specularWeight = extractValue(getParam('specular_weight', 'specular')) ?? 1.0;
+    const specularRoughness = extractScalar(getParam('specular_roughness', 'specular')) ?? 0.5;
+    const specularIOR = extractScalar(getParam('specular_ior', 'specular')) ?? 1.5;
+    const specularWeight = extractScalar(getParam('specular_weight', 'specular')) ?? 1.0;
 
     material.roughness = specularRoughness;
     material.ior = specularIOR;
     material._openPBR.specular_weight = specularWeight;
+    material.specularIntensity = specularWeight;
+    await applySpecularColor(material, getParam('specular_color', 'specular'), usdScene, textureCache);
 
     // Load roughness texture if present
     const roughnessParam = getParam('specular_roughness', 'specular');
     if (usdScene && hasTexture(roughnessParam)) {
         const texture = await loadTextureFromUSD(usdScene, getTextureId(roughnessParam), textureCache);
         if (texture) {
+            material.roughness = 1;
             material.roughnessMap = texture;
             material.userData.textures.roughnessMap = { textureId: getTextureId(roughnessParam), texture };
         }
     }
 
     // ========== Transmission Layer ==========
-    const transmissionWeight = extractValue(getParam('transmission_weight', 'transmission')) ?? 0.0;
+    const transmissionWeight = extractScalar(getParam('transmission_weight', 'transmission')) ?? 0.0;
     material.transmission = transmissionWeight;
 
     // ========== Coat (Clearcoat) Layer ==========
-    const coatWeight = extractValue(getParam('coat_weight', 'coat')) ?? 0.0;
-    const coatRoughness = extractValue(getParam('coat_roughness', 'coat')) ?? 0.0;
+    const coatWeight = extractScalar(getParam('coat_weight', 'coat')) ?? 0.0;
+    const coatRoughness = extractScalar(getParam('coat_roughness', 'coat')) ?? 0.0;
 
     material.clearcoat = coatWeight;
     material.clearcoatRoughness = coatRoughness;
 
     // ========== Sheen/Fuzz Layer ==========
-    let sheenWeight = extractValue(getParam('sheen_weight', 'sheen')) ?? 0.0;
+    let sheenWeight = extractScalar(getParam('sheen_weight', 'sheen')) ?? 0.0;
     let sheenColorValue = extractValue(getParam('sheen_color', 'sheen'));
 
     // Fallback to fuzz parameters
     if (sheenWeight === 0) {
-        sheenWeight = extractValue(getParam('fuzz_weight', 'fuzz')) ?? 0.0;
+        sheenWeight = extractScalar(getParam('fuzz_weight', 'fuzz')) ?? 0.0;
         sheenColorValue = extractValue(getParam('fuzz_color', 'fuzz'));
     }
 
@@ -672,12 +692,11 @@ async function convertOpenPBRToTSLMaterial(materialData, usdScene = null, option
     }
 
     // ========== Thin Film (Iridescence) Layer ==========
-    const thinFilmWeight = extractValue(getParam('thin_film_weight', 'thin_film')) ?? 0.0;
-    material.iridescence = thinFilmWeight;
+    applyOpenPBRThinFilm(material, name => getParam(name, 'thin_film'));
 
     // ========== Emission Layer ==========
     const emissionColorValue = extractValue(getParam('emission_color', 'emission'));
-    const emissionLuminance = extractValue(getParam('emission_luminance', 'emission')) ?? 0.0;
+    const emissionLuminance = extractScalar(getParam('emission_luminance', 'emission')) ?? 0.0;
 
     if (emissionColorValue && Array.isArray(emissionColorValue)) {
         material.emissive.setRGB(emissionColorValue[0], emissionColorValue[1], emissionColorValue[2]);
@@ -691,6 +710,7 @@ async function convertOpenPBRToTSLMaterial(materialData, usdScene = null, option
         if (texture) {
             if (texture.userData.lightusdImageColorSpace === undefined)
                 texture.colorSpace = THREE.SRGBColorSpace;
+            material.emissive.setRGB(1, 1, 1);
             material.emissiveMap = texture;
             material.userData.textures.emissiveMap = { textureId: getTextureId(emissionColorParam), texture };
         }
@@ -779,9 +799,9 @@ async function convertOpenPBRToNodeMaterial(materialData, usdScene = null, optio
 
     // ========== Base Layer ==========
     const baseColorValue = extractValue(getParam('base_color', 'base')) || [0.8, 0.8, 0.8];
-    const baseWeight = extractValue(getParam('base_weight', 'base')) ?? 1.0;
-    const baseMetalness = extractValue(getParam('base_metalness', 'base')) ?? 0.0;
-    const baseDiffuseRoughness = extractValue(getParam('base_diffuse_roughness', 'base')) ?? 0.0;
+    const baseWeight = extractScalar(getParam('base_weight', 'base')) ?? 1.0;
+    const baseMetalness = extractScalar(getParam('base_metalness', 'base')) ?? 0.0;
+    const baseDiffuseRoughness = extractScalar(getParam('base_diffuse_roughness', 'base')) ?? 0.0;
 
     // Set base color
     material.color = createColor(baseColorValue);
@@ -794,6 +814,7 @@ async function convertOpenPBRToNodeMaterial(materialData, usdScene = null, optio
         if (texture) {
             if (texture.userData.lightusdImageColorSpace === undefined)
                 texture.colorSpace = THREE.SRGBColorSpace;
+            material.color.setRGB(1, 1, 1);
             material.map = texture;
             material.userData.textures.map = { textureId: getTextureId(baseColorParam), texture };
         }
@@ -804,24 +825,22 @@ async function convertOpenPBRToNodeMaterial(materialData, usdScene = null, optio
     if (usdScene && hasTexture(metalnessParam)) {
         const texture = await loadTextureFromUSD(usdScene, getTextureId(metalnessParam), textureCache);
         if (texture) {
+            material.metalness = 1;
             material.metalnessMap = texture;
             material.userData.textures.metalnessMap = { textureId: getTextureId(metalnessParam), texture };
         }
     }
 
     // ========== Specular Layer ==========
-    const specularRoughness = extractValue(getParam('specular_roughness', 'specular')) ?? 0.5;
-    const specularIOR = extractValue(getParam('specular_ior', 'specular')) ?? 1.5;
-    const specularColorValue = extractValue(getParam('specular_color', 'specular'));
-    const specularWeight = extractValue(getParam('specular_weight', 'specular')) ?? 1.0;
-    const specularAnisotropy = extractValue(getParam('specular_anisotropy', 'specular')) ?? 0.0;
+    const specularRoughness = extractScalar(getParam('specular_roughness', 'specular')) ?? 0.5;
+    const specularIOR = extractScalar(getParam('specular_ior', 'specular')) ?? 1.5;
+    const specularWeight = extractScalar(getParam('specular_weight', 'specular')) ?? 1.0;
+    const specularAnisotropy = extractScalar(getParam('specular_anisotropy', 'specular')) ?? 0.0;
 
     material.roughness = specularRoughness;
     material.ior = specularIOR;
 
-    if (specularColorValue && Array.isArray(specularColorValue)) {
-        material.specularColor = createColor(specularColorValue);
-    }
+    await applySpecularColor(material, getParam('specular_color', 'specular'), usdScene, textureCache);
 
     material.specularIntensity = specularWeight;
     material.anisotropy = specularAnisotropy;
@@ -831,15 +850,16 @@ async function convertOpenPBRToNodeMaterial(materialData, usdScene = null, optio
     if (usdScene && hasTexture(roughnessParam)) {
         const texture = await loadTextureFromUSD(usdScene, getTextureId(roughnessParam), textureCache);
         if (texture) {
+            material.roughness = 1;
             material.roughnessMap = texture;
             material.userData.textures.roughnessMap = { textureId: getTextureId(roughnessParam), texture };
         }
     }
 
     // ========== Transmission Layer ==========
-    const transmissionWeight = extractValue(getParam('transmission_weight', 'transmission')) ?? 0.0;
+    const transmissionWeight = extractScalar(getParam('transmission_weight', 'transmission')) ?? 0.0;
     const transmissionColorValue = extractValue(getParam('transmission_color', 'transmission'));
-    const transmissionDepth = extractValue(getParam('transmission_depth', 'transmission')) ?? 0.0;
+    const transmissionDepth = extractScalar(getParam('transmission_depth', 'transmission')) ?? 0.0;
 
     if (transmissionWeight > 0) {
         material.transmission = transmissionWeight;
@@ -851,9 +871,9 @@ async function convertOpenPBRToNodeMaterial(materialData, usdScene = null, optio
     }
 
     // ========== Coat (Clearcoat) Layer ==========
-    const coatWeight = extractValue(getParam('coat_weight', 'coat')) ?? 0.0;
-    const coatRoughness = extractValue(getParam('coat_roughness', 'coat')) ?? 0.0;
-    const coatIOR = extractValue(getParam('coat_ior', 'coat')) ?? 1.5;
+    const coatWeight = extractScalar(getParam('coat_weight', 'coat')) ?? 0.0;
+    const coatRoughness = extractScalar(getParam('coat_roughness', 'coat')) ?? 0.0;
+    const coatIOR = extractScalar(getParam('coat_ior', 'coat')) ?? 1.5;
 
     if (coatWeight > 0) {
         material.clearcoat = coatWeight;
@@ -871,15 +891,15 @@ async function convertOpenPBRToNodeMaterial(materialData, usdScene = null, optio
     }
 
     // ========== Sheen/Fuzz Layer ==========
-    let sheenWeight = extractValue(getParam('sheen_weight', 'sheen')) ?? 0.0;
+    let sheenWeight = extractScalar(getParam('sheen_weight', 'sheen')) ?? 0.0;
     let sheenColorValue = extractValue(getParam('sheen_color', 'sheen'));
-    let sheenRoughness = extractValue(getParam('sheen_roughness', 'sheen')) ?? 0.5;
+    let sheenRoughness = extractScalar(getParam('sheen_roughness', 'sheen')) ?? 0.5;
 
     // Fallback to fuzz parameters
     if (sheenWeight === 0) {
-        sheenWeight = extractValue(getParam('fuzz_weight', 'fuzz')) ?? 0.0;
+        sheenWeight = extractScalar(getParam('fuzz_weight', 'fuzz')) ?? 0.0;
         sheenColorValue = extractValue(getParam('fuzz_color', 'fuzz'));
-        sheenRoughness = extractValue(getParam('fuzz_roughness', 'fuzz')) ?? 0.5;
+        sheenRoughness = extractScalar(getParam('fuzz_roughness', 'fuzz')) ?? 0.5;
     }
 
     if (sheenWeight > 0) {
@@ -891,19 +911,11 @@ async function convertOpenPBRToNodeMaterial(materialData, usdScene = null, optio
     }
 
     // ========== Thin Film (Iridescence) Layer ==========
-    const thinFilmWeight = extractValue(getParam('thin_film_weight', 'thin_film')) ?? 0.0;
-    const thinFilmThickness = extractValue(getParam('thin_film_thickness', 'thin_film')) ?? 500;
-    const thinFilmIOR = extractValue(getParam('thin_film_ior', 'thin_film')) ?? 1.5;
-
-    if (thinFilmWeight > 0) {
-        material.iridescence = thinFilmWeight;
-        material.iridescenceIOR = thinFilmIOR;
-        material.iridescenceThicknessRange = [100, thinFilmThickness];
-    }
+    applyOpenPBRThinFilm(material, name => getParam(name, 'thin_film'));
 
     // ========== Emission Layer ==========
     const emissionColorValue = extractValue(getParam('emission_color', 'emission'));
-    const emissionLuminance = extractValue(getParam('emission_luminance', 'emission')) ?? 0.0;
+    const emissionLuminance = extractScalar(getParam('emission_luminance', 'emission')) ?? 0.0;
 
     if (emissionColorValue && Array.isArray(emissionColorValue)) {
         material.emissive = createColor(emissionColorValue);
@@ -917,6 +929,7 @@ async function convertOpenPBRToNodeMaterial(materialData, usdScene = null, optio
         if (texture) {
             if (texture.userData.lightusdImageColorSpace === undefined)
                 texture.colorSpace = THREE.SRGBColorSpace;
+            material.emissive.setRGB(1, 1, 1);
             material.emissiveMap = texture;
             material.userData.textures.emissiveMap = { textureId: getTextureId(emissionColorParam), texture };
         }

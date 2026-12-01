@@ -109,6 +109,17 @@ test('standard and OpenPBR terminal aliases preserve authored graph inputs', () 
   } }] };
   const openBody = compileGraph(open, { material: true }).body;
   assert.match(openBody, /nativeSubsurface\(.*\*max\(0\.0,2\.0\).*0\.35/);
+  const canonical = structuredClone(open);
+  const inputs = canonical.nodes[0].inputs;
+  inputs.subsurface_radius = {type: 'float', value: 3};
+  inputs.subsurface_radius_scale = {type: 'color3', value: [.8, .4, .2]};
+  inputs.fuzz_weight = {type: 'float', value: .6};
+  inputs.thin_film_weight = {type: 'float', value: 1};
+  inputs.thin_film_thickness = {type: 'float', value: .45};
+  const body = compileGraph(canonical, {material: true}).body;
+  assert.match(body, /vec3f\(0\.8,0\.4,0\.2\)\*max\(0\.0,3\.0\)/);
+  assert.match(body, /nativeSheen/);
+  assert.match(body, /0\.45\*1000/);
   const standardSubsurface = structuredClone(standard);
   standardSubsurface.nodes[0].inputs.subsurface = { type: 'float', value: .4 };
   standardSubsurface.nodes[0].inputs.subsurface_anisotropy = { type: 'float', value: -.25 };
@@ -637,7 +648,7 @@ test('native closures compile and unsupported uniform inputs are diagnosed',()=>
   assert.match(translucent.body,/nativeTranslucent\(vec3f\(0\.7,0\.5,0\.3\),0\.65\)/);
   assert.match(shaderSource([{nodes:[{name:'t',category:'translucent_bsdf',type:'BSDF',inputs:{color:{type:'color3',value:[.7,.5,.3]},weight:{type:'float',value:.65}}},{name:'s',category:'surface',type:'surfaceshader',inputs:{bsdf:{nodename:'t'}}}],output:{nodename:'s'}}]),/m\.kind==7u/);
   const film=syntheticScene().materials[1];
-  film.nodes[0].inputs.thin_film_thickness={type:'float',value:180};
+  film.nodes[0].inputs.thin_film_thickness={type:'float',unit:'nanometer',value:180};
   film.nodes[0].inputs.thin_film_IOR={type:'float',value:1.4};
   assert.match(compileGraph(film,{material:true}).body,/180\.0/);
   assert.match(shaderSource([film]),/thinFilmFresnel/);
@@ -744,7 +755,7 @@ test('native closures compile and unsupported uniform inputs are diagnosed',()=>
   const diffuseRoughness = { nodes: [{ name: 'surface', category: 'standard_surface', type: 'surfaceshader', inputs: {
     base_color: { type: 'color3', value: [.4, .2, .1] }, diffuse_roughness: { type: 'float', value: .72 }
   } }] };
-  assert.match(compileGraph(diffuseRoughness,{material:true}).body,/0\.72/);
+  assert.match(compileGraph(diffuseRoughness,{material:true}).body,/makeMaterial\(.*?,0\.0,0\.3,1\.5/);
 });
 test('authored BSDF normals propagate through surface terminals', () => {
   const doc={nodes:[

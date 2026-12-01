@@ -991,6 +991,50 @@ await testAsync('core mesh-only RenderStream retains authoritative MaterialX dat
   }
 });
 
+await testAsync('OpenPBR defaults and authored zero survive WASM conversion', async () => {
+  const fixture = `#usda 1.0
+def Xform "World" {
+  def Mesh "Geom" {
+    rel material:binding = </World/Mat>
+    point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0,1,2]
+  }
+  def Material "Mat" {
+    token outputs:mtlx:surface.connect = </World/Mat/Surface.outputs:out>
+    def Shader "Surface" {
+      uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+      float inputs:specular_roughness = 0
+      float inputs:fuzz_weight = 0
+      float inputs:sheen_roughness = 0.625
+      token outputs:out
+    }
+  }
+}`;
+  const stream = new native.RenderStream();
+  try {
+    stream.setMeshOnly(true);
+    const result = stream.begin(new TextEncoder().encode(fixture));
+    assert.ok(result?.success, result?.error || stream.error());
+    const entry = stream.getMesh(0);
+    const json = JSON.parse(entry.material.materialXJson).openPBR;
+    assert.equal(entry.material.roughness, 0);
+    assert.equal(json.specularRoughness.value[0], 0);
+    assert.equal(json.coatIor.value[0], 1.6);
+    assert.equal(json.thinFilmThickness.value[0], 0.5);
+    assert.equal(json.thinFilmIor.value[0], 1.4);
+    assert.equal(json.sheenWeight.value[0], 0);
+    assert.equal(json.sheenRoughness.value[0], 0.625);
+    const material = createMaterial({material: entry.material, texturePaths: {}}, {}, null, true);
+    assert.equal(material.roughness, 0);
+    assert.deepEqual(material.iridescenceThicknessRange, [500, 500]);
+    assert.equal(material.iridescenceIOR, 1.4);
+  } finally {
+    stream.end();
+    stream.delete();
+  }
+});
+
 await testAsync('core evaluates MaterialX conditionals and preserves geometry metadata', async () => {
   const fixture = `#usda 1.0
 def Xform "World" {
@@ -1014,10 +1058,19 @@ def Xform "World" {
       float inputs:transmission_weight = 0.25
       float inputs:transmission_depth = 2
       float inputs:thin_film_weight = 0.5
-      float inputs:thin_film_thickness = 450
+      float inputs:thin_film_thickness = 0.45
+      float inputs:base_diffuse_roughness = 0.125
+      float inputs:specular_roughness = 0.75
+      color3f inputs:specular_color.connect = </World/Material/Highlight.outputs:rgb>
       normal3f inputs:geometry_normal.connect = </World/Material/Graph.outputs:normal>
       vector3f inputs:geometry_tangent.connect = </World/Material/Graph.outputs:tangent>
       token outputs:surface
+    }
+    def Shader "Highlight" {
+      uniform token info:id = "UsdUVTexture"
+      asset inputs:file = @textures/highlight.png@
+      token inputs:wrapS = "mirror"
+      float3 outputs:rgb
     }
     def NodeGraph "Graph" {
       color3f outputs:base.connect = </World/Material/Graph/Choose.outputs:out>
@@ -1060,6 +1113,13 @@ def Xform "World" {
     assert.deepEqual(entry.material.baseColor.map((v) => Number(v.toFixed(6))),
       [0.2, 0.4, 0.8]);
     const json = JSON.parse(entry.material.materialXJson);
+    assert.equal(entry.material.specularColorTexture, 'textures/highlight.png');
+    assert.equal(entry.material.textureMetadata.specularColor.wrapS, 'mirror');
+    assert.ok(json.openPBR.specularColor.textureId >= 0);
+    assert.equal(stream.materialClearcoatScaled(entry.materialId), 400000);
+    assert.equal(stream.materialClearcoatRoughnessScaled(entry.materialId), 200000);
+    assert.equal(json.openPBR.baseDiffuseRoughness.value[0], 0.125);
+    assert.equal(json.openPBR.specularRoughness.value[0], 0.75);
     assert.equal(json.openPBR.normalMapScale, 0.35);
     assert.equal(json.openPBR.tangentRotation, 45);
     const material = createMaterial({

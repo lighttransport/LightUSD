@@ -2865,47 +2865,58 @@ function resolveTextureId(nativeLoader, textureId) {
     return textureId;
 }
 
+function openPBRParameters(matData) {
+    const shader = matData.openPBR ?? matData.openPBRShader ?? matData;
+    const activeFuzz = materialScalar(shader.fuzz?.fuzz_weight) > 0 ? shader.fuzz : null;
+    return Object.assign({}, shader.base, shader.specular, shader.coat, shader.sheen,
+        shader.fuzz, shader.thin_film, shader.emission, shader.geometry, shader,
+        activeFuzz && {sheen_weight: activeFuzz.fuzz_weight, sheen_color: activeFuzz.fuzz_color,
+            sheen_roughness: activeFuzz.fuzz_roughness});
+}
+
 /**
  * Create base OpenPBRMaterial with scalar/color values (no textures)
  */
 function createBaseOpenPBRMaterial(openPBR) {
     const material = new OpenPBRMaterial({
         // Base layer
-        base_weight: extractOpenPBRValue(openPBR.base_weight, 1.0),
-        base_color: extractOpenPBRColor(openPBR.base_color, [0.8, 0.8, 0.8]),
-        base_metalness: extractOpenPBRValue(openPBR.base_metalness, 0.0),
-        base_diffuse_roughness: extractOpenPBRValue(openPBR.base_diffuse_roughness, 0.0),
+        baseWeight: extractOpenPBRValue(openPBR.base_weight, 1.0),
+        color: extractOpenPBRColor(openPBR.base_color, [0.8, 0.8, 0.8]),
+        metalness: extractOpenPBRValue(openPBR.base_metalness, 0.0),
+        baseDiffuseRoughness: extractOpenPBRValue(openPBR.base_diffuse_roughness, 0.0),
 
         // Specular layer
-        specular_weight: extractOpenPBRValue(openPBR.specular_weight, 1.0),
-        specular_color: extractOpenPBRColor(openPBR.specular_color, [1.0, 1.0, 1.0]),
-        specular_roughness: extractOpenPBRValue(openPBR.specular_roughness, 0.3),
-        specular_ior: extractOpenPBRValue(openPBR.specular_ior, 1.5),
-        specular_anisotropy: extractOpenPBRValue(openPBR.specular_anisotropy, 0.0),
+        specularWeight: extractOpenPBRValue(openPBR.specular_weight, 1.0),
+        specularColor: extractOpenPBRColor(openPBR.specular_color, [1.0, 1.0, 1.0]),
+        roughness: extractOpenPBRValue(openPBR.specular_roughness, 0.3),
+        ior: extractOpenPBRValue(openPBR.specular_ior, 1.5),
 
         // Coat layer
-        coat_weight: extractOpenPBRValue(openPBR.coat_weight, 0.0),
-        coat_color: extractOpenPBRColor(openPBR.coat_color, [1.0, 1.0, 1.0]),
-        coat_roughness: extractOpenPBRValue(openPBR.coat_roughness, 0.0),
-        coat_ior: extractOpenPBRValue(openPBR.coat_ior, 1.5),
+        clearcoat: extractOpenPBRValue(openPBR.coat_weight, 0.0),
+        coatColor: extractOpenPBRColor(openPBR.coat_color, [1.0, 1.0, 1.0]),
+        clearcoatRoughness: extractOpenPBRValue(openPBR.coat_roughness, 0.0),
+        coatIor: extractOpenPBRValue(openPBR.coat_ior, 1.6),
 
         // Fuzz layer
-        fuzz_weight: extractOpenPBRValue(openPBR.fuzz_weight || openPBR.sheen_weight, 0.0),
-        fuzz_color: extractOpenPBRColor(openPBR.fuzz_color || openPBR.sheen_color, [1.0, 1.0, 1.0]),
-        fuzz_roughness: extractOpenPBRValue(openPBR.fuzz_roughness || openPBR.sheen_roughness, 0.5),
+        sheen: extractOpenPBRValue(openPBR.sheen_weight ?? openPBR.fuzz_weight, 0.0),
+        sheenColor: extractOpenPBRColor(openPBR.sheen_color ?? openPBR.fuzz_color, [1.0, 1.0, 1.0]),
+        sheenRoughness: extractOpenPBRValue(openPBR.sheen_roughness ?? openPBR.fuzz_roughness, 0.5),
 
         // Thin film
-        thin_film_weight: extractOpenPBRValue(openPBR.thin_film_weight, 0.0),
-        thin_film_thickness: extractOpenPBRValue(openPBR.thin_film_thickness, 500.0),
-        thin_film_ior: extractOpenPBRValue(openPBR.thin_film_ior, 1.5),
+        iridescence: extractOpenPBRValue(openPBR.thin_film_weight, 0.0),
+        thinFilmThickness: extractOpenPBRValue(openPBR.thin_film_thickness, 0.5) * 1000,
+        iridescenceIOR: extractOpenPBRValue(openPBR.thin_film_ior, 1.4),
 
         // Emission
-        emission_luminance: extractOpenPBRValue(openPBR.emission_luminance, 0.0),
-        emission_color: extractOpenPBRColor(openPBR.emission_color, [1.0, 1.0, 1.0]),
+        emissiveIntensity: extractOpenPBRValue(openPBR.emission_luminance, 0.0),
+        emissive: extractOpenPBRColor(openPBR.emission_color, [1.0, 1.0, 1.0]),
 
         // Geometry
-        geometry_opacity: extractOpenPBRValue(openPBR.geometry_opacity || openPBR.opacity, 1.0)
+        opacity: extractOpenPBRValue(openPBR.geometry_opacity ?? openPBR.opacity, 1.0)
     });
+    material.uniforms.geometry_opacity.value = material.opacity;
+    material.transparent = material.opacity < 1;
+    material.uniforms.specular_anisotropy.value = extractOpenPBRValue(openPBR.specular_anisotropy, 0);
 
     // Store texture references for later management
     material.userData.textures = {};
@@ -2922,7 +2933,7 @@ function createBaseOpenPBRMaterial(openPBR) {
  * @returns {Promise<OpenPBRMaterial>} The created material
  */
 async function convertToOpenPBRMaterialLoaded(matData, nativeLoader = null) {
-    const openPBR = matData.openPBR || matData.openPBRShader || matData;
+    const openPBR = openPBRParameters(matData);
     const material = createBaseOpenPBRMaterial(openPBR);
     const geometrySection = openPBR.geometry || {};
 
@@ -2939,6 +2950,20 @@ async function convertToOpenPBRMaterialLoaded(matData, nativeLoader = null) {
             }
         } catch (err) {
             console.warn('Failed to load base color texture:', err);
+        }
+    }
+
+    // Load specular color texture
+    if (hasOpenPBRTexture(openPBR.specular_color)) {
+        try {
+            const texId = resolveTextureId(nativeLoader, getOpenPBRTextureId(openPBR.specular_color));
+            const texture = await LightUSDLoaderUtils.getTextureFromUSD(nativeLoader, texId);
+            if (texture) {
+                material.specularColorMap = texture;
+                material.userData.textures.specularColorMap = { textureId: texId, texture };
+            }
+        } catch (err) {
+            console.warn('Failed to load specular color texture:', err);
         }
     }
 
@@ -3037,7 +3062,7 @@ async function convertToOpenPBRMaterialLoaded(matData, nativeLoader = null) {
  * @returns {OpenPBRMaterial} The created material (textures load asynchronously)
  */
 function convertToOpenPBRMaterial(matData, nativeLoader = null) {
-    const openPBR = matData.openPBR || matData.openPBRShader || matData;
+    const openPBR = openPBRParameters(matData);
     const material = createBaseOpenPBRMaterial(openPBR);
     const geometrySection = openPBR.geometry || {};
 
@@ -3061,6 +3086,7 @@ function convertToOpenPBRMaterial(matData, nativeLoader = null) {
 
     // Queue texture loading (fire-and-forget)
     loadTextureAsync(openPBR.base_color, 'map');
+    loadTextureAsync(openPBR.specular_color, 'specularColorMap');
     loadTextureAsync(openPBR.specular_roughness, 'roughnessMap');
     loadTextureAsync(openPBR.base_metalness, 'metalnessMap');
     loadTextureAsync(openPBR.emission_color, 'emissiveMap');

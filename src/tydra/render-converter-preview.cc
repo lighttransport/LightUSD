@@ -121,7 +121,8 @@ bool RenderSceneConverter::Impl::ExtractStandardSurfaceAsOpenPBR(
   }
   ExtractShaderParam(stage, shader_prim, "base_color", &out->base_color, scene);
   ExtractShaderParam(stage, shader_prim, "diffuse_roughness",
-                     &out->base_roughness, scene);
+                     &out->base_diffuse_roughness, scene);
+  out->base_roughness = out->base_diffuse_roughness;
   ExtractShaderParam(stage, shader_prim, "metalness", &out->base_metalness,
                      scene);
 
@@ -179,6 +180,17 @@ bool RenderSceneConverter::Impl::ExtractStandardSurfaceAsOpenPBR(
   ExtractShaderParam(stage, shader_prim, "coat_IOR", &out->coat_ior, scene);
   ExtractShaderParam(stage, shader_prim, "coat_normal", &out->coat_normal,
                      scene);
+
+  // Standard Surface uses nanometers and has no separate film weight.
+  if (ExtractShaderParam(stage, shader_prim, "thin_film_thickness",
+                         &out->thin_film_thickness, scene)) {
+    out->thin_film_thickness.value.x *= 0.001f;
+    SetParamFloat(&out->thin_film_weight,
+                  out->thin_film_thickness.is_texture() ||
+                  out->thin_film_thickness.value.x > 0 ? 1.0f : 0.0f);
+  }
+  ExtractShaderParam(stage, shader_prim, "thin_film_IOR",
+                     &out->thin_film_ior, scene);
 
   // Emission
   ExtractShaderParam(stage, shader_prim, "emission", &out->emission_luminance,
@@ -246,10 +258,10 @@ bool RenderSceneConverter::Impl::ExtractOpenPBRSurface(const Stage& stage,
   // by a per-channel radius-scale color. Keep those inputs independent: all
   // transport backends already multiply the RGB radius by the scalar scale,
   // and retaining both lanes also preserves graph-driven radius textures.
+  SetParamFloat3(&out->subsurface_radius, 1.0f, 0.5f, 0.25f);
   ShaderParam subsurfaceRadius;
   SetParamFloat(&subsurfaceRadius, 1.0f);
-  ShaderParam subsurfaceRadiusScale;
-  SetParamFloat3(&subsurfaceRadiusScale, 1.0f, 1.0f, 1.0f);
+  ShaderParam subsurfaceRadiusScale = out->subsurface_radius;
   const bool hasSubsurfaceRadius = ExtractShaderParam(
       stage, shader_prim, "subsurface_radius", &subsurfaceRadius, scene);
   const bool hasSubsurfaceRadiusScale = ExtractShaderParam(
@@ -269,6 +281,9 @@ bool RenderSceneConverter::Impl::ExtractOpenPBRSurface(const Stage& stage,
   // OpenPBR nodedef default (open_pbr_surface.mtlx): coat_ior 1.6, not the 1.5 of
   // the ShaderParam struct default shared with UsdPreviewSurface/standard_surface.
   out->coat_ior.value.x = 1.6f;
+  out->thin_film_thickness.value.x = 0.5f;
+  out->thin_film_ior.value.x = 1.4f;
+  out->sheen_roughness = out->fuzz_roughness;
   ExtractShaderParam(stage, shader_prim, "coat_ior", &out->coat_ior, scene);
   ExtractShaderParam(stage, shader_prim, "coat_affect_color",
                      &out->coat_affect_color, scene);

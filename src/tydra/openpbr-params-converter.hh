@@ -84,6 +84,9 @@ inline bool BuildRealtimePbrMaterial(
     CopyShaderParam3ToOpenPBR(s.specular_color, p.specularColor);
     p.specularRoughness = s.specular_roughness.value.x;
     p.specularIor = s.specular_ior.value.x > 0.0f ? s.specular_ior.value.x : 1.5f;
+    p.thinFilmWeight = s.thin_film_weight.value.x;
+    p.thinFilmThicknessNm = s.thin_film_thickness.value.x * 1000.0f;
+    p.thinFilmIor = s.thin_film_ior.value.x;
     if (s.is_standard_surface) {
       const float roughness = std::clamp(p.specularRoughness, 0.01f, 1.0f);
       const float alpha = roughness * roughness;
@@ -155,23 +158,17 @@ inline bool BuildRealtimePbrMaterial(
     CopyShaderParam3ToOpenPBR(s.coat_color, p.coatColor);
     p.coatRoughness = s.coat_roughness.value.x;
     p.coatIor = s.coat_ior.value.x > 0.0f ? s.coat_ior.value.x : 1.5f;
-    const ShaderParam& sheen_weight = s.fuzz_authored ? s.fuzz_weight : s.sheen_weight;
-    const ShaderParam& sheen_color = s.fuzz_authored ? s.fuzz_color : s.sheen_color;
-    const ShaderParam& sheen_roughness =
-        s.fuzz_authored ? s.fuzz_roughness : s.sheen_roughness;
-    p.sheenWeight = sheen_weight.value.x;
-    CopyShaderParam3ToOpenPBR(sheen_color, p.sheenColor);
-    p.sheenRoughness = sheen_roughness.value.x;
-    p.thinFilmWeight = s.thin_film_weight.value.x;
-    p.thinFilmThicknessNm = s.thin_film_thickness.value.x * 1000.0f;
-    p.thinFilmIor = s.thin_film_ior.value.x;
+    p.sheenWeight = s.sheen_weight.value.x;
+    CopyShaderParam3ToOpenPBR(s.sheen_color, p.sheenColor);
+    p.sheenRoughness = s.sheen_roughness.value.x;
     p.emission = s.emission_luminance.value.x;
     CopyShaderParam3ToOpenPBR(s.emission_color, p.emissionColor);
     p.opacity = s.opacity.value.x;
     p.geometryThinWalled = s.thin_walled.value.x >= 0.5f;
     CopyShaderParam3ToOpenPBR(s.normal, p.normal);
     p.hasTextureInputs = AnyShaderParamHasTexture({
-        &s.base_weight, &s.base_color, &s.base_roughness, &s.base_metalness,
+        &s.base_weight, &s.base_color, &s.base_roughness, &s.base_diffuse_roughness,
+        &s.base_metalness,
         &s.specular_weight, &s.specular_color, &s.specular_roughness,
         &s.specular_ior, &s.transmission_weight, &s.transmission_color,
         &s.transmission_depth, &s.subsurface_weight, &s.subsurface_color,

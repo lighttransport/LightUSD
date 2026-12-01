@@ -136,7 +136,7 @@ function textureTransformExpression(value, transform) {
 // other gamma curves and the linear-primary matrix in the fragment shader.
 export function installTextureColorTransform(material, mapProperty, transform) {
   if (!material || !transform || transform.bypass ||
-      (mapProperty !== 'map' && mapProperty !== 'emissiveMap')) return;
+      (mapProperty !== 'map' && mapProperty !== 'emissiveMap' && mapProperty !== 'specularColorMap')) return;
   const transforms = material.userData.lightusdTextureColorTransforms || {};
   transforms[mapProperty] = transform;
   material.userData.lightusdTextureColorTransforms = transforms;
@@ -147,7 +147,7 @@ export function installTextureColorTransform(material, mapProperty, transform) {
   material.onBeforeCompile = (shader, renderer) => {
     if (previousCompile) previousCompile(shader, renderer);
     const configured = material.userData.lightusdTextureColorTransforms || {};
-    if (material.isOpenPBRMaterial) {
+    if (material.isOpenPBRMaterial && material.isShaderMaterial) {
       // The compact OpenPBR shader samples maps directly, without Three's
       // standard material chunks.
       if (configured.map) shader.fragmentShader = shader.fragmentShader.replace(
@@ -158,7 +158,16 @@ export function installTextureColorTransform(material, mapProperty, transform) {
         'emission *= texture2D(emissiveMap, vUv).rgb;',
         `emission *= ${textureTransformExpression(
           'texture2D(emissiveMap, vUv).rgb', configured.emissiveMap)};`);
+      if (configured.specularColorMap) shader.fragmentShader = shader.fragmentShader.replace(
+        'specularTint = texture2D(specularColorMap, vSpecularColorMapUv).rgb;',
+        `specularTint = ${textureTransformExpression('texture2D(specularColorMap, vSpecularColorMapUv).rgb', configured.specularColorMap)};`);
       return;
+    }
+    if (configured.specularColorMap) {
+      const sample = 'texture2D( specularColorMap, vSpecularColorMapUv ).rgb';
+      const chunk = THREE.ShaderChunk.lights_physical_fragment.replace(sample,
+        textureTransformExpression(sample, configured.specularColorMap));
+      shader.fragmentShader = shader.fragmentShader.replace('#include <lights_physical_fragment>', chunk);
     }
     if (configured.map) {
       const chunk = THREE.ShaderChunk.map_fragment.replace(

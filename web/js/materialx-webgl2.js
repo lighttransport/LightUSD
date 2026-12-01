@@ -318,16 +318,19 @@ function createMaterialFromData(matData, nodeGraph) {
     const openPBR = matData.openPBR || {};
 
     // Create material with OpenPBR parameters
-    const params = {
-        base_color: openPBR.base_color || DEFAULT_OPENPBR_PARAMS.base_color,
-        base_metalness: openPBR.base_metalness ?? DEFAULT_OPENPBR_PARAMS.base_metalness,
-        specular_roughness: openPBR.specular_roughness ?? DEFAULT_OPENPBR_PARAMS.specular_roughness,
-        specular_ior: openPBR.specular_ior ?? DEFAULT_OPENPBR_PARAMS.specular_ior,
-        coat_weight: openPBR.coat_weight ?? DEFAULT_OPENPBR_PARAMS.coat_weight,
-        coat_roughness: openPBR.coat_roughness ?? DEFAULT_OPENPBR_PARAMS.coat_roughness,
-        emission_color: openPBR.emission_color ?? DEFAULT_OPENPBR_PARAMS.emission_color,
-        emission_luminance: openPBR.emission_luminance ?? DEFAULT_OPENPBR_PARAMS.emission_luminance
-    };
+    const params = {};
+    for (const [name, rendererDefault] of Object.entries(DEFAULT_OPENPBR_PARAMS)) {
+        const fallback = name === 'thin_film_thickness' ? rendererDefault / 1000 : rendererDefault;
+        const section = name.startsWith('thin_film_') ? 'thin_film' : name.split('_')[0];
+        const param = openPBR[name] ?? openPBR[section]?.[name];
+        const value = param?.value ?? param;
+        if (Array.isArray(fallback)) {
+            params[name] = Array.isArray(value) ? value.slice(0, fallback.length) : fallback;
+        } else {
+            const scalar = Array.isArray(value) ? value[0] : value;
+            params[name] = typeof scalar === typeof fallback ? scalar : fallback;
+        }
+    }
 
     // Process node graph if present
     if (nodeGraph && nodeGraph.nodegraph) {
@@ -355,6 +358,7 @@ function createMaterialFromData(matData, nodeGraph) {
         }
     }
 
+    params.thin_film_thickness *= 1000;
     return createOpenPBRMaterial(params);
 }
 

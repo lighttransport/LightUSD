@@ -213,6 +213,7 @@ std::string RenderMaterialJson(const tr::RenderScene& scene,
     ss << "\"baseColor\":" << ShaderParamJson(scene, op.base_color);
     ss << ",\"baseWeight\":" << ShaderParamJson(scene, op.base_weight);
     ss << ",\"baseRoughness\":" << ShaderParamJson(scene, op.base_roughness);
+    ss << ",\"baseDiffuseRoughness\":" << ShaderParamJson(scene, op.base_diffuse_roughness);
     ss << ",\"baseMetalness\":" << ShaderParamJson(scene, op.base_metalness);
     ss << ",\"specularWeight\":" << ShaderParamJson(scene, op.specular_weight);
     ss << ",\"specularColor\":" << ShaderParamJson(scene, op.specular_color);

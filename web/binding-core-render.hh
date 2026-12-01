@@ -593,6 +593,7 @@ class RenderStream {
     TextureMeta metallic_meta;
     TextureMeta occlusion_meta;
     TextureMeta emissive_meta;
+    TextureMeta specular_color_meta;
     TextureMeta opacity_meta;
   };
 

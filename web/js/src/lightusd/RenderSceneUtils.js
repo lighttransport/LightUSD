@@ -656,7 +656,7 @@ export function normalizeMaterialData(materialRecord = {}, texturePaths = {}) {
   const primPath = materialRecord.primPath || parsed.primPath || '';
   const baseColor = materialRecord.baseColor || paramValue(parsedOpenPBR.baseColor) ||
     paramValue(parsedPreview.diffuseColor) || [0.8, 0.8, 0.8];
-  const roughness = materialRecord.roughness ?? paramValue(parsedOpenPBR.baseRoughness) ??
+  const roughness = materialRecord.roughness ?? paramValue(parsedOpenPBR.specularRoughness) ??
     paramValue(parsedPreview.roughness) ?? 0.5;
   const metalness = materialRecord.metallic ?? paramValue(parsedOpenPBR.baseMetalness) ??
     paramValue(parsedPreview.metallic) ?? 0.0;
@@ -677,6 +677,8 @@ export function normalizeMaterialData(materialRecord = {}, texturePaths = {}) {
   const openPBR = { type: 'OpenPBR' };
   attachOpenPBRParam(openPBR, 'base', 'base_color',
     firstParam(parsedOpenPBR, ['base_color', 'baseColor'], baseColor));
+  attachOpenPBRParam(openPBR, 'base', 'base_diffuse_roughness',
+    firstParam(parsedOpenPBR, ['base_diffuse_roughness', 'baseDiffuseRoughness', 'baseRoughness'], 0));
   attachOpenPBRParam(openPBR, 'base', 'base_weight',
     firstParam(parsedOpenPBR, ['base_weight', 'baseWeight'], 1.0));
   attachOpenPBRParam(openPBR, 'base', 'base_metalness',
@@ -684,7 +686,7 @@ export function normalizeMaterialData(materialRecord = {}, texturePaths = {}) {
   attachOpenPBRParam(openPBR, 'base', 'base_roughness',
     firstParam(parsedOpenPBR, ['base_roughness', 'baseRoughness'], roughness));
   attachOpenPBRParam(openPBR, 'specular', 'specular_roughness',
-    firstParam(parsedOpenPBR, ['specular_roughness', 'baseRoughness'], roughness));
+    firstParam(parsedOpenPBR, ['specular_roughness', 'specularRoughness'], roughness));
   attachOpenPBRParam(openPBR, 'specular', 'specular_weight',
     firstParam(parsedOpenPBR, ['specular_weight', 'specularWeight'], 1.0));
   attachOpenPBRParam(openPBR, 'specular', 'specular_color',
@@ -712,7 +714,7 @@ export function normalizeMaterialData(materialRecord = {}, texturePaths = {}) {
   attachOpenPBRParam(openPBR, 'coat', 'coat_roughness',
     firstParam(parsedOpenPBR, ['coat_roughness', 'coatRoughness'], 0.0));
   attachOpenPBRParam(openPBR, 'coat', 'coat_ior',
-    firstParam(parsedOpenPBR, ['coat_ior', 'coatIor'], 1.5));
+    firstParam(parsedOpenPBR, ['coat_ior', 'coatIor'], 1.6));
   attachOpenPBRParam(openPBR, 'sheen', 'sheen_weight',
     firstParam(parsedOpenPBR, ['sheen_weight', 'sheenWeight'], 0.0));
   attachOpenPBRParam(openPBR, 'sheen', 'sheen_color',
@@ -722,9 +724,9 @@ export function normalizeMaterialData(materialRecord = {}, texturePaths = {}) {
   attachOpenPBRParam(openPBR, 'thin_film', 'thin_film_weight',
     firstParam(parsedOpenPBR, ['thin_film_weight', 'thinFilmWeight'], 0.0));
   attachOpenPBRParam(openPBR, 'thin_film', 'thin_film_thickness',
-    firstParam(parsedOpenPBR, ['thin_film_thickness', 'thinFilmThickness'], 0.0));
+    firstParam(parsedOpenPBR, ['thin_film_thickness', 'thinFilmThickness'], 0.5));
   attachOpenPBRParam(openPBR, 'thin_film', 'thin_film_ior',
-    firstParam(parsedOpenPBR, ['thin_film_ior', 'thinFilmIor'], 1.5));
+    firstParam(parsedOpenPBR, ['thin_film_ior', 'thinFilmIor'], 1.4));
   attachOpenPBRParam(openPBR, 'emission', 'emission_color',
     firstParam(parsedOpenPBR, ['emission_color', 'emissionColor'], emissive));
   attachOpenPBRParam(openPBR, 'emission', 'emission_luminance',
@@ -757,7 +759,7 @@ export function normalizeMaterialData(materialRecord = {}, texturePaths = {}) {
   if (texturePaths.specularColor) {
     openPBR.specular_color.texturePath = texturePaths.specularColor;
     openPBR.specular_color.texture = texturePaths.specularColor;
-    openPBR.specular_color.textureId = -1;
+    openPBR.specular_color.textureId ??= -1;
   }
   if (texturePaths.emissive) {
     openPBR.emission_color.texturePath = texturePaths.emissive;
@@ -857,7 +859,7 @@ export function createMaterial(entry, adapter, textureManager, skipTextures) {
     };
     material.ior = Math.max(1.0, scalar('specular_ior', 1.5));
     material.specularIntensity = Math.max(0, scalar('specular_weight', 1.0));
-    const specularColor = color('specular_color', [1, 1, 1]);
+    const specularColor = paths.specularColor && !skipTextures ? [1, 1, 1] : color('specular_color', [1, 1, 1]);
     material.specularColor.setRGB(specularColor[0] ?? 1, specularColor[1] ?? 1,
       specularColor[2] ?? 1);
     material.clearcoat = Math.max(0, scalar('coat_weight', 0));
@@ -875,7 +877,7 @@ export function createMaterial(entry, adapter, textureManager, skipTextures) {
     if (material.thickness > 0) material.attenuationDistance = material.thickness;
     material.iridescence = Math.max(0, scalar('thin_film_weight', 0));
     material.iridescenceIOR = Math.max(1, scalar('thin_film_ior', 1.5));
-    const filmThickness = Math.max(0, scalar('thin_film_thickness', 0));
+    const filmThickness = Math.max(0, scalar('thin_film_thickness', 0)) * 1000;
     material.iridescenceThicknessRange = [filmThickness, filmThickness];
     material.anisotropy = Math.max(0, scalar('specular_anisotropy', 0));
     material.anisotropyRotation = scalar('specular_rotation', 0) * Math.PI * 2;
