@@ -1674,6 +1674,11 @@ if(LIGHTUSD_BUILD_TESTS)
     target_link_libraries(test_simready_physics PRIVATE lightusd_c)
     target_compile_features(test_simready_physics PRIVATE cxx_std_17)
     # Composed roots are flattened in memory through the C API (all variants).
+    # JSON dump of the physics snapshot of one file (used by tests/mujoco-menagerie-physics.py).
+    add_executable(physics_snapshot_dump ../tests/core/physics_snapshot_dump.cc)
+    target_link_libraries(physics_snapshot_dump PRIVATE lightusd_c)
+    target_compile_features(physics_snapshot_dump PRIVATE cxx_std_17)
+
     add_test(NAME core_test_simready_physics COMMAND test_simready_physics)
     set_tests_properties(core_test_simready_physics PROPERTIES
         LABELS "core;physics;corpus" TIMEOUT 3600

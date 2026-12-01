@@ -6,7 +6,10 @@ For every `scene.xml` under a MuJoCo Menagerie checkout (read-only input):
   2. convert it to USDA with `urdf-to-usd --input-format mjcf` (one run per profile),
   3. validate the result with `lusdchecker --groups physics`,
   4. compare structure counts of the USD with the MuJoCo model,
-  5. (with --usd-core) run the stock OpenUSD physics validators on the USD and compare
+  5. (with --snapshot-tool) dump the lightusd QueryPhysics snapshot (tests/core/physics_snapshot_dump.cc),
+     check its group counts against MuJoCo, and compare its mass/limit/actuator values with MuJoCo
+     and (with --usd-core) with the stock OpenUSD reading,
+  6. (with --usd-core) run the stock OpenUSD physics validators on the USD and compare
      values with MuJoCo: body masses and diagonal inertias, hinge/slide joint limits,
      actuator gain/bias/gear/ctrl/force ranges.
 Temporary outputs go to a private temp directory and are deleted after each scene;
@@ -15,7 +18,7 @@ nothing is written next to the dataset.
 Usage:
   python3 -I mujoco-menagerie-physics.py MENAGERIE_DIR URDF_TO_USD LUSDCHECKER
       [--jobs N] [--profiles newton,openusd] [--mujoco-path DIR] [--timeout S]
-      [--include REGEX] [--json OUT.json] [--usd-core SITE_PACKAGES]
+      [--include REGEX] [--json OUT.json] [--usd-core SITE_PACKAGES] [--snapshot-tool PHYSICS_SNAPSHOT_DUMP]
 
 Prints a markdown report on stdout. Exit 0 always (the report is the result), 2 on usage.
 """
@@ -141,6 +144,16 @@ def run_scene(args, scene):
                     rec["probe"] = {"error": "timeout"}
                 except json.JSONDecodeError:
                     rec["probe"] = {"error": "bad probe output"}
+            if args.snapshot_tool:
+                try:
+                    q = subprocess.run([args.snapshot_tool, str(usda)], capture_output=True, text=True,
+                                       timeout=args.timeout, stdin=subprocess.DEVNULL)
+                    rec["snap"] = snapshot_summary(json.loads(q.stdout)) if q.returncode == 0 and q.stdout.strip() \
+                        else {"error": (q.stderr.strip().splitlines() or [f"rc={q.returncode}"])[-1][:200]}
+                except subprocess.TimeoutExpired:
+                    rec["snap"] = {"error": "timeout"}
+                except json.JSONDecodeError:
+                    rec["snap"] = {"error": "bad snapshot output"}
             try:
                 c = subprocess.run([args.lusdchecker, "--groups", "physics", "-s", str(usda)],
                                    capture_output=True, text=True, timeout=args.timeout,
@@ -180,6 +193,108 @@ def compare(mj, usd):
             issues.append(f"{key} {usd.get(key, 0)} != expected {expected}")
     if mj["weld"]:
         issues.append(f"{mj['weld']} weld equality constraint(s) not modelled in the joint count")
+    return issues
+
+
+NUM = re.compile(r"[-+]?(?:inf|nan|\d+\.?\d*(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?)")
+
+
+def nums(text):
+    """Floats in a USDA value text such as `4`, `(1, 2, 3)` or `[0, -2000]`; None for a blocked value."""
+    if text is None or text == "None":
+        return None
+    return [float(x) for x in NUM.findall(text)]
+
+
+def snapshot_summary(dump):
+    """Reduce a physics_snapshot_dump document to the probe shape plus group counts."""
+    groups = Counter()
+    out = {"bodies": [], "joints": [], "actuators": [], "records": len(dump["records"])}
+    for r in dump["records"]:
+        for g in r["groups"]:
+            groups[g] += 1
+        if "PhysicsRigidBodyAPI" in r["apis"]:
+            groups["rigid_api"] += 1  # the `rigid_bodies` group also holds mass-only prims
+        elif "rigid_bodies" in r["groups"]:
+            groups["mass_only"] += 1
+        pr = r["props"]
+        def one(name):
+            v = nums(pr.get(name))
+            return v[0] if v else None
+        if "PhysicsMassAPI" in r["apis"]:
+            out["bodies"].append({"path": r["path"], "mass": one("physics:mass"),
+                                  "inertia": nums(pr.get("physics:diagonalInertia")),
+                                  "com": nums(pr.get("physics:centerOfMass")),
+                                  "rigid": "PhysicsRigidBodyAPI" in r["apis"]})
+        if "joints" in r["groups"]:
+            out["joints"].append({"path": r["path"], "type": r["type"], "lower": one("physics:lowerLimit"),
+                                  "upper": one("physics:upperLimit"),
+                                  "body0": r["rels"].get("physics:body0", []),
+                                  "body1": r["rels"].get("physics:body1", [])})
+        if r["type"] == "MjcActuator":
+            def rng(a):
+                lo, hi = one(f"mjc:{a}:min"), one(f"mjc:{a}:max")
+                return [lo, hi]
+            out["actuators"].append({"path": r["path"], "gain": nums(pr.get("mjc:gainPrm")),
+                                     "bias": nums(pr.get("mjc:biasPrm")), "ctrl": rng("ctrlRange"),
+                                     "force": rng("forceRange"), "gear": nums(pr.get("mjc:gear")),
+                                     "inherit": one("mjc:inheritRange"),
+                                     "target": r["rels"].get("mjc:target", [])})
+    out["groups"] = dict(groups)
+    return out
+
+
+def snapshot_checks(mj, snap, stock):
+    """Group counts against MuJoCo and agreement with the stock OpenUSD reading."""
+    if not snap or "error" in snap:
+        return []
+    issues = []
+    if mj:
+        g = snap["groups"]
+        if g.get("rigid_bodies", 0) != g.get("rigid_api", 0) + g.get("mass_only", 0):
+            issues.append("rigid_bodies group != PhysicsRigidBodyAPI prims + mass-only prims")
+        want = {"rigid_api": mj["bodies"], "colliders": mj["collide"], "actuators": mj["actuators"],
+                "joints": mj["joints"] - mj["free"] + mj["jointless"] + mj["connect"]}
+        for k, w in want.items():
+            if g.get(k, 0) != w:
+                issues.append(f"group {k} {g.get(k, 0)} != expected {w}")
+    if stock and "error" not in stock:
+        def by_path(items):
+            return {i["path"]: i for i in items}
+        sb, tb = by_path(snap["bodies"]), by_path(stock["bodies"])
+        if set(sb) != set(tb):
+            issues.append(f"mass-API prims {len(sb)} vs stock {len(tb)}")
+        else:
+            bad = sum(1 for k in sb if not (
+                (sb[k]["mass"] is None) == (tb[k]["mass"] is None)
+                and (sb[k]["mass"] is None or close(sb[k]["mass"], tb[k]["mass"], 1e-6))
+                and vec_close(sb[k]["inertia"] or [], tb[k]["inertia"] or [], rtol=1e-6)
+                and vec_close(sb[k]["com"] or [], tb[k]["com"] or [], rtol=1e-6, atol=1e-9)))
+            if bad:
+                issues.append(f"{bad}/{len(sb)} body mass/inertia/com differ from stock")
+        sj, tj = by_path(snap["joints"]), by_path(stock["joints"])
+        if set(sj) != set(tj):
+            issues.append(f"joint prims {len(sj)} vs stock {len(tj)}")
+        else:
+            def same(a, b):
+                return (a is None and b is None) or (a is not None and b is not None and close(a, b, 1e-6))
+            bad = sum(1 for k in sj if not (same(sj[k]["lower"], tj[k]["lower"]) and same(sj[k]["upper"], tj[k]["upper"])
+                                           and sj[k]["body0"] == tj[k]["body0"] and sj[k]["body1"] == tj[k]["body1"]))
+            if bad:
+                issues.append(f"{bad}/{len(sj)} joint limits/bodies differ from stock")
+        sa, ta = by_path(snap["actuators"]), by_path(stock["actuators"])
+        if set(sa) != set(ta):
+            issues.append(f"actuators {len(sa)} vs stock {len(ta)}")
+        else:
+            def avec(a, b):
+                return (a or []) and vec_close(a, b or [], rtol=1e-6) or (not a and not b)
+            bad = sum(1 for k in sa if not (
+                avec(sa[k]["gain"], ta[k]["gain"]) and avec(sa[k]["bias"], ta[k]["bias"]) and avec(sa[k]["gear"], ta[k]["gear"])
+                and sa[k]["target"] == ta[k]["target"]
+                and all((x is None) == (y is None) and (x is None or close(x, y, 1e-6))
+                        for x, y in zip(sa[k]["ctrl"] + sa[k]["force"], ta[k]["ctrl"] + ta[k]["force"]))))
+            if bad:
+                issues.append(f"{bad}/{len(sa)} actuator parameters differ from stock")
     return issues
 
 
@@ -345,6 +460,7 @@ def main():
     ap.add_argument("--timeout", type=float, default=600)
     ap.add_argument("--include", default="")
     ap.add_argument("--json", default="")
+    ap.add_argument("--snapshot-tool", default="", help="physics_snapshot_dump binary")
     ap.add_argument("--usd-core", default="", help="site-packages dir of the stock usd-core wheel")
     args = ap.parse_args()
     args.profiles = [p for p in args.profiles.split(",") if p]
@@ -415,6 +531,25 @@ def main():
                 print(f"\nNoted, not counted as mismatches ({len(nt)} scenes):")
                 for r, n in nt:
                     print(f"  - `{r['model']}`: " + "; ".join(n))
+        if args.snapshot_tool:
+            snapped = [(r, p) for r, p in ok if p.get("snap") and "error" not in p["snap"]]
+            print(f"\nQueryPhysics snapshot: {len(snapped)}/{len(ok)} scenes queried; "
+                  f"{sum(p['snap']['records'] for r, p in snapped)} records")
+            for r, p in ok:
+                if p.get("snap", {}).get("error"):
+                    print(f"  - snapshot error `{r['model']}`: {p['snap']['error']}")
+            sc = [(r, snapshot_checks(r["mujoco"], p["snap"], p.get("probe"))) for r, p in snapped]
+            sc = [(r, m) for r, m in sc if m]
+            print(f"Group counts vs MuJoCo and values vs stock OpenUSD: "
+                  f"{len(snapped) - len(sc)}/{len(snapped)} scenes agree")
+            for r, m in sc:
+                print(f"  - `{r['model']}`: " + "; ".join(m))
+            sv = [(r, compare_values(r["mujoco"], p["snap"])) for r, p in snapped]
+            svm = [(r, m) for r, (m, _) in sv if m]
+            print(f"Snapshot values vs MuJoCo (mass, inertia, limits, actuators): "
+                  f"{len(snapped) - len(svm)}/{len(snapped)} scenes match")
+            for r, m in svm:
+                print(f"  - `{r['model']}`: " + "; ".join(m))
         print()
 
 
