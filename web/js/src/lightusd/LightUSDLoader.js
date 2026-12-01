@@ -139,6 +139,27 @@ class FetchAssetResolver {
 
 }
 
+// Texture paths of OpenPBR inputs, read from a material's MaterialX JSON.
+// Materials are copied per mesh, so each distinct JSON string is parsed once.
+const openPBRTexturePathCache = new Map();
+function openPBRTexturePath(materialXJson, input) {
+    if (!materialXJson) return '';
+    let paths = openPBRTexturePathCache.get(materialXJson);
+    if (!paths) {
+        paths = {};
+        try {
+            const openPBR = JSON.parse(materialXJson).openPBR || {};
+            for (const [name, value] of Object.entries(openPBR)) {
+                if (value && typeof value.texture === 'string') paths[name] = value.texture;
+            }
+        } catch {
+            paths = {};
+        }
+        openPBRTexturePathCache.set(materialXJson, paths);
+    }
+    return paths[input] || '';
+}
+
 function nextAnimationFrame() {
     return new Promise((resolve) => {
         // Dedicated workers may expose requestAnimationFrame, but it can be
@@ -1049,7 +1070,9 @@ export class RenderSceneAdapter {
                 metallic: material.metallicTexture || '',
                 occlusion: material.occlusionTexture || '',
                 emissive: material.emissiveTexture || '',
-                opacity: material.opacityTexture || ''
+                opacity: material.opacityTexture || '',
+                specularColor: material.specularColorTexture ||
+                    openPBRTexturePath(material.materialXJson, 'specularColor') || ''
             };
             const textureMetadata = material.textureMetadata || {};
             return {

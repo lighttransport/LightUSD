@@ -145,7 +145,8 @@ export function isScene(usd) {
 }
 
 export function textureColorRoleForMap(mapProperty) {
-  return (mapProperty === 'map' || mapProperty === 'emissiveMap') ? 'color' : 'data';
+  return (mapProperty === 'map' || mapProperty === 'emissiveMap' ||
+    mapProperty === 'specularColorMap') ? 'color' : 'data';
 }
 
 export function textureWrapMode(wrap) {
@@ -753,6 +754,11 @@ export function normalizeMaterialData(materialRecord = {}, texturePaths = {}) {
     openPBR.base_metalness.texture = texturePaths.metallic;
     openPBR.base_metalness.textureId = -1;
   }
+  if (texturePaths.specularColor) {
+    openPBR.specular_color.texturePath = texturePaths.specularColor;
+    openPBR.specular_color.texture = texturePaths.specularColor;
+    openPBR.specular_color.textureId = -1;
+  }
   if (texturePaths.emissive) {
     openPBR.emission_color.texturePath = texturePaths.emissive;
     openPBR.emission_color.texture = texturePaths.emissive;
@@ -916,6 +922,7 @@ export function createMaterial(entry, adapter, textureManager, skipTextures) {
     metalnessMap: 'metallic',
     aoMap: 'occlusion',
     emissiveMap: 'emissive',
+    specularColorMap: 'specularColor',
     alphaMap: 'opacity'
   };
   const queue = (mapProperty, assetPath) => {
@@ -927,6 +934,7 @@ export function createMaterial(entry, adapter, textureManager, skipTextures) {
       roughnessMap: 'specular_roughness',
       metalnessMap: 'base_metalness',
       emissiveMap: 'emission_color',
+      specularColorMap: 'specular_color',
       alphaMap: 'geometry_opacity'
     };
     let graphSpec = materialXTextureSpecForParam(
@@ -955,6 +963,7 @@ export function createMaterial(entry, adapter, textureManager, skipTextures) {
   queue('metalnessMap', paths.metallic);
   queue('aoMap', paths.occlusion);
   queue('emissiveMap', paths.emissive);
+  queue('specularColorMap', paths.specularColor);
   // When opacity and base color use the same plain RGBA image, Three.js's map
   // already carries its alpha. A MaterialX opacity connection can instead
   // extract/transform an RGB channel from that same image (laser beams and
