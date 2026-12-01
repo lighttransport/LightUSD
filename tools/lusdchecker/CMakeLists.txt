@@ -7,7 +7,7 @@ if(NOT TARGET lightusd_core)
                    ${CMAKE_BINARY_DIR}/lusdchecker_core_build)
 endif()
 
-add_library(lusdchecker_lib STATIC lusdchecker.cc checker-cli.cc checker-options.cc report.cc checker-memory.cc)
+add_library(lusdchecker_lib STATIC lusdchecker.cc checker-cli.cc checker-options.cc report.cc checker-memory.cc checker-media.cc)
 target_link_libraries(lusdchecker_lib PUBLIC lightusd_validation)
 target_compile_features(lusdchecker_lib PUBLIC cxx_std_17)
 target_include_directories(lusdchecker_lib PUBLIC ${PROJECT_SOURCE_DIR}/src
@@ -52,6 +52,38 @@ if(LIGHTUSD_BUILD_TESTS)
   add_test(NAME lusdchecker_physics_joint_target_over_only
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule physics.joint.bodyTarget -- $<TARGET_FILE:lusdchecker> --groups physics
             ${PROJECT_SOURCE_DIR}/tests/usda/validation/invalid/physics-joint-target-over-only.usda)
+
+  # usdLuxValidators:EncapsulationRulesValidator and usdMediaValidators:* (see
+  # tests/checker-parity.py for the comparison with the reference usdchecker).
+  add_test(NAME lusdchecker_lux_encapsulation_valid
+    COMMAND lusdchecker --groups lux
+            ${CMAKE_CURRENT_SOURCE_DIR}/testdata/lux-encapsulation-valid.usda)
+  set_tests_properties(lusdchecker_lux_encapsulation_valid PROPERTIES
+    PASS_REGULAR_EXPRESSION "Result: PASSED - no issues found")
+  foreach(_rule lightUnderConnectable lightFilterUnderMaterial
+                connectableInNonContainer invalidConnectableHierarchy)
+    add_test(NAME lusdchecker_lux_encapsulation_${_rule}
+      COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1
+              --rule lux.encapsulation.${_rule} -- $<TARGET_FILE:lusdchecker> --groups lux
+              ${CMAKE_CURRENT_SOURCE_DIR}/testdata/lux-encapsulation-invalid.usda)
+  endforeach()
+  add_test(NAME lusdchecker_media_authorship_inputs
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1
+            --rule core.media.authorshipInputsPaired -- $<TARGET_FILE:lusdchecker> --groups core
+            ${CMAKE_CURRENT_SOURCE_DIR}/testdata/media-authorship-inputs.usda)
+  # Shadowed / duplicate applications exist only in the prim stack: --composed.
+  foreach(_case shadow duplicate)
+    add_test(NAME lusdchecker_media_authorship_${_case}
+      COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 0
+              --rule core.media.authorshipApplication -- $<TARGET_FILE:lusdchecker> --groups core
+              --composed --skip-variants
+              ${CMAKE_CURRENT_SOURCE_DIR}/testdata/media-authorship-${_case}.usda)
+  endforeach()
+
+  # PhysicsJointChecker.JointNoEnabledRigidBody: both targets are disabled or non-bodies.
+  add_test(NAME lusdchecker_physics_joint_no_enabled_body
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule physics.joint.noEnabledRigidBody -- $<TARGET_FILE:lusdchecker> --groups physics
+            ${PROJECT_SOURCE_DIR}/tests/usda/validation/invalid/physics-joint-no-enabled-body.usda)
 
   add_test(NAME lusdchecker_physics_mjc_tendon_sidesites
     COMMAND lusdchecker --groups physics

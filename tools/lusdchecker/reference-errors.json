@@ -1,5 +1,5 @@
 {
-  "referenceCommit": "2095fafafd033fa23386d7ec6d58c7cc33974518",
+  "referenceCommit": "96c1989167d2aaab5bd34627f32a321a6b79866b",
   "errors": {
     "usdGeomValidators:EncapsulationChecker.InvalidNestedGprims": {
       "rules": [
@@ -31,6 +31,48 @@
     "usdGeomValidators:SubsetParentIsImageable.NotImageableSubsetParent": {
       "rules": [
         "geom.subset.parent"
+      ],
+      "site": "prim"
+    },
+    "usdLuxValidators:EncapsulationRulesValidator.ConnectableInNonContainer": {
+      "rules": [
+        "lux.encapsulation.connectableInNonContainer"
+      ],
+      "site": "prim"
+    },
+    "usdLuxValidators:EncapsulationRulesValidator.InvalidConnectableHierarchy": {
+      "rules": [
+        "lux.encapsulation.invalidConnectableHierarchy"
+      ],
+      "site": "prim"
+    },
+    "usdLuxValidators:EncapsulationRulesValidator.LightFilterUnderLightFilter": {
+      "rules": [
+        "lux.encapsulation.lightFilterUnderMaterial"
+      ],
+      "site": "prim"
+    },
+    "usdLuxValidators:EncapsulationRulesValidator.LightUnderConnectable": {
+      "rules": [
+        "lux.encapsulation.lightUnderConnectable"
+      ],
+      "site": "prim"
+    },
+    "usdMediaValidators:AuthorshipInputsPaired.UnpairedAuthorshipInputs": {
+      "rules": [
+        "core.media.authorshipInputsPaired"
+      ],
+      "site": "prim"
+    },
+    "usdMediaValidators:ShadowedOrDuplicateAuthorship.DuplicateAuthorshipApplication": {
+      "rules": [
+        "core.media.authorshipApplication"
+      ],
+      "site": "prim"
+    },
+    "usdMediaValidators:ShadowedOrDuplicateAuthorship.ShadowedAuthorshipApplication": {
+      "rules": [
+        "core.media.authorshipApplication"
       ],
       "site": "prim"
     },
@@ -87,6 +129,18 @@
       "rules": [
         "physics.joint.bodyCount",
         "physics.joint.body"
+      ],
+      "site": "prim"
+    },
+    "usdPhysicsValidators:PhysicsJointChecker.JointNoEnabledRigidBody": {
+      "rules": [
+        "physics.joint.noEnabledRigidBody"
+      ],
+      "site": "prim"
+    },
+    "usdPhysicsValidators:PhysicsJointChecker.JointRelNotXformable": {
+      "rules": [
+        "physics.joint.bodyTarget"
       ],
       "site": "prim"
     },

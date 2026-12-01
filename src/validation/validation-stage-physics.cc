@@ -146,6 +146,30 @@ void ValidateRegisteredPhysics(const Layer& layer, const ValidationOptions& opti
       }
     }
     if (registry.InheritsFrom(p.type_name(), "PhysicsJoint")) {
+      // usdPhysicsValidators:PhysicsJointChecker.JointNoEnabledRigidBody: at least one
+      // of the first body targets must be, or sit below, an enabled rigid body.
+      {
+        bool enabled_body = false, undecidable = false;
+        for (const char* rel : {"physics:body0", "physics:body1"}) {
+          const auto* targets = p.relationship(rel);
+          if (!targets || targets->empty()) continue;
+          const std::string target = targets->front().str();
+          // An uncomposed layer may supply the target (or its body) through an arc.
+          if (UnderCompositionArc(layer, target)) { undecidable = true; continue; }
+          for (std::string path = target; path != "/" && !path.empty(); path = Parent(path)) {
+            const auto* candidate = layer.prim_at_path(path);
+            if (candidate && Api(*candidate, "PhysicsRigidBodyAPI") &&
+                Boolean(*candidate, "physics:rigidBodyEnabled", true)) {
+              enabled_body = true;
+              break;
+            }
+            if (candidate && HasArcs(*candidate)) undecidable = true;
+          }
+        }
+        if (!enabled_body && !undecidable)
+          error("physics.joint.noEnabledRigidBody",
+                "Joint must have at least one body relationship pointing to a prim with an enabled RigidBodyAPI");
+      }
       for (const char* rel : {"physics:body0", "physics:body1"}) {
         const auto* targets = p.relationship(rel);
         if (!targets) continue;

@@ -29,6 +29,7 @@
 #include "reader/usdz-reader.hh"
 #include "resolver/asset-resolver.hh"
 #include "validation/usd-validation.hh"
+#include "checker-media.hh"
 #include "report.hh"
 #include "checker-options.hh"
 using lusdchecker::KeywordToGroups;
@@ -1406,6 +1407,20 @@ int lusdchecker::RunConfiguredChecker(CheckerOptions args,
           pending.push_back({std::move(next), pass.base});
         }
       }
+    }
+    // Prim-stack check (needs the contributing specs, which flattening discards).
+    if (args.groups.core && args.input != "-" && any_pass_composed) {
+      lightusd::ResolverConfig config;
+      config.enable_suffix_fallback = !args.strict_parse;
+      lightusd::AssetResolver resolver = environment
+          ? *environment->resolver : lightusd::AssetResolver(config);
+      resolver.SetConfig(config);
+      USDValidationResult media;
+      lightusd::CheckMediaAuthorshipStacks(args.input, std::make_shared<Layer>(layer->Clone()), resolver,
+          [&](const std::string& path, std::string* load_error) { return load_cached(path, load_error); },
+          &media);
+      for (auto& issue : media.issues) issue.source_asset = args.input;
+      MergeDedupedIssues(&result, &seen_issue_keys, media);
     }
     // Check authored declarations before flattening can conceal a type mismatch.
     for (const auto& entry : loaded_layers) {

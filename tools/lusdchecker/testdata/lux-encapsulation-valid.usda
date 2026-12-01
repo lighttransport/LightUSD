@@ -1,0 +1,21 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    upAxis = "Y"
+    metersPerUnit = 1
+)
+def Xform "World"
+{
+    def Scope "Scope"
+    {
+        def LightFilter "LightFilter" {}
+    }
+    def DomeLight "DomeLight"
+    {
+        def PortalLight "PortalLight" {}
+    }
+    def DistantLight "DistantLight"
+    {
+        def LightFilter "LightFilter" {}
+    }
+}

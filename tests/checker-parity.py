@@ -22,10 +22,31 @@ ANSI = re.compile(r'\x1b\[[0-9;]*m')
 NEWER_SYNTAX = re.compile(r'=\s*edit\s*\[')
 
 
-def run(command, timeout):
-    p = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+def run(command, timeout, retries=0):
+    # The reference build aborts (SIGABRT) now and then on valid input; `retries`
+    # repeats only that case. A deterministic crash still fails.
+    for attempt in range(retries + 1):
+        p = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        if p.returncode >= 0: break
     if p.returncode < 0: raise RuntimeError(f'process crashed: {command}: {p.returncode}')
     return p, ANSI.sub('', p.stdout + '\n' + p.stderr)
+
+
+def reference_has_materialx(usdchecker):
+    """True when the reference build carries the usdMtlx plugin (MaterialX shader ids and
+    .mtlx references resolve). Without it the reference reports findings that depend on the
+    reference build, not on the input; those are skipped and counted."""
+    root = Path(usdchecker).resolve().parents[1]
+    return any(root.glob('plugin/usd/usdMtlx*')) or any(root.glob('lib/**/usdMtlx*'))
+
+
+def environment_only(error, message, has_materialx):
+    if has_materialx: return False
+    if error == 'usdShadeValidators:ShaderSdrCompliance.MissingShaderIdInRegistry':
+        return re.search(r"shaderId 'ND_", message) is not None
+    if error == 'usdValidation:CompositionErrorTest.CompositionError':
+        return '.mtlx' in message
+    return False
 
 
 def prim_path(path):
@@ -82,9 +103,10 @@ def main():
     fixtures += generate(Path(generated.name))
     if not fixtures: raise RuntimeError('empty fixture corpus')
     failures, observed, checked, newer_syntax = [], set(), 0, []
+    has_materialx, env_skipped = reference_has_materialx(a.usdchecker), []
     for fixture in fixtures:
         try:
-            ref, text = run([a.usdchecker, '--skipVariants', str(fixture)], a.timeout)
+            ref, text = run([a.usdchecker, '--skipVariants', str(fixture)], a.timeout, retries=2)
             out, _ = run([a.lusdchecker, '--json', '--usdchecker-compat', '--composed', '--skip-variants', str(fixture)], a.timeout)
             report = json.loads(out.stdout)
             if out.returncode not in (0, 1, 2): raise RuntimeError('unexpected checker status')
@@ -109,6 +131,8 @@ def main():
                 failures.append([str(fixture), 'checker could not validate reference-readable input', report.get('issues')])
                 checked += 1; continue
             for severity, error, message in findings:
+                if environment_only(error, message, has_materialx):
+                    env_skipped.append([str(fixture), error]); continue
                 observed.add(error)
                 if error not in mapping:
                     failures.append([str(fixture), 'unmapped error', error]); continue
@@ -128,11 +152,15 @@ def main():
     summary = {'referenceCommit': manifest['referenceCommit'], 'fixtures': checked,
                'registeredValidators': sorted(inventory), 'observedErrors': sorted(observed),
                'unexercisedErrors': sorted(set(mapping)-observed), 'failures': failures,
-               'skippedNewerSyntax': newer_syntax}
+               'skippedNewerSyntax': newer_syntax, 'referenceHasMaterialX': has_materialx,
+               'skippedReferenceEnvironment': env_skipped}
     if a.report: a.report.write_text(json.dumps(summary, indent=2)+'\n')
     print(f'Checker parity: {checked} fixtures, {len(inventory)} validators, {len(observed)} observed error IDs, {len(failures)} failures')
     if newer_syntax:
         print(f'Skipped {len(newer_syntax)} fixture(s) using syntax the reference cannot parse: ' + ', '.join(newer_syntax))
+    if env_skipped:
+        print(f'Skipped {len(env_skipped)} reference finding(s) that need MaterialX support the reference build lacks '
+              f'(build usdMtlx into the reference to compare them)')
     for failure in failures: print(json.dumps(failure))
     return int(bool(failures))
 
