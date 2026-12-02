@@ -122,6 +122,31 @@ USDA and re-parsed as an uncomposed Layer). `groups` selects rule groups: any of
 issues: [{ severity, rule_id, location, message }] }`. `checked_groups` reports
 which groups actually ran, so a core-only `ok` is not mistaken for full coverage.
 
+### Physics (robots)
+
+| Tool | Description | Key Args |
+|------|-------------|----------|
+| `robot_convert` | Convert a URDF, MJCF or OBJ robot into USD Physics and load it as the session stage | `uri` or `text`, `input_format`, `profile`, `up_axis`, `asset_dirs`, `allow_missing` |
+| `physics_inspect` | Counts per physics group and the authored physics records (UsdPhysics, `mjc:`, `newton:`) | `groups`, `path_prefix`, `property_prefix`, `include_properties`, `limit`, `max_elements`, `time` |
+| `physics_validate` | Physics validation rules on the session stage, totals per rule plus the first issues | `groups`, `max_issues`, `uri`, `data` |
+| `physics_export_mjcf` | Export the session stage as MuJoCo MJCF (XML, optionally files on disk) | `model_name`, `write_meshes`, `mesh_dir`, `output_dir`, `file_name`, `include_xml` |
+
+An agent can author, repair and verify a robot in a loop: `robot_convert` (or `stage_load` of an existing USD),
+`physics_inspect` to read what is authored, `physics_validate` for problems, `attr_set` to fix them, and
+`physics_export_mjcf` to produce a model for MuJoCo. `robot_convert` replaces the session stage; `profile` is `newton`
+(UsdPhysics + MuJoCo + Newton, default), `openusd` (UsdPhysics + MuJoCo only) or `legacy`. With `text`, mesh files
+referenced by the description are searched in `asset_dirs`.
+
+`physics_inspect` is descriptive; it does not simulate. `counts` has one entry per group (`rigid_bodies`, `colliders`,
+`joints`, `actuators`, `tendons`, `sensors`, ...). The `rigid_bodies` group also holds mass-only prims (`PhysicsMassAPI`
+on collider geometry), so it can exceed the number of bodies. `limit` caps `records` (default 100, at most 2000);
+`truncated` says when records were left out. `physics_validate` defaults to `groups: ["physics"]`; `by_rule` holds the
+totals even when `issues` is truncated to `max_issues`.
+
+`physics_export_mjcf` writes `model.xml` and `assets/*.obj` into `output_dir` when given (`file_name` must not contain a
+directory, `mesh_dir` must be relative and without `..`). See [usd-to-mjcf.md](usd-to-mjcf.md) for what is exported.
+`robot_convert` and `physics_export_mjcf` need a build with the Tydra importer and native file I/O (not the WASM build).
+
 ### Diff (USD layer comparison)
 
 | Tool | Description | Key Args |

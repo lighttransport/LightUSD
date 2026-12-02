@@ -109,9 +109,13 @@ std::string F(double v) {
   return buf;
 }
 
-std::string Join(const double* v, size_t n) {
+// `snap`: a pose or axis component below 1e-12 is rotation round-off, not data (inertia and mass are never snapped).
+std::string Join(const double* v, size_t n, bool snap = false) {
   std::string s;
-  for (size_t i = 0; i < n; ++i) { if (i) s += ' '; s += F(v[i]); }
+  for (size_t i = 0; i < n; ++i) {
+    if (i) s += ' ';
+    s += F(snap && std::fabs(v[i]) < 1e-12 ? 0.0 : v[i]);
+  }
   return s;
 }
 std::string Join(const std::vector<double>& v) { return Join(v.data(), v.size()); }
@@ -539,10 +543,10 @@ class Exporter {
 
   std::string PoseAttrs(const Pose& p) const {
     std::string s;
-    if (std::fabs(p.pos[0]) + std::fabs(p.pos[1]) + std::fabs(p.pos[2]) > 0) s += " pos=\"" + Join(p.pos, 3) + "\"";
+    if (std::fabs(p.pos[0]) + std::fabs(p.pos[1]) + std::fabs(p.pos[2]) > 1e-12) s += " pos=\"" + Join(p.pos, 3, true) + "\"";
     if (std::fabs(p.quat.w - 1) > 1e-12 || std::fabs(p.quat.x) > 1e-12 || std::fabs(p.quat.y) > 1e-12 || std::fabs(p.quat.z) > 1e-12) {
       const double q[4] = {p.quat.w, p.quat.x, p.quat.y, p.quat.z};
-      s += " quat=\"" + Join(q, 4) + "\"";
+      s += " quat=\"" + Join(q, 4, true) + "\"";
     }
     return s;
   }
@@ -624,7 +628,7 @@ class Exporter {
       if (ax == "Y") a[0] = 0, a[1] = 1;
       else if (ax == "Z") a[0] = 0, a[2] = 1;
       QRotate(q, a, w);
-      s += " axis=\"" + Join(w, 3) + "\"";
+      s += " axis=\"" + Join(w, 3, true) + "\"";
     }
     double lo = 0, hi = 0;
     const bool has_lo = GetNum(j.prim, "physics:lowerLimit", &lo), has_hi = GetNum(j.prim, "physics:upperLimit", &hi);
@@ -633,7 +637,9 @@ class Exporter {
       if (GetNum(j.prim, "physics:coneAngle0Limit", &cone) && cone > 0) s += " range=\"0 " + F(cone * kPi / 180.0) + "\"";
     } else if (has_lo && has_hi && std::isfinite(lo) && std::isfinite(hi) && std::fabs(lo) < 1e30 && std::fabs(hi) < 1e30) {
       const double scale = std::strcmp(kind, "hinge") == 0 ? kPi / 180.0 : 1.0;
-      s += " limited=\"true\" range=\"" + F(lo * scale) + " " + F(hi * scale) + "\"";
+      // USD stores float degrees: the radian value rounded to float is the one that was authored (1, not 1.000000012)
+      auto rounded = [&](double x) { return static_cast<double>(static_cast<float>(x * scale)); };
+      s += " limited=\"true\" range=\"" + F(rounded(lo)) + " " + F(rounded(hi)) + "\"";
     } else {
       s += " limited=\"false\"";
     }

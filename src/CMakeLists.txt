@@ -1360,6 +1360,7 @@ if(LIGHTUSD_WITH_MCP_SERVER)
         mcp/mcp-tools-assets.cc
         mcp/mcp-tools-composition.cc
         mcp/mcp-tools-diff.cc
+        mcp/mcp-tools-physics.cc
         mcp/mcp-tools-query.cc
         mcp/mcp-tools-stage.cc
         mcp/mcp-tools-usdz.cc)
@@ -1367,6 +1368,12 @@ if(LIGHTUSD_WITH_MCP_SERVER)
         PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/mcp
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/c-api)
     target_link_libraries(lightusd_mcp PUBLIC lightusd_c lightusd_validation)
+    # robot_convert and physics_export_mjcf need the Tydra importer and exporter.
+    if(TARGET tydra)
+        target_link_libraries(lightusd_mcp PUBLIC tydra)
+        target_compile_definitions(lightusd_mcp PRIVATE LIGHTUSD_MCP_WITH_TYDRA=1)
+        target_include_directories(lightusd_mcp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/external)
+    endif()
     # Tool arguments are untrusted JSON; nlohmann reports type errors by
     # throwing, and the server converts them into tool errors.
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

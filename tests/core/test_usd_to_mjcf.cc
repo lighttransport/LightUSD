@@ -137,7 +137,7 @@ int main() {
   Check(Has(x, "type=\"hinge\""), "hinge");
   Check(Has(x, "axis=\"0 1 0\""), "axis", x);
   // limits are degrees in USD, radians in MJCF
-  Check(Has(x, "range=\"-1.570796327 0.7853981634\""), "limits in radians", x);
+  Check(Has(x, "range=\"-1.5707964 0.7853982\""), "limits in radians", x);
   Check(Has(x, "armature=\"0.01\"") && Has(x, "damping=\"0.5\""), "joint dynamics", x);
   // capsule axis X becomes a rotation, half-height from the USD height
   Check(Has(x, "type=\"capsule\" size=\"0.05 0.1\""), "capsule size", x);

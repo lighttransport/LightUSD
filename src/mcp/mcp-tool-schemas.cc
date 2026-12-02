@@ -388,6 +388,83 @@ void AppendToolSchemas(nlohmann::json &result) {
   }
 
   // =========================================================================
+  // Physics tools
+  // =========================================================================
+  {
+    nlohmann::json schema;
+    schema["type"] = "object";
+    schema["properties"]["groups"] = {
+        {"type", "array"},
+        {"items", {{"type", "string"}}},
+        {"description",
+         "Only records in these groups: scenes, rigid_bodies, colliders, joints, materials, "
+         "articulation_roots, filtered_pairs, actuators, sites, tendons, equalities, sensors, contacts, "
+         "keyframes, extensions, collision_groups. Default: all."}};
+    schema["properties"]["path_prefix"] = str_prop("Only records whose prim path starts with this");
+    schema["properties"]["property_prefix"] = str_prop("Only properties whose name starts with this (e.g. \"mjc:\")");
+    schema["properties"]["include_properties"] =
+        bool_prop("Include property values and relationship targets (default true); false lists only paths and groups");
+    schema["properties"]["limit"] = int_prop("Maximum records returned (default 100, at most 2000)");
+    schema["properties"]["max_elements"] = int_prop("Array values longer than this are truncated (default 16)");
+    schema["properties"]["time"] = num_prop("Time code to evaluate at (default 0)");
+    add_tool("physics_inspect",
+             "Inspect the authored physics of the session stage: counts per physics group (bodies, colliders, "
+             "joints, actuators, tendons, sensors, ...) and the records with their UsdPhysics, MuJoCo (mjc:) and "
+             "Newton properties. Descriptive only; nothing is simulated.",
+             schema);
+  }
+
+  {
+    nlohmann::json schema;
+    schema["type"] = "object";
+    schema["properties"]["groups"] = {
+        {"type", "array"},
+        {"items", {{"type", "string"}}},
+        {"description", "Rule groups (default [\"physics\"]); add \"core\" or use \"all\" for more."}};
+    schema["properties"]["max_issues"] = int_prop("Maximum issues listed (default 50); by_rule always has the totals");
+    schema["properties"]["uri"] = str_prop("Validate this file instead of the session stage");
+    schema["properties"]["data"] = str_prop("Base64 USD data to validate instead of the session stage");
+    add_tool("physics_validate",
+             "Run the physics validation rules (articulations, joints, masses, colliders, MuJoCo/Newton extension "
+             "attributes) on the session stage. Returns totals per rule and the first issues.",
+             schema);
+  }
+
+  {
+    nlohmann::json schema;
+    schema["type"] = "object";
+    schema["properties"]["uri"] = str_prop("Path of a .urdf, MJCF .xml or .obj file");
+    schema["properties"]["text"] =
+        str_prop("Inline URDF, MJCF or OBJ source instead of `uri` (mesh files then need `asset_dirs`)");
+    schema["properties"]["input_format"] = str_prop("auto (default), urdf, mjcf or obj");
+    schema["properties"]["profile"] =
+        str_prop("newton (default: UsdPhysics + MuJoCo + Newton), openusd (UsdPhysics + MuJoCo only) or legacy");
+    schema["properties"]["up_axis"] = str_prop("Z (default) or Y");
+    schema["properties"]["asset_dirs"] = {
+        {"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Directories searched for mesh files"}};
+    schema["properties"]["allow_missing"] = bool_prop("Continue when a referenced mesh file is missing");
+    add_tool("robot_convert",
+             "Convert a URDF, MJCF or OBJ robot description into USD Physics and load it as the session stage. "
+             "Returns link, joint and actuator counts and the importer warnings.",
+             schema);
+  }
+
+  {
+    nlohmann::json schema;
+    schema["type"] = "object";
+    schema["properties"]["model_name"] = str_prop("<mujoco model=...> (default \"exported\")");
+    schema["properties"]["write_meshes"] = bool_prop("Export mesh geometry as OBJ files (default true)");
+    schema["properties"]["mesh_dir"] = str_prop("Relative directory for the OBJ files (default \"assets\")");
+    schema["properties"]["output_dir"] = str_prop("Write model.xml and the meshes into this directory");
+    schema["properties"]["file_name"] = str_prop("MJCF file name inside output_dir (default model.xml)");
+    schema["properties"]["include_xml"] = bool_prop("Return the XML text in the result (default true)");
+    add_tool("physics_export_mjcf",
+             "Export the physics of the session stage as MuJoCo MJCF (bodies, joints, geoms, actuators, tendons, "
+             "equalities, sensors, keyframes, cameras, lights, options). Returns the XML and warnings.",
+             schema);
+  }
+
+  // =========================================================================
   // Scripting
   // =========================================================================
   {
