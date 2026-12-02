@@ -108,7 +108,11 @@ const char *kPayload = R"JSON({
     {"name": "s0", "size": 0.01, "group": 4,
      "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0.1,0,0,1]},
     {"name": "s1"},
-    {"name": "s1"}
+    {"name": "s1"},
+    {"name": "cap", "type": "capsule", "sizes": [0.01, 0.05],
+     "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]},
+    {"name": "bx", "type": "box", "sizes": [0.1, 0.2, 0.3],
+     "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 1,2,3,1]}
   ],
   "tendons": [
     {"name": "fixed-t", "type": "fixed",
@@ -432,7 +436,17 @@ void TestActuatorsSitesTendons() {
          Strings({"/World/Joints/slide", "/World/Joints/spin"}));
   assert(*Val(pid, "newton:delaySteps").as_int() == 2);
 
-  assert(Children("/World/Sites") == Strings({"s0", "s1", "s1_1"}));
+  assert(Children("/World/Sites") == Strings({"s0", "s1", "s1_1", "cap", "bx"}));
+  // Capsule, cylinder and box sites keep their shape: radius/height, or a unit-edge Cube scaled by the half sizes.
+  const PrimSpec &cap = Prim("/World/Sites/cap");
+  assert(cap.type_name() == "Capsule");
+  assert(Near(D(cap, "radius"), 0.01) && Near(D(cap, "height"), 0.1));
+  const PrimSpec &bx = Prim("/World/Sites/bx");
+  assert(bx.type_name() == "Cube" && Near(D(bx, "size"), 2));
+  {
+    const double *m = Val(bx, "xformOp:transform").as_matrix4d();
+    assert(m && Near(m[0], 0.1) && Near(m[5], 0.2) && Near(m[10], 0.3) && Near(m[12], 1) && Near(m[13], 2) && Near(m[14], 3));
+  }
   const PrimSpec &s0 = Prim("/World/Sites/s0");
   assert(s0.type_name() == "Sphere");
   assert(APIs(s0) == Strings({"MjcSiteAPI"}));

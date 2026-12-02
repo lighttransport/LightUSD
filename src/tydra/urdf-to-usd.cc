@@ -618,7 +618,7 @@ static bool ConvertPayloadLayer(
         const std::string name =
             ChildName(Sanitize(source, "site"), &link_children[owner->second]);
         const std::string path = "/World/Links/" + owner->second + "/" + name;
-        tn::PrimSpec *site = Define(&layer, path, "Sphere");
+        tn::PrimSpec *site = Define(&layer, path, MjcSitePrimType(sites[i]));
         if (site) {
           const urdf_detail::Matrix4 world = MatrixFromArray(JsonDoubles(sites[i], "matrix"));
           const urdf_detail::Matrix4 local =

@@ -6,6 +6,9 @@ authoritative checklist for the `urdf-to-usd` CLI (`examples/urdf-to-usd`),
 the shared converter (`src/tydra/urdf-to-usd.cc`), and the web demo
 (`web/js/urdf.js`, `web/js/cli/urdf-to-usd.js`).
 
+The return direction (USD → MJCF, verified by a MuJoCo compile of the round trip on all 62 Menagerie scenes) is
+described in [usd-to-mjcf.md](usd-to-mjcf.md).
+
 Legend:
 - **Full** — parsed and emitted as the canonical USD/UsdPhysics/MjcPhysics representation, round-trips through USDA+USDC.
 - **Preserved** — round-trips losslessly as generic/namespaced props (no typed schema), survives USDC.
@@ -62,7 +65,7 @@ Legend:
 
 | MJCF | USD | Status |
 |---|---|---|
-| `<site>` (in body) | `GeomSphere` marker under `/World/Sites` + `MjcSiteAPI` (baked world xform) | Full |
+| `<site>` (in body) | marker prim with `MjcSiteAPI` under the owning link: `Sphere`, `Capsule`, `Cylinder`, or `Cube` (box, scaled by its half sizes); an ellipsoid is a scaled `Sphere`; `fromto` is honored | Full |
 | `<tendon><fixed>` (joint coupling) | `MjcTendon` type=fixed, `mjc:path`→joints, `mjc:path:coef` | Full |
 | **`<tendon><spatial>` (muscle path)** | `MjcTendon` type=spatial, `mjc:path`→routing sites, rgba/width | Full + **Viz** (red polylines through the sites, drawn on **both** the MJCF-source and converted-USD views) |
 | `<spatial><geom sidesite=..>` wrap | routed via the sidesite via-point | Partial (wrap-surface geometry not modeled) |

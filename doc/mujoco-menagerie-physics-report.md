@@ -159,6 +159,26 @@ Gaps found by this comparison and fixed in the converter:
 Not representable and not in the dataset: mocap bodies, height fields, flex bodies, skins, custom
 numeric/tuple/text data. The check reports any of them as "present in MuJoCo, not compared".
 
+## USD to MJCF round trip
+
+`usd-to-mjcf` (see [usd-to-mjcf.md](usd-to-mjcf.md)) exports each converted scene back to MJCF, and
+`tests/mujoco-menagerie-export.py` compares the model MuJoCo compiles from the export with the one it compiles from the
+original. All 62 scenes are identical in both profiles. Differences it found and that are fixed:
+
+- joints stacked on one body (`stanford_tidybot`, `umi_gripper`, `flybody`, `iit_softfoot`) were treated as loops;
+- unlimited joints carry infinite limits in USD (`agility_cassie`, `robotis_op3`, `kinova_gen3`, others);
+- mirrored meshes (negative determinant) lost their reflection;
+- the importer dropped the type of capsule, cylinder and box `<site>` elements and the `fromto` form (`flybody`,
+  `iit_softfoot`, `google_barkour_vb`); site, keyframe and similar names that USD had to rename were not kept as
+  `displayName` (`flybody`, `trossen_wxai`);
+- `<mesh inertia>` of visual meshes is not carried, so flat meshes needed `inertia="shell"` on export
+  (`hello_robot_stretch`, `franka_fr3_duo`, `pndbotics_adam_lite`).
+
+What the comparison treats as equal by design: free-joint names, mesh counts when identical meshes are shared,
+`<size nkey>` placeholder frames, mesh-local frames (meshes are compared in the world frame), the symmetry of
+spheres, capsules, cylinders and boxes, off-diagonal inertia below 0.1 percent of the largest entry, and an ellipsoid
+collider against the mesh the importer tessellated it into.
+
 ## Findings
 
 First run: 60 / 62 clean, 2 scenes with 159 errors. Both causes were **validator** defects, not

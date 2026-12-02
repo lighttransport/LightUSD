@@ -74,6 +74,7 @@ set(TYDRA_SOURCES
     ../external/lightrt/mtlxrender/mtlx_xml.c
     ../external/lightrt/mtlxrender/texture.c
     urdf-to-usd.cc
+    usd-to-mjcf.cc
     urdf-to-usd-support.cc
     urdf-to-usd-profile.cc
     urdf-to-usd-geometry.cc
@@ -99,6 +100,7 @@ set(TYDRA_HEADERS
     texture-cache.hh
     materialx.hh
     urdf-to-usd.hh
+    usd-to-mjcf.hh
     urdf-payload.hh
 )
 

@@ -62,6 +62,29 @@ if(LIGHTUSD_BUILD_TESTS)
       SKIP_RETURN_CODE 77 LABELS "tools;physics;corpus" TIMEOUT 900)
   endif()
 
+  # USD -> MJCF round trip (same dataset and variables): export the converted scenes with usd-to-mjcf and
+  # compare the models MuJoCo compiles from the original and the export.
+  add_test(NAME tool-menagerie-export-self-test
+    COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/mujoco-menagerie-export.py --self-test)
+  set_tests_properties(tool-menagerie-export-self-test PROPERTIES LABELS "tools;physics")
+  if(TARGET urdf-to-usd AND TARGET usd-to-mjcf)
+    if(LIGHTUSD_MENAGERIE_DIR)
+      set(_menagerie "${LIGHTUSD_MENAGERIE_DIR}")
+    else()
+      set(_menagerie "/nonexistent-menagerie")
+    endif()
+    set(_export_args --strict --jobs 4
+        --include "/(universal_robots_ur5e|franka_emika_panda|unitree_g1|trossen_wx250s|agility_cassie|flybody)/")
+    if(LIGHTUSD_MENAGERIE_MUJOCO_PATH)
+      list(APPEND _export_args --mujoco-path ${LIGHTUSD_MENAGERIE_MUJOCO_PATH})
+    endif()
+    add_test(NAME tool-menagerie-export
+      COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/mujoco-menagerie-export.py ${_menagerie}
+              $<TARGET_FILE:urdf-to-usd> $<TARGET_FILE:usd-to-mjcf> ${_export_args})
+    set_tests_properties(tool-menagerie-export PROPERTIES
+      SKIP_RETURN_CODE 77 LABELS "tools;physics;corpus" TIMEOUT 900)
+  endif()
+
   add_test(NAME lusdchecker_definition_export
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test-export-definitions.py)
   add_test(NAME lusdchecker_definition_tables

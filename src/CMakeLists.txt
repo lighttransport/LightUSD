@@ -1335,6 +1335,17 @@ if(LIGHTUSD_BUILD_EXAMPLES AND LIGHTUSD_WITH_TYDRA)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(urdf-to-usd PRIVATE -fexceptions)
     endif()
+    add_executable(usd-to-mjcf
+        ../examples/usd-to-mjcf/main.cc)
+    target_include_directories(usd-to-mjcf PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/external)
+    target_link_libraries(usd-to-mjcf PRIVATE tydra lightusd_core)
+    set_target_properties(usd-to-mjcf PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(usd-to-mjcf PRIVATE -fexceptions)
+    endif()
 endif()
 
 # ============================================================
@@ -1623,6 +1634,11 @@ if(LIGHTUSD_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_urdf_to_usd_core.cc
     )
     target_link_libraries(test_urdf_to_usd_core PRIVATE tydra lightusd_core)
+    add_executable(test_usd_to_mjcf
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_usd_to_mjcf.cc
+    )
+    target_link_libraries(test_usd_to_mjcf PRIVATE tydra lightusd_core)
+    add_test(NAME core_test_usd_to_mjcf COMMAND test_usd_to_mjcf WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
     # Render-conversion benchmark (Tydra pipeline only; this standalone
     # tree cannot build the legacy tydra converter).

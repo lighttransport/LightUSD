@@ -652,19 +652,33 @@ void CollectMujocoSitesJson(const pugi::xml_node& top,
     for (const auto& s_node : Children(body_node, "site")) {
       const std::string name =
           Attr(s_node, "name", "site_" + std::to_string(sites->size()));
-      const std::vector<double> site_world =
-          MultiplyMatrix(body_world, PoseMatrix(s_node, ctx));
+      std::vector<double> site_frame = PoseMatrix(s_node, ctx);
+      std::vector<double> size = ParseDoubles(Attr(s_node, "size"));
+      const std::string site_type = ToLower(Attr(s_node, "type"));
+      // A capsule, cylinder or box site can be given as a segment: its frame is the midpoint with local Z along
+      // the segment, and the last half-size is half the segment length (MuJoCo's `fromto`).
+      const auto fromto = ParseDoubles(Attr(s_node, "fromto"));
+      if (fromto.size() >= 6 && (site_type == "capsule" || site_type == "cylinder" || site_type == "box")) {
+        const std::array<double, 3> dir{{fromto[3] - fromto[0], fromto[4] - fromto[1], fromto[5] - fromto[2]}};
+        const double half = 0.5 * std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+        site_frame = MatrixFromPosQuat({{0.5 * (fromto[0] + fromto[3]), 0.5 * (fromto[1] + fromto[4]),
+                                         0.5 * (fromto[2] + fromto[5])}},
+                                       QuatFromTwoVecs({{0.0, 0.0, 1.0}}, dir));
+        const size_t at = site_type == "box" ? 2 : 1;
+        if (size.empty()) size.push_back(0.005);
+        while (size.size() <= at) size.push_back(size[0]);
+        size[at] = half;
+      }
+      const std::vector<double> site_world = MultiplyMatrix(body_world, site_frame);
       Json site = {{"name", name}, {"matrix", Array(site_world)},
                    {"bodyMatrix", Array(body_world)}};
       auto owner = active_body_names.find(body_node.internal_object());
       site["body"] = owner != active_body_names.end() ? owner->second : active_world_name;
       if (HasAttr(s_node, "group"))
         site["group"] = ToInt32(ParseDoubleAttr(s_node, "group", 0.0), "group");
-      const auto size = ParseDoubles(Attr(s_node, "size"));
       if (!size.empty()) site["size"] = size[0];
       if (size.size() > 1) site["sizes"] = Array(size);
-      const std::string type = ToLower(Attr(s_node, "type"));
-      if (!type.empty()) site["type"] = type;
+      if (!site_type.empty()) site["type"] = site_type;
       sites->push_back(std::move(site));
       if (stats) stats->sites++;
     }
