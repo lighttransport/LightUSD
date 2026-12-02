@@ -424,9 +424,14 @@ void AppendToolSchemas(nlohmann::json &result) {
     schema["properties"]["max_issues"] = int_prop("Maximum issues listed (default 50); by_rule always has the totals");
     schema["properties"]["uri"] = str_prop("Validate this file instead of the session stage");
     schema["properties"]["data"] = str_prop("Base64 USD data to validate instead of the session stage");
+    schema["properties"]["simready"] = {{"type", "boolean"},
+                                        {"description", "Also run the sim-readiness lint on the session stage (inertia, "
+                                                        "mass vs. volume, joint limits, drives, articulation roots, colliders, "
+                                                        "adjacent-body filtering); adds a `simready` object with a 0-100 score"}};
     add_tool("physics_validate",
              "Run the physics validation rules (articulations, joints, masses, colliders, MuJoCo/Newton extension "
-             "attributes) on the session stage. Returns totals per rule and the first issues.",
+             "attributes) on the session stage. Returns totals per rule and the first issues. With `simready: true` it "
+             "also scores how ready the stage is for a physics engine.",
              schema);
   }
 

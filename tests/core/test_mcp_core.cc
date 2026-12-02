@@ -446,6 +446,21 @@ void TestPhysicsTools() {
   assert(r["issues"][0]["location"] == "/W/j");
   r = Call(s, "physics_validate", {{"max_issues", 0}});
   assert(r["issues"].empty() && r["issues_truncated"] == true && r["issues_total"].get<int>() == 1);
+
+  // sim-readiness lint on the same stage: the dangling body1 is an error, the scene is missing, and the score drops
+  assert(!r.contains("simready"));
+  r = Call(s, "physics_validate", {{"simready", true}});
+  assert(!IsError(r) && r.contains("simready"));
+  const json& sim = r["simready"];
+  assert(sim["errors"].get<int>() >= 2 && sim["score"].get<int>() < 100 && sim["bodies"].get<int>() == 1);
+  bool dangling = false, no_scene = false;
+  for (const json& i : sim["issues"]) {
+    dangling = dangling || (i["rule_id"] == "simready.joint.bodies" && i["severity"] == "error" && i["location"] == "/W/j");
+    no_scene = no_scene || i["rule_id"] == "simready.scene.missing";
+  }
+  assert(dangling && no_scene);
+  assert(sim["issues"][0]["severity"] == "error");  // most severe first
+  assert(IsError(Call(s, "physics_validate", {{"simready", true}, {"data", B64(bad)}})));
 }
 
 }  // namespace

@@ -1346,6 +1346,17 @@ if(LIGHTUSD_BUILD_EXAMPLES AND LIGHTUSD_WITH_TYDRA)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(usd-to-mjcf PRIVATE -fexceptions)
     endif()
+    add_executable(simready-lint
+        ../examples/simready-lint/main.cc)
+    target_include_directories(simready-lint PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/external)
+    target_link_libraries(simready-lint PRIVATE tydra lightusd_core)
+    set_target_properties(simready-lint PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(simready-lint PRIVATE -fexceptions)
+    endif()
 endif()
 
 # ============================================================
@@ -1646,6 +1657,11 @@ if(LIGHTUSD_BUILD_TESTS)
     )
     target_link_libraries(test_usd_to_mjcf PRIVATE tydra lightusd_core)
     add_test(NAME core_test_usd_to_mjcf COMMAND test_usd_to_mjcf WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_executable(test_simready_lint
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_simready_lint.cc
+    )
+    target_link_libraries(test_simready_lint PRIVATE tydra lightusd_core)
+    add_test(NAME core_test_simready_lint COMMAND test_simready_lint WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
     # Render-conversion benchmark (Tydra pipeline only; this standalone
     # tree cannot build the legacy tydra converter).

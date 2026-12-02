@@ -75,6 +75,7 @@ set(TYDRA_SOURCES
     ../external/lightrt/mtlxrender/texture.c
     urdf-to-usd.cc
     usd-to-mjcf.cc
+    simready-lint.cc
     urdf-to-usd-support.cc
     urdf-to-usd-profile.cc
     urdf-to-usd-geometry.cc

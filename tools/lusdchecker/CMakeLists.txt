@@ -85,6 +85,21 @@ if(LIGHTUSD_BUILD_TESTS)
       SKIP_RETURN_CODE 77 LABELS "tools;physics;corpus" TIMEOUT 900)
   endif()
 
+  # Sim-readiness lint of the converted Menagerie scenes: no errors (importer defects), score floor.
+  if(TARGET urdf-to-usd AND TARGET simready-lint)
+    if(LIGHTUSD_MENAGERIE_DIR)
+      set(_menagerie "${LIGHTUSD_MENAGERIE_DIR}")
+    else()
+      set(_menagerie "/nonexistent-menagerie")
+    endif()
+    add_test(NAME tool-menagerie-simready-lint
+      COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/simready-lint-corpus.py ${_menagerie}
+              $<TARGET_FILE:urdf-to-usd> $<TARGET_FILE:simready-lint> --jobs 4
+              --include "/(universal_robots_ur5e|franka_emika_panda|unitree_g1|trossen_wx250s|agility_cassie|flybody)/")
+    set_tests_properties(tool-menagerie-simready-lint PROPERTIES
+      SKIP_RETURN_CODE 77 LABELS "tools;physics;corpus" TIMEOUT 600)
+  endif()
+
   add_test(NAME lusdchecker_definition_export
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test-export-definitions.py)
   add_test(NAME lusdchecker_definition_tables

@@ -33,6 +33,10 @@
 #include "writer/usdc-writer.hh"
 #endif
 
+#if defined(LIGHTUSD_MCP_WITH_TYDRA)
+#include "tydra/simready-lint.hh"
+#endif
+
 namespace lightusd {
 namespace mcp {
 
@@ -182,6 +186,46 @@ bool PhysicsValidate(Context& ctx, const json& args, json& result, std::string& 
     return a["count"].get<size_t>() > b["count"].get<size_t>();
   });
   result["by_rule"] = std::move(rules);
+  if (args.value("simready", false)) {
+#if defined(LIGHTUSD_MCP_WITH_TYDRA) && !defined(__EMSCRIPTEN__)
+    if (args.contains("uri") || args.contains("data")) {
+      err = "'simready' lints the session stage; load the file with stage_load first instead of passing uri or data";
+      return false;
+    }
+    if (!RequireStage(ctx, &err)) return false;
+    tydra::SimReadyReport lint;
+    if (!tydra::LintSimReady(*NativeStage(ctx.stage), {}, &lint, &err)) return false;
+    json sim;
+    sim["score"] = lint.score;
+    sim["errors"] = lint.errors;
+    sim["warnings"] = lint.warnings;
+    sim["infos"] = lint.infos;
+    sim["bodies"] = lint.bodies;
+    sim["joints"] = lint.joints;
+    sim["colliders"] = lint.colliders;
+    sim["articulations"] = lint.articulations;
+    // most severe first, then rule order; the same cap as the validation issues
+    std::vector<const tydra::SimReadyIssue*> order;
+    for (const auto& i : lint.issues) order.push_back(&i);
+    std::stable_sort(order.begin(), order.end(), [](const tydra::SimReadyIssue* a, const tydra::SimReadyIssue* b) {
+      return static_cast<int>(a->severity) < static_cast<int>(b->severity);
+    });
+    json issues = json::array();
+    for (const tydra::SimReadyIssue* i : order) {
+      if (issues.size() >= limit) break;
+      issues.push_back({{"rule_id", i->rule},
+                        {"severity", tydra::LintSeverityName(i->severity)},
+                        {"location", i->path},
+                        {"message", i->message}});
+    }
+    sim["issues"] = std::move(issues);
+    sim["issues_truncated"] = lint.issues.size() > limit;
+    result["simready"] = std::move(sim);
+#else
+    err = "'simready' needs a build with the Tydra importer (LIGHTUSD_MCP_WITH_TYDRA)";
+    return false;
+#endif
+  }
   if (result["issues"].size() > limit) {
     result["issues_total"] = result["issues"].size();
     result["issues"].erase(result["issues"].begin() + static_cast<std::ptrdiff_t>(limit), result["issues"].end());

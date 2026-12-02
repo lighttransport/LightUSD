@@ -128,7 +128,7 @@ which groups actually ran, so a core-only `ok` is not mistaken for full coverage
 |------|-------------|----------|
 | `robot_convert` | Convert a URDF, MJCF or OBJ robot into USD Physics and load it as the session stage | `uri` or `text`, `input_format`, `profile`, `up_axis`, `asset_dirs`, `allow_missing` |
 | `physics_inspect` | Counts per physics group and the authored physics records (UsdPhysics, `mjc:`, `newton:`) | `groups`, `path_prefix`, `property_prefix`, `include_properties`, `limit`, `max_elements`, `time` |
-| `physics_validate` | Physics validation rules on the session stage, totals per rule plus the first issues | `groups`, `max_issues`, `uri`, `data` |
+| `physics_validate` | Physics validation rules on the session stage, totals per rule plus the first issues; `simready` adds the sim-readiness lint and a 0-100 score | `groups`, `max_issues`, `uri`, `data`, `simready` |
 | `physics_export_mjcf` | Export the session stage as MuJoCo MJCF (XML, optionally files on disk) | `model_name`, `write_meshes`, `mesh_dir`, `output_dir`, `file_name`, `include_xml` |
 
 An agent can author, repair and verify a robot in a loop: `robot_convert` (or `stage_load` of an existing USD),
@@ -141,7 +141,9 @@ referenced by the description are searched in `asset_dirs`.
 `joints`, `actuators`, `tendons`, `sensors`, ...). The `rigid_bodies` group also holds mass-only prims (`PhysicsMassAPI`
 on collider geometry), so it can exceed the number of bodies. `limit` caps `records` (default 100, at most 2000);
 `truncated` says when records were left out. `physics_validate` defaults to `groups: ["physics"]`; `by_rule` holds the
-totals even when `issues` is truncated to `max_issues`.
+totals even when `issues` is truncated to `max_issues`. With `simready: true` the result also has a `simready` object
+(`score`, counts, the most severe issues first, capped by `max_issues`) from the lint described in
+[simready-lint.md](simready-lint.md); it lints the session stage, so it cannot be combined with `uri` or `data`.
 
 `physics_export_mjcf` writes `model.xml` and `assets/*.obj` into `output_dir` when given (`file_name` must not contain a
 directory, `mesh_dir` must be relative and without `..`). See [usd-to-mjcf.md](usd-to-mjcf.md) for what is exported.
