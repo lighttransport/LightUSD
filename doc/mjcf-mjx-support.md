@@ -22,7 +22,7 @@ Legend:
 | `<option timestep/integrator/solver/iterations/cone/jacobian/.../wind/gravity>` | `MjcSceneAPI` `mjc:option:*` | Full |
 | `<option><flag .../>` (constraint, contact, gravity, …24 flags) | `MjcSceneAPI` `mjc:flag:*` | Full |
 | `<size njmax/nconmax/nkey/nuser_*>` | — | Missing (rarely needed; allocator hints) |
-| `<statistic>` | — | Missing (viewer hints: extent/center/meansize) |
+| `<statistic meaninertia/meanmass/meansize/extent/center>` | `MjcSceneAPI` `mjc:statistic:*` | Preserved (authored overrides only; `extent` also sets camera clipping) |
 | `<visual>` (rgba/quality/headlight/map) | — | Missing (render hints) |
 | `<default>` class tree (geom/joint/site/tendon/muscle/general) | resolved/inlined at parse time | Full (geom/joint/site/tendon); muscle/general via class merge |
 | `<custom><numeric|text>` | `/World/MjcCustom` Xform: `mjc:custom:<name>` (double[]) / `mjc:customtext:<name>` (token) | Preserved (MJX knobs e.g. `max_contact_points` round-trip; `<tuple>` still dropped) |
@@ -86,7 +86,7 @@ Legend:
 |---|---|---|
 | `<sensor>` (all kinds: touch/accel/gyro/velocimeter/jointpos/jointvel/actuatorpos/frc/framepos/framequat/subtreecom/…) | **Full** | one typed `MjcSensor` prim per sensor under `/World/Sensors`; kind in `mjc:type`, measured object in `mjc:objtype`/`mjc:objname` (+ `mjc:reftype`/`mjc:refname`), `mjc:cutoff`/`mjc:noise`/`mjc:group`/`mjc:user`. Round-trips through USDA+USDC |
 | `<light>` (directional→`DistantLight`, point/spot→`SphereLight`+cone) | **Full** | color from `diffuse`, castshadow, emission oriented by `dir`, baked world xform |
-| `<camera>` (fovy→aperture, orthographic) | **Full** | `UsdGeomCamera` with baked world xform |
+| `<camera>` (fovy→aperture, orthographic; pinhole `sensorsize`/`focal`/`focalpixel`/`principal`/`principalpixel`) | **Full** | `UsdGeomCamera` with baked world xform; pinhole data becomes `horizontalAperture`/`verticalAperture` (carrying fx, fy) and the aperture offsets |
 | `<asset><material>` (rgba/metallic/roughness/emission) | **Full** | `UsdShade` Material + `UsdPreviewSurface` under `/World/Materials`, bound to visual geoms via `material:binding`. A material with a file `texture` also emits a `UsdUVTexture` + `UsdPrimvarReader_float2` graph (`diffuseColor` ← texture `outputs:rgb`) |
 | `<asset><texture>` (builtin checker/gradient + file) + `<material texture texrepeat>` | **Partial** | **file textures** become a `UsdUVTexture` (`inputs:file`, `wrapS/T=repeat`, `sourceColorSpace=sRGB`) in the converted USD, with `primvars:st` carried on the meshes (OBJ `vt` loaded). The reference is a portable, **source-relative** path (e.g. `assets/foo.png`) so usda/usdc open beside their assets; **usdz output embeds the texture bytes** into the package so it is self-contained. The web demo additionally renders builtin checker/gradient via canvas. Remaining follow-ons: builtin checker/gradient as generated PNG assets in the USD, `texrepeat` tiling (`UsdTransform2d`), skybox-as-background |
 | `<asset><model>` + `<attach model body prefix>` (sub-model composition) | **Full** | child model loaded + its named body subtree grafted at the attach point, every name/reference prefixed, child `<default>`/`<asset>`/`<tendon>`/`<actuator>`/`<equality>` merged; child radian euler/axisangle converted to the parent's angle units; mesh paths rebased. Used by `iit_softfoot/scene.xml`. Joint range/ref keep child units (limits only); a root body's joint-to-world is still not emitted |

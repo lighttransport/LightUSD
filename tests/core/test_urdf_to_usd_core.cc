@@ -39,7 +39,8 @@ const char *kPayload = R"JSON({
                "wind": [1, 2, 3], "o_solref": [0.02, 1]},
     "flag": {"eulerdamp": false},
     "compiler": {"autolimits": true, "angle": "radian",
-                 "inertiagrouprange_max": 3}
+                 "inertiagrouprange_max": 3},
+    "statistic": {"extent": 2.5, "center": [0, 1, 2]}
   },
   "links": [
     {
@@ -148,7 +149,9 @@ const char *kPayload = R"JSON({
   ],
   "cameras": [{"name": "track", "fovy": 90,
                "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,-1,1,1]},
-              {"name": "ortho", "orthographic": true}],
+              {"name": "ortho", "orthographic": true},
+              {"name": "pinhole", "fovy": 45, "sensorsize": [0.004, 0.003],
+               "intrinsic": [0.002, 0.004, 0.0004, 0.0003]}],
   "materials": [
     {"name": "body-mat", "rgba": [0.2, 0.4, 0.6, 0.5], "roughness": 0.3,
      "emission": 2},
@@ -256,6 +259,9 @@ void TestScopesAndScene() {
   assert(Tok(scene, "mjc:option:integrator") == "implicitfast");
   assert(TypeName(scene, "mjc:option:wind") == "double3");
   assert(Doubles(scene, "mjc:option:o_solref") == std::vector<double>({0.02, 1}));
+  assert(Near(D(scene, "mjc:statistic:extent"), 2.5));
+  assert(TypeName(scene, "mjc:statistic:center") == "double3");
+  assert(!scene.property_value("mjc:statistic:meansize"));  // only authored overrides are kept
   assert(*Val(scene, "mjc:flag:eulerdamp").as_bool() == false);
   assert(*Val(scene, "mjc:compiler:autoLimits").as_bool() == true);
   assert(Tok(scene, "mjc:compiler:angle") == "radian");
@@ -536,6 +542,14 @@ void TestMiscScopes() {
   assert(Near(D(track, "focalLength"), 50));
   assert(Near(D(track, "verticalAperture"), 100, 1e-3));  // 2*50*tan(45deg)
   assert(Near(Val(track, "xformOp:transform").as_matrix4d()[13], -1));
+  // Pinhole camera: apertures carry fx/fy (sensor * f / focal), the principal
+  // point becomes film-back offsets (x right, y flipped to up).
+  const PrimSpec &pinhole = Prim("/World/Cameras/pinhole");
+  assert(Near(D(pinhole, "focalLength"), 50));
+  assert(Near(D(pinhole, "horizontalAperture"), 0.004 * 50 / 0.002, 1e-3));
+  assert(Near(D(pinhole, "verticalAperture"), 0.003 * 50 / 0.004, 1e-3));
+  assert(Near(D(pinhole, "horizontalApertureOffset"), 0.0004 * 50 / 0.002, 1e-3));
+  assert(Near(D(pinhole, "verticalApertureOffset"), -0.0003 * 50 / 0.004, 1e-3));
   const PrimSpec &ortho = Prim("/World/Cameras/ortho");
   assert(Tok(ortho, "projection") == "orthographic");
   assert(ortho.property_value("xformOp:transform"));  // identity is authored

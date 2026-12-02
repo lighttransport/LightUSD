@@ -121,6 +121,44 @@ stiffness). This is listed as a note, not a mismatch.
   parameters equal what stock `UsdPhysics` reads from the same file (tolerance 1e-6);
 - snapshot values equal MuJoCo's compiled values, with the same rules as the stock comparison.
 
+### Sensors, keyframes, contact pairs and excludes, cameras, lights, scene options (all 62 scenes, both profiles)
+
+The MuJoCo model is the oracle (`mj_id2name`, `sensor_*`, `key_*`, `pair_*`, `exclude_signature`, `cam_*`,
+`opt`, `stat`); the USD side is read with stock `pxr`. All 62 scenes match in both profiles after the
+fixes below.
+
+| element | in the dataset | compared |
+| --- | --- | --- |
+| `<sensor>` | 153 in 14 scenes | count, type, measured object type and name, reference object, noise, cutoff, user data, in order |
+| `<keyframe>` | 54 in 48 scenes | qpos, qvel, act, ctrl, mpos, mquat; an unauthored array must equal MuJoCo's default; frames only allocated by `<size nkey>` are not keyframes |
+| `<contact><pair>` | 188 in 3 scenes | geom pair (unordered), condim, margin, gap, friction, solref, solimp |
+| `<contact><exclude>` | 188 in 31 scenes | body pairs against `physics:filteredPairs` |
+| `<camera>` | 59 in 23 scenes | vertical field of view; pinhole cameras also the horizontal field of view and the principal point |
+| `<light>` | 96 in 62 scenes | count (skybox textures become `DomeLight`s and are not counted) |
+| `<option>` | all | any value that differs from MuJoCo's default is authored with the compiled value; gravity |
+| `<option><flag>` | none sets a non-default flag | same rule for the solver and contact flags (exercised by `--self-test` only) |
+| `<statistic>` | 38 scenes | an authored override equals what MuJoCo uses |
+| `<plugin>` | 4 instances in 1 scene | instance count |
+
+Newton data stands in for deprecated `mjc:option:*` names in the `newton` profile: `timestep` is
+`1 / newton:timeStepsPerSecond`, `iterations` is `newton:maxSolverIterations` (-1 means unset).
+
+Gaps found by this comparison and fixed in the converter:
+
+1. **Pinhole cameras** (`sensorsize` with `focal` or `focalpixel`, optional `principal` or `principalpixel`):
+   the converter authored the default 45 degree camera. 4 scenes (`aloha`, `arx_l5`, `google_barkour_vb`,
+   `trossen_wxai`) differed. The apertures now carry fx and fy
+   (`aperture = sensorsize * 50 / focal`, focal length 50) and the principal point becomes
+   `horizontalApertureOffset`/`verticalApertureOffset`. MuJoCo shifts the frustum right and down for a
+   positive principal point, so the vertical offset changes sign (checked with `mjv_updateScene`'s
+   `frustum_center`).
+2. **`<statistic>`** was dropped. `meaninertia` and `meanmass` scale the solver, so authored overrides are now
+   kept as `mjc:statistic:{meaninertia,meanmass,meansize,extent,center}` on the physics scene. Only authored
+   values are written.
+
+Not representable and not in the dataset: mocap bodies, height fields, flex bodies, skins, custom
+numeric/tuple/text data. The check reports any of them as "present in MuJoCo, not compared".
+
 ## Findings
 
 First run: 60 / 62 clean, 2 scenes with 159 errors. Both causes were **validator** defects, not
@@ -142,7 +180,9 @@ Fixtures: `tests/usda/validation/valid/physics-mjc-tendon-sidesites.usda`,
 ## Not covered
 
 - Weld equality constraints (none in the dataset), ball/free-joint limits (no limited ball joint in the
-  dataset), tendon stiffness/damping, `solmix`, geom `fluid`/`shellinertia` options, sensors and keyframes.
+  dataset), tendon stiffness/damping, `solmix`, geom `fluid`/`shellinertia` options.
+- Sensor dimension and sensor readings (the check compares what is authored, not a simulated measurement),
+  `<visual>` and `<size>` hints, mocap, height fields, flex, skins and custom numeric/tuple/text data.
 - Counts for the structure contract come from the USDA text.
 - Snapshots are queried at numeric time 0 on the default load; composed variants and time samples are not
   exercised (the converter writes none).

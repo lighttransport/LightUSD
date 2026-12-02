@@ -95,6 +95,84 @@ def mujoco_counts(scene, mujoco_path):
     return json.loads(p.stdout.strip().splitlines()[-1]), ""
 
 
+EXTRAS_CODE = r"""
+import json, sys
+import mujoco
+m = mujoco.MjModel.from_xml_path(sys.argv[1])
+d = mujoco.MjModel.from_xml_string('<mujoco/>')
+def enum(cls, v, prefix):
+    n = cls(int(v)).name.lower()
+    return n[len(prefix):] if n.startswith(prefix) else n
+def vec(a):
+    return [float(x) for x in a]
+def objname(t, i):
+    return mujoco.mj_id2name(m, mujoco.mjtObj(int(t)), int(i)) or ""
+sensors = []
+for i in range(m.nsensor):
+    adr, dim = int(m.sensor_adr[i]), int(m.sensor_dim[i])
+    user = vec(m.sensor_user[i]) if m.nuser_sensor else []
+    sensors.append(dict(
+        name=m.sensor(i).name, type=enum(mujoco.mjtSensor, m.sensor_type[i], "mjsens_"),
+        objtype=enum(mujoco.mjtObj, m.sensor_objtype[i], "mjobj_"), objname=objname(m.sensor_objtype[i], m.sensor_objid[i]),
+        reftype=enum(mujoco.mjtObj, m.sensor_reftype[i], "mjobj_") if m.sensor_reftype[i] else "",
+        refname=objname(m.sensor_reftype[i], m.sensor_refid[i]) if m.sensor_reftype[i] else "",
+        dim=dim, cutoff=float(m.sensor_cutoff[i]), noise=float(m.sensor_noise[i]), user=user))
+keys = []
+for k in range(m.nkey):
+    keys.append(dict(name=m.key(k).name, qpos0=vec(m.qpos0), qpos=vec(m.key_qpos[k]), qvel=vec(m.key_qvel[k]), act=vec(m.key_act[k]),
+                     ctrl=vec(m.key_ctrl[k]), mpos=vec(m.key_mpos[k].ravel()) if m.nmocap else [], mquat=vec(m.key_mquat[k].ravel()) if m.nmocap else [],
+                     time=float(m.key_time[k])))
+pairs = []
+for q in range(m.npair):
+    pairs.append(dict(geom1=m.geom(int(m.pair_geom1[q])).name, geom2=m.geom(int(m.pair_geom2[q])).name,
+                      condim=int(m.pair_dim[q]), margin=float(m.pair_margin[q]), gap=float(m.pair_gap[q]),
+                      friction=vec(m.pair_friction[q]), solref=vec(m.pair_solref[q]), solimp=vec(m.pair_solimp[q])))
+excl = []
+for e in range(m.nexclude):
+    sig = int(m.exclude_signature[e])
+    excl.append(sorted([m.body(sig >> 16).name, m.body(sig & 0xFFFF).name]))
+cams = [dict(name=m.camera(c).name, fovy=float(m.cam_fovy[c]), mode=int(m.cam_mode[c]), intrinsic=vec(m.cam_intrinsic[c]),
+             sensorsize=vec(m.cam_sensorsize[c])) for c in range(m.ncam)]
+lights = [dict(name=m.light(l).name, type=int(m.light_type[l]), cutoff=float(m.light_cutoff[l]), castshadow=bool(m.light_castshadow[l]),
+               active=bool(m.light_active[l])) for l in range(m.nlight)]
+opt = {}
+for k in ("timestep", "tolerance", "ls_tolerance", "impratio", "density", "viscosity", "o_margin", "ccd_tolerance"):
+    opt[k] = [float(getattr(m.opt, k)), float(getattr(d.opt, k))]
+for k in ("integrator", "solver", "cone", "iterations", "ls_iterations", "noslip_iterations", "ccd_iterations", "jacobian", "disableflags", "enableflags"):
+    opt[k] = [int(getattr(m.opt, k)), int(getattr(d.opt, k))]
+for k in ("gravity", "wind", "magnetic"):
+    opt[k] = [vec(getattr(m.opt, k)), vec(getattr(d.opt, k))]
+flags = {}
+for e in mujoco.mjtDisableBit.__members__.values():
+    if e.name != "mjNDISABLE":
+        flags[e.name[len("mjDSBL_"):].lower()] = [not (m.opt.disableflags & int(e)), not (d.opt.disableflags & int(e))]
+for e in mujoco.mjtEnableBit.__members__.values():
+    if e.name != "mjNENABLE":
+        flags[e.name[len("mjENBL_"):].lower()] = [bool(m.opt.enableflags & int(e)), bool(d.opt.enableflags & int(e))]
+stat = dict(meaninertia=float(m.stat.meaninertia), meanmass=float(m.stat.meanmass), meansize=float(m.stat.meansize),
+            extent=float(m.stat.extent), center=vec(m.stat.center))
+other = dict(nmocap=int(m.nmocap), nplugin=int(m.nplugin), nhfield=int(m.nhfield), nflex=int(m.nflex), nskin=int(m.nskin),
+             nnumeric=int(m.nnumeric), ntuple=int(m.ntuple), ntext=int(m.ntext), ntexture=int(m.ntex), nmaterial=int(m.nmat),
+             nsite=int(m.nsite), nmesh=int(m.nmesh))
+print(json.dumps(dict(sensors=sensors, keys=keys, pairs=pairs, excludes=excl, cameras=cams, lights=lights, opt=opt, other=other, flags=flags, stat=stat)))
+"""
+
+
+def mujoco_extras(scene, mujoco_path):
+    """Sensors, keyframes, contact pairs/excludes, cameras, lights and options from MuJoCo."""
+    env = dict(os.environ)
+    if mujoco_path:
+        env["PYTHONPATH"] = mujoco_path
+    try:
+        p = subprocess.run([sys.executable, "-c", EXTRAS_CODE, str(scene)], capture_output=True, text=True,
+                           timeout=120, env=env, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return None
+    if p.returncode != 0:
+        return None
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
 def usd_counts(path):
     """Structure counts from the USDA text (streamed; prim headers only)."""
     c = Counter()
@@ -129,6 +207,8 @@ def run_scene(args, scene):
     counts, err = mujoco_counts(scene, args.mujoco_path)
     out["mujoco"] = counts
     out["mujoco_error"] = err
+    if counts:
+        counts["extras"] = mujoco_extras(scene, args.mujoco_path)
     for profile in args.profiles:
         tmp = Path(tempfile.mkdtemp(prefix="menagerie-"))
         rec = {"convert": "fail", "findings": [], "usd": {}}
@@ -669,6 +749,189 @@ def compare_constraints(mj, probe):
     return issues, sorted(set(notes))
 
 
+SENSOR_ALIASES = {"jointactuatorfrc": "jointactfrc", "tendonactuatorfrc": "tendonactfrc"}
+PAIR_DEFAULTS = {"friction": [1.0, 1.0, 0.005, 0.0001, 0.0001], "solref": [0.02, 1.0], "solimp": SOLIMP_DEFAULT}
+ENUM_TOKENS = {"integrator": ["euler", "rk4", "implicit", "implicitfast"], "cone": ["pyramidal", "elliptic"],
+               "solver": ["pgs", "cg", "newton"], "jacobian": ["dense", "sparse", "auto"]}
+
+
+def compare_extras(mj, probe):
+    """Sensors, keyframes, contact pairs/excludes, cameras, lights and scene options. Returns (issues, notes)."""
+    if not mj or not probe or "error" in probe or "sensors" not in probe:
+        return [], []
+    ex = mj.get("extras")
+    if not ex:   # the oracle failed: say so instead of passing on nothing
+        return ["MuJoCo oracle for sensors/keyframes/pairs/cameras/options failed"], []
+    issues, notes = [], []
+
+    def alias(t):
+        return SENSOR_ALIASES.get(t or "", t or "")
+    # ---- sensors: MJCF order is preserved in the USD scope
+    want, got = ex["sensors"], probe["sensors"]
+    if len(want) != len(got):
+        issues.append(f"sensors {len(got)} != MuJoCo {len(want)}")
+    else:
+        bad = Counter()
+        for w, g in zip(want, got):
+            if alias(g["type"]) != w["type"]:
+                bad["type"] += 1
+            if (g["objtype"] or "") != w["objtype"] or (g["objname"] or "") != w["objname"]:
+                bad["target"] += 1
+            if (g["reftype"] or "") != w["reftype"] or (g["refname"] or "") != w["refname"]:
+                bad["reference"] += 1
+            if not close(g["noise"] or 0.0, w["noise"], 1e-6, 1e-12):
+                bad["noise"] += 1
+            if not close(g["cutoff"] or 0.0, w["cutoff"], 1e-6, 1e-12):
+                bad["cutoff"] += 1
+            wu = w["user"] if any(w["user"]) else []
+            gu = g["user"] if g["user"] and any(g["user"]) else []
+            if not vec_close(gu, wu, rtol=1e-6, atol=1e-12) or len(gu) != len(wu):
+                bad["user"] += 1
+        for k, n in sorted(bad.items()):
+            issues.append(f"sensor {k} differs x{n}/{len(want)}")
+    # ---- keyframes
+    want, got = list(ex["keys"]), probe["keyframes"]
+    while len(want) > len(got) and want and not want[-1]["name"] and vec_close(want[-1]["qpos"], want[-1]["qpos0"], rtol=0, atol=0) \
+            and not any(want[-1]["qvel"]) and not any(want[-1]["act"]) and not any(want[-1]["ctrl"]):
+        want.pop()   # `<size nkey>` allocates default frames that are not authored keyframes
+    if len(want) != len(got):
+        issues.append(f"keyframes {len(got)} != MuJoCo {len(want)}")
+    else:
+        bad = Counter()
+        for w, g in zip(want, got):
+            for k in ("qpos", "qvel", "act", "ctrl", "mpos", "mquat"):
+                mjv = w.get(k) or []
+                usd = g.get(k)
+                if usd is None:
+                    default = w["qpos0"] if k == "qpos" else [0.0] * len(mjv)
+                    if k in ("mpos", "mquat") and mjv:
+                        bad[k + " not authored"] += 1
+                    elif k not in ("mpos", "mquat") and not vec_close(mjv, default, rtol=1e-6, atol=1e-9):
+                        bad[k + " not authored"] += 1
+                elif len(usd) != len(mjv) or not vec_close(usd, mjv, rtol=1e-6, atol=1e-9):
+                    bad[k] += 1
+        for k, n in sorted(bad.items()):
+            issues.append(f"keyframe {k} differs x{n}/{len(want)}")
+    # ---- contact pairs: geom order inside a pair is not significant
+    want, got = ex["pairs"], probe["pairs"]
+    if len(want) != len(got):
+        issues.append(f"contact pairs {len(got)} != MuJoCo {len(want)}")
+    else:
+        free, bad = list(got), 0
+        for w in want:
+            hit = None
+            for g in free:
+                if {sanitize(g["geom1"]), sanitize(g["geom2"])} != {sanitize(w["geom1"]), sanitize(w["geom2"])}:
+                    continue
+                if int(g["condim"] if g["condim"] is not None else 3) != w["condim"]:
+                    continue
+                if not close(g["margin"] or 0.0, w["margin"], 1e-6, 1e-12) or not close(g["gap"] or 0.0, w["gap"], 1e-6, 1e-12):
+                    continue
+                if all(vec_close(g[k] or PAIR_DEFAULTS[k], w[k], rtol=1e-6, atol=1e-9) for k in PAIR_DEFAULTS):
+                    hit = g
+                    break
+            if hit:
+                free.remove(hit)
+            else:
+                bad += 1
+        if bad:
+            issues.append(f"contact pairs {bad}/{len(want)} differ in geoms/condim/margin/gap/friction/solref/solimp")
+    # ---- excludes -> physics:filteredPairs between bodies
+    def name_of(path):
+        return sanitize(path.rsplit("/", 1)[-1])
+    want = Counter(tuple(sorted(sanitize(n) for n in e)) for e in ex["excludes"])
+    got = Counter(tuple(sorted((name_of(a), name_of(b)))) for a, b in probe["filtered"])
+    if want != got:
+        issues.append(f"contact excludes: {sum((want - got).values())} missing, {sum((got - want).values())} unexpected "
+                      f"(MuJoCo {sum(want.values())}, USD {sum(got.values())})")
+    # ---- cameras: vertical field of view for all; pinhole cameras also horizontal field of view and principal point
+    want = ex["cameras"]
+    if len(want) != len(probe["cameras"]):
+        issues.append(f"cameras {len(probe['cameras'])} != MuJoCo {len(want)}")
+    else:
+        def fov(c):
+            return math.degrees(2.0 * math.atan(c["vaperture"] / (2.0 * c["focal"]))) if c["focal"] and c["vaperture"] else None
+        got_fov = sorted(x for x in (fov(c) for c in probe["cameras"]) if x is not None)
+        if not vec_close(got_fov, sorted(c["fovy"] for c in want), rtol=1e-3, atol=1e-3) or \
+                len(got_fov) != len(want):
+            issues.append(f"camera fovy {[round(x, 2) for x in got_fov]} != MuJoCo {[round(c['fovy'], 2) for c in want]}")
+        free = [c for c in probe["cameras"] if fov(c) is not None]
+        for w in (c for c in want if c["sensorsize"][0] > 0):
+            fx, fy, cx, cy = w["intrinsic"]
+            sw, sh = w["sensorsize"]
+            g = next((c for c in free if close(fov(c), w["fovy"], 1e-3, 1e-3) and c["haperture"]), None)
+            if g is None:
+                issues.append("pinhole camera has no USD camera with its vertical fov")
+                continue
+            free.remove(g)
+            fovx = math.degrees(2.0 * math.atan(g["haperture"] / (2.0 * g["focal"])))
+            want_x = math.degrees(2.0 * math.atan(sw / (2.0 * fx)))
+            if not close(fovx, want_x, 1e-3, 1e-3):
+                issues.append(f"camera horizontal fov {fovx:.2f} != MuJoCo {want_x:.2f}")
+            # MuJoCo shifts the frustum right by cx and down by cy; USD offsets are right/up in aperture units
+            if not close((g.get("hoffset") or 0.0) / g["haperture"], cx / sw, 1e-3, 1e-6) or \
+                    not close((g.get("voffset") or 0.0) / g["vaperture"], -cy / sh, 1e-3, 1e-6):
+                issues.append("camera principal point differs")
+    # ---- lights: skybox textures become DomeLights, MuJoCo lights become the other light types
+    dome = sum(1 for l in probe["lights"] if l["type"] == "DomeLight")
+    if len(ex["lights"]) != len(probe["lights"]) - dome:
+        issues.append(f"lights {len(probe['lights']) - dome} != MuJoCo {len(ex['lights'])}")
+    # ---- scene options: an option that differs from the MuJoCo default must be authored with the compiled value
+    sc = probe["scene"]
+    for k, (val, default) in sorted(ex["opt"].items()):
+        if k in ("gravity",):
+            d = sc.get("physics:gravityDirection")
+            mag = sc.get("physics:gravityMagnitude")
+            got_g = [x * mag for x in d] if d is not None and mag is not None else default
+            if not vec_close(got_g, val, rtol=1e-4, atol=1e-5):
+                issues.append(f"option gravity {got_g} != MuJoCo {val}")
+            continue
+        key = f"mjc:option:{k}"
+        # Newton data replaces the deprecated mjc names: timestep = 1 / timeStepsPerSecond, iterations = maxSolverIterations
+        if key not in sc and k == "timestep" and sc.get("newton:timeStepsPerSecond"):
+            sc = dict(sc, **{key: 1.0 / sc["newton:timeStepsPerSecond"]})
+        if key not in sc and k == "iterations" and sc.get("newton:maxSolverIterations", -1) >= 0:   # -1 = schema default
+            sc = dict(sc, **{key: sc["newton:maxSolverIterations"]})
+        if key not in sc:
+            if val != default and not (k in ("disableflags", "enableflags")):
+                issues.append(f"option {k}={val} (default {default}) not authored")
+            continue
+        raw = sc[key]
+        if k in ENUM_TOKENS:
+            want_tok = ENUM_TOKENS[k][val]
+            if str(raw).lower() != want_tok:
+                issues.append(f"option {k} {raw} != MuJoCo {want_tok}")
+        elif isinstance(val, list):
+            if not vec_close(raw, val, rtol=1e-4, atol=1e-6):
+                issues.append(f"option {k} {raw} != MuJoCo {val}")
+        elif not close(float(raw), float(val), 1e-4, 1e-9):
+            issues.append(f"option {k} {raw} != MuJoCo {val}")
+    # ---- solver/contact flags: a flag that differs from the MuJoCo default must be authored with the compiled value
+    for k, (val, default) in sorted(ex["flags"].items()):
+        key = f"mjc:flag:{k}"
+        if key not in sc:
+            if val != default and k != "gravity":   # gravity is carried by newton:gravityEnabled / physics:gravityMagnitude
+                issues.append(f"flag {k}={val} (default {default}) not authored")
+        elif bool(sc[key]) != val:
+            issues.append(f"flag {k} {sc[key]} != MuJoCo {val}")
+    # ---- <statistic> overrides: an authored value is what MuJoCo uses
+    for k, val in sorted(ex["stat"].items()):
+        key = f"mjc:statistic:{k}"
+        if key in sc and not vec_close(sc[key] if isinstance(val, list) else [sc[key]],
+                                       val if isinstance(val, list) else [val], rtol=1e-4, atol=1e-6):
+            issues.append(f"statistic {k} {sc[key]} != MuJoCo {val}")
+    # ---- plugin instances
+    if ex["other"]["nplugin"] != probe.get("plugins", 0):
+        issues.append(f"plugin instances {probe.get('plugins', 0)} != MuJoCo {ex['other']['nplugin']}")
+    # ---- features this check cannot see in USD
+    for k, label in (("nmocap", "mocap bodies"), ("nhfield", "height fields"),
+                     ("nflex", "flex bodies"), ("nskin", "skins"), ("nnumeric", "custom numerics"),
+                     ("ntuple", "tuples"), ("ntext", "custom texts")):
+        if ex["other"].get(k):
+            notes.append(f"MuJoCo model has {ex['other'][k]} {label}")
+    return issues, sorted(set(notes))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("menagerie", type=Path, nargs="?")
@@ -776,6 +1039,15 @@ def main():
             conv = Counter(n for r, (_, ns) in kc for n in ns)
             if conv:
                 print("  units: " + "; ".join(f"{n} in {c} scenes" for n, c in conv.items()))
+            xc = [(r, compare_extras(r["mujoco"], p["probe"])) for r, p in probed]
+            xm = [(r, m) for r, (m, _) in xc if m]
+            print(f"\nSensors, keyframes, contact pairs/excludes, cameras, lights and scene options vs MuJoCo: "
+                  f"{len(probed) - len(xm)}/{len(probed)} scenes match")
+            for r, m in xm:
+                print(f"  - `{r['model']}`: " + "; ".join(m))
+            xn = Counter(n for r, (_, ns) in xc for n in ns)
+            if xn:
+                print("  present in MuJoCo, not compared: " + "; ".join(f"{n} ({c} scene-profiles)" for n, c in sorted(xn.items())))
             cc = [(r, compare_contacts(r["mujoco"], p["probe"])) for r, p in probed]
             cm = [(r, m) for r, (m, _) in cc if m]
             cn = [(r, n) for r, (_, n) in cc if n]
@@ -847,6 +1119,8 @@ def strict_failures(args, results):
                     bad += [f"{where}: contact {m}" for m in issues]
                     issues, _ = compare_constraints(r["mujoco"], probe)
                     bad += [f"{where}: constraint {m}" for m in issues]
+                    issues, _ = compare_extras(r["mujoco"], probe)
+                    bad += [f"{where}: extras {m}" for m in issues]
             snap = p.get("snap")
             if args.snapshot_tool:
                 if not snap or "error" in snap:
@@ -945,6 +1219,65 @@ def self_test():
         k = copy.deepcopy(kprobe)
         mutate(k)
         expect(f"mutated constraint {name}", compare_constraints(kmj, k)[0], True)
+    # sensors, keyframes, pairs, excludes, cameras, options
+    emj = {"extras": {
+        "sensors": [{"name": "s", "type": "jointactfrc", "objtype": "joint", "objname": "j", "reftype": "", "refname": "",
+                     "dim": 1, "cutoff": 0.0, "noise": 0.01, "user": []}],
+        "keys": [{"name": "k", "qpos0": [0.0, 0.0], "qpos": [0.5, 0.0], "qvel": [0.0, 0.0], "act": [], "ctrl": [0.1],
+                  "mpos": [], "mquat": [], "time": 0.0}],
+        "pairs": [{"geom1": "a", "geom2": "b", "condim": 6, "margin": 0.0, "gap": 0.0,
+                   "friction": [2.0, 2.0, 0.01, 0.0001, 0.0001], "solref": [0.005, 1.0], "solimp": SOLIMP_DEFAULT}],
+        "excludes": [["x", "y"]],
+        "cameras": [{"name": "c", "fovy": 45.0, "mode": 0, "intrinsic": [0.01, 0.01, 0.0, 0.0], "sensorsize": [0.0, 0.0]},
+                    {"name": "d", "fovy": 33.4, "mode": 0, "intrinsic": [0.005, 0.005, 0.0004, 0.0003],
+                     "sensorsize": [0.004, 0.003]}],
+        "lights": [{"name": "", "type": 0, "cutoff": 45.0, "castshadow": True, "active": True}],
+        "opt": {"timestep": [0.005, 0.002], "integrator": [3, 0], "gravity": [[0, 0, -9.81], [0, 0, -9.81]]},
+        "flags": {"contact": [False, True], "gravity": [True, True]}, "stat": {"extent": 2.0},
+        "other": {"nplugin": 1}}}
+    sfov = 2.0 * math.atan(0.5 * 0.003 / 0.005)
+    xprobe = {
+        "sensors": [{"path": "/s", "type": "jointactuatorfrc", "objtype": "joint", "objname": "j", "reftype": None,
+                     "refname": None, "noise": 0.01, "cutoff": None, "user": None}],
+        "keyframes": [{"path": "/k", "qpos": [0.5, 0.0], "qvel": None, "act": None, "ctrl": [0.1], "mpos": None, "mquat": None}],
+        "pairs": [{"path": "/p", "geom1": "b", "geom2": "a", "condim": 6.0, "margin": None, "gap": None,
+                   "friction": [2.0, 2.0, 0.01, 0.0001, 0.0001], "solref": [0.005, 1.0], "solimp": None}],
+        "filtered": [["/Links/y", "/Links/x"]],
+        "cameras": [{"path": "/c1", "focal": 50.0, "vaperture": 2 * 50.0 * math.tan(math.radians(22.5)),
+                     "haperture": 41.42, "hoffset": None, "voffset": None},
+                    {"path": "/c2", "focal": 50.0, "vaperture": 0.003 * 50.0 / 0.005, "haperture": 0.004 * 50.0 / 0.005,
+                     "hoffset": 0.0004 * 50.0 / 0.005, "voffset": -0.0003 * 50.0 / 0.005}],
+        "lights": [{"path": "/l", "type": "SphereLight"}, {"path": "/d", "type": "DomeLight"}],
+        "scene": {"mjc:option:timestep": 0.005, "mjc:option:integrator": "implicitfast", "mjc:flag:contact": False,
+                  "mjc:statistic:extent": 2.0, "physics:gravityDirection": [0.0, 0.0, -1.0],
+                  "physics:gravityMagnitude": 9.81},
+        "plugins": 1}
+    expect("extras consistent", compare_extras(emj, xprobe)[0], False)
+    for name, mutate in [
+        ("sensor type", lambda p: p["sensors"][0].__setitem__("type", "jointpos")),
+        ("sensor target", lambda p: p["sensors"][0].__setitem__("objname", "k")),
+        ("sensor noise", lambda p: p["sensors"][0].__setitem__("noise", 0.5)),
+        ("missing sensor", lambda p: p["sensors"].clear()),
+        ("keyframe qpos", lambda p: p["keyframes"][0].__setitem__("qpos", [0.6, 0.0])),
+        ("keyframe ctrl", lambda p: p["keyframes"][0].__setitem__("ctrl", None)),
+        ("pair condim", lambda p: p["pairs"][0].__setitem__("condim", 3.0)),
+        ("pair geom", lambda p: p["pairs"][0].__setitem__("geom2", "z")),
+        ("pair friction", lambda p: p["pairs"][0].__setitem__("friction", [1.0, 1.0, 0.01, 0.0001, 0.0001])),
+        ("exclude", lambda p: p["filtered"].clear()),
+        ("camera fovy", lambda p: p["cameras"][0].__setitem__("focal", 25.0)),
+        ("camera principal", lambda p: p["cameras"][1].__setitem__("voffset", 0.06)),
+        ("camera horizontal fov", lambda p: p["cameras"][1].__setitem__("haperture", 0.9)),
+        ("light count", lambda p: p["lights"].pop(0)),
+        ("option timestep", lambda p: p["scene"].__setitem__("mjc:option:timestep", 0.01)),
+        ("option not authored", lambda p: p["scene"].pop("mjc:option:integrator")),
+        ("flag", lambda p: p["scene"].__setitem__("mjc:flag:contact", True)),
+        ("statistic", lambda p: p["scene"].__setitem__("mjc:statistic:extent", 3.0)),
+        ("gravity", lambda p: p["scene"].__setitem__("physics:gravityMagnitude", 1.0)),
+        ("plugin", lambda p: p.__setitem__("plugins", 0)),
+    ]:
+        x = copy.deepcopy(xprobe)
+        mutate(x)
+        expect(f"mutated extras {name}", compare_extras(emj, x)[0], True)
     # snapshot group counts
     snap = {"groups": {"rigid_bodies": 1, "rigid_api": 1, "mass_only": 0, "colliders": 1, "actuators": 1, "joints": 1},
             "bodies": probe["bodies"], "joints": probe["joints"], "actuators": probe["actuators"]}

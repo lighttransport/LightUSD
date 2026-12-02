@@ -809,6 +809,29 @@ void CollectMujocoLightsCamerasJson(const pugi::xml_node& top,
       cam["matrix"] = Array(MultiplyMatrix(frame_world, PoseMatrix(c, ctx)));
       // MuJoCo's default vertical field of view is 45 degrees.
       cam["fovy"] = ParseDoubleAttr(c, "fovy", 45.0);
+      // Physical camera (MuJoCo compiler rules): a positive `sensorsize` selects
+      // the pinhole model; focal length and principal point come in length
+      // units (`focal`, `principal`) or pixels (`focalpixel`, `principalpixel`,
+      // scaled by sensorsize / resolution). `fovy` is then ignored.
+      const auto sensor = ParseDoubles(Attr(c, "sensorsize"));
+      if (sensor.size() >= 2 && sensor[0] > 0.0 && sensor[1] > 0.0) {
+        const auto res = ParseDoubles(Attr(c, "resolution"));
+        const double pw = res.size() >= 2 && res[0] > 0.0 ? sensor[0] / res[0] : 0.0;
+        const double ph = res.size() >= 2 && res[1] > 0.0 ? sensor[1] / res[1] : 0.0;
+        auto focal = ParseDoubles(Attr(c, "focal"));
+        const auto focal_px = ParseDoubles(Attr(c, "focalpixel"));
+        if (focal.size() < 2 && focal_px.size() >= 2 && pw > 0.0 && ph > 0.0)
+          focal = {focal_px[0] * pw, focal_px[1] * ph};
+        auto principal = ParseDoubles(Attr(c, "principal"));
+        const auto principal_px = ParseDoubles(Attr(c, "principalpixel"));
+        if (principal.size() < 2 && principal_px.size() >= 2 && pw > 0.0 && ph > 0.0)
+          principal = {principal_px[0] * pw, principal_px[1] * ph};
+        if (principal.size() < 2) principal = {0.0, 0.0};
+        if (focal.size() >= 2 && focal[0] > 0.0 && focal[1] > 0.0) {
+          cam["sensorsize"] = Json::array({sensor[0], sensor[1]});
+          cam["intrinsic"] = Json::array({focal[0], focal[1], principal[0], principal[1]});
+        }
+      }
       const std::string proj = Attr(c, "projection");
       if (proj == "orthographic" || MjcBoolAttr(Attr(c, "orthographic", "false")))
         cam["orthographic"] = true;
@@ -1038,6 +1061,17 @@ Json BuildMjcSceneJson(const pugi::xml_node& root) {
       comp["inertiagrouprange_max"] = ToInt32(igr[1], "inertiagrouprange");
     }
     if (!comp.empty()) ms["compiler"] = std::move(comp);
+  }
+  // <statistic> overrides the values MuJoCo otherwise computes from the model
+  // (meaninertia and meanmass scale the solver; extent/center/meansize scale
+  // rendering and default sizes). Only authored values are kept.
+  if (const auto statistic = Child(root, "statistic")) {
+    Json st = Json::object();
+    for (const char* k : {"meaninertia", "meanmass", "meansize", "extent"})
+      if (HasAttr(statistic, k)) st[k] = ParseDoubleAttr(statistic, k, 0.0);
+    const auto center = ParseDoubles(Attr(statistic, "center"));
+    if (center.size() >= 3) st["center"] = Array(center);
+    if (!st.empty()) ms["statistic"] = std::move(st);
   }
   return ms;
 }
