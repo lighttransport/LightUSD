@@ -81,6 +81,8 @@ struct MeshPayload {
   std::vector<double> matrix;
   Mesh mesh;
   Json shape;
+  /// Half sizes of a non-uniform MJCF ellipsoid that was baked into `mesh` (empty otherwise).
+  std::vector<double> ellipsoid_radii;
 };
 
 

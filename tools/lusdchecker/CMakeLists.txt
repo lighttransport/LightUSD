@@ -85,6 +85,28 @@ if(LIGHTUSD_BUILD_TESTS)
       SKIP_RETURN_CODE 77 LABELS "tools;physics;corpus" TIMEOUT 900)
   endif()
 
+  # Dynamic parity: step the original MJCF and the exported one in MuJoCo with the same controls.
+  add_test(NAME tool-menagerie-dynamics-self-test
+    COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/mujoco-menagerie-dynamics.py --self-test)
+  set_tests_properties(tool-menagerie-dynamics-self-test PROPERTIES LABELS "tools;physics")
+  if(TARGET urdf-to-usd AND TARGET usd-to-mjcf)
+    if(LIGHTUSD_MENAGERIE_DIR)
+      set(_menagerie "${LIGHTUSD_MENAGERIE_DIR}")
+    else()
+      set(_menagerie "/nonexistent-menagerie")
+    endif()
+    set(_dyn_args --jobs 4
+        --include "/(universal_robots_ur5e|franka_emika_panda|agility_cassie|flybody|shadow_dexee|agilex_piper|toddlerbot_2xc)/")
+    if(LIGHTUSD_MENAGERIE_MUJOCO_PATH)
+      list(APPEND _dyn_args --mujoco-path ${LIGHTUSD_MENAGERIE_MUJOCO_PATH})
+    endif()
+    add_test(NAME tool-menagerie-dynamics
+      COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/mujoco-menagerie-dynamics.py ${_menagerie}
+              $<TARGET_FILE:urdf-to-usd> $<TARGET_FILE:usd-to-mjcf> ${_dyn_args})
+    set_tests_properties(tool-menagerie-dynamics PROPERTIES
+      SKIP_RETURN_CODE 77 LABELS "tools;physics;corpus" TIMEOUT 900)
+  endif()
+
   # Mass properties from collider shapes vs MuJoCo's own geom-derived inertia on the converted scenes.
   add_test(NAME tool-mass-properties-self-test
     COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/mass-properties-mujoco.py --self-test)

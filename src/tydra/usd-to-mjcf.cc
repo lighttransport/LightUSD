@@ -363,6 +363,7 @@ class Exporter {
     }
     xml_ += body_xml;
     EmitContact();
+    EmitExtension();
     EmitEqualities();
     EmitTendons();
     EmitActuators();
@@ -379,6 +380,7 @@ class Exporter {
     std::string compiler = "<compiler angle=\"radian\"";
     if (opt_.write_meshes && !opt_.mesh_dir.empty()) compiler += " meshdir=\"" + XmlEscape(opt_.mesh_dir) + "\"";
     double v = 0;
+    source_radians_ = scene_ && GetTok(scene_, "mjc:compiler:angle") == "radian";
     if (scene_) {
       if (GetNum(scene_, "mjc:compiler:boundMass", &v)) compiler += " boundmass=\"" + F(v) + "\"";
       if (GetNum(scene_, "mjc:compiler:boundInertia", &v)) compiler += " boundinertia=\"" + F(v) + "\"";
@@ -460,7 +462,10 @@ class Exporter {
       if (Invert(parent->world, &inv)) rel = Mul(b.world, inv);
     }
     const Pose pose = Decompose(rel);
-    Line(depth, "<body name=\"" + XmlEscape(b.name) + "\"" + PoseAttrs(pose) + ">");
+    std::string body_attrs;
+    double gravcomp = 0;
+    if (GetNum(b.prim, "mjc:gravcomp", &gravcomp) && gravcomp != 0) body_attrs += " gravcomp=\"" + F(gravcomp) + "\"";
+    Line(depth, "<body name=\"" + XmlEscape(b.name) + "\"" + PoseAttrs(pose) + body_attrs + ">");
     EmitInertial(depth + 1, b);
     EmitJoint(depth + 1, b);
     for (const UsdPrim& g : b.geoms) EmitGeom(depth + 1, g, &b, b.world);
@@ -559,9 +564,23 @@ class Exporter {
       const std::vector<double> a = Arr(Prop(j.prim, (std::string("mjc:") + k).c_str()));
       if (!a.empty()) s += std::string(" ") + k + "=\"" + Join(a) + "\"";
     }
-    for (const char* k : {"margin", "springref", "ref"})
-      if (GetNum(j.prim, (std::string("mjc:") + k).c_str(), &v)) s += std::string(" ") + k + "=\"" + F(v) + "\"";
+    for (const char* k : {"margin", "springref", "ref"}) {
+      if (!GetNum(j.prim, (std::string("mjc:") + k).c_str(), &v)) continue;
+      // The importer keeps ref and springref of a hinge in the source compiler's angle unit (degrees unless the MJCF
+      // said angle="radian"); this file is written in radians. margin is a distance for every joint type.
+      if (std::strcmp(k, "margin") != 0 && std::strcmp(kind, "hinge") == 0 && !source_radians_)
+        v = static_cast<double>(static_cast<float>(v * kPi / 180.0));
+      s += std::string(" ") + k + "=\"" + F(v) + "\"";
+    }
     if (GetNum(j.prim, "mjc:group", &v) && v != 0) s += " group=\"" + std::to_string(static_cast<int>(v)) + "\"";
+    bool agc = false;
+    if (GetBool(j.prim, "mjc:actuatorgravcomp", &agc) && agc) s += " actuatorgravcomp=\"true\"";
+    // the force the joint's actuators may apply (clamps the sum of actuator forces on it)
+    double frc_lo = 0, frc_hi = 0;
+    if (GetNum(j.prim, "mjc:actuatorfrcrange:min", &frc_lo) && GetNum(j.prim, "mjc:actuatorfrcrange:max", &frc_hi))
+      s += " actuatorfrcrange=\"" + F(frc_lo) + " " + F(frc_hi) + "\"";
+    const std::string frc_limited = GetTok(j.prim, "mjc:actuatorfrclimited");
+    if (!frc_limited.empty()) s += " actuatorfrclimited=\"" + frc_limited + "\"";
     Line(depth, s + "/>");
     ++emitted_joints_;
   }
@@ -662,6 +681,12 @@ class Exporter {
     } else if (t == "Plane") {
       type = "plane";
       size = "0 0 0.05";  // USD planes are finite patches; MuJoCo's are infinite (size 0)
+    } else if (t == "Mesh" && GetTok(g, "mjc:geomType") == "ellipsoid" && Arr(Prop(g, "mjc:geomSize")).size() == 3) {
+      // a non-uniform MJCF ellipsoid the importer baked into a mesh: write the ellipsoid back (contacts differ)
+      const std::vector<double> radii = Arr(Prop(g, "mjc:geomSize"));
+      type = "ellipsoid";
+      size = F(radii[0] * std::fabs(pose.scale[0])) + " " + F(radii[1] * std::fabs(pose.scale[1])) + " " +
+             F(radii[2] * std::fabs(pose.scale[2]));
     } else if (t == "Mesh") {
       if (!opt_.write_meshes) return;
       std::string base = (body ? body->name + "_" : std::string()) + g.GetName();
@@ -1070,6 +1095,49 @@ class Exporter {
     return p ? p.GetName() : std::string();
   }
 
+  // <extension>: plugin instances and their config, authored as tokens on /World/MjcPlugins
+  // (mjc:plugin:<instance>:plugin = id, mjc:plugin:<instance>:config:<key> = value).
+  void EmitExtension() {
+    UsdPrim holder;
+    stage_.Traverse([&](const UsdPrim& p) {
+      if (!holder && p.GetName() == "MjcPlugins") holder = p;
+      return true;
+    });
+    if (!holder) return;
+    std::vector<std::string> order;  // plugin ids, first appearance
+    std::map<std::string, std::vector<std::string>> instances;  // plugin id -> instance names
+    std::map<std::string, std::vector<std::pair<std::string, std::string>>> config;  // instance -> (key, value)
+    std::map<std::string, std::string> plugin_of;
+    const std::string prefix = "mjc:plugin:";
+    for (const std::string& prop : holder.GetPropertyNames()) {
+      if (prop.compare(0, prefix.size(), prefix) != 0) continue;
+      const std::string rest = prop.substr(prefix.size());
+      const size_t colon = rest.find(':');
+      if (colon == std::string::npos) continue;
+      const std::string inst = rest.substr(0, colon), what = rest.substr(colon + 1);
+      const std::string value = GetTok(holder, prop.c_str());
+      if (what == "plugin") plugin_of[inst] = value;
+      else if (what.compare(0, 7, "config:") == 0) config[inst].emplace_back(what.substr(7), value);
+    }
+    for (const auto& kv : plugin_of) {
+      if (!instances.count(kv.second)) order.push_back(kv.second);
+      instances[kv.second].push_back(kv.first);
+    }
+    if (order.empty()) return;
+    Line(1, "<extension>");
+    for (const std::string& id : order) {
+      Line(2, "<plugin plugin=\"" + XmlEscape(id) + "\">");
+      for (const std::string& inst : instances[id]) {
+        Line(3, "<instance name=\"" + XmlEscape(inst) + "\">");
+        for (const auto& kv : config[inst])
+          Line(4, "<config key=\"" + XmlEscape(kv.first) + "\" value=\"" + XmlEscape(kv.second) + "\"/>");
+        Line(3, "</instance>");
+      }
+      Line(2, "</plugin>");
+    }
+    Line(1, "</extension>");
+  }
+
   void EmitActuators() {
     std::string lines;
     for (const UsdPrim& a : actuators_) {
@@ -1106,7 +1174,14 @@ class Exporter {
                              !gain.empty();
       const std::string name = " name=\"" + XmlEscape(NameFor(a.GetPath().str())) + "\" " + transmission + "=\"" +
                                XmlEscape(joint) + "\"" + extra_target;
-      if (dampratio) {
+      const std::string plugin_id = GetTok(a, "mjc:plugin"), plugin_instance = GetTok(a, "mjc:instance");
+      if (!plugin_id.empty()) {
+        // actuator implemented by a MuJoCo plugin (e.g. mujoco.pid); its instance config goes into <extension>
+        s = "<plugin" + name + " plugin=\"" + XmlEscape(plugin_id) + "\"";
+        if (!plugin_instance.empty()) s += " instance=\"" + XmlEscape(plugin_instance) + "\"";
+        if (!dyn_type.empty() && dyn_type != "none") s += " dyntype=\"" + dyn_type + "\"";
+        if (!dyn.empty() && dyn_type != "none" && !dyn_type.empty()) s += " dynprm=\"" + Join(dyn) + "\"";
+      } else if (dampratio) {
         s = "<position" + name + " kp=\"" + F(gain[0]) + "\" dampratio=\"" + F(bias[2]) + "\"";
       } else {
         s = "<general" + name;
@@ -1166,6 +1241,7 @@ class Exporter {
   MjcfExportOptions opt_;
   MjcfExportResult* out_;
   UsdPrim scene_;
+  bool source_radians_ = false;  // mjc:compiler:angle = "radian" on the PhysicsScene
   std::vector<Body> bodies_;
   std::vector<Joint> joints_;
   std::vector<int> roots_;

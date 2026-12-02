@@ -66,10 +66,19 @@ def Xform "World"
         }
         def Xform "arm" (prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"])
         {
+            double mjc:gravcomp = 0.5
             float physics:mass = 1
             float3 physics:diagonalInertia = (0.01, 0.01, 0.01)
             matrix4d xformOp:transform = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 1.5, 1))
             uniform token[] xformOpOrder = ["xformOp:transform"]
+            def Mesh "egg" (prepend apiSchemas = ["PhysicsCollisionAPI"])
+            {
+                point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+                int[] faceVertexCounts = [3]
+                int[] faceVertexIndices = [0, 1, 2]
+                uniform token mjc:geomType = "ellipsoid"
+                uniform double[] mjc:geomSize = [0.1, 0.2, 0.3]
+            }
             def Mesh "mirrored"
             {
                 point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
@@ -93,6 +102,11 @@ def Xform "World"
             float physics:upperLimit = 45
             float newton:armature = 0.01
             uniform double mjc:damping = 0.5
+            uniform double mjc:ref = 30
+            uniform double mjc:springref = -15
+            uniform double mjc:actuatorfrcrange:min = -12
+            uniform double mjc:actuatorfrcrange:max = 12
+            uniform token mjc:actuatorfrclimited = "true"
         }
     }
     def Xform "MjcActuators"
@@ -134,7 +148,7 @@ int main() {
   Check(Has(x, "<freejoint"), "free joint on the floating base");
   Check(Has(x, "<inertial pos=\"0 0 0.1\" mass=\"2\" diaginertia=\"0.1 0.2 0.3\"/>"), "inertial", x);
   // arm hangs off base through the revolute joint; pose relative to base is (0,0,0.5)
-  Check(Has(x, "<body name=\"arm\" pos=\"0 0 0.5\">"), "arm body relative pose", x);
+  Check(Has(x, "<body name=\"arm\" pos=\"0 0 0.5\" gravcomp=\"0.5\">"), "arm body relative pose", x);
   Check(Has(x, "type=\"hinge\""), "hinge");
   Check(Has(x, "axis=\"0 1 0\""), "axis", x);
   // limits are degrees in USD, radians in MJCF
@@ -154,6 +168,11 @@ int main() {
     Check(Has(r.meshes[0].second, "v -1 0 0"), "mirror baked into vertices", r.meshes[0].second);
     Check(Has(r.meshes[0].second, "f 1 3 2"), "winding flipped for a mirrored mesh", r.meshes[0].second);
   }
+  // attributes that only show up when the model is simulated
+  Check(Has(x, "gravcomp=\"0.5\""), "body gravcomp", x);
+  Check(Has(x, "ref=\"0.5235988\"") && Has(x, "springref=\"-0.2617994\""), "hinge ref/springref in radians (importer keeps degrees)", x);
+  Check(Has(x, "actuatorfrcrange=\"-12 12\"") && Has(x, "actuatorfrclimited=\"true\""), "joint actuatorfrcrange", x);
+  Check(Has(x, "type=\"ellipsoid\" size=\"0.1 0.2 0.3\""), "baked ellipsoid written back as a primitive", x);
   Check(r.bodies == 2 && r.actuators == 1, "counts");
   std::remove(path);
   if (g_failures) {

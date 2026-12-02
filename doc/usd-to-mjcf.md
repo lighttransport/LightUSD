@@ -19,10 +19,12 @@ simulate. Warnings (loops, unsupported joints, placeholders) go to stderr.
 | `PhysicsRevoluteJoint`, `PhysicsPrismaticJoint`, `PhysicsSphericalJoint` | `hinge`, `slide`, `ball` (anchor `localPos1`, axis rotated by `localRot1`); limits in radians; several joints stacked on one body stay stacked |
 | `PhysicsFixedJoint` | the child body welded to its parent (no joint) |
 | `PhysicsMassAPI` | `<inertial>` (mass, center, diagonal inertia, principal axes) |
-| `Sphere`, `Capsule`, `Cylinder`, `Cube`, `Plane`, `Mesh` | `<geom>`; a non-uniformly scaled sphere is an `ellipsoid`; mirrored meshes are baked into the OBJ with the winding flipped |
+| `Sphere`, `Capsule`, `Cylinder`, `Cube`, `Plane`, `Mesh` | `<geom>`; a non-uniformly scaled sphere is an `ellipsoid`, and so is a mesh the importer baked from an ellipsoid (`mjc:geomType = "ellipsoid"`, `mjc:geomSize` = half sizes); mirrored meshes are baked into the OBJ with the winding flipped |
+| `mjc:gravcomp` on a body, `mjc:actuatorgravcomp`, `mjc:actuatorfrcrange` on a joint, `mjc:ref`/`mjc:springref` | `gravcomp`, `actuatorgravcomp`, `actuatorfrcrange`, `ref`/`springref` (a hinge's values are converted from the source compiler's angle unit, degrees by default, to radians) |
+| a geom's `physics:mass` / `physics:density` | geom `mass` / `density` (decides the inertia MuJoCo computes for a body without `<inertial>`) |
 | `MjcSiteAPI` prims | `<site>` (sphere, capsule, cylinder, box, ellipsoid) |
 | `mjc:` contact attributes, physics material friction | geom `contype`, `conaffinity`, `group`, `condim`, `priority`, `solref`, `solimp`, `solmix`, `margin`, `gap`, `friction` |
-| `MjcActuator` | `<general>`, or `<position kp dampratio>` when `mjc:biasPrm[2] > 0`; `mjc:inheritRange` becomes `inheritrange`; joint, tendon, site (with `refsite`, `slidersite`) and body transmissions |
+| `MjcActuator` | `<general>`, `<plugin>` (with `mjc:plugin`/`mjc:instance`; the instance config on `/World/MjcPlugins` becomes `<extension>`), or `<position kp dampratio>` when `mjc:biasPrm[2] > 0`; `mjc:inheritRange` becomes `inheritrange`; joint, tendon, site (with `refsite`, `slidersite`) and body transmissions |
 | `MjcTendon` | `<fixed>` and `<spatial>` (sites, wrap geoms with side sites, pulleys) |
 | `MjcEquality*API` | `<connect>`, `<weld>`, `<joint>` equalities |
 | `physics:filteredPairs` | `<contact><exclude>` |
@@ -39,7 +41,7 @@ Deferred attributes are written back as the MJCF attribute they came from, not a
 
 - Joint types with no MJCF equivalent (`PhysicsDistanceJoint`, the generic D6 `PhysicsJoint`) weld the child body and warn.
 - Planes become infinite (`size="0 0 0.05"`): the converter writes a finite patch.
-- Ellipsoid colliders were tessellated into meshes by the importer; the export is that mesh.
+- Cameras are written at the world root, not attached to the body they were mounted on.
 - Geoms and bodies keep the importer's names (`displayName`); unnamed MJCF elements come back with generated names.
 - `<default>` classes are already resolved in the USD, so the export writes explicit attributes.
 - The `openusd` profile has no schema for torsional and rolling friction or contact stiffness, so those do not come back.
@@ -48,6 +50,8 @@ Deferred attributes are written back as the MJCF attribute they came from, not a
   `MjcEqualityConnectAPI` or `MjcEqualityWeldAPI`; other loop-closing joints are reported and skipped.
 
 ## Verification
+
+Two checks, one static and one dynamic.
 
 `tests/mujoco-menagerie-export.py` converts every MuJoCo Menagerie scene to USD (both profiles), exports it back, and
 compares the models MuJoCo compiles from the original and from the export: counts, body poses, masses and inertia tensors,
@@ -62,3 +66,32 @@ python3 -I tests/mujoco-menagerie-export.py --self-test   # mutation checks, no 
 ```
 
 `core_test_usd_to_mjcf` (`tests/core/test_usd_to_mjcf.cc`) checks the export of a small hand-written stage.
+
+### Dynamic parity
+
+Compiling to equal models is not the same as behaving alike: a parameter that is not part of the static comparison can
+be lost without a trace. `tests/mujoco-menagerie-dynamics.py` steps the original and the exported model in MuJoCo from
+the same state (keyframe 0, else `qpos0`) for 200 steps with the same time-varying controls (matched by actuator name),
+and compares qpos (matched by joint name; free joints by body), the sensor readings at the end, and the contacts.
+
+```sh
+python3 -I tests/mujoco-menagerie-dynamics.py MENAGERIE_DIR URDF_TO_USD USD_TO_MJCF --mujoco-path MUJOCO_SITE
+```
+
+Because a stiff or contact-rich model amplifies float32 round-off, the allowed drift is judged against a calibration:
+three copies of the original with 1e-7 relative noise on their parameters are stepped alongside, and the exported
+model may drift at most 100 times what that noise alone causes (never less than 1e-3). Contacts are compared by the body
+pairs that touch. A re-exported mesh has another vertex order, so MuJoCo's hull keeps other points and makes a different
+number of contact points for the same pair; that is not a lost parameter, so from the first step on which the contacts
+differ the trajectories are not compared any more (the report says how many steps were compared). It is a failure only
+when a pair that penetrates by more than 1 mm exists in one model and not in the other.
+
+The first run found six losses that the static comparison could not see, all fixed here: hinge `ref`/`springref` written in
+degrees into a radian file (Cassie's knee started 45 radians off), body `gravcomp` and joint `actuatorgravcomp` dropped
+(the Piper and the Rizon fell), joint `actuatorfrcrange` dropped, plugin actuators (`mujoco.pid`) written as plain
+`<general>` without their `<extension>` instances (the importer also lost `actdim`, `dynprm`, `actrange` and the limited
+flags on them), and ellipsoids that came back as meshes (flybody's collider contacts differ). With these, all 72 scenes
+step within tolerance in the `newton` profile.
+
+The `openusd` profile is not claimed: it has no schema for torsional and rolling friction, so contact-heavy robots
+(legged robots, hands) drift by 1e-3 to 4e-2 there. `--profiles newton,openusd` reports it.

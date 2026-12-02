@@ -475,6 +475,17 @@ void AddMujocoActuatorsJson(const pugi::xml_node& root, Json* actuators,
       if (HasAttr(act_node, "plugin")) a["plugin"] = Attr(act_node, "plugin");
       if (HasAttr(act_node, "instance"))
         a["instance"] = Attr(act_node, "instance");
+      // Attributes shared with the standard actuators: dynprm, actrange, limited flags, group, actdim, actearly.
+      const auto dynprm = ParseDoubles(Attr(act_node, "dynprm"));
+      if (!dynprm.empty()) a["dynPrm"] = Array(dynprm);
+      const auto actrange = ParseDoubles(Attr(act_node, "actrange"));
+      if (actrange.size() >= 2) a["actRange"] = Json::array({actrange[0], actrange[1]});
+      for (const auto& entry : {std::make_pair("ctrllimited", "ctrlLimited"), std::make_pair("forcelimited", "forceLimited"),
+                                std::make_pair("actlimited", "actLimited")})
+        if (HasAttr(act_node, entry.first)) a[entry.second] = ToLower(Attr(act_node, entry.first));
+      if (HasAttr(act_node, "group")) a["group"] = ToInt32(ParseDoubleAttr(act_node, "group", 0.0), "group");
+      if (HasAttr(act_node, "actdim")) a["actDim"] = ToInt32(ParseDoubleAttr(act_node, "actdim", -1.0), "actdim");
+      if (HasAttr(act_node, "actearly")) a["actEarly"] = MjcBoolAttr(Attr(act_node, "actearly"));
       mjc_actuators->push_back(std::move(a));
       if (stats) stats->actuators++;
       continue;
