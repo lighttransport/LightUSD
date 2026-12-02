@@ -1201,6 +1201,8 @@ export function createOpenPBRMaterial(params = {}, textures = {}) {
     material.roughness = params.specular_roughness ?? DEFAULT_OPENPBR_PARAMS.specular_roughness;
 
     // Apply IOR
+    material.specularIntensity = params.specular_weight ?? DEFAULT_OPENPBR_PARAMS.specular_weight;
+    material.specularColor = toThreeColor(params.specular_color ?? DEFAULT_OPENPBR_PARAMS.specular_color);
     material.ior = params.specular_ior ?? DEFAULT_OPENPBR_PARAMS.specular_ior;
 
     // Apply clearcoat
@@ -1238,19 +1240,27 @@ export function createOpenPBRMaterial(params = {}, textures = {}) {
     }
 
     // Apply textures
+    if (textures.specular_color) {
+        material.specularColor.setRGB(1, 1, 1);
+        material.specularColorMap = textures.specular_color;
+    }
     if (textures.base_color) {
+        material.color.setRGB(1, 1, 1);
         material.map = textures.base_color;
     }
     if (textures.normal || textures.geometry_normal) {
         material.normalMap = textures.normal || textures.geometry_normal;
     }
     if (textures.specular_roughness) {
+        material.roughness = 1;
         material.roughnessMap = textures.specular_roughness;
     }
     if (textures.base_metalness) {
+        material.metalness = 1;
         material.metalnessMap = textures.base_metalness;
     }
     if (textures.emission_color) {
+        material.emissive.setRGB(1, 1, 1);
         material.emissiveMap = textures.emission_color;
     }
     if (textures.geometry_opacity) {

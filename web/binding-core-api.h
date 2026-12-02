@@ -762,7 +762,7 @@ int32_t lightusd_wasm_render_light_format_string(
     uint32_t handle, int32_t light_id, uint8_t format, uint8_t* out,
     uint32_t cap);
 /* Texture slot: 0=base color, 1=normal, 2=roughness, 3=metallic,
- * 4=occlusion, 5=emissive, 6=opacity. Flags: 0=metadata path present,
+ * 4=occlusion, 5=emissive, 6=opacity, 7=specular color. Flags: 0=metadata path present,
  * 1=UDIM, 2=color transform valid, 3=transform bypass, 4=source is data,
  * 5=authored UV transform. */
 typedef struct lightusd_wasm_output_texture_meta {

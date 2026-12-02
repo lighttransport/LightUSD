@@ -134,6 +134,20 @@ function extractValue(param) {
     return param;
 }
 
+function extractScalar(param) {
+    const value = extractValue(param);
+    const scalar = Array.isArray(value) ? value[0] : value;
+    return Number.isFinite(scalar) ? scalar : undefined;
+}
+
+// OpenPBR specifies micrometers. Three.js uses nanometers for iridescence.
+function applyOpenPBRThinFilm(material, getParam) {
+    material.iridescence = extractScalar(getParam('thin_film_weight')) ?? 0;
+    const thicknessNm = (extractScalar(getParam('thin_film_thickness')) ?? 0.5) * 1000;
+    material.iridescenceThicknessRange = [thicknessNm, thicknessNm];
+    material.iridescenceIOR = extractScalar(getParam('thin_film_ior')) ?? 1.4;
+}
+
 /**
  * Check if parameter has a texture
  */
@@ -617,7 +631,7 @@ async function convertOpenPBRToMeshPhysicalMaterialLoaded(materialData, usdScene
         const mapping = OPENPBR_TO_THREEJS_MAP[paramName];
         if (!mapping || !mapping.property) return;
 
-        const value = extractValue(paramValue);
+        const value = mapping.type === 'scalar' ? extractScalar(paramValue) : extractValue(paramValue);
 
         // Apply scalar or color value
         if (mapping.type === 'color' && Array.isArray(value)) {
@@ -631,9 +645,8 @@ async function convertOpenPBRToMeshPhysicalMaterialLoaded(materialData, usdScene
             const texMapName = OPENPBR_TEXTURE_MAP[paramName];
             if (texMapName) {
                 const textureId = getTextureId(paramValue);
-                if (texMapName === 'map') {
-                    material.color = new THREE.Color(1, 1, 1);
-                }
+                if (mapping.type === 'color') material[mapping.property].setRGB(1, 1, 1);
+                if (mapping.type === 'scalar') material[mapping.property] = 1;
 
                 // If textureLoadingManager is provided, queue texture for later loading
                 if (textureManager) {
@@ -688,15 +701,7 @@ async function convertOpenPBRToMeshPhysicalMaterialLoaded(materialData, usdScene
         }
 
         // Thin film (iridescence)
-        if (flat.thin_film_weight !== undefined) {
-            const weight = extractValue(flat.thin_film_weight);
-            if (weight > 0) {
-                material.iridescence = weight;
-                const thickness = extractValue(flat.thin_film_thickness) || 500;
-                material.iridescenceThicknessRange = [100, thickness];
-                material.iridescenceIOR = extractValue(flat.thin_film_ior) || 1.5;
-            }
-        }
+        applyOpenPBRThinFilm(material, name => flat[name]);
 
         // Emission
         if (flat.emission_color !== undefined) {
@@ -706,6 +711,7 @@ async function convertOpenPBRToMeshPhysicalMaterialLoaded(materialData, usdScene
             }
             // Load emission texture
             if (!skipTextures && usdScene && hasTexture(flat.emission_color)) {
+                material.emissive.setRGB(1, 1, 1);
                 const textureId = getTextureId(flat.emission_color);
                 if (textureManager) {
                     textureManager.queueTexture(material, 'emissiveMap', textureId, usdScene);
@@ -719,13 +725,13 @@ async function convertOpenPBRToMeshPhysicalMaterialLoaded(materialData, usdScene
             }
         }
         if (flat.emission_luminance !== undefined) {
-            material.emissiveIntensity = extractValue(flat.emission_luminance) || 0;
+            material.emissiveIntensity = extractScalar(flat.emission_luminance) ?? 0;
         }
 
         // Geometry - opacity/alpha
         const opacityParam = flat.opacity !== undefined ? flat.opacity : flat.geometry_opacity;
         if (opacityParam !== undefined) {
-            const opacityValue = extractValue(opacityParam);
+            const opacityValue = extractScalar(opacityParam);
             if (typeof opacityValue === 'number') {
                 material.opacity = opacityValue;
                 material.transparent = opacityValue < 1.0;
@@ -787,22 +793,14 @@ async function convertOpenPBRToMeshPhysicalMaterialLoaded(materialData, usdScene
         }
 
         // Fuzz
-        if (pbr.fuzz) {
+        if (pbr.fuzz && (!pbr.sheen || extractScalar(pbr.fuzz.fuzz_weight) > 0)) {
             await applyParam('fuzz_weight', pbr.fuzz.fuzz_weight);
             await applyParam('fuzz_color', pbr.fuzz.fuzz_color);
             await applyParam('fuzz_roughness', pbr.fuzz.fuzz_roughness);
         }
 
         // Thin film
-        if (pbr.thin_film) {
-            const weight = extractValue(pbr.thin_film.thin_film_weight);
-            if (weight > 0) {
-                material.iridescence = weight;
-                const thickness = extractValue(pbr.thin_film.thin_film_thickness) || 500;
-                material.iridescenceThicknessRange = [100, thickness];
-                material.iridescenceIOR = extractValue(pbr.thin_film.thin_film_ior) || 1.5;
-            }
-        }
+        applyOpenPBRThinFilm(material, name => pbr.thin_film?.[name]);
 
         // Emission
         if (pbr.emission) {
@@ -811,6 +809,7 @@ async function convertOpenPBRToMeshPhysicalMaterialLoaded(materialData, usdScene
                 material.emissive = createColor(emissionColor, 'linear', usdScene);
             }
             if (!skipTextures && usdScene && hasTexture(pbr.emission.emission_color)) {
+                material.emissive.setRGB(1, 1, 1);
                 const textureId = getTextureId(pbr.emission.emission_color);
                 if (textureManager) {
                     textureManager.queueTexture(material, 'emissiveMap', textureId, usdScene);
@@ -823,7 +822,7 @@ async function convertOpenPBRToMeshPhysicalMaterialLoaded(materialData, usdScene
                 }
             }
             if (pbr.emission.emission_luminance !== undefined) {
-                material.emissiveIntensity = extractValue(pbr.emission.emission_luminance) || 0;
+                material.emissiveIntensity = extractScalar(pbr.emission.emission_luminance) ?? 0;
             }
         }
 
@@ -831,7 +830,7 @@ async function convertOpenPBRToMeshPhysicalMaterialLoaded(materialData, usdScene
         if (pbr.geometry) {
             const opacityParam = pbr.geometry.opacity !== undefined ? pbr.geometry.opacity : pbr.geometry.geometry_opacity;
             if (opacityParam !== undefined) {
-                const opacityValue = extractValue(opacityParam);
+                const opacityValue = extractScalar(opacityParam);
                 if (typeof opacityValue === 'number') {
                     material.opacity = opacityValue;
                     material.transparent = opacityValue < 1.0;
@@ -947,6 +946,8 @@ export {
     convertOpenPBRToMeshPhysicalMaterialLoaded,
     loadTextureFromUSD,
     extractValue,
+    extractScalar,
+    applyOpenPBRThinFilm,
     hasTexture,
     getTextureId,
     createColor,

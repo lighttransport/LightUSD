@@ -4254,7 +4254,7 @@
     ['baseColorTexture', 'baseColor'], ['normalTexture', 'normal'],
     ['roughnessTexture', 'roughness'], ['metallicTexture', 'metallic'],
     ['occlusionTexture', 'occlusion'], ['emissiveTexture', 'emissive'],
-    ['opacityTexture', 'opacity']
+    ['opacityTexture', 'opacity'], ['specularColorTexture', 'specularColor']
   ];
   Object.defineProperty(Module.RenderStream.prototype, 'getOutputMaterial', {value: function(materialId) {
     const state = live.get(this);

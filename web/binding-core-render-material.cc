@@ -142,9 +142,8 @@ RenderStream::MaterialRecord RenderStream::materialRecordForPrim_(
           rec.emissive[2] = op.emission_color.value.z;
           rec.base_color_meta = metaFromParam(op.base_color);
           rec.normal_meta = metaFromParam(op.normal);
-          rec.roughness_meta = metaFromParam(
-              op.specular_roughness.is_texture() ? op.specular_roughness
-                                                 : op.base_roughness);
+          rec.roughness_meta = metaFromParam(op.specular_roughness);
+          rec.specular_color_meta = metaFromParam(op.specular_color);
           rec.metallic_meta = metaFromParam(op.base_metalness);
           rec.emissive_meta = metaFromParam(op.emission_color);
           rec.opacity_meta = metaFromParam(op.opacity);
@@ -295,6 +294,7 @@ int32_t RenderStream::registerMaterial_(const lightusd::UsdPrim &mat) {
     addTextureKey_("data", rec.metallic_texture, &source_texture_keys_);
     addTextureKey_("data", rec.occlusion_texture, &source_texture_keys_);
     addTextureKey_("color", rec.emissive_texture, &source_texture_keys_);
+    addTextureKey_("color", rec.specular_color_meta.path, &source_texture_keys_);
     if (rec.opacity_texture != rec.base_color_texture) {
       addTextureKey_("data", rec.opacity_texture, &source_texture_keys_);
     }
@@ -322,6 +322,7 @@ int32_t RenderStream::registerMaterial_(const lightusd::UsdPrim &mat) {
     addTextureKey_("data", rec.metallic_texture, &texture_keys_);
     addTextureKey_("data", rec.occlusion_texture, &texture_keys_);
     addTextureKey_("color", rec.emissive_texture, &texture_keys_);
+    addTextureKey_("color", rec.specular_color_meta.path, &texture_keys_);
     if (rec.opacity_texture != rec.base_color_texture) {
       addTextureKey_("data", rec.opacity_texture, &texture_keys_);
     }

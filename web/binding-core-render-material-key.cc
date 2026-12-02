@@ -130,6 +130,10 @@ void RenderStream::appendMaterialKey_(const MaterialRecord &m,
     samplerKey(m.base_color_meta); samplerKey(m.normal_meta);
     samplerKey(m.roughness_meta); samplerKey(m.metallic_meta);
     samplerKey(m.occlusion_meta); samplerKey(m.emissive_meta); samplerKey(m.opacity_meta);
+    if (!m.specular_color_meta.path.empty()) {
+      *ss << "|spectex=" << normTexKey_(m.specular_color_meta.path);
+      samplerKey(m.specular_color_meta);
+    }
     if (m.has_hair) {
       *ss << "|hair=" << fmtFloat_(m.hair_tint_r[0]) << ","
           << fmtFloat_(m.hair_tint_r[1]) << ","

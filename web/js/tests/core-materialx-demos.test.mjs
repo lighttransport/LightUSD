@@ -22,8 +22,11 @@ def Xform "World" {
   def Shader "Surface" {
    uniform token info:id="ND_open_pbr_surface_surfaceshader"
    color3f inputs:base_color.connect=</World/Look/Texture.outputs:rgb>
-   float inputs:base_weight=1
-   float inputs:specular_roughness=0.3
+   float inputs:base_weight=0.625
+   float inputs:thin_film_thickness=0.45
+   float inputs:specular_roughness=0.75
+   float inputs:base_diffuse_roughness=0.125
+   color3f inputs:specular_color.connect=</World/Look/Texture.outputs:rgb>
    token outputs:surface
   }
   def Shader "Texture" {
@@ -83,6 +86,21 @@ try {
   assert.equal(debug.map,true,JSON.stringify(debug));
   assert.equal(debug.metadata.upAxis,'Z');
   assert.ok(Math.abs(debug.rotation+Math.PI/2)<1e-6);
+  phase='custom-openpbr';
+  await page.goto(base+'/materialx.html');
+  await page.waitForFunction(()=>window._debugMaterialX?.sceneState?.materials?.length===1);
+  await page.evaluate(()=>{
+    const row=[...document.querySelectorAll('.controller')].find(el=>el.querySelector('.name')?.textContent==='Implementation');
+    const select=row.querySelector('select');
+    select.value='openpbr';
+    select.dispatchEvent(new Event('change',{bubbles:true}));
+  });
+  await page.waitForFunction(()=>window._debugMaterialX.sceneState.materials[0]?.isOpenPBRMaterial);
+  const custom=await page.evaluate(()=>{
+    const m=window._debugMaterialX.sceneState.materials[0];
+    return [m.baseWeight,m.roughness,m.baseDiffuseRoughness,m.thinFilmThickness,!!m.specularColorMap];
+  });
+  assert.deepEqual(custom,[.625,.75,.125,450,true]);
   phase='gpu-load';
   await page.goto(base+'/materialx-webgpu.html');
   await page.waitForFunction(()=>/Loaded:|not supported|Initialization failed|Failed to parse/.test(document.querySelector('#status')?.textContent||''),{timeout:60000});
@@ -109,7 +127,8 @@ try {
     assert.equal(await page.evaluate(async()=>{
       const {sceneState,threeState}=window._debugMaterialXWebGPU;
       await window._debugMaterialXWebGPU.renderFrame();
-      return !!sceneState.materials[0]?.map;
+      const material = sceneState.materials[0];
+      return !!material.map && !!material.specularColorMap && material.roughness === 0.75;
     }),true);
     const changed=await page.evaluate(async()=>{
       const debug=window._debugMaterialXWebGPU;

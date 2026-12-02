@@ -2491,7 +2491,9 @@ def Xform "World"
             float inputs:coat_anisotropy = 0.15
             float inputs:coat_roughness_anisotropy = 0.16
             float inputs:thin_film_weight = 0.17
-            float inputs:thin_film_thickness = 450
+            float inputs:thin_film_thickness = 0.45
+            float inputs:fuzz_weight = 0
+            float inputs:sheen_roughness = 0.625
             float inputs:thin_film_ior = 1.7
             float inputs:geometry_opacity.connect = </World/OpenPBRMat/NG.outputs:opacity>
             normal3f inputs:geometry_normal.connect = </World/OpenPBRMat/NG.outputs:normal>
@@ -2679,7 +2681,11 @@ def Xform "World"
   assert(std::abs(openpbr.openpbr->coat_roughness_anisotropy.value.x - 0.16f) <
          0.001f);
   assert(std::abs(openpbr.openpbr->thin_film_weight.value.x - 0.17f) < 0.001f);
-  assert(std::abs(openpbr.openpbr->thin_film_thickness.value.x - 450.0f) <
+  RealtimePbrMaterial packed;
+  assert(BuildRealtimePbrMaterial(openpbr, &packed));
+  assert(packed.sheenWeight == 0 && packed.sheenRoughness == 0.625f);
+  assert(std::abs(packed.thinFilmThicknessNm - 450.0f) < 0.001f);
+  assert(std::abs(openpbr.openpbr->thin_film_thickness.value.x - 0.45f) <
          0.001f);
   assert(std::abs(openpbr.openpbr->thin_film_ior.value.x - 1.7f) < 0.001f);
   assert(std::abs(openpbr.openpbr->normal_map_scale - 0.35f) < 0.001f);
@@ -6912,6 +6918,9 @@ def Xform "World"
         {
             uniform token info:id = "ND_standard_surface_surfaceshader"
             color3f inputs:base_color = (0.8, 0.2, 0.1)
+            float inputs:diffuse_roughness = 0.625
+            float inputs:thin_film_thickness = 450
+            float inputs:thin_film_IOR = 1.375
             float inputs:specular = 0.7
             color3f inputs:specular_color = (0.2, 0.3, 0.4)
             float inputs:specular_roughness = 0.35
@@ -6948,6 +6957,12 @@ def Xform "World"
       result.scene.materials[static_cast<size_t>(mat_it->second)];
   assert(mat.shader_type == RenderMaterial::ShaderType::OpenPBR);
   assert(mat.openpbr);
+  RealtimePbrMaterial packed;
+  assert(BuildRealtimePbrMaterial(mat, &packed));
+  assert(packed.diffuseRoughness == 0.625f);
+  assert(packed.thinFilmWeight == 1.0f);
+  assert(std::fabs(packed.specularLobes[0].frame.thinfilmThickness - 450.0f) < 0.001f);
+  assert(packed.conductorLobes[0].thinfilmIor == 1.375f);
   assert(std::fabs(mat.openpbr->base_color.value.x - 0.8f) < 0.001f);
   assert(std::fabs(mat.openpbr->base_color.value.y - 0.2f) < 0.001f);
   assert(std::fabs(mat.openpbr->base_color.value.z - 0.1f) < 0.001f);
@@ -10385,7 +10400,50 @@ def Mesh "M" {
   assert(direct_mesh.normals[0] == 1.0f && direct_mesh.normals[2] == 0.0f);
 }
 
+void TestOpenPBRDefaultParameters() {
+  const char* usda = R"(#usda 1.0
+def Xform "World" {
+  def Mesh "Mesh" {
+    point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0,1,2]
+    rel material:binding = </World/Mat>
+  }
+  def Material "Mat" {
+    token outputs:surface.connect = </World/Mat/Surface.outputs:out>
+    def Shader "Surface" {
+      uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+      float inputs:fuzz_weight = 0
+      float inputs:sheen_roughness = 0.625
+      token outputs:out
+    }
+  }
+}
+)";
+  LoadResult loaded = LoadUSDAFromString(usda, std::strlen(usda));
+  assert(loaded.success);
+  RenderSceneConverter converter;
+  ConvertResult result = converter.Convert(loaded.stage);
+  assert(result.success);
+  const auto it = result.scene.material_by_path.find("/World/Mat");
+  assert(it != result.scene.material_by_path.end());
+  const RenderMaterial& material = result.scene.materials[it->second];
+  assert(material.openpbr);
+  const OpenPBRSurfaceShader& shader = *material.openpbr;
+  assert(std::fabs(shader.coat_ior.value.x - 1.6f) < 1e-5f);
+  assert(std::fabs(shader.thin_film_thickness.value.x - 0.5f) < 1e-5f);
+  assert(std::fabs(shader.thin_film_ior.value.x - 1.4f) < 1e-5f);
+  assert(std::fabs(shader.subsurface_radius.value.y - 0.5f) < 1e-5f);
+  assert(std::fabs(shader.subsurface_radius.value.z - 0.25f) < 1e-5f);
+  RealtimePbrMaterial packed;
+  assert(BuildRealtimePbrMaterial(material, &packed));
+  assert(packed.sheenWeight == 0.0f);
+  assert(packed.sheenRoughness == 0.625f);
+  assert(packed.thinFilmThicknessNm == 500.0f);
+}
+
 int main() {
+  TestOpenPBRDefaultParameters();
   {
     RenderMaterial mat;
     mat.shader_type = RenderMaterial::ShaderType::OpenPBR;

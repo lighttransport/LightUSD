@@ -102,7 +102,7 @@ export function syntheticScene(preset = 'copper') {
   }
   if(preset==='thin-film') {
     materials[1]=surfaceDocument([.72,.18,.06],0,.18);
-    materials[1].nodes[0].inputs.thin_film_thickness={type:'float',value:180};
+    materials[1].nodes[0].inputs.thin_film_thickness={type:'float',unit:'nanometer',value:180};
     materials[1].nodes[0].inputs.thin_film_IOR={type:'float',value:1.4};
   }
   if(preset==='subsurface') {
@@ -192,7 +192,7 @@ export function syntheticScene(preset = 'copper') {
       {name:'surface',category:'open_pbr_surface',type:'surfaceshader',inputs:{
         base_weight:{type:'float',value:1}, base_color:{type:'color3',value:[.3,.12,.04]},
         base_metalness:{type:'float',value:0}, base_diffuse_roughness:{type:'float',value:.3},
-        thin_film_weight:{type:'float',value:.8}, thin_film_thickness:{type:'float',value:220},
+        thin_film_weight:{type:'float',value:.8}, thin_film_thickness:{type:'float',unit:'nanometer',value:220},
         thin_film_ior:{type:'float',value:1.4}, geometry_opacity:{type:'float',value:1}
       }}
     ]};

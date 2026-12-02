@@ -134,6 +134,7 @@ uniform vec3 emission_color;
 uniform float geometry_opacity;
 
 // Texture maps not provided by Three.js chunks
+uniform sampler2D specularColorMap;
 uniform sampler2D roughnessMap;
 uniform sampler2D metalnessMap;
 uniform sampler2D emissiveMap;
@@ -256,6 +257,11 @@ void main() {
         metalness *= texture2D(metalnessMap, vUv).b;
     #endif
 
+    vec3 specularTint = specular_color;
+    #ifdef USE_SPECULAR_COLORMAP
+        specularTint = texture2D(specularColorMap, vSpecularColorMapUv).rgb;
+    #endif
+
     // Sample roughness
     float roughness = specular_roughness;
     #ifdef USE_ROUGHNESSMAP
@@ -318,7 +324,7 @@ void main() {
                 float G = geometrySmithGGX(NdotV, NdotL, roughness);
                 vec3 F = fresnelSchlick(VdotH, F0);
 
-                vec3 specular = specular_weight * specular_color * (D * G * F) / max(4.0 * NdotV * NdotL, 0.001);
+                vec3 specular = specular_weight * specularTint * (D * G * F) / max(4.0 * NdotV * NdotL, 0.001);
 
                 // Diffuse BRDF
                 vec3 diffuse;
@@ -370,7 +376,7 @@ void main() {
                 float G = geometrySmithGGX(NdotV, NdotL, roughness);
                 vec3 F = fresnelSchlick(VdotH, F0);
 
-                vec3 specular = specular_weight * specular_color * (D * G * F) / max(4.0 * NdotV * NdotL, 0.001);
+                vec3 specular = specular_weight * specularTint * (D * G * F) / max(4.0 * NdotV * NdotL, 0.001);
 
                 // Diffuse BRDF
                 vec3 diffuse;
@@ -417,7 +423,7 @@ void main() {
         vec3 F_ibl = fresnelSchlickRoughness(NdotV, F0, roughness);
 
         // Specular IBL
-        vec3 specularIBL = prefilteredColor * F_ibl * specular_weight;
+        vec3 specularIBL = prefilteredColor * F_ibl * specularTint * specular_weight;
 
         // Diffuse IBL
         vec3 diffuseIBL = irradiance * albedo * base_weight * (1.0 - metalness) * (1.0 - F_ibl);
@@ -564,6 +570,8 @@ export class OpenPBRMaterial extends THREE.ShaderMaterial {
                 map: { value: null },
                 normalMap: { value: null },
                 normalScale: { value: new THREE.Vector2(1, 1) },
+                specularColorMap: { value: null },
+                specularColorMapTransform: { value: new THREE.Matrix3() },
                 roughnessMap: { value: null },
                 metalnessMap: { value: null },
                 emissiveMap: { value: null },
@@ -680,6 +688,16 @@ export class OpenPBRMaterial extends THREE.ShaderMaterial {
             this.defines.USE_UV = '';
         } else {
             delete this.defines.USE_NORMALMAP;
+        }
+        this.needsUpdate = true;
+    }
+
+    get specularColorMap() { return this.uniforms.specularColorMap.value; }
+    set specularColorMap(v) {
+        this.uniforms.specularColorMap.value = v;
+        if (v) {
+            if (v.matrixAutoUpdate) v.updateMatrix();
+            this.uniforms.specularColorMapTransform.value = v.matrix;
         }
         this.needsUpdate = true;
     }

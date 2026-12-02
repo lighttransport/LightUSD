@@ -74,6 +74,7 @@ int RenderStream::materialField(int material_id, uint8_t field) const {
       case 5: {
         float clearcoat = 0.0f;
         if (material.preview_surface) clearcoat = material.preview_surface->clearcoat.as_float();
+        else if (material.openpbr) clearcoat = material.openpbr->coat_weight.as_float();
         if (!std::isfinite(clearcoat)) return 0;
         const double scaled = static_cast<double>(clearcoat) * 1000000.0;
         return scaled <= static_cast<double>((std::numeric_limits<int>::min)())
@@ -86,6 +87,8 @@ int RenderStream::materialField(int material_id, uint8_t field) const {
         float clearcoat_roughness = 0.0f;
         if (material.preview_surface)
           clearcoat_roughness = material.preview_surface->clearcoat_roughness.as_float();
+        else if (material.openpbr)
+          clearcoat_roughness = material.openpbr->coat_roughness.as_float();
         if (!std::isfinite(clearcoat_roughness)) return 0;
         const double scaled = static_cast<double>(clearcoat_roughness) * 1000000.0;
         return scaled <= static_cast<double>((std::numeric_limits<int>::min)())

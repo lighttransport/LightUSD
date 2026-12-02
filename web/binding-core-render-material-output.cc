@@ -81,12 +81,17 @@ static matser::RenderMaterial ToSerialMaterial(
     COPY_OPENPBR_PARAM(transmission_dispersion); COPY_OPENPBR_PARAM(subsurface_weight);
     COPY_OPENPBR_VEC3(subsurface_color); COPY_OPENPBR_PARAM(subsurface_scale);
     COPY_OPENPBR_PARAM(subsurface_anisotropy);
-    if (!src.openpbr->fuzz_authored) {
+    if (src.openpbr->fuzz_authored) {
+      // The compatibility format represents this lobe in the fuzz group.
+      // Tydra's effective sheen slots include any per-input legacy fallbacks.
+      CopyMaterialParam(shader.fuzz_weight, src.openpbr->sheen_weight);
+      CopyMaterialParam(shader.fuzz_color, src.openpbr->sheen_color);
+      CopyMaterialParam(shader.fuzz_roughness, src.openpbr->sheen_roughness);
+    } else {
       COPY_OPENPBR_PARAM(sheen_weight);
       COPY_OPENPBR_VEC3(sheen_color); COPY_OPENPBR_PARAM(sheen_roughness);
     }
-    COPY_OPENPBR_PARAM(fuzz_weight); COPY_OPENPBR_VEC3(fuzz_color);
-    COPY_OPENPBR_PARAM(fuzz_roughness); COPY_OPENPBR_PARAM(thin_film_weight);
+    COPY_OPENPBR_PARAM(thin_film_weight);
     COPY_OPENPBR_PARAM(thin_film_thickness); COPY_OPENPBR_PARAM(thin_film_ior);
     COPY_OPENPBR_PARAM(coat_weight); COPY_OPENPBR_VEC3(coat_color);
     COPY_OPENPBR_PARAM(coat_roughness); COPY_OPENPBR_PARAM(coat_rotation);
@@ -319,6 +324,7 @@ const RenderStream::TextureMeta* RenderStream::outputTextureMeta_(
     case 4: return &rec.occlusion_meta;
     case 5: return &rec.emissive_meta;
     case 6: return &rec.opacity_meta;
+    case 7: return &rec.specular_color_meta;
     default: return nullptr;
   }
 }
@@ -695,6 +701,7 @@ int RenderStream::outputTextureStringCopy(int material_id, uint8_t slot,
     case 4: texture = &rec.occlusion_texture; break;
     case 5: texture = &rec.emissive_texture; break;
     case 6: texture = &rec.opacity_texture; break;
+    case 7: texture = &rec.specular_color_meta.path; break;
   }
   const std::string& value = kind == 0 ? *texture
                              : kind == 1 ? meta->path
