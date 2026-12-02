@@ -85,6 +85,27 @@ if(LIGHTUSD_BUILD_TESTS)
       SKIP_RETURN_CODE 77 LABELS "tools;physics;corpus" TIMEOUT 900)
   endif()
 
+  # Mass properties from collider shapes vs MuJoCo's own geom-derived inertia on the converted scenes.
+  add_test(NAME tool-mass-properties-self-test
+    COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/mass-properties-mujoco.py --self-test)
+  set_tests_properties(tool-mass-properties-self-test PROPERTIES LABELS "tools;physics")
+  if(TARGET urdf-to-usd AND TARGET usd-to-mjcf AND TARGET usd-mass-props)
+    if(LIGHTUSD_MENAGERIE_DIR)
+      set(_menagerie "${LIGHTUSD_MENAGERIE_DIR}")
+    else()
+      set(_menagerie "/nonexistent-menagerie")
+    endif()
+    set(_mass_args --jobs 4 --include "/(universal_robots_ur5e|franka_emika_panda|unitree_g1|trossen_wx250s|agility_cassie|flybody)/")
+    if(LIGHTUSD_MENAGERIE_MUJOCO_PATH)
+      list(APPEND _mass_args --mujoco-path ${LIGHTUSD_MENAGERIE_MUJOCO_PATH})
+    endif()
+    add_test(NAME tool-mass-properties
+      COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/mass-properties-mujoco.py ${_menagerie}
+              $<TARGET_FILE:urdf-to-usd> $<TARGET_FILE:usd-to-mjcf> $<TARGET_FILE:usd-mass-props> ${_mass_args})
+    set_tests_properties(tool-mass-properties PROPERTIES
+      SKIP_RETURN_CODE 77 LABELS "tools;physics;corpus" TIMEOUT 600)
+  endif()
+
   # Sim-readiness lint of the converted Menagerie scenes: no errors (importer defects), score floor.
   if(TARGET urdf-to-usd AND TARGET simready-lint)
     if(LIGHTUSD_MENAGERIE_DIR)

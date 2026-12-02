@@ -44,6 +44,9 @@ counts and the most severe issues first) for the session stage. The C++ entry po
 `UsdPhysicsJoint.physics:collisionEnabled` falls back to false, so jointed bodies do not collide unless a joint says so;
 that is why `simready.collision.adjacent` only fires for an explicit `true`.
 
+`simready.mass.missing` and `simready.inertia.missing` are fixed by [`usd-mass-props`](mass-properties.md), which
+computes the values from the collider shapes and writes them as an override layer.
+
 ## Score
 
 Per rule, `weight x count` capped: errors 20 each (at most 40 per rule), warnings 4 (at most 12), infos 0.5 (at most 2).

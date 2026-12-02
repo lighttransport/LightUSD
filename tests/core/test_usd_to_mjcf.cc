@@ -45,8 +45,9 @@ def Xform "World"
             point3f physics:centerOfMass = (0, 0, 0.1)
             matrix4d xformOp:transform = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 1, 1))
             uniform token[] xformOpOrder = ["xformOp:transform"]
-            def Capsule "geom" (prepend apiSchemas = ["PhysicsCollisionAPI"])
+            def Capsule "geom" (prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMassAPI"])
             {
+                float physics:density = 250
                 uniform token axis = "X"
                 double radius = 0.05
                 double height = 0.2
@@ -142,6 +143,7 @@ int main() {
   // capsule axis X becomes a rotation, half-height from the USD height
   Check(Has(x, "type=\"capsule\" size=\"0.05 0.1\""), "capsule size", x);
   Check(Has(x, "contype=\"1\" conaffinity=\"1\""), "contact bits");
+  Check(Has(x, "density=\"250\""), "geom density decides the inertia MuJoCo computes without an <inertial>", x);
   Check(Has(x, "<site name=\"tip\" type=\"sphere\" size=\"0.01\" pos=\"0.5 0 0\"/>"), "site", x);
   Check(Has(x, "<exclude body1=\"base\" body2=\"arm\"/>"), "filtered pair becomes an exclude", x);
   // a positive biasprm[2] is a dampratio, written back as <position dampratio>; inheritRange stays inheritrange

@@ -347,7 +347,7 @@ class Linter {
         if (GetNum(b.prim, "physics:density", &d) && d > 0) density = true;
         if (!density)
           Add("simready.mass.missing", LintSeverity::Warning, b.path,
-              "no physics:mass or physics:density; the engine falls back to its default density times the collider volume");
+              "no physics:mass or physics:density; the engine falls back to its default density times the collider volume (usd-mass-props computes it)");
       }
       CheckInertia(b);
       if (b.dynamic && authored && mass > 0) CheckDensity(b, mass);
@@ -364,7 +364,7 @@ class Linter {
       if (have_mass && b.dynamic)
         Add("simready.inertia.missing", LintSeverity::Warning, b.path,
             "mass is authored without diagonalInertia; the inertia is derived from collider shapes, which exporters and "
-            "other engines cannot reproduce");
+            "other engines cannot reproduce (usd-mass-props computes it)");
       return;
     }
     if (!(di[0] > 0 && di[1] > 0 && di[2] > 0) || !std::isfinite(di[0] + di[1] + di[2])) {

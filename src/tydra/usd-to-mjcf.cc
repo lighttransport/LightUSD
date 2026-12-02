@@ -686,6 +686,10 @@ class Exporter {
       EmitContactAttrs(g, &s);
     }
     if (group != 0) s += " group=\"" + std::to_string(group) + "\"";
+    // A geom's own mass or density (MJCF geom mass/density, authored by the importer as PhysicsMassAPI on the shape)
+    // decides the inertia MuJoCo computes for a body without an <inertial>.
+    if (GetNum(g, "physics:mass", &v) && v > 0) s += " mass=\"" + F(v) + "\"";
+    else if (GetNum(g, "physics:density", &v) && v >= 0) s += " density=\"" + F(v) + "\"";
     Line(depth, s + "/>");
     ++emitted_geoms_;
   }
