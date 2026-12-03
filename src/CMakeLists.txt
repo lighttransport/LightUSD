@@ -1438,6 +1438,7 @@ if(LIGHTUSD_WITH_MCP_SERVER)
         mcp/mcp-tools-composition.cc
         mcp/mcp-tools-diff.cc
         mcp/mcp-tools-physics.cc
+        mcp/mcp-tools-sim.cc
         mcp/mcp-tools-query.cc
         mcp/mcp-tools-stage.cc
         mcp/mcp-tools-usdz.cc)

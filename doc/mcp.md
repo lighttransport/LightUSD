@@ -130,6 +130,10 @@ which groups actually ran, so a core-only `ok` is not mistaken for full coverage
 | `physics_inspect` | Counts per physics group and the authored physics records (UsdPhysics, `mjc:`, `newton:`) | `groups`, `path_prefix`, `property_prefix`, `include_properties`, `limit`, `max_elements`, `time` |
 | `physics_validate` | Physics validation rules on the session stage, totals per rule plus the first issues; `simready` adds the sim-readiness lint and a 0-100 score | `groups`, `max_issues`, `uri`, `data`, `simready`, `affordances` |
 | `physics_export_mjcf` | Export the session stage as MuJoCo MJCF (XML, optionally files on disk) | `model_name`, `write_meshes`, `mesh_dir`, `output_dir`, `file_name`, `include_xml` |
+| `physics_randomize` | Seeded randomization of the session stage: parameter matrix plus one override layer per sample | `ranges`, `count`, `seed`, `log_uniform`, `include_layers` |
+| `sensor_cast` | Rangefinder distances, a LiDAR scan or a camera summary (visible objects, depth range) | `mode`, `sites` / `sensor` / `camera`, ... |
+| `episode_layer` | Rollout CSV to a time-sampled override layer | `csv`, `fps`, `angles_in_degrees` |
+| `collision_decompose` | Convex decomposition of mesh colliders: statistics and an override layer | `concavity`, `max_parts`, `include_hull`, `include_layer` |
 
 An agent can author, repair and verify a robot in a loop: `robot_convert` (or `stage_load` of an existing USD),
 `physics_inspect` to read what is authored, `physics_validate` for problems, `attr_set` to fix them, and

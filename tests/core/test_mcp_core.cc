@@ -55,7 +55,8 @@ void TestSessionsAndToolList() {
   }
   assert(names.size() >= 55);
   for (const char* n : {"stage_new", "attr_set", "diff_open", "usd_validate", "usdz_pack", "physics_inspect",
-                        "physics_validate", "robot_convert", "physics_export_mjcf"}) {
+                        "physics_validate", "robot_convert", "physics_export_mjcf",
+                        "physics_randomize", "sensor_cast", "episode_layer", "collision_decompose"}) {
     assert(names.count(n));
   }
   for (const char* n : {"run_script", "texture_resize", "texture_repack"}) {
@@ -399,6 +400,38 @@ void TestPhysicsTools() {
   assert(IsError(Call(s, "physics_export_mjcf", {{"output_dir", 5}})));
   r = Call(s, "physics_export_mjcf", {{"include_xml", false}});
   assert(!r.contains("xml") && r["xml_bytes"].get<int>() > 100);
+
+  // simulation data tools on the same session robot
+  r = Call(s, "physics_randomize", {{"ranges", {{"mass", {0.5, 2.0}}}}, {"count", 3}, {"seed", 4}});
+  assert(!IsError(r));
+  assert(r["values"].size() == 3 && !r["parameters"].empty() && r["layers"].size() == 3);
+  const json again = Call(s, "physics_randomize", {{"ranges", {{"mass", {0.5, 2.0}}}}, {"count", 3}, {"seed", 4}});
+  assert(again["values"] == r["values"]);
+  assert(IsError(Call(s, "physics_randomize")));
+  assert(IsError(Call(s, "physics_randomize", {{"ranges", {{"nope", {1, 2}}}}})));
+  assert(IsError(Call(s, "physics_randomize", {{"ranges", {{"mass", {2.0, 1.0}}}}})));
+  assert(IsError(Call(s, "physics_randomize", {{"ranges", {{"mass", {1.0, 2.0}}}}, {"count", 100000}})));
+
+  r = Call(s, "sensor_cast", {{"mode", "lidar"}, {"sensor", "/World/Links/base"}, {"azimuth_count", 8}, {"range_min", 0.0}});
+  assert(!IsError(r));
+  assert(r["rays"].get<int>() == 8 && r.contains("points"));
+  assert(IsError(Call(s, "sensor_cast", {{"mode", "sonar"}})));
+  assert(IsError(Call(s, "sensor_cast", {{"mode", "rangefinder"}, {"sites", json::array({"/World/none"})}})));
+  assert(IsError(Call(s, "sensor_cast", {{"mode", "camera"}, {"camera", "/World/Links/base"}})));
+  assert(IsError(Call(s, "sensor_cast", {{"mode", "lidar"}, {"sensor", "/World/Links/base"}, {"azimuth_count", 100000},
+                                         {"elevations", json::array({0, 1, 2})}})));
+
+  r = Call(s, "episode_layer", {{"csv", "time,shoulder\n0,0\n1,0.5\n"}, {"fps", 10}});
+  assert(!IsError(r));
+  assert(r["frames"].get<int>() == 2 && r["end_time_code"].get<double>() == 10.0);
+  assert(r["layer"].get<std::string>().find("state:angular:physics:position.timeSamples") != std::string::npos);
+  assert(IsError(Call(s, "episode_layer", {{"csv", "time,nope\n0,1\n"}})));
+  assert(IsError(Call(s, "episode_layer")));
+
+  r = Call(s, "collision_decompose");
+  assert(!IsError(r));
+  assert(r.contains("meshes") && r.contains("layer"));
+  assert(IsError(Call(s, "collision_decompose", {{"concavity", 0}})));
 
   // File round trip: robot_convert from a URDF file with a mesh, export to a directory.
   const std::string dir = "mcp_physics_test_out";

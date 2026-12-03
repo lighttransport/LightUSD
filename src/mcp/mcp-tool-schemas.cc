@@ -472,6 +472,73 @@ void AppendToolSchemas(nlohmann::json &result) {
              schema);
   }
 
+  {
+    nlohmann::json schema;
+    schema["type"] = "object";
+    schema["properties"]["ranges"] = {{"type", "object"},
+                                      {"description", "Parameter -> [lo, hi] multiplier: mass, friction, restitution, damping, "
+                                                      "stiffness, force, gravity, light, color"}};
+    schema["properties"]["count"] = int_prop("Samples to draw (default 1, at most 256)");
+    schema["properties"]["seed"] = int_prop("Seed (default 0); the same seed gives the same draws");
+    schema["properties"]["log_uniform"] = bool_prop("Draw in log space");
+    schema["properties"]["include_layers"] = bool_prop("Return the override layers (default true)");
+    schema["required"] = nlohmann::json::array({"ranges"});
+    add_tool("physics_randomize",
+             "Seeded domain randomization of the session stage: returns the parameter matrix and one USD override layer "
+             "per sample. The session is not modified.",
+             schema);
+  }
+
+  {
+    nlohmann::json schema;
+    schema["type"] = "object";
+    schema["properties"]["mode"] = str_prop("\"rangefinder\", \"lidar\" or \"camera\"");
+    schema["properties"]["time"] = {{"type", "number"}, {"description", "Time code (default 0)"}};
+    schema["properties"]["sites"] = {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "rangefinder: site prim paths"}};
+    schema["properties"]["cutoff"] = {{"type", "number"}, {"description", "rangefinder: clip distances"}};
+    schema["properties"]["sensor"] = str_prop("lidar: sensor prim path (x forward, z up)");
+    schema["properties"]["elevations"] = {{"type", "array"}, {"items", {{"type", "number"}}}, {"description", "lidar: ring elevations in degrees"}};
+    schema["properties"]["azimuth_count"] = int_prop("lidar: azimuth steps over 360 degrees (default 360)");
+    schema["properties"]["range_min"] = {{"type", "number"}, {"description", "lidar: minimum range"}};
+    schema["properties"]["range_max"] = {{"type", "number"}, {"description", "lidar: maximum range"}};
+    schema["properties"]["noise"] = {{"type", "number"}, {"description", "lidar: gaussian range noise sigma"}};
+    schema["properties"]["dropout"] = {{"type", "number"}, {"description", "lidar: probability of a missing return"}};
+    schema["properties"]["seed"] = int_prop("lidar: noise seed");
+    schema["properties"]["max_points"] = int_prop("lidar: points listed (default 1000, at most 20000)");
+    schema["properties"]["camera"] = str_prop("camera: Camera prim path");
+    schema["properties"]["width"] = int_prop("camera: image width (default 160, at most 512)");
+    schema["properties"]["height"] = int_prop("camera: image height (default 120, at most 512)");
+    schema["required"] = nlohmann::json::array({"mode"});
+    add_tool("sensor_cast",
+             "Ground-truth sensing on the session stage: rangefinder distances, a LiDAR scan, or a camera summary "
+             "(visible objects with pixel counts and depth range).",
+             schema);
+  }
+
+  {
+    nlohmann::json schema;
+    schema["type"] = "object";
+    schema["properties"]["csv"] = str_prop("Rollout table: a time column (seconds) plus joint / target: / body pose columns");
+    schema["properties"]["fps"] = {{"type", "number"}, {"description", "Time codes per second (default 30)"}};
+    schema["properties"]["angles_in_degrees"] = bool_prop("Revolute values are already degrees (default radians)");
+    schema["required"] = nlohmann::json::array({"csv"});
+    add_tool("episode_layer",
+             "Turn a rollout table into a USD override layer with time samples over the session stage.",
+             schema);
+  }
+
+  {
+    nlohmann::json schema;
+    schema["type"] = "object";
+    schema["properties"]["concavity"] = {{"type", "number"}, {"description", "Stop splitting below this (default 0.02)"}};
+    schema["properties"]["max_parts"] = int_prop("Parts per mesh (default 16, at most 64)");
+    schema["properties"]["include_hull"] = bool_prop("Also process meshes marked convexHull");
+    schema["properties"]["include_layer"] = bool_prop("Return the override layer (default true)");
+    add_tool("collision_decompose",
+             "Convex decomposition of the session stage's mesh colliders; returns per-mesh statistics and an override layer.",
+             schema);
+  }
+
   // =========================================================================
   // Scripting
   // =========================================================================
