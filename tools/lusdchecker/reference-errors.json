@@ -94,6 +94,12 @@
       ],
       "site": "prim"
     },
+    "usdPhysicsValidators:ColliderChecker.ColliderPlaneDynamic": {
+      "rules": [
+        "physics.collider.planeDynamic"
+      ],
+      "site": "prim"
+    },
     "usdPhysicsValidators:ColliderChecker.ColliderSpherePointsDataMissing": {
       "rules": [
         "physics.collider.points"

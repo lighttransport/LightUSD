@@ -156,6 +156,23 @@ int main() {
     Check(Run(Body("b", "", visual)).bodies.empty(), "visual shape ignored");
     Check(Run(Body("b", "", visual), {1000.0, false, true}).bodies.size() == 1, "all_shapes counts it");
   }
+  {  // a disabled collider carries no mass, whatever it authors
+    const std::string cube = "    double size = 0.2\n";
+    auto r = Run(Body("b", "", Shape("Cube", "on", cube) +
+                                  Shape("Cube", "off", cube + "    bool physics:collisionEnabled = false\n    float physics:mass = 500\n")));
+    Check(r.bodies.size() == 1 && Near(r.bodies[0].mass, 8.0) && r.bodies[0].shapes == 1, "disabled collider ignored");
+    auto all = Run(Body("b", "", Shape("Cube", "off", cube + "    bool physics:collisionEnabled = false\n    float physics:mass = 500\n")),
+                   {1000.0, false, true});
+    Check(all.bodies.size() == 1 && Near(all.bodies[0].mass, 8.0), "all_shapes counts the shape but not its ignored mass");
+  }
+  {  // a disabled nested body owns nothing: its collider counts for the enabled body above
+    const std::string cube = Shape("Cube", "c", "    double size = 0.2\n");
+    const std::string off = "    bool physics:rigidBodyEnabled = false\n    float physics:density = 1\n";
+    auto r = Run(Body("outer", "", cube + Body("inner", off, Shape("Cube", "d", "    double size = 0.2\n"))));
+    Check(r.bodies.size() == 1 && r.bodies[0].path == "/W/outer" && Near(r.bodies[0].mass, 16.0) && r.bodies[0].shapes == 2,
+          "disabled nested body skipped", r.bodies.empty() ? "no bodies" : Num(r.bodies[0].mass));
+    Check(Run(Body("b", off, cube)).bodies.empty(), "a disabled body gets no mass properties");
+  }
   {  // the override layer parses and names the nested prims
     std::string usda;
     Run("def Xform \"robot\"\n{\n" + Body("link", "", Shape("Cube", "c", "    double size = 0.2\n")) + "}\n", {}, &usda);

@@ -23,7 +23,9 @@ entry point is `tydra::ComputeMassProperties` (`src/tydra/mass-properties.hh`).
   else `physics:density` on the body, else `--density` (default 1000). A shape density of 0 means the shape carries no
   mass; the MJCF importer authors it that way for MJCF geoms with `density="0"`, which is how Menagerie marks visual
   geoms.
-- Only `PhysicsCollisionAPI` shapes count, as in PhysX. `--all-shapes` counts every shape under the body, which is what
+- Only enabled `PhysicsCollisionAPI` shapes count: `physics:collisionEnabled = false` removes a shape, and a body with
+  `physics:rigidBodyEnabled = false` gets no mass properties, its colliders going to the nearest enabled body above
+  (UsdPhysics 26.11). `--all-shapes` counts every shape under the body, which is what
   MuJoCo does when it computes inertia from geoms.
 
 Values already authored on a body are kept. A body with mass and inertia is skipped; one with only a mass keeps that mass

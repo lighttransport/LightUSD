@@ -43,6 +43,8 @@ const ValidationRuleInfo* GetValidationRuleTable(size_t* count) {
       {"checker.usage", "checker", "Validation requirement: checker.usage"},
       {"parser.error", "parser", "Validation requirement: parser.error"},
       {"physics.collider.nonUniformScale", "physics", "Validation requirement: physics.collider.nonUniformScale"},
+      {"physics.collider.planeDynamic", "physics",
+       "a Plane collider cannot be attached to a simulated (non-kinematic) rigid body"},
       {"physics.density", "physics", "Validation requirement: physics.density"},
       {"physics.joint.bodyCount", "physics", "Validation requirement: physics.joint.bodyCount"},
       {"physics.joint.bodyTarget", "physics", "Joint body targets must resolve to Xformable prims"},

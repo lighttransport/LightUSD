@@ -234,11 +234,14 @@ class Generator {
   void Run() {
     std::vector<UsdPrim> bodies, shapes;
     stage_.Traverse([&](const UsdPrim& p) {
-      if (p.HasAPI("PhysicsRigidBodyAPI")) {
+      // A disabled body takes no part: it gets no mass properties, and the colliders below it belong to the nearest
+      // enabled body above (UsdPhysics 26.11).
+      if (p.HasAPI("PhysicsRigidBodyAPI") && Enabled(p, "physics:rigidBodyEnabled")) {
         index_[p.GetPath().str()] = bodies.size();
         bodies.push_back(p);
       }
-      if (IsShape(p.GetTypeName()) && (opt_.all_shapes || p.HasAPI("PhysicsCollisionAPI"))) shapes.push_back(p);
+      const bool collides = p.HasAPI("PhysicsCollisionAPI") && Enabled(p, "physics:collisionEnabled");
+      if (IsShape(p.GetTypeName()) && (opt_.all_shapes || collides)) shapes.push_back(p);
       return true;
     });
     std::vector<std::vector<UsdPrim>> owned(bodies.size());
@@ -254,6 +257,12 @@ class Generator {
   }
 
  private:
+  static bool Enabled(const UsdPrim& p, const char* name) {
+    bool enabled = true;
+    GetBool(p, name, &enabled);
+    return enabled;
+  }
+
   Mat World(const UsdPrim& p) const {
     Mat m = Identity();
     ComputeWorldTransform(stage_, p, m.m);
@@ -330,8 +339,10 @@ class Generator {
         continue;
       }
       double density = body_has_density ? body_density : opt_.default_density, v = 0;
-      if (GetNum(s, "physics:mass", &v) && v > 0) density = v / m.V;
-      else if (GetNum(s, "physics:density", &v)) density = v;  // 0: the shape carries no mass
+      // A disabled collider's own MassAPI is ignored; only all_shapes gets such a shape here.
+      const bool mass_ignored = s.HasAPI("PhysicsCollisionAPI") && !Enabled(s, "physics:collisionEnabled");
+      if (!mass_ignored && GetNum(s, "physics:mass", &v) && v > 0) density = v / m.V;
+      else if (!mass_ignored && GetNum(s, "physics:density", &v)) density = v;  // 0: the shape carries no mass
       if (!(density > 0)) continue;
       if (open) {
         r.approximate = true;

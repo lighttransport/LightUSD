@@ -81,6 +81,18 @@ void ValidateRegisteredPhysics(const Layer& layer, const ValidationOptions& opti
                              std::abs(gram[0][0] - gram[2][2]) <= 2e-5 * scale;
         if (body && oriented)
           error("physics.rigidBody.scaleOrientation", "Rigid bodies do not support oriented nonuniform scale");
+        // UsdGeomPlane colliders are static or kinematic only: flag one whose nearest enabled body (itself or an
+        // ancestor) is simulated. Like OpenUSD, regardless of the plane's own collisionEnabled.
+        if (collider && registry.InheritsFrom(p.type_name(), "Plane")) {
+          for (std::string path = p.path().str(); path != "/"; path = Parent(path)) {
+            const auto* owner = layer.prim_at_path(path);
+            if (!owner || !Api(*owner, "PhysicsRigidBodyAPI") || !Boolean(*owner, "physics:rigidBodyEnabled", true))
+              continue;
+            if (!Boolean(*owner, "physics:kinematicEnabled", false))
+              error("physics.collider.planeDynamic", "A Plane collider cannot be attached to a simulated rigid body <" + path + ">");
+            break;
+          }
+        }
         if (collider && !uniform) for (const char* type : {"Sphere", "Capsule", "Capsule_1", "Cylinder", "Cylinder_1", "Cone", "Points"})
           if (registry.InheritsFrom(p.type_name(), type)) {
             error("physics.collider.nonUniformScale", "Collider requires uniform world scale"); break;

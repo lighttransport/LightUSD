@@ -10,7 +10,10 @@
 ///
 /// Density per shape: authored `physics:mass` on the shape (density = mass / volume), else authored
 /// `physics:density` on the shape (0 means the shape contributes nothing, as the MJCF importer authors it), else
-/// `physics:density` on the body, else the default. Values already authored on the body are kept unless `overwrite`;
+/// `physics:density` on the body, else the default.
+///
+/// Following UsdPhysics 26.11, a collider with `physics:collisionEnabled = false` carries no mass, and a body with
+/// `physics:rigidBodyEnabled = false` gets no mass properties: its colliders belong to the nearest enabled body above. Values already authored on the body are kept unless `overwrite`;
 /// an authored mass without inertia keeps the mass and distributes it over the shapes.
 #pragma once
 
@@ -25,7 +28,8 @@ namespace tydra {
 struct MassPropertiesOptions {
   double default_density = 1000.0;  // kg/m^3
   bool overwrite = false;           // recompute bodies that already have mass and inertia
-  /// Count every shape under the body, not only PhysicsCollisionAPI colliders (MuJoCo computes inertia from all geoms).
+  /// Count every shape under the body, not only enabled PhysicsCollisionAPI colliders (MuJoCo computes inertia from
+  /// all geoms). A disabled collider's own mass and density are still ignored.
   bool all_shapes = false;
 };
 
