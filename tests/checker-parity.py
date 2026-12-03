@@ -22,6 +22,13 @@ ANSI = re.compile(r'\x1b\[[0-9;]*m')
 NEWER_SYNTAX = re.compile(r'=\s*edit\s*\[')
 
 
+def vendor_only(name):
+    """Validators a vendor added to its own USD distribution (Apple's usdchecker on macOS
+    registers e.g. usdShadeValidators:AaplConstantOcclusionValidator). They are not part of
+    OpenUSD, so neither their registration nor their findings are compared."""
+    return name.split(':', 1)[-1].startswith('Aapl')
+
+
 def run(command, timeout, retries=0):
     # The reference build aborts (SIGABRT) now and then on valid input; `retries`
     # repeats only that case. A deterministic crash still fails.
@@ -92,6 +99,8 @@ def main():
     if reference.returncode: raise RuntimeError('reference rule inventory failed: ' + inventory_text)
     inventory = set(re.findall(r'^\[([^\]]+)\]:', inventory_text, re.M))
     mapped_validators = {key.rsplit('.', 1)[0] for key in mapping}
+    vendor = sorted(v for v in inventory if vendor_only(v))
+    inventory -= set(vendor)
     unknown = inventory - mapped_validators
     if unknown: raise RuntimeError('unmapped reference validators: ' + ', '.join(sorted(unknown)))
     directories = a.fixtures or [Path(os.environ.get('FIXTURE_DIR', ROOT/'tests/usda')), ROOT/'tools/lusdchecker/testdata', ROOT/'tests/feat/lusdchecker']
@@ -130,7 +139,11 @@ def main():
             if out.returncode == 2:
                 failures.append([str(fixture), 'checker could not validate reference-readable input', report.get('issues')])
                 checked += 1; continue
-            for severity, error, message in findings:
+            vendor_errors = [severity for severity, error, _ in findings if vendor_only(error)]
+            standard = [f for f in findings if not vendor_only(f[1])]
+            # A nonzero reference status caused by vendor findings alone says nothing here.
+            vendor_failure = 'Error' in vendor_errors and not any(f[0] == 'Error' for f in standard)
+            for severity, error, message in standard:
                 if environment_only(error, message, has_materialx):
                     env_skipped.append([str(fixture), error]); continue
                 observed.add(error)
@@ -142,9 +155,9 @@ def main():
                 if not any(i['severity'] == expected_severity and matches_site(message, i, row['site']) for i in candidates):
                     failures.append([str(fixture), 'missing matching finding/site/severity', error, message])
             if fixture.parent == Path(generated.name) and fixture.stem in ('clean', 'physics-valid'):
-                if ref.returncode != 0 or out.returncode != 0:
+                if (ref.returncode != 0 and not vendor_failure) or out.returncode != 0:
                     failures.append([str(fixture), 'positive reference fixture failed', ref.returncode, out.returncode])
-            if ref.returncode == 1 and out.returncode != 1:
+            if ref.returncode == 1 and out.returncode != 1 and not vendor_failure:
                 failures.append([str(fixture), 'reference failure did not fail checker', out.returncode])
             checked += 1
         except (RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
@@ -153,7 +166,8 @@ def main():
                'registeredValidators': sorted(inventory), 'observedErrors': sorted(observed),
                'unexercisedErrors': sorted(set(mapping)-observed), 'failures': failures,
                'skippedNewerSyntax': newer_syntax, 'referenceHasMaterialX': has_materialx,
-               'skippedReferenceEnvironment': env_skipped}
+               'skippedReferenceEnvironment': env_skipped,
+               'skippedVendorValidators': vendor}
     if a.report: a.report.write_text(json.dumps(summary, indent=2)+'\n')
     print(f'Checker parity: {checked} fixtures, {len(inventory)} validators, {len(observed)} observed error IDs, {len(failures)} failures')
     if newer_syntax:
@@ -161,6 +175,8 @@ def main():
     if env_skipped:
         print(f'Skipped {len(env_skipped)} reference finding(s) that need MaterialX support the reference build lacks '
               f'(build usdMtlx into the reference to compare them)')
+    if vendor:
+        print('Not compared (vendor validators outside OpenUSD): ' + ', '.join(vendor))
     for failure in failures: print(json.dumps(failure))
     return int(bool(failures))
 
