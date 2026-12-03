@@ -395,10 +395,8 @@ int main() {
   // MJCF OBJ meshes keep the file's `v` order (MuJoCo's hull and contacts
   // depend on it), not the order in which the faces first use the vertices.
   {
-    const char* tmp = std::getenv("TMPDIR");
-    const std::string dir = (tmp && *tmp) ? tmp : "/tmp";
-    int tag = 0;
-    const std::string obj = dir + "/lightusd_vorder_" + std::to_string(reinterpret_cast<uintptr_t>(&tag)) + ".obj";
+    // in the working directory (ctest's), so no platform temp path is assumed
+    const std::string obj = "lightusd_vorder_test.obj";
     FILE* f = std::fopen(obj.c_str(), "wb");
     assert(f);
     std::fputs("v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nvn 0 0 1\n"
@@ -409,7 +407,7 @@ int main() {
     lightusd_import_options_init(&options);
     options.format = LIGHTUSD_IMPORT_MJCF;
     lightusd_stage* imported = nullptr;
-    const std::string xml = obj + ".xml";
+    const std::string xml = "lightusd_vorder_test.xml";
     f = std::fopen(xml.c_str(), "wb");
     assert(f);
     std::fputs(model.c_str(), f);
