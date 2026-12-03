@@ -38,8 +38,12 @@ class RandomizationBatch:
 
 
 def sample(stage_path, out_prefix, ranges: Mapping[str, Sequence[float]], *, count: int = 1, seed: int = 0,
-           log_uniform: bool = False, exe: Optional[str] = None) -> RandomizationBatch:
-    """Draw ``count`` samples. ``ranges`` maps a parameter name to a ``(lo, hi)`` multiplier range."""
+           log_uniform: bool = False, textures: Sequence = (), exe: Optional[str] = None) -> RandomizationBatch:
+    """Draw ``count`` samples. ``ranges`` maps a parameter name to a ``(lo, hi)`` multiplier range.
+
+    ``textures`` lists image files; each sample picks one for every base-color texture, and the matching column holds
+    its index in ``textures`` (``base`` is -1, the authored file).
+    """
     import numpy as np
 
     tool = exe or os.environ.get("LIGHTUSD_USD_RANDOMIZE") or shutil.which("usd-randomize")
@@ -54,6 +58,8 @@ def sample(stage_path, out_prefix, ranges: Mapping[str, Sequence[float]], *, cou
     cmd = [tool, str(stage_path), "-o", prefix, "--seed", str(int(seed)), "--count", str(int(count))]
     for name, (lo, hi) in ranges.items():
         cmd += ["--" + name, "%r:%r" % (float(lo), float(hi))]
+    for texture in textures:
+        cmd += ["--texture", str(texture)]
     if log_uniform:
         cmd.append("--log")
     run = subprocess.run(cmd, capture_output=True, text=True)

@@ -50,14 +50,18 @@ struct RandomizeSpec {
   /// Constant `inputs:diffuseColor` of every UsdPreviewSurface-style Shader, one independent factor per channel,
   /// clamped to [0, 1] (appearance / texture tint randomization; textured inputs are left alone).
   RandomizeRange color;
+  /// Candidate asset paths for base-color textures: each sample picks one for every image node feeding a
+  /// `diffuseColor` / `baseColor` / `base_color` input. Written into the override layer verbatim, so relative paths
+  /// resolve against that layer. Other maps (normal, roughness, ...) are left alone.
+  std::vector<std::string> textures;
 };
 
 /// One randomized scalar: the prim, the attribute and the value authored in the base stage.
 struct RandomizedParameter {
   std::string path;
   std::string attribute;  ///< a color channel is listed as `inputs:diffuseColor.r`, `.g`, `.b`
-  std::string group;  ///< "mass", "friction", "restitution", "damping", "stiffness", "force", "gravity", "light", "color"
-  double base = 0;
+  std::string group;  ///< "mass", "friction", "restitution", "damping", "stiffness", "force", "gravity", "light", "color", "texture"
+  double base = 0;    ///< a texture column holds the index into RandomizeSpec::textures; its base is -1 (the authored file)
 };
 
 struct RandomizeResult {

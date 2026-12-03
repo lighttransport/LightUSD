@@ -20,6 +20,7 @@ Output: `out/rand_0000.usda` ... (sublayer each over the asset: `subLayers = [@o
 | `--gravity` | `physics:gravityMagnitude` of the PhysicsScene |
 | `--light` | `inputs:intensity` of every light |
 | `--color` | constant `inputs:diffuseColor` of every Shader, one independent factor per channel, clamped to [0, 1] |
+| `--texture FILE` (repeatable) | swaps the file of every image feeding `diffuseColor` / `baseColor` / `base_color` for one of the given files |
 
 Guarantees (tested in `tests/core/test_domain_randomize.cc`):
 
@@ -38,5 +39,8 @@ batch.values        # (64, parameters)
 batch.column("/World/Links/hand", "physics:mass")
 ```
 
-Textured `diffuseColor` inputs are connections rather than constants and are left alone; swapping texture files is not
-covered.
+Textured `diffuseColor` inputs are connections rather than constants, so `--color` leaves them alone; use `--texture`
+for those. The pick is per image node, independent between nodes, and the CSV column holds the index of the file in the
+order given (base -1 = the authored file). Normal, roughness and other maps are never swapped. The tool writes the
+paths relative to the output directory; the library and the MCP tool (`textures`) write them verbatim. Python:
+`randomize.sample(..., textures=["a.png", "b.png"])`.

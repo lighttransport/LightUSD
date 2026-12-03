@@ -194,6 +194,57 @@ int main() {
   std::remove("test_randomize_base2.usda");
   std::remove("test_randomize_layer.usda");
   std::remove("test_randomize_root.usda");
+  // textures: only base-color images swap, through a material-interface file input too
+  {
+    const char* path = "test_randomize_texture.usda";
+    std::ofstream(path, std::ios::binary) << R"(#usda 1.0
+def Material "mat"
+{
+    asset inputs:albedo = @./a.png@
+    def Shader "surf"
+    {
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor.connect = </mat/color.outputs:rgb>
+        normal3f inputs:normal.connect = </mat/nrm.outputs:rgb>
+    }
+    def Shader "color"
+    {
+        uniform token info:id = "UsdUVTexture"
+        asset inputs:file.connect = </mat.inputs:albedo>
+        float3 outputs:rgb
+    }
+    def Shader "nrm"
+    {
+        uniform token info:id = "UsdUVTexture"
+        asset inputs:file = @./n.png@
+        float3 outputs:rgb
+    }
+}
+)";
+    lightusd::Stage ts;
+    std::string warn, err;
+    Check(lightusd::LoadUSDComposed(path, &ts, &warn, &err), "texture stage loads");
+    RandomizeSpec spec;
+    spec.count = 64;
+    spec.textures = {"./b.png", "./c.png", "./d.png"};
+    RandomizeResult res;
+    Check(RandomizePhysics(ts, spec, &res, &err), "texture randomization");
+    Check(res.parameters.size() == 1 && res.parameters[0].path == "/mat" && res.parameters[0].attribute == "inputs:albedo" &&
+              res.parameters[0].group == "texture" && res.parameters[0].base == -1,
+          "only the base-color file is a column, at the attribute that holds the value");
+    size_t seen[3] = {0, 0, 0};
+    for (const auto& row : res.values)
+      if (!row.empty() && row[0] >= 0 && row[0] <= 2) ++seen[static_cast<size_t>(row[0])];
+    Check(seen[0] > 10 && seen[1] > 10 && seen[2] > 10 && seen[0] + seen[1] + seen[2] == 64, "every candidate is drawn");
+    const char* picked[3] = {"@./b.png@", "@./c.png@", "@./d.png@"};
+    bool match = !res.layers.empty() && !res.values.empty() && !res.values[0].empty();
+    if (match) match = res.layers[0].find(std::string("asset inputs:albedo = ") + picked[static_cast<size_t>(res.values[0][0])]) != std::string::npos &&
+                       res.layers[0].find("n.png") == std::string::npos && res.layers[0].find("nrm") == std::string::npos;
+    Check(match, "the layer names the drawn file and leaves the normal map alone");
+    spec.textures = {"bad@name.png"};
+    Check(!RandomizePhysics(ts, spec, &res, &err), "paths with '@' are rejected");
+    std::remove(path);
+  }
   if (g_failures) {
     std::fprintf(stderr, "%d failure(s)\n", g_failures);
     return 1;

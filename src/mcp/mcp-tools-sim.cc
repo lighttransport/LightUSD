@@ -71,8 +71,17 @@ bool PhysicsRandomize(Context& ctx, const json& args, json& result, std::string&
   if (!Integer(args, "seed", 0, 0, (1LL << 53), &seed, &err)) return false;
   spec.count = static_cast<size_t>(count);
   spec.seed = static_cast<uint64_t>(seed);
-  if (!args.contains("ranges") || !args["ranges"].is_object() || args["ranges"].empty()) {
-    err = "'ranges' must be an object like {\"mass\": [0.8, 1.2]}";
+  if (args.contains("textures")) {
+    const json& list = args["textures"];
+    if (!list.is_array() || list.size() > 1024) { err = "'textures' must be an array of at most 1024 asset paths"; return false; }
+    for (const json& t : list) {
+      if (!t.is_string()) { err = "'textures' must contain strings"; return false; }
+      spec.textures.push_back(t.get<std::string>());
+    }
+  }
+  const bool has_ranges = args.contains("ranges") && args["ranges"].is_object() && !args["ranges"].empty();
+  if ((args.contains("ranges") && !args["ranges"].is_object()) || (!has_ranges && spec.textures.empty())) {
+    err = "give 'ranges' like {\"mass\": [0.8, 1.2]} and/or 'textures'";
     return false;
   }
   const std::map<std::string, tydra::RandomizeRange*> slots = {
@@ -80,7 +89,8 @@ bool PhysicsRandomize(Context& ctx, const json& args, json& result, std::string&
       {"damping", &spec.damping},     {"stiffness", &spec.stiffness}, {"force", &spec.force},
       {"gravity", &spec.gravity},     {"light", &spec.light},       {"color", &spec.color}};
   const bool log = args.value("log_uniform", false);
-  for (const auto& kv : args["ranges"].items()) {
+  const json ranges = has_ranges ? args["ranges"] : json::object();  // items() must not outlive it
+  for (const auto& kv : ranges.items()) {
     auto it = slots.find(kv.key());
     if (it == slots.end()) { err = "unknown randomization parameter '" + kv.key() + "'"; return false; }
     const json& r = kv.value();

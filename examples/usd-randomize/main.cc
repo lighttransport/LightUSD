@@ -4,11 +4,13 @@
 //
 //   usd-randomize INPUT.usd[a|c|z] -o PREFIX [--seed N] [--count N] [--mass LO:HI] [--friction LO:HI]
 //                 [--restitution LO:HI] [--damping LO:HI] [--stiffness LO:HI] [--force LO:HI] [--gravity LO:HI] [--light LO:HI] [--color LO:HI] [--log]
+//                 [--texture FILE]...
 //
 // Writes PREFIX_0000.usda ... one override layer per sample, and PREFIX.csv (one row per sample, one column per
 // randomized scalar; the first three header rows are prim path, attribute and base value).
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <string>
 
@@ -40,7 +42,8 @@ int main(int argc, char** argv) {
   bool log = false;
   const char* usage =
       "usage: usd-randomize INPUT -o PREFIX [--seed N] [--count N] [--mass LO:HI] [--friction LO:HI] [--restitution LO:HI]\n"
-      "                     [--damping LO:HI] [--stiffness LO:HI] [--force LO:HI] [--gravity LO:HI] [--light LO:HI] [--color LO:HI] [--log]";
+      "                     [--damping LO:HI] [--stiffness LO:HI] [--force LO:HI] [--gravity LO:HI] [--light LO:HI] [--color LO:HI] [--log]\n"
+      "                     [--texture FILE]... (each sample picks one for every base-color texture)";
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "-h" || a == "--help") { std::puts(usage); return 0; }
@@ -61,12 +64,25 @@ int main(int argc, char** argv) {
     else if (a == "--gravity") r = &spec.gravity;
     else if (a == "--light") r = &spec.light;
     else if (a == "--color") r = &spec.color;
+    else if (a == "--texture") spec.textures.push_back(v);
     else { std::fprintf(stderr, "unknown argument %s\n%s\n", a.c_str(), usage); return 2; }
     if (r && !ParseRange(v, r)) { std::fprintf(stderr, "%s expects LO:HI\n", a.c_str()); return 2; }
   }
   if (input.empty() || prefix.empty()) { std::fprintf(stderr, "%s\n", usage); return 2; }
   for (RandomizeRange* r : {&spec.mass, &spec.friction, &spec.restitution, &spec.damping, &spec.stiffness, &spec.force, &spec.gravity, &spec.light, &spec.color})
     r->log_uniform = log;
+  if (!spec.textures.empty()) {
+    // The layers hold the paths, so write them relative to the directory the layers go to.
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path out_dir = fs::absolute(prefix, ec).parent_path();
+    for (std::string& t : spec.textures) {
+      if (!fs::is_regular_file(t, ec)) { std::fprintf(stderr, "texture not found: %s\n", t.c_str()); return 2; }
+      const fs::path rel = fs::relative(fs::absolute(t, ec), out_dir, ec);
+      t = rel.empty() ? fs::absolute(t, ec).generic_string() : rel.generic_string();
+      if (t.compare(0, 1, ".") != 0 && !fs::path(t).is_absolute()) t = "./" + t;
+    }
+  }
   lightusd::Stage stage;
   std::string warn, err;
   if (!lightusd::LoadUSDComposed(input, &stage, &warn, &err)) { std::fprintf(stderr, "load failed: %s\n", err.c_str()); return 1; }

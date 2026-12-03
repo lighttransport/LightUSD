@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <functional>
 #include <map>
+#include <set>
 
 #include "stage/stage.hh"
 #include "tydra/stage-physics-util.hh"
@@ -18,7 +19,7 @@ using namespace phys;
 namespace {
 
 struct Entry {
-  std::string path, attr, group, type;  // type: "float" | "double" | "float3" | "double3"
+  std::string path, attr, group, type;  // type: "float" | "double" | "float3" | "double3" | "color3f" | "asset"
   double base[3] = {0, 0, 0};
   int n = 1;            // components
   bool column = false;  // reported in the parameter matrix (n components)
@@ -61,6 +62,43 @@ const RandomizeRange* RangeFor(const RandomizeSpec& s, const std::string& group)
   return nullptr;
 }
 
+// The connection source of `prim.property`, or false when it is not connected.
+bool Source(const Stage& stage, const UsdPrim& prim, const std::string& property, UsdPrim* node, std::string* name) {
+  const PrimSpec* spec = prim.GetPrimSpec();
+  const std::vector<Path>* c = spec ? spec->connection(property) : nullptr;
+  if (!c || c->empty()) return false;
+  const std::string target = (*c)[0].str();
+  const size_t dot = target.rfind('.');
+  if (dot == std::string::npos) return false;
+  *node = stage.GetPrimAtPath(Path(target.substr(0, dot)));
+  *name = target.substr(dot + 1);
+  return static_cast<bool>(*node);
+}
+
+// From a connected base-color input, find the attribute that names the image file: follow node-graph and material
+// interface connections to a node with `inputs:file`, then that input's own connections to where the value is authored.
+bool ImageFileAttribute(const Stage& stage, UsdPrim prim, std::string property, std::string* path, std::string* attr) {
+  UsdPrim node;
+  std::string name;
+  for (int depth = 0; depth < 16; ++depth) {
+    if (!Source(stage, prim, property, &node, &name)) return false;
+    UsdPrim source;
+    std::string source_name;
+    const bool file_connected = Source(stage, node, "inputs:file", &source, &source_name);
+    if (file_connected || Prop(node, "inputs:file")) {
+      std::string at = "inputs:file";
+      for (int hop = 0; hop < 16 && Source(stage, node, at, &source, &source_name); ++hop) node = source, at = source_name;
+      if (!Prop(node, at.c_str())) return false;
+      *path = node.GetPath().str();
+      *attr = at;
+      return true;
+    }
+    prim = node;
+    property = name;
+  }
+  return false;
+}
+
 bool Validate(const RandomizeRange& r, const char* name, std::string* err) {
   if (!r.enabled) return true;
   if (!(r.lo >= 0) || !(r.hi >= r.lo) || (r.log_uniform && !(r.lo > 0))) {
@@ -80,6 +118,12 @@ bool RandomizePhysics(const Stage& stage, const RandomizeSpec& spec, RandomizeRe
         {&spec.restitution, "restitution"}, {&spec.damping, "damping"}, {&spec.stiffness, "stiffness"}, {&spec.force, "force"},
         {&spec.gravity, "gravity"}, {&spec.light, "light"}, {&spec.color, "color"}})
     if (!Validate(*kv.first, kv.second, err)) return false;
+  for (const std::string& t : spec.textures)
+    if (t.empty() || t.find_first_of("@\n\r") != std::string::npos) {
+      *err = "invalid texture path '" + t + "': it must be non-empty and free of '@' and line breaks";
+      return false;
+    }
+  std::set<std::string> image_attributes;  // one entry per file attribute, however many materials share it
 
   std::vector<Entry> entries;
   auto add_scalar = [&](const UsdPrim& p, const std::string& attr, const char* group, double lo_clamp = 0, double hi_clamp = 0) {
@@ -147,6 +191,18 @@ bool RandomizePhysics(const Stage& stage, const RandomizeSpec& spec, RandomizeRe
         entries.push_back(en);
       }
     }
+    if (!spec.textures.empty() && p.GetTypeName() == "Shader") {
+      for (const char* input : {"inputs:diffuseColor", "inputs:baseColor", "inputs:base_color"}) {
+        Entry en;
+        if (!ImageFileAttribute(stage, p, input, &en.path, &en.attr)) continue;
+        if (!image_attributes.insert(en.path + "." + en.attr).second) continue;
+        en.group = "texture";
+        en.type = "asset";
+        en.base[0] = -1;
+        en.column = true;
+        entries.push_back(en);
+      }
+    }
     if (spec.gravity.enabled && p.GetTypeName() == "PhysicsScene") add_scalar(p, "physics:gravityMagnitude", "gravity");
     return true;
   });
@@ -170,9 +226,16 @@ bool RandomizePhysics(const Stage& stage, const RandomizeSpec& spec, RandomizeRe
     Node root;
     std::vector<double> row;
     for (const Entry& en : entries) {
-      const RandomizeRange& r = *RangeFor(spec, en.group);
-      double v[3];
-      for (int i = 0; i < en.n; ++i) {
+      double v[3] = {0, 0, 0};
+      const bool texture = en.type == "asset";
+      if (texture) {
+        const double u = Uniform01(spec.seed, s, en.path, en.group);
+        v[0] = static_cast<double>(std::min(spec.textures.size() - 1,
+                                            static_cast<size_t>(u * static_cast<double>(spec.textures.size()))));
+      }
+      const RandomizeRange none;
+      const RandomizeRange& r = texture ? none : *RangeFor(spec, en.group);
+      for (int i = 0; !texture && i < en.n; ++i) {
         const double u = Uniform01(spec.seed, s, en.path, en.per_component ? en.group + std::to_string(i) : en.group);
         double factor = r.lo + (r.hi - r.lo) * u;
         if (r.log_uniform) factor = std::exp(std::log(r.lo) + (std::log(r.hi) - std::log(r.lo)) * u);
@@ -182,7 +245,8 @@ bool RandomizePhysics(const Stage& stage, const RandomizeSpec& spec, RandomizeRe
         for (int i = 0; i < en.n; ++i) v[i] = std::min(en.hi_clamp, std::max(en.lo_clamp, v[i]));
       if (en.column) for (int i = 0; i < en.n; ++i) row.push_back(v[i]);
       std::string line = en.type + " " + en.attr + " = ";
-      if (en.n == 1) line += F(v[0]);
+      if (texture) line += "@" + spec.textures[static_cast<size_t>(v[0])] + "@";
+      else if (en.n == 1) line += F(v[0]);
       else line += "(" + F(v[0]) + ", " + F(v[1]) + ", " + F(v[2]) + ")";
       Node* n = &root;
       size_t at = 1;

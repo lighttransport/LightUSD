@@ -411,6 +411,11 @@ void TestPhysicsTools() {
   assert(IsError(Call(s, "physics_randomize", {{"ranges", {{"nope", {1, 2}}}}})));
   assert(IsError(Call(s, "physics_randomize", {{"ranges", {{"mass", {2.0, 1.0}}}}})));
   assert(IsError(Call(s, "physics_randomize", {{"ranges", {{"mass", {1.0, 2.0}}}}, {"count", 100000}})));
+  // textures alone are a valid request (this robot has none, so there is nothing to draw)
+  const json tex = Call(s, "physics_randomize", {{"textures", {"./a.png"}}});
+  assert(!IsError(tex) && tex["parameters"].empty() && !tex["warnings"].empty());
+  assert(IsError(Call(s, "physics_randomize", {{"textures", {1}}})));
+  assert(IsError(Call(s, "physics_randomize", {{"textures", {"a@b.png"}}})));
 
   r = Call(s, "sensor_cast", {{"mode", "lidar"}, {"sensor", "/World/Links/base"}, {"azimuth_count", 8}, {"range_min", 0.0}});
   assert(!IsError(r));

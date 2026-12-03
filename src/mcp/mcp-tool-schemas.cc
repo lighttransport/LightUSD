@@ -482,7 +482,9 @@ void AppendToolSchemas(nlohmann::json &result) {
     schema["properties"]["seed"] = int_prop("Seed (default 0); the same seed gives the same draws");
     schema["properties"]["log_uniform"] = bool_prop("Draw in log space");
     schema["properties"]["include_layers"] = bool_prop("Return the override layers (default true)");
-    schema["required"] = nlohmann::json::array({"ranges"});
+    schema["properties"]["textures"] = {{"type", "array"}, {"items", {{"type", "string"}}},
+                                        {"description", "Candidate base-color textures (asset paths, written verbatim); "
+                                                        "each sample picks one per base-color image node"}};
     add_tool("physics_randomize",
              "Seeded domain randomization of the session stage: returns the parameter matrix and one USD override layer "
              "per sample. The session is not modified.",
