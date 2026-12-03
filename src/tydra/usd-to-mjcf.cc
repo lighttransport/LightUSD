@@ -379,8 +379,8 @@ class Exporter {
     for (const UsdPrim& g : world_geoms_) EmitGeom(2, g, nullptr, Identity());
     for (const UsdPrim& s : sites_) if (OwnerBody(s) < 0) EmitSite(2, s, Identity());
     EmitAffordanceSites(2, -1, Identity());
-    for (const UsdPrim& c : cameras_) EmitCamera(2, c);
-    for (const UsdPrim& l : lights_) EmitLight(2, l);
+    for (const UsdPrim& c : cameras_) if (OwnerBody(c) < 0) EmitCamera(2, c, Identity());
+    for (const UsdPrim& l : lights_) if (OwnerBody(l) < 0) EmitLight(2, l, Identity());
     for (int r : roots_) EmitBody(2, r, nullptr);
     Line(1, "</worldbody>");
     std::string body_xml;
@@ -502,6 +502,8 @@ class Exporter {
     for (const UsdPrim& site : sites_)
       if (OwnerBody(site) == index) EmitSite(depth + 1, site, b.world);
     EmitAffordanceSites(depth + 1, index, b.world);
+    for (const UsdPrim& c : cameras_) if (OwnerBody(c) == index) EmitCamera(depth + 1, c, b.world);
+    for (const UsdPrim& l : lights_) if (OwnerBody(l) == index) EmitLight(depth + 1, l, b.world);
     for (int c : b.children) EmitBody(depth + 1, c, &b);
     Line(depth, "</body>");
   }
@@ -825,8 +827,16 @@ class Exporter {
     Line(depth, s + "/>");
   }
 
-  void EmitCamera(int depth, const UsdPrim& cam) {
-    const Pose pose = Decompose(World(cam));
+  // Pose of a prim relative to the body that owns it (the world for owner -1).
+  Mat RelativeTo(const UsdPrim& p, const Mat& body_world) const {
+    Mat rel = World(p);
+    Mat inv;
+    if (Invert(body_world, &inv)) rel = Mul(rel, inv);
+    return rel;
+  }
+
+  void EmitCamera(int depth, const UsdPrim& cam, const Mat& body_world) {
+    const Pose pose = Decompose(RelativeTo(cam, body_world));
     std::string s = "<camera name=\"" + XmlEscape(Assign(&used_cam_, cam)) + "\"" + PoseAttrs(pose);
     double f = 0, ha = 0, va = 0, ho = 0, vo = 0;
     GetNum(cam, "focalLength", &f);
@@ -850,8 +860,8 @@ class Exporter {
     Line(depth, s + "/>");
   }
 
-  void EmitLight(int depth, const UsdPrim& light) {
-    const Mat w = World(light);
+  void EmitLight(int depth, const UsdPrim& light, const Mat& body_world) {
+    const Mat w = RelativeTo(light, body_world);
     const Pose pose = Decompose(w);
     // The importer aligns the light's -Z axis with MuJoCo's dir.
     const double neg_z[3] = {-w.m[8], -w.m[9], -w.m[10]};

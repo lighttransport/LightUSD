@@ -82,6 +82,11 @@ def Xform "World"
                 uniform token mjc:geomType = "ellipsoid"
                 uniform double[] mjc:geomSize = [0.1, 0.2, 0.3]
             }
+            def Camera "wrist"
+            {
+                matrix4d xformOp:transform = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0.1, 1))
+                uniform token[] xformOpOrder = ["xformOp:transform"]
+            }
             def Mesh "mirrored"
             {
                 point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
@@ -177,6 +182,10 @@ int main() {
   Check(Has(x, "actuatorfrcrange=\"-12 12\"") && Has(x, "actuatorfrclimited=\"true\""), "joint actuatorfrcrange", x);
   Check(Has(x, "type=\"ellipsoid\" size=\"0.1 0.2 0.3\""), "baked ellipsoid written back as a primitive", x);
   Check(Has(x, "<site name=\"aff_base_top\" type=\"sphere\" size=\"0.005\" group=\"4\" pos=\"0 0.1 0.2\""), "grasp pose becomes a hidden site", x);
+  {
+    const size_t arm = x.find("<body name=\"arm\""), cam = x.find("<camera name=\"wrist\" pos=\"0 0 0.1\"");
+    Check(arm != std::string::npos && cam != std::string::npos && cam > arm && cam < x.find("</body>", arm), "camera is written on the body it is mounted on", x);
+  }
   Check(r.bodies == 2 && r.actuators == 1, "counts");
   std::remove(path);
   if (g_failures) {

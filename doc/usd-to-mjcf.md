@@ -42,7 +42,6 @@ Deferred attributes are written back as the MJCF attribute they came from, not a
 
 - Joint types with no MJCF equivalent (`PhysicsDistanceJoint`, the generic D6 `PhysicsJoint`) weld the child body and warn.
 - Planes become infinite (`size="0 0 0.05"`): the converter writes a finite patch.
-- Cameras are written at the world root, not attached to the body they were mounted on.
 - Geoms and bodies keep the importer's names (`displayName`); unnamed MJCF elements come back with generated names.
 - `<default>` classes are already resolved in the USD, so the export writes explicit attributes.
 - The `openusd` profile has no schema for torsional and rolling friction or contact stiffness, so those do not come back.
