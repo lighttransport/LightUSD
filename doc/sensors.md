@@ -11,11 +11,13 @@ usd-sensors lidar  robot.usda --sensor /World/lidar --rings 16 --elev -15:15 --a
 usd-sensors range  robot.usda /World/Links/rig/s_up /World/Links/rig/s_px --cutoff 10
 ```
 
-**Camera** (pinhole, looking down -Z, +Y up, horizontal FOV from `focalLength` / `horizontalAperture`): writes
+**Camera** (looking down -Z, +Y up; perspective is a pinhole with the horizontal FOV from `focalLength` /
+`horizontalAperture`; `orthographic` casts parallel rays over a view `horizontalAperture / 10` scene units wide; the
+vertical extent follows the image aspect, and aperture offsets and `clippingRange` are not applied): writes
 `_depth.pfm` (z-depth), `_range.pfm` (distance along the ray), `_normal.pfm` (world, facing the ray), `_instance.pgm` and
 `_semantic.pgm`, `_affordance.pgm` (16-bit; 0 = background, affordance = the prim or ancestor carrying `LusdAffordanceAPI`), `_legend.json` (id to prim path / label) and, with `--time1`, `_flow.pfm`
 (pixels, from rigid prim motion and camera motion between the two times). Semantic labels come from
-`semantics:labels:*` token arrays on the prim or an ancestor. Not supported: orthographic cameras, skinned or deforming
+`semantics:labels:*` token arrays on the prim or an ancestor. Not supported: skinned or deforming
 meshes in the flow pass (the scene must keep the same prims).
 
 **LiDAR**: sensor frame x forward, y left, z up. One ring per elevation, `--azimuth-count` steps over the azimuth range.

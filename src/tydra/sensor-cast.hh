@@ -7,8 +7,9 @@
 /// composed stage, with prims whose purpose is `guide` or `proxy` or whose visibility is `invisible` left out. Rays are
 /// cast in world space; analytic shapes are intersected in their own space so non-uniform scale stays exact.
 ///
-/// Camera AOVs (pinhole `Camera` prim, looking down -Z with +Y up, horizontal FOV from focalLength and
-/// horizontalAperture): z-depth, ray range, world normal (facing the ray), instance id (1-based, 0 = background),
+/// Camera AOVs (`Camera` prim looking down -Z with +Y up; perspective: pinhole, horizontal FOV from focalLength and
+/// horizontalAperture; orthographic: parallel rays over a view horizontalAperture/10 scene units wide; the vertical
+/// extent follows the image aspect): z-depth, ray range, world normal (facing the ray), instance id (1-based, 0 = background),
 /// semantic id (from `semantics:labels:*` token arrays, inherited from ancestors, 0 = unlabeled or background) and
 /// affordance id (the prim, or its nearest ancestor, carrying `LusdAffordanceAPI` instances; 0 = none) and
 /// optical flow in pixels between two sample times (rigid prim motion plus camera motion; background pixels carry only the

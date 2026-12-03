@@ -445,12 +445,14 @@ bool RenderCameraImages(const Stage& stage, const std::string& camera_path, cons
   if (opt.width < 1 || opt.height < 1) { *err = "image size must be positive"; return false; }
   const UsdPrim cam = stage.GetPrimAtPath(Path(camera_path));
   if (!cam || cam.GetTypeName() != "Camera") { *err = "not a Camera prim: " + camera_path; return false; }
-  if (GetTok(cam, "projection") == "orthographic") { *err = "orthographic cameras are not supported"; return false; }
+  const bool ortho = GetTok(cam, "projection") == "orthographic";
   double focal = 50, ha = 20.955;
   GetNum(cam, "focalLength", &focal);
   GetNum(cam, "horizontalAperture", &ha);
   if (!(focal > 0) || !(ha > 0)) { *err = "invalid camera lens"; return false; }
   const double tan_x = ha / 2 / focal, tan_y = tan_x * opt.height / opt.width;
+  // Orthographic: USD gives apertures in tenths of a scene unit; the focal length plays no part.
+  const double half_x = ha / 20, half_y = half_x * opt.height / opt.width;
   double c0[16], c1[16];
   if (!SensorFrame(stage, camera_path, opt.time, c0, err)) return false;
   SensorScene s0, s1;
@@ -469,6 +471,15 @@ bool RenderCameraImages(const Stage& stage, const std::string& camera_path, cons
   const double mz[3] = {0, 0, -1};
   XformDir(c0, mz, fwd);
   Normalize(fwd);
+  // Camera axes and position without any scale, for the parallel rays of an orthographic camera.
+  auto axes = [](const double* m, double right[3], double up[3]) {
+    for (int c = 0; c < 3; ++c) right[c] = m[c], up[c] = m[4 + c];
+    Normalize(right);
+    Normalize(up);
+  };
+  double right0[3], up0[3], right1[3] = {1, 0, 0}, up1[3] = {0, 1, 0};
+  axes(c0, right0, up0);
+  if (opt.with_flow) axes(c1, right1, up1);
   Mat inv1 = Identity();
   if (opt.with_flow) {
     Mat m1;
@@ -480,10 +491,17 @@ bool RenderCameraImages(const Stage& stage, const std::string& camera_path, cons
       const size_t k = static_cast<size_t>(j) * static_cast<size_t>(opt.width) + static_cast<size_t>(i);
       const double nx = (i + 0.5) / opt.width * 2 - 1, ny = 1 - (j + 0.5) / opt.height * 2;
       const double dc[3] = {nx * tan_x, ny * tan_y, -1};
-      double d[3];
-      XformDir(c0, dc, d);
+      double d[3], from[3] = {o[0], o[1], o[2]};
+      if (ortho) {
+        for (int c = 0; c < 3; ++c) {
+          d[c] = fwd[c];
+          from[c] += right0[c] * nx * half_x + up0[c] * ny * half_y;
+        }
+      } else {
+        XformDir(c0, dc, d);
+      }
       SensorHit h;
-      if (!s0.Cast(o, d, 1e-9, 1e30, &h)) continue;
+      if (!s0.Cast(from, d, 1e-9, 1e30, &h)) continue;
       double dn[3] = {d[0], d[1], d[2]};
       Normalize(dn);
       out->range[k] = static_cast<float>(h.t);
@@ -498,7 +516,12 @@ bool RenderCameraImages(const Stage& stage, const std::string& camera_path, cons
         XformPoint(s1.objects[static_cast<size_t>(h.object)].world, pl, p1);
         XformPoint(inv1.m, p1, pc);
         if (pc[2] < -1e-9) {
-          const double px = ((pc[0] / -pc[2] / tan_x) + 1) / 2 * opt.width, py = (1 - pc[1] / -pc[2] / tan_y) / 2 * opt.height;
+          double sx = pc[0] / -pc[2] / tan_x, sy = pc[1] / -pc[2] / tan_y;  // -1..1 over the image
+          if (ortho) {
+            const double rel[3] = {p1[0] - c1[12], p1[1] - c1[13], p1[2] - c1[14]};
+            sx = Dot(rel, right1) / half_x, sy = Dot(rel, up1) / half_y;
+          }
+          const double px = (sx + 1) / 2 * opt.width, py = (1 - sy) / 2 * opt.height;
           out->flow[2 * k] = static_cast<float>(px - (i + 0.5));
           out->flow[2 * k + 1] = static_cast<float>(py - (j + 0.5));
         }

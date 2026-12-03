@@ -92,6 +92,14 @@ def Xform "World"
         double3 xformOp:translate.timeSamples = {0: (0, 0, 0), 1: (1, 0, 0)}
         uniform token[] xformOpOrder = ["xformOp:translate"]
     }
+    def Camera "ortho"
+    {
+        token projection = "orthographic"
+        float horizontalAperture = 40
+        double3 xformOp:translate = (0, 0, 10)
+        double3 xformOp:scale = (3, 3, 3)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
     def Camera "cam"
     {
         float focalLength = 50
@@ -192,6 +200,23 @@ int main() {
   const double expect = 1.0 / 9 / tan_x / 2 * 64;
   Check(Near(im.flow[2 * center], expect, 0.05 * expect), "optical flow in pixels", std::to_string(im.flow[2 * center]) + " vs " + std::to_string(expect));
   Check(Near(im.flow[2 * center + 1], 0, 0.05), "no vertical flow");
+
+  // orthographic: 40 tenths = a 4 x 3 unit view of parallel rays; the camera's scale plays no part
+  CameraImages orth;
+  Check(RenderCameraImages(cs, "/World/ortho", co, &orth, &inst, &labels, &err), "orthographic camera", err);
+  {
+    // pixel centers: x = ((i + 0.5) / 64 * 2 - 1) * 2, y = (1 - (j + 0.5) / 48 * 2) * 1.5
+    const double x = ((44 + 0.5) / 64 * 2 - 1) * 2, y = (1 - (24 + 0.5) / 48 * 2) * 1.5;
+    const double top = std::sqrt(1 - x * x - y * y);
+    Check(Near(orth.depth[24 * 64 + 44], 10 - top, 1e-5) && Near(orth.range[24 * 64 + 44], 10 - top, 1e-5),
+          "orthographic depth and range along parallel rays", std::to_string(orth.depth[24 * 64 + 44]));
+    Check(Near(orth.normal[3 * (24 * 64 + 44)], x, 1e-5), "orthographic normal at an off-center pixel");
+    // radius 1 = 16 pixels at 16 pixels per unit, however far the sphere is
+    Check(orth.instance[24 * 64 + 47] == 1 && orth.instance[24 * 64 + 49] == 0, "orthographic silhouette size");
+    // the ball moves 1 unit in x between the two times
+    Check(Near(orth.flow[2 * center], 16, 1e-4) && Near(orth.flow[2 * center + 1], 0, 1e-4),
+          "orthographic flow", std::to_string(orth.flow[2 * center]));
+  }
 
   std::remove("test_sensor_range.usda");
   std::remove("test_sensor_camera.usda");
