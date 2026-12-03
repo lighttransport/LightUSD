@@ -679,6 +679,12 @@ void AddEqualityConstraint(tn::Layer *layer, Scope *scope,
   Set(prim, "physics:excludeFromArticulation", tn::Value(true), "bool");
   AddAPI(prim, type == "weld" ? "MjcEqualityWeldAPI" : "MjcEqualityConnectAPI");
   solver(prim);
+  // MJCF site form: the two sites define the anchors. The USD joint frames hold the same pose, but the exporter needs the
+  // site names to write the form back (a body-anchor equality solves slightly differently).
+  if (site_json[0]) {
+    Set(prim, "lusd:equalitySite1", tn::Value::MakeToken(site1), "token", true);
+    Set(prim, "lusd:equalitySite2", tn::Value::MakeToken(site2), "token", true);
+  }
   double v = 0.0;
   if (type == "weld" && ReadNumber(e, "torquescale", &v))
     Set(prim, "mjc:torqueScale", tn::Value(static_cast<float>(v)), "float");

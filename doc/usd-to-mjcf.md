@@ -95,3 +95,12 @@ step within tolerance in the `newton` profile.
 
 The `openusd` profile is not claimed: it has no schema for torsional and rolling friction, so contact-heavy robots
 (legged robots, hands) drift by 1e-3 to 4e-2 there. `--profiles newton,openusd` reports it.
+
+### Where the remaining differences come from
+
+Three round-trip losses that static comparison missed were found by comparing compiled model arrays and then disabling
+constraint classes one at a time: armature and damping of `<joint type="free">` (kept as `lusd:freeJoint:*` on the body),
+a small `principalAxes` rotation whose float32 `w` rounds to 1, and site-based `connect` / `weld` written back as
+body-anchor constraints (the site names are kept as `lusd:equalitySite1/2`). With these fixed, `rby1` and `toddlerbot`
+match to float32 noise. `shadow_hand` still differs only through contacts (3e-9 with contacts disabled): re-exported
+meshes have another vertex order, so MuJoCo picks other contact points.

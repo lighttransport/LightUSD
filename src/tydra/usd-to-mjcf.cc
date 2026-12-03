@@ -533,7 +533,9 @@ class Exporter {
     if (Vec(Prop(b.prim, "physics:principalAxes"), 4, pa) && pa[0] * pa[0] + pa[1] * pa[1] + pa[2] * pa[2] + pa[3] * pa[3] > 0)
       for (int i = 0; i < 4; ++i) q[i] = pa[i];
     std::string s = "<inertial pos=\"" + Join(com, 3) + "\" mass=\"" + F(mass) + "\" diaginertia=\"" + Join(di, 3) + "\"";
-    if (std::fabs(q[0] - 1) > 1e-12) s += " quat=\"" + Join(q, 4) + "\"";
+    // w alone is not enough: in float32 it rounds to 1 for small rotations whose x, y, z still matter
+    if (std::fabs(q[0] - 1) > 1e-12 || std::fabs(q[1]) > 1e-12 || std::fabs(q[2]) > 1e-12 || std::fabs(q[3]) > 1e-12)
+      s += " quat=\"" + Join(q, 4) + "\"";
     Line(depth, s + "/>");
   }
 
@@ -542,7 +544,17 @@ class Exporter {
       bool enabled = true, kinematic = false;
       GetBool(b.prim, "physics:rigidBodyEnabled", &enabled);
       GetBool(b.prim, "physics:kinematicEnabled", &kinematic);
-      if (enabled && !kinematic) { Line(depth, "<freejoint name=\"" + XmlEscape(b.name) + "_free\"/>"); ++emitted_joints_; }
+      if (enabled && !kinematic) {
+        // <freejoint> takes no dynamics; a free joint with armature / damping needs the <joint type="free"> form
+        std::string attrs;
+        for (const char* k : {"armature", "damping", "frictionloss", "stiffness"}) {
+          double v = 0;
+          if (GetNum(b.prim, (std::string("lusd:freeJoint:") + k).c_str(), &v) && v != 0) attrs += std::string(" ") + k + "=\"" + F(v) + "\"";
+        }
+        const std::string name = "name=\"" + XmlEscape(b.name) + "_free\"";
+        Line(depth, attrs.empty() ? "<freejoint " + name + "/>" : "<joint " + name + " type=\"free\"" + attrs + "/>");
+        ++emitted_joints_;
+      }
       return;
     }
     for (int ji : b.incoming) EmitOneJoint(depth, joints_[ji]);
@@ -932,6 +944,14 @@ class Exporter {
     return s;
   }
 
+  // Exported name of the site whose source (MJCF) name is `source`, or empty.
+  std::string ExportedSite(const std::string& source) const {
+    if (source.empty()) return {};
+    for (const UsdPrim& s : sites_)
+      if (SourceName(s) == source) return NameFor(s.GetPath().str());
+    return {};
+  }
+
   void EmitEqualities() {
     std::vector<std::string> lines;
     for (const UsdPrim& e : equalities_) {
@@ -976,7 +996,13 @@ class Exporter {
         if (b2.empty() && b1.empty()) { Warn("equality " + e.GetName() + ": bodies not exported; skipped"); continue; }
         double a[3] = {0, 0, 0};
         s = std::string(weld ? "<weld" : "<connect");
-        if (e.GetTypeName() == "Xform") {
+        const std::string site1 = ExportedSite(GetTok(e, "lusd:equalitySite1")), site2 = ExportedSite(GetTok(e, "lusd:equalitySite2"));
+        if (!site1.empty() && !site2.empty()) {
+          s += " site1=\"" + XmlEscape(site1) + "\" site2=\"" + XmlEscape(site2) + "\"";
+          double ts = 0;
+          if (weld && GetNum(e, "mjc:torqueScale", &ts)) s += " torquescale=\"" + F(ts) + "\"";
+          GetBool(e, "physics:jointEnabled", &active);
+        } else if (e.GetTypeName() == "Xform") {
           std::vector<double> anchor = Arr(Prop(e, "mjc:anchor"));
           if (anchor.size() >= 3) { a[0] = anchor[0]; a[1] = anchor[1]; a[2] = anchor[2]; }
           s += " body1=\"" + XmlEscape(b1) + "\"";

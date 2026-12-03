@@ -46,6 +46,8 @@ def Xform "World"
             float physics:mass = 2
             float3 physics:diagonalInertia = (0.1, 0.2, 0.3)
             point3f physics:centerOfMass = (0, 0, 0.1)
+            quatf physics:principalAxes = (1, 0, 0, 0.0002)
+            uniform double lusd:freeJoint:damping = 5
             matrix4d xformOp:transform = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 1, 1))
             uniform token[] xformOpOrder = ["xformOp:transform"]
             def Capsule "geom" (prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMassAPI"])
@@ -117,6 +119,16 @@ def Xform "World"
             uniform token mjc:actuatorfrclimited = "true"
         }
     }
+    def Xform "Equalities"
+    {
+        def PhysicsSphericalJoint "close" (prepend apiSchemas = ["MjcEqualityConnectAPI"])
+        {
+            rel physics:body0 = </World/Links/base>
+            rel physics:body1 = </World/Links/arm>
+            uniform token lusd:equalitySite1 = "tip"
+            uniform token lusd:equalitySite2 = "tip"
+        }
+    }
     def Xform "MjcActuators"
     {
         def MjcActuator "motor"
@@ -153,8 +165,8 @@ int main() {
   Check(Has(x, "gravity=\"0 0 -9.81\""), "gravity");
   // base is a world child with no joint: dynamic, so a free joint
   Check(Has(x, "<body name=\"base\" pos=\"0 0 1\">"), "base body", x);
-  Check(Has(x, "<freejoint"), "free joint on the floating base");
-  Check(Has(x, "<inertial pos=\"0 0 0.1\" mass=\"2\" diaginertia=\"0.1 0.2 0.3\"/>"), "inertial", x);
+  Check(Has(x, "<joint name=\"base_free\" type=\"free\" damping=\"5\"/>"), "free joint with dynamics uses the <joint> form", x);
+  Check(Has(x, "<inertial pos=\"0 0 0.1\" mass=\"2\" diaginertia=\"0.1 0.2 0.3\" quat=\"1 0 0 0.0002\"/>"), "inertial keeps a small rotation whose w rounds to 1", x);
   // arm hangs off base through the revolute joint; pose relative to base is (0,0,0.5)
   Check(Has(x, "<body name=\"arm\" pos=\"0 0 0.5\" gravcomp=\"0.5\">"), "arm body relative pose", x);
   Check(Has(x, "type=\"hinge\""), "hinge");
@@ -186,6 +198,7 @@ int main() {
     const size_t arm = x.find("<body name=\"arm\""), cam = x.find("<camera name=\"wrist\" pos=\"0 0 0.1\"");
     Check(arm != std::string::npos && cam != std::string::npos && cam > arm && cam < x.find("</body>", arm), "camera is written on the body it is mounted on", x);
   }
+  Check(Has(x, "<connect site1=\"tip\" site2=\"tip\""), "site-form equality written back with its sites", x);
   Check(r.bodies == 2 && r.actuators == 1, "counts");
   std::remove(path);
   if (g_failures) {

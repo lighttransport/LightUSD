@@ -293,6 +293,12 @@ static bool ConvertPayloadLayer(
       ReadBool(link, "floating", &flag);
       if (flag && profile.legacy)
         Set(prim, "mjc:freeJoint", tn::Value(true), "bool", true);
+      if (const Json* free_dynamics = JsonObject(link, "freeJointDynamics")) {
+        for (const char* k : {"armature", "damping", "frictionloss", "stiffness"}) {
+          double v = 0.0;
+          if (ReadNumber(*free_dynamics, k, &v)) Set(prim, std::string("lusd:freeJoint:") + k, tn::Value(v), "double", true);
+        }
+      }
       double gravcomp = 0.0;
       if (!profile.legacy && ReadNumber(link, "gravcomp", &gravcomp))
         Set(prim, "mjc:gravcomp", tn::Value(gravcomp), "double");
