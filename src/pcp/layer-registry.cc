@@ -127,10 +127,16 @@ std::shared_ptr<Layer> LayerRegistry::GetOrLoad(AssetResolver &resolver,
     if (err) *err += "Failed to resolve asset path: " + asset_path + "\n";
     return nullptr;
   }
+  // "pkg.usdz[entry]" of a registered in-memory package is not a file either.
+  std::string outer_package, package_entry;
+  const bool memory_package =
+      AssetResolver::IsPackagePath(resolved) &&
+      AssetResolver::ParsePackagePath(resolved, &outer_package, &package_entry) &&
+      resolver.HasMemoryAsset(outer_package);
   const bool native_file = AssetResolver::GetIdentifierScheme(resolved).empty() &&
                            !resolver.HasAssetReader() &&
                            resolver.NativeFilesystemEnabled() &&
-                           !resolver.HasMemoryAsset(resolved);
+                           !resolver.HasMemoryAsset(resolved) && !memory_package;
   LayerLoadOptions effective = options;
   // Keep dependent resources on the same resolver/context as their OBJ layer.
   if (!native_file) {

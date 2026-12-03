@@ -1266,7 +1266,9 @@ int lusdchecker::RunConfiguredChecker(CheckerOptions args,
   std::map<std::string, VariantChoice> discovered;
   auto compose_pass = [&](const std::map<std::string, std::string>& overrides,
       std::vector<lightusd::CompositionError>* errors) -> std::unique_ptr<Layer> {
-    lightusd::ResolverConfig config;
+    // Keep a host resolver's policy (e.g. no filesystem); only set the fallback.
+    lightusd::ResolverConfig config = environment
+        ? environment->resolver->GetConfig() : lightusd::ResolverConfig();
     config.enable_suffix_fallback = !args.strict_parse;
     lightusd::AssetResolver resolver = environment
         ? *environment->resolver : lightusd::AssetResolver(config);
@@ -1410,7 +1412,8 @@ int lusdchecker::RunConfiguredChecker(CheckerOptions args,
     }
     // Prim-stack check (needs the contributing specs, which flattening discards).
     if (args.groups.core && args.input != "-" && any_pass_composed) {
-      lightusd::ResolverConfig config;
+      lightusd::ResolverConfig config = environment
+          ? environment->resolver->GetConfig() : lightusd::ResolverConfig();
       config.enable_suffix_fallback = !args.strict_parse;
       lightusd::AssetResolver resolver = environment
           ? *environment->resolver : lightusd::AssetResolver(config);
