@@ -20,6 +20,18 @@ The output is an override layer: `subLayers = [@episode.usda@, @robot.usda@]`. T
 layer, so give the root the same `timeCodesPerSecond`. A body with pose columns gets `xformOpOrder = [translate, orient]`,
 which replaces its authored transform ops, so use pose columns for the floating base and joint columns for the rest.
 
-Not covered: initial state from `MjcKeyframe`, parquet/HDF5 input (convert to CSV first), and computing link transforms
+From Python, pass arrays directly (the way to use parquet, HDF5 or npz data: load it with the library of your
+choice). It runs the same tool (`exe=`, `$LIGHTUSD_USD_EPISODE` or `PATH`):
+
+```python
+from lightusd import episode
+data = np.load("rollout.npz")
+episode.write("robot.usda", "episode.usda", data["time"],
+              {"shoulder": data["qpos"][:, 7], "target:elbow": data["ctrl"][:, 1]},
+              poses={"base": data["qpos"][:, :7]},   # x y z qw qx qy qz, as a MuJoCo free joint
+              fps=60)
+```
+
+Not covered: initial state from `MjcKeyframe`, reading parquet/HDF5 in the tool itself, and computing link transforms
 from joint positions (a viewer applies the joint state through the articulation).
 Tested in `tests/core/test_episode.cc`.
