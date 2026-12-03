@@ -195,13 +195,15 @@
     },
     "usdShadeValidators:EncapsulationRulesValidator.ConnectableInNonContainer": {
       "rules": [
-        "shade.encapsulation.shaderParent"
+        "shade.encapsulation.shaderParent",
+        "lux.encapsulation.connectableInNonContainer"
       ],
       "site": "prim"
     },
     "usdShadeValidators:EncapsulationRulesValidator.InvalidConnectableHierarchy": {
       "rules": [
-        "shade.encapsulation.shaderParent"
+        "shade.encapsulation.shaderParent",
+        "lux.encapsulation.invalidConnectableHierarchy"
       ],
       "site": "prim"
     },
