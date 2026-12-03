@@ -35,6 +35,7 @@
 
 #if defined(LIGHTUSD_MCP_WITH_TYDRA)
 #include "tydra/simready-lint.hh"
+#include "tydra/affordance.hh"
 #endif
 
 namespace lightusd {
@@ -223,6 +224,32 @@ bool PhysicsValidate(Context& ctx, const json& args, json& result, std::string& 
     result["simready"] = std::move(sim);
 #else
     err = "'simready' needs a build with the Tydra importer (LIGHTUSD_MCP_WITH_TYDRA)";
+    return false;
+#endif
+  }
+  if (args.value("affordances", false)) {
+#if defined(LIGHTUSD_MCP_WITH_TYDRA) && !defined(__EMSCRIPTEN__)
+    if (args.contains("uri") || args.contains("data")) {
+      err = "'affordances' validates the session stage; load the file with stage_load first instead of passing uri or data";
+      return false;
+    }
+    if (!RequireStage(ctx, &err)) return false;
+    tydra::AffordanceReport rep;
+    if (!tydra::ValidateAffordances(*NativeStage(ctx.stage), {}, &rep, &err)) return false;
+    json aff;
+    aff["count"] = rep.affordances.size();
+    aff["errors"] = rep.errors;
+    aff["warnings"] = rep.warnings;
+    json issues = json::array();
+    for (const auto& i : rep.issues) {
+      if (issues.size() >= limit) break;
+      issues.push_back({{"rule_id", i.rule}, {"severity", i.error ? "error" : "warning"}, {"location", i.path}, {"message", i.message}});
+    }
+    aff["issues"] = std::move(issues);
+    aff["issues_truncated"] = rep.issues.size() > limit;
+    result["affordances"] = std::move(aff);
+#else
+    err = "'affordances' needs a build with the Tydra importer (LIGHTUSD_MCP_WITH_TYDRA)";
     return false;
 #endif
   }

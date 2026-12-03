@@ -187,6 +187,17 @@ bool SensorScene::Build(const Stage& stage, double time, SensorScene* out, std::
       }
       o.semantic_id = it->second;
     }
+    for (UsdPrim a = p; a && !o.affordance_id; a = a.GetParent()) {
+      bool has = false;
+      for (const std::string& api : a.GetAppliedSchemas())
+        if (api.compare(0, 18, "LusdAffordanceAPI:") == 0) has = true;
+      if (!has) continue;
+      const std::string ap = a.GetPath().str();
+      size_t k = 0;
+      while (k < out->affordance_prims.size() && out->affordance_prims[k] != ap) ++k;
+      if (k == out->affordance_prims.size()) out->affordance_prims.push_back(ap);
+      o.affordance_id = static_cast<int>(k) + 1;
+    }
     const int index = static_cast<int>(out->objects.size());
     if (kind == 0) {
       std::vector<double> pts;
@@ -451,7 +462,7 @@ bool RenderCameraImages(const Stage& stage, const std::string& camera_path, cons
   const size_t n = static_cast<size_t>(opt.width) * static_cast<size_t>(opt.height);
   out->width = opt.width, out->height = opt.height;
   out->depth.assign(n, 0), out->range.assign(n, 0), out->normal.assign(3 * n, 0);
-  out->instance.assign(n, 0), out->semantic.assign(n, 0);
+  out->instance.assign(n, 0), out->semantic.assign(n, 0), out->affordance.assign(n, 0);
   if (opt.with_flow) out->flow.assign(2 * n, 0);
   const double o[3] = {c0[12], c0[13], c0[14]};
   double fwd[3];
@@ -480,6 +491,7 @@ bool RenderCameraImages(const Stage& stage, const std::string& camera_path, cons
       for (int c = 0; c < 3; ++c) out->normal[3 * k + static_cast<size_t>(c)] = static_cast<float>(h.normal[c]);
       out->instance[k] = static_cast<uint32_t>(h.object + 1);
       out->semantic[k] = static_cast<uint32_t>(s0.objects[static_cast<size_t>(h.object)].semantic_id);
+      out->affordance[k] = static_cast<uint32_t>(s0.objects[static_cast<size_t>(h.object)].affordance_id);
       if (opt.with_flow) {
         double pl[3], p1[3], pc[3];
         XformPoint(s0.objects[static_cast<size_t>(h.object)].inverse, h.point, pl);
@@ -496,6 +508,7 @@ bool RenderCameraImages(const Stage& stage, const std::string& camera_path, cons
   if (instance_paths)
     for (const SensorObject& ob : s0.objects) instance_paths->push_back(ob.path);
   if (labels) *labels = s0.labels;
+  out->affordance_paths = s0.affordance_prims;
   return true;
 }
 

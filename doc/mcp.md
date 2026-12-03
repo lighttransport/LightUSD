@@ -128,7 +128,7 @@ which groups actually ran, so a core-only `ok` is not mistaken for full coverage
 |------|-------------|----------|
 | `robot_convert` | Convert a URDF, MJCF or OBJ robot into USD Physics and load it as the session stage | `uri` or `text`, `input_format`, `profile`, `up_axis`, `asset_dirs`, `allow_missing` |
 | `physics_inspect` | Counts per physics group and the authored physics records (UsdPhysics, `mjc:`, `newton:`) | `groups`, `path_prefix`, `property_prefix`, `include_properties`, `limit`, `max_elements`, `time` |
-| `physics_validate` | Physics validation rules on the session stage, totals per rule plus the first issues; `simready` adds the sim-readiness lint and a 0-100 score | `groups`, `max_issues`, `uri`, `data`, `simready` |
+| `physics_validate` | Physics validation rules on the session stage, totals per rule plus the first issues; `simready` adds the sim-readiness lint and a 0-100 score | `groups`, `max_issues`, `uri`, `data`, `simready`, `affordances` |
 | `physics_export_mjcf` | Export the session stage as MuJoCo MJCF (XML, optionally files on disk) | `model_name`, `write_meshes`, `mesh_dir`, `output_dir`, `file_name`, `include_xml` |
 
 An agent can author, repair and verify a robot in a loop: `robot_convert` (or `stage_load` of an existing USD),

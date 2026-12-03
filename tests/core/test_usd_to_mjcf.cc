@@ -38,8 +38,11 @@ def Xform "World"
     }
     def Xform "Links"
     {
-        def Xform "base" (prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"])
+        def Xform "base" (prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI", "LusdAffordanceAPI:top"])
         {
+            uniform token affordance:top:type = "grasp"
+            matrix4d affordance:top:pose = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0.1, 0.2, 1))
+            float affordance:top:width = 0.05
             float physics:mass = 2
             float3 physics:diagonalInertia = (0.1, 0.2, 0.3)
             point3f physics:centerOfMass = (0, 0, 0.1)
@@ -173,6 +176,7 @@ int main() {
   Check(Has(x, "ref=\"0.5235988\"") && Has(x, "springref=\"-0.2617994\""), "hinge ref/springref in radians (importer keeps degrees)", x);
   Check(Has(x, "actuatorfrcrange=\"-12 12\"") && Has(x, "actuatorfrclimited=\"true\""), "joint actuatorfrcrange", x);
   Check(Has(x, "type=\"ellipsoid\" size=\"0.1 0.2 0.3\""), "baked ellipsoid written back as a primitive", x);
+  Check(Has(x, "<site name=\"aff_base_top\" type=\"sphere\" size=\"0.005\" group=\"4\" pos=\"0 0.1 0.2\""), "grasp pose becomes a hidden site", x);
   Check(r.bodies == 2 && r.actuators == 1, "counts");
   std::remove(path);
   if (g_failures) {

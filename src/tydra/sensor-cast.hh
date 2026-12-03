@@ -10,6 +10,7 @@
 /// Camera AOVs (pinhole `Camera` prim, looking down -Z with +Y up, horizontal FOV from focalLength and
 /// horizontalAperture): z-depth, ray range, world normal (facing the ray), instance id (1-based, 0 = background),
 /// semantic id (from `semantics:labels:*` token arrays, inherited from ancestors, 0 = unlabeled or background) and
+/// affordance id (the prim, or its nearest ancestor, carrying `LusdAffordanceAPI` instances; 0 = none) and
 /// optical flow in pixels between two sample times (rigid prim motion plus camera motion; background pixels carry only the
 /// camera's motion of a point at infinity, which is reported as 0).
 ///
@@ -39,6 +40,7 @@ struct SensorObject {
   std::string path;
   std::string semantic;  ///< empty when unlabeled
   int semantic_id = 0;   ///< 1-based index into SensorScene::labels, 0 = unlabeled
+  int affordance_id = 0; ///< 1-based index into SensorScene::affordance_prims: nearest prim (self or ancestor) with LusdAffordanceAPI
   int kind = 0;          ///< 0 mesh, 1 sphere, 2 cube, 3 cylinder, 4 capsule
   double world[16], inverse[16];
   double radius = 0, height = 0, size = 0;
@@ -55,6 +57,7 @@ class SensorScene {
 
   std::vector<SensorObject> objects;
   std::vector<std::string> labels;  ///< distinct semantic labels, id = index + 1
+  std::vector<std::string> affordance_prims;  ///< distinct prims carrying affordances, id = index + 1
   size_t triangles() const { return tri_.size() / 9; }
 
  private:
@@ -88,6 +91,8 @@ struct CameraImages {
   std::vector<float> normal;     ///< 3 per pixel, world space, 0 where nothing was hit
   std::vector<uint32_t> instance;
   std::vector<uint32_t> semantic;
+  std::vector<uint32_t> affordance;           ///< id of the nearest affordance-carrying prim (see affordance_paths), 0 = none
+  std::vector<std::string> affordance_paths;  ///< id = index + 1
   std::vector<float> flow;       ///< 2 per pixel (dx, dy) in pixels, only when a second time was given
 };
 

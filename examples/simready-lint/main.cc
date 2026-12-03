@@ -2,7 +2,7 @@
 // simready-lint: sim-readiness report for a robot / articulated USD Physics asset
 // (see src/tydra/simready-lint.hh and doc/simready-lint.md).
 //
-//   simready-lint INPUT.usd[a|c|z] [--json] [--max-per-rule N] [--fail-under SCORE] [--strict]
+//   simready-lint INPUT.usd[a|c|z] [--json] [--max-per-rule N] [--fail-under SCORE] [--strict] [--affordances]
 //
 // Exit status: 0 clean, 1 errors found (or the score is below --fail-under, or warnings under --strict),
 // 2 usage, 3 the stage could not be loaded.
@@ -31,6 +31,7 @@ std::string Esc(const std::string& s) {
 int main(int argc, char** argv) {
   using namespace lightusd::tydra;
   std::string input;
+  SimReadyOptions opt;
   bool json = false, strict = false;
   size_t per_rule = 5;
   int fail_under = -1;
@@ -44,10 +45,11 @@ int main(int argc, char** argv) {
     long n = 0;
     if (a == "--json") json = true;
     else if (a == "--strict") strict = true;
+    else if (a == "--affordances") opt.check_affordances = true;
     else if (a == "--max-per-rule") { if (!number(&n)) return 2; per_rule = static_cast<size_t>(n < 0 ? 0 : n); }
     else if (a == "--fail-under") { if (!number(&n)) return 2; fail_under = static_cast<int>(n); }
     else if (a == "-h" || a == "--help") {
-      std::puts("usage: simready-lint INPUT [--json] [--max-per-rule N] [--fail-under SCORE] [--strict]");
+      std::puts("usage: simready-lint INPUT [--json] [--max-per-rule N] [--fail-under SCORE] [--strict] [--affordances]");
       return 0;
     } else if (!a.empty() && a[0] != '-' && input.empty()) input = a;
     else { std::fprintf(stderr, "unknown argument %s\n", a.c_str()); return 2; }
@@ -60,7 +62,7 @@ int main(int argc, char** argv) {
     return 3;
   }
   SimReadyReport report;
-  if (!LintSimReady(stage, SimReadyOptions{}, &report, &err)) {
+  if (!LintSimReady(stage, opt, &report, &err)) {
     std::fprintf(stderr, "lint failed: %s\n", err.c_str());
     return 3;
   }

@@ -71,3 +71,9 @@ Mesh volume assumes a closed, consistently wound surface; open meshes are skippe
 overlap uses axis-aligned bounds of the collider shapes, so a diagonal link can be reported when its boxes touch but
 the shapes do not. The lint reads authored values: engine-specific fallbacks (PhysX default density, MuJoCo's
 geom-derived inertia) are described in messages, not simulated.
+
+## Affordance rules (opt-in)
+
+`simready-lint --affordances` (`SimReadyOptions::check_affordances`) adds `simready.affordance.invalid` (findings of the
+affordance validator, see [affordance.md](affordance.md)) and `simready.affordance.missing` (info: a dynamic body with a
+collider and mass at or below `max_graspable_mass`, 2 kg by default, that carries no `grasp` affordance).

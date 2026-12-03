@@ -223,6 +223,33 @@ class Exporter {
   }
 
   // Nearest rigid-body ancestor (by prim hierarchy), or -1.
+  // Body that owns an affordance: the prim itself when it is a body, else the nearest body ancestor, or -1.
+  int AffordanceOwner(const UsdPrim& p) const {
+    auto it = body_index_.find(p.GetPath().str());
+    return it != body_index_.end() ? it->second : OwnerBody(p);
+  }
+
+  // Grasp / handle poses become hidden sites (group 4) on the owning body, so MuJoCo planners can read them.
+  void EmitAffordanceSites(int depth, int owner, const Mat& body_world) {
+    for (const auto& pr : affordance_prims_) {
+      if (AffordanceOwner(pr.first) != owner) continue;
+      const std::string pre = "affordance:" + pr.second + ":";
+      const std::string type = GetTok(pr.first, (pre + "type").c_str());
+      if (type != "grasp" && type != "handle") continue;
+      const Value* v = Prop(pr.first, (pre + "pose").c_str());
+      const double* pm = v ? v->as_matrix4d() : nullptr;
+      if (!pm) continue;
+      Mat local;
+      std::memcpy(local.m, pm, sizeof local.m);
+      Mat rel = Mul(local, World(pr.first));
+      Mat inv;
+      if (Invert(body_world, &inv)) rel = Mul(rel, inv);
+      std::string base = "aff_" + SourceName(pr.first) + "_" + pr.second, name = base;
+      for (int n = 1; !used_site_.insert(name).second; ++n) name = base + "_" + std::to_string(n);
+      Line(depth, "<site name=\"" + XmlEscape(name) + "\" type=\"sphere\" size=\"0.005\" group=\"4\"" + PoseAttrs(Decompose(rel)) + "/>");
+    }
+  }
+
   int OwnerBody(const UsdPrim& p) const {
     for (UsdPrim a = p.GetParent(); a; a = a.GetParent()) {
       auto it = body_index_.find(a.GetPath().str());
@@ -235,6 +262,8 @@ class Exporter {
     std::vector<UsdPrim> joints, geoms, actuators, keyframes;
     stage_.Traverse([&](const UsdPrim& p) {
       const std::string& t = p.GetTypeName();
+      for (const std::string& api : p.GetAppliedSchemas())
+        if (api.compare(0, 18, "LusdAffordanceAPI:") == 0) affordance_prims_.push_back({p, api.substr(18)});
       if (HasApi(p, "MjcEqualityConnectAPI") || HasApi(p, "MjcEqualityWeldAPI") ||
           HasApi(p, "MjcEqualityJointAPI") || HasApi(p, "MjcEqualityTendonAPI"))
         equalities_.push_back(p);
@@ -349,6 +378,7 @@ class Exporter {
     Line(1, "<worldbody>");
     for (const UsdPrim& g : world_geoms_) EmitGeom(2, g, nullptr, Identity());
     for (const UsdPrim& s : sites_) if (OwnerBody(s) < 0) EmitSite(2, s, Identity());
+    EmitAffordanceSites(2, -1, Identity());
     for (const UsdPrim& c : cameras_) EmitCamera(2, c);
     for (const UsdPrim& l : lights_) EmitLight(2, l);
     for (int r : roots_) EmitBody(2, r, nullptr);
@@ -471,6 +501,7 @@ class Exporter {
     for (const UsdPrim& g : b.geoms) EmitGeom(depth + 1, g, &b, b.world);
     for (const UsdPrim& site : sites_)
       if (OwnerBody(site) == index) EmitSite(depth + 1, site, b.world);
+    EmitAffordanceSites(depth + 1, index, b.world);
     for (int c : b.children) EmitBody(depth + 1, c, &b);
     Line(depth, "</body>");
   }
@@ -1251,6 +1282,7 @@ class Exporter {
   std::set<std::string> used_body_, used_joint_, used_geom_, used_site_, used_tendon_, used_act_, used_sensor_,
       used_eq_, used_cam_, used_light_;
   std::map<std::string, std::string> geom_by_source_;    // source geom name -> emitted name
+  std::vector<std::pair<UsdPrim, std::string>> affordance_prims_;
   std::vector<UsdPrim> sites_, tendons_, sensors_, pairs_, cameras_, lights_, equalities_;
   std::map<std::string, std::string> mesh_by_content_;
   std::set<std::string> mesh_names_;

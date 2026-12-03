@@ -428,6 +428,9 @@ void AppendToolSchemas(nlohmann::json &result) {
                                         {"description", "Also run the sim-readiness lint on the session stage (inertia, "
                                                         "mass vs. volume, joint limits, drives, articulation roots, colliders, "
                                                         "adjacent-body filtering); adds a `simready` object with a 0-100 score"}};
+    schema["properties"]["affordances"] = {{"type", "boolean"},
+                                           {"description", "Also validate affordance annotations (grasp/handle poses, joints, "
+                                                           "approach and closing-span ray checks); adds an `affordances` object"}};
     add_tool("physics_validate",
              "Run the physics validation rules (articulations, joints, masses, colliders, MuJoCo/Newton extension "
              "attributes) on the session stage. Returns totals per rule and the first issues. With `simready: true` it "

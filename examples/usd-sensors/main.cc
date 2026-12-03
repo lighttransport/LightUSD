@@ -2,7 +2,7 @@
 // usd-sensors: ground-truth camera AOVs, LiDAR scans and rangefinders (see src/tydra/sensor-cast.hh).
 //
 //   usd-sensors camera STAGE --camera PATH [--size WxH] [--time T] [--time1 T1] -o PREFIX
-//       PREFIX_depth.pfm _range.pfm _normal.pfm _instance.pgm _semantic.pgm [_flow.pfm] PREFIX_legend.json
+//       PREFIX_depth.pfm _range.pfm _normal.pfm _instance.pgm _semantic.pgm _affordance.pgm [_flow.pfm] PREFIX_legend.json
 //   usd-sensors lidar STAGE --sensor PATH [--elevations a,b,..|--rings N --elev MIN:MAX] [--azimuth-count N]
 //       [--azimuth MIN:MAX] [--range MIN:MAX] [--noise S] [--dropout P] [--seed N] [--time T] -o scan.ply
 //   usd-sensors range STAGE SITE_PATH... [--cutoff C] [--time T]       (JSON: MuJoCo rangefinder distances, -1 = no hit)
@@ -110,6 +110,7 @@ int main(int argc, char** argv) {
     WritePfm(out + "_normal.pfm", im.width, im.height, 3, im.normal);
     WritePgm16(out + "_instance.pgm", im.width, im.height, im.instance);
     WritePgm16(out + "_semantic.pgm", im.width, im.height, im.semantic);
+    WritePgm16(out + "_affordance.pgm", im.width, im.height, im.affordance);
     if (co.with_flow) {
       std::vector<float> f3;
       for (size_t k = 0; k < im.flow.size(); k += 2) f3.insert(f3.end(), {im.flow[k], im.flow[k + 1], 0.f});
@@ -120,6 +121,8 @@ int main(int argc, char** argv) {
     for (size_t k = 0; k < inst.size(); ++k) j << (k ? "," : "") << "\"" << k + 1 << "\":\"" << Esc(inst[k]) << "\"";
     j << "},\"semantic\":{";
     for (size_t k = 0; k < labels.size(); ++k) j << (k ? "," : "") << "\"" << k + 1 << "\":\"" << Esc(labels[k]) << "\"";
+    j << "},\"affordance\":{";
+    for (size_t k = 0; k < im.affordance_paths.size(); ++k) j << (k ? "," : "") << "\"" << k + 1 << "\":\"" << Esc(im.affordance_paths[k]) << "\"";
     j << "}}\n";
     std::printf("%dx%d camera AOVs -> %s_*\n", im.width, im.height, out.c_str());
     return 0;

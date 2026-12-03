@@ -73,7 +73,7 @@ const char* kGoodJoint =
     "    float physics:lowerLimit = -90\n    float physics:upperLimit = 90\n"
     "    float drive:angular:physics:stiffness = 100\n    float drive:angular:physics:damping = 10\n";
 
-std::set<std::string> Rules(const std::string& usda, lightusd::tydra::SimReadyReport* report = nullptr) {
+std::set<std::string> Rules(const std::string& usda, lightusd::tydra::SimReadyReport* report = nullptr, bool affordances = false) {
   const char* path = "test_simready_lint_stage.usda";
   {
     std::ofstream f(path, std::ios::binary);
@@ -87,7 +87,9 @@ std::set<std::string> Rules(const std::string& usda, lightusd::tydra::SimReadyRe
   }
   if (!std::getenv("LIGHTUSD_KEEP_TEST_STAGE")) std::remove(path);
   lightusd::tydra::SimReadyReport r;
-  Check(lightusd::tydra::LintSimReady(stage, {}, &r, &err), "lint", err);
+  lightusd::tydra::SimReadyOptions opt;
+  opt.check_affordances = affordances;
+  Check(lightusd::tydra::LintSimReady(stage, opt, &r, &err), "lint", err);
   std::set<std::string> rules;
   for (const auto& i : r.issues) rules.insert(i.rule);
   if (report) *report = r;
@@ -183,6 +185,11 @@ int main() {
                            std::string("def Cube \"c\" (prepend apiSchemas = [\"PhysicsCollisionAPI\"])\n{\n    double size = 0.1\n") +
                                kScaled + "}\n")),
          "simready.collision.scale", false);
+  {
+    const std::string robot = Stage(good, Robot(kGoodBase, kGoodJoint));
+    Check(Rules(robot).count("simready.affordance.missing") == 0, "affordance rules are off by default");
+    Check(Rules(robot, nullptr, true).count("simready.affordance.missing") == 1, "light body without a grasp is reported when enabled");
+  }
   if (g_failures) {
     std::fprintf(stderr, "%d failure(s)\n", g_failures);
     return 1;

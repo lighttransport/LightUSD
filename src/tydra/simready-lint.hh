@@ -20,6 +20,7 @@
 ///   simready.collision.dynamicMesh / .heavyMesh / .scale         triangle meshes, their weight, round-shape scale
 ///   simready.collision.adjacent                                  overlapping jointed bodies are filtered
 ///   simready.material.default                                    colliders without a physics material
+///   simready.affordance.invalid / .missing                       (check_affordances) annotation errors; light bodies without a grasp
 #pragma once
 
 #include <cstddef>
@@ -52,6 +53,11 @@ struct SimReadyOptions {
   size_t max_collider_triangles = 5000;
   /// Report jointed bodies whose colliders overlap and are not filtered.
   bool check_adjacent_overlap = true;
+  /// Validate affordance annotations (simready.affordance.invalid) and report light dynamic bodies that carry no grasp
+  /// (simready.affordance.missing). Off by default: most assets are not annotated.
+  bool check_affordances = false;
+  /// Bodies at or below this authored mass (kg) are expected to be graspable.
+  double max_graspable_mass = 2.0;
 };
 
 struct SimReadyReport {

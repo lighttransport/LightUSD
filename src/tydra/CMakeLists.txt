@@ -81,6 +81,7 @@ set(TYDRA_SOURCES
     collision-decompose.cc
     episode.cc
     sensor-cast.cc
+    affordance.cc
     urdf-to-usd-support.cc
     urdf-to-usd-profile.cc
     urdf-to-usd-geometry.cc

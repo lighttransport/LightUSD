@@ -85,7 +85,7 @@ const char* kCamera = R"(#usda 1.0
 )
 def Xform "World"
 {
-    def Sphere "ball"
+    def Sphere "ball" (prepend apiSchemas = ["LusdAffordanceAPI:top"])
     {
         double radius = 1
         token[] semantics:labels:class = ["ball"]
@@ -186,6 +186,7 @@ int main() {
   Check(Near(im.normal[3 * center + 2], 1, 0.02), "normal faces the camera");
   Check(im.instance[center] == 1 && inst.size() == 1 && inst[0] == "/World/ball", "instance id");
   Check(im.semantic[center] == 1 && labels.size() == 1 && labels[0] == "ball", "semantic id");
+  Check(im.affordance[center] == 1 && im.affordance_paths.size() == 1 && im.affordance_paths[0] == "/World/ball", "affordance id");
   Check(im.instance[0] == 0 && im.depth[0] == 0 && im.semantic[0] == 0, "background is zero");
   const double tan_x = 20.0 / 2 / 50;
   const double expect = 1.0 / 9 / tan_x / 2 * 64;

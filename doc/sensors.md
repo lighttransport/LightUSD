@@ -13,7 +13,7 @@ usd-sensors range  robot.usda /World/Links/rig/s_up /World/Links/rig/s_px --cuto
 
 **Camera** (pinhole, looking down -Z, +Y up, horizontal FOV from `focalLength` / `horizontalAperture`): writes
 `_depth.pfm` (z-depth), `_range.pfm` (distance along the ray), `_normal.pfm` (world, facing the ray), `_instance.pgm` and
-`_semantic.pgm` (16-bit; 0 = background), `_legend.json` (id to prim path / label) and, with `--time1`, `_flow.pfm`
+`_semantic.pgm`, `_affordance.pgm` (16-bit; 0 = background, affordance = the prim or ancestor carrying `LusdAffordanceAPI`), `_legend.json` (id to prim path / label) and, with `--time1`, `_flow.pfm`
 (pixels, from rigid prim motion and camera motion between the two times). Semantic labels come from
 `semantics:labels:*` token arrays on the prim or an ancestor. Not supported: orthographic cameras, skinned or deforming
 meshes in the flow pass (the scene must keep the same prims).

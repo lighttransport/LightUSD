@@ -2,6 +2,7 @@
 //
 // Sim-readiness linter. See simready-lint.hh.
 #include "tydra/simready-lint.hh"
+#include "tydra/affordance.hh"
 
 #include <algorithm>
 #include <cmath>
@@ -155,6 +156,7 @@ class Linter {
     CheckArticulations();
     CheckColliders();
     CheckAdjacent();
+    if (opt_.check_affordances) CheckAffordances();
     Score();
   }
 
@@ -175,6 +177,21 @@ class Linter {
       if (it != body_index_.end()) return it->second;
     }
     return -1;
+  }
+
+  void CheckAffordances() {
+    AffordanceReport rep;
+    std::string e;
+    if (!ValidateAffordances(stage_, AffordanceOptions(), &rep, &e)) return;
+    for (const AffordanceIssue& i : rep.issues)
+      Add("simready.affordance.invalid", i.error ? LintSeverity::Error : LintSeverity::Warning, i.path, i.rule + ": " + i.message);
+    std::set<std::string> grasp_bodies;
+    for (const Affordance& a : rep.affordances)
+      if (a.type == "grasp" && !a.owner_body.empty()) grasp_bodies.insert(a.owner_body);
+    for (const Body& b : bodies_)
+      if (b.dynamic && b.has_mass && b.mass <= opt_.max_graspable_mass && !b.colliders.empty() && !grasp_bodies.count(b.path))
+        Add("simready.affordance.missing", LintSeverity::Info, b.path,
+            "light dynamic body (" + std::to_string(b.mass) + " kg) has no grasp affordance; add one with usd-affordance");
   }
 
   void Collect() {
