@@ -78,6 +78,7 @@ set(TYDRA_SOURCES
     simready-lint.cc
     mass-properties.cc
     domain-randomize.cc
+    collision-decompose.cc
     urdf-to-usd-support.cc
     urdf-to-usd-profile.cc
     urdf-to-usd-geometry.cc

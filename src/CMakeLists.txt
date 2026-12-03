@@ -1368,6 +1368,17 @@ if(LIGHTUSD_BUILD_EXAMPLES AND LIGHTUSD_WITH_TYDRA)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(usd-randomize PRIVATE -fexceptions)
     endif()
+    add_executable(usd-collision-gen
+        ../examples/usd-collision-gen/main.cc)
+    target_include_directories(usd-collision-gen PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/external)
+    target_link_libraries(usd-collision-gen PRIVATE tydra lightusd_core)
+    set_target_properties(usd-collision-gen PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(usd-collision-gen PRIVATE -fexceptions)
+    endif()
     add_executable(simready-lint
         ../examples/simready-lint/main.cc)
     target_include_directories(simready-lint PRIVATE
@@ -1689,6 +1700,11 @@ if(LIGHTUSD_BUILD_TESTS)
     )
     target_link_libraries(test_domain_randomize PRIVATE tydra lightusd_core)
     add_test(NAME core_test_domain_randomize COMMAND test_domain_randomize WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_executable(test_collision_decompose
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_collision_decompose.cc
+    )
+    target_link_libraries(test_collision_decompose PRIVATE tydra lightusd_core)
+    add_test(NAME core_test_collision_decompose COMMAND test_collision_decompose WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_executable(test_simready_lint
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_simready_lint.cc
     )
