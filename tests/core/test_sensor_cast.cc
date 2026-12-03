@@ -218,6 +218,130 @@ int main() {
           "orthographic flow", std::to_string(orth.flow[2 * center]));
   }
 
+  // deforming and skinned meshes: points at the requested time, and flow that follows them; lens offsets and clipping
+  {
+    const char* path = "test_sensor_deform.usda";
+    std::ofstream(path, std::ios::binary) << R"(#usda 1.0
+def Mesh "deform"
+{
+    point3f[] points.timeSamples = {0: [(-1.5, -0.5, 0), (-0.5, -0.5, 0), (-0.5, 0.5, 0), (-1.5, 0.5, 0)],
+                                    1: [(-1.25, -0.5, 0), (-0.25, -0.5, 0), (-0.25, 0.5, 0), (-1.25, 0.5, 0)]}
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+}
+def SkelRoot "rig"
+{
+    def Skeleton "skel" (prepend apiSchemas = ["SkelBindingAPI"])
+    {
+        uniform token[] joints = ["j"]
+        uniform matrix4d[] bindTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))]
+        uniform matrix4d[] restTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))]
+        rel skel:animationSource = </rig/anim>
+    }
+    def SkelAnimation "anim"
+    {
+        uniform token[] joints = ["j"]
+        float3[] translations.timeSamples = {0: [(0, 0, 0)], 1: [(0, 0.5, 0)]}
+        quatf[] rotations = [(1, 0, 0, 0)]
+        half3[] scales = [(1, 1, 1)]
+    }
+    def Mesh "skinned" (prepend apiSchemas = ["SkelBindingAPI"])
+    {
+        point3f[] points = [(0.5, -0.5, 0), (1.5, -0.5, 0), (1.5, 0.5, 0), (0.5, 0.5, 0)]
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        rel skel:skeleton = </rig/skel>
+        int[] primvars:skel:jointIndices = [0, 0, 0, 0] (elementSize = 1
+            interpolation = "vertex")
+        float[] primvars:skel:jointWeights = [1, 1, 1, 1] (elementSize = 1
+            interpolation = "vertex")
+    }
+}
+def Camera "plain"
+{
+    token projection = "orthographic"
+    float horizontalAperture = 40
+    double3 xformOp:translate = (0, 0, 5)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}
+def Camera "shifted"
+{
+    token projection = "orthographic"
+    float horizontalAperture = 40
+    float horizontalApertureOffset = 10
+    double3 xformOp:translate = (0, 0, 5)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}
+def Camera "clipped"
+{
+    float focalLength = 10
+    float horizontalAperture = 20
+    float2 clippingRange = (5.5, 100)
+    double3 xformOp:translate = (0, 0, 5)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}
+def Camera "lens"
+{
+    float focalLength = 10
+    float horizontalAperture = 20
+    float horizontalApertureOffset = 2
+    double3 xformOp:translate = (0, 0, 5)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}
+def Cube "box"
+{
+    double size = 1
+    double3 xformOp:translate = (0, 0, -2)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}
+)";
+    lightusd::Stage ds;
+    std::string warn;
+    Check(lightusd::LoadUSDComposed(path, &ds, &warn, &err), "deform stage", err);
+    // 4 x 3 unit view, 64 x 48 pixels = 16 pixels per unit; u(x) = (x + 2) * 16, v(y) = (1.5 - y) * 16
+    CameraOptions opt;
+    opt.width = 64;
+    opt.height = 48;
+    opt.time = 0;
+    opt.with_flow = true;
+    opt.time1 = 1;
+    CameraImages im0, im1;
+    std::vector<std::string> names, tags;
+    Check(RenderCameraImages(ds, "/plain", opt, &im0, &names, &tags, &err), "deforming camera", err);
+    auto at = [](int u, int v) { return static_cast<size_t>(v) * 64 + static_cast<size_t>(u); };
+    auto name = [&](const CameraImages& im, int u, int v) { return im.instance[at(u, v)] ? names[im.instance[at(u, v)] - 1] : std::string(); };
+    Check(name(im0, 16, 23) == "/deform" && name(im0, 47, 23) == "/rig/skinned", "both meshes seen at time 0");
+    Check(Near(im0.flow[2 * at(16, 23)], 4, 1e-4) && Near(im0.flow[2 * at(16, 23) + 1], 0, 1e-4),
+          "flow follows deforming points", std::to_string(im0.flow[2 * at(16, 23)]));
+    Check(Near(im0.flow[2 * at(47, 23)], 0, 1e-4) && Near(im0.flow[2 * at(47, 23) + 1], -8, 1e-4),
+          "flow follows the skinned mesh", std::to_string(im0.flow[2 * at(47, 23) + 1]));
+    opt.with_flow = false;
+    opt.time = 1;
+    Check(RenderCameraImages(ds, "/plain", opt, &im1, &names, &tags, &err), "time 1", err);
+    // the skinned quad moved up 0.5: rows 8..23 instead of 16..31
+    Check(name(im1, 47, 10) == "/rig/skinned" && name(im0, 47, 10).empty() && name(im1, 47, 28).empty(), "skinning applied at time 1");
+    // the offset shifts the view one unit to +x
+    opt.time = 0;
+    CameraImages sh;
+    Check(RenderCameraImages(ds, "/shifted", opt, &sh, &names, &tags, &err), "shifted", err);
+    Check(name(sh, 31, 23) == "/rig/skinned" && name(sh, 0, 23) == "/deform" && name(sh, 50, 23).empty(), "orthographic aperture offset");
+    // perspective: tan_x = 1, offset 0.2; the center ray hits z = 0 plane (5 away) at x = 1.0, on the skinned quad
+    CameraImages lens;
+    Check(RenderCameraImages(ds, "/lens", opt, &lens, &names, &tags, &err), "lens", err);
+    Check(name(lens, 32, 23) == "/rig/skinned", "perspective aperture offset", name(lens, 32, 23));
+    // near plane at 5.5 removes the z = 0 meshes and cuts into nothing else: the cube's top at z-depth 6.5 is seen
+    CameraImages cl;
+    Check(RenderCameraImages(ds, "/clipped", opt, &cl, &names, &tags, &err), "clipped", err);
+    Check(name(cl, 32, 24) == "/box" && Near(cl.depth[at(32, 24)], 6.5, 1e-5), "near plane clips in front", std::to_string(cl.depth[at(32, 24)]));
+    // a ray starting inside a cube hits its far side
+    SensorScene sc;
+    Check(SensorScene::Build(ds, 0, &sc, &err), "scene", err);
+    const double inside[3] = {0, 0, -2}, down[3] = {0, 0, -1};
+    SensorHit hit;
+    Check(sc.Cast(inside, down, 1e-9, 1e9, &hit) && Near(hit.t, 0.5, 1e-9) && Near(hit.normal[2], 1, 1e-9), "cube from inside");
+    std::remove(path);
+  }
+
   std::remove("test_sensor_range.usda");
   std::remove("test_sensor_camera.usda");
   if (g_failures) {

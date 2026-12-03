@@ -8,6 +8,7 @@
 
 #include "eval/xform-eval.hh"
 #include "stage/stage.hh"
+#include "tydra/render-extract.hh"
 #include "tydra/stage-physics-util.hh"
 
 namespace lightusd {
@@ -105,9 +106,9 @@ bool HitCylinder(const double* o, const double* d, int axis, double r, double hh
 }
 
 bool HitBox(const double* o, const double* d, double half, double tmin, double tmax, double* t, double* n) {
-  double t0 = tmin, t1 = tmax;
-  int axis = -1;
-  double sign = 0;
+  double t0 = -kInf, t1 = kInf;
+  int axis = -1, exit_axis = -1;
+  double sign = 0, exit_sign = 0;
   for (int i = 0; i < 3; ++i) {
     if (d[i] == 0) {
       if (std::fabs(o[i]) > half) return false;
@@ -116,10 +117,12 @@ bool HitBox(const double* o, const double* d, double half, double tmin, double t
     double a = (-half - o[i]) / d[i], b = (half - o[i]) / d[i], sg = -1;
     if (a > b) std::swap(a, b), sg = 1;
     if (a > t0) t0 = a, axis = i, sign = sg;
-    t1 = std::min(t1, b);
+    if (b < t1) t1 = b, exit_axis = i, exit_sign = -sg;
     if (t0 > t1) return false;
   }
-  if (axis < 0) return false;  // started inside
+  // the entry face, or the exit face when the range starts inside
+  if (!(t0 > tmin)) t0 = t1, axis = exit_axis, sign = exit_sign;
+  if (axis < 0 || !(t0 > tmin && t0 <= tmax)) return false;
   *t = t0;
   n[0] = n[1] = n[2] = 0;
   n[axis] = sign;
@@ -150,6 +153,7 @@ bool ApplySensorNoise(const SensorNoise& n, uint64_t index, double* range) {
 bool SensorScene::Build(const Stage& stage, double time, SensorScene* out, std::string* err) {
   *out = SensorScene();
   std::map<std::string, int> label_ids;
+  std::string failure;
   stage.Traverse([&](const UsdPrim& p) {
     const std::string& t = p.GetTypeName();
     int kind = -1;
@@ -201,9 +205,18 @@ bool SensorScene::Build(const Stage& stage, double time, SensorScene* out, std::
     const int index = static_cast<int>(out->objects.size());
     if (kind == 0) {
       std::vector<double> pts;
-      if (const Value* pv = Prop(p, "points")) {
-        if (auto a = pv->as_float_array()) pts.assign(a.begin(), a.end());
-        else pts = Arr(pv);
+      ValueArrayRead<float> rest;
+      if (ReadFloatArray(p, "points", time, &rest)) {
+        std::vector<float> skinned;
+        std::string why;
+        if (!EvaluateSkinnedPoints(stage, p, time, rest, &skinned, &why)) {
+          failure = "cannot skin " + o.path + ": " + why;
+          return false;
+        }
+        if (skinned.empty()) pts.assign(rest.begin(), rest.end());
+        else pts.assign(skinned.begin(), skinned.end());
+      } else if (const Value* pv = Prop(p, "points")) {
+        pts = Arr(pv);  // point types other than float3[]
       }
       const std::vector<double> idx = Arr(Prop(p, "faceVertexIndices")), counts = Arr(Prop(p, "faceVertexCounts"));
       const size_t nv = pts.size() / 3;
@@ -233,6 +246,10 @@ bool SensorScene::Build(const Stage& stage, double time, SensorScene* out, std::
     out->objects.push_back(std::move(o));
     return true;
   });
+  if (!failure.empty()) {
+    *err = failure;
+    return false;
+  }
   if (out->objects.empty()) {
     *err = "no castable geometry (Mesh, Sphere, Cube, Cylinder, Capsule) in the stage";
     return false;
@@ -288,7 +305,8 @@ bool SensorScene::Cast(const double o[3], const double dir[3], double tmin, doub
   double d[3] = {dir[0], dir[1], dir[2]};
   Normalize(d);
   double best = tmax;
-  int best_obj = -1;
+  int best_obj = -1, best_tri = -1;
+  double bu = 0, bv = 0;
   double bn[3] = {0, 0, 0};
   // triangles
   if (!nodes_.empty()) {
@@ -326,6 +344,7 @@ bool SensorScene::Cast(const double o[3], const double dir[3], double tmin, doub
         const double tt = Dot(e2, q) * id;
         if (tt > tmin && tt < best) {
           best = tt, best_obj = tri_object_[static_cast<size_t>(ti)];
+          best_tri = ti, bu = u, bv = v;
           bn[0] = e1[1] * e2[2] - e1[2] * e2[1], bn[1] = e1[2] * e2[0] - e1[0] * e2[2], bn[2] = e1[0] * e2[1] - e1[1] * e2[0];
         }
       }
@@ -363,7 +382,7 @@ bool SensorScene::Cast(const double o[3], const double dir[3], double tmin, doub
       std::memcpy(n, nb, sizeof n);
     }
     if (ok && t < best) {
-      best = t, best_obj = static_cast<int>(i);
+      best = t, best_obj = static_cast<int>(i), best_tri = -1;
       // normal to world: row-vector n * inverse^T
       for (int c = 0; c < 3; ++c) bn[c] = n[0] * ob.inverse[4 * c] + n[1] * ob.inverse[4 * c + 1] + n[2] * ob.inverse[4 * c + 2];
     }
@@ -372,10 +391,26 @@ bool SensorScene::Cast(const double o[3], const double dir[3], double tmin, doub
   hit->hit = true;
   hit->t = best;
   hit->object = best_obj;
+  hit->triangle = best_tri;
+  if (best_tri >= 0) hit->u = bu, hit->v = bv;
   for (int c = 0; c < 3; ++c) hit->point[c] = o[c] + best * d[c];
   Normalize(bn);
   if (Dot(bn, d) > 0) for (double& x : bn) x = -x;
   std::memcpy(hit->normal, bn, sizeof bn);
+  return true;
+}
+
+bool SensorScene::TrianglePoint(int triangle, double u, double v, double out[3]) const {
+  if (triangle < 0 || static_cast<size_t>(triangle) >= tri_object_.size()) return false;
+  const double* t = &tri_[9 * static_cast<size_t>(triangle)];
+  for (int c = 0; c < 3; ++c) out[c] = (1 - u - v) * t[c] + u * t[3 + c] + v * t[6 + c];
+  return true;
+}
+
+bool SensorScene::SameTopology(const SensorScene& other) const {
+  if (objects.size() != other.objects.size() || tri_object_ != other.tri_object_) return false;
+  for (size_t i = 0; i < objects.size(); ++i)
+    if (objects[i].path != other.objects[i].path) return false;
   return true;
 }
 
@@ -453,13 +488,24 @@ bool RenderCameraImages(const Stage& stage, const std::string& camera_path, cons
   const double tan_x = ha / 2 / focal, tan_y = tan_x * opt.height / opt.width;
   // Orthographic: USD gives apertures in tenths of a scene unit; the focal length plays no part.
   const double half_x = ha / 20, half_y = half_x * opt.height / opt.width;
+  // Aperture offsets shift the view window (same units as the aperture).
+  double h_off = 0, v_off = 0;
+  GetNum(cam, "horizontalApertureOffset", &h_off);
+  GetNum(cam, "verticalApertureOffset", &v_off);
+  const double off_x = ortho ? h_off / 10 : h_off / focal, off_y = ortho ? v_off / 10 : v_off / focal;
+  // An authored clippingRange limits z-depth. USD's fallback (near = 1) is not applied: it would cut close objects.
+  double clip[2] = {1e-9, 1e30};
+  if (const Value* cr = Prop(cam, "clippingRange")) {
+    if (!Vec(cr, 2, clip) || !(clip[0] >= 0) || !(clip[1] > clip[0])) { *err = "invalid clippingRange"; return false; }
+    clip[0] = std::max(clip[0], 1e-9);
+  }
   double c0[16], c1[16];
   if (!SensorFrame(stage, camera_path, opt.time, c0, err)) return false;
   SensorScene s0, s1;
   if (!SensorScene::Build(stage, opt.time, &s0, err)) return false;
   if (opt.with_flow) {
     if (!SensorFrame(stage, camera_path, opt.time1, c1, err) || !SensorScene::Build(stage, opt.time1, &s1, err)) return false;
-    if (s1.objects.size() != s0.objects.size()) { *err = "the scene changes between the two times; flow needs the same prims"; return false; }
+    if (!s0.SameTopology(s1)) { *err = "the scene changes between the two times; flow needs the same prims and mesh topology"; return false; }
   }
   const size_t n = static_cast<size_t>(opt.width) * static_cast<size_t>(opt.height);
   out->width = opt.width, out->height = opt.height;
@@ -490,20 +536,22 @@ bool RenderCameraImages(const Stage& stage, const std::string& camera_path, cons
     for (int i = 0; i < opt.width; ++i) {
       const size_t k = static_cast<size_t>(j) * static_cast<size_t>(opt.width) + static_cast<size_t>(i);
       const double nx = (i + 0.5) / opt.width * 2 - 1, ny = 1 - (j + 0.5) / opt.height * 2;
-      const double dc[3] = {nx * tan_x, ny * tan_y, -1};
+      const double dc[3] = {nx * tan_x + off_x, ny * tan_y + off_y, -1};
       double d[3], from[3] = {o[0], o[1], o[2]};
       if (ortho) {
         for (int c = 0; c < 3; ++c) {
           d[c] = fwd[c];
-          from[c] += right0[c] * nx * half_x + up0[c] * ny * half_y;
+          from[c] += right0[c] * (nx * half_x + off_x) + up0[c] * (ny * half_y + off_y);
         }
       } else {
         XformDir(c0, dc, d);
       }
-      SensorHit h;
-      if (!s0.Cast(from, d, 1e-9, 1e30, &h)) continue;
       double dn[3] = {d[0], d[1], d[2]};
       Normalize(dn);
+      const double along = Dot(dn, fwd);  // cosine to the view axis: converts the clipping planes to ray distances
+      if (!(along > 1e-9)) continue;
+      SensorHit h;
+      if (!s0.Cast(from, d, clip[0] / along, clip[1] / along, &h)) continue;
       out->range[k] = static_cast<float>(h.t);
       out->depth[k] = static_cast<float>(h.t * Dot(dn, fwd));
       for (int c = 0; c < 3; ++c) out->normal[3 * k + static_cast<size_t>(c)] = static_cast<float>(h.normal[c]);
@@ -512,14 +560,18 @@ bool RenderCameraImages(const Stage& stage, const std::string& camera_path, cons
       out->affordance[k] = static_cast<uint32_t>(s0.objects[static_cast<size_t>(h.object)].affordance_id);
       if (opt.with_flow) {
         double pl[3], p1[3], pc[3];
-        XformPoint(s0.objects[static_cast<size_t>(h.object)].inverse, h.point, pl);
-        XformPoint(s1.objects[static_cast<size_t>(h.object)].world, pl, p1);
+        // where the same surface point is at the second time: by barycentrics for meshes (deformation, skinning),
+        // by the prim's transform for analytic shapes
+        if (!s1.TrianglePoint(h.triangle, h.u, h.v, p1)) {
+          XformPoint(s0.objects[static_cast<size_t>(h.object)].inverse, h.point, pl);
+          XformPoint(s1.objects[static_cast<size_t>(h.object)].world, pl, p1);
+        }
         XformPoint(inv1.m, p1, pc);
         if (pc[2] < -1e-9) {
-          double sx = pc[0] / -pc[2] / tan_x, sy = pc[1] / -pc[2] / tan_y;  // -1..1 over the image
+          double sx = (pc[0] / -pc[2] - off_x) / tan_x, sy = (pc[1] / -pc[2] - off_y) / tan_y;  // -1..1 over the image
           if (ortho) {
             const double rel[3] = {p1[0] - c1[12], p1[1] - c1[13], p1[2] - c1[14]};
-            sx = Dot(rel, right1) / half_x, sy = Dot(rel, up1) / half_y;
+            sx = (Dot(rel, right1) - off_x) / half_x, sy = (Dot(rel, up1) - off_y) / half_y;
           }
           const double px = (sx + 1) / 2 * opt.width, py = (1 - sy) / 2 * opt.height;
           out->flow[2 * k] = static_cast<float>(px - (i + 0.5));

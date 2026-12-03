@@ -3,17 +3,18 @@
 /// @file sensor-cast.hh
 /// @brief Ground-truth sensor casting: camera AOVs, LiDAR scans and MuJoCo-style rangefinders on the CPU.
 ///
-/// The scene is every visible Mesh (triangles, in a BVH) and analytic Sphere / Cube / Cylinder / Capsule of the
-/// composed stage, with prims whose purpose is `guide` or `proxy` or whose visibility is `invisible` left out. Rays are
+/// The scene is every visible Mesh (triangles, in a BVH; points at the requested time, with UsdSkel skinning applied
+/// but not blend shapes) and analytic Sphere / Cube / Cylinder / Capsule of the composed stage, with prims whose purpose is `guide` or `proxy` or whose visibility is `invisible` left out. Rays are
 /// cast in world space; analytic shapes are intersected in their own space so non-uniform scale stays exact.
 ///
 /// Camera AOVs (`Camera` prim looking down -Z with +Y up; perspective: pinhole, horizontal FOV from focalLength and
 /// horizontalAperture; orthographic: parallel rays over a view horizontalAperture/10 scene units wide; the vertical
-/// extent follows the image aspect): z-depth, ray range, world normal (facing the ray), instance id (1-based, 0 = background),
+/// extent follows the image aspect; aperture offsets shift the view and an authored clippingRange limits z-depth):
+/// z-depth, ray range, world normal (facing the ray), instance id (1-based, 0 = background),
 /// semantic id (from `semantics:labels:*` token arrays, inherited from ancestors, 0 = unlabeled or background) and
 /// affordance id (the prim, or its nearest ancestor, carrying `LusdAffordanceAPI` instances; 0 = none) and
-/// optical flow in pixels between two sample times (rigid prim motion plus camera motion; background pixels carry only the
-/// camera's motion of a point at infinity, which is reported as 0).
+/// optical flow in pixels between two sample times (prim motion, mesh deformation and skinning plus camera motion;
+/// background pixels are reported as 0).
 ///
 /// LiDAR: sensor frame x forward, y left, z up; rays from a list of elevation angles and an azimuth sweep.
 /// Rangefinder: MuJoCo convention, the ray starts at the site and goes along its +Z, the result is the distance or -1.
@@ -35,6 +36,8 @@ struct SensorHit {
   double point[3] = {0, 0, 0};
   double normal[3] = {0, 0, 0};  ///< unit, facing the ray origin
   int object = -1;
+  int triangle = -1;     ///< mesh hits: triangle index and barycentric coordinates of the 2nd and 3rd vertex
+  double u = 0, v = 0;
 };
 
 struct SensorObject {
@@ -60,6 +63,10 @@ class SensorScene {
   std::vector<std::string> labels;  ///< distinct semantic labels, id = index + 1
   std::vector<std::string> affordance_prims;  ///< distinct prims carrying affordances, id = index + 1
   size_t triangles() const { return tri_.size() / 9; }
+  /// World position of a barycentric point of a triangle (see SensorHit).
+  bool TrianglePoint(int triangle, double u, double v, double out[3]) const;
+  /// Same triangles in the same order, belonging to the same objects (a prerequisite for optical flow).
+  bool SameTopology(const SensorScene& other) const;
 
  private:
   struct Node {

@@ -13,12 +13,16 @@ usd-sensors range  robot.usda /World/Links/rig/s_up /World/Links/rig/s_px --cuto
 
 **Camera** (looking down -Z, +Y up; perspective is a pinhole with the horizontal FOV from `focalLength` /
 `horizontalAperture`; `orthographic` casts parallel rays over a view `horizontalAperture / 10` scene units wide; the
-vertical extent follows the image aspect, and aperture offsets and `clippingRange` are not applied): writes
+vertical extent follows the image aspect. Aperture offsets shift the view, and an authored `clippingRange` limits
+z-depth (USD's fallback near plane of 1 unit is not applied)): writes
 `_depth.pfm` (z-depth), `_range.pfm` (distance along the ray), `_normal.pfm` (world, facing the ray), `_instance.pgm` and
 `_semantic.pgm`, `_affordance.pgm` (16-bit; 0 = background, affordance = the prim or ancestor carrying `LusdAffordanceAPI`), `_legend.json` (id to prim path / label) and, with `--time1`, `_flow.pfm`
-(pixels, from rigid prim motion and camera motion between the two times). Semantic labels come from
-`semantics:labels:*` token arrays on the prim or an ancestor. Not supported: skinned or deforming
-meshes in the flow pass (the scene must keep the same prims).
+(pixels, from prim motion, mesh deformation, skinning and camera motion between the two times). Semantic labels come from
+`semantics:labels:*` token arrays on the prim or an ancestor. The flow pass needs the same prims and mesh
+topology at both times.
+
+All sensors cast meshes with their points at the requested time and UsdSkel skinning applied (the tool fails on a skin
+it cannot evaluate rather than showing the bind pose). Blend shapes are not applied.
 
 **LiDAR**: sensor frame x forward, y left, z up. One ring per elevation, `--azimuth-count` steps over the azimuth range.
 PLY output has x y z range intensity ring (intensity = cosine of the incidence angle). Noise is seeded and keyed by the ray
