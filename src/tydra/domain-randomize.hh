@@ -45,13 +45,18 @@ struct RandomizeSpec {
   RandomizeRange force;
   /// physics:gravityMagnitude of every PhysicsScene.
   RandomizeRange gravity;
+  /// `inputs:intensity` of every light.
+  RandomizeRange light;
+  /// Constant `inputs:diffuseColor` of every UsdPreviewSurface-style Shader, one independent factor per channel,
+  /// clamped to [0, 1] (appearance / texture tint randomization; textured inputs are left alone).
+  RandomizeRange color;
 };
 
 /// One randomized scalar: the prim, the attribute and the value authored in the base stage.
 struct RandomizedParameter {
   std::string path;
-  std::string attribute;
-  std::string group;  ///< "mass", "friction", "restitution", "damping", "stiffness", "force", "gravity"
+  std::string attribute;  ///< a color channel is listed as `inputs:diffuseColor.r`, `.g`, `.b`
+  std::string group;  ///< "mass", "friction", "restitution", "damping", "stiffness", "force", "gravity", "light", "color"
   double base = 0;
 };
 

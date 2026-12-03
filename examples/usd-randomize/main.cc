@@ -3,7 +3,7 @@
 // (see src/tydra/domain-randomize.hh).
 //
 //   usd-randomize INPUT.usd[a|c|z] -o PREFIX [--seed N] [--count N] [--mass LO:HI] [--friction LO:HI]
-//                 [--restitution LO:HI] [--damping LO:HI] [--stiffness LO:HI] [--force LO:HI] [--gravity LO:HI] [--log]
+//                 [--restitution LO:HI] [--damping LO:HI] [--stiffness LO:HI] [--force LO:HI] [--gravity LO:HI] [--light LO:HI] [--color LO:HI] [--log]
 //
 // Writes PREFIX_0000.usda ... one override layer per sample, and PREFIX.csv (one row per sample, one column per
 // randomized scalar; the first three header rows are prim path, attribute and base value).
@@ -40,7 +40,7 @@ int main(int argc, char** argv) {
   bool log = false;
   const char* usage =
       "usage: usd-randomize INPUT -o PREFIX [--seed N] [--count N] [--mass LO:HI] [--friction LO:HI] [--restitution LO:HI]\n"
-      "                     [--damping LO:HI] [--stiffness LO:HI] [--force LO:HI] [--gravity LO:HI] [--log]";
+      "                     [--damping LO:HI] [--stiffness LO:HI] [--force LO:HI] [--gravity LO:HI] [--light LO:HI] [--color LO:HI] [--log]";
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "-h" || a == "--help") { std::puts(usage); return 0; }
@@ -59,11 +59,13 @@ int main(int argc, char** argv) {
     else if (a == "--stiffness") r = &spec.stiffness;
     else if (a == "--force") r = &spec.force;
     else if (a == "--gravity") r = &spec.gravity;
+    else if (a == "--light") r = &spec.light;
+    else if (a == "--color") r = &spec.color;
     else { std::fprintf(stderr, "unknown argument %s\n%s\n", a.c_str(), usage); return 2; }
     if (r && !ParseRange(v, r)) { std::fprintf(stderr, "%s expects LO:HI\n", a.c_str()); return 2; }
   }
   if (input.empty() || prefix.empty()) { std::fprintf(stderr, "%s\n", usage); return 2; }
-  for (RandomizeRange* r : {&spec.mass, &spec.friction, &spec.restitution, &spec.damping, &spec.stiffness, &spec.force, &spec.gravity})
+  for (RandomizeRange* r : {&spec.mass, &spec.friction, &spec.restitution, &spec.damping, &spec.stiffness, &spec.force, &spec.gravity, &spec.light, &spec.color})
     r->log_uniform = log;
   lightusd::Stage stage;
   std::string warn, err;

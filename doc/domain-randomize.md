@@ -18,6 +18,8 @@ Output: `out/rand_0000.usda` ... (sublayer each over the asset: `subLayers = [@o
 | `--restitution` | `physics:restitution`, clamped to [0, 1] |
 | `--damping` `--stiffness` `--force` | `drive:<axis>:physics:damping` / `stiffness` / `maxForce` of every `PhysicsDriveAPI` |
 | `--gravity` | `physics:gravityMagnitude` of the PhysicsScene |
+| `--light` | `inputs:intensity` of every light |
+| `--color` | constant `inputs:diffuseColor` of every Shader, one independent factor per channel, clamped to [0, 1] |
 
 Guarantees (tested in `tests/core/test_domain_randomize.cc`):
 
@@ -26,6 +28,15 @@ Guarantees (tested in `tests/core/test_domain_randomize.cc`):
 - Only authored, non-zero values are touched; nothing is invented and a zero stays unset.
 - Re-reading a layer through a composed stage reproduces the CSV values.
 
-Library entry point: `tydra::RandomizePhysics` (`src/tydra/domain-randomize.hh`) returns the same matrix and layer
-texts, so a binding can hand `values` to NumPy without touching the files. Not covered yet: lighting and texture
-randomization, and the NumPy binding itself.
+Library entry point: `tydra::RandomizePhysics` (`src/tydra/domain-randomize.hh`). Python gets the same matrix as NumPy
+arrays (it runs the tool, so the draws are identical):
+
+```python
+from lightusd import randomize
+batch = randomize.sample("robot.usda", "out/rand", {"mass": (0.8, 1.2), "light": (0.5, 1.5)}, count=64, seed=3)
+batch.values        # (64, parameters)
+batch.column("/World/Links/hand", "physics:mass")
+```
+
+Textured `diffuseColor` inputs are connections rather than constants and are left alone; swapping texture files is not
+covered.

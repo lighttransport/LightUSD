@@ -21,7 +21,8 @@ struct Entry {
   std::string path, attr, group, type;  // type: "float" | "double" | "float3" | "double3"
   double base[3] = {0, 0, 0};
   int n = 1;            // components
-  bool column = false;  // n == 1 and reported in the parameter matrix
+  bool column = false;  // reported in the parameter matrix (n components)
+  bool per_component = false;  // independent factor per component (colors)
   double lo_clamp = 0, hi_clamp = 0;  // clamp when hi_clamp > lo_clamp
 };
 
@@ -55,6 +56,8 @@ const RandomizeRange* RangeFor(const RandomizeSpec& s, const std::string& group)
   if (group == "stiffness") return &s.stiffness;
   if (group == "force") return &s.force;
   if (group == "gravity") return &s.gravity;
+  if (group == "light") return &s.light;
+  if (group == "color") return &s.color;
   return nullptr;
 }
 
@@ -75,7 +78,7 @@ bool RandomizePhysics(const Stage& stage, const RandomizeSpec& spec, RandomizeRe
   if (spec.count == 0) { *err = "count must be at least 1"; return false; }
   for (auto& kv : std::vector<std::pair<const RandomizeRange*, const char*>>{{&spec.mass, "mass"}, {&spec.friction, "friction"},
         {&spec.restitution, "restitution"}, {&spec.damping, "damping"}, {&spec.stiffness, "stiffness"}, {&spec.force, "force"},
-        {&spec.gravity, "gravity"}})
+        {&spec.gravity, "gravity"}, {&spec.light, "light"}, {&spec.color, "color"}})
     if (!Validate(*kv.first, kv.second, err)) return false;
 
   std::vector<Entry> entries;
@@ -125,6 +128,25 @@ bool RandomizePhysics(const Stage& stage, const RandomizeSpec& spec, RandomizeRe
       if (spec.stiffness.enabled) add_scalar(p, pre + "stiffness", "stiffness");
       if (spec.force.enabled) add_scalar(p, pre + "maxForce", "force");
     }
+    if (spec.light.enabled && p.GetTypeName().size() > 5 && p.GetTypeName().compare(p.GetTypeName().size() - 5, 5, "Light") == 0)
+      add_scalar(p, "inputs:intensity", "light");
+    if (spec.color.enabled && p.GetTypeName() == "Shader") {
+      double c[3];
+      const Value* cv = Prop(p, "inputs:diffuseColor");
+      if (Vec(cv, 3, c)) {
+        Entry en;
+        en.path = p.GetPath().str();
+        en.attr = "inputs:diffuseColor";
+        en.group = "color";
+        en.type = "color3f";
+        en.n = 3;
+        en.column = true;
+        en.per_component = true;
+        en.lo_clamp = 0, en.hi_clamp = 1;
+        for (int i = 0; i < 3; ++i) en.base[i] = c[i];
+        entries.push_back(en);
+      }
+    }
     if (spec.gravity.enabled && p.GetTypeName() == "PhysicsScene") add_scalar(p, "physics:gravityMagnitude", "gravity");
     return true;
   });
@@ -133,8 +155,12 @@ bool RandomizePhysics(const Stage& stage, const RandomizeSpec& spec, RandomizeRe
   });
   if (entries.empty()) out->warnings.push_back("nothing to randomize: no authored value matches the requested parameters");
 
-  for (const Entry& en : entries)
-    if (en.column) out->parameters.push_back({en.path, en.attr, en.group, en.base[0]});
+  for (const Entry& en : entries) {
+    if (!en.column) continue;
+    if (en.n == 1) out->parameters.push_back({en.path, en.attr, en.group, en.base[0]});
+    else
+      for (int i = 0; i < en.n; ++i) out->parameters.push_back({en.path, en.attr + (i == 0 ? ".r" : i == 1 ? ".g" : ".b"), en.group, en.base[i]});
+  }
 
   for (size_t s = 0; s < spec.count; ++s) {
     struct Node {
@@ -145,14 +171,16 @@ bool RandomizePhysics(const Stage& stage, const RandomizeSpec& spec, RandomizeRe
     std::vector<double> row;
     for (const Entry& en : entries) {
       const RandomizeRange& r = *RangeFor(spec, en.group);
-      const double u = Uniform01(spec.seed, s, en.path, en.group);
-      double factor = r.lo + (r.hi - r.lo) * u;
-      if (r.log_uniform) factor = std::exp(std::log(r.lo) + (std::log(r.hi) - std::log(r.lo)) * u);
       double v[3];
-      for (int i = 0; i < en.n; ++i) v[i] = en.base[i] * factor;
+      for (int i = 0; i < en.n; ++i) {
+        const double u = Uniform01(spec.seed, s, en.path, en.per_component ? en.group + std::to_string(i) : en.group);
+        double factor = r.lo + (r.hi - r.lo) * u;
+        if (r.log_uniform) factor = std::exp(std::log(r.lo) + (std::log(r.hi) - std::log(r.lo)) * u);
+        v[i] = en.base[i] * factor;
+      }
       if (en.hi_clamp > en.lo_clamp)
         for (int i = 0; i < en.n; ++i) v[i] = std::min(en.hi_clamp, std::max(en.lo_clamp, v[i]));
-      if (en.column) row.push_back(v[0]);
+      if (en.column) for (int i = 0; i < en.n; ++i) row.push_back(v[i]);
       std::string line = en.type + " " + en.attr + " = ";
       if (en.n == 1) line += F(v[0]);
       else line += "(" + F(v[0]) + ", " + F(v[1]) + ", " + F(v[2]) + ")";

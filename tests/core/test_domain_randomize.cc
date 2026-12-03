@@ -153,6 +153,40 @@ int main() {
   Check(!RandomizePhysics(stage, bad, &rb, &err), "reversed range rejected");
   bad.mass = {true, 0.0, 1.0, true};
   Check(!RandomizePhysics(stage, bad, &rb, &err), "log-uniform needs lo > 0");
+  // lights and material color: independent per-channel factors, clamped to [0, 1]
+  Write("test_randomize_look.usda",
+        "#usda 1.0\ndef Xform \"World\"\n{\n    def SphereLight \"lamp\"\n    {\n        float inputs:intensity = 100\n    }\n"
+        "    def Shader \"surf\"\n    {\n        color3f inputs:diffuseColor = (0.5, 0.25, 0.9)\n    }\n}\n");
+  lightusd::Stage look;
+  Check(lightusd::LoadUSDComposed("test_randomize_look.usda", &look, &warn, &err), "load look", err);
+  RandomizeSpec ls;
+  ls.count = 8;
+  ls.light = {true, 0.5, 2.0, false};
+  ls.color = {true, 0.5, 1.5, false};
+  Check(RandomizePhysics(look, ls, &rb, &err), "randomize look", err);
+  Check(rb.parameters.size() == 4 && rb.values.size() == 8 && rb.values[0].size() == 4, "intensity plus three color channels");
+  bool channels_differ = false;
+  for (size_t s = 0; s < rb.values.size(); ++s) {
+    const double in = Column(rb, s, "/World/lamp", "inputs:intensity");
+    Check(in >= 50 - 1e-6 && in <= 200 + 1e-6, "intensity range");
+    const double r = Column(rb, s, "/World/surf", "inputs:diffuseColor.r"), g = Column(rb, s, "/World/surf", "inputs:diffuseColor.g"),
+                 b = Column(rb, s, "/World/surf", "inputs:diffuseColor.b");
+    Check(r >= 0.25 - 1e-6 && r <= 0.75 + 1e-6 && g >= 0.125 - 1e-6 && b <= 1.0, "color channels in range and clamped");
+    if (std::fabs(r / 0.5 - g / 0.25) > 1e-3) channels_differ = true;
+  }
+  Check(channels_differ, "color channels draw independently");
+  Write("test_randomize_layer.usda", rb.layers[0]);
+  Write("test_randomize_root.usda", "#usda 1.0\n(\n    subLayers = [@./test_randomize_layer.usda@, @./test_randomize_look.usda@]\n)\n");
+  {
+    lightusd::Stage comp;
+    Check(lightusd::LoadUSDComposed("test_randomize_root.usda", &comp, &warn, &err), "load look layer", err);
+    double c[3];
+    Check(lightusd::tydra::phys::Vec(lightusd::tydra::phys::Prop(comp.GetPrimAtPath(lightusd::Path("/World/surf")), "inputs:diffuseColor"), 3, c) &&
+              Near(c[1], rb.values[0][2], 1e-5),
+          "color layer composes");
+  }
+  std::remove("test_randomize_look.usda");
+
   RandomizeSpec none;
   Check(RandomizePhysics(stage, none, &rb, &err) && !rb.warnings.empty() && rb.parameters.empty(), "nothing requested warns");
 
