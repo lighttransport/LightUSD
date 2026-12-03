@@ -81,8 +81,8 @@ python3 -I tests/mujoco-menagerie-dynamics.py MENAGERIE_DIR URDF_TO_USD USD_TO_M
 Because a stiff or contact-rich model amplifies float32 round-off, the allowed drift is judged against a calibration:
 three copies of the original with 1e-7 relative noise on their parameters are stepped alongside, and the exported
 model may drift at most 100 times what that noise alone causes (never less than 1e-3). Contacts are compared by the body
-pairs that touch. A re-exported mesh has another vertex order, so MuJoCo's hull keeps other points and makes a different
-number of contact points for the same pair; that is not a lost parameter, so from the first step on which the contacts
+pairs that touch. Two models in slightly different states can make a different number of contact points for the same
+pair; that is not a lost parameter, so from the first step on which the contacts
 differ the trajectories are not compared any more (the report says how many steps were compared). It is a failure only
 when a pair that penetrates by more than 1 mm exists in one model and not in the other.
 
@@ -102,5 +102,17 @@ Three round-trip losses that static comparison missed were found by comparing co
 constraint classes one at a time: armature and damping of `<joint type="free">` (kept as `lusd:freeJoint:*` on the body),
 a small `principalAxes` rotation whose float32 `w` rounds to 1, and site-based `connect` / `weld` written back as
 body-anchor constraints (the site names are kept as `lusd:equalitySite1/2`). With these fixed, `rby1` and `toddlerbot`
-match to float32 noise. `shadow_hand` still differs only through contacts (3e-9 with contacts disabled): re-exported
-meshes have another vertex order, so MuJoCo picks other contact points.
+match to float32 noise.
+
+The two Shadow models were isolated the same way, after checking that inertia tensors, colliders and contact parameters
+are equal:
+
+- `shadow_hand` differs only through contacts (4e-9 with contacts disabled), and by about as much as the original
+  differs from itself after a 1e-7 perturbation of its state: contact-rich chaos, not a lost parameter.
+- `shadow_dexee` (6e-5 at 42 steps) is precision sensitivity. Rounding only the original's geom frames and sizes to
+  float32 moves its trajectory by 3e-5, and a tighter line search (`ls_iterations`, `ls_tolerance`) in both models
+  removes the drift (4e-7). The noise calibration does not perturb geom rotations, so it underestimates this model.
+
+OBJ meshes keep the source file's vertex order (MuJoCo's hull and contact points depend on it); the OBJ reader alone
+would number points by first use in the faces. This did not change either Shadow result, whose mesh collider already
+was in that order.
