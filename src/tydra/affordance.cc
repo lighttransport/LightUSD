@@ -90,6 +90,7 @@ void ListAffordances(const Stage& stage, std::vector<Affordance>* out) {
 
 bool ValidateAffordances(const Stage& stage, const AffordanceOptions& opt, AffordanceReport* out, std::string* err) {
   *out = AffordanceReport();
+  (void)err;  // reserved: nothing here fails without still producing a report
   ListAffordances(stage, &out->affordances);
   auto add = [&](const Affordance& a, const char* rule, bool error, const std::string& msg) {
     out->issues.push_back({rule, error, a.prim + "#" + a.name, msg});
