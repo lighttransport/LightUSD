@@ -1390,6 +1390,17 @@ if(LIGHTUSD_BUILD_EXAMPLES AND LIGHTUSD_WITH_TYDRA)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(usd-episode PRIVATE -fexceptions)
     endif()
+    add_executable(usd-sensors
+        ../examples/usd-sensors/main.cc)
+    target_include_directories(usd-sensors PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/external)
+    target_link_libraries(usd-sensors PRIVATE tydra lightusd_core)
+    set_target_properties(usd-sensors PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(usd-sensors PRIVATE -fexceptions)
+    endif()
     add_executable(simready-lint
         ../examples/simready-lint/main.cc)
     target_include_directories(simready-lint PRIVATE
@@ -1721,6 +1732,11 @@ if(LIGHTUSD_BUILD_TESTS)
     )
     target_link_libraries(test_episode PRIVATE tydra lightusd_core)
     add_test(NAME core_test_episode COMMAND test_episode WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_executable(test_sensor_cast
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_sensor_cast.cc
+    )
+    target_link_libraries(test_sensor_cast PRIVATE tydra lightusd_core)
+    add_test(NAME core_test_sensor_cast COMMAND test_sensor_cast WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_executable(test_simready_lint
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_simready_lint.cc
     )

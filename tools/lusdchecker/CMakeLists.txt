@@ -107,6 +107,19 @@ if(LIGHTUSD_BUILD_TESTS)
       SKIP_RETURN_CODE 77 LABELS "tools;physics;corpus" TIMEOUT 900)
   endif()
 
+  # Rangefinder casts vs MuJoCo's rangefinder sensor on a scene of primitives.
+  add_test(NAME tool-sensor-rangefinder-self-test
+    COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/sensor-rangefinder-mujoco.py --self-test)
+  set_tests_properties(tool-sensor-rangefinder-self-test PROPERTIES LABELS "tools;physics")
+  if(TARGET urdf-to-usd AND TARGET usd-sensors)
+    add_test(NAME tool-sensor-rangefinder
+      COMMAND python3 ${PROJECT_SOURCE_DIR}/tests/sensor-rangefinder-mujoco.py $<TARGET_FILE:urdf-to-usd> $<TARGET_FILE:usd-sensors>)
+    set_tests_properties(tool-sensor-rangefinder PROPERTIES SKIP_RETURN_CODE 77 LABELS "tools;physics")
+    if(LIGHTUSD_MENAGERIE_MUJOCO_PATH)
+      set_tests_properties(tool-sensor-rangefinder PROPERTIES ENVIRONMENT "PYTHONPATH=${LIGHTUSD_MENAGERIE_MUJOCO_PATH}")
+    endif()
+  endif()
+
   # Mass properties from collider shapes vs MuJoCo's own geom-derived inertia on the converted scenes.
   add_test(NAME tool-mass-properties-self-test
     COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/mass-properties-mujoco.py --self-test)

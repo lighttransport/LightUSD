@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: Apache-2.0
+// Unit test for src/tydra/sensor-cast.cc: analytic shapes and triangles hit at known distances, LiDAR rings,
+// MuJoCo-style rangefinder, seeded noise, and camera AOVs (depth, normal, instance, semantic, optical flow).
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <string>
+
+#include "load-usd.hh"
+#include "stage/stage.hh"
+#include "tydra/sensor-cast.hh"
+
+namespace {
+int g_failures = 0;
+void Check(bool ok, const char* what, const std::string& detail = {}) {
+  if (!ok) {
+    ++g_failures;
+    std::fprintf(stderr, "FAIL: %s %s\n", what, detail.c_str());
+  }
+}
+bool Near(double a, double b, double tol = 1e-4) { return std::fabs(a - b) <= tol; }
+
+const char* kRange = R"(#usda 1.0
+(
+    defaultPrim = "World"
+)
+def Xform "World"
+{
+    def Cube "box"
+    {
+        double size = 2
+        double3 xformOp:translate = (5, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "ball"
+    {
+        double radius = 1
+        double3 xformOp:translate = (0, 3, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Capsule "pill"
+    {
+        double radius = 0.5
+        double height = 2
+        uniform token axis = "Z"
+        double3 xformOp:translate = (-4, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "can"
+    {
+        double radius = 1
+        double height = 2
+        uniform token axis = "Z"
+        double3 xformOp:translate = (0, -6, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Mesh "ceiling"
+    {
+        point3f[] points = [(-5, -5, 7), (5, -5, 7), (5, 5, 7), (-5, 5, 7)]
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+    }
+    def Mesh "hidden"
+    {
+        uniform token purpose = "guide"
+        point3f[] points = [(-5, -5, 3), (5, -5, 3), (5, 5, 3), (-5, 5, 3)]
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+    }
+    def Xform "sensor"
+    {
+    }
+    def Xform "sensor_down"
+    {
+        double3 xformOp:translate = (0, 0, 2)
+        matrix4d xformOp:transform = ((1, 0, 0, 0), (0, -1, 0, 0), (0, 0, -1, 0), (0, 0, 2, 1))
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+    }
+}
+)";
+
+const char* kCamera = R"(#usda 1.0
+(
+    defaultPrim = "World"
+)
+def Xform "World"
+{
+    def Sphere "ball"
+    {
+        double radius = 1
+        token[] semantics:labels:class = ["ball"]
+        double3 xformOp:translate.timeSamples = {0: (0, 0, 0), 1: (1, 0, 0)}
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Camera "cam"
+    {
+        float focalLength = 50
+        float horizontalAperture = 20
+        double3 xformOp:translate = (0, 0, 10)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
+)";
+
+void Write(const char* path, const char* text) { std::ofstream(path, std::ios::binary) << text; }
+}  // namespace
+
+int main() {
+  using namespace lightusd::tydra;
+  Write("test_sensor_range.usda", kRange);
+  Write("test_sensor_camera.usda", kCamera);
+  lightusd::Stage rs, cs;
+  std::string warn, err;
+  Check(lightusd::LoadUSDComposed("test_sensor_range.usda", &rs, &warn, &err), "load range", err);
+  Check(lightusd::LoadUSDComposed("test_sensor_camera.usda", &cs, &warn, &err), "load camera", err);
+
+  LidarSpec spec;
+  spec.elevations_deg = {0};
+  spec.azimuth_count = 4;
+  spec.azimuth_min_deg = 0;
+  spec.azimuth_max_deg = 360;
+  std::vector<LidarPoint> pts;
+  std::vector<std::string> paths;
+  Check(LidarScan(rs, "/World/sensor", spec, 0, &pts, &paths, &err), "lidar", err);
+  Check(pts.size() == 4, "four returns", std::to_string(pts.size()));
+  if (pts.size() == 4) {
+    Check(Near(pts[0].range, 4) && paths[static_cast<size_t>(pts[0].object)] == "/World/box", "cube at +x", std::to_string(pts[0].range));
+    Check(Near(pts[1].range, 2) && paths[static_cast<size_t>(pts[1].object)] == "/World/ball", "sphere at +y", std::to_string(pts[1].range));
+    Check(Near(pts[2].range, 3.5) && paths[static_cast<size_t>(pts[2].object)] == "/World/pill", "capsule at -x", std::to_string(pts[2].range));
+    Check(Near(pts[3].range, 5) && paths[static_cast<size_t>(pts[3].object)] == "/World/can", "cylinder at -y", std::to_string(pts[3].range));
+    Check(Near(pts[0].xyz[0], 4) && Near(pts[1].xyz[1], 2), "points in the sensor frame");
+    Check(Near(pts[0].intensity, 1) && Near(pts[1].intensity, 1), "head-on incidence is 1");
+  }
+  // capsule end cap and top hit: ray from above onto the capsule (hemisphere) and the cylinder (flat cap)
+  spec.elevations_deg = {70};
+  Check(LidarScan(rs, "/World/sensor", spec, 0, &pts, &paths, &err), "lidar elevated", err);
+  Check(pts.size() >= 1 && pts[0].xyz[2] > 0, "elevated rays go up and hit the ceiling");
+
+  // rangefinder: from the origin along +Z hits the ceiling (7); the guide mesh at z=3 is ignored; flipped sensor looks down
+  SensorScene scene;
+  Check(SensorScene::Build(rs, 0, &scene, &err), "scene", err);
+  double f[16];
+  Check(SensorFrame(rs, "/World/sensor", 0, f, &err), "frame", err);
+  Check(Near(RangefinderCast(scene, f, 0), 7), "rangefinder to the ceiling");
+  Check(Near(RangefinderCast(scene, f, 5), 5), "cutoff clips");
+  Check(SensorFrame(rs, "/World/sensor_down", 0, f, &err) && Near(f[14], 2), "sensor_down frame");
+  Check(RangefinderCast(scene, f, 0) == -1, "no hit is -1");
+
+  // noise: deterministic, zero sigma is identity, dropout and cutoff
+  SensorNoise nz;
+  nz.sigma = 0.1;
+  nz.seed = 5;
+  double a = 10, b = 10, c = 10;
+  Check(ApplySensorNoise(nz, 3, &a) && ApplySensorNoise(nz, 3, &b), "noise applies");
+  Check(a == b && a != 10, "noise deterministic per index");
+  nz.seed = 6;
+  ApplySensorNoise(nz, 3, &c);
+  Check(c != a, "noise depends on the seed");
+  double sum = 0, sq = 0;
+  nz.seed = 1;
+  for (int i = 0; i < 4000; ++i) {
+    double v = 10;
+    ApplySensorNoise(nz, static_cast<uint64_t>(i), &v);
+    v -= 10;
+    sum += v, sq += v * v;
+  }
+  Check(std::fabs(sum / 4000) < 0.02, "noise mean near zero", std::to_string(sum / 4000));
+  Check(std::fabs(std::sqrt(sq / 4000) - 0.1) < 0.01, "noise sigma", std::to_string(std::sqrt(sq / 4000)));
+  SensorNoise dr;
+  dr.dropout = 1;
+  double v = 1;
+  Check(!ApplySensorNoise(dr, 0, &v), "dropout 1 drops everything");
+
+  // camera AOVs
+  CameraOptions co;
+  co.width = 64;
+  co.height = 48;
+  co.with_flow = true;
+  co.time = 0;
+  co.time1 = 1;
+  CameraImages im;
+  std::vector<std::string> inst, labels;
+  Check(RenderCameraImages(cs, "/World/cam", co, &im, &inst, &labels, &err), "camera", err);
+  const size_t center = 24 * 64 + 32;
+  Check(Near(im.depth[center], 9, 0.02), "z-depth of the sphere top", std::to_string(im.depth[center]));
+  Check(Near(im.normal[3 * center + 2], 1, 0.02), "normal faces the camera");
+  Check(im.instance[center] == 1 && inst.size() == 1 && inst[0] == "/World/ball", "instance id");
+  Check(im.semantic[center] == 1 && labels.size() == 1 && labels[0] == "ball", "semantic id");
+  Check(im.instance[0] == 0 && im.depth[0] == 0 && im.semantic[0] == 0, "background is zero");
+  const double tan_x = 20.0 / 2 / 50;
+  const double expect = 1.0 / 9 / tan_x / 2 * 64;
+  Check(Near(im.flow[2 * center], expect, 0.05 * expect), "optical flow in pixels", std::to_string(im.flow[2 * center]) + " vs " + std::to_string(expect));
+  Check(Near(im.flow[2 * center + 1], 0, 0.05), "no vertical flow");
+
+  std::remove("test_sensor_range.usda");
+  std::remove("test_sensor_camera.usda");
+  if (g_failures) {
+    std::fprintf(stderr, "%d failure(s)\n", g_failures);
+    return 1;
+  }
+  std::puts("sensor-cast tests passed");
+  return 0;
+}

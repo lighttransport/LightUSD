@@ -80,6 +80,7 @@ set(TYDRA_SOURCES
     domain-randomize.cc
     collision-decompose.cc
     episode.cc
+    sensor-cast.cc
     urdf-to-usd-support.cc
     urdf-to-usd-profile.cc
     urdf-to-usd-geometry.cc
