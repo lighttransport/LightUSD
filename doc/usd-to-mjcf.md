@@ -23,7 +23,7 @@ simulate. Warnings (loops, unsupported joints, placeholders) go to stderr.
 | `mjc:gravcomp` on a body, `mjc:actuatorgravcomp`, `mjc:actuatorfrcrange` on a joint, `mjc:ref`/`mjc:springref` | `gravcomp`, `actuatorgravcomp`, `actuatorfrcrange`, `ref`/`springref` (a hinge's values are converted from the source compiler's angle unit, degrees by default, to radians) |
 | a geom's `physics:mass` / `physics:density` | geom `mass` / `density` (decides the inertia MuJoCo computes for a body without `<inertial>`) |
 | `MjcSiteAPI` prims | `<site>` (sphere, capsule, cylinder, box, ellipsoid) |
-| `LusdAffordanceAPI:*` grasp / handle poses | hidden `<site name="aff_<prim>_<name>" group="4">` on the owning body ([affordance.md](affordance.md)) |
+| `LusdAffordanceAPI:*` grasp / handle poses | hidden `<site name="aff_<type>__<name>" group="4">` on the owning body ([affordance.md](affordance.md)) |
 | `mjc:` contact attributes, physics material friction | geom `contype`, `conaffinity`, `group`, `condim`, `priority`, `solref`, `solimp`, `solmix`, `margin`, `gap`, `friction` |
 | `MjcActuator` | `<general>`, `<plugin>` (with `mjc:plugin`/`mjc:instance`; the instance config on `/World/MjcPlugins` becomes `<extension>`), or `<position kp dampratio>` when `mjc:biasPrm[2] > 0`; `mjc:inheritRange` becomes `inheritrange`; joint, tendon, site (with `refsite`, `slidersite`) and body transmissions |
 | `MjcTendon` | `<fixed>` and `<spatial>` (sites, wrap geoms with side sites, pulleys) |

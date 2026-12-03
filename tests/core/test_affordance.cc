@@ -133,6 +133,102 @@ int main() {
   Check(Count(r, "affordance.quality", "q") == 1, "quality range flagged");
   Check(r.errors >= 5 && r.warnings >= 3, "counts", std::to_string(r.errors) + "/" + std::to_string(r.warnings));
 
+  // push / press / support geometry and joint connectivity
+  {
+    std::ofstream("test_aff_geo.usda", std::ios::binary) << R"(#usda 1.0
+(
+    upAxis = "Z"
+)
+def Xform "World"
+{
+    def Xform "table" (prepend apiSchemas = ["PhysicsRigidBodyAPI"])
+    {
+        def Cube "top"
+        {
+            double size = 1
+        }
+    }
+    def Xform "other" (prepend apiSchemas = ["PhysicsRigidBodyAPI"])
+    {
+    }
+    def Xform "leaf" (prepend apiSchemas = ["PhysicsRigidBodyAPI"])
+    {
+    }
+    def PhysicsRevoluteJoint "hinge"
+    {
+        rel physics:body0 = </World/other>
+        rel physics:body1 = </World/leaf>
+    }
+}
+)";
+    std::vector<Affordance> geo;
+    // +Z down (rotation by 180 degrees about X), origin just above the top face: a support seen from above
+    Affordance sup = Make("/World/table", "sup", "support");
+    sup.pose[5] = -1, sup.pose[10] = -1, sup.pose[14] = 0.5, sup.approach_distance = 0.2;
+    geo.push_back(sup);
+    Affordance side = Make("/World/table", "side", "support");  // approaching along +X reaches a vertical face
+    side.pose[0] = 0, side.pose[2] = -1, side.pose[8] = 1, side.pose[10] = 0, side.pose[12] = -0.5, side.approach_distance = 0.2;
+    geo.push_back(side);
+    Affordance push = Make("/World/table", "push", "push");
+    push.pose[14] = 3;  // above the table pointing up: nothing there
+    geo.push_back(push);
+    Affordance wrong = Make("/World/table", "wrongjoint", "open");
+    wrong.joint = "/World/hinge";
+    geo.push_back(wrong);
+    std::ofstream("test_aff_geo_layer.usda", std::ios::binary) << AffordancesToUsda(geo);
+    std::ofstream("test_aff_geo_root.usda", std::ios::binary)
+        << "#usda 1.0\n(\n    upAxis = \"Z\"\n    subLayers = [@./test_aff_geo_layer.usda@, @./test_aff_geo.usda@]\n)\n";
+    lightusd::Stage gs;
+    Check(lightusd::LoadUSDComposed("test_aff_geo_root.usda", &gs, &warn, &err), "load geo", err);
+    AffordanceReport gr;
+    Check(ValidateAffordances(gs, AffordanceOptions(), &gr, &err), "validate geo", err);
+    Check(Count(gr, "affordance.support", "sup") == 0 && Count(gr, "affordance.approach", "sup") == 0, "support from above is clean");
+    Check(Count(gr, "affordance.support", "side") == 1, "vertical face is not a support");
+    Check(Count(gr, "affordance.approach", "push") == 1, "push approach miss flagged");
+    Check(Count(gr, "affordance.joint", "wrongjoint") == 1, "joint not connected to the body flagged");
+    std::remove("test_aff_geo.usda");
+    std::remove("test_aff_geo_layer.usda");
+    std::remove("test_aff_geo_root.usda");
+  }
+
+  // sites written by the exporter come back as affordances
+  {
+    std::ofstream("test_aff_sites.usda", std::ios::binary) << R"(#usda 1.0
+def Xform "World"
+{
+    def Xform "mug" (prepend apiSchemas = ["PhysicsRigidBodyAPI"])
+    {
+        def Sphere "aff_grasp__side" (prepend apiSchemas = ["MjcSiteAPI"])
+        {
+            double radius = 0.02
+            matrix4d xformOp:transform = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0.1, 0.2, 0.3, 1))
+            uniform token[] xformOpOrder = ["xformOp:transform"]
+        }
+        def Sphere "aff_push__back" (prepend apiSchemas = ["MjcSiteAPI"])
+        {
+            double radius = 0.001
+        }
+        def Sphere "tip" (prepend apiSchemas = ["MjcSiteAPI"])
+        {
+        }
+    }
+}
+)";
+    lightusd::Stage ss;
+    Check(lightusd::LoadUSDComposed("test_aff_sites.usda", &ss, &warn, &err), "load sites", err);
+    std::vector<Affordance> back;
+    AffordancesFromSites(ss, &back);
+    Check(back.size() == 2, "two annotation sites", std::to_string(back.size()));
+    for (const Affordance& a : back) {
+      Check(a.prim == "/World/mug" && a.owner_body == "/World/mug", "attached to the body");
+      if (a.name == "side")
+        Check(a.type == "grasp" && a.has_width && std::fabs(a.width - 0.04) < 1e-9 && std::fabs(a.pose[13] - 0.2) < 1e-9, "grasp recovered");
+      else
+        Check(a.type == "push" && !a.has_width, "push without width recovered");
+    }
+    std::remove("test_aff_sites.usda");
+  }
+
   AffordanceOptions no_geo;
   no_geo.geometry = false;
   AffordanceReport r2;

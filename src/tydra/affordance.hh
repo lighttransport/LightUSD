@@ -16,9 +16,10 @@
 /// The pose is stored in the prim's frame, so it follows the part. Nothing here is engine specific.
 ///
 /// Validation rules (ids are stable): affordance.type, .pose, .width, .quality, .joint (structural, errors or warnings
-/// as documented in doc/affordance.md) and, with geometry checks on, affordance.approach and affordance.span, which cast
-/// rays against the stage with the sensor ray caster: the approach ray must reach the owning body, and the span between
-/// the two surfaces closing along +-X must match `width` within a tolerance.
+/// as documented in doc/affordance.md) and, with geometry checks on, affordance.approach, .support and .span, which cast
+/// rays against the stage with the sensor ray caster: the approach ray must reach the owning body (every type), a
+/// support surface must face up, and for grasp / handle the span closing along +-X must match `width` within a
+/// tolerance.
 #pragma once
 
 #include <string>
@@ -68,6 +69,11 @@ void ListAffordances(const Stage& stage, std::vector<Affordance>* out);
 
 /// List and validate. Returns false (with *err) only when the stage cannot be read for casting.
 bool ValidateAffordances(const Stage& stage, const AffordanceOptions& options, AffordanceReport* out, std::string* err);
+
+/// Recover affordances from sites written by the MJCF exporter and imported again: MjcSiteAPI prims named
+/// `aff_<type>__<name>`; the site transform is the pose, a radius above 1 mm is half the width. Joint, quality, approach
+/// distance and label are not carried by a site.
+void AffordancesFromSites(const Stage& stage, std::vector<Affordance>* out);
 
 /// An override layer authoring the given affordances (prims must exist in the stage the layer is sublayered over).
 std::string AffordancesToUsda(const std::vector<Affordance>& affordances);

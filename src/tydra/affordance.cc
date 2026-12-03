@@ -97,6 +97,8 @@ bool ValidateAffordances(const Stage& stage, const AffordanceOptions& opt, Affor
   };
   SensorScene scene;
   bool have_scene = false;
+  const std::string& up_name = stage.GetMeta().upAxis;
+  const int up_axis = up_name == "Z" ? 2 : up_name == "X" ? 0 : 1;
   if (opt.geometry && !out->affordances.empty()) {
     std::string e;
     have_scene = SensorScene::Build(stage, opt.time, &scene, &e);
@@ -120,8 +122,18 @@ bool ValidateAffordances(const Stage& stage, const AffordanceOptions& opt, Affor
     } else if (a.type == "open" || a.type == "press") {
       add(a, "affordance.joint", true, a.type + " affordances must name the joint they operate");
     }
-    if (!have_scene || !a.has_pose || !RigidPose(a.pose) || (a.type != "grasp" && a.type != "handle")) continue;
-    if (a.owner_body.empty()) continue;
+    // a handle / open / press affordance with a joint must sit on one of the bodies that joint connects
+    if (!a.joint.empty() && !a.owner_body.empty() && (a.type == "handle" || a.type == "open" || a.type == "press")) {
+      const UsdPrim j = stage.GetPrimAtPath(Path(a.joint));
+      if (j) {
+        bool connected = false, authored = false;
+        for (const char* rel : {"physics:body0", "physics:body1"})
+          for (const std::string& t : Targets(j, rel)) authored = true, connected = connected || IsUnder(a.owner_body, t) || IsUnder(t, a.owner_body);
+        if (authored && !connected) add(a, "affordance.joint", false, "joint " + a.joint + " does not connect " + a.owner_body);
+      }
+    }
+    if (!have_scene || !a.has_pose || !RigidPose(a.pose)) continue;
+    if (std::find(std::begin(kTypes), std::end(kTypes), a.type) == std::end(kTypes) || a.owner_body.empty()) continue;
     const UsdPrim prim = stage.GetPrimAtPath(Path(a.prim));
     Mat w = Identity();
     ComputeWorldTransform(stage, prim, w.m, opt.time);
@@ -137,8 +149,16 @@ bool ValidateAffordances(const Stage& stage, const AffordanceOptions& opt, Affor
       for (int c = 0; c < 3; ++c) start[c] = o[c] - z[c] * a.approach_distance;
       SensorHit h;
       scene.Cast(start, z, 0, 1e30, &h);
-      if (!owned(h)) add(a, "affordance.approach", false, "the approach ray from the standoff point along +Z does not reach " + a.owner_body);
+      if (!owned(h)) {
+        add(a, "affordance.approach", false, "the approach ray from the standoff point along +Z does not reach " + a.owner_body);
+      } else if (a.type == "support") {
+        // something resting there needs a surface that faces up
+        const int up = up_axis;
+        if (h.normal[up] < 0.7071)
+          add(a, "affordance.support", false, "the surface reached is not facing up (normal " + F(h.normal[0]) + " " + F(h.normal[1]) + " " + F(h.normal[2]) + ")");
+      }
     }
+    if (a.type != "grasp" && a.type != "handle") continue;
     // closing span: first surface met from each side
     if (a.has_width && a.width > 0) {
       const double reach = a.width * 0.5 + 0.05;
@@ -161,6 +181,42 @@ bool ValidateAffordances(const Stage& stage, const AffordanceOptions& opt, Affor
     }
   }
   return true;
+}
+
+void AffordancesFromSites(const Stage& stage, std::vector<Affordance>* out) {
+  out->clear();
+  stage.Traverse([&](const UsdPrim& p) {
+    if (!p.HasAPI("MjcSiteAPI")) return true;
+    const std::string path = p.GetPath().str();
+    const std::string name = path.substr(path.rfind('/') + 1);
+    const size_t sep = name.find("__");
+    if (name.compare(0, 4, "aff_") != 0 || sep == std::string::npos || sep <= 4) return true;
+    Affordance a;
+    a.type = name.substr(4, sep - 4);
+    if (std::find(std::begin(kTypes), std::end(kTypes), a.type) == std::end(kTypes)) return true;
+    a.name = name.substr(sep + 2);
+    const UsdPrim parent = p.GetParent();
+    if (!parent || a.name.empty()) return true;
+    a.prim = parent.GetPath().str();
+    // the site's local transform is the pose; its scale is folded into the radius
+    Mat m = Identity();
+    ComputeLocalTransform(p, m.m);
+    double radius = 0.005, scale = 1;
+    GetNum(p, "radius", &radius);
+    for (int r = 0; r < 3; ++r) {
+      const double len = std::sqrt(m.m[4 * r] * m.m[4 * r] + m.m[4 * r + 1] * m.m[4 * r + 1] + m.m[4 * r + 2] * m.m[4 * r + 2]);
+      if (len > 0)
+        for (int c = 0; c < 3; ++c) m.m[4 * r + c] /= len;
+      if (r == 0) scale = len;
+    }
+    std::memcpy(a.pose, m.m, sizeof a.pose);
+    a.has_pose = true;
+    radius *= scale;
+    if (radius > 0.0011) a.width = 2 * radius, a.has_width = true;  // 1 mm radius marks "no width"
+    a.owner_body = Owner(parent);
+    out->push_back(std::move(a));
+    return true;
+  });
 }
 
 std::string AffordancesToUsda(const std::vector<Affordance>& affs) {

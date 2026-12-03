@@ -4,6 +4,7 @@
 //   usd-affordance list STAGE [--json]
 //   usd-affordance validate STAGE [--json] [--no-geometry] [--time T]     exit 1 when an error was found
 //   usd-affordance add STAGE SPEC.json -o OVERRIDE.usda
+//   usd-affordance from-sites STAGE -o OVERRIDE.usda      recover annotations from exported-then-imported MJCF sites
 //
 // SPEC.json: {"affordances":[{"prim":"/World/mug","name":"handle","type":"grasp","translate":[0,0,0],"rotate":[1,0,0,0],
 //             "width":0.03,"quality":0.9,"approachDistance":0.1,"joint":"/World/hinge","label":"mug handle"}]}
@@ -24,7 +25,8 @@ namespace {
 const char* kUsage =
     "usage: usd-affordance list STAGE [--json]\n"
     "       usd-affordance validate STAGE [--json] [--no-geometry] [--time T]\n"
-    "       usd-affordance add STAGE SPEC.json -o OVERRIDE.usda";
+    "       usd-affordance add STAGE SPEC.json -o OVERRIDE.usda\n"
+    "       usd-affordance from-sites STAGE -o OVERRIDE.usda";
 
 std::string Esc(const std::string& s) {
   std::string o;
@@ -94,6 +96,15 @@ int main(int argc, char** argv) {
     }
     std::ofstream(output, std::ios::binary) << AffordancesToUsda(set);
     std::printf("%zu affordances -> %s\n", set.size(), output.c_str());
+    return 0;
+  }
+
+  if (mode == "from-sites") {
+    if (output.empty()) { std::fprintf(stderr, "%s\n", kUsage); return 2; }
+    std::vector<Affordance> set;
+    AffordancesFromSites(stage, &set);
+    std::ofstream(output, std::ios::binary) << AffordancesToUsda(set);
+    std::printf("%zu affordances from sites -> %s\n", set.size(), output.c_str());
     return 0;
   }
 

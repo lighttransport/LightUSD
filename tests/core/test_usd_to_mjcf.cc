@@ -181,7 +181,7 @@ int main() {
   Check(Has(x, "ref=\"0.5235988\"") && Has(x, "springref=\"-0.2617994\""), "hinge ref/springref in radians (importer keeps degrees)", x);
   Check(Has(x, "actuatorfrcrange=\"-12 12\"") && Has(x, "actuatorfrclimited=\"true\""), "joint actuatorfrcrange", x);
   Check(Has(x, "type=\"ellipsoid\" size=\"0.1 0.2 0.3\""), "baked ellipsoid written back as a primitive", x);
-  Check(Has(x, "<site name=\"aff_base_top\" type=\"sphere\" size=\"0.005\" group=\"4\" pos=\"0 0.1 0.2\""), "grasp pose becomes a hidden site", x);
+  Check(Has(x, "<site name=\"aff_grasp__top\" type=\"sphere\" size=\"0.025\" group=\"4\" pos=\"0 0.1 0.2\""), "grasp pose becomes a hidden site", x);
   {
     const size_t arm = x.find("<body name=\"arm\""), cam = x.find("<camera name=\"wrist\" pos=\"0 0 0.1\"");
     Check(arm != std::string::npos && cam != std::string::npos && cam > arm && cam < x.find("</body>", arm), "camera is written on the body it is mounted on", x);

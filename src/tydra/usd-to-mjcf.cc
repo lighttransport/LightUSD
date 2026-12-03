@@ -244,9 +244,13 @@ class Exporter {
       Mat rel = Mul(local, World(pr.first));
       Mat inv;
       if (Invert(body_world, &inv)) rel = Mul(rel, inv);
-      std::string base = "aff_" + SourceName(pr.first) + "_" + pr.second, name = base;
+      double width = 0;
+      GetNum(pr.first, (pre + "width").c_str(), &width);
+      // radius = half the opening width (1 mm when there is none); AffordancesFromSites reads it back
+      const double radius = width > 0.0022 ? width / 2 : 0.001;
+      std::string base = "aff_" + type + "__" + pr.second, name = base;
       for (int n = 1; !used_site_.insert(name).second; ++n) name = base + "_" + std::to_string(n);
-      Line(depth, "<site name=\"" + XmlEscape(name) + "\" type=\"sphere\" size=\"0.005\" group=\"4\"" + PoseAttrs(Decompose(rel)) + "/>");
+      Line(depth, "<site name=\"" + XmlEscape(name) + "\" type=\"sphere\" size=\"" + F(radius) + "\" group=\"4\"" + PoseAttrs(Decompose(rel)) + "/>");
     }
   }
 
