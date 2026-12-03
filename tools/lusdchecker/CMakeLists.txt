@@ -203,6 +203,26 @@ if(LIGHTUSD_BUILD_TESTS)
     COMMAND lusdchecker --groups physics ${CMAKE_CURRENT_SOURCE_DIR}/testdata/collider-plane-static.usda)
   set_tests_properties(lusdchecker_physics_plane_static PROPERTIES
     PASS_REGULAR_EXPRESSION "Result: PASSED")
+  # Physics rules apply only to prims the stage traverses: the same faults under `over`, `class` and an inactive
+  # prim are silent (as in OpenUSD), and reported under a `def`. The off-stage file is also run composed.
+  foreach(mode layer composed)
+    set(_composed "")
+    if(mode STREQUAL "composed")
+      set(_composed --composed -s)
+    endif()
+    add_test(NAME lusdchecker_physics_off_stage_${mode}
+      COMMAND lusdchecker --groups physics ${_composed} ${PROJECT_SOURCE_DIR}/tests/usda/validation/checker-physics/physics-off-stage.usda)
+    set_tests_properties(lusdchecker_physics_off_stage_${mode} PROPERTIES PASS_REGULAR_EXPRESSION "Result: PASSED")
+    foreach(rule physics.joint.bodyTarget physics.mass physics.collider.planeDynamic)
+      add_test(NAME lusdchecker_physics_on_stage_${mode}_${rule}
+        COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule ${rule} -- $<TARGET_FILE:lusdchecker> --groups physics ${_composed}
+                ${PROJECT_SOURCE_DIR}/tests/usda/validation/checker-physics/physics-on-stage.usda)
+    endforeach()
+    # An `over` that fills in a child supplied by an arc is defined by composition: still checked.
+    add_test(NAME lusdchecker_physics_over_under_arc_${mode}
+      COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule physics.joint.bodyTarget -- $<TARGET_FILE:lusdchecker> --groups physics ${_composed}
+              ${PROJECT_SOURCE_DIR}/tests/usda/validation/checker-physics/physics-over-under-arc.usda)
+  endforeach()
   add_test(NAME lusdchecker_physics_joint_target_over_only
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule physics.joint.bodyTarget -- $<TARGET_FILE:lusdchecker> --groups physics
             ${PROJECT_SOURCE_DIR}/tests/usda/validation/invalid/physics-joint-target-over-only.usda)

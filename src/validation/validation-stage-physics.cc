@@ -37,6 +37,21 @@ bool UnderCompositionArc(const Layer& layer, std::string path) {
   }
   return false;
 }
+// True when the stage's default traversal may reach `path`; OpenUSD's physics
+// validators see no other prim. A `class` or inactive spec on the way rules it
+// out, and so does an `over` that no arc or sublayer could define.
+bool OnStage(const Layer& layer, std::string path) {
+  const bool sublayered = !layer.meta().subLayers.empty();
+  for (; path.size() > 1; path = Parent(path)) {
+    const PrimSpec* spec = layer.prim_at_path(path);
+    if (!spec) continue;
+    if (spec->specifier() == PrimSpecifier::Class || !spec->meta().active) return false;
+    if (spec->specifier() == PrimSpecifier::Over && !sublayered && !HasArcs(*spec) &&
+        !UnderCompositionArc(layer, path))
+      return false;
+  }
+  return true;
+}
 }
 void ValidateRegisteredPhysics(const Layer& layer, const ValidationOptions& options,
                                USDValidationResult* result) {
@@ -45,6 +60,7 @@ void ValidateRegisteredPhysics(const Layer& layer, const ValidationOptions& opti
   Stage stage;
   stage.SetRootLayer(layer.Clone());
   for (const auto& p : layer.prims()) {
+    if (!OnStage(layer, p.path().str())) continue;
     const bool body = Api(p, "PhysicsRigidBodyAPI");
     const bool collider = Api(p, "PhysicsCollisionAPI") && registry.InheritsFrom(p.type_name(), "Gprim");
     const bool articulation = Api(p, "PhysicsArticulationRootAPI");

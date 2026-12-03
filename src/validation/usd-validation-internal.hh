@@ -35,6 +35,11 @@ struct AncestorContext {
   std::optional<size_t> inherited_skeleton_joint_count;
   SkinningSources skinning_sources;
   bool has_articulation_ancestor{false};
+  // An ancestor keeps this subtree out of the stage's default traversal: it is
+  // `class`, inactive, or an `over` nothing can define (physics rules skip it).
+  bool off_stage_ancestor{false};
+  // A composition arc above, or a sublayer, may define an `over` below.
+  bool composable{false};
   bool has_material_ancestor{false};
   std::string nearest_material_path;  // valid only when has_material_ancestor
   // usdLux encapsulation: the parent's role and the nearest Connectable among

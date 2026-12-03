@@ -452,6 +452,7 @@ CMakeUserPresets.json
 !models/nested-look-texture/look/look.usda
 !tests/usda/validation/invalid/*.usda
 !tests/usda/validation/generated/*.usda
+!tests/usda/validation/checker-physics/*.usda
 !tests/feat/large-scene/fixture/**/*.usda
 !tests/feat/value-clip/carrier/*.usda
 !models/lusdview-curves-ribbons.usda

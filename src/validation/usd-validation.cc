@@ -1264,7 +1264,14 @@ bool ValidateOnePrimSpec(const Layer &layer, uint32_t prim_index,
     ValidateRenderPrim(ps, prim_location, prim_types, result);
   }
 
-  if (options.physics && !has_arc && !is_over) {
+  // OpenUSD's physics validators see only active, defined, non-abstract prims.
+  // On an uncomposed layer an `over` counts as defined when composition could
+  // still supply its `def`.
+  const bool composable = ancestors.composable || has_arc;
+  const bool off_stage = ancestors.off_stage_ancestor ||
+                         ps.specifier() == PrimSpecifier::Class ||
+                         !ps.meta().active || (is_over && !composable);
+  if (options.physics && !has_arc && !off_stage) {
     ValidatePhysics(ps, applied_schemas, prim_location, prim_types, ancestors,
                     result);
   }
@@ -1621,6 +1628,8 @@ bool ValidateOnePrimSpec(const Layer &layer, uint32_t prim_index,
 
   // Propagate ancestor context to children.
   AncestorContext child_ctx;
+  child_ctx.off_stage_ancestor = off_stage;
+  child_ctx.composable = composable;
   child_ctx.parent_type = type_name;
   child_ctx.parent_path = prim_location;
   child_ctx.parent_name = ps.name();
@@ -1951,6 +1960,7 @@ USDValidationResult ValidateLayerLocal(const Layer &layer,
   const bool layer_self_contained =
       options.arkit && is_root_layer ? IsSelfContainedLayer(layer) : false;
   AncestorContext root_ancestors;
+  root_ancestors.composable = !is_root_layer || !layer.meta().subLayers.empty();
   if (!is_root_layer) {
     // Unknown composed ancestor: assume it could satisfy the placement rules so
     // a valid asset's variant body is not falsely rejected.
