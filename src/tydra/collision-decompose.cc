@@ -76,14 +76,93 @@ double PointTri2(const V3& p, const V3& a, const V3& b, const V3& c) {
 }
 
 double HullVolume(const ConvexPart& h) {
+  // in double and relative to one of its vertices: about the origin the float products of a small, distant part cancel
+  // to noise and slivers pass the volume test
   double v = 0;
+  if (h.points.empty()) return v;
+  const double o[3] = {h.points[0], h.points[1], h.points[2]};
   for (size_t i = 0; i + 2 < h.triangles.size(); i += 3) {
-    const float* a = &h.points[3 * static_cast<size_t>(h.triangles[i])];
-    const float* b = &h.points[3 * static_cast<size_t>(h.triangles[i + 1])];
-    const float* c = &h.points[3 * static_cast<size_t>(h.triangles[i + 2])];
-    v += a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+    double q[3][3];
+    for (int k = 0; k < 3; ++k)
+      for (int c = 0; c < 3; ++c) q[k][c] = h.points[3 * static_cast<size_t>(h.triangles[i + static_cast<size_t>(k)]) + static_cast<size_t>(c)] - o[c];
+    v += q[0][0] * (q[1][1] * q[2][2] - q[1][2] * q[2][1]) - q[0][1] * (q[1][0] * q[2][2] - q[1][2] * q[2][0]) +
+         q[0][2] * (q[1][0] * q[2][1] - q[1][1] * q[2][0]);
   }
   return v / 6.0;
+}
+
+// Convex hull of a bounded subset of the points: the extreme points along kDirections directions, then the points still
+// outside are added until every input point is within `tol` of the hull. Dense meshes otherwise cost the incremental
+// hull minutes (and engines cap collision hulls at a few hundred vertices anyway).
+bool BoundedHull(const std::vector<V3>& pts, double tol, std::vector<float>* used, std::vector<int32_t>* tri) {
+  constexpr size_t kDirections = 256, kAddPerRound = 64, kRounds = 12;
+  std::vector<char> in(pts.size(), 0);
+  if (pts.size() <= kDirections) {
+    std::fill(in.begin(), in.end(), 1);
+  } else {
+    for (size_t k = 0; k < kDirections; ++k) {  // Fibonacci sphere
+      const double z = 1 - 2 * (static_cast<double>(k) + 0.5) / kDirections;
+      const double r = std::sqrt(1 - z * z), a = 2.399963229728653 * static_cast<double>(k);
+      const V3 d = {r * std::cos(a), r * std::sin(a), z};
+      size_t best = 0;
+      double bv = -1e300;
+      for (size_t i = 0; i < pts.size(); ++i) {
+        const double v = pts[i][0] * d[0] + pts[i][1] * d[1] + pts[i][2] * d[2];
+        if (v > bv) bv = v, best = i;
+      }
+      in[best] = 1;
+    }
+  }
+  for (size_t round = 0;; ++round) {
+    used->clear();
+    for (size_t i = 0; i < pts.size(); ++i)
+      if (in[i]) used->insert(used->end(), {static_cast<float>(pts[i][0]), static_cast<float>(pts[i][1]), static_cast<float>(pts[i][2])});
+    tri->clear();
+    if (used->size() < 12 || import_asset::BuildConvexHull(used->data(), used->size() / 3, tri) != import_asset::HullStatus::Ok) return false;
+    // face planes, then the points that are still outside
+    std::vector<std::array<double, 4>> planes;
+    for (size_t t = 0; t + 2 < tri->size(); t += 3) {
+      const float* a = &(*used)[3 * static_cast<size_t>((*tri)[t])];
+      const float* b = &(*used)[3 * static_cast<size_t>((*tri)[t + 1])];
+      const float* c = &(*used)[3 * static_cast<size_t>((*tri)[t + 2])];
+      const double u[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, v[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+      double n[3] = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
+      const double len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+      if (!(len > 0)) continue;
+      for (double& x : n) x /= len;
+      planes.push_back({n[0], n[1], n[2], n[0] * a[0] + n[1] * a[1] + n[2] * a[2]});
+    }
+    std::vector<std::pair<double, size_t>> outside;
+    for (size_t i = 0; i < pts.size(); ++i) {
+      if (in[i]) continue;
+      double d = -1e300;
+      for (const auto& pl : planes) d = std::max(d, pts[i][0] * pl[0] + pts[i][1] * pl[1] + pts[i][2] * pl[2] - pl[3]);
+      if (d > tol) outside.push_back({d, i});
+    }
+    if (outside.empty()) return true;
+    if (round >= kRounds) {
+      // Vertex budget spent (large smooth surfaces): grow the hull about its centroid until every point is inside.
+      double c[3] = {0, 0, 0};
+      const size_t nu = used->size() / 3;
+      for (size_t i = 0; i < nu; ++i)
+        for (size_t k = 0; k < 3; ++k) c[k] += (*used)[3 * i + k] / static_cast<double>(nu);
+      double scale = 1;
+      for (const auto& o : outside)
+        for (const auto& pl : planes) {
+          const double h = pl[3] - (pl[0] * c[0] + pl[1] * c[1] + pl[2] * c[2]);  // centroid to face
+          const double q = pl[0] * (pts[o.second][0] - c[0]) + pl[1] * (pts[o.second][1] - c[1]) + pl[2] * (pts[o.second][2] - c[2]);
+          if (h > tol && q > h) scale = std::max(scale, q / h);
+        }
+      scale = std::min(scale, 1.05);
+      for (size_t i = 0; i < nu; ++i)
+        for (size_t k = 0; k < 3; ++k) (*used)[3 * i + k] = static_cast<float>(c[k] + scale * ((*used)[3 * i + k] - c[k]));
+      return true;
+    }
+    const size_t add = std::min(kAddPerRound, outside.size());
+    std::partial_sort(outside.begin(), outside.begin() + static_cast<long>(add), outside.end(),
+                      [](const std::pair<double, size_t>& x, const std::pair<double, size_t>& y) { return x.first > y.first; });
+    for (size_t k = 0; k < add; ++k) in[outside[k].second] = 1;
+  }
 }
 
 // Build the hull of the piece's vertices and measure its concavity.
@@ -97,11 +176,16 @@ void Evaluate(Piece* p, double norm = 0) {
   Bounds(p->tris, &lo, &hi);
   p->diag = Dist(lo, hi);
   if (pts.size() < 4 || p->diag <= 0) return;
+  // merge vertices closer than a millionth of the piece: near-duplicates make the hull numerically unstable
+  const double cell = p->diag * 1e-6;
+  auto snap = [&](const V3& q) { return V3{std::floor(q[0] / cell), std::floor(q[1] / cell), std::floor(q[2] / cell)}; };
+  std::sort(pts.begin(), pts.end(), [&](const V3& a, const V3& b) { return snap(a) < snap(b); });
+  pts.erase(std::unique(pts.begin(), pts.end(), [&](const V3& a, const V3& b) { return snap(a) == snap(b); }), pts.end());
+  if (pts.size() < 4) return;
   std::vector<float> f;
-  for (const V3& q : pts) f.insert(f.end(), {static_cast<float>(q[0]), static_cast<float>(q[1]), static_cast<float>(q[2])});
   std::vector<int32_t> tri;
-  if (import_asset::BuildConvexHull(f.data(), pts.size(), &tri) != import_asset::HullStatus::Ok) return;
-  std::vector<int> remap(pts.size(), -1);
+  if (!BoundedHull(pts, 2e-4 * (norm > 0 ? norm : p->diag), &f, &tri)) return;
+  std::vector<int> remap(f.size() / 3, -1);
   for (int32_t i : tri) {
     if (remap[static_cast<size_t>(i)] < 0) {
       remap[static_cast<size_t>(i)] = static_cast<int>(p->hull.points.size() / 3);
@@ -115,7 +199,9 @@ void Evaluate(Piece* p, double norm = 0) {
   const size_t ntri = p->tris.size() / 3;
   const double eps = 1e-5 * p->diag;
   double worst = 0;
-  for (size_t i = 0; i + 2 < p->hull.triangles.size(); i += 3) {
+  // at most ~256 faces are probed: enough to find a concavity, and bounded for dense hulls
+  const size_t face_step = std::max<size_t>(1, p->hull.triangles.size() / 3 / 256);
+  for (size_t i = 0; i + 2 < p->hull.triangles.size(); i += 3 * face_step) {
     V3 v[3];
     for (int k = 0; k < 3; ++k) {
       const float* q = &p->hull.points[3 * static_cast<size_t>(p->hull.triangles[i + static_cast<size_t>(k)])];
@@ -165,7 +251,7 @@ void Split(const Piece& src, int axis, double offset, Piece* pos, Piece* neg) {
     for (size_t k = 0; k < 3; ++k) {
       const size_t j = (k + 1) % 3;
       (d[k] >= 0 ? P : N).push_back(in[k]);
-      if (d[k] > 0 && d[j] < 0 || d[k] < 0 && d[j] > 0) {
+      if ((d[k] > 0 && d[j] < 0) || (d[k] < 0 && d[j] > 0)) {
         const double s = d[k] / (d[k] - d[j]);
         V3 x;
         for (size_t c = 0; c < 3; ++c) x[c] = in[k][c] + s * (in[j][c] - in[k][c]);
@@ -234,6 +320,11 @@ bool DecomposeMesh(const std::vector<float>& points, const std::vector<int>& cou
       if (a.tris.empty() || b.tris.empty()) continue;
       Evaluate(&a, norm);
       Evaluate(&b, norm);
+      // A flat or sliver half has no usable hull (dropping it would lose surface, and engines reject it), and a split
+      // that makes a half more concave than its parent does not help: try another axis instead.
+      const double min_volume = 1e-5 * out->hull_volume;
+      if (!a.hull_ok || !b.hull_ok || a.hull.volume < min_volume || b.hull.volume < min_volume) continue;
+      if (std::max(a.hull.concavity, b.hull.concavity) > p.hull.concavity + 1e-9) continue;
       p = std::move(a);
       pieces.push_back(std::move(b));
       done = true;
@@ -241,8 +332,7 @@ bool DecomposeMesh(const std::vector<float>& points, const std::vector<int>& cou
     }
     if (!done) p.unsplittable = true;
   }
-  for (Piece& p : pieces) {
-    if (!p.hull_ok || p.hull.volume <= 1e-12 * out->hull_volume) continue;  // a sliver with no volume
+  for (Piece& p : pieces) {  // every accepted piece has a hull with volume
     out->final_concavity = std::max(out->final_concavity, p.hull.concavity);
     out->parts.push_back(std::move(p.hull));
   }

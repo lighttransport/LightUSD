@@ -10,7 +10,9 @@
 /// Concavity of a part = the largest distance from its convex hull surface to the part's surface, divided by the
 /// bounding-box diagonal of the whole mesh. Hull faces that lie on a cut plane are ignored (they are the cut, not the
 /// shape). The part with the worst concavity is split first, at the median of its triangles along its longest
-/// axis, until every part is under the threshold or `max_parts` is reached. Parts overlap by design.
+/// axis, until every part is under the threshold or `max_parts` is reached. Parts overlap by design. Each hull is built
+/// from a bounded set of extreme points, refined until every vertex of the part is within 2e-4 of the mesh diagonal of it; when about 1000 points are not
+/// enough (large smooth surfaces) the hull is grown about its centroid (at most 5%) to cover the rest.
 #pragma once
 
 #include <string>

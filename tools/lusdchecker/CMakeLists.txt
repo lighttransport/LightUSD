@@ -120,6 +120,24 @@ if(LIGHTUSD_BUILD_TESTS)
     endif()
   endif()
 
+  # Convex decomposition on real Menagerie meshes: coverage, no worse concavity, parts compile in MuJoCo.
+  add_test(NAME tool-collision-gen-self-test
+    COMMAND python3 ${PROJECT_SOURCE_DIR}/tests/collision-gen-corpus.py --self-test)
+  set_tests_properties(tool-collision-gen-self-test PROPERTIES SKIP_RETURN_CODE 77 LABELS "tools;physics")
+  if(TARGET usd-collision-gen)
+    if(LIGHTUSD_MENAGERIE_DIR)
+      set(_cg_menagerie "${LIGHTUSD_MENAGERIE_DIR}")
+    else()
+      set(_cg_menagerie "/nonexistent-menagerie")
+    endif()
+    add_test(NAME tool-collision-gen-corpus
+      COMMAND python3 ${PROJECT_SOURCE_DIR}/tests/collision-gen-corpus.py ${_cg_menagerie} $<TARGET_FILE:usd-collision-gen> --strict)
+    set_tests_properties(tool-collision-gen-corpus PROPERTIES SKIP_RETURN_CODE 77 LABELS "tools;physics;corpus" TIMEOUT 900)
+    if(LIGHTUSD_MENAGERIE_MUJOCO_PATH)
+      set_tests_properties(tool-collision-gen-corpus PROPERTIES ENVIRONMENT "PYTHONPATH=${LIGHTUSD_MENAGERIE_MUJOCO_PATH}")
+    endif()
+  endif()
+
   # Mass properties from collider shapes vs MuJoCo's own geom-derived inertia on the converted scenes.
   add_test(NAME tool-mass-properties-self-test
     COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/mass-properties-mujoco.py --self-test)

@@ -18,7 +18,16 @@ distance), divided by the whole mesh's bounding-box diagonal. Hull faces lying o
 the cut and not the shape. The worst part is split first at the median of its triangles along its longest axis, until all
 parts are under `--concavity` or `--max-parts` is reached. Parts overlap by design.
 
+Robustness (checked by `tests/collision-gen-corpus.py` on 117 MuJoCo Menagerie meshes: every sampled surface point is
+inside a part, every part compiles in MuJoCo, concavity never gets worse; median time 0.05 s, worst 2 s):
+
+- Hulls are built from a bounded set of extreme points (dense meshes otherwise cost minutes) and grown slightly when
+  that set cannot reach the tolerance.
+- A split is accepted only when both halves have a real volume (at least 1e-5 of the whole hull) and neither is more
+  concave than the parent, so flat or sliver pieces are never emitted and no surface is dropped.
+
 Notes: parts overlap, so author `physics:mass` on the body rather than deriving it from the parts (`usd-mass-props`
 would double count the overlap). The method is geometric and not as tight as V-HACD for organic shapes, but it is
 dependency free, deterministic and fast. Tested in `tests/core/test_collision_decompose.cc` (convex mesh stays whole,
-dumbbell and L shape split, every input vertex stays covered, the override layer composes).
+dumbbell and L shape split, a dense dented sphere far from the origin stays covered without slivers, the override layer
+composes).

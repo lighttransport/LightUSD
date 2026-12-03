@@ -114,6 +114,33 @@ int main() {
   MeshDecomposition mf;
   Check(!DecomposeMesh(flat.pts, flat.counts, flat.idx, DecomposeOptions(), &mf, &err), "flat mesh rejected");
 
+  // a dense mesh (a finely tessellated sphere with dents) must finish quickly with every vertex covered
+  {
+    Soup ball;
+    const int nu = 160, nv = 80;
+    for (int j = 0; j <= nv; ++j)
+      for (int i = 0; i < nu; ++i) {
+        const double th = 3.14159265358979 * j / nv, ph = 6.28318530717958 * i / nu;
+        const double r = 1.0 - 0.25 * std::pow(std::cos(2 * ph), 8) * std::sin(th);
+        ball.pts.push_back(static_cast<float>(r * std::sin(th) * std::cos(ph) + 5));  // far from the origin
+        ball.pts.push_back(static_cast<float>(r * std::sin(th) * std::sin(ph) + 5));
+        ball.pts.push_back(static_cast<float>(r * std::cos(th) + 5));
+      }
+    for (int j = 0; j < nv; ++j)
+      for (int i = 0; i < nu; ++i) {
+        const int a = j * nu + i, b = j * nu + (i + 1) % nu;
+        ball.counts.push_back(4);
+        ball.idx.insert(ball.idx.end(), {a, a + nu, b + nu, b});
+      }
+    MeshDecomposition mball;
+    Check(DecomposeMesh(ball.pts, ball.counts, ball.idx, DecomposeOptions(), &mball, &err), "dense mesh", err);
+    Check(mball.final_concavity <= mball.hull_concavity + 1e-9, "splitting never makes concavity worse");
+    size_t uncovered = 0;
+    for (size_t i = 0; i + 2 < ball.pts.size(); i += 3) uncovered += !InsideSomePart(mball, &ball.pts[i], 2e-3);
+    Check(uncovered == 0, "every vertex of the dense mesh is covered", std::to_string(uncovered));
+    for (const auto& part : mball.parts) Check(part.volume > 1e-5 * mball.hull_volume, "no sliver parts", std::to_string(part.volume));
+  }
+
   // stage round trip: the dumbbell collider and a convex one
   {
     std::ofstream f("test_decompose_base.usda", std::ios::binary);
