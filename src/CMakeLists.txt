@@ -1357,6 +1357,17 @@ if(LIGHTUSD_BUILD_EXAMPLES AND LIGHTUSD_WITH_TYDRA)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(usd-mass-props PRIVATE -fexceptions)
     endif()
+    add_executable(usd-randomize
+        ../examples/usd-randomize/main.cc)
+    target_include_directories(usd-randomize PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/external)
+    target_link_libraries(usd-randomize PRIVATE tydra lightusd_core)
+    set_target_properties(usd-randomize PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(usd-randomize PRIVATE -fexceptions)
+    endif()
     add_executable(simready-lint
         ../examples/simready-lint/main.cc)
     target_include_directories(simready-lint PRIVATE
@@ -1673,6 +1684,11 @@ if(LIGHTUSD_BUILD_TESTS)
     )
     target_link_libraries(test_mass_properties PRIVATE tydra lightusd_core)
     add_test(NAME core_test_mass_properties COMMAND test_mass_properties WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_executable(test_domain_randomize
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_domain_randomize.cc
+    )
+    target_link_libraries(test_domain_randomize PRIVATE tydra lightusd_core)
+    add_test(NAME core_test_domain_randomize COMMAND test_domain_randomize WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_executable(test_simready_lint
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_simready_lint.cc
     )

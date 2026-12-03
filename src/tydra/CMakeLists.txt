@@ -77,6 +77,7 @@ set(TYDRA_SOURCES
     usd-to-mjcf.cc
     simready-lint.cc
     mass-properties.cc
+    domain-randomize.cc
     urdf-to-usd-support.cc
     urdf-to-usd-profile.cc
     urdf-to-usd-geometry.cc
