@@ -79,6 +79,7 @@ set(TYDRA_SOURCES
     mass-properties.cc
     domain-randomize.cc
     collision-decompose.cc
+    episode.cc
     urdf-to-usd-support.cc
     urdf-to-usd-profile.cc
     urdf-to-usd-geometry.cc
