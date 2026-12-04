@@ -1918,6 +1918,48 @@ static void test_variants() {
   std::cout << "  OK" << std::endl;
 }
 
+static void test_sibling_variant_selection_strength() {
+  std::cout << "test_sibling_variant_selection_strength..." << std::endl;
+  const std::string root = "/tmp/core_pcp_sibling_variant_strength.usda";
+  {
+    std::ofstream f(root);
+    f << R"usda(#usda 1.0
+def "Root" (
+    variants = { string seed = "on" }
+    prepend variantSets = ["strong", "weak", "result", "seed"]
+)
+{
+    variantSet "strong" = {
+        "on" (variants = { string result = "strong" }) {}
+    }
+    variantSet "weak" = {
+        "on" (
+            variants = {
+                string strong = "on"
+                string result = "weak"
+            }
+        ) {}
+    }
+    variantSet "result" = {
+        "strong" { def "Strong" {} }
+        "weak" { def "Weak" {} }
+    }
+    variantSet "seed" = {
+        "on" (variants = { string weak = "on" }) {}
+    }
+}
+)usda";
+  }
+  AssetResolver resolver;
+  Stage stage;
+  std::string warn, err;
+  assert(pcp::ComposeStageFromFile(root, resolver, &stage, {}, &warn, &err));
+  assert(stage.GetPrimAtPath("/Root/Strong").IsValid());
+  assert(!stage.GetPrimAtPath("/Root/Weak").IsValid());
+  std::remove(root.c_str());
+  std::cout << "  OK" << std::endl;
+}
+
 // Variant-content layer stacks are keyed by a STABLE identity (host stack +
 // site + set + variant name), not the PrimVariantData pointer. So the instance key
 // of a variant-content prim is deterministic across independent compositions
@@ -5861,6 +5903,7 @@ int main() {
   test_payload_in_instance();
   test_inherits_specializes();
   test_variants();
+  test_sibling_variant_selection_strength();
   test_variant_inline_property_flags();
   test_variant_option_authored_state();
   test_variant_content_key_stable();

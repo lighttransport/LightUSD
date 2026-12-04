@@ -411,25 +411,24 @@ void Cache::Impl::ExpandArcs(const Src &src, const ExpansionFrame *frame,
         // the same host. Propagate those opinions to a fixed point before
         // choosing all options (e.g. v1=a authors v2=b, while v2 is a sibling
         // set rather than nested inside v1).
-        for (size_t pass = 0; pass < spec->meta().variantSets().size(); ++pass) {
-          bool changed = false;
-          for (const PrimVariantSetData& set : spec->meta().variantSets()) {
-            auto selected = sels->find(set.name);
+        const auto& sets = spec->meta().variantSets();
+        const auto stronger_selections = *sels;
+        for (size_t pass = 0; pass <= sets.size(); ++pass) {
+          auto next = stronger_selections;
+          for (const auto& set : sets) {
+            const auto selected = sels->find(set.name);
             if (selected == sels->end()) continue;
-            for (const PrimVariantData& option : set.variants) {
+            for (const auto& option : set.variants) {
               if (option.name != selected->second) continue;
-              for (const auto& opinion : option.variantSelections) {
-                // `sels` is strength-ordered and pre-seeded with caller
-                // overrides. A selected option may fill a still-unknown
-                // sibling/nested selection, but must not replace a stronger
-                // opinion that is already present.
-                changed = sels->emplace(opinion.first, opinion.second).second ||
-                          changed;
-              }
+              // Recompute in strength order so a newly selected stronger
+              // sibling can replace an opinion from a weaker sibling.
+              for (const auto& opinion : option.variantSelections)
+                next.emplace(opinion.first, opinion.second);
               break;
             }
           }
-          if (!changed) break;
+          if (next == *sels) break;
+          *sels = std::move(next);
         }
         if (options.variant_observer) {
           const auto path = Mapping(src.map_idx).Apply(src.site);
