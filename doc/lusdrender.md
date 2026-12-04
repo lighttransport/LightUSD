@@ -399,9 +399,9 @@ entries than face corners) is ignored, as Hydra does.
 With `-referenceCameraLight` and no `-ambient`, the constant term is
 FrameRecorder's own: 0.2 material ambient times (0.01 scene ambient + 0.01
 camera-light ambient), which is 0.004. An explicit `-ambient` keeps the earlier
-scale. On a grey, unlit-material model at 768 px, the four options together
-leave 97% of the pixels covered by both renderers within 2 of 255 of Storm.
-The rest are thin lines where one surface overlaps another.
+scale. With these options, pixels that both renderers cover agree closely with
+Storm on grey, unbound-material meshes; the remaining differences are mostly
+thin lines where one surface overlaps another.
 
 ```sh
 lusdrender scene.usda out.png -camera /Cam -referenceCameraLight -rtPreview -usdrecordLook
