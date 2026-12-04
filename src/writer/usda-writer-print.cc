@@ -660,7 +660,16 @@ void WriteProperty(StreamWriter& os, const PropSlot& slot, const PrimSpec& spec,
 
   // Connection statement: `<type> <name>.connect = </path>` (or `[...]`).
   if (has_conn) {
-    emit_connection(/*wrote_meta=*/has_value);
+    // USDA allows no metadata after a `.connect` statement: without a value
+    // line to carry it, emit it on a bare declaration first.
+    const PropMeta* pm = spec.property_meta(slot.name_id);
+    const bool declare = !has_value && pm && !pm->empty();
+    if (declare) {
+      emit_decl();
+      WritePropMeta(os, spec, slot.name_id, depth, opts);
+      os << "\n";
+    }
+    emit_connection(/*wrote_meta=*/has_value || declare);
   }
 
   // Declared-only attribute (no value, no connection): emit the bare
