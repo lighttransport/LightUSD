@@ -44,6 +44,14 @@ int PurposeAnyHitFilter(void *user, uint32_t prim_id, float, float, float) {
              : 0;
 }
 
+namespace {
+std::atomic<bool> g_cull_single_sided_back_faces{true};
+}  // namespace
+
+void SetCullSingleSidedBackFaces(bool cull) {
+  g_cull_single_sided_back_faces.store(cull, std::memory_order_relaxed);
+}
+
 bool IntersectVisibleTriangles(lrt_tri_scene *scene,
                                const std::vector<FlatTri> &tris,
                                const lrt_ray &ray, uint32_t purpose_mask,
@@ -54,6 +62,8 @@ bool IntersectVisibleTriangles(lrt_tri_scene *scene,
   tri_count = std::min(tri_count, tris.size() - tri_first);
   static constexpr size_t kMaxHits = 64;
   lrt_ray query = ray;
+  const bool cull_back_faces =
+      g_cull_single_sided_back_faces.load(std::memory_order_relaxed);
   for (int iter = 0; iter < 8; ++iter) {
     lrt_hit hits[kMaxHits];
     const size_t n = lrt_tri_intersect_n(scene, &query, hits, kMaxHits);
@@ -70,7 +80,7 @@ bool IntersectVisibleTriangles(lrt_tri_scene *scene,
       // backends). The geometric normal points out of the front face, so a ray
       // travelling with it (dot > 0) struck the back. Skip and keep walking the
       // hit list rather than stopping here.
-      if (!ft.double_sided) {
+      if (cull_back_faces && !ft.double_sided) {
         const float d = ft.n.x * query.dir[0] + ft.n.y * query.dir[1] +
                         ft.n.z * query.dir[2];
         if (d > 0.0f) continue;
@@ -2285,7 +2295,9 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
     }
   }
   Vec3 n = tri.n;
-  if (Dot(n, ray_dir) > 0.0f) {
+  // usdrecord/Storm turn the normal toward the viewer only on doubleSided
+  // surfaces; a single-sided surface seen from behind keeps its normal.
+  if (Dot(n, ray_dir) > 0.0f && (!opt.usdrecord_sidedness || tri.double_sided)) {
     n = Mul(n, -1.0f);
   }
   Vec3 view = Normalize(Mul(ray_dir, -1.0f));
@@ -2298,7 +2310,11 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
     const float diffuse = std::max(0.0f, Dot(n, wi));
     const float specular =
         0.1f * std::pow(std::max(0.0f, Dot(n, half_vector)), 32.0f);
-    const float fill = specular + 0.4f * opt.ambient;
+    // Constant term: UsdAppUtilsFrameRecorder sets scene ambient 0.01 and the
+    // camera light's ambient 0.01 against the material ambient 0.2, so Storm
+    // adds 0.2 * (0.01 + 0.01) = 0.004. An explicit -ambient keeps the old scale.
+    const float fill =
+        specular + (opt.ambient_explicit ? 0.4f * opt.ambient : 0.004f);
     const Vec3 base = tri.fallback_material == FallbackMaterial::DefaultColor
                           ? Vec3{0.5f, 0.5f, 0.5f} : tri.base_color;
     return apply_opacity(Add(Mul(base, diffuse), Vec3{fill, fill, fill}));
@@ -2770,6 +2786,22 @@ bool WriteLinearPathImage(const std::string &path, const std::vector<float> &rgb
   auto result = lightusd::image::WriteImageToFile(path, img, options);
   if (!result) std::cerr << "Linear path output: " << result.error() << '\n';
   return bool(result);
+}
+
+// Sub-pixel sample positions of -msaa: the standard 2x/4x/8x patterns of
+// GL/D3D (what Storm's multisampled render buffers use), else PixelJitter.
+static void MsaaSamplePosition(int s, int count, float *jx, float *jy) {
+  static const float k2[2][2] = {{12, 12}, {4, 4}};
+  static const float k4[4][2] = {{6, 2}, {14, 6}, {2, 10}, {10, 14}};
+  static const float k8[8][2] = {{9, 5}, {7, 11}, {13, 9}, {5, 3},
+                                 {3, 13}, {1, 7}, {11, 15}, {15, 1}};
+  const float(*table)[2] = count == 2 ? k2 : count == 4 ? k4 : count == 8 ? k8 : nullptr;
+  if (!table) {
+    PixelJitter(s, count, jx, jy);
+    return;
+  }
+  *jx = table[s][0] / 16.0f;
+  *jy = table[s][1] / 16.0f;
 }
 
 uint8_t ToSRGB8(float linear, bool srgb_display_transform) {
@@ -3673,7 +3705,10 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
 
   // Scanlines are independent and write to disjoint pixel ranges, so render
   // them in parallel. Result is deterministic regardless of thread scheduling.
-  auto render_rows = [&](int y_begin, int y_end) {
+  // Workers pull rows from a shared counter: the object usually covers the
+  // middle of the frame, so fixed bands of rows left most threads idle.
+  std::atomic<int> next_row{0};
+  auto render_rows = [&]() {
     std::vector<std::unique_ptr<lightusd::tydra::MtlxVolumeEvaluator>> volume_evaluators;
     if (volumes) {
       volume_evaluators.resize(volumes->size());
@@ -3696,12 +3731,14 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
         }
       }
     }
-    for (int y = y_begin; y < y_end; y++) {
+    for (int y = next_row.fetch_add(1, std::memory_order_relaxed); y < img.height;
+         y = next_row.fetch_add(1, std::memory_order_relaxed)) {
       for (int x = 0; x < img.width; x++) {
         Vec3 color{0.0f, 0.0f, 0.0f};
-        for (int s = 0; s < spp; s++) {
-          float jx, jy;
-          PixelJitter(s, spp, &jx, &jy);
+        int covered = 0;  // samples whose primary ray hit a surface
+        // One primary sample at sub-pixel offset (jx, jy); `s` seeds the
+        // per-sample streams. Sets *hit when the primary ray hit a surface.
+        auto sample_at = [&](int s, float jx, float jy, float *hit_t, bool *hit) -> Vec3 {
           float fx = (float(x) + jx) / float(img.width);
           float fy = (float(y) + jy) / float(img.height);
           if (direct && direct->gsplat_motion) {
@@ -3777,12 +3814,54 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
                                     &volume_material_error, ibl, scene, tris, direct,
                                     tlas, triangle_chunks, opt);
           }
-          color = Add(color, surf);
+          *hit_t = primary_hit_t;
+          *hit = primary_hit_t < ray_camera.zfar;
+          return surf;
+        };
+        int divisor = spp;
+        if (opt.msaa > 0) {
+          // usdrecord/Storm multisampling: coverage from opt.msaa samples, the
+          // surface shaded once at the pixel centre. Covered samples take the
+          // centre's shade (their own only when the centre misses). No depth
+          // test picks between surfaces: a threshold would flip on round-off
+          // between two near-identical scenes and fake a change.
+          float center_t = 0.0f;
+          bool center_hit = false;
+          const Vec3 center = sample_at(0, 0.5f, 0.5f, &center_t, &center_hit);
+          for (int s = 0; s < opt.msaa; ++s) {
+            float jx, jy;
+            MsaaSamplePosition(s, opt.msaa, &jx, &jy);
+            float t = 0.0f;
+            bool hit = false;
+            const Vec3 surf = sample_at(s, jx, jy, &t, &hit);
+            if (!hit) {
+              if (!opt.transparent_background) color = Add(color, surf);
+              continue;
+            }
+            ++covered;
+            color = Add(color, center_hit ? center : surf);
+          }
+          divisor = opt.msaa;
+        } else {
+          for (int s = 0; s < spp; s++) {
+            float jx, jy;
+            PixelJitter(s, spp, &jx, &jy);
+            float t = 0.0f;
+            bool hit = false;
+            const Vec3 surf = sample_at(s, jx, jy, &t, &hit);
+            // usdrecord clears to (0,0,0,0): with a transparent background a
+            // miss adds nothing and the pixel is premultiplied by coverage.
+            if (!hit && opt.transparent_background) continue;
+            if (hit) ++covered;
+            color = Add(color, surf);
+          }
         }
-        color = Mul(color, 1.0f / float(spp));
+        color = Mul(color, 1.0f / float(divisor));
+        const float alpha =
+            opt.transparent_background ? float(covered) / float(divisor) : 1.0f;
         size_t ofs = (size_t(y) * size_t(img.width) + size_t(x)) * 4;
         if (float_output) {
-          const float values[4] = {color.x, color.y, color.z, 1.f};
+          const float values[4] = {color.x, color.y, color.z, alpha};
           std::memcpy(img.data.data() + ofs * sizeof(float), values, sizeof(values));
           continue;
         }
@@ -3795,22 +3874,17 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
         img.data[ofs + 2] = opt.diagnostic_emission
                                 ? EncodeDiagnosticSRGB(color.z)
                                 : ToSRGB8(color.z, opt.srgb_display_transform);
-        img.data[ofs + 3] = 255;
+        img.data[ofs + 3] = uint8_t(std::lround(alpha * 255.0f));
       }
     }
   };
   if (nthreads <= 1) {
-    render_rows(0, img.height);
+    render_rows();
   } else {
     std::vector<std::thread> pool;
-    pool.reserve(nthreads);
-    const int rows_per = (img.height + int(nthreads) - 1) / int(nthreads);
-    for (unsigned t = 0; t < nthreads; ++t) {
-      const int y0 = int(t) * rows_per;
-      const int y1 = std::min(img.height, y0 + rows_per);
-      if (y0 >= y1) break;
-      pool.emplace_back(render_rows, y0, y1);
-    }
+    const unsigned workers = std::min<unsigned>(nthreads, unsigned(std::max(1, img.height)));
+    pool.reserve(workers);
+    for (unsigned t = 0; t < workers; ++t) pool.emplace_back(render_rows);
     for (std::thread &th : pool) th.join();
   }
   if (materialx_error.load(std::memory_order_relaxed)) {

@@ -889,6 +889,18 @@ struct Options {
   // -referenceCameraLight: ignore authored lights and use only the
   // UsdAppUtilsFrameRecorder camera light (constant attenuation, radiance 1).
   bool reference_camera_light{false};
+  // -usdrecordSidedness: UsdImagingGL's default sidedness (usdrecord/Storm):
+  // no back-face culling, and a single-sided surface is shaded with its
+  // authored normal even when seen from behind (only doubleSided surfaces
+  // turn the normal toward the viewer). CPU preview path only.
+  bool usdrecord_sidedness{false};
+  // -transparentBackground: primary-ray misses are transparent (alpha =
+  // fraction of samples that hit a surface, colour premultiplied), as
+  // usdrecord writes them. CPU preview path only.
+  bool transparent_background{false};
+  // -msaa N: Storm-style multisampling on the CPU preview path: coverage from
+  // N samples (standard 2x/4x/8x positions), shading once per pixel. 0 = off.
+  int msaa{0};
   // -distantSolidAngle: scale unnormalized DistantLights by their cone's solid
   // angle (UsdLux/Hydra Storm semantics) instead of treating intensity as
   // irradiance.
@@ -924,7 +936,8 @@ struct Options {
   // when the scene has no shareable instances. OFF by default.
   bool vulkan_instanced{false};
   bool vulkan_instanced_stream{false};  // one TLAS slice resident; retain all placements
-  bool use_d3d{false};             // -d3d: use the Direct3D 11 compute backend
+  bool use_d3d{false};             // -d3d / -d3d12: a Direct3D compute backend
+  int d3d_version{11};             // 11 (-d3d) or 12 (-d3d12)
   bool hip{false};                 // -hip: use the HIP/ROCm compute backend
   bool cuda{false};                // -cuda: shared CUDA/NVRTC RT backend
   std::string env_file;            // --env <hdr>: IBL environment map override

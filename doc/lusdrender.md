@@ -1,4 +1,4 @@
-# lusdrender — GPU backend testing (Vulkan / Direct3D 11 / HIP)
+# lusdrender — GPU backend testing (Vulkan / Direct3D 11 / Direct3D 12 / HIP)
 
 `lusdrender` (CPU preview ray-tracer, see
 [`tools/lusdrender/README.md`](../tools/lusdrender/README.md)) has several optional
@@ -118,8 +118,20 @@ non-empty executable graph topology reached it.
   SDK is needed. Its compute shader (`d3d/shaders/trace_bvh.hlsl`) is
   **decompiled from the Vulkan SPIR-V with SPIRV-Cross**, so it traverses the
   BVH bit-for-bit identically; it just runs through the (much more mature on
-  older AMD cards) D3D driver. Unlike the Vulkan helper it batches the whole
-  frame's rays into **one** dispatch.
+  older AMD cards) D3D driver. Rays are traced per bounded geometry chunk in
+  dispatches of at most 65535 x 64 rays.
+- **Direct3D 12** (`-d3d12`) — `src/external/lightrt/lightrt_c_d3d12.cpp`.
+  Windows 10+, on by default (`-DLUSDRENDER_WITH_D3D12=ON`); d3d12 ships with
+  the OS and its headers with the Windows SDK. The same trace shader runs on a
+  D3D12 compute queue with every resource bound as a root parameter (root
+  constants b0, root SRVs t0..t2, root UAV u3), so no descriptor heaps.
+  `LRT_D3D12_DEBUG=1` enables the D3D12 debug layer; `LRT_D3D12_WARP=1` uses
+  the WARP software adapter.
+
+`-vk` (compute trace), `-d3d` and `-d3d12` share one host path
+(`lusdr_gpu_compute.cc`, `RunGpuComputeChunked`): the same camera rays, the
+same chunked nearest-hit merge and the same host shading as the Vulkan compute
+trace, so for the same scene the three backends write byte-identical images.
 
 ```sh
 # CPU reference (always correct):
@@ -138,8 +150,9 @@ lusdrender /path/to/island.usda island.png -largeSceneProfile island \
   -w 960 -height 540
 # HIP/ROCm compute trace (AMD; kernel compiled at runtime via hiprtc):
 lusdrender models/suzanne-pbr.usda hip.png -hip -w 320 -height 240 -autoframe
-# Direct3D 11 compute trace (Windows):
-lusdrender models/suzanne-pbr.usda d3d.png -d3d -w 320 -height 240 -autoframe
+# Direct3D 11 / 12 compute trace (Windows):
+lusdrender models/suzanne-pbr.usda d3d.png   -d3d   -w 320 -height 240 -autoframe
+lusdrender models/suzanne-pbr.usda d3d12.png -d3d12 -w 320 -height 240 -autoframe
 ```
 
 A correct GPU image must match the `-rtPreview` reference (same framed mesh).
@@ -364,6 +377,34 @@ channel preserves its existing selected-shading behavior and may include normal
 maps; use the explicit channels for diagnostics. These CPU captures do not certify
 the GPU backend. `tool-lusdrender-capture-normals` checks the two channels against
 an analytic nonuniformly scaled plane.
+
+### Matching a usdrecord image on the CPU path
+
+usdrecord (UsdAppUtilsFrameRecorder over Storm) differs from lusdrender's
+defaults in four ways. The CPU preview path (`-rtPreview`) has an option for
+each; the GPU backends reject them.
+
+| usdrecord behaviour | lusdrender option |
+| --- | --- |
+| No back-face culling. Only doubleSided surfaces face their normal to the viewer | `-usdrecordSidedness` |
+| Plain sRGB encoding, no tone map | `-displayTransform srgb` |
+| Clear colour (0,0,0,0). Alpha is coverage, colour is premultiplied | `-transparentBackground` |
+| 4x multisampling: coverage per sample, shading once per pixel | `-msaa 4` |
+
+With `-referenceCameraLight` and no `-ambient`, the constant term is
+FrameRecorder's own: 0.2 material ambient times (0.01 scene ambient + 0.01
+camera-light ambient), which is 0.004. An explicit `-ambient` keeps the earlier
+scale. On a grey, unlit-material model at 768 px, the four options together
+leave 97% of the pixels covered by both renderers within 2 of 255 of Storm.
+The rest are thin lines where one surface overlaps another.
+
+```sh
+lusdrender scene.usda out.png -camera /Cam -referenceCameraLight -rtPreview \
+  -usdrecordSidedness -displayTransform srgb -transparentBackground -msaa 4
+```
+
+`tool-lusdrender-usdrecord-sidedness` and `tool-lusdrender-usdrecord-look`
+cover these options.
 
 ### Explicit large-array load limits
 

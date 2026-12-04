@@ -2,6 +2,7 @@
 // lusdrender — the `core` lazy-loader pipeline: streamed geometry/material/volume
 // /curve collection, instancing split, parallel triangle streaming + BVH build,
 // next light/IBL setup, camera resolve, and the RunRTPreviewCore driver.
+#include "lusdr_host.hh"
 #include <algorithm>
 #if !defined(_WIN32)
 #include <unistd.h>
@@ -821,6 +822,9 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
   // When the output is the slim TriStore (instanced BLAS), the per-mesh material
   // is emitted once into out_job_mat and each triangle stores only its mat_id.
   if (out_job_mat) {
+    out_job_mat->double_sided = 0;
+    if (const lightusd::Value *v = prim.GetPropertyValue("doubleSided"))
+      if (const bool *b = v->as_bool()) out_job_mat->double_sided = *b ? 1 : 0;
     out_job_mat->base_color = base_color;
     out_job_mat->coat_color = coat_color;
     out_job_mat->emission = mesh_emission;
@@ -6541,6 +6545,8 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
                 // when doubleSided was otherwise false.
                 for (FlatTri &ft : r.t) ft.double_sided = 1;
               }
+              r.mat.double_sided = 1;
+              r.back_mat.double_sided = 1;
             }
           }
         } catch (const std::bad_alloc &) {
@@ -8127,6 +8133,10 @@ bool LoadCoreStageBudgeted(const Options &opt, lightusd::Stage *stage,
   session_options.composition.error_when_asset_not_found = true;
   session_options.composition.variant_overrides = opt.variant_overrides;
   session_options.composition.variant_overrides_by_path = opt.preview_variant_overrides;
+  // Host applications (lusdr_host.hh) add translators and search paths here;
+  // value clips below copy this configuration, so they translate alike.
+  if (const auto &configure = lusdrender::ActiveHostHooks().configure_resolver)
+    configure(session_options.resolver);
   // A render mask is also a composition boundary. Loading every payload and
   // filtering its geometry afterwards defeats the memory purpose of -mask on
   // payload-heavy scenes. Keep payloads whose authored prim path intersects a
@@ -8967,6 +8977,7 @@ static double RenderCaptureProducts(RenderContext& ctx, const Options& original,
 }
 
 int RunRTPreviewCore(const Options &opt) {
+  SetCullSingleSidedBackFaces(!opt.usdrecord_sidedness);
   if (opt.all_render_products && (!opt.render_product.empty() || opt.aov_explicit || opt.rt_lod || opt.lod_stream)) {
     std::cerr << "--all-products cannot combine a single product/AOV or view-dependent LOD override\n";
     return EXIT_FAILURE;

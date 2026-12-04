@@ -4,6 +4,11 @@
 
 #include "phase-faults.hh"
 #include <queue>
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#include <immintrin.h>  // _mm_pause
+#elif defined(_MSC_VER) && defined(_M_ARM64)
+#include <intrin.h>  // __yield
+#endif
 namespace lightusd {
 namespace pcp {
 
@@ -1336,6 +1341,10 @@ bool Cache::Impl::ParallelStructureWalk(Layer *out,
            ++spin) {
 #if defined(__x86_64__) || defined(__i386__)
         __builtin_ia32_pause();
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+        _mm_pause();
+#elif defined(_MSC_VER) && defined(_M_ARM64)
+        __yield();
 #endif
       }
       if (!rec.done.load(std::memory_order_acquire)) {
@@ -3178,7 +3187,7 @@ auto Cache::Impl::ReloadLayer(const std::string &layer_id, std::string *warn,
 
     std::shared_ptr<Layer> replacement;
     if (!AssetResolver::GetIdentifierScheme(layer_id).empty() ||
-        resolver->HasAssetReader()) {
+        resolver->NeedsResolverRead(layer_id)) {
       std::vector<uint8_t> bytes;
       if (resolver->ReadAsset(layer_id, &bytes, err)) {
         replacement = LoadLayerFromMemory(layer_id, bytes.data(), bytes.size(),

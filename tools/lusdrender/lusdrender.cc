@@ -3,6 +3,7 @@
 //
 // lusdrender: CPU preview raytrace renderer for USD scenes.
 //
+#include "lusdr_host.hh"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -1783,7 +1784,7 @@ static int TryRunInstancedVk(const lightusd::Stage &stage,
 }
 #endif  // HAVE_VULKAN
 
-int main(int argc, char **argv) {
+static int LusdrenderMain(int argc, char **argv) {
   lusdview::PreviewGpuBudgetReport previewBudgetReport;
   lightusd::tydra::ScenePreviewRequest scenePreview;
   std::string scenePreviewError;
@@ -2001,9 +2002,15 @@ int main(int argc, char **argv) {
   // profile. Explicit texture flags remain authoritative, including an
   // explicit zero when a caller intentionally requests source resolution.
   {
+    // Device memory matters only to a GPU backend. Probing it loads and
+    // enumerates every Vulkan driver (hundreds of ms), so CPU renders skip it
+    // and use the library's default device size.
+    const bool gpu_backend = opt.vulkan || opt.vulkan_rt || opt.vulkan_instanced ||
+                             opt.vulkan_raster || opt.metal_raster || opt.use_d3d ||
+                             opt.hip || opt.cuda;
     const lightusd::tydra::ResourceBudget budget =
         lightusd::tydra::ComputeResourceBudget(
-            MemBudget::Get().Cap(), QueryDeviceLocalVRAMBytes());
+            MemBudget::Get().Cap(), gpu_backend ? QueryDeviceLocalVRAMBytes() : 0);
     const lightusd::tydra::TextureBudget texture_budget =
         lightusd::tydra::DeriveTextureBudget(budget);
     if (!opt.texture_max_size_explicit && texture_budget.max_edge > 0)
@@ -2219,7 +2226,7 @@ int main(int argc, char **argv) {
 #endif
 
     // Collect meshes and build geometry. Only base_colors + geos feed the GPU
-    // backends (RunVulkanLightRT / RunD3D11LightRT).
+    // backends (RunVulkanLightRT / RunD3DLightRT).
     std::vector<Vec3> base_colors;
     std::vector<RTPreviewStats::MeshGeometry> geos;
     std::vector<ResolvedMat> gpu_materials;
@@ -3092,9 +3099,10 @@ int main(int argc, char **argv) {
       gpu_lights.finite.push_back(make_reference_camera_light());
     }
 
-#ifdef HAVE_D3D11
+#if defined(HAVE_D3D11) || defined(HAVE_D3D12)
     if (opt.use_d3d) {
-      if (!RunD3D11LightRT(opt, base_colors, geos, camera, out_height)) {
+      if (!RunD3DLightRT(opt, base_colors, geos, gpu_materials, gpu_textures, camera,
+                         out_height)) {
         return EXIT_FAILURE;
       }
       return EXIT_SUCCESS;
@@ -3151,3 +3159,19 @@ int main(int argc, char **argv) {
   // Every CPU render runs on the core streaming path.
   return RunRTPreviewCore(opt);
 }
+
+namespace lusdrender {
+namespace {
+HostHooks &MutableHostHooks() {
+  static HostHooks hooks;
+  return hooks;
+}
+}  // namespace
+
+const HostHooks &ActiveHostHooks() { return MutableHostHooks(); }
+
+int Run(int argc, char **argv, const HostHooks &hooks) {
+  MutableHostHooks() = hooks;
+  return LusdrenderMain(argc, argv);
+}
+}  // namespace lusdrender

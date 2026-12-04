@@ -302,6 +302,15 @@ void PrintUsage(const char *prog) {
       << "                        light (constant attenuation),\n"
       << "                        ignoring authored lights; for paired\n"
       << "                        usdrecord beauty captures.\n"
+      << "  -usdrecordSidedness   usdrecord/Storm sidedness: no back-face culling,\n"
+      << "                        single-sided surfaces keep their authored normal\n"
+      << "                        (CPU preview only).\n"
+      << "  -transparentBackground Misses are transparent: alpha is the sample\n"
+      << "                        coverage and colour is premultiplied, as usdrecord\n"
+      << "                        writes it (CPU preview only; use -samples for AA).\n"
+      << "  -msaa <N>             usdrecord/Storm-style antialiasing: coverage from N\n"
+      << "                        samples (2/4/8 use the standard GL/D3D positions),\n"
+      << "                        shading once per pixel (CPU preview only).\n"
       << "  -vkDevice <N>         Select Vulkan physical-device index (default auto).\n"
       << "  -curveSegments <1..64> Spline samples per span for instanced GPU tubes (default 8)\n"
       << "  -vkInstancedStream    Offline instancing with one TLAS slice resident (all placements)\n"
@@ -312,7 +321,8 @@ void PrintUsage(const char *prog) {
       << "                        reference CPU shade-after-hit path; preview reserves\n"
       << "                        the fast GPU-preview shader path and currently falls\n"
       << "                        back to cpu until that shader path is enabled.\n"
-      << "  -d3d                  Use the Direct3D 11 compute backend (Windows).\n"
+      << "  -d3d, -d3d11          Use the Direct3D 11 compute backend (Windows).\n"
+      << "  -d3d12                Use the Direct3D 12 compute backend (Windows).\n"
       << "  -hip                  Use the HIP/ROCm GPU-compute backend (AMD).\n"
       << "  -cuda                 Use the shared CUDA/NVRTC RT backend (NVIDIA).\n"
       << "  --path-trace          Trace paths on GPU, or on CPU with --mtlx.\n"
@@ -1176,6 +1186,22 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
       opt->reference_camera_light = true;
       continue;
     }
+    OPT_MATCH(a == "-usdrecordSidedness" || a == "--usdrecordSidedness") {
+      opt->usdrecord_sidedness = true;
+      continue;
+    }
+    OPT_MATCH(a == "-transparentBackground" || a == "--transparentBackground") {
+      opt->transparent_background = true;
+      continue;
+    }
+    OPT_MATCH(a == "-msaa" || a == "--msaa") {
+      const char *v = need_value(a.c_str());
+      if (!v || !ParseIntStrict(v, &opt->msaa) || opt->msaa < 1 || opt->msaa > 64) {
+        std::cerr << "-msaa requires a sample count in [1, 64].\n";
+        return false;
+      }
+      continue;
+    }
     OPT_MATCH(a == "-vkr" || a == "--vkr") {
       opt->vulkan = true;
       opt->vulkan_rt = true;
@@ -1209,8 +1235,15 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
         return false;
       }
     }
-    OPT_MATCH(a == "-d3d" || a == "--d3d" || a == "-dx" || a == "--dx") {
+    OPT_MATCH(a == "-d3d" || a == "--d3d" || a == "-dx" || a == "--dx" ||
+              a == "-d3d11" || a == "--d3d11") {
       opt->use_d3d = true;
+      opt->d3d_version = 11;
+      opt->backend_explicit = true;
+    }
+    OPT_MATCH(a == "-d3d12" || a == "--d3d12") {
+      opt->use_d3d = true;
+      opt->d3d_version = 12;
       opt->backend_explicit = true;
     }
     OPT_MATCH(a == "-hip" || a == "--hip") {
@@ -1426,6 +1459,39 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
        opt->metal_raster ||
        opt->cuda || opt->hip)) {
     std::cerr << "--mtlx validation mode currently uses the CPU renderer only.\n";
+    return false;
+  }
+#if !defined(HAVE_D3D11)
+  if (opt->use_d3d && opt->d3d_version == 11) {
+    std::cerr << "-d3d: this lusdrender was built without the Direct3D 11 backend.\n";
+    return false;
+  }
+#endif
+#if !defined(HAVE_D3D12)
+  if (opt->use_d3d && opt->d3d_version == 12) {
+    std::cerr << "-d3d12: this lusdrender was built without the Direct3D 12 backend.\n";
+    return false;
+  }
+#endif
+  if (opt->msaa > 0 &&
+      (opt->samples > 1 || opt->path_trace || opt->aov != CaptureAov::Color ||
+       opt->vulkan || opt->vulkan_rt || opt->vulkan_instanced || opt->use_d3d ||
+       opt->metal_raster || opt->cuda || opt->hip)) {
+    std::cerr << "-msaa supports colour output on the CPU preview renderer, without "
+                 "-samples or -pathTrace.\n";
+    return false;
+  }
+  if (opt->transparent_background &&
+      (opt->vulkan || opt->vulkan_rt || opt->vulkan_instanced || opt->use_d3d ||
+       opt->metal_raster || opt->cuda || opt->hip || opt->aov != CaptureAov::Color)) {
+    std::cerr << "-transparentBackground currently supports colour output on the CPU "
+                 "preview renderer only.\n";
+    return false;
+  }
+  if (opt->usdrecord_sidedness &&
+      (opt->vulkan || opt->vulkan_rt || opt->vulkan_instanced || opt->use_d3d ||
+       opt->metal_raster || opt->cuda || opt->hip)) {
+    std::cerr << "-usdrecordSidedness currently uses the CPU preview renderer only.\n";
     return false;
   }
   if (IsMaterialXAov(opt->aov) && opt->mtlx_file.empty()) {

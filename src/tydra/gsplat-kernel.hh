@@ -28,6 +28,9 @@
 
 #include <cmath>
 #include <cstdint>
+#if defined(_MSC_VER)
+#include <cstring>
+#endif
 
 namespace lightusd {
 namespace gsplat {
@@ -117,7 +120,11 @@ inline float HashPositionToUnit(Vec3 p, uint32_t seed = 0) {
   const float v[3] = {p.x, p.y, p.z};
   for (float f : v) {
     uint32_t b;
+#if defined(_MSC_VER)
+    std::memcpy(&b, &f, 4);
+#else
     __builtin_memcpy(&b, &f, 4);
+#endif
     h ^= b + 0x7f4a7c15u + (h << 6) + (h >> 2);
     h = h * 747796405u + 2891336453u;
     h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;

@@ -837,7 +837,8 @@ lightusd_status lightusd_stage_load(const char* filename,
     root_asset = lo.resolver->Resolve(filename, "", false);
     if (!root_asset.exists || root_asset.resolved_path.empty()) {
       err = "asset resolver could not resolve root";
-    } else if (lo.resolver->NativeFilesystemEnabled() && !lo.resolver->HasAssetReader() &&
+    } else if (lo.resolver->NativeFilesystemEnabled() &&
+        !lo.resolver->NeedsResolverRead(root_asset.resolved_path) &&
         !lo.resolver->HasMemoryAsset(root_asset.resolved_path) &&
         n::AssetResolver::GetIdentifierScheme(root_asset.resolved_path).empty()) {
       ok = format == LIGHTUSD_FORMAT_USDA

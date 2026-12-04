@@ -10,6 +10,7 @@
 #include <d3dcompiler.h>
 #include <dxgi.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -195,7 +196,8 @@ static ID3D11Buffer* make_raw_buffer(ID3D11Device* dev, const void* data,
                                      ID3D11ShaderResourceView** srv,
                                      ID3D11UnorderedAccessView** uav_out) {
   D3D11_BUFFER_DESC bd{};
-  bd.ByteWidth = (bytes + 3u) & ~3u;  // 4-byte aligned
+  // 4-byte aligned and never empty (a one-leaf BVH has no inner nodes).
+  bd.ByteWidth = (std::max)(4u, (bytes + 3u) & ~3u);
   bd.Usage = D3D11_USAGE_DEFAULT;
   bd.BindFlags = D3D11_BIND_SHADER_RESOURCE | (uav ? D3D11_BIND_UNORDERED_ACCESS : 0);
   bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
@@ -277,9 +279,9 @@ extern "C" int lrt_d3d11_trace_scene(lrt_d3d11_engine* e, const lrt_tri_scene* s
   b_blocks = make_raw_buffer(e->dev, (const char*)blob + h->block_offset,
                              blocks_bytes, false, &srv_blocks, nullptr);
   b_rays = make_raw_buffer(e->dev, rays, n * (uint32_t)sizeof(lrt_ray), false,
-                           &srv_rays, nullptr);
+                           nullptr, nullptr);
   b_hits = make_raw_buffer(e->dev, nullptr, n * (uint32_t)sizeof(lrt_hit), true,
-                           nullptr, &uav_hits);
+                           nullptr, nullptr);
   if (!b_nodes || !b_blocks || !b_rays || !b_hits) {
     set_err(e, "buffer/view creation failed");
     if (err) *err = LRT_RESULT_OUT_OF_MEMORY;
@@ -290,7 +292,7 @@ extern "C" int lrt_d3d11_trace_scene(lrt_d3d11_engine* e, const lrt_tri_scene* s
     TracePC pc{h->root, h->node_count, h->block_count, n};
     D3D11_BUFFER_DESC cbd{};
     cbd.ByteWidth = sizeof(TracePC);  // 16 bytes
-    cbd.Usage = D3D11_USAGE_DEFAULT;
+    cbd.Usage = D3D11_USAGE_DEFAULT;  // updated per dispatch slice
     cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     D3D11_SUBRESOURCE_DATA cinit{};
     cinit.pSysMem = &pc;
@@ -302,18 +304,47 @@ extern "C" int lrt_d3d11_trace_scene(lrt_d3d11_engine* e, const lrt_tri_scene* s
   }
 
   {
+    // One dispatch covers at most 65535 groups of 64 threads: trace in slices,
+    // each with ray/hit views offset into the shared buffers.
+    const uint32_t max_slice = 65535u * 64u;
     ID3D11DeviceContext* c = e->ctx;
     c->CSSetShader(cs, nullptr, 0);
-    ID3D11ShaderResourceView* srvs[3] = {srv_nodes, srv_blocks, srv_rays};
-    c->CSSetShaderResources(0, 3, srvs);  // t0,t1,t2
-    UINT init_counts = 0;
-    c->CSSetUnorderedAccessViews(3, 1, &uav_hits, &init_counts);  // u3
     c->CSSetConstantBuffers(0, 1, &b_cb);  // b0
-    UINT groups = (n + 63u) / 64u;
-    c->Dispatch(groups, 1, 1);
-    // Unbind UAV so we can copy it out.
+    UINT init_counts = 0;
+    for (uint32_t first = 0; first < n; first += max_slice) {
+      const uint32_t count = (std::min)(n - first, max_slice);
+      D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+      sd.Format = DXGI_FORMAT_R32_TYPELESS;
+      sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
+      sd.BufferEx.FirstElement = first * (uint32_t)(sizeof(lrt_ray) / 4u);
+      sd.BufferEx.NumElements = count * (uint32_t)(sizeof(lrt_ray) / 4u);
+      sd.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+      D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+      ud.Format = DXGI_FORMAT_R32_TYPELESS;
+      ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+      ud.Buffer.FirstElement = first * (uint32_t)(sizeof(lrt_hit) / 4u);
+      ud.Buffer.NumElements = count * (uint32_t)(sizeof(lrt_hit) / 4u);
+      ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+      safe_release(srv_rays);
+      safe_release(uav_hits);
+      if (FAILED(e->dev->CreateShaderResourceView(b_rays, &sd, &srv_rays)) ||
+          FAILED(e->dev->CreateUnorderedAccessView(b_hits, &ud, &uav_hits))) {
+        set_err(e, "ray/hit view creation failed");
+        if (err) *err = LRT_RESULT_OUT_OF_MEMORY;
+        goto cleanup;
+      }
+      TracePC slice_pc{h->root, h->node_count, h->block_count, count};
+      c->UpdateSubresource(b_cb, 0, nullptr, &slice_pc, 0, 0);
+      ID3D11ShaderResourceView* srvs[3] = {srv_nodes, srv_blocks, srv_rays};
+      c->CSSetShaderResources(0, 3, srvs);  // t0,t1,t2
+      c->CSSetUnorderedAccessViews(3, 1, &uav_hits, &init_counts);  // u3
+      c->Dispatch((count + 63u) / 64u, 1, 1);
+    }
+    // Unbind so the hit buffer can be copied out.
     ID3D11UnorderedAccessView* none_uav = nullptr;
+    ID3D11ShaderResourceView* none_srv[3] = {nullptr, nullptr, nullptr};
     c->CSSetUnorderedAccessViews(3, 1, &none_uav, &init_counts);
+    c->CSSetShaderResources(0, 3, none_srv);
   }
 
   {  // Read hits back via a staging buffer.

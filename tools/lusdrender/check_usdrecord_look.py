@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""usdrecord-matching CPU options: -transparentBackground, -msaa and the reference camera light's
+default constant term.
+
+    check_usdrecord_look.py LUSDRENDER OUTDIR
+
+- -transparentBackground: background pixels have alpha 0 and colour 0, covered pixels alpha 255.
+- -msaa 4: pixels on the triangle's silhouette get partial alpha; the interior stays opaque and
+  matches the single-sample render exactly (one shade per pixel, like MSAA).
+- -referenceCameraLight without -ambient adds UsdAppUtilsFrameRecorder's constant 0.004, so a
+  surface facing away from the light is that constant, sRGB-encoded (12 of 255), not the old 0.02.
+- GPU backends reject the CPU-only options.
+"""
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_lusdrender_smoke import read_png_rgba  # noqa: E402
+from check_usdrecord_sidedness import mesh, scene  # noqa: E402
+
+BASE = ["-camera", "/Cam", "-referenceCameraLight", "-displayTransform", "srgb", "-w", "48",
+        "-height", "48", "-threads", "2"]
+
+
+def render(exe, usda, png, flags):
+    cmd = [exe, str(usda), str(png)] + BASE + flags
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise RuntimeError(f"{' '.join(cmd)}: exit {r.returncode}\n{r.stderr[-1500:]}")
+    return read_png_rgba(png)
+
+
+def main():
+    exe, out = sys.argv[1], Path(sys.argv[2]) / "usdrecord-look"
+    out.mkdir(parents=True, exist_ok=True)
+    failures = []
+
+    def check(name, ok, detail):
+        print(f"{name}: {'ok' if ok else 'FAIL'} ({detail})")
+        if not ok:
+            failures.append(name)
+
+    tri = out / "tri.usda"
+    scene(tri, [mesh("Tri", "[0, 1, 2]", "(0, 0, 1)")])
+    w, h, single = render(exe, tri, out / "single.png", ["-transparentBackground"])
+    _, _, msaa = render(exe, tri, out / "msaa.png", ["-transparentBackground", "-msaa", "4"])
+    alpha = lambda px, i: px[i * 4 + 3]  # noqa: E731
+    corner = 0
+    center = (h // 2) * w + w // 2
+    check("transparent corner", single[corner * 4:corner * 4 + 4] == bytes(4),
+          f"rgba {tuple(single[0:4])}")
+    check("opaque centre", alpha(single, center) == 255, f"alpha {alpha(single, center)}")
+    single_alpha = {alpha(single, i) for i in range(w * h)}
+    msaa_partial = sum(1 for i in range(w * h) if 0 < alpha(msaa, i) < 255)
+    check("single sample has no partial alpha", single_alpha <= {0, 255}, f"{sorted(single_alpha)[:4]}")
+    check("msaa edge coverage", msaa_partial > 0, f"{msaa_partial} partial pixels")
+    same_interior = all(single[i * 4:i * 4 + 4] == msaa[i * 4:i * 4 + 4]
+                        for i in range(w * h) if alpha(msaa, i) == 255 and alpha(single, i) == 255)
+    check("msaa interior equals single sample", same_interior, "one shade per pixel")
+
+    away = out / "away.usda"
+    scene(away, [mesh("Away", "[0, 1, 2]", "(0, 0, -1)")])
+    _, _, px = render(exe, away, out / "away.png", ["-usdrecordSidedness"])
+    value = px[center * 4]
+    # sRGB(0.004) = 13 (rounded); the earlier constant 0.4 * 0.05 = 0.02 encoded to 39.
+    check("FrameRecorder constant term", 11 <= value <= 15, f"red {value}")
+    _, _, px = render(exe, away, out / "away-ambient.png", ["-usdrecordSidedness", "-ambient", "0.05"])
+    check("explicit -ambient keeps its scale", 36 <= px[center * 4] <= 42, f"red {px[center * 4]}")
+
+    for flag in (["-transparentBackground"], ["-msaa", "4"]):
+        r = subprocess.run([exe, str(tri), str(out / "gpu.png"), "-vk"] + flag,
+                           capture_output=True, text=True, timeout=120)
+        check(f"GPU rejects {flag[0]}", r.returncode != 0 and "CPU" in r.stderr,
+              r.stderr.strip().splitlines()[-1] if r.stderr.strip() else f"exit {r.returncode}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

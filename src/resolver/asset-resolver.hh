@@ -109,6 +109,21 @@ class ResolverScopedCache {
   AssetResolver* resolver_ = nullptr;
   void* data_ = nullptr;
 };
+/// Asset translator: produce USD layer bytes (USDA text or USDC) for a resolved
+/// path of a non-USD format, for example a converter for a proprietary or
+/// DCC-specific file. The returned bytes are format-detected by content like
+/// any other layer. Translators are the static, in-process replacement for
+/// OpenUSD file-format plugins: the application registers them by file
+/// extension; resolution and existence checks are unchanged.
+using AssetTranslateCallback = std::function<bool(const std::string& resolved_path,
+                                                  std::vector<uint8_t>* usd_bytes,
+                                                  std::string* err)>;
+
+struct AssetTranslator {
+  std::string extension;  // normalized: lowercase, no leading dot ("obj2")
+  AssetTranslateCallback translate;
+};
+
 struct ResolverConfig {
   std::vector<std::string> search_paths;  // Directories to search
   /// Persistent resolver context. Scoped BindContext() bindings override it on
@@ -134,6 +149,9 @@ struct ResolverConfig {
   // Optional working-directory lookup when working_directory is empty.
   // Without a callback, the lexical base is "."; constructors do no OS I/O.
   std::shared_ptr<const HostServices> host_services;
+  /// Translators by extension. Part of the configuration so every resolver
+  /// built from it (stage sessions, value clips, reloads) translates alike.
+  std::vector<AssetTranslator> translators;
 };
 
 /// Custom resolver callback type
@@ -200,6 +218,22 @@ public:
   /// filesystem abstraction: resolve to a key, then read the key's bytes.
   void SetAssetReader(AssetReadCallback reader);
   bool HasAssetReader() const { return static_cast<bool>(asset_reader_); }
+
+  /// Register (or replace) the translator for a file extension (".Ext" and
+  /// "ext" are the same). ReadAsset() of a matching resolved path returns the
+  /// translator's USD bytes instead of the file's bytes.
+  void RegisterAssetTranslator(const std::string& extension,
+                               AssetTranslateCallback translate);
+  bool UnregisterAssetTranslator(const std::string& extension);
+  /// True when `resolved_path` (not a package entry) has a translator.
+  /// Fast paths that open files directly must not be used for such a path.
+  bool HasAssetTranslator(const std::string& resolved_path) const;
+  bool HasAssetTranslators() const { return !config_.translators.empty(); }
+  /// True when the bytes of `resolved_path` must come from ReadAsset()
+  /// (a reader callback or a translator), not from a direct file open.
+  bool NeedsResolverRead(const std::string& resolved_path) const {
+    return static_cast<bool>(asset_reader_) || HasAssetTranslator(resolved_path);
+  }
 
   /// True when resolution or reads may enter application-provided code.
   bool HasUserCallbacks() const;

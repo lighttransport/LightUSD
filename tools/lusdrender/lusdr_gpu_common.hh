@@ -12,6 +12,8 @@
 #include <functional>
 #include <vector>
 
+#include <string>
+
 #include "lightrt_c_tri.h"  // lrt_tri_scene, lrt_ray, lrt_hit
 #include "lusdr_context.hh"  // Vec3, Options, CameraFrame, RTPreviewStats
 
@@ -156,6 +158,28 @@ bool ShadeAndWriteImage(const Options &opt, const GpuTriScene &s,
                         const std::vector<Texture> *textures = nullptr,
                         const GpuTraceContinuation& trace_continuation = {},
                         const GpuTrianglePositions& triangle_positions = {});
+
+// A GPU compute tracer: traces `rays` against a CPU-built LightRT BVH and fills
+// `hits` (already sized to rays.size()). Returns false with `error` set.
+struct GpuComputeTracer {
+  const char *name = "GPU";             // for diagnostics, e.g. "Direct3D 12"
+  const char *backend_label = "GPU";    // the "backend:" line, e.g. "LightRT D3D12"
+  std::function<bool(const lrt_tri_scene *, const std::vector<lrt_ray> &,
+                     std::vector<lrt_hit> *, std::string *)> trace;
+};
+
+size_t GpuSceneTriangleCount(const std::vector<RTPreviewStats::MeshGeometry> &geos);
+bool GpuNeedsOpacityContinuation(const Options &opt,
+                                 const std::vector<ResolvedMat> &materials);
+
+// Trace the frame chunk by chunk (at most chunk_limit triangles per BVH) with
+// `tracer`, keep the nearest hit, and shade on the host with ShadeAndWriteImage.
+// Shared by the Vulkan compute, D3D11 and D3D12 paths.
+bool RunGpuComputeChunked(const Options &opt, const std::vector<Vec3> &base_colors,
+                          std::vector<RTPreviewStats::MeshGeometry> &geos,
+                          const std::vector<ResolvedMat> &materials,
+                          const std::vector<Texture> &textures, const CameraFrame &camera,
+                          int height, size_t chunk_limit, const GpuComputeTracer &tracer);
 
 // Shade native Gaussian ellipse hits directly from chunk-local metadata. This
 // avoids flattening all splat colors/normals into a second scene-wide

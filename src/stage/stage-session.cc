@@ -513,7 +513,12 @@ StageOperationResult StageSession::OpenFile(
   }
 
   Stage root;
-  if (!LoadUSD(filename, &root, normalized.load, &next->warning, &next->error)) {
+  // A root file with an asset translator is read through the session's
+  // resolver, which turns it into USD bytes; other roots load directly.
+  LoadUSDOptions root_load = normalized.load;
+  if (!root_load.resolver && next->resolver->HasAssetTranslator(filename))
+    root_load.resolver = next->resolver.get();
+  if (!LoadUSD(filename, &root, root_load, &next->warning, &next->error)) {
     next->RecordMessages(DiagnosticDomain::Load);
     return finish(std::move(next), false);
   }

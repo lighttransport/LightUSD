@@ -10,6 +10,13 @@ endif()
 
 project(lightusd C CXX)
 
+# Sources are UTF-8. Without /utf-8, MSVC reads them in the system code page
+# (e.g. CP932 on Japanese Windows): C4819 warnings, and a multibyte character at
+# the end of a comment can swallow the following line.
+if(MSVC)
+  add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/utf-8>")
+endif()
+
 # Clang 21+ / AppleClang tightens -Wthread-safety-negative under -Weverything.
 # Detect it once for the whole tree: the legacy product re-enters this file
 # separately, but core-only builds (the default) never run that detection and

@@ -501,6 +501,13 @@ void AssetResolver::NormalizeConfigContext() {
         ? config_.host_services->current_directory() : std::string();
     if (config_.working_directory.empty()) config_.working_directory = ".";
   }
+  // Translator keys: normalized, empty/null dropped, a later entry replaces
+  // an earlier one for the same extension.
+  if (!config_.translators.empty()) {
+    std::vector<AssetTranslator> translators;
+    translators.swap(config_.translators);
+    for (auto& t : translators) RegisterAssetTranslator(t.extension, std::move(t.translate));
+  }
 }
 
 AssetResolver::AssetResolver() {
@@ -689,6 +696,52 @@ void AssetResolver::SetAssetReader(AssetReadCallback reader) {
   asset_reader_ = std::move(reader);
 }
 
+namespace {
+// Extension of the last path component, normalized like a registration key.
+// Package entries ("a.usdz[b.ext]") are not translated.
+std::string TranslatorKey(const std::string& path) {
+  if (path.empty() || path.back() == ']') return {};
+  const size_t slash = path.find_last_of("/\\");
+  const size_t dot = path.find_last_of('.');
+  if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) return {};
+  return AssetResolver::NormalizePackageExtension(path.substr(dot));
+}
+}  // namespace
+
+void AssetResolver::RegisterAssetTranslator(const std::string& extension,
+                                            AssetTranslateCallback translate) {
+  const std::string key = NormalizePackageExtension(extension);
+  if (key.empty() || !translate) return;
+  for (auto& t : config_.translators) {
+    if (t.extension == key) {
+      t.translate = std::move(translate);
+      return;
+    }
+  }
+  config_.translators.push_back({key, std::move(translate)});
+}
+
+bool AssetResolver::UnregisterAssetTranslator(const std::string& extension) {
+  const std::string key = NormalizePackageExtension(extension);
+  auto& v = config_.translators;
+  for (auto it = v.begin(); it != v.end(); ++it) {
+    if (it->extension == key) {
+      v.erase(it);
+      return true;
+    }
+  }
+  return false;
+}
+
+bool AssetResolver::HasAssetTranslator(const std::string& resolved_path) const {
+  if (config_.translators.empty()) return false;
+  const std::string key = TranslatorKey(resolved_path);
+  if (key.empty()) return false;
+  for (const auto& t : config_.translators)
+    if (t.extension == key) return true;
+  return false;
+}
+
 bool AssetResolver::HasMemoryAsset(const std::string& identifier) const {
   if (memory_asset_count_.load(std::memory_order_relaxed) == 0) return false;
   const std::string canonical = CanonicalPath(identifier);
@@ -697,7 +750,7 @@ bool AssetResolver::HasMemoryAsset(const std::string& identifier) const {
 }
 
 bool AssetResolver::HasUserCallbacks() const {
-  if (custom_resolver_ || asset_reader_) return true;
+  if (custom_resolver_ || asset_reader_ || !config_.translators.empty()) return true;
   if (scheme_handler_count_.load(std::memory_order_relaxed) == 0 &&
       package_handler_count_.load(std::memory_order_relaxed) == 0) {
     return false;
@@ -911,6 +964,17 @@ bool AssetResolver::ReadAsset(const std::string& resolved_path,
   }
   if (scheme_reader) return scheme_reader(resolved_path, out, err);
 
+  if (!config_.translators.empty()) {
+    const std::string key = TranslatorKey(resolved_path);
+    for (const auto& t : config_.translators) {
+      if (!key.empty() && t.extension == key) {
+        if (t.translate(resolved_path, out, err)) return true;
+        if (err) *err += "ReadAsset: translator for `." + key + "` failed: " + resolved_path + "\n";
+        return false;
+      }
+    }
+  }
+
   if (asset_reader_) {
     return asset_reader_(resolved_path, out, err);
   }
@@ -974,6 +1038,12 @@ bool AssetResolver::ReadAssetToString(const std::string& resolved_path,
     if (scheme_it != scheme_handlers_.end()) {
       scheme_reader = scheme_it->second.reader;
     }
+  }
+  if (HasAssetTranslator(resolved_path)) {
+    std::vector<uint8_t> bytes;
+    if (!ReadAsset(resolved_path, &bytes, err)) return false;
+    out->assign(bytes.begin(), bytes.end());
+    return true;
   }
   if (scheme_reader || asset_reader_) {
     std::vector<uint8_t> bytes;
@@ -1040,7 +1110,8 @@ bool AssetResolver::ReadAsset(const ResolvedAsset& resolved,
                                resolved.file_inode, out, err);
 #endif
   }
-  if (!GetIdentifierScheme(resolved.resolved_path).empty() || asset_reader_) {
+  if (!GetIdentifierScheme(resolved.resolved_path).empty() ||
+      NeedsResolverRead(resolved.resolved_path)) {
     return ReadAsset(resolved.resolved_path, out, err);
   }
 #if defined(__EMSCRIPTEN__) || defined(LIGHTUSD_NO_NATIVE_RESOLVER_IO) || defined(_WIN32)

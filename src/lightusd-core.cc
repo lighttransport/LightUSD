@@ -124,7 +124,7 @@ bool LoadUSD(const std::string& filename, Stage* stage,
       if (err) *err = "asset resolver could not resolve root: " + filename;
       return false;
     }
-    if (resolver.NativeFilesystemEnabled() && !resolver.HasAssetReader() &&
+    if (resolver.NativeFilesystemEnabled() && !resolver.NeedsResolverRead(resolved.resolved_path) &&
         !resolver.HasMemoryAsset(resolved.resolved_path) &&
         (!resolved.is_package || !resolver.HasMemoryAsset(resolved.package_path)) &&
         AssetResolver::GetIdentifierScheme(resolved.resolved_path).empty()) {
