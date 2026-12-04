@@ -173,6 +173,23 @@ int main() {
           "disabled nested body skipped", r.bodies.empty() ? "no bodies" : Num(r.bodies[0].mass));
     Check(Run(Body("b", off, cube)).bodies.empty(), "a disabled body gets no mass properties");
   }
+  {  // instanced geometry counts for every instance, not only the one that holds the prototype's children
+    const char* asset = "test_mass_properties_asset.usda";
+    { std::ofstream f(asset, std::ios::binary);
+      f << "#usda 1.0\n(\n    defaultPrim = \"A\"\n)\ndef Xform \"A\"\n{\n" << Shape("Cube", "c", "    double size = 0.2\n") << "}\n"; }
+    const std::string instance =
+        "def Xform \"i\" (\n    instanceable = true\n    prepend references = @./test_mass_properties_asset.usda@\n)\n{\n}\n";
+    auto r = Run(Body("first", "", instance) + Body("second", "", instance));
+    Check(r.bodies.size() == 2 && Near(r.bodies[0].mass, 8.0) && Near(r.bodies[1].mass, 8.0), "every instance has its mass",
+          Num(static_cast<double>(r.bodies.size())));
+    // a body below an instance cannot be authored: reported, not written
+    { std::ofstream f(asset, std::ios::binary);
+      f << "#usda 1.0\n(\n    defaultPrim = \"A\"\n)\ndef Xform \"A\"\n{\n" << Body("inner", "", Shape("Cube", "c", "    double size = 0.2\n")) << "}\n"; }
+    auto in = Run("def Xform \"i\" (\n    instanceable = true\n    prepend references = @./test_mass_properties_asset.usda@\n)\n{\n}\n");
+    Check(in.bodies.empty() && in.warnings.size() == 1 && in.warnings[0].find("inside an instance") != std::string::npos,
+          "instanced body is skipped with a warning");
+    std::remove(asset);
+  }
   {  // the override layer parses and names the nested prims
     std::string usda;
     Run("def Xform \"robot\"\n{\n" + Body("link", "", Shape("Cube", "c", "    double size = 0.2\n")) + "}\n", {}, &usda);

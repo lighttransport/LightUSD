@@ -57,7 +57,7 @@ bool RigidPose(const double* m) {
 
 void ListAffordances(const Stage& stage, std::vector<Affordance>* out) {
   out->clear();
-  stage.Traverse([&](const UsdPrim& p) {
+  stage.TraverseInstanceProxies([&](const UsdPrim& p) {
     for (const std::string& api : p.GetAppliedSchemas()) {
       if (api.compare(0, sizeof(kApi) - 1, kApi) != 0) continue;
       Affordance a;
@@ -186,9 +186,10 @@ bool ValidateAffordances(const Stage& stage, const AffordanceOptions& opt, Affor
 
 void AffordancesFromSites(const Stage& stage, std::vector<Affordance>* out) {
   out->clear();
-  stage.Traverse([&](const UsdPrim& p) {
+  stage.TraverseInstanceProxies([&](const UsdPrim& p) {
     if (!p.HasAPI("MjcSiteAPI")) return true;
     const std::string path = p.GetPath().str();
+    if (BelowInstance(stage, path.substr(0, path.rfind('/')))) return true;  // no override can go there
     const std::string name = path.substr(path.rfind('/') + 1);
     const size_t sep = name.find("__");
     if (name.compare(0, 4, "aff_") != 0 || sep == std::string::npos || sep <= 4) return true;

@@ -154,7 +154,7 @@ bool SensorScene::Build(const Stage& stage, double time, SensorScene* out, std::
   *out = SensorScene();
   std::map<std::string, int> label_ids;
   std::string failure;
-  stage.Traverse([&](const UsdPrim& p) {
+  stage.TraverseInstanceProxies([&](const UsdPrim& p) {
     const std::string& t = p.GetTypeName();
     int kind = -1;
     if (t == "Mesh") kind = 0;

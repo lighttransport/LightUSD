@@ -19,6 +19,7 @@
 #include "external/jsonhpp/nlohmann/json.hpp"
 #include "load-usd.hh"
 #include "stage/stage.hh"
+#include "tydra/stage-physics-util.hh"
 #include "tydra/affordance.hh"
 
 namespace {
@@ -88,6 +89,10 @@ int main(int argc, char** argv) {
         if (e.contains("joint")) a.joint = e["joint"].get<std::string>();
         if (e.contains("label")) a.label = e["label"].get<std::string>();
         if (!stage.GetPrimAtPath(lightusd::Path(a.prim))) { std::fprintf(stderr, "prim not found: %s\n", a.prim.c_str()); return 1; }
+        if (lightusd::tydra::phys::BelowInstance(stage, a.prim)) {
+          std::fprintf(stderr, "%s is inside an instance, where an override is ignored\n", a.prim.c_str());
+          return 1;
+        }
         set.push_back(std::move(a));
       }
     } catch (const std::exception& ex) {

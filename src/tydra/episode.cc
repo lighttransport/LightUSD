@@ -56,7 +56,7 @@ bool BuildEpisodeLayer(const Stage& stage, const std::string& csv, const Episode
   // name -> paths of joints and bodies
   std::map<std::string, std::vector<std::string>> joints, bodies;
   std::map<std::string, std::string> axis_of;  // joint path -> angular | linear
-  stage.Traverse([&](const UsdPrim& p) {
+  stage.TraverseInstanceProxies([&](const UsdPrim& p) {
     const std::string& t = p.GetTypeName();
     const std::string path = p.GetPath().str();
     const std::string name = path.substr(path.rfind('/') + 1);
@@ -72,6 +72,7 @@ bool BuildEpisodeLayer(const Stage& stage, const std::string& csv, const Episode
     if (it == m.end()) { *why = "no such prim"; return false; }
     if (it->second.size() != 1) { *why = "ambiguous name, use the full path"; return false; }
     *path = it->second[0];
+    if (BelowInstance(stage, *path)) { *why = "inside an instance, where time samples are ignored"; return false; }
     return true;
   };
 

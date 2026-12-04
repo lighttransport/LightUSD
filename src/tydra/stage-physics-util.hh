@@ -10,6 +10,7 @@
 
 #include "eval/xform-eval.hh"
 #include "layer/prim-spec.hh"
+#include "layer/layer.hh"
 #include "stage/stage.hh"
 #include "types/value.hh"
 
@@ -67,6 +68,18 @@ inline bool GetBool(const UsdPrim& p, const char* name, bool* out) {
   const Value* v = Prop(p, name);
   if (!v) return false;
   if (const bool* b = v->as_bool()) return *out = *b, true;
+  return false;
+}
+
+/// True when `path` lies below a native instance. Such a prim is visited by Stage::TraverseInstanceProxies, but
+/// OpenUSD ignores opinions authored there, so tools must not write overrides for it.
+inline bool BelowInstance(const Stage& stage, const std::string& path) {
+  const Layer* layer = stage.GetRootLayer();
+  if (!layer) return false;
+  for (size_t slash = path.rfind('/'); slash != std::string::npos && slash > 0; slash = path.rfind('/', slash - 1)) {
+    const PrimSpec* spec = layer->prim_at_path(path.substr(0, slash));
+    if (spec && spec->meta().instanceable) return true;
+  }
   return false;
 }
 

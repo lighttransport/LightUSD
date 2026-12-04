@@ -53,3 +53,8 @@ meshes are excluded from the comparison.
 
 The importer marks non-colliding MJCF meshes `inertia="shell"` when exporting; in the oracle those geoms are made
 massless, because they are not USD colliders.
+
+## Instancing
+
+Instanced geometry counts for every instance. A body *below* a native instance is reported and skipped: OpenUSD ignores
+opinions authored there, so no override can give it mass properties.

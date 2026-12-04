@@ -31,3 +31,7 @@ would double count the overlap). The method is geometric and not as tight as V-H
 dependency free, deterministic and fast. Tested in `tests/core/test_collision_decompose.cc` (convex mesh stays whole,
 dumbbell and L shape split, a dense dented sphere far from the origin stays covered without slivers, the override layer
 composes).
+
+## Instancing
+
+Meshes below a native instance are reported and skipped: OpenUSD ignores opinions authored there.

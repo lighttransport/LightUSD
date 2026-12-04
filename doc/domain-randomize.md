@@ -44,3 +44,7 @@ for those. The pick is per image node, independent between nodes, and the CSV co
 order given (base -1 = the authored file). Normal, roughness and other maps are never swapped. The tool writes the
 paths relative to the output directory; the library and the MCP tool (`textures`) write them verbatim. Python:
 `randomize.sample(..., textures=["a.png", "b.png"])`.
+
+## Instancing
+
+Prims below a native instance are reported and not randomized: OpenUSD ignores opinions authored there.

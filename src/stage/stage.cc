@@ -787,6 +787,15 @@ UsdPrim UsdPrim::GetParent() const {
       from = child_target_root_;
       to = child_source_root_;
     }
+    // Climbing out of the outermost instance: the parent is an ordinary prim
+    // above the instance root, not a proxy.
+    if (!instance_root_.empty() && instance_root_.size() > proxy_parent.size() &&
+        instance_root_.compare(0, proxy_parent.size(), proxy_parent) == 0 &&
+        instance_root_[proxy_parent.size()] == '/') {
+      const uint32_t above = layer_->index_at_path(proxy_parent);
+      const PrimSpec* spec = layer_->prim_at_path(Path(proxy_parent));
+      return spec ? UsdPrim(spec, layer_, above) : UsdPrim();
+    }
     if (from.empty() || proxy_parent.size() < from.size() ||
         proxy_parent.compare(0, from.size(), from) != 0) {
       return UsdPrim();

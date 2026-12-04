@@ -196,7 +196,7 @@ class Linter {
 
   void Collect() {
     std::vector<UsdPrim> joints, shapes;
-    stage_.Traverse([&](const UsdPrim& p) {
+    stage_.TraverseInstanceProxies([&](const UsdPrim& p) {
       const std::string& t = p.GetTypeName();
       if (p.HasAPI("PhysicsRigidBodyAPI")) {
         Body b;

@@ -233,7 +233,7 @@ class Generator {
 
   void Run() {
     std::vector<UsdPrim> bodies, shapes;
-    stage_.Traverse([&](const UsdPrim& p) {
+    stage_.TraverseInstanceProxies([&](const UsdPrim& p) {
       // A disabled body takes no part: it gets no mass properties, and the colliders below it belong to the nearest
       // enabled body above (UsdPhysics 26.11).
       if (p.HasAPI("PhysicsRigidBodyAPI") && Enabled(p, "physics:rigidBodyEnabled")) {
@@ -319,6 +319,10 @@ class Generator {
     const bool has_com = Vec(Prop(body, "physics:centerOfMass"), 3, com_a) && std::isfinite(com_a[0]) &&
                          std::isfinite(com_a[1]) && std::isfinite(com_a[2]);
     if (has_mass && has_inertia && !opt_.overwrite) return;
+    if (BelowInstance(stage_, r.path)) {
+      out_->warnings.push_back(r.path + ": body is inside an instance, where an override is ignored; skipped");
+      return;
+    }
 
     double body_density = 0;
     const bool body_has_density = GetNum(body, "physics:density", &body_density) && body_density > 0;

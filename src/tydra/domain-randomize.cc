@@ -141,7 +141,14 @@ bool RandomizePhysics(const Stage& stage, const RandomizeSpec& spec, RandomizeRe
     en.hi_clamp = hi_clamp;
     entries.push_back(en);
   };
-  stage.Traverse([&](const UsdPrim& p) {
+  stage.TraverseInstanceProxies([&](const UsdPrim& p) {
+    const size_t before = entries.size();
+    const auto drop_instanced = [&]() {
+      if (entries.size() > before && BelowInstance(stage, p.GetPath().str())) {
+        entries.resize(before);
+        out->warnings.push_back(p.GetPath().str() + ": inside an instance, where an override is ignored; not randomized");
+      }
+    };
     if (spec.mass.enabled && p.HasAPI("PhysicsMassAPI")) {
       add_scalar(p, "physics:mass", "mass");
       add_scalar(p, "physics:density", "mass");
@@ -204,6 +211,7 @@ bool RandomizePhysics(const Stage& stage, const RandomizeSpec& spec, RandomizeRe
       }
     }
     if (spec.gravity.enabled && p.GetTypeName() == "PhysicsScene") add_scalar(p, "physics:gravityMagnitude", "gravity");
+    drop_instanced();
     return true;
   });
   std::stable_sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {

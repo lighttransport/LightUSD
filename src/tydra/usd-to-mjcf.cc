@@ -264,7 +264,7 @@ class Exporter {
 
   void Collect() {
     std::vector<UsdPrim> joints, geoms, actuators, keyframes;
-    stage_.Traverse([&](const UsdPrim& p) {
+    stage_.TraverseInstanceProxies([&](const UsdPrim& p) {
       const std::string& t = p.GetTypeName();
       for (const std::string& api : p.GetAppliedSchemas())
         if (api.compare(0, 18, "LusdAffordanceAPI:") == 0) affordance_prims_.push_back({p, api.substr(18)});
@@ -1170,7 +1170,7 @@ class Exporter {
   // (mjc:plugin:<instance>:plugin = id, mjc:plugin:<instance>:config:<key> = value).
   void EmitExtension() {
     UsdPrim holder;
-    stage_.Traverse([&](const UsdPrim& p) {
+    stage_.TraverseInstanceProxies([&](const UsdPrim& p) {
       if (!holder && p.GetName() == "MjcPlugins") holder = p;
       return true;
     });

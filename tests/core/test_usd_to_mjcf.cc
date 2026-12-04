@@ -201,6 +201,24 @@ int main() {
   Check(Has(x, "<connect site1=\"tip\" site2=\"tip\""), "site-form equality written back with its sites", x);
   Check(r.bodies == 2 && r.actuators == 1, "counts");
   std::remove(path);
+  {  // instanced colliders are exported for every instance
+    { std::ofstream f("test_usd_to_mjcf_asset.usda", std::ios::binary);
+      f << "#usda 1.0\n(\n    defaultPrim = \"A\"\n)\ndef Xform \"A\"\n{\n    def Cube \"c\" (prepend apiSchemas = [\"PhysicsCollisionAPI\"])\n    {\n        double size = 1\n    }\n}\n"; }
+    const std::string body = "def Xform \"NAME\" (prepend apiSchemas = [\"PhysicsRigidBodyAPI\"])\n{\n    def Xform \"i\" (\n"
+                             "        instanceable = true\n        prepend references = @./test_usd_to_mjcf_asset.usda@\n    )\n    {\n    }\n}\n";
+    auto named = [&](const char* n) { std::string b = body; b.replace(b.find("NAME"), 4, n); return b; };
+    { std::ofstream f(path, std::ios::binary);
+      f << "#usda 1.0\n(\n    defaultPrim = \"W\"\n    upAxis = \"Z\"\n)\ndef Xform \"W\"\n{\n" << named("one") << named("two") << "}\n"; }
+    lightusd::Stage instanced;
+    Check(lightusd::LoadUSDComposed(path, &instanced, &warn, &err), "load instanced", err);
+    lightusd::tydra::MjcfExportResult out;
+    Check(lightusd::tydra::ExportMjcf(instanced, opt, &out, &err), "export instanced", err);
+    size_t geoms = 0;
+    for (size_t at = out.xml.find("<geom "); at != std::string::npos; at = out.xml.find("<geom ", at + 1)) ++geoms;
+    Check(geoms == 2, "a geom for each instance", out.xml);
+    std::remove(path);
+    std::remove("test_usd_to_mjcf_asset.usda");
+  }
   if (g_failures) {
     std::fprintf(stderr, "%d failure(s)\n--- xml ---\n%s\n", g_failures, x.c_str());
     return 1;

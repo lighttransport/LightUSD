@@ -345,11 +345,15 @@ bool DecomposeMesh(const std::vector<float>& points, const std::vector<int>& cou
 
 bool DecomposeColliders(const Stage& stage, const DecomposeOptions& opt, DecomposeResult* out, std::string* err) {
   *out = DecomposeResult();
-  stage.Traverse([&](const UsdPrim& p) {
+  stage.TraverseInstanceProxies([&](const UsdPrim& p) {
     if (p.GetTypeName() != "Mesh" || !p.HasAPI("PhysicsCollisionAPI")) return true;
     const std::string approx = GetTok(p, "physics:approximation");
     const bool wanted = approx.empty() || approx == "none" || approx == "convexDecomposition" || (opt.include_hull && approx == "convexHull");
     if (!wanted) return true;
+    if (BelowInstance(stage, p.GetPath().str())) {
+      out->warnings.push_back(p.GetPath().str() + ": mesh is inside an instance, where an override is ignored; skipped");
+      return true;
+    }
     const Value* pv = Prop(p, "points");
     std::vector<float> pts;
     if (pv) {
