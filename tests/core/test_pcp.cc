@@ -5094,10 +5094,71 @@ static void test_layer_stack_identity_expression_vars() {
   std::cout << "  OK" << std::endl;
 }
 
-// Generated multi-layer string list-op combinations (item 4b breadth):
-// every qualifier of a STRONGER layer's apiSchemas edit applied over a
-// weaker layer's explicit list, plus a clipSets ordering edit. Locks in the
-// weakest->strongest AOUSD list-op merge across a sublayer stack.
+static void test_three_reference_list_edits() {
+  const std::vector<std::string> names = {"strong", "middle", "weak"};
+  for (size_t i = 0; i < names.size(); ++i) {
+    const std::string& name = names[i];
+    const std::string clip = "list-edit-" + name + "-clip.usda";
+    std::ofstream clip_file(PcpScratchPath(clip.c_str()));
+    clip_file << "#usda 1.0\ndef Xform \"P\" {\n  double " << name
+              << ".timeSamples = {0: " << i + 1 << "}\n}\n";
+    std::ofstream ref(PcpScratchPath(("list-edit-" + name + ".usda").c_str()));
+    ref << "#usda 1.0\ndef Xform \"P\" (\n"
+        << " prepend variantSets = [\"" << name << "\"]\n"
+        << " variants = { string " << name << " = \"on\" }\n"
+        << " prepend clipSets = [\"" << name << "\"]\n"
+        << " clips = { dictionary " << name << " = {\n"
+        << "  asset[] assetPaths = [@" << clip << "@]\n"
+        << "  string primPath = \"/P\"\n"
+        << "  double2[] active = [(0, 0)]\n"
+        << " } }\n) {\n double " << name << "\n"
+        << " variantSet \"" << name << "\" = {\n"
+        << "  \"on\" {\n   int variant_" << name << " = " << i + 1
+        << "\n  }\n }\n}\n";
+  }
+  const auto root = PcpScratchPath("three-list-edit-refs.usda");
+  // OpenUSD 26.11 keeps all three variant and clip contributions, even
+  // with a list edit on the referencing prim's separate layer stack.
+  for (const char* edits : {"", "delete clipSets = [\"middle\"]\n"
+                               "variantSets = [\"weak\"]\n",
+                               "clipSets = [\"weak\"]\n"}) {
+    {
+      std::ofstream out(root);
+      out << "#usda 1.0\ndef Xform \"P\" (\n"
+          << " prepend references = [@list-edit-strong.usda@</P>, "
+             "@list-edit-middle.usda@</P>, @list-edit-weak.usda@</P>]\n"
+          << edits << ") {}\n";
+    }
+    AssetResolver resolver;
+    Stage stage;
+    std::string warn, err;
+    if (!pcp::ComposeStageFromFile(root, resolver, &stage, {}, &warn, &err)) {
+      PCP_CHECK(false, err);
+      continue;
+    }
+    const auto prim = stage.GetPrimAtPath("/P");
+    PCP_CHECK(prim.GetMeta().clipSetEdits().explicit_items == names,
+              "all three reference nodes retain their clip sets");
+    EvalOptions options;
+    options.time = TimeQuery::Numeric(0);
+    options.clip_stage_loader = [](const std::string& asset, Stage* clip,
+                                   std::string* warning, std::string* error) {
+      const auto basename = asset.substr(asset.find_last_of("/\\") + 1);
+      return LoadUSD(PcpScratchPath(basename.c_str()), clip, warning, error);
+    };
+    for (size_t i = 0; i < names.size(); ++i) {
+      const auto* value = prim.GetPropertyValue("variant_" + names[i]);
+      PCP_CHECK(value && value->as_int() && *value->as_int() == int(i + 1),
+                "selected variant from " + names[i]);
+      const auto sample = AttributeEval(&stage).EvalWith(prim, names[i], options);
+      PCP_CHECK(sample.success && sample.value.as_double() &&
+                    *sample.value.as_double() == double(i + 1),
+                "read clip from " + names[i]);
+    }
+  }
+}
+
+// Apply each stronger apiSchemas list qualifier to a weaker explicit list.
 static void test_cross_layer_string_listop_matrix() {
   std::cout << "test_cross_layer_string_listop_matrix..." << std::endl;
   const std::string weak_path = "/tmp/core_listop_weak.usda";
@@ -5820,6 +5881,7 @@ int main() {
   test_specifier_resolution();
   test_expression_sublayer_and_variant_selection();
   test_cross_layer_string_listop_matrix();
+  test_three_reference_list_edits();
   test_layer_stack_identity_expression_vars();
   test_reorder_children();
   test_p2_ref_no_default_prim();

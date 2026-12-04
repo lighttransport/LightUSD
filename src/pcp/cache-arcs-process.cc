@@ -219,7 +219,7 @@ void Cache::Impl::ProcessArc(const Src &src, const CompositionArc &arc_in, ArcTy
             reg_->GetOrLoad(*resolver, evaluated_asset_path, anchor, warn, err,
                             load_opts);
         if (!arc_layer) {
-          if (options.error_when_asset_not_found) {
+          if (options.error_when_asset_not_found || options.report_missing_arc_assets) {
             AddIssue(ErrorCode::InvalidAssetPath, arc.asset_path,
                      "Failed to load arc asset: " + arc.asset_path, err);
           }
@@ -673,6 +673,19 @@ void Cache::Impl::ProcessArc(const Src &src, const CompositionArc &arc_in, ArcTy
         arc_srcs = DeriveChildSources(ancestral, arc_path.name(), arc_site,
                                       warn, err);
       }
+    }
+
+    if (options.report_missing_arc_assets &&
+        (kind == ArcType::Reference || kind == ArcType::Payload) &&
+        std::none_of(arc_srcs.begin(), arc_srcs.end(), [&](const Src& candidate) {
+          return !candidate.suppress_site_specs &&
+                 (candidate.variant || !Specs(candidate.stack_idx, candidate.site).empty());
+        })) {
+      const auto source = Mapping(src.map_idx).Apply(src.site);
+      AddIssue(ErrorCode::UnresolvedPrimPath, source,
+               "Unresolved reference or payload prim path <" + arc_site +
+                   "> introduced at <" + source + ">",
+               err);
     }
 
     for (const Src &target_src : arc_srcs) {

@@ -40,19 +40,9 @@ void Add(USDValidationResult* result, const std::string& path, const std::string
 }  // namespace
 
 void CheckMediaAuthorshipStacks(
-    const std::string& root_identifier, std::shared_ptr<Layer> root,
-    AssetResolver& resolver,
+    pcp::Cache& cache, const Stage& stage,
     const std::function<std::shared_ptr<Layer>(const std::string&, std::string*)>& load_layer,
     USDValidationResult* result) {
-  if (!root) return;
-  std::string warn;
-  auto opened = pcp::Cache::Open(resolver, std::move(root), root_identifier, pcp::CompositionOptions(), &warn);
-  if (!opened) return;
-  pcp::Cache cache(std::move(*opened));
-  Stage stage;
-  std::string err;
-  if (!cache.BuildStage(&stage, &warn, &err)) return;
-
   std::map<std::string, std::shared_ptr<Layer>> layers;
   auto layer_of = [&](const std::string& id) -> std::shared_ptr<Layer> {
     auto it = layers.find(id);

@@ -181,7 +181,8 @@ public:
       PrimSpec& target, const PrimSpec& source, double time_offset = 0.0,
       double time_scale = 1.0,
       const std::function<std::string(const std::string&)>& remap_path = {},
-      std::vector<std::string>* dict_conflicts = nullptr);
+      std::vector<std::string>* dict_conflicts = nullptr,
+      const std::vector<std::string>* active_clip_sets = nullptr);
 
   // ============================================================
   // Layer cache

@@ -302,17 +302,45 @@ bool AsciiParser::Impl::ParseVariantOption(PrimVariantData* out, int depth) {
 
   std::unique_ptr<Layer> content_layer;
   std::unique_ptr<LayerBuilder> content_builder;
+  auto ensure_content = [&]() {
+    if (content_layer) return;
+    content_layer = std::make_unique<Layer>();
+    content_builder = std::make_unique<LayerBuilder>(*content_layer);
+    content_builder->begin_prim("__self__", "", PrimSpecifier::Over);
+  };
 
   while (!Check(TokenType::CloseBrace) && !AtEnd()) {
     const Token& tok = lexer_->peek();
 
-    if (tok.type == TokenType::Def || tok.type == TokenType::Over ||
-        tok.type == TokenType::Class) {
-      if (!content_layer) {
-        content_layer.reset(new Layer());
-        content_builder.reset(new LayerBuilder(*content_layer));
-        content_builder->begin_prim("__self__", "", PrimSpecifier::Over);
+    if (tok.type == TokenType::Prepend || tok.type == TokenType::Append ||
+        tok.type == TokenType::Add || tok.type == TokenType::Delete ||
+        tok.type == TokenType::Reorder) {
+      auto op = PrimSpec::RelationshipListOp::Append;
+      switch (tok.type) {
+        case TokenType::Prepend: op = PrimSpec::RelationshipListOp::Prepend; break;
+        case TokenType::Add: op = PrimSpec::RelationshipListOp::Add; break;
+        case TokenType::Delete: op = PrimSpec::RelationshipListOp::Delete; break;
+        case TokenType::Reorder: op = PrimSpec::RelationshipListOp::Reorder; break;
+        default: break;
       }
+      lexer_->next();
+      ensure_content();
+      // Resolve relative targets in the host's namespace, never in the
+      // synthetic layer's /__self__ namespace.
+      const PrimSpec* owner = builder_->current();
+      PrimSpec* self = content_builder->current();
+      if (owner) self->set_path(owner->path());
+      layer_.swap(content_layer);
+      builder_.swap(content_builder);
+      const bool ok = Check(TokenType::Rel) ? ParseRelationship(op, false)
+                                            : ParseAttribute(op, false);
+      builder_.swap(content_builder);
+      layer_.swap(content_layer);
+      self->set_path(Path("/__self__"));
+      if (!ok) return false;
+    } else if (tok.type == TokenType::Def || tok.type == TokenType::Over ||
+        tok.type == TokenType::Class) {
+      ensure_content();
       std::unique_ptr<Layer> host_layer = std::move(layer_);
       std::unique_ptr<LayerBuilder> host_builder = std::move(builder_);
       layer_ = std::move(content_layer);

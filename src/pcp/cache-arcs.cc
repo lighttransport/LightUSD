@@ -82,6 +82,10 @@ void Cache::Impl::ProcessDeferredVariants(std::vector<Src> *main_list,
           }
         }
         if (!vss || chosen.empty()) continue;
+        if (options.variant_observer) {
+          const auto& src = deferred_variants_[ei].src;
+          options.variant_observer(Mapping(src.map_idx).Apply(src.site), *vss, chosen);
+        }
 
         // Take the entry out BEFORE applying: the graft may push new deferred
         // entries (nested sets) and reallocate the vector.
@@ -288,6 +292,8 @@ void Cache::Impl::ApplyVariantOption(const Src &src, const ExpansionFrame *frame
               auto nsit = sels->find(nvs.name);
               if (nsit != sels->end()) chosen = nsit->second;
               if (chosen.empty()) chosen = nvs.selected;
+              if (options.variant_observer)
+                options.variant_observer(Mapping(src.map_idx).Apply(src.site), nvs, chosen);
               if (chosen.empty()) continue;
               for (const PrimVariantData &nvd : nvs.variants) {
                 if (nvd.name == chosen) {
@@ -424,6 +430,15 @@ void Cache::Impl::ExpandArcs(const Src &src, const ExpansionFrame *frame,
             }
           }
           if (!changed) break;
+        }
+        if (options.variant_observer) {
+          const auto path = Mapping(src.map_idx).Apply(src.site);
+          for (const auto& set : spec->meta().variantSets()) {
+            const auto selected = sels->find(set.name);
+            const auto* value = selected == sels->end() ? FallbackSelection(set)
+                                                        : &selected->second;
+            options.variant_observer(path, set, value ? *value : std::string());
+          }
         }
         for (const SelectedVariant &sv : SelectVariants(*spec, *sels)) {
           ApplyVariantOption(src, frame, *sv.set_name, sv.vd, *spec, 0,

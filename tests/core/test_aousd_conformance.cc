@@ -2248,6 +2248,26 @@ void TestStringListOpFieldTable() {
     assert(stronger.clipSetEdits().is_explicit &&
            stronger.clipSetEdits().explicit_items == expected);
   }
+  // Keep both non-explicit opinions open until the third opinion supplies
+  // the list on which their reorders and membership edits operate.
+  for (const auto* field : {vsets, clips}) {
+    PrimMetadata stronger, middle, weaker;
+    auto& strong_edit = field->edits_mut(stronger);
+    strong_edit.authored = true;
+    strong_edit.ordered = {"c", "a"};
+    auto& mid_edit = field->edits_mut(middle);
+    mid_edit.authored = true;
+    mid_edit.prepended = {"new"};
+    mid_edit.deleted = {"drop"};
+    auto& weak_edit = field->edits_mut(weaker);
+    weak_edit.authored = true;
+    weak_edit.is_explicit = true;
+    weak_edit.explicit_items = {"a", "drop", "c"};
+    MergeWeakerStringListOpField(*field, middle, stronger);
+    MergeWeakerStringListOpField(*field, weaker, stronger);
+    assert(field->edits_mut(stronger).explicit_items ==
+           std::vector<std::string>({"new", "c", "a"}));
+  }
 }
 
 // Variant-scope generic field storage: unknown (unmodeled) variant-option

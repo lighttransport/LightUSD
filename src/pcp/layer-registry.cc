@@ -171,6 +171,7 @@ std::shared_ptr<Layer> LayerRegistry::GetOrLoad(AssetResolver &resolver,
   std::shared_ptr<LayerSourceSnapshot> snapshot;
   auto load_resolved = [&](std::string* load_warn,
                            std::string* load_err) -> std::shared_ptr<Layer> {
+    if (layer_loader_) return layer_loader_(resolved, load_err);
     if (snapshot_budget_ && (!native_file || SnapshotFormat(resolved))) {
       {
 #if defined(LIGHTUSD_ENABLE_THREAD)

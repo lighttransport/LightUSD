@@ -10,8 +10,10 @@
 
 namespace lightusd {
 class Layer;
+class Stage;
+namespace pcp { class Cache; }
 
-/// Composes `root` with a pcp::Cache and compares, per prim, the AuthorshipAPI
+/// Uses the current composition to compare, per prim, the AuthorshipAPI
 /// instances applied by each contributing prim spec with the composed
 /// applied-schema list: an instance applied by some spec but absent from the
 /// composed prim is shadowed; one applied by more than one spec is a duplicate
@@ -19,8 +21,7 @@ class Layer;
 /// resolved layer identifier to its layer. Does nothing when no spec in any
 /// loaded layer applies AuthorshipAPI.
 void CheckMediaAuthorshipStacks(
-    const std::string& root_identifier, std::shared_ptr<Layer> root,
-    AssetResolver& resolver,
+    pcp::Cache& cache, const Stage& stage,
     const std::function<std::shared_ptr<Layer>(const std::string&, std::string*)>& load_layer,
     USDValidationResult* result);
 }  // namespace lightusd

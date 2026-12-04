@@ -6,7 +6,9 @@
 // override strength, arc clearing, and cycle safety.
 
 #include "composition/composition.hh"
+#include "core/minijson.hh"
 #include "load-usd.hh"
+#include "pcp/cache.hh"
 #include "pcp/layer-registry.hh"
 #include "stage/stage.hh"
 #include "layer/layer.hh"
@@ -1635,7 +1637,68 @@ static void test_api_schemas_across_arcs() {
   for (const auto& f : files) std::remove(f.first);
 }
 
-int main() {
+// Compact comparisons for the optional SimReady oracle. Never serialize
+// geometry arrays just to compare physics metadata and relationship targets.
+static int dump_physics_facts(const std::string& engine, const std::string& path) {
+  Stage stage;
+  std::string warning, error;
+  if (engine == "pcp") {
+    pcp::CompositionOptions options;
+    options.num_threads = 1;
+    if (!LoadUSDComposed(path, &stage, LoadUSDOptions{}, &warning, &error, &options)) {
+      std::cerr << error << '\n';
+      return 1;
+    }
+  } else if (engine == "compositor") {
+    if (!LoadUSD(path, &stage, &warning, &error)) {
+      std::cerr << error << '\n';
+      return 1;
+    }
+    AssetResolver resolver;
+    Compositor compositor(&resolver);
+    compositor.SetLayerLoader([](const std::string& identifier, std::string* load_error) {
+      auto loaded = pcp::LoadLayerFromFile(identifier, nullptr, load_error, {});
+      return loaded ? std::make_unique<Layer>(loaded->Clone()) : nullptr;
+    });
+    auto flat = compositor.Compose(*stage.GetRootLayer(), path);
+    if (!flat) return 1;
+    stage.SetRootLayer(std::move(*flat));
+  } else {
+    return 2;
+  }
+  auto facts = minijson::Value::object();
+  stage.TraverseInstanceProxies([&](const UsdPrim& prim) {
+    if (!prim.IsActive() || !prim.IsDefined() || prim.IsAbstract()) return true;
+    auto schemas = minijson::Value::array();
+    for (const auto& name : prim.GetAppliedSchemas())
+      if (name.compare(0, 7, "Physics") == 0) schemas.push_back(name);
+    auto properties = minijson::Value::array();
+    for (const auto& name : prim.GetPropertyNames())
+      if (name.compare(0, 8, "physics:") == 0 || name.compare(0, 6, "drive:") == 0 ||
+          name.compare(0, 6, "limit:") == 0 || name.compare(0, 6, "state:") == 0)
+        properties.push_back(name);
+    auto relationships = minijson::Value::object();
+    for (const auto& name : prim.GetRelationshipNames()) {
+      if (name.compare(0, 8, "physics:") != 0) continue;
+      auto targets = minijson::Value::array();
+      std::vector<Path> mapped;
+      prim.GetMappedRelationshipTargets(name, &mapped);
+      for (const auto& target : mapped)
+        targets.push_back(target.str());
+      relationships[name] = std::move(targets);
+    }
+    facts[prim.GetPath().str()] = minijson::Value{
+        {"schemas", std::move(schemas)}, {"properties", std::move(properties)},
+        {"relationships", std::move(relationships)}};
+    return true;
+  });
+  std::cout << facts.dump() << '\n';
+  return 0;
+}
+
+int main(int argc, char** argv) {
+  if (argc == 4 && std::strcmp(argv[1], "--physics-facts") == 0)
+    return dump_physics_facts(argv[2], argv[3]);
   test_api_schemas_across_arcs();
   test_target_mapping_across_arcs();
   test_partial_composition();

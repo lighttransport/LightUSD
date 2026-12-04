@@ -1166,6 +1166,13 @@ void WriteVariantSets(StreamWriter& os,
             }
             WriteProperty(os, sslot, *self, depth + 2, opts, segsink);
           }
+          for (const auto& name : self->relationship_names()) {
+            const auto* targets = self->relationship(name);
+            const std::vector<Path> empty;
+            WriteRelationship(os, name, targets ? *targets : empty, *self,
+                              stable.find(name), depth + 2, opts);
+            frame.emitted_property_names.push_back(name);
+          }
           for (uint32_t ci : self->child_indices()) {
             const PrimSpec* child = var.content->prim(ci);
             if (!child) continue;

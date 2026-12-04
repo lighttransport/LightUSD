@@ -535,11 +535,14 @@ if(LIGHTUSD_BUILD_TESTS)
   set_tests_properties(lusdchecker_parse_quoted_asset PROPERTIES
     PASS_REGULAR_EXPRESSION "Result: PASSED")
 
-  # Differential parity harness vs pxr usdchecker over tests/usda.
+  add_test(NAME lusdchecker_parity_harness
+    COMMAND python3 ${PROJECT_SOURCE_DIR}/tests/test-checker-parity.py)
+
+  # Differential parity harness vs pxr usdchecker over the fixture corpus.
   # Self-skips when pxr is not installed.
   add_test(NAME lusdchecker_vs_usdchecker
     COMMAND ${LIGHTUSD_BASH_CMD} ${PROJECT_SOURCE_DIR}/tests/run-lusdchecker-vs-usdchecker.sh)
   set_tests_properties(lusdchecker_vs_usdchecker PROPERTIES
-    SKIP_REGULAR_EXPRESSION "SKIP:"
+    SKIP_REGULAR_EXPRESSION "^SKIP: reference usdchecker unavailable"
     ENVIRONMENT "LUSDCHECKER_PATH=$<TARGET_FILE:lusdchecker>")
 endif()
