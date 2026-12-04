@@ -40,6 +40,11 @@ struct StringListOps {
   std::vector<std::string> deleted;
   std::vector<std::string> ordered;
 
+  /// Composition only: this op was combined from non-explicit opinions, so its
+  /// explicit_items are the result so far and weaker opinions still apply to
+  /// *open_op. Writers ignore it.
+  std::shared_ptr<const StringListOps> open_op;
+
   bool has_nonexplicit_items() const;
 };
 

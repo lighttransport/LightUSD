@@ -16,6 +16,7 @@
 #include "prim-spec.hh"
 
 #include <algorithm>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -45,11 +46,16 @@ struct StringListOpFieldDef {
   void (*post_resolve)(PrimMetadata& target,
                        const std::vector<std::string>& resolved);
   void (*post_fill)(PrimMetadata& target, const PrimMetadata& source);
+
+  /// Keep a result combined from non-explicit ops open to weaker opinions. For
+  /// fields whose whole effective list comes from list ops.
+  bool combines_open_ops;
 };
 
 namespace listop_field_detail {
 
 inline StringListOps ApiSchemasNormalizedEdits(const PrimMetadata& meta) {
+  if (meta.apiSchemaEdits().open_op) return *meta.apiSchemaEdits().open_op;
   if (meta.apiSchemaEdits().authored) return meta.apiSchemaEdits();
   StringListOps edits;
   const std::string& qualifier = meta.apiSchemasQualifier();
@@ -150,14 +156,52 @@ inline const StringListOpFieldDef* GetStringListOpFieldTable(size_t* count) {
   using namespace listop_field_detail;
   static const StringListOpFieldDef kFields[] = {
       {"apiSchemas", ApiSchemasNormalizedEdits, ApiSchemasLocalNames,
-       ApiSchemasEditsMut, ApiSchemasPostResolve, ApiSchemasPostFill},
+       ApiSchemasEditsMut, ApiSchemasPostResolve, ApiSchemasPostFill, true},
       {"variantSetNames", VariantSetNamesNormalizedEdits,
-       VariantSetNamesLocalNames, VariantSetNamesEditsMut, nullptr, nullptr},
+       VariantSetNamesLocalNames, VariantSetNamesEditsMut, nullptr, nullptr,
+       false},
       {"clipSets", ClipSetsNormalizedEdits, ClipSetsLocalNames,
-       ClipSetsEditsMut, nullptr, nullptr},
+       ClipSetsEditsMut, nullptr, nullptr, false},
   };
   if (count) *count = sizeof(kFields) / sizeof(kFields[0]);
   return kFields;
+}
+
+/// Combine two non-explicit ops into one with the same effect: `stronger`
+/// applied after `weaker` (SdfListOp composition).
+inline StringListOps CombineStringListOps(const StringListOps& stronger,
+                                          const StringListOps& weaker) {
+  auto in = [](const std::vector<std::string>& list, const std::string& name) {
+    return std::find(list.begin(), list.end(), name) != list.end();
+  };
+  auto mentioned = [&](const std::string& name) {
+    return in(stronger.deleted, name) || in(stronger.prepended, name) ||
+           in(stronger.appended, name);
+  };
+  auto unmentioned = [&](const std::vector<std::string>& list) {
+    std::vector<std::string> out;
+    for (const std::string& name : list) {
+      if (!mentioned(name)) out.push_back(name);
+    }
+    return out;
+  };
+  auto join = [](std::vector<std::string> first,
+                 const std::vector<std::string>& second) {
+    first.insert(first.end(), second.begin(), second.end());
+    return first;
+  };
+  StringListOps out;
+  out.authored = true;
+  out.is_explicit = false;
+  out.prepended = join(stronger.prepended, unmentioned(weaker.prepended));
+  out.appended = join(unmentioned(weaker.appended), stronger.appended);
+  out.added = join(unmentioned(weaker.added), stronger.added);
+  out.deleted = stronger.deleted;
+  for (const std::string& name : weaker.deleted) {
+    if (!mentioned(name)) out.deleted.push_back(name);
+  }
+  out.ordered = stronger.ordered.empty() ? weaker.ordered : stronger.ordered;
+  return out;
 }
 
 /// Merge one registered string list-op field from a WEAKER `source` spec into
@@ -175,7 +219,36 @@ inline void MergeWeakerStringListOpField(const StringListOpFieldDef& def,
   if (!source_edits.authored && def.local_names(source).empty()) return;
   const StringListOps target_edits = def.normalized_edits(target);
 
-  if (target_edits.authored) {
+  // Names a spec holds only in its storage (no op lists them) act as appended.
+  auto with_storage_names = [&](StringListOps op, const PrimMetadata& meta) {
+    for (const std::string& name : def.local_names(meta)) {
+      bool listed = false;
+      for (const auto* list : {&op.prepended, &op.appended, &op.added, &op.deleted}) {
+        listed = listed || std::find(list->begin(), list->end(), name) != list->end();
+      }
+      if (!listed) op.appended.push_back(name);
+    }
+    op.authored = true;
+    return op;
+  };
+
+  if (def.combines_open_ops && target_edits.authored &&
+      !target_edits.is_explicit &&
+      !(source_edits.authored && source_edits.is_explicit)) {
+    // Still open: a flattened spec shows the result so far as explicit, and
+    // remembers the combined op for the opinions weaker than this one.
+    auto combined = std::make_shared<StringListOps>(CombineStringListOps(
+        with_storage_names(target_edits, target),
+        with_storage_names(source_edits, source)));
+    const std::vector<std::string> resolved = ApplyStringListOp(*combined, {});
+    StringListOps& dst = def.edits_mut(target);
+    dst = StringListOps();
+    dst.authored = true;
+    dst.is_explicit = true;
+    dst.explicit_items = resolved;
+    dst.open_op = std::move(combined);
+    if (def.post_resolve) def.post_resolve(target, resolved);
+  } else if (target_edits.authored) {
     // Weaker effective list: the source's op applied over its own storage
     // names (an unauthored source op passes the names through).
     std::vector<std::string> base =
@@ -195,7 +268,12 @@ inline void MergeWeakerStringListOpField(const StringListOpFieldDef& def,
     dst.explicit_items = resolved;
     if (def.post_resolve) def.post_resolve(target, resolved);
   } else if (source_edits.authored) {
-    def.edits_mut(target) = source_edits;
+    StringListOps& dst = def.edits_mut(target);
+    dst = source_edits;
+    // Copy an already combined source as it is stored (explicit, still open).
+    if (def.combines_open_ops && source.apiSchemaEdits().open_op) {
+      dst = source.apiSchemaEdits();
+    }
     if (def.post_fill) def.post_fill(target, source);
   }
 }

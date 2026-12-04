@@ -1605,7 +1605,38 @@ static void test_target_mapping_across_arcs() {
   for (const auto& f : files) std::remove(f.first);
 }
 
+// Applied schemas from every arc compose, strongest first (as OpenUSD orders them): a result combined from
+// non-explicit ops stays open to weaker opinions until an explicit one closes it.
+static void test_api_schemas_across_arcs() {
+  std::cout << "[applied schemas across arcs]\n";
+  auto layer = [](const std::string& schemas, const std::string& arcs) {
+    return "#usda 1.0\n(\n    defaultPrim = \"R\"\n)\ndef Xform \"R\" (\n" + schemas + arcs + ")\n{\n}\n";
+  };
+  const std::pair<const char*, std::string> files[] = {
+      {"as_a.usda", layer("    prepend apiSchemas = [\"AAPI\"]\n", "")},
+      {"as_b.usda", layer("    prepend apiSchemas = [\"BAPI\"]\n", "")},
+      {"as_mid.usda", layer("    prepend apiSchemas = [\"MidAPI\"]\n", "    prepend references = @./as_b.usda@\n")},
+      {"as_two.usda", layer("    prepend apiSchemas = [\"TopAPI\"]\n", "    prepend references = [@./as_mid.usda@, @./as_a.usda@]\n")},
+      {"as_exp.usda", layer("    apiSchemas = [\"EAPI\", \"FAPI\"]\n", "    prepend references = @./as_a.usda@\n")},
+      {"as_del.usda", layer("    delete apiSchemas = [\"FAPI\"]\n    append apiSchemas = [\"GAPI\"]\n", "    prepend references = @./as_exp.usda@\n")},
+  };
+  for (const auto& f : files) std::ofstream(f.first, std::ios::binary) << f.second;
+  const std::pair<const char*, std::vector<std::string>> cases[] = {
+      {"as_two.usda", {"TopAPI", "MidAPI", "BAPI", "AAPI"}}, {"as_del.usda", {"EAPI", "GAPI"}}};
+  for (const auto& c : cases) {
+    std::string warn, err;
+    Stage composed;
+    CHECK(LoadUSDComposed(c.first, &composed, &warn, &err), "load " + std::string(c.first) + " " + err);
+    const PrimSpec* r = composed.GetRootLayer() ? composed.GetRootLayer()->prim_at_path("/R") : nullptr;
+    std::string got;
+    if (r) for (const auto& a : r->meta().apiSchemas()) got += a + " ";
+    CHECK(r && r->meta().apiSchemas() == c.second, std::string("pcp ") + c.first + " schemas: " + got);
+  }
+  for (const auto& f : files) std::remove(f.first);
+}
+
 int main() {
+  test_api_schemas_across_arcs();
   test_target_mapping_across_arcs();
   test_partial_composition();
   test_inherits();
