@@ -223,6 +223,17 @@ if(LIGHTUSD_BUILD_TESTS)
       COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule physics.joint.bodyTarget -- $<TARGET_FILE:lusdchecker> --groups physics ${_composed}
               ${PROJECT_SOURCE_DIR}/tests/usda/validation/checker-physics/physics-over-under-arc.usda)
   endforeach()
+  # A joint's targets as composition leaves them: dropped when an inner external reference cannot express them,
+  # kept through an internal reference; a target that names no prim has no body, whatever lies above it.
+  add_test(NAME lusdchecker_physics_joint_nested_reference
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule physics.joint.noEnabledRigidBody -- $<TARGET_FILE:lusdchecker> --groups physics --composed -s
+            ${PROJECT_SOURCE_DIR}/tests/usda/validation/checker-physics/joint-nested-ref.usda)
+  add_test(NAME lusdchecker_physics_joint_internal_reference
+    COMMAND lusdchecker --groups physics --composed -s ${PROJECT_SOURCE_DIR}/tests/usda/validation/checker-physics/joint-internal-ref.usda)
+  set_tests_properties(lusdchecker_physics_joint_internal_reference PROPERTIES PASS_REGULAR_EXPRESSION "Result: PASSED")
+  add_test(NAME lusdchecker_physics_joint_missing_target_under_body
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule physics.joint.noEnabledRigidBody -- $<TARGET_FILE:lusdchecker> --groups physics
+            ${PROJECT_SOURCE_DIR}/tests/usda/validation/checker-physics/joint-missing-target-under-body.usda)
   add_test(NAME lusdchecker_physics_joint_target_over_only
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule physics.joint.bodyTarget -- $<TARGET_FILE:lusdchecker> --groups physics
             ${PROJECT_SOURCE_DIR}/tests/usda/validation/invalid/physics-joint-target-over-only.usda)

@@ -6,6 +6,9 @@
 // override strength, arc clearing, and cycle safety.
 
 #include "composition/composition.hh"
+#include "load-usd.hh"
+#include "pcp/layer-registry.hh"
+#include "stage/stage.hh"
 #include "layer/layer.hh"
 #include "layer/prim-spec.hh"
 #include "types/value.hh"
@@ -14,6 +17,8 @@
 #include "reader/usda-reader.hh"
 
 #include <chrono>
+#include <cstdio>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -1543,7 +1548,65 @@ def Scope "P" (prepend inherits=</IB>; prepend specializes=</SB>;
         "final flatten consumes arcs");
 }
 
+// Relationship targets across arcs, in both engines (the Compositor and PCP), as OpenUSD maps them: an external
+// reference/payload cannot express a target outside the referenced prim and drops it, on descendants too and even
+// when an outer arc's namespace would contain its spelling; an internal reference has an identity fallback.
+static void test_target_mapping_across_arcs() {
+  std::cout << "[target mapping across arcs]\n";
+  const std::string rels =
+      "    def Scope \"s\"\n    {\n        rel inside = </Instances/X>\n        rel outside = </Root/body>\n    }\n";
+  const std::string instances = "def Xform \"X\"\n    {\n    " + rels + "    }\n";
+  const std::string host =
+      "def Xform \"Root\"\n{\n    def Xform \"body\"\n    {\n    }\n"
+      "    def Xform \"W\" (\n        prepend references = REF\n    )\n    {\n    }\n}\n";
+  auto with_ref = [&](const std::string& ref) {
+    std::string out = host;
+    out.replace(out.find("REF"), 3, ref);
+    return out;
+  };
+  const std::pair<const char*, std::string> files[] = {
+      {"tm_asset.usda", "#usda 1.0\ndef Scope \"Instances\"\n{\n    " + instances + "}\n"},
+      {"tm_mid.usda", "#usda 1.0\n" + with_ref("@./tm_asset.usda@</Instances/X>")},
+      {"tm_nested.usda", "#usda 1.0\ndef Xform \"Root\" (\n    prepend references = @./tm_mid.usda@</Root>\n)\n{\n}\n"},
+      {"tm_internal.usda", "#usda 1.0\nclass \"Instances\"\n{\n    " + instances + "}\n" + with_ref("</Instances/X>")},
+  };
+  for (const auto& f : files) std::ofstream(f.first, std::ios::binary) << f.second;
+
+  auto check = [](const Layer* layer, const std::string& engine, bool keeps_outside) {
+    const PrimSpec* s = layer ? layer->prim_at_path("/Root/W/s") : nullptr;
+    const auto* inside = s ? s->relationship("inside") : nullptr;
+    const auto* outside = s ? s->relationship("outside") : nullptr;
+    CHECK(inside && inside->size() == 1 && (*inside)[0].str() == "/Root/W", engine + ": inside target is remapped");
+    const bool kept = outside && outside->size() == 1 && (*outside)[0].str() == "/Root/body";
+    const bool dropped = !outside || outside->empty();
+    CHECK(keeps_outside ? kept : dropped,
+          engine + (keeps_outside ? ": internal reference keeps the outside target" : ": outside target is dropped"));
+  };
+  const struct { const char* file; bool keeps_outside; } cases[] = {
+      {"tm_mid.usda", false}, {"tm_nested.usda", false}, {"tm_internal.usda", true}};
+  for (const auto& c : cases) {
+    std::string warn, err;
+    Stage composed;
+    CHECK(LoadUSDComposed(c.file, &composed, &warn, &err), "load " + std::string(c.file) + " " + err);
+    check(composed.GetRootLayer(), std::string("pcp ") + c.file, c.keeps_outside);
+    auto root = pcp::LoadLayerFromFile(c.file, &warn, &err, pcp::LayerLoadOptions());
+    CHECK(root != nullptr, "parse " + std::string(c.file));
+    if (!root) continue;
+    AssetResolver resolver;
+    Compositor comp(&resolver);
+    comp.SetLayerLoader([](const std::string& path, std::string* error) -> std::unique_ptr<Layer> {
+      std::string w;
+      auto loaded = pcp::LoadLayerFromFile(path, &w, error, pcp::LayerLoadOptions());
+      return loaded ? std::make_unique<Layer>(loaded->Clone()) : std::unique_ptr<Layer>();
+    });
+    auto out = comp.Compose(*root, c.file);
+    check(out.get(), std::string("compositor ") + c.file, c.keeps_outside);
+  }
+  for (const auto& f : files) std::remove(f.first);
+}
+
 int main() {
+  test_target_mapping_across_arcs();
   test_partial_composition();
   test_inherits();
   test_internal_reference();

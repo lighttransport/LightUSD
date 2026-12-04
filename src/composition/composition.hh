@@ -338,7 +338,8 @@ private:
   void GraftSubtree(const Layer& src, const std::string& src_anchor,
                     const std::string& src_root, const std::string& dst_root,
                     double t_offset = 0.0, double t_scale = 1.0,
-                    bool variant_content = false);
+                    bool variant_content = false,
+                    bool external_arc = false);
   bool ApplyVariants(PrimSpec& prim, const Layer& layer,
                      const std::string& anchor_path, int depth,
                      size_t pending_graft_begin);

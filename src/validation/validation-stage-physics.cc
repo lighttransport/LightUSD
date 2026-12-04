@@ -184,6 +184,9 @@ void ValidateRegisteredPhysics(const Layer& layer, const ValidationOptions& opti
           const std::string target = targets->front().str();
           // An uncomposed layer may supply the target (or its body) through an arc.
           if (UnderCompositionArc(layer, target)) { undecidable = true; continue; }
+          // Like OpenUSD, a target with no prim has no body, whatever lies above
+          // it. (A typeless `over` is a prim: the search starts there.)
+          if (!layer.prim_at_path(target)) continue;
           for (std::string path = target; path != "/" && !path.empty(); path = Parent(path)) {
             const auto* candidate = layer.prim_at_path(path);
             if (candidate && Api(*candidate, "PhysicsRigidBodyAPI") &&

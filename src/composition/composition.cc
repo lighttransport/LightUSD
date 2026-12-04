@@ -564,15 +564,17 @@ void Compositor::ResolveRefArc(Layer& layer, PrimSpec& prim,
     if (tp == self) return;  // self-reference
     ResolveArcsForPrim(layer, *target, anchor_path, depth + 1);
     // Retarget relationship/connection paths from the referenced prim's
-    // namespace into the host's (targets outside the referenced subtree are
-    // unmappable and dropped, matching pxr).
+    // namespace into the host's. An internal reference has an identity
+    // fallback (matching pxr): targets outside the referenced subtree are
+    // kept, except those under the host itself, which cannot be inverted.
     auto remap = [&](const std::string& p) -> std::string {
-      if (p == tp) return self;
-      if (p.size() > tp.size() && p.compare(0, tp.size(), tp) == 0 &&
-          (p[tp.size()] == '/' || p[tp.size()] == '.')) {
-        return self + p.substr(tp.size());
-      }
-      return std::string();
+      auto at_or_under = [&](const std::string& root) {
+        return p.compare(0, root.size(), root) == 0 &&
+               (p.size() == root.size() || p[root.size()] == '/' ||
+                p[root.size()] == '.');
+      };
+      if (at_or_under(tp)) return self + p.substr(tp.size());
+      return at_or_under(self) ? std::string() : p;
     };
     CopyLocalOpinions(prim, *target, 0.0, 1.0, remap);
     GraftSubtree(layer, anchor_path, tp, self);
@@ -666,14 +668,16 @@ void Compositor::ResolveRefArc(Layer& layer, PrimSpec& prim,
     return std::string();
   };
   CopyLocalOpinions(prim, *target, t_offset, t_scale, remap);
-  GraftSubtree(*ext, resolved, tp, self, t_offset, t_scale);
+  GraftSubtree(*ext, resolved, tp, self, t_offset, t_scale,
+               /*variant_content=*/false, /*external_arc=*/true);
   PopStack();
 }
 
 void Compositor::GraftSubtree(const Layer& src, const std::string& src_anchor,
                               const std::string& src_root,
                               const std::string& dst_root, double t_offset,
-                              double t_scale, bool variant_content) {
+                              double t_scale, bool variant_content,
+                              bool external_arc) {
   // Copy every descendant of src_root in `src` to the matching path under
   // dst_root, buffered in pending_graft_ (added after pass 2). Local overrides
   // already present in the result win (checked when appending).
@@ -698,6 +702,7 @@ void Compositor::GraftSubtree(const Layer& src, const std::string& src_anchor,
     g.set_path(Path(new_path));
     // Retarget relationship/connection paths that point inside the grafted
     // subtree; bake the arc's layer offset into the clone's time samples.
+    if (external_arc) g.drop_targets_outside(src_root);
     g.remap_target_prefix(src_root, dst_root);
     if (t_offset != 0.0 || t_scale != 1.0) {
       g.remap_time_sample_times(t_offset, t_scale);

@@ -1,0 +1,24 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+class "Proto"
+{
+    def PhysicsFixedJoint "J"
+    {
+        rel physics:body0 = </World/body>
+    }
+}
+def Xform "World"
+{
+    def Xform "body" (prepend apiSchemas = ["PhysicsRigidBodyAPI"])
+    {
+    }
+    def Xform "W" (
+        prepend references = </Proto>
+    )
+    {
+    }
+}
