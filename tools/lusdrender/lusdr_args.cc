@@ -308,6 +308,10 @@ void PrintUsage(const char *prog) {
       << "  -transparentBackground Misses are transparent: alpha is the sample\n"
       << "                        coverage and colour is premultiplied, as usdrecord\n"
       << "                        writes it (CPU preview only; use -samples for AA).\n"
+      << "  -usdrecordNormals     Polygonal meshes without valid authored normals get\n"
+      << "                        smooth normals, as Storm generates them (CPU only).\n"
+      << "  -usdrecordLook        All of -usdrecordSidedness -usdrecordNormals\n"
+      << "                        -displayTransform srgb -transparentBackground -msaa 4.\n"
       << "  -msaa <N>             usdrecord/Storm-style antialiasing: coverage from N\n"
       << "                        samples (2/4/8 use the standard GL/D3D positions),\n"
       << "                        shading once per pixel (CPU preview only).\n"
@@ -1194,6 +1198,19 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
       opt->transparent_background = true;
       continue;
     }
+    OPT_MATCH(a == "-usdrecordNormals" || a == "--usdrecordNormals") {
+      opt->usdrecord_normals = true;
+      continue;
+    }
+    OPT_MATCH(a == "-usdrecordLook" || a == "--usdrecordLook") {
+      // Everything that makes a CPU preview render match usdrecord's image.
+      opt->usdrecord_sidedness = true;
+      opt->usdrecord_normals = true;
+      opt->srgb_display_transform = true;
+      opt->transparent_background = true;
+      if (opt->msaa == 0) opt->msaa = 4;
+      continue;
+    }
     OPT_MATCH(a == "-msaa" || a == "--msaa") {
       const char *v = need_value(a.c_str());
       if (!v || !ParseIntStrict(v, &opt->msaa) || opt->msaa < 1 || opt->msaa > 64) {
@@ -1479,6 +1496,12 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
        opt->metal_raster || opt->cuda || opt->hip)) {
     std::cerr << "-msaa supports colour output on the CPU preview renderer, without "
                  "-samples or -pathTrace.\n";
+    return false;
+  }
+  if (opt->usdrecord_normals &&
+      (opt->vulkan || opt->vulkan_rt || opt->vulkan_instanced || opt->use_d3d ||
+       opt->metal_raster || opt->cuda || opt->hip)) {
+    std::cerr << "-usdrecordNormals currently uses the CPU preview renderer only.\n";
     return false;
   }
   if (opt->transparent_background &&

@@ -56,6 +56,16 @@
 namespace lusdr {
 
 namespace {
+// -usdrecordNormals: polygonal meshes without (valid) authored normals get
+// smooth normals, as Storm generates them, instead of flat ones.
+std::atomic<bool> g_smooth_fallback_normals{false};
+}  // namespace
+
+void SetSmoothFallbackNormals(bool smooth) {
+  g_smooth_fallback_normals.store(smooth, std::memory_order_relaxed);
+}
+
+namespace {
 
 struct MeshIntAttributeCore {
   lightusd::tydra::ValueArrayRead<int32_t> values;
@@ -1373,7 +1383,8 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
     }
   }
   if (want_normals && shade_smooth && !do_displace && !have_normal_attribute &&
-      lightusd::tydra::MeshUsesGeneratedSmoothNormals(prim)) {
+      (lightusd::tydra::MeshUsesGeneratedSmoothNormals(prim) ||
+       g_smooth_fallback_normals.load(std::memory_order_relaxed))) {
     const auto* orientation = prim.GetPropertyValue("orientation");
     const bool left_handed = orientation && orientation->as_token() &&
                              *orientation->as_token() == "leftHanded";
@@ -8978,6 +8989,7 @@ static double RenderCaptureProducts(RenderContext& ctx, const Options& original,
 
 int RunRTPreviewCore(const Options &opt) {
   SetCullSingleSidedBackFaces(!opt.usdrecord_sidedness);
+  SetSmoothFallbackNormals(opt.usdrecord_normals);
   if (opt.all_render_products && (!opt.render_product.empty() || opt.aov_explicit || opt.rt_lod || opt.lod_stream)) {
     std::cerr << "--all-products cannot combine a single product/AOV or view-dependent LOD override\n";
     return EXIT_FAILURE;

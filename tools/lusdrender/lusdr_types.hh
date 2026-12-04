@@ -898,6 +898,9 @@ struct Options {
   // fraction of samples that hit a surface, colour premultiplied), as
   // usdrecord writes them. CPU preview path only.
   bool transparent_background{false};
+  // -usdrecordNormals: polygonal meshes without valid authored normals are
+  // shaded with generated smooth normals, as Storm does (default: flat).
+  bool usdrecord_normals{false};
   // -msaa N: Storm-style multisampling on the CPU preview path: coverage from
   // N samples (standard 2x/4x/8x positions), shading once per pixel. 0 = off.
   int msaa{0};

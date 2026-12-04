@@ -219,6 +219,9 @@ int PurposeAnyHitFilter(void *user, uint32_t prim_id, float, float, float);
 // Back-face culling of single-sided triangles in the CPU visibility walk
 // (default on; -usdrecordSidedness turns it off for the whole render).
 void SetCullSingleSidedBackFaces(bool cull);
+// Smooth (Storm-style) normals for polygonal meshes without valid authored
+// normals; default off (flat). -usdrecordNormals turns it on.
+void SetSmoothFallbackNormals(bool smooth);
 
 bool IntersectVisibleTriangles(
     lrt_tri_scene *scene, const std::vector<FlatTri> &tris,

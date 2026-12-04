@@ -9,6 +9,9 @@ default constant term.
   matches the single-sample render exactly (one shade per pixel, like MSAA).
 - -referenceCameraLight without -ambient adds UsdAppUtilsFrameRecorder's constant 0.004, so a
   surface facing away from the light is that constant, sRGB-encoded (12 of 255), not the old 0.02.
+- A normals primvar whose element count does not match its interpolation is ignored (as Hydra).
+- -usdrecordLook is -usdrecordSidedness -usdrecordNormals -displayTransform srgb
+  -transparentBackground -msaa 4.
 - GPU backends reject the CPU-only options.
 """
 import subprocess
@@ -68,7 +71,25 @@ def main():
     _, _, px = render(exe, away, out / "away-ambient.png", ["-usdrecordSidedness", "-ambient", "0.05"])
     check("explicit -ambient keeps its scale", 36 <= px[center * 4] <= 42, f"red {px[center * 4]}")
 
-    for flag in (["-transparentBackground"], ["-msaa", "4"]):
+    # A normals primvar whose count does not match its interpolation is invalid and ignored, as
+    # Hydra does: the mesh renders as if it had none (here two vertex normals for three points).
+    plain = mesh("Tri", "[0, 1, 2]", "(0, 0, 1)").replace(
+        "  normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = \"vertex\")\n", "")
+    short = mesh("Tri", "[0, 1, 2]", "(0, 0, -1)").replace(
+        "[(0, 0, -1), (0, 0, -1), (0, 0, -1)]", "[(0, 0, -1), (0, 0, -1)]")
+    scene(out / "plain.usda", [plain])
+    scene(out / "short.usda", [short])
+    _, _, a = render(exe, out / "plain.usda", out / "plain.png", ["-usdrecordSidedness"])
+    _, _, b = render(exe, out / "short.usda", out / "short.png", ["-usdrecordSidedness"])
+    check("mismatched normals ignored", a == b, f"centre {a[center * 4]} vs {b[center * 4]}")
+
+    # -usdrecordLook is the sum of the individual options.
+    _, _, a = render(exe, tri, out / "look.png", ["-usdrecordLook"])
+    _, _, b = render(exe, tri, out / "flags.png", ["-usdrecordSidedness", "-usdrecordNormals",
+                                                   "-transparentBackground", "-msaa", "4"])
+    check("-usdrecordLook equals its flags", a == b, "byte compare")
+
+    for flag in (["-transparentBackground"], ["-msaa", "4"], ["-usdrecordNormals"]):
         r = subprocess.run([exe, str(tri), str(out / "gpu.png"), "-vk"] + flag,
                            capture_output=True, text=True, timeout=120)
         check(f"GPU rejects {flag[0]}", r.returncode != 0 and "CPU" in r.stderr,

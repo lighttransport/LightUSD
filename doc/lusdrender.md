@@ -390,6 +390,11 @@ each; the GPU backends reject them.
 | Plain sRGB encoding, no tone map | `-displayTransform srgb` |
 | Clear colour (0,0,0,0). Alpha is coverage, colour is premultiplied | `-transparentBackground` |
 | 4x multisampling: coverage per sample, shading once per pixel | `-msaa 4` |
+| Smooth generated normals for meshes without valid authored normals | `-usdrecordNormals` |
+
+`-usdrecordLook` turns on all five. In every mode, a primvar whose element count
+does not match its interpolation (for example face-varying normals with more
+entries than face corners) is ignored, as Hydra does.
 
 With `-referenceCameraLight` and no `-ambient`, the constant term is
 FrameRecorder's own: 0.2 material ambient times (0.01 scene ambient + 0.01
@@ -399,8 +404,7 @@ leave 97% of the pixels covered by both renderers within 2 of 255 of Storm.
 The rest are thin lines where one surface overlaps another.
 
 ```sh
-lusdrender scene.usda out.png -camera /Cam -referenceCameraLight -rtPreview \
-  -usdrecordSidedness -displayTransform srgb -transparentBackground -msaa 4
+lusdrender scene.usda out.png -camera /Cam -referenceCameraLight -rtPreview -usdrecordLook
 ```
 
 `tool-lusdrender-usdrecord-sidedness` and `tool-lusdrender-usdrecord-look`
