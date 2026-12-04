@@ -55,6 +55,7 @@
 #include "schema/geom-point-instancer.hh"
 #include "schema/color-space.hh"
 #include "schema/geom-xform.hh"
+#include "schema/usd-shade.hh"
 #include "schema/usd-skel.hh"
 
 using namespace lightusd::tydra;
@@ -4076,6 +4077,11 @@ def Xform "Scene"
     )
     {
     }
+    def "PreviewMat" (
+        references = @materials/test.mtlx@</MaterialX/Materials/M_Preview>
+    )
+    {
+    }
 }
 )";
   const char* mtlx = R"(<?xml version="1.0"?>
@@ -4128,6 +4134,13 @@ def Xform "Scene"
   </open_pbr_surface>
   <surfacematerial name="M_OpenPBR" type="material">
     <input name="surfaceshader" type="surfaceshader" nodename="OpenPBRTest" />
+  </surfacematerial>
+  <UsdPreviewSurface name="PreviewTest" type="surfaceshader">
+    <input name="diffuseColor" type="color3" value="0.25, 0.5, 0.75" />
+    <input name="normal" type="vector3" value="0, 0.6, 0.8" />
+  </UsdPreviewSurface>
+  <surfacematerial name="M_Preview" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="PreviewTest" />
   </surfacematerial>
 </materialx>
 )";
@@ -4227,6 +4240,17 @@ def Xform "Scene"
                    0.068f) < 1.0e-6f);
   assert(std::fabs(openpbr_material.openpbr->subsurface_scale.value.x -
                    0.0325f) < 1.0e-6f);
+
+  const UsdPrim preview_shader = stage.GetPrimAtPath("/Scene/PreviewMat/PreviewTest");
+  assert(IsPreviewSurface(preview_shader));
+  const Value* preview_normal = preview_shader.GetPropertyValue("inputs:normal");
+  assert(preview_normal && preview_normal->as_float3());
+  const auto preview_it = result.scene.material_by_path.find("/Scene/PreviewMat");
+  assert(preview_it != result.scene.material_by_path.end());
+  const RenderMaterial& preview = result.scene.materials[static_cast<size_t>(preview_it->second)];
+  assert(preview.shader_type == RenderMaterial::ShaderType::PreviewSurface);
+  assert(preview.preview_surface && !preview.default_fallback);
+  assert(std::fabs(preview.preview_surface->normal.value.y - 0.6f) < 1.0e-6f);
 
   auto texture_for = [&](const char* asset) -> const RenderTexture& {
     for (const RenderTexture& texture : result.scene.textures) {

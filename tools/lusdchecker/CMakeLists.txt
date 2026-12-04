@@ -421,6 +421,11 @@ if(LIGHTUSD_BUILD_TESTS)
     parity-imageable-in-material.usda "shade.encapsulation.imageableInMaterial")
   lusdchecker_parity_rule_test(lusdchecker_parity_shader_type_mismatch
     parity-shader-type-mismatch.usda "shade.shader.typeMismatch")
+  add_test(NAME lusdchecker_materialx_output_type
+    COMMAND lusdchecker
+            ${PROJECT_SOURCE_DIR}/tests/usda/lusdview-materialx-cold-promotion.usda)
+  set_tests_properties(lusdchecker_materialx_output_type PROPERTIES
+    PASS_REGULAR_EXPRESSION "shade.materialX.outputType")
   lusdchecker_parity_rule_test(lusdchecker_parity_unknown_shader_id
     parity-unknown-shader-id.usda "shade.shader.id")
   lusdchecker_parity_rule_test(lusdchecker_parity_subset_parent

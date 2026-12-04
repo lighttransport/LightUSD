@@ -618,7 +618,7 @@ Value MtlxValueToCoreValue(const lu_mtlx_value &v, const std::string &mtlx_type 
 const char *MtlxShaderInfoId(const std::string &category) {
   if (category == "standard_surface") return "MtlxAutodeskStandardSurface";
   if (category == "open_pbr_surface") return "MtlxOpenPBRSurface";
-  if (category == "UsdPreviewSurface") return "UsdPreviewSurface";
+  if (category == "UsdPreviewSurface") return "ND_UsdPreviewSurface_surfaceshader";
   return nullptr;
 }
 
@@ -628,6 +628,7 @@ std::pair<TypeId, const char *> MtlxConnectionType(
   if (type == "integer") return {TypeId::Int, "int"};
   if (type == "float") return {TypeId::Float, "float"};
   if (type == "vector2") return {TypeId::Float2, "float2"};
+  if (type == "float3") return {TypeId::Float3, "float3"};
   if (type == "vector3") return {TypeId::Vector3f, "vector3f"};
   if (type == "vector4") return {TypeId::Float4, "float4"};
   if (type == "color3") return {TypeId::Color3f, "color3f"};
@@ -674,7 +675,12 @@ void EmitMtlxNodePrim(LayerBuilder &lb, MtlxElemPtr node,
   for (size_t i = 0; i < ninputs; ++i) {
     MtlxElemPtr input = lu_mtlx_elem_at(node, LU_MTLX_CHILD_INPUTS, i);
     const std::string input_name = MtlxGet(input, "name");
-    const std::string input_type = MtlxGet(input, "type");
+    std::string input_type = MtlxGet(input, "type");
+    // The MaterialX Preview Surface NodeDef exposes its normal as Sdf float3.
+    if (category == "UsdPreviewSurface" && input_name == "normal" &&
+        input_type == "vector3") {
+      input_type = "float3";
+    }
     const MtlxInputValue input_value(input);
     Value value =
         input_type == "filename" && input_value.v.type == LU_MTLX_VALUE_STRING

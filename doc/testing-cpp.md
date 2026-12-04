@@ -2955,6 +2955,8 @@ generated physics and package fixtures. Set `USDCHECKER_PATH` and
 `REQUIRE_USDCHECKER=1` in reference CI. Use `--report /tmp/checker-parity.json`
 to retain differences, used exceptions, and unexercised error IDs.
 See [the checker guide](../tools/lusdchecker/README.md) for coverage and exception review.
+Shader input types participate in checker parity. The LightUSD rule
+`shade.materialX.outputType` checks MaterialX output types against their NodeDefs.
 
 ### Opt-in composition and physics parity
 

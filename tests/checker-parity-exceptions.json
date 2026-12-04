@@ -124,6 +124,7 @@
     "shade.connection.target": "shader connections must target existing attributes of connectable prims",
     "shade.material.outputConnection": "Material terminal outputs must connect to a shader output",
     "shade.materialX.configAPI": "MaterialX layers require MaterialXConfigAPI with version metadata",
+    "shade.materialX.outputType": "LightUSD checks MaterialX shader output types against the NodeDef",
     "shade.materialX.sourceUri": "MaterialX source URIs must be non-empty asset paths",
     "shade.materialX.unknownPort": "authored MaterialX shader ports should exist in the node definition",
     "shade.materialX.version": "MaterialX version metadata must be a valid version string",
@@ -306,14 +307,6 @@
       "reason": "The reference has no MaterialX shader registry for this shader."
     },
     {
-      "fixture": "tests/usda/lusdview-materialx-cold-promotion.usda",
-      "ruleId": "shade.shader.typeMismatch",
-      "location": "/World/Material/Position.outputs:out",
-      "severity": "error",
-      "requiresMissingMaterialX": true,
-      "reason": "The reference has no MaterialX shader registry for this shader."
-    },
-    {
       "fixture": "tests/usda/lusdview-materialx-swizzle.usda",
       "ruleId": "shade.shader.id",
       "location": "/World/Material/Graph/Swizzle.info:id",
@@ -327,38 +320,6 @@
       "location": "/World/Instancer/Protos/Proto",
       "severity": "error",
       "reason": "LightUSD treats the PointInstancer as a Gprim ancestor for this check. Stock does not."
-    },
-    {
-      "fixture": "tests/usda/materialx-001.usda",
-      "ruleId": "shade.shader.typeMismatch",
-      "location": "/bora/Materials/USD_Default/SR_default.inputs:normal",
-      "severity": "error",
-      "requiresMissingMaterialX": true,
-      "reason": "The reference cannot compose the MaterialX layer supplying this shader."
-    },
-    {
-      "fixture": "tests/usda/materialx-001.usda",
-      "ruleId": "shade.shader.typeMismatch",
-      "location": "/bora/Shaders/SR_default.inputs:normal",
-      "severity": "error",
-      "requiresMissingMaterialX": true,
-      "reason": "The reference cannot compose the MaterialX layer supplying this shader."
-    },
-    {
-      "fixture": "tests/usda/mtlx/input-000.usda",
-      "ruleId": "shade.shader.typeMismatch",
-      "location": "/bora/Materials/USD_Default/SR_default.inputs:normal",
-      "severity": "error",
-      "requiresMissingMaterialX": true,
-      "reason": "The reference cannot compose the MaterialX layer supplying this shader."
-    },
-    {
-      "fixture": "tests/usda/mtlx/input-000.usda",
-      "ruleId": "shade.shader.typeMismatch",
-      "location": "/bora/Shaders/SR_default.inputs:normal",
-      "severity": "error",
-      "requiresMissingMaterialX": true,
-      "reason": "The reference cannot compose the MaterialX layer supplying this shader."
     },
     {
       "fixture": "tests/usda/pointinstancer-expand-001.usda",
