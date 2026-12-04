@@ -107,6 +107,20 @@ int main() {
   MeshDecomposition mb;
   Check(DecomposeMesh(db.pts, db.counts, db.idx, opt, &mb, &err) && mb.parts.size() <= 2, "max_parts respected");
 
+  // The middle triangle straddles the median x=0 cut with one vertex on it.
+  // Both clipped polygons need that vertex to cover the triangle's interior.
+  Soup on_cut;
+  on_cut.Box(-4, 0, 0, -3, 1, 1);
+  on_cut.Box(3, 0, 0, 4, 1, 1);
+  on_cut.pts.insert(on_cut.pts.end(), {-3, 0, 0, 0, 3, 0, 3, 0, 0});
+  on_cut.counts.push_back(3);
+  on_cut.idx.insert(on_cut.idx.end(), {16, 17, 18});
+  MeshDecomposition cut;
+  Check(DecomposeMesh(on_cut.pts, on_cut.counts, on_cut.idx, opt, &cut, &err) &&
+            cut.parts.size() == 2, "triangle is split at the median", err);
+  const float negative_sample[] = {-0.25f, 2.5f, 0.0f};
+  Check(InsideSomePart(cut, negative_sample, 1e-4), "surface next to an on-plane vertex stays covered");
+
   Soup flat;
   flat.pts = {0, 0, 0, 1, 0, 0, 0, 1, 0};
   flat.counts = {3};

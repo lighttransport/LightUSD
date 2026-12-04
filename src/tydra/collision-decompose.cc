@@ -250,7 +250,9 @@ void Split(const Piece& src, int axis, double offset, Piece* pos, Piece* neg) {
     std::vector<V3> P, N;
     for (size_t k = 0; k < 3; ++k) {
       const size_t j = (k + 1) % 3;
-      (d[k] >= 0 ? P : N).push_back(in[k]);
+      // A vertex on the split plane belongs to both clipped polygons.
+      if (d[k] >= 0) P.push_back(in[k]);
+      if (d[k] <= 0) N.push_back(in[k]);
       if ((d[k] > 0 && d[j] < 0) || (d[k] < 0 && d[j] > 0)) {
         const double s = d[k] / (d[k] - d[j]);
         V3 x;
@@ -322,7 +324,8 @@ bool DecomposeMesh(const std::vector<float>& points, const std::vector<int>& cou
       Evaluate(&b, norm);
       // A flat or sliver half has no usable hull (dropping it would lose surface, and engines reject it), and a split
       // that makes a half more concave than its parent does not help: try another axis instead.
-      const double min_volume = 1e-5 * out->hull_volume;
+      // Keep parts above the volume floor used by rigid-body mesh importers.
+      const double min_volume = std::max(1e-15, 1e-5 * out->hull_volume);
       if (!a.hull_ok || !b.hull_ok || a.hull.volume < min_volume || b.hull.volume < min_volume) continue;
       if (std::max(a.hull.concavity, b.hull.concavity) > p.hull.concavity + 1e-9) continue;
       p = std::move(a);
