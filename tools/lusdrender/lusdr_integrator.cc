@@ -1674,6 +1674,52 @@ Vec3 WalkSubsurface(const lrt_tri_scene *boundary,
           channel == 2 ? result : 0.0f};
 }
 
+// Whether Shade's primary ray would hit a surface (the same tests: TLAS hit it
+// can resolve, visible flat triangle, direct/analytic scene), without shading.
+// -msaa uses it for coverage samples whose shade is not used.
+static bool PrimaryCovered(lrt_tri_scene *scene, const DirectScene *direct,
+                           const std::vector<FlatTri> &tris,
+                           const CameraFrame &camera, const Options &opt,
+                           const Vec3 &ray_org, const Vec3 &ray_dir,
+                           const std::vector<Texture> *textures,
+                           const lrt_tlas *tlas, const std::vector<Blas> *blas,
+                           const std::vector<InstanceRT> *instances,
+                           const RayDiff &rd,
+                           const std::vector<TriangleSceneChunk> *triangle_chunks,
+                           const std::vector<MtlxGeomPropRequest>* geomprop_requests) {
+  lrt_ray ray;
+  ray.org[0] = ray_org.x; ray.org[1] = ray_org.y; ray.org[2] = ray_org.z;
+  ray.dir[0] = ray_dir.x; ray.dir[1] = ray_dir.y; ray.dir[2] = ray_dir.z;
+  ray.tmin = camera.znear;
+  ray.tmax = camera.zfar;
+  float best_t = camera.zfar;
+  if (tlas) {
+    lrt_tlas_hit th;
+    TriInfo info;
+    const lightusd::tydra::LightRtOpenPBRParams *openpbr = nullptr;
+    Vec3 gn{0, 0, 0}, sn{0, 0, 0};
+    MaterialXHitContext materialx_hit;
+    std::vector<lusdview::MaterialXGeomPropValue> values;
+    if (lrt_tlas_intersect1(tlas, &ray, 0xffffffffu, &th) && blas && instances &&
+        ResolveTLASHit(th, *blas, *instances, textures, ray_org, ray_dir, rd, &info,
+                       &openpbr, &gn, &sn, &materialx_hit, geomprop_requests, &values))
+      best_t = th.t;
+  } else {
+    lrt_hit hit;
+    const bool visible = triangle_chunks && !triangle_chunks->empty()
+                             ? IntersectVisibleTriangleChunks(
+                                   *triangle_chunks, tris, ray, opt.purpose_mask, &hit)
+                             : IntersectVisibleTriangles(scene, tris, ray,
+                                                         opt.purpose_mask, &hit);
+    if (visible && hit.prim_id != LRT_TRI_NO_HIT && size_t(hit.prim_id) < tris.size())
+      return true;
+  }
+  if (best_t < camera.zfar) return true;
+  DirectHit direct_hit;
+  IntersectDirectScene(direct, ray_org, ray_dir, camera.znear, best_t, &direct_hit);
+  return direct_hit.hit;
+}
+
 static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
            const std::vector<FlatTri> &tris, const std::vector<TriMat> &mats,
            const LightCache &lights, const IblCache *ibl,
@@ -3738,7 +3784,9 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
         int covered = 0;  // samples whose primary ray hit a surface
         // One primary sample at sub-pixel offset (jx, jy); `s` seeds the
         // per-sample streams. Sets *hit when the primary ray hit a surface.
-        auto sample_at = [&](int s, float jx, float jy, float *hit_t, bool *hit) -> Vec3 {
+        // coverage_only: report *hit only (Shade's hit test, no shading).
+        auto sample_at = [&](int s, float jx, float jy, float *hit_t, bool *hit,
+                             bool coverage_only = false) -> Vec3 {
           float fx = (float(x) + jx) / float(img.width);
           float fy = (float(y) + jy) / float(img.height);
           if (direct && direct->gsplat_motion) {
@@ -3772,6 +3820,13 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
           if (!sample_camera.ortho) {
             const float cosine=std::max(1.0e-6f,Dot(sample_camera.forward,dir));
             ray_camera.znear/=cosine; ray_camera.zfar/=cosine;
+          }
+          if (coverage_only) {
+            *hit = PrimaryCovered(scene, direct, tris, ray_camera, opt, org, dir,
+                                  textures, tlas, blas, instances, rd,
+                                  triangle_chunks, geomprop_requests);
+            *hit_t = 0.0f;
+            return Vec3{0, 0, 0};
           }
           float primary_hit_t = ray_camera.zfar;
           Vec3 surf = Shade(scene, direct, tris, mats, lights, ibl, ray_camera, opt,
@@ -3833,7 +3888,11 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
             MsaaSamplePosition(s, opt.msaa, &jx, &jy);
             float t = 0.0f;
             bool hit = false;
-            const Vec3 surf = sample_at(s, jx, jy, &t, &hit);
+            // When the centre hit, a sample's own shade is only needed if it
+            // misses on an opaque background; with a transparent one, only
+            // coverage matters.
+            const bool coverage_only = center_hit && opt.transparent_background;
+            const Vec3 surf = sample_at(s, jx, jy, &t, &hit, coverage_only);
             if (!hit) {
               if (!opt.transparent_background) color = Add(color, surf);
               continue;
