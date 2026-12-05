@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <map>
 #include <set>
+#include <functional>
 #include <unordered_map>
 #include <unordered_set>
 #include "memory-trim.hh"

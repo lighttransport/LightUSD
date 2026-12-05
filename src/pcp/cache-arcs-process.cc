@@ -394,7 +394,24 @@ void Cache::Impl::ProcessArc(const Src &src, const CompositionArc &arc_in, ArcTy
     // A specialize subtree is globally weakest: it (and everything beneath it)
     // is collected into spec_out.
     std::vector<Src> *target = (kind == ArcType::Specialize) ? spec_out : out;
-    const size_t target_mark = target->size();
+
+    // The rest runs as engine steps (see ArcEmit): every child expansion
+    // finishes before the work that followed it in the recursive form.
+    auto a = std::make_shared<ArcCall>();
+    a->src = src;
+    a->kind = kind;
+    a->frame = frame;
+    a->out = out;
+    a->spec_out = spec_out;
+    a->sels = sels;
+    a->chain = chain;
+    a->warn = warn;
+    a->err = err;
+    a->arc_stack_idx = arc_stack_idx;
+    a->arc_site = arc_site;
+    a->arc_src = std::move(arc_src);
+    a->target = target;
+    a->target_mark = target->size();
 
     // Implied class-arc propagation: a class (inherit/specialize) reached
     // through a reference chain is ALSO expressed in EVERY ancestor layer stack
@@ -410,13 +427,40 @@ void Cache::Impl::ProcessArc(const Src &src, const CompositionArc &arc_in, ArcTy
       // there compose (pxr maps implied classes through the arc's map
       // function). A root-level class path lies outside every arc's source
       // prefix, so Apply() leaves it unchanged (the previous behavior).
-      const std::string root_implied_site =
-          Mapping(src.map_idx).Apply(arc_site);
-      std::set<std::pair<uint32_t, uint32_t>> seen_node;
-      for (const auto& node : chain) {
+      a->root_implied_site = Mapping(src.map_idx).Apply(arc_site);
+      for (size_t ni = 0; ni < a->chain.size(); ++ni)
+        ArcEmit([this, a, ni] { ProcessImpliedNodeStep(a, ni); });
+      ArcEmit([this, a] { ProcessImpliedRootStep(a); });
+    }
+    ArcEmit([this, a] { ProcessArcTargetsStep(a); });
+    if (IsClassBasedArc(kind))
+      ArcEmit([this, a] { ProcessClassSupplementStep(a); });
+  }
+
+void Cache::Impl::ProcessImpliedNodeStep(const std::shared_ptr<ArcCall> &a,
+                                         size_t node_index) {
+  const Src &src = a->src;
+  const ArcType kind = a->kind;
+  const ExpansionFrame *frame = a->frame;
+  std::vector<Src> *spec_out = a->spec_out;
+  std::map<std::string, std::string> *sels = a->sels;
+  const ArcChain &chain = a->chain;
+  std::string *warn = a->warn;
+  std::string *err = a->err;
+  const uint32_t arc_stack_idx = a->arc_stack_idx;
+  const std::string &arc_site = a->arc_site;
+  const Src &arc_src = a->arc_src;
+  std::vector<Src> *target = a->target;
+  const size_t target_mark = a->target_mark;
+  (void)src; (void)kind; (void)frame; (void)spec_out; (void)sels; (void)chain;
+  (void)warn; (void)err; (void)arc_stack_idx; (void)arc_site; (void)arc_src;
+  (void)target; (void)target_mark;
+  const std::string &root_implied_site = a->root_implied_site;
+  std::set<std::pair<uint32_t, uint32_t>> &seen_node = a->seen_node;
+  const auto &node = a->chain[node_index];
         const uint32_t as = node.first;
         const uint32_t ancestor_map_idx = node.second;
-        if (as == arc_stack_idx || !seen_node.insert(node).second) continue;
+        if (as == arc_stack_idx || !seen_node.insert(node).second) return;
         const std::string implied_site =
             Mapping(ancestor_map_idx).ReverseApply(root_implied_site);
         const std::vector<SpecRef>& implied_specs = Specs(as, implied_site);
@@ -442,7 +486,7 @@ void Cache::Impl::ProcessArc(const Src &src, const CompositionArc &arc_in, ArcTy
           seed.site = implied_site;
           implied_targets.push_back(std::move(seed));
         }
-        if (implied_targets.empty()) continue;
+        if (implied_targets.empty()) return;
         // An implied class opinion in a closer-to-root layer stack is stronger
         // than selections authored at the referenced site that introduced the
         // inherit. Record that ancestor stack independently (strong-first),
@@ -532,23 +576,49 @@ void Cache::Impl::ProcessArc(const Src &src, const CompositionArc &arc_in, ArcTy
           }
           implied.map_idx = InternMapping(std::move(im));
         }
-        for (const Src& target_src : implied_targets) {
-          if (frame && frame->Contains(target_src.stack_idx, target_src.site)) continue;
-          Src expanded = implied;
-          expanded.stack_idx = target_src.stack_idx;
-          expanded.site = target_src.site;
-          expanded.variant = target_src.variant;
-          expanded.suppress_site_specs = target_src.suppress_site_specs;
-          expanded.map_idx = InternMapping(NamespaceMapping::Compose(
-              Mapping(implied.map_idx), Mapping(target_src.map_idx)));
-          expanded.set_offset(implied.offset().Compose(target_src.offset()));
-          const ArcChain ichain{{as, expanded.map_idx}};
-          const ExpansionFrame iframe{expanded.stack_idx, expanded.map_idx,
-              &expanded.site, frame, frame ? frame->depth + 1 : 0};
-          ExpandArcs(expanded, &iframe, target, spec_out, sels, ichain, warn, err);
+        // Each implied target expands in turn: the next one's mapping is
+        // interned after the previous target's subtree, as before.
+        auto implied_p = std::make_shared<const Src>(std::move(implied));
+        for (Src &implied_target : implied_targets) {
+          ArcEmit([this, a, as, implied_p,
+                   target_src = std::move(implied_target)] {
+            const ExpansionFrame *frame = a->frame;
+            if (frame && frame->Contains(target_src.stack_idx, target_src.site))
+              return;
+            const Src &implied = *implied_p;
+            Src expanded = implied;
+            expanded.stack_idx = target_src.stack_idx;
+            expanded.site = target_src.site;
+            expanded.variant = target_src.variant;
+            expanded.suppress_site_specs = target_src.suppress_site_specs;
+            expanded.map_idx = InternMapping(NamespaceMapping::Compose(
+                Mapping(implied.map_idx), Mapping(target_src.map_idx)));
+            expanded.set_offset(implied.offset().Compose(target_src.offset()));
+            const ArcChain ichain{{as, expanded.map_idx}};
+            ArcEmitExpand(std::move(expanded), frame, ichain, a->target,
+                          a->spec_out, a->sels, a->warn, a->err);
+          });
         }
-      }
+}
 
+void Cache::Impl::ProcessImpliedRootStep(const std::shared_ptr<ArcCall> &a) {
+  const Src &src = a->src;
+  const ArcType kind = a->kind;
+  const ExpansionFrame *frame = a->frame;
+  std::vector<Src> *spec_out = a->spec_out;
+  std::map<std::string, std::string> *sels = a->sels;
+  const ArcChain &chain = a->chain;
+  std::string *warn = a->warn;
+  std::string *err = a->err;
+  const uint32_t arc_stack_idx = a->arc_stack_idx;
+  const std::string &arc_site = a->arc_site;
+  const Src &arc_src = a->arc_src;
+  std::vector<Src> *target = a->target;
+  const size_t target_mark = a->target_mark;
+  (void)src; (void)kind; (void)frame; (void)spec_out; (void)sels; (void)chain;
+  (void)warn; (void)err; (void)arc_stack_idx; (void)arc_site; (void)arc_src;
+  (void)target; (void)target_mark;
+  const std::string &root_implied_site = a->root_implied_site;
       // Same-stack implied class/specialize: this arc's target may map (through
       // an ANCESTOR class arc in THIS stack -- `/A specializes /_class_`) to a
       // DIFFERENT path that carries opinions. `/A/render` specializing
@@ -567,10 +637,8 @@ void Cache::Impl::ProcessArc(const Src &src, const CompositionArc &arc_in, ArcTy
         implied.map_idx = InternMapping(NamespaceMapping{
             root_implied_site, Mapping(src.map_idx).Apply(src.site)});
         const ArcChain ichain{{arc_stack_idx, implied.map_idx}};
-        const ExpansionFrame iframe{arc_stack_idx, implied.map_idx,
-                                    &implied.site, frame,
-                                    frame ? frame->depth + 1 : 0};
-        ExpandArcs(implied, &iframe, target, spec_out, sels, ichain, warn, err);
+        ArcEmitExpand(std::move(implied), frame, ichain, target, spec_out, sels,
+                      warn, err);
       } else if (root_implied_site != arc_site &&
                  kind == ArcType::Specialize) {
         // The implied specialize target (`root_implied_site`, e.g. /Model/Material)
@@ -613,6 +681,23 @@ void Cache::Impl::ProcessArc(const Src &src, const CompositionArc &arc_in, ArcTy
       }
     }
 
+void Cache::Impl::ProcessArcTargetsStep(const std::shared_ptr<ArcCall> &a) {
+  const Src &src = a->src;
+  const ArcType kind = a->kind;
+  const ExpansionFrame *frame = a->frame;
+  std::vector<Src> *spec_out = a->spec_out;
+  std::map<std::string, std::string> *sels = a->sels;
+  const ArcChain &chain = a->chain;
+  std::string *warn = a->warn;
+  std::string *err = a->err;
+  const uint32_t arc_stack_idx = a->arc_stack_idx;
+  const std::string &arc_site = a->arc_site;
+  const Src &arc_src = a->arc_src;
+  std::vector<Src> *target = a->target;
+  const size_t target_mark = a->target_mark;
+  (void)src; (void)kind; (void)frame; (void)spec_out; (void)sels; (void)chain;
+  (void)warn; (void)err; (void)arc_stack_idx; (void)arc_site; (void)arc_src;
+  (void)target; (void)target_mark;
     // The arc's target is not just the spec at `arc_site`: the target prim's own
     // ANCESTORS inside the target layer stack may carry arcs that deliver it (a
     // sub-root reference `@char.usd@</Char/Sub>` where `/Char` itself references
@@ -625,7 +710,7 @@ void Cache::Impl::ProcessArc(const Src &src, const CompositionArc &arc_in, ArcTy
     // Only the ANCESTORS resolve in the target stack's own context: variant
     // selections authored at the referencing site apply to the target prim and
     // below, so each target source is expanded here with the caller's `sels`.
-    std::vector<Src> arc_srcs;
+    std::vector<Src> &arc_srcs = a->arc_srcs;
     {
       const Path arc_path(arc_site);
       const Path arc_parent = arc_path.parent();
@@ -671,13 +756,31 @@ void Cache::Impl::ProcessArc(const Src &src, const CompositionArc &arc_in, ArcTy
       }
     }
 
-    for (const Src &target_src : arc_srcs) {
+    for (size_t index = 0; index < a->arc_srcs.size(); ++index) {
+      ArcEmit([this, a, index] {
+        const Src &src = a->src;
+        const ArcType kind = a->kind;
+        const ExpansionFrame *frame = a->frame;
+        std::vector<Src> *spec_out = a->spec_out;
+        std::map<std::string, std::string> *sels = a->sels;
+        const ArcChain &chain = a->chain;
+        std::string *warn = a->warn;
+        std::string *err = a->err;
+        const uint32_t arc_stack_idx = a->arc_stack_idx;
+        const std::string &arc_site = a->arc_site;
+        const Src &arc_src = a->arc_src;
+        std::vector<Src> *target = a->target;
+        const size_t target_mark = a->target_mark;
+        (void)src; (void)kind; (void)frame; (void)spec_out; (void)sels; (void)chain;
+        (void)warn; (void)err; (void)arc_stack_idx; (void)arc_site; (void)arc_src;
+        (void)target; (void)target_mark;
+      const Src &target_src = a->arc_srcs[index];
       if (frame && frame->Contains(target_src.stack_idx, target_src.site))
-        continue;
+        return;
       if (target_src.stack_idx == src.stack_idx &&
           target_src.site != arc_site &&
           IsPathAtOrUnder(src.site, target_src.site)) {
-        continue;  // would graft this prim under itself
+        return;  // would graft this prim under itself
       }
       Src s = arc_src;
       s.stack_idx = target_src.stack_idx;
@@ -735,18 +838,37 @@ void Cache::Impl::ProcessArc(const Src &src, const CompositionArc &arc_in, ArcTy
         s.set_arc_sites(std::move(sites));
       }
 
-      const ExpansionFrame cframe{s.stack_idx, s.map_idx, &s.site, frame,
-                                  frame ? frame->depth + 1 : 0};
-      ExpandArcs(s, &cframe, target, spec_out, sels, child_chain, warn, err);
-    }
+      ArcEmitExpand(std::move(s), frame, child_chain, target, spec_out, sels,
+                    warn, err);
 
+      });
+    }
+}
+
+void Cache::Impl::ProcessClassSupplementStep(const std::shared_ptr<ArcCall> &a) {
+  const Src &src = a->src;
+  const ArcType kind = a->kind;
+  const ExpansionFrame *frame = a->frame;
+  std::vector<Src> *spec_out = a->spec_out;
+  std::map<std::string, std::string> *sels = a->sels;
+  const ArcChain &chain = a->chain;
+  std::string *warn = a->warn;
+  std::string *err = a->err;
+  const uint32_t arc_stack_idx = a->arc_stack_idx;
+  const std::string &arc_site = a->arc_site;
+  const Src &arc_src = a->arc_src;
+  std::vector<Src> *target = a->target;
+  const size_t target_mark = a->target_mark;
+  (void)src; (void)kind; (void)frame; (void)spec_out; (void)sels; (void)chain;
+  (void)warn; (void)err; (void)arc_stack_idx; (void)arc_site; (void)arc_src;
+  (void)target; (void)target_mark;
     // A class prim can also carry opinions that only exist in the COMPOSED
     // namespace: an `over` on the class authored inside a VARIANT of one of its
     // ancestors, where the selection comes from an outer layer stack
     // (TrickyInheritsInVariants). The expansion above resolves the class in its
     // own stack, which cannot see that selection. Supplement it with the class
     // prim as the stage composes it, skipping everything already gathered.
-    if (IsClassBasedArc(kind)) {
+    {
       const std::string destination = Mapping(src.map_idx).Apply(src.site);
       const std::string composed_path = Mapping(src.map_idx).Apply(arc_site);
       if (!IsPathAtOrUnder(destination, composed_path) &&
@@ -775,8 +897,7 @@ void Cache::Impl::ProcessArc(const Src &src, const CompositionArc &arc_in, ArcTy
         }
       }
     }
-  }
-
+}
 
 }  // namespace pcp
 }  // namespace lightusd
