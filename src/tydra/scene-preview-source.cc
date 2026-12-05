@@ -287,7 +287,31 @@ bool Build::source_placement(
     if (point_prototypes.count(parent.first)) return true;
   return !opts.region_enabled || source_replay(id, world);
 }
-bool Build::source_replay(uint64_t id, const double* world, size_t depth) {
+// Replays a source prototype and, depth first in link order, the prototypes
+// it places. An explicit job stack: each level's frame holds a RenderMesh and
+// two ifstreams (several KB), so recursing per nesting level overflowed small
+// thread stacks well before the 1024-level limit.
+bool Build::source_replay(uint64_t id, const double* world) {
+  std::vector<SourceReplayJob> stack(1);
+  stack[0].id = id;
+  std::copy(world, world + 16, stack[0].world);
+  stack[0].depth = 0;
+  std::vector<SourceReplayJob> children;
+  while (!stack.empty()) {
+    const SourceReplayJob job = stack.back();
+    stack.pop_back();
+    children.clear();
+    if (!source_replay_one(job, &children)) return false;
+    stack.insert(stack.end(), children.rbegin(), children.rend());
+  }
+  return true;
+}
+
+bool Build::source_replay_one(const SourceReplayJob& job,
+                              std::vector<SourceReplayJob>* children) {
+  const uint64_t id = job.id;
+  const double* world = job.world;
+  const size_t depth = job.depth;
   if (depth > 1024) {
     result.error = "source prototype nesting exceeded";
     return false;
@@ -452,9 +476,11 @@ bool Build::source_replay(uint64_t id, const double* world, size_t depth) {
     if ((++visited_links & 4095) == 0 &&
         !check("source-index-links", visited_links))
       return false;
-    double placed[16];
-    Multiply(world, link.matrix, placed);
-    if (!source_replay(link.child, placed, depth + 1)) return false;
+    SourceReplayJob child;
+    child.id = link.child;
+    Multiply(world, link.matrix, child.world);
+    child.depth = depth + 1;
+    children->push_back(child);
   }
   if (links.gcount() != 0 || (links.is_open() && !links.eof())) {
     result.error = "truncated source placement spill";

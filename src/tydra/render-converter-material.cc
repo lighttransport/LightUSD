@@ -151,29 +151,62 @@ std::string BuildCoreMaterialXGraphJson(const Stage& stage,
       : (graph_forest ? material.GetName() + "_graphs"
                       : graphs.front().GetName());
   std::vector<UsdPrim> graph_nodes;
-  std::function<void(const UsdPrim&)> collect_nodes = [&](const UsdPrim& parent) {
-    for (size_t ci = 0; ci < parent.GetChildCount(); ++ci) {
+  // Shaders under a NodeGraph, nested NodeGraphs included, in pre-order.
+  // Explicit stack: nesting depth comes from the file.
+  auto collect_nodes = [&](const UsdPrim& root) {
+    std::vector<std::pair<UsdPrim, size_t>> stack;
+    stack.emplace_back(root, 0);
+    while (!stack.empty()) {
+      const UsdPrim parent = stack.back().first;
+      const size_t ci = stack.back().second;
+      if (ci >= parent.GetChildCount()) {
+        stack.pop_back();
+        continue;
+      }
+      stack.back().second = ci + 1;
       const UsdPrim child = parent.GetChildAt(ci);
       if (::lightusd::IsShader(child)) graph_nodes.push_back(child);
-      else if (::lightusd::IsNodeGraph(child)) collect_nodes(child);
+      else if (::lightusd::IsNodeGraph(child)) stack.emplace_back(child, 0);
     }
   };
   if (direct_graph) {
     std::unordered_set<std::string> visited;
-    std::function<void(const UsdPrim&)> collect_upstream =
-        [&](const UsdPrim& node) {
-          if (!node.IsValid() || !::lightusd::IsShader(node) ||
-              node.GetPath() == shader.GetPath() ||
-              !visited.insert(node.GetPath().str()).second) return;
-          ::lightusd::AttributeEval eval(&stage);
-          for (const std::string& prop : node.GetPropertyNames()) {
-            if (prop.compare(0, 7, "inputs:") != 0 ||
-                !eval.HasConnection(node, prop)) continue;
-            collect_upstream(stage.GetPrimAtPath(SourcePrimPathFromConnection(
-                eval.GetConnectionPath(node, prop))));
-          }
-          graph_nodes.push_back(node);
-        };
+    // Upstream shaders in post-order (inputs before the node that reads them).
+    // Explicit stack: a connection chain can be as long as the file makes it.
+    struct UpstreamFrame {
+      UsdPrim node;
+      std::vector<UsdPrim> inputs;  // connected upstream prims, input order
+      size_t next = 0;
+    };
+    std::vector<UpstreamFrame> upstream_stack;
+    auto enter_upstream = [&](const UsdPrim& node) {
+      if (!node.IsValid() || !::lightusd::IsShader(node) ||
+          node.GetPath() == shader.GetPath() ||
+          !visited.insert(node.GetPath().str()).second) return;
+      UpstreamFrame frame;
+      frame.node = node;
+      ::lightusd::AttributeEval upstream_eval(&stage);
+      for (const std::string& prop : node.GetPropertyNames()) {
+        if (prop.compare(0, 7, "inputs:") != 0 ||
+            !upstream_eval.HasConnection(node, prop)) continue;
+        frame.inputs.push_back(stage.GetPrimAtPath(SourcePrimPathFromConnection(
+            upstream_eval.GetConnectionPath(node, prop))));
+      }
+      upstream_stack.push_back(std::move(frame));
+    };
+    auto collect_upstream = [&](const UsdPrim& root) {
+      enter_upstream(root);
+      while (!upstream_stack.empty()) {
+        UpstreamFrame& top = upstream_stack.back();
+        if (top.next < top.inputs.size()) {
+          const UsdPrim input = top.inputs[top.next++];
+          enter_upstream(input);  // may reallocate: `top` is not used after
+        } else {
+          graph_nodes.push_back(top.node);
+          upstream_stack.pop_back();
+        }
+      }
+    };
     for (const std::string& prop : shader.GetPropertyNames()) {
       if (prop.compare(0, 7, "inputs:") != 0 ||
           !shader_connections.HasConnection(shader, prop)) continue;

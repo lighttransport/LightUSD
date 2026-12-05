@@ -201,7 +201,14 @@ struct Build {
   bool source_placement(
       const std::string&, const double*,
       const std::vector<std::pair<std::string, std::array<double, 16>>>&);
-  bool source_replay(uint64_t, const double*, size_t depth = 0);
+  struct SourceReplayJob {
+    uint64_t id;
+    double world[16];
+    size_t depth;
+  };
+  bool source_replay(uint64_t, const double*);
+  bool source_replay_one(const SourceReplayJob&,
+                         std::vector<SourceReplayJob>* children);
   std::vector<std::array<double, 6>> extent_reservoir;
   std::vector<usd::PrimSpec> extras;
   usd::LayerMeta meta;
@@ -253,6 +260,7 @@ struct Build {
   bool drain_meshes(const usd::Stage&);
   bool emit(const Sample&,
             const std::vector<std::pair<std::string, std::array<double, 16>>>&);
+  std::vector<Sample> replay_buffer;  // replay()'s read batch
   bool replay(
       const std::string&, const double*,
       const std::vector<std::pair<std::string, std::array<double, 16>>>&);

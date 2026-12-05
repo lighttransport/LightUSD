@@ -1138,9 +1138,9 @@ void MtlxConverter::PopulateRenderMaterial(
 // Utility functions
 // ============================================================
 
-bool HasMtlxBinding(const lightusd::UsdPrim& prim) {
-  if (!prim.IsValid()) return false;
-
+namespace {
+// HasMtlxBinding for one prim, ignoring its children.
+bool PrimHasOwnMtlxBinding(const lightusd::UsdPrim& prim) {
   if (lightusd::IsShader(prim)) {
     const std::string impl = lightusd::GetShaderImplementationSource(prim);
     if (impl == "mtlx") return true;
@@ -1163,14 +1163,24 @@ bool HasMtlxBinding(const lightusd::UsdPrim& prim) {
   }
 
   if (prim.GetRelationship("outputs:mtlx:surface")) return true;
+  return false;
+}
+}  // namespace
 
-  const size_t child_count = prim.GetChildCount();
-  for (size_t i = 0; i < child_count; ++i) {
-    const lightusd::UsdPrim child = prim.GetChildAt(i);
-    if (!child.IsValid()) continue;
-    if (HasMtlxBinding(child)) return true;
+bool HasMtlxBinding(const lightusd::UsdPrim& root) {
+  if (!root.IsValid()) return false;
+  // Pre-order over the subtree with an explicit stack (nesting comes from
+  // the file).
+  std::vector<lightusd::UsdPrim> stack{root};
+  while (!stack.empty()) {
+    const lightusd::UsdPrim prim = std::move(stack.back());
+    stack.pop_back();
+    if (PrimHasOwnMtlxBinding(prim)) return true;
+    for (size_t i = prim.GetChildCount(); i-- > 0;) {
+      lightusd::UsdPrim child = prim.GetChildAt(i);
+      if (child.IsValid()) stack.push_back(std::move(child));
+    }
   }
-
   return false;
 }
 

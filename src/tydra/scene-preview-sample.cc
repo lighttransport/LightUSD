@@ -277,9 +277,14 @@ bool Build::replay(
     return true;
   }
   const SampleTransform transform(world);
-  Sample buffer[4096];
+  // 4096 samples are ~230 KB: a reused member buffer, not a stack array
+  // (replay runs serially; emit does not re-enter it).
+  constexpr size_t kReplayBatch = 4096;
+  if (replay_buffer.size() < kReplayBatch) replay_buffer.resize(kReplayBatch);
+  Sample* buffer = replay_buffer.data();
   size_t count = 0;
-  while (f.read(reinterpret_cast<char*>(buffer), sizeof(buffer)) ||
+  while (f.read(reinterpret_cast<char*>(buffer),
+                static_cast<std::streamsize>(kReplayBatch * sizeof(Sample))) ||
          f.gcount()) {
     const auto bytes = f.gcount();
     if (bytes % sizeof(Sample)) {
