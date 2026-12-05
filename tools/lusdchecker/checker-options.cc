@@ -130,6 +130,7 @@ bool NormalizeOptions(CheckerOptions* args, std::string* error) {
   // struct, which would otherwise silently discard an earlier
   // --no-asset-checks depending on flag order.
   args->groups.asset_checks = !args->no_asset_checks && !args->groups.normative_only;
+  args->groups.usdchecker_compat = args->usdchecker_compat;
   args->groups.validator_keywords = args->keywords;
   return true;
 }

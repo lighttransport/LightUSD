@@ -1373,7 +1373,8 @@ bool ValidateOnePrimSpec(const Layer &layer, uint32_t prim_index,
 
   // ---- shade.preview.* / shade.uvTexture.* / shade.primvarReader.* ----
   if (options.shade && shader_id == "UsdPreviewSurface") {
-    ValidateUsdPreviewSurface(ps, prim_location, result);
+    ValidateUsdPreviewSurface(ps, prim_location, options.usdchecker_compat,
+                              result);
     // NormalMapTextureValidator runs unconditionally in usdchecker, not just
     // under the ARKit profile. Warning here; the ARKit profile re-checks at
     // error severity.

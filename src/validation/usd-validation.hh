@@ -66,6 +66,10 @@ struct ValidationOptions {
   // (geom.stage.upAxis / geom.stage.metersPerUnit) are NOT gated by this,
   // matching usdchecker (its --noAssetChecks keeps those on).
   bool asset_checks{true};
+  // Mirror OpenUSD/Apple usdchecker diagnostics that LightUSD otherwise
+  // considers noise (e.g. a constant UsdPreviewSurface occlusion of 1, which
+  // equals the schema fallback). Set by lusdchecker --usdchecker-compat.
+  bool usdchecker_compat{false};
   // Stage-metadata PRESENCE rules (geom.stage.upAxis / geom.stage.metersPerUnit
   // / core.layer.defaultPrim.missing). usdchecker resolves these against the
   // stage ROOT layer only, so a caller validating a COMPOSED layer (whose metas

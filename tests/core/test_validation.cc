@@ -755,6 +755,21 @@ def Material "Mat"
         uniform token info:id = "UsdPreviewSurface"
         float inputs:roughness = 2.5
         color3f inputs:notAnInput = (1, 0, 0)
+        float inputs:occlusion = 1
+    }
+
+    def Shader "Textured"
+    {
+        uniform token info:id = "UsdPreviewSurface"
+        float inputs:occlusion = 0.5
+        float inputs:occlusion.connect = </Mat/Tex.outputs:r>
+    }
+
+    def Shader "Tex"
+    {
+        uniform token info:id = "UsdUVTexture"
+        asset inputs:file = @ao.png@
+        float outputs:r
     }
 }
 )";
@@ -770,6 +785,41 @@ def Material "Mat"
         "out-of-range UsdPreviewSurface input warns");
   CHECK(CountWarnings(result, "shade.preview.unknownInput") == 1,
         "unknown UsdPreviewSurface input warns");
+  CHECK(CountWarnings(result, "shade.preview.constantOcclusion") == 0,
+        "occlusion = 1 (fallback) and connected occlusion do not warn");
+}
+
+static void test_constant_occlusion_rule() {
+  std::cout << "[shade.preview.constantOcclusion]\n";
+  const auto count = [](const std::string &input, bool compat) {
+    const std::string usda = "#usda 1.0\n"
+        "def Shader \"S\"\n{\n"
+        "    uniform token info:id = \"UsdPreviewSurface\"\n    " + input +
+        "\n}\n";
+    ValidationOptions opts;
+    opts.shade = true;
+    opts.usdchecker_compat = compat;
+    USDValidationResult result;
+    if (!Validate(usda, opts, &result)) return -1;
+    return static_cast<int>(
+        CountWarnings(result, "shade.preview.constantOcclusion"));
+  };
+  CHECK(count("float inputs:occlusion = 0.5", false) == 1,
+        "constant occlusion below 1 warns");
+  CHECK(count("float inputs:occlusion = 0", false) == 1,
+        "constant occlusion 0 warns");
+  CHECK(count("float inputs:occlusion = 1", false) == 0,
+        "occlusion 1 equals the fallback: silent by default");
+  CHECK(count("float inputs:occlusion = 1", true) == 1,
+        "occlusion 1 warns under usdchecker compat (Apple parity)");
+  CHECK(count("float inputs:occlusion", true) == 0,
+        "valueless occlusion declaration is silent");
+  CHECK(count("float inputs:occlusion.timeSamples = { 0: 1, 10: 0.25 }",
+              false) == 1,
+        "animated occlusion dipping below 1 warns");
+  CHECK(count("float inputs:occlusion.timeSamples = { 0: 1, 10: 1 }",
+              false) == 0,
+        "animated occlusion held at 1 is silent");
 }
 
 static void test_color_space_rules() {
@@ -1629,6 +1679,7 @@ int main() {
   test_geom_group_toggle();
   test_geom_primitive_and_subset();
   test_shade_rules();
+  test_constant_occlusion_rule();
   test_color_space_rules();
   test_materialx_rules();
   test_lux_rules();

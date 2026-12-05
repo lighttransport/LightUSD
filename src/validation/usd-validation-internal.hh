@@ -341,6 +341,7 @@ void ValidateSkinningPrimvars(const PrimSpec &ps,
 std::string GetShaderInfoId(const PrimSpec &ps);
 void ValidateUsdPreviewSurface(const PrimSpec &ps,
                                const std::string &prim_location,
+                               bool usdchecker_compat,
                                USDValidationResult *result);
 bool IsUsdUVTextureWrapToken(const std::string &token);
 bool IsUsdUVTextureColorSpaceToken(const std::string &token);
