@@ -3830,56 +3830,78 @@ static lusdr::Purpose LocalPurposeCore(const lightusd::UsdPrim &prim,
 // prototypes are skipped: their instances are already in `geometry`.
 Bounds ComputeUsdRecordFrameBounds(const lightusd::Stage &stage, double time,
                                    uint32_t purpose_mask,
-                                   const Bounds &geometry) {
+                                   const Bounds &geometry, bool include_lights) {
   Bounds out = geometry;
-  // Traverse is depth-first pre-order, so a parent's resolved state is known
-  // before its children. Pruned (invisible / excluded purpose) subtrees are
-  // recorded so descendants are skipped.
-  struct State { lusdr::Purpose purpose; bool pruned; };
-  std::unordered_map<std::string, State> states;
-  stage.Traverse([&](const lightusd::UsdPrim &prim) {
-    const std::string path = prim.GetPath().str();
-    const auto slash = path.rfind('/');
-    const std::string parent = slash == 0 || slash == std::string::npos
-                                   ? std::string() : path.substr(0, slash);
-    State inherited{lusdr::Purpose::Default, false};
-    if (auto it = states.find(parent); it != states.end()) inherited = it->second;
-    State st = inherited;
-    if (!st.pruned) {
-      if (!prim.IsActive() || prim.IsAbstract()) st.pruned = true;
-      if (const lightusd::Value *v = prim.GetValueAtTime("visibility", time))
-        if (const auto token = v->as_token(); token && *token == "invisible")
-          st.pruned = true;
-      st.purpose = LocalPurposeCore(prim, inherited.purpose);
-      if (!PurposeVisible(PurposeBit(st.purpose), purpose_mask)) st.pruned = true;
-    }
+  // Explicit-stack walk from the pseudo-root children, carrying the world
+  // matrix and purpose. A native instance continues into its prototype's
+  // children at the instance's world transform, as UsdGeomBBoxCache does with
+  // instance proxies. Classes, inactive, invisible and purpose-excluded
+  // subtrees are skipped; PointInstancer prototypes are not boundable here.
+  struct Item {
+    lightusd::UsdPrim prim;
+    matrix4d parent_world;
+    lusdr::Purpose purpose;
+    int instance_depth;
+  };
+  std::vector<Item> stack;
+  for (const lightusd::UsdPrim &root : stage.GetRootPrims())
+    stack.push_back({root, matrix4d::identity(), lusdr::Purpose::Default, 0});
+  while (!stack.empty()) {
+    Item item = std::move(stack.back());
+    stack.pop_back();
+    const lightusd::UsdPrim &prim = item.prim;
+    if (!prim.IsActive() ||
+        prim.GetSpecifier() == lightusd::PrimSpecifier::Class)
+      continue;
+    if (const lightusd::Value *v = prim.GetValueAtTime("visibility", time))
+      if (const auto token = v->as_token(); token && *token == "invisible")
+        continue;
+    const lusdr::Purpose purpose = LocalPurposeCore(prim, item.purpose);
+    if (!PurposeVisible(PurposeBit(purpose), purpose_mask)) continue;
     const std::string &type = prim.GetTypeName();
-    if (type == "PointInstancer") st.pruned = true;
-    states[path] = st;
-    if (st.pruned) return true;
+    if (type == "PointInstancer") continue;
+    double dmat[16];
+    lightusd::tydra::ComputeLocalTransform(prim, dmat, time);
+    const matrix4d local = Mat4FromArray(dmat);
+    const matrix4d world = lightusd::tydra::HasResetXformStack(prim)
+                               ? local : local * item.parent_world;
     const bool implicit = type == "Sphere" || type == "Cube" ||
                           type == "Cylinder" || type == "Cone" ||
                           type == "Capsule" || type == "Plane" ||
                           type == "Cylinder_1" || type == "Capsule_1";
-    if (!implicit) return true;
+    // UsdLuxBoundableLightBase lights are Boundable too, so UsdGeomBBoxCache
+    // (and usdrecord's free camera) frames them; plain -autoframe does not.
+    const bool light = include_lights &&
+        (type == "SphereLight" || type == "RectLight" || type == "DiskLight" ||
+         type == "CylinderLight" || type == "PortalLight");
     double ext[6];
-    double m[16];
-    if (lightusd::ComputeExtent(prim, time, ext) &&
-        lightusd::ComputeWorldTransform(stage, prim, m, time)) {
+    if ((implicit || light) && lightusd::ComputeExtent(prim, time, ext)) {
       for (int c = 0; c < 8; ++c) {
         const double x = ext[(c & 1) ? 3 : 0], y = ext[(c & 2) ? 4 : 1],
                      z = ext[(c & 4) ? 5 : 2];
         // Row-vector convention (USD): p' = p * M.
-        const Vec3 w{float(x * m[0] + y * m[4] + z * m[8] + m[12]),
-                     float(x * m[1] + y * m[5] + z * m[9] + m[13]),
-                     float(x * m[2] + y * m[6] + z * m[10] + m[14])};
+        const auto &m = world.m;
+        const Vec3 w{float(x * m[0][0] + y * m[1][0] + z * m[2][0] + m[3][0]),
+                     float(x * m[0][1] + y * m[1][1] + z * m[2][1] + m[3][1]),
+                     float(x * m[0][2] + y * m[1][2] + z * m[2][2] + m[3][2])};
         if (!out.valid) { out.lo = out.hi = w; out.valid = true; }
         out.lo = Vec3{std::min(out.lo.x, w.x), std::min(out.lo.y, w.y), std::min(out.lo.z, w.z)};
         out.hi = Vec3{std::max(out.hi.x, w.x), std::max(out.hi.y, w.y), std::max(out.hi.z, w.z)};
       }
     }
-    return true;
-  });
+    const lightusd::PrimSpec *ispec = prim.GetPrimSpec();
+    if (ispec && !ispec->meta().instance_prototype().empty()) {
+      if (item.instance_depth >= 16) continue;  // malformed cycle guard
+      const lightusd::UsdPrim proto =
+          stage.GetPrimAtPath(ispec->meta().instance_prototype());
+      if (proto.IsValid())
+        for (const lightusd::UsdPrim &child : proto.GetChildren())
+          stack.push_back({child, world, purpose, item.instance_depth + 1});
+      continue;
+    }
+    for (const lightusd::UsdPrim &child : prim.GetChildren())
+      stack.push_back({child, world, purpose, item.instance_depth});
+  }
   return out;
 }
 
@@ -4919,7 +4941,8 @@ void ResolveCameraCore(RenderContext &ctx) {
       }
     } else {
       ctx.camera = MakeUsdRecordCamera(
-          ComputeUsdRecordFrameBounds(ctx.stage, ctx.frame_time, opt.purpose_mask, ctx.bounds),
+          ComputeUsdRecordFrameBounds(ctx.stage, ctx.frame_time, opt.purpose_mask, ctx.bounds,
+                                  opt.usdrecord_look),
           ctx.up_axis, ctx.width, &height);
     }
   } else {
@@ -8105,7 +8128,9 @@ bool BuildCoreIbl(const lightusd::Stage &stage, const Options &opt,
     if (!LoadEnvImageFromFile(path, scale, &env)) return false;
     env = RemapProbeToLatlong(std::move(env), probe_format);
   }
+  const bool textured = !env_path.empty();
   if (!BuildIblFromEnv(std::move(env), ibl)) return false;
+  ibl->textured = textured;
   ibl->rotated = rotated;
   ibl->rx = rx;
   ibl->ry = ry;

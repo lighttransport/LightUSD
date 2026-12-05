@@ -657,6 +657,10 @@ struct BackPlateImage {
 
 struct IblCache {
   bool valid{false};
+  // Built from a dome texture (false: a constant-colour dome). Storm gives an
+  // untextured DomeLight no irradiance map, so UsdPreviewSurface gets no
+  // indirect light from it (-usdrecordLook).
+  bool textured{false};
   EnvImage env;
   EnvImage diffuse;
   std::vector<EnvImage> prefiltered;

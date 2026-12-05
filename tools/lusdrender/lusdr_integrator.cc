@@ -2007,7 +2007,9 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
           }
           {
             const UvSample s = lane(kUvLaneNormal, kRtTexUvNormal);
+            // Storm's Neye AOV is the interpolated normal, before normal maps.
             if (hit_tri.normal_tex_id >= 0 &&
+                !(opt.usdrecord_look && opt.aov == CaptureAov::EyeNormal) &&
                 size_t(hit_tri.normal_tex_id) < textures->size()) {
               const Texture &nt = (*textures)[size_t(hit_tri.normal_tex_id)];
               Vec3 Nt = SampleTangentNormalAniso(nt, s.u, s.v, s.have_fp, s.dudx,
@@ -2085,6 +2087,48 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
   if (primary_hit_t) *primary_hit_t = hit_t;
   if (direct_hit.hit && direct_hit.unlit && opt.aov == CaptureAov::Color)
     return direct_hit.emission;  // Cycles splat: emission shader only
+  // Storm data AOVs: a cut-out hole and a translucent UsdPreviewSurface
+  // (opacity < 1, no opacityThreshold; drawn in the translucent pass) write
+  // no depth, Neye or primId, so the AOV is whatever lies behind them.
+  if (opt.usdrecord_look && tri_hit && !direct_hit.hit && depth < 8 &&
+      (opt.aov == CaptureAov::Depth || opt.aov == CaptureAov::EyeNormal ||
+       opt.aov == CaptureAov::PrimId) &&
+      (tri.opacity <= 0.0f ||
+       (tri.is_preview_surface && tri.opacity < 0.999f &&
+        tri.opacity_threshold <= 0.0f))) {
+    const Vec3 hp = Add(ray_org, Mul(ray_dir, hit_t));
+    const float mag = std::max(std::max(std::fabs(hp.x), std::fabs(hp.y)),
+                               std::fabs(hp.z));
+    const float eps = std::max(1.0e-4f, mag * 3.0e-6f);
+    CameraFrame behind_camera = camera;
+    behind_camera.znear = eps;
+    behind_camera.zfar = std::max(0.0f, camera.zfar - hit_t - eps);
+    float behind_t = behind_camera.zfar;
+    Vec3 behind = Shade(scene, direct, tris, mats, lights, ibl, behind_camera, opt,
+                        Add(hp, Mul(ray_dir, eps)), ray_dir, textures, tri_uvs,
+                        tri_uvs1, tlas, blas, instances, rd, depth + 1, tri_colors,
+                        tri_normals, openpbr_mats, indirect, triangle_chunks,
+                        &behind_t, diagnostic_exhausted, path_seed, materialx_error,
+                        geomprop_requests, tri_geomprops, tri_geomprops_valid,
+                        subsurface_boundaries);
+    const bool behind_hit = behind_t < behind_camera.zfar;
+    if (primary_hit_t)
+      *primary_hit_t = behind_hit ? hit_t + eps + behind_t : camera.zfar;
+    if (opt.aov == CaptureAov::Depth && behind_hit) {
+      // Re-express the window/eye depth from the original camera.
+      const float t = hit_t + eps + behind_t;
+      const float cosine = camera.ortho ? 1.0f : Dot(ray_dir, camera.forward);
+      const float z = t * cosine;
+      float d = opt.aov_depth_mode == Options::AovDepthMode::Distance ? t : z;
+      if (opt.aov_depth_mode == Options::AovDepthMode::Window) {
+        const float n = camera.znear * cosine, f = camera.zfar * cosine;
+        d = camera.ortho ? (z - n) / (f - n)
+                         : f * (z - n) / ((f - n) * std::max(z, 1.0e-30f));
+      }
+      behind = Vec3{d, d, d};
+    }
+    return behind;
+  }
   if (!IsMaterialXAov(opt.aov)) {
     if (opt.aov == CaptureAov::Depth) {
       float d = hit_t;
@@ -2109,7 +2153,10 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
     if (opt.aov == CaptureAov::ShadingNormal)
       return Normalize(hit_shading_normal);
     if (opt.aov == CaptureAov::EyeNormal) {
-      const Vec3 n = Normalize(hit_shading_normal);
+      Vec3 n = Normalize(hit_shading_normal);
+      // Storm flips a doubleSided back face toward the viewer.
+      if (opt.usdrecord_sidedness && tri.double_sided && Dot(n, ray_dir) > 0.0f)
+        n = Mul(n, -1.0f);
       return Vec3{Dot(n, camera.right), Dot(n, camera.up),
                   -Dot(n, camera.forward)};
     }
@@ -2301,13 +2348,20 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
     CameraFrame behind_camera = camera;
     behind_camera.znear = eps;
     behind_camera.zfar = std::max(0.0f, camera.zfar - hit_t - eps);
+    // A fully cut-out hit (opacityThreshold) is not coverage: the primary hit
+    // is whatever lies behind it, so alpha and MSAA see through the hole.
+    float behind_t = behind_camera.zfar;
+    const bool cut = a <= 0.0f && primary_hit_t;
     const Vec3 behind =
         Shade(scene, direct, tris, mats, lights, ibl, behind_camera, opt, behind_org,
               ray_dir, textures, tri_uvs, tri_uvs1, tlas, blas, instances, rd,
               depth + 1,
               tri_colors, tri_normals, openpbr_mats, indirect, triangle_chunks,
-              nullptr, diagnostic_exhausted, path_seed, materialx_error,
+              cut ? &behind_t : nullptr, diagnostic_exhausted, path_seed, materialx_error,
               geomprop_requests, tri_geomprops, tri_geomprops_valid, subsurface_boundaries);
+    if (cut)
+      *primary_hit_t = behind_t < behind_camera.zfar ? hit_t + eps + behind_t
+                                                     : camera.zfar;
     return Add(Mul(col, a), Mul(behind, 1.0f - a));
   };
   if (opt.diagnostic_emission) {
@@ -2446,7 +2500,10 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
       Mul(tri.base_color, opt.ambient * tri.occlusion);
   Vec3 c = Add(ambient_diffuse, emitted);
   c_diffuse = Add(c_diffuse, ambient_diffuse);
-  if (ibl && ibl->valid) {
+  // Storm: an untextured DomeLight lights only the fallback material.
+  const bool storm_skip_dome = opt.usdrecord_look && tri.is_preview_surface &&
+                               !(ibl && ibl->valid && ibl->textured);
+  if (ibl && ibl->valid && !storm_skip_dome) {
     Vec3 diffuse = SampleEnv(ibl->diffuse, EnvDir(*ibl, n));
     float ndotv = std::max(0.0f, Dot(n, view));
     // F0 (normal-incidence reflectance): specular workflow uses specularColor
@@ -2626,7 +2683,7 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
       float cc_spec = 0.04f * cc_a + cc_b;
       c = Add(c, Mul(cc_env, cc_spec * tri.clearcoat));
     }
-  } else if (lights.has_dome) {
+  } else if (lights.has_dome && !storm_skip_dome) {
     const Vec3 dome_diffuse = Mul(Mul(tri.base_color, lights.env_color), 0.25f);
     c_diffuse = Add(c_diffuse, dome_diffuse);
     c = Add(c, dome_diffuse);
@@ -3708,6 +3765,12 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
                             const std::vector<MtlxGeomPropRequest>* geomprop_requests,
                             const std::vector<float>* tri_geomprops,
                             const ByteVec* tri_geomprops_valid) {
+  // MSAA's coverage-only samples cannot see opacityThreshold holes; shade
+  // every sample when any material cuts out (instanced BLAS materials are
+  // not in `mats`, so stay conservative there).
+  bool scene_has_cutout = tlas != nullptr;
+  for (const TriMat &m : mats)
+    if (m.opacity_threshold > 0.0f) { scene_has_cutout = true; break; }
   LightCache reference_lights;
   if (opt.reference_camera_light || opt.reference_camera_light_add) {
     if (!opt.reference_camera_light) reference_lights = scene_lights;
@@ -3954,7 +4017,8 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
             // When the centre hit, a sample's own shade is only needed if it
             // misses on an opaque background; with a transparent one, only
             // coverage matters.
-            const bool coverage_only = center_hit && opt.transparent_background;
+            const bool coverage_only =
+                center_hit && opt.transparent_background && !scene_has_cutout;
             const Vec3 surf = sample_at(s, jx, jy, &t, &hit, coverage_only);
             if (!hit) {
               if (!opt.transparent_background) color = Add(color, surf);

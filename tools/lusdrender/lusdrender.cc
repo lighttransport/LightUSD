@@ -992,7 +992,7 @@ static CameraFrame ResolveGpuCameraInst(const lightusd::Stage &stage,
     }
   } else if (opt.autoframe) {
     camera = MakeUsdRecordCamera(
-        ComputeUsdRecordFrameBounds(stage, opt.timecode, opt.purpose_mask, bounds),
+        ComputeUsdRecordFrameBounds(stage, opt.timecode, opt.purpose_mask, bounds, opt.usdrecord_look),
         usdUp, cam_width, out_height);
   } else {
     if (*out_height <= 0) *out_height = 540;
@@ -2898,7 +2898,7 @@ static int LusdrenderMain(int argc, char **argv) {
       }
     } else if (opt.autoframe) {
       camera = MakeUsdRecordCamera(
-          ComputeUsdRecordFrameBounds(stage, opt.timecode, opt.purpose_mask, bounds),
+          ComputeUsdRecordFrameBounds(stage, opt.timecode, opt.purpose_mask, bounds, opt.usdrecord_look),
           usdUp, cam_width, &out_height);
     } else {
       if (out_height <= 0) out_height = 540;

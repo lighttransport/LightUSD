@@ -402,6 +402,7 @@ scene defaults:
 | Unbound prims: Hydra fallback simple material (Lambert + Blinn-Phong 32, 0.004 constant; scene lights /pi; dome irradiance + 0.04 dome ambient) | automatic |
 | Unnormalized DistantLight scaled by its cone solid angle; no shadows | `-distantSolidAngle -noLightShadows` |
 | Purposes default + proxy | unless `-purpose` is given |
+| An untextured DomeLight lights only the fallback material, not UsdPreviewSurface | automatic |
 | DomeLight lights the scene but is hidden from the camera | `-hideDome` (`-enableDomeLightVisibility` shows it) |
 | Depth AOV is OpenGL window depth over the camera clipping range | `-aovDepthMode window` |
 
@@ -443,11 +444,27 @@ python3 tools/render_compare/check_usdrecord_parity.py \
   --out /tmp/usdrecord-parity --limits tests/feat/usdrecord-parity/limits.json
 ```
 
+With `--assets-root` (or `LIGHTUSD_ASSETS_ROOT`) it also renders the
+lightusd-assets corpus `lightusd/usdrecord-parity/scenes`: textures (colour
+space, wrap, scale/bias, roughness/metallic, normal and emissive maps), opacity
+and cutout, primvar interpolations, implicit prims, subdivision, transform
+hierarchies, native and point instancing, GeomSubset materials, sidedness,
+orthographic and lens-shifted cameras, and sphere/rect/distant/dome lights.
+Per-scene tolerances and known differences are in `limits.json` under
+`"scenes"`.
+
 It writes `results.json` and an `index.html` grid. The ctest
 `tool-lusdrender-usdrecord-parity` runs it when `LIGHTUSD_USDRECORD_AOV_ROOT`
-points at such an install and skips otherwise. On the current corpus every
-scene is within 0.6 sRGB levels of colour MAE, alpha IoU >= 0.999, window
-depth within 5e-5, Neye within 0.3 degrees and primId agreement 1.0.
+points at such an install and skips otherwise. On the 36 scenes every
+one is within 2.6 sRGB levels of colour MAE, alpha IoU >= 0.99, window depth
+within 2e-4 and primId agreement 1.0, apart from one known difference: Storm
+alpha-blends the data AOVs of translucent fallback-material prims
+(`displayOpacity`).
+
+Data AOVs follow Storm under `-usdrecordLook`: cut-out holes and translucent
+UsdPreviewSurface prims write no depth, Neye or primId; Neye is the normal
+before normal mapping, flipped toward the viewer on doubleSided back faces.
+Cut-out holes are not coverage in the colour alpha either.
 
 ### Explicit large-array load limits
 

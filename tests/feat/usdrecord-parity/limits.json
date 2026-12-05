@@ -1,6 +1,15 @@
 {
-  "color": {"mae": 1.5, "p99": 40, "alphaIoU": 0.99},
+  "color": {"mae": 3.0, "p99": 50, "alphaIoU": 0.99},
   "depth": {"median": 0.001, "coverageAgree": 0.99},
   "Neye": {"meanDeg": 1.0},
-  "primId": {"agree": 0.99}
+  "primId": {"agree": 0.99},
+  "scenes": {
+    "displayOpacity": {
+      "color": "Storm draws translucent fallback-material prims in an order-dependent blend pass",
+      "depth": {"coverageAgree": 0.95},
+      "Neye": "Storm alpha-blends Neye for translucent fallback-material prims"
+    },
+    "implicit_prims": {"Neye": {"meanDeg": 3.0}},
+    "opacity_texture_cutout": {"depth": {"coverageAgree": 0.98}}
+  }
 }

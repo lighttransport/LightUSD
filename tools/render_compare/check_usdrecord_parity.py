@@ -296,6 +296,15 @@ def main():
     p.add_argument("--lusdrender", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--scene", action="append")
+    p.add_argument("--scene-dir", action="append", type=Path, default=[],
+                   help="also render every *.usda here, in place (e.g. "
+                        "lightusd-assets/lightusd/usdrecord-parity/scenes)")
+    p.add_argument("--assets-root", type=Path,
+                   default=os.environ.get("LIGHTUSD_ASSETS_ROOT"),
+                   help="lightusd-assets checkout; adds its "
+                        "lightusd/usdrecord-parity/scenes corpus")
+    p.add_argument("--no-builtin", action="store_true",
+                   help="skip the generated built-in scenes")
     p.add_argument("--aov", default="color,depth,Neye,primId")
     p.add_argument("--width", type=int, default=256)
     p.add_argument("--limits", type=Path)
@@ -317,19 +326,32 @@ def main():
         return SKIP if a.ctest else 2
 
     aovs = [x for x in a.aov.split(",") if x]
-    all_scenes = scenes()
-    names = a.scene or list(all_scenes)
+    all_scenes = {} if a.no_builtin else scenes()
+    files = {}
+    if a.assets_root:
+        corpus = Path(a.assets_root) / "lightusd" / "usdrecord-parity" / "scenes"
+        if corpus.is_dir():
+            a.scene_dir.append(corpus)
+    for d in a.scene_dir:
+        for f in sorted(Path(d).glob("*.usda")):
+            files[f.stem] = f.resolve()
+    names = a.scene or (list(all_scenes) + list(files))
     a.out.mkdir(parents=True, exist_ok=True)
     results, failures = {}, []
     limits = json.loads(a.limits.read_text()) if a.limits else {}
     for name in names:
         d = a.out / name
         d.mkdir(exist_ok=True)
-        usda = d / "scene.usda"
-        usda.write_text(all_scenes[name])
+        if name in files:
+            usda = files[name]
+            text = usda.read_text()
+        else:
+            usda = d / "scene.usda"
+            text = all_scenes[name]
+            usda.write_text(text)
         # usdrecord only picks up the pipeline primary camera by itself.
-        has_camera = 'def Camera "main_cam"' in all_scenes[name]
-        has_lights = "Light " in all_scenes[name]
+        has_camera = 'def Camera "main_cam"' in text
+        has_lights = "Light " in text
         results[name] = {}
         for aov in aovs:
             ext = ".png" if aov == "color" else ".pfm"
@@ -350,7 +372,13 @@ def main():
             results[name][aov] = m
             to_png(ri, d / f"usdrecord.{aov}.vis.png", aov)
             to_png(gi, d / f"lusdrender.{aov}.vis.png", aov)
-            for key, limit in limits.get(aov, {}).items():
+            # "scenes": {name: {aov: {...}}} overrides; a string value marks the
+            # AOV as a known, documented difference (reported, not gated).
+            override = limits.get("scenes", {}).get(name, {}).get(aov)
+            if isinstance(override, str):
+                m["known"] = override
+                continue
+            for key, limit in {**limits.get(aov, {}), **(override or {})}.items():
                 value = m.get(key)
                 bad = value is not None and (
                     value < limit if key in ("alphaIoU", "agree", "coverageAgree") else value > limit)
