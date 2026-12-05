@@ -17,6 +17,7 @@
 
 #include "image-writer.hh"
 #include "lusdr_context.hh"
+#include "lusdr_thread.hh"
 #include "lusdr_gsplat_cycles.hh"
 #include "tydra/materialx.hh"
 #include "lightrt_mtlx_bridge.hh"
@@ -4363,11 +4364,12 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
   if (nthreads <= 1) {
     render_rows();
   } else {
-    std::vector<std::thread> pool;
+    std::vector<std::unique_ptr<StackThread>> pool;
     const unsigned workers = std::min<unsigned>(nthreads, unsigned(std::max(1, img.height)));
     pool.reserve(workers);
-    for (unsigned t = 0; t < workers; ++t) pool.emplace_back(render_rows);
-    for (std::thread &th : pool) th.join();
+    for (unsigned t = 0; t < workers; ++t)
+      pool.push_back(std::make_unique<StackThread>(render_rows));
+    for (auto &th : pool) th->join();
   }
   if (materialx_error.load(std::memory_order_relaxed)) {
     std::cerr << "MaterialX surface evaluation failed during rendering.\n";

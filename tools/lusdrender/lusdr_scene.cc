@@ -192,6 +192,12 @@ void AddDirectPlane(double width, double length, lusdr::Axis axis,
 }
 
 double BSplineBasis(int i, int degree, double u, const std::vector<double> &knots) {
+  // Cox-de Boor recursion: depth = degree, cost 2^degree. USD NURBS orders
+  // are small; refuse an authored order that would explode.
+  constexpr int kMaxBSplineDegree = 16;
+  if (degree < 0 || degree > kMaxBSplineDegree || i < 0 ||
+      size_t(i + degree + 1) >= knots.size())
+    return 0.0;
   if (degree == 0) {
     const bool last = (i + 1 == int(knots.size()) - 1) && (u == knots.back());
     return ((knots[size_t(i)] <= u && u < knots[size_t(i + 1)]) || last) ? 1.0 : 0.0;

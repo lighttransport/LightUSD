@@ -568,20 +568,21 @@ void AppendGpuPointDisc(const Vec3 &center, const Vec3 &normal, float radius,
   AppendGpuEllipseToGeometry(center, normal, radius, radius, nullptr, 16, geo);
 }
 
-void CollectGpuPointsRec(
+// One prim of CollectGpuPointsRec; true to descend with *child_world.
+bool CollectGpuPointsNode(
     const lightusd::Stage &stage, const lightusd::UsdPrim &prim,
     const matrix4d &parent_world,
     double time, std::vector<Vec3> *base_colors,
     std::vector<RTPreviewStats::MeshGeometry> *geos, size_t depth,
-    const Options &opt) {
+    const Options &opt, matrix4d *child_world) {
   constexpr size_t kMaxGpuPointTraversalDepth = 256;
   if (depth >= kMaxGpuPointTraversalDepth) {
     std::cerr << "WARN: GPU point fallback traversal exceeded "
               << kMaxGpuPointTraversalDepth << " levels at "
               << prim.GetPath().str() << "; subtree skipped.\n";
-    return;
+    return false;
   }
-  if (!prim.IsActive()) return;
+  if (!prim.IsActive()) return false;
   double dmat[16];
   lightusd::tydra::ComputeLocalTransform(prim, dmat, time);
   const matrix4d local = Mat4FromArray(dmat);
@@ -593,16 +594,14 @@ void CollectGpuPointsRec(
             stage, prim, &field, time, &field_warning)) {
       std::cerr << "Gaussian fallback: invalid ParticleField data at "
                 << prim.GetPath().str() << ".\n";
-      return;
+      return false;
     }
     if (!field_warning.empty()) std::cerr << field_warning << "\n";
     if (opt.gsplat_cycles && opt.path_trace &&
         (prim.GetTypeName() == "ParticleField3DGaussianSplat" ||
          field.kernel == lightusd::ParticleKernel::GaussianEllipsoid)) {
-      for (const auto& child : prim.GetChildren())
-        CollectGpuPointsRec(stage, child, world, time, base_colors, geos,
-                            depth + 1, opt);
-      return;
+      *child_world = world;
+      return true;
     }
     lightusd::tydra::ValueArrayRead<float> points;
     lightusd::tydra::ValueArrayRead<float> scales;
@@ -622,10 +621,8 @@ void CollectGpuPointsRec(
                                &opacities);
     const size_t count = have_points ? points.size() / 3 : 0;
     if (!have_points || !have_scales || count == 0 || scales.size() < 3) {
-      for (const lightusd::UsdPrim &child : prim.GetChildren())
-        CollectGpuPointsRec(stage, child, world, time, base_colors, geos,
-                            depth + 1, opt);
-      return;
+      *child_world = world;
+      return true;
     }
     size_t limit = opt.gaussian_max ? std::min(count, opt.gaussian_max) : count;
 
@@ -742,10 +739,8 @@ void CollectGpuPointsRec(
       emitted = 0;
     };
     if (!have_points) {
-      for (const lightusd::UsdPrim &child : prim.GetChildren())
-        CollectGpuPointsRec(stage, child, world, time, base_colors, geos,
-                            depth + 1, opt);
-      return;
+      *child_world = world;
+      return true;
     }
     for (size_t i = 0; i + 2 < points.size(); i += 3) {
       const Vec3 p = TransformPoint(world, Vec3{points[i], points[i + 1],
@@ -779,9 +774,36 @@ void CollectGpuPointsRec(
     }
     flush();
   }
-  for (const lightusd::UsdPrim &child : prim.GetChildren())
-    CollectGpuPointsRec(stage, child, world, time, base_colors, geos,
-                        depth + 1, opt);
+  *child_world = world;
+  return true;
+}
+
+// Pre-order walk (explicit stack: the per-prim work above needs a ~12 KB
+// frame, and nesting comes from the file).
+void CollectGpuPointsRec(
+    const lightusd::Stage &stage, const lightusd::UsdPrim &root,
+    const matrix4d &root_parent_world,
+    double time, std::vector<Vec3> *base_colors,
+    std::vector<RTPreviewStats::MeshGeometry> *geos, size_t root_depth,
+    const Options &opt) {
+  struct Item {
+    lightusd::UsdPrim prim;
+    matrix4d parent_world;
+    size_t depth;
+  };
+  std::vector<Item> stack;
+  stack.push_back(Item{root, root_parent_world, root_depth});
+  while (!stack.empty()) {
+    const Item item = std::move(stack.back());
+    stack.pop_back();
+    matrix4d world;
+    if (!CollectGpuPointsNode(stage, item.prim, item.parent_world, time,
+                              base_colors, geos, item.depth, opt, &world))
+      continue;
+    const auto children = item.prim.GetChildren();
+    for (auto it = children.rbegin(); it != children.rend(); ++it)
+      stack.push_back(Item{*it, world, item.depth + 1});
+  }
 }
 
 // LightRT's GPU triangle APIs currently accept triangle BVHs, while its
@@ -1147,8 +1169,7 @@ static bool EndsWithPtxPath(const std::string &path) {
 // Cheap material-subtree scan: does any authored asset property name a .ptx?
 // This avoids resolving/loading ordinary image textures for the many
 // non-Ptex prototypes in an Island-scale instanced scene.
-static bool PrimSubtreeHasPtex(const lightusd::UsdPrim &prim) {
-  if (!prim.IsValid()) return false;
+static bool PrimHasPtexAsset(const lightusd::UsdPrim &prim) {
   for (const std::string &name : prim.GetPropertyNames()) {
     const lightusd::Value *value = prim.GetPropertyValue(name);
     if (!value) continue;
@@ -1156,8 +1177,21 @@ static bool PrimSubtreeHasPtex(const lightusd::UsdPrim &prim) {
     if (!asset) asset = value->as_string();
     if (asset && EndsWithPtxPath(*asset)) return true;
   }
-  for (const lightusd::UsdPrim &child : prim.GetChildren())
-    if (PrimSubtreeHasPtex(child)) return true;
+  return false;
+}
+
+// Pre-order search (explicit stack: nesting comes from the file).
+static bool PrimSubtreeHasPtex(const lightusd::UsdPrim &root) {
+  if (!root.IsValid()) return false;
+  std::vector<lightusd::UsdPrim> stack{root};
+  while (!stack.empty()) {
+    const lightusd::UsdPrim prim = std::move(stack.back());
+    stack.pop_back();
+    if (PrimHasPtexAsset(prim)) return true;
+    const auto children = prim.GetChildren();
+    for (auto it = children.rbegin(); it != children.rend(); ++it)
+      stack.push_back(*it);
+  }
   return false;
 }
 

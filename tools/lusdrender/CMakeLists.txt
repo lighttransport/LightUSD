@@ -170,6 +170,7 @@ add_library(lusdrender_obj OBJECT
   lusdr_geom.cc
   lusdr_generated.cc
   lusdr_integrator.cc
+  lusdr_thread.cc
   lusdr_scripting.cc
   lusdr_stream.cc
   lusdr_core.cc
@@ -304,6 +305,7 @@ set(LUSDRENDER_CXX_SOURCES
   lusdr_geom.cc
   lusdr_generated.cc
   lusdr_integrator.cc
+  lusdr_thread.cc
   lusdr_scripting.cc
   lusdr_stream.cc
   lusdr_core.cc
@@ -726,6 +728,23 @@ if(LIGHTUSD_BUILD_TESTS)
   set_tests_properties(tool-lusdrender-mtlx-sheen-mixture PROPERTIES
     TIMEOUT 30 LABELS "lusdrender;cpu;material;materialx")
 
+  # Adversarially deep MaterialX graphs and XML must not overflow the stack.
+  add_executable(lusdrender-mtlx-deep-graph
+    tests/mtlx_deep_graph.c
+    tests/mtlx_texture_stub.c
+    ${LUSDR_MTLX_BSDF_DIR}/mtlx_doc.c ${LUSDR_MTLX_BSDF_DIR}/mtlx_xml.c
+    ${LUSDR_MTLX_BSDF_DIR}/mtlx_eval.c ${LUSDR_MTLX_BSDF_DIR}/color.c
+    ${LUSDR_MTLX_BSDF_DIR}/bsdf.c)
+  target_include_directories(lusdrender-mtlx-deep-graph PRIVATE ${LUSDR_MTLX_BSDF_DIR})
+  target_compile_features(lusdrender-mtlx-deep-graph PRIVATE c_std_11)
+  if(NOT WIN32)
+    target_link_libraries(lusdrender-mtlx-deep-graph PRIVATE m)
+  endif()
+  add_test(NAME tool-lusdrender-mtlx-deep-graph
+    COMMAND $<TARGET_FILE:lusdrender-mtlx-deep-graph>)
+  set_tests_properties(tool-lusdrender-mtlx-deep-graph PROPERTIES
+    TIMEOUT 60 LABELS "lusdrender;cpu;material;materialx")
+
   add_executable(lusdrender-mtlx-diffuse-mixture
     tests/mtlx_diffuse_mixture.c
     tests/mtlx_texture_stub.c
@@ -815,6 +834,17 @@ if(LIGHTUSD_BUILD_TESTS)
                      ${CMAKE_BINARY_DIR}/tools/lusdrender)
     set_tests_properties(tool-lusdrender-usdrecord-aovs PROPERTIES
                          TIMEOUT 300 LABELS "lusdrender;cpu")
+    if(TARGET lusdcat)
+      # Deeply nested scenes (prim/variant nesting, ~1000-level composed
+      # namespace) must fail cleanly or load, not overflow the stack.
+      add_test(NAME tool-lusdrender-stack-depth
+               COMMAND ${LUSDR_PYTHON}
+                       ${CMAKE_CURRENT_SOURCE_DIR}/check_stack_depth.py
+                       "$<TARGET_FILE:lusdcat>" "$<TARGET_FILE:lusdrender>"
+                       ${CMAKE_BINARY_DIR}/tools/lusdrender)
+      set_tests_properties(tool-lusdrender-stack-depth PROPERTIES
+                           TIMEOUT 600 LABELS "lusdrender;cpu")
+    endif()
     if(WIN32 AND LUSDRENDER_WITH_D3D11 AND LUSDRENDER_WITH_D3D12 AND
        LUSDRENDER_WITH_VULKAN)
       add_test(NAME tool-lusdrender-d3d-parity

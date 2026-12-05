@@ -45,7 +45,11 @@ bool InitJSEngine(JSEngineState &engine, std::string &err) {
     return false;
   }
   JS_SetMemoryLimit(rt, 256 * 1024 * 1024);
-  JS_SetMaxStackSize(rt, 64 * 1024 * 1024);
+  // The limit must be below the real thread stack, or deep JS recursion
+  // overflows it (a crash) before QuickJS raises a RangeError. Scripts run on
+  // the main or a server thread: 1 MB on Windows, 512 KB on macOS secondary
+  // threads. RunJSScript re-anchors the stack top on the calling thread.
+  JS_SetMaxStackSize(rt, 384 * 1024);
   JSContext *ctx = JS_NewContext(rt);
   if (!ctx) {
     err = "Failed to create JavaScript context";
@@ -82,6 +86,7 @@ bool RunJSScript(JSEngineState &engine, const std::string &code,
     return false;
   }
   JSContext *ctx = engine.context;
+  JS_UpdateStackTop(JS_GetRuntime(ctx));  // this thread's stack, not init's
   JSValue result = JS_Eval(ctx, code.c_str(), code.length(), "<eval>",
                            JS_EVAL_TYPE_GLOBAL);
   if (JS_IsException(result)) {

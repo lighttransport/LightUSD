@@ -356,10 +356,11 @@ class StreamRenderServer {
     std::filesystem::path out = dir / SafeBasename(nameBuf);
     std::ofstream ofs(out, std::ios::binary | std::ios::trunc);
     if (!ofs) return reply(false, "cannot write temp file");
-    char buf[65536];
+    std::vector<char> upload_buf(65536);  // heap: server threads' stacks are small
+    char *buf = upload_buf.data();
     int rd;
     long long total = 0;
-    while ((rd = mg_read(conn, buf, sizeof(buf))) > 0) {
+    while ((rd = mg_read(conn, buf, upload_buf.size())) > 0) {
       ofs.write(buf, rd);
       total += rd;
     }
