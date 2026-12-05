@@ -210,5 +210,8 @@ int mtlx_eval_volume(ShadeContext *ctx, int volume_node,
 
 /* Evaluate any node by id (resets the per-shade memo first). For tests. */
 MtlxValue mtlx_eval_node_test(ShadeContext *ctx, int node_id);
+/* Times a graph chain was cut at the evaluator's depth limit on this thread
+ * (its far end evaluated as zero); for diagnostics. */
+int mtlx_eval_depth_limit_hits(void);
 
 #endif /* MTLXRENDER_MTLX_EVAL_H_ */

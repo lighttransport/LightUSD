@@ -1065,8 +1065,38 @@ static MtlxValue eval_artistic_ior(ShadeContext *ctx,const MtlxNode *n,
     return out;
 }
 
+/* Graph evaluation recurses once per upstream node, and an eval_node frame
+ * is ~4 KB (one wide switch), on render worker threads already deep in
+ * shading. A chain longer than MTLX_EVAL_MAX_DEPTH evaluates its far end as
+ * zero instead of overflowing the stack. Per-thread so ShadeContext keeps
+ * its layout (callers build it without an initializer). */
+#define MTLX_EVAL_MAX_DEPTH 128
+#if defined(_MSC_VER)
+static __declspec(thread) int mtlx_eval_depth;
+static __declspec(thread) int mtlx_eval_depth_hits;
+#else
+static _Thread_local int mtlx_eval_depth;
+static _Thread_local int mtlx_eval_depth_hits;
+#endif
+
+int mtlx_eval_depth_limit_hits(void) { return mtlx_eval_depth_hits; }
+
+static MtlxValue eval_node_body(ShadeContext *ctx, int node_id);
+
 static MtlxValue eval_node(ShadeContext *ctx, int node_id) {
     if (node_id < 0 || node_id >= ctx->doc->nnode) return mv_zero(MV_NONE);
+    if (ctx->memo_done[node_id]) return ctx->memo[node_id];
+    if (mtlx_eval_depth >= MTLX_EVAL_MAX_DEPTH) {
+        mtlx_eval_depth_hits++;
+        return mv_zero(ctx->doc->nodes[node_id].type);
+    }
+    mtlx_eval_depth++;
+    MtlxValue r = eval_node_body(ctx, node_id);
+    mtlx_eval_depth--;
+    return r;
+}
+
+static MtlxValue eval_node_body(ShadeContext *ctx, int node_id) {
     if (ctx->memo_done[node_id]) return ctx->memo[node_id];
     ctx->memo_done[node_id] = 1;
     ctx->memo[node_id] = mv_zero(MV_NONE); /* cycle sentinel */

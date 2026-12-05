@@ -4,7 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct { const char *s; const char *end; } Cur;
+/* Deepest element nesting accepted; deeper documents fail to parse. */
+#define XML_MAX_DEPTH 256
+
+typedef struct { const char *s; const char *end; int depth; int too_deep; } Cur;
 
 static void skip_ws(Cur *c) {
     while (c->s < c->end && (*c->s == ' ' || *c->s == '\t' || *c->s == '\n' || *c->s == '\r'))
@@ -136,7 +139,18 @@ static XmlNode *parse_element(Cur *c) {
     }
     c->s++; /* consume '>' */
 
-    if (!parse_children(c, n)) { /* fills until closing tag */
+    /* Element nesting is unbounded in the file; parse_element/parse_children
+     * and every tree walk (free, document load) recurse per level. */
+    if (c->depth >= XML_MAX_DEPTH) {
+        c->too_deep = 1;
+        c->s = c->end;  /* stop: the whole document is rejected below */
+        xml_free(n);
+        return NULL;
+    }
+    c->depth++;
+    const int children_ok = parse_children(c, n);
+    c->depth--;
+    if (!children_ok) { /* fills until closing tag */
         /* tolerate EOF; return what we have */
         return n;
     }
@@ -150,7 +164,7 @@ static XmlNode *parse_element(Cur *c) {
 }
 
 XmlNode *xml_parse_memory(const char *data, size_t len) {
-    Cur c = {data, data + len};
+    Cur c = {data, data + len, 0, 0};
     XmlNode *root = node_new(dup_range("#root", 5));
     for (;;) {
         while (c.s < c.end && *c.s != '<') c.s++;
@@ -159,6 +173,11 @@ XmlNode *xml_parse_memory(const char *data, size_t len) {
         XmlNode *el = parse_element(&c);
         if (!el) break;
         node_add_child(root, el);
+    }
+    if (c.too_deep) {
+        fprintf(stderr, "xml: element nesting deeper than %d\n", XML_MAX_DEPTH);
+        xml_free(root);
+        return NULL;
     }
     return root;
 }
