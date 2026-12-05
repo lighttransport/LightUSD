@@ -309,11 +309,18 @@ endif()
 if(LIGHTUSD_BUILD_TESTS AND TARGET lusdrender AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
+    # lusdrender only gains --vk-raster when lusdview's Vulkan preview is built.
+    set(furnace_backend_args)
+    if(NOT TARGET lightusd_vulkan_preview)
+      set(furnace_backend_args --lightusd-backends cpu)
+    endif()
     add_test(NAME tool-render-compare-openpbr-furnace
       COMMAND ${LIGHTUSD_BASH_CMD}
               ${PROJECT_SOURCE_DIR}/tests/feat/openpbr-furnace/run-batch.sh
               --lusdrender $<TARGET_FILE:lusdrender>
-              --suite core --ctest --openusd-profiles dev)
+              --suite core --ctest --openusd-profiles dev
+              --artifacts ${CMAKE_BINARY_DIR}/render-compare-openpbr-furnace
+              ${furnace_backend_args})
     set_tests_properties(tool-render-compare-openpbr-furnace PROPERTIES
       SKIP_RETURN_CODE 77
       TIMEOUT 3600

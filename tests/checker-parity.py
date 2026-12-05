@@ -68,7 +68,10 @@ def main():
     manifest = json.loads((ROOT/'tools/lusdchecker/reference-errors.json').read_text())
     mapping = manifest['errors']
     reference, inventory_text = run([a.usdchecker, '--dumpRules'], a.timeout)
-    if reference.returncode: raise RuntimeError('reference rule inventory failed: ' + inventory_text)
+    if reference.returncode:
+        if not a.require_reference and re.search(r"No module named '?pxr", inventory_text):
+            print('SKIP: reference usdchecker cannot import pxr'); return 0
+        raise RuntimeError('reference rule inventory failed: ' + inventory_text)
     inventory = set(re.findall(r'^\[([^\]]+)\]:', inventory_text, re.M))
     mapped_validators = {key.rsplit('.', 1)[0] for key in mapping}
     unknown = inventory - mapped_validators
@@ -103,7 +106,7 @@ def main():
                         failures.append([str(fixture), 'reference parse failure was not rejected', out.returncode])
                     checked += 1; continue
                 raise RuntimeError('reference failed without recognizable diagnostics: ' + text[-1000:])
-            if not findings and 'Success!' not in text:
+            if not findings and 'Success!' not in text and 'Success with warnings' not in text:
                 raise RuntimeError('reference produced no validation result: ' + text[-1000:])
             if out.returncode == 2:
                 failures.append([str(fixture), 'checker could not validate reference-readable input', report.get('issues')])
