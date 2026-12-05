@@ -127,7 +127,7 @@ static void TestSH() {
     for (int i = 0; i < 16; ++i)
       for (int j = 0; j < 16; ++j) G[i][j] += b[i] * b[j];
   }
-  const double w = 4 * M_PI / N;
+  const double w = 4 * 3.14159265358979323846 / N;
   double err = 0;
   for (int i = 0; i < 16; ++i)
     for (int j = 0; j < 16; ++j)
