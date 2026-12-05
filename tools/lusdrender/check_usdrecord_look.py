@@ -12,6 +12,8 @@ default constant term.
 - A normals primvar whose element count does not match its interpolation is ignored (as Hydra).
 - -usdrecordLook is -usdrecordSidedness -usdrecordNormals -displayTransform srgb
   -transparentBackground -msaa 4.
+- Coincident surfaces under -usdrecordSidedness: a front face beats a single-sided back face at
+  the same depth, whatever the scene order (no round-off speckles).
 - GPU backends reject the CPU-only options.
 """
 import subprocess
@@ -88,6 +90,19 @@ def main():
     _, _, b = render(exe, tri, out / "flags.png", ["-usdrecordSidedness", "-usdrecordNormals",
                                                    "-transparentBackground", "-msaa", "4"])
     check("-usdrecordLook equals its flags", a == b, "byte compare")
+
+    # Coincident triangles, one facing the camera and one facing away (single-sided): the front
+    # face must win on every pixel in either scene order, as Storm shows it.
+    front = mesh("Front", "[0, 1, 2]", "(0, 0, 1)")
+    back = mesh("Back", "[0, 2, 1]", "(0, 0, -1)")
+    scene(out / "front.usda", [front])
+    scene(out / "back-first.usda", [back, front])
+    scene(out / "front-first.usda", [front, back])
+    _, _, ref = render(exe, out / "front.usda", out / "front.png", ["-usdrecordLook"])
+    for name in ("back-first", "front-first"):
+        _, _, px = render(exe, out / f"{name}.usda", out / f"{name}.png", ["-usdrecordLook"])
+        bad = sum(1 for i in range(w * h) if px[i * 4:i * 4 + 4] != ref[i * 4:i * 4 + 4])
+        check(f"coincident front face wins ({name})", bad == 0, f"{bad} pixels differ")
 
     for flag in (["-transparentBackground"], ["-msaa", "4"], ["-usdrecordNormals"]):
         r = subprocess.run([exe, str(tri), str(out / "gpu.png"), "-vk"] + flag,

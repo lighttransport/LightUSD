@@ -53,6 +53,26 @@ void SetCullSingleSidedBackFaces(bool cull) {
   g_cull_single_sided_back_faces.store(cull, std::memory_order_relaxed);
 }
 
+namespace {
+// Relative depth window for coincident surfaces (usdrecord sidedness mode).
+// Hits within it count as the same depth and are chosen deterministically: a
+// front face (or double-sided surface) beats a single-sided back face, then the
+// lower triangle index (scene order, like Storm's draw order with a LESS depth
+// test) wins. Without this, coincident layers (layered clothing) resolve by
+// round-off: the hit flips from pixel to pixel and between two near-identical
+// scenes, giving dark speckles and fake changes.
+constexpr float kFrontFacePreferRelEps = 1.0e-4f;
+
+bool SingleSidedBackFace(const FlatTri &ft, const float dir[3]) {
+  if (ft.double_sided) return false;
+  return ft.n.x * dir[0] + ft.n.y * dir[1] + ft.n.z * dir[2] > 0.0f;
+}
+
+float FrontFaceWindow(float t) {
+  return std::max(std::fabs(t) * kFrontFacePreferRelEps, 1.0e-6f);
+}
+}  // namespace
+
 bool IntersectVisibleTriangles(lrt_tri_scene *scene,
                                const std::vector<FlatTri> &tris,
                                const lrt_ray &ray, uint32_t purpose_mask,
@@ -87,6 +107,23 @@ bool IntersectVisibleTriangles(lrt_tri_scene *scene,
         if (d > 0.0f) continue;
       }
       *hit = hits[i];
+      if (!cull_back_faces) {
+        // Coincident hits (sorted by t): front face first, then lower index.
+        bool best_back = SingleSidedBackFace(ft, query.dir);
+        const float limit = hits[i].t + FrontFaceWindow(hits[i].t);
+        for (size_t j = i + 1; j < n && hits[j].t <= limit; ++j) {
+          const uint32_t other = hits[j].prim_id;
+          if (other == LRT_TRI_NO_HIT || size_t(other) >= tri_count) continue;
+          const FlatTri &oft = tris[tri_first + size_t(other)];
+          if (!PurposeVisible(oft.purpose_bit, purpose_mask)) continue;
+          const bool back = SingleSidedBackFace(oft, query.dir);
+          if ((back ? 1 : 0) < (best_back ? 1 : 0) ||
+              (back == best_back && other < hit->prim_id)) {
+            *hit = hits[j];
+            best_back = back;
+          }
+        }
+      }
       return true;
     }
     query.tmin = std::nextafter(hits[n - 1].t, query.tmax);
@@ -101,20 +138,37 @@ bool IntersectVisibleTriangleChunks(
     uint32_t purpose_mask, lrt_hit *hit) {
   if (!hit) return false;
   bool found = false;
+  bool best_back = false;
   float best_t = ray.tmax;
+  const bool prefer_front =
+      !g_cull_single_sided_back_faces.load(std::memory_order_relaxed);
   for (const TriangleSceneChunk &chunk : chunks) {
     if (!chunk.scene || chunk.first >= tris.size() || chunk.count == 0) continue;
     lrt_ray query = ray;
-    query.tmax = best_t;
+    // A front face just behind the best back face may still win.
+    query.tmax = found && prefer_front
+                     ? std::min(ray.tmax, best_t + FrontFaceWindow(best_t))
+                     : best_t;
     lrt_hit local;
     if (!IntersectVisibleTriangles(chunk.scene.get(), tris, query,
                                     purpose_mask, &local, chunk.first,
                                     chunk.count))
       continue;
-    if (!found || local.t < best_t) {
+    const uint32_t global = static_cast<uint32_t>(chunk.first + local.prim_id);
+    const bool local_back = prefer_front && SingleSidedBackFace(tris[global], ray.dir);
+    bool take = !found || local.t < best_t;
+    if (found && prefer_front) {
+      const float near_t = std::min(local.t, best_t);
+      if (std::fabs(local.t - best_t) <= FrontFaceWindow(near_t)) {
+        // Coincident: front face first, then the lower global index.
+        take = local_back != best_back ? !local_back : global < hit->prim_id;
+      }
+    }
+    if (take) {
       best_t = local.t;
+      best_back = local_back;
       *hit = local;
-      hit->prim_id = static_cast<uint32_t>(chunk.first + local.prim_id);
+      hit->prim_id = global;
       found = true;
     }
   }
