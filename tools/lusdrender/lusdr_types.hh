@@ -1006,6 +1006,7 @@ struct DirectHit {
   Vec3 emission{0.0f, 0.0f, 0.0f};
   bool hit{false};
   bool unlit{false};  // emission only (Cycles Gaussian splats)
+  uint32_t capture_prim_id{0};
 };
 
 struct TetPrim {
@@ -1059,6 +1060,11 @@ struct DirectScene {
                                                                        lrt_tri_scene_free};
   std::unique_ptr<lrt_tri_scene, void (*)(lrt_tri_scene *)> points{nullptr,
                                                                    lrt_tri_scene_free};
+  // Points drawn as ray-facing discs (Storm's refined point sprites,
+  // -usdrecordLook) rather than spheres; their normal faces the viewer.
+  bool points_as_discs{false};
+  // Curves shaded as camera-facing ribbons (Storm, -usdrecordLook).
+  bool curves_face_viewer{false};
   // Native covariance-ellipse scene for Gaussian splats.  This is kept
   // separate from Points because its intersection kernel is planar and
   // anisotropic rather than spherical.

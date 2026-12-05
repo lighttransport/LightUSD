@@ -450,13 +450,17 @@ space, wrap, scale/bias, roughness/metallic, normal and emissive maps), opacity
 and cutout, primvar interpolations, implicit prims, subdivision, transform
 hierarchies, native and point instancing, GeomSubset materials, sidedness,
 orthographic and lens-shifted cameras, and sphere/rect/distant/dome lights.
-Per-scene tolerances and known differences are in `limits.json` under
-`"scenes"`.
+It also covers time samples (transforms, points, displayColor, visibility),
+UsdSkel skinning, MaterialX standard_surface (constant and textured), linear
+and cubic BasisCurves, and Points. A scene picks its render time with layer
+`customLayerData` `usdrecordParityFrame` and a usdrecord `--complexity` with
+`usdrecordParityComplexity` (curves and points need refined drawing). Per-scene
+tolerances and known differences are in `limits.json` under `"scenes"`.
 
 It writes `results.json` and an `index.html` grid. The ctest
 `tool-lusdrender-usdrecord-parity` runs it when `LIGHTUSD_USDRECORD_AOV_ROOT`
-points at such an install and skips otherwise. On the 36 scenes every
-one is within 2.6 sRGB levels of colour MAE, alpha IoU >= 0.99, window depth
+points at such an install and skips otherwise. On the 45 scenes every
+one is within 5 sRGB levels of colour MAE (25 for curves and points), alpha IoU >= 0.99, window depth
 within 2e-4 and primId agreement 1.0, apart from one known difference: Storm
 alpha-blends the data AOVs of translucent fallback-material prims
 (`displayOpacity`).
@@ -465,6 +469,17 @@ Data AOVs follow Storm under `-usdrecordLook`: cut-out holes and translucent
 UsdPreviewSurface prims write no depth, Neye or primId; Neye is the normal
 before normal mapping, flipped toward the viewer on doubleSided back faces.
 Cut-out holes are not coverage in the colour alpha either.
+
+Under `-usdrecordLook`, also as Storm: subdivisionScheme "none" meshes without
+normals shade flat, surfaces do not reflect each other, Points are ray-facing
+discs and curves are shaded facing the viewer, and the free camera frames
+points and curves by their widths (curves: control points padded by the
+largest half-width). In every mode, Points render on the CPU path (spheres),
+curves take displayColor and carry primId, cubic BasisCurves (bezier,
+bspline, catmullRom) are evaluated instead of drawn as their control polygon,
+constant curve widths apply to every point, constant display primvars are read
+at the render time, and a MaterialX image without a colorspace is not
+sRGB-decoded.
 
 ### Explicit large-array load limits
 

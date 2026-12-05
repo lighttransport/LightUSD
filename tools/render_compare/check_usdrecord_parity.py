@@ -169,7 +169,22 @@ def run(cmd, env, log):
                               stdin=subprocess.DEVNULL, timeout=600).returncode
 
 
-def usdrecord(root, scene, aov, out, width, log):
+def scene_frame(text):
+    """The time to render: layer customLayerData usdrecordParityFrame, else
+    None (usdrecord's default time)."""
+    import re
+    m = re.search(r"usdrecordParityFrame\s*=\s*([-0-9.eE+]+)", text)
+    return m.group(1) if m else None
+
+
+def scene_complexity(text):
+    """Layer customLayerData usdrecordParityComplexity (low..veryhigh)."""
+    import re
+    m = re.search(r'usdrecordParityComplexity\s*=\s*"(\w+)"', text)
+    return m.group(1) if m else None
+
+
+def usdrecord(root, scene, aov, out, width, log, frame=None):
     env = environment({}, root)
     # Dependency libraries (tbb, OpenSubdiv, ...) may live in a sibling
     # install the reference was built against.
@@ -180,7 +195,19 @@ def usdrecord(root, scene, aov, out, width, log):
     cmd = [python, str(root / "bin/usdrecord"), "--egl", "-r", "GL", "-w", str(width)]
     if aov != "color":
         cmd += ["--captureAov", aov]
-    return run(cmd + [str(scene), str(out)], env, log)
+    complexity = scene_complexity(Path(scene).read_text())
+    if complexity:
+        cmd += ["--complexity", complexity]
+    if frame is None:
+        return run(cmd + [str(scene), str(out)], env, log)
+    # With --frames usdrecord needs a frame placeholder in the output name.
+    out = Path(out)
+    pattern = out.with_name(out.stem + ".####" + out.suffix)
+    rc = run(cmd + ["--frames", frame, str(scene), str(pattern)], env, log)
+    written = out.with_name(f"{out.stem}.{int(float(frame)):04d}{out.suffix}")
+    if rc == 0 and written.exists():
+        written.replace(out)
+    return rc
 
 
 def lusdrender(exe, scene, aov, out, width, has_camera, has_lights, log, extra=()):
@@ -188,6 +215,12 @@ def lusdrender(exe, scene, aov, out, width, has_camera, has_lights, log, extra=(
     # scene lights, default+proxy purposes, dome hidden from the camera).
     cmd = [str(exe), str(scene), str(out), "-w", str(width), "-usdrecordLook",
            "-openusdPrimitives"]
+    frame = scene_frame(Path(scene).read_text())
+    if frame is not None:
+        cmd += ["-timecode", frame]
+    complexity = scene_complexity(Path(scene).read_text())
+    if complexity:
+        cmd += ["-complexity", complexity]
     # -autoframe is usdrecord's camera resolution: main_cam, else free camera.
     cmd.append("-autoframe")
     cmd += list(extra)
@@ -356,7 +389,8 @@ def main():
         for aov in aovs:
             ext = ".png" if aov == "color" else ".pfm"
             ref, got = d / f"usdrecord.{aov}{ext}", d / f"lusdrender.{aov}{ext}"
-            rc1 = usdrecord(root, usda, aov, ref, a.width, d / f"usdrecord.{aov}.log")
+            rc1 = usdrecord(root, usda, aov, ref, a.width, d / f"usdrecord.{aov}.log",
+                            frame=scene_frame(text))
             rc2 = lusdrender(a.lusdrender, usda, aov, got, a.width, has_camera,
                              has_lights, d / f"lusdrender.{aov}.log",
                              a.lusdrender_arg)
@@ -375,6 +409,8 @@ def main():
             # "scenes": {name: {aov: {...}}} overrides; a string value marks the
             # AOV as a known, documented difference (reported, not gated).
             override = limits.get("scenes", {}).get(name, {}).get(aov)
+            if isinstance(override, dict):
+                override = {k: v for k, v in override.items() if not k.startswith("_")}
             if isinstance(override, str):
                 m["known"] = override
                 continue

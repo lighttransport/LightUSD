@@ -374,6 +374,18 @@ OpenPBRParams OpenPBRParamsForMaterial(
     // src.baseColor. The struct's own baseColor is only the constant -- using it
     // alone shaded textured surfaces flat in lightrt-bsdf mode.
     p.base_color = v3_make(tri.base_color.x, tri.base_color.y, tri.base_color.z);
+    // Diffuse lobes copied the constant base colour; a textured hit (or
+    // per-corner displayColor) must tint them too, or the texture is lost.
+    {
+      const float *c = openpbr->baseColor;
+      for (int i = 0; i < p.diffuse_lobe_count; ++i) {
+        MtlxDiffuseLobe &lobe = p.diffuse_lobes[i];
+        if (std::fabs(lobe.color.x - c[0]) < 1.0e-6f &&
+            std::fabs(lobe.color.y - c[1]) < 1.0e-6f &&
+            std::fabs(lobe.color.z - c[2]) < 1.0e-6f)
+          lobe.color = p.base_color;
+      }
+    }
     // The PreviewSurface bridge holds constants. Use the values after
     // per-hit texture sampling for its metallic and clearcoat inputs.
     // PreviewSurface roughness maps to the specular lobe.
@@ -963,7 +975,8 @@ bool IntersectDirectScene(const DirectScene *direct, const Vec3 &ray_org,
     }
   }
   auto test_scene = [&](lrt_tri_scene *scene, const std::vector<TriInfo> &info,
-                        size_t first, size_t count, bool sphere) {
+                        size_t first, size_t count, bool sphere,
+                        bool face_viewer = false) {
     if (!scene) return;
     lrt_hit h;
     if (!lrt_tri_intersect1(scene, &ray, &h) || h.prim_id == LRT_TRI_NO_HIT ||
@@ -982,25 +995,30 @@ bool IntersectDirectScene(const DirectScene *direct, const Vec3 &ray_org,
         best->n = Normalize(Sub(ray_org, p));
       }
     }
+    // Ray-facing discs and Storm's camera-facing curve ribbons.
+    if (face_viewer) best->n = Normalize(Mul(ray_dir, -1.0f));
     best->base_color = ti.base_color;
     best->emission = ti.emission;
     best->hit = true;
     best->unlit = false;
+    best->capture_prim_id = ti.capture_prim_id;
   };
   test_scene(direct->spheres.get(), direct->sphere_info, 0,
              direct->sphere_info.size(), true);
+  const bool ribbons = direct->curves_face_viewer;
   auto test_curve_chunks = [&](const std::vector<CurveSceneChunk> &chunks) {
     for (const CurveSceneChunk &chunk : chunks)
-      test_scene(chunk.scene.get(), chunk.info, 0, chunk.info.size(), false);
+      test_scene(chunk.scene.get(), chunk.info, 0, chunk.info.size(), false,
+                 ribbons);
   };
   test_scene(direct->round_curves.get(), direct->round_curve_info, 0,
-             direct->round_curve_info.size(), false);
+             direct->round_curve_info.size(), false, ribbons);
   test_curve_chunks(direct->round_curve_chunks);
   test_scene(direct->flat_curves.get(), direct->flat_curve_info, 0,
              direct->flat_curve_info.size(), false);
   test_curve_chunks(direct->flat_curve_chunks);
   test_scene(direct->points.get(), direct->point_info, 0,
-             direct->point_info.size(), true);
+             direct->point_info.size(), true, direct->points_as_discs);
   auto test_ellipses = [&](const EllipseSceneChunk &chunk) {
     lrt_tri_scene *scene = chunk.scene.get();
     if (!scene) return;
@@ -2080,6 +2098,7 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
     hit_geometric_normal = hit_shading_normal = direct_hit.n;
     tri.base_color = direct_hit.base_color;
     tri.emission = direct_hit.emission;
+    tri.capture_prim_id = direct_hit.capture_prim_id;
   } else {
     tri = hit_tri;
     tri_openpbr = hit_openpbr;
@@ -2743,7 +2762,8 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
   auto sample_bsdf_bounce = [&]() -> Vec3 {
     const unsigned max_depth =
         std::max(1u, std::min(opt.path_trace_max_depth, 64u));
-    if (!bsdf_mode || reference_preview ||
+    // Storm (-usdrecordLook) rasterizes: no surface sees another surface.
+    if (!bsdf_mode || reference_preview || opt.usdrecord_look ||
         depth >= 2 || static_cast<unsigned>(depth + 1) >= max_depth ||
         tri.opacity < 0.999f) {
       return Vec3{0.0f, 0.0f, 0.0f};

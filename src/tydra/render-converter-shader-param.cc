@@ -506,6 +506,18 @@ bool RenderSceneConverter::Impl::ExtractShaderParam(const Stage& stage,
               texture_prim, &tex_data.source_color_space);
         }
       }
+      // A MaterialX image without a colorspace is in the document's working
+      // space (MaterialX: no transform), not "auto"; OpenUSD/Storm leave it
+      // undecoded.
+      {
+        std::string texture_id;
+        (void)GetToken(texture_prim, "info:id", &texture_id);
+        if ((texture_id.rfind("ND_image_", 0) == 0 ||
+             texture_id.rfind("ND_tiledimage_", 0) == 0) &&
+            (tex_data.source_color_space.empty() ||
+             tex_data.source_color_space == "auto"))
+          tex_data.source_color_space = "raw";
+      }
       // "auto" resolves to sRGB only for 8-bit images; floating-point formats
       // (.hdr/.exr/.pfm) hold scene-linear data and must not be decoded again.
       if (tex_data.source_color_space.empty() ||

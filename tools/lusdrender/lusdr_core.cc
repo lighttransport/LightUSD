@@ -59,7 +59,14 @@ namespace lusdr {
 namespace {
 // -usdrecordNormals: polygonal meshes without (valid) authored normals get
 // smooth normals, as Storm generates them, instead of flat ones.
+// Storm shades subdivisionScheme = "none" meshes without normals flat, and
+// smooths the cage of subdivided ones.
 std::atomic<bool> g_smooth_fallback_normals{false};
+bool MeshSchemeIsNone(const lightusd::UsdPrim &prim) {
+  const lightusd::Value *v = prim.GetPropertyValue("subdivisionScheme");
+  const auto token = v ? v->as_token() : nullptr;
+  return token && *token == "none";
+}
 }  // namespace
 
 void SetSmoothFallbackNormals(bool smooth) {
@@ -1385,7 +1392,8 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
   }
   if (want_normals && shade_smooth && !do_displace && !have_normal_attribute &&
       (lightusd::tydra::MeshUsesGeneratedSmoothNormals(prim) ||
-       g_smooth_fallback_normals.load(std::memory_order_relaxed))) {
+       (g_smooth_fallback_normals.load(std::memory_order_relaxed) &&
+        !MeshSchemeIsNone(prim)))) {
     const auto* orientation = prim.GetPropertyValue("orientation");
     const bool left_handed = orientation && orientation->as_token() &&
                              *orientation->as_token() == "leftHanded";
@@ -2254,6 +2262,11 @@ UvXform ResolveUvXform(const lightusd::Stage& stage,
   return x;
 }
 
+// Time at which constant display primvars (displayColor/displayOpacity) are
+// read. Set per extracted frame; NaN (default value) until then.
+static std::atomic<double> g_display_primvar_time{
+    std::numeric_limits<double>::quiet_NaN()};
+
 void ResolveMeshMaterialCore(const lightusd::Stage &stage,
                              const lightusd::UsdPrim &mesh,
                              TextureCache &tc, Vec3 *base_color, int32_t *tex_id,
@@ -2276,7 +2289,7 @@ void ResolveMeshMaterialCore(const lightusd::Stage &stage,
   // array is per-vertex/faceVarying/uniform and sets *vertex_color so the stream
   // stores per-corner colors (see AddRTPreviewMeshCore). A bound material below
   // overrides the constant color.
-  constexpr double kDefaultTime = std::numeric_limits<double>::quiet_NaN();
+  const double kDefaultTime = g_display_primvar_time.load(std::memory_order_relaxed);
   lightusd::tydra::ValueArrayRead<float> dc;
   if (lightusd::tydra::ReadFloatArray(
           mesh, "primvars:displayColor", kDefaultTime, &dc)) {
@@ -2496,7 +2509,7 @@ void ResolveMeshMaterialCore(const lightusd::Stage &stage,
 void ApplyDisplayPrimvarsCore(const lightusd::UsdPrim &mesh,
                               MeshJobCore *job) {
   if (!job) return;
-  constexpr double kDefaultTime = std::numeric_limits<double>::quiet_NaN();
+  const double kDefaultTime = g_display_primvar_time.load(std::memory_order_relaxed);
   lightusd::tydra::ValueArrayRead<float> dc;
   if (lightusd::tydra::ReadFloatArray(
           mesh, "primvars:displayColor", kDefaultTime, &dc)) {
@@ -5083,6 +5096,71 @@ std::vector<lusdr::value::point3f> ReadCurvePointsCore(
 // legacy direct path uses. Curve hits/occlusion are then traced by RenderImage's
 // existing DirectScene path regardless of use_tlas. Returns false only on a
 // LightRT build failure.
+// Refine cubic BasisCurves (bspline / catmullRom / bezier, nonperiodic) into
+// polylines with 8 samples per span. Widths follow the control points (vertex)
+// or the span ends (varying). Returns false for linear or unsupported curves.
+static bool RefineCubicCurvesCore(const lightusd::UsdPrim &prim, const float *pts,
+                                  size_t npts, const std::vector<int> &counts,
+                                  const std::vector<float> &widths,
+                                  std::vector<float> *out_pts,
+                                  std::vector<int> *out_counts,
+                                  std::vector<float> *out_widths) {
+  if (prim.GetTypeName() != "BasisCurves") return false;
+  auto token = [&](const char *name, const char *fallback) {
+    const lightusd::Value *v = prim.GetPropertyValue(name);
+    const auto t = v ? v->as_token() : nullptr;
+    return t ? std::string(*t) : std::string(fallback);
+  };
+  if (token("type", "cubic") != "cubic") return false;
+  const std::string basis = token("basis", "bezier");
+  if (token("wrap", "nonperiodic") != "nonperiodic") return false;
+  if (basis != "bspline" && basis != "catmullRom" && basis != "bezier") return false;
+  constexpr int kSamples = 8;
+  const bool vertex_w = widths.size() == npts;
+  size_t cursor = 0;
+  size_t varying_cursor = 0;
+  for (int c : counts) {
+    const size_t n = size_t(std::max(0, c));
+    if (cursor + n > npts || n < 4) { cursor += n; continue; }
+    const size_t step = basis == "bezier" ? 3 : 1;
+    const size_t spans = basis == "bezier" ? (n - 1) / 3 : n - 3;
+    int emitted = 0;
+    for (size_t s = 0; s < spans; ++s) {
+      const size_t b = cursor + s * step;
+      for (int k = (s == 0 ? 0 : 1); k <= kSamples; ++k) {
+        const float t = float(k) / kSamples, t2 = t * t, t3 = t2 * t, it = 1 - t;
+        float w[4];
+        if (basis == "bspline") {
+          w[0] = it * it * it / 6; w[1] = (3 * t3 - 6 * t2 + 4) / 6;
+          w[2] = (-3 * t3 + 3 * t2 + 3 * t + 1) / 6; w[3] = t3 / 6;
+        } else if (basis == "catmullRom") {
+          w[0] = 0.5f * (-t3 + 2 * t2 - t); w[1] = 0.5f * (3 * t3 - 5 * t2 + 2);
+          w[2] = 0.5f * (-3 * t3 + 4 * t2 + t); w[3] = 0.5f * (t3 - t2);
+        } else {
+          w[0] = it * it * it; w[1] = 3 * it * it * t; w[2] = 3 * it * t2; w[3] = t3;
+        }
+        float p[3] = {0, 0, 0}, wd = 0;
+        for (int j = 0; j < 4; ++j)
+          for (int a = 0; a < 3; ++a) p[a] += w[j] * pts[(b + size_t(j)) * 3 + size_t(a)];
+        if (vertex_w) {
+          for (int j = 0; j < 4; ++j) wd += w[j] * widths[b + size_t(j)];
+        } else if (widths.size() > varying_cursor + s + 1) {
+          wd = widths[varying_cursor + s] * it + widths[varying_cursor + s + 1] * t;
+        } else {
+          wd = widths.empty() ? 0.02f : widths[0];
+        }
+        out_pts->insert(out_pts->end(), {p[0], p[1], p[2]});
+        out_widths->push_back(wd);
+        ++emitted;
+      }
+    }
+    out_counts->push_back(emitted);
+    cursor += n;
+    varying_cursor += spans + 1;
+  }
+  return !out_counts->empty();
+}
+
 bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
                      double time, bool include_flat) {
   if (jobs.empty()) return true;
@@ -5181,7 +5259,48 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
   // splitting them, which defeated the chunk limit for scenes with many large
   // curve prims. Each local carrier is released after its LightRT chunks are
   // built, so peak memory is bounded by one source prim plus one chunk.
+  // Points prims: one LightRT point cloud (spheres; ray-facing discs under
+  // -usdrecordLook, as Storm's refined sprites).
+  std::vector<float> point_centers, point_radii;
+  std::vector<TriInfo> point_info;
+  auto display_colors = [&](const lightusd::UsdPrim &prim) {
+    return ReadFloatArrayLazy(prim, "primvars:displayColor", time);
+  };
   for (const CurveJobCore &job : jobs) {
+    if (job.prim.GetTypeName() == "Points") {
+      lightusd::tydra::ValueArrayRead<float> pts;
+      if (!ReadFloatArrayViewLazy(job.prim, "points", time, &pts) ||
+          pts.size() < 3)
+        continue;
+      const size_t n = pts.size() / 3;
+      const std::vector<float> widths = ReadFloatArrayLazy(job.prim, "widths", time);
+      const std::vector<float> colors = display_colors(job.prim);
+      const float scale = ApproxScale(job.world);
+      const uint32_t id = CapturePrimId(job.prim.GetPath().str());
+      for (size_t i = 0; i < n; ++i) {
+        const Vec3 p = TransformPoint(
+            job.world, Vec3{pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2]});
+        const float w = widths.size() >= n ? widths[i]
+                        : !widths.empty()  ? widths[0] : 1.0f;
+        point_centers.insert(point_centers.end(), {p.x, p.y, p.z});
+        point_radii.push_back(std::max(1.0e-5f, 0.5f * w * scale));
+        TriInfo ti;
+        ti.p0 = p;
+        ti.base_color = kCurveColor;
+        const size_t ci = colors.size() >= n * 3 ? i : 0;
+        if (colors.size() >= ci * 3 + 3)
+          ti.base_color = Vec3{colors[ci * 3], colors[ci * 3 + 1], colors[ci * 3 + 2]};
+        else
+          ti.base_color = Vec3{0.5f, 0.5f, 0.5f};
+        ti.capture_prim_id = id;
+        point_info.push_back(ti);
+        // Storm/UsdGeomPoints extent includes the widths.
+        const float r = point_radii.back();
+        Expand(&ctx.bounds, Sub(p, Vec3{r, r, r}));
+        Expand(&ctx.bounds, Add(p, Vec3{r, r, r}));
+      }
+      continue;
+    }
     CurvePointViewCore point_source;
     if (!ReadCurvePointViewCore(job.prim, time, ctx.clip_stage_loader,
                                 &point_source)) {
@@ -5234,15 +5353,66 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
       if (hermite && have_tangents && !tangents.empty())
         std::cerr << "WARN: HermiteCurves '" << job.prim.GetPath().str()
                   << "' tangents do not match points; using control polygon.\n";
-      AppendLinearCurveStrands(point_source.view.begin(),
-                               point_source.view.size() / 3, counts, widths,
+      // Cubic BasisCurves are refined to polylines (8 samples per span);
+      // constant widths are expanded per point.
+      const float *src = point_source.view.begin();
+      size_t src_n = point_source.view.size() / 3;
+      std::vector<float> refined_points;
+      std::vector<int> refined_counts;
+      std::vector<float> refined_widths;
+      if (widths.size() == 1) widths.assign(src_n, widths[0]);
+      if (RefineCubicCurvesCore(job.prim, src, src_n, counts, widths,
+                                &refined_points, &refined_counts,
+                                &refined_widths)) {
+        src = refined_points.data();
+        src_n = refined_points.size() / 3;
+        counts = refined_counts;
+        widths = refined_widths;
+      }
+      AppendLinearCurveStrands(src, src_n, counts, widths,
                                job.world, &curve_points, &curve_radii,
                                &curve_first, &curve_count, &curve_info,
                                &ctx.bounds);
     }
+    {
+      // primvars:displayColor (constant / uniform per curve / first vertex)
+      // and the primId of every segment.
+      const std::vector<float> colors = display_colors(job.prim);
+      const uint32_t id = CapturePrimId(job.prim.GetPath().str());
+      size_t seg = 0, vtx = 0;
+      for (size_t k = 0; k < counts.size(); ++k) {
+        const size_t c = size_t(std::max(0, counts[k]));
+        size_t ci = 0;
+        if (colors.size() == counts.size() * 3) ci = k;
+        else if (colors.size() == total_points * 3) ci = std::min(vtx, total_points - 1);
+        Vec3 col{0.5f, 0.5f, 0.5f};
+        if (colors.size() >= ci * 3 + 3)
+          col = Vec3{colors[ci * 3], colors[ci * 3 + 1], colors[ci * 3 + 2]};
+        for (size_t i = 0; i + 1 < c && seg < curve_info.size(); ++i, ++seg) {
+          if (!colors.empty()) curve_info[seg].base_color = col;
+          curve_info[seg].capture_prim_id = id;
+        }
+        vtx += k < counts32.size() ? size_t(std::max(0, counts32[k])) : c;
+      }
+      // uniform colours index authored curves; refined counts keep one entry
+      // per authored curve, vertex colours use the authored first vertex.
+    }
     if (curve_first.empty()) {
       ++ctx.stats.skipped_curves;
       continue;
+    }
+    // UsdGeomCurves::ComputeExtent: the authored control points padded by
+    // the largest half-width (cubic curves stay inside their hull).
+    {
+      float max_r = 0.0f;
+      for (float r : curve_radii) max_r = std::max(max_r, r);
+      const float *cp = point_source.view.begin();
+      for (size_t i = 0; i < total_points; ++i) {
+        const Vec3 p = TransformPoint(job.world,
+                                      Vec3{cp[i * 3], cp[i * 3 + 1], cp[i * 3 + 2]});
+        Expand(&ctx.bounds, Sub(p, Vec3{max_r, max_r, max_r}));
+        Expand(&ctx.bounds, Add(p, Vec3{max_r, max_r, max_r}));
+      }
     }
     if (!build_curve_chunks(
             curve_points, curve_radii, curve_first, curve_count,
@@ -5251,6 +5421,19 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
                  : &ctx.direct.round_curve_chunks,
             flat, flat ? "flat" : "round"))
       return false;
+  }
+  ctx.direct.curves_face_viewer = ctx.opt.usdrecord_look;
+  if (!point_info.empty()) {
+    ctx.direct.points_as_discs = ctx.opt.usdrecord_look;
+    ctx.direct.points.reset(lrt_points_scene_build(
+        point_centers.data(), point_radii.data(), nullptr,
+        ctx.direct.points_as_discs ? LRT_POINT_DISC : LRT_POINT_SPHERE,
+        point_radii.size(), &build_opts, &lrt_err));
+    if (!ctx.direct.points) {
+      std::cerr << "Failed to build LightRT point scene (err=" << int(lrt_err) << ").\n";
+      return false;
+    }
+    ctx.direct.point_info = std::move(point_info);
   }
   if (ctx.opt.stats) {
     std::cerr << "native curves: round " << ctx.direct.round_curve_chunks.size()
@@ -5944,7 +6127,8 @@ void CollectSceneSplit(const lightusd::Stage &stage,
     job.world = world;
     job.purpose = purpose;
     base_jobs->push_back(std::move(job));
-  } else if (curve_jobs && IsCurvePrimCore(prim) &&
+  } else if (curve_jobs &&
+             (IsCurvePrimCore(prim) || prim.GetTypeName() == "Points") &&
              PathMatchesMask(prim.GetPath().str(), mask)) {
     CurveJobCore cj;
     cj.prim = prim;
@@ -6793,6 +6977,7 @@ static bool HasVolumePrim(const lightusd::Stage &stage) {
 bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   const Options &opt = ctx.opt;
   ctx.frame_time = time;
+  g_display_primvar_time.store(time, std::memory_order_relaxed);
   if (ctx.tlas) {
     lrt_tlas_free(ctx.tlas);
     ctx.tlas = nullptr;
@@ -6856,7 +7041,9 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   // instancers) build into ctx.direct as LightRT hair scenes; RenderImage traces
   // them via the DirectScene path in both the flat and TLAS render modes.
   if (!BuildCoreCurves(ctx, curve_jobs, time)) return false;
-  ctx.stats.curve_strands = curve_jobs.size();
+  ctx.stats.curve_strands = 0;
+  for (const CurveJobCore &cj : curve_jobs)
+    if (IsCurvePrimCore(cj.prim)) ++ctx.stats.curve_strands;
   // Curve extraction has copied the render-ready data into ctx.direct. The
   // authored prim handles/world transforms are no longer needed by this build
   // phase; releasing them before mesh material/BLAS work avoids carrying one
@@ -6951,7 +7138,7 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
     ctx.stats.build_seconds = ctx.stream_seconds;
     ctx.stats.packed_triangle_bytes =
         uint64_t(ctx.vertices.size()) * sizeof(float);
-    const bool have_curves = ctx.direct.has_round_curves() ||
+    const bool have_curves = ctx.direct.points || ctx.direct.has_round_curves() ||
                              ctx.direct.has_flat_curves() ||
                              ctx.direct.bez_curves || ctx.direct.has_ellipses();
     if (ctx.tris.empty()) {
@@ -8726,9 +8913,25 @@ static bool WriteCapturePrimMap(const RenderContext& ctx, const std::string& pat
   };
   for (const auto& mat : ctx.flat_mats) check(mat);
   for (const auto& b : ctx.blas) for (const auto& mat : b.mat_table) check(mat);
-  if (ctx.stats.curve_strands || !ctx.volumes.empty()) valid = false;
+  // Directly traced curves and points carry their prim's ID; instanced
+  // curves and volumes do not.
+  auto check_info = [&](const std::vector<TriInfo>& info) {
+    for (const TriInfo& ti : info)
+      if (!ti.capture_prim_id || !names.count(ti.capture_prim_id)) {
+        valid = false;
+        return;
+      }
+  };
+  for (const auto& chunk : ctx.direct.round_curve_chunks) check_info(chunk.info);
+  for (const auto& chunk : ctx.direct.flat_curve_chunks) check_info(chunk.info);
+  check_info(ctx.direct.round_curve_info);
+  check_info(ctx.direct.flat_curve_info);
+  check_info(ctx.direct.point_info);
+  if (ctx.direct.bez_curves || ctx.stats.curve_instances ||
+      !ctx.volumes.empty())
+    valid = false;
   if (!valid) {
-    std::cerr << "primId capture requires named source meshes without ID collisions (curves/volumes are unsupported)\n";
+    std::cerr << "primId capture requires named source meshes without ID collisions (instanced curves/volumes are unsupported)\n";
     return false;
   }
   Json entries = Json::array();

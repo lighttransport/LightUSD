@@ -18,7 +18,7 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 "$LUSDRENDER" -hermiteSegments 8 "$ASSET" "$TMP/curves-cpu.png" \
   -rtPreview -w 32 -height 32 -autoframe -stats >"$TMP/curves-cpu.log" 2>&1
-if [ "$?" -ne 0 ] || ! grep -q "rt native curve chunks: round 3 (22 segments)" \
+if [ "$?" -ne 0 ] || ! grep -q "rt native curve chunks: round 3 (27 segments)" \
     "$TMP/curves-cpu.log"; then
   cat "$TMP/curves-cpu.log"
   echo "FAIL: Hermite tangents were not tessellated in the CPU core path"
@@ -38,7 +38,7 @@ if [ "$rc" -ne 0 ]; then
   exit 1
 fi
 if ! grep -q "native curves: round 3 chunk(s)" "$TMP/curves.log" ||
-   ! grep -q "triangles: 360" "$TMP/curves.log"; then
+   ! grep -q "triangles: 420" "$TMP/curves.log"; then
   cat "$TMP/curves.log"
   echo "FAIL: HermiteCurves were not retained in the Vulkan curve path"
   exit 1
