@@ -450,6 +450,13 @@ void Cache::Impl::ArcEmit(ArcStep step) {
   tls_arc_engine->emitted->push_back(std::move(step));
 }
 
+void Cache::Impl::ArcPushFrame(ArcStep first, std::shared_ptr<void> keep) {
+  ArcEngineState &engine = *tls_arc_engine;
+  engine.frames.emplace_back();
+  engine.frames.back().steps.push_back(std::move(first));
+  engine.frames.back().keep = std::move(keep);
+}
+
 void Cache::Impl::ArcEmitExpand(Src s, const ExpansionFrame *parent,
                                 const ArcChain &chain, std::vector<Src> *out,
                                 std::vector<Src> *spec_out,
@@ -835,7 +842,19 @@ std::vector<Src> Cache::Impl::ExpandList(const std::vector<Src> &base,
     }
     std::vector<bool> consumed;
     if (has_ancestral_variants) consumed.resize(base.size(), false);
-    const auto expand_base = [&](auto&& self, size_t index) -> void {
+    // Expansion state of one base source, on the heap: with ancestral
+    // variants, a source's expansion promotes related later sources from its
+    // before_references hook, and those expand as child frames of the arc
+    // engine rather than as nested calls (the chain of promotions is as long
+    // as the base list).
+    struct BaseCall {
+      ArcChain chain;
+      std::vector<ExpansionFrame> anc_frames;
+      ExpansionFrame seed{0u, 0u, nullptr, nullptr, 0u};
+      std::function<void()> promote;
+    };
+    const auto make_base_call = [&](size_t index, std::vector<Src> **tgt_out) {
+      auto call = std::make_shared<BaseCall>();
       const Src& s = base[index];
       // Carry a base source's own arc kind so a specialize re-rooted onto a
       // child stays globally weakest.
@@ -846,7 +865,7 @@ std::vector<Src> Cache::Impl::ExpandList(const std::vector<Src> &base,
       // a class inherited by a referenced CHILD prim is still implied in the root
       // stack AND in every intermediate stack of the arc chain -- an override
       // authored on the class path at any of those levels composes.
-      ArcChain chain;
+      ArcChain &chain = call->chain;
       if (s.arc_chain()) chain = *s.arc_chain();
       if (chain.empty() || chain.front().first != 0) {
         chain.insert(chain.begin(), {0u, 0u});
@@ -862,7 +881,7 @@ std::vector<Src> Cache::Impl::ExpandList(const std::vector<Src> &base,
       // (only stack_idx + site matter to frame->Contains) lets ProcessArc drop
       // the cyclic arc — pxr's ancestral-reference-cycle behavior. The strings
       // live in s.arc_sites (held for this call), so the pointers stay valid.
-      std::vector<ExpansionFrame> anc_frames;
+      std::vector<ExpansionFrame> &anc_frames = call->anc_frames;
       const ExpansionFrame *anc = nullptr;
       if (s.arc_sites() && !s.arc_sites()->empty()) {
         anc_frames.reserve(s.arc_sites()->size());
@@ -872,29 +891,61 @@ std::vector<Src> Cache::Impl::ExpandList(const std::vector<Src> &base,
           anc = &anc_frames.back();
         }
       }
-      const ExpansionFrame seed{s.stack_idx, s.map_idx, &s.site, anc, 0};
-      auto promote_ancestral_variants = [&] {
-        for (size_t next = index + 1; next < base.size(); ++next) {
-          if (consumed[next] || !related_variant(base[next], s)) continue;
-          consumed[next] = true;
-          self(self, next);
-        }
-      };
-      if (consumed.empty()) {
-        ExpandArcs(s, &seed, tgt, &spec, &sels, chain, warn, err);
-      } else {
-        ExpandArcs(s, &seed, tgt, &spec, &sels, chain, warn, err,
-            [](void* context) {
-              (*static_cast<decltype(promote_ancestral_variants)*>(context))();
-            }, &promote_ancestral_variants);
+      call->seed = ExpansionFrame{s.stack_idx, s.map_idx, &s.site, anc, 0};
+      *tgt_out = tgt;
+      return call;
+    };
+    // Queue base[index]'s expansion as a child frame of the running engine.
+    std::function<void(size_t)> emit_base;
+    // Promote the first unconsumed base at or after `from` related to
+    // base[owner]; it expands completely (promoting its own relatives first)
+    // before the scan resumes, as the former nested calls did.
+    std::function<void(size_t, size_t)> scan_from = [&](size_t owner,
+                                                         size_t from) {
+      for (size_t next = from; next < base.size(); ++next) {
+        if (consumed[next] || !related_variant(base[next], base[owner]))
+          continue;
+        consumed[next] = true;
+        emit_base(next);
+        ArcEmit([&scan_from, owner, next] { scan_from(owner, next + 1); });
+        return;
       }
+    };
+    emit_base = [&](size_t index) {
+      std::vector<Src> *tgt = nullptr;
+      std::shared_ptr<BaseCall> call = make_base_call(index, &tgt);
+      call->promote = [&scan_from, index] { scan_from(index, index + 1); };
+      auto c = std::make_shared<ExpandCall>();
+      c->src = base[index];
+      c->frame = &call->seed;
+      c->chain = call->chain;
+      c->out = tgt;
+      c->spec_out = &spec;
+      c->sels = &sels;
+      c->warn = warn;
+      c->err = err;
+      c->before_references = [](void *context) {
+        (*static_cast<std::function<void()> *>(context))();
+      };
+      c->before_references_data = &call->promote;
+      ArcEmit([this, c, call] {
+        ArcPushFrame([this, c] { ExpandArcsStep(c); },
+                     std::make_shared<std::pair<std::shared_ptr<ExpandCall>,
+                                                std::shared_ptr<BaseCall>>>(
+                         c, call));
+      });
     };
     for (size_t index = 0; index < base.size(); ++index) {
       if (!consumed.empty()) {
         if (consumed[index]) continue;
         consumed[index] = true;
+        ArcRun([&emit_base, index] { emit_base(index); });
+        continue;
       }
-      expand_base(expand_base, index);
+      std::vector<Src> *tgt = nullptr;
+      std::shared_ptr<BaseCall> call = make_base_call(index, &tgt);
+      ExpandArcs(base[index], &call->seed, tgt, &spec, &sels, call->chain, warn,
+                 err);
     }
     // Variant sets whose selection was authored at a WEAKER site graft now,
     // at their recorded strength position (pxr resolves selections across the

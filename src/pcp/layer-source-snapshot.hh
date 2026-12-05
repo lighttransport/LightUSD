@@ -105,7 +105,9 @@ class LayerSourceSnapshot {
     size_t remaining = static_cast<size_t>(before.st_size);
     auto result = Create(remaining, directory, budget, error);
     if (!result) return {};
-    std::array<uint8_t, 64 * 1024> block;
+    // Copy buffer on the heap: layer loads run on pool threads with small
+    // default stacks (512 KB on macOS).
+    std::vector<uint8_t> block(64 * 1024);
     while (remaining) {
       const size_t count = std::min(remaining, block.size());
       const ssize_t got = ::read(input, block.data(), count);

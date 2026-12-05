@@ -197,6 +197,9 @@
   void ArcRun(ArcStep first, std::shared_ptr<void> keep = nullptr);
   // Queue `step` to run after the current step (and its earlier emissions).
   void ArcEmit(ArcStep step);
+  // From a running step: push a new frame (run before the current frame's
+  // next step) starting with `first`; `keep` lives as long as the frame.
+  void ArcPushFrame(ArcStep first, std::shared_ptr<void> keep);
   // Queue a child ExpandArcs of `s` whose frame chains to `parent`.
   void ArcEmitExpand(Src s, const ExpansionFrame *parent, const ArcChain &chain,
                      std::vector<Src> *out, std::vector<Src> *spec_out,

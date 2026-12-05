@@ -1388,66 +1388,157 @@ typedef struct {
   size_t oi, pi, ri;
 } eval_ctx;
 
-static int eval_rec(eval_ctx *st) {
-  const lu_path_expr *e = st->e;
-  if (e == NULL || st->oi >= e->nops) return 0;
-  uint8_t op = e->ops[st->oi++];
-  switch (op) {
-    case LU_PATH_EXPR_OP_PATTERN: {
-      if (st->pi >= e->npatterns) return 0;
-      const lu_pattern *pat = &e->patterns[st->pi++];
-      lu_view pv;
-      pv.data = st->path;
-      pv.len = st->path_len;
-      return match_pattern_impl(pat, pv, st->cb, st->user);
-    }
-    case LU_PATH_EXPR_OP_EXPRESSION_REF: {
-      if (st->ri >= e->nrefs) return 0;
-      const lu_ref *r = &e->refs[st->ri++];
-      if (st->cb == NULL || st->cb->resolve_ref == NULL || st->depth <= 0) {
-        return 0;
-      }
-      const int weaker =
-          (r->name_len == 1 && r->name[0] == '_' && r->path_len == 0);
-      lu_view rp, rn;
-      rp.data = r->path;
-      rp.len = r->path_len;
-      rn.data = r->name;
-      rn.len = r->name_len;
-      const lu_path_expr *sub = st->cb->resolve_ref(st->user, rp, rn, weaker);
-      if (sub == NULL) return 0;
+/* Evaluates one expression from the prefix-op stream of st->e (and, through
+ * expression references, of the expressions they resolve to). Iterative: a
+ * left-deep chain is one operator per op, and every reference level nests a
+ * further expression, so recursion depth would follow the input. Each operand
+ * is always evaluated (no short-circuit), as the pattern/ref cursors must
+ * advance past it. */
+typedef struct {
+  uint8_t op;     /* operator, or EVAL_REF_BOUNDARY */
+  uint8_t have_a; /* binary: first operand already known */
+  int a;
+} eval_pending;
 
-      eval_ctx nested;
-      memset(&nested, 0, sizeof(nested));
-      nested.e = sub;
-      nested.path = st->path;
-      nested.path_len = st->path_len;
-      nested.cb = st->cb;
-      nested.user = st->user;
-      nested.depth = st->depth - 1;
-      return eval_rec(&nested);
+#define EVAL_REF_BOUNDARY 0xffu
+
+static int eval_grow(void **buf, size_t *cap, size_t elem) {
+  size_t ncap = *cap ? *cap * 2 : 16;
+  void *n = realloc(*buf, ncap * elem);
+  if (n == NULL) return 0;
+  *buf = n;
+  *cap = ncap;
+  return 1;
+}
+
+static int eval_rec(eval_ctx *root) {
+  eval_ctx *ctx = NULL;      /* ctx[nctx-1] is the expression being read */
+  size_t nctx = 0, cap_ctx = 0;
+  eval_pending *ops = NULL;  /* operators still waiting for operands */
+  size_t nops = 0, cap_ops = 0;
+  int result = 0;
+
+  if (!eval_grow((void **)&ctx, &cap_ctx, sizeof(eval_ctx))) return 0;
+  ctx[nctx++] = *root;
+
+  for (;;) {
+    eval_ctx *st = &ctx[nctx - 1];
+    const lu_path_expr *e = st->e;
+    int have_value = 0;
+    int v = 0;
+    if (e == NULL || st->oi >= e->nops) {
+      have_value = 1; /* truncated stream: the operand is empty */
+    } else {
+      const uint8_t op = e->ops[st->oi++];
+      switch (op) {
+        case LU_PATH_EXPR_OP_PATTERN:
+          have_value = 1;
+          if (st->pi < e->npatterns) {
+            const lu_pattern *pat = &e->patterns[st->pi++];
+            lu_view pv;
+            pv.data = st->path;
+            pv.len = st->path_len;
+            v = match_pattern_impl(pat, pv, st->cb, st->user);
+          }
+          break;
+        case LU_PATH_EXPR_OP_EXPRESSION_REF: {
+          have_value = 1;
+          if (st->ri >= e->nrefs) break;
+          const lu_ref *r = &e->refs[st->ri++];
+          if (st->cb == NULL || st->cb->resolve_ref == NULL || st->depth <= 0)
+            break;
+          const int weaker =
+              (r->name_len == 1 && r->name[0] == '_' && r->path_len == 0);
+          lu_view rp, rn;
+          rp.data = r->path;
+          rp.len = r->path_len;
+          rn.data = r->name;
+          rn.len = r->name_len;
+          const lu_path_expr *sub =
+              st->cb->resolve_ref(st->user, rp, rn, weaker);
+          if (sub == NULL) break;
+          /* Evaluate one expression of `sub` in a fresh context; its value
+           * comes back through the boundary marker. */
+          if ((nctx == cap_ctx &&
+               !eval_grow((void **)&ctx, &cap_ctx, sizeof(eval_ctx))) ||
+              (nops == cap_ops &&
+               !eval_grow((void **)&ops, &cap_ops, sizeof(eval_pending)))) {
+            result = 0;
+            goto done;
+          }
+          st = &ctx[nctx - 1]; /* ctx may have moved */
+          eval_ctx nested;
+          memset(&nested, 0, sizeof(nested));
+          nested.e = sub;
+          nested.path = st->path;
+          nested.path_len = st->path_len;
+          nested.cb = st->cb;
+          nested.user = st->user;
+          nested.depth = st->depth - 1;
+          ctx[nctx++] = nested;
+          ops[nops].op = EVAL_REF_BOUNDARY;
+          ops[nops].have_a = 0;
+          ops[nops].a = 0;
+          nops++;
+          have_value = 0;
+          break;
+        }
+        case LU_PATH_EXPR_OP_COMPLEMENT:
+        case LU_PATH_EXPR_OP_UNION:
+        case LU_PATH_EXPR_OP_IMPLIED_UNION:
+        case LU_PATH_EXPR_OP_INTERSECTION:
+        case LU_PATH_EXPR_OP_DIFFERENCE:
+          if (nops == cap_ops &&
+              !eval_grow((void **)&ops, &cap_ops, sizeof(eval_pending))) {
+            result = 0;
+            goto done;
+          }
+          ops[nops].op = op;
+          ops[nops].have_a = 0;
+          ops[nops].a = 0;
+          nops++;
+          break;
+        default:
+          have_value = 1; /* unknown op: empty operand */
+          break;
+      }
     }
-    case LU_PATH_EXPR_OP_COMPLEMENT:
-      return eval_rec(st) ? 0 : 1;
-    case LU_PATH_EXPR_OP_UNION:
-    case LU_PATH_EXPR_OP_IMPLIED_UNION: {
-      int a = eval_rec(st);
-      int b = eval_rec(st);
-      return (a || b) ? 1 : 0;
+    /* Feed the operand to the waiting operators. */
+    while (have_value) {
+      if (nops == 0) {
+        result = v;
+        goto done;
+      }
+      eval_pending *top = &ops[nops - 1];
+      if (top->op == EVAL_REF_BOUNDARY) {
+        nops--;
+        nctx--; /* the referenced expression is complete */
+        continue;
+      }
+      if (top->op == LU_PATH_EXPR_OP_COMPLEMENT) {
+        v = v ? 0 : 1;
+        nops--;
+        continue;
+      }
+      if (!top->have_a) {
+        top->have_a = 1;
+        top->a = v;
+        have_value = 0; /* wait for the second operand */
+        break;
+      }
+      const int a = top->a;
+      switch (top->op) {
+        case LU_PATH_EXPR_OP_INTERSECTION: v = (a && v) ? 1 : 0; break;
+        case LU_PATH_EXPR_OP_DIFFERENCE: v = (a && !v) ? 1 : 0; break;
+        default: v = (a || v) ? 1 : 0; break; /* union / implied union */
+      }
+      nops--;
     }
-    case LU_PATH_EXPR_OP_INTERSECTION: {
-      int a = eval_rec(st);
-      int b = eval_rec(st);
-      return (a && b) ? 1 : 0;
-    }
-    case LU_PATH_EXPR_OP_DIFFERENCE: {
-      int a = eval_rec(st);
-      int b = eval_rec(st);
-      return (a && !b) ? 1 : 0;
-    }
-    default:
-      return 0;
   }
+done:
+  free(ops);
+  free(ctx);
+  return result;
 }
 
 /* ============================================================
