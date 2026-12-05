@@ -126,6 +126,12 @@
       ],
       "site": "prim"
     },
+    "usdShadeValidators:AaplConstantOcclusionValidator.AaplConstantOcclusionValue": {
+      "rules": [
+        "shade.preview.constantOcclusion"
+      ],
+      "site": "prim"
+    },
     "usdShadeValidators:EncapsulationMaterialValidator.InvalidConnectableInMaterial": {
       "rules": [
         "shade.encapsulation.imageableInMaterial",

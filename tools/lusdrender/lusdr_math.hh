@@ -251,6 +251,10 @@ struct TriInfo {
 // side table of TriMat, cutting per-triangle memory ~2× on geometry-heavy scenes.
 struct TriMat {
   uint32_t capture_prim_id{0};
+  // USD doubleSided of the mesh. Hit shading rebuilds TriInfo from this
+  // record (CombineTriMat) on every CPU path; FlatTri keeps its own copy for
+  // visibility culling. Default 1 keeps generated proxies two-sided.
+  uint8_t double_sided{1};
   Vec3 base_color{0.18f, 0.18f, 0.18f};
   Vec3 coat_color{1.0f, 1.0f, 1.0f};
   Vec3 emission{0.0f, 0.0f, 0.0f};
@@ -342,6 +346,7 @@ struct FlatTri {
 // caller from the vertex soup). Used by ResolveTLASHit for instanced mesh hits.
 inline TriInfo CombineTriMat(const TriMat &m) {
   TriInfo t;
+  t.double_sided = m.double_sided;
   t.base_color = m.base_color;
   t.coat_color = m.coat_color;
   t.emission = m.emission;

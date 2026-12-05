@@ -19,7 +19,8 @@
   // kinds render directly, nested dictionaries recurse, other kinds render
   // their type id (identity-conservative: distinct enough to split).
   static void AppendExpressionVarsFingerprint(ValueView vars,
-                                              std::string *out);
+                                              std::string *out,
+                                              int depth = 0);
 
   uint32_t InternLayerStack(
       std::shared_ptr<Layer> layer, const std::string &identifier,

@@ -32,21 +32,6 @@ double SecsSince(std::chrono::steady_clock::time_point t0) {
       .count();
 }
 
-size_t GpuTriangleCount(
-    const std::vector<RTPreviewStats::MeshGeometry> &geos) {
-  size_t n = 0;
-  for (const auto &geo : geos) n += geo.indices.size() / 3u;
-  return n;
-}
-
-bool NeedsOpacityContinuation(const Options &opt,
-                              const std::vector<ResolvedMat> &materials) {
-  if (opt.aov != CaptureAov::Color || opt.diagnostic_emission ||
-      opt.gpu_shade != Options::GpuShadeMode::Cpu) return false;
-  return std::any_of(materials.begin(), materials.end(), [](const ResolvedMat &m) {
-    return m.opacity < 1.0f || m.opacity_tex.id >= 0 || m.opacity_threshold > 0.0f;
-  });
-}
 
 bool RunMaterialXPath(lrt_vk_engine *vk, lrt_vk_rtx_scene *rtx,
                       const Options &opt, const GpuTriScene &geometry,
@@ -430,6 +415,26 @@ bool RunVulkanLightRTChunked(
   std::cerr << "Vulkan device: " << lrt_vk_engine_device_name(vk) << " ("
             << (lrt_vk_device_local_bytes(1) >> 20)
             << " MiB device-local), mesh chunks=" << chunk_limit << " tris\n";
+  if (!use_hw_rt) {
+    // Compute trace: the backend-neutral chunked runner (shared with D3D).
+    GpuComputeTracer tracer;
+    tracer.name = "Vulkan";
+    tracer.backend_label = "LightRT VK";
+    tracer.trace = [vk](const lrt_tri_scene *scene, const std::vector<lrt_ray> &rays,
+                        std::vector<lrt_hit> *hits, std::string *error) {
+      lrt_result rc = LRT_RESULT_OK;
+      if (lrt_vk_trace_scene(vk, scene, rays.data(), uint32_t(rays.size()), hits->data(),
+                             &rc) >= 0)
+        return true;
+      *error = std::string(lrt_vk_engine_last_error(vk)) + " (err=" +
+               std::to_string(int(rc)) + ")";
+      return false;
+    };
+    const bool ok = RunGpuComputeChunked(opt, base_colors, geos, materials, textures,
+                                         camera, height, chunk_limit, tracer);
+    lrt_vk_engine_destroy(vk);
+    return ok;
+  }
   const int w = opt.width > 0 ? opt.width : 960;
   const int h = height > 0 ? height : 540;
   const int spp = std::max(1, opt.samples);
@@ -465,8 +470,8 @@ bool RunVulkanLightRTChunked(
     std::unique_ptr<GpuTriScene, CpuSceneDeleter> cpu_scene;
   };
   std::vector<DiagnosticChunk> diagnostic_chunks;
-  const size_t total_triangles = GpuTriangleCount(geos);
-  const bool opacity_continuation = NeedsOpacityContinuation(opt, materials);
+  const size_t total_triangles = GpuSceneTriangleCount(geos);
+  const bool opacity_continuation = GpuNeedsOpacityContinuation(opt, materials);
   if (!ValidateGpuTriangleCount(total_triangles, "Vulkan")) {
     lrt_vk_engine_destroy(vk);
     return false;
@@ -746,8 +751,8 @@ bool RunVulkanLightRT(const Options &opt, const std::vector<Vec3> &base_colors,
                       const std::vector<Texture> &textures,
                       const LightCache &lights,
                       const CameraFrame &camera, int height, MixedGsplatFrame* splats) {
-  const size_t total_triangles = GpuTriangleCount(geos);
-  const bool opacity_continuation = NeedsOpacityContinuation(opt, materials);
+  const size_t total_triangles = GpuSceneTriangleCount(geos);
+  const bool opacity_continuation = GpuNeedsOpacityContinuation(opt, materials);
   const size_t chunk_limit = opt.gpu_triangle_chunk;
   const bool want_material_path =
       opt.aov == CaptureAov::Color && !opt.diagnostic_emission &&

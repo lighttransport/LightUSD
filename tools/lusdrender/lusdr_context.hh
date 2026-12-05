@@ -216,6 +216,18 @@ bool PurposeVisible(uint32_t purpose_bit, uint32_t purpose_mask);
 unsigned WorkerThreadCount(int requested);
 int PurposeAnyHitFilter(void *user, uint32_t prim_id, float, float, float);
 
+// Back-face culling of single-sided triangles in the CPU visibility walk
+// (default on; -usdrecordSidedness turns it off for the whole render).
+void SetCullSingleSidedBackFaces(bool cull);
+// Smooth (Storm-style) normals for polygonal meshes without valid authored
+// normals; default off (flat). -usdrecordNormals turns it on.
+void SetSmoothFallbackNormals(bool smooth);
+// -usdrecordLook Storm emulation shared by the loader: black useMetadata wrap,
+// point-light stand-ins for shaped lights.
+void SetStormLook(bool on);
+void ResetDisplayPrimvarTime();
+bool StormLookCore();
+
 bool IntersectVisibleTriangles(
     lrt_tri_scene *scene, const std::vector<FlatTri> &tris,
     const lrt_ray &ray, uint32_t purpose_mask, lrt_hit *hit,
@@ -336,11 +348,14 @@ bool RunVulkanGaussianLightRT(const Options &opt, DirectScene *direct,
                               const CameraFrame &camera, int height);
 #endif
 
-#ifdef HAVE_D3D11
-bool RunD3D11LightRT(const Options &opt,
-                      const std::vector<Vec3> &base_colors,
-                      std::vector<RTPreviewStats::MeshGeometry> &geos,
-                      const CameraFrame &camera, int height);
+#if defined(HAVE_D3D11) || defined(HAVE_D3D12)
+// -d3d (Direct3D 11) and -d3d12: GPU compute trace, host shading.
+bool RunD3DLightRT(const Options &opt,
+                   const std::vector<Vec3> &base_colors,
+                   std::vector<RTPreviewStats::MeshGeometry> &geos,
+                   const std::vector<ResolvedMat> &materials,
+                   const std::vector<Texture> &textures,
+                   const CameraFrame &camera, int height);
 #endif
 
 #ifdef HAVE_HIP
@@ -548,6 +563,9 @@ bool FindCoreCameraFrame(const lightusd::Stage &stage,
                          const std::string &query, double time,
                          CameraFrame *frame, float *aspect);
 
+Bounds ComputeUsdRecordFrameBounds(const lightusd::Stage &stage, double time,
+                                   uint32_t purpose_mask, const Bounds &geometry,
+                                   bool include_lights = false);
 CameraFrame MakeUsdRecordCamera(const Bounds &bounds, lusdr::Axis up_axis,
                                 int width, int *out_height);
 

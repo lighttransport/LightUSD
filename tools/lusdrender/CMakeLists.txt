@@ -161,13 +161,16 @@ if(NOT MSVC)
   target_link_libraries(lightrt_c PUBLIC m)
 endif()
 
-add_executable(lusdrender
+# The renderer is an OBJECT library so a host executable can link every
+# object (see lusdr_host.hh); `lusdrender` itself is a thin main().
+add_library(lusdrender_obj OBJECT
   lusdrender.cc
   lusdr_args.cc
   lusdr_lighting.cc
   lusdr_geom.cc
   lusdr_generated.cc
   lusdr_integrator.cc
+  lusdr_thread.cc
   lusdr_scripting.cc
   lusdr_stream.cc
   lusdr_core.cc
@@ -175,12 +178,19 @@ add_executable(lusdrender
   lusdr_scene.cc
   lusdr_rt_lod.cc
   lusdr_gpu_common.cc
+  lusdr_gpu_compute.cc
   lusdr_gsplat_cycles.cc
   lusdr_vulkan.cc
   lusdr_d3d.cc
   lusdr_hip.cc
   lusdr_cuda.cc
 )
+
+add_executable(lusdrender lusdrender_main.cc)
+target_link_libraries(lusdrender lusdrender_obj)
+# Host executables (lusdr_host.hh) include the host header and core headers.
+target_include_directories(lusdrender_obj INTERFACE
+  ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/src)
 
 if(LUSDRENDER_USE_FAST_LINKER AND UNIX AND NOT APPLE AND
    CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND
@@ -222,38 +232,39 @@ if(LUSDRENDER_USE_FAST_LINKER AND UNIX AND NOT APPLE AND
   unset(_lusdrender_lld_dir)
 endif()
 
-target_link_libraries(lusdrender
+target_link_libraries(lusdrender_obj
   lightusd_preview_images
   lightusd_verified_graph_math
   lightrt_c
 )
 
 if(COMMAND add_sanitizers)
+  add_sanitizers(lusdrender_obj)
   add_sanitizers(lusdrender)
 endif()
 
 # Vendored texture tools: the opt-in `-ibl envmap` DomeLight IBL backend.
 if(LIGHTUSD_WITH_TEXTOOLS)
-  target_link_libraries(lusdrender lightusd_textools)
-  target_compile_definitions(lusdrender PRIVATE LUSDR_WITH_TEXTOOLS)
+  target_link_libraries(lusdrender_obj lightusd_textools)
+  target_compile_definitions(lusdrender_obj PRIVATE LUSDR_WITH_TEXTOOLS)
 endif()
 
 # Core loader + tydra; the shared image code comes from lightusd_preview_images.
-target_link_libraries(lusdrender lightusd_core tydra)
+target_link_libraries(lusdrender_obj lightusd_core tydra)
 
 # lusdrender itself spawns std::thread workers for the mesh-stream and render
 # passes, so link the threading runtime explicitly (not just transitively via
 # lightrt_c).
 if(Threads_FOUND)
-  target_link_libraries(lusdrender Threads::Threads)
+  target_link_libraries(lusdrender_obj Threads::Threads)
 endif()
 
 # Windows: GetProcessMemoryInfo (process RSS for the memory budget) lives in psapi.
 if(WIN32)
-  target_link_libraries(lusdrender psapi)
+  target_link_libraries(lusdrender_obj psapi)
 endif()
 
-target_include_directories(lusdrender PRIVATE
+target_include_directories(lusdrender_obj PRIVATE
   ${PROJECT_SOURCE_DIR}/src
   ${PROJECT_SOURCE_DIR}
   ${PROJECT_SOURCE_DIR}/src/external/lightrt
@@ -294,6 +305,7 @@ set(LUSDRENDER_CXX_SOURCES
   lusdr_geom.cc
   lusdr_generated.cc
   lusdr_integrator.cc
+  lusdr_thread.cc
   lusdr_scripting.cc
   lusdr_stream.cc
   lusdr_core.cc
@@ -301,6 +313,7 @@ set(LUSDRENDER_CXX_SOURCES
   lusdr_scene.cc
   lusdr_rt_lod.cc
   lusdr_gpu_common.cc
+  lusdr_gpu_compute.cc
   lusdr_gsplat_cycles.cc
   lusdr_vulkan.cc
   lusdr_d3d.cc
@@ -326,8 +339,8 @@ set_source_files_properties(
 if(LIGHTUSD_WITH_QJS)
   include(${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/lightusd-quickjs.cmake)
   lightusd_add_quickjs(${CMAKE_CURRENT_SOURCE_DIR}/../../src/external/quickjs-ng)
-  target_link_libraries(lusdrender lightusd_quickjs)
-  target_compile_definitions(lusdrender PRIVATE LIGHTUSD_WITH_QJS)
+  target_link_libraries(lusdrender_obj lightusd_quickjs)
+  target_compile_definitions(lusdrender_obj PRIVATE LIGHTUSD_WITH_QJS)
 endif()
 
 # --- WebSocket browser streaming server (-streamHttp) -----------------------
@@ -335,12 +348,12 @@ endif()
 # lusdr_stream.cc. Frames are encoded via the shared image writer (JPEG/QOI/PNG).
 option(LUSDRENDER_WITH_STREAM "Build the WebSocket browser streaming server" ON)
 if(LUSDRENDER_WITH_STREAM)
-  target_sources(lusdrender PRIVATE
+  target_sources(lusdrender_obj PRIVATE
     ${PROJECT_SOURCE_DIR}/src/external/civetweb/civetweb.c)
-  target_include_directories(lusdrender PRIVATE
+  target_include_directories(lusdrender_obj PRIVATE
     ${PROJECT_SOURCE_DIR}/src/external/civetweb
     ${PROJECT_SOURCE_DIR}/src/external/jsonhpp)
-  target_compile_definitions(lusdrender PRIVATE
+  target_compile_definitions(lusdrender_obj PRIVATE
     LUSDRENDER_WITH_STREAM USE_WEBSOCKET=1 NO_SSL NO_CGI)
   # nlohmann/json (used to parse browser input) needs exceptions enabled.
   set_source_files_properties(lusdr_stream.cc PROPERTIES COMPILE_OPTIONS
@@ -350,11 +363,11 @@ if(LUSDRENDER_WITH_STREAM)
   # standard locks, not the project's annotated mutex wrapper. Disable only
   # the experimental negative-capability warning; keep other TSA diagnostics.
   if(Threads_FOUND)
-    target_link_libraries(lusdrender Threads::Threads)
+    target_link_libraries(lusdrender_obj Threads::Threads)
   endif()
-  target_link_libraries(lusdrender ${CMAKE_DL_LIBS})
+  target_link_libraries(lusdrender_obj ${CMAKE_DL_LIBS})
   if(WIN32)
-    target_link_libraries(lusdrender ws2_32)
+    target_link_libraries(lusdrender_obj ws2_32)
   endif()
 endif()
 
@@ -393,10 +406,10 @@ if(LUSDRENDER_WITH_VULKAN)
   target_link_libraries(lightrt_c_vk lightrt_c ${CMAKE_DL_LIBS})
   set_target_properties(lightrt_c_vk PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 
-  target_sources(lusdrender PRIVATE ${LIGHTRT_VK_SRC}/lightrt_c_vk.c
+  target_sources(lusdrender_obj PRIVATE ${LIGHTRT_VK_SRC}/lightrt_c_vk.c
                                     ${LIGHTRT_VK_SRC}/lightrt_vkew.c)
-  target_compile_definitions(lusdrender PRIVATE HAVE_VULKAN=1)
-  target_include_directories(lusdrender PRIVATE ${LIGHTRT_VK_SRC})
+  target_compile_definitions(lusdrender_obj PRIVATE HAVE_VULKAN=1)
+  target_include_directories(lusdrender_obj PRIVATE ${LIGHTRT_VK_SRC})
 endif()
 
 # --- LightRT HIP/ROCm backend (optional, runtime-loaded via hipew) ----------
@@ -408,11 +421,11 @@ option(LUSDRENDER_WITH_HIP "Build the HIP/ROCm GPU-interop backend" ON)
 if(LUSDRENDER_WITH_HIP AND NOT WIN32)
   set(LIGHTRT_HIP_SRC ${PROJECT_SOURCE_DIR}/src/external/lightrt)
   set(HIPEW_SRC ${PROJECT_SOURCE_DIR}/src/external/hipew)
-  target_sources(lusdrender PRIVATE ${LIGHTRT_HIP_SRC}/lightrt_c_hip.c
+  target_sources(lusdrender_obj PRIVATE ${LIGHTRT_HIP_SRC}/lightrt_c_hip.c
                                     ${HIPEW_SRC}/hipew.c)
-  target_compile_definitions(lusdrender PRIVATE HAVE_HIP=1)
-  target_include_directories(lusdrender PRIVATE ${LIGHTRT_HIP_SRC} ${HIPEW_SRC})
-  target_link_libraries(lusdrender ${CMAKE_DL_LIBS})
+  target_compile_definitions(lusdrender_obj PRIVATE HAVE_HIP=1)
+  target_include_directories(lusdrender_obj PRIVATE ${LIGHTRT_HIP_SRC} ${HIPEW_SRC})
+  target_link_libraries(lusdrender_obj ${CMAKE_DL_LIBS})
 endif()
 
 # LightRT 3D Gaussian splat primitive: CPU BVH vs brute force, chunking, and
@@ -443,18 +456,18 @@ endif()
 # The viewer defines this GUI-free target before pulling lusdrender in for its
 # CPU LightRT dependency. Reuse its CUDA/NVRTC renderer and material ABI here.
 if(TARGET lightusd_gpu_rt_common)
-  target_link_libraries(lusdrender lightusd_gpu_rt_common)
-  target_compile_definitions(lusdrender PRIVATE HAVE_CUDA_RT=1)
-  target_include_directories(lusdrender PRIVATE
+  target_link_libraries(lusdrender_obj lightusd_gpu_rt_common)
+  target_compile_definitions(lusdrender_obj PRIVATE HAVE_CUDA_RT=1)
+  target_include_directories(lusdrender_obj PRIVATE
       ${PROJECT_SOURCE_DIR}/examples/lusdview
       ${PROJECT_SOURCE_DIR}/examples/common)
 endif()
 
 include(${PROJECT_SOURCE_DIR}/examples/lusdview/metal/offscreen.cmake)
 if(TARGET lightusd_metal_preview)
-  target_sources(lusdrender PRIVATE lusdr_raster.cc)
-  target_compile_definitions(lusdrender PRIVATE HAVE_SHARED_METAL_RASTER=1)
-  target_link_libraries(lusdrender lightusd_metal_preview)
+  target_sources(lusdrender_obj PRIVATE lusdr_raster.cc)
+  target_compile_definitions(lusdrender_obj PRIVATE HAVE_SHARED_METAL_RASTER=1)
+  target_link_libraries(lusdrender_obj lightusd_metal_preview)
 endif()
 
 # --- LightRT Direct3D 11 backend (Windows only) ----------------------------
@@ -465,10 +478,22 @@ endif()
 option(LUSDRENDER_WITH_D3D11 "Build the Direct3D 11 GPU-interop backend" ON)
 if(LUSDRENDER_WITH_D3D11 AND WIN32)
   set(LIGHTRT_D3D_SRC ${PROJECT_SOURCE_DIR}/src/external/lightrt)
-  target_sources(lusdrender PRIVATE ${LIGHTRT_D3D_SRC}/lightrt_c_d3d11.cpp)
-  target_include_directories(lusdrender PRIVATE ${LIGHTRT_D3D_SRC})
-  target_compile_definitions(lusdrender PRIVATE HAVE_D3D11=1)
-  target_link_libraries(lusdrender d3d11 dxgi d3dcompiler)
+  target_sources(lusdrender_obj PRIVATE ${LIGHTRT_D3D_SRC}/lightrt_c_d3d11.cpp)
+  target_include_directories(lusdrender_obj PRIVATE ${LIGHTRT_D3D_SRC})
+  target_compile_definitions(lusdrender_obj PRIVATE HAVE_D3D11=1)
+  target_link_libraries(lusdrender_obj d3d11 dxgi d3dcompiler)
+endif()
+
+# Direct3D 12 compute trace (-d3d12): same trace shader and host shading as the
+# D3D11 and Vulkan compute paths, on a D3D12 compute queue. d3d12 ships with
+# Windows 10+; the headers and import library come with the Windows SDK.
+option(LUSDRENDER_WITH_D3D12 "Build the Direct3D 12 GPU-interop backend" ON)
+if(LUSDRENDER_WITH_D3D12 AND WIN32)
+  set(LIGHTRT_D3D_SRC ${PROJECT_SOURCE_DIR}/src/external/lightrt)
+  target_sources(lusdrender_obj PRIVATE ${LIGHTRT_D3D_SRC}/lightrt_c_d3d12.cpp)
+  target_include_directories(lusdrender_obj PRIVATE ${LIGHTRT_D3D_SRC})
+  target_compile_definitions(lusdrender_obj PRIVATE HAVE_D3D12=1)
+  target_link_libraries(lusdrender_obj d3d12 dxgi d3dcompiler)
 endif()
 
 # MinGW (e.g. llvm-mingw): statically link the C++/runtime support libs so the
@@ -488,6 +513,10 @@ endif()
 # Tests (CPU checks run headless; GPU checks skip with 77 without a device).
 # ---------------------------------------------------------------------------
 if(LIGHTUSD_BUILD_TESTS)
+  # Host API: an asset translator renders exactly like the equivalent USD.
+  add_executable(lusdrender-host-translator tests/host_translator_main.cc)
+  target_link_libraries(lusdrender-host-translator lusdrender_obj)
+
   add_executable(lusdrender-texture-addressing check_texture_addressing.cc)
   target_compile_features(lusdrender-texture-addressing PRIVATE cxx_std_17)
   target_link_libraries(lusdrender-texture-addressing PRIVATE lightusd_core)
@@ -699,6 +728,23 @@ if(LIGHTUSD_BUILD_TESTS)
   set_tests_properties(tool-lusdrender-mtlx-sheen-mixture PROPERTIES
     TIMEOUT 30 LABELS "lusdrender;cpu;material;materialx")
 
+  # Adversarially deep MaterialX graphs and XML must not overflow the stack.
+  add_executable(lusdrender-mtlx-deep-graph
+    tests/mtlx_deep_graph.c
+    tests/mtlx_texture_stub.c
+    ${LUSDR_MTLX_BSDF_DIR}/mtlx_doc.c ${LUSDR_MTLX_BSDF_DIR}/mtlx_xml.c
+    ${LUSDR_MTLX_BSDF_DIR}/mtlx_eval.c ${LUSDR_MTLX_BSDF_DIR}/color.c
+    ${LUSDR_MTLX_BSDF_DIR}/bsdf.c)
+  target_include_directories(lusdrender-mtlx-deep-graph PRIVATE ${LUSDR_MTLX_BSDF_DIR})
+  target_compile_features(lusdrender-mtlx-deep-graph PRIVATE c_std_11)
+  if(NOT WIN32)
+    target_link_libraries(lusdrender-mtlx-deep-graph PRIVATE m)
+  endif()
+  add_test(NAME tool-lusdrender-mtlx-deep-graph
+    COMMAND $<TARGET_FILE:lusdrender-mtlx-deep-graph>)
+  set_tests_properties(tool-lusdrender-mtlx-deep-graph PROPERTIES
+    TIMEOUT 60 LABELS "lusdrender;cpu;material;materialx")
+
   add_executable(lusdrender-mtlx-diffuse-mixture
     tests/mtlx_diffuse_mixture.c
     tests/mtlx_texture_stub.c
@@ -757,6 +803,58 @@ if(LIGHTUSD_BUILD_TESTS)
     set(LUSDR_PYTHON "${LIGHTUSD_PYTHON_EXECUTABLE}")
   else()
     find_program(LUSDR_PYTHON NAMES python3 python)
+  endif()
+  if(LUSDR_PYTHON)
+    add_test(NAME tool-lusdrender-host-translator
+             COMMAND ${LUSDR_PYTHON}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/check_host_translator.py
+                     "$<TARGET_FILE:lusdrender-host-translator>"
+                     "$<TARGET_FILE:lusdrender>"
+                     ${CMAKE_BINARY_DIR}/tools/lusdrender)
+    set_tests_properties(tool-lusdrender-host-translator PROPERTIES
+                         TIMEOUT 300 LABELS "lusdrender;cpu")
+    add_test(NAME tool-lusdrender-usdrecord-sidedness
+             COMMAND ${LUSDR_PYTHON}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/check_usdrecord_sidedness.py
+                     "$<TARGET_FILE:lusdrender>"
+                     ${CMAKE_BINARY_DIR}/tools/lusdrender)
+    set_tests_properties(tool-lusdrender-usdrecord-sidedness PROPERTIES
+                         TIMEOUT 300 LABELS "lusdrender;cpu")
+    add_test(NAME tool-lusdrender-usdrecord-look
+             COMMAND ${LUSDR_PYTHON}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/check_usdrecord_look.py
+                     "$<TARGET_FILE:lusdrender>"
+                     ${CMAKE_BINARY_DIR}/tools/lusdrender)
+    set_tests_properties(tool-lusdrender-usdrecord-look PROPERTIES
+                         TIMEOUT 300 LABELS "lusdrender;cpu")
+    add_test(NAME tool-lusdrender-usdrecord-aovs
+             COMMAND ${LUSDR_PYTHON}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/check_usdrecord_aovs.py
+                     "$<TARGET_FILE:lusdrender>"
+                     ${CMAKE_BINARY_DIR}/tools/lusdrender)
+    set_tests_properties(tool-lusdrender-usdrecord-aovs PROPERTIES
+                         TIMEOUT 300 LABELS "lusdrender;cpu")
+    if(TARGET lusdcat)
+      # Deeply nested scenes (prim/variant nesting, ~1000-level composed
+      # namespace) must fail cleanly or load, not overflow the stack.
+      add_test(NAME tool-lusdrender-stack-depth
+               COMMAND ${LUSDR_PYTHON}
+                       ${CMAKE_CURRENT_SOURCE_DIR}/check_stack_depth.py
+                       "$<TARGET_FILE:lusdcat>" "$<TARGET_FILE:lusdrender>"
+                       ${CMAKE_BINARY_DIR}/tools/lusdrender)
+      set_tests_properties(tool-lusdrender-stack-depth PROPERTIES
+                           TIMEOUT 600 LABELS "lusdrender;cpu")
+    endif()
+    if(WIN32 AND LUSDRENDER_WITH_D3D11 AND LUSDRENDER_WITH_D3D12 AND
+       LUSDRENDER_WITH_VULKAN)
+      add_test(NAME tool-lusdrender-d3d-parity
+               COMMAND ${LUSDR_PYTHON}
+                       ${CMAKE_CURRENT_SOURCE_DIR}/check_d3d_parity.py
+                       "$<TARGET_FILE:lusdrender>"
+                       ${CMAKE_BINARY_DIR}/tools/lusdrender)
+      set_tests_properties(tool-lusdrender-d3d-parity PROPERTIES
+                           TIMEOUT 600 SKIP_RETURN_CODE 77 LABELS "lusdrender;gpu")
+    endif()
   endif()
   if(TARGET lusdrender AND LUSDR_PYTHON)
     add_test(NAME tool-view-control-headless

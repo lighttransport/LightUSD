@@ -109,6 +109,124 @@
                   void (*before_references)(void*) = nullptr,
                   void* before_references_data = nullptr);
 
+  // --- iterative arc-expansion engine ---------------------------------------
+  // ExpandArcs, ProcessArc and ApplyVariantOption are mutually recursive in
+  // the algorithm (one level per arc hop), but run on an explicit step stack
+  // instead of the thread's call stack. A function that would recurse emits
+  // the rest of its work as steps (ArcEmit); emitted steps run in order right
+  // after the emitting step and before any later sibling, so the pre-order
+  // (strength-order) traversal and its interleaving with shared state
+  // (variant selections, deferred variants, payload deferral, mapping
+  // interning) are exactly those of the recursive form. A child expansion
+  // pushes a new frame that finishes before its parent's next step. Depth is
+  // bounded by options.max_depth, not by the stack size, and each level's
+  // state lives on the heap (a few hundred bytes) instead of a multi-KB
+  // stack frame.
+  using ArcStep = std::function<void()>;
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsubobject-linkage"
+#endif
+  // One ExpandArcs invocation. Heap-held for the life of its frame, so the
+  // ExpansionFrame (cycle detection) and its site pointer stay valid for the
+  // children that chain to it.
+  struct ExpandCall {
+    Src src;
+    ExpansionFrame own_frame{0u, 0u, nullptr, nullptr, 0u};
+    const ExpansionFrame *frame = nullptr;  // &own_frame, or the entry caller's
+    ArcChain chain;
+    std::vector<Src> *out = nullptr;
+    std::vector<Src> *spec_out = nullptr;
+    std::map<std::string, std::string> *sels = nullptr;
+    std::string *warn = nullptr;
+    std::string *err = nullptr;
+    void (*before_references)(void *) = nullptr;
+    void *before_references_data = nullptr;
+  };
+  // One ProcessArc invocation past its synchronous prologue.
+  struct ArcCall {
+    Src src;
+    ArcType kind = ArcType::Reference;
+    const ExpansionFrame *frame = nullptr;
+    std::vector<Src> *out = nullptr;
+    std::vector<Src> *spec_out = nullptr;
+    std::map<std::string, std::string> *sels = nullptr;
+    ArcChain chain;
+    std::string *warn = nullptr;
+    std::string *err = nullptr;
+    uint32_t arc_stack_idx = 0;
+    std::string arc_site;
+    Src arc_src;
+    std::vector<Src> *target = nullptr;
+    size_t target_mark = 0;
+    std::string root_implied_site;
+    std::set<std::pair<uint32_t, uint32_t>> seen_node;
+    std::vector<Src> arc_srcs;
+  };
+  // One ApplyVariantOption invocation.
+  struct VariantCall {
+    Src src;
+    const ExpansionFrame *frame = nullptr;
+    std::string set_name;
+    const PrimVariantData *vd = nullptr;
+    const PrimSpec *owner = nullptr;
+    int vdepth = 0;
+    std::string layer_id;
+    std::vector<Src> *out = nullptr;
+    std::vector<Src> *spec_out = nullptr;
+    std::map<std::string, std::string> *sels = nullptr;
+    ArcChain chain;
+    ArcChain option_chain;
+    std::string *warn = nullptr;
+    std::string *err = nullptr;
+    std::string selection;
+  };
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+  // Payload group of one prim (or variant option): deferral is decided after
+  // every payload in the group has been processed.
+  struct PayloadGroup {
+    std::string root_prim_path;
+    bool any_deferred = false;
+  };
+
+  // True while a step of an engine runs on this thread.
+  static bool InArcEngine();
+  // Run `first` (and everything it emits) to completion on a fresh engine.
+  void ArcRun(ArcStep first, std::shared_ptr<void> keep = nullptr);
+  // Queue `step` to run after the current step (and its earlier emissions).
+  void ArcEmit(ArcStep step);
+  // From a running step: push a new frame (run before the current frame's
+  // next step) starting with `first`; `keep` lives as long as the frame.
+  void ArcPushFrame(ArcStep first, std::shared_ptr<void> keep);
+  // Queue a child ExpandArcs of `s` whose frame chains to `parent`.
+  void ArcEmitExpand(Src s, const ExpansionFrame *parent, const ArcChain &chain,
+                     std::vector<Src> *out, std::vector<Src> *spec_out,
+                     std::map<std::string, std::string> *sels,
+                     std::string *warn, std::string *err);
+  void ExpandArcsStep(const std::shared_ptr<ExpandCall> &c);
+  void ExpandSpecStep(const std::shared_ptr<ExpandCall> &c, const SpecRef *sr,
+                      bool merge);
+  void ExpandVariantsStep(const std::shared_ptr<ExpandCall> &c,
+                          const SpecRef *sr);
+  void ExpandSpecArcsStep(const std::shared_ptr<ExpandCall> &c,
+                          const SpecRef *sr);
+  void ExpandMergedTailStep(const std::shared_ptr<ExpandCall> &c,
+                            const std::vector<SpecRef> *specs);
+  void ApplyVariantOptionStep(const std::shared_ptr<VariantCall> &v);
+  std::shared_ptr<VariantCall> MakeVariantCall(
+      const Src &src, const ExpansionFrame *frame, const std::string &set_name,
+      const PrimVariantData *vd, const PrimSpec &owner, int vdepth,
+      const std::string &layer_id, std::vector<Src> *out,
+      std::vector<Src> *spec_out, std::map<std::string, std::string> *sels,
+      const ArcChain &chain, std::string *warn, std::string *err,
+      const std::string &selection_prefix);
+  void ProcessImpliedNodeStep(const std::shared_ptr<ArcCall> &a, size_t node);
+  void ProcessImpliedRootStep(const std::shared_ptr<ArcCall> &a);
+  void ProcessArcTargetsStep(const std::shared_ptr<ArcCall> &a);
+  void ProcessClassSupplementStep(const std::shared_ptr<ArcCall> &a);
+
   std::vector<Src> ExpandList(const std::vector<Src> &base,
                               const std::string &root_prim_path,
                               std::string *warn, std::string *err);

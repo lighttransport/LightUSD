@@ -592,6 +592,12 @@ struct PreviewLight {
   // (1,0,0): constant, no inverse-square falloff. Only the reference camera
   // light mode sets this.
   bool constant_attenuation{false};
+  // Storm rect/disk point stand-in (-usdrecordLook): GlfSimpleLight spot with
+  // cutoff = ShapingAPI cone angle (default 90: the front hemisphere) and
+  // falloff exponent = shaping:focus, measured from `normal`.
+  bool storm_spot{false};
+  float storm_spot_cos{0.0f};
+  float storm_spot_focus{0.0f};
   int tri_id{-1};
   std::string texture_file;
   // Dome only: lights the scene but is not painted on primary-ray misses.
@@ -657,6 +663,10 @@ struct BackPlateImage {
 
 struct IblCache {
   bool valid{false};
+  // Built from a dome texture (false: a constant-colour dome). Storm gives an
+  // untextured DomeLight no irradiance map, so UsdPreviewSurface gets no
+  // indirect light from it (-usdrecordLook).
+  bool textured{false};
   EnvImage env;
   EnvImage diffuse;
   std::vector<EnvImage> prefiltered;
@@ -697,6 +707,7 @@ enum class CaptureAov {
   WorldNormal,
   GeometricNormal,
   ShadingNormal,
+  EyeNormal,  // shading normal in GL eye space (+z toward the viewer), Storm Neye
   PrimId,
   MaterialXNode,
   MaterialXDiffuseWeight,
@@ -750,6 +761,19 @@ struct Options {
   std::string temp_directory;
 
   CaptureAov aov{CaptureAov::Color};
+  // Depth AOV encoding: Distance = ray hit distance (historical default);
+  // EyeZ = planar distance along the view axis; Window = OpenGL window depth
+  // in [0,1] from the camera clipping range, background 1 (Storm/usdrecord).
+  enum class AovDepthMode { Distance, EyeZ, Window };
+  AovDepthMode aov_depth_mode{AovDepthMode::Distance};
+  bool aov_depth_mode_explicit{false};
+  // -usdrecordLook colour-only parts (implicit -msaa 4, transparent clear) are
+  // dropped for data AOVs, which are single-sample raw floats.
+  bool msaa_from_usdrecord_look{false};
+  bool usdrecord_look{false};
+  // usdrecord's --disableCameraLight / --enableDomeLightVisibility.
+  bool disable_camera_light{false};
+  bool dome_light_visible{false};
   // Display transform for the beauty path: false = filmic curve (default),
   // true = plain sRGB encode, matching usdrecord's colorCorrectionMode=sRGB.
   bool srgb_display_transform{false};
@@ -889,6 +913,21 @@ struct Options {
   // -referenceCameraLight: ignore authored lights and use only the
   // UsdAppUtilsFrameRecorder camera light (constant attenuation, radiance 1).
   bool reference_camera_light{false};
+  // -usdrecordSidedness: UsdImagingGL's default sidedness (usdrecord/Storm):
+  // no back-face culling, and a single-sided surface is shaded with its
+  // authored normal even when seen from behind (only doubleSided surfaces
+  // turn the normal toward the viewer). CPU preview path only.
+  bool usdrecord_sidedness{false};
+  // -transparentBackground: primary-ray misses are transparent (alpha =
+  // fraction of samples that hit a surface, colour premultiplied), as
+  // usdrecord writes them. CPU preview path only.
+  bool transparent_background{false};
+  // -usdrecordNormals: polygonal meshes without valid authored normals are
+  // shaded with generated smooth normals, as Storm does (default: flat).
+  bool usdrecord_normals{false};
+  // -msaa N: Storm-style multisampling on the CPU preview path: coverage from
+  // N samples (standard 2x/4x/8x positions), shading once per pixel. 0 = off.
+  int msaa{0};
   // -distantSolidAngle: scale unnormalized DistantLights by their cone's solid
   // angle (UsdLux/Hydra Storm semantics) instead of treating intensity as
   // irradiance.
@@ -924,7 +963,8 @@ struct Options {
   // when the scene has no shareable instances. OFF by default.
   bool vulkan_instanced{false};
   bool vulkan_instanced_stream{false};  // one TLAS slice resident; retain all placements
-  bool use_d3d{false};             // -d3d: use the Direct3D 11 compute backend
+  bool use_d3d{false};             // -d3d / -d3d12: a Direct3D compute backend
+  int d3d_version{11};             // 11 (-d3d) or 12 (-d3d12)
   bool hip{false};                 // -hip: use the HIP/ROCm compute backend
   bool cuda{false};                // -cuda: shared CUDA/NVRTC RT backend
   std::string env_file;            // --env <hdr>: IBL environment map override
@@ -972,6 +1012,7 @@ struct DirectHit {
   Vec3 emission{0.0f, 0.0f, 0.0f};
   bool hit{false};
   bool unlit{false};  // emission only (Cycles Gaussian splats)
+  uint32_t capture_prim_id{0};
 };
 
 struct TetPrim {
@@ -1025,6 +1066,11 @@ struct DirectScene {
                                                                        lrt_tri_scene_free};
   std::unique_ptr<lrt_tri_scene, void (*)(lrt_tri_scene *)> points{nullptr,
                                                                    lrt_tri_scene_free};
+  // Points drawn as ray-facing discs (Storm's refined point sprites,
+  // -usdrecordLook) rather than spheres; their normal faces the viewer.
+  bool points_as_discs{false};
+  // Curves shaded as camera-facing ribbons (Storm, -usdrecordLook).
+  bool curves_face_viewer{false};
   // Native covariance-ellipse scene for Gaussian splats.  This is kept
   // separate from Points because its intersection kernel is planar and
   // anisotropic rather than spherical.
@@ -1304,6 +1350,8 @@ struct ResolvedMat;
 
 struct MeshJobCore {
   FallbackMaterial fallback_material{FallbackMaterial::None};
+  // diffuseColor <- UsdPrimvarReader varname (per-corner colour primvar).
+  std::string color_primvar;
   lightusd::UsdPrim prim;
   matrix4d world{matrix4d::identity()};
   lusdr::Purpose purpose{lusdr::Purpose::Default};

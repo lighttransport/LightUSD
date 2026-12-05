@@ -128,7 +128,7 @@ std::shared_ptr<Layer> LayerRegistry::GetOrLoad(AssetResolver &resolver,
     return nullptr;
   }
   const bool native_file = AssetResolver::GetIdentifierScheme(resolved).empty() &&
-                           !resolver.HasAssetReader() &&
+                           !resolver.NeedsResolverRead(resolved) &&
                            resolver.NativeFilesystemEnabled() &&
                            !resolver.HasMemoryAsset(resolved);
   LayerLoadOptions effective = options;

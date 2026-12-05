@@ -201,8 +201,11 @@ static inline int lrt_ctz(unsigned int x) { return __builtin_ctz(x); }
 #define TRI_ISECT_DET_EPS_SCALE 1e-8f
 #define TRI_ISECT_DET_EPS_MIN 1e-12f
 #define TRI_ISECT_DET_EPS_MAX 1e-6f
-/* Wide-tree depth <= binary depth (TRI_MAX_DEPTH); each level leaves at most
- * width-1 entries on the stack -> 96*7 = 672 worst case for BVH8. */
+/* Both builders split evenly by count past TRI_MAX_DEPTH, so binary depth is
+ * at most TRI_MAX_DEPTH + log2(prims) <= 128. A wide node with k children
+ * spans at least log2(k) binary levels and leaves at most k-1 entries on the
+ * stack, so a traversal needs at most (128/3)*7 = 299 (BVH8) or
+ * (128/4)*15 = 480 (BVH16) entries. */
 #define TRI_STACK_SIZE 1024
 #define TRI_INF_F 3.402823466e+38f
 
@@ -2061,6 +2064,13 @@ static uint32_t tri_sbvh_recursive(tri_sbvh_ctx *c, uint32_t first,
     uint32_t r_first = 0, r_num = 0, r_avail = 0;
     int did_split = 0;
 
+    /* Past TRI_MAX_DEPTH, split evenly by count (as the binned builder does):
+     * the spatial-median split below does not halve the reference count, so
+     * an adversarial layout could otherwise recurse (~3.5 KB per frame) and
+     * build a tree deeper than the traversal stacks hold. */
+    const int force_count_median = depth + 1 >= TRI_MAX_DEPTH;
+    if (force_count_median) sp_axis = -1;
+
     if (sp_axis >= 0) c->dbg_sp_considered++;
 #ifdef TRI_SBVH_DEBUG
     if (depth <= 2) {
@@ -2134,7 +2144,7 @@ static uint32_t tri_sbvh_recursive(tri_sbvh_ctx *c, uint32_t first,
                 mid++;
             }
         }
-        if (mid == 0 || mid == num) mid = num / 2;
+        if (mid == 0 || mid == num || force_count_median) mid = num / 2;
         uint32_t slack = avail - num;
         l_num = mid;
         l_avail = mid + (uint32_t)((uint64_t)slack * mid / num);

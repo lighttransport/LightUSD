@@ -25,7 +25,7 @@
 #endif
 
 #define GS_ALPHA_MIN 0.01f
-#define GS_STACK 64
+#define GS_STACK 128 /* >= the build's own stack (item stack[128]) */
 
 typedef struct gs_node {
     float lo[3], hi[3];

@@ -1,0 +1,80 @@
+{
+  "color": {
+    "mae": 3.0,
+    "p99": 50,
+    "alphaIoU": 0.99
+  },
+  "depth": {
+    "median": 0.001,
+    "coverageAgree": 0.99
+  },
+  "Neye": {
+    "meanDeg": 1.0
+  },
+  "primId": {
+    "agree": 0.99
+  },
+  "scenes": {
+    "displayOpacity": {
+      "color": "Storm draws translucent fallback-material prims in an order-dependent blend pass",
+      "depth": {
+        "coverageAgree": 0.95
+      },
+      "Neye": "Storm alpha-blends Neye for translucent fallback-material prims"
+    },
+    "implicit_prims": {
+      "Neye": {
+        "meanDeg": 3.0
+      }
+    },
+    "opacity_texture_cutout": {
+      "depth": {
+        "coverageAgree": 0.98
+      }
+    },
+    "anim_skel_bend": {
+      "color": {
+        "mae": 5.0,
+        "p99": 120
+      }
+    },
+    "curves_linear_widths": {
+      "color": {
+        "mae": 25.0,
+        "p99": 255,
+        "alphaIoU": 0.93
+      },
+      "_note": "Storm draws flat ribbons with square ends; lusdrender round tubes shaded camera-facing"
+    },
+    "curves_cubic_bspline": {
+      "color": {
+        "mae": 25.0,
+        "p99": 255,
+        "alphaIoU": 0.93
+      },
+      "_note": "Storm draws flat ribbons with square ends; lusdrender round tubes shaded camera-facing"
+    },
+    "points_widths": {
+      "color": {
+        "mae": 20.0,
+        "p99": 200,
+        "alphaIoU": 0.92
+      },
+      "Neye": {
+        "meanDeg": 8.0
+      },
+      "_note": "disc edges differ by ~1px"
+    },
+    "mtlx_standard_surface": {
+      "color": {
+        "mae": 5.0
+      }
+    },
+    "light_rect_shaping": {
+      "_note": "ShapingAPI cone/focus on a Storm rect spot: dropping the cone gives MAE ~9.4",
+      "color": {
+        "mae": 1.0
+      }
+    }
+  }
+}

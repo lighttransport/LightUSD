@@ -187,7 +187,9 @@ def rgba_at(decoded, x, y):
 def assert_textured(label, decoded):
     width, height, _ = decoded
     center = rgba_at(decoded, width // 2, height // 2)
-    if not (center[0] > 170 and center[1] < 90 and center[2] < 100):
+    # MaterialX images without a colorspace are not sRGB-decoded (OpenUSD/Storm
+    # behaviour), so check dominance rather than absolute channel levels.
+    if not (center[0] > 170 and center[0] - max(center[1], center[2]) > 60):
         raise SystemExit(f"{label}: MaterialX image texture is not red-dominant: {tuple(center)}")
 
 a = decode_png(sys.argv[1])

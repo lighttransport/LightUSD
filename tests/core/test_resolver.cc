@@ -4,7 +4,10 @@
 // AssetResolver context, scoped-cache, package-resolver and new-asset tests.
 
 #include "resolver/asset-resolver.hh"
+#include "stage/stage-session.hh"
+#include "stage/stage.hh"
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -658,6 +661,124 @@ void TestAssetInfoAndTimestamp() {
 
 }  // namespace
 
+// A made-up "txtmesh" format: one line "name x y z"; the translator turns it
+// into a USDA layer with an Xform named `name` carrying a double3 attribute.
+bool TranslateTxtMesh(const std::string& path, std::vector<uint8_t>* out,
+                      std::string* err) {
+  std::ifstream in(path, std::ios::binary);
+  std::string name;
+  double x = 0, y = 0, z = 0;
+  if (!(in >> name >> x >> y >> z)) {
+    if (err) *err += "txtmesh: parse error\n";
+    return false;
+  }
+  const std::string usda = "#usda 1.0\ndef Xform \"" + name + "\" {\n  double3 p = (" +
+                           std::to_string(x) + ", " + std::to_string(y) + ", " +
+                           std::to_string(z) + ")\n}\n";
+  out->assign(usda.begin(), usda.end());
+  return true;
+}
+
+void TestAssetTranslators() {
+  namespace fs = std::filesystem;
+  const fs::path root = MakeTempRoot("translator");
+  WriteText(root / "a.TxtMesh", "A 1 2 3\n");
+  WriteText(root / "b.txtmesh", "B 4 5 6\n");
+  WriteText(root / "bad.txtmesh", "not a mesh\n");
+  WriteText(root / "plain.usda", "#usda 1.0\ndef Xform \"Plain\" {}\n");
+  WriteText(root / "scene.usda",
+            "#usda 1.0\n(\n  subLayers = [@./a.TxtMesh@]\n)\n"
+            "def Xform \"Ref\" (prepend references = @./b.txtmesh@</B>) {}\n");
+
+  ResolverConfig cfg;
+  cfg.working_directory = root.string();
+  cfg.translators.push_back({".TXTMESH", TranslateTxtMesh});
+  AssetResolver resolver(cfg);
+  CHECK(resolver.HasAssetTranslators() &&
+            resolver.GetConfig().translators.front().extension == "txtmesh",
+        "translator extension is normalized from the config");
+  const ResolvedAsset a = resolver.Resolve("a.TxtMesh");
+  CHECK(a.exists && resolver.HasAssetTranslator(a.resolved_path) &&
+            resolver.NeedsResolverRead(a.resolved_path),
+        "translated path resolves on the filesystem and needs a resolver read");
+  std::vector<uint8_t> bytes;
+  std::string err;
+  CHECK(resolver.ReadAsset(a, &bytes, &err) &&
+            std::string(bytes.begin(), bytes.end()).find("def Xform \"A\"") !=
+                std::string::npos,
+        "ReadAsset returns the translator's USD bytes");
+  const ResolvedAsset plain = resolver.Resolve("plain.usda");
+  CHECK(!resolver.HasAssetTranslator(plain.resolved_path) &&
+            !resolver.NeedsResolverRead(plain.resolved_path),
+        "other formats keep the direct file path");
+  CHECK(!resolver.HasAssetTranslator("pkg.usdz[inner.txtmesh]"),
+        "package entries are not translated");
+  err.clear();
+  CHECK(!resolver.ReadAsset(resolver.Resolve("bad.txtmesh"), &bytes, &err) &&
+            err.find("translator for `.txtmesh` failed") != std::string::npos,
+        "a failing translator reports the extension");
+
+  AssetResolver copy(resolver);
+  CHECK(copy.HasAssetTranslator(a.resolved_path), "a copied resolver keeps translators");
+  CHECK(copy.UnregisterAssetTranslator("TxtMesh") && !copy.HasAssetTranslator(a.resolved_path) &&
+            resolver.HasAssetTranslator(a.resolved_path),
+        "unregister affects only that resolver");
+
+  // Registering on one thread while another reads through a translator.
+  {
+    std::atomic<bool> stop{false};
+    std::thread churn([&] {
+      for (int i = 0; i < 2000 && !stop.load(); ++i) {
+        resolver.RegisterAssetTranslator("other", TranslateTxtMesh);
+        resolver.UnregisterAssetTranslator("other");
+      }
+    });
+    bool all_ok = true;
+    for (int i = 0; i < 500; ++i) {
+      std::vector<uint8_t> b;
+      std::string e;
+      all_ok = all_ok && resolver.ReadAsset(a, &b, &e) && !b.empty();
+    }
+    stop = true;
+    churn.join();
+    CHECK(all_ok && resolver.HasAssetTranslator(a.resolved_path) &&
+              !resolver.HasAssetTranslator((root / "x.other").string()),
+          "translator registration is safe during concurrent reads");
+  }
+
+  // Composition: a translated root, sublayer and reference.
+  StageSessionOptions options;
+  options.load.input_policy = InputPolicy::Trusted;
+  options.compose = true;
+  options.resolver.translators.push_back({"txtmesh", TranslateTxtMesh});
+  {
+    StageSession session;
+    const bool opened = static_cast<bool>(session.OpenFile((root / "scene.usda").string(), options));
+    CHECK(opened, "a scene with a translated sublayer and reference opens");
+    if (opened) {
+      StageSnapshot stage = session.GetSnapshot();
+      CHECK(stage->GetPrimAtPath("/A").IsValid(), "translated sublayer prim is composed");
+      CHECK(stage->GetPrimAtPath("/Ref").GetPropertyValue("p") != nullptr,
+            "translated reference contributes its attribute");
+    }
+  }
+  {
+    StageSession session;
+    const bool opened = static_cast<bool>(session.OpenFile((root / "b.txtmesh").string(), options));
+    CHECK(opened && session.GetSnapshot()->GetPrimAtPath("/B").IsValid(),
+          "a translated file opens as the root layer");
+  }
+  {
+    StageSessionOptions none = options;
+    none.resolver.translators.clear();
+    StageSession session;
+    CHECK(!session.OpenFile((root / "b.txtmesh").string(), none),
+          "without a translator the file is not a USD layer");
+  }
+  fs::remove_all(root);
+}
+
+
 int main() {
   std::cout << "[AssetResolver new-asset resolution]\n";
   TestResolveForNewAsset();
@@ -673,6 +794,8 @@ int main() {
   std::cout << "[AssetResolver aliases]\n";
   TestAliases();
   TestAnchoredMemoryAssets();
+  std::cout << "[AssetResolver translators]\n";
+  TestAssetTranslators();
 
   if (g_fail) {
     std::cerr << "\n" << g_fail << " resolver check(s) FAILED\n";

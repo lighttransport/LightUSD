@@ -201,9 +201,11 @@ def assert_tile_colors(label, decoded):
     width, height, _ = decoded
     left = rgba_at(decoded, width // 4, height // 2)
     right = rgba_at(decoded, (width * 3) // 4, height // 2)
-    if not (left[0] > 170 and left[1] < 90 and left[2] < 90):
+    # MaterialX images without a colorspace are not sRGB-decoded (OpenUSD/Storm
+    # behaviour): check dominance, not absolute channel levels.
+    if not (left[0] > 170 and left[0] - max(left[1], left[2]) > 60):
         raise SystemExit(f"{label}: left UDIM tile is not red-dominant: {tuple(left)}")
-    if not (right[1] > 160 and right[0] < 100 and right[2] < 100):
+    if not (right[1] > 160 and right[1] - max(right[0], right[2]) > 60):
         raise SystemExit(f"{label}: right UDIM tile is not green-dominant: {tuple(right)}")
 
 a = decode_png(sys.argv[1])

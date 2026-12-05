@@ -1033,7 +1033,23 @@ bool ReadMeshFloatAttribute(const ::lightusd::UsdPrim& prim,
                          : count == 1            ? "constant"
                                                  : "";
   }
-  return !out->interpolation.empty();
+  if (out->interpolation.empty()) return false;
+  // An authored interpolation must match the element count, else the primvar
+  // is invalid and is ignored, as Hydra does (e.g. faceVarying normals left
+  // with the old corner count after faces were removed would otherwise shift
+  // every later corner onto another normal).
+  const size_t elements = out->indices.empty() ? out->values.size() / components
+                                               : out->indices.size();
+  const std::string& interp = out->interpolation;
+  size_t expected = 0;
+  if (interp == "vertex" || interp == "varying") expected = point_count;
+  else if (interp == "faceVarying") expected = corner_count;
+  else if (interp == "uniform") expected = face_count;
+  if (expected && elements != expected) {
+    out->interpolation.clear();
+    return false;
+  }
+  return true;
 }
 
 bool ReadIntArray(const ::lightusd::UsdPrim& prim, const char* name,

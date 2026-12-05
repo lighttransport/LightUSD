@@ -10,6 +10,13 @@ endif()
 
 project(lightusd C CXX)
 
+# Sources are UTF-8. Without /utf-8, MSVC reads them in the system code page
+# (e.g. CP932 on Japanese Windows): C4819 warnings, and a multibyte character at
+# the end of a comment can swallow the following line.
+if(MSVC)
+  add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/utf-8>")
+endif()
+
 # Clang 21+ / AppleClang tightens -Wthread-safety-negative under -Weverything.
 # Detect it once for the whole tree: the legacy product re-enters this file
 # separately, but core-only builds (the default) never run that detection and
@@ -302,16 +309,39 @@ endif()
 if(LIGHTUSD_BUILD_TESTS AND TARGET lusdrender AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
+    # lusdrender only gains --vk-raster when lusdview's Vulkan preview is built.
+    set(furnace_backend_args)
+    if(NOT TARGET lightusd_vulkan_preview)
+      set(furnace_backend_args --lightusd-backends cpu)
+    endif()
     add_test(NAME tool-render-compare-openpbr-furnace
       COMMAND ${LIGHTUSD_BASH_CMD}
               ${PROJECT_SOURCE_DIR}/tests/feat/openpbr-furnace/run-batch.sh
               --lusdrender $<TARGET_FILE:lusdrender>
-              --suite core --ctest --openusd-profiles dev)
+              --suite core --ctest --openusd-profiles dev
+              --artifacts ${CMAKE_BINARY_DIR}/render-compare-openpbr-furnace
+              ${furnace_backend_args})
     set_tests_properties(tool-render-compare-openpbr-furnace PROPERTIES
       SKIP_RETURN_CODE 77
       TIMEOUT 3600
       RESOURCE_LOCK lusdview_semantic_gpu
       LABELS "tools;render-compare;materialx;openpbr;furnace")
+    # usdrecord (Storm) vs lusdrender -usdrecordLook: colour, depth, Neye and
+    # primId on generated scenes. Needs an OpenUSD install whose usdrecord has
+    # the --captureAov extension (LIGHTUSD_USDRECORD_AOV_ROOT); skips (77)
+    # otherwise.
+    add_test(NAME tool-lusdrender-usdrecord-parity
+      COMMAND ${Python3_EXECUTABLE}
+              ${PROJECT_SOURCE_DIR}/tools/render_compare/check_usdrecord_parity.py
+              --lusdrender $<TARGET_FILE:lusdrender>
+              --out ${CMAKE_BINARY_DIR}/usdrecord-parity
+              --limits ${PROJECT_SOURCE_DIR}/tests/feat/usdrecord-parity/limits.json
+              --ctest)
+    set_tests_properties(tool-lusdrender-usdrecord-parity PROPERTIES
+      SKIP_RETURN_CODE 77
+      TIMEOUT 1800
+      RESOURCE_LOCK lusdview_semantic_gpu
+      LABELS "tools;render-compare;usdrecord")
     add_test(NAME tool-render-compare-viewer-unit
       COMMAND ${Python3_EXECUTABLE}
               ${PROJECT_SOURCE_DIR}/tools/render_compare/test_viewer.py)

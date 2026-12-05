@@ -143,6 +143,13 @@ private:
   bool ParseVariantSetBodyInto(const std::string& variant_set_name,
                                std::vector<PrimVariantSetData>& target, int depth);
   bool ParseVariantOption(PrimVariantData* out, int depth);
+  enum class VariantOptionStep { kNext, kBreak, kFail };
+  VariantOptionStep ParseVariantOptionProperty(
+      PrimVariantData* out, std::unique_ptr<Layer>& content_layer,
+      std::unique_ptr<LayerBuilder>& content_builder);
+  bool ParseVariantOptionMetadata(
+      PrimVariantData* out,
+      std::vector<std::pair<std::string, std::string>>* pending_selections);
   // Read one composition-arc reference into canonical "@asset@</prim>" /
   // "</prim>" form (with an optional `?layerOffset=off:scale` suffix). Shared by
   // prim-metadata arcs and variant-option arcs. Returns false if no arc token.

@@ -53,11 +53,11 @@ int main() {
   texture.wrap_t = WrapMode::Clamp;
   texture.srgb = true;
   texture.build_mips();
-  const auto near = [](float a, float b) { return std::fabs(a - b) < 0.003f; };
-  if (!near(texture.sample(0.5f, 0.5f).x, 0.5f) ||
-      !near(texture.sample(0.5f, 0.5f, 0.5f).x, 0.5f) ||
-      !near(texture.sample_channel(0.5f, 0.5f, 0.0f, 0), 0.5f) ||
-      !near(texture.sample_channel(0.5f, 0.5f, 0.0f, 3), 0.5f)) {
+  const auto approx = [](float a, float b) { return std::fabs(a - b) < 0.003f; };
+  if (!approx(texture.sample(0.5f, 0.5f).x, 0.5f) ||
+      !approx(texture.sample(0.5f, 0.5f, 0.5f).x, 0.5f) ||
+      !approx(texture.sample_channel(0.5f, 0.5f, 0.0f, 0), 0.5f) ||
+      !approx(texture.sample_channel(0.5f, 0.5f, 0.0f, 3), 0.5f)) {
     std::fprintf(stderr, "sRGB texture filtering failed\n");
     return 1;
   }
@@ -78,7 +78,7 @@ int main() {
   if (std::fabs(mip.x - full.x) > 0.008f ||
       std::fabs(mip.y - full.y) > 0.008f ||
       std::fabs(mip.z - full.z) > 0.008f ||
-      !near(managed.sample_channel(0.5f, 0.5f, 1.0f, 3), 128.0f / 255.0f)) {
+      !approx(managed.sample_channel(0.5f, 0.5f, 1.0f, 3), 128.0f / 255.0f)) {
     std::fprintf(stderr, "wide-gamut mip filtering failed\n");
     return 1;
   }
@@ -96,13 +96,13 @@ int main() {
   if (!lightusd::color::GetBuiltinColorSpace("srgb_rec709_scene", &source) ||
       !lightusd::color::GetBuiltinColorSpace("lin_rec709_scene", &destination) ||
       !lightusd::color::BuildColorTransform(source, destination, &texture.color_transform) ||
-      texture.color_transform.bypass || !near(texture.sample(0.5f, 0.5f).x, 0.5f)) {
+      texture.color_transform.bypass || !approx(texture.sample(0.5f, 0.5f).x, 0.5f)) {
     std::fprintf(stderr, "authored color-transform filtering failed\n");
     return 1;
   }
   texture.wrap_s = WrapMode::Black;
-  if (!near(texture.sample(0.0f, 0.5f).x, 0.0f) ||
-      !near(texture.sample(1.0f, 0.5f).x, 0.5f)) {
+  if (!approx(texture.sample(0.0f, 0.5f).x, 0.0f) ||
+      !approx(texture.sample(1.0f, 0.5f).x, 0.5f)) {
     std::fprintf(stderr, "sRGB black-border filtering failed\n");
     return 1;
   }
@@ -112,8 +112,8 @@ int main() {
   texture.udim_tiles.push_back(tile);
   texture.is_udim = true;
   texture.wrap_s = WrapMode::Clamp;
-  if (!near(texture.sample(0.5f, 0.5f).x, 0.5f) ||
-      !near(texture.sample(0.5f, 0.5f, 0.5f).x, 0.5f)) {
+  if (!approx(texture.sample(0.5f, 0.5f).x, 0.5f) ||
+      !approx(texture.sample(0.5f, 0.5f, 0.5f).x, 0.5f)) {
     std::fprintf(stderr, "UDIM sRGB texture filtering failed\n");
     return 1;
   }

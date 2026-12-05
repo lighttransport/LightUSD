@@ -2,6 +2,8 @@
 // lusdrender — the `core` lazy-loader pipeline: streamed geometry/material/volume
 // /curve collection, instancing split, parallel triangle streaming + BVH build,
 // next light/IBL setup, camera resolve, and the RunRTPreviewCore driver.
+#include "lusdr_thread.hh"
+#include "lusdr_host.hh"
 #include <algorithm>
 #if !defined(_WIN32)
 #include <unistd.h>
@@ -30,6 +32,7 @@
 #include "layer/asset-anchor.hh"   // AssetAnchorPath
 #include "eval/value-clip.hh"
 #include "eval/xform-eval.hh"
+#include "schema/geom-boundable.hh"
 #include "resolver/asset-resolver.hh"
 #include "schema/usd-shade.hh"  // GetInheritedBoundMaterialPath
 #include "schema/usd-render.hh"
@@ -53,6 +56,23 @@
 #include "usdlux_color.hh"
 
 namespace lusdr {
+
+namespace {
+// -usdrecordNormals: polygonal meshes without (valid) authored normals get
+// smooth normals, as Storm generates them, instead of flat ones.
+// Storm shades subdivisionScheme = "none" meshes without normals flat, and
+// smooths the cage of subdivided ones.
+std::atomic<bool> g_smooth_fallback_normals{false};
+bool MeshSchemeIsNone(const lightusd::UsdPrim &prim) {
+  const lightusd::Value *v = prim.GetPropertyValue("subdivisionScheme");
+  const auto token = v ? v->as_token() : nullptr;
+  return token && *token == "none";
+}
+}  // namespace
+
+void SetSmoothFallbackNormals(bool smooth) {
+  g_smooth_fallback_normals.store(smooth, std::memory_order_relaxed);
+}
 
 namespace {
 
@@ -737,7 +757,10 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
                           ByteVec* tri_geomprops_valid = nullptr,
                           bool smooth_normal_policy = true,
                           bool tex_id_is_coat_color_fallback = false,
-                          Vec3 coat_color = Vec3{1.0f, 1.0f, 1.0f}) {
+                          Vec3 coat_color = Vec3{1.0f, 1.0f, 1.0f},
+                          // diffuseColor <- UsdPrimvarReader: per-corner colour
+                          // primvar read instead of displayColor.
+                          const std::string &color_primvar = std::string()) {
   auto readFloatCopy = [&](const lightusd::UsdPrim& p, const char* name, double t) {
     if (!evaluation) return ReadFloatArrayLazy(p, name, t);
     lightusd::tydra::ValueArrayRead<float> values;
@@ -821,6 +844,9 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
   // When the output is the slim TriStore (instanced BLAS), the per-mesh material
   // is emitted once into out_job_mat and each triangle stores only its mat_id.
   if (out_job_mat) {
+    out_job_mat->double_sided = 0;
+    if (const lightusd::Value *v = prim.GetPropertyValue("doubleSided"))
+      if (const bool *b = v->as_bool()) out_job_mat->double_sided = *b ? 1 : 0;
     out_job_mat->base_color = base_color;
     out_job_mat->coat_color = coat_color;
     out_job_mat->emission = mesh_emission;
@@ -1315,7 +1341,11 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
   std::vector<float> dcol, dopac;
   int dc_mode = 0, do_mode = 0;  // 0=const, 1=vertex, 2=faceVarying, 3=uniform
   if (want_colors) {
-    dcol = readFloatCopy(prim, "primvars:displayColor", time);
+    dcol = readFloatCopy(prim,
+                         color_primvar.empty()
+                             ? "primvars:displayColor"
+                             : ("primvars:" + color_primvar).c_str(),
+                         time);
     const size_t nc = dcol.size() / 3;
     if (nc == npts) dc_mode = 1;
     else if (nc == indices.size()) dc_mode = 2;
@@ -1369,7 +1399,9 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
     }
   }
   if (want_normals && shade_smooth && !do_displace && !have_normal_attribute &&
-      lightusd::tydra::MeshUsesGeneratedSmoothNormals(prim)) {
+      (lightusd::tydra::MeshUsesGeneratedSmoothNormals(prim) ||
+       (g_smooth_fallback_normals.load(std::memory_order_relaxed) &&
+        !MeshSchemeIsNone(prim)))) {
     const auto* orientation = prim.GetPropertyValue("orientation");
     const bool left_handed = orientation && orientation->as_token() &&
                              *orientation->as_token() == "leftHanded";
@@ -1519,8 +1551,16 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
   const std::unordered_set<int32_t> holes(hole_values.begin(),
                                           hole_values.end());
   const auto* orientation = prim.GetPropertyValue("orientation");
-  const bool left_handed = orientation && orientation->as_token() &&
-                           *orientation->as_token() == "leftHanded";
+  // A mirroring transform (negative determinant) reverses the world-space
+  // winding; flip it back so the face keeps its authored front side.
+  const auto &wm = world.m;
+  const double world_det =
+      wm[0][0] * (wm[1][1] * wm[2][2] - wm[1][2] * wm[2][1]) -
+      wm[0][1] * (wm[1][0] * wm[2][2] - wm[1][2] * wm[2][0]) +
+      wm[0][2] * (wm[1][0] * wm[2][1] - wm[1][1] * wm[2][0]);
+  const bool left_handed = (orientation && orientation->as_token() &&
+                            *orientation->as_token() == "leftHanded") !=
+                           (world_det < 0.0);
   const bool have_mask = face_mask && !face_mask->empty();
   size_t cursor = 0;
   size_t face_idx = 0;
@@ -2005,6 +2045,24 @@ bool HasConnectionCore(const lightusd::UsdPrim &prim,
   return c && !c->empty();
 }
 
+static std::atomic<bool> g_storm_look{false};
+// Time at which constant display primvars (displayColor/displayOpacity) are
+// read. Set per extracted frame; NaN (default value) until then.
+static std::atomic<double> g_display_primvar_time{
+    std::numeric_limits<double>::quiet_NaN()};
+
+void ResetDisplayPrimvarTime() {
+  g_display_primvar_time.store(std::numeric_limits<double>::quiet_NaN(),
+                               std::memory_order_relaxed);
+}
+
+void SetStormLook(bool on) {
+  g_storm_look.store(on, std::memory_order_relaxed);
+}
+bool StormLookCore() {
+  return g_storm_look.load(std::memory_order_relaxed);
+}
+
 WrapMode ParseWrapMode(const std::string &s) {
   if (s == "clamp") return WrapMode::Clamp;
   if (s == "mirror") return WrapMode::Mirror;
@@ -2038,11 +2096,16 @@ int32_t LoadColorTextureCore(const lightusd::UsdPrim& texture,
   auto asset = value->as_asset_path();
   if (!asset) asset = value->as_string();
   if (!asset || asset->empty()) return -1;
-  WrapMode wrap_s = WrapMode::Repeat, wrap_t = WrapMode::Repeat;
+  // Unauthored / useMetadata: Storm (-usdrecordLook) borders in black.
+  const WrapMode fallback =
+      StormLookCore() ? WrapMode::Black : WrapMode::Repeat;
+  WrapMode wrap_s = fallback, wrap_t = fallback;
   if (const auto* v = texture.GetPropertyValue("inputs:wrapS"))
-    if (auto token = v->as_token()) wrap_s = ParseWrapMode(*token);
+    if (auto token = v->as_token())
+      wrap_s = *token == "useMetadata" ? fallback : ParseWrapMode(*token);
   if (const auto* v = texture.GetPropertyValue("inputs:wrapT"))
-    if (auto token = v->as_token()) wrap_t = ParseWrapMode(*token);
+    if (auto token = v->as_token())
+      wrap_t = *token == "useMetadata" ? fallback : ParseWrapMode(*token);
   bool srgb = default_srgb;
   if (const auto* v = texture.GetPropertyValue("inputs:sourceColorSpace"))
     if (auto token = v->as_token()) {
@@ -2238,6 +2301,55 @@ UvXform ResolveUvXform(const lightusd::Stage& stage,
   return x;
 }
 
+
+// Material -> UsdPreviewSurface -> inputs:diffuseColor connected to a
+// UsdPrimvarReader_float3/color3: return its inputs:varname, else "".
+std::string DiffusePrimvarReaderNameCore(const lightusd::Stage &stage,
+                                         const std::string &material_path) {
+  const lightusd::UsdPrim mat = stage.GetPrimAtPath(material_path);
+  if (!mat.IsValid()) return {};
+  auto shader_id = [](const lightusd::UsdPrim &p) -> std::string {
+    const lightusd::Value *id = p.GetPropertyValue("info:id");
+    const auto tok = id ? id->as_token() : nullptr;
+    return tok ? std::string(*tok) : std::string();
+  };
+  const lightusd::UsdPrim surface =
+      ConnectedPrimCore(stage, mat, "outputs:surface");
+  if (!surface.IsValid() || shader_id(surface) != "UsdPreviewSurface")
+    return {};
+  // diffuseColor -> (NodeGraph output ->)* UsdPrimvarReader. A connection to
+  // a NodeGraph lands on its output, which in turn connects inward; bounded
+  // so a cyclic graph cannot spin.
+  const lightusd::PrimSpec *spec = surface.GetPrimSpec();
+  const std::vector<lightusd::Path> *c =
+      spec ? spec->connection("inputs:diffuseColor") : nullptr;
+  if (!c || c->empty()) return {};
+  lightusd::Path target = (*c)[0];
+  lightusd::UsdPrim reader;
+  for (int hop = 0; hop < 16; ++hop) {
+    const lightusd::UsdPrim p = stage.GetPrimAtPath(target.prim_path().str());
+    if (!p.IsValid()) return {};
+    if (!shader_id(p).empty()) { reader = p; break; }
+    // NodeGraph: follow the connected output's own connection.
+    const lightusd::PrimSpec *ps = p.GetPrimSpec();
+    const std::string prop = target.property_name();
+    const std::vector<lightusd::Path> *next =
+        (ps && !prop.empty()) ? ps->connection(prop) : nullptr;
+    if (!next || next->empty()) return {};
+    target = (*next)[0];
+  }
+  if (!reader.IsValid()) return {};
+  const std::string rid = shader_id(reader);
+  if (rid != "UsdPrimvarReader_float3" && rid != "UsdPrimvarReader_color3" &&
+      rid != "UsdPrimvarReader_normal3" && rid != "UsdPrimvarReader_vector3")
+    return {};
+  const lightusd::Value *vn = reader.GetPropertyValue("inputs:varname");
+  if (!vn) return {};
+  if (const auto s = vn->as_string()) return *s;
+  if (const auto t = vn->as_token()) return *t;
+  return {};
+}
+
 void ResolveMeshMaterialCore(const lightusd::Stage &stage,
                              const lightusd::UsdPrim &mesh,
                              TextureCache &tc, Vec3 *base_color, int32_t *tex_id,
@@ -2260,7 +2372,7 @@ void ResolveMeshMaterialCore(const lightusd::Stage &stage,
   // array is per-vertex/faceVarying/uniform and sets *vertex_color so the stream
   // stores per-corner colors (see AddRTPreviewMeshCore). A bound material below
   // overrides the constant color.
-  constexpr double kDefaultTime = std::numeric_limits<double>::quiet_NaN();
+  const double kDefaultTime = g_display_primvar_time.load(std::memory_order_relaxed);
   lightusd::tydra::ValueArrayRead<float> dc;
   if (lightusd::tydra::ReadFloatArray(
           mesh, "primvars:displayColor", kDefaultTime, &dc)) {
@@ -2480,7 +2592,7 @@ void ResolveMeshMaterialCore(const lightusd::Stage &stage,
 void ApplyDisplayPrimvarsCore(const lightusd::UsdPrim &mesh,
                               MeshJobCore *job) {
   if (!job) return;
-  constexpr double kDefaultTime = std::numeric_limits<double>::quiet_NaN();
+  const double kDefaultTime = g_display_primvar_time.load(std::memory_order_relaxed);
   lightusd::tydra::ValueArrayRead<float> dc;
   if (lightusd::tydra::ReadFloatArray(
           mesh, "primvars:displayColor", kDefaultTime, &dc)) {
@@ -2788,8 +2900,12 @@ bool LoadRenderTexture(const lightusd::tydra::RenderScene &scene,
     effective_srgb = true;
   }
   const int32_t id =
-      LoadTextureCached(tc, asset, ToTusdrWrap(tex.wrap_s),
-                        ToTusdrWrap(tex.wrap_t), effective_srgb, scale, bias,
+      LoadTextureCached(tc, asset,
+                        tex.wrap_s_use_metadata && StormLookCore()
+                            ? WrapMode::Black : ToTusdrWrap(tex.wrap_s),
+                        tex.wrap_t_use_metadata && StormLookCore()
+                            ? WrapMode::Black : ToTusdrWrap(tex.wrap_t),
+                        effective_srgb, scale, bias,
                         color_transform_ptr, infer_srgb);
   if (id < 0) return false;
   *out = id;
@@ -3036,6 +3152,7 @@ bool ResolveMeshMaterialTydraCore(const lightusd::Stage &stage,
   lightusd::tydra::ConverterConfig config;
   config.material.load_textures = false;
   config.material.allow_missing_textures = true;
+  config.material.mtlx_image_default_raw = tc.options && tc.options->usdrecord_look;
   if (tc.options) config.time_code = tc.options->timecode;
   lightusd::tydra::RenderSceneConverter converter(config);
   lightusd::tydra::RenderScene scratch;
@@ -3528,6 +3645,17 @@ void ResolveMeshMaterialCached(
     resolve_legacy();
   }
 
+  // UsdPreviewSurface diffuseColor driven by a UsdPrimvarReader_float3:
+  // shade the named primvar per corner, like displayColor.
+  if (!key.empty()) {
+    job->color_primvar = DiffusePrimvarReaderNameCore(stage, key);
+    // A mesh without that primvar keeps the reader's fallback (displayColor
+    // path) rather than an empty per-corner colour.
+    if (!job->color_primvar.empty() &&
+        !job->prim.HasProperty("primvars:" + job->color_primvar))
+      job->color_primvar.clear();
+    if (!job->color_primvar.empty()) job->vertex_color = true;
+  }
   if (!front_cached && !key.empty()) {
     job->opacity_presence = ResolveOpacityPresenceCore(stage, key);
     cache.emplace(key, CaptureResolvedFromJob(*job));
@@ -3768,17 +3896,24 @@ bool RenderablePrimHasAnimatedGeom(const lightusd::UsdPrim &prim) {
 // data varies with time: authored geometry or some xform op on the path (this
 // prim or an ancestor) is animated. Cameras and non-rendered prims are ignored,
 // so camera-only animation does not flag the BVH as dynamic.
-bool SubtreeGeometryAnimated(const lightusd::UsdPrim &prim,
+bool SubtreeGeometryAnimated(const lightusd::UsdPrim &root,
                              const std::vector<std::string> &mask,
                              bool ancestor_xform_animated) {
-  const bool xform_anim =
-      ancestor_xform_animated || PrimHasAnimatedXform(prim);
-  if (IsRenderableGeometryPrim(prim) &&
-      PathMatchesMask(prim.GetPath().str(), mask)) {
-    if (xform_anim || RenderablePrimHasAnimatedGeom(prim)) return true;
-  }
-  for (const lightusd::UsdPrim &child : prim.GetChildren()) {
-    if (SubtreeGeometryAnimated(child, mask, xform_anim)) return true;
+  // Pre-order with an explicit stack (nesting comes from the file).
+  std::vector<std::pair<lightusd::UsdPrim, bool>> stack;
+  stack.emplace_back(root, ancestor_xform_animated);
+  while (!stack.empty()) {
+    const std::pair<lightusd::UsdPrim, bool> item = std::move(stack.back());
+    stack.pop_back();
+    const lightusd::UsdPrim &prim = item.first;
+    const bool xform_anim = item.second || PrimHasAnimatedXform(prim);
+    if (IsRenderableGeometryPrim(prim) &&
+        PathMatchesMask(prim.GetPath().str(), mask)) {
+      if (xform_anim || RenderablePrimHasAnimatedGeom(prim)) return true;
+    }
+    const auto children = prim.GetChildren();
+    for (auto it = children.rbegin(); it != children.rend(); ++it)
+      stack.emplace_back(*it, xform_anim);
   }
   return false;
 }
@@ -3805,6 +3940,88 @@ static lusdr::Purpose LocalPurposeCore(const lightusd::UsdPrim &prim,
   if (*token == "proxy") return lusdr::Purpose::Proxy;
   if (*token == "guide") return lusdr::Purpose::Guide;
   return lusdr::Purpose::Other;
+}
+
+// usdrecord frames the stage with UsdGeomBBoxCache, which bounds implicit
+// surfaces by their analytic extent rather than a tessellation (a 10-gon
+// sphere is narrower than its radius). Grow the tessellated `geometry` bounds
+// by the world-space extent of each visible implicit surface. Instancer
+// prototypes are skipped: their instances are already in `geometry`.
+Bounds ComputeUsdRecordFrameBounds(const lightusd::Stage &stage, double time,
+                                   uint32_t purpose_mask,
+                                   const Bounds &geometry, bool include_lights) {
+  Bounds out = geometry;
+  // Explicit-stack walk from the pseudo-root children, carrying the world
+  // matrix and purpose. A native instance continues into its prototype's
+  // children at the instance's world transform, as UsdGeomBBoxCache does with
+  // instance proxies. Classes, inactive, invisible and purpose-excluded
+  // subtrees are skipped; PointInstancer prototypes are not boundable here.
+  struct Item {
+    lightusd::UsdPrim prim;
+    matrix4d parent_world;
+    lusdr::Purpose purpose;
+    int instance_depth;
+  };
+  std::vector<Item> stack;
+  for (const lightusd::UsdPrim &root : stage.GetRootPrims())
+    stack.push_back({root, matrix4d::identity(), lusdr::Purpose::Default, 0});
+  while (!stack.empty()) {
+    Item item = std::move(stack.back());
+    stack.pop_back();
+    const lightusd::UsdPrim &prim = item.prim;
+    if (!prim.IsActive() ||
+        prim.GetSpecifier() == lightusd::PrimSpecifier::Class)
+      continue;
+    if (const lightusd::Value *v = prim.GetValueAtTime("visibility", time))
+      if (const auto token = v->as_token(); token && *token == "invisible")
+        continue;
+    const lusdr::Purpose purpose = LocalPurposeCore(prim, item.purpose);
+    if (!PurposeVisible(PurposeBit(purpose), purpose_mask)) continue;
+    const std::string &type = prim.GetTypeName();
+    if (type == "PointInstancer") continue;
+    double dmat[16];
+    lightusd::tydra::ComputeLocalTransform(prim, dmat, time);
+    const matrix4d local = Mat4FromArray(dmat);
+    const matrix4d world = lightusd::tydra::HasResetXformStack(prim)
+                               ? local : local * item.parent_world;
+    const bool implicit = type == "Sphere" || type == "Cube" ||
+                          type == "Cylinder" || type == "Cone" ||
+                          type == "Capsule" || type == "Plane" ||
+                          type == "Cylinder_1" || type == "Capsule_1";
+    // UsdLuxBoundableLightBase lights are Boundable too, so UsdGeomBBoxCache
+    // (and usdrecord's free camera) frames them; plain -autoframe does not.
+    const bool light = include_lights &&
+        (type == "SphereLight" || type == "RectLight" || type == "DiskLight" ||
+         type == "CylinderLight" || type == "PortalLight");
+    double ext[6];
+    if ((implicit || light) && lightusd::ComputeExtent(prim, time, ext)) {
+      for (int c = 0; c < 8; ++c) {
+        const double x = ext[(c & 1) ? 3 : 0], y = ext[(c & 2) ? 4 : 1],
+                     z = ext[(c & 4) ? 5 : 2];
+        // Row-vector convention (USD): p' = p * M.
+        const auto &m = world.m;
+        const Vec3 w{float(x * m[0][0] + y * m[1][0] + z * m[2][0] + m[3][0]),
+                     float(x * m[0][1] + y * m[1][1] + z * m[2][1] + m[3][1]),
+                     float(x * m[0][2] + y * m[1][2] + z * m[2][2] + m[3][2])};
+        if (!out.valid) { out.lo = out.hi = w; out.valid = true; }
+        out.lo = Vec3{std::min(out.lo.x, w.x), std::min(out.lo.y, w.y), std::min(out.lo.z, w.z)};
+        out.hi = Vec3{std::max(out.hi.x, w.x), std::max(out.hi.y, w.y), std::max(out.hi.z, w.z)};
+      }
+    }
+    const lightusd::PrimSpec *ispec = prim.GetPrimSpec();
+    if (ispec && !ispec->meta().instance_prototype().empty()) {
+      if (item.instance_depth >= 16) continue;  // malformed cycle guard
+      const lightusd::UsdPrim proto =
+          stage.GetPrimAtPath(ispec->meta().instance_prototype());
+      if (proto.IsValid())
+        for (const lightusd::UsdPrim &child : proto.GetChildren())
+          stack.push_back({child, world, purpose, item.instance_depth + 1});
+      continue;
+    }
+    for (const lightusd::UsdPrim &child : prim.GetChildren())
+      stack.push_back({child, world, purpose, item.instance_depth});
+  }
+  return out;
 }
 
 // Serial walk: resolve parent-dependent world matrices (at `time`) + purpose and
@@ -3872,26 +4089,24 @@ static void CollectPreviewImplCore(const lightusd::Stage &stage,
                                    const RtInstanceSink *sink, size_t *emitted,
                                    bool expand_instancers, size_t max_jobs);
 
-static void CollectPreviewImplCore(const lightusd::Stage &stage,
-                                   const lightusd::UsdPrim &prim,
-                                   const matrix4d &parent_world,
-                                   lusdr::Purpose inherited_purpose, double time,
-                                   const std::vector<std::string> &mask,
-                                   std::vector<MeshJobCore> *jobs,
-                                   const RtInstanceSink *sink, size_t *emitted,
-                                   bool expand_instancers, size_t max_jobs) {
+static bool CollectPreviewImplNode(const lightusd::Stage &stage,
+    const lightusd::UsdPrim &prim, const matrix4d &parent_world,
+    lusdr::Purpose inherited_purpose, double time,
+    const std::vector<std::string> &mask, std::vector<MeshJobCore> *jobs,
+    const RtInstanceSink *sink, size_t *emitted, bool expand_instancers,
+    size_t max_jobs, matrix4d *child_world, lusdr::Purpose *child_purpose) {
   if (!prim.IsActive() || prim.GetSpecifier() == lightusd::PrimSpecifier::Class)
-    return;
+    return false;
   // visibility="invisible" prunes the prim and its subtree, exactly like the
   // legacy path (BuildLegacyPurposeVisibility) and per UsdGeomImageable. It
   // used to be ignored here, so invisible prims rendered.
   if (const lightusd::Value *vv = prim.GetPropertyValue("visibility")) {
     if (auto t = vv->as_token()) {
-      if (*t == "invisible") return;
+      if (*t == "invisible") return false;
     }
   }
   if (max_jobs && EmittedCountCore(jobs, emitted) >= max_jobs)
-    return;  // instance budget reached
+    return false;  // instance budget reached
   double dmat[16];
   lightusd::tydra::ComputeLocalTransform(prim, dmat, time);
   const matrix4d local = Mat4FromArray(dmat);
@@ -3912,7 +4127,7 @@ static void CollectPreviewImplCore(const lightusd::Stage &stage,
     if (expand_instancers)
       ExpandPointInstancerJobsCore(stage, prim, world, purpose, time, mask, jobs,
                                    sink, emitted, max_jobs);
-    return;
+    return false;
   }
   {
     const lightusd::PrimSpec *ispec = prim.GetPrimSpec();
@@ -3924,17 +4139,52 @@ static void CollectPreviewImplCore(const lightusd::Stage &stage,
           PathMatchesMask(prim.GetPath().str(), mask))
         ExpandNativeInstanceJobsCore(stage, ispec->meta().instance_prototype(),
                                      world, purpose, time, jobs, sink, emitted);
-      return;
+      return false;
     }
   }
   if ((IsTriangleMeshCore(prim) || (sink && IsCurvePrimCore(prim))) &&
       PathMatchesMask(prim.GetPath().str(), mask)) {
     EmitPlacementCore(jobs, sink, emitted, prim, world, purpose);
   }
-  for (const lightusd::UsdPrim &child : prim.GetChildren()) {
-    if (max_jobs && EmittedCountCore(jobs, emitted) >= max_jobs) break;
-    CollectPreviewImplCore(stage, child, world, purpose, time, mask, jobs, sink,
-                           emitted, expand_instancers, max_jobs);
+  *child_world = world;
+  *child_purpose = purpose;
+  return true;
+}
+
+// Pre-order walk (explicit stack: nesting comes from the file). Once max_jobs
+// placements are emitted, every prim still pending is skipped, as the
+// recursive form's per-level `break` did.
+static void CollectPreviewImplCore(const lightusd::Stage &stage,
+                                   const lightusd::UsdPrim &prim,
+                                   const matrix4d &parent_world,
+                                   lusdr::Purpose inherited_purpose, double time,
+                                   const std::vector<std::string> &mask,
+                                   std::vector<MeshJobCore> *jobs,
+                                   const RtInstanceSink *sink, size_t *emitted,
+                                   bool expand_instancers, size_t max_jobs) {
+  struct Item {
+    lightusd::UsdPrim prim;
+    matrix4d parent_world;
+    lusdr::Purpose inherited_purpose;
+  };
+  std::vector<Item> stack;
+  stack.push_back(Item{prim, parent_world, inherited_purpose});
+  bool stack_root = true;
+  while (!stack.empty()) {
+    const Item item = std::move(stack.back());
+    stack.pop_back();
+    if (!stack_root && (max_jobs && EmittedCountCore(jobs, emitted) >= max_jobs)) continue;
+    stack_root = false;
+    matrix4d child_world{};
+    lusdr::Purpose child_purpose{};
+    if (!CollectPreviewImplNode(stage, item.prim, item.parent_world,
+        item.inherited_purpose, time, mask, jobs, sink, emitted,
+        expand_instancers, max_jobs, &child_world, &child_purpose))
+      continue;
+    const auto children = item.prim.GetChildren();
+    for (auto it = children.rbegin(); it != children.rend(); ++it) {
+      stack.push_back(Item{*it, child_world, child_purpose});
+    }
   }
 }
 
@@ -4061,6 +4311,21 @@ static void CollectExpandedProtoJobsCore(const lightusd::Stage &stage,
                                          lusdr::Purpose purpose, double time,
                                          std::vector<MeshJobCore> *out, bool include_curves) {
   if (!proto.IsValid()) return;
+  // Nested instancers recurse through here once per prototype level (with a
+  // ~12 KB frame); a prototype that (indirectly) contains its own instancer
+  // would never stop. Bound the nesting instead.
+  constexpr int kMaxNestedPrototypeDepth = 32;
+  thread_local int nested_prototype_depth = 0;
+  if (nested_prototype_depth >= kMaxNestedPrototypeDepth) {
+    std::cerr << "WARN: prototype nesting deeper than "
+              << kMaxNestedPrototypeDepth << " levels at "
+              << proto.GetPath().str() << "; not expanded.\n";
+    return;
+  }
+  struct DepthScope {
+    DepthScope() { ++nested_prototype_depth; }
+    ~DepthScope() { --nested_prototype_depth; }
+  } depth_scope;
   static const std::vector<std::string> kNoMask;
   // A prototype root may itself be a Mesh (a PointInstancer/native prototype can
   // point straight at one); collect it at identity too.
@@ -4299,16 +4564,14 @@ static void RetainMaterialXFields(const lightusd::Stage& stage, const lightusd::
   }
 }
 
-static void CollectVolumesCore(const lightusd::Stage &stage,
-                        const lightusd::UsdPrim &prim,
-                        const matrix4d &parent_world, double time,
-                        const std::string &baseDir,
-                        std::vector<VolumeData> *out,
-                        size_t max_density_bytes, size_t *density_bytes_used,
-                        bool sparse_level_sets,
-                        const std::shared_ptr<lightusd::tydra::vol::FieldCache> &cache,
-                        bool retain_materialx_fields) {
-  if (!prim.IsActive()) return;
+static bool CollectVolumesNode(const lightusd::Stage &stage,
+    const lightusd::UsdPrim &prim, const matrix4d &parent_world, double time,
+    const std::string &baseDir, std::vector<VolumeData> *out,
+    size_t max_density_bytes, size_t *density_bytes_used,
+    bool sparse_level_sets,
+    const std::shared_ptr<lightusd::tydra::vol::FieldCache> &cache,
+    bool retain_materialx_fields, matrix4d *child_world) {
+  if (!prim.IsActive()) return false;
   double dmat[16];
   lightusd::tydra::ComputeLocalTransform(prim, dmat, time);
   const matrix4d local = Mat4FromArray(dmat);
@@ -4597,10 +4860,39 @@ static void CollectVolumesCore(const lightusd::Stage &stage,
       if (!has_density_relationship) break;
     }
   }
-  for (const lightusd::UsdPrim &child : prim.GetChildren()) {
-    CollectVolumesCore(stage, child, world, time, baseDir, out,
-                       max_density_bytes, density_bytes_used, sparse_level_sets, cache,
-                       retain_materialx_fields);
+  *child_world = world;
+  return true;
+}
+
+// Pre-order walk (explicit stack: nesting comes from the file, and the
+// per-prim work above needs a ~7 KB frame).
+static void CollectVolumesCore(const lightusd::Stage &stage,
+                        const lightusd::UsdPrim &prim,
+                        const matrix4d &parent_world, double time,
+                        const std::string &baseDir,
+                        std::vector<VolumeData> *out,
+                        size_t max_density_bytes, size_t *density_bytes_used,
+                        bool sparse_level_sets,
+                        const std::shared_ptr<lightusd::tydra::vol::FieldCache> &cache,
+                        bool retain_materialx_fields) {
+  struct Item {
+    lightusd::UsdPrim prim;
+    matrix4d parent_world;
+  };
+  std::vector<Item> stack;
+  stack.push_back(Item{prim, parent_world});
+  while (!stack.empty()) {
+    const Item item = std::move(stack.back());
+    stack.pop_back();
+    matrix4d child_world{};
+    if (!CollectVolumesNode(stage, item.prim, item.parent_world, time, baseDir,
+        out, max_density_bytes, density_bytes_used, sparse_level_sets, cache,
+        retain_materialx_fields, &child_world))
+      continue;
+    const auto children = item.prim.GetChildren();
+    for (auto it = children.rbegin(); it != children.rend(); ++it) {
+      stack.push_back(Item{*it, child_world});
+    }
   }
 }
 
@@ -4618,11 +4910,13 @@ float ReadCamFloatCore(const lightusd::UsdPrim &prim, const char *name,
 // its aperture aspect (horizontal/vertical). An empty query matches the first
 // camera. Mirrors CameraFrameFromGeomCamera but on the core stage with
 // bit-exact world transforms.
-bool FindCoreCameraFrameRecursive(const lightusd::Stage &stage,
-                                  const lightusd::UsdPrim &prim,
-                                  const matrix4d &parent_world,
-                                  const std::string &query, double time,
-                                  CameraFrame *frame, float *aspect) {
+// One prim of FindCoreCameraFrameRecursive: true if it is the queried camera
+// (frame filled in); *world receives its world transform for the children.
+static bool FindCoreCameraFrameNode(const lightusd::UsdPrim &prim,
+                                    const matrix4d &parent_world,
+                                    const std::string &query, double time,
+                                    CameraFrame *frame, float *aspect,
+                                    matrix4d *world_out) {
   double dmat[16];
   lightusd::tydra::ComputeLocalTransform(prim, dmat, time);
   const matrix4d local = Mat4FromArray(dmat);
@@ -4668,11 +4962,30 @@ bool FindCoreCameraFrameRecursive(const lightusd::Stage &stage,
       return true;
     }
   }
-  for (const lightusd::UsdPrim &child : prim.GetChildren()) {
-    if (FindCoreCameraFrameRecursive(stage, child, world, query, time, frame,
-                                     aspect)) {
+  *world_out = world;
+  return false;
+}
+
+// First matching camera in pre-order (explicit stack: nesting comes from the
+// file).
+bool FindCoreCameraFrameRecursive(const lightusd::Stage &stage,
+                                  const lightusd::UsdPrim &prim,
+                                  const matrix4d &parent_world,
+                                  const std::string &query, double time,
+                                  CameraFrame *frame, float *aspect) {
+  (void)stage;
+  std::vector<std::pair<lightusd::UsdPrim, matrix4d>> stack;
+  stack.emplace_back(prim, parent_world);
+  while (!stack.empty()) {
+    const std::pair<lightusd::UsdPrim, matrix4d> item = std::move(stack.back());
+    stack.pop_back();
+    matrix4d world;
+    if (FindCoreCameraFrameNode(item.first, item.second, query, time, frame,
+                                aspect, &world))
       return true;
-    }
+    const auto children = item.first.GetChildren();
+    for (auto it = children.rbegin(); it != children.rend(); ++it)
+      stack.emplace_back(*it, world);
   }
   return false;
 }
@@ -4702,7 +5015,8 @@ CameraFrame MakeUsdRecordCamera(const Bounds &bounds, lusdr::Axis up_axis,
   const float aspect = hap / vap;  // ~1.370
   const float half_hfov = std::atan(0.5f * hap / focal);
   if (out_height) {
-    *out_height = std::max(1, int(std::lround(float(width) / aspect)));
+    // FrameRecorder truncates: size_t(float(width) / aspectRatio).
+    *out_height = std::max(1, int(float(width) / aspect));
   }
 
   Vec3 center{0.0f, 0.0f, 0.0f};
@@ -4779,15 +5093,20 @@ CameraFrame MakeUsdRecordCamera(const Bounds &bounds, lusdr::Axis up_axis,
       std::sqrt(plane_x * plane_x + plane_y * plane_y);
   float distance = plane_radius / std::max(1.0e-6f, std::tan(half_hfov)) + depth;
   (void)kPi;
+  // GfCamera's default clipping range is [1, 1e6]; FrameRecorder backs small
+  // scenes off by the near distance so they are not clipped.
+  constexpr float kGfNear = 1.0f, kGfFar = 1.0e6f;
+  if (distance < kGfNear) distance += kGfNear;
 
   frame.origin = Add(center, Mul(pos_dir, distance));
   frame.forward = Normalize(fwd);
   frame.right = Normalize(Cross(frame.forward, up_vec));
   if (Length(frame.right) < 1.0e-6f) frame.right = Vec3{1.0f, 0.0f, 0.0f};
   frame.up = Normalize(Cross(frame.right, frame.forward));
-  const float diag = Length(dim);
-  frame.znear = std::max(1.0e-4f, distance - diag);
-  frame.zfar = distance + diag * 2.0f;
+  // Same clipping range as usdrecord, so near-plane clipping and the window
+  // depth AOV agree with Storm.
+  frame.znear = kGfNear;
+  frame.zfar = kGfFar;
   return frame;
 }
 
@@ -4809,7 +5128,9 @@ void ResolveCameraCore(RenderContext &ctx) {
         {
           double dh = double(ctx.width) / double(cam_aspect);
           if (!std::isfinite(dh)) dh = 540.0;
-          height = std::max(1, int(std::lround(std::min(32768.0, dh))));
+          // usdrecord truncates width/aspect; elsewhere round to nearest.
+          dh = std::min(32768.0, dh);
+          height = std::max(1, int(opt.usdrecord_look ? std::floor(float(dh)) : std::lround(dh)));
         }
       }
     } else {
@@ -4823,7 +5144,22 @@ void ResolveCameraCore(RenderContext &ctx) {
                                    height, ctx.up_axis);
     }
   } else if (opt.autoframe) {
-    ctx.camera = MakeUsdRecordCamera(ctx.bounds, ctx.up_axis, ctx.width, &height);
+    // usdrecord: with no --camera and no RenderSettings camera, use the
+    // pipeline primary camera (UsdUtilsGetPrimaryCameraName = "main_cam",
+    // matched by prim name) before framing the stage.
+    float cam_aspect = 0.0f;
+    if (FindCoreCameraFrame(ctx.stage, "main_cam", ctx.frame_time, &ctx.camera,
+                            &cam_aspect) && cam_aspect > 0.0f) {
+      if (height <= 0) {
+        const double dh = std::min(32768.0, double(ctx.width) / double(cam_aspect));
+        height = std::max(1, int(std::floor(float(dh))));
+      }
+    } else {
+      ctx.camera = MakeUsdRecordCamera(
+          ComputeUsdRecordFrameBounds(ctx.stage, ctx.frame_time, opt.purpose_mask, ctx.bounds,
+                                  opt.usdrecord_look),
+          ctx.up_axis, ctx.width, &height);
+    }
   } else {
     if (height <= 0) height = 540;
     Options auto_opt = opt;
@@ -4962,6 +5298,77 @@ std::vector<lusdr::value::point3f> ReadCurvePointsCore(
 // legacy direct path uses. Curve hits/occlusion are then traced by RenderImage's
 // existing DirectScene path regardless of use_tlas. Returns false only on a
 // LightRT build failure.
+// Refine cubic BasisCurves (bspline / catmullRom / bezier, nonperiodic) into
+// polylines with 8 samples per span. Widths follow the control points (vertex)
+// or the span ends (varying). Returns false for linear or unsupported curves.
+static bool RefineCubicCurvesCore(const lightusd::UsdPrim &prim, const float *pts,
+                                  size_t npts, const std::vector<int> &counts,
+                                  const std::vector<float> &widths,
+                                  std::vector<float> *out_pts,
+                                  std::vector<int> *out_counts,
+                                  std::vector<float> *out_widths) {
+  if (prim.GetTypeName() != "BasisCurves") return false;
+  auto token = [&](const char *name, const char *fallback) {
+    const lightusd::Value *v = prim.GetPropertyValue(name);
+    const auto t = v ? v->as_token() : nullptr;
+    return t ? std::string(*t) : std::string(fallback);
+  };
+  if (token("type", "cubic") != "cubic") return false;
+  const std::string basis = token("basis", "bezier");
+  if (token("wrap", "nonperiodic") != "nonperiodic") return false;
+  if (basis != "bspline" && basis != "catmullRom" && basis != "bezier") return false;
+  constexpr int kSamples = 8;
+  const bool vertex_w = widths.size() == npts;
+  size_t cursor = 0;
+  size_t varying_cursor = 0;
+  for (int c : counts) {
+    const size_t n = size_t(std::max(0, c));
+    const size_t step = basis == "bezier" ? 3 : 1;
+    const size_t spans =
+        basis == "bezier" ? (n >= 1 ? (n - 1) / 3 : 0) : (n >= 3 ? n - 3 : 0);
+    if (cursor + n > npts || n < 4) {
+      // Skipped curve: keep the varying-width cursor in step for the rest.
+      cursor += n;
+      varying_cursor += spans + 1;
+      continue;
+    }
+    int emitted = 0;
+    for (size_t s = 0; s < spans; ++s) {
+      const size_t b = cursor + s * step;
+      for (int k = (s == 0 ? 0 : 1); k <= kSamples; ++k) {
+        const float t = float(k) / kSamples, t2 = t * t, t3 = t2 * t, it = 1 - t;
+        float w[4];
+        if (basis == "bspline") {
+          w[0] = it * it * it / 6; w[1] = (3 * t3 - 6 * t2 + 4) / 6;
+          w[2] = (-3 * t3 + 3 * t2 + 3 * t + 1) / 6; w[3] = t3 / 6;
+        } else if (basis == "catmullRom") {
+          w[0] = 0.5f * (-t3 + 2 * t2 - t); w[1] = 0.5f * (3 * t3 - 5 * t2 + 2);
+          w[2] = 0.5f * (-3 * t3 + 4 * t2 + t); w[3] = 0.5f * (t3 - t2);
+        } else {
+          w[0] = it * it * it; w[1] = 3 * it * it * t; w[2] = 3 * it * t2; w[3] = t3;
+        }
+        float p[3] = {0, 0, 0}, wd = 0;
+        for (int j = 0; j < 4; ++j)
+          for (int a = 0; a < 3; ++a) p[a] += w[j] * pts[(b + size_t(j)) * 3 + size_t(a)];
+        if (vertex_w) {
+          for (int j = 0; j < 4; ++j) wd += w[j] * widths[b + size_t(j)];
+        } else if (widths.size() > varying_cursor + s + 1) {
+          wd = widths[varying_cursor + s] * it + widths[varying_cursor + s + 1] * t;
+        } else {
+          wd = widths.empty() ? 0.02f : widths[0];
+        }
+        out_pts->insert(out_pts->end(), {p[0], p[1], p[2]});
+        out_widths->push_back(wd);
+        ++emitted;
+      }
+    }
+    out_counts->push_back(emitted);
+    cursor += n;
+    varying_cursor += spans + 1;
+  }
+  return !out_counts->empty();
+}
+
 bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
                      double time, bool include_flat) {
   if (jobs.empty()) return true;
@@ -5060,7 +5467,48 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
   // splitting them, which defeated the chunk limit for scenes with many large
   // curve prims. Each local carrier is released after its LightRT chunks are
   // built, so peak memory is bounded by one source prim plus one chunk.
+  // Points prims: one LightRT point cloud (spheres; ray-facing discs under
+  // -usdrecordLook, as Storm's refined sprites).
+  std::vector<float> point_centers, point_radii;
+  std::vector<TriInfo> point_info;
+  auto display_colors = [&](const lightusd::UsdPrim &prim) {
+    return ReadFloatArrayLazy(prim, "primvars:displayColor", time);
+  };
   for (const CurveJobCore &job : jobs) {
+    if (job.prim.GetTypeName() == "Points") {
+      lightusd::tydra::ValueArrayRead<float> pts;
+      if (!ReadFloatArrayViewLazy(job.prim, "points", time, &pts) ||
+          pts.size() < 3)
+        continue;
+      const size_t n = pts.size() / 3;
+      const std::vector<float> widths = ReadFloatArrayLazy(job.prim, "widths", time);
+      const std::vector<float> colors = display_colors(job.prim);
+      const float scale = ApproxScale(job.world);
+      const uint32_t id = CapturePrimId(job.prim.GetPath().str());
+      for (size_t i = 0; i < n; ++i) {
+        const Vec3 p = TransformPoint(
+            job.world, Vec3{pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2]});
+        const float w = widths.size() >= n ? widths[i]
+                        : !widths.empty()  ? widths[0] : 1.0f;
+        point_centers.insert(point_centers.end(), {p.x, p.y, p.z});
+        point_radii.push_back(std::max(1.0e-5f, 0.5f * w * scale));
+        TriInfo ti;
+        ti.p0 = p;
+        ti.base_color = kCurveColor;
+        const size_t ci = colors.size() >= n * 3 ? i : 0;
+        if (colors.size() >= ci * 3 + 3)
+          ti.base_color = Vec3{colors[ci * 3], colors[ci * 3 + 1], colors[ci * 3 + 2]};
+        else
+          ti.base_color = Vec3{0.5f, 0.5f, 0.5f};
+        ti.capture_prim_id = id;
+        point_info.push_back(ti);
+        // Storm/UsdGeomPoints extent includes the widths.
+        const float r = point_radii.back();
+        Expand(&ctx.bounds, Sub(p, Vec3{r, r, r}));
+        Expand(&ctx.bounds, Add(p, Vec3{r, r, r}));
+      }
+      continue;
+    }
     CurvePointViewCore point_source;
     if (!ReadCurvePointViewCore(job.prim, time, ctx.clip_stage_loader,
                                 &point_source)) {
@@ -5113,15 +5561,66 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
       if (hermite && have_tangents && !tangents.empty())
         std::cerr << "WARN: HermiteCurves '" << job.prim.GetPath().str()
                   << "' tangents do not match points; using control polygon.\n";
-      AppendLinearCurveStrands(point_source.view.begin(),
-                               point_source.view.size() / 3, counts, widths,
+      // Cubic BasisCurves are refined to polylines (8 samples per span);
+      // constant widths are expanded per point.
+      const float *src = point_source.view.begin();
+      size_t src_n = point_source.view.size() / 3;
+      std::vector<float> refined_points;
+      std::vector<int> refined_counts;
+      std::vector<float> refined_widths;
+      if (widths.size() == 1) widths.assign(src_n, widths[0]);
+      if (RefineCubicCurvesCore(job.prim, src, src_n, counts, widths,
+                                &refined_points, &refined_counts,
+                                &refined_widths)) {
+        src = refined_points.data();
+        src_n = refined_points.size() / 3;
+        counts = refined_counts;
+        widths = refined_widths;
+      }
+      AppendLinearCurveStrands(src, src_n, counts, widths,
                                job.world, &curve_points, &curve_radii,
                                &curve_first, &curve_count, &curve_info,
                                &ctx.bounds);
     }
+    {
+      // primvars:displayColor (constant / uniform per curve / first vertex)
+      // and the primId of every segment.
+      const std::vector<float> colors = display_colors(job.prim);
+      const uint32_t id = CapturePrimId(job.prim.GetPath().str());
+      size_t seg = 0, vtx = 0;
+      for (size_t k = 0; k < counts.size(); ++k) {
+        const size_t c = size_t(std::max(0, counts[k]));
+        size_t ci = 0;
+        if (colors.size() == counts.size() * 3) ci = k;
+        else if (colors.size() == total_points * 3) ci = std::min(vtx, total_points - 1);
+        Vec3 col{0.5f, 0.5f, 0.5f};
+        if (colors.size() >= ci * 3 + 3)
+          col = Vec3{colors[ci * 3], colors[ci * 3 + 1], colors[ci * 3 + 2]};
+        for (size_t i = 0; i + 1 < c && seg < curve_info.size(); ++i, ++seg) {
+          if (!colors.empty()) curve_info[seg].base_color = col;
+          curve_info[seg].capture_prim_id = id;
+        }
+        vtx += k < counts32.size() ? size_t(std::max(0, counts32[k])) : c;
+      }
+      // uniform colours index authored curves; refined counts keep one entry
+      // per authored curve, vertex colours use the authored first vertex.
+    }
     if (curve_first.empty()) {
       ++ctx.stats.skipped_curves;
       continue;
+    }
+    // UsdGeomCurves::ComputeExtent: the authored control points padded by
+    // the largest half-width (cubic curves stay inside their hull).
+    {
+      float max_r = 0.0f;
+      for (float r : curve_radii) max_r = std::max(max_r, r);
+      const float *cp = point_source.view.begin();
+      for (size_t i = 0; i < total_points; ++i) {
+        const Vec3 p = TransformPoint(job.world,
+                                      Vec3{cp[i * 3], cp[i * 3 + 1], cp[i * 3 + 2]});
+        Expand(&ctx.bounds, Sub(p, Vec3{max_r, max_r, max_r}));
+        Expand(&ctx.bounds, Add(p, Vec3{max_r, max_r, max_r}));
+      }
     }
     if (!build_curve_chunks(
             curve_points, curve_radii, curve_first, curve_count,
@@ -5130,6 +5629,19 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
                  : &ctx.direct.round_curve_chunks,
             flat, flat ? "flat" : "round"))
       return false;
+  }
+  ctx.direct.curves_face_viewer = ctx.opt.usdrecord_look;
+  if (!point_info.empty()) {
+    ctx.direct.points_as_discs = ctx.opt.usdrecord_look;
+    ctx.direct.points.reset(lrt_points_scene_build(
+        point_centers.data(), point_radii.data(), nullptr,
+        ctx.direct.points_as_discs ? LRT_POINT_DISC : LRT_POINT_SPHERE,
+        point_radii.size(), &build_opts, &lrt_err));
+    if (!ctx.direct.points) {
+      std::cerr << "Failed to build LightRT point scene (err=" << int(lrt_err) << ").\n";
+      return false;
+    }
+    ctx.direct.point_info = std::move(point_info);
   }
   if (ctx.opt.stats) {
     std::cerr << "native curves: round " << ctx.direct.round_curve_chunks.size()
@@ -5339,9 +5851,11 @@ bool BuildCoreGaussianEllipses(const lightusd::Stage &stage,
     return true;
   };
   size_t count_seen = 0;
-  auto visit = [&](const auto &self, const lightusd::UsdPrim &prim,
-                   const matrix4d &parent) -> void {
-    if (!prim.IsActive() || !build_ok) return;
+  // One prim; returns true to descend with *child_world. Driven by the
+  // explicit stack below (nesting comes from the file).
+  auto visit = [&](const lightusd::UsdPrim &prim, const matrix4d &parent,
+                   matrix4d *child_world) -> bool {
+    if (!prim.IsActive() || !build_ok) return false;
     double dmat[16];
     lightusd::tydra::ComputeLocalTransform(prim, dmat, time);
     const matrix4d local = Mat4FromArray(dmat);
@@ -5352,7 +5866,7 @@ bool BuildCoreGaussianEllipses(const lightusd::Stage &stage,
       if (!lightusd::GetParticleFieldData(
               stage, prim, &field, time, &field_warning)) {
         build_ok = false;
-        return;
+        return false;
       }
       if (!field_warning.empty()) std::cerr << field_warning << "\n";
       // Keep uncompressed USDC arrays borrowed from the retained crate buffer
@@ -5375,9 +5889,8 @@ bool BuildCoreGaussianEllipses(const lightusd::Stage &stage,
           ReadFloatArrayViewLazy(prim, field.opacities_property.c_str(), time,
                                  &op);
       if (!have_p || !have_s || p.size() < 3 || s.size() < 3) {
-        for (const lightusd::UsdPrim &child : prim.GetChildren())
-          self(self, child, world);
-        return;
+        *child_world = world;
+        return true;
       }
       const size_t n = std::min(p.size() / 3, s.size() / 3);
       GaussianDcReader dc(prim, field.spherical_harmonics_property, time, n);
@@ -5443,11 +5956,22 @@ bool BuildCoreGaussianEllipses(const lightusd::Stage &stage,
         }
       }
     }
-    for (const lightusd::UsdPrim &child : prim.GetChildren())
-      self(self, child, world);
+    *child_world = world;
+    return true;
   };
-  for (const lightusd::UsdPrim &root : stage.GetRootPrims())
-    visit(visit, root, matrix4d::identity());
+  for (const lightusd::UsdPrim &root : stage.GetRootPrims()) {
+    std::vector<std::pair<lightusd::UsdPrim, matrix4d>> stack;
+    stack.emplace_back(root, matrix4d::identity());
+    while (!stack.empty()) {
+      const std::pair<lightusd::UsdPrim, matrix4d> item = std::move(stack.back());
+      stack.pop_back();
+      matrix4d world;
+      if (!visit(item.first, item.second, &world)) continue;
+      const auto children = item.first.GetChildren();
+      for (auto it = children.rbegin(); it != children.rend(); ++it)
+        stack.emplace_back(*it, world);
+    }
+  }
   if (!build_ok) return false;
   if (!flush_chunk()) return false;
   if (total_count == 0) return true;
@@ -5523,16 +6047,16 @@ matrix4d InstanceTRS(const float *pos, const float *quat_wxyz,
 // Recursively collect curve prims under `prim`, accumulating world transforms in
 // the row-vector convention. Used both at scene level and to gather a
 // PointInstancer prototype's curves (relative to the prototype root).
-void CollectCurvesCoreRec(const lightusd::UsdPrim &prim,
-                          const matrix4d &parent_world,
-                          lusdr::Purpose inherited_purpose, double time,
-                          std::vector<CurveJobCore> *out) {
-  if (!prim.IsActive()) return;  // inactive prim + its subtree are pruned
+static bool CollectCurvesNode(const lightusd::UsdPrim &prim,
+    const matrix4d &parent_world, lusdr::Purpose inherited_purpose, double time,
+    std::vector<CurveJobCore> *out, matrix4d *child_world,
+    lusdr::Purpose *child_purpose) {
+  if (!prim.IsActive()) return false;  // inactive prim + its subtree are pruned
   // visibility="invisible" prunes the prim and its subtree (parity with the
   // legacy path and UsdGeomImageable).
   if (const lightusd::Value *vv = prim.GetPropertyValue("visibility")) {
     if (auto t = vv->as_token()) {
-      if (*t == "invisible") return;
+      if (*t == "invisible") return false;
     }
   }
   double dmat[16];
@@ -5545,10 +6069,10 @@ void CollectCurvesCoreRec(const lightusd::UsdPrim &prim,
   // (curve) instancing is flattened separately, like the mesh path (else the nested
   // instancer's scatter collapses to a single curve copy). No-op for plain curve
   // prototypes.
-  if (prim.GetTypeName() == "PointInstancer") return;
+  if (prim.GetTypeName() == "PointInstancer") return false;
   {
     const lightusd::PrimSpec *s = prim.GetPrimSpec();
-    if (s && !s->meta().instance_prototype().empty()) return;
+    if (s && !s->meta().instance_prototype().empty()) return false;
   }
   if (IsCurvePrimCore(prim)) {
     CurveJobCore cj;
@@ -5557,8 +6081,36 @@ void CollectCurvesCoreRec(const lightusd::UsdPrim &prim,
     cj.purpose = purpose;
     out->push_back(std::move(cj));
   }
-  for (const lightusd::UsdPrim &child : prim.GetChildren())
-    CollectCurvesCoreRec(child, world, purpose, time, out);
+  *child_world = world;
+  *child_purpose = purpose;
+  return true;
+}
+
+// Pre-order walk (explicit stack: nesting comes from the file).
+void CollectCurvesCoreRec(const lightusd::UsdPrim &prim,
+                          const matrix4d &parent_world,
+                          lusdr::Purpose inherited_purpose, double time,
+                          std::vector<CurveJobCore> *out) {
+  struct Item {
+    lightusd::UsdPrim prim;
+    matrix4d parent_world;
+    lusdr::Purpose inherited_purpose;
+  };
+  std::vector<Item> stack;
+  stack.push_back(Item{prim, parent_world, inherited_purpose});
+  while (!stack.empty()) {
+    const Item item = std::move(stack.back());
+    stack.pop_back();
+    matrix4d child_world{};
+    lusdr::Purpose child_purpose{};
+    if (!CollectCurvesNode(item.prim, item.parent_world, item.inherited_purpose,
+        time, out, &child_world, &child_purpose))
+      continue;
+    const auto children = item.prim.GetChildren();
+    for (auto it = children.rbegin(); it != children.rend(); ++it) {
+      stack.push_back(Item{*it, child_world, child_purpose});
+    }
+  }
 }
 
 // Collect a PointInstancer prototype's curves with transforms relative to the
@@ -5728,25 +6280,23 @@ void CollectPointInstancer(const lightusd::Stage &stage,
 // into; instead each placement is recorded as an InstanceRT and its prototype
 // (deduped by path+purpose) is queued for a BLAS build. This keeps each
 // prototype's geometry stored once. Honors `mask`.
-void CollectSceneSplit(const lightusd::Stage &stage,
-                       const lightusd::UsdPrim &prim,
-                       const matrix4d &parent_world,
-                       lusdr::Purpose inherited_purpose, double time,
-                       const std::vector<std::string> &mask,
-                       std::vector<MeshJobCore> *base_jobs,
-                       std::vector<InstanceRT> *instances,
-                       std::unordered_map<std::string, uint32_t> *proto_ids,
-                       std::vector<ProtoBuildReq> *protos,
-                       std::vector<CurveJobCore> *curve_jobs,
-                       CurveProtoCollect *curve_inst, RTPreviewStats *stats,
-                       const std::unordered_set<std::string> *proto_holders) {
+static bool CollectSceneSplitNode(const lightusd::Stage &stage,
+    const lightusd::UsdPrim &prim, const matrix4d &parent_world,
+    lusdr::Purpose inherited_purpose, double time,
+    const std::vector<std::string> &mask, std::vector<MeshJobCore> *base_jobs,
+    std::vector<InstanceRT> *instances,
+    std::unordered_map<std::string, uint32_t> *proto_ids,
+    std::vector<ProtoBuildReq> *protos, std::vector<CurveJobCore> *curve_jobs,
+    CurveProtoCollect *curve_inst, RTPreviewStats *stats,
+    const std::unordered_set<std::string> *proto_holders, matrix4d *child_world,
+    lusdr::Purpose *child_purpose) {
   if (!prim.IsActive() || prim.GetSpecifier() == lightusd::PrimSpecifier::Class)
-    return;
+    return false;
   // visibility="invisible" prunes the prim and its subtree (parity with the
   // legacy path and UsdGeomImageable).
   if (const lightusd::Value *vv = prim.GetPropertyValue("visibility")) {
     if (auto t = vv->as_token()) {
-      if (*t == "invisible") return;
+      if (*t == "invisible") return false;
     }
   }
   double dmat[16];
@@ -5803,7 +6353,7 @@ void CollectSceneSplit(const lightusd::Stage &stage,
         curve_inst->instances.push_back(ci);
       }
     }
-    return;
+    return false;
   }
 
   // UsdGeomPointInstancer: expand into TLAS placements (one BLAS per prototype,
@@ -5813,7 +6363,7 @@ void CollectSceneSplit(const lightusd::Stage &stage,
   if (prim.GetTypeName() == "PointInstancer") {
     CollectPointInstancer(stage, prim, world, purpose, time, mask, instances,
                           proto_ids, protos, curve_inst, stats);
-    return;
+    return false;
   }
 
   if (IsTriangleMeshCore(prim) &&
@@ -5823,7 +6373,8 @@ void CollectSceneSplit(const lightusd::Stage &stage,
     job.world = world;
     job.purpose = purpose;
     base_jobs->push_back(std::move(job));
-  } else if (curve_jobs && IsCurvePrimCore(prim) &&
+  } else if (curve_jobs &&
+             (IsCurvePrimCore(prim) || prim.GetTypeName() == "Points") &&
              PathMatchesMask(prim.GetPath().str(), mask)) {
     CurveJobCore cj;
     cj.prim = prim;
@@ -5831,10 +6382,46 @@ void CollectSceneSplit(const lightusd::Stage &stage,
     cj.purpose = purpose;
     curve_jobs->push_back(std::move(cj));
   }
-  for (const lightusd::UsdPrim &child : prim.GetChildren()) {
-    CollectSceneSplit(stage, child, world, purpose, time, mask, base_jobs,
-                      instances, proto_ids, protos, curve_jobs, curve_inst,
-                      stats, proto_holders);
+  *child_world = world;
+  *child_purpose = purpose;
+  return true;
+}
+
+// Pre-order walk over the scene (explicit stack: prim nesting comes from the
+// file, and the per-prim work above needs a ~12 KB frame).
+void CollectSceneSplit(const lightusd::Stage &stage,
+                       const lightusd::UsdPrim &prim,
+                       const matrix4d &parent_world,
+                       lusdr::Purpose inherited_purpose, double time,
+                       const std::vector<std::string> &mask,
+                       std::vector<MeshJobCore> *base_jobs,
+                       std::vector<InstanceRT> *instances,
+                       std::unordered_map<std::string, uint32_t> *proto_ids,
+                       std::vector<ProtoBuildReq> *protos,
+                       std::vector<CurveJobCore> *curve_jobs,
+                       CurveProtoCollect *curve_inst, RTPreviewStats *stats,
+                       const std::unordered_set<std::string> *proto_holders) {
+  struct Item {
+    lightusd::UsdPrim prim;
+    matrix4d parent_world;
+    lusdr::Purpose inherited_purpose;
+  };
+  std::vector<Item> stack;
+  stack.push_back(Item{prim, parent_world, inherited_purpose});
+  while (!stack.empty()) {
+    const Item item = std::move(stack.back());
+    stack.pop_back();
+    matrix4d child_world{};
+    lusdr::Purpose child_purpose{};
+    if (!CollectSceneSplitNode(stage, item.prim, item.parent_world,
+        item.inherited_purpose, time, mask, base_jobs, instances, proto_ids,
+        protos, curve_jobs, curve_inst, stats, proto_holders, &child_world,
+        &child_purpose))
+      continue;
+    const auto children = item.prim.GetChildren();
+    for (auto it = children.rbegin(); it != children.rend(); ++it) {
+      stack.push_back(Item{*it, child_world, child_purpose});
+    }
   }
 }
 
@@ -5846,16 +6433,16 @@ void CollectSceneSplit(const lightusd::Stage &stage,
 // nested instanced curves are routed to a throwaway collector (their geometry still
 // renders once via the per-prototype curve BLAS). Mirrors the instance branches of
 // CollectSceneSplit; base meshes are left to CollectProtoJobs.
-void CollectProtoMeshNestingRec(
-    const lightusd::Stage &stage, const lightusd::UsdPrim &prim,
-    const matrix4d &parent_world, lusdr::Purpose inherited_purpose, double time,
+static bool CollectProtoMeshNestingNode(const lightusd::Stage &stage,
+    const lightusd::UsdPrim &prim, const matrix4d &parent_world,
+    lusdr::Purpose inherited_purpose, double time,
     const std::vector<std::string> &mask, std::vector<InstanceRT> *nested,
     std::vector<CurveInstanceRT> *nested_curves,
     std::unordered_map<std::string, uint32_t> *proto_ids,
     std::vector<ProtoBuildReq> *protos, CurveProtoCollect *curve_inst,
     RTPreviewStats *stats,
-    const std::unordered_set<std::string> *proto_holders) {
-  if (!prim.IsActive()) return;  // inactive prim + its subtree are pruned
+    matrix4d *child_world, lusdr::Purpose *child_purpose) {
+  if (!prim.IsActive()) return false;  // inactive prim + its subtree are pruned
   double dmat[16];
   lightusd::tydra::ComputeLocalTransform(prim, dmat, time);
   const matrix4d local = Mat4FromArray(dmat);
@@ -5896,7 +6483,7 @@ void CollectProtoMeshNestingRec(
         nested_curves->push_back(ci);
       }
     }
-    return;
+    return false;
   }
 
   // Nested PointInstancer: reuse the top-level expander, directing its mesh
@@ -5905,14 +6492,46 @@ void CollectProtoMeshNestingRec(
   if (prim.GetTypeName() == "PointInstancer") {
     CollectPointInstancer(stage, prim, world, purpose, time, mask, nested,
                           proto_ids, protos, curve_inst, stats, nested_curves);
-    return;
+    return false;
   }
 
-  for (const lightusd::UsdPrim &child : prim.GetChildren()) {
-    if (proto_holders && proto_holders->count(child.GetPath().str())) continue;
-    CollectProtoMeshNestingRec(stage, child, world, purpose, time, mask, nested,
-                               nested_curves, proto_ids, protos, curve_inst, stats,
-                               proto_holders);
+  *child_world = world;
+  *child_purpose = purpose;
+  return true;
+}
+
+// Pre-order walk over a prototype subtree (explicit stack: nesting comes from
+// the file).
+void CollectProtoMeshNestingRec(
+    const lightusd::Stage &stage, const lightusd::UsdPrim &prim,
+    const matrix4d &parent_world, lusdr::Purpose inherited_purpose, double time,
+    const std::vector<std::string> &mask, std::vector<InstanceRT> *nested,
+    std::vector<CurveInstanceRT> *nested_curves,
+    std::unordered_map<std::string, uint32_t> *proto_ids,
+    std::vector<ProtoBuildReq> *protos, CurveProtoCollect *curve_inst,
+    RTPreviewStats *stats,
+    const std::unordered_set<std::string> *proto_holders) {
+  struct Item {
+    lightusd::UsdPrim prim;
+    matrix4d parent_world;
+    lusdr::Purpose inherited_purpose;
+  };
+  std::vector<Item> stack;
+  stack.push_back(Item{prim, parent_world, inherited_purpose});
+  while (!stack.empty()) {
+    const Item item = std::move(stack.back());
+    stack.pop_back();
+    matrix4d child_world{};
+    lusdr::Purpose child_purpose{};
+    if (!CollectProtoMeshNestingNode(stage, item.prim, item.parent_world,
+        item.inherited_purpose, time, mask, nested, nested_curves, proto_ids,
+        protos, curve_inst, stats, &child_world, &child_purpose))
+      continue;
+    const auto children = item.prim.GetChildren();
+    for (auto it = children.rbegin(); it != children.rend(); ++it) {
+      if (proto_holders && proto_holders->count(it->GetPath().str())) continue;
+      stack.push_back(Item{*it, child_world, child_purpose});
+    }
   }
 }
 
@@ -5941,17 +6560,24 @@ void CollectProtoMeshNesting(
 // of instance_prototype()). Walks the same prims CollectSceneSplit collects as
 // base geometry -- it stops at instance proxies and PointInstancers, so its cost
 // is one base-graph traversal (no instance multiplicity), not the expanded set.
-void CollectPrototypePaths(const lightusd::UsdPrim &prim,
+void CollectPrototypePaths(const lightusd::UsdPrim &root,
                            std::unordered_set<std::string> *out) {
-  if (!prim.IsActive()) return;  // inactive prim + its subtree are pruned
-  const lightusd::PrimSpec *spec = prim.GetPrimSpec();
-  if (spec && !spec->meta().instance_prototype().empty()) {
-    out->insert(spec->meta().instance_prototype());
-    return;  // proxy children come from the prototype; don't descend
+  // Explicit stack (nesting comes from the file); the result is a set, so
+  // visit order does not matter.
+  std::vector<lightusd::UsdPrim> stack{root};
+  while (!stack.empty()) {
+    const lightusd::UsdPrim prim = std::move(stack.back());
+    stack.pop_back();
+    if (!prim.IsActive()) continue;  // inactive prim + its subtree are pruned
+    const lightusd::PrimSpec *spec = prim.GetPrimSpec();
+    if (spec && !spec->meta().instance_prototype().empty()) {
+      out->insert(spec->meta().instance_prototype());
+      continue;  // proxy children come from the prototype; don't descend
+    }
+    if (prim.GetTypeName() == "PointInstancer") continue;
+    for (const lightusd::UsdPrim &child : prim.GetChildren())
+      stack.push_back(child);
   }
-  if (prim.GetTypeName() == "PointInstancer") return;
-  for (const lightusd::UsdPrim &child : prim.GetChildren())
-    CollectPrototypePaths(child, out);
 }
 
 // Collect a prototype's mesh jobs in prototype-LOCAL space (the holder prim at
@@ -6508,7 +7134,8 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
                 job.has_openpbr
                     ? Vec3{job.openpbr.coatColor[0], job.openpbr.coatColor[1],
                            job.openpbr.coatColor[2]}
-                    : Vec3{1.0f, 1.0f, 1.0f});
+                    : Vec3{1.0f, 1.0f, 1.0f},
+                job.color_primvar);
             r.mat.capture_prim_id = CapturePrimId(job.prim.GetPath().str());
             if (!r.uv1.empty()) {
               // Material lanes (RtTexUvLane) -> CPU shader lane slots.
@@ -6541,6 +7168,8 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
                 // when doubleSided was otherwise false.
                 for (FlatTri &ft : r.t) ft.double_sided = 1;
               }
+              r.mat.double_sided = 1;
+              r.back_mat.double_sided = 1;
             }
           }
         } catch (const std::bad_alloc &) {
@@ -6653,11 +7282,15 @@ void ExpandBoundsByTransformedO2W(Bounds *g, const Bounds &local,
 // instances, builds a two-level BVH (per-prototype BLAS + TLAS) so instanced
 // geometry is stored once; otherwise builds a single flat scene (byte-identical
 // to the historical path).
-static bool HasVolumePrim(const lightusd::UsdPrim &prim) {
-  if (!prim.IsActive()) return false;
-  if (prim.GetTypeName() == "Volume") return true;
-  for (const auto &child : prim.GetChildren())
-    if (HasVolumePrim(child)) return true;
+static bool HasVolumePrim(const lightusd::UsdPrim &root) {
+  std::vector<lightusd::UsdPrim> stack{root};  // explicit: depth from the file
+  while (!stack.empty()) {
+    const lightusd::UsdPrim prim = std::move(stack.back());
+    stack.pop_back();
+    if (!prim.IsActive()) continue;
+    if (prim.GetTypeName() == "Volume") return true;
+    for (const auto &child : prim.GetChildren()) stack.push_back(child);
+  }
   return false;
 }
 
@@ -6670,6 +7303,7 @@ static bool HasVolumePrim(const lightusd::Stage &stage) {
 bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   const Options &opt = ctx.opt;
   ctx.frame_time = time;
+  g_display_primvar_time.store(time, std::memory_order_relaxed);
   if (ctx.tlas) {
     lrt_tlas_free(ctx.tlas);
     ctx.tlas = nullptr;
@@ -6733,7 +7367,9 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   // instancers) build into ctx.direct as LightRT hair scenes; RenderImage traces
   // them via the DirectScene path in both the flat and TLAS render modes.
   if (!BuildCoreCurves(ctx, curve_jobs, time)) return false;
-  ctx.stats.curve_strands = curve_jobs.size();
+  ctx.stats.curve_strands = 0;
+  for (const CurveJobCore &cj : curve_jobs)
+    if (IsCurvePrimCore(cj.prim)) ++ctx.stats.curve_strands;
   // Curve extraction has copied the render-ready data into ctx.direct. The
   // authored prim handles/world transforms are no longer needed by this build
   // phase; releasing them before mesh material/BLAS work avoids carrying one
@@ -6828,7 +7464,7 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
     ctx.stats.build_seconds = ctx.stream_seconds;
     ctx.stats.packed_triangle_bytes =
         uint64_t(ctx.vertices.size()) * sizeof(float);
-    const bool have_curves = ctx.direct.has_round_curves() ||
+    const bool have_curves = ctx.direct.points || ctx.direct.has_round_curves() ||
                              ctx.direct.has_flat_curves() ||
                              ctx.direct.bez_curves || ctx.direct.has_ellipses();
     if (ctx.tris.empty()) {
@@ -7204,10 +7840,11 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
     if (kBuildPar <= 1) {
       lworker();
     } else {
-      std::vector<std::thread> lpool;
+      std::vector<std::unique_ptr<StackThread>> lpool;
       lpool.reserve(kBuildPar);
-      for (unsigned t = 0; t < kBuildPar; ++t) lpool.emplace_back(lworker);
-      for (std::thread &th : lpool) th.join();
+      for (unsigned t = 0; t < kBuildPar; ++t)
+        lpool.push_back(std::make_unique<StackThread>(lworker));
+      for (auto &th : lpool) th->join();
     }
     if (lfail.load()) {
       std::cerr << "Failed to build BLAS.\n";
@@ -7761,10 +8398,10 @@ Vec3 ReadLuxColor(const lightusd::Stage &stage, const lightusd::UsdPrim &prim,
   return Vec3{color[0], color[1], color[2]};
 }
 
-void CollectLightsCore(const lightusd::Stage &stage,
-                       const lightusd::UsdPrim &prim,
-                       const matrix4d &parent_world, double time,
-                       LightCache *cache, bool parent_visible) {
+static bool CollectLightsNode(const lightusd::Stage &stage,
+    const lightusd::UsdPrim &prim, const matrix4d &parent_world, double time,
+    LightCache *cache, bool parent_visible, matrix4d *child_world,
+    bool *child_visible) {
   double dmat[16];
   lightusd::tydra::ComputeLocalTransform(prim, dmat, time);
   const matrix4d local = Mat4FromArray(dmat);
@@ -7873,11 +8510,73 @@ void CollectLightsCore(const lightusd::Stage &stage,
             2.0f * kPi * (1.0f - std::cos(dst.distant_angle / 360.0f * kPi));
       }
     }
+    // -usdrecordLook: Storm (hdSt/light.cpp _ApproximateAreaLight) draws a
+    // shaped light as a point light at its origin with inverse-square falloff
+    // and intensity * 2^exposure * "maximum facing profile" area (pi r^2 for
+    // sphere/disk, w*h for rect, length*radius for cylinder; 1 when
+    // normalized). Rect and disk lights are spots (cutoff = ShapingAPI cone
+    // angle, default 90; falloff = focus) without an emitter cosine term.
+    if (StormLookCore() &&
+        (kind == PreviewLight::Kind::Sphere || kind == PreviewLight::Kind::Rect ||
+         kind == PreviewLight::Kind::Disk ||
+         kind == PreviewLight::Kind::Cylinder)) {
+      const float storm_radius = ReadCamFloatCore(prim, "inputs:radius", 0.5f);
+      float profile = 1.0f;
+      if (!normalize) {
+        if (kind == PreviewLight::Kind::Sphere || kind == PreviewLight::Kind::Disk)
+          profile = kPi * storm_radius * storm_radius;
+        else if (kind == PreviewLight::Kind::Rect)
+          profile = ReadCamFloatCore(prim, "inputs:width", 1.0f) *
+                    ReadCamFloatCore(prim, "inputs:height", 1.0f);
+        else
+          profile = ReadCamFloatCore(prim, "inputs:length", 1.0f) * storm_radius;
+      }
+      dst.storm_spot = kind == PreviewLight::Kind::Rect ||
+                       kind == PreviewLight::Kind::Disk;
+      if (dst.storm_spot) {
+        const float cone = ReadCamFloatCore(prim, "inputs:shaping:cone:angle", 90.0f);
+        dst.storm_spot_cos = std::cos(cone / 180.0f * kPi);
+        dst.storm_spot_focus =
+            std::max(0.0f, ReadCamFloatCore(prim, "inputs:shaping:focus", 0.0f));
+      }
+      dst.kind = PreviewLight::Kind::Point;
+      dst.radiance = Mul(color, scale * profile);
+      dst.area = 0.0f;
+      dst.radius = 0.0f;
+    }
     dst.power = std::max(0.0f, Luminance(dst.radiance) * std::max(1.0f, dst.area));
     cache->finite.push_back(std::move(dst));
   }
-  for (const lightusd::UsdPrim &c : prim.GetChildren())
-    CollectLightsCore(stage, c, world, time, cache, visible);
+  *child_world = world;
+  *child_visible = visible;
+  return true;
+}
+
+// Pre-order walk (explicit stack: nesting comes from the file).
+void CollectLightsCore(const lightusd::Stage &stage,
+                       const lightusd::UsdPrim &prim,
+                       const matrix4d &parent_world, double time,
+                       LightCache *cache, bool parent_visible) {
+  struct Item {
+    lightusd::UsdPrim prim;
+    matrix4d parent_world;
+    bool parent_visible;
+  };
+  std::vector<Item> stack;
+  stack.push_back(Item{prim, parent_world, parent_visible});
+  while (!stack.empty()) {
+    const Item item = std::move(stack.back());
+    stack.pop_back();
+    matrix4d child_world{};
+    bool child_visible{};
+    if (!CollectLightsNode(stage, item.prim, item.parent_world, time, cache,
+        item.parent_visible, &child_world, &child_visible))
+      continue;
+    const auto children = item.prim.GetChildren();
+    for (auto it = children.rbegin(); it != children.rend(); ++it) {
+      stack.push_back(Item{*it, child_world, child_visible});
+    }
+  }
 }
 
 // Load the scene via next, then stream + build the BVH at the initial time.
@@ -7896,13 +8595,30 @@ lightusd::UsdPrim FindDomeLightRec(const lightusd::UsdPrim &prim,
     if (out_world) *out_world = world;
     return prim;
   }
-  for (const lightusd::UsdPrim &c : prim.GetChildren()) {
-    matrix4d cw;
-    lightusd::UsdPrim r = FindDomeLightRec(c, world, time, &cw);
-    if (r.IsValid()) {
-      if (out_world) *out_world = cw;
-      return r;
+  // The rest of the subtree in pre-order, with an explicit stack (nesting
+  // comes from the file).
+  std::vector<std::pair<lightusd::UsdPrim, matrix4d>> stack;
+  {
+    const auto children = prim.GetChildren();
+    for (auto it = children.rbegin(); it != children.rend(); ++it)
+      stack.emplace_back(*it, world);
+  }
+  while (!stack.empty()) {
+    const std::pair<lightusd::UsdPrim, matrix4d> item = std::move(stack.back());
+    stack.pop_back();
+    double cmat[16];
+    lightusd::tydra::ComputeLocalTransform(item.first, cmat, time);
+    const matrix4d clocal = Mat4FromArray(cmat);
+    const matrix4d cworld = lightusd::tydra::HasResetXformStack(item.first)
+                                ? clocal
+                                : (clocal * item.second);
+    if (item.first.GetTypeName() == "DomeLight") {
+      if (out_world) *out_world = cworld;
+      return item.first;
     }
+    const auto children = item.first.GetChildren();
+    for (auto it = children.rbegin(); it != children.rend(); ++it)
+      stack.emplace_back(*it, cworld);
   }
   return lightusd::UsdPrim();
 }
@@ -8005,7 +8721,9 @@ bool BuildCoreIbl(const lightusd::Stage &stage, const Options &opt,
     if (!LoadEnvImageFromFile(path, scale, &env)) return false;
     env = RemapProbeToLatlong(std::move(env), probe_format);
   }
+  const bool textured = !env_path.empty();
   if (!BuildIblFromEnv(std::move(env), ibl)) return false;
+  ibl->textured = textured;
   ibl->rotated = rotated;
   ibl->rx = rx;
   ibl->ry = ry;
@@ -8127,6 +8845,10 @@ bool LoadCoreStageBudgeted(const Options &opt, lightusd::Stage *stage,
   session_options.composition.error_when_asset_not_found = true;
   session_options.composition.variant_overrides = opt.variant_overrides;
   session_options.composition.variant_overrides_by_path = opt.preview_variant_overrides;
+  // Host applications (lusdr_host.hh) add translators and search paths here;
+  // value clips below copy this configuration, so they translate alike.
+  if (const auto &configure = lusdrender::ActiveHostHooks().configure_resolver)
+    configure(session_options.resolver);
   // A render mask is also a composition boundary. Loading every payload and
   // filtering its geometry afterwards defeats the memory purpose of -mask on
   // payload-heavy scenes. Keep payloads whose authored prim path intersects a
@@ -8261,6 +8983,7 @@ bool CaptureSource(const std::string& source, CaptureAov* aov) {
   else if (source == "worldNormal" || source == "N") *aov = CaptureAov::WorldNormal;
   else if (source == "geometricNormal") *aov = CaptureAov::GeometricNormal;
   else if (source == "shadingNormal") *aov = CaptureAov::ShadingNormal;
+  else if (source == "Neye" || source == "eyeNormal") *aov = CaptureAov::EyeNormal;
   else if (source == "primId") *aov = CaptureAov::PrimId;
   else return false;
   return true;
@@ -8485,7 +9208,8 @@ bool BuildRenderContext(const Options &opt, RenderContext &ctx) {
   ctx.load_seconds = std::chrono::duration<double>(load_t1 - load_t0).count();
 
   if (!ApplyUsdRenderOptions(ctx.stage, &ctx.opt)) return false;
-  if (ctx.opt.aov == CaptureAov::ShadingNormal || ctx.opt.all_render_products)
+  if (ctx.opt.aov == CaptureAov::ShadingNormal ||
+      ctx.opt.aov == CaptureAov::EyeNormal || ctx.opt.all_render_products)
     ctx.opt.smooth = true;
   ctx.width = ctx.opt.width > 0 ? ctx.opt.width : 960;
 
@@ -8595,9 +9319,25 @@ static bool WriteCapturePrimMap(const RenderContext& ctx, const std::string& pat
   };
   for (const auto& mat : ctx.flat_mats) check(mat);
   for (const auto& b : ctx.blas) for (const auto& mat : b.mat_table) check(mat);
-  if (ctx.stats.curve_strands || !ctx.volumes.empty()) valid = false;
+  // Directly traced curves and points carry their prim's ID; instanced
+  // curves and volumes do not.
+  auto check_info = [&](const std::vector<TriInfo>& info) {
+    for (const TriInfo& ti : info)
+      if (!ti.capture_prim_id || !names.count(ti.capture_prim_id)) {
+        valid = false;
+        return;
+      }
+  };
+  for (const auto& chunk : ctx.direct.round_curve_chunks) check_info(chunk.info);
+  for (const auto& chunk : ctx.direct.flat_curve_chunks) check_info(chunk.info);
+  check_info(ctx.direct.round_curve_info);
+  check_info(ctx.direct.flat_curve_info);
+  check_info(ctx.direct.point_info);
+  if (ctx.direct.bez_curves || ctx.stats.curve_instances ||
+      !ctx.volumes.empty())
+    valid = false;
   if (!valid) {
-    std::cerr << "primId capture requires named source meshes without ID collisions (curves/volumes are unsupported)\n";
+    std::cerr << "primId capture requires named source meshes without ID collisions (instanced curves/volumes are unsupported)\n";
     return false;
   }
   Json entries = Json::array();
@@ -8967,6 +9707,10 @@ static double RenderCaptureProducts(RenderContext& ctx, const Options& original,
 }
 
 int RunRTPreviewCore(const Options &opt) {
+  SetCullSingleSidedBackFaces(!opt.usdrecord_sidedness);
+  SetSmoothFallbackNormals(opt.usdrecord_normals);
+  SetStormLook(opt.usdrecord_look);
+  ResetDisplayPrimvarTime();
   if (opt.all_render_products && (!opt.render_product.empty() || opt.aov_explicit || opt.rt_lod || opt.lod_stream)) {
     std::cerr << "--all-products cannot combine a single product/AOV or view-dependent LOD override\n";
     return EXIT_FAILURE;

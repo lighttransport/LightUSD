@@ -501,6 +501,15 @@ void AssetResolver::NormalizeConfigContext() {
         ? config_.host_services->current_directory() : std::string();
     if (config_.working_directory.empty()) config_.working_directory = ".";
   }
+  // Translator keys: normalized, empty/null dropped, a later entry replaces
+  // an earlier one for the same extension.
+  std::vector<AssetTranslator> translators;
+  {
+    std::lock_guard<std::mutex> lock(registry_mutex_);
+    translators.swap(config_.translators);
+    translator_count_.store(0, std::memory_order_relaxed);
+  }
+  for (auto& t : translators) RegisterAssetTranslator(t.extension, std::move(t.translate));
 }
 
 AssetResolver::AssetResolver() {
@@ -540,6 +549,8 @@ AssetResolver::AssetResolver(const AssetResolver& other) {
   aliases_ = other.aliases_;
   alias_count_.store(other.alias_count_.load(std::memory_order_relaxed),
                      std::memory_order_relaxed);
+  translator_count_.store(other.translator_count_.load(std::memory_order_relaxed),
+                          std::memory_order_relaxed);
   scheme_handler_count_.store(other.scheme_handler_count_.load(
                                    std::memory_order_relaxed),
                                std::memory_order_relaxed);
@@ -574,7 +585,9 @@ AssetResolver& AssetResolver::operator=(const AssetResolver& other) {
     aliases_ = other.aliases_;
     alias_count_.store(other.alias_count_.load(std::memory_order_relaxed),
                        std::memory_order_relaxed);
-    scheme_handler_count_.store(other.scheme_handler_count_.load(
+    translator_count_.store(other.translator_count_.load(std::memory_order_relaxed),
+                          std::memory_order_relaxed);
+  scheme_handler_count_.store(other.scheme_handler_count_.load(
                                      std::memory_order_relaxed),
                                  std::memory_order_relaxed);
     package_handler_count_.store(other.package_handler_count_.load(
@@ -606,6 +619,8 @@ AssetResolver::AssetResolver(AssetResolver&& other) noexcept {
   alias_count_.store(other.alias_count_.load(std::memory_order_relaxed),
                      std::memory_order_relaxed);
   other.alias_count_.store(0, std::memory_order_relaxed);
+  translator_count_.store(other.translator_count_.load(std::memory_order_relaxed),
+                          std::memory_order_relaxed);
   scheme_handler_count_.store(other.scheme_handler_count_.load(
                                    std::memory_order_relaxed),
                                std::memory_order_relaxed);
@@ -614,6 +629,7 @@ AssetResolver::AssetResolver(AssetResolver&& other) noexcept {
                                std::memory_order_relaxed);
   other.memory_asset_count_.store(0, std::memory_order_relaxed);
   other.scheme_handler_count_.store(0, std::memory_order_relaxed);
+  other.translator_count_.store(0, std::memory_order_relaxed);
   other.package_handler_count_.store(0, std::memory_order_relaxed);
   next_anonymous_id_ = other.next_anonymous_id_;
 }
@@ -645,7 +661,9 @@ AssetResolver& AssetResolver::operator=(AssetResolver&& other) noexcept {
     alias_count_.store(other.alias_count_.load(std::memory_order_relaxed),
                        std::memory_order_relaxed);
     other.alias_count_.store(0, std::memory_order_relaxed);
-    scheme_handler_count_.store(other.scheme_handler_count_.load(
+    translator_count_.store(other.translator_count_.load(std::memory_order_relaxed),
+                          std::memory_order_relaxed);
+  scheme_handler_count_.store(other.scheme_handler_count_.load(
                                      std::memory_order_relaxed),
                                  std::memory_order_relaxed);
     package_handler_count_.store(other.package_handler_count_.load(
@@ -653,6 +671,8 @@ AssetResolver& AssetResolver::operator=(AssetResolver&& other) noexcept {
                                  std::memory_order_relaxed);
     other.memory_asset_count_.store(0, std::memory_order_relaxed);
     other.scheme_handler_count_.store(0, std::memory_order_relaxed);
+    other.translator_count_.store(0, std::memory_order_relaxed);
+  other.translator_count_.store(0, std::memory_order_relaxed);
     other.package_handler_count_.store(0, std::memory_order_relaxed);
     next_anonymous_id_ = other.next_anonymous_id_;
   }
@@ -689,6 +709,68 @@ void AssetResolver::SetAssetReader(AssetReadCallback reader) {
   asset_reader_ = std::move(reader);
 }
 
+namespace {
+// Extension of the last path component, normalized like a registration key.
+// Package entries ("a.usdz[b.ext]") are not translated.
+std::string TranslatorKey(const std::string& path) {
+  if (path.empty() || path.back() == ']') return {};
+  const size_t slash = path.find_last_of("/\\");
+  const size_t dot = path.find_last_of('.');
+  if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) return {};
+  return AssetResolver::NormalizePackageExtension(path.substr(dot));
+}
+}  // namespace
+
+void AssetResolver::RegisterAssetTranslator(const std::string& extension,
+                                            AssetTranslateCallback translate) {
+  const std::string key = NormalizePackageExtension(extension);
+  if (key.empty() || !translate) return;
+  std::lock_guard<std::mutex> lock(registry_mutex_);
+  for (auto& t : config_.translators) {
+    if (t.extension == key) {
+      t.translate = std::move(translate);
+      return;
+    }
+  }
+  config_.translators.push_back({key, std::move(translate)});
+  translator_count_.store(config_.translators.size(), std::memory_order_relaxed);
+}
+
+bool AssetResolver::UnregisterAssetTranslator(const std::string& extension) {
+  const std::string key = NormalizePackageExtension(extension);
+  std::lock_guard<std::mutex> lock(registry_mutex_);
+  auto& v = config_.translators;
+  for (auto it = v.begin(); it != v.end(); ++it) {
+    if (it->extension == key) {
+      v.erase(it);
+      translator_count_.store(v.size(), std::memory_order_relaxed);
+      return true;
+    }
+  }
+  return false;
+}
+
+// The translator for `resolved_path`, copied under the lock so it can run
+// unlocked; empty when none.
+AssetTranslateCallback AssetResolver::FindAssetTranslator(
+    const std::string& resolved_path, std::string* key_out) const {
+  if (translator_count_.load(std::memory_order_relaxed) == 0) return {};
+  const std::string key = TranslatorKey(resolved_path);
+  if (key.empty()) return {};
+  std::lock_guard<std::mutex> lock(registry_mutex_);
+  for (const auto& t : config_.translators) {
+    if (t.extension == key) {
+      if (key_out) *key_out = key;
+      return t.translate;
+    }
+  }
+  return {};
+}
+
+bool AssetResolver::HasAssetTranslator(const std::string& resolved_path) const {
+  return static_cast<bool>(FindAssetTranslator(resolved_path, nullptr));
+}
+
 bool AssetResolver::HasMemoryAsset(const std::string& identifier) const {
   if (memory_asset_count_.load(std::memory_order_relaxed) == 0) return false;
   const std::string canonical = CanonicalPath(identifier);
@@ -697,7 +779,9 @@ bool AssetResolver::HasMemoryAsset(const std::string& identifier) const {
 }
 
 bool AssetResolver::HasUserCallbacks() const {
-  if (custom_resolver_ || asset_reader_) return true;
+  if (custom_resolver_ || asset_reader_ ||
+      translator_count_.load(std::memory_order_relaxed) != 0)
+    return true;
   if (scheme_handler_count_.load(std::memory_order_relaxed) == 0 &&
       package_handler_count_.load(std::memory_order_relaxed) == 0) {
     return false;
@@ -911,6 +995,16 @@ bool AssetResolver::ReadAsset(const std::string& resolved_path,
   }
   if (scheme_reader) return scheme_reader(resolved_path, out, err);
 
+  {
+    std::string key;
+    const AssetTranslateCallback translate = FindAssetTranslator(resolved_path, &key);
+    if (translate) {
+      if (translate(resolved_path, out, err)) return true;
+      if (err) *err += "ReadAsset: translator for `." + key + "` failed: " + resolved_path + "\n";
+      return false;
+    }
+  }
+
   if (asset_reader_) {
     return asset_reader_(resolved_path, out, err);
   }
@@ -975,6 +1069,12 @@ bool AssetResolver::ReadAssetToString(const std::string& resolved_path,
       scheme_reader = scheme_it->second.reader;
     }
   }
+  if (HasAssetTranslator(resolved_path)) {
+    std::vector<uint8_t> bytes;
+    if (!ReadAsset(resolved_path, &bytes, err)) return false;
+    out->assign(bytes.begin(), bytes.end());
+    return true;
+  }
   if (scheme_reader || asset_reader_) {
     std::vector<uint8_t> bytes;
     const bool read = scheme_reader
@@ -1036,11 +1136,14 @@ bool AssetResolver::ReadAsset(const ResolvedAsset& resolved,
     }
     return ReadAsset(package_path, out, err);
 #else
+    // A reader callback or translator for the package file owns its bytes.
+    if (NeedsResolverRead(package_path)) return ReadAsset(package_path, out, err);
     return ReadRegularFileInto(package_path, true, resolved.file_device,
                                resolved.file_inode, out, err);
 #endif
   }
-  if (!GetIdentifierScheme(resolved.resolved_path).empty() || asset_reader_) {
+  if (!GetIdentifierScheme(resolved.resolved_path).empty() ||
+      NeedsResolverRead(resolved.resolved_path)) {
     return ReadAsset(resolved.resolved_path, out, err);
   }
 #if defined(__EMSCRIPTEN__) || defined(LIGHTUSD_NO_NATIVE_RESOLVER_IO) || defined(_WIN32)

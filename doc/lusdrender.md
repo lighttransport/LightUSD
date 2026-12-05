@@ -1,4 +1,4 @@
-# lusdrender — GPU backend testing (Vulkan / Direct3D 11 / HIP)
+# lusdrender — GPU backend testing (Vulkan / Direct3D 11 / Direct3D 12 / HIP)
 
 `lusdrender` (CPU preview ray-tracer, see
 [`tools/lusdrender/README.md`](../tools/lusdrender/README.md)) has several optional
@@ -118,8 +118,20 @@ non-empty executable graph topology reached it.
   SDK is needed. Its compute shader (`d3d/shaders/trace_bvh.hlsl`) is
   **decompiled from the Vulkan SPIR-V with SPIRV-Cross**, so it traverses the
   BVH bit-for-bit identically; it just runs through the (much more mature on
-  older AMD cards) D3D driver. Unlike the Vulkan helper it batches the whole
-  frame's rays into **one** dispatch.
+  older AMD cards) D3D driver. Rays are traced per bounded geometry chunk in
+  dispatches of at most 65535 x 64 rays.
+- **Direct3D 12** (`-d3d12`) — `src/external/lightrt/lightrt_c_d3d12.cpp`.
+  Windows 10+, on by default (`-DLUSDRENDER_WITH_D3D12=ON`); d3d12 ships with
+  the OS and its headers with the Windows SDK. The same trace shader runs on a
+  D3D12 compute queue with every resource bound as a root parameter (root
+  constants b0, root SRVs t0..t2, root UAV u3), so no descriptor heaps.
+  `LRT_D3D12_DEBUG=1` enables the D3D12 debug layer; `LRT_D3D12_WARP=1` uses
+  the WARP software adapter.
+
+`-vk` (compute trace), `-d3d` and `-d3d12` share one host path
+(`lusdr_gpu_compute.cc`, `RunGpuComputeChunked`): the same camera rays, the
+same chunked nearest-hit merge and the same host shading as the Vulkan compute
+trace, so for the same scene the three backends write byte-identical images.
 
 ```sh
 # CPU reference (always correct):
@@ -138,8 +150,9 @@ lusdrender /path/to/island.usda island.png -largeSceneProfile island \
   -w 960 -height 540
 # HIP/ROCm compute trace (AMD; kernel compiled at runtime via hiprtc):
 lusdrender models/suzanne-pbr.usda hip.png -hip -w 320 -height 240 -autoframe
-# Direct3D 11 compute trace (Windows):
-lusdrender models/suzanne-pbr.usda d3d.png -d3d -w 320 -height 240 -autoframe
+# Direct3D 11 / 12 compute trace (Windows):
+lusdrender models/suzanne-pbr.usda d3d.png   -d3d   -w 320 -height 240 -autoframe
+lusdrender models/suzanne-pbr.usda d3d12.png -d3d12 -w 320 -height 240 -autoframe
 ```
 
 A correct GPU image must match the `-rtPreview` reference (same framed mesh).
@@ -364,6 +377,121 @@ channel preserves its existing selected-shading behavior and may include normal
 maps; use the explicit channels for diagnostics. These CPU captures do not certify
 the GPU backend. `tool-lusdrender-capture-normals` checks the two channels against
 an analytic nonuniformly scaled plane.
+
+### Matching a usdrecord image on the CPU path
+
+usdrecord (UsdAppUtilsFrameRecorder over Storm) differs from lusdrender's
+defaults in five ways. The CPU preview path (`-rtPreview`) has an option for
+each; the GPU backends reject them.
+
+| usdrecord behaviour | lusdrender option |
+| --- | --- |
+| No back-face culling. Only doubleSided surfaces face their normal to the viewer | `-usdrecordSidedness` |
+| Plain sRGB encoding, no tone map | `-displayTransform srgb` |
+| Clear colour (0,0,0,0). Alpha is coverage, colour is premultiplied | `-transparentBackground` |
+| 4x multisampling: coverage per sample, shading once per pixel | `-msaa 4` |
+| Smooth generated normals for meshes without valid authored normals | `-usdrecordNormals` |
+
+`-usdrecordLook` turns on all five, and also takes usdrecord's shading and
+scene defaults:
+
+| usdrecord behaviour | under `-usdrecordLook` |
+| --- | --- |
+| Camera headlight always on, added to authored lights | `-referenceCameraLightAdd` (`-disableCameraLight` turns it off) |
+| UsdPreviewSurface direct lobes, no ambient term | `-materialShading lightrt-bsdf`, default `-ambient` 0 |
+| Unbound prims: Hydra fallback simple material (Lambert + Blinn-Phong 32, 0.004 constant; scene lights /pi; dome irradiance + 0.04 dome ambient) | automatic |
+| Unnormalized DistantLight scaled by its cone solid angle; no shadows | `-distantSolidAngle -noLightShadows` |
+| Purposes default + proxy | unless `-purpose` is given |
+| An untextured DomeLight lights only the fallback material, not UsdPreviewSurface | automatic |
+| DomeLight lights the scene but is hidden from the camera | `-hideDome` (`-enableDomeLightVisibility` shows it) |
+| Depth AOV is OpenGL window depth over the camera clipping range | `-aovDepthMode window` |
+
+With `-autoframe` and no `-camera`, the camera is resolved as usdrecord does: a
+RenderSettings camera, else a prim named `main_cam`
+(UsdUtilsGetPrimaryCameraName), else FrameRecorder's free camera. The free
+camera frames implicit surfaces (Sphere, Cube, ...) by their analytic extent,
+uses GfCamera's clipping range [1, 1e6] with FrameRecorder's near-plane
+back-off, and the image height is `trunc(width / aspect)`.
+
+In every mode, a primvar whose element count does not match its interpolation
+(for example face-varying normals with more entries than face corners) is
+ignored, as Hydra does.
+
+```sh
+lusdrender scene.usda out.png -rtPreview -usdrecordLook -autoframe
+lusdrender scene.usda depth.pfm -usdrecordLook -autoframe --aov depth      # window depth
+lusdrender scene.usda neye.pfm -usdrecordLook -autoframe --aov eyeNormal   # Storm Neye
+```
+
+`tool-lusdrender-usdrecord-sidedness`, `tool-lusdrender-usdrecord-look` and
+`tool-lusdrender-usdrecord-aovs` cover these options without OpenUSD.
+
+#### Differential check against usdrecord
+
+`tools/render_compare/check_usdrecord_parity.py` renders a generated corpus
+(implicit and mesh primitives, Y/Z-up, `main_cam`, displayColor, UsdPreviewSurface
+diffuse/metal/specular-workflow/clearcoat, purposes, DistantLight, DomeLight)
+with both tools and compares colour (sRGB MAE/p99, alpha IoU), depth (window
+depth error), Neye (angle) and primId (label agreement after one-to-one id
+matching). It needs a usdrecord with the `--captureAov color|depth|Neye|primId`
+extension (raw `.pfm` for data AOVs):
+
+```sh
+LIGHTUSD_OPENUSD_PYTHON=/path/to/OpenUSD/.venv/bin/python3 \
+LIGHTUSD_OPENUSD_EXTRA_LIBS=/path/to/deps/lib \
+python3 tools/render_compare/check_usdrecord_parity.py \
+  --usdrecord-root /path/to/OpenUSD/install --lusdrender build/tools/lusdrender/lusdrender \
+  --out /tmp/usdrecord-parity --limits tests/feat/usdrecord-parity/limits.json
+```
+
+With `--assets-root` (or `LIGHTUSD_ASSETS_ROOT`) it also renders the
+lightusd-assets corpus `lightusd/usdrecord-parity/scenes`: textures (colour
+space, wrap, scale/bias, roughness/metallic, normal and emissive maps), opacity
+and cutout, primvar interpolations, implicit prims, subdivision, transform
+hierarchies, native and point instancing, GeomSubset materials, sidedness,
+orthographic and lens-shifted cameras, and sphere/rect/distant/dome lights.
+It also covers time samples (transforms, points, displayColor, visibility),
+UsdSkel skinning, MaterialX standard_surface (constant and textured), linear
+and cubic BasisCurves, Points, UsdTransform2d, primvar readers, authored
+faceVarying normals, leftHanded orientation, negative scale, holes,
+resetXformStack, references with variants, disk/cylinder/spot lights and
+colour temperature/exposure. A scene picks its render time with layer
+`customLayerData` `usdrecordParityFrame` and a usdrecord `--complexity` with
+`usdrecordParityComplexity` (curves and points need refined drawing). Per-scene
+tolerances and known differences are in `limits.json` under `"scenes"`.
+
+It writes `results.json` and an `index.html` grid. The ctest
+`tool-lusdrender-usdrecord-parity` runs it when `LIGHTUSD_USDRECORD_AOV_ROOT`
+points at such an install and skips otherwise. On the 60 scenes every
+one is within 5 sRGB levels of colour MAE (25 for curves and points), alpha IoU >= 0.99, window depth
+within 2e-4 and primId agreement 1.0, apart from one known difference: Storm
+alpha-blends the data AOVs of translucent fallback-material prims
+(`displayOpacity`).
+
+Data AOVs follow Storm under `-usdrecordLook`: cut-out holes and translucent
+UsdPreviewSurface prims write no depth, Neye or primId; Neye is the normal
+before normal mapping, flipped toward the viewer on doubleSided back faces.
+Cut-out holes are not coverage in the colour alpha either.
+
+Under `-usdrecordLook`, also as Storm: subdivisionScheme "none" meshes without
+normals shade flat, surfaces do not reflect each other, Points are ray-facing
+discs and curves are shaded facing the viewer, and the free camera frames
+points and curves by their widths (curves: control points padded by the
+largest half-width). In every mode, Points render on the CPU path (spheres),
+curves take displayColor and carry primId, cubic BasisCurves (bezier,
+bspline, catmullRom) are evaluated instead of drawn as their control polygon,
+constant curve widths apply to every point, constant display primvars are read
+at the render time, and a MaterialX image without a colorspace is not
+sRGB-decoded.
+
+`-usdrecordLook` also follows Storm's light approximation (hdSt/light.cpp):
+sphere, rect, disk and cylinder lights become point lights at their origin with
+inverse-square falloff and intensity x 2^exposure x the facing-profile area
+(pi r^2, w*h, length*radius; 1 when normalized), rect and disk acting as
+spots (ShapingAPI cone angle, default 90, and focus exponent); and UsdUVTexture's `useMetadata` wrap (the default)
+borders in black. In every mode, a mirroring transform (negative determinant)
+keeps the authored front face, and a UsdPreviewSurface `diffuseColor` driven
+by a `UsdPrimvarReader_float3` shades that primvar per corner.
 
 ### Explicit large-array load limits
 

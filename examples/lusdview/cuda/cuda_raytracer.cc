@@ -51,6 +51,10 @@ CUresult PreviewCudaFree(CUdeviceptr pointer) {
   return result;
 }
 }
+// cuew maps these names to the _v2 entry points with macros; route them to
+// the budgeted wrappers instead.
+#undef cuMemAlloc
+#undef cuMemFree
 #define cuMemAlloc PreviewCudaAlloc
 #define cuMemFree PreviewCudaFree
 

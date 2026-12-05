@@ -18,7 +18,13 @@ std::string VisitKey(const std::string &id) {
 }  // namespace
 
 void Cache::Impl::AppendExpressionVarsFingerprint(ValueView vars,
-                                              std::string *out) {
+                                              std::string *out, int depth) {
+    // Nested dictionaries recurse; a depth past any real authoring is
+    // fingerprinted as an opaque marker.
+    if (depth >= 64) {
+      *out += "{...}";
+      return;
+    }
     auto d = vars.as_dictionary();
     if (!d || d->entries().empty()) return;
     std::vector<DictEntryView> sorted;
@@ -42,7 +48,7 @@ void Cache::Impl::AppendExpressionVarsFingerprint(ValueView vars,
       else if (const uint32_t *u = v.as_uint()) *out += UIntToStr(*u);
       else if (v.is_dictionary()) {
         *out += '{';
-        AppendExpressionVarsFingerprint(v, out);
+        AppendExpressionVarsFingerprint(v, out, depth + 1);
         *out += '}';
       } else {
         *out += '?';

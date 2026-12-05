@@ -643,6 +643,8 @@ const ValidationRuleInfo* GetValidationRuleTable(size_t* count) {
        "MaterialX version metadata must be a valid version string"},
       {"shade.normalMap.scaleBias", "shade",
        "8-bit normal maps must remap [0,1] to [-1,1] and stay raw (usdchecker NormalMapTextureValidator)"},
+      {"shade.preview.constantOcclusion", "shade",
+       "unconnected UsdPreviewSurface occlusion below 1 dims indirect light; texture-connect it (Apple usdchecker AaplConstantOcclusionValidator)"},
       {"shade.preview.inputRange", "shade",
        "UsdPreviewSurface scalar inputs must be within [0,1] where specified"},
       {"shade.preview.inputType", "shade",

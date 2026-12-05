@@ -33,6 +33,7 @@ std::string GetShaderInfoId(const PrimSpec &ps) {
 
 void ValidateUsdPreviewSurface(const PrimSpec &ps,
                                const std::string &prim_location,
+                               bool usdchecker_compat,
                                USDValidationResult *result) {
   static const std::string kInputsPrefix = "inputs:";
   const auto &inputs = UsdPreviewSurfaceInputTypes();
@@ -83,6 +84,49 @@ void ValidateUsdPreviewSurface(const PrimSpec &ps,
                  std::string(prop_name) +
                      " should be in range [0, 1], but is " +
                      std::to_string(value));
+    }
+  }
+
+  // inputs:occlusion scales indirect light; its schema fallback is 1 (no
+  // occlusion), and it is meant to carry a baked AO texture. An unconnected
+  // constant below 1 uniformly darkens the object under IBL -- almost never
+  // intended. A constant 1 is a no-op, flagged only to mirror Apple
+  // usdchecker's AaplConstantOcclusionValidator under --usdchecker-compat.
+  if (!HasConnections(ps, "inputs:occlusion")) {
+    std::vector<double> values;
+    double occlusion = 0.0;
+    if (GetNumericScalarProperty(ps, "inputs:occlusion", &occlusion)) {
+      values.push_back(occlusion);
+    }
+    if (const auto *samples = GetTimeSamplesOf(ps, "inputs:occlusion")) {
+      for (const auto &sample : *samples) {
+        const Value *v = ps.time_sample_value(sample.second);
+        if (v && ValueToDouble(*v, &occlusion)) values.push_back(occlusion);
+      }
+    }
+    bool have_dimming = false, have_one = false;
+    double dimming = 1.0;
+    for (double v : values) {
+      if (v < 1.0) {
+        if (!have_dimming || v < dimming) dimming = v;
+        have_dimming = true;
+      } else {
+        have_one = true;
+      }
+    }
+    if (have_dimming || (have_one && usdchecker_compat)) {
+      std::ostringstream os;
+      os << (have_dimming ? dimming : 1.0);
+      AddWarning(result, "shade.preview.constantOcclusion",
+                 MakePropertyLocation(prim_location, "inputs:occlusion"),
+                 have_dimming
+                     ? "UsdPreviewSurface has occlusion set to constant value " +
+                           os.str() +
+                           ", which will dim the object; connect occlusion "
+                           "to a texture or remove the constant value"
+                     : std::string("UsdPreviewSurface has occlusion set to "
+                                   "constant value 1, which equals the "
+                                   "fallback; remove the redundant value"));
     }
   }
 

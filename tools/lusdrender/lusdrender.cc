@@ -3,6 +3,7 @@
 //
 // lusdrender: CPU preview raytrace renderer for USD scenes.
 //
+#include "lusdr_host.hh"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -567,20 +568,21 @@ void AppendGpuPointDisc(const Vec3 &center, const Vec3 &normal, float radius,
   AppendGpuEllipseToGeometry(center, normal, radius, radius, nullptr, 16, geo);
 }
 
-void CollectGpuPointsRec(
+// One prim of CollectGpuPointsRec; true to descend with *child_world.
+bool CollectGpuPointsNode(
     const lightusd::Stage &stage, const lightusd::UsdPrim &prim,
     const matrix4d &parent_world,
     double time, std::vector<Vec3> *base_colors,
     std::vector<RTPreviewStats::MeshGeometry> *geos, size_t depth,
-    const Options &opt) {
+    const Options &opt, matrix4d *child_world) {
   constexpr size_t kMaxGpuPointTraversalDepth = 256;
   if (depth >= kMaxGpuPointTraversalDepth) {
     std::cerr << "WARN: GPU point fallback traversal exceeded "
               << kMaxGpuPointTraversalDepth << " levels at "
               << prim.GetPath().str() << "; subtree skipped.\n";
-    return;
+    return false;
   }
-  if (!prim.IsActive()) return;
+  if (!prim.IsActive()) return false;
   double dmat[16];
   lightusd::tydra::ComputeLocalTransform(prim, dmat, time);
   const matrix4d local = Mat4FromArray(dmat);
@@ -592,16 +594,14 @@ void CollectGpuPointsRec(
             stage, prim, &field, time, &field_warning)) {
       std::cerr << "Gaussian fallback: invalid ParticleField data at "
                 << prim.GetPath().str() << ".\n";
-      return;
+      return false;
     }
     if (!field_warning.empty()) std::cerr << field_warning << "\n";
     if (opt.gsplat_cycles && opt.path_trace &&
         (prim.GetTypeName() == "ParticleField3DGaussianSplat" ||
          field.kernel == lightusd::ParticleKernel::GaussianEllipsoid)) {
-      for (const auto& child : prim.GetChildren())
-        CollectGpuPointsRec(stage, child, world, time, base_colors, geos,
-                            depth + 1, opt);
-      return;
+      *child_world = world;
+      return true;
     }
     lightusd::tydra::ValueArrayRead<float> points;
     lightusd::tydra::ValueArrayRead<float> scales;
@@ -621,10 +621,8 @@ void CollectGpuPointsRec(
                                &opacities);
     const size_t count = have_points ? points.size() / 3 : 0;
     if (!have_points || !have_scales || count == 0 || scales.size() < 3) {
-      for (const lightusd::UsdPrim &child : prim.GetChildren())
-        CollectGpuPointsRec(stage, child, world, time, base_colors, geos,
-                            depth + 1, opt);
-      return;
+      *child_world = world;
+      return true;
     }
     size_t limit = opt.gaussian_max ? std::min(count, opt.gaussian_max) : count;
 
@@ -741,10 +739,8 @@ void CollectGpuPointsRec(
       emitted = 0;
     };
     if (!have_points) {
-      for (const lightusd::UsdPrim &child : prim.GetChildren())
-        CollectGpuPointsRec(stage, child, world, time, base_colors, geos,
-                            depth + 1, opt);
-      return;
+      *child_world = world;
+      return true;
     }
     for (size_t i = 0; i + 2 < points.size(); i += 3) {
       const Vec3 p = TransformPoint(world, Vec3{points[i], points[i + 1],
@@ -778,9 +774,36 @@ void CollectGpuPointsRec(
     }
     flush();
   }
-  for (const lightusd::UsdPrim &child : prim.GetChildren())
-    CollectGpuPointsRec(stage, child, world, time, base_colors, geos,
-                        depth + 1, opt);
+  *child_world = world;
+  return true;
+}
+
+// Pre-order walk (explicit stack: the per-prim work above needs a ~12 KB
+// frame, and nesting comes from the file).
+void CollectGpuPointsRec(
+    const lightusd::Stage &stage, const lightusd::UsdPrim &root,
+    const matrix4d &root_parent_world,
+    double time, std::vector<Vec3> *base_colors,
+    std::vector<RTPreviewStats::MeshGeometry> *geos, size_t root_depth,
+    const Options &opt) {
+  struct Item {
+    lightusd::UsdPrim prim;
+    matrix4d parent_world;
+    size_t depth;
+  };
+  std::vector<Item> stack;
+  stack.push_back(Item{root, root_parent_world, root_depth});
+  while (!stack.empty()) {
+    const Item item = std::move(stack.back());
+    stack.pop_back();
+    matrix4d world;
+    if (!CollectGpuPointsNode(stage, item.prim, item.parent_world, time,
+                              base_colors, geos, item.depth, opt, &world))
+      continue;
+    const auto children = item.prim.GetChildren();
+    for (auto it = children.rbegin(); it != children.rend(); ++it)
+      stack.push_back(Item{*it, world, item.depth + 1});
+  }
 }
 
 // LightRT's GPU triangle APIs currently accept triangle BVHs, while its
@@ -980,7 +1003,8 @@ static CameraFrame ResolveGpuCameraInst(const lightusd::Stage &stage,
         // (UB) or demand a multi-GB framebuffer.
         double dh = double(cam_width) / double(cam_aspect);
         if (!std::isfinite(dh)) dh = 540.0;
-        *out_height = std::max(1, int(std::lround(std::min(32768.0, dh))));
+        dh = std::min(32768.0, dh);  // usdrecord truncates width/aspect
+        *out_height = std::max(1, int(opt.usdrecord_look ? std::floor(float(dh)) : std::lround(dh)));
       }
     } else {
       std::cerr << "WARN: camera not found: " << opt.camera
@@ -989,7 +1013,9 @@ static CameraFrame ResolveGpuCameraInst(const lightusd::Stage &stage,
       camera = MakeCameraFrame(auto_opt, bounds, *out_height, usdUp);
     }
   } else if (opt.autoframe) {
-    camera = MakeUsdRecordCamera(bounds, usdUp, cam_width, out_height);
+    camera = MakeUsdRecordCamera(
+        ComputeUsdRecordFrameBounds(stage, opt.timecode, opt.purpose_mask, bounds, opt.usdrecord_look),
+        usdUp, cam_width, out_height);
   } else {
     if (*out_height <= 0) *out_height = 540;
     camera = MakeCameraFrame(auto_opt, bounds, *out_height, usdUp);
@@ -1143,8 +1169,7 @@ static bool EndsWithPtxPath(const std::string &path) {
 // Cheap material-subtree scan: does any authored asset property name a .ptx?
 // This avoids resolving/loading ordinary image textures for the many
 // non-Ptex prototypes in an Island-scale instanced scene.
-static bool PrimSubtreeHasPtex(const lightusd::UsdPrim &prim) {
-  if (!prim.IsValid()) return false;
+static bool PrimHasPtexAsset(const lightusd::UsdPrim &prim) {
   for (const std::string &name : prim.GetPropertyNames()) {
     const lightusd::Value *value = prim.GetPropertyValue(name);
     if (!value) continue;
@@ -1152,8 +1177,21 @@ static bool PrimSubtreeHasPtex(const lightusd::UsdPrim &prim) {
     if (!asset) asset = value->as_string();
     if (asset && EndsWithPtxPath(*asset)) return true;
   }
-  for (const lightusd::UsdPrim &child : prim.GetChildren())
-    if (PrimSubtreeHasPtex(child)) return true;
+  return false;
+}
+
+// Pre-order search (explicit stack: nesting comes from the file).
+static bool PrimSubtreeHasPtex(const lightusd::UsdPrim &root) {
+  if (!root.IsValid()) return false;
+  std::vector<lightusd::UsdPrim> stack{root};
+  while (!stack.empty()) {
+    const lightusd::UsdPrim prim = std::move(stack.back());
+    stack.pop_back();
+    if (PrimHasPtexAsset(prim)) return true;
+    const auto children = prim.GetChildren();
+    for (auto it = children.rbegin(); it != children.rend(); ++it)
+      stack.push_back(*it);
+  }
   return false;
 }
 
@@ -1783,7 +1821,7 @@ static int TryRunInstancedVk(const lightusd::Stage &stage,
 }
 #endif  // HAVE_VULKAN
 
-int main(int argc, char **argv) {
+static int LusdrenderMain(int argc, char **argv) {
   lusdview::PreviewGpuBudgetReport previewBudgetReport;
   lightusd::tydra::ScenePreviewRequest scenePreview;
   std::string scenePreviewError;
@@ -2001,9 +2039,15 @@ int main(int argc, char **argv) {
   // profile. Explicit texture flags remain authoritative, including an
   // explicit zero when a caller intentionally requests source resolution.
   {
+    // Device memory matters only to a GPU backend. Probing it loads and
+    // enumerates every Vulkan driver (hundreds of ms), so CPU renders skip it
+    // and use the library's default device size.
+    const bool gpu_backend = opt.vulkan || opt.vulkan_rt || opt.vulkan_instanced ||
+                             opt.vulkan_raster || opt.metal_raster || opt.use_d3d ||
+                             opt.hip || opt.cuda;
     const lightusd::tydra::ResourceBudget budget =
         lightusd::tydra::ComputeResourceBudget(
-            MemBudget::Get().Cap(), QueryDeviceLocalVRAMBytes());
+            MemBudget::Get().Cap(), gpu_backend ? QueryDeviceLocalVRAMBytes() : 0);
     const lightusd::tydra::TextureBudget texture_budget =
         lightusd::tydra::DeriveTextureBudget(budget);
     if (!opt.texture_max_size_explicit && texture_budget.max_edge > 0)
@@ -2098,9 +2142,10 @@ int main(int argc, char **argv) {
           FindCoreCameraFrame(stage, opt.camera, opt.timecode, &camera,
                               &cam_aspect)) {
         if (out_height <= 0)
-          out_height = std::max(
-              1, int(std::lround(std::min(32768.0, double(cam_width) /
-                                                       double(cam_aspect)))));
+          out_height = std::max(1, [&] {
+            const double dh = std::min(32768.0, double(cam_width) / double(cam_aspect));
+            return int(opt.usdrecord_look ? std::floor(float(dh)) : std::lround(dh));
+          }());
       } else if (opt.camera.empty() && opt.autoframe) {
         camera = MakeUsdRecordCamera(splats.bounds, usd_up, cam_width,
                                      &out_height);
@@ -2219,7 +2264,7 @@ int main(int argc, char **argv) {
 #endif
 
     // Collect meshes and build geometry. Only base_colors + geos feed the GPU
-    // backends (RunVulkanLightRT / RunD3D11LightRT).
+    // backends (RunVulkanLightRT / RunD3DLightRT).
     std::vector<Vec3> base_colors;
     std::vector<RTPreviewStats::MeshGeometry> geos;
     std::vector<ResolvedMat> gpu_materials;
@@ -2876,7 +2921,8 @@ int main(int argc, char **argv) {
         if (out_height <= 0) {
           double dh = double(cam_width) / double(cam_aspect);
           if (!std::isfinite(dh)) dh = 540.0;
-          out_height = std::max(1, int(std::lround(std::min(32768.0, dh))));
+          dh = std::min(32768.0, dh);  // usdrecord truncates width/aspect
+          out_height = std::max(1, int(opt.usdrecord_look ? std::floor(float(dh)) : std::lround(dh)));
         }
       } else {
         std::cerr << "WARN: camera not found: " << opt.camera
@@ -2885,7 +2931,9 @@ int main(int argc, char **argv) {
         camera = MakeCameraFrame(auto_opt, bounds, out_height, usdUp);
       }
     } else if (opt.autoframe) {
-      camera = MakeUsdRecordCamera(bounds, usdUp, cam_width, &out_height);
+      camera = MakeUsdRecordCamera(
+          ComputeUsdRecordFrameBounds(stage, opt.timecode, opt.purpose_mask, bounds, opt.usdrecord_look),
+          usdUp, cam_width, &out_height);
     } else {
       if (out_height <= 0) out_height = 540;
       camera = MakeCameraFrame(auto_opt, bounds, out_height, usdUp);
@@ -3092,9 +3140,10 @@ int main(int argc, char **argv) {
       gpu_lights.finite.push_back(make_reference_camera_light());
     }
 
-#ifdef HAVE_D3D11
+#if defined(HAVE_D3D11) || defined(HAVE_D3D12)
     if (opt.use_d3d) {
-      if (!RunD3D11LightRT(opt, base_colors, geos, camera, out_height)) {
+      if (!RunD3DLightRT(opt, base_colors, geos, gpu_materials, gpu_textures, camera,
+                         out_height)) {
         return EXIT_FAILURE;
       }
       return EXIT_SUCCESS;
@@ -3151,3 +3200,25 @@ int main(int argc, char **argv) {
   // Every CPU render runs on the core streaming path.
   return RunRTPreviewCore(opt);
 }
+
+namespace lusdrender {
+namespace {
+HostHooks &MutableHostHooks() {
+  static HostHooks hooks;
+  return hooks;
+}
+}  // namespace
+
+const HostHooks &ActiveHostHooks() { return MutableHostHooks(); }
+
+int Run(int argc, char **argv, const HostHooks &hooks) {
+  // One render at a time: the hooks and the per-render renderer settings
+  // (usdrecord look, display-primvar time, ...) are process-wide.
+  static std::mutex run_mutex;
+  std::lock_guard<std::mutex> lock(run_mutex);
+  MutableHostHooks() = hooks;
+  const int rc = LusdrenderMain(argc, argv);
+  MutableHostHooks() = HostHooks();
+  return rc;
+}
+}  // namespace lusdrender

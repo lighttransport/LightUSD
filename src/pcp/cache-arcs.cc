@@ -173,133 +173,179 @@ void Cache::Impl::ApplyVariantOption(const Src &src, const ExpansionFrame *frame
                           const ArcChain &chain, std::string *warn,
                           std::string *err,
                           const std::string &selection_prefix) {
-          // pxr spelling of this option's site relative to the host:
-          // enclosing nested selections first (`{outer=a}{set=name}`).
-          const std::string selection =
-              selection_prefix + "{" + set_name + "=" + vd->name + "}";
-          // Layer that authored the option, for diagnostics: a nested option
-          // lives in the synthetic variant-content layer of its owner, so
-          // resolve through the owner chain to the real file.
-          const std::string &authoring_layer =
-              layer_stacks[src.stack_idx].variant_owner_stack != 0xFFFFFFFFu
-                  ? layer_stacks[src.stack_idx].variant_authoring_layer
-                  : (layer_id.empty() ? layer_stacks[src.stack_idx].identifier
-                                      : layer_id);
-          applied_variants_[AppliedVariantKey(src)].push_back(
-              AppliedVariant{set_name, vd->name, selection, authoring_layer});
+  // Entry point (ProcessDeferredVariants): the caller splices the result
+  // right away, so this always runs to completion.
+  auto v = MakeVariantCall(src, frame, set_name, vd, owner, vdepth, layer_id,
+                           out, spec_out, sels, chain, warn, err,
+                           selection_prefix);
+  ArcRun([this, v] { ApplyVariantOptionStep(v); }, v);
+}
 
-          // Option-authored arcs retain their variant node in the persisted
-          // chain. Descendant expansion needs that origin to place ancestral
-          // variant opinions before the descendant's direct references.
-          ArcChain option_chain = chain;
-          // Subtree content: model as a reference-style Variant source into the
-          // content layer's "/__self__" root, so child prims compose normally.
-          if (vd->content) {
-            // Stable variant-content identity: (authoring layer, host stack,
-            // host site, variantSet, variantName). The previous pointer-derived id aliased
-            // after a PrimVariantData was freed and reallocated (stale instance
-            // keys), and never matched across two parses of the same asset.
-            const std::string variant_anchor = RealAnchorOf(
-                layer_id.empty() ? layer_stacks[src.stack_idx].identifier
-                                  : layer_id);
-            const std::string vid = "variant:" +
-                                    variant_anchor + "\x1f" +
-                                    layer_stacks[src.stack_idx].cache_key +
-                                    ":" + src.site + ":" + set_name + ":" +
-                                    vd->name;
-            uint32_t cstack = InternLayerStack(vd->content, vid, warn, err);
-            if (cstack == kInvalidStack) return;
-            layer_stacks[cstack].variant_owner_key =
-                layer_stacks[src.stack_idx].cache_key;
-            layer_stacks[cstack].variant_owner_site = src.site;
-            layer_stacks[cstack].variant_owner_stack = src.stack_idx;
-            layer_stacks[cstack].variant_set_name = set_name;
-            layer_stacks[cstack].variant_name = vd->name;
-            layer_stacks[cstack].variant_selection = selection;
-            layer_stacks[cstack].variant_authoring_layer = authoring_layer;
-            Src vsrc;
-            vsrc.stack_idx = cstack;
-            vsrc.site = "/__self__";
-            vsrc.map_idx = InternMapping(NamespaceMapping::Compose(
-                Mapping(src.map_idx), NamespaceMapping{"/__self__", src.site}));
-            vsrc.set_offset(src.offset());
-            vsrc.arc_kind = ArcType::Variant;
-            option_chain.emplace_back(cstack, vsrc.map_idx);
-            const ExpansionFrame vframe{cstack, vsrc.map_idx, &vsrc.site, frame,
-                                        frame ? frame->depth + 1 : 0};
-            ExpandArcs(vsrc, &vframe, out, spec_out, sels, chain, warn, err);
-          }
-          // Inline opinions (properties/relationships on the host prim
-          // itself), plus prim-state opinions (`active = false` on a variant
-          // option deactivates the host — a common pruning pattern; authored
-          // `hidden = false` / `active = true` are real opinions too, and an
-          // option doc composes onto the prim).
-          if (!vd->properties.empty() || !vd->relationships.empty() ||
-              !vd->active || vd->hidden || vd->active_authored ||
-              vd->hidden_authored || !vd->doc.empty() || !vd->kind.empty()) {
-            Src vsrc = src;
-            vsrc.arc_kind = ArcType::Variant;
-            vsrc.variant = vd;
-            out->push_back(std::move(vsrc));
-          }
-          // Composition arcs authored on the variant OPTION (e.g. a `payload`
-          // that supplies the def-Mesh geometry — XGen assets author geometry on
-          // the selected variant, not in its body). Compose at the variant's
-          // strength (after the variant's own content/inline, before the host's
-          // references), anchored to the layer that authored the variant so a
-          // relative `@./geo.usd@` resolves correctly.
-          for (const std::string &s : vd->inherits) {
-            ProcessArc(src, Compositor::ParseReference(s), ArcType::Inherit,
-                       frame, out, spec_out, sels, option_chain, warn, err, layer_id);
-          }
-          for (const std::string &s : vd->references) {
-            ProcessArc(src, Compositor::ParseReference(s), ArcType::Reference,
-                       frame, out, spec_out, sels, option_chain, warn, err, layer_id);
-          }
-          if (!vd->payloads.empty()) {
-            const std::string root_prim_path = Mapping(src.map_idx).Apply(src.site);
-            bool any_deferred = false;
-            for (const std::string &pl_str : vd->payloads) {
-              CompositionArc arc = Compositor::ParsePayload(pl_str);
-              if (!ShouldLoadPayload(root_prim_path, arc.asset_path,
-                                     owner)) {
-                any_deferred = true;
-                continue;
-              }
-              ProcessArc(src, arc, ArcType::Payload, frame, out, spec_out, sels,
-                         option_chain, warn, err, layer_id);
-            }
-            // insert-only here: another arc group's loaded payloads must not
-            // clear a deferral recorded for this option's payloads.
-            if (any_deferred) deferred_payload_prims.insert(root_prim_path);
-          }
-          for (const std::string &s : vd->specializes) {
-            ProcessArc(src, Compositor::ParseReference(s), ArcType::Specialize,
-                       frame, out, spec_out, sels, option_chain, warn, err, layer_id);
-          }
+std::shared_ptr<Cache::Impl::VariantCall> Cache::Impl::MakeVariantCall(
+    const Src &src, const ExpansionFrame *frame, const std::string &set_name,
+    const PrimVariantData *vd, const PrimSpec &owner, int vdepth,
+    const std::string &layer_id, std::vector<Src> *out,
+    std::vector<Src> *spec_out, std::map<std::string, std::string> *sels,
+    const ArcChain &chain, std::string *warn, std::string *err,
+    const std::string &selection_prefix) {
+  auto v = std::make_shared<VariantCall>();
+  v->src = src;
+  v->frame = frame;
+  v->set_name = set_name;
+  v->vd = vd;
+  v->owner = &owner;
+  v->vdepth = vdepth;
+  v->layer_id = layer_id;
+  v->out = out;
+  v->spec_out = spec_out;
+  v->sels = sels;
+  v->chain = chain;
+  v->warn = warn;
+  v->err = err;
+  // pxr spelling of this option's site relative to the host:
+  // enclosing nested selections first (`{outer=a}{set=name}`).
+  v->selection = selection_prefix + "{" + set_name + "=" + vd->name + "}";
+  return v;
+}
 
-          // Nested variant sets authored on this option (inline / USDA
-          // representation). Crate-representation nesting recurses naturally
-          // through the holder graft below (the holder prim carries the
-          // nested sets in its own meta).
-          if (vdepth < 16) {
-            for (const PrimVariantSetData &nvs : vd->variantSets) {
-              std::string chosen;
-              auto nsit = sels->find(nvs.name);
-              if (nsit != sels->end()) chosen = nsit->second;
-              if (chosen.empty()) chosen = nvs.selected;
-              if (chosen.empty()) continue;
-              for (const PrimVariantData &nvd : nvs.variants) {
-                if (nvd.name == chosen) {
-                  ApplyVariantOption(src, frame, nvs.name, &nvd, owner,
-                                     vdepth + 1, layer_id, out, spec_out, sels,
-                                     chain, warn, err, selection);
-                  break;
-                }
-              }
-            }
-          }
+void Cache::Impl::ApplyVariantOptionStep(const std::shared_ptr<VariantCall> &v) {
+  const Src &src = v->src;
+  const PrimVariantData *vd = v->vd;
+  // Layer that authored the option, for diagnostics: a nested option
+  // lives in the synthetic variant-content layer of its owner, so
+  // resolve through the owner chain to the real file.
+  const std::string authoring_layer =
+      layer_stacks[src.stack_idx].variant_owner_stack != 0xFFFFFFFFu
+          ? layer_stacks[src.stack_idx].variant_authoring_layer
+          : (v->layer_id.empty() ? layer_stacks[src.stack_idx].identifier
+                                 : v->layer_id);
+  applied_variants_[AppliedVariantKey(src)].push_back(
+      AppliedVariant{v->set_name, vd->name, v->selection, authoring_layer});
+
+  // Option-authored arcs retain their variant node in the persisted
+  // chain. Descendant expansion needs that origin to place ancestral
+  // variant opinions before the descendant's direct references.
+  v->option_chain = v->chain;
+  // Subtree content: model as a reference-style Variant source into the
+  // content layer's "/__self__" root, so child prims compose normally.
+  if (vd->content) {
+    // Stable variant-content identity: (authoring layer, host stack,
+    // host site, variantSet, variantName). The previous pointer-derived id aliased
+    // after a PrimVariantData was freed and reallocated (stale instance
+    // keys), and never matched across two parses of the same asset.
+    const std::string variant_anchor = RealAnchorOf(
+        v->layer_id.empty() ? layer_stacks[src.stack_idx].identifier
+                            : v->layer_id);
+    const std::string vid = "variant:" + variant_anchor + "\x1f" +
+                            layer_stacks[src.stack_idx].cache_key + ":" +
+                            src.site + ":" + v->set_name + ":" + vd->name;
+    uint32_t cstack = InternLayerStack(vd->content, vid, v->warn, v->err);
+    if (cstack == kInvalidStack) return;
+    layer_stacks[cstack].variant_owner_key =
+        layer_stacks[src.stack_idx].cache_key;
+    layer_stacks[cstack].variant_owner_site = src.site;
+    layer_stacks[cstack].variant_owner_stack = src.stack_idx;
+    layer_stacks[cstack].variant_set_name = v->set_name;
+    layer_stacks[cstack].variant_name = vd->name;
+    layer_stacks[cstack].variant_selection = v->selection;
+    layer_stacks[cstack].variant_authoring_layer = authoring_layer;
+    Src vsrc;
+    vsrc.stack_idx = cstack;
+    vsrc.site = "/__self__";
+    vsrc.map_idx = InternMapping(NamespaceMapping::Compose(
+        Mapping(src.map_idx), NamespaceMapping{"/__self__", src.site}));
+    vsrc.set_offset(src.offset());
+    vsrc.arc_kind = ArcType::Variant;
+    v->option_chain.emplace_back(cstack, vsrc.map_idx);
+    ArcEmitExpand(std::move(vsrc), v->frame, v->chain, v->out, v->spec_out,
+                  v->sels, v->warn, v->err);
   }
+  ArcEmit([this, v] {
+    const PrimVariantData *vd = v->vd;
+    // Inline opinions (properties/relationships on the host prim
+    // itself), plus prim-state opinions (`active = false` on a variant
+    // option deactivates the host — a common pruning pattern; authored
+    // `hidden = false` / `active = true` are real opinions too, and an
+    // option doc composes onto the prim).
+    if (!vd->properties.empty() || !vd->relationships.empty() ||
+        !vd->active || vd->hidden || vd->active_authored ||
+        vd->hidden_authored || !vd->doc.empty() || !vd->kind.empty()) {
+      Src vsrc = v->src;
+      vsrc.arc_kind = ArcType::Variant;
+      vsrc.variant = vd;
+      v->out->push_back(std::move(vsrc));
+    }
+    // Composition arcs authored on the variant OPTION (e.g. a `payload`
+    // that supplies the def-Mesh geometry — XGen assets author geometry on
+    // the selected variant, not in its body). Compose at the variant's
+    // strength (after the variant's own content/inline, before the host's
+    // references), anchored to the layer that authored the variant so a
+    // relative `@./geo.usd@` resolves correctly.
+    const auto emit_arc = [this, v](CompositionArc arc, ArcType kind) {
+      ArcEmit([this, v, arc = std::move(arc), kind] {
+        ProcessArc(v->src, arc, kind, v->frame, v->out, v->spec_out, v->sels,
+                   v->option_chain, v->warn, v->err, v->layer_id);
+      });
+    };
+    for (const std::string &s : vd->inherits)
+      emit_arc(Compositor::ParseReference(s), ArcType::Inherit);
+    for (const std::string &s : vd->references)
+      emit_arc(Compositor::ParseReference(s), ArcType::Reference);
+    if (!vd->payloads.empty()) {
+      auto group = std::make_shared<PayloadGroup>();
+      group->root_prim_path = Mapping(v->src.map_idx).Apply(v->src.site);
+      for (const std::string &pl_str : vd->payloads) {
+        ArcEmit([this, v, group, pl_str] {
+          CompositionArc arc = Compositor::ParsePayload(pl_str);
+          if (!ShouldLoadPayload(group->root_prim_path, arc.asset_path,
+                                 *v->owner)) {
+            group->any_deferred = true;
+            return;
+          }
+          ProcessArc(v->src, arc, ArcType::Payload, v->frame, v->out,
+                     v->spec_out, v->sels, v->option_chain, v->warn, v->err,
+                     v->layer_id);
+        });
+      }
+      // insert-only here: another arc group's loaded payloads must not
+      // clear a deferral recorded for this option's payloads.
+      ArcEmit([this, group] {
+        if (group->any_deferred)
+          deferred_payload_prims.insert(group->root_prim_path);
+      });
+    }
+    for (const std::string &s : vd->specializes)
+      emit_arc(Compositor::ParseReference(s), ArcType::Specialize);
+
+    // Nested variant sets authored on this option (inline / USDA
+    // representation). Crate-representation nesting recurses naturally
+    // through the holder graft below (the holder prim carries the
+    // nested sets in its own meta). Each set's selection is read when its
+    // turn comes, after the previous nested option has been grafted.
+    if (v->vdepth < 16) {
+      for (size_t ni = 0; ni < vd->variantSets.size(); ++ni) {
+        ArcEmit([this, v, ni] {
+          const PrimVariantSetData &nvs = v->vd->variantSets[ni];
+          std::string chosen;
+          auto nsit = v->sels->find(nvs.name);
+          if (nsit != v->sels->end()) chosen = nsit->second;
+          if (chosen.empty()) chosen = nvs.selected;
+          if (chosen.empty()) return;
+          for (const PrimVariantData &nvd : nvs.variants) {
+            if (nvd.name == chosen) {
+              auto nested = MakeVariantCall(
+                  v->src, v->frame, nvs.name, &nvd, *v->owner, v->vdepth + 1,
+                  v->layer_id, v->out, v->spec_out, v->sels, v->chain,
+                  v->warn, v->err, v->selection);
+              ArcEmit([this, nested] { ApplyVariantOptionStep(nested); });
+              break;
+            }
+          }
+        });
+      }
+    }
+  });
+}
 
 bool Cache::Impl::PathInRelocateSource(uint32_t stack, const std::string &path) const {
     const StackRelocates &rel = layer_stacks[stack].relocates;
@@ -345,29 +391,137 @@ bool Cache::Impl::AncestorAuthorsVariantSet(uint32_t stack,
     return false;
   }
 
+namespace {
+// The engine of the innermost ArcRun on this thread. A step that calls back
+// into a synchronous entry point (ExpandList -> ExpandArcs, for another
+// prim's sources) runs a nested engine to completion and restores this.
+struct ArcEngineState {
+  struct Frame {
+    std::vector<std::function<void()>> steps;
+    size_t next = 0;
+    std::shared_ptr<void> keep;  // the call record the steps refer to
+  };
+  std::vector<Frame> frames;
+  std::vector<std::function<void()>> *emitted = nullptr;
+};
+thread_local ArcEngineState *tls_arc_engine = nullptr;
+}  // namespace
+
+bool Cache::Impl::InArcEngine() {
+  return tls_arc_engine != nullptr && tls_arc_engine->emitted != nullptr;
+}
+
+void Cache::Impl::ArcRun(ArcStep first, std::shared_ptr<void> keep) {
+  ArcEngineState engine;
+  ArcEngineState *const saved = tls_arc_engine;
+  tls_arc_engine = &engine;
+  engine.frames.emplace_back();
+  engine.frames.back().steps.push_back(std::move(first));
+  engine.frames.back().keep = std::move(keep);
+  std::vector<ArcStep> emitted;
+  while (!engine.frames.empty()) {
+    const size_t fi = engine.frames.size() - 1;
+    if (engine.frames[fi].next >= engine.frames[fi].steps.size()) {
+      engine.frames.pop_back();
+      continue;
+    }
+    ArcStep step = std::move(engine.frames[fi].steps[engine.frames[fi].next]);
+    ++engine.frames[fi].next;
+    emitted.clear();
+    engine.emitted = &emitted;
+    step();
+    engine.emitted = nullptr;
+    if (!emitted.empty()) {
+      // `fi` is still valid: a step only pushes frames above it.
+      ArcEngineState::Frame &f = engine.frames[fi];
+      f.steps.insert(f.steps.begin() + static_cast<ptrdiff_t>(f.next),
+                     std::make_move_iterator(emitted.begin()),
+                     std::make_move_iterator(emitted.end()));
+    }
+  }
+  tls_arc_engine = saved;
+}
+
+void Cache::Impl::ArcEmit(ArcStep step) {
+  if (!InArcEngine()) {  // defensive: no engine -> run as its own expansion
+    ArcRun(std::move(step));
+    return;
+  }
+  tls_arc_engine->emitted->push_back(std::move(step));
+}
+
+void Cache::Impl::ArcPushFrame(ArcStep first, std::shared_ptr<void> keep) {
+  ArcEngineState &engine = *tls_arc_engine;
+  engine.frames.emplace_back();
+  engine.frames.back().steps.push_back(std::move(first));
+  engine.frames.back().keep = std::move(keep);
+}
+
+void Cache::Impl::ArcEmitExpand(Src s, const ExpansionFrame *parent,
+                                const ArcChain &chain, std::vector<Src> *out,
+                                std::vector<Src> *spec_out,
+                                std::map<std::string, std::string> *sels,
+                                std::string *warn, std::string *err) {
+  auto c = std::make_shared<ExpandCall>();
+  c->src = std::move(s);
+  c->own_frame = ExpansionFrame{c->src.stack_idx, c->src.map_idx, &c->src.site,
+                                parent, parent ? parent->depth + 1 : 0u};
+  c->frame = &c->own_frame;
+  c->chain = chain;
+  c->out = out;
+  c->spec_out = spec_out;
+  c->sels = sels;
+  c->warn = warn;
+  c->err = err;
+  ArcEmit([this, c] {
+    ArcEngineState &engine = *tls_arc_engine;
+    engine.frames.emplace_back();
+    engine.frames.back().steps.push_back([this, c] { ExpandArcsStep(c); });
+    engine.frames.back().keep = c;
+  });
+}
+
 void Cache::Impl::ExpandArcs(const Src &src, const ExpansionFrame *frame,
                   std::vector<Src> *out, std::vector<Src> *spec_out,
                   std::map<std::string, std::string> *sels,
                   const ArcChain &chain, std::string *warn,
                   std::string *err, void (*before_references)(void*),
                   void* before_references_data) {
+  auto c = std::make_shared<ExpandCall>();
+  c->src = src;
+  c->frame = frame;  // the caller's frame outlives this synchronous run
+  c->chain = chain;
+  c->out = out;
+  c->spec_out = spec_out;
+  c->sels = sels;
+  c->warn = warn;
+  c->err = err;
+  c->before_references = before_references;
+  c->before_references_data = before_references_data;
+  ArcRun([this, c] { ExpandArcsStep(c); }, c);
+}
+
+void Cache::Impl::ExpandArcsStep(const std::shared_ptr<ExpandCall> &c) {
+    const Src &src = c->src;
+    std::vector<Src> *out = c->out;
     out->push_back(src);
 
     // A relocation-source anchor: its own specs (and thus their arcs and
     // variant selections) are prohibited opinions — expand nothing.
     if (src.suppress_site_specs || src.arcs_expanded) return;
 
-    const std::vector<SpecRef> &specs = Specs(src.stack_idx, src.site);
+    const std::vector<SpecRef> *specs = &Specs(src.stack_idx, src.site);
     // Stamp the copy just pushed (local vector, no sharing): the structure
     // walk and the fill then answer "has specs?" without re-probing.
     out->back().spec_state.v =
-        specs.empty() ? SpecState::kNone : SpecState::kSome;
-    if (specs.empty()) return;
+        specs->empty() ? SpecState::kNone : SpecState::kSome;
+    if (specs->empty()) return;
     // Record this source's variant selections (strong-first wins) so a selection
     // authored on a stronger source applies to a variantSet defined on a weaker
     // one (cross-source selection).
-    for (const SpecRef &sr : specs) {
-      RecordSelections(*sr.spec, sels, src.expression_variables(), warn, err);
+    for (const SpecRef &sr : *specs) {
+      RecordSelections(*sr.spec, c->sels, src.expression_variables(), c->warn,
+                       c->err);
     }
 
     // Phase 7 (S5): with apply_list_ops, gather each arc field once across the
@@ -377,30 +531,55 @@ void Cache::Impl::ExpandArcs(const Src &src, const ExpansionFrame *frame,
     const bool merge = options.apply_list_ops;
 
     if (merge) {
-      for (const auto &s : MergeArcField(specs, ArcSel::Inherits)) {
-        ProcessArc(src, Compositor::ParseReference(s.first), ArcType::Inherit,
-                   frame, out, spec_out, sels, chain, warn, err, s.second);
+      for (auto &s : MergeArcField(*specs, ArcSel::Inherits)) {
+        ArcEmit([this, c, arc = Compositor::ParseReference(s.first),
+                 layer = std::move(s.second)] {
+          ProcessArc(c->src, arc, ArcType::Inherit, c->frame, c->out,
+                     c->spec_out, c->sels, c->chain, c->warn, c->err, layer);
+        });
       }
     }
+    for (const SpecRef &sr : *specs) {
+      const SpecRef *srp = &sr;
+      ArcEmit([this, c, srp, merge] { ExpandSpecStep(c, srp, merge); });
+    }
+    if (merge) ArcEmit([this, c, specs] { ExpandMergedTailStep(c, specs); });
+}
 
-    for (const SpecRef &sr : specs) {
-      const PrimSpec *spec = sr.spec;
+void Cache::Impl::ExpandSpecStep(const std::shared_ptr<ExpandCall> &c,
+                                 const SpecRef *sr, bool merge) {
+      const PrimSpec *spec = sr->spec;
 
       // Inherits (stronger than references) -- legacy per-spec path.
       if (!merge) {
         for (const std::string &s : spec->meta().inherits) {
-          ProcessArc(src, Compositor::ParseReference(s), ArcType::Inherit, frame,
-                     out, spec_out, sels, chain, warn, err);
+          ArcEmit([this, c, arc = Compositor::ParseReference(s)] {
+            ProcessArc(c->src, arc, ArcType::Inherit, c->frame, c->out,
+                       c->spec_out, c->sels, c->chain, c->warn, c->err);
+          });
         }
       }
 
-      // Variants (weaker than inherits, stronger than references). For each
-      // selected variant, graft its inline opinions and/or its content
-      // subtree. `apply_variant` recurses into nested variant sets authored
-      // on the option itself (selection from the accumulated map — which
-      // includes caller overrides — falling back to the nested set's own
-      // `selected`).
+      // Variants (weaker than inherits, stronger than references).
       if (!spec->meta().variantSets().empty()) {
+        ArcEmit([this, c, sr] { ExpandVariantsStep(c, sr); });
+      }
+
+      if (merge) return;  // merged refs/payloads/specializes: ExpandMergedTailStep
+      ArcEmit([this, c, sr] { ExpandSpecArcsStep(c, sr); });
+}
+
+void Cache::Impl::ExpandVariantsStep(const std::shared_ptr<ExpandCall> &c,
+                                     const SpecRef *sr) {
+        const Src &src = c->src;
+        const PrimSpec *spec = sr->spec;
+        std::map<std::string, std::string> *sels = c->sels;
+        // For each selected variant, graft its inline opinions and/or its
+        // content subtree. `apply_variant` recurses into nested variant sets
+        // authored on the option itself (selection from the accumulated map —
+        // which includes caller overrides — falling back to the nested set's
+        // own `selected`).
+        //
         // A selected variant can author a selection for another variant set on
         // the same host. Propagate those opinions to a fixed point before
         // choosing all options (e.g. v1=a authors v2=b, while v2 is a sibling
@@ -426,8 +605,11 @@ void Cache::Impl::ExpandArcs(const Src &src, const ExpansionFrame *frame,
           if (!changed) break;
         }
         for (const SelectedVariant &sv : SelectVariants(*spec, *sels)) {
-          ApplyVariantOption(src, frame, *sv.set_name, sv.vd, *spec, 0,
-                             sr.layer_id(), out, spec_out, sels, chain, warn, err);
+          auto v = MakeVariantCall(src, c->frame, *sv.set_name, sv.vd, *spec,
+                                   0, sr->layer_id(), c->out, c->spec_out,
+                                   sels, c->chain, c->warn, c->err,
+                                   std::string());
+          ArcEmit([this, v] { ApplyVariantOptionStep(v); });
         }
         // A variantSet whose selection is authored at a WEAKER site (not yet
         // expanded) cannot graft now, but its opinions must compose at THIS
@@ -435,13 +617,16 @@ void Cache::Impl::ExpandArcs(const Src &src, const ExpansionFrame *frame,
         // deferred entry; ExpandList grafts it once every selection is known
         // and splices the result back here (pxr computes selections across
         // the whole index before applying each node's sets —
-        // TrickyVariantWeakerSelection).
-        for (const PrimVariantSetData &vss : spec->meta().variantSets()) {
-          if (sels->count(vss.name) || FallbackSelection(vss)) continue;
-          deferred_variants_.push_back(DeferredVariant{
-              out, spec_out, out->size(), spec_out->size(), src, spec,
-              vss.name, sr.layer_id(), chain});
-        }
+        // TrickyVariantWeakerSelection). Runs after the grafts above.
+        ArcEmit([this, c, sr] {
+          const PrimSpec *spec = sr->spec;
+          for (const PrimVariantSetData &vss : spec->meta().variantSets()) {
+            if (c->sels->count(vss.name) || FallbackSelection(vss)) continue;
+            deferred_variants_.push_back(DeferredVariant{
+                c->out, c->spec_out, c->out->size(), c->spec_out->size(),
+                c->src, spec, vss.name, sr->layer_id(), c->chain});
+          }
+        });
 
         // Crate representation: pxr-authored crates store variant content as
         // bracketed HOLDER prims ("/Prim/{set=sel}/..." in the SAME layer stack)
@@ -451,112 +636,140 @@ void Cache::Impl::ExpandArcs(const Src &src, const ExpansionFrame *frame,
         // the host, so its descendants compose as the host's children (matching
         // the USDA content path). USDA-authored variants have no holder prim at
         // this site, so Specs() is empty and this is a no-op for them.
-        for (const PrimVariantSetData &vss : spec->meta().variantSets()) {
-          auto sit = sels->find(vss.name);
-          const std::string *selection =
-              sit != sels->end() ? &sit->second : FallbackSelection(vss);
-          if (!selection || selection->empty()) continue;
-          const std::string holder =
-              src.site + "/{" + vss.name + "=" + *selection + "}";
-          if (Specs(src.stack_idx, holder).empty()) continue;  // not crate-style
-          Src vsrc;
-          vsrc.stack_idx = src.stack_idx;
-          vsrc.site = holder;
-          vsrc.map_idx = InternMapping(NamespaceMapping::Compose(
-              Mapping(src.map_idx), NamespaceMapping{holder, src.site}));
-          vsrc.set_offset(src.offset());
-          vsrc.arc_kind = ArcType::Variant;
-          const ExpansionFrame vframe{src.stack_idx, vsrc.map_idx, &vsrc.site, frame,
-                                      frame ? frame->depth + 1 : 0};
-          ExpandArcs(vsrc, &vframe, out, spec_out, sels, chain, warn, err);
+        for (size_t vi = 0; vi < spec->meta().variantSets().size(); ++vi) {
+          ArcEmit([this, c, sr, vi] {
+            const Src &src = c->src;
+            const PrimVariantSetData &vss = sr->spec->meta().variantSets()[vi];
+            auto sit = c->sels->find(vss.name);
+            const std::string *selection =
+                sit != c->sels->end() ? &sit->second : FallbackSelection(vss);
+            if (!selection || selection->empty()) return;
+            std::string holder =
+                src.site + "/{" + vss.name + "=" + *selection + "}";
+            if (Specs(src.stack_idx, holder).empty()) return;  // not crate-style
+            Src vsrc;
+            vsrc.stack_idx = src.stack_idx;
+            vsrc.map_idx = InternMapping(NamespaceMapping::Compose(
+                Mapping(src.map_idx), NamespaceMapping{holder, src.site}));
+            vsrc.site = std::move(holder);
+            vsrc.set_offset(src.offset());
+            vsrc.arc_kind = ArcType::Variant;
+            ArcEmitExpand(std::move(vsrc), c->frame, c->chain, c->out,
+                          c->spec_out, c->sels, c->warn, c->err);
+          });
         }
-      }
+}
 
-      if (merge) continue;  // merged refs/payloads/specializes handled below
-
-      if (before_references) before_references(before_references_data);
+void Cache::Impl::ExpandSpecArcsStep(const std::shared_ptr<ExpandCall> &c,
+                                     const SpecRef *sr) {
+      const PrimSpec *spec = sr->spec;
+      if (c->before_references) c->before_references(c->before_references_data);
       // References. Anchor relative asset paths to THIS spec's authoring layer.
       for (const std::string &ref_str : spec->meta().references) {
-        ProcessArc(src, Compositor::ParseReference(ref_str), ArcType::Reference,
-                   frame, out, spec_out, sels, chain, warn, err, sr.layer_id());
+        ArcEmit([this, c, sr, arc = Compositor::ParseReference(ref_str)] {
+          ProcessArc(c->src, arc, ArcType::Reference, c->frame, c->out,
+                     c->spec_out, c->sels, c->chain, c->warn, c->err,
+                     sr->layer_id());
+        });
       }
 
       // Payloads (deferrable, weaker than references). See the merge path:
       // erase the deferral marker only when NO payload on this prim deferred.
       if (!spec->meta().payloads.empty()) {
-        const std::string root_prim_path = Mapping(src.map_idx).Apply(src.site);
-        bool any_deferred = false;
+        auto group = std::make_shared<PayloadGroup>();
+        group->root_prim_path = Mapping(c->src.map_idx).Apply(c->src.site);
         for (const std::string &pl_str : spec->meta().payloads) {
-          CompositionArc arc = Compositor::ParsePayload(pl_str);
-          if (!ShouldLoadPayload(root_prim_path, arc.asset_path, *spec)) {
-            any_deferred = true;
-            continue;  // deferred: contributes no opinions.
+          const std::string *plp = &pl_str;
+          ArcEmit([this, c, sr, group, plp] {
+            CompositionArc arc = Compositor::ParsePayload(*plp);
+            if (!ShouldLoadPayload(group->root_prim_path, arc.asset_path,
+                                   *sr->spec)) {
+              group->any_deferred = true;
+              return;  // deferred: contributes no opinions.
+            }
+            ProcessArc(c->src, arc, ArcType::Payload, c->frame, c->out,
+                       c->spec_out, c->sels, c->chain, c->warn, c->err,
+                       sr->layer_id());
+          });
+        }
+        ArcEmit([this, group] {
+          if (group->any_deferred) {
+            deferred_payload_prims.insert(group->root_prim_path);
+          } else {
+            deferred_payload_prims.erase(group->root_prim_path);
           }
-          ProcessArc(src, arc, ArcType::Payload, frame, out, spec_out, sels,
-                     chain, warn, err, sr.layer_id());
-        }
-        if (any_deferred) {
-          deferred_payload_prims.insert(root_prim_path);
-        } else {
-          deferred_payload_prims.erase(root_prim_path);
-        }
+        });
       }
 
       // Specializes (globally weakest; routed into spec_out by ProcessArc).
       for (const std::string &s : spec->meta().specializes) {
-        ProcessArc(src, Compositor::ParseReference(s), ArcType::Specialize,
-                   frame, out, spec_out, sels, chain, warn, err, sr.layer_id());
+        ArcEmit([this, c, sr, arc = Compositor::ParseReference(s)] {
+          ProcessArc(c->src, arc, ArcType::Specialize, c->frame, c->out,
+                     c->spec_out, c->sels, c->chain, c->warn, c->err,
+                     sr->layer_id());
+        });
       }
-    }
+}
 
-    if (merge) {
-      if (before_references) before_references(before_references_data);
+void Cache::Impl::ExpandMergedTailStep(const std::shared_ptr<ExpandCall> &c,
+                                       const std::vector<SpecRef> *specs) {
+      if (c->before_references) c->before_references(c->before_references_data);
       // Cross-layer-merged references / payloads / specializes, processed once
       // in LIVRPS order (all inherits already emitted above, before variants).
-      for (const auto &s : MergeArcField(specs, ArcSel::References)) {
-        ProcessArc(src, Compositor::ParseReference(s.first), ArcType::Reference,
-                   frame, out, spec_out, sels, chain, warn, err, s.second);
+      for (auto &s : MergeArcField(*specs, ArcSel::References)) {
+        ArcEmit([this, c, arc = Compositor::ParseReference(s.first),
+                 layer = std::move(s.second)] {
+          ProcessArc(c->src, arc, ArcType::Reference, c->frame, c->out,
+                     c->spec_out, c->sels, c->chain, c->warn, c->err, layer);
+        });
       }
-      auto mpay = MergeArcField(specs, ArcSel::Payloads);
+      auto mpay = MergeArcField(*specs, ArcSel::Payloads);
       if (!mpay.empty()) {
-        const std::string root_prim_path = Mapping(src.map_idx).Apply(src.site);
         // Track deferral across ALL of this prim's payloads: erasing per
         // loaded arc let a later loaded payload clear the marker set by an
         // earlier deferred one (HasDeferredPayload then lied depending on
         // authored arc order). Erase only when nothing was deferred.
-        bool any_deferred = false;
-        for (const auto &pl : mpay) {
-          CompositionArc arc = Compositor::ParsePayload(pl.first);
-          // Preserve the payload's authoring PrimSpec after list-op merging.
-          // Besides property-based policies, the owner carries the layer
-          // anchor required to stat relative payload asset paths correctly.
-          const PrimSpec *policy_owner = specs.front().spec;
-          for (const SpecRef &candidate : specs) {
-            if (candidate.layer_id() == pl.second) {
-              policy_owner = candidate.spec;
-              break;
+        auto group = std::make_shared<PayloadGroup>();
+        group->root_prim_path = Mapping(c->src.map_idx).Apply(c->src.site);
+        for (auto &pl : mpay) {
+          ArcEmit([this, c, specs, group, pl = std::move(pl)] {
+            CompositionArc arc = Compositor::ParsePayload(pl.first);
+            // Preserve the payload's authoring PrimSpec after list-op merging.
+            // Besides property-based policies, the owner carries the layer
+            // anchor required to stat relative payload asset paths correctly.
+            const PrimSpec *policy_owner = specs->front().spec;
+            for (const SpecRef &candidate : *specs) {
+              if (candidate.layer_id() == pl.second) {
+                policy_owner = candidate.spec;
+                break;
+              }
             }
-          }
-          if (!ShouldLoadPayload(root_prim_path, arc.asset_path,
-                                 *policy_owner)) {
-            any_deferred = true;
-            continue;
-          }
-          ProcessArc(src, arc, ArcType::Payload, frame, out, spec_out, sels,
-                     chain, warn, err, pl.second);
+            if (!ShouldLoadPayload(group->root_prim_path, arc.asset_path,
+                                   *policy_owner)) {
+              group->any_deferred = true;
+              return;
+            }
+            ProcessArc(c->src, arc, ArcType::Payload, c->frame, c->out,
+                       c->spec_out, c->sels, c->chain, c->warn, c->err,
+                       pl.second);
+          });
         }
-        if (any_deferred) {
-          deferred_payload_prims.insert(root_prim_path);
-        } else {
-          deferred_payload_prims.erase(root_prim_path);
-        }
+        ArcEmit([this, group] {
+          if (group->any_deferred) {
+            deferred_payload_prims.insert(group->root_prim_path);
+          } else {
+            deferred_payload_prims.erase(group->root_prim_path);
+          }
+        });
       }
-      for (const auto &s : MergeArcField(specs, ArcSel::Specializes)) {
-        ProcessArc(src, Compositor::ParseReference(s.first), ArcType::Specialize,
-                   frame, out, spec_out, sels, chain, warn, err, s.second);
+      for (auto &s : MergeArcField(*specs, ArcSel::Specializes)) {
+        ArcEmit([this, c, arc = Compositor::ParseReference(s.first),
+                 layer = std::move(s.second)] {
+          ProcessArc(c->src, arc, ArcType::Specialize, c->frame, c->out,
+                     c->spec_out, c->sels, c->chain, c->warn, c->err, layer);
+        });
       }
-    }
-  }
+}
 
 std::vector<Src> Cache::Impl::ExpandList(const std::vector<Src> &base,
                               const std::string &root_prim_path,
@@ -629,7 +842,19 @@ std::vector<Src> Cache::Impl::ExpandList(const std::vector<Src> &base,
     }
     std::vector<bool> consumed;
     if (has_ancestral_variants) consumed.resize(base.size(), false);
-    const auto expand_base = [&](auto&& self, size_t index) -> void {
+    // Expansion state of one base source, on the heap: with ancestral
+    // variants, a source's expansion promotes related later sources from its
+    // before_references hook, and those expand as child frames of the arc
+    // engine rather than as nested calls (the chain of promotions is as long
+    // as the base list).
+    struct BaseCall {
+      ArcChain chain;
+      std::vector<ExpansionFrame> anc_frames;
+      ExpansionFrame seed{0u, 0u, nullptr, nullptr, 0u};
+      std::function<void()> promote;
+    };
+    const auto make_base_call = [&](size_t index, std::vector<Src> **tgt_out) {
+      auto call = std::make_shared<BaseCall>();
       const Src& s = base[index];
       // Carry a base source's own arc kind so a specialize re-rooted onto a
       // child stays globally weakest.
@@ -640,7 +865,7 @@ std::vector<Src> Cache::Impl::ExpandList(const std::vector<Src> &base,
       // a class inherited by a referenced CHILD prim is still implied in the root
       // stack AND in every intermediate stack of the arc chain -- an override
       // authored on the class path at any of those levels composes.
-      ArcChain chain;
+      ArcChain &chain = call->chain;
       if (s.arc_chain()) chain = *s.arc_chain();
       if (chain.empty() || chain.front().first != 0) {
         chain.insert(chain.begin(), {0u, 0u});
@@ -656,7 +881,7 @@ std::vector<Src> Cache::Impl::ExpandList(const std::vector<Src> &base,
       // (only stack_idx + site matter to frame->Contains) lets ProcessArc drop
       // the cyclic arc — pxr's ancestral-reference-cycle behavior. The strings
       // live in s.arc_sites (held for this call), so the pointers stay valid.
-      std::vector<ExpansionFrame> anc_frames;
+      std::vector<ExpansionFrame> &anc_frames = call->anc_frames;
       const ExpansionFrame *anc = nullptr;
       if (s.arc_sites() && !s.arc_sites()->empty()) {
         anc_frames.reserve(s.arc_sites()->size());
@@ -666,29 +891,61 @@ std::vector<Src> Cache::Impl::ExpandList(const std::vector<Src> &base,
           anc = &anc_frames.back();
         }
       }
-      const ExpansionFrame seed{s.stack_idx, s.map_idx, &s.site, anc, 0};
-      auto promote_ancestral_variants = [&] {
-        for (size_t next = index + 1; next < base.size(); ++next) {
-          if (consumed[next] || !related_variant(base[next], s)) continue;
-          consumed[next] = true;
-          self(self, next);
-        }
-      };
-      if (consumed.empty()) {
-        ExpandArcs(s, &seed, tgt, &spec, &sels, chain, warn, err);
-      } else {
-        ExpandArcs(s, &seed, tgt, &spec, &sels, chain, warn, err,
-            [](void* context) {
-              (*static_cast<decltype(promote_ancestral_variants)*>(context))();
-            }, &promote_ancestral_variants);
+      call->seed = ExpansionFrame{s.stack_idx, s.map_idx, &s.site, anc, 0};
+      *tgt_out = tgt;
+      return call;
+    };
+    // Queue base[index]'s expansion as a child frame of the running engine.
+    std::function<void(size_t)> emit_base;
+    // Promote the first unconsumed base at or after `from` related to
+    // base[owner]; it expands completely (promoting its own relatives first)
+    // before the scan resumes, as the former nested calls did.
+    std::function<void(size_t, size_t)> scan_from = [&](size_t owner,
+                                                         size_t from) {
+      for (size_t next = from; next < base.size(); ++next) {
+        if (consumed[next] || !related_variant(base[next], base[owner]))
+          continue;
+        consumed[next] = true;
+        emit_base(next);
+        ArcEmit([&scan_from, owner, next] { scan_from(owner, next + 1); });
+        return;
       }
+    };
+    emit_base = [&](size_t index) {
+      std::vector<Src> *tgt = nullptr;
+      std::shared_ptr<BaseCall> call = make_base_call(index, &tgt);
+      call->promote = [&scan_from, index] { scan_from(index, index + 1); };
+      auto c = std::make_shared<ExpandCall>();
+      c->src = base[index];
+      c->frame = &call->seed;
+      c->chain = call->chain;
+      c->out = tgt;
+      c->spec_out = &spec;
+      c->sels = &sels;
+      c->warn = warn;
+      c->err = err;
+      c->before_references = [](void *context) {
+        (*static_cast<std::function<void()> *>(context))();
+      };
+      c->before_references_data = &call->promote;
+      ArcEmit([this, c, call] {
+        ArcPushFrame([this, c] { ExpandArcsStep(c); },
+                     std::make_shared<std::pair<std::shared_ptr<ExpandCall>,
+                                                std::shared_ptr<BaseCall>>>(
+                         c, call));
+      });
     };
     for (size_t index = 0; index < base.size(); ++index) {
       if (!consumed.empty()) {
         if (consumed[index]) continue;
         consumed[index] = true;
+        ArcRun([&emit_base, index] { emit_base(index); });
+        continue;
       }
-      expand_base(expand_base, index);
+      std::vector<Src> *tgt = nullptr;
+      std::shared_ptr<BaseCall> call = make_base_call(index, &tgt);
+      ExpandArcs(base[index], &call->seed, tgt, &spec, &sels, call->chain, warn,
+                 err);
     }
     // Variant sets whose selection was authored at a WEAKER site graft now,
     // at their recorded strength position (pxr resolves selections across the
