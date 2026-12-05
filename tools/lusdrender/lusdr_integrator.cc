@@ -362,6 +362,16 @@ OpenPBRParams OpenPBRParamsFromLightRt(
   return p;
 }
 
+// GlfSimpleLight lightSpotAttenuation: 0 outside the cone, else
+// cos^focus, with cos measured between the emission axis and -l.
+static float StormSpotAttenuation(const PreviewLight &light, const Vec3 &l) {
+  const float cos_light = -Dot(light.normal, l);
+  if (cos_light < light.storm_spot_cos) return 0.0f;
+  return light.storm_spot_focus > 0.0f
+             ? std::pow(std::max(0.0f, cos_light), light.storm_spot_focus)
+             : 1.0f;
+}
+
 OpenPBRParams OpenPBRParamsForMaterial(
     const TriInfo &tri, const Vec3 &normal,
     const lightusd::tydra::LightRtOpenPBRParams *openpbr) {
@@ -2481,7 +2491,11 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
           l = Mul(d, 1.0f / dist);
           if (!light.constant_attenuation)
             e = Mul(e, 1.0f / std::max(1.0e-4f, dist * dist));
-          if (light.storm_hemisphere && Dot(light.normal, l) >= 0.0f) continue;
+          if (light.storm_spot) {
+            const float att = StormSpotAttenuation(light, l);
+            if (att <= 0.0f) continue;
+            e = Mul(e, att);
+          }
         }
         const float ndotl = std::max(0.0f, Dot(n, l));
         const float ndoth =
@@ -2922,7 +2936,11 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
       }
       if (!light.constant_attenuation)
         radiance = Mul(radiance, 1.0f / std::max(1.0e-4f, dist * dist));
-      if (light.storm_hemisphere && Dot(light.normal, l) >= 0.0f) return;
+      if (light.storm_spot) {
+        const float att = StormSpotAttenuation(light, l);
+        if (att <= 0.0f) return;
+        radiance = Mul(radiance, att);
+      }
     }
     if (Dot(n, l) <= 0.0f) return;
     if (opt.shadows && light.shadow_enable && occluded(p, n, l, max_t)) {

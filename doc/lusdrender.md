@@ -487,8 +487,8 @@ sRGB-decoded.
 `-usdrecordLook` also follows Storm's light approximation (hdSt/light.cpp):
 sphere, rect, disk and cylinder lights become point lights at their origin with
 inverse-square falloff and intensity x 2^exposure x the facing-profile area
-(pi r^2, w*h, length*radius; 1 when normalized), rect and disk lighting only
-their front hemisphere; and UsdUVTexture's `useMetadata` wrap (the default)
+(pi r^2, w*h, length*radius; 1 when normalized), rect and disk acting as
+spots (ShapingAPI cone angle, default 90, and focus exponent); and UsdUVTexture's `useMetadata` wrap (the default)
 borders in black. In every mode, a mirroring transform (negative determinant)
 keeps the authored front face, and a UsdPreviewSurface `diffuseColor` driven
 by a `UsdPrimvarReader_float3` shades that primvar per corner.

@@ -592,9 +592,12 @@ struct PreviewLight {
   // (1,0,0): constant, no inverse-square falloff. Only the reference camera
   // light mode sets this.
   bool constant_attenuation{false};
-  // Storm rect/disk point stand-in (-usdrecordLook): lights only the side its
-  // `normal` faces.
-  bool storm_hemisphere{false};
+  // Storm rect/disk point stand-in (-usdrecordLook): GlfSimpleLight spot with
+  // cutoff = ShapingAPI cone angle (default 90: the front hemisphere) and
+  // falloff exponent = shaping:focus, measured from `normal`.
+  bool storm_spot{false};
+  float storm_spot_cos{0.0f};
+  float storm_spot_focus{0.0f};
   int tri_id{-1};
   std::string texture_file;
   // Dome only: lights the scene but is not painted on primary-ray misses.

@@ -69,6 +69,12 @@
       "color": {
         "mae": 5.0
       }
+    },
+    "light_rect_shaping": {
+      "_note": "ShapingAPI cone/focus on a Storm rect spot: dropping the cone gives MAE ~9.4",
+      "color": {
+        "mae": 1.0
+      }
     }
   }
 }

@@ -2044,12 +2044,12 @@ bool HasConnectionCore(const lightusd::UsdPrim &prim,
   return c && !c->empty();
 }
 
-static std::atomic<bool> g_storm_wrap_defaults{false};
-void SetStormWrapDefaults(bool on) {
-  g_storm_wrap_defaults.store(on, std::memory_order_relaxed);
+static std::atomic<bool> g_storm_look{false};
+void SetStormLook(bool on) {
+  g_storm_look.store(on, std::memory_order_relaxed);
 }
-bool StormWrapDefaultsCore() {
-  return g_storm_wrap_defaults.load(std::memory_order_relaxed);
+bool StormLookCore() {
+  return g_storm_look.load(std::memory_order_relaxed);
 }
 
 WrapMode ParseWrapMode(const std::string &s) {
@@ -2087,7 +2087,7 @@ int32_t LoadColorTextureCore(const lightusd::UsdPrim& texture,
   if (!asset || asset->empty()) return -1;
   // Unauthored / useMetadata: Storm (-usdrecordLook) borders in black.
   const WrapMode fallback =
-      StormWrapDefaultsCore() ? WrapMode::Black : WrapMode::Repeat;
+      StormLookCore() ? WrapMode::Black : WrapMode::Repeat;
   WrapMode wrap_s = fallback, wrap_t = fallback;
   if (const auto* v = texture.GetPropertyValue("inputs:wrapS"))
     if (auto token = v->as_token())
@@ -2879,9 +2879,9 @@ bool LoadRenderTexture(const lightusd::tydra::RenderScene &scene,
   }
   const int32_t id =
       LoadTextureCached(tc, asset,
-                        tex.wrap_s_use_metadata && StormWrapDefaultsCore()
+                        tex.wrap_s_use_metadata && StormLookCore()
                             ? WrapMode::Black : ToTusdrWrap(tex.wrap_s),
-                        tex.wrap_t_use_metadata && StormWrapDefaultsCore()
+                        tex.wrap_t_use_metadata && StormLookCore()
                             ? WrapMode::Black : ToTusdrWrap(tex.wrap_t),
                         effective_srgb, scale, bias,
                         color_transform_ptr, infer_srgb);
@@ -8259,9 +8259,9 @@ void CollectLightsCore(const lightusd::Stage &stage,
     // shaped light as a point light at its origin with inverse-square falloff
     // and intensity * 2^exposure * "maximum facing profile" area (pi r^2 for
     // sphere/disk, w*h for rect, length*radius for cylinder; 1 when
-    // normalized). Rect and disk lights only light their front hemisphere
-    // (spot cutoff 90 degrees), without a cosine term.
-    if (StormWrapDefaultsCore() &&
+    // normalized). Rect and disk lights are spots (cutoff = ShapingAPI cone
+    // angle, default 90; falloff = focus) without an emitter cosine term.
+    if (StormLookCore() &&
         (kind == PreviewLight::Kind::Sphere || kind == PreviewLight::Kind::Rect ||
          kind == PreviewLight::Kind::Disk ||
          kind == PreviewLight::Kind::Cylinder)) {
@@ -8276,8 +8276,14 @@ void CollectLightsCore(const lightusd::Stage &stage,
         else
           profile = ReadCamFloatCore(prim, "inputs:length", 1.0f) * storm_radius;
       }
-      dst.storm_hemisphere = kind == PreviewLight::Kind::Rect ||
-                             kind == PreviewLight::Kind::Disk;
+      dst.storm_spot = kind == PreviewLight::Kind::Rect ||
+                       kind == PreviewLight::Kind::Disk;
+      if (dst.storm_spot) {
+        const float cone = ReadCamFloatCore(prim, "inputs:shaping:cone:angle", 90.0f);
+        dst.storm_spot_cos = std::cos(cone / 180.0f * kPi);
+        dst.storm_spot_focus =
+            std::max(0.0f, ReadCamFloatCore(prim, "inputs:shaping:focus", 0.0f));
+      }
       dst.kind = PreviewLight::Kind::Point;
       dst.radiance = Mul(color, scale * profile);
       dst.area = 0.0f;
@@ -9403,7 +9409,7 @@ static double RenderCaptureProducts(RenderContext& ctx, const Options& original,
 int RunRTPreviewCore(const Options &opt) {
   SetCullSingleSidedBackFaces(!opt.usdrecord_sidedness);
   SetSmoothFallbackNormals(opt.usdrecord_normals);
-  SetStormWrapDefaults(opt.usdrecord_look);
+  SetStormLook(opt.usdrecord_look);
   if (opt.all_render_products && (!opt.render_product.empty() || opt.aov_explicit || opt.rt_lod || opt.lod_stream)) {
     std::cerr << "--all-products cannot combine a single product/AOV or view-dependent LOD override\n";
     return EXIT_FAILURE;
