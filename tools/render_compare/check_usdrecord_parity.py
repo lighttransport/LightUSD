@@ -415,6 +415,8 @@ def main():
                 m["known"] = override
                 continue
             for key, limit in {**limits.get(aov, {}), **(override or {})}.items():
+                if key.startswith("_"):
+                    continue
                 value = m.get(key)
                 bad = value is not None and (
                     value < limit if key in ("alphaIoU", "agree", "coverageAgree") else value > limit)

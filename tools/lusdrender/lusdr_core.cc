@@ -5192,9 +5192,15 @@ static bool RefineCubicCurvesCore(const lightusd::UsdPrim &prim, const float *pt
   size_t varying_cursor = 0;
   for (int c : counts) {
     const size_t n = size_t(std::max(0, c));
-    if (cursor + n > npts || n < 4) { cursor += n; continue; }
     const size_t step = basis == "bezier" ? 3 : 1;
-    const size_t spans = basis == "bezier" ? (n - 1) / 3 : n - 3;
+    const size_t spans =
+        basis == "bezier" ? (n >= 1 ? (n - 1) / 3 : 0) : (n >= 3 ? n - 3 : 0);
+    if (cursor + n > npts || n < 4) {
+      // Skipped curve: keep the varying-width cursor in step for the rest.
+      cursor += n;
+      varying_cursor += spans + 1;
+      continue;
+    }
     int emitted = 0;
     for (size_t s = 0; s < spans; ++s) {
       const size_t b = cursor + s * step;
