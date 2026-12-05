@@ -2048,6 +2048,9 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
   const bool gathered_directly = indirect && !opt.light_double_count && !cpu_materialx_path;
   if (!tri_hit && !direct_hit.hit) {
     if (primary_hit_t) *primary_hit_t = camera.zfar;
+    if (opt.aov == CaptureAov::Depth &&
+        opt.aov_depth_mode == Options::AovDepthMode::Window)
+      return Vec3{1, 1, 1};  // cleared window depth
     if (opt.aov != CaptureAov::Color) return Vec3{0, 0, 0};
     // UsdAppUtilsFrameRecorder (usdrecord) lets the DomeLight light the scene
     // but renders the camera background without it. -hideDome reproduces that
@@ -2083,12 +2086,33 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
   if (direct_hit.hit && direct_hit.unlit && opt.aov == CaptureAov::Color)
     return direct_hit.emission;  // Cycles splat: emission shader only
   if (!IsMaterialXAov(opt.aov)) {
-    if (opt.aov == CaptureAov::Depth) return Vec3{hit_t, hit_t, hit_t};
+    if (opt.aov == CaptureAov::Depth) {
+      float d = hit_t;
+      if (opt.aov_depth_mode != Options::AovDepthMode::Distance) {
+        // Planar eye depth; ortho rays are parallel to forward already.
+        const float cosine = camera.ortho ? 1.0f : Dot(ray_dir, camera.forward);
+        const float z = hit_t * cosine;
+        d = z;
+        if (opt.aov_depth_mode == Options::AovDepthMode::Window) {
+          // RenderImage divides the clip range by this ray's cosine so it
+          // clips planar depth; undo that to get the camera's planes back.
+          const float n = camera.znear * cosine, f = camera.zfar * cosine;
+          d = camera.ortho ? (z - n) / (f - n)
+                           : f * (z - n) / ((f - n) * std::max(z, 1.0e-30f));
+        }
+      }
+      return Vec3{d, d, d};
+    }
     if (opt.aov == CaptureAov::WorldNormal) return Normalize(tri.n);
     if (opt.aov == CaptureAov::GeometricNormal)
       return Normalize(hit_geometric_normal);
     if (opt.aov == CaptureAov::ShadingNormal)
       return Normalize(hit_shading_normal);
+    if (opt.aov == CaptureAov::EyeNormal) {
+      const Vec3 n = Normalize(hit_shading_normal);
+      return Vec3{Dot(n, camera.right), Dot(n, camera.up),
+                  -Dot(n, camera.forward)};
+    }
     if (opt.aov == CaptureAov::PrimId) {
       const float id = float(tri.capture_prim_id);
       return Vec3{id, id, id};
@@ -2347,7 +2371,7 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
     n = Mul(n, -1.0f);
   }
   Vec3 view = Normalize(Mul(ray_dir, -1.0f));
-  if (opt.reference_camera_light &&
+  if ((opt.reference_camera_light || opt.reference_camera_light_add) &&
       tri.fallback_material != FallbackMaterial::None) {
     // FrameRecorder supplies Hydra's fallback simple material for meshes
     // without a binding. Its ambient and Blinn-Phong highlights are neutral.
@@ -2363,7 +2387,46 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
         specular + (opt.ambient_explicit ? 0.4f * opt.ambient : 0.004f);
     const Vec3 base = tri.fallback_material == FallbackMaterial::DefaultColor
                           ? Vec3{0.5f, 0.5f, 0.5f} : tri.base_color;
-    return apply_opacity(Add(Mul(base, diffuse), Vec3{fill, fill, fill}));
+    Vec3 lit = Add(Mul(base, diffuse), Vec3{fill, fill, fill});
+    if (opt.reference_camera_light_add) {
+      // Authored lights through Storm's simpleLighting (integrateLightsDefault
+      // + simpleLighting): Lambert and Blinn-Phong (shininess 32, material
+      // specular 0.1, directional viewer) both scaled by 1/pi, unshadowed.
+      const Vec3 viewer = Mul(camera.forward, -1.0f);
+      // RenderImage appends the camera light last; it is modelled above.
+      const size_t scene_count = lights.finite.empty() ? 0 : lights.finite.size() - 1;
+      for (size_t li = 0; li < scene_count; ++li) {
+        const PreviewLight &light = lights.finite[li];
+        Vec3 l;
+        Vec3 e = light.radiance;
+        if (light.kind == PreviewLight::Kind::Distant) {
+          l = Normalize(Mul(light.direction, -1.0f));
+        } else {
+          const Vec3 d = Sub(light.position, p);
+          const float dist = Length(d);
+          if (dist <= 1.0e-6f) continue;
+          l = Mul(d, 1.0f / dist);
+          if (!light.constant_attenuation)
+            e = Mul(e, 1.0f / std::max(1.0e-4f, dist * dist));
+        }
+        const float ndotl = std::max(0.0f, Dot(n, l));
+        const float ndoth =
+            std::max(0.0f, Dot(n, Normalize(Add(l, viewer))));
+        const float spec = 0.1f * std::pow(ndoth, 32.0f);
+        const Vec3 response = Add(Mul(base, ndotl), Vec3{spec, spec, spec});
+        lit = Add(lit, Mul(Mul(response, e), 1.0f / MTLX_PI));
+      }
+      // DomeLight: irradiance (the dome radiance for a constant dome) times
+      // the material diffuse, plus the dome GlfSimpleLight's default ambient
+      // (0.2, never overridden for domes) times the material ambient (0.2).
+      const bool dome = (ibl && ibl->valid) || lights.has_dome;
+      if (ibl && ibl->valid)
+        lit = Add(lit, Mul(base, SampleEnv(ibl->diffuse, EnvDir(*ibl, n))));
+      else if (lights.has_dome)
+        lit = Add(lit, Mul(base, lights.env_color));
+      if (dome) lit = Add(lit, Vec3{0.04f, 0.04f, 0.04f});
+    }
+    return apply_opacity(lit);
   }
   // UsdPreviewSurface opacityMode. "transparent" (the default) reduces only the
   // diffuse/subsurface contribution and alpha-blends that part with what lies

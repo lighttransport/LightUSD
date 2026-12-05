@@ -135,7 +135,9 @@ void PrintUsage(const char *prog) {
       << "  -camera <path|name>    Camera absolute path or camera name.\n"
       << "  -assetBaseDir <dir>    Resolve relative assets from this directory.\n"
       << "  -renderSettings <path> Select a UsdRender RenderSettings prim.\n"
-      << "  --aov <color|depth|worldNormal|geometricNormal|shadingNormal|primId|mtlxNode:NAME|mtlxDiffuseWeight|mtlxSpecularWeight|mtlxCoatWeight|mtlxTransmissionWeight> capture (.pfm for data)\n"
+      << "  --aov <color|depth|worldNormal|geometricNormal|shadingNormal|eyeNormal|primId|mtlxNode:NAME|mtlxDiffuseWeight|mtlxSpecularWeight|mtlxCoatWeight|mtlxTransmissionWeight> capture (.pfm for data)\n"
+      << "  -aovDepthMode <distance|eyeZ|window>  depth AOV encoding (default distance;\n"
+      << "                         window = OpenGL window depth, as Storm/usdrecord; set by -usdrecordLook).\n"
       << "  --all-products        Render settings products; output is a filename prefix.\n"
       << "  -renderProduct <path>  Select one product from the settings.\n"
       << "  -renderPass <path>     Apply a local RenderPass render source/visibility.\n"
@@ -311,7 +313,14 @@ void PrintUsage(const char *prog) {
       << "  -usdrecordNormals     Polygonal meshes without valid authored normals get\n"
       << "                        smooth normals, as Storm generates them (CPU only).\n"
       << "  -usdrecordLook        All of -usdrecordSidedness -usdrecordNormals\n"
-      << "                        -displayTransform srgb -transparentBackground -msaa 4.\n"
+      << "                        -displayTransform srgb -transparentBackground -msaa 4\n"
+      << "                        -materialShading lightrt-bsdf -distantSolidAngle\n"
+      << "                        -noLightShadows -aovDepthMode window, and no\n"
+      << "                        default -ambient on UsdPreviewSurface. Like usdrecord it\n"
+      << "                        adds the camera light (-referenceCameraLightAdd), renders\n"
+      << "                        default+proxy purposes and hides the dome from the camera.\n"
+      << "  -disableCameraLight   With -usdrecordLook: no camera light (usdrecord flag).\n"
+      << "  -enableDomeLightVisibility  With -usdrecordLook: show the dome (usdrecord flag).\n"
       << "  -msaa <N>             usdrecord/Storm-style antialiasing: coverage from N\n"
       << "                        samples (2/4/8 use the standard GL/D3D positions),\n"
       << "                        shading once per pixel (CPU preview only).\n"
@@ -536,6 +545,7 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
       else if (name == "worldNormal") opt->aov = CaptureAov::WorldNormal;
       else if (name == "geometricNormal") opt->aov = CaptureAov::GeometricNormal;
       else if (name == "shadingNormal") { opt->aov = CaptureAov::ShadingNormal; opt->smooth = true; }
+      else if (name == "eyeNormal" || name == "Neye") { opt->aov = CaptureAov::EyeNormal; opt->smooth = true; }
       else if (name == "primId") opt->aov = CaptureAov::PrimId;
       else if (name.rfind("mtlxNode:", 0) == 0 && name.size() > 9) {
         opt->aov = CaptureAov::MaterialXNode;
@@ -1208,7 +1218,42 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
       opt->usdrecord_normals = true;
       opt->srgb_display_transform = true;
       opt->transparent_background = true;
-      if (opt->msaa == 0) opt->msaa = 4;
+      opt->usdrecord_look = true;
+      if (opt->msaa == 0) { opt->msaa = 4; opt->msaa_from_usdrecord_look = true; }
+      // Storm lights UsdPreviewSurface with its analytic lobes, scales
+      // unnormalized DistantLights by the cone solid angle, and casts no
+      // shadows by default.
+      if (!opt->material_shading_explicit)
+        opt->material_shading = Options::MaterialShading::LightRtBsdf;
+      opt->distant_solid_angle = true;
+      opt->no_light_shadows = true;
+      // Storm's UsdPreviewSurface has no ambient term (the fallback material's
+      // FrameRecorder constant is modelled separately).
+      if (!opt->ambient_explicit) opt->ambient = 0.0f;
+      // Storm's depth AOV is OpenGL window depth.
+      if (!opt->aov_depth_mode_explicit)
+        opt->aov_depth_mode = Options::AovDepthMode::Window;
+      continue;
+    }
+    OPT_MATCH(a == "-disableCameraLight" || a == "--disableCameraLight") {
+      opt->disable_camera_light = true;
+      continue;
+    }
+    OPT_MATCH(a == "-enableDomeLightVisibility" || a == "--enableDomeLightVisibility") {
+      opt->dome_light_visible = true;
+      continue;
+    }
+    OPT_MATCH(a == "-aovDepthMode" || a == "--aov-depth-mode") {
+      const char *v = need_value(a.c_str());
+      const std::string m = v ? v : "";
+      if (m == "distance") opt->aov_depth_mode = Options::AovDepthMode::Distance;
+      else if (m == "eyeZ") opt->aov_depth_mode = Options::AovDepthMode::EyeZ;
+      else if (m == "window") opt->aov_depth_mode = Options::AovDepthMode::Window;
+      else {
+        std::cerr << "-aovDepthMode must be distance, eyeZ, or window.\n";
+        return false;
+      }
+      opt->aov_depth_mode_explicit = true;
       continue;
     }
     OPT_MATCH(a == "-msaa" || a == "--msaa") {
@@ -1217,6 +1262,7 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
         std::cerr << "-msaa requires a sample count in [1, 64].\n";
         return false;
       }
+      opt->msaa_from_usdrecord_look = false;
       continue;
     }
     OPT_MATCH(a == "-vkr" || a == "--vkr") {
@@ -1490,6 +1536,21 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
     return false;
   }
 #endif
+  // Data AOVs are single-sample; only the look's implicit MSAA is waived.
+  if (opt->usdrecord_look) {
+    // usdrecord defaults: the camera light is always on (scene lights add to
+    // it), purposes are default + proxy, and a DomeLight lights the scene
+    // without being seen by the camera.
+    if (!opt->reference_camera_light && !opt->disable_camera_light)
+      opt->reference_camera_light_add = true;
+    if (!opt->purpose_explicit)
+      opt->purpose_mask = kPurposeDefaultBit | kPurposeProxyBit;
+    if (!opt->dome_light_visible) opt->hide_dome = true;
+  }
+  if (opt->usdrecord_look && opt->aov != CaptureAov::Color) {
+    if (opt->msaa_from_usdrecord_look) opt->msaa = 0;
+    opt->transparent_background = false;
+  }
   if (opt->msaa > 0 &&
       (opt->samples > 1 || opt->path_trace || opt->aov != CaptureAov::Color ||
        opt->vulkan || opt->vulkan_rt || opt->vulkan_instanced || opt->use_d3d ||

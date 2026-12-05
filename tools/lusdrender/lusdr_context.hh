@@ -558,6 +558,8 @@ bool FindCoreCameraFrame(const lightusd::Stage &stage,
                          const std::string &query, double time,
                          CameraFrame *frame, float *aspect);
 
+Bounds ComputeUsdRecordFrameBounds(const lightusd::Stage &stage, double time,
+                                   uint32_t purpose_mask, const Bounds &geometry);
 CameraFrame MakeUsdRecordCamera(const Bounds &bounds, lusdr::Axis up_axis,
                                 int width, int *out_height);
 

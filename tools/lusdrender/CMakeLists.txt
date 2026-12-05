@@ -808,6 +808,13 @@ if(LIGHTUSD_BUILD_TESTS)
                      ${CMAKE_BINARY_DIR}/tools/lusdrender)
     set_tests_properties(tool-lusdrender-usdrecord-look PROPERTIES
                          TIMEOUT 300 LABELS "lusdrender;cpu")
+    add_test(NAME tool-lusdrender-usdrecord-aovs
+             COMMAND ${LUSDR_PYTHON}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/check_usdrecord_aovs.py
+                     "$<TARGET_FILE:lusdrender>"
+                     ${CMAKE_BINARY_DIR}/tools/lusdrender)
+    set_tests_properties(tool-lusdrender-usdrecord-aovs PROPERTIES
+                         TIMEOUT 300 LABELS "lusdrender;cpu")
     if(WIN32 AND LUSDRENDER_WITH_D3D11 AND LUSDRENDER_WITH_D3D12 AND
        LUSDRENDER_WITH_VULKAN)
       add_test(NAME tool-lusdrender-d3d-parity

@@ -697,6 +697,7 @@ enum class CaptureAov {
   WorldNormal,
   GeometricNormal,
   ShadingNormal,
+  EyeNormal,  // shading normal in GL eye space (+z toward the viewer), Storm Neye
   PrimId,
   MaterialXNode,
   MaterialXDiffuseWeight,
@@ -750,6 +751,19 @@ struct Options {
   std::string temp_directory;
 
   CaptureAov aov{CaptureAov::Color};
+  // Depth AOV encoding: Distance = ray hit distance (historical default);
+  // EyeZ = planar distance along the view axis; Window = OpenGL window depth
+  // in [0,1] from the camera clipping range, background 1 (Storm/usdrecord).
+  enum class AovDepthMode { Distance, EyeZ, Window };
+  AovDepthMode aov_depth_mode{AovDepthMode::Distance};
+  bool aov_depth_mode_explicit{false};
+  // -usdrecordLook colour-only parts (implicit -msaa 4, transparent clear) are
+  // dropped for data AOVs, which are single-sample raw floats.
+  bool msaa_from_usdrecord_look{false};
+  bool usdrecord_look{false};
+  // usdrecord's --disableCameraLight / --enableDomeLightVisibility.
+  bool disable_camera_light{false};
+  bool dome_light_visible{false};
   // Display transform for the beauty path: false = filmic curve (default),
   // true = plain sRGB encode, matching usdrecord's colorCorrectionMode=sRGB.
   bool srgb_display_transform{false};

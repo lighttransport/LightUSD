@@ -31,6 +31,7 @@
 #include "layer/asset-anchor.hh"   // AssetAnchorPath
 #include "eval/value-clip.hh"
 #include "eval/xform-eval.hh"
+#include "schema/geom-boundable.hh"
 #include "resolver/asset-resolver.hh"
 #include "schema/usd-shade.hh"  // GetInheritedBoundMaterialPath
 #include "schema/usd-render.hh"
@@ -3822,6 +3823,66 @@ static lusdr::Purpose LocalPurposeCore(const lightusd::UsdPrim &prim,
   return lusdr::Purpose::Other;
 }
 
+// usdrecord frames the stage with UsdGeomBBoxCache, which bounds implicit
+// surfaces by their analytic extent rather than a tessellation (a 10-gon
+// sphere is narrower than its radius). Grow the tessellated `geometry` bounds
+// by the world-space extent of each visible implicit surface. Instancer
+// prototypes are skipped: their instances are already in `geometry`.
+Bounds ComputeUsdRecordFrameBounds(const lightusd::Stage &stage, double time,
+                                   uint32_t purpose_mask,
+                                   const Bounds &geometry) {
+  Bounds out = geometry;
+  // Traverse is depth-first pre-order, so a parent's resolved state is known
+  // before its children. Pruned (invisible / excluded purpose) subtrees are
+  // recorded so descendants are skipped.
+  struct State { lusdr::Purpose purpose; bool pruned; };
+  std::unordered_map<std::string, State> states;
+  stage.Traverse([&](const lightusd::UsdPrim &prim) {
+    const std::string path = prim.GetPath().str();
+    const auto slash = path.rfind('/');
+    const std::string parent = slash == 0 || slash == std::string::npos
+                                   ? std::string() : path.substr(0, slash);
+    State inherited{lusdr::Purpose::Default, false};
+    if (auto it = states.find(parent); it != states.end()) inherited = it->second;
+    State st = inherited;
+    if (!st.pruned) {
+      if (!prim.IsActive() || prim.IsAbstract()) st.pruned = true;
+      if (const lightusd::Value *v = prim.GetValueAtTime("visibility", time))
+        if (const auto token = v->as_token(); token && *token == "invisible")
+          st.pruned = true;
+      st.purpose = LocalPurposeCore(prim, inherited.purpose);
+      if (!PurposeVisible(PurposeBit(st.purpose), purpose_mask)) st.pruned = true;
+    }
+    const std::string &type = prim.GetTypeName();
+    if (type == "PointInstancer") st.pruned = true;
+    states[path] = st;
+    if (st.pruned) return true;
+    const bool implicit = type == "Sphere" || type == "Cube" ||
+                          type == "Cylinder" || type == "Cone" ||
+                          type == "Capsule" || type == "Plane" ||
+                          type == "Cylinder_1" || type == "Capsule_1";
+    if (!implicit) return true;
+    double ext[6];
+    double m[16];
+    if (lightusd::ComputeExtent(prim, time, ext) &&
+        lightusd::ComputeWorldTransform(stage, prim, m, time)) {
+      for (int c = 0; c < 8; ++c) {
+        const double x = ext[(c & 1) ? 3 : 0], y = ext[(c & 2) ? 4 : 1],
+                     z = ext[(c & 4) ? 5 : 2];
+        // Row-vector convention (USD): p' = p * M.
+        const Vec3 w{float(x * m[0] + y * m[4] + z * m[8] + m[12]),
+                     float(x * m[1] + y * m[5] + z * m[9] + m[13]),
+                     float(x * m[2] + y * m[6] + z * m[10] + m[14])};
+        if (!out.valid) { out.lo = out.hi = w; out.valid = true; }
+        out.lo = Vec3{std::min(out.lo.x, w.x), std::min(out.lo.y, w.y), std::min(out.lo.z, w.z)};
+        out.hi = Vec3{std::max(out.hi.x, w.x), std::max(out.hi.y, w.y), std::max(out.hi.z, w.z)};
+      }
+    }
+    return true;
+  });
+  return out;
+}
+
 // Serial walk: resolve parent-dependent world matrices (at `time`) + purpose and
 // flatten Mesh prims into jobs. `mask` (if non-empty) restricts emission to
 // meshes at/under those prim paths (usdrecord --mask); the full tree is still
@@ -4717,7 +4778,8 @@ CameraFrame MakeUsdRecordCamera(const Bounds &bounds, lusdr::Axis up_axis,
   const float aspect = hap / vap;  // ~1.370
   const float half_hfov = std::atan(0.5f * hap / focal);
   if (out_height) {
-    *out_height = std::max(1, int(std::lround(float(width) / aspect)));
+    // FrameRecorder truncates: size_t(float(width) / aspectRatio).
+    *out_height = std::max(1, int(float(width) / aspect));
   }
 
   Vec3 center{0.0f, 0.0f, 0.0f};
@@ -4794,15 +4856,20 @@ CameraFrame MakeUsdRecordCamera(const Bounds &bounds, lusdr::Axis up_axis,
       std::sqrt(plane_x * plane_x + plane_y * plane_y);
   float distance = plane_radius / std::max(1.0e-6f, std::tan(half_hfov)) + depth;
   (void)kPi;
+  // GfCamera's default clipping range is [1, 1e6]; FrameRecorder backs small
+  // scenes off by the near distance so they are not clipped.
+  constexpr float kGfNear = 1.0f, kGfFar = 1.0e6f;
+  if (distance < kGfNear) distance += kGfNear;
 
   frame.origin = Add(center, Mul(pos_dir, distance));
   frame.forward = Normalize(fwd);
   frame.right = Normalize(Cross(frame.forward, up_vec));
   if (Length(frame.right) < 1.0e-6f) frame.right = Vec3{1.0f, 0.0f, 0.0f};
   frame.up = Normalize(Cross(frame.right, frame.forward));
-  const float diag = Length(dim);
-  frame.znear = std::max(1.0e-4f, distance - diag);
-  frame.zfar = distance + diag * 2.0f;
+  // Same clipping range as usdrecord, so near-plane clipping and the window
+  // depth AOV agree with Storm.
+  frame.znear = kGfNear;
+  frame.zfar = kGfFar;
   return frame;
 }
 
@@ -4824,7 +4891,9 @@ void ResolveCameraCore(RenderContext &ctx) {
         {
           double dh = double(ctx.width) / double(cam_aspect);
           if (!std::isfinite(dh)) dh = 540.0;
-          height = std::max(1, int(std::lround(std::min(32768.0, dh))));
+          // usdrecord truncates width/aspect; elsewhere round to nearest.
+          dh = std::min(32768.0, dh);
+          height = std::max(1, int(opt.usdrecord_look ? std::floor(float(dh)) : std::lround(dh)));
         }
       }
     } else {
@@ -4838,7 +4907,21 @@ void ResolveCameraCore(RenderContext &ctx) {
                                    height, ctx.up_axis);
     }
   } else if (opt.autoframe) {
-    ctx.camera = MakeUsdRecordCamera(ctx.bounds, ctx.up_axis, ctx.width, &height);
+    // usdrecord: with no --camera and no RenderSettings camera, use the
+    // pipeline primary camera (UsdUtilsGetPrimaryCameraName = "main_cam",
+    // matched by prim name) before framing the stage.
+    float cam_aspect = 0.0f;
+    if (FindCoreCameraFrame(ctx.stage, "main_cam", ctx.frame_time, &ctx.camera,
+                            &cam_aspect) && cam_aspect > 0.0f) {
+      if (height <= 0) {
+        const double dh = std::min(32768.0, double(ctx.width) / double(cam_aspect));
+        height = std::max(1, int(std::floor(float(dh))));
+      }
+    } else {
+      ctx.camera = MakeUsdRecordCamera(
+          ComputeUsdRecordFrameBounds(ctx.stage, ctx.frame_time, opt.purpose_mask, ctx.bounds),
+          ctx.up_axis, ctx.width, &height);
+    }
   } else {
     if (height <= 0) height = 540;
     Options auto_opt = opt;
@@ -8282,6 +8365,7 @@ bool CaptureSource(const std::string& source, CaptureAov* aov) {
   else if (source == "worldNormal" || source == "N") *aov = CaptureAov::WorldNormal;
   else if (source == "geometricNormal") *aov = CaptureAov::GeometricNormal;
   else if (source == "shadingNormal") *aov = CaptureAov::ShadingNormal;
+  else if (source == "Neye" || source == "eyeNormal") *aov = CaptureAov::EyeNormal;
   else if (source == "primId") *aov = CaptureAov::PrimId;
   else return false;
   return true;
@@ -8506,7 +8590,8 @@ bool BuildRenderContext(const Options &opt, RenderContext &ctx) {
   ctx.load_seconds = std::chrono::duration<double>(load_t1 - load_t0).count();
 
   if (!ApplyUsdRenderOptions(ctx.stage, &ctx.opt)) return false;
-  if (ctx.opt.aov == CaptureAov::ShadingNormal || ctx.opt.all_render_products)
+  if (ctx.opt.aov == CaptureAov::ShadingNormal ||
+      ctx.opt.aov == CaptureAov::EyeNormal || ctx.opt.all_render_products)
     ctx.opt.smooth = true;
   ctx.width = ctx.opt.width > 0 ? ctx.opt.width : 960;
 

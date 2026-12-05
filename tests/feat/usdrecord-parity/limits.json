@@ -1,0 +1,6 @@
+{
+  "color": {"mae": 1.5, "p99": 40, "alphaIoU": 0.99},
+  "depth": {"median": 0.001, "coverageAgree": 0.99},
+  "Neye": {"meanDeg": 1.0},
+  "primId": {"agree": 0.99}
+}

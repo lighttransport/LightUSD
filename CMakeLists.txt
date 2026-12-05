@@ -326,6 +326,22 @@ if(LIGHTUSD_BUILD_TESTS AND TARGET lusdrender AND CMAKE_SYSTEM_NAME STREQUAL "Li
       TIMEOUT 3600
       RESOURCE_LOCK lusdview_semantic_gpu
       LABELS "tools;render-compare;materialx;openpbr;furnace")
+    # usdrecord (Storm) vs lusdrender -usdrecordLook: colour, depth, Neye and
+    # primId on generated scenes. Needs an OpenUSD install whose usdrecord has
+    # the --captureAov extension (LIGHTUSD_USDRECORD_AOV_ROOT); skips (77)
+    # otherwise.
+    add_test(NAME tool-lusdrender-usdrecord-parity
+      COMMAND ${Python3_EXECUTABLE}
+              ${PROJECT_SOURCE_DIR}/tools/render_compare/check_usdrecord_parity.py
+              --lusdrender $<TARGET_FILE:lusdrender>
+              --out ${CMAKE_BINARY_DIR}/usdrecord-parity
+              --limits ${PROJECT_SOURCE_DIR}/tests/feat/usdrecord-parity/limits.json
+              --ctest)
+    set_tests_properties(tool-lusdrender-usdrecord-parity PROPERTIES
+      SKIP_RETURN_CODE 77
+      TIMEOUT 1800
+      RESOURCE_LOCK lusdview_semantic_gpu
+      LABELS "tools;render-compare;usdrecord")
     add_test(NAME tool-render-compare-viewer-unit
       COMMAND ${Python3_EXECUTABLE}
               ${PROJECT_SOURCE_DIR}/tools/render_compare/test_viewer.py)

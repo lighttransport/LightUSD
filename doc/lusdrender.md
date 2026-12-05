@@ -381,7 +381,7 @@ an analytic nonuniformly scaled plane.
 ### Matching a usdrecord image on the CPU path
 
 usdrecord (UsdAppUtilsFrameRecorder over Storm) differs from lusdrender's
-defaults in four ways. The CPU preview path (`-rtPreview`) has an option for
+defaults in five ways. The CPU preview path (`-rtPreview`) has an option for
 each; the GPU backends reject them.
 
 | usdrecord behaviour | lusdrender option |
@@ -392,23 +392,62 @@ each; the GPU backends reject them.
 | 4x multisampling: coverage per sample, shading once per pixel | `-msaa 4` |
 | Smooth generated normals for meshes without valid authored normals | `-usdrecordNormals` |
 
-`-usdrecordLook` turns on all five. In every mode, a primvar whose element count
-does not match its interpolation (for example face-varying normals with more
-entries than face corners) is ignored, as Hydra does.
+`-usdrecordLook` turns on all five, and also takes usdrecord's shading and
+scene defaults:
 
-With `-referenceCameraLight` and no `-ambient`, the constant term is
-FrameRecorder's own: 0.2 material ambient times (0.01 scene ambient + 0.01
-camera-light ambient), which is 0.004. An explicit `-ambient` keeps the earlier
-scale. With these options, pixels that both renderers cover agree closely with
-Storm on grey, unbound-material meshes; the remaining differences are mostly
-thin lines where one surface overlaps another.
+| usdrecord behaviour | under `-usdrecordLook` |
+| --- | --- |
+| Camera headlight always on, added to authored lights | `-referenceCameraLightAdd` (`-disableCameraLight` turns it off) |
+| UsdPreviewSurface direct lobes, no ambient term | `-materialShading lightrt-bsdf`, default `-ambient` 0 |
+| Unbound prims: Hydra fallback simple material (Lambert + Blinn-Phong 32, 0.004 constant; scene lights /pi; dome irradiance + 0.04 dome ambient) | automatic |
+| Unnormalized DistantLight scaled by its cone solid angle; no shadows | `-distantSolidAngle -noLightShadows` |
+| Purposes default + proxy | unless `-purpose` is given |
+| DomeLight lights the scene but is hidden from the camera | `-hideDome` (`-enableDomeLightVisibility` shows it) |
+| Depth AOV is OpenGL window depth over the camera clipping range | `-aovDepthMode window` |
+
+With `-autoframe` and no `-camera`, the camera is resolved as usdrecord does: a
+RenderSettings camera, else a prim named `main_cam`
+(UsdUtilsGetPrimaryCameraName), else FrameRecorder's free camera. The free
+camera frames implicit surfaces (Sphere, Cube, ...) by their analytic extent,
+uses GfCamera's clipping range [1, 1e6] with FrameRecorder's near-plane
+back-off, and the image height is `trunc(width / aspect)`.
+
+In every mode, a primvar whose element count does not match its interpolation
+(for example face-varying normals with more entries than face corners) is
+ignored, as Hydra does.
 
 ```sh
-lusdrender scene.usda out.png -camera /Cam -referenceCameraLight -rtPreview -usdrecordLook
+lusdrender scene.usda out.png -rtPreview -usdrecordLook -autoframe
+lusdrender scene.usda depth.pfm -usdrecordLook -autoframe --aov depth      # window depth
+lusdrender scene.usda neye.pfm -usdrecordLook -autoframe --aov eyeNormal   # Storm Neye
 ```
 
-`tool-lusdrender-usdrecord-sidedness` and `tool-lusdrender-usdrecord-look`
-cover these options.
+`tool-lusdrender-usdrecord-sidedness`, `tool-lusdrender-usdrecord-look` and
+`tool-lusdrender-usdrecord-aovs` cover these options without OpenUSD.
+
+#### Differential check against usdrecord
+
+`tools/render_compare/check_usdrecord_parity.py` renders a generated corpus
+(implicit and mesh primitives, Y/Z-up, `main_cam`, displayColor, UsdPreviewSurface
+diffuse/metal/specular-workflow/clearcoat, purposes, DistantLight, DomeLight)
+with both tools and compares colour (sRGB MAE/p99, alpha IoU), depth (window
+depth error), Neye (angle) and primId (label agreement after one-to-one id
+matching). It needs a usdrecord with the `--captureAov color|depth|Neye|primId`
+extension (raw `.pfm` for data AOVs):
+
+```sh
+LIGHTUSD_OPENUSD_PYTHON=/path/to/OpenUSD/.venv/bin/python3 \
+LIGHTUSD_OPENUSD_EXTRA_LIBS=/path/to/deps/lib \
+python3 tools/render_compare/check_usdrecord_parity.py \
+  --usdrecord-root /path/to/OpenUSD/install --lusdrender build/tools/lusdrender/lusdrender \
+  --out /tmp/usdrecord-parity --limits tests/feat/usdrecord-parity/limits.json
+```
+
+It writes `results.json` and an `index.html` grid. The ctest
+`tool-lusdrender-usdrecord-parity` runs it when `LIGHTUSD_USDRECORD_AOV_ROOT`
+points at such an install and skips otherwise. On the current corpus every
+scene is within 0.6 sRGB levels of colour MAE, alpha IoU >= 0.999, window
+depth within 5e-5, Neye within 0.3 degrees and primId agreement 1.0.
 
 ### Explicit large-array load limits
 

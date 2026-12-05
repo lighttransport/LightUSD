@@ -981,7 +981,8 @@ static CameraFrame ResolveGpuCameraInst(const lightusd::Stage &stage,
         // (UB) or demand a multi-GB framebuffer.
         double dh = double(cam_width) / double(cam_aspect);
         if (!std::isfinite(dh)) dh = 540.0;
-        *out_height = std::max(1, int(std::lround(std::min(32768.0, dh))));
+        dh = std::min(32768.0, dh);  // usdrecord truncates width/aspect
+        *out_height = std::max(1, int(opt.usdrecord_look ? std::floor(float(dh)) : std::lround(dh)));
       }
     } else {
       std::cerr << "WARN: camera not found: " << opt.camera
@@ -990,7 +991,9 @@ static CameraFrame ResolveGpuCameraInst(const lightusd::Stage &stage,
       camera = MakeCameraFrame(auto_opt, bounds, *out_height, usdUp);
     }
   } else if (opt.autoframe) {
-    camera = MakeUsdRecordCamera(bounds, usdUp, cam_width, out_height);
+    camera = MakeUsdRecordCamera(
+        ComputeUsdRecordFrameBounds(stage, opt.timecode, opt.purpose_mask, bounds),
+        usdUp, cam_width, out_height);
   } else {
     if (*out_height <= 0) *out_height = 540;
     camera = MakeCameraFrame(auto_opt, bounds, *out_height, usdUp);
@@ -2105,9 +2108,10 @@ static int LusdrenderMain(int argc, char **argv) {
           FindCoreCameraFrame(stage, opt.camera, opt.timecode, &camera,
                               &cam_aspect)) {
         if (out_height <= 0)
-          out_height = std::max(
-              1, int(std::lround(std::min(32768.0, double(cam_width) /
-                                                       double(cam_aspect)))));
+          out_height = std::max(1, [&] {
+            const double dh = std::min(32768.0, double(cam_width) / double(cam_aspect));
+            return int(opt.usdrecord_look ? std::floor(float(dh)) : std::lround(dh));
+          }());
       } else if (opt.camera.empty() && opt.autoframe) {
         camera = MakeUsdRecordCamera(splats.bounds, usd_up, cam_width,
                                      &out_height);
@@ -2883,7 +2887,8 @@ static int LusdrenderMain(int argc, char **argv) {
         if (out_height <= 0) {
           double dh = double(cam_width) / double(cam_aspect);
           if (!std::isfinite(dh)) dh = 540.0;
-          out_height = std::max(1, int(std::lround(std::min(32768.0, dh))));
+          dh = std::min(32768.0, dh);  // usdrecord truncates width/aspect
+          out_height = std::max(1, int(opt.usdrecord_look ? std::floor(float(dh)) : std::lround(dh)));
         }
       } else {
         std::cerr << "WARN: camera not found: " << opt.camera
@@ -2892,7 +2897,9 @@ static int LusdrenderMain(int argc, char **argv) {
         camera = MakeCameraFrame(auto_opt, bounds, out_height, usdUp);
       }
     } else if (opt.autoframe) {
-      camera = MakeUsdRecordCamera(bounds, usdUp, cam_width, &out_height);
+      camera = MakeUsdRecordCamera(
+          ComputeUsdRecordFrameBounds(stage, opt.timecode, opt.purpose_mask, bounds),
+          usdUp, cam_width, &out_height);
     } else {
       if (out_height <= 0) out_height = 540;
       camera = MakeCameraFrame(auto_opt, bounds, out_height, usdUp);
