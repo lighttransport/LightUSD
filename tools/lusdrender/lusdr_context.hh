@@ -225,6 +225,7 @@ void SetSmoothFallbackNormals(bool smooth);
 // -usdrecordLook Storm emulation shared by the loader: black useMetadata wrap,
 // point-light stand-ins for shaped lights.
 void SetStormLook(bool on);
+void ResetDisplayPrimvarTime();
 bool StormLookCore();
 
 bool IntersectVisibleTriangles(

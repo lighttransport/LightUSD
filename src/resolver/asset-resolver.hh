@@ -219,6 +219,8 @@ public:
   void SetAssetReader(AssetReadCallback reader);
   bool HasAssetReader() const { return static_cast<bool>(asset_reader_); }
 
+  /// Register (or replace) the translator. Thread-safe with concurrent reads;
+  /// a read already in a translator finishes with the one it started with.
   /// Register (or replace) the translator for a file extension (".Ext" and
   /// "ext" are the same). ReadAsset() of a matching resolved path returns the
   /// translator's USD bytes instead of the file's bytes.
@@ -228,7 +230,12 @@ public:
   /// True when `resolved_path` (not a package entry) has a translator.
   /// Fast paths that open files directly must not be used for such a path.
   bool HasAssetTranslator(const std::string& resolved_path) const;
-  bool HasAssetTranslators() const { return !config_.translators.empty(); }
+  /// The matching translator (copied under the registry lock), or empty.
+  AssetTranslateCallback FindAssetTranslator(const std::string& resolved_path,
+                                             std::string* key_out) const;
+  bool HasAssetTranslators() const {
+    return translator_count_.load(std::memory_order_relaxed) != 0;
+  }
   /// True when the bytes of `resolved_path` must come from ReadAsset()
   /// (a reader callback or a translator), not from a direct file open.
   bool NeedsResolverRead(const std::string& resolved_path) const {
@@ -468,6 +475,9 @@ private:
   // lock entirely when no callback or memory asset is registered.
   std::atomic<size_t> memory_asset_count_{0};
   std::atomic<size_t> scheme_handler_count_{0};
+  // config_.translators.size(), for lock-free "none registered" checks;
+  // config_.translators itself is guarded by registry_mutex_.
+  std::atomic<size_t> translator_count_{0};
   std::atomic<size_t> package_handler_count_{0};
   std::atomic<size_t> alias_count_{0};
   uint64_t next_anonymous_id_ = 1;

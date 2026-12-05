@@ -19,6 +19,8 @@ struct HostHooks {
 };
 
 /// Run lusdrender with command-line arguments, as its main() does.
+/// Calls from several threads are serialized (renderer settings are
+/// process-wide); each call starts from that call's options.
 int Run(int argc, char **argv, const HostHooks &hooks = HostHooks());
 
 /// Hooks of the current Run() (empty when run as plain lusdrender).

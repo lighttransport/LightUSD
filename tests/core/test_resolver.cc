@@ -7,6 +7,7 @@
 #include "stage/stage-session.hh"
 #include "stage/stage.hh"
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -722,6 +723,28 @@ void TestAssetTranslators() {
   CHECK(copy.UnregisterAssetTranslator("TxtMesh") && !copy.HasAssetTranslator(a.resolved_path) &&
             resolver.HasAssetTranslator(a.resolved_path),
         "unregister affects only that resolver");
+
+  // Registering on one thread while another reads through a translator.
+  {
+    std::atomic<bool> stop{false};
+    std::thread churn([&] {
+      for (int i = 0; i < 2000 && !stop.load(); ++i) {
+        resolver.RegisterAssetTranslator("other", TranslateTxtMesh);
+        resolver.UnregisterAssetTranslator("other");
+      }
+    });
+    bool all_ok = true;
+    for (int i = 0; i < 500; ++i) {
+      std::vector<uint8_t> b;
+      std::string e;
+      all_ok = all_ok && resolver.ReadAsset(a, &b, &e) && !b.empty();
+    }
+    stop = true;
+    churn.join();
+    CHECK(all_ok && resolver.HasAssetTranslator(a.resolved_path) &&
+              !resolver.HasAssetTranslator((root / "x.other").string()),
+          "translator registration is safe during concurrent reads");
+  }
 
   // Composition: a translated root, sublayer and reference.
   StageSessionOptions options;

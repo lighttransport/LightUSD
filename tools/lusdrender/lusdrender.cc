@@ -3178,7 +3178,13 @@ HostHooks &MutableHostHooks() {
 const HostHooks &ActiveHostHooks() { return MutableHostHooks(); }
 
 int Run(int argc, char **argv, const HostHooks &hooks) {
+  // One render at a time: the hooks and the per-render renderer settings
+  // (usdrecord look, display-primvar time, ...) are process-wide.
+  static std::mutex run_mutex;
+  std::lock_guard<std::mutex> lock(run_mutex);
   MutableHostHooks() = hooks;
-  return LusdrenderMain(argc, argv);
+  const int rc = LusdrenderMain(argc, argv);
+  MutableHostHooks() = HostHooks();
+  return rc;
 }
 }  // namespace lusdrender

@@ -462,7 +462,7 @@ tolerances and known differences are in `limits.json` under `"scenes"`.
 
 It writes `results.json` and an `index.html` grid. The ctest
 `tool-lusdrender-usdrecord-parity` runs it when `LIGHTUSD_USDRECORD_AOV_ROOT`
-points at such an install and skips otherwise. On the 58 scenes every
+points at such an install and skips otherwise. On the 60 scenes every
 one is within 5 sRGB levels of colour MAE (25 for curves and points), alpha IoU >= 0.99, window depth
 within 2e-4 and primId agreement 1.0, apart from one known difference: Storm
 alpha-blends the data AOVs of translucent fallback-material prims

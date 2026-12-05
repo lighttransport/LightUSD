@@ -123,6 +123,10 @@ struct MaterialConfig {
   // Texture loading
   bool load_textures = true;
   bool allow_missing_textures = true;
+  // MaterialX ND_image/ND_tiledimage with no (or "auto") colorspace: treat
+  // as "raw" (no decode), as OpenUSD/Storm do. Off by default: "auto" decodes
+  // 8-bit images as sRGB.
+  bool mtlx_image_default_raw = false;
   // Pack decoded UDIM tiles into a single atlas instead of retaining sparse
   // per-tile records. Disabled by default for the editor-oriented core path.
   bool combine_udim_tiles = false;

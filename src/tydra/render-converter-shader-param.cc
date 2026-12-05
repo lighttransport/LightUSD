@@ -506,10 +506,9 @@ bool RenderSceneConverter::Impl::ExtractShaderParam(const Stage& stage,
               texture_prim, &tex_data.source_color_space);
         }
       }
-      // A MaterialX image without a colorspace is in the document's working
-      // space (MaterialX: no transform), not "auto"; OpenUSD/Storm leave it
-      // undecoded.
-      {
+      // Opt-in (MaterialConfig::mtlx_image_default_raw): a MaterialX image
+      // without a colorspace stays undecoded, as OpenUSD/Storm render it.
+      if (config_.material.mtlx_image_default_raw) {
         std::string texture_id;
         (void)GetToken(texture_prim, "info:id", &texture_id);
         if ((texture_id.rfind("ND_image_", 0) == 0 ||
@@ -702,10 +701,19 @@ bool RenderSceneConverter::Impl::ExtractShaderParam(const Stage& stage,
       texture.ktx2_hint = tex_data.ktx2_hint;
       texture.wrap_s = ParseWrapMode(tex_data.wrap_s);
       texture.wrap_t = ParseWrapMode(tex_data.wrap_t);
-      texture.wrap_s_use_metadata =
-          tex_data.wrap_s.empty() || tex_data.wrap_s == "useMetadata";
-      texture.wrap_t_use_metadata =
-          tex_data.wrap_t.empty() || tex_data.wrap_t == "useMetadata";
+      // Only UsdUVTexture has the useMetadata fallback; a MaterialX image
+      // with no address mode defaults to periodic.
+      {
+        std::string wrap_shader_id;
+        (void)GetToken(texture_prim, "info:id", &wrap_shader_id);
+        const bool uv_texture = wrap_shader_id == "UsdUVTexture";
+        texture.wrap_s_use_metadata =
+            uv_texture &&
+            (tex_data.wrap_s.empty() || tex_data.wrap_s == "useMetadata");
+        texture.wrap_t_use_metadata =
+            uv_texture &&
+            (tex_data.wrap_t.empty() || tex_data.wrap_t == "useMetadata");
+      }
       texture.scale_value = Float4(tex_data.scale[0], tex_data.scale[1],
                                    tex_data.scale[2], tex_data.scale[3]);
       texture.bias = Float4(tex_data.bias[0], tex_data.bias[1],

@@ -2045,6 +2045,16 @@ bool HasConnectionCore(const lightusd::UsdPrim &prim,
 }
 
 static std::atomic<bool> g_storm_look{false};
+// Time at which constant display primvars (displayColor/displayOpacity) are
+// read. Set per extracted frame; NaN (default value) until then.
+static std::atomic<double> g_display_primvar_time{
+    std::numeric_limits<double>::quiet_NaN()};
+
+void ResetDisplayPrimvarTime() {
+  g_display_primvar_time.store(std::numeric_limits<double>::quiet_NaN(),
+                               std::memory_order_relaxed);
+}
+
 void SetStormLook(bool on) {
   g_storm_look.store(on, std::memory_order_relaxed);
 }
@@ -2290,10 +2300,6 @@ UvXform ResolveUvXform(const lightusd::Stage& stage,
   return x;
 }
 
-// Time at which constant display primvars (displayColor/displayOpacity) are
-// read. Set per extracted frame; NaN (default value) until then.
-static std::atomic<double> g_display_primvar_time{
-    std::numeric_limits<double>::quiet_NaN()};
 
 // Material -> UsdPreviewSurface -> inputs:diffuseColor connected to a
 // UsdPrimvarReader_float3/color3: return its inputs:varname, else "".
@@ -2301,30 +2307,45 @@ std::string DiffusePrimvarReaderNameCore(const lightusd::Stage &stage,
                                          const std::string &material_path) {
   const lightusd::UsdPrim mat = stage.GetPrimAtPath(material_path);
   if (!mat.IsValid()) return {};
-  for (const lightusd::UsdPrim &shader : mat.GetChildren()) {
-    const lightusd::Value *id = shader.GetPropertyValue("info:id");
+  auto shader_id = [](const lightusd::UsdPrim &p) -> std::string {
+    const lightusd::Value *id = p.GetPropertyValue("info:id");
     const auto tok = id ? id->as_token() : nullptr;
-    if (!tok || *tok != "UsdPreviewSurface") continue;
-    const lightusd::PrimSpec *spec = shader.GetPrimSpec();
-    const std::vector<lightusd::Path> *c =
-        spec ? spec->connection("inputs:diffuseColor") : nullptr;
-    if (!c || c->empty()) return {};
-    const lightusd::UsdPrim reader =
-        stage.GetPrimAtPath((*c)[0].prim_path().str());
-    if (!reader.IsValid()) return {};
-    const lightusd::Value *rid = reader.GetPropertyValue("info:id");
-    const auto rtok = rid ? rid->as_token() : nullptr;
-    if (!rtok || (*rtok != "UsdPrimvarReader_float3" &&
-                  *rtok != "UsdPrimvarReader_color3" &&
-                  *rtok != "UsdPrimvarReader_normal3" &&
-                  *rtok != "UsdPrimvarReader_vector3"))
-      return {};
-    const lightusd::Value *vn = reader.GetPropertyValue("inputs:varname");
-    if (!vn) return {};
-    if (const auto s = vn->as_string()) return *s;
-    if (const auto t = vn->as_token()) return *t;
+    return tok ? std::string(*tok) : std::string();
+  };
+  const lightusd::UsdPrim surface =
+      ConnectedPrimCore(stage, mat, "outputs:surface");
+  if (!surface.IsValid() || shader_id(surface) != "UsdPreviewSurface")
     return {};
+  // diffuseColor -> (NodeGraph output ->)* UsdPrimvarReader. A connection to
+  // a NodeGraph lands on its output, which in turn connects inward; bounded
+  // so a cyclic graph cannot spin.
+  const lightusd::PrimSpec *spec = surface.GetPrimSpec();
+  const std::vector<lightusd::Path> *c =
+      spec ? spec->connection("inputs:diffuseColor") : nullptr;
+  if (!c || c->empty()) return {};
+  lightusd::Path target = (*c)[0];
+  lightusd::UsdPrim reader;
+  for (int hop = 0; hop < 16; ++hop) {
+    const lightusd::UsdPrim p = stage.GetPrimAtPath(target.prim_path().str());
+    if (!p.IsValid()) return {};
+    if (!shader_id(p).empty()) { reader = p; break; }
+    // NodeGraph: follow the connected output's own connection.
+    const lightusd::PrimSpec *ps = p.GetPrimSpec();
+    const std::string prop = target.property_name();
+    const std::vector<lightusd::Path> *next =
+        (ps && !prop.empty()) ? ps->connection(prop) : nullptr;
+    if (!next || next->empty()) return {};
+    target = (*next)[0];
   }
+  if (!reader.IsValid()) return {};
+  const std::string rid = shader_id(reader);
+  if (rid != "UsdPrimvarReader_float3" && rid != "UsdPrimvarReader_color3" &&
+      rid != "UsdPrimvarReader_normal3" && rid != "UsdPrimvarReader_vector3")
+    return {};
+  const lightusd::Value *vn = reader.GetPropertyValue("inputs:varname");
+  if (!vn) return {};
+  if (const auto s = vn->as_string()) return *s;
+  if (const auto t = vn->as_token()) return *t;
   return {};
 }
 
@@ -3130,6 +3151,7 @@ bool ResolveMeshMaterialTydraCore(const lightusd::Stage &stage,
   lightusd::tydra::ConverterConfig config;
   config.material.load_textures = false;
   config.material.allow_missing_textures = true;
+  config.material.mtlx_image_default_raw = tc.options && tc.options->usdrecord_look;
   if (tc.options) config.time_code = tc.options->timecode;
   lightusd::tydra::RenderSceneConverter converter(config);
   lightusd::tydra::RenderScene scratch;
@@ -3626,6 +3648,11 @@ void ResolveMeshMaterialCached(
   // shade the named primvar per corner, like displayColor.
   if (!key.empty()) {
     job->color_primvar = DiffusePrimvarReaderNameCore(stage, key);
+    // A mesh without that primvar keeps the reader's fallback (displayColor
+    // path) rather than an empty per-corner colour.
+    if (!job->color_primvar.empty() &&
+        !job->prim.HasProperty("primvars:" + job->color_primvar))
+      job->color_primvar.clear();
     if (!job->color_primvar.empty()) job->vertex_color = true;
   }
   if (!front_cached && !key.empty()) {
@@ -9416,6 +9443,7 @@ int RunRTPreviewCore(const Options &opt) {
   SetCullSingleSidedBackFaces(!opt.usdrecord_sidedness);
   SetSmoothFallbackNormals(opt.usdrecord_normals);
   SetStormLook(opt.usdrecord_look);
+  ResetDisplayPrimvarTime();
   if (opt.all_render_products && (!opt.render_product.empty() || opt.aov_explicit || opt.rt_lod || opt.lod_stream)) {
     std::cerr << "--all-products cannot combine a single product/AOV or view-dependent LOD override\n";
     return EXIT_FAILURE;
