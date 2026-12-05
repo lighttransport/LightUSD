@@ -1748,6 +1748,29 @@ static bool PrimaryCovered(lrt_tri_scene *scene, const DirectScene *direct,
   return direct_hit.hit;
 }
 
+#if defined(_MSC_VER)
+#define LUSDR_NOINLINE __declspec(noinline)
+#else
+#define LUSDR_NOINLINE __attribute__((noinline))
+#endif
+
+// One continuation ray requested by a Shade level (see Shade below): the ray
+// to trace next, and how to turn its result (colour, and the hit distance it
+// reported when want_hit) into this level's result.
+struct ShadeChildRequest {
+  bool pending = false;
+  CameraFrame camera;
+  Vec3 org{0.0f, 0.0f, 0.0f};
+  Vec3 dir{0.0f, 0.0f, 0.0f};
+  RayDiff rd;
+  int depth = 0;
+  bool indirect = false;
+  uint64_t path_seed = 0;
+  bool want_hit = false;
+  float hit_init = 0.0f;
+  std::function<Vec3(const Vec3 &child, float child_hit)> finish;
+};
+
 static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
            const std::vector<FlatTri> &tris, const std::vector<TriMat> &mats,
            const LightCache &lights, const IblCache *ibl,
@@ -1771,7 +1794,115 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
            const std::vector<MtlxGeomPropRequest>* geomprop_requests,
            const std::vector<float>* tri_geomprops,
            const ByteVec* tri_geomprops_valid,
-           const SubsurfaceBoundaries *subsurface_boundaries) {
+           const SubsurfaceBoundaries *subsurface_boundaries);
+
+// Lobe-weight AOVs; out of line so ShadeLevel's frame does not carry an
+// OpenPBRParams (~10 KB) for every hit.
+static LUSDR_NOINLINE Vec3 MaterialXLobeWeightAov(
+    const TriInfo &tri, const lightusd::tydra::LightRtOpenPBRParams *tri_openpbr,
+    CaptureAov aov) {
+  const OpenPBRParams params = OpenPBRParamsForMaterial(tri, tri.n, tri_openpbr);
+  const BsdfLobeWeights weights = bsdf_lobe_weights(&params);
+  float weight = 0.0f;
+  switch (aov) {
+    case CaptureAov::MaterialXDiffuseWeight: weight = weights.diffuse; break;
+    case CaptureAov::MaterialXSpecularWeight: weight = weights.specular; break;
+    case CaptureAov::MaterialXCoatWeight: weight = weights.coat; break;
+    case CaptureAov::MaterialXTransmissionWeight:
+      weight = weights.transmission;
+      break;
+    default: break;
+  }
+  return Vec3{weight, weight, weight};
+}
+
+// One path vertex of the CPU MaterialX path tracer: sample the BSDF and, for a
+// crossing transmission, the interior medium the continuation ray travels
+// through. Out of line for the same reason as above.
+static LUSDR_NOINLINE bool SampleMaterialXVertex(
+    const TriInfo &tri, const lightusd::tydra::LightRtOpenPBRParams *tri_openpbr,
+    const Vec3 &view, pcg32 *rng, BsdfSample *sample, VolumeMedium *medium) {
+  OpenPBRParams params = OpenPBRParamsForMaterial(tri, tri.n, tri_openpbr);
+  if (!bsdf_sample(&params, ToMtlxV3(tri.n), ToMtlxV3(view), rng, sample) ||
+      sample->pdf <= 0.0f || !v3_is_finite(sample->throughput) ||
+      !v3_is_finite(sample->wi))
+    return false;
+  if (sample->transmission && sample->crossed)
+    *medium = transmission_medium(&params);
+  return true;
+}
+
+// bsdf_sample for this hit's material, out of line; also the interior medium
+// when the sample crosses into a transmissive material (it is needed after
+// the continuation ray, when the parameters would otherwise still be live).
+static LUSDR_NOINLINE bool SampleBsdfForMaterial(
+    const TriInfo &tri, const Vec3 &n,
+    const lightusd::tydra::LightRtOpenPBRParams *tri_openpbr, const Vec3 &view,
+    pcg32 *rng, BsdfSample *sample, VolumeMedium *medium) {
+  OpenPBRParams params = OpenPBRParamsForMaterial(tri, n, tri_openpbr);
+  if (!bsdf_sample(&params, ToMtlxV3(n), ToMtlxV3(view), rng, sample))
+    return false;
+  if (sample->transmission && sample->crossed)
+    *medium = transmission_medium(&params);
+  return true;
+}
+
+// bsdf_eval_lobes for this hit's material, out of line (OpenPBRParams is
+// ~10 KB and nee_light is inlined into ShadeLevel).
+static LUSDR_NOINLINE void EvalBsdfLobesForMaterial(
+    const TriInfo &tri, const Vec3 &n,
+    const lightusd::tydra::LightRtOpenPBRParams *tri_openpbr, const Vec3 &view,
+    const Vec3 &wi, v3 *fd, v3 *fs, float *pdf_b) {
+  OpenPBRParams params = OpenPBRParamsForMaterial(tri, n, tri_openpbr);
+  bsdf_eval_lobes(&params, ToMtlxV3(n), ToMtlxV3(view), ToMtlxV3(wi), fd, fs,
+                  pdf_b);
+}
+
+// Fill `out` out of line, so the ~10 KB temporary lives in this frame only.
+static LUSDR_NOINLINE void FillOpenPBRParams(
+    OpenPBRParams *out, const TriInfo &tri, const Vec3 &n,
+    const lightusd::tydra::LightRtOpenPBRParams *tri_openpbr) {
+  *out = OpenPBRParamsForMaterial(tri, n, tri_openpbr);
+}
+
+// Per-thread OpenPBRParams for ShadeLevel's split-sum IBL block. Nothing in
+// that block shades another hit, so one slot per thread is never shared by
+// two live uses.
+static OpenPBRParams &IblScratchParams() {
+  thread_local OpenPBRParams params;
+  return params;
+}
+
+// Shade one hit. Instead of recursing for a continuation ray (see-through
+// opacity, a data AOV passing through a translucent surface, the next
+// MaterialX path vertex), it fills *req and returns; Shade traces the chain.
+static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
+           const std::vector<FlatTri> &tris, const std::vector<TriMat> &mats,
+           const LightCache &lights, const IblCache *ibl,
+           const CameraFrame &camera,
+           const Options &opt, const Vec3 &ray_org, const Vec3 &ray_dir,
+           const std::vector<Texture> *textures,
+           const std::vector<float> *tri_uvs,
+           const std::vector<float> *tri_uvs1,
+           const lrt_tlas *tlas,
+           const std::vector<Blas> *blas,
+           const std::vector<InstanceRT> *instances,
+           const RayDiff &rd, int depth,
+           const ByteVec *tri_colors,
+           const std::vector<float> *tri_normals,
+           const std::vector<lightusd::tydra::LightRtOpenPBRParams>
+               *openpbr_mats,
+           bool indirect,
+           const std::vector<TriangleSceneChunk> *triangle_chunks,
+           float *primary_hit_t, std::atomic<bool>* diagnostic_exhausted,
+           uint64_t path_seed, std::atomic<bool>* materialx_error,
+           const std::vector<MtlxGeomPropRequest>* geomprop_requests,
+           const std::vector<float>* tri_geomprops,
+           const ByteVec* tri_geomprops_valid,
+           const SubsurfaceBoundaries *subsurface_boundaries,
+           ShadeChildRequest *req) {
+  // OpenPBRParams of this hit for the IBL block, built once on first use.
+  const OpenPBRParams *ibl_params_ptr = nullptr;
   lrt_ray ray;
   ray.org[0] = ray_org.x;
   ray.org[1] = ray_org.y;
@@ -2132,31 +2263,38 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
     CameraFrame behind_camera = camera;
     behind_camera.znear = eps;
     behind_camera.zfar = std::max(0.0f, camera.zfar - hit_t - eps);
-    float behind_t = behind_camera.zfar;
-    Vec3 behind = Shade(scene, direct, tris, mats, lights, ibl, behind_camera, opt,
-                        Add(hp, Mul(ray_dir, eps)), ray_dir, textures, tri_uvs,
-                        tri_uvs1, tlas, blas, instances, rd, depth + 1, tri_colors,
-                        tri_normals, openpbr_mats, indirect, triangle_chunks,
-                        &behind_t, diagnostic_exhausted, path_seed, materialx_error,
-                        geomprop_requests, tri_geomprops, tri_geomprops_valid,
-                        subsurface_boundaries);
-    const bool behind_hit = behind_t < behind_camera.zfar;
-    if (primary_hit_t)
-      *primary_hit_t = behind_hit ? hit_t + eps + behind_t : camera.zfar;
-    if (opt.aov == CaptureAov::Depth && behind_hit) {
-      // Re-express the window/eye depth from the original camera.
-      const float t = hit_t + eps + behind_t;
-      const float cosine = camera.ortho ? 1.0f : Dot(ray_dir, camera.forward);
-      const float z = t * cosine;
-      float d = opt.aov_depth_mode == Options::AovDepthMode::Distance ? t : z;
-      if (opt.aov_depth_mode == Options::AovDepthMode::Window) {
-        const float n = camera.znear * cosine, f = camera.zfar * cosine;
-        d = camera.ortho ? (z - n) / (f - n)
-                         : f * (z - n) / ((f - n) * std::max(z, 1.0e-30f));
+    req->pending = true;
+    req->camera = behind_camera;
+    req->org = Add(hp, Mul(ray_dir, eps));
+    req->dir = ray_dir;
+    req->rd = rd;
+    req->depth = depth + 1;
+    req->indirect = indirect;
+    req->path_seed = path_seed;
+    req->want_hit = true;
+    req->hit_init = behind_camera.zfar;
+    req->finish = [&opt, camera, behind_camera, ray_dir, hit_t, eps,
+                   primary_hit_t](const Vec3 &child, float behind_t) {
+      Vec3 behind = child;
+      const bool behind_hit = behind_t < behind_camera.zfar;
+      if (primary_hit_t)
+        *primary_hit_t = behind_hit ? hit_t + eps + behind_t : camera.zfar;
+      if (opt.aov == CaptureAov::Depth && behind_hit) {
+        // Re-express the window/eye depth from the original camera.
+        const float t = hit_t + eps + behind_t;
+        const float cosine = camera.ortho ? 1.0f : Dot(ray_dir, camera.forward);
+        const float z = t * cosine;
+        float d = opt.aov_depth_mode == Options::AovDepthMode::Distance ? t : z;
+        if (opt.aov_depth_mode == Options::AovDepthMode::Window) {
+          const float n = camera.znear * cosine, f = camera.zfar * cosine;
+          d = camera.ortho ? (z - n) / (f - n)
+                           : f * (z - n) / ((f - n) * std::max(z, 1.0e-30f));
+        }
+        behind = Vec3{d, d, d};
       }
-      behind = Vec3{d, d, d};
-    }
-    return behind;
+      return behind;
+    };
+    return Vec3{0.0f, 0.0f, 0.0f};
   }
   if (!IsMaterialXAov(opt.aov)) {
     if (opt.aov == CaptureAov::Depth) {
@@ -2195,8 +2333,14 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
     }
   }
   const Vec3 p = Add(ray_org, Mul(ray_dir, hit_t));
-  lightusd::tydra::LightRtOpenPBRParams dynamic_openpbr{};
+  // MaterialX-runtime material of this hit (~10 KB): on the heap, and only
+  // when the runtime evaluates one, to keep ShadeLevel's frame small.
+  std::unique_ptr<lightusd::tydra::LightRtOpenPBRParams> dynamic_openpbr_storage;
   if (opt.mtlx_runtime && tri_hit) {
+    dynamic_openpbr_storage =
+        std::make_unique<lightusd::tydra::LightRtOpenPBRParams>();
+    lightusd::tydra::LightRtOpenPBRParams &dynamic_openpbr =
+        *dynamic_openpbr_storage;
     lusdview::MaterialXSurfaceContext context;
     context.geomprops = &materialx_geomprop_values;
     if (materialx_hit.has_uv) {
@@ -2292,19 +2436,7 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
       opt.aov == CaptureAov::MaterialXCoatWeight ||
       opt.aov == CaptureAov::MaterialXTransmissionWeight) {
     if (!tri_openpbr) return Vec3{0.0f, 0.0f, 0.0f};
-    const OpenPBRParams params = OpenPBRParamsForMaterial(tri, tri.n, tri_openpbr);
-    const BsdfLobeWeights weights = bsdf_lobe_weights(&params);
-    float weight = 0.0f;
-    switch (opt.aov) {
-      case CaptureAov::MaterialXDiffuseWeight: weight = weights.diffuse; break;
-      case CaptureAov::MaterialXSpecularWeight: weight = weights.specular; break;
-      case CaptureAov::MaterialXCoatWeight: weight = weights.coat; break;
-      case CaptureAov::MaterialXTransmissionWeight:
-        weight = weights.transmission;
-        break;
-      default: break;
-    }
-    return Vec3{weight, weight, weight};
+    return MaterialXLobeWeightAov(tri, tri_openpbr, opt.aov);
   }
   if (cpu_materialx_path && tri_hit && tri_openpbr) {
     // A separate deterministic PCG stream is derived for each path vertex.
@@ -2319,19 +2451,23 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
     if (opacity<1.0f && pcg32_f(&rng)>=opacity) {
       if (static_cast<unsigned>(depth)>=max_depth) return Vec3{0.0f,0.0f,0.0f};
       CameraFrame next_camera=camera; next_camera.znear=eps;
-      RayDiff next_rd; next_rd.valid=false;
-      return Shade(scene,direct,tris,mats,lights,ibl,next_camera,opt,
-          Add(p,Mul(ray_dir,eps)),ray_dir,textures,tri_uvs,tri_uvs1,tlas,blas,
-          instances,next_rd,depth+1,tri_colors,tri_normals,openpbr_mats,true,
-          triangle_chunks,nullptr,diagnostic_exhausted,Mix64(rng.state),materialx_error,
-          geomprop_requests,tri_geomprops,tri_geomprops_valid,subsurface_boundaries);
+      req->pending=true;
+      req->camera=next_camera;
+      req->org=Add(p,Mul(ray_dir,eps));
+      req->dir=ray_dir;
+      req->rd=RayDiff{};
+      req->depth=depth+1;
+      req->indirect=true;
+      req->path_seed=Mix64(rng.state);
+      req->want_hit=false;
+      req->finish=[](const Vec3 &child, float) { return child; };
+      return Vec3{0.0f,0.0f,0.0f};
     }
     if (static_cast<unsigned>(depth)>=max_depth) return tri.emission;
     const Vec3 view=Normalize(Mul(ray_dir,-1.0f));
-    OpenPBRParams params=OpenPBRParamsForMaterial(tri,tri.n,tri_openpbr);
     BsdfSample sample{};
-    if (!bsdf_sample(&params,ToMtlxV3(tri.n),ToMtlxV3(view),&rng,&sample) ||
-        sample.pdf<=0.0f || !v3_is_finite(sample.throughput) || !v3_is_finite(sample.wi))
+    VolumeMedium medium{};
+    if (!SampleMaterialXVertex(tri,tri_openpbr,view,&rng,&sample,&medium))
       return tri.emission;
     Vec3 throughput=FromMtlxV3(sample.throughput);
     if (!FiniteColor(throughput)) return tri.emission;
@@ -2345,19 +2481,28 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
     Vec3 wi=Normalize(FromMtlxV3(sample.wi));
     if (!FiniteColor(wi) || Length(wi)<=0.0f) return tri.emission;
     CameraFrame next_camera=camera; next_camera.znear=eps;
-    RayDiff next_rd; next_rd.valid=false; float next_hit=next_camera.zfar;
-    Vec3 incoming=Shade(scene,direct,tris,mats,lights,ibl,next_camera,opt,
-        Add(p,Mul(wi,eps)),wi,textures,tri_uvs,tri_uvs1,tlas,blas,instances,
-        next_rd,depth+1,tri_colors,tri_normals,openpbr_mats,true,triangle_chunks,
-        &next_hit,diagnostic_exhausted,Mix64(rng.state),materialx_error,
-        geomprop_requests,tri_geomprops,tri_geomprops_valid,subsurface_boundaries);
-    if (sample.transmission && sample.crossed && next_hit<next_camera.zfar) {
-      const VolumeMedium medium=transmission_medium(&params);
-      incoming.x*=std::exp(-medium.sigma_t.x*next_hit);
-      incoming.y*=std::exp(-medium.sigma_t.y*next_hit);
-      incoming.z*=std::exp(-medium.sigma_t.z*next_hit);
-    }
-    return FiniteColor(incoming) ? Add(tri.emission,Mul(throughput,incoming)) : tri.emission;
+    req->pending=true;
+    req->camera=next_camera;
+    req->org=Add(p,Mul(wi,eps));
+    req->dir=wi;
+    req->rd=RayDiff{};
+    req->depth=depth+1;
+    req->indirect=true;
+    req->path_seed=Mix64(rng.state);
+    req->want_hit=true;
+    req->hit_init=next_camera.zfar;
+    req->finish=[emission=tri.emission, throughput, medium,
+                 crossed=sample.transmission && sample.crossed,
+                 zfar=next_camera.zfar](const Vec3 &child, float next_hit) {
+      Vec3 incoming=child;
+      if (crossed && next_hit<zfar) {
+        incoming.x*=std::exp(-medium.sigma_t.x*next_hit);
+        incoming.y*=std::exp(-medium.sigma_t.y*next_hit);
+        incoming.z*=std::exp(-medium.sigma_t.z*next_hit);
+      }
+      return FiniteColor(incoming) ? Add(emission,Mul(throughput,incoming)) : emission;
+    };
+    return Vec3{0.0f,0.0f,0.0f};
   }
   // primvars:displayOpacity < 1: see-through. Blend the surface shade with what
   // lies behind it (continuation ray; bounded recursion). Opaque hits (default
@@ -2379,19 +2524,36 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
     behind_camera.zfar = std::max(0.0f, camera.zfar - hit_t - eps);
     // A fully cut-out hit (opacityThreshold) is not coverage: the primary hit
     // is whatever lies behind it, so alpha and MSAA see through the hole.
-    float behind_t = behind_camera.zfar;
     const bool cut = a <= 0.0f && primary_hit_t;
-    const Vec3 behind =
-        Shade(scene, direct, tris, mats, lights, ibl, behind_camera, opt, behind_org,
-              ray_dir, textures, tri_uvs, tri_uvs1, tlas, blas, instances, rd,
-              depth + 1,
-              tri_colors, tri_normals, openpbr_mats, indirect, triangle_chunks,
-              cut ? &behind_t : nullptr, diagnostic_exhausted, path_seed, materialx_error,
-              geomprop_requests, tri_geomprops, tri_geomprops_valid, subsurface_boundaries);
-    if (cut)
-      *primary_hit_t = behind_t < behind_camera.zfar ? hit_t + eps + behind_t
-                                                     : camera.zfar;
-    return Add(Mul(col, a), Mul(behind, 1.0f - a));
+    req->pending = true;
+    req->camera = behind_camera;
+    req->org = behind_org;
+    req->dir = ray_dir;
+    req->rd = rd;
+    req->depth = depth + 1;
+    req->indirect = indirect;
+    req->path_seed = path_seed;
+    req->want_hit = cut;
+    req->hit_init = behind_camera.zfar;
+    req->finish = [col, a, cut, primary_hit_t, hit_t, eps,
+                   behind_zfar = behind_camera.zfar,
+                   camera_zfar = camera.zfar](const Vec3 &behind, float behind_t) {
+      if (cut)
+        *primary_hit_t = behind_t < behind_zfar ? hit_t + eps + behind_t
+                                                : camera_zfar;
+      return Add(Mul(col, a), Mul(behind, 1.0f - a));
+    };
+    return Vec3{0.0f, 0.0f, 0.0f};  // replaced by req->finish
+  };
+  // Apply `post` to apply_opacity's result, now or (when it requested the
+  // continuation ray) once that ray's result is known.
+  auto after_opacity = [&](const Vec3 &blended, auto post) -> Vec3 {
+    if (!req->pending) return post(blended);
+    req->finish = [inner = std::move(req->finish), post](const Vec3 &child,
+                                                         float child_hit) {
+      return post(inner(child, child_hit));
+    };
+    return Vec3{0.0f, 0.0f, 0.0f};
   };
   if (opt.diagnostic_emission) {
     Vec3 diagnostic = tri.emission;
@@ -2402,10 +2564,13 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
     }
     // Transparent PreviewSurface retains emission at full weight. Presence
     // attenuates it, while cutout masks both modes identically.
-    const Vec3 blended = apply_opacity(diagnostic);
-    if (!tri.opacity_presence && tri.opacity_threshold <= 0.0f)
-      return Add(blended, Mul(diagnostic, 1.0f - std::clamp(tri.opacity, 0.0f, 1.0f)));
-    return blended;
+    const bool keep_emission =
+        !tri.opacity_presence && tri.opacity_threshold <= 0.0f;
+    const Vec3 extra = Mul(diagnostic, 1.0f - std::clamp(tri.opacity, 0.0f, 1.0f));
+    return after_opacity(apply_opacity(diagnostic),
+                         [keep_emission, extra](const Vec3 &blended) {
+                           return keep_emission ? Add(blended, extra) : blended;
+                         });
   }
   // Converted particle previews bake surface color rather than illumination.
   // Keep their camera light independent of the original scene's light powers.
@@ -2422,7 +2587,8 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
   };
   float surface_share = 1.0f;
   Vec3 subsurface_light{};
-  lightusd::tydra::LightRtOpenPBRParams surface_only;
+  // Surface-only copy of a subsurface material (heap, subsurface hits only).
+  std::unique_ptr<lightusd::tydra::LightRtOpenPBRParams> surface_only;
   if (subsurface_boundaries && tri_openpbr && tri_openpbr->subsurface > 0.0f) {
     const auto boundary = subsurface_boundaries->meshes.find(boundary_key);
     const bool entering = Dot(hit_geometric_normal, ray_dir) < 0.0f;
@@ -2437,9 +2603,10 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
           lights, ibl, entry, ray_dir, Mix64(path_seed ^ uint64_t(depth)),
           opt.shadows, occluded);
       surface_share = 1.0f - tri_openpbr->subsurface;
-      surface_only = *tri_openpbr;
-      surface_only.subsurface = 0.0f;
-      tri_openpbr = &surface_only;
+      surface_only =
+          std::make_unique<lightusd::tydra::LightRtOpenPBRParams>(*tri_openpbr);
+      surface_only->subsurface = 0.0f;
+      tri_openpbr = surface_only.get();
       if (surface_share == 0.0f) return subsurface_light;
     } else if (!supported &&
                !subsurface_boundaries->warned.exchange(true, std::memory_order_relaxed)) {
@@ -2538,6 +2705,16 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
   const bool storm_skip_dome = opt.usdrecord_look && tri.is_preview_surface &&
                                !(ibl && ibl->valid && ibl->textured);
   if (ibl && ibl->valid && !storm_skip_dome) {
+    // The block below reads the same OpenPBRParams up to four times; build it
+    // once, in the per-thread scratch (no shading recursion inside the block).
+    auto ibl_params = [&]() -> const OpenPBRParams & {
+      if (!ibl_params_ptr) {
+        OpenPBRParams &scratch = IblScratchParams();
+        FillOpenPBRParams(&scratch, tri, n, tri_openpbr);
+        ibl_params_ptr = &scratch;
+      }
+      return *ibl_params_ptr;
+    };
     Vec3 diffuse = SampleEnv(ibl->diffuse, EnvDir(*ibl, n));
     float ndotv = std::max(0.0f, Dot(n, view));
     // F0 (normal-incidence reflectance): specular workflow uses specularColor
@@ -2558,7 +2735,7 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
       // Keep the split-sum environment specular consistent with that material:
       // the legacy TriInfo values do not include specular_weight, and its
       // roughness is diffuse roughness for MaterialX surfaces.
-      const OpenPBRParams pbr = OpenPBRParamsForMaterial(tri, n, tri_openpbr);
+      const OpenPBRParams &pbr = ibl_params();
       float dielectric_f0 = (pbr.specular_ior - 1.0f) /
                             (pbr.specular_ior + 1.0f);
       dielectric_f0 = dielectric_f0 * dielectric_f0 * pbr.specular_weight;
@@ -2595,7 +2772,7 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
     // bsdf mode, so this stays material-correct.
     Vec3 spec = EvalIblSpecularSplitSum(spec_env, f0, brdf_a, brdf_b * specular_f90);
     if (opt.material_shading == Options::MaterialShading::LightRtBsdf && tri_openpbr) {
-      const OpenPBRParams pbr = OpenPBRParamsForMaterial(tri, n, tri_openpbr);
+      const OpenPBRParams &pbr = ibl_params();
       for (int i = 0; i < pbr.conductor_lobe_count; ++i) {
         const MtlxConductorLobe &lobe = pbr.conductor_lobes[i];
         const v3 one = v3_splat(1.0f), em = v3_sub(lobe.ior, one), ep = v3_add(lobe.ior, one);
@@ -2641,7 +2818,7 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
       }
     }
     if (opt.material_shading == Options::MaterialShading::LightRtBsdf && tri_openpbr) {
-      const OpenPBRParams pbr = OpenPBRParamsForMaterial(tri, n, tri_openpbr);
+      const OpenPBRParams &pbr = ibl_params();
       for (int i=0; i<pbr.specular_lobe_count; ++i) {
         const MtlxSpecularLobe &lobe=pbr.specular_lobes[i];
         const MtlxConductorLobe &frame=lobe.frame;
@@ -2677,7 +2854,7 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
       // Filter the substrate with the coat's directional throughput, then add
       // the coat's own dielectric reflection with its own environment mip.
       // MaterialX uses coat_color to tint the substrate under a neutral coat.
-      const OpenPBRParams pbr = OpenPBRParamsForMaterial(tri, n, tri_openpbr);
+      const OpenPBRParams &pbr = ibl_params();
       const float coat_weight = std::clamp(pbr.coat_weight, 0.0f, 1.0f);
       if (coat_weight > 0.0f) {
         const float coat_ior = std::isfinite(pbr.coat_ior) && pbr.coat_ior > 0.0f
@@ -2783,10 +2960,11 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
         tri.opacity < 0.999f) {
       return Vec3{0.0f, 0.0f, 0.0f};
     }
-    OpenPBRParams params = OpenPBRParamsForMaterial(tri, n, tri_openpbr);
     pcg32 rng = MakeBsdfRng(ray_org, ray_dir, depth);
     BsdfSample sample{};
-    if (!bsdf_sample(&params, ToMtlxV3(n), ToMtlxV3(view), &rng, &sample) ||
+    VolumeMedium bounce_medium{};
+    if (!SampleBsdfForMaterial(tri, n, tri_openpbr, view, &rng, &sample,
+                               &bounce_medium) ||
         sample.pdf <= 0.0f || !v3_is_finite(sample.throughput)) {
       return Vec3{0.0f, 0.0f, 0.0f};
     }
@@ -2817,7 +2995,7 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
     // thin glass and keeps transmission_color physically meaningful.
     if (sample.transmission && sample.crossed &&
         bounce_hit_t < bounce_camera.zfar) {
-      const VolumeMedium medium = transmission_medium(&params);
+      const VolumeMedium &medium = bounce_medium;
       bounce.x *= std::exp(-medium.sigma_t.x * bounce_hit_t);
       bounce.y *= std::exp(-medium.sigma_t.y * bounce_hit_t);
       bounce.z *= std::exp(-medium.sigma_t.z * bounce_hit_t);
@@ -2860,7 +3038,10 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
     }
     c = Add(c, sample_bsdf_bounce());
     if (transparent_opacity)
-      return Add(Sub(c, c_diffuse), apply_opacity(c_diffuse));
+      return after_opacity(apply_opacity(c_diffuse),
+                           [spec = Sub(c, c_diffuse)](const Vec3 &blended) {
+                             return Add(spec, blended);
+                           });
     return apply_opacity(Add(Mul(c, surface_share), subsurface_light));
   }
   // NEE: sample a point on the light, weigh the estimate against the chance the
@@ -2887,11 +3068,9 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
         occluded(p, n, ls.wi, std::max(0.0f, ls.dist - 1.0e-3f))) {
       return;
     }
-    OpenPBRParams params = OpenPBRParamsForMaterial(tri, n, tri_openpbr);
     float pdf_b = 0.0f;
     v3 fd, fs;
-    bsdf_eval_lobes(&params, ToMtlxV3(n), ToMtlxV3(view), ToMtlxV3(ls.wi),
-                    &fd, &fs, &pdf_b);
+    EvalBsdfLobesForMaterial(tri, n, tri_openpbr, view, ls.wi, &fd, &fs, &pdf_b);
     const Vec3 diffuse = FromMtlxV3(fd);
     const Vec3 brdf = Add(diffuse, FromMtlxV3(fs));
     if (!FiniteColor(brdf)) return;
@@ -2973,8 +3152,85 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
   // "transparent" opacityMode blends only the diffuse half and keeps the
   // specular at full weight.
   if (transparent_opacity)
-    return Add(Sub(c, c_diffuse), apply_opacity(c_diffuse));
+    return after_opacity(apply_opacity(c_diffuse),
+                         [spec = Sub(c, c_diffuse)](const Vec3 &blended) {
+                           return Add(spec, blended);
+                         });
   return apply_opacity(Add(Mul(c, surface_share), subsurface_light));
+}
+
+// Trace one camera/continuation ray. A hit that needs the radiance behind or
+// beyond it (see-through opacity, data AOVs through translucent surfaces, the
+// MaterialX path tracer's next vertex) asks for one continuation ray rather
+// than recursing, so a chain of N layers costs N heap continuations instead
+// of N ShadeLevel stack frames (each tens of KB; 17 layers overflowed the
+// 1 MB Windows stack). Continuations unwind deepest first.
+static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
+           const std::vector<FlatTri> &tris, const std::vector<TriMat> &mats,
+           const LightCache &lights, const IblCache *ibl,
+           const CameraFrame &camera,
+           const Options &opt, const Vec3 &ray_org, const Vec3 &ray_dir,
+           const std::vector<Texture> *textures,
+           const std::vector<float> *tri_uvs,
+           const std::vector<float> *tri_uvs1,
+           const lrt_tlas *tlas,
+           const std::vector<Blas> *blas,
+           const std::vector<InstanceRT> *instances,
+           const RayDiff &rd, int depth,
+           const ByteVec *tri_colors,
+           const std::vector<float> *tri_normals,
+           const std::vector<lightusd::tydra::LightRtOpenPBRParams>
+               *openpbr_mats,
+           bool indirect,
+           const std::vector<TriangleSceneChunk> *triangle_chunks,
+           float *primary_hit_t, std::atomic<bool>* diagnostic_exhausted,
+           uint64_t path_seed, std::atomic<bool>* materialx_error,
+           const std::vector<MtlxGeomPropRequest>* geomprop_requests,
+           const std::vector<float>* tri_geomprops,
+           const ByteVec* tri_geomprops_valid,
+           const SubsurfaceBoundaries *subsurface_boundaries) {
+  struct Continuation {
+    std::function<Vec3(const Vec3 &, float)> finish;
+    float child_hit = 0.0f;  // the next level's primary_hit_t
+  };
+  std::vector<std::unique_ptr<Continuation>> chain;  // no allocation if unused
+  CameraFrame cur_camera = camera;
+  Vec3 cur_org = ray_org;
+  Vec3 cur_dir = ray_dir;
+  RayDiff cur_rd = rd;
+  int cur_depth = depth;
+  bool cur_indirect = indirect;
+  float *cur_hit = primary_hit_t;
+  uint64_t cur_seed = path_seed;
+  Vec3 color;
+  for (;;) {
+    ShadeChildRequest req;
+    color = ShadeLevel(scene, direct, tris, mats, lights, ibl, cur_camera, opt,
+                       cur_org, cur_dir, textures, tri_uvs, tri_uvs1, tlas, blas,
+                       instances, cur_rd, cur_depth, tri_colors, tri_normals,
+                       openpbr_mats, cur_indirect, triangle_chunks, cur_hit,
+                       diagnostic_exhausted, cur_seed, materialx_error,
+                       geomprop_requests, tri_geomprops, tri_geomprops_valid,
+                       subsurface_boundaries, &req);
+    if (!req.pending) break;
+    chain.push_back(std::make_unique<Continuation>());
+    Continuation &k = *chain.back();
+    k.finish = std::move(req.finish);
+    k.child_hit = req.hit_init;
+    cur_camera = req.camera;
+    cur_org = req.org;
+    cur_dir = req.dir;
+    cur_rd = req.rd;
+    cur_depth = req.depth;
+    cur_indirect = req.indirect;
+    cur_hit = req.want_hit ? &k.child_hit : nullptr;
+    cur_seed = req.path_seed;
+  }
+  while (!chain.empty()) {
+    color = chain.back()->finish(color, chain.back()->child_hit);
+    chain.pop_back();
+  }
+  return color;
 }
 
 bool WriteLinearPathImage(const std::string &path, const std::vector<float> &rgba,
