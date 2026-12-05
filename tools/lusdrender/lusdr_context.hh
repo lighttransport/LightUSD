@@ -222,6 +222,9 @@ void SetCullSingleSidedBackFaces(bool cull);
 // Smooth (Storm-style) normals for polygonal meshes without valid authored
 // normals; default off (flat). -usdrecordNormals turns it on.
 void SetSmoothFallbackNormals(bool smooth);
+// -usdrecordLook: UsdUVTexture useMetadata wrap resolves to black (Storm).
+void SetStormWrapDefaults(bool on);
+bool StormWrapDefaultsCore();
 
 bool IntersectVisibleTriangles(
     lrt_tri_scene *scene, const std::vector<FlatTri> &tris,

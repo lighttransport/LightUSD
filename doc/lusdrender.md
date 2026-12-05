@@ -452,14 +452,17 @@ hierarchies, native and point instancing, GeomSubset materials, sidedness,
 orthographic and lens-shifted cameras, and sphere/rect/distant/dome lights.
 It also covers time samples (transforms, points, displayColor, visibility),
 UsdSkel skinning, MaterialX standard_surface (constant and textured), linear
-and cubic BasisCurves, and Points. A scene picks its render time with layer
+and cubic BasisCurves, Points, UsdTransform2d, primvar readers, authored
+faceVarying normals, leftHanded orientation, negative scale, holes,
+resetXformStack, references with variants, disk/cylinder/spot lights and
+colour temperature/exposure. A scene picks its render time with layer
 `customLayerData` `usdrecordParityFrame` and a usdrecord `--complexity` with
 `usdrecordParityComplexity` (curves and points need refined drawing). Per-scene
 tolerances and known differences are in `limits.json` under `"scenes"`.
 
 It writes `results.json` and an `index.html` grid. The ctest
 `tool-lusdrender-usdrecord-parity` runs it when `LIGHTUSD_USDRECORD_AOV_ROOT`
-points at such an install and skips otherwise. On the 45 scenes every
+points at such an install and skips otherwise. On the 58 scenes every
 one is within 5 sRGB levels of colour MAE (25 for curves and points), alpha IoU >= 0.99, window depth
 within 2e-4 and primId agreement 1.0, apart from one known difference: Storm
 alpha-blends the data AOVs of translucent fallback-material prims
@@ -480,6 +483,15 @@ bspline, catmullRom) are evaluated instead of drawn as their control polygon,
 constant curve widths apply to every point, constant display primvars are read
 at the render time, and a MaterialX image without a colorspace is not
 sRGB-decoded.
+
+`-usdrecordLook` also follows Storm's light approximation (hdSt/light.cpp):
+sphere, rect, disk and cylinder lights become point lights at their origin with
+inverse-square falloff and intensity x 2^exposure x the facing-profile area
+(pi r^2, w*h, length*radius; 1 when normalized), rect and disk lighting only
+their front hemisphere; and UsdUVTexture's `useMetadata` wrap (the default)
+borders in black. In every mode, a mirroring transform (negative determinant)
+keeps the authored front face, and a UsdPreviewSurface `diffuseColor` driven
+by a `UsdPrimvarReader_float3` shades that primvar per corner.
 
 ### Explicit large-array load limits
 

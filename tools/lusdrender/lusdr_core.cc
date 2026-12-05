@@ -756,7 +756,10 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
                           ByteVec* tri_geomprops_valid = nullptr,
                           bool smooth_normal_policy = true,
                           bool tex_id_is_coat_color_fallback = false,
-                          Vec3 coat_color = Vec3{1.0f, 1.0f, 1.0f}) {
+                          Vec3 coat_color = Vec3{1.0f, 1.0f, 1.0f},
+                          // diffuseColor <- UsdPrimvarReader: per-corner colour
+                          // primvar read instead of displayColor.
+                          const std::string &color_primvar = std::string()) {
   auto readFloatCopy = [&](const lightusd::UsdPrim& p, const char* name, double t) {
     if (!evaluation) return ReadFloatArrayLazy(p, name, t);
     lightusd::tydra::ValueArrayRead<float> values;
@@ -1337,7 +1340,11 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
   std::vector<float> dcol, dopac;
   int dc_mode = 0, do_mode = 0;  // 0=const, 1=vertex, 2=faceVarying, 3=uniform
   if (want_colors) {
-    dcol = readFloatCopy(prim, "primvars:displayColor", time);
+    dcol = readFloatCopy(prim,
+                         color_primvar.empty()
+                             ? "primvars:displayColor"
+                             : ("primvars:" + color_primvar).c_str(),
+                         time);
     const size_t nc = dcol.size() / 3;
     if (nc == npts) dc_mode = 1;
     else if (nc == indices.size()) dc_mode = 2;
@@ -1543,8 +1550,16 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
   const std::unordered_set<int32_t> holes(hole_values.begin(),
                                           hole_values.end());
   const auto* orientation = prim.GetPropertyValue("orientation");
-  const bool left_handed = orientation && orientation->as_token() &&
-                           *orientation->as_token() == "leftHanded";
+  // A mirroring transform (negative determinant) reverses the world-space
+  // winding; flip it back so the face keeps its authored front side.
+  const auto &wm = world.m;
+  const double world_det =
+      wm[0][0] * (wm[1][1] * wm[2][2] - wm[1][2] * wm[2][1]) -
+      wm[0][1] * (wm[1][0] * wm[2][2] - wm[1][2] * wm[2][0]) +
+      wm[0][2] * (wm[1][0] * wm[2][1] - wm[1][1] * wm[2][0]);
+  const bool left_handed = (orientation && orientation->as_token() &&
+                            *orientation->as_token() == "leftHanded") !=
+                           (world_det < 0.0);
   const bool have_mask = face_mask && !face_mask->empty();
   size_t cursor = 0;
   size_t face_idx = 0;
@@ -2029,6 +2044,14 @@ bool HasConnectionCore(const lightusd::UsdPrim &prim,
   return c && !c->empty();
 }
 
+static std::atomic<bool> g_storm_wrap_defaults{false};
+void SetStormWrapDefaults(bool on) {
+  g_storm_wrap_defaults.store(on, std::memory_order_relaxed);
+}
+bool StormWrapDefaultsCore() {
+  return g_storm_wrap_defaults.load(std::memory_order_relaxed);
+}
+
 WrapMode ParseWrapMode(const std::string &s) {
   if (s == "clamp") return WrapMode::Clamp;
   if (s == "mirror") return WrapMode::Mirror;
@@ -2062,11 +2085,16 @@ int32_t LoadColorTextureCore(const lightusd::UsdPrim& texture,
   auto asset = value->as_asset_path();
   if (!asset) asset = value->as_string();
   if (!asset || asset->empty()) return -1;
-  WrapMode wrap_s = WrapMode::Repeat, wrap_t = WrapMode::Repeat;
+  // Unauthored / useMetadata: Storm (-usdrecordLook) borders in black.
+  const WrapMode fallback =
+      StormWrapDefaultsCore() ? WrapMode::Black : WrapMode::Repeat;
+  WrapMode wrap_s = fallback, wrap_t = fallback;
   if (const auto* v = texture.GetPropertyValue("inputs:wrapS"))
-    if (auto token = v->as_token()) wrap_s = ParseWrapMode(*token);
+    if (auto token = v->as_token())
+      wrap_s = *token == "useMetadata" ? fallback : ParseWrapMode(*token);
   if (const auto* v = texture.GetPropertyValue("inputs:wrapT"))
-    if (auto token = v->as_token()) wrap_t = ParseWrapMode(*token);
+    if (auto token = v->as_token())
+      wrap_t = *token == "useMetadata" ? fallback : ParseWrapMode(*token);
   bool srgb = default_srgb;
   if (const auto* v = texture.GetPropertyValue("inputs:sourceColorSpace"))
     if (auto token = v->as_token()) {
@@ -2266,6 +2294,39 @@ UvXform ResolveUvXform(const lightusd::Stage& stage,
 // read. Set per extracted frame; NaN (default value) until then.
 static std::atomic<double> g_display_primvar_time{
     std::numeric_limits<double>::quiet_NaN()};
+
+// Material -> UsdPreviewSurface -> inputs:diffuseColor connected to a
+// UsdPrimvarReader_float3/color3: return its inputs:varname, else "".
+std::string DiffusePrimvarReaderNameCore(const lightusd::Stage &stage,
+                                         const std::string &material_path) {
+  const lightusd::UsdPrim mat = stage.GetPrimAtPath(material_path);
+  if (!mat.IsValid()) return {};
+  for (const lightusd::UsdPrim &shader : mat.GetChildren()) {
+    const lightusd::Value *id = shader.GetPropertyValue("info:id");
+    const auto tok = id ? id->as_token() : nullptr;
+    if (!tok || *tok != "UsdPreviewSurface") continue;
+    const lightusd::PrimSpec *spec = shader.GetPrimSpec();
+    const std::vector<lightusd::Path> *c =
+        spec ? spec->connection("inputs:diffuseColor") : nullptr;
+    if (!c || c->empty()) return {};
+    const lightusd::UsdPrim reader =
+        stage.GetPrimAtPath((*c)[0].prim_path().str());
+    if (!reader.IsValid()) return {};
+    const lightusd::Value *rid = reader.GetPropertyValue("info:id");
+    const auto rtok = rid ? rid->as_token() : nullptr;
+    if (!rtok || (*rtok != "UsdPrimvarReader_float3" &&
+                  *rtok != "UsdPrimvarReader_color3" &&
+                  *rtok != "UsdPrimvarReader_normal3" &&
+                  *rtok != "UsdPrimvarReader_vector3"))
+      return {};
+    const lightusd::Value *vn = reader.GetPropertyValue("inputs:varname");
+    if (!vn) return {};
+    if (const auto s = vn->as_string()) return *s;
+    if (const auto t = vn->as_token()) return *t;
+    return {};
+  }
+  return {};
+}
 
 void ResolveMeshMaterialCore(const lightusd::Stage &stage,
                              const lightusd::UsdPrim &mesh,
@@ -2817,8 +2878,12 @@ bool LoadRenderTexture(const lightusd::tydra::RenderScene &scene,
     effective_srgb = true;
   }
   const int32_t id =
-      LoadTextureCached(tc, asset, ToTusdrWrap(tex.wrap_s),
-                        ToTusdrWrap(tex.wrap_t), effective_srgb, scale, bias,
+      LoadTextureCached(tc, asset,
+                        tex.wrap_s_use_metadata && StormWrapDefaultsCore()
+                            ? WrapMode::Black : ToTusdrWrap(tex.wrap_s),
+                        tex.wrap_t_use_metadata && StormWrapDefaultsCore()
+                            ? WrapMode::Black : ToTusdrWrap(tex.wrap_t),
+                        effective_srgb, scale, bias,
                         color_transform_ptr, infer_srgb);
   if (id < 0) return false;
   *out = id;
@@ -3557,6 +3622,12 @@ void ResolveMeshMaterialCached(
     resolve_legacy();
   }
 
+  // UsdPreviewSurface diffuseColor driven by a UsdPrimvarReader_float3:
+  // shade the named primvar per corner, like displayColor.
+  if (!key.empty()) {
+    job->color_primvar = DiffusePrimvarReaderNameCore(stage, key);
+    if (!job->color_primvar.empty()) job->vertex_color = true;
+  }
   if (!front_cached && !key.empty()) {
     job->opacity_presence = ResolveOpacityPresenceCore(stage, key);
     cache.emplace(key, CaptureResolvedFromJob(*job));
@@ -6813,7 +6884,8 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
                 job.has_openpbr
                     ? Vec3{job.openpbr.coatColor[0], job.openpbr.coatColor[1],
                            job.openpbr.coatColor[2]}
-                    : Vec3{1.0f, 1.0f, 1.0f});
+                    : Vec3{1.0f, 1.0f, 1.0f},
+                job.color_primvar);
             r.mat.capture_prim_id = CapturePrimId(job.prim.GetPath().str());
             if (!r.uv1.empty()) {
               // Material lanes (RtTexUvLane) -> CPU shader lane slots.
@@ -8183,6 +8255,34 @@ void CollectLightsCore(const lightusd::Stage &stage,
             2.0f * kPi * (1.0f - std::cos(dst.distant_angle / 360.0f * kPi));
       }
     }
+    // -usdrecordLook: Storm (hdSt/light.cpp _ApproximateAreaLight) draws a
+    // shaped light as a point light at its origin with inverse-square falloff
+    // and intensity * 2^exposure * "maximum facing profile" area (pi r^2 for
+    // sphere/disk, w*h for rect, length*radius for cylinder; 1 when
+    // normalized). Rect and disk lights only light their front hemisphere
+    // (spot cutoff 90 degrees), without a cosine term.
+    if (StormWrapDefaultsCore() &&
+        (kind == PreviewLight::Kind::Sphere || kind == PreviewLight::Kind::Rect ||
+         kind == PreviewLight::Kind::Disk ||
+         kind == PreviewLight::Kind::Cylinder)) {
+      const float storm_radius = ReadCamFloatCore(prim, "inputs:radius", 0.5f);
+      float profile = 1.0f;
+      if (!normalize) {
+        if (kind == PreviewLight::Kind::Sphere || kind == PreviewLight::Kind::Disk)
+          profile = kPi * storm_radius * storm_radius;
+        else if (kind == PreviewLight::Kind::Rect)
+          profile = ReadCamFloatCore(prim, "inputs:width", 1.0f) *
+                    ReadCamFloatCore(prim, "inputs:height", 1.0f);
+        else
+          profile = ReadCamFloatCore(prim, "inputs:length", 1.0f) * storm_radius;
+      }
+      dst.storm_hemisphere = kind == PreviewLight::Kind::Rect ||
+                             kind == PreviewLight::Kind::Disk;
+      dst.kind = PreviewLight::Kind::Point;
+      dst.radiance = Mul(color, scale * profile);
+      dst.area = 0.0f;
+      dst.radius = 0.0f;
+    }
     dst.power = std::max(0.0f, Luminance(dst.radiance) * std::max(1.0f, dst.area));
     cache->finite.push_back(std::move(dst));
   }
@@ -9303,6 +9403,7 @@ static double RenderCaptureProducts(RenderContext& ctx, const Options& original,
 int RunRTPreviewCore(const Options &opt) {
   SetCullSingleSidedBackFaces(!opt.usdrecord_sidedness);
   SetSmoothFallbackNormals(opt.usdrecord_normals);
+  SetStormWrapDefaults(opt.usdrecord_look);
   if (opt.all_render_products && (!opt.render_product.empty() || opt.aov_explicit || opt.rt_lod || opt.lod_stream)) {
     std::cerr << "--all-products cannot combine a single product/AOV or view-dependent LOD override\n";
     return EXIT_FAILURE;

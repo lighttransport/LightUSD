@@ -53,6 +53,11 @@ struct RenderTexture {
   // (matches legacy/pxr; the converter always assigns via ParseWrapMode).
   WrapMode wrap_s = WrapMode::Clamp;
   WrapMode wrap_t = WrapMode::Clamp;
+  // The wrap came from UsdUVTexture's useMetadata fallback (unauthored or
+  // "useMetadata"). Storm resolves that, without file metadata, to a black
+  // border; consumers may choose to do the same.
+  bool wrap_s_use_metadata = false;
+  bool wrap_t_use_metadata = false;
 
   // Bias/scale for texture values
   Float4 bias = {0, 0, 0, 0};

@@ -592,6 +592,9 @@ struct PreviewLight {
   // (1,0,0): constant, no inverse-square falloff. Only the reference camera
   // light mode sets this.
   bool constant_attenuation{false};
+  // Storm rect/disk point stand-in (-usdrecordLook): lights only the side its
+  // `normal` faces.
+  bool storm_hemisphere{false};
   int tri_id{-1};
   std::string texture_file;
   // Dome only: lights the scene but is not painted on primary-ray misses.
@@ -1344,6 +1347,8 @@ struct ResolvedMat;
 
 struct MeshJobCore {
   FallbackMaterial fallback_material{FallbackMaterial::None};
+  // diffuseColor <- UsdPrimvarReader varname (per-corner colour primvar).
+  std::string color_primvar;
   lightusd::UsdPrim prim;
   matrix4d world{matrix4d::identity()};
   lusdr::Purpose purpose{lusdr::Purpose::Default};

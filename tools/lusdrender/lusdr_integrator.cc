@@ -2481,6 +2481,7 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
           l = Mul(d, 1.0f / dist);
           if (!light.constant_attenuation)
             e = Mul(e, 1.0f / std::max(1.0e-4f, dist * dist));
+          if (light.storm_hemisphere && Dot(light.normal, l) >= 0.0f) continue;
         }
         const float ndotl = std::max(0.0f, Dot(n, l));
         const float ndoth =
@@ -2921,6 +2922,7 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
       }
       if (!light.constant_attenuation)
         radiance = Mul(radiance, 1.0f / std::max(1.0e-4f, dist * dist));
+      if (light.storm_hemisphere && Dot(light.normal, l) >= 0.0f) return;
     }
     if (Dot(n, l) <= 0.0f) return;
     if (opt.shadows && light.shadow_enable && occluded(p, n, l, max_t)) {

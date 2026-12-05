@@ -702,6 +702,10 @@ bool RenderSceneConverter::Impl::ExtractShaderParam(const Stage& stage,
       texture.ktx2_hint = tex_data.ktx2_hint;
       texture.wrap_s = ParseWrapMode(tex_data.wrap_s);
       texture.wrap_t = ParseWrapMode(tex_data.wrap_t);
+      texture.wrap_s_use_metadata =
+          tex_data.wrap_s.empty() || tex_data.wrap_s == "useMetadata";
+      texture.wrap_t_use_metadata =
+          tex_data.wrap_t.empty() || tex_data.wrap_t == "useMetadata";
       texture.scale_value = Float4(tex_data.scale[0], tex_data.scale[1],
                                    tex_data.scale[2], tex_data.scale[3]);
       texture.bias = Float4(tex_data.bias[0], tex_data.bias[1],
