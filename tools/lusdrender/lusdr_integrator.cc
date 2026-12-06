@@ -207,18 +207,55 @@ struct VisibleFilter {
   PurposeFilter purpose;
   float dir[3];
   bool cull_back_faces;
+  uint32_t accepted{0xffffffffu};  // local prim id of the accepted hit
 };
 
+bool VisibleForRay(const FlatTri &ft, uint32_t purpose_mask, const float dir[3], bool cull) {
+  if (!PurposeVisible(ft.purpose_bit, purpose_mask)) return false;
+  if (!cull || ft.double_sided) return true;
+  return !(ft.n.x * dir[0] + ft.n.y * dir[1] + ft.n.z * dir[2] > 0.0f);
+}
+
+// Whether the ray clearly passes through the triangle's interior within
+// (tmin, tmax): double precision with margins on the barycentrics and on t, so
+// a true here is a hit for any watertight intersector. Edge cases return false
+// (the caller then asks the BVH).
+bool ClearlyHits(const FlatTri &ft, const lrt_ray &ray) {
+  const double o[3] = {ray.org[0], ray.org[1], ray.org[2]};
+  const double d[3] = {ray.dir[0], ray.dir[1], ray.dir[2]};
+  const double e1[3] = {double(ft.p1.x) - ft.p0.x, double(ft.p1.y) - ft.p0.y, double(ft.p1.z) - ft.p0.z};
+  const double e2[3] = {double(ft.p2.x) - ft.p0.x, double(ft.p2.y) - ft.p0.y, double(ft.p2.z) - ft.p0.z};
+  const double pv[3] = {d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]};
+  const double det = e1[0] * pv[0] + e1[1] * pv[1] + e1[2] * pv[2];
+  const double scale = std::sqrt((e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]) *
+                                 (e2[0] * e2[0] + e2[1] * e2[1] + e2[2] * e2[2]) *
+                                 (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
+  if (!(std::fabs(det) > 1.0e-6 * scale)) return false;  // grazing or degenerate
+  const double inv = 1.0 / det;
+  const double tv[3] = {o[0] - ft.p0.x, o[1] - ft.p0.y, o[2] - ft.p0.z};
+  const double u = (tv[0] * pv[0] + tv[1] * pv[1] + tv[2] * pv[2]) * inv;
+  const double qv[3] = {tv[1] * e1[2] - tv[2] * e1[1], tv[2] * e1[0] - tv[0] * e1[2], tv[0] * e1[1] - tv[1] * e1[0]};
+  const double v = (d[0] * qv[0] + d[1] * qv[1] + d[2] * qv[2]) * inv;
+  const double t = (e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2]) * inv;
+  constexpr double kBary = 1.0e-3;
+  if (!(u > kBary && v > kBary && u + v < 1.0 - kBary)) return false;
+  const double tmin = ray.tmin, tmax = ray.tmax;
+  const double margin = 1.0e-4 * std::max(std::fabs(t), 1.0e-6);
+  return t - margin > tmin && t + margin < tmax;
+}
+
+// The triangle (global index into `tris`) the last coverage query of this
+// thread accepted; neighbouring samples usually hit it too.
+thread_local const std::vector<FlatTri> *t_cover_tris = nullptr;
+thread_local size_t t_cover_tri = 0;
+
 int VisibleAnyHitFilter(void *user, uint32_t prim_id, float t, float u, float v) {
-  const VisibleFilter *filter = reinterpret_cast<const VisibleFilter *>(user);
-  if (!PurposeAnyHitFilter(const_cast<PurposeFilter *>(&filter->purpose), prim_id, t, u, v))
-    return 0;
-  if (!filter->cull_back_faces) return 1;
+  VisibleFilter *filter = reinterpret_cast<VisibleFilter *>(user);
+  if (!PurposeAnyHitFilter(&filter->purpose, prim_id, t, u, v)) return 0;
   const FlatTri &ft = (*filter->purpose.tris)[filter->purpose.first + size_t(prim_id)];
-  if (ft.double_sided) return 1;
-  return ft.n.x * filter->dir[0] + ft.n.y * filter->dir[1] + ft.n.z * filter->dir[2] > 0.0f
-             ? 0
-             : 1;
+  if (!VisibleForRay(ft, filter->purpose.mask, filter->dir, filter->cull_back_faces)) return 0;
+  filter->accepted = prim_id;
+  return 1;
 }
 }  // namespace
 
@@ -229,10 +266,19 @@ bool AnyVisibleTriangle(lrt_tri_scene *scene, const std::vector<FlatTri> &tris,
                         const lrt_ray &ray, uint32_t purpose_mask,
                         const std::vector<TriangleSceneChunk> *chunks) {
   const bool cull = g_cull_single_sided_back_faces.load(std::memory_order_relaxed);
+  if (t_cover_tris == &tris && t_cover_tri < tris.size()) {
+    const FlatTri &ft = tris[t_cover_tri];
+    if (VisibleForRay(ft, purpose_mask, ray.dir, cull) && ClearlyHits(ft, ray)) return true;
+  }
   auto test = [&](const lrt_tri_scene *sc, size_t first, size_t count) {
     VisibleFilter filter{{&tris, purpose_mask, first, count},
                          {ray.dir[0], ray.dir[1], ray.dir[2]}, cull};
-    return lrt_tri_occluded1_filtered(sc, &ray, VisibleAnyHitFilter, &filter) != 0;
+    if (lrt_tri_occluded1_filtered(sc, &ray, VisibleAnyHitFilter, &filter) == 0) return false;
+    if (filter.accepted != 0xffffffffu) {
+      t_cover_tris = &tris;
+      t_cover_tri = first + filter.accepted;
+    }
+    return true;
   };
   if (chunks && !chunks->empty()) {
     for (const TriangleSceneChunk &chunk : *chunks) {
