@@ -4316,6 +4316,46 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
   img.format = float_output ? lightusd::Image::PixelFormat::Float : lightusd::Image::PixelFormat::UInt;
   img.data.resize(size_t(img.width) * size_t(img.height) * 4 * (float_output ? 4 : 1));
   float aspect = float(img.width) / float(img.height);
+  // Pixel rectangle that can see a triangle: the triangles' bounding box
+  // projected through the (static, perspective) camera, widened by 2 pixels.
+  // A coverage test outside it skips the triangle query (analytic primitives
+  // are still tested). Disabled when a box corner is not in front of the camera.
+  int tri_x0 = 0, tri_x1 = img.width, tri_y0 = 0, tri_y1 = img.height;
+  bool tri_rect = false;
+  if (!tlas && !camera.ortho && !tris.empty() &&
+      !(direct && (direct->gsplat_motion || direct->camera_keys.size() > 1))) {
+    Vec3 lo = tris[0].p0, hi = tris[0].p0;
+    for (const FlatTri &ft : tris)
+      for (const Vec3 &p : {ft.p0, ft.p1, ft.p2}) {
+        lo.x = std::min(lo.x, p.x); lo.y = std::min(lo.y, p.y); lo.z = std::min(lo.z, p.z);
+        hi.x = std::max(hi.x, p.x); hi.y = std::max(hi.y, p.y); hi.z = std::max(hi.z, p.z);
+      }
+    const double pad = 1.0e-4 * std::max({double(hi.x) - lo.x, double(hi.y) - lo.y,
+                                          double(hi.z) - lo.z, 1.0e-6});
+    const double tan_y = std::tan(double(camera.yfov) * 0.5);
+    double sx0 = 1e30, sx1 = -1e30, sy0 = 1e30, sy1 = -1e30;
+    bool ok = std::isfinite(tan_y) && tan_y > 0.0;
+    for (int c = 0; c < 8 && ok; ++c) {
+      const double P[3] = {(c & 1 ? hi.x + pad : lo.x - pad), (c & 2 ? hi.y + pad : lo.y - pad),
+                           (c & 4 ? hi.z + pad : lo.z - pad)};
+      const double v[3] = {P[0] - camera.origin.x, P[1] - camera.origin.y, P[2] - camera.origin.z};
+      const double z = v[0] * camera.forward.x + v[1] * camera.forward.y + v[2] * camera.forward.z;
+      if (!(z > 1.0e-9)) { ok = false; break; }
+      const double px = (v[0] * camera.right.x + v[1] * camera.right.y + v[2] * camera.right.z) /
+                        (z * double(aspect) * tan_y);
+      const double py = (v[0] * camera.up.x + v[1] * camera.up.y + v[2] * camera.up.z) / (z * tan_y);
+      const double sx = (px - camera.shift_x + 1.0) * 0.5, sy = (1.0 + camera.shift_y - py) * 0.5;
+      sx0 = std::min(sx0, sx); sx1 = std::max(sx1, sx);
+      sy0 = std::min(sy0, sy); sy1 = std::max(sy1, sy);
+    }
+    if (ok && std::isfinite(sx0) && std::isfinite(sx1) && std::isfinite(sy0) && std::isfinite(sy1)) {
+      tri_rect = true;
+      tri_x0 = int(std::max(-1.0e6, std::floor(sx0 * img.width) - 2.0));
+      tri_x1 = int(std::min(1.0e6, std::ceil(sx1 * img.width) + 2.0));
+      tri_y0 = int(std::max(-1.0e6, std::floor(sy0 * img.height) - 2.0));
+      tri_y1 = int(std::min(1.0e6, std::ceil(sy1 * img.height) + 2.0));
+    }
+  }
   // Exactly `samples` anti-aliasing samples, distributed by the Halton(2,3)
   // low-discrepancy sequence (PixelJitter). This supersedes the old
   // ceil(sqrt(N))^2 regular grid, which both rounded the sample count up to a
@@ -4454,9 +4494,13 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
             ray_camera.znear/=cosine; ray_camera.zfar/=cosine;
           }
           if (coverage_only) {
-            *hit = PrimaryCovered(scene, direct, tris, ray_camera, opt, org, dir,
-                                  textures, tlas, blas, instances, rd,
-                                  triangle_chunks, geomprop_requests);
+            // Outside the triangles' screen rectangle only analytic
+            // primitives can cover the sample.
+            const bool no_tris = tri_rect && (x + 1 < tri_x0 || x > tri_x1 ||
+                                              y + 1 < tri_y0 || y > tri_y1);
+            *hit = PrimaryCovered(no_tris ? nullptr : scene, direct, tris, ray_camera, opt,
+                                  org, dir, textures, tlas, blas, instances, rd,
+                                  no_tris ? nullptr : triangle_chunks, geomprop_requests);
             *hit_t = 0.0f;
             return Vec3{0, 0, 0};
           }
