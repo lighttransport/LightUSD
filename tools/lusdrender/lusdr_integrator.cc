@@ -4364,6 +4364,13 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
       tri_y1 = int(std::min(1.0e6, std::ceil(sy1 * img.height) + 2.0));
     }
   }
+  // No analytic primitive can cover a sample: then a pixel outside the
+  // triangles' screen rectangle is plain transparent background.
+  const bool direct_empty =
+      !direct || (!direct->spheres && !direct->has_round_curves() &&
+                  !direct->has_flat_curves() && !direct->points &&
+                  !direct->has_ellipses() && !direct->bez_curves && !direct->tets &&
+                  direct->shapes.empty() && !direct->gsplat_scene);
   // Exactly `samples` anti-aliasing samples, distributed by the Halton(2,3)
   // low-discrepancy sequence (PixelJitter). This supersedes the old
   // ceil(sqrt(N))^2 regular grid, which both rounded the sample count up to a
@@ -4564,6 +4571,13 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
           // centre's shade (their own only when the centre misses). No depth
           // test picks between surfaces: a threshold would flip on round-off
           // between two near-identical scenes and fake a change.
+          if (opt.transparent_background && direct_empty && tri_rect &&
+              (x + 1 < tri_x0 || x > tri_x1 || y + 1 < tri_y0 || y > tri_y1)) {
+            // Nothing can be hit anywhere in this pixel.
+            divisor = opt.msaa;
+            goto pixel_done;
+          }
+          {
           float center_t = 0.0f;
           bool center_hit = false;
           Vec3 center{0.0f, 0.0f, 0.0f};
@@ -4599,6 +4613,7 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
             color = Add(color, center_hit ? center : surf);
           }
           divisor = opt.msaa;
+          }
         } else {
           for (int s = 0; s < spp; s++) {
             float jx, jy;
@@ -4613,6 +4628,7 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
             color = Add(color, surf);
           }
         }
+      pixel_done:
         color = Mul(color, 1.0f / float(divisor));
         const float alpha =
             opt.transparent_background ? float(covered) / float(divisor) : 1.0f;
