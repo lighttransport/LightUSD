@@ -4430,21 +4430,24 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
                              float(hpx >> 8) * (1.0f / 16777216.0f);
             g_gsplat_ray_time = tm - std::floor(tm);
           }
-          const CameraFrame sample_camera =
-              direct && direct->camera_keys.size() > 1
-                  ? LerpCameraFrame(direct->camera_keys, g_gsplat_ray_time)
-                  : camera;
+          CameraFrame lerped;
+          const bool moving = direct && direct->camera_keys.size() > 1;
+          if (moving) lerped = LerpCameraFrame(direct->camera_keys, g_gsplat_ray_time);
+          const CameraFrame &sample_camera = moving ? lerped : camera;
           Vec3 org;
           Vec3 dir;
           MakeRay(sample_camera, aspect, fx, fy, &org, &dir);
           // One-pixel ray differentials for texture footprint / mip LOD
-          // (origin + dir cover both pinhole and ortho cameras).
+          // (origin + dir cover both pinhole and ortho cameras). A coverage
+          // test uses them only to resolve instanced (TLAS) hits.
           RayDiff rd;
-          MakeRay(sample_camera, aspect, fx + 1.0f / float(img.width), fy, &rd.ox,
-                  &rd.dx);
-          MakeRay(sample_camera, aspect, fx, fy + 1.0f / float(img.height), &rd.oy,
-                  &rd.dy);
-          rd.valid = true;
+          if (!coverage_only || tlas) {
+            MakeRay(sample_camera, aspect, fx + 1.0f / float(img.width), fy, &rd.ox,
+                    &rd.dx);
+            MakeRay(sample_camera, aspect, fx, fy + 1.0f / float(img.height), &rd.oy,
+                    &rd.dy);
+            rd.valid = true;
+          }
           CameraFrame ray_camera=sample_camera;
           if (!sample_camera.ortho) {
             const float cosine=std::max(1.0e-6f,Dot(sample_camera.forward,dir));
@@ -4522,6 +4525,13 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
             // coverage matters.
             const bool coverage_only =
                 center_hit && opt.transparent_background && !scene_has_cutout;
+            if (!coverage_only && opt.transparent_background) {
+              // Centre missed (mostly background): a sample that hits nothing
+              // adds nothing, and Shade hits only where PrimaryCovered does,
+              // so test coverage first and shade only covered samples.
+              sample_at(s, jx, jy, &t, &hit, /*coverage_only=*/true);
+              if (!hit) continue;
+            }
             const Vec3 surf = sample_at(s, jx, jy, &t, &hit, coverage_only);
             if (!hit) {
               if (!opt.transparent_background) color = Add(color, surf);
