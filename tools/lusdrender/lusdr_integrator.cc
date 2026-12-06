@@ -90,8 +90,10 @@ bool TriGeometryLess(const FlatTri &a, const FlatTri &b) {
   return false;
 }
 
+constexpr float kFrontFaceMinWindow = 1.0e-6f;
+// lrt_tri_intersect_n_window computes the same limit (t + window) in float.
 float FrontFaceWindow(float t) {
-  return std::max(std::fabs(t) * kFrontFacePreferRelEps, 1.0e-6f);
+  return std::max(std::fabs(t) * kFrontFacePreferRelEps, kFrontFaceMinWindow);
 }
 }  // namespace
 
@@ -107,6 +109,45 @@ bool IntersectVisibleTriangles(lrt_tri_scene *scene,
   lrt_ray query = ray;
   const bool cull_back_faces =
       g_cull_single_sided_back_faces.load(std::memory_order_relaxed);
+  // Usually the closest hit is visible and wins (up to coincident hits in its
+  // window). Ask for exactly that span first: the same sorted list as the full
+  // query, cut at the window, so the traversal prunes early. If the closest hit
+  // is not visible, fall through to the full walk below.
+  {
+    lrt_hit hits[kMaxHits];
+    const size_t n = lrt_tri_intersect_n_window(
+        scene, &query, hits, kMaxHits, cull_back_faces ? 0.0f : kFrontFacePreferRelEps,
+        cull_back_faces ? 0.0f : kFrontFaceMinWindow);
+    if (n == 0) return false;
+    const uint32_t prim_id = hits[0].prim_id;
+    if (prim_id != LRT_TRI_NO_HIT && size_t(prim_id) < tri_count) {
+      const FlatTri &ft = tris[tri_first + size_t(prim_id)];
+      const bool culled = cull_back_faces && !ft.double_sided &&
+                          ft.n.x * query.dir[0] + ft.n.y * query.dir[1] +
+                                  ft.n.z * query.dir[2] > 0.0f;
+      if (PurposeVisible(ft.purpose_bit, purpose_mask) && !culled) {
+        *hit = hits[0];
+        if (!cull_back_faces) {
+          bool best_back = SingleSidedBackFace(ft, query.dir);
+          const float limit = hits[0].t + FrontFaceWindow(hits[0].t);
+          for (size_t j = 1; j < n && hits[j].t <= limit; ++j) {
+            const uint32_t other = hits[j].prim_id;
+            if (other == LRT_TRI_NO_HIT || size_t(other) >= tri_count) continue;
+            const FlatTri &oft = tris[tri_first + size_t(other)];
+            if (!PurposeVisible(oft.purpose_bit, purpose_mask)) continue;
+            const bool back = SingleSidedBackFace(oft, query.dir);
+            if ((back ? 1 : 0) < (best_back ? 1 : 0) ||
+                (back == best_back &&
+                 TriGeometryLess(oft, tris[tri_first + size_t(hit->prim_id)]))) {
+              *hit = hits[j];
+              best_back = back;
+            }
+          }
+        }
+        return true;
+      }
+    }
+  }
   for (int iter = 0; iter < 8; ++iter) {
     lrt_hit hits[kMaxHits];
     const size_t n = lrt_tri_intersect_n(scene, &query, hits, kMaxHits);

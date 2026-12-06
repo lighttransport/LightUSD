@@ -11216,8 +11216,9 @@ size_t lrt_tri_query_frustum(const lrt_tri_scene *s, const lrt_frustum *f,
     return tri_query_region(s, &rg, out, cap);
 }
 
-size_t lrt_tri_intersect_n(const lrt_tri_scene *s, const lrt_ray *ray,
-                           lrt_hit *out, size_t max_hits) {
+static size_t tri_intersect_n_impl(const lrt_tri_scene *s, const lrt_ray *ray,
+                                   lrt_hit *out, size_t max_hits, int windowed,
+                                   float rel_window, float min_window) {
     if (!s || !ray || !out || max_hits == 0 || s->prim_kind != TRI_PRIM_TRI)
         return 0;
     tri_ray_ctx rc;
@@ -11268,6 +11269,19 @@ size_t lrt_tri_intersect_n(const lrt_tri_scene *s, const lrt_ray *ray,
                     out[pos].v = v;
                     out[pos].prim_id = pid;
                     if (cnt == max_hits) prune_t = out[max_hits - 1].t;
+                    if (windowed && pos == 0) {
+                        /* New closest hit: only hits up to its window are
+                         * wanted. Prune the traversal a margin past the limit:
+                         * a box's entry distance can round a few ULPs beyond
+                         * the hit t of a triangle on its face, so pruning at
+                         * the limit itself could skip a closer hit. The list
+                         * is cut at the exact limit on return. */
+                        const float w0 = fabsf(t) * rel_window;
+                        const float limit = t + (w0 < min_window ? min_window : w0);
+                        const float cap = limit + fabsf(limit) * 1.0e-5f + 1.0e-6f;
+                        if (cap < prune_t) prune_t = cap;
+                        while (cnt > 0 && out[cnt - 1].t >= prune_t) cnt--;
+                    }
                 }
             }
             continue;
@@ -11278,6 +11292,43 @@ size_t lrt_tri_intersect_n(const lrt_tri_scene *s, const lrt_ray *ray,
         uint32_t cref[8];
         float cd[8];
         int m = 0;
+#if LRT_TRI_HAS_SSE4
+        if (width == 4) {
+            /* tri_slab_scalar for the 4 children at once: the same operations
+             * per lane (minps/maxps are a<b?a:b / a>b?a:b, as tri_minf/maxf),
+             * so tnear and the accept test are bit-identical. */
+            const __m128 ox = _mm_set1_ps(rc.org[0]), oy = _mm_set1_ps(rc.org[1]),
+                         oz = _mm_set1_ps(rc.org[2]);
+            const __m128 ix = _mm_set1_ps(rc.invd[0]), iy = _mm_set1_ps(rc.invd[1]),
+                         iz = _mm_set1_ps(rc.invd[2]);
+            const __m128 tlx = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(nv.lo_x), ox), ix);
+            const __m128 thx = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(nv.hi_x), ox), ix);
+            const __m128 tly = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(nv.lo_y), oy), iy);
+            const __m128 thy = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(nv.hi_y), oy), iy);
+            const __m128 tlz = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(nv.lo_z), oz), iz);
+            const __m128 thz = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(nv.hi_z), oz), iz);
+            const __m128 tnear = _mm_max_ps(
+                _mm_max_ps(_mm_min_ps(tlx, thx), _mm_min_ps(tly, thy)),
+                _mm_max_ps(_mm_min_ps(tlz, thz), _mm_set1_ps(rc.tmin)));
+            const __m128 tfar = _mm_min_ps(
+                _mm_min_ps(_mm_max_ps(tlx, thx), _mm_max_ps(tly, thy)),
+                _mm_min_ps(_mm_max_ps(tlz, thz), _mm_set1_ps(prune_t)));
+            int mask = _mm_movemask_ps(_mm_cmple_ps(tnear, tfar)) & ((1 << nv.n) - 1);
+            float tn[4];
+            _mm_storeu_ps(tn, tnear);
+            for (int i = 0; i < nv.n; i++) {
+                if (!(mask & (1 << i))) continue;
+                int j = m++;
+                while (j > 0 && cd[j - 1] < tn[i]) {
+                    cd[j] = cd[j - 1];
+                    cref[j] = cref[j - 1];
+                    j--;
+                }
+                cd[j] = tn[i];
+                cref[j] = nv.child[i];
+            }
+        } else
+#endif
         for (int i = 0; i < nv.n; i++) {
             float tnear;
             if (tri_slab_scalar(nv.lo_x, nv.lo_y, nv.lo_z, nv.hi_x, nv.hi_y,
@@ -11300,6 +11351,23 @@ size_t lrt_tri_intersect_n(const lrt_tri_scene *s, const lrt_ray *ray,
         }
     }
     return cnt;
+}
+
+size_t lrt_tri_intersect_n(const lrt_tri_scene *s, const lrt_ray *ray,
+                           lrt_hit *out, size_t max_hits) {
+    return tri_intersect_n_impl(s, ray, out, max_hits, 0, 0.0f, 0.0f);
+}
+
+size_t lrt_tri_intersect_n_window(const lrt_tri_scene *s, const lrt_ray *ray,
+                                  lrt_hit *out, size_t max_hits,
+                                  float rel_window, float min_window) {
+    size_t n = tri_intersect_n_impl(s, ray, out, max_hits, 1, rel_window, min_window);
+    if (n > 0) {
+        const float w0 = fabsf(out[0].t) * rel_window;
+        const float limit = out[0].t + (w0 < min_window ? min_window : w0);
+        while (n > 1 && out[n - 1].t > limit) n--;
+    }
+    return n;
 }
 
 /* --------------------------------------------------------------------------

@@ -783,6 +783,14 @@ size_t lrt_tri_query_frustum(const lrt_tri_scene *s, const lrt_frustum *f,
 size_t lrt_tri_intersect_n(const lrt_tri_scene *s, const lrt_ray *ray,
                            lrt_hit *out, size_t max_hits);
 
+/* lrt_tri_intersect_n limited to the closest hit's window: the hits with
+ * t <= t0 + max(|t0| * rel_window, min_window), t0 the closest hit, sorted as
+ * lrt_tri_intersect_n sorts them (the same list, cut at that limit). Traversal
+ * prunes at the limit as soon as a closer hit is found. */
+size_t lrt_tri_intersect_n_window(const lrt_tri_scene *s, const lrt_ray *ray,
+                                  lrt_hit *out, size_t max_hits,
+                                  float rel_window, float min_window);
+
 /* --- Sphere tracing for implicit surfaces (signed distance fields) --------
  *
  * lrt_sdf_cb evaluates a signed distance field at p (negative inside the
