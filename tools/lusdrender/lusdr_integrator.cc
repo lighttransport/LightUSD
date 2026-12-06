@@ -4514,7 +4514,13 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
           // between two near-identical scenes and fake a change.
           float center_t = 0.0f;
           bool center_hit = false;
-          const Vec3 center = sample_at(0, 0.5f, 0.5f, &center_t, &center_hit);
+          Vec3 center{0.0f, 0.0f, 0.0f};
+          // A centre that hits nothing is never used (each sample then shades
+          // itself); with a transparent background skip Shade for it.
+          if (opt.transparent_background)
+            sample_at(0, 0.5f, 0.5f, &center_t, &center_hit, /*coverage_only=*/true);
+          if (!opt.transparent_background || center_hit)
+            center = sample_at(0, 0.5f, 0.5f, &center_t, &center_hit);
           for (int s = 0; s < opt.msaa; ++s) {
             float jx, jy;
             MsaaSamplePosition(s, opt.msaa, &jx, &jy);
