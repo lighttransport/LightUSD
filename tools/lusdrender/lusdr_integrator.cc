@@ -200,6 +200,51 @@ bool IntersectVisibleTriangleChunks(
   return found;
 }
 
+namespace {
+// Any-hit filter for primary visibility: purpose, and (when culling) the
+// single-sided back-face test of IntersectVisibleTriangles.
+struct VisibleFilter {
+  PurposeFilter purpose;
+  float dir[3];
+  bool cull_back_faces;
+};
+
+int VisibleAnyHitFilter(void *user, uint32_t prim_id, float t, float u, float v) {
+  const VisibleFilter *filter = reinterpret_cast<const VisibleFilter *>(user);
+  if (!PurposeAnyHitFilter(const_cast<PurposeFilter *>(&filter->purpose), prim_id, t, u, v))
+    return 0;
+  if (!filter->cull_back_faces) return 1;
+  const FlatTri &ft = (*filter->purpose.tris)[filter->purpose.first + size_t(prim_id)];
+  if (ft.double_sided) return 1;
+  return ft.n.x * filter->dir[0] + ft.n.y * filter->dir[1] + ft.n.z * filter->dir[2] > 0.0f
+             ? 0
+             : 1;
+}
+}  // namespace
+
+// Whether any visible triangle lies on the ray: the existence test of
+// IntersectVisibleTriangle(Chunk)s without finding the closest hit, for
+// coverage-only samples.
+bool AnyVisibleTriangle(lrt_tri_scene *scene, const std::vector<FlatTri> &tris,
+                        const lrt_ray &ray, uint32_t purpose_mask,
+                        const std::vector<TriangleSceneChunk> *chunks) {
+  const bool cull = g_cull_single_sided_back_faces.load(std::memory_order_relaxed);
+  auto test = [&](const lrt_tri_scene *sc, size_t first, size_t count) {
+    VisibleFilter filter{{&tris, purpose_mask, first, count},
+                         {ray.dir[0], ray.dir[1], ray.dir[2]}, cull};
+    return lrt_tri_occluded1_filtered(sc, &ray, VisibleAnyHitFilter, &filter) != 0;
+  };
+  if (chunks && !chunks->empty()) {
+    for (const TriangleSceneChunk &chunk : *chunks) {
+      if (!chunk.scene || chunk.first >= tris.size() || chunk.count == 0) continue;
+      if (test(chunk.scene.get(), chunk.first, std::min(chunk.count, tris.size() - chunk.first)))
+        return true;
+    }
+    return false;
+  }
+  return scene && test(scene, 0, tris.size());
+}
+
 bool Occluded(lrt_tri_scene *scene, const std::vector<FlatTri> &tris,
               const Vec3 &p, const Vec3 &n, const Vec3 &l, float max_t,
               const DirectScene *direct, uint32_t purpose_mask,
@@ -1813,14 +1858,9 @@ static bool PrimaryCovered(lrt_tri_scene *scene, const DirectScene *direct,
                        &openpbr, &gn, &sn, &materialx_hit, geomprop_requests, &values))
       best_t = th.t;
   } else {
-    lrt_hit hit;
-    const bool visible = triangle_chunks && !triangle_chunks->empty()
-                             ? IntersectVisibleTriangleChunks(
-                                   *triangle_chunks, tris, ray, opt.purpose_mask, &hit)
-                             : IntersectVisibleTriangles(scene, tris, ray,
-                                                         opt.purpose_mask, &hit);
-    if (visible && hit.prim_id != LRT_TRI_NO_HIT && size_t(hit.prim_id) < tris.size())
-      return true;
+    // Coverage needs only whether some visible triangle is on the ray, not
+    // which one is closest: an any-hit query stops at the first.
+    if (AnyVisibleTriangle(scene, tris, ray, opt.purpose_mask, triangle_chunks)) return true;
   }
   if (best_t < camera.zfar) return true;
   DirectHit direct_hit;
