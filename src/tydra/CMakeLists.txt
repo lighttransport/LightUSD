@@ -149,6 +149,13 @@ if(NOT EMSCRIPTEN AND NOT TARGET lusdpreview)
       "${CMAKE_CURRENT_LIST_DIR}/../../tools/lusdpreview/image-resize-impl.cc")
     target_include_directories(lightusd_preview_images PRIVATE "${CMAKE_CURRENT_LIST_DIR}/..")
     target_compile_features(lightusd_preview_images PRIVATE cxx_std_17)
+    # fpng for 8-bit RGB/RGBA PNG output, as in the legacy product: about 20x
+    # faster than stb_image_write (2 ms vs 43 ms for a 768x768 RGBA render),
+    # same pixels, larger files. Portable path (FPNG_NO_SSE), as legacy.
+    target_sources(lightusd_preview_images PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../external/fpng.cpp")
+    set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/../external/fpng.cpp"
+                                PROPERTIES COMPILE_DEFINITIONS "FPNG_NO_SSE=1")
+    target_compile_definitions(lightusd_preview_images PRIVATE LIGHTUSD_HAVE_FPNG)
     option(LIGHTUSD_WITH_TIFF "Build native TIFF/DNG image support" ON)
     if(LIGHTUSD_WITH_TIFF)
       target_sources(lightusd_preview_images PRIVATE
