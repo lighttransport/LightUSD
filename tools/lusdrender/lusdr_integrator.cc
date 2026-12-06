@@ -56,16 +56,38 @@ void SetCullSingleSidedBackFaces(bool cull) {
 namespace {
 // Relative depth window for coincident surfaces (usdrecord sidedness mode).
 // Hits within it count as the same depth and are chosen deterministically: a
-// front face (or double-sided surface) beats a single-sided back face, then the
-// lower triangle index (scene order, like Storm's draw order with a LESS depth
-// test) wins. Without this, coincident layers (layered clothing) resolve by
-// round-off: the hit flips from pixel to pixel and between two near-identical
-// scenes, giving dark speckles and fake changes.
+// front face (or double-sided surface) beats a single-sided back face, then a
+// key from the triangle's geometry (its vertices sorted lexicographically) wins.
+// The key does not depend on face order or the first vertex of a face, so a
+// reordered but otherwise identical mesh renders the same image (exact
+// duplicate triangles have equal keys and keep the traversal order). Without this,
+// coincident layers (layered clothing) resolve by round-off: the hit flips from
+// pixel to pixel and between two near-identical scenes, giving dark speckles
+// and fake changes.
 constexpr float kFrontFacePreferRelEps = 1.0e-4f;
 
 bool SingleSidedBackFace(const FlatTri &ft, const float dir[3]) {
   if (ft.double_sided) return false;
   return ft.n.x * dir[0] + ft.n.y * dir[1] + ft.n.z * dir[2] > 0.0f;
+}
+
+bool VecLess(const Vec3 &a, const Vec3 &b) {
+  if (a.x != b.x) return a.x < b.x;
+  if (a.y != b.y) return a.y < b.y;
+  return a.z < b.z;
+}
+
+// Strict order on triangles from their geometry only (sorted vertices).
+bool TriGeometryLess(const FlatTri &a, const FlatTri &b) {
+  Vec3 va[3] = {a.p0, a.p1, a.p2};
+  Vec3 vb[3] = {b.p0, b.p1, b.p2};
+  std::sort(va, va + 3, VecLess);
+  std::sort(vb, vb + 3, VecLess);
+  for (int k = 0; k < 3; ++k) {
+    if (VecLess(va[k], vb[k])) return true;
+    if (VecLess(vb[k], va[k])) return false;
+  }
+  return false;
 }
 
 float FrontFaceWindow(float t) {
@@ -108,7 +130,7 @@ bool IntersectVisibleTriangles(lrt_tri_scene *scene,
       }
       *hit = hits[i];
       if (!cull_back_faces) {
-        // Coincident hits (sorted by t): front face first, then lower index.
+        // Coincident hits (sorted by t): front face first, then the geometry key.
         bool best_back = SingleSidedBackFace(ft, query.dir);
         const float limit = hits[i].t + FrontFaceWindow(hits[i].t);
         for (size_t j = i + 1; j < n && hits[j].t <= limit; ++j) {
@@ -118,7 +140,8 @@ bool IntersectVisibleTriangles(lrt_tri_scene *scene,
           if (!PurposeVisible(oft.purpose_bit, purpose_mask)) continue;
           const bool back = SingleSidedBackFace(oft, query.dir);
           if ((back ? 1 : 0) < (best_back ? 1 : 0) ||
-              (back == best_back && other < hit->prim_id)) {
+              (back == best_back &&
+               TriGeometryLess(oft, tris[tri_first + size_t(hit->prim_id)]))) {
             *hit = hits[j];
             best_back = back;
           }
@@ -160,8 +183,10 @@ bool IntersectVisibleTriangleChunks(
     if (found && prefer_front) {
       const float near_t = std::min(local.t, best_t);
       if (std::fabs(local.t - best_t) <= FrontFaceWindow(near_t)) {
-        // Coincident: front face first, then the lower global index.
-        take = local_back != best_back ? !local_back : global < hit->prim_id;
+        // Coincident: front face first, then the geometry key.
+        take = local_back != best_back
+                   ? !local_back
+                   : TriGeometryLess(tris[global], tris[hit->prim_id]);
       }
     }
     if (take) {
