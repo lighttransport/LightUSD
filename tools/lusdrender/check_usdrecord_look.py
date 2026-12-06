@@ -13,7 +13,8 @@ default constant term.
 - -usdrecordLook is -usdrecordSidedness -usdrecordNormals -displayTransform srgb
   -transparentBackground -msaa 4.
 - Coincident surfaces under -usdrecordSidedness: a front face beats a single-sided back face at
-  the same depth, whatever the scene order (no round-off speckles).
+  the same depth, whatever the scene order (no round-off speckles); between two front faces the
+  winner depends on geometry only, not on face or prim order.
 - GPU backends reject the CPU-only options.
 """
 import subprocess
@@ -103,6 +104,18 @@ def main():
         _, _, px = render(exe, out / f"{name}.usda", out / f"{name}.png", ["-usdrecordLook"])
         bad = sum(1 for i in range(w * h) if px[i * 4:i * 4 + 4] != ref[i * 4:i * 4 + 4])
         check(f"coincident front face wins ({name})", bad == 0, f"{bad} pixels differ")
+
+    # Two overlapping coplanar front faces of different colours: the winner depends on geometry
+    # only, so swapping their order in the scene (as a round trip that reorders faces does) changes
+    # nothing. (Exact duplicates have no geometric difference; those keep scene order.)
+    red = mesh("Red", "[0, 1, 2]", "(0, 0, 1)").replace("(0.6, 0.6, 0.6)", "(0.9, 0.1, 0.1)")
+    blue = mesh("Blue", "[1, 2, 0]", "(0, 0, 1)", x=0.25).replace("(0.6, 0.6, 0.6)", "(0.1, 0.1, 0.9)")
+    scene(out / "red-blue.usda", [red, blue])
+    scene(out / "blue-red.usda", [blue, red])
+    _, _, a = render(exe, out / "red-blue.usda", out / "red-blue.png", ["-usdrecordLook"])
+    _, _, b = render(exe, out / "blue-red.usda", out / "blue-red.png", ["-usdrecordLook"])
+    bad = sum(1 for i in range(w * h) if a[i * 4:i * 4 + 4] != b[i * 4:i * 4 + 4])
+    check("coincident winner independent of scene order", bad == 0, f"{bad} pixels differ")
 
     for flag in (["-transparentBackground"], ["-msaa", "4"], ["-usdrecordNormals"]):
         r = subprocess.run([exe, str(tri), str(out / "gpu.png"), "-vk"] + flag,
