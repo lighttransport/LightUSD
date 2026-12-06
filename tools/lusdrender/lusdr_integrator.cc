@@ -3498,7 +3498,15 @@ void MakeRay(const CameraFrame &camera, float aspect, float sx, float sy,
     *dir = camera.forward;
     return;
   }
-  float tan_y = std::tan(camera.yfov * 0.5f);
+  // tan() per sample is measurable (5+ rays per pixel with -msaa); the field
+  // of view rarely changes, so remember the last one (same value, exact).
+  thread_local float last_yfov = std::numeric_limits<float>::quiet_NaN();
+  thread_local float last_tan_y = 0.0f;
+  if (!(camera.yfov == last_yfov)) {
+    last_tan_y = std::tan(camera.yfov * 0.5f);
+    last_yfov = camera.yfov;
+  }
+  const float tan_y = last_tan_y;
   Vec3 d = Add(camera.forward,
                Add(Mul(camera.right, px * aspect * tan_y),
                    Mul(camera.up, py * tan_y)));
