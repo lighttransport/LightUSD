@@ -827,6 +827,13 @@ if(LIGHTUSD_BUILD_TESTS)
                      ${CMAKE_BINARY_DIR}/tools/lusdrender)
     set_tests_properties(tool-lusdrender-usdrecord-look PROPERTIES
                          TIMEOUT 300 LABELS "lusdrender;cpu")
+    add_test(NAME tool-lusdrender-frames-update
+             COMMAND ${LUSDR_PYTHON}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/check_frames_update.py
+                     "$<TARGET_FILE:lusdrender>"
+                     ${CMAKE_BINARY_DIR}/tools/lusdrender)
+    set_tests_properties(tool-lusdrender-frames-update PROPERTIES
+                         TIMEOUT 600 LABELS "lusdrender;cpu")
     add_test(NAME tool-lusdrender-usdrecord-aovs
              COMMAND ${LUSDR_PYTHON}
                      ${CMAKE_CURRENT_SOURCE_DIR}/check_usdrecord_aovs.py

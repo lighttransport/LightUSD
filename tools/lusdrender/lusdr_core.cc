@@ -3906,7 +3906,9 @@ bool SubtreeGeometryAnimated(const lightusd::UsdPrim &root,
     const std::pair<lightusd::UsdPrim, bool> item = std::move(stack.back());
     stack.pop_back();
     const lightusd::UsdPrim &prim = item.first;
-    const bool xform_anim = item.second || PrimHasAnimatedXform(prim);
+    // Animated visibility adds or removes the subtree's geometry over time.
+    const bool xform_anim = item.second || PrimHasAnimatedXform(prim) ||
+                            prim.HasTimeSamples("visibility");
     if (IsRenderableGeometryPrim(prim) &&
         PathMatchesMask(prim.GetPath().str(), mask)) {
       if (xform_anim || RenderablePrimHasAnimatedGeom(prim)) return true;
@@ -4100,7 +4102,7 @@ static bool CollectPreviewImplNode(const lightusd::Stage &stage,
   // visibility="invisible" prunes the prim and its subtree, exactly like the
   // legacy path (BuildLegacyPurposeVisibility) and per UsdGeomImageable. It
   // used to be ignored here, so invisible prims rendered.
-  if (const lightusd::Value *vv = prim.GetPropertyValue("visibility")) {
+  if (const lightusd::Value *vv = prim.GetValueAtTime("visibility", time)) {
     if (auto t = vv->as_token()) {
       if (*t == "invisible") return false;
     }
@@ -6054,7 +6056,7 @@ static bool CollectCurvesNode(const lightusd::UsdPrim &prim,
   if (!prim.IsActive()) return false;  // inactive prim + its subtree are pruned
   // visibility="invisible" prunes the prim and its subtree (parity with the
   // legacy path and UsdGeomImageable).
-  if (const lightusd::Value *vv = prim.GetPropertyValue("visibility")) {
+  if (const lightusd::Value *vv = prim.GetValueAtTime("visibility", time)) {
     if (auto t = vv->as_token()) {
       if (*t == "invisible") return false;
     }
@@ -6294,7 +6296,7 @@ static bool CollectSceneSplitNode(const lightusd::Stage &stage,
     return false;
   // visibility="invisible" prunes the prim and its subtree (parity with the
   // legacy path and UsdGeomImageable).
-  if (const lightusd::Value *vv = prim.GetPropertyValue("visibility")) {
+  if (const lightusd::Value *vv = prim.GetValueAtTime("visibility", time)) {
     if (auto t = vv->as_token()) {
       if (*t == "invisible") return false;
     }
@@ -6993,7 +6995,11 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
                     const std::vector<MtlxGeomPropRequest>*
                         geomprop_requests = nullptr,
                     FVec* out_tri_geomprops = nullptr,
-                    ByteVec* out_tri_geomprops_valid = nullptr) {
+                    ByteVec* out_tri_geomprops_valid = nullptr,
+                    // Per-job triangle count and bounds, in job order (each
+                    // job's triangles are one contiguous run of the outputs).
+                    std::vector<size_t>* out_job_tri_counts = nullptr,
+                    std::vector<Bounds>* out_job_bounds = nullptr) {
   const bool indexed = (out_uverts && out_indices);
   // Normal buffers must remain parallel to triangles even when only some jobs
   // need generated subdivision/analytic normals. Other jobs store flat normals.
@@ -7245,6 +7251,8 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
         }
         MergeBounds(out_bounds, r.b);
         MergeStats(out_stats, r.s);
+        if (out_job_tri_counts) out_job_tri_counts->push_back(r.t.size());
+        if (out_job_bounds) out_job_bounds->push_back(r.b);
         FVec().swap(r.v);
         TVec().swap(r.t);
         FVec().swap(r.uv);
@@ -7300,8 +7308,101 @@ static bool HasVolumePrim(const lightusd::Stage &stage) {
   return false;
 }
 
+// A mesh job whose streamed triangles can change over time without its world
+// matrix changing: any time-sampled property on the mesh (or its GeomSubset),
+// a time-sampled primvar on an ancestor (constant primvars inherit), skinning
+// (a skel:skeleton binding on it or an ancestor, or a SkelRoot ancestor) or
+// blend shapes. Conservative: such jobs are re-streamed each frame.
+static bool MeshJobDeforms(const MeshJobCore &job) {
+  auto has_samples = [](const lightusd::UsdPrim &prim) {
+    for (const std::string &name : prim.GetPropertyNames())
+      if (prim.HasTimeSamples(name)) return true;
+    return false;
+  };
+  if (job.prim && has_samples(job.prim)) return true;
+  if (job.bind_prim && has_samples(job.bind_prim)) return true;
+  for (lightusd::UsdPrim p = job.prim; p; p = p.GetParent()) {
+    if (p.GetTypeName() == "SkelRoot") return true;
+    // Constant primvars (displayColor, ...) inherit from ancestors.
+    for (const std::string &name : p.GetPropertyNames())
+      if (name.rfind("primvars:", 0) == 0 && p.HasTimeSamples(name)) return true;
+    for (const char *rel : {"skel:skeleton", "skel:blendShapeTargets"}) {
+      const std::vector<lightusd::Path> *targets = p.GetRelationship(rel);
+      if (targets && !targets->empty()) return true;
+    }
+  }
+  return false;
+}
+
+// Whether the flat -frames update can handle every time-varying value of the
+// stage: no value clips, and no time samples on materials, shaders or
+// GeomSubsets (materials are resolved once and kept across frames).
+static bool StageAllowsFlatFrameUpdate(const RenderContext &ctx) {
+  if (ctx.stage.HasValueClips()) return false;
+  std::vector<lightusd::UsdPrim> stack;
+  for (const lightusd::UsdPrim &root : ctx.stage.GetRootPrims()) stack.push_back(root);
+  while (!stack.empty()) {
+    const lightusd::UsdPrim prim = stack.back();
+    stack.pop_back();
+    const std::string &type = prim.GetTypeName();
+    if (type == "Material" || type == "Shader" || type == "NodeGraph" ||
+        type == "GeomSubset") {
+      for (const std::string &name : prim.GetPropertyNames())
+        if (prim.HasTimeSamples(name)) return false;
+    }
+    for (const lightusd::UsdPrim &c : prim.GetChildren()) stack.push_back(c);
+  }
+  return true;
+}
+
+// The flat path's triangle stream, shared by the full build and the -frames
+// update so both stream with identical options. Outputs are appended.
+struct FlatStreamOut {
+  std::vector<float> *vertices;
+  std::vector<FlatTri> *tris;
+  std::vector<float> *uvs;
+  std::vector<float> *uvs1;  // nullptr when no material reads a second UV set
+  Bounds *bounds;
+  RTPreviewStats *stats;
+  std::vector<TriMat> *mats;
+  std::vector<lightusd::tydra::LightRtOpenPBRParams> *openpbr;
+  ByteVec *colors;
+  std::vector<float> *normals;
+  std::vector<float> *geomprops;
+  ByteVec *geomprops_valid;
+  std::vector<size_t> *job_tri_counts;
+  std::vector<Bounds> *job_bounds;
+};
+
+static bool FlatStreamWantsUv1(const RenderContext &ctx,
+                               const std::vector<MeshJobCore> &jobs) {
+  return lusdview::MaterialXSurfaceRuntimeNeedsTexcoordIndex(ctx.opt.mtlx_runtime.get(), 1) ||
+         std::any_of(jobs.begin(), jobs.end(),
+                     [](const MeshJobCore &j) { return j.uv_set_bits != 0; });
+}
+
+static bool StreamFlatJobs(RenderContext &ctx, const std::vector<MeshJobCore> &jobs,
+                           double time, bool want_colors, const FlatStreamOut &o) {
+  const Options &opt = ctx.opt;
+  const bool want_uvs = opt.mtlx_runtime || !ctx.textures.empty();
+  const float disp_scale = opt.displace ? opt.displace_scale : 0.0f;
+  return StreamMeshJobs(jobs, opt.purpose_mask, &ctx.stage, time, want_uvs,
+                        opt.mtlx_runtime != nullptr,
+                        /*purpose_cull=*/false, opt.threads, o.vertices, o.tris, o.uvs,
+                        o.bounds, o.stats, o.mats, o.openpbr, want_colors, o.colors,
+                        opt.smooth, o.normals,
+                        /*out_uverts=*/static_cast<std::vector<float> *>(nullptr),
+                        /*out_indices=*/static_cast<IdxVec *>(nullptr),
+                        &ctx.textures, disp_scale, ctx.clip_stage_loader, o.uvs1,
+                        lusdview::MaterialXSurfaceRuntimeNeedsTexcoordIndex(
+                            opt.mtlx_runtime.get(), 1),
+                        &ctx.mtlx_geomprop_requests, o.geomprops, o.geomprops_valid,
+                        o.job_tri_counts, o.job_bounds);
+}
+
 bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   const Options &opt = ctx.opt;
+  ctx.flat_frame = FlatFrameCache();
   ctx.frame_time = time;
   g_display_primvar_time.store(time, std::memory_order_relaxed);
   if (ctx.tlas) {
@@ -7425,34 +7526,18 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
       }
     }
     UpdateTextureStats(ctx.textures, &ctx.stats);
-    const bool want_uvs = opt.mtlx_runtime || !ctx.textures.empty();
     bool want_colors = false;
     for (const MeshJobCore &j : base_jobs)
       if (j.vertex_color) { want_colors = true; break; }
-    const float disp_scale = opt.displace ? opt.displace_scale : 0.0f;
-    if (!StreamMeshJobs(base_jobs, opt.purpose_mask, &ctx.stage, time, want_uvs,
-                        opt.mtlx_runtime != nullptr,
-                        /*purpose_cull=*/false, opt.threads, &ctx.vertices,
-                        &ctx.tris, &ctx.tri_uvs, &ctx.bounds, &ctx.stats,
-                        /*out_mat_table=*/&ctx.flat_mats,
-                        want_openpbr ? &ctx.flat_openpbr_mats : nullptr,
-                        want_colors,
-                        &ctx.tri_colors, opt.smooth, &ctx.tri_normals,
-                        /*out_uverts=*/static_cast<std::vector<float> *>(nullptr),
-                        /*out_indices=*/static_cast<IdxVec *>(nullptr),
-                        &ctx.textures, disp_scale, ctx.clip_stage_loader,
-                        (lusdview::MaterialXSurfaceRuntimeNeedsTexcoordIndex(
-                             opt.mtlx_runtime.get(), 1) ||
-                         std::any_of(base_jobs.begin(), base_jobs.end(),
-                                    [](const MeshJobCore &j) {
-                                      return j.uv_set_bits != 0;
-                                    }))
-                            ? &ctx.tri_uvs1
-                            : nullptr,
-                        lusdview::MaterialXSurfaceRuntimeNeedsTexcoordIndex(
-                            opt.mtlx_runtime.get(), 1),
-                        &ctx.mtlx_geomprop_requests, &ctx.tri_geomprops,
-                        &ctx.tri_geomprops_valid)) {
+    std::vector<size_t> job_tri_counts;
+    std::vector<Bounds> job_bounds;
+    const FlatStreamOut fo{&ctx.vertices, &ctx.tris, &ctx.tri_uvs,
+                           FlatStreamWantsUv1(ctx, base_jobs) ? &ctx.tri_uvs1 : nullptr,
+                           &ctx.bounds, &ctx.stats, &ctx.flat_mats,
+                           want_openpbr ? &ctx.flat_openpbr_mats : nullptr,
+                           &ctx.tri_colors, &ctx.tri_normals, &ctx.tri_geomprops,
+                           &ctx.tri_geomprops_valid, &job_tri_counts, &job_bounds};
+    if (!StreamFlatJobs(ctx, base_jobs, time, want_colors, fo)) {
       std::cerr << "Aborting: triangle stream exceeded memory cap "
                 << MemBudget::GiB(MemBudget::Get().Cap())
                 << ".\n  Raise -maxMem, restrict with -mask, or lower -complexity.\n";
@@ -7511,6 +7596,25 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
     } else if (ctx.opt.stats) {
       std::cerr << "native triangle BVHs: " << ctx.triangle_chunks.size()
                 << " chunk(s), triangle limit " << chunk_limit << "\n";
+    }
+    if (!opt.frames.empty() && job_tri_counts.size() == base_jobs.size()) {
+      FlatFrameCache &fc = ctx.flat_frame;
+      fc.first.resize(base_jobs.size());
+      size_t run = 0;
+      for (size_t i = 0; i < base_jobs.size(); ++i) {
+        fc.first[i] = run;
+        run += job_tri_counts[i];
+      }
+      if (run == ctx.tris.size()) {
+        fc.count = std::move(job_tri_counts);
+        fc.job_bounds = std::move(job_bounds);
+        fc.dynamic.resize(base_jobs.size());
+        for (size_t i = 0; i < base_jobs.size(); ++i)
+          fc.dynamic[i] = MeshJobDeforms(base_jobs[i]) ? 1 : 0;
+        fc.jobs = std::move(base_jobs);
+        fc.want_openpbr = want_openpbr;
+        fc.valid = StageAllowsFlatFrameUpdate(ctx);
+      }
     }
     return true;
   }
@@ -9151,6 +9255,156 @@ bool RefreshVolumesCore(RenderContext &ctx, double time) {
   return true;
 }
 
+bool UpdateFlatFrame(RenderContext &ctx, double t) {
+  FlatFrameCache &fc = ctx.flat_frame;
+  if (!fc.valid || ctx.use_tlas || ctx.tlas) return false;
+  const DirectScene &d = ctx.direct;
+  if (d.points || d.has_round_curves() || d.has_flat_curves() || d.bez_curves ||
+      d.has_ellipses() || d.gsplat_scene || d.spheres || d.tets || !d.shapes.empty())
+    return false;
+  const Options &opt = ctx.opt;
+  const auto stream_t0 = std::chrono::steady_clock::now();
+  // Collect at t exactly as ExtractAndBuildBVH does; the job list must match.
+  std::vector<MeshJobCore> jobs;
+  std::vector<InstanceRT> instances;
+  std::unordered_map<std::string, uint32_t> proto_ids;
+  std::vector<ProtoBuildReq> protos;
+  std::vector<CurveJobCore> curve_jobs;
+  CurveProtoCollect curve_inst;
+  RTPreviewStats scratch_stats;
+  std::unordered_set<std::string> proto_holders;
+  lightusd::tydra::CollectPrototypePaths(ctx.stage, &proto_holders);
+  for (const lightusd::UsdPrim &root : ctx.stage.GetRootPrims()) {
+    CollectSceneSplit(ctx.stage, root, matrix4d::identity(), lusdr::Purpose::Default, t,
+                      opt.mask, &jobs, &instances, &proto_ids, &protos, &curve_jobs,
+                      &curve_inst, &scratch_stats, &proto_holders);
+  }
+  if (!instances.empty() || !curve_inst.instances.empty() || !curve_jobs.empty())
+    return false;
+  ExpandGeomSubsetJobsCore(ctx.stage, t, &jobs);
+  if (jobs.size() != fc.jobs.size()) return false;
+  std::vector<MeshJobCore> restream;
+  std::vector<size_t> which;
+  for (size_t i = 0; i < jobs.size(); ++i) {
+    const MeshJobCore &a = jobs[i], &b = fc.jobs[i];
+    if (a.prim.GetPath() != b.prim.GetPath() || a.subset_faces != b.subset_faces ||
+        bool(a.bind_prim) != bool(b.bind_prim) ||
+        (a.bind_prim && a.bind_prim.GetPath() != b.bind_prim.GetPath()) ||
+        a.purpose != b.purpose)
+      return false;
+    const bool moved = std::memcmp(&a.world, &b.world, sizeof(a.world)) != 0;
+    if (moved || fc.dynamic[i]) {
+      restream.push_back(b);  // keeps the resolved material
+      restream.back().world = a.world;
+      which.push_back(i);
+    }
+  }
+  const size_t ntris = ctx.tris.size();
+  if (!restream.empty()) {
+    bool want_colors = false;
+    for (const MeshJobCore &j : fc.jobs)
+      if (j.vertex_color) { want_colors = true; break; }
+    std::vector<float> v, uvs, uvs1, nrm, gp;
+    std::vector<FlatTri> tris;
+    ByteVec col, gpv;
+    std::vector<TriMat> mats;
+    std::vector<lightusd::tydra::LightRtOpenPBRParams> openpbr;
+    Bounds bounds;
+    std::vector<size_t> counts;
+    std::vector<Bounds> jb;
+    const bool uv1 = FlatStreamWantsUv1(ctx, fc.jobs);
+    const FlatStreamOut fo{&v, &tris, &uvs, uv1 ? &uvs1 : nullptr, &bounds, &scratch_stats,
+                           &mats, fc.want_openpbr ? &openpbr : nullptr, &col, &nrm, &gp,
+                           &gpv, &counts, &jb};
+    if (!StreamFlatJobs(ctx, restream, t, want_colors, fo)) return false;
+    if (counts.size() != restream.size()) return false;
+    size_t total = 0;
+    for (size_t k = 0; k < which.size(); ++k) {
+      if (counts[k] != fc.count[which[k]]) return false;  // topology changed
+      total += counts[k];
+    }
+    // Per-triangle strides of every parallel buffer, checked before patching.
+    auto stride = [&](size_t full, size_t part, size_t *out) {
+      if (full == 0 && part == 0) { *out = 0; return true; }
+      if (ntris == 0 || total == 0 || full % ntris || part % total) return false;
+      *out = full / ntris;
+      return part / total == *out;
+    };
+    size_t sv, suv, suv1, sn, sc, sg, sgv;
+    if (!stride(ctx.vertices.size(), v.size(), &sv) || sv != 9 ||
+        tris.size() != total || !stride(ctx.tri_uvs.size(), uvs.size(), &suv) ||
+        !stride(ctx.tri_uvs1.size(), uvs1.size(), &suv1) ||
+        !stride(ctx.tri_normals.size(), nrm.size(), &sn) ||
+        !stride(ctx.tri_colors.size(), col.size(), &sc) ||
+        !stride(ctx.tri_geomprops.size(), gp.size(), &sg) ||
+        !stride(ctx.tri_geomprops_valid.size(), gpv.size(), &sgv))
+      return false;
+    size_t src = 0;
+    for (size_t k = 0; k < which.size(); ++k) {
+      const size_t i = which[k], dst = fc.first[i], c = counts[k];
+      std::copy_n(v.begin() + src * sv, c * sv, ctx.vertices.begin() + dst * sv);
+      for (size_t q = 0; q < c; ++q) {
+        FlatTri nt = tris[src + q];
+        nt.mat_id = ctx.tris[dst + q].mat_id;  // material table is kept
+        ctx.tris[dst + q] = nt;
+      }
+      if (suv) std::copy_n(uvs.begin() + src * suv, c * suv, ctx.tri_uvs.begin() + dst * suv);
+      if (suv1) std::copy_n(uvs1.begin() + src * suv1, c * suv1, ctx.tri_uvs1.begin() + dst * suv1);
+      if (sn) std::copy_n(nrm.begin() + src * sn, c * sn, ctx.tri_normals.begin() + dst * sn);
+      if (sc) std::copy_n(col.begin() + src * sc, c * sc, ctx.tri_colors.begin() + dst * sc);
+      if (sg) std::copy_n(gp.begin() + src * sg, c * sg, ctx.tri_geomprops.begin() + dst * sg);
+      if (sgv) std::copy_n(gpv.begin() + src * sgv, c * sgv, ctx.tri_geomprops_valid.begin() + dst * sgv);
+      fc.job_bounds[i] = jb[k];
+      fc.jobs[i].world = restream[k].world;
+      src += c;
+    }
+    ctx.bounds = Bounds();
+    for (const Bounds &b : fc.job_bounds) MergeBounds(&ctx.bounds, b);
+    // Rebuild only the BVH chunks holding a re-streamed triangle. Builds are
+    // deterministic, so the frame is byte-identical to a -timecode render. A
+    // refit (lrt_tri_scene_refit) is not: the kept tree topology can pick a
+    // different triangle where two tie on a shared edge, and on a deforming
+    // mesh the refit tree traced slower than a rebuild saved.
+    const auto bvh_t0 = std::chrono::steady_clock::now();
+    lrt_tri_build_options bo;
+    std::memset(&bo, 0, sizeof(bo));
+    bo.quality = opt.quality;
+    bo.layout = LRT_TRI_LAYOUT_AUTO;
+    bo.max_leaf_size = 0;
+    bo.num_threads = WorkerThreadCount(opt.threads);
+    auto touched = [&](size_t first, size_t count) {
+      for (size_t i : which)
+        if (fc.first[i] < first + count && first < fc.first[i] + fc.count[i]) return true;
+      return false;
+    };
+    auto update = [&](lrt_tri_scene **sc, size_t first, size_t count) {
+      if (!touched(first, count)) return true;
+      lrt_result e = LRT_RESULT_OK;
+      lrt_tri_scene *ns = lrt_tri_scene_build(ctx.vertices.data() + first * 9, count, &bo, &e);
+      if (!ns) return false;
+      lrt_tri_scene_free(*sc);
+      *sc = ns;
+      return true;
+    };
+    if (ctx.scene) {
+      if (!update(&ctx.scene, 0, ntris)) return false;
+    } else {
+      for (TriangleSceneChunk &chunk : ctx.triangle_chunks) {
+        lrt_tri_scene *sc = chunk.scene.release();
+        const bool ok = update(&sc, chunk.first, chunk.count);
+        chunk.scene.reset(sc);
+        if (!ok) return false;
+      }
+    }
+    const auto bvh_t1 = std::chrono::steady_clock::now();
+    ctx.stream_seconds = std::chrono::duration<double>(bvh_t0 - stream_t0).count();
+    ctx.bvh_seconds = std::chrono::duration<double>(bvh_t1 - bvh_t0).count();
+  }
+  ctx.frame_time = t;
+  g_display_primvar_time.store(t, std::memory_order_relaxed);
+  return true;
+}
+
 bool BuildRenderContext(const Options &opt, RenderContext &ctx) {
   ctx.opt = opt;
   ctx.width = opt.width > 0 ? opt.width : 960;
@@ -9747,7 +10001,14 @@ int RunRTPreviewCore(const Options &opt) {
     }
     for (double t : times) {
       if (geom_animated) {
-        if (!ExtractAndBuildBVH(ctx, t)) return EXIT_FAILURE;
+        // Re-stream only the meshes that change and rebuild their BVH chunks; anything the
+        // update cannot handle rebuilds the frame from scratch.
+        const bool updated = UpdateFlatFrame(ctx, t);
+        if (!updated && !ExtractAndBuildBVH(ctx, t)) return EXIT_FAILURE;
+        if (opt.stats)
+          std::cerr << "frame " << t << ": " << (updated ? "updated" : "rebuilt")
+                    << ", stream " << ctx.stream_seconds << "s, bvh "
+                    << ctx.bvh_seconds << "s\n";
         ctx.geometry_bounds = ctx.bounds;
       } else {
         ctx.frame_time = t;  // static geometry: keep BVH, animate camera only

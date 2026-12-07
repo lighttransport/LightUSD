@@ -65,6 +65,28 @@ retained MaterialX routes take precedence; shared UV coordinates are reused to
 stay within the graph node budget. A capacity diagnostic identifies any route
 that cannot fit.
 
+## Animation (`-frames`)
+
+`-frames FRAMESPEC` renders one image per time code in one process (usdrecord's
+FRAMESPEC syntax; `#` in the output path is the frame number). The stage is loaded
+once. When only the camera animates, the BVH is kept. Otherwise, on the CPU path
+without native instancing, each frame:
+
+- collects the mesh list at the new time and compares it with the previous frame;
+- re-streams only the meshes whose world matrix moved or whose data can change
+  (time-sampled properties, skinning, blend shapes), keeping their resolved
+  materials and textures;
+- rebuilds only the BVH chunks (`-triangleChunk`) that hold those triangles.
+
+The frame is rebuilt from scratch when the mesh list or a mesh's triangle count
+changes (animated visibility or topology), when material or shader inputs are
+time-sampled, with value clips, native instances, curves, points or splats.
+Either way each frame is byte-identical to a single `-timecode t` render
+(`check_frames_update.py`, ctest `tool-lusdrender-frames-update`). `-stats` prints
+`frame t: updated` or `frame t: rebuilt` with the stream and BVH times.
+
+Time-sampled `visibility` is evaluated at the frame time.
+
 ## Shared lusdview RT materials (Vulkan, CUDA, and HIP)
 
 `-cuda`, `-vkr`, and the default `-hip` mode use the GUI-free RT core shared with

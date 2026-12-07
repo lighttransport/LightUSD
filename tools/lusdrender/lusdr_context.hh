@@ -27,6 +27,19 @@ bool RefinePreviewMeshCore(
     GeneratedMeshCore *out, std::vector<uint32_t> *face_source);
 struct MixedGsplatFrame;
 
+// -frames reuse on the flat (non-instanced) path: the frame's mesh jobs with
+// their resolved materials and each job's triangle run, so a later frame can
+// re-stream only the jobs that change and rebuild only their BVH chunks
+// (UpdateFlatFrame).
+struct FlatFrameCache {
+  bool valid{false};
+  std::vector<MeshJobCore> jobs;      // material-resolved, GeomSubset-expanded
+  std::vector<size_t> first, count;   // triangle run of each job
+  std::vector<Bounds> job_bounds;     // each job's streamed bounds
+  std::vector<char> dynamic;          // re-stream every frame (deforming data)
+  bool want_openpbr{false};
+};
+
 struct RenderContext {
   lightusd::Stage stage;  // keeps the lazy point/index arrays alive
   // Loader used by procedural/value-clip curves. It is populated while the
@@ -76,6 +89,7 @@ struct RenderContext {
   // static, authored non-time-sampled geometry can be dropped from the
   // composed Stage. Animated scenes retain it for per-frame re-streaming.
   bool geometry_animated{false};
+  FlatFrameCache flat_frame;  // -frames reuse (flat path only)
   size_t released_static_geometry_bytes{0};
   double load_seconds{0.0}, stream_seconds{0.0}, bvh_seconds{0.0};
 
@@ -500,6 +514,12 @@ bool MeshHasAnimatedGeom(const lightusd::UsdPrim &prim);
 bool SubtreeGeometryAnimated(const lightusd::UsdPrim &prim,
                              const std::vector<std::string> &mask,
                              bool ancestor_xform_animated);
+
+// -frames: bring the flat-path scene to time `t` by re-streaming only the mesh
+// jobs that change and rebuilding only the BVH chunks holding them. Returns false when the frame needs a
+// full ExtractAndBuildBVH (job list or triangle counts changed, instancing,
+// curves/splats, or animated data this update does not handle).
+bool UpdateFlatFrame(RenderContext &ctx, double t);
 
 bool SceneGeometryAnimated(const lightusd::Stage &stage,
                            const std::vector<std::string> &mask);
