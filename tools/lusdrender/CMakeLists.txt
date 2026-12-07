@@ -111,6 +111,7 @@ add_library(lightrt_c STATIC
   ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_c_gsplat.c
   ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_c_gsplat.h
   ${PROJECT_SOURCE_DIR}/src/external/lightrt/mtlxrender/bsdf.c
+  ${PROJECT_SOURCE_DIR}/src/external/lightrt/mtlxrender/certified_bsdf.c
   ${PROJECT_SOURCE_DIR}/src/external/lightrt/mtlxrender/bsdf.h
 )
 
@@ -571,7 +572,7 @@ if(LIGHTUSD_BUILD_TESTS)
 
   # --energy-mode conservative: certified glass R/T scale never creates energy.
   add_executable(lusdrender-mtlx-cert-energy
-    tests/mtlx_cert_energy.c ${LUSDR_MTLX_BSDF_DIR}/bsdf.c)
+    tests/mtlx_cert_energy.c ${LUSDR_MTLX_BSDF_DIR}/bsdf.c ${LUSDR_MTLX_BSDF_DIR}/certified_bsdf.c)
   target_include_directories(lusdrender-mtlx-cert-energy PRIVATE ${LUSDR_MTLX_BSDF_DIR})
   target_compile_features(lusdrender-mtlx-cert-energy PRIVATE c_std_11)
   target_compile_definitions(lusdrender-mtlx-cert-energy PRIVATE _POSIX_C_SOURCE=200809L)
@@ -588,7 +589,7 @@ if(LIGHTUSD_BUILD_TESTS)
 
   # --layering graph diagnostic: transmission-only scaling, physical default unchanged.
   add_executable(lusdrender-mtlx-layering-graph
-    tests/mtlx_layering_graph.c ${LUSDR_MTLX_BSDF_DIR}/bsdf.c)
+    tests/mtlx_layering_graph.c ${LUSDR_MTLX_BSDF_DIR}/bsdf.c ${LUSDR_MTLX_BSDF_DIR}/certified_bsdf.c)
   target_include_directories(lusdrender-mtlx-layering-graph PRIVATE ${LUSDR_MTLX_BSDF_DIR})
   target_compile_features(lusdrender-mtlx-layering-graph PRIVATE c_std_11)
   target_compile_definitions(lusdrender-mtlx-layering-graph PRIVATE _POSIX_C_SOURCE=200809L)
@@ -605,7 +606,7 @@ if(LIGHTUSD_BUILD_TESTS)
 
   # Measured binary32 lobe-evaluation error behind the conservative-mode reserve.
   add_executable(lusdrender-mtlx-f32-lobe-error
-    tests/mtlx_f32_lobe_error.c ${LUSDR_MTLX_BSDF_DIR}/bsdf.c)
+    tests/mtlx_f32_lobe_error.c ${LUSDR_MTLX_BSDF_DIR}/bsdf.c ${LUSDR_MTLX_BSDF_DIR}/certified_bsdf.c)
   target_include_directories(lusdrender-mtlx-f32-lobe-error PRIVATE ${LUSDR_MTLX_BSDF_DIR})
   target_compile_features(lusdrender-mtlx-f32-lobe-error PRIVATE c_std_11)
   target_compile_definitions(lusdrender-mtlx-f32-lobe-error PRIVATE _POSIX_C_SOURCE=200809L)
@@ -622,7 +623,7 @@ if(LIGHTUSD_BUILD_TESTS)
 
   # --energy-mode conservative creates no energy for any swept material (sampler estimate).
   add_executable(lusdrender-mtlx-conservative-sweep
-    tests/mtlx_conservative_sweep.c ${LUSDR_MTLX_BSDF_DIR}/bsdf.c)
+    tests/mtlx_conservative_sweep.c ${LUSDR_MTLX_BSDF_DIR}/bsdf.c ${LUSDR_MTLX_BSDF_DIR}/certified_bsdf.c)
   target_include_directories(lusdrender-mtlx-conservative-sweep PRIVATE ${LUSDR_MTLX_BSDF_DIR})
   target_compile_features(lusdrender-mtlx-conservative-sweep PRIVATE c_std_11)
   target_compile_definitions(lusdrender-mtlx-conservative-sweep PRIVATE _POSIX_C_SOURCE=200809L)
@@ -639,7 +640,7 @@ if(LIGHTUSD_BUILD_TESTS)
 
   # Partially transmissive OpenPBR seen from inside: diffuse respects TIR reflection.
   add_executable(lusdrender-mtlx-interior-energy
-    tests/mtlx_interior_energy.c ${LUSDR_MTLX_BSDF_DIR}/bsdf.c)
+    tests/mtlx_interior_energy.c ${LUSDR_MTLX_BSDF_DIR}/bsdf.c ${LUSDR_MTLX_BSDF_DIR}/certified_bsdf.c)
   target_include_directories(lusdrender-mtlx-interior-energy PRIVATE ${LUSDR_MTLX_BSDF_DIR})
   target_compile_features(lusdrender-mtlx-interior-energy PRIVATE c_std_11)
   target_compile_definitions(lusdrender-mtlx-interior-energy PRIVATE _POSIX_C_SOURCE=200809L)
@@ -676,7 +677,7 @@ if(LIGHTUSD_BUILD_TESTS)
     tests/mtlx_conductor_mixture.c tests/mtlx_texture_stub.c
     ${LUSDR_MTLX_BSDF_DIR}/mtlx_doc.c ${LUSDR_MTLX_BSDF_DIR}/mtlx_xml.c
     ${LUSDR_MTLX_BSDF_DIR}/mtlx_eval.c ${LUSDR_MTLX_BSDF_DIR}/color.c
-    ${LUSDR_MTLX_BSDF_DIR}/bsdf.c)
+    ${LUSDR_MTLX_BSDF_DIR}/bsdf.c ${LUSDR_MTLX_BSDF_DIR}/certified_bsdf.c)
   target_include_directories(lusdrender-mtlx-conductor-mixture PRIVATE ${LUSDR_MTLX_BSDF_DIR})
   target_compile_features(lusdrender-mtlx-conductor-mixture PRIVATE c_std_11)
   if(NOT WIN32)
@@ -688,7 +689,7 @@ if(LIGHTUSD_BUILD_TESTS)
     TIMEOUT 30 LABELS "lusdrender;cpu;material;materialx")
 
   add_executable(lusdrender-mtlx-conductor-response
-    tests/mtlx_conductor_response.c ${LUSDR_MTLX_BSDF_DIR}/bsdf.c)
+    tests/mtlx_conductor_response.c ${LUSDR_MTLX_BSDF_DIR}/bsdf.c ${LUSDR_MTLX_BSDF_DIR}/certified_bsdf.c)
   target_include_directories(lusdrender-mtlx-conductor-response PRIVATE ${LUSDR_MTLX_BSDF_DIR})
   target_compile_features(lusdrender-mtlx-conductor-response PRIVATE c_std_11)
   if(NOT WIN32)
@@ -717,7 +718,7 @@ if(LIGHTUSD_BUILD_TESTS)
     tests/mtlx_sheen_mixture.c tests/mtlx_texture_stub.c
     ${LUSDR_MTLX_BSDF_DIR}/mtlx_doc.c ${LUSDR_MTLX_BSDF_DIR}/mtlx_xml.c
     ${LUSDR_MTLX_BSDF_DIR}/mtlx_eval.c ${LUSDR_MTLX_BSDF_DIR}/color.c
-    ${LUSDR_MTLX_BSDF_DIR}/bsdf.c)
+    ${LUSDR_MTLX_BSDF_DIR}/bsdf.c ${LUSDR_MTLX_BSDF_DIR}/certified_bsdf.c)
   target_include_directories(lusdrender-mtlx-sheen-mixture PRIVATE ${LUSDR_MTLX_BSDF_DIR})
   target_compile_features(lusdrender-mtlx-sheen-mixture PRIVATE c_std_11)
   if(NOT WIN32)
@@ -734,7 +735,7 @@ if(LIGHTUSD_BUILD_TESTS)
     tests/mtlx_texture_stub.c
     ${LUSDR_MTLX_BSDF_DIR}/mtlx_doc.c ${LUSDR_MTLX_BSDF_DIR}/mtlx_xml.c
     ${LUSDR_MTLX_BSDF_DIR}/mtlx_eval.c ${LUSDR_MTLX_BSDF_DIR}/color.c
-    ${LUSDR_MTLX_BSDF_DIR}/bsdf.c)
+    ${LUSDR_MTLX_BSDF_DIR}/bsdf.c ${LUSDR_MTLX_BSDF_DIR}/certified_bsdf.c)
   target_include_directories(lusdrender-mtlx-deep-graph PRIVATE ${LUSDR_MTLX_BSDF_DIR})
   target_compile_features(lusdrender-mtlx-deep-graph PRIVATE c_std_11)
   if(NOT WIN32)
@@ -750,7 +751,7 @@ if(LIGHTUSD_BUILD_TESTS)
     tests/mtlx_texture_stub.c
     ${LUSDR_MTLX_BSDF_DIR}/mtlx_doc.c ${LUSDR_MTLX_BSDF_DIR}/mtlx_xml.c
     ${LUSDR_MTLX_BSDF_DIR}/mtlx_eval.c ${LUSDR_MTLX_BSDF_DIR}/color.c
-    ${LUSDR_MTLX_BSDF_DIR}/bsdf.c)
+    ${LUSDR_MTLX_BSDF_DIR}/bsdf.c ${LUSDR_MTLX_BSDF_DIR}/certified_bsdf.c)
   target_include_directories(lusdrender-mtlx-diffuse-mixture PRIVATE ${LUSDR_MTLX_BSDF_DIR})
   target_compile_features(lusdrender-mtlx-diffuse-mixture PRIVATE c_std_11)
   if(NOT WIN32)
@@ -762,7 +763,7 @@ if(LIGHTUSD_BUILD_TESTS)
     TIMEOUT 30 LABELS "lusdrender;cpu;material;materialx")
 
   add_executable(lusdrender-bsdf-rough-diffuse
-    tests/bsdf_rough_diffuse.c ${LUSDR_MTLX_BSDF_DIR}/bsdf.c)
+    tests/bsdf_rough_diffuse.c ${LUSDR_MTLX_BSDF_DIR}/bsdf.c ${LUSDR_MTLX_BSDF_DIR}/certified_bsdf.c)
   target_include_directories(lusdrender-bsdf-rough-diffuse PRIVATE ${LUSDR_MTLX_BSDF_DIR})
   target_compile_features(lusdrender-bsdf-rough-diffuse PRIVATE c_std_11)
   if(NOT WIN32)
@@ -774,7 +775,7 @@ if(LIGHTUSD_BUILD_TESTS)
     TIMEOUT 30 LABELS "lusdrender;cpu;material;materialx")
 
   add_executable(lusdrender-bsdf-eon-response
-    tests/bsdf_eon_response.c ${LUSDR_MTLX_BSDF_DIR}/bsdf.c)
+    tests/bsdf_eon_response.c ${LUSDR_MTLX_BSDF_DIR}/bsdf.c ${LUSDR_MTLX_BSDF_DIR}/certified_bsdf.c)
   target_include_directories(lusdrender-bsdf-eon-response PRIVATE ${LUSDR_MTLX_BSDF_DIR})
   target_compile_features(lusdrender-bsdf-eon-response PRIVATE c_std_11)
   if(NOT WIN32)
@@ -787,7 +788,7 @@ if(LIGHTUSD_BUILD_TESTS)
 
   add_executable(lusdrender-bsdf-white-furnace
     tests/bsdf_white_furnace.c
-    ${LUSDR_MTLX_BSDF_DIR}/bsdf.c)
+    ${LUSDR_MTLX_BSDF_DIR}/bsdf.c ${LUSDR_MTLX_BSDF_DIR}/certified_bsdf.c)
   target_include_directories(lusdrender-bsdf-white-furnace PRIVATE
     ${LUSDR_MTLX_BSDF_DIR})
   target_compile_features(lusdrender-bsdf-white-furnace PRIVATE c_std_11)

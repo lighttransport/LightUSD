@@ -10,16 +10,30 @@ depends on.
 
 ## Last re-sync
 
-3-way merged against upstream `main` @ `c5ca37b` on 2026-06-28. Per-file fork
-bases (the upstream commit each file was originally imported from, used as the
-merge base):
+2026-12-08: 3-way merged every vendored file against upstream `main` @
+`0b7757f` (includes the `formal-lean`, `mtlx-conformance` and
+`tri-intersect-n-window` work). Each file's merge base is the newest upstream
+commit whose blob equals some version of that file in lightusd history (most
+root files: `dec6ee9`; `mtlxrender/*`: the commit each file was last synced
+from). Decisions taken in this sync:
 
-- `lightrt_c.{c,h}`, `lightrt_c_tri.{c,h}` — base `1759b1e`
-- `lightrt_c_vk.{c,h}` — base `7024f46`
-- `lightrt_vkew.{c,h}`, `vk/shaders/*.comp` — track upstream verbatim
+- `lightrt_c_tri.c` `tri_isect_lane`: kept lightusd's shared-edge tolerance
+  (`edge_eps = 1e-6`) in upstream's NaN-rejecting comparison form.
+- `lightrt_c_hip.c`: upstream now includes its own loader `lightrt_hipew.h`;
+  lightusd keeps `#include "hipew.h"` (`src/external/hipew`, also used by the
+  rest of lusdrender) so the two loaders' `hipewInit` symbols do not collide.
+  `lightrt_hipew.{c,h}` are not vendored.
+- New upstream files vendored: `lrt_sqrtf.h`, and
+  `mtlxrender/{certified_bsdf.{c,h},cert_surrogate_table.h}` (required by
+  `bsdf.c`'s energy mode 2); every CMake target compiling `bsdf.c` also
+  compiles `certified_bsdf.c`.
+- `mtlxrender/texture.{c,h}` borrowed-mip / decoded-budget and
+  `mtlx_eval.h` `color_transform` hook: lightusd side kept.
+- Only `trace_bvh.spv.h` was regenerated (its `.comp` changed); the other
+  `*.spv.h` are unchanged because their sources are.
 
 To re-sync again: for each diverged file run
-`git merge-file --diff3 ours <base> <upstream-main>`, resolve any conflicts
+`git merge-file --diff3 ours <base> <upstream-main>` (base found as above), resolve any conflicts
 (they cluster in `rtx_scene_build_core`; keep the staging-buffer side — see
 below), then rebuild + run `ctest -R tool-lusdrender-smoke`.
 
