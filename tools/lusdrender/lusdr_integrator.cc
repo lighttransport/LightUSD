@@ -3469,8 +3469,11 @@ static void MsaaSamplePosition(int s, int count, float *jx, float *jy) {
     PixelJitter(s, count, jx, jy);
     return;
   }
+  // The tables are the standard positions in GL window coordinates (y up);
+  // usdrecord reads the framebuffer back flipped, so in image rows (y down)
+  // the pattern is mirrored vertically.
   *jx = table[s][0] / 16.0f;
-  *jy = table[s][1] / 16.0f;
+  *jy = 1.0f - table[s][1] / 16.0f;
 }
 
 uint8_t ToSRGB8(float linear, bool srgb_display_transform) {
