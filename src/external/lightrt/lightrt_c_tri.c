@@ -27,6 +27,20 @@
 #include "lightrt_c_tri.h"
 #include "lrt_sqrtf.h"
 
+/* No floating-point contraction in this file, whatever the build flags. The
+ * scalar watertight Woop test (tri_woop_one) and the BITEXACT scalar/SIMD
+ * parity rely on every multiply and add rounding separately. Clang fuses
+ * a*b-c*d into FMA by default when FMA is enabled (-mfma, -march=native),
+ * which breaks watertightness: lrt_tri_intersect_n missed rays on edges
+ * shared by two triangles. GCC contracts only in GNU modes. */
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__)
+#pragma GCC optimize("fp-contract=off")
+#elif defined(_MSC_VER)
+#pragma fp_contract(off)
+#endif
+
 #include <float.h>
 #include <math.h>
 /* Route every scalar sqrtf through the ISA's correctly-rounded sqrt
