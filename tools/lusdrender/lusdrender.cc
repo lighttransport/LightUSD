@@ -2072,12 +2072,12 @@ static int LusdrenderMain(int argc, char **argv) {
   // loader): -js runs a JavaScript animation/control script, -mcp runs an MCP
   // stdio control server. Both keep the scene + BVH resident for repeated
   // re-rendering.
-  if (opt.mcp || !opt.js_script.empty()) {
+  if (opt.mcp) return RunMCPServer(opt);
+  if (!opt.js_script.empty()) {
 #ifdef LIGHTUSD_WITH_QJS
-    if (opt.mcp) return RunMCPMode(opt);
     return RunJSScriptMode(opt, opt.js_script);
 #else
-    std::cerr << "-js/-mcp require building with -DLIGHTUSD_WITH_QJS=ON.\n";
+    std::cerr << "-js requires building with -DLIGHTUSD_WITH_QJS=ON.\n";
     return EXIT_FAILURE;
 #endif
   }

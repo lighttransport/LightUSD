@@ -856,6 +856,7 @@ struct Options {
   bool gsplat_srgb{false};
   std::string js_script;  // -js <file>: drive rendering from a JS script
   bool mcp{false};        // -mcp: run an MCP stdio control server
+  int mcp_http{0};        // -mcpHttp PORT: MCP over HTTP (127.0.0.1)
   int stream_http{0};     // -streamHttp <port>: WebSocket browser stream server
   std::string stream_codec{"jpeg"};  // -streamCodec: idle-refine codec (png|qoi)
   int stream_motion_res{1280};       // -streamMotionRes: motion-frame long-edge cap

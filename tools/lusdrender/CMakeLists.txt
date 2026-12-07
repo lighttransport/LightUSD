@@ -172,6 +172,7 @@ add_library(lusdrender_obj OBJECT
   lusdr_integrator.cc
   lusdr_thread.cc
   lusdr_scripting.cc
+  lusdr_mcp.cc
   lusdr_stream.cc
   lusdr_core.cc
   lusdr_lod.cc
@@ -307,6 +308,7 @@ set(LUSDRENDER_CXX_SOURCES
   lusdr_integrator.cc
   lusdr_thread.cc
   lusdr_scripting.cc
+  lusdr_mcp.cc
   lusdr_stream.cc
   lusdr_core.cc
   lusdr_lod.cc
@@ -342,6 +344,13 @@ if(LIGHTUSD_WITH_QJS)
   target_link_libraries(lusdrender_obj lightusd_quickjs)
   target_compile_definitions(lusdrender_obj PRIVATE LIGHTUSD_WITH_QJS)
 endif()
+
+# The native MCP server (lusdr_mcp.cc) uses nlohmann/json, which needs
+# exceptions; -mcpHttp also uses civetweb when LUSDRENDER_WITH_STREAM is on.
+set_source_files_properties(lusdr_mcp.cc PROPERTIES COMPILE_OPTIONS
+  "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-fexceptions>;$<$<COMPILE_LANG_AND_ID:CXX,Clang,AppleClang>:-Wno-thread-safety-negative>")
+target_include_directories(lusdrender_obj PRIVATE
+  ${PROJECT_SOURCE_DIR}/src/external/civetweb)
 
 # --- WebSocket browser streaming server (-streamHttp) -----------------------
 # Compile the vendored civetweb (websockets enabled) into lusdrender and enable
@@ -827,6 +836,13 @@ if(LIGHTUSD_BUILD_TESTS)
                      ${CMAKE_BINARY_DIR}/tools/lusdrender)
     set_tests_properties(tool-lusdrender-usdrecord-look PROPERTIES
                          TIMEOUT 300 LABELS "lusdrender;cpu")
+    add_test(NAME tool-lusdrender-mcp
+             COMMAND ${LUSDR_PYTHON}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/check_mcp.py
+                     "$<TARGET_FILE:lusdrender>"
+                     ${CMAKE_BINARY_DIR}/tools/lusdrender)
+    set_tests_properties(tool-lusdrender-mcp PROPERTIES
+                         TIMEOUT 600 LABELS "lusdrender;cpu")
     add_test(NAME tool-lusdrender-frames-update
              COMMAND ${LUSDR_PYTHON}
                      ${CMAKE_CURRENT_SOURCE_DIR}/check_frames_update.py

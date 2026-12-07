@@ -275,10 +275,13 @@ void PrintUsage(const char *prog) {
       << "                         API: lusdrender.{setCamera,orbit,setResolution,\n"
       << "                         setAmbient,setBackground,setShadows,setSamples,\n"
       << "                         autoframe,bounds,stats,render}.\n"
-      << "  -mcp                   Run an MCP stdio control server over the\n"
-      << "                         resident scene (tools: eval,set_camera,orbit,\n"
-      << "                         set_resolution,render,bounds,stats).\n"
 #endif
+      << "  -mcp                   Run an MCP server (stdio JSON-RPC) that keeps the\n"
+      << "                         scene + BVH resident: load, set_time, render,\n"
+      << "                         render_frames, cameras, prim inspection, compare,\n"
+      << "                         stats (+ eval with QuickJS). The input is optional.\n"
+      << "  -mcpHttp <port>        With -mcp: serve MCP over HTTP POST /mcp on\n"
+      << "                         127.0.0.1:<port> instead of stdio.\n"
       << "  -streamHttp <port>     Serve a WebSocket browser viewer that streams\n"
       << "                         rendered frames; orbit/pan/dolly from the browser\n"
       << "                         re-render on the resident scene (no output needed).\n"
@@ -1414,6 +1417,17 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
       opt->rt_preview = true;
       opt->direct_prims = false;
     }
+    OPT_MATCH(a == "-mcpHttp" || a == "--mcpHttp") {
+      const char *v = need_value(a.c_str());
+      if (!v || !ParseIntStrict(v, &opt->mcp_http) || opt->mcp_http <= 0 ||
+          opt->mcp_http > 65535) {
+        std::cerr << "-mcpHttp requires a port in 1..65535.\n";
+        return false;
+      }
+      opt->mcp = true;
+      opt->rt_preview = true;
+      opt->direct_prims = false;
+    }
     OPT_MATCH(a == "-streamHttp" || a == "--streamHttp") {
       const char *v = need_value(a.c_str());
       if (!v || !ParseIntStrict(v, &opt->stream_http) ||
@@ -1513,7 +1527,7 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
     }
     opt->input = opt->mtlx_file;
     opt->output = positional[0];
-  } else if (positional.empty() || positional.size() > 2 ||
+  } else if ((positional.empty() && !opt->mcp) || positional.size() > 2 ||
              (!output_optional && positional.size() != 2)) {
     PrintUsage(argv[0]);
     return false;
@@ -1598,7 +1612,7 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
   }
   if (opt->diagnostic_emission) opt->gpu_shade = Options::GpuShadeMode::Cpu;
   if (opt->mtlx_file.empty()) {
-    opt->input = positional[0];
+    opt->input = positional.empty() ? std::string() : positional[0];
     opt->output = positional.size() > 1 ? positional[1] : std::string();
   }
   if (opt->metal_raster && (opt->vulkan || opt->vulkan_rt || opt->use_d3d ||

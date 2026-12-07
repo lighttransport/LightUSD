@@ -7597,7 +7597,7 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
       std::cerr << "native triangle BVHs: " << ctx.triangle_chunks.size()
                 << " chunk(s), triangle limit " << chunk_limit << "\n";
     }
-    if (!opt.frames.empty() && job_tri_counts.size() == base_jobs.size()) {
+    if ((!opt.frames.empty() || opt.mcp) && job_tri_counts.size() == base_jobs.size()) {
       FlatFrameCache &fc = ctx.flat_frame;
       fc.first.resize(base_jobs.size());
       size_t run = 0;
@@ -9910,7 +9910,7 @@ static std::string CaptureSuffix(const std::string& path) {
   return out;
 }
 
-static double RenderCaptureProducts(RenderContext& ctx, const Options& original, const std::string& output) {
+double RenderCaptureProducts(RenderContext& ctx, const Options& original, const std::string& output) {
   if (!original.all_render_products) return RenderFrameTo(ctx, output);
   using namespace lightusd;
   std::string settings_path = original.render_settings;
@@ -9960,11 +9960,34 @@ static double RenderCaptureProducts(RenderContext& ctx, const Options& original,
   return total;
 }
 
-int RunRTPreviewCore(const Options &opt) {
+void ApplyCoreLookGlobals(const Options &opt) {
   SetCullSingleSidedBackFaces(!opt.usdrecord_sidedness);
   SetSmoothFallbackNormals(opt.usdrecord_normals);
   SetStormLook(opt.usdrecord_look);
   ResetDisplayPrimvarTime();
+}
+
+bool AdvanceToTime(RenderContext &ctx, double t, bool geom_animated,
+                   bool *updated) {
+  if (updated) *updated = false;
+  if (geom_animated) {
+    // Re-stream only the meshes that change and rebuild their BVH chunks;
+    // anything the update cannot handle rebuilds the frame from scratch.
+    const bool up = UpdateFlatFrame(ctx, t);
+    if (!up && !ExtractAndBuildBVH(ctx, t)) return false;
+    if (updated) *updated = up;
+    ctx.geometry_bounds = ctx.bounds;
+  } else {
+    ctx.frame_time = t;  // static geometry: keep BVH, animate camera only
+  }
+  if (!RefreshVolumesCore(ctx, t)) return false;
+  ResolveCameraCore(ctx);
+  ResolveBackPlateCore(ctx);
+  return true;
+}
+
+int RunRTPreviewCore(const Options &opt) {
+  ApplyCoreLookGlobals(opt);
   if (opt.all_render_products && (!opt.render_product.empty() || opt.aov_explicit || opt.rt_lod || opt.lod_stream)) {
     std::cerr << "--all-products cannot combine a single product/AOV or view-dependent LOD override\n";
     return EXIT_FAILURE;
@@ -10000,22 +10023,12 @@ int RunRTPreviewCore(const Options &opt) {
                 << ")\n";
     }
     for (double t : times) {
-      if (geom_animated) {
-        // Re-stream only the meshes that change and rebuild their BVH chunks; anything the
-        // update cannot handle rebuilds the frame from scratch.
-        const bool updated = UpdateFlatFrame(ctx, t);
-        if (!updated && !ExtractAndBuildBVH(ctx, t)) return EXIT_FAILURE;
-        if (opt.stats)
-          std::cerr << "frame " << t << ": " << (updated ? "updated" : "rebuilt")
-                    << ", stream " << ctx.stream_seconds << "s, bvh "
-                    << ctx.bvh_seconds << "s\n";
-        ctx.geometry_bounds = ctx.bounds;
-      } else {
-        ctx.frame_time = t;  // static geometry: keep BVH, animate camera only
-      }
-      if (!RefreshVolumesCore(ctx, t)) return EXIT_FAILURE;
-      ResolveCameraCore(ctx);
-      ResolveBackPlateCore(ctx);
+      bool updated = false;
+      if (!AdvanceToTime(ctx, t, geom_animated, &updated)) return EXIT_FAILURE;
+      if (opt.stats && geom_animated)
+        std::cerr << "frame " << t << ": " << (updated ? "updated" : "rebuilt")
+                  << ", stream " << ctx.stream_seconds << "s, bvh "
+                  << ctx.bvh_seconds << "s\n";
       const std::string out = SubstituteFrame(opt.output, std::lround(t));
       const double secs = RenderCaptureProducts(ctx, opt, out);
       if (secs < 0.0) return EXIT_FAILURE;

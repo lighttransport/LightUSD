@@ -337,10 +337,28 @@ bool BuildDeferredGaussianChunk(const Options &opt, EllipseSceneChunk *chunk);
 void PrintRTStats(const RenderContext &ctx);
 double RenderFrameTo(RenderContext &ctx, const std::string &path);
 void ResolveCameraCore(RenderContext &ctx);
+// Process-wide look switches the CPU path reads (sidedness, normals, Storm
+// look); set from the options before building a context.
+void ApplyCoreLookGlobals(const Options &opt);
+// Bring a built context to time t as one -frames step does (geometry, volumes,
+// camera, back plate). `updated` reports whether the frame was updated in
+// place rather than rebuilt.
+bool AdvanceToTime(RenderContext &ctx, double t, bool geom_animated,
+                   bool *updated = nullptr);
+// Render the color image (or every RenderSettings product with
+// --all-products) as the CLI does. Returns seconds, or < 0 on failure.
+double RenderCaptureProducts(RenderContext &ctx, const Options &original,
+                             const std::string &output);
+// -mcp: native MCP server (stdio, or HTTP with -mcpHttp PORT).
+int RunMCPServer(const Options &opt);
 
 #ifdef LIGHTUSD_WITH_QJS
 int RunJSScriptMode(const Options &opt, const std::string &script_path);
-int RunMCPMode(const Options &opt);
+// MCP `eval` (QuickJS builds): run JavaScript against `ctx` (lusdrender.* API);
+// the result as JSON text. McpJsReset drops the engine.
+bool McpJsEval(RenderContext *ctx, const std::string &code, std::string *json_out,
+               std::string *err);
+void McpJsReset();
 #endif
 
 #ifdef LUSDRENDER_WITH_STREAM

@@ -87,6 +87,45 @@ Either way each frame is byte-identical to a single `-timecode t` render
 
 Time-sampled `visibility` is evaluated at the frame time.
 
+## MCP server (`-mcp`)
+
+`lusdrender -mcp [input.usd] [flags]` runs an MCP server (JSON-RPC 2.0) for coding
+agents. It keeps one scene and its BVH resident; renders go through the same code as
+the CLI, so a render with the same flags, camera and time is byte-identical to the
+CLI's. It does not need QuickJS. Transports:
+
+- stdio (default): one JSON message per line on stdin/stdout; logs go to stderr.
+- HTTP: `-mcpHttp PORT` serves `POST /mcp` on 127.0.0.1 (one JSON-RPC message per
+  request; notifications get 202). Requests carrying a non-local `Origin` header are
+  refused. Stops on EOF on stdin.
+
+Tools:
+
+- `load` {path, args}: load a scene; `args` are lusdrender CLI flags
+  (`-usdrecordLook`, `-camera /Cam`, `-w 640`, `-timecode 12`, ...).
+- `set_time` {time}: move to a time code; only changing meshes are re-streamed
+  (see Animation). Reports `updated`, `rebuilt` or `static`.
+- `render` {path, width, height, msaa}: write a PNG, or return it inline (base64
+  image content) without `path`. Size and msaa persist for later renders.
+- `render_frames` {frames, path}: usdrecord FRAMESPEC, `#` in the path. Sends
+  `notifications/progress` when the call has `_meta.progressToken`, and stops
+  between frames on `notifications/cancelled`.
+- `set_resolution` {width, height}.
+- `set_camera` {eye, target, up, fov}, `orbit` {azimuth, elevation, distance}:
+  a free camera, kept across `set_time`. `autoframe`, `use_camera` {path} and
+  `list_cameras` return to scene cameras.
+- `list_prims` {root, depth, type, limit}, `inspect_prim` {path, time}: prim
+  tree, attribute values at a time (arrays over 16 elements summarized),
+  relationships and children.
+- `compare` {a, b, threshold}: pixels whose largest channel difference is above
+  the threshold (default 8), max and mean difference, changed bounding box.
+- `get_scene_info` (alias `stats`), `bounds`.
+- `eval` {script}: JavaScript against the `lusdrender.*` API (QuickJS builds only).
+
+Tool errors return `isError` results. `load` re-parses flags only; switches the CLI
+applies before rendering (scene-preview LOD selection, memory-cap printing) are not
+applied. Test: `check_mcp.py` (ctest `tool-lusdrender-mcp`).
+
 ## Shared lusdview RT materials (Vulkan, CUDA, and HIP)
 
 `-cuda`, `-vkr`, and the default `-hip` mode use the GUI-free RT core shared with
