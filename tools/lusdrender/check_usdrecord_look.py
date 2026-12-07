@@ -10,6 +10,8 @@ default constant term.
 - -referenceCameraLight without -ambient adds UsdAppUtilsFrameRecorder's constant 0.004, so a
   surface facing away from the light is that constant, sRGB-encoded (12 of 255), not the old 0.02.
 - A normals primvar whose element count does not match its interpolation is ignored (as Hydra).
+- -msaa with a transparent background shades each surface a pixel's samples see (a sample on the
+  centre's triangle takes the centre's shade), so interior edges between surfaces are smooth.
 - -usdrecordLook is -usdrecordSidedness -usdrecordNormals -displayTransform srgb
   -transparentBackground -msaa 4.
 - Coincident surfaces under -usdrecordSidedness: a front face beats a single-sided back face at
@@ -116,6 +118,22 @@ def main():
     _, _, b = render(exe, out / "blue-red.usda", out / "blue-red.png", ["-usdrecordLook"])
     bad = sum(1 for i in range(w * h) if a[i * 4:i * 4 + 4] != b[i * 4:i * 4 + 4])
     check("coincident winner independent of scene order", bad == 0, f"{bad} pixels differ")
+
+    # A red triangle in front of a larger blue one: on the red edge the pixel is fully covered by
+    # two surfaces, and -msaa shades each surface its samples see (as Storm's per-primitive
+    # shading), so some opaque edge pixels mix red and blue instead of taking the centre's colour.
+    front_red = mesh("Red", "[0, 1, 2]", "(0, 0, 1)").replace("(0.6, 0.6, 0.6)", "(0.9, 0.1, 0.1)")
+    behind_blue = mesh("Blue", "[0, 1, 2]", "(0, 0, 1)").replace("(0.6, 0.6, 0.6)", "(0.1, 0.1, 0.9)")
+    behind_blue = behind_blue.replace("[(-1.0, -1, 0), (1.0, -1, 0), (0.0, 1, 0)]",
+                                      "[(-3, -3, -0.5), (3, -3, -0.5), (0, 3, -0.5)]")
+    scene(out / "edge.usda", [front_red, behind_blue])
+    _, _, px = render(exe, out / "edge.usda", out / "edge.png", ["-usdrecordLook"])
+    # Pure red or blue pixels have min(r, b) / max(r, b) of about 0.5 (the 0.1 channel, sRGB);
+    # a pixel mixing the two surfaces is close to 1.
+    mixed = sum(1 for i in range(w * h)
+                if px[i * 4 + 3] == 255 and min(px[i * 4], px[i * 4 + 2]) >
+                0.65 * max(px[i * 4], px[i * 4 + 2]))
+    check("-msaa shades each surface on an edge", mixed > 0, f"{mixed} mixed opaque pixels")
 
     for flag in (["-transparentBackground"], ["-msaa", "4"], ["-usdrecordNormals"]):
         r = subprocess.run([exe, str(tri), str(out / "gpu.png"), "-vk"] + flag,

@@ -4371,6 +4371,12 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
                   !direct->has_flat_curves() && !direct->points &&
                   !direct->has_ellipses() && !direct->bez_curves && !direct->tets &&
                   direct->shapes.empty() && !direct->gsplat_scene);
+  // -msaa shading per surface (as Storm): with a transparent background and no
+  // cut-outs, a covered sample on another surface than the centre's is shaded
+  // itself. tri_query: the triangle each sample sees can be found without
+  // shading (no instancing, no analytic primitives).
+  const bool per_surface = opt.msaa > 0 && opt.transparent_background && !scene_has_cutout;
+  const bool tri_query = per_surface && !tlas && direct_empty;
   // Exactly `samples` anti-aliasing samples, distributed by the Halton(2,3)
   // low-discrepancy sequence (PixelJitter). This supersedes the old
   // ceil(sqrt(N))^2 regular grid, which both rounded the sample count up to a
@@ -4470,7 +4476,8 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
         // per-sample streams. Sets *hit when the primary ray hit a surface.
         // coverage_only: report *hit only (Shade's hit test, no shading).
         auto sample_at = [&](int s, float jx, float jy, float *hit_t, bool *hit,
-                             bool coverage_only = false) -> Vec3 {
+                             bool coverage_only = false,
+                             uint32_t *tri_out = nullptr) -> Vec3 {
           float fx = (float(x) + jx) / float(img.width);
           float fy = (float(y) + jy) / float(img.height);
           if (direct && direct->gsplat_motion) {
@@ -4507,6 +4514,26 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
           if (!sample_camera.ortho) {
             const float cosine=std::max(1.0e-6f,Dot(sample_camera.forward,dir));
             ray_camera.znear/=cosine; ray_camera.zfar/=cosine;
+          }
+          if (tri_out) {
+            // The visible triangle Shade would pick (plain triangle scenes
+            // only: no instancing, no analytic primitives), without shading.
+            *tri_out = LRT_TRI_NO_HIT;
+            lrt_ray ray;
+            ray.org[0] = org.x; ray.org[1] = org.y; ray.org[2] = org.z;
+            ray.dir[0] = dir.x; ray.dir[1] = dir.y; ray.dir[2] = dir.z;
+            ray.tmin = ray_camera.znear;
+            ray.tmax = ray_camera.zfar;
+            lrt_hit th;
+            const bool visible =
+                triangle_chunks && !triangle_chunks->empty()
+                    ? IntersectVisibleTriangleChunks(*triangle_chunks, tris, ray,
+                                                     opt.purpose_mask, &th)
+                    : IntersectVisibleTriangles(scene, tris, ray, opt.purpose_mask, &th);
+            *hit = visible && th.prim_id != LRT_TRI_NO_HIT && size_t(th.prim_id) < tris.size();
+            if (*hit) *tri_out = th.prim_id;
+            *hit_t = *hit ? th.t : 0.0f;
+            return Vec3{0, 0, 0};
           }
           if (coverage_only) {
             // Outside the triangles' screen rectangle only analytic
@@ -4566,9 +4593,13 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
         };
         int divisor = spp;
         if (opt.msaa > 0) {
-          // usdrecord/Storm multisampling: coverage from opt.msaa samples, the
-          // surface shaded once at the pixel centre. Covered samples take the
-          // centre's shade (their own only when the centre misses). No depth
+          // usdrecord/Storm multisampling: coverage from opt.msaa samples, each
+          // surface shaded once per pixel. Samples on the centre's triangle
+          // take the centre's shade; with a transparent background (and no
+          // cut-outs) a sample on another surface is shaded itself, so edges
+          // between surfaces blend as in Storm. On an opaque background
+          // covered samples take the centre's shade (their own only when the
+          // centre misses). No depth
           // test picks between surfaces: a threshold would flip on round-off
           // between two near-identical scenes and fake a change.
           if (opt.transparent_background && direct_empty && tri_rect &&
@@ -4587,11 +4618,34 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
             sample_at(0, 0.5f, 0.5f, &center_t, &center_hit, /*coverage_only=*/true);
           if (!opt.transparent_background || center_hit)
             center = sample_at(0, 0.5f, 0.5f, &center_t, &center_hit);
+          uint32_t center_tri = LRT_TRI_NO_HIT;
+          if (per_surface && center_hit && tri_query) {
+            bool h = false;
+            float ct = 0.0f;
+            sample_at(0, 0.5f, 0.5f, &ct, &h, false, &center_tri);
+          }
           for (int s = 0; s < opt.msaa; ++s) {
             float jx, jy;
             MsaaSamplePosition(s, opt.msaa, &jx, &jy);
             float t = 0.0f;
             bool hit = false;
+            if (per_surface && center_hit) {
+              // Storm shades each primitive covering the pixel once: a sample
+              // on the centre's triangle takes the centre's shade, a sample
+              // on another surface its own.
+              uint32_t tri = LRT_TRI_NO_HIT;
+              if (tri_query) {
+                sample_at(s, jx, jy, &t, &hit, false, &tri);
+                if (!hit) continue;
+                ++covered;
+                if (tri == center_tri) { color = Add(color, center); continue; }
+              }
+              const Vec3 own = sample_at(s, jx, jy, &t, &hit);
+              if (!hit) continue;
+              if (!tri_query) ++covered;
+              color = Add(color, own);
+              continue;
+            }
             // When the centre hit, a sample's own shade is only needed if it
             // misses on an opaque background; with a transparent one, only
             // coverage matters.
