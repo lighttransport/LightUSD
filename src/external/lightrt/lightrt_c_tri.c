@@ -938,6 +938,7 @@ typedef struct tri_build_ctx {
 
 /* C11 aligned_alloc is only in Bionic from API 28; older Android targets use
  * posix_memalign (available on every API level, released with free() too). */
+#if !defined(_WIN32) /* Windows uses _aligned_malloc (no C11 aligned_alloc in MSVC/mingw) */
 static void *tri_c11_aligned_alloc(size_t align, size_t size) {
 #if defined(__ANDROID__) && defined(__ANDROID_API__) && __ANDROID_API__ < 28
     void *p = NULL;
@@ -946,6 +947,7 @@ static void *tri_c11_aligned_alloc(size_t align, size_t size) {
     return aligned_alloc(align, size);
 #endif
 }
+#endif
 
 static void *tri_aligned_alloc(size_t align, size_t size) {
 #if defined(__linux__) && defined(MADV_HUGEPAGE) && !defined(LRT_TRI_NO_HUGEPAGE)
