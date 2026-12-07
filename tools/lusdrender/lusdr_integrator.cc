@@ -1116,6 +1116,12 @@ Vec3 EvalIblSpecularSplitSum(const Vec3 &spec_env, const Vec3 &f0, float brdf_a,
 // Motion-blurred splats are traced at it on the camera ray and on every
 // shadow/bounce ray it spawns (Cycles keeps ray time along a path).
 static thread_local float g_gsplat_ray_time = 0.5f;
+// -msaa per-surface shading: Storm evaluates a primitive's fragment at the
+// pixel centre even when only some samples lie on it (attributes extrapolated).
+// When set, a primary triangle hit takes its barycentrics from this ray (the
+// pixel centre's) instead of the sample's.
+static thread_local bool g_centre_attr = false;
+static thread_local Vec3 g_centre_org, g_centre_dir;
 
 // Stochastic-hit seed for a ray (Cycles relies on per-sample ray jitter; the
 // hit-position hash then decorrelates). Mixes the ray's bits.
@@ -2156,6 +2162,21 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
       // its material table entry, exactly the record the flat path stored inline
       // before the material was hoisted into flat_mats.
       const FlatTri &ft = tris[size_t(hit.prim_id)];
+      if (depth == 0 && g_centre_attr) {
+        // Barycentrics of the pixel-centre ray on this triangle's plane
+        // (Moller-Trumbore without the inside test).
+        const Vec3 e1 = Sub(ft.p1, ft.p0), e2 = Sub(ft.p2, ft.p0);
+        const Vec3 pv = Cross(g_centre_dir, e2);
+        const float det = Dot(e1, pv);
+        if (std::fabs(det) > 1.0e-20f) {
+          const float inv = 1.0f / det;
+          const Vec3 tv = Sub(g_centre_org, ft.p0);
+          const float u = Dot(tv, pv) * inv;
+          const Vec3 qv = Cross(tv, e1);
+          const float v = Dot(g_centre_dir, qv) * inv;
+          if (std::isfinite(u) && std::isfinite(v)) { hit.u = u; hit.v = v; }
+        }
+      }
       boundary_key.second = ft.mat_id;
       uint32_t mid = ft.mat_id;
       if (size_t(mid) < mats.size() && Dot(ft.n, ray_dir) > 0.0f) {
@@ -4502,6 +4523,7 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
           Vec3 org;
           Vec3 dir;
           MakeRay(sample_camera, aspect, fx, fy, &org, &dir);
+          if (jx == 0.5f && jy == 0.5f) { g_centre_org = org; g_centre_dir = dir; }
           // One-pixel ray differentials for texture footprint / mip LOD
           // (origin + dir cover both pinhole and ortho cameras). A coverage
           // test uses them only to resolve instanced (TLAS) hits.
@@ -4643,7 +4665,9 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
                 ++covered;
                 if (tri == center_tri) { color = Add(color, center); continue; }
               }
+              g_centre_attr = true;
               const Vec3 own = sample_at(s, jx, jy, &t, &hit);
+              g_centre_attr = false;
               if (!hit) continue;
               if (!tri_query) ++covered;
               color = Add(color, own);
