@@ -10,6 +10,11 @@ depends on.
 
 ## Last re-sync
 
+2026-12-08 (follow-up): `lightrt_c_tri.c` matches upstream `main` @ `9b0ea41`
+(`fa22338`: FP contraction off; `9b0ea41`: `intersect_n`'s SSE node test
+mirrors the robust, inflated slab) apart from the local patches below. No
+other vendored file changed upstream since `0b7757f`.
+
 2026-12-08: 3-way merged every vendored file against upstream `main` @
 `0b7757f` (includes the `formal-lean`, `mtlx-conformance` and
 `tri-intersect-n-window` work). Each file's merge base is the newest upstream
@@ -54,9 +59,6 @@ Core CPU kernel (`lightrt_c_tri.{c,h}`), not upstream:
   their shaders read edge blocks and have no watertight leaf (Vulkan, HIP and
   CUDA read the exact vertices from the aux region). Drop it once the D3D
   shaders get the watertight leaf.
-- the SSE 4-child node test in the `lrt_tri_intersect_n` walk mirrors the
-  robust, inflated slab (upstream LightRT branch `fix-nhit-sse-slab`; drop
-  this note once that is merged and re-synced)
 
 Vulkan (`lightrt_c_vk.c`):
 - ray-query AS build inputs are **staged into device-local memory** (the AS build
