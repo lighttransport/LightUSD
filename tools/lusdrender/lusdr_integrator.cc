@@ -301,7 +301,12 @@ int VisibleAnyHitFilter(void *user, uint32_t prim_id, float t, float u, float v)
 }  // namespace
 
 // Relative depth window within which two surfaces count as one layer for
-// -msaa per-surface shading (SurfaceHitNear).
+// -msaa per-surface shading (SurfaceHitNear). It is 10x the front-face window
+// (kFrontFacePreferRelEps): that one decides which coincident face a ray sees,
+// this one only which shade a pixel's samples take, so it can be wider. Layers
+// farther apart than 0.1% of the depth stay separate surfaces and blend on an
+// edge. Measured on round-trip pairs, 1e-2 changes almost nothing over 1e-3.
+// check_usdrecord_look.py ("coincident layers cross") pins the behaviour.
 constexpr float kSameLayerRelEps = 1.0e-3f;
 
 namespace {

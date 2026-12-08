@@ -142,6 +142,30 @@ def main():
                 0.65 * max(pp[i * 4], pp[i * 4 + 2]))
     check("-msaaPerPrimitive shades each surface on an edge", mixed > 0, f"{mixed} mixed opaque pixels")
 
+    # Two layers of different meshes that cross at a shallow angle (a decal or blend layer on
+    # skin): the blue copy of the red triangle is tilted (depth 0.002 x + 0.0015 y + 0.0003), so
+    # it crosses the red one along a slanted line, within the coincident-layer window (1e-3 of
+    # the depth, 5e-3 here) everywhere. Near such a line the layer a sample sees is round-off, so
+    # -msaa gives the pixel the centre's shade (no mixed pixels); -msaaPerPrimitive mixes them.
+    tilted = mesh("Blue", "[0, 1, 2]", "(0, 0, 1)").replace("(0.6, 0.6, 0.6)", "(0.1, 0.1, 0.9)")
+    tilted = tilted.replace("[(-1.0, -1, 0), (1.0, -1, 0), (0.0, 1, 0)]",
+                            "[(-1.0, -1, -0.0032), (1.0, -1, 0.0008), (0.0, 1, 0.0018)]")
+    scene(out / "layers.usda", [front_red, tilted])
+
+    def mixed_opaque(px):
+        return sum(1 for i in range(w * h)
+                   if px[i * 4 + 3] == 255 and min(px[i * 4], px[i * 4 + 2]) >
+                   0.65 * max(px[i * 4], px[i * 4 + 2]))
+
+    _, _, px = render(exe, out / "layers.usda", out / "layers.png", ["-usdrecordLook"])
+    both = sum(1 for i in range(w * h) if px[i * 4 + 3] == 255 and px[i * 4] > px[i * 4 + 2]) > 0 and \
+        sum(1 for i in range(w * h) if px[i * 4 + 3] == 255 and px[i * 4 + 2] > px[i * 4]) > 0
+    check("-msaa takes the centre's shade where coincident layers cross",
+          both and mixed_opaque(px) == 0, f"both layers visible {both}, {mixed_opaque(px)} mixed opaque pixels")
+    _, _, pp = render(exe, out / "layers.usda", out / "layers-perprim.png", ["-usdrecordLook", "-msaaPerPrimitive"])
+    check("-msaaPerPrimitive mixes coincident layers where they cross", mixed_opaque(pp) > 0,
+          f"{mixed_opaque(pp)} mixed opaque pixels")
+
     for flag in (["-transparentBackground"], ["-msaa", "4"], ["-usdrecordNormals"]):
         r = subprocess.run([exe, str(tri), str(out / "gpu.png"), "-vk"] + flag,
                            capture_output=True, text=True, timeout=120)
