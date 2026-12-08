@@ -24,12 +24,12 @@
     "audit:assets-catalog": "node scripts/audit-renderable-assets.mjs"
   },
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "^1.15.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/bun": "latest",
     "@types/three": ">=0.177.0",
     "canvas": "^3.0.0-rc3",
     "typescript": "^6.0.2",
-    "vite": "^7.3.1"
+    "vite": "^7.3.8"
   },
   "dependencies": {
     "@lighttransport/mujoco-wasm": "^0.0.10",
