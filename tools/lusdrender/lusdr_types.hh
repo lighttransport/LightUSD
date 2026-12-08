@@ -930,11 +930,12 @@ struct Options {
   int msaa{0};
   // -msaaPerPrimitive: with -msaa and a transparent background, a sample on
   // another triangle than the pixel centre's is shaded itself (as Storm's
-  // per-primitive shading; closest to its image). Default: samples on the
-  // centre's mesh or a coincident layer of it take the centre's shade, which
-  // does not depend on which of two triangles owns a sample on their shared
-  // edge (round-off between two near-identical scenes).
+  // per-primitive shading; closest to its image). On by default with
+  // -usdrecordLook. -msaaPerMesh: samples on the centre's mesh or a coincident
+  // layer of it take the centre's shade, which does not depend on which of
+  // two triangles owns a sample on their shared edge.
   bool msaa_per_primitive{false};
+  bool msaa_per_primitive_explicit{false};
   // -distantSolidAngle: scale unnormalized DistantLights by their cone's solid
   // angle (UsdLux/Hydra Storm semantics) instead of treating intensity as
   // irradiance.

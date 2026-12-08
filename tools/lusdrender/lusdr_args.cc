@@ -314,6 +314,7 @@ void PrintUsage(const char *prog) {
       << "                        smooth normals, as Storm generates them (CPU only).\n"
       << "  -usdrecordLook        All of -usdrecordSidedness -usdrecordNormals\n"
       << "                        -displayTransform srgb -transparentBackground -msaa 4\n"
+      << "                        -msaaPerPrimitive\n"
       << "                        -materialShading lightrt-bsdf -distantSolidAngle\n"
       << "                        -noLightShadows -aovDepthMode window, and no\n"
       << "                        default -ambient on UsdPreviewSurface. Like usdrecord it\n"
@@ -325,9 +326,10 @@ void PrintUsage(const char *prog) {
       << "                        samples (2/4/8 use the standard GL/D3D positions),\n"
       << "                        shading once per pixel (CPU preview only).\n"
       << "  -msaaPerPrimitive     With -msaa: shade every triangle a pixel's samples\n"
-      << "                        see (closest to Storm's image, but an in/out compare\n"
-      << "                        can flip on round-off at shared edges). Default:\n"
-      << "                        once per mesh, plus coincident layers.\n"
+      << "                        see, as Storm (default with -usdrecordLook).\n"
+      << "  -msaaPerMesh          With -msaa: shade once per mesh, plus coincident\n"
+      << "                        layers (default without -usdrecordLook): a sample on\n"
+      << "                        a shared edge does not depend on round-off.\n"
       << "  -vkDevice <N>         Select Vulkan physical-device index (default auto).\n"
       << "  -curveSegments <1..64> Spline samples per span for instanced GPU tubes (default 8)\n"
       << "  -vkInstancedStream    Offline instancing with one TLAS slice resident (all placements)\n"
@@ -1271,6 +1273,12 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
     }
     OPT_MATCH(a == "-msaaPerPrimitive" || a == "--msaaPerPrimitive") {
       opt->msaa_per_primitive = true;
+      opt->msaa_per_primitive_explicit = true;
+      continue;
+    }
+    OPT_MATCH(a == "-msaaPerMesh" || a == "--msaaPerMesh") {
+      opt->msaa_per_primitive = false;
+      opt->msaa_per_primitive_explicit = true;
       continue;
     }
     OPT_MATCH(a == "-vkr" || a == "--vkr") {
@@ -1554,6 +1562,8 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
     if (!opt->purpose_explicit)
       opt->purpose_mask = kPurposeDefaultBit | kPurposeProxyBit;
     if (!opt->dome_light_visible) opt->hide_dome = true;
+    // Storm shades every primitive a pixel's samples see.
+    if (!opt->msaa_per_primitive_explicit) opt->msaa_per_primitive = true;
   }
   if (opt->usdrecord_look && opt->aov != CaptureAov::Color) {
     if (opt->msaa_from_usdrecord_look) opt->msaa = 0;

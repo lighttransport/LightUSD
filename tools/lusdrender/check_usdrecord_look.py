@@ -15,7 +15,7 @@ default constant term.
   between surfaces are smooth.
 - -msaaPerPrimitive shades every triangle a pixel's samples see; edges between meshes still blend.
 - -usdrecordLook is -usdrecordSidedness -usdrecordNormals -displayTransform srgb
-  -transparentBackground -msaa 4.
+  -transparentBackground -msaa 4 -msaaPerPrimitive; -msaaPerMesh opts out.
 - Coincident surfaces under -usdrecordSidedness: a front face beats a single-sided back face at
   the same depth, whatever the scene order (no round-off speckles); between two front faces the
   winner depends on geometry only, not on face or prim order.
@@ -93,7 +93,7 @@ def main():
     # -usdrecordLook is the sum of the individual options.
     _, _, a = render(exe, tri, out / "look.png", ["-usdrecordLook"])
     _, _, b = render(exe, tri, out / "flags.png", ["-usdrecordSidedness", "-usdrecordNormals",
-                                                   "-transparentBackground", "-msaa", "4"])
+                                                   "-transparentBackground", "-msaa", "4", "-msaaPerPrimitive"])
     check("-usdrecordLook equals its flags", a == b, "byte compare")
 
     # Coincident triangles, one facing the camera and one facing away (single-sided): the front
@@ -148,24 +148,24 @@ def main():
     behind_blue = behind_blue.replace("[(-1.0, -1, 0), (1.0, -1, 0), (0.0, 1, 0)]",
                                       "[(-3, -3, -0.5), (3, -3, -0.5), (0, 3, -0.5)]")
     scene(out / "edge.usda", [front_red, behind_blue])
-    _, _, px = render(exe, out / "edge.usda", out / "edge.png", ["-usdrecordLook"])
+    _, _, px = render(exe, out / "edge.usda", out / "edge.png", ["-usdrecordLook", "-msaaPerMesh"])
     # Pure red or blue pixels have min(r, b) / max(r, b) of about 0.5 (the 0.1 channel, sRGB);
     # a pixel mixing the two surfaces is close to 1.
     mixed = sum(1 for i in range(w * h)
                 if px[i * 4 + 3] == 255 and min(px[i * 4], px[i * 4 + 2]) >
                 0.65 * max(px[i * 4], px[i * 4 + 2]))
     check("-msaa shades each surface on an edge", mixed > 0, f"{mixed} mixed opaque pixels")
-    _, _, pp = render(exe, out / "edge.usda", out / "edge-perprim.png", ["-usdrecordLook", "-msaaPerPrimitive"])
+    _, _, pp = render(exe, out / "edge.usda", out / "edge-perprim.png", ["-usdrecordLook"])
     mixed = sum(1 for i in range(w * h)
                 if pp[i * 4 + 3] == 255 and min(pp[i * 4], pp[i * 4 + 2]) >
                 0.65 * max(pp[i * 4], pp[i * 4 + 2]))
-    check("-msaaPerPrimitive shades each surface on an edge", mixed > 0, f"{mixed} mixed opaque pixels")
+    check("-usdrecordLook (per primitive) shades each surface on an edge", mixed > 0, f"{mixed} mixed opaque pixels")
 
     # Two layers of different meshes that cross at a shallow angle (a decal or blend layer on
     # skin): the blue copy of the red triangle is tilted (depth 0.002 x + 0.0015 y + 0.0003), so
     # it crosses the red one along a slanted line, within the coincident-layer window (1e-3 of
     # the depth, 5e-3 here) everywhere. Near such a line the layer a sample sees is round-off, so
-    # -msaa gives the pixel the centre's shade (no mixed pixels); -msaaPerPrimitive mixes them.
+    # -msaaPerMesh gives the pixel the centre's shade (no mixed pixels); per primitive mixes them.
     tilted = mesh("Blue", "[0, 1, 2]", "(0, 0, 1)").replace("(0.6, 0.6, 0.6)", "(0.1, 0.1, 0.9)")
     tilted = tilted.replace("[(-1.0, -1, 0), (1.0, -1, 0), (0.0, 1, 0)]",
                             "[(-1.0, -1, -0.0032), (1.0, -1, 0.0008), (0.0, 1, 0.0018)]")
@@ -176,13 +176,13 @@ def main():
                    if px[i * 4 + 3] == 255 and min(px[i * 4], px[i * 4 + 2]) >
                    0.65 * max(px[i * 4], px[i * 4 + 2]))
 
-    _, _, px = render(exe, out / "layers.usda", out / "layers.png", ["-usdrecordLook"])
+    _, _, px = render(exe, out / "layers.usda", out / "layers.png", ["-usdrecordLook", "-msaaPerMesh"])
     both = sum(1 for i in range(w * h) if px[i * 4 + 3] == 255 and px[i * 4] > px[i * 4 + 2]) > 0 and \
         sum(1 for i in range(w * h) if px[i * 4 + 3] == 255 and px[i * 4 + 2] > px[i * 4]) > 0
-    check("-msaa takes the centre's shade where coincident layers cross",
+    check("-msaaPerMesh takes the centre's shade where coincident layers cross",
           both and mixed_opaque(px) == 0, f"both layers visible {both}, {mixed_opaque(px)} mixed opaque pixels")
-    _, _, pp = render(exe, out / "layers.usda", out / "layers-perprim.png", ["-usdrecordLook", "-msaaPerPrimitive"])
-    check("-msaaPerPrimitive mixes coincident layers where they cross", mixed_opaque(pp) > 0,
+    _, _, pp = render(exe, out / "layers.usda", out / "layers-perprim.png", ["-usdrecordLook"])
+    check("-usdrecordLook (per primitive) mixes coincident layers where they cross", mixed_opaque(pp) > 0,
           f"{mixed_opaque(pp)} mixed opaque pixels")
 
     for flag in (["-transparentBackground"], ["-msaa", "4"], ["-usdrecordNormals"]):
