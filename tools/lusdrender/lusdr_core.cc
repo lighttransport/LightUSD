@@ -1637,13 +1637,13 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
           uint32_t key = 0;
           const Vec3 cn[3] = {norm_at(cursor + 0, i0, n), norm_at(corner1, i1, n),
                               norm_at(corner2, i2, n)};
-          for (const Vec3 &c : cn) {
-            uint32_t h = 2166136261u;
-            for (float x : {c.x, c.y, c.z}) {
-              h ^= uint32_t(int32_t(std::lrint(x * 256.0f)));
-              h *= 16777619u;
+          for (const Vec3 &corner_n : cn) {
+            uint32_t corner_h = 2166136261u;
+            for (float comp : {corner_n.x, corner_n.y, corner_n.z}) {
+              corner_h ^= uint32_t(int32_t(std::lrint(comp * 256.0f)));
+              corner_h *= 16777619u;
             }
-            key += h ^ (h >> 16);
+            key += corner_h ^ (corner_h >> 16);
           }
           ft.shade_key = uint16_t(key | 1u);  // nonzero when authored
         }
