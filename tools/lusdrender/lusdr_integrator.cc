@@ -300,6 +300,51 @@ int VisibleAnyHitFilter(void *user, uint32_t prim_id, float t, float u, float v)
 }
 }  // namespace
 
+// Relative depth window within which two surfaces count as one layer for
+// -msaa per-surface shading (SurfaceHitNear).
+constexpr float kSameLayerRelEps = 1.0e-3f;
+
+namespace {
+bool SurfaceHitNearIn(lrt_tri_scene *scene, const std::vector<FlatTri> &tris,
+                      size_t first, size_t count, const lrt_ray &ray, float t0,
+                      float t1, uint32_t mat_id) {
+  if (!scene || first >= tris.size()) return false;
+  count = std::min(count, tris.size() - first);
+  lrt_ray query = ray;
+  query.tmin = std::max(ray.tmin, t0);
+  query.tmax = std::min(ray.tmax, t1);
+  if (!(query.tmin <= query.tmax)) return false;
+  static constexpr size_t kMaxHits = 32;
+  lrt_hit hits[kMaxHits];
+  const size_t n = lrt_tri_intersect_n(scene, &query, hits, kMaxHits);
+  for (size_t i = 0; i < n; ++i) {
+    const uint32_t p = hits[i].prim_id;
+    if (p != LRT_TRI_NO_HIT && size_t(p) < count && tris[first + p].mat_id == mat_id)
+      return true;
+  }
+  return false;
+}
+}  // namespace
+
+// Whether the ray also meets a triangle of surface `mat_id` (a mesh job) at
+// nearly depth `t`: a second layer coincident with the hit there (skin under a
+// decal or blend layer). Which of two such layers is in front of a sample can
+// flip on round-off between two near-identical scenes, so per-surface shading
+// treats them as one surface.
+bool SurfaceHitNear(lrt_tri_scene *scene,
+                    const std::vector<TriangleSceneChunk> *chunks,
+                    const std::vector<FlatTri> &tris, const lrt_ray &ray,
+                    float t, uint32_t mat_id) {
+  const float w = std::max(std::fabs(t) * kSameLayerRelEps, kFrontFaceMinWindow);
+  if (chunks && !chunks->empty()) {
+    for (const TriangleSceneChunk &c : *chunks)
+      if (SurfaceHitNearIn(c.scene.get(), tris, c.first, c.count, ray, t - w, t + w, mat_id))
+        return true;
+    return false;
+  }
+  return SurfaceHitNearIn(scene, tris, 0, tris.size(), ray, t - w, t + w, mat_id);
+}
+
 // Whether any visible triangle lies on the ray: the existence test of
 // IntersectVisibleTriangle(Chunk)s without finding the closest hit, for
 // coverage-only samples.
@@ -4496,6 +4541,11 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
       for (int x = 0; x < img.width; x++) {
         Vec3 color{0.0f, 0.0f, 0.0f};
         int covered = 0;  // samples whose primary ray hit a surface
+        // -msaa per-surface: the centre's surface (mat_id) while its samples
+        // are queried; a sample on a coincident layer of it reports
+        // kSameLayerTri.
+        uint32_t layer_mat = LRT_TRI_NO_HIT;
+        static constexpr uint32_t kSameLayerTri = LRT_TRI_NO_HIT - 1;
         // One primary sample at sub-pixel offset (jx, jy); `s` seeds the
         // per-sample streams. Sets *hit when the primary ray hit a surface.
         // coverage_only: report *hit only (Shade's hit test, no shading).
@@ -4558,6 +4608,11 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
             *hit = visible && th.prim_id != LRT_TRI_NO_HIT && size_t(th.prim_id) < tris.size();
             if (*hit) *tri_out = th.prim_id;
             *hit_t = *hit ? th.t : 0.0f;
+            // On another surface than layer_mat (the centre's): a layer of
+            // layer_mat at nearly the same depth makes it the same surface.
+            if (*hit && layer_mat != LRT_TRI_NO_HIT && tris[th.prim_id].mat_id != layer_mat &&
+                SurfaceHitNear(scene, triangle_chunks, tris, ray, th.t, layer_mat))
+              *tri_out = kSameLayerTri;
             return Vec3{0, 0, 0};
           }
           if (coverage_only) {
@@ -4648,6 +4703,8 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
             bool h = false;
             float ct = 0.0f;
             sample_at(0, 0.5f, 0.5f, &ct, &h, false, &center_tri);
+            if (center_tri != LRT_TRI_NO_HIT && !opt.msaa_per_primitive)
+              layer_mat = tris[center_tri].mat_id;
           }
           for (int s = 0; s < opt.msaa; ++s) {
             float jx, jy;
@@ -4656,14 +4713,25 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
             bool hit = false;
             if (per_surface && center_hit) {
               // Storm shades each primitive covering the pixel once: a sample
-              // on the centre's triangle takes the centre's shade, a sample
-              // on another surface its own.
+              // on the centre's surface takes the centre's shade, a sample on
+              // another surface its own. By default a surface is a mesh job
+              // (one mesh, or one geom subset of it: its mat_id) plus layers
+              // coincident with it, not a triangle: which of two triangles
+              // owns a sample near their shared edge flips on round-off
+              // between two near-identical scenes, so a per-triangle test
+              // turns an in/out compare's 1-ulp point changes into changed
+              // pixels. -msaaPerPrimitive shades per triangle, as Storm.
               uint32_t tri = LRT_TRI_NO_HIT;
               if (tri_query) {
                 sample_at(s, jx, jy, &t, &hit, false, &tri);
                 if (!hit) continue;
                 ++covered;
-                if (tri == center_tri) { color = Add(color, center); continue; }
+                if (tri == center_tri || tri == kSameLayerTri ||
+                    (!opt.msaa_per_primitive && center_tri != LRT_TRI_NO_HIT &&
+                     tris[tri].mat_id == tris[center_tri].mat_id)) {
+                  color = Add(color, center);
+                  continue;
+                }
               }
               g_centre_attr = true;
               const Vec3 own = sample_at(s, jx, jy, &t, &hit);

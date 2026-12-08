@@ -11,7 +11,9 @@ default constant term.
   surface facing away from the light is that constant, sRGB-encoded (12 of 255), not the old 0.02.
 - A normals primvar whose element count does not match its interpolation is ignored (as Hydra).
 - -msaa with a transparent background shades each surface a pixel's samples see (a sample on the
-  centre's triangle takes the centre's shade), so interior edges between surfaces are smooth.
+  centre's mesh, or on a coincident layer of it, takes the centre's shade), so interior edges
+  between surfaces are smooth.
+- -msaaPerPrimitive shades every triangle a pixel's samples see; edges between meshes still blend.
 - -usdrecordLook is -usdrecordSidedness -usdrecordNormals -displayTransform srgb
   -transparentBackground -msaa 4.
 - Coincident surfaces under -usdrecordSidedness: a front face beats a single-sided back face at
@@ -134,6 +136,11 @@ def main():
                 if px[i * 4 + 3] == 255 and min(px[i * 4], px[i * 4 + 2]) >
                 0.65 * max(px[i * 4], px[i * 4 + 2]))
     check("-msaa shades each surface on an edge", mixed > 0, f"{mixed} mixed opaque pixels")
+    _, _, pp = render(exe, out / "edge.usda", out / "edge-perprim.png", ["-usdrecordLook", "-msaaPerPrimitive"])
+    mixed = sum(1 for i in range(w * h)
+                if pp[i * 4 + 3] == 255 and min(pp[i * 4], pp[i * 4 + 2]) >
+                0.65 * max(pp[i * 4], pp[i * 4 + 2]))
+    check("-msaaPerPrimitive shades each surface on an edge", mixed > 0, f"{mixed} mixed opaque pixels")
 
     for flag in (["-transparentBackground"], ["-msaa", "4"], ["-usdrecordNormals"]):
         r = subprocess.run([exe, str(tri), str(out / "gpu.png"), "-vk"] + flag,

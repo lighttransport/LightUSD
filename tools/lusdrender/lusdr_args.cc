@@ -324,6 +324,10 @@ void PrintUsage(const char *prog) {
       << "  -msaa <N>             usdrecord/Storm-style antialiasing: coverage from N\n"
       << "                        samples (2/4/8 use the standard GL/D3D positions),\n"
       << "                        shading once per pixel (CPU preview only).\n"
+      << "  -msaaPerPrimitive     With -msaa: shade every triangle a pixel's samples\n"
+      << "                        see (closest to Storm's image, but an in/out compare\n"
+      << "                        can flip on round-off at shared edges). Default:\n"
+      << "                        once per mesh, plus coincident layers.\n"
       << "  -vkDevice <N>         Select Vulkan physical-device index (default auto).\n"
       << "  -curveSegments <1..64> Spline samples per span for instanced GPU tubes (default 8)\n"
       << "  -vkInstancedStream    Offline instancing with one TLAS slice resident (all placements)\n"
@@ -1263,6 +1267,10 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
         return false;
       }
       opt->msaa_from_usdrecord_look = false;
+      continue;
+    }
+    OPT_MATCH(a == "-msaaPerPrimitive" || a == "--msaaPerPrimitive") {
+      opt->msaa_per_primitive = true;
       continue;
     }
     OPT_MATCH(a == "-vkr" || a == "--vkr") {

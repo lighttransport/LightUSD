@@ -392,6 +392,16 @@ each; the GPU backends reject them.
 | 4x multisampling: coverage per sample, shading once per pixel | `-msaa 4` |
 | Smooth generated normals for meshes without valid authored normals | `-usdrecordNormals` |
 
+Under `-msaa` with a transparent background, a sample on another surface than
+the pixel centre's is shaded itself, so edges where one mesh covers another
+blend as in Storm. By default a surface is a mesh (or one of its geom subsets)
+together with any layer lying almost on it. `-msaaPerPrimitive` shades every
+triangle a pixel's samples see, as Storm's per-primitive shading does. That
+is closer to Storm's image, but which of two triangles owns a sample near
+their shared edge can flip on a 1-ulp change of a point. An in/out comparison
+of two near-identical scenes then reports changed pixels that Storm does not.
+Use the flag to match an image, and leave it off to compare two scenes.
+
 `-usdrecordLook` turns on all five, and also takes usdrecord's shading and
 scene defaults:
 
