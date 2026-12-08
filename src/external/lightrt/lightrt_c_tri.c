@@ -13234,11 +13234,19 @@ static size_t tri_intersect_n_impl(const lrt_tri_scene *s, const lrt_ray *ray,
         if (width == 4) {
             /* tri_slab_scalar for the 4 children at once: the same operations
              * per lane (minps/maxps are a<b?a:b / a>b?a:b, as tri_minf/maxf),
-             * so tnear and the accept test are bit-identical. */
+             * so tnear and the accept test are bit-identical. That includes
+             * SLAB_ROBUST (sinv, NaN-dropping operand order) and SLAB_INFLATE
+             * (tfar * K): without them this walk culled boxes the scalar walk
+             * keeps, and missed hits the scalar kernel finds. */
             const __m128 ox = _mm_set1_ps(rc.org[0]), oy = _mm_set1_ps(rc.org[1]),
                          oz = _mm_set1_ps(rc.org[2]);
+#ifdef LRT_TRI_SLAB_ROBUST
+            const __m128 ix = _mm_set1_ps(rc.sinv[0]), iy = _mm_set1_ps(rc.sinv[1]),
+                         iz = _mm_set1_ps(rc.sinv[2]);
+#else
             const __m128 ix = _mm_set1_ps(rc.invd[0]), iy = _mm_set1_ps(rc.invd[1]),
                          iz = _mm_set1_ps(rc.invd[2]);
+#endif
             const __m128 tlx = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(nv.lo_x), ox), ix);
             const __m128 thx = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(nv.hi_x), ox), ix);
             const __m128 tly = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(nv.lo_y), oy), iy);
@@ -13246,11 +13254,14 @@ static size_t tri_intersect_n_impl(const lrt_tri_scene *s, const lrt_ray *ray,
             const __m128 tlz = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(nv.lo_z), oz), iz);
             const __m128 thz = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(nv.hi_z), oz), iz);
             const __m128 tnear = _mm_max_ps(
-                _mm_max_ps(_mm_min_ps(tlx, thx), _mm_min_ps(tly, thy)),
-                _mm_max_ps(_mm_min_ps(tlz, thz), _mm_set1_ps(rc.tmin)));
-            const __m128 tfar = _mm_min_ps(
+                _mm_max_ps(TRI_SLAB_TN_PS(tlx, thx), TRI_SLAB_TN_PS(tly, thy)),
+                _mm_max_ps(TRI_SLAB_TN_PS(tlz, thz), _mm_set1_ps(rc.tmin)));
+            __m128 tfar = _mm_min_ps(
                 _mm_min_ps(_mm_max_ps(tlx, thx), _mm_max_ps(tly, thy)),
                 _mm_min_ps(_mm_max_ps(tlz, thz), _mm_set1_ps(prune_t)));
+#ifdef LRT_TRI_SLAB_INFLATE
+            tfar = _mm_mul_ps(tfar, _mm_set1_ps(TRI_SLAB_K));
+#endif
             int mask = _mm_movemask_ps(_mm_cmple_ps(tnear, tfar)) & ((1 << nv.n) - 1);
             float tn[4];
             _mm_storeu_ps(tn, tnear);
