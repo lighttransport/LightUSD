@@ -236,7 +236,7 @@ extern "C" int lrt_d3d11_trace_scene(lrt_d3d11_engine* e, const lrt_tri_scene* s
 
   void* blob = nullptr;
   size_t blob_n = 0;
-  lrt_result sr = lrt_tri_scene_save_to_memory(s, &blob, &blob_n);
+  lrt_result sr = lrt_tri_scene_save_to_memory_edges(s, &blob, &blob_n);
   if (sr != LRT_RESULT_OK) {
     set_err(e, "scene not GPU-traceable (quantized/curve/user?)");
     if (err) *err = sr;

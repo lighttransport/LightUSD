@@ -47,6 +47,16 @@ Core CPU kernel (`lightrt_c_tri.{c,h}`), not upstream:
 - MinGW/MSVC Windows portability (`_aligned_malloc`, `<threads.h>` gating,
   `_BitScanReverse64`/`Forward` fallbacks; 32-bit MSVC scans the two halves
   with `_BitScanReverse`)
+- `lrt_tri_scene_save_to_memory_edges()`: serializes a watertight scene with
+  classic edge leaves (v0, v1 - v0, v2 - v0; header flags 4/8 and the aux
+  vertex region dropped), byte-identical in the block region to a
+  `-DLRT_TRI_NO_WATERTIGHT_TRI` build. The D3D11/D3D12 uploads use it, because
+  their shaders read edge blocks and have no watertight leaf (Vulkan, HIP and
+  CUDA read the exact vertices from the aux region). Drop it once the D3D
+  shaders get the watertight leaf.
+- the SSE 4-child node test in the `lrt_tri_intersect_n` walk mirrors the
+  robust, inflated slab (upstream LightRT branch `fix-nhit-sse-slab`; drop
+  this note once that is merged and re-synced)
 
 Vulkan (`lightrt_c_vk.c`):
 - ray-query AS build inputs are **staged into device-local memory** (the AS build

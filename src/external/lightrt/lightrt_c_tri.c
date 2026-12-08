@@ -16365,6 +16365,30 @@ lrt_result lrt_tri_scene_save_to_memory(const lrt_tri_scene *s, void **buf,
     return LRT_RESULT_OK;
 }
 
+lrt_result lrt_tri_scene_save_to_memory_edges(const lrt_tri_scene *s,
+                                              void **buf, size_t *n) {
+    lrt_result r = lrt_tri_scene_save_to_memory(s, buf, n);
+    if (r != LRT_RESULT_OK) return r;
+    lrt_tri_file_header h;
+    memcpy(&h, *buf, sizeof(h));
+    if (!(h.flags & 4u) || h.prim_kind != (uint32_t)TRI_PRIM_TRI) return r;
+    const uint32_t w = h.layout;
+    for (uint32_t b = 0; b < h.block_count; b++) {
+        float *f = (float *)(void *)((unsigned char *)*buf + h.block_offset +
+                                     (size_t)b * h.block_stride);
+        for (uint32_t l = 0; l < w; l++)
+            for (uint32_t a = 0; a < 3; a++) {
+                f[(3 + a) * w + l] -= f[a * w + l]; /* e1 = v1 - v0 */
+                f[(6 + a) * w + l] -= f[a * w + l]; /* e2 = v2 - v0 */
+            }
+    }
+    h.flags &= ~(4u | 8u);
+    h.aux_offset = 0;
+    h.aux_size = 0;
+    memcpy(*buf, &h, sizeof(h));
+    return r;
+}
+
 lrt_result lrt_tri_scene_save(const lrt_tri_scene *s, const char *path) {
     if (!path) return LRT_RESULT_INVALID_ARGUMENT;
     void *buf;

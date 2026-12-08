@@ -895,6 +895,15 @@ lrt_result lrt_tri_scene_save(const lrt_tri_scene *s, const char *path);
 lrt_result lrt_tri_scene_save_to_memory(const lrt_tri_scene *s, void **buf,
                                         size_t *n);
 
+/* lightusd-local: as lrt_tri_scene_save_to_memory, but a watertight triangle
+ * scene (vertex-format leaves, header flag 4) is written in the classic edge
+ * format instead (leaf v0, e1 = v1 - v0, e2 = v2 - v0; flags 4/8 and the aux
+ * vertex region dropped). For the D3D11/D3D12 backends, whose kernels run the
+ * Moller-Trumbore leaf on edge blocks and do not read exact vertices. Other
+ * scenes are saved unchanged. */
+lrt_result lrt_tri_scene_save_to_memory_edges(const lrt_tri_scene *s,
+                                              void **buf, size_t *n);
+
 /* Load (copying, fully owned by the returned scene). Returns NULL on error. */
 lrt_tri_scene *lrt_tri_scene_load(const char *path, lrt_result *err);
 lrt_tri_scene *lrt_tri_scene_load_from_memory(const void *buf, size_t n,
