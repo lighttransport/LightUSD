@@ -1630,6 +1630,23 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
         ft.purpose_bit = purpose_bit;
         ft.mat_id = 0;
         ft.double_sided = ds_flag;
+        if (have_normal_attribute) {
+          // Sum of per-corner hashes: the same key whichever corner a
+          // reordered face starts from. Coarse quantization (1/256) so float
+          // round-off in a round trip does not change it.
+          uint32_t key = 0;
+          const Vec3 cn[3] = {norm_at(cursor + 0, i0, n), norm_at(corner1, i1, n),
+                              norm_at(corner2, i2, n)};
+          for (const Vec3 &c : cn) {
+            uint32_t h = 2166136261u;
+            for (float x : {c.x, c.y, c.z}) {
+              h ^= uint32_t(int32_t(std::lrint(x * 256.0f)));
+              h *= 16777619u;
+            }
+            key += h ^ (h >> 16);
+          }
+          ft.shade_key = uint16_t(key | 1u);  // nonzero when authored
+        }
         tris->push_back(ft);
       } else {
         TriInfo tri = tmpl;  // per-mesh material; per-tri geometry below

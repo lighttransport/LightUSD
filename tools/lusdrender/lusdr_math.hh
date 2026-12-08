@@ -340,7 +340,13 @@ struct FlatTri {
   // flat tri keeps rendering from both sides). Stamped from the authored value
   // at every mesh creation site; 0 = single-sided -> back-face culled.
   uint8_t double_sided{1};
+  // Hash of the quantized authored corner normals, independent of corner order
+  // (0 = none authored). Breaks ties between coincident triangles of equal
+  // geometry; fits the struct's tail padding.
+  uint16_t shade_key{0};
 };
+static_assert(sizeof(FlatTri) == 4 * sizeof(Vec3) + 12,
+              "shade_key must stay in FlatTri's tail padding");
 
 // Build a full TriInfo from a material record (positions/normal are filled by the
 // caller from the vertex soup). Used by ResolveTLASHit for instanced mesh hits.

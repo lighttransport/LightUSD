@@ -77,17 +77,35 @@ bool VecLess(const Vec3 &a, const Vec3 &b) {
   return a.z < b.z;
 }
 
-// Strict order on triangles from their geometry only (sorted vertices).
+// Strict order on triangles from their geometry (sorted vertices), then their
+// authored corner normals. Vertices are compared on a power-of-two grid 2^-16 of
+// the larger coordinate magnitude, so two coincident faces whose points differ
+// by float round-off (a round trip of the same meshes) compare equal and do not
+// flip on an ulp; coincident faces of different meshes with different normals
+// (a hard-edged duplicate) are then ordered by their normals, which a round
+// trip preserves.
 bool TriGeometryLess(const FlatTri &a, const FlatTri &b) {
-  Vec3 va[3] = {a.p0, a.p1, a.p2};
-  Vec3 vb[3] = {b.p0, b.p1, b.p2};
+  float m = 0.0f;
+  for (const FlatTri *t : {&a, &b})
+    for (const Vec3 &p : {t->p0, t->p1, t->p2})
+      m = std::max({m, std::fabs(p.x), std::fabs(p.y), std::fabs(p.z)});
+  const float g = (m > 0.0f && std::isfinite(m))
+                      ? std::ldexp(1.0f, std::ilogb(m) - 16)
+                      : 1.0f;
+  const float ig = 1.0f / g;  // exact: g is a power of two
+  auto q = [ig](const Vec3 &p) {
+    return Vec3{std::nearbyint(p.x * ig), std::nearbyint(p.y * ig),
+                std::nearbyint(p.z * ig)};
+  };
+  Vec3 va[3] = {q(a.p0), q(a.p1), q(a.p2)};
+  Vec3 vb[3] = {q(b.p0), q(b.p1), q(b.p2)};
   std::sort(va, va + 3, VecLess);
   std::sort(vb, vb + 3, VecLess);
   for (int k = 0; k < 3; ++k) {
     if (VecLess(va[k], vb[k])) return true;
     if (VecLess(vb[k], va[k])) return false;
   }
-  return false;
+  return a.shade_key < b.shade_key;
 }
 
 constexpr float kFrontFaceMinWindow = 1.0e-6f;

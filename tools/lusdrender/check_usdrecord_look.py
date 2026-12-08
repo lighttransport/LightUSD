@@ -111,7 +111,7 @@ def main():
 
     # Two overlapping coplanar front faces of different colours: the winner depends on geometry
     # only, so swapping their order in the scene (as a round trip that reorders faces does) changes
-    # nothing. (Exact duplicates have no geometric difference; those keep scene order.)
+    # nothing.
     red = mesh("Red", "[0, 1, 2]", "(0, 0, 1)").replace("(0.6, 0.6, 0.6)", "(0.9, 0.1, 0.1)")
     blue = mesh("Blue", "[1, 2, 0]", "(0, 0, 1)", x=0.25).replace("(0.6, 0.6, 0.6)", "(0.1, 0.1, 0.9)")
     scene(out / "red-blue.usda", [red, blue])
@@ -120,6 +120,25 @@ def main():
     _, _, b = render(exe, out / "blue-red.usda", out / "blue-red.png", ["-usdrecordLook"])
     bad = sum(1 for i in range(w * h) if a[i * 4:i * 4 + 4] != b[i * 4:i * 4 + 4])
     check("coincident winner independent of scene order", bad == 0, f"{bad} pixels differ")
+
+    # Two meshes with the same face but different normals (a hard-edged duplicate, e.g. an "up"
+    # and a "down" variant of one part): which copy is shown must not depend on float round-off,
+    # which a round trip moves by an ulp. Nudge one copy's vertex by an ulp in one scene and the
+    # other copy's in the other (scene order swapped too): equal geometry, to round-off, falls back
+    # to the authored normals, so both images match.
+    def nudged(m):
+        out_m = m.replace("(1.0, -1, 0)", "(1.0, -0.99999994, 0)")
+        assert out_m != m
+        return out_m
+    up = mesh("Up", "[0, 1, 2]", "(0.6, 0, 0.8)")
+    dn = mesh("Dn", "[0, 1, 2]", "(-0.6, 0, 0.8)")
+    scene(out / "up-ulp.usda", [nudged(up), dn])
+    scene(out / "dn-ulp.usda", [nudged(dn), up])
+    _, _, a = render(exe, out / "up-ulp.usda", out / "up-ulp.png", ["-usdrecordLook"])
+    _, _, b = render(exe, out / "dn-ulp.usda", out / "dn-ulp.png", ["-usdrecordLook"])
+    bad = sum(1 for i in range(w * h) if a[i * 4:i * 4 + 4] != b[i * 4:i * 4 + 4])
+    check("coincident duplicate with other normals: stable under round-off", bad == 0,
+          f"{bad} pixels differ")
 
     # A red triangle in front of a larger blue one: on the red edge the pixel is fully covered by
     # two surfaces, and -msaa shades each surface its samples see (as Storm's per-primitive
