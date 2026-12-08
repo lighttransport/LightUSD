@@ -394,16 +394,24 @@ each; the GPU backends reject them.
 
 Under `-msaa` with a transparent background, a sample on another surface than
 the pixel centre's is shaded itself, so edges where one mesh covers another
-blend as in Storm. By default a surface is a mesh (or one of its geom subsets)
-together with any layer lying almost on it. `-msaaPerPrimitive` shades every
-triangle a pixel's samples see, as Storm's per-primitive shading does. That
-is closer to Storm's image, but which of two triangles owns a sample near
-their shared edge can flip on a 1-ulp change of a point. An in/out comparison
-of two near-identical scenes then reports changed pixels that Storm does not.
-Use the flag to match an image, and leave it off to compare two scenes.
+blend as in Storm. `-msaaPerPrimitive` shades every triangle a pixel's samples
+see, as Storm's per-primitive shading does, so edges inside a mesh (overlapping
+hair cards, an eyelid on skin) blend too; `-usdrecordLook` turns it on.
+`-msaaPerMesh` (the default without `-usdrecordLook`) shades once per mesh, or
+one of its geom subsets, together with any layer lying almost on it.
 
-`-usdrecordLook` turns on all five, and also takes usdrecord's shading and
-scene defaults:
+A covered sample is shaded at the pixel centre, as Storm evaluates a
+fragment, with the triangle's attributes extrapolated past its edge. This
+also applies on a silhouette, where the centre itself misses. Under
+`-usdrecordSidedness`, faces whose depths agree to round-off (2e-6 of the
+distance) count as coincident: a front face wins over a single-sided back
+face, then a key from the geometry and the authored normals decides, so a
+round trip that moves points by an ulp or reorders faces shows the same
+surface. Faces farther apart are separate surfaces, and the nearer one wins
+as in Storm's depth test.
+
+`-usdrecordLook` turns on all five plus `-msaaPerPrimitive`, and also takes
+usdrecord's shading and scene defaults:
 
 | usdrecord behaviour | under `-usdrecordLook` |
 | --- | --- |

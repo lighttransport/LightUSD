@@ -4741,13 +4741,12 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
             if (per_surface && center_hit) {
               // Storm shades each primitive covering the pixel once: a sample
               // on the centre's surface takes the centre's shade, a sample on
-              // another surface its own. By default a surface is a mesh job
-              // (one mesh, or one geom subset of it: its mat_id) plus layers
-              // coincident with it, not a triangle: which of two triangles
-              // owns a sample near their shared edge flips on round-off
-              // between two near-identical scenes, so a per-triangle test
-              // turns an in/out compare's 1-ulp point changes into changed
-              // pixels. -msaaPerPrimitive shades per triangle, as Storm.
+              // another surface its own. -msaaPerPrimitive (on with
+              // -usdrecordLook) makes a surface a triangle, as Storm.
+              // -msaaPerMesh makes it a mesh job (one mesh, or one geom
+              // subset of it: its mat_id) plus layers coincident with it, so
+              // which of two triangles owns a sample near their shared edge
+              // cannot change the pixel.
               uint32_t tri = LRT_TRI_NO_HIT;
               if (tri_query) {
                 sample_at(s, jx, jy, &t, &hit, false, &tri);
