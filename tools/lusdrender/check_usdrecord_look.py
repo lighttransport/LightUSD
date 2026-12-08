@@ -19,6 +19,8 @@ default constant term.
 - Coincident surfaces under -usdrecordSidedness: a front face beats a single-sided back face at
   the same depth, whatever the scene order (no round-off speckles); between two front faces the
   winner depends on geometry only, not on face or prim order.
+- "Same depth" is round-off only: a back face 5e-5 of the distance in front of a front face is
+  the nearer surface and shows, as Storm's depth test keeps it.
 - GPU backends reject the CPU-only options.
 """
 import subprocess
@@ -108,6 +110,18 @@ def main():
         _, _, px = render(exe, out / f"{name}.usda", out / f"{name}.png", ["-usdrecordLook"])
         bad = sum(1 for i in range(w * h) if px[i * 4:i * 4 + 4] != ref[i * 4:i * 4 + 4])
         check(f"coincident front face wins ({name})", bad == 0, f"{bad} pixels differ")
+
+    # A single-sided back face a little in front of the front face (5e-5 of the camera distance:
+    # a thin folded card, not round-off) is the nearer surface, so it shows (dark), as Storm's
+    # depth test keeps it.
+    thin_back = back.replace("[(-1.0, -1, 0), (1.0, -1, 0), (0.0, 1, 0)]",
+                             "[(-1.0, -1, 0.00025), (1.0, -1, 0.00025), (0.0, 1, 0.00025)]")
+    assert thin_back != back
+    scene(out / "thin-back.usda", [front, thin_back])
+    _, _, px = render(exe, out / "thin-back.usda", out / "thin-back.png", ["-usdrecordLook"])
+    c = ((h // 2) * w + w // 2) * 4
+    check("a back face just in front of a front face is seen", px[c] < ref[c] // 2,
+          f"centre {px[c]} vs front-only {ref[c]}")
 
     # Two overlapping coplanar front faces of different colours: the winner depends on geometry
     # only, so swapping their order in the scene (as a round trip that reorders faces does) changes
