@@ -187,6 +187,7 @@
     ['setBuildVertexIndices', 6], ['setEnableComposition', 7],
     ['setEnableValueClips', 8], ['setLoadTextureInNative', 9],
     ['setCombineUDIMTiles', 10], ['setIncludeCustomAnimation', 11],
+    ['setPreferPreviewSurface', 12],
     ['setDeferTangentComputation', 5, true]
   ];
   for (const [name, kind, inverted = false] of renderFlags) {

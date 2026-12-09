@@ -29,6 +29,7 @@ class RenderStream {
   RenderStream();
   ~RenderStream();
 
+  void setPreferPreviewSurface(bool enabled) { prefer_preview_surface_ = enabled; }
   void setMaterialDedup(bool enabled) { material_dedup_ = enabled; }
   void setMeshMerge(bool enabled) { mesh_merge_ = enabled; }
   void setMeshMergeBakeTransform(bool enabled) {
@@ -51,6 +52,7 @@ class RenderStream {
   void setIncludeCustomAnimation(bool enabled) { include_custom_animation_ = enabled; }
   int renderFlag(uint8_t kind) const {
     switch (kind) {
+      case 12: return prefer_preview_surface_ ? 1 : 0;
       case 0: return material_dedup_ ? 1 : 0;
       case 1: return mesh_merge_ ? 1 : 0;
       case 2: return mesh_merge_bake_transform_ ? 1 : 0;
@@ -1011,6 +1013,7 @@ class RenderStream {
   // authored, captured before in-place composition consumes the arcs.
   std::vector<std::string> authored_arc_paths_[3];
   bool authored_arc_present_[3] = {false, false, false};
+  bool prefer_preview_surface_ = false;
   bool material_dedup_ = false;
   bool mesh_merge_ = false;
   bool mesh_merge_bake_transform_ = true;  // legacy default: bake merged meshes

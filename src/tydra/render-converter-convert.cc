@@ -133,8 +133,9 @@ void AppendDegradationDiagnostics(RenderScene* scene) {
     }
     for (const auto& diagnostic : material.diagnostics) {
       scene->conversion_diagnostics.push_back({
-          material.default_fallback ? ConversionDisposition::Approximated
-                                    : ConversionDisposition::PreservedUnsupported,
+          (material.default_fallback || material.mdl_config.approximated)
+              ? ConversionDisposition::Approximated
+              : ConversionDisposition::PreservedUnsupported,
           material.prim_path, diagnostic.message});
     }
   }

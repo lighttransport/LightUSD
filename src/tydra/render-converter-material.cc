@@ -12,6 +12,7 @@
 #include "schema/color-space.hh"
 #include "eval/value-clip.hh"
 #include "resolver/asset-resolver.hh"
+#include "mdl/mdl-module.hh"
 #include "materialx.hh"
 #include "layer/asset-anchor.hh"
 #include "schema/usdPhysics.hh"
@@ -538,6 +539,32 @@ bool RenderSceneConverter::Impl::ConvertMaterial(const Stage& stage,
   std::vector<UsdPrim> degraded_candidates;
 
   std::vector<UsdPrim> candidates;
+  if (config_.material.prefer_preview_surface) {
+    const auto surface = ::lightusd::ComputeTerminalSource(stage, prim, {});
+    const auto preview = stage.GetPrimAtPath(SourcePrimPathFromConnection(surface));
+    // A universal preview cannot represent lens transmission independently
+    // of opacity. Prefer the authored MaterialX terminal for glass.
+    if (::lightusd::IsPreviewSurface(preview)) {
+      const auto mtlx_surface = ::lightusd::ComputeTerminalSource(stage, prim, {"mtlx"});
+      const auto mtlx = stage.GetPrimAtPath(SourcePrimPathFromConnection(mtlx_surface));
+      std::string id;
+      if (GetToken(mtlx, "info:id", &id)) {
+        const char* input = nullptr;
+        if (IsOpenPBRShaderId(id)) {
+          input = "transmission_weight";
+        } else if (IsStandardSurfaceShaderId(id)) {
+          input = "transmission";
+        }
+        ShaderParam transmission;
+        if (input && ExtractShaderParam(stage, mtlx, input, &transmission,
+                                        nullptr) &&
+            transmission.value.x > kAlphaEpsilon) {
+          candidates.push_back(mtlx);
+        }
+      }
+    }
+    if (preview.IsValid()) candidates.push_back(preview);
+  }
   // Materials exported by Blender commonly author both a PreviewSurface
   // fallback on outputs:surface and the authoritative MaterialX graph on
   // outputs:mtlx:surface. Prefer the explicit MaterialX render context; using
@@ -600,6 +627,147 @@ bool RenderSceneConverter::Impl::ConvertMaterial(const Stage& stage,
       }
     }
   }
+  // Read MDL provenance even when a portable terminal takes precedence.
+  const auto mdl_terminal = ::lightusd::ComputeTerminalSource(stage, prim, {"mdl"});
+  const auto mdl_shader = stage.GetPrimAtPath(SourcePrimPathFromConnection(mdl_terminal));
+  auto& mdl_info = out->mdl_config;
+  std::string implementation;
+  if (mdl_shader.IsValid() &&
+      ReadStringLikeProperty(mdl_shader, "info:implementationSource", &implementation) &&
+      implementation == "sourceAsset" &&
+      ReadStringLikeProperty(mdl_shader, "info:mdl:sourceAsset", &mdl_info.source_asset)) {
+    ReadStringLikeProperty(mdl_shader, "info:mdl:sourceAsset:subIdentifier", &mdl_info.definition);
+    ReadStringLikeProperty(prim, "config:mdl:version", &mdl_info.version);
+    ReadStringLikeProperty(prim, "config:mdl:moduleName", &mdl_info.module_name);
+    mdl_info.resolved_asset = ResolveAssetPath(mdl_info.source_asset, AssetAnchorOf(mdl_shader));
+  }
+
+  auto convert_mdl = [&]() {
+    if (mdl_info.definition.empty() || mdl_info.source_asset.empty()) return false;
+    std::string package, entry;
+    const auto& module_path = AssetResolver::ParsePackagePath(mdl_info.source_asset, &package, &entry)
+        ? entry : mdl_info.source_asset;
+    const std::string basename = module_path.substr(module_path.find_last_of("/\\") + 1);
+    if (basename.size() <= 4 || basename.substr(basename.size() - 4) != ".mdl") return false;
+    if (mdl_info.module_name.empty()) mdl_info.module_name = basename.substr(0, basename.size() - 4);
+    const std::string definition =
+        mdl_info.definition.substr(mdl_info.definition.find_last_of(':') + 1);
+    const auto* forward = mdl_shader.GetPropertyValue("config:mdl:omniPbr");
+    const bool synthetic = forward != nullptr;
+    mdl::Module module;
+    const mdl::Material* declared = nullptr;
+    const bool builtin = basename == "OmniPBR.mdl" && definition == "OmniPBR";
+    if (!synthetic) {
+      AssetResolver local_resolver;
+      const auto& resolver = config_.asset_resolver ? *config_.asset_resolver : local_resolver;
+      std::string source;
+      if (resolver.ReadAssetToString(mdl_info.resolved_asset, &source, nullptr, mdl::kMaxModuleBytes) &&
+          mdl::Parse(source, &module)) {
+        mdl_info.version = module.version;
+        const auto found = module.materials.find(definition);
+        if (found != module.materials.end()) declared = &found->second;
+      } else if (!builtin) {
+        out->diagnostics.push_back({MaterialDiagnosticKind::UnsupportedShader,
+            out->prim_path, mdl_shader.GetPath().str(), mdl_info.definition,
+            "MDL source could not be read or inspected"});
+      }
+    }
+    if (!builtin && !(forward && forward->as_bool() && *forward->as_bool()) &&
+        !(declared && declared->omni_pbr)) return false;
+
+    const ::lightusd::AttributeEval eval(&stage);
+    auto input = [&](const char* name, bool* module_value = nullptr) -> Value {
+      std::string alias;
+      bool use_alias = ReadStringLikeProperty(mdl_shader,
+          (std::string("config:mdl:forward:") + name).c_str(), &alias);
+      if (declared) {
+        auto found = declared->aliases.find(name);
+        if (found != declared->aliases.end()) {
+          alias = found->second;
+          use_alias = true;
+        }
+      }
+      const auto value = eval.EvalAt(mdl_shader, "inputs:" + (use_alias ? alias : name), config_.time_code);
+      if (value.success) return value.value;
+      if (const auto* literal = mdl_shader.GetPropertyValue(std::string("config:mdl:literal:") + name))
+        return *literal;
+      if (const auto* fallback = mdl_shader.GetPropertyValue("config:mdl:default:" +
+                                                           (use_alias ? alias : name)))
+        return *fallback;
+      if (declared) {
+        const auto literal = declared->overrides.find(name);
+        const auto fallback = declared->defaults.find(use_alias ? alias : name);
+        if (module_value) *module_value = true;
+        if (literal != declared->overrides.end()) return literal->second;
+        if (fallback != declared->defaults.end()) return fallback->second;
+      }
+      return {};
+    };
+    auto preview = std::make_unique<OpenPBRSurfaceShader>();
+    SetParamFloat3(&preview->base_color, 0.2f, 0.2f, 0.2f);
+    SetParamFloat(&preview->specular_roughness, 0.5f);
+    ValueToShaderParam(input("diffuse_color_constant"), &preview->base_color);
+    ValueToShaderParam(input("reflection_roughness_constant"), &preview->specular_roughness);
+    ValueToShaderParam(input("metallic_constant"), &preview->base_metalness);
+    ShaderParam tint;
+    if (ValueToShaderParam(input("diffuse_tint"), &tint)) {
+      preview->base_color.value.x *= tint.value.x;
+      preview->base_color.value.y *= tint.value.y;
+      preview->base_color.value.z *= tint.value.z;
+    }
+    ShaderParam bump;
+    if (ValueToShaderParam(input("bump_factor"), &bump)) preview->normal_map_scale = bump.as_float();
+
+    auto texture = [&](const char* name, ShaderParam* parameter, bool color) {
+      if (!scene) return;
+      bool module_value = false;
+      const Value value = input(name, &module_value);
+      const auto asset = value.as_asset_path();
+      if (!asset || std::string(asset).empty()) return;
+      const std::string path(asset);
+      const uint32_t anchor = module_value
+          ? ::lightusd::InternAssetAnchor(AssetResolver::IsPackagePath(mdl_info.resolved_asset)
+                ? mdl_info.resolved_asset
+                : mdl_info.resolved_asset.substr(0, mdl_info.resolved_asset.find_last_of("/\\") + 1))
+          : AssetAnchorOf(mdl_shader);
+      const std::string resolved = ResolveAssetPath(path, anchor);
+      const auto space = color ? ColorSpace::sRGB : ColorSpace::Raw;
+      int32_t image_id = FindCachedImageId(scene, resolved, space);
+      if (image_id < 0) {
+        TextureImage image;
+        if (config_.material.load_textures && !LoadTexture(resolved, &image) &&
+            !config_.material.allow_missing_textures) return;
+        image.name = name;
+        image.asset_identifier = path;
+        image.resolved_path = resolved;
+        image.color_space = space;
+        image_id = static_cast<int32_t>(scene->images.size());
+        scene->images.push_back(std::move(image));
+        RememberImageId(scene, resolved, space, image_id);
+      }
+      RenderTexture tex;
+      tex.name = name;
+      tex.asset_path = path;
+      tex.image_id = image_id;
+      tex.source_color_space = color ? "sRGB" : "raw";
+      tex.wrap_s = tex.wrap_t = WrapMode::Repeat;
+      tex.output_channel = RenderTexture::Channel::RGB;
+      parameter->texture_id = static_cast<int32_t>(scene->textures.size());
+      scene->textures.push_back(std::move(tex));
+    };
+    texture("diffuse_texture", &preview->base_color, true);
+    texture("reflectionroughness_texture", &preview->specular_roughness, false);
+    texture("metallic_texture", &preview->base_metalness, false);
+    texture("normalmap_texture", &preview->normal, false);
+    out->shader_type = RenderMaterial::ShaderType::OpenPBR;
+    out->openpbr = std::move(preview);
+    mdl_info.approximated = true;
+    out->diagnostics.push_back({MaterialDiagnosticKind::DegradedMaterial,
+        out->prim_path, mdl_shader.GetPath().str(), mdl_info.definition,
+        "MDL surface rendered with the portable OmniPBR preview"});
+    return true;
+  };
+  if (config_.material.prefer_mdl_preview) found_shader = convert_mdl();
   const size_t child_count = prim.GetChildCount();
   for (size_t i = 0; i < child_count; ++i) {
     const UsdPrim child = prim.GetChildAt(i);
@@ -726,7 +894,8 @@ bool RenderSceneConverter::Impl::ConvertMaterial(const Stage& stage,
         out->openpbr->nodegraph_json =
             BuildCoreMaterialXGraphJson(stage, child);
         if (out->openpbr->opacity.is_texture() ||
-            out->openpbr->opacity.value.x < 1.0f - kAlphaEpsilon) {
+            out->openpbr->opacity.value.x < 1.0f - kAlphaEpsilon ||
+            out->openpbr->transmission_weight.value.x > kAlphaEpsilon) {
           out->alpha_mode = RenderMaterial::AlphaMode::Blend;
         }
         found_shader = true;
@@ -791,6 +960,14 @@ bool RenderSceneConverter::Impl::ConvertMaterial(const Stage& stage,
         out->mtlx_config = std::move(mtlx_out.mtlx_config);
       }
     }
+  }
+
+  if (!found_shader && !config_.material.prefer_mdl_preview) found_shader = convert_mdl();
+  if (!found_shader && !mdl_info.source_asset.empty()) {
+    degraded_candidates.insert(degraded_candidates.begin(), mdl_shader);
+    out->diagnostics.push_back({MaterialDiagnosticKind::UnsupportedShader,
+        out->prim_path, mdl_shader.GetPath().str(), mdl_info.definition,
+        "MDL surface is outside the portable OmniPBR preview"});
   }
 
   if (!found_shader) {

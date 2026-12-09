@@ -16,6 +16,7 @@
 
 #include "layer/asset-anchor.hh"
 #include "layer/layer.hh"
+#include "mdl/mdl-module.hh"
 #include "reader/usda-reader.hh"
 #include "reader/usdc-reader.hh"
 #include "reader/usdz-reader.hh"
@@ -34,6 +35,64 @@ namespace lightusd {
 namespace pcp {
 
 namespace {
+bool IsMdlIdentifier(const std::string& key) {
+  std::string package, entry;
+  return EndsWithNoCase(
+      AssetResolver::ParsePackagePath(key, &package, &entry) ? entry : key,
+      ".mdl");
+}
+
+std::shared_ptr<Layer> LoadMdlLayer(const std::string& key, const uint8_t* data,
+                                   size_t size, std::string* warn, std::string* err) {
+  mdl::Module module;
+  if (!mdl::Parse(std::string_view(reinterpret_cast<const char*>(data), size), &module)) {
+    if (err) *err += "Invalid MDL module: " + key + "\n";
+    return nullptr;
+  }
+  if (warn && module.incomplete) *warn += "MDL declarations partly supported: " + key + "\n";
+
+  std::string package, entry;
+  const auto &filename = AssetResolver::ParsePackagePath(key, &package, &entry) ? entry : key;
+  const std::string basename = filename.substr(filename.find_last_of("/\\") + 1);
+  auto layer = std::make_shared<Layer>();
+  LayerBuilder builder(*layer);
+  builder.begin_prim("MDL", "Scope");
+  builder.add_property("config:mdl:version", Value(module.version));
+  builder.add_property("config:mdl:imports",
+      Value::MakeStringLikeArray(module.imports, TypeId::String));
+  builder.begin_prim("Materials", "Scope");
+  for (const auto& item : module.materials) {
+    const auto& material = item.second;
+    builder.begin_prim(material.name, "Material");
+    builder.current()->meta().apiSchemas().push_back("LightUSDMdlConfigAPI");
+    builder.add_property("config:mdl:version", Value(module.version));
+    builder.add_property("config:mdl:moduleName", Value(basename.substr(0, basename.size() - 4)));
+    builder.add_connection("outputs:mdl:surface",
+        Path("/MDL/Materials/" + material.name + "/Shader.outputs:out"));
+    builder.begin_prim("Shader", "Shader");
+    builder.add_property("outputs:out", Value::MakeToken(""));
+    builder.add_property("info:implementationSource", Value::MakeToken("sourceAsset"));
+    builder.add_property("info:mdl:sourceAsset", Value::MakeAssetPath("./" + basename));
+    builder.add_property("info:mdl:sourceAsset:subIdentifier", Value::MakeToken(material.name));
+    builder.add_property("config:mdl:omniPbr", Value(material.omni_pbr));
+    for (const auto& param : material.parameter_types)
+      builder.add_property("config:mdl:parameterType:" + param.first, Value(param.second));
+    for (const auto& param : material.defaults)
+      builder.add_property("config:mdl:default:" + param.first, param.second);
+    for (const auto& alias : material.aliases)
+      builder.add_property("config:mdl:forward:" + alias.first, Value(alias.second));
+    for (const auto& param : material.overrides)
+      builder.add_property("config:mdl:literal:" + param.first, param.second);
+    builder.end_prim();
+    builder.end_prim();
+  }
+  builder.end_prim();
+  builder.end_prim();
+  builder.finalize();
+  layer->build_path_index();
+  return layer;
+}
+
 bool IsPLYIdentifier(const std::string& key) {
   std::string package, entry;
   return EndsWithNoCase(
@@ -485,6 +544,28 @@ std::shared_ptr<Layer> LoadLayerFromFileUnstamped(
 
   if (ext == "usdz") {
     return LoadLayerFromUSDZ(resolved_path, std::string(), options, warn, err);
+  }
+
+  if (ext == "mdl") {
+    std::ifstream file(resolved_path, std::ios::binary | std::ios::ate);
+    size_t size = 0;
+    const size_t budget = MinNonZero(options.max_memory, mdl::kMaxModuleBytes);
+    if (!file || !SafeStreamSize(file, budget, &size)) {
+      if (err) *err += "Invalid MDL layer size: " + resolved_path + "\n";
+      return nullptr;
+    }
+    std::vector<uint8_t> bytes(size);
+    file.seekg(0);
+    if (size && !file.read(reinterpret_cast<char*>(bytes.data()),
+                           static_cast<std::streamsize>(size))) {
+      if (err) *err += "Could not read MDL layer: " + resolved_path + "\n";
+      return nullptr;
+    }
+    if (bytes.empty()) {
+      if (err) *err += "Empty MDL layer: " + resolved_path + "\n";
+      return nullptr;
+    }
+    return LoadMdlLayer(resolved_path, bytes.data(), bytes.size(), warn, err);
   }
 
   if (ext == "mtlx") {
@@ -1000,6 +1081,8 @@ std::shared_ptr<Layer> LoadLayerFromMemory(const std::string &key,
     return nullptr;
   }
 
+  if (IsMdlIdentifier(key)) return LoadMdlLayer(key, data, size, warn, err);
+
   if (size >= 8 && std::memcmp(data, "PXR-USDC", 8) == 0) {
     USDCLoadOptions lopts;
     lopts.crate_options.max_memory = options.max_memory;
@@ -1069,7 +1152,7 @@ std::shared_ptr<Layer> LoadLayerFromMemoryOwned(const std::string &key,
     if (err) *err += "Empty layer buffer for: " + key + "\n";
     return nullptr;
   }
-  if (IsPLYIdentifier(key))
+  if (IsPLYIdentifier(key) || IsMdlIdentifier(key))
     return LoadLayerFromMemory(key, reinterpret_cast<const uint8_t*>(data.data()),
                                 data.size(), warn, err, options);
 #if defined(LIGHTUSD_WITH_USDOBJ)

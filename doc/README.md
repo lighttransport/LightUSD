@@ -43,6 +43,7 @@ notes are removed rather than archived; find them in Git history.
   physics API.
 - [materialx.md](materialx.md) — MaterialX and OpenPBR material support
   (uses `blender_shader_nodes.json` / `blender_to_materialx_node_mapping.json`).
+- [MDL material previews](mdl.md) — MDL source import and Tydra OmniPBR previews.
 - [skinning.md](skinning.md) — UsdSkel skeletal animation and skinning.
 - [mjcf-mjx-support.md](mjcf-mjx-support.md) — MJCF / MuJoCo-MJX → USD support
   matrix.

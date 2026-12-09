@@ -131,7 +131,7 @@ bool StatRegularFile(const std::string& path, uint64_t* device,
 template <typename Container>
 bool ReadRegularFileInto(const std::string& path, bool verify_identity,
                          uint64_t expected_device, uint64_t expected_inode,
-                         Container* out, std::string* err) {
+                         Container* out, std::string* err, size_t max_bytes = 0) {
   if (!out) {
     if (err) *err += "ReadAsset: null output buffer\n";
     return false;
@@ -147,7 +147,7 @@ bool ReadRegularFileInto(const std::string& path, bool verify_identity,
     return false;
   }
   size_t size = 0;
-  if (!SafeStreamSize(f, 0, &size)) {
+  if (!SafeStreamSize(f, max_bytes, &size)) {
     if (err) *err += "ReadAsset: implausible file size: " + path + "\n";
     return false;
   }
@@ -177,7 +177,7 @@ bool ReadRegularFileInto(const std::string& path, bool verify_identity,
           static_cast<uint64_t>((std::numeric_limits<size_t>::max)()) &&
       static_cast<uint64_t>(st.st_size) <=
           static_cast<uint64_t>((std::numeric_limits<std::streamsize>::max)());
-  if (!plausible) {
+  if (!plausible || (max_bytes && static_cast<uint64_t>(st.st_size) > max_bytes)) {
     if (err) *err += "ReadAsset: implausible file: " + path + "\n";
     ::close(fd);
     return false;
@@ -1042,15 +1042,26 @@ bool AssetResolver::ReadAsset(const std::string& resolved_path,
 bool AssetResolver::ReadAssetToString(const std::string& resolved_path,
                                       std::string* out,
                                       std::string* err) const {
+  return ReadAssetToString(resolved_path, out, err, 0);
+}
+
+bool AssetResolver::ReadAssetToString(const std::string& resolved_path,
+                                      std::string* out, std::string* err,
+                                      size_t max_bytes) const {
   if (!out) {
     if (err) *err += "ReadAsset: null output buffer\n";
     return false;
   }
   if (alias_count_.load(std::memory_order_relaxed) != 0) {
     const std::string canonical = CanonicalPath(resolved_path);
-    if (canonical != resolved_path) return ReadAssetToString(canonical, out, err);
+    if (canonical != resolved_path) return ReadAssetToString(canonical, out, err, max_bytes);
   }
   out->clear();
+  const auto within_limit = [&](size_t size) {
+    if (!max_bytes || size <= max_bytes) return true;
+    if (err) *err += "ReadAsset: text exceeds byte budget: " + resolved_path + "\n";
+    return false;
+  };
 
   AssetReadCallback scheme_reader;
   const std::string scheme = GetIdentifierScheme(resolved_path);
@@ -1061,6 +1072,7 @@ bool AssetResolver::ReadAssetToString(const std::string& resolved_path,
     if (memory_it != memory_assets_.end()) {
       // Copy in place: memory assets are small by construction (the C ABI
       // enforces a byte budget), so no shared payload handle is needed.
+      if (!within_limit(memory_it->second->size())) return false;
       out->assign(memory_it->second->begin(), memory_it->second->end());
       return true;
     }
@@ -1072,6 +1084,7 @@ bool AssetResolver::ReadAssetToString(const std::string& resolved_path,
   if (HasAssetTranslator(resolved_path)) {
     std::vector<uint8_t> bytes;
     if (!ReadAsset(resolved_path, &bytes, err)) return false;
+    if (!within_limit(bytes.size())) return false;
     out->assign(bytes.begin(), bytes.end());
     return true;
   }
@@ -1081,6 +1094,7 @@ bool AssetResolver::ReadAssetToString(const std::string& resolved_path,
                           ? scheme_reader(resolved_path, &bytes, err)
                           : asset_reader_(resolved_path, &bytes, err);
     if (!read) return false;
+    if (!within_limit(bytes.size())) return false;
     out->assign(bytes.begin(), bytes.end());
     return true;
   }
@@ -1088,7 +1102,7 @@ bool AssetResolver::ReadAssetToString(const std::string& resolved_path,
   std::string package_file, package_entry;
   if (IsPackagePath(resolved_path) &&
       ParsePackagePath(resolved_path, &package_file, &package_entry))
-    return ReadAssetToString(package_file, out, err);
+    return ReadAssetToString(package_file, out, err, max_bytes);
 
   if (!scheme.empty()) {
     if (err) *err += "ReadAsset: no reader registered for scheme `" + scheme +
@@ -1107,7 +1121,7 @@ bool AssetResolver::ReadAssetToString(const std::string& resolved_path,
     if (err) *err += "native filesystem access is disabled\n";
     return false;
   }
-  return ReadRegularFileInto(resolved_path, false, 0, 0, out, err);
+  return ReadRegularFileInto(resolved_path, false, 0, 0, out, err, max_bytes);
 #endif
 }
 

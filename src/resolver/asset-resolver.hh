@@ -384,6 +384,10 @@ public:
   bool ReadAssetToString(const std::string& resolved_path, std::string* out,
                           std::string* err = nullptr) const;
 
+  /// Bounded text read. Native files are checked before allocating the buffer.
+  bool ReadAssetToString(const std::string& resolved_path, std::string* out,
+                         std::string* err, size_t max_bytes) const;
+
   /// Open asset bytes
   std::shared_ptr<std::vector<uint8_t>> OpenAsset(
       const ResolvedAsset& resolved_path) const;

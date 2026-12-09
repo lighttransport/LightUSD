@@ -27,6 +27,8 @@ struct DomainProperty {
 };
 
 constexpr DomainProperty kDomainProperties[] = {
+  {"LightUSDMdlConfigAPI", "config:mdl:version", "string", nullptr},
+  {"LightUSDMdlConfigAPI", "config:mdl:moduleName", "string", nullptr},
 #define LIGHTUSD_DOMAIN_BUILTIN(owner, applied)
 #define LIGHTUSD_DOMAIN_SCHEMA(name, parent)
 #define LIGHTUSD_DOMAIN_PROPERTY(schema, name, type, fallback) \
@@ -46,6 +48,7 @@ constexpr DomainProperty kDomainProperties[] = {
 };
 
 constexpr std::pair<std::string_view, std::string_view> kDomainParents[] = {
+  {"LightUSDMdlConfigAPI", "APISchemaBase"},
 #define LIGHTUSD_DOMAIN_BUILTIN(owner, applied)
 #define LIGHTUSD_DOMAIN_SCHEMA(name, parent) {name, parent},
 #define LIGHTUSD_DOMAIN_PROPERTY(schema, name, type, fallback)
@@ -84,6 +87,7 @@ constexpr std::pair<std::string_view, std::string_view> kDomainBuiltinAPIs[] = {
 // Schema kinds of the OpenUSD 26.11 domain catalogs (concreteTyped,
 // abstractTyped, singleApplyAPI, multipleApplyAPI, ...).
 constexpr std::pair<std::string_view, std::string_view> kDomainKinds[] = {
+  {"LightUSDMdlConfigAPI", "singleApplyAPI"},
 #define LIGHTUSD_DOMAIN_SCHEMA(name, parent)
 #define LIGHTUSD_DOMAIN_PROPERTY(schema, name, type, fallback)
 #define LIGHTUSD_DOMAIN_BUILTIN(owner, applied)
