@@ -20,7 +20,12 @@ for untrusted assets. MCP interface provided.
 [![PyPI version](https://img.shields.io/pypi/v/lightusd.svg)](https://pypi.org/project/lightusd/)
 [![npm version](https://img.shields.io/npm/v/lightusd.svg)](https://www.npmjs.com/package/lightusd)
 
-## Releases
+## Release history
+
+* v1.1.0 (RC)
+  * Added two USD Physics web demos.
+    * [SimReady](https://lighttransport.github.io/LightUSD/demos/simready-physics.html) lets you browse NVIDIA SimReady assets, pose articulated models, and run a gravity drop.
+    * [MuJoCo Menagerie](https://lighttransport.github.io/LightUSD/demos/physics-menagerie.html) lets you run MJCF models in the browser, interact with robots and soft bodies, and convert between MJCF and USD.
 
 * v1.0.0 (26.11)
   * First stable release.
