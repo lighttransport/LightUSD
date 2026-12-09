@@ -7,7 +7,7 @@ function escapeHTML(v) {
 const curatedIds = ['usd-viewer', 'webgpu-viewer', 'usd-assets', 'usd-physics', 'materialx-openchess', 'validation'];
 const overrides = {
   'materialx-openchess': { title: 'OpenChessSet', subtitle: 'Explore the USD Working Group chess scene. Notice: approximately 26 MB of data will be loaded.' },
-  'usd-physics': { title: 'USD Physics + MuJoCo', subtitle: 'Convert a Menagerie robot to USD and simulate its joints with MuJoCo.' }
+  'usd-physics': { title: 'MuJoCo Menagerie', subtitle: 'Browse and simulate Menagerie models, and compare MJCF and USD side by side.' }
 };
 const curated = curatedIds.map(id => DEMOS.find(demo => demo.id === id)).filter(Boolean).map(demo => ({ ...demo, ...overrides[demo.id] }));
 const grid = document.querySelector('[data-demo-grid]');
@@ -35,7 +35,7 @@ function renderDemos(filter = '') {
           <h3 class="demo-title">${escapeHTML(demo.title)}</h3>
           <p class="demo-description">${escapeHTML(demo.subtitle)}</p>
           <div class="demo-links">
-            <a href="${demo.id === 'materialx-openchess' ? './openchess.html' : demo.id === 'usd-physics' ? './menagerie.html' : demo.href}" class="demo-link">Open Demo</a>
+            <a href="${demo.id === 'materialx-openchess' ? './openchess.html' : demo.id === 'usd-physics' ? './physics-menagerie.html' : demo.href}" class="demo-link">Open Demo</a>
           </div>
         </div>
       </article>

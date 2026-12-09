@@ -346,17 +346,30 @@ The Pages site contains the USD viewer, assets browser, OpenChessSet,
 validation, and the Menagerie physics demo. Other demos remain in the source
 and normal development build. OpenChess and the assets browser retrieve the
 pinned USD Working Group and LightUSD root assets through the GitHub Contents API; referenced layers and textures use GitHub raw content to avoid exhausting the API quota.
-The physics demo lists a pinned MuJoCo Menagerie revision using that API and
-fetches its file bodies from GitHub's raw content host. The initial supported
-robot is Franka Panda; asset licenses are in the upstream repositories. In the physics demo, choose IK target or Move base and drag the arrows in the left view. Manipulation pauses the simulation; IK uses a bounded approximate solver, and the base move updates the MuJoCo model as well as both previews. GitHub
-API rate limits or blocked network access are reported in the demo.
+### MuJoCo Menagerie
 
-`web/site/build-pages.sh` builds LightUSD's JS/WASM from this checkout and
-copies it into the Pages artifact. It also builds full MuJoCo WASM from the
-pinned Light Transport MuJoCo revision; set `MUJOCO_WASM_DIST` to a compatible
-already-built `wasm/dist` directory to reuse it locally. Emscripten, CMake,
-Ninja, Bun and network access for source/dependency downloads are required.
-The result is `web/site/dist/`, suitable for hosting under a project subpath.
+Run `npm run dev` in `web/demo` and open `physics-menagerie.html`. The npm dev and build
+commands prepare the full MuJoCo runtime and stage it in `public/mujoco/`.
+`npm run prepare:mujoco` performs that step on its own. The first source build
+requires Git, Emscripten, CMake, Ninja, and network access. Later runs reuse a
+cache under `web/build_ninja/mujoco/`. Set `MUJOCO_WASM_DIST` to a compatible
+distribution containing `mujoco.js` and `mujoco.wasm` to use an existing build.
+
+The catalog uses pinned Menagerie metadata. The viewer downloads only the
+selected model's assets from GitHub. Physics opens with Panda and offers
+play/pause, reset, orbit, Panda IK, and Move base for models with a supported
+root. Conversion uses two views and offers MJCF to USD and USD to MJCF with
+downloads. The asset folder picker supplies sidecars for local MJCF files.
+To regenerate the catalog after updating the Menagerie lock, run
+`node scripts/generate-menagerie-catalog.mjs` from `web/demo`.
+
+Run the focused regression from the repository root with
+`scripts/xctest.sh node web/js/tests/menagerie-browser.test.mjs`. Set
+`MENAGERIE_MOCK_ROOT` to the pinned checkout for offline model downloads or
+`MENAGERIE_TEST_URL` to the demo directory of a running production server.
+
+`web/site/build-pages.sh` uses the same MuJoCo preparation command and stages
+the built demos in `web/site/dist/` for hosting under a project subpath.
 
 `.github/workflows/static.yml` deploys only on `pages-v*` tag pushes or manual
 `workflow_dispatch`, not on branch pushes. Configure Pages to use GitHub

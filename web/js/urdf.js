@@ -139,7 +139,19 @@ renderer.setPixelRatio(window.devicePixelRatio);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
-document.body.appendChild(renderer.domElement);
+const menagerieViewport = document.getElementById('menagerie-viewport');
+(menagerieViewport || document.body).appendChild(renderer.domElement);
+let menagerieSplit = false;
+
+function resizeViewport() {
+  const width = menagerieViewport?.clientWidth || window.innerWidth;
+  const height = menagerieViewport?.clientHeight || window.innerHeight;
+  camera.aspect = Math.max(width * (!menagerieViewport || menagerieSplit ? 0.5 : 1), 1) / Math.max(height, 1);
+  camera.updateProjectionMatrix();
+  renderer.setSize(width, height);
+}
+
+if (menagerieViewport) new ResizeObserver(resizeViewport).observe(menagerieViewport);
 
 const sensorPreviewPanel = document.createElement('div');
 sensorPreviewPanel.style.cssText = [
@@ -374,10 +386,11 @@ function countMeshes(root) {
 function updateButtonStates() {
   const hasSource = Boolean(state.robot);
   const hasUSD = Boolean(state.usdObject || state.latestUSDBytes);
+  fitViewButton.disabled = !(hasSource || hasUSD);
+  if (menagerieViewport) return;
   sourceExportButton.disabled = !hasSource;
   convertToUSDButton.disabled = !hasSource;
   convertToSourceButton.disabled = !hasUSD;
-  fitViewButton.disabled = !(hasSource || hasUSD);
   for (const button of exportButtons) button.disabled = !(hasSource || hasUSD);
 }
 
@@ -448,7 +461,7 @@ function clearRobot() {
   state.sensorPreviewCameras = [];
   state.sensorPreviewIndex = 0;
   updateSensorPreviewPanel();
-  jointControlsEl.innerHTML = '';
+  jointControlsEl?.replaceChildren();
   updateButtonStates();
   clearGhosts();
   clearDebugVisualizations();
@@ -3742,7 +3755,7 @@ function applyMuscleVisibility() {
 }
 
 function currentFitObjects() {
-  return [state.robot, state.usdObject].filter(Boolean);
+  return [state.robot, (!menagerieViewport || menagerieSplit) && state.usdObject].filter(Boolean);
 }
 
 function applyRenderableVisibility(root) {
@@ -3898,11 +3911,12 @@ function jointLimits(joint) {
 }
 
 function rebuildJointControls() {
-  jointControlsEl.innerHTML = '';
+  jointControlsEl?.replaceChildren();
   state.jointControls.clear();
   const jointSource = state.robot || state.usdArticulation;
   if (!jointSource) return;
   state.joints = jointSource.joints || {};
+  if (!jointControlsEl) return;
   const jointEntries = Object.entries(state.joints);
   for (const [name, joint] of jointEntries) {
     const type = joint.jointType || joint.type || 'fixed';
@@ -3937,6 +3951,7 @@ function rebuildJointControls() {
 }
 
 function updateRobotInfo(metadata) {
+  if (menagerieViewport) return;
   document.getElementById('robotName').textContent = metadata.name || state.robot?.name || '-';
   document.getElementById('linkCount').textContent = String(metadata.links?.size || Object.keys(state.robot?.links || state.usdArticulation?.links || {}).length);
   document.getElementById('jointCount').textContent = String(metadata.joints?.length || Object.keys(state.robot?.joints || state.usdArticulation?.joints || {}).length);
@@ -3951,6 +3966,7 @@ function updateLabels() {
 }
 
 function updateJointPanelFold() {
+  if (!panelEl) return;
   panelEl.classList.toggle('joints-collapsed', state.settings.jointsCollapsed);
   jointHeaderEl.setAttribute('aria-expanded', String(!state.settings.jointsCollapsed));
   jointFoldIconEl.textContent = state.settings.jointsCollapsed ? '▸' : '▾';
@@ -5318,9 +5334,9 @@ async function convertUSDToSource() {
   setStatus(`Converted USD to generated MJCF view: ${sourceModel.links.length} links, ${sourceModel.joints.length} joints.`);
 }
 
-async function exportRobot(format) {
+async function exportRobot(format, useLoadedUSD = false) {
   try {
-    const result = await createUSDBytes(format);
+    const result = useLoadedUSD ? await createUSDBytesFromImportedUSD(format) : await createUSDBytes(format);
     downloadBlob(result.blob, result.filename);
     const native = await ensureNativeExporter();
     const warn = native.warn?.();
@@ -5419,27 +5435,29 @@ function setupURLAutoload() {
   });
 }
 
-document.getElementById('urdfInput').addEventListener('change', (event) => {
-  const file = event.target.files?.[0];
-  if (file) loadInputFile(file).catch((err) => {
-    console.error(err);
-    setStatus(`Load failed: ${err.message}`);
+if (!menagerieViewport) {
+  document.getElementById('urdfInput').addEventListener('change', (event) => {
+    const file = event.target.files?.[0];
+    if (file) loadInputFile(file).catch((err) => {
+      console.error(err);
+      setStatus(`Load failed: ${err.message}`);
+    });
+    event.target.value = '';
   });
-  event.target.value = '';
-});
 
-document.getElementById('assetInput').addEventListener('change', (event) => {
-  rebuildAssetFiles(Array.from(event.target.files || []));
-});
-
-document.getElementById('usdInput').addEventListener('change', (event) => {
-  const file = event.target.files?.[0];
-  if (file) loadInputFile(file).catch((err) => {
-    console.error(err);
-    setStatus(`USD load failed: ${err.message}`);
+  document.getElementById('assetInput').addEventListener('change', (event) => {
+    rebuildAssetFiles(Array.from(event.target.files || []));
   });
-  event.target.value = '';
-});
+
+  document.getElementById('usdInput').addEventListener('change', (event) => {
+    const file = event.target.files?.[0];
+    if (file) loadInputFile(file).catch((err) => {
+      console.error(err);
+      setStatus(`USD load failed: ${err.message}`);
+    });
+    event.target.value = '';
+  });
+}
 
 sourceExportButton.addEventListener('click', () => {
   try {
@@ -5450,25 +5468,27 @@ sourceExportButton.addEventListener('click', () => {
   }
 });
 
-convertToUSDButton.addEventListener('click', () => {
-  convertSourceToUSD('usdc').catch((err) => {
-    console.error(err);
-    setStatus(`Convert to USD failed: ${err.message}`);
+if (!menagerieViewport) {
+  convertToUSDButton.addEventListener('click', () => {
+    convertSourceToUSD('usdc').catch((err) => {
+      console.error(err);
+      setStatus(`Convert to USD failed: ${err.message}`);
+    });
   });
-});
 
-convertToSourceButton.addEventListener('click', () => {
-  convertUSDToSource().catch((err) => {
-    console.error(err);
-    setStatus(`Convert to MJCF failed: ${err.message}`);
+  convertToSourceButton.addEventListener('click', () => {
+    convertUSDToSource().catch((err) => {
+      console.error(err);
+      setStatus(`Convert to MJCF failed: ${err.message}`);
+    });
   });
-});
+}
 
-document.getElementById('exportUSDA').addEventListener('click', () => exportRobot('usda'));
-document.getElementById('exportUSDC').addEventListener('click', () => exportRobot('usdc'));
-document.getElementById('exportUSDZ').addEventListener('click', () => exportRobot('usdz'));
+document.getElementById('exportUSDA').addEventListener('click', () => exportRobot('usda', !!menagerieViewport));
+document.getElementById('exportUSDC').addEventListener('click', () => exportRobot('usdc', !!menagerieViewport));
+document.getElementById('exportUSDZ').addEventListener('click', () => exportRobot('usdz', !!menagerieViewport));
 fitViewButton.addEventListener('click', fitCurrentView);
-jointHeaderEl.addEventListener('click', toggleJointPanelFold);
+jointHeaderEl?.addEventListener('click', toggleJointPanelFold);
 
 // Collapse/expand the whole Robot/Joints panel (foldable header).
 const panelHeaderEl = document.getElementById('panelHeader');
@@ -5511,16 +5531,17 @@ window.addEventListener('keydown', (event) => {
   fitCurrentView();
 });
 
-window.addEventListener('resize', () => {
-  camera.aspect = Math.max(window.innerWidth * 0.5, 1) / Math.max(window.innerHeight, 1);
-  camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
-});
+window.addEventListener('resize', resizeViewport);
 
 const animationStartTime = performance.now();
 function renderSplitView() {
   const width = renderer.domElement.clientWidth;
   const height = renderer.domElement.clientHeight;
+  if (menagerieViewport && !menagerieSplit) {
+    renderer.setViewport(0, 0, width, height);
+    renderer.render(sourceView.scene, camera);
+    return;
+  }
   const leftWidth = Math.floor(width * 0.5);
   const rightWidth = width - leftWidth;
 
@@ -5572,7 +5593,7 @@ function animate() {
   renderSplitView();
 }
 
-buildGUI();
+if (!menagerieViewport) buildGUI();
 if (backendSelect) {
   backendSelect.value = state.settings.backend;
   backendSelect.addEventListener('change', () => {
@@ -5590,33 +5611,32 @@ updateButtonStates();
 updateLabels();
 updateJointPanelFold();
 updateLoadStatsPanel(beginLoadStats('-', 0));
-setupDragAndDrop();
-if (!document.body.hasAttribute('data-menagerie')) setupURLAutoload();
+if (!menagerieViewport) {
+  setupDragAndDrop();
+  setupURLAutoload();
+}
+resizeViewport();
 animate();
 
-let menagerieGizmo = null;
-function setupMenagerieGizmo(onPose, onBase) {
-  const overlay = document.createElement('div');
-  overlay.style.cssText = 'position:fixed;inset:0 auto 0 0;width:50%;z-index:2;touch-action:none;display:none';
-  document.body.appendChild(overlay);
+function setupMenagerieGizmo(onPose, onBase, basePosition, beforeIK) {
   const target = new THREE.Object3D();
   sourceView.scene.add(target);
-  const gizmo = new TransformControls(camera, overlay);
+  const gizmo = new TransformControls(camera, renderer.domElement);
   sourceView.scene.add(gizmo.getHelper());
   gizmo.attach(target);
   gizmo.enabled = false;
   gizmo.getHelper().visible = false;
   let mode = 'off';
+  gizmo.addEventListener('dragging-changed', event => { controls.enabled = !event.value; });
   const position = object => object.getWorldPosition(new THREE.Vector3());
   gizmo.addEventListener('objectChange', () => {
     if (mode === 'base') {
-      robotGroup.position.copy(target.position);
-      usdGroup.position.copy(target.position);
       onBase?.(target.position.toArray());
       return;
     }
     const hand = state.robot?.links?.hand;
-    if (!hand) return;
+    if (!hand || mode !== 'ik') return;
+    beforeIK?.();
     const names = Object.keys(state.joints).filter(name => /^joint[1-7]$/.test(name)).reverse();
     // Damped finite-difference coordinate descent, limited to Panda's arm.
     for (let iteration = 0; iteration < 12; iteration++) {
@@ -5635,35 +5655,71 @@ function setupMenagerieGizmo(onPose, onBase) {
     }
     onPose({...state.jointValues});
   });
-  menagerieGizmo = {
-    moveBy(delta) { target.position.add(new THREE.Vector3(...delta)); gizmo.dispatchEvent({type:'objectChange'}); },
+  return {
+    moveBy(delta) { if (mode === 'off') return; target.position.add(new THREE.Vector3(...delta)); gizmo.dispatchEvent({type:'objectChange'}); },
     target() { return target.position.toArray(); },
     hand() { sourceView.scene.updateMatrixWorld(true); return state.robot?.links?.hand ? position(state.robot.links.hand).toArray() : []; },
-    resetBase() { robotGroup.position.set(0, 0, 0); usdGroup.position.set(0, 0, 0); },
     setMode(next) {
       mode = next;
-      overlay.style.display = next === 'off' ? 'none' : 'block';
+      controls.enabled = true;
       gizmo.enabled = next !== 'off';
       gizmo.getHelper().visible = next !== 'off';
-      if (next === 'base') target.position.copy(robotGroup.position);
+      if (next === 'base') target.position.fromArray(basePosition());
       else if (next === 'ik' && state.robot?.links?.hand) {
         sourceView.scene.updateMatrixWorld(true);
         target.position.copy(position(state.robot.links.hand));
       }
     }
   };
-  return menagerieGizmo;
 }
 
 // The Menagerie page reuses the converter and articulated preview without
 // changing the standalone converter's default input or interaction behavior.
 export const menagerieViewer = {
   async load(files, root) {
+    clearUSD();
     rebuildAssetFiles(files);
     await loadRobotFile(root);
-    await convertSourceToUSD('usdc');
+  },
+  clear() { clearRobot(); clearUSD(); rebuildAssetFiles([]); },
+  async loadUSD(file, assets) {
+    clearRobot();
+    rebuildAssetFiles(assets);
+    await loadUSDFile(file);
+  },
+  hasSource() { return !!state.robot; },
+  hasUSD() { return !!state.latestUSDBytes; },
+  toUSD: convertSourceToUSD,
+  toMJCF: convertUSDToSource,
+  setSplit(split) {
+    menagerieSplit = split;
+    resizeViewport();
+    fitCurrentView();
   },
   jointNames() { return Object.keys(state.joints); },
+  bodyNames() { return Object.keys(state.robot?.links || {}); },
+  applyBodyPoses(bindings, positions, quaternions) {
+    const robot = state.robot;
+    if (!robot) return;
+    robot.updateWorldMatrix(true, false);
+    const modelToWorld = robot.matrixWorld;
+    const world = new THREE.Matrix4();
+    const local = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scale = new THREE.Vector3(1, 1, 1);
+    for (const [name, id] of bindings) {
+      const pivot = robot.links[name]?.parent;
+      if (!pivot?.parent) continue;
+      const q = id * 4;
+      pos.fromArray(positions, id * 3);
+      quat.set(quaternions[q + 1], quaternions[q + 2], quaternions[q + 3], quaternions[q]);
+      world.compose(pos, quat, scale).premultiply(modelToWorld);
+      pivot.parent.updateWorldMatrix(true, false);
+      local.copy(pivot.parent.matrixWorld).invert().multiply(world);
+      applyMatrixToObject(pivot, local);
+    }
+  },
   setupGizmo: setupMenagerieGizmo,
   setJointValue,
   status: setStatus,

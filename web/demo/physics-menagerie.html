@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./src/menagerie.css">
+  <title>MuJoCo Menagerie · LightUSD</title>
+</head>
+<body data-menagerie data-mode="physics">
+  <header class="menagerie-header">
+    <a href="./">Demos</a>
+    <h1>MuJoCo Menagerie</h1>
+    <div class="mode-buttons" role="group" aria-label="Viewer mode">
+      <button id="physics-mode" aria-pressed="true">Physics</button>
+      <button id="conversion-mode" aria-pressed="false">Conversion</button>
+    </div>
+  </header>
+  <main>
+    <aside class="catalog" aria-label="Menagerie models">
+      <label for="model-search">Models</label>
+      <input id="model-search" type="search" placeholder="Search Menagerie">
+      <ul id="model-list"></ul>
+    </aside>
+    <section class="workspace" aria-label="Model workspace">
+      <div class="asset-heading">
+        <h2 id="model-name"></h2>
+        <a id="model-source" target="_blank" rel="noopener noreferrer">Source</a>
+        <a id="model-license" target="_blank" rel="noopener noreferrer">License</a>
+        <button id="fitView" disabled>Fit view</button>
+      </div>
+      <div class="toolbar physics-controls">
+        <button id="menagerie-play" disabled>Play simulation</button>
+        <button id="menagerie-reset" disabled>Reset</button>
+        <label><span class="sr-only">Manipulation</span>
+          <select id="menagerie-mode" disabled>
+            <option value="off">Orbit</option><option value="ik">IK target</option><option value="base">Move base</option>
+          </select>
+        </label>
+        <span id="simulation-time" aria-label="Simulation time">0.00 s</span>
+      </div>
+      <div class="toolbar conversion-controls">
+        <label class="file-button">Open MJCF<input id="urdfInput" type="file" accept=".xml,.mjcf"></label>
+        <label class="file-button">Open USD<input id="usdInput" type="file" accept=".usd,.usda,.usdc,.usdz"></label>
+        <label class="file-button">Asset folder<input id="assetInput" type="file" multiple webkitdirectory></label>
+        <button id="convertToUSD" disabled>Convert to USD</button>
+        <button id="convertToSource" disabled>Convert to MJCF</button>
+        <button id="exportSource" disabled>Download XML</button>
+        <button id="exportUSDA" disabled>USDA</button>
+        <button id="exportUSDC" disabled>USDC</button>
+        <button id="exportUSDZ" disabled>USDZ</button>
+      </div>
+      <div id="menagerie-viewport">
+        <div id="viewLabels" class="conversion-controls"><span id="sourceLabel">MJCF</span><span id="usdLabel">USD</span></div>
+      </div>
+      <div class="status-bar"><span id="status" role="status">Loading Menagerie…</span><button id="menagerie-load" hidden>Retry model</button></div>
+    </section>
+  </main>
+  <script type="module" src="./src/entries/menagerie.js"></script>
+</body>
+</html>

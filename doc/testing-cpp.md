@@ -1837,6 +1837,10 @@ These directories hold `.usda` fixtures used by feature tests or as reference ma
 
 ### MaterialX standalone tests
 
+The [Menagerie browser regression](../web/demo/README.md#mujoco-menagerie)
+checks the full MuJoCo WASM runtime, body poses, and both browser conversion
+directions against pinned MJCF models.
+
 The shared CPU MaterialX BSDF uses height-correlated Smith visibility for its
 isotropic base and coat GGX lobes. When changing it, run the LightRT
 `examples/mtlxrender` `make test` suite: its generated point-response vectors
