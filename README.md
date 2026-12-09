@@ -27,6 +27,7 @@ for untrusted assets. MCP interface provided.
     * [SimReady](https://lighttransport.github.io/LightUSD/demos/simready-physics.html) lets you browse NVIDIA SimReady assets, pose articulated models, and run a gravity drop.
     * [MuJoCo Menagerie](https://lighttransport.github.io/LightUSD/demos/physics-menagerie.html) lets you run MJCF models in the browser, interact with robots and soft bodies, and convert between MJCF and USD.
   * The UsdPhysics verification suite publishes Lean models, reference replays, and the RC audit results. [UsdPhysics conformance](https://github.com/lighttransport/usdphysics-conformance)
+  * The MaterialX verification suite publishes a Lean model of MaterialX 1.39 and OpenPBR, three-way differential tests against LightUSD's C11 MaterialX core and the reference MaterialX library, and the first Lean- and Rocq-certified cells of the OpenPBR albedo table. [MaterialX conformance](https://github.com/lighttransport/materialx-conformance), https://materialx-conformance.lighttransport.workers.dev/
 
 * v1.0.0 (26.11)
   * First stable release.
