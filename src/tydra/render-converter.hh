@@ -117,6 +117,9 @@ struct MeshConfig {
 };
 
 struct MaterialConfig {
+  // Prefer the universal preview except for surfaces with physical transmission.
+  bool prefer_preview_surface = false;
+  bool prefer_mdl_preview = false;
   // Preferred UsdShade material binding purpose. Supported real-time values
   // are "preview" and "full"; empty retains the preview fallback order.
   std::string binding_purpose{"preview"};

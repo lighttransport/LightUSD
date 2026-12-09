@@ -2623,6 +2623,23 @@ lightusd_status lightusd_render_material_mtlx_config(
   return LIGHTUSD_OK;
 }
 
+lightusd_status lightusd_render_material_mdl_config(
+    const lightusd_render_scene* scene, int32_t id,
+    lightusd_render_mdl_config_info* out) {
+  if (!scene || !out) return Fail(LIGHTUSD_ERR_INVALID_ARG, "scene/out is null");
+  const td::RenderMaterial* mat = scene->data().get_material(id);
+  if (!mat) return Fail(LIGHTUSD_ERR_NOT_FOUND, "material id out of range");
+  const auto& mdl = mat->mdl_config;
+  *out = {};
+  out->source_asset = SV(mdl.source_asset);
+  out->resolved_asset = SV(mdl.resolved_asset);
+  out->definition = SV(mdl.definition);
+  out->module_name = SV(mdl.module_name);
+  out->version = SV(mdl.version);
+  out->approximated = mdl.approximated ? 1 : 0;
+  return LIGHTUSD_OK;
+}
+
 lightusd_status lightusd_render_material_terminal_path_copy(
     const lightusd_render_scene* scene, int32_t id, uint8_t which, char* out,
     size_t cap, size_t* required) {

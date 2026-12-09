@@ -94,6 +94,16 @@ struct RenderMaterial {
   std::string volume_nodegraph_json;
 
   MaterialXConfig mtlx_config;
+
+  struct MdlConfig {
+    std::string source_asset;
+    std::string resolved_asset;
+    std::string definition;
+    std::string module_name;
+    std::string version;
+    bool approximated = false;
+  };
+  MdlConfig mdl_config;
 };
 
 

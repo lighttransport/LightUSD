@@ -582,3 +582,6 @@ MUJOCO_LOG.TXT
 
 # Output of tests/tydra/test_tydra.cc (forwarded anchor), written to the cwd
 /tydra_forwarded_anchor_test/
+
+# Full MuJoCo runtime staged by the demo build
+/web/demo/public/mujoco/

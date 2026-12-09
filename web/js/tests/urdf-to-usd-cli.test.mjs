@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { Matrix4, Quaternion, Vector3 } from 'three';
+import { parseIndexedMujocoOBJ } from '../src/mjcf-indexed-obj.js';
 
 import {
   buildMujocoPayload,
@@ -21,6 +23,28 @@ function test(name, fn) {
     process.exitCode = 1;
   }
 }
+
+test('indexed MJCF OBJ preserves normals, UV seams, and first-use corner order', () => {
+  const mesh = parseIndexedMujocoOBJ(`v 0 0 0
+v 1 0 0
+v 0 1 0
+vn 0 0 2
+vt 0 0
+vt 1 0
+vt 0 1
+vt 0.5 0.5
+f 2/2/1 1/1/1 3/3/1
+f 2/4/1 3/3/1 1/1/1`);
+  assert.deepEqual([...mesh.index.array], [0, 1, 2, 3, 2, 1]);
+  assert.deepEqual([...mesh.attributes.position.array], [1, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0]);
+  assert.deepEqual([...mesh.attributes.normal.array], [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]);
+  assert.deepEqual([...mesh.attributes.uv.array], [1, 0, 0, 0, 0, 1, 0.5, 0.5]);
+  assert.equal(parseIndexedMujocoOBJ(`v 0 0 0
+v 1 0 0
+v 0 1 0
+vn 0 0 1
+f -3//1 -2//1 -1//1`), null);
+});
 
 async function testAsync(name, fn) {
   try {
@@ -224,6 +248,45 @@ test('unsafe path flag preserves trusted legacy MJCF include behavior', () => wi
   );
   assert.match(expanded, /body name="outside"/);
 }));
+
+await testAsync('MJCF export preserves rotated anchors and native tendon wrap geoms', async () => {
+  await withTempDir(async dir => {
+    const xml = `<mujoco>
+      <worldbody>
+        <site name="fixed_endpoint" pos="0 1 0"/>
+        <body name="base" pos="1 0 0">
+          <body name="arm" pos="0 2 0" euler="0 0 90">
+            <joint name="hinge" axis="0 1 0" pos="0 0.5 0"/>
+            <site name="moving_endpoint" pos="0 1 0"/>
+            <geom name="wrap" type="sphere" size="0.1" group="3" contype="0" conaffinity="0"/>
+          </body>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial name="route"><site site="fixed_endpoint"/><geom geom="wrap"/><site site="moving_endpoint"/></spatial>
+      </tendon>
+    </mujoco>`;
+    const { payload } = await buildMujocoPayload(xml, { assetDirs: [dir], upAxis: 'Z' }, dir);
+    const arm = payload.links.find(link => link.name === 'arm');
+    assert.deepEqual(arm.matrix.slice(12, 15), [1, 2, 0]);
+    assert.equal(arm.collisions.length, 0);
+    assert.equal(arm.visuals[0].shape.type, 'sphere');
+    assert.equal(arm.visuals[0].mjcGeom, 'wrap');
+    assert.equal(arm.visuals[0].purpose, 'guide');
+    assert.equal(payload.sites.find(site => site.name === 'moving_endpoint').body, 'arm');
+    assert.ok(payload.sites.some(site => site.name === 'fixed_endpoint'));
+    const joint = payload.joints[0];
+    assert.equal(joint.axisToken, 'X');
+    const parent = new Matrix4().fromArray(payload.links[0].matrix);
+    const child = new Matrix4().fromArray(arm.matrix);
+    const p0 = new Vector3().fromArray(joint.localPos0).applyMatrix4(parent);
+    const p1 = new Vector3().fromArray(joint.localPos1).applyMatrix4(child);
+    assert.ok(p0.distanceTo(p1) < 1e-9, 'the two authored anchors must coincide at rest');
+    const [w, x, y, z] = joint.localRot0;
+    const axis = new Vector3(1, 0, 0).applyQuaternion(new Quaternion(x, y, z, w));
+    assert.ok(axis.distanceTo(new Vector3(-1, 0, 0)) < 1e-9, 'the axis must follow the rotated body');
+  });
+});
 
 await testAsync('MJCF ball joints and joint actuators are exported to payload', async () => {
   await withTempDir(async (dir) => {
@@ -607,9 +670,7 @@ await testAsync('MJCF spatial (muscle) tendon + sites + muscle actuator -> paylo
     // Spatial tendon routed through the two sites
     assert.equal(payload.tendons.length, 1);
     assert.equal(payload.tendons[0].type, 'spatial');
-    assert.equal(payload.tendons[0].path.length, 2);
-    assert.equal(payload.tendons[0].path[0].site, 'm_p1');
-    assert.deepEqual(payload.tendons[0].routeDivisors, [2.5]);
+    assert.deepEqual(payload.tendons[0].path, [{ site: 'm_p1' }, { pulley: 2.5 }, { site: 'm_p2' }]);
     // Muscle actuator targeting the tendon
     assert.equal(payload.mjcActuators.length, 1);
     assert.equal(payload.mjcActuators[0].targetTendon, 'glute_tendon');

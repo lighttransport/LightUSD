@@ -430,6 +430,7 @@ export class RenderSceneAdapter {
         try {
             if (options.maxMemoryLimitMB !== undefined)
                 renderStream.setMaxMemoryLimitMB(options.maxMemoryLimitMB);
+            if (options.preferPreviewSurface) renderStream.setPreferPreviewSurface(true);
             if (options.materialDedup !== undefined &&
                 typeof renderStream.setMaterialDedup === 'function') {
                 renderStream.setMaterialDedup(!!options.materialDedup);
