@@ -148,8 +148,9 @@ Native `lusdzconvert` builds against the core with
 `LIGHTUSD_BUILD_TOOLS=ON`; use `build_ninja/` (see
 [converter build instructions](../tools/lusdzconvert/README.md#build)).
 With tests enabled, `core_lusdzconvert_regression` checks JPEG asset remapping,
-directory root discovery, both USDA/USDC package roots,
-and both flat layer formats. Flat outputs written into a different directory
+directory root discovery, both USDA/USDC package roots, both flat layer
+formats, and two native instances sharing a packaged texture.
+Flat outputs written into a different directory
 must retain reachable references to the original external images.
 
 UDIM baking has registered `usdz_convert_udim_bake_test`,
@@ -2955,12 +2956,42 @@ resource limits, JSON/SARIF failures, and baselines. Generated table freshness
 is checked separately. Standalone Debug `core` testing and AOUSD supplemental
 checks remain required when changing the shared validators or compositor.
 
-`tests/checker-parity.py` compares exact IDs, severity, sites, and rejection
-status against the pinned OpenUSD checker, including generated physics and
-package fixtures. Set `USDCHECKER_PATH` and `REQUIRE_USDCHECKER=1` in reference
-CI; use `--report /tmp/checker-parity.json` to retain observed and unexercised
-error IDs. See [the checker guide](../tools/lusdchecker/README.md) for profile
-scope, extension APIs, manifest formats, and coverage limits.
+`tests/checker-parity.py` compares mapped IDs, severity, sites, and rejection
+status in both directions against the pinned OpenUSD checker. The corpus includes
+generated physics and package fixtures. Set `USDCHECKER_PATH` and
+`REQUIRE_USDCHECKER=1` in reference CI. Use `--report /tmp/checker-parity.json`
+to retain differences, used exceptions, and unexercised error IDs.
+See [the checker guide](../tools/lusdchecker/README.md) for coverage and exception review.
+Shader input types participate in checker parity. The LightUSD rule
+`shade.materialX.outputType` checks MaterialX output types against their NodeDefs.
+
+### Opt-in composition and physics parity
+
+Build `lusdcat`, `lusdchecker`, and `test_composition` in `build_ninja`.
+Use stock OpenUSD 26.11 Python bindings and set `OPENUSD_TESTENV` to the
+checkout's `pxr/usd/pcp/testenv` directory. Set `SIMREADY_DIR` to a local
+SimReady dataset checkout for the corpus runs.
+
+```sh
+export PYTHONPATH="$STOCK_OPENUSD_SITE_PACKAGES${PYTHONPATH:+:$PYTHONPATH}"
+export PXR_WORK_THREAD_LIMIT=1
+python3 tests/composition-parity.py museum --testenv "$OPENUSD_TESTENV"
+python3 tests/composition-parity.py joints --simready-layers "$SIMREADY_DIR" --jobs 4
+python3 tests/composition-parity.py facts --simready-roots "$SIMREADY_DIR" \
+  --compare-compositor --jobs 4
+python3 tests/composition-parity.py instances
+```
+
+The museum compares relationship targets and attribute connections in both
+directions. Three named cases skip on their expected parser rejection for
+variant selections inside composition-arc or relocate paths. The joint check
+compares findings by mapped rule, prim path, and severity. The facts check
+compares authored physics schemas against stock Sdf list-op resolution and can
+also compare prim paths, physics properties, and relationship targets between
+PCP and the older Compositor. `joints` and `facts` accept explicit fixture paths
+or `--limit` for focused runs. The instance check needs the `usd-mass-props`
+and `usd-to-mjcf` example targets and compares both tools against the same
+scene with native instancing disabled.
 
 The native checker and `Module.checkUSD` in the next WASM product share their
 runner and report implementation. For web changes, also run the
@@ -3680,12 +3711,13 @@ allocations must use `posix_memalign` there (`aligned_alloc` requires API 28).
 ### Cached large-scene preview regression
 
 Build `lusdpreview` and `test_scene_preview`, then run
-`ctest --test-dir build_ninja -R '^core_scene_preview$' --output-on-failure`.
+`scripts/xctest.sh ctest --test-dir build_ninja -R '^core_test_scene_preview$' --output-on-failure`.
 The generated fixtures cover all three representations, bounded outputs,
 portable export, cross-batch native instances, forward PointInstancers,
 texture baking, dependency invalidation, malformed/truncated cache recovery,
 cancellation and default VRAM sizing. Additional cases cover PointInstancer
-targets inside native instance copies, prototype-local transforms, adaptive
+targets inside native instance copies, per-instance cameras and lights in the
+cached preview and its LOD, prototype-local transforms, adaptive
 volume bricks with mixed-scale environment geometry, portable four-level USD
 variants, hysteresis and aggregate LOD budget selection.
 
@@ -3976,7 +4008,9 @@ separately identify derived controls/subsets; those are not full-scene passes.
 The PCP regression suite also checks inherited value clips on descendants with
 no local child spec: clips must beat weaker reference defaults, preserve stronger
 local defaults, retain their authoring-layer asset anchor, and leave DefaultTime
-queries distinct from numeric sampling. Renderer diagnostics must evaluate points
+queries distinct from numeric sampling. A three-reference case checks that the
+selected variants and value clips all contribute, including when the referencing
+prim authors a clip-set list edit. Renderer diagnostics must evaluate points
 at the same numeric time as topology; a successful render alone does not certify
 image agreement or shading.
 

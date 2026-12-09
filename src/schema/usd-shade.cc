@@ -655,7 +655,8 @@ EvalResult EvalShaderInput(const Stage& stage, const UsdPrim& shader,
 bool IsPreviewSurface(const UsdPrim& shader) {
   if (!IsShader(shader)) return false;
   std::string id = GetShaderId(shader);
-  return id == "UsdPreviewSurface";
+  return id == "UsdPreviewSurface" ||
+         id == "ND_UsdPreviewSurface_surfaceshader";
 }
 
 bool GetPreviewSurfaceData(const Stage& stage, const UsdPrim& shader,

@@ -1,0 +1,53 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+def Xform "World"
+{
+}
+over "Overridden"
+{
+    def Xform "B" (prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"])
+    {
+        float physics:mass = -1
+        def Plane "p" (prepend apiSchemas = ["PhysicsCollisionAPI"])
+        {
+        }
+    }
+    def PhysicsRevoluteJoint "J"
+    {
+        rel physics:body0 = </Nope>
+    }
+}
+class Xform "Abstract"
+{
+    def Xform "B" (prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"])
+    {
+        float physics:mass = -1
+        def Plane "p" (prepend apiSchemas = ["PhysicsCollisionAPI"])
+        {
+        }
+    }
+    def PhysicsRevoluteJoint "J"
+    {
+        rel physics:body0 = </Nope>
+    }
+}
+def Xform "Inactive" (
+    active = false
+)
+{
+    def Xform "B" (prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"])
+    {
+        float physics:mass = -1
+        def Plane "p" (prepend apiSchemas = ["PhysicsCollisionAPI"])
+        {
+        }
+    }
+    def PhysicsRevoluteJoint "J"
+    {
+        rel physics:body0 = </Nope>
+    }
+}

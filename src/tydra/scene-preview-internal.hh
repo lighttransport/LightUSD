@@ -211,6 +211,7 @@ struct Build {
                          std::vector<SourceReplayJob>* children);
   std::vector<std::array<double, 6>> extent_reservoir;
   std::vector<usd::PrimSpec> extras;
+  std::map<std::string, usd::PrimSpec> extra_source_prims;
   usd::LayerMeta meta;
   std::unique_ptr<PreviewCompute> compute;
   std::unique_ptr<GeometryBatch> geometry;
@@ -228,6 +229,7 @@ struct Build {
   bool check(const std::string&, uint64_t);
   bool plan(usd::pcp::ComposedBatch&);
   bool finish_plan();
+  bool finish_extras();
   bool consume(usd::pcp::ComposedBatch&);
   bool insert(const Sample&, bool filter_region = true);
   // Insert with a precomputed grid key and rank (valid for cell_size).

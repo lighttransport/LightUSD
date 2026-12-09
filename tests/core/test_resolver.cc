@@ -3,9 +3,11 @@
 //
 // AssetResolver context, scoped-cache, package-resolver and new-asset tests.
 
+#include "pcp/layer-registry.hh"
 #include "resolver/asset-resolver.hh"
 #include "stage/stage-session.hh"
 #include "stage/stage.hh"
+#include "writer/usdz-writer.hh"
 
 #include <atomic>
 #include <chrono>
@@ -659,6 +661,43 @@ void TestAssetInfoAndTimestamp() {
   fs::remove_all(root);
 }
 
+void TestPackageMembersBeatMemoryAssets() {
+  const std::string root = "#usda 1.0\n";
+  std::vector<uint8_t> zip;
+  const auto written = lightusd::WriteUSDZFromUSDAAndAssetsToMemory(
+      zip, reinterpret_cast<const uint8_t*>(root.data()), root.size(),
+      {{"parts/variant.usda", std::vector<uint8_t>(root.begin(), root.end())}});
+  CHECK(written.success, "test package is written");
+  AssetResolver resolver;
+  auto config = resolver.GetConfig();
+  config.allow_filesystem = false;
+  resolver.SetConfig(config);
+  resolver.RegisterMemoryAsset("pkg.usdz", zip);
+  resolver.RegisterMemoryAsset("parts/variant.usda", std::vector<uint8_t>{1});
+  resolver.RegisterMemoryAsset("parts/outside.usda", std::vector<uint8_t>{1});
+  resolver.SetCustomResolver([](const std::string& path, const std::string&) { return path; });
+  CHECK(resolver.Resolve("parts/variant.usda", "pkg.usdz[root.usda]").resolved_path ==
+            "pkg.usdz[parts/variant.usda]",
+        "package member is not shadowed by a memory asset of the same name");
+  CHECK(resolver.Resolve("./variant.usda", "pkg.usdz[parts/other.usda]").resolved_path ==
+            "pkg.usdz[parts/variant.usda]",
+        "members resolve against the directory of the anchoring member");
+  CHECK(resolver.Resolve("parts/outside.usda", "pkg.usdz[root.usda]").resolved_path ==
+            "parts/outside.usda",
+        "assets the package lacks still resolve externally");
+  CHECK(resolver.Resolve("parts/variant.usda").resolved_path == "parts/variant.usda",
+        "unanchored paths keep the memory asset");
+  // With native I/O allowed (the default), the member of an in-memory package
+  // must still be read from memory, not by opening "pkg.usdz" on disk.
+  config.allow_filesystem = true;
+  resolver.SetConfig(config);
+  lightusd::pcp::LayerRegistry registry;
+  std::string warn, err;
+  CHECK(registry.GetOrLoad(resolver, "parts/variant.usda", "pkg.usdz[root.usda]",
+                           &warn, &err) != nullptr,
+        "layers load from members of an in-memory package");
+}
+
 }  // namespace
 
 // A made-up "txtmesh" format: one line "name x y z"; the translator turns it
@@ -796,6 +835,7 @@ int main() {
   TestAnchoredMemoryAssets();
   std::cout << "[AssetResolver translators]\n";
   TestAssetTranslators();
+  TestPackageMembersBeatMemoryAssets();
 
   if (g_fail) {
     std::cerr << "\n" << g_fail << " resolver check(s) FAILED\n";

@@ -7,7 +7,7 @@ if(NOT TARGET lightusd_core)
                    ${CMAKE_BINARY_DIR}/lusdchecker_core_build)
 endif()
 
-add_library(lusdchecker_lib STATIC lusdchecker.cc checker-cli.cc checker-options.cc report.cc checker-memory.cc)
+add_library(lusdchecker_lib STATIC lusdchecker.cc checker-cli.cc checker-options.cc report.cc checker-memory.cc checker-media.cc)
 target_link_libraries(lusdchecker_lib PUBLIC lightusd_validation)
 target_compile_features(lusdchecker_lib PUBLIC cxx_std_17)
 target_include_directories(lusdchecker_lib PUBLIC ${PROJECT_SOURCE_DIR}/src
@@ -28,6 +28,152 @@ if(LIGHTUSD_BUILD_TESTS)
   add_test(NAME lusdchecker_validation_contracts
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test-validation.py $<TARGET_FILE:lusdchecker>
       --custom-checker $<TARGET_FILE:lusdchecker_custom_example>)
+  # MuJoCo Menagerie MJCF -> USD physics verification (doc/mujoco-menagerie-physics-report.md).
+  # Skips (exit 77) unless the dataset and the MuJoCo / usd-core python wheels are given:
+  #   -DLIGHTUSD_MENAGERIE_DIR=<mujoco_menagerie checkout>
+  #   -DLIGHTUSD_MENAGERIE_MUJOCO_PATH=<dir with the mujoco wheel>
+  #   -DLIGHTUSD_MENAGERIE_USD_CORE=<usd-core site-packages>
+  # (environment MUJOCO_MENAGERIE_DIR is the default for the first). The full dataset takes
+  # minutes; the ctest runs a four-model subset, `--self-test` runs without any dataset.
+  set(LIGHTUSD_MENAGERIE_DIR "$ENV{MUJOCO_MENAGERIE_DIR}" CACHE PATH "MuJoCo Menagerie checkout")
+  set(LIGHTUSD_MENAGERIE_MUJOCO_PATH "" CACHE PATH "Directory holding the mujoco python wheel")
+  set(LIGHTUSD_MENAGERIE_USD_CORE "" CACHE PATH "Site-packages of the stock usd-core wheel")
+  add_test(NAME tool-menagerie-physics-self-test
+    COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/mujoco-menagerie-physics.py --self-test)
+  set_tests_properties(tool-menagerie-physics-self-test PROPERTIES LABELS "tools;physics")
+  if(TARGET urdf-to-usd AND TARGET physics_snapshot_dump)
+    if(LIGHTUSD_MENAGERIE_DIR)
+      set(_menagerie "${LIGHTUSD_MENAGERIE_DIR}")
+    else()
+      set(_menagerie "/nonexistent-menagerie")
+    endif()
+    set(_menagerie_args --strict --jobs 4 --snapshot-tool $<TARGET_FILE:physics_snapshot_dump>
+        --include "/(universal_robots_ur5e|franka_emika_panda|unitree_g1|trossen_wx250s)/")
+    if(LIGHTUSD_MENAGERIE_MUJOCO_PATH)
+      list(APPEND _menagerie_args --mujoco-path ${LIGHTUSD_MENAGERIE_MUJOCO_PATH})
+    endif()
+    if(LIGHTUSD_MENAGERIE_USD_CORE)
+      list(APPEND _menagerie_args --usd-core ${LIGHTUSD_MENAGERIE_USD_CORE})
+    endif()
+    add_test(NAME tool-menagerie-physics
+      COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/mujoco-menagerie-physics.py ${_menagerie}
+              $<TARGET_FILE:urdf-to-usd> $<TARGET_FILE:lusdchecker> ${_menagerie_args})
+    set_tests_properties(tool-menagerie-physics PROPERTIES
+      SKIP_RETURN_CODE 77 LABELS "tools;physics;corpus" TIMEOUT 900)
+  endif()
+
+  # USD -> MJCF round trip (same dataset and variables): export the converted scenes with usd-to-mjcf and
+  # compare the models MuJoCo compiles from the original and the export.
+  add_test(NAME tool-menagerie-export-self-test
+    COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/mujoco-menagerie-export.py --self-test)
+  set_tests_properties(tool-menagerie-export-self-test PROPERTIES LABELS "tools;physics")
+  if(TARGET urdf-to-usd AND TARGET usd-to-mjcf)
+    if(LIGHTUSD_MENAGERIE_DIR)
+      set(_menagerie "${LIGHTUSD_MENAGERIE_DIR}")
+    else()
+      set(_menagerie "/nonexistent-menagerie")
+    endif()
+    set(_export_args --strict --jobs 4
+        --include "/(universal_robots_ur5e|franka_emika_panda|unitree_g1|trossen_wx250s|agility_cassie|flybody)/")
+    if(LIGHTUSD_MENAGERIE_MUJOCO_PATH)
+      list(APPEND _export_args --mujoco-path ${LIGHTUSD_MENAGERIE_MUJOCO_PATH})
+    endif()
+    add_test(NAME tool-menagerie-export
+      COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/mujoco-menagerie-export.py ${_menagerie}
+              $<TARGET_FILE:urdf-to-usd> $<TARGET_FILE:usd-to-mjcf> ${_export_args})
+    set_tests_properties(tool-menagerie-export PROPERTIES
+      SKIP_RETURN_CODE 77 LABELS "tools;physics;corpus" TIMEOUT 900)
+  endif()
+
+  # Dynamic parity: step the original MJCF and the exported one in MuJoCo with the same controls.
+  add_test(NAME tool-menagerie-dynamics-self-test
+    COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/mujoco-menagerie-dynamics.py --self-test)
+  set_tests_properties(tool-menagerie-dynamics-self-test PROPERTIES LABELS "tools;physics")
+  if(TARGET urdf-to-usd AND TARGET usd-to-mjcf)
+    if(LIGHTUSD_MENAGERIE_DIR)
+      set(_menagerie "${LIGHTUSD_MENAGERIE_DIR}")
+    else()
+      set(_menagerie "/nonexistent-menagerie")
+    endif()
+    set(_dyn_args --jobs 4
+        --include "/(universal_robots_ur5e|franka_emika_panda|agility_cassie|flybody|shadow_dexee|agilex_piper|toddlerbot_2xc)/")
+    if(LIGHTUSD_MENAGERIE_MUJOCO_PATH)
+      list(APPEND _dyn_args --mujoco-path ${LIGHTUSD_MENAGERIE_MUJOCO_PATH})
+    endif()
+    add_test(NAME tool-menagerie-dynamics
+      COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/mujoco-menagerie-dynamics.py ${_menagerie}
+              $<TARGET_FILE:urdf-to-usd> $<TARGET_FILE:usd-to-mjcf> ${_dyn_args})
+    set_tests_properties(tool-menagerie-dynamics PROPERTIES
+      SKIP_RETURN_CODE 77 LABELS "tools;physics;corpus" TIMEOUT 900)
+  endif()
+
+  # Rangefinder casts vs MuJoCo's rangefinder sensor on a scene of primitives.
+  add_test(NAME tool-sensor-rangefinder-self-test
+    COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/sensor-rangefinder-mujoco.py --self-test)
+  set_tests_properties(tool-sensor-rangefinder-self-test PROPERTIES LABELS "tools;physics")
+  if(TARGET urdf-to-usd AND TARGET usd-sensors)
+    add_test(NAME tool-sensor-rangefinder
+      COMMAND python3 ${PROJECT_SOURCE_DIR}/tests/sensor-rangefinder-mujoco.py $<TARGET_FILE:urdf-to-usd> $<TARGET_FILE:usd-sensors>)
+    set_tests_properties(tool-sensor-rangefinder PROPERTIES SKIP_RETURN_CODE 77 LABELS "tools;physics")
+    if(LIGHTUSD_MENAGERIE_MUJOCO_PATH)
+      set_tests_properties(tool-sensor-rangefinder PROPERTIES ENVIRONMENT "PYTHONPATH=${LIGHTUSD_MENAGERIE_MUJOCO_PATH}")
+    endif()
+  endif()
+
+  # Convex decomposition on real Menagerie meshes: coverage, no worse concavity, parts compile in MuJoCo.
+  add_test(NAME tool-collision-gen-self-test
+    COMMAND python3 ${PROJECT_SOURCE_DIR}/tests/collision-gen-corpus.py --self-test)
+  set_tests_properties(tool-collision-gen-self-test PROPERTIES SKIP_RETURN_CODE 77 LABELS "tools;physics")
+  if(TARGET usd-collision-gen)
+    if(LIGHTUSD_MENAGERIE_DIR)
+      set(_cg_menagerie "${LIGHTUSD_MENAGERIE_DIR}")
+    else()
+      set(_cg_menagerie "/nonexistent-menagerie")
+    endif()
+    add_test(NAME tool-collision-gen-corpus
+      COMMAND python3 ${PROJECT_SOURCE_DIR}/tests/collision-gen-corpus.py ${_cg_menagerie} $<TARGET_FILE:usd-collision-gen> --strict)
+    set_tests_properties(tool-collision-gen-corpus PROPERTIES SKIP_RETURN_CODE 77 LABELS "tools;physics;corpus" TIMEOUT 900)
+    if(LIGHTUSD_MENAGERIE_MUJOCO_PATH)
+      set_tests_properties(tool-collision-gen-corpus PROPERTIES ENVIRONMENT "PYTHONPATH=${LIGHTUSD_MENAGERIE_MUJOCO_PATH}")
+    endif()
+  endif()
+
+  # Mass properties from collider shapes vs MuJoCo's own geom-derived inertia on the converted scenes.
+  add_test(NAME tool-mass-properties-self-test
+    COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/mass-properties-mujoco.py --self-test)
+  set_tests_properties(tool-mass-properties-self-test PROPERTIES LABELS "tools;physics")
+  if(TARGET urdf-to-usd AND TARGET usd-to-mjcf AND TARGET usd-mass-props)
+    if(LIGHTUSD_MENAGERIE_DIR)
+      set(_menagerie "${LIGHTUSD_MENAGERIE_DIR}")
+    else()
+      set(_menagerie "/nonexistent-menagerie")
+    endif()
+    set(_mass_args --jobs 4 --include "/(universal_robots_ur5e|franka_emika_panda|unitree_g1|trossen_wx250s|agility_cassie|flybody)/")
+    if(LIGHTUSD_MENAGERIE_MUJOCO_PATH)
+      list(APPEND _mass_args --mujoco-path ${LIGHTUSD_MENAGERIE_MUJOCO_PATH})
+    endif()
+    add_test(NAME tool-mass-properties
+      COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/mass-properties-mujoco.py ${_menagerie}
+              $<TARGET_FILE:urdf-to-usd> $<TARGET_FILE:usd-to-mjcf> $<TARGET_FILE:usd-mass-props> ${_mass_args})
+    set_tests_properties(tool-mass-properties PROPERTIES
+      SKIP_RETURN_CODE 77 LABELS "tools;physics;corpus" TIMEOUT 600)
+  endif()
+
+  # Sim-readiness lint of the converted Menagerie scenes: no errors (importer defects), score floor.
+  if(TARGET urdf-to-usd AND TARGET simready-lint)
+    if(LIGHTUSD_MENAGERIE_DIR)
+      set(_menagerie "${LIGHTUSD_MENAGERIE_DIR}")
+    else()
+      set(_menagerie "/nonexistent-menagerie")
+    endif()
+    add_test(NAME tool-menagerie-simready-lint
+      COMMAND python3 -I ${PROJECT_SOURCE_DIR}/tests/simready-lint-corpus.py ${_menagerie}
+              $<TARGET_FILE:urdf-to-usd> $<TARGET_FILE:simready-lint> --jobs 4
+              --include "/(universal_robots_ur5e|franka_emika_panda|unitree_g1|trossen_wx250s|agility_cassie|flybody)/")
+    set_tests_properties(tool-menagerie-simready-lint PROPERTIES
+      SKIP_RETURN_CODE 77 LABELS "tools;physics;corpus" TIMEOUT 600)
+  endif()
+
   add_test(NAME lusdchecker_definition_export
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test-export-definitions.py)
   add_test(NAME lusdchecker_definition_tables
@@ -41,6 +187,98 @@ if(LIGHTUSD_BUILD_TESTS)
   add_test(NAME lusdchecker_invalid
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule core.layer.metersPerUnit -- $<TARGET_FILE:lusdchecker> --groups core
             ${CMAKE_CURRENT_SOURCE_DIR}/testdata/invalid-layer.usda)
+
+  # Joint body targets: an uncomposed target below a composition arc may be supplied
+  # by composition (no finding); a target that is only a typeless `over` is unresolved.
+  add_test(NAME lusdchecker_physics_joint_target_under_arc
+    COMMAND lusdchecker --groups physics
+            ${PROJECT_SOURCE_DIR}/tests/usda/validation/valid/physics-joint-target-under-arc.usda)
+  set_tests_properties(lusdchecker_physics_joint_target_under_arc PROPERTIES
+    PASS_REGULAR_EXPRESSION "Result: PASSED")
+  # Plane colliders are static or kinematic only.
+  add_test(NAME lusdchecker_physics_plane_dynamic
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule physics.collider.planeDynamic -- $<TARGET_FILE:lusdchecker> --groups physics
+            ${CMAKE_CURRENT_SOURCE_DIR}/testdata/collider-plane-dynamic.usda)
+  add_test(NAME lusdchecker_physics_plane_static
+    COMMAND lusdchecker --groups physics ${CMAKE_CURRENT_SOURCE_DIR}/testdata/collider-plane-static.usda)
+  set_tests_properties(lusdchecker_physics_plane_static PROPERTIES
+    PASS_REGULAR_EXPRESSION "Result: PASSED")
+  # Physics rules apply only to prims the stage traverses: the same faults under `over`, `class` and an inactive
+  # prim are silent (as in OpenUSD), and reported under a `def`. The off-stage file is also run composed.
+  foreach(mode layer composed)
+    set(_composed "")
+    if(mode STREQUAL "composed")
+      set(_composed --composed -s)
+    endif()
+    add_test(NAME lusdchecker_physics_off_stage_${mode}
+      COMMAND lusdchecker --groups physics ${_composed} ${PROJECT_SOURCE_DIR}/tests/usda/validation/checker-physics/physics-off-stage.usda)
+    set_tests_properties(lusdchecker_physics_off_stage_${mode} PROPERTIES PASS_REGULAR_EXPRESSION "Result: PASSED")
+    foreach(rule physics.joint.bodyTarget physics.mass physics.collider.planeDynamic)
+      add_test(NAME lusdchecker_physics_on_stage_${mode}_${rule}
+        COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule ${rule} -- $<TARGET_FILE:lusdchecker> --groups physics ${_composed}
+                ${PROJECT_SOURCE_DIR}/tests/usda/validation/checker-physics/physics-on-stage.usda)
+    endforeach()
+    # An `over` that fills in a child supplied by an arc is defined by composition: still checked.
+    add_test(NAME lusdchecker_physics_over_under_arc_${mode}
+      COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule physics.joint.bodyTarget -- $<TARGET_FILE:lusdchecker> --groups physics ${_composed}
+              ${PROJECT_SOURCE_DIR}/tests/usda/validation/checker-physics/physics-over-under-arc.usda)
+  endforeach()
+  # A joint's targets as composition leaves them: dropped when an inner external reference cannot express them,
+  # kept through an internal reference; a target that names no prim has no body, whatever lies above it.
+  add_test(NAME lusdchecker_physics_joint_nested_reference
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule physics.joint.noEnabledRigidBody -- $<TARGET_FILE:lusdchecker> --groups physics --composed -s
+            ${PROJECT_SOURCE_DIR}/tests/usda/validation/checker-physics/joint-nested-ref.usda)
+  add_test(NAME lusdchecker_physics_joint_internal_reference
+    COMMAND lusdchecker --groups physics --composed -s ${PROJECT_SOURCE_DIR}/tests/usda/validation/checker-physics/joint-internal-ref.usda)
+  set_tests_properties(lusdchecker_physics_joint_internal_reference PROPERTIES PASS_REGULAR_EXPRESSION "Result: PASSED")
+  add_test(NAME lusdchecker_physics_joint_missing_target_under_body
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule physics.joint.noEnabledRigidBody -- $<TARGET_FILE:lusdchecker> --groups physics
+            ${PROJECT_SOURCE_DIR}/tests/usda/validation/checker-physics/joint-missing-target-under-body.usda)
+  add_test(NAME lusdchecker_physics_joint_target_over_only
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule physics.joint.bodyTarget -- $<TARGET_FILE:lusdchecker> --groups physics
+            ${PROJECT_SOURCE_DIR}/tests/usda/validation/invalid/physics-joint-target-over-only.usda)
+
+  # usdLuxValidators:EncapsulationRulesValidator and usdMediaValidators:* (see
+  # tests/checker-parity.py for the comparison with the reference usdchecker).
+  add_test(NAME lusdchecker_lux_encapsulation_valid
+    COMMAND lusdchecker --groups lux
+            ${CMAKE_CURRENT_SOURCE_DIR}/testdata/lux-encapsulation-valid.usda)
+  set_tests_properties(lusdchecker_lux_encapsulation_valid PROPERTIES
+    PASS_REGULAR_EXPRESSION "Result: PASSED - no issues found")
+  foreach(_rule lightUnderConnectable lightFilterUnderMaterial
+                connectableInNonContainer invalidConnectableHierarchy)
+    add_test(NAME lusdchecker_lux_encapsulation_${_rule}
+      COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1
+              --rule lux.encapsulation.${_rule} -- $<TARGET_FILE:lusdchecker> --groups lux
+              ${CMAKE_CURRENT_SOURCE_DIR}/testdata/lux-encapsulation-invalid.usda)
+  endforeach()
+  add_test(NAME lusdchecker_media_authorship_inputs
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1
+            --rule core.media.authorshipInputsPaired -- $<TARGET_FILE:lusdchecker> --groups core
+            ${CMAKE_CURRENT_SOURCE_DIR}/testdata/media-authorship-inputs.usda)
+  # Shadowed / duplicate applications exist only in the prim stack: --composed.
+  foreach(_case shadow duplicate)
+    add_test(NAME lusdchecker_media_authorship_${_case}
+      COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 0
+              --rule core.media.authorshipApplication -- $<TARGET_FILE:lusdchecker> --groups core
+              --composed --skip-variants
+              ${CMAKE_CURRENT_SOURCE_DIR}/testdata/media-authorship-${_case}.usda)
+  endforeach()
+
+  # PhysicsJointChecker.JointNoEnabledRigidBody: both targets are disabled or non-bodies.
+  add_test(NAME lusdchecker_physics_joint_no_enabled_body
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule physics.joint.noEnabledRigidBody -- $<TARGET_FILE:lusdchecker> --groups physics
+            ${PROJECT_SOURCE_DIR}/tests/usda/validation/invalid/physics-joint-no-enabled-body.usda)
+
+  add_test(NAME lusdchecker_physics_mjc_tendon_sidesites
+    COMMAND lusdchecker --groups physics
+            ${PROJECT_SOURCE_DIR}/tests/usda/validation/valid/physics-mjc-tendon-sidesites.usda)
+  set_tests_properties(lusdchecker_physics_mjc_tendon_sidesites PROPERTIES
+    PASS_REGULAR_EXPRESSION "Result: PASSED - no issues found")
+
+  add_test(NAME lusdchecker_physics_mjc_sidesites_bad
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/assert-check.py --exit 1 --rule physics.extension.mjc.array -- $<TARGET_FILE:lusdchecker> --groups physics
+            ${PROJECT_SOURCE_DIR}/tests/usda/validation/invalid/physics-mjc-sidesites-bad.usda)
 
   add_test(NAME lusdchecker_json
     COMMAND lusdchecker --json --groups core
@@ -183,6 +421,11 @@ if(LIGHTUSD_BUILD_TESTS)
     parity-imageable-in-material.usda "shade.encapsulation.imageableInMaterial")
   lusdchecker_parity_rule_test(lusdchecker_parity_shader_type_mismatch
     parity-shader-type-mismatch.usda "shade.shader.typeMismatch")
+  add_test(NAME lusdchecker_materialx_output_type
+    COMMAND lusdchecker
+            ${PROJECT_SOURCE_DIR}/tests/usda/lusdview-materialx-cold-promotion.usda)
+  set_tests_properties(lusdchecker_materialx_output_type PROPERTIES
+    PASS_REGULAR_EXPRESSION "shade.materialX.outputType")
   lusdchecker_parity_rule_test(lusdchecker_parity_unknown_shader_id
     parity-unknown-shader-id.usda "shade.shader.id")
   lusdchecker_parity_rule_test(lusdchecker_parity_subset_parent
@@ -297,11 +540,14 @@ if(LIGHTUSD_BUILD_TESTS)
   set_tests_properties(lusdchecker_parse_quoted_asset PROPERTIES
     PASS_REGULAR_EXPRESSION "Result: PASSED")
 
-  # Differential parity harness vs pxr usdchecker over tests/usda.
+  add_test(NAME lusdchecker_parity_harness
+    COMMAND python3 ${PROJECT_SOURCE_DIR}/tests/test-checker-parity.py)
+
+  # Differential parity harness vs pxr usdchecker over the fixture corpus.
   # Self-skips when pxr is not installed.
   add_test(NAME lusdchecker_vs_usdchecker
     COMMAND ${LIGHTUSD_BASH_CMD} ${PROJECT_SOURCE_DIR}/tests/run-lusdchecker-vs-usdchecker.sh)
   set_tests_properties(lusdchecker_vs_usdchecker PROPERTIES
-    SKIP_REGULAR_EXPRESSION "SKIP:"
+    SKIP_REGULAR_EXPRESSION "^SKIP: reference usdchecker unavailable"
     ENVIRONMENT "LUSDCHECKER_PATH=$<TARGET_FILE:lusdchecker>")
 endif()

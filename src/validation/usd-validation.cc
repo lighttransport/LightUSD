@@ -175,6 +175,10 @@ bool IsLuxLightTypeName(const std::string &type_name) {
   return kLightTypes.count(type_name) > 0;
 }
 
+bool IsLuxLightFilterTypeName(const std::string &type_name) {
+  return type_name == "LightFilter" || type_name == "PluginLightFilter";
+}
+
 bool IsPhysicsPrimTypeName(const std::string &type_name) {
   static const std::set<std::string> kPhysicsTypes = {
       "PhysicsScene",      "PhysicsJoint",       "PhysicsRevoluteJoint",
@@ -263,6 +267,7 @@ bool IsMaterialXAssetPath(const std::string &asset_path) {
 
 bool IsMultipleApplySchemaName(const std::string &schema_name) {
   return schema_name == "CollectionAPI" || schema_name == "PhysicsDriveAPI" ||
+         schema_name == "AuthorshipAPI" ||
          schema_name == "PhysicsLimitAPI" ||
          schema_name == "ColorSpaceDefinitionAPI";
 }
@@ -279,6 +284,7 @@ bool IsKnownAPISchemaName(const std::string &schema_name) {
       "LightListAPI",           "MotionAPI",
       "PrimvarsAPI",            "VisibilityAPI",
       "ModelAPI",               "AssetPreviewsAPI",
+      "AuthorshipAPI",
       "NodeDefAPI",             "CoordSysAPI"};
   return kNames.count(schema_name) != 0;
 }
@@ -1157,7 +1163,8 @@ bool ValidateOnePrimSpec(const Layer &layer, uint32_t prim_index,
   // shade.encapsulation.shaderParent; this rule is about the non-connectables.
   if (options.shade && ancestors.has_material_ancestor &&
       !IsShadeConnectableTypeName(type_name) &&
-      IsNonConnectableImageableTypeName(type_name)) {
+      (IsNonConnectableImageableTypeName(type_name) ||
+       IsLuxLightTypeName(type_name) || IsLuxLightFilterTypeName(type_name))) {
     AddWarning(result, "shade.encapsulation.imageableInMaterial", prim_location,
                "Imageable `" + type_name +
                    "` is not a valid descendant of Material `" +
@@ -1257,7 +1264,14 @@ bool ValidateOnePrimSpec(const Layer &layer, uint32_t prim_index,
     ValidateRenderPrim(ps, prim_location, prim_types, result);
   }
 
-  if (options.physics && !has_arc && !is_over) {
+  // OpenUSD's physics validators see only active, defined, non-abstract prims.
+  // On an uncomposed layer an `over` counts as defined when composition could
+  // still supply its `def`.
+  const bool composable = ancestors.composable || has_arc;
+  const bool off_stage = ancestors.off_stage_ancestor ||
+                         ps.specifier() == PrimSpecifier::Class ||
+                         !ps.meta().active || (is_over && !composable);
+  if (options.physics && !has_arc && !off_stage) {
     ValidatePhysics(ps, applied_schemas, prim_location, prim_types, ancestors,
                     result);
   }
@@ -1289,6 +1303,61 @@ bool ValidateOnePrimSpec(const Layer &layer, uint32_t prim_index,
     AddWarning(result, "shade.encapsulation.shaderParent", prim_location,
                type_name + " must be parented by a Material or NodeGraph, but "
                "its parent is `" + ancestors.parent_type + "`");
+  }
+
+  // ---- core.media.authorshipInputsPaired ----
+  // usdMediaValidators:AuthorshipInputsPaired: AuthorshipAPI:<name> declares
+  // `inputs` as (name, value) pairs (arraySizeConstraint -2).
+  if (options.core) {
+    for (const AppliedSchema &applied : applied_schemas) {
+      if (applied.name != "AuthorshipAPI" || applied.instance_name.empty()) continue;
+      const std::string attr = "authorship:" + applied.instance_name + ":inputs";
+      size_t size = 0;
+      if (GetArrayLengthProperty(ps, attr, &size) && size % 2 != 0) {
+        const std::string location = MakePropertyLocation(prim_location, attr);
+        AddError(result, "core.media.authorshipInputsPaired", location,
+                 "<" + location + "> has " + std::to_string(size) +
+                     " element(s), which is not a multiple of its tuple-length 2.");
+      }
+    }
+  }
+
+  // ---- lux.encapsulation.* ----
+  // OpenUSD's usdLuxValidators:EncapsulationRulesValidator, for prims with
+  // LightAPI and for LightFilters. Connectable prims are Shader, NodeGraph,
+  // Material, lights and light filters; containers are all of those but Shader.
+  const bool is_light = IsLuxLightTypeName(type_name) ||
+                        HasAppliedSchema(applied_schemas, "LightAPI") ||
+                        HasAppliedSchema(applied_schemas, "MeshLightAPI") ||
+                        HasAppliedSchema(applied_schemas, "VolumeLightAPI");
+  const bool is_light_filter = IsLuxLightFilterTypeName(type_name);
+  if (options.lux && !has_arc && !is_over && (is_light || is_light_filter) &&
+      !ancestors.parent_type.empty()) {
+    if (is_light && ancestors.parent_connectable && !ancestors.parent_is_light) {
+      AddError(result, "lux.encapsulation.lightUnderConnectable", prim_location,
+               "Light " + type_name + " <" + prim_location +
+                   "> cannot have a connectable parent " + ancestors.parent_type +
+                   " <" + ancestors.parent_path + ">.");
+    }
+    if (is_light_filter && ancestors.parent_type == "Material") {
+      AddError(result, "lux.encapsulation.lightFilterUnderMaterial", prim_location,
+               "LightFilter <" + prim_location + "> cannot have a parent <" +
+                   ancestors.parent_path + "> that is a UsdShadeMaterial.");
+    }
+    if (ancestors.parent_connectable && !ancestors.parent_container) {
+      AddError(result, "lux.encapsulation.connectableInNonContainer", prim_location,
+               "Connectable " + type_name + " <" + prim_location +
+                   "> cannot reside under a non-Container Connectable " +
+                   ancestors.parent_type);
+    } else if (!ancestors.parent_connectable &&
+               !ancestors.nearest_connectable_path.empty()) {
+      AddError(result, "lux.encapsulation.invalidConnectableHierarchy", prim_location,
+               "Connectable " + type_name + " <" + prim_location +
+                   "> can only have Connectable Container ancestors up to " +
+                   ancestors.nearest_connectable_type + " ancestor <" +
+                   ancestors.nearest_connectable_path + ">, but its parent " +
+                   ancestors.parent_name + " is a " + ancestors.parent_type + ".");
+    }
   }
 
   const std::string shader_id = (options.shade && type_name == "Shader")
@@ -1560,7 +1629,23 @@ bool ValidateOnePrimSpec(const Layer &layer, uint32_t prim_index,
 
   // Propagate ancestor context to children.
   AncestorContext child_ctx;
+  child_ctx.off_stage_ancestor = off_stage;
+  child_ctx.composable = composable;
   child_ctx.parent_type = type_name;
+  child_ctx.parent_path = prim_location;
+  child_ctx.parent_name = ps.name();
+  child_ctx.parent_is_light = is_light;
+  child_ctx.parent_connectable = is_light || is_light_filter ||
+                                 type_name == "Shader" || type_name == "NodeGraph" ||
+                                 type_name == "Material";
+  child_ctx.parent_container = child_ctx.parent_connectable && type_name != "Shader";
+  if (child_ctx.parent_connectable) {
+    child_ctx.nearest_connectable_path = prim_location;
+    child_ctx.nearest_connectable_type = type_name;
+  } else {
+    child_ctx.nearest_connectable_path = ancestors.nearest_connectable_path;
+    child_ctx.nearest_connectable_type = ancestors.nearest_connectable_type;
+  }
   child_ctx.parent_mesh_face_count_known = local_mesh_face_count_known;
   child_ctx.parent_mesh_face_count = local_mesh_face_count;
   child_ctx.has_skel_root_ancestor =
@@ -1876,6 +1961,7 @@ USDValidationResult ValidateLayerLocal(const Layer &layer,
   const bool layer_self_contained =
       options.arkit && is_root_layer ? IsSelfContainedLayer(layer) : false;
   AncestorContext root_ancestors;
+  root_ancestors.composable = !is_root_layer || !layer.meta().subLayers.empty();
   if (!is_root_layer) {
     // Unknown composed ancestor: assume it could satisfy the placement rules so
     // a valid asset's variant body is not falsely rejected.

@@ -21,6 +21,37 @@ std::string Parent(const std::string& path) {
   const size_t slash = path.rfind('/');
   return slash == 0 || slash == std::string::npos ? "/" : path.substr(0, slash);
 }
+bool HasArcs(const PrimSpec& p) {
+  const auto& m = p.meta();
+  return !m.references.empty() || !m.payloads.empty() || !m.inherits.empty() ||
+         !m.specializes.empty() || !m.variantSets().empty() || !m.variantSelections().empty();
+}
+// True when an ancestor of `path` in `layer` carries a composition arc, i.e. the
+// prim at `path` could be defined by composition rather than by this layer.
+bool UnderCompositionArc(const Layer& layer, std::string path) {
+  while (path.size() > 1) {
+    path = Parent(path);
+    if (path == "/") break;
+    const PrimSpec* a = layer.prim_at_path(path);
+    if (a && HasArcs(*a)) return true;
+  }
+  return false;
+}
+// True when the stage's default traversal may reach `path`; OpenUSD's physics
+// validators see no other prim. A `class` or inactive spec on the way rules it
+// out, and so does an `over` that no arc or sublayer could define.
+bool OnStage(const Layer& layer, std::string path) {
+  const bool sublayered = !layer.meta().subLayers.empty();
+  for (; path.size() > 1; path = Parent(path)) {
+    const PrimSpec* spec = layer.prim_at_path(path);
+    if (!spec) continue;
+    if (spec->specifier() == PrimSpecifier::Class || !spec->meta().active) return false;
+    if (spec->specifier() == PrimSpecifier::Over && !sublayered && !HasArcs(*spec) &&
+        !UnderCompositionArc(layer, path))
+      return false;
+  }
+  return true;
+}
 }
 void ValidateRegisteredPhysics(const Layer& layer, const ValidationOptions& options,
                                USDValidationResult* result) {
@@ -29,6 +60,7 @@ void ValidateRegisteredPhysics(const Layer& layer, const ValidationOptions& opti
   Stage stage;
   stage.SetRootLayer(layer.Clone());
   for (const auto& p : layer.prims()) {
+    if (!OnStage(layer, p.path().str())) continue;
     const bool body = Api(p, "PhysicsRigidBodyAPI");
     const bool collider = Api(p, "PhysicsCollisionAPI") && registry.InheritsFrom(p.type_name(), "Gprim");
     const bool articulation = Api(p, "PhysicsArticulationRootAPI");
@@ -65,6 +97,18 @@ void ValidateRegisteredPhysics(const Layer& layer, const ValidationOptions& opti
                              std::abs(gram[0][0] - gram[2][2]) <= 2e-5 * scale;
         if (body && oriented)
           error("physics.rigidBody.scaleOrientation", "Rigid bodies do not support oriented nonuniform scale");
+        // UsdGeomPlane colliders are static or kinematic only: flag one whose nearest enabled body (itself or an
+        // ancestor) is simulated. Like OpenUSD, regardless of the plane's own collisionEnabled.
+        if (collider && registry.InheritsFrom(p.type_name(), "Plane")) {
+          for (std::string path = p.path().str(); path != "/"; path = Parent(path)) {
+            const auto* owner = layer.prim_at_path(path);
+            if (!owner || !Api(*owner, "PhysicsRigidBodyAPI") || !Boolean(*owner, "physics:rigidBodyEnabled", true))
+              continue;
+            if (!Boolean(*owner, "physics:kinematicEnabled", false))
+              error("physics.collider.planeDynamic", "A Plane collider cannot be attached to a simulated rigid body <" + path + ">");
+            break;
+          }
+        }
         if (collider && !uniform) for (const char* type : {"Sphere", "Capsule", "Capsule_1", "Cylinder", "Cylinder_1", "Cone", "Points"})
           if (registry.InheritsFrom(p.type_name(), type)) {
             error("physics.collider.nonUniformScale", "Collider requires uniform world scale"); break;
@@ -130,6 +174,33 @@ void ValidateRegisteredPhysics(const Layer& layer, const ValidationOptions& opti
       }
     }
     if (registry.InheritsFrom(p.type_name(), "PhysicsJoint")) {
+      // usdPhysicsValidators:PhysicsJointChecker.JointNoEnabledRigidBody: at least one
+      // of the first body targets must be, or sit below, an enabled rigid body.
+      {
+        bool enabled_body = false, undecidable = false;
+        for (const char* rel : {"physics:body0", "physics:body1"}) {
+          const auto* targets = p.relationship(rel);
+          if (!targets || targets->empty()) continue;
+          const std::string target = targets->front().str();
+          // An uncomposed layer may supply the target (or its body) through an arc.
+          if (UnderCompositionArc(layer, target)) { undecidable = true; continue; }
+          // Like OpenUSD, a target with no prim has no body, whatever lies above
+          // it. (A typeless `over` is a prim: the search starts there.)
+          if (!layer.prim_at_path(target)) continue;
+          for (std::string path = target; path != "/" && !path.empty(); path = Parent(path)) {
+            const auto* candidate = layer.prim_at_path(path);
+            if (candidate && Api(*candidate, "PhysicsRigidBodyAPI") &&
+                Boolean(*candidate, "physics:rigidBodyEnabled", true)) {
+              enabled_body = true;
+              break;
+            }
+            if (candidate && HasArcs(*candidate)) undecidable = true;
+          }
+        }
+        if (!enabled_body && !undecidable)
+          error("physics.joint.noEnabledRigidBody",
+                "Joint must have at least one body relationship pointing to a prim with an enabled RigidBodyAPI");
+      }
       for (const char* rel : {"physics:body0", "physics:body1"}) {
         const auto* targets = p.relationship(rel);
         if (!targets) continue;
@@ -139,8 +210,18 @@ void ValidateRegisteredPhysics(const Layer& layer, const ValidationOptions& opti
         // A forwarding relationship is not a direct body endpoint.
         for (const auto& target : *targets) {
           const auto* target_prim = layer.prim_at_path(target.str());
-          if (!target_prim) {
-            error("physics.joint.bodyTarget", "Joint body target does not resolve to a prim: " + target.str());
+          // An `over` with no type never defines a prim: the composed stage has
+          // no prim there, so the target is as unresolved as a missing path.
+          const bool undefined = target_prim && target_prim->specifier() == PrimSpecifier::Over &&
+                                 target_prim->type_name().empty();
+          if (!target_prim || undefined) {
+            // On an uncomposed layer the target may be introduced by an arc
+            // (reference, payload, inherit, specialize, variant) on an ancestor:
+            // composition decides, so report only when no ancestor can supply it.
+            if (UnderCompositionArc(layer, target.str())) continue;
+            error("physics.joint.bodyTarget", std::string("Joint body target does not resolve to a ") +
+                                                   (undefined ? "defined prim (only an `over`): " : "prim: ") +
+                                                   target.str());
           } else if (!registry.InheritsFrom(target_prim->type_name(), "Xformable")) {
             error("physics.joint.bodyTarget", "Joint body target must be Xformable: " + target.str());
           }
