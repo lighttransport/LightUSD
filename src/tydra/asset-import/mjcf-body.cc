@@ -571,6 +571,18 @@ bool VisitMujocoBodyOne(const pugi::xml_node& body_node,
                {"visuals", Json::array()},
                {"collisions", Json::array()}};
   if (has_free) link["floating"] = true;
+  // Dynamics of a <joint type="free"> (class defaults apply to it, unlike <freejoint>): no USD joint prim exists for a
+  // floating base, so they travel on the body.
+  Json free_dynamics = Json::object();
+  for (const auto& jn : Children(body_node, "joint")) {
+    if (ToLower(Attr(jn, "type")) != "free") continue;
+    for (const char* k : {"armature", "damping", "frictionloss", "stiffness"})
+      if (HasAttr(jn, k)) {
+        const double v = ParseDoubleAttr(jn, k, 0.0);
+        if (v != 0.0) free_dynamics[k] = v;
+      }
+  }
+  if (!free_dynamics.empty()) link["freeJointDynamics"] = std::move(free_dynamics);
   if (parent_name == active_world_name || has_free)
     link["articulationRoot"] = true;
   // MuJoCo mocap body (driven externally; not simulated). Flag it so the USD

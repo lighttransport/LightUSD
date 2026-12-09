@@ -1,0 +1,21 @@
+#usda 1.0
+# EXPECT-OK
+(
+    doc = "A joint body target below a prim that carries a reference may be supplied by composition; the uncomposed layer validator must not report it as unresolved."
+    defaultPrim = "World"
+    upAxis = "Z"
+)
+
+def Xform "World"
+{
+    def Xform "inst" (
+        prepend references = @./does-not-need-to-exist.usda@
+    )
+    {
+    }
+
+    def PhysicsFixedJoint "j"
+    {
+        rel physics:body0 = </World/inst/link>
+    }
+}

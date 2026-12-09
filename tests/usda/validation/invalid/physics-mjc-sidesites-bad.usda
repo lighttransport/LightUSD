@@ -1,0 +1,22 @@
+#usda 1.0
+# EXPECT: physics.extension.mjc.array
+(
+    doc = "mjc:sideSites:indices must have one entry per tendon route element and index into the mjc:sideSites table (or be -1)."
+    defaultPrim = "World"
+    upAxis = "Z"
+)
+
+def Xform "World"
+{
+    def Xform "p0" {}
+    def Xform "p1" {}
+    def Xform "side" {}
+
+    def MjcTendon "t"
+    {
+        rel mjc:path = [</World/p0>, </World/p1>]
+        uniform int[] mjc:path:indices = [0, 1]
+        rel mjc:sideSites = </World/side>
+        uniform int[] mjc:sideSites:indices = [-1, 3]
+    }
+}

@@ -289,7 +289,7 @@ bool IsMesh(const UsdPrim& prim) {
 std::vector<UsdGeomMesh> GetAllMeshes(const Stage& stage) {
   std::vector<UsdGeomMesh> meshes;
 
-  stage.Traverse([&meshes](const UsdPrim& prim) {
+  stage.TraverseInstanceProxies([&meshes](const UsdPrim& prim) {
     if (IsMesh(prim)) {
       meshes.emplace_back(prim);
     }

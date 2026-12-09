@@ -40,6 +40,11 @@ struct StringListOps {
   std::vector<std::string> deleted;
   std::vector<std::string> ordered;
 
+  /// Composition only: strongest-first open opinions behind explicit_items.
+  /// Preserve the sequence until an authored explicit opinion closes the list.
+  /// Writers serialize only the effective list.
+  std::shared_ptr<const std::vector<StringListOps>> open_ops;
+
   bool has_nonexplicit_items() const;
 };
 

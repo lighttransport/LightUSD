@@ -67,7 +67,8 @@ std::vector<UsdPrim> FindMaterials(const Stage& stage);
 std::vector<UsdPrim> FindLights(const Stage& stage);
 std::vector<UsdPrim> FindSkeletons(const Stage& stage);
 
-// Generic find by type name
+// Generic find by type name. Instance proxies are visited (prims below native
+// instances are reported at each instance path), unlike Stage::Traverse.
 std::vector<UsdPrim> FindPrimsByType(const Stage& stage, const std::string& type_name);
 
 // Find with predicate

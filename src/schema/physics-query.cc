@@ -18,7 +18,8 @@ bool PhysicsName(const std::string& name) {
   return false;
 }
 bool PhysicsSchema(const std::string& name) {
-  return Starts(name, "Physics") || Starts(name, "Mjc") || Starts(name, "Newton");
+  return Starts(name, "Physics") || Starts(name, "Physx") || Starts(name, "Mjc") ||
+         Starts(name, "Newton");
 }
 void Group(PhysicsRecord& record, PhysicsGroup group) {
   record.groups |= uint64_t(1) << static_cast<uint8_t>(group);
@@ -76,7 +77,7 @@ expected<PhysicsSnapshot, std::string> QueryPhysics(const Stage& stage, const Ph
   EvalOptions evaluation;
   evaluation.time = options.time;
   eval.SetOptions(evaluation);
-  stage.Traverse([&](const UsdPrim& prim) {
+  const auto visit = [&](const UsdPrim& prim) {
     const auto* spec = prim.GetPrimSpec();
     if (!spec) return true;
     bool relevant = PhysicsSchema(prim.GetTypeName());
@@ -149,7 +150,10 @@ expected<PhysicsSnapshot, std::string> QueryPhysics(const Stage& stage, const Ph
     Classify(record);
     snapshot.records.push_back(std::move(record));
     return true;
-  });
+  };
+  // Stage::Traverse skips native-instance proxies; physics on instanced
+  // bodies/colliders must be reported at each instance path.
+  stage.TraverseInstanceProxies(visit);
   if (!error.empty()) return make_unexpected(std::move(error));
   return snapshot;
 }

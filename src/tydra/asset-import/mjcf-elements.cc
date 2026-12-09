@@ -475,6 +475,17 @@ void AddMujocoActuatorsJson(const pugi::xml_node& root, Json* actuators,
       if (HasAttr(act_node, "plugin")) a["plugin"] = Attr(act_node, "plugin");
       if (HasAttr(act_node, "instance"))
         a["instance"] = Attr(act_node, "instance");
+      // Attributes shared with the standard actuators: dynprm, actrange, limited flags, group, actdim, actearly.
+      const auto dynprm = ParseDoubles(Attr(act_node, "dynprm"));
+      if (!dynprm.empty()) a["dynPrm"] = Array(dynprm);
+      const auto actrange = ParseDoubles(Attr(act_node, "actrange"));
+      if (actrange.size() >= 2) a["actRange"] = Json::array({actrange[0], actrange[1]});
+      for (const auto& entry : {std::make_pair("ctrllimited", "ctrlLimited"), std::make_pair("forcelimited", "forceLimited"),
+                                std::make_pair("actlimited", "actLimited")})
+        if (HasAttr(act_node, entry.first)) a[entry.second] = ToLower(Attr(act_node, entry.first));
+      if (HasAttr(act_node, "group")) a["group"] = ToInt32(ParseDoubleAttr(act_node, "group", 0.0), "group");
+      if (HasAttr(act_node, "actdim")) a["actDim"] = ToInt32(ParseDoubleAttr(act_node, "actdim", -1.0), "actdim");
+      if (HasAttr(act_node, "actearly")) a["actEarly"] = MjcBoolAttr(Attr(act_node, "actearly"));
       mjc_actuators->push_back(std::move(a));
       if (stats) stats->actuators++;
       continue;
@@ -652,19 +663,33 @@ void CollectMujocoSitesJson(const pugi::xml_node& top,
     for (const auto& s_node : Children(body_node, "site")) {
       const std::string name =
           Attr(s_node, "name", "site_" + std::to_string(sites->size()));
-      const std::vector<double> site_world =
-          MultiplyMatrix(body_world, PoseMatrix(s_node, ctx));
+      std::vector<double> site_frame = PoseMatrix(s_node, ctx);
+      std::vector<double> size = ParseDoubles(Attr(s_node, "size"));
+      const std::string site_type = ToLower(Attr(s_node, "type"));
+      // A capsule, cylinder or box site can be given as a segment: its frame is the midpoint with local Z along
+      // the segment, and the last half-size is half the segment length (MuJoCo's `fromto`).
+      const auto fromto = ParseDoubles(Attr(s_node, "fromto"));
+      if (fromto.size() >= 6 && (site_type == "capsule" || site_type == "cylinder" || site_type == "box")) {
+        const std::array<double, 3> dir{{fromto[3] - fromto[0], fromto[4] - fromto[1], fromto[5] - fromto[2]}};
+        const double half = 0.5 * std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+        site_frame = MatrixFromPosQuat({{0.5 * (fromto[0] + fromto[3]), 0.5 * (fromto[1] + fromto[4]),
+                                         0.5 * (fromto[2] + fromto[5])}},
+                                       QuatFromTwoVecs({{0.0, 0.0, 1.0}}, dir));
+        const size_t at = site_type == "box" ? 2 : 1;
+        if (size.empty()) size.push_back(0.005);
+        while (size.size() <= at) size.push_back(size[0]);
+        size[at] = half;
+      }
+      const std::vector<double> site_world = MultiplyMatrix(body_world, site_frame);
       Json site = {{"name", name}, {"matrix", Array(site_world)},
                    {"bodyMatrix", Array(body_world)}};
       auto owner = active_body_names.find(body_node.internal_object());
       site["body"] = owner != active_body_names.end() ? owner->second : active_world_name;
       if (HasAttr(s_node, "group"))
         site["group"] = ToInt32(ParseDoubleAttr(s_node, "group", 0.0), "group");
-      const auto size = ParseDoubles(Attr(s_node, "size"));
       if (!size.empty()) site["size"] = size[0];
       if (size.size() > 1) site["sizes"] = Array(size);
-      const std::string type = ToLower(Attr(s_node, "type"));
-      if (!type.empty()) site["type"] = type;
+      if (!site_type.empty()) site["type"] = site_type;
       sites->push_back(std::move(site));
       if (stats) stats->sites++;
     }
@@ -809,6 +834,29 @@ void CollectMujocoLightsCamerasJson(const pugi::xml_node& top,
       cam["matrix"] = Array(MultiplyMatrix(frame_world, PoseMatrix(c, ctx)));
       // MuJoCo's default vertical field of view is 45 degrees.
       cam["fovy"] = ParseDoubleAttr(c, "fovy", 45.0);
+      // Physical camera (MuJoCo compiler rules): a positive `sensorsize` selects
+      // the pinhole model; focal length and principal point come in length
+      // units (`focal`, `principal`) or pixels (`focalpixel`, `principalpixel`,
+      // scaled by sensorsize / resolution). `fovy` is then ignored.
+      const auto sensor = ParseDoubles(Attr(c, "sensorsize"));
+      if (sensor.size() >= 2 && sensor[0] > 0.0 && sensor[1] > 0.0) {
+        const auto res = ParseDoubles(Attr(c, "resolution"));
+        const double pw = res.size() >= 2 && res[0] > 0.0 ? sensor[0] / res[0] : 0.0;
+        const double ph = res.size() >= 2 && res[1] > 0.0 ? sensor[1] / res[1] : 0.0;
+        auto focal = ParseDoubles(Attr(c, "focal"));
+        const auto focal_px = ParseDoubles(Attr(c, "focalpixel"));
+        if (focal.size() < 2 && focal_px.size() >= 2 && pw > 0.0 && ph > 0.0)
+          focal = {focal_px[0] * pw, focal_px[1] * ph};
+        auto principal = ParseDoubles(Attr(c, "principal"));
+        const auto principal_px = ParseDoubles(Attr(c, "principalpixel"));
+        if (principal.size() < 2 && principal_px.size() >= 2 && pw > 0.0 && ph > 0.0)
+          principal = {principal_px[0] * pw, principal_px[1] * ph};
+        if (principal.size() < 2) principal = {0.0, 0.0};
+        if (focal.size() >= 2 && focal[0] > 0.0 && focal[1] > 0.0) {
+          cam["sensorsize"] = Json::array({sensor[0], sensor[1]});
+          cam["intrinsic"] = Json::array({focal[0], focal[1], principal[0], principal[1]});
+        }
+      }
       const std::string proj = Attr(c, "projection");
       if (proj == "orthographic" || MjcBoolAttr(Attr(c, "orthographic", "false")))
         cam["orthographic"] = true;
@@ -1038,6 +1086,17 @@ Json BuildMjcSceneJson(const pugi::xml_node& root) {
       comp["inertiagrouprange_max"] = ToInt32(igr[1], "inertiagrouprange");
     }
     if (!comp.empty()) ms["compiler"] = std::move(comp);
+  }
+  // <statistic> overrides the values MuJoCo otherwise computes from the model
+  // (meaninertia and meanmass scale the solver; extent/center/meansize scale
+  // rendering and default sizes). Only authored values are kept.
+  if (const auto statistic = Child(root, "statistic")) {
+    Json st = Json::object();
+    for (const char* k : {"meaninertia", "meanmass", "meansize", "extent"})
+      if (HasAttr(statistic, k)) st[k] = ParseDoubleAttr(statistic, k, 0.0);
+    const auto center = ParseDoubles(Attr(statistic, "center"));
+    if (center.size() >= 3) st["center"] = Array(center);
+    if (!st.empty()) ms["statistic"] = std::move(st);
   }
   return ms;
 }

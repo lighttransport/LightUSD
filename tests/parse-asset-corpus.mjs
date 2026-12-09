@@ -18,7 +18,7 @@
 //
 // Usage:
 //   node tests/parse-asset-corpus.mjs [--assets DIR] [--optional-assets] [--lusdcat PATH]
-//        [--mode load|flatten] [--timeout MS] [--jobs N] [--include-mtlx]
+//        [--mode load|flatten] [--timeout MS] [--jobs N] [--include-mtlx] [--include REGEX]
 //        [--out DIR]
 // Env: LUSDCAT_PATH overrides the default binary path.
 //
@@ -74,6 +74,7 @@ function parseArgs(argv) {
       case '--timeout': a.timeout = parseInt(val(), 10); break;
       case '--jobs': a.jobs = parseInt(val(), 10); break;
       case '--include-mtlx': a.includeMtlx = true; break;
+      case '--include': a.include = new RegExp(val()); break;
       case '--optional-assets': a.optionalAssets = true; break;
       case '--max-fail': a.maxFail = parseInt(val(), 10); break;
       case '--max-differ': a.maxDiffer = parseInt(val(), 10); break;
@@ -84,7 +85,7 @@ function parseArgs(argv) {
       case '--serialize-args': a.serializeArgs = val().split(/\s+/).filter(Boolean); break;
       case '-h': case '--help':
         console.log('Usage: node tests/parse-asset-corpus.mjs [--assets DIR] [--optional-assets] [--lusdcat PATH] ' +
-          '[--mode load|flatten] [--timeout MS] [--jobs N] [--include-mtlx] [--out DIR]\n' +
+          '[--mode load|flatten] [--timeout MS] [--jobs N] [--include-mtlx] [--include REGEX] [--out DIR]\n' +
           '       [--compare [--usdcat PATH] [--lusddiff PATH]]');
         process.exit(0);
         break;
@@ -365,7 +366,8 @@ async function main() {
     tmpdir = await fs.mkdtemp(path.join(os.tmpdir(), 'asset-cmp-'));
   }
 
-  const files = await walk(a.assets, a.includeMtlx);
+  let files = await walk(a.assets, a.includeMtlx);
+  if (a.include) files = files.filter((f) => a.include.test(f.file));
   files.sort((x, y) => x.file.localeCompare(y.file));
   if (!files.length) { console.error(`No USD files under ${a.assets}`); process.exit(2); }
 

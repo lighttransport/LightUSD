@@ -566,7 +566,7 @@ bool IsPointInstancer(const UsdPrim& prim) {
 
 std::vector<UsdGeomPointInstancer> GetAllPointInstancers(const Stage& stage) {
   std::vector<UsdGeomPointInstancer> instancers;
-  stage.Traverse([&instancers](const UsdPrim& prim) {
+  stage.TraverseInstanceProxies([&instancers](const UsdPrim& prim) {
     if (IsPointInstancer(prim)) instancers.emplace_back(prim);
     return true;
   });

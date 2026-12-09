@@ -121,6 +121,8 @@ void Cache::Impl::ProcessArc(const Src &src, const CompositionArc &arc_in, ArcTy
         if (has_opinions) {
           std::vector<Src>* target =
               (kind == ArcType::Specialize) ? spec_out : out;
+          NamespaceMapping internal{composed_path, destination};
+          internal.intra_stack = true;
           for (const Src& target_src : composed_target) {
             if (frame && frame->Contains(target_src.stack_idx, target_src.site))
               continue;
@@ -130,8 +132,7 @@ void Cache::Impl::ProcessArc(const Src &src, const CompositionArc &arc_in, ArcTy
             }
             Src remapped = target_src;
             remapped.map_idx = InternMapping(NamespaceMapping::Compose(
-                NamespaceMapping{composed_path, destination},
-                Mapping(target_src.map_idx)));
+                internal, Mapping(target_src.map_idx)));
             remapped.set_offset(src.offset().Compose(target_src.offset()));
             remapped.arc_kind = kind;
             remapped.ancestral = false;  // reached via this prim's own arc
@@ -218,7 +219,7 @@ void Cache::Impl::ProcessArc(const Src &src, const CompositionArc &arc_in, ArcTy
             reg_->GetOrLoad(*resolver, evaluated_asset_path, anchor, warn, err,
                             load_opts);
         if (!arc_layer) {
-          if (options.error_when_asset_not_found) {
+          if (options.error_when_asset_not_found || options.report_missing_arc_assets) {
             AddIssue(ErrorCode::InvalidAssetPath, arc.asset_path,
                      "Failed to load arc asset: " + arc.asset_path, err);
           }
@@ -332,7 +333,10 @@ void Cache::Impl::ProcessArc(const Src &src, const CompositionArc &arc_in, ArcTy
     // gets pxr's identity-plus-pair map function: targets outside the class
     // namespace pass through; targets under the instance are invalid
     // instance targets and drop (see NamespaceMapping::intra_stack).
-    if (IsClassBasedArc(kind) && arc_stack_idx == src.stack_idx) {
+    // An internal reference/payload has the same identity fallback; naming
+    // this very file by asset path does not.
+    if ((IsClassBasedArc(kind) && arc_stack_idx == src.stack_idx) ||
+        arc.is_internal || evaluated_asset_path.empty()) {
       local.intra_stack = true;
     }
     Src arc_src;
@@ -756,6 +760,19 @@ void Cache::Impl::ProcessArcTargetsStep(const std::shared_ptr<ArcCall> &a) {
       }
     }
 
+    if (options.report_missing_arc_assets &&
+        (kind == ArcType::Reference || kind == ArcType::Payload) &&
+        std::none_of(arc_srcs.begin(), arc_srcs.end(), [&](const Src& candidate) {
+          return !candidate.suppress_site_specs &&
+                 (candidate.variant || !Specs(candidate.stack_idx, candidate.site).empty());
+        })) {
+      const auto source = Mapping(src.map_idx).Apply(src.site);
+      AddIssue(ErrorCode::UnresolvedPrimPath, source,
+               "Unresolved reference or payload prim path <" + arc_site +
+                   "> introduced at <" + source + ">",
+               err);
+    }
+
     for (size_t index = 0; index < a->arc_srcs.size(); ++index) {
       ArcEmit([this, a, index] {
         const Src &src = a->src;
@@ -887,9 +904,10 @@ void Cache::Impl::ProcessClassSupplementStep(const std::shared_ptr<ArcCall> &a) 
             continue;
           if (Specs(composed_src.stack_idx, composed_src.site).empty()) continue;
           Src s = composed_src;
+          NamespaceMapping internal{composed_path, destination};
+          internal.intra_stack = true;
           s.map_idx = InternMapping(NamespaceMapping::Compose(
-              NamespaceMapping{composed_path, destination},
-              Mapping(composed_src.map_idx)));
+              internal, Mapping(composed_src.map_idx)));
           s.set_offset(src.offset().Compose(composed_src.offset()));
           s.arc_kind = kind;
           s.ancestral = false;  // reached via this prim's own arc

@@ -23,6 +23,7 @@
 #include "layer/layer.hh"
 #include "layer/prim-spec.hh"
 #include "load-usd.hh"
+#include "pcp/prim-index.hh"
 #include "resolver/asset-resolver.hh"
 #include "resolver/dependency-report.hh"
 #include "stage/stage.hh"
@@ -171,8 +172,8 @@ bool WriteFile(const std::string& path, const uint8_t* data, size_t size,
   return true;
 }
 
-// Authored texture asset-path values on every prim of `stage` (defaults and
-// time samples are both visited through the property value view).
+// Scan stored asset defaults, including the serialized prototype holders.
+// Instance proxies share those opinions and would only repeat the scan.
 std::set<std::string> CollectTexturePaths(const Stage& stage) {
   std::set<std::string> out;
   auto add = [&](StringView p) {
@@ -404,7 +405,12 @@ bool Convert(const UsdzConvertOptions& opts, UsdzConvertStats* stats_out,
   // --- Load (composed + flattened by default). ---
   Stage stage;
   std::string lwarn, lerr;
-  bool ok = opts.flatten ? LoadUSDComposed(input_abs, &stage, &lwarn, &lerr)
+  pcp::CompositionOptions composition;
+  composition.num_threads = -1;  // Keep LoadUSDComposed's automatic worker policy.
+  composition.flatten_instances = true;
+  composition.instance_flatten_mode = pcp::InstanceFlattenMode::ExtractedPrototypes;
+  bool ok = opts.flatten ? LoadUSDComposed(input_abs, &stage, LoadUSDOptions{},
+                                            &lwarn, &lerr, &composition)
                          : LoadUSD(input_abs, &stage, &lwarn, &lerr);
   if (!lwarn.empty()) warn += lwarn;
   if (!ok) {
@@ -413,11 +419,18 @@ bool Convert(const UsdzConvertOptions& opts, UsdzConvertStats* stats_out,
   }
   if (!lerr.empty()) warn += lerr;  // composition errors are non-fatal
   if (opts.flatten) {
-    Layer flat = stage.Flatten();
-    Stage flat_stage;
-    flat_stage.SetRootLayer(std::move(flat));
-    flat_stage.GetMeta() = stage.GetMeta();
-    stage = std::move(flat_stage);
+    const auto& prims = stage.GetRootLayer()->prims();
+    const bool has_serializable_instances = std::any_of(
+        prims.begin(), prims.end(), [](const PrimSpec& prim) {
+          return prim.meta().instanceable && !prim.meta().references.empty();
+        });
+    // The older serial flatten pass normalizes the order used by the
+    // optimizers. Do not recompose the self-contained prototype references.
+    if (!has_serializable_instances) {
+      const auto meta = stage.GetMeta();
+      stage.SetRootLayer(stage.Flatten());
+      stage.GetMeta() = meta;
+    }
   }
   Log(opts.verbose, "loaded " + opts.input);
   ApplyMetadata(opts, &stage);

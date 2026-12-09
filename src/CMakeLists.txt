@@ -110,6 +110,8 @@ set(LIGHTUSD_CORE_SOURCES
     # value-type layer, value-types.hh + typed-array-core.hh, into every core
     # translation unit).
     c/path-expr.c
+    # C11 core: bounded Pike-VM regex (replaces std::regex; wrapped by simple-regex.hh).
+    c/simple-regex.c
     # C11 core: generated checker tables (schema inventory) and their lookups.
     # Type system
     types/value-view.cc
@@ -1333,6 +1335,94 @@ if(LIGHTUSD_BUILD_EXAMPLES AND LIGHTUSD_WITH_TYDRA)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(urdf-to-usd PRIVATE -fexceptions)
     endif()
+    add_executable(usd-to-mjcf
+        ../examples/usd-to-mjcf/main.cc)
+    target_include_directories(usd-to-mjcf PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/external)
+    target_link_libraries(usd-to-mjcf PRIVATE tydra lightusd_core)
+    set_target_properties(usd-to-mjcf PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(usd-to-mjcf PRIVATE -fexceptions)
+    endif()
+    add_executable(usd-mass-props
+        ../examples/usd-mass-props/main.cc)
+    target_include_directories(usd-mass-props PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/external)
+    target_link_libraries(usd-mass-props PRIVATE tydra lightusd_core)
+    set_target_properties(usd-mass-props PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(usd-mass-props PRIVATE -fexceptions)
+    endif()
+    add_executable(usd-randomize
+        ../examples/usd-randomize/main.cc)
+    target_include_directories(usd-randomize PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/external)
+    target_link_libraries(usd-randomize PRIVATE tydra lightusd_core)
+    set_target_properties(usd-randomize PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(usd-randomize PRIVATE -fexceptions)
+    endif()
+    add_executable(usd-collision-gen
+        ../examples/usd-collision-gen/main.cc)
+    target_include_directories(usd-collision-gen PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/external)
+    target_link_libraries(usd-collision-gen PRIVATE tydra lightusd_core)
+    set_target_properties(usd-collision-gen PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(usd-collision-gen PRIVATE -fexceptions)
+    endif()
+    add_executable(usd-episode
+        ../examples/usd-episode/main.cc)
+    target_include_directories(usd-episode PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/external)
+    target_link_libraries(usd-episode PRIVATE tydra lightusd_core)
+    set_target_properties(usd-episode PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(usd-episode PRIVATE -fexceptions)
+    endif()
+    add_executable(usd-sensors
+        ../examples/usd-sensors/main.cc)
+    target_include_directories(usd-sensors PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/external)
+    target_link_libraries(usd-sensors PRIVATE tydra lightusd_core)
+    set_target_properties(usd-sensors PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(usd-sensors PRIVATE -fexceptions)
+    endif()
+    add_executable(usd-affordance
+        ../examples/usd-affordance/main.cc)
+    target_include_directories(usd-affordance PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/external)
+    target_link_libraries(usd-affordance PRIVATE tydra lightusd_core)
+    set_target_properties(usd-affordance PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(usd-affordance PRIVATE -fexceptions)
+    endif()
+    add_executable(simready-lint
+        ../examples/simready-lint/main.cc)
+    target_include_directories(simready-lint PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/external)
+    target_link_libraries(simready-lint PRIVATE tydra lightusd_core)
+    set_target_properties(simready-lint PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(simready-lint PRIVATE -fexceptions)
+    endif()
 endif()
 
 # ============================================================
@@ -1347,6 +1437,8 @@ if(LIGHTUSD_WITH_MCP_SERVER)
         mcp/mcp-tools-assets.cc
         mcp/mcp-tools-composition.cc
         mcp/mcp-tools-diff.cc
+        mcp/mcp-tools-physics.cc
+        mcp/mcp-tools-sim.cc
         mcp/mcp-tools-query.cc
         mcp/mcp-tools-stage.cc
         mcp/mcp-tools-usdz.cc)
@@ -1354,6 +1446,12 @@ if(LIGHTUSD_WITH_MCP_SERVER)
         PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/mcp
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/c-api)
     target_link_libraries(lightusd_mcp PUBLIC lightusd_c lightusd_validation)
+    # robot_convert and physics_export_mjcf need the Tydra importer and exporter.
+    if(TARGET tydra)
+        target_link_libraries(lightusd_mcp PUBLIC tydra)
+        target_compile_definitions(lightusd_mcp PRIVATE LIGHTUSD_MCP_WITH_TYDRA=1)
+        target_include_directories(lightusd_mcp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/external)
+    endif()
     # Tool arguments are untrusted JSON; nlohmann reports type errors by
     # throwing, and the server converts them into tool errors.
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -1621,6 +1719,46 @@ if(LIGHTUSD_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_urdf_to_usd_core.cc
     )
     target_link_libraries(test_urdf_to_usd_core PRIVATE tydra lightusd_core)
+    add_executable(test_usd_to_mjcf
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_usd_to_mjcf.cc
+    )
+    target_link_libraries(test_usd_to_mjcf PRIVATE tydra lightusd_core)
+    add_test(NAME core_test_usd_to_mjcf COMMAND test_usd_to_mjcf WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_executable(test_mass_properties
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_mass_properties.cc
+    )
+    target_link_libraries(test_mass_properties PRIVATE tydra lightusd_core)
+    add_test(NAME core_test_mass_properties COMMAND test_mass_properties WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_executable(test_domain_randomize
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_domain_randomize.cc
+    )
+    target_link_libraries(test_domain_randomize PRIVATE tydra lightusd_core)
+    add_test(NAME core_test_domain_randomize COMMAND test_domain_randomize WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_executable(test_collision_decompose
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_collision_decompose.cc
+    )
+    target_link_libraries(test_collision_decompose PRIVATE tydra lightusd_core)
+    add_test(NAME core_test_collision_decompose COMMAND test_collision_decompose WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_executable(test_episode
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_episode.cc
+    )
+    target_link_libraries(test_episode PRIVATE tydra lightusd_core)
+    add_test(NAME core_test_episode COMMAND test_episode WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_executable(test_sensor_cast
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_sensor_cast.cc
+    )
+    target_link_libraries(test_sensor_cast PRIVATE tydra lightusd_core)
+    add_test(NAME core_test_sensor_cast COMMAND test_sensor_cast WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_executable(test_affordance
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_affordance.cc
+    )
+    target_link_libraries(test_affordance PRIVATE tydra lightusd_core)
+    add_test(NAME core_test_affordance COMMAND test_affordance WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_executable(test_simready_lint
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_simready_lint.cc
+    )
+    target_link_libraries(test_simready_lint PRIVATE tydra lightusd_core)
+    add_test(NAME core_test_simready_lint COMMAND test_simready_lint WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
     # Render-conversion benchmark (Tydra pipeline only; this standalone
     # tree cannot build the legacy tydra converter).
@@ -1649,6 +1787,38 @@ if(LIGHTUSD_BUILD_TESTS)
     add_executable(test_physics_query ../tests/core/test_physics_query.cc)
     target_link_libraries(test_physics_query PRIVATE lightusd_c)
     add_test(NAME core_test_physics_query COMMAND test_physics_query)
+
+    # Bounded Pike-VM regex used by corpus/text tooling (no std::regex).
+    add_executable(test_simple_regex ../tests/core/test_simple_regex.cc)
+    target_link_libraries(test_simple_regex PRIVATE lightusd_core_c)
+    target_include_directories(test_simple_regex PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_features(test_simple_regex PRIVATE cxx_std_17)
+    add_test(NAME core_test_simple_regex COMMAND test_simple_regex)
+    set_tests_properties(core_test_simple_regex PROPERTIES LABELS "core;regex")
+
+    # The C11 engine itself (no C++ in the TU).
+    add_executable(test_regex_c ../tests/core/test_regex_c.c)
+    target_link_libraries(test_regex_c PRIVATE lightusd_core_c)
+    target_include_directories(test_regex_c PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    set_target_properties(test_regex_c PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    add_test(NAME core_test_regex_c COMMAND test_regex_c)
+    set_tests_properties(core_test_regex_c PROPERTIES LABELS "core;regex")
+
+    # SimReady physics corpus check (read-only, memory only). Skips with exit 0
+    # when SIMREADY_ASSETS_DIR is unset or missing.
+    add_executable(test_simready_physics ../tests/core/test_simready_physics.cc)
+    target_link_libraries(test_simready_physics PRIVATE lightusd_c)
+    target_compile_features(test_simready_physics PRIVATE cxx_std_17)
+    # Composed roots are flattened in memory through the C API (all variants).
+    # JSON dump of the physics snapshot of one file (used by tests/mujoco-menagerie-physics.py).
+    add_executable(physics_snapshot_dump ../tests/core/physics_snapshot_dump.cc)
+    target_link_libraries(physics_snapshot_dump PRIVATE lightusd_c)
+    target_compile_features(physics_snapshot_dump PRIVATE cxx_std_17)
+
+    add_test(NAME core_test_simready_physics COMMAND test_simready_physics)
+    set_tests_properties(core_test_simready_physics PROPERTIES
+        LABELS "core;physics;corpus" TIMEOUT 3600
+        SKIP_REGULAR_EXPRESSION "SKIPPED")
 
     add_executable(test_validation_report ../tests/core/test_validation_report.cc)
     target_link_libraries(test_validation_report PRIVATE lightusd_validation_c)

@@ -191,6 +191,8 @@ struct CompositionOptions {
                                         // (BuildStage); errors instead of
                                         // exhausting the C++ stack.
   bool error_when_asset_not_found = false;
+  /// Record a missing reference or payload without rejecting the partial stage.
+  bool report_missing_arc_assets = false;
   bool detect_instances = true;    // group instanceable prims into prototypes.
 
   // Flatten instances into a self-contained layer: after BuildStage, each
@@ -319,6 +321,15 @@ struct CompositionOptions {
   /// the inner map is variantSet -> selection. An exact path-scoped override
   /// wins over the global variant_overrides entry for the same set.
   VariantSelectionMap variant_overrides_by_path;
+
+  /// Optional observer of reachable variant sets before their opinions are
+  /// flattened. The callback may run more than once and on composition workers.
+  std::function<void(const std::string&, const PrimVariantSetData&,
+                     const std::string&)> variant_observer;
+
+  /// Optional parsed-layer provider for resolved dependency identifiers. A
+  /// null result is a load failure. This also covers the initial sublayer walk.
+  std::function<std::shared_ptr<Layer>(const std::string&, std::string*)> layer_loader;
   // Optional allocator trimming, explicitly supplied by the application.
   std::shared_ptr<const HostServices> host_services;
 };

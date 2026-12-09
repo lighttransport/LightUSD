@@ -5,6 +5,7 @@
 
 #include "asset-resolver.hh"
 #include "safe-file-size.hh"
+#include "reader/usdz-reader.hh"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -1325,6 +1326,36 @@ ResolvedAsset AssetResolver::ResolveInternal(const std::string& asset_path,
         target.resolved_path.clear();
       }
       return target;
+    }
+  }
+
+  // A relative path authored in a layer of an in-memory package means the
+  // member of that package when it has one: a registered asset (or a custom
+  // resolver) matching the bare name must not shadow it. Paths the package
+  // does not contain still resolve to externally supplied assets below.
+  if (memory_asset_count_.load(std::memory_order_relaxed) != 0 &&
+      !anchor_path.empty() && IsPackagePath(anchor_path) &&
+      !IsAbsolutePath(asset_path) && !IsPackagePath(asset_path) &&
+      GetIdentifierScheme(asset_path).empty()) {
+    std::string package, anchor_entry;
+    if (ParsePackagePath(anchor_path, &package, &anchor_entry)) {
+      if (const auto bytes = GetMemoryAssetView(package)) {
+        const std::string dir = GetDirectory(anchor_entry);
+        const std::string entry = NormalizePackageEntryPath(
+            (dir == "." || dir.empty()) ? asset_path : JoinPath(dir, asset_path));
+        USDZReader zip;
+        if (!entry.empty() && zip.Open(bytes->data(), bytes->size())) {
+          for (size_t i = 0; i < zip.NumEntries(); ++i) {
+            if (zip.EntryName(i) != entry) continue;
+            result.is_package = true;
+            result.package_path = package;
+            result.asset_in_package = entry;
+            result.resolved_path = package + "[" + entry + "]";
+            result.exists = true;
+            return result;
+          }
+        }
+      }
     }
   }
 

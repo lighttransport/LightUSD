@@ -33,6 +33,10 @@ struct ResolvedPhysics {
     std::string path, type;
     std::string rel0, rel1;    // authored body0/body1 targets
     std::string body0, body1;  // resolved bodies
+    // The target is authored but names no defined prim (missing path, or only an
+    // `over`). The OpenUSD parser reports the same empty body as for an unauthored
+    // target, i.e. a world anchor; these flags let a consumer tell the two apart.
+    bool target0_unresolved = false, target1_unresolved = false;
     bool joint_enabled = true;
     bool collision_enabled = false;
     bool exclude_from_articulation = false;

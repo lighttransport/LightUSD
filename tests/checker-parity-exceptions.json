@@ -1,0 +1,542 @@
+{
+  "lightusdOnly": {
+    "core.apiSchema.duplicate": "an API schema must not be applied twice with the same instance name",
+    "core.apiSchema.instance": "multiple-apply API schemas require an instance name; single-apply forbid one",
+    "core.apiSchema.unknown": "apiSchemas entries should name a known API schema",
+    "core.attr.allowedTokens": "a token attribute value must be one of its allowedTokens",
+    "core.attr.colorSpace": "attribute colorSpace must reference a defined color space",
+    "core.attr.connectability": "connectability metadata must be `full` or `interfaceOnly`",
+    "core.attr.elementSize": "primvar elementSize must be a positive integer",
+    "core.attr.interpolation": "interpolation metadata must be a valid interpolation token",
+    "core.attr.outputName": "outputName metadata must be a valid identifier",
+    "core.attr.renderType": "renderType metadata must be a string",
+    "core.clips.active": "clips active entries must be (time, assetIndex) pairs into assets",
+    "core.clips.primPath": "clips primPath must be an absolute prim path",
+    "core.clips.template": "template clips metadata must be complete and consistent",
+    "core.clips.times": "clips times entries must be (stageTime, clipTime) pairs",
+    "core.composition.inherits": "inherits arcs must target valid absolute prim paths",
+    "core.composition.over": "an over must have a defining specifier somewhere in composition",
+    "core.composition.payload": "payload arcs must have valid asset paths and prim targets",
+    "core.composition.reference": "reference arcs must have valid asset paths and prim targets",
+    "core.composition.specializes": "specializes arcs must target valid absolute prim paths",
+    "core.composition.variantSet": "variantSets metadata must be well-formed",
+    "core.layer.colorConfiguration": "colorConfiguration must be a non-empty asset path",
+    "core.layer.colorManagementSystem": "colorManagementSystem must be a non-empty token",
+    "core.layer.kilogramsPerUnit": "kilogramsPerUnit must be a positive finite number",
+    "core.layer.metersPerUnit": "metersPerUnit must be a positive finite number",
+    "core.layer.owner": "owner must be a non-empty string",
+    "core.layer.timeCodeRange": "startTimeCode must not exceed endTimeCode",
+    "core.layer.timeCodesPerSecond": "timeCodesPerSecond must be a positive finite number",
+    "core.listop.deprecatedAdd": "list-op fields should not use the deprecated `add` operation",
+    "core.listop.duplicateItems": "each list-op sequence (explicit/prepended/appended/deleted) must hold unique items",
+    "core.prim.assetInfo": "assetInfo must be a dictionary",
+    "core.prim.customData": "prim customData must be a dictionary",
+    "core.prim.instanceable": "instanceable must be authored on a prim that can be instanced",
+    "core.relationship.variability": "relationships must be uniform (varying is not meaningful)",
+    "core.schema.CollectionAPI.applied": "collection properties require CollectionAPI to be applied",
+    "core.schema.CollectionAPI.expansionRule": "expansionRule must be a valid expansion token",
+    "core.schema.CollectionAPI.includeRoot": "includeRoot must be a bool and consistent with includes",
+    "core.schema.CollectionAPI.property": "collection properties must use the collection: namespace shape",
+    "core.schema.ColorSpaceAPI.name": "colorSpace:name must reference a defined color space",
+    "core.schema.propertyKind": "property kind must match its schema definition",
+    "core.schema.variability": "authored attribute variability must match its schema definition",
+    "core.xformOp.order": "xformOpOrder entries must reference authored xformOp attributes",
+    "crate.decode.warning": "the crate decoder reported a recoverable inconsistency",
+    "geom.backPlate.visibility": "LightUSD checks authored BackPlate visibility tokens",
+    "geom.camera.optics": "camera optical parameters must be positive and finite",
+    "geom.camera.range": "camera clippingRange must be an increasing positive pair",
+    "geom.camera.shutter": "camera shutter:open must not exceed shutter:close",
+    "geom.camera.tokens": "camera projection/stereoRole must be valid tokens",
+    "geom.curves.tokens": "curve type/basis/wrap must be valid tokens",
+    "geom.curves.topology": "curveVertexCounts must match point counts and basis constraints",
+    "geom.curves.widths": "curve widths must match the topology's expected count",
+    "geom.gprim.arraySize": "Gprim array attributes must have consistent lengths",
+    "geom.gprim.extent": "extent must be a [min, max] pair of finite vectors",
+    "geom.gprim.orientation": "orientation must be leftHanded or rightHanded",
+    "geom.gprim.purpose": "purpose must be default, render, proxy, or guide",
+    "geom.gprim.visibility": "visibility must be inherited or invisible",
+    "geom.mesh.normals": "Resolved mesh normals must match their interpolation domain",
+    "geom.mesh.topology.count": "faceVertexCounts entries must be at least 3",
+    "geom.mesh.topology.index": "faceVertexIndices must be in range for the points array",
+    "geom.mesh.topology.size": "faceVertexIndices length must equal the sum of faceVertexCounts",
+    "geom.pointInstancer.arraySize": "PointInstancer per-instance arrays must have matching lengths",
+    "geom.pointInstancer.indices": "protoIndices must be in range for the prototypes relationship",
+    "geom.pointInstancer.prototypes": "the prototypes relationship must target prims directly",
+    "geom.pointInstancer.requiredArray": "a composed PointInstancer needs positions and protoIndices values",
+    "geom.points.size": "Points ids, velocities, and accelerations must match the point count; widths and normals may also be singletons",
+    "geom.points.widths": "Points widths must be finite and non-negative",
+    "geom.primitive.axis": "primitive axis must be X, Y, or Z",
+    "geom.primitive.size": "primitive radius/height/size must be positive and finite",
+    "geom.primvar.indices": "primvar :indices must be in range for the value array",
+    "geom.primvar.metadata": "primvars must carry valid interpolation/elementSize metadata",
+    "geom.skel.animation.blendShapes": "SkelAnimation blendShapes and blendShapeWeights must match",
+    "geom.skel.animation.joints": "SkelAnimation joints and per-joint arrays must match",
+    "geom.skel.animation.transforms": "SkelAnimation transforms must match the joint count",
+    "geom.skel.blendShape.inbetween": "inbetween shapes must match the blend shape's offset count",
+    "geom.skel.blendShape.normalOffsets": "normalOffsets must match the offsets count",
+    "geom.skel.blendShape.offsets": "BlendShape offsets must be finite vectors",
+    "geom.skel.blendShape.pointIndices": "pointIndices must match the offsets count and be non-negative",
+    "geom.skel.skeleton.joints": "Skeleton should author uniform token[] joints",
+    "geom.skel.skeleton.topology": "Skeleton joint paths must form a valid topology",
+    "geom.skel.skeleton.transforms": "bind/rest transforms must match the joint count",
+    "geom.skel.skinning.elementSize": "jointIndices/jointWeights elementSize must agree",
+    "geom.skel.skinning.index": "jointIndices must be in range for the bound skeleton's joints",
+    "geom.skel.skinning.interpolation": "skinning primvars must author constant or vertex interpolation",
+    "geom.skel.skinning.size": "skinning primvar lengths must agree and contain complete influence groups for the declared interpolation",
+    "geom.skel.skinning.weight": "jointWeights groups must be finite and should sum to one",
+    "lux.dome.poleAxis": "dome light poleAxis must be scene, Y, or Z",
+    "lux.light.angle": "distant light angle must be within valid range",
+    "lux.light.inputs": "light inputs must be finite and non-negative where required",
+    "lux.light.size": "light geometric inputs (radius, width, ...) must be positive",
+    "lux.relationship.target": "light relationships (filters, portals) must target existing prims",
+    "lux.shadow.inputs": "ShadowAPI inputs must be finite and valid",
+    "lux.shaping.inputs": "ShapingAPI inputs must be finite and within range",
+    "lux.texture.file": "light texture file must be a non-empty asset path",
+    "lux.texture.format": "dome/rect light texture format must be a supported image type",
+    "physics.collision.approximation": "collision approximation must be a valid token",
+    "physics.collisionGroup.filteredGroups": "filteredGroups must target CollisionGroup prims",
+    "physics.drive.dof": "drive instance must name a supported axis or linear/angular DOF",
+    "physics.drive.type": "drive type must be force or acceleration",
+    "physics.drive.value": "drive gains and targets must be finite",
+    "physics.extension.mjc.array": "MJC extension arrays must have valid lengths",
+    "physics.extension.mjc.range": "MJC extension values must be within range",
+    "physics.extension.mjc.relationship": "MJC extension relationships must target valid prims",
+    "physics.extension.mjc.token": "MJC extension tokens must be valid",
+    "physics.extension.newton.asset": "Newton extension asset paths must be non-empty",
+    "physics.extension.newton.lookup": "Newton extension lookups must reference existing entries",
+    "physics.extension.newton.range": "Newton extension values must be within range",
+    "physics.extension.newton.relationship": "Newton extension relationships must target valid prims",
+    "physics.extension.newton.token": "Newton extension tokens must be valid",
+    "physics.joint.axis": "joint axis must be X, Y, or Z",
+    "physics.joint.distance": "distance joint min must not exceed max",
+    "physics.joint.limit": "joint limits must be within the joint type's valid range",
+    "physics.joint.transform": "joint local positions/rotations must be finite",
+    "physics.limit.dof": "a limit's degree of freedom must match its joint type",
+    "physics.motion": "MotionAPI values must be finite and valid",
+    "physics.preliminary.normal": "preliminary infinite-plane normal must be a unit-lengthable vector",
+    "physics.preliminary.range": "preliminary physics values must be within range",
+    "physics.preliminary.relationship": "preliminary physics relationships must target valid prims",
+    "physics.property.nonStandardName": "multiple-apply physics properties must use the schema namespace",
+    "physics.quaternion": "physics quaternions must be finite and non-zero",
+    "physics.relationship.target": "physics relationships must target existing prims",
+    "physics.schemaPlacement": "physics API schemas must be applied to valid prim types",
+    "physics.value.range": "physics scalar values must be within their valid ranges",
+    "shade.connection.target": "shader connections must target existing attributes of connectable prims",
+    "shade.material.outputConnection": "Material terminal outputs must connect to a shader output",
+    "shade.materialX.configAPI": "MaterialX layers require MaterialXConfigAPI with version metadata",
+    "shade.materialX.outputType": "LightUSD checks MaterialX shader output types against the NodeDef",
+    "shade.materialX.sourceUri": "MaterialX source URIs must be non-empty asset paths",
+    "shade.materialX.unknownPort": "authored MaterialX shader ports should exist in the node definition",
+    "shade.materialX.version": "MaterialX version metadata must be a valid version string",
+    "shade.preview.inputRange": "UsdPreviewSurface scalar inputs must be within [0,1] where specified",
+    "shade.preview.opacityMode": "opacityThreshold/opacityMode combinations must be consistent",
+    "shade.preview.unknownInput": "inputs:* on UsdPreviewSurface must be registry inputs",
+    "shade.primvarReader.varname": "UsdPrimvarReader must author a non-empty inputs:varname",
+    "shade.uvTexture.file": "UsdUVTexture must author a non-empty inputs:file",
+    "shade.uvTexture.sourceColorSpace": "sourceColorSpace must be auto, raw, or sRGB",
+    "shade.uvTexture.wrap": "wrapS/wrapT must be valid wrap tokens",
+    "vol.fieldAsset.dataType": "field asset dataType must be a valid token",
+    "vol.fieldAsset.filePath": "field asset filePath must be a non-empty asset path",
+    "vol.particleField.kernel": "ParticleField should have a kernel provider",
+    "vol.particleField.position": "ParticleField should have a position provider",
+    "vol.volume.fieldTargetMissing": "Volume field targets must resolve on the composed stage"
+  },
+  "knownDifferences": [
+    {
+      "fixture": "generated/lux-encapsulation.usda",
+      "ruleId": "shade.encapsulation.shaderParent",
+      "location": "/World/NG",
+      "severity": "error",
+      "reason": "LightUSD requires a Material or NodeGraph parent here. Stock does not report a connectable hierarchy error for this prim."
+    },
+    {
+      "fixture": "generated/lux-encapsulation.usda",
+      "ruleId": "shade.encapsulation.shaderParent",
+      "location": "/World/Shader",
+      "severity": "error",
+      "reason": "LightUSD requires a Material or NodeGraph parent here. Stock does not report a connectable hierarchy error for this prim."
+    },
+    {
+      "fixture": "generated/lux-encapsulation.usda",
+      "ruleId": "shade.shader.id",
+      "location": "/World/Shader.info:id",
+      "severity": "error",
+      "reason": "LightUSD requires an authored info:id for this shader. Stock does not report a missing id here."
+    },
+    {
+      "fixture": "tests/usda/attr-meta-multiline-string-000.usda",
+      "ruleId": "shade.shader.id",
+      "location": "/s.info:id",
+      "severity": "error",
+      "reason": "LightUSD requires an authored info:id for this shader. Stock does not report a missing id here."
+    },
+    {
+      "fixture": "tests/usda/c-core-mesh-queries.usda",
+      "ruleId": "shade.normalMap.scaleBias",
+      "location": "/Material/Normal.inputs:bias",
+      "severity": "error",
+      "reason": "LightUSD continues to check normal-map settings for an unresolved texture. Stock stops at the invalid file."
+    },
+    {
+      "fixture": "tests/usda/c-core-mesh-queries.usda",
+      "ruleId": "shade.normalMap.scaleBias",
+      "location": "/Material/Normal.inputs:scale",
+      "severity": "error",
+      "reason": "LightUSD continues to check normal-map settings for an unresolved texture. Stock stops at the invalid file."
+    },
+    {
+      "fixture": "tests/usda/c-core-mesh-queries.usda",
+      "ruleId": "shade.normalMap.scaleBias",
+      "location": "/Material/Normal.inputs:sourceColorSpace",
+      "severity": "error",
+      "reason": "LightUSD continues to check normal-map settings for an unresolved texture. Stock stops at the invalid file."
+    },
+    {
+      "fixture": "tests/usda/composition/assets/Light.usd",
+      "ruleId": "core.dependency.unresolvable",
+      "location": "<layer>",
+      "severity": "error",
+      "reason": "LightUSD audits authored asset paths that stock does not report missing in this composition fixture."
+    },
+    {
+      "fixture": "tests/usda/composition/assets/Light_payload.usd",
+      "ruleId": "core.dependency.unresolvable",
+      "location": "<layer>",
+      "severity": "error",
+      "reason": "LightUSD audits authored asset paths that stock does not report missing in this composition fixture."
+    },
+    {
+      "fixture": "tests/usda/composition/issue-195-ref.usda",
+      "ruleId": "core.dependency.unresolvable",
+      "location": "<layer>",
+      "severity": "error",
+      "reason": "LightUSD audits authored asset paths that stock does not report missing in this composition fixture."
+    },
+    {
+      "fixture": "tests/usda/composition/light-001.usda",
+      "ruleId": "core.dependency.unresolvable",
+      "location": "<layer>",
+      "severity": "error",
+      "reason": "LightUSD audits authored asset paths that stock does not report missing in this composition fixture."
+    },
+    {
+      "fixture": "tests/usda/composition/references-prepend-195.usda",
+      "ruleId": "core.dependency.unresolvable",
+      "location": "<layer>",
+      "severity": "error",
+      "reason": "LightUSD audits authored asset paths that stock does not report missing in this composition fixture."
+    },
+    {
+      "fixture": "tests/usda/enum-roundtrip-001.usda",
+      "ruleId": "geom.subset.familyType",
+      "location": "/EnumTests/MeshWithSubsets",
+      "severity": "error",
+      "reason": "LightUSD checks this family opinion directly. Stock does not return the mapped subset-family diagnostic at this site."
+    },
+    {
+      "fixture": "tests/usda/feat-class-override-hook.usda",
+      "ruleId": "core.composition.error",
+      "location": "/root",
+      "severity": "error",
+      "reason": "LightUSD reports unresolved local inherit or specialize targets even when stock composition is silent."
+    },
+    {
+      "fixture": "tests/usda/generated/openusd-supported-schema-26.08.usda",
+      "ruleId": "shade.shader.id",
+      "location": "/S087_Shader.info:id",
+      "severity": "error",
+      "reason": "LightUSD requires an authored info:id for this shader. Stock does not report a missing id here."
+    },
+    {
+      "fixture": "tests/usda/geomsubset-double-sided-001.usda",
+      "ruleId": "shade.subset.materialBindFamily",
+      "location": "/mycubeh/side0.familyName",
+      "severity": "error",
+      "reason": "LightUSD flags the bound subset for using a named family other than materialBind. Stock does not report the named family here."
+    },
+    {
+      "fixture": "tests/usda/geomsubset-double-sided-001.usda",
+      "ruleId": "shade.subset.materialBindFamily",
+      "location": "/mycubeh/side1.familyName",
+      "severity": "error",
+      "reason": "LightUSD flags the bound subset for using a named family other than materialBind. Stock does not report the named family here."
+    },
+    {
+      "fixture": "tests/usda/instancing-001.usda",
+      "ruleId": "geom.encapsulation.nestedGprim",
+      "location": "/InstancingTests/MassiveForest/RockProto/Rock",
+      "severity": "error",
+      "reason": "LightUSD treats the PointInstancer as a Gprim ancestor for this check. Stock does not."
+    },
+    {
+      "fixture": "tests/usda/instancing-001.usda",
+      "ruleId": "geom.encapsulation.nestedGprim",
+      "location": "/InstancingTests/MassiveForest/TreeProto/Leaves",
+      "severity": "error",
+      "reason": "LightUSD treats the PointInstancer as a Gprim ancestor for this check. Stock does not."
+    },
+    {
+      "fixture": "tests/usda/instancing-001.usda",
+      "ruleId": "geom.encapsulation.nestedGprim",
+      "location": "/InstancingTests/MassiveForest/TreeProto/Trunk",
+      "severity": "error",
+      "reason": "LightUSD treats the PointInstancer as a Gprim ancestor for this check. Stock does not."
+    },
+    {
+      "fixture": "tests/usda/lusdrender-openpbr-lobe-golden.usda",
+      "ruleId": "shade.shader.typeMismatch",
+      "location": "/World/MatTransmission/P.inputs:geometry_thin_walled",
+      "severity": "error",
+      "requiresMissingMaterialX": true,
+      "reason": "The reference has no MaterialX shader registry for this shader."
+    },
+    {
+      "fixture": "tests/usda/lusdview-materialx-cold-promotion.usda",
+      "ruleId": "shade.shader.typeMismatch",
+      "location": "/World/Material/Noise.inputs:amplitude",
+      "severity": "error",
+      "requiresMissingMaterialX": true,
+      "reason": "The reference has no MaterialX shader registry for this shader."
+    },
+    {
+      "fixture": "tests/usda/lusdview-materialx-cold-promotion.usda",
+      "ruleId": "shade.shader.typeMismatch",
+      "location": "/World/Material/Noise.inputs:position",
+      "severity": "error",
+      "requiresMissingMaterialX": true,
+      "reason": "The reference has no MaterialX shader registry for this shader."
+    },
+    {
+      "fixture": "tests/usda/lusdview-materialx-swizzle.usda",
+      "ruleId": "shade.shader.id",
+      "location": "/World/Material/Graph/Swizzle.info:id",
+      "severity": "error",
+      "requiresMissingMaterialX": true,
+      "reason": "The reference has no MaterialX shader registry for this shader."
+    },
+    {
+      "fixture": "tests/usda/lusdview-shadow-alpha-inst.usda",
+      "ruleId": "geom.encapsulation.nestedGprim",
+      "location": "/World/Instancer/Protos/Proto",
+      "severity": "error",
+      "reason": "LightUSD treats the PointInstancer as a Gprim ancestor for this check. Stock does not."
+    },
+    {
+      "fixture": "tests/usda/pointinstancer-expand-001.usda",
+      "ruleId": "geom.encapsulation.nestedGprim",
+      "location": "/instancer/ProtoA",
+      "severity": "error",
+      "reason": "LightUSD treats the PointInstancer as a Gprim ancestor for this check. Stock does not."
+    },
+    {
+      "fixture": "tests/usda/pointinstancer-expand-001.usda",
+      "ruleId": "geom.encapsulation.nestedGprim",
+      "location": "/instancer/ProtoB",
+      "severity": "error",
+      "reason": "LightUSD treats the PointInstancer as a Gprim ancestor for this check. Stock does not."
+    },
+    {
+      "fixture": "tests/usda/pointinstancer-full-001.usda",
+      "ruleId": "geom.encapsulation.nestedGprim",
+      "location": "/Instancers/AnimatedInstancer/Prototypes/Cone",
+      "severity": "error",
+      "reason": "LightUSD treats the PointInstancer as a Gprim ancestor for this check. Stock does not."
+    },
+    {
+      "fixture": "tests/usda/pointinstancer-full-001.usda",
+      "ruleId": "geom.encapsulation.nestedGprim",
+      "location": "/Instancers/StaticInstancer/Prototypes/Cube",
+      "severity": "error",
+      "reason": "LightUSD treats the PointInstancer as a Gprim ancestor for this check. Stock does not."
+    },
+    {
+      "fixture": "tests/usda/pointinstancer-full-001.usda",
+      "ruleId": "geom.encapsulation.nestedGprim",
+      "location": "/Instancers/StaticInstancer/Prototypes/Sphere",
+      "severity": "error",
+      "reason": "LightUSD treats the PointInstancer as a Gprim ancestor for this check. Stock does not."
+    },
+    {
+      "fixture": "tests/usda/pointinstancer-full-001.usda",
+      "ruleId": "geom.encapsulation.nestedGprim",
+      "location": "/Instancers/VisibilityInstancer/Prototypes/Cylinder",
+      "severity": "error",
+      "reason": "LightUSD treats the PointInstancer as a Gprim ancestor for this check. Stock does not."
+    },
+    {
+      "fixture": "tests/usda/shader-nonconformant-types.usda",
+      "ruleId": "shade.primvarReader.result",
+      "location": "/Mtl/Reader.outputs:result",
+      "severity": "warning",
+      "reason": "LightUSD checks for an authored PrimvarReader result of the expected type. Stock does not report the result opinion here."
+    },
+    {
+      "fixture": "tests/usda/shader-transform2d-000.usda",
+      "ruleId": "shade.normalMap.scaleBias",
+      "location": "/teapot/Looks/pxrUsdPreviewSurface1SG/teapot_high_lambert1_Normal_1.inputs:bias",
+      "severity": "error",
+      "reason": "LightUSD continues to check normal-map settings for an unresolved texture. Stock stops at the invalid file."
+    },
+    {
+      "fixture": "tests/usda/shader-transform2d-000.usda",
+      "ruleId": "shade.normalMap.scaleBias",
+      "location": "/teapot/Looks/pxrUsdPreviewSurface1SG/teapot_high_lambert1_Normal_1.inputs:scale",
+      "severity": "error",
+      "reason": "LightUSD continues to check normal-map settings for an unresolved texture. Stock stops at the invalid file."
+    },
+    {
+      "fixture": "tests/usda/shader-transform2d-000.usda",
+      "ruleId": "shade.normalMap.scaleBias",
+      "location": "/teapot/Looks/pxrUsdPreviewSurface1SG/teapot_high_lambert1_Normal_1.inputs:sourceColorSpace",
+      "severity": "error",
+      "reason": "LightUSD continues to check normal-map settings for an unresolved texture. Stock stops at the invalid file."
+    },
+    {
+      "fixture": "tests/usda/shader.usda",
+      "ruleId": "shade.normalMap.scaleBias",
+      "location": "/teapot/Looks/pxrUsdPreviewSurface1SG/teapot_high_lambert1_Normal_1.inputs:bias",
+      "severity": "error",
+      "reason": "LightUSD continues to check normal-map settings for an unresolved texture. Stock stops at the invalid file."
+    },
+    {
+      "fixture": "tests/usda/shader.usda",
+      "ruleId": "shade.normalMap.scaleBias",
+      "location": "/teapot/Looks/pxrUsdPreviewSurface1SG/teapot_high_lambert1_Normal_1.inputs:scale",
+      "severity": "error",
+      "reason": "LightUSD continues to check normal-map settings for an unresolved texture. Stock stops at the invalid file."
+    },
+    {
+      "fixture": "tests/usda/shader.usda",
+      "ruleId": "shade.normalMap.scaleBias",
+      "location": "/teapot/Looks/pxrUsdPreviewSurface1SG/teapot_high_lambert1_Normal_1.inputs:sourceColorSpace",
+      "severity": "error",
+      "reason": "LightUSD continues to check normal-map settings for an unresolved texture. Stock stops at the invalid file."
+    },
+    {
+      "fixture": "tests/usda/validation/invalid/lux-bad-light.usda",
+      "ruleId": "core.schema.attributeType",
+      "location": "/sphere.light:filters",
+      "severity": "error",
+      "reason": "LightUSD checks the attribute-versus-relationship kind for this property. Stock reports attribute value type mismatches."
+    },
+    {
+      "fixture": "tests/usda/validation/invalid/physics-bad.usda",
+      "ruleId": "physics.joint.body",
+      "location": "/hinge.physics:body0",
+      "severity": "error",
+      "reason": "LightUSD reports that body0 is an attribute. Stock reports only the missing enabled rigid body."
+    },
+    {
+      "fixture": "tests/usda/validation/invalid/physics-inertia-bad.usda",
+      "ruleId": "physics.inertia",
+      "location": "/body.physics:diagonalInertia",
+      "severity": "error",
+      "reason": "LightUSD validates diagonal inertia on this mass authoring site. Stock does not report it in this fixture."
+    },
+    {
+      "fixture": "tests/usda/validation/invalid/primvar-reader-bad-result.usda",
+      "ruleId": "shade.primvarReader.result",
+      "location": "/mat/reader.outputs:result",
+      "severity": "warning",
+      "reason": "LightUSD checks for an authored PrimvarReader result of the expected type. Stock does not report the result opinion here."
+    },
+    {
+      "fixture": "tests/usda/validation/invalid/shader-bad-parent.usda",
+      "ruleId": "shade.encapsulation.shaderParent",
+      "location": "/World/shader",
+      "severity": "error",
+      "reason": "LightUSD requires a Material or NodeGraph parent here. Stock does not report a connectable hierarchy error for this prim."
+    },
+    {
+      "fixture": "tests/usda/validation/valid/gated-composition.usda",
+      "ruleId": "shade.encapsulation.shaderParent",
+      "location": "/World/LooseShader",
+      "severity": "error",
+      "reason": "LightUSD requires a Material or NodeGraph parent here. Stock does not report a connectable hierarchy error for this prim."
+    },
+    {
+      "fixture": "tests/usda/validation/valid/gated-composition.usda",
+      "ruleId": "shade.shader.id",
+      "location": "/World/LooseShader.info:id",
+      "severity": "error",
+      "reason": "LightUSD requires an authored info:id for this shader. Stock does not report a missing id here."
+    },
+    {
+      "fixture": "tests/usda/view-control-instanced-curves.usda",
+      "ruleId": "geom.encapsulation.nestedGprim",
+      "location": "/Outer/Group/Inner",
+      "severity": "error",
+      "reason": "LightUSD treats the PointInstancer as a Gprim ancestor for this check. Stock does not."
+    },
+    {
+      "fixture": "tests/usda/view-control-instanced-curves.usda",
+      "ruleId": "geom.encapsulation.nestedGprim",
+      "location": "/Outer/Group/Inner/Curve",
+      "severity": "error",
+      "reason": "LightUSD treats the PointInstancer as a Gprim ancestor for this check. Stock does not."
+    },
+    {
+      "fixture": "tests/usda/view-control-normal-calibration.usda",
+      "ruleId": "geom.encapsulation.nestedGprim",
+      "location": "/World/I/Proto",
+      "severity": "error",
+      "reason": "LightUSD treats the PointInstancer as a Gprim ancestor for this check. Stock does not."
+    },
+    {
+      "fixture": "tests/usda/validation/checker-physics/joint-nested-ref-mid.usda",
+      "ruleId": "physics.joint.body",
+      "location": "/World/W/J.physics:body0",
+      "severity": "warning",
+      "reason": "LightUSD warns on the empty composed body relationship. Stock reports only the missing enabled rigid body."
+    },
+    {
+      "fixture": "tests/usda/validation/checker-physics/joint-nested-ref.usda",
+      "ruleId": "physics.joint.body",
+      "location": "/World/W/J.physics:body0",
+      "severity": "warning",
+      "reason": "LightUSD warns on the empty composed body relationship. Stock reports only the missing enabled rigid body."
+    },
+    {
+      "fixture": "tools/lusdchecker/testdata/lux-encapsulation-invalid.usda",
+      "ruleId": "shade.encapsulation.shaderParent",
+      "location": "/World/Shader",
+      "severity": "error",
+      "reason": "LightUSD requires a Material or NodeGraph parent here. Stock does not report a connectable hierarchy error for this prim."
+    },
+    {
+      "fixture": "tools/lusdchecker/testdata/lux-encapsulation-invalid.usda",
+      "ruleId": "shade.shader.id",
+      "location": "/World/Shader.info:id",
+      "severity": "error",
+      "reason": "LightUSD requires an authored info:id for this shader. Stock does not report a missing id here."
+    },
+    {
+      "fixture": "tools/lusdchecker/testdata/parity-geomsubset.usda",
+      "ruleId": "geom.subset.familyType",
+      "location": "/root/mesh/unrestricted_bind.familyType",
+      "severity": "error",
+      "reason": "LightUSD checks this family opinion directly. Stock does not return the mapped subset-family diagnostic at this site."
+    },
+    {
+      "fixture": "tools/lusdchecker/testdata/parity-geomsubset.usda",
+      "ruleId": "shade.encapsulation.imageableInMaterial",
+      "location": "/root/mat/orphan",
+      "severity": "error",
+      "reason": "LightUSD reports an additional material encapsulation error for the orphan subset. Stock reports its non-Imageable parent."
+    },
+    {
+      "fixture": "tools/lusdchecker/testdata/parity-geomsubset.usda",
+      "ruleId": "shade.subset.materialBindFamily",
+      "location": "/root/mesh/bound_wrong_family.familyName",
+      "severity": "error",
+      "reason": "LightUSD flags the bound subset for using a named family other than materialBind. Stock does not report the named family here."
+    },
+    {
+      "fixture": "tools/lusdchecker/testdata/parity-shader-type-mismatch.usda",
+      "ruleId": "shade.primvarReader.result",
+      "location": "/mat/reader.outputs:result",
+      "severity": "warning",
+      "reason": "LightUSD checks for an authored PrimvarReader result of the expected type. Stock does not report the result opinion here."
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    upAxis = "Y"
+    metersPerUnit = 1
+)
+def Xform "World"
+{
+    def Xform "Rock_1" (
+        references = @./media-authorship-shadow-asset.usda@
+        apiSchemas = ["AuthorshipAPI:layout"]
+    )
+    {
+    }
+}
