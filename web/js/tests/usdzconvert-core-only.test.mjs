@@ -826,7 +826,7 @@ def Xform "World" {
     assert.ok(graphJson.includes('volume_density'));
     assert.ok(graph.nodegraph || graph.connections,
       'volume graph copy should retain nodegraph content');
-    assert.throws(() => stream.outputMaterialString(mesh.materialId, 12),
+    assert.throws(() => stream.outputMaterialString(mesh.materialId, 13),
       /invalid material or string kind/);
   } finally {
     stream.end();
