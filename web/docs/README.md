@@ -11,6 +11,9 @@ The authoritative Web/WASM build and regression procedure is
 browser and hardware test requirements. The [online viewer guide](../js/docs/online-viewer.md)
 documents user controls and measured tradeoffs. Other focused references:
 
+- [Menagerie profile](menagerie-profile.md): offline MJCF import and USDC conversion measurements.
+- [Menagerie runtime plan](menagerie-runtime-plan.md): tendon controls, muscles, and soft bodies.
+
 - [USDZ converter](usdzconvert.md): browser, CLI, and library use.
 - [WASM heap ownership](../js/docs/wasm-heap.md) and [typed memory views](../js/docs/WASM_TYPED_MEMORY_VIEW.md).
 - [Skinning and animation](../js/docs/skeletal-animation.md), [instancing](../js/docs/instancing.md), and [USD lights](../js/docs/usdlux.md).

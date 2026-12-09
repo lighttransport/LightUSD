@@ -3,6 +3,9 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
+import { mujocoJointFrames, mujocoWrapGeomNames } from './src/mjcf-export-frames.js';
+import { createMujocoTendonView } from './src/mujoco-tendon-view.js';
+import { createMujocoFlexView, setupMujocoFlexDrag } from './src/mujoco-flex-view.js';
 import { weldMeshGeometry } from './src/mjcf-mesh-weld.js';
 import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import GUI from 'three/examples/jsm/libs/lil-gui.module.min.js';
@@ -131,7 +134,9 @@ function createViewScene() {
 const sourceView = createViewScene();
 const usdView = createViewScene();
 
+const sensorGuideLayer = 1;
 const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.01, 2000);
+camera.layers.enable(sensorGuideLayer);
 camera.position.set(4, 3, 6);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -164,6 +169,7 @@ sensorPreviewPanel.style.cssText = [
 const sensorPreviewLabel = document.createElement('div');
 sensorPreviewLabel.style.cssText = 'margin-bottom:6px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
 const sensorPreviewCanvas = document.createElement('canvas');
+sensorPreviewCanvas.id = 'sensor-preview';
 sensorPreviewCanvas.width = 256;
 sensorPreviewCanvas.height = 160;
 sensorPreviewCanvas.style.cssText = 'display:block;width:256px;height:160px;background:#111;border-radius:4px;cursor:pointer';
@@ -194,6 +200,10 @@ const collisionMaterial = new THREE.MeshStandardMaterial({
   polygonOffsetFactor: -1,
   polygonOffsetUnits: -1
 });
+const menagerieCollisionMaterial = new THREE.MeshBasicMaterial({
+  color: 0xffcb78, wireframe: true, opacity: 0.66, transparent: true, depthTest: false, depthWrite: false,
+});
+const collisionWires = new WeakMap();
 
 const sourceLinkLineMaterial = new THREE.LineBasicMaterial({ color: 0x4fc3ff, transparent: true, opacity: 0.9 });
 const usdLinkLineMaterial = new THREE.LineBasicMaterial({ color: 0xffb24d, transparent: true, opacity: 0.9 });
@@ -396,8 +406,10 @@ function updateButtonStates() {
 
 function disposeObject(root) {
   root.traverse((obj) => {
+    if (obj.userData.sharedCollisionWire) return;
+    if (obj.isInstancedMesh) obj.dispose();
     if (obj.geometry) obj.geometry.dispose();
-    if (obj.material && obj.material !== collisionMaterial) {
+    if (obj.material && obj.material !== collisionMaterial && obj.material !== menagerieCollisionMaterial) {
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const mat of mats) {
         // Label sprite materials/textures are shared and cached across frames;
@@ -435,7 +447,16 @@ function clearDebugVisualizations() {
   clearDebugRoot(usdView.debugRoot);
 }
 
+function clearSourceMuscles() {
+  for (const object of state.muscleObjects) {
+    object.removeFromParent();
+    disposeObject(object);
+  }
+  state.muscleObjects = [];
+}
+
 function clearRobot() {
+  clearSourceMuscles();
   if (state.robot) {
     clearObjectFromGroup(robotGroup, state.robot);
   }
@@ -452,8 +473,6 @@ function clearRobot() {
   state.jointValues = {};
   state.collisionMeshes = [];
   state.visualMeshes = [];
-  for (const obj of state.muscleObjects) clearObjectFromGroup(robotGroup, obj);
-  state.muscleObjects = [];
   state.muscleLineData = null;
   for (const obj of state.sensorObjects) clearObjectFromGroup(robotGroup, obj);
   state.sensorObjects = [];
@@ -1865,12 +1884,6 @@ function quaternionToUSDArray(quaternion) {
   return [quaternion.w, quaternion.x, quaternion.y, quaternion.z];
 }
 
-function transformPointArray(matrix, values = [0, 0, 0]) {
-  const point = vectorFromArray(values);
-  point.applyMatrix4(matrix);
-  return point.toArray();
-}
-
 function applyMatrixToObject(object, matrix) {
   matrix.decompose(object.position, object.quaternion, object.scale);
 }
@@ -2052,6 +2065,9 @@ function primitiveObjectFromGeometry(geometry, name) {
 // the native loader / JS CLI and MuJoCo semantics; keeps the demo's source
 // view and exported USD mesh counts consistent with the CLI.
 function flattenToSingleMesh(object, name) {
+  let meshCount = 0;
+  object.traverse((obj) => { if (obj.isMesh && obj.geometry) meshCount++; });
+  if (meshCount <= 1) return object;
   object.updateMatrixWorld(true);
   const positions = [];
   const normals = [];
@@ -2062,10 +2078,8 @@ function flattenToSingleMesh(object, name) {
   let hasUVs = true;
   const v = new THREE.Vector3();
   const nrm = new THREE.Vector3();
-  let meshCount = 0;
   object.traverse((obj) => {
     if (!obj.isMesh || !obj.geometry) return;
-    meshCount++;
     const g = obj.geometry;
     const pos = g.getAttribute('position');
     if (!pos) return;
@@ -2092,7 +2106,6 @@ function flattenToSingleMesh(object, name) {
     }
     base += pos.count;
   });
-  if (meshCount <= 1) return object;  // nothing to merge
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   if (hasNormals && normals.length) geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
@@ -2121,17 +2134,8 @@ function parseMujocoInertial(bodyNode) {
     centerOfMass: parseNumbers(inertialNode.getAttribute('pos'), [0, 0, 0])
   };
   if (full.length >= 3) {
-    inertial.diagonalInertia = [full[0], full[1], full[2]];
-    // fullinertia is "Ixx Iyy Izz Ixy Ixz Iyz"; USD physics:diagonalInertia +
-    // physics:principalAxes would be needed to represent a non-diagonal tensor.
-    // We only export the diagonal, so flag when off-diagonal terms are dropped.
-    if (full.length >= 6 && full.slice(3, 6).some((v) => Math.abs(v) > 1e-9)) {
-      const name = bodyNode.getAttribute?.('name') || '?';
-      console.warn(
-        `MJCF body "${name}" has a non-diagonal fullinertia; off-diagonal terms `
-        + `(Ixy/Ixz/Iyz) are dropped — only the diagonal is exported.`
-      );
-    }
+    inertial.diagonalInertia = full.slice(0, 3);
+    if (full.length >= 6) inertial.fullInertia = full.slice(0, 6);
   } else {
     inertial.diagonalInertia = parseNumbers(inertialNode.getAttribute('diaginertia'), []);
   }
@@ -2383,15 +2387,13 @@ async function loadMujocoGeomObject(geomAttrs, meshAssets, fallbackName) {
   return makeMissingMesh(fallbackName);
 }
 
-async function mujocoGeomPayloads(geomAttrs, meshAssets, fallbackName, baseMatrix = new THREE.Matrix4()) {
+function mujocoGeomPayloads(geomAttrs, meshAssets, fallbackName, baseMatrix, object) {
   const attrs = geomAttrs || {};
   const geomType = attrs.type || (attrs.mesh ? 'mesh' : 'sphere');
   const originMatrix = new THREE.Matrix4().copy(baseMatrix).multiply(matrixFromPoseAttrs(attrs));
   if (geomType === 'mesh') {
     const meshAsset = meshAssets.get(attrs.mesh);
     if (!meshAsset) return [];
-    // Merge multi-object source meshes into one (MuJoCo <mesh> == one mesh).
-    const object = flattenToSingleMesh(await loadMeshObject(meshAsset.path), attrs.mesh || fallbackName);
     const scale = parseNumbers(attrs.scale, meshAsset.scale || [1, 1, 1]);
     const meshMatrix = new THREE.Matrix4()
       .copy(originMatrix)
@@ -2400,7 +2402,6 @@ async function mujocoGeomPayloads(geomAttrs, meshAssets, fallbackName, baseMatri
     return collectNativeMeshRefPayloads(object, meshMatrix, fallbackName, meshAsset.path || attrs.mesh || fallbackName);
   }
 
-  const object = await loadMujocoGeomObject(attrs, meshAssets, fallbackName);
   const yToZ = geomType === 'cylinder' || geomType === 'capsule'
     ? new THREE.Matrix4().makeRotationX(Math.PI / 2)
     : new THREE.Matrix4();
@@ -2469,7 +2470,7 @@ function applyMujocoObjectDisplayTransform(object, geomAttrs, meshAssets) {
   applyMatrixToObject(object, matrix);
 }
 
-function buildMujocoActuators(root) {
+function buildMujocoActuators(root, conversionWarnings) {
   const actuators = [];
   for (const actuatorRoot of childElements(root, 'actuator')) {
     for (const actNode of childElements(actuatorRoot)) {
@@ -2481,8 +2482,7 @@ function buildMujocoActuators(root) {
             'cylinder', 'intvelocity', 'damper', 'plugin'].includes(actNode.localName)) {
           continue;
         }
-        console.warn(`MJCF actuator "${name}" has no joint target; it is not converted to USD.`);
-        setStatus('Note: MJCF non-joint actuators are not converted.');
+        conversionWarnings.push(`MJCF actuator "${name}" has no joint target; it is not converted to USD.`);
         continue;
       }
       const act = { name, joint, control: 'pd' };
@@ -2517,10 +2517,8 @@ function buildMujocoActuators(root) {
 }
 
 function parseMujocoTendons(root) {
-  const tendonRoot = firstChildElement(root, 'tendon');
-  if (!tendonRoot) return [];
   const out = [];
-  for (const node of childElements(tendonRoot)) {
+  for (const node of childElements(root, 'tendon').flatMap(section => childElements(section))) {
     if (node.localName !== 'fixed' && node.localName !== 'spatial') continue;
     const range = parseNumbers(node.getAttribute('range'), []);
     const frcRange = parseNumbers(node.getAttribute('actuatorfrcrange'), []);
@@ -2553,8 +2551,7 @@ function parseMujocoTendons(root) {
         } else if (w.localName === 'pulley') {
           const divisor = numberAttr(w, 'divisor');
           if (Number.isFinite(divisor)) {
-            if (!tendon.routeDivisors) tendon.routeDivisors = [];
-            tendon.routeDivisors.push(divisor);
+            path.push({ pulley: divisor });
           }
         }
       }
@@ -2590,10 +2587,8 @@ function parseMujocoTendons(root) {
 }
 
 function parseMujocoMJCActuators(root) {
-  const actRoot = firstChildElement(root, 'actuator');
-  if (!actRoot) return [];
   const out = [];
-  for (const node of childElements(actRoot)) {
+  for (const node of childElements(root, 'actuator').flatMap(section => childElements(section))) {
     const type = node.localName;
     const tendon = node.getAttribute('tendon') || '';
     const site = node.getAttribute('site') || '';
@@ -2805,9 +2800,9 @@ function makeSensorVisualData(sensors, sitesByName, bodiesByName, cameras) {
   for (const sensor of sensors || []) {
     const frame = resolveFrame(sensor.objtype, sensor.objname);
     if (!frame) continue;
-    const canRender = ['camera', 'site', 'body', 'xbody'].includes(sensor.objtype)
+    const canRender = (menagerieViewport && sensor.objtype === 'site') || (['camera', 'site', 'body', 'xbody'].includes(sensor.objtype)
       && ['rangefinder', 'camprojection', 'framepos', 'framequat', 'framexaxis',
-          'frameyaxis', 'framezaxis', 'user'].includes(sensor.type);
+          'frameyaxis', 'framezaxis', 'user'].includes(sensor.type));
     entries.push({
       name: sensor.name || `${sensor.type}_${entries.length}`,
       type: sensor.type || 'sensor',
@@ -2818,6 +2813,12 @@ function makeSensorVisualData(sensors, sitesByName, bodiesByName, cameras) {
       canRender
     });
   }
+  if (menagerieViewport) {
+    for (const [name, frame] of cameraByName) {
+      if (entries.some(entry => entry.objtype === 'camera' && entry.objname === name)) continue;
+      entries.push({ name, type: 'camera', objtype: 'camera', objname: name, ...frame, canRender: true });
+    }
+  }
   return entries.length ? entries : null;
 }
 
@@ -2825,6 +2826,9 @@ function makeSensorHelperGroup(sensorData, { makePreviewCameras = false } = {}) 
   if (!sensorData?.length) return null;
   const group = new THREE.Group();
   group.name = 'mjc_sensors';
+  group.userData.excludeFromFit = true;
+  const guideLength = 0.25;
+  const previewAspect = sensorPreviewCanvas.width / sensorPreviewCanvas.height;
   const markerGeo = new THREE.SphereGeometry(0.018, 12, 8);
   const markerMat = new THREE.MeshStandardMaterial({
     color: 0x4ade80,
@@ -2834,33 +2838,40 @@ function makeSensorHelperGroup(sensorData, { makePreviewCameras = false } = {}) 
   });
   const rayMat = new THREE.LineBasicMaterial({ color: 0x4ade80, transparent: true, opacity: 0.9, depthTest: false });
   for (const entry of sensorData) {
+    const frame = new THREE.Group();
+    frame.userData.sensor = { type: entry.objtype, name: entry.objname };
+    applyMatrixToObject(frame, entry.matrix);
+    group.add(frame);
     const marker = new THREE.Mesh(markerGeo, markerMat);
     marker.name = `sensor_${entry.name}`;
-    applyMatrixToObject(marker, entry.matrix);
+    marker.layers.set(sensorGuideLayer);
     marker.renderOrder = 40;
-    group.add(marker);
+    frame.add(marker);
 
     const localRay = new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(0, 0, 0),
-      new THREE.Vector3(0, 0, -0.25)
+      new THREE.Vector3(0, 0, -guideLength)
     ]);
     const ray = new THREE.Line(localRay, rayMat);
     ray.name = `sensor_ray_${entry.name}`;
-    applyMatrixToObject(ray, entry.matrix);
+    ray.layers.set(sensorGuideLayer);
     ray.renderOrder = 40;
-    group.add(ray);
+    frame.add(ray);
 
     if (entry.canRender) {
-      const cam = new THREE.PerspectiveCamera(entry.fovy, 1, 0.01, 50);
+      const cam = new THREE.PerspectiveCamera(entry.fovy, previewAspect, 0.01, 50);
       cam.name = `sensor_camera_${entry.name}`;
-      applyMatrixToObject(cam, entry.matrix);
-      group.add(cam);
-      const helper = new THREE.CameraHelper(cam);
+      frame.add(cam);
+      // The guide has a local projection. Its parent supplies the sensor pose,
+      // and the sensor preview camera keeps its own clip range.
+      const guideCamera = new THREE.PerspectiveCamera(entry.fovy, previewAspect, cam.near, guideLength);
+      const helper = new THREE.CameraHelper(guideCamera);
       helper.name = `sensor_frustum_${entry.name}`;
+      helper.layers.set(sensorGuideLayer);
       helper.visible = state.settings.showSensors;
-      group.add(helper);
+      cam.add(helper);
       if (makePreviewCameras) {
-        state.sensorPreviewCameras.push({ name: entry.name, type: entry.type, camera: cam });
+        state.sensorPreviewCameras.push({ name: entry.name, type: entry.type, camera: cam, frame });
       }
     }
   }
@@ -2869,10 +2880,15 @@ function makeSensorHelperGroup(sensorData, { makePreviewCameras = false } = {}) 
 }
 
 let sensorRenderTarget = null;
+let sensorPreviewFrameTime = -Infinity;
 function updateSensorPreviewPanel() {
+  sensorPreviewFrameTime = -Infinity;
   const active = state.sensorPreviewCameras[state.sensorPreviewIndex] || state.sensorPreviewCameras[0] || null;
   const visible = Boolean(active && state.settings.showSensors && state.settings.renderSensorView);
   sensorPreviewPanel.style.display = visible ? 'block' : 'none';
+  if (!visible) {
+    sensorPreviewCanvas.getContext('2d').clearRect(0, 0, sensorPreviewCanvas.width, sensorPreviewCanvas.height);
+  }
   if (active) {
     const suffix = state.sensorPreviewCameras.length > 1
       ? ` (${state.sensorPreviewIndex + 1}/${state.sensorPreviewCameras.length})`
@@ -2884,6 +2900,9 @@ function updateSensorPreviewPanel() {
 function renderSensorPreview() {
   const active = state.sensorPreviewCameras[state.sensorPreviewIndex] || state.sensorPreviewCameras[0] || null;
   if (!active || !state.settings.showSensors || !state.settings.renderSensorView) return;
+  const now = performance.now();
+  if (now - sensorPreviewFrameTime < 100) return;
+  sensorPreviewFrameTime = now;
   const w = sensorPreviewCanvas.width;
   const h = sensorPreviewCanvas.height;
   if (!sensorRenderTarget || sensorRenderTarget.width !== w || sensorRenderTarget.height !== h) {
@@ -2895,7 +2914,6 @@ function renderSensorPreview() {
   sourceView.scene.updateMatrixWorld(true);
   renderer.setRenderTarget(sensorRenderTarget);
   renderer.setScissorTest(false);
-  renderer.setViewport(0, 0, w, h);
   renderer.render(sourceView.scene, active.camera);
   const pixels = new Uint8Array(w * h * 4);
   renderer.readRenderTargetPixels(sensorRenderTarget, 0, 0, w, h, pixels);
@@ -3097,9 +3115,13 @@ async function parseMJCFWithMeshes(xmlText, filename, baseDir = '') {
     textureCache.set(key, tex);
     return tex;
   };
-  const actuators = buildMujocoActuators(root);
+  const conversionWarnings = [];
+  const actuators = buildMujocoActuators(root, conversionWarnings);
+  const tendonsPayload = parseMujocoTendons(root);
+  const wrapNames = mujocoWrapGeomNames(tendonsPayload);
   const group = new THREE.Group();
   group.name = root.getAttribute('model') || filename.replace(/\.[^.]+$/, '') || 'mujoco_scene';
+  group.userData.mjcfConversionWarnings = conversionWarnings;
   group.links = {};
   group.joints = {};
   group.setJointValue = (jointName, value) => {
@@ -3144,17 +3166,18 @@ async function parseMJCFWithMeshes(xmlText, filename, baseDir = '') {
     const geomAttrs = resolveMujocoAttrs(geomNode, defaults, 'geom', childClass);
     const geomName = geomAttrs.name || geomAttrs.mesh || `${linkName}_geom_${geomIndex}`;
     const isVisual = classifyMujocoGeom(geomAttrs);
+    const wrap = wrapNames.has(geomAttrs.name) &&
+      (geomAttrs.type === 'sphere' || geomAttrs.type === 'cylinder' || (!geomAttrs.type && !geomAttrs.mesh));
     let payloads = null;
-    if (!isVisual) {
+    if (!isVisual || wrap) {
       payloads = shapePayloadForMujocoGeom(
         geomAttrs,
         new THREE.Matrix4().copy(bodyWorldMatrix).multiply(matrixFromPoseAttrs(geomAttrs)),
         geomName
       );
     }
-    if (!payloads) payloads = await mujocoGeomPayloads(geomAttrs, meshAssets, geomName, bodyWorldMatrix);
-
     const object = await loadMujocoGeomObject(geomAttrs, meshAssets, geomName);
+    if (!payloads) payloads = mujocoGeomPayloads(geomAttrs, meshAssets, geomName, bodyWorldMatrix, object);
     object.name = geomName;
     applyMujocoObjectDisplayTransform(object, geomAttrs, meshAssets);
     linkObject.add(object);
@@ -3167,6 +3190,7 @@ async function parseMJCFWithMeshes(xmlText, filename, baseDir = '') {
       obj.userData.urdfOwnerLinkName = linkName;
       obj.userData.urdfCollision = !isVisual;
       obj.userData.mujocoGroup = geomGroup;
+      obj.userData.mujocoCollider = geomIsCollider;
       if (isVisual) {
         if (geomRgba) applyRgbaToMesh(obj, geomRgba);
         state.visualMeshes.push(obj);
@@ -3175,7 +3199,8 @@ async function parseMJCFWithMeshes(xmlText, filename, baseDir = '') {
         state.collisionMeshes.push(obj);
       } else {
         obj.userData.originalMaterial = obj.material;
-        obj.material = collisionMaterial;
+        obj.material = menagerieViewport ? menagerieCollisionMaterial : collisionMaterial;
+        if (menagerieViewport) obj.renderOrder = 2;
         state.collisionMeshes.push(obj);
       }
     });
@@ -3202,7 +3227,20 @@ async function parseMJCFWithMeshes(xmlText, filename, baseDir = '') {
       }
     }
 
-    if (isVisual) {
+    const collides = Number(geomAttrs.contype ?? 1) !== 0 || Number(geomAttrs.conaffinity ?? 1) !== 0;
+    if (wrap) {
+      for (const payload of payloads) {
+        payload.mjcGeom = geomAttrs.name;
+        payload.group = geomGroup;
+        if (!isVisual && !collides) payload.purpose = 'guide';
+        if (geomRgba?.rgba) payload.rgba = geomRgba.rgba.slice(0, 4);
+      }
+      if (isVisual && collides) {
+        linkPayload.collisions.push(...payloads.map(payload => ({ ...payload })));
+        collisionCount += payloads.length;
+      }
+    }
+    if (isVisual || (wrap && !collides)) {
       if (geomAttrs.material) {
         for (const p of payloads) p.material = geomAttrs.material;
       }
@@ -3236,6 +3274,7 @@ async function parseMJCFWithMeshes(xmlText, filename, baseDir = '') {
       || childElements(bodyNode, 'joint').some((j) => j.getAttribute('type') === 'free');
     const linkPayload = {
       name: linkName,
+      matrix: matrixToUSDArray(bodyWorldMatrix),
       inertial: parseMujocoInertial(bodyNode),
       visuals: [],
       collisions: []
@@ -3262,12 +3301,10 @@ async function parseMJCFWithMeshes(xmlText, filename, baseDir = '') {
       // USD physics joints are pairwise, so we represent the first and warn that
       // the rest are dropped rather than silently losing DOFs.
       if (jointNodes.length > 1) {
-        console.warn(
-          `MJCF body "${linkName}" has ${jointNodes.length} joints; only the first `
-          + `("${jointNodes[0].getAttribute('name') || '?'}") is converted — the `
-          + `remaining ${jointNodes.length - 1} DOF(s) are dropped.`
+        conversionWarnings.push(
+          `MJCF body "${linkName}" has ${jointNodes.length} joints; the browser USD export keeps only the first `
+          + `("${jointNodes[0].getAttribute('name') || '?'}").`
         );
-        setStatus(`Note: body "${linkName}" has ${jointNodes.length} joints; extras dropped.`);
       }
       const jointAttrs = jointNode ? resolveMujocoAttrs(jointNode, defaults, 'joint', childClass) : {};
       const axis = parseNumbers(jointAttrs.axis, [0, 0, 1]);
@@ -3283,14 +3320,9 @@ async function parseMJCFWithMeshes(xmlText, filename, baseDir = '') {
       const refRad = Number.isFinite(refVal)
         ? (rawType === 'slide' ? refVal : refVal * mjcfPoseCtx.toRad)
         : 0;
-      const bodyPose = decomposeMatrix(bodyLocalMatrix);
       const jointPos = parseNumbers(jointAttrs.pos, [0, 0, 0]);
-      const localPos0 = transformPointArray(bodyLocalMatrix, jointPos);
-      const localPos1 = jointPos;
       const jointWorldPos = vectorFromArray(jointPos).applyMatrix4(bodyWorldMatrix);
       jointPositionsByName.set(jointName, jointWorldPos);
-      const localRot0 = quaternionToUSDArray(bodyPose.quaternion);
-      const localRot1 = [1, 0, 0, 0];
       const jointInfo = {
         name: jointName,
         type,
@@ -3300,13 +3332,8 @@ async function parseMJCFWithMeshes(xmlText, filename, baseDir = '') {
         parent: parentName,
         child: linkName,
         axis,
-        axisToken: axisToToken(axis),
-        origin: localPos0,
-        originMatrix: matrixToUSDArray(matrixFromPoseAttrs(bodyAttrs)),
-        localPos0,
-        localPos1,
-        localRot0,
-        localRot1,
+        ...mujocoJointFrames(bodyLocalMatrix, jointPos, axis),
+        originMatrix: matrixToUSDArray(bodyLocalMatrix),
         // Range in joint-coordinate units (radians for hinge). MuJoCo `range` is
         // in the model's angle unit, so convert degrees -> radians; slide is
         // meters. The USD converter expects revolute limits in radians.
@@ -3356,7 +3383,7 @@ async function parseMJCFWithMeshes(xmlText, filename, baseDir = '') {
         pos: new THREE.Vector3().setFromMatrixPosition(siteWorld),
         matrix: siteWorld.clone()
       });
-      const sitePayload = { name: siteName, matrix: matrixToUSDArray(siteWorld) };
+      const sitePayload = { name: siteName, body: linkName, matrix: matrixToUSDArray(siteWorld) };
       if (siteAttrs.group !== undefined) sitePayload.group = parseInt(siteAttrs.group, 10) || 0;
       const size = parseNumbers(siteAttrs.size, []);
       if (size.length) sitePayload.size = size[0];
@@ -3382,6 +3409,13 @@ async function parseMJCFWithMeshes(xmlText, filename, baseDir = '') {
   const worldLinkPayload = { name: 'world', static: true, inertial: { mass: 0 }, visuals: [], collisions: [] };
   let worldGeomIndex = 0;
   for (const worldbody of childElements(root, 'worldbody')) {
+    for (const site of childElements(worldbody, 'site')) {
+      const attrs = attrsFromElement(site);
+      if (!attrs.name) continue;
+      const matrix = matrixFromPoseAttrs(attrs);
+      sitesByName.set(attrs.name, { pos: new THREE.Vector3().setFromMatrixPosition(matrix), matrix });
+      sitesPayload.push({ name: attrs.name, matrix: matrixToUSDArray(matrix) });
+    }
     for (const geomNode of childElements(worldbody, 'geom')) {
       await processGeomForLink(geomNode, worldGroup, worldLinkPayload, 'world', '', new THREE.Matrix4(), worldGeomIndex);
       worldGeomIndex++;
@@ -3427,7 +3461,6 @@ async function parseMJCFWithMeshes(xmlText, filename, baseDir = '') {
   }
 
   const mjcSceneOptions = parseMujocoSceneOptions(root);
-  const tendonsPayload = parseMujocoTendons(root);
   const mjcActuatorsPayload = parseMujocoMJCActuators(root);
   // <texture name file=...> -> file path, and built-in checker/gradient textures
   // -> generated PNG paths. A material's texture then becomes a UsdUVTexture in
@@ -3737,8 +3770,24 @@ function geomMeshVisible(mesh, isVisualList) {
 }
 
 function applyVisibility() {
-  for (const mesh of state.visualMeshes) mesh.visible = geomMeshVisible(mesh, true);
-  for (const mesh of state.collisionMeshes) mesh.visible = geomMeshVisible(mesh, false);
+  for (const mesh of state.visualMeshes) {
+    mesh.visible = geomMeshVisible(mesh, true);
+    if (!menagerieViewport || !mesh.userData.mujocoCollider) continue;
+    let wire = collisionWires.get(mesh);
+    if (state.settings.showCollisions && !wire) {
+      wire = new THREE.Mesh(mesh.geometry, menagerieCollisionMaterial);
+      wire.userData.sharedCollisionWire = true;
+      wire.userData.urdfCollision = true;
+      wire.renderOrder = 2;
+      collisionWires.set(mesh, wire);
+      mesh.add(wire);
+    }
+    if (wire) wire.visible = state.settings.showCollisions;
+  }
+  for (const mesh of state.collisionMeshes) {
+    mesh.visible = geomMeshVisible(mesh, false) && (!menagerieViewport || mesh.userData.mujocoCollider !== false);
+  }
+  state.robot?.userData.liveFlex?.setCollisionVisibility(state.settings.showCollisions);
   applyMuscleVisibility();
   applyRenderableVisibility(state.usdObject);
   applyRenderableVisibility(state.usdGhost);
@@ -3767,11 +3816,23 @@ function applyRenderableVisibility(root) {
   });
 }
 
-function fitCamera(rootOrObjects) {
+function fitCamera(rootOrObjects, direction = [1.1, 0.75, 1.35]) {
   const objects = Array.isArray(rootOrObjects) ? rootOrObjects : [rootOrObjects].filter(Boolean);
   const box = new THREE.Box3();
+  const worldBounds = new THREE.Box3();
+  function expandModelBounds(object) {
+    if (object.userData.excludeFromFit) return;
+    if (object.geometry) {
+      const bounded = object.boundingBox !== undefined ? object : object.geometry;
+      if (!bounded.boundingBox) bounded.computeBoundingBox();
+      if (bounded.boundingBox) box.union(worldBounds.copy(bounded.boundingBox).applyMatrix4(object.matrixWorld));
+    }
+    for (const child of object.children) expandModelBounds(child);
+  }
   for (const object of objects) {
-    if (object) { object.updateWorldMatrix(true, true); box.expandByObject(object); }
+    if (!object) continue;
+    object.updateWorldMatrix(true, true);
+    expandModelBounds(object);
   }
   if (box.isEmpty()) return;
   const size = box.getSize(new THREE.Vector3());
@@ -3784,7 +3845,7 @@ function fitCamera(rootOrObjects) {
   const aspect = camera.aspect || 1;
   const fovH = 2 * Math.atan(Math.tan(fovV / 2) * aspect);
   const dist = (radius / Math.sin(Math.max(Math.min(fovV, fovH) / 2, 1e-3))) * 1.15;
-  const dir = new THREE.Vector3(1.1, 0.75, 1.35).normalize();
+  const dir = new THREE.Vector3(...direction).normalize();
   controls.target.copy(center);
   camera.position.copy(center).add(dir.multiplyScalar(dist));
   camera.near = Math.max(dist / 1000, 1e-4);
@@ -3794,6 +3855,11 @@ function fitCamera(rootOrObjects) {
 }
 
 function fitCurrentView() {
+  const direction = state.robot?.userData.linkFitDirection;
+  if (menagerieViewport && !menagerieSplit && direction) {
+    fitCamera(Object.values(state.robot.links), direction);
+    return;
+  }
   fitCamera(currentFitObjects());
 }
 
@@ -4111,6 +4177,17 @@ function buildCurrentExportPayload() {
     if (!state.exportPayload) throw new Error('No MJCF export payload is available.');
     return {
       ...state.exportPayload,
+      sourceFormat: 'mjcf',
+      // Source preview meshes are still model-space. Rebase the exported
+      // copies so collider/visual children and joint anchors share body frames.
+      links: state.exportPayload.links.map(link => {
+        if (!link.matrix) return link;
+        const inverse = matrixFromUSDArray(link.matrix).invert();
+        const rebase = mesh => ({ ...mesh, matrix: matrixToUSDArray(
+          matrixFromUSDArray(mesh.matrix).premultiply(inverse)
+        ) });
+        return { ...link, visuals: link.visuals.map(rebase), collisions: link.collisions.map(rebase) };
+      }),
       upAxis: state.settings.upAxis,
       gravity: state.settings.upAxis === 'Z' ? [0, 0, -1] : [0, -1, 0]
     };
@@ -5181,6 +5258,7 @@ async function createUSDBytesFromSource(format, { autoEmbedTextures = false } = 
   setStatus(`Creating USD Physics + MuJoCo stage for ${payload.name}...`);
   const ok = native.createURDFPhysicsScene(JSON.stringify(payload));
   if (!ok) throw new Error(native.error());
+  native.clearURDFMeshBuffers?.();
   return exportNativeStage(native, format, payload);
 }
 
@@ -5207,6 +5285,11 @@ function exportSourceXML() {
 
 async function convertSourceToUSD(format = 'usdc') {
   const result = await createUSDBytesFromSource(format, { autoEmbedTextures: true });
+  const diagnostics = [
+    ...(state.robot?.userData.mjcfConversionWarnings || []),
+    (state.nativeExporter?.warn?.() || '').trim(),
+  ].filter(Boolean).join('\n');
+  if (diagnostics && !menagerieViewport) console.warn(diagnostics);
   clearUSD();
   const object = await loadUSDObjectFromBytes(result.bytes, result.filename);
   const resultFormat = extension(result.filename).slice(1) || format;
@@ -5290,6 +5373,7 @@ async function convertSourceToUSD(format = 'usdc') {
   applyVisibility();
   if (state.settings.autocenter) fitCamera(currentFitObjects());
   setStatus(`Converted ${state.inputFormat.toUpperCase()} to ${resultFormat.toUpperCase()} for comparison.`);
+  return diagnostics;
 }
 
 async function convertUSDToSource() {
@@ -5509,13 +5593,45 @@ window.__viewerStats = () => {
     root.traverse((o) => { if (o.isMesh && effVisible(o)) n++; });
     return n;
   };
+  const liveTendons = state.robot?.userData.liveTendons?.group;
+  const firstTendonBatch = liveTendons?.children.find(mesh => mesh.count > 0);
+  const firstSegment = new THREE.Matrix4();
+  firstTendonBatch?.getMatrixAt(0, firstSegment);
+  const sensorGuides = [];
+  for (const group of state.sensorObjects) {
+    group.traverse(object => {
+      if (!(object instanceof THREE.CameraHelper)) return;
+      object.geometry.computeBoundingBox();
+      sensorGuides.push(object.geometry.boundingBox.getSize(new THREE.Vector3()).z);
+    });
+  }
   return {
     links: Object.keys(state.robot?.links || state.usdArticulation?.links || {}).length,
     sourceVisibleMeshes: countVisible(robotGroup),
+    visibleRigidCollisions: [...state.collisionMeshes, ...state.visualMeshes.map(mesh => collisionWires.get(mesh))]
+      .filter(mesh => mesh && effVisible(mesh)).length,
     usdVisibleMeshes: countVisible(usdGroup),
     tendonSegments: state.muscleLineData?.radii?.length || 0,
+    restTendonOverlay: !!state.robot?.getObjectByName('mjcf_tendons'),
+    liveTendonSegments: liveTendons?.userData.segmentCount || 0,
+    muscleBellyRadii: liveTendons?.userData.muscleBellyRadii?.slice() || [],
+    highlightedTendonSegments: liveTendons?.userData.highlightedSegments || 0,
+    liveTendonSample: liveTendons?.children
+      .filter(mesh => mesh.count > 0).flatMap(mesh => Array.from(mesh.instanceMatrix.array.slice(12, 15))) || [],
+    firstTendonEndpoints: firstTendonBatch
+      ? [-0.5, 0.5].map(y => firstTendonBatch.localToWorld(new THREE.Vector3(0, y, 0).applyMatrix4(firstSegment)).toArray())
+      : [],
+    flexSurfaces: state.robot?.userData.liveFlex?.group.children.map(mesh => ({
+      positions: Array.from(mesh.userData.physicsPositions.array),
+      normals: Array.from(mesh.geometry.getAttribute('normal').array),
+      triangles: mesh.geometry.index.count / 3,
+      visibleCollisionEdges: mesh.children[0].visible ? mesh.children[0].geometry.index.count / 2 : 0,
+    })) || [],
     sensors: state.sensorVisualData?.length || 0,
     sensorPreviewCameras: state.sensorPreviewCameras.length,
+    sensorPreviewFar: state.sensorPreviewCameras[state.sensorPreviewIndex]?.camera.far,
+    sensorGuideDepth: Math.max(0, ...sensorGuides),
+    viewDistance: camera.position.distanceTo(controls.target),
     payloadSites: state.exportPayload?.sites?.length || 0,
     payloadTendons: state.exportPayload?.tendons?.length || 0,
     payloadMjcActuators: state.exportPayload?.mjcActuators?.length || 0,
@@ -5540,6 +5656,7 @@ function renderSplitView() {
   if (menagerieViewport && !menagerieSplit) {
     renderer.setViewport(0, 0, width, height);
     renderer.render(sourceView.scene, camera);
+    renderSensorPreview();
     return;
   }
   const leftWidth = Math.floor(width * 0.5);
@@ -5618,11 +5735,21 @@ if (!menagerieViewport) {
 resizeViewport();
 animate();
 
-function setupMenagerieGizmo(onPose, onBase, basePosition, beforeIK) {
+function menagerieScreenPoint(world) {
+  camera.updateMatrixWorld();
+  const point = world.project(camera);
+  const rect = renderer.domElement.getBoundingClientRect();
+  return [rect.left + (point.x + 1) * rect.width / 2, rect.top + (1 - point.y) * rect.height / 2];
+}
+
+function setupMenagerieGizmo(onPose, onBase, basePosition, beforeIK, onSensor) {
   const target = new THREE.Object3D();
   sourceView.scene.add(target);
   const gizmo = new TransformControls(camera, renderer.domElement);
-  sourceView.scene.add(gizmo.getHelper());
+  const helper = gizmo.getHelper();
+  helper.traverse(object => object.layers.set(sensorGuideLayer));
+  gizmo.getRaycaster().layers.enable(sensorGuideLayer);
+  sourceView.scene.add(helper);
   gizmo.attach(target);
   gizmo.enabled = false;
   gizmo.getHelper().visible = false;
@@ -5630,6 +5757,10 @@ function setupMenagerieGizmo(onPose, onBase, basePosition, beforeIK) {
   gizmo.addEventListener('dragging-changed', event => { controls.enabled = !event.value; });
   const position = object => object.getWorldPosition(new THREE.Vector3());
   gizmo.addEventListener('objectChange', () => {
+    if (mode === 'sensor-translate' || mode === 'sensor-rotate') {
+      onSensor(gizmo.object);
+      return;
+    }
     if (mode === 'base') {
       onBase?.(target.position.toArray());
       return;
@@ -5638,7 +5769,7 @@ function setupMenagerieGizmo(onPose, onBase, basePosition, beforeIK) {
     if (!hand || mode !== 'ik') return;
     beforeIK?.();
     const names = Object.keys(state.joints).filter(name => /^joint[1-7]$/.test(name)).reverse();
-    // Damped finite-difference coordinate descent, limited to Panda's arm.
+    // Damped finite-difference coordinate descent for the supported arm rigs.
     for (let iteration = 0; iteration < 12; iteration++) {
       for (const name of names) {
         const joint = state.joints[name];
@@ -5656,15 +5787,38 @@ function setupMenagerieGizmo(onPose, onBase, basePosition, beforeIK) {
     onPose({...state.jointValues});
   });
   return {
-    moveBy(delta) { if (mode === 'off') return; target.position.add(new THREE.Vector3(...delta)); gizmo.dispatchEvent({type:'objectChange'}); },
+    moveBy(delta) {
+      if (!gizmo.enabled) return;
+      gizmo.object.position.add(new THREE.Vector3(...delta));
+      gizmo.dispatchEvent({ type: 'objectChange' });
+    },
+    rotateBy(angle) {
+      if (mode !== 'sensor-rotate' || !gizmo.enabled) return;
+      gizmo.object.rotateY(angle);
+      gizmo.dispatchEvent({ type: 'objectChange' });
+    },
+    screenState() {
+      return { pivot: menagerieScreenPoint(position(gizmo.object)), axis: gizmo.axis };
+    },
     target() { return target.position.toArray(); },
     hand() { sourceView.scene.updateMatrixWorld(true); return state.robot?.links?.hand ? position(state.robot.links.hand).toArray() : []; },
-    setMode(next) {
+    setMode(next, sensorFrame) {
       mode = next;
       controls.enabled = true;
+      gizmo.attach(sensorFrame || target);
+      gizmo.setMode(next === 'sensor-rotate' ? 'rotate' : 'translate');
       gizmo.enabled = next !== 'off';
       gizmo.getHelper().visible = next !== 'off';
-      if (next === 'base') target.position.fromArray(basePosition());
+      if (sensorFrame) {
+        const point = position(sensorFrame);
+        camera.updateMatrixWorld();
+        const screen = point.clone().project(camera);
+        if (Math.abs(screen.x) > 0.85 || Math.abs(screen.y) > 0.85 || Math.abs(screen.z) > 1) {
+          camera.position.add(point.clone().sub(controls.target));
+          controls.target.copy(point);
+          controls.update();
+        }
+      } else if (next === 'base') target.position.fromArray(basePosition());
       else if (next === 'ik' && state.robot?.links?.hand) {
         sourceView.scene.updateMatrixWorld(true);
         target.position.copy(position(state.robot.links.hand));
@@ -5698,6 +5852,25 @@ export const menagerieViewer = {
   },
   jointNames() { return Object.keys(state.joints); },
   bodyNames() { return Object.keys(state.robot?.links || {}); },
+  focusSourceLinks(direction) {
+    if (!state.robot) return;
+    state.robot.userData.linkFitDirection = direction;
+    fitCurrentView();
+  },
+  sensorFrames() { return state.sensorObjects.flatMap(group => group.children); },
+  previewSensor(frame) {
+    const index = state.sensorPreviewCameras.findIndex(entry => entry.frame === frame);
+    if (index < 0) return;
+    state.sensorPreviewIndex = index;
+    updateSensorPreviewPanel();
+  },
+  sourcePoint(name) {
+    return state.robot?.getObjectByName(name)?.getWorldPosition(new THREE.Vector3()).toArray();
+  },
+  setCollisionVisibility(visible) {
+    state.settings.showCollisions = visible;
+    applyVisibility();
+  },
   applyBodyPoses(bindings, positions, quaternions) {
     const robot = state.robot;
     if (!robot) return;
@@ -5719,6 +5892,44 @@ export const menagerieViewer = {
       local.copy(pivot.parent.matrixWorld).invert().multiply(world);
       applyMatrixToObject(pivot, local);
     }
+  },
+  applyTendonPaths(model, data, selected, demoMuscles) {
+    const robot = state.robot;
+    if (!robot || model.ntendon === 0) return;
+    if (!robot.userData.liveTendons) {
+      clearSourceMuscles();
+      const tendons = createMujocoTendonView(model, demoMuscles);
+      robot.userData.liveTendons = tendons;
+      robot.add(tendons.group);
+      state.muscleObjects = [tendons.group];
+      applyMuscleVisibility();
+    }
+    robot.userData.liveTendons.update(data, selected);
+  },
+  applyFlexSurfaces(model, data) {
+    const robot = state.robot;
+    if (!robot || !model.nflex) return;
+    if (!robot.userData.liveFlex) {
+      const flex = createMujocoFlexView(model, data);
+      // The robot root already inherits the source scene's Z-up rotation.
+      robot.add(flex.group);
+      robot.userData.liveFlex = flex;
+      flex.setCollisionVisibility(state.settings.showCollisions);
+      flex.update(data);
+      if (flex.group.children.length) fitCurrentView();
+      return;
+    }
+    robot.userData.liveFlex.update(data);
+  },
+  setupFlexDrag(canDrag, setDrag) {
+    return setupMujocoFlexDrag(renderer.domElement, camera, controls,
+      () => canDrag() && state.robot?.userData.liveFlex?.group, setDrag);
+  },
+  flexVertexScreen(index) {
+    const mesh = state.robot?.userData.liveFlex?.group.children[0];
+    if (!mesh) return null;
+    const point = new THREE.Vector3().fromBufferAttribute(mesh.userData.physicsPositions, index);
+    return menagerieScreenPoint(mesh.localToWorld(point));
   },
   setupGizmo: setupMenagerieGizmo,
   setJointValue,

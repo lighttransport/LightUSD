@@ -11,10 +11,16 @@ export function modelURL(model, file) {
   return `https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/${catalog.revision}/${path}`;
 }
 
-export async function downloadModel(model, signal, status) {
+export async function downloadModel(model, signal, report) {
   const budget = new AssetBudget(256 * 1024 * 1024);
   const paths = model.files;
-  let next = 0, complete = 0;
+  const total = paths.reduce((sum, [, size]) => sum + size, 0);
+  let next = 0, complete = 0, loaded = 0, lastReport = -Infinity;
+  const update = () => {
+    lastReport = performance.now();
+    report(`Downloading Menagerie assets ${complete}/${paths.length}…`, loaded, total);
+  };
+  update();
   const files = new Array(paths.length);
   const controller = new AbortController();
   const requestSignal = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(90000)]);
@@ -36,6 +42,8 @@ export async function downloadModel(model, signal, status) {
             if (offset + value.length > size) throw new Error(`Unexpected file size for ${name}`);
             bytes.set(value, offset);
             offset += value.length;
+            loaded += value.length;
+            if (performance.now() - lastReport >= 100) update();
           }
         } finally {
           reader.releaseLock();
@@ -44,7 +52,8 @@ export async function downloadModel(model, signal, status) {
         const file = new File([bytes], name.split('/').at(-1));
         Object.defineProperty(file, 'webkitRelativePath', { value: `${model.directory}/${name}` });
         files[index] = file;
-        status(`Downloading Menagerie assets ${++complete}/${paths.length}…`);
+        complete++;
+        if (complete === paths.length || performance.now() - lastReport >= 100) update();
       }
     }));
   } catch (error) {

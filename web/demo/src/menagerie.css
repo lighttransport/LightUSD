@@ -23,8 +23,40 @@ main { display: grid; grid-template-columns: clamp(12rem, 24vw, 19rem) minmax(0,
 .model-icon img { width: 100%; height: 100%; object-fit: contain; }
 .workspace { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; min-height: 0; }
 #fitView { margin-left: auto; }
+#menagerie-play { display: inline-flex; align-items: center; gap: .45rem; }
+.playback-icon {
+  width: .78rem;
+  height: .78rem;
+  flex: none;
+  background: currentColor;
+  clip-path: polygon(14% 0, 93% 50%, 14% 100%);
+}
+#menagerie-play[data-playing="true"] .playback-icon {
+  background: linear-gradient(to right, currentColor 35%, transparent 35% 65%, currentColor 65%);
+  clip-path: none;
+}
 #menagerie-viewport { min-height: 0; position: relative; overflow: hidden; background: #202124; }
 #menagerie-viewport canvas { display: block; }
+#muscle-demo {
+  position: absolute;
+  z-index: 1;
+  inset: auto .75rem .75rem;
+  width: fit-content;
+  max-width: calc(100% - 1.5rem);
+  padding: .55rem .65rem;
+  border: 1px solid #3a5259;
+  border-radius: .55rem;
+  background: #152127f2;
+}
+.muscle-demo-actions, .muscle-demo-readouts { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .6rem; }
+.muscle-demo-readouts { margin-top: .45rem; font-size: .84rem; }
+.muscle-demo-readouts label { display: flex; align-items: center; gap: .35rem; }
+.muscle-demo-readouts meter { width: 3.25rem; height: .65rem; }
+#muscle-flex-activation { --muscle-fill: #f57876; }
+#muscle-extend-activation { --muscle-fill: #54b8f2; }
+.muscle-demo-readouts meter::-webkit-meter-optimum-value { background: var(--muscle-fill); }
+.muscle-demo-readouts meter::-moz-meter-bar { background: var(--muscle-fill); }
+#muscle-elbow-angle { min-width: 7.5rem; font-variant-numeric: tabular-nums; }
 #viewLabels { position: absolute; z-index: 1; inset: auto 0 0; display: grid; grid-template-columns: 1fr 1fr; pointer-events: none; }
 #viewLabels span { padding: .45rem; text-align: center; background: #10191fe8; overflow-wrap: anywhere; }
 #viewLabels::before { content: ''; position: absolute; left: 50%; bottom: 0; height: 100dvh; border-left: 1px solid #44565c; }
@@ -33,6 +65,12 @@ body[data-mode="physics"] .conversion-controls, body[data-mode="conversion"] .ph
 .file-button:focus-within { outline: 2px solid #81cfbe; }
 .file-button input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .status-bar { min-height: 2.5rem; overflow-wrap: anywhere; }
+.load-state { display: flex; flex: 1; align-items: center; flex-wrap: wrap; gap: .55rem; }
+#model-progress { width: min(11rem, 100%); height: .65rem; accent-color: #81cfbe; }
+#base-info, #flex-info { flex-basis: 100%; margin: 0; color: #bdccc9; font-size: .86rem; }
+#menagerie-wind-control { display: flex; align-items: center; gap: .4rem; }
+#menagerie-wind { width: 6.5rem; accent-color: #81cfbe; }
+#menagerie-wind-speed { min-width: 4.5rem; font-variant-numeric: tabular-nums; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 @media (max-width: 650px) {
   main { grid-template-columns: 1fr; grid-template-rows: minmax(8rem, 28vh) minmax(0, 1fr); }
@@ -40,3 +78,16 @@ body[data-mode="physics"] .conversion-controls, body[data-mode="conversion"] .ph
   #model-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .3rem; }
   #model-list li + li { margin-top: 0; }
 }
+
+#menagerie-diagnostics { flex-basis: 100%; color: #efcc8a; }
+#menagerie-diagnostics summary { cursor: pointer; }
+#diagnostics-content { max-height: 11rem; overflow: auto; margin: .4rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+#menagerie-actuation { flex-basis: 100%; }
+#menagerie-actuation summary { cursor: pointer; width: fit-content; }
+.actuation-fields, #actuator-readouts { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem; }
+.actuation-fields { margin-top: .5rem; }
+.actuation-fields label, #actuator-control { display: flex; align-items: center; gap: .4rem; min-width: 0; }
+#actuator-search, #actuator-value { width: 10rem; padding: .4rem; background: #0d171e; border: 1px solid #3a5259; border-radius: 6px; }
+#tendon-actuator { max-width: min(19rem, 65vw); }
+#actuator-slider { accent-color: #81cfbe; }
+#actuator-command, #actuator-readouts b { font-variant-numeric: tabular-nums; }

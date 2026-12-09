@@ -30,12 +30,21 @@
         <button id="fitView" disabled>Fit view</button>
       </div>
       <div class="toolbar physics-controls">
-        <button id="menagerie-play" disabled>Play simulation</button>
+        <button id="menagerie-play" data-playing="false" disabled><span class="playback-icon" aria-hidden="true"></span><span id="menagerie-play-label">Play simulation</span></button>
         <button id="menagerie-reset" disabled>Reset</button>
         <label><span class="sr-only">Manipulation</span>
-          <select id="menagerie-mode" disabled>
+          <select id="menagerie-mode" aria-describedby="base-info" disabled>
             <option value="off">Orbit</option><option value="ik">IK target</option><option value="base">Move base</option>
+            <option value="sensor-translate">Translate sensor</option><option value="sensor-rotate">Rotate sensor</option>
           </select>
+        </label>
+        <label id="menagerie-sensor-picker" hidden>Sensor <select id="menagerie-sensor"></select></label>
+        <label><input id="menagerie-gravity" type="checkbox" checked disabled> Gravity</label>
+        <label><input id="menagerie-ground" type="checkbox" checked disabled> Ground plane</label>
+        <label><input id="menagerie-collisions" type="checkbox" disabled> Collision meshes</label>
+        <label id="menagerie-wind-control" hidden>
+          Wind along X <input id="menagerie-wind" type="range" min="-6" max="6" step="0.25" value="0">
+          <span id="menagerie-wind-speed">0 m/s</span>
         </label>
         <span id="simulation-time" aria-label="Simulation time">0.00 s</span>
       </div>
@@ -52,8 +61,50 @@
       </div>
       <div id="menagerie-viewport">
         <div id="viewLabels" class="conversion-controls"><span id="sourceLabel">MJCF</span><span id="usdLabel">USD</span></div>
+        <section id="muscle-demo" class="physics-controls" aria-label="Muscle Arm controls" hidden>
+          <div class="muscle-demo-actions">
+            <button id="muscle-auto" aria-pressed="true">Auto cycle</button>
+            <button id="muscle-flex">Flex</button>
+            <button id="muscle-extend">Extend</button>
+            <button id="muscle-relax">Relax</button>
+          </div>
+          <div class="muscle-demo-readouts">
+            <label>Flexor <meter id="muscle-flex-activation" min="0" max="1" value="0"></meter></label>
+            <label>Extensor <meter id="muscle-extend-activation" min="0" max="1" value="0"></meter></label>
+            <span id="muscle-elbow-angle">0° elbow flexion</span>
+          </div>
+        </section>
       </div>
-      <div class="status-bar"><span id="status" role="status">Loading Menagerie…</span><button id="menagerie-load" hidden>Retry model</button></div>
+      <div class="status-bar">
+        <div class="load-state">
+          <span id="status" role="status">Loading Menagerie…</span>
+          <progress id="model-progress" aria-label="Model loading progress"></progress>
+        </div>
+        <button id="menagerie-load" hidden>Retry model</button>
+        <details id="menagerie-diagnostics" class="conversion-controls" hidden>
+          <summary id="diagnostics-summary">Conversion warnings</summary>
+          <pre id="diagnostics-content"></pre>
+        </details>
+        <p id="base-info" class="physics-controls" hidden></p>
+        <p id="flex-info" class="physics-controls" hidden>Drag the soft body to pull it. Drag the background to orbit.</p>
+        <details id="menagerie-actuation" class="physics-controls" hidden>
+          <summary>Tendon actuation</summary>
+          <div class="actuation-fields">
+            <label>Filter <input id="actuator-search" type="search" placeholder="Actuator or tendon"></label>
+            <label>Actuator <select id="tendon-actuator"></select></label>
+            <div id="actuator-control" hidden>
+              <span id="actuator-control-label">Control</span>
+              <input id="actuator-slider" type="range" aria-labelledby="actuator-control-label" step="any" hidden>
+              <input id="actuator-value" type="number" aria-labelledby="actuator-control-label" step="any" hidden>
+              <span id="actuator-command"></span>
+            </div>
+            <div id="actuator-readouts" hidden>
+              <span>Tendon length <b id="tendon-length"></b></span>
+              <span>Actuator force <b id="actuator-force"></b></span>
+            </div>
+          </div>
+        </details>
+      </div>
     </section>
   </main>
   <script type="module" src="./src/entries/menagerie.js"></script>

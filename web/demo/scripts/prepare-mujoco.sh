@@ -17,7 +17,7 @@ else
     command -v "$tool" >/dev/null || { echo "MuJoCo preparation requires $tool." >&2; exit 1; }
   done
   toolchain="$(emcc --version | sed -n '1p')"
-  cache_id="$(printf '%s\n' "$revision" "$toolchain" | git hash-object --stdin)"
+  cache_id="$(printf '%s\n' "$revision" "$toolchain" "$(git hash-object "$0")" | git hash-object --stdin)"
   cache_root="$web_dir/build_ninja/mujoco"
   product="$cache_root/$cache_id"
   if ! complete "$product"; then
@@ -27,6 +27,17 @@ else
     git init -q "$work/source"
     git -C "$work/source" fetch --depth=1 https://github.com/lighttransport/mujoco.git "$revision"
     git -C "$work/source" checkout --detach FETCH_HEAD
+    # Browser WASM cannot load MuJoCo's native actuator plugin at runtime.
+    # Compile the upstream PID implementation and its registration directly
+    # into the full WASM executable.
+    cat >> "$work/source/wasm/CMakeLists.txt" <<'CMAKE'
+
+target_sources(mujoco_wasm PRIVATE
+    "${PROJECT_SOURCE_DIR}/plugin/actuator/pid.cc"
+    "${PROJECT_SOURCE_DIR}/plugin/actuator/register.cc")
+target_include_directories(mujoco_wasm PRIVATE
+    "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/src")
+CMAKE
     export EM_CACHE="${EM_CACHE:-$web_dir/build_ninja/emscripten-cache}"
     mkdir -p "$EM_CACHE"
     emcmake cmake -S "$work/source" -B "$work/build" -G Ninja \
