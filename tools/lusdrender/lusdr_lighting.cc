@@ -4,6 +4,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <atomic>
+#include <functional>
+#include <thread>
 #include <vector>
 
 #if defined(LUSDR_WITH_TEXTOOLS)
@@ -65,11 +68,31 @@ Vec3 SampleEnvNearest(const EnvImage &img, float u, float v) {
   return index < img.pixels.size() ? img.pixels[index] : Vec3{0, 0, 0};
 }
 
+// GL_LINEAR on a lat-long: wraps in u, clamps in v.
+static Vec3 SampleEnvBilinear(const EnvImage &img, float u, float v) {
+  if (img.width <= 0 || img.height <= 0 || img.pixels.empty()) {
+    return Vec3{0.0f, 0.0f, 0.0f};
+  }
+  if (!std::isfinite(u) || !std::isfinite(v)) return Vec3{0, 0, 0};
+  const float fx = (u - std::floor(u)) * float(img.width) - 0.5f;
+  const float fy = ClampFloat(v, 0.0f, 1.0f) * float(img.height) - 0.5f;
+  const int x0 = int(std::floor(fx)), y0 = int(std::floor(fy));
+  const float tx = fx - float(x0), ty = fy - float(y0);
+  auto at = [&](int x, int y) {
+    x = ((x % img.width) + img.width) % img.width;
+    y = std::min(img.height - 1, std::max(0, y));
+    return img.pixels[size_t(y) * size_t(img.width) + size_t(x)];
+  };
+  return Lerp(Lerp(at(x0, y0), at(x0 + 1, y0), tx),
+              Lerp(at(x0, y0 + 1), at(x0 + 1, y0 + 1), tx), ty);
+}
+
 Vec3 SampleEnv(const EnvImage &img, const Vec3 &dir) {
   float u = 0.0f;
   float v = 0.0f;
   LatlongUV(dir, &u, &v);
-  return SampleEnvNearest(img, u, v);
+  return img.bilinear ? SampleEnvBilinear(img, u, v)
+                      : SampleEnvNearest(img, u, v);
 }
 
 // Resample a light-probe image (mirroredBall = 2 / angular = 3) into latlong.
@@ -337,10 +360,230 @@ static bool BuildIblFromEnvTextools(EnvImage &&env, IblCache *ibl) {
 }
 #endif  // LUSDR_WITH_TEXTOOLS
 
+// ---------------------------------------------------------------------------
+// Storm's dome-light maps (hdSt/shaders/domeLight.glslfx), for -usdrecordLook.
+// Storm converts the lat-long to a cubemap of width/4 per face with a full mip
+// chain; the irradiance map integrates a 180 x 64 (phi, theta) grid over a
+// blurred mip; the prefilter has one level less than the cubemap, level m
+// GGX-filtered at roughness m / (levels - 1) with 1024 Hammersley samples and
+// filtered importance sampling (each sample reads the mip whose texel solid
+// angle matches the sample's). The cubemap levels are kept here as lat-longs
+// with the same texel density (width 4 * face size); lookups are bilinear and
+// trilinear across levels, as Storm's GL samplers.
+namespace {
+bool g_ibl_storm = false;
+
+void ParallelRows(int rows, const std::function<void(int)> &row_fn) {
+  const int n = std::max(1, std::min<int>(16, int(std::thread::hardware_concurrency())));
+  std::atomic<int> next{0};
+  std::vector<std::thread> pool;
+  for (int t = 0; t < n; ++t)
+    pool.emplace_back([&]() {
+      for (int y; (y = next.fetch_add(1)) < rows;) row_fn(y);
+    });
+  for (auto &t : pool) t.join();
+}
+
+Vec3 LatlongDir(float u, float v) {
+  constexpr float kPi = 3.14159265358979323846f;
+  // Inverse of LatlongUV (Storm: u = (atan2(z, x) + pi/2) / 2pi, v = acos(y)/pi).
+  const float a = 2.0f * kPi * u - 0.5f * kPi;
+  const float st = std::sin(v * kPi);
+  return Vec3{std::cos(a) * st, std::cos(v * kPi), std::sin(a) * st};
+}
+
+EnvImage Downsample2(const EnvImage &src) {
+  EnvImage out;
+  out.width = std::max(1, src.width / 2);
+  out.height = std::max(1, src.height / 2);
+  out.bilinear = true;
+  out.pixels.resize(size_t(out.width) * size_t(out.height));
+  for (int y = 0; y < out.height; ++y)
+    for (int x = 0; x < out.width; ++x) {
+      Vec3 sum{0, 0, 0};
+      for (int dy = 0; dy < 2; ++dy)
+        for (int dx = 0; dx < 2; ++dx) {
+          const int sx = std::min(src.width - 1, x * 2 + dx);
+          const int sy = std::min(src.height - 1, y * 2 + dy);
+          sum = Add(sum, src.pixels[size_t(sy) * size_t(src.width) + size_t(sx)]);
+        }
+      out.pixels[size_t(y) * size_t(out.width) + size_t(x)] = Mul(sum, 0.25f);
+    }
+  return out;
+}
+
+Vec3 SampleChain(const std::vector<EnvImage> &chain, const Vec3 &dir, float lod) {
+  lod = ClampFloat(lod, 0.0f, float(chain.size() - 1));
+  const size_t l0 = size_t(std::floor(lod));
+  const size_t l1 = std::min(chain.size() - 1, l0 + 1);
+  const Vec3 a = SampleEnv(chain[l0], dir);
+  if (l1 == l0) return a;
+  return Lerp(a, SampleEnv(chain[l1], dir), lod - float(l0));
+}
+
+Vec3 StormGgxSample(float xi0, float xi1, float roughness, const Vec3 &n) {
+  constexpr float kPi = 3.14159265358979323846f;
+  const float alpha = roughness * roughness;
+  const float phi = 2.0f * kPi * xi0;
+  const float cos_t = std::min(
+      1.0f, std::sqrt((1.0f - xi1) / (1.0f + (alpha * alpha - 1.0f) * xi1)));
+  const float sin_t = std::sqrt(std::max(0.0f, 1.0f - cos_t * cos_t));
+  const Vec3 up = std::fabs(n.z) < 0.999f ? Vec3{0, 0, 1} : Vec3{1, 0, 0};
+  const Vec3 tx = Normalize(Cross(up, n));
+  const Vec3 ty = Normalize(Cross(n, tx));
+  return Normalize(Add(Add(Mul(tx, sin_t * std::cos(phi)),
+                           Mul(ty, sin_t * std::sin(phi))), Mul(n, cos_t)));
+}
+}  // namespace
+
+void SetIblStorm(bool enabled) { g_ibl_storm = enabled; }
+
+static bool BuildIblStorm(EnvImage &&env, IblCache *ibl) {
+  constexpr float kPi = 3.14159265358979323846f;
+  env.bilinear = true;
+  const int cube = std::max(1, env.width / 4);
+  const int cube_levels = int(std::floor(std::log2(float(cube)))) + 1;
+  std::vector<EnvImage> chain;
+  chain.push_back(env);
+  while (int(chain.size()) < cube_levels && chain.back().height > 1)
+    chain.push_back(Downsample2(chain.back()));
+
+  // Irradiance (DomeLight.Irradiance), stored as a 64 x 32 lat-long.
+  {
+    const float delta_phi = 2.0f * kPi / 180.0f;
+    const float delta_theta = 0.5f * kPi / 64.0f;
+    const float mip = std::ceil(std::log2(4.0f * float(cube) * delta_phi /
+                                          (2.0f * kPi)) + 2.0f);
+    EnvImage irr;
+    irr.width = 64;
+    irr.height = 32;
+    irr.bilinear = true;
+    irr.pixels.resize(size_t(irr.width) * size_t(irr.height));
+    ParallelRows(irr.height, [&](int y) {
+      for (int x = 0; x < irr.width; ++x) {
+        const Vec3 n = LatlongDir((float(x) + 0.5f) / float(irr.width),
+                                  (float(y) + 0.5f) / float(irr.height));
+        // Storm picks the up vector per cube face: +Z on the +-Y faces.
+        const bool y_face = std::fabs(n.y) >= std::fabs(n.x) &&
+                            std::fabs(n.y) >= std::fabs(n.z);
+        Vec3 up = y_face ? Vec3{0, 0, 1} : Vec3{0, 1, 0};
+        const Vec3 right = Normalize(Cross(up, n));
+        up = Cross(n, right);
+        Vec3 sum{0, 0, 0};
+        int count = 0;
+        for (int i = 0; i < 180; ++i) {
+          const float phi = float(i) * delta_phi;
+          const Vec3 t = Add(Mul(right, std::cos(phi)), Mul(up, std::sin(phi)));
+          for (int j = 0; j < 64; ++j) {
+            const float theta = float(j) * delta_theta;
+            const Vec3 d = Add(Mul(n, std::cos(theta)), Mul(t, std::sin(theta)));
+            sum = Add(sum, Mul(SampleChain(chain, d, mip),
+                               std::cos(theta) * std::sin(theta)));
+            ++count;
+          }
+        }
+        irr.pixels[size_t(y) * size_t(irr.width) + size_t(x)] =
+            Mul(sum, kPi / float(count));
+      }
+    });
+    ibl->diffuse = std::move(irr);
+  }
+
+  // Prefiltered specular (DomeLight.Prefilter).
+  const int levels = std::max(cube_levels - 1, 1);
+  const int face = std::max(1, cube / 2);
+  constexpr uint32_t kSamples = 1024;
+  const float omega_p = 4.0f * kPi / (6.0f * float(cube) * float(cube));
+  ibl->prefiltered.assign(size_t(levels), EnvImage{});
+  for (int m = 0; m < levels; ++m) {
+    const float roughness = levels == 1 ? 0.0f : float(m) / float(levels - 1);
+    const int dim = std::max(1, face >> m);
+    EnvImage &out = ibl->prefiltered[size_t(m)];
+    out.width = 4 * dim;
+    out.height = 2 * dim;
+    out.bilinear = true;
+    out.pixels.resize(size_t(out.width) * size_t(out.height));
+    ParallelRows(out.height, [&](int y) {
+      for (int x = 0; x < out.width; ++x) {
+        const Vec3 r = LatlongDir((float(x) + 0.5f) / float(out.width),
+                                  (float(y) + 0.5f) / float(out.height));
+        Vec3 color{0, 0, 0};
+        if (roughness == 0.0f) {
+          color = SampleChain(chain, r, 0.0f);
+        } else {
+          float total = 0.0f;
+          for (uint32_t i = 0; i < kSamples; ++i) {
+            const Vec3 h = StormGgxSample(float(i) / float(kSamples),
+                                          RadicalInverseVdc(i), roughness, r);
+            const Vec3 l = Sub(Mul(h, 2.0f * Dot(r, h)), r);
+            const float ndotl = ClampFloat(Dot(r, l), 0.0f, 1.0f);
+            if (ndotl <= 0.0f) continue;
+            const float ndoth = ClampFloat(Dot(r, h), 0.0f, 1.0f);
+            const float vdoth = ClampFloat(Dot(r, h), 0.0f, 1.0f);
+            const float a2 = roughness * roughness * roughness * roughness;
+            const float den = ndoth * ndoth * (a2 - 1.0f) + 1.0f;
+            const float d = a2 / (kPi * den * den);
+            const float pdf = d * ndoth / (4.0f * vdoth) + 0.0001f;
+            const float omega_s = 1.0f / (float(kSamples) * pdf);
+            const float mip = std::max(0.5f * std::log2(omega_s / omega_p) + 1.0f, 0.0f);
+            color = Add(color, Mul(SampleChain(chain, l, mip), ndotl));
+            total += ndotl;
+          }
+          if (total > 0.0f) color = Mul(color, 1.0f / total);
+        }
+        out.pixels[size_t(y) * size_t(out.width) + size_t(x)] = color;
+      }
+    });
+  }
+  ibl->prefiltered[0].lod_scale = float(levels);
+
+  // BRDF LUT (DomeLight.BRDF): the same integrand as BuildBrdfLut with
+  // Storm's 1024 samples, read bilinearly.
+  {
+    const int n = 128;
+    ibl->brdf_size = n;
+    ibl->brdf_bilinear = true;
+    ibl->brdf_lut.assign(size_t(n) * size_t(n) * 2, 0.0f);
+    ParallelRows(n, [&](int y) {
+      const float roughness = (float(y) + 0.5f) / float(n);
+      for (int x = 0; x < n; ++x) {
+        const float nov = std::max((float(x) + 0.5f) / float(n), 0.001f);
+        const Vec3 v{std::sqrt(1.0f - nov * nov), 0.0f, nov};
+        float a = 0.0f, b = 0.0f;
+        for (uint32_t i = 0; i < kSamples; ++i) {
+          const Vec3 h = StormGgxSample(float(i) / float(kSamples),
+                                        RadicalInverseVdc(i), roughness,
+                                        Vec3{0, 0, 1});
+          const Vec3 l = Sub(Mul(h, 2.0f * Dot(v, h)), v);
+          const float ndotl = std::max(l.z, 0.0f);
+          const float vdoth = std::max(Dot(v, h), 0.0f);
+          const float ndoth = std::max(h.z, 0.0f);
+          if (ndotl > 0.0f) {
+            const float k = roughness * roughness / 2.0f;
+            const float g = (ndotl / (ndotl * (1.0f - k) + k)) *
+                            (nov / (nov * (1.0f - k) + k));
+            const float g_vis = g * vdoth / (ndoth * nov);
+            const float fc = std::pow(1.0f - vdoth, 5.0f);
+            a += (1.0f - fc) * g_vis;
+            b += fc * g_vis;
+          }
+        }
+        const size_t ofs = (size_t(y) * size_t(n) + size_t(x)) * 2;
+        ibl->brdf_lut[ofs] = a / float(kSamples);
+        ibl->brdf_lut[ofs + 1] = b / float(kSamples);
+      }
+    });
+  }
+  ibl->env = std::move(env);
+  ibl->valid = true;
+  return true;
+}
+
 bool BuildIblFromEnv(EnvImage &&env, IblCache *ibl) {
   if (!ibl || env.width <= 0 || env.height <= 0 || env.pixels.empty()) {
     return false;
   }
+  if (g_ibl_storm) return BuildIblStorm(std::move(env), ibl);
 #if defined(LUSDR_WITH_TEXTOOLS)
   if (g_ibl_envmap_backend) {
     return BuildIblFromEnvTextools(std::move(env), ibl);
@@ -503,6 +746,11 @@ Vec3 SampleIblMip(const std::vector<EnvImage> &mips, const Vec3 &dir,
                   float roughness) {
   if (mips.empty()) return Vec3{0.0f, 0.0f, 0.0f};
   float f = ClampFloat(roughness, 0.0f, 1.0f) * float(mips.size() - 1);
+  // Storm: textureLod(prefilter, R, roughness * textureQueryLevels), so the
+  // last level is reached before roughness 1.
+  if (mips[0].lod_scale > 0.0f)
+    f = std::min(ClampFloat(roughness, 0.0f, 1.0f) * mips[0].lod_scale,
+                 float(mips.size() - 1));
   size_t l0 = size_t(std::floor(f));
   size_t l1 = std::min(mips.size() - 1, l0 + 1);
   float t = f - float(l0);
@@ -514,6 +762,25 @@ void SampleBrdfLut(const IblCache &ibl, float ndotv, float roughness, float *a,
   if (!a || !b || ibl.brdf_size <= 0 || ibl.brdf_lut.empty()) {
     if (a) *a = 1.0f;
     if (b) *b = 0.0f;
+    return;
+  }
+  if (ibl.brdf_bilinear) {
+    // HdGet_domeLightBRDF(vec2(NdotE, roughness)): GL_LINEAR, clamp to edge.
+    const int n = ibl.brdf_size;
+    const float fx = ClampFloat(ndotv, 0.0f, 1.0f) * float(n) - 0.5f;
+    const float fy = ClampFloat(roughness, 0.0f, 1.0f) * float(n) - 0.5f;
+    const int x0 = int(std::floor(fx)), y0 = int(std::floor(fy));
+    const float tx = fx - float(x0), ty = fy - float(y0);
+    auto lut = [&](int x, int y, int c) {
+      x = std::min(n - 1, std::max(0, x));
+      y = std::min(n - 1, std::max(0, y));
+      return ibl.brdf_lut[(size_t(y) * size_t(n) + size_t(x)) * 2 + size_t(c)];
+    };
+    for (int c = 0; c < 2; ++c) {
+      const float top = lut(x0, y0, c) + (lut(x0 + 1, y0, c) - lut(x0, y0, c)) * tx;
+      const float bot = lut(x0, y0 + 1, c) + (lut(x0 + 1, y0 + 1, c) - lut(x0, y0 + 1, c)) * tx;
+      (c ? *b : *a) = top + (bot - top) * ty;
+    }
     return;
   }
   int x = std::min(ibl.brdf_size - 1,

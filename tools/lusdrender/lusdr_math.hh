@@ -149,6 +149,14 @@ inline uint32_t CapturePrimId(const std::string& path) {
   return (h % 16777215u) + 1u;
 }
 
+// --aov materialId: the bound material's path through the same hash; prims
+// without a bound material share the "<fallback>" id.
+inline const char* kCaptureFallbackMaterial = "<fallback>";
+inline uint32_t CaptureMaterialId(const std::string& material_path) {
+  return CapturePrimId(material_path.empty() ? kCaptureFallbackMaterial
+                                             : material_path);
+}
+
 // Per-lane texture-coordinate set selection for the legacy CPU path. A material
 // may bind textures whose UsdPrimvarReader names different UV primvars; tydra
 // exports each mesh UV primvar as `texcoords[slot]`, so each textured lane can
@@ -180,6 +188,7 @@ enum class FallbackMaterial : uint8_t { None, DefaultColor, DisplayColor };
 
 struct TriInfo {
   uint32_t capture_prim_id{0};
+  uint32_t capture_material_id{0};  // --aov materialId (bound material path)
   Vec3 p0;
   Vec3 p1;
   Vec3 p2;
@@ -251,6 +260,7 @@ struct TriInfo {
 // side table of TriMat, cutting per-triangle memory ~2× on geometry-heavy scenes.
 struct TriMat {
   uint32_t capture_prim_id{0};
+  uint32_t capture_material_id{0};
   // USD doubleSided of the mesh. Hit shading rebuilds TriInfo from this
   // record (CombineTriMat) on every CPU path; FlatTri keeps its own copy for
   // visibility culling. Default 1 keeps generated proxies two-sided.
@@ -403,6 +413,7 @@ inline TriInfo CombineTriMat(const TriMat &m) {
   t.openpbr_id = m.openpbr_id;
   t.area_light = m.area_light;
   t.capture_prim_id = m.capture_prim_id;
+  t.capture_material_id = m.capture_material_id;
   return t;
 }
 
@@ -413,6 +424,7 @@ inline TriInfo CombineTriMat(const TriMat &m) {
 inline TriMat ExtractTriMat(const TriInfo &t) {
   TriMat m;
   m.capture_prim_id = t.capture_prim_id;
+  m.capture_material_id = t.capture_material_id;
   m.base_color = t.base_color;
   m.coat_color = t.coat_color;
   m.emission = t.emission;

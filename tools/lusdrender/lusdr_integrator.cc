@@ -67,6 +67,17 @@ namespace {
 // faces farther apart are distinct surfaces and the nearer wins, as Storm's
 // depth test (a wider 1e-4 let a front face show through a thin single-sided
 // back face, e.g. a folded hair card).
+// Storm's Neye AOV is HdFormatUNorm8Vec4 and renderPass.glslfx writes the
+// raw normal into it, so usdrecord's Neye has negative components clamped to
+// 0 and is quantized to 1/255. -usdrecordLook reproduces that.
+static Vec3 StormNeye(const Vec3 &n, const Options &opt) {
+  if (!opt.usdrecord_look) return n;
+  auto q = [](float v) {
+    return std::round(std::min(1.0f, std::max(0.0f, v)) * 255.0f) / 255.0f;
+  };
+  return Vec3{q(n.x), q(n.y), q(n.z)};
+}
+
 constexpr float kFrontFacePreferRelEps = 2.0e-6f;
 
 bool SingleSidedBackFace(const FlatTri &ft, const float dir[3]) {
@@ -1302,6 +1313,7 @@ bool IntersectDirectScene(const DirectScene *direct, const Vec3 &ray_org,
     best->hit = true;
     best->unlit = false;
     best->capture_prim_id = ti.capture_prim_id;
+    best->capture_material_id = ti.capture_material_id;
   };
   test_scene(direct->spheres.get(), direct->sphere_info, 0,
              direct->sphere_info.size(), true);
@@ -2540,6 +2552,7 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
     tri.base_color = direct_hit.base_color;
     tri.emission = direct_hit.emission;
     tri.capture_prim_id = direct_hit.capture_prim_id;
+    tri.capture_material_id = direct_hit.capture_material_id;
   } else {
     tri = hit_tri;
     tri_openpbr = hit_openpbr;
@@ -2552,7 +2565,7 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
   // no depth, Neye or primId, so the AOV is whatever lies behind them.
   if (opt.usdrecord_look && tri_hit && !direct_hit.hit && depth < 8 &&
       (opt.aov == CaptureAov::Depth || opt.aov == CaptureAov::EyeNormal ||
-       opt.aov == CaptureAov::PrimId) &&
+       opt.aov == CaptureAov::PrimId || opt.aov == CaptureAov::MaterialId) &&
       (tri.opacity <= 0.0f ||
        (tri.is_preview_surface && tri.opacity < 0.999f &&
         tri.opacity_threshold <= 0.0f))) {
@@ -2624,11 +2637,15 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
       // Storm flips a doubleSided back face toward the viewer.
       if (opt.usdrecord_sidedness && tri.double_sided && Dot(n, ray_dir) > 0.0f)
         n = Mul(n, -1.0f);
-      return Vec3{Dot(n, camera.right), Dot(n, camera.up),
-                  -Dot(n, camera.forward)};
+      return StormNeye(Vec3{Dot(n, camera.right), Dot(n, camera.up),
+                            -Dot(n, camera.forward)}, opt);
     }
     if (opt.aov == CaptureAov::PrimId) {
       const float id = float(tri.capture_prim_id);
+      return Vec3{id, id, id};
+    }
+    if (opt.aov == CaptureAov::MaterialId) {
+      const float id = float(tri.capture_material_id);
       return Vec3{id, id, id};
     }
   }
@@ -3174,8 +3191,27 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
     }
     Vec3 kd = Mul(Vec3{1.0f - f0.x, 1.0f - f0.y, 1.0f - f0.z},
                   1.0f - kd_metal);
+    // Storm's UsdPreviewSurface dome diffuse is diffuseColor * (1 - metallic)
+    // * (1 - F0) * irradiance: for the dome, previewSurface.glslfx takes the
+    // light at the eye, so EdotH = 1 and its Fresnel factor is 0 (no grazing
+    // falloff, unlike the BSDF diffuse lobe).
+    const bool storm_preview_diffuse =
+        opt.usdrecord_look && tri.is_preview_surface;
+    if (storm_preview_diffuse) {
+      // previewSurface.glslfx evaluateIndirectLighting: metallic workflow
+      // F0 = mix(R^2, diffuseColor, metallic), d *= 1 - metallic; specular
+      // workflow F0 = specularColor. Then d *= 1 - F0.
+      float r = (1.0f - tri.ior) / (1.0f + tri.ior);
+      r *= r;
+      const Vec3 sf0 = tri.use_specular_workflow
+                           ? tri.specular_color
+                           : Lerp(Vec3{r, r, r}, tri.base_color, tri.metallic);
+      const float metal = tri.use_specular_workflow ? 0.0f : tri.metallic;
+      kd = Mul(Vec3{1.0f - sf0.x, 1.0f - sf0.y, 1.0f - sf0.z}, 1.0f - metal);
+    }
     Vec3 diff =
-        opt.material_shading == Options::MaterialShading::LightRtBsdf
+        opt.material_shading == Options::MaterialShading::LightRtBsdf &&
+                !storm_preview_diffuse
             ? EvalMaterialIblDiffuse(tri, n, view, diffuse, opt, tri_openpbr)
             : Mul(Mul(Mul(tri.base_color, diffuse), kd), tri.occlusion);
     c_diffuse = Add(c_diffuse, diff);

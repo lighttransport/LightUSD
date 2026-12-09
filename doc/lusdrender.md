@@ -422,7 +422,10 @@ usdrecord's shading and scene defaults:
 | Purposes default + proxy | unless `-purpose` is given |
 | An untextured DomeLight lights only the fallback material, not UsdPreviewSurface | automatic |
 | DomeLight lights the scene but is hidden from the camera | `-hideDome` (`-enableDomeLightVisibility` shows it) |
+| Textured DomeLight maps as Storm builds them: a cubemap of width/4 per face, a 1024-sample GGX prefilter per level with filtered importance sampling, lod = roughness x levels, irradiance over a 180 x 64 grid, bilinear lookups | automatic (`-ibl envmap` keeps the envmap backend) |
 | Depth AOV is OpenGL window depth over the camera clipping range | `-aovDepthMode window` |
+| Neye AOV is UNorm8: negative components clamp to 0, values quantized to 1/255 | automatic |
+| UsdPreviewSurface dome diffuse is diffuseColor x (1 - metallic) x (1 - F0) x irradiance, with no grazing falloff (the dome's EdotH is 1) | automatic |
 
 With `-autoframe` and no `-camera`, the camera is resolved as usdrecord does: a
 RenderSettings camera, else a prim named `main_cam`
@@ -439,7 +442,14 @@ ignored, as Hydra does.
 lusdrender scene.usda out.png -rtPreview -usdrecordLook -autoframe
 lusdrender scene.usda depth.pfm -usdrecordLook -autoframe --aov depth      # window depth
 lusdrender scene.usda neye.pfm -usdrecordLook -autoframe --aov eyeNormal   # Storm Neye
+lusdrender scene.usda mat.pfm -usdrecordLook -autoframe --aov materialId    # + mat.pfm.ids.json
 ```
+
+`--aov materialId` writes the id of each pixel's bound material (GeomSubset
+bindings included; 0 is background). `<out>.ids.json` maps the ids to material
+paths, and prims without a bound material share the `<fallback>` entry.
+Storm has no material AOV, so the parity check compares it against Storm's
+primId: every Storm prim must map to a single material.
 
 `tool-lusdrender-usdrecord-sidedness`, `tool-lusdrender-usdrecord-look` and
 `tool-lusdrender-usdrecord-aovs` cover these options without OpenUSD.
@@ -477,6 +487,12 @@ colour temperature/exposure. A scene picks its render time with layer
 `customLayerData` `usdrecordParityFrame` and a usdrecord `--complexity` with
 `usdrecordParityComplexity` (curves and points need refined drawing). Per-scene
 tolerances and known differences are in `limits.json` under `"scenes"`.
+
+`--envs` adds `dome_*` scenes: three spheres (rough dielectric, rough metal,
+glossy) under each HDRI in `models/textures/envs` (`--env-dir` picks another
+folder) and two synthetic float EXR maps, a sun and sky and
+a studio with three softboxes. `--aov materialId` checks the material AOV
+against Storm's primId.
 
 It writes `results.json` and an `index.html` grid. The ctest
 `tool-lusdrender-usdrecord-parity` runs it when `LIGHTUSD_USDRECORD_AOV_ROOT`

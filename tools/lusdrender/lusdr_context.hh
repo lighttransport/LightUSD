@@ -147,6 +147,8 @@ bool BuildIblFromEnv(EnvImage &&env, IblCache *ibl);
 // -ibl envmap: switch BuildIblFromEnv to the vendored envmap-library backend
 // (opt-in; no-op when built without LUSDR_WITH_TEXTOOLS).
 void SetIblBackendEnvmap(bool enabled);
+// -usdrecordLook: build Storm's dome-light maps (cubemap-density prefilter).
+void SetIblStorm(bool enabled);
 
 
 bool LoadEnvImageFromFile(const std::string &path, const Vec3 &scale,

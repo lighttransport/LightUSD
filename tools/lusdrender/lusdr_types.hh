@@ -613,6 +613,10 @@ struct EnvImage {
   int width{0};
   int height{0};
   std::vector<Vec3> pixels;
+  // Storm-matched dome maps (-usdrecordLook): bilinear lookups, and on the
+  // first prefiltered level the GL lod scale (lod = roughness * levels).
+  bool bilinear{false};
+  float lod_scale{0.0f};
 };
 
 struct LightCache {
@@ -672,6 +676,7 @@ struct IblCache {
   std::vector<EnvImage> prefiltered;
   int brdf_size{0};
   std::vector<float> brdf_lut;
+  bool brdf_bilinear{false};  // Storm-matched maps (-usdrecordLook)
   // DomeLight orientation: when the dome prim carries a non-identity world
   // rotation, these are its local axes in world space (the rows of the world
   // rotation). A world direction is mapped into the dome's local frame by
@@ -709,6 +714,7 @@ enum class CaptureAov {
   ShadingNormal,
   EyeNormal,  // shading normal in GL eye space (+z toward the viewer), Storm Neye
   PrimId,
+  MaterialId,  // bound material path id (ids.json maps it back)
   MaterialXNode,
   MaterialXDiffuseWeight,
   MaterialXSpecularWeight,
@@ -1021,6 +1027,7 @@ struct DirectHit {
   bool hit{false};
   bool unlit{false};  // emission only (Cycles Gaussian splats)
   uint32_t capture_prim_id{0};
+  uint32_t capture_material_id{0};
 };
 
 struct TetPrim {

@@ -5518,6 +5518,7 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
         else
           ti.base_color = Vec3{0.5f, 0.5f, 0.5f};
         ti.capture_prim_id = id;
+        ti.capture_material_id = CaptureMaterialId("");
         point_info.push_back(ti);
         // Storm/UsdGeomPoints extent includes the widths.
         const float r = point_radii.back();
@@ -5616,6 +5617,7 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
         for (size_t i = 0; i + 1 < c && seg < curve_info.size(); ++i, ++seg) {
           if (!colors.empty()) curve_info[seg].base_color = col;
           curve_info[seg].capture_prim_id = id;
+          curve_info[seg].capture_material_id = CaptureMaterialId("");
         }
         vtx += k < counts32.size() ? size_t(std::max(0, counts32[k])) : c;
       }
@@ -7154,6 +7156,7 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
                     : Vec3{1.0f, 1.0f, 1.0f},
                 job.color_primvar);
             r.mat.capture_prim_id = CapturePrimId(job.prim.GetPath().str());
+            r.mat.capture_material_id = CaptureMaterialId(job.material_path);
             if (!r.uv1.empty()) {
               // Material lanes (RtTexUvLane) -> CPU shader lane slots.
               static const std::pair<uint32_t, uint32_t> kLaneMap[] = {
@@ -7178,6 +7181,8 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
             if (job.back_material) {
               r.back_mat = TriMatFromResolved(*job.back_material);
               r.back_mat.capture_prim_id = r.mat.capture_prim_id;
+              r.back_mat.capture_material_id =
+                  CaptureMaterialId(job.back_material->material_path);
               r.has_back = true;
               if constexpr (std::is_same<typename TVec::value_type,
                                          FlatTri>::value) {
@@ -9002,6 +9007,7 @@ bool CaptureSource(const std::string& source, CaptureAov* aov) {
   else if (source == "shadingNormal") *aov = CaptureAov::ShadingNormal;
   else if (source == "Neye" || source == "eyeNormal") *aov = CaptureAov::EyeNormal;
   else if (source == "primId") *aov = CaptureAov::PrimId;
+  else if (source == "materialId") *aov = CaptureAov::MaterialId;
   else return false;
   return true;
 }
@@ -9364,6 +9370,40 @@ static bool WriteCapturePrimMap(const RenderContext& ctx, const std::string& pat
   return bool(out);
 }
 
+// --aov materialId: maps every id in the image back to its bound material
+// path ("<fallback>" for prims without one).
+static bool WriteCaptureMaterialMap(const RenderContext& ctx, const std::string& path) {
+  using Json = lightusd::minijson::Value;
+  std::map<uint32_t, std::string> names;
+  bool valid = true;
+  auto add = [&](const std::string& name) {
+    auto found = names.emplace(CaptureMaterialId(name), name.empty() ? kCaptureFallbackMaterial : name);
+    if (!found.second && found.first->second != (name.empty() ? kCaptureFallbackMaterial : name))
+      valid = false;
+  };
+  add("");
+  ctx.stage.Traverse([&](const lightusd::UsdPrim& prim) {
+    if (prim.GetTypeName() == "Material") add(prim.GetPath().str());
+    return true;
+  });
+  auto check = [&](const TriMat& mat) {
+    if (!names.count(mat.capture_material_id)) valid = false;
+  };
+  for (const auto& mat : ctx.flat_mats) check(mat);
+  for (const auto& b : ctx.blas) for (const auto& mat : b.mat_table) check(mat);
+  if (!valid) {
+    std::cerr << "materialId capture: material id collision or unknown material\n";
+    return false;
+  }
+  Json entries = Json::array();
+  for (const auto& item : names)
+    entries.push_back(Json{{"id", item.first}, {"materialPath", item.second}});
+  Json report{{"schemaVersion", 1}, {"background", 0}, {"semantics", "boundMaterial"},
+              {"materials", entries}};
+  std::ofstream out(path + ".ids.json"); out << report.dump(2) << '\n'; out.close();
+  return bool(out);
+}
+
 // Render the current camera/parameters of `ctx` and write to `path`.
 // Reuses the persistent BVH (no rebuild). Returns the trace time in seconds
 // (or a negative value on write failure).
@@ -9377,6 +9417,7 @@ double RenderFrameTo(RenderContext &ctx, const std::string &path) {
     std::cerr << "Capture image dimensions exceed limits: " << budget_error << "\n"; return -1;
   }
   if (ctx.opt.aov == CaptureAov::PrimId && !WriteCapturePrimMap(ctx, path)) return -1;
+  if (ctx.opt.aov == CaptureAov::MaterialId && !WriteCaptureMaterialMap(ctx, path)) return -1;
   const auto t0 = std::chrono::steady_clock::now();
   lightusd::Image img = RenderImage(
       ctx.scene, &ctx.direct, ctx.tris, ctx.flat_mats, ctx.lights,

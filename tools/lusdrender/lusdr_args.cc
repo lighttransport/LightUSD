@@ -135,7 +135,7 @@ void PrintUsage(const char *prog) {
       << "  -camera <path|name>    Camera absolute path or camera name.\n"
       << "  -assetBaseDir <dir>    Resolve relative assets from this directory.\n"
       << "  -renderSettings <path> Select a UsdRender RenderSettings prim.\n"
-      << "  --aov <color|depth|worldNormal|geometricNormal|shadingNormal|eyeNormal|primId|mtlxNode:NAME|mtlxDiffuseWeight|mtlxSpecularWeight|mtlxCoatWeight|mtlxTransmissionWeight> capture (.pfm for data)\n"
+      << "  --aov <color|depth|worldNormal|geometricNormal|shadingNormal|eyeNormal|primId|materialId|mtlxNode:NAME|mtlxDiffuseWeight|mtlxSpecularWeight|mtlxCoatWeight|mtlxTransmissionWeight> capture (.pfm for data)\n"
       << "  -aovDepthMode <distance|eyeZ|window>  depth AOV encoding (default distance;\n"
       << "                         window = OpenGL window depth, as Storm/usdrecord; set by -usdrecordLook).\n"
       << "  --all-products        Render settings products; output is a filename prefix.\n"
@@ -553,6 +553,7 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
       else if (name == "shadingNormal") { opt->aov = CaptureAov::ShadingNormal; opt->smooth = true; }
       else if (name == "eyeNormal" || name == "Neye") { opt->aov = CaptureAov::EyeNormal; opt->smooth = true; }
       else if (name == "primId") opt->aov = CaptureAov::PrimId;
+      else if (name == "materialId") opt->aov = CaptureAov::MaterialId;
       else if (name.rfind("mtlxNode:", 0) == 0 && name.size() > 9) {
         opt->aov = CaptureAov::MaterialXNode;
         opt->mtlx_aov_node = name.substr(9);

@@ -9,9 +9,12 @@ Covers what -usdrecordLook / -autoframe promise to match usdrecord on:
   * depth AOV: -aovDepthMode eyeZ is planar eye depth, window is OpenGL window
     depth from the camera clipping range (1.0 on misses), the look's default;
   * eyeNormal AOV (Storm Neye): a quad facing the camera is (0, 0, 1);
-  * purposes: the look renders default + proxy, never render.
+  * purposes: the look renders default + proxy, never render;
+  * materialId AOV: ids name the bound material (GeomSubsets included) and
+    the .ids.json map resolves them; unbound prims share "<fallback>".
 The live comparison against usdrecord is check_usdrecord_parity.py.
 """
+import json
 import math
 import struct
 import subprocess
@@ -50,6 +53,63 @@ def Mesh "RenderOnly" {{
   color3f[] primvars:displayColor = [(1, 0, 0)]
 }}
 """
+
+
+MATERIAL_SCENE = """#usda 1.0
+(
+  upAxis = "Y"
+)
+def Camera "main_cam" {
+  matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 6, 1) )
+  uniform token[] xformOpOrder = ["xformOp:transform"]
+  float horizontalAperture = 20.955
+  float verticalAperture = 15.2908
+  float focalLength = 35
+}
+def Scope "Looks" {
+  def Material "A" {}
+  def Material "B" {}
+}
+def Mesh "Left" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+  rel material:binding = </Looks/A>
+  point3f[] points = [(-2, -1, 0), (-1, -1, 0), (0, -1, 0), (0, 1, 0), (-1, 1, 0), (-2, 1, 0)]
+  int[] faceVertexCounts = [4, 4]
+  int[] faceVertexIndices = [0, 1, 4, 5, 1, 2, 3, 4]
+  uniform token subdivisionScheme = "none"
+  def GeomSubset "Half" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+    uniform token elementType = "face"
+    uniform token familyName = "materialBind"
+    int[] indices = [1]
+    rel material:binding = </Looks/B>
+  }
+}
+def Mesh "Right" {
+  point3f[] points = [(0.5, -1, 0), (2, -1, 0), (2, 1, 0), (0.5, 1, 0)]
+  int[] faceVertexCounts = [4]
+  int[] faceVertexIndices = [0, 1, 2, 3]
+  uniform token subdivisionScheme = "none"
+}
+"""
+
+
+def check_material_id(exe, outdir):
+    usda = outdir / "usdrecord_aovs.materials.usda"
+    usda.write_text(MATERIAL_SCENE)
+    pfm = outdir / "usdrecord_aovs.materialId.pfm"
+    render(exe, usda, pfm, "--aov", "materialId")
+    names = {e["id"]: e["materialPath"] for e in
+             json.loads(Path(str(pfm) + ".ids.json").read_text())["materials"]}
+    pw, ph, px = read_pfm(pfm)
+    # Columns through the A face, the B subset face and the unbound quad
+    # (main_cam at z=6 spans about x in [-1.8, 1.8] at z=0).
+    def at(x_world):
+        x = int((x_world / 1.796 * 0.5 + 0.5) * pw)
+        return names.get(int(px[(ph // 2 * pw + x) * 3]), "?")
+    got = (at(-1.5), at(-0.5), at(1.2))
+    if got != ("/Looks/A", "/Looks/B", "<fallback>"):
+        raise RuntimeError(f"materialId at A / subset B / unbound: {got}")
+    if int(px[0]) != 0:
+        raise RuntimeError(f"materialId background is {px[0]}, expected 0")
 
 
 def read_pfm(path):
@@ -109,6 +169,7 @@ def main():
     n = px[(ph // 2 * pw + pw // 2) * 3:(ph // 2 * pw + pw // 2) * 3 + 3]
     if max(abs(n[0]), abs(n[1]), abs(n[2] - 1.0)) > 1e-4:
         raise RuntimeError(f"eyeNormal of a camera-facing quad: {n}")
+    check_material_id(exe, outdir)
     print("usdrecord AOV conventions: ok")
     return 0
 
