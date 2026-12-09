@@ -40,30 +40,30 @@
     },
     "curves_linear_widths": {
       "color": {
-        "mae": 25.0,
-        "p99": 255,
-        "alphaIoU": 0.93
+        "mae": 6.0,
+        "p99": 60,
+        "alphaIoU": 0.98
       },
-      "_note": "Storm draws flat ribbons with square ends; lusdrender round tubes shaded camera-facing"
+      "_note": "both draw flat square-ended ribbons; measured MAE ~3.8, edge anti-aliasing"
     },
     "curves_cubic_bspline": {
       "color": {
-        "mae": 25.0,
-        "p99": 255,
-        "alphaIoU": 0.93
+        "mae": 14.0,
+        "p99": 160,
+        "alphaIoU": 0.95
       },
-      "_note": "Storm draws flat ribbons with square ends; lusdrender round tubes shaded camera-facing"
+      "_note": "both draw flat ribbons; measured MAE ~9.5, mostly anti-aliased edges of the thin curve"
     },
     "points_widths": {
       "color": {
-        "mae": 20.0,
-        "p99": 200,
-        "alphaIoU": 0.92
+        "mae": 6.0,
+        "p99": 80,
+        "alphaIoU": 0.98
       },
       "Neye": {
-        "meanDeg": 8.0
+        "meanDeg": 5.0
       },
-      "_note": "disc edges differ by ~1px"
+      "_note": "Storm-sized point sprites; measured MAE ~3.7, Neye ~2.8 deg, disc edges differ by <1px"
     },
     "mtlx_standard_surface": {
       "_note": "measured MAE ~0.64; a coat_darkening regression on standard_surface gives ~4.2",
