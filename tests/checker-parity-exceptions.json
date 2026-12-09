@@ -143,6 +143,22 @@
   },
   "knownDifferences": [
     {
+      "fixture": "generated/collection-target.usda",
+      "ruleId": "shade.collection.binding",
+      "location": "/World.material:binding:collection:test",
+      "severity": "error",
+      "appleSystemCheckerOnly": true,
+      "reason": "Older Apple system usdchecker registers the collection validator but does not report the missing collection in this fixture."
+    },
+    {
+      "fixture": "tools/lusdchecker/testdata/arkit-violations.usda",
+      "ruleId": "shade.material.binding",
+      "location": "/Asset/Body.material:binding",
+      "severity": "error",
+      "appleSystemCheckerOnly": true,
+      "reason": "Older Apple system usdchecker does not report this direct binding to a non-Material prim."
+    },
+    {
       "fixture": "generated/lux-encapsulation.usda",
       "ruleId": "shade.encapsulation.shaderParent",
       "location": "/World/NG",

@@ -120,12 +120,14 @@ def fixture_key(fixture, generated):
     return None
 
 
-def reverse_exception(key, issue, only, known, unavailable, has_materialx):
+def reverse_exception(key, issue, only, known, unavailable, has_materialx, *,
+                      apple_system_checker=False):
     rule = issue['ruleId']
     if rule in only:
         return 'allowedLightUsdOnly', only[rule]
     row = known.get(difference_key(key, issue))
-    if row and (not row.get('requiresMissingMaterialX') or not has_materialx):
+    if (row and (not row.get('requiresMissingMaterialX') or not has_materialx)
+            and (not row.get('appleSystemCheckerOnly') or apple_system_checker)):
         return 'knownLightUsdDifferences', row['reason']
     if rule in unavailable:
         return 'skippedUnavailableValidators', 'No mapped reference validator is registered'
@@ -183,6 +185,10 @@ def check(a, generated):
     if not fixtures: raise RuntimeError('empty fixture corpus')
     failures, observed, checked, newer_syntax = [], set(), 0, []
     has_materialx, env_skipped = reference_has_materialx(a.usdchecker), []
+    apple_system_checker = (
+        sys.platform == 'darwin'
+        and Path(a.usdchecker).resolve() == Path('/usr/bin/usdchecker')
+    )
     reverse_skips = {name: [] for name in (
         'allowedLightUsdOnly', 'knownLightUsdDifferences', 'skippedUnavailableValidators')}
     for fixture in fixtures:
@@ -225,7 +231,10 @@ def check(a, generated):
             failures.extend([str(fixture), *row] for row in missing)
             key = fixture_key(fixture, generated)
             for issue in extras:
-                exception = reverse_exception(key, issue, only, known, unavailable, has_materialx)
+                exception = reverse_exception(
+                    key, issue, only, known, unavailable, has_materialx,
+                    apple_system_checker=apple_system_checker,
+                )
                 finding = {field: issue[field] for field in ('ruleId', 'location', 'severity', 'message')}
                 if exception:
                     kind, reason = exception

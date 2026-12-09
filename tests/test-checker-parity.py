@@ -60,6 +60,32 @@ class CheckerParityTest(unittest.TestCase):
         self.assertIsNone(parity.reverse_exception(None, ISSUE, {}, known, set(), False))
         self.assertIsNone(parity.reverse_exception(fixture, ISSUE, {}, known, set(), True))
 
+    def test_apple_system_checker_difference_only_applies_to_exact_extra(self):
+        fixtures = {
+            'generated/collection-target.usda':
+                ('shade.collection.binding', '/World.material:binding:collection:test'),
+            'tools/lusdchecker/testdata/arkit-violations.usda':
+                ('shade.material.binding', '/Asset/Body.material:binding'),
+        }
+        path = parity.ROOT / 'tests/checker-parity-exceptions.json'
+        mapping = json.loads((parity.ROOT / 'tools/lusdchecker/reference-errors.json').read_text())
+        mapped_rules = {rule for entry in mapping['errors'].values() for rule in entry['rules']}
+        only, known = parity.load_exceptions(path, mapped_rules)
+        for fixture, (rule, location) in fixtures.items():
+            with self.subTest(fixture=fixture):
+                issue = dict(ruleId=rule, location=location, severity='error')
+                self.assertIsNone(parity.reverse_exception(fixture, issue, only, known, set(), False))
+                exception = parity.reverse_exception(
+                    fixture, issue, only, known, set(), False, apple_system_checker=True,
+                )
+                self.assertEqual(exception[0], 'knownLightUsdDifferences')
+                self.assertIsNone(parity.reverse_exception(
+                    'generated/other.usda', issue, only, known, set(), False, apple_system_checker=True,
+                ))
+                self.assertIsNone(parity.reverse_exception(
+                    fixture, dict(issue, severity='warning'), only, known, set(), False, apple_system_checker=True,
+                ))
+
     def test_off_stage_fixture_rejects_injected_finding(self):
         fixture = parity.ROOT / 'tests/usda/validation/checker-physics/physics-off-stage.usda'
         argv = [parity.__file__, '--fixtures', str(fixture), '--usdchecker', parity.__file__]
