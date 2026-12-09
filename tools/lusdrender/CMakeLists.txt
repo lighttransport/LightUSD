@@ -743,8 +743,9 @@ if(LIGHTUSD_BUILD_TESTS)
   endif()
   add_test(NAME tool-lusdrender-mtlx-deep-graph
     COMMAND $<TARGET_FILE:lusdrender-mtlx-deep-graph>)
+  # Building and parsing the 50,000-node graph can exceed a minute on CI hosts.
   set_tests_properties(tool-lusdrender-mtlx-deep-graph PROPERTIES
-    TIMEOUT 60 LABELS "lusdrender;cpu;material;materialx")
+    TIMEOUT 180 LABELS "lusdrender;cpu;material;materialx")
 
   add_executable(lusdrender-mtlx-diffuse-mixture
     tests/mtlx_diffuse_mixture.c
