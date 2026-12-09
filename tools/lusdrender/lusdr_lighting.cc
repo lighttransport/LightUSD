@@ -392,33 +392,87 @@ Vec3 LatlongDir(float u, float v) {
   return Vec3{std::cos(a) * st, std::cos(v * kPi), std::sin(a) * st};
 }
 
-EnvImage Downsample2(const EnvImage &src) {
+// Storm's environment cubemap (DomeLight.Cubemap): six n x n faces, packed
+// side by side (width 6n) in GL face order +X -X +Y -Y +Z -Z, texel (x, y)
+// at GetCubemapVec's direction. Mips are GenerateMipmaps' 2x2 box.
+Vec3 CubeFaceDir(int face, float u, float v) {
+  const float a = 2.0f * u - 1.0f, b = 2.0f * v - 1.0f;
+  switch (face) {
+    case 0: return Normalize(Vec3{1.0f, -b, -a});
+    case 1: return Normalize(Vec3{-1.0f, -b, a});
+    case 2: return Normalize(Vec3{a, 1.0f, b});
+    case 3: return Normalize(Vec3{a, -1.0f, -b});
+    case 4: return Normalize(Vec3{a, -b, 1.0f});
+    default: return Normalize(Vec3{-a, -b, -1.0f});
+  }
+}
+
+EnvImage CubeFromLatlong(const EnvImage &env, int n) {
+  EnvImage cube;
+  cube.width = 6 * n;
+  cube.height = n;
+  cube.pixels.resize(size_t(cube.width) * size_t(n));
+  ParallelRows(n, [&](int y) {
+    for (int f = 0; f < 6; ++f)
+      for (int x = 0; x < n; ++x)
+        cube.pixels[size_t(y) * size_t(cube.width) + size_t(f * n + x)] =
+            SampleEnv(env, CubeFaceDir(f, (float(x) + 0.5f) / float(n),
+                                       (float(y) + 0.5f) / float(n)));
+  });
+  return cube;
+}
+
+EnvImage CubeDownsample2(const EnvImage &src) {
+  const int n = src.height, m = std::max(1, n / 2);
   EnvImage out;
-  out.width = std::max(1, src.width / 2);
-  out.height = std::max(1, src.height / 2);
-  out.bilinear = true;
-  out.pixels.resize(size_t(out.width) * size_t(out.height));
-  for (int y = 0; y < out.height; ++y)
-    for (int x = 0; x < out.width; ++x) {
-      Vec3 sum{0, 0, 0};
-      for (int dy = 0; dy < 2; ++dy)
-        for (int dx = 0; dx < 2; ++dx) {
-          const int sx = std::min(src.width - 1, x * 2 + dx);
-          const int sy = std::min(src.height - 1, y * 2 + dy);
-          sum = Add(sum, src.pixels[size_t(sy) * size_t(src.width) + size_t(sx)]);
-        }
-      out.pixels[size_t(y) * size_t(out.width) + size_t(x)] = Mul(sum, 0.25f);
-    }
+  out.width = 6 * m;
+  out.height = m;
+  out.pixels.resize(size_t(out.width) * size_t(m));
+  for (int f = 0; f < 6; ++f)
+    for (int y = 0; y < m; ++y)
+      for (int x = 0; x < m; ++x) {
+        Vec3 sum{0, 0, 0};
+        for (int dy = 0; dy < 2; ++dy)
+          for (int dx = 0; dx < 2; ++dx) {
+            const int sx = std::min(n - 1, x * 2 + dx), sy = std::min(n - 1, y * 2 + dy);
+            sum = Add(sum, src.pixels[size_t(sy) * size_t(src.width) + size_t(f * n + sx)]);
+          }
+        out.pixels[size_t(y) * size_t(out.width) + size_t(f * m + x)] = Mul(sum, 0.25f);
+      }
   return out;
 }
 
-Vec3 SampleChain(const std::vector<EnvImage> &chain, const Vec3 &dir, float lod) {
+// GL cube lookup (major axis, then sc/tc), bilinear, clamped to the face.
+Vec3 SampleCube(const EnvImage &cube, const Vec3 &d) {
+  const float ax = std::fabs(d.x), ay = std::fabs(d.y), az = std::fabs(d.z);
+  int face;
+  float sc, tc, ma;
+  if (ax >= ay && ax >= az) {
+    face = d.x > 0 ? 0 : 1; ma = ax; sc = d.x > 0 ? -d.z : d.z; tc = -d.y;
+  } else if (ay >= az) {
+    face = d.y > 0 ? 2 : 3; ma = ay; sc = d.x; tc = d.y > 0 ? d.z : -d.z;
+  } else {
+    face = d.z > 0 ? 4 : 5; ma = az; sc = d.z > 0 ? d.x : -d.x; tc = -d.y;
+  }
+  const int n = cube.height;
+  const float fx = ClampFloat((0.5f * (sc / ma + 1.0f)) * float(n) - 0.5f, 0.0f, float(n - 1));
+  const float fy = ClampFloat((0.5f * (tc / ma + 1.0f)) * float(n) - 0.5f, 0.0f, float(n - 1));
+  const int x0 = int(fx), y0 = int(fy);
+  const int x1 = std::min(n - 1, x0 + 1), y1 = std::min(n - 1, y0 + 1);
+  const float tx = fx - float(x0), ty = fy - float(y0);
+  auto at = [&](int x, int y) {
+    return cube.pixels[size_t(y) * size_t(cube.width) + size_t(face * n + x)];
+  };
+  return Lerp(Lerp(at(x0, y0), at(x1, y0), tx), Lerp(at(x0, y1), at(x1, y1), tx), ty);
+}
+
+Vec3 SampleCubeChain(const std::vector<EnvImage> &chain, const Vec3 &dir, float lod) {
   lod = ClampFloat(lod, 0.0f, float(chain.size() - 1));
   const size_t l0 = size_t(std::floor(lod));
   const size_t l1 = std::min(chain.size() - 1, l0 + 1);
-  const Vec3 a = SampleEnv(chain[l0], dir);
+  const Vec3 a = SampleCube(chain[l0], dir);
   if (l1 == l0) return a;
-  return Lerp(a, SampleEnv(chain[l1], dir), lod - float(l0));
+  return Lerp(a, SampleCube(chain[l1], dir), lod - float(l0));
 }
 
 Vec3 StormGgxSample(float xi0, float xi1, float roughness, const Vec3 &n) {
@@ -444,9 +498,9 @@ static bool BuildIblStorm(EnvImage &&env, IblCache *ibl) {
   const int cube = std::max(1, env.width / 4);
   const int cube_levels = int(std::floor(std::log2(float(cube)))) + 1;
   std::vector<EnvImage> chain;
-  chain.push_back(env);
+  chain.push_back(CubeFromLatlong(env, cube));
   while (int(chain.size()) < cube_levels && chain.back().height > 1)
-    chain.push_back(Downsample2(chain.back()));
+    chain.push_back(CubeDownsample2(chain.back()));
 
   // Irradiance (DomeLight.Irradiance), stored as a 64 x 32 lat-long.
   {
@@ -477,7 +531,7 @@ static bool BuildIblStorm(EnvImage &&env, IblCache *ibl) {
           for (int j = 0; j < 64; ++j) {
             const float theta = float(j) * delta_theta;
             const Vec3 d = Add(Mul(n, std::cos(theta)), Mul(t, std::sin(theta)));
-            sum = Add(sum, Mul(SampleChain(chain, d, mip),
+            sum = Add(sum, Mul(SampleCubeChain(chain, d, mip),
                                std::cos(theta) * std::sin(theta)));
             ++count;
           }
@@ -509,7 +563,7 @@ static bool BuildIblStorm(EnvImage &&env, IblCache *ibl) {
                                   (float(y) + 0.5f) / float(out.height));
         Vec3 color{0, 0, 0};
         if (roughness == 0.0f) {
-          color = SampleChain(chain, r, 0.0f);
+          color = SampleCubeChain(chain, r, 0.0f);
         } else {
           float total = 0.0f;
           for (uint32_t i = 0; i < kSamples; ++i) {
@@ -526,7 +580,7 @@ static bool BuildIblStorm(EnvImage &&env, IblCache *ibl) {
             const float pdf = d * ndoth / (4.0f * vdoth) + 0.0001f;
             const float omega_s = 1.0f / (float(kSamples) * pdf);
             const float mip = std::max(0.5f * std::log2(omega_s / omega_p) + 1.0f, 0.0f);
-            color = Add(color, Mul(SampleChain(chain, l, mip), ndotl));
+            color = Add(color, Mul(SampleCubeChain(chain, l, mip), ndotl));
             total += ndotl;
           }
           if (total > 0.0f) color = Mul(color, 1.0f / total);

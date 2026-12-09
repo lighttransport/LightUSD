@@ -1306,8 +1306,21 @@ bool IntersectDirectScene(const DirectScene *direct, const Vec3 &ray_org,
         best->n = Normalize(Sub(ray_org, p));
       }
     }
-    // Ray-facing discs and Storm's camera-facing curve ribbons.
-    if (face_viewer) best->n = Normalize(Mul(ray_dir, -1.0f));
+    // Ray-facing discs and Storm's camera-facing curve ribbons. A ribbon
+    // spans the tangent and T x view, so its face normal (Storm's Hair
+    // normal, cross(dFdx(P), dFdy(P))) tilts with the tangent's depth.
+    if (face_viewer) {
+      const Vec3 v = Normalize(Mul(ray_dir, -1.0f));
+      best->n = v;
+      if (!sphere) {
+        const Vec3 t = Sub(ti.p1, ti.p0);
+        const Vec3 n = Cross(Cross(t, v), t);
+        if (Length(n) > 1.0e-12f) {
+          best->n = Normalize(n);
+          if (Dot(best->n, v) < 0.0f) best->n = Mul(best->n, -1.0f);
+        }
+      }
+    }
     best->base_color = ti.base_color;
     best->emission = ti.emission;
     best->hit = true;
@@ -1327,7 +1340,7 @@ bool IntersectDirectScene(const DirectScene *direct, const Vec3 &ray_org,
              direct->round_curve_info.size(), false, ribbons);
   test_curve_chunks(direct->round_curve_chunks);
   test_scene(direct->flat_curves.get(), direct->flat_curve_info, 0,
-             direct->flat_curve_info.size(), false);
+             direct->flat_curve_info.size(), false, ribbons);
   test_curve_chunks(direct->flat_curve_chunks);
   test_scene(direct->points.get(), direct->point_info, 0,
              direct->point_info.size(), true, direct->points_as_discs);

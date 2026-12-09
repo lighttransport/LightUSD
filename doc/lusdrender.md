@@ -422,8 +422,10 @@ usdrecord's shading and scene defaults:
 | Purposes default + proxy | unless `-purpose` is given |
 | An untextured DomeLight lights only the fallback material, not UsdPreviewSurface | automatic |
 | DomeLight lights the scene but is hidden from the camera | `-hideDome` (`-enableDomeLightVisibility` shows it) |
-| Textured DomeLight maps as Storm builds them: a cubemap of width/4 per face, a 1024-sample GGX prefilter per level with filtered importance sampling, lod = roughness x levels, irradiance over a 180 x 64 grid, bilinear lookups | automatic (`-ibl envmap` keeps the envmap backend) |
+| Textured DomeLight maps as Storm builds them: the lat-long resampled to a cubemap of width/4 per face with 2x2 box mips (both convolutions sample that cube), a 1024-sample GGX prefilter per level with filtered importance sampling, lod = roughness x levels, irradiance over a 180 x 64 grid, bilinear lookups | automatic (`-ibl envmap` keeps the envmap backend) |
 | Depth AOV is OpenGL window depth over the camera clipping range | `-aovDepthMode window` |
+| Points are sprites sized from the authored width at the point's depth, enlarged below 16 px and edged by the MSAA disk mask (pointDisk.glslfx) | automatic |
+| Unoriented BasisCurves (cubics after refinement) are camera-facing ribbons with square ends, lit with the ribbon's face normal | automatic |
 | Neye AOV is UNorm8: negative components clamp to 0, values quantized to 1/255 | automatic |
 | UsdPreviewSurface dome diffuse is diffuseColor x (1 - metallic) x (1 - F0) x irradiance, with no grazing falloff (the dome's EdotH is 1) | automatic |
 

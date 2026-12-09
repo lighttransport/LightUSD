@@ -1103,6 +1103,10 @@ struct DirectScene {
   std::vector<TriInfo> flat_curve_info;
   std::vector<TriInfo> bez_curve_info;
   std::vector<TriInfo> point_info;
+  // Source point centres / world radii, kept for -usdrecordLook, which
+  // rebuilds the disc radii from the final camera (Storm's sprite size).
+  std::vector<float> point_centers_src, point_radii_src;
+  float point_fit_key[8] = {0, 0, 0, 0, 0, 0, 0, 0};
   std::vector<TetPrim> tet_prims;
   std::vector<DirectShape> shapes;
   std::unordered_set<std::string> direct_paths;

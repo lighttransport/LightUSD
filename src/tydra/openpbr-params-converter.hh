@@ -74,7 +74,9 @@ inline bool BuildRealtimePbrMaterial(
     p.openPbrCoatRemap = s.is_standard_surface ? 0 : 1;
     p.standardSurface = s.is_standard_surface;
     // Authored coat_darkening (OpenPBR nodedef default 1.0).
-    p.coatDarkening = s.coat_darkening.value.x;
+    // Standard Surface has no coat darkening: its coat only tints the base
+    // through coat_affect_color (default 0), as MaterialX's graph does.
+    p.coatDarkening = s.is_standard_surface ? 0.0f : s.coat_darkening.value.x;
     p.baseWeight = s.base_weight.value.x;
     CopyShaderParam3ToOpenPBR(s.base_color, p.baseColor);
     p.diffuseRoughness = s.base_diffuse_roughness.value.x;
