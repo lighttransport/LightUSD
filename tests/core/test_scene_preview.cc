@@ -407,7 +407,9 @@ def Xform "World" {
         "#usda 1.0\ndef Xform \"Asset\" {\n def Xform \"Prototype\" {\n "
         "double3 xformOp:translate=(2,0,0)\n uniform token[] "
         "xformOpOrder=[\"xformOp:translate\"]\n" +
-            Quad("Surface") + "}\n}\n");
+            Quad("Surface") +
+            "def Camera \"Camera\" { double focalLength = 35 }\n"
+            "def SphereLight \"Lamp\" {}\n}\n}\n");
   Write(scratch / "native-target.usda", R"USD(#usda 1.0
 def Xform "A" (references=@native-prototype.usda@</Asset> instanceable=true) {}
 def Xform "B" (references=@native-prototype.usda@</Asset> instanceable=true) {
@@ -425,6 +427,25 @@ def PointInstancer "Instances" {
   Require(aliased.success, aliased.error);
   Require(ParticleCount(aliased.usd_path, &lo, &hi) > 0 && hi > 42.5 && hi < 44,
           "native descendant prototype resolves with its local transform");
+  auto aliased_stage = Load(aliased.usd_path);
+  for (const char* root : {"/A", "/B"}) {
+    const std::string prefix = std::string(root) + "/Prototype/";
+    Require(bool(aliased_stage.GetPrimAtPath(prefix + "Camera")) &&
+                bool(aliased_stage.GetPrimAtPath(prefix + "Lamp")),
+            "preserve camera and light under both native instances");
+  }
+  const auto second_camera = td::InitialScenePreviewLodCamera(
+      aliased, (scratch / "native-target.usda").string(), "/B/Prototype/Camera",
+      480, 1.0, {0, 0, 1});
+  Require(std::abs(second_camera.eye[0] - 22) < 1e-6,
+          "source LOD camera resolves through the second native instance");
+  const auto instance_lods = td::BuildScenePreviewLods(aliased, options);
+  Require(instance_lods.success, instance_lods.error);
+  const auto baked_camera = td::InitialScenePreviewLodCamera(
+      aliased, instance_lods.root_path, "/B/Prototype/Camera",
+      480, 1.0, {0, 0, 1});
+  Require(std::abs(baked_camera.eye[0] - second_camera.eye[0]) < 1e-6,
+          "LOD preserves the second camera's world transform");
 
   td::ScenePreviewLodCamera instance_camera;
   instance_camera.eye = {42, 0, .2};

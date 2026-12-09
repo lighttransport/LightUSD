@@ -82,6 +82,10 @@ void Cache::Impl::ProcessDeferredVariants(std::vector<Src> *main_list,
           }
         }
         if (!vss || chosen.empty()) continue;
+        if (options.variant_observer) {
+          const auto& src = deferred_variants_[ei].src;
+          options.variant_observer(Mapping(src.map_idx).Apply(src.site), *vss, chosen);
+        }
 
         // Take the entry out BEFORE applying: the graft may push new deferred
         // entries (nested sets) and reallocate the vector.
@@ -330,6 +334,10 @@ void Cache::Impl::ApplyVariantOptionStep(const std::shared_ptr<VariantCall> &v) 
           auto nsit = v->sels->find(nvs.name);
           if (nsit != v->sels->end()) chosen = nsit->second;
           if (chosen.empty()) chosen = nvs.selected;
+          if (options.variant_observer) {
+            options.variant_observer(Mapping(v->src.map_idx).Apply(v->src.site),
+                                     nvs, chosen);
+          }
           if (chosen.empty()) return;
           for (const PrimVariantData &nvd : nvs.variants) {
             if (nvd.name == chosen) {
@@ -584,25 +592,33 @@ void Cache::Impl::ExpandVariantsStep(const std::shared_ptr<ExpandCall> &c,
         // the same host. Propagate those opinions to a fixed point before
         // choosing all options (e.g. v1=a authors v2=b, while v2 is a sibling
         // set rather than nested inside v1).
-        for (size_t pass = 0; pass < spec->meta().variantSets().size(); ++pass) {
-          bool changed = false;
-          for (const PrimVariantSetData& set : spec->meta().variantSets()) {
-            auto selected = sels->find(set.name);
+        const auto& sets = spec->meta().variantSets();
+        const auto stronger_selections = *sels;
+        for (size_t pass = 0; pass <= sets.size(); ++pass) {
+          auto next = stronger_selections;
+          for (const auto& set : sets) {
+            const auto selected = sels->find(set.name);
             if (selected == sels->end()) continue;
-            for (const PrimVariantData& option : set.variants) {
+            for (const auto& option : set.variants) {
               if (option.name != selected->second) continue;
-              for (const auto& opinion : option.variantSelections) {
-                // `sels` is strength-ordered and pre-seeded with caller
-                // overrides. A selected option may fill a still-unknown
-                // sibling/nested selection, but must not replace a stronger
-                // opinion that is already present.
-                changed = sels->emplace(opinion.first, opinion.second).second ||
-                          changed;
-              }
+              // Recompute in strength order so a newly selected stronger
+              // sibling can replace an opinion from a weaker sibling.
+              for (const auto& opinion : option.variantSelections)
+                next.emplace(opinion.first, opinion.second);
               break;
             }
           }
-          if (!changed) break;
+          if (next == *sels) break;
+          *sels = std::move(next);
+        }
+        if (options.variant_observer) {
+          const auto path = Mapping(src.map_idx).Apply(src.site);
+          for (const auto& set : spec->meta().variantSets()) {
+            const auto selected = sels->find(set.name);
+            const auto* value = selected == sels->end() ? FallbackSelection(set)
+                                                        : &selected->second;
+            options.variant_observer(path, set, value ? *value : std::string());
+          }
         }
         for (const SelectedVariant &sv : SelectVariants(*spec, *sels)) {
           auto v = MakeVariantCall(src, c->frame, *sv.set_name, sv.vd, *spec,

@@ -59,6 +59,37 @@ def generate(root: Path):
   def Shader "Shader" { uniform token info:implementationSource = "invalid" }
  }
 }''',
+        'lux-encapsulation': '''def Xform "World" {
+ def Shader "Shader" {
+  def LightFilter "LightFilter" {}
+ }
+ def SphereLight "SphereLight" {
+  def Scope "Scope" {
+   def LightFilter "LightFilter" {}
+  }
+ }
+ def Scope "Scope" {
+  def LightFilter "LightFilter" {}
+ }
+ def DomeLight "DomeLight" {
+  def PortalLight "PortalLight" {}
+ }
+ def DistantLight "DistantLight" {
+  def LightFilter "LightFilter" {
+   def DistantLight "DistantLight" {}
+  }
+ }
+ def Material "Mat" {
+  def LightFilter "LightFilter" {}
+ }
+ def NodeGraph "NG" {
+  def SphereLight "L" {}
+ }
+}''',
+        'media-inputs': '''def Xform "World" (prepend apiSchemas = ["AuthorshipAPI:gen", "AuthorshipAPI:ok"]) {
+ uniform string[] authorship:gen:inputs = ["prompt", "A fluffy bunny", "seed"]
+ uniform string[] authorship:ok:inputs = ["prompt", "x", "seed", "1"]
+}''',
         'collection-target': '''def Xform "World" (prepend apiSchemas = ["MaterialBindingAPI"]) {
  rel material:binding:collection:test = [</World.collection:missing>, </World/M>]
  def Material "M" {}
@@ -81,6 +112,21 @@ def generate(root: Path):
         path = root / (name + '.usda')
         path.write_text(HEADER + body + '\n')
         paths.append(path)
+    # Multi-file AuthorshipAPI cases: the prim stack is only visible through composition.
+    (root / 'media-shadow-asset.usda').write_text(
+        '#usda 1.0\n(\n defaultPrim = "Rock"\n upAxis = "Y"\n metersPerUnit = 1\n)\n'
+        'def Xform "Rock" (prepend apiSchemas = ["AuthorshipAPI:rockmaker"]) {}\n')
+    path = root / 'media-shadow.usda'
+    path.write_text(HEADER + 'def Xform "World" {\n def Xform "Rock_1" (\n  references = @./media-shadow-asset.usda@\n'
+                    '  apiSchemas = ["AuthorshipAPI:layout"]\n ) {}\n}\n')
+    paths.append(path)
+    (root / 'media-duplicate-weak.usda').write_text(
+        HEADER + 'def Xform "World" (prepend apiSchemas = ["AuthorshipAPI:blender"]) {}\n')
+    path = root / 'media-duplicate.usda'
+    path.write_text('#usda 1.0\n(\n defaultPrim = "World"\n upAxis = "Y"\n metersPerUnit = 1\n'
+                    ' subLayers = [@./media-duplicate-weak.usda@]\n)\n'
+                    'over "World" (prepend apiSchemas = ["AuthorshipAPI:blender"]) {}\n')
+    paths.append(path)
     for compressed in (False, True):
         path = root / ('compressed.usdz' if compressed else 'misaligned.usdz')
         with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_DEFLATED if compressed else zipfile.ZIP_STORED) as archive:

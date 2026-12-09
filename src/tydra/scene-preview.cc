@@ -74,7 +74,7 @@ std::string Fingerprint(const std::string& source,
   const auto path = fs::absolute(source, ec);
   std::ostringstream s;
   s << kVersion << ':' << (ec ? source : path.lexically_normal().string())
-    << ":mesh-budget-2:" << ScenePreviewKindName(o.kind) << ':' << o.gpu_budget_bytes << ':'
+    << ":mesh-budget-2:instance-extras:" << ScenePreviewKindName(o.kind) << ':' << o.gpu_budget_bytes << ':'
     << o.resolution << ':' << o.auto_resolution << ':'
     << o.triangle_sample_limit << ':' << o.cell_budget_scale << ':'
     << std::setprecision(17) << o.time_code << ':'
@@ -560,7 +560,7 @@ ScenePreviewResult ConvertScenePreview(
         build.extras.clear();
         ::lightusd::pcp::ComposedBatch batch;
         batch.layer = base.ReleaseRootLayer();
-        if (!build.plan(batch)) return finish();
+        if (!build.plan(batch) || !build.finish_extras()) return finish();
       }
 
     } else {

@@ -1,0 +1,35 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+def Xform "World"
+{
+    def Xform "Parent" (prepend apiSchemas = ["PhysicsRigidBodyAPI"])
+    {
+        def Plane "plane" (prepend apiSchemas = ["PhysicsCollisionAPI"])
+        {
+        }
+    }
+    def Xform "Outer" (prepend apiSchemas = ["PhysicsRigidBodyAPI"])
+    {
+        def Xform "Disabled" (prepend apiSchemas = ["PhysicsRigidBodyAPI"])
+        {
+            bool physics:rigidBodyEnabled = false
+            def Plane "plane" (prepend apiSchemas = ["PhysicsCollisionAPI"])
+            {
+            }
+        }
+    }
+    def Xform "NoCollision" (prepend apiSchemas = ["PhysicsRigidBodyAPI"])
+    {
+        def Plane "plane" (prepend apiSchemas = ["PhysicsCollisionAPI"])
+        {
+            bool physics:collisionEnabled = false
+        }
+    }
+    def Plane "Itself" (prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsCollisionAPI"])
+    {
+    }
+}

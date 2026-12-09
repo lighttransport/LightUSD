@@ -787,6 +787,15 @@ UsdPrim UsdPrim::GetParent() const {
       from = child_target_root_;
       to = child_source_root_;
     }
+    // Climbing out of the outermost instance: the parent is an ordinary prim
+    // above the instance root, not a proxy.
+    if (!instance_root_.empty() && instance_root_.size() > proxy_parent.size() &&
+        instance_root_.compare(0, proxy_parent.size(), proxy_parent) == 0 &&
+        instance_root_[proxy_parent.size()] == '/') {
+      const uint32_t above = layer_->index_at_path(proxy_parent);
+      const PrimSpec* spec = layer_->prim_at_path(Path(proxy_parent));
+      return spec ? UsdPrim(spec, layer_, above) : UsdPrim();
+    }
     if (from.empty() || proxy_parent.size() < from.size() ||
         proxy_parent.compare(0, from.size(), from) != 0) {
       return UsdPrim();
@@ -985,6 +994,20 @@ void Stage::Traverse(void* context, VisitFn callback) const {
   std::vector<uint32_t> ordered;
   for (uint32_t idx : root_layer_->ordered_root_indices(&ordered)) {
     if (!TraverseImpl(idx, root_layer_.get(), context, callback)) break;
+  }
+}
+
+void Stage::TraverseInstanceProxies(void* context, VisitFn callback) const {
+  if (!root_layer_ || !callback) return;
+  // Depth-first pre-order over composed children (explicit stack, no recursion).
+  std::vector<std::pair<std::vector<UsdPrim>, size_t>> stack;
+  stack.emplace_back(GetRootPrims(), 0);
+  while (!stack.empty()) {
+    auto& top = stack.back();
+    if (top.second >= top.first.size()) { stack.pop_back(); continue; }
+    UsdPrim prim = top.first[top.second++];
+    if (!callback(context, prim)) return;
+    stack.emplace_back(prim.GetChildren(), 0);
   }
 }
 

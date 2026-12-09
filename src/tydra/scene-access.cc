@@ -119,7 +119,7 @@ std::vector<UsdPrim> FindSkeletons(const Stage& stage) {
 
 std::vector<UsdPrim> FindPrimsByType(const Stage& stage, const std::string& type_name) {
   std::vector<UsdPrim> result;
-  stage.Traverse([&](const UsdPrim& prim) {
+  stage.TraverseInstanceProxies([&](const UsdPrim& prim) {
     if (prim.GetTypeName() == type_name) {
       result.push_back(prim);
     }
@@ -130,7 +130,7 @@ std::vector<UsdPrim> FindPrimsByType(const Stage& stage, const std::string& type
 
 std::vector<UsdPrim> FindPrims(const Stage& stage, PrimPredicate pred) {
   std::vector<UsdPrim> result;
-  stage.Traverse([&](const UsdPrim& prim) {
+  stage.TraverseInstanceProxies([&](const UsdPrim& prim) {
     if (pred(prim)) {
       result.push_back(prim);
     }

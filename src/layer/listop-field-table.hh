@@ -3,19 +3,16 @@
 //
 // LightUSD - registry of PrimSpec string list-op metadata fields.
 //
-// The AOUSD elective prim fields composed with SdfStringListOp semantics
-// (apiSchemas, variantSetNames, clipSets) share one merge rule: a STRONGER
-// spec's authored op resolves over the WEAKER effective name list and the
-// flattened result is stored as an explicit op (so downstream consumers
-// cannot re-apply the local edit). This table gives composition (and any
-// future writer/diff enumeration) a single registry instead of bespoke
-// per-field blocks.
+// Shared strong-to-weak composition for string list-op prim metadata.
+// Flattened values are explicit, but a sequence of non-explicit edits must
+// remain open to weaker opinions until an authored explicit list is reached.
 
 #pragma once
 
 #include "prim-spec.hh"
 
 #include <algorithm>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -160,44 +157,63 @@ inline const StringListOpFieldDef* GetStringListOpFieldTable(size_t* count) {
   return kFields;
 }
 
-/// Merge one registered string list-op field from a WEAKER `source` spec into
-/// the STRONGER `target` (flatten direction, strong-first iteration):
-/// - target has an authored op: resolve it over the weaker effective list
-///   (source op applied to source storage names, plus target storage names)
-///   and store the result as an explicit op.
-/// - target has no opinion: fill-absent — copy the weaker authored op.
+/// Merge a weaker opinion into a prim accumulated in strong-first order.
 inline void MergeWeakerStringListOpField(const StringListOpFieldDef& def,
                                          const PrimMetadata& source,
                                          PrimMetadata& target) {
   const StringListOps source_edits = def.normalized_edits(source);
-  // Nothing weaker to merge: keep the target's authored representation
-  // untouched (avoids converting a lone opinion to explicit form).
-  if (!source_edits.authored && def.local_names(source).empty()) return;
+  const auto source_names = def.local_names(source);
+  if (!source_edits.authored && source_names.empty()) return;
   const StringListOps target_edits = def.normalized_edits(target);
-
-  if (target_edits.authored) {
-    // Weaker effective list: the source's op applied over its own storage
-    // names (an unauthored source op passes the names through).
-    std::vector<std::string> base =
-        ApplyStringListOp(source_edits, def.local_names(source));
-    // The target's own storage names are weaker than its op but stronger
-    // than the source; append the ones the source didn't provide.
-    for (const std::string& name : def.local_names(target)) {
-      if (std::find(base.begin(), base.end(), name) == base.end()) {
-        base.push_back(name);
-      }
-    }
-    std::vector<std::string> resolved = ApplyStringListOp(target_edits, base);
-    StringListOps& dst = def.edits_mut(target);
-    dst = StringListOps();
-    dst.authored = true;
-    dst.is_explicit = true;
-    dst.explicit_items = resolved;
-    if (def.post_resolve) def.post_resolve(target, resolved);
-  } else if (source_edits.authored) {
+  const auto target_names = def.local_names(target);
+  if (!target_edits.authored && !source_edits.authored) return;
+  if (target_edits.is_explicit && !target_edits.open_ops) {
+    if (def.post_resolve) def.post_resolve(target, target_edits.explicit_items);
+    return;
+  }
+  if (!target_edits.authored && target_names.empty()) {
     def.edits_mut(target) = source_edits;
     if (def.post_fill) def.post_fill(target, source);
+    return;
   }
+
+  // Keep separate edits in strength order. In particular, a reorder or an
+  // add can depend on positions established by weaker opinions, so merging
+  // their individual operation vectors is not equivalent to applying them.
+  std::vector<StringListOps> opinions;
+  auto append_opinions = [&](StringListOps edits,
+                             const std::vector<std::string>& names) {
+    if (edits.open_ops) {
+      opinions.insert(opinions.end(), edits.open_ops->begin(), edits.open_ops->end());
+      return;
+    }
+    if (!edits.is_explicit) {
+      for (const std::string& name : names) {
+        const auto contains = [&](const std::vector<std::string>& list) {
+          return std::find(list.begin(), list.end(), name) != list.end();
+        };
+        if (!contains(edits.prepended) && !contains(edits.appended) &&
+            !contains(edits.deleted) && !contains(edits.added))
+          edits.added.push_back(name);
+      }
+    }
+    edits.authored = true;
+    opinions.push_back(std::move(edits));
+  };
+  append_opinions(target_edits, target_names);
+  append_opinions(source_edits, source_names);
+  std::vector<std::string> resolved;
+  for (auto it = opinions.rbegin(); it != opinions.rend(); ++it)
+    resolved = ApplyStringListOp(*it, resolved);
+
+  StringListOps& dst = def.edits_mut(target);
+  dst = StringListOps();
+  dst.authored = true;
+  dst.is_explicit = true;
+  dst.explicit_items = resolved;
+  if (!opinions.back().is_explicit)
+    dst.open_ops = std::make_shared<std::vector<StringListOps>>(std::move(opinions));
+  if (def.post_resolve) def.post_resolve(target, resolved);
 }
 
 }  // namespace lightusd

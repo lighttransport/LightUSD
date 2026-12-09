@@ -111,8 +111,24 @@ void AddCameraFromJson(Scope *scope, std::set<std::string> *used,
   tn::PrimSpec *prim = scope->Add(name, "Camera");
   if (!prim) return;
   SetTransform(prim, MatrixFromArray(JsonDoubles(c, "matrix")));
+  const std::vector<double> sensor = JsonDoubles(c, "sensorsize");
+  const std::vector<double> intr = JsonDoubles(c, "intrinsic");
   double fovy = 45.0;
-  if (ReadNumber(c, "fovy", &fovy) && fovy > 0.0 && fovy < 180.0) {
+  if (sensor.size() == 2 && intr.size() == 4) {
+    // Pinhole camera (fx, fy, cx, cy, sensor size, all in MuJoCo length units).
+    // USD has one focal length: use f = 50 and fold fx/fy into the apertures so
+    // both fields of view are kept: aperture = sensor * f / focal. MuJoCo shifts
+    // the frustum right by +cx and down by +cy; the film-back offsets are x-right
+    // and y-up, so the vertical offset changes sign.
+    const double f = 50.0;
+    Set(prim, "focalLength", tn::Value(static_cast<float>(f)), "float");
+    Set(prim, "horizontalAperture", tn::Value(static_cast<float>(sensor[0] * f / intr[0])), "float");
+    Set(prim, "verticalAperture", tn::Value(static_cast<float>(sensor[1] * f / intr[1])), "float");
+    if (intr[2] != 0.0)
+      Set(prim, "horizontalApertureOffset", tn::Value(static_cast<float>(intr[2] * f / intr[0])), "float");
+    if (intr[3] != 0.0)
+      Set(prim, "verticalApertureOffset", tn::Value(static_cast<float>(-intr[3] * f / intr[1])), "float");
+  } else if (ReadNumber(c, "fovy", &fovy) && fovy > 0.0 && fovy < 180.0) {
     // verticalAperture = 2 * focalLength * tan(fovy/2), square sensor.
     const double f = 50.0;
     const double va =

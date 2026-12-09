@@ -824,8 +824,7 @@ bool MtlxConverter::ConvertUsdMtlxMaterial(const lightusd::Stage& stage,
     }
   }
 
-  // If it's a standard UsdPreviewSurface, use the existing schema fallback.
-  if (shader_id == "UsdPreviewSurface") {
+  if (lightusd::IsPreviewSurface(shader_prim)) {
     lightusd::PreviewSurfaceData ps_data;
     if (!lightusd::GetPreviewSurfaceData(stage, shader_prim, &ps_data)) {
       error_ = "Failed to get PreviewSurface data";

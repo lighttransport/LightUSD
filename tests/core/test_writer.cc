@@ -1323,6 +1323,28 @@ void test_default_with_timesamples() {
 }
 
 
+// A connected attribute with metadata but no value: USDA allows no metadata after a `.connect` statement (OpenUSD
+// rejects the file), so it belongs on a declaration line of its own.
+void test_connection_only_metadata() {
+  std::cout << "Testing connection-only attribute metadata...\n";
+  const char* src =
+      "#usda 1.0\ndef Material \"m\"\n{\n"
+      "    token outputs:surface (\n        displayGroup = \"Outputs\"\n    )\n"
+      "    token outputs:surface.connect = </m.outputs:x>\n"
+      "    token outputs:x\n}\n";
+  LoadResult r = LoadUSDAFromString(src, std::strlen(src));
+  assert(r.success);
+  const std::string usda = WriteUSDAToString(r.stage);
+  const size_t decl = usda.find("token outputs:surface (");
+  const size_t conn = usda.find("token outputs:surface.connect = </m.outputs:x>\n");
+  assert(decl != std::string::npos && usda.find("displayGroup = \"Outputs\"") != std::string::npos &&
+         "metadata belongs on the declaration");
+  assert(conn != std::string::npos && decl < conn && "the .connect statement ends its line");
+  LoadResult again = LoadUSDAFromString(usda.c_str(), usda.size());
+  assert(again.success && WriteUSDAToString(again.stage) == usda);
+  std::cout << "  connection-only metadata test passed!\n\n";
+}
+
 // Regression coverage for the 2026-07 usda reader/writer audit: raw-half /
 // role-typed / timecode scalar+array printing (previously "<unsupported
 // type N>"), layer-offset arc syntax (pxr rejects the internal
@@ -1637,6 +1659,7 @@ int main() {
     test_lazy_usdc_stream_value_printer();
     test_timesamples_metadata_placement();
     test_default_with_timesamples();
+    test_connection_only_metadata();
     test_layer_printer();
     test_stage_writer();
     test_deep_stage_writer();

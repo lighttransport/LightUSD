@@ -65,7 +65,8 @@ recursive-include src *.h *.hh *.hpp *.inc *.inl *.txt
 include src/core/color-transform.cc src/core/logger.cc src/core/minijson.cc
 include src/mtlx-xml-tokenizer.cc src/mtlx-xml-parser.cc src/core/mtlx-dom.cc
 include src/ptx-loader.cc
-recursive-include src/external/textools/ptex/src *.c
+# Texture tool stack (cmake/lightusd-textools.cmake) and the Ptex sources.
+recursive-include src/external/textools *.c *.h *.inc LICENSE*
 recursive-include src/tsd *.cc
 include src/external/miniz.c src/external/mikktspace/mikktspace.c
 # Configure-time inputs: src and Tydra CMake define these targets
@@ -76,6 +77,16 @@ include tests/core/lusdcat.cc
 recursive-include src/external/tinyvdb *.c *.h
 recursive-include src/external/mimalloc *.c *.h
 recursive-include tools/lusdpreview *.cc *.hh *.h
+# FBX reader (ufbx), Tydra's MaterialX evaluator (lightrt/mtlxrender), the DNG
+# image loader and the geometry comparison tool.
+recursive-include src/external/ufbx *.c *.h LICENSE*
+recursive-include src/external/lightrt/mtlxrender *.c *.h *.inc
+include src/external/lightrt/LICENSE
+include src/external/tiny_dng_loader.cc
+# EXR codec (cmake/lightusd-native-exr.cmake globs its sources: a missing one
+# does not fail configure, only leaves undefined symbols in the extension).
+recursive-include src/external/tinyexr *.c *.h LICENSE* NOTICE
+include tests/core/geom_compare.cc
 recursive-include cmake *.cmake
 
 # Legacy sources are never part of the Python package.

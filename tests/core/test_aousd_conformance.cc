@@ -13,6 +13,7 @@
 #include "writer/usda-writer.hh"
 #include "writer/usdc-writer.hh"
 
+#include <map>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -993,6 +994,58 @@ void TestSpecifierResolution() {
   assert(multi_composed->prim_at_path("/TwoSpecializes")->specifier() ==
          PrimSpecifier::Class &&
          "specializes remain strength-ordered rather than def-preferred");
+}
+
+// A variant's payload content and a reference arc that both land on one prim
+// are separate composition nodes: the weaker one must still contribute (the
+// grafts used to be deduped by destination path alone, so the weaker
+// reference's opinions were dropped whenever the variant payload got there
+// first). Mirrors SimReady assets (variant payload overlays a reference).
+void TestVariantPayloadKeepsWeakerReference() {
+  LoadResult root_result = Parse(
+      "def Xform \"R\" (\n"
+      "  prepend references = @base.usda@</B>\n"
+      "  variants = { string v = \"on\" }\n"
+      "  prepend variantSets = [\"v\"]\n"
+      ") {\n"
+      "  variantSet \"v\" = { \"on\" ( prepend payload = @on.usda@ ) { } }\n"
+      "}\n");
+  std::map<std::string, std::unique_ptr<Layer>> layers;
+  LoadResult base = Parse(
+      "def Xform \"B\" { def Xform \"obj\" (prepend references = @weak.usda@</W>) { } }\n");
+  LoadResult weak = Parse("def Xform \"W\" { float weakonly = 1\n float both = 1 }\n");
+  LoadResult on = Parse(
+      "( defaultPrim = \"R\" )\n"
+      "over \"R\" { over \"obj\" (references = @strong.usda@</S>) { } }\n");
+  LoadResult strong = Parse("def Xform \"S\" { float both = 2\n float strongonly = 1 }\n");
+  layers["base.usda"] = TakeLayer(&base);
+  layers["weak.usda"] = TakeLayer(&weak);
+  layers["on.usda"] = TakeLayer(&on);
+  layers["strong.usda"] = TakeLayer(&strong);
+  std::unique_ptr<Layer> root = TakeLayer(&root_result);
+
+  Compositor compositor;
+  compositor.SetLayerLoader([&](const std::string& path, std::string*) {
+    for (const auto& kv : layers)
+      if (path.find(kv.first) != std::string::npos)
+        return std::make_unique<Layer>(kv.second->Clone());
+    return std::unique_ptr<Layer>();
+  });
+  std::unique_ptr<Layer> composed = compositor.Compose(*root, "root.usda");
+  assert(composed);
+  const PrimSpec* obj = composed->prim_at_path("/R/obj");
+  assert(obj);
+  assert(obj->property_value("weakonly") != nullptr);   // from the weaker reference
+  assert(obj->property_value("strongonly") != nullptr); // from the variant payload
+  const Value* both = obj->property_value("both");
+  assert(both && both->as_float() && *both->as_float() == 2.0f);  // stronger wins
+  size_t count = 0;  // no duplicate prim specs at the path
+  for (size_t i = 0; i < composed->prim_count(); ++i) {
+    const PrimSpec* p = composed->prim(static_cast<uint32_t>(i));
+    if (p && p->path().str() == "/R/obj") ++count;
+  }
+  assert(count == 1);
+  std::cout << "  variant payload keeps weaker reference: PASSED\n";
 }
 
 void TestVariantSetListOpFidelity() {
@@ -2194,6 +2247,26 @@ void TestStringListOpFieldTable() {
     const std::vector<std::string> expected = {"setB", "setA"};
     assert(stronger.clipSetEdits().is_explicit &&
            stronger.clipSetEdits().explicit_items == expected);
+  }
+  // Keep both non-explicit opinions open until the third opinion supplies
+  // the list on which their reorders and membership edits operate.
+  for (const auto* field : {vsets, clips}) {
+    PrimMetadata stronger, middle, weaker;
+    auto& strong_edit = field->edits_mut(stronger);
+    strong_edit.authored = true;
+    strong_edit.ordered = {"c", "a"};
+    auto& mid_edit = field->edits_mut(middle);
+    mid_edit.authored = true;
+    mid_edit.prepended = {"new"};
+    mid_edit.deleted = {"drop"};
+    auto& weak_edit = field->edits_mut(weaker);
+    weak_edit.authored = true;
+    weak_edit.is_explicit = true;
+    weak_edit.explicit_items = {"a", "drop", "c"};
+    MergeWeakerStringListOpField(*field, middle, stronger);
+    MergeWeakerStringListOpField(*field, weaker, stronger);
+    assert(field->edits_mut(stronger).explicit_items ==
+           std::vector<std::string>({"new", "c", "a"}));
   }
 }
 
@@ -4047,6 +4120,7 @@ int main() {
   TestRelationshipForwarding();
   TestAuthoredEmptyMetadata();
   TestVariantSetListOpFidelity();
+  TestVariantPayloadKeepsWeakerReference();
   TestApiSchemaListOpFidelity();
   TestConnectionListOpFidelity();
   TestSpecifierResolution();

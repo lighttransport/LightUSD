@@ -8,6 +8,8 @@
 - MaterialX 1.39.3 `libraries/stdlib/stdlib_defs.mtlx`,
   `libraries/bxdf/standard_surface.mtlx`, and
   `libraries/bxdf/open_pbr_surface.mtlx` in that reference installation.
+- MaterialX 1.39.5 `libraries/bxdf/usd_preview_surface.mtlx`
+  (`ND_UsdPreviewSurface_surfaceshader`).
 
 No shader implementation code is included or executed. OpenUSD source is
 licensed under its [license](https://openusd.org/license); MaterialX source

@@ -35,8 +35,22 @@ struct AncestorContext {
   std::optional<size_t> inherited_skeleton_joint_count;
   SkinningSources skinning_sources;
   bool has_articulation_ancestor{false};
+  // An ancestor keeps this subtree out of the stage's default traversal: it is
+  // `class`, inactive, or an `over` nothing can define (physics rules skip it).
+  bool off_stage_ancestor{false};
+  // A composition arc above, or a sublayer, may define an `over` below.
+  bool composable{false};
   bool has_material_ancestor{false};
   std::string nearest_material_path;  // valid only when has_material_ancestor
+  // usdLux encapsulation: the parent's role and the nearest Connectable among
+  // the ancestors (parent included); empty path when there is none.
+  std::string parent_path;
+  std::string parent_name;
+  bool parent_is_light{false};
+  bool parent_connectable{false};
+  bool parent_container{false};
+  std::string nearest_connectable_path;
+  std::string nearest_connectable_type;
 };
 
 using ColorSpaceSet = std::set<std::string>;
@@ -185,6 +199,8 @@ void AddIssue(USDValidationResult *result, USDValidationSeverity severity,
 bool IsGprimTypeName(const std::string &type_name);
 bool IsShadeContainerTypeName(const std::string &type_name);
 bool IsShadeConnectableTypeName(const std::string &type_name);
+bool IsLuxLightTypeName(const std::string &type_name);
+bool IsLuxLightFilterTypeName(const std::string &type_name);
 bool IsShadeConnectionTargetTypeName(const std::string &type_name);
 bool IsLuxLightTypeName(const std::string &type_name);
 bool IsShaderInputName(const std::string &prop_name);

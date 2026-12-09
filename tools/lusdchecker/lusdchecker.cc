@@ -25,10 +25,12 @@
 
 #include "composition/composition.hh"
 #include "crate/crate-reader.hh"
-#include "../../src/pcp/layer-registry.hh"
+#include "pcp/cache.hh"
+#include "pcp/layer-registry.hh"
 #include "reader/usdz-reader.hh"
 #include "resolver/asset-resolver.hh"
 #include "validation/usd-validation.hh"
+#include "checker-media.hh"
 #include "report.hh"
 #include "checker-options.hh"
 using lusdchecker::KeywordToGroups;
@@ -1263,38 +1265,72 @@ int lusdchecker::RunConfiguredChecker(CheckerOptions args,
     return loaded;
   };
   std::map<std::string, VariantChoice> discovered;
+  using CompositionIssue = lightusd::pcp::Cache::CompositionIssue;
+  using CompositionErrorCode = lightusd::pcp::Cache::ErrorCode;
+  std::vector<CompositionIssue> composition_errors;
   auto compose_pass = [&](const std::map<std::string, std::string>& overrides,
-      std::vector<lightusd::CompositionError>* errors) -> std::unique_ptr<Layer> {
-    lightusd::ResolverConfig config;
-    config.enable_suffix_fallback = !args.strict_parse;
+                          USDValidationResult* media) -> std::unique_ptr<Layer> {
+    // Preserve the host reader and aggregate layer budget across all variants.
     lightusd::AssetResolver resolver = environment
-        ? *environment->resolver : lightusd::AssetResolver(config);
+        ? *environment->resolver : lightusd::AssetResolver();
+    auto config = resolver.GetConfig();
+    config.enable_suffix_fallback = !args.strict_parse;
     resolver.SetConfig(config);
-    lightusd::Compositor compositor(&resolver);
-    lightusd::CompositionOptions options;
+    const auto package_anchor = lightusd::AssetAnchorPath(layer->source_asset_anchor_id());
+    const std::string identifier = lightusd::AssetResolver::IsPackagePath(package_anchor)
+        ? package_anchor : (args.input == "-" ? "" : args.input);
+    lightusd::pcp::CompositionOptions options;
     options.strict_aousd_conformance = args.strict_parse;
     options.max_layer_memory = max_memory;
-    options.variant_overrides = overrides;
+    options.report_missing_arc_assets = true;
+    options.num_threads = 1;  // The layer cache and variant observer share pass state.
+    // Validators consume the prim namespace, including callbacks on each
+    // occurrence. Materialize instance descendants at their scene paths.
+    options.detect_instances = false;
+    options.layer_loader = [&](const std::string& path, std::string* load_error) {
+      return path == identifier ? layer : load_cached(path, load_error);
+    };
+    for (const auto& [key, value] : overrides) {
+      const auto brace = key.rfind('{');
+      if (brace != std::string::npos && key.back() == '}')
+        options.variant_overrides_by_path[key.substr(0, brace)]
+                                         [key.substr(brace + 1, key.size() - brace - 2)] = value;
+      else
+        options.variant_overrides[key] = value;
+    }
     options.variant_observer = [&](const std::string& path,
         const lightusd::PrimVariantSetData& set, const std::string& chosen) {
-      auto& choice = discovered[path + "{" + set.name + "}"];
-      choice.key = path + "{" + set.name + "}";
-      choice.set_name = set.name; choice.selected = chosen;
+      const auto key = path + "{" + set.name + "}";
+      auto& choice = discovered[key];
+      choice.key = key;
+      choice.set_name = set.name;
+      if (!chosen.empty()) choice.selected = chosen;
       for (const auto& variant : set.variants)
         if (std::find(choice.options.begin(), choice.options.end(), variant.name) == choice.options.end())
           choice.options.push_back(variant.name);
       std::sort(choice.options.begin(), choice.options.end());
     };
-    compositor.SetOptions(options);
-    compositor.SetLayerLoader([&](const std::string& path, std::string* error) {
-      auto loaded = load_cached(path, error);
-      return loaded ? std::make_unique<Layer>(loaded->Clone()) : std::unique_ptr<Layer>();
-    });
-    auto composed = compositor.Compose(*layer, args.input == "-" ? "" : args.input);
-    if (errors) *errors = compositor.GetErrors();
-    return composed;
+
+    std::string initial_warnings, warnings, errors;
+    auto cache = lightusd::pcp::Cache::Open(resolver, layer, identifier, options, &initial_warnings);
+    if (!cache) {
+      composition_errors.push_back({CompositionErrorCode::InvalidAssetPath, "/", cache.error()});
+      return {};
+    }
+    lightusd::Stage stage;
+    const bool ok = cache->BuildStage(&stage, &warnings, &errors);
+    auto issues = cache->GetCompositionIssues();
+    // The dependency reader can contribute an error before a typed PCP
+    // diagnostic is available. Keep failed compositions actionable.
+    if (!ok && issues.empty() && !errors.empty())
+      issues.push_back({CompositionErrorCode::InvalidAssetPath, "/", errors});
+    composition_errors.insert(composition_errors.end(),
+                              std::make_move_iterator(issues.begin()),
+                              std::make_move_iterator(issues.end()));
+    if (!ok) return {};
+    if (media) lightusd::CheckMediaAuthorshipStacks(*cache, stage, options.layer_loader, media);
+    return stage.ReleaseRootLayer();
   };
-  std::vector<lightusd::CompositionError> composition_errors;
   size_t variant_pass_count = 1;
   bool variant_limit_hit = false;
   bool any_pass_composed = false;
@@ -1372,9 +1408,9 @@ int lusdchecker::RunConfiguredChecker(CheckerOptions args,
       if (variant_pass_count >= cap) { variant_limit_hit = true; break; }
       Pass pass = std::move(pending.front()); pending.pop_front();
       discovered.clear();
-      std::vector<lightusd::CompositionError> errors;
-      auto composed = compose_pass(pass.selections, &errors);
-      composition_errors.insert(composition_errors.end(), errors.begin(), errors.end());
+      USDValidationResult media;
+      auto composed = compose_pass(pass.selections,
+          args.groups.core && args.input != "-" ? &media : nullptr);
       ++variant_pass_count;
       std::map<std::string, std::string> effective = pass.selections;
       for (const auto& item : discovered)
@@ -1386,7 +1422,13 @@ int lusdchecker::RunConfiguredChecker(CheckerOptions args,
 #endif
       if (composed && new_selection) {
         any_pass_composed = true;
-        validate_stage(std::move(composed), SelectionDescription(effective));
+        const auto description = SelectionDescription(effective);
+        validate_stage(std::move(composed), description);
+        for (auto& issue : media.issues) {
+          issue.source_asset = args.input;
+          issue.variants = description;
+        }
+        if (!media.issues.empty()) MergeDedupedIssues(&result, &seen_issue_keys, media);
       }
       if (!new_selection || args.skip_variants) continue;
       for (const auto& item : discovered) {
@@ -1513,11 +1555,13 @@ int lusdchecker::RunConfiguredChecker(CheckerOptions args,
     USDValidationIssue issue;
     issue.severity = USDValidationSeverity::Error;
     issue.rule_id = "core.composition.error";
-    issue.location = composition_error.prim_path.empty()
-                         ? std::string("/")
-                         : composition_error.prim_path;
+    issue.location = !composition_error.site.empty() && composition_error.site.front() == '/'
+                         ? composition_error.site : std::string("/");
     issue.message = composition_error.message;
-    result.issues.push_back(std::move(issue));
+    USDValidationResult diagnostic;
+    diagnostic.checked_groups.core = false;
+    diagnostic.issues.push_back(std::move(issue));
+    MergeDedupedIssues(&result, &seen_issue_keys, diagnostic);
   }
   if (args.composed && !any_pass_composed && composition_errors.empty()) {
     USDValidationIssue issue;

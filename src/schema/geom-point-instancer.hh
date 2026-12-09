@@ -70,6 +70,7 @@ class UsdGeomPointInstancer {
 };
 
 bool IsPointInstancer(const UsdPrim& prim);
+// Includes point instancers below native instances (instance proxies).
 std::vector<UsdGeomPointInstancer> GetAllPointInstancers(const Stage& stage);
 
 }  // namespace lightusd

@@ -1,0 +1,7 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    upAxis = "Y"
+    metersPerUnit = 1
+)
+def Xform "World" (prepend apiSchemas = ["AuthorshipAPI:blender"]) {}

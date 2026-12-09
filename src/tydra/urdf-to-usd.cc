@@ -293,6 +293,12 @@ static bool ConvertPayloadLayer(
       ReadBool(link, "floating", &flag);
       if (flag && profile.legacy)
         Set(prim, "mjc:freeJoint", tn::Value(true), "bool", true);
+      if (const Json* free_dynamics = JsonObject(link, "freeJointDynamics")) {
+        for (const char* k : {"armature", "damping", "frictionloss", "stiffness"}) {
+          double v = 0.0;
+          if (ReadNumber(*free_dynamics, k, &v)) Set(prim, std::string("lusd:freeJoint:") + k, tn::Value(v), "double", true);
+        }
+      }
       double gravcomp = 0.0;
       if (!profile.legacy && ReadNumber(link, "gravcomp", &gravcomp))
         Set(prim, "mjc:gravcomp", tn::Value(gravcomp), "double");
@@ -618,7 +624,7 @@ static bool ConvertPayloadLayer(
         const std::string name =
             ChildName(Sanitize(source, "site"), &link_children[owner->second]);
         const std::string path = "/World/Links/" + owner->second + "/" + name;
-        tn::PrimSpec *site = Define(&layer, path, "Sphere");
+        tn::PrimSpec *site = Define(&layer, path, MjcSitePrimType(sites[i]));
         if (site) {
           const urdf_detail::Matrix4 world = MatrixFromArray(JsonDoubles(sites[i], "matrix"));
           const urdf_detail::Matrix4 local =

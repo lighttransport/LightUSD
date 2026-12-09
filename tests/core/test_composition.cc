@@ -6,6 +6,11 @@
 // override strength, arc clearing, and cycle safety.
 
 #include "composition/composition.hh"
+#include "core/minijson.hh"
+#include "load-usd.hh"
+#include "pcp/cache.hh"
+#include "pcp/layer-registry.hh"
+#include "stage/stage.hh"
 #include "layer/layer.hh"
 #include "layer/prim-spec.hh"
 #include "types/value.hh"
@@ -14,6 +19,8 @@
 #include "reader/usda-reader.hh"
 
 #include <chrono>
+#include <cstdio>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -1543,7 +1550,157 @@ def Scope "P" (prepend inherits=</IB>; prepend specializes=</SB>;
         "final flatten consumes arcs");
 }
 
-int main() {
+// Relationship targets across arcs, in both engines (the Compositor and PCP), as OpenUSD maps them: an external
+// reference/payload cannot express a target outside the referenced prim and drops it, on descendants too and even
+// when an outer arc's namespace would contain its spelling; an internal reference has an identity fallback.
+static void test_target_mapping_across_arcs() {
+  std::cout << "[target mapping across arcs]\n";
+  const std::string rels =
+      "    def Scope \"s\"\n    {\n        rel inside = </Instances/X>\n        rel outside = </Root/body>\n    }\n";
+  const std::string instances = "def Xform \"X\"\n    {\n    " + rels + "    }\n";
+  const std::string host =
+      "def Xform \"Root\"\n{\n    def Xform \"body\"\n    {\n    }\n"
+      "    def Xform \"W\" (\n        prepend references = REF\n    )\n    {\n    }\n}\n";
+  auto with_ref = [&](const std::string& ref) {
+    std::string out = host;
+    out.replace(out.find("REF"), 3, ref);
+    return out;
+  };
+  const std::pair<const char*, std::string> files[] = {
+      {"tm_asset.usda", "#usda 1.0\ndef Scope \"Instances\"\n{\n    " + instances + "}\n"},
+      {"tm_mid.usda", "#usda 1.0\n" + with_ref("@./tm_asset.usda@</Instances/X>")},
+      {"tm_nested.usda", "#usda 1.0\ndef Xform \"Root\" (\n    prepend references = @./tm_mid.usda@</Root>\n)\n{\n}\n"},
+      {"tm_internal.usda", "#usda 1.0\nclass \"Instances\"\n{\n    " + instances + "}\n" + with_ref("</Instances/X>")},
+  };
+  for (const auto& f : files) std::ofstream(f.first, std::ios::binary) << f.second;
+
+  auto check = [](const Layer* layer, const std::string& engine, bool keeps_outside) {
+    const PrimSpec* s = layer ? layer->prim_at_path("/Root/W/s") : nullptr;
+    const auto* inside = s ? s->relationship("inside") : nullptr;
+    const auto* outside = s ? s->relationship("outside") : nullptr;
+    CHECK(inside && inside->size() == 1 && (*inside)[0].str() == "/Root/W", engine + ": inside target is remapped");
+    const bool kept = outside && outside->size() == 1 && (*outside)[0].str() == "/Root/body";
+    const bool dropped = !outside || outside->empty();
+    CHECK(keeps_outside ? kept : dropped,
+          engine + (keeps_outside ? ": internal reference keeps the outside target" : ": outside target is dropped"));
+  };
+  const struct { const char* file; bool keeps_outside; } cases[] = {
+      {"tm_mid.usda", false}, {"tm_nested.usda", false}, {"tm_internal.usda", true}};
+  for (const auto& c : cases) {
+    std::string warn, err;
+    Stage composed;
+    CHECK(LoadUSDComposed(c.file, &composed, &warn, &err), "load " + std::string(c.file) + " " + err);
+    check(composed.GetRootLayer(), std::string("pcp ") + c.file, c.keeps_outside);
+    auto root = pcp::LoadLayerFromFile(c.file, &warn, &err, pcp::LayerLoadOptions());
+    CHECK(root != nullptr, "parse " + std::string(c.file));
+    if (!root) continue;
+    AssetResolver resolver;
+    Compositor comp(&resolver);
+    comp.SetLayerLoader([](const std::string& path, std::string* error) -> std::unique_ptr<Layer> {
+      std::string w;
+      auto loaded = pcp::LoadLayerFromFile(path, &w, error, pcp::LayerLoadOptions());
+      return loaded ? std::make_unique<Layer>(loaded->Clone()) : std::unique_ptr<Layer>();
+    });
+    auto out = comp.Compose(*root, c.file);
+    check(out.get(), std::string("compositor ") + c.file, c.keeps_outside);
+  }
+  for (const auto& f : files) std::remove(f.first);
+}
+
+// Applied schemas from every arc compose, strongest first (as OpenUSD orders them): a result combined from
+// non-explicit ops stays open to weaker opinions until an explicit one closes it.
+static void test_api_schemas_across_arcs() {
+  std::cout << "[applied schemas across arcs]\n";
+  auto layer = [](const std::string& schemas, const std::string& arcs) {
+    return "#usda 1.0\n(\n    defaultPrim = \"R\"\n)\ndef Xform \"R\" (\n" + schemas + arcs + ")\n{\n}\n";
+  };
+  const std::pair<const char*, std::string> files[] = {
+      {"as_a.usda", layer("    prepend apiSchemas = [\"AAPI\"]\n", "")},
+      {"as_b.usda", layer("    prepend apiSchemas = [\"BAPI\"]\n", "")},
+      {"as_mid.usda", layer("    prepend apiSchemas = [\"MidAPI\"]\n", "    prepend references = @./as_b.usda@\n")},
+      {"as_two.usda", layer("    prepend apiSchemas = [\"TopAPI\"]\n", "    prepend references = [@./as_mid.usda@, @./as_a.usda@]\n")},
+      {"as_exp.usda", layer("    apiSchemas = [\"EAPI\", \"FAPI\"]\n", "    prepend references = @./as_a.usda@\n")},
+      {"as_del.usda", layer("    delete apiSchemas = [\"FAPI\"]\n    append apiSchemas = [\"GAPI\"]\n", "    prepend references = @./as_exp.usda@\n")},
+  };
+  for (const auto& f : files) std::ofstream(f.first, std::ios::binary) << f.second;
+  const std::pair<const char*, std::vector<std::string>> cases[] = {
+      {"as_two.usda", {"TopAPI", "MidAPI", "BAPI", "AAPI"}}, {"as_del.usda", {"EAPI", "GAPI"}}};
+  for (const auto& c : cases) {
+    std::string warn, err;
+    Stage composed;
+    CHECK(LoadUSDComposed(c.first, &composed, &warn, &err), "load " + std::string(c.first) + " " + err);
+    const PrimSpec* r = composed.GetRootLayer() ? composed.GetRootLayer()->prim_at_path("/R") : nullptr;
+    std::string got;
+    if (r) for (const auto& a : r->meta().apiSchemas()) got += a + " ";
+    CHECK(r && r->meta().apiSchemas() == c.second, std::string("pcp ") + c.first + " schemas: " + got);
+  }
+  for (const auto& f : files) std::remove(f.first);
+}
+
+// Compact comparisons for the optional SimReady oracle. Never serialize
+// geometry arrays just to compare physics metadata and relationship targets.
+static int dump_physics_facts(const std::string& engine, const std::string& path) {
+  Stage stage;
+  std::string warning, error;
+  if (engine == "pcp") {
+    pcp::CompositionOptions options;
+    options.num_threads = 1;
+    if (!LoadUSDComposed(path, &stage, LoadUSDOptions{}, &warning, &error, &options)) {
+      std::cerr << error << '\n';
+      return 1;
+    }
+  } else if (engine == "compositor") {
+    if (!LoadUSD(path, &stage, &warning, &error)) {
+      std::cerr << error << '\n';
+      return 1;
+    }
+    AssetResolver resolver;
+    Compositor compositor(&resolver);
+    compositor.SetLayerLoader([](const std::string& identifier, std::string* load_error) {
+      auto loaded = pcp::LoadLayerFromFile(identifier, nullptr, load_error, {});
+      return loaded ? std::make_unique<Layer>(loaded->Clone()) : nullptr;
+    });
+    auto flat = compositor.Compose(*stage.GetRootLayer(), path);
+    if (!flat) return 1;
+    stage.SetRootLayer(std::move(*flat));
+  } else {
+    return 2;
+  }
+  auto facts = minijson::Value::object();
+  stage.TraverseInstanceProxies([&](const UsdPrim& prim) {
+    if (!prim.IsActive() || !prim.IsDefined() || prim.IsAbstract()) return true;
+    auto schemas = minijson::Value::array();
+    for (const auto& name : prim.GetAppliedSchemas())
+      if (name.compare(0, 7, "Physics") == 0) schemas.push_back(name);
+    auto properties = minijson::Value::array();
+    for (const auto& name : prim.GetPropertyNames())
+      if (name.compare(0, 8, "physics:") == 0 || name.compare(0, 6, "drive:") == 0 ||
+          name.compare(0, 6, "limit:") == 0 || name.compare(0, 6, "state:") == 0)
+        properties.push_back(name);
+    auto relationships = minijson::Value::object();
+    for (const auto& name : prim.GetRelationshipNames()) {
+      if (name.compare(0, 8, "physics:") != 0) continue;
+      auto targets = minijson::Value::array();
+      std::vector<Path> mapped;
+      prim.GetMappedRelationshipTargets(name, &mapped);
+      for (const auto& target : mapped)
+        targets.push_back(target.str());
+      relationships[name] = std::move(targets);
+    }
+    facts[prim.GetPath().str()] = minijson::Value{
+        {"schemas", std::move(schemas)}, {"properties", std::move(properties)},
+        {"relationships", std::move(relationships)}};
+    return true;
+  });
+  std::cout << facts.dump() << '\n';
+  return 0;
+}
+
+int main(int argc, char** argv) {
+  if (argc == 4 && std::strcmp(argv[1], "--physics-facts") == 0)
+    return dump_physics_facts(argv[2], argv[3]);
+  test_api_schemas_across_arcs();
+  test_target_mapping_across_arcs();
   test_partial_composition();
   test_inherits();
   test_internal_reference();
