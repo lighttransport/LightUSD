@@ -4,7 +4,7 @@ function escapeHTML(v) {
   return String(v).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
-const curatedIds = ['usd-viewer', 'webgpu-viewer', 'usd-assets', 'usd-physics', 'materialx-openchess', 'validation'];
+const curatedIds = ['usd-viewer', 'webgpu-viewer', 'usd-assets', 'usd-physics', 'simready-physics', 'materialx-openchess', 'validation'];
 const overrides = {
   'materialx-openchess': { title: 'OpenChessSet', subtitle: 'Explore the USD Working Group chess scene. Notice: approximately 26 MB of data will be loaded.' },
   'usd-physics': { title: 'MuJoCo Menagerie', subtitle: 'Browse and simulate Menagerie models, and compare MJCF and USD side by side.' }

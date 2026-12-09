@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite';
 import { execFileSync } from 'child_process';
 import path from 'path';
-import {copyLocalWasmProducts} from '../build-utils.mjs';
+import {annotateWasmFeatureImports, copyLocalWasmProducts} from '../build-utils.mjs';
 
 const usdAssetsDir = process.env.USD_WG_ASSETS_DIR || '';
 const mujocoDir = process.env.MUJOCO_WASM_DIR || '';
@@ -54,7 +54,10 @@ export default defineConfig(({ command }) => {
   // Lucia's xatlas worker imports the generated ESM WASM factory. IIFE
   // workers cannot participate in Rollup code-splitting.
   worker: { format: 'es' },
-  plugins:[copyLocalWasmProducts(path.resolve(__dirname,'src/lightusd'),{includeMCP:true})],
+  plugins:[
+    annotateWasmFeatureImports(path.resolve(__dirname,'src/lightusd')),
+    copyLocalWasmProducts(path.resolve(__dirname,'src/lightusd'),{includeMCP:true}),
+  ],
   build: {
     // Demo modules use top-level await (including optional bridge loading).
     target: 'es2022',

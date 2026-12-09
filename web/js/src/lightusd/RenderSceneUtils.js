@@ -86,12 +86,12 @@ const renderSceneDriver = {
     manager.total = manager.tasks.length;
   },
 
-  async load(manager, task) {
+  async load(manager, task, {loadTexture} = {}) {
     const role = task.colorRole === 'color' ? 'color' : 'data';
     const sourceKey = `${role}:${task.wrapS}:${task.wrapT}:${task.assetPath}`;
     if (!manager.promiseCache.has(sourceKey)) {
       manager.promiseCache.set(
-        sourceKey, loadArchiveTexture(task.adapter, task.assetPath, role, task));
+        sourceKey, (loadTexture ? loadTexture(task) : loadArchiveTexture(task.adapter, task.assetPath, role, task)));
     }
     const opsKey = materialXTextureOpsKey(task.materialXOps);
     if (!opsKey && !task.uvTransform) return manager.promiseCache.get(sourceKey);
@@ -118,6 +118,9 @@ const renderSceneDriver = {
           const c = Math.cos(texture.rotation), s = Math.sin(texture.rotation);
           texture.matrix.set(c * scale[0], -s * scale[1], translation[0],
             s * scale[0], c * scale[1], translation[1], 0, 0, 1);
+          if (source.userData.flipTextureV) {
+            texture.matrix.premultiply(new THREE.Matrix3().set(1, 0, 0, 0, -1, 1, 0, 0, 1));
+          }
           texture.matrixAutoUpdate = false;
           texture.needsUpdate = true;
         }

@@ -478,3 +478,26 @@ through the harness. For Windows Chrome, use the
 `LIGHTUSD_CHROME_CDP` to the forwarded DevTools URL. Blender 5.3 Cycles
 references use the [full asset capture scripts](../../tools/render_compare/README.md).
 Set `LIGHTUSD_CYCLES_DEVICE=CPU` for CPU reference rendering.
+
+### SimReady Physics
+
+Open `simready-physics.html` from the demo index. The catalog reads the
+[NVIDIA SimReady dataset](https://huggingface.co/datasets/nvidia/simready-assets)
+and the [SimReady Central preview manifest](https://huggingface.co/spaces/nvidia/simready-central)
+at runtime. The demo downloads the selected lightweight USD and its collider
+companion. LightUSD WASM composes the selected preview.
+
+Choose **Box** for a MuJoCo drop test or **Dishwasher** to pose hinges and
+sliders. **Show colliders** overlays the authored collider geometry. The
+MuJoCo preview uses a ground plane and convex colliders. Joint sliders pose the
+model within published ranges. Both controls depend on the selected asset’s
+published physics data.
+
+After preparing the demo WASM and installing the JS test dependencies, run
+`scripts/xctest.sh node web/js/tests/simready-physics-browser.test.mjs` from the
+repository root. Add `--live` to exercise the public assets or `--production`
+to test a previously built demo.
+
+The viewer selects the published web texture variant and loads tier-one KTX2
+maps after drawing the geometry. The studio environment lights textured
+UsdPreviewSurface materials and transmissive MaterialX glass.

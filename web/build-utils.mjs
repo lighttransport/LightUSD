@@ -10,6 +10,23 @@ const wasmProductNames = [
   'lightusd_validator', 'lightusd_exr',
 ];
 
+export function annotateWasmFeatureImports(sourceDir) {
+  const loaders = new Set(['lightusd.js', 'lightusd_64.js', 'lightusd_tydra.js', 'lightusd_tydra_64.js']);
+  return {
+    name: 'annotate-wasm-feature-imports',
+    apply: 'serve',
+    enforce: 'pre',
+    transform(code, id) {
+      const file = path.relative(sourceDir, id.split('?')[0]);
+      if (!loaders.has(file)) return null;
+      // Emscripten's optimizer strips the annotation in core-api.js.
+      // Feature factories are resolved at runtime through locateFeature.
+      const annotated = code.replace(/\bimport\(\s*url\s*\)/g, 'import(/* @vite-ignore */ url)');
+      return annotated === code ? null : {code: annotated, map: null};
+    },
+  };
+}
+
 async function present(filename) {
   try {await access(filename);return true;}
   catch(error){if(error.code==='ENOENT')return false;throw error;}

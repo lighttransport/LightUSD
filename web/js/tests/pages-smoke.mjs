@@ -53,8 +53,8 @@ try {
   await page.goto(base, {waitUntil:'networkidle2'});
   assert.equal(await page.$eval('a.button', e => e.getAttribute('href')), './demos/');
   await page.goto(`${base}demos/`, {waitUntil:'networkidle2'});
-  assert.equal(await page.$$eval('.demo-card', cards => cards.length), 6);
-  assert.deepEqual(await page.$$eval('.demo-card a.demo-link', links => links.map(link => link.getAttribute('href'))), ['./usd-viewer.html', './webgpu-viewer.html', './usd-assets.html', './physics-menagerie.html', './openchess.html', './validation.html']);
+  assert.equal(await page.$$eval('.demo-card', cards => cards.length), 7);
+  assert.deepEqual(await page.$$eval('.demo-card a.demo-link', links => links.map(link => link.getAttribute('href'))), ['./usd-viewer.html', './webgpu-viewer.html', './usd-assets.html', './physics-menagerie.html', './simready-physics.html', './openchess.html', './validation.html']);
   assert.match(await page.$$eval('.demo-card', cards => cards.find(card => card.querySelector('a[href="./openchess.html"]')).textContent), /26 MB/);
   for (const href of ['usd-viewer.html', 'usd-assets.html', 'openchess.html', 'validation.html', 'physics-menagerie.html']) {
     assert.ok(await page.$(`a[href$="${href}"]`), href);

@@ -156,6 +156,12 @@ export const DEMOS = [
     href: './usd-assets.html'
   },
   {
+    id: 'simready-physics',
+    title: 'SimReady Physics',
+    subtitle: 'Browse NVIDIA SimReady assets, pose joints, and drop rigid props in MuJoCo.',
+    href: './simready-physics.html'
+  },
+  {
     id: 'usd-physics',
     title: 'USD Physics + MuJoCo',
     subtitle: 'Simulates a USD physics robotic arm with MuJoCo WASM physics. Interactive joint servo control.',
