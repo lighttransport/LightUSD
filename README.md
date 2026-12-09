@@ -26,6 +26,7 @@ for untrusted assets. MCP interface provided.
   * Added two USD Physics web demos.
     * [SimReady](https://lighttransport.github.io/LightUSD/demos/simready-physics.html) lets you browse NVIDIA SimReady assets, pose articulated models, and run a gravity drop.
     * [MuJoCo Menagerie](https://lighttransport.github.io/LightUSD/demos/physics-menagerie.html) lets you run MJCF models in the browser, interact with robots and soft bodies, and convert between MJCF and USD.
+  * The UsdPhysics verification suite publishes Lean models, reference replays, and the RC audit results. [UsdPhysics conformance](https://github.com/lighttransport/usdphysics-conformance)
 
 * v1.0.0 (26.11)
   * First stable release.
