@@ -1023,6 +1023,39 @@ void BuildHostTextureTable(const std::vector<DrawTextureCPU>& sourceTextures,
         RestorePtexRectMetadata(&restoredPtex, tex);
         image = &restoredPtex;
       }
+      // An HDR source's `image` is the display fallback (Reinhard + 1/2.2,
+      // see TonemapHDRToRGBA8), not texture data: sampled as albedo it read a
+      // linear 0.57 as ~0.36 (StandardShaderBall's ACEScg EXR walls/floor
+      // rendered ~0.5x). Pack the retained linear floats instead, encoded the
+      // way this descriptor decodes them (sRGB curve when td.srgb, else
+      // linear). Values above 1 still clamp: RT texels are 8-bit.
+      light3d::Image hdrPacked;
+      static const std::vector<light3d::Image> kNoMips;
+      if (tex.isHDR && !tex.isPtex && image->width > 0 && image->height > 0 &&
+          tex.hdrRGB.size() == static_cast<size_t>(image->width) *
+                                   static_cast<size_t>(image->height) * 3u) {
+        hdrPacked.width = image->width;
+        hdrPacked.height = image->height;
+        hdrPacked.channels = 4;
+        hdrPacked.data.resize(static_cast<size_t>(image->width) * image->height * 4u);
+        const bool srgbEncode = tex.srgb;
+        auto pack = [srgbEncode](float v) -> uint8_t {
+          if (!std::isfinite(v) || v <= 0.0f) return 0;
+          v = std::min(1.0f, v);
+          if (srgbEncode)
+            v = v <= 0.0031308f ? 12.92f * v : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
+          return static_cast<uint8_t>(std::clamp(v * 255.0f + 0.5f, 0.0f, 255.0f));
+        };
+        for (size_t i = 0, n = static_cast<size_t>(image->width) * image->height; i < n; ++i) {
+          hdrPacked.data[i * 4u + 0] = pack(tex.hdrRGB[i * 3u + 0]);
+          hdrPacked.data[i * 4u + 1] = pack(tex.hdrRGB[i * 3u + 1]);
+          hdrPacked.data[i * 4u + 2] = pack(tex.hdrRGB[i * 3u + 2]);
+          hdrPacked.data[i * 4u + 3] = image->data.size() == hdrPacked.data.size()
+                                           ? image->data[i * 4u + 3] : 255;
+        }
+        image = &hdrPacked;
+        mips = &kNoMips;  // the stored chain was built from the fallback
+      }
       uint64_t hash = imageHash(0, *image);
       for (const light3d::Image& mip : *mips) hash = imageHash(hash, mip);
       hash = hashBytes(hash, reinterpret_cast<const uint8_t*>(&tex.wrapS),
