@@ -47,7 +47,7 @@ struct PathTraceSettings {
     s.minSamples = 64;
     s.maxDepth = 12;
     s.russianRouletteDepth = 5;
-    s.maxSubsurfaceEvents = 64;
+    s.maxSubsurfaceEvents = 256;
     s.maxVolumeEvents = 64;
     s.motionSegments = 8;
     s.varianceThreshold = 0.005f;
@@ -57,7 +57,7 @@ struct PathTraceSettings {
   void sanitize() {
     maxDepth = std::max(1u, std::min(maxDepth, 64u));
     russianRouletteDepth = std::min(russianRouletteDepth, maxDepth);
-    maxSubsurfaceEvents = std::max(1u, std::min(maxSubsurfaceEvents, 256u));
+    maxSubsurfaceEvents = std::max(1u, std::min(maxSubsurfaceEvents, 1024u));
     maxVolumeEvents = std::max(1u, std::min(maxVolumeEvents, 256u));
     motionSegments = std::max(1u, std::min(motionSegments, 64u));
     minSamples = std::max(1u, minSamples);

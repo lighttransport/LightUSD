@@ -1591,7 +1591,10 @@ __device__ F3 productionPath(
   F3 L=mk(0.f,0.f,0.f),beta=mk(1.f,1.f,1.f);
   int subsurfaceEvents=0,transparentEvents=0,transmissionEvents=0;
   bool inSubsurface=false;
-  float subsurfaceSigma=1.f;F3 subsurfaceAlbedo=mk(1.f,1.f,1.f);
+  // Per-channel random-walk state (spectral one-sample MIS, as lightrt's
+  // gpt_sss_walk): extinction 1/mfp per channel (0 = channel stays diffuse),
+  // single-scatter albedo, and the walk's running channel weights.
+  F3 sssSt=mk(0.f,0.f,0.f),sssAl=mk(1.f,1.f,1.f),sssW=mk(1.f,1.f,1.f),sssColor=mk(1.f,1.f,1.f);
   float subsurfaceG=0.f,previousBsdfPdf=0.f,previousEnvironmentPdf=0.f;
   bool previousDelta=true;
   unsigned previousLightMask=0xffffffffu;
@@ -1657,11 +1660,43 @@ __device__ F3 productionPath(
     // already accounts for extinction, so a second Beer factor would bias SSS
     // dark. Interior events use their own budget rather than maxDepth.
     if(inSubsurface){
-      float flight=-logf(fmaxf(1e-7f,1.f-rndf(seed)))/fmaxf(subsurfaceSigma,1e-5f);
-      if(flight<t&&subsurfaceEvents<maxSubsurfaceEvents&&bounce+2<maxDepth){
-        beta=ptMul(beta,subsurfaceAlbedo);ro=add(ro,scale(rd,flight));
-        rd=ptSampleHg(rd,subsurfaceG,seed);++subsurfaceEvents;continue;
+      // Pick a channel by its current weight and sample its free path; weight
+      // every active channel by its own transport over the mixture density.
+      // A single extinction from the largest radius (the previous walk) let
+      // short-mfp channels travel as far as the longest one: StandardShaderBall
+      // bubblegum (radius scale 1/0/0.068) came out red -6%, blue +8%.
+      float wsum=(sssSt.x>0.f?sssW.x:0.f)+(sssSt.y>0.f?sssW.y:0.f)+(sssSt.z>0.f?sssW.z:0.f);
+      if(!(wsum>0.f))break;
+      float up=rndf(seed)*wsum,stk;
+      if(sssSt.x>0.f&&up<sssW.x)stk=sssSt.x;
+      else{if(sssSt.x>0.f)up-=sssW.x;stk=(sssSt.y>0.f&&(up<sssW.y||sssSt.z<=0.f))?sssSt.y:sssSt.z;}
+      float flight=-logf(fmaxf(1e-7f,1.f-rndf(seed)))/fmaxf(stk,1e-5f);
+      // Walk steps do not consume path depth (bubblegum needs hundreds of
+      // steps at a 0.03-unit mfp; red converges by ~1024 events). Past the
+      // event budget the walk leaves through the boundary ahead with its
+      // weights unchanged (the previous single-channel behaviour): a mild
+      // brightening at the interactive budget (16), small at the final
+      // default (256). Absorbing instead made interactive SSS far too dark.
+      bool capped=flight<t&&subsurfaceEvents>=maxSubsurfaceEvents;
+      bool scatter=flight<t&&!capped;
+      if(!capped){
+        float d=scatter?flight:t;
+        F3 e=mk(expf(-sssSt.x*d),expf(-sssSt.y*d),expf(-sssSt.z*d));
+        if(scatter)e=ptMul(e,sssSt);
+        float den=((sssSt.x>0.f?sssW.x*e.x:0.f)+(sssSt.y>0.f?sssW.y*e.y:0.f)+(sssSt.z>0.f?sssW.z*e.z:0.f))/wsum;
+        if(!(den>0.f))break;
+        F3 g=scatter?ptMul(sssAl,e):e;
+        sssW=mk(sssSt.x>0.f?sssW.x*g.x/den:sssW.x,sssSt.y>0.f?sssW.y*g.y/den:sssW.y,
+                sssSt.z>0.f?sssW.z*g.z/den:sssW.z);
       }
+      if(scatter){
+        ro=add(ro,scale(rd,flight));
+        rd=ptSampleHg(rd,subsurfaceG,seed);++subsurfaceEvents;--bounce;continue;
+      }
+      // Leaving: walked channels carry their weights; zero-radius channels
+      // reflect as a diffuse of subsurface_color.
+      beta=ptMul(beta,mk(sssSt.x>0.f?sssW.x:sssColor.x,sssSt.y>0.f?sssW.y:sssColor.y,
+                         sssSt.z>0.f?sssW.z:sssColor.z));
       ro=add(ro,scale(rd,t+1e-4f));inSubsurface=false;continue;
     }
     F3 p=add(ro,scale(rd,t));const float* tv=&tris[tri*9];
@@ -1874,9 +1909,30 @@ __device__ F3 productionPath(
     }else if((xi-=ws)<0.f){
       float prob=ws/sum;
       w=scale(subsurfaceC,1.f/fmaxf(prob,1e-6f));
-      subsurfaceG=fminf(fmaxf(m.subsurfaceAnisotropy+0.5f*m.subsurfaceScatterAnisotropy,-.95f),.95f);subsurfaceAlbedo=ptObservedToScatterAlbedo(m.subsurfaceColor,subsurfaceG);float radius=fmaxf(m.radius.x,fmaxf(m.radius.y,m.radius.z));subsurfaceSigma=1.f/fmaxf(radius,1e-5f);
+      subsurfaceG=fminf(fmaxf(m.subsurfaceAnisotropy+0.5f*m.subsurfaceScatterAnisotropy,-.95f),.95f);sssAl=ptObservedToScatterAlbedo(m.subsurfaceColor,subsurfaceG);sssColor=m.subsurfaceColor;sssW=mk(1.f,1.f,1.f);
+      {float rmax=fmaxf(m.radius.x,fmaxf(m.radius.y,m.radius.z));
+       sssSt=mk(m.radius.x>1e-7f&&m.radius.x>1e-4f*rmax?1.f/m.radius.x:0.f,
+                m.radius.y>1e-7f&&m.radius.y>1e-4f*rmax?1.f/m.radius.y:0.f,
+                m.radius.z>1e-7f&&m.radius.z>1e-4f*rmax?1.f/m.radius.z:0.f);}
+      beta=ptMul(beta,w);previousDelta=true;++subsurfaceEvents;
+      {
+        // Zero-radius channels have no transport: they reflect as a diffuse of
+        // subsurface_color at the entry point. Split them from the walked
+        // channels stochastically (weights divided by the branch probability,
+        // so each channel stays unbiased) instead of carrying them along the
+        // walk, where an absorbed long walk of another channel killed them
+        // (bubblegum's zero-radius green came out -5%).
+        F3 act=mk(sssSt.x>0.f?1.f:0.f,sssSt.y>0.f?1.f:0.f,sssSt.z>0.f?1.f:0.f);
+        float nact=act.x+act.y+act.z,qd=(3.f-nact)/3.f;
+        if(qd>0.f&&rndf(seed)<qd){
+          beta=ptMul(beta,scale(mk((1.f-act.x)*m.subsurfaceColor.x,(1.f-act.y)*m.subsurfaceColor.y,
+                                   (1.f-act.z)*m.subsurfaceColor.z),1.f/qd));
+          ro=add(p,scale(geomN,1e-4f));rd=ptCosine(n,seed);continue;
+        }
+        beta=ptMul(beta,scale(act,1.f/(1.f-qd)));
+      }
       ro=add(p,scale(n,-1e-4f));rd=ptCosine(scale(n,-1.f),seed);
-      beta=ptMul(beta,w);inSubsurface=true;previousDelta=true;++subsurfaceEvents;continue;
+      inSubsurface=true;continue;
     }else if((xi-=wc)<0.f){
       float pdf=0.f;F3 v=scale(rd,-1.f);
       nd=ptSampleGgx(coatN,v,m.coatRoughness,m.coatAnisotropy,m.coatRotation,seed,&pdf);
