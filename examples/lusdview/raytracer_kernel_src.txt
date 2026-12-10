@@ -1625,7 +1625,11 @@ __device__ F3 productionPath(
                        sigma.z>1e-6f?(1.f-tr.z)/sigma.z:lightT);
         L=add(L,ptMul(beta,ptMul(mediumEmission[mediumDepth],integral)));
         beta=ptMul(beta,tr);}
-      L=add(L,ptMul(beta,lightEmission));break;
+      L=add(L,ptMul(beta,lightEmission));
+      // Lights do not occlude (as for the MIS block below): continue to the
+      // surface behind the light. Inside a medium the segment's transmittance
+      // was just applied to beta, so stop there instead of applying it twice.
+      if(mediumDepth>0)break;
     }
     // Near-mirror reflections of area lights: light sampling alone puts all
     // the energy into rare, huge samples (fireflies on roughness 0.01 gold).
