@@ -1382,6 +1382,11 @@ void swResolvePtSurface(int iid, int tri, vec2 bc, bool front,
                        vec3(matTexParams[pb + 40u], matTexParams[pb + 41u],
                             matTexParams[pb + 42u]);
   s.base *= baseTexFactor;
+  // displayColor multiplies non-OpenPBR bases, as in raytrace.comp and HIP;
+  // an OpenPBR record below replaces s.base.
+  s.base *= vec3(cols[tri * 12 + 0], cols[tri * 12 + 1], cols[tri * 12 + 2]) * w0 +
+            vec3(cols[tri * 12 + 4], cols[tri * 12 + 5], cols[tri * 12 + 6]) * bc.x +
+            vec3(cols[tri * 12 + 8], cols[tri * 12 + 9], cols[tri * 12 + 10]) * bc.y;
   s.metallic = clamp(mat(mid, 1u).x, 0.0, 1.0);
   s.roughness = clamp(mat(mid, 1u).y, 0.02, 1.0);
   s.emission = max(mat(mid, 2u).rgb, vec3(0.0));
@@ -1864,6 +1869,9 @@ vec3 swPtVisibility(SwPtSurface s, vec3 direction, float maxT,
           : 1.0;
       if (ior > 1.01 && authoredOpacity < 0.999)
         transmission = max(transmission, 1.0 - alpha);
+      // Unlike raytrace.comp/HIP, this fallback never scores BSDF-sampled
+      // light hits, so the tinted shadow ray is its only path for light
+      // through glass: keep it (occluding here lost ~32% on glass).
       vec3 tint = mid >= 0 ? max(lrt(mid, 2u).rgb, vec3(0.0)) : vec3(1.0);
       float f0 = pow((ior - 1.0) / max(ior + 1.0, 1.0e-5), 2.0);
       visibility *= mix(vec3(1.0 - alpha), tint * (1.0 - f0), transmission);
