@@ -63,6 +63,15 @@ void NormalizeKernelSource(std::string* source) {
   }
 }
 
+// LUSDVIEW_WITH_METAL_RT (Apple): the hipew entry points are served by the
+// Metal shim (metal/metal_hip_shim.mm), so this host code drives Metal.
+#if defined(LUSDVIEW_WITH_METAL_RT)
+extern "C" int LusdviewMetalHipShimInstall(unsigned int mask);
+int HipRuntimeInit(unsigned int mask) { return LusdviewMetalHipShimInstall(mask); }
+#else
+int HipRuntimeInit(unsigned int mask) { return hipewInit(mask); }
+#endif
+
 #define CU_OK(call, what)                                          \
   do {                                                             \
     hipError_t _r = (call);                                        \
@@ -96,7 +105,7 @@ void HipRayTracer::freeRuntime() {
 bool HipRayTracer::enumerateDevices(std::vector<std::string>* names,
                                     std::string* err) {
   if (names) names->clear();
-  if (hipewInit(HIPEW_INIT_HIP) != HIPEW_SUCCESS) {
+  if (HipRuntimeInit(HIPEW_INIT_HIP) != HIPEW_SUCCESS) {
     if (err) *err = "hipew: HIP runtime not available";
     return false;
   }
@@ -169,11 +178,11 @@ void HipRayTracer::freeScene() {
 
 bool HipRayTracer::init(std::string* err) {
   if (ready_) return true;
-  if (hipewInit(HIPEW_INIT_HIP) != HIPEW_SUCCESS) {
+  if (HipRuntimeInit(HIPEW_INIT_HIP) != HIPEW_SUCCESS) {
     if (err) *err = "hipew: HIP runtime not available";
     return false;
   }
-  if (hipewInit(HIPEW_INIT_HIPRTC) != HIPEW_SUCCESS) {
+  if (HipRuntimeInit(HIPEW_INIT_HIPRTC) != HIPEW_SUCCESS) {
     if (err) *err = "hipew: hiprtc not available (needed for runtime kernel compile)";
     return false;
   }

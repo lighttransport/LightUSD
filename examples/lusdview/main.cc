@@ -1142,7 +1142,10 @@ int main(int argc, char** argv) {
         LOGE("--cuda-cache-dir requires a non-empty path");
         return 1;
       }
-    } if (std::strcmp(argv[i], "--hip") == 0) {
+    } if (std::strcmp(argv[i], "--hip") == 0 ||
+               std::strcmp(argv[i], "--metal-rt") == 0) {
+      // --metal-rt: the HIP backend, served by Metal on Apple builds
+      // (LUSDVIEW_WITH_METAL_RT, metal/metal_hip_shim.mm).
       wantHip = true;
     } if (std::strcmp(argv[i], "--cpu-rt") == 0) {
       wantCpuRt = true;

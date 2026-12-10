@@ -235,7 +235,23 @@ if(MSVC)
        kernel_resource.cc raytracer_kernel_resource.rc)
 endif()
 
+# Apple: run the HIP/CUDA path-tracing kernel on Metal. metal/metal_hip_shim.mm
+# serves the hipew entry points with Metal (MSL runtime compile of the same
+# kernel source), so `--hip` / `--metal-rt` path-traces on Apple GPUs.
+if(APPLE)
+  option(LUSDVIEW_WITH_METAL_RT "Path-trace the HIP kernel on Metal (Apple)" ON)
+endif()
+if(APPLE AND LUSDVIEW_WITH_METAL_RT)
+  list(APPEND LIGHTUSD_GPU_RT_COMMON_SOURCES metal/metal_hip_shim.mm)
+  set_source_files_properties(metal/metal_hip_shim.mm PROPERTIES
+      COMPILE_OPTIONS "-fobjc-arc")
+endif()
 add_library(lightusd_gpu_rt_common STATIC ${LIGHTUSD_GPU_RT_COMMON_SOURCES})
+if(APPLE AND LUSDVIEW_WITH_METAL_RT)
+  target_compile_definitions(lightusd_gpu_rt_common PRIVATE LUSDVIEW_WITH_METAL_RT=1)
+  target_link_libraries(lightusd_gpu_rt_common PUBLIC
+      "-framework Metal" "-framework Foundation")
+endif()
 target_compile_features(lightusd_gpu_rt_common PUBLIC cxx_std_17)
 target_include_directories(lightusd_gpu_rt_common PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
