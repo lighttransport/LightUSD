@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <initializer_list>
 #include <map>
@@ -36,6 +37,19 @@ uint32_t MaterialXGeomPropHash(const std::string& name) {
   return h;
 }
 namespace {
+
+// LightRT texture cache rooted at baseDir. Callers derive baseDir from the
+// material's USD prim path, which is not a filesystem directory, so no relative
+// image can resolve there (and the cache's stb_image decoder cannot read EXR):
+// image nodes fall back to their defaults, while rendering samples the scene
+// textures the loader resolved. Record those misses without logging them.
+TextureCache* CreateBridgeTextureCache(const char* baseDir) {
+  TextureCache* tc = texcache_create(baseDir);
+  std::error_code ec;
+  if (tc && !std::filesystem::is_directory(baseDir ? baseDir : ".", ec))
+    texcache_set_quiet(tc, 1);
+  return tc;
+}
 
 const DrawMaterialParamCPU* FindParam(const DrawMaterialCPU& mat,
                                       const char* shader,
@@ -1408,7 +1422,7 @@ std::shared_ptr<MaterialXSurfaceRuntime> CreateMaterialXSurfaceRuntime(
     mtlx_free(doc);
     return {};
   }
-  TextureCache* tex = texcache_create(baseDir);
+  TextureCache* tex = CreateBridgeTextureCache(baseDir);
   if (!tex) {
     if (err) *err = "texcache_create failed";
     mtlx_free(doc);
@@ -1647,7 +1661,7 @@ bool EvaluateMaterialXStringToLightRtOpenPBRAtUv(
     return false;
   }
 
-  TextureCache* tex = texcache_create(baseDir);
+  TextureCache* tex = CreateBridgeTextureCache(baseDir);
   std::vector<MtlxValue> memo(static_cast<size_t>(doc->nnode));
   std::vector<char> memoDone(static_cast<size_t>(doc->nnode), 0);
   DrawLightRtOpenPBRCPU baked;
@@ -1707,7 +1721,7 @@ bool EvaluateMaterialXStringToLightRtVolumeWithBaseDir(
     mtlx_free(doc);
     return false;
   }
-  TextureCache* tex = texcache_create(baseDir);
+  TextureCache* tex = CreateBridgeTextureCache(baseDir);
   ShadeContext ctx{};
   ctx.doc = doc;
   ctx.tex = tex;
@@ -2000,7 +2014,26 @@ void BakeMaterialXGraphTextures(DrawMaterialCPU* mat, DrawScene* scene,
     mtlx_free(graphDoc);
     return;
   }
-  TextureCache* graphTex = texcache_create(baseDir.c_str());
+  // Only lanes without a texture slot that depend on an image are baked. When
+  // the loader already resolved every image-driven lane to a scene texture,
+  // skip the LightRT texture cache entirely: its preload would re-read every
+  // image node relative to baseDir (the material prim path, not a layer
+  // directory) through stb_image (no EXR), logging spurious load failures.
+  {
+    const int* slots[] = {&mat->baseColorTex, &mat->metallicTex, &mat->roughnessTex,
+                          &mat->opacityTex, &mat->emissiveTex, &mat->normalTex};
+    bool anyLane = false;
+    for (int laneIndex = 0; laneIndex < 6 && !anyLane; ++laneIndex) {
+      std::set<int> visiting;
+      anyLane = outputs[laneIndex] >= 0 && *slots[laneIndex] < 0 &&
+                dependsOnImage(outputs[laneIndex], &visiting);
+    }
+    if (!anyLane) {
+      mtlx_free(graphDoc);
+      return;
+    }
+  }
+  TextureCache* graphTex = CreateBridgeTextureCache(baseDir.c_str());
   if (!graphTex) {
     mtlx_free(graphDoc);
     return;

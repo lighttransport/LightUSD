@@ -44,3 +44,5 @@ void texcache_sample(TextureCache *tc, int id, float u, float v, float out[4]) {
   out[2] = 0.0f;
   out[3] = 1.0f;
 }
+
+void texcache_set_quiet(TextureCache *tc, int quiet) { (void)tc; (void)quiet; }
