@@ -2180,7 +2180,7 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
     s.subsurfaceColor = max(lrt(mid, 4u).rgb, vec3(0.0));
     s.subsurface = clamp(lrt(mid, 4u).w, 0.0, 1.0);
     s.subsurfaceRadius = max(lrt(mid, 5u).rgb * lrt(mid, 5u).w,
-                             vec3(1.0e-5));
+                             vec3(0.0));
     s.coatColor = max(lrt(mid, 6u).rgb, vec3(0.0));
     s.coatWeight = clamp(lrt(mid, 6u).w, 0.0, 1.0);
     s.sheenColor = max(lrt(mid, 7u).rgb, vec3(0.0));
@@ -2247,7 +2247,7 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
       s.subsurfaceRadius = max(
           readPtGraph(8).rgb *
               max(lrt(mid, 5u).w, 0.0),
-          vec3(1.0e-5));
+          vec3(0.0));
     if (graphRows[gb + 10u] >= 0.0)
       s.specularWeight = clamp(readPtGraph(9).x,
                                0.0, 1.0);
@@ -2465,6 +2465,19 @@ vec3 ptFresnelBase(float c, vec3 f0, float specW, float metal) {
 // OpenPBR coat directional albedo with Turquin compensation (LightRT
 // coat_substrate_attenuation): albedo = (a f0 + b) comp. The coat lobe is scaled
 // by comp and the base by 1 - coatWeight albedo.
+// OpenPBR base-layer Fresnel (HIP ptFresnelOpenPbr): specular_weight scales
+// F0 and the dielectric part is the exact Fresnel of the effective IOR
+// (1+sqrt F0')/(1-sqrt F0'), which still reaches 1 at grazing. Metals keep
+// Schlick to the base colour; thin film keeps the fitted Schlick path.
+vec3 ptFresnelOpenPbr(float c, vec3 f0, PtSurface s) {
+  if (s.thinFilmWeight > 0.0 && s.thinFilmThickness > 0.0)
+    return ptFresnelBase(c, f0, s.specularWeight, s.metallic);
+  float r = (s.ior - 1.0) / (s.ior + 1.0);
+  float fd = clamp(r * r * max(s.specularWeight, 0.0), 0.0, 0.99999), rt = sqrt(fd);
+  float fdi = rt > 1.0e-6 ? fresnelDielectric(c, 1.0, (1.0 + rt) / (1.0 - rt)) : 0.0;
+  float mt = clamp(s.metallic, 0.0, 1.0);
+  return mix(s.specularColor * fdi, fresnelSchlick(c, s.base), mt);
+}
 vec3 ptCoatComp(float nv, float rough, vec3 f0, out vec3 albedo) {
   float x = clamp(nv, 0.0, 1.0), y = max(rough * rough, 0.002), x2 = x * x, y2 = y * y;
   float r0 = .1003 - .6303 * x + 9.748 * y - 2.038 * x * y + 29.34 * x2 - 8.245 * y2 - 26.44 * x2 * y + 19.99 * x * y2 - 5.448 * x2 * y2;
@@ -2487,7 +2500,7 @@ vec3 ptEvaluateReflection(PtSurface s, vec3 v, vec3 l,
   if (nl <= 0.0) { pdf = 0.0; return vec3(0.0); }
   vec3 h = normalize(v + l);
   float nh = max(dot(s.n, h), 0.0), vh = max(dot(v, h), 0.0);
-  vec3 F = ptFresnelBase(vh, f0, s.specularWeight, s.metallic);
+  vec3 F = ptFresnelOpenPbr(vh, f0, s);
   vec3 t, b; ptRotatedBasis(s.n, s.anisotropyRotation, t, b);
   vec3 glossy = F * ggxDAniso(nh, dot(h, t), dot(h, b), s.roughness,
                               s.anisotropy) *
@@ -2523,7 +2536,7 @@ vec3 ptEvaluateReflection(PtSurface s, vec3 v, vec3 l,
   // diffuse base sits under the specular layer (1 - F(view)); the sheen attenuates
   // what lies below it by its directional albedo; the coat attenuates the whole
   // base by 1 - coatWeight F_coat(view).
-  vec3 Fv = ptFresnelBase(nv, f0, s.specularWeight, s.metallic);
+  vec3 Fv = ptFresnelOpenPbr(nv, f0, s);
   float sheenAlb = (0.5 + 0.5 * s.sheenRoughness) / 21.0;
   vec3 sheenAtt = vec3(1.0) - min(sheenCoefficient * sheenAlb, vec3(1.0));
   vec3 base = (vec3(1.0) - Fv) * sheenAtt * diffuseCoefficient /
@@ -2873,7 +2886,8 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
   uint subsurfaceEvents = 0u;
   uint transparentEvents = 0u;
   bool inSubsurface = false;
-  vec3 subsurfaceSigma = vec3(1.0), subsurfaceAlbedo = vec3(1.0);
+  vec3 subsurfaceSigma = vec3(0.0), subsurfaceAlbedo = vec3(1.0);
+  vec3 subsurfaceW = vec3(1.0), subsurfaceColorX = vec3(1.0);
   float subsurfaceG = 0.0;
   float previousBsdfPdf = 0.0, previousEnvironmentPdf = 0.0;
   bool previousDelta = true;
@@ -2987,18 +3001,43 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
     // Boundary-aware analog random walk. The sampled exponential free flight
     // already accounts for extinction, so applying Beer attenuation here
     // would count extinction twice and turn high-albedo SSS materials black.
+    // Per-channel (spectral) walk, as the HIP kernel: pick a channel by its
+    // current weight, sample its free path, weight every active channel by
+    // its own transport over the mixture density. Zero-radius channels
+    // (sigma 0) were split off at the entry. Walk steps do not consume path
+    // depth; past the event budget the walk leaves through the boundary
+    // ahead with its weights unchanged.
     if (inSubsurface) {
-      float majorant = max(max(subsurfaceSigma.x, subsurfaceSigma.y),
-                           max(subsurfaceSigma.z, 1.0e-5));
-      float flight = -log(max(1.0e-7, 1.0 - rnd(seed))) / majorant;
-      if (flight < hitT && subsurfaceEvents < maxSubsurfaceEvents &&
-          bounce + 2u < maxDepth) {
-        throughput *= subsurfaceAlbedo;
+      vec3 act = vec3(greaterThan(subsurfaceSigma, vec3(0.0)));
+      float wsum = dot(subsurfaceW, act);
+      if (!(wsum > 0.0)) break;
+      float up = rnd(seed) * wsum, stk;
+      if (act.x > 0.0 && up < subsurfaceW.x) stk = subsurfaceSigma.x;
+      else {
+        if (act.x > 0.0) up -= subsurfaceW.x;
+        stk = (act.y > 0.0 && (up < subsurfaceW.y || act.z <= 0.0))
+                  ? subsurfaceSigma.y : subsurfaceSigma.z;
+      }
+      float flight = -log(max(1.0e-7, 1.0 - rnd(seed))) / max(stk, 1.0e-5);
+      bool capped = flight < hitT && subsurfaceEvents >= maxSubsurfaceEvents;
+      bool scatter = flight < hitT && !capped;
+      if (!capped) {
+        float d = scatter ? flight : hitT;
+        vec3 e = exp(-subsurfaceSigma * d);
+        if (scatter) e *= subsurfaceSigma;
+        float den = dot(subsurfaceW * e, act) / wsum;
+        if (!(den > 0.0)) break;
+        vec3 g = scatter ? subsurfaceAlbedo * e : e;
+        subsurfaceW = mix(subsurfaceW, subsurfaceW * g / den, act);
+      }
+      if (scatter) {
         ro += rd * flight;
         rd = ptSampleHg(rd, subsurfaceG, seed);
         ++subsurfaceEvents;
+        --bounce;
         continue;
       }
+      throughput *= mix(subsurfaceColorX, subsurfaceW, act);
       ro += rd * (hitT + 1.0e-4);
       inSubsurface = false;
       continue;
@@ -3056,7 +3095,9 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
     // OpenPBR subsurface_color is observed multiple-scatter reflectance. It is
     // converted to collision albedo when the random walk begins, so do not
     // multiply it again at the interface.
-    vec3 subsurfaceCoefficient = (vec3(1.0) - interfaceF) * vec3(
+    // Subsurface sits under the specular layer like the diffuse base.
+    vec3 subsurfaceCoefficient =
+        (vec3(1.0) - ptFresnelOpenPbr(max(dot(s.n, -rd), 0.0), f0, s)) * vec3(
         (subsurfaceEvents < maxSubsurfaceEvents ? s.subsurface : 0.0) *
         (1.0 - s.metallic) * (1.0 - s.transmission));
     float coatF0 = pow((s.coatIor - 1.0) / (s.coatIor + 1.0), 2.0);
@@ -3168,9 +3209,15 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
     } else if ((choose -= subsurfaceEnergy) < 0.0) {
       float probability = subsurfaceEnergy / energySum;
       weight = subsurfaceCoefficient / max(probability, 1.0e-6);
-      float radius = max(s.subsurfaceRadius.x,
-                         max(s.subsurfaceRadius.y, s.subsurfaceRadius.z));
-      subsurfaceSigma = vec3(1.0 / max(radius, 1.0e-5));
+      float rmax = max(s.subsurfaceRadius.x,
+                       max(s.subsurfaceRadius.y, s.subsurfaceRadius.z));
+      bvec3 walked = bvec3(s.subsurfaceRadius.x > 1.0e-7 && s.subsurfaceRadius.x > 1.0e-4 * rmax,
+                           s.subsurfaceRadius.y > 1.0e-7 && s.subsurfaceRadius.y > 1.0e-4 * rmax,
+                           s.subsurfaceRadius.z > 1.0e-7 && s.subsurfaceRadius.z > 1.0e-4 * rmax);
+      subsurfaceSigma = mix(vec3(0.0), vec3(1.0) / max(s.subsurfaceRadius, vec3(1.0e-30)),
+                            vec3(walked));
+      subsurfaceW = vec3(1.0);
+      subsurfaceColorX = s.subsurfaceColor;
       vec3 color = clamp(s.subsurfaceColor, vec3(0.0), vec3(0.999999));
       vec3 similarity = vec3(4.09712) + vec3(4.20863) * color -
           sqrt(vec3(9.59217) + vec3(41.6808) * color +
@@ -3183,12 +3230,28 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
           max(vec3(1.0) - scatterG * similarity2, vec3(1.0e-6)),
           vec3(0.0), vec3(0.999999));
       subsurfaceG = scatterG;
-      ro = s.p - s.ng * 1.0e-4;
-      rd = ptCosineDirection(-s.n, seed);
       throughput *= max(weight, vec3(0.0));
-      inSubsurface = true;
       previousDelta = true;
       ++subsurfaceEvents;
+      {
+        // Zero-radius channels reflect as a diffuse of subsurface_color at the
+        // entry point: split them off stochastically (weights over the branch
+        // probability) instead of carrying them along another channel's walk.
+        vec3 act = vec3(walked);
+        float nact = act.x + act.y + act.z, qd = (3.0 - nact) / 3.0;
+        if (qd > 0.0 && rnd(seed) < qd) {
+          throughput *= (vec3(1.0) - act) * s.subsurfaceColor / qd;
+          ro = s.p + s.ng * 1.0e-4;
+          rd = ptCosineDirection(s.n, seed);
+          continue;
+        }
+        throughput *= act / (1.0 - qd);
+      }
+      // Start just under the geometric surface, heading inward.
+      ro = s.p - s.ng * 1.0e-5;
+      rd = ptCosineDirection(-s.n, seed);
+      if (dot(rd, s.ng) >= 0.0) rd = ptCosineDirection(-s.ng, seed);
+      inSubsurface = true;
       continue;
     } else if ((choose -= coatEnergy) < 0.0) {
       float pdf;
