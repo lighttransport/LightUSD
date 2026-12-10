@@ -1673,7 +1673,37 @@ __device__ F3 productionPath(
       if(!inSubsurface){float mis=previousDelta?1.f:ptPowerHeuristic(previousBsdfPdf,previousEnvironmentPdf);L=add(L,scale(ptMul(beta,ptEnvironment(lightParams,numLights,rd,clear,texels,textures,numTextures,bounce==0)),mis));}
       break;
     }
-    if(!inSubsurface&&mediumDepth>0){F3 sigma=mediumSigma[mediumDepth];float majorant=ptMax(sigma);float flight=majorant>1e-6f?-logf(fmaxf(1e-7f,1.f-rndf(seed)))/majorant:1e30f;float segment=fminf(flight,t);F3 tr=mk(expf(-sigma.x*segment),expf(-sigma.y*segment),expf(-sigma.z*segment));F3 integral=mk(sigma.x>1e-6f?(1.f-tr.x)/sigma.x:segment,sigma.y>1e-6f?(1.f-tr.y)/sigma.y:segment,sigma.z>1e-6f?(1.f-tr.z)/sigma.z:segment);L=add(L,ptMul(beta,ptMul(mediumEmission[mediumDepth],integral)));beta=ptMul(beta,tr);if(flight<t&&ptMax(mediumSigmaS[mediumDepth])>1e-6f){beta=ptMul(beta,scale(mediumSigmaS[mediumDepth],1.f/fmaxf(majorant,1e-6f)));ro=add(ro,scale(rd,flight));rd=ptSampleHg(rd,mediumG[mediumDepth],seed);previousDelta=false;previousBsdfPdf=1.f/(4.f*3.14159265359f);continue;}}
+    if (!inSubsurface && mediumDepth > 0) {
+      F3 sigma = mediumSigma[mediumDepth];
+      F3 scattering = mediumSigmaS[mediumDepth];
+      float majorant = ptMax(sigma);
+      bool canScatter = ptMax(scattering) > 1e-6f;
+      float flight = 1e30f;
+#if defined(__HIP__)
+      // With absorption alone the ray reaches the surface. Integrate Beer
+      // attenuation and emission over that full segment without sampling.
+      if (canScatter && majorant > 1e-6f)
+#else
+      if (majorant > 1e-6f)
+#endif
+        flight = -logf(fmaxf(1e-7f, 1.f - rndf(seed))) / majorant;
+      float segment = fminf(flight, t);
+      F3 tr = mk(expf(-sigma.x*segment), expf(-sigma.y*segment),
+                 expf(-sigma.z*segment));
+      F3 integral = mk(sigma.x > 1e-6f ? (1.f-tr.x)/sigma.x : segment,
+                       sigma.y > 1e-6f ? (1.f-tr.y)/sigma.y : segment,
+                       sigma.z > 1e-6f ? (1.f-tr.z)/sigma.z : segment);
+      L = add(L, ptMul(beta, ptMul(mediumEmission[mediumDepth], integral)));
+      beta = ptMul(beta, tr);
+      if (flight < t && canScatter) {
+        beta = ptMul(beta, scale(scattering, 1.f/fmaxf(majorant, 1e-6f)));
+        ro = add(ro, scale(rd, flight));
+        rd = ptSampleHg(rd, mediumG[mediumDepth], seed);
+        previousDelta = false;
+        previousBsdfPdf = 1.f/(4.f*3.14159265359f);
+        continue;
+      }
+    }
     // Hero-wavelength analog random walk. The exponential free-flight sample
     // already accounts for extinction, so a second Beer factor would bias SSS
     // dark. Interior events use their own budget rather than maxDepth.

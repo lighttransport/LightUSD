@@ -734,6 +734,18 @@ if(UNIX AND NOT APPLE AND TARGET lusdview)
                        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
                                   LABELS "lusdview;camera;hip")
 
+  if(LUSDR_PYTHON)
+    add_test(
+      NAME lusdview-hip-glass-absorption
+      COMMAND ${LUSDR_PYTHON}
+              "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/check-hip-glass-absorption.py"
+              "$<TARGET_FILE:lusdview>" "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(lusdview-hip-glass-absorption
+                         PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+                                    LABELS "lusdview;hip"
+                                    RESOURCE_LOCK lusdview_gpu)
+  endif()
+
   add_test(
     NAME lusdview-camera-stereo-contract
     COMMAND ${LIGHTUSD_BASH_CMD}
