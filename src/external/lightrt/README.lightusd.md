@@ -10,6 +10,13 @@ depends on.
 
 ## Last re-sync
 
+2026-12-10: `mtlxrender/bsdf.c` and `mtlx_eval.h` 3-way merged (base `0b7757f`)
+against lightrt `feature/mtlx-openpbr-viewer` @ `50ff8a1`: OpenPBR diffuse
+attenuation scaled by specular_weight (`602013a`), interior glass rebalance at
+all roughnesses and diffuse-only SSS-walk flag (`50ff8a1`), plus the inert
+`MTLX_BSDF_DEVICE` guards. The two conflicts (mutex block) kept lightusd's
+Windows SRWLOCK side; lightusd never builds `bsdf.c` for a device.
+
 2026-12-08 (follow-up): `lightrt_c_tri.c` matches upstream `main` @ `9b0ea41`
 (`fa22338`: FP contraction off; `9b0ea41`: `intersect_n`'s SSE node test
 mirrors the robust, inflated slab) apart from the local patches below. No

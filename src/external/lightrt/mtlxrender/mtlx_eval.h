@@ -19,7 +19,9 @@ enum {
     MTLX_DIFFUSE_BURLEY = 3
 };
 
+#ifndef MTLX_MAX_DIFFUSE_LOBES
 #define MTLX_MAX_DIFFUSE_LOBES 32
+#endif
 
 typedef struct {
     v3 color;
@@ -29,7 +31,9 @@ typedef struct {
     int model; /* MTLX_DIFFUSE_* */
 } MtlxDiffuseLobe;
 
+#ifndef MTLX_MAX_CONDUCTOR_LOBES
 #define MTLX_MAX_CONDUCTOR_LOBES 32
+#endif
 
 typedef struct {
     v3 ior, extinction;
@@ -44,7 +48,9 @@ typedef struct {
     float thinfilm_ior;
 } MtlxConductorLobe;
 
+#ifndef MTLX_MAX_SPECULAR_LOBES
 #define MTLX_MAX_SPECULAR_LOBES 32
+#endif
 #define MTLX_SPECULAR_DIELECTRIC 0
 #define MTLX_SPECULAR_SCHLICK 1
 
@@ -57,7 +63,9 @@ typedef struct {
     float exponent;
 } MtlxSpecularLobe;
 
+#ifndef MTLX_MAX_SHEEN_LOBES
 #define MTLX_MAX_SHEEN_LOBES 32
+#endif
 #define MTLX_SHEEN_CONTY_KULLA 0
 #define MTLX_SHEEN_ZELTNER 1
 
