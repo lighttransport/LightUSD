@@ -52,7 +52,7 @@ def get_node(args):
         v = getattr(args, k, None)
         if v:
             n[k] = v
-    for k in ("repo", "build", "assets", "scratch", "lightrt", "blender"):
+    for k in ("repo", "build", "assets", "scratch"):
         if k not in n:
             sys.exit("node %s: missing %r" % (args.node, k))
     return n
@@ -76,27 +76,53 @@ def is_remote(node):
 
 def sh(node, cmd, env=None, dry=False, check=True, capture=False):
     # Headless always (GUI windows steal focus); env exported so it reaches every
-    # command of a compound line.
+    # command of a compound line. Remote nodes get the script on stdin of
+    # node["shell"] (default "bash -s"; Windows: Git Bash, e.g.
+    # "& 'C:\\Program Files\\Git\\bin\\bash.exe' -s" since the ssh login shell
+    # is PowerShell), which avoids nested quoting.
     envs = "".join("export %s=%s; " % (k, shlex.quote(str(v))) for k, v in (env or {}).items())
-    full = "cd %s && unset WAYLAND_DISPLAY DISPLAY; %s%s" % (q(node["repo"]), envs, cmd)
-    argv = ["ssh", node["ssh"], "bash -lc " + shlex.quote(full)] if is_remote(node) else ["bash", "-lc", full]
+    pre = ("export PATH=%s:$PATH; " % node["path"]) if node.get("path") else ""
+    full = "cd %s && unset WAYLAND_DISPLAY DISPLAY; %s%s%s" % (q(node["repo"]), pre, envs, cmd)
     print("[%s] %s" % (node["name"], full), flush=True)
     if dry:
         return ""
-    r = subprocess.run(argv, stdout=subprocess.PIPE if capture else None, universal_newlines=True)
+    if is_remote(node):
+        argv = ["ssh", "-o", "BatchMode=yes", node["ssh"], node.get("shell", "bash -s")]
+        r = subprocess.run(argv, input=full + "\n", stdout=subprocess.PIPE if capture else None,
+                           universal_newlines=True)
+    else:
+        r = subprocess.run(["bash", "-lc", full], stdout=subprocess.PIPE if capture else None,
+                           universal_newlines=True)
     if check and r.returncode != 0:
         print("  -> rc=%d" % r.returncode, file=sys.stderr)
     return r.stdout if capture else r.returncode
+
+
+def scp_path(p):
+    """Node path -> scp source path: Git Bash /d/x -> D:/x; ~/x stays."""
+    import re
+    m = re.match(r"^/([a-zA-Z])/(.*)$", p)
+    return "%s:/%s" % (m.group(1).upper(), m.group(2)) if m else p
 
 
 def fetch(node, remote, local, dry=False):
     os.makedirs(os.path.dirname(local), exist_ok=True)
     if not is_remote(node):
         return
-    cmd = ["rsync", "-a", "%s:%s" % (node["ssh"], remote), local]
+    cmd = ["scp", "-q", "-o", "BatchMode=yes", "%s:%s" % (node["ssh"], scp_path(remote)), local]
     print("[fetch] " + " ".join(cmd))
     if not dry:
         subprocess.run(cmd)
+
+
+def push(node, local, remote, dry=False):
+    """Copy a local file to the node (scp)."""
+    if not is_remote(node):
+        return
+    cmd = ["scp", "-q", "-o", "BatchMode=yes", local, "%s:%s" % (node["ssh"], scp_path(remote))]
+    print("[push] " + " ".join(cmd))
+    if not dry:
+        subprocess.run(cmd, check=True)
 
 
 def node_commit(node, dry):
@@ -236,9 +262,66 @@ def cmd_variant(a):
        dry=a.dry_run)
 
 
+def cmd_ship(a):
+    """Ship this checkout's HEAD to the node as branch `render-parity` in a
+    dedicated worktree (node["repo"]), fetched into node["repo_base"]."""
+    node = get_node(a)
+    if not is_remote(node):
+        sys.exit("ship: node %s is local" % node["name"])
+    base = a.base or node.get("bundle_base")
+    if not base:
+        sys.exit("ship: give --base COMMIT present on the node (or bundle_base in nodes.json)")
+    lb = os.path.join(local_path(a.local_scratch), "ship-%s.bundle" % node["name"])
+    os.makedirs(os.path.dirname(lb), exist_ok=True)
+    cmd = ["git", "bundle", "create", lb, "%s..HEAD" % base]
+    print(" ".join(cmd))
+    if not a.dry_run:
+        subprocess.run(cmd, check=True)
+    rb = node["scratch"].rstrip("/") + "/ship.bundle"
+    sh(dict(node, repo="~" if node["scratch"].startswith("~") else "/"), "mkdir -p %s" % q(node["scratch"]),
+       dry=a.dry_run)
+    push(node, lb, rb, a.dry_run)
+    wt = node["repo"]
+    sh(dict(node, repo=node["repo_base"]),
+       "git fetch %s HEAD && git update-ref refs/heads/render-parity FETCH_HEAD && "
+       "if [ -e %s ]; then cd %s && git reset -q --hard render-parity; "
+       "else git worktree add %s render-parity; fi && cd %s && git log --oneline -1" % (
+           q(rb), q(wt), q(wt), q(wt), q(wt)), dry=a.dry_run)
+
+
+def cmd_assets(a):
+    """Send the StandardShaderBall source to the node and write its base-scene
+    USD wrappers (node-local absolute paths). Cycles/lightrt conversions stay
+    on the node that renders the Cycles reference."""
+    node = get_node(a)
+    if not is_remote(node):
+        sys.exit("assets: node %s is local (use prepare)" % node["name"])
+    nodes, _ = load_nodes()
+    la = local_path(nodes["local"]["assets"])
+    tgz = os.path.join(local_path(a.local_scratch), "ssb-assets.tgz")
+    os.makedirs(os.path.dirname(tgz), exist_ok=True)
+    cmd = ["tar", "czf", tgz, "-C", la, "usd-wg/assets/full_assets/StandardShaderBall"]
+    print(" ".join(cmd))
+    if not a.dry_run:
+        subprocess.run(cmd, check=True)
+    rt = node["scratch"].rstrip("/") + "/ssb-assets.tgz"
+    push(node, tgz, rt, a.dry_run)
+    py = node.get("python", "python3")
+    mats = a.scenes.split(",")
+    sh(node, "mkdir -p %s && tar xzf %s -C %s && for m in %s; do %s tools/render-parity/variants.py "
+             "--assets %s --material $m --base-wrapper; done" % (
+        q(node["assets"]), q(rt), q(node["assets"]), " ".join(mats), q(py), q(node["assets"])), dry=a.dry_run)
+
+
 def cmd_build(a):
     node = get_node(a)
-    sh(node, "ninja -C %s -j%d %s" % (q(node["build"]), a.jobs, " ".join(a.targets.split(","))), dry=a.dry_run)
+    if a.configure:
+        if "configure_cmd" not in node:
+            sys.exit("node %s has no configure_cmd" % node["name"])
+        sh(node, node["configure_cmd"], dry=a.dry_run)
+    tmpl = node.get("build_cmd", "ninja -C {build} -j{jobs} {targets}")
+    sh(node, tmpl.format(build=q(node["build"]), jobs=a.jobs, targets=" ".join(a.targets.split(","))),
+       dry=a.dry_run)
     if a.lightrt:
         sh(node, "make -C %s/examples/mtlxrender -j%d %s mtlxrender exrcmp" % (
             q(node["lightrt"]), a.jobs, node.get("lightrt_make", "")), dry=a.dry_run)
@@ -393,8 +476,11 @@ def main():
     p = sub.add_parser("prepare"); p.add_argument("--scenes", default=",".join(BASE_SCENES))
     p = sub.add_parser("variant"); p.add_argument("name"); p.add_argument("--material", required=True)
     p.add_argument("--set", action="append", default=[], required=True)
+    p = sub.add_parser("assets"); p.add_argument("--scenes", default=",".join(BASE_SCENES))
+    p = sub.add_parser("ship"); p.add_argument("--base", help="commit present on the node")
     p = sub.add_parser("build"); p.add_argument("--targets", default="lusdview")
     p.add_argument("--jobs", type=int, default=16); p.add_argument("--lightrt", action="store_true")
+    p.add_argument("--configure", action="store_true", help="run the node's configure_cmd first")
     sub.add_parser("shaders")
     for name in ("run", "compare"):
         p = sub.add_parser(name)
@@ -417,7 +503,7 @@ def main():
     p.add_argument("--box", type=int, default=8); p.add_argument("--heat")
     a = ap.parse_args()
     {"nodes": cmd_nodes, "prepare": cmd_prepare, "variant": cmd_variant, "build": cmd_build,
-     "shaders": cmd_shaders, "run": cmd_run, "compare": cmd_compare, "grid": cmd_grid}[a.cmd](a)
+     "shaders": cmd_shaders, "ship": cmd_ship, "assets": cmd_assets, "run": cmd_run, "compare": cmd_compare, "grid": cmd_grid}[a.cmd](a)
 
 
 if __name__ == "__main__":

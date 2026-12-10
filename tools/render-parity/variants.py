@@ -34,6 +34,7 @@ def symlink_tree(src, dst):
 
 
 def write_wrapper(path, sublayer, material):
+    sublayer = sublayer.replace("\\", "/")   # Windows: USD asset paths use forward slashes
     with open(path, "w") as f:
         f.write('#usda 1.0\n(\n    defaultPrim = "standard_shader_ball_scene"\n'
                 '    metersPerUnit = 0.01\n    upAxis = "Y"\n    startTimeCode = 3\n'
