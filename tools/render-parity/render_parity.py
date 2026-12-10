@@ -27,10 +27,11 @@ RENDERERS = {
     "lusdview-hip": ("hip", "lusdview"), "lusdrender-hip": ("hip", "lusdrender"),
     "lightrt-hip": ("hip", "lightrt"), "cycles": ("ref", "cycles"),
     "lusdview-cuda": ("cuda", "lusdview"), "lusdrender-cuda": ("cuda", "lusdrender"),
+    "lusdview-metal": ("metal", "lusdview"),
     "lusdview-vk": ("vk", "lusdview"), "lusdview-vk-sw": ("vk", "lusdview"),
     "lusdrender-vk": ("vk", "lusdrender"),
 }
-ORDER = {"cpu": 0, "hip": 1, "cuda": 1, "ref": 2, "vk": 3}
+ORDER = {"cpu": 0, "hip": 1, "cuda": 1, "metal": 1, "ref": 2, "vk": 3}
 BALL_CROP_256 = (64, 32, 192, 160)
 
 
@@ -177,7 +178,7 @@ def render_cmd(node, r, usd, conv, out, a):
     gpu = node.get("gpu", {})
     if r.startswith("lusdview-"):
         backend = {"lusdview-hip": "--hip", "lusdview-cuda": "--cuda",
-                   "lusdview-vk": "--backend vk", "lusdview-vk-sw": "--backend vk"}[r]
+                   "lusdview-metal": "--metal-rt", "lusdview-vk": "--backend vk", "lusdview-vk-sw": "--backend vk"}[r]
         cmd = ("%s --headless --path-trace %s --pt-samples %d --pt-max-sss-events %d --pt-denoise off "
                "--pt-variance 0 --pt-firefly-clamp 0 --pt-max-depth %d --pt-rr-depth 99 --frames 8000 "
                "--size %dx%d --camera camera --screenshot %s --linear-output %s %s %s") % (
@@ -203,9 +204,9 @@ def render_cmd(node, r, usd, conv, out, a):
     else:
         sys.exit("unknown renderer " + r)
     cls = RENDERERS[r][0]
-    if cls in ("hip", "cuda", "vk") and gpu.get(cls) is None and r != "cycles":
+    if cls in ("hip", "cuda", "vk", "metal") and gpu.get(cls) is None and r != "cycles":
         return None, None
-    env.update((gpu.get(cls) or {}).get("env", {}) if cls in ("hip", "cuda", "vk") else {})
+    env.update((gpu.get(cls) or {}).get("env", {}) if cls in ("hip", "cuda", "vk", "metal") else {})
     if r in ("lusdview-vk", "lusdview-vk-sw"):
         env["LUSDVIEW_RT_ALLOW_COLD_COMPILE"] = "1"
     if r == "lusdview-vk-sw":

@@ -1827,6 +1827,7 @@ uniform bool uHasShadowMap;
 uniform int uShadowLightSlot;
 uniform mat4 uShadowViewProj;
 uniform sampler2D uShadowMap;
+)glsl" R"glsl(
 uniform bool uHasPointShadowMap;
 uniform vec3 uPointShadowLightPos;
 uniform mat4 uPointShadowViewProj[6];
@@ -1956,6 +1957,7 @@ void main() {
         N = normalize(mat3(tangent, bitangent, N) * normalize(mapped));
     }
     if (uHasMetallicTex) {
+)glsl" R"glsl(
         vec2 uv = applyUv(uUvSet.y == 1 ? vUV1 : vUV,
                           uMetallicUv0, uMetallicUv1);
         metallic = clamp(channelOf(texture(uMetallicTex, uv), uMetallicChannel) *
@@ -2087,6 +2089,7 @@ void main() {
         vec4 lc = uLightColorDiffuse[li];
         vec4 ss = uLightSpecularShape[li];
         int lightType = int(pt.w + 0.5);
+)glsl" R"glsl(
         int sampleCount = (lightType == 2 || lightType == 3 ||
                            lightType == 4 || lightType == 7 ||
                            lightType == 8) ? 8 : 1;
