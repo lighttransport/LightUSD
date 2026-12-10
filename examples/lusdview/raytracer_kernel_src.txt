@@ -1867,7 +1867,12 @@ __device__ F3 productionPath(
     bool exiting=(mediumDepth>0&&mediumInstance[mediumDepth]==ii)||(!front&&mediumDepth==0);float interfaceEtaI=exiting&&mediumDepth==0?m.ior:mediumIor[mediumDepth],interfaceEtaT=exiting?mediumIor[mediumDepth>0?mediumDepth-1:0]:m.ior;float interfaceFr=fresnelDielectric(fmaxf(dot3(n,scale(rd,-1.f)),0.f),interfaceEtaI,interfaceEtaT),interfaceScale=interfaceFr/fmaxf(df0,1e-6f);F3 interfaceF=mk(fminf(fmaxf(f0.x*interfaceScale,0.f),1.f),fminf(fmaxf(f0.y*interfaceScale,0.f),1.f),fminf(fmaxf(f0.z*interfaceScale,0.f),1.f));transmissionC=mk(transmissionC.x*(1.f-interfaceF.x),transmissionC.y*(1.f-interfaceF.y),transmissionC.z*(1.f-interfaceF.z));
     float subsurfaceEntry=(subsurfaceEvents<maxSubsurfaceEvents?m.subsurface:0.f)*
                           (1.f-m.metal)*(1.f-m.transmission);
-    F3 subsurfaceC=ptMul(mk(1.f-interfaceF.x,1.f-interfaceF.y,1.f-interfaceF.z),
+    // Subsurface sits under the specular layer exactly like the diffuse base
+    // (1 - Fv with the specular_weight effective-IOR Fresnel). Using
+    // 1 - specular_weight*F(ior) let too much light into the walk at grazing:
+    // bubblegum (specular_weight 0.383) came out red +1%, blue +2%.
+    F3 sssFv=ptFresnelOpenPbr(fmaxf(dot3(n,scale(rd,-1.f)),0.f),f0,m);
+    F3 subsurfaceC=ptMul(mk(1.f-sssFv.x,1.f-sssFv.y,1.f-sssFv.z),
                          mk(subsurfaceEntry,subsurfaceEntry,subsurfaceEntry));
     float coatR=(m.coatIor-1.f)/(m.coatIor+1.f);
     F3 coatF0=scale(m.coatColor,coatR*coatR);
