@@ -586,3 +586,6 @@ MUJOCO_LOG.TXT
 
 # Full MuJoCo runtime staged by the demo build
 /web/demo/public/mujoco/
+
+# render-parity per-user node config
+tools/render-parity/nodes.json

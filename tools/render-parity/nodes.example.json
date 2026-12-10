@@ -1,0 +1,32 @@
+{
+  "local": {
+    "ssh": "",
+    "repo": "~/src/LightUSD",
+    "build": "~/src/LightUSD/build-lusdview",
+    "blender": "~/local/blender-5.3.0-linux-x64/blender",
+    "assets": "~/work/lightusd-assets",
+    "scratch": "~/tmp/render-parity",
+    "lightrt": "~/work/lightrt",
+    "lightrt_make": "HIP=1",
+    "glslang": "~/local/glslang/bin/glslangValidator",
+    "pxr_python": "~/miniconda3/bin/python3",
+    "gpu": {
+      "hip": {"env": {"HSA_CU_MASK": "0:0-31"}},
+      "vk": {"env": {}},
+      "cuda": null
+    },
+    "cycles_device": "HIP",
+    "cycles_env": {"HSA_CU_MASK": "0:0-31"}
+  },
+  "linux-node": {
+    "ssh": "linux-node",
+    "repo": "~/work/lightusd/dev",
+    "build": "~/work/lightusd/dev/build",
+    "blender": "~/local/blender-5.3.0-linux-x64/blender",
+    "assets": "~/work/lightusd-assets",
+    "scratch": "~/tmp/render-parity",
+    "lightrt": "~/work/lightrt",
+    "gpu": {"hip": null, "vk": null, "cuda": null},
+    "cycles_device": "CPU"
+  }
+}
