@@ -1133,6 +1133,18 @@ __device__ F3 ptFresnelBase(float c,F3 f0,float specW,float metal){
   float q=powf(1.f-fminf(fmaxf(c,0.f),1.f),5.f);
   return mk(f0.x+(f90-f0.x)*q,f0.y+(f90-f0.y)*q,f0.z+(f90-f0.z)*q);
 }
+/* OpenPBR metal Fresnel: Hoffman's F82-tint generalized Schlick (as LightRT's
+ * materialx_schlick, exponent 5, F90 = 1). specular_color is the tint at
+ * mu = 1/7 (~82 deg); a white tint reduces to plain Schlick. */
+__device__ F3 ptFresnelF82(float c,F3 f0,F3 tint){
+  float x=fminf(fmaxf(c,0.f),1.f),om=1.f-x,p=om*om*om*om*om,dip=x*p*om;
+  const float r=.4626644f,factor=17.6513846f; /* (6/7)^5, 1/((1/7)(6/7)^6) */
+  F3 o;
+  o.x=f0.x+(1.f-f0.x)*p-(f0.x+(1.f-f0.x)*r)*(1.f-tint.x)*factor*dip;
+  o.y=f0.y+(1.f-f0.y)*p-(f0.y+(1.f-f0.y)*r)*(1.f-tint.y)*factor*dip;
+  o.z=f0.z+(1.f-f0.z)*p-(f0.z+(1.f-f0.z)*r)*(1.f-tint.z)*factor*dip;
+  return o;
+}
 /* OpenPBR base-layer Fresnel (as LightRT's MaterialX dielectric lobe):
  * specular_weight scales F0 (F0' = weight * F0) and the dielectric part is the
  * exact Fresnel of the effective IOR (1+sqrt F0')/(1-sqrt F0'), which still
@@ -1146,7 +1158,7 @@ __device__ F3 ptFresnelOpenPbr(float c,F3 f0,LU_TH const PtMat& s){
   float r=(s.ior-1.f)/(s.ior+1.f),fd=fminf(fmaxf(r*r*fmaxf(s.specularWeight,0.f),0.f),.99999f),rt=sqrtf(fd);
   float fdi=0.f;if(rt>1e-6f){float eta=(1.f+rt)/(1.f-rt);fdi=fresnelDielectric(c,1.f,eta);}
   float mt=fminf(fmaxf(s.metal,0.f),1.f);
-  F3 fm=fresnelSchlick(c,s.base);
+  F3 fm=ptFresnelF82(c,s.base,s.specularColor);
   return mk(s.specularColor.x*fdi+(fm.x-s.specularColor.x*fdi)*mt,
             s.specularColor.y*fdi+(fm.y-s.specularColor.y*fdi)*mt,
             s.specularColor.z*fdi+(fm.z-s.specularColor.z*fdi)*mt);
