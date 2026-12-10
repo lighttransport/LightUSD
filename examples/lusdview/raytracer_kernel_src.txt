@@ -1323,7 +1323,8 @@ __device__ F3 ptEnvironment(const float* lights,int count,F3 d,F3 clear,
 // Delta paths can hit analytic rectangle and disk lights even though those
 // emitters are not part of the triangle acceleration structure.
 __device__ bool ptDeltaAreaLight(const float* lights,int count,F3 origin,F3 direction,
-                                 float maxT,unsigned mask,F3* emission,float* lightT){
+                                 float maxT,unsigned mask,F3* emission,float* lightT,
+                                 int* lightIndex=nullptr){
   bool found=false;
   for(int i=0;lights&&i<count;++i){
     const float* lp=&lights[i*80];int type=(int)(lp[0]+.5f);
@@ -1348,6 +1349,7 @@ __device__ bool ptDeltaAreaLight(const float* lights,int count,F3 origin,F3 dire
       shape=u*u*(3.f-2.f*u)*powf(fmaxf(cone,0.f),fmaxf(lp[26],0.f));}
     shape*=iesFactor(lp,scale(direction,-1.f));
     maxT=t;*lightT=t;*emission=scale(mk(fmaxf(lp[12],0.f),fmaxf(lp[13],0.f),fmaxf(lp[14],0.f)),shape);found=true;
+    if(lightIndex)*lightIndex=i;
   }
   return found;
 }
@@ -1593,6 +1595,10 @@ __device__ F3 productionPath(
   float subsurfaceG=0.f,previousBsdfPdf=0.f,previousEnvironmentPdf=0.f;
   bool previousDelta=true;
   unsigned previousLightMask=0xffffffffu;
+  // MIS between light sampling and BSDF sampling for disk/rect lights: the
+  // previous vertex's light-selection normalizer, and a light-sampled
+  // contribution held until this vertex's lobe probabilities are known.
+  float previousEligiblePower=0.f;
   const float environmentWeightTotal=ptEnvironmentWeightTotal(
       lightParams,numLights,clear,texels,textures,numTextures);
   const float environmentWeightMax=ptEnvironmentWeightMax(lightParams,numLights);
@@ -1621,6 +1627,22 @@ __device__ F3 productionPath(
         beta=ptMul(beta,tr);}
       L=add(L,ptMul(beta,lightEmission));break;
     }
+    // Near-mirror reflections of area lights: light sampling alone puts all
+    // the energy into rare, huge samples (fireflies on roughness 0.01 gold).
+    // Count the BSDF-sampled hit with the power heuristic against the light
+    // pdf the previous vertex used; the light-sampled side is weighted to
+    // match. Lights do not occlude: the path continues to the surface.
+    {int hitLight=-1;
+     if(bounce>0&&!previousDelta&&!inSubsurface&&mediumDepth==0&&previousEligiblePower>0.f&&
+        previousBsdfPdf>0.f&&ptDeltaAreaLight(lightParams,numLights,ro,rd,t,previousLightMask,
+                                               &lightEmission,&lightT,&hitLight)&&hitLight>=0){
+       const float* hp=&lightParams[hitLight*80];
+       float area=hp[23]>1e-7f?hp[23]:1.f;
+       float cosE=fmaxf(-dot3(rd,norm3(mk(hp[8],hp[9],hp[10]))),1e-6f);
+       float selectPdf=ptLum(mk(hp[12],hp[13],hp[14]))*area/previousEligiblePower;
+       float lightPdf=selectPdf*lightT*lightT/(area*cosE);
+       L=add(L,scale(ptMul(beta,lightEmission),ptPowerHeuristic(previousBsdfPdf,lightPdf)));
+     }}
     if((tri<0||ii<0)&&gsId>=0){L=add(L,ptMul(beta,gsRadiance(gsS,gsF,gsId,rd,gsChunks,gsTime)));break;}
     if(tri<0||ii<0){
       if(!inSubsurface){float mis=previousDelta?1.f:ptPowerHeuristic(previousBsdfPdf,previousEnvironmentPdf);L=add(L,scale(ptMul(beta,ptEnvironment(lightParams,numLights,rd,clear,texels,textures,numTextures,bounce==0)),mis));}
@@ -1694,6 +1716,8 @@ __device__ F3 productionPath(
     if(!(dot3(coatN,geomN)>0.f && dot3(coatN,rd)<-1e-6f))coatN=n;
     L=add(L,ptMul(beta,m.emission));
     bool dielectricDelta=m.transmission>.999f&&m.metal<.001f&&m.rough<=.021f&&m.coatWeight<=0.f;
+    bool neeMisPending=false;F3 neeMisC=mk(0.f,0.f,0.f),neeMisDir=mk(0.f,0.f,1.f);float neeMisLightPdf=0.f;
+    previousEligiblePower=0.f;
     if(!dielectricDelta&&lightParams&&numLights>0){
       float eligiblePower=0.f;int li=0;
       for(int candidate=0;candidate<numLights;++candidate){
@@ -1704,6 +1728,7 @@ __device__ F3 productionPath(
         float power=ptLum(mk(cp[12],cp[13],cp[14]))*area;
         if(ct!=6&&linked&&power>1e-8f){eligiblePower+=power;if(rndf(seed)<power/eligiblePower)li=candidate;}
       }
+      previousEligiblePower=eligiblePower;
       if(eligiblePower>0.f){
         const float* lp=&lightParams[li*80];int lt=(int)(lp[0]+.5f);
         float lightArea=lp[23]>1e-7f?lp[23]:1.f;
@@ -1763,7 +1788,12 @@ __device__ F3 productionPath(
             F3 dc=scale(m.base,(1.f-m.metal)*(1.f-m.transmission)*(1.f-m.subsurface));F3 sc=scale(m.sheenColor,m.sheenWeight*(1.f-m.metal)*(1.f-m.transmission));float cr=(m.coatIor-1.f)/(m.coatIor+1.f);F3 coatF0=scale(m.coatColor,cr*cr);float ignored=0.f;F3 brdf=ptEvaluateReflection(m,n,coatN,v,ld,dc,f0,sc,coatF0,m.coatWeight,0.f,0.f,0.f,&ignored);
             float areaFactor=lt==7?geometryArea:((lt>=1&&lt<=4)?fmaxf(lp[23],1e-7f):1.f);
             F3 E=scale(lightEmission,att*areaFactor*emitterCos*shape*nl/fmaxf(selectPdf,1e-8f));
-            L=add(L,ptMul(beta,ptMul(brdf,E)));
+            // The BSDF-sampled side can only find disk/rect lights on a
+            // traced next segment outside media; elsewhere keep full weight.
+            if((lt==2||lt==3)&&bounce+1<maxDepth&&mediumDepth==0&&!inSubsurface){
+              neeMisPending=true;neeMisC=ptMul(beta,ptMul(brdf,E));neeMisDir=ld;
+              neeMisLightPdf=selectPdf/(fmaxf(att,1e-30f)*areaFactor*fmaxf(emitterCos,1e-6f));
+            }else L=add(L,ptMul(beta,ptMul(brdf,E)));
           }
         }
       }
@@ -1789,8 +1819,15 @@ __device__ F3 productionPath(
     // For near-smooth glass use the same exact dielectric Fresnel factor for
     // reflection and transmission, including total internal reflection.
     float wg=ptLum(dielectricDelta?interfaceF:f0),wc=ptLum(coatC),sum=wd+wt+ws+wg+wc;
-    if(sum<=1e-7f)break;
+    if(sum<=1e-7f){if(neeMisPending)L=add(L,neeMisC);break;}
     float diffuseP=wd/sum,glossyP=dielectricDelta?0.f:wg/sum,coatP=wc/sum;
+    if(neeMisPending){
+      // Same mixture pdf the reflection sampler below assigns to neeMisDir.
+      float bsdfPdf=0.f;
+      ptEvaluateReflection(m,n,coatN,scale(rd,-1.f),neeMisDir,diffuseC,f0,sheenC,coatF0,
+                           m.coatWeight,diffuseP,glossyP,coatP,&bsdfPdf);
+      L=add(L,scale(neeMisC,ptPowerHeuristic(neeMisLightPdf,bsdfPdf)));
+    }
     float envPdf=0.f;
     // Transmission-dominant interfaces already sample the environment through
     // their BSDF. A separate reflection NEE ray for a sub-8% reflection lobe is
