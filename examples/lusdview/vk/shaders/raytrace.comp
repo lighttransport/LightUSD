@@ -2151,6 +2151,17 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
                        vec3(matTexParams[pb + 40u], matTexParams[pb + 41u],
                             matTexParams[pb + 42u]);
   s.base *= baseTexFactor;
+  // displayColor multiplies the base of non-OpenPBR materials, as in the HIP/
+  // CUDA kernel (rt_scene_build keeps it in `cols`) and the raster shaders.
+  // Unbound displayColor gprims get the white "displayColorFallback" material,
+  // so without this they shaded white regardless of their colour:
+  // StandardShaderBall's 0.502 light backplanes made the room ~9% too bright.
+  // An OpenPBR record below replaces s.base and ignores it, as in HIP.
+  if (md.vtxColorAddr != 0ul) {
+    Cols dcb = Cols(md.vtxColorAddr);
+    s.base *= fetchCol(dcb, i0).rgb * w0 + fetchCol(dcb, i1).rgb * bc.x +
+              fetchCol(dcb, i2).rgb * bc.y;
+  }
   s.metallic = clamp(mat(mid, 1u).x, 0.0, 1.0);
   s.roughness = clamp(mat(mid, 1u).y, 0.02, 1.0);
   s.emission = max(mat(mid, 2u).rgb, vec3(0.0));
@@ -2578,9 +2589,10 @@ vec3 ptEnvironment(vec3 d, bool cameraRay) {
 // Analytic area lights are not in the geometry acceleration structure. A
 // delta reflection or refraction must still be able to see their emitting
 // surfaces. Non-delta paths use explicit light sampling instead.
-bool ptDeltaAreaLight(vec3 origin, vec3 direction, float maxT, uint lightMask,
-                      out vec3 emission, out float lightT) {
+bool ptDeltaAreaLightIdx(vec3 origin, vec3 direction, float maxT, uint lightMask,
+                         out vec3 emission, out float lightT, out int lightIndex) {
   bool found = false;
+  lightIndex = -1;
   uint count = uint(lightRows.length()) / RT_LIGHT_ROWS;
   for (uint li = 0u; li < count; ++li) {
     int type = int(light(li, 0u).x + 0.5);
@@ -2617,9 +2629,16 @@ bool ptDeltaAreaLight(vec3 origin, vec3 direction, float maxT, uint lightMask,
     maxT = t;
     lightT = t;
     emission = max(light(li, 3u).rgb, vec3(0.0)) * shape;
+    lightIndex = int(li);
     found = true;
   }
   return found;
+}
+
+bool ptDeltaAreaLight(vec3 origin, vec3 direction, float maxT, uint lightMask,
+                      out vec3 emission, out float lightT) {
+  int ignored;
+  return ptDeltaAreaLightIdx(origin, direction, maxT, lightMask, emission, lightT, ignored);
 }
 
 vec3 ptEnvironmentCellDirection(int cell, vec2 jitter) {
@@ -2708,10 +2727,12 @@ vec3 ptShadowVisibility(PtSurface s, vec3 direction, float maxT,
           : 1.0;
       if (ior > 1.01 && authoredOpacity < 0.999)
         transmission = max(transmission, 1.0 - alpha);
-      vec3 tint = mid != 0xffffffffu
-          ? max(lrt(mid, 2u).rgb, vec3(0.0)) : vec3(1.0);
-      float f0 = pow((ior - 1.0) / max(ior + 1.0, 1.0e-5), 2.0);
-      visibility *= mix(vec3(1.0 - alpha), tint * (1.0 - f0), transmission);
+      // Refractive transmission occludes light sampling, as in the HIP/CUDA
+      // kernel (traverseCutout): the BSDF path already carries light through
+      // the refraction, so tinting the shadow ray through it counted that
+      // light twice (StandardShaderBall glass +14% vs HIP and Cycles).
+      if (transmission > 1.0e-3) return vec3(0.0);
+      visibility *= vec3(1.0 - alpha);
       if (max(max(visibility.r, visibility.g), visibility.b) < 1.0e-3)
         return vec3(0.0);
       continue;
@@ -2721,7 +2742,16 @@ vec3 ptShadowVisibility(PtSurface s, vec3 direction, float maxT,
   return vec3(0.0);  // conservative overflow: never leak light
 }
 
-vec3 ptSampleDirect(PtSurface s, uint iid, vec3 viewDir, inout uint seed) {
+// MIS with BSDF-sampled hits (raytracer_kernel_src.txt mirrors this): for a
+// disk/rect light, when `allowDefer`, the contribution is returned through
+// `deferred` (unweighted) with its solid-angle light pdf, to be weighted once
+// the caller knows the lobe probabilities. `eligibleOut` is the selection
+// normalizer the BSDF-hit side needs.
+vec3 ptSampleDirect(PtSurface s, uint iid, vec3 viewDir, inout uint seed,
+                    bool allowDefer, out bool deferred, out vec3 deferredDir,
+                    out float deferredLightPdf, out float eligibleOut) {
+  deferred = false; deferredDir = vec3(0.0, 0.0, 1.0);
+  deferredLightPdf = 0.0; eligibleOut = 0.0;
   uint count = uint(lightRows.length()) / RT_LIGHT_ROWS;
   if (count == 0u) return vec3(0.0);
   // Sample only authored lights that can contribute to this instance. Dome
@@ -2745,6 +2775,7 @@ vec3 ptSampleDirect(PtSurface s, uint iid, vec3 viewDir, inout uint seed) {
     }
   }
   if (eligiblePower <= 0.0) return vec3(0.0);
+  eligibleOut = eligiblePower;
   int lightType = int(light(li, 0u).x + 0.5);
   float lightArea = light(li, 5u).w > 1.0e-7 ? light(li, 5u).w : 1.0;
   float selectedPower = ptLuminance(light(li, 3u).rgb) * lightArea;
@@ -2824,9 +2855,16 @@ vec3 ptSampleDirect(PtSurface s, uint iid, vec3 viewDir, inout uint seed) {
                                    0.0, 0.0, 0.0, ignoredPdf);
   float areaFactor = lightType >= 1 && lightType <= 4
                          ? max(light(li, 5u).w, 1.0e-7) : 1.0;
-  return visibility * brdf * light(li, 3u).rgb *
+  vec3 contribution = visibility * brdf * light(li, 3u).rgb *
          (attenuation * areaFactor * emitterCosine * shape * nl /
           max(selectionPdf, 1.0e-8));
+  if (allowDefer && (lightType == 2 || lightType == 3)) {
+    deferred = true;
+    deferredDir = toLight;
+    deferredLightPdf = selectionPdf /
+        (max(attenuation, 1.0e-30) * areaFactor * max(emitterCosine, 1.0e-6));
+  }
+  return contribution;
 }
 
 vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
@@ -2840,6 +2878,8 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
   float previousBsdfPdf = 0.0, previousEnvironmentPdf = 0.0;
   bool previousDelta = true;
   uint previousLightMask = 0xffffffffu;
+  // MIS for disk/rect lights: the previous vertex's light-selection normalizer.
+  float previousEligiblePower = 0.0;
   float mediumIor[8]; vec3 mediumSigma[8]; vec3 mediumEmission[8];
   int mediumInstance[8]; int mediumDepth = 0; int heroChannel = -1;
   mediumIor[0] = 1.0; mediumSigma[0] = vec3(0.0);
@@ -2872,7 +2912,24 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
         throughput *= segmentTr;
       }
       radiance += throughput * lightEmission;
-      break;
+      // Lights do not occlude: continue to the surface behind the light.
+      // Inside a medium the segment transmittance was just applied, so stop.
+      if (mediumDepth > 0) break;
+    } else if (bounce > 0u && !previousDelta && !inSubsurface && mediumDepth == 0 &&
+               previousEligiblePower > 0.0 && previousBsdfPdf > 0.0) {
+      // Near-mirror reflections of area lights: count the BSDF-sampled hit
+      // with the power heuristic against the light pdf the previous vertex
+      // used (its light-sampled side is weighted to match). No occlusion.
+      int hitLight;
+      if (ptDeltaAreaLightIdx(ro, rd, hitT, previousLightMask, lightEmission,
+                              lightT, hitLight) && hitLight >= 0) {
+        uint hl = uint(hitLight);
+        float area = light(hl, 5u).w > 1.0e-7 ? light(hl, 5u).w : 1.0;
+        float cosE = max(-dot(rd, normalize(light(hl, 2u).xyz)), 1.0e-6);
+        float selectPdf = ptLuminance(light(hl, 3u).rgb) * area / previousEligiblePower;
+        float lightPdf = selectPdf * lightT * lightT / (area * cosE);
+        radiance += throughput * lightEmission * ptPowerHeuristic(previousBsdfPdf, lightPdf);
+      }
     }
     if (!hitSurface) {
       if (gsId >= 0) {
@@ -2954,7 +3011,18 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
     // A delta interface is evaluated by its sampled ray, including analytic
     // emitters. Sampling its finite-width GGX approximation here would count
     // the same reflection a second time.
-    if (!dielectricDelta) radiance += throughput * ptSampleDirect(s, iid, -rd, seed);
+    bool neeMisPending = false; vec3 neeMisDir; float neeMisLightPdf = 0.0;
+    vec3 neeMisC = vec3(0.0);
+    previousEligiblePower = 0.0;
+    if (!dielectricDelta) {
+      // The BSDF side can only find disk/rect lights on a traced next segment
+      // outside media; elsewhere the light-sampled side keeps full weight.
+      bool allowDefer = bounce + 1u < maxDepth && mediumDepth == 0 && !inSubsurface;
+      vec3 direct = ptSampleDirect(s, iid, -rd, seed, allowDefer, neeMisPending,
+                                   neeMisDir, neeMisLightPdf, previousEligiblePower);
+      if (neeMisPending) neeMisC = throughput * direct;
+      else radiance += throughput * direct;
+    }
     float dielectricF0 = pow((s.ior - 1.0) / (s.ior + 1.0), 2.0);
     vec3 dielectric = s.specularColor * dielectricF0 * s.specularWeight;
     vec3 f0 = mix(dielectric, s.base, s.metallic);
@@ -3005,10 +3073,19 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
     float coatEnergy = ptLuminance(coatCoefficient);
     float energySum = diffuseEnergy + transmissionEnergy + subsurfaceEnergy +
                       glossyEnergy + coatEnergy;
-    if (energySum <= 1.0e-7) break;
+    if (energySum <= 1.0e-7) { if (neeMisPending) radiance += neeMisC; break; }
     float diffuseProbability = diffuseEnergy / energySum;
     float glossyProbability = dielectricDelta ? 0.0 : glossyEnergy / energySum;
     float coatProbability = coatEnergy / energySum;
+    if (neeMisPending) {
+      // Same mixture pdf the reflection sampler below assigns to neeMisDir.
+      float bsdfPdf = 0.0;
+      ptEvaluateReflection(s, -rd, neeMisDir, diffuseCoefficient, f0,
+                           sheenCoefficient, coatF0Color, s.coatWeight,
+                           diffuseProbability, glossyProbability,
+                           coatProbability, bsdfPdf);
+      radiance += neeMisC * ptPowerHeuristic(neeMisLightPdf, bsdfPdf);
+    }
 
     // Explicit environment next-event sampling from a luminance-weighted,
     // equal-solid-angle z/phi distribution. The coarse 32-cell CDF follows
