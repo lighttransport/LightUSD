@@ -131,10 +131,19 @@ foreach(_np path:kSlangSwbvhPathNative path_full:kSlangSwbvhPathFullNative)
   string(REPLACE ":" ";" _np "${_np}")
   list(GET _np 0 _npn)
   list(GET _np 1 _nps)
+  # The MaterialX variant is built at -O0: Slang's default optimizer inlines
+  # the graph evaluator and texture samplers into one huge function, which the
+  # NVIDIA driver (620.70) compiles into code that MMU-faults (Xid 13) and AMD
+  # drivers time out on. -O0 keeps functions separate like glslang does;
+  # its output is bit-identical to glslang on the 5060 Ti.
+  set(_npath_opt "")
+  if(_npn STREQUAL "path_full")
+    set(_npath_opt -O0)
+  endif()
   set(_npath_bin ${LUSDVIEW_SLANG_OUT}/swbvh_${_npn}_native.spv)
   set(_npath_hdr ${LUSDVIEW_SLANG_OUT}/swbvh_${_npn}_native_slang.h)
   add_custom_command(OUTPUT ${_npath_bin} ${_npath_hdr}
-    COMMAND ${LUSDVIEW_SLANGC} -I ${LUSDVIEW_SLANG_DIR} ${LUSDVIEW_SLANG_DIR}/rt/vk/swbvh_${_npn}.slang
+    COMMAND ${LUSDVIEW_SLANGC} ${_npath_opt} -I ${LUSDVIEW_SLANG_DIR} ${LUSDVIEW_SLANG_DIR}/rt/vk/swbvh_${_npn}.slang
             -entry main -stage compute -target spirv -profile spirv_1_5 -fvk-use-scalar-layout
             -warnings-disable 41012,41018,41035 -o ${_npath_bin}
     COMMAND ${CMAKE_COMMAND} -DINPUT=${_npath_bin} -DOUTPUT=${_npath_hdr} -DSYMBOL=${_nps}

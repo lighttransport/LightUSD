@@ -136,6 +136,23 @@ SpirvRef SwbvhSpirv(const void* glslangCode, size_t glslangBytes, SwbvhVariant v
     const size_t size = full ? kSlangSwbvhPathFullNativeSize : kSlangSwbvhPathNativeSize;
     static std::vector<uint32_t> words[2];
     std::vector<uint32_t>& w = words[full ? 1 : 0];
+    // Diagnostics: LUSDVIEW_RT_SLANG_FULL_SPV=<file> replaces only the native
+    // MaterialX variant, so experimental builds of it can be tested without
+    // rebuilding lusdview.
+    const char* fullSpv = full ? std::getenv("LUSDVIEW_RT_SLANG_FULL_SPV") : nullptr;
+    if (w.empty() && fullSpv && fullSpv[0]) {
+      std::ifstream in(fullSpv, std::ios::binary | std::ios::ate);
+      const std::streamoff n = in ? static_cast<std::streamoff>(in.tellg()) : 0;
+      if (n > 0 && n % 4 == 0) {
+        w.resize(static_cast<size_t>(n) / 4);
+        in.seekg(0);
+        in.read(reinterpret_cast<char*>(w.data()), n);
+        std::fprintf(stderr, "[lusdview] compute-BVH path (MaterialX): SPIR-V from %s (%lld bytes)\n",
+                     fullSpv, static_cast<long long>(n));
+      } else {
+        std::fprintf(stderr, "[lusdview] LUSDVIEW_RT_SLANG_FULL_SPV: cannot read %s\n", fullSpv);
+      }
+    }
     if (w.empty()) {
       w.resize(size / 4);
       std::memcpy(w.data(), data, w.size() * 4);
