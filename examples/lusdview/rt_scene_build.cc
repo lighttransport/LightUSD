@@ -2555,4 +2555,78 @@ bool BuildGsplatGpuData(const GsplatKeys& gk, bool srgb, GsplatGpuData* out) {
   return out->splatCount > 0;
 }
 
+uint64_t GaussianGpuBudgetOverrideBytes() {
+  if (const char* value = std::getenv("LUSDVIEW_GAUSSIAN_GPU_BUDGET_MB")) {
+    char* end = nullptr;
+    const unsigned long long mb = std::strtoull(value, &end, 10);
+    if (value[0] != '\0' && end != value && *end == '\0' && mb > 0 &&
+        mb <= (std::numeric_limits<uint64_t>::max)() / (1024ull * 1024ull))
+      return mb * 1024ull * 1024ull;
+  }
+  return 0;
+}
+
+uint64_t GaussianGpuBudgetBytes(uint64_t freeDeviceBytes) {
+  const uint64_t forced = GaussianGpuBudgetOverrideBytes();
+  if (forced) return forced;
+  constexpr uint64_t kHeadroom = 256ull * 1024ull * 1024ull;
+  return freeDeviceBytes > kHeadroom ? freeDeviceBytes - kHeadroom : 0;
+}
+
+uint64_t GaussianHostBytes(const HostScene& hs) {
+  return uint64_t(hs.pointCenters.size()) * sizeof(float) +
+         uint64_t(hs.pointMajorAxes.size()) * sizeof(float) +
+         uint64_t(hs.pointNormals.size()) * sizeof(float) +
+         uint64_t(hs.pointRadii.size()) * sizeof(float) +
+         uint64_t(hs.pointColors.size()) * sizeof(float) +
+         uint64_t(hs.pointOrder.size()) * sizeof(int) +
+         uint64_t(hs.pointBvh.size()) * sizeof(Node) +
+         uint64_t(hs.pointChunks.size()) * sizeof(PointBvhChunk);
+}
+
+void MoveGaussianPoints(HostScene* from, HostScene* to) {
+  to->pointCenters = std::move(from->pointCenters);
+  to->pointMajorAxes = std::move(from->pointMajorAxes);
+  to->pointNormals = std::move(from->pointNormals);
+  to->pointRadii = std::move(from->pointRadii);
+  to->pointColors = std::move(from->pointColors);
+  to->pointOrder = std::move(from->pointOrder);
+  to->pointBvh = std::move(from->pointBvh);
+  to->pointChunks = std::move(from->pointChunks);
+  to->pointCount = from->pointCount;
+  from->pointCount = 0;
+}
+
+int ApplyCyclesGsplats(GsplatGpuData* gs, HostScene* hs) {
+  hs->pointCenters = std::move(gs->splats);
+  hs->pointMajorAxes = std::move(gs->shData);
+  hs->pointRadii.resize(gs->nodes.size());
+  std::memcpy(hs->pointRadii.data(), gs->nodes.data(), gs->nodes.size() * sizeof(uint32_t));
+  hs->pointOrder.assign(gs->chunks.begin(), gs->chunks.end());
+  hs->pointNormals.clear();
+  hs->pointColors.clear();
+  hs->pointBvh.clear();
+  hs->pointChunks.clear();
+  hs->pointCount = gs->splatCount;
+  return int(gs->chunkCount) | int(std::min<uint32_t>(gs->nkeys, 64u) << 24);
+}
+
+void DropUploadedHostArrays(HostScene* hs) {
+  auto drop = [](auto& v) { v.clear(); v.shrink_to_fit(); };
+  HostScene& r = *hs;
+  drop(r.cols); drop(r.uv); drop(r.uv1); drop(r.infl); drop(r.domw);
+  drop(r.geo); drop(r.emask); drop(r.mat); drop(r.backMat); drop(r.face);
+  drop(r.domj);
+  drop(r.matPbr); drop(r.matBase); drop(r.matLightRt); drop(r.matGraph); drop(r.matTex);
+  drop(r.matTexParam);
+  drop(r.texels); drop(r.textures); drop(r.lightParams);
+  drop(r.volDens); drop(r.volParams);
+  // Gaussian/analytic-point arrays are device-resident after the upload and
+  // are not part of triangle refit.
+  drop(r.pointCenters); drop(r.pointMajorAxes); drop(r.pointNormals);
+  drop(r.pointRadii); drop(r.pointColors); drop(r.pointOrder);
+  drop(r.pointBvh); drop(r.pointChunks);
+  r.pointCount = 0;
+}
+
 }  // namespace lusdview

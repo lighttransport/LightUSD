@@ -345,4 +345,46 @@ bool BuildGsplatGpuData(const GsplatKeys& keys, bool srgb, GsplatGpuData* out);
 // Device budget for the splat buffers: LUSDVIEW_GSPLAT_VRAM_MB, default 4 GiB.
 uint64_t GsplatGpuBudgetBytes();
 
+// ---- Device-upload preparation shared by the GPU path tracers (HIP/OpenCL/
+// Metal via hipew, CUDA, Vulkan compute-BVH; D3D12 next) --------------------
+
+// Pack MaterialX geomprops into the kernel lookup table: one descriptor per
+// usable prop (1-4, 9 or 16 components, exactly valuesPerComponent values per
+// component) and their values concatenated in order.
+uint32_t MaterialXGeomPropHash(const std::string& name);  // lightrt_mtlx_bridge.hh
+template <typename Prop, typename Desc>
+void PackGeomProps(const std::vector<Prop>& props, size_t valuesPerComponent,
+                   std::vector<Desc>* desc, std::vector<float>* values) {
+  desc->clear();
+  values->clear();
+  for (const Prop& prop : props) {
+    if (((prop.components < 1 || prop.components > 4) &&
+         prop.components != 9 && prop.components != 16) ||
+        prop.values.size() != valuesPerComponent * prop.components) continue;
+    Desc d{};
+    d.hash = MaterialXGeomPropHash(prop.name);
+    d.components = prop.components;
+    d.valueOffset = static_cast<uint32_t>(values->size());
+    desc->push_back(d);
+    values->insert(values->end(), prop.values.begin(), prop.values.end());
+  }
+}
+
+// LUSDVIEW_GAUSSIAN_GPU_BUDGET_MB in bytes, or 0 when unset/invalid.
+uint64_t GaussianGpuBudgetOverrideBytes();
+// Budget for resident analytic-Gaussian buffers: the env override, else the
+// free device memory less 256 MiB headroom (0 = unknown, no limit).
+uint64_t GaussianGpuBudgetBytes(uint64_t freeDeviceBytes);
+// Host bytes of the analytic-Gaussian point arrays the kernel consumes.
+uint64_t GaussianHostBytes(const HostScene& hs);
+// Move the point arrays (centers .. chunks, count) from one scene to another;
+// the source keeps pointCount 0 (used for chunk paging).
+void MoveGaussianPoints(HostScene* from, HostScene* to);
+// Replace the analytic point arrays with the Cycles splat encoding (the
+// kernel sees pointCount < 0 with this). Returns the kernel's chunk word:
+// chunkCount | min(nkeys, 64) << 24.
+int ApplyCyclesGsplats(GsplatGpuData* gs, HostScene* hs);
+// After upload, a scene retained for refit keeps only tris/nrms/BVH/instances.
+void DropUploadedHostArrays(HostScene* hs);
+
 }  // namespace lusdview

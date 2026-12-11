@@ -9897,18 +9897,7 @@ void VulkanRenderer::appendMesh(const DrawMeshCPU& sm) {
     if (!sm.geomProps.empty()) {
       std::vector<RtGeomPropDescGPU> props;
       std::vector<float> values;
-      for (const DrawGeomPropCPU& prop : sm.geomProps) {
-        if (((prop.components < 1 || prop.components > 4) &&
-             prop.components != 9 && prop.components != 16) ||
-            prop.values.size() != sm.vertices.size() * prop.components)
-          continue;
-        RtGeomPropDescGPU desc{};
-        desc.hash = MaterialXGeomPropHash(prop.name);
-        desc.components = prop.components;
-        desc.valueOffset = static_cast<uint32_t>(values.size());
-        props.push_back(desc);
-        values.insert(values.end(), prop.values.begin(), prop.values.end());
-      }
+      PackGeomProps(sm.geomProps, sm.vertices.size(), &props, &values);
       if (!props.empty() && !values.empty() &&
           createHostBuffer(props.size() * sizeof(RtGeomPropDescGPU),
                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, props.data(),
@@ -11484,14 +11473,7 @@ void VulkanRenderer::rebuildTlas() {
   // device budget required the raster fallback.  On a large splat this transient
   // peak was enough to trigger an allocation failure even though the fallback
   // itself needed no RT point buffers.
-  uint64_t forcedPointBudget = 0;
-  if (const char *value = std::getenv("LUSDVIEW_GAUSSIAN_GPU_BUDGET_MB")) {
-    char *end = nullptr;
-    const unsigned long long mb = std::strtoull(value, &end, 10);
-    if (value[0] != '\0' && end != value && *end == '\0' && mb > 0 &&
-        mb <= (std::numeric_limits<uint64_t>::max)() / (1024ull * 1024ull))
-      forcedPointBudget = mb * 1024ull * 1024ull;
-  }
+  uint64_t forcedPointBudget = GaussianGpuBudgetOverrideBytes();
   if (forcedPointBudget == 0) {
     uint64_t used = 0, budget = 0;
     constexpr uint64_t kPointHeadroom = 256ull * 1024ull * 1024ull;
@@ -13521,17 +13503,7 @@ void VulkanRenderer::rebuildSwBvh() {
   ok = uploadInts(hs.face, &swFaceBuf_, &swFaceMem_) && ok;
   std::vector<HostGeomPropDesc> geomPropDesc;
   std::vector<float> geomPropValues;
-  for (const HostGeomProp& prop : hs.geomProps) {
-    if (((prop.components < 1 || prop.components > 4) &&
-         prop.components != 9 && prop.components != 16) ||
-        prop.values.size() != hs.triCount * 3u * prop.components) continue;
-    HostGeomPropDesc desc;
-    desc.hash = MaterialXGeomPropHash(prop.name);
-    desc.components = prop.components;
-    desc.valueOffset = static_cast<uint32_t>(geomPropValues.size());
-    geomPropDesc.push_back(desc);
-    geomPropValues.insert(geomPropValues.end(), prop.values.begin(), prop.values.end());
-  }
+  PackGeomProps(hs.geomProps, hs.triCount * 3u, &geomPropDesc, &geomPropValues);
   const HostGeomPropDesc dummyGeomPropDesc{};
   const float dummyGeomPropValue = 0.0f;
   ok = createHostBuffer(geomPropDesc.empty() ? sizeof(dummyGeomPropDesc) :

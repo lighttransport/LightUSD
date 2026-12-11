@@ -405,62 +405,24 @@ bool HipRayTracer::build(const DrawScene& scene, size_t maxTris,
                      double(gs.bytes()) / (1024.0 * 1024.0),
                      double(GsplatGpuBudgetBytes()) / (1024.0 * 1024.0));
       } else {
-        hs.pointCenters = std::move(gs.splats);
-        hs.pointMajorAxes = std::move(gs.shData);
-        hs.pointRadii.resize(gs.nodes.size());
-        std::memcpy(hs.pointRadii.data(), gs.nodes.data(),
-                    gs.nodes.size() * sizeof(uint32_t));
-        hs.pointOrder.assign(gs.chunks.begin(), gs.chunks.end());
-        hs.pointNormals.clear();
-        hs.pointColors.clear();
-        hs.pointBvh.clear();
-        hs.pointChunks.clear();
-        hs.pointCount = gs.splatCount;
-        gsChunkCount = int(gs.chunkCount) |
-                       int(std::min<uint32_t>(gs.nkeys, 64u) << 24);
+        gsChunkCount = ApplyCyclesGsplats(&gs, &hs);
         gsActive_ = true;
         std::fprintf(stderr, "HIP Cycles gsplat kernel: %u splat(s) in %u chunk(s)\n",
                      gs.splatCount, gs.chunkCount);
       }
     }
   }
-  const uint64_t gaussianBytes =
-      uint64_t(hs.pointCenters.size()) * sizeof(float) +
-      uint64_t(hs.pointMajorAxes.size()) * sizeof(float) +
-      uint64_t(hs.pointNormals.size()) * sizeof(float) +
-      uint64_t(hs.pointRadii.size()) * sizeof(float) +
-      uint64_t(hs.pointColors.size()) * sizeof(float) +
-      uint64_t(hs.pointOrder.size()) * sizeof(int) +
-      uint64_t(hs.pointBvh.size()) * sizeof(Node) +
-      uint64_t(hs.pointChunks.size()) * sizeof(PointBvhChunk);
-  uint64_t gaussianBudget = 0;
-  if (const char* value = std::getenv("LUSDVIEW_GAUSSIAN_GPU_BUDGET_MB")) {
-    char* end = nullptr;
-    const unsigned long long mb = std::strtoull(value, &end, 10);
-    if (value[0] != '\0' && end != value && *end == '\0' && mb > 0 &&
-        mb <= (std::numeric_limits<uint64_t>::max)() / (1024ull * 1024ull))
-      gaussianBudget = mb * 1024ull * 1024ull;
-  }
+  const uint64_t gaussianBytes = GaussianHostBytes(hs);
+  uint64_t gaussianBudget = GaussianGpuBudgetOverrideBytes();
   if (gaussianBudget == 0 && hipMemGetInfo) {
     size_t freeBytes = 0, totalBytes = 0;
-    if (hipMemGetInfo(&freeBytes, &totalBytes) == hipSuccess) {
-      constexpr uint64_t kHeadroom = 256ull * 1024ull * 1024ull;
-      if (freeBytes > kHeadroom) gaussianBudget = freeBytes - kHeadroom;
-    }
+    if (hipMemGetInfo(&freeBytes, &totalBytes) == hipSuccess)
+      gaussianBudget = GaussianGpuBudgetBytes(freeBytes);
   }
   if (!gsActive_ && gaussianBudget != 0 && gaussianBytes > gaussianBudget) {
     pointPaging_ = true;
     pointHost_.reset(new HostScene());
-    pointHost_->pointCenters = std::move(hs.pointCenters);
-    pointHost_->pointMajorAxes = std::move(hs.pointMajorAxes);
-    pointHost_->pointNormals = std::move(hs.pointNormals);
-    pointHost_->pointRadii = std::move(hs.pointRadii);
-    pointHost_->pointColors = std::move(hs.pointColors);
-    pointHost_->pointOrder = std::move(hs.pointOrder);
-    pointHost_->pointBvh = std::move(hs.pointBvh);
-    pointHost_->pointChunks = std::move(hs.pointChunks);
-    pointHost_->pointCount = hs.pointCount;
-    hs.pointCount = 0;
+    MoveGaussianPoints(&hs, pointHost_.get());
     std::fprintf(stderr,
                  "HIP Gaussian buffers: %.1f MiB exceed %.1f MiB; paging %zu chunk(s)\n",
                  double(gaussianBytes) / (1024.0 * 1024.0),
@@ -568,17 +530,7 @@ bool HipRayTracer::build(const DrawScene& scene, size_t maxTris,
   {
     std::vector<HostGeomPropDesc> desc;
     std::vector<float> values;
-    for (const HostGeomProp& prop : hs.geomProps) {
-      if (((prop.components < 1 || prop.components > 4) &&
-           prop.components != 9 && prop.components != 16) ||
-          prop.values.size() != hs.triCount * 3u * prop.components) continue;
-      HostGeomPropDesc d;
-      d.hash = MaterialXGeomPropHash(prop.name);
-      d.components = prop.components;
-      d.valueOffset = static_cast<uint32_t>(values.size());
-      desc.push_back(d);
-      values.insert(values.end(), prop.values.begin(), prop.values.end());
-    }
+    PackGeomProps(hs.geomProps, hs.triCount * 3u, &desc, &values);
     geomPropCount_ = static_cast<int>(desc.size());
     if (geomPropCount_ > 0) {
       if (!up(desc.data(), desc.size() * sizeof(HostGeomPropDesc), &dGeomPropDesc_) ||
@@ -592,23 +544,7 @@ bool HipRayTracer::build(const DrawScene& scene, size_t maxTris,
   // Refit only needs tris/nrms/blas/tlas/instances; drop the pose-invariant
   // arrays (texels alone can be hundreds of MB) now that they are on the device.
   if (retained_) {
-    HostScene& r = *retained_;
-    auto drop = [](auto& v) { v.clear(); v.shrink_to_fit(); };
-    drop(r.cols); drop(r.uv); drop(r.uv1); drop(r.infl); drop(r.domw);
-    drop(r.geo); drop(r.emask); drop(r.mat); drop(r.backMat); drop(r.face);
-    drop(r.domj);
-    drop(r.matPbr); drop(r.matBase); drop(r.matLightRt); drop(r.matGraph); drop(r.matTex);
-    drop(r.matTexParam);
-    drop(r.texels); drop(r.textures); drop(r.lightParams);
-    drop(r.volDens); drop(r.volParams);
-    // Gaussian/analytic-point arrays are device-resident after the upload and
-    // are not part of triangle refit. Keeping their centers, axes, ordering,
-    // and BVH in the retained host scene needlessly duplicates large splat
-    // fields on AMD systems.
-    drop(r.pointCenters); drop(r.pointMajorAxes); drop(r.pointNormals);
-    drop(r.pointRadii); drop(r.pointColors); drop(r.pointOrder);
-    drop(r.pointBvh); drop(r.pointChunks);
-    r.pointCount = 0;
+    DropUploadedHostArrays(retained_.get());
   }
   return true;
 }

@@ -775,62 +775,24 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
                      double(gs.bytes()) / (1024.0 * 1024.0),
                      double(GsplatGpuBudgetBytes()) / (1024.0 * 1024.0));
       } else {
-        hs.pointCenters = std::move(gs.splats);
-        hs.pointMajorAxes = std::move(gs.shData);
-        hs.pointRadii.resize(gs.nodes.size());
-        std::memcpy(hs.pointRadii.data(), gs.nodes.data(),
-                    gs.nodes.size() * sizeof(uint32_t));
-        hs.pointOrder.assign(gs.chunks.begin(), gs.chunks.end());
-        hs.pointNormals.clear();
-        hs.pointColors.clear();
-        hs.pointBvh.clear();
-        hs.pointChunks.clear();
-        hs.pointCount = gs.splatCount;
-        gsChunkCount = int(gs.chunkCount) |
-                       int(std::min<uint32_t>(gs.nkeys, 64u) << 24);
+        gsChunkCount = ApplyCyclesGsplats(&gs, &hs);
         gsActive_ = true;
         std::fprintf(stderr, "CUDA Cycles gsplat kernel: %u splat(s) in %u chunk(s)\n",
                      gs.splatCount, gs.chunkCount);
       }
     }
   }
-  const uint64_t gaussianBytes =
-      uint64_t(hs.pointCenters.size()) * sizeof(float) +
-      uint64_t(hs.pointMajorAxes.size()) * sizeof(float) +
-      uint64_t(hs.pointNormals.size()) * sizeof(float) +
-      uint64_t(hs.pointRadii.size()) * sizeof(float) +
-      uint64_t(hs.pointColors.size()) * sizeof(float) +
-      uint64_t(hs.pointOrder.size()) * sizeof(int) +
-      uint64_t(hs.pointBvh.size()) * sizeof(Node) +
-      uint64_t(hs.pointChunks.size()) * sizeof(PointBvhChunk);
-  uint64_t gaussianBudget = 0;
-  if (const char* value = std::getenv("LUSDVIEW_GAUSSIAN_GPU_BUDGET_MB")) {
-    char* end = nullptr;
-    const unsigned long long mb = std::strtoull(value, &end, 10);
-    if (value[0] != '\0' && end != value && *end == '\0' && mb > 0 &&
-        mb <= (std::numeric_limits<uint64_t>::max)() / (1024ull * 1024ull))
-      gaussianBudget = mb * 1024ull * 1024ull;
-  }
+  const uint64_t gaussianBytes = GaussianHostBytes(hs);
+  uint64_t gaussianBudget = GaussianGpuBudgetOverrideBytes();
   if (gaussianBudget == 0 && cuMemGetInfo) {
     size_t freeBytes = 0, totalBytes = 0;
-    if (cuMemGetInfo(&freeBytes, &totalBytes) == CUDA_SUCCESS) {
-      constexpr uint64_t kHeadroom = 256ull * 1024ull * 1024ull;
-      if (freeBytes > kHeadroom) gaussianBudget = freeBytes - kHeadroom;
-    }
+    if (cuMemGetInfo(&freeBytes, &totalBytes) == CUDA_SUCCESS)
+      gaussianBudget = GaussianGpuBudgetBytes(freeBytes);
   }
   if (!gsActive_ && gaussianBudget != 0 && gaussianBytes > gaussianBudget) {
     pointPaging_ = true;
     pointHost_.reset(new HostScene());
-    pointHost_->pointCenters = std::move(hs.pointCenters);
-    pointHost_->pointMajorAxes = std::move(hs.pointMajorAxes);
-    pointHost_->pointNormals = std::move(hs.pointNormals);
-    pointHost_->pointRadii = std::move(hs.pointRadii);
-    pointHost_->pointColors = std::move(hs.pointColors);
-    pointHost_->pointOrder = std::move(hs.pointOrder);
-    pointHost_->pointBvh = std::move(hs.pointBvh);
-    pointHost_->pointChunks = std::move(hs.pointChunks);
-    pointHost_->pointCount = hs.pointCount;
-    hs.pointCount = 0;
+    MoveGaussianPoints(&hs, pointHost_.get());
     std::fprintf(stderr,
                  "CUDA Gaussian buffers: %.1f MiB exceed %.1f MiB; paging %zu chunk(s)\n",
                  double(gaussianBytes) / (1024.0 * 1024.0),
@@ -948,17 +910,7 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
   {
     std::vector<HostGeomPropDesc> desc;
     std::vector<float> values;
-    for (const HostGeomProp& prop : hs.geomProps) {
-      if (((prop.components < 1 || prop.components > 4) &&
-           prop.components != 9 && prop.components != 16) ||
-          prop.values.size() != hs.triCount * 3u * prop.components) continue;
-      HostGeomPropDesc d;
-      d.hash = MaterialXGeomPropHash(prop.name);
-      d.components = prop.components;
-      d.valueOffset = static_cast<uint32_t>(values.size());
-      desc.push_back(d);
-      values.insert(values.end(), prop.values.begin(), prop.values.end());
-    }
+    PackGeomProps(hs.geomProps, hs.triCount * 3u, &desc, &values);
     geomPropCount_ = static_cast<int>(desc.size());
     if (geomPropCount_ > 0) {
       if (!up(desc.data(), desc.size() * sizeof(HostGeomPropDesc), &dGeomPropDesc_) ||
