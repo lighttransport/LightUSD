@@ -101,6 +101,7 @@
 #include "raytrace_swbvh_path_slang.h"
 #include "swbvh_native_slang.h"
 #include "swbvh_path_native_slang.h"
+#include "swbvh_path_full_native_slang.h"
 #if defined(LUSDVIEW_HAVE_GLSL_PROBE) && LUSDVIEW_HAVE_GLSL_PROBE
 #include "swbvh_probe_glsl.h"
 #endif
@@ -134,15 +135,20 @@ SpirvRef SwbvhSpirv(const void* glslangCode, size_t glslangBytes, SwbvhVariant v
     }
     return {w.data(), w.size() * 4};
   }
-  if (env && variant == SwbvhVariant::Path && std::strcmp(env, "native") == 0) {
-    static std::vector<uint32_t> words;
-    if (words.empty()) {
-      words.resize(kSlangSwbvhPathNativeSize / 4);
-      std::memcpy(words.data(), kSlangSwbvhPathNative, words.size() * 4);
-      std::fprintf(stderr, "[lusdview] compute-BVH path: native Slang SPIR-V (%zu bytes)\n",
-                   kSlangSwbvhPathNativeSize);
+  if (env && (variant == SwbvhVariant::Path || variant == SwbvhVariant::PathFull) &&
+      std::strcmp(env, "native") == 0) {
+    const bool full = variant == SwbvhVariant::PathFull;
+    const unsigned char* data = full ? kSlangSwbvhPathFullNative : kSlangSwbvhPathNative;
+    const size_t size = full ? kSlangSwbvhPathFullNativeSize : kSlangSwbvhPathNativeSize;
+    static std::vector<uint32_t> words[2];
+    std::vector<uint32_t>& w = words[full ? 1 : 0];
+    if (w.empty()) {
+      w.resize(size / 4);
+      std::memcpy(w.data(), data, w.size() * 4);
+      std::fprintf(stderr, "[lusdview] compute-BVH path%s: native Slang SPIR-V (%zu bytes)\n",
+                   full ? " (MaterialX)" : "", size);
     }
-    return {words.data(), words.size() * 4};
+    return {w.data(), w.size() * 4};
   }
   if (env && env[0] == '1') {
     static const unsigned char* const kData[] = {kSlangSwbvhCompact, kSlangSwbvhFull,

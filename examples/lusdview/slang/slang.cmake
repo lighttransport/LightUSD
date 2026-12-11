@@ -150,20 +150,25 @@ add_custom_command(OUTPUT ${_native_bin} ${_native_hdr}
   DEPENDS ${LUSDVIEW_SLANG_DIR}/rt/entry/swbvh_probe.slang ${LUSDVIEW_SLANG_MODULES}
   COMMENT "slangc swbvh_probe.slang (native)" VERBATIM)
 list(APPEND LUSDVIEW_SLANG_SWBVH_HEADERS ${_native_hdr})
-# Native Slang production path tracer (compact variant: no MaterialX graph),
-# ported from raytrace_swbvh.comp; replaces the Path variant under
+# Native Slang production path tracers (path = no MaterialX graph, path_full =
+# with it), ported from raytrace_swbvh.comp; replace Path/PathFull under
 # LUSDVIEW_RT_SLANG=native.
-set(_npath_bin ${LUSDVIEW_SLANG_OUT}/swbvh_path_native.spv)
-set(_npath_hdr ${LUSDVIEW_SLANG_OUT}/swbvh_path_native_slang.h)
-add_custom_command(OUTPUT ${_npath_bin} ${_npath_hdr}
-  COMMAND ${LUSDVIEW_SLANGC} -I ${LUSDVIEW_SLANG_DIR} ${LUSDVIEW_SLANG_DIR}/rt/vk/swbvh_path.slang
-          -entry main -stage compute -target spirv -profile spirv_1_5 -fvk-use-scalar-layout
-          -warnings-disable 41012,41018,41035 -o ${_npath_bin}
-  COMMAND ${CMAKE_COMMAND} -DINPUT=${_npath_bin} -DOUTPUT=${_npath_hdr} -DSYMBOL=kSlangSwbvhPathNative
-          -P ${LUSDVIEW_SLANG_DIR}/embed_words.cmake
-  DEPENDS ${LUSDVIEW_SLANG_DIR}/rt/vk/swbvh_path.slang ${LUSDVIEW_SLANG_MODULES}
-  COMMENT "slangc swbvh_path.slang (native path tracer)" VERBATIM)
-list(APPEND LUSDVIEW_SLANG_SWBVH_HEADERS ${_npath_hdr})
+foreach(_np path:kSlangSwbvhPathNative path_full:kSlangSwbvhPathFullNative)
+  string(REPLACE ":" ";" _np "${_np}")
+  list(GET _np 0 _npn)
+  list(GET _np 1 _nps)
+  set(_npath_bin ${LUSDVIEW_SLANG_OUT}/swbvh_${_npn}_native.spv)
+  set(_npath_hdr ${LUSDVIEW_SLANG_OUT}/swbvh_${_npn}_native_slang.h)
+  add_custom_command(OUTPUT ${_npath_bin} ${_npath_hdr}
+    COMMAND ${LUSDVIEW_SLANGC} -I ${LUSDVIEW_SLANG_DIR} ${LUSDVIEW_SLANG_DIR}/rt/vk/swbvh_${_npn}.slang
+            -entry main -stage compute -target spirv -profile spirv_1_5 -fvk-use-scalar-layout
+            -warnings-disable 41012,41018,41035 -o ${_npath_bin}
+    COMMAND ${CMAKE_COMMAND} -DINPUT=${_npath_bin} -DOUTPUT=${_npath_hdr} -DSYMBOL=${_nps}
+            -P ${LUSDVIEW_SLANG_DIR}/embed_words.cmake
+    DEPENDS ${LUSDVIEW_SLANG_DIR}/rt/vk/swbvh_${_npn}.slang ${LUSDVIEW_SLANG_MODULES}
+    COMMENT "slangc swbvh_${_npn}.slang (native path tracer)" VERBATIM)
+  list(APPEND LUSDVIEW_SLANG_SWBVH_HEADERS ${_npath_hdr})
+endforeach()
 find_program(LUSDVIEW_GLSLANG glslangValidator HINTS ENV VULKAN_SDK PATH_SUFFIXES bin)
 if(LUSDVIEW_GLSLANG)
   set(_probe_bin ${LUSDVIEW_SLANG_OUT}/swbvh_probe_glsl.spv)

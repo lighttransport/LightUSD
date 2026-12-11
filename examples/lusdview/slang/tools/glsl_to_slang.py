@@ -54,7 +54,7 @@ def rewrite_calls(s, name, fn):
         args = split_args(s[o + 1:c])
         rep = fn([a.strip() for a in args])
         s = s[:m.start()] + rep + s[c + 1:]
-        pos = m.start() + len(rep) if rep.startswith(name) else m.start()
+        pos = m.start() + len(name) + 1 if rep.startswith(name + "(") else m.start()
 
 
 BINDINGS = '''
@@ -149,12 +149,24 @@ def convert(src):
         r'\bsampler2D\b': 'Sampler2D',
     }
     s = s.replace('[[dont_unroll]]', '[loop]')
+    # mix(x, y, bvec) is a per-lane select in GLSL, not a lerp (NaN/inf-safe).
+    cmp = {'equal': '==', 'notEqual': '!=', 'greaterThan': '>', 'lessThan': '<',
+           'greaterThanEqual': '>=', 'lessThanEqual': '<='}
+    def mixsel(a):
+        m = re.match(r'(\w+)\s*\((.*)\)$', a[2], re.S) if len(a) == 3 else None
+        if m and m.group(1) in cmp:
+            c = split_args(m.group(2))
+            return 'select((%s %s %s), %s, %s)' % (c[0].strip(), cmp[m.group(1)], c[1].strip(), a[1], a[0])
+        return 'mix(%s)' % ', '.join(a)
+    s = rewrite_calls(s, 'mix', mixsel)
     for k, v in words.items():
         s = re.sub(k, v, s)
 
     s = rewrite_calls(s, 'atan', lambda a: ('atan2(%s, %s)' % (a[0], a[1])) if len(a) == 2
                       else 'atan(%s)' % a[0])
     s = rewrite_calls(s, 'greaterThan', lambda a: '(%s > %s)' % (a[0], a[1]))
+    for k, op in (('greaterThanEqual', '>='), ('lessThanEqual', '<='), ('notEqual', '!='), ('equal', '==')):
+        s = rewrite_calls(s, k, lambda a, op=op: '(%s %s %s)' % (a[0], op, a[1]))
     s = rewrite_calls(s, 'lessThan', lambda a: '(%s < %s)' % (a[0], a[1]))
     s = rewrite_calls(s, 'textureLod', lambda a: '%s.SampleLevel(%s, %s)' % (a[0], a[1], a[2]))
     s = rewrite_calls(s, 'imageLoad', lambda a: '%s[%s]' % (a[0], a[1]))
@@ -183,7 +195,7 @@ def convert(src):
     anchor = s.find('\nstatic ')
     first_fn = re.search(r'^(float[234]?|int|uint|bool|void)\s+\w+\s*\(', s, re.M)
     at = min(x for x in (anchor, first_fn.start() if first_fn else len(s)) if x >= 0)
-    header = ('// GENERATED once from raytrace_swbvh.comp (path, no MaterialX graph) by\n'
+    header = ('// GENERATED once from raytrace_swbvh.comp (path variant) by\n'
               '// slang/tools/glsl_to_slang.py, then maintained as native Slang.\n'
               '#define LUSDVIEW_RT_PTEXTURE_IMAGE_CAP 256\n')
     return header + s[:at] + BINDINGS + s[at:]

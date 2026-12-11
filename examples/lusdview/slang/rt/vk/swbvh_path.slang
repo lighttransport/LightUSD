@@ -1,4 +1,4 @@
-// GENERATED once from raytrace_swbvh.comp (path, no MaterialX graph) by
+// GENERATED once from raytrace_swbvh.comp (path variant) by
 // slang/tools/glsl_to_slang.py, then maintained as native Slang.
 #define LUSDVIEW_RT_PTEXTURE_IMAGE_CAP 256
 
@@ -174,7 +174,7 @@ float3 linearToSrgb(float3 c) {
   c = clamp(c, 0.0, 1.0);
   float3 lo = c * 12.92;
   float3 hi = 1.055 * pow(c, float3(1.0 / 2.4)) - 0.055;
-  return lerp(lo, hi, (c > float3(0.0031308)));
+  return select((c > float3(0.0031308)), hi, lo);
 }
 
 uint gsChunkCount() { return uint(bufLen(gsC)) / 2u; }
@@ -330,8 +330,7 @@ float3 cyclesSplatRadiance(int id, float3 d) {
     uint st = min(uint(fk), K - 2u);
     float tk = fk - float(st);
     uint d0 = dcBase + (uint(id) * K + st) * 3u;
-    float3 dc = lerp(float3(gsF[d0], gsF[d0 + 1u], gsF[d0 + 2u]),
-                  float3(gsF[d0 + 3u], gsF[d0 + 4u], gsF[d0 + 5u]), tk);
+    float3 dc = lerp(float3(gsF[d0], gsF[d0 + 1u], gsF[d0 + 2u]), float3(gsF[d0 + 3u], gsF[d0 + 4u], gsF[d0 + 5u]), tk);
     float3 dc0 = float3(gsF[shOff], gsF[shOff + 1u], gsF[shOff + 2u]);
     c += (dc - dc0) * bs[0];
   }
@@ -458,10 +457,8 @@ float swIesFactor(uint li, float3 lightToPoint) {
   int x0 = int(floor(fx)) % 6;
   int x1 = (x0 + 1) % 6;
   float tx = frac(fx);
-  float a0 = lerp(swIesSample(li, y0 * 6 + x0),
-                 swIesSample(li, y0 * 6 + x1), tx);
-  float a1 = lerp(swIesSample(li, y1 * 6 + x0),
-                 swIesSample(li, y1 * 6 + x1), tx);
+  float a0 = lerp(swIesSample(li, y0 * 6 + x0), swIesSample(li, y0 * 6 + x1), tx);
+  float a1 = lerp(swIesSample(li, y1 * 6 + x0), swIesSample(li, y1 * 6 + x1), tx);
   return lerp(a0, a1, ty);
 }
 
@@ -663,8 +660,7 @@ float4 swSampleTexture(int id, float2 uv, float2 duvdx, float2 duvdy,
                           float2(td.width - 1, td.height - 1)));
   int2 p1 = min(p0 + int2(1), int2(td.width - 1, td.height - 1));
   float2 f = frac(p);
-  return lerp(lerp(swTexel(td, p0.x, p0.y), swTexel(td, p1.x, p0.y), f.x),
-             lerp(swTexel(td, p0.x, p1.y), swTexel(td, p1.x, p1.y), f.x), f.y);
+  return lerp(lerp(swTexel(td, p0.x, p0.y), swTexel(td, p1.x, p0.y), f.x), lerp(swTexel(td, p0.x, p1.y), swTexel(td, p1.x, p1.y), f.x), f.y);
 }
 
 float4 swSampleGraphTexture(int id, float2 uv, uint face, float4 missing,
@@ -1144,8 +1140,7 @@ float3 swApproxLayerColor(int iid, int tri, float2 bc) {
                                            float3(0.2126, 0.7152, 0.0722)) *
                                        subsurfaceScale, 0.0)) * 8.0,
                                0.0, 1.0);
-      float diffusionShape = lerp(0.25 + 0.75 * pow(1.0 - nl, 2.0),
-                                 0.25 + 0.75 * (1.0 - nl), radiusGain);
+      float diffusionShape = lerp(0.25 + 0.75 * pow(1.0 - nl, 2.0), 0.25 + 0.75 * (1.0 - nl), radiusGain);
       float3 subsurfaceLobe = subsurfaceColor * subsurface *
                             diffusionShape / 3.14159265;
       float coatNh = max(dot(N, H), 0.0), coatNv = max(dot(N, V), 1e-4);
@@ -2175,8 +2170,7 @@ float3 swPtSampleDirectMis(SwPtSurface s, int iid, float3 v, inout uint seed,
   if (max(max(visibility.r, visibility.g), visibility.b) < 1.0e-4)
     return float3(0.0);
   float r = (s.ior - 1.0) / (s.ior + 1.0);
-  float3 f0 = lerp(s.specularColor * (r * r * s.specularWeight), s.base,
-                s.metallic);
+  float3 f0 = lerp(s.specularColor * (r * r * s.specularWeight), s.base, s.metallic);
   f0 = swApplyThinFilm(f0, max(dot(s.n, v), 0.0), s.thinFilmWeight,
                        s.thinFilmThickness, s.thinFilmIor);
   float3 diffuseC = s.base * (1.0 - s.metallic) * (1.0 - s.transmission) *
@@ -2437,8 +2431,7 @@ float3 swProductionPath(float3 ro, float3 rd, uint seed, uint maxDepth,
     lambertVertex = false;
     previousLightMask = insts[iid].directLightMask;
     float fr = (s.ior - 1.0) / (s.ior + 1.0);
-    float3 f0 = lerp(s.specularColor * (fr * fr * s.specularWeight), s.base,
-                  s.metallic);
+    float3 f0 = lerp(s.specularColor * (fr * fr * s.specularWeight), s.base, s.metallic);
     f0 = swApplyThinFilm(f0, max(dot(s.n, - rd), 0.0), s.thinFilmWeight,
                          s.thinFilmThickness, s.thinFilmIor);
     float3 diffuseC = s.base * (1.0 - s.metallic) * (1.0 - s.transmission) *
@@ -2567,8 +2560,7 @@ float3 swProductionPath(float3 ro, float3 rd, uint seed, uint maxDepth,
       bool3 walked = bool3(s.subsurfaceRadius.x > 1.0e-7 && s.subsurfaceRadius.x > 1.0e-4 * rmax,
                            s.subsurfaceRadius.y > 1.0e-7 && s.subsurfaceRadius.y > 1.0e-4 * rmax,
                            s.subsurfaceRadius.z > 1.0e-7 && s.subsurfaceRadius.z > 1.0e-4 * rmax);
-      sigma = lerp(float3(0.0), float3(1.0) / max(s.subsurfaceRadius, float3(1.0e-30)),
-                  float3(walked));
+      sigma = lerp(float3(0.0), float3(1.0) / max(s.subsurfaceRadius, float3(1.0e-30)), float3(walked));
       walkW = float3(1.0); walkColor = s.subsurfaceColor;
       throughput *= weight; previousDelta = true; ++ subsurfaceEvents;
       {
