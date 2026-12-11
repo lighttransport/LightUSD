@@ -22,6 +22,7 @@ Variants come from `variants.py`, and the Cycles reference from `cycles_render.p
   - `cycles_device` and `cycles_env`.
 - **Per-run overrides:** `--node NAME`, `--blender PATH`, `--build DIR`, and so on.
 - **Converted scenes:** `render_parity.py prepare` builds the StandardShaderBall conversions under `<assets>/lightrt/standard_shader_ball_<m>/` (OBJ/MTL plus `usd/scene.usda`). It needs pxr python.
+- **Runner checks:** `python3 -m unittest discover -s tools/render-parity -p 'test_render_parity.py'` checks host selection without a GPU.
 
 ## The loop
 1. **Baseline.** Run:
