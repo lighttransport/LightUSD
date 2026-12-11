@@ -85,6 +85,16 @@ The order is chosen so each step is verifiable against an existing backend:
 - M2 lands on Vulkan, whose host already exists, so only the kernel changes.
 - M3 then changes only the host, with the kernel already proven.
 
+### M2 performance investigation
+
+On the RX 9070 XT, one 64² bubblegum run at 32 spp and depth 32 took 39.21 s
+with glslang and 40.20 s with native Slang. These are end-to-end times, not
+isolated GPU timings, and do not explain the earlier 56 s vs 346 s observation.
+The default Slang MaterialX SPIR-V is 3.5 MB with one inlined function; the
+glslang version is 368 KB with 74 functions. Slang `-O0` produces a validated
+265 KB module with functions preserved, but its image output and performance
+still need comparison on an allowed Vulkan host before it can be selected.
+
 ## Verification
 
 - render-parity (`tools/render-parity/`) is the gate:
