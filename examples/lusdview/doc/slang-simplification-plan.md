@@ -24,6 +24,36 @@ no image within four minutes.
 These observations identify a driver pipeline-creation problem, not its exact
 root cause or the runtime cost of graph evaluation.
 
+Keeping the evaluator as a `[noinline]` function reduced the shader to 1.0 MB
+and about 64,000 SPIR-V instructions; additionally marking both texture-sampling
+helpers `[noinline]` reduced it to 585 KB and about 35,000 instructions. Both
+variants validated and retained the default shader's resource layouts, but
+each still timed out during full-pipeline creation in a three-minute Windows
+test. Marking only the texture helpers `[noinline]` produced a 1.6 MB shader
+that also timed out in full-pipeline creation. Adding a non-inlined transfer
+helper to the graph-and-texture candidate reduced it to 575 KB but also timed
+out there. That last candidate reached DXIL validation but failed with
+instruction-type errors in the tested Slang/DXC toolchain. None has passed
+image or runtime parity checks.
+
+Two further diagnostics also changed graph results and are not production
+variants. A graph-only noinline shader with texture operations bypassed
+completed full-pipeline creation in 88.0 s. A minimal evaluator retaining the
+dynamic loop and 64-value array but removing its opcode implementations took
+21.8 s. Both reached dispatch and wrote images; their pipeline-cache histories
+were not identical, so these timings narrow the investigation without proving
+that one particular operation causes the slowdown. Bypassing only Ptex graph
+sampling, only the direct graph atlas path, or only graph texture transfer
+conversion still timed out during pipeline creation in separate three-minute
+tests. The Ptex path in the atlas diagnostic still calls the general sampler,
+so this does not eliminate every atlas-related operation from the shader.
+
+The shared compact Vulkan entry point also compiles to DXIL and passes
+`dxc -dumpbin` offline; the full MaterialX entry point did not finish DXIL
+compilation within three minutes. The compact entry point's automatically
+assigned HLSL registers are not the Vulkan binding numbers, so this does not
+validate a D3D12 root signature or resource mapping.
+
 ## Work in order
 
 1. **Measure the boundary.** Use `LUSDVIEW_VK_API_TRACE=1` on Windows to record
@@ -31,11 +61,12 @@ root cause or the runtime cost of graph evaluation.
    time for compact, full, graph-stub and reduced graph variants. Use separate
    pipeline-cache directories for cold measurements. Record timeout and crash
    outcomes rather than treating a missing image as a rendering mismatch.
-2. **Finish the shared source split.** Put resource-dependent graph, texture,
+2. **Finish the shared source split.** Compact and full entry points now share
+   one implementation with byte-identical SPIR-V. Put resource-dependent graph, texture,
    lighting, environment and traversal operations behind compile-time
-   specialized scene interfaces, following the BVH interface. Share the path
-   loop and surface resolution between compact and full entry points with a
-   compile-time MaterialX switch. Keep Vulkan binding numbers and scalar
+   specialized scene interfaces, following the BVH interface. Keep the shared
+   path loop and surface resolution selected with the compile-time MaterialX
+   switch. Keep Vulkan binding numbers and scalar
    layouts unchanged; retain separate compact and full binaries. Do not make
    the scratch graph-interface experiment production code until checked.
 3. **Reduce graph work.** For each shading context, determine which MaterialX
