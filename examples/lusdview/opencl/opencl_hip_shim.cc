@@ -186,7 +186,11 @@ bool Find(uint64_t addr, Buffer* b, size_t* offset) {
 
 const char kPrelude[] = R"CL(
 #define LU_DEV __global
-#define LU_TH
+// Thread-local out-params/references. Explicit __private (as Metal's `thread`)
+// rather than OpenCL 2.0 generic pointers: AMD's Windows OpenCL compiler
+// (Ellesmere/RX 570) lost writes through generic pointers to private
+// variables (rndf seed never advanced -> correlated samples).
+#define LU_TH __private
 #define __device__
 #define __forceinline__ inline
 #define nullptr 0
