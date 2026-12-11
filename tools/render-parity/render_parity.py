@@ -179,10 +179,16 @@ def render_cmd(node, r, usd, conv, out, a):
     if r.startswith("lusdview-"):
         backend = {"lusdview-hip": "--hip", "lusdview-cuda": "--cuda",
                    "lusdview-metal": "--metal-rt", "lusdview-opencl": "--opencl-rt", "lusdview-vk": "--backend vk", "lusdview-vk-sw": "--backend vk"}[r]
-        cmd = ("%s --headless --path-trace %s --pt-samples %d --pt-max-sss-events %d --pt-denoise off "
-               "--pt-variance 0 --pt-firefly-clamp 0 --pt-max-depth %d --pt-rr-depth 99 --frames 8000 "
+        no_vk = node.get("avoid_vulkan", False) and r in ("lusdview-hip", "lusdview-opencl")
+        host = "xvfb-run -a %s --backend gl" % q(lv) if no_vk else "%s --headless" % q(lv)
+        # One window frame establishes the scene; the screenshot path then
+        # renders the full requested sample count using HIP/OpenCL.
+        frames = 1 if no_vk else 8000
+        cmd = ("%s --path-trace %s --pt-samples %d --pt-max-sss-events %d --pt-denoise off "
+               "--pt-variance 0 --pt-firefly-clamp 0 --pt-max-depth %d --pt-rr-depth 99 --frames %d "
                "--size %dx%d --camera camera --screenshot %s --linear-output %s %s %s") % (
-            q(lv), backend, a.spp, a.sss_events, a.bounces, a.size, a.size, q(png), q(out), a.extra, q(usd))
+            host, backend, a.spp, a.sss_events, a.bounces, frames, a.size, a.size,
+            q(png), q(out), a.extra, q(usd))
     elif r.startswith("lusdrender-"):
         # Flags from tools/lusdrender/lusdr_args.cc; verify against `lusdrender --help` on first use.
         backend = {"lusdrender-cpu": "", "lusdrender-hip": "--hip", "lusdrender-cuda": "--cuda",
@@ -208,6 +214,11 @@ def render_cmd(node, r, usd, conv, out, a):
     if cls in gpu_classes and gpu.get(cls) is None and r != "cycles":
         return None, None
     env.update((gpu.get(cls) or {}).get("env", {}) if cls in gpu_classes else {})
+    if node.get("avoid_vulkan", False) and r in ("lusdview-hip", "lusdview-opencl"):
+        # Keep the GL host on software and prevent its capability probe from
+        # opening a hardware Vulkan driver, even if node env overrides exist.
+        env["VK_DRIVER_FILES"] = "/dev/null"
+        env["LIBGL_ALWAYS_SOFTWARE"] = "1"
     if r in ("lusdview-vk", "lusdview-vk-sw"):
         env["LUSDVIEW_RT_ALLOW_COLD_COMPILE"] = "1"
     if r == "lusdview-vk-sw":
@@ -372,14 +383,10 @@ def plan_renders(a):
 def cmd_run(a):
     node = get_node(a)
     if node.get("avoid_vulkan", False):
-        # lusdview currently forces its Vulkan renderer for --headless even
-        # when HIP, CUDA or OpenCL performs the actual path tracing.
-        prohibited = {"lusdview-hip", "lusdview-cuda", "lusdview-opencl",
-                      "lusdview-vk", "lusdview-vk-sw", "lusdrender-vk"}
+        prohibited = {"lusdview-cuda", "lusdview-vk", "lusdview-vk-sw", "lusdrender-vk"}
         selected = prohibited.intersection(r.strip() for r in a.renderers.split(","))
         if selected:
-            sys.exit("node %s avoids Vulkan; cannot run %s (lusdview --headless "
-                     "uses Vulkan even with HIP/OpenCL)" %
+            sys.exit("node %s avoids Vulkan; cannot run %s" %
                      (node["name"], ", ".join(sorted(selected))))
     commit = node_commit(node, a.dry_run)
     scenes = a.scenes.split(",")
