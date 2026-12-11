@@ -12965,6 +12965,11 @@ void VulkanRenderer::selectFullRtShaderIfNeeded(
       } else if (!warm) {
         info.flags = VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
       }
+      if (VkApiTraceEnabled()) {
+        LOGI("[vk-api] compute-BVH full %s: cache=%s bytes=%zu flags=0x%x",
+             label, warm ? "warm" : "cold", initial.size(),
+             static_cast<unsigned>(info.flags));
+      }
       VkPipeline pipeline = VK_NULL_HANDLE;
       const auto pipelineStart = std::chrono::steady_clock::now();
       const VkResult result = vkCreateComputePipelines(
