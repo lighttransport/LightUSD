@@ -50,8 +50,8 @@ __device__ float mtlxPerlin3(float px,float py,float pz,int channel){int ix=(int
 __device__ float mtlxPatternShape(float x,float y,float r,int kind){if(kind==2)return x*x+y*y<=r*r?1.f:0.f;if(kind==3){float sx=2*x,sy=2*y,dx[4]={sx+r,sx-r,sx,sx},dy[4]={sy,sy,sy-r,sy+r};for(int i=0;i<4;i++)if(dx[i]*dx[i]+dy[i]*dy[i]<=r*r)return 1.f;return 0.f;}float px=fabsf(y),py=fabsf(x),kx=-.866025f,ky=.5f,kz=.57735f,projection=fminf(kx*px+ky*py,0.f);px-=2*projection*kx;py-=2*projection*ky;px-=fminf(fmaxf(px,-kz*r),kz*r);py-=r;return sqrtf(px*px+py*py)*(py<0?-1.f:1.f)<=0?1.f:0.f;}
 __device__ float mtlxPattern(float x,float y,float parameter,int staggered,int kind){if(kind<=1){if(staggered&&fmodf(y,2.f)>1.f)x+=.5f;float nx=2*fmodf(x,1.f)-1,ny=2*fmodf(y,1.f)-1;if(kind==0)return fabsf(nx)>1-parameter||fabsf(ny)>1-parameter?1.f:0.f;return fabsf(nx-ny)*.70710678f<=parameter||fabsf(nx+ny)*.70710678f<=parameter?1.f:0.f;}if(!staggered)return mtlxPatternShape(2*fmodf(x,1.f)-1,2*fmodf(y,1.f)-1,parameter,kind);float half=kind==3?.5f:.866025f,shift=fmodf(y,2*half)>half?.5f:0,mx=fmodf(x+shift,1.f),my=fmodf(y,half),r=parameter*.5f;float a=mtlxPatternShape(mx,my,r,kind),b=mtlxPatternShape(1-mx,my,r,kind),c=mtlxPatternShape(mx-.5f,half-my,r,kind);return fmaxf(a,fmaxf(b,c));}
 __device__ F4 mtlxRampBlend(float x,float lo,float hi,F4 c0,F4 c1,int interpolation){float t=fabsf(hi-lo)>1e-8f?fminf(fmaxf((fminf(fmaxf(x,lo),hi)-lo)/(hi-lo),0.f),1.f):0;if(interpolation==1)t=t*t*(3-2*t);if(interpolation==2)t=x>=hi?1.f:0.f;return mk4(c0.x+t*(c1.x-c0.x),c0.y+t*(c1.y-c0.y),c0.z+t*(c1.z-c0.z),c0.w+t*(c1.w-c0.w));}
-__device__ void mtlxBjMix(LU_TH unsigned int& a,LU_TH unsigned int& b,LU_TH unsigned int& c){a-=c;a^=mtlxRotl32(c,4);c+=b;b-=a;b^=mtlxRotl32(a,6);a+=c;c-=b;c^=mtlxRotl32(b,8);b+=a;a-=c;a^=mtlxRotl32(c,16);c+=b;b-=a;b^=mtlxRotl32(a,19);a+=c;c-=b;c^=mtlxRotl32(b,4);b+=a;}
-__device__ F3 mtlxCellVec3(int x,int y,int z,int w,int hasW){unsigned int a=0xdeadbeefu+((hasW?5u:4u)<<2u)+13u,b=a,c=a;a+=(unsigned int)x;b+=(unsigned int)y;c+=(unsigned int)z;mtlxBjMix(a,b,c);if(hasW)a+=(unsigned int)w;return hasW?mk((float)mtlxBjFinal(a,b,c)/4294967295.f,(float)mtlxBjFinal(a,b+1u,c)/4294967295.f,(float)mtlxBjFinal(a,b+2u,c)/4294967295.f):mk((float)mtlxBjFinal(a,b,c)/4294967295.f,(float)mtlxBjFinal(a+1u,b,c)/4294967295.f,(float)mtlxBjFinal(a+2u,b,c)/4294967295.f);}
+__device__ void mtlxBjMix(LU_TH unsigned int* pa,LU_TH unsigned int* pb,LU_TH unsigned int* pc){unsigned int a=*pa,b=*pb,c=*pc;a-=c;a^=mtlxRotl32(c,4);c+=b;b-=a;b^=mtlxRotl32(a,6);a+=c;c-=b;c^=mtlxRotl32(b,8);b+=a;a-=c;a^=mtlxRotl32(c,16);c+=b;b-=a;b^=mtlxRotl32(a,19);a+=c;c-=b;c^=mtlxRotl32(b,4);b+=a;*pa=a;*pb=b;*pc=c;}
+__device__ F3 mtlxCellVec3(int x,int y,int z,int w,int hasW){unsigned int a=0xdeadbeefu+((hasW?5u:4u)<<2u)+13u,b=a,c=a;a+=(unsigned int)x;b+=(unsigned int)y;c+=(unsigned int)z;mtlxBjMix(&a,&b,&c);if(hasW)a+=(unsigned int)w;return hasW?mk((float)mtlxBjFinal(a,b,c)/4294967295.f,(float)mtlxBjFinal(a,b+1u,c)/4294967295.f,(float)mtlxBjFinal(a,b+2u,c)/4294967295.f):mk((float)mtlxBjFinal(a,b,c)/4294967295.f,(float)mtlxBjFinal(a+1u,b,c)/4294967295.f,(float)mtlxBjFinal(a+2u,b,c)/4294967295.f);}
 __device__ F4 mtlxFlake(F4 sizev,F4 roughv,F4 coveragev,F4 position,F4 normalv,F4 tangentv,F4 bitangentv,int outputSelector){float size=fmaxf(fabsf(sizev.x),1e-8f),coverage=fminf(fmaxf(coveragev.x,0.f),1.f),xx=coverage*coverage,probability=(-26.19771808f*xx+26.39663835f*coverage)/(85.53857017f*xx*coverage-102.35069432f*xx-101.42634862f*coverage+118.45082288f),px=position.x/size,py=position.y/size,pz=position.z/size;int bx=(int)floorf(px),by=(int)floorf(py),bz=(int)floorf(pz),cx=0,cy=0,cz=0;float priority=0,diameter=.86602540378f;for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++)for(int k=-1;k<=1;k++){int x=bx+i,y=by+j,z=bz+k;float qx=px-x-.5f,qy=py-y-.5f,qz=pz-z-.5f;if(qx*qx+qy*qy+qz*qz>=diameter*diameter*3)continue;if(mtlxCellNoise(x,y,z,1)>probability)continue;float candidate=mtlxCellVec3(x,y,z,3,1).x;if(candidate<priority)continue;F3 rot=mtlxCellVec3(x,y,z,0,0);float theta=6.28318530718f*rot.x,phi=6.28318530718f*rot.y,zz=2*rot.z,r=sqrtf(zz),vx=sinf(phi)*r,vy=cosf(phi)*r,vz=sqrtf(2-zz),sn=sinf(theta),cs=cosf(theta),sx=vx*cs-vy*sn,sy=vx*sn+vy*cs,rx=(vx*sx-cs)*qx+(vy*sx+sn)*qy+vz*sx*qz,ry=(vx*sy-sn)*qx+(vy*sy-cs)*qy+vz*sy*qz,rz=vx*vz*qx+vy*vz*qy+(1-zz)*qz;if(fabsf(rx)<=diameter&&fabsf(ry)<=diameter&&fabsf(rz)<=diameter){priority=candidate;cx=x;cy=y;cz=z;}}if(priority<=0)return outputSelector==3?normalv:mk4(0,0,0,0);F3 noise=mtlxCellVec3(cx,cy,cz,2,1);if(outputSelector==0)return mk4(floorf(noise.z*16777215.f),0,0,0);if(outputSelector==1)return mk4(noise.z,noise.z,noise.z,noise.z);if(outputSelector==2)return mk4(priority,priority,priority,priority);float phi=6.28318530718f*noise.x,tanTheta=roughv.x*roughv.x*sqrtf(noise.y)/sqrtf(fmaxf(1-noise.y,1e-8f)),sinTheta=tanTheta/sqrtf(1+tanTheta*tanTheta),cosTheta=sqrtf(fmaxf(1-sinTheta*sinTheta,0.f)),nx=tangentv.x*cosf(phi)*sinTheta+bitangentv.x*sinf(phi)*sinTheta+normalv.x*cosTheta,ny=tangentv.y*cosf(phi)*sinTheta+bitangentv.y*sinf(phi)*sinTheta+normalv.y*cosTheta,nz=tangentv.z*cosf(phi)*sinTheta+bitangentv.z*sinf(phi)*sinTheta+normalv.z*cosTheta,len=sqrtf(nx*nx+ny*ny+nz*nz);if(len>1e-8f){nx/=len;ny/=len;nz/=len;}return mk4(nx,ny,nz,0);}
 __device__ F3 sub(F3 a, F3 b){ return mk(a.x-b.x, a.y-b.y, a.z-b.z); }
 __device__ F3 add(F3 a, F3 b){ return mk(a.x+b.x, a.y+b.y, a.z+b.z); }
@@ -104,7 +104,7 @@ __device__ float mtlxCorrectTransfer1(float x,int correction){
   return copysignf(y,x);
 }
 __device__ F4 sampleTexLevel(LU_DEV const unsigned char* texels, TexDesc td,
-                             float u, float v, int transferCorrection=0){
+                             float u, float v, int transferCorrection){
   float su=wrapCoord(u,td.wrapS)*(td.width-1);
   float sv=wrapCoord(v,td.wrapT)*(td.height-1);
   int x0=(int)floorf(su), y0=(int)floorf(sv);
@@ -136,7 +136,7 @@ __device__ F4 sampleTexLevel(LU_DEV const unsigned char* texels, TexDesc td,
 __device__ F4 sampleTexRGBAFallbackLod(LU_DEV const unsigned char* texels,
                                       LU_DEV const TexDesc* tex, int numTex, int id,
                                       float u, float v, float lod, F4 missing,
-                                      int transferCorrection=0){
+                                      int transferCorrection){
   if (!texels || !tex || id<0 || id>=numTex) return missing;
   TexDesc td=tex[id];
   int baseId=id;
@@ -162,7 +162,7 @@ __device__ F4 sampleTexRGBAFallbackLod(LU_DEV const unsigned char* texels,
 __device__ F4 sampleTexRGBAFallback(LU_DEV const unsigned char* texels,
                                     LU_DEV const TexDesc* tex, int numTex, int id,
                                     float u, float v, F4 missing){
-  return sampleTexRGBAFallbackLod(texels,tex,numTex,id,u,v,0.f,missing);
+  return sampleTexRGBAFallbackLod(texels,tex,numTex,id,u,v,0.f,missing,0);
 }
 __device__ F4 sampleTexRGBA(LU_DEV const unsigned char* texels, LU_DEV const TexDesc* tex,
                             int numTex, int id, float u, float v){
@@ -189,13 +189,13 @@ __device__ F4 evalMaterialXGraphUv(LU_DEV const float* graph, int mid, int route
                                     float u, float v, float u1, float v1, int face,
                                  LU_DEV const unsigned char* texels,
                                  LU_DEV const TexDesc* textures, int numTextures,
-                                 F3 normal=F3{0.f,0.f,1.f},
-                                 F3 position=F3{0.f,0.f,0.f},
-                                 F3 viewDirection=F3{0.f,0.f,1.f},
-                                 float sceneTime=0.f,float sceneFrame=0.f,
-                                 LU_DEV const GeomPropDesc* geomProps=0,
-                                 LU_DEV const float* geomPropValues=0,
-                                 int geomPropCount=0, int geomPropTri=-1) {
+                                 F3 normal,
+                                 F3 position,
+                                 F3 viewDirection,
+                                 float sceneTime,float sceneFrame,
+                                 LU_DEV const GeomPropDesc* geomProps,
+                                 LU_DEV const float* geomPropValues,
+                                 int geomPropCount, int geomPropTri) {
   const int stride = LIGHTUSD_GPU_GRAPH_FLOATS;
   const int base = mid * stride;
   if (!graph || mid < 0 || route < 0 || base + 7 >= 0x3fffffff) return mk4(0.f,0.f,0.f,0.f);
@@ -396,7 +396,7 @@ __device__ F4 evalMaterialXGraph(LU_DEV const float* graph, int mid, int route,
                                  LU_DEV const unsigned char* texels,
                                  LU_DEV const TexDesc* textures, int numTextures) {
   return evalMaterialXGraphUv(graph, mid, route, u, v, u, v, face,
-                              texels, textures, numTextures);
+                              texels, textures, numTextures,mk(0.f,0.f,1.f),mk(0.f,0.f,0.f),mk(0.f,0.f,1.f),0.f,0.f,0,0,0,-1);
 }
 __device__ F4 sampleTexRGBALod(LU_DEV const unsigned char* texels, LU_DEV const TexDesc* tex,
                                int numTex, int id, float u, float v, float lod);
@@ -431,7 +431,7 @@ __device__ F4 sampleMaterialTexture(LU_DEV const unsigned char* texels,
     return samplePtexRGBA(texels, tex, numTex, id, u, v, face, lod);
   }
   return sampleTexRGBAFallbackLod(texels, tex, numTex, id, u, v, lod,
-                                  missing);
+                                  missing,0);
 }
 __device__ F4 sampleMaterialTextureGraph(LU_DEV const unsigned char* texels,
                                          LU_DEV const TexDesc* tex, int numTex, int id,
@@ -464,7 +464,7 @@ __device__ float textureLod(LU_DEV const TexDesc* tex, int numTex, int id,
 __device__ F4 sampleTexRGBALod(LU_DEV const unsigned char* texels, LU_DEV const TexDesc* tex,
                                int numTex, int id, float u, float v, float lod){
   return sampleTexRGBAFallbackLod(texels,tex,numTex,id,u,v,lod,
-                                  mk4(1.f,1.f,1.f,1.f));
+                                  mk4(1.f,1.f,1.f,1.f),0);
 }
 __device__ F3 sampleTexRGB(LU_DEV const unsigned char* texels, LU_DEV const TexDesc* tex,
                            int numTex, int id, float u, float v){
@@ -515,11 +515,11 @@ __device__ float xformFootprint(LU_DEV const float* p, int off, float footprint)
 
 // Hash RNG + cosine-weighted hemisphere sampler for ambient occlusion.
 __device__ unsigned hashU(unsigned x){ x^=x>>16; x*=0x7feb352du; x^=x>>15; x*=0x846ca68bu; x^=x>>16; return x; }
-__device__ float rndf(LU_TH unsigned& s){ s=s*747796405u+2891336453u; unsigned r=((s>>((s>>28)+4u))^s)*277803737u; return float((r>>22)^r)/4294967296.0f; }
+__device__ float rndf(LU_TH unsigned* sp){ unsigned s=*sp*747796405u+2891336453u; *sp=s; unsigned r=((s>>((s>>28)+4u))^s)*277803737u; return (float)((r>>22)^r)/4294967296.0f; }
 // Uniformly sample an authored analytic light surface. A zero-sized shape is
 // deliberately left at its representative position, preserving PointLight and
 // legacy degenerate-area behavior exactly.
-__device__ F3 sampleLightPosition(LU_DEV const float* lp, int lt, LU_TH unsigned& seed){
+__device__ F3 sampleLightPosition(LU_DEV const float* lp, int lt, LU_TH unsigned* seed){
   F3 c=mk(lp[4],lp[5],lp[6]);
   float radius=fmaxf(lp[7],0.f), width=fmaxf(lp[20],0.f);
   float height=fmaxf(lp[21],0.f), length=fmaxf(lp[22],0.f);
@@ -566,7 +566,7 @@ __device__ float iesFactor(LU_DEV const float* lp, F3 lightToPoint){
   return a0+(a1-a0)*t;
 }
 __device__ F3 domeShRadiance(LU_DEV const float* lights, int count, F3 dir,
-                              bool cameraRay=false){
+                              bool cameraRay){
   if (!lights) return mk(0.f,0.f,0.f);
   for (int i=0;i<count;++i) {
     LU_DEV const float* lp=&lights[i*80];
@@ -652,7 +652,7 @@ __device__ F3 xfNrm(LU_DEV const float* w2o, F3 n){
 __device__ bool sampleGeometryLight(LU_DEV const float* lp, LU_DEV const float* tris,
                                     LU_DEV const Inst* insts, LU_DEV const int* mats,
                                     LU_DEV const float* matPbr, int numMats,
-                                    LU_TH unsigned& seed, LU_TH F3* outPos, LU_TH F3* outN,
+                                    LU_TH unsigned* seed, LU_TH F3* outPos, LU_TH F3* outN,
                                     LU_TH F3* outEmission, LU_TH float* outArea){
   if (!lp || !tris || !insts || !mats || !outPos || !outN || !outEmission || !outArea ||
       fabsf(lp[52]-3.f)>0.25f || lp[54] < 1.f || lp[55] < 0.f) return false;
@@ -1039,14 +1039,14 @@ __device__ F3 ptMul(F3 a,F3 b){return mk(a.x*b.x,a.y*b.y,a.z*b.z);}
 __device__ float ptMax(F3 a){return fmaxf(a.x,fmaxf(a.y,a.z));}
 __device__ float ptLum(F3 a){return fmaxf(.2126f*a.x+.7152f*a.y+.0722f*a.z,0.f);}
 __device__ F3 ptReflect(F3 d,F3 n){return sub(d,scale(n,2.f*dot3(d,n)));}
-__device__ F3 ptCosine(F3 n,LU_TH unsigned& seed){
+__device__ F3 ptCosine(F3 n,LU_TH unsigned* seed){
   float r=sqrtf(rndf(seed)),p=6.28318530718f*rndf(seed);
   F3 a=fabsf(n.z)<.999f?mk(0.f,0.f,1.f):mk(0.f,1.f,0.f);
   F3 t=norm3(cross3(a,n)),b=cross3(n,t);
   return norm3(add(add(scale(t,r*cosf(p)),scale(b,r*sinf(p))),
                    scale(n,sqrtf(fmaxf(0.f,1.f-r*r)))));
 }
-__device__ F3 ptUniformSphere(LU_TH unsigned& seed){
+__device__ F3 ptUniformSphere(LU_TH unsigned* seed){
   float z=1.f-2.f*rndf(seed),a=6.28318530718f*rndf(seed);
   float q=sqrtf(fmaxf(0.f,1.f-z*z));return mk(q*cosf(a),q*sinf(a),z);
 }
@@ -1058,7 +1058,7 @@ __device__ void ptRotatedBasis(F3 n,float rotation,LU_TH F3* t,LU_TH F3* b){F3 t
 // Sample the same isotropic GGX NDF used by ggxD().  Returning the matching
 // reflected-direction PDF is essential: blending mirror and cosine directions
 // (the old implementation) has no tractable PDF and biased every glossy path.
-__device__ F3 ptSampleGgx(F3 n,F3 v,float rough,float anisotropy,float rotation,LU_TH unsigned& seed,LU_TH float* pdf){
+__device__ F3 ptSampleGgx(F3 n,F3 v,float rough,float anisotropy,float rotation,LU_TH unsigned* seed,LU_TH float* pdf){
   float alpha=fmaxf(rough*rough,.002f),ax=fmaxf(alpha*(1.f+anisotropy),.001f),ay=fmaxf(alpha*(1.f-anisotropy),.001f);
   float u1=rndf(seed),u2=rndf(seed);
   float phi=atanf(ay/ax*tanf(6.28318530718f*u2));if(u2>.25f&&u2<=.75f)phi+=3.14159265359f;else if(u2>.75f)phi+=6.28318530718f;float cp=cosf(phi),sp=sinf(phi);float a2=1.f/(cp*cp/(ax*ax)+sp*sp/(ay*ay));
@@ -1153,15 +1153,15 @@ __device__ F3 ptFresnelF82(float c,F3 f0,F3 tint){
  * to 38% (bubblegum's specular -30%, its diffuse under-dimmed). Metals keep
  * Schlick to the base colour. Thin film keeps the fitted Schlick path, since
  * its f0 already carries the view-angle film response. */
-__device__ F3 ptFresnelOpenPbr(float c,F3 f0,LU_TH const PtMat& s){
-  if(s.thinFilmWeight>0.f&&s.thinFilmThickness>0.f)return ptFresnelBase(c,f0,s.specularWeight,s.metal);
-  float r=(s.ior-1.f)/(s.ior+1.f),fd=fminf(fmaxf(r*r*fmaxf(s.specularWeight,0.f),0.f),.99999f),rt=sqrtf(fd);
+__device__ F3 ptFresnelOpenPbr(float c,F3 f0,LU_TH const PtMat* s){
+  if(s->thinFilmWeight>0.f&&s->thinFilmThickness>0.f)return ptFresnelBase(c,f0,s->specularWeight,s->metal);
+  float r=(s->ior-1.f)/(s->ior+1.f),fd=fminf(fmaxf(r*r*fmaxf(s->specularWeight,0.f),0.f),.99999f),rt=sqrtf(fd);
   float fdi=0.f;if(rt>1e-6f){float eta=(1.f+rt)/(1.f-rt);fdi=fresnelDielectric(c,1.f,eta);}
-  float mt=fminf(fmaxf(s.metal,0.f),1.f);
-  F3 fm=ptFresnelF82(c,s.base,s.specularColor);
-  return mk(s.specularColor.x*fdi+(fm.x-s.specularColor.x*fdi)*mt,
-            s.specularColor.y*fdi+(fm.y-s.specularColor.y*fdi)*mt,
-            s.specularColor.z*fdi+(fm.z-s.specularColor.z*fdi)*mt);
+  float mt=fminf(fmaxf(s->metal,0.f),1.f);
+  F3 fm=ptFresnelF82(c,s->base,s->specularColor);
+  return mk(s->specularColor.x*fdi+(fm.x-s->specularColor.x*fdi)*mt,
+            s->specularColor.y*fdi+(fm.y-s->specularColor.y*fdi)*mt,
+            s->specularColor.z*fdi+(fm.z-s->specularColor.z*fdi)*mt);
 }
 __device__ F3 ptEvaluateReflection(PtMat s,F3 n,F3 coatN,F3 v,F3 l,
     F3 diffuseC,F3 f0,F3 sheenC,F3 coatF0,float coatWeight,
@@ -1170,7 +1170,7 @@ __device__ F3 ptEvaluateReflection(PtMat s,F3 n,F3 coatN,F3 v,F3 l,
   float nl=fmaxf(dot3(n,l),0.f),nv=fmaxf(dot3(n,v),1e-6f);
   if(nl<=0.f){*pdf=0.f;return mk(0.f,0.f,0.f);}F3 h=norm3(add(v,l));
   float nh=fmaxf(dot3(n,h),0.f),vh=fmaxf(dot3(v,h),0.f);
-  F3 F=ptFresnelOpenPbr(vh,f0,s);F3 t,b;ptRotatedBasis(n,s.anisotropyRotation,&t,&b);
+  F3 F=ptFresnelOpenPbr(vh,f0,&s);F3 t,b;ptRotatedBasis(n,s.anisotropyRotation,&t,&b);
   float gs=ggxDAniso(nh,dot3(h,t),dot3(h,b),s.rough,s.anisotropy)*ggxG1Aniso(nv,dot3(v,t),dot3(v,b),s.rough,s.anisotropy)*ggxG1Aniso(nl,dot3(l,t),dot3(l,b),s.rough,s.anisotropy)/fmaxf(4.f*nv*nl,1e-6f);
   F3 ch=norm3(add(v,l)),ct,cb;ptRotatedBasis(coatN,s.coatRotation,&ct,&cb);float cnl=fmaxf(dot3(coatN,l),0.f),cnv=fmaxf(dot3(coatN,v),1e-6f),cnh=fmaxf(dot3(coatN,ch),0.f);F3 cAlb;F3 cComp=ptCoatComp(cnv,s.coatRoughness,coatF0,&cAlb);F3 cF=scale(fresnelSchlick(fmaxf(dot3(v,ch),0.f),coatF0),coatWeight);cF=mk(cF.x*cComp.x,cF.y*cComp.y,cF.z*cComp.z);
   float cs=cnl>0.f?ggxDAniso(cnh,dot3(ch,ct),dot3(ch,cb),s.coatRoughness,s.coatAnisotropy)*ggxG1Aniso(cnv,dot3(v,ct),dot3(v,cb),s.coatRoughness,s.coatAnisotropy)*ggxG1Aniso(fmaxf(cnl,1e-6f),dot3(l,ct),dot3(l,cb),s.coatRoughness,s.coatAnisotropy)/fmaxf(4.f*cnv*cnl,1e-6f):0.f;
@@ -1182,7 +1182,7 @@ __device__ F3 ptEvaluateReflection(PtMat s,F3 n,F3 coatN,F3 v,F3 l,
    * the diffuse base sits under the specular layer, attenuated by 1 - F(view);
    * the sheen attenuates what lies below it by its directional albedo;
    * the coat attenuates the whole base by 1 - coatWeight F_coat(view). */
-  F3 Fv=ptFresnelOpenPbr(nv,f0,s);
+  F3 Fv=ptFresnelOpenPbr(nv,f0,&s);
   float sheenAlb=(.5f+.5f*s.sheenRoughness)*(1.f/21.f);
   F3 sheenAtt=mk(1.f-fminf(sheenC.x*sheenAlb,1.f),1.f-fminf(sheenC.y*sheenAlb,1.f),1.f-fminf(sheenC.z*sheenAlb,1.f));
   F3 diffuse=mk((1.f-Fv.x)*sheenAtt.x*diffuseC.x*.31830988618f,(1.f-Fv.y)*sheenAtt.y*diffuseC.y*.31830988618f,(1.f-Fv.z)*sheenAtt.z*diffuseC.z*.31830988618f);
@@ -1192,7 +1192,7 @@ __device__ F3 ptEvaluateReflection(PtMat s,F3 n,F3 coatN,F3 v,F3 l,
   base=mk(base.x*(1.f-cFv.x)*s.coatDark.x,base.y*(1.f-cFv.y)*s.coatDark.y,base.z*(1.f-cFv.z)*s.coatDark.z);
   return add(base,scale(cF,cs));
 }
-__device__ F3 ptSampleHg(F3 forward,float g,LU_TH unsigned& seed){
+__device__ F3 ptSampleHg(F3 forward,float g,LU_TH unsigned* seed){
   g=fminf(fmaxf(g,-.95f),.95f);float u=rndf(seed),cosTheta;
   if(fabsf(g)<1e-3f)cosTheta=1.f-2.f*u;
   else{float q=(1.f-g*g)/(1.f-g+2.f*g*u);cosTheta=(1.f+g*g-q*q)/(2.f*g);}
@@ -1337,7 +1337,7 @@ __device__ PtMat ptResolveMaterial(
 
 __device__ F3 ptEnvironment(LU_DEV const float* lights,int count,F3 d,F3 clear,
                             LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,
-                            int numTextures, bool cameraRay=false){
+                            int numTextures, bool cameraRay){
   if(lights&&texels&&textures){
     for(int i=0;i<count;++i){
       LU_DEV const float* lp=&lights[i*80];int flags=(int)(lp[1]+.5f);
@@ -1363,7 +1363,7 @@ __device__ F3 ptEnvironment(LU_DEV const float* lights,int count,F3 d,F3 clear,
 // emitters are not part of the triangle acceleration structure.
 __device__ bool ptDeltaAreaLight(LU_DEV const float* lights,int count,F3 origin,F3 direction,
                                  float maxT,unsigned mask,LU_TH F3* emission,LU_TH float* lightT,
-                                 LU_TH int* lightIndex=nullptr){
+                                 LU_TH int* lightIndex){
   bool found=false;
   for(int i=0;lights&&i<count;++i){
     LU_DEV const float* lp=&lights[i*80];int type=(int)(lp[0]+.5f);
@@ -1404,7 +1404,7 @@ __device__ float ptEnvironmentCellWeight(LU_DEV const float* lights,int count,
   // The host caches total/max values from these same HDR texels, so rejection
   // sampling and MIS use one exact discrete proposal instead of an SH proxy.
   F3 e=ptEnvironment(lights,count,
-      ptEnvironmentCellDirection(cell,.5f,.5f),clear,texels,textures,numTextures);
+      ptEnvironmentCellDirection(cell,.5f,.5f),clear,texels,textures,numTextures,false);
   return fmaxf(ptLum(e),1e-6f);
 }
 __device__ float ptEnvironmentWeightTotal(LU_DEV const float* lights,int count,F3 clear,
@@ -1423,7 +1423,7 @@ __device__ float ptEnvironmentWeightMax(LU_DEV const float* lights,int count){
   return 0.f;
 }
 __device__ F3 ptSampleEnvironment(LU_DEV const float* lights,int count,F3 clear,
-                                  LU_TH unsigned& seed,LU_TH float* pdf,LU_DEV const unsigned char* texels,
+                                  LU_TH unsigned* seed,LU_TH float* pdf,LU_DEV const unsigned char* texels,
                                   LU_DEV const TexDesc* textures,int numTextures,
                                   float total,float maxWeight){
   int selected=0;float selectedWeight=1e-6f;
@@ -1486,7 +1486,7 @@ __device__ bool gsBox(LU_DEV const unsigned* N, unsigned n, F3 o, LU_TH const fl
 // chunkPacked = chunk count | motion keys << 24; time = shutter time [0,1].
 __device__ float gsTraceCycles(LU_DEV const float* S, LU_DEV const unsigned* N, LU_DEV const int* C,
                                int chunkPacked, F3 o, F3 d, float tmax,
-                               unsigned seed, LU_TH int* hit, float time = 0.5f) {
+                               unsigned seed, LU_TH int* hit, float time) {
   *hit = -1;
   const int chunkCount = chunkPacked & 0xffffff;
   const unsigned K = (unsigned)chunkPacked >> 24 > 1u ? (unsigned)chunkPacked >> 24 : 1u;
@@ -1554,7 +1554,7 @@ __device__ float gsSrgbToLinear(float c) {
                       : powf((c + 0.055f) * (1.f / 1.055f), 2.4f);
 }
 __device__ F3 gsRadiance(LU_DEV const float* S, LU_DEV const float* F, int id, F3 d,
-                         int chunkPacked = 0, float time = 0.5f) {
+                         int chunkPacked, float time) {
   const unsigned K = (unsigned)chunkPacked >> 24 > 1u ? (unsigned)chunkPacked >> 24 : 1u;
   LU_DEV const float* g = S + (size_t)id * K * 16u;
   const unsigned shOff = __float_as_uint(g[14]);
@@ -1603,7 +1603,7 @@ __device__ F3 gsRadiance(LU_DEV const float* S, LU_DEV const float* F, int id, F
 // Shadow visibility through the splats (0 = blocked), as Cycles' shadow_all.
 __device__ float gsShadowK(LU_DEV const float* S, LU_DEV const unsigned* N, LU_DEV const int* C,
                            int chunkCount, F3 o, F3 d, float maxT,
-                           unsigned seed, float time = 0.5f) {
+                           unsigned seed, float time) {
   if (!S || chunkCount <= 0) return 1.f;
   int h;
   gsTraceCycles(S, N, C, chunkCount, o, d, maxT, seed, &h, time);
@@ -1652,14 +1652,14 @@ __device__ F3 productionPath(
     int gsId=-1;float gsT=1e30f;
     if(gsChunks>0&&!inSubsurface)
       gsT=gsTraceCycles(gsS,gsN,gsC,gsChunks,ro,rd,1e30f,
-                        hashU(__float_as_uint(rndf(seed))^(unsigned)bounce),&gsId,gsTime);
+                        hashU(__float_as_uint(rndf(&seed))^(unsigned)bounce),&gsId,gsTime);
     float t=traverseCutout(tlas,insts,blas,tris,ro,rd,gsId>=0?gsT:1e30f,&tri,&bu,&bv,&ii,
       cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,
       texels,textures,numTextures,uvs,uvs1,-1,false);
     F3 lightEmission;float lightT;
     if(bounce>0&&previousDelta&&!inSubsurface&&
        (mediumDepth==0||ptMax(mediumSigmaS[mediumDepth])<=1e-6f)&&ptDeltaAreaLight(
-        lightParams,numLights,ro,rd,t,previousLightMask,&lightEmission,&lightT)){
+        lightParams,numLights,ro,rd,t,previousLightMask,&lightEmission,&lightT,0)){
       if(mediumDepth>0){F3 sigma=mediumSigma[mediumDepth];
         F3 tr=mk(expf(-sigma.x*lightT),expf(-sigma.y*lightT),expf(-sigma.z*lightT));
         F3 integral=mk(sigma.x>1e-6f?(1.f-tr.x)/sigma.x:lightT,
@@ -1707,7 +1707,7 @@ __device__ F3 productionPath(
 #else
       if (majorant > 1e-6f)
 #endif
-        flight = -logf(fmaxf(1e-7f, 1.f - rndf(seed))) / majorant;
+        flight = -logf(fmaxf(1e-7f, 1.f - rndf(&seed))) / majorant;
       float segment = fminf(flight, t);
       F3 tr = mk(expf(-sigma.x*segment), expf(-sigma.y*segment),
                  expf(-sigma.z*segment));
@@ -1719,7 +1719,7 @@ __device__ F3 productionPath(
       if (flight < t && canScatter) {
         beta = ptMul(beta, scale(scattering, 1.f/fmaxf(majorant, 1e-6f)));
         ro = add(ro, scale(rd, flight));
-        rd = ptSampleHg(rd, mediumG[mediumDepth], seed);
+        rd = ptSampleHg(rd, mediumG[mediumDepth], &seed);
         previousDelta = false;
         previousBsdfPdf = 1.f/(4.f*3.14159265359f);
         continue;
@@ -1736,10 +1736,10 @@ __device__ F3 productionPath(
       // bubblegum (radius scale 1/0/0.068) came out red -6%, blue +8%.
       float wsum=(sssSt.x>0.f?sssW.x:0.f)+(sssSt.y>0.f?sssW.y:0.f)+(sssSt.z>0.f?sssW.z:0.f);
       if(!(wsum>0.f))break;
-      float up=rndf(seed)*wsum,stk;
+      float up=rndf(&seed)*wsum,stk;
       if(sssSt.x>0.f&&up<sssW.x)stk=sssSt.x;
       else{if(sssSt.x>0.f)up-=sssW.x;stk=(sssSt.y>0.f&&(up<sssW.y||sssSt.z<=0.f))?sssSt.y:sssSt.z;}
-      float flight=-logf(fmaxf(1e-7f,1.f-rndf(seed)))/fmaxf(stk,1e-5f);
+      float flight=-logf(fmaxf(1e-7f,1.f-rndf(&seed)))/fmaxf(stk,1e-5f);
       // Walk steps do not consume path depth (bubblegum needs hundreds of
       // steps at a 0.03-unit mfp; red converges by ~1024 events). Past the
       // event budget the walk leaves through the boundary ahead with its
@@ -1760,7 +1760,7 @@ __device__ F3 productionPath(
       }
       if(scatter){
         ro=add(ro,scale(rd,flight));
-        rd=ptSampleHg(rd,subsurfaceG,seed);++subsurfaceEvents;--bounce;continue;
+        rd=ptSampleHg(rd,subsurfaceG,&seed);++subsurfaceEvents;--bounce;continue;
       }
       // Leaving: walked channels carry their weights; zero-radius channels
       // reflect as a diffuse of subsurface_color.
@@ -1774,7 +1774,7 @@ __device__ F3 productionPath(
     F3 n=front?gn:scale(gn,-1.f);F3 geomN=n;
     PtMat m=ptResolveMaterial(tri,bu,bv,ii,front,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,insts,n,p,scale(rd,-1.f),graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount);
     if(m.alphaMode>1.5f&&m.opacity<1.f&&m.implicitGlass<.5f&&
-       transparentEvents<16&&rndf(seed)>=m.opacity){
+       transparentEvents<16&&rndf(&seed)>=m.opacity){
       ro=add(ro,scale(rd,t+1e-4f));++transparentEvents;--bounce;continue;
     }
     // Production paths use the authored interpolated shading normal and the
@@ -1807,7 +1807,7 @@ __device__ F3 productionPath(
       if(normalTex>=0){float uu=tu0*w0+tu1*bu+tu2*bv,vv=tv0*w0+tv1*bu+tv2*bv;
         F4 nt=sampleMaterialTexture(texels,textures,numTextures,normalTex,uu,vv,(unsigned)tri,0.f,mk4(.5f,.5f,1.f,1.f));
         tangentNormal=tp?mk(nt.x*tp[44]+tp[48],nt.y*tp[45]+tp[49],nt.z*tp[46]+tp[50]):mk(nt.x*2.f-1.f,nt.y*2.f-1.f,nt.z*2.f-1.f);hasTangentNormal=true;}
-      int gb=mid*LIGHTUSD_GPU_GRAPH_FLOATS;if(matGraph&&matGraph[gb+6]>=0.f){float u=uv0[0]*w0+uv0[2]*bu+uv0[4]*bv,v=uv0[1]*w0+uv0[3]*bu+uv0[5]*bv,u1=uv1v[0]*w0+uv1v[2]*bu+uv1v[4]*bv,v1=uv1v[1]*w0+uv1v[3]*bu+uv1v[5]*bv;F4 q=evalMaterialXGraphUv(matGraph,mid,5,u,v,u1,v1,tri,texels,textures,numTextures);
+      int gb=mid*LIGHTUSD_GPU_GRAPH_FLOATS;if(matGraph&&matGraph[gb+6]>=0.f){float u=uv0[0]*w0+uv0[2]*bu+uv0[4]*bv,v=uv0[1]*w0+uv0[3]*bu+uv0[5]*bv,u1=uv1v[0]*w0+uv1v[2]*bu+uv1v[4]*bv,v1=uv1v[1]*w0+uv1v[3]*bu+uv1v[5]*bv;F4 q=evalMaterialXGraphUv(matGraph,mid,5,u,v,u1,v1,tri,texels,textures,numTextures,mk(0.f,0.f,1.f),mk(0.f,0.f,0.f),mk(0.f,0.f,1.f),0.f,0.f,0,0,0,-1);
         // Only MaterialX normalmap nodes return an encoded [0,1] normal.
         // UsdUVTexture applies the authored scale/bias in the image node and
         // already produces [-1,1], so decoding it again flattens the map.
@@ -1834,7 +1834,7 @@ __device__ F3 productionPath(
         bool linked=candidate<32?((insts[ii].directLightMask&(1u<<candidate))!=0):((candidateFlags&(1<<5))!=0);
         float area=cp[23]>1e-7f?cp[23]:1.f;
         float power=ptLum(mk(cp[12],cp[13],cp[14]))*area;
-        if(ct!=6&&linked&&power>1e-8f){eligiblePower+=power;if(rndf(seed)<power/eligiblePower)li=candidate;}
+        if(ct!=6&&linked&&power>1e-8f){eligiblePower+=power;if(rndf(&seed)<power/eligiblePower)li=candidate;}
       }
       previousEligiblePower=eligiblePower;
       if(eligiblePower>0.f){
@@ -1849,14 +1849,14 @@ __device__ F3 productionPath(
           float limit=cosf(fminf(fmaxf(lp[11],0.f),360.f)*.00872664626f);
           if(limit<1.f){
             F3 tangent,bitangent;ptBasis(ld,&tangent,&bitangent);
-            float z=1.f-rndf(seed)*(1.f-limit),phi=6.28318530718f*rndf(seed);
+            float z=1.f-rndf(&seed)*(1.f-limit),phi=6.28318530718f*rndf(&seed);
             float r=sqrtf(fmaxf(0.f,1.f-z*z));
             ld=add(scale(ld,z),add(scale(tangent,r*cosf(phi)),scale(bitangent,r*sinf(phi))));
             att=limit>=0.f?2.f/(1.f+limit):2.f*(1.f-limit)/(1.f+limit*limit);
           }
         } else{F3 q,geometryNormal=mk(0.f,0.f,0.f);
-          if(lt==7){if(!sampleGeometryLight(lp,tris,insts,mats,matPbr,numMats,seed,&q,&geometryNormal,&lightEmission,&geometryArea))continue;}
-          else q=sampleLightPosition(lp,lt==8?3:lt,seed);
+          if(lt==7){if(!sampleGeometryLight(lp,tris,insts,mats,matPbr,numMats,&seed,&q,&geometryNormal,&lightEmission,&geometryArea))continue;}
+          else q=sampleLightPosition(lp,lt==8?3:lt,&seed);
           F3 v=sub(q,p);float d2=fmaxf(dot3(v,v),1e-6f);maxT=sqrtf(d2);ld=scale(v,1.f/maxT);att=1.f/d2;
           F3 center=mk(lp[4],lp[5],lp[6]),axisZ=norm3(mk(lp[48],lp[49],lp[50]));
           if(lt==1)emitterCos=fmaxf(dot3(norm3(sub(q,center)),scale(ld,-1.f)),0.f);
@@ -1868,7 +1868,7 @@ __device__ F3 productionPath(
             emitterCos=fmaxf(dot3(norm3(radial),scale(ld,-1.f)),0.f);
           }
           else if(lt==7)emitterCos=fmaxf(dot3(geometryNormal,scale(ld,-1.f)),0.f);
-          if(lt==8){F3 env=domeShRadiance(lightParams,numLights,scale(ld,-1.f));if(dot3(env,env)>1e-10f)lightEmission=env;}
+          if(lt==8){F3 env=domeShRadiance(lightParams,numLights,scale(ld,-1.f),false);if(dot3(env,env)>1e-10f)lightEmission=env;}
         }
         float nl=fmaxf(dot3(n,ld),0.f);
         int lflags=(int)(lp[1]+.5f);float shape=1.f;
@@ -1922,7 +1922,7 @@ __device__ F3 productionPath(
     // (1 - Fv with the specular_weight effective-IOR Fresnel). Using
     // 1 - specular_weight*F(ior) let too much light into the walk at grazing:
     // bubblegum (specular_weight 0.383) came out red +1%, blue +2%.
-    F3 sssFv=ptFresnelOpenPbr(fmaxf(dot3(n,scale(rd,-1.f)),0.f),f0,m);
+    F3 sssFv=ptFresnelOpenPbr(fmaxf(dot3(n,scale(rd,-1.f)),0.f),f0,&m);
     F3 subsurfaceC=ptMul(mk(1.f-sssFv.x,1.f-sssFv.y,1.f-sssFv.z),
                          mk(subsurfaceEntry,subsurfaceEntry,subsurfaceEntry));
     float coatR=(m.coatIor-1.f)/(m.coatIor+1.f);
@@ -1952,7 +1952,7 @@ __device__ F3 productionPath(
     // depth budgets systematically loses low-energy environment reflections
     // on transmissive surfaces.
     if(!dielectricDelta&&(maxDepth>6||reflectionFraction>=.08f)){
-      F3 envDir=ptSampleEnvironment(lightParams,numLights,clear,seed,&envPdf,
+      F3 envDir=ptSampleEnvironment(lightParams,numLights,clear,&seed,&envPdf,
           texels,textures,numTextures,environmentWeightTotal,
           environmentWeightMax);
       float envNl=fmaxf(dot3(n,envDir),0.f);
@@ -1969,14 +1969,14 @@ __device__ F3 productionPath(
       if(et<0&&gsShadowK(gsS,gsN,gsC,gsChunks,add(p,scale(n,1e-4f)),envDir,
                          1e30f,gsPointSeed(p,0x51ed27u+(unsigned)bounce),gsTime)>0.f){
         float mis=ptPowerHeuristic(envPdf,reflectionPdf);
-        F3 c=ptMul(ptMul(beta,reflection),ptEnvironment(lightParams,numLights,envDir,clear,texels,textures,numTextures));
+        F3 c=ptMul(ptMul(beta,reflection),ptEnvironment(lightParams,numLights,envDir,clear,texels,textures,numTextures,false));
         L=add(L,scale(c,envNl*mis/envPdf));}
       }
     }
-    float xi=rndf(seed)*sum;F3 nd,w;float side=1.f;bool reflectionSample=false;
+    float xi=rndf(&seed)*sum;F3 nd,w;float side=1.f;bool reflectionSample=false;
     if((xi-=wt)<0.f){
       ++transmissionEvents;
-      float prob=wt/sum;if(heroChannel<0&&m.dispersion>0.f&&m.dispersionAbbe>0.f){heroChannel=(int)(rndf(seed)*3.f);if(heroChannel>2)heroChannel=2;F3 hero=heroChannel==0?mk(3.f,0.f,0.f):(heroChannel==1?mk(0.f,3.f,0.f):mk(0.f,0.f,3.f));transmissionC=ptMul(transmissionC,hero);}float materialIor=ptSpectralIor(m.ior,m.dispersionAbbe,m.dispersion,heroChannel<0?1:heroChannel);float incidentIor=exiting&&mediumDepth==0?materialIor:mediumIor[mediumDepth],transmittedIor=exiting?mediumIor[mediumDepth>0?mediumDepth-1:0]:materialIor;float eta=m.thinWalled>.5f?1.f:incidentIor/transmittedIor,c=-dot3(n,rd);
+      float prob=wt/sum;if(heroChannel<0&&m.dispersion>0.f&&m.dispersionAbbe>0.f){heroChannel=(int)(rndf(&seed)*3.f);if(heroChannel>2)heroChannel=2;F3 hero=heroChannel==0?mk(3.f,0.f,0.f):(heroChannel==1?mk(0.f,3.f,0.f):mk(0.f,0.f,3.f));transmissionC=ptMul(transmissionC,hero);}float materialIor=ptSpectralIor(m.ior,m.dispersionAbbe,m.dispersion,heroChannel<0?1:heroChannel);float incidentIor=exiting&&mediumDepth==0?materialIor:mediumIor[mediumDepth],transmittedIor=exiting?mediumIor[mediumDepth>0?mediumDepth-1:0]:materialIor;float eta=m.thinWalled>.5f?1.f:incidentIor/transmittedIor,c=-dot3(n,rd);
       float k=1.f-eta*eta*(1.f-c*c);
       nd=m.thinWalled>.5f?rd:(k<0.f?ptReflect(rd,n):norm3(add(scale(rd,eta),scale(n,eta*c-sqrtf(k)))));
       w=scale(transmissionC,1.f/fmaxf(prob,1e-6f));side=dot3(nd,geomN)<0.f?-1.f:1.f;if(k>=0.f&&m.thinWalled<.5f){if(!exiting&&mediumDepth<7){++mediumDepth;mediumIor[mediumDepth]=materialIor;F3 sigmaS=scale(m.volumeAlbedo,m.volumeDensity);F3 extinction=mk(m.volumeDensity,m.volumeDensity,m.volumeDensity);if(m.transmissionDepth>0.f){float depth=m.transmissionDepth;F3 muT=mk(-logf(fminf(fmaxf(m.transmissionColor.x,1e-6f),1.f))/depth,-logf(fminf(fmaxf(m.transmissionColor.y,1e-6f),1.f))/depth,-logf(fminf(fmaxf(m.transmissionColor.z,1e-6f),1.f))/depth);F3 muS=scale(mk(fmaxf(m.transmissionScatter.x,0.f),fmaxf(m.transmissionScatter.y,0.f),fmaxf(m.transmissionScatter.z,0.f)),1.f/depth);F3 muA=sub(muT,muS);float minA=fminf(muA.x,fminf(muA.y,muA.z));if(minA<0.f)muA=sub(muA,mk(minA,minA,minA));sigmaS=add(sigmaS,muS);extinction=add(extinction,add(muA,muS));}mediumSigma[mediumDepth]=extinction;mediumSigmaS[mediumDepth]=sigmaS;mediumEmission[mediumDepth]=m.volumeEmission;mediumG[mediumDepth]=m.transmissionScatterG;mediumInstance[mediumDepth]=ii;}else if(exiting){--mediumDepth;}}previousDelta=true;
@@ -1998,10 +1998,10 @@ __device__ F3 productionPath(
         // (bubblegum's zero-radius green came out -5%).
         F3 act=mk(sssSt.x>0.f?1.f:0.f,sssSt.y>0.f?1.f:0.f,sssSt.z>0.f?1.f:0.f);
         float nact=act.x+act.y+act.z,qd=(3.f-nact)/3.f;
-        if(qd>0.f&&rndf(seed)<qd){
+        if(qd>0.f&&rndf(&seed)<qd){
           beta=ptMul(beta,scale(mk((1.f-act.x)*m.subsurfaceColor.x,(1.f-act.y)*m.subsurfaceColor.y,
                                    (1.f-act.z)*m.subsurfaceColor.z),1.f/qd));
-          ro=add(p,scale(geomN,1e-4f));rd=ptCosine(n,seed);continue;
+          ro=add(p,scale(geomN,1e-4f));rd=ptCosine(n,&seed);continue;
         }
         beta=ptMul(beta,scale(act,1.f/(1.f-qd)));
       }
@@ -2009,19 +2009,19 @@ __device__ F3 productionPath(
       // shading normal was ~5% of a short mfp (bubblegum blue 0.0022) and
       // could leave the start point outside where shading and geometric
       // normals differ (blue +0.9% vs lightrt).
-      ro=add(p,scale(geomN,-1e-5f));rd=ptCosine(scale(n,-1.f),seed);if(dot3(rd,geomN)>=0.f)rd=ptCosine(scale(geomN,-1.f),seed);
+      ro=add(p,scale(geomN,-1e-5f));rd=ptCosine(scale(n,-1.f),&seed);if(dot3(rd,geomN)>=0.f)rd=ptCosine(scale(geomN,-1.f),&seed);
       inSubsurface=true;continue;
     }else if((xi-=wc)<0.f){
       float pdf=0.f;F3 v=scale(rd,-1.f);
-      nd=ptSampleGgx(coatN,v,m.coatRoughness,m.coatAnisotropy,m.coatRotation,seed,&pdf);
+      nd=ptSampleGgx(coatN,v,m.coatRoughness,m.coatAnisotropy,m.coatRotation,&seed,&pdf);
       float nl=fmaxf(dot3(coatN,nd),0.f);if(nl<=0.f||pdf<=1e-8f)break;reflectionSample=true;previousDelta=false;
     }else if((xi-=wg)<0.f){
       if(dielectricDelta){nd=ptReflect(rd,n);w=scale(interfaceF,1.f/fmaxf(wg/sum,1e-6f));previousDelta=true;}
       else{float pdf=0.f;F3 v=scale(rd,-1.f);
-      nd=ptSampleGgx(n,v,m.rough,m.anisotropy,m.anisotropyRotation,seed,&pdf);
+      nd=ptSampleGgx(n,v,m.rough,m.anisotropy,m.anisotropyRotation,&seed,&pdf);
       float nl=fmaxf(dot3(n,nd),0.f);if(nl<=0.f||pdf<=1e-8f)break;reflectionSample=true;previousDelta=false;}
     }else{
-      nd=ptCosine(n,seed);reflectionSample=true;previousDelta=false;
+      nd=ptCosine(n,&seed);reflectionSample=true;previousDelta=false;
     }
     if(reflectionSample){if(dot3(geomN,nd)<=0.f)break;float mixturePdf=0.f;F3 reflection=ptEvaluateReflection(m,n,coatN,scale(rd,-1.f),nd,
         diffuseC,f0,sheenC,coatF0,m.coatWeight,diffuseP,glossyP,coatP,&mixturePdf);float nl=fmaxf(dot3(n,nd),0.f);if(mixturePdf<=1e-8f||nl<=0.f)break;w=scale(reflection,nl/mixturePdf);previousBsdfPdf=mixturePdf;previousEnvironmentPdf=ptEnvironmentPdf(lightParams,numLights,clear,nd,texels,textures,numTextures,environmentWeightTotal);
@@ -2035,10 +2035,10 @@ __device__ F3 productionPath(
     // quality uses maxDepth>6 and deliberately keeps the full path budget.
     if(maxDepth<=6&&transmissionEvents>=2&&bounce+1>=3){
       const float survive=.625f;
-      if(rndf(seed)>survive)break;
+      if(rndf(&seed)>survive)break;
       beta=scale(beta,1.f/survive);transmissionRoulette=true;
     }
-    if(!transmissionRoulette&&bounce+1>=rrDepth){float survive=fminf(fmaxf(ptMax(beta),.05f),.95f);if(rndf(seed)>survive)break;beta=scale(beta,1.f/survive);}previousLightMask=insts[ii].directLightMask;if(side!=0.f)ro=add(p,scale(geomN,side*1e-4f));rd=nd;
+    if(!transmissionRoulette&&bounce+1>=rrDepth){float survive=fminf(fmaxf(ptMax(beta),.05f),.95f);if(rndf(&seed)>survive)break;beta=scale(beta,1.f/survive);}previousLightMask=insts[ii].directLightMask;if(side!=0.f)ro=add(p,scale(geomN,side*1e-4f));rd=nd;
   }
   return L;
 }
@@ -2353,8 +2353,8 @@ extern "C" __global__ void trace(LU_DEV const float* tris, LU_DEV const float* n
                     unproject(cam.invVP,0.f,-1.f,1.f)));
     unsigned lensSeed=hashU((unsigned)px*1973u+(unsigned)py*9277u+
                             (unsigned)sampleIdx*26699u+17u);
-    float lensAngle=6.28318530718f*rndf(lensSeed);
-    float lensRadius=cam.lens[1]*sqrtf(rndf(lensSeed));
+    float lensAngle=6.28318530718f*rndf(&lensSeed);
+    float lensRadius=cam.lens[1]*sqrtf(rndf(&lensSeed));
     F3 lensOffset=add(scale(right,cosf(lensAngle)*lensRadius),
                       scale(up,sinf(lensAngle)*lensRadius));
     F3 cameraForward=norm3(sub(unproject(cam.invVP,0.f,0.f,1.f),eye));
@@ -2806,36 +2806,36 @@ extern "C" __global__ void trace(LU_DEV const float* tris, LU_DEV const float* n
       const int gb=mid*LIGHTUSD_GPU_GRAPH_FLOATS;
       const F3 graphNormal=N,graphPosition=hit,graphView=scale(d,-1.f);
       if (matGraph[gb+1]>=0.f) {
-        F4 g=evalMaterialXGraphUv(matGraph,mid,0,buu,bvv,uu1,vv21,faces[ht],texels,textures,numTextures,N,hit,scale(d,-1.f),cam.context[0],cam.context[1]);
+        F4 g=evalMaterialXGraphUv(matGraph,mid,0,buu,bvv,uu1,vv21,faces[ht],texels,textures,numTextures,N,hit,scale(d,-1.f),cam.context[0],cam.context[1],0,0,0,-1);
         base=mk(g.x,g.y,g.z);
       }
       if (matGraph[gb+2]>=0.f)
-        metallic=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,1,muu,mvv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1]).x,0.f),1.f);
+        metallic=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,1,muu,mvv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1).x,0.f),1.f);
       if (matGraph[gb+3]>=0.f)
-        roughness=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,2,ruu,rvv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1]).x,0.03f),1.f);
+        roughness=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,2,ruu,rvv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1).x,0.03f),1.f);
       if (matGraph[gb+4]>=0.f) {
-        opacity=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,3,ouu,ovv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1]).x,0.f),1.f);
+        opacity=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,3,ouu,ovv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1).x,0.f),1.f);
         materialOpacity=fminf(fmaxf(opacity*vertexOpacity*I->tint[3],0.f),1.f);
       }
       if (matGraph[gb+5]>=0.f) {
-        F4 g=evalMaterialXGraphUv(matGraph,mid,4,euu,evv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1]);
+        F4 g=evalMaterialXGraphUv(matGraph,mid,4,euu,evv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1);
         emissionConst=mk(g.x,g.y,g.z);
       }
       if (matGraph[gb+7]>=0.f)
-        subsurface=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,6,buu,bvv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1]).x,0.f),1.f);
+        subsurface=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,6,buu,bvv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1).x,0.f),1.f);
       if (matGraph[gb+8]>=0.f) {
-        F4 g=evalMaterialXGraphUv(matGraph,mid,7,buu,bvv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1]);
+        F4 g=evalMaterialXGraphUv(matGraph,mid,7,buu,bvv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1);
         subsurfaceColor=mk(fmaxf(g.x,0.f),fmaxf(g.y,0.f),fmaxf(g.z,0.f));
       }
       if (matGraph[gb+9]>=0.f) {
-        F4 g=evalMaterialXGraphUv(matGraph,mid,8,buu,bvv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1]);
+        F4 g=evalMaterialXGraphUv(matGraph,mid,8,buu,bvv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1);
         subsurfaceRadius=mk(fmaxf(g.x,0.f),fmaxf(g.y,0.f),fmaxf(g.z,0.f));
       }
       if (matGraph[gb+6]>=0.f) {
         // MaterialX normalmap output: decode the graph's tangent-space
         // [0,1] value and apply it in the same triangle tangent frame as the
         // semantic normal-texture path above.
-        F4 gn=evalMaterialXGraphUv(matGraph,mid,5,buu,bvv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1]);
+        F4 gn=evalMaterialXGraphUv(matGraph,mid,5,buu,bvv,uu1,vv21,faces[ht],texels,textures,numTextures,graphNormal,graphPosition,graphView,cam.context[0],cam.context[1],0,0,0,-1);
         F3 ge1=sub(wp1,wp0), ge2=sub(wp2,wp0);
         F3 gN=norm3(cross3(ge1,ge2));
         float gd1u=uvh[2]-uvh[0], gd1v=uvh[3]-uvh[1];
@@ -2966,19 +2966,19 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
       if (lt==5) Ll=scale(norm3(mk(lp[8],lp[9],lp[10])),-1.0f);
       else if (lt==7) {
         F3 lightPos;
-        if (!sampleGeometryLight(lp,tris,insts,mats,matPbr,numMats,lightSeed,
+        if (!sampleGeometryLight(lp,tris,insts,mats,matPbr,numMats,&lightSeed,
                                  &lightPos,&emitterN,&emitter,&geometryArea)) continue;
         F3 toL=sub(lightPos,hit);
         float dist2=fmaxf(dot3(toL,toL),1e-6f);
         maxT=sqrtf(dist2); Ll=scale(toL,1.f/maxT); attenuation=1.f/dist2;
       }
       else {
-        F3 lightPos=sampleLightPosition(lp,lt==8?3:lt,lightSeed);
+        F3 lightPos=sampleLightPosition(lp,lt==8?3:lt,&lightSeed);
         F3 toL=sub(lightPos,hit);
         float dist2=fmaxf(dot3(toL,toL),1e-6f);
         maxT=sqrtf(dist2); Ll=scale(toL,1.f/maxT); attenuation=1.f/dist2;
         if (lt==8) {
-          F3 env=domeShRadiance(lightParams,numLights,scale(Ll,-1.f));
+          F3 env=domeShRadiance(lightParams,numLights,scale(Ll,-1.f),false);
           if (dot3(env,env)>1e-10f) emitter=env;
         }
       }
@@ -3265,7 +3265,7 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
       int k=(geo[ht]>>3)&7;
       outc=(k==1)?mk(0.2f,0.8f,0.8f):(k==2)?mk(0.85f,0.3f,0.85f):(k==3)?mk(0.95f,0.6f,0.15f):(k==4)?mk(0.5f,0.85f,0.4f):mk(0.35f,0.35f,0.35f);
     } else if (rmode==30){  // udim tile from UV set 0
-      int tile=int(floorf(uu))+10*int(floorf(vv2));
+      int tile=(int)(floorf(uu))+10*(int)(floorf(vv2));
       outc=idColor(tile);
     } else if (rmode==33){  // texel density (per-triangle UV/world area ratio)
       LU_DEV const float* uv=&uvs[ht*6];
@@ -3311,7 +3311,7 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
       unsigned seed=hashU((unsigned)px*1973u+(unsigned)py*9277u+1u);
       const int NS=24; float occ=0.f;
       for (int s=0;s<NS;s++){
-        F3 sd=cosHemi(Ng,rndf(seed),rndf(seed));
+        F3 sd=cosHemi(Ng,rndf(&seed),rndf(&seed));
         F3 so=add(hit,scale(Ng,aoR*1e-2f));
         int sht,si; float su,sv;
         traverseCutout(tlas,insts,blas,tris,so,sd,aoR,&sht,&su,&sv,&si,
@@ -3320,7 +3320,7 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
                        texels,textures,numTextures,uvs,uvs1,-1,false);
         if (sht>=0) occ+=1.f;
       }
-      float a=1.f-occ/float(NS); outc=mk(a,a,a);
+      float a=1.f-occ/(float)(NS); outc=mk(a,a,a);
     } else if (rmode==28){  // soft shadow / sky visibility toward the light
       F3 Lc=norm3(mk(cam.lightDir[0],cam.lightDir[1],cam.lightDir[2]));
       F3 tt=norm3(fabsf(Lc.x)>0.9f?mk(0.f,1.f,0.f):mk(1.f,0.f,0.f));
@@ -3328,7 +3328,7 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
       unsigned seed=hashU((unsigned)px*2719u+(unsigned)py*5051u+7u);
       const int NS=16; float vis=0.f; const float coneR=0.08f;
       for (int s=0;s<NS;s++){
-        float ang=rndf(seed)*6.2831853f, rr=sqrtf(rndf(seed))*coneR;
+        float ang=rndf(&seed)*6.2831853f, rr=sqrtf(rndf(&seed))*coneR;
         F3 sd=norm3(add(Lc,add(scale(tt,rr*cosf(ang)),scale(bb,rr*sinf(ang)))));
         F3 so=add(hit,scale(N,1e-3f));
         int sht,si; float su,sv;
@@ -3338,7 +3338,7 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
                        texels,textures,numTextures,uvs,uvs1,-1,false);
         if (sht<0) vis+=1.f;
       }
-      float v=vis/float(NS); outc=mk(v,v,v);
+      float v=vis/(float)(NS); outc=mk(v,v,v);
     }
   }
   if (pointHit >= 0 && cyclesSplats) {
