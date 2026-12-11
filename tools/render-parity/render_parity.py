@@ -284,11 +284,14 @@ def cmd_ship(a):
        dry=a.dry_run)
     push(node, lb, rb, a.dry_run)
     wt = node["repo"]
+    # Per-node branch: nodes sharing one repo_base each need their own branch,
+    # because git checks a branch out in only one worktree.
+    br = node.get("branch", "render-parity")
     sh(dict(node, repo=node["repo_base"]),
-       "git fetch %s HEAD && git update-ref refs/heads/render-parity FETCH_HEAD && "
-       "if [ -e %s ]; then cd %s && git reset -q --hard render-parity; "
-       "else git worktree add %s render-parity; fi && cd %s && git log --oneline -1" % (
-           q(rb), q(wt), q(wt), q(wt), q(wt)), dry=a.dry_run)
+       "git fetch %s HEAD && git update-ref refs/heads/%s FETCH_HEAD && "
+       "if [ -e %s ]; then cd %s && git reset -q --hard %s; "
+       "else git worktree add %s %s; fi && cd %s && git log --oneline -1" % (
+           q(rb), br, q(wt), q(wt), br, q(wt), br, q(wt)), dry=a.dry_run)
 
 
 def cmd_assets(a):
