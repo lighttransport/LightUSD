@@ -12499,10 +12499,20 @@ static bool MaterialsNeedFullRtShader(
           return true;
         node = &graph.nodes[static_cast<size_t>(nodeIndex)];
       }
+      // An image's UV input (slot 1) wired to a plain set-0 texcoord node is
+      // the default UV the compact shader already samples with (USD exports
+      // such as StandardShaderBall's walls wire image.texcoord explicitly).
+      auto defaultUv = [&](int uv) {
+        if (uv < 0) return true;
+        if (static_cast<size_t>(uv) >= graph.nodes.size()) return false;
+        const MaterialXGraphNodeCPU& t = graph.nodes[static_cast<size_t>(uv)];
+        return t.op == MaterialXGraphOpCPU::Texcoord && t.input[0] < 0 &&
+               t.input[1] < 0 && t.input[2] < 0 && t.value[2][2] == 0.0f;
+      };
       if ((node->op != MaterialXGraphOpCPU::Image &&
            node->op != MaterialXGraphOpCPU::TiledImage) ||
-          node->textureId < 0 || node->input[0] >= 0 || node->input[1] >= 0 ||
-          node->input[2] >= 0)
+          node->textureId < 0 || node->input[0] >= 0 ||
+          !defaultUv(node->input[1]) || node->input[2] >= 0)
         return true;
     }
     return false;
