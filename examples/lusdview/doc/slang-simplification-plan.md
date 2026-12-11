@@ -69,6 +69,34 @@ compilation within three minutes. The compact entry point's automatically
 assigned HLSL registers are not the Vulkan binding numbers, so this does not
 validate a D3D12 root signature or resource mapping.
 
+## NVIDIA result (RTX 5060 Ti, driver 620.70, 2026-12-12)
+
+The default-optimized full shader (3.5 MB) compiled cold in about 10 minutes
+on the NVIDIA Linux host and then lost the device on gold: NVIDIA Xid 13 (MMU fault). The
+glslang shader compiled in 555 s and rendered correctly. Bisection with
+`LUSDVIEW_RT_SLANG_FULL_SPV` showed that removing graph texture sampling, or
+only the Ptex branch condition, stopped the fault, while semantically neutral
+edits inside the Ptex branch (constant result, no descriptor access) did not.
+Marking the evaluator and both samplers `[noinline]` instead left
+`vkCreateComputePipelines` running past 30 minutes. Slang `-O0` (265 KB, no
+cross-function inlining) compiled in 579 s and was bit-identical to glslang:
+gold at depth 1, and gold and bubblegum at 64²/32 spp/depth 32 (27 s vs 28 s
+and 29 s vs 29 s render). The MaterialX variant is therefore built at `-O0`
+(commit 9341bfe33).
+
+256²/512 spp, ball crop, native Slang compute-BVH on the 5060 Ti:
+
+| Material | vs Cycles | vs CUDA (NVIDIA host) |
+|---|---|---|
+| gold | 0.9972 | 1.0001 |
+| plastic | 0.9989 | 1.0002 |
+| glass | 0.9990 | 1.0004 |
+| bubblegum | 1.0023 (B 1.0121) | 1.0041 |
+
+The bubblegum blue excess is the existing compute-BVH subsurface gap: the
+glslang shader gives the same image (relative RMSE 0.04%). The `-O0` build is
+not yet verified on AMD (RADV or Windows RX 570).
+
 ## Work in order
 
 1. **Measure the boundary.** Use `LUSDVIEW_VK_API_TRACE=1` on Windows to record
