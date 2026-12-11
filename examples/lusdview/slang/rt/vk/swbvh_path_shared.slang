@@ -2229,8 +2229,7 @@ void main(uint3 gl_GlobalInvocationID : SV_DispatchThreadID) {
   float3 bgc = srgbToLinear(pc.clearColor.rgb);
   bgc = swDomeBackground(dir, bgc, true);
   float3 outc = bgc;
-
-
+#if LUSDVIEW_SW_PATH_ONLY
   {
     uint seed = swHash(uint(max(px.x, 0)) * 1973u ^
                        uint(max(px.y, 0)) * 9277u ^
@@ -2250,6 +2249,7 @@ void main(uint3 gl_GlobalInvocationID : SV_DispatchThreadID) {
     outImg[px] = float4(linearToSrgb(outc), 1.0);
     return;
   }
+#else
 
 
 
@@ -2273,724 +2273,739 @@ void main(uint3 gl_GlobalInvocationID : SV_DispatchThreadID) {
 
 
 
+  int hitInst = - 1, hitTri = - 1; float2 hitBc = float2(0.0); bool hitFront = true;
+  float hitT = 0.0;
+  bool haveHit = false;
+  float primaryCursor = 1e-4;
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+  [loop] for (int pass = 0; pass < 32; ++ pass) {
+    int candidateInst, candidateTri; float2 candidateBc; bool candidateFront;
+    float candidateT;
+    if (! traceClosestSWRange(origin, dir, primaryCursor, 1e30,
+                             candidateInst, candidateTri, candidateBc,
+                             candidateFront, candidateT)) break;
+    float candidateMode = 0.0;
+    float candidateAlpha = swOpacityAtHit(candidateInst, candidateTri,
+                                          candidateBc, candidateMode);
+    primaryCursor = candidateT + 1e-3;
+    if (candidateMode > 0.5 && candidateMode < 1.5 && candidateAlpha <= 0.0)
+      continue;
+    hitInst = candidateInst;
+    hitTri = candidateTri;
+    hitBc = candidateBc;
+    hitFront = candidateFront;
+    hitT = candidateT;
+    haveHit = true;
+    break;
+  }
+  if (gsChunkCount() > 0u) {
+    int splat;
+    traceCyclesSplats(origin, dir, haveHit ? hitT : 1e30, gsSeed, splat);
+    if (splat >= 0) {
+      outc = cyclesSplatRadiance(splat, dir);
+      haveHit = false;
+    }
+  }
+  if (haveHit) {
+    Inst inst = insts[hitInst];
+    float w0 = 1.0 - hitBc.x - hitBc.y;
+
+    float3 n0 = float3(nrms[hitTri * 9 + 0], nrms[hitTri * 9 + 1], nrms[hitTri * 9 + 2]);
+    float3 n1 = float3(nrms[hitTri * 9 + 3], nrms[hitTri * 9 + 4], nrms[hitTri * 9 + 5]);
+    float3 n2 = float3(nrms[hitTri * 9 + 6], nrms[hitTri * 9 + 7], nrms[hitTri * 9 + 8]);
+    float3 nObj = normalize(n0 * w0 + n1 * hitBc.x + n2 * hitBc.y);
+
+
+
+
+    float3 N = normalize(float3(dot(float3(inst.w2o[0].x, inst.w2o[1].x, inst.w2o[2].x), nObj),
+                            dot(float3(inst.w2o[0].y, inst.w2o[1].y, inst.w2o[2].y), nObj),
+                            dot(float3(inst.w2o[0].z, inst.w2o[1].z, inst.w2o[2].z), nObj)));
+    if (dot(N, dir) > 0.0) N = - N;
+
+    float4 c0 = float4(cols[hitTri * 12 + 0], cols[hitTri * 12 + 1], cols[hitTri * 12 + 2], cols[hitTri * 12 + 3]);
+    float4 c1 = float4(cols[hitTri * 12 + 4], cols[hitTri * 12 + 5], cols[hitTri * 12 + 6], cols[hitTri * 12 + 7]);
+    float4 c2 = float4(cols[hitTri * 12 + 8], cols[hitTri * 12 + 9], cols[hitTri * 12 + 10], cols[hitTri * 12 + 11]);
+    float4 vertColor = c0 * w0 + c1 * hitBc.x + c2 * hitBc.y;
+
+    float2 uv0 = float2(uvs[hitTri * 6 + 0], uvs[hitTri * 6 + 1]) * w0 +
+               float2(uvs[hitTri * 6 + 2], uvs[hitTri * 6 + 3]) * hitBc.x +
+               float2(uvs[hitTri * 6 + 4], uvs[hitTri * 6 + 5]) * hitBc.y;
+    float2 uv1 = uv0;
+    if (bufLen(uvs1) >= uint(hitTri * 6 + 6)) {
+      uv1 = float2(uvs1[hitTri * 6 + 0], uvs1[hitTri * 6 + 1]) * w0 +
+            float2(uvs1[hitTri * 6 + 2], uvs1[hitTri * 6 + 3]) * hitBc.x +
+            float2(uvs1[hitTri * 6 + 4], uvs1[hitTri * 6 + 5]) * hitBc.y;
+    }
+
+    int mid = triMat[hitTri];
+    float3 base = float3(0.6);
+    float alpha = 1.0;
+    float alphaMode = 0.0;
+    float alphaCutoff = 0.5;
+    float metallic = 0.0;
+    float roughness = 0.5;
+    float baseWeight = 1.0;
+    float specWeight = 1.0;
+    float3 specColor = float3(1.0);
+    float specIor = 1.5;
+    float specAnisotropy = 0.0;
+    float specRotation = 0.0;
+    float sheenWeight = 0.0;
+    float3 sheenColor = float3(1.0);
+    float sheenRoughness = 0.3;
+    float thinFilmWeight = 0.0;
+    float thinFilmThickness = 0.0;
+    float thinFilmIor = 1.5;
+    float transmission = 0.0;
+    float3 transmissionColor = float3(1.0);
+    float transmissionDispersionAbbe = 0.0;
+    float transmissionDispersion = 0.0;
+    float transmissionDispersionScale = 0.0;
+    float subsurface = 0.0;
+    float3 subsurfaceColor = float3(1.0);
+    float3 subsurfaceRadius = float3(1.0);
+    float subsurfaceScale = 1.0;
+    float subsurfaceAnisotropy = 0.0;
+    float subsurfaceScatterAnisotropy = 0.0;
+    float coatAnisotropy = 0.0;
+    float coatRotation = 0.0;
+    float coatRoughnessAnisotropy = 0.0;
+    float volumeDensity = 0.0;
+    float3 volumeAlbedo = float3(1.0);
+    float3 volumeEmission = float3(0.0);
+    float volumeEmissionScale = 0.0;
+    float coatWeight = 0.0;
+    float3 coatColor = float3(1.0);
+    float coatRoughness = 0.1;
+    float coatAffectColor = 0.0;
+    float coatAffectRoughness = 0.0;
+    float coatDarkening = 0.0;
+    float3 emissive = float3(0.0);
+    if (mid >= 0) {
+      base = matRows[ (mid) * 3u + (0u)].rgb;
+      alpha = matRows[ (mid) * 3u + (0u)].a;
+      alphaMode = matRows[ (mid) * 3u + (1u)].z;
+      alphaCutoff = matRows[ (mid) * 3u + (1u)].w;
+      metallic = matRows[ (mid) * 3u + (1u)].x;
+      roughness = matRows[ (mid) * 3u + (1u)].y;
+        emissive = matRows[ (mid) * 3u + (2u)].rgb;
+      if (lrtRows[ (mid) * 20u + (12u)].w > 0.5) {
+        baseWeight = lrtRows[ (mid) * 20u + (0u)].w;
+        specWeight = lrtRows[ (mid) * 20u + (1u)].w;
+        specColor = lrtRows[ (mid) * 20u + (1u)].rgb;
+        specIor = max(lrtRows[ (mid) * 20u + (10u)].w, 1.0);
+        sheenWeight = lrtRows[ (mid) * 20u + (7u)].w;
+        sheenColor = lrtRows[ (mid) * 20u + (7u)].rgb;
+        sheenRoughness = lrtRows[ (mid) * 20u + (11u)].z;
+        thinFilmWeight = lrtRows[ (mid) * 20u + (12u)].x;
+        thinFilmThickness = lrtRows[ (mid) * 20u + (12u)].y;
+        thinFilmIor = lrtRows[ (mid) * 20u + (12u)].z;
+        specAnisotropy = clamp(lrtRows[ (mid) * 20u + (14u)].y +
+                               0.5 * lrtRows[ (mid) * 20u + (14u)].w, - 1.0, 1.0);
+        specRotation = lrtRows[ (mid) * 20u + (14u)].z;
+        roughness = clamp(roughness *
+                          (1.0 - 0.25 * abs(specAnisotropy)),
+                          0.03, 1.0);
+        metallic = lrtRows[ (mid) * 20u + (10u)].x;
+        roughness = lrtRows[ (mid) * 20u + (10u)].z;
+        alpha = lrtRows[ (mid) * 20u + (9u)].w;
+        emissive = lrtRows[ (mid) * 20u + (8u)].rgb * lrtRows[ (mid) * 20u + (8u)].w;
+        transmission = lrtRows[ (mid) * 20u + (2u)].w;
+        transmissionColor = lrtRows[ (mid) * 20u + (2u)].rgb;
+        coatWeight = lrtRows[ (mid) * 20u + (6u)].w;
+        coatColor = lrtRows[ (mid) * 20u + (6u)].rgb;
+        coatRoughness = lrtRows[ (mid) * 20u + (11u)].x;
+        transmissionDispersionAbbe = lrtRows[ (mid) * 20u + (15u)].y;
+        transmissionDispersion = lrtRows[ (mid) * 20u + (15u)].x;
+        transmissionDispersionScale = lrtRows[ (mid) * 20u + (15u)].z;
+        subsurfaceAnisotropy = lrtRows[ (mid) * 20u + (15u)].w;
+        subsurfaceScatterAnisotropy = lrtRows[ (mid) * 20u + (16u)].x;
+        coatAnisotropy = lrtRows[ (mid) * 20u + (16u)].y;
+        coatRotation = lrtRows[ (mid) * 20u + (16u)].z;
+        coatAffectColor = lrtRows[ (mid) * 20u + (16u)].w;
+        coatAffectRoughness = lrtRows[ (mid) * 20u + (17u)].x;
+        coatRoughnessAnisotropy = lrtRows[ (mid) * 20u + (17u)].y;
+        coatDarkening = lrtRows[ (mid) * 20u + (17u)].z;
+        volumeAlbedo = lrtRows[ (mid) * 20u + (18u)].rgb;
+        volumeDensity = lrtRows[ (mid) * 20u + (18u)].w;
+        volumeEmission = lrtRows[ (mid) * 20u + (19u)].rgb;
+        volumeEmissionScale = lrtRows[ (mid) * 20u + (19u)].w;
+        subsurface = lrtRows[ (mid) * 20u + (4u)].w;
+        subsurfaceColor = lrtRows[ (mid) * 20u + (4u)].rgb;
+        subsurfaceRadius = max(lrtRows[ (mid) * 20u + (5u)].rgb, float3(0.0));
+        subsurfaceScale = max(lrtRows[ (mid) * 20u + (5u)].w, 0.0);
+
+
+
+
+
+
+
+
+
+        base = lerp(base, subsurfaceColor * (1.0 - metallic) * (1.0 - transmission), clamp(subsurface * (1.0 + 0.25 * abs(subsurfaceAnisotropy) +
+                                      0.25 * abs(subsurfaceScatterAnisotropy)),
+                        0.0, 1.0));
+      }
+      uint sourceFace = hitTri >= 0 && uint(hitTri) < uint(bufLen(faceIds)) &&
+                        faceIds[hitTri] >= 0
+                            ? uint(faceIds[hitTri])
+                            : uint(max(hitTri, 0));
+      int baseTexId = matTexIds[mid * 12 + 0];
+      if (baseTexId >= 0) {
+        float3 wv0 = xformPoint(inst.o2w, float3(tris[hitTri * 9 + 0],
+                                              tris[hitTri * 9 + 1],
+                                              tris[hitTri * 9 + 2]));
+        float3 wv1 = xformPoint(inst.o2w, float3(tris[hitTri * 9 + 3],
+                                              tris[hitTri * 9 + 4],
+                                              tris[hitTri * 9 + 5]));
+        float3 wv2 = xformPoint(inst.o2w, float3(tris[hitTri * 9 + 6],
+                                              tris[hitTri * 9 + 7],
+                                              tris[hitTri * 9 + 8]));
+        float3 e1w = wv1 - wv0;
+        float3 e2w = wv2 - wv0;
+        float3 planeN = normalize(cross(e1w, e2w));
+        float planeD = dot(planeN, wv0);
+        float3 dxO, dxD, dyO, dyD;
+        swRayForPixel(px + int2(1, 0), size, dxO, dxD);
+        swRayForPixel(px + int2(0, 1), size, dyO, dyD);
+        float3 dxB = swBarycentric(swPlanePoint(dxO, dxD, planeN, planeD),
+                                 wv0, e1w, e2w);
+        float3 dyB = swBarycentric(swPlanePoint(dyO, dyD, planeN, planeD),
+                                 wv0, e1w, e2w);
+        bool baseUsesUv1 = swMaterialUsesUv1(mid, 0) &&
+                           bufLen(uvs1) >= uint(hitTri * 6 + 6);
+        float2 q0 = baseUsesUv1
+                      ? float2(uvs1[hitTri * 6 + 0], uvs1[hitTri * 6 + 1])
+                      : float2(uvs[hitTri * 6 + 0], uvs[hitTri * 6 + 1]);
+        float2 q1 = baseUsesUv1
+                      ? float2(uvs1[hitTri * 6 + 2], uvs1[hitTri * 6 + 3])
+                      : float2(uvs[hitTri * 6 + 2], uvs[hitTri * 6 + 3]);
+        float2 q2 = baseUsesUv1
+                      ? float2(uvs1[hitTri * 6 + 4], uvs1[hitTri * 6 + 5])
+                      : float2(uvs[hitTri * 6 + 4], uvs[hitTri * 6 + 5]);
+        float2 sourceUv = baseUsesUv1 ? uv1 : uv0;
+        float2 duvdx = q0 * dxB.x + q1 * dxB.y + q2 * dxB.z - sourceUv;
+        float2 duvdy = q0 * dyB.x + q1 * dyB.y + q2 * dyB.z - sourceUv;
+        float2 baseUv = swMaterialUvSets(mid, 0, uv0, uv1);
+        float2 baseDuvdx = swMaterialUv(mid, 0, sourceUv + duvdx) - baseUv;
+        float2 baseDuvdy = swMaterialUv(mid, 0, sourceUv + duvdy) - baseUv;
+        float4 bt = swSampleTexture(baseTexId, baseUv, baseDuvdx, baseDuvdy,
+                                  sourceFace, float4(1.0));
+        bt = bt * float4(matTexParams[uint(mid) * 155u + 36u],
+                       matTexParams[uint(mid) * 155u + 37u],
+                       matTexParams[uint(mid) * 155u + 38u],
+                       matTexParams[uint(mid) * 155u + 39u]) +
+             float4(matTexParams[uint(mid) * 155u + 40u],
+                  matTexParams[uint(mid) * 155u + 41u],
+                  matTexParams[uint(mid) * 155u + 42u],
+                  matTexParams[uint(mid) * 155u + 43u]);
+        base *= bt.rgb;
+        alpha *= bt.a;
+      }
+      uint texBase = uint(mid) * 12u;
+      uint texParamBase = uint(mid) * 155u;
+      float4 mt = swSampleTexture(matTexIds[texBase + 1u],
+                                swMaterialUvSets(mid, 1, uv0, uv1), float2(0.0),
+                                float2(0.0), sourceFace, float4(1.0));
+      float4 rt = swSampleTexture(matTexIds[texBase + 2u],
+                                swMaterialUvSets(mid, 2, uv0, uv1), float2(0.0),
+                                float2(0.0), sourceFace, float4(1.0));
+      metallic = clamp(metallic *
+          (swTexChannel(mt, int(matTexParams[texParamBase + 60u] + 0.5)) *
+           matTexParams[texParamBase + 61u] +
+           matTexParams[texParamBase + 62u]), 0.0, 1.0);
+      roughness = clamp(roughness *
+          (swTexChannel(rt, int(matTexParams[texParamBase + 63u] + 0.5)) *
+           matTexParams[texParamBase + 64u] +
+           matTexParams[texParamBase + 65u]), 0.03, 1.0);
+      int emissiveTex = matTexIds[texBase + 4u];
+      if (emissiveTex >= 0) {
+        float4 et = swSampleTexture(emissiveTex,
+                                  swMaterialUvSets(mid, 4, uv0, uv1),
+                                  float2(0.0), float2(0.0), sourceFace,
+                                  float4(1.0));
+        et = et * float4(matTexParams[texParamBase + 52u],
+                       matTexParams[texParamBase + 53u],
+                       matTexParams[texParamBase + 54u],
+                       matTexParams[texParamBase + 55u]) +
+             float4(matTexParams[texParamBase + 56u],
+                  matTexParams[texParamBase + 57u],
+                  matTexParams[texParamBase + 58u],
+                  matTexParams[texParamBase + 59u]);
+        emissive *= et.rgb;
+      }
+      int normalTex = matTexIds[texBase + 3u];
+      if (normalTex >= 0) {
+        float4 nt = swSampleTexture(normalTex,
+                                  swMaterialUvSets(mid, 3, uv0, uv1),
+                                  float2(0.0), float2(0.0), sourceFace,
+                                  float4(0.5, 0.5, 1.0, 1.0));
+        nt = nt * float4(matTexParams[texParamBase + 44u],
+                       matTexParams[texParamBase + 45u],
+                       matTexParams[texParamBase + 46u],
+                       matTexParams[texParamBase + 47u]) +
+             float4(matTexParams[texParamBase + 48u],
+                  matTexParams[texParamBase + 49u],
+                  matTexParams[texParamBase + 50u],
+                  matTexParams[texParamBase + 51u]);
+        float3 wp0 = xformPoint(inst.o2w, float3(tris[hitTri * 9 + 0],
+                                              tris[hitTri * 9 + 1],
+                                              tris[hitTri * 9 + 2]));
+        float3 wp1 = xformPoint(inst.o2w, float3(tris[hitTri * 9 + 3],
+                                              tris[hitTri * 9 + 4],
+                                              tris[hitTri * 9 + 5]));
+        float3 wp2 = xformPoint(inst.o2w, float3(tris[hitTri * 9 + 6],
+                                              tris[hitTri * 9 + 7],
+                                              tris[hitTri * 9 + 8]));
+        bool normalUsesUv1 = swMaterialUsesUv1(mid, 3) &&
+                             bufLen(uvs1) >= uint(hitTri * 6 + 6);
+        float2 n0uv = normalUsesUv1
+                        ? float2(uvs1[hitTri * 6 + 0], uvs1[hitTri * 6 + 1])
+                        : float2(uvs[hitTri * 6 + 0], uvs[hitTri * 6 + 1]);
+        float2 n1uv = normalUsesUv1
+                        ? float2(uvs1[hitTri * 6 + 2], uvs1[hitTri * 6 + 3])
+                        : float2(uvs[hitTri * 6 + 2], uvs[hitTri * 6 + 3]);
+        float2 n2uv = normalUsesUv1
+                        ? float2(uvs1[hitTri * 6 + 4], uvs1[hitTri * 6 + 5])
+                        : float2(uvs[hitTri * 6 + 4], uvs[hitTri * 6 + 5]);
+        float2 t0 = swMaterialUv(mid, 3, n0uv);
+        float2 t1 = swMaterialUv(mid, 3, n1uv);
+        float2 t2 = swMaterialUv(mid, 3, n2uv);
+        float2 d1 = t1 - t0, d2 = t2 - t0;
+        float tdet = d1.x * d2.y - d1.y * d2.x;
+        float3 tangentRaw = abs(tdet) > 1e-12
+                              ? ( (wp1 - wp0) * d2.y -
+                                 (wp2 - wp0) * d1.y) / tdet
+                              : cross(abs(N.z) < 0.999 ? float3(0, 0, 1)
+                                                       : float3(0, 1, 0), N);
+        float3 bitangentRaw = abs(tdet) > 1e-12
+                                ? ( (wp2 - wp0) * d1.x -
+                                   (wp1 - wp0) * d2.x) / tdet
+                                : cross(N, tangentRaw);
+        float3 T = normalize(tangentRaw - N * dot(N, tangentRaw));
+        float handedness = dot(cross(N, T), bitangentRaw) < 0.0
+                               ? - 1.0 : 1.0;
+        float3 B = normalize(cross(N, T)) * handedness;
+        N = normalize(T * nt.x + B * nt.y + N * nt.z);
+      }
+
+
+
+      int specTexId = matTexIds[mid * 12 + 10];
+      bool hasSpecTexture = matTexParams[texParamBase + 131u] > 0.5 ||
+                            matTexParams[texParamBase + 139u] > 0.5;
+      if (specTexId >= 0 && hasSpecTexture) {
+        float2 specUv = float2(
+            matTexParams[texParamBase + 124u] * uv0.x +
+                matTexParams[texParamBase + 125u] * uv0.y +
+                matTexParams[texParamBase + 126u],
+            matTexParams[texParamBase + 127u] * uv0.x +
+                matTexParams[texParamBase + 128u] * uv0.y +
+                matTexParams[texParamBase + 129u]);
+        specColor *= swSampleTexture(specTexId, specUv, float2(0.0),
+                                     float2(0.0), sourceFace,
+                                     float4(1.0)).rgb;
+      }
+    }
+#if LUSDVIEW_SW_MATERIALX
+    uint graphBase = uint(mid) * 1395u;
+
+    if (graphBase + 9u < uint(bufLen(graphRows))) {
+      if (graphRows[graphBase + 1u] >= 0.0)
+        base = swEvalMaterialXGraph(uint(mid), 0, uv0, uv1,
+                                    uint(max(hitTri, 0))).rgb;
+      if (graphRows[graphBase + 2u] >= 0.0)
+        metallic = clamp(swEvalMaterialXGraph(uint(mid), 1, uv0, uv1,
+                                               uint(max(hitTri, 0))).x,
+                         0.0, 1.0);
+      if (graphRows[graphBase + 3u] >= 0.0)
+        roughness = clamp(swEvalMaterialXGraph(uint(mid), 2, uv0, uv1,
+                                                uint(max(hitTri, 0))).x,
+                          0.03, 1.0);
+      if (graphRows[graphBase + 4u] >= 0.0)
+        alpha = clamp(swEvalMaterialXGraph(uint(mid), 3, uv0, uv1,
+                                           uint(max(hitTri, 0))).x,
+                      0.0, 1.0);
+      if (graphRows[graphBase + 5u] >= 0.0)
+        emissive = max(swEvalMaterialXGraph(uint(mid), 4, uv0, uv1,
+                                            uint(max(hitTri, 0))).rgb,
+                       float3(0.0));
+      if (graphRows[graphBase + 7u] >= 0.0)
+        subsurface = clamp(swEvalMaterialXGraph(uint(mid), 6, uv0, uv1,
+                                                uint(max(hitTri, 0))).x,
+                           0.0, 1.0);
+      if (graphRows[graphBase + 8u] >= 0.0)
+        subsurfaceColor = max(swEvalMaterialXGraph(uint(mid), 7, uv0, uv1,
+                                                   uint(max(hitTri, 0))).rgb,
+                              float3(0.0));
+      if (graphRows[graphBase + 9u] >= 0.0)
+        subsurfaceRadius = max(swEvalMaterialXGraph(uint(mid), 8, uv0, uv1,
+                                                     uint(max(hitTri, 0))).rgb,
+                                float3(0.0));
+      if (graphRows[graphBase + 6u] >= 0.0) {
+        float4 gn = swEvalMaterialXGraph(uint(mid), 5, uv0, uv1,
+                                       uint(max(hitTri, 0)));
+        float3 gp0 = xformPoint(inst.o2w,
+                              float3(tris[hitTri * 9 + 0], tris[hitTri * 9 + 1],
+                                   tris[hitTri * 9 + 2]));
+        float3 gp1 = xformPoint(inst.o2w,
+                              float3(tris[hitTri * 9 + 3], tris[hitTri * 9 + 4],
+                                   tris[hitTri * 9 + 5]));
+        float3 gp2 = xformPoint(inst.o2w,
+                              float3(tris[hitTri * 9 + 6], tris[hitTri * 9 + 7],
+                                   tris[hitTri * 9 + 8]));
+        float2 guv0 = float2(uvs[hitTri * 6 + 0], uvs[hitTri * 6 + 1]);
+        float2 guv1 = float2(uvs[hitTri * 6 + 2], uvs[hitTri * 6 + 3]);
+        float2 guv2 = float2(uvs[hitTri * 6 + 4], uvs[hitTri * 6 + 5]);
+        float3 ge1 = gp1 - gp0, ge2 = gp2 - gp0;
+        float3 gN = normalize(cross(ge1, ge2));
+        float2 gd1 = guv1 - guv0, gd2 = guv2 - guv0;
+        float gdet = gd1.x * gd2.y - gd1.y * gd2.x;
+        float3 gT = abs(gdet) > 1e-12
+                      ? normalize( (ge1 * gd2.y - ge2 * gd1.y) / gdet)
+                      : normalize(cross(abs(gN.z) < 0.999 ? float3(0, 0, 1)
+                                                          : float3(0, 1, 0), gN));
+        float3 gB = normalize(cross(gN, gT));
+        N = normalize(gT * (gn.x * 2.0 - 1.0) +
+                      gB * (gn.y * 2.0 - 1.0) +
+                      gN * (gn.z * 2.0 - 1.0));
+      }
+    }
+#endif
+
+    base *= vertColor.rgb;
+    alpha *= vertColor.a * inst.tint.a;
+      base *= inst.tint.rgb * clamp(baseWeight, 0.0, 1.0);
+    float dispersion = clamp(transmissionDispersion *
+                              transmissionDispersionScale *
+                              (transmissionDispersionAbbe > 0.0
+                                   ? 1.0 + 20.0 / max(transmissionDispersionAbbe, 1.0)
+                                   : 1.0), 0.0, 1.0);
+    transmissionColor *= float3(1.0 + 0.35 * dispersion, 1.0,
+                               1.0 - 0.25 * dispersion);
+    base = lerp(base, base * coatColor, clamp(coatWeight * coatAffectColor, 0.0, 1.0));
+    base *= ptCoatDarkening(base, base, 0.0, metallic, specWeight,
+                            max(lrtRows[ (mid) * 20u + (11u)].y, 1.0001), coatWeight * coatDarkening);
+    roughness = lerp(roughness, coatRoughness, clamp(coatWeight * coatAffectRoughness, 0.0, 1.0));
+    roughness = clamp(roughness *
+                      (1.0 - 0.1 * abs(coatAnisotropy) -
+                       0.05 * abs(cos(radians(coatRotation)))), 0.03, 1.0);
+    coatRoughness = clamp(coatRoughness *
+                          (1.0 + 0.25 * coatRoughnessAnisotropy), 0.03, 1.0);
+    roughness = clamp(roughness, 0.03, 1.0);
+    float volumeOpacity = clamp(1.0 - exp(- max(volumeDensity, 0.0) * 0.1),
+                                0.0, 1.0);
+    base = lerp(base, base * volumeAlbedo, volumeOpacity);
+    emissive += volumeEmission * max(volumeEmissionScale, 0.0) * volumeOpacity;
+
+
+
+
+    float3 hit = origin + dir * hitT;
+    float3 V = normalize(- dir);
+    float NdotV = max(dot(N, V), 1e-4);
+    float specFd = (specIor - 1.0) / (specIor + 1.0);
+    float3 F0 = lerp(float3(specFd * specFd) * specColor, base, metallic);
+    F0 = swApplyThinFilm(F0, NdotV, thinFilmWeight,
+                         thinFilmThickness, thinFilmIor);
+    float3 direct = float3(0.0);
+    bool hadDirectLight = false;
+    uint directLightCount = uint(bufLen(lightRows)) / 20u;
+    int renderMode = int(pc.camPos.w + 0.5);
+    for (uint li = 0u; li < directLightCount; ++ li) {
+      float4 l0 = lightRows[li * 20u + 0u];
+      int lightType = int(l0.x + 0.5);
+      if (lightType < 0 || lightType > 8) continue;
+      int flags = int(l0.y + 0.5);
+      if (lightType == 6) continue;
+      hadDirectLight = true;
+      bool linked = li < 32u
+          ? (inst.directLightMask & (1u << li)) != 0u
+          : (flags & (1 << 5)) != 0;
+      if (! linked) continue;
+
+      float3 L;
+      float maxShadowT = 1e30;
+      float attenuation = 1.0;
+      float3 geometryNormal = float3(0.0);
+
+
+      float3 geometryEmission = lightType == 7
+                                  ? lightRows[li * 20u + 3u].rgb
+                                  : lightRows[li * 20u + 4u].rgb;
+      float geometryArea = 1.0;
+      if (lightType == 5) {
+        float3 lightDirection = lightRows[li * 20u + 2u].xyz;
+        L = - normalize(dot(lightDirection, lightDirection) > 1e-12
+                           ? lightDirection : pc.lightDir.xyz);
+      } else {
+        uint seed = swHash(uint(px.x) * 1973u + uint(px.y) * 9277u +
+                            pc.sampleIndex * 26699u + li * 104729u + 31u);
+        float3 lightPosition;
+        if (lightType == 7) {
+          if (! swSampleGeometryLight(li, seed, lightPosition, geometryNormal,
+                                      geometryEmission, geometryArea)) continue;
+        } else {
+
+
+
+          lightPosition = swSampleLightPosition(
+              li, lightType == 8 ? 3 : lightType, seed);
+        }
+        float3 toLight = lightPosition - hit;
+        float dist2 = max(dot(toLight, toLight), 1e-6);
+        maxShadowT = sqrt(dist2);
+        L = toLight / maxShadowT;
+        attenuation = 1.0 / dist2;
+        if (lightType == 8) {
+          float3 env = swDomeRadiance(- L);
+          if (dot(env, env) > 1e-10) geometryEmission = env;
+        }
+      }
+
+      float shape = 1.0;
+      if ( (flags & 4) != 0 && lightType != 5) {
+        float3 lightDir = normalize(lightRows[li * 20u + 2u].xyz);
+        float coneCos = dot(lightDir, - L);
+        float4 shaping = lightRows[li * 20u + 6u];
+        float outer = cos(radians(clamp(shaping.x, 0.0, 180.0)));
+        float inner = cos(radians(clamp(shaping.x * (1.0 - shaping.y),
+                                         0.0, 180.0)));
+        shape = smoothstep(outer, max(inner, outer + 1e-5), coneCos) *
+                pow(max(coneCos, 0.0), max(shaping.z, 0.0));
+      }
+      if (lightType == 7) {
+        shape *= max(dot(geometryNormal, - L), 0.0);
+      }
+      float nDotL = max(dot(N, L), 0.0);
+      if (nDotL <= 0.0 || shape <= 0.0) continue;
+
+      float visibility = 1.0;
+      if (renderMode == 0 && (flags & 2) != 0) {
+        float3 shadowOrigin = hit + N * 1e-3;
+        if (gsChunkCount() > 0u) {
+          int splat;
+          traceCyclesSplats(shadowOrigin, L, maxShadowT, gsSeed ^ li, splat);
+          if (splat >= 0) visibility = 0.0;
+        }
+        float cursor = 1e-3;
+        int blendLayers = 0;
+        [loop] for (int pass = 0; pass < 32 && visibility > 1e-3; ++ pass) {
+          int shadowInst, shadowTri; float2 shadowBc; bool shadowFront;
+          float shadowT;
+          bool blocked = traceClosestSWRange(
+              shadowOrigin, L, cursor, max(maxShadowT - 2e-3, cursor),
+              shadowInst, shadowTri, shadowBc, shadowFront, shadowT);
+          if (! blocked || shadowT >= maxShadowT - 2e-3) break;
+          bool shadowLinked = li < 32u
+              ? (insts[shadowInst].shadowLightMask & (1u << li)) != 0u
+              : (flags & (1 << 6)) != 0;
+          cursor = shadowT + 1e-3;
+          if (! shadowLinked) continue;
+          float shadowMode = 0.0;
+          float opacity = swOpacityAtHit(shadowInst, shadowTri, shadowBc,
+                                         shadowMode);
+          if (shadowMode > 1.5 && opacity < 1.0 && blendLayers < 8) {
+            visibility *= 1.0 - opacity;
+            ++ blendLayers;
+          } else if (shadowMode > 0.5 && shadowMode < 1.5 && opacity <= 0.0) {
+
+            continue;
+          } else {
+            visibility = 0.0;
+            break;
+          }
+        }
+      }
+
+      float3 H = normalize(L + V);
+      float3 tangent = normalize(abs(N.y) < 0.9 ? cross(N, float3(0.0, 1.0, 0.0))
+                                              : cross(N, float3(1.0, 0.0, 0.0)));
+      float3 bitangent = normalize(cross(N, tangent));
+      float rot = radians(specRotation);
+      float3 rotatedT = tangent * cos(rot) + bitangent * sin(rot);
+      float3 rotatedB = - tangent * sin(rot) + bitangent * cos(rot);
+      float hT = dot(H, rotatedT), hB = dot(H, rotatedB);
+      float nDotH = max(dot(N, H), 0.0);
+      float vDotH = max(dot(V, H), 0.0);
+      float3 F = F0 + (float3(1.0) - F0) * pow(1.0 - vDotH, 5.0);
+      float vT = dot(V, rotatedT), vB = dot(V, rotatedB);
+      float lT = dot(L, rotatedT), lB = dot(L, rotatedB);
+      float D = swGgxDAniso(nDotH, hT, hB, roughness, specAnisotropy);
+      float gV = swGgxG1Aniso(NdotV, vT, vB, roughness, specAnisotropy);
+      float gL = swGgxG1Aniso(nDotL, lT, lB, roughness, specAnisotropy);
+      float3 spec = (D * gV * gL * F) /
+                  max(4.0 * NdotV * nDotL, 1e-6) * max(specWeight, 0.0);
+      float3 kd = (float3(1.0) - F) * (1.0 - metallic);
+      float3 sheen = sheenColor * clamp(sheenWeight, 0.0, 1.0) *
+                   (0.5 + 0.5 * clamp(sheenRoughness, 0.0, 1.0)) *
+                   pow(1.0 - nDotL, 5.0) / 3.14159265;
+      float3 radiance = geometryEmission *
+                      (attenuation * shape * swIesFactor(li, - L) *
+                       (lightType == 7 ? geometryArea : 1.0));
+      float4 weights = lightRows[li * 20u + 7u];
+      float3 transmissionBrdf = transmissionColor * clamp(transmission, 0.0, 1.0) *
+                              (float3(1.0) - F) / 3.14159265;
+      float radiusGain = clamp(sqrt(max(dot(subsurfaceRadius,
+                                             float3(0.2126, 0.7152, 0.0722)) *
+                                         subsurfaceScale, 0.0)) * 8.0,
+                                0.0, 1.0);
+      float diffusionShape = lerp(0.25 + 0.75 * pow(1.0 - nDotL, 2.0), 0.25 + 0.75 * (1.0 - nDotL), radiusGain);
+      float3 subsurfaceBrdf = subsurfaceColor * clamp(subsurface, 0.0, 1.0) *
+                            diffusionShape / 3.14159265;
+      direct += ( (kd * base / 3.14159265 + sheen + transmissionBrdf +
+                  subsurfaceBrdf) * weights.y +
+                 spec * weights.z) *
+                nDotL * radiance * visibility;
+    }
+    if (! hadDirectLight) {
+      float3 L = normalize(pc.lightDir.xyz);
+      float nDotL = max(dot(N, L), 0.0);
+      float3 H = normalize(L + V);
+      float nDotH = max(dot(N, H), 0.0);
+      float vDotH = max(dot(V, H), 0.0);
+      float3 F = F0 + (float3(1.0) - F0) * pow(1.0 - vDotH, 5.0);
+      float a2 = roughness * roughness * roughness * roughness;
+      float dDen = (nDotH * nDotH) * (a2 - 1.0) + 1.0;
+      float D = a2 / max(3.14159265 * dDen * dDen, 1e-6);
+      float k = (roughness + 1.0) * (roughness + 1.0) / 8.0;
+      float gV = NdotV / (NdotV * (1.0 - k) + k);
+      float gL = nDotL / (nDotL * (1.0 - k) + k);
+      float3 spec = (D * gV * gL * F) /
+                  max(4.0 * NdotV * nDotL, 1e-6);
+      float3 sheen = sheenColor * clamp(sheenWeight, 0.0, 1.0) *
+                   (0.5 + 0.5 * clamp(sheenRoughness, 0.0, 1.0)) *
+                   pow(1.0 - nDotL, 5.0) / 3.14159265;
+      float3 transmissionBrdf = transmissionColor * clamp(transmission, 0.0, 1.0) *
+                              (float3(1.0) - F) / 3.14159265;
+      float radiusGain = clamp(sqrt(max(dot(subsurfaceRadius,
+                                             float3(0.2126, 0.7152, 0.0722)) *
+                                         subsurfaceScale, 0.0)) * 8.0,
+                                0.0, 1.0);
+      float diffusionShape = lerp(0.25 + 0.75 * pow(1.0 - nDotL, 2.0), 0.25 + 0.75 * (1.0 - nDotL), radiusGain);
+      float3 subsurfaceBrdf = subsurfaceColor * clamp(subsurface, 0.0, 1.0) *
+                            diffusionShape / 3.14159265;
+      direct = ( (float3(1.0) - F) * (1.0 - metallic) * base /
+                3.14159265 + sheen + transmissionBrdf + subsurfaceBrdf +
+                spec * max(specWeight, 0.0)) * nDotL;
+    }
+
+
+
+
+    float3 irradiance = uEnvCube.SampleLevel(N, 0.0).rgb;
+    float3 R = reflect(- V, N);
+    float3 prefiltered = uPrefilteredCube.SampleLevel(R, roughness * 6.0).rgb;
+    float2 brdf = uBrdfLut.SampleLevel(float2(NdotV, roughness), 0.0).rg;
+    float3 ambient = base * (1.0 - metallic) * irradiance * 0.3 +
+                   prefiltered * (F0 * brdf.x + brdf.y) * max(specWeight, 0.0);
+    ambient += sheenColor * clamp(sheenWeight, 0.0, 1.0) * 0.025;
+    ambient += transmissionColor * clamp(transmission, 0.0, 1.0) *
+               irradiance * 0.25;
+
+    outc = direct + ambient + emissive;
+    if (renderMode == 0) {
+      float resolvedHitMode = 0.0;
+      float resolvedHitAlpha = swOpacityAtHit(hitInst, hitTri, hitBc,
+                                              resolvedHitMode);
+      if (resolvedHitMode > 0.5 && resolvedHitMode < 1.5) {
+        outc = resolvedHitAlpha > 0.0 ? outc : bgc;
+      } else if (resolvedHitMode > 1.5) {
+
+
+
+        float3 layerColor[8];
+        float layerAlpha[8];
+        float3 layerTint[8];
+        int layerCount = 1;
+        float topMode = 0.0;
+        layerColor[0] = outc;
+        layerAlpha[0] = swOpacityAtHit(hitInst, hitTri, hitBc, topMode);
+        layerTint[0] = swLayerTransmissionTint(hitInst, hitTri);
+        float topTransmission = swLayerTransmissionWeight(hitInst, hitTri,
+                                                          hitBc);
+        float3 refractedOrigin, refractedDir;
+        float3 topRefract = swLayerRefractedColor(hitInst, hitTri, hitBc,
+                                                hitFront, origin, dir,
+                                                refractedOrigin, refractedDir);
+        float3 walkOrigin = origin;
+        float3 walkDir = dir;
+        float cursor = hitT + 1e-3;
+        if (topTransmission > 0.0) {
+          walkOrigin = refractedOrigin;
+          walkDir = refractedDir;
+          cursor = 1e-3;
+        }
+        bool opaqueTail = false;
+        float3 tailColor = bgc;
+        [loop] for (int pass = 1; pass < 8; ++ pass) {
+          int li, lt; float2 lb; bool lf; float ldist;
+          if (! traceClosestSWRange(walkOrigin, walkDir, cursor, 1e30,
+                                   li, lt, lb, lf, ldist)) break;
+          walkOrigin += walkDir * (ldist + 1e-3);
+          cursor = 1e-3;
+          float lm = 0.0;
+          float la = swOpacityAtHit(li, lt, lb, lm);
+          if (lm > 0.5 && lm < 1.5 && la <= 0.0) continue;
+          layerColor[layerCount] = swApproxLayerColor(li, lt, lb);
+          layerAlpha[layerCount] = la;
+          layerTint[layerCount] = swLayerTransmissionTint(li, lt);
+
+
+
+          if (swLayerTransmissionWeight(li, lt, lb) > 0.0) {
+            float3 nextOrigin, nextDir;
+            swLayerRefractedColor(li, lt, lb, lf, walkOrigin, walkDir,
+                                  nextOrigin, nextDir);
+            walkOrigin = nextOrigin;
+            walkDir = nextDir;
+            cursor = 1.0e-3;
+          }
+          ++ layerCount;
+          if (lm <= 0.5 || (lm > 1.5 && la >= 1.0)) break;
+        }
+
+
+
+        if (layerCount == 8) {
+          int ti, tt; float2 tb; bool tf; float td;
+          if (traceClosestSWRange(walkOrigin, walkDir, cursor, 1e30,
+                                  ti, tt, tb, tf, td)) {
+            float tm = 0.0;
+            float ta = swOpacityAtHit(ti, tt, tb, tm);
+            if (! (tm > 0.5 && tm < 1.5 && ta <= 0.0)) {
+              opaqueTail = true;
+              tailColor = swApproxLayerColor(ti, tt, tb);
+            }
+          }
+        }
+        float3 composite = opaqueTail ? tailColor : bgc;
+
+
+
+        for (int i = layerCount - 1; i >= 1; -- i) {
+          float a = clamp(layerAlpha[i], 0.0, 1.0);
+          float3 transmitted = composite * layerTint[i];
+          composite = lerp(transmitted, layerColor[i], a);
+        }
+        float3 topTransmitted = composite * layerTint[0];
+        topTransmitted = lerp(topTransmitted, topRefract, clamp(topTransmission, 0.0, 1.0));
+        composite = lerp(topTransmitted, layerColor[0], clamp(layerAlpha[0], 0.0, 1.0));
+        outc = composite;
+      }
+    }
+  }
+
+  if ( (pc.accumEnabled & 1u) != 0u) {
+    float4 sum = accumImg[px];
+    sum.rgb = pc.sampleIndex == 0u ? outc : sum.rgb + outc;
+    sum.a = 1.0;
+    accumImg[px] = sum;
+    outc = sum.rgb / float(pc.sampleIndex + 1u);
+  }
+  outImg[px] = float4(linearToSrgb(outc), 1.0);
+#endif
 }
-
