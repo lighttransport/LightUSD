@@ -94,8 +94,18 @@ and 29 s vs 29 s render). The MaterialX variant is therefore built at `-O0`
 | bubblegum | 1.0023 (B 1.0121) | 1.0041 |
 
 The bubblegum blue excess is the existing compute-BVH subsurface gap: the
-glslang shader gives the same image (relative RMSE 0.04%). The `-O0` build is
-not yet verified on AMD (RADV or Windows RX 570).
+glslang shader gives the same image (relative RMSE 0.04%).
+
+Windows RX 570 (`9117e490f`, 64²/32 spp/depth 32): the `-O0` MaterialX
+shader compiled cold in 310 s and matched glslang on gold (luminance 1.0000,
+relative RMSE 0.03%) and bubblegum (1.0000, 0.01%); against CUDA (NVIDIA host) the
+means are 1.0032 and 0.9926. The earlier 83% bubblegum discrepancy came from
+the default-optimized build. Local RADV is not tested (Vulkan disabled there).
+
+The compute-BVH preview shader implements only shaded mode (its one use of
+the render mode is `renderMode == 0`); AOV modes exist only in the hardware
+ray-query shader. The native preview ports are pixel-identical to glslang in
+shaded mode on the 5060 Ti.
 
 ## Work in order
 
