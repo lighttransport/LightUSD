@@ -247,6 +247,12 @@ if(APPLE AND LUSDVIEW_WITH_METAL_RT)
 endif()
 # OpenCL: the same kernel through any OpenCL GPU driver, selected at runtime
 # (--opencl-rt / LUSDVIEW_RT_API=opencl). The ICD loader is opened at runtime.
+# Slang kernel toolchain (doc/d3d12-slang-plan.md, M0): opt-in, builds and
+# validates the Slang kernels only; nothing links them yet.
+option(LUSDVIEW_WITH_SLANG "Build the Slang RT kernels (needs slangc)" OFF)
+if(LUSDVIEW_WITH_SLANG)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/slang/slang.cmake)
+endif()
 option(LUSDVIEW_WITH_OPENCL_RT "Path-trace the HIP kernel on OpenCL (runtime-selected)" ON)
 if(LUSDVIEW_WITH_OPENCL_RT)
   list(APPEND LIGHTUSD_GPU_RT_COMMON_SOURCES opencl/opencl_hip_shim.cc)
