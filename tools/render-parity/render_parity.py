@@ -126,6 +126,16 @@ def push(node, local, remote, dry=False):
         subprocess.run(cmd, check=True)
 
 
+def gl_host(node, r):
+    """True when lusdview should run under xvfb with the software-GL window
+    instead of --headless (which hosts on Vulkan): avoid_vulkan nodes for
+    HIP/OpenCL, plus any renderer listed in the node's "gl_host" (e.g. CUDA on
+    a node where headless would otherwise pick Vulkan)."""
+    if r in node.get("gl_host", []):
+        return True
+    return node.get("avoid_vulkan", False) and r in ("lusdview-hip", "lusdview-opencl")
+
+
 def node_commit(node, dry):
     if dry:
         return "DRYRUN"
@@ -172,14 +182,14 @@ def render_cmd(node, r, usd, conv, out, a):
     build = node["build"].rstrip("/")
     lv = node.get("lusdview", build + "/lusdview")
     lr = node.get("lusdrender", build + "/lusdrender")
-    mr = node["lightrt"].rstrip("/") + "/examples/mtlxrender"
+    mr = node.get("lightrt", "").rstrip("/") + "/examples/mtlxrender"  # optional unless lightrt-* runs
     png = out[:-4] + ".png"
     env = {}
     gpu = node.get("gpu", {})
     if r.startswith("lusdview-"):
         backend = {"lusdview-hip": "--hip", "lusdview-cuda": "--cuda",
                    "lusdview-metal": "--metal-rt", "lusdview-opencl": "--opencl-rt", "lusdview-vk": "--backend vk", "lusdview-vk-sw": "--backend vk"}[r]
-        no_vk = node.get("avoid_vulkan", False) and r in ("lusdview-hip", "lusdview-opencl")
+        no_vk = gl_host(node, r)
         host = "xvfb-run -a %s --backend gl" % q(lv) if no_vk else "%s --headless" % q(lv)
         # One window frame establishes the scene; the screenshot path then
         # renders the full requested sample count using HIP/OpenCL.
@@ -214,7 +224,7 @@ def render_cmd(node, r, usd, conv, out, a):
     if cls in gpu_classes and gpu.get(cls) is None and r != "cycles":
         return None, None
     env.update((gpu.get(cls) or {}).get("env", {}) if cls in gpu_classes else {})
-    if node.get("avoid_vulkan", False) and r in ("lusdview-hip", "lusdview-opencl"):
+    if r.startswith("lusdview-") and gl_host(node, r):
         # Keep the GL host on software and prevent its capability probe from
         # opening a hardware Vulkan driver, even if node env overrides exist.
         env["VK_DRIVER_FILES"] = "/dev/null"

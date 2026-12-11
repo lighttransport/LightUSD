@@ -19,6 +19,8 @@ Variants come from `variants.py`, and the Cycles reference from `cycles_render.p
   - `pxr_python`;
   - `gpu.{hip,cuda,vk}`: `null` means the node has none; `env` holds e.g. `HSA_CU_MASK`;
   - `avoid_vulkan`: set to `true` on a Linux node where Vulkan must not be used. The runner refuses Vulkan jobs and runs lusdview HIP/OpenCL under private Xvfb with software OpenGL and Vulkan drivers disabled; lusdview's normal `--headless` mode initializes a Vulkan host;
+  - `gl_host`: list of lusdview renderers (e.g. `["lusdview-cuda"]`) to run under Xvfb with the software-GL window, for nodes whose `--headless` host would pick Vulkan instead of the requested compute backend.
+  - CUDA SM limit: set `LUSDVIEW_CUDA_SM_COUNT` (or `LUSDVIEW_CUDA_SM_FRACTION`) in `gpu.cuda.env`. The driver rounds up to its SM granularity (RTX 5060 Ti: multiples of 8 of 36). A node without Blender reuses the local Cycles cache (keys are node-independent); don't request `cycles` there.
   - `cycles_device` and `cycles_env`.
 - **Per-run overrides:** `--node NAME`, `--blender PATH`, `--build DIR`, and so on.
 - **Converted scenes:** `render_parity.py prepare` builds the StandardShaderBall conversions under `<assets>/lightrt/standard_shader_ball_<m>/` (OBJ/MTL plus `usd/scene.usda`). It needs pxr python.

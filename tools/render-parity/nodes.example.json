@@ -11,13 +11,28 @@
     "glslang": "~/local/glslang/bin/glslangValidator",
     "pxr_python": "~/miniconda3/bin/python3",
     "gpu": {
-      "hip": {"env": {"HSA_CU_MASK": "0:0-31"}},
-      "vk": {"env": {"AMD_CU_MASK": "0-3"}},
-      "opencl": {"env": {"HSA_CU_MASK": "0:0-31", "OCL_ICD_FILENAMES": "/opt/rocm/lib/opencl/libamdocl64.so"}},
+      "hip": {
+        "env": {
+          "HSA_CU_MASK": "0:0-31"
+        }
+      },
+      "vk": {
+        "env": {
+          "AMD_CU_MASK": "0-3"
+        }
+      },
+      "opencl": {
+        "env": {
+          "HSA_CU_MASK": "0:0-31",
+          "OCL_ICD_FILENAMES": "/opt/rocm/lib/opencl/libamdocl64.so"
+        }
+      },
       "cuda": null
     },
     "cycles_device": "HIP",
-    "cycles_env": {"HSA_CU_MASK": "0:0-31"}
+    "cycles_env": {
+      "HSA_CU_MASK": "0:0-31"
+    }
   },
   "linux-node": {
     "ssh": "linux-node",
@@ -27,7 +42,38 @@
     "assets": "~/work/lightusd-assets",
     "scratch": "~/tmp/render-parity",
     "lightrt": "~/work/lightrt",
-    "gpu": {"hip": null, "vk": null, "cuda": null},
+    "gpu": {
+      "hip": null,
+      "vk": null,
+      "cuda": null
+    },
+    "cycles_device": "CPU"
+  },
+  "cuda-box": {
+    "ssh": "cuda-box",
+    "repo_base": "/home/USER/work/lightusd/main",
+    "repo": "/home/USER/work/lightusd/parity",
+    "branch": "render-parity",
+    "bundle_base": "<commit present on the node>",
+    "build": "/home/USER/work/lightusd/build-lusdview",
+    "configure_cmd": "cmake -S . -B /home/USER/work/lightusd/build-lusdview -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIGHTUSD_BUILD_GUI_VIEWER=ON -DLUSDVIEW_WITH_SLANG=OFF",
+    "build_cmd": "nice ninja -C {build} -j16 {targets}",
+    "assets": "/home/USER/work/lightusd-assets",
+    "scratch": "/home/USER/work/render-parity",
+    "gl_host": [
+      "lusdview-cuda"
+    ],
+    "gpu": {
+      "cuda": {
+        "env": {
+          "LUSDVIEW_CUDA_SM_COUNT": "16"
+        }
+      },
+      "hip": null,
+      "vk": null,
+      "opencl": null
+    },
+    "blender": null,
     "cycles_device": "CPU"
   }
 }
