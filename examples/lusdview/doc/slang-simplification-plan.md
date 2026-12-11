@@ -1,0 +1,75 @@
+# Slang path-tracer simplification plan
+
+This is the next part of M2 in [the D3D12/Slang migration](d3d12-slang-plan.md).
+Keep the current shader variants available as references while each change is
+validated. Do not regenerate the hand-maintained Slang sources from GLSL.
+
+## Diagnostic baseline
+
+On the Windows RX 570, the native compact compute-BVH shader rendered the 64²
+cube at 1 spp and depth 1 in 1.09 s; its relative RMSE against the glslang
+reference was 7.7e-9. The reference completed in 0.57 s. These are end-to-end
+wall times and may include different pipeline-cache states.
+
+The full native MaterialX SPIR-V is 3.5 MB. A diagnostic that replaces the
+MaterialX evaluator with a zero result is 955 KB and completed the 64² gold
+scene in 41.7 s. A second run with a separate application pipeline cache took
+18.1 s, with the full pipeline call taking 1.47 ms; the driver's own cache may
+still have been warm. Its image has 23% of the reference mean luminance and is
+intentionally incorrect. The full production shader remained inside
+`vkCreateComputePipelines` until a two-minute test limit expired. The default
+optimization run previously reported a segmentation fault without an
+identified failing process or module, and the 265 KB `-O0` variant produced
+no image within four minutes.
+These observations identify a driver pipeline-creation problem, not its exact
+root cause or the runtime cost of graph evaluation.
+
+## Work in order
+
+1. **Measure the boundary.** Use `LUSDVIEW_VK_API_TRACE=1` on Windows to record
+   cold and warm pipeline-creation times, peak memory, shader sizes and render
+   time for compact, full, graph-stub and reduced graph variants. Use separate
+   pipeline-cache directories for cold measurements. Record timeout and crash
+   outcomes rather than treating a missing image as a rendering mismatch.
+2. **Finish the shared source split.** Put resource-dependent graph, texture,
+   lighting, environment and traversal operations behind compile-time
+   specialized scene interfaces, following the BVH interface. Share the path
+   loop and surface resolution between compact and full entry points with a
+   compile-time MaterialX switch. Keep Vulkan binding numbers and scalar
+   layouts unchanged; retain separate compact and full binaries. Do not make
+   the scratch graph-interface experiment production code until checked.
+3. **Reduce graph work.** For each shading context, determine which MaterialX
+   outputs are actually needed and evaluate their shared nodes once in the
+   existing order. Reuse results only when material, UVs, face and geometry
+   properties are the same; shadow/opacity and surface contexts remain
+   separate. Preserve operation semantics, bounds checks and fallback values.
+   Measure instruction count, register/scratch use and performance; keep the
+   current evaluator available for A/B comparison until parity is established.
+4. **Reduce compiler expansion.** With the evaluator isolated, compare default
+   Slang optimization, `-O0` and targeted loop/function controls. Prefer a
+   statically specialized implementation that bounds shader size and driver
+   compile time without changing floating-point behavior. If neither a shared
+   function nor graph simplification is sufficient, prototype a separate graph
+   dispatch; do not require it before measuring the simpler approaches.
+5. **Prepare other backends.** Keep resource-independent logic in `rt/core` and
+   provide backend-specific resource access; compile the core smoke kernel for
+   SPIR-V, DXIL, HLSL, Metal and CUDA. Begin D3D12 host work only after the
+   software-BVH shader passes the M2 gates.
+
+## Validation and gates
+
+- Offline-validate each new SPIR-V module and compare descriptor bindings,
+  push constants and buffer layouts with the existing Vulkan shader before
+  running it. Start at 64² on an allowed host; test compact, graph-free full,
+  graph-bearing gold and bubblegum, including opacity and geometry properties.
+- For refactors, require identical output where the same operations are
+  retained. For intentional evaluation changes, compare deterministic renders
+  against the pre-change shader and investigate any drift before increasing
+  samples. Then run all four materials at 256²/512 spp against the default
+  Vulkan shader, HIP and cached Cycles using the M2 thresholds in the parent
+  plan, plus the applicable AOV regressions.
+- Track cold/warm startup, 64² and 256² rendering throughput, SPIR-V size,
+  driver resource use and Windows timeout/device-loss outcomes. Do not claim a
+  performance fix from smaller SPIR-V or a stubbed graph alone.
+- On nodes where Vulkan tests are disabled, use HIP/OpenCL through the
+  non-Vulkan parity host and perform Vulkan validation on an allowed host.

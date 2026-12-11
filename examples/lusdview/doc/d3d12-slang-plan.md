@@ -87,6 +87,8 @@ The order is chosen so each step is verifiable against an existing backend:
 
 ### M2 performance investigation
 
+The staged shader simplification work is in [slang-simplification-plan.md](slang-simplification-plan.md).
+
 On the RX 9070 XT, one 64² bubblegum run at 32 spp and depth 32 took 39.21 s
 with glslang and 40.20 s with native Slang. These are end-to-end times, not
 isolated GPU timings, and do not explain the earlier 56 s vs 346 s observation.
@@ -100,6 +102,12 @@ image, without identifying the failing process or module. A separate `-O0` nativ
 run also produced no image within four minutes. Both native shaders passed
 offline validation; the `-O0` resource layouts matched the default native
 shader. Neither result establishes native Windows parity.
+A diagnostic full variant with the graph evaluator replaced by zero compiled
+to 955 KB and completed the same small gold render in 41.7 s; its image is
+intentionally invalid. A second run with a separate application cache returned
+from full-pipeline creation in 1.47 ms, though the driver cache may be warm.
+An API trace of the original full shader remained inside
+`vkCreateComputePipelines` until a two-minute limit, before path-trace dispatch.
 
 ## Verification
 
