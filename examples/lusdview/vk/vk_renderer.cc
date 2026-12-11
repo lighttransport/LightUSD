@@ -1481,6 +1481,14 @@ bool VulkanRenderer::createDevice(std::string* err) {
   caps_.supportsBC6H = supported.textureCompressionBC;   // BPTC float is part of BC
   caps_.supportsETC2 = supported.textureCompressionETC2;
   caps_.supportsASTC = supported.textureCompressionASTC_LDR;
+  // Debug safety net (Slang migration): LUSDVIEW_VK_ROBUST=1 makes out-of-
+  // bounds buffer reads return zero instead of faulting the GPU.
+  if (const char* robust = std::getenv("LUSDVIEW_VK_ROBUST")) {
+    if (robust[0] == '1' && supported.robustBufferAccess) {
+      enabledFeatures.robustBufferAccess = VK_TRUE;
+      LOGI("Vulkan robustBufferAccess enabled (LUSDVIEW_VK_ROBUST=1)");
+    }
+  }
   if (supported.textureCompressionBC) enabledFeatures.textureCompressionBC = VK_TRUE;
   if (supported.textureCompressionETC2) enabledFeatures.textureCompressionETC2 = VK_TRUE;
   if (supported.textureCompressionASTC_LDR)

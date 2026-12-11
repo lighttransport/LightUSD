@@ -121,7 +121,8 @@ function(lusdview_slang_swbvh variant symbol)
   set(_src ${CMAKE_CURRENT_SOURCE_DIR}/vk/shaders/raytrace_swbvh.comp)
   add_custom_command(OUTPUT ${_bin} ${_hdr}
     COMMAND ${LUSDVIEW_SLANGC} -lang glsl ${_src} ${ARGN}
-            -matrix-layout-row-major -warnings-disable 31000,41012,41018,41035
+            -matrix-layout-row-major -DLUSDVIEW_SW_SLANG_GUARD=1
+            -warnings-disable 31000,41012,41018,41035
             -stage compute -entry main -target spirv -profile spirv_1_5 -o ${_bin}
     COMMAND ${CMAKE_COMMAND} -DINPUT=${_bin} -DOUTPUT=${_hdr} -DSYMBOL=${symbol}
             -P ${LUSDVIEW_SLANG_DIR}/embed_words.cmake
