@@ -102,6 +102,15 @@ relative RMSE 0.03%) and bubblegum (1.0000, 0.01%); against CUDA (NVIDIA host) t
 means are 1.0032 and 0.9926. The earlier 83% bubblegum discrepancy came from
 the default-optimized build. Local RADV is not tested (Vulkan disabled there).
 
+Windows RX 570, full gate (`9c122f96a`, 256²/512 spp, ball crop, native):
+gold 0.9974, plastic 0.9988, glass 0.9989, bubblegum 1.0018 (B 1.0118, the
+known compute-BVH SSS gap) vs Cycles; vs CUDA (NVIDIA host) 1.0002, 0.9999, 1.0000,
+0.9994. Bubblegum first needed two host fixes: a ~3 s single-dispatch
+sample on the unoptimized AMD pipeline tripped the Windows GPU watchdog
+(LiveKernelEvent 141), and lusdview then waited forever on the lost fence.
+`f05708d4c` exits on VK_ERROR_DEVICE_LOST; `9c122f96a` splits path-trace
+samples into row bands (`LUSDVIEW_RT_SW_BAND_ROWS`, 128 on Windows).
+
 The compute-BVH preview shader implements only shaded mode (its one use of
 the render mode is `renderMode == 0`); AOV modes exist only in the hardware
 ray-query shader. The native preview ports are pixel-identical to glslang in
