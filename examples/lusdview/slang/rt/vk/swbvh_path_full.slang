@@ -2,6 +2,7 @@
 // slang/tools/glsl_to_slang.py, then maintained as native Slang.
 import rt.core.bsdf_openpbr;
 import rt.core.rng;
+import rt.core.math;
 import rt.core.sampling;
 
 #define LUSDVIEW_RT_PTEXTURE_IMAGE_CAP 256
@@ -1724,41 +1725,6 @@ void swResolvePtSurface(int iid, int tri, float2 bc, bool front,
   s.base *= inst.tint.rgb;
 }
 
-float3 swPtFresnel(float vh, float3 f0) {
-  return f0 + (float3(1.0) - f0) * pow(1.0 - clamp(vh, 0.0, 1.0), 5.0);
-}
-
-float swPtFresnelDielectric(float cosThetaI, float etaI, float etaT) {
-  float ci = clamp(abs(cosThetaI), 0.0, 1.0);
-  float eta = etaI / max(etaT, 1.0e-6);
-  float sinThetaT2 = eta * eta * max(0.0, 1.0 - ci * ci);
-  if (sinThetaT2 >= 1.0) return 1.0;
-  float ct = sqrt(max(0.0, 1.0 - sinThetaT2));
-  float rs = (etaI * ci - etaT * ct) /
-             max(etaI * ci + etaT * ct, 1.0e-6);
-  float rp = (etaT * ci - etaI * ct) /
-             max(etaT * ci + etaI * ct, 1.0e-6);
-  return 0.5 * (rs * rs + rp * rp);
-}
-
-float swPtPower(float a, float b) {
-  float aa = a * a, bb = b * b;
-  return aa / max(aa + bb, 1.0e-20);
-}
-
-float swPtLum(float3 c) { return max(dot(c, float3(0.2126, 0.7152, 0.0722)), 0.0); }
-
-float swPtSpectralIor(float iorD, float abbe, float dispersion, int channel) {
-  if (dispersion <= 0.0 || abbe <= 0.0) return iorD;
-  const float lc = 0.6562725, ld = 0.5875618, lf = 0.4861327;
-  float delta = (iorD - 1.0) / max(abbe, 1.0) * dispersion;
-  float ic = 1.0 / (lc * lc), id = 1.0 / (ld * ld);
-  float iff = 1.0 / (lf * lf);
-  float B = delta / max(iff - ic, 1.0e-6), A = iorD - B * id;
-  float lambda = channel == 0 ? lc : (channel == 1 ? ld : lf);
-  return max(A + B / (lambda * lambda), 1.0001);
-}
-
 float3 swPtEnvironment(float3 d, bool cameraRay) {
   return swDomeBackground(d, srgbToLinear(pc.clearColor.rgb), cameraRay);
 }
@@ -1801,22 +1767,6 @@ float swPtEnvironmentPdf(float3 direction) {
          2.5464790894703255;
 }
 
-float3 ptFresnelBase(float c, float3 f0, float specW, float metal) {
-  float f90 = 1.0 + (clamp(specW, 0.0, 1.0) - 1.0) * (1.0 - clamp(metal, 0.0, 1.0));
-  float q = pow(1.0 - clamp(c, 0.0, 1.0), 5.0);
-  return f0 + (float3(f90) - f0) * q;
-}
-
-
-
-
-
-
-float3 swPtFresnelF82(float c, float3 f0, float3 tint) {
-  float x = clamp(c, 0.0, 1.0), om = 1.0 - x, p = pow(om, 5.0), dip = x * p * om;
-  return f0 + (float3(1.0) - f0) * p -
-         (f0 + (float3(1.0) - f0) * 0.4626644) * (float3(1.0) - tint) * 17.6513846 * dip;
-}
 float3 swPtFresnelOpenPbr(float c, float3 f0, SwPtSurface s) {
   if (s.thinFilmWeight > 0.0 && s.thinFilmThickness > 0.0)
     return ptFresnelBase(c, f0, s.specularWeight, s.metallic);

@@ -46,3 +46,36 @@ public float swGgxG1Aniso(float nv, float vT, float vB, float roughness,
   return 1.0 / max(1.0 + lambda, 1e-6);
 }
 
+public float3 swPtFresnel(float vh, float3 f0) {
+  return f0 + (float3(1.0) - f0) * pow(1.0 - clamp(vh, 0.0, 1.0), 5.0);
+}
+
+public float swPtFresnelDielectric(float cosThetaI, float etaI, float etaT) {
+  float ci = clamp(abs(cosThetaI), 0.0, 1.0);
+  float eta = etaI / max(etaT, 1.0e-6);
+  float sinThetaT2 = eta * eta * max(0.0, 1.0 - ci * ci);
+  if (sinThetaT2 >= 1.0) return 1.0;
+  float ct = sqrt(max(0.0, 1.0 - sinThetaT2));
+  float rs = (etaI * ci - etaT * ct) /
+             max(etaI * ci + etaT * ct, 1.0e-6);
+  float rp = (etaT * ci - etaI * ct) /
+             max(etaT * ci + etaI * ct, 1.0e-6);
+  return 0.5 * (rs * rs + rp * rp);
+}
+
+public float3 ptFresnelBase(float c, float3 f0, float specW, float metal) {
+  float f90 = 1.0 + (clamp(specW, 0.0, 1.0) - 1.0) * (1.0 - clamp(metal, 0.0, 1.0));
+  float q = pow(1.0 - clamp(c, 0.0, 1.0), 5.0);
+  return f0 + (float3(f90) - f0) * q;
+}
+
+
+
+
+
+
+public float3 swPtFresnelF82(float c, float3 f0, float3 tint) {
+  float x = clamp(c, 0.0, 1.0), om = 1.0 - x, p = pow(om, 5.0), dip = x * p * om;
+  return f0 + (float3(1.0) - f0) * p -
+         (f0 + (float3(1.0) - f0) * 0.4626644) * (float3(1.0) - tint) * 17.6513846 * dip;
+}
