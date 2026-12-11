@@ -1,0 +1,113 @@
+# lusdview: D3D12 compute backend + Slang kernel migration (plan)
+
+Status: plan (2026-12-11). Branch context: `fix/lusdview-mtlx-bake-texture-path`.
+
+## Why
+
+There are three hand-maintained copies of the path tracer today:
+
+| Copy | Lines | Backends |
+|---|---|---|
+| `raytracer_kernel_src.txt` (CUDA-dialect C, now also valid OpenCL C) | 3.4k | HIP, CUDA, Metal (hipew shim + MSL rewrite), OpenCL (hipew shim) |
+| `vk/shaders/raytrace.comp` (GLSL, HW ray query) | 5.1k | Vulkan RT |
+| `vk/shaders/raytrace_swbvh.comp` (GLSL, compute BVH) | 3.2k | Vulkan without RT hardware |
+
+Every shading fix this cycle had to be ported three times: F82-tint Fresnel, the subsurface walk, and MIS for BSDF-hit area lights. Each port also needed its own parity run to catch drift.
+
+On Windows the only cross-vendor path is Vulkan. AMD's Windows Vulkan compiler crashed on the full MaterialX shader on the RX 570 (`amdvlk64`, and a hang of more than 15 minutes without `DISABLE_OPTIMIZATION`).
+
+D3D12 is the best-tested native compute API on Windows. Slang can emit D3D12's shader format and every other target we ship from a single source.
+
+Goals:
+1. A Windows-native **D3D12 compute** backend: compute BVH on every DX12 GPU, plus DXR 1.1 inline `RayQuery` where available.
+2. **One kernel source in Slang** generating HLSL/DXIL (D3D12), SPIR-V (Vulkan), Metal and CUDA. HIP keeps the CUDA output or the existing C kernel (see M4).
+3. Retire the GLSL and CUDA-C copies once parity is proven.
+
+Non-goals: raster passes (mesh/shadow/OIT stay GLSL/Vulkan, GL, Metal), and DirectML or other ML denoisers.
+
+## Target matrix after migration
+
+| Backend | Slang target | Traversal |
+|---|---|---|
+| D3D12 (new) | `dxil` (SM 6.6) | inline DXR `RayQuery` (SM 6.5+, DXR 1.1 hardware) / compute BVH |
+| Vulkan | `spirv` | `rayQueryEXT` / compute BVH |
+| Metal | `metal` | compute BVH (as today); MTL ray tracing later |
+| CUDA | `cuda` (via NVRTC) | compute BVH; OptiX stays separate |
+| HIP | `cuda` → hipify-compatible source, or keep `raytracer_kernel_src.txt` | compute BVH |
+| OpenCL | none (Slang has no OpenCL C target) | keeps the C kernel; frozen and deprecated after M5 |
+
+Slang's CUDA output is C++ with Slang's prelude. HIP compiles most CUDA C++, so M4 tests whether hiprtc accepts it with a small prelude shim. If it doesn't, HIP and OpenCL stay on the C kernel, which becomes "generated reference + legacy".
+
+## Kernel architecture in Slang
+
+- `rt/core/*.slang` modules:
+  - `math`, `rng` (PCG `rndf(inout uint)`; `inout` replaces the pointer form);
+  - `sampling`, `bsdf_openpbr` (F82, coat, sheen, thin film), `sss_walk`, `volume`, `lights` (NEE, MIS, deferred), `env`;
+  - `mtlx_interp` (the MaterialX graph interpreter), `textures` (UDIM, LOD, transfer);
+  - `gaussians`, `points`.
+- `rt/traverse/`: a `ITraversal` interface with two conformances, `SwBvh` (BLAS/TLAS `Node`/`Inst` arrays shared by every backend) and `HwRayQuery` (DXR/Vulkan ray query). These are Slang generics, specialised at compile time with no dynamic dispatch.
+- `rt/entry/trace.slang`: one `[numthreads(8,8,1)]` entry. Resources go through a `ParameterBlock<SceneParams>`. Slang maps it to a root signature (D3D12), descriptor sets (Vulkan), argument buffers (Metal), or a struct of pointers (CUDA).
+- Buffers are typed `StructuredBuffer<T>`, or `ByteAddressBuffer` for `geo` / `texels`. The ~45-parameter `trace(...)` signature collapses into `SceneParams`, which also removes the arg-packing code in the Metal/OpenCL shims.
+- Feature switches (compact vs full MaterialX, AOV modes) become Slang `static const` link-time constants or `[SpecializationConstant]`. This replaces `MaterialsNeedFullRtShader` choosing between two GLSL files.
+- Translation rules from the current sources:
+  - pointer out-params → `out`/`inout`;
+  - `LU_DEV`/`LU_TH` → dropped;
+  - recursion → none today (the path loop is iterative);
+  - `half` → renamed;
+  - CUDA intrinsics → Slang stdlib.
+
+## D3D12 host backend (`examples/lusdview/d3d12/`)
+
+- `d3d12_renderer.{cc,hh}`: device and queue setup.
+  - Adapter choice: `IDXGIFactory6::EnumAdapterByGpuPreference`, with `--d3d12-adapter N`.
+  - Allocation: D3D12MA (vendored, MIT) or simple committed resources at first.
+  - Upload and readback through ring buffers.
+- **Scene upload:** reuse `HipRayTracer`'s CPU-side flattening (BVH build, material packing, texture atlas). It is already API-neutral, so move it to a `gpu_rt_scene.{cc,hh}` shared by HIP, Vulkan and D3D12. This is the same data the hipew shims consume, and the refactor benefits all backends.
+- **Hardware RT:** build BLAS/TLAS with `ID3D12Device5::GetRaytracingAccelerationStructurePrebuildInfo` when `D3D12_RAYTRACING_TIER_1_1` is available; otherwise fall back to the software BVH.
+- **Shader compile:** Slang to DXIL offline at build time (`slangc -target dxil -profile sm_6_6`), embedded like the `.spv.h` headers. Optional runtime compile via the Slang API for the MaterialX full/compact specialisation, with a pipeline cache (`ID3D12PipelineLibrary`).
+- **TDR safety:** tile the dispatch (for example 64×64 tiles per submit) and make spp-per-submit adaptive. Windows' default TDR of about 2 s is the main stability risk for long SSS walks.
+- **Output:** a UAV accumulation buffer and readback to the existing `--screenshot` / `--linear-output` path. For the GUI, copy to a shared texture and present via a D3D12 swapchain, or interop to the GL viewer through `WGL_NV_DX_interop2` (Phase 2; headless first).
+- **CLI:** `--backend d3d12`, `--d3d12-sw` (force the software BVH). New render-parity renderers `lusdview-d3d12` and `lusdview-d3d12-sw`, run order class `d3d12`.
+- **Debug:** a `LUSDVIEW_D3D12_DEBUG=1` environment switch enables the debug layer and GPU-based validation. Device-removed state is reported through DRED breadcrumbs, since that is how a TDR shows up.
+
+## Milestones
+
+| # | Deliverable | Exit criterion |
+|---|---|---|
+| M0 | Toolchain: vendor or fetch the Slang release (`slangc` + `slang.dll`/`.so`/`.dylib`, MIT) behind `LUSDVIEW_WITH_SLANG`; CMake rule `.slang` → `.dxil.h` / `.spv.h`; CI smoke compile on Linux and Windows. | `slangc` builds a trivial kernel for all four targets on both hosts. |
+| M1 | Shared host scene: extract `gpu_rt_scene` from `hip_raytracer.cc`; HIP, Metal and OpenCL unchanged in behaviour. | HIP renders bit-identical (exrcmp RMSE 0, as done for the OpenCL C-ification). |
+| M2 | Slang core port: math, rng, sampling, OpenPBR BSDF, lights, MIS, SSS, volume, env, textures, MaterialX interpreter; compute-BVH traversal only. Running on **Vulkan** first (existing host, SPIR-V target), replacing `raytrace_swbvh.comp` behind `LUSDVIEW_RT_SLANG=1`. | `lusdview-vk-sw` with Slang within noise of current HIP on all four shader-ball materials (ball crop R/G/B ratios ±0.3% vs HIP, relRMSE no worse vs Cycles); `run-vk-rt-aov` suite passes. |
+| M3 | D3D12 backend, software BVH: host, DXIL embed, tiling, readback; render-parity `lusdview-d3d12-sw`. | Windows RX 570: four materials, no TDR, parity as in M2; RX 9070 XT and NVIDIA (if available) smoke test. |
+| M4 | Hardware traversal: `HwRayQuery` conformance → Vulkan replaces `raytrace.comp`, D3D12 adds DXR 1.1 inline. Evaluate Slang→CUDA for CUDA/HIP (hiprtc acceptance, performance vs the current kernel). | Vulkan RT and D3D12 RT parity; per-backend spp/s within 10% of current (Vulkan) or documented. |
+| M5 | Retire copies: delete `raytrace.comp` / `raytrace_swbvh.comp`, switch Metal to the Slang `metal` target (drops the MSL regex rewrite in `metal_hip_shim.mm`), CUDA/HIP per the M4 decision. Freeze `raytracer_kernel_src.txt` for OpenCL only (or retire OpenCL if D3D12 + Vulkan cover its users). | One kernel source; render-parity on all nodes (local HIP/VK/OpenCL, mba Metal, win D3D12/VK). |
+
+The order is chosen so each step is verifiable against an existing backend:
+- M2 lands on Vulkan, whose host already exists, so only the kernel changes.
+- M3 then changes only the host, with the kernel already proven.
+
+## Verification
+
+- render-parity (`tools/render-parity/`) is the gate:
+  - four materials, 512 spp at 256², against cached Cycles at 2048 spp;
+  - ball crop and per-channel ratios, tolerance 1%;
+  - flag any per-channel drift greater than 0.3% against the HIP reference.
+- Bit-identity checks wherever a refactor should not change output (M1).
+- Existing lusdview test scripts run headless under `xvfb-run`. Windows ctest runs on the Windows test host.
+- Performance: spp/s per backend recorded in each milestone commit message.
+
+## Risks and mitigations
+
+| Risk | Mitigation |
+|---|---|
+| Slang codegen differences (fp contraction, `precise`, transcendental accuracy) shift results | Compare against HIP per channel; use `precise` / `-fp-mode precise` on Fresnel and SSS sampling if drift appears. |
+| Slang `cuda` output not accepted by hiprtc | Keep the C kernel for HIP and OpenCL (M4 decision point), generated tests catch divergence. |
+| Big entry-point register pressure (MaterialX interpreter) → spills or long DXC/driver compiles, like the amdvlk crash | Keep the compact and full specialisations; split the interpreter into a separate dispatch (wavefront path tracing) only if needed. |
+| D3D12 TDR on long SSS walks (RX 570) | Tiled dispatch + adaptive spp per submit; DRED reports. |
+| Toolchain weight (Slang binary ≈ 30 MB) | Optional `LUSDVIEW_WITH_SLANG`; ship pre-generated DXIL/SPIR-V headers in-tree, like the `.spv.h` headers, so a default build needs no Slang. |
+| DXR unavailable on older GPUs (RX 570 = no hardware RT) | Software-BVH conformance is the default path, and hardware RT is opt-in by capability. |
+
+## Open decisions
+
+1. Generated shader headers checked in (as today for SPIR-V) or produced at build time only. Recommendation: checked in.
+2. Whether to keep OpenCL after M5. Decide from the RX 570 OpenCL vs D3D12 results.
+3. GUI presentation for D3D12: native swapchain or interop into the GL viewer.
