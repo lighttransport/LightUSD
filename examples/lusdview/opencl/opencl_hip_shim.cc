@@ -494,15 +494,22 @@ hiprtcResult rCompileProgram(hiprtcProgram prog, int, const char* const*) {
   // OpenCL C 2.0 when offered (generic address space for private/global
   // pointer helpers); 1.2 otherwise. ROCm's OpenCL compiler (LLVM 24, gfx1201)
   // segfaults in the inliner (isSelectWithIdenticalPHI) on this kernel at any
-  // -O level, so AMD platforms build with -cl-opt-disable unless
-  // LUSDVIEW_OPENCL_OPTIMIZE=1. LUSDVIEW_OPENCL_OPTIONS replaces the options.
+  // -O level, so AMD platforms outside Windows build with -cl-opt-disable
+  // (LUSDVIEW_OPENCL_OPTIMIZE=1/0 forces it either way). AMD's Windows OpenCL
+  // compiler (RX 570) is fine optimised and ~2x faster.
+  // LUSDVIEW_OPENCL_OPTIONS replaces the options.
   const Device& dev = gDevices[gCurrent];
   std::string opts = dev.clc.find("OpenCL C 2") != std::string::npos ||
                              dev.clc.find("OpenCL C 3") != std::string::npos
                          ? "-cl-std=CL2.0" : "-cl-std=CL1.2";
   const char* optimize = std::getenv("LUSDVIEW_OPENCL_OPTIMIZE");
-  if (dev.platformName.find("AMD") != std::string::npos && !(optimize && optimize[0] == '1'))
-    opts += " -cl-opt-disable";
+#if defined(_WIN32)
+  bool disableOpt = false;
+#else
+  bool disableOpt = dev.platformName.find("AMD") != std::string::npos;
+#endif
+  if (optimize && optimize[0]) disableOpt = optimize[0] == '0';
+  if (disableOpt) opts += " -cl-opt-disable";
   if (const char* o = std::getenv("LUSDVIEW_OPENCL_OPTIONS")) opts = o;
   std::fprintf(stderr, "[opencl] building trace for %s (%s) with \"%s\"\n", dev.name.c_str(),
                dev.platformName.c_str(), opts.c_str());
