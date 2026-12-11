@@ -106,6 +106,8 @@ endfunction()
 
 lusdview_slang_kernel(smoke SOURCE rt/entry/smoke.slang ENTRY smoke
                       TARGETS spirv dxil hlsl metal cuda)
+lusdview_slang_kernel(core_smoke SOURCE rt/entry/core_smoke.slang ENTRY coreSmoke
+                      TARGETS spirv dxil hlsl metal cuda)
 
 set(LUSDVIEW_SLANG_SWBVH_HEADERS "")
 # M2 native Slang: probe kernel (camera rays + BVH traversal) on the compute-
