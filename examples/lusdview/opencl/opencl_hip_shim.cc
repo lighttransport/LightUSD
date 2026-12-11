@@ -474,13 +474,13 @@ hipError_t mModuleLaunchKernel(hipFunction_t f, unsigned gx, unsigned gy, unsign
   size_t tile = 128;
   if (const char* t = std::getenv("LUSDVIEW_OPENCL_TILE")) tile = std::strtoul(t, nullptr, 10);
   const size_t gw = size_t(gx) * bx, gh = size_t(gy) * by;
-  const size_t tw = tile ? std::max<size_t>(bx, tile / bx * bx) : gw;
-  const size_t th = tile ? std::max<size_t>(by, tile / by * by) : gh;
+  const size_t tw = tile ? (std::max<size_t>)(bx, tile / bx * bx) : gw;
+  const size_t th = tile ? (std::max<size_t>)(by, tile / by * by) : gh;
   const size_t local[2] = {bx, by};
   for (size_t y = 0; y < gh; y += th) {
     for (size_t x = 0; x < gw; x += tw) {
       const size_t offset[2] = {x, y};
-      const size_t global[2] = {std::min(tw, gw - x), std::min(th, gh - y)};
+      const size_t global[2] = {(std::min)(tw, gw - x), (std::min)(th, gh - y)};
       cl_int e = cl.EnqueueNDRangeKernel(gQueue, m->kernel, 2, offset, global, local, 0, nullptr,
                                          nullptr);
       if (e != CL_SUCCESS) return Fail("clEnqueueNDRangeKernel failed: " + std::to_string(e));

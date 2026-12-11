@@ -90,6 +90,45 @@
 #define LUSDVIEW_HAVE_SWRT_FULL_SHADER 1
 #endif
 #endif
+
+// Slang migration M2: LUSDVIEW_RT_SLANG=1 swaps the compute-BVH SPIR-V for the
+// Slang-built variants (slang/slang.cmake, LUSDVIEW_WITH_SLANG=ON). Returns the
+// embedded glslang SPIR-V otherwise.
+#if defined(LUSDVIEW_HAVE_SLANG_SWBVH) && LUSDVIEW_HAVE_SLANG_SWBVH
+#include "raytrace_swbvh_full_slang.h"
+#include "raytrace_swbvh_compact_slang.h"
+#include "raytrace_swbvh_path_full_slang.h"
+#include "raytrace_swbvh_path_slang.h"
+#endif
+namespace {
+enum class SwbvhVariant { Compact = 0, Full = 1, Path = 2, PathFull = 3 };
+struct SpirvRef {
+  const void* code;
+  size_t bytes;
+};
+SpirvRef SwbvhSpirv(const void* glslangCode, size_t glslangBytes, SwbvhVariant variant) {
+#if defined(LUSDVIEW_HAVE_SLANG_SWBVH) && LUSDVIEW_HAVE_SLANG_SWBVH
+  const char* env = std::getenv("LUSDVIEW_RT_SLANG");
+  if (env && env[0] == '1') {
+    static const unsigned char* const kData[] = {kSlangSwbvhCompact, kSlangSwbvhFull,
+                                                 kSlangSwbvhPath, kSlangSwbvhPathFull};
+    static const size_t kSize[] = {kSlangSwbvhCompactSize, kSlangSwbvhFullSize,
+                                   kSlangSwbvhPathSize, kSlangSwbvhPathFullSize};
+    static std::vector<uint32_t> words[4];  // vkCreateShaderModule needs 4-byte alignment
+    const int i = static_cast<int>(variant);
+    if (words[i].empty()) {
+      words[i].resize(kSize[i] / 4);
+      std::memcpy(words[i].data(), kData[i], words[i].size() * 4);
+      std::fprintf(stderr, "[lusdview] compute-BVH variant %d: Slang SPIR-V (%zu bytes)\n", i,
+                   kSize[i]);
+    }
+    return {words[i].data(), words[i].size() * 4};
+  }
+#endif
+  (void)variant;
+  return {glslangCode, glslangBytes};
+}
+}  // namespace
 #if defined(LUSDVIEW_HAVE_SKIN_SHADER) && LUSDVIEW_HAVE_SKIN_SHADER
 #include "skin_comp.spv.h"  // RT GPU compute skinning (optional)
 #endif
@@ -12949,11 +12988,15 @@ void VulkanRenderer::selectFullRtShaderIfNeeded(
     VkPipeline fullPreview = VK_NULL_HANDLE;
     VkPipeline fullPath = VK_NULL_HANDLE;
     if ((swRtPipeline_ &&
-         !createFull(raytrace_swbvh_full_comp_spv,
-                     sizeof(raytrace_swbvh_full_comp_spv), "preview",
+         !createFull(SwbvhSpirv(raytrace_swbvh_full_comp_spv, sizeof(raytrace_swbvh_full_comp_spv),
+                                SwbvhVariant::Full).code,
+                     SwbvhSpirv(raytrace_swbvh_full_comp_spv, sizeof(raytrace_swbvh_full_comp_spv),
+                                SwbvhVariant::Full).bytes, "preview",
                      &fullPreview)) ||
-        !createFull(raytrace_swbvh_path_full_comp_spv,
-                    sizeof(raytrace_swbvh_path_full_comp_spv),
+        !createFull(SwbvhSpirv(raytrace_swbvh_path_full_comp_spv,
+                               sizeof(raytrace_swbvh_path_full_comp_spv), SwbvhVariant::PathFull).code,
+                    SwbvhSpirv(raytrace_swbvh_path_full_comp_spv,
+                               sizeof(raytrace_swbvh_path_full_comp_spv), SwbvhVariant::PathFull).bytes,
                     "path",
                     &fullPath)) {
       if (fullPreview) vkDestroyPipeline(device_, fullPreview, nullptr);
@@ -13201,15 +13244,20 @@ bool VulkanRenderer::createSwRtResources(std::string* err) {
   // wasted work and can itself trigger the same long NVIDIA JIT stall that led
   // us here from hardware ray query.
   if (!pathTrace_.enabled &&
-      !createCachedPipeline(raytrace_swbvh_comp_spv,
-                            sizeof(raytrace_swbvh_comp_spv), "preview",
+      !createCachedPipeline(SwbvhSpirv(raytrace_swbvh_comp_spv, sizeof(raytrace_swbvh_comp_spv),
+                                       SwbvhVariant::Compact).code,
+                            SwbvhSpirv(raytrace_swbvh_comp_spv, sizeof(raytrace_swbvh_comp_spv),
+                                       SwbvhVariant::Compact).bytes, "preview",
                             &swRtPipeline_)) {
     if (err) *err = "sw-rt compute pipeline";
     return false;
   }
 #if defined(LUSDVIEW_HAVE_SWRT_PATH_SHADER) && LUSDVIEW_HAVE_SWRT_PATH_SHADER
-  if (!createCachedPipeline(raytrace_swbvh_path_comp_spv,
-                            sizeof(raytrace_swbvh_path_comp_spv), "path",
+  if (!createCachedPipeline(SwbvhSpirv(raytrace_swbvh_path_comp_spv,
+                                       sizeof(raytrace_swbvh_path_comp_spv), SwbvhVariant::Path).code,
+                            SwbvhSpirv(raytrace_swbvh_path_comp_spv,
+                                       sizeof(raytrace_swbvh_path_comp_spv), SwbvhVariant::Path).bytes,
+                            "path",
                             &swRtPathPipeline_)) {
     if (err) *err = "sw-rt production path pipeline";
     return false;

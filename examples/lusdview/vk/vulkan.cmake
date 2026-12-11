@@ -82,6 +82,12 @@ set(LUSDVIEW_VULKAN_INCLUDE ${COMMON_DIR}/vulkan-headers/include)
 set(LUSDVIEW_VOLK_DIR ${COMMON_DIR}/volk)
 
 add_library(lightusd_vulkan_renderer OBJECT vk/vk_renderer.cc)
+if(LUSDVIEW_WITH_SLANG)
+  # Slang-built compute-BVH SPIR-V, selected at runtime by LUSDVIEW_RT_SLANG=1.
+  add_dependencies(lightusd_vulkan_renderer lusdview_slang_swbvh)
+  target_include_directories(lightusd_vulkan_renderer PRIVATE ${LUSDVIEW_SLANG_OUT})
+  target_compile_definitions(lightusd_vulkan_renderer PRIVATE LUSDVIEW_HAVE_SLANG_SWBVH=1)
+endif()
 target_compile_features(lightusd_vulkan_renderer PRIVATE cxx_std_17)
 target_compile_definitions(lightusd_vulkan_renderer PRIVATE
     $<TARGET_PROPERTY:${EXAMPLE_TARGET},COMPILE_DEFINITIONS>)
