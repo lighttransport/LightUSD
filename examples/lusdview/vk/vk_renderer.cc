@@ -278,19 +278,33 @@ VkResult TracedQueueWaitIdle(VkQueue queue) {
   });
 }
 
+// The renderer has no device-lost recovery, and a submit that fails with
+// VK_ERROR_DEVICE_LOST leaves its fence unsignalled, so the next UINT64_MAX
+// wait never returns (seen on an RX 570 under Windows when a multi-second
+// path-trace dispatch dies). Fail the process instead of hanging.
+VkResult CheckDeviceLost(const char* call, VkResult result) {
+  if (result == VK_ERROR_DEVICE_LOST) {
+    LOGE("Vulkan device lost in %s; exiting (no device-lost recovery)", call);
+    std::fflush(stdout);
+    std::fflush(stderr);
+    std::_Exit(3);
+  }
+  return result;
+}
+
 VkResult TracedWaitForFences(VkDevice device, uint32_t count,
                              const VkFence* fences, VkBool32 waitAll,
                              uint64_t timeout) {
-  return TraceVkApiCall("vkWaitForFences", [&] {
+  return CheckDeviceLost("vkWaitForFences", TraceVkApiCall("vkWaitForFences", [&] {
     return ::vkWaitForFences(device, count, fences, waitAll, timeout);
-  });
+  }));
 }
 
 VkResult TracedQueueSubmit(VkQueue queue, uint32_t count,
                            const VkSubmitInfo* submits, VkFence fence) {
-  return TraceVkApiCall("vkQueueSubmit", [&] {
+  return CheckDeviceLost("vkQueueSubmit", TraceVkApiCall("vkQueueSubmit", [&] {
     return ::vkQueueSubmit(queue, count, submits, fence);
-  });
+  }));
 }
 
 VkResult TracedEnumeratePhysicalDevices(VkInstance instance, uint32_t* count,
