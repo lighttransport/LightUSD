@@ -94,6 +94,12 @@ The default Slang MaterialX SPIR-V is 3.5 MB with one inlined function; the
 glslang version is 368 KB with 74 functions. Slang `-O0` produces a validated
 265 KB module with functions preserved, but its image output and performance
 still need comparison on an allowed Vulkan host before it can be selected.
+On the Windows RX 570, a 64², 1-spp, depth-1 glslang reference completed;
+the timed default native run reported a segmentation fault before producing an
+image, without identifying the failing process or module. A separate `-O0` native
+run also produced no image within four minutes. Both native shaders passed
+offline validation; the `-O0` resource layouts matched the default native
+shader. Neither result establishes native Windows parity.
 
 ## Verification
 
