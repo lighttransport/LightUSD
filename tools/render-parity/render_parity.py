@@ -454,8 +454,9 @@ def cmd_compare(a):
                 continue
             rows.append((s, r, exrcmp(a, ref, img), exrcmp(a, ref, img, crop) if crop else None, img))
     hdr = "| scene | renderer | all lum | crop lum | crop R | crop G | crop B | crop relRMSE | flag |"
+    reference_spp = a.ref_spp if a.ref == "cycles" else a.spp
     lines = ["# render-parity: node %s commit %s, %d spp, %dx%d, ref %s (%d spp)" % (
-        node["name"], commit, a.spp, a.size, a.size, a.ref, a.ref_spp), "", hdr, "|" + "---|" * 9]
+        node["name"], commit, a.spp, a.size, a.size, a.ref, reference_spp), "", hdr, "|" + "---|" * 9]
     for s, r, w, c, img in rows:
         if w is None:
             lines.append("| %s | %s | missing | | | | | | %s |" % (s, r, img))
