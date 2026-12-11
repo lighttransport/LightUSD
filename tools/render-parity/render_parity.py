@@ -371,6 +371,16 @@ def plan_renders(a):
 
 def cmd_run(a):
     node = get_node(a)
+    if node.get("avoid_vulkan", False):
+        # lusdview currently forces its Vulkan renderer for --headless even
+        # when HIP, CUDA or OpenCL performs the actual path tracing.
+        prohibited = {"lusdview-hip", "lusdview-cuda", "lusdview-opencl",
+                      "lusdview-vk", "lusdview-vk-sw", "lusdrender-vk"}
+        selected = prohibited.intersection(r.strip() for r in a.renderers.split(","))
+        if selected:
+            sys.exit("node %s avoids Vulkan; cannot run %s (lusdview --headless "
+                     "uses Vulkan even with HIP/OpenCL)" %
+                     (node["name"], ", ".join(sorted(selected))))
     commit = node_commit(node, a.dry_run)
     scenes = a.scenes.split(",")
     for s in scenes:

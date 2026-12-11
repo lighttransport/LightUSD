@@ -18,6 +18,7 @@ Variants come from `variants.py`, and the Cycles reference from `cycles_render.p
   - `glslang`: must be new enough for GL_EXT_ray_query;
   - `pxr_python`;
   - `gpu.{hip,cuda,vk}`: `null` means the node has none; `env` holds e.g. `HSA_CU_MASK`;
+  - `avoid_vulkan`: set to `true` on a node where Vulkan must not be used. The runner refuses Vulkan and headless lusdview HIP/CUDA/OpenCL jobs there, since lusdview currently initializes a Vulkan host even when another API traces rays;
   - `cycles_device` and `cycles_env`.
 - **Per-run overrides:** `--node NAME`, `--blender PATH`, `--build DIR`, and so on.
 - **Converted scenes:** `render_parity.py prepare` builds the StandardShaderBall conversions under `<assets>/lightrt/standard_shader_ball_<m>/` (OBJ/MTL plus `usd/scene.usda`). It needs pxr python.
