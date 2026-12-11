@@ -14,6 +14,7 @@
 //   - hipModuleLaunchKernel = clSetKernelArg per parameter (buffer bases map to
 //     their cl_mem, 0 to a NULL buffer) + clEnqueueNDRangeKernel + clFinish.
 // Selected at runtime by LUSDVIEW_RT_API=opencl (lusdview --opencl-rt).
+#include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -297,7 +298,10 @@ bool Translate(const std::string& rawSrc, std::string* out, std::vector<Param>* 
     }
   }
   *out = std::string(kPrelude) + typedefs + src.substr(0, at) + "__kernel void trace(" + plist +
-         "){\n  const uint3 blockIdx=(uint3)((uint)get_group_id(0),(uint)get_group_id(1),0u);\n"
+         "){\n  // From get_global_id, which (unlike get_group_id) includes the global\n"
+         "  // offset the host uses for tiled launches.\n"
+         "  const uint3 blockIdx=(uint3)((uint)(get_global_id(0)/get_local_size(0)),"
+         "(uint)(get_global_id(1)/get_local_size(1)),0u);\n"
          "  const uint3 blockDim=(uint3)((uint)get_local_size(0),(uint)get_local_size(1),1u);\n"
          "  const uint3 threadIdx=(uint3)((uint)get_local_id(0),(uint)get_local_id(1),0u);\n" +
          src.substr(close + 2);
@@ -461,12 +465,30 @@ hipError_t mModuleLaunchKernel(hipFunction_t f, unsigned gx, unsigned gy, unsign
     if (e != CL_SUCCESS)
       return Fail("clSetKernelArg(" + std::to_string(i) + ") failed: " + std::to_string(e));
   }
-  const size_t global[3] = {size_t(gx) * bx, size_t(gy) * by, size_t(gz) * bz};
-  const size_t local[3] = {bx, by, bz};
-  cl_int e = cl.EnqueueNDRangeKernel(gQueue, m->kernel, 2, nullptr, global, local, 0, nullptr, nullptr);
-  if (e != CL_SUCCESS) return Fail("clEnqueueNDRangeKernel failed: " + std::to_string(e));
-  e = cl.Finish(gQueue);
-  return e == CL_SUCCESS ? 0 : Fail("clFinish failed: " + std::to_string(e));
+  // Launch in tiles of at most kTile x kTile work-items (LUSDVIEW_OPENCL_TILE).
+  // AMD's Windows driver silently skipped whole-frame launches of the
+  // subsurface-heavy kernel at 256x256 (black image, no error), presumably
+  // the per-item private/scratch memory of 65k concurrent items; tiles also
+  // keep each submit short for the Windows GPU watchdog (TDR).
+  (void)gz; (void)bz;
+  size_t tile = 128;
+  if (const char* t = std::getenv("LUSDVIEW_OPENCL_TILE")) tile = std::strtoul(t, nullptr, 10);
+  const size_t gw = size_t(gx) * bx, gh = size_t(gy) * by;
+  const size_t tw = tile ? std::max<size_t>(bx, tile / bx * bx) : gw;
+  const size_t th = tile ? std::max<size_t>(by, tile / by * by) : gh;
+  const size_t local[2] = {bx, by};
+  for (size_t y = 0; y < gh; y += th) {
+    for (size_t x = 0; x < gw; x += tw) {
+      const size_t offset[2] = {x, y};
+      const size_t global[2] = {std::min(tw, gw - x), std::min(th, gh - y)};
+      cl_int e = cl.EnqueueNDRangeKernel(gQueue, m->kernel, 2, offset, global, local, 0, nullptr,
+                                         nullptr);
+      if (e != CL_SUCCESS) return Fail("clEnqueueNDRangeKernel failed: " + std::to_string(e));
+      e = cl.Finish(gQueue);
+      if (e != CL_SUCCESS) return Fail("clFinish failed: " + std::to_string(e));
+    }
+  }
+  return 0;
 }
 
 // ---- hiprtc -> OpenCL C ---------------------------------------------------------
