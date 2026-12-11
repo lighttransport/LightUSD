@@ -1,0 +1,153 @@
+// lusdview RT kernel (Slang) - BVH / instance records shared by every backend.
+// Layouts match rt_bvh.hh Node and rt_scene_build.hh Inst (scalar packing:
+// float3 = 12 bytes). Matrices are explicit float4 rows: no Slang/GLSL
+// matrix-convention ambiguity (see slang.cmake's note on -matrix-layout).
+module bvh;
+
+public struct Node
+{
+    public float3 bmin;
+    public float3 bmax;
+    public int left;
+    public int right;
+    public int count;
+};
+
+public struct Inst
+{
+    public float4 w2o[3];  // world->object, row-major 3x4
+    public float4 o2w[3];  // object->world, row-major 3x4
+    public float4 tint;
+    public int blasRoot;
+    public int instId;
+    public uint directLightMask;
+    public uint shadowLightMask;
+};
+
+public float3 xformPoint(float4 m[3], float3 p)
+{
+    return float3(dot(m[0].xyz, p) + m[0].w, dot(m[1].xyz, p) + m[1].w, dot(m[2].xyz, p) + m[2].w);
+}
+
+public float3 xformDir(float4 m[3], float3 d)
+{
+    return float3(dot(m[0].xyz, d), dot(m[1].xyz, d), dot(m[2].xyz, d));
+}
+
+public bool boxHit(float3 bmin, float3 bmax, float3 o, float3 inv, float best)
+{
+    float3 a = (bmin - o) * inv;
+    float3 b = (bmax - o) * inv;
+    float3 lo = min(a, b), hi = max(a, b);
+    return max(max(lo.x, lo.y), max(lo.z, 0.0)) <= min(min(hi.x, hi.y), min(hi.z, best));
+}
+
+public struct Hit
+{
+    public int inst;
+    public int tri;
+    public float2 bc;
+    public bool front;
+    public float t;
+};
+
+// Two-level closest-hit traversal over a merged tagged stack (inst < 0 = TLAS
+// node in world space, else BLAS node of that instance in object space).
+// Port of raytrace_swbvh.comp traceClosestSWRange; scene access is through
+// the ISceneGeometry interface so each backend binds its own buffers.
+public interface ISceneGeometry
+{
+    uint tlasNodeCount();
+    Node tlasNode(int i);
+    Node blasNode(int i);
+    Inst inst(int i);
+    float3 triVertex(int tri, int k);
+};
+
+public bool traceClosest<S : ISceneGeometry>(S scene, float3 o, float3 d, float minT, float maxT,
+                                             out Hit hit)
+{
+    hit.inst = -1; hit.tri = -1; hit.bc = float2(0.0); hit.front = true; hit.t = maxT;
+    if (scene.tlasNodeCount() == 0u) return false;
+    float3 invD = 1.0 / d;
+    int stackNode[64];
+    int stackInst[64];
+    int sp = 0;
+    stackNode[sp] = 0; stackInst[sp] = -1; sp++;
+    [loop]
+    while (sp > 0)
+    {
+        sp--;
+        int nodeIdx = stackNode[sp];
+        int instIdx = stackInst[sp];
+        if (instIdx < 0)
+        {
+            Node n = scene.tlasNode(nodeIdx);
+            if (!boxHit(n.bmin, n.bmax, o, invD, hit.t)) continue;
+            if (n.count > 0)
+            {
+                [loop]
+                for (int j = 0; j < n.count; ++j)
+                {
+                    int ii = n.left + j;
+                    if (sp >= 64) break;
+                    stackNode[sp] = scene.inst(ii).blasRoot;
+                    stackInst[sp] = ii;
+                    sp++;
+                }
+            }
+            else if (sp + 2 <= 64)
+            {
+                stackNode[sp] = n.left; stackInst[sp] = -1; sp++;
+                stackNode[sp] = n.right; stackInst[sp] = -1; sp++;
+            }
+        }
+        else
+        {
+            Inst inst = scene.inst(instIdx);
+            float3 oo = xformPoint(inst.w2o, o);
+            float3 od = xformDir(inst.w2o, d);
+            float odLen = length(od);
+            float3 oInv = 1.0 / od;
+            Node n = scene.blasNode(nodeIdx);
+            float bestObj = hit.t * odLen;
+            if (!boxHit(n.bmin, n.bmax, oo, oInv, bestObj)) continue;
+            if (n.count > 0)
+            {
+                [loop]
+                for (int j = 0; j < n.count; ++j)
+                {
+                    int tri = n.left + j;
+                    float3 v0 = scene.triVertex(tri, 0);
+                    float3 v1 = scene.triVertex(tri, 1);
+                    float3 v2 = scene.triVertex(tri, 2);
+                    float3 e1 = v1 - v0, e2 = v2 - v0;
+                    float3 pvec = cross(od, e2);
+                    float det = dot(e1, pvec);
+                    if (abs(det) < 1e-9) continue;
+                    float invDet = 1.0 / det;
+                    float3 tvec = oo - v0;
+                    float u = dot(tvec, pvec) * invDet;
+                    if (u < 0.0 || u > 1.0) continue;
+                    float3 qvec = cross(tvec, e1);
+                    float v = dot(od, qvec) * invDet;
+                    if (v < 0.0 || u + v > 1.0) continue;
+                    float tObj = dot(e2, qvec) * invDet;
+                    if (tObj < minT * odLen || tObj >= bestObj) continue;
+                    bestObj = tObj;
+                    hit.t = tObj / max(odLen, 1e-12);
+                    hit.inst = instIdx;
+                    hit.tri = tri;
+                    hit.bc = float2(u, v);
+                    hit.front = det > 0.0;
+                }
+            }
+            else if (sp + 2 <= 64)
+            {
+                stackNode[sp] = n.left; stackInst[sp] = instIdx; sp++;
+                stackNode[sp] = n.right; stackInst[sp] = instIdx; sp++;
+            }
+        }
+    }
+    return hit.inst >= 0;
+}

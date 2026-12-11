@@ -136,6 +136,35 @@ lusdview_slang_swbvh(full kSlangSwbvhFull)
 lusdview_slang_swbvh(compact kSlangSwbvhCompact -DLUSDVIEW_SW_DISABLE_MTLX=1)
 lusdview_slang_swbvh(path_full kSlangSwbvhPathFull -DLUSDVIEW_SW_PATH_ONLY=1)
 lusdview_slang_swbvh(path kSlangSwbvhPath -DLUSDVIEW_SW_PATH_ONLY=1 -DLUSDVIEW_SW_DISABLE_MTLX=1)
+# M2 native Slang: probe kernel (camera rays + BVH traversal) on the compute-
+# BVH layout, plus the glslang reference (raytrace_swbvh.comp with
+# LUSDVIEW_SW_PROBE_HITT). LUSDVIEW_RT_SLANG=native|probe selects them.
+set(_native_bin ${LUSDVIEW_SLANG_OUT}/swbvh_native.spv)
+set(_native_hdr ${LUSDVIEW_SLANG_OUT}/swbvh_native_slang.h)
+add_custom_command(OUTPUT ${_native_bin} ${_native_hdr}
+  COMMAND ${LUSDVIEW_SLANGC} -I ${LUSDVIEW_SLANG_DIR} ${LUSDVIEW_SLANG_DIR}/rt/entry/swbvh_probe.slang
+          -entry main -stage compute -target spirv -profile spirv_1_5 -fvk-use-scalar-layout
+          -o ${_native_bin}
+  COMMAND ${CMAKE_COMMAND} -DINPUT=${_native_bin} -DOUTPUT=${_native_hdr} -DSYMBOL=kSlangSwbvhNative
+          -P ${LUSDVIEW_SLANG_DIR}/embed_words.cmake
+  DEPENDS ${LUSDVIEW_SLANG_DIR}/rt/entry/swbvh_probe.slang ${LUSDVIEW_SLANG_MODULES}
+  COMMENT "slangc swbvh_probe.slang (native)" VERBATIM)
+list(APPEND LUSDVIEW_SLANG_SWBVH_HEADERS ${_native_hdr})
+find_program(LUSDVIEW_GLSLANG glslangValidator HINTS ENV VULKAN_SDK PATH_SUFFIXES bin)
+if(LUSDVIEW_GLSLANG)
+  set(_probe_bin ${LUSDVIEW_SLANG_OUT}/swbvh_probe_glsl.spv)
+  set(_probe_hdr ${LUSDVIEW_SLANG_OUT}/swbvh_probe_glsl.h)
+  add_custom_command(OUTPUT ${_probe_bin} ${_probe_hdr}
+    COMMAND ${LUSDVIEW_GLSLANG} -V --target-env vulkan1.1 -DLUSDVIEW_SW_DISABLE_MTLX=1
+            -DLUSDVIEW_SW_PROBE_HITT=1 ${CMAKE_CURRENT_SOURCE_DIR}/vk/shaders/raytrace_swbvh.comp
+            -o ${_probe_bin}
+    COMMAND ${CMAKE_COMMAND} -DINPUT=${_probe_bin} -DOUTPUT=${_probe_hdr} -DSYMBOL=kGlslSwbvhProbe
+            -P ${LUSDVIEW_SLANG_DIR}/embed_words.cmake
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/vk/shaders/raytrace_swbvh.comp
+    COMMENT "glslang raytrace_swbvh.comp (probe reference)" VERBATIM)
+  list(APPEND LUSDVIEW_SLANG_SWBVH_HEADERS ${_probe_hdr})
+  set(LUSDVIEW_HAVE_GLSL_PROBE ON)
+endif()
 add_custom_target(lusdview_slang_swbvh DEPENDS ${LUSDVIEW_SLANG_SWBVH_HEADERS})
 add_dependencies(lusdview_slang_kernels lusdview_slang_swbvh)
 

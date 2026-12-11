@@ -99,6 +99,10 @@
 #include "raytrace_swbvh_compact_slang.h"
 #include "raytrace_swbvh_path_full_slang.h"
 #include "raytrace_swbvh_path_slang.h"
+#include "swbvh_native_slang.h"
+#if defined(LUSDVIEW_HAVE_GLSL_PROBE) && LUSDVIEW_HAVE_GLSL_PROBE
+#include "swbvh_probe_glsl.h"
+#endif
 #endif
 namespace {
 enum class SwbvhVariant { Compact = 0, Full = 1, Path = 2, PathFull = 3 };
@@ -109,6 +113,26 @@ struct SpirvRef {
 SpirvRef SwbvhSpirv(const void* glslangCode, size_t glslangBytes, SwbvhVariant variant) {
 #if defined(LUSDVIEW_HAVE_SLANG_SWBVH) && LUSDVIEW_HAVE_SLANG_SWBVH
   const char* env = std::getenv("LUSDVIEW_RT_SLANG");
+  // native / probe: replace only the preview variants with the native Slang
+  // probe kernel or its glslang reference; path tracing stays glslang.
+  const bool preview = variant == SwbvhVariant::Compact || variant == SwbvhVariant::Full;
+  if (env && preview && (std::strcmp(env, "native") == 0 || std::strcmp(env, "probe") == 0)) {
+    const bool native = std::strcmp(env, "native") == 0;
+    const unsigned char* data = kSlangSwbvhNative;
+    size_t size = kSlangSwbvhNativeSize;
+#if defined(LUSDVIEW_HAVE_GLSL_PROBE) && LUSDVIEW_HAVE_GLSL_PROBE
+    if (!native) { data = kGlslSwbvhProbe; size = kGlslSwbvhProbeSize; }
+#endif
+    static std::vector<uint32_t> words[2];
+    std::vector<uint32_t>& w = words[native ? 0 : 1];
+    if (w.empty()) {
+      w.resize(size / 4);
+      std::memcpy(w.data(), data, w.size() * 4);
+      std::fprintf(stderr, "[lusdview] compute-BVH preview: %s SPIR-V (%zu bytes)\n",
+                   native ? "native Slang probe" : "glslang probe", size);
+    }
+    return {w.data(), w.size() * 4};
+  }
   if (env && env[0] == '1') {
     static const unsigned char* const kData[] = {kSlangSwbvhCompact, kSlangSwbvhFull,
                                                  kSlangSwbvhPath, kSlangSwbvhPathFull};

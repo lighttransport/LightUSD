@@ -2478,6 +2478,20 @@ void main() {
 
   vec3 origin, dir;
   swRayForPixel(px, size, origin, dir);
+#ifdef LUSDVIEW_SW_PROBE_HITT
+  {  // Slang-migration probe; must match slang/rt/entry/swbvh_probe.slang.
+    if (pc.clearColor.w > 0.0 && pc.lightDir.w > 0.0) {
+      imageStore(outImg, px, vec4(1.0, 0.0, 1.0, 1.0));
+      return;
+    }
+    int pInst, pTri; vec2 pBc; bool pFront; float pT;
+    vec3 c = vec3(0.0);
+    if (traceClosestSWRange(origin, dir, 1e-4, 1e30, pInst, pTri, pBc, pFront, pT))
+      c = vec3(fract(pT * 0.37), float(pInst & 15) / 15.0, float(pTri % 251) / 251.0);
+    imageStore(outImg, px, vec4(c, 1.0));
+    return;
+  }
+#endif
 
   uint gsSeed = swHash(uint(px.x) + uint(px.y) * uint(size.x) + pc.sampleIndex * 26699u);
   g_gsTime = float(gsSeed >> 8) / 16777216.0;
