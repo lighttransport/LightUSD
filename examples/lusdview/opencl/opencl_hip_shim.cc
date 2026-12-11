@@ -245,8 +245,22 @@ std::string Trim(const std::string& s) {
   return b == std::string::npos ? std::string() : s.substr(b, e - b + 1);
 }
 
-bool Translate(const std::string& src, std::string* out, std::vector<Param>* params,
+// The MSVC build loads the kernel from a Win32 resource holding the raw .txt,
+// which still contains the `)CUDA" R"CUDA(` literal-chunk markers the C++
+// compiler strips elsewhere; drop them.
+std::string StripChunkMarkers(std::string s) {
+  const std::string close = ")CUDA\"", open = "R\"CUDA(";
+  for (size_t at = s.find(close); at != std::string::npos; at = s.find(close, at)) {
+    const size_t next = s.find(open, at + close.size());
+    if (next == std::string::npos) break;
+    s.erase(at, next + open.size() - at);
+  }
+  return s;
+}
+
+bool Translate(const std::string& rawSrc, std::string* out, std::vector<Param>* params,
                std::string* err) {
+  const std::string src = StripChunkMarkers(rawSrc);
   const std::string key = "extern \"C\" __global__ void trace(";
   const size_t at = src.find(key);
   if (at == std::string::npos) { *err = "trace() entry point not found"; return false; }
