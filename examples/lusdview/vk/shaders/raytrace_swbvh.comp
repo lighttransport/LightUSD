@@ -1906,7 +1906,11 @@ vec3 swPtVisibility(SwPtSurface s, vec3 direction, float maxT,
   return vec3(0.0);
 }
 
-vec3 swPtSampleDirect(SwPtSurface s, int iid, vec3 v, inout uint seed) {
+vec3 swPtSampleDirectMis(SwPtSurface s, int iid, vec3 v, inout uint seed,
+                         bool allowDefer, out bool deferred, out vec3 deferredDir,
+                         out float deferredLightPdf, out float eligibleOut) {
+  deferred = false; deferredDir = vec3(0.0, 0.0, 1.0);
+  deferredLightPdf = 0.0; eligibleOut = 0.0;
   uint count = uint(lightRows.length()) / 20u;
   float totalPower = 0.0; uint selected = 0u;
   for (uint li = 0u; li < count; ++li) {
@@ -1924,6 +1928,7 @@ vec3 swPtSampleDirect(SwPtSurface s, int iid, vec3 v, inout uint seed) {
     }
   }
   if (totalPower <= 0.0) return vec3(0.0);
+  eligibleOut = totalPower;
   uint li = selected;
   int type = int(lightRows[li * 20u].x + 0.5);
   if (type < 0 || type > 8) return vec3(0.0);
@@ -2010,15 +2015,31 @@ vec3 swPtSampleDirect(SwPtSurface s, int iid, vec3 v, inout uint seed) {
   float areaFactor = type == 7 ? geometryArea
       : (type >= 1 && type <= 4
           ? max(lightRows[li * 20u + 5u].w, 1.0e-7) : 1.0);
-  return visibility * brdf * emission * (attenuation * areaFactor * emitterCos * shape * nl /
-                            max(selectPdf, 1.0e-8));
+  vec3 contribution = visibility * brdf * emission *
+      (attenuation * areaFactor * emitterCos * shape * nl / max(selectPdf, 1.0e-8));
+  // Disk/rect lights are also found by BSDF rays (swPtDeltaAreaLight): defer
+  // this sample so the caller weights it with the power heuristic against the
+  // BSDF pdf of the same direction, as raytrace.comp's ptSampleDirect.
+  if (allowDefer && (type == 2 || type == 3)) {
+    deferred = true;
+    deferredDir = L;
+    deferredLightPdf = selectPdf /
+        (max(attenuation, 1.0e-30) * areaFactor * max(emitterCos, 1.0e-6));
+  }
+  return contribution;
+}
+
+vec3 swPtSampleDirect(SwPtSurface s, int iid, vec3 v, inout uint seed) {
+  bool deferred; vec3 dir; float lightPdf, eligible;
+  return swPtSampleDirectMis(s, iid, v, seed, false, deferred, dir, lightPdf, eligible);
 }
 
 // Analytic disk/rect lights are not in the BVH: a path after a delta
 // (refraction/mirror) bounce scores the nearest one it crosses before maxT.
 bool swPtDeltaAreaLight(vec3 origin, vec3 direction, float maxT, uint lightMask,
-                        out vec3 emission, out float lightT) {
+                        out vec3 emission, out float lightT, out int lightIndex) {
   bool found = false;
+  lightIndex = -1;
   emission = vec3(0.0);
   lightT = maxT;
   uint count = uint(lightRows.length()) / 20u;
@@ -2057,6 +2078,7 @@ bool swPtDeltaAreaLight(vec3 origin, vec3 direction, float maxT, uint lightMask,
     maxT = t;
     lightT = t;
     emission = max(lightRows[li * 20u + 3u].rgb, vec3(0.0)) * shape;
+    lightIndex = int(li);
     found = true;
   }
   return found;
@@ -2082,7 +2104,7 @@ vec3 swProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
   uint previousLightMask = 0xffffffffu;
   vec3 sigma = vec3(0.0), scatterAlbedo = vec3(1.0);
   vec3 walkW = vec3(1.0), walkColor = vec3(1.0);
-  float scatterG = 0.0, previousBsdfPdf = 0.0;
+  float scatterG = 0.0, previousBsdfPdf = 0.0, previousEligiblePower = 0.0;
   uint subsurfaceEvents = 0u;
   uint transparentEvents = 0u;
   float mediumIor[8]; vec3 mediumSigma[8]; vec3 mediumEmission[8];
@@ -2101,9 +2123,26 @@ vec3 swProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
     // The splat tracer returns its input limit on a miss.
     vec3 lightEmission;
     float lightT;
+    int lightIndex;
     bool lightHit = bounce > 0u && previousDelta && !lambertVertex &&
         !inSubsurface && swPtDeltaAreaLight(ro, rd, segmentT, previousLightMask,
-                                           lightEmission, lightT);
+                                           lightEmission, lightT, lightIndex);
+    if (!lightHit && bounce > 0u && !previousDelta && !lambertVertex &&
+        !inSubsurface && mediumDepth == 0 && previousEligiblePower > 0.0 &&
+        previousBsdfPdf > 0.0 &&
+        swPtDeltaAreaLight(ro, rd, segmentT, previousLightMask, lightEmission,
+                           lightT, lightIndex) && lightIndex >= 0) {
+      // BSDF-sampled hit of a disk/rect light (near-mirror reflections of
+      // area lights), power-heuristic weighted against the light pdf the
+      // previous vertex's deferred light sample used. Lights do not occlude.
+      uint hl = uint(lightIndex);
+      float area = lightRows[hl * 20u + 5u].w;
+      float cosE = max(-dot(rd, normalize(lightRows[hl * 20u + 2u].xyz)), 1.0e-6);
+      float selectPdf = swPtLum(lightRows[hl * 20u + 3u].rgb) * max(area, 1.0) /
+                        previousEligiblePower;
+      float lightPdf = selectPdf * lightT * lightT / (max(area, 1.0e-7) * cosE);
+      result += throughput * lightEmission * swPtPower(previousBsdfPdf, lightPdf);
+    }
     if (!inSubsurface && mediumDepth > 0 && (lightHit || meshHit || splat >= 0)) {
       float distance = lightHit ? lightT : segmentT;
       vec3 ms = mediumSigma[mediumDepth];
@@ -2208,8 +2247,17 @@ vec3 swProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
     result += throughput * s.emission;
     bool dielectricDelta = s.transmission > 0.999 && s.metallic < 0.001 &&
                            s.roughness <= 0.021 && s.coatWeight <= 0.0;
-    if (!dielectricDelta)
-      result += throughput * swPtSampleDirect(s, iid, -rd, seed);
+    bool neeMisPending = false; vec3 neeMisDir; float neeMisLightPdf = 0.0;
+    vec3 neeMisC = vec3(0.0);
+    previousEligiblePower = 0.0;
+    if (!dielectricDelta) {
+      bool allowDefer = bounce + 1u < maxDepth && mediumDepth == 0;
+      vec3 direct = swPtSampleDirectMis(s, iid, -rd, seed, allowDefer, neeMisPending,
+                                        neeMisDir, neeMisLightPdf,
+                                        previousEligiblePower);
+      if (neeMisPending) neeMisC = throughput * direct;
+      else result += throughput * direct;
+    }
     lambertVertex = false;
     previousLightMask = insts[iid].directLightMask;
     float fr = (s.ior - 1.0) / (s.ior + 1.0);
@@ -2250,8 +2298,15 @@ vec3 swProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
     float wg = swPtLum(dielectricDelta ? interfaceF : f0);
     float wc = swPtLum(coatC);
     float sum = wd + wt + ws + wg + wc;
-    if (sum <= 1.0e-7) break;
+    if (sum <= 1.0e-7) { if (neeMisPending) result += neeMisC; break; }
     float pd = wd / sum, pg = dielectricDelta ? 0.0 : wg / sum, pcg = wc / sum;
+    if (neeMisPending) {
+      // Same mixture pdf the reflection sampler below assigns to neeMisDir.
+      float bsdfPdf = 0.0;
+      swPtEvaluateReflection(s, -rd, neeMisDir, diffuseC, f0, sheenC, coatF0,
+                             pd, pg, pcg, bsdfPdf);
+      result += neeMisC * swPtPower(neeMisLightPdf, bsdfPdf);
+    }
     float envPdf = 0.0;
     vec3 envDir = swPtSampleEnvironment(seed, envPdf);
     float envNl = max(dot(s.n, envDir), 0.0);
