@@ -83,7 +83,7 @@ set(LUSDVIEW_VOLK_DIR ${COMMON_DIR}/volk)
 
 add_library(lightusd_vulkan_renderer OBJECT vk/vk_renderer.cc)
 if(LUSDVIEW_WITH_SLANG)
-  # Slang-built compute-BVH SPIR-V, selected at runtime by LUSDVIEW_RT_SLANG=1.
+  # Native Slang compute-BVH SPIR-V, selected by LUSDVIEW_RT_SLANG=native.
   add_dependencies(lightusd_vulkan_renderer lusdview_slang_swbvh)
   target_include_directories(lightusd_vulkan_renderer PRIVATE ${LUSDVIEW_SLANG_OUT})
   target_compile_definitions(lightusd_vulkan_renderer PRIVATE LUSDVIEW_HAVE_SLANG_SWBVH=1)

@@ -107,35 +107,7 @@ endfunction()
 lusdview_slang_kernel(smoke SOURCE rt/entry/smoke.slang ENTRY smoke
                       TARGETS spirv dxil hlsl metal cuda)
 
-# M2 stage A: the Vulkan compute-BVH path tracer (vk/shaders/raytrace_swbvh.comp)
-# compiled by Slang in GLSL-compatibility mode, same four variants as
-# build-shaders.sh. -matrix-layout-row-major is required: Slang's naming is
-# transposed relative to GLSL, and the default makes Inst's mat3x4 RowMajor
-# with stride 12, which corrupts instance transforms (BVH traversal then hangs
-# the GPU). vk_renderer selects these with LUSDVIEW_RT_SLANG=1; the
-# module-by-module port to native Slang replaces the GLSL source underneath.
 set(LUSDVIEW_SLANG_SWBVH_HEADERS "")
-function(lusdview_slang_swbvh variant symbol)
-  set(_bin ${LUSDVIEW_SLANG_OUT}/raytrace_swbvh_${variant}.spv)
-  set(_hdr ${LUSDVIEW_SLANG_OUT}/raytrace_swbvh_${variant}_slang.h)
-  set(_src ${CMAKE_CURRENT_SOURCE_DIR}/vk/shaders/raytrace_swbvh.comp)
-  add_custom_command(OUTPUT ${_bin} ${_hdr}
-    COMMAND ${LUSDVIEW_SLANGC} -lang glsl ${_src} ${ARGN}
-            -matrix-layout-row-major -DLUSDVIEW_SW_SLANG_GUARD=1
-            -warnings-disable 31000,41012,41018,41035
-            -stage compute -entry main -target spirv -profile spirv_1_5 -o ${_bin}
-    COMMAND ${CMAKE_COMMAND} -DINPUT=${_bin} -DOUTPUT=${_hdr} -DSYMBOL=${symbol}
-            -P ${LUSDVIEW_SLANG_DIR}/embed_words.cmake
-    DEPENDS ${_src} ${CMAKE_CURRENT_SOURCE_DIR}/../../src/external/lightrt/vk/shaders/gsplat_cycles.glsl
-            ${LUSDVIEW_SLANG_DIR}/embed_words.cmake
-    COMMENT "slangc raytrace_swbvh.comp (${variant})"
-    VERBATIM)
-  set(LUSDVIEW_SLANG_SWBVH_HEADERS ${LUSDVIEW_SLANG_SWBVH_HEADERS} ${_hdr} PARENT_SCOPE)
-endfunction()
-lusdview_slang_swbvh(full kSlangSwbvhFull)
-lusdview_slang_swbvh(compact kSlangSwbvhCompact -DLUSDVIEW_SW_DISABLE_MTLX=1)
-lusdview_slang_swbvh(path_full kSlangSwbvhPathFull -DLUSDVIEW_SW_PATH_ONLY=1)
-lusdview_slang_swbvh(path kSlangSwbvhPath -DLUSDVIEW_SW_PATH_ONLY=1 -DLUSDVIEW_SW_DISABLE_MTLX=1)
 # M2 native Slang: probe kernel (camera rays + BVH traversal) on the compute-
 # BVH layout, plus the glslang reference (raytrace_swbvh.comp with
 # LUSDVIEW_SW_PROBE_HITT). LUSDVIEW_RT_SLANG=native|probe selects them.

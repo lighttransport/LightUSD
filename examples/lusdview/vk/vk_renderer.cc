@@ -91,14 +91,8 @@
 #endif
 #endif
 
-// Slang migration M2: LUSDVIEW_RT_SLANG=1 swaps the compute-BVH SPIR-V for the
-// Slang-built variants (slang/slang.cmake, LUSDVIEW_WITH_SLANG=ON). Returns the
-// embedded glslang SPIR-V otherwise.
+// Native Slang compute-BVH shaders and the reference traversal probe.
 #if defined(LUSDVIEW_HAVE_SLANG_SWBVH) && LUSDVIEW_HAVE_SLANG_SWBVH
-#include "raytrace_swbvh_full_slang.h"
-#include "raytrace_swbvh_compact_slang.h"
-#include "raytrace_swbvh_path_full_slang.h"
-#include "raytrace_swbvh_path_slang.h"
 #include "swbvh_native_slang.h"
 #include "swbvh_path_native_slang.h"
 #include "swbvh_path_full_native_slang.h"
@@ -149,21 +143,6 @@ SpirvRef SwbvhSpirv(const void* glslangCode, size_t glslangBytes, SwbvhVariant v
                    full ? " (MaterialX)" : "", size);
     }
     return {w.data(), w.size() * 4};
-  }
-  if (env && env[0] == '1') {
-    static const unsigned char* const kData[] = {kSlangSwbvhCompact, kSlangSwbvhFull,
-                                                 kSlangSwbvhPath, kSlangSwbvhPathFull};
-    static const size_t kSize[] = {kSlangSwbvhCompactSize, kSlangSwbvhFullSize,
-                                   kSlangSwbvhPathSize, kSlangSwbvhPathFullSize};
-    static std::vector<uint32_t> words[4];  // vkCreateShaderModule needs 4-byte alignment
-    const int i = static_cast<int>(variant);
-    if (words[i].empty()) {
-      words[i].resize(kSize[i] / 4);
-      std::memcpy(words[i].data(), kData[i], words[i].size() * 4);
-      std::fprintf(stderr, "[lusdview] compute-BVH variant %d: Slang SPIR-V (%zu bytes)\n", i,
-                   kSize[i]);
-    }
-    return {words[i].data(), words[i].size() * 4};
   }
 #endif
   (void)variant;

@@ -1102,14 +1102,7 @@ bool traceClosestSWRange(vec3 o, vec3 d, float minT, float maxT,
   // Object-space ray cache, one slot per stack entry pushed for a given
   // instance's BLAS root (recomputed each time an instance's root is
   // pushed -- simpler than a side-table given the shallow 64-entry stack).
-  // Slang builds (LUSDVIEW_SW_SLANG_GUARD) cap the traversal so a miscompile
-  // degrades the image instead of hanging the GPU while the port is checked.
-#ifdef LUSDVIEW_SW_SLANG_GUARD
-  int swGuard = 0;
-  while (sp > 0 && ++swGuard < (1 << 16)) {
-#else
   while (sp > 0) {
-#endif
     sp--;
     int nodeIdx = stackNode[sp];
     int instIdx = stackInst[sp];
