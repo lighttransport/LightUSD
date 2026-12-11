@@ -142,6 +142,7 @@ class CudaRayTracer {
 
   // Opaque CUDA handles (void* to avoid leaking cuew/driver types into the header).
   void* ctx_{nullptr};       // CUcontext
+  void* greenCtx_{nullptr};  // CUgreenCtx when the SM count is limited
   void* module_{nullptr};    // CUmodule
   void* kernel_{nullptr};    // CUfunction (trace)
   void* stream_{nullptr};    // non-default CUstream for trace + readback

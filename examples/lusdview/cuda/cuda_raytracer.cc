@@ -2,6 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "cuda_raytracer.hh"
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -333,6 +342,93 @@ bool WriteCacheFile(const std::string& path, const std::string& data,
 
 }  // namespace
 
+namespace {
+
+// Optional SM limit through a CUDA green context (driver 12.4+), so a path
+// trace leaves part of the GPU to the desktop / other jobs, like
+// HSA_CU_MASK on HIP. LUSDVIEW_CUDA_SM_COUNT=<n> or
+// LUSDVIEW_CUDA_SM_FRACTION=<0..1> (e.g. 0.25 .. 0.5). The entry points are
+// resolved from the driver at run time (cuew predates them); the structs
+// mirror cuda.h's fixed-size ABI (CUdevResource is 144 bytes).
+struct GcSmResource { unsigned int smCount; unsigned int pad[11]; };
+struct GcDevResource {
+  int type;  // CU_DEV_RESOURCE_TYPE_SM = 1
+  unsigned char internalPadding[92];
+  union { GcSmResource sm; unsigned char oversize[48]; };
+};
+static_assert(sizeof(GcDevResource) == 144, "CUdevResource ABI");
+using PfnGetDevResource = CUresult (*)(CUdevice, GcDevResource*, int);
+using PfnSmSplitByCount = CUresult (*)(GcDevResource*, unsigned*, const GcDevResource*,
+                                       GcDevResource*, unsigned, unsigned);
+using PfnGenerateDesc = CUresult (*)(void**, GcDevResource*, unsigned);
+using PfnGreenCtxCreate = CUresult (*)(void**, void*, CUdevice, unsigned);
+using PfnCtxFromGreenCtx = CUresult (*)(CUcontext*, void*);
+
+void* CudaDriverSymbol(const char* name) {
+#if defined(_WIN32)
+  HMODULE lib = GetModuleHandleA("nvcuda.dll");
+  return lib ? reinterpret_cast<void*>(GetProcAddress(lib, name)) : nullptr;
+#else
+  static void* lib = dlopen("libcuda.so.1", RTLD_NOW | RTLD_NOLOAD);
+  if (!lib) lib = dlopen("libcuda.so", RTLD_NOW | RTLD_NOLOAD);
+  return lib ? dlsym(lib, name) : nullptr;
+#endif
+}
+
+unsigned RequestedSmCount(unsigned total) {
+  if (const char* e = std::getenv("LUSDVIEW_CUDA_SM_COUNT")) {
+    long n = std::strtol(e, nullptr, 10);
+    if (n > 0) return static_cast<unsigned>(std::min<long>(n, total));
+  }
+  if (const char* e = std::getenv("LUSDVIEW_CUDA_SM_FRACTION")) {
+    double f = std::strtod(e, nullptr);
+    if (f > 0.0 && f < 1.0)
+      return std::max(1u, static_cast<unsigned>(f * total + 0.5));
+  }
+  return 0;
+}
+
+// Returns true and a context limited to ~`want` SMs, or false (caller then
+// creates a normal context). `outGreen` receives the CUgreenCtx to destroy.
+bool CreateSmLimitedContext(CUdevice dev, CUcontext* outCtx, void** outGreen) {
+  auto getRes = reinterpret_cast<PfnGetDevResource>(CudaDriverSymbol("cuDeviceGetDevResource"));
+  auto split = reinterpret_cast<PfnSmSplitByCount>(CudaDriverSymbol("cuDevSmResourceSplitByCount"));
+  auto gen = reinterpret_cast<PfnGenerateDesc>(CudaDriverSymbol("cuDevResourceGenerateDesc"));
+  auto create = reinterpret_cast<PfnGreenCtxCreate>(CudaDriverSymbol("cuGreenCtxCreate"));
+  auto toCtx = reinterpret_cast<PfnCtxFromGreenCtx>(CudaDriverSymbol("cuCtxFromGreenCtx"));
+  GcDevResource all{};
+  if (!getRes || getRes(dev, &all, 1) != CUDA_SUCCESS) return false;
+  const unsigned total = all.sm.smCount;
+  const unsigned want = RequestedSmCount(total);
+  if (want == 0 || want >= total) return false;
+  if (!split || !gen || !create || !toCtx) {
+    LOGW("CUDA SM limit requested but the driver lacks green contexts; using all %u SMs", total);
+    return false;
+  }
+  GcDevResource group{}, rest{};
+  unsigned groups = 1;
+  if (split(&group, &groups, &all, &rest, 0, want) != CUDA_SUCCESS || groups < 1) {
+    LOGW("CUDA SM limit: cannot split %u SMs into a %u-SM group; using all SMs", total, want);
+    return false;
+  }
+  void* desc = nullptr;
+  void* green = nullptr;
+  CUcontext ctx = nullptr;
+  if (gen(&desc, &group, 1) != CUDA_SUCCESS ||
+      create(&green, desc, dev, 1u /* CU_GREEN_CTX_DEFAULT_STREAM */) != CUDA_SUCCESS ||
+      toCtx(&ctx, green) != CUDA_SUCCESS) {
+    LOGW("CUDA SM limit: green context creation failed; using all %u SMs", total);
+    return false;
+  }
+  cuCtxSetCurrent(ctx);
+  LOGI("CUDA SM limit: %u of %u SMs (green context)", group.sm.smCount, total);
+  *outCtx = ctx;
+  *outGreen = green;
+  return true;
+}
+
+}  // namespace
+
 CudaRayTracer::~CudaRayTracer() {
   freeRuntime();
 }
@@ -348,7 +444,14 @@ void CudaRayTracer::freeRuntime() {
     if (stream_) cuStreamDestroy(reinterpret_cast<CUstream>(stream_));
     if (hostOut_) cuMemFreeHost(hostOut_);
     if (module_) cuModuleUnload(reinterpret_cast<CUmodule>(module_));
-    cuCtxDestroy(reinterpret_cast<CUcontext>(ctx_));
+    if (greenCtx_) {
+      using PfnGreenCtxDestroy = CUresult (*)(void*);
+      if (auto destroy = reinterpret_cast<PfnGreenCtxDestroy>(CudaDriverSymbol("cuGreenCtxDestroy")))
+        destroy(greenCtx_);
+      greenCtx_ = nullptr;
+    } else {
+      cuCtxDestroy(reinterpret_cast<CUcontext>(ctx_));
+    }
   }
   kernel_ = nullptr;
   module_ = nullptr;
@@ -479,8 +582,9 @@ bool CudaRayTracer::init(std::string* err) {
   int major = 0, minor = 0;
   cuDeviceGetAttribute(&major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, dev);
   cuDeviceGetAttribute(&minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, dev);
-  CUcontext ctx;
-  CU_OK(cuCtxCreate(&ctx, 0, dev), "cuCtxCreate");
+  CUcontext ctx = nullptr;
+  if (!CreateSmLimitedContext(dev, &ctx, &greenCtx_))
+    CU_OK(cuCtxCreate(&ctx, 0, dev), "cuCtxCreate");
   ctx_ = ctx;
   CUstream stream = nullptr;
   CU_OK(cuStreamCreate(&stream, CU_STREAM_NON_BLOCKING), "cuStreamCreate");
