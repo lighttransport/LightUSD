@@ -1142,6 +1142,14 @@ int main(int argc, char** argv) {
         LOGE("--cuda-cache-dir requires a non-empty path");
         return 1;
       }
+    } if (std::strcmp(argv[i], "--opencl-rt") == 0) {
+      // The HIP backend's host code on OpenCL (opencl/opencl_hip_shim.cc).
+#if defined(_WIN32)
+      _putenv_s("LUSDVIEW_RT_API", "opencl");
+#else
+      setenv("LUSDVIEW_RT_API", "opencl", 1);
+#endif
+      wantHip = true;
     } if (std::strcmp(argv[i], "--hip") == 0 ||
                std::strcmp(argv[i], "--metal-rt") == 0) {
       // --metal-rt: the HIP backend, served by Metal on Apple builds

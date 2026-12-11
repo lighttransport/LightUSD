@@ -13,6 +13,7 @@
     "gpu": {
       "hip": {"env": {"HSA_CU_MASK": "0:0-31"}},
       "vk": {"env": {}},
+      "opencl": {"env": {"HSA_CU_MASK": "0:0-31", "OCL_ICD_FILENAMES": "/opt/rocm/lib/opencl/libamdocl64.so"}},
       "cuda": null
     },
     "cycles_device": "HIP",

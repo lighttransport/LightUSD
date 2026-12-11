@@ -65,12 +65,25 @@ void NormalizeKernelSource(std::string* source) {
 
 // LUSDVIEW_WITH_METAL_RT (Apple): the hipew entry points are served by the
 // Metal shim (metal/metal_hip_shim.mm), so this host code drives Metal.
+// LUSDVIEW_WITH_OPENCL_RT: LUSDVIEW_RT_API=opencl (lusdview --opencl-rt) serves
+// them with OpenCL instead (opencl/opencl_hip_shim.cc), at runtime.
 #if defined(LUSDVIEW_WITH_METAL_RT)
 extern "C" int LusdviewMetalHipShimInstall(unsigned int mask);
-int HipRuntimeInit(unsigned int mask) { return LusdviewMetalHipShimInstall(mask); }
-#else
-int HipRuntimeInit(unsigned int mask) { return hipewInit(mask); }
 #endif
+#if defined(LUSDVIEW_WITH_OPENCL_RT)
+extern "C" int LusdviewOpenClHipShimInstall(unsigned int mask);
+#endif
+int HipRuntimeInit(unsigned int mask) {
+#if defined(LUSDVIEW_WITH_OPENCL_RT)
+  const char* api = std::getenv("LUSDVIEW_RT_API");
+  if (api && std::strcmp(api, "opencl") == 0) return LusdviewOpenClHipShimInstall(mask);
+#endif
+#if defined(LUSDVIEW_WITH_METAL_RT)
+  return LusdviewMetalHipShimInstall(mask);
+#else
+  return hipewInit(mask);
+#endif
+}
 
 #define CU_OK(call, what)                                          \
   do {                                                             \

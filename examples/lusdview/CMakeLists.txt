@@ -246,7 +246,19 @@ if(APPLE AND LUSDVIEW_WITH_METAL_RT)
   set_source_files_properties(metal/metal_hip_shim.mm PROPERTIES
       COMPILE_OPTIONS "-fobjc-arc")
 endif()
+# OpenCL: the same kernel through any OpenCL GPU driver, selected at runtime
+# (--opencl-rt / LUSDVIEW_RT_API=opencl). The ICD loader is opened at runtime.
+option(LUSDVIEW_WITH_OPENCL_RT "Path-trace the HIP kernel on OpenCL (runtime-selected)" ON)
+if(LUSDVIEW_WITH_OPENCL_RT)
+  list(APPEND LIGHTUSD_GPU_RT_COMMON_SOURCES opencl/opencl_hip_shim.cc)
+endif()
 add_library(lightusd_gpu_rt_common STATIC ${LIGHTUSD_GPU_RT_COMMON_SOURCES})
+if(LUSDVIEW_WITH_OPENCL_RT)
+  target_compile_definitions(lightusd_gpu_rt_common PRIVATE LUSDVIEW_WITH_OPENCL_RT=1)
+  if(NOT WIN32)
+    target_link_libraries(lightusd_gpu_rt_common PUBLIC ${CMAKE_DL_LIBS})
+  endif()
+endif()
 if(APPLE AND LUSDVIEW_WITH_METAL_RT)
   target_compile_definitions(lightusd_gpu_rt_common PRIVATE LUSDVIEW_WITH_METAL_RT=1)
   target_link_libraries(lightusd_gpu_rt_common PUBLIC
