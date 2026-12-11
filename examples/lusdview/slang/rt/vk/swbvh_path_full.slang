@@ -4,6 +4,7 @@ import rt.core.bsdf_openpbr;
 import rt.core.rng;
 import rt.core.math;
 import rt.core.color;
+import rt.core.bvh;
 import rt.core.sampling;
 
 #define LUSDVIEW_RT_PTEXTURE_IMAGE_CAP 256
@@ -45,24 +46,6 @@ import rt.core.sampling;
 
 
 
-
-struct Node {
-  float3 bmin;
-  float3 bmax;
-  int left;
-  int right;
-  int count;
-};
-
-struct Inst {
-  float4 w2o[3];
-  float4 o2w[3];
-  float4 tint;
-  int blasRoot;
-  int instId;
-  uint directLightMask;
-  uint shadowLightMask;
-};
 
 struct GeomPropDesc { uint hash; uint components; uint valueOffset; };
 
@@ -303,23 +286,6 @@ float3 cyclesSplatRadiance(int id, float3 d) {
   if ( (meta & 4u) != 0u)
     return float3(gsSrgbToLinear(c.x), gsSrgbToLinear(c.y), gsSrgbToLinear(c.z));
   return max(c, float3(0.0));
-}
-
-bool boxHit(float3 bmin, float3 bmax, float3 o, float3 inv, float best) {
-  float3 a = (bmin - o) * inv;
-  float3 b = (bmax - o) * inv;
-  float3 lo = min(a, b), hi = max(a, b);
-  return max(max(lo.x, lo.y), max(lo.z, 0.0)) <=
-         min(min(hi.x, hi.y), min(hi.z, best));
-}
-
-float3 xformPoint(float4 m[3], float3 p) {
-  return float3(dot(m[0].xyz, p) + m[0].w,
-             dot(m[1].xyz, p) + m[1].w,
-             dot(m[2].xyz, p) + m[2].w);
-}
-float3 xformDir(float4 m[3], float3 d) {
-  return float3(dot(m[0].xyz, d), dot(m[1].xyz, d), dot(m[2].xyz, d));
 }
 
 float3 swSampleLightPosition(uint li, int lightType, inout uint state) {
