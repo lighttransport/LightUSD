@@ -231,8 +231,7 @@ if(LUSDVIEW_HAVE_OPTIX)
   list(APPEND LIGHTUSD_GPU_RT_COMMON_SOURCES cuda/optix_runtime.cc)
 endif()
 if(MSVC)
-  list(APPEND LIGHTUSD_GPU_RT_COMMON_SOURCES
-       kernel_resource.cc raytracer_kernel_resource.rc)
+  list(APPEND LIGHTUSD_GPU_RT_COMMON_SOURCES kernel_resource.cc)
 endif()
 
 # Apple: run the HIP/CUDA path-tracing kernel on Metal. metal/metal_hip_shim.mm
@@ -263,6 +262,12 @@ if(APPLE AND LUSDVIEW_WITH_METAL_RT)
   target_compile_definitions(lightusd_gpu_rt_common PRIVATE LUSDVIEW_WITH_METAL_RT=1)
   target_link_libraries(lightusd_gpu_rt_common PUBLIC
       "-framework Metal" "-framework Foundation")
+endif()
+if(MSVC)
+  # The linker drops resources compiled into a static library, so the kernel
+  # source resource must be compiled into each executable that links this one.
+  target_sources(lightusd_gpu_rt_common INTERFACE
+                 ${CMAKE_CURRENT_SOURCE_DIR}/raytracer_kernel_resource.rc)
 endif()
 target_compile_features(lightusd_gpu_rt_common PUBLIC cxx_std_17)
 target_include_directories(lightusd_gpu_rt_common PUBLIC
