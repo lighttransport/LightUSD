@@ -20,8 +20,8 @@ import argparse, hashlib, json, os, shlex, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE_SCENES = ("gold", "plastic", "glass", "bubblegum")
-# Renderer -> (run-order class, family). Vulkan always runs last: it freezes the
-# desktop GUI while it works; HIP/CPU fill gaps first.
+# Renderer -> (run-order class, family). Vulkan runs last to limit interference
+# with the desktop; HIP/CPU fill gaps first.
 RENDERERS = {
     "lusdrender-cpu": ("cpu", "lusdrender"), "lightrt-cpu": ("cpu", "lightrt"),
     "lusdview-hip": ("hip", "lusdview"), "lusdrender-hip": ("hip", "lusdrender"),

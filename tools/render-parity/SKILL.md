@@ -88,7 +88,7 @@ Variants come from `variants.py`, and the Cycles reference from `cycles_render.p
 ## Rules
 - **GPU sharing:**
   - HIP runs at 50% of the CUs (`HSA_CU_MASK=0:0-31` on the 64-CU RX 9070 XT). Cycles HIP honours it too.
-  - `AMD_CU_MASK` does **not** limit Vulkan compute, so Vulkan runs last and only once the gaps are closed on HIP.
+  - On Mesa RADV, configure `gpu.vk.env.AMD_CU_MASK` per node. The mask applies within each shader array, not across the entire GPU. On the RX 9070 XT here (eight CUs per array), `0-3` selects four per array; `0-31` does not limit it. Check the driver accepts the mask and verify desktop responsiveness before long runs: fewer CUs do not guarantee responsive scheduling. Keep Vulkan last.
 - **Headless only:** the driver unsets `DISPLAY` and `WAYLAND_DISPLAY`, and GUI tests go through `xvfb-run`.
 - **Vulkan shader changes:** headless lusdview refuses a cold pipeline compile unless `LUSDVIEW_RT_ALLOW_COLD_COMPILE=1` is set; the driver sets it. `LUSDVIEW_RT_FORCE_SW=1` selects the compute-BVH fallback.
 - **Comparisons:**
