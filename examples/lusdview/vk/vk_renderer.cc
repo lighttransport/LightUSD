@@ -100,6 +100,7 @@
 #include "raytrace_swbvh_path_full_slang.h"
 #include "raytrace_swbvh_path_slang.h"
 #include "swbvh_native_slang.h"
+#include "swbvh_path_native_slang.h"
 #if defined(LUSDVIEW_HAVE_GLSL_PROBE) && LUSDVIEW_HAVE_GLSL_PROBE
 #include "swbvh_probe_glsl.h"
 #endif
@@ -132,6 +133,16 @@ SpirvRef SwbvhSpirv(const void* glslangCode, size_t glslangBytes, SwbvhVariant v
                    native ? "native Slang probe" : "glslang probe", size);
     }
     return {w.data(), w.size() * 4};
+  }
+  if (env && variant == SwbvhVariant::Path && std::strcmp(env, "native") == 0) {
+    static std::vector<uint32_t> words;
+    if (words.empty()) {
+      words.resize(kSlangSwbvhPathNativeSize / 4);
+      std::memcpy(words.data(), kSlangSwbvhPathNative, words.size() * 4);
+      std::fprintf(stderr, "[lusdview] compute-BVH path: native Slang SPIR-V (%zu bytes)\n",
+                   kSlangSwbvhPathNativeSize);
+    }
+    return {words.data(), words.size() * 4};
   }
   if (env && env[0] == '1') {
     static const unsigned char* const kData[] = {kSlangSwbvhCompact, kSlangSwbvhFull,
