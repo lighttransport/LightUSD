@@ -151,3 +151,23 @@ public bool traceClosest<S : ISceneGeometry>(S scene, float3 o, float3 d, float 
     }
     return hit.inst >= 0;
 }
+
+public float3 swPlanePoint(float3 ro, float3 rd, float3 n, float planeD) {
+  float denom = dot(n, rd);
+  float t = abs(denom) > 1e-7 ? (planeD - dot(n, ro)) / denom : 0.0;
+  return ro + rd * t;
+}
+
+public float3 swBarycentric(float3 p, float3 v0, float3 e1, float3 e2) {
+  float d00 = dot(e1, e1);
+  float d01 = dot(e1, e2);
+  float d11 = dot(e2, e2);
+  float3 vp = p - v0;
+  float d20 = dot(vp, e1);
+  float d21 = dot(vp, e2);
+  float den = d00 * d11 - d01 * d01;
+  if (abs(den) < 1e-12) return float3(1.0, 0.0, 0.0);
+  float b1 = (d11 * d20 - d01 * d21) / den;
+  float b2 = (d00 * d21 - d01 * d20) / den;
+  return float3(1.0 - b1 - b2, b1, b2);
+}

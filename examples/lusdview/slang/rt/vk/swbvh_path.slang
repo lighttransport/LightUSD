@@ -4,6 +4,7 @@ import rt.core.bsdf_openpbr;
 import rt.core.rng;
 import rt.core.math;
 import rt.core.color;
+import rt.core.texture;
 import rt.core.bvh;
 import rt.core.sampling;
 
@@ -398,18 +399,6 @@ float3 swDomeBackground(float3 direction, float3 fallback, bool cameraRay) {
   return fallback;
 }
 
-float3 swApplyThinFilm(float3 f0, float cosTheta, float weight,
-                     float thickness, float ior) {
-  float w = clamp(weight, 0.0, 1.0);
-  if (w <= 0.0 || thickness <= 0.0) return f0;
-  float phase = 6.28318530718 * max(ior, 1.0) * thickness *
-                (1.0 - clamp(cosTheta, 0.0, 1.0));
-  float3 film = 0.5 + 0.5 * cos(phase * float3(1.0, 1.17, 1.35) +
-                              float3(0.0, 2.1, 4.2));
-  return lerp(f0, clamp(f0 + (float3(1.0) - f0) * film * 0.65,
-                       float3(0.0), float3(1.0)), w);
-}
-
 bool swSampleGeometryLight(uint li, inout uint state, out float3 position,
                            out float3 normal, out float3 emission,
                            out float totalArea) {
@@ -471,12 +460,6 @@ bool swSampleGeometryLight(uint li, inout uint state, out float3 position,
   }
   if (dot(emission, emission) < 1e-10) emission = lightRows[li * 20u + 3u].rgb;
   return true;
-}
-
-float swWrap(float x, int mode) {
-  if (mode == 0 || mode == 3) return clamp(x, 0.0, 1.0);
-  return mode == 2 ? (int(floor(x)) & 1) != 0 ? 1.0 - frac(x) : frac(x)
-                   : frac(x);
 }
 
 float4 swTexel(RtTexDesc td, int x, int y) {
@@ -1070,34 +1053,6 @@ void swRayForPixel(int2 px, int2 size, out float3 origin, out float3 dir) {
   }
 }
 
-float3 swPlanePoint(float3 ro, float3 rd, float3 n, float planeD) {
-  float denom = dot(n, rd);
-  float t = abs(denom) > 1e-7 ? (planeD - dot(n, ro)) / denom : 0.0;
-  return ro + rd * t;
-}
-
-float3 swBarycentric(float3 p, float3 v0, float3 e1, float3 e2) {
-  float d00 = dot(e1, e1);
-  float d01 = dot(e1, e2);
-  float d11 = dot(e2, e2);
-  float3 vp = p - v0;
-  float d20 = dot(vp, e1);
-  float d21 = dot(vp, e2);
-  float den = d00 * d11 - d01 * d01;
-  if (abs(den) < 1e-12) return float3(1.0, 0.0, 0.0);
-  float b1 = (d11 * d20 - d01 * d21) / den;
-  float b2 = (d00 * d21 - d01 * d20) / den;
-  return float3(1.0 - b1 - b2, b1, b2);
-}
-
-
-
-
-
-
-
-
-
 bool traceClosestSWRange(float3 o, float3 d, float minT, float maxT,
                          out int hitInst, out int hitTri, out float2 hitBc,
                          out bool hitFront, out float hitT) {
@@ -1682,18 +1637,6 @@ float3 swPtFresnelOpenPbr(float c, float3 f0, SwPtSurface s) {
 
 
 
-float3 ptCoatComp(float nv, float rough, float3 f0, out float3 albedo) {
-  float x = clamp(nv, 0.0, 1.0), y = max(rough * rough, 0.002), x2 = x * x, y2 = y * y;
-  float r0 = .1003 - .6303 * x + 9.748 * y - 2.038 * x * y + 29.34 * x2 - 8.245 * y2 - 26.44 * x2 * y + 19.99 * x * y2 - 5.448 * x2 * y2;
-  float r1 = .9345 - 2.323 * x + 2.229 * y - 3.748 * x * y + 1.424 * x2 - .7684 * y2 + 1.436 * x2 * y + .2913 * x * y2 + .6286 * x2 * y2;
-  float r2 = 1. - 1.765 * x + 8.263 * y + 11.53 * x * y + 28.96 * x2 - 7.507 * y2 - 36.11 * x2 * y + 15.86 * x * y2 + 33.37 * x2 * y2;
-  float r3 = 1. + .2281 * x + 15.94 * y - 55.83 * x * y + 13.08 * x2 + 41.26 * y2 + 54.9 * x2 * y + 300.2 * x * y2 - 285.1 * x2 * y2;
-  float a = clamp(r0 / r2, 0.0, 1.0), b = clamp(r1 / r3, 0.0, 1.0), ess = a + b;
-  if (! (ess > 1.0e-4)) { albedo = f0 + (float3(1.0) - f0) * pow(1.0 - x, 5.0); return float3(1.0); }
-  float3 comp = float3(1.0) + (f0 + (float3(1.0) - f0) / 21.0) * ( (1.0 - ess) / ess);
-  albedo = (a * f0 + float3(b)) * comp;
-  return comp;
-}
 float3 swPtEvaluateReflection(SwPtSurface s, float3 v, float3 l,
     float3 diffuseC, float3 f0, float3 sheenC, float3 coatF0,
     float diffuseP, float glossyP, float coatP, out float pdf) {
