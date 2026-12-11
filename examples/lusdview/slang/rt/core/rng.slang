@@ -10,3 +10,17 @@ public float rndf(inout uint state)
     uint r = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
     return float((r >> 22u) ^ r) / 4294967296.0f;
 }
+
+public uint swHash(uint x) {
+  x ^= x >> 16u;
+  x *= 0x7feb352du;
+  x ^= x >> 15u;
+  x *= 0x846ca68bu;
+  return x ^ (x >> 16u);
+}
+
+public float swRandom(inout uint state) {
+  state = state * 747796405u + 2891336453u;
+  uint r = ( (state >> ( (state >> 28u) + 4u)) ^ state) * 277803737u;
+  return float( (r >> 22u) ^ r) / 4294967296.0;
+}
