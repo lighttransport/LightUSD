@@ -282,6 +282,21 @@ VkResult TracedQueueWaitIdle(VkQueue queue) {
 // VK_ERROR_DEVICE_LOST leaves its fence unsignalled, so the next UINT64_MAX
 // wait never returns (seen on an RX 570 under Windows when a multi-second
 // path-trace dispatch dies). Fail the process instead of hanging.
+// Rows per compute-BVH path-trace submission (0 = whole frame). Default:
+// 128 on Windows, whose GPU watchdog resets multi-second dispatches.
+uint32_t SwPathBandRows() {
+  static const uint32_t rows = [] {
+    if (const char* v = std::getenv("LUSDVIEW_RT_SW_BAND_ROWS"))
+      return static_cast<uint32_t>(std::max(0, std::atoi(v)));
+#if defined(_WIN32)
+    return 128u;
+#else
+    return 0u;
+#endif
+  }();
+  return rows;
+}
+
 VkResult CheckDeviceLost(const char* call, VkResult result) {
   if (result == VK_ERROR_DEVICE_LOST) {
     LOGE("Vulkan device lost in %s; exiting (no device-lost recovery)", call);
@@ -12976,6 +12991,10 @@ void VulkanRenderer::selectFullRtShaderIfNeeded(
 #endif
       std::string readyPath = RtPipelineReadyPath(cachePath, code, bytes);
       if (disableOptimization && !readyPath.empty()) readyPath += ".noopt";
+      // Path pipelines are created dispatch-base capable (banded dispatch,
+      // see traceRtBvh); the flag is part of the driver cache key.
+      const bool pathPipeline = std::strcmp(label, "path") == 0;
+      if (pathPipeline && !readyPath.empty()) readyPath += ".base";
       std::vector<uint8_t> initial;
       if (!cachePath.empty()) {
         std::ifstream input(cachePath, std::ios::binary);
@@ -13017,6 +13036,7 @@ void VulkanRenderer::selectFullRtShaderIfNeeded(
       info.stage.module = module;
       info.stage.pName = "main";
       info.layout = swRtPipelineLayout_;
+      if (pathPipeline) info.flags |= VK_PIPELINE_CREATE_DISPATCH_BASE_BIT;
       if (disableOptimization ||
           (!(pipelineCompileRequiredSupported_ && !allowColdCompile) && !warm))
         info.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
@@ -13291,6 +13311,8 @@ bool VulkanRenderer::createSwRtResources(std::string* err) {
     info.stage.module = module;
     info.stage.pName = "main";
     info.layout = swRtPipelineLayout_;
+    if (output == &swRtPathPipeline_)
+      info.flags |= VK_PIPELINE_CREATE_DISPATCH_BASE_BIT;
     const auto start = std::chrono::steady_clock::now();
     const VkResult result = vkCreateComputePipelines(
         device_, cache, 1, &info, nullptr, output);
@@ -14108,8 +14130,18 @@ void VulkanRenderer::traceRtBvh(VkCommandBuffer cb) {
                     ? rtTemporalReset_
                     : (rtAccumGen_ != lastRtAccumGen_ ||
                        std::memcmp(PV.m, lastRtPV_, sizeof(lastRtPV_)) != 0));
+  // Path tracing may split one sample over several frames, one band of rows
+  // per submission, so no single dispatch outlives a GPU watchdog (Windows
+  // TDR: a ~3 s RX 570 sample was reset as VIDEO_ENGINE_TIMEOUT).
+  const uint32_t groupsX = (static_cast<uint32_t>(vpW_) + 7) / 8;
+  const uint32_t groupsY = (static_cast<uint32_t>(vpH_) + 7) / 8;
+  const uint32_t bandGroups =
+      tracePipeline == swRtPathPipeline_ ? SwPathBandRows() / 8u : 0u;
+  const uint32_t bands =
+      bandGroups > 0u ? std::max(1u, (groupsY + bandGroups - 1u) / bandGroups) : 1u;
+  if (reset || swPathBand_ >= bands) swPathBand_ = 0;
   if (reset) rtAccumFrame_ = 0;
-  else ++rtAccumFrame_;
+  else if (swPathBand_ == 0) ++rtAccumFrame_;
   std::memcpy(lastRtPV_, PV.m, sizeof(lastRtPV_));
   lastRtMode_ = rtMode_;
   lastRtAccumGen_ = rtAccumGen_;
@@ -14143,8 +14175,14 @@ void VulkanRenderer::traceRtBvh(VkCommandBuffer cb) {
                       : 0u;
   vkCmdPushConstants(cb, swRtPipelineLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
                      sizeof(SwRtPushC), &pc);
-  vkCmdDispatch(cb, (static_cast<uint32_t>(vpW_) + 7) / 8,
-                (static_cast<uint32_t>(vpH_) + 7) / 8, 1);
+  if (bands > 1u) {
+    const uint32_t y0 = swPathBand_ * bandGroups;
+    vkCmdDispatchBase(cb, 0, y0, 0, groupsX, std::min(bandGroups, groupsY - y0), 1);
+    swPathBand_ = (swPathBand_ + 1u) % bands;
+  } else {
+    swPathBand_ = 0;
+    vkCmdDispatch(cb, groupsX, groupsY, 1);
+  }
 
   auto imgBarrier = [&](VkImage img, VkImageLayout oldL, VkImageLayout newL,
                         VkAccessFlags srcA, VkAccessFlags dstA, VkPipelineStageFlags srcS,
@@ -14294,6 +14332,8 @@ bool VulkanRenderer::reloadRayTracingShader(const uint32_t* words,
   info.stage.module = shader;
   info.stage.pName = "main";
   info.layout = liveLayout;
+  if (livePipeline == &swRtPathPipeline_)
+    info.flags |= VK_PIPELINE_CREATE_DISPATCH_BASE_BIT;
   // Cycles splats need the full path-tracing shader (see createRtResources).
   const bool allowColdCompileHere = [this] {
     const char* value = std::getenv("LUSDVIEW_RT_ALLOW_COLD_COMPILE");

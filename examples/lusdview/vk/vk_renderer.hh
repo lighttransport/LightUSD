@@ -208,7 +208,8 @@ class VulkanRenderer final : public Renderer {
                            ? tlas_ != VK_NULL_HANDLE
                            : (rtTechnique_ == RtTechnique::kComputeBvh &&
                               ((swTlasNodeCount_ > 0u && swInstCount_ > 0u) || swGsCount_ > 0));
-    return ready ? rtAccumFrame_ + 1u : 0u;
+    // Mid-sample (banded path dispatch) rtAccumFrame_ is still in progress.
+    return ready ? rtAccumFrame_ + (swPathBand_ == 0u ? 1u : 0u) : 0u;
   }
   uint32_t rayTracingTlasChunks() const override { return rtTlasChunkCount_; }
   double rayTracingInitializationMs() const override { return rtInitMs_; }
@@ -1532,6 +1533,7 @@ class VulkanRenderer final : public Renderer {
   VkDeviceMemory accumImageMem_{VK_NULL_HANDLE};
   VkImageView accumImageView_{VK_NULL_HANDLE};
   uint32_t rtAccumFrame_{0};        // current accumulated sample index (0 = reset)
+  uint32_t swPathBand_{0};          // next band of a banded compute-BVH path sample
   float lastRtPV_[16]{};            // proj*view of the last traced frame
   int lastRtMode_{-1};              // render mode of the last traced frame
   uint64_t rtAccumGen_{0};          // bumped on geometry / viewport invalidation
