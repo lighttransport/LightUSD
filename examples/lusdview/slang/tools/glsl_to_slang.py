@@ -169,6 +169,8 @@ def convert(src):
         s = rewrite_calls(s, k, lambda a, op=op: '(%s %s %s)' % (a[0], op, a[1]))
     s = rewrite_calls(s, 'lessThan', lambda a: '(%s < %s)' % (a[0], a[1]))
     s = rewrite_calls(s, 'textureLod', lambda a: '%s.SampleLevel(%s, %s)' % (a[0], a[1], a[2]))
+    # Compute shaders have no derivatives: GLSL texture() samples LOD 0 there.
+    s = rewrite_calls(s, 'texture', lambda a: '%s.SampleLevel(%s, 0.0)' % (a[0], a[1]))
     s = rewrite_calls(s, 'imageLoad', lambda a: '%s[%s]' % (a[0], a[1]))
     s = rewrite_calls(s, 'imageStore', lambda a: '%s[%s] = %s' % (a[0], a[1], a[2]))
     s = rewrite_calls(s, 'imageSize', lambda a: 'imageSizeOf(%s)' % a[0])

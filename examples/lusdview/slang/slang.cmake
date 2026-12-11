@@ -127,7 +127,8 @@ list(APPEND LUSDVIEW_SLANG_SWBVH_HEADERS ${_native_hdr})
 # Native Slang production path tracers (path = no MaterialX graph, path_full =
 # with it), ported from raytrace_swbvh.comp; replace Path/PathFull under
 # LUSDVIEW_RT_SLANG=native.
-foreach(_np path:kSlangSwbvhPathNative path_full:kSlangSwbvhPathFullNative)
+foreach(_np path:kSlangSwbvhPathNative path_full:kSlangSwbvhPathFullNative
+               preview:kSlangSwbvhPreviewNative preview_full:kSlangSwbvhPreviewFullNative)
   string(REPLACE ":" ";" _np "${_np}")
   list(GET _np 0 _npn)
   list(GET _np 1 _nps)
@@ -137,7 +138,7 @@ foreach(_np path:kSlangSwbvhPathNative path_full:kSlangSwbvhPathFullNative)
   # drivers time out on. -O0 keeps functions separate like glslang does;
   # its output is bit-identical to glslang on the 5060 Ti.
   set(_npath_opt "")
-  if(_npn STREQUAL "path_full")
+  if(_npn STREQUAL "path_full" OR _npn STREQUAL "preview_full")
     set(_npath_opt -O0)
   endif()
   set(_npath_bin ${LUSDVIEW_SLANG_OUT}/swbvh_${_npn}_native.spv)

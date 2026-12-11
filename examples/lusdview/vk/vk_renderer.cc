@@ -96,6 +96,8 @@
 #include "swbvh_native_slang.h"
 #include "swbvh_path_native_slang.h"
 #include "swbvh_path_full_native_slang.h"
+#include "swbvh_preview_native_slang.h"
+#include "swbvh_preview_full_native_slang.h"
 #if defined(LUSDVIEW_HAVE_GLSL_PROBE) && LUSDVIEW_HAVE_GLSL_PROBE
 #include "swbvh_probe_glsl.h"
 #endif
@@ -109,11 +111,26 @@ struct SpirvRef {
 SpirvRef SwbvhSpirv(const void* glslangCode, size_t glslangBytes, SwbvhVariant variant) {
 #if defined(LUSDVIEW_HAVE_SLANG_SWBVH) && LUSDVIEW_HAVE_SLANG_SWBVH
   const char* env = std::getenv("LUSDVIEW_RT_SLANG");
-  // native / probe: replace only the preview variants with the native Slang
-  // probe kernel or its glslang reference; path tracing stays glslang.
+  // Preview (non-path-traced) variants. native: the Slang ports
+  // (rt/vk/swbvh_preview{,_full}.slang). probe / probe-native: the BVH
+  // traversal probe built by glslang / Slang (hit-identity colours).
   const bool preview = variant == SwbvhVariant::Compact || variant == SwbvhVariant::Full;
-  if (env && preview && (std::strcmp(env, "native") == 0 || std::strcmp(env, "probe") == 0)) {
-    const bool native = std::strcmp(env, "native") == 0;
+  if (env && preview && std::strcmp(env, "native") == 0) {
+    const bool full = variant == SwbvhVariant::Full;
+    const unsigned char* data = full ? kSlangSwbvhPreviewFullNative : kSlangSwbvhPreviewNative;
+    const size_t size = full ? kSlangSwbvhPreviewFullNativeSize : kSlangSwbvhPreviewNativeSize;
+    static std::vector<uint32_t> words[2];
+    std::vector<uint32_t>& w = words[full ? 1 : 0];
+    if (w.empty()) {
+      w.resize(size / 4);
+      std::memcpy(w.data(), data, w.size() * 4);
+      std::fprintf(stderr, "[lusdview] compute-BVH preview%s: native Slang SPIR-V (%zu bytes)\n",
+                   full ? " (MaterialX)" : "", size);
+    }
+    return {w.data(), w.size() * 4};
+  }
+  if (env && preview && (std::strcmp(env, "probe-native") == 0 || std::strcmp(env, "probe") == 0)) {
+    const bool native = std::strcmp(env, "probe-native") == 0;
     const unsigned char* data = kSlangSwbvhNative;
     size_t size = kSlangSwbvhNativeSize;
 #if defined(LUSDVIEW_HAVE_GLSL_PROBE) && LUSDVIEW_HAVE_GLSL_PROBE
