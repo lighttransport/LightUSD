@@ -21,8 +21,23 @@ intentionally incorrect. The full production shader remained inside
 optimization run previously reported a segmentation fault without an
 identified failing process or module, and the 265 KB `-O0` variant produced
 no image within four minutes.
-These observations identify a driver pipeline-creation problem, not its exact
-root cause or the runtime cost of graph evaluation.
+In a later run using the existing cache state, the unmodified native shader
+completed full-pipeline creation in 7.2 ms and rendered gold at 64²/1 spp;
+its relative RMSE against the glslang reference was 0.0058%. These observations
+show that pipeline-creation time varies greatly between runs and cache states;
+they do not establish the cause or the runtime cost of graph evaluation.
+
+On Windows AMD, a ready marker previously changed the full pipeline from
+`DISABLE_OPTIMIZATION` on the first run to default optimization on the next.
+With the same application cache data, the default-optimization request timed
+out after 120 seconds; a request with optimization disabled returned in 6 ms.
+The full pipeline now uses disabled optimization consistently on Windows AMD,
+and uses a separate ready marker for that variant. With an existing driver
+cache, first and repeat gold runs created the full pipeline in 11.6 ms and
+6.1 ms; a nonblocking 64²/8-spp bubblegum run also completed. This does not
+measure a truly cold compile or establish performance on other devices. The
+low-sample bubblegum image differs substantially from the saved glslang image
+(relative RMSE 83%); full material parity remains unverified.
 
 Keeping the evaluator as a `[noinline]` function reduced the shader to 1.0 MB
 and about 64,000 SPIR-V instructions; additionally marking both texture-sampling

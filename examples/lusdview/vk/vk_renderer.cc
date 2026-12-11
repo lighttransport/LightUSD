@@ -12918,7 +12918,16 @@ void VulkanRenderer::selectFullRtShaderIfNeeded(
       VkShaderModule module = createShader(code, bytes);
       if (!module) return false;
       const std::string cachePath = RtPipelineCachePath(properties, code, bytes);
-      const std::string readyPath = RtPipelineReadyPath(cachePath, code, bytes);
+      // Keep the AMD Windows full pipeline's optimization policy identical on
+      // cold and warm runs. A marker from the old policy does not prove this
+      // particular pipeline variant is cached.
+#if defined(_WIN32)
+      const bool disableOptimization = properties.vendorID == 0x1002;
+#else
+      const bool disableOptimization = false;
+#endif
+      std::string readyPath = RtPipelineReadyPath(cachePath, code, bytes);
+      if (disableOptimization && !readyPath.empty()) readyPath += ".noopt";
       std::vector<uint8_t> initial;
       if (!cachePath.empty()) {
         std::ifstream input(cachePath, std::ios::binary);
@@ -12960,11 +12969,11 @@ void VulkanRenderer::selectFullRtShaderIfNeeded(
       info.stage.module = module;
       info.stage.pName = "main";
       info.layout = swRtPipelineLayout_;
-      if (pipelineCompileRequiredSupported_ && !allowColdCompile) {
-        info.flags = VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
-      } else if (!warm) {
-        info.flags = VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
-      }
+      if (disableOptimization ||
+          (!(pipelineCompileRequiredSupported_ && !allowColdCompile) && !warm))
+        info.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+      if (pipelineCompileRequiredSupported_ && !allowColdCompile)
+        info.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
       if (VkApiTraceEnabled()) {
         LOGI("[vk-api] compute-BVH full %s: cache=%s bytes=%zu flags=0x%x",
              label, warm ? "warm" : "cold", initial.size(),

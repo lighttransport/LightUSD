@@ -108,6 +108,9 @@ intentionally invalid. A second run with a separate application cache returned
 from full-pipeline creation in 1.47 ms, though the driver cache may be warm.
 An API trace of the original full shader remained inside
 `vkCreateComputePipelines` until a two-minute limit, before path-trace dispatch.
+A later native gold run using the existing cache state completed pipeline
+creation in 7.2 ms and matched the 64²/1-spp glslang image at 0.0058% relative
+RMSE; this is a smoke check, not the full M2 parity gate.
 
 ## Verification
 
