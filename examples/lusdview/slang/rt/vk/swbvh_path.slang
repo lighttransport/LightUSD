@@ -7,6 +7,7 @@ import rt.core.color;
 import rt.core.surface;
 import rt.core.bsdf_eval;
 import rt.core.texture;
+import rt.core.env;
 import rt.core.bvh;
 import rt.core.sampling;
 
@@ -111,23 +112,6 @@ float4 unpackUnorm4x8(uint w)
 
 static int swGeomPropTri = - 1;
 static float2 swGeomPropBc = float2(0.0);
-
-struct RtTexDesc {
-  int offset; int width; int height; int wrapS; int wrapT; int srgb; int isUdim;
-  int isPtex; int ptexCols; int ptexRows; int ptexTileEdge;
-  int ptexRectTexelOffset; int ptexFaceCount; int ptexMipLevels; int mipCount; int firstMip;
-  int imageSlot; int udimLayer[100];
-};
-
-
-
-
-
-
-
-
-
-
 
 uint gsChunkCount() { return uint(bufLen(gsC)) / 2u; }
 uint gsKeyCount() { return max(asuint(gsF[3]), 1u); }
@@ -753,12 +737,6 @@ bool swMaterialUsesUv1(int mid, int slot) {
 float2 swMaterialUvSets(int mid, int slot, float2 uv0, float2 uv1) {
   return swMaterialUv(mid, slot,
                       swMaterialUsesUv1(mid, slot) ? uv1 : uv0);
-}
-
-float swTexChannel(float4 value, int channel) {
-  return channel == 1 ? value.g
-       : channel == 2 ? value.b
-       : channel == 3 ? value.a : value.r;
 }
 
 float swOpacityAtHit(int iid, int tri, float2 bc, out float alphaMode) {
@@ -1568,14 +1546,6 @@ void swResolvePtSurface(int iid, int tri, float2 bc, bool front,
 
 float3 swPtEnvironment(float3 d, bool cameraRay) {
   return swDomeBackground(d, srgbToLinear(pc.clearColor.rgb), cameraRay);
-}
-
-float3 swPtEnvironmentCellDirection(int cell, float2 jitter) {
-  int zCell = cell / 8, phiCell = cell - zCell * 8;
-  float z = - 1.0 + 2.0 * (float(zCell) + jitter.y) / 4.0;
-  float phi = 6.28318530718 * (float(phiCell) + jitter.x) / 8.0;
-  float r = sqrt(max(0.0, 1.0 - z * z));
-  return float3(r * cos(phi), r * sin(phi), z);
 }
 
 float swPtEnvironmentCellWeight(int cell) {
