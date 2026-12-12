@@ -42,6 +42,8 @@ class D3D12RayTracer {
 
   // adapterIndex < 0: highest-performance adapter.
   bool init(int adapterIndex, std::string* err);
+  // --gsplat-kernel cycles: trace Gaussian points as Cycles splats (t280-283).
+  void setGsplatKernel(bool cycles, bool srgb) { gsplatCycles_ = cycles; gsplatSrgb_ = srgb; }
   bool build(const DrawScene& scene, uint32_t purposeVisibleMask,
              size_t textureBudgetBytes, std::string* err);
   // Path-trace `params.samples` samples at w x h and return the mean linear
@@ -56,6 +58,7 @@ class D3D12RayTracer {
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
+  bool gsplatCycles_{false}, gsplatSrgb_{false};
 };
 
 }  // namespace lusdview

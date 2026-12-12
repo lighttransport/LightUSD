@@ -162,7 +162,10 @@ is within 0.15% per channel on all four materials.
 Known differences and gaps:
 - A walk ray with no hit before its flight distance scatters; the megakernel
   ends the path when there is no hit at all (only open meshes differ).
-- Gaussian splats are not handled by the wavefront kernels.
+- Gaussian splats: `--gsplat-kernel cycles` uploads the Cycles splat buffers
+  (t280-283; the shared `ptAfterTrace` already traces them). Front/back test
+  scenes match Vulkan (mean lum 1.0002/1.0005, back splat occluded). Splat
+  motion keys/shutter are not passed (static splats only).
 - Dome lights: the baked environment cube (`--dome-ibl low|high`) is uploaded
   to t6 and matches Vulkan (HDR-dome sphere, 128²/64 spp: lum 1.0000, relRMSE
   0.1%). Without a bake the dome background is black, with a warning.

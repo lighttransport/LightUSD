@@ -910,7 +910,6 @@ bool D3D12RayTracer::build(const DrawScene& scene, uint32_t purposeVisibleMask,
     if (!f.empty()) std::memcpy(out.data(), f.data(), f.size() * sizeof(float));
     return out;
   };
-  const std::vector<uint32_t> noUint;
   // texelWords: the byte table padded to whole 32-bit words.
   std::vector<uint32_t> texelWords((m.textures.texels.size() + 3) / 4, 0u);
   if (!m.textures.texels.empty())
@@ -927,6 +926,15 @@ bool D3D12RayTracer::build(const DrawScene& scene, uint32_t purposeVisibleMask,
     for (int& layer : dummyDesc.udimLayer) layer = -1;
     std::vector<HostTextureDesc> descs = m.textures.textures;
     if (descs.empty()) descs.push_back(dummyDesc);
+    // Cycles Gaussian splats (same data as the Vulkan compute-BVH tracer).
+    GsplatGpuData gs;
+    if (gsplatCycles_ && !scene.points.empty()) {
+      if (BuildGsplatGpuData(scene.points, gsplatSrgb_, &gs))
+        LOGI("D3D12 Cycles splats: %u splats, %u nodes, %u chunks (%.1f MiB)", gs.splatCount,
+             gs.nodeCount, gs.chunkCount, double(gs.bytes()) / (1024.0 * 1024.0));
+      else
+        gs = GsplatGpuData{};
+    }
     ok = d.bindVector(10, descs, err) &&
          d.bindVector(11, m.textures.matTex, err) &&
          d.bindVector(12, m.textures.matTexParam, err) &&
@@ -937,10 +945,10 @@ bool D3D12RayTracer::build(const DrawScene& scene, uint32_t purposeVisibleMask,
          d.bindVector(277, hs.backMat, err) &&
          d.bindVector(278, geomPropDescs, err) &&
          d.bindVector(279, geomPropValues, err) &&
-         d.bindVector(280, std::vector<float>{}, err) &&
-         d.bindVector(281, noUint, err) &&
-         d.bindVector(282, std::vector<int>{}, err) &&
-         d.bindVector(283, std::vector<float>{}, err);
+         d.bindVector(280, gs.splats, err) &&
+         d.bindVector(281, gs.nodes, err) &&
+         d.bindVector(282, gs.chunks, err) &&
+         d.bindVector(283, gs.shData, err);
   }
   if (!ok) return false;
   d.tlasNodeCount = static_cast<uint32_t>(hs.tlas.size());

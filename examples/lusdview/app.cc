@@ -9119,6 +9119,7 @@ int App::run(const std::string& initialFile, int maxFrames,
     }
     ensureRtTexturePayloads();
     D3D12RayTracer tracer;
+    tracer.setGsplatKernel(gsplatCycles_, gsplatSrgb_);
     int w = 0, h = 0;
     getRequestedWindowSize(&w, &h);
     if (w <= 0 || h <= 0) { w = 1024; h = 768; }

@@ -2310,7 +2310,7 @@ int main(int argc, char** argv) {
   app.setCudaRtBackend(cudaRtBackend);
   app.setCudaCacheDir(cudaCacheDir);
   app.setHipRt(wantHip);
-  if (gsplatCycles && !wantCpuRt && !wantRt && !wantCuda && !wantHip) {
+  if (gsplatCycles && !wantCpuRt && !wantRt && !wantCuda && !wantHip && !wantD3D12) {
     // The Cycles splat kernel runs in the ray tracers (CPU, Vulkan --rt,
     // --cuda, --hip); raster has no equivalent, so default to the CPU one.
     LOGW("--gsplat-kernel cycles: no ray tracer requested; using --cpu-rt");
