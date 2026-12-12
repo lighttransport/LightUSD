@@ -166,7 +166,9 @@ Known differences and gaps:
 - Dome lights: the baked environment cube (`--dome-ibl low|high`) is uploaded
   to t6 and matches Vulkan (HDR-dome sphere, 128²/64 spp: lum 1.0000, relRMSE
   0.1%). Without a bake the dome background is black, with a warning.
-- Ptex images are still placeholders on D3D12.
+- Ptex: uncompressed RGBA8 atlases upload with their mip chain to t19+slot
+  (lmetalview `ptex-texture.usda`: lum 1.0000, relRMSE 0.02% vs Vulkan).
+  BC-compressed and streaming (demand-paged) atlases stay white.
 - RX 9070 XT / NVIDIA D3D12 smoke test not done.
 
 ## Verification

@@ -122,6 +122,7 @@ struct D3D12RayTracer::Impl {
   std::vector<ComPtr<ID3D12Resource>> sceneBuffers;
   ComPtr<ID3D12Resource> envCube, whiteImage;
   ComPtr<ID3D12Resource> domeCube;  // baked dome environment (RGBA32F), if any
+  std::vector<ComPtr<ID3D12Resource>> ptexImages;  // t19+slot, Ptex atlases
   ComPtr<ID3D12Resource> outImage, accumImage, readback;
   int imageW{0}, imageH{0};
   uint32_t tlasNodeCount{0};
@@ -252,7 +253,7 @@ struct D3D12RayTracer::Impl {
   ComPtr<ID3D12Resource> createTexture(UINT w, UINT h, UINT16 layers,
                                        DXGI_FORMAT format, bool uav,
                                        D3D12_RESOURCE_STATES state,
-                                       std::string* err) {
+                                       std::string* err, UINT16 mips = 1) {
     D3D12_HEAP_PROPERTIES hp{};
     hp.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC rd{};
@@ -260,7 +261,7 @@ struct D3D12RayTracer::Impl {
     rd.Width = w;
     rd.Height = h;
     rd.DepthOrArraySize = layers;
-    rd.MipLevels = 1;
+    rd.MipLevels = mips;
     rd.Format = format;
     rd.SampleDesc.Count = 1;
     rd.Flags = uav ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
@@ -614,6 +615,85 @@ struct D3D12RayTracer::Impl {
     return true;
   }
 
+  // Ptex atlases as real textures at t19 + scene texture index (the shader
+  // samples them with LOD; the software texel table covers other textures).
+  // RGBA8 with the CPU mip chain; compressed or streaming atlases keep the
+  // white placeholder.
+  bool uploadPtexImages(const std::vector<DrawTextureCPU>& textures, std::string* err) {
+    ptexImages.clear();
+    const size_t count = std::min<size_t>(textures.size(), kPtexCount);
+    for (size_t slot = 0; slot < count; ++slot) {
+      const DrawTextureCPU& t = textures[slot];
+      if (!t.isPtex || t.image.width <= 0 || t.image.height <= 0 ||
+          t.image.channels != 4 ||
+          t.image.data.size() < size_t(t.image.width) * t.image.height * 4u)
+        continue;
+      std::vector<const light3d::Image*> levels{&t.image};
+      for (const light3d::Image& m : t.mipImages) {
+        const light3d::Image& prev = *levels.back();
+        const int ew = std::max(1, prev.width / 2), eh = std::max(1, prev.height / 2);
+        if (m.width != ew || m.height != eh || m.channels != 4 ||
+            m.data.size() < size_t(ew) * eh * 4u)
+          break;
+        levels.push_back(&m);
+      }
+      const UINT16 mips = static_cast<UINT16>(levels.size());
+      const DXGI_FORMAT fmt = t.srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
+      ComPtr<ID3D12Resource> img = createTexture(t.image.width, t.image.height, 1, fmt, false,
+                                                 D3D12_RESOURCE_STATE_COMMON, err, mips);
+      if (!img) return false;
+      const D3D12_RESOURCE_DESC rd = img->GetDesc();
+      std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> fp(mips);
+      std::vector<UINT> rows(mips);
+      std::vector<UINT64> rowBytes(mips);
+      UINT64 total = 0;
+      device->GetCopyableFootprints(&rd, 0, mips, 0, fp.data(), rows.data(), rowBytes.data(), &total);
+      ComPtr<ID3D12Resource> staging = createBuffer(total, D3D12_HEAP_TYPE_UPLOAD,
+                                                    D3D12_RESOURCE_STATE_GENERIC_READ, err);
+      if (!staging) return false;
+      uint8_t* mapped = nullptr;
+      if (FAILED(staging->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) {
+        *err = "Map(ptex staging) failed";
+        return false;
+      }
+      for (UINT l = 0; l < mips; ++l) {
+        const light3d::Image& im = *levels[l];
+        for (UINT y = 0; y < rows[l]; ++y)
+          std::memcpy(mapped + fp[l].Offset + UINT64(y) * fp[l].Footprint.RowPitch,
+                      im.data.data() + size_t(y) * im.width * 4u, size_t(im.width) * 4u);
+      }
+      staging->Unmap(0, nullptr);
+      for (UINT l = 0; l < mips; ++l) {
+        D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
+        dst.pResource = img.Get();
+        dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        dst.SubresourceIndex = l;
+        src.pResource = staging.Get();
+        src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        src.PlacedFootprint = fp[l];
+        list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+      }
+      D3D12_RESOURCE_BARRIER b{};
+      b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+      b.Transition.pResource = img.Get();
+      b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+      b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+      b.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+      list->ResourceBarrier(1, &b);
+      if (!submit(err)) return false;  // staging must outlive the copy
+      D3D12_SHADER_RESOURCE_VIEW_DESC v{};
+      v.Format = fmt;
+      v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+      v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+      v.Texture2D.MipLevels = mips;
+      device->CreateShaderResourceView(img.Get(), &v, viewSlot(kPtexBase + UINT(slot)));
+      LOGI("D3D12 Ptex atlas slot %zu: %dx%d, %u mips%s", slot, t.image.width, t.image.height,
+           unsigned(mips), t.srgb ? " (sRGB)" : "");
+      ptexImages.push_back(img);
+    }
+    return true;
+  }
+
   bool ensureImages(int w, int h, std::string* err) {
     if (outImage && w == imageW && h == imageH) return true;
     outImage = createTexture(w, h, 1, DXGI_FORMAT_R8G8B8A8_UNORM, true,
@@ -792,6 +872,16 @@ bool D3D12RayTracer::build(const DrawScene& scene, uint32_t purposeVisibleMask,
     d.wfMode = false;
     if ((!d.pipeline || full != d.fullShader) && !d.createPipeline(full, err))
       return false;
+  }
+  {
+    D3D12_SHADER_RESOURCE_VIEW_DESC tex{};  // reset Ptex slots to white
+    tex.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    tex.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    tex.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    tex.Texture2D.MipLevels = 1;
+    for (UINT i = 0; i < kPtexCount; ++i)
+      d.device->CreateShaderResourceView(d.whiteImage.Get(), &tex, d.viewSlot(kPtexBase + i));
+    if (!d.uploadPtexImages(scene.textures, err)) return false;
   }
   // Dome environment: the baked cube (lusdview bakes it with --dome-ibl).
   {
