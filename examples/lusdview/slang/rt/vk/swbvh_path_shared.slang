@@ -2219,6 +2219,7 @@ float3 swProductionPath(float3 ro, float3 rd, uint seed, uint maxDepth,
 
 
 
+#ifndef LUSDVIEW_SW_NO_MAIN  // wavefront kernels supply their own entry
 #if defined(LUSDVIEW_SW_D3D12)
 // D3D12 has no dispatch base: the host dispatches one band of rows per
 // submission (GPU watchdog) and passes the band's first row here.
@@ -3046,3 +3047,4 @@ void main(uint3 gl_GlobalInvocationID : SV_DispatchThreadID) {
   outImg[px] = float4(linearToSrgb(outc), 1.0);
 #endif
 }
+#endif  // LUSDVIEW_SW_NO_MAIN
