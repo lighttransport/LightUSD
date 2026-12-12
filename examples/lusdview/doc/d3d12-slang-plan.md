@@ -175,6 +175,15 @@ wavefront stack; `LUSDVIEW_BVH_MEDIAN=1` restores the old builder):
 per 4 spp). Parity unchanged; Vulkan output on the NVIDIA Linux host still byte-identical
 (suzanne, gold, bubblegum). Unit test: `lusdview_bvh_test`.
 
+Tried and dropped: a compressed 4-wide BLAS (8-bit quantized child boxes,
+64-byte nodes, collapsed from the SAH tree; local branch `exp/bvh4-wf`). It
+was correct (64² parity identical) but slower: 0.80 -> 1.00 s/spp (walk
+1.03 -> 1.23 s, shadow 0.52 -> 0.94 s per 4 spp). Depth halved (23 -> 13)
+but node visits per walk step stayed at 36: short walk and shadow rays start
+inside overlapping boxes and enter about twice as many children per level,
+so each visit does twice the box tests plus decode. Worst-case stack use also
+exceeds the 32-entry wavefront stack (48 costs occupancy).
+
 Gate, Windows RX 570, 256²/512 spp vs Cycles, ball crop (no TDR):
 
 | Material | crop lum | R | G | B | Time |
