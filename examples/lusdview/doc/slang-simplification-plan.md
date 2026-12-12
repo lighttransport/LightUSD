@@ -111,6 +111,16 @@ sample on the unoptimized AMD pipeline tripped the Windows GPU watchdog
 `f05708d4c` exits on VK_ERROR_DEVICE_LOST; `9c122f96a` splits path-trace
 samples into row bands (`LUSDVIEW_RT_SW_BAND_ROWS`, 128 on Windows).
 
+Bubblegum blue flag (compute-BVH +1.2% vs Cycles), resolved as a known
+difference: walk-only variants on the NVIDIA Linux host show the excess over CUDA only in
+walked channels (R/B-only walks +0.6/+0.8%; no walk or diffuse-only within
+0.1%). The walk itself is identical in both backends; the exit differs:
+compute-BVH leaves through a Lambertian interface with NEE at the exit
+(Cycles-like), CUDA/HIP continue straight out. A straight-exit probe of the
+native shader matched CUDA (R 0.9999 G 1.0005 B 1.0001) and moved Cycles to
+B +0.5% / R -0.6%. Decision (2026-12-12): keep the Lambertian exit; the
+flag is the accepted exit-model difference, not a port bug.
+
 The compute-BVH preview shader implements only shaded mode (its one use of
 the render mode is `renderMode == 0`); AOV modes exist only in the hardware
 ray-query shader. The native preview ports are pixel-identical to glslang in
