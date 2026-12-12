@@ -2375,8 +2375,8 @@ vec3 swProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
     } else if ((xi -= ws) < 0.0) {
       float prob = ws / sum;
       weight = subsurfaceC / max(prob, 1.0e-6);
-      scatterG = clamp(s.subsurfaceAnisotropy +
-                           0.5 * s.subsurfaceScatterAnisotropy,
+      // standard_surface / OpenPBR names of the same HG g.
+      scatterG = clamp(s.subsurfaceAnisotropy + s.subsurfaceScatterAnisotropy,
                        -0.95, 0.95);
       vec3 color = clamp(s.subsurfaceColor, vec3(0.0), vec3(0.999999));
       vec3 similarity = vec3(4.09712) + vec3(4.20863) * color -

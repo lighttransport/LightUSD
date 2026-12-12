@@ -2382,8 +2382,9 @@ int ptAfterSurfaceMain(inout PtState st, SwPtSurface s, uint maxDepth,
   } else if ( (xi -= ws) < 0.0) {
     float prob = ws / sum;
     weight = subsurfaceC / max(prob, 1.0e-6);
-    st.scatterG = clamp(s.subsurfaceAnisotropy +
-                         0.5 * s.subsurfaceScatterAnisotropy,
+    // subsurface_anisotropy (standard_surface) and subsurface_scatter_anisotropy
+    // (OpenPBR) are the same HG g; at most one is authored per material.
+    st.scatterG = clamp(s.subsurfaceAnisotropy + s.subsurfaceScatterAnisotropy,
                      - 0.95, 0.95);
     float3 color = clamp(s.subsurfaceColor, float3(0.0), float3(0.999999));
     float3 similarity = float3(4.09712) + float3(4.20863) * color -

@@ -1983,7 +1983,7 @@ __device__ F3 productionPath(
     }else if((xi-=ws)<0.f){
       float prob=ws/sum;
       w=scale(subsurfaceC,1.f/fmaxf(prob,1e-6f));
-      subsurfaceG=fminf(fmaxf(m.subsurfaceAnisotropy+0.5f*m.subsurfaceScatterAnisotropy,-.95f),.95f);sssAl=ptObservedToScatterAlbedo(m.subsurfaceColor,subsurfaceG);sssColor=m.subsurfaceColor;sssW=mk(1.f,1.f,1.f);
+      subsurfaceG=fminf(fmaxf(m.subsurfaceAnisotropy+m.subsurfaceScatterAnisotropy,-.95f),.95f);sssAl=ptObservedToScatterAlbedo(m.subsurfaceColor,subsurfaceG);sssColor=m.subsurfaceColor;sssW=mk(1.f,1.f,1.f);
       {float rmax=fmaxf(m.radius.x,fmaxf(m.radius.y,m.radius.z));
        sssSt=mk(m.radius.x>1e-7f&&m.radius.x>1e-4f*rmax?1.f/m.radius.x:0.f,
                 m.radius.y>1e-7f&&m.radius.y>1e-4f*rmax?1.f/m.radius.y:0.f,

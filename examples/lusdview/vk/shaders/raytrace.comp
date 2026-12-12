@@ -3230,8 +3230,8 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
           sqrt(vec3(9.59217) + vec3(41.6808) * color +
                vec3(17.7126) * color * color);
       vec3 similarity2 = similarity * similarity;
-      float scatterG = clamp(s.subsurfaceAnisotropy +
-                                 0.5 * s.subsurfaceScatterAnisotropy,
+      // standard_surface / OpenPBR names of the same HG g.
+      float scatterG = clamp(s.subsurfaceAnisotropy + s.subsurfaceScatterAnisotropy,
                              -0.95, 0.95);
       subsurfaceAlbedo = clamp((vec3(1.0) - similarity2) /
           max(vec3(1.0) - scatterG * similarity2, vec3(1.0e-6)),

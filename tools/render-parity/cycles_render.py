@@ -212,6 +212,12 @@ def build_material(bmat, m, mtl_dir):
     setin('Anisotropic', get('specular_roughness_anisotropy', 0.0))
     setin('Transmission Weight', trans_w)
     setin('Subsurface Weight', get('subsurface_weight', 0.0))
+    # OpenPBR's HG phase g (standard_surface: subsurface_anisotropy). Without
+    # this every Cycles reference rendered an isotropic medium.
+    sga = get('subsurface_scatter_anisotropy', None)
+    if sga is None:
+        sga = get('subsurface_anisotropy', 0.0)
+    setin('Subsurface Anisotropy', sga)
     ssr = get('subsurface_radius', 1.0)
     ssc = get('subsurface_radius_scale', [1.0, 0.5, 0.25])
     if const(ssr) and isinstance(ssc, list):

@@ -170,6 +170,30 @@ OpenPBR params builder did not copy it, and the render C API had no name for
 it. All three are fixed; OpenPBR's subsurface_scatter_anisotropy is used as
 the phase g directly.
 
+Anisotropy model (follow-up). The walk used to combine g as
+subsurface_anisotropy + 0.5*subsurface_scatter_anisotropy; the 0.5 had no
+source (both names are the same HG g) and is gone. Cycles' Random Walk
+(Blender 5.3 kernel source) uses van de Hulst albedo with sigma_t = 1/radius,
+i.e. the same model as lusdview; its /(1 - g) extinction scaling is only in the
+legacy mapping. A similarity scaling sigma_t'/(1 - alpha g) was tried and
+dropped: it flattened the g response that Cycles shows.
+
+Synthetic check (grey OpenPBR, radius 0.3, 1024 spp; brightness ratio to
+g = 0 / spatial relRMSE to g = 0):
+
+| scene                 | g    | Cycles        | lusdview      |
+|-----------------------|------|---------------|---------------|
+| front-lit sphere r=1  | 0.4  | 1.0024/0.0063 | 1.0022/0.0067 |
+|                       | 0.8  | 1.0048/0.0120 | 1.0052/0.0138 |
+|                       | -0.5 | 0.9970/0.0075 | 0.9963/0.0078 |
+| back-lit slab 0.3     | 0.4  | 1.0034/0.0078 | 1.0037/0.0050 |
+|                       | 0.8  | 1.0063/0.0114 | 1.0067/0.0099 |
+|                       | -0.5 | 0.9962/0.0079 | 0.9963/0.0060 |
+
+The Cycles reference script did not pass Subsurface Anisotropy before; it does
+now. Not yet modelled: Cycles enters the medium along a GGX-refracted ray
+(roughness^2, IOR) where lusdview uses a cosine direction.
+
 ## 7. Next candidates
 
 - Guiding by default once checked on more scenes (thin geometry, high
