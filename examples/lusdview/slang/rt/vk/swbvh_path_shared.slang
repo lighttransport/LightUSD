@@ -1845,376 +1845,437 @@ float3 swPtLambertDirect(SwPtSurface sx, float3 n, float3 ng, int iid, inout uin
   return swPtSampleDirect(sx, iid, n, seed);
 }
 
-float3 swProductionPath(float3 ro, float3 rd, uint seed, uint maxDepth,
-                      uint rrDepth, uint maxSubsurfaceEvents) {
-  float3 result = float3(0.0), throughput = float3(1.0);
-  bool inSubsurface = false, previousDelta = true;
+// ---- Path integrator as resumable steps (shared by the Vulkan megakernel
+// and the wavefront kernels). One loop iteration of swProductionPath is:
+//   ptBeforeTrace -> trace -> ptAfterTrace -> [surface] -> ptAfterSurface*.
+// The walk's channel/flight draws come before the trace (the trace consumes
+// no random numbers, so the sequence is unchanged); a wavefront walk can then
+// bound its traversal by the flight distance.
+static const int PT_CONTINUE = 0;          // next iteration, bounce unchanged net
+static const int PT_BREAK = 1;             // path finished
+static const int PT_SURFACE_MAIN = 2;      // resolve surface, then ptAfterSurfaceMain
+static const int PT_SURFACE_WALKEXIT = 3;  // resolve surface, then ptAfterSurfaceWalkExit
+static const int PT_NEXT = 4;              // iteration done (++bounce)
 
-
-  bool lambertVertex = false;
-  uint previousLightMask = 0xffffffffu;
-  float3 sigma = float3(0.0), scatterAlbedo = float3(1.0);
-  float3 walkW = float3(1.0), walkColor = float3(1.0);
-  float scatterG = 0.0, previousBsdfPdf = 0.0, previousEligiblePower = 0.0;
-  uint subsurfaceEvents = 0u;
-  uint transparentEvents = 0u;
+struct PtState {
+  float3 ro; float3 rd; float3 result; float3 throughput;
+  uint seed; uint bounce;
+  bool inSubsurface; bool previousDelta; bool lambertVertex;
+  uint previousLightMask;
+  float3 sigma; float3 scatterAlbedo; float3 walkW; float3 walkColor;
+  float scatterG; float previousBsdfPdf; float previousEligiblePower;
+  uint subsurfaceEvents; uint transparentEvents;
   float mediumIor[8]; float3 mediumSigma[8]; float3 mediumEmission[8];
-  int mediumInstance[8]; int mediumDepth = 0, heroChannel = - 1;
+  int mediumInstance[8]; int mediumDepth; int heroChannel;
+  float walkFlight;
+  int iid; int tri; float2 bc; bool front; float hitT; bool meshHit;
+};
+
+void ptInit(inout PtState st, float3 ro, float3 rd, uint seed) {
+  st.ro = ro; st.rd = rd; st.seed = seed; st.bounce = 0u;
+  st.result = float3(0.0); st.throughput = float3(1.0);
+  st.inSubsurface = false; st.previousDelta = true;
+  st.lambertVertex = false;
+  st.previousLightMask = 0xffffffffu;
+  st.sigma = float3(0.0); st.scatterAlbedo = float3(1.0);
+  st.walkW = float3(1.0); st.walkColor = float3(1.0);
+  st.scatterG = 0.0; st.previousBsdfPdf = 0.0; st.previousEligiblePower = 0.0;
+  st.subsurfaceEvents = 0u;
+  st.transparentEvents = 0u;
+  st.mediumDepth = 0; st.heroChannel = - 1;
   for (int level = 0; level < 8; ++ level) {
-    mediumIor[level] = 1.0; mediumSigma[level] = float3(0.0);
-    mediumEmission[level] = float3(0.0); mediumInstance[level] = - 1;
+    st.mediumIor[level] = 1.0; st.mediumSigma[level] = float3(0.0);
+    st.mediumEmission[level] = float3(0.0); st.mediumInstance[level] = - 1;
   }
-  [loop] for (uint bounce = 0u; bounce < maxDepth; ++ bounce) {
-    int iid, tri; float2 bc; bool front; float hitT;
-    bool meshHit = swTraceAccepted(ro, rd, 1.0e-4, 1.0e30, iid, tri, bc, front, hitT);
-    float segmentT = meshHit ? hitT : 1.0e30;
-    int splat = - 1;
-    if (! inSubsurface && gsChunkCount() > 0u)
-      segmentT = traceCyclesSplats(ro, rd, segmentT, seed ^ bounce, splat);
+  st.walkFlight = 0.0;
+  st.iid = - 1; st.tri = - 1; st.bc = float2(0.0); st.front = true;
+  st.hitT = 1.0e30; st.meshHit = false;
+}
 
-    float3 lightEmission;
-    float lightT;
-    int lightIndex;
-    bool lightHit = bounce > 0u && previousDelta && ! lambertVertex &&
-        ! inSubsurface && swPtDeltaAreaLight(ro, rd, segmentT, previousLightMask,
-                                           lightEmission, lightT, lightIndex);
-    if (! lightHit && bounce > 0u && ! previousDelta && ! lambertVertex &&
-        ! inSubsurface && mediumDepth == 0 && previousEligiblePower > 0.0 &&
-        previousBsdfPdf > 0.0 &&
-        swPtDeltaAreaLight(ro, rd, segmentT, previousLightMask, lightEmission,
-                           lightT, lightIndex) && lightIndex >= 0) {
-
-
-
-      uint hl = uint(lightIndex);
-      float area = lightRows[hl * 20u + 5u].w;
-      float cosE = max(- dot(rd, normalize(lightRows[hl * 20u + 2u].xyz)), 1.0e-6);
-      float selectPdf = swPtLum(lightRows[hl * 20u + 3u].rgb) * max(area, 1.0) /
-                        previousEligiblePower;
-      float lightPdf = selectPdf * lightT * lightT / (max(area, 1.0e-7) * cosE);
-      result += throughput * lightEmission * swPtPower(previousBsdfPdf, lightPdf);
+int ptBeforeTrace(inout PtState st) {
+  if (st.inSubsurface) {
+    float3 act = float3((st.sigma > float3(0.0)));
+    float wsum = dot(st.walkW, act);
+    if (! (wsum > 0.0)) return PT_BREAK;
+    float up = swRandom(st.seed) * wsum, stk;
+    if (act.x > 0.0 && up < st.walkW.x) stk = st.sigma.x;
+    else {
+      if (act.x > 0.0) up -= st.walkW.x;
+      stk = (act.y > 0.0 && (up < st.walkW.y || act.z <= 0.0)) ? st.sigma.y : st.sigma.z;
     }
-    if (! inSubsurface && mediumDepth > 0 && (lightHit || meshHit || splat >= 0)) {
-      float distance = lightHit ? lightT : segmentT;
-      float3 ms = mediumSigma[mediumDepth];
-      float3 tr = exp(- ms * distance);
-      float3 integral = float3(
-          ms.x > 1.0e-6 ? (1.0 - tr.x) / ms.x : distance,
-          ms.y > 1.0e-6 ? (1.0 - tr.y) / ms.y : distance,
-          ms.z > 1.0e-6 ? (1.0 - tr.z) / ms.z : distance);
-      result += throughput * mediumEmission[mediumDepth] * integral;
-      throughput *= tr;
-    }
-    if (lightHit) {
-      result += throughput * lightEmission;
+    float flight = - log(max(1.0e-7, 1.0 - swRandom(st.seed))) / max(stk, 1.0e-5);
+    st.walkFlight = flight;
+  }
+  return PT_CONTINUE;
+}
 
-      if (mediumDepth > 0) break;
-    }
-    if (splat >= 0) {
-      result += throughput * cyclesSplatRadiance(splat, rd);
-      break;
-    }
-    if (! meshHit) {
-      if (! inSubsurface) {
-        float envPdf = swPtEnvironmentPdf(rd);
-        result += throughput * swPtEnvironment(rd, bounce == 0u) *
-                  (previousDelta ? 1.0 : swPtPower(previousBsdfPdf, envPdf));
-      }
-      break;
-    }
-    swGeomPropTri = tri;
-    swGeomPropBc = bc;
-    if (! inSubsurface && transparentEvents < 16u) {
-      int alphaMid = triMat[tri];
-      float alphaMode = alphaMid >= 0
-          ? matRows[ (alphaMid) * 3u + (1u)].z
-          : (insts[iid].tint.a < 1.0 ? 2.0 : 0.0);
-      if (alphaMode > 1.5) {
-        float opacity = swOpacityAtHit(iid, tri, bc, alphaMode);
-        float explicitTransmission = alphaMid >= 0
-            ? clamp(lrtRows[ (alphaMid) * 20u + (2u)].w, 0.0, 1.0) : 0.0;
-        float materialIor = alphaMid >= 0
-            ? max(lrtRows[ (alphaMid) * 20u + (10u)].w, 1.0) : 1.0;
-        float authoredOpacity = alphaMid >= 0
-            ? (lrtRows[ (alphaMid) * 20u + (12u)].w > 0.5
-                   ? lrtRows[ (alphaMid) * 20u + (9u)].w : matRows[ (alphaMid) * 3u + (0u)].a)
-            : 1.0;
-        bool dielectricBlend = explicitTransmission > 1.0e-4 ||
-                               (materialIor > 1.01 &&
-                                authoredOpacity < 0.999);
-        if (! dielectricBlend && opacity < 1.0 && swRandom(seed) >= opacity) {
-          ro += rd * (hitT + 1.0e-4);
-          ++ transparentEvents;
-          bounce = bounce == 0u ? 0xffffffffu : bounce - 1u;
-          continue;
-        }
-      }
-    }
-
-
-
-    if (inSubsurface) {
-      float3 act = float3((sigma > float3(0.0)));
-      float wsum = dot(walkW, act);
-      if (! (wsum > 0.0)) break;
-      float up = swRandom(seed) * wsum, stk;
-      if (act.x > 0.0 && up < walkW.x) stk = sigma.x;
-      else {
-        if (act.x > 0.0) up -= walkW.x;
-        stk = (act.y > 0.0 && (up < walkW.y || act.z <= 0.0)) ? sigma.y : sigma.z;
-      }
-      float flight = - log(max(1.0e-7, 1.0 - swRandom(seed))) / max(stk, 1.0e-5);
-      bool capped = flight < hitT && subsurfaceEvents >= maxSubsurfaceEvents;
-      bool scatter = flight < hitT && ! capped;
-      if (! capped) {
-        float d = scatter ? flight : hitT;
-        float3 e = exp(- sigma * d);
-        if (scatter) e *= sigma;
-        float den = dot(walkW * e, act) / wsum;
-        if (! (den > 0.0)) break;
-        float3 g = scatter ? scatterAlbedo * e : e;
-        walkW = lerp(walkW, walkW * g / den, act);
-      }
-      if (scatter) {
-        ro += rd * flight; rd = swPtHg(rd, scatterG, seed);
-        ++ subsurfaceEvents; -- bounce;
+int ptWalkStep(inout PtState st, uint maxSubsurfaceEvents) {
+  float3 act = float3((st.sigma > float3(0.0)));
+  float wsum = dot(st.walkW, act);
+  if (! (wsum > 0.0)) return PT_BREAK;
+  float flight = st.walkFlight;
+  bool capped = flight < st.hitT && st.subsurfaceEvents >= maxSubsurfaceEvents;
+  bool scatter = flight < st.hitT && ! capped;
+  if (! capped) {
+    float d = scatter ? flight : st.hitT;
+    float3 e = exp(- st.sigma * d);
+    if (scatter) e *= st.sigma;
+    float den = dot(st.walkW * e, act) / wsum;
+    if (! (den > 0.0)) return PT_BREAK;
+    float3 g = scatter ? st.scatterAlbedo * e : e;
+    st.walkW = lerp(st.walkW, st.walkW * g / den, act);
+  }
+  if (scatter) {
+    st.ro += st.rd * flight; st.rd = swPtHg(st.rd, st.scatterG, st.seed);
+    ++ st.subsurfaceEvents; -- st.bounce;
 #if defined(LUSDVIEW_SW_STATS)
 #if LUSDVIEW_SW_STATS == 1
-        ++g_swStat;
+    ++g_swStat;
 #endif
 #endif
-        continue;
-      }
-      throughput *= lerp(walkColor, walkW, act);
-      inSubsurface = false;
-      if (! meshHit) break;
-      {
-
-
-        SwPtSurface sx; swResolvePtSurface(iid, tri, bc, front, - rd, sx);
-        float3 no = dot(sx.ng, rd) > 0.0 ? sx.ng : - sx.ng;
-        sx.p = ro + rd * hitT;
-        result += throughput * swPtLambertDirect(sx, no, no, iid, seed);
-        lambertVertex = true;
-        ro = sx.p + no * 1.0e-4; rd = swPtCosine(no, seed);
-      }
-      continue;
-    }
-    SwPtSurface s; swResolvePtSurface(iid, tri, bc, front, - rd, s);
-    result += throughput * s.emission;
-    bool dielectricDelta = s.transmission > 0.999 && s.metallic < 0.001 &&
-                           s.roughness <= 0.021 && s.coatWeight <= 0.0;
-    bool neeMisPending = false; float3 neeMisDir; float neeMisLightPdf = 0.0;
-    float3 neeMisC = float3(0.0);
-    previousEligiblePower = 0.0;
-    if (! dielectricDelta) {
-      bool allowDefer = bounce + 1u < maxDepth && mediumDepth == 0;
-      float3 direct = swPtSampleDirectMis(s, iid, - rd, seed, allowDefer, neeMisPending,
-                                        neeMisDir, neeMisLightPdf,
-                                        previousEligiblePower);
-      if (neeMisPending) neeMisC = throughput * direct;
-      else result += throughput * direct;
-    }
-    lambertVertex = false;
-    previousLightMask = insts[iid].directLightMask;
-    float fr = (s.ior - 1.0) / (s.ior + 1.0);
-    float3 f0 = lerp(s.specularColor * (fr * fr * s.specularWeight), s.base, s.metallic);
-    f0 = swApplyThinFilm(f0, max(dot(s.n, - rd), 0.0), s.thinFilmWeight,
-                         s.thinFilmThickness, s.thinFilmIor);
-    float3 diffuseC = s.base * (1.0 - s.metallic) * (1.0 - s.transmission) *
-                    (1.0 - s.subsurface);
-    float3 sheenC = s.sheenColor * s.sheenWeight * (1.0 - s.metallic) *
-                  (1.0 - s.transmission);
-    float3 interfaceTransmission = s.transmissionDepth > 0.0
-        ? float3(1.0) : s.transmissionColor;
-    float3 transmissionC = interfaceTransmission * s.transmission *
-                         (1.0 - s.metallic);
-    bool boundaryExiting =
-        (mediumDepth > 0 && mediumInstance[mediumDepth] == iid) ||
-        (! front && mediumDepth == 0);
-    float interfaceEtaI = boundaryExiting && mediumDepth == 0
-        ? s.ior : mediumIor[mediumDepth];
-    float interfaceEtaT = boundaryExiting
-        ? mediumIor[max(mediumDepth - 1, 0)] : s.ior;
-    float interfaceFr = swPtFresnelDielectric(
-        max(dot(s.n, - rd), 0.0), interfaceEtaI, interfaceEtaT);
-    float3 interfaceF = clamp(f0 * (interfaceFr / max(fr * fr, 1.0e-6)),
-                            float3(0.0), float3(1.0));
-    transmissionC *= float3(1.0) - interfaceF;
-    float entry = (subsurfaceEvents < maxSubsurfaceEvents ? s.subsurface : 0.0) *
-                  (1.0 - s.metallic) * (1.0 - s.transmission);
-
-    float3 subsurfaceC =
-        (float3(1.0) - swPtFresnelOpenPbr(max(dot(s.n, - rd), 0.0), f0, s)) * entry;
-    float cr = (s.coatIor - 1.0) / (s.coatIor + 1.0);
-    float3 coatF0 = s.coatColor * cr * cr;
-    float3 coatC = coatF0 * s.coatWeight;
-    float wd = swPtLum(diffuseC) + swPtLum(sheenC);
-    float wt = swPtLum(transmissionC), ws = swPtLum(subsurfaceC);
-    float wg = swPtLum(dielectricDelta ? interfaceF : f0);
-    float wc = swPtLum(coatC);
-    float sum = wd + wt + ws + wg + wc;
-    if (sum <= 1.0e-7) { if (neeMisPending) result += neeMisC; break; }
-    float pd = wd / sum, pg = dielectricDelta ? 0.0 : wg / sum, pcg = wc / sum;
-    if (neeMisPending) {
-
-      float bsdfPdf = 0.0;
-      swPtEvaluateReflection(s, - rd, neeMisDir, diffuseC, f0, sheenC, coatF0,
-                             pd, pg, pcg, bsdfPdf);
-      result += neeMisC * swPtPower(neeMisLightPdf, bsdfPdf);
-    }
-    float envPdf = 0.0;
-    float3 envDir = swPtSampleEnvironment(seed, envPdf);
-    float envNl = max(dot(s.n, envDir), 0.0);
-    if (! dielectricDelta && envNl > 0.0 && dot(s.ng, envDir) > 0.0) {
-      float bsdfPdf;
-      float3 f = swPtEvaluateReflection(s, - rd, envDir, diffuseC, f0, sheenC,
-                                      coatF0, pd, pg, pcg, bsdfPdf);
-      float3 envVisibility = swPtVisibility(s, envDir, 1.0e30,
-                                           32u, 1 << 6);
-      if (max(max(envVisibility.r, envVisibility.g), envVisibility.b) >
-          1.0e-4) {
-        result += throughput * f * envNl * swPtEnvironment(envDir, false) *
-                  envVisibility * (swPtPower(envPdf, bsdfPdf) / envPdf);
-      }
-    }
-    float xi = swRandom(seed) * sum;
-    float3 nextDir = float3(0.0), weight = float3(0.0);
-    bool reflectionSample = false;
-    if ( (xi -= wt) < 0.0) {
-      float prob = wt / sum;
-      if (heroChannel < 0 && s.dispersion > 0.0 && s.dispersionAbbe > 0.0) {
-        heroChannel = min(int(swRandom(seed) * 3.0), 2);
-        transmissionC *= heroChannel == 0 ? float3(3.0, 0.0, 0.0)
-                       : heroChannel == 1 ? float3(0.0, 3.0, 0.0)
-                                          : float3(0.0, 0.0, 3.0);
-      }
-      float materialIor = swPtSpectralIor(
-          s.ior, s.dispersionAbbe, s.dispersion,
-          heroChannel < 0 ? 1 : heroChannel);
-      float incidentIor = boundaryExiting && mediumDepth == 0
-          ? materialIor : mediumIor[mediumDepth];
-      float transmittedIor = boundaryExiting
-          ? mediumIor[max(mediumDepth - 1, 0)] : materialIor;
-      float eta = incidentIor / transmittedIor;
-      if (s.thinWalled) eta = 1.0;
-      nextDir = s.thinWalled ? rd : refract(rd, s.n, eta);
-      bool tir = dot(nextDir, nextDir) < 1.0e-8;
-      if (tir) nextDir = reflect(rd, s.n);
-      weight = transmissionC / max(prob, 1.0e-6);
-      if (! tir && ! s.thinWalled) {
-        if (! boundaryExiting && mediumDepth < 7) {
-          ++ mediumDepth; mediumIor[mediumDepth] = materialIor;
-          float3 extinction = s.volumeDensity *
-              max(float3(0.0), float3(1.0) - s.volumeAlbedo);
-          if (s.transmissionDepth > 0.0) {
-            float depth = s.transmissionDepth;
-            float3 muT = - log(clamp(s.transmissionColor, float3(1.0e-6),
-                                  float3(1.0))) / depth;
-            float3 muS = max(s.transmissionScatter, float3(0.0)) / depth;
-            float3 muA = muT - muS;
-            float minA = min(muA.x, min(muA.y, muA.z));
-            if (minA < 0.0) muA -= float3(minA);
-            extinction += muA + muS;
-          }
-          mediumSigma[mediumDepth] = extinction;
-          mediumEmission[mediumDepth] = s.volumeEmission;
-          mediumInstance[mediumDepth] = iid;
-        } else if (boundaryExiting && mediumDepth > 0) {
-          int matched = mediumDepth;
-          for (int level = mediumDepth; level > 0; -- level)
-            if (mediumInstance[level] == iid) { matched = level; break; }
-          mediumDepth = matched - 1;
-        }
-      }
-      previousDelta = true;
-    } else if ( (xi -= ws) < 0.0) {
-      float prob = ws / sum;
-      weight = subsurfaceC / max(prob, 1.0e-6);
-      scatterG = clamp(s.subsurfaceAnisotropy +
-                           0.5 * s.subsurfaceScatterAnisotropy,
-                       - 0.95, 0.95);
-      float3 color = clamp(s.subsurfaceColor, float3(0.0), float3(0.999999));
-      float3 similarity = float3(4.09712) + float3(4.20863) * color -
-          sqrt(float3(9.59217) + float3(41.6808) * color +
-               float3(17.7126) * color * color);
-      float3 similarity2 = similarity * similarity;
-      scatterAlbedo = clamp( (float3(1.0) - similarity2) /
-          max(float3(1.0) - scatterG * similarity2, float3(1.0e-6)),
-          float3(0.0), float3(0.999999));
-      float rmax = max(s.subsurfaceRadius.x,
-                       max(s.subsurfaceRadius.y, s.subsurfaceRadius.z));
-      bool3 walked = bool3(s.subsurfaceRadius.x > 1.0e-7 && s.subsurfaceRadius.x > 1.0e-4 * rmax,
-                           s.subsurfaceRadius.y > 1.0e-7 && s.subsurfaceRadius.y > 1.0e-4 * rmax,
-                           s.subsurfaceRadius.z > 1.0e-7 && s.subsurfaceRadius.z > 1.0e-4 * rmax);
-      sigma = lerp(float3(0.0), float3(1.0) / max(s.subsurfaceRadius, float3(1.0e-30)), float3(walked));
-      walkW = float3(1.0); walkColor = s.subsurfaceColor;
-      throughput *= weight; previousDelta = true; ++ subsurfaceEvents;
-      {
-
-
-        float3 act = float3(walked);
-        float nact = act.x + act.y + act.z, qd = (3.0 - nact) / 3.0;
-        if (qd > 0.0 && swRandom(seed) < qd) {
-          throughput *= (float3(1.0) - act) * s.subsurfaceColor / qd;
-          result += throughput * swPtLambertDirect(s, s.n, s.ng, iid, seed);
-          lambertVertex = true;
-          ro = s.p + s.ng * 1.0e-4; rd = swPtCosine(s.n, seed);
-          continue;
-        }
-        throughput *= act / (1.0 - qd);
-      }
-
-      ro = s.p - s.ng * 1.0e-5; rd = swPtCosine(- s.n, seed);
-      if (dot(rd, s.ng) >= 0.0) rd = swPtCosine(- s.ng, seed);
-      inSubsurface = true; continue;
-    } else if ( (xi -= wc) < 0.0) {
-      float pdf;
-      nextDir = swPtSampleGgx(s.coatN, - rd, s.coatRoughness,
-                              s.coatAnisotropy, s.coatRotation, seed, pdf);
-      float nl = max(dot(s.coatN, nextDir), 0.0);
-      if (nl <= 0.0 || pdf <= 1.0e-8) break;
-      reflectionSample = true; previousDelta = false;
-    } else if ( (xi -= wg) < 0.0) {
-      if (dielectricDelta) {
-        nextDir = reflect(rd, s.n);
-        weight = interfaceF / max(wg / sum, 1.0e-6);
-        previousDelta = true;
-      } else {
-        float pdf;
-        nextDir = swPtSampleGgx(s.n, - rd, s.roughness, s.anisotropy,
-                                s.anisotropyRotation, seed, pdf);
-        float nl = max(dot(s.n, nextDir), 0.0);
-        if (nl <= 0.0 || pdf <= 1.0e-8) break;
-        reflectionSample = true; previousDelta = false;
-      }
-    } else {
-      nextDir = swPtCosine(s.n, seed);
-      reflectionSample = true; previousDelta = false;
-    }
-    if (reflectionSample) {
-      if (dot(s.ng, nextDir) <= 0.0) break;
-      float pdf;
-      float3 reflection = swPtEvaluateReflection(
-          s, - rd, nextDir, diffuseC, f0, sheenC, coatF0,
-          pd, pg, pcg, pdf);
-      float nl = max(dot(s.n, nextDir), 0.0);
-      if (pdf <= 1.0e-8 || nl <= 0.0) break;
-      weight = reflection * (nl / pdf);
-      previousBsdfPdf = pdf;
-    } else previousBsdfPdf = 0.0;
-    throughput *= max(weight, float3(0.0));
-    if (any(isnan(throughput)) || any(isinf(throughput)) ||
-        max(throughput.x, max(throughput.y, throughput.z)) < 1.0e-5) break;
-    if (bounce + 1u >= rrDepth) {
-      float survive = clamp(max(throughput.x,
-                                max(throughput.y, throughput.z)), 0.05, 0.95);
-      if (swRandom(seed) > survive) break;
-      throughput /= survive;
-    }
-    ro = s.p + s.ng * sign(dot(s.ng, nextDir)) * 1.0e-4; rd = nextDir;
+    return PT_CONTINUE;
   }
-  return max(result, float3(0.0));
+  st.throughput *= lerp(st.walkColor, st.walkW, act);
+  st.inSubsurface = false;
+  if (! st.meshHit) return PT_BREAK;
+  return PT_SURFACE_WALKEXIT;
+}
+
+int ptAfterTrace(inout PtState st, uint maxDepth, uint maxSubsurfaceEvents) {
+  float segmentT = st.meshHit ? st.hitT : 1.0e30;
+  int splat = - 1;
+  if (! st.inSubsurface && gsChunkCount() > 0u)
+    segmentT = traceCyclesSplats(st.ro, st.rd, segmentT, st.seed ^ st.bounce, splat);
+
+  float3 lightEmission;
+  float lightT;
+  int lightIndex;
+  bool lightHit = st.bounce > 0u && st.previousDelta && ! st.lambertVertex &&
+      ! st.inSubsurface && swPtDeltaAreaLight(st.ro, st.rd, segmentT, st.previousLightMask,
+                                         lightEmission, lightT, lightIndex);
+  if (! lightHit && st.bounce > 0u && ! st.previousDelta && ! st.lambertVertex &&
+      ! st.inSubsurface && st.mediumDepth == 0 && st.previousEligiblePower > 0.0 &&
+      st.previousBsdfPdf > 0.0 &&
+      swPtDeltaAreaLight(st.ro, st.rd, segmentT, st.previousLightMask, lightEmission,
+                         lightT, lightIndex) && lightIndex >= 0) {
+
+
+
+    uint hl = uint(lightIndex);
+    float area = lightRows[hl * 20u + 5u].w;
+    float cosE = max(- dot(st.rd, normalize(lightRows[hl * 20u + 2u].xyz)), 1.0e-6);
+    float selectPdf = swPtLum(lightRows[hl * 20u + 3u].rgb) * max(area, 1.0) /
+                      st.previousEligiblePower;
+    float lightPdf = selectPdf * lightT * lightT / (max(area, 1.0e-7) * cosE);
+    st.result += st.throughput * lightEmission * swPtPower(st.previousBsdfPdf, lightPdf);
+  }
+  if (! st.inSubsurface && st.mediumDepth > 0 && (lightHit || st.meshHit || splat >= 0)) {
+    float distance = lightHit ? lightT : segmentT;
+    float3 ms = st.mediumSigma[st.mediumDepth];
+    float3 tr = exp(- ms * distance);
+    float3 integral = float3(
+        ms.x > 1.0e-6 ? (1.0 - tr.x) / ms.x : distance,
+        ms.y > 1.0e-6 ? (1.0 - tr.y) / ms.y : distance,
+        ms.z > 1.0e-6 ? (1.0 - tr.z) / ms.z : distance);
+    st.result += st.throughput * st.mediumEmission[st.mediumDepth] * integral;
+    st.throughput *= tr;
+  }
+  if (lightHit) {
+    st.result += st.throughput * lightEmission;
+
+    if (st.mediumDepth > 0) return PT_BREAK;
+  }
+  if (splat >= 0) {
+    st.result += st.throughput * cyclesSplatRadiance(splat, st.rd);
+    return PT_BREAK;
+  }
+  if (! st.meshHit) {
+    if (! st.inSubsurface) {
+      float envPdf = swPtEnvironmentPdf(st.rd);
+      st.result += st.throughput * swPtEnvironment(st.rd, st.bounce == 0u) *
+                (st.previousDelta ? 1.0 : swPtPower(st.previousBsdfPdf, envPdf));
+    }
+    return PT_BREAK;
+  }
+  swGeomPropTri = st.tri;
+  swGeomPropBc = st.bc;
+  if (! st.inSubsurface && st.transparentEvents < 16u) {
+    int alphaMid = triMat[st.tri];
+    float alphaMode = alphaMid >= 0
+        ? matRows[ (alphaMid) * 3u + (1u)].z
+        : (insts[st.iid].tint.a < 1.0 ? 2.0 : 0.0);
+    if (alphaMode > 1.5) {
+      float opacity = swOpacityAtHit(st.iid, st.tri, st.bc, alphaMode);
+      float explicitTransmission = alphaMid >= 0
+          ? clamp(lrtRows[ (alphaMid) * 20u + (2u)].w, 0.0, 1.0) : 0.0;
+      float materialIor = alphaMid >= 0
+          ? max(lrtRows[ (alphaMid) * 20u + (10u)].w, 1.0) : 1.0;
+      float authoredOpacity = alphaMid >= 0
+          ? (lrtRows[ (alphaMid) * 20u + (12u)].w > 0.5
+                 ? lrtRows[ (alphaMid) * 20u + (9u)].w : matRows[ (alphaMid) * 3u + (0u)].a)
+          : 1.0;
+      bool dielectricBlend = explicitTransmission > 1.0e-4 ||
+                             (materialIor > 1.01 &&
+                              authoredOpacity < 0.999);
+      if (! dielectricBlend && opacity < 1.0 && swRandom(st.seed) >= opacity) {
+        st.ro += st.rd * (st.hitT + 1.0e-4);
+        ++ st.transparentEvents;
+        st.bounce = st.bounce == 0u ? 0xffffffffu : st.bounce - 1u;
+        return PT_CONTINUE;
+      }
+    }
+  }
+
+
+  if (st.inSubsurface) return ptWalkStep(st, maxSubsurfaceEvents);
+  return PT_SURFACE_MAIN;
+}
+
+int ptAfterSurfaceWalkExit(inout PtState st, SwPtSurface sx) {
+  float3 no = dot(sx.ng, st.rd) > 0.0 ? sx.ng : - sx.ng;
+  sx.p = st.ro + st.rd * st.hitT;
+  st.result += st.throughput * swPtLambertDirect(sx, no, no, st.iid, st.seed);
+  st.lambertVertex = true;
+  st.ro = sx.p + no * 1.0e-4; st.rd = swPtCosine(no, st.seed);
+  return PT_NEXT;
+}
+
+int ptAfterSurfaceMain(inout PtState st, SwPtSurface s, uint maxDepth,
+                       uint rrDepth, uint maxSubsurfaceEvents) {
+  st.result += st.throughput * s.emission;
+  bool dielectricDelta = s.transmission > 0.999 && s.metallic < 0.001 &&
+                         s.roughness <= 0.021 && s.coatWeight <= 0.0;
+  bool neeMisPending = false; float3 neeMisDir; float neeMisLightPdf = 0.0;
+  float3 neeMisC = float3(0.0);
+  st.previousEligiblePower = 0.0;
+  if (! dielectricDelta) {
+    bool allowDefer = st.bounce + 1u < maxDepth && st.mediumDepth == 0;
+    float3 direct = swPtSampleDirectMis(s, st.iid, - st.rd, st.seed, allowDefer, neeMisPending,
+                                      neeMisDir, neeMisLightPdf,
+                                      st.previousEligiblePower);
+    if (neeMisPending) neeMisC = st.throughput * direct;
+    else st.result += st.throughput * direct;
+  }
+  st.lambertVertex = false;
+  st.previousLightMask = insts[st.iid].directLightMask;
+  float fr = (s.ior - 1.0) / (s.ior + 1.0);
+  float3 f0 = lerp(s.specularColor * (fr * fr * s.specularWeight), s.base, s.metallic);
+  f0 = swApplyThinFilm(f0, max(dot(s.n, - st.rd), 0.0), s.thinFilmWeight,
+                       s.thinFilmThickness, s.thinFilmIor);
+  float3 diffuseC = s.base * (1.0 - s.metallic) * (1.0 - s.transmission) *
+                  (1.0 - s.subsurface);
+  float3 sheenC = s.sheenColor * s.sheenWeight * (1.0 - s.metallic) *
+                (1.0 - s.transmission);
+  float3 interfaceTransmission = s.transmissionDepth > 0.0
+      ? float3(1.0) : s.transmissionColor;
+  float3 transmissionC = interfaceTransmission * s.transmission *
+                       (1.0 - s.metallic);
+  bool boundaryExiting =
+      (st.mediumDepth > 0 && st.mediumInstance[st.mediumDepth] == st.iid) ||
+      (! st.front && st.mediumDepth == 0);
+  float interfaceEtaI = boundaryExiting && st.mediumDepth == 0
+      ? s.ior : st.mediumIor[st.mediumDepth];
+  float interfaceEtaT = boundaryExiting
+      ? st.mediumIor[max(st.mediumDepth - 1, 0)] : s.ior;
+  float interfaceFr = swPtFresnelDielectric(
+      max(dot(s.n, - st.rd), 0.0), interfaceEtaI, interfaceEtaT);
+  float3 interfaceF = clamp(f0 * (interfaceFr / max(fr * fr, 1.0e-6)),
+                          float3(0.0), float3(1.0));
+  transmissionC *= float3(1.0) - interfaceF;
+  float entry = (st.subsurfaceEvents < maxSubsurfaceEvents ? s.subsurface : 0.0) *
+                (1.0 - s.metallic) * (1.0 - s.transmission);
+
+  float3 subsurfaceC =
+      (float3(1.0) - swPtFresnelOpenPbr(max(dot(s.n, - st.rd), 0.0), f0, s)) * entry;
+  float cr = (s.coatIor - 1.0) / (s.coatIor + 1.0);
+  float3 coatF0 = s.coatColor * cr * cr;
+  float3 coatC = coatF0 * s.coatWeight;
+  float wd = swPtLum(diffuseC) + swPtLum(sheenC);
+  float wt = swPtLum(transmissionC), ws = swPtLum(subsurfaceC);
+  float wg = swPtLum(dielectricDelta ? interfaceF : f0);
+  float wc = swPtLum(coatC);
+  float sum = wd + wt + ws + wg + wc;
+  if (sum <= 1.0e-7) { if (neeMisPending) st.result += neeMisC; return PT_BREAK; }
+  float pd = wd / sum, pg = dielectricDelta ? 0.0 : wg / sum, pcg = wc / sum;
+  if (neeMisPending) {
+
+    float bsdfPdf = 0.0;
+    swPtEvaluateReflection(s, - st.rd, neeMisDir, diffuseC, f0, sheenC, coatF0,
+                           pd, pg, pcg, bsdfPdf);
+    st.result += neeMisC * swPtPower(neeMisLightPdf, bsdfPdf);
+  }
+  float envPdf = 0.0;
+  float3 envDir = swPtSampleEnvironment(st.seed, envPdf);
+  float envNl = max(dot(s.n, envDir), 0.0);
+  if (! dielectricDelta && envNl > 0.0 && dot(s.ng, envDir) > 0.0) {
+    float bsdfPdf;
+    float3 f = swPtEvaluateReflection(s, - st.rd, envDir, diffuseC, f0, sheenC,
+                                    coatF0, pd, pg, pcg, bsdfPdf);
+    float3 envVisibility = swPtVisibility(s, envDir, 1.0e30,
+                                         32u, 1 << 6);
+    if (max(max(envVisibility.r, envVisibility.g), envVisibility.b) >
+        1.0e-4) {
+      st.result += st.throughput * f * envNl * swPtEnvironment(envDir, false) *
+                envVisibility * (swPtPower(envPdf, bsdfPdf) / envPdf);
+    }
+  }
+  float xi = swRandom(st.seed) * sum;
+  float3 nextDir = float3(0.0), weight = float3(0.0);
+  bool reflectionSample = false;
+  if ( (xi -= wt) < 0.0) {
+    float prob = wt / sum;
+    if (st.heroChannel < 0 && s.dispersion > 0.0 && s.dispersionAbbe > 0.0) {
+      st.heroChannel = min(int(swRandom(st.seed) * 3.0), 2);
+      transmissionC *= st.heroChannel == 0 ? float3(3.0, 0.0, 0.0)
+                     : st.heroChannel == 1 ? float3(0.0, 3.0, 0.0)
+                                        : float3(0.0, 0.0, 3.0);
+    }
+    float materialIor = swPtSpectralIor(
+        s.ior, s.dispersionAbbe, s.dispersion,
+        st.heroChannel < 0 ? 1 : st.heroChannel);
+    float incidentIor = boundaryExiting && st.mediumDepth == 0
+        ? materialIor : st.mediumIor[st.mediumDepth];
+    float transmittedIor = boundaryExiting
+        ? st.mediumIor[max(st.mediumDepth - 1, 0)] : materialIor;
+    float eta = incidentIor / transmittedIor;
+    if (s.thinWalled) eta = 1.0;
+    nextDir = s.thinWalled ? st.rd : refract(st.rd, s.n, eta);
+    bool tir = dot(nextDir, nextDir) < 1.0e-8;
+    if (tir) nextDir = reflect(st.rd, s.n);
+    weight = transmissionC / max(prob, 1.0e-6);
+    if (! tir && ! s.thinWalled) {
+      if (! boundaryExiting && st.mediumDepth < 7) {
+        ++ st.mediumDepth; st.mediumIor[st.mediumDepth] = materialIor;
+        float3 extinction = s.volumeDensity *
+            max(float3(0.0), float3(1.0) - s.volumeAlbedo);
+        if (s.transmissionDepth > 0.0) {
+          float depth = s.transmissionDepth;
+          float3 muT = - log(clamp(s.transmissionColor, float3(1.0e-6),
+                                float3(1.0))) / depth;
+          float3 muS = max(s.transmissionScatter, float3(0.0)) / depth;
+          float3 muA = muT - muS;
+          float minA = min(muA.x, min(muA.y, muA.z));
+          if (minA < 0.0) muA -= float3(minA);
+          extinction += muA + muS;
+        }
+        st.mediumSigma[st.mediumDepth] = extinction;
+        st.mediumEmission[st.mediumDepth] = s.volumeEmission;
+        st.mediumInstance[st.mediumDepth] = st.iid;
+      } else if (boundaryExiting && st.mediumDepth > 0) {
+        int matched = st.mediumDepth;
+        for (int level = st.mediumDepth; level > 0; -- level)
+          if (st.mediumInstance[level] == st.iid) { matched = level; break; }
+        st.mediumDepth = matched - 1;
+      }
+    }
+    st.previousDelta = true;
+  } else if ( (xi -= ws) < 0.0) {
+    float prob = ws / sum;
+    weight = subsurfaceC / max(prob, 1.0e-6);
+    st.scatterG = clamp(s.subsurfaceAnisotropy +
+                         0.5 * s.subsurfaceScatterAnisotropy,
+                     - 0.95, 0.95);
+    float3 color = clamp(s.subsurfaceColor, float3(0.0), float3(0.999999));
+    float3 similarity = float3(4.09712) + float3(4.20863) * color -
+        sqrt(float3(9.59217) + float3(41.6808) * color +
+             float3(17.7126) * color * color);
+    float3 similarity2 = similarity * similarity;
+    st.scatterAlbedo = clamp( (float3(1.0) - similarity2) /
+        max(float3(1.0) - st.scatterG * similarity2, float3(1.0e-6)),
+        float3(0.0), float3(0.999999));
+    float rmax = max(s.subsurfaceRadius.x,
+                     max(s.subsurfaceRadius.y, s.subsurfaceRadius.z));
+    bool3 walked = bool3(s.subsurfaceRadius.x > 1.0e-7 && s.subsurfaceRadius.x > 1.0e-4 * rmax,
+                         s.subsurfaceRadius.y > 1.0e-7 && s.subsurfaceRadius.y > 1.0e-4 * rmax,
+                         s.subsurfaceRadius.z > 1.0e-7 && s.subsurfaceRadius.z > 1.0e-4 * rmax);
+    st.sigma = lerp(float3(0.0), float3(1.0) / max(s.subsurfaceRadius, float3(1.0e-30)), float3(walked));
+    st.walkW = float3(1.0); st.walkColor = s.subsurfaceColor;
+    st.throughput *= weight; st.previousDelta = true; ++ st.subsurfaceEvents;
+    {
+
+
+      float3 act = float3(walked);
+      float nact = act.x + act.y + act.z, qd = (3.0 - nact) / 3.0;
+      if (qd > 0.0 && swRandom(st.seed) < qd) {
+        st.throughput *= (float3(1.0) - act) * s.subsurfaceColor / qd;
+        st.result += st.throughput * swPtLambertDirect(s, s.n, s.ng, st.iid, st.seed);
+        st.lambertVertex = true;
+        st.ro = s.p + s.ng * 1.0e-4; st.rd = swPtCosine(s.n, st.seed);
+        return PT_NEXT;
+      }
+      st.throughput *= act / (1.0 - qd);
+    }
+
+    st.ro = s.p - s.ng * 1.0e-5; st.rd = swPtCosine(- s.n, st.seed);
+    if (dot(st.rd, s.ng) >= 0.0) st.rd = swPtCosine(- s.ng, st.seed);
+    st.inSubsurface = true; return PT_NEXT;
+  } else if ( (xi -= wc) < 0.0) {
+    float pdf;
+    nextDir = swPtSampleGgx(s.coatN, - st.rd, s.coatRoughness,
+                            s.coatAnisotropy, s.coatRotation, st.seed, pdf);
+    float nl = max(dot(s.coatN, nextDir), 0.0);
+    if (nl <= 0.0 || pdf <= 1.0e-8) return PT_BREAK;
+    reflectionSample = true; st.previousDelta = false;
+  } else if ( (xi -= wg) < 0.0) {
+    if (dielectricDelta) {
+      nextDir = reflect(st.rd, s.n);
+      weight = interfaceF / max(wg / sum, 1.0e-6);
+      st.previousDelta = true;
+    } else {
+      float pdf;
+      nextDir = swPtSampleGgx(s.n, - st.rd, s.roughness, s.anisotropy,
+                              s.anisotropyRotation, st.seed, pdf);
+      float nl = max(dot(s.n, nextDir), 0.0);
+      if (nl <= 0.0 || pdf <= 1.0e-8) return PT_BREAK;
+      reflectionSample = true; st.previousDelta = false;
+    }
+  } else {
+    nextDir = swPtCosine(s.n, st.seed);
+    reflectionSample = true; st.previousDelta = false;
+  }
+  if (reflectionSample) {
+    if (dot(s.ng, nextDir) <= 0.0) return PT_BREAK;
+    float pdf;
+    float3 reflection = swPtEvaluateReflection(
+        s, - st.rd, nextDir, diffuseC, f0, sheenC, coatF0,
+        pd, pg, pcg, pdf);
+    float nl = max(dot(s.n, nextDir), 0.0);
+    if (pdf <= 1.0e-8 || nl <= 0.0) return PT_BREAK;
+    weight = reflection * (nl / pdf);
+    st.previousBsdfPdf = pdf;
+  } else st.previousBsdfPdf = 0.0;
+  st.throughput *= max(weight, float3(0.0));
+  if (any(isnan(st.throughput)) || any(isinf(st.throughput)) ||
+      max(st.throughput.x, max(st.throughput.y, st.throughput.z)) < 1.0e-5) return PT_BREAK;
+  if (st.bounce + 1u >= rrDepth) {
+    float survive = clamp(max(st.throughput.x,
+                              max(st.throughput.y, st.throughput.z)), 0.05, 0.95);
+    if (swRandom(st.seed) > survive) return PT_BREAK;
+    st.throughput /= survive;
+  }
+  st.ro = s.p + s.ng * sign(dot(s.ng, nextDir)) * 1.0e-4; st.rd = nextDir;
+  return PT_NEXT;
+}
+
+float3 swProductionPath(float3 ro, float3 rd, uint seed, uint maxDepth,
+                      uint rrDepth, uint maxSubsurfaceEvents) {
+  PtState st;
+  ptInit(st, ro, rd, seed);
+  [loop] for (; st.bounce < maxDepth; ++ st.bounce) {
+    if (ptBeforeTrace(st) == PT_BREAK) break;
+    st.meshHit = swTraceAccepted(st.ro, st.rd, 1.0e-4, 1.0e30, st.iid, st.tri,
+                                 st.bc, st.front, st.hitT);
+    int act = ptAfterTrace(st, maxDepth, maxSubsurfaceEvents);
+    if (act == PT_BREAK) break;
+    if (act == PT_CONTINUE) continue;
+    SwPtSurface s;
+    swResolvePtSurface(st.iid, st.tri, st.bc, st.front, - st.rd, s);
+    act = act == PT_SURFACE_WALKEXIT
+        ? ptAfterSurfaceWalkExit(st, s)
+        : ptAfterSurfaceMain(st, s, maxDepth, rrDepth, maxSubsurfaceEvents);
+    if (act == PT_BREAK) break;
+  }
+  return max(st.result, float3(0.0));
 }
 
 
