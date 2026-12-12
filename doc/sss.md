@@ -88,7 +88,7 @@ Rough cost and accuracy order, cheapest first.
 
 ## 4. Direction for lusdview
 
-1. **Sphere-jump walk** (planned): at a walker position x, a lower bound R on
+1. **Sphere-jump walk** (implemented and dropped, see section 5): at a walker position x, a lower bound R on
    the distance to the nearest surface (BVH closest-point query, any lower
    bound is safe). If R is many mean free paths, jump to a point on the
    sphere of radius R using a precomputed table indexed by optical radius and
@@ -100,9 +100,51 @@ Rough cost and accuracy order, cheapest first.
    (as in Cycles), checked against the unbiased walk.
 3. Learned models only if 1-2 fall short; they add a training pipeline.
 
-Verification: sphere-table statistics against brute-force walks (1%), renders
-vs brute force at 128²/128 spp (mean luminance within 0.3%), final
-256²/512 spp gate vs Cycles, walk steps and walk-kernel time before/after.
+## 5. Result: sphere-jump walk (implemented, measured, dropped)
+
+Implemented on the D3D12 wavefront tracer (local branch
+`exp/sss-sphere-jump`): a table of brute-force sphere walks
+(`tools/sss/sphere_table.cc`; 25 optical radii 0.25-16 x 21 albedos x 32 exit
+cosines, built in 4 s; re-simulation agrees within 1%), hero-channel exit
+sampling with per-channel density ratios, and two distance lower bounds:
+an exact BVH closest-point query, and per-instance world-space distance
+grids (8-corner Lipschitz bound). A per-path cache skips queries until the
+walker has moved far enough for a jump to become possible (exact).
+
+Accuracy is fine: against the plain walk, mean luminance agrees within 0.5%
+and the per-pixel difference is at the seed-to-seed noise level.
+
+Speed is not. RX 570, bubblegum 512², walk-kernel time per 4 spp:
+
+| distance bound | walk steps / spp | walk time |
+|---|---|---|
+| none (plain walk) | 4.99 M | 1.04 s |
+| BVH query (exact) | 2.39 M | 1.76 s |
+| grid 48³-ish (1.3 MiB, 0.4 s build) | 4.48 M | 1.04 s |
+| grid 128 (23 MiB, 7.6 s build) | 4.02 M | 1.01 s |
+| grid 192 (78 MiB, 25 s build) | 3.78 M | 1.00 s |
+
+A 10x denser variant (radius / 10): 1.37 s plain, 1.42 s with jumps (grid
+cells larger than the 3-mfp jump threshold).
+
+Why: the steps a jump removes are the cheap ones. A flight-bounded traversal
+deep inside the medium touches few BVH nodes; the expensive steps are near
+the surface, where most surface-lit walks spend their time (light diffuses
+out within a few mean free paths of where it entered) and where no jump is
+possible. The exact query costs ~69 node visits, more than the steps it
+saves. Sphere jumps pay off for deep, volume-dominated transport (thick
+media lit from inside, very long walks hitting the event cap), not for
+translucent objects lit from outside.
+
+## 6. Next candidates
+
+- Dwivedi / zero-variance guiding (Cycles D9932): shortens the near-surface
+  walks themselves and lowers noise; measure as equal-time error, not just
+  speed.
+- A cheaper near-surface step: the walk is latency-bound on BVH traversal
+  close to dense geometry; a per-material local surface proxy (Vicini-style
+  polynomial, fitted at walk entry) could replace traversal for flights that
+  stay near the entry point.
 
 ## Sources
 
