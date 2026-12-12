@@ -10,7 +10,7 @@
 //   t275 graphRows t276 uvs1     t277 triBackMat  t278 geomPropDescs
 //   t279 geomPropValues  t280 gsS  t281 gsN  t282 gsC  t283 gsF
 //   u0 outImg  u1 accumImg   s0 env sampler  s3..s258 Ptex samplers
-//   b0 push block (128 bytes, root constants)  b1 band first row
+//   b0 push block (128 bytes, root constants)  b1 tile origin (first row, first column)
 // The compact (no-MaterialX) variant leaves t275, t278, t279 unused.
 #include "d3d12_raytracer.hh"
 
@@ -334,7 +334,7 @@ struct D3D12RayTracer::Impl {
     params[0].Constants.Num32BitValues = sizeof(PushBlock) / 4;
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[1].Constants.ShaderRegister = 1;
-    params[1].Constants.Num32BitValues = 1;
+    params[1].Constants.Num32BitValues = 2;
     params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     params[2].DescriptorTable.NumDescriptorRanges = 2;
     params[2].DescriptorTable.pDescriptorRanges = ranges;
@@ -631,28 +631,83 @@ bool D3D12RayTracer::trace(const D3D12TraceParams& p, int w, int h,
 
   const UINT groupsX = (static_cast<UINT>(w) + 7) / 8;
   const UINT groupsY = (static_cast<UINT>(h) + 7) / 8;
-  const UINT bandGroups = p.bandRows ? std::max(1u, p.bandRows / 8u) : groupsY;
+  // Each tile is one GPU job, kept well under the Windows watchdog (TDR, 2 s).
+  // A tile starts at bandRows rows and adapts: a slow tile halves the group
+  // budget, a fast one grows it back. Tiles narrower than the image split a
+  // row of 8x8 groups. Subsurface-heavy rows (bubblegum's ball) cost >10x the
+  // background, so a fixed band either wastes time or trips the watchdog.
+  const UINT maxGroups = groupsX * groupsY;
+  UINT tileGroups = p.bandRows ? std::max(1u, p.bandRows / 8u) * groupsX : maxGroups;
+  const double kTargetTileSeconds = 0.4;
   const auto start = std::chrono::steady_clock::now();
   ID3D12DescriptorHeap* heaps[] = {d.viewHeap.Get(), d.samplerHeap.Get()};
+  double slowestBand = 0.0;
+  uint32_t slowestSample = 0;
+  auto lastProgress = start;
+  uint64_t jobs = 0;
   for (uint32_t s = 0; s < p.samples; ++s) {
     pc.sampleIndex = s;
-    for (UINT y0 = 0; y0 < groupsY; y0 += bandGroups) {
+    const auto now = std::chrono::steady_clock::now();
+    if (std::chrono::duration<double>(now - lastProgress).count() > 10.0) {
+      LOGI("D3D12 progress: %u/%u spp, %.1f s, %llu GPU jobs, tile %u groups",
+           s, p.samples, std::chrono::duration<double>(now - start).count(),
+           static_cast<unsigned long long>(jobs), tileGroups);
+      lastProgress = now;
+    }
+    UINT gx = 0, gy = 0;
+    while (gy < groupsY) {
+      UINT tw, th;  // tile size in 8x8 groups
+      if (gx == 0 && tileGroups >= groupsX) {  // whole rows
+        tw = groupsX;
+        th = std::min(groupsY - gy, tileGroups / groupsX);
+      } else {  // part of one group row
+        tw = std::min(groupsX - gx, tileGroups);
+        th = 1u;
+      }
       d.list->SetComputeRootSignature(d.rootSignature.Get());
       d.list->SetPipelineState(d.pipeline.Get());
       d.list->SetDescriptorHeaps(2, heaps);
       d.list->SetComputeRoot32BitConstants(0, sizeof(PushBlock) / 4, &pc, 0);
-      const UINT bandY0 = y0 * 8u;
-      d.list->SetComputeRoot32BitConstants(1, 1, &bandY0, 0);
+      const UINT origin[2] = {gy * 8u, gx * 8u};
+      const UINT bandY0 = origin[0];
+      d.list->SetComputeRoot32BitConstants(1, 2, origin, 0);
       d.list->SetComputeRootDescriptorTable(2, d.viewHeap->GetGPUDescriptorHandleForHeapStart());
       d.list->SetComputeRootDescriptorTable(3, d.samplerHeap->GetGPUDescriptorHandleForHeapStart());
-      d.list->Dispatch(groupsX, std::min(bandGroups, groupsY - y0), 1);
+      d.list->Dispatch(tw, th, 1);
       D3D12_RESOURCE_BARRIER uav{};
       uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
       uav.UAV.pResource = d.accumImage.Get();
       d.list->ResourceBarrier(1, &uav);
-      if (!d.submit(err)) return false;  // one band per GPU job (watchdog)
+      const auto bandStart = std::chrono::steady_clock::now();
+      ++jobs;
+      if (!d.submit(err)) {  // one tile per GPU job (watchdog)
+        char where[160];
+        std::snprintf(where, sizeof(where),
+                      " at sample %u, tile rows %u-%u cols %u-%u (slowest tile "
+                      "so far %.3f s, sample %u)", s, bandY0,
+                      std::min<UINT>(bandY0 + th * 8u, h) - 1u, origin[1],
+                      std::min<UINT>(origin[1] + tw * 8u, w) - 1u,
+                      slowestBand, slowestSample);
+        *err += where;
+        return false;
+      }
+      const double bandSeconds = std::chrono::duration<double>(
+          std::chrono::steady_clock::now() - bandStart).count();
+      if (bandSeconds > slowestBand) {
+        slowestBand = bandSeconds;
+        slowestSample = s;
+      }
+      const UINT done = tw * th;
+      if (bandSeconds > kTargetTileSeconds)
+        tileGroups = std::max(1u, static_cast<UINT>(done * kTargetTileSeconds / bandSeconds / 2.0));
+      else if (bandSeconds < kTargetTileSeconds * 0.25 && done >= tileGroups)
+        tileGroups = std::min(maxGroups, tileGroups * 2u);
+      gx += tw;
+      if (gx >= groupsX) { gx = 0; gy += th; }
     }
   }
+  LOGI("D3D12 slowest tile %.3f s (sample %u), final tile %u groups",
+       slowestBand, slowestSample, tileGroups);
   const double seconds =
       std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 

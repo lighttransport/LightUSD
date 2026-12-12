@@ -27,9 +27,10 @@ struct D3D12TraceParams {
   uint32_t rrDepth{3};
   uint32_t seed{1};
   uint32_t maxSubsurfaceEvents{16};
-  // Rows per submission; 0 = whole frame. Keeps each GPU job under the
-  // Windows watchdog (TDR) on slow GPUs.
-  uint32_t bandRows{128};
+  // Rows in the first tile of each frame (0 = whole frame). Tiles then adapt
+  // to about 0.4 s per GPU job, under the Windows watchdog (TDR): fixed
+  // 32-row bands of a 256^2 bubblegum sample reached 2.4 s on the RX 570.
+  uint32_t bandRows{32};
 };
 
 class D3D12RayTracer {

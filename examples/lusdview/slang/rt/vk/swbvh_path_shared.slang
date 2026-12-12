@@ -2207,7 +2207,7 @@ float3 swProductionPath(float3 ro, float3 rd, uint seed, uint maxDepth,
 #if defined(LUSDVIEW_SW_D3D12)
 // D3D12 has no dispatch base: the host dispatches one band of rows per
 // submission (GPU watchdog) and passes the band's first row here.
-cbuffer SwBand : register(b1) { uint swBandY0; };
+cbuffer SwBand : register(b1) { uint swBandY0; uint swBandX0; };
 #endif
 
 [shader("compute")]
@@ -2216,6 +2216,7 @@ void main(uint3 gl_GlobalInvocationID : SV_DispatchThreadID) {
   int2 px = int2(gl_GlobalInvocationID.xy);
 #if defined(LUSDVIEW_SW_D3D12)
   px.y += int(swBandY0);
+  px.x += int(swBandX0);
 #endif
   int2 size = imageSizeOf(outImg);
   if (px.x >= size.x || px.y >= size.y) return;
