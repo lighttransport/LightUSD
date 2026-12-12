@@ -184,6 +184,36 @@ inside overlapping boxes and enter about twice as many children per level,
 so each visit does twice the box tests plus decode. Worst-case stack use also
 exceeds the 32-entry wavefront stack (48 costs occupancy).
 
+Compacted path queues and a material sort. Probe `WF_PROBE_WAVES=k`
+(`LUSDVIEW_D3D12_WF_PROBE_WAVES=1` logs it) showed that the full-screen
+kernels ran at 53-65% lane utilization in their live waves. Every kernel but
+init now reads a compacted queue: trace (double-buffered by round parity),
+shade, shadow. Producers append with one atomic per wave (`wfAppend`), which
+keeps neighbouring pixels together. The thread -> queue entry mapping stays
+the 8x8 screen-tile pixel index. A linear group * 64 + lane mapping fills
+waves but is slower (walk 1.07 -> 1.24 s per 4 spp): a short queue packed
+into a few full waves leaves most CUs idle, and the walk is latency-bound. A
+lane-strided mapping that spreads entries as far as possible was far worse
+(1.7 s/spp; no ray coherence).
+
+`WF_PROBE_MIX=k` found 98% (bubblegum) and 99.5% (gold) of surface/shade
+waves mixing materials (11 in the shader-ball scene). Kernel 6 (`sort`)
+scatters the shade queue into 16 buckets (material % 14, walk exit, miss);
+each thread computes the bucket offset from the 16 counts, and a wave appends
+once per distinct bucket. Mixed waves drop to 15%. Surface and shade times
+did not change: the materials run the same interpreter code. Trace and
+shadow got faster instead, since the next round's queues follow the sorted
+order (paths that hit the same surface): gold trace 0.55 -> 0.44 s, shadow
+0.49 -> 0.37 s per 4 spp.
+
+RX 570, 512², 4 spp, images byte-identical to before (bubblegum, gold,
+glass at 128²):
+
+| | before | queues | + sort |
+|---|---|---|---|
+| bubblegum s/spp | 0.82 | 0.77 | 0.78 |
+| gold s/spp | | 0.60 | 0.56 |
+
 Gate, Windows RX 570, 256²/512 spp vs Cycles, ball crop (no TDR):
 
 | Material | crop lum | R | G | B | Time |
