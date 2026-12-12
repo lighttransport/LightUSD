@@ -56,6 +56,9 @@
 #include "skinning.hh"
 #include "texture_residency_policy.hh"
 #include "vchar_control_map.hh"
+#if defined(LUSDVIEW_HAVE_D3D12)
+#include "d3d12/d3d12_raytracer.hh"
+#endif
 #if defined(HAVE_VULKAN)
 #include "vk/vk_renderer.hh"
 #endif
@@ -7366,7 +7369,7 @@ int App::run(const std::string& initialFile, int maxFrames,
   // A headless --cuda/--hip run writes its own screenshot from the RT trace and
   // returns before the rasterized capture is used, so the raster scene upload +
   // per-frame draw are pure waste (huge on heavily-instanced scenes). Skip them.
-  rtOwnsScreenshot_ = (cudaRt_ || hipRt_ || cpuRt_) && headless_ &&
+  rtOwnsScreenshot_ = (cudaRt_ || hipRt_ || cpuRt_ || d3d12Rt_) && headless_ &&
                       !screenshot.empty();
   // Windowed --hip: the HIP tracer drives the viewport per frame (build once,
   // retrace on the orbit camera). Skip the raster scene upload (which would stall
@@ -9102,6 +9105,79 @@ int App::run(const std::string& initialFile, int maxFrames,
     reportCaptureWidth_ = width;
     reportCaptureHeight_ = height;
     return finishRun(0);
+  }
+  // D3D12 compute path tracing (doc/d3d12-slang-plan.md M3): the native Slang
+  // compute-BVH kernel as DXIL on the scene Vulkan's compute-BVH host packs.
+  // Headless, path tracing only, no motion blur.
+  if (d3d12Rt_ && !screenshot.empty() && !draw_.empty()) {
+#if defined(LUSDVIEW_HAVE_D3D12)
+    std::string derr;
+    if (coreStageSnapshot_) {
+      restoreCoreDrawRestPose();
+      UpdateCoreAnimatedMeshWorlds(animatedStage(), &draw_, animTime_);
+      poseCoreDrawForTracer(animTime_);
+    }
+    ensureRtTexturePayloads();
+    D3D12RayTracer tracer;
+    int w = 0, h = 0;
+    getRequestedWindowSize(&w, &h);
+    if (w <= 0 || h <= 0) { w = 1024; h = 768; }
+    if (!pathTrace_.enabled) {
+      LOGW("--d3d12 needs --path-trace");
+    } else if (!tracer.init(-1, &derr) ||
+               !tracer.build(draw_, gui_.purposeVisibleMask(), 0, &derr)) {
+      LOGW("D3D12 path tracing unavailable: %s", derr.c_str());
+    } else {
+      camera_.setAspect(static_cast<float>(w) / static_cast<float>(h));
+      const light3d::Mat4 pv = camera_.proj(true) * camera_.view();
+      const light3d::Mat4 inv = pv.inverse();
+      const light3d::Vec3 eye = camera_.eye();
+      D3D12TraceParams params{};
+      std::memcpy(params.invViewProj, inv.m, sizeof(params.invViewProj));
+      params.camPos[0] = eye.x; params.camPos[1] = eye.y; params.camPos[2] = eye.z;
+      CopyPreviewLightDir(draw_, params.lightDir);
+      const float* clear = CaptureClearColor(captureBlackBackground_, gui_.clearColorRgb());
+      for (int i = 0; i < 4; ++i) params.clearColor[i] = clear[i];
+      params.focusDistance = cameraLens_.focusDistance;
+      params.apertureRadius = cameraLens_.apertureRadius;
+      params.samples = std::max<uint32_t>(pathTrace_.targetSamples, 1u);
+      params.maxDepth = pathTrace_.maxDepth;
+      params.rrDepth = pathTrace_.russianRouletteDepth;
+      params.seed = pathTrace_.seed;
+      params.maxSubsurfaceEvents = pathTrace_.maxSubsurfaceEvents;
+      if (const char* rows = std::getenv("LUSDVIEW_RT_SW_BAND_ROWS"))
+        params.bandRows = static_cast<uint32_t>(std::max(0, std::atoi(rows)));
+      std::vector<float> linear;
+      if (!tracer.trace(params, w, h, &linear, &derr)) {
+        LOGW("D3D12 path trace failed: %s", derr.c_str());
+        return finishRun(1);
+      }
+      pathTraceRenderedSamples_ = params.samples;
+      reportCaptureWidth_ = w;
+      reportCaptureHeight_ = h;
+      std::string werr;
+      const std::vector<float> display = PreparePathDisplay(
+          linear, w, h, pathTrace_, pathTraceRenderedSamples_);
+      const std::vector<uint8_t> rgba =
+          ToneMapPathDisplay(display, w, h, camera_.exposure());
+      if (WriteScreenshotImage(screenshot, rgba, w, h, &werr))
+        LOGI("D3D12 path trace wrote %s (%dx%d, %zu tris, %s)", screenshot.c_str(),
+             w, h, tracer.triangleCount(), tracer.adapterName().c_str());
+      else
+        LOGW("D3D12 screenshot write failed: %s", werr.c_str());
+      if (!linearOutput_.empty()) {
+        if (WriteLinearExr(linearOutput_, linear, w, h, &werr))
+          LOGI("D3D12 path trace wrote linear EXR %s", linearOutput_.c_str());
+        else
+          LOGW("D3D12 linear EXR write failed: %s", werr.c_str());
+      }
+      return finishRun(0);
+    }
+    return finishRun(1);
+#else
+    LOGW("--d3d12: this build has no D3D12 tracer (Windows, LUSDVIEW_WITH_SLANG=ON)");
+    return finishRun(1);
+#endif
   }
   // CUDA ray tracing: trace the loaded scene on the GPU (CUDA driver API + NVRTC
   // loaded at runtime via cuew) and write it in place of the rasterized capture.

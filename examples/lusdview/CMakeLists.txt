@@ -196,6 +196,7 @@ set(LIGHTUSD_GPU_RT_COMMON_SOURCES
     displacement_bake.cc
     rt_bvh.cc
     rt_scene_build.cc
+    sw_bvh_scene.cc
     cuda/cuda_raytracer.cc
     hip/hip_raytracer.cc
     ${COMMON_DIR}/light3d/math.cpp
@@ -863,6 +864,9 @@ option(LUSDVIEW_ENABLE_GL_THREAD
        "Build the dedicated GL/Vulkan render thread (--threaded)" ON)
 if(LUSDVIEW_WITH_VULKAN)
   include(${CMAKE_CURRENT_SOURCE_DIR}/vk/vulkan.cmake)
+endif()
+if(WIN32 AND LUSDVIEW_WITH_SLANG AND LUSDVIEW_SLANG_HAVE_DXIL)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/d3d12/d3d12.cmake)
 endif()
 
 # ---------------------------------------------------------------------------

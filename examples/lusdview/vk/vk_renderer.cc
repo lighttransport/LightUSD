@@ -25,6 +25,7 @@
 #include "lod_math.hh"  // UnitCubeCorner, kBoxIndices (shared box proxy geometry)
 #include "log.hh"
 #include "rt_scene_build.hh"  // kRtLightParamFloats, PackRtLightParams
+#include "sw_bvh_scene.hh"
 #include "scene_optimize.hh"
 #include "preview_gpu_budget.hh"
 #include "static_chunk_cull.hh"
@@ -12574,63 +12575,6 @@ void VulkanRenderer::rebuildTlas() {
   ++rtAccumGen_;  // geometry changed -> restart progressive accumulation
 }
 
-static bool MaterialsNeedFullRtShader(
-    const std::vector<DrawMaterialCPU>& materials) {
-  return std::any_of(materials.begin(), materials.end(),
-                     [](const DrawMaterialCPU& m) {
-    const MaterialXGraphRuntimeCPU& graph = m.materialXGraph;
-    if (graph.nodes.empty()) return false;
-    auto constantOnly = [&](auto&& self, int index) -> bool {
-      if (index < 0 || static_cast<size_t>(index) >= graph.nodes.size())
-        return false;
-      const MaterialXGraphNodeCPU& node =
-          graph.nodes[static_cast<size_t>(index)];
-      if (node.op == MaterialXGraphOpCPU::Constant) return true;
-      return node.op == MaterialXGraphOpCPU::Convert &&
-             self(self, node.input[0]);
-    };
-    // The compact shader evaluates all semantic texture lanes plus directly
-    // connected image/tiledimage nodes (and normalmap(image)).  Procedural or
-    // arithmetic graphs still promote transactionally to the full interpreter.
-    for (int route = 0; route < MaterialXGraphRuntimeCPU::kOutputCount;
-         ++route) {
-      int nodeIndex = graph.output[route];
-      if (nodeIndex < 0) continue;
-      // Constant graph lanes are already baked into DrawMaterialCPU. They do
-      // not require the large runtime MaterialX interpreter on Vulkan.
-      if (constantOnly(constantOnly, nodeIndex)) continue;
-      const bool compactRoute = route <= 5 || route == 10 ||
-                                (route >= 13 && route <= 15) || route == 19;
-      if (!compactRoute || static_cast<size_t>(nodeIndex) >= graph.nodes.size())
-        return true;
-      const MaterialXGraphNodeCPU* node =
-          &graph.nodes[static_cast<size_t>(nodeIndex)];
-      if (route == 5 && node->op == MaterialXGraphOpCPU::NormalMap) {
-        nodeIndex = node->input[0];
-        if (nodeIndex < 0 || static_cast<size_t>(nodeIndex) >= graph.nodes.size())
-          return true;
-        node = &graph.nodes[static_cast<size_t>(nodeIndex)];
-      }
-      // An image's UV input (slot 1) wired to a plain set-0 texcoord node is
-      // the default UV the compact shader already samples with (USD exports
-      // such as StandardShaderBall's walls wire image.texcoord explicitly).
-      auto defaultUv = [&](int uv) {
-        if (uv < 0) return true;
-        if (static_cast<size_t>(uv) >= graph.nodes.size()) return false;
-        const MaterialXGraphNodeCPU& t = graph.nodes[static_cast<size_t>(uv)];
-        return t.op == MaterialXGraphOpCPU::Texcoord && t.input[0] < 0 &&
-               t.input[1] < 0 && t.input[2] < 0 && t.value[2][2] == 0.0f;
-      };
-      if ((node->op != MaterialXGraphOpCPU::Image &&
-           node->op != MaterialXGraphOpCPU::TiledImage) ||
-          node->textureId < 0 || node->input[0] >= 0 ||
-          !defaultUv(node->input[1]) || node->input[2] >= 0)
-        return true;
-    }
-    return false;
-  });
-}
-
 static bool MaterialsUseProceduralRtMaterialX(
     const std::vector<DrawMaterialCPU>& materials) {
   return std::any_of(materials.begin(), materials.end(), [](const DrawMaterialCPU& m) {
@@ -13453,50 +13397,22 @@ void VulkanRenderer::rebuildSwMaterialLightSSBOs() {
   if (rtMatGraphBuf_) { vkDestroyBuffer(device_, rtMatGraphBuf_, nullptr); rtMatGraphBuf_ = VK_NULL_HANDLE; }
   if (rtMatGraphMem_) { vkFreeMemory(device_, rtMatGraphMem_, nullptr); rtMatGraphMem_ = VK_NULL_HANDLE; }
 
-  std::vector<float> mats = matColor_;       // 3 vec4 per material (see beginScene)
-  if (mats.empty()) mats.assign(12, 0.0f);
-  std::vector<float> lrtMats = matLightRt_;  // 14 vec4 per material (LightRT/OpenPBR)
-  if (lrtMats.empty()) lrtMats.assign(kVkLightRtOpenPBRFloats, 0.0f);
-  createHostBuffer(mats.size() * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                   mats.data(), &rtMatBuf_, &rtMatMem_);
-  createHostBuffer(lrtMats.size() * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                   lrtMats.data(), &rtMatLightRtBuf_, &rtMatLightRtMem_);
-
-  HostTextureTable rtTextures;
-  BuildHostTextureTable(rtTexturesCpu_, rtMaterialsCpu_, &rtTextures,
-                        &rtLightsCpu_, rtTextureBudgetBytes_);
-  matGraph_.assign(rtMaterialsCpu_.size() * kRtMaterialGraphFloats, 0.0f);
-  for (size_t i = 0; i < rtMaterialsCpu_.size(); ++i)
-    PackMaterialXGraphRuntime(rtMaterialsCpu_[i],
-                              &matGraph_[i * kRtMaterialGraphFloats],
-                              &rtTextures.sourceToTable);
-  auto mapEnvmap = [&](int sourceId) -> int {
-    return (sourceId >= 0 &&
-            static_cast<size_t>(sourceId) < rtTextures.sourceToTable.size())
-               ? rtTextures.sourceToTable[static_cast<size_t>(sourceId)]
-               : -1;
-  };
-  // Pack and upload the current scene in the same rebuild. Snapshotting
-  // lightParams_ before this loop left the compute-BVH path one rebuild behind;
-  // a fresh scene therefore traced with an all-zero/stale light buffer.
-  lightParams_.assign(rtLightsCpu_.size() * kVkRtLightFloats, 0.0f);
-  for (size_t i = 0; i < rtLightsCpu_.size(); ++i) {
-    PackRtLightParams(rtLightsCpu_[i], mapEnvmap(rtLightsCpu_[i].envmapTexture),
-                      &lightParams_[i * kVkRtLightFloats]);
-  }
-  std::vector<float> lights = lightParams_;
-  if (lights.empty()) {
-    lights.assign(kVkRtLightFloats, 0.0f);
-    lights[0] = 9.0f;  // invalid sentinel; shader falls back to its headlight
-  }
-  createHostBuffer(lights.size() * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                   lights.data(), &rtLightBuf_, &rtLightMem_);
+  // Packing is shared with the D3D12 host (sw_bvh_scene.cc).
+  SwBvhMaterialData packed;
+  BuildSwBvhMaterialData(rtMaterialsCpu_, rtTexturesCpu_, rtLightsCpu_,
+                         rtTextureBudgetBytes_, &packed);
+  matGraph_ = rtMaterialsCpu_.empty() ? std::vector<float>{} : packed.graphRows;
+  lightParams_ = rtLightsCpu_.empty() ? std::vector<float>{} : packed.lightRows;
+  HostTextureTable& rtTextures = packed.textures;
+  createHostBuffer(packed.matRows.size() * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                   packed.matRows.data(), &rtMatBuf_, &rtMatMem_);
+  createHostBuffer(packed.lrtRows.size() * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                   packed.lrtRows.data(), &rtMatLightRtBuf_, &rtMatLightRtMem_);
+  createHostBuffer(packed.lightRows.size() * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                   packed.lightRows.data(), &rtLightBuf_, &rtLightMem_);
   const uint32_t dummyTexel = 0xffffffffu;
   HostTextureDesc dummyTexDesc;
   for (int& layer : dummyTexDesc.udimLayer) layer = -1;
-  if (rtTextures.matTex.empty()) rtTextures.matTex.assign(kRtMaterialTexSlots, -1);
-  if (rtTextures.matTexParam.empty())
-    rtTextures.matTexParam.assign(kRtMaterialTextureParamFloats, 0.0f);
   createHostBuffer(rtTextures.texels.empty() ? sizeof(dummyTexel)
                                               : rtTextures.texels.size(),
                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -13519,12 +13435,8 @@ void VulkanRenderer::rebuildSwMaterialLightSSBOs() {
                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                    rtTextures.matTexParam.data(), &rtMatTexParamBuf_,
                    &rtMatTexParamMem_);
-  const float dummyGraph = 0.0f;
-  createHostBuffer(matGraph_.empty() ? sizeof(dummyGraph)
-                                     : matGraph_.size() * sizeof(float),
-                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                   matGraph_.empty() ? static_cast<const void*>(&dummyGraph)
-                                     : static_cast<const void*>(matGraph_.data()),
+  createHostBuffer(packed.graphRows.size() * sizeof(float),
+                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, packed.graphRows.data(),
                    &rtMatGraphBuf_, &rtMatGraphMem_);
 }
 

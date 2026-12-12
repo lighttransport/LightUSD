@@ -247,6 +247,7 @@ class App
   void setHeadless(bool on) { headless_ = on; }
   // --cuda: trace the screenshot with the CUDA BVH ray tracer (cuew runtime).
   void setCudaRt(bool on) { cudaRt_ = on; }
+  void setD3D12Rt(bool on) { d3d12Rt_ = on; }
   void setCudaRtBackend(CudaRtBackend backend) {
     cudaTracer_.setRtBackend(backend);
   }
@@ -663,6 +664,7 @@ class App
   int headlessWinW_{0};
   int headlessWinH_{0};
   bool gsplatCycles_{false}, gsplatSrgb_{false};  // --gsplat-kernel cycles
+  bool d3d12Rt_{false};   // --d3d12: D3D12 compute path tracer (headless)
   bool cudaRt_{false};    // --cuda: CUDA BVH ray-traced screenshot (cuew runtime)
   bool cpuRt_{false};     // --cpu-rt: CPU (lightrt_c) ray tracer
   std::string cameraName_;  // --camera: named USD camera to frame (--core path)

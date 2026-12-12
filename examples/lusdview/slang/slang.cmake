@@ -168,6 +168,35 @@ if(LUSDVIEW_GLSLANG)
   list(APPEND LUSDVIEW_SLANG_SWBVH_HEADERS ${_probe_hdr})
   set(LUSDVIEW_HAVE_GLSL_PROBE ON)
 endif()
+# D3D12 (M3): the same two path tracers as DXIL, with LUSDVIEW_SW_D3D12 (row
+# band offset at b1; D3D12 has no dispatch base). Registers follow Slang's
+# automatic HLSL mapping of the Vulkan bindings (see d3d12/d3d12_raytracer.cc).
+set(LUSDVIEW_SLANG_D3D12_HEADERS "")
+if(LUSDVIEW_SLANG_HAVE_DXIL)
+  foreach(_np path:kSlangSwbvhPathDxil path_full:kSlangSwbvhPathFullDxil)
+    string(REPLACE ":" ";" _np "${_np}")
+    list(GET _np 0 _npn)
+    list(GET _np 1 _nps)
+    set(_dx_args -target dxil -profile sm_6_6)
+    if(_dxc_dir)
+      list(APPEND _dx_args -dxc-path ${_dxc_dir})
+    endif()
+    set(_dx_bin ${LUSDVIEW_SLANG_OUT}/swbvh_${_npn}_d3d12.dxil)
+    set(_dx_hdr ${LUSDVIEW_SLANG_OUT}/swbvh_${_npn}_d3d12.h)
+    add_custom_command(OUTPUT ${_dx_bin} ${_dx_hdr}
+      COMMAND ${LUSDVIEW_SLANGC} -DLUSDVIEW_SW_D3D12=1 -I ${LUSDVIEW_SLANG_DIR}
+              ${LUSDVIEW_SLANG_DIR}/rt/vk/swbvh_${_npn}.slang
+              -entry main -stage compute ${_dx_args}
+              -warnings-disable 41012,41018,41035 -o ${_dx_bin}
+      COMMAND ${CMAKE_COMMAND} -DINPUT=${_dx_bin} -DOUTPUT=${_dx_hdr} -DSYMBOL=${_nps}
+              -P ${LUSDVIEW_SLANG_DIR}/embed_words.cmake
+      DEPENDS ${LUSDVIEW_SLANG_DIR}/rt/vk/swbvh_${_npn}.slang ${LUSDVIEW_SLANG_MODULES}
+      COMMENT "slangc swbvh_${_npn}.slang -> DXIL (D3D12)" VERBATIM)
+    list(APPEND LUSDVIEW_SLANG_D3D12_HEADERS ${_dx_hdr})
+  endforeach()
+  add_custom_target(lusdview_slang_d3d12 DEPENDS ${LUSDVIEW_SLANG_D3D12_HEADERS})
+  add_dependencies(lusdview_slang_kernels lusdview_slang_d3d12)
+endif()
 add_custom_target(lusdview_slang_swbvh DEPENDS ${LUSDVIEW_SLANG_SWBVH_HEADERS})
 add_dependencies(lusdview_slang_kernels lusdview_slang_swbvh)
 

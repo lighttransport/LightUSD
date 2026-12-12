@@ -337,6 +337,7 @@ int main(int argc, char** argv) {
       lusdview::TransparencyMode::Auto;
   bool transparencyExplicit = false;
   bool vkDeviceExplicit = false;
+  bool wantD3D12 = false;     // --d3d12: D3D12 compute path tracer (Windows)
   bool wantCuda = false;      // --cuda: CUDA BVH ray-traced screenshot (cuew runtime)
   lusdview::CudaRtBackend cudaRtBackend = lusdview::CudaRtBackend::Auto;
   bool cudaRtBackendExplicit = false;
@@ -1084,6 +1085,8 @@ int main(int argc, char** argv) {
         LOGE("--focus-distance must be a finite positive number"); return 1;
       }
       focusDistanceOverride = v;
+    } if (std::strcmp(argv[i], "--d3d12") == 0) {
+      wantD3D12 = true;
     } if (std::strcmp(argv[i], "--cuda") == 0) {
       wantCuda = true;
     } if (std::strcmp(argv[i], "--optix") == 0) {
@@ -1368,6 +1371,8 @@ int main(int argc, char** argv) {
           "  --preview-volume-headlight / --preview-volume-no-shadows  Lighting controls.\n"
           "  --preview-no-source-refine  Keep the initial cached samples.\n"
           "  --preview-volume-carrier  Use cached isosurface meshes.\n"
+          "  --d3d12       Path-trace the headless screenshot on D3D12 (Windows;\n"
+          "                native Slang compute-BVH kernel, software BVH).\n"
           "  --cuda        Ray-trace the screenshot on CUDA (driver API + NVRTC "
           "loaded at runtime via cuew; falls back if no CUDA device).\n"
           "  --cuda-rt-backend MODE  CUDA traversal: auto, optix, or software.\n"
@@ -2301,6 +2306,7 @@ int main(int argc, char** argv) {
     wantHip = false;
   }
   app.setCudaRt(wantCuda);
+  app.setD3D12Rt(wantD3D12);
   app.setCudaRtBackend(cudaRtBackend);
   app.setCudaCacheDir(cudaCacheDir);
   app.setHipRt(wantHip);
