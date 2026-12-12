@@ -12,11 +12,12 @@ Subcommands (see SKILL.md for the iteration procedure):
   compare  --scenes a,b --renderers r1,r2 [--ref cycles] [--tol 0.01]
   grid     A.exr B.exr [--box 8]
 
-Node config: $RENDER_PARITY_NODES or ~/.config/render-parity/nodes.json (template:
+Node config: $RENDER_PARITY_NODES, <repo>/.local/render-parity/nodes.json or
+~/.config/render-parity/nodes.json (see SETUP.md; template:
 nodes.example.json). A node with "ssh" set runs commands over ssh; outputs are
 rsync'ed back into the local scratch. Comparison always runs locally.
 """
-import argparse, hashlib, json, os, shlex, subprocess, sys
+import argparse, hashlib, json, os, shlex, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE_SCENES = ("gold", "plastic", "glass", "bubblegum")
@@ -39,7 +40,12 @@ BALL_CROP_256 = (64, 32, 192, 160)
 
 # ---------------------------------------------------------------- config / exec
 def load_nodes():
-    path = os.environ.get("RENDER_PARITY_NODES") or os.path.expanduser("~/.config/render-parity/nodes.json")
+    path = os.environ.get("RENDER_PARITY_NODES")
+    if not path:
+        repo_local = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
+                                  ".local", "render-parity", "nodes.json")
+        path = (os.path.normpath(repo_local) if os.path.exists(repo_local)
+                else os.path.expanduser("~/.config/render-parity/nodes.json"))
     if not os.path.exists(path):
         sys.exit("no node config at %s (copy %s/nodes.example.json there)" % (path, HERE))
     return json.load(open(path)), path
@@ -505,7 +511,8 @@ def main():
     ap.add_argument("--node", default="local")
     for k in ("blender", "build", "repo", "assets", "scratch", "lightrt"):
         ap.add_argument("--" + k, help="override the node's %s path" % k)
-    ap.add_argument("--local-scratch", default=os.environ.get("RENDER_PARITY_SCRATCH", "~/tmp/render-parity"))
+    ap.add_argument("--local-scratch", default=os.environ.get("RENDER_PARITY_SCRATCH",
+                    os.path.join(tempfile.gettempdir(), "render-parity")))
     ap.add_argument("--dry-run", action="store_true")
     sub = ap.add_subparsers(dest="cmd")
     sub.required = True

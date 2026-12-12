@@ -91,8 +91,8 @@ Variants come from `variants.py`, and the Cycles reference from `cycles_render.p
 
 ## Rules
 - **GPU sharing:**
-  - HIP runs at 50% of the CUs (`HSA_CU_MASK=0:0-31` on the 64-CU RX 9070 XT). Cycles HIP honours it too.
-  - On Mesa RADV, configure `gpu.vk.env.AMD_CU_MASK` per node. The mask applies within each shader array, not across the entire GPU. On the RX 9070 XT here (eight CUs per array), `0-3` selects four per array; `0-31` does not limit it. Check the driver accepts the mask and verify desktop responsiveness before long runs: fewer CUs do not guarantee responsive scheduling. Keep Vulkan last.
+  - Limit shared GPUs per node in nodes.json (`gpu.<backend>.env`), e.g. `HSA_CU_MASK` for HIP (Cycles HIP honours it too).
+  - On Mesa RADV, `gpu.vk.env.AMD_CU_MASK` applies within each shader array, not across the entire GPU (with eight CUs per array, `0-3` selects four per array; `0-31` does not limit it). Check the driver accepts the mask and verify desktop responsiveness before long runs: fewer CUs do not guarantee responsive scheduling. Keep Vulkan last.
 - **Headless only:** the driver unsets `DISPLAY` and `WAYLAND_DISPLAY`, and GUI tests go through `xvfb-run`.
 - **Vulkan shader changes:** headless lusdview refuses a cold pipeline compile unless `LUSDVIEW_RT_ALLOW_COLD_COMPILE=1` is set; the driver sets it. `LUSDVIEW_RT_FORCE_SW=1` selects the compute-BVH fallback.
 - **Comparisons:**
@@ -100,6 +100,6 @@ Variants come from `variants.py`, and the Cycles reference from `cycles_render.p
   - At 512 spp the noise floor is about ±0.5% per channel on subsurface. Two seeds tell noise from bias.
   - Compare at an identical subsurface event budget (`--sss-events`, default 256).
 - **Files:**
-  - Mid-lived files go in the scratch directory (`RENDER_PARITY_SCRATCH`).
+  - Mid-lived files go in the scratch directory (`RENDER_PARITY_SCRATCH`; see SETUP.md for local notes).
   - Never use bare `git stash`; use a WIP commit.
 - **lusdrender profiles** (`lusdrender-cpu/hip/cuda/vk`) use flags from `tools/lusdrender/lusdr_args.cc`. Confirm them with `lusdrender --help` on first use, and fix `render_cmd()` if they differ.

@@ -172,7 +172,7 @@ max(24, median depth) falls back to the median split for the 32-entry
 wavefront stack; `LUSDVIEW_BVH_MEDIAN=1` restores the old builder):
 36.1 node visits and 2.1 triangle tests per step, bubblegum 512² 0.92 ->
 0.82 s/spp (walk 1.31 -> 1.07 s, trace 0.60 -> 0.51 s, shadow 0.59 -> 0.52 s
-per 4 spp). Parity unchanged; Vulkan on the NVIDIA host output still byte-identical
+per 4 spp). Parity unchanged; Vulkan output on the NVIDIA Linux host still byte-identical
 (suzanne, gold, bubblegum). Unit test: `lusdview_bvh_test`.
 
 Gate, Windows RX 570, 256²/512 spp vs Cycles, ball crop (no TDR):
