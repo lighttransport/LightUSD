@@ -717,6 +717,25 @@ float4 swEvalMaterialXGraph(uint mid, int route, float2 uv0, float2 uv1, uint fa
 #endif
 }
 
+// Evaluate several graph routes through ONE interpreter call site. DXIL
+// inlines every call, so the 40 per-input calls left 40 copies of the
+// interpreter (2.6 MB DXIL the RX 570 D3D12 driver could not compile).
+// vals[k] stays 0 for routes the material does not drive.
+static const int kSwGraphMaxRoutes = 24;
+void swEvalGraphRoutes(uint mid, int routes[kSwGraphMaxRoutes], int count,
+                       float2 uv0, float2 uv1, uint face,
+                       out float4 vals[kSwGraphMaxRoutes]) {
+  uint gb = mid * 1395u;
+  uint len = uint(bufLen(graphRows));
+  [loop] for (int k = 0; k < kSwGraphMaxRoutes; ++k) {
+    vals[k] = float4(0.0);
+    if (k >= count) continue;
+    uint row = gb + uint(routes[k]) + 1u;
+    if (row < len && graphRows[row] >= 0.0)
+      vals[k] = swEvalMaterialXGraph(mid, routes[k], uv0, uv1, face);
+  }
+}
+
 
 float2 swMaterialUv(int mid, int slot, float2 uv) {
   uint b = uint(mid * 155 + slot * 6);
@@ -839,9 +858,12 @@ float3 swApproxLayerColor(int iid, int tri, float2 bc) {
     uint gb = uint(mid) * 1395u;
 
 #if LUSDVIEW_SW_MATERIALX
+    int sRoutes[kSwGraphMaxRoutes] = {0, 1, 2, 4, 6, 7, 8, 0};
+    float4 sv[kSwGraphMaxRoutes];
+    swEvalGraphRoutes(uint(mid), sRoutes, 7, uv, uv, uint(max(tri, 0)), sv);
     if (gb + 9u < uint(bufLen(graphRows))) {
       if (graphRows[gb + 1u] >= 0.0)
-        base = swEvalMaterialXGraph(uint(mid), 0, uv, uv, uint(max(tri, 0))).rgb;
+        base = sv[0].rgb;
     }
 #endif
 
@@ -875,23 +897,20 @@ float3 swApproxLayerColor(int iid, int tri, float2 bc) {
 #if LUSDVIEW_SW_MATERIALX
     if (gb + 9u < uint(bufLen(graphRows))) {
       if (graphRows[gb + 2u] >= 0.0)
-        metallic = clamp(swEvalMaterialXGraph(uint(mid), 1, uv, uv, uint(max(tri, 0))).x, 0.0, 1.0);
+        metallic = clamp(sv[1].x, 0.0, 1.0);
       if (graphRows[gb + 3u] >= 0.0)
-        roughness = clamp(swEvalMaterialXGraph(uint(mid), 2, uv, uv, uint(max(tri, 0))).x, 0.03, 1.0);
+        roughness = clamp(sv[2].x, 0.03, 1.0);
       if (graphRows[gb + 5u] >= 0.0)
-        emission = max(swEvalMaterialXGraph(uint(mid), 4, uv, uv, uint(max(tri, 0))).rgb,
+        emission = max(sv[3].rgb,
                        float3(0.0));
       if (graphRows[gb + 7u] >= 0.0)
-        subsurface = clamp(swEvalMaterialXGraph(uint(mid), 6, uv, uv,
-                                                uint(max(tri, 0))).x,
+        subsurface = clamp(sv[4].x,
                            0.0, 1.0);
       if (graphRows[gb + 8u] >= 0.0)
-        subsurfaceColor = max(swEvalMaterialXGraph(uint(mid), 7, uv, uv,
-                                                   uint(max(tri, 0))).rgb,
+        subsurfaceColor = max(sv[5].rgb,
                                float3(0.0));
       if (graphRows[gb + 9u] >= 0.0)
-        subsurfaceRadius = max(swEvalMaterialXGraph(uint(mid), 8, uv, uv,
-                                                    uint(max(tri, 0))).rgb,
+        subsurfaceRadius = max(sv[6].rgb,
                                float3(0.0));
     }
 #endif
@@ -1400,78 +1419,68 @@ void swResolvePtSurface(int iid, int tri, float2 bc, bool front,
   uint gb = uint(mid) * 1395u, sourceFace = uint(max(faceIds[tri], 0));
 
 #if LUSDVIEW_SW_MATERIALX
+  int gRoutes[kSwGraphMaxRoutes] = {0, 1, 2, 4, 44, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 26, 48, 5, 47, 0};
+  float4 gv[kSwGraphMaxRoutes];
+  swEvalGraphRoutes(uint(mid), gRoutes, 23, uv0, uv1, sourceFace, gv);
+#endif
+#if LUSDVIEW_SW_MATERIALX
   if (gb + 49u < uint(bufLen(graphRows))) {
     if (graphRows[gb + 1u] >= 0.0)
-      s.base = max(swEvalMaterialXGraph(uint(mid), 0, uv0, uv1, sourceFace).rgb,
+      s.base = max(gv[0].rgb,
                    float3(0.0));
     if (graphRows[gb + 2u] >= 0.0)
-      s.metallic = clamp(swEvalMaterialXGraph(uint(mid), 1, uv0, uv1,
-                                              sourceFace).x, 0.0, 1.0);
+      s.metallic = clamp(gv[1].x, 0.0, 1.0);
     if (graphRows[gb + 3u] >= 0.0)
-      s.roughness = clamp(swEvalMaterialXGraph(uint(mid), 2, uv0, uv1,
-                                               sourceFace).x, 0.02, 1.0);
+      s.roughness = clamp(gv[2].x, 0.02, 1.0);
     bool graphEmissionColor = graphRows[gb + 5u] >= 0.0;
     bool graphEmissionLuminance = graphRows[gb + 45u] >= 0.0;
     if (graphEmissionColor || graphEmissionLuminance) {
       float4 emission = lrtRows[ (uint(mid)) * 20u + (8u)];
       if (graphEmissionColor)
-        emission.rgb = swEvalMaterialXGraph(uint(mid), 4, uv0, uv1, sourceFace).rgb;
+        emission.rgb = gv[3].rgb;
       if (graphEmissionLuminance)
-        emission.w = swEvalMaterialXGraph(uint(mid), 44, uv0, uv1, sourceFace).x;
+        emission.w = gv[4].x;
       s.emission = max(emission.rgb, float3(0.0)) * max(emission.w, 0.0);
     }
     if (graphRows[gb + 7u] >= 0.0)
-      s.subsurface = clamp(swEvalMaterialXGraph(uint(mid), 6, uv0, uv1,
-                                                sourceFace).x, 0.0, 1.0);
+      s.subsurface = clamp(gv[5].x, 0.0, 1.0);
     if (graphRows[gb + 8u] >= 0.0)
-      s.subsurfaceColor = max(swEvalMaterialXGraph(uint(mid), 7, uv0, uv1,
-                                                   sourceFace).rgb, float3(0.0));
+      s.subsurfaceColor = max(gv[6].rgb, float3(0.0));
     if (graphRows[gb + 9u] >= 0.0)
       s.subsurfaceRadius = max(
-          swEvalMaterialXGraph(uint(mid), 8, uv0, uv1, sourceFace).rgb *
+          gv[7].rgb *
               max(lrtRows[ (uint(mid)) * 20u + (5u)].w, 0.0),
           float3(0.0));
     if (graphRows[gb + 10u] >= 0.0)
-      s.specularWeight = clamp(swEvalMaterialXGraph(uint(mid), 9, uv0, uv1,
-                                                    sourceFace).x, 0.0, 1.0);
+      s.specularWeight = clamp(gv[8].x, 0.0, 1.0);
     if (graphRows[gb + 11u] >= 0.0)
-      s.specularColor = max(swEvalMaterialXGraph(uint(mid), 10, uv0, uv1,
-                                                 sourceFace).rgb, float3(0.0));
+      s.specularColor = max(gv[9].rgb, float3(0.0));
     if (graphRows[gb + 12u] >= 0.0)
-      s.transmission = clamp(swEvalMaterialXGraph(uint(mid), 11, uv0, uv1,
-                                                  sourceFace).x, 0.0, 1.0);
+      s.transmission = clamp(gv[10].x, 0.0, 1.0);
     if (graphRows[gb + 13u] >= 0.0)
-      s.transmissionColor = max(swEvalMaterialXGraph(uint(mid), 12, uv0, uv1,
-                                                     sourceFace).rgb,
+      s.transmissionColor = max(gv[11].rgb,
                                 float3(0.0));
     if (graphRows[gb + 14u] >= 0.0)
-      s.coatWeight = clamp(swEvalMaterialXGraph(uint(mid), 13, uv0, uv1,
-                                                sourceFace).x, 0.0, 1.0);
+      s.coatWeight = clamp(gv[12].x, 0.0, 1.0);
     if (graphRows[gb + 15u] >= 0.0)
-      s.coatColor = max(swEvalMaterialXGraph(uint(mid), 14, uv0, uv1,
-                                             sourceFace).rgb, float3(0.0));
+      s.coatColor = max(gv[13].rgb, float3(0.0));
     if (graphRows[gb + 16u] >= 0.0)
-      s.coatRoughness = clamp(swEvalMaterialXGraph(uint(mid), 15, uv0, uv1,
-                                                   sourceFace).x, 0.02, 1.0);
+      s.coatRoughness = clamp(gv[14].x, 0.02, 1.0);
     if (graphRows[gb + 17u] >= 0.0)
-      s.sheenWeight = clamp(swEvalMaterialXGraph(uint(mid), 16, uv0, uv1,
-                                                 sourceFace).x, 0.0, 1.0);
+      s.sheenWeight = clamp(gv[15].x, 0.0, 1.0);
     if (graphRows[gb + 18u] >= 0.0)
-      s.sheenColor = max(swEvalMaterialXGraph(uint(mid), 17, uv0, uv1,
-                                              sourceFace).rgb, float3(0.0));
+      s.sheenColor = max(gv[16].rgb, float3(0.0));
     if (graphRows[gb + 19u] >= 0.0)
-      s.sheenRoughness = clamp(swEvalMaterialXGraph(uint(mid), 18, uv0, uv1,
-                                                    sourceFace).x, 0.02, 1.0);
+      s.sheenRoughness = clamp(gv[17].x, 0.02, 1.0);
     if (graphRows[gb + 20u] >= 0.0)
-      s.ior = max(swEvalMaterialXGraph(uint(mid), 19, uv0, uv1,
-                                      sourceFace).x, 1.0001);
+      s.ior = max(gv[18].x, 1.0001);
     if (graphRows[gb + 27u] >= 0.0)
       s.subsurfaceAnisotropy = clamp(
-          swEvalMaterialXGraph(uint(mid), 26, uv0, uv1, sourceFace).x,
+          gv[19].x,
           - 0.95, 0.95);
     if (graphRows[gb + 49u] >= 0.0)
       s.subsurfaceScatterAnisotropy = clamp(
-          swEvalMaterialXGraph(uint(mid), 48, uv0, uv1, sourceFace).x,
+          gv[20].x,
           - 0.95, 0.95);
   }
 #endif
@@ -1494,7 +1503,7 @@ void swResolvePtSurface(int iid, int tri, float2 bc, bool front,
   if (gb + 6u < uint(bufLen(graphRows)) && graphRows[gb + 6u] >= 0.0) {
     int normalNode = int(graphRows[gb + 6u]);
     uint normalOffset = gb + 51u + uint(normalNode) * 21u;
-    tangentNormal = swEvalMaterialXGraph(uint(mid), 5, uv0, uv1, sourceFace).xyz;
+    tangentNormal = gv[21].xyz;
     if (normalNode < int(graphRows[gb]) && int(graphRows[normalOffset]) == 3)
       tangentNormal = tangentNormal * 2.0 - 1.0;
     hasNormal = true;
@@ -1538,7 +1547,7 @@ void swResolvePtSurface(int iid, int tri, float2 bc, bool front,
 
 #if LUSDVIEW_SW_MATERIALX
     if (gb + 49u < uint(bufLen(graphRows)) && graphRows[gb + 48u] >= 0.0)
-      coatDarkening = clamp(swEvalMaterialXGraph(uint(mid), 47, uv0, uv1, sourceFace).x,
+      coatDarkening = clamp(gv[22].x,
                             0.0, 1.0);
 #endif
 
