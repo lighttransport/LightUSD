@@ -1,21 +1,24 @@
 // Wavefront closest-hit traversal tuned for small kernels on AMD:
 //  - the stack lives in groupshared memory (dynamically indexed local arrays
-//    spill to scratch), one 32-bit entry per node: 2-bit kind + 30-bit index;
+//    spill to scratch), one 32-bit entry per node: 2-bit kind + 30-bit index,
+//    interleaved across lanes so pushes/pops never conflict on LDS banks;
 //  - ordered descent (near child first, far child pushed);
 //  - the caller's maxT bounds the search (subsurface walks pass the sampled
 //    flight distance, so short interior rays touch few nodes).
 // Kinds: 0 TLAS node (world space), 1 instance (index = inst), 2 BLAS node of
 // the current instance. BLAS entries always sit above the instance entry that
 // produced them, so "current instance" is a register, not a stack field.
-module wf_trace;
-import rt.core.bvh;
-import rt.wf.wf_bindings;
+// Included (not imported) so it binds to whichever resource declarations the
+// including kernel uses: tlasNodes, blasNodes, insts, tris and pc.
 
-public static const uint kWfGroupThreads = 64u;
-public static const uint kWfStack = 48u;
+static const uint kWfGroupThreads = 64u;
+#ifndef WF_STACK
+#define WF_STACK 48
+#endif
+static const uint kWfStack = uint(WF_STACK);
 groupshared uint gWfStack[kWfGroupThreads * kWfStack];
 
-float boxEnter(Node n, float3 o, float3 inv, float best)
+float wfBoxEnter(Node n, float3 o, float3 inv, float best)
 {
     float3 a = (n.bmin - o) * inv;
     float3 b = (n.bmax - o) * inv;
@@ -25,11 +28,11 @@ float boxEnter(Node n, float3 o, float3 inv, float best)
     return tn <= tf ? tn : 1.0e38;
 }
 
-public bool wfTraceClosest(uint lane, float3 o, float3 d, float minT, float maxT, out Hit hit)
+bool wfTraceClosest(uint lane, float3 o, float3 d, float minT, float maxT, out Hit hit)
 {
     hit.inst = -1; hit.tri = -1; hit.bc = float2(0.0); hit.front = true; hit.t = maxT;
     if (pc.tlasNodeCount == 0u) return false;
-    uint base = lane * kWfStack;
+    uint base = lane;  // interleaved: entry i of every lane is contiguous (no LDS bank conflicts)
     uint sp = 0u;
     float3 invD = 1.0 / d;
     int cur = -1;            // current instance
@@ -37,7 +40,7 @@ public bool wfTraceClosest(uint lane, float3 o, float3 d, float minT, float maxT
     float odLen = 1.0;
 
     Node root = tlasNodes[0];
-    if (boxEnter(root, o, invD, hit.t) > 1.0e37) return false;
+    if (wfBoxEnter(root, o, invD, hit.t) > 1.0e37) return false;
     uint entry = 0u;         // kind 0, node 0
     [loop]
     for (uint guard = 0u; guard < 4096u; ++guard)
@@ -53,7 +56,7 @@ public bool wfTraceClosest(uint lane, float3 o, float3 d, float minT, float maxT
             odLen = length(od);
             oInv = 1.0 / od;
             Node r = blasNodes[inst.blasRoot];
-            if (boxEnter(r, oo, oInv, hit.t * odLen) < 1.0e37)
+            if (wfBoxEnter(r, oo, oInv, hit.t * odLen) < 1.0e37)
             {
                 entry = (2u << 30u) | uint(inst.blasRoot);
                 continue;
@@ -102,22 +105,22 @@ public bool wfTraceClosest(uint lane, float3 o, float3 d, float minT, float maxT
                 {
                     [loop]
                     for (int j = 0; j < n.count && sp < kWfStack; ++j)
-                        gWfStack[base + sp++] = (1u << 30u) | uint(n.left + j);
+                        gWfStack[(sp++) * kWfGroupThreads + base] = (1u << 30u) | uint(n.left + j);
                 }
             }
             else
             {
                 Node a = blas ? blasNodes[n.left] : tlasNodes[n.left];
                 Node c = blas ? blasNodes[n.right] : tlasNodes[n.right];
-                float ta = boxEnter(a, ro, ri, best);
-                float tc = boxEnter(c, ro, ri, best);
+                float ta = wfBoxEnter(a, ro, ri, best);
+                float tc = wfBoxEnter(c, ro, ri, best);
                 uint kb = blas ? (2u << 30u) : 0u;
                 bool ha = ta < 1.0e37, hc = tc < 1.0e37;
                 if (ha && hc)
                 {
                     bool aFirst = ta <= tc;
                     if (sp < kWfStack)
-                        gWfStack[base + sp++] = kb | uint(aFirst ? n.right : n.left);
+                        gWfStack[(sp++) * kWfGroupThreads + base] = kb | uint(aFirst ? n.right : n.left);
                     entry = kb | uint(aFirst ? n.left : n.right);
                     continue;
                 }
@@ -129,7 +132,7 @@ public bool wfTraceClosest(uint lane, float3 o, float3 d, float minT, float maxT
             }
         }
         if (sp == 0u) break;
-        entry = gWfStack[base + --sp];
+        entry = gWfStack[(--sp) * kWfGroupThreads + base];
         // Leaving an instance: TLAS/instance entries below are world-space.
     }
     return hit.inst >= 0;

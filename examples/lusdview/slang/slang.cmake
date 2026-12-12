@@ -42,7 +42,17 @@ if(_dxc_dir OR WIN32)
   set(LUSDVIEW_SLANG_HAVE_DXIL ON)
 endif()
 find_program(LUSDVIEW_SPIRV_VAL spirv-val HINTS ENV VULKAN_SDK PATH_SUFFIXES bin)
-find_program(LUSDVIEW_DXC dxc HINTS ${LUSDVIEW_DXC_ROOT} PATH_SUFFIXES bin bin/x64)
+set(_dxc_hints ${LUSDVIEW_DXC_ROOT})
+if(WIN32)
+  # dxc.exe ships with the Windows 10/11 SDK (newest version last).
+  file(GLOB _kits_dxc "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/bin/10.*/x64/dxc.exe")
+  list(SORT _kits_dxc)
+  foreach(_k ${_kits_dxc})
+    get_filename_component(_kd "${_k}" DIRECTORY)
+    list(INSERT _dxc_hints 0 "${_kd}")
+  endforeach()
+endif()
+find_program(LUSDVIEW_DXC dxc HINTS ${_dxc_hints} PATH_SUFFIXES bin bin/x64)
 
 set(LUSDVIEW_SLANG_DIR ${CMAKE_CURRENT_SOURCE_DIR}/slang)
 set(LUSDVIEW_SLANG_OUT ${CMAKE_CURRENT_BINARY_DIR}/slang)
@@ -197,6 +207,51 @@ if(LUSDVIEW_SLANG_HAVE_DXIL)
       COMMENT "slangc swbvh_${_npn}.slang -> DXIL (D3D12)" VERBATIM)
     list(APPEND LUSDVIEW_SLANG_D3D12_HEADERS ${_dx_hdr})
   endforeach()
+  # Wavefront kernels (rt/wf/path_wf.slang, WF_KERNEL 0-4): Slang -> HLSL ->
+  # dxc -O3. Each kernel is small enough for the AMD D3D12 compiler to
+  # optimize in seconds. DXC -O1 (what slangc -O1/-O2 hand to DXC) crashes
+  # that compiler on these kernels; -O3 and -Od do not. The trace and walk
+  # kernels have a no-alpha-mask variant for scenes without cutouts.
+  set(LUSDVIEW_SLANG_HAVE_WF OFF)
+  if(LUSDVIEW_DXC)
+    set(LUSDVIEW_SLANG_HAVE_WF ON)
+    set(_wf_src ${LUSDVIEW_SLANG_DIR}/rt/wf/path_wf.slang)
+    foreach(_w init:0:0 trace:1:0 surface:2:0 shade:3:0 walk:4:0 trace_nomask:1:1 walk_nomask:4:1)
+      string(REPLACE ":" ";" _w "${_w}")
+      list(GET _w 0 _wn)
+      list(GET _w 1 _wk)
+      list(GET _w 2 _wnomask)
+      set(_wf_defs -DLUSDVIEW_SW_D3D12=1 -DWF_KERNEL=${_wk} -DWF_STACK=32)
+      if(_wnomask)
+        list(APPEND _wf_defs -DWF_NO_ALPHA_MASK=1)
+      endif()
+      string(REPLACE "_" ";" _wparts "${_wn}")
+      set(_wsym "kSlangWf")
+      foreach(_p ${_wparts})
+        string(SUBSTRING "${_p}" 0 1 _p0)
+        string(TOUPPER "${_p0}" _p0)
+        string(SUBSTRING "${_p}" 1 -1 _p1)
+        string(APPEND _wsym "${_p0}${_p1}")
+      endforeach()
+      string(APPEND _wsym "Dxil")
+      set(_wf_hlsl ${LUSDVIEW_SLANG_OUT}/wf_${_wn}.hlsl)
+      set(_wf_bin ${LUSDVIEW_SLANG_OUT}/wf_${_wn}.dxil)
+      set(_wf_hdr ${LUSDVIEW_SLANG_OUT}/wf_${_wn}.h)
+      add_custom_command(OUTPUT ${_wf_bin} ${_wf_hdr}
+        COMMAND ${LUSDVIEW_SLANGC} -O2 ${_wf_defs} -I ${LUSDVIEW_SLANG_DIR} ${_wf_src}
+                -entry main -stage compute -target hlsl -profile sm_6_6
+                -warnings-disable 41012,41018,41035 -o ${_wf_hlsl}
+        COMMAND ${LUSDVIEW_DXC} -T cs_6_6 -E main -O3 -HV 2021 ${_wf_hlsl} -Fo ${_wf_bin}
+        COMMAND ${CMAKE_COMMAND} -DINPUT=${_wf_bin} -DOUTPUT=${_wf_hdr} -DSYMBOL=${_wsym}
+                -P ${LUSDVIEW_SLANG_DIR}/embed_words.cmake
+        DEPENDS ${_wf_src} ${LUSDVIEW_SLANG_DIR}/rt/wf/wf_trace.slangh
+                ${LUSDVIEW_SLANG_DIR}/rt/vk/swbvh_path_shared.slang ${LUSDVIEW_SLANG_MODULES}
+        COMMENT "slangc + dxc -O3 path_wf.slang (${_wn}) -> DXIL (D3D12 wavefront)" VERBATIM)
+      list(APPEND LUSDVIEW_SLANG_D3D12_HEADERS ${_wf_hdr})
+    endforeach()
+  else()
+    message(STATUS "lusdview: dxc not found; D3D12 wavefront kernels disabled (megakernel only)")
+  endif()
   add_custom_target(lusdview_slang_d3d12 DEPENDS ${LUSDVIEW_SLANG_D3D12_HEADERS})
   add_dependencies(lusdview_slang_kernels lusdview_slang_d3d12)
 endif()

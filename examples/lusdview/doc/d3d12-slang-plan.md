@@ -112,6 +112,60 @@ A later native gold run using the existing cache state completed pipeline
 creation in 7.2 ms and matched the 64²/1-spp glslang image at 0.0058% relative
 RMSE; this is a smoke check, not the full M2 parity gate.
 
+### M3 results (2026-12-12): D3D12 wavefront kernels
+
+The D3D12 compute tracer (`--d3d12`, `d3d12/`) runs the path tracer as five
+small kernels (`slang/rt/wf/path_wf.slang`, `WF_KERNEL` 0-4: init, trace,
+surface, shade, walk) instead of one megakernel. The integrator is shared with
+the Vulkan megakernel through `PtState` step functions in
+`swbvh_path_shared.slang` (`ptBeforeTrace`, `ptAfterTrace`/`ptWalkStep`,
+`ptAfterSurfaceMain`/`WalkExit`, `ptLambertTail`); Vulkan output stayed
+byte-identical on the NVIDIA Linux host (suzanne, gold, bubblegum) after every refactor.
+`LUSDVIEW_D3D12_MEGAKERNEL=1` keeps the single-kernel tracer for A/B.
+
+Why the megakernel failed on the RX 570 (AMD D3D12): DXIL inlines every call,
+so the MaterialX interpreter, opacity test and BVH traversal were duplicated
+at every call site. `-O0` DXIL compiled in 115 s and ran bubblegum at
+22.8 s/spp at 64² (all locals in memory); optimized DXIL never finished
+compiling. The surface code alone compiles in 1.6 s.
+
+What made it fast:
+- Build: Slang -> HLSL -> `dxc -O3` (CMake finds dxc in the Windows SDK).
+  DXC `-O1`, which slangc `-O1`/`-O2` use, crashes the AMD driver compiler.
+- `wf_trace.slangh`: ordered traversal with a groupshared stack (32 entries;
+  the median-split BVH is ~log2(N/4) deep) and a caller-supplied `maxT`.
+- Walks sample the flight first and trace only to it (same random sequence).
+- Walk compaction: walking paths are queued; each walk dispatch advances them
+  a few steps (default 4 dispatches x 8 steps per round,
+  `LUSDVIEW_D3D12_WF_WALK=M,S`). Rounds stop when no path is live.
+- One NEE call site for both Lambert vertices (`ptLambertTail`); no
+  alpha-mask test in trace/walk unless the scene has cutout materials.
+
+| RX 570, bubblegum | Megakernel | Wavefront |
+|---|---|---|
+| Cold driver compile | 115 s | ~17.5 s (shade 15.3 s; 5 pipelines in parallel) |
+| 512² | ~365 s/spp (from 64²) | 0.96 s/spp |
+
+Gate, Windows RX 570, 256²/512 spp vs Cycles, ball crop (no TDR):
+
+| Material | crop lum | R | G | B | Time |
+|---|---|---|---|---|---|
+| gold | 0.9973 | 0.9975 | 0.9973 | 0.9973 | 131 s |
+| plastic | 0.9987 | 0.9990 | 0.9987 | 0.9985 | 101 s |
+| glass | 0.9984 | 0.9987 | 0.9983 | 0.9984 | 100 s |
+| bubblegum | 1.0018 | 1.0022 | 1.0001 | 1.0118 | 223 s |
+
+These match the M2 Vulkan gate; bubblegum's blue flag is the kept
+Lambertian walk exit. At 128²/128 spp, D3D12 vs native Vulkan on the same GPU
+is within 0.15% per channel on all four materials.
+
+Known differences and gaps:
+- A walk ray with no hit before its flight distance scatters; the megakernel
+  ends the path when there is no hit at all (only open meshes differ).
+- Gaussian splats are not handled by the wavefront kernels.
+- Dome/IBL cube and Ptex images are still placeholders on D3D12.
+- RX 9070 XT / NVIDIA D3D12 smoke test not done.
+
 ## Verification
 
 - render-parity (`tools/render-parity/`) is the gate:

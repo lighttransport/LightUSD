@@ -6,7 +6,7 @@ import rt.core.bvh;
 import rt.core.rng;
 import rt.core.sampling;
 import rt.wf.wf_bindings;
-import rt.wf.wf_trace;
+#include "wf_trace.slangh"
 
 void rayForPixel(int2 px, int2 size, out float3 origin, out float3 dir)
 {

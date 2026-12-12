@@ -1061,6 +1061,20 @@ void swRayForPixel(int2 px, int2 size, out float3 origin, out float3 dir) {
   }
 }
 
+#if defined(LUSDVIEW_SW_WF)
+// Wavefront kernels: every traversal (shadow rays included) uses the
+// groupshared-stack ordered traversal; the kernel sets g_wfLane.
+#include "../wf/wf_trace.slangh"
+static uint g_wfLane = 0u;
+bool traceClosestSWRange(float3 o, float3 d, float minT, float maxT,
+                         out int hitInst, out int hitTri, out float2 hitBc,
+                         out bool hitFront, out float hitT) {
+  Hit h;
+  bool any = wfTraceClosest(g_wfLane, o, d, minT, maxT, h);
+  hitInst = h.inst; hitTri = h.tri; hitBc = h.bc; hitFront = h.front; hitT = h.t;
+  return any;
+}
+#else
 bool traceClosestSWRange(float3 o, float3 d, float minT, float maxT,
                          out int hitInst, out int hitTri, out float2 hitBc,
                          out bool hitFront, out float hitT) {
@@ -1159,6 +1173,7 @@ bool traceClosestSWRange(float3 o, float3 d, float minT, float maxT,
   }
   return hitInst >= 0;
 }
+#endif  // LUSDVIEW_SW_WF
 
 bool traceClosestSW(float3 o, float3 d, out int hitInst, out int hitTri,
                     out float2 hitBc, out bool hitFront, out float hitT) {
@@ -1856,6 +1871,8 @@ static const int PT_BREAK = 1;             // path finished
 static const int PT_SURFACE_MAIN = 2;      // resolve surface, then ptAfterSurfaceMain
 static const int PT_SURFACE_WALKEXIT = 3;  // resolve surface, then ptAfterSurfaceWalkExit
 static const int PT_NEXT = 4;              // iteration done (++bounce)
+static const int PT_LAMBERT_EXIT = 5;      // ptLambertTail at the walk's exit
+static const int PT_LAMBERT_SSS = 6;       // ptLambertTail at a subsurface entry
 
 struct PtState {
   float3 ro; float3 rd; float3 result; float3 throughput;
@@ -2031,13 +2048,24 @@ int ptAfterTrace(inout PtState st, uint maxDepth, uint maxSubsurfaceEvents) {
   return PT_SURFACE_MAIN;
 }
 
-int ptAfterSurfaceWalkExit(inout PtState st, SwPtSurface sx) {
-  float3 no = dot(sx.ng, st.rd) > 0.0 ? sx.ng : - sx.ng;
-  sx.p = st.ro + st.rd * st.hitT;
-  st.result += st.throughput * swPtLambertDirect(sx, no, no, st.iid, st.seed);
+// Lambertian vertex: NEE on a white Lambert lobe, then a cosine bounce. The
+// walk exit and the un-walked subsurface channels share it, so the NEE (light
+// sampling + shadow traversal) is inlined once per kernel, not twice.
+int ptLambertTail(inout PtState st, SwPtSurface s, bool walkExit) {
+  float3 n = s.n, ng = s.ng, offset = s.ng;
+  if (walkExit) {
+    float3 no = dot(s.ng, st.rd) > 0.0 ? s.ng : - s.ng;
+    s.p = st.ro + st.rd * st.hitT;
+    n = no; ng = no; offset = no;
+  }
+  st.result += st.throughput * swPtLambertDirect(s, n, ng, st.iid, st.seed);
   st.lambertVertex = true;
-  st.ro = sx.p + no * 1.0e-4; st.rd = swPtCosine(no, st.seed);
+  st.ro = s.p + offset * 1.0e-4; st.rd = swPtCosine(n, st.seed);
   return PT_NEXT;
+}
+
+int ptAfterSurfaceWalkExit(inout PtState st, SwPtSurface sx) {
+  return PT_LAMBERT_EXIT;
 }
 
 int ptAfterSurfaceMain(inout PtState st, SwPtSurface s, uint maxDepth,
@@ -2198,10 +2226,7 @@ int ptAfterSurfaceMain(inout PtState st, SwPtSurface s, uint maxDepth,
       float nact = act.x + act.y + act.z, qd = (3.0 - nact) / 3.0;
       if (qd > 0.0 && swRandom(st.seed) < qd) {
         st.throughput *= (float3(1.0) - act) * s.subsurfaceColor / qd;
-        st.result += st.throughput * swPtLambertDirect(s, s.n, s.ng, st.iid, st.seed);
-        st.lambertVertex = true;
-        st.ro = s.p + s.ng * 1.0e-4; st.rd = swPtCosine(s.n, st.seed);
-        return PT_NEXT;
+        return PT_LAMBERT_SSS;
       }
       st.throughput *= act / (1.0 - qd);
     }
@@ -2273,6 +2298,8 @@ float3 swProductionPath(float3 ro, float3 rd, uint seed, uint maxDepth,
     act = act == PT_SURFACE_WALKEXIT
         ? ptAfterSurfaceWalkExit(st, s)
         : ptAfterSurfaceMain(st, s, maxDepth, rrDepth, maxSubsurfaceEvents);
+    if (act == PT_LAMBERT_EXIT || act == PT_LAMBERT_SSS)
+      act = ptLambertTail(st, s, act == PT_LAMBERT_EXIT);
     if (act == PT_BREAK) break;
   }
   return max(st.result, float3(0.0));
