@@ -120,6 +120,10 @@ uint gsKeyCount() { return max(asuint(gsF[3]), 1u); }
 
 
 static float g_gsTime = 0.5;
+#if defined(LUSDVIEW_SW_STATS)
+// Probe builds only: 1 = subsurface walk steps, 2 = BVH traversals per path.
+static uint g_swStat = 0u;
+#endif
 
 float gsHash(float3 p, uint seed) {
   uint h = 0x9e3779b9u ^ (seed * 0x85ebca6bu);
@@ -1060,6 +1064,11 @@ void swRayForPixel(int2 px, int2 size, out float3 origin, out float3 dir) {
 bool traceClosestSWRange(float3 o, float3 d, float minT, float maxT,
                          out int hitInst, out int hitTri, out float2 hitBc,
                          out bool hitFront, out float hitT) {
+#if defined(LUSDVIEW_SW_STATS)
+#if LUSDVIEW_SW_STATS == 2
+  ++g_swStat;
+#endif
+#endif
   hitInst = - 1; hitTri = - 1; hitBc = float2(0.0); hitFront = true; hitT = maxT;
   if (pc.tlasNodeCount == 0u) return false;
   float3 invD = 1.0 / d;
@@ -1968,7 +1977,13 @@ float3 swProductionPath(float3 ro, float3 rd, uint seed, uint maxDepth,
       }
       if (scatter) {
         ro += rd * flight; rd = swPtHg(rd, scatterG, seed);
-        ++ subsurfaceEvents; -- bounce; continue;
+        ++ subsurfaceEvents; -- bounce;
+#if defined(LUSDVIEW_SW_STATS)
+#if LUSDVIEW_SW_STATS == 1
+        ++g_swStat;
+#endif
+#endif
+        continue;
       }
       throughput *= lerp(walkColor, walkW, act);
       inSubsurface = false;
@@ -2258,6 +2273,9 @@ void main(uint3 gl_GlobalInvocationID : SV_DispatchThreadID) {
     uint rrDepth = min( (pc.pathParams >> 8u) & 0xffu, depth);
     uint sssEvents = max( (pc.pathParams >> 23u) & 0xffu, 1u);
     outc = swProductionPath(origin, dir, seed, depth, rrDepth, sssEvents);
+#if defined(LUSDVIEW_SW_STATS)
+    outc = float3(float(g_swStat));
+#endif
     if ( (pc.accumEnabled & 1u) != 0u) {
       float4 sum = accumImg[px];
       sum.rgb = pc.sampleIndex == 0u ? outc : sum.rgb + outc;
