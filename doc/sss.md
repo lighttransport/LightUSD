@@ -155,6 +155,21 @@ RX 570, bubblegum: walk kernel 1.03 -> 0.86 s per 4 spp at 512² (0.78 ->
 | relRMSE | 0.28, 2.05 (firefly) | 0.22, 0.23 |
 | mean luminance ratio | 0.9999, 1.0080 | 0.9985, 0.9993 |
 
+Robustness (128²/128 spp vs a 1024-spp unguided reference, two seeds):
+
+- Thin geometry (subsurface radius x10): mean luminance 1.0004 / 1.0003
+  guided vs 0.9985 / 1.0017 unguided; ~10% faster; relRMSE 0.69 (one
+  firefly) / 0.31 guided vs 0.33 / 0.40 unguided.
+- Anisotropy 0.8 (OpenPBR subsurface_scatter_anisotropy): 0.9991 / 1.0028
+  guided vs 1.0002 / 1.0031 unguided; same noise. Expected: the guided
+  fraction is 1 - 0.8^0.125 = 2.8%, so guiding is nearly off.
+
+Testing this found that OpenPBR subsurface anisotropy never reached the
+renderers: the converter read only the standard_surface name, the realtime
+OpenPBR params builder did not copy it, and the render C API had no name for
+it. All three are fixed; OpenPBR's subsurface_scatter_anisotropy is used as
+the phase g directly.
+
 ## 7. Next candidates
 
 - Guiding by default once checked on more scenes (thin geometry, high
