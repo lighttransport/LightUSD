@@ -519,10 +519,10 @@ bool D3D12RayTracer::init(int adapterIndex, std::string* err) {
     d.device->CreateShaderResourceView(nullptr, &nullSrv, d.viewSlot(i));
 
   if (!d.createRootSignature(err)) return false;
-  if (!d.createPipeline(false, err)) return false;
+  // The pipeline is created in build(), once the scene picks the variant.
   d.list->Close();
   d.allocator->Reset();
-  d.list->Reset(d.allocator.Get(), d.pipeline.Get());
+  d.list->Reset(d.allocator.Get(), nullptr);
   if (!d.createPlaceholders(err)) return false;
   LOGI("D3D12 compute path tracer on %s", d.adapterName.c_str());
   return true;
@@ -550,7 +550,8 @@ bool D3D12RayTracer::build(const DrawScene& scene, uint32_t purposeVisibleMask,
   PackGeomProps(hs.geomProps, hs.triCount * 3u, &geomPropDescs, &geomPropValues);
 
   const bool full = MaterialsNeedFullRtShader(scene.materials);
-  if (full != d.fullShader && !d.createPipeline(full, err)) return false;
+  if ((!d.pipeline || full != d.fullShader) && !d.createPipeline(full, err))
+    return false;
   for (const DrawLightCPU& light : scene.lights)
     if (light.envmapTexture >= 0) {
       LOGW("D3D12 tracer: dome/env map lights render black (no IBL cube yet)");

@@ -184,7 +184,10 @@ if(LUSDVIEW_SLANG_HAVE_DXIL)
     set(_dx_bin ${LUSDVIEW_SLANG_OUT}/swbvh_${_npn}_d3d12.dxil)
     set(_dx_hdr ${LUSDVIEW_SLANG_OUT}/swbvh_${_npn}_d3d12.h)
     add_custom_command(OUTPUT ${_dx_bin} ${_dx_hdr}
-      COMMAND ${LUSDVIEW_SLANGC} -DLUSDVIEW_SW_D3D12=1 -I ${LUSDVIEW_SLANG_DIR}
+      # -O0 (DXC -Od): the optimized DXIL is one fully inlined function that
+      # the AMD RX 570 D3D12 driver did not finish compiling in 10+ minutes;
+      # -Od compiles in ~30 s (same lesson as the Vulkan MaterialX variant).
+      COMMAND ${LUSDVIEW_SLANGC} -O0 -DLUSDVIEW_SW_D3D12=1 -I ${LUSDVIEW_SLANG_DIR}
               ${LUSDVIEW_SLANG_DIR}/rt/vk/swbvh_${_npn}.slang
               -entry main -stage compute ${_dx_args}
               -warnings-disable 41012,41018,41035 -o ${_dx_bin}
