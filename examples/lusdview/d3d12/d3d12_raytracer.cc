@@ -33,6 +33,7 @@
 #include <thread>
 
 #include "gpu_scene.hh"
+#include "ptex_atlas.hh"
 #include "log.hh"
 #include "rt_bvh.hh"
 #include "rt_scene_build.hh"
@@ -845,7 +846,29 @@ bool D3D12RayTracer::build(const DrawScene& scene, uint32_t purposeVisibleMask,
                       true, false))
     return false;
   SwBvhMaterialData m;
-  BuildSwBvhMaterialData(scene.materials, scene.textures, scene.lights,
+  // Streamed Ptex keeps most faces in the raster renderer's GPU page cache;
+  // this one-shot tracer needs them in the CPU atlas, so rebuild those
+  // textures fully resident (per-texture budget LUSDVIEW_D3D12_PTEX_MB).
+  const std::vector<DrawTextureCPU>* textures = &scene.textures;
+  std::vector<DrawTextureCPU> residentTextures;
+  for (size_t i = 0; i < scene.textures.size(); ++i) {
+    const DrawTextureCPU& t = scene.textures[i];
+    if (!t.isPtex || t.ptexPhysicalCacheSlots == 0 || !t.HasPtexSourceData()) continue;
+    if (residentTextures.empty()) residentTextures = scene.textures;
+    size_t mb = 256;
+    if (const char* e = std::getenv("LUSDVIEW_D3D12_PTEX_MB")) mb = std::max(1, std::atoi(e));
+    std::string perr;
+    if (MakePtexAtlasResident(&residentTextures[i], mb << 20, &perr)) {
+      LOGI("D3D12 Ptex slot %zu: streamed atlas rebuilt resident %dx%d (%u faces downsampled)", i,
+           residentTextures[i].image.width, residentTextures[i].image.height,
+           residentTextures[i].ptexDownsampledFaces);
+    } else {
+      LOGW("D3D12 Ptex slot %zu: resident rebuild failed (%s); fallback faces only", i,
+           perr.c_str());
+    }
+  }
+  if (!residentTextures.empty()) textures = &residentTextures;
+  BuildSwBvhMaterialData(scene.materials, *textures, scene.lights,
                          textureBudgetBytes, &m);
   std::vector<HostGeomPropDesc> geomPropDescs;
   std::vector<float> geomPropValues;
@@ -881,7 +904,7 @@ bool D3D12RayTracer::build(const DrawScene& scene, uint32_t purposeVisibleMask,
     tex.Texture2D.MipLevels = 1;
     for (UINT i = 0; i < kPtexCount; ++i)
       d.device->CreateShaderResourceView(d.whiteImage.Get(), &tex, d.viewSlot(kPtexBase + i));
-    if (!d.uploadPtexImages(scene.textures, err)) return false;
+    if (!d.uploadPtexImages(*textures, err)) return false;
   }
   // Dome environment: the baked cube (lusdview bakes it with --dome-ibl).
   {

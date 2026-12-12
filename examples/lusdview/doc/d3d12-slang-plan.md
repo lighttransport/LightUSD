@@ -171,7 +171,14 @@ Known differences and gaps:
   0.1%). Without a bake the dome background is black, with a warning.
 - Ptex: uncompressed RGBA8 atlases upload with their mip chain to t19+slot
   (lmetalview `ptex-texture.usda`: lum 1.0000, relRMSE 0.02% vs Vulkan).
-  BC-compressed and streaming (demand-paged) atlases stay white.
+  `--texture-compress bc7` needs nothing extra: the path tracers read the
+  uncompressed CPU atlas (identical to the uncompressed render). Streamed
+  atlases (page cache, `--ptex-initial-faces`) are rebuilt fully resident
+  from the Ptex source for D3D12 (`MakePtexAtlasResident`, per-texture budget
+  `LUSDVIEW_D3D12_PTEX_MB`, default 256): a 32-face grid with 31 lazy faces
+  renders identical to the non-streamed load. The Vulkan compute-BVH path
+  tracer still shows unloaded streamed faces black (pre-existing; its texel
+  table keeps the placeholder face rects).
 - RX 9070 XT / NVIDIA D3D12 smoke test not done.
 
 ## Verification
