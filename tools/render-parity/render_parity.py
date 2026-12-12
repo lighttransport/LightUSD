@@ -30,8 +30,10 @@ RENDERERS = {
     "lusdview-metal": ("metal", "lusdview"), "lusdview-opencl": ("opencl", "lusdview"),
     "lusdview-vk": ("vk", "lusdview"), "lusdview-vk-sw": ("vk", "lusdview"),
     "lusdrender-vk": ("vk", "lusdrender"),
+    "lusdview-d3d12-sw": ("d3d12", "lusdview"),
 }
-ORDER = {"cpu": 0, "hip": 1, "cuda": 1, "metal": 1, "opencl": 1, "ref": 2, "vk": 3}
+ORDER = {"cpu": 0, "hip": 1, "cuda": 1, "metal": 1, "opencl": 1, "ref": 2, "vk": 3,
+         "d3d12": 3}
 BALL_CROP_256 = (64, 32, 192, 160)
 
 
@@ -188,7 +190,9 @@ def render_cmd(node, r, usd, conv, out, a):
     gpu = node.get("gpu", {})
     if r.startswith("lusdview-"):
         backend = {"lusdview-hip": "--hip", "lusdview-cuda": "--cuda",
-                   "lusdview-metal": "--metal-rt", "lusdview-opencl": "--opencl-rt", "lusdview-vk": "--backend vk", "lusdview-vk-sw": "--backend vk"}[r]
+                   "lusdview-metal": "--metal-rt", "lusdview-opencl": "--opencl-rt", "lusdview-vk": "--backend vk", "lusdview-vk-sw": "--backend vk",
+                   # D3D12 is headless-only; the Vulkan host just loads the scene.
+                   "lusdview-d3d12-sw": "--backend vk --d3d12"}[r]
         no_vk = gl_host(node, r)
         host = "xvfb-run -a %s --backend gl" % q(lv) if no_vk else "%s --headless" % q(lv)
         # One window frame establishes the scene; the screenshot path then
@@ -220,7 +224,7 @@ def render_cmd(node, r, usd, conv, out, a):
     else:
         sys.exit("unknown renderer " + r)
     cls = RENDERERS[r][0]
-    gpu_classes = ("hip", "cuda", "vk", "metal", "opencl")
+    gpu_classes = ("hip", "cuda", "vk", "metal", "opencl", "d3d12")
     if cls in gpu_classes and gpu.get(cls) is None and r != "cycles":
         return None, None
     env.update((gpu.get(cls) or {}).get("env", {}) if cls in gpu_classes else {})
