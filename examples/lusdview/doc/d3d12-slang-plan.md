@@ -163,6 +163,18 @@ ordered loop).
 128²/128 spp parity vs Vulkan unchanged on all four materials. The walk
 kernel (1.25 s per 4 spp) is now the largest cost.
 
+Subsurface walk (same day): the walk is traversal-bound, not memory-bound
+(storing only the five changed fields on requeue made no difference; more
+steps per dispatch was slower). `WF_STATS_NODES` counted 42.4 BVH node visits
+and 3.4 triangle tests per walk step with the median-split BLAS. The BLAS is
+now built with binned SAH (`BuildBvhSah`, iterative; a tree deeper than
+max(24, median depth) falls back to the median split for the 32-entry
+wavefront stack; `LUSDVIEW_BVH_MEDIAN=1` restores the old builder):
+36.1 node visits and 2.1 triangle tests per step, bubblegum 512² 0.92 ->
+0.82 s/spp (walk 1.31 -> 1.07 s, trace 0.60 -> 0.51 s, shadow 0.59 -> 0.52 s
+per 4 spp). Parity unchanged; Vulkan on the NVIDIA host output still byte-identical
+(suzanne, gold, bubblegum). Unit test: `lusdview_bvh_test`.
+
 Gate, Windows RX 570, 256²/512 spp vs Cycles, ball crop (no TDR):
 
 | Material | crop lum | R | G | B | Time |

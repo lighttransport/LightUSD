@@ -214,7 +214,14 @@ void main(uint3 gid : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
     }
     ++st.bounce;  // undo ptWalkStep's pre-decrement (net: walk steps are free)
   }
-  wfPaths[p] = st;
+  // Still walking: store only what a scatter step changes (a whole PtState
+  // store is 436 bytes per walker per dispatch). walkFlight and the hit
+  // fields are recomputed by the next step; bounce is unchanged net.
+  wfPaths[p].ro = st.ro;
+  wfPaths[p].rd = st.rd;
+  wfPaths[p].seed = st.seed;
+  wfPaths[p].walkW = st.walkW;
+  wfPaths[p].subsurfaceEvents = st.subsurfaceEvents;
   wfEnqueueWalk(outSlot, p, total);
 #endif
 }

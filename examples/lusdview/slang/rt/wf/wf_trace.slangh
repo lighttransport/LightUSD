@@ -17,6 +17,9 @@ static const uint kWfGroupThreads = 64u;
 #endif
 static const uint kWfStack = uint(WF_STACK);
 groupshared uint gWfStack[kWfGroupThreads * kWfStack];
+#if defined(WF_STATS_NODES)
+static uint g_wfNodes = 0u, g_wfTris = 0u;  // probe: node visits / triangle tests
+#endif
 
 float wfBoxEnter(Node n, float3 o, float3 inv, float best)
 {
@@ -47,6 +50,9 @@ bool wfTraceImpl(uint lane, float3 o, float3 d, float minT, float maxT, bool any
     [loop]
     for (uint guard = 0u; guard < 4096u; ++guard)
     {
+#if defined(WF_STATS_NODES)
+        ++g_wfNodes;
+#endif
         uint kind = entry >> 30u;
         int idx = int(entry & 0x3fffffffu);
         if (kind == 1u)
@@ -79,6 +85,9 @@ bool wfTraceImpl(uint lane, float3 o, float3 d, float minT, float maxT, bool any
                     for (int j = 0; j < n.count; ++j)
                     {
                         int tri = n.left + j;
+#if defined(WF_STATS_NODES)
+                        ++g_wfTris;
+#endif
                         int b = tri * 9;
                         float3 v0 = float3(tris[b], tris[b + 1], tris[b + 2]);
                         float3 e1 = float3(tris[b + 3], tris[b + 4], tris[b + 5]) - v0;

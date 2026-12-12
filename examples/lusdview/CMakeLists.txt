@@ -422,6 +422,12 @@ if(LIGHTUSD_BUILD_TESTS)
   target_link_libraries(lusdview_ptex_atlas_test PRIVATE
       tydra lightusd_core lightusd_preview_images)
 
+  add_executable(lusdview_bvh_test tests/bvh_test.cc rt_bvh.cc)
+  target_compile_features(lusdview_bvh_test PRIVATE cxx_std_17)
+  lusdview_set_warning_flags(lusdview_bvh_test)
+  target_include_directories(lusdview_bvh_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  add_test(NAME lusdview_bvh COMMAND lusdview_bvh_test)
+
   add_executable(lusdview_lightrt_bridge_test
       tests/lightrt_bridge_test.cc
       lighting_ies.cc

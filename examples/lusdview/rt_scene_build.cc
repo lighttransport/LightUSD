@@ -415,7 +415,37 @@ MeshBuild BuildOneMesh(const DrawScene& scene, const DrawMeshCPU& m,
   std::vector<int> bidx(ltc);
   for (size_t i = 0; i < ltc; ++i) bidx[i] = static_cast<int>(i);
   mb.blas.reserve(ltc * 2);
-  BuildBvh(mb.blas, bidx, 0, static_cast<int>(ltc), cent, lt);
+  // Binned-SAH BLAS by default (fewer node visits per ray; ~11% faster
+  // bubblegum on the D3D12 wavefront tracer). LUSDVIEW_BVH_MEDIAN=1 keeps the
+  // median split. Traversal stacks are bounded (32 entries for TLAS + BLAS in
+  // the wavefront kernels), so a SAH tree deeper than max(24, median depth)
+  // is rebuilt with the median split.
+  static const bool kMedian = std::getenv("LUSDVIEW_BVH_MEDIAN") != nullptr;
+  bool built = false;
+  if (!kMedian) {
+    const size_t base = mb.blas.size();
+    const int root = BuildBvhSah(mb.blas, bidx, 0, static_cast<int>(ltc), cent, lt);
+    int maxDepth = 0;
+    std::vector<std::pair<int, int>> st{{root, 1}};
+    while (!st.empty()) {
+      const std::pair<int, int> e = st.back();
+      st.pop_back();
+      maxDepth = std::max(maxDepth, e.second);
+      const Node& nd = mb.blas[size_t(e.first)];
+      if (nd.count == 0) { st.push_back({nd.left, e.second + 1}); st.push_back({nd.right, e.second + 1}); }
+    }
+    int medianDepth = 1;
+    for (size_t n = ltc; n > 4; n = (n + 1) / 2) ++medianDepth;
+    if (maxDepth <= std::max(24, medianDepth)) {
+      built = true;
+    } else {
+      fprintf(stderr, "[lusdview] SAH BLAS depth %d > %d (%zu tris); using the median split\n",
+              maxDepth, std::max(24, medianDepth), ltc);
+      mb.blas.resize(base);
+      for (size_t i = 0; i < ltc; ++i) bidx[i] = static_cast<int>(i);
+    }
+  }
+  if (!built) BuildBvh(mb.blas, bidx, 0, static_cast<int>(ltc), cent, lt);
 
   // Emit per-tri arrays in BVH leaf order (so the local blas leaf refs are valid).
   mb.tris.reserve(ltc * 9); mb.nrms.reserve(ltc * 9); mb.cols.reserve(ltc * 12);

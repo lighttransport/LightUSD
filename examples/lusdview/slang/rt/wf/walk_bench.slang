@@ -67,7 +67,11 @@ void main(uint3 gid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
             }
         }
     }
+#if defined(WF_STATS_NODES)
+    float3 outc = float3(float(steps), float(g_wfNodes), float(g_wfTris));
+#else
     float3 outc = float3(float(steps), float(traversals), 1.0);
+#endif
     float4 sum = accumImg[px];
     sum.rgb = pc.sampleIndex == 0u ? outc : sum.rgb + outc;
     sum.a = 1.0;

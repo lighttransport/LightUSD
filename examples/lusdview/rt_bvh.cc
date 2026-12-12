@@ -47,6 +47,119 @@ int BuildBvh(std::vector<Node>& nodes, std::vector<int>& idx, int first, int cou
   return self;
 }
 
+int BuildBvhSah(std::vector<Node>& nodes, std::vector<int>& idx, int first, int count,
+                const std::vector<float>& cent, const std::vector<float>& tris) {
+  constexpr int kBins = 16;
+  constexpr int kMaxLeaf = 4;
+  struct Box {
+    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+    void grow(const Box& b) {
+      for (int k = 0; k < 3; ++k) { lo[k] = std::min(lo[k], b.lo[k]); hi[k] = std::max(hi[k], b.hi[k]); }
+    }
+    float area() const {
+      if (lo[0] > hi[0]) return 0.0f;
+      const float dx = hi[0] - lo[0], dy = hi[1] - lo[1], dz = hi[2] - lo[2];
+      return 2.0f * (dx * dy + dy * dz + dz * dx);
+    }
+  };
+  auto triBox = [&](int t) {
+    Box b;
+    const float* tv = &tris[size_t(t) * 9];
+    for (int v = 0; v < 3; ++v)
+      for (int k = 0; k < 3; ++k) {
+        b.lo[k] = std::min(b.lo[k], tv[v * 3 + k]);
+        b.hi[k] = std::max(b.hi[k], tv[v * 3 + k]);
+      }
+    return b;
+  };
+  struct Task { int node, first, count; };
+  const int root = static_cast<int>(nodes.size());
+  nodes.push_back({});
+  std::vector<Task> stack{{root, first, count}};
+  while (!stack.empty()) {
+    const Task t = stack.back();
+    stack.pop_back();
+    Box bounds, cbounds;
+    for (int i = 0; i < t.count; ++i) {
+      const int tri = idx[t.first + i];
+      bounds.grow(triBox(tri));
+      for (int k = 0; k < 3; ++k) {
+        const float c = cent[size_t(tri) * 3 + k];
+        cbounds.lo[k] = std::min(cbounds.lo[k], c);
+        cbounds.hi[k] = std::max(cbounds.hi[k], c);
+      }
+    }
+    Node nd{};
+    for (int k = 0; k < 3; ++k) { nd.bmin[k] = bounds.lo[k]; nd.bmax[k] = bounds.hi[k]; }
+    if (t.count <= kMaxLeaf) {
+      nd.left = t.first; nd.right = 0; nd.count = t.count;
+      nodes[size_t(t.node)] = nd;
+      continue;
+    }
+    // Binned SAH over centroid bounds; cost = nL * A(L) + nR * A(R).
+    int bestAxis = -1, bestSplit = 0;
+    float bestCost = 1e38f;
+    for (int axis = 0; axis < 3; ++axis) {
+      const float ext = cbounds.hi[axis] - cbounds.lo[axis];
+      if (!(ext > 0.0f)) continue;
+      const float scale = float(kBins) / ext;
+      Box bin[kBins];
+      int cnt[kBins] = {};
+      for (int i = 0; i < t.count; ++i) {
+        const int tri = idx[t.first + i];
+        int b = int((cent[size_t(tri) * 3 + axis] - cbounds.lo[axis]) * scale);
+        b = std::min(std::max(b, 0), kBins - 1);
+        ++cnt[b];
+        bin[b].grow(triBox(tri));
+      }
+      float rightArea[kBins];
+      int rightCount[kBins];
+      Box acc;
+      int n = 0;
+      for (int b = kBins - 1; b > 0; --b) {
+        acc.grow(bin[b]); n += cnt[b];
+        rightArea[b] = acc.area(); rightCount[b] = n;
+      }
+      Box lacc;
+      int ln = 0;
+      for (int b = 0; b < kBins - 1; ++b) {
+        lacc.grow(bin[b]); ln += cnt[b];
+        if (ln == 0 || rightCount[b + 1] == 0) continue;
+        const float cost = float(ln) * lacc.area() + float(rightCount[b + 1]) * rightArea[b + 1];
+        if (cost < bestCost) { bestCost = cost; bestAxis = axis; bestSplit = b; }
+      }
+    }
+    int mid;
+    if (bestAxis >= 0) {
+      const float scale = float(kBins) / (cbounds.hi[bestAxis] - cbounds.lo[bestAxis]);
+      const float lo = cbounds.lo[bestAxis];
+      auto it = std::partition(idx.begin() + t.first, idx.begin() + t.first + t.count, [&](int tri) {
+        int b = int((cent[size_t(tri) * 3 + bestAxis] - lo) * scale);
+        return std::min(std::max(b, 0), kBins - 1) <= bestSplit;
+      });
+      mid = static_cast<int>(it - idx.begin());
+    } else {
+      mid = t.first;  // all centroids coincide
+    }
+    if (mid <= t.first || mid >= t.first + t.count) {  // degenerate: median split
+      int axis = 0;
+      for (int k = 1; k < 3; ++k)
+        if (cbounds.hi[k] - cbounds.lo[k] > cbounds.hi[axis] - cbounds.lo[axis]) axis = k;
+      mid = t.first + t.count / 2;
+      std::nth_element(idx.begin() + t.first, idx.begin() + mid, idx.begin() + t.first + t.count,
+                       [&](int a, int b) { return cent[size_t(a) * 3 + axis] < cent[size_t(b) * 3 + axis]; });
+    }
+    const int left = static_cast<int>(nodes.size());
+    nodes.push_back({});
+    nodes.push_back({});
+    nd.left = left; nd.right = left + 1; nd.count = 0;
+    nodes[size_t(t.node)] = nd;
+    stack.push_back({left + 1, mid, t.first + t.count - mid});
+    stack.push_back({left, t.first, mid - t.first});
+  }
+  return root;
+}
+
 namespace {
 
 // Serial in-place TLAS builder over instance world-AABB centroids; appends to
