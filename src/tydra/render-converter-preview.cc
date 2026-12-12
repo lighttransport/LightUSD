@@ -271,8 +271,12 @@ bool RenderSceneConverter::Impl::ExtractOpenPBRSurface(const Stage& stage,
     out->subsurface_radius = subsurfaceRadiusScale;
     out->subsurface_scale = subsurfaceRadius;
   }
-  ExtractShaderParam(stage, shader_prim, "subsurface_anisotropy",
-                     &out->subsurface_anisotropy, scene);
+  // OpenPBR names the phase-function anisotropy subsurface_scatter_anisotropy
+  // (subsurface_anisotropy is the standard_surface name); accept either.
+  if (!ExtractShaderParam(stage, shader_prim, "subsurface_scatter_anisotropy",
+                          &out->subsurface_anisotropy, scene))
+    ExtractShaderParam(stage, shader_prim, "subsurface_anisotropy",
+                       &out->subsurface_anisotropy, scene);
 
   ExtractShaderParam(stage, shader_prim, "coat_weight", &out->coat_weight, scene);
   ExtractShaderParam(stage, shader_prim, "coat_color", &out->coat_color, scene);
