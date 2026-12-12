@@ -36,6 +36,9 @@
 #if WF_KERNEL == 3
 #define LUSDVIEW_SW_WF_DEFER_SHADOW 1
 #endif
+#if !defined(WF_NO_SSS_GUIDE)
+#define LUSDVIEW_SW_SSS_GUIDE 1  // PtState layout for every wavefront kernel; runtime switch in walk
+#endif
 #include "../vk/swbvh_path_shared.slang"
 
 [[vk::binding(40, 0)]] RWStructuredBuffer<PtState> wfPaths : register(u2);
@@ -313,7 +316,10 @@ void main(uint3 gid : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
   wfQueue[WF_Q_SORTED * total + base + wfAppendKeyed(WF_C_BCUR, b)] = idx;
 #elif WF_KERNEL == 4
   uint inSlot = wfStepIndex % 3u, outSlot = (wfStepIndex + 1u) % 3u;
-  uint steps = wfStepCount & 0x3fffffffu;
+  uint steps = wfStepCount & 0x1fffffffu;
+#if defined(LUSDVIEW_SW_SSS_GUIDE)
+  g_sssGuide = ((wfStepCount >> 29u) & 1u) != 0u;  // LUSDVIEW_SSS_GUIDE=1
+#endif
   bool lastDispatch = (wfStepCount >> 31u) != 0u;
   uint nextPar = ((wfStepCount >> 30u) & 1u) ^ 1u;
   if (lin == 0u) wfCounters[(wfStepIndex + 2u) % 3u] = 0u;

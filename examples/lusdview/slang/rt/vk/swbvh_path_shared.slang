@@ -1948,6 +1948,12 @@ struct PtState {
   int mediumInstance[8]; int mediumDepth; int heroChannel;
   float walkFlight;
   int iid; int tri; float2 bc; bool front; float hitT; bool meshHit;
+#if defined(LUSDVIEW_SW_SSS_GUIDE)
+  // Dwivedi-guided walk (see swSssGuide*): entry normal (outward), phase
+  // density of the current segment's direction, technique | hero << 4
+  // (-1: unguided segment, e.g. the first one after entering).
+  float3 walkN; float walkPhase; int walkTech;
+#endif
 };
 
 void ptInit(inout PtState st, float3 ro, float3 rd, uint seed) {
@@ -1969,18 +1975,71 @@ void ptInit(inout PtState st, float3 ro, float3 rd, uint seed) {
   st.walkFlight = 0.0;
   st.iid = - 1; st.tri = - 1; st.bc = float2(0.0); st.front = true;
   st.hitT = 1.0e30; st.meshHit = false;
+#if defined(LUSDVIEW_SW_SSS_GUIDE)
+  st.walkN = float3(0.0, 0.0, 1.0); st.walkPhase = 0.0; st.walkTech = - 1;
+#endif
 }
+
+#if defined(LUSDVIEW_SW_SSS_GUIDE)
+// Dwivedi-guided subsurface walk (zero-variance theory; Krivanek & d'Eon
+// 2014, Meng et al. 2016; the Cycles random walk, D9932). After each scatter
+// the direction comes from a mixture: the phase function, or a Dwivedi lobe
+// around the entry normal (toward the surface, or away from it), whose flight
+// is stretched or shortened along the normal. The path weight divides by the
+// full mixture density over channels and techniques, so it stays unbiased.
+// Runtime switch: g_sssGuide (the walk kernel sets it).
+static bool g_sssGuide = false;
+static const float kSssGuideBackward = 0.1;  // share of guided samples pointing inward
+
+float swSssGuideFraction(float g) { return 1.0 - max(0.5, pow(abs(g), 0.125)); }
+
+// Dwivedi diffusion length v(alpha) (Meng et al. 2016, Eq. 67); > 1.
+float3 swSssDiffusionLength(float3 a)
+{
+  a = clamp(a, float3(1.0e-4), float3(0.999999));
+  return float3(1.0) / sqrt(max(float3(1.0) - pow(a, float3(2.44294) - 0.0215813 * a + 0.578637 / a),
+                                float3(1.0e-12)));
+}
+
+float swSssHgPdf(float cosT, float g)
+{
+  float g2 = g * g;
+  float den = max(1.0 + g2 - 2.0 * g * cosT, 1.0e-6);
+  return (1.0 - g2) / (12.5663706 * den * sqrt(den));
+}
+
+// Guiding applies to this walk (every active channel has a finite v > 1).
+bool swSssGuideOk(PtState st, float3 act, out float3 v)
+{
+  v = swSssDiffusionLength(st.scatterAlbedo);
+  return g_sssGuide && swSssGuideFraction(st.scatterG) > 0.0 &&
+         all((v > float3(1.0001)) || (act < float3(0.5)));
+}
+#endif
 
 int ptBeforeTrace(inout PtState st) {
   if (st.inSubsurface) {
     float3 act = float3((st.sigma > float3(0.0)));
     float wsum = dot(st.walkW, act);
     if (! (wsum > 0.0)) return PT_BREAK;
-    float up = swRandom(st.seed) * wsum, stk;
+    float stk;
+#if defined(LUSDVIEW_SW_SSS_GUIDE)
+    if (g_sssGuide && st.walkTech >= 0) {
+      uint hero = uint(st.walkTech) >> 4u, tech = uint(st.walkTech) & 15u;
+      float3 v = swSssDiffusionLength(st.scatterAlbedo);
+      float vh = hero == 0u ? v.x : (hero == 1u ? v.y : v.z);
+      float c = dot(st.rd, st.walkN);
+      float stretch = tech == 1u ? 1.0 - c / vh : (tech == 2u ? 1.0 + c / vh : 1.0);
+      stk = (hero == 0u ? st.sigma.x : (hero == 1u ? st.sigma.y : st.sigma.z)) * stretch;
+    } else
+#endif
+    {
+    float up = swRandom(st.seed) * wsum;
     if (act.x > 0.0 && up < st.walkW.x) stk = st.sigma.x;
     else {
       if (act.x > 0.0) up -= st.walkW.x;
       stk = (act.y > 0.0 && (up < st.walkW.y || act.z <= 0.0)) ? st.sigma.y : st.sigma.z;
+    }
     }
     float flight = - log(max(1.0e-7, 1.0 - swRandom(st.seed))) / max(stk, 1.0e-5);
     st.walkFlight = flight;
@@ -2000,12 +2059,66 @@ int ptWalkStep(inout PtState st, uint maxSubsurfaceEvents) {
     float3 e = exp(- st.sigma * d);
     if (scatter) e *= st.sigma;
     float den = dot(st.walkW * e, act) / wsum;
+#if defined(LUSDVIEW_SW_SSS_GUIDE)
+    float3 fe = e;  // f / phase for the guided estimator
+    if (g_sssGuide && st.walkTech >= 0) {
+      // Full density of this (direction, distance) over channels and techniques.
+      float3 v = swSssDiffusionLength(st.scatterAlbedo);
+      float3 lg = log((v + float3(1.0)) / (v - float3(1.0)));
+      float c = dot(st.rd, st.walkN);
+      float gf = swSssGuideFraction(st.scatterG);
+      float3 sf = st.sigma * (float3(1.0) - c / v), sb = st.sigma * (float3(1.0) + c / v);
+      float3 tf = exp(- sf * d), tb = exp(- sb * d);
+      if (scatter) { tf *= sf; tb *= sb; }
+      float3 df = float3(1.0) / ((v - c) * lg * 6.28318531);
+      float3 db = float3(1.0) / ((v + c) * lg * 6.28318531);
+      float3 pj = gf * ((1.0 - kSssGuideBackward) * df * tf + kSssGuideBackward * db * tb) +
+                  (1.0 - gf) * st.walkPhase * e;
+      den = dot(st.walkW * pj, act) / wsum;
+      fe = st.walkPhase * e;
+    }
+    if (! (den > 0.0)) return PT_BREAK;
+    float3 g = scatter ? st.scatterAlbedo * fe : fe;
+#else
     if (! (den > 0.0)) return PT_BREAK;
     float3 g = scatter ? st.scatterAlbedo * e : e;
+#endif
     st.walkW = lerp(st.walkW, st.walkW * g / den, act);
   }
   if (scatter) {
-    st.ro += st.rd * flight; st.rd = swPtHg(st.rd, st.scatterG, st.seed);
+    st.ro += st.rd * flight;
+#if defined(LUSDVIEW_SW_SSS_GUIDE)
+    float3 gv;
+    st.walkTech = - 1;
+    if (st.subsurfaceEvents + 2u < maxSubsurfaceEvents && swSssGuideOk(st, act, gv)) {
+      // Hero channel by walk weight; it samples both direction and flight.
+      float up = swRandom(st.seed) * wsum;
+      uint hero = 2u;
+      if (act.x > 0.0 && up < st.walkW.x) hero = 0u;
+      else {
+        if (act.x > 0.0) up -= st.walkW.x;
+        if (act.y > 0.0 && (up < st.walkW.y || act.z <= 0.0)) hero = 1u;
+      }
+      float gf = swSssGuideFraction(st.scatterG);
+      float u = swRandom(st.seed);
+      uint tech = u < gf * (1.0 - kSssGuideBackward) ? 1u : (u < gf ? 2u : 0u);
+      float3 old = st.rd;
+      if (tech == 0u) {
+        st.rd = swPtHg(old, st.scatterG, st.seed);
+      } else {
+        float vh = hero == 0u ? gv.x : (hero == 1u ? gv.y : gv.z);
+        float lh = log((vh + 1.0) / (vh - 1.0));
+        float c = clamp(vh - (vh + 1.0) * exp(- swRandom(st.seed) * lh), - 1.0, 1.0);
+        if (tech == 2u) c = - c;
+        float s = sqrt(max(0.0, 1.0 - c * c)), phi = 6.28318531 * swRandom(st.seed);
+        float3 t, b; swPtBasis(st.walkN, 0.0, t, b);
+        st.rd = normalize(t * (s * cos(phi)) + b * (s * sin(phi)) + st.walkN * c);
+      }
+      st.walkPhase = swSssHgPdf(dot(old, st.rd), st.scatterG);
+      st.walkTech = int(tech | (hero << 4u));
+    } else
+#endif
+    st.rd = swPtHg(st.rd, st.scatterG, st.seed);
     ++ st.subsurfaceEvents; -- st.bounce;
 #if defined(LUSDVIEW_SW_STATS)
 #if LUSDVIEW_SW_STATS == 1
@@ -2302,6 +2415,10 @@ int ptAfterSurfaceMain(inout PtState st, SwPtSurface s, uint maxDepth,
 
     st.ro = s.p - s.ng * 1.0e-5; st.rd = swPtCosine(- s.n, st.seed);
     if (dot(st.rd, s.ng) >= 0.0) st.rd = swPtCosine(- s.ng, st.seed);
+#if defined(LUSDVIEW_SW_SSS_GUIDE)
+    st.walkN = dot(s.ng, st.rd) < 0.0 ? s.ng : - s.ng;  // outward at the entry
+    st.walkTech = - 1; st.walkPhase = 0.0;
+#endif
     st.inSubsurface = true; return PT_NEXT;
   } else if ( (xi -= wc) < 0.0) {
     float pdf;

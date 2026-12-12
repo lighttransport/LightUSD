@@ -96,8 +96,7 @@ Rough cost and accuracy order, cheapest first.
    start by symmetry, anisotropic g via similarity-reduced coefficients only
    inside the jump). Near the surface, normal steps. Opt-in
    (`LUSDVIEW_SSS_JUMP=1`); the default walk stays byte-identical.
-2. **Dwivedi sampling** as a complementary noise reduction near boundaries
-   (as in Cycles), checked against the unbiased walk.
+2. **Dwivedi sampling** (implemented, opt-in, see section 6).
 3. Learned models only if 1-2 fall short; they add a training pipeline.
 
 ## 5. Result: sphere-jump walk (implemented, measured, dropped)
@@ -136,11 +135,30 @@ saves. Sphere jumps pay off for deep, volume-dominated transport (thick
 media lit from inside, very long walks hitting the event cap), not for
 translucent objects lit from outside.
 
-## 6. Next candidates
+## 6. Result: Dwivedi-guided walk (implemented, opt-in)
 
-- Dwivedi / zero-variance guiding (Cycles D9932): shortens the near-surface
-  walks themselves and lowers noise; measure as equal-time error, not just
-  speed.
+D3D12 wavefront tracer, `LUSDVIEW_SSS_GUIDE=1` (default off; output with it
+off is byte-identical). After each scatter event the walk samples, as in
+Cycles, either the phase function or a Dwivedi lobe around the entry normal
+(toward the surface 90% of guided samples, away 10%) with a flight stretched
+along the normal; guided fraction 1 - max(0.5, |g|^0.125). One hero channel
+(by walk weight) samples both direction and flight, and the path weight
+divides by the full density over channels and techniques, so the estimate is
+unbiased. Not guided: the first segment after entry, and the last events
+before the event cap.
+
+RX 570, bubblegum: walk kernel 1.03 -> 0.86 s per 4 spp at 512² (0.78 ->
+0.74 s/spp). Against a 1024-spp reference at 128²/128 spp (two seeds):
+
+| | unguided | guided |
+|---|---|---|
+| relRMSE | 0.28, 2.05 (firefly) | 0.22, 0.23 |
+| mean luminance ratio | 0.9999, 1.0080 | 0.9985, 0.9993 |
+
+## 7. Next candidates
+
+- Guiding by default once checked on more scenes (thin geometry, high
+  anisotropy) and ported to the Vulkan/HIP/CUDA walks.
 - A cheaper near-surface step: the walk is latency-bound on BVH traversal
   close to dense geometry; a per-material local surface proxy (Vicini-style
   polynomial, fitted at walk entry) could replace traversal for flights that

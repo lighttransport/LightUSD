@@ -62,7 +62,7 @@ constexpr UINT kUavCount = 9;     // u0..u8 (u2-u8: wavefront path state)
 // Wavefront element strides (bytes): the HLSL structured layout of
 // PtState / SwPtSurface (4-byte scalars, float3 = 12 bytes); checked against
 // the DXIL reflection (dxc -Fc) when the kernels are built.
-constexpr UINT kWfPathStride = 436;
+constexpr UINT kWfPathStride = 456;  // PtState incl. the guided-walk fields
 constexpr UINT kWfSurfStride = 316;
 constexpr UINT kWfShadowStride = 72;  // WfShadowReq (5 x float3 + 3 x 4 bytes)
 constexpr UINT kSamplerCount = 259;  // s0..s258
@@ -1046,6 +1046,9 @@ bool D3D12RayTracer::trace(const D3D12TraceParams& p, int w, int h,
     walkDispatches = std::max(walkDispatches, 1u);
     walkSteps = std::max(walkSteps, 1u);
     const uint32_t kMaxRounds = 1024u;
+    // Dwivedi-guided subsurface walk (doc/sss.md), opt-in.
+    const char* guideEnv = std::getenv("LUSDVIEW_SSS_GUIDE");
+    const bool sssGuide = guideEnv && std::atoi(guideEnv) != 0;
     // LUSDVIEW_D3D12_WF_TIMING=1: GPU time per kernel type.
     const bool timing = std::getenv("LUSDVIEW_D3D12_WF_TIMING") != nullptr;
     uint32_t roundsPerSubmit = 2u;
@@ -1089,7 +1092,8 @@ bool D3D12RayTracer::trace(const D3D12TraceParams& p, int w, int h,
         dispatchK(1, r, 0u);
         stamp(1);
         for (uint32_t i = 0; i < walkDispatches; ++i)
-          dispatchK(4, i, walkSteps | ((r & 1u) << 30) | (i + 1 == walkDispatches ? 1u << 31 : 0u));
+          dispatchK(4, i, walkSteps | (sssGuide ? 1u << 29 : 0u) | ((r & 1u) << 30) |
+                              (i + 1 == walkDispatches ? 1u << 31 : 0u));
         stamp(2);
         dispatchK(6, r, 0u);
         stamp(3);
