@@ -367,6 +367,25 @@ struct D3D12RayTracer::Impl {
     d.pRootSignature = rootSignature.Get();
     d.CS.pShaderBytecode = full ? kSlangSwbvhPathFullDxil : kSlangSwbvhPathDxil;
     d.CS.BytecodeLength = full ? kSlangSwbvhPathFullDxilSize : kSlangSwbvhPathDxilSize;
+    // LUSDVIEW_D3D12_DXIL=<file>: load this variant's DXIL from disk
+    // (compiler/optimization experiments without a rebuild).
+    std::vector<char> fileDxil;
+    if (const char* path = std::getenv(full ? "LUSDVIEW_D3D12_DXIL_FULL"
+                                            : "LUSDVIEW_D3D12_DXIL")) {
+      if (FILE* f = std::fopen(path, "rb")) {
+        std::fseek(f, 0, SEEK_END);
+        fileDxil.resize(static_cast<size_t>(std::ftell(f)));
+        std::fseek(f, 0, SEEK_SET);
+        fileDxil.resize(std::fread(fileDxil.data(), 1, fileDxil.size(), f));
+        std::fclose(f);
+      }
+      if (fileDxil.empty()) { *err = std::string("cannot read DXIL ") + path; return false; }
+      d.CS.pShaderBytecode = fileDxil.data();
+      d.CS.BytecodeLength = fileDxil.size();
+      LOGI("D3D12: DXIL from %s (%zu bytes)", path, fileDxil.size());
+    }
+    LOGI("D3D12: creating compute pipeline%s (driver compile)...",
+         full ? " (MaterialX)" : "");
     const auto start = std::chrono::steady_clock::now();
     pipeline.Reset();
     HRESULT hr = device->CreateComputePipelineState(&d, IID_PPV_ARGS(&pipeline));
@@ -442,6 +461,7 @@ bool D3D12RayTracer::init(int adapterIndex, std::string* err) {
     }
   }
   if (!d.device) { *err = "no D3D12 feature level 12.0 hardware adapter"; return false; }
+  LOGI("D3D12: device on %s", d.adapterName.c_str());
 
   D3D12_FEATURE_DATA_SHADER_MODEL sm{D3D_SHADER_MODEL_6_6};
   if (FAILED(d.device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm,
