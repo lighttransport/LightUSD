@@ -4366,6 +4366,7 @@ bool CopyPublicMaterial(const lightusd_stage* stage, const std::string& path,
     LUSDVIEW_READ_OPENPBR_PARAM(subsurface_color);
     LUSDVIEW_READ_OPENPBR_PARAM(subsurface_radius);
     LUSDVIEW_READ_OPENPBR_PARAM(subsurface_scale);
+    LUSDVIEW_READ_OPENPBR_PARAM(subsurface_anisotropy);
     LUSDVIEW_READ_OPENPBR_PARAM(coat_weight);
     LUSDVIEW_READ_OPENPBR_PARAM(coat_color);
     LUSDVIEW_READ_OPENPBR_PARAM(coat_roughness);
