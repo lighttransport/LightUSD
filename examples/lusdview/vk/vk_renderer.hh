@@ -1333,6 +1333,22 @@ class VulkanRenderer final : public Renderer {
   std::vector<int> pendingMaterialConstants_;
   std::vector<DrawTextureCPU> rtTexturesCpu_;
   std::vector<DrawLightCPU> rtLightsCpu_;
+  // Ray tracers read Ptex face rects from the CPU texture table, but streamed
+  // Ptex pages only reach the raster image. rtTexturesForTracing() returns
+  // rtTexturesCpu_, or (when a streamed Ptex texture exists) a cached copy
+  // with those atlases rebuilt fully resident plus matching GPU images.
+  const std::vector<DrawTextureCPU>& rtTexturesForTracing();
+  VkImageView rtPtexView(size_t slot) const;
+  void destroyRtResidentPtex();
+  struct RtResidentPtex {
+    size_t slot{0};
+    VkImage img{VK_NULL_HANDLE};
+    VkDeviceMemory mem{VK_NULL_HANDLE};
+    VkImageView view{VK_NULL_HANDLE};
+  };
+  std::vector<DrawTextureCPU> rtResidentTextures_;
+  std::vector<RtResidentPtex> rtResidentPtex_;
+  std::vector<uintptr_t> rtResidentKey_;
 
   // Last frame parameters (copied; caller's pointers are transient)
   bool hasParams_{false};

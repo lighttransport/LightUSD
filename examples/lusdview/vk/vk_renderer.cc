@@ -25,6 +25,7 @@
 #include "lod_math.hh"  // UnitCubeCorner, kBoxIndices (shared box proxy geometry)
 #include "log.hh"
 #include "rt_scene_build.hh"  // kRtLightParamFloats, PackRtLightParams
+#include "ptex_atlas.hh"            // MakePtexAtlasResident
 #include "sw_bvh_scene.hh"
 #include "scene_optimize.hh"
 #include "preview_gpu_budget.hh"
@@ -11427,7 +11428,7 @@ void VulkanRenderer::rebuildRtTextureTable() {
   rtMatGraphMem_ = VK_NULL_HANDLE;
 
   HostTextureTable textures;
-  BuildHostTextureTable(rtTexturesCpu_, rtMaterialsCpu_, &textures,
+  BuildHostTextureTable(rtTexturesForTracing(), rtMaterialsCpu_, &textures,
                         &rtLightsCpu_, rtTextureBudgetBytes_);
   matGraph_.assign(rtMaterialsCpu_.size() * kRtMaterialGraphFloats, 0.0f);
   for (size_t i = 0; i < rtMaterialsCpu_.size(); ++i)
@@ -12249,7 +12250,7 @@ void VulkanRenderer::rebuildTlas() {
                    lrtMats.data(), &rtMatLightRtBuf_, &rtMatLightRtMem_);
   if (rebuildRtTextures) {
     HostTextureTable rtTextures;
-    BuildHostTextureTable(rtTexturesCpu_, rtMaterialsCpu_, &rtTextures,
+    BuildHostTextureTable(rtTexturesForTracing(), rtMaterialsCpu_, &rtTextures,
                           &rtLightsCpu_, rtTextureBudgetBytes_);
     matGraph_.assign(rtMaterialsCpu_.size() * kRtMaterialGraphFloats, 0.0f);
     for (size_t i = 0; i < rtMaterialsCpu_.size(); ++i)
@@ -12547,9 +12548,7 @@ void VulkanRenderer::rebuildTlas() {
   }
   for (size_t i = 0; i < ptexImages.size(); ++i) {
     ptexImages[i].sampler = sampler_;
-    ptexImages[i].imageView =
-        (i < texSlotViews_.size() && texSlotViews_[i]) ? texSlotViews_[i]
-                                                        : whiteView_;
+    ptexImages[i].imageView = rtPtexView(i);
     ptexImages[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   }
   w[17].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -13399,7 +13398,7 @@ void VulkanRenderer::rebuildSwMaterialLightSSBOs() {
 
   // Packing is shared with the D3D12 host (sw_bvh_scene.cc).
   SwBvhMaterialData packed;
-  BuildSwBvhMaterialData(rtMaterialsCpu_, rtTexturesCpu_, rtLightsCpu_,
+  BuildSwBvhMaterialData(rtMaterialsCpu_, rtTexturesForTracing(), rtLightsCpu_,
                          rtTextureBudgetBytes_, &packed);
   matGraph_ = rtMaterialsCpu_.empty() ? std::vector<float>{} : packed.graphRows;
   lightParams_ = rtLightsCpu_.empty() ? std::vector<float>{} : packed.lightRows;
@@ -13692,9 +13691,7 @@ void VulkanRenderer::rebuildSwBvh() {
   }
   for (size_t i = 0; i < ptexImages.size(); ++i) {
     ptexImages[i].sampler = sampler_;
-    ptexImages[i].imageView =
-        (i < texSlotViews_.size() && texSlotViews_[i]) ? texSlotViews_[i]
-                                                        : whiteView_;
+    ptexImages[i].imageView = rtPtexView(i);
     ptexImages[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   }
   VkWriteDescriptorSet w[31]{};
@@ -18503,10 +18500,81 @@ void VulkanRenderer::destroySwapchain() {
   }
 }
 
+const std::vector<DrawTextureCPU>& VulkanRenderer::rtTexturesForTracing() {
+  std::vector<uintptr_t> key;
+  for (size_t i = 0; i < rtTexturesCpu_.size(); ++i) {
+    const DrawTextureCPU& t = rtTexturesCpu_[i];
+    if (!t.isPtex || t.ptexPhysicalCacheSlots == 0 || !t.HasPtexSourceData()) continue;
+    key.insert(key.end(), {uintptr_t(i), uintptr_t(t.PtexSourceData().data()),
+                           uintptr_t(t.PtexSourceData().size()), uintptr_t(t.srgb),
+                           uintptr_t(t.ptexTileEdge), uintptr_t(t.ptexGutter)});
+  }
+  if (key.empty()) {
+    if (!rtResidentKey_.empty()) {
+      destroyRtResidentPtex();
+      rtResidentTextures_.clear();
+      rtResidentKey_.clear();
+    }
+    return rtTexturesCpu_;
+  }
+  if (key != rtResidentKey_ || rtResidentTextures_.size() != rtTexturesCpu_.size()) {
+    if (device_) vkDeviceWaitIdle(device_);
+    destroyRtResidentPtex();
+    rtResidentKey_ = key;
+    std::vector<size_t> slots;
+    for (size_t k = 0; k < key.size(); k += 6) slots.push_back(size_t(key[k]));
+    // Copy everything except the streamed atlases (rebuilt below).
+    rtResidentTextures_.clear();
+    rtResidentTextures_.reserve(rtTexturesCpu_.size());
+    for (const DrawTextureCPU& t : rtTexturesCpu_) rtResidentTextures_.push_back(t);
+    size_t mb = 256;
+    if (const char* e = std::getenv("LUSDVIEW_RT_PTEX_RESIDENT_MB")) mb = size_t(std::max(1, std::atoi(e)));
+    for (size_t slot : slots) {
+      DrawTextureCPU& t = rtResidentTextures_[slot];
+      std::string err;
+      if (!MakePtexAtlasResident(&t, mb << 20, &err)) {
+        LOGW("[vk_rt] Ptex slot %zu: resident rebuild failed (%s); fallback faces only",
+             slot, err.c_str());
+        continue;
+      }
+      RtResidentPtex r;
+      r.slot = slot;
+      if (!createTextureImage(t.image, &r.img, &r.mem, &r.view, nullptr, t.srgb)) {
+        LOGW("[vk_rt] Ptex slot %zu: resident image upload failed", slot);
+        t = rtTexturesCpu_[slot];
+        continue;
+      }
+      LOGI("[vk_rt] Ptex slot %zu: streamed atlas rebuilt resident for ray tracing (%dx%d)",
+           slot, t.image.width, t.image.height);
+      rtResidentPtex_.push_back(r);
+    }
+  }
+  return rtResidentTextures_;
+}
+
+VkImageView VulkanRenderer::rtPtexView(size_t slot) const {
+  for (const RtResidentPtex& r : rtResidentPtex_)
+    if (r.slot == slot) return r.view;
+  return (slot < texSlotViews_.size() && texSlotViews_[slot]) ? texSlotViews_[slot] : whiteView_;
+}
+
+void VulkanRenderer::destroyRtResidentPtex() {
+  for (RtResidentPtex& r : rtResidentPtex_) {
+    if (r.view) vkDestroyImageView(device_, r.view, nullptr);
+    if (r.img) vkDestroyImage(device_, r.img, nullptr);
+    if (r.mem) vkFreeMemory(device_, r.mem, nullptr);
+  }
+  rtResidentPtex_.clear();
+}
+
 void VulkanRenderer::shutdown() {
   // The warm worker owns temporary Vulkan objects and must finish before any
   // device-owned layout or render pass is released.
   if (oitPromotionJob_.valid()) oitPromotionJob_.wait();
+  if (device_) {
+    vkDeviceWaitIdle(device_);
+    destroyRtResidentPtex();
+  }
   if (oitPromotion_ && device_) {
     for (auto pipeline : oitPromotion_->pipelines)
       if (pipeline) vkDestroyPipeline(device_, pipeline, nullptr);

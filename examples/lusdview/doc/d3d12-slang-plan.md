@@ -176,9 +176,11 @@ Known differences and gaps:
   atlases (page cache, `--ptex-initial-faces`) are rebuilt fully resident
   from the Ptex source for D3D12 (`MakePtexAtlasResident`, per-texture budget
   `LUSDVIEW_D3D12_PTEX_MB`, default 256): a 32-face grid with 31 lazy faces
-  renders identical to the non-streamed load. The Vulkan compute-BVH path
-  tracer still shows unloaded streamed faces black (pre-existing; its texel
-  table keeps the placeholder face rects).
+  renders identical to the non-streamed load. The Vulkan ray tracers use
+  the same rebuild (`rtTexturesForTracing()`, cached, with matching GPU images
+  for the Ptex slots; `LUSDVIEW_RT_PTEX_RESIDENT_MB`); before, unloaded
+  streamed faces rendered black there. Grid test: Vulkan streamed == Vulkan
+  plain == D3D12 plain (relRMSE 0.0000).
 - RX 9070 XT / NVIDIA D3D12 smoke test not done.
 
 ## Verification
