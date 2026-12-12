@@ -1,0 +1,117 @@
+# Subsurface scattering: algorithm survey and direction for lusdview
+
+Status: survey (2026-12). Goal: an algorithm between the cheap approximations
+(screen-space blur, dipole-type profiles) and the brute-force volumetric
+random walk, judged on both speed and accuracy.
+
+## 1. Where lusdview stands
+
+- All path tracers (Vulkan compute-BVH, D3D12 wavefront, HIP/CUDA) use a
+  volumetric random walk (`ptWalkStep`,
+  `examples/lusdview/slang/rt/vk/swbvh_path_shared.slang`): exponential
+  flights, Henyey-Greenstein phase, chromatic walk weights, up to
+  `--pt-max-sss-events` (256) events, then a Lambertian walk exit.
+- It matches Cycles' random walk on the shader balls (bubblegum 1.0018 mean
+  luminance at 256²/512 spp).
+- Cost: on the RX 570 the walk is ~1/3 of bubblegum's frame time; every step
+  is a BVH traversal (~36 node visits). Steps are spent mostly deep inside the
+  medium, where the light is already diffuse and the geometry far away.
+
+## 2. Families of methods
+
+Rough cost and accuracy order, cheapest first.
+
+### 2.1 Screen- and texture-space diffusion
+- Texture-space diffusion (d'Eon & Luebke 2007) and separable screen-space
+  SSS (Jimenez et al. 2015): blur irradiance with a diffusion profile.
+- Real time; ignore geometry behind the visible surface (no back-lighting
+  through thin parts without extra transmittance hacks). Not usable in a path
+  tracer as-is.
+
+### 2.2 Analytic BSSRDF profiles (diffusion)
+- Classical dipole (Jensen et al. 2001), multipole for thin slabs (Donner &
+  Jensen 2005), quantized diffusion (d'Eon & Irving 2011), photon beam
+  diffusion (Habel et al. 2013; an "Efficient PBD for directional SSS"
+  follow-up appeared in IEEE TVCG 31(9), 2025), directional dipole (Frisvad
+  et al. 2014), Christensen-Burley empirical profile (2015).
+- Used as "probe-ray" BSSRDFs in production (sample radius from the profile,
+  project onto the surface with probe rays).
+- Cheap and low-noise, but derived for a semi-infinite flat slab: they lose
+  energy or glow wrongly on thin, concave and highly curved geometry, and
+  cannot represent internal occluders or multiple materials.
+
+### 2.3 Volumetric random walk (path-traced SSS)
+- Disney Hyperion (Chiang et al. 2016, "Practical and controllable SSS"),
+  Pixar RenderMan (Wrenninge et al. 2017, non-exponential flights), Arnold,
+  Cycles ("Random Walk").
+- Exact for the medium model; handles any geometry. Cost grows with albedo
+  and optical thickness (number of events ~ thickness² in the diffusive
+  regime), and so does noise.
+
+### 2.4 Variance reduction for random walks
+- Zero-variance / Dwivedi sampling (Křivánek & d'Eon 2014; Meng et al. 2016):
+  bias the direction and flight sampling toward the surface, shortening walks
+  and evening out throughput. Implemented in Cycles (D9932): shorter walks,
+  noticeably less noise.
+- Volume path guiding from the zero-variance theory (Herholz et al. 2019):
+  learned caches of the adjoint solution guide all decisions.
+- Resampling (ReSTIR) of SSS paths; the SIGGRAPH 2025 Advances talk "Real-time
+  SSS via hybrid ReSTIR path tracing and diffusion" combines resampled walks
+  with a diffusion fallback, using offline random walks as reference.
+
+### 2.5 Learned in-between models
+- Shape-adaptive learned SSS (Vicini, Koltun & Jakob 2019): fit a low-order
+  polynomial to the local geometry, a network samples the exit point and
+  absorption in one step. Near random-walk quality at a fraction of the cost;
+  needs a trained model and a learned-sampler runtime.
+- Neural BSSRDFs (e.g. arXiv 2312.15711, heterogeneous media) and real-time
+  neural translucency (diffusion-block models, <0.5 ms/frame): object- or
+  material-specific training, not general.
+
+### 2.6 Accelerated walks in the diffusive regime
+- Walk-on-spheres style: when the walker is far from every boundary, replace
+  the many steps inside the largest empty sphere by one jump with the known
+  (tabulated) exit distribution of that sphere. Exact up to the table; the
+  boundary region is still walked step by step, so thin and curved geometry
+  stays correct.
+
+## 3. Comparison
+
+| method | cost | thin / curved geometry | noise | needs training |
+|---|---|---|---|---|
+| screen space | lowest | wrong | none | no |
+| analytic profile + probes | low | approximate | low | no |
+| random walk | high | exact | high | no |
+| random walk + Dwivedi / guiding | medium-high | exact | lower | no (guiding: caches) |
+| learned shape-adaptive | medium | near-exact | low | yes |
+| sphere-jump walk | medium | exact (to table) | like random walk | offline table only |
+
+## 4. Direction for lusdview
+
+1. **Sphere-jump walk** (planned): at a walker position x, a lower bound R on
+   the distance to the nearest surface (BVH closest-point query, any lower
+   bound is safe). If R is many mean free paths, jump to a point on the
+   sphere of radius R using a precomputed table indexed by optical radius and
+   albedo (exit weight per channel, exit-direction distribution; isotropic
+   start by symmetry, anisotropic g via similarity-reduced coefficients only
+   inside the jump). Near the surface, normal steps. Opt-in
+   (`LUSDVIEW_SSS_JUMP=1`); the default walk stays byte-identical.
+2. **Dwivedi sampling** as a complementary noise reduction near boundaries
+   (as in Cycles), checked against the unbiased walk.
+3. Learned models only if 1-2 fall short; they add a training pipeline.
+
+Verification: sphere-table statistics against brute-force walks (1%), renders
+vs brute force at 128²/128 spp (mean luminance within 0.3%), final
+256²/512 spp gate vs Cycles, walk steps and walk-kernel time before/after.
+
+## Sources
+
+- [Real-Time Subsurface Scattering via Hybrid ReSTIR-Path-Tracing and Diffusion (SIGGRAPH 2025 Advances)](https://advances.realtimerendering.com/s2025/content/sss-siggraph-2025-advances-published.pdf)
+- [Efficient Photon Beam Diffusion for Directional Subsurface Scattering (TVCG 2025)](https://researchconnect.stonybrook.edu/en/publications/efficient-photon-beam-diffusion-for-directional-subsurface-scatte/)
+- [Zero-variance theory for efficient subsurface scattering (Křivánek & d'Eon 2014, notes)](https://cgg.mff.cuni.cz/~jaroslav/papers/2014-zerovar/2014-zerovar-notes.pdf)
+- [Volume Path Guiding Based on Zero-Variance Random Walk Theory](https://cim.mcgill.ca/~derek/files/volume-path-guiding-TOG.pdf)
+- [Cycles D9932: Dwivedi guiding for path-traced SSS](https://developer.blender.org/D9932)
+- [Neural BSSRDF (arXiv 2312.15711)](https://arxiv.org/pdf/2312.15711)
+- [Real-Time Neural Homogeneous Translucent Material Rendering Using Diffusion Blocks](https://www.researchgate.net/publication/389633350_Real-Time_Neural_Homogeneous_Translucent_Material_Rendering_Using_Diffusion_Blocks)
+- [A Rapid Hierarchical Rendering Technique for Translucent Materials (Jensen & Buhler)](http://graphics.ucsd.edu/~henrik/papers/fast_bssrdf/fast_bssrdf.pdf)
+- Cited from memory, not re-checked online: Jensen et al. 2001; Donner & Jensen 2005; d'Eon & Irving 2011; Habel et al. 2013; Frisvad et al. 2014; Christensen & Burley 2015; Jimenez et al. 2015; Chiang et al. 2016; Meng et al. 2016; Wrenninge et al. 2017; Vicini et al. 2019.
