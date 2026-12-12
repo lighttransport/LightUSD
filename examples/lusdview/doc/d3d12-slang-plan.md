@@ -146,6 +146,23 @@ What made it fast:
 | Cold driver compile | 115 s | ~17.5 s (shade 15.3 s; 5 pipelines in parallel) |
 | 512² | ~365 s/spp (from 64²) | 0.96 s/spp |
 
+Shadow-ray split (later the same day): probes (`WF_PROBE_NO_SHADOW`,
+`WF_PROBE_NO_NEE`) showed shadow traversal was ~60% of shade GPU time and
+nearly all of its 15 s compile. Shade now records up to three shadow rays per
+path with their unoccluded weight (contributions are linear in visibility)
+and kernel 5 (`shadow`) traces them, with an exact any-hit pre-pass
+(`wfTraceAny`: no hit -> visible, linked blocker -> occluded, else the
+ordered loop).
+
+| RX 570 bubblegum 512² (per 4 spp) | before | after |
+|---|---|---|
+| cold compile, all kernels (parallel) | ~17.5 s | 2.4 s (shadow 2.4, shade 2.7 cold) |
+| shade + shadow GPU | 1.61 s | 0.69 + 0.59 s |
+| total | 0.97 s/spp | 0.92 s/spp |
+
+128²/128 spp parity vs Vulkan unchanged on all four materials. The walk
+kernel (1.25 s per 4 spp) is now the largest cost.
+
 Gate, Windows RX 570, 256²/512 spp vs Cycles, ball crop (no TDR):
 
 | Material | crop lum | R | G | B | Time |

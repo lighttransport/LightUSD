@@ -8,6 +8,9 @@
 //   2 surface  swResolvePtSurface (MaterialX graph + textures) -> wfSurf
 //   3 shade    ptAfterTrace + ptAfterSurfaceMain/WalkExit (NEE, BSDF, RR)
 //   4 walk     a few subsurface-walk steps for each queued walking path
+//   5 shadow   shadow rays shade deferred (up to 3 per path: surface NEE,
+//              environment NEE, Lambert tail); adds weight * visibility to
+//              the path result, or to accumImg if shade finished the path
 // Path control (wfCtl): 0 finished, 1 trace, 2 after-trace + main surface,
 // 3 walk exit, 4 walking. A finished path adds its result to accumImg.
 // Walk compaction: the trace kernel queues walking paths; each walk dispatch
@@ -19,6 +22,9 @@
 #define LUSDVIEW_SW_PATH_ONLY 1
 #define LUSDVIEW_SW_NO_MAIN 1
 #define LUSDVIEW_SW_WF 1
+#if WF_KERNEL == 3
+#define LUSDVIEW_SW_WF_DEFER_SHADOW 1
+#endif
 #include "../vk/swbvh_path_shared.slang"
 
 [[vk::binding(40, 0)]] RWStructuredBuffer<PtState> wfPaths : register(u2);
@@ -26,6 +32,8 @@
 [[vk::binding(42, 0)]] RWStructuredBuffer<uint> wfCtl : register(u4);
 [[vk::binding(43, 0)]] RWStructuredBuffer<uint> wfQueue : register(u5);     // 3 x paths
 [[vk::binding(44, 0)]] RWStructuredBuffer<uint> wfCounters : register(u6);  // 8 uints
+[[vk::binding(45, 0)]] RWStructuredBuffer<WfShadowReq> wfShadow : register(u7);  // 3 x paths
+[[vk::binding(46, 0)]] RWStructuredBuffer<uint> wfShadowMask : register(u8);
 // b1 (root constants): x = round (trace/shade) or walk iteration, y = steps.
 cbuffer WfStep : register(b1) { uint wfStepIndex; uint wfStepCount; };
 
@@ -127,6 +135,7 @@ void main(uint3 gid : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
   uint maxDepth = wfMaxDepth(), rrDepth = wfRrDepth(), maxSss = wfMaxSss();
   swGeomPropTri = st.tri; swGeomPropBc = st.bc;
   SwPtSurface surf = wfSurf[idx];
+  g_wfShadowMask = 0u;
   int act;
   if (ctl == WF_WALKEXIT) {
     act = ptAfterSurfaceWalkExit(st, surf);
@@ -137,11 +146,45 @@ void main(uint3 gid : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
   }
   if (act == PT_LAMBERT_EXIT || act == PT_LAMBERT_SSS)
     act = ptLambertTail(st, surf, act == PT_LAMBERT_EXIT);
+  {
+    uint total = uint(size.x) * uint(size.y);
+    uint mask = 0u;
+    [unroll] for (uint k = 0u; k < 3u; ++k) {
+      // A slot whose weight stayed zero needs no ray.
+      if ((g_wfShadowMask & (1u << k)) == 0u) continue;
+      float3 w = g_wfShadow[k].weight;
+      if (max(max(w.r, w.g), w.b) <= 0.0) continue;
+      wfShadow[k * total + idx] = g_wfShadow[k];
+      mask |= 1u << k;
+    }
+    wfShadowMask[idx] = mask;
+  }
   if (act == PT_BREAK) { wfFinish(px, idx, st); return; }
   ++st.bounce;  // PT_CONTINUE (bounce pre-decremented) or PT_NEXT
   if (st.bounce >= maxDepth) { wfFinish(px, idx, st); return; }
   wfPaths[idx] = st;
   wfCtl[idx] = WF_TRACE;
+#elif WF_KERNEL == 5
+  uint mask = wfShadowMask[idx];
+  if (mask == 0u) return;
+  wfShadowMask[idx] = 0u;
+  uint total = uint(size.x) * uint(size.y);
+  float3 add = float3(0.0);
+  [loop] for (uint k = 0u; k < 3u; ++k) {
+    if ((mask & (1u << k)) == 0u) continue;
+    WfShadowReq r = wfShadow[k * total + idx];
+    SwPtSurface s;
+    s.p = r.p; s.n = r.n; s.ng = r.ng;
+    float3 vis = swPtVisibility(s, r.dir, r.maxT, r.lightIndex, r.flags);
+    if (max(max(vis.r, vis.g), vis.b) >= 1.0e-4) add += r.weight * vis;
+  }
+  if (wfCtl[idx] == WF_DONE) {
+    float4 sum = accumImg[px];  // shade already finished (and stored) the path
+    sum.rgb += max(add, float3(0.0));
+    accumImg[px] = sum;
+  } else {
+    wfPaths[idx].result += add;
+  }
 #elif WF_KERNEL == 4
   uint total = uint(size.x) * uint(size.y);
   uint inSlot = wfStepIndex % 3u, outSlot = (wfStepIndex + 1u) % 3u;

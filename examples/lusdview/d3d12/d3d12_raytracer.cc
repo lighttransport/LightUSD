@@ -43,6 +43,7 @@
 #if defined(LUSDVIEW_D3D12_HAVE_WF)
 #include "wf_init.h"
 #include "wf_shade.h"
+#include "wf_shadow.h"
 #include "wf_surface.h"
 #include "wf_trace.h"
 #include "wf_trace_nomask.h"
@@ -56,12 +57,13 @@ namespace lusdview {
 namespace {
 
 constexpr UINT kSrvCount = 284;   // t0..t283
-constexpr UINT kUavCount = 7;     // u0..u6 (u2-u6: wavefront path state)
+constexpr UINT kUavCount = 9;     // u0..u8 (u2-u8: wavefront path state)
 // Wavefront element strides (bytes): the HLSL structured layout of
 // PtState / SwPtSurface (4-byte scalars, float3 = 12 bytes); checked against
 // the DXIL reflection (dxc -Fc) when the kernels are built.
 constexpr UINT kWfPathStride = 436;
 constexpr UINT kWfSurfStride = 316;
+constexpr UINT kWfShadowStride = 72;  // WfShadowReq (5 x float3 + 3 x 4 bytes)
 constexpr UINT kSamplerCount = 259;  // s0..s258
 constexpr UINT kPtexBase = 19;
 constexpr UINT kPtexCount = 256;
@@ -106,9 +108,10 @@ struct D3D12RayTracer::Impl {
   ComPtr<ID3D12RootSignature> rootSignature;
   ComPtr<ID3D12PipelineState> pipeline;
   // Wavefront kernels: init, trace, surface, shade, walk.
-  static constexpr int kWfKernels = 5;
+  static constexpr int kWfKernels = 6;
   ComPtr<ID3D12PipelineState> wfPipe[kWfKernels];
-  ComPtr<ID3D12Resource> wfPaths, wfSurf, wfCtl, wfQueue, wfCounters, wfCounterReadback;
+  ComPtr<ID3D12Resource> wfPaths, wfSurf, wfCtl, wfQueue, wfCounters, wfCounterReadback,
+      wfShadow, wfShadowMask;
   ComPtr<ID3D12QueryHeap> wfQueries;  // GPU timestamps around each kernel
   ComPtr<ID3D12Resource> wfQueryReadback;
   bool wfMode{false};
@@ -445,7 +448,7 @@ struct D3D12RayTracer::Impl {
   // unless the scene has cutout materials), or wf0..wf4.dxil from
   // LUSDVIEW_D3D12_WF_DIR. The five pipelines compile on parallel threads.
   bool createWavefrontPipelines(bool alphaMask, std::string* err) {
-    static const char* kNames[kWfKernels] = {"init", "trace", "surface", "shade", "walk"};
+    static const char* kNames[kWfKernels] = {"init", "trace", "surface", "shade", "walk", "shadow"};
     std::vector<char> files[kWfKernels];
     const void* code[kWfKernels] = {};
     size_t size[kWfKernels] = {};
@@ -462,6 +465,7 @@ struct D3D12RayTracer::Impl {
       code[0] = kSlangWfInitDxil;     size[0] = kSlangWfInitDxilSize;
       code[2] = kSlangWfSurfaceDxil;  size[2] = kSlangWfSurfaceDxilSize;
       code[3] = kSlangWfShadeDxil;    size[3] = kSlangWfShadeDxilSize;
+      code[5] = kSlangWfShadowDxil;   size[5] = kSlangWfShadowDxilSize;
       if (alphaMask) {
         code[1] = kSlangWfTraceDxil;  size[1] = kSlangWfTraceDxilSize;
         code[4] = kSlangWfWalkDxil;   size[4] = kSlangWfWalkDxilSize;
@@ -532,17 +536,24 @@ struct D3D12RayTracer::Impl {
                               D3D12_RESOURCE_STATE_UNORDERED_ACCESS, err, uav);
     wfCounterReadback = createBuffer(32u, D3D12_HEAP_TYPE_READBACK,
                                      D3D12_RESOURCE_STATE_COPY_DEST, err);
-    if (!wfPaths || !wfSurf || !wfCtl || !wfQueue || !wfCounters || !wfCounterReadback)
+    wfShadow = createBuffer(UINT64(n) * 3u * kWfShadowStride, D3D12_HEAP_TYPE_DEFAULT,
+                            D3D12_RESOURCE_STATE_UNORDERED_ACCESS, err, uav);
+    wfShadowMask = createBuffer(UINT64(n) * 4u, D3D12_HEAP_TYPE_DEFAULT,
+                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS, err, uav);
+    if (!wfPaths || !wfSurf || !wfCtl || !wfQueue || !wfCounters || !wfCounterReadback ||
+        !wfShadow || !wfShadowMask)
       return false;
     structuredUav(2, wfPaths.Get(), kWfPathStride, n);
     structuredUav(3, wfSurf.Get(), kWfSurfStride, n);
     structuredUav(4, wfCtl.Get(), 4u, n);
     structuredUav(5, wfQueue.Get(), 4u, n * 3u);
     structuredUav(6, wfCounters.Get(), 4u, 8u);
+    structuredUav(7, wfShadow.Get(), kWfShadowStride, n * 3u);
+    structuredUav(8, wfShadowMask.Get(), 4u, n);
     wfW = w;
     wfH = h;
     LOGI("D3D12 wavefront state: %.0f MiB for %ux%d paths",
-         static_cast<double>(UINT64(n) * (kWfPathStride + kWfSurfStride + 4u)) / 1048576.0,
+         static_cast<double>(UINT64(n) * (kWfPathStride + kWfSurfStride + 3u * kWfShadowStride + 20u)) / 1048576.0,
          static_cast<UINT>(w), h);
     return true;
   }
@@ -1050,7 +1061,7 @@ bool D3D12RayTracer::trace(const D3D12TraceParams& p, int w, int h,
                                            D3D12_RESOURCE_STATE_COPY_DEST, err);
       }
     }
-    double kernelSeconds[5] = {0, 0, 0, 0, 0};
+    double kernelSeconds[6] = {0, 0, 0, 0, 0, 0};
     uint64_t totalRounds = 0;
     auto dispatchK = [&](int k, UINT a, UINT b) {
       const UINT c[2] = {a, b};
@@ -1080,9 +1091,11 @@ bool D3D12RayTracer::trace(const D3D12TraceParams& p, int w, int h,
         stamp(3);
         dispatchK(3, r, 0u);
         stamp(4);
+        dispatchK(5, r, 0u);
+        stamp(5);
         ++totalRounds;
         if (timing)
-          d.list->ResolveQueryData(d.wfQueries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 5,
+          d.list->ResolveQueryData(d.wfQueries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 6,
                                    d.wfQueryReadback.Get(), 0);
         if (!timing && (r + 1) % roundsPerSubmit != 0) continue;
         // Live paths this round (the trace kernel's count) -> stop when none.
@@ -1104,10 +1117,10 @@ bool D3D12RayTracer::trace(const D3D12TraceParams& p, int w, int h,
         }
         if (timing && tsFreq) {
           UINT64* t = nullptr;
-          D3D12_RANGE rr{0, 5 * sizeof(UINT64)};
+          D3D12_RANGE rr{0, 6 * sizeof(UINT64)};
           if (SUCCEEDED(d.wfQueryReadback->Map(0, &rr, reinterpret_cast<void**>(&t)))) {
-            static const int kOf[4] = {1, 4, 2, 3};  // trace, walk, surface, shade
-            for (int q = 0; q < 4; ++q)
+            static const int kOf[5] = {1, 4, 2, 3, 5};  // trace, walk, surface, shade, shadow
+            for (int q = 0; q < 5; ++q)
               kernelSeconds[kOf[q]] += static_cast<double>(t[q + 1] - t[q]) / static_cast<double>(tsFreq);
             D3D12_RANGE none{0, 0};
             d.wfQueryReadback->Unmap(0, &none);
@@ -1126,8 +1139,9 @@ bool D3D12RayTracer::trace(const D3D12TraceParams& p, int w, int h,
     }
     if (timing)
       LOGI("D3D12 wavefront GPU time: trace %.2f s, walk %.2f s, surface %.2f s, "
-           "shade %.2f s (%.1f rounds/spp, walk %ux%u)",
+           "shade %.2f s, shadow %.2f s (%.1f rounds/spp, walk %ux%u)",
            kernelSeconds[1], kernelSeconds[4], kernelSeconds[2], kernelSeconds[3],
+           kernelSeconds[5],
            static_cast<double>(totalRounds) / std::max(p.samples, 1u),
            walkDispatches, walkSteps);
   } else {

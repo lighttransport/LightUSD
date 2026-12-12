@@ -28,7 +28,9 @@ float wfBoxEnter(Node n, float3 o, float3 inv, float best)
     return tn <= tf ? tn : 1.0e38;
 }
 
-bool wfTraceClosest(uint lane, float3 o, float3 d, float minT, float maxT, out Hit hit)
+// anyHit (compile-time constant at each call site): stop at the first
+// triangle in [minT, maxT) instead of the closest one (shadow-ray pre-pass).
+bool wfTraceImpl(uint lane, float3 o, float3 d, float minT, float maxT, bool anyHit, out Hit hit)
 {
     hit.inst = -1; hit.tri = -1; hit.bc = float2(0.0); hit.front = true; hit.t = maxT;
     if (pc.tlasNodeCount == 0u) return false;
@@ -99,6 +101,7 @@ bool wfTraceClosest(uint lane, float3 o, float3 d, float minT, float maxT, out H
                         hit.tri = tri;
                         hit.bc = float2(u, v);
                         hit.front = det > 0.0;
+                        if (anyHit) return true;
                     }
                 }
                 else
@@ -136,4 +139,14 @@ bool wfTraceClosest(uint lane, float3 o, float3 d, float minT, float maxT, out H
         // Leaving an instance: TLAS/instance entries below are world-space.
     }
     return hit.inst >= 0;
+}
+
+bool wfTraceClosest(uint lane, float3 o, float3 d, float minT, float maxT, out Hit hit)
+{
+    return wfTraceImpl(lane, o, d, minT, maxT, false, hit);
+}
+
+bool wfTraceAny(uint lane, float3 o, float3 d, float minT, float maxT, out Hit hit)
+{
+    return wfTraceImpl(lane, o, d, minT, maxT, true, hit);
 }

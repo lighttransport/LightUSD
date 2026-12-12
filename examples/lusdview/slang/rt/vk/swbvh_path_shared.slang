@@ -1622,14 +1622,76 @@ float swPtEnvironmentPdf(float3 direction) {
          2.5464790894703255;
 }
 
+// Deferred shadow rays (wavefront shade kernel, LUSDVIEW_SW_WF_DEFER_SHADOW):
+// light-sampling contributions are linear in visibility, so shade records the
+// shadow ray and the unoccluded contribution, and a separate lean kernel
+// traces it and adds weight * visibility. Slots: 0 surface NEE, 1 environment
+// NEE, 2 Lambert-tail NEE. Without the define every hook is a no-op and
+// contributions go straight into st.result (megakernel unchanged).
+struct WfShadowReq {
+  float3 p; float3 n; float3 ng; float3 dir; float3 weight;
+  float maxT; uint lightIndex; int flags;
+};
+#if defined(LUSDVIEW_SW_WF_DEFER_SHADOW)
+static WfShadowReq g_wfShadow[3];
+static uint g_wfShadowMask;  // bit k: slot k recorded a shadow ray
+static uint g_wfShadowSlot;
+#endif
+void ptShadowSlot(uint slot) {
+#if defined(LUSDVIEW_SW_WF_DEFER_SHADOW)
+  g_wfShadowSlot = slot;
+#endif
+}
+// Add a light-sampling contribution of slot `slot` (visibility not applied
+// when that slot deferred its shadow ray).
+void ptAddDirect(inout float3 result, float3 c, uint slot) {
+#if defined(LUSDVIEW_SW_WF_DEFER_SHADOW)
+  if ((g_wfShadowMask & (1u << slot)) != 0u) { g_wfShadow[slot].weight += c; return; }
+#endif
+  result += c;
+}
+
 float3 swPtVisibility(SwPtSurface s, float3 direction, float maxT,
                     uint lightIndex, int flags) {
+#if defined(LUSDVIEW_SW_WF_DEFER_SHADOW)
+  {
+    uint k = g_wfShadowSlot;
+    g_wfShadow[k].p = s.p; g_wfShadow[k].n = s.n; g_wfShadow[k].ng = s.ng;
+    g_wfShadow[k].dir = direction; g_wfShadow[k].maxT = maxT;
+    g_wfShadow[k].lightIndex = lightIndex; g_wfShadow[k].flags = flags;
+    g_wfShadow[k].weight = float3(0.0);
+    g_wfShadowMask |= 1u << k;
+    return float3(1.0);
+  }
+#endif
+#if defined(WF_PROBE_NO_SHADOW)
+  return float3(1.0);  // timing probe only: shadow rays always unoccluded
+#endif
   if (gsChunkCount() > 0u) {
     int splat;
     traceCyclesSplats(s.p + s.n * 1e-4, direction, maxT,
                       swHash(pc.sampleIndex ^ lightIndex), splat);
     if (splat >= 0) return float3(0.0);
   }
+#if defined(LUSDVIEW_SW_WF)
+  // Any-hit pre-pass (exact): no hit -> visible; a light-linked hit that
+  // blocks whatever else lies on the segment -> occluded. Only a hit that may
+  // pass light (cutout, blend, unlinked) needs the ordered loop below.
+  {
+    Hit h;
+    if (! wfTraceAny(g_wfLane, s.p + s.ng * 1.0e-4, direction, 1.0e-4, maxT, h))
+      return float3(1.0);
+    bool linked = lightIndex < 32u
+        ? (insts[h.inst].shadowLightMask & (1u << lightIndex)) != 0u
+        : (flags & (1 << 6)) != 0;
+    if (linked) {
+      float mode = 0.0;
+      float alpha = swOpacityAtHit(h.inst, h.tri, h.bc, mode);
+      if (mode < 0.5 || (mode < 1.5 && alpha > 0.0) || (mode > 1.5 && lightIndex == 32u))
+        return float3(0.0);
+    }
+  }
+#endif
   float cursor = 1.0e-4;
   float3 visibility = float3(1.0);
   [loop] for (int pass = 0; pass < 32; ++ pass) {
@@ -2058,7 +2120,8 @@ int ptLambertTail(inout PtState st, SwPtSurface s, bool walkExit) {
     s.p = st.ro + st.rd * st.hitT;
     n = no; ng = no; offset = no;
   }
-  st.result += st.throughput * swPtLambertDirect(s, n, ng, st.iid, st.seed);
+  ptShadowSlot(2u);
+  ptAddDirect(st.result, st.throughput * swPtLambertDirect(s, n, ng, st.iid, st.seed), 2u);
   st.lambertVertex = true;
   st.ro = s.p + offset * 1.0e-4; st.rd = swPtCosine(n, st.seed);
   return PT_NEXT;
@@ -2078,11 +2141,16 @@ int ptAfterSurfaceMain(inout PtState st, SwPtSurface s, uint maxDepth,
   st.previousEligiblePower = 0.0;
   if (! dielectricDelta) {
     bool allowDefer = st.bounce + 1u < maxDepth && st.mediumDepth == 0;
+#if defined(WF_PROBE_NO_NEE)
+    float3 direct = float3(0.0);  // timing probe only: no light sampling
+#else
+    ptShadowSlot(0u);
     float3 direct = swPtSampleDirectMis(s, st.iid, - st.rd, st.seed, allowDefer, neeMisPending,
                                       neeMisDir, neeMisLightPdf,
                                       st.previousEligiblePower);
+#endif
     if (neeMisPending) neeMisC = st.throughput * direct;
-    else st.result += st.throughput * direct;
+    else ptAddDirect(st.result, st.throughput * direct, 0u);
   }
   st.lambertVertex = false;
   st.previousLightMask = insts[st.iid].directLightMask;
@@ -2123,14 +2191,14 @@ int ptAfterSurfaceMain(inout PtState st, SwPtSurface s, uint maxDepth,
   float wg = swPtLum(dielectricDelta ? interfaceF : f0);
   float wc = swPtLum(coatC);
   float sum = wd + wt + ws + wg + wc;
-  if (sum <= 1.0e-7) { if (neeMisPending) st.result += neeMisC; return PT_BREAK; }
+  if (sum <= 1.0e-7) { if (neeMisPending) ptAddDirect(st.result, neeMisC, 0u); return PT_BREAK; }
   float pd = wd / sum, pg = dielectricDelta ? 0.0 : wg / sum, pcg = wc / sum;
   if (neeMisPending) {
 
     float bsdfPdf = 0.0;
     swPtEvaluateReflection(s, - st.rd, neeMisDir, diffuseC, f0, sheenC, coatF0,
                            pd, pg, pcg, bsdfPdf);
-    st.result += neeMisC * swPtPower(neeMisLightPdf, bsdfPdf);
+    ptAddDirect(st.result, neeMisC * swPtPower(neeMisLightPdf, bsdfPdf), 0u);
   }
   float envPdf = 0.0;
   float3 envDir = swPtSampleEnvironment(st.seed, envPdf);
@@ -2139,12 +2207,13 @@ int ptAfterSurfaceMain(inout PtState st, SwPtSurface s, uint maxDepth,
     float bsdfPdf;
     float3 f = swPtEvaluateReflection(s, - st.rd, envDir, diffuseC, f0, sheenC,
                                     coatF0, pd, pg, pcg, bsdfPdf);
+    ptShadowSlot(1u);
     float3 envVisibility = swPtVisibility(s, envDir, 1.0e30,
                                          32u, 1 << 6);
     if (max(max(envVisibility.r, envVisibility.g), envVisibility.b) >
         1.0e-4) {
-      st.result += st.throughput * f * envNl * swPtEnvironment(envDir, false) *
-                envVisibility * (swPtPower(envPdf, bsdfPdf) / envPdf);
+      ptAddDirect(st.result, st.throughput * f * envNl * swPtEnvironment(envDir, false) *
+                envVisibility * (swPtPower(envPdf, bsdfPdf) / envPdf), 1u);
     }
   }
   float xi = swRandom(st.seed) * sum;
