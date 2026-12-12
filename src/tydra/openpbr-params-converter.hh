@@ -156,6 +156,9 @@ inline bool BuildRealtimePbrMaterial(
     CopyShaderParam3ToOpenPBR(s.subsurface_color, p.subsurfaceColor);
     CopyShaderParam3ToOpenPBR(s.subsurface_radius, p.subsurfaceRadius);
     p.subsurfaceScale = s.subsurface_scale.value.x;
+    // Phase anisotropy (OpenPBR subsurface_scatter_anisotropy or the
+    // standard_surface subsurface_anisotropy; see render-converter-preview.cc).
+    p.subsurfaceAnisotropy = s.subsurface_anisotropy.value.x;
     p.coatWeight = s.coat_weight.value.x;
     CopyShaderParam3ToOpenPBR(s.coat_color, p.coatColor);
     p.coatRoughness = s.coat_roughness.value.x;
