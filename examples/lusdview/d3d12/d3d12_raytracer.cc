@@ -121,6 +121,7 @@ struct D3D12RayTracer::Impl {
 
   std::vector<ComPtr<ID3D12Resource>> sceneBuffers;
   ComPtr<ID3D12Resource> envCube, whiteImage;
+  ComPtr<ID3D12Resource> domeCube;  // baked dome environment (RGBA32F), if any
   ComPtr<ID3D12Resource> outImage, accumImage, readback;
   int imageW{0}, imageH{0};
   uint32_t tlasNodeCount{0};
@@ -544,6 +545,75 @@ struct D3D12RayTracer::Impl {
     return true;
   }
 
+  // The dome's baked environment cube at t6 (same source as the Vulkan RT
+  // miss: the full-res envCube, else the sharpest specular level). 6 faces of
+  // RGB floats, D3D/KTX face order. Without one, t6 keeps the black cube.
+  bool uploadDomeCube(const DomeIblCPU& ibl, std::string* err) {
+    const std::vector<float>* src = nullptr;
+    int size = 0;
+    if (!ibl.envCube.empty() && ibl.envCubeSize > 0) {
+      src = &ibl.envCube; size = ibl.envCubeSize;
+    } else if (!ibl.specLevels.empty() && ibl.specFaceSize > 0) {
+      src = &ibl.specLevels[0]; size = ibl.specFaceSize;
+    }
+    const size_t face = static_cast<size_t>(size) * size;
+    if (!src || src->size() != 6u * face * 3u) return true;
+    ComPtr<ID3D12Resource> cube = createTexture(size, size, 6, DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                                false, D3D12_RESOURCE_STATE_COMMON, err);
+    if (!cube) return false;
+    const UINT pitch = (static_cast<UINT>(size) * 16u + 255u) & ~255u;
+    const UINT64 faceBytes = (UINT64(pitch) * size + 511u) & ~UINT64(511);
+    ComPtr<ID3D12Resource> staging = createBuffer(faceBytes * 6, D3D12_HEAP_TYPE_UPLOAD,
+                                                  D3D12_RESOURCE_STATE_GENERIC_READ, err);
+    if (!staging) return false;
+    uint8_t* mapped = nullptr;
+    if (FAILED(staging->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) {
+      *err = "Map(dome cube staging) failed";
+      return false;
+    }
+    for (int f = 0; f < 6; ++f)
+      for (int y = 0; y < size; ++y) {
+        float* row = reinterpret_cast<float*>(mapped + f * faceBytes + UINT64(y) * pitch);
+        const float* in = src->data() + (f * face + static_cast<size_t>(y) * size) * 3u;
+        for (int x = 0; x < size; ++x) {
+          row[x * 4 + 0] = in[x * 3 + 0];
+          row[x * 4 + 1] = in[x * 3 + 1];
+          row[x * 4 + 2] = in[x * 3 + 2];
+          row[x * 4 + 3] = 1.0f;
+        }
+      }
+    staging->Unmap(0, nullptr);
+    for (UINT f = 0; f < 6; ++f) {
+      D3D12_TEXTURE_COPY_LOCATION dst{}, srcLoc{};
+      dst.pResource = cube.Get();
+      dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+      dst.SubresourceIndex = f;
+      srcLoc.pResource = staging.Get();
+      srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+      srcLoc.PlacedFootprint.Offset = f * faceBytes;
+      srcLoc.PlacedFootprint.Footprint = {DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                          static_cast<UINT>(size), static_cast<UINT>(size), 1, pitch};
+      list->CopyTextureRegion(&dst, 0, 0, 0, &srcLoc, nullptr);
+    }
+    D3D12_RESOURCE_BARRIER b{};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition.pResource = cube.Get();
+    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    b.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    list->ResourceBarrier(1, &b);
+    if (!submit(err)) return false;  // staging must outlive the copy
+    D3D12_SHADER_RESOURCE_VIEW_DESC v{};
+    v.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+    v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    v.TextureCube.MipLevels = 1;
+    device->CreateShaderResourceView(cube.Get(), &v, viewSlot(6));
+    domeCube = cube;
+    LOGI("D3D12 dome environment cube: %dx%d x6 (RGBA32F)", size, size);
+    return true;
+  }
+
   bool ensureImages(int w, int h, std::string* err) {
     if (outImage && w == imageW && h == imageH) return true;
     outImage = createTexture(w, h, 1, DXGI_FORMAT_R8G8B8A8_UNORM, true,
@@ -723,11 +793,26 @@ bool D3D12RayTracer::build(const DrawScene& scene, uint32_t purposeVisibleMask,
     if ((!d.pipeline || full != d.fullShader) && !d.createPipeline(full, err))
       return false;
   }
-  for (const DrawLightCPU& light : scene.lights)
-    if (light.envmapTexture >= 0) {
-      LOGW("D3D12 tracer: dome/env map lights render black (no IBL cube yet)");
+  // Dome environment: the baked cube (lusdview bakes it with --dome-ibl).
+  {
+    D3D12_SHADER_RESOURCE_VIEW_DESC cubeView{};
+    cubeView.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    cubeView.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+    cubeView.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    cubeView.TextureCube.MipLevels = 1;
+    d.device->CreateShaderResourceView(d.envCube.Get(), &cubeView, d.viewSlot(6));  // black
+    d.domeCube.Reset();
+    for (const DrawLightCPU& light : scene.lights) {
+      if (light.type != DrawLightCPU::Type::Dome) continue;
+      if (!light.ibl.valid) {
+        LOGW("D3D12 tracer: dome '%s' has no baked environment (use --dome-ibl); it renders black",
+             light.name.c_str());
+        break;
+      }
+      if (!d.uploadDomeCube(light.ibl, err)) return false;
       break;
     }
+  }
 
   struct Vec4 { float v[4]; };
   const auto asVec4 = [](const std::vector<float>& f) {

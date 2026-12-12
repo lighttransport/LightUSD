@@ -163,7 +163,10 @@ Known differences and gaps:
 - A walk ray with no hit before its flight distance scatters; the megakernel
   ends the path when there is no hit at all (only open meshes differ).
 - Gaussian splats are not handled by the wavefront kernels.
-- Dome/IBL cube and Ptex images are still placeholders on D3D12.
+- Dome lights: the baked environment cube (`--dome-ibl low|high`) is uploaded
+  to t6 and matches Vulkan (HDR-dome sphere, 128²/64 spp: lum 1.0000, relRMSE
+  0.1%). Without a bake the dome background is black, with a warning.
+- Ptex images are still placeholders on D3D12.
 - RX 9070 XT / NVIDIA D3D12 smoke test not done.
 
 ## Verification
