@@ -1629,7 +1629,7 @@ __device__ F3 productionPath(
     int gsChunks,float gsTime){
   F3 L=mk(0.f,0.f,0.f),beta=mk(1.f,1.f,1.f);
   int subsurfaceEvents=0,transparentEvents=0,transmissionEvents=0;
-  bool inSubsurface=false;
+  bool inSubsurface=false,sssExitLambert=false;
   // Per-channel random-walk state (spectral one-sample MIS, as lightrt's
   // gpt_sss_walk): extinction 1/mfp per channel (0 = channel stays diffuse),
   // single-scatter albedo, and the walk's running channel weights.
@@ -1766,13 +1766,25 @@ __device__ F3 productionPath(
       // reflect as a diffuse of subsurface_color.
       beta=ptMul(beta,mk(sssSt.x>0.f?sssW.x:sssColor.x,sssSt.y>0.f?sssW.y:sssColor.y,
                          sssSt.z>0.f?sssW.z:sssColor.z));
-      ro=add(ro,scale(rd,t+1e-4f));inSubsurface=false;continue;
+      // Shade the exit point as a white Lambertian (Cycles' random walk does
+      // the same): light sampling there is what lets delta lights (distant,
+      // point) reach subsurface at all, and BSDF sampling MISes with area
+      // lights. Re-enter the hit from outside: same point, inward ray, so the
+      // surface code sees the outward normal.
+      ro=add(ro,scale(rd,2.f*t));rd=scale(rd,-1.f);inSubsurface=false;sssExitLambert=true;
     }
     F3 p=add(ro,scale(rd,t));LU_DEV const float* tv=&tris[tri*9];
     F3 p0=xfPt(insts[ii].o2w,mk(tv[0],tv[1],tv[2]));F3 p1=xfPt(insts[ii].o2w,mk(tv[3],tv[4],tv[5]));F3 p2=xfPt(insts[ii].o2w,mk(tv[6],tv[7],tv[8]));
     F3 gn=norm3(cross3(sub(p1,p0),sub(p2,p0)));bool front=dot3(gn,rd)<0.f;
     F3 n=front?gn:scale(gn,-1.f);F3 geomN=n;
     PtMat m=ptResolveMaterial(tri,bu,bv,ii,front,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,insts,n,p,scale(rd,-1.f),graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount);
+    if(sssExitLambert){
+      sssExitLambert=false;
+      m.base=mk(1.f,1.f,1.f);m.emission=mk(0.f,0.f,0.f);m.metal=0.f;m.rough=1.f;
+      m.transmission=0.f;m.subsurface=0.f;m.specularWeight=0.f;m.coatWeight=0.f;
+      m.sheenWeight=0.f;m.thinFilmWeight=0.f;m.dispersion=0.f;m.thinWalled=0.f;
+      m.volumeDensity=0.f;m.opacity=1.f;m.authoredOpacity=1.f;m.implicitGlass=0.f;m.coatDarkening=0.f;
+    }
     if(m.alphaMode>1.5f&&m.opacity<1.f&&m.implicitGlass<.5f&&
        transparentEvents<16&&rndf(&seed)>=m.opacity){
       ro=add(ro,scale(rd,t+1e-4f));++transparentEvents;--bounce;continue;
