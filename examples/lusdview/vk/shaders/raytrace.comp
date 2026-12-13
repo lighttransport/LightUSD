@@ -2440,6 +2440,32 @@ vec3 ptSampleGgx(vec3 n, vec3 v, float roughness, float anisotropy,
   return normalize(l);
 }
 
+// Subsurface entry direction as in Cycles' Random Walk: refract the incoming
+// ray through a GGX microfacet (alpha = roughness^2). The IOR is the
+// Principled/OpenPBR one after the specular_weight adjustment (F0 scaled by
+// specular_weight, clamped to [1.01, 3.8]), as Cycles does; only the direction
+// is modelled, the weight is unchanged. Falls back to a cosine direction.
+vec3 ptSssEntryDir(vec3 n, vec3 ng, vec3 wi, float rough, float ior, float specW,
+          inout uint seed) {
+  float r = (ior - 1.0) / (ior + 1.0);
+  float s = sqrt(clamp(r * r * max(specW, 0.0), 0.0, 0.99));
+  float eta = 1.0 / clamp((1.0 + s) / (1.0 - s), 1.01, 3.8);
+  vec3 d;
+  if (dot(n, wi) > 0.0) {
+    float pdf;
+    vec3 refl = ptSampleGgx(n, wi, rough, 0.0, 0.0, seed, pdf);
+    vec3 h = normalize(refl + wi);
+    float c = dot(h, wi), k = 1.0 - eta * eta * (1.0 - c * c);
+    d = (c > 0.0 && k > 0.0) ? normalize(h * (eta * c - sqrt(k)) - wi * eta)
+                             : ptCosineDirection(-n, seed);
+  } else {
+    d = ptCosineDirection(-n, seed);
+  }
+  if (dot(d, ng) >= 0.0) d = ptCosineDirection(-ng, seed);
+  return d;
+}
+
+
 float ptGgxDirectionPdf(vec3 n, vec3 v, vec3 l, float roughness,
                         float anisotropy, float rotation) {
   if (dot(n, l) <= 0.0) return 0.0;
@@ -3278,8 +3304,8 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
       }
       // Start just under the geometric surface, heading inward.
       ro = s.p - s.ng * 1.0e-5;
-      rd = ptCosineDirection(-s.n, seed);
-      if (dot(rd, s.ng) >= 0.0) rd = ptCosineDirection(-s.ng, seed);
+      rd = ptSssEntryDir(s.n, s.ng, -rd, s.roughness, s.ior, s.specularWeight,
+                         seed);
       inSubsurface = true;
       continue;
     } else if ((choose -= coatEnergy) < 0.0) {

@@ -1072,6 +1072,21 @@ __device__ F3 ptSampleGgx(F3 n,F3 v,float rough,float anisotropy,float rotation,
   *pdf=ggxDAniso(nh,dot3(h,t),dot3(h,b),rough,anisotropy)*nh/fmaxf(4.f*vh,1e-6f);
   return norm3(l);
 }
+// Subsurface entry direction as in Cycles' Random Walk: refract the incoming
+// ray through a GGX microfacet (alpha = roughness^2). The IOR is the
+// Principled/OpenPBR one after the specular_weight adjustment (F0 scaled by
+// specular_weight, clamped to [1.01, 3.8]), as Cycles does; only the direction
+// is modelled, the weight is unchanged. Falls back to a cosine direction.
+__device__ F3 ptSssEntryDir(F3 n,F3 ng,F3 wi,float rough,float ior,float specW,LU_TH unsigned* seed){
+  float r=(ior-1.f)/(ior+1.f),s=sqrtf(fminf(fmaxf(r*r*fmaxf(specW,0.f),0.f),.99f));
+  float eta=1.f/fminf(fmaxf((1.f+s)/(1.f-s),1.01f),3.8f);F3 d;
+  if(dot3(n,wi)>0.f){float pdf;F3 refl=ptSampleGgx(n,wi,rough,0.f,0.f,seed,&pdf);F3 h=norm3(add(refl,wi));
+    float c=dot3(h,wi),k=1.f-eta*eta*(1.f-c*c);
+    d=(c>0.f&&k>0.f)?norm3(sub(scale(h,eta*c-sqrtf(k)),scale(wi,eta))):ptCosine(scale(n,-1.f),seed);}
+  else d=ptCosine(scale(n,-1.f),seed);
+  if(dot3(d,ng)>=0.f)d=ptCosine(scale(ng,-1.f),seed);
+  return d;
+}
 __device__ float ptGgxDirectionPdf(F3 n,F3 v,F3 l,float rough,float anisotropy,float rotation){
   if(dot3(n,l)<=0.f)return 0.f;F3 h=norm3(add(v,l));
   float nh=fmaxf(dot3(n,h),0.f),vh=fmaxf(dot3(v,h),1e-6f);
@@ -2021,7 +2036,7 @@ __device__ F3 productionPath(
       // shading normal was ~5% of a short mfp (bubblegum blue 0.0022) and
       // could leave the start point outside where shading and geometric
       // normals differ (blue +0.9% vs lightrt).
-      ro=add(p,scale(geomN,-1e-5f));rd=ptCosine(scale(n,-1.f),&seed);if(dot3(rd,geomN)>=0.f)rd=ptCosine(scale(geomN,-1.f),&seed);
+      ro=add(p,scale(geomN,-1e-5f));rd=ptSssEntryDir(n,geomN,scale(rd,-1.f),m.rough,m.ior,m.specularWeight,&seed);
       inSubsurface=true;continue;
     }else if((xi-=wc)<0.f){
       float pdf=0.f;F3 v=scale(rd,-1.f);

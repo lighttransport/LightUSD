@@ -84,3 +84,28 @@ public float3 swPtHg(float3 forward, float g, inout uint seed) {
   return normalize(t * (st * cos(a)) + b * (st * sin(a)) +
                    normalize(forward) * ct);
 }
+
+// Subsurface entry direction as in Cycles' Random Walk: refract the incoming
+// ray through a GGX microfacet (alpha = roughness^2). The IOR is the
+// Principled/OpenPBR one after the specular_weight adjustment (F0 scaled by
+// specular_weight, clamped to [1.01, 3.8]), as Cycles does; only the direction
+// is modelled, the weight is unchanged. Falls back to a cosine direction.
+public float3 swPtSssEntryDir(float3 n, float3 ng, float3 wi, float rough, float ior, float specW,
+          inout uint seed) {
+  float r = (ior - 1.0) / (ior + 1.0);
+  float s = sqrt(clamp(r * r * max(specW, 0.0), 0.0, 0.99));
+  float eta = 1.0 / clamp((1.0 + s) / (1.0 - s), 1.01, 3.8);
+  float3 d;
+  if (dot(n, wi) > 0.0) {
+    float pdf;
+    float3 refl = swPtSampleGgx(n, wi, rough, 0.0, 0.0, seed, pdf);
+    float3 h = normalize(refl + wi);
+    float c = dot(h, wi), k = 1.0 - eta * eta * (1.0 - c * c);
+    d = (c > 0.0 && k > 0.0) ? normalize(h * (eta * c - sqrt(k)) - wi * eta)
+                             : swPtCosine(-n, seed);
+  } else {
+    d = swPtCosine(-n, seed);
+  }
+  if (dot(d, ng) >= 0.0) d = swPtCosine(-ng, seed);
+  return d;
+}

@@ -2414,8 +2414,9 @@ int ptAfterSurfaceMain(inout PtState st, SwPtSurface s, uint maxDepth,
       st.throughput *= act / (1.0 - qd);
     }
 
-    st.ro = s.p - s.ng * 1.0e-5; st.rd = swPtCosine(- s.n, st.seed);
-    if (dot(st.rd, s.ng) >= 0.0) st.rd = swPtCosine(- s.ng, st.seed);
+    st.ro = s.p - s.ng * 1.0e-5;
+    st.rd = swPtSssEntryDir(s.n, s.ng, - st.rd, s.roughness, s.ior,
+                            s.specularWeight, st.seed);
 #if defined(LUSDVIEW_SW_SSS_GUIDE)
     st.walkN = dot(s.ng, st.rd) < 0.0 ? s.ng : - s.ng;  // outward at the entry
     st.walkTech = - 1; st.walkPhase = 0.0;
