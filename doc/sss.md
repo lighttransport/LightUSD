@@ -174,25 +174,38 @@ Anisotropy model (follow-up). The walk used to combine g as
 subsurface_anisotropy + 0.5*subsurface_scatter_anisotropy; the 0.5 had no
 source (both names are the same HG g) and is gone. Cycles' Random Walk
 (Blender 5.3 kernel source) uses van de Hulst albedo with sigma_t = 1/radius,
-i.e. the same model as lusdview; its /(1 - g) extinction scaling is only in the
+the same model as lusdview; its /(1 - g) extinction scaling is only in the
 legacy mapping. A similarity scaling sigma_t'/(1 - alpha g) was tried and
-dropped: it flattened the g response that Cycles shows.
+dropped. The Cycles reference script now passes Subsurface Anisotropy.
 
-Synthetic check (grey OpenPBR, radius 0.3, 1024 spp; brightness ratio to
-g = 0 / spatial relRMSE to g = 0):
+Delta lights. The HIP/CUDA and Vulkan ray-query walks left the medium as a
+straight ray, so subsurface never received a DistantLight (black sphere). The
+exit is now a white Lambertian with light sampling in all four tracers, as in
+Cycles.
 
-| scene                 | g    | Cycles        | lusdview      |
-|-----------------------|------|---------------|---------------|
-| front-lit sphere r=1  | 0.4  | 1.0024/0.0063 | 1.0022/0.0067 |
-|                       | 0.8  | 1.0048/0.0120 | 1.0052/0.0138 |
-|                       | -0.5 | 0.9970/0.0075 | 0.9963/0.0078 |
-| back-lit slab 0.3     | 0.4  | 1.0034/0.0078 | 1.0037/0.0050 |
-|                       | 0.8  | 1.0063/0.0114 | 1.0067/0.0099 |
-|                       | -0.5 | 0.9962/0.0079 | 0.9963/0.0060 |
+Independent reference. tools/sss/sssref.cc is a CPU Monte Carlo of the
+synthetic scenes (analytic sphere r = 1 front-lit, slab 3x3x0.3 back-lit,
+radius 0.3, colour 0.8, one sun, black background) with the two entry models:
+cosine (lusdview) and GGX-VNDF refracted (Cycles). On plain diffuse it matches
+Cycles to 0.06%. Brightness ratio to the reference of the same entry model:
 
-The Cycles reference script did not pass Subsurface Anisotropy before; it does
-now. Not yet modelled: Cycles enters the medium along a GGX-refracted ray
-(roughness^2, IOR) where lusdview uses a cosine direction.
+| case          | lusdview HIP (cosine) | lusdview HIP (refracted, prototype) | Cycles (refracted) |
+|---------------|-----------------------|-------------------------------------|--------------------|
+| sphere g = 0  | 0.999                 | 1.001                               | 0.996              |
+| sphere g = 0.8| 0.999                 | 1.005                               | 1.13               |
+| slab g = 0    | 1.047                 | 1.040                               | 0.81               |
+| slab g = 0.8  | 1.053                 | 1.032                               | 0.80               |
+
+lusdview implements both models correctly (slab residual: edges). Cycles departs
+from its stated model at g = 0.8 and on the slab, where it darkens gradually
+toward the edges; it fits neither a radius change nor the legacy /(1 - g).
+Not resolved (Cycles' CPU kernel is precompiled). Under directional light the
+entry model matters: cosine entry is 1.14x Cycles on the sphere, refracted
+1.00x, but refracted is further from Cycles on the slab. lusdview keeps the
+cosine entry for now.
+
+An earlier synthetic table here was measured with a broken setup (the Blender
+sun did not light the scene) and has been removed.
 
 ## 7. Next candidates
 
