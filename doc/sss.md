@@ -224,7 +224,18 @@ axis differs by up to 2x at the lit rim at g = 0.8. A refracted entry in
 lusdview should take its IOR the same way to match Cycles.
 
 Under directional light the entry model matters: cosine entry is 1.14x Cycles
-(entry IOR 1.01) on the sphere. lusdview keeps the cosine entry for now.
+(entry IOR 1.01) on the sphere. lusdview now uses the refracted entry with the
+Cycles IOR rule in all tracers. Against Cycles, 512 spp:
+
+| scene                      | HIP   | D3D12 / Vulkan (Slang) |
+|----------------------------|-------|------------------------|
+| sphere g = 0.8             | 0.994 | 0.994                  |
+| side sun g = 0.8           | 0.995 | 0.996                  |
+| side sun, specular_weight 1| 0.987 | 0.986                  |
+| bubblegum (ball crop)      | 0.995 | 0.995                  |
+
+Bubblegum was 1.001 with the cosine entry; per 32-pixel tile both entries
+stay within 2.5% of Cycles.
 
 An earlier synthetic table here was measured with a broken setup (the Blender
 sun did not light the scene) and has been removed.
