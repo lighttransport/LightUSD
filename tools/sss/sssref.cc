@@ -11,6 +11,9 @@
 //   free flights; exit = white Lambertian lit by the sun (convex shapes: no
 //   self-shadowing past the n.L test), no further bounces (nothing else in
 //   the scene to hit).
+//   Env: SSSREF_SIM=9   switch to the isotropic similar medium after event 9
+//                       (Cycles' SUBSURFACE_RANDOM_WALK_SIMILARITY_LEVEL)
+//        SSSREF_MAX=256 kill the walk after 256 events (BSSRDF_MAX_BOUNCES)
 //
 // Matching USD scenes (OpenPBR subsurface_weight 1, color 0.8, specular_weight
 // 0, DistantLight intensity 3) are described in doc/sss.md section 6. Render
@@ -46,6 +49,8 @@ static void basis(V n, V& t, V& b) {
 
 static bool g_sphere;
 static double g_g, g_sigma, g_alpha;
+static int g_simLevel = -1;  // SSSREF_SIM=N: Cycles' isotropic similar medium after bounce N
+static int g_maxEvents = 1000000;  // SSSREF_MAX=N: kill the walk after N events (Cycles: 256)
 static V g_L;           // unit direction toward the sun
 static const double kE = 3.0, kRough = 0.3, kIor = 1.5;
 
@@ -148,6 +153,8 @@ int main(int argc, char** argv) {
   double radius = std::atof(argv[4]);
   int spp = std::atoi(argv[5]);
   g_sigma = 1.0 / radius;
+  if (const char* e = std::getenv("SSSREF_SIM")) g_simLevel = std::atoi(e);
+  if (const char* e = std::getenv("SSSREF_MAX")) g_maxEvents = std::atoi(e);
   g_alpha = obsToAlbedo(0.8, g_g);
   // USD DistantLight rotateXYZ: emits along -Z rotated by X then Y.
   auto rot = [](double rx, double ry) {
@@ -180,17 +187,19 @@ int main(int argc, char** argv) {
         if (dot(w, n) >= 0) w = sampleCos(n * -1.0, u);
         double thr = 1;
         V p = x + n * -1e-9;
-        for (int ev = 0; ev < 1000000; ++ev) {
+        for (int ev = 0; ev < g_maxEvents; ++ev) {
           V no; double tb = exitInside(p, w, no);
-          double fl = -std::log(std::max(1e-300, 1 - u())) / g_sigma;
+          const bool sim = g_simLevel >= 0 && ev > g_simLevel;
+          const double sg = sim ? g_sigma * (1 - g_alpha * g_g) : g_sigma;
+          double fl = -std::log(std::max(1e-300, 1 - u())) / sg;
           if (fl >= tb) {  // leave: white Lambertian lit by the sun
             sum += thr * kE * std::max(0.0, dot(no, g_L)) / M_PI;
             break;
           }
           p = p + w * fl;
-          thr *= g_alpha;
+          thr *= sim ? g_alpha * (1 - g_g) / (1 - g_alpha * g_g) : g_alpha;
           if (thr < 0.05) { if (u() < 0.5) break; thr *= 2; }
-          w = sampleHG(w, g_g, u);
+          w = sampleHG(w, g_simLevel >= 0 && ev + 1 > g_simLevel ? 0.0 : g_g, u);
         }
       }
       float v = float(sum / spp);

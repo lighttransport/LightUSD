@@ -193,16 +193,31 @@ Cycles to 0.06%. Brightness ratio to the reference of the same entry model:
 |---------------|-----------------------|-------------------------------------|--------------------|
 | sphere g = 0  | 0.999                 | 1.001                               | 0.996              |
 | sphere g = 0.8| 0.999                 | 1.005                               | 1.13               |
-| slab g = 0    | 1.047                 | 1.040                               | 0.81               |
-| slab g = 0.8  | 1.053                 | 1.032                               | 0.80               |
+| slab g = 0    | 1.047                 | 1.040                               | 0.81 (flat-shaded: 0.97) |
+| slab g = 0.8  | 1.053                 | 1.032                               | 0.80 (flat-shaded: 0.97) |
 
-lusdview implements both models correctly (slab residual: edges). Cycles departs
-from its stated model at g = 0.8 and on the slab, where it darkens gradually
-toward the edges; it fits neither a radius change nor the legacy /(1 - g).
-Not resolved (Cycles' CPU kernel is precompiled). Under directional light the
-entry model matters: cosine entry is 1.14x Cycles on the sphere, refracted
-1.00x, but refracted is further from Cycles on the slab. lusdview keeps the
-cosine entry for now.
+lusdview implements both models correctly (slab residual: edges).
+
+Slab: Blender imports the 8-vertex box (no authored normals) smooth-shaded,
+so the face normals bend toward the corners and the exit Lambertian darkens
+toward the edges. With the faces flat-shaded Cycles matches the reference to
+0.1-1% across the interior at both g = 0 and 0.8; the remaining 3% is a 1-2
+pixel silhouette offset, not subsurface.
+
+Sphere: Cycles is more local than its stated model. At the image centre it
+matches (g = 0: 0.995, g = 0.8: 1.008), but toward the lit side it is
+brighter (+5% at g = 0, +48% at g = 0.8) and near the terminator darker
+(-24%, -45%). Plain diffuse matches there to 0.3% and lusdview matches the
+reference there to 0.4%, so lighting and geometry are not the cause. Ruled
+out in the reference: the 256-event kill (SSSREF_MAX), the isotropic similar
+medium after event 9 (SSSREF_SIM), flat vs smooth normals, and the legacy
+/(1 - g) extinction (2x too bright). At radius 0.01 (half-space regime) Cycles
+and the reference agree within 3% at both g. Untested: Cycles' Dwivedi
+guiding and its first-bounce opposite-interface probe, the remaining walk
+differences.
+
+Under directional light the entry model matters: cosine entry is 1.14x Cycles
+on the sphere, refracted 1.00x. lusdview keeps the cosine entry for now.
 
 An earlier synthetic table here was measured with a broken setup (the Blender
 sun did not light the scene) and has been removed.
