@@ -14,6 +14,8 @@
 //   Env: SSSREF_SIM=9   switch to the isotropic similar medium after event 9
 //                       (Cycles' SUBSURFACE_RANDOM_WALK_SIMILARITY_LEVEL)
 //        SSSREF_MAX=256 kill the walk after 256 events (BSSRDF_MAX_BOUNCES)
+//        SSSREF_GUIDE=1 Cycles' Dwivedi-guided walk (implies SIM 9, MAX 256)
+//        SSSREF_IOR=1.01 entry IOR (Cycles with Specular IOR Level 0)
 //
 // Matching USD scenes (OpenPBR subsurface_weight 1, color 0.8, specular_weight
 // 0, DistantLight intensity 3) are described in doc/sss.md section 6. Render
@@ -49,10 +51,14 @@ static void basis(V n, V& t, V& b) {
 
 static bool g_sphere;
 static double g_g, g_sigma, g_alpha;
+static bool g_guide = false;  // SSSREF_GUIDE=1: Cycles' guided walk (guidedWalk)
 static int g_simLevel = -1;  // SSSREF_SIM=N: Cycles' isotropic similar medium after bounce N
 static int g_maxEvents = 1000000;  // SSSREF_MAX=N: kill the walk after N events (Cycles: 256)
 static V g_L;           // unit direction toward the sun
-static const double kE = 3.0, kRough = 0.3, kIor = 1.5;
+static const double kE = 3.0, kRough = 0.3;
+// SSSREF_IOR: entry IOR. Cycles uses the Principled eta after the Specular IOR
+// Level adjustment, so Specular IOR Level 0 gives ior 1.01 (no refraction).
+static const double kIor = std::getenv("SSSREF_IOR") ? std::atof(std::getenv("SSSREF_IOR")) : 1.5;
 
 // Ray from outside: nearest hit. Returns t, normal (outward).
 static bool hitOutside(V o, V d, double& t, V& n) {
@@ -145,6 +151,91 @@ template <class R> static V refractEntry(V n, V wi, R& u) {
   return norm(wi * (-neta) + H * (neta * c - dnp));
 }
 
+
+static double hgPdf(double ct, double g) {
+  if (std::fabs(g) < 1e-3) return 1 / (4 * M_PI);
+  double f = 1 + g * (g - 2 * ct);
+  return (1 - g * g) / (4 * M_PI * f * std::sqrt(f));
+}
+static V dirFromCos(V axis, double ct, double r) {
+  double st = std::sqrt(std::max(0.0, 1 - ct * ct)), ph = 2 * M_PI * r;
+  V t, b; basis(axis, t, b);
+  return norm(t * (st * std::cos(ph)) + b * (st * std::sin(ph)) + axis * ct);
+}
+// Port of Cycles' subsurface_random_walk (5.3) for one channel: Dwivedi
+// guiding with forward/backward MIS, first-bounce opposite-interface probe,
+// similarity switch after event 9, 256-event kill. Returns the exit radiance.
+template <class R> static double guidedWalk(V P, V N, V D, R& u) {
+  const double v = 1 / std::sqrt(1 - std::pow(g_alpha, 2.44294 - 0.0215813 * g_alpha + 0.578637 / g_alpha));
+  const double plog = std::log((v + 1) / (v - 1));
+  const double gfOrg = 1 - std::max(0.5, std::pow(std::fabs(g_g), 0.125));
+  const double stOrg = g_sigma, ssOrg = g_sigma * g_alpha;
+  const double ssStar = ssOrg * (1 - g_g), stStar = stOrg - ssOrg + ssStar;
+  const int simLevel = g_simLevel >= 0 ? g_simLevel : 9;
+  const int maxEv = g_maxEvents < 1000000 ? g_maxEvents : 256;
+  double thr = 1, oppDist = 0;
+  bool haveOpp = false;
+  V p = P + N * -1e-9;
+  for (int b = 0; b < maxEv; ++b) {
+    const bool sim = b > simLevel;
+    const double g = sim ? 0 : g_g, gf = sim ? 0.75 : gfOrg;
+    const double st = sim ? stStar : stOrg, ss = sim ? ssStar : ssOrg;
+    double sampleSt = st, bwdFrac = 0, fwdFac = 0, bwdFac = 0, fwdStr = 1, bwdStr = 1;
+    if (b > 0) {
+      const bool guided = u() < gf;
+      bool back = false;
+      if (haveOpp) {
+        double xx = std::min(std::max(dot(p - P, N * -1.0), 0.0), oppDist);
+        bwdFrac = 1 / (1 + std::exp((oppDist - 2 * xx) / v));
+        back = u() < bwdFrac;
+      }
+      double r1 = u(), r2 = u(), ct, hp;
+      if (guided) {
+        ct = v - (v + 1) * std::exp(-r1 * plog);
+        if (back) ct = -ct;
+        V nd = dirFromCos(N, ct, r2);
+        hp = hgPdf(dot(D, nd), g);
+        D = nd;
+      } else {
+        double ctl; // HG sample around D
+        if (std::fabs(g) < 1e-3) ctl = 1 - 2 * r1;
+        else { double k = (1 - g * g) / (1 - g * (1 - 2 * r1)); ctl = (1 + g * g - k * k) / (2 * g); }
+        hp = hgPdf(ctl, g);
+        D = dirFromCos(D, ctl, r2);
+        ct = dot(D, N);
+      }
+      fwdFac = (1 / (2 * M_PI)) / ((v - ct) * plog) / hp;
+      bwdFac = (1 / (2 * M_PI)) / ((v + ct) * plog) / hp;
+      fwdStr = 1 - ct / v;
+      bwdStr = 1 + ct / v;
+      if (guided) sampleSt *= back ? bwdStr : fwdStr;
+    }
+    double t = -std::log(std::max(1e-300, 1 - u())) / sampleSt;
+    V no; double tb = exitInside(p, D, no);
+    bool hit;
+    if (b == 0) {
+      double tmax = std::max(t, 10 / st);
+      if (tb <= tmax) { haveOpp = true; oppDist = dot(p + D * tb - P, N * -1.0); }
+      hit = tb < t;
+    } else hit = tb <= t;
+    if (hit) t = tb;
+    p = p + D * t;
+    auto pdfOf = [&](double s) { double T = std::exp(-s * t); return hit ? T : s * T; };
+    double T = std::exp(-st * t);
+    double pdf = pdfOf(st);
+    if (b > 0) {
+      double gp = pdfOf(fwdStr * st);
+      if (haveOpp) gp = (1 - bwdFrac) * gp * fwdFac + bwdFrac * pdfOf(bwdStr * st) * bwdFac;
+      else gp *= fwdFac;
+      pdf = (1 - gf) * pdf + gf * gp;
+    }
+    thr *= (hit ? T : ss * T) / pdf;
+    if (hit) return thr * kE * std::max(0.0, dot(no, g_L)) / M_PI;
+    if (thr < 1e-6) return 0;
+  }
+  return 0;
+}
+
 int main(int argc, char** argv) {
   if (argc < 7) { std::fprintf(stderr, "usage\n"); return 1; }
   g_sphere = std::string(argv[1]) == "sphere";
@@ -154,6 +245,7 @@ int main(int argc, char** argv) {
   int spp = std::atoi(argv[5]);
   g_sigma = 1.0 / radius;
   if (const char* e = std::getenv("SSSREF_SIM")) g_simLevel = std::atoi(e);
+  g_guide = std::getenv("SSSREF_GUIDE") && std::atoi(std::getenv("SSSREF_GUIDE"));
   if (const char* e = std::getenv("SSSREF_MAX")) g_maxEvents = std::atoi(e);
   g_alpha = obsToAlbedo(0.8, g_g);
   // USD DistantLight rotateXYZ: emits along -Z rotated by X then Y.
@@ -185,6 +277,7 @@ int main(int argc, char** argv) {
         if (model == "diffuse") { sum += 0.8 * kE * std::max(0.0, dot(n, g_L)) / M_PI; continue; }
         V w = model == "refract" ? refractEntry(n, wi, u) : sampleCos(n * -1.0, u);
         if (dot(w, n) >= 0) w = sampleCos(n * -1.0, u);
+        if (g_guide) { sum += guidedWalk(x, n, w, u); continue; }
         double thr = 1;
         V p = x + n * -1e-9;
         for (int ev = 0; ev < g_maxEvents; ++ev) {

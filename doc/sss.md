@@ -191,8 +191,8 @@ Cycles to 0.06%. Brightness ratio to the reference of the same entry model:
 
 | case          | lusdview HIP (cosine) | lusdview HIP (refracted, prototype) | Cycles (refracted) |
 |---------------|-----------------------|-------------------------------------|--------------------|
-| sphere g = 0  | 0.999                 | 1.001                               | 0.996              |
-| sphere g = 0.8| 0.999                 | 1.005                               | 1.13               |
+| sphere g = 0  | 0.999                 | 1.001                               | 0.996 (vs entry IOR 1.01: 1.000) |
+| sphere g = 0.8| 0.999                 | 1.005                               | 1.13 (vs entry IOR 1.01: 1.005) |
 | slab g = 0    | 1.047                 | 1.040                               | 0.81 (flat-shaded: 0.97) |
 | slab g = 0.8  | 1.053                 | 1.032                               | 0.80 (flat-shaded: 0.97) |
 
@@ -204,20 +204,27 @@ toward the edges. With the faces flat-shaded Cycles matches the reference to
 0.1-1% across the interior at both g = 0 and 0.8; the remaining 3% is a 1-2
 pixel silhouette offset, not subsurface.
 
-Sphere: Cycles is more local than its stated model. At the image centre it
-matches (g = 0: 0.995, g = 0.8: 1.008), but toward the lit side it is
-brighter (+5% at g = 0, +48% at g = 0.8) and near the terminator darker
-(-24%, -45%). Plain diffuse matches there to 0.3% and lusdview matches the
-reference there to 0.4%, so lighting and geometry are not the cause. Ruled
-out in the reference: the 256-event kill (SSSREF_MAX), the isotropic similar
-medium after event 9 (SSSREF_SIM), flat vs smooth normals, and the legacy
-/(1 - g) extinction (2x too bright). At radius 0.01 (half-space regime) Cycles
-and the reference agree within 3% at both g. Untested: Cycles' Dwivedi
-guiding and its first-bounce opposite-interface probe, the remaining walk
-differences.
+Sphere: resolved, a setup artefact. The Cycles script sets Specular IOR
+Level 0 (to match specular_weight 0), and Cycles' Principled BSDF derives the
+subsurface entry IOR from the same adjusted eta (svm/closure.h: f0 scaled by
+2*level, eta = ior_from_F0(f0), bssrdf->ior = eta, clamped to 1.01). The
+camera ray therefore enters almost unrefracted. With entry IOR 1.01
+(SSSREF_IOR) the reference matches Cycles: sphere g = 0 0.9995, g = 0.8
+1.005 overall and within 1-2.5% in every region, side-lit sun (rotateXYZ
+0, -70) 1.001. Also checked and ruled out on the way: Cycles' Dwivedi
+guiding and opposite-interface probe (a port, SSSREF_GUIDE, matches the plain
+walk within 1%), the 256-event kill, the similarity switch after event 9,
+normals and the legacy /(1 - g). Under a uniform white environment Cycles and
+the reference agree within 1% at any IOR.
+
+So Cycles' Random Walk is the model as stated, with entry IOR = the
+specular-adjusted Principled eta. Entry refraction matters only at oblique
+view: a frontal sun matches with either entry IOR; a sun at 70 degrees off
+axis differs by up to 2x at the lit rim at g = 0.8. A refracted entry in
+lusdview should take its IOR the same way to match Cycles.
 
 Under directional light the entry model matters: cosine entry is 1.14x Cycles
-on the sphere, refracted 1.00x. lusdview keeps the cosine entry for now.
+(entry IOR 1.01) on the sphere. lusdview keeps the cosine entry for now.
 
 An earlier synthetic table here was measured with a broken setup (the Blender
 sun did not light the scene) and has been removed.
