@@ -3045,8 +3045,30 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
         continue;
       }
       throughput *= mix(subsurfaceColorX, subsurfaceW, act);
-      ro += rd * (hitT + 1.0e-4);
       inSubsurface = false;
+      if (!hitSurface) break;
+      {
+        // Leave through a white Lambertian about the exit face's outward
+        // normal and sample its direct light, as the compute-BVH and Slang
+        // tracers (and Cycles) do. A straight exit never saw delta lights.
+        PtSurface sx;
+        resolvePtSurface(iid, prim, bc, front, o2w, -rd, sx);
+        vec3 no = dot(sx.ng, rd) > 0.0 ? sx.ng : -sx.ng;
+        sx.p = ro + rd * hitT; sx.n = no; sx.ng = no; sx.coatN = no;
+        sx.base = vec3(1.0); sx.metallic = 0.0; sx.transmission = 0.0;
+        sx.subsurface = 0.0; sx.specularWeight = 0.0; sx.coatWeight = 0.0;
+        sx.sheenWeight = 0.0; sx.thinFilmWeight = 0.0; sx.coatDark = vec3(1.0);
+        sx.emission = vec3(0.0);
+        bool deferred; vec3 deferredDir; float deferredPdf, eligible;
+        radiance += throughput * ptSampleDirect(sx, iid, no, seed, false, deferred,
+                                                deferredDir, deferredPdf, eligible);
+        ro = sx.p + no * 1.0e-4; rd = ptCosineDirection(no, seed);
+        // Light sampling above carried full weight: the next segment scores
+        // the environment by MIS and area lights not at all.
+        previousDelta = false; previousEligiblePower = 0.0;
+        previousBsdfPdf = max(dot(no, rd), 1.0e-6) * 0.318309886;
+        previousEnvironmentPdf = ptEnvironmentPdf(rd);
+      }
       continue;
     }
     PtSurface s;
