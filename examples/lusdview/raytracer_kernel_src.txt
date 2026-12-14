@@ -39,20 +39,20 @@ typedef struct { float x, y, z, w; } F4;
 __device__ F3 mk(float x, float y, float z){ F3 r; r.x=x; r.y=y; r.z=z; return r; }
 __device__ F4 mk4(float x, float y, float z, float w){ F4 r; r.x=x; r.y=y; r.z=z; r.w=w; return r; }
 __device__ float lane4(F4 v,int i){return i==0?v.x:(i==1?v.y:(i==2?v.z:v.w));}
-__device__ unsigned int mtlxRotl32(unsigned int x,int k){return (x<<k)|(x>>(32-k));}
-__device__ unsigned int mtlxBjFinal(unsigned int a,unsigned int b,unsigned int c){c^=b;c-=mtlxRotl32(b,14);a^=c;a-=mtlxRotl32(c,11);b^=a;b-=mtlxRotl32(a,25);c^=b;c-=mtlxRotl32(b,16);a^=c;a-=mtlxRotl32(c,4);b^=a;b-=mtlxRotl32(a,14);c^=b;c-=mtlxRotl32(b,24);return c;}
-__device__ float mtlxCellNoise(int x,int y,int z,int is3d){unsigned int s=0xdeadbeefu+((is3d?3u:2u)<<2u)+13u,h=mtlxBjFinal(s+(unsigned int)x,s+(unsigned int)y,s+(is3d?(unsigned int)z:0u));return (float)h/4294967295.f;}
-__device__ float mtlxGrad2(unsigned int hash,float x,float y){unsigned int h=hash&7u;float u=h<4u?x:y,v=2.f*(h<4u?y:x);return (h&1u?-u:u)+(h&2u?-v:v);}
-__device__ float mtlxPerlin2(float x,float y,int channel){int ix=(int)floorf(x),iy=(int)floorf(y);float fx=x-ix,fy=y-iy,u=fx*fx*fx*(fx*(fx*6.f-15.f)+10.f),v=fy*fy*fy*(fy*(fy*6.f-15.f)+10.f);unsigned int s=0xdeadbeefu+(2u<<2u)+13u,h00=mtlxBjFinal(s+(unsigned int)ix,s+(unsigned int)iy,s),h10=mtlxBjFinal(s+(unsigned int)(ix+1),s+(unsigned int)iy,s),h01=mtlxBjFinal(s+(unsigned int)ix,s+(unsigned int)(iy+1),s),h11=mtlxBjFinal(s+(unsigned int)(ix+1),s+(unsigned int)(iy+1),s);if(channel>=0){int sh=channel*8;h00=(h00>>sh)&255u;h10=(h10>>sh)&255u;h01=(h01>>sh)&255u;h11=(h11>>sh)&255u;}float a=mtlxGrad2(h00,fx,fy),bb=mtlxGrad2(h10,fx-1.f,fy),cc=mtlxGrad2(h01,fx,fy-1.f),d=mtlxGrad2(h11,fx-1.f,fy-1.f);return .6616f*((1.f-v)*(a+(bb-a)*u)+v*(cc+(d-cc)*u));}
-__device__ float mtlxCellChannel(int x,int y,int z,int d3,int ch){unsigned int s=0xdeadbeefu+((d3?3u:2u)<<2u)+13u,h=mtlxBjFinal(s+(unsigned int)x,s+(unsigned int)y,s+(d3?(unsigned int)z:0u));if(ch>=0)h=(h>>(ch*8))&255u;return (float)h/(ch>=0?255.f:4294967295.f);}
-__device__ float mtlxGrad3(unsigned int h,float x,float y,float z){h&=15u;float u=h<8u?x:y,v=h<4u?y:((h==12u||h==14u)?x:z);return ((h&1u)?-u:u)+((h&2u)?-v:v);}
-__device__ float mtlxPerlin3(float px,float py,float pz,int channel){int ix=(int)floorf(px),iy=(int)floorf(py),iz=(int)floorf(pz);float f[3]={px-ix,py-iy,pz-iz},t[3];for(int i=0;i<3;i++)t[i]=f[i]*f[i]*f[i]*(f[i]*(f[i]*6.f-15.f)+10.f);unsigned int s=0xdeadbeefu+(3u<<2u)+13u;float g[8];for(int z=0;z<2;z++)for(int y=0;y<2;y++)for(int x=0;x<2;x++){unsigned int h=mtlxBjFinal(s+(unsigned int)(ix+x),s+(unsigned int)(iy+y),s+(unsigned int)(iz+z));if(channel>=0)h=(h>>(channel*8))&255u;g[z*4+y*2+x]=mtlxGrad3(h,f[0]-x,f[1]-y,f[2]-z);}float z0=(g[0]+(g[1]-g[0])*t[0])+(g[2]+(g[3]-g[2])*t[0]-(g[0]+(g[1]-g[0])*t[0]))*t[1],z1=(g[4]+(g[5]-g[4])*t[0])+(g[6]+(g[7]-g[6])*t[0]-(g[4]+(g[5]-g[4])*t[0]))*t[1];return .9820f*(z0+(z1-z0)*t[2]);}
-__device__ float mtlxPatternShape(float x,float y,float r,int kind){if(kind==2)return x*x+y*y<=r*r?1.f:0.f;if(kind==3){float sx=2*x,sy=2*y,dx[4]={sx+r,sx-r,sx,sx},dy[4]={sy,sy,sy-r,sy+r};for(int i=0;i<4;i++)if(dx[i]*dx[i]+dy[i]*dy[i]<=r*r)return 1.f;return 0.f;}float px=fabsf(y),py=fabsf(x),kx=-.866025f,ky=.5f,kz=.57735f,projection=fminf(kx*px+ky*py,0.f);px-=2*projection*kx;py-=2*projection*ky;px-=fminf(fmaxf(px,-kz*r),kz*r);py-=r;return sqrtf(px*px+py*py)*(py<0?-1.f:1.f)<=0?1.f:0.f;}
-__device__ float mtlxPattern(float x,float y,float parameter,int staggered,int kind){if(kind<=1){if(staggered&&fmodf(y,2.f)>1.f)x+=.5f;float nx=2*fmodf(x,1.f)-1,ny=2*fmodf(y,1.f)-1;if(kind==0)return fabsf(nx)>1-parameter||fabsf(ny)>1-parameter?1.f:0.f;return fabsf(nx-ny)*.70710678f<=parameter||fabsf(nx+ny)*.70710678f<=parameter?1.f:0.f;}if(!staggered)return mtlxPatternShape(2*fmodf(x,1.f)-1,2*fmodf(y,1.f)-1,parameter,kind);float half=kind==3?.5f:.866025f,shift=fmodf(y,2*half)>half?.5f:0,mx=fmodf(x+shift,1.f),my=fmodf(y,half),r=parameter*.5f;float a=mtlxPatternShape(mx,my,r,kind),b=mtlxPatternShape(1-mx,my,r,kind),c=mtlxPatternShape(mx-.5f,half-my,r,kind);return fmaxf(a,fmaxf(b,c));}
-__device__ F4 mtlxRampBlend(float x,float lo,float hi,F4 c0,F4 c1,int interpolation){float t=fabsf(hi-lo)>1e-8f?fminf(fmaxf((fminf(fmaxf(x,lo),hi)-lo)/(hi-lo),0.f),1.f):0;if(interpolation==1)t=t*t*(3-2*t);if(interpolation==2)t=x>=hi?1.f:0.f;return mk4(c0.x+t*(c1.x-c0.x),c0.y+t*(c1.y-c0.y),c0.z+t*(c1.z-c0.z),c0.w+t*(c1.w-c0.w));}
-__device__ void mtlxBjMix(LU_TH unsigned int* pa,LU_TH unsigned int* pb,LU_TH unsigned int* pc){unsigned int a=*pa,b=*pb,c=*pc;a-=c;a^=mtlxRotl32(c,4);c+=b;b-=a;b^=mtlxRotl32(a,6);a+=c;c-=b;c^=mtlxRotl32(b,8);b+=a;a-=c;a^=mtlxRotl32(c,16);c+=b;b-=a;b^=mtlxRotl32(a,19);a+=c;c-=b;c^=mtlxRotl32(b,4);b+=a;*pa=a;*pb=b;*pc=c;}
-__device__ F3 mtlxCellVec3(int x,int y,int z,int w,int hasW){unsigned int a=0xdeadbeefu+((hasW?5u:4u)<<2u)+13u,b=a,c=a;a+=(unsigned int)x;b+=(unsigned int)y;c+=(unsigned int)z;mtlxBjMix(&a,&b,&c);if(hasW)a+=(unsigned int)w;return hasW?mk((float)mtlxBjFinal(a,b,c)/4294967295.f,(float)mtlxBjFinal(a,b+1u,c)/4294967295.f,(float)mtlxBjFinal(a,b+2u,c)/4294967295.f):mk((float)mtlxBjFinal(a,b,c)/4294967295.f,(float)mtlxBjFinal(a+1u,b,c)/4294967295.f,(float)mtlxBjFinal(a+2u,b,c)/4294967295.f);}
-__device__ F4 mtlxFlake(F4 sizev,F4 roughv,F4 coveragev,F4 position,F4 normalv,F4 tangentv,F4 bitangentv,int outputSelector){float size=fmaxf(fabsf(sizev.x),1e-8f),coverage=fminf(fmaxf(coveragev.x,0.f),1.f),xx=coverage*coverage,probability=(-26.19771808f*xx+26.39663835f*coverage)/(85.53857017f*xx*coverage-102.35069432f*xx-101.42634862f*coverage+118.45082288f),px=position.x/size,py=position.y/size,pz=position.z/size;int bx=(int)floorf(px),by=(int)floorf(py),bz=(int)floorf(pz),cx=0,cy=0,cz=0;float priority=0,diameter=.86602540378f;for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++)for(int k=-1;k<=1;k++){int x=bx+i,y=by+j,z=bz+k;float qx=px-x-.5f,qy=py-y-.5f,qz=pz-z-.5f;if(qx*qx+qy*qy+qz*qz>=diameter*diameter*3)continue;if(mtlxCellNoise(x,y,z,1)>probability)continue;float candidate=mtlxCellVec3(x,y,z,3,1).x;if(candidate<priority)continue;F3 rot=mtlxCellVec3(x,y,z,0,0);float theta=6.28318530718f*rot.x,phi=6.28318530718f*rot.y,zz=2*rot.z,r=sqrtf(zz),vx=sinf(phi)*r,vy=cosf(phi)*r,vz=sqrtf(2-zz),sn=sinf(theta),cs=cosf(theta),sx=vx*cs-vy*sn,sy=vx*sn+vy*cs,rx=(vx*sx-cs)*qx+(vy*sx+sn)*qy+vz*sx*qz,ry=(vx*sy-sn)*qx+(vy*sy-cs)*qy+vz*sy*qz,rz=vx*vz*qx+vy*vz*qy+(1-zz)*qz;if(fabsf(rx)<=diameter&&fabsf(ry)<=diameter&&fabsf(rz)<=diameter){priority=candidate;cx=x;cy=y;cz=z;}}if(priority<=0)return outputSelector==3?normalv:mk4(0,0,0,0);F3 noise=mtlxCellVec3(cx,cy,cz,2,1);if(outputSelector==0)return mk4(floorf(noise.z*16777215.f),0,0,0);if(outputSelector==1)return mk4(noise.z,noise.z,noise.z,noise.z);if(outputSelector==2)return mk4(priority,priority,priority,priority);float phi=6.28318530718f*noise.x,tanTheta=roughv.x*roughv.x*sqrtf(noise.y)/sqrtf(fmaxf(1-noise.y,1e-8f)),sinTheta=tanTheta/sqrtf(1+tanTheta*tanTheta),cosTheta=sqrtf(fmaxf(1-sinTheta*sinTheta,0.f)),nx=tangentv.x*cosf(phi)*sinTheta+bitangentv.x*sinf(phi)*sinTheta+normalv.x*cosTheta,ny=tangentv.y*cosf(phi)*sinTheta+bitangentv.y*sinf(phi)*sinTheta+normalv.y*cosTheta,nz=tangentv.z*cosf(phi)*sinTheta+bitangentv.z*sinf(phi)*sinTheta+normalv.z*cosTheta,len=sqrtf(nx*nx+ny*ny+nz*nz);if(len>1e-8f){nx/=len;ny/=len;nz/=len;}return mk4(nx,ny,nz,0);}
+__device__ __noinline__ unsigned int mtlxRotl32(unsigned int x,int k){return (x<<k)|(x>>(32-k));}
+__device__ __noinline__ unsigned int mtlxBjFinal(unsigned int a,unsigned int b,unsigned int c){c^=b;c-=mtlxRotl32(b,14);a^=c;a-=mtlxRotl32(c,11);b^=a;b-=mtlxRotl32(a,25);c^=b;c-=mtlxRotl32(b,16);a^=c;a-=mtlxRotl32(c,4);b^=a;b-=mtlxRotl32(a,14);c^=b;c-=mtlxRotl32(b,24);return c;}
+__device__ __noinline__ float mtlxCellNoise(int x,int y,int z,int is3d){unsigned int s=0xdeadbeefu+((is3d?3u:2u)<<2u)+13u,h=mtlxBjFinal(s+(unsigned int)x,s+(unsigned int)y,s+(is3d?(unsigned int)z:0u));return (float)h/4294967295.f;}
+__device__ __noinline__ float mtlxGrad2(unsigned int hash,float x,float y){unsigned int h=hash&7u;float u=h<4u?x:y,v=2.f*(h<4u?y:x);return (h&1u?-u:u)+(h&2u?-v:v);}
+__device__ __noinline__ float mtlxPerlin2(float x,float y,int channel){int ix=(int)floorf(x),iy=(int)floorf(y);float fx=x-ix,fy=y-iy,u=fx*fx*fx*(fx*(fx*6.f-15.f)+10.f),v=fy*fy*fy*(fy*(fy*6.f-15.f)+10.f);unsigned int s=0xdeadbeefu+(2u<<2u)+13u,h00=mtlxBjFinal(s+(unsigned int)ix,s+(unsigned int)iy,s),h10=mtlxBjFinal(s+(unsigned int)(ix+1),s+(unsigned int)iy,s),h01=mtlxBjFinal(s+(unsigned int)ix,s+(unsigned int)(iy+1),s),h11=mtlxBjFinal(s+(unsigned int)(ix+1),s+(unsigned int)(iy+1),s);if(channel>=0){int sh=channel*8;h00=(h00>>sh)&255u;h10=(h10>>sh)&255u;h01=(h01>>sh)&255u;h11=(h11>>sh)&255u;}float a=mtlxGrad2(h00,fx,fy),bb=mtlxGrad2(h10,fx-1.f,fy),cc=mtlxGrad2(h01,fx,fy-1.f),d=mtlxGrad2(h11,fx-1.f,fy-1.f);return .6616f*((1.f-v)*(a+(bb-a)*u)+v*(cc+(d-cc)*u));}
+__device__ __noinline__ float mtlxCellChannel(int x,int y,int z,int d3,int ch){unsigned int s=0xdeadbeefu+((d3?3u:2u)<<2u)+13u,h=mtlxBjFinal(s+(unsigned int)x,s+(unsigned int)y,s+(d3?(unsigned int)z:0u));if(ch>=0)h=(h>>(ch*8))&255u;return (float)h/(ch>=0?255.f:4294967295.f);}
+__device__ __noinline__ float mtlxGrad3(unsigned int h,float x,float y,float z){h&=15u;float u=h<8u?x:y,v=h<4u?y:((h==12u||h==14u)?x:z);return ((h&1u)?-u:u)+((h&2u)?-v:v);}
+__device__ __noinline__ float mtlxPerlin3(float px,float py,float pz,int channel){int ix=(int)floorf(px),iy=(int)floorf(py),iz=(int)floorf(pz);float f[3]={px-ix,py-iy,pz-iz},t[3];for(int i=0;i<3;i++)t[i]=f[i]*f[i]*f[i]*(f[i]*(f[i]*6.f-15.f)+10.f);unsigned int s=0xdeadbeefu+(3u<<2u)+13u;float g[8];for(int z=0;z<2;z++)for(int y=0;y<2;y++)for(int x=0;x<2;x++){unsigned int h=mtlxBjFinal(s+(unsigned int)(ix+x),s+(unsigned int)(iy+y),s+(unsigned int)(iz+z));if(channel>=0)h=(h>>(channel*8))&255u;g[z*4+y*2+x]=mtlxGrad3(h,f[0]-x,f[1]-y,f[2]-z);}float z0=(g[0]+(g[1]-g[0])*t[0])+(g[2]+(g[3]-g[2])*t[0]-(g[0]+(g[1]-g[0])*t[0]))*t[1],z1=(g[4]+(g[5]-g[4])*t[0])+(g[6]+(g[7]-g[6])*t[0]-(g[4]+(g[5]-g[4])*t[0]))*t[1];return .9820f*(z0+(z1-z0)*t[2]);}
+__device__ __noinline__ float mtlxPatternShape(float x,float y,float r,int kind){if(kind==2)return x*x+y*y<=r*r?1.f:0.f;if(kind==3){float sx=2*x,sy=2*y,dx[4]={sx+r,sx-r,sx,sx},dy[4]={sy,sy,sy-r,sy+r};for(int i=0;i<4;i++)if(dx[i]*dx[i]+dy[i]*dy[i]<=r*r)return 1.f;return 0.f;}float px=fabsf(y),py=fabsf(x),kx=-.866025f,ky=.5f,kz=.57735f,projection=fminf(kx*px+ky*py,0.f);px-=2*projection*kx;py-=2*projection*ky;px-=fminf(fmaxf(px,-kz*r),kz*r);py-=r;return sqrtf(px*px+py*py)*(py<0?-1.f:1.f)<=0?1.f:0.f;}
+__device__ __noinline__ float mtlxPattern(float x,float y,float parameter,int staggered,int kind){if(kind<=1){if(staggered&&fmodf(y,2.f)>1.f)x+=.5f;float nx=2*fmodf(x,1.f)-1,ny=2*fmodf(y,1.f)-1;if(kind==0)return fabsf(nx)>1-parameter||fabsf(ny)>1-parameter?1.f:0.f;return fabsf(nx-ny)*.70710678f<=parameter||fabsf(nx+ny)*.70710678f<=parameter?1.f:0.f;}if(!staggered)return mtlxPatternShape(2*fmodf(x,1.f)-1,2*fmodf(y,1.f)-1,parameter,kind);float half=kind==3?.5f:.866025f,shift=fmodf(y,2*half)>half?.5f:0,mx=fmodf(x+shift,1.f),my=fmodf(y,half),r=parameter*.5f;float a=mtlxPatternShape(mx,my,r,kind),b=mtlxPatternShape(1-mx,my,r,kind),c=mtlxPatternShape(mx-.5f,half-my,r,kind);return fmaxf(a,fmaxf(b,c));}
+__device__ __noinline__ F4 mtlxRampBlend(float x,float lo,float hi,F4 c0,F4 c1,int interpolation){float t=fabsf(hi-lo)>1e-8f?fminf(fmaxf((fminf(fmaxf(x,lo),hi)-lo)/(hi-lo),0.f),1.f):0;if(interpolation==1)t=t*t*(3-2*t);if(interpolation==2)t=x>=hi?1.f:0.f;return mk4(c0.x+t*(c1.x-c0.x),c0.y+t*(c1.y-c0.y),c0.z+t*(c1.z-c0.z),c0.w+t*(c1.w-c0.w));}
+__device__ __noinline__ void mtlxBjMix(LU_TH unsigned int* pa,LU_TH unsigned int* pb,LU_TH unsigned int* pc){unsigned int a=*pa,b=*pb,c=*pc;a-=c;a^=mtlxRotl32(c,4);c+=b;b-=a;b^=mtlxRotl32(a,6);a+=c;c-=b;c^=mtlxRotl32(b,8);b+=a;a-=c;a^=mtlxRotl32(c,16);c+=b;b-=a;b^=mtlxRotl32(a,19);a+=c;c-=b;c^=mtlxRotl32(b,4);b+=a;*pa=a;*pb=b;*pc=c;}
+__device__ __noinline__ F3 mtlxCellVec3(int x,int y,int z,int w,int hasW){unsigned int a=0xdeadbeefu+((hasW?5u:4u)<<2u)+13u,b=a,c=a;a+=(unsigned int)x;b+=(unsigned int)y;c+=(unsigned int)z;mtlxBjMix(&a,&b,&c);if(hasW)a+=(unsigned int)w;return hasW?mk((float)mtlxBjFinal(a,b,c)/4294967295.f,(float)mtlxBjFinal(a,b+1u,c)/4294967295.f,(float)mtlxBjFinal(a,b+2u,c)/4294967295.f):mk((float)mtlxBjFinal(a,b,c)/4294967295.f,(float)mtlxBjFinal(a+1u,b,c)/4294967295.f,(float)mtlxBjFinal(a+2u,b,c)/4294967295.f);}
+__device__ __noinline__ F4 mtlxFlake(F4 sizev,F4 roughv,F4 coveragev,F4 position,F4 normalv,F4 tangentv,F4 bitangentv,int outputSelector){float size=fmaxf(fabsf(sizev.x),1e-8f),coverage=fminf(fmaxf(coveragev.x,0.f),1.f),xx=coverage*coverage,probability=(-26.19771808f*xx+26.39663835f*coverage)/(85.53857017f*xx*coverage-102.35069432f*xx-101.42634862f*coverage+118.45082288f),px=position.x/size,py=position.y/size,pz=position.z/size;int bx=(int)floorf(px),by=(int)floorf(py),bz=(int)floorf(pz),cx=0,cy=0,cz=0;float priority=0,diameter=.86602540378f;for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++)for(int k=-1;k<=1;k++){int x=bx+i,y=by+j,z=bz+k;float qx=px-x-.5f,qy=py-y-.5f,qz=pz-z-.5f;if(qx*qx+qy*qy+qz*qz>=diameter*diameter*3)continue;if(mtlxCellNoise(x,y,z,1)>probability)continue;float candidate=mtlxCellVec3(x,y,z,3,1).x;if(candidate<priority)continue;F3 rot=mtlxCellVec3(x,y,z,0,0);float theta=6.28318530718f*rot.x,phi=6.28318530718f*rot.y,zz=2*rot.z,r=sqrtf(zz),vx=sinf(phi)*r,vy=cosf(phi)*r,vz=sqrtf(2-zz),sn=sinf(theta),cs=cosf(theta),sx=vx*cs-vy*sn,sy=vx*sn+vy*cs,rx=(vx*sx-cs)*qx+(vy*sx+sn)*qy+vz*sx*qz,ry=(vx*sy-sn)*qx+(vy*sy-cs)*qy+vz*sy*qz,rz=vx*vz*qx+vy*vz*qy+(1-zz)*qz;if(fabsf(rx)<=diameter&&fabsf(ry)<=diameter&&fabsf(rz)<=diameter){priority=candidate;cx=x;cy=y;cz=z;}}if(priority<=0)return outputSelector==3?normalv:mk4(0,0,0,0);F3 noise=mtlxCellVec3(cx,cy,cz,2,1);if(outputSelector==0)return mk4(floorf(noise.z*16777215.f),0,0,0);if(outputSelector==1)return mk4(noise.z,noise.z,noise.z,noise.z);if(outputSelector==2)return mk4(priority,priority,priority,priority);float phi=6.28318530718f*noise.x,tanTheta=roughv.x*roughv.x*sqrtf(noise.y)/sqrtf(fmaxf(1-noise.y,1e-8f)),sinTheta=tanTheta/sqrtf(1+tanTheta*tanTheta),cosTheta=sqrtf(fmaxf(1-sinTheta*sinTheta,0.f)),nx=tangentv.x*cosf(phi)*sinTheta+bitangentv.x*sinf(phi)*sinTheta+normalv.x*cosTheta,ny=tangentv.y*cosf(phi)*sinTheta+bitangentv.y*sinf(phi)*sinTheta+normalv.y*cosTheta,nz=tangentv.z*cosf(phi)*sinTheta+bitangentv.z*sinf(phi)*sinTheta+normalv.z*cosTheta,len=sqrtf(nx*nx+ny*ny+nz*nz);if(len>1e-8f){nx/=len;ny/=len;nz/=len;}return mk4(nx,ny,nz,0);}
 __device__ F3 sub(F3 a, F3 b){ return mk(a.x-b.x, a.y-b.y, a.z-b.z); }
 __device__ F3 add(F3 a, F3 b){ return mk(a.x+b.x, a.y+b.y, a.z+b.z); }
 __device__ F3 scale(F3 a, float s){ return mk(a.x*s, a.y*s, a.z*s); }
@@ -89,7 +89,7 @@ __device__ float wrapCoord(float x, int mode){
 __device__ float srgbToLinear(float x){
   return x<=0.04045f ? x*(1.f/12.92f) : powf((x+0.055f)*(1.f/1.055f),2.4f);
 }
-__device__ float mtlxCorrectTransfer1(float x,int correction){
+__device__ __noinline__ float mtlxCorrectTransfer1(float x,int correction){
   if(correction==0)return x;
   if((correction>=1&&correction<=5)||correction==11){
     float a=fabsf(x);
@@ -103,7 +103,7 @@ __device__ float mtlxCorrectTransfer1(float x,int correction){
   else {float gamma=transfer==2?2.2f:(transfer==3?1.8f:(transfer==4?2.4f:(563.f/256.f)));y=powf(a,gamma);}
   return copysignf(y,x);
 }
-__device__ F4 sampleTexLevel(LU_DEV const unsigned char* texels, TexDesc td,
+__device__ __noinline__ F4 sampleTexLevel(LU_DEV const unsigned char* texels, TexDesc td,
                              float u, float v, int transferCorrection){
   float su=wrapCoord(u,td.wrapS)*(td.width-1);
   float sv=wrapCoord(v,td.wrapT)*(td.height-1);
@@ -133,7 +133,7 @@ __device__ F4 sampleTexLevel(LU_DEV const unsigned char* texels, TexDesc td,
   F4 b=mk4(c01.x+(c11.x-c01.x)*tx,c01.y+(c11.y-c01.y)*tx,c01.z+(c11.z-c01.z)*tx,c01.w+(c11.w-c01.w)*tx);
   return mk4(a.x+(b.x-a.x)*ty,a.y+(b.y-a.y)*ty,a.z+(b.z-a.z)*ty,a.w+(b.w-a.w)*ty);
 }
-__device__ F4 sampleTexRGBAFallbackLod(LU_DEV const unsigned char* texels,
+__device__ __noinline__ F4 sampleTexRGBAFallbackLod(LU_DEV const unsigned char* texels,
                                       LU_DEV const TexDesc* tex, int numTex, int id,
                                       float u, float v, float lod, F4 missing,
                                       int transferCorrection){
@@ -180,12 +180,12 @@ __device__ F4 sampleMaterialTextureGraph(LU_DEV const unsigned char* texels,
                                          LU_DEV const TexDesc* tex, int numTex, int id,
                                          float u, float v, unsigned int face,
                                          int transferCorrection, F4 missing);
-__device__ F4 mtlxBlackbody(float kelvin){float temperature=fminf(fmaxf(kelvin,800.f),25000.f),t=1000.f/temperature,t2=t*t,t3=t2*t;float x=temperature<4000.f?-0.2661239f*t3-0.2343580f*t2+0.8776956f*t+0.179910f:-3.0258469f*t3+2.1070379f*t2+0.2226347f*t+0.240390f,x2=x*x,x3=x2*x,y=temperature<2222.f?-1.1063814f*x3-1.34811020f*x2+2.18555832f*x-0.20219683f:(temperature<4000.f?-0.9549476f*x3-1.37418593f*x2+2.09137015f*x-0.16748867f:3.0817580f*x3-5.87338670f*x2+3.75112997f*x-0.37001483f);if(y<=0.f)return mk4(1,1,1,1);float X=x/y,Z=(1.f-x-y)/y;return mk4(fmaxf(3.2406f*X-1.5372f-.4986f*Z,0.f),fmaxf(-.9689f*X+1.8758f+.0415f*Z,0.f),fmaxf(.0557f*X-.2040f+1.057f*Z,0.f),1.f);}
+__device__ __noinline__ F4 mtlxBlackbody(float kelvin){float temperature=fminf(fmaxf(kelvin,800.f),25000.f),t=1000.f/temperature,t2=t*t,t3=t2*t;float x=temperature<4000.f?-0.2661239f*t3-0.2343580f*t2+0.8776956f*t+0.179910f:-3.0258469f*t3+2.1070379f*t2+0.2226347f*t+0.240390f,x2=x*x,x3=x2*x,y=temperature<2222.f?-1.1063814f*x3-1.34811020f*x2+2.18555832f*x-0.20219683f:(temperature<4000.f?-0.9549476f*x3-1.37418593f*x2+2.09137015f*x-0.16748867f:3.0817580f*x3-5.87338670f*x2+3.75112997f*x-0.37001483f);if(y<=0.f)return mk4(1,1,1,1);float X=x/y,Z=(1.f-x-y)/y;return mk4(fmaxf(3.2406f*X-1.5372f-.4986f*Z,0.f),fmaxf(-.9689f*X+1.8758f+.0415f*Z,0.f),fmaxf(.0557f*X-.2040f+1.057f*Z,0.f),1.f);}
 
 // Compact MaterialX graph interpreter shared by CUDA and HIP. Graph blocks
 // are fixed-size, bounded, and dependency-first. Texture ids are already
 // remapped to the resident table.
-__device__ F4 evalMaterialXGraphUv(LU_DEV const float* graph, int mid, int route,
+__device__ __noinline__ F4 evalMaterialXGraphUv(LU_DEV const float* graph, int mid, int route,
                                     float u, float v, float u1, float v1, int face,
                                  LU_DEV const unsigned char* texels,
                                  LU_DEV const TexDesc* textures, int numTextures,
@@ -203,7 +203,9 @@ __device__ F4 evalMaterialXGraphUv(LU_DEV const float* graph, int mid, int route
   int wanted = (int)floorf(graph[base + 1 + route] + 0.5f);
   if (count <= 0 || wanted < 0 || wanted >= count) return mk4(0.f,0.f,0.f,0.f);
   F4 values[LIGHTUSD_GPU_GRAPH_MAX_NODES];
-  for (int i=0; i<count; ++i) {
+  
+#pragma unroll 1
+for(int i=0; i<count; ++i) {
       const int p=base+LIGHTUSD_GPU_GRAPH_HEADER_FLOATS+i*LIGHTUSD_GPU_GRAPH_NODE_FLOATS;
       const int op=(int)(graph[p]+0.5f);
       // floor(x + 0.5) preserves the packed -1 sentinel. A plain C cast
@@ -229,13 +231,17 @@ __device__ F4 evalMaterialXGraphUv(LU_DEV const float* graph, int mid, int route
           int matrixDim=components==9?3:4;
           matrixColumn=matrixColumn<0?0:(matrixColumn>=matrixDim?matrixDim-1:matrixColumn);
           float w0=1.f-u-v;
-          for (int j=0; j<geomPropCount; ++j) {
+          
+#pragma unroll 1
+for(int j=0; j<geomPropCount; ++j) {
             const GeomPropDesc d=geomProps[j];
             if (d.hash != wanted || (int)d.components != components) continue;
             const unsigned int baseValue=d.valueOffset +
                 (unsigned int)geomPropTri * (unsigned int)(3 * components);
             unsigned int columnBase=(unsigned int)(matrixColumn*outputComponents);
-            for (int lane=0; lane<outputComponents; ++lane)
+            
+#pragma unroll 1
+for(int lane=0; lane<outputComponents; ++lane)
               (&values[i].x)[lane] = w0 * geomPropValues[baseValue + columnBase + lane] +
                 u * geomPropValues[baseValue + components + columnBase + lane] +
                 v * geomPropValues[baseValue + 2 * components + columnBase + lane];
@@ -329,7 +335,9 @@ __device__ F4 evalMaterialXGraphUv(LU_DEV const float* graph, int mid, int route
       else if (op==48) { float mx=fmaxf(a.x,fmaxf(a.y,a.z)),mn=fminf(a.x,fminf(a.y,a.z)),d=mx-mn,h=0.f;if(d>1e-6f){h=mx==a.x?fmodf((a.y-a.z)/d,6.f):(mx==a.y?(a.z-a.x)/d+2.f:(a.x-a.y)/d+4.f);h/=6.f;}h=h+b.x-floorf(h+b.x);float s=fminf(fmaxf((mx>1e-6f?d/mx:0.f)*b.y,0.f),1.f),vv=fmaxf(mx*b.z,0.f),ch=vv*s,x=ch*(1.f-fabsf(fmodf(h*6.f,2.f)-1.f)),m=vv-ch;int k=((int)floorf(h*6.f))%6;float rr=k==0||k==5?ch:(k==1||k==4?x:0.f),gg=k==1||k==2?ch:(k==0||k==3?x:0.f),bb=k==3||k==4?ch:(k==2||k==5?x:0.f);values[i]=mk4(rr+m,gg+m,bb+m,a.w); }
       else if (op==49) {
         values[i]=mk4(.5f,.5f,1.f,1.f);
-        int src=ia;for(int hop=0;hop<4&&src>=0&&src<count;hop++){int qp=base+LIGHTUSD_GPU_GRAPH_HEADER_FLOATS+src*LIGHTUSD_GPU_GRAPH_NODE_FLOATS,qop=(int)(graph[qp]+.5f);if(qop==45||qop==46)src=(int)floorf(graph[qp+1]+.5f);else break;}if(src>=0&&src<count){int sp=base+LIGHTUSD_GPU_GRAPH_HEADER_FLOATS+src*LIGHTUSD_GPU_GRAPH_NODE_FLOATS,sop=(int)(graph[sp]+.5f),stid=(int)floorf(graph[sp+16]+.5f);if((sop==1||sop==2)&&stid>=0&&stid<numTextures){float gu=ic>=0?c.x:u,gv=ic>=0?c.y:v;gu=gu*graph[sp+17]+graph[sp+19];gv=gv*graph[sp+18]+graph[sp+20];TexDesc td=textures[stid];float du=1.f/fmaxf((float)td.width,1.f),dv=1.f/fmaxf((float)td.height,1.f);F4 xm=sampleMaterialTexture(texels,textures,numTextures,stid,gu-du,gv,(unsigned int)face,0.f,mk4(0,0,0,1)),xp=sampleMaterialTexture(texels,textures,numTextures,stid,gu+du,gv,(unsigned int)face,0.f,mk4(0,0,0,1)),ym=sampleMaterialTexture(texels,textures,numTextures,stid,gu,gv-dv,(unsigned int)face,0.f,mk4(0,0,0,1)),yp=sampleMaterialTexture(texels,textures,numTextures,stid,gu,gv+dv,(unsigned int)face,0.f,mk4(0,0,0,1));float s=b.x*(1.f/16.f),dx=(xp.x-xm.x)*.5f*s,dy=(yp.x-ym.x)*.5f*s,il=rsqrtf(dx*dx+dy*dy+1.f);values[i]=mk4(-dx*il*.5f+.5f,-dy*il*.5f+.5f,il*.5f+.5f,1.f);}}
+        int src=ia;
+#pragma unroll 1
+for(int hop=0;hop<4&&src>=0&&src<count;hop++){int qp=base+LIGHTUSD_GPU_GRAPH_HEADER_FLOATS+src*LIGHTUSD_GPU_GRAPH_NODE_FLOATS,qop=(int)(graph[qp]+.5f);if(qop==45||qop==46)src=(int)floorf(graph[qp+1]+.5f);else break;}if(src>=0&&src<count){int sp=base+LIGHTUSD_GPU_GRAPH_HEADER_FLOATS+src*LIGHTUSD_GPU_GRAPH_NODE_FLOATS,sop=(int)(graph[sp]+.5f),stid=(int)floorf(graph[sp+16]+.5f);if((sop==1||sop==2)&&stid>=0&&stid<numTextures){float gu=ic>=0?c.x:u,gv=ic>=0?c.y:v;gu=gu*graph[sp+17]+graph[sp+19];gv=gv*graph[sp+18]+graph[sp+20];TexDesc td=textures[stid];float du=1.f/fmaxf((float)td.width,1.f),dv=1.f/fmaxf((float)td.height,1.f);F4 xm=sampleMaterialTexture(texels,textures,numTextures,stid,gu-du,gv,(unsigned int)face,0.f,mk4(0,0,0,1)),xp=sampleMaterialTexture(texels,textures,numTextures,stid,gu+du,gv,(unsigned int)face,0.f,mk4(0,0,0,1)),ym=sampleMaterialTexture(texels,textures,numTextures,stid,gu,gv-dv,(unsigned int)face,0.f,mk4(0,0,0,1)),yp=sampleMaterialTexture(texels,textures,numTextures,stid,gu,gv+dv,(unsigned int)face,0.f,mk4(0,0,0,1));float s=b.x*(1.f/16.f),dx=(xp.x-xm.x)*.5f*s,dy=(yp.x-ym.x)*.5f*s,il=rsqrtf(dx*dx+dy*dy+1.f);values[i]=mk4(-dx*il*.5f+.5f,-dy*il*.5f+.5f,il*.5f+.5f,1.f);}}
       }
       else if(op==114){F3 q=norm3(viewDirection);values[i]=mk4(q.x,q.y,q.z,1.f);}
       else if(op==115) values[i]=mk4(sceneTime,sceneTime,sceneTime,sceneTime);
@@ -337,7 +345,9 @@ __device__ F4 evalMaterialXGraphUv(LU_DEV const float* graph, int mid, int route
       else if(op==117) values[i]=mtlxBlackbody(a.x);
       else if(op==118){float q=fminf(fmaxf(a.x*a.x,1e-8f),1.f),aspect=b.x>0.f?sqrtf(1.f-fminf(fmaxf(b.x,0.f),.98f)):1.f;values[i]=mk4(fminf(q/aspect,1.f),q*aspect,0.f,1.f);}
       else if(op==119){float y=a.y<0.f?a.x:a.y;values[i]=mk4(fminf(fmaxf(a.x*a.x,1e-8f),1.f),fminf(fmaxf(y*y,1e-8f),1.f),0.f,1.f);}
-      else if(op==120){F4 q=mk4(0,0,0,1);float av[3]={a.x,a.y,a.z},bv[3]={b.x,b.y,b.z};for(int lane=0;lane<3;lane++){float r=fminf(fmaxf(av[lane],0.f),.99f),rs=sqrtf(r),nmin=(1-r)/(1+r),nmax=(1+rs)/(1-rs),ior=nmax+(nmin-nmax)*bv[lane],k2=fmaxf(((ior+1)*(ior+1)*r-(ior-1)*(ior-1))/(1-r),0.f);if(lane==0)q.x=graph[p+17]>=.5f?sqrtf(k2):ior;else if(lane==1)q.y=graph[p+17]>=.5f?sqrtf(k2):ior;else q.z=graph[p+17]>=.5f?sqrtf(k2):ior;}values[i]=q;}
+      else if(op==120){F4 q=mk4(0,0,0,1);float av[3]={a.x,a.y,a.z},bv[3]={b.x,b.y,b.z};
+#pragma unroll 1
+for(int lane=0;lane<3;lane++){float r=fminf(fmaxf(av[lane],0.f),.99f),rs=sqrtf(r),nmin=(1-r)/(1+r),nmax=(1+rs)/(1-rs),ior=nmax+(nmin-nmax)*bv[lane],k2=fmaxf(((ior+1)*(ior+1)*r-(ior-1)*(ior-1))/(1-r),0.f);if(lane==0)q.x=graph[p+17]>=.5f?sqrtf(k2):ior;else if(lane==1)q.y=graph[p+17]>=.5f?sqrtf(k2):ior;else q.z=graph[p+17]>=.5f?sqrtf(k2):ior;}values[i]=q;}
       else if(op==121){float beta=b.x,b2=beta*beta,b3=b2*beta,b4=b3*beta,b5=b4*beta,den=5.969f-.215f*beta+2.532f*b2-10.73f*b3+5.574f*b4+.245f*b5;F4 q=mk4(logf(fmaxf(a.x,1e-6f))/fmaxf(fabsf(den),1e-6f),logf(fmaxf(a.y,1e-6f))/fmaxf(fabsf(den),1e-6f),logf(fmaxf(a.z,1e-6f))/fmaxf(fabsf(den),1e-6f),1);values[i]=mk4(q.x*q.x,q.y*q.y,q.z*q.z,1);}
       else if (op==50) values[i]=mk4(asinf(fminf(fmaxf(a.x,-1.f),1.f)),asinf(fminf(fmaxf(a.y,-1.f),1.f)),asinf(fminf(fmaxf(a.z,-1.f),1.f)),asinf(fminf(fmaxf(a.w,-1.f),1.f)));
       else if (op==51) values[i]=mk4(acosf(fminf(fmaxf(a.x,-1.f),1.f)),acosf(fminf(fmaxf(a.y,-1.f),1.f)),acosf(fminf(fmaxf(a.z,-1.f),1.f)),acosf(fminf(fmaxf(a.w,-1.f),1.f)));
@@ -376,16 +386,72 @@ __device__ F4 evalMaterialXGraphUv(LU_DEV const float* graph, int mid, int route
         values[i]=mk4(b.x+c.x*(q.x-b.x),b.y+c.y*(q.y-b.y),b.z+c.z*(q.z-b.z),b.w+c.w*(q.w-b.w)); }
       else if (op==92) values[i]=mk4(a.x,a.y,a.z,b.x);
       else if (op==93 || op==94) { float q=mtlxCellNoise((int)floorf(a.x),(int)floorf(a.y),(int)floorf(a.z),op==94);values[i]=mk4(q,q,q,q); }
-      else if (op==95) { float dim=(tex>=0&&tex<count)?values[tex].x:graph[p+17],px=a.x,py=a.y,amp=1.f;int oct=(int)floorf(b.x+.5f);oct=oct<0?0:(oct>16?16:oct);int channels=(int)floorf(graph[p+20]+.5f);F4 q=mk4(0,0,0,0);for(int o=0;o<oct;o++){if(channels==1)q.x+=amp*mtlxPerlin2(px,py,-1);else if(channels==2){q.x+=amp*mtlxPerlin2(px,py,-1);q.y+=amp*mtlxPerlin2(px+19.f,py+193.f,-1);}else{q.x+=amp*mtlxPerlin2(px,py,0);q.y+=amp*mtlxPerlin2(px,py,1);q.z+=amp*mtlxPerlin2(px,py,2);if(channels==4)q.w+=amp*mtlxPerlin2(px+19.f,py+193.f,-1);}px*=c.x;py*=c.x;amp*=dim;}values[i]=q; }
-      else if(op==96||op==97){int d3=op==97,ix=(int)floorf(a.x),iy=(int)floorf(a.y),iz=d3?(int)floorf(a.z):0,channels=(int)floorf(c.y+.5f),style=(int)floorf(c.x+.5f);float lx=a.x-ix,ly=a.y-iy,lz=d3?a.z-iz:0,best[3]={1e6f,1e6f,1e6f},fx=0,fy=0,fz=0;for(int x=-1;x<=1;x++)for(int y=-1;y<=1;y++)for(int z=d3?-1:0;z<=(d3?1:0);z++){float qx=x+(mtlxCellChannel(ix+x,iy+y,iz+z,d3,0)-.5f)*b.x+.5f,qy=y+(mtlxCellChannel(ix+x,iy+y,iz+z,d3,1)-.5f)*b.x+.5f,qz=d3?z+(mtlxCellChannel(ix+x,iy+y,iz+z,d3,2)-.5f)*b.x+.5f:0,dx=qx-lx,dy=qy-ly,dz=d3?qz-lz:0,dist=dx*dx+dy*dy+dz*dz;if(dist<best[0]){best[2]=best[1];best[1]=best[0];best[0]=dist;fx=qx;fy=qy;fz=qz;}else if(dist<best[1]){best[2]=best[1];best[1]=dist;}else if(dist<best[2])best[2]=dist;}F4 q=mk4(0,0,0,0);if(style==1){int hx=(int)floorf(fx-lx+a.x),hy=(int)floorf(fy-ly+a.y),hz=d3?(int)floorf(fz-lz+a.z):0;if(channels>0)q.x=mtlxCellChannel(hx,hy,hz,d3,channels==1?-1:0);if(channels>1)q.y=mtlxCellChannel(hx,hy,hz,d3,1);if(channels>2)q.z=mtlxCellChannel(hx,hy,hz,d3,2);}else{q.x=sqrtf(best[0]);if(channels>1)q.y=sqrtf(best[1]);if(channels>2)q.z=sqrtf(best[2]);}values[i]=q;}
-      else if(op==98){float dim=(tex>=0&&tex<count)?values[tex].x:graph[p+17],px=a.x,py=a.y,pz=a.z,amp=1;int oct=(int)floorf(b.x+.5f),channels=(int)floorf(graph[p+20]+.5f);oct=oct<0?0:(oct>16?16:oct);F4 q=mk4(0,0,0,0);for(int o=0;o<oct;o++){if(channels==1)q.x+=amp*mtlxPerlin3(px,py,pz,-1);else if(channels==2){q.x+=amp*mtlxPerlin3(px,py,pz,-1);q.y+=amp*mtlxPerlin3(px+19,py+193,pz+17,-1);}else{q.x+=amp*mtlxPerlin3(px,py,pz,0);q.y+=amp*mtlxPerlin3(px,py,pz,1);q.z+=amp*mtlxPerlin3(px,py,pz,2);if(channels==4)q.w+=amp*mtlxPerlin3(px+19,py+193,pz+17,-1);}px*=c.x;py*=c.x;pz*=c.x;amp*=dim;}values[i]=q;}
-      else if(op==99){float sx=2*a.x,sy=2*a.y,cx=2*b.x,cy=2*b.y,r=c.x,r2=r*r,dx[4]={sx+r-cx,sx-r-cx,sx-cx,sx-cx},dy[4]={sy-cy,sy-cy,sy-r-cy,sy+r-cy},inside=0;for(int k=0;k<4;k++)if(dx[k]*dx[k]+dy[k]*dy[k]<=r2)inside=1;values[i]=mk4(inside,inside,inside,inside);}
+      else if (op==95) { float dim=(tex>=0&&tex<count)?values[tex].x:graph[p+17],px=a.x,py=a.y,amp=1.f;int oct=(int)floorf(b.x+.5f);oct=oct<0?0:(oct>16?16:oct);int channels=(int)floorf(graph[p+20]+.5f);F4 q=mk4(0,0,0,0);
+#pragma unroll 1
+for(int o=0;o<oct;o++){if(channels==1)q.x+=amp*mtlxPerlin2(px,py,-1);else if(channels==2){q.x+=amp*mtlxPerlin2(px,py,-1);q.y+=amp*mtlxPerlin2(px+19.f,py+193.f,-1);}else{q.x+=amp*mtlxPerlin2(px,py,0);q.y+=amp*mtlxPerlin2(px,py,1);q.z+=amp*mtlxPerlin2(px,py,2);if(channels==4)q.w+=amp*mtlxPerlin2(px+19.f,py+193.f,-1);}px*=c.x;py*=c.x;amp*=dim;}values[i]=q; }
+      else if(op==96||op==97){int d3=op==97,ix=(int)floorf(a.x),iy=(int)floorf(a.y),iz=d3?(int)floorf(a.z):0,channels=(int)floorf(c.y+.5f),style=(int)floorf(c.x+.5f);float lx=a.x-ix,ly=a.y-iy,lz=d3?a.z-iz:0,best[3]={1e6f,1e6f,1e6f},fx=0,fy=0,fz=0;
+#pragma unroll 1
+for(int x=-1;x<=1;x++)
+#pragma unroll 1
+for(int y=-1;y<=1;y++)
+#pragma unroll 1
+for(int z=d3?-1:0;z<=(d3?1:0);z++){float qx=x+(mtlxCellChannel(ix+x,iy+y,iz+z,d3,0)-.5f)*b.x+.5f,qy=y+(mtlxCellChannel(ix+x,iy+y,iz+z,d3,1)-.5f)*b.x+.5f,qz=d3?z+(mtlxCellChannel(ix+x,iy+y,iz+z,d3,2)-.5f)*b.x+.5f:0,dx=qx-lx,dy=qy-ly,dz=d3?qz-lz:0,dist=dx*dx+dy*dy+dz*dz;if(dist<best[0]){best[2]=best[1];best[1]=best[0];best[0]=dist;fx=qx;fy=qy;fz=qz;}else if(dist<best[1]){best[2]=best[1];best[1]=dist;}else if(dist<best[2])best[2]=dist;}F4 q=mk4(0,0,0,0);if(style==1){int hx=(int)floorf(fx-lx+a.x),hy=(int)floorf(fy-ly+a.y),hz=d3?(int)floorf(fz-lz+a.z):0;if(channels>0)q.x=mtlxCellChannel(hx,hy,hz,d3,channels==1?-1:0);if(channels>1)q.y=mtlxCellChannel(hx,hy,hz,d3,1);if(channels>2)q.z=mtlxCellChannel(hx,hy,hz,d3,2);}else{q.x=sqrtf(best[0]);if(channels>1)q.y=sqrtf(best[1]);if(channels>2)q.z=sqrtf(best[2]);}values[i]=q;}
+      else if(op==98){float dim=(tex>=0&&tex<count)?values[tex].x:graph[p+17],px=a.x,py=a.y,pz=a.z,amp=1;int oct=(int)floorf(b.x+.5f),channels=(int)floorf(graph[p+20]+.5f);oct=oct<0?0:(oct>16?16:oct);F4 q=mk4(0,0,0,0);
+#pragma unroll 1
+for(int o=0;o<oct;o++){if(channels==1)q.x+=amp*mtlxPerlin3(px,py,pz,-1);else if(channels==2){q.x+=amp*mtlxPerlin3(px,py,pz,-1);q.y+=amp*mtlxPerlin3(px+19,py+193,pz+17,-1);}else{q.x+=amp*mtlxPerlin3(px,py,pz,0);q.y+=amp*mtlxPerlin3(px,py,pz,1);q.z+=amp*mtlxPerlin3(px,py,pz,2);if(channels==4)q.w+=amp*mtlxPerlin3(px+19,py+193,pz+17,-1);}px*=c.x;py*=c.x;pz*=c.x;amp*=dim;}values[i]=q;}
+      else if(op==99){float sx=2*a.x,sy=2*a.y,cx=2*b.x,cy=2*b.y,r=c.x,r2=r*r,dx[4]={sx+r-cx,sx-r-cx,sx-cx,sx-cx},dy[4]={sy-cy,sy-cy,sy-r-cy,sy+r-cy},inside=0;
+#pragma unroll 1
+for(int k=0;k<4;k++)if(dx[k]*dx[k]+dy[k]*dy[k]<=r2)inside=1;values[i]=mk4(inside,inside,inside,inside);}
       else if(op==100){float px=fabsf(a.y-b.y),py=fabsf(a.x-b.x),kx=-.866025f,ky=.5f,kz=.57735f,r=c.x,projection=fminf(kx*px+ky*py,0.f);px-=2*projection*kx;py-=2*projection*ky;px-=fminf(fmaxf(px,-kz*r),kz*r);py-=r;float sd=sqrtf(px*px+py*py)*(py<0?-1.f:1.f),inside=sd<=0?1.f:0.f;values[i]=mk4(inside,inside,inside,inside);}
       else if(op>=101&&op<=105){float parameter=(tex>=0&&tex<count)?values[tex].x:graph[p+17],q=mtlxPattern(a.x*b.x-c.x,a.y*b.y-c.y,parameter,graph[p+18]!=0,op-101);values[i]=mk4(q,q,q,q);}
       else if(op==106){int type=(int)floorf(b.x+.5f);float x=a.x-.5f,y=a.y-.5f,q=type==1?atan2f(y,x)/6.28319f+.5f:(type==2?sqrtf(x*x+y*y)*1.414f:(type==3?2*fmaxf(fabsf(x),fabsf(y)):a.x));values[i]=mk4(q,q,q,q);}
-      else if(op==107||op==108){int start=(int)floorf(graph[p+17]+.5f),interpolation=(int)floorf(b.x+.5f),num=(int)floorf(c.x+.5f);start=start<0?0:(start>=count?count-1:start);num=num<2?2:(num>10?10:num);float x=a.x;F4 q;if(op==107){q=values[start+1<count?start+1:count-1];for(int interval=1;interval<=9;interval++){if(interval>=num)continue;int base=start+(interval-1)*2,b2=base+2<count?base+2:count-1,b1=base+1<count?base+1:count-1,b3=base+3<count?base+3:count-1;float lo=values[base<count?base:count-1].x,hi=values[b2].x;if(x>lo)q=mtlxRampBlend(x,lo,hi,values[b1],values[b3],interpolation);}}else{int s1=start+1<count?start+1:count-1,s2=start+2<count?start+2:count-1,s3=start+3<count?start+3:count-1,s4=start+4<count?start+4:count-1,s5=start+5<count?start+5:count-1;float lo=values[start].x,hi=values[s1].x;int intervalNum=(int)values[s5].x;q=values[s4];if(intervalNum<num&&x>lo)q=mtlxRampBlend(x,lo,hi,values[s2],values[s3],interpolation);}values[i]=q;}
+      else if(op==107||op==108){int start=(int)floorf(graph[p+17]+.5f),interpolation=(int)floorf(b.x+.5f),num=(int)floorf(c.x+.5f);start=start<0?0:(start>=count?count-1:start);num=num<2?2:(num>10?10:num);float x=a.x;F4 q;if(op==107){q=values[start+1<count?start+1:count-1];
+#pragma unroll 1
+for(int interval=1;interval<=9;interval++){if(interval>=num)continue;int base=start+(interval-1)*2,b2=base+2<count?base+2:count-1,b1=base+1<count?base+1:count-1,b3=base+3<count?base+3:count-1;float lo=values[base<count?base:count-1].x,hi=values[b2].x;if(x>lo)q=mtlxRampBlend(x,lo,hi,values[b1],values[b3],interpolation);}}else{int s1=start+1<count?start+1:count-1,s2=start+2<count?start+2:count-1,s3=start+3<count?start+3:count-1,s4=start+4<count?start+4:count-1,s5=start+5<count?start+5:count-1;float lo=values[start].x,hi=values[s1].x;int intervalNum=(int)values[s5].x;q=values[s4];if(intervalNum<num&&x>lo)q=mtlxRampBlend(x,lo,hi,values[s2],values[s3],interpolation);}values[i]=q;}
       else if(op==109){int start=(int)floorf(graph[p+17]+.5f),outputSelector=(int)floorf(graph[p+18]+.5f);start=start<0?0:(start>=count?count-1:start);outputSelector=outputSelector<0?0:(outputSelector>3?3:outputSelector);values[i]=mtlxFlake(values[start],values[start+1<count?start+1:count-1],values[start+2<count?start+2:count-1],values[start+3<count?start+3:count-1],values[start+4<count?start+4:count-1],values[start+5<count?start+5:count-1],values[start+6<count?start+6:count-1],outputSelector);}
-      else if(op>=110&&op<=113){int start=(int)floorf(graph[p+17]+.5f),dim=(int)floorf(graph[p+18]+.5f),column=(int)floorf(graph[p+19]+.5f),components=(int)floorf(graph[p+20]+.5f);start=start<0?0:(start>=count?count-1:start);dim=dim<3?3:(dim>4?4:dim);column=column<0?0:(column>=dim?dim-1:column);components=components<1?1:(components>4?4:components);float m[4][4]={{0}},result[4]={0,0,0,0};for(int col=0;col<dim;col++){F4 cv=values[start+col<count?start+col:count-1];for(int row=0;row<dim;row++)m[row][col]=lane4(cv,row);}if(op==110){for(int row=0;row<components;row++)for(int col=0;col<dim;col++){float v=col<components?lane4(a,col):((col==dim-1&&components+1==dim)?1.f:0.f);result[row]+=m[row][col]*v;}}else if(op==111){for(int row=0;row<dim;row++)result[row]=m[column][row];}else if(op==112){float aug[4][8]={{0}};int valid=1;for(int row=0;row<dim;row++){for(int col=0;col<dim;col++)aug[row][col]=m[row][col];aug[row][dim+row]=1;}for(int col=0;col<dim;col++){int pivot=col;for(int row=col+1;row<dim;row++)if(fabsf(aug[row][col])>fabsf(aug[pivot][col]))pivot=row;if(fabsf(aug[pivot][col])<1e-12f){valid=0;break;}if(pivot!=col)for(int k=0;k<2*dim;k++){float q=aug[col][k];aug[col][k]=aug[pivot][k];aug[pivot][k]=q;}float q=aug[col][col];for(int k=0;k<2*dim;k++)aug[col][k]/=q;for(int row=0;row<dim;row++)if(row!=col){float f=aug[row][col];for(int k=0;k<2*dim;k++)aug[row][k]-=f*aug[col][k];}}if(valid)for(int row=0;row<dim;row++)result[row]=aug[row][dim+column];else for(int row=0;row<dim;row++)result[row]=m[row][column];}else{float determinant=1;for(int col=0;col<dim;col++){int pivot=col;for(int row=col+1;row<dim;row++)if(fabsf(m[row][col])>fabsf(m[pivot][col]))pivot=row;if(fabsf(m[pivot][col])<1e-12f){determinant=0;break;}if(pivot!=col){for(int k=0;k<dim;k++){float q=m[col][k];m[col][k]=m[pivot][k];m[pivot][k]=q;}determinant=-determinant;}float q=m[col][col];determinant*=q;for(int row=col+1;row<dim;row++){float f=m[row][col]/q;for(int k=col+1;k<dim;k++)m[row][k]-=f*m[col][k];}}for(int k=0;k<4;k++)result[k]=determinant;}values[i]=mk4(result[0],result[1],result[2],result[3]);}
+      else if(op>=110&&op<=113){int start=(int)floorf(graph[p+17]+.5f),dim=(int)floorf(graph[p+18]+.5f),column=(int)floorf(graph[p+19]+.5f),components=(int)floorf(graph[p+20]+.5f);start=start<0?0:(start>=count?count-1:start);dim=dim<3?3:(dim>4?4:dim);column=column<0?0:(column>=dim?dim-1:column);components=components<1?1:(components>4?4:components);float m[4][4]={{0}},result[4]={0,0,0,0};
+#pragma unroll 1
+for(int col=0;col<dim;col++){F4 cv=values[start+col<count?start+col:count-1];
+#pragma unroll 1
+for(int row=0;row<dim;row++)m[row][col]=lane4(cv,row);}if(op==110){
+#pragma unroll 1
+for(int row=0;row<components;row++)
+#pragma unroll 1
+for(int col=0;col<dim;col++){float v=col<components?lane4(a,col):((col==dim-1&&components+1==dim)?1.f:0.f);result[row]+=m[row][col]*v;}}else if(op==111){
+#pragma unroll 1
+for(int row=0;row<dim;row++)result[row]=m[column][row];}else if(op==112){float aug[4][8]={{0}};int valid=1;
+#pragma unroll 1
+for(int row=0;row<dim;row++){
+#pragma unroll 1
+for(int col=0;col<dim;col++)aug[row][col]=m[row][col];aug[row][dim+row]=1;}
+#pragma unroll 1
+for(int col=0;col<dim;col++){int pivot=col;
+#pragma unroll 1
+for(int row=col+1;row<dim;row++)if(fabsf(aug[row][col])>fabsf(aug[pivot][col]))pivot=row;if(fabsf(aug[pivot][col])<1e-12f){valid=0;break;}if(pivot!=col)
+#pragma unroll 1
+for(int k=0;k<2*dim;k++){float q=aug[col][k];aug[col][k]=aug[pivot][k];aug[pivot][k]=q;}float q=aug[col][col];
+#pragma unroll 1
+for(int k=0;k<2*dim;k++)aug[col][k]/=q;
+#pragma unroll 1
+for(int row=0;row<dim;row++)if(row!=col){float f=aug[row][col];
+#pragma unroll 1
+for(int k=0;k<2*dim;k++)aug[row][k]-=f*aug[col][k];}}if(valid)
+#pragma unroll 1
+for(int row=0;row<dim;row++)result[row]=aug[row][dim+column];else 
+#pragma unroll 1
+for(int row=0;row<dim;row++)result[row]=m[row][column];}else{float determinant=1;
+#pragma unroll 1
+for(int col=0;col<dim;col++){int pivot=col;
+#pragma unroll 1
+for(int row=col+1;row<dim;row++)if(fabsf(m[row][col])>fabsf(m[pivot][col]))pivot=row;if(fabsf(m[pivot][col])<1e-12f){determinant=0;break;}if(pivot!=col){
+#pragma unroll 1
+for(int k=0;k<dim;k++){float q=m[col][k];m[col][k]=m[pivot][k];m[pivot][k]=q;}determinant=-determinant;}float q=m[col][col];determinant*=q;
+#pragma unroll 1
+for(int row=col+1;row<dim;row++){float f=m[row][col]/q;
+#pragma unroll 1
+for(int k=col+1;k<dim;k++)m[row][k]-=f*m[col][k];}}
+#pragma unroll 1
+for(int k=0;k<4;k++)result[k]=determinant;}values[i]=mk4(result[0],result[1],result[2],result[3]);}
       else values[i]=fallback;
   }
   (void)face;
@@ -649,7 +715,7 @@ __device__ F3 xfNrm(LU_DEV const float* w2o, F3 n){
             w2o[2]*n.x+w2o[6]*n.y+w2o[10]*n.z);
 }
 
-__device__ bool sampleGeometryLight(LU_DEV const float* lp, LU_DEV const float* tris,
+__device__ __noinline__ bool sampleGeometryLight(LU_DEV const float* lp, LU_DEV const float* tris,
                                     LU_DEV const Inst* insts, LU_DEV const int* mats,
                                     LU_DEV const float* matPbr, int numMats,
                                     LU_TH unsigned* seed, LU_TH F3* outPos, LU_TH F3* outN,
@@ -844,7 +910,7 @@ __device__ float sampleVol(LU_DEV const float* dens, LU_DEV const VolParam* vp, 
   return c0*(1-fz)+c1*fz;
 }
 // Emission/absorption composite of one volume over background color `bg`.
-__device__ F3 compositeVolume(LU_DEV const float* dens, LU_DEV const VolParam* vp, F3 worg, F3 wdir, F3 bg, LU_TH float* nearest){
+__device__ __noinline__ F3 compositeVolume(LU_DEV const float* dens, LU_DEV const VolParam* vp, F3 worg, F3 wdir, F3 bg, LU_TH float* nearest){
   F3 oo=xfPt4(vp->invModel, worg);
   F3 od=norm3(xfDir4(vp->invModel, wdir));
   F3 inv=mk(1.f/od.x, 1.f/od.y, 1.f/od.z);
@@ -927,7 +993,7 @@ R"CUDA(  float t0=fmaxf(tmin,0.f);
 // Alpha-mask intersections participate in traversal, not just compositing: a
 // rejected texel must expose the next triangle and must not occlude AO/shadow
 // rays. Blend materials remain intersections and composite after shading.
-__device__ bool cutoutAllowsHit(
+__device__ __noinline__ bool cutoutAllowsHit(
     int ht, float bu, float bv, int hitInst, LU_DEV const float* cols,
     LU_DEV const float* tris, F3 rayDir, LU_DEV const int* mats, LU_DEV const int* backMats,
     LU_DEV const float* matPbr, LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
@@ -988,7 +1054,7 @@ __device__ bool cutoutAllowsHit(
   return opacity>=lrt[55];
 }
 
-__device__ float traverseCutout(
+__device__ __noinline__ float traverseCutout(
     LU_DEV const Node* tlas, LU_DEV const Inst* insts, LU_DEV const Node* blas, LU_DEV const float* tris,
     F3 o, F3 d, float tmax, LU_TH int* ht, LU_TH float* bu, LU_TH float* bv, LU_TH int* hitInst,
     LU_DEV const float* cols, LU_DEV const int* mats, LU_DEV const int* backMats, LU_DEV const float* matPbr,
@@ -1178,7 +1244,7 @@ __device__ F3 ptFresnelOpenPbr(float c,F3 f0,LU_TH const PtMat* s){
             s->specularColor.y*fdi+(fm.y-s->specularColor.y*fdi)*mt,
             s->specularColor.z*fdi+(fm.z-s->specularColor.z*fdi)*mt);
 }
-__device__ F3 ptEvaluateReflection(PtMat s,F3 n,F3 coatN,F3 v,F3 l,
+__device__ __noinline__ F3 ptEvaluateReflection(PtMat s,F3 n,F3 coatN,F3 v,F3 l,
     F3 diffuseC,F3 f0,F3 sheenC,F3 coatF0,float coatWeight,
     float diffuseP,float glossyP,float coatP,
     LU_TH float* pdf){
@@ -1229,7 +1295,7 @@ __device__ F3 ptObservedToScatterAlbedo(F3 observed,float g){
             ptObservedToScatterChannel(observed.z,g));
 }
 
-__device__ PtMat ptResolveMaterial(
+__device__ __noinline__ PtMat ptResolveMaterial(
     int tri,float bu,float bv,int hitInst,bool front,LU_DEV const float* cols,
     LU_DEV const int* mats,LU_DEV const int* backMats,
     LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,
@@ -1422,7 +1488,7 @@ __device__ float ptEnvironmentCellWeight(LU_DEV const float* lights,int count,
       ptEnvironmentCellDirection(cell,.5f,.5f),clear,texels,textures,numTextures,false);
   return fmaxf(ptLum(e),1e-6f);
 }
-__device__ float ptEnvironmentWeightTotal(LU_DEV const float* lights,int count,F3 clear,
+__device__ __noinline__ float ptEnvironmentWeightTotal(LU_DEV const float* lights,int count,F3 clear,
                                            LU_DEV const unsigned char* texels,
                                            LU_DEV const TexDesc* textures,int numTextures){
   if(lights){for(int i=0;i<count;++i){LU_DEV const float* lp=&lights[i*80];
@@ -1437,7 +1503,7 @@ __device__ float ptEnvironmentWeightMax(LU_DEV const float* lights,int count){
     if((int)(lp[0]+.5f)==6&&lp[51]>0.f)return lp[51];}}
   return 0.f;
 }
-__device__ F3 ptSampleEnvironment(LU_DEV const float* lights,int count,F3 clear,
+__device__ __noinline__ F3 ptSampleEnvironment(LU_DEV const float* lights,int count,F3 clear,
                                   LU_TH unsigned* seed,LU_TH float* pdf,LU_DEV const unsigned char* texels,
                                   LU_DEV const TexDesc* textures,int numTextures,
                                   float total,float maxWeight){
@@ -1499,7 +1565,7 @@ __device__ bool gsBox(LU_DEV const unsigned* N, unsigned n, F3 o, LU_TH const fl
   return t0 <= t1;
 }
 // chunkPacked = chunk count | motion keys << 24; time = shutter time [0,1].
-__device__ float gsTraceCycles(LU_DEV const float* S, LU_DEV const unsigned* N, LU_DEV const int* C,
+__device__ __noinline__ float gsTraceCycles(LU_DEV const float* S, LU_DEV const unsigned* N, LU_DEV const int* C,
                                int chunkPacked, F3 o, F3 d, float tmax,
                                unsigned seed, LU_TH int* hit, float time) {
   *hit = -1;
@@ -1568,7 +1634,7 @@ __device__ float gsSrgbToLinear(float c) {
   return c < 0.04045f ? fmaxf(c, 0.f) * (1.f / 12.92f)
                       : powf((c + 0.055f) * (1.f / 1.055f), 2.4f);
 }
-__device__ F3 gsRadiance(LU_DEV const float* S, LU_DEV const float* F, int id, F3 d,
+__device__ __noinline__ F3 gsRadiance(LU_DEV const float* S, LU_DEV const float* F, int id, F3 d,
                          int chunkPacked, float time) {
   const unsigned K = (unsigned)chunkPacked >> 24 > 1u ? (unsigned)chunkPacked >> 24 : 1u;
   LU_DEV const float* g = S + (size_t)id * K * 16u;
@@ -1629,7 +1695,7 @@ __device__ unsigned gsPointSeed(F3 p, unsigned salt) {
                hashU(__float_as_uint(p.z) ^ salt)));
 }
 
-__device__ F3 productionPath(
+__device__ __noinline__ F3 productionPath(
     LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,
     LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,
     LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,
@@ -2074,7 +2140,7 @@ __device__ F3 productionPath(
 // the full OpenPBR preview above; deeper layers use resolved albedo/emission
 // so stacked blend materials retain correct coverage without duplicating the
 // complete direct-lighting path for every hit.
-__device__ F3 approxPrimaryLayer(
+__device__ __noinline__ F3 approxPrimaryLayer(
     int ht, float bu, float bv, int hitInst, LU_DEV const float* cols,
     LU_DEV const int* mats, LU_DEV const float* matBase, LU_DEV const float* matPbr,
     LU_DEV const float* matLightRt, LU_DEV const float* matGraph, int numMats, LU_DEV const int* matTex,
@@ -2144,7 +2210,7 @@ __device__ F3 primaryLayerTransmissionTint(
             tint.z*expf(-w * depth * (fmaxf(0.f, 1.f - fminf(fmaxf(p[10], 0.f), 1.f)) + 0.25f * fmaxf(p[14], 0.f))));
 }
 
-__device__ F3 primaryLayerRefractedColor(
+__device__ __noinline__ F3 primaryLayerRefractedColor(
     int tri, float bu, float bv, int hitInst, LU_DEV const float* tris,
     LU_DEV const float* nrms,
     LU_DEV const Inst* insts, LU_DEV const int* mats, LU_DEV const float* matLightRt, int numMats,
@@ -2287,7 +2353,7 @@ __device__ float pointHitBvh(LU_DEV const Node* bvh, LU_DEV const int* order,
   }
   return best;
 }
-__device__ float pointHitChunks(LU_DEV const Node* bvh, LU_DEV const int* order,
+__device__ __noinline__ float pointHitChunks(LU_DEV const Node* bvh, LU_DEV const int* order,
                                 LU_DEV const PointBvhChunk* chunks, int chunkCount,
                                 LU_DEV const float* centers, LU_DEV const float* major,
                                 LU_DEV const float* normals, LU_DEV const float* radii,
