@@ -147,6 +147,15 @@ class CudaRayTracer {
   void* kernel_{nullptr};    // CUfunction (trace, preview stage)
   void* pathModule_{nullptr};  // CUmodule (path-tracing stage)
   void* pathKernel_{nullptr};  // CUfunction (trace, path-tracing stage)
+  // Wavefront path tracing (LUSDVIEW_CUDA_WAVEFRONT=1): entry points and
+  // globals of the path stage program, and the per-pixel PtPath buffer.
+  void* wfStep_{nullptr};
+  void* wfFinish_{nullptr};
+  uint64_t wfStatesVar_{0}, wfAliveVar_{0}, wfStates_{0};
+  size_t wfStatesBytes_{0};
+  unsigned wfStateBytes_{0};
+  void bindWavefront();
+  bool launchWavefront(unsigned gx, unsigned gy, void** args, std::string* err);
   // The stage program a frame launches: path tracing (cam.lens[3] path flag
   // and no clear pass) or preview. Mirrors the branch at the top of trace().
   template <class CamT> void* StageKernel(const CamT& cam) const {
