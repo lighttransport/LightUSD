@@ -294,14 +294,15 @@ std::string CacheKey(int nvrtcMajor, int nvrtcMinor, int compileArch,
 // The kernel source compiles as separate stage programs (see LU_STAGE_* in
 // raytracer_kernel_src.txt): a smaller program per stage keeps NVRTC and the
 // driver's PTX JIT fast, and the stages compile in parallel.
-// Stages 2-4 are the wavefront path step phases (LU_WF_KERNEL).
+// Stages 2-5 are the wavefront path step phases (LU_WF_KERNEL 1-4).
 struct KernelStage { const char* name; const char* define; const char* entry; };
 constexpr KernelStage kKernelStages[] = {
     {"preview", "-DLU_STAGE_PREVIEW", "trace"},
     {"path", "-DLU_STAGE_PATH", "trace"},
     {"wf-intersect", "-DLU_WF_KERNEL=1", "pt_wf_intersect"},
     {"wf-material", "-DLU_WF_KERNEL=2", "pt_wf_material"},
-    {"wf-shade", "-DLU_WF_KERNEL=3", "pt_wf_shade"},
+    {"wf-light", "-DLU_WF_KERNEL=3", "pt_wf_light"},
+    {"wf-bsdf", "-DLU_WF_KERNEL=4", "pt_wf_bsdf"},
 };
 constexpr int kWfPhaseStage = 2;
 constexpr int kKernelStageCount =
@@ -789,7 +790,7 @@ bool CudaRayTracer::init(std::string* err) {
   kernel_ = results[0].function;
   pathModule_ = results[1].module;
   pathKernel_ = results[1].function;
-  for (int k = 0; k < 3; ++k) {
+  for (int k = 0; k < kWfPhaseCount; ++k) {
     wfModules_[k] = results[kWfPhaseStage + k].module;
     wfKernels_[k] = results[kWfPhaseStage + k].function;
   }
@@ -845,7 +846,7 @@ void CudaRayTracer::bindWavefront() {
       !u32(pathModule_, "luWfShadeBytes", &wfShadeBytes_) ||
       !u32(pathModule_, "luWfCutoutBytes", &wfCutoutBytes_))
     return;
-  for (int k = 0; k < 3; ++k) {
+  for (int k = 0; k < kWfPhaseCount; ++k) {
     unsigned stateBytes = 0, shadeBytes = 0;
     if (!wfModules_[k] || !wfKernels_[k] ||
         !global(wfModules_[k], "luWfStates", &wfStatesVars_[k + 1]) ||
@@ -856,7 +857,7 @@ void CudaRayTracer::bindWavefront() {
         stateBytes != wfStateBytes_ || shadeBytes != wfShadeBytes_)
       return;
   }
-  if (!global(wfModules_[2], "luWfAlive", &wfAliveVar_) ||
+  if (!global(wfModules_[kWfPhaseCount - 1], "luWfAlive", &wfAliveVar_) ||
       !global(wfModules_[0], "luWfGraphs", &wfGraphsVar_))
     return;
   CUfunction cutout = nullptr;
@@ -869,8 +870,9 @@ void CudaRayTracer::bindWavefront() {
 }
 
 // One path-traced sample as a wavefront: trace() starts every path into the
-// state buffer; each iteration then launches the three path step phases
-// (pt_wf_intersect, pt_wf_material, pt_wf_shade: separate programs) until no
+// state buffer; each iteration then launches the path step phases
+// (pt_wf_intersect, pt_wf_material, pt_wf_light, pt_wf_bsdf, then pt_wf_cutout
+// when graph cutouts can defer: separate programs) until no
 // path is live; pt_wf_finish accumulates. LUSDVIEW_CUDA_WAVEFRONT=1.
 bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
                                     std::string* err) {
@@ -939,8 +941,8 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
           "bind"))
     return false;
   if (!launch(pathKernel_, "start")) return false;
-  // The live count (pt_wf_shade) is read back every other iteration; an
-  // iteration with no live path costs three empty grids.
+  // The live count (pt_wf_bsdf) is read back every other iteration; an
+  // iteration with no live path costs one empty grid per phase.
   for (int iteration = 0; iteration < 65536; ++iteration) {
     const bool check = (iteration & 1) == 0;
     if (check && iteration > 0) {
@@ -951,7 +953,7 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
     }
     if (!ok(cuMemcpyHtoDAsync(aliveVar, &zero, sizeof(zero), stream), "reset") ||
         !launch(wfKernels_[0], "intersect") || !launch(wfKernels_[1], "material") ||
-        !launch(wfKernels_[2], "shade") ||
+        !launch(wfKernels_[2], "light") || !launch(wfKernels_[3], "bsdf") ||
         (graphs && !launch(wfCutoutKernel_, "cutout")))
       return false;
   }
@@ -1005,7 +1007,7 @@ bool CudaRayTracer::reloadKernel(const std::string& sourcePath,
   if (pathModule_) cuModuleUnload(reinterpret_cast<CUmodule>(pathModule_));
   pathModule_ = modules[1];
   pathKernel_ = functions[1];
-  for (int k = 0; k < 3; ++k) {
+  for (int k = 0; k < kWfPhaseCount; ++k) {
     if (wfModules_[k]) cuModuleUnload(reinterpret_cast<CUmodule>(wfModules_[k]));
     wfModules_[k] = modules[kWfPhaseStage + k];
     wfKernels_[k] = functions[kWfPhaseStage + k];

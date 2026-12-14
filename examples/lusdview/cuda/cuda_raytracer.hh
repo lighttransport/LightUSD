@@ -149,13 +149,14 @@ class CudaRayTracer {
   void* pathKernel_{nullptr};  // CUfunction (trace, path-tracing stage)
   // Wavefront path tracing (LUSDVIEW_CUDA_WAVEFRONT=1): entry points and
   // globals of the path stage program, and the per-pixel PtPath buffer.
-  void* wfModules_[3]{};  // CUmodule: intersect, material, shade phases
-  void* wfKernels_[3]{};  // CUfunction
+  static constexpr int kWfPhaseCount = 4;
+  void* wfModules_[kWfPhaseCount]{};  // CUmodule: intersect, material, light, bsdf
+  void* wfKernels_[kWfPhaseCount]{};  // CUfunction
   void* wfFinish_{nullptr};
   bool wfReady_{false};
-  uint64_t wfStatesVars_[4]{};  // luWfStates in path + 3 phase modules
-  uint64_t wfShadeVars_[3]{};   // luWfShade in the phase modules
-  uint64_t wfCutoutVars_[3]{};  // luWfCutout in the phase modules
+  uint64_t wfStatesVars_[kWfPhaseCount + 1]{};  // luWfStates in path + phase modules
+  uint64_t wfShadeVars_[kWfPhaseCount]{};   // luWfShade in the phase modules
+  uint64_t wfCutoutVars_[kWfPhaseCount]{};  // luWfCutout in the phase modules
   void* wfCutoutKernel_{nullptr};  // pt_wf_cutout (material program)
   uint64_t wfGraphsVar_{0};  // luWfGraphs (intersect program)
   bool sceneHasGraphCutouts_{false};
