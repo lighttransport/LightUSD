@@ -42,6 +42,7 @@ using namespace metal;
 #define LU_TH thread
 #define __device__
 #define __forceinline__ inline
+#define __noinline__ 
 #define expf exp
 #define exp2f exp2
 #define logf log

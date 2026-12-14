@@ -194,6 +194,7 @@ const char kPrelude[] = R"CL(
 #define LU_TH __private
 #define __device__
 #define __forceinline__ inline
+#define __noinline__ __attribute__((noinline))
 #define nullptr 0
 #define static_assert(c, m)
 #define half lu_half_
