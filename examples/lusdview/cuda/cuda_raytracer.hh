@@ -144,7 +144,17 @@ class CudaRayTracer {
   void* ctx_{nullptr};       // CUcontext
   void* greenCtx_{nullptr};  // CUgreenCtx when the SM count is limited
   void* module_{nullptr};    // CUmodule
-  void* kernel_{nullptr};    // CUfunction (trace)
+  void* kernel_{nullptr};    // CUfunction (trace, preview stage)
+  void* pathModule_{nullptr};  // CUmodule (path-tracing stage)
+  void* pathKernel_{nullptr};  // CUfunction (trace, path-tracing stage)
+  // The stage program a frame launches: path tracing (cam.lens[3] path flag
+  // and no clear pass) or preview. Mirrors the branch at the top of trace().
+  template <class CamT> void* StageKernel(const CamT& cam) const {
+    const int flags = static_cast<int>(cam.lens[3] + 0.5f);
+    const bool path = (flags & 0x800000) != 0 &&
+                      static_cast<int>(cam.clear[3] + 0.5f) == 0;
+    return path && pathKernel_ ? pathKernel_ : kernel_;
+  }
   void* stream_{nullptr};    // non-default CUstream for trace + readback
   void* hostOut_{nullptr};   // page-locked RGBA readback buffer
   size_t hostOutCap_{0};

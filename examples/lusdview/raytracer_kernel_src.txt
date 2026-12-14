@@ -2458,6 +2458,10 @@ extern "C" __global__ void trace(LU_DEV const float* tris, LU_DEV const float* n
   }
 
   int ptFlags=(int)(cam.lens[3]+0.5f);
+  // Stage programs: the host compiles this source twice, LU_STAGE_PATH (path
+  // tracing only) and LU_STAGE_PREVIEW (every other mode), and launches the
+  // one the frame needs. With neither defined (HIP) both are compiled in.
+#if !defined(LU_STAGE_PREVIEW)
   if ((ptFlags & 0x800000)!=0 && (int)(cam.clear[3]+0.5f)==0) {
     int maxDepth=ptFlags&255, rrDepth=(ptFlags>>8)&255;
     unsigned pathSeed=hashU((unsigned)px*1973u^(unsigned)py*9277u^
@@ -2494,6 +2498,11 @@ extern "C" __global__ void trace(LU_DEV const float* tris, LU_DEV const float* n
     if(hitDepth)hitDepth[py*W+px]=volumeDepth;
     return;
   }
+#endif
+#if defined(LU_STAGE_PATH)
+  (void)px;(void)py;
+}
+#else
 
   F3 outc = mk(cam.clear[0],cam.clear[1],cam.clear[2]);
   int ht, hitInst; float bu,bv;
@@ -3490,3 +3499,4 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
     out[idx+3]=255;
   }
 }
+#endif  // LU_STAGE_PATH

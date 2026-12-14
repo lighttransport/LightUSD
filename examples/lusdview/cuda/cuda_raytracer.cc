@@ -20,6 +20,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <thread>
 #include <vector>
 
 #if defined(_WIN32)
@@ -268,25 +269,67 @@ uint64_t HashBytes(uint64_t hash, const void* data, size_t size) {
   return hash;
 }
 
-std::string CacheKey(int nvrtcMajor, int nvrtcMinor, int compileArch) {
+std::string CacheKey(int nvrtcMajor, int nvrtcMinor, int compileArch,
+                     const char* stage) {
   // Increment when the host/kernel launch ABI or packed GPU records change.
   // The source hash normally invalidates PTX, but an explicit schema keeps a
   // loadable kernel compiled against an older argument/record contract from
   // surviving an ABI migration through copied or otherwise stale caches.
-  constexpr const char* kCacheSchema = "lusdview-cuda-ptx-v2";
+  constexpr const char* kCacheSchema = "lusdview-cuda-ptx-v3";
   uint64_t hash = UINT64_C(14695981039346656037);
   hash = HashBytes(hash, kKernelSrc, std::strlen(kKernelSrc));
   const std::string settings = std::string(kCacheSchema) + ":" +
       std::to_string(nvrtcMajor) + "." +
       std::to_string(nvrtcMinor) + ":compute_" + std::to_string(compileArch) +
-      ":--use_fast_math";
+      ":--use_fast_math:" + stage;
   hash = HashBytes(hash, settings.data(), settings.size());
   char hex[17] = {};
   std::snprintf(hex, sizeof(hex), "%016llx",
                 static_cast<unsigned long long>(hash));
-  return "trace-nvrtc" + std::to_string(nvrtcMajor) + "." +
+  return "trace-" + std::string(stage) + "-nvrtc" + std::to_string(nvrtcMajor) + "." +
       std::to_string(nvrtcMinor) + "-compute" + std::to_string(compileArch) +
       "-" + hex + ".ptx";
+}
+
+// The kernel source compiles as separate stage programs (see LU_STAGE_* in
+// raytracer_kernel_src.txt): a smaller program per stage keeps NVRTC and the
+// driver's PTX JIT fast, and the stages compile in parallel.
+struct KernelStage { const char* name; const char* define; };
+constexpr KernelStage kKernelStages[] = {
+    {"preview", "-DLU_STAGE_PREVIEW"},
+    {"path", "-DLU_STAGE_PATH"},
+};
+constexpr int kKernelStageCount =
+    static_cast<int>(sizeof(kKernelStages) / sizeof(kKernelStages[0]));
+
+bool CompileKernelStage(const char* source, const char* sourceName,
+                        int compileArch, const KernelStage& stage,
+                        std::string* ptx, std::string* log) {
+  nvrtcProgram prog = nullptr;
+  if (nvrtcCreateProgram(&prog, source, sourceName, 0, nullptr, nullptr) !=
+      NVRTC_SUCCESS) {
+    *log = "nvrtcCreateProgram failed";
+    return false;
+  }
+  const std::string arch =
+      "--gpu-architecture=compute_" + std::to_string(compileArch);
+  const char* opts[] = {arch.c_str(), "--use_fast_math", stage.define};
+  if (nvrtcCompileProgram(prog, 3, opts) != NVRTC_SUCCESS) {
+    size_t logSize = 0;
+    nvrtcGetProgramLogSize(prog, &logSize);
+    log->assign(logSize, '\0');
+    if (logSize) nvrtcGetProgramLog(prog, &(*log)[0]);
+    if (!log->empty() && log->back() == '\0') log->pop_back();
+    nvrtcDestroyProgram(&prog);
+    return false;
+  }
+  size_t ptxSize = 0;
+  nvrtcGetPTXSize(prog, &ptxSize);
+  ptx->assign(ptxSize, '\0');
+  if (ptxSize) nvrtcGetPTX(prog, &(*ptx)[0]);
+  nvrtcDestroyProgram(&prog);
+  if (ptxSize == 0) { *log = "NVRTC produced no PTX"; return false; }
+  return true;
 }
 
 bool ReadCacheFile(const std::string& path, std::string* data) {
@@ -444,6 +487,7 @@ void CudaRayTracer::freeRuntime() {
     if (stream_) cuStreamDestroy(reinterpret_cast<CUstream>(stream_));
     if (hostOut_) cuMemFreeHost(hostOut_);
     if (module_) cuModuleUnload(reinterpret_cast<CUmodule>(module_));
+    if (pathModule_) cuModuleUnload(reinterpret_cast<CUmodule>(pathModule_));
     if (greenCtx_) {
       using PfnGreenCtxDestroy = CUresult (*)(void*);
       if (auto destroy = reinterpret_cast<PfnGreenCtxDestroy>(CudaDriverSymbol("cuGreenCtxDestroy")))
@@ -455,6 +499,8 @@ void CudaRayTracer::freeRuntime() {
   }
   kernel_ = nullptr;
   module_ = nullptr;
+  pathKernel_ = nullptr;
+  pathModule_ = nullptr;
   stream_ = nullptr;
   hostOut_ = nullptr;
   hostOutCap_ = 0;
@@ -652,83 +698,84 @@ bool CudaRayTracer::init(std::string* err) {
 
   const std::string cacheDirectory =
       cacheDirectory_.empty() ? DefaultCudaCacheDirectory() : cacheDirectory_;
-  const std::string cachePath =
-      cacheDirectory.empty()
-          ? std::string()
-          : JoinCachePath(cacheDirectory,
-                          CacheKey(nvrtcMajor, nvrtcMinor, compileArch));
-  auto loadModule = [&](const std::string& ptx) -> bool {
-    CUmodule mod = nullptr;
-    if (cuModuleLoadData(&mod, ptx.c_str()) != CUDA_SUCCESS) return false;
-    CUfunction fn = nullptr;
-    if (cuModuleGetFunction(&fn, mod, "trace") != CUDA_SUCCESS) {
-      cuModuleUnload(mod);
+  // Per stage: a validated cache hit, else NVRTC; the PTX JIT runs inside
+  // cuModuleLoadData. Stages run on their own threads (context made current
+  // on each), so the slowest stage sets the start-up time.
+  struct StageResult {
+    std::string cachePath, ptx, log;
+    CUmodule module = nullptr;
+    CUfunction function = nullptr;
+    bool cached = false, ok = false;
+  };
+  StageResult results[kKernelStageCount];
+  auto runStage = [&](int i) {
+    StageResult& r = results[i];
+    cuCtxSetCurrent(reinterpret_cast<CUcontext>(ctx_));
+    r.cachePath = cacheDirectory.empty()
+        ? std::string()
+        : JoinCachePath(cacheDirectory,
+                        CacheKey(nvrtcMajor, nvrtcMinor, compileArch,
+                                 kKernelStages[i].name));
+    auto load = [&]() -> bool {
+      if (cuModuleLoadData(&r.module, r.ptx.c_str()) != CUDA_SUCCESS) {
+        r.module = nullptr;
+        return false;
+      }
+      if (cuModuleGetFunction(&r.function, r.module, "trace") != CUDA_SUCCESS) {
+        cuModuleUnload(r.module);
+        r.module = nullptr;
+        return false;
+      }
+      return true;
+    };
+    if (!r.cachePath.empty() && ReadCacheFile(r.cachePath, &r.ptx)) {
+      if (load()) { r.cached = r.ok = true; return; }
+      r.ptx.clear();
+      std::remove(r.cachePath.c_str());
+    }
+    if (!CompileKernelStage(kKernelSrc, "trace.cu", compileArch,
+                            kKernelStages[i], &r.ptx, &r.log)) return;
+    r.ok = load();
+    if (!r.ok) r.log = "CUDA compiled PTX failed module validation";
+  };
+  LOGI("CUDA kernel: NVRTC %d.%d, compute_%d, %d stage programs", nvrtcMajor,
+       nvrtcMinor, compileArch, kKernelStageCount);
+  const auto started = std::chrono::steady_clock::now();
+  {
+    std::vector<std::thread> workers;
+    for (int i = 1; i < kKernelStageCount; ++i) workers.emplace_back(runStage, i);
+    runStage(0);
+    for (auto& w : workers) w.join();
+  }
+  cuCtxSetCurrent(reinterpret_cast<CUcontext>(ctx_));
+  for (int i = 0; i < kKernelStageCount; ++i) {
+    if (!results[i].ok) {
+      for (auto& r : results) if (r.module) cuModuleUnload(r.module);
+      if (err) *err = std::string("CUDA kernel stage '") +
+                      kKernelStages[i].name + "' failed:\n" + results[i].log;
+      freeRuntime();
       return false;
     }
-    module_ = mod;
-    kernel_ = fn;
-    return true;
-  };
-  std::string ptx;
-  if (!cachePath.empty() && ReadCacheFile(cachePath, &ptx)) {
-    if (loadModule(ptx)) {
-      kernelGeneration_ = 1;
-      LOGI("CUDA kernel cache hit: %s", cachePath.c_str());
-      return true;
-    }
-    LOGW("ignoring invalid CUDA kernel cache entry: %s",
-         cachePath.c_str());
-    ptx.clear();
-    if (std::remove(cachePath.c_str()) != 0 && errno != ENOENT) {
-      LOGW("could not remove invalid CUDA kernel cache entry: %s",
-           std::strerror(errno));
-    }
   }
-
-  // Compile the kernel only after a validated persistent-cache miss.
-  nvrtcProgram prog;
-  if (nvrtcCreateProgram(&prog, kKernelSrc, "trace.cu", 0, nullptr, nullptr) !=
-      NVRTC_SUCCESS) {
-    if (err) *err = "nvrtcCreateProgram failed";
-    freeRuntime();
-    return false;
-  }
-  std::string arch =
-      "--gpu-architecture=compute_" + std::to_string(compileArch);
-  LOGI("CUDA kernel cache miss; compiling with NVRTC %d.%d for compute_%d",
-       nvrtcMajor, nvrtcMinor, compileArch);
-  const char* opts[] = {arch.c_str(), "--use_fast_math"};
-  nvrtcResult nr = nvrtcCompileProgram(prog, 2, opts);
-  if (nr != NVRTC_SUCCESS) {
-    size_t logSize = 0;
-    nvrtcGetProgramLogSize(prog, &logSize);
-    std::string log(logSize, '\0');
-    if (logSize) nvrtcGetProgramLog(prog, &log[0]);
-    if (err) *err = "NVRTC compile failed:\n" + log;
-    nvrtcDestroyProgram(&prog);
-    freeRuntime();
-    return false;
-  }
-  size_t ptxSize = 0;
-  nvrtcGetPTXSize(prog, &ptxSize);
-  ptx.resize(ptxSize);
-  nvrtcGetPTX(prog, &ptx[0]);
-  nvrtcDestroyProgram(&prog);
-
-  if (!loadModule(ptx)) {
-    if (err) *err = "CUDA compiled PTX failed module validation";
-    freeRuntime();
-    return false;
-  }
+  module_ = results[0].module;
+  kernel_ = results[0].function;
+  pathModule_ = results[1].module;
+  pathKernel_ = results[1].function;
   kernelGeneration_ = 1;
-  if (!cachePath.empty()) {
-    std::string warning;
-    if (WriteCacheFile(cachePath, ptx, &warning)) {
-      LOGI("CUDA kernel cached: %s", cachePath.c_str());
-    } else {
-      LOGW("CUDA kernel cache write skipped: %s", warning.c_str());
+  for (int i = 0; i < kKernelStageCount; ++i) {
+    const StageResult& r = results[i];
+    if (r.cached) {
+      LOGI("CUDA kernel stage %s: cache hit %s", kKernelStages[i].name,
+           r.cachePath.c_str());
+      continue;
     }
+    std::string warning;
+    if (!r.cachePath.empty() && !WriteCacheFile(r.cachePath, r.ptx, &warning))
+      LOGW("CUDA kernel cache write skipped: %s", warning.c_str());
   }
+  LOGI("CUDA kernel stages ready in %.1f s",
+       std::chrono::duration<double>(std::chrono::steady_clock::now() - started)
+           .count());
   return true;
 }
 
@@ -746,57 +793,35 @@ bool CudaRayTracer::reloadKernel(const std::string& sourcePath,
   NormalizeKernelSource(&source);
   cuCtxSetCurrent(reinterpret_cast<CUcontext>(ctx_));
   const auto started = std::chrono::steady_clock::now();
-  nvrtcProgram program = nullptr;
-  if (nvrtcCreateProgram(&program, source.c_str(), sourcePath.c_str(), 0,
-                         nullptr, nullptr) != NVRTC_SUCCESS) {
-    if (err) *err = "nvrtcCreateProgram failed for " + sourcePath;
-    return false;
-  }
-  const std::string arch =
-      "--gpu-architecture=compute_" + std::to_string(compileArch_);
-  const char* options[] = {arch.c_str(), "--use_fast_math"};
-  const nvrtcResult compileResult = nvrtcCompileProgram(program, 2, options);
-  if (compileResult != NVRTC_SUCCESS) {
-    size_t logSize = 0;
-    nvrtcGetProgramLogSize(program, &logSize);
-    std::string log(logSize, '\0');
-    if (logSize) nvrtcGetProgramLog(program, log.data());
-    if (!log.empty() && log.back() == '\0') log.pop_back();
-    nvrtcDestroyProgram(&program);
-    if (err) *err = "NVRTC live compile failed:\n" + log;
-    return false;
-  }
-  size_t ptxSize = 0;
-  if (nvrtcGetPTXSize(program, &ptxSize) != NVRTC_SUCCESS || ptxSize == 0) {
-    nvrtcDestroyProgram(&program);
-    if (err) *err = "NVRTC live compile produced no PTX";
-    return false;
-  }
-  std::string ptx(ptxSize, '\0');
-  if (nvrtcGetPTX(program, ptx.data()) != NVRTC_SUCCESS) {
-    nvrtcDestroyProgram(&program);
-    if (err) *err = "NVRTC live PTX extraction failed";
-    return false;
-  }
-  nvrtcDestroyProgram(&program);
-
-  CUmodule replacement = nullptr;
-  if (cuModuleLoadData(&replacement, ptx.c_str()) != CUDA_SUCCESS) {
-    if (err) *err = "CUDA driver rejected live-compiled PTX";
-    return false;
-  }
-  CUfunction replacementKernel = nullptr;
-  if (cuModuleGetFunction(&replacementKernel, replacement, "trace") !=
-      CUDA_SUCCESS) {
-    cuModuleUnload(replacement);
-    if (err) *err = "live CUDA module has no trace entry point";
-    return false;
+  CUmodule modules[kKernelStageCount] = {};
+  CUfunction functions[kKernelStageCount] = {};
+  for (int i = 0; i < kKernelStageCount; ++i) {
+    std::string ptx, log;
+    bool ok = CompileKernelStage(source.c_str(), sourcePath.c_str(),
+                                 compileArch_, kKernelStages[i], &ptx, &log);
+    if (ok && cuModuleLoadData(&modules[i], ptx.c_str()) != CUDA_SUCCESS) {
+      modules[i] = nullptr; ok = false; log = "CUDA driver rejected live-compiled PTX";
+    }
+    if (ok && cuModuleGetFunction(&functions[i], modules[i], "trace") != CUDA_SUCCESS) {
+      ok = false; log = "live CUDA module has no trace entry point";
+    }
+    if (!ok) {
+      for (auto* m : modules) if (m) cuModuleUnload(m);
+      if (err) *err = std::string("NVRTC live compile failed (") +
+                      kKernelStages[i].name + "):\n" + log;
+      return false;
+    }
   }
   if (cuCtxSynchronize() != CUDA_SUCCESS) {
-    cuModuleUnload(replacement);
+    for (auto* m : modules) if (m) cuModuleUnload(m);
     if (err) *err = "CUDA synchronization failed before kernel swap";
     return false;
   }
+  if (pathModule_) cuModuleUnload(reinterpret_cast<CUmodule>(pathModule_));
+  pathModule_ = modules[1];
+  pathKernel_ = functions[1];
+  CUmodule replacement = modules[0];
+  CUfunction replacementKernel = functions[0];
   CUmodule previous = reinterpret_cast<CUmodule>(module_);
   module_ = replacement;
   kernel_ = replacementKernel;
@@ -1917,7 +1942,7 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
         }
         pointCount_ = static_cast<int>(count);
         sampleIdx = s;
-        CU_OK(cuLaunchKernel(reinterpret_cast<CUfunction>(kernel_), gx, gy, 1,
+        CU_OK(cuLaunchKernel(reinterpret_cast<CUfunction>(StageKernel(cam)), gx, gy, 1,
                              8, 8, 1, 0, nullptr, args, nullptr),
               "cuLaunchKernel Gaussian paging");
         CU_OK(cuCtxSynchronize(), "cuCtxSynchronize Gaussian paging");
@@ -1976,7 +2001,7 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
     cam.sceneMin[3] = jx;
     cam.sceneExtent[3] = jy;
     sampleIdx = absoluteSample;
-    CU_OK(cuLaunchKernel(reinterpret_cast<CUfunction>(kernel_), gx, gy, 1, 8, 8, 1, 0,
+    CU_OK(cuLaunchKernel(reinterpret_cast<CUfunction>(StageKernel(cam)), gx, gy, 1, 8, 8, 1, 0,
                          reinterpret_cast<CUstream>(stream_), args, nullptr),
           "cuLaunchKernel");
     const int completed = absoluteSample + 1;
