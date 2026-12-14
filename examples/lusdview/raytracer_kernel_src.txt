@@ -206,10 +206,11 @@ __device__ __noinline__ F4 mtlxBlackbody(float kelvin){float temperature=fminf(f
 #define LU_WF_GRAPH_ARGSETS 4
 #define LU_WF_GRAPH_MAX_ROUNDS 16
 // Occupancy cap for the wavefront phase programs (8x8 blocks): blocks per SM
-// the register allocation must allow (8: 128 registers; 16 spp bubblegum
-// 68 s -> 49 s on an 8-SM limit). 0 leaves the compiler unconstrained.
+// the register allocation must allow (16: 64 registers; 16 spp bubblegum on
+// an 8-SM limit: none 68 s, 8 49 s, 12 44 s, 16 43 s, megakernel 42 s).
+// 0 leaves the compiler unconstrained.
 #ifndef LU_WF_MIN_BLOCKS
-#define LU_WF_MIN_BLOCKS 8
+#define LU_WF_MIN_BLOCKS 16
 #endif
 #if LU_WF_MIN_BLOCKS > 0
 #define LU_WF_BOUNDS __launch_bounds__(64, LU_WF_MIN_BLOCKS)
