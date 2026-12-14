@@ -4733,7 +4733,9 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_bsdf(LU_DEV const float* tris, LU_
 
 // Volume pass + accumulation (in the cutout program: the volume depth ray
 // needs the full graph evaluator for graph cutouts).
-#if LU_WF_KERNEL == 9
+// pt_wf_finish: program 14 for scenes without volumes (no volume-depth
+// trace), program 15 with them.
+#if LU_WF_KERNEL == 14 || LU_WF_KERNEL == 15
 extern "C" __global__ void pt_wf_finish(LU_DEV const float* tris, LU_DEV const float* nrms,
                                  LU_DEV const float* cols, LU_DEV const unsigned char* geo,
                                  LU_DEV const int* mats, LU_DEV const int* backMats,
@@ -4766,7 +4768,7 @@ extern "C" __global__ void pt_wf_finish(LU_DEV const float* tris, LU_DEV const f
   if(px>=W||py>=H||!luWfStates)return;
   LU_DEV const PtPath* G=&luWfStates[luWfCur[luWfTid()]];
   ptPathFinish(G->L,G->camO,G->camD,px,py,W,sampleIdx,numSamples,exp2f(cam.camPos[3]),accum,out,hitDepth,
-      volDens,volParams,numVols,tlas,insts,blas,tris,cols,mats,backMats,matPbr,matLightRt,
+      volDens,volParams,LU_WF_KERNEL == 15?numVols:0,tlas,insts,blas,tris,cols,mats,backMats,matPbr,matLightRt,
       matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1);
 }
 #endif

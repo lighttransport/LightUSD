@@ -294,7 +294,7 @@ std::string CacheKey(int nvrtcMajor, int nvrtcMinor, int compileArch,
 // The kernel source compiles as separate stage programs (see LU_STAGE_* in
 // raytracer_kernel_src.txt): a smaller program per stage keeps NVRTC and the
 // driver's PTX JIT fast, and the stages compile in parallel.
-// Stages 2-14 are the wavefront phase programs (LU_WF_KERNEL 1-13).
+// Stages 2-16 are the wavefront phase programs (LU_WF_KERNEL 1-15).
 struct KernelStage { const char* name; const char* define; const char* entry; };
 constexpr KernelStage kKernelStages[] = {
     {"preview", "-DLU_STAGE_PREVIEW", "trace"},
@@ -312,6 +312,8 @@ constexpr KernelStage kKernelStages[] = {
     {"wf-shadow", "-DLU_WF_KERNEL=11", "pt_wf_shadow_light"},
     {"wf-eval", "-DLU_WF_KERNEL=12", "pt_wf_eval_light"},
     {"wf-arrive", "-DLU_WF_KERNEL=13", "pt_wf_arrive"},
+    {"wf-finish", "-DLU_WF_KERNEL=14", "pt_wf_finish"},
+    {"wf-finish-vol", "-DLU_WF_KERNEL=15", "pt_wf_finish"},
 };
 constexpr int kWfPhaseStage = 2;
 constexpr int kKernelStageCount =
@@ -966,9 +968,8 @@ void CudaRayTracer::bindWavefront() {
            cuMemcpyDtoH(out, static_cast<CUdeviceptr>(p), sizeof(*out)) == CUDA_SUCCESS &&
            *out != 0;
   };
-  CUfunction finish = nullptr;
-  if (cuModuleGetFunction(&finish, reinterpret_cast<CUmodule>(wfModules_[kWfCutoutPhase]), "pt_wf_finish") !=
-          CUDA_SUCCESS ||
+  CUfunction finish = static_cast<CUfunction>(wfKernels_[kWfFinishPhase]);
+  if (!finish ||
       !global(pathModule_, "luWfStates", &wfStatesVars_[0]) ||
       !global(pathModule_, "luWfTile", &wfTileVars_[0]) ||
       !u32(pathModule_, "luWfStateBytes", &wfStateBytes_) ||
@@ -1209,7 +1210,7 @@ bool CudaRayTracer::launchWavefrontTile(int w, int h, int x0, int y0, int tw, in
   }
   CUdeviceptr none = 0;
   unsigned warned[kWfWarnKinds] = {};
-  if (!launch(wfFinish_, "finish") ||
+  if (!launch(numVols_ > 0 ? wfKernels_[kWfFinishVolPhase] : wfFinish_, "finish") ||
       !ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(wfStatesVars_[0]), &none, sizeof(none),
                             stream),
           "unbind") ||

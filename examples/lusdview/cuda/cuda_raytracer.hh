@@ -149,10 +149,12 @@ class CudaRayTracer {
   void* pathKernel_{nullptr};  // CUfunction (trace, path-tracing stage)
   // Wavefront path tracing (LUSDVIEW_CUDA_WAVEFRONT=1): entry points and
   // globals of the path stage program, and the per-pixel PtPath buffer.
-  static constexpr int kWfPhaseCount = 13;
+  static constexpr int kWfPhaseCount = 15;
   static constexpr int kWfShadowPhase = 10;  // pt_wf_shadow_light (+ pt_wf_shadow_env)
   static constexpr int kWfEvalPhase = 11;  // pt_wf_eval_light (+ _env, _bsdf)
   static constexpr int kWfArrivePhase = 12;  // pt_wf_arrive
+  static constexpr int kWfFinishPhase = 13;  // pt_wf_finish (no volumes)
+  static constexpr int kWfFinishVolPhase = 14;  // pt_wf_finish (volumes)
   // pt_wf_graph_{math,tex,noise,vec}: one program per graph op family.
   static constexpr int kWfGraphPhases[4] = {5, 6, 7, 9};
   static constexpr int kWfCutoutPhase = 8;  // pt_wf_cutout
