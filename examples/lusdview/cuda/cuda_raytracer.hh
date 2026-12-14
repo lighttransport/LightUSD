@@ -149,10 +149,12 @@ class CudaRayTracer {
   void* pathKernel_{nullptr};  // CUfunction (trace, path-tracing stage)
   // Wavefront path tracing (LUSDVIEW_CUDA_WAVEFRONT=1): entry points and
   // globals of the path stage program, and the per-pixel PtPath buffer.
-  static constexpr int kWfPhaseCount = 6;
-  static constexpr int kWfGraphPhase = 5;  // pt_wf_graph + pt_wf_cutout
+  static constexpr int kWfPhaseCount = 10;
+  // pt_wf_graph_{math,tex,noise,vec}: one program per graph op family.
+  static constexpr int kWfGraphPhases[4] = {5, 6, 7, 9};
+  static constexpr int kWfCutoutPhase = 8;  // pt_wf_cutout
   static constexpr int kWfBsdfPhase = 4;   // pt_wf_bsdf counts live paths (luWfAlive)
-  void* wfModules_[kWfPhaseCount]{};  // CUmodule: intersect, material, light, env, bsdf, graph
+  void* wfModules_[kWfPhaseCount]{};  // CUmodule: intersect, material, light, env, bsdf, graph x3, cutout, graph-vec
   void* wfKernels_[kWfPhaseCount]{};  // CUfunction
   void* wfFinish_{nullptr};
   bool wfReady_{false};
@@ -186,6 +188,7 @@ class CudaRayTracer {
   void* hostOut_{nullptr};   // page-locked RGBA readback buffer
   size_t hostOutCap_{0};
   int device_{0};
+  int deviceArch_ = 0;  // sm_XX of the device, for nvJitLink SASS
   int compileArch_{0};
   uint64_t kernelGeneration_{0};
   double lastKernelCompileMs_{0.0};

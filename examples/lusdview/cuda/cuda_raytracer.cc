@@ -294,7 +294,7 @@ std::string CacheKey(int nvrtcMajor, int nvrtcMinor, int compileArch,
 // The kernel source compiles as separate stage programs (see LU_STAGE_* in
 // raytracer_kernel_src.txt): a smaller program per stage keeps NVRTC and the
 // driver's PTX JIT fast, and the stages compile in parallel.
-// Stages 2-7 are the wavefront path step phases (LU_WF_KERNEL 1-6).
+// Stages 2-11 are the wavefront phase programs (LU_WF_KERNEL 1-10).
 struct KernelStage { const char* name; const char* define; const char* entry; };
 constexpr KernelStage kKernelStages[] = {
     {"preview", "-DLU_STAGE_PREVIEW", "trace"},
@@ -304,7 +304,11 @@ constexpr KernelStage kKernelStages[] = {
     {"wf-light", "-DLU_WF_KERNEL=3", "pt_wf_light"},
     {"wf-env", "-DLU_WF_KERNEL=4", "pt_wf_env"},
     {"wf-bsdf", "-DLU_WF_KERNEL=5", "pt_wf_bsdf"},
-    {"wf-graph", "-DLU_WF_KERNEL=6", "pt_wf_graph"},
+    {"wf-graph-math", "-DLU_WF_KERNEL=6", "pt_wf_graph_math"},
+    {"wf-graph-tex", "-DLU_WF_KERNEL=7", "pt_wf_graph_tex"},
+    {"wf-graph-noise", "-DLU_WF_KERNEL=8", "pt_wf_graph_noise"},
+    {"wf-cutout", "-DLU_WF_KERNEL=9", "pt_wf_cutout"},
+    {"wf-graph-vec", "-DLU_WF_KERNEL=10", "pt_wf_graph_vec"},
 };
 constexpr int kWfPhaseStage = 2;
 constexpr int kKernelStageCount =
@@ -317,8 +321,75 @@ bool WavefrontEnabled() {
   }();
   return on;
 }
+// With the wavefront on, the path program only starts paths (LU_WF_START):
+// it leaves out the megakernel integrator, the slowest program to compile.
+const KernelStage& StageAt(int i) {
+  static const KernelStage kWfStart = {"path-wfstart", "-DLU_WF_START", "trace"};
+  return (i == 1 && WavefrontEnabled()) ? kWfStart : kKernelStages[i];
+}
 int ActiveKernelStages() {
   return WavefrontEnabled() ? kKernelStageCount : kWfPhaseStage;
+}
+
+// PTX -> SASS for the device with the toolkit's nvJitLink, loaded at run time
+// like NVRTC. The driver's own PTX JIT can take many minutes on the large
+// stage programs where nvJitLink takes seconds; without the library the
+// driver JIT stays the fallback (cubin left empty).
+bool LinkPtxToCubin(const std::string& ptx, int smArch, std::string* cubin) {
+  typedef void* Handle;
+  struct Api {
+    int (*create)(Handle*, unsigned, const char**) = nullptr;
+    int (*addData)(Handle, int, const void*, size_t, const char*) = nullptr;
+    int (*complete)(Handle) = nullptr;
+    int (*cubinSize)(Handle, size_t*) = nullptr;
+    int (*getCubin)(Handle, void*) = nullptr;
+    int (*destroy)(Handle*) = nullptr;
+    bool ok = false;
+  };
+  static const Api api = [] {
+    Api a;
+    if (const char* off = std::getenv("LUSDVIEW_CUDA_NO_JITLINK"))
+      if (std::atoi(off) != 0) return a;
+#ifdef _WIN32
+    const char* names[] = {"nvJitLink_130_0.dll", "nvJitLink_120_0.dll"};
+    HMODULE lib = nullptr;
+    for (const char* n : names) if ((lib = LoadLibraryA(n)) != nullptr) break;
+    auto sym = [&](const char* n) { return lib ? reinterpret_cast<void*>(GetProcAddress(lib, n)) : nullptr; };
+#else
+    // The toolkit directory too, as cuew searches for NVRTC.
+    const char* names[] = {"libnvJitLink.so.13", "libnvJitLink.so.12", "libnvJitLink.so",
+                           "/usr/local/cuda/lib64/libnvJitLink.so.13",
+                           "/usr/local/cuda/lib64/libnvJitLink.so"};
+    void* lib = nullptr;
+    for (const char* n : names) if ((lib = dlopen(n, RTLD_NOW)) != nullptr) break;
+    auto sym = [&](const char* n) { return lib ? dlsym(lib, n) : nullptr; };
+#endif
+    a.create = reinterpret_cast<decltype(a.create)>(sym("nvJitLinkCreate"));
+    a.addData = reinterpret_cast<decltype(a.addData)>(sym("nvJitLinkAddData"));
+    a.complete = reinterpret_cast<decltype(a.complete)>(sym("nvJitLinkComplete"));
+    a.cubinSize = reinterpret_cast<decltype(a.cubinSize)>(sym("nvJitLinkGetLinkedCubinSize"));
+    a.getCubin = reinterpret_cast<decltype(a.getCubin)>(sym("nvJitLinkGetLinkedCubin"));
+    a.destroy = reinterpret_cast<decltype(a.destroy)>(sym("nvJitLinkDestroy"));
+    a.ok = a.create && a.addData && a.complete && a.cubinSize && a.getCubin && a.destroy;
+    return a;
+  }();
+  cubin->clear();
+  if (!api.ok || smArch <= 0) return false;
+  const std::string arch = "-arch=sm_" + std::to_string(smArch);
+  const char* opts[] = {arch.c_str()};
+  Handle h = nullptr;
+  if (api.create(&h, 1, opts) != 0) return false;
+  size_t size = 0;
+  const int kInputPtx = 2;  // NVJITLINK_INPUT_PTX
+  bool ok = api.addData(h, kInputPtx, ptx.c_str(), ptx.size() + 1, "trace.ptx") == 0 &&
+            api.complete(h) == 0 && api.cubinSize(h, &size) == 0 && size > 0;
+  if (ok) {
+    cubin->resize(size);
+    ok = api.getCubin(h, &(*cubin)[0]) == 0;
+  }
+  api.destroy(&h);
+  if (!ok) cubin->clear();
+  return ok;
 }
 
 bool CompileKernelStage(const char* source, const char* sourceName,
@@ -361,6 +432,11 @@ bool ReadCacheFile(const std::string& path, std::string* data) {
   data->resize(static_cast<size_t>(size));
   return static_cast<bool>(stream.read(data->data(),
                                        static_cast<std::streamsize>(size)));
+}
+
+bool ReadableFile(const std::string& path) {
+  std::ifstream stream(path, std::ios::binary);
+  return static_cast<bool>(stream);
 }
 
 bool WriteCacheFile(const std::string& path, const std::string& data,
@@ -692,6 +768,7 @@ bool CudaRayTracer::init(std::string* err) {
 #endif
 
   int compileArch = major * 10 + minor;
+  deviceArch_ = compileArch;
   int nvrtcMajor = 0;
   int nvrtcMinor = 0;
   if (nvrtcVersion) nvrtcVersion(&nvrtcMajor, &nvrtcMinor);
@@ -734,7 +811,7 @@ bool CudaRayTracer::init(std::string* err) {
   // cuModuleLoadData. Stages run on their own threads (context made current
   // on each), so the slowest stage sets the start-up time.
   struct StageResult {
-    std::string cachePath, ptx, log;
+    std::string cachePath, ptx, cubin, log;
     CUmodule module = nullptr;
     CUfunction function = nullptr;
     bool cached = false, ok = false;
@@ -742,18 +819,38 @@ bool CudaRayTracer::init(std::string* err) {
   StageResult results[kKernelStageCount];
   auto runStage = [&](int i) {
     StageResult& r = results[i];
+    const auto stageStart = std::chrono::steady_clock::now();
+    auto stageLog = [&](const char* what) {
+      if (std::getenv("LUSDVIEW_CUDA_STAGE_LOG"))
+        LOGI("CUDA kernel stage %s: %s at %.1f s", StageAt(i).name, what,
+             std::chrono::duration<double>(std::chrono::steady_clock::now() - stageStart).count());
+    };
+    stageLog("start");
     cuCtxSetCurrent(reinterpret_cast<CUcontext>(ctx_));
     r.cachePath = cacheDirectory.empty()
         ? std::string()
         : JoinCachePath(cacheDirectory,
                         CacheKey(nvrtcMajor, nvrtcMinor, compileArch,
-                                 kKernelStages[i].name));
+                                 StageAt(i).name));
+    const std::string cubinPath =
+        r.cachePath.empty() ? std::string()
+                            : r.cachePath + ".sm" + std::to_string(deviceArch_) + ".cubin";
     auto load = [&]() -> bool {
-      if (cuModuleLoadData(&r.module, r.ptx.c_str()) != CUDA_SUCCESS) {
+      // SASS from nvJitLink (cached next to the PTX), else the driver JIT.
+      if (r.cubin.empty() && !(!cubinPath.empty() && ReadCacheFile(cubinPath, &r.cubin)))
+        LinkPtxToCubin(r.ptx, deviceArch_, &r.cubin);
+      stageLog(r.cubin.empty() ? "no SASS (driver JIT)" : "SASS ready");
+      if (!r.cubin.empty() &&
+          cuModuleLoadData(&r.module, r.cubin.data()) != CUDA_SUCCESS) {
+        r.module = nullptr;
+        r.cubin.clear();
+        if (!cubinPath.empty()) std::remove(cubinPath.c_str());
+      }
+      if (!r.module && cuModuleLoadData(&r.module, r.ptx.c_str()) != CUDA_SUCCESS) {
         r.module = nullptr;
         return false;
       }
-      if (cuModuleGetFunction(&r.function, r.module, kKernelStages[i].entry) !=
+      if (cuModuleGetFunction(&r.function, r.module, StageAt(i).entry) !=
           CUDA_SUCCESS) {
         cuModuleUnload(r.module);
         r.module = nullptr;
@@ -762,13 +859,16 @@ bool CudaRayTracer::init(std::string* err) {
       return true;
     };
     if (!r.cachePath.empty() && ReadCacheFile(r.cachePath, &r.ptx)) {
-      if (load()) { r.cached = r.ok = true; return; }
+      stageLog("PTX cache read");
+      if (load()) { r.cached = r.ok = true; stageLog("loaded"); return; }
       r.ptx.clear();
       std::remove(r.cachePath.c_str());
     }
     if (!CompileKernelStage(kKernelSrc, "trace.cu", compileArch,
-                            kKernelStages[i], &r.ptx, &r.log)) return;
+                            StageAt(i), &r.ptx, &r.log)) return;
+    stageLog("NVRTC done");
     r.ok = load();
+    stageLog("loaded");
     if (!r.ok) r.log = "CUDA compiled PTX failed module validation";
   };
   LOGI("CUDA kernel: NVRTC %d.%d, compute_%d, %d stage programs", nvrtcMajor,
@@ -785,7 +885,7 @@ bool CudaRayTracer::init(std::string* err) {
     if (!results[i].ok) {
       for (auto& r : results) if (r.module) cuModuleUnload(r.module);
       if (err) *err = std::string("CUDA kernel stage '") +
-                      kKernelStages[i].name + "' failed:\n" + results[i].log;
+                      StageAt(i).name + "' failed:\n" + results[i].log;
       freeRuntime();
       return false;
     }
@@ -803,7 +903,7 @@ bool CudaRayTracer::init(std::string* err) {
   for (int i = 0; i < ActiveKernelStages(); ++i) {
     const StageResult& r = results[i];
     if (r.cached) {
-      LOGI("CUDA kernel stage %s: cache hit %s", kKernelStages[i].name,
+      LOGI("CUDA kernel stage %s: cache hit %s", StageAt(i).name,
            r.cachePath.c_str());
       continue;
     }
@@ -811,6 +911,16 @@ bool CudaRayTracer::init(std::string* err) {
     if (!r.cachePath.empty() && !WriteCacheFile(r.cachePath, r.ptx, &warning))
       LOGW("CUDA kernel cache write skipped: %s", warning.c_str());
   }
+  for (int i = 0; i < ActiveKernelStages(); ++i) {
+    const StageResult& r = results[i];
+    std::string warning;
+    const std::string cubinPath =
+        r.cachePath + ".sm" + std::to_string(deviceArch_) + ".cubin";
+    if (!r.cachePath.empty() && !r.cubin.empty() && !ReadableFile(cubinPath) &&
+        !WriteCacheFile(cubinPath, r.cubin, &warning))
+      LOGW("CUDA kernel cache write skipped: %s", warning.c_str());
+  }
+  LOGI("CUDA kernel SASS: %s", results[0].cubin.empty() ? "driver JIT" : "nvJitLink");
   LOGI("CUDA kernel stages ready in %.1f s",
        std::chrono::duration<double>(std::chrono::steady_clock::now() - started)
            .count());
@@ -844,7 +954,7 @@ void CudaRayTracer::bindWavefront() {
            *out != 0;
   };
   CUfunction finish = nullptr;
-  if (cuModuleGetFunction(&finish, reinterpret_cast<CUmodule>(pathModule_), "pt_wf_finish") !=
+  if (cuModuleGetFunction(&finish, reinterpret_cast<CUmodule>(wfModules_[kWfCutoutPhase]), "pt_wf_finish") !=
           CUDA_SUCCESS ||
       !global(pathModule_, "luWfStates", &wfStatesVars_[0]) ||
       !u32(pathModule_, "luWfStateBytes", &wfStateBytes_) ||
@@ -867,19 +977,15 @@ void CudaRayTracer::bindWavefront() {
   if (!global(wfModules_[kWfBsdfPhase], "luWfAlive", &wfAliveVar_) ||
       !global(wfModules_[0], "luWfGraphs", &wfGraphsVar_))
     return;
-  CUfunction cutout = nullptr;
-  if (cuModuleGetFunction(&cutout, reinterpret_cast<CUmodule>(wfModules_[kWfGraphPhase]),
-                          "pt_wf_cutout") != CUDA_SUCCESS)
-    return;
-  wfCutoutKernel_ = cutout;
+  wfCutoutKernel_ = wfKernels_[kWfCutoutPhase];
   wfFinish_ = finish;
   wfReady_ = true;
 }
 
 // One path-traced sample as a wavefront: trace() starts every path into the
 // state buffer; each iteration then launches the path step phases
-// (pt_wf_intersect, pt_wf_material, pt_wf_graph for scenes with material
-// graphs, pt_wf_light, pt_wf_env, pt_wf_bsdf, then pt_wf_cutout
+// (pt_wf_intersect, pt_wf_material, pt_wf_graph_{math,tex,noise} for scenes
+// with material graphs, pt_wf_light, pt_wf_env, pt_wf_bsdf, then pt_wf_cutout
 // when graph cutouts can defer: separate programs) until no
 // path is live; pt_wf_finish accumulates. LUSDVIEW_CUDA_WAVEFRONT=1.
 bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
@@ -957,6 +1063,14 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
           "bind"))
     return false;
   if (!launch(pathKernel_, "start")) return false;
+  // The graph op-family programs: a call alternating families advances one
+  // family run per launch, so they cycle a few times per iteration.
+  auto launchGraph = [&]() {
+    for (int round = 0; round < 3; ++round)
+      for (int k : kWfGraphPhases)
+        if (!launch(wfKernels_[k], "graph")) return false;
+    return true;
+  };
   // The live count (pt_wf_bsdf) is read back every other iteration; an
   // iteration with no live path costs one empty grid per phase.
   for (int iteration = 0; iteration < 65536; ++iteration) {
@@ -969,7 +1083,7 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
     }
     if (!ok(cuMemcpyHtoDAsync(aliveVar, &zero, sizeof(zero), stream), "reset") ||
         !launch(wfKernels_[0], "intersect") || !launch(wfKernels_[1], "material") ||
-        (sceneHasMaterialGraphs_ && !launch(wfKernels_[kWfGraphPhase], "graph")) ||
+        (sceneHasMaterialGraphs_ && !launchGraph()) ||
         !launch(wfKernels_[2], "light") || !launch(wfKernels_[3], "env") ||
         !launch(wfKernels_[4], "bsdf") ||
         (graphs && !launch(wfCutoutKernel_, "cutout")))
@@ -1002,18 +1116,22 @@ bool CudaRayTracer::reloadKernel(const std::string& sourcePath,
   for (int i = 0; i < ActiveKernelStages(); ++i) {
     std::string ptx, log;
     bool ok = CompileKernelStage(source.c_str(), sourcePath.c_str(),
-                                 compileArch_, kKernelStages[i], &ptx, &log);
-    if (ok && cuModuleLoadData(&modules[i], ptx.c_str()) != CUDA_SUCCESS) {
+                                 compileArch_, StageAt(i), &ptx, &log);
+    std::string cubin;
+    LinkPtxToCubin(ptx, deviceArch_, &cubin);
+    if (ok && cuModuleLoadData(&modules[i], cubin.empty() ? static_cast<const void*>(ptx.c_str())
+                                                          : static_cast<const void*>(cubin.data())) !=
+                  CUDA_SUCCESS) {
       modules[i] = nullptr; ok = false; log = "CUDA driver rejected live-compiled PTX";
     }
-    if (ok && cuModuleGetFunction(&functions[i], modules[i], kKernelStages[i].entry) !=
+    if (ok && cuModuleGetFunction(&functions[i], modules[i], StageAt(i).entry) !=
                   CUDA_SUCCESS) {
-      ok = false; log = std::string("live CUDA module has no ") + kKernelStages[i].entry;
+      ok = false; log = std::string("live CUDA module has no ") + StageAt(i).entry;
     }
     if (!ok) {
       for (auto* m : modules) if (m) cuModuleUnload(m);
       if (err) *err = std::string("NVRTC live compile failed (") +
-                      kKernelStages[i].name + "):\n" + log;
+                      StageAt(i).name + "):\n" + log;
       return false;
     }
   }

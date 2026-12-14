@@ -4,6 +4,11 @@
 #ifndef LU_DEV
 #define LU_DEV
 #endif
+// LU_WF_START: the wavefront's path-start program, trace() with path tracing
+// only and without the megakernel integrator (productionPath).
+#if defined(LU_WF_START) && !defined(LU_STAGE_PATH)
+#define LU_STAGE_PATH
+#endif
 #ifndef LU_TH
 #define LU_TH
 #endif
@@ -192,7 +197,7 @@ __device__ __noinline__ F4 mtlxBlackbody(float kelvin){float temperature=fminf(f
 // carry the graph interpreter: evalMaterialXGraphUv there looks the call up
 // in this pixel's PtGraphRec. An unanswered call is recorded and returns 0;
 // the material phase then finishes in "record" mode, its results are
-// discarded, pt_wf_graph (graph program) evaluates the recorded calls and
+// discarded, pt_wf_graph_{math,tex,noise} evaluate the recorded calls and
 // the phase reruns. Each rerun matches the previous one up to its first
 // unanswered call, so every round answers at least one more call. Calls a
 // pass no longer makes (an answer changed its arguments, e.g. a graph normal
@@ -200,11 +205,18 @@ __device__ __noinline__ F4 mtlxBlackbody(float kelvin){float temperature=fminf(f
 #define LU_WF_GRAPH_SLOTS (LIGHTUSD_GPU_GRAPH_OUTPUTS+3)
 #define LU_WF_GRAPH_ARGSETS 4
 #define LU_WF_GRAPH_MAX_ROUNDS 16
+#if defined(LU_WF_KERNEL) && LU_WF_KERNEL >= 6 && LU_WF_KERNEL <= 8
+#define LU_GRAPH_FAMILY (LU_WF_KERNEL - 6)  // pt_wf_graph_{math,tex,noise}
+#elif defined(LU_WF_KERNEL) && LU_WF_KERNEL == 10
+#define LU_GRAPH_FAMILY 3                   // pt_wf_graph_vec
+#endif
 typedef struct PtGraphArgs { int mid,gpTri;F3 n,p,vd;float time,frame; } PtGraphArgs;
 typedef struct PtGraphReq { int route,args,face,state,seen;float u,v,u1,v1;F4 res; } PtGraphReq;
 typedef struct PtGraphRec {
   int count,nargs,missing,overflow,pass,rounds;
+  int cur,node;  // graph programs: request and node being evaluated
   PtGraphArgs a[LU_WF_GRAPH_ARGSETS];PtGraphReq q[LU_WF_GRAPH_SLOTS];
+  F4 vals[LIGHTUSD_GPU_GRAPH_MAX_NODES];  // node values of request cur
 } PtGraphRec;
 #if defined(LU_WF_KERNEL)
 __device__ PtGraphRec* luWfGraph;
@@ -261,7 +273,23 @@ __device__ __noinline__ F4 evalMaterialXGraphUv(LU_DEV const float* graph, int m
   return mk4(0.f,0.f,0.f,0.f);
 }
 #else
-__device__ __noinline__ F4 evalMaterialXGraphUv(LU_DEV const float* graph, int mid, int route,
+// Graph op families: scalar math 0; texture sampling 1; noise/procedural 2;
+// vector, color, geometry, compositing and matrix ops 3. The wavefront compiles one graph program per family (LU_GRAPH_FAMILY):
+// each runs nodes of its own family and stops at the first node of another,
+// with node values kept in the pixel's PtGraphRec between programs.
+#define LU_GOP_FAM(n) (((n)==1||(n)==2||(n)==49)?1:(((n)==29||(n)==40||((n)>=93&&(n)<=98)||((n)>=100&&(n)<=105)||((n)>=107&&(n)<=109)||(n)==117)?2:(((n)==3||((n)>=36&&(n)<=39)||((n)>=44&&(n)<=48)||((n)>=55&&(n)<=62)||((n)>=64&&(n)<=72)||((n)>=83&&(n)<=92)||(n)==99||(n)==106||((n)>=110&&(n)<=114)||((n)>=118&&(n)<=121))?3:0)))
+#if defined(LU_GRAPH_FAMILY)
+#define LU_GOP(n) (LU_GOP_FAM(n)==LU_GRAPH_FAMILY)
+#define LU_GV LU_DEV
+#define LU_GRANGE_ATTR __noinline__
+#else
+#define LU_GOP(n) 1
+#define LU_GV LU_TH
+#define LU_GRANGE_ATTR __forceinline__
+#endif
+// Evaluate graph nodes from i0 into values[]; returns the node it stopped at
+// (count when the graph is complete).
+__device__ LU_GRANGE_ATTR int evalMaterialXGraphRange(LU_DEV const float* graph, int mid, int route,
                                     float u, float v, float u1, float v1, int face,
                                  LU_DEV const unsigned char* texels,
                                  LU_DEV const TexDesc* textures, int numTextures,
@@ -271,19 +299,20 @@ __device__ __noinline__ F4 evalMaterialXGraphUv(LU_DEV const float* graph, int m
                                  float sceneTime,float sceneFrame,
                                  LU_DEV const GeomPropDesc* geomProps,
                                  LU_DEV const float* geomPropValues,
-                                 int geomPropCount, int geomPropTri) {
+                                 int geomPropCount, int geomPropTri,
+                                 int i0, LU_GV F4* values) {
   const int stride = LIGHTUSD_GPU_GRAPH_FLOATS;
   const int base = mid * stride;
-  if (!graph || mid < 0 || route < 0 || base + 7 >= 0x3fffffff) return mk4(0.f,0.f,0.f,0.f);
   int count = (int)fminf(fmaxf(graph[base], 0.f), (float)LIGHTUSD_GPU_GRAPH_MAX_NODES);
-  int wanted = (int)floorf(graph[base + 1 + route] + 0.5f);
-  if (count <= 0 || wanted < 0 || wanted >= count) return mk4(0.f,0.f,0.f,0.f);
-  F4 values[LIGHTUSD_GPU_GRAPH_MAX_NODES];
+
   
 #pragma unroll 1
-for(int i=0; i<count; ++i) {
+for(int i=i0; i<count; ++i) {
       const int p=base+LIGHTUSD_GPU_GRAPH_HEADER_FLOATS+i*LIGHTUSD_GPU_GRAPH_NODE_FLOATS;
       const int op=(int)(graph[p]+0.5f);
+#if defined(LU_GRAPH_FAMILY)
+      if (LU_GOP_FAM(op)!=LU_GRAPH_FAMILY) return i;  // next node belongs to another family
+#endif
       // floor(x + 0.5) preserves the packed -1 sentinel. A plain C cast
       // truncates -0.5 toward zero, turning constant inputs into self/slot-0
       // graph references and absent textures into texture zero.
@@ -295,8 +324,8 @@ for(int i=0; i<count; ++i) {
       const F4 c=(ic>=0&&ic<count)?values[ic]:mk4(graph[p+12],graph[p+13],graph[p+14],graph[p+15]);
       const F4 fallback=a;
       const int tex=(int)floorf(graph[p+16]+0.5f);
-      if (op==0) values[i]=fallback;
-      else if (op==123) {
+      if (LU_GOP(0) && (op==0)) values[i]=fallback;
+      else if (LU_GOP(123) && (op==123)) {
         values[i]=fallback;
         if (geomProps && geomPropValues && geomPropTri >= 0) {
           unsigned int wanted=__float_as_uint(graph[p+17]);
@@ -326,7 +355,7 @@ for(int lane=0; lane<outputComponents; ++lane)
           }
         }
       }
-      else if (op==1 || op==2)
+      else if (LU_GOP(1) && (op==1 || op==2))
       {
         float gu=u, gv=v;
         // Preserve the -1 sentinel for image nodes without a texcoord input.
@@ -351,141 +380,141 @@ for(int lane=0; lane<outputComponents; ++lane)
         else if(colorMode==4){values[i].x=1.22494f*cr-.22494f*cg;values[i].y=-.04206f*cr+1.04206f*cg;values[i].z=-.01964f*cr-.07864f*cg+1.09828f*cb;}
         else if(colorMode==5){values[i].x=1.39835536f*cr;values[i].y=-.39835569f*cr+cg-.04292889f*cb;values[i].z=1.04292905f*cb;}
       }
-      else if (op==3) {
+      else if (LU_GOP(3) && (op==3)) {
         F3 n=norm3(mk(a.x*2.f-1.f,a.y*2.f-1.f,a.z*2.f-1.f));
         values[i]=mk4(n.x*.5f+.5f,n.y*.5f+.5f,n.z*.5f+.5f,a.w);
-      } else if (op==4) values[i]=mk4(a.x+b.x,a.y+b.y,a.z+b.z,a.w+b.w);
-      else if (op==5) values[i]=mk4(a.x-b.x,a.y-b.y,a.z-b.z,a.w-b.w);
-      else if (op==6) values[i]=mk4(a.x*b.x,a.y*b.y,a.z*b.z,a.w*b.w);
-      else if (op==7) values[i]=mk4(a.x/fmaxf(fabsf(b.x),1e-6f),
+      } else if (LU_GOP(4) && (op==4)) values[i]=mk4(a.x+b.x,a.y+b.y,a.z+b.z,a.w+b.w);
+      else if (LU_GOP(5) && (op==5)) values[i]=mk4(a.x-b.x,a.y-b.y,a.z-b.z,a.w-b.w);
+      else if (LU_GOP(6) && (op==6)) values[i]=mk4(a.x*b.x,a.y*b.y,a.z*b.z,a.w*b.w);
+      else if (LU_GOP(7) && (op==7)) values[i]=mk4(a.x/fmaxf(fabsf(b.x),1e-6f),
                                      a.y/fmaxf(fabsf(b.y),1e-6f),
                                      a.z/fmaxf(fabsf(b.z),1e-6f),
                                      a.w/fmaxf(fabsf(b.w),1e-6f));
-      else if (op==8) values[i]=mk4(a.x+(b.x-a.x)*c.x,a.y+(b.y-a.y)*c.y,
+      else if (LU_GOP(8) && (op==8)) values[i]=mk4(a.x+(b.x-a.x)*c.x,a.y+(b.y-a.y)*c.y,
                                      a.z+(b.z-a.z)*c.z,a.w+(b.w-a.w)*c.w);
-      else if (op==9) values[i]=mk4(fminf(fmaxf(a.x,b.x),c.x),
+      else if (LU_GOP(9) && (op==9)) values[i]=mk4(fminf(fmaxf(a.x,b.x),c.x),
                                      fminf(fmaxf(a.y,b.y),c.y),
                                      fminf(fmaxf(a.z,b.z),c.z),
                                      fminf(fmaxf(a.w,b.w),c.w));
-      else if (op==10) { float d=a.x*b.x+a.y*b.y+a.z*b.z; values[i]=mk4(d,d,d,d); }
-      else if (op==11) { F3 n=norm3(mk(a.x,a.y,a.z)); values[i]=mk4(n.x,n.y,n.z,a.w); }
-      else if (op==12) values[i]=mk4(powf(fmaxf(a.x,0.f),b.x),powf(fmaxf(a.y,0.f),b.y),
+      else if (LU_GOP(10) && (op==10)) { float d=a.x*b.x+a.y*b.y+a.z*b.z; values[i]=mk4(d,d,d,d); }
+      else if (LU_GOP(11) && (op==11)) { F3 n=norm3(mk(a.x,a.y,a.z)); values[i]=mk4(n.x,n.y,n.z,a.w); }
+      else if (LU_GOP(12) && (op==12)) values[i]=mk4(powf(fmaxf(a.x,0.f),b.x),powf(fmaxf(a.y,0.f),b.y),
                                      powf(fmaxf(a.z,0.f),b.z),powf(fmaxf(a.w,0.f),b.w));
-      else if (op==13) values[i]=mk4(fminf(a.x,b.x),fminf(a.y,b.y),fminf(a.z,b.z),fminf(a.w,b.w));
-      else if (op==14) values[i]=mk4(fmaxf(a.x,b.x),fmaxf(a.y,b.y),fmaxf(a.z,b.z),fmaxf(a.w,b.w));
-      else if (op==15) values[i]=mk4(fabsf(a.x),fabsf(a.y),fabsf(a.z),fabsf(a.w));
-      else if (op==16) values[i]=mk4(sqrtf(fmaxf(a.x,0.f)),sqrtf(fmaxf(a.y,0.f)),
+      else if (LU_GOP(13) && (op==13)) values[i]=mk4(fminf(a.x,b.x),fminf(a.y,b.y),fminf(a.z,b.z),fminf(a.w,b.w));
+      else if (LU_GOP(14) && (op==14)) values[i]=mk4(fmaxf(a.x,b.x),fmaxf(a.y,b.y),fmaxf(a.z,b.z),fmaxf(a.w,b.w));
+      else if (LU_GOP(15) && (op==15)) values[i]=mk4(fabsf(a.x),fabsf(a.y),fabsf(a.z),fabsf(a.w));
+      else if (LU_GOP(16) && (op==16)) values[i]=mk4(sqrtf(fmaxf(a.x,0.f)),sqrtf(fmaxf(a.y,0.f)),
                                      sqrtf(fmaxf(a.z,0.f)),sqrtf(fmaxf(a.w,0.f)));
-      else if (op==17) values[i]=mk4(sinf(a.x),sinf(a.y),sinf(a.z),sinf(a.w));
-      else if (op==18) values[i]=mk4(cosf(a.x),cosf(a.y),cosf(a.z),cosf(a.w));
-      else if (op==19) { float l=a.x*.2126f+a.y*.7152f+a.z*.0722f; values[i]=mk4(l,l,l,a.w); }
-      else if (op==20) values[i]=a.x>=.5f?b:c;
-      else if (op==21) values[i]=mk4(graph[p+14] > 0.5f ? u1 : u,
+      else if (LU_GOP(17) && (op==17)) values[i]=mk4(sinf(a.x),sinf(a.y),sinf(a.z),sinf(a.w));
+      else if (LU_GOP(18) && (op==18)) values[i]=mk4(cosf(a.x),cosf(a.y),cosf(a.z),cosf(a.w));
+      else if (LU_GOP(19) && (op==19)) { float l=a.x*.2126f+a.y*.7152f+a.z*.0722f; values[i]=mk4(l,l,l,a.w); }
+      else if (LU_GOP(20) && (op==20)) values[i]=a.x>=.5f?b:c;
+      else if (LU_GOP(21) && (op==21)) values[i]=mk4(graph[p+14] > 0.5f ? u1 : u,
                                      graph[p+14] > 0.5f ? v1 : v, 0.f, 1.f);
-      else if (op==22) values[i]=mk4(floorf(a.x),floorf(a.y),floorf(a.z),floorf(a.w));
-      else if (op==23) values[i]=mk4(ceilf(a.x),ceilf(a.y),ceilf(a.z),ceilf(a.w));
-      else if (op==24) values[i]=mk4(a.x-floorf(a.x),a.y-floorf(a.y),a.z-floorf(a.z),a.w-floorf(a.w));
-      else if (op==25) values[i]=mk4(a.x<b.x?0.f:1.f,a.y<b.y?0.f:1.f,a.z<b.z?0.f:1.f,a.w<b.w?0.f:1.f);
-      else if (op==26) { float tx=fminf(fmaxf((a.x-b.x)/fmaxf(c.x-b.x,1e-6f),0.f),1.f), ty=fminf(fmaxf((a.y-b.y)/fmaxf(c.y-b.y,1e-6f),0.f),1.f), tz=fminf(fmaxf((a.z-b.z)/fmaxf(c.z-b.z,1e-6f),0.f),1.f), tw=fminf(fmaxf((a.w-b.w)/fmaxf(c.w-b.w,1e-6f),0.f),1.f); values[i]=mk4(tx*tx*(3.f-2.f*tx),ty*ty*(3.f-2.f*ty),tz*tz*(3.f-2.f*tz),tw*tw*(3.f-2.f*tw)); }
-      else if (op==27) { F3 n=mk(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x); values[i]=mk4(n.x,n.y,n.z,a.w); }
-      else if (op==28) { float l=sqrtf(a.x*a.x+a.y*a.y+a.z*a.z); values[i]=mk4(l,l,l,l); }
-      else if(op==29){int nc=(int)floorf(c.w+.5f);F4 q=mk4(0,0,0,0);if(nc==1)q.x=mtlxPerlin2(a.x,a.y,-1)*b.x+c.x;else if(nc==2){q.x=mtlxPerlin2(a.x,a.y,-1)*b.x+c.x;q.y=mtlxPerlin2(a.x+19,a.y+193,-1)*b.y+c.y;}else{q.x=mtlxPerlin2(a.x,a.y,0)*b.x+c.x;q.y=mtlxPerlin2(a.x,a.y,1)*b.y+c.y;q.z=mtlxPerlin2(a.x,a.y,2)*b.z+c.z;if(nc==4)q.w=mtlxPerlin2(a.x+19,a.y+193,-1)*b.w+c.w;}values[i]=q;}
-      else if(op==40){int nc=(int)floorf(c.w+.5f);F4 q=mk4(0,0,0,0);if(nc==1)q.x=mtlxPerlin3(a.x,a.y,a.z,-1)*b.x+c.x;else if(nc==2){q.x=mtlxPerlin3(a.x,a.y,a.z,-1)*b.x+c.x;q.y=mtlxPerlin3(a.x+19,a.y+193,a.z+17,-1)*b.y+c.y;}else{q.x=mtlxPerlin3(a.x,a.y,a.z,0)*b.x+c.x;q.y=mtlxPerlin3(a.x,a.y,a.z,1)*b.y+c.y;q.z=mtlxPerlin3(a.x,a.y,a.z,2)*b.z+c.z;if(nc==4)q.w=mtlxPerlin3(a.x+19,a.y+193,a.z+17,-1)*b.w+c.w;}values[i]=q;}
-      else if (op==30) values[i]=mk4(tanf(a.x),tanf(a.y),tanf(a.z),tanf(a.w));
-      else if (op==31) values[i]=mk4(expf(a.x),expf(a.y),expf(a.z),expf(a.w));
-      else if (op==32) values[i]=mk4(logf(fmaxf(a.x,1e-6f)),logf(fmaxf(a.y,1e-6f)),logf(fmaxf(a.z,1e-6f)),logf(fmaxf(a.w,1e-6f)));
-      else if (op==33) values[i]=mk4(fmodf(a.x,fmaxf(fabsf(b.x),1e-6f)),fmodf(a.y,fmaxf(fabsf(b.y),1e-6f)),fmodf(a.z,fmaxf(fabsf(b.z),1e-6f)),fmodf(a.w,fmaxf(fabsf(b.w),1e-6f)));
-      else if (op==41) values[i]=mk4(atan2f(a.x,b.x),atan2f(a.y,b.y),atan2f(a.z,b.z),atan2f(a.w,b.w));
-      else if (op==42) values[i]=mk4(a.x>0.f?1.f:(a.x<0.f?-1.f:0.f),a.y>0.f?1.f:(a.y<0.f?-1.f:0.f),a.z>0.f?1.f:(a.z<0.f?-1.f:0.f),a.w>0.f?1.f:(a.w<0.f?-1.f:0.f));
-      else if (op==43) values[i]=mk4(roundf(a.x),roundf(a.y),roundf(a.z),roundf(a.w));
-      else if (op==34) values[i]=mk4(1.f-a.x,1.f-a.y,1.f-a.z,1.f-a.w);
-      else if (op==35) values[i]=mk4((a.x-b.x)/fmaxf(c.x-b.x,1e-6f),(a.y-b.y)/fmaxf(c.y-b.y,1e-6f),(a.z-b.z)/fmaxf(c.z-b.z,1e-6f),(a.w-b.w)/fmaxf(c.w-b.w,1e-6f));
-      else if (op==36) values[i]=mk4(normal.x,normal.y,normal.z,1.f);
-      else if (op==37) values[i]=mk4(1.f,0.f,0.f,1.f);
-      else if (op==38) { F3 axis=norm3(mk(b.x,b.y,b.z)); float ang=a.x*0.0174532925199433f, cs=cosf(ang), sn=sinf(ang), d=axis.x*c.x+axis.y*c.y+axis.z*c.z; F3 q=mk(c.x*cs+(axis.y*c.z-axis.z*c.y)*sn+axis.x*d*(1.f-cs),c.y*cs+(axis.z*c.x-axis.x*c.z)*sn+axis.y*d*(1.f-cs),c.z*cs+(axis.x*c.y-axis.y*c.x)*sn+axis.z*d*(1.f-cs)); values[i]=mk4(q.x,q.y,q.z,c.w); }
-      else if (op==39) { float tx=a.x*graph[p+17]+graph[p+19], ty=a.y*graph[p+18]+graph[p+20], ang=graph[p+15]*0.0174532925199433f, cs=cosf(ang), sn=sinf(ang); values[i]=mk4(tx*cs-ty*sn,tx*sn+ty*cs,a.z,a.w); }
-      else if (op==44) values[i]=mk4(a.x,b.x,c.x,1.f);
-      else if (op==45) { int lane=(int)floorf(b.x+.5f);lane=lane<0?0:(lane>3?3:lane);const float q[4]={a.x,a.y,a.z,a.w};values[i]=mk4(q[lane],q[lane],q[lane],q[lane]); }
-      else if (op==46) values[i]=a;
-      else if (op==47) values[i]=mk4(position.x,position.y,position.z,1.f);
-      else if (op==48) { float mx=fmaxf(a.x,fmaxf(a.y,a.z)),mn=fminf(a.x,fminf(a.y,a.z)),d=mx-mn,h=0.f;if(d>1e-6f){h=mx==a.x?fmodf((a.y-a.z)/d,6.f):(mx==a.y?(a.z-a.x)/d+2.f:(a.x-a.y)/d+4.f);h/=6.f;}h=h+b.x-floorf(h+b.x);float s=fminf(fmaxf((mx>1e-6f?d/mx:0.f)*b.y,0.f),1.f),vv=fmaxf(mx*b.z,0.f),ch=vv*s,x=ch*(1.f-fabsf(fmodf(h*6.f,2.f)-1.f)),m=vv-ch;int k=((int)floorf(h*6.f))%6;float rr=k==0||k==5?ch:(k==1||k==4?x:0.f),gg=k==1||k==2?ch:(k==0||k==3?x:0.f),bb=k==3||k==4?ch:(k==2||k==5?x:0.f);values[i]=mk4(rr+m,gg+m,bb+m,a.w); }
-      else if (op==49) {
+      else if (LU_GOP(22) && (op==22)) values[i]=mk4(floorf(a.x),floorf(a.y),floorf(a.z),floorf(a.w));
+      else if (LU_GOP(23) && (op==23)) values[i]=mk4(ceilf(a.x),ceilf(a.y),ceilf(a.z),ceilf(a.w));
+      else if (LU_GOP(24) && (op==24)) values[i]=mk4(a.x-floorf(a.x),a.y-floorf(a.y),a.z-floorf(a.z),a.w-floorf(a.w));
+      else if (LU_GOP(25) && (op==25)) values[i]=mk4(a.x<b.x?0.f:1.f,a.y<b.y?0.f:1.f,a.z<b.z?0.f:1.f,a.w<b.w?0.f:1.f);
+      else if (LU_GOP(26) && (op==26)) { float tx=fminf(fmaxf((a.x-b.x)/fmaxf(c.x-b.x,1e-6f),0.f),1.f), ty=fminf(fmaxf((a.y-b.y)/fmaxf(c.y-b.y,1e-6f),0.f),1.f), tz=fminf(fmaxf((a.z-b.z)/fmaxf(c.z-b.z,1e-6f),0.f),1.f), tw=fminf(fmaxf((a.w-b.w)/fmaxf(c.w-b.w,1e-6f),0.f),1.f); values[i]=mk4(tx*tx*(3.f-2.f*tx),ty*ty*(3.f-2.f*ty),tz*tz*(3.f-2.f*tz),tw*tw*(3.f-2.f*tw)); }
+      else if (LU_GOP(27) && (op==27)) { F3 n=mk(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x); values[i]=mk4(n.x,n.y,n.z,a.w); }
+      else if (LU_GOP(28) && (op==28)) { float l=sqrtf(a.x*a.x+a.y*a.y+a.z*a.z); values[i]=mk4(l,l,l,l); }
+      else if(LU_GOP(29) && (op==29)){int nc=(int)floorf(c.w+.5f);F4 q=mk4(0,0,0,0);if(nc==1)q.x=mtlxPerlin2(a.x,a.y,-1)*b.x+c.x;else if(nc==2){q.x=mtlxPerlin2(a.x,a.y,-1)*b.x+c.x;q.y=mtlxPerlin2(a.x+19,a.y+193,-1)*b.y+c.y;}else{q.x=mtlxPerlin2(a.x,a.y,0)*b.x+c.x;q.y=mtlxPerlin2(a.x,a.y,1)*b.y+c.y;q.z=mtlxPerlin2(a.x,a.y,2)*b.z+c.z;if(nc==4)q.w=mtlxPerlin2(a.x+19,a.y+193,-1)*b.w+c.w;}values[i]=q;}
+      else if(LU_GOP(40) && (op==40)){int nc=(int)floorf(c.w+.5f);F4 q=mk4(0,0,0,0);if(nc==1)q.x=mtlxPerlin3(a.x,a.y,a.z,-1)*b.x+c.x;else if(nc==2){q.x=mtlxPerlin3(a.x,a.y,a.z,-1)*b.x+c.x;q.y=mtlxPerlin3(a.x+19,a.y+193,a.z+17,-1)*b.y+c.y;}else{q.x=mtlxPerlin3(a.x,a.y,a.z,0)*b.x+c.x;q.y=mtlxPerlin3(a.x,a.y,a.z,1)*b.y+c.y;q.z=mtlxPerlin3(a.x,a.y,a.z,2)*b.z+c.z;if(nc==4)q.w=mtlxPerlin3(a.x+19,a.y+193,a.z+17,-1)*b.w+c.w;}values[i]=q;}
+      else if (LU_GOP(30) && (op==30)) values[i]=mk4(tanf(a.x),tanf(a.y),tanf(a.z),tanf(a.w));
+      else if (LU_GOP(31) && (op==31)) values[i]=mk4(expf(a.x),expf(a.y),expf(a.z),expf(a.w));
+      else if (LU_GOP(32) && (op==32)) values[i]=mk4(logf(fmaxf(a.x,1e-6f)),logf(fmaxf(a.y,1e-6f)),logf(fmaxf(a.z,1e-6f)),logf(fmaxf(a.w,1e-6f)));
+      else if (LU_GOP(33) && (op==33)) values[i]=mk4(fmodf(a.x,fmaxf(fabsf(b.x),1e-6f)),fmodf(a.y,fmaxf(fabsf(b.y),1e-6f)),fmodf(a.z,fmaxf(fabsf(b.z),1e-6f)),fmodf(a.w,fmaxf(fabsf(b.w),1e-6f)));
+      else if (LU_GOP(41) && (op==41)) values[i]=mk4(atan2f(a.x,b.x),atan2f(a.y,b.y),atan2f(a.z,b.z),atan2f(a.w,b.w));
+      else if (LU_GOP(42) && (op==42)) values[i]=mk4(a.x>0.f?1.f:(a.x<0.f?-1.f:0.f),a.y>0.f?1.f:(a.y<0.f?-1.f:0.f),a.z>0.f?1.f:(a.z<0.f?-1.f:0.f),a.w>0.f?1.f:(a.w<0.f?-1.f:0.f));
+      else if (LU_GOP(43) && (op==43)) values[i]=mk4(roundf(a.x),roundf(a.y),roundf(a.z),roundf(a.w));
+      else if (LU_GOP(34) && (op==34)) values[i]=mk4(1.f-a.x,1.f-a.y,1.f-a.z,1.f-a.w);
+      else if (LU_GOP(35) && (op==35)) values[i]=mk4((a.x-b.x)/fmaxf(c.x-b.x,1e-6f),(a.y-b.y)/fmaxf(c.y-b.y,1e-6f),(a.z-b.z)/fmaxf(c.z-b.z,1e-6f),(a.w-b.w)/fmaxf(c.w-b.w,1e-6f));
+      else if (LU_GOP(36) && (op==36)) values[i]=mk4(normal.x,normal.y,normal.z,1.f);
+      else if (LU_GOP(37) && (op==37)) values[i]=mk4(1.f,0.f,0.f,1.f);
+      else if (LU_GOP(38) && (op==38)) { F3 axis=norm3(mk(b.x,b.y,b.z)); float ang=a.x*0.0174532925199433f, cs=cosf(ang), sn=sinf(ang), d=axis.x*c.x+axis.y*c.y+axis.z*c.z; F3 q=mk(c.x*cs+(axis.y*c.z-axis.z*c.y)*sn+axis.x*d*(1.f-cs),c.y*cs+(axis.z*c.x-axis.x*c.z)*sn+axis.y*d*(1.f-cs),c.z*cs+(axis.x*c.y-axis.y*c.x)*sn+axis.z*d*(1.f-cs)); values[i]=mk4(q.x,q.y,q.z,c.w); }
+      else if (LU_GOP(39) && (op==39)) { float tx=a.x*graph[p+17]+graph[p+19], ty=a.y*graph[p+18]+graph[p+20], ang=graph[p+15]*0.0174532925199433f, cs=cosf(ang), sn=sinf(ang); values[i]=mk4(tx*cs-ty*sn,tx*sn+ty*cs,a.z,a.w); }
+      else if (LU_GOP(44) && (op==44)) values[i]=mk4(a.x,b.x,c.x,1.f);
+      else if (LU_GOP(45) && (op==45)) { int lane=(int)floorf(b.x+.5f);lane=lane<0?0:(lane>3?3:lane);const float q[4]={a.x,a.y,a.z,a.w};values[i]=mk4(q[lane],q[lane],q[lane],q[lane]); }
+      else if (LU_GOP(46) && (op==46)) values[i]=a;
+      else if (LU_GOP(47) && (op==47)) values[i]=mk4(position.x,position.y,position.z,1.f);
+      else if (LU_GOP(48) && (op==48)) { float mx=fmaxf(a.x,fmaxf(a.y,a.z)),mn=fminf(a.x,fminf(a.y,a.z)),d=mx-mn,h=0.f;if(d>1e-6f){h=mx==a.x?fmodf((a.y-a.z)/d,6.f):(mx==a.y?(a.z-a.x)/d+2.f:(a.x-a.y)/d+4.f);h/=6.f;}h=h+b.x-floorf(h+b.x);float s=fminf(fmaxf((mx>1e-6f?d/mx:0.f)*b.y,0.f),1.f),vv=fmaxf(mx*b.z,0.f),ch=vv*s,x=ch*(1.f-fabsf(fmodf(h*6.f,2.f)-1.f)),m=vv-ch;int k=((int)floorf(h*6.f))%6;float rr=k==0||k==5?ch:(k==1||k==4?x:0.f),gg=k==1||k==2?ch:(k==0||k==3?x:0.f),bb=k==3||k==4?ch:(k==2||k==5?x:0.f);values[i]=mk4(rr+m,gg+m,bb+m,a.w); }
+      else if (LU_GOP(49) && (op==49)) {
         values[i]=mk4(.5f,.5f,1.f,1.f);
         int src=ia;
 #pragma unroll 1
 for(int hop=0;hop<4&&src>=0&&src<count;hop++){int qp=base+LIGHTUSD_GPU_GRAPH_HEADER_FLOATS+src*LIGHTUSD_GPU_GRAPH_NODE_FLOATS,qop=(int)(graph[qp]+.5f);if(qop==45||qop==46)src=(int)floorf(graph[qp+1]+.5f);else break;}if(src>=0&&src<count){int sp=base+LIGHTUSD_GPU_GRAPH_HEADER_FLOATS+src*LIGHTUSD_GPU_GRAPH_NODE_FLOATS,sop=(int)(graph[sp]+.5f),stid=(int)floorf(graph[sp+16]+.5f);if((sop==1||sop==2)&&stid>=0&&stid<numTextures){float gu=ic>=0?c.x:u,gv=ic>=0?c.y:v;gu=gu*graph[sp+17]+graph[sp+19];gv=gv*graph[sp+18]+graph[sp+20];float du=1.f/fmaxf((float)textures[stid].width,1.f),dv=1.f/fmaxf((float)textures[stid].height,1.f);F4 xm=sampleMaterialTexture(texels,textures,numTextures,stid,gu-du,gv,(unsigned int)face,0.f,mk4(0,0,0,1)),xp=sampleMaterialTexture(texels,textures,numTextures,stid,gu+du,gv,(unsigned int)face,0.f,mk4(0,0,0,1)),ym=sampleMaterialTexture(texels,textures,numTextures,stid,gu,gv-dv,(unsigned int)face,0.f,mk4(0,0,0,1)),yp=sampleMaterialTexture(texels,textures,numTextures,stid,gu,gv+dv,(unsigned int)face,0.f,mk4(0,0,0,1));float s=b.x*(1.f/16.f),dx=(xp.x-xm.x)*.5f*s,dy=(yp.x-ym.x)*.5f*s,il=rsqrtf(dx*dx+dy*dy+1.f);values[i]=mk4(-dx*il*.5f+.5f,-dy*il*.5f+.5f,il*.5f+.5f,1.f);}}
       }
-      else if(op==114){F3 q=norm3(viewDirection);values[i]=mk4(q.x,q.y,q.z,1.f);}
-      else if(op==115) values[i]=mk4(sceneTime,sceneTime,sceneTime,sceneTime);
-      else if(op==116) values[i]=mk4(sceneFrame,sceneFrame,sceneFrame,sceneFrame);
-      else if(op==117) values[i]=mtlxBlackbody(a.x);
-      else if(op==118){float q=fminf(fmaxf(a.x*a.x,1e-8f),1.f),aspect=b.x>0.f?sqrtf(1.f-fminf(fmaxf(b.x,0.f),.98f)):1.f;values[i]=mk4(fminf(q/aspect,1.f),q*aspect,0.f,1.f);}
-      else if(op==119){float y=a.y<0.f?a.x:a.y;values[i]=mk4(fminf(fmaxf(a.x*a.x,1e-8f),1.f),fminf(fmaxf(y*y,1e-8f),1.f),0.f,1.f);}
-      else if(op==120){F4 q=mk4(0,0,0,1);float av[3]={a.x,a.y,a.z},bv[3]={b.x,b.y,b.z};
+      else if(LU_GOP(114) && (op==114)){F3 q=norm3(viewDirection);values[i]=mk4(q.x,q.y,q.z,1.f);}
+      else if(LU_GOP(115) && (op==115)) values[i]=mk4(sceneTime,sceneTime,sceneTime,sceneTime);
+      else if(LU_GOP(116) && (op==116)) values[i]=mk4(sceneFrame,sceneFrame,sceneFrame,sceneFrame);
+      else if(LU_GOP(117) && (op==117)) values[i]=mtlxBlackbody(a.x);
+      else if(LU_GOP(118) && (op==118)){float q=fminf(fmaxf(a.x*a.x,1e-8f),1.f),aspect=b.x>0.f?sqrtf(1.f-fminf(fmaxf(b.x,0.f),.98f)):1.f;values[i]=mk4(fminf(q/aspect,1.f),q*aspect,0.f,1.f);}
+      else if(LU_GOP(119) && (op==119)){float y=a.y<0.f?a.x:a.y;values[i]=mk4(fminf(fmaxf(a.x*a.x,1e-8f),1.f),fminf(fmaxf(y*y,1e-8f),1.f),0.f,1.f);}
+      else if(LU_GOP(120) && (op==120)){F4 q=mk4(0,0,0,1);float av[3]={a.x,a.y,a.z},bv[3]={b.x,b.y,b.z};
 #pragma unroll 1
 for(int lane=0;lane<3;lane++){float r=fminf(fmaxf(av[lane],0.f),.99f),rs=sqrtf(r),nmin=(1-r)/(1+r),nmax=(1+rs)/(1-rs),ior=nmax+(nmin-nmax)*bv[lane],k2=fmaxf(((ior+1)*(ior+1)*r-(ior-1)*(ior-1))/(1-r),0.f);if(lane==0)q.x=graph[p+17]>=.5f?sqrtf(k2):ior;else if(lane==1)q.y=graph[p+17]>=.5f?sqrtf(k2):ior;else q.z=graph[p+17]>=.5f?sqrtf(k2):ior;}values[i]=q;}
-      else if(op==121){float beta=b.x,b2=beta*beta,b3=b2*beta,b4=b3*beta,b5=b4*beta,den=5.969f-.215f*beta+2.532f*b2-10.73f*b3+5.574f*b4+.245f*b5;F4 q=mk4(logf(fmaxf(a.x,1e-6f))/fmaxf(fabsf(den),1e-6f),logf(fmaxf(a.y,1e-6f))/fmaxf(fabsf(den),1e-6f),logf(fmaxf(a.z,1e-6f))/fmaxf(fabsf(den),1e-6f),1);values[i]=mk4(q.x*q.x,q.y*q.y,q.z*q.z,1);}
-      else if (op==50) values[i]=mk4(asinf(fminf(fmaxf(a.x,-1.f),1.f)),asinf(fminf(fmaxf(a.y,-1.f),1.f)),asinf(fminf(fmaxf(a.z,-1.f),1.f)),asinf(fminf(fmaxf(a.w,-1.f),1.f)));
-      else if (op==51) values[i]=mk4(acosf(fminf(fmaxf(a.x,-1.f),1.f)),acosf(fminf(fmaxf(a.y,-1.f),1.f)),acosf(fminf(fmaxf(a.z,-1.f),1.f)),acosf(fminf(fmaxf(a.w,-1.f),1.f)));
-      else if (op==52) values[i]=mk4((a.x-c.x)*b.x+c.x,(a.y-c.y)*b.y+c.y,(a.z-c.z)*b.z+c.z,(a.w-c.w)*b.w+c.w);
-      else if (op==53) { const float q[6]={a.x,a.y,a.z,a.w,0.f,1.f}; int sx=(int)(b.x+.5f),sy=(int)(b.y+.5f),sz=(int)(b.z+.5f),sw=(int)(b.w+.5f); sx=sx<0?0:(sx>5?5:sx);sy=sy<0?0:(sy>5?5:sy);sz=sz<0?0:(sz>5?5:sz);sw=sw<0?0:(sw>5?5:sw);values[i]=mk4(q[sx],q[sy],q[sz],q[sw]); }
-      else if (op==54) values[i]=mk4(atanf(a.x),atanf(a.y),atanf(a.z),atanf(a.w));
-      else if (op==55) { F4 q=mk4(1.f-(1.f-a.x)*(1.f-b.x),1.f-(1.f-a.y)*(1.f-b.y),1.f-(1.f-a.z)*(1.f-b.z),1.f-(1.f-a.w)*(1.f-b.w)); values[i]=mk4(b.x+c.x*(q.x-b.x),b.y+c.y*(q.y-b.y),b.z+c.z*(q.z-b.z),b.w+c.w*(q.w-b.w)); }
-      else if (op==56) { F4 q=mk4(b.x>=.5f?1.f-2.f*(1.f-a.x)*(1.f-b.x):2.f*a.x*b.x,b.y>=.5f?1.f-2.f*(1.f-a.y)*(1.f-b.y):2.f*a.y*b.y,b.z>=.5f?1.f-2.f*(1.f-a.z)*(1.f-b.z):2.f*a.z*b.z,b.w>=.5f?1.f-2.f*(1.f-a.w)*(1.f-b.w):2.f*a.w*b.w); values[i]=mk4(b.x+c.x*(q.x-b.x),b.y+c.y*(q.y-b.y),b.z+c.z*(q.z-b.z),b.w+c.w*(q.w-b.w)); }
-      else if (op==57) values[i]=mk4(fabsf(a.x)<1e-6f?0.f:c.x*(1.f-(1.f-b.x)/a.x)+(1.f-c.x)*b.x,fabsf(a.y)<1e-6f?0.f:c.y*(1.f-(1.f-b.y)/a.y)+(1.f-c.y)*b.y,fabsf(a.z)<1e-6f?0.f:c.z*(1.f-(1.f-b.z)/a.z)+(1.f-c.z)*b.z,fabsf(a.w)<1e-6f?0.f:c.w*(1.f-(1.f-b.w)/a.w)+(1.f-c.w)*b.w);
-      else if (op==58) values[i]=mk4(fabsf(1.f-a.x)<1e-6f?0.f:c.x*b.x/(1.f-a.x)+(1.f-c.x)*b.x,fabsf(1.f-a.y)<1e-6f?0.f:c.y*b.y/(1.f-a.y)+(1.f-c.y)*b.y,fabsf(1.f-a.z)<1e-6f?0.f:c.z*b.z/(1.f-a.z)+(1.f-c.z)*b.z,fabsf(1.f-a.w)<1e-6f?0.f:c.w*b.w/(1.f-a.w)+(1.f-c.w)*b.w);
-      else if (op==59 || op==60) { float t=fminf(fmaxf(ic>=0?(op==59?c.x:c.y):(op==59?u:v),0.f),1.f); values[i]=mk4(a.x+t*(b.x-a.x),a.y+t*(b.y-a.y),a.z+t*(b.z-a.z),a.w+t*(b.w-a.w)); }
-      else if (op==61 || op==62) { F4 q=(tex>=0&&tex<count)?values[tex]:mk4(u,v,0.f,1.f); values[i]=(op==61?q.x:q.y)>=c.x?b:a; }
-      else if (op==63) { float l=a.x*.2126f+a.y*.7152f+a.z*.0722f; values[i]=mk4(l+b.x*(a.x-l),l+b.y*(a.y-l),l+b.z*(a.z-l),a.w); }
-      else if (op==64 || op==65 || op==66) { F4 q=(tex>=0&&tex<count)?values[tex]:mk4(graph[p+17],graph[p+18],graph[p+19],graph[p+20]); int take=op==64?a.x>b.x:(op==65?a.x>=b.x:a.x==b.x); values[i]=take?c:q; }
-      else if (op==67) { float mx=fmaxf(a.x,fmaxf(a.y,a.z)),mn=fminf(a.x,fminf(a.y,a.z)),d=mx-mn,h=0.f;if(d>1e-6f){h=mx==a.x?fmodf((a.y-a.z)/d,6.f):(mx==a.y?(a.z-a.x)/d+2.f:(a.x-a.y)/d+4.f);h/=6.f;if(h<0.f)h+=1.f;}values[i]=mk4(h,mx>1e-6f?d/mx:0.f,mx,a.w);}
-      else if (op==68) { float h=(a.x-floorf(a.x))*6.f,ch=a.z*a.y,x=ch*(1.f-fabsf(fmodf(h,2.f)-1.f)),m=a.z-ch;int s=((int)floorf(h))%6;float rr=s==0||s==5?ch:(s==1||s==4?x:0.f),gg=s==1||s==2?ch:(s==0||s==3?x:0.f),bb=s==3||s==4?ch:(s==2||s==5?x:0.f);values[i]=mk4(rr+m,gg+m,bb+m,a.w);}
-      else if (op==69) { float q=b.x*.0174532925199433f,cs=cosf(q),sn=sinf(q);values[i]=mk4(a.x*cs-a.y*sn,a.x*sn+a.y*cs,a.z,a.w);}
-      else if (op==70) { float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z,d=sqrtf(x*x+y*y+z*z);values[i]=mk4(d,d,d,d);}
-      else if (op==71) { float d=a.x*b.x+a.y*b.y+a.z*b.z;values[i]=mk4(a.x-2*d*b.x,a.y-2*d*b.y,a.z-2*d*b.z,a.w);}
-      else if (op==72) { float d=a.x*b.x+a.y*b.y+a.z*b.z,e=c.x,k=1-e*e*(1-d*d);values[i]=k<0?mk4(0,0,0,a.w):mk4(e*a.x-(e*d+sqrtf(k))*b.x,e*a.y-(e*d+sqrtf(k))*b.y,e*a.z-(e*d+sqrtf(k))*b.z,a.w);}
-      else if (op==73) values[i]=mk4(a.x*a.w,a.y*a.w,a.z*a.w,a.w);
-      else if (op==74) { float q=fabsf(a.w)>1e-6f?1.f/a.w:0.f;values[i]=mk4(a.x*q,a.y*q,a.z*q,a.w);}
-      else if (op==75||op==76) { float q=op==75?fminf(a.x,fminf(a.y,a.z)):fmaxf(a.x,fmaxf(a.y,a.z));values[i]=mk4(q,q,q,q);}
-      else if (op==77||op==78||op==79) { int av=a.x!=0,bv=b.x!=0,q=op==77?(av&&bv):(op==78?(av||bv):(av!=bv));values[i]=mk4(q,q,q,q);}
-      else if (op==80) { float q=a.x==0?1.f:0.f;values[i]=mk4(q,q,q,q);}
-      else if (op==81||op==82) { float q=op==81?b.x:1.f-b.x;values[i]=mk4(a.x*q,a.y*q,a.z*q,a.w*q);}
-      else if (op==83) values[i]=mk4(1,1,1,1);
-      else if (op==84) values[i]=mk4(0,1,0,1);
-      else if (op==85) values[i]=mk4(b.x+c.x*(fabsf(a.x-b.x)-b.x),b.y+c.y*(fabsf(a.y-b.y)-b.y),b.z+c.z*(fabsf(a.z-b.z)-b.z),b.w+c.w*(fabsf(a.w-b.w)-b.w));
-      else if (op>=86 && op<=91) { F4 q;
-        if(op==86) q=mk4(a.x*b.w,a.y*b.w,a.z*b.w,a.w*b.w);
-        else if(op==87) q=mk4(b.x*a.w,b.y*a.w,b.z*a.w,b.w*a.w);
-        else if(op==89) q=mk4(a.x*(1.f-b.w),a.y*(1.f-b.w),a.z*(1.f-b.w),a.w*(1.f-b.w));
-        else if(op==91) { float s=a.w+b.w; if(s<=1.f) q=mk4(a.x+b.x,a.y+b.y,a.z+b.z,fminf(s,1.f)); else if(fabsf(b.w)<1e-6f) q=mk4(0,0,0,fminf(s,1.f)); else { float x=(1.f-a.w)/b.w;q=mk4(a.x+b.x*x,a.y+b.y*x,a.z+b.z*x,fminf(s,1.f)); } }
+      else if(LU_GOP(121) && (op==121)){float beta=b.x,b2=beta*beta,b3=b2*beta,b4=b3*beta,b5=b4*beta,den=5.969f-.215f*beta+2.532f*b2-10.73f*b3+5.574f*b4+.245f*b5;F4 q=mk4(logf(fmaxf(a.x,1e-6f))/fmaxf(fabsf(den),1e-6f),logf(fmaxf(a.y,1e-6f))/fmaxf(fabsf(den),1e-6f),logf(fmaxf(a.z,1e-6f))/fmaxf(fabsf(den),1e-6f),1);values[i]=mk4(q.x*q.x,q.y*q.y,q.z*q.z,1);}
+      else if (LU_GOP(50) && (op==50)) values[i]=mk4(asinf(fminf(fmaxf(a.x,-1.f),1.f)),asinf(fminf(fmaxf(a.y,-1.f),1.f)),asinf(fminf(fmaxf(a.z,-1.f),1.f)),asinf(fminf(fmaxf(a.w,-1.f),1.f)));
+      else if (LU_GOP(51) && (op==51)) values[i]=mk4(acosf(fminf(fmaxf(a.x,-1.f),1.f)),acosf(fminf(fmaxf(a.y,-1.f),1.f)),acosf(fminf(fmaxf(a.z,-1.f),1.f)),acosf(fminf(fmaxf(a.w,-1.f),1.f)));
+      else if (LU_GOP(52) && (op==52)) values[i]=mk4((a.x-c.x)*b.x+c.x,(a.y-c.y)*b.y+c.y,(a.z-c.z)*b.z+c.z,(a.w-c.w)*b.w+c.w);
+      else if (LU_GOP(53) && (op==53)) { const float q[6]={a.x,a.y,a.z,a.w,0.f,1.f}; int sx=(int)(b.x+.5f),sy=(int)(b.y+.5f),sz=(int)(b.z+.5f),sw=(int)(b.w+.5f); sx=sx<0?0:(sx>5?5:sx);sy=sy<0?0:(sy>5?5:sy);sz=sz<0?0:(sz>5?5:sz);sw=sw<0?0:(sw>5?5:sw);values[i]=mk4(q[sx],q[sy],q[sz],q[sw]); }
+      else if (LU_GOP(54) && (op==54)) values[i]=mk4(atanf(a.x),atanf(a.y),atanf(a.z),atanf(a.w));
+      else if (LU_GOP(55) && (op==55)) { F4 q=mk4(1.f-(1.f-a.x)*(1.f-b.x),1.f-(1.f-a.y)*(1.f-b.y),1.f-(1.f-a.z)*(1.f-b.z),1.f-(1.f-a.w)*(1.f-b.w)); values[i]=mk4(b.x+c.x*(q.x-b.x),b.y+c.y*(q.y-b.y),b.z+c.z*(q.z-b.z),b.w+c.w*(q.w-b.w)); }
+      else if (LU_GOP(56) && (op==56)) { F4 q=mk4(b.x>=.5f?1.f-2.f*(1.f-a.x)*(1.f-b.x):2.f*a.x*b.x,b.y>=.5f?1.f-2.f*(1.f-a.y)*(1.f-b.y):2.f*a.y*b.y,b.z>=.5f?1.f-2.f*(1.f-a.z)*(1.f-b.z):2.f*a.z*b.z,b.w>=.5f?1.f-2.f*(1.f-a.w)*(1.f-b.w):2.f*a.w*b.w); values[i]=mk4(b.x+c.x*(q.x-b.x),b.y+c.y*(q.y-b.y),b.z+c.z*(q.z-b.z),b.w+c.w*(q.w-b.w)); }
+      else if (LU_GOP(57) && (op==57)) values[i]=mk4(fabsf(a.x)<1e-6f?0.f:c.x*(1.f-(1.f-b.x)/a.x)+(1.f-c.x)*b.x,fabsf(a.y)<1e-6f?0.f:c.y*(1.f-(1.f-b.y)/a.y)+(1.f-c.y)*b.y,fabsf(a.z)<1e-6f?0.f:c.z*(1.f-(1.f-b.z)/a.z)+(1.f-c.z)*b.z,fabsf(a.w)<1e-6f?0.f:c.w*(1.f-(1.f-b.w)/a.w)+(1.f-c.w)*b.w);
+      else if (LU_GOP(58) && (op==58)) values[i]=mk4(fabsf(1.f-a.x)<1e-6f?0.f:c.x*b.x/(1.f-a.x)+(1.f-c.x)*b.x,fabsf(1.f-a.y)<1e-6f?0.f:c.y*b.y/(1.f-a.y)+(1.f-c.y)*b.y,fabsf(1.f-a.z)<1e-6f?0.f:c.z*b.z/(1.f-a.z)+(1.f-c.z)*b.z,fabsf(1.f-a.w)<1e-6f?0.f:c.w*b.w/(1.f-a.w)+(1.f-c.w)*b.w);
+      else if (LU_GOP(59) && (op==59 || op==60)) { float t=fminf(fmaxf(ic>=0?(op==59?c.x:c.y):(op==59?u:v),0.f),1.f); values[i]=mk4(a.x+t*(b.x-a.x),a.y+t*(b.y-a.y),a.z+t*(b.z-a.z),a.w+t*(b.w-a.w)); }
+      else if (LU_GOP(61) && (op==61 || op==62)) { F4 q=(tex>=0&&tex<count)?values[tex]:mk4(u,v,0.f,1.f); values[i]=(op==61?q.x:q.y)>=c.x?b:a; }
+      else if (LU_GOP(63) && (op==63)) { float l=a.x*.2126f+a.y*.7152f+a.z*.0722f; values[i]=mk4(l+b.x*(a.x-l),l+b.y*(a.y-l),l+b.z*(a.z-l),a.w); }
+      else if (LU_GOP(64) && (op==64 || op==65 || op==66)) { F4 q=(tex>=0&&tex<count)?values[tex]:mk4(graph[p+17],graph[p+18],graph[p+19],graph[p+20]); int take=op==64?a.x>b.x:(op==65?a.x>=b.x:a.x==b.x); values[i]=take?c:q; }
+      else if (LU_GOP(67) && (op==67)) { float mx=fmaxf(a.x,fmaxf(a.y,a.z)),mn=fminf(a.x,fminf(a.y,a.z)),d=mx-mn,h=0.f;if(d>1e-6f){h=mx==a.x?fmodf((a.y-a.z)/d,6.f):(mx==a.y?(a.z-a.x)/d+2.f:(a.x-a.y)/d+4.f);h/=6.f;if(h<0.f)h+=1.f;}values[i]=mk4(h,mx>1e-6f?d/mx:0.f,mx,a.w);}
+      else if (LU_GOP(68) && (op==68)) { float h=(a.x-floorf(a.x))*6.f,ch=a.z*a.y,x=ch*(1.f-fabsf(fmodf(h,2.f)-1.f)),m=a.z-ch;int s=((int)floorf(h))%6;float rr=s==0||s==5?ch:(s==1||s==4?x:0.f),gg=s==1||s==2?ch:(s==0||s==3?x:0.f),bb=s==3||s==4?ch:(s==2||s==5?x:0.f);values[i]=mk4(rr+m,gg+m,bb+m,a.w);}
+      else if (LU_GOP(69) && (op==69)) { float q=b.x*.0174532925199433f,cs=cosf(q),sn=sinf(q);values[i]=mk4(a.x*cs-a.y*sn,a.x*sn+a.y*cs,a.z,a.w);}
+      else if (LU_GOP(70) && (op==70)) { float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z,d=sqrtf(x*x+y*y+z*z);values[i]=mk4(d,d,d,d);}
+      else if (LU_GOP(71) && (op==71)) { float d=a.x*b.x+a.y*b.y+a.z*b.z;values[i]=mk4(a.x-2*d*b.x,a.y-2*d*b.y,a.z-2*d*b.z,a.w);}
+      else if (LU_GOP(72) && (op==72)) { float d=a.x*b.x+a.y*b.y+a.z*b.z,e=c.x,k=1-e*e*(1-d*d);values[i]=k<0?mk4(0,0,0,a.w):mk4(e*a.x-(e*d+sqrtf(k))*b.x,e*a.y-(e*d+sqrtf(k))*b.y,e*a.z-(e*d+sqrtf(k))*b.z,a.w);}
+      else if (LU_GOP(73) && (op==73)) values[i]=mk4(a.x*a.w,a.y*a.w,a.z*a.w,a.w);
+      else if (LU_GOP(74) && (op==74)) { float q=fabsf(a.w)>1e-6f?1.f/a.w:0.f;values[i]=mk4(a.x*q,a.y*q,a.z*q,a.w);}
+      else if (LU_GOP(75) && (op==75||op==76)) { float q=op==75?fminf(a.x,fminf(a.y,a.z)):fmaxf(a.x,fmaxf(a.y,a.z));values[i]=mk4(q,q,q,q);}
+      else if (LU_GOP(77) && (op==77||op==78||op==79)) { int av=a.x!=0,bv=b.x!=0,q=op==77?(av&&bv):(op==78?(av||bv):(av!=bv));values[i]=mk4(q,q,q,q);}
+      else if (LU_GOP(80) && (op==80)) { float q=a.x==0?1.f:0.f;values[i]=mk4(q,q,q,q);}
+      else if (LU_GOP(81) && (op==81||op==82)) { float q=op==81?b.x:1.f-b.x;values[i]=mk4(a.x*q,a.y*q,a.z*q,a.w*q);}
+      else if (LU_GOP(83) && (op==83)) values[i]=mk4(1,1,1,1);
+      else if (LU_GOP(84) && (op==84)) values[i]=mk4(0,1,0,1);
+      else if (LU_GOP(85) && (op==85)) values[i]=mk4(b.x+c.x*(fabsf(a.x-b.x)-b.x),b.y+c.y*(fabsf(a.y-b.y)-b.y),b.z+c.z*(fabsf(a.z-b.z)-b.z),b.w+c.w*(fabsf(a.w-b.w)-b.w));
+      else if (LU_GOP(86) && (op>=86 && op<=91)) { F4 q;
+        if(LU_GOP(86) && (op==86)) q=mk4(a.x*b.w,a.y*b.w,a.z*b.w,a.w*b.w);
+        else if(LU_GOP(87) && (op==87)) q=mk4(b.x*a.w,b.y*a.w,b.z*a.w,b.w*a.w);
+        else if(LU_GOP(89) && (op==89)) q=mk4(a.x*(1.f-b.w),a.y*(1.f-b.w),a.z*(1.f-b.w),a.w*(1.f-b.w));
+        else if(LU_GOP(91) && (op==91)) { float s=a.w+b.w; if(s<=1.f) q=mk4(a.x+b.x,a.y+b.y,a.z+b.z,fminf(s,1.f)); else if(fabsf(b.w)<1e-6f) q=mk4(0,0,0,fminf(s,1.f)); else { float x=(1.f-a.w)/b.w;q=mk4(a.x+b.x*x,a.y+b.y*x,a.z+b.z*x,fminf(s,1.f)); } }
         else { float x=1.f-a.w;q=mk4((op==88?a.x*a.w:a.x)+b.x*x,(op==88?a.y*a.w:a.y)+b.y*x,(op==88?a.z*a.w:a.z)+b.z*x,a.w+b.w*x); }
         values[i]=mk4(b.x+c.x*(q.x-b.x),b.y+c.y*(q.y-b.y),b.z+c.z*(q.z-b.z),b.w+c.w*(q.w-b.w)); }
-      else if (op==92) values[i]=mk4(a.x,a.y,a.z,b.x);
-      else if (op==93 || op==94) { float q=mtlxCellNoise((int)floorf(a.x),(int)floorf(a.y),(int)floorf(a.z),op==94);values[i]=mk4(q,q,q,q); }
-      else if (op==95) { float dim=(tex>=0&&tex<count)?values[tex].x:graph[p+17],px=a.x,py=a.y,amp=1.f;int oct=(int)floorf(b.x+.5f);oct=oct<0?0:(oct>16?16:oct);int channels=(int)floorf(graph[p+20]+.5f);F4 q=mk4(0,0,0,0);
+      else if (LU_GOP(92) && (op==92)) values[i]=mk4(a.x,a.y,a.z,b.x);
+      else if (LU_GOP(93) && (op==93 || op==94)) { float q=mtlxCellNoise((int)floorf(a.x),(int)floorf(a.y),(int)floorf(a.z),op==94);values[i]=mk4(q,q,q,q); }
+      else if (LU_GOP(95) && (op==95)) { float dim=(tex>=0&&tex<count)?values[tex].x:graph[p+17],px=a.x,py=a.y,amp=1.f;int oct=(int)floorf(b.x+.5f);oct=oct<0?0:(oct>16?16:oct);int channels=(int)floorf(graph[p+20]+.5f);F4 q=mk4(0,0,0,0);
 #pragma unroll 1
 for(int o=0;o<oct;o++){if(channels==1)q.x+=amp*mtlxPerlin2(px,py,-1);else if(channels==2){q.x+=amp*mtlxPerlin2(px,py,-1);q.y+=amp*mtlxPerlin2(px+19.f,py+193.f,-1);}else{q.x+=amp*mtlxPerlin2(px,py,0);q.y+=amp*mtlxPerlin2(px,py,1);q.z+=amp*mtlxPerlin2(px,py,2);if(channels==4)q.w+=amp*mtlxPerlin2(px+19.f,py+193.f,-1);}px*=c.x;py*=c.x;amp*=dim;}values[i]=q; }
-      else if(op==96||op==97){int d3=op==97,ix=(int)floorf(a.x),iy=(int)floorf(a.y),iz=d3?(int)floorf(a.z):0,channels=(int)floorf(c.y+.5f),style=(int)floorf(c.x+.5f);float lx=a.x-ix,ly=a.y-iy,lz=d3?a.z-iz:0,best[3]={1e6f,1e6f,1e6f},fx=0,fy=0,fz=0;
+      else if(LU_GOP(96) && (op==96||op==97)){int d3=op==97,ix=(int)floorf(a.x),iy=(int)floorf(a.y),iz=d3?(int)floorf(a.z):0,channels=(int)floorf(c.y+.5f),style=(int)floorf(c.x+.5f);float lx=a.x-ix,ly=a.y-iy,lz=d3?a.z-iz:0,best[3]={1e6f,1e6f,1e6f},fx=0,fy=0,fz=0;
 #pragma unroll 1
 for(int x=-1;x<=1;x++)
 #pragma unroll 1
 for(int y=-1;y<=1;y++)
 #pragma unroll 1
 for(int z=d3?-1:0;z<=(d3?1:0);z++){float qx=x+(mtlxCellChannel(ix+x,iy+y,iz+z,d3,0)-.5f)*b.x+.5f,qy=y+(mtlxCellChannel(ix+x,iy+y,iz+z,d3,1)-.5f)*b.x+.5f,qz=d3?z+(mtlxCellChannel(ix+x,iy+y,iz+z,d3,2)-.5f)*b.x+.5f:0,dx=qx-lx,dy=qy-ly,dz=d3?qz-lz:0,dist=dx*dx+dy*dy+dz*dz;if(dist<best[0]){best[2]=best[1];best[1]=best[0];best[0]=dist;fx=qx;fy=qy;fz=qz;}else if(dist<best[1]){best[2]=best[1];best[1]=dist;}else if(dist<best[2])best[2]=dist;}F4 q=mk4(0,0,0,0);if(style==1){int hx=(int)floorf(fx-lx+a.x),hy=(int)floorf(fy-ly+a.y),hz=d3?(int)floorf(fz-lz+a.z):0;if(channels>0)q.x=mtlxCellChannel(hx,hy,hz,d3,channels==1?-1:0);if(channels>1)q.y=mtlxCellChannel(hx,hy,hz,d3,1);if(channels>2)q.z=mtlxCellChannel(hx,hy,hz,d3,2);}else{q.x=sqrtf(best[0]);if(channels>1)q.y=sqrtf(best[1]);if(channels>2)q.z=sqrtf(best[2]);}values[i]=q;}
-      else if(op==98){float dim=(tex>=0&&tex<count)?values[tex].x:graph[p+17],px=a.x,py=a.y,pz=a.z,amp=1;int oct=(int)floorf(b.x+.5f),channels=(int)floorf(graph[p+20]+.5f);oct=oct<0?0:(oct>16?16:oct);F4 q=mk4(0,0,0,0);
+      else if(LU_GOP(98) && (op==98)){float dim=(tex>=0&&tex<count)?values[tex].x:graph[p+17],px=a.x,py=a.y,pz=a.z,amp=1;int oct=(int)floorf(b.x+.5f),channels=(int)floorf(graph[p+20]+.5f);oct=oct<0?0:(oct>16?16:oct);F4 q=mk4(0,0,0,0);
 #pragma unroll 1
 for(int o=0;o<oct;o++){if(channels==1)q.x+=amp*mtlxPerlin3(px,py,pz,-1);else if(channels==2){q.x+=amp*mtlxPerlin3(px,py,pz,-1);q.y+=amp*mtlxPerlin3(px+19,py+193,pz+17,-1);}else{q.x+=amp*mtlxPerlin3(px,py,pz,0);q.y+=amp*mtlxPerlin3(px,py,pz,1);q.z+=amp*mtlxPerlin3(px,py,pz,2);if(channels==4)q.w+=amp*mtlxPerlin3(px+19,py+193,pz+17,-1);}px*=c.x;py*=c.x;pz*=c.x;amp*=dim;}values[i]=q;}
-      else if(op==99){float sx=2*a.x,sy=2*a.y,cx=2*b.x,cy=2*b.y,r=c.x,r2=r*r,dx[4]={sx+r-cx,sx-r-cx,sx-cx,sx-cx},dy[4]={sy-cy,sy-cy,sy-r-cy,sy+r-cy},inside=0;
+      else if(LU_GOP(99) && (op==99)){float sx=2*a.x,sy=2*a.y,cx=2*b.x,cy=2*b.y,r=c.x,r2=r*r,dx[4]={sx+r-cx,sx-r-cx,sx-cx,sx-cx},dy[4]={sy-cy,sy-cy,sy-r-cy,sy+r-cy},inside=0;
 #pragma unroll 1
 for(int k=0;k<4;k++)if(dx[k]*dx[k]+dy[k]*dy[k]<=r2)inside=1;values[i]=mk4(inside,inside,inside,inside);}
-      else if(op==100){float px=fabsf(a.y-b.y),py=fabsf(a.x-b.x),kx=-.866025f,ky=.5f,kz=.57735f,r=c.x,projection=fminf(kx*px+ky*py,0.f);px-=2*projection*kx;py-=2*projection*ky;px-=fminf(fmaxf(px,-kz*r),kz*r);py-=r;float sd=sqrtf(px*px+py*py)*(py<0?-1.f:1.f),inside=sd<=0?1.f:0.f;values[i]=mk4(inside,inside,inside,inside);}
-      else if(op>=101&&op<=105){float parameter=(tex>=0&&tex<count)?values[tex].x:graph[p+17],q=mtlxPattern(a.x*b.x-c.x,a.y*b.y-c.y,parameter,graph[p+18]!=0,op-101);values[i]=mk4(q,q,q,q);}
-      else if(op==106){int type=(int)floorf(b.x+.5f);float x=a.x-.5f,y=a.y-.5f,q=type==1?atan2f(y,x)/6.28319f+.5f:(type==2?sqrtf(x*x+y*y)*1.414f:(type==3?2*fmaxf(fabsf(x),fabsf(y)):a.x));values[i]=mk4(q,q,q,q);}
-      else if(op==107||op==108){int start=(int)floorf(graph[p+17]+.5f),interpolation=(int)floorf(b.x+.5f),num=(int)floorf(c.x+.5f);start=start<0?0:(start>=count?count-1:start);num=num<2?2:(num>10?10:num);float x=a.x;F4 q;if(op==107){q=values[start+1<count?start+1:count-1];
+      else if(LU_GOP(100) && (op==100)){float px=fabsf(a.y-b.y),py=fabsf(a.x-b.x),kx=-.866025f,ky=.5f,kz=.57735f,r=c.x,projection=fminf(kx*px+ky*py,0.f);px-=2*projection*kx;py-=2*projection*ky;px-=fminf(fmaxf(px,-kz*r),kz*r);py-=r;float sd=sqrtf(px*px+py*py)*(py<0?-1.f:1.f),inside=sd<=0?1.f:0.f;values[i]=mk4(inside,inside,inside,inside);}
+      else if(LU_GOP(101) && (op>=101&&op<=105)){float parameter=(tex>=0&&tex<count)?values[tex].x:graph[p+17],q=mtlxPattern(a.x*b.x-c.x,a.y*b.y-c.y,parameter,graph[p+18]!=0,op-101);values[i]=mk4(q,q,q,q);}
+      else if(LU_GOP(106) && (op==106)){int type=(int)floorf(b.x+.5f);float x=a.x-.5f,y=a.y-.5f,q=type==1?atan2f(y,x)/6.28319f+.5f:(type==2?sqrtf(x*x+y*y)*1.414f:(type==3?2*fmaxf(fabsf(x),fabsf(y)):a.x));values[i]=mk4(q,q,q,q);}
+      else if(LU_GOP(107) && (op==107||op==108)){int start=(int)floorf(graph[p+17]+.5f),interpolation=(int)floorf(b.x+.5f),num=(int)floorf(c.x+.5f);start=start<0?0:(start>=count?count-1:start);num=num<2?2:(num>10?10:num);float x=a.x;F4 q;if(LU_GOP(107) && (op==107)){q=values[start+1<count?start+1:count-1];
 #pragma unroll 1
 for(int interval=1;interval<=9;interval++){if(interval>=num)continue;int base=start+(interval-1)*2,b2=base+2<count?base+2:count-1,b1=base+1<count?base+1:count-1,b3=base+3<count?base+3:count-1;float lo=values[base<count?base:count-1].x,hi=values[b2].x;if(x>lo)q=mtlxRampBlend(x,lo,hi,values[b1],values[b3],interpolation);}}else{int s1=start+1<count?start+1:count-1,s2=start+2<count?start+2:count-1,s3=start+3<count?start+3:count-1,s4=start+4<count?start+4:count-1,s5=start+5<count?start+5:count-1;float lo=values[start].x,hi=values[s1].x;int intervalNum=(int)values[s5].x;q=values[s4];if(intervalNum<num&&x>lo)q=mtlxRampBlend(x,lo,hi,values[s2],values[s3],interpolation);}values[i]=q;}
-      else if(op==109){int start=(int)floorf(graph[p+17]+.5f),outputSelector=(int)floorf(graph[p+18]+.5f);start=start<0?0:(start>=count?count-1:start);outputSelector=outputSelector<0?0:(outputSelector>3?3:outputSelector);values[i]=mtlxFlake(values[start],values[start+1<count?start+1:count-1],values[start+2<count?start+2:count-1],values[start+3<count?start+3:count-1],values[start+4<count?start+4:count-1],values[start+5<count?start+5:count-1],values[start+6<count?start+6:count-1],outputSelector);}
-      else if(op>=110&&op<=113){int start=(int)floorf(graph[p+17]+.5f),dim=(int)floorf(graph[p+18]+.5f),column=(int)floorf(graph[p+19]+.5f),components=(int)floorf(graph[p+20]+.5f);start=start<0?0:(start>=count?count-1:start);dim=dim<3?3:(dim>4?4:dim);column=column<0?0:(column>=dim?dim-1:column);components=components<1?1:(components>4?4:components);float m[4][4]={{0}},result[4]={0,0,0,0};
+      else if(LU_GOP(109) && (op==109)){int start=(int)floorf(graph[p+17]+.5f),outputSelector=(int)floorf(graph[p+18]+.5f);start=start<0?0:(start>=count?count-1:start);outputSelector=outputSelector<0?0:(outputSelector>3?3:outputSelector);values[i]=mtlxFlake(values[start],values[start+1<count?start+1:count-1],values[start+2<count?start+2:count-1],values[start+3<count?start+3:count-1],values[start+4<count?start+4:count-1],values[start+5<count?start+5:count-1],values[start+6<count?start+6:count-1],outputSelector);}
+      else if(LU_GOP(110) && (op>=110&&op<=113)){int start=(int)floorf(graph[p+17]+.5f),dim=(int)floorf(graph[p+18]+.5f),column=(int)floorf(graph[p+19]+.5f),components=(int)floorf(graph[p+20]+.5f);start=start<0?0:(start>=count?count-1:start);dim=dim<3?3:(dim>4?4:dim);column=column<0?0:(column>=dim?dim-1:column);components=components<1?1:(components>4?4:components);float m[4][4]={{0}},result[4]={0,0,0,0};
 #pragma unroll 1
 for(int col=0;col<dim;col++){F4 cv=values[start+col<count?start+col:count-1];
 #pragma unroll 1
@@ -530,7 +559,30 @@ for(int k=col+1;k<dim;k++)m[row][k]-=f*m[col][k];}}
 for(int k=0;k<4;k++)result[k]=determinant;}values[i]=mk4(result[0],result[1],result[2],result[3]);}
       else values[i]=fallback;
   }
-  (void)face;
+  (void)face;(void)route;
+  return count;
+}
+__device__ __noinline__ F4 evalMaterialXGraphUv(LU_DEV const float* graph, int mid, int route,
+                                    float u, float v, float u1, float v1, int face,
+                                 LU_DEV const unsigned char* texels,
+                                 LU_DEV const TexDesc* textures, int numTextures,
+                                 F3 normal,
+                                 F3 position,
+                                 F3 viewDirection,
+                                 float sceneTime,float sceneFrame,
+                                 LU_DEV const GeomPropDesc* geomProps,
+                                 LU_DEV const float* geomPropValues,
+                                 int geomPropCount, int geomPropTri) {
+
+  const int stride = LIGHTUSD_GPU_GRAPH_FLOATS;
+  const int base = mid * stride;
+  if (!graph || mid < 0 || route < 0 || base + 7 >= 0x3fffffff) return mk4(0.f,0.f,0.f,0.f);
+  int count = (int)fminf(fmaxf(graph[base], 0.f), (float)LIGHTUSD_GPU_GRAPH_MAX_NODES);
+  int wanted = (int)floorf(graph[base + 1 + route] + 0.5f);
+  if (count <= 0 || wanted < 0 || wanted >= count) return mk4(0.f,0.f,0.f,0.f);
+  F4 values[LIGHTUSD_GPU_GRAPH_MAX_NODES];
+  evalMaterialXGraphRange(graph,mid,route,u,v,u1,v1,face,texels,textures,numTextures,normal,position,
+      viewDirection,sceneTime,sceneFrame,geomProps,geomPropValues,geomPropCount,geomPropTri,0,values);
   return values[wanted];
 }
 #endif  // LU_WF_DEFER_GRAPH
@@ -2636,7 +2688,8 @@ __device__ void ptPathFinish(F3 path,F3 o,F3 d,int px,int py,int W,int sampleIdx
 // program (LU_WF_KERNEL 1-5): pt_wf_intersect, pt_wf_material, pt_wf_light,
 // pt_wf_env and pt_wf_bsdf advance paths whose PtPath.stage is 0, 1, 2, 7, 5
 // (3, 4, 8: a cutout pending in pt_wf_cutout; 9: graph calls pending in
-// pt_wf_graph, LU_WF_KERNEL 6, which also holds pt_wf_cutout); pt_wf_bsdf counts the paths
+// pt_wf_graph_{math,tex,noise,vec}, LU_WF_KERNEL 6-8 and 10; pt_wf_cutout
+// is LU_WF_KERNEL 9); pt_wf_bsdf counts the paths
 // still live (luWfAlive); pt_wf_finish accumulates. All
 // take trace()'s argument list so the host reuses one argument array.
 #if defined(LU_STAGE_PATH) || defined(LU_WF_KERNEL)
@@ -2748,6 +2801,7 @@ extern "C" __global__ void trace(LU_DEV const float* tris, LU_DEV const float* n
       return;
     }
 #endif
+#if !defined(LU_WF_START)
     F3 path=productionPath(tris,nrms,cols,mats,backMats,matPbr,matLightRt,
         matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,
         textures,numTextures,uvs,uvs1,blas,tlas,insts,o,d,
@@ -2759,6 +2813,7 @@ extern "C" __global__ void trace(LU_DEV const float* tris, LU_DEV const float* n
     ptPathFinish(path,o,d,px,py,W,sampleIdx,numSamples,exp2f(cam.camPos[3]),accum,out,hitDepth,
         volDens,volParams,numVols,tlas,insts,blas,tris,cols,mats,backMats,matPbr,matLightRt,
         matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1);
+#endif
     return;
   }
 #endif
@@ -3877,7 +3932,7 @@ extern "C" __global__ void pt_wf_material(LU_DEV const float* tris, LU_DEV const
         cam.context[0],cam.context[1],geomProps,geomPropValues,geomPropCount,
         pointCount<0?pointCenters:nullptr,(LU_DEV const unsigned*)pointRadii,pointOrder,
         pointMajor,pointCount<0?pointChunkCount:0,S.gsTime);
-  // Unanswered graph calls: discard this pass, pt_wf_graph answers them.
+  // Unanswered graph calls: discard this pass, the graph programs answer them.
   // Rounds are bounded (LU_WF_GRAPH_MAX_ROUNDS): past it the pass is kept as
   // is, like an overflow.
   if(R->missing&&!R->overflow&&R->rounds<LU_WF_GRAPH_MAX_ROUNDS){
@@ -3892,7 +3947,7 @@ extern "C" __global__ void pt_wf_material(LU_DEV const float* tris, LU_DEV const
       if(map[q.args]<0){R->a[na]=old[q.args];map[q.args]=na++;}
       q.args=map[q.args];R->q[k++]=q;
     }
-    R->count=k;R->nargs=na;
+    R->count=k;R->nargs=na;R->cur=0;R->node=0;
     G->stage=9;return;
   }
   R->count=0;R->nargs=0;R->missing=0;R->rounds=0;
@@ -3901,10 +3956,22 @@ extern "C" __global__ void pt_wf_material(LU_DEV const float* tris, LU_DEV const
   *G=S;
 }
 #endif
+#if (LU_WF_KERNEL >= 6 && LU_WF_KERNEL <= 8) || LU_WF_KERNEL == 10
+// Evaluate the graph calls pt_wf_material recorded (stage 9), one op family
+// per program: run the current call's nodes of this family, stop at a node
+// of another family (the next family program continues there). The program
+// that completes the last call sends the path back to the material phase.
+extern "C" __global__ void
 #if LU_WF_KERNEL == 6
-// Evaluate the graph calls pt_wf_material recorded (stage 9), then send the
-// path back to the material phase.
-extern "C" __global__ void pt_wf_graph(LU_DEV const float* tris, LU_DEV const float* nrms,
+pt_wf_graph_math(
+#elif LU_WF_KERNEL == 7
+pt_wf_graph_tex(
+#elif LU_WF_KERNEL == 8
+pt_wf_graph_noise(
+#else
+pt_wf_graph_vec(
+#endif
+LU_DEV const float* tris, LU_DEV const float* nrms,
                                  LU_DEV const float* cols, LU_DEV const unsigned char* geo,
                                  LU_DEV const int* mats, LU_DEV const int* backMats,
                                  LU_DEV const float* matPbr, LU_DEV const float* matBase,
@@ -3937,18 +4004,25 @@ extern "C" __global__ void pt_wf_graph(LU_DEV const float* tris, LU_DEV const fl
   LU_DEV PtPath* G=&luWfStates[py*W+px];
   if(!G->alive||G->stage!=9)return;
   LU_DEV PtGraphRec* R=&luWfGraph[luWfGraphPixel()];
-  for(int i=0;i<R->count;++i){LU_DEV PtGraphReq* q=&R->q[i];
-    if(q->state!=1)continue;
+  while(R->cur<R->count){
+    LU_DEV PtGraphReq* q=&R->q[R->cur];
+    if(q->state!=1){++R->cur;R->node=0;continue;}
     LU_DEV const PtGraphArgs* g=&R->a[q->args];
-    q->res=evalMaterialXGraphUv(matGraph,g->mid,q->route,q->u,q->v,q->u1,q->v1,q->face,
+    const int base=g->mid*LIGHTUSD_GPU_GRAPH_FLOATS;
+    const int count=(int)fminf(fmaxf(matGraph[base],0.f),(float)LIGHTUSD_GPU_GRAPH_MAX_NODES);
+    const int wanted=(int)floorf(matGraph[base+1+q->route]+0.5f);
+    int next=evalMaterialXGraphRange(matGraph,g->mid,q->route,q->u,q->v,q->u1,q->v1,q->face,
         texels,textures,numTextures,g->n,g->p,g->vd,g->time,g->frame,
-        geomProps,geomPropValues,geomPropCount,g->gpTri);
-    q->state=2;}
+        geomProps,geomPropValues,geomPropCount,g->gpTri,R->node,R->vals);
+    if(next<count){R->node=next;return;}
+    q->res=R->vals[wanted];q->state=2;++R->cur;R->node=0;
+  }
   G->stage=1;
 }
 #endif
 
-#if LU_WF_KERNEL == 6
+
+#if LU_WF_KERNEL == 9
 // Decide a pending graph cutout (stage 3: from intersect, 4: from light
 // sampling, 8: from environment sampling) and
 // send the path back to the phase that deferred it.
@@ -4153,7 +4227,9 @@ extern "C" __global__ void pt_wf_bsdf(LU_DEV const float* tris, LU_DEV const flo
 
 #endif  // LU_WF_KERNEL
 
-#if defined(LU_STAGE_PATH)
+// Volume pass + accumulation (in the cutout program: the volume depth ray
+// needs the full graph evaluator for graph cutouts).
+#if LU_WF_KERNEL == 9
 extern "C" __global__ void pt_wf_finish(LU_DEV const float* tris, LU_DEV const float* nrms,
                                  LU_DEV const float* cols, LU_DEV const unsigned char* geo,
                                  LU_DEV const int* mats, LU_DEV const int* backMats,
