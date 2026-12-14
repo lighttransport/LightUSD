@@ -1007,6 +1007,7 @@ typedef struct PtCutout {
 } PtCutout;
 #if defined(LU_WF_KERNEL)
 __device__ PtCutout* luWfCutout;
+__device__ int luWfGraphs;  // host: scene has graph-driven mask cutouts (can defer)
 __device__ int luWfPixel(){
   return (int)((blockIdx.y*blockDim.y+threadIdx.y)*(gridDim.x*blockDim.x)+
                blockIdx.x*blockDim.x+threadIdx.x);
@@ -3690,8 +3691,8 @@ extern "C" __global__ void pt_wf_intersect(LU_DEV const float* tris, LU_DEV cons
   // Several steps per launch: subsurface walk steps are cheap and numerous.
   for(int k=0;k<LU_WF_STEPS&&S.alive;++k){
     // A deferred step restarts from the state before it: commit the steps
-    // already taken.
-    if(k>0)*G=S;
+    // already taken (only scenes with graph-driven mask cutouts can defer).
+    if(k>0&&luWfGraphs)*G=S;
     int r=ptPathIntersect(&S,tris,nrms,cols,mats,backMats,matPbr,matLightRt,
         matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,
         textures,numTextures,uvs,uvs1,blas,tlas,insts,

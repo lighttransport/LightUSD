@@ -856,7 +856,9 @@ void CudaRayTracer::bindWavefront() {
         stateBytes != wfStateBytes_ || shadeBytes != wfShadeBytes_)
       return;
   }
-  if (!global(wfModules_[2], "luWfAlive", &wfAliveVar_)) return;
+  if (!global(wfModules_[2], "luWfAlive", &wfAliveVar_) ||
+      !global(wfModules_[0], "luWfGraphs", &wfGraphsVar_))
+    return;
   CUfunction cutout = nullptr;
   if (cuModuleGetFunction(&cutout, reinterpret_cast<CUmodule>(wfModules_[1]),
                           "pt_wf_cutout") != CUDA_SUCCESS)
@@ -928,6 +930,14 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
             "bind"))
       return false;
   if (!ok(cuMemsetD8Async(cutout, 0, pixels * wfCutoutBytes_, stream), "clear")) return false;
+  // Without graph-driven mask cutouts nothing can defer: skip the per-step state
+  // commit in pt_wf_intersect and the pt_wf_cutout launches.
+  static int graphs = 0;
+  graphs = sceneHasGraphCutouts_ ? 1 : 0;
+  if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(wfGraphsVar_), &graphs, sizeof(graphs),
+                            stream),
+          "bind"))
+    return false;
   if (!launch(pathKernel_, "start")) return false;
   // The live count (pt_wf_shade) is read back every other iteration; an
   // iteration with no live path costs three empty grids.
@@ -941,7 +951,8 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
     }
     if (!ok(cuMemcpyHtoDAsync(aliveVar, &zero, sizeof(zero), stream), "reset") ||
         !launch(wfKernels_[0], "intersect") || !launch(wfKernels_[1], "material") ||
-        !launch(wfKernels_[2], "shade") || !launch(wfCutoutKernel_, "cutout"))
+        !launch(wfKernels_[2], "shade") ||
+        (graphs && !launch(wfCutoutKernel_, "cutout")))
       return false;
   }
   CUdeviceptr none = 0;
@@ -1214,6 +1225,18 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
         sceneHasMaterialGraphs_ = true;
         break;
       }
+    }
+  }
+  // Mask-mode materials with a graph opacity route: the only cutouts the
+  // wavefront intersect/shade programs defer (see cutoutAllowsHit).
+  sceneHasGraphCutouts_ = false;
+  for (int material = 0; material < hs.numMats; ++material) {
+    const size_t g = static_cast<size_t>(material) * kRtMaterialGraphFloats + 4u;
+    const size_t l = static_cast<size_t>(material) * LIGHTUSD_GPU_OPENPBR_FLOATS + 54u;
+    if (g < hs.matGraph.size() && l < hs.matLightRt.size() && hs.matGraph[g] >= 0.0f &&
+        hs.matLightRt[l] > 0.5f && hs.matLightRt[l] < 1.5f) {
+      sceneHasGraphCutouts_ = true;
+      break;
     }
   }
   {

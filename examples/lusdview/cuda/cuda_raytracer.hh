@@ -157,6 +157,8 @@ class CudaRayTracer {
   uint64_t wfShadeVars_[3]{};   // luWfShade in the phase modules
   uint64_t wfCutoutVars_[3]{};  // luWfCutout in the phase modules
   void* wfCutoutKernel_{nullptr};  // pt_wf_cutout (material program)
+  uint64_t wfGraphsVar_{0};  // luWfGraphs (intersect program)
+  bool sceneHasGraphCutouts_{false};
   uint64_t wfCutout_{0};
   size_t wfCutoutBytesAlloc_{0};
   unsigned wfCutoutBytes_{0};
