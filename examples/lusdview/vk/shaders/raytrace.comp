@@ -1421,16 +1421,31 @@ vec4 materialXGraphRoute(uint base, int route, int count, vec4 v[64]) {
   return node >= 0 && node < count ? v[node] : vec4(0.0);
 }
 
+// The graph values of the last (mid, uv0, uv1, face) evaluated by this
+// invocation. A shading point reads up to ~10 routes with the same arguments;
+// each used to re-run the whole graph. The key compares bitwise, so a reuse
+// returns exactly what a fresh evaluation would.
+uint gGraphCacheMid = 0xffffffffu;
+uvec4 gGraphCacheUv = uvec4(0u);
+uint gGraphCacheFace = 0u;
+int gGraphCacheCount = 0;
+vec4 gGraphCacheValues[64];
+
 vec4 evalMaterialXGraph(uint mid, int route, vec2 uv0, vec2 uv1, uint face) {
   const uint stride = 1395u;
   uint base = mid * stride;
   if (route < 0 || route >= 49 || base + stride > uint(graphRows.length()) ||
       graphRows[base + 1u + uint(route)] < 0.0) return vec4(0.0);
-  vec4 values[64];
-  int count = evalMaterialXGraphNodes(
-      mid, uv0, uv1, face, vec3(0, 0, 1), vec3(0), vec3(0, 0, 1), 0.0, 0.0,
-      meshes[0], 0u, 0u, 0u, vec2(0), values);
-  return materialXGraphRoute(base, route, count, values);
+  uvec4 uvKey = uvec4(floatBitsToUint(uv0), floatBitsToUint(uv1));
+  if (mid != gGraphCacheMid || face != gGraphCacheFace || uvKey != gGraphCacheUv) {
+    gGraphCacheCount = evalMaterialXGraphNodes(
+        mid, uv0, uv1, face, vec3(0, 0, 1), vec3(0), vec3(0, 0, 1), 0.0, 0.0,
+        meshes[0], 0u, 0u, 0u, vec2(0), gGraphCacheValues);
+    gGraphCacheMid = mid;
+    gGraphCacheFace = face;
+    gGraphCacheUv = uvKey;
+  }
+  return materialXGraphRoute(base, route, gGraphCacheCount, gGraphCacheValues);
 }
 #endif
 

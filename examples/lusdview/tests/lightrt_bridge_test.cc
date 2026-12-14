@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <cstdlib>
 #include "lightrt_mtlx_bridge.hh"
 #include "rt_scene_build.hh"
 #include "tydra/materialx.hh"
@@ -64,6 +65,14 @@ std::string MaterialTextureDir() {
 }  // namespace
 
 int main() {
+  // These cases check the lowered/packed graph structure node by node; the
+  // host graph optimizer (folding, merging) has its own test
+  // (mtlx_graph_opt_test.cc), so keep it out of the way here.
+#if defined(_WIN32)
+  _putenv_s("LUSDVIEW_GRAPH_OPT", "0");
+#else
+  setenv("LUSDVIEW_GRAPH_OPT", "0", 1);
+#endif
   {
     lusdview::DrawMaterialCPU indexedUv;
     indexedUv.materialXNodeGraphJson = R"json({"nodegraph":{"nodes":[

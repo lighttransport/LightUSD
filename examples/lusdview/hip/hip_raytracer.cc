@@ -221,6 +221,9 @@ bool HipRayTracer::init(std::string* err) {
     return false;
   }
   const char* opts[] = {"-ffast-math"};
+  // LUSDVIEW_RT_TIMING=1 also reports the hiprtc compile and module load time
+  // (paid on every start: the HIP code object is not cached).
+  const auto compileBegin = std::chrono::steady_clock::now();
   hiprtcResult nr = hiprtcCompileProgram(prog, 1, opts);
   if (nr != HIPRTC_SUCCESS) {
     size_t logSize = 0;
@@ -243,6 +246,12 @@ bool HipRayTracer::init(std::string* err) {
   hipFunction_t fn;
   CU_OK(hipModuleGetFunction(&fn, mod, "trace"), "hipModuleGetFunction(trace)");
   kernel_ = fn;
+  if (std::getenv("LUSDVIEW_RT_TIMING")) {
+    std::fprintf(stderr, "[hip_raytracer] kernel compile+load: %.1f ms (%zu KB code)\n",
+                 std::chrono::duration<double, std::milli>(
+                     std::chrono::steady_clock::now() - compileBegin).count(),
+                 codeSize / 1024);
+  }
   // Create the stream only after compilation and module loading have
   // succeeded.  This keeps every hiprtc failure path resource-neutral.
   hipStream_t stream = nullptr;

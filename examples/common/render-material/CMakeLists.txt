@@ -5,6 +5,7 @@ add_library(lightusd_render_material STATIC
   lightrt_mtlx_bridge.cc
   lightrt_mtlx_graph_compile.cc
   lightrt_mtlx_graph_phases.cc
+  mtlx_graph_opt.cc
   lightrt_mtlx_pack.cc
   raster_surface.cc
   lightrt_mtlx_texture.c

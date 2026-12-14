@@ -428,6 +428,19 @@ if(LIGHTUSD_BUILD_TESTS)
   target_include_directories(lusdview_bvh_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   add_test(NAME lusdview_bvh COMMAND lusdview_bvh_test)
 
+  add_executable(lusdview_mtlx_graph_opt_test
+      tests/mtlx_graph_opt_test.cc
+      ${COMMON_DIR}/render-material/mtlx_graph_opt.cc)
+  target_compile_features(lusdview_mtlx_graph_opt_test PRIVATE cxx_std_17)
+  lusdview_set_warning_flags(lusdview_mtlx_graph_opt_test)
+  target_include_directories(lusdview_mtlx_graph_opt_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}
+      ${PROJECT_SOURCE_DIR}/src
+      ${PROJECT_SOURCE_DIR}/src/external
+      ${COMMON_DIR}
+      ${COMMON_DIR}/render-material)
+  add_test(NAME lusdview_mtlx_graph_opt COMMAND lusdview_mtlx_graph_opt_test)
+
   add_executable(lusdview_lightrt_bridge_test
       tests/lightrt_bridge_test.cc
       lighting_ies.cc

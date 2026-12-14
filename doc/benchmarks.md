@@ -476,3 +476,45 @@ content but parses much slower than the sublayered entry; prefer
   natural middle-scale regression for the per-frame view-dependent LOD path.
 * Use **`--core`** for both: it gives correct Z-up + robust framing on
   Kitchen_set and preserves the point-instanced foliage on Moore Lane.
+
+# Part 3 — MaterialX shading vs Blender Cycles / EEVEE (2026-12-14)
+
+`tools/render-parity/bench.py` times lusdview against Blender 5.3 Cycles and
+EEVEE on one host (RX 9070 XT, `HSA_CU_MASK=0:0-31`; Cycles on HIP).
+Scenes: `graph` (built by `make_graph_scene.py`: 9 spheres + ground, each a
+Blender procedural graph; lusdview renders the MaterialX export, Blender the
+`.blend`) and the StandardShaderBall `gold` / `bubblegum` parity scenes.
+512², 128 spp, depth 8, no denoise/adaptive. Times are the render alone:
+lusdview the summed per-pass GPU time (`LUSDVIEW_RT_TIMING`), Cycles its own
+`render_time` from the EXR header (scene sync excluded), EEVEE the warm
+`render()` call. Min of 3 runs; the GPU was shared with another process, so
+medians are noisy (Cycles gold/bubblegum medians ~2x the min).
+
+| scene | lusdview HIP (base) | lusdview HIP (after) | Cycles HIP | EEVEE |
+|---|---|---|---|---|
+| graph | 5321 ms | **3745 ms** | 2490 ms | 671 ms |
+| graph, graphs disabled (`LUSDVIEW_GRAPH_DISABLE=1`) | — | 2936 ms | — | — |
+| gold | 11032 ms | — | 10310 ms | 1153 ms |
+| bubblegum | 27548 ms | — | 26950 ms | 1224 ms |
+
+First-render overhead: Cycles 13–91 s (kernel load + sync), EEVEE 3–10 s
+(shader compile; its optimized pass lands on run 2), lusdview hiprtc
+0.1 s warm / ~16 s cold.
+
+Changes measured ("after"), all bit-identical to base on HIP:
+- **One graph evaluation per shading point** (Cycles SVM evaluates a shader
+  once): `ptResolveMaterial` called the interpreter once per connected route,
+  each re-running the whole graph. `evalMaterialXGraphRoutes` (CUDA/HIP/
+  OpenCL/Metal megakernel), `swEvalMaterialXGraphNodes` (Slang) and a
+  per-invocation value cache in `raytrace.comp` (Vulkan GLSL). Graph cost on
+  `graph`: 2.39 s → 0.81 s.
+- **Host graph optimizer** (`mtlx_graph_opt.cc`, after Cycles
+  `ShaderGraph::clean` / `constant_fold`): forwarding-node bypass, exact
+  constant folding, constant-select resolution, node merging; 10–25 % fewer
+  nodes on the Blender export. `LUSDVIEW_GRAPH_OPT=0` disables it.
+
+Remaining gap to Cycles on `graph` (1.5x) is mostly outside the graph: with
+graphs disabled lusdview already takes 2.94 s. On the constant-material
+scenes lusdview and Cycles are at parity.
+
+Reproduce: `python3 tools/render-parity/bench.py --scenes graph,gold,bubblegum`.

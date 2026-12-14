@@ -633,6 +633,47 @@ __device__ __noinline__ F4 evalMaterialXGraphUv(LU_DEV const float* graph, int m
       viewDirection,sceneTime,sceneFrame,geomProps,geomPropValues,geomPropCount,geomPropTri,0,values);
   return values[wanted];
 }
+// All routes in the usedLo/usedHi bit masks from ONE graph evaluation (as
+// Cycles' SVM evaluates a shader once and writes every closure input).
+// evalMaterialXGraphUv per route re-ran the whole graph for each connected
+// route; the routes share their arguments, so the values are identical.
+// gr[r] is 0 for unused/unconnected routes, as evalMaterialXGraphUv returns.
+__device__ __noinline__ void evalMaterialXGraphRoutes(LU_DEV const float* graph, int mid,
+                                    unsigned usedLo, unsigned usedHi,
+                                    float u, float v, float u1, float v1, int face,
+                                 LU_DEV const unsigned char* texels,
+                                 LU_DEV const TexDesc* textures, int numTextures,
+                                 F3 normal,
+                                 F3 position,
+                                 F3 viewDirection,
+                                 float sceneTime,float sceneFrame,
+                                 LU_DEV const GeomPropDesc* geomProps,
+                                 LU_DEV const float* geomPropValues,
+                                 int geomPropCount, int geomPropTri, LU_TH F4* gr) {
+  #pragma unroll 1
+  for(int r=0;r<LIGHTUSD_GPU_GRAPH_OUTPUTS;++r) gr[r]=mk4(0.f,0.f,0.f,0.f);
+  const int base = mid * LIGHTUSD_GPU_GRAPH_FLOATS;
+  if (!graph || mid < 0 || base + 7 >= 0x3fffffff) return;
+  const int count = (int)fminf(fmaxf(graph[base], 0.f), (float)LIGHTUSD_GPU_GRAPH_MAX_NODES);
+  if (count <= 0) return;
+  bool any = false;
+  #pragma unroll 1
+  for(int r=0;r<LIGHTUSD_GPU_GRAPH_OUTPUTS;++r){
+    const bool used=r<32?((usedLo>>r)&1u)!=0:((usedHi>>(r-32))&1u)!=0;
+    if(used&&graph[base+1+r]>=0.f) any=true;
+  }
+  if (!any) return;
+  F4 values[LIGHTUSD_GPU_GRAPH_MAX_NODES];
+  evalMaterialXGraphRange(graph,mid,0,u,v,u1,v1,face,texels,textures,numTextures,normal,position,
+      viewDirection,sceneTime,sceneFrame,geomProps,geomPropValues,geomPropCount,geomPropTri,0,values);
+  #pragma unroll 1
+  for(int r=0;r<LIGHTUSD_GPU_GRAPH_OUTPUTS;++r){
+    const bool used=r<32?((usedLo>>r)&1u)!=0:((usedHi>>(r-32))&1u)!=0;
+    if(!used||graph[base+1+r]<0.f) continue;
+    const int wanted=(int)floorf(graph[base+1+r]+0.5f);
+    if(wanted>=0&&wanted<count) gr[r]=values[wanted];
+  }
+}
 #endif  // LU_WF_DEFER_GRAPH
 __device__ F4 evalMaterialXGraph(LU_DEV const float* graph, int mid, int route,
                                  float u, float v, int face,
@@ -1560,11 +1601,19 @@ __device__ __noinline__ PtMat ptResolveMaterial(
     F4 gr[LIGHTUSD_GPU_GRAPH_OUTPUTS];
     if(matGraph){const int gb=mid*LIGHTUSD_GPU_GRAPH_FLOATS;
       const unsigned usedLo=0xffffffdfu,usedHi=0x0001ffffu;
+#if defined(LU_WF_DEFER_GRAPH)
+      // Wavefront material program: each route is a recorded graph call.
       #pragma unroll 1
       for(int r=0;r<LIGHTUSD_GPU_GRAPH_OUTPUTS;++r){
         bool used=r<32?((usedLo>>r)&1u)!=0:((usedHi>>(r-32))&1u)!=0;
         gr[r]=used&&matGraph[gb+1+r]>=0.f?evalMaterialXGraphUv(matGraph,mid,r,u,v,u1,v1,tri,texels,textures,numTextures):mk4(0.f,0.f,0.f,0.f);
       }
+#else
+      (void)gb;
+      evalMaterialXGraphRoutes(matGraph,mid,usedLo,usedHi,u,v,u1,v1,tri,texels,textures,numTextures,
+          graphNormal,graphPosition,graphViewDirection,graphSceneTime,graphSceneFrame,
+          geomProps,geomPropValues,geomPropCount,tri,gr);
+#endif
     }
     if(matGraph){int gb=mid*1395;if(matGraph[gb+1]>=0.f){F4 q=gr[0];m.base=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+2]>=0.f)m.metal=fminf(fmaxf(gr[1].x,0.f),1.f);if(matGraph[gb+3]>=0.f)m.rough=fminf(fmaxf(gr[2].x,.02f),1.f);if(matGraph[gb+4]>=0.f)m.opacity=fminf(fmaxf(gr[3].x,0.f),1.f);if(matGraph[gb+7]>=0.f)m.subsurface=fminf(fmaxf(gr[6].x,0.f),1.f);if(matGraph[gb+8]>=0.f){F4 q=gr[7];m.subsurfaceColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+9]>=0.f){F4 q=gr[8];m.radius=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+10]>=0.f)m.specularWeight=fminf(fmaxf(gr[9].x,0.f),1.f);if(matGraph[gb+11]>=0.f){F4 q=gr[10];m.specularColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+12]>=0.f)m.transmission=fminf(fmaxf(gr[11].x,0.f),1.f);if(matGraph[gb+13]>=0.f){F4 q=gr[12];m.transmissionColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+14]>=0.f)m.coatWeight=fminf(fmaxf(gr[13].x,0.f),1.f);if(matGraph[gb+15]>=0.f){F4 q=gr[14];m.coatColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+16]>=0.f)m.coatRoughness=fminf(fmaxf(gr[15].x,.02f),1.f);if(matGraph[gb+17]>=0.f)m.sheenWeight=fminf(fmaxf(gr[16].x,0.f),1.f);if(matGraph[gb+18]>=0.f){F4 q=gr[17];m.sheenColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+19]>=0.f)m.sheenRoughness=fminf(fmaxf(gr[18].x,.02f),1.f);if(matGraph[gb+20]>=0.f)m.ior=fmaxf(gr[19].x,1.0001f);}
     if(matGraph){int gb=mid*LIGHTUSD_GPU_GRAPH_FLOATS;

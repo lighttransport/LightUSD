@@ -558,16 +558,18 @@ float4 swSampleGraphTexture(int id, float2 uv, uint face, float4 missing,
 
 
 
-float4 swEvalMaterialXGraph(uint mid, int route, float2 uv0, float2 uv1, uint face) {
+// Evaluate every node of material mid's graph into v[]; returns the node
+// count (0: no graph). Route outputs are then read from v[] (one evaluation
+// serves all routes, as Cycles' SVM evaluates a shader once).
+int swEvalMaterialXGraphNodes(uint mid, float2 uv0, float2 uv1, uint face, out float4 v[64]) {
 #if LUSDVIEW_SW_MATERIALX
   const uint STRIDE = 1395u;
   uint base = mid * STRIDE;
-  if (route < 0 || route >= 49 ||
-      base + 1u + uint(route) >= uint(bufLen(graphRows))) return float4(0.0);
+  if (base + 51u >= uint(bufLen(graphRows))) {
+    [loop] for (int z = 0; z < 64; ++z) v[z] = float4(0.0);
+    return 0;
+  }
   int count = int(clamp(graphRows[base], 0.0, 64.0));
-  int wanted = int(graphRows[base + 1u + uint(route)]);
-  if (count <= 0 || wanted < 0 || wanted >= count) return float4(0.0);
-  float4 v[64];
 
   [loop] for (int i = 0; i < count; ++ i) {
       uint p = base + 51u + uint(i) * 21u;
@@ -715,6 +717,23 @@ float4 swEvalMaterialXGraph(uint mid, int route, float2 uv0, float2 uv1, uint fa
       }
       else v[i] = value;
   }
+  return count;
+#else
+  [loop] for (int z = 0; z < 64; ++z) v[z] = float4(0.0);
+  return 0;
+#endif
+}
+
+float4 swEvalMaterialXGraph(uint mid, int route, float2 uv0, float2 uv1, uint face) {
+#if LUSDVIEW_SW_MATERIALX
+  uint base = mid * 1395u;
+  if (route < 0 || route >= 49 ||
+      base + 1u + uint(route) >= uint(bufLen(graphRows))) return float4(0.0);
+  int count = int(clamp(graphRows[base], 0.0, 64.0));
+  int wanted = int(graphRows[base + 1u + uint(route)]);
+  if (count <= 0 || wanted < 0 || wanted >= count) return float4(0.0);
+  float4 v[64];
+  swEvalMaterialXGraphNodes(mid, uv0, uv1, face, v);
   return v[wanted];
 #else
   return float4(0.0);
@@ -731,12 +750,23 @@ void swEvalGraphRoutes(uint mid, int routes[kSwGraphMaxRoutes], int count,
                        out float4 vals[kSwGraphMaxRoutes]) {
   uint gb = mid * 1395u;
   uint len = uint(bufLen(graphRows));
+  bool any = false;
   [loop] for (int k = 0; k < kSwGraphMaxRoutes; ++k) {
     vals[k] = float4(0.0);
     if (k >= count) continue;
     uint row = gb + uint(routes[k]) + 1u;
-    if (row < len && graphRows[row] >= 0.0)
-      vals[k] = swEvalMaterialXGraph(mid, routes[k], uv0, uv1, face);
+    if (routes[k] >= 0 && routes[k] < 49 && row < len && graphRows[row] >= 0.0) any = true;
+  }
+  if (!any) return;
+  // One graph evaluation for all routes (each used to re-run the graph).
+  float4 v[64];
+  int nodes = swEvalMaterialXGraphNodes(mid, uv0, uv1, face, v);
+  [loop] for (int k = 0; k < kSwGraphMaxRoutes; ++k) {
+    if (k >= count || routes[k] < 0 || routes[k] >= 49) continue;
+    uint row = gb + uint(routes[k]) + 1u;
+    if (row >= len || graphRows[row] < 0.0) continue;
+    int wanted = int(graphRows[row]);
+    if (wanted >= 0 && wanted < nodes) vals[k] = v[wanted];
   }
 }
 
