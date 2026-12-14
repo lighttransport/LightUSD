@@ -180,11 +180,11 @@ __device__ F4 sampleTexRGBA(LU_DEV const unsigned char* texels, LU_DEV const Tex
 
 // Declared here because the graph interpreter is defined before the complete
 // Ptex/UDIM-aware material sampler below.
-__device__ F4 sampleMaterialTexture(LU_DEV const unsigned char* texels,
+__device__ __noinline__ F4 sampleMaterialTexture(LU_DEV const unsigned char* texels,
                                     LU_DEV const TexDesc* tex, int numTex, int id,
                                     float u, float v, unsigned int face,
                                     float lod, F4 missing);
-__device__ F4 sampleMaterialTextureGraph(LU_DEV const unsigned char* texels,
+__device__ __noinline__ F4 sampleMaterialTextureGraph(LU_DEV const unsigned char* texels,
                                          LU_DEV const TexDesc* tex, int numTex, int id,
                                          float u, float v, unsigned int face,
                                          int transferCorrection, F4 missing);
@@ -666,7 +666,7 @@ __device__ F4 samplePtexRGBA(LU_DEV const unsigned char* texels, LU_DEV const Te
   float av=td->height>1?py/(float)(td->height-1):0.f;
   return sampleTexRGBALod(texels,tex,numTex,id,au,av,0.f);
 }
-__device__ F4 sampleMaterialTexture(LU_DEV const unsigned char* texels,
+__device__ __noinline__ F4 sampleMaterialTexture(LU_DEV const unsigned char* texels,
                                     LU_DEV const TexDesc* tex, int numTex, int id,
                                     float u, float v, unsigned int face,
                                     float lod, F4 missing) {
@@ -676,7 +676,7 @@ __device__ F4 sampleMaterialTexture(LU_DEV const unsigned char* texels,
   return sampleTexRGBAFallbackLod(texels, tex, numTex, id, u, v, lod,
                                   missing,0);
 }
-__device__ F4 sampleMaterialTextureGraph(LU_DEV const unsigned char* texels,
+__device__ __noinline__ F4 sampleMaterialTextureGraph(LU_DEV const unsigned char* texels,
                                          LU_DEV const TexDesc* tex, int numTex, int id,
                                          float u, float v, unsigned int face,
                                          int transferCorrection, F4 missing) {
