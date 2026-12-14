@@ -1695,64 +1695,66 @@ __device__ unsigned gsPointSeed(F3 p, unsigned salt) {
                hashU(__float_as_uint(p.z) ^ salt)));
 }
 
-__device__ __noinline__ F3 productionPath(
-    LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,
-    LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,
-    LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,
-    LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,
-    LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,
-    LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 ro,F3 rd,F3 clear,
-    unsigned seed,int maxDepth,int rrDepth,int maxSubsurfaceEvents,
-    float graphSceneTime,float graphSceneFrame,
-    LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,
-    int geomPropCount,
-    LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,
-    int gsChunks,float gsTime){
-  F3 L=mk(0.f,0.f,0.f),beta=mk(1.f,1.f,1.f);
-  int subsurfaceEvents=0,transparentEvents=0,transmissionEvents=0;
-  bool inSubsurface=false,sssExitLambert=false;
-  // Per-channel random-walk state (spectral one-sample MIS, as lightrt's
-  // gpt_sss_walk): extinction 1/mfp per channel (0 = channel stays diffuse),
-  // single-scatter albedo, and the walk's running channel weights.
-  F3 sssSt=mk(0.f,0.f,0.f),sssAl=mk(1.f,1.f,1.f),sssW=mk(1.f,1.f,1.f),sssColor=mk(1.f,1.f,1.f);
-  float subsurfaceG=0.f,previousBsdfPdf=0.f,previousEnvironmentPdf=0.f;
-  bool previousDelta=true;
-  unsigned previousLightMask=0xffffffffu;
-  // MIS between light sampling and BSDF sampling for disk/rect lights: the
-  // previous vertex's light-selection normalizer, and a light-sampled
-  // contribution held until this vertex's lobe probabilities are known.
-  float previousEligiblePower=0.f;
-  const float environmentWeightTotal=ptEnvironmentWeightTotal(
-      lightParams,numLights,clear,texels,textures,numTextures);
-  const float environmentWeightMax=ptEnvironmentWeightMax(lightParams,numLights);
-  float mediumIor[8]={1.f,1.f,1.f,1.f,1.f,1.f,1.f,1.f};F3 mediumSigma[8]={};F3 mediumSigmaS[8]={};F3 mediumEmission[8]={};float mediumG[8]={};int mediumInstance[8]={-1,-1,-1,-1,-1,-1,-1,-1};int mediumDepth=0,heroChannel=-1;
-  for(int bounce=0;bounce<maxDepth;++bounce){
+// One path's loop-carried state: productionPath() runs ptPathStep() until
+// the path ends; the wavefront kernels keep it in global memory between
+// stage launches.
+typedef struct PtPath {
+  F3 L,beta,ro,rd;
+  F3 sssSt,sssAl,sssW,sssColor;
+  F3 mediumSigma[8],mediumSigmaS[8],mediumEmission[8];
+  float mediumIor[8],mediumG[8];int mediumInstance[8];
+  float subsurfaceG,previousBsdfPdf,previousEnvironmentPdf,previousEligiblePower;
+  float environmentWeightTotal,environmentWeightMax;
+  unsigned seed,previousLightMask;
+  int subsurfaceEvents,transparentEvents,transmissionEvents,mediumDepth,heroChannel,bounce;
+  int inSubsurface,sssExitLambert,previousDelta,alive;
+} PtPath;
+
+__device__ void ptPathInit(LU_TH PtPath* S,F3 ro,F3 rd,unsigned seed,int maxDepth,F3 clear,
+    LU_DEV const float* lightParams,int numLights,LU_DEV const unsigned char* texels,
+    LU_DEV const TexDesc* textures,int numTextures){
+  S->L=mk(0.f,0.f,0.f);S->beta=mk(1.f,1.f,1.f);S->ro=ro;S->rd=rd;S->seed=seed;
+  S->subsurfaceEvents=0;S->transparentEvents=0;S->transmissionEvents=0;
+  S->inSubsurface=0;S->sssExitLambert=0;
+  S->sssSt=mk(0.f,0.f,0.f);S->sssAl=mk(1.f,1.f,1.f);S->sssW=mk(1.f,1.f,1.f);S->sssColor=mk(1.f,1.f,1.f);
+  S->subsurfaceG=0.f;S->previousBsdfPdf=0.f;S->previousEnvironmentPdf=0.f;
+  S->previousDelta=1;S->previousLightMask=0xffffffffu;S->previousEligiblePower=0.f;
+  S->environmentWeightTotal=ptEnvironmentWeightTotal(lightParams,numLights,clear,texels,textures,numTextures);
+  S->environmentWeightMax=ptEnvironmentWeightMax(lightParams,numLights);
+  for(int i=0;i<8;++i){S->mediumIor[i]=1.f;S->mediumSigma[i]=mk(0.f,0.f,0.f);S->mediumSigmaS[i]=mk(0.f,0.f,0.f);
+    S->mediumEmission[i]=mk(0.f,0.f,0.f);S->mediumG[i]=0.f;S->mediumInstance[i]=-1;}
+  S->mediumDepth=0;S->heroChannel=-1;S->bounce=0;S->alive=maxDepth>0?1:0;
+}
+
+// One bounce of productionPath (also the wavefront path step).
+__device__ __noinline__ void ptPathStep(LU_TH PtPath* S,LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 clear,int maxDepth,int rrDepth,int maxSubsurfaceEvents,float graphSceneTime,float graphSceneFrame,LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,int geomPropCount,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,int gsChunks,float gsTime){
+  {
     int tri=-1,ii=-1;float bu=0.f,bv=0.f;
     // --gsplat-kernel cycles: emission-only splats on camera/bounce rays; a
     // splat in front of the next surface ends the path (BSDF-sampled, w=1).
     int gsId=-1;float gsT=1e30f;
-    if(gsChunks>0&&!inSubsurface)
-      gsT=gsTraceCycles(gsS,gsN,gsC,gsChunks,ro,rd,1e30f,
-                        hashU(__float_as_uint(rndf(&seed))^(unsigned)bounce),&gsId,gsTime);
-    float t=traverseCutout(tlas,insts,blas,tris,ro,rd,gsId>=0?gsT:1e30f,&tri,&bu,&bv,&ii,
+    if(gsChunks>0&&!S->inSubsurface)
+      gsT=gsTraceCycles(gsS,gsN,gsC,gsChunks,S->ro,S->rd,1e30f,
+                        hashU(__float_as_uint(rndf(&S->seed))^(unsigned)S->bounce),&gsId,gsTime);
+    float t=traverseCutout(tlas,insts,blas,tris,S->ro,S->rd,gsId>=0?gsT:1e30f,&tri,&bu,&bv,&ii,
       cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,
       texels,textures,numTextures,uvs,uvs1,-1,false);
     F3 lightEmission;float lightT;
-    if(bounce>0&&previousDelta&&!inSubsurface&&
-       (mediumDepth==0||ptMax(mediumSigmaS[mediumDepth])<=1e-6f)&&ptDeltaAreaLight(
-        lightParams,numLights,ro,rd,t,previousLightMask,&lightEmission,&lightT,0)){
-      if(mediumDepth>0){F3 sigma=mediumSigma[mediumDepth];
+    if(S->bounce>0&&S->previousDelta&&!S->inSubsurface&&
+       (S->mediumDepth==0||ptMax(S->mediumSigmaS[S->mediumDepth])<=1e-6f)&&ptDeltaAreaLight(
+        lightParams,numLights,S->ro,S->rd,t,S->previousLightMask,&lightEmission,&lightT,0)){
+      if(S->mediumDepth>0){F3 sigma=S->mediumSigma[S->mediumDepth];
         F3 tr=mk(expf(-sigma.x*lightT),expf(-sigma.y*lightT),expf(-sigma.z*lightT));
         F3 integral=mk(sigma.x>1e-6f?(1.f-tr.x)/sigma.x:lightT,
                        sigma.y>1e-6f?(1.f-tr.y)/sigma.y:lightT,
                        sigma.z>1e-6f?(1.f-tr.z)/sigma.z:lightT);
-        L=add(L,ptMul(beta,ptMul(mediumEmission[mediumDepth],integral)));
-        beta=ptMul(beta,tr);}
-      L=add(L,ptMul(beta,lightEmission));
+        S->L=add(S->L,ptMul(S->beta,ptMul(S->mediumEmission[S->mediumDepth],integral)));
+        S->beta=ptMul(S->beta,tr);}
+      S->L=add(S->L,ptMul(S->beta,lightEmission));
       // Lights do not occlude (as for the MIS block below): continue to the
       // surface behind the light. Inside a medium the segment's transmittance
       // was just applied to beta, so stop there instead of applying it twice.
-      if(mediumDepth>0)break;
+      if(S->mediumDepth>0){S->alive=0;return;}
     }
     // Near-mirror reflections of area lights: light sampling alone puts all
     // the energy into rare, huge samples (fireflies on roughness 0.01 gold).
@@ -1760,24 +1762,24 @@ __device__ __noinline__ F3 productionPath(
     // pdf the previous vertex used; the light-sampled side is weighted to
     // match. Lights do not occlude: the path continues to the surface.
     {int hitLight=-1;
-     if(bounce>0&&!previousDelta&&!inSubsurface&&mediumDepth==0&&previousEligiblePower>0.f&&
-        previousBsdfPdf>0.f&&ptDeltaAreaLight(lightParams,numLights,ro,rd,t,previousLightMask,
+     if(S->bounce>0&&!S->previousDelta&&!S->inSubsurface&&S->mediumDepth==0&&S->previousEligiblePower>0.f&&
+        S->previousBsdfPdf>0.f&&ptDeltaAreaLight(lightParams,numLights,S->ro,S->rd,t,S->previousLightMask,
                                                &lightEmission,&lightT,&hitLight)&&hitLight>=0){
        LU_DEV const float* hp=&lightParams[hitLight*80];
        float area=hp[23]>1e-7f?hp[23]:1.f;
-       float cosE=fmaxf(-dot3(rd,norm3(mk(hp[8],hp[9],hp[10]))),1e-6f);
-       float selectPdf=ptLum(mk(hp[12],hp[13],hp[14]))*area/previousEligiblePower;
+       float cosE=fmaxf(-dot3(S->rd,norm3(mk(hp[8],hp[9],hp[10]))),1e-6f);
+       float selectPdf=ptLum(mk(hp[12],hp[13],hp[14]))*area/S->previousEligiblePower;
        float lightPdf=selectPdf*lightT*lightT/(area*cosE);
-       L=add(L,scale(ptMul(beta,lightEmission),ptPowerHeuristic(previousBsdfPdf,lightPdf)));
+       S->L=add(S->L,scale(ptMul(S->beta,lightEmission),ptPowerHeuristic(S->previousBsdfPdf,lightPdf)));
      }}
-    if((tri<0||ii<0)&&gsId>=0){L=add(L,ptMul(beta,gsRadiance(gsS,gsF,gsId,rd,gsChunks,gsTime)));break;}
+    if((tri<0||ii<0)&&gsId>=0){S->L=add(S->L,ptMul(S->beta,gsRadiance(gsS,gsF,gsId,S->rd,gsChunks,gsTime)));{S->alive=0;return;}}
     if(tri<0||ii<0){
-      if(!inSubsurface){float mis=previousDelta?1.f:ptPowerHeuristic(previousBsdfPdf,previousEnvironmentPdf);L=add(L,scale(ptMul(beta,ptEnvironment(lightParams,numLights,rd,clear,texels,textures,numTextures,bounce==0)),mis));}
-      break;
+      if(!S->inSubsurface){float mis=S->previousDelta?1.f:ptPowerHeuristic(S->previousBsdfPdf,S->previousEnvironmentPdf);S->L=add(S->L,scale(ptMul(S->beta,ptEnvironment(lightParams,numLights,S->rd,clear,texels,textures,numTextures,S->bounce==0)),mis));}
+      {S->alive=0;return;}
     }
-    if (!inSubsurface && mediumDepth > 0) {
-      F3 sigma = mediumSigma[mediumDepth];
-      F3 scattering = mediumSigmaS[mediumDepth];
+    if (!S->inSubsurface && S->mediumDepth > 0) {
+      F3 sigma = S->mediumSigma[S->mediumDepth];
+      F3 scattering = S->mediumSigmaS[S->mediumDepth];
       float majorant = ptMax(sigma);
       bool canScatter = ptMax(scattering) > 1e-6f;
       float flight = 1e30f;
@@ -1788,87 +1790,87 @@ __device__ __noinline__ F3 productionPath(
 #else
       if (majorant > 1e-6f)
 #endif
-        flight = -logf(fmaxf(1e-7f, 1.f - rndf(&seed))) / majorant;
+        flight = -logf(fmaxf(1e-7f, 1.f - rndf(&S->seed))) / majorant;
       float segment = fminf(flight, t);
       F3 tr = mk(expf(-sigma.x*segment), expf(-sigma.y*segment),
                  expf(-sigma.z*segment));
       F3 integral = mk(sigma.x > 1e-6f ? (1.f-tr.x)/sigma.x : segment,
                        sigma.y > 1e-6f ? (1.f-tr.y)/sigma.y : segment,
                        sigma.z > 1e-6f ? (1.f-tr.z)/sigma.z : segment);
-      L = add(L, ptMul(beta, ptMul(mediumEmission[mediumDepth], integral)));
-      beta = ptMul(beta, tr);
+      S->L = add(S->L, ptMul(S->beta, ptMul(S->mediumEmission[S->mediumDepth], integral)));
+      S->beta = ptMul(S->beta, tr);
       if (flight < t && canScatter) {
-        beta = ptMul(beta, scale(scattering, 1.f/fmaxf(majorant, 1e-6f)));
-        ro = add(ro, scale(rd, flight));
-        rd = ptSampleHg(rd, mediumG[mediumDepth], &seed);
-        previousDelta = false;
-        previousBsdfPdf = 1.f/(4.f*3.14159265359f);
-        continue;
+        S->beta = ptMul(S->beta, scale(scattering, 1.f/fmaxf(majorant, 1e-6f)));
+        S->ro = add(S->ro, scale(S->rd, flight));
+        S->rd = ptSampleHg(S->rd, S->mediumG[S->mediumDepth], &S->seed);
+        S->previousDelta = false;
+        S->previousBsdfPdf = 1.f/(4.f*3.14159265359f);
+        goto lu_next;
       }
     }
     // Hero-wavelength analog random walk. The exponential free-flight sample
     // already accounts for extinction, so a second Beer factor would bias SSS
     // dark. Interior events use their own budget rather than maxDepth.
-    if(inSubsurface){
+    if(S->inSubsurface){
       // Pick a channel by its current weight and sample its free path; weight
       // every active channel by its own transport over the mixture density.
       // A single extinction from the largest radius (the previous walk) let
       // short-mfp channels travel as far as the longest one: StandardShaderBall
       // bubblegum (radius scale 1/0/0.068) came out red -6%, blue +8%.
-      float wsum=(sssSt.x>0.f?sssW.x:0.f)+(sssSt.y>0.f?sssW.y:0.f)+(sssSt.z>0.f?sssW.z:0.f);
-      if(!(wsum>0.f))break;
-      float up=rndf(&seed)*wsum,stk;
-      if(sssSt.x>0.f&&up<sssW.x)stk=sssSt.x;
-      else{if(sssSt.x>0.f)up-=sssW.x;stk=(sssSt.y>0.f&&(up<sssW.y||sssSt.z<=0.f))?sssSt.y:sssSt.z;}
-      float flight=-logf(fmaxf(1e-7f,1.f-rndf(&seed)))/fmaxf(stk,1e-5f);
+      float wsum=(S->sssSt.x>0.f?S->sssW.x:0.f)+(S->sssSt.y>0.f?S->sssW.y:0.f)+(S->sssSt.z>0.f?S->sssW.z:0.f);
+      if(!(wsum>0.f)){S->alive=0;return;}
+      float up=rndf(&S->seed)*wsum,stk;
+      if(S->sssSt.x>0.f&&up<S->sssW.x)stk=S->sssSt.x;
+      else{if(S->sssSt.x>0.f)up-=S->sssW.x;stk=(S->sssSt.y>0.f&&(up<S->sssW.y||S->sssSt.z<=0.f))?S->sssSt.y:S->sssSt.z;}
+      float flight=-logf(fmaxf(1e-7f,1.f-rndf(&S->seed)))/fmaxf(stk,1e-5f);
       // Walk steps do not consume path depth (bubblegum needs hundreds of
       // steps at a 0.03-unit mfp; red converges by ~1024 events). Past the
       // event budget the walk leaves through the boundary ahead with its
       // weights unchanged (the previous single-channel behaviour): a mild
       // brightening at the interactive budget (16), small at the final
       // default (256). Absorbing instead made interactive SSS far too dark.
-      bool capped=flight<t&&subsurfaceEvents>=maxSubsurfaceEvents;
+      bool capped=flight<t&&S->subsurfaceEvents>=maxSubsurfaceEvents;
       bool scatter=flight<t&&!capped;
       if(!capped){
         float d=scatter?flight:t;
-        F3 e=mk(expf(-sssSt.x*d),expf(-sssSt.y*d),expf(-sssSt.z*d));
-        if(scatter)e=ptMul(e,sssSt);
-        float den=((sssSt.x>0.f?sssW.x*e.x:0.f)+(sssSt.y>0.f?sssW.y*e.y:0.f)+(sssSt.z>0.f?sssW.z*e.z:0.f))/wsum;
-        if(!(den>0.f))break;
-        F3 g=scatter?ptMul(sssAl,e):e;
-        sssW=mk(sssSt.x>0.f?sssW.x*g.x/den:sssW.x,sssSt.y>0.f?sssW.y*g.y/den:sssW.y,
-                sssSt.z>0.f?sssW.z*g.z/den:sssW.z);
+        F3 e=mk(expf(-S->sssSt.x*d),expf(-S->sssSt.y*d),expf(-S->sssSt.z*d));
+        if(scatter)e=ptMul(e,S->sssSt);
+        float den=((S->sssSt.x>0.f?S->sssW.x*e.x:0.f)+(S->sssSt.y>0.f?S->sssW.y*e.y:0.f)+(S->sssSt.z>0.f?S->sssW.z*e.z:0.f))/wsum;
+        if(!(den>0.f)){S->alive=0;return;}
+        F3 g=scatter?ptMul(S->sssAl,e):e;
+        S->sssW=mk(S->sssSt.x>0.f?S->sssW.x*g.x/den:S->sssW.x,S->sssSt.y>0.f?S->sssW.y*g.y/den:S->sssW.y,
+                S->sssSt.z>0.f?S->sssW.z*g.z/den:S->sssW.z);
       }
       if(scatter){
-        ro=add(ro,scale(rd,flight));
-        rd=ptSampleHg(rd,subsurfaceG,&seed);++subsurfaceEvents;--bounce;continue;
+        S->ro=add(S->ro,scale(S->rd,flight));
+        S->rd=ptSampleHg(S->rd,S->subsurfaceG,&S->seed);++S->subsurfaceEvents;--S->bounce;goto lu_next;
       }
       // Leaving: walked channels carry their weights; zero-radius channels
       // reflect as a diffuse of subsurface_color.
-      beta=ptMul(beta,mk(sssSt.x>0.f?sssW.x:sssColor.x,sssSt.y>0.f?sssW.y:sssColor.y,
-                         sssSt.z>0.f?sssW.z:sssColor.z));
+      S->beta=ptMul(S->beta,mk(S->sssSt.x>0.f?S->sssW.x:S->sssColor.x,S->sssSt.y>0.f?S->sssW.y:S->sssColor.y,
+                         S->sssSt.z>0.f?S->sssW.z:S->sssColor.z));
       // Shade the exit point as a white Lambertian (Cycles' random walk does
       // the same): light sampling there is what lets delta lights (distant,
       // point) reach subsurface at all, and BSDF sampling MISes with area
       // lights. Re-enter the hit from outside: same point, inward ray, so the
       // surface code sees the outward normal.
-      ro=add(ro,scale(rd,2.f*t));rd=scale(rd,-1.f);inSubsurface=false;sssExitLambert=true;
+      S->ro=add(S->ro,scale(S->rd,2.f*t));S->rd=scale(S->rd,-1.f);S->inSubsurface=false;S->sssExitLambert=true;
     }
-    F3 p=add(ro,scale(rd,t));LU_DEV const float* tv=&tris[tri*9];
+    F3 p=add(S->ro,scale(S->rd,t));LU_DEV const float* tv=&tris[tri*9];
     F3 p0=xfPt(insts[ii].o2w,mk(tv[0],tv[1],tv[2]));F3 p1=xfPt(insts[ii].o2w,mk(tv[3],tv[4],tv[5]));F3 p2=xfPt(insts[ii].o2w,mk(tv[6],tv[7],tv[8]));
-    F3 gn=norm3(cross3(sub(p1,p0),sub(p2,p0)));bool front=dot3(gn,rd)<0.f;
+    F3 gn=norm3(cross3(sub(p1,p0),sub(p2,p0)));bool front=dot3(gn,S->rd)<0.f;
     F3 n=front?gn:scale(gn,-1.f);F3 geomN=n;
-    PtMat m=ptResolveMaterial(tri,bu,bv,ii,front,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,insts,n,p,scale(rd,-1.f),graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount);
-    if(sssExitLambert){
-      sssExitLambert=false;
+    PtMat m=ptResolveMaterial(tri,bu,bv,ii,front,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,insts,n,p,scale(S->rd,-1.f),graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount);
+    if(S->sssExitLambert){
+      S->sssExitLambert=false;
       m.base=mk(1.f,1.f,1.f);m.emission=mk(0.f,0.f,0.f);m.metal=0.f;m.rough=1.f;
       m.transmission=0.f;m.subsurface=0.f;m.specularWeight=0.f;m.coatWeight=0.f;
       m.sheenWeight=0.f;m.thinFilmWeight=0.f;m.dispersion=0.f;m.thinWalled=0.f;
       m.volumeDensity=0.f;m.opacity=1.f;m.authoredOpacity=1.f;m.implicitGlass=0.f;m.coatDarkening=0.f;
     }
     if(m.alphaMode>1.5f&&m.opacity<1.f&&m.implicitGlass<.5f&&
-       transparentEvents<16&&rndf(&seed)>=m.opacity){
-      ro=add(ro,scale(rd,t+1e-4f));++transparentEvents;--bounce;continue;
+       S->transparentEvents<16&&rndf(&S->seed)>=m.opacity){
+      S->ro=add(S->ro,scale(S->rd,t+1e-4f));++S->transparentEvents;--S->bounce;goto lu_next;
     }
     // Production paths use the authored interpolated shading normal and the
     // same semantic/MaterialX tangent-space normal routes as preview shading.
@@ -1880,7 +1882,7 @@ __device__ __noinline__ F3 productionPath(
                    nv[1]*w0+nv[4]*bu+nv[7]*bv,
                    nv[2]*w0+nv[5]*bu+nv[8]*bv);
       F3 smooth=norm3(xfNrm(insts[ii].w2o,localN));
-      if(dot3(smooth,rd)>0.f)smooth=scale(smooth,-1.f);
+      if(dot3(smooth,S->rd)>0.f)smooth=scale(smooth,-1.f);
       if(dot3(smooth,gn)*dot3(n,gn)>0.f)n=smooth;
     }
     const F3 smoothNormal=n;
@@ -1913,12 +1915,12 @@ __device__ __noinline__ F3 productionPath(
       coatN=n;int coatNormalTex=matTex?matTex[mid*LIGHTUSD_GPU_MATERIAL_TEX_SLOTS+11]:-1;if(coatNormalTex>=0&&tp){LU_DEV const float* cuv=(int)(tp[146]+.5f)==1&&uvs1?uv1v:uv0;float cu=cuv[0]*w0+cuv[2]*bu+cuv[4]*bv,cv=cuv[1]*w0+cuv[3]*bu+cuv[5]*bv;xformUv(tp,140,cu,cv,&cu,&cv);F4 cn=sampleMaterialTexture(texels,textures,numTextures,coatNormalTex,cu,cv,(unsigned)tri,0.f,mk4(.5f,.5f,1.f,1.f));F3 ctn=mk(cn.x*tp[147]+tp[151],cn.y*tp[148]+tp[152],cn.z*tp[149]+tp[153]);coatN=norm3(add(add(scale(tangent,ctn.x),scale(bitangent,ctn.y)),scale(n,ctn.z)));}
     }
     // The specular PDF is defined only for the visible shading hemisphere.
-    if(!(dot3(n,geomN)>0.f && dot3(n,rd)<-1e-6f))n=smoothNormal;
-    if(!(dot3(coatN,geomN)>0.f && dot3(coatN,rd)<-1e-6f))coatN=n;
-    L=add(L,ptMul(beta,m.emission));
+    if(!(dot3(n,geomN)>0.f && dot3(n,S->rd)<-1e-6f))n=smoothNormal;
+    if(!(dot3(coatN,geomN)>0.f && dot3(coatN,S->rd)<-1e-6f))coatN=n;
+    S->L=add(S->L,ptMul(S->beta,m.emission));
     bool dielectricDelta=m.transmission>.999f&&m.metal<.001f&&m.rough<=.021f&&m.coatWeight<=0.f;
     bool neeMisPending=false;F3 neeMisC=mk(0.f,0.f,0.f),neeMisDir=mk(0.f,0.f,1.f);float neeMisLightPdf=0.f;
-    previousEligiblePower=0.f;
+    S->previousEligiblePower=0.f;
     if(!dielectricDelta&&lightParams&&numLights>0){
       float eligiblePower=0.f;int li=0;
       for(int candidate=0;candidate<numLights;++candidate){
@@ -1927,9 +1929,9 @@ __device__ __noinline__ F3 productionPath(
         bool linked=candidate<32?((insts[ii].directLightMask&(1u<<candidate))!=0):((candidateFlags&(1<<5))!=0);
         float area=cp[23]>1e-7f?cp[23]:1.f;
         float power=ptLum(mk(cp[12],cp[13],cp[14]))*area;
-        if(ct!=6&&linked&&power>1e-8f){eligiblePower+=power;if(rndf(&seed)<power/eligiblePower)li=candidate;}
+        if(ct!=6&&linked&&power>1e-8f){eligiblePower+=power;if(rndf(&S->seed)<power/eligiblePower)li=candidate;}
       }
-      previousEligiblePower=eligiblePower;
+      S->previousEligiblePower=eligiblePower;
       if(eligiblePower>0.f){
         LU_DEV const float* lp=&lightParams[li*80];int lt=(int)(lp[0]+.5f);
         float lightArea=lp[23]>1e-7f?lp[23]:1.f;
@@ -1942,14 +1944,14 @@ __device__ __noinline__ F3 productionPath(
           float limit=cosf(fminf(fmaxf(lp[11],0.f),360.f)*.00872664626f);
           if(limit<1.f){
             F3 tangent,bitangent;ptBasis(ld,&tangent,&bitangent);
-            float z=1.f-rndf(&seed)*(1.f-limit),phi=6.28318530718f*rndf(&seed);
+            float z=1.f-rndf(&S->seed)*(1.f-limit),phi=6.28318530718f*rndf(&S->seed);
             float r=sqrtf(fmaxf(0.f,1.f-z*z));
             ld=add(scale(ld,z),add(scale(tangent,r*cosf(phi)),scale(bitangent,r*sinf(phi))));
             att=limit>=0.f?2.f/(1.f+limit):2.f*(1.f-limit)/(1.f+limit*limit);
           }
         } else{F3 q,geometryNormal=mk(0.f,0.f,0.f);
-          if(lt==7){if(!sampleGeometryLight(lp,tris,insts,mats,matPbr,numMats,&seed,&q,&geometryNormal,&lightEmission,&geometryArea))continue;}
-          else q=sampleLightPosition(lp,lt==8?3:lt,&seed);
+          if(lt==7){if(!sampleGeometryLight(lp,tris,insts,mats,matPbr,numMats,&S->seed,&q,&geometryNormal,&lightEmission,&geometryArea))goto lu_next;}
+          else q=sampleLightPosition(lp,lt==8?3:lt,&S->seed);
           F3 v=sub(q,p);float d2=fmaxf(dot3(v,v),1e-6f);maxT=sqrtf(d2);ld=scale(v,1.f/maxT);att=1.f/d2;
           F3 center=mk(lp[4],lp[5],lp[6]),axisZ=norm3(mk(lp[48],lp[49],lp[50]));
           if(lt==1)emitterCos=fmaxf(dot3(norm3(sub(q,center)),scale(ld,-1.f)),0.f);
@@ -1978,8 +1980,8 @@ __device__ __noinline__ F3 productionPath(
           if(st<0&&((lflags&2)==0||
                     gsShadowK(gsS,gsN,gsC,gsChunks,add(p,scale(n,1e-4f)),ld,
                              fmaxf(maxT-2e-4f,1e-4f),
-                             gsPointSeed(p,(unsigned)li*977u+(unsigned)bounce),gsTime)>0.f)){
-            F3 v=scale(rd,-1.f);
+                             gsPointSeed(p,(unsigned)li*977u+(unsigned)S->bounce),gsTime)>0.f)){
+            F3 v=scale(S->rd,-1.f);
             float r=(m.ior-1.f)/(m.ior+1.f),dielectricF0=r*r;
             F3 dielectric=scale(m.specularColor,dielectricF0*m.specularWeight);
             F3 f0=mk(dielectric.x+(m.base.x-dielectric.x)*m.metal,
@@ -1991,10 +1993,10 @@ __device__ __noinline__ F3 productionPath(
             F3 E=scale(lightEmission,att*areaFactor*emitterCos*shape*nl/fmaxf(selectPdf,1e-8f));
             // The BSDF-sampled side can only find disk/rect lights on a
             // traced next segment outside media; elsewhere keep full weight.
-            if((lt==2||lt==3)&&bounce+1<maxDepth&&mediumDepth==0&&!inSubsurface){
-              neeMisPending=true;neeMisC=ptMul(beta,ptMul(brdf,E));neeMisDir=ld;
+            if((lt==2||lt==3)&&S->bounce+1<maxDepth&&S->mediumDepth==0&&!S->inSubsurface){
+              neeMisPending=true;neeMisC=ptMul(S->beta,ptMul(brdf,E));neeMisDir=ld;
               neeMisLightPdf=selectPdf/(fmaxf(att,1e-30f)*areaFactor*fmaxf(emitterCos,1e-6f));
-            }else L=add(L,ptMul(beta,ptMul(brdf,E)));
+            }else S->L=add(S->L,ptMul(S->beta,ptMul(brdf,E)));
           }
         }
       }
@@ -2004,18 +2006,18 @@ __device__ __noinline__ F3 productionPath(
     F3 f0=mk(dielectric.x+(m.base.x-dielectric.x)*m.metal,
              dielectric.y+(m.base.y-dielectric.y)*m.metal,
              dielectric.z+(m.base.z-dielectric.z)*m.metal);
-    f0=applyThinFilm(f0,fmaxf(dot3(n,scale(rd,-1.f)),0.f),m.thinFilmWeight,m.thinFilmThickness,m.thinFilmIor);
+    f0=applyThinFilm(f0,fmaxf(dot3(n,scale(S->rd,-1.f)),0.f),m.thinFilmWeight,m.thinFilmThickness,m.thinFilmIor);
     F3 diffuseC=scale(m.base,(1.f-m.metal)*(1.f-m.transmission)*(1.f-m.subsurface));
     F3 sheenC=scale(m.sheenColor,m.sheenWeight*(1.f-m.metal)*(1.f-m.transmission));
     F3 interfaceTransmission=m.transmissionDepth>0.f?mk(1.f,1.f,1.f):m.transmissionColor;F3 transmissionC=scale(interfaceTransmission,m.transmission*(1.f-m.metal));
-    bool exiting=(mediumDepth>0&&mediumInstance[mediumDepth]==ii)||(!front&&mediumDepth==0);float interfaceEtaI=exiting&&mediumDepth==0?m.ior:mediumIor[mediumDepth],interfaceEtaT=exiting?mediumIor[mediumDepth>0?mediumDepth-1:0]:m.ior;float interfaceFr=fresnelDielectric(fmaxf(dot3(n,scale(rd,-1.f)),0.f),interfaceEtaI,interfaceEtaT),interfaceScale=interfaceFr/fmaxf(df0,1e-6f);F3 interfaceF=mk(fminf(fmaxf(f0.x*interfaceScale,0.f),1.f),fminf(fmaxf(f0.y*interfaceScale,0.f),1.f),fminf(fmaxf(f0.z*interfaceScale,0.f),1.f));transmissionC=mk(transmissionC.x*(1.f-interfaceF.x),transmissionC.y*(1.f-interfaceF.y),transmissionC.z*(1.f-interfaceF.z));
-    float subsurfaceEntry=(subsurfaceEvents<maxSubsurfaceEvents?m.subsurface:0.f)*
+    bool exiting=(S->mediumDepth>0&&S->mediumInstance[S->mediumDepth]==ii)||(!front&&S->mediumDepth==0);float interfaceEtaI=exiting&&S->mediumDepth==0?m.ior:S->mediumIor[S->mediumDepth],interfaceEtaT=exiting?S->mediumIor[S->mediumDepth>0?S->mediumDepth-1:0]:m.ior;float interfaceFr=fresnelDielectric(fmaxf(dot3(n,scale(S->rd,-1.f)),0.f),interfaceEtaI,interfaceEtaT),interfaceScale=interfaceFr/fmaxf(df0,1e-6f);F3 interfaceF=mk(fminf(fmaxf(f0.x*interfaceScale,0.f),1.f),fminf(fmaxf(f0.y*interfaceScale,0.f),1.f),fminf(fmaxf(f0.z*interfaceScale,0.f),1.f));transmissionC=mk(transmissionC.x*(1.f-interfaceF.x),transmissionC.y*(1.f-interfaceF.y),transmissionC.z*(1.f-interfaceF.z));
+    float subsurfaceEntry=(S->subsurfaceEvents<maxSubsurfaceEvents?m.subsurface:0.f)*
                           (1.f-m.metal)*(1.f-m.transmission);
     // Subsurface sits under the specular layer exactly like the diffuse base
     // (1 - Fv with the specular_weight effective-IOR Fresnel). Using
     // 1 - specular_weight*F(ior) let too much light into the walk at grazing:
     // bubblegum (specular_weight 0.383) came out red +1%, blue +2%.
-    F3 sssFv=ptFresnelOpenPbr(fmaxf(dot3(n,scale(rd,-1.f)),0.f),f0,&m);
+    F3 sssFv=ptFresnelOpenPbr(fmaxf(dot3(n,scale(S->rd,-1.f)),0.f),f0,&m);
     F3 subsurfaceC=ptMul(mk(1.f-sssFv.x,1.f-sssFv.y,1.f-sssFv.z),
                          mk(subsurfaceEntry,subsurfaceEntry,subsurfaceEntry));
     float coatR=(m.coatIor-1.f)/(m.coatIor+1.f);
@@ -2025,14 +2027,14 @@ __device__ __noinline__ F3 productionPath(
     // For near-smooth glass use the same exact dielectric Fresnel factor for
     // reflection and transmission, including total internal reflection.
     float wg=ptLum(dielectricDelta?interfaceF:f0),wc=ptLum(coatC),sum=wd+wt+ws+wg+wc;
-    if(sum<=1e-7f){if(neeMisPending)L=add(L,neeMisC);break;}
+    if(sum<=1e-7f){if(neeMisPending)S->L=add(S->L,neeMisC);{S->alive=0;return;}}
     float diffuseP=wd/sum,glossyP=dielectricDelta?0.f:wg/sum,coatP=wc/sum;
     if(neeMisPending){
       // Same mixture pdf the reflection sampler below assigns to neeMisDir.
       float bsdfPdf=0.f;
-      ptEvaluateReflection(m,n,coatN,scale(rd,-1.f),neeMisDir,diffuseC,f0,sheenC,coatF0,
+      ptEvaluateReflection(m,n,coatN,scale(S->rd,-1.f),neeMisDir,diffuseC,f0,sheenC,coatF0,
                            m.coatWeight,diffuseP,glossyP,coatP,&bsdfPdf);
-      L=add(L,scale(neeMisC,ptPowerHeuristic(neeMisLightPdf,bsdfPdf)));
+      S->L=add(S->L,scale(neeMisC,ptPowerHeuristic(neeMisLightPdf,bsdfPdf)));
     }
     float envPdf=0.f;
     // Transmission-dominant interfaces already sample the environment through
@@ -2045,13 +2047,13 @@ __device__ __noinline__ F3 productionPath(
     // depth budgets systematically loses low-energy environment reflections
     // on transmissive surfaces.
     if(!dielectricDelta&&(maxDepth>6||reflectionFraction>=.08f)){
-      F3 envDir=ptSampleEnvironment(lightParams,numLights,clear,&seed,&envPdf,
-          texels,textures,numTextures,environmentWeightTotal,
-          environmentWeightMax);
+      F3 envDir=ptSampleEnvironment(lightParams,numLights,clear,&S->seed,&envPdf,
+          texels,textures,numTextures,S->environmentWeightTotal,
+          S->environmentWeightMax);
       float envNl=fmaxf(dot3(n,envDir),0.f);
       if(envNl>0.f&&dot3(geomN,envDir)>0.f){
       float reflectionPdf=0.f;F3 reflection=ptEvaluateReflection(
-          m,n,coatN,scale(rd,-1.f),envDir,diffuseC,f0,sheenC,coatF0,m.coatWeight,
+          m,n,coatN,scale(S->rd,-1.f),envDir,diffuseC,f0,sheenC,coatF0,m.coatWeight,
           diffuseP,glossyP,
           coatP,&reflectionPdf);
       int et=-1,ei=-1;float eu=0.f,ev=0.f;
@@ -2060,28 +2062,28 @@ __device__ __noinline__ F3 productionPath(
           matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,
           uvs,uvs1,-1,false);
       if(et<0&&gsShadowK(gsS,gsN,gsC,gsChunks,add(p,scale(n,1e-4f)),envDir,
-                         1e30f,gsPointSeed(p,0x51ed27u+(unsigned)bounce),gsTime)>0.f){
+                         1e30f,gsPointSeed(p,0x51ed27u+(unsigned)S->bounce),gsTime)>0.f){
         float mis=ptPowerHeuristic(envPdf,reflectionPdf);
-        F3 c=ptMul(ptMul(beta,reflection),ptEnvironment(lightParams,numLights,envDir,clear,texels,textures,numTextures,false));
-        L=add(L,scale(c,envNl*mis/envPdf));}
+        F3 c=ptMul(ptMul(S->beta,reflection),ptEnvironment(lightParams,numLights,envDir,clear,texels,textures,numTextures,false));
+        S->L=add(S->L,scale(c,envNl*mis/envPdf));}
       }
     }
-    float xi=rndf(&seed)*sum;F3 nd,w;float side=1.f;bool reflectionSample=false;
+    float xi=rndf(&S->seed)*sum;F3 nd,w;float side=1.f;bool reflectionSample=false;
     if((xi-=wt)<0.f){
-      ++transmissionEvents;
-      float prob=wt/sum;if(heroChannel<0&&m.dispersion>0.f&&m.dispersionAbbe>0.f){heroChannel=(int)(rndf(&seed)*3.f);if(heroChannel>2)heroChannel=2;F3 hero=heroChannel==0?mk(3.f,0.f,0.f):(heroChannel==1?mk(0.f,3.f,0.f):mk(0.f,0.f,3.f));transmissionC=ptMul(transmissionC,hero);}float materialIor=ptSpectralIor(m.ior,m.dispersionAbbe,m.dispersion,heroChannel<0?1:heroChannel);float incidentIor=exiting&&mediumDepth==0?materialIor:mediumIor[mediumDepth],transmittedIor=exiting?mediumIor[mediumDepth>0?mediumDepth-1:0]:materialIor;float eta=m.thinWalled>.5f?1.f:incidentIor/transmittedIor,c=-dot3(n,rd);
+      ++S->transmissionEvents;
+      float prob=wt/sum;if(S->heroChannel<0&&m.dispersion>0.f&&m.dispersionAbbe>0.f){S->heroChannel=(int)(rndf(&S->seed)*3.f);if(S->heroChannel>2)S->heroChannel=2;F3 hero=S->heroChannel==0?mk(3.f,0.f,0.f):(S->heroChannel==1?mk(0.f,3.f,0.f):mk(0.f,0.f,3.f));transmissionC=ptMul(transmissionC,hero);}float materialIor=ptSpectralIor(m.ior,m.dispersionAbbe,m.dispersion,S->heroChannel<0?1:S->heroChannel);float incidentIor=exiting&&S->mediumDepth==0?materialIor:S->mediumIor[S->mediumDepth],transmittedIor=exiting?S->mediumIor[S->mediumDepth>0?S->mediumDepth-1:0]:materialIor;float eta=m.thinWalled>.5f?1.f:incidentIor/transmittedIor,c=-dot3(n,S->rd);
       float k=1.f-eta*eta*(1.f-c*c);
-      nd=m.thinWalled>.5f?rd:(k<0.f?ptReflect(rd,n):norm3(add(scale(rd,eta),scale(n,eta*c-sqrtf(k)))));
-      w=scale(transmissionC,1.f/fmaxf(prob,1e-6f));side=dot3(nd,geomN)<0.f?-1.f:1.f;if(k>=0.f&&m.thinWalled<.5f){if(!exiting&&mediumDepth<7){++mediumDepth;mediumIor[mediumDepth]=materialIor;F3 sigmaS=scale(m.volumeAlbedo,m.volumeDensity);F3 extinction=mk(m.volumeDensity,m.volumeDensity,m.volumeDensity);if(m.transmissionDepth>0.f){float depth=m.transmissionDepth;F3 muT=mk(-logf(fminf(fmaxf(m.transmissionColor.x,1e-6f),1.f))/depth,-logf(fminf(fmaxf(m.transmissionColor.y,1e-6f),1.f))/depth,-logf(fminf(fmaxf(m.transmissionColor.z,1e-6f),1.f))/depth);F3 muS=scale(mk(fmaxf(m.transmissionScatter.x,0.f),fmaxf(m.transmissionScatter.y,0.f),fmaxf(m.transmissionScatter.z,0.f)),1.f/depth);F3 muA=sub(muT,muS);float minA=fminf(muA.x,fminf(muA.y,muA.z));if(minA<0.f)muA=sub(muA,mk(minA,minA,minA));sigmaS=add(sigmaS,muS);extinction=add(extinction,add(muA,muS));}mediumSigma[mediumDepth]=extinction;mediumSigmaS[mediumDepth]=sigmaS;mediumEmission[mediumDepth]=m.volumeEmission;mediumG[mediumDepth]=m.transmissionScatterG;mediumInstance[mediumDepth]=ii;}else if(exiting){--mediumDepth;}}previousDelta=true;
+      nd=m.thinWalled>.5f?S->rd:(k<0.f?ptReflect(S->rd,n):norm3(add(scale(S->rd,eta),scale(n,eta*c-sqrtf(k)))));
+      w=scale(transmissionC,1.f/fmaxf(prob,1e-6f));side=dot3(nd,geomN)<0.f?-1.f:1.f;if(k>=0.f&&m.thinWalled<.5f){if(!exiting&&S->mediumDepth<7){++S->mediumDepth;S->mediumIor[S->mediumDepth]=materialIor;F3 sigmaS=scale(m.volumeAlbedo,m.volumeDensity);F3 extinction=mk(m.volumeDensity,m.volumeDensity,m.volumeDensity);if(m.transmissionDepth>0.f){float depth=m.transmissionDepth;F3 muT=mk(-logf(fminf(fmaxf(m.transmissionColor.x,1e-6f),1.f))/depth,-logf(fminf(fmaxf(m.transmissionColor.y,1e-6f),1.f))/depth,-logf(fminf(fmaxf(m.transmissionColor.z,1e-6f),1.f))/depth);F3 muS=scale(mk(fmaxf(m.transmissionScatter.x,0.f),fmaxf(m.transmissionScatter.y,0.f),fmaxf(m.transmissionScatter.z,0.f)),1.f/depth);F3 muA=sub(muT,muS);float minA=fminf(muA.x,fminf(muA.y,muA.z));if(minA<0.f)muA=sub(muA,mk(minA,minA,minA));sigmaS=add(sigmaS,muS);extinction=add(extinction,add(muA,muS));}S->mediumSigma[S->mediumDepth]=extinction;S->mediumSigmaS[S->mediumDepth]=sigmaS;S->mediumEmission[S->mediumDepth]=m.volumeEmission;S->mediumG[S->mediumDepth]=m.transmissionScatterG;S->mediumInstance[S->mediumDepth]=ii;}else if(exiting){--S->mediumDepth;}}S->previousDelta=true;
     }else if((xi-=ws)<0.f){
       float prob=ws/sum;
       w=scale(subsurfaceC,1.f/fmaxf(prob,1e-6f));
-      subsurfaceG=fminf(fmaxf(m.subsurfaceAnisotropy+m.subsurfaceScatterAnisotropy,-.95f),.95f);sssAl=ptObservedToScatterAlbedo(m.subsurfaceColor,subsurfaceG);sssColor=m.subsurfaceColor;sssW=mk(1.f,1.f,1.f);
+      S->subsurfaceG=fminf(fmaxf(m.subsurfaceAnisotropy+m.subsurfaceScatterAnisotropy,-.95f),.95f);S->sssAl=ptObservedToScatterAlbedo(m.subsurfaceColor,S->subsurfaceG);S->sssColor=m.subsurfaceColor;S->sssW=mk(1.f,1.f,1.f);
       {float rmax=fmaxf(m.radius.x,fmaxf(m.radius.y,m.radius.z));
-       sssSt=mk(m.radius.x>1e-7f&&m.radius.x>1e-4f*rmax?1.f/m.radius.x:0.f,
+       S->sssSt=mk(m.radius.x>1e-7f&&m.radius.x>1e-4f*rmax?1.f/m.radius.x:0.f,
                 m.radius.y>1e-7f&&m.radius.y>1e-4f*rmax?1.f/m.radius.y:0.f,
                 m.radius.z>1e-7f&&m.radius.z>1e-4f*rmax?1.f/m.radius.z:0.f);}
-      beta=ptMul(beta,w);previousDelta=true;++subsurfaceEvents;
+      S->beta=ptMul(S->beta,w);S->previousDelta=true;++S->subsurfaceEvents;
       {
         // Zero-radius channels have no transport: they reflect as a diffuse of
         // subsurface_color at the entry point. Split them from the walked
@@ -2089,51 +2091,72 @@ __device__ __noinline__ F3 productionPath(
         // so each channel stays unbiased) instead of carrying them along the
         // walk, where an absorbed long walk of another channel killed them
         // (bubblegum's zero-radius green came out -5%).
-        F3 act=mk(sssSt.x>0.f?1.f:0.f,sssSt.y>0.f?1.f:0.f,sssSt.z>0.f?1.f:0.f);
+        F3 act=mk(S->sssSt.x>0.f?1.f:0.f,S->sssSt.y>0.f?1.f:0.f,S->sssSt.z>0.f?1.f:0.f);
         float nact=act.x+act.y+act.z,qd=(3.f-nact)/3.f;
-        if(qd>0.f&&rndf(&seed)<qd){
-          beta=ptMul(beta,scale(mk((1.f-act.x)*m.subsurfaceColor.x,(1.f-act.y)*m.subsurfaceColor.y,
+        if(qd>0.f&&rndf(&S->seed)<qd){
+          S->beta=ptMul(S->beta,scale(mk((1.f-act.x)*m.subsurfaceColor.x,(1.f-act.y)*m.subsurfaceColor.y,
                                    (1.f-act.z)*m.subsurfaceColor.z),1.f/qd));
-          ro=add(p,scale(geomN,1e-4f));rd=ptCosine(n,&seed);continue;
+          S->ro=add(p,scale(geomN,1e-4f));S->rd=ptCosine(n,&S->seed);goto lu_next;
         }
-        beta=ptMul(beta,scale(act,1.f/(1.f-qd)));
+        S->beta=ptMul(S->beta,scale(act,1.f/(1.f-qd)));
       }
       // Start just under the geometric surface: a 1e-4 offset along the
       // shading normal was ~5% of a short mfp (bubblegum blue 0.0022) and
       // could leave the start point outside where shading and geometric
       // normals differ (blue +0.9% vs lightrt).
-      ro=add(p,scale(geomN,-1e-5f));rd=ptSssEntryDir(n,geomN,scale(rd,-1.f),m.rough,m.ior,m.specularWeight,&seed);
-      inSubsurface=true;continue;
+      S->ro=add(p,scale(geomN,-1e-5f));S->rd=ptSssEntryDir(n,geomN,scale(S->rd,-1.f),m.rough,m.ior,m.specularWeight,&S->seed);
+      S->inSubsurface=true;goto lu_next;
     }else if((xi-=wc)<0.f){
-      float pdf=0.f;F3 v=scale(rd,-1.f);
-      nd=ptSampleGgx(coatN,v,m.coatRoughness,m.coatAnisotropy,m.coatRotation,&seed,&pdf);
-      float nl=fmaxf(dot3(coatN,nd),0.f);if(nl<=0.f||pdf<=1e-8f)break;reflectionSample=true;previousDelta=false;
+      float pdf=0.f;F3 v=scale(S->rd,-1.f);
+      nd=ptSampleGgx(coatN,v,m.coatRoughness,m.coatAnisotropy,m.coatRotation,&S->seed,&pdf);
+      float nl=fmaxf(dot3(coatN,nd),0.f);if(nl<=0.f||pdf<=1e-8f){S->alive=0;return;}reflectionSample=true;S->previousDelta=false;
     }else if((xi-=wg)<0.f){
-      if(dielectricDelta){nd=ptReflect(rd,n);w=scale(interfaceF,1.f/fmaxf(wg/sum,1e-6f));previousDelta=true;}
-      else{float pdf=0.f;F3 v=scale(rd,-1.f);
-      nd=ptSampleGgx(n,v,m.rough,m.anisotropy,m.anisotropyRotation,&seed,&pdf);
-      float nl=fmaxf(dot3(n,nd),0.f);if(nl<=0.f||pdf<=1e-8f)break;reflectionSample=true;previousDelta=false;}
+      if(dielectricDelta){nd=ptReflect(S->rd,n);w=scale(interfaceF,1.f/fmaxf(wg/sum,1e-6f));S->previousDelta=true;}
+      else{float pdf=0.f;F3 v=scale(S->rd,-1.f);
+      nd=ptSampleGgx(n,v,m.rough,m.anisotropy,m.anisotropyRotation,&S->seed,&pdf);
+      float nl=fmaxf(dot3(n,nd),0.f);if(nl<=0.f||pdf<=1e-8f){S->alive=0;return;}reflectionSample=true;S->previousDelta=false;}
     }else{
-      nd=ptCosine(n,&seed);reflectionSample=true;previousDelta=false;
+      nd=ptCosine(n,&S->seed);reflectionSample=true;S->previousDelta=false;
     }
-    if(reflectionSample){if(dot3(geomN,nd)<=0.f)break;float mixturePdf=0.f;F3 reflection=ptEvaluateReflection(m,n,coatN,scale(rd,-1.f),nd,
-        diffuseC,f0,sheenC,coatF0,m.coatWeight,diffuseP,glossyP,coatP,&mixturePdf);float nl=fmaxf(dot3(n,nd),0.f);if(mixturePdf<=1e-8f||nl<=0.f)break;w=scale(reflection,nl/mixturePdf);previousBsdfPdf=mixturePdf;previousEnvironmentPdf=ptEnvironmentPdf(lightParams,numLights,clear,nd,texels,textures,numTextures,environmentWeightTotal);
-    }else{previousBsdfPdf=0.f;previousEnvironmentPdf=0.f;}
-    beta=ptMul(beta,w);if(ptMax(beta)<1e-5f)break;
+    if(reflectionSample){if(dot3(geomN,nd)<=0.f){S->alive=0;return;}float mixturePdf=0.f;F3 reflection=ptEvaluateReflection(m,n,coatN,scale(S->rd,-1.f),nd,
+        diffuseC,f0,sheenC,coatF0,m.coatWeight,diffuseP,glossyP,coatP,&mixturePdf);float nl=fmaxf(dot3(n,nd),0.f);if(mixturePdf<=1e-8f||nl<=0.f){S->alive=0;return;}w=scale(reflection,nl/mixturePdf);S->previousBsdfPdf=mixturePdf;S->previousEnvironmentPdf=ptEnvironmentPdf(lightParams,numLights,clear,nd,texels,textures,numTextures,S->environmentWeightTotal);
+    }else{S->previousBsdfPdf=0.f;S->previousEnvironmentPdf=0.f;}
+    S->beta=ptMul(S->beta,w);if(ptMax(S->beta)<1e-5f){S->alive=0;return;}
     bool transmissionRoulette=false;
     // Interactive paths commonly finish their useful dielectric work after
     // entering and leaving one shell. Continue deeper paths stochastically
     // (with reciprocal weighting, so the estimator remains unbiased) instead
     // of carrying almost every glass ray through bounces five and six. Final
     // quality uses maxDepth>6 and deliberately keeps the full path budget.
-    if(maxDepth<=6&&transmissionEvents>=2&&bounce+1>=3){
+    if(maxDepth<=6&&S->transmissionEvents>=2&&S->bounce+1>=3){
       const float survive=.625f;
-      if(rndf(&seed)>survive)break;
-      beta=scale(beta,1.f/survive);transmissionRoulette=true;
+      if(rndf(&S->seed)>survive){S->alive=0;return;}
+      S->beta=scale(S->beta,1.f/survive);transmissionRoulette=true;
     }
-    if(!transmissionRoulette&&bounce+1>=rrDepth){float survive=fminf(fmaxf(ptMax(beta),.05f),.95f);if(rndf(&seed)>survive)break;beta=scale(beta,1.f/survive);}previousLightMask=insts[ii].directLightMask;if(side!=0.f)ro=add(p,scale(geomN,side*1e-4f));rd=nd;
+    if(!transmissionRoulette&&S->bounce+1>=rrDepth){float survive=fminf(fmaxf(ptMax(S->beta),.05f),.95f);if(rndf(&S->seed)>survive){S->alive=0;return;}S->beta=scale(S->beta,1.f/survive);}S->previousLightMask=insts[ii].directLightMask;if(side!=0.f)S->ro=add(p,scale(geomN,side*1e-4f));S->rd=nd;
   }
-  return L;
+lu_next:
+  ++S->bounce;
+  if(S->bounce>=maxDepth)S->alive=0;
+}
+
+__device__ __noinline__ F3 productionPath(
+    LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,
+    LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,
+    LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,
+    LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,
+    LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,
+    LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 ro,F3 rd,F3 clear,
+    unsigned seed,int maxDepth,int rrDepth,int maxSubsurfaceEvents,
+    float graphSceneTime,float graphSceneFrame,
+    LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,
+    int geomPropCount,
+    LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,
+    int gsChunks,float gsTime){
+  PtPath S;
+  ptPathInit(&S,ro,rd,seed,maxDepth,clear,lightParams,numLights,texels,textures,numTextures);
+  while(S.alive)ptPathStep(&S,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime);
+  return S.L;
 }
 
 // Bounded underlay shading for primary alpha layers. The nearest layer keeps
