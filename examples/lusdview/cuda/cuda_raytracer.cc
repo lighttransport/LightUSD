@@ -510,6 +510,8 @@ void CudaRayTracer::freeRuntime() {
     }
     if (wfShade_) cuMemFree(static_cast<CUdeviceptr>(wfShade_));
     wfShade_ = 0;
+    if (wfCutout_) cuMemFree(static_cast<CUdeviceptr>(wfCutout_));
+    wfCutout_ = 0;
     if (wfStates_) cuMemFree(static_cast<CUdeviceptr>(wfStates_));
     wfStates_ = 0;
     wfStatesBytes_ = 0;
@@ -816,6 +818,8 @@ void CudaRayTracer::bindWavefront() {
   wfStateBytes_ = wfShadeBytes_ = 0;
   for (auto& v : wfStatesVars_) v = 0;
   for (auto& v : wfShadeVars_) v = 0;
+  for (auto& v : wfCutoutVars_) v = 0;
+  wfCutoutKernel_ = nullptr;
   wfAliveVar_ = 0;
   if (!pathModule_) return;
   size_t size = 0;
@@ -838,19 +842,26 @@ void CudaRayTracer::bindWavefront() {
           CUDA_SUCCESS ||
       !global(pathModule_, "luWfStates", &wfStatesVars_[0]) ||
       !u32(pathModule_, "luWfStateBytes", &wfStateBytes_) ||
-      !u32(pathModule_, "luWfShadeBytes", &wfShadeBytes_))
+      !u32(pathModule_, "luWfShadeBytes", &wfShadeBytes_) ||
+      !u32(pathModule_, "luWfCutoutBytes", &wfCutoutBytes_))
     return;
   for (int k = 0; k < 3; ++k) {
     unsigned stateBytes = 0, shadeBytes = 0;
     if (!wfModules_[k] || !wfKernels_[k] ||
         !global(wfModules_[k], "luWfStates", &wfStatesVars_[k + 1]) ||
         !global(wfModules_[k], "luWfShade", &wfShadeVars_[k]) ||
+        !global(wfModules_[k], "luWfCutout", &wfCutoutVars_[k]) ||
         !u32(wfModules_[k], "luWfStateBytes", &stateBytes) ||
         !u32(wfModules_[k], "luWfShadeBytes", &shadeBytes) ||
         stateBytes != wfStateBytes_ || shadeBytes != wfShadeBytes_)
       return;
   }
   if (!global(wfModules_[2], "luWfAlive", &wfAliveVar_)) return;
+  CUfunction cutout = nullptr;
+  if (cuModuleGetFunction(&cutout, reinterpret_cast<CUmodule>(wfModules_[1]),
+                          "pt_wf_cutout") != CUDA_SUCCESS)
+    return;
+  wfCutoutKernel_ = cutout;
   wfFinish_ = finish;
   wfReady_ = true;
 }
@@ -882,7 +893,8 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
     return true;
   };
   if (!grow(&wfStates_, &wfStatesBytes_, pixels * wfStateBytes_) ||
-      !grow(&wfShade_, &wfShadeBytesAlloc_, pixels * wfShadeBytes_)) {
+      !grow(&wfShade_, &wfShadeBytesAlloc_, pixels * wfShadeBytes_) ||
+      !grow(&wfCutout_, &wfCutoutBytesAlloc_, pixels * wfCutoutBytes_)) {
     if (err) *err = "CUDA wavefront buffer allocation failed";
     return false;
   }
@@ -908,6 +920,14 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
     if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(var), &shade, sizeof(shade), stream),
             "bind"))
       return false;
+  // Graph-cutout decisions (see PtCutout): bound in every phase program,
+  // cleared per sample.
+  const CUdeviceptr cutout = static_cast<CUdeviceptr>(wfCutout_);
+  for (uint64_t var : wfCutoutVars_)
+    if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(var), &cutout, sizeof(cutout), stream),
+            "bind"))
+      return false;
+  if (!ok(cuMemsetD8Async(cutout, 0, pixels * wfCutoutBytes_, stream), "clear")) return false;
   if (!launch(pathKernel_, "start")) return false;
   // The live count (pt_wf_shade) is read back every other iteration; an
   // iteration with no live path costs three empty grids.
@@ -921,7 +941,7 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
     }
     if (!ok(cuMemcpyHtoDAsync(aliveVar, &zero, sizeof(zero), stream), "reset") ||
         !launch(wfKernels_[0], "intersect") || !launch(wfKernels_[1], "material") ||
-        !launch(wfKernels_[2], "shade"))
+        !launch(wfKernels_[2], "shade") || !launch(wfCutoutKernel_, "cutout"))
       return false;
   }
   CUdeviceptr none = 0;

@@ -155,6 +155,11 @@ class CudaRayTracer {
   bool wfReady_{false};
   uint64_t wfStatesVars_[4]{};  // luWfStates in path + 3 phase modules
   uint64_t wfShadeVars_[3]{};   // luWfShade in the phase modules
+  uint64_t wfCutoutVars_[3]{};  // luWfCutout in the phase modules
+  void* wfCutoutKernel_{nullptr};  // pt_wf_cutout (material program)
+  uint64_t wfCutout_{0};
+  size_t wfCutoutBytesAlloc_{0};
+  unsigned wfCutoutBytes_{0};
   uint64_t wfAliveVar_{0}, wfStates_{0}, wfShade_{0};
   size_t wfStatesBytes_{0}, wfShadeBytesAlloc_{0};
   unsigned wfStateBytes_{0}, wfShadeBytes_{0};
