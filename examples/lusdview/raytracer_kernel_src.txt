@@ -1931,8 +1931,6 @@ __device__ unsigned gsPointSeed(F3 p, unsigned salt) {
 typedef struct PtPath {
   F3 L,beta,ro,rd;
   F3 sssSt,sssAl,sssW,sssColor;
-  F3 mediumSigma[8],mediumSigmaS[8],mediumEmission[8];
-  float mediumIor[8],mediumG[8];int mediumInstance[8];
   float subsurfaceG,previousBsdfPdf,previousEnvironmentPdf,previousEligiblePower;
   float environmentWeightTotal,environmentWeightMax;
   unsigned seed,previousLightMask;
@@ -1940,7 +1938,37 @@ typedef struct PtPath {
   int inSubsurface,sssExitLambert,previousDelta,alive;
   int hitTri,hitInst,stage;float hitU,hitV,hitT;  // phase 1 -> 2 (stage: wavefront)
   F3 camO,camD;float gsTime;  // wavefront: camera ray (volume pass), splat time
+  // Medium stack, last: entries 0..mediumDepth are live (see ptPathLoad).
+  F3 mediumSigma[8],mediumSigmaS[8],mediumEmission[8];
+  float mediumIor[8],mediumG[8];int mediumInstance[8];
 } PtPath;
+#if defined(LU_WF_KERNEL)
+// The wavefront phases move a path between global memory and the thread:
+// the fields before the medium stack, and only its live entries (0..depth;
+// nothing reads above the top), not the whole 604-byte struct.
+__device__ __forceinline__ void ptPathLoad(LU_TH PtPath* S,LU_DEV const PtPath* G){
+  const int head=(int)(((const char*)S->mediumSigma-(const char*)S)/4);  // words before the stack
+  const unsigned* g=(const unsigned*)G;unsigned* s=(unsigned*)S;
+#pragma unroll 4
+  for(int i=0;i<head;++i)s[i]=g[i];
+  const int d=S->mediumDepth<0?0:(S->mediumDepth>7?7:S->mediumDepth);
+#pragma unroll 1
+  for(int i=0;i<=d;++i){S->mediumSigma[i]=G->mediumSigma[i];S->mediumSigmaS[i]=G->mediumSigmaS[i];
+    S->mediumEmission[i]=G->mediumEmission[i];S->mediumIor[i]=G->mediumIor[i];
+    S->mediumG[i]=G->mediumG[i];S->mediumInstance[i]=G->mediumInstance[i];}
+}
+__device__ __forceinline__ void ptPathStore(LU_DEV PtPath* G,LU_TH const PtPath* S){
+  const int head=(int)(((const char*)S->mediumSigma-(const char*)S)/4);  // words before the stack
+  const unsigned* s=(const unsigned*)S;unsigned* g=(unsigned*)G;
+#pragma unroll 4
+  for(int i=0;i<head;++i)g[i]=s[i];
+  const int d=S->mediumDepth<0?0:(S->mediumDepth>7?7:S->mediumDepth);
+#pragma unroll 1
+  for(int i=0;i<=d;++i){G->mediumSigma[i]=S->mediumSigma[i];G->mediumSigmaS[i]=S->mediumSigmaS[i];
+    G->mediumEmission[i]=S->mediumEmission[i];G->mediumIor[i]=S->mediumIor[i];
+    G->mediumG[i]=S->mediumG[i];G->mediumInstance[i]=S->mediumInstance[i];}
+}
+#endif
 
 __device__ void ptPathInit(LU_TH PtPath* S,F3 ro,F3 rd,unsigned seed,int maxDepth,F3 clear,
     LU_DEV const float* lightParams,int numLights,LU_DEV const unsigned char* texels,
@@ -3916,13 +3944,13 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_intersect(LU_DEV const float* tris
   int ptFlags=(int)(cam.lens[3]+0.5f);
   int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
   if(!G->alive||G->stage!=0)return;
-  PtPath S=*G;
+  PtPath S;ptPathLoad(&S,G);
   LU_DEV PtCutout* C=&luWfCutout[luWfPixel()];
   // Several steps per launch: subsurface walk steps are cheap and numerous.
   for(int k=0;k<LU_WF_STEPS&&S.alive;++k){
     // A deferred step restarts from the state before it: commit the steps
     // already taken (only scenes with graph-driven mask cutouts can defer).
-    if(k>0&&luWfGraphs)*G=S;
+    if(k>0&&luWfGraphs)ptPathStore(G,&S);
     int r=ptPathIntersect(&S,tris,nrms,cols,mats,backMats,matPbr,matLightRt,
         matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,
         textures,numTextures,uvs,uvs1,blas,tlas,insts,
@@ -3936,7 +3964,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_intersect(LU_DEV const float* tris
     if(r==1){S.stage=1;break;}
     ptWfBounceDone(&S,maxDepth);
   }
-  *G=S;
+  ptPathStore(G,&S);
 }
 #endif
 
@@ -3976,7 +4004,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_material(LU_DEV const float* tris,
   int ptFlags=(int)(cam.lens[3]+0.5f);
   int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
   if(!G->alive||G->stage!=1)return;
-  PtPath S=*G;PtShadeIn X;
+  PtPath S;ptPathLoad(&S,G);PtShadeIn X;
   LU_DEV PtGraphRec* R=&luWfGraph[luWfGraphPixel()];
   R->missing=0;R->overflow=0;++R->pass;
   int r=ptPathMaterial(&S,&X,tris,nrms,cols,mats,backMats,matPbr,matLightRt,
@@ -4009,7 +4037,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_material(LU_DEV const float* tris,
   R->count=0;R->nargs=0;R->missing=0;R->rounds=0;
   if(r){luWfShade[pi]=X;S.stage=2;}
   else ptWfBounceDone(&S,maxDepth);
-  *G=S;
+  ptPathStore(G,&S);
 }
 #endif
 #if (LU_WF_KERNEL >= 6 && LU_WF_KERNEL <= 8) || LU_WF_KERNEL == 10
@@ -4186,7 +4214,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_light(LU_DEV const float* tris, LU
   int ptFlags=(int)(cam.lens[3]+0.5f);
   int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
   if(!G->alive||G->stage!=2)return;
-  PtPath S=*G;
+  PtPath S;ptPathLoad(&S,G);
   int r=ptPathShadeLight(&S,&luWfShade[pi],tris,nrms,cols,mats,backMats,matPbr,matLightRt,
         matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,
         textures,numTextures,uvs,uvs1,blas,tlas,insts,
@@ -4198,7 +4226,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_light(LU_DEV const float* tris, LU
   if(r==2){G->stage=4;return;}  // pt_wf_cutout decides, then this reruns
   luWfCutout[luWfPixel()].count=0;
   if(r==1)S.stage=7;else ptWfBounceDone(&S,maxDepth);
-  *G=S;
+  ptPathStore(G,&S);
 }
 #endif
 
@@ -4238,7 +4266,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_env(LU_DEV const float* tris, LU_D
   int ptFlags=(int)(cam.lens[3]+0.5f);
   int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
   if(!G->alive||G->stage!=7)return;
-  PtPath S=*G;
+  PtPath S;ptPathLoad(&S,G);
   int r=ptPathShadeEnv(&S,&luWfShade[pi],tris,nrms,cols,mats,backMats,matPbr,matLightRt,
         matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,
         textures,numTextures,uvs,uvs1,blas,tlas,insts,
@@ -4250,7 +4278,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_env(LU_DEV const float* tris, LU_D
   if(r==2){G->stage=8;return;}  // pt_wf_cutout decides, then this reruns
   luWfCutout[luWfPixel()].count=0;
   if(r==1)S.stage=5;else ptWfBounceDone(&S,maxDepth);
-  *G=S;
+  ptPathStore(G,&S);
 }
 #endif
 
@@ -4290,7 +4318,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_bsdf(LU_DEV const float* tris, LU_
   int ptFlags=(int)(cam.lens[3]+0.5f);
   int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
   if(G->alive&&G->stage==5){
-    PtPath S=*G;
+    PtPath S;ptPathLoad(&S,G);
     ptPathShadeBsdf(&S,&luWfShade[pi],tris,nrms,cols,mats,backMats,matPbr,matLightRt,
         matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,
         textures,numTextures,uvs,uvs1,blas,tlas,insts,
@@ -4299,7 +4327,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_bsdf(LU_DEV const float* tris, LU_
         cam.context[0],cam.context[1],geomProps,geomPropValues,geomPropCount,
         pointCount<0?pointCenters:nullptr,(LU_DEV const unsigned*)pointRadii,pointOrder,
         pointMajor,pointCount<0?pointChunkCount:0,S.gsTime);
-    ptWfBounceDone(&S,maxDepth);*G=S;
+    ptWfBounceDone(&S,maxDepth);ptPathStore(G,&S);
   }
   // Compacted, pt_wf_compact counted the live paths (all stages).
   if(G->alive&&(!luWfQ.items||luWfQ.count[5]==0xffffffffu))atomicAdd(&luWfAlive,1u);
