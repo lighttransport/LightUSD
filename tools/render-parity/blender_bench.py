@@ -40,6 +40,8 @@ if rest and rest[0].endswith('.blend'):
         opt[rest[k]] = rest[k + 1]
     bpy.ops.wm.open_mainfile(filepath=os.path.abspath(rest[0]))
     sc = bpy.context.scene
+    if opt.get('--camera') in bpy.data.objects:
+        sc.camera = bpy.data.objects[opt['--camera']]
     r = sc.render
     r.engine = 'CYCLES'
     r.resolution_x = r.resolution_y = int(opt['--size'])

@@ -1,6 +1,6 @@
 """Build the MaterialX graph benchmark scene in Blender.
 
-  blender -b --factory-startup --python tools/render-parity/make_graph_scene.py -- OUTDIR
+  blender -b --factory-startup --python tools/render-parity/make_graph_scene.py -- OUTDIR [--const]
 
 Writes OUTDIR/scene.blend (rendered natively by Cycles/EEVEE) and
 OUTDIR/usd/scene.usda (exported with generate_materialx_network, rendered by
@@ -9,12 +9,18 @@ graph, from a constant Principled BSDF to procedural stacks, so per-hit shading
 cost dominates. The two renders evaluate the "same" graphs through different
 implementations (Blender noise vs the exported MaterialX nodes), so the scene
 measures speed; images are similar, not identical.
+
+--const writes the same scene with every link into the BSDFs removed: each
+material keeps its constant parameters and no graph is evaluated, so the
+render-time difference to the graph scene is the cost of the graphs.
 """
 import os, sys
 
 import bpy
 
-out = os.path.abspath(sys.argv[sys.argv.index('--') + 1])
+args = sys.argv[sys.argv.index('--') + 1:]
+out = os.path.abspath(args[0])
+const_only = '--const' in args[1:]
 os.makedirs(os.path.join(out, 'usd'), exist_ok=True)
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -177,6 +183,18 @@ w = bpy.data.worlds.new('World')
 w.use_nodes = True
 w.node_tree.nodes['Background'].inputs['Color'].default_value = (0.05, 0.06, 0.08, 1)
 sc.world = w
+
+if const_only:
+    for mat in bpy.data.materials:
+        if not mat.node_tree:
+            continue
+        nt = mat.node_tree
+        for bsdf in [n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED']:
+            for sock in bsdf.inputs:
+                for ln in list(sock.links):
+                    nt.links.remove(ln)
+        for n in [n for n in nt.nodes if n.type not in ('BSDF_PRINCIPLED', 'OUTPUT_MATERIAL')]:
+            nt.nodes.remove(n)
 
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out, 'scene.blend'))
 bpy.ops.wm.usd_export(filepath=os.path.join(out, 'usd', 'scene.usda'), export_materials=True,

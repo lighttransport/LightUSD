@@ -8955,6 +8955,26 @@ int App::run(const std::string& initialFile, int maxFrames,
         return finishRun(1);
       }
       fixedFrameBudgetReached = accepted >= pathTrace_.targetSamples;
+      // LUSDVIEW_RT_TIMING=1: trace time of the accumulation, comparable to
+      // the CUDA/HIP trace timings. Measured from the first accepted sample
+      // (setup frames excluded) and scaled to the whole sample count.
+      static const bool kRtTiming = std::getenv("LUSDVIEW_RT_TIMING") != nullptr;
+      static std::chrono::steady_clock::time_point timingStart;
+      static uint32_t timingStartSamples = 0;
+      if (kRtTiming && accepted > 0 && timingStartSamples == 0) {
+        timingStart = std::chrono::steady_clock::now();
+        timingStartSamples = accepted;
+      }
+      if (kRtTiming && fixedFrameBudgetReached && accepted > timingStartSamples &&
+          timingStartSamples > 0) {
+        // Frames in flight are bounded by the swap fences, so the end time
+        // is at most a frame or two early.
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - timingStart).count();
+        const double perSample = ms / static_cast<double>(accepted - timingStartSamples);
+        std::fprintf(stderr, "[vk_rt] path trace %u spp: %.1f ms (%.2f ms/spp)\n",
+                     accepted, perSample * static_cast<double>(accepted), perSample);
+      }
       // Shutter motion is rendered as one segment per accepted sample
       // (round robin). Converging mid-cycle would weight the segments
       // unequally and skew the motion blur, so only test (and stop) after

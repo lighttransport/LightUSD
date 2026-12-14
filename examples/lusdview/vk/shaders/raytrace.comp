@@ -13,6 +13,14 @@
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_EXT_control_flow_attributes : enable
 
+// Packed MaterialX graph layout: mirrors LIGHTUSD_GPU_GRAPH_* in
+// examples/common/render-material/gpu_material_abi.h (check_gpu_material_abi.py).
+const uint GRAPH_FLOATS = 1395u;
+const uint GRAPH_HEADER = 51u;
+const uint GRAPH_NODE = 21u;
+const int GRAPH_NODES = 64;
+const int GRAPH_OUTPUTS = 49;
+
 #ifndef LUSDVIEW_RT_DISABLE_MTLX
 #define LUSDVIEW_RT_DISABLE_MTLX 0
 #endif
@@ -871,21 +879,21 @@ vec4 evalMaterialXGraph(uint mid, int route, vec2 uv0, vec2 uv1, uint face) {
   // the CPU before this shader is selected.  Keeping this tiny lowering here
   // avoids instantiating the 64-node interpreter (and its very expensive
   // driver JIT) for ordinary MaterialX texture materials.
-  const uint STRIDE = 1395u;
+  const uint STRIDE = GRAPH_FLOATS;
   uint base = mid * STRIDE;
-  if (route < 0 || route >= 49 ||
+  if (route < 0 || route >= GRAPH_OUTPUTS ||
       base + 1u + uint(route) >= uint(graphRows.length()))
     return vec4(0.0);
   int wanted = int(graphRows[base + 1u + uint(route)]);
-  int count = int(clamp(graphRows[base], 0.0, 64.0));
+  int count = int(clamp(graphRows[base], 0.0, float(GRAPH_NODES)));
   if (wanted < 0 || wanted >= count) return vec4(0.0);
-  uint p = base + 51u + uint(wanted) * 21u;
+  uint p = base + GRAPH_HEADER + uint(wanted) * GRAPH_NODE;
   int op = int(graphRows[p] + 0.5);
   bool normalMap = op == 3;
   if (normalMap) {
     wanted = int(graphRows[p + 1u]);
     if (wanted < 0 || wanted >= count) return vec4(0.0);
-    p = base + 51u + uint(wanted) * 21u;
+    p = base + GRAPH_HEADER + uint(wanted) * GRAPH_NODE;
     op = int(graphRows[p] + 0.5);
   }
   if (op != 1 && op != 2) return vec4(0.0);
@@ -934,15 +942,15 @@ int evalMaterialXGraphNodes(uint mid, vec2 uv0, vec2 uv1, uint face,
                             vec3 graphViewDirection, float sceneTime,
                             float sceneFrame, MeshDesc geomMesh,
                             uint geomI0, uint geomI1, uint geomI2, vec2 geomBc,
-                            out vec4 v[64]) {
-  const uint STRIDE = 1395u;
+                            out vec4 v[GRAPH_NODES]) {
+  const uint STRIDE = GRAPH_FLOATS;
   uint base = mid * STRIDE;
   if (base + STRIDE > uint(graphRows.length())) return 0;
-  int count = int(clamp(graphRows[base], 0.0, 64.0));
+  int count = int(clamp(graphRows[base], 0.0, float(GRAPH_NODES)));
   // The CPU packer guarantees dependency-first order. One runtime-bounded pass
   // avoids the former fixed-point nest and its pathological driver-JIT cost.
   [[dont_unroll]] for (int i = 0; i < count; ++i) {
-      uint p = base + 51u + uint(i) * 21u;
+      uint p = base + GRAPH_HEADER + uint(i) * GRAPH_NODE;
       int op = int(graphRows[p] + 0.5);
       int a = int(graphRows[p + 1u]);
       int b = int(graphRows[p + 2u]);
@@ -1128,14 +1136,14 @@ int evalMaterialXGraphNodes(uint mid, vec2 uv0, vec2 uv1, uint face,
         v[i] = vec4(0.5, 0.5, 1.0, 1.0);
         int source = a;
         for (int hop = 0; hop < 4 && source >= 0 && source < count; ++hop) {
-          uint qp = base + 51u + uint(source) * 21u;
+          uint qp = base + GRAPH_HEADER + uint(source) * GRAPH_NODE;
           int qop = int(round(graphRows[qp]));
           if (qop == 45 || qop == 46)
             source = int(floor(graphRows[qp + 1u] + 0.5));
           else break;
         }
         if (source >= 0 && source < count) {
-          uint sp = base + 51u + uint(source) * 21u;
+          uint sp = base + GRAPH_HEADER + uint(source) * GRAPH_NODE;
           int sourceOp = int(round(graphRows[sp]));
           int sourceTexture = int(floor(graphRows[sp + 16u] + 0.5));
           if ((sourceOp == 1 || sourceOp == 2) && sourceTexture >= 0 &&
@@ -1415,7 +1423,7 @@ int evalMaterialXGraphNodes(uint mid, vec2 uv0, vec2 uv1, uint face,
   return count;
 }
 
-vec4 materialXGraphRoute(uint base, int route, int count, vec4 v[64]) {
+vec4 materialXGraphRoute(uint base, int route, int count, vec4 v[GRAPH_NODES]) {
   if (count == 0) return vec4(0.0);
   int node = int(graphRows[base + 1u + uint(route)]);
   return node >= 0 && node < count ? v[node] : vec4(0.0);
@@ -1429,12 +1437,12 @@ uint gGraphCacheMid = 0xffffffffu;
 uvec4 gGraphCacheUv = uvec4(0u);
 uint gGraphCacheFace = 0u;
 int gGraphCacheCount = 0;
-vec4 gGraphCacheValues[64];
+vec4 gGraphCacheValues[GRAPH_NODES];
 
 vec4 evalMaterialXGraph(uint mid, int route, vec2 uv0, vec2 uv1, uint face) {
-  const uint stride = 1395u;
+  const uint stride = GRAPH_FLOATS;
   uint base = mid * stride;
-  if (route < 0 || route >= 49 || base + stride > uint(graphRows.length()) ||
+  if (route < 0 || route >= GRAPH_OUTPUTS || base + stride > uint(graphRows.length()) ||
       graphRows[base + 1u + uint(route)] < 0.0) return vec4(0.0);
   uvec4 uvKey = uvec4(floatBitsToUint(uv0), floatBitsToUint(uv1));
   if (mid != gGraphCacheMid || face != gGraphCacheFace || uvKey != gGraphCacheUv) {
@@ -1546,7 +1554,7 @@ bool materialAllowsHit(uint iid, int prim, vec2 bc, bool frontFace) {
     alpha *= fetchCol(cbuff, i0).a * w0 + fetchCol(cbuff, i1).a * bc.x +
              fetchCol(cbuff, i2).a * bc.y;
   }
-  uint gb = mid * 1395u;
+  uint gb = mid * GRAPH_FLOATS;
   if (gb + 4u < uint(graphRows.length()) && graphRows[gb + 4u] >= 0.0)
     alpha = evalMaterialXGraph(mid, 3, uv0, uv1, uint(max(prim, 0))).x *
             ii.tint.a;
@@ -1602,7 +1610,7 @@ float materialOpacityAtHit(uint iid, int prim, vec2 bc, bool frontFace,
     alpha *= fetchCol(cbuff, i0).a * w0 + fetchCol(cbuff, i1).a * bc.x +
              fetchCol(cbuff, i2).a * bc.y;
   }
-  uint gb = mid * 1395u;
+  uint gb = mid * GRAPH_FLOATS;
   if (gb + 4u < uint(graphRows.length()) && graphRows[gb + 4u] >= 0.0)
     alpha = evalMaterialXGraph(mid, 3, uv0, uv1, uint(max(prim, 0))).x *
             ii.tint.a;
@@ -1700,7 +1708,7 @@ vec3 approximatePrimaryLayerColor(uint iid, int prim, vec2 bc, bool front,
       emission = lrt(mid, 8u).rgb * lrt(mid, 8u).w;
     }
     uint face = uint(max(prim, 0));
-    uint gb = mid * 1395u;
+    uint gb = mid * GRAPH_FLOATS;
     if (gb + 9u < uint(graphRows.length())) {
       if (graphRows[gb + 1u] >= 0.0)
         base = evalMaterialXGraph(mid, 0, uv0, uv1, face).rgb;
@@ -2222,17 +2230,17 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
     s.volumeDensity = max(lrt(mid, 18u).w, 0.0);
     s.volumeEmission = max(lrt(mid, 19u).rgb * lrt(mid, 19u).w, vec3(0.0));
   }
-  uint gb = mid * 1395u, face = uint(max(prim, 0));
+  uint gb = mid * GRAPH_FLOATS, face = uint(max(prim, 0));
 #if LUSDVIEW_RT_DISABLE_MTLX
 #define readPtGraph(route) evalMaterialXGraph(mid, route, uv0, uv1, face)
 #else
-  vec4 graphValues[64];
+  vec4 graphValues[GRAPH_NODES];
   int graphCount = evalMaterialXGraphNodes(
       mid, uv0, uv1, face, s.n, s.p, viewDir, pc.context.x, pc.context.y,
       md, i0, i1, i2, bc, graphValues);
 #define readPtGraph(route) materialXGraphRoute(gb, route, graphCount, graphValues)
 #endif
-  if (gb + 49u < uint(graphRows.length())) {
+  if (gb + uint(GRAPH_OUTPUTS) < uint(graphRows.length())) {
     if (graphRows[gb + 1u] >= 0.0)
       s.base = max(readPtGraph(0).rgb, vec3(0.0));
     if (graphRows[gb + 2u] >= 0.0)
@@ -2333,7 +2341,7 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
   }
   if (gb + 6u < uint(graphRows.length()) && graphRows[gb + 6u] >= 0.0) {
     int normalNode = int(graphRows[gb + 6u]);
-    uint normalOffset = gb + 51u + uint(normalNode) * 21u;
+    uint normalOffset = gb + GRAPH_HEADER + uint(normalNode) * GRAPH_NODE;
     tangentNormal = readPtGraph(5).xyz;
     if (normalNode < int(graphRows[gb]) && int(graphRows[normalOffset]) == 3)
       tangentNormal = tangentNormal * 2.0 - 1.0;
@@ -2373,7 +2381,7 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
     s.transmission = max(s.transmission, 1.0 - resolvedOpacity);
   {
     float coatDarkening = clamp(lrt(mid, 17u).z, 0.0, 1.0);
-    if (gb + 49u < uint(graphRows.length()) && graphRows[gb + 48u] >= 0.0)
+    if (gb + uint(GRAPH_OUTPUTS) < uint(graphRows.length()) && graphRows[gb + 48u] >= 0.0)
       coatDarkening = clamp(readPtGraph(47).x, 0.0, 1.0);
     s.coatDark = ptCoatDarkening(s.base, s.subsurfaceColor, s.subsurface, s.metallic,
                               s.specularWeight, s.coatIor, s.coatWeight * coatDarkening);
@@ -3853,7 +3861,7 @@ void main() {
       }
 
 #if !LUSDVIEW_RT_FAST_MATERIAL
-      uint graphBase = mid * 1395u;
+      uint graphBase = mid * GRAPH_FLOATS;
       if (graphBase + 20u < uint(graphRows.length())) {
         if (graphRows[graphBase + 1u] >= 0.0)
           base = evalMaterialXGraph(mid, 0, uv0h, uv1h, sourceFace).rgb;
@@ -4421,7 +4429,7 @@ void main() {
       }
     }
     if (hasMaterial(ii) && mid != 0xffffffffu) {
-      uint gb = mid * 1395u;
+      uint gb = mid * GRAPH_FLOATS;
       if (gb + 9u < uint(graphRows.length())) {
         if (graphRows[gb + 1u] >= 0.0)
           base = evalMaterialXGraph(uint(mid), 0, uv0h, uv1h, sourceFace).rgb;

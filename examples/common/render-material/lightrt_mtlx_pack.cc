@@ -2,7 +2,6 @@
 #include "lightrt_mtlx_bridge.hh"
 
 #include <algorithm>
-#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <vector>
@@ -228,14 +227,6 @@ void PackMaterialXGraphRuntime(const DrawMaterialCPU& mat, float* dst,
   for (int i = 0; i < kRtMaterialGraphOutputCount; ++i) dst[1 + i] = -1.0f;
   const MaterialXGraphRuntimeCPU& graph = mat.materialXGraph;
   if (!graph.valid) return;
-  // Benchmark knob: LUSDVIEW_GRAPH_DISABLE=1 packs no ray-tracing graph, so
-  // materials shade from their constant parameters (same BSDF, no graph
-  // evaluation); the render-time difference is the cost of the graphs.
-  static const bool disableGraphs = [] {
-    const char* v = std::getenv("LUSDVIEW_GRAPH_DISABLE");
-    return v && *v && !(v[0] == '0' && v[1] == '\0');
-  }();
-  if (disableGraphs) return;
   const size_t count = std::min<size_t>(graph.nodes.size(),
                                         kRtMaterialGraphMaxNodes);
   dst[0] = static_cast<float>(count);

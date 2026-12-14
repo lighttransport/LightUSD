@@ -11,6 +11,14 @@ import rt.core.env;
 import rt.core.bvh;
 import rt.core.sampling;
 
+// Packed MaterialX graph layout: mirrors LIGHTUSD_GPU_GRAPH_* in
+// examples/common/render-material/gpu_material_abi.h (check_gpu_material_abi.py).
+static const uint GRAPH_FLOATS = 1395u;
+static const uint GRAPH_HEADER = 51u;
+static const uint GRAPH_NODE = 21u;
+static const int GRAPH_NODES = 64;
+static const int GRAPH_OUTPUTS = 49;
+
 #define LUSDVIEW_RT_PTEXTURE_IMAGE_CAP 256
 
 
@@ -561,18 +569,18 @@ float4 swSampleGraphTexture(int id, float2 uv, uint face, float4 missing,
 // Evaluate every node of material mid's graph into v[]; returns the node
 // count (0: no graph). Route outputs are then read from v[] (one evaluation
 // serves all routes, as Cycles' SVM evaluates a shader once).
-int swEvalMaterialXGraphNodes(uint mid, float2 uv0, float2 uv1, uint face, out float4 v[64]) {
+int swEvalMaterialXGraphNodes(uint mid, float2 uv0, float2 uv1, uint face, out float4 v[GRAPH_NODES]) {
 #if LUSDVIEW_SW_MATERIALX
-  const uint STRIDE = 1395u;
+  const uint STRIDE = GRAPH_FLOATS;
   uint base = mid * STRIDE;
-  if (base + 51u >= uint(bufLen(graphRows))) {
-    [loop] for (int z = 0; z < 64; ++z) v[z] = float4(0.0);
+  if (base + GRAPH_HEADER >= uint(bufLen(graphRows))) {
+    [loop] for (int z = 0; z < GRAPH_NODES; ++z) v[z] = float4(0.0);
     return 0;
   }
-  int count = int(clamp(graphRows[base], 0.0, 64.0));
+  int count = int(clamp(graphRows[base], 0.0, float(GRAPH_NODES)));
 
   [loop] for (int i = 0; i < count; ++ i) {
-      uint p = base + 51u + uint(i) * 21u;
+      uint p = base + GRAPH_HEADER + uint(i) * GRAPH_NODE;
       int op = int(graphRows[p] + 0.5);
       int a = int(graphRows[p + 1u]);
       int b = int(graphRows[p + 2u]);
@@ -719,20 +727,20 @@ int swEvalMaterialXGraphNodes(uint mid, float2 uv0, float2 uv1, uint face, out f
   }
   return count;
 #else
-  [loop] for (int z = 0; z < 64; ++z) v[z] = float4(0.0);
+  [loop] for (int z = 0; z < GRAPH_NODES; ++z) v[z] = float4(0.0);
   return 0;
 #endif
 }
 
 float4 swEvalMaterialXGraph(uint mid, int route, float2 uv0, float2 uv1, uint face) {
 #if LUSDVIEW_SW_MATERIALX
-  uint base = mid * 1395u;
-  if (route < 0 || route >= 49 ||
+  uint base = mid * GRAPH_FLOATS;
+  if (route < 0 || route >= GRAPH_OUTPUTS ||
       base + 1u + uint(route) >= uint(bufLen(graphRows))) return float4(0.0);
-  int count = int(clamp(graphRows[base], 0.0, 64.0));
+  int count = int(clamp(graphRows[base], 0.0, float(GRAPH_NODES)));
   int wanted = int(graphRows[base + 1u + uint(route)]);
   if (count <= 0 || wanted < 0 || wanted >= count) return float4(0.0);
-  float4 v[64];
+  float4 v[GRAPH_NODES];
   swEvalMaterialXGraphNodes(mid, uv0, uv1, face, v);
   return v[wanted];
 #else
@@ -748,18 +756,18 @@ static const int kSwGraphMaxRoutes = 24;
 void swEvalGraphRoutes(uint mid, int routes[kSwGraphMaxRoutes], int count,
                        float2 uv0, float2 uv1, uint face,
                        out float4 vals[kSwGraphMaxRoutes]) {
-  uint gb = mid * 1395u;
+  uint gb = mid * GRAPH_FLOATS;
   uint len = uint(bufLen(graphRows));
   bool any = false;
   [loop] for (int k = 0; k < kSwGraphMaxRoutes; ++k) {
     vals[k] = float4(0.0);
     if (k >= count) continue;
     uint row = gb + uint(routes[k]) + 1u;
-    if (routes[k] >= 0 && routes[k] < 49 && row < len && graphRows[row] >= 0.0) any = true;
+    if (routes[k] >= 0 && routes[k] < GRAPH_OUTPUTS && row < len && graphRows[row] >= 0.0) any = true;
   }
   if (!any) return;
   // One graph evaluation for all routes (each used to re-run the graph).
-  float4 v[64];
+  float4 v[GRAPH_NODES];
   int nodes = swEvalMaterialXGraphNodes(mid, uv0, uv1, face, v);
   [loop] for (int k = 0; k < kSwGraphMaxRoutes; ++k) {
     if (k >= count || routes[k] < 0 || routes[k] >= 49) continue;
@@ -837,7 +845,7 @@ float swOpacityAtHit(int iid, int tri, float2 bc, out float alphaMode) {
     float channel = ch == 1 ? ot.g : (ch == 2 ? ot.b : (ch == 3 ? ot.a : ot.r));
     alpha *= channel * matTexParams[pb + 67u] + matTexParams[pb + 68u];
   }
-  uint graphBase = uint(mid) * 1395u;
+  uint graphBase = uint(mid) * GRAPH_FLOATS;
 
 #if LUSDVIEW_SW_MATERIALX
   if (graphBase + 4u < uint(bufLen(graphRows)) &&
@@ -889,7 +897,7 @@ float3 swApproxLayerColor(int iid, int tri, float2 bc) {
     if (lrtRows[ (mid) * 20u + (12u)].w > 0.5)
       base *= lrtRows[ (mid) * 20u + (0u)].rgb;
     tint *= float3(1.0);
-    uint gb = uint(mid) * 1395u;
+    uint gb = uint(mid) * GRAPH_FLOATS;
 
 #if LUSDVIEW_SW_MATERIALX
     int sRoutes[kSwGraphMaxRoutes] = {0, 1, 2, 4, 6, 7, 8, 0};
@@ -1470,7 +1478,7 @@ void swResolvePtSurface(int iid, int tri, float2 bc, bool front,
     s.volumeEmission = max(lrtRows[ (mid) * 20u + (19u)].rgb * lrtRows[ (mid) * 20u + (19u)].w, float3(0.0));
   }
   s.emission *= emissionTexFactor;
-  uint gb = uint(mid) * 1395u, sourceFace = uint(max(faceIds[tri], 0));
+  uint gb = uint(mid) * GRAPH_FLOATS, sourceFace = uint(max(faceIds[tri], 0));
 
 #if LUSDVIEW_SW_MATERIALX
   int gRoutes[kSwGraphMaxRoutes] = {0, 1, 2, 4, 44, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 26, 48, 5, 47, 0};
@@ -1478,7 +1486,7 @@ void swResolvePtSurface(int iid, int tri, float2 bc, bool front,
   swEvalGraphRoutes(uint(mid), gRoutes, 23, uv0, uv1, sourceFace, gv);
 #endif
 #if LUSDVIEW_SW_MATERIALX
-  if (gb + 49u < uint(bufLen(graphRows))) {
+  if (gb + uint(GRAPH_OUTPUTS) < uint(bufLen(graphRows))) {
     if (graphRows[gb + 1u] >= 0.0)
       s.base = max(gv[0].rgb,
                    float3(0.0));
@@ -1556,7 +1564,7 @@ void swResolvePtSurface(int iid, int tri, float2 bc, bool front,
 #if LUSDVIEW_SW_MATERIALX
   if (gb + 6u < uint(bufLen(graphRows)) && graphRows[gb + 6u] >= 0.0) {
     int normalNode = int(graphRows[gb + 6u]);
-    uint normalOffset = gb + 51u + uint(normalNode) * 21u;
+    uint normalOffset = gb + GRAPH_HEADER + uint(normalNode) * GRAPH_NODE;
     tangentNormal = gv[21].xyz;
     if (normalNode < int(graphRows[gb]) && int(graphRows[normalOffset]) == 3)
       tangentNormal = tangentNormal * 2.0 - 1.0;
@@ -1600,7 +1608,7 @@ void swResolvePtSurface(int iid, int tri, float2 bc, bool front,
     float coatDarkening = clamp(lrtRows[ (mid) * 20u + (17u)].z, 0.0, 1.0);
 
 #if LUSDVIEW_SW_MATERIALX
-    if (gb + 49u < uint(bufLen(graphRows)) && graphRows[gb + 48u] >= 0.0)
+    if (gb + uint(GRAPH_OUTPUTS) < uint(bufLen(graphRows)) && graphRows[gb + 48u] >= 0.0)
       coatDarkening = clamp(gv[22].x,
                             0.0, 1.0);
 #endif
@@ -2955,7 +2963,7 @@ void main(uint3 gl_GlobalInvocationID : SV_DispatchThreadID) {
       }
     }
 #if LUSDVIEW_SW_MATERIALX
-    uint graphBase = uint(mid) * 1395u;
+    uint graphBase = uint(mid) * GRAPH_FLOATS;
 
     if (graphBase + 9u < uint(bufLen(graphRows))) {
       if (graphRows[graphBase + 1u] >= 0.0)

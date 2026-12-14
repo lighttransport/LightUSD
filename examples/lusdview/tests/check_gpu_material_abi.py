@@ -70,6 +70,24 @@ for name, value in {
 }.items():
     require(shader, rf"^const uint\s+{name}\s*=\s*{value}u;", f"Vulkan {name}")
 
+# lusdview's Vulkan ray-query, compute-BVH and native Slang graph readers
+# name the packed layout instead of repeating its numbers.
+viewer_slang_shader = (
+    root / "examples/lusdview/slang/rt/vk/swbvh_path_shared.slang"
+).read_text(encoding="utf-8")
+for rt_shader, label in ((viewer_vk_shader, "lusdview Vulkan ray query"),
+                         (viewer_swrt_shader, "lusdview Vulkan compute BVH"),
+                         (viewer_slang_shader, "lusdview Slang")):
+    for name, value, suffix in (("GRAPH_FLOATS", 1395, "u"), ("GRAPH_HEADER", 51, "u"),
+                                ("GRAPH_NODE", 21, "u"), ("GRAPH_NODES", 64, ""),
+                                ("GRAPH_OUTPUTS", 49, "")):
+        require(rt_shader, rf"^(static )?const (uint|int)\s+{name}\s*=\s*{value}{suffix};",
+                f"{label} {name}")
+    if any(re.search(r"\b1395u\b|\+ 51u \+ uint\(", line) and
+           not re.match(r"\s*(static )?const uint GRAPH_", line)
+           for line in rt_shader.splitlines()):
+        raise SystemExit(f"GPU material ABI mismatch: {label} repeats a graph layout number")
+
 require(openpbr, r"kLightRtOpenPBRVec4s\s*=\s*20", "Tydra OpenPBR vec4 count")
 require(bridge, r"kLightRtOpenPBRFloats\s*==\s*LIGHTUSD_GPU_OPENPBR_FLOATS", "bridge OpenPBR guard")
 require(kernel, r"base\s*\+\s*LIGHTUSD_GPU_GRAPH_HEADER_FLOATS\s*\+\s*i\s*\*\s*LIGHTUSD_GPU_GRAPH_NODE_FLOATS", "CUDA/HIP graph record offset")

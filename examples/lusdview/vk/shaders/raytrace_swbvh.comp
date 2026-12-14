@@ -4,6 +4,14 @@
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_EXT_control_flow_attributes : enable
 
+// Packed MaterialX graph layout: mirrors LIGHTUSD_GPU_GRAPH_* in
+// examples/common/render-material/gpu_material_abi.h (check_gpu_material_abi.py).
+const uint GRAPH_FLOATS = 1395u;
+const uint GRAPH_HEADER = 51u;
+const uint GRAPH_NODE = 21u;
+const int GRAPH_NODES = 64;
+const int GRAPH_OUTPUTS = 49;
+
 #ifndef LUSDVIEW_RT_PTEXTURE_IMAGE_CAP
 #define LUSDVIEW_RT_PTEXTURE_IMAGE_CAP 256
 #endif
@@ -559,17 +567,17 @@ vec4 swEvalMaterialXGraph(uint mid, int route, vec2 uv0, vec2 uv1, uint face) {
 }
 #else
 vec4 swEvalMaterialXGraph(uint mid, int route, vec2 uv0, vec2 uv1, uint face) {
-  const uint STRIDE = 1395u;
+  const uint STRIDE = GRAPH_FLOATS;
   uint base = mid * STRIDE;
-  if (route < 0 || route >= 49 ||
+  if (route < 0 || route >= GRAPH_OUTPUTS ||
       base + 1u + uint(route) >= uint(graphRows.length())) return vec4(0.0);
-  int count = int(clamp(graphRows[base], 0.0, 64.0));
+  int count = int(clamp(graphRows[base], 0.0, float(GRAPH_NODES)));
   int wanted = int(graphRows[base + 1u + uint(route)]);
   if (count <= 0 || wanted < 0 || wanted >= count) return vec4(0.0);
-  vec4 v[64];
+  vec4 v[GRAPH_NODES];
   // Nodes are packed dependency-first, so one bounded pass is sufficient.
   [[dont_unroll]] for (int i = 0; i < count; ++i) {
-      uint p = base + 51u + uint(i) * 21u;
+      uint p = base + GRAPH_HEADER + uint(i) * GRAPH_NODE;
       int op = int(graphRows[p] + 0.5);
       int a = int(graphRows[p + 1u]);
       int b = int(graphRows[p + 2u]);
@@ -810,7 +818,7 @@ float swOpacityAtHit(int iid, int tri, vec2 bc, out float alphaMode) {
     float channel = ch == 1 ? ot.g : (ch == 2 ? ot.b : (ch == 3 ? ot.a : ot.r));
     alpha *= channel * matTexParams[pb + 67u] + matTexParams[pb + 68u];
   }
-  uint graphBase = uint(mid) * 1395u;
+  uint graphBase = uint(mid) * GRAPH_FLOATS;
 #if !LUSDVIEW_SW_DISABLE_MTLX
   if (graphBase + 4u < uint(graphRows.length()) &&
       graphRows[graphBase + 4u] >= 0.0) {
@@ -860,7 +868,7 @@ vec3 swApproxLayerColor(int iid, int tri, vec2 bc) {
     if (lrt(mid, 12u).w > 0.5)
       base *= lrt(mid, 0u).rgb;
     tint *= vec3(1.0);
-    uint gb = uint(mid) * 1395u;
+    uint gb = uint(mid) * GRAPH_FLOATS;
 #if !LUSDVIEW_SW_DISABLE_MTLX
     if (gb + 9u < uint(graphRows.length())) {
       if (graphRows[gb + 1u] >= 0.0)
@@ -1457,9 +1465,9 @@ void swResolvePtSurface(int iid, int tri, vec2 bc, bool front,
     s.volumeEmission = max(lrt(mid, 19u).rgb * lrt(mid, 19u).w, vec3(0.0));
   }
   s.emission *= emissionTexFactor;
-  uint gb = uint(mid) * 1395u, sourceFace = uint(max(faceIds[tri], 0));
+  uint gb = uint(mid) * GRAPH_FLOATS, sourceFace = uint(max(faceIds[tri], 0));
 #if !LUSDVIEW_SW_DISABLE_MTLX
-  if (gb + 49u < uint(graphRows.length())) {
+  if (gb + uint(GRAPH_OUTPUTS) < uint(graphRows.length())) {
     if (graphRows[gb + 1u] >= 0.0)
       s.base = max(swEvalMaterialXGraph(uint(mid), 0, uv0, uv1, sourceFace).rgb,
                    vec3(0.0));
@@ -1550,7 +1558,7 @@ void swResolvePtSurface(int iid, int tri, vec2 bc, bool front,
 #if !LUSDVIEW_SW_DISABLE_MTLX
   if (gb + 6u < uint(graphRows.length()) && graphRows[gb + 6u] >= 0.0) {
     int normalNode = int(graphRows[gb + 6u]);
-    uint normalOffset = gb + 51u + uint(normalNode) * 21u;
+    uint normalOffset = gb + GRAPH_HEADER + uint(normalNode) * GRAPH_NODE;
     tangentNormal = swEvalMaterialXGraph(uint(mid), 5, uv0, uv1, sourceFace).xyz;
     if (normalNode < int(graphRows[gb]) && int(graphRows[normalOffset]) == 3)
       tangentNormal = tangentNormal * 2.0 - 1.0;
@@ -1592,7 +1600,7 @@ void swResolvePtSurface(int iid, int tri, vec2 bc, bool front,
     // OpenPBR coat darkening (index 70 = lrt(mid, 17u).z), as in raytrace.comp.
     float coatDarkening = clamp(lrt(mid, 17u).z, 0.0, 1.0);
 #if !LUSDVIEW_SW_DISABLE_MTLX
-    if (gb + 49u < uint(graphRows.length()) && graphRows[gb + 48u] >= 0.0)
+    if (gb + uint(GRAPH_OUTPUTS) < uint(graphRows.length()) && graphRows[gb + 48u] >= 0.0)
       coatDarkening = clamp(swEvalMaterialXGraph(uint(mid), 47, uv0, uv1, sourceFace).x,
                             0.0, 1.0);
 #endif
@@ -2884,7 +2892,7 @@ void main() {
                                      vec4(1.0)).rgb;
       }
     }
-    uint graphBase = uint(mid) * 1395u;
+    uint graphBase = uint(mid) * GRAPH_FLOATS;
 #if !LUSDVIEW_SW_DISABLE_MTLX
     if (graphBase + 9u < uint(graphRows.length())) {
       if (graphRows[graphBase + 1u] >= 0.0)
