@@ -294,7 +294,7 @@ std::string CacheKey(int nvrtcMajor, int nvrtcMinor, int compileArch,
 // The kernel source compiles as separate stage programs (see LU_STAGE_* in
 // raytracer_kernel_src.txt): a smaller program per stage keeps NVRTC and the
 // driver's PTX JIT fast, and the stages compile in parallel.
-// Stages 2-13 are the wavefront phase programs (LU_WF_KERNEL 1-12).
+// Stages 2-14 are the wavefront phase programs (LU_WF_KERNEL 1-13).
 struct KernelStage { const char* name; const char* define; const char* entry; };
 constexpr KernelStage kKernelStages[] = {
     {"preview", "-DLU_STAGE_PREVIEW", "trace"},
@@ -311,6 +311,7 @@ constexpr KernelStage kKernelStages[] = {
     {"wf-graph-vec", "-DLU_WF_KERNEL=10", "pt_wf_graph_vec"},
     {"wf-shadow", "-DLU_WF_KERNEL=11", "pt_wf_shadow_light"},
     {"wf-eval", "-DLU_WF_KERNEL=12", "pt_wf_eval_light"},
+    {"wf-arrive", "-DLU_WF_KERNEL=13", "pt_wf_arrive"},
 };
 constexpr int kWfPhaseStage = 2;
 constexpr int kKernelStageCount =
@@ -1191,6 +1192,7 @@ bool CudaRayTracer::launchWavefrontTile(int w, int h, int x0, int y0, int tw, in
     if (!ok(cuMemcpyHtoDAsync(aliveVar, &zero, sizeof(zero), stream), "reset") ||
         (compactOn && !ok(cuMemsetD32Async(counts, 0, kWfQueueStages, stream), "reset")) ||
         !compactStage(0) || !launch(wfKernels_[0], "intersect") ||
+        !compactStage(17) || !launch(wfKernels_[kWfArrivePhase], "arrive") ||
         !compactStage(16) || !launch(wfMiss_, "miss") ||
         !compactStage(1) || !launch(wfKernels_[1], "material") ||
         (sceneHasMaterialGraphs_ && !launchGraph()) ||

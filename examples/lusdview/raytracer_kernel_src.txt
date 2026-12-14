@@ -1672,7 +1672,7 @@ __device__ __noinline__ F3 ptEnvironment(LU_DEV const float* lights,int count,F3
 }
 // Delta paths can hit analytic rectangle and disk lights even though those
 // emitters are not part of the triangle acceleration structure.
-__device__ bool ptDeltaAreaLight(LU_DEV const float* lights,int count,F3 origin,F3 direction,
+__device__ __noinline__ bool ptDeltaAreaLight(LU_DEV const float* lights,int count,F3 origin,F3 direction,
                                  float maxT,unsigned mask,LU_TH F3* emission,LU_TH float* lightT,
                                  LU_TH int* lightIndex){
   bool found=false;
@@ -1938,6 +1938,7 @@ typedef struct PtPath {
   int subsurfaceEvents,transparentEvents,transmissionEvents,mediumDepth,heroChannel,bounce;
   int inSubsurface,sssExitLambert,previousDelta,alive;
   int hitTri,hitInst,stage;float hitU,hitV,hitT;  // phase 1 -> 2 (stage: wavefront)
+  int hitGs;  // ptPathIntersect -> ptPathArrive: the splat hit (-1: none)
   F3 camO,camD;float gsTime;  // wavefront: camera ray (volume pass), splat time
   // Medium stack, last: entries 0..mediumDepth are live (see ptPathLoad).
   F3 mediumSigma[8],mediumSigmaS[8],mediumEmission[8];
@@ -1947,7 +1948,7 @@ typedef struct PtPath {
 // The wavefront phases move a path between global memory and the thread:
 // the fields before the medium stack, and only its live entries (0..depth;
 // nothing reads above the top), not the whole 604-byte struct.
-__device__ __forceinline__ void ptPathLoad(LU_TH PtPath* S,LU_DEV const PtPath* G){
+__device__ __noinline__ void ptPathLoad(LU_TH PtPath* S,LU_DEV const PtPath* G){
   const int head=(int)(((const char*)S->mediumSigma-(const char*)S)/4);  // words before the stack
   const unsigned* g=(const unsigned*)G;unsigned* s=(unsigned*)S;
 #pragma unroll 4
@@ -1958,7 +1959,7 @@ __device__ __forceinline__ void ptPathLoad(LU_TH PtPath* S,LU_DEV const PtPath* 
     S->mediumEmission[i]=G->mediumEmission[i];S->mediumIor[i]=G->mediumIor[i];
     S->mediumG[i]=G->mediumG[i];S->mediumInstance[i]=G->mediumInstance[i];}
 }
-__device__ __forceinline__ void ptPathStore(LU_DEV PtPath* G,LU_TH const PtPath* S){
+__device__ __noinline__ void ptPathStore(LU_DEV PtPath* G,LU_TH const PtPath* S){
   const int head=(int)(((const char*)S->mediumSigma-(const char*)S)/4);  // words before the stack
   const unsigned* s=(const unsigned*)S;unsigned* g=(unsigned*)G;
 #pragma unroll 4
@@ -2016,18 +2017,11 @@ __device__ __noinline__ void ptPathMiss(LU_TH PtPath* S,LU_DEV const float* ligh
 // Path step phase 1: closest hit, light/environment/splat hits, media and
 // the subsurface walk. 1 = a surface to shade (S->hit*), 0 = bounce done,
 // 2 = deferred on a graph cutout (wavefront only; *S must be discarded).
-__device__ __noinline__ int ptPathIntersect(LU_TH PtPath* S,LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 clear,int maxDepth,int rrDepth,int maxSubsurfaceEvents,float graphSceneTime,float graphSceneFrame,LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,int geomPropCount,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,int gsChunks,float gsTime){
-    int tri=-1,ii=-1;float bu=0.f,bv=0.f;
-    // --gsplat-kernel cycles: emission-only splats on camera/bounce rays; a
-    // splat in front of the next surface ends the path (BSDF-sampled, w=1).
-    int gsId=-1;float gsT=1e30f;
-    if(gsChunks>0&&!S->inSubsurface)
-      gsT=gsTraceCycles(gsS,gsN,gsC,gsChunks,S->ro,S->rd,1e30f,
-                        hashU(__float_as_uint(rndf(&S->seed))^(unsigned)S->bounce),&gsId,gsTime);
-    float t=traverseCutout(tlas,insts,blas,tris,S->ro,S->rd,gsId>=0?gsT:1e30f,&tri,&bu,&bv,&ii,
-      cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,
-      texels,textures,numTextures,uvs,uvs1,-1,false);
-    if(luWfDeferred())return 2;
+__device__ __noinline__ int ptPathArrive(LU_TH PtPath* S,LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 clear,int maxDepth,int rrDepth,int maxSubsurfaceEvents,float graphSceneTime,float graphSceneFrame,LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,int geomPropCount,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,int gsChunks,float gsTime){
+    // Path step phase 1a: light/splat hits, the miss and media along the
+    // segment ptPathIntersect traced (outside a subsurface walk). 1 = a
+    // surface to shade, 3 = missed (ptPathMiss), 0 = bounce done.
+    const int tri=S->hitTri,ii=S->hitInst,gsId=S->hitGs;const float t=S->hitT;
     F3 lightEmission;float lightT;
     if(S->bounce>0&&S->previousDelta&&!S->inSubsurface&&
        (S->mediumDepth==0||ptMax(S->mediumSigmaS[S->mediumDepth])<=1e-6f)&&ptDeltaAreaLight(
@@ -2094,6 +2088,24 @@ __device__ __noinline__ int ptPathIntersect(LU_TH PtPath* S,LU_DEV const float* 
         return 0;
       }
     }
+    return 1;
+}
+
+__device__ __noinline__ int ptPathIntersect(LU_TH PtPath* S,LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 clear,int maxDepth,int rrDepth,int maxSubsurfaceEvents,float graphSceneTime,float graphSceneFrame,LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,int geomPropCount,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,int gsChunks,float gsTime){
+    int tri=-1,ii=-1;float bu=0.f,bv=0.f;
+    // --gsplat-kernel cycles: emission-only splats on camera/bounce rays; a
+    // splat in front of the next surface ends the path (BSDF-sampled, w=1).
+    int gsId=-1;float gsT=1e30f;
+    if(gsChunks>0&&!S->inSubsurface)
+      gsT=gsTraceCycles(gsS,gsN,gsC,gsChunks,S->ro,S->rd,1e30f,
+                        hashU(__float_as_uint(rndf(&S->seed))^(unsigned)S->bounce),&gsId,gsTime);
+    float t=traverseCutout(tlas,insts,blas,tris,S->ro,S->rd,gsId>=0?gsT:1e30f,&tri,&bu,&bv,&ii,
+      cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,
+      texels,textures,numTextures,uvs,uvs1,-1,false);
+    if(luWfDeferred())return 2;
+    // Outside a subsurface walk the hit goes to ptPathArrive (4).
+    if(!S->inSubsurface){S->hitTri=tri;S->hitInst=ii;S->hitU=bu;S->hitV=bv;S->hitT=t;S->hitGs=gsId;return 4;}
+    if(tri<0||ii<0){S->alive=0;return 0;}  // the walk left the scene (ptPathMiss adds nothing)
     // Hero-wavelength analog random walk. The exponential free-flight sample
     // already accounts for extinction, so a second Beer factor would bias SSS
     // dark. Interior events use their own budget rather than maxDepth.
@@ -2512,7 +2524,8 @@ __device__ __noinline__ int ptPathEval(LU_TH PtPath* S,LU_TH PtShadeIn* X,LU_DEV
 // One bounce of productionPath (also the wavefront path step).
 __device__ __noinline__ void ptPathStep(LU_TH PtPath* S,LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 clear,int maxDepth,int rrDepth,int maxSubsurfaceEvents,float graphSceneTime,float graphSceneFrame,LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,int geomPropCount,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,int gsChunks,float gsTime){
   PtShadeIn X;
-  const int ir=ptPathIntersect(S,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime);
+  int ir=ptPathIntersect(S,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime);
+  if(ir==4)ir=ptPathArrive(S,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime);
   if(ir==3)ptPathMiss(S,lightParams,numLights,clear,texels,textures,numTextures);
   else if(ir&&ptPathMaterial(S,&X,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime)&&
      ptPathShadeLight(S,&X,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime)&&ptPathEval(S,&X,lightParams,numLights,clear,texels,textures,numTextures,maxDepth,rrDepth,insts[X.ii].directLightMask)&&ptPathShadow(S,&X,tris,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,gsS,gsN,gsC,gsChunks,gsTime)&&ptPathShadeEnv(S,&X,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime)&&
@@ -4028,6 +4041,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_intersect(LU_DEV const float* tris
     C->count=0;
     if(r==1){S.stage=1;break;}
     if(r==3){S.stage=16;break;}  // pt_wf_miss
+    if(r==4){S.stage=17;break;}  // pt_wf_arrive
     ptWfBounceDone(&S,maxDepth);
   }
   ptPathStore(G,&S);
@@ -4424,6 +4438,57 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_eval_bsdf(LU_DEV const float* tris
   int r=ptPathEval(&S,X,lightParams,numLights,mk(cam.clear[0],cam.clear[1],cam.clear[2]),
         texels,textures,numTextures,maxDepth,rrDepth,insts[X->ii].directLightMask);
   (void)r;ptWfBounceDone(&S,maxDepth);
+  ptPathStore(G,&S);
+}
+#endif
+
+#if LU_WF_KERNEL == 13
+// Surface arrivals outside subsurface walks (stage 17).
+extern "C" __global__ void LU_WF_BOUNDS pt_wf_arrive(LU_DEV const float* tris, LU_DEV const float* nrms,
+                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
+                                 LU_DEV const int* mats, LU_DEV const int* backMats,
+                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
+                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
+                                 int numMats,
+                                 LU_DEV const float* lightParams, int numLights,
+                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
+                                 LU_DEV const unsigned char* texels,
+                                 LU_DEV const TexDesc* textures, int numTextures,
+                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
+                                 LU_DEV const float* infls, LU_DEV const int* faces,
+                                 LU_DEV const float* domw, LU_DEV const int* domj,
+                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
+                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
+                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
+                                 int numVols, LU_DEV const unsigned char* emask,
+                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
+                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
+                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
+                                 LU_DEV const Node* pointBvh, int pointCount,
+                                 LU_DEV const PointBvhChunk* pointChunks,
+                                 int pointChunkCount,
+                                 LU_DEV float* accum, int sampleIdx, int numSamples,
+                                 LU_DEV float* hitDepth,
+                                 LU_DEV const GeomPropDesc* geomProps,
+                                 LU_DEV const float* geomPropValues,
+                                 int geomPropCount){
+  int px,py;if(!luWfPick(W,H,17,&px,&py))return;
+  if(px>=W||py>=H||!luWfStates)return;
+  const int pi=luWfCur[luWfTid()];
+  LU_DEV PtPath* G=&luWfStates[pi];
+  int ptFlags=(int)(cam.lens[3]+0.5f);
+  int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
+  if(!G->alive||G->stage!=17)return;
+  PtPath S;ptPathLoad(&S,G);
+  int r=ptPathArrive(&S,tris,nrms,cols,mats,backMats,matPbr,matLightRt,
+        matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,
+        textures,numTextures,uvs,uvs1,blas,tlas,insts,
+        mk(cam.clear[0],cam.clear[1],cam.clear[2]),
+        maxDepth,rrDepth,(int)fmaxf(cam.pathLimits[0],1.f),
+        cam.context[0],cam.context[1],geomProps,geomPropValues,geomPropCount,
+        pointCount<0?pointCenters:nullptr,(LU_DEV const unsigned*)pointRadii,pointOrder,
+        pointMajor,pointCount<0?pointChunkCount:0,S.gsTime);
+  if(r==1)S.stage=1;else if(r==3)S.stage=16;else ptWfBounceDone(&S,maxDepth);
   ptPathStore(G,&S);
 }
 #endif
