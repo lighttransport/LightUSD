@@ -294,7 +294,7 @@ std::string CacheKey(int nvrtcMajor, int nvrtcMinor, int compileArch,
 // The kernel source compiles as separate stage programs (see LU_STAGE_* in
 // raytracer_kernel_src.txt): a smaller program per stage keeps NVRTC and the
 // driver's PTX JIT fast, and the stages compile in parallel.
-// Stages 2-16 are the wavefront phase programs (LU_WF_KERNEL 1-15).
+// Stages 2-17 are the wavefront phase programs (LU_WF_KERNEL 1-16).
 struct KernelStage { const char* name; const char* define; const char* entry; };
 constexpr KernelStage kKernelStages[] = {
     {"preview", "-DLU_STAGE_PREVIEW", "trace"},
@@ -314,6 +314,7 @@ constexpr KernelStage kKernelStages[] = {
     {"wf-arrive", "-DLU_WF_KERNEL=13", "pt_wf_arrive"},
     {"wf-finish", "-DLU_WF_KERNEL=14", "pt_wf_finish"},
     {"wf-finish-vol", "-DLU_WF_KERNEL=15", "pt_wf_finish"},
+    {"wf-splat", "-DLU_WF_KERNEL=16", "pt_wf_splat"},
 };
 constexpr int kWfPhaseStage = 2;
 constexpr int kKernelStageCount =
@@ -950,6 +951,8 @@ void CudaRayTracer::bindWavefront() {
   wfEvalEnv_ = nullptr;
   wfEvalBsdf_ = nullptr;
   wfMiss_ = nullptr;
+  wfShadowSplatLight_ = nullptr;
+  wfShadowSplatEnv_ = nullptr;
   wfCutoutKernel_ = nullptr;
   wfAliveVar_ = 0;
   if (!pathModule_) return;
@@ -1018,6 +1021,13 @@ void CudaRayTracer::bindWavefront() {
       CUDA_SUCCESS)
     return;
   wfMiss_ = miss;
+  CUfunction splatLight = nullptr, splatEnv = nullptr;
+  CUmodule splatModule = reinterpret_cast<CUmodule>(wfModules_[kWfSplatPhase]);
+  if (cuModuleGetFunction(&splatLight, splatModule, "pt_wf_shadow_splat_light") != CUDA_SUCCESS ||
+      cuModuleGetFunction(&splatEnv, splatModule, "pt_wf_shadow_splat_env") != CUDA_SUCCESS)
+    return;
+  wfShadowSplatLight_ = splatLight;
+  wfShadowSplatEnv_ = splatEnv;
   wfCutoutKernel_ = wfKernels_[kWfCutoutPhase];
   wfFinish_ = finish;
   wfReady_ = true;
@@ -1158,7 +1168,10 @@ bool CudaRayTracer::launchWavefrontTile(int w, int h, int x0, int y0, int tw, in
       return ok(cuMemsetD32Async(counts + stage * 4, 0xffffffffu, 1, stream), "reset");
     int countAlive = stage == 5 ? 1 : 0;
     void* cargs[] = {&qw, &qh, &stage, &countAlive};
-    return ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wfCompact_), gx, gy, 1, 8, 8, 1, 0,
+    // A stage can be compacted twice in one iteration (stage 0: pt_wf_splat,
+    // then pt_wf_intersect): start its list over.
+    return ok(cuMemsetD32Async(counts + stage * 4, 0, 1, stream), "reset") &&
+           ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wfCompact_), gx, gy, 1, 8, 8, 1, 0,
                              stream, cargs, nullptr),
               "compact");
   };
@@ -1182,6 +1195,8 @@ bool CudaRayTracer::launchWavefrontTile(int w, int h, int x0, int y0, int tw, in
   };
   // The live count (pt_wf_bsdf) is read back every other iteration; an
   // iteration with no live path costs one empty grid per phase.
+  // Splat scenes trace splats in their own program (pt_wf_splat).
+  const bool splats = pointCount_ < 0 && pointChunkCount_ > 0;
   for (int iteration = 0; iteration < 65536; ++iteration) {
     const bool check = (iteration & 1) == 0;
     if (check && iteration > 0) {
@@ -1192,6 +1207,7 @@ bool CudaRayTracer::launchWavefrontTile(int w, int h, int x0, int y0, int tw, in
     }
     if (!ok(cuMemcpyHtoDAsync(aliveVar, &zero, sizeof(zero), stream), "reset") ||
         (compactOn && !ok(cuMemsetD32Async(counts, 0, kWfQueueStages, stream), "reset")) ||
+        (splats && (!compactStage(0) || !launch(wfKernels_[kWfSplatPhase], "splat"))) ||
         !compactStage(0) || !launch(wfKernels_[0], "intersect") ||
         !compactStage(17) || !launch(wfKernels_[kWfArrivePhase], "arrive") ||
         !compactStage(16) || !launch(wfMiss_, "miss") ||
@@ -1200,9 +1216,11 @@ bool CudaRayTracer::launchWavefrontTile(int w, int h, int x0, int y0, int tw, in
         !compactStage(2) || !launch(wfKernels_[2], "light") ||
         !compactStage(13) || !launch(wfKernels_[kWfEvalPhase], "light eval") ||
         !compactStage(11) || !launch(wfKernels_[kWfShadowPhase], "light shadow") ||
+        (splats && (!compactStage(19) || !launch(wfShadowSplatLight_, "light shadow splat"))) ||
         !compactStage(7) || !launch(wfKernels_[3], "env") ||
         !compactStage(14) || !launch(wfEvalEnv_, "env eval") ||
         !compactStage(12) || !launch(wfShadowEnv_, "env shadow") ||
+        (splats && (!compactStage(20) || !launch(wfShadowSplatEnv_, "env shadow splat"))) ||
         !compactStage(5) || !launch(wfKernels_[4], "bsdf") ||
         !compactStage(15) || !launch(wfEvalBsdf_, "bsdf eval") ||
         (graphs && !launch(wfCutoutKernel_, "cutout")))
