@@ -1646,7 +1646,7 @@ __device__ __noinline__ PtMat ptResolveMaterial(
   return m;
 }
 
-__device__ F3 ptEnvironment(LU_DEV const float* lights,int count,F3 d,F3 clear,
+__device__ __noinline__ F3 ptEnvironment(LU_DEV const float* lights,int count,F3 d,F3 clear,
                             LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,
                             int numTextures, bool cameraRay){
   if(lights&&texels&&textures){
@@ -1750,7 +1750,7 @@ __device__ __noinline__ F3 ptSampleEnvironment(LU_DEV const float* lights,int co
   *pdf=selectedWeight/total*2.5464790894703255f;
   return ptEnvironmentCellDirection(selected,rndf(seed),rndf(seed));
 }
-__device__ float ptEnvironmentPdf(LU_DEV const float* lights,int count,F3 clear,
+__device__ __noinline__ float ptEnvironmentPdf(LU_DEV const float* lights,int count,F3 clear,
                                   F3 direction,LU_DEV const unsigned char* texels,
                                   LU_DEV const TexDesc* textures,int numTextures,
                                   float total){
@@ -1932,6 +1932,7 @@ typedef struct PtPath {
   F3 L,beta,ro,rd;
   F3 sssSt,sssAl,sssW,sssColor;
   float subsurfaceG,previousBsdfPdf,previousEnvironmentPdf,previousEligiblePower;
+  F3 previousEnvDir;  // previousEnvironmentPdf < 0: its pdf, computed on a miss
   float environmentWeightTotal,environmentWeightMax;
   unsigned seed,previousLightMask;
   int subsurfaceEvents,transparentEvents,transmissionEvents,mediumDepth,heroChannel,bounce;
@@ -2003,6 +2004,15 @@ typedef struct PtShadeIn {
   int evFlags;F3 evDir;float evSide,evNl,evPdf;
 } PtShadeIn;
 
+// Path step phase 1b: a ray leaving the scene (ptPathIntersect returned 3)
+// picks up the environment, MIS-weighted against its BSDF sample. Ends the
+// path.
+__device__ __noinline__ void ptPathMiss(LU_TH PtPath* S,LU_DEV const float* lightParams,int numLights,F3 clear,
+    LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures){
+      if(!S->inSubsurface){float mis=S->previousDelta?1.f:ptPowerHeuristic(S->previousBsdfPdf,S->previousEnvironmentPdf<0.f?ptEnvironmentPdf(lightParams,numLights,clear,S->previousEnvDir,texels,textures,numTextures,S->environmentWeightTotal):S->previousEnvironmentPdf);S->L=add(S->L,scale(ptMul(S->beta,ptEnvironment(lightParams,numLights,S->rd,clear,texels,textures,numTextures,S->bounce==0)),mis));}
+  S->alive=0;
+}
+
 // Path step phase 1: closest hit, light/environment/splat hits, media and
 // the subsurface walk. 1 = a surface to shade (S->hit*), 0 = bounce done,
 // 2 = deferred on a graph cutout (wavefront only; *S must be discarded).
@@ -2052,10 +2062,7 @@ __device__ __noinline__ int ptPathIntersect(LU_TH PtPath* S,LU_DEV const float* 
        S->L=add(S->L,scale(ptMul(S->beta,lightEmission),ptPowerHeuristic(S->previousBsdfPdf,lightPdf)));
      }}
     if((tri<0||ii<0)&&gsId>=0){S->L=add(S->L,ptMul(S->beta,gsRadiance(gsS,gsF,gsId,S->rd,gsChunks,gsTime)));{S->alive=0;return 0;}}
-    if(tri<0||ii<0){
-      if(!S->inSubsurface){float mis=S->previousDelta?1.f:ptPowerHeuristic(S->previousBsdfPdf,S->previousEnvironmentPdf);S->L=add(S->L,scale(ptMul(S->beta,ptEnvironment(lightParams,numLights,S->rd,clear,texels,textures,numTextures,S->bounce==0)),mis));}
-      {S->alive=0;return 0;}
-    }
+    if(tri<0||ii<0)return 3;  // ptPathMiss
     if (!S->inSubsurface && S->mediumDepth > 0) {
       F3 sigma = S->mediumSigma[S->mediumDepth];
       F3 scattering = S->mediumSigmaS[S->mediumDepth];
@@ -2479,30 +2486,25 @@ __device__ __noinline__ int ptPathEval(LU_TH PtPath* S,LU_TH PtShadeIn* X,LU_DEV
   const PtMat m=X->m;const F3 n=X->n,coatN=X->coatN,v=scale(S->rd,-1.f);
   const F3 f0=X->lb_f0,diffuseC=X->lb_diffuseC,sheenC=X->lb_sheenC,coatF0=X->lb_coatF0;
   const float diffuseP=X->lb_diffuseP,glossyP=X->lb_glossyP,coatP=X->lb_coatP;
-  if((f&1)!=0){
-    float ignored=0.f;F3 brdf=ptEvaluateReflection(m,n,coatN,v,X->shD,diffuseC,f0,sheenC,coatF0,m.coatWeight,0.f,0.f,0.f,&ignored);
-    X->shC=ptMul(S->beta,ptMul(brdf,X->shC));
-  }
-  if((f&2)!=0){
-    float bsdfPdf=0.f;
-    ptEvaluateReflection(m,n,coatN,v,X->neeDir,diffuseC,f0,sheenC,coatF0,m.coatWeight,diffuseP,glossyP,coatP,&bsdfPdf);
-    S->L=add(S->L,scale(X->neeC,ptPowerHeuristic(X->neePdf,bsdfPdf)));
-  }
-  if((f&4)!=0){
-    float reflectionPdf=0.f;F3 reflection=ptEvaluateReflection(m,n,coatN,v,X->shD,diffuseC,f0,sheenC,coatF0,
-        m.coatWeight,diffuseP,glossyP,coatP,&reflectionPdf);
-    float mis=ptPowerHeuristic(X->evPdf,reflectionPdf);
-    F3 c=ptMul(ptMul(S->beta,reflection),X->shC);
-    X->shC=scale(c,X->evNl*mis/X->evPdf);
-  }
-  if((f&8)!=0){
-    const F3 nd=X->evDir;
-    float mixturePdf=0.f;F3 reflection=ptEvaluateReflection(m,n,coatN,v,nd,diffuseC,f0,sheenC,coatF0,
-        m.coatWeight,diffuseP,glossyP,coatP,&mixturePdf);
-    float nl=fmaxf(dot3(n,nd),0.f);if(mixturePdf<=1e-8f||nl<=0.f){S->alive=0;return 0;}
-    F3 w=scale(reflection,nl/mixturePdf);S->previousBsdfPdf=mixturePdf;
-    S->previousEnvironmentPdf=ptEnvironmentPdf(lightParams,numLights,clear,nd,texels,textures,numTextures,S->environmentWeightTotal);
-    return ptPathBsdfFinish(S,w,nd,X->p,X->geomN,X->evSide,maxDepth,rrDepth,lightMask);
+  // One call site for every evaluation: PtMat goes by value.
+#pragma unroll 1
+  for(int k=0;k<4;++k){
+    const int bit=1<<k;if((f&bit)==0)continue;
+    const F3 l=bit==2?X->neeDir:(bit==8?X->evDir:X->shD);const bool mix=bit!=1;
+    float pdf=0.f;F3 r=ptEvaluateReflection(m,n,coatN,v,l,diffuseC,f0,sheenC,coatF0,m.coatWeight,
+        mix?diffuseP:0.f,mix?glossyP:0.f,mix?coatP:0.f,&pdf);
+    if(bit==1)X->shC=ptMul(S->beta,ptMul(r,X->shC));
+    else if(bit==2)S->L=add(S->L,scale(X->neeC,ptPowerHeuristic(X->neePdf,pdf)));
+    else if(bit==4){
+      float mis=ptPowerHeuristic(X->evPdf,pdf);
+      F3 c=ptMul(ptMul(S->beta,r),X->shC);
+      X->shC=scale(c,X->evNl*mis/X->evPdf);
+    }else{
+      float nl=fmaxf(dot3(n,l),0.f);if(pdf<=1e-8f||nl<=0.f){S->alive=0;return 0;}
+      F3 w=scale(r,nl/pdf);S->previousBsdfPdf=pdf;
+      S->previousEnvironmentPdf=-1.f;S->previousEnvDir=l;  // pdf: on the next miss
+      return ptPathBsdfFinish(S,w,l,X->p,X->geomN,X->evSide,maxDepth,rrDepth,lightMask);
+    }
   }
   return 1;
 }
@@ -2510,7 +2512,9 @@ __device__ __noinline__ int ptPathEval(LU_TH PtPath* S,LU_TH PtShadeIn* X,LU_DEV
 // One bounce of productionPath (also the wavefront path step).
 __device__ __noinline__ void ptPathStep(LU_TH PtPath* S,LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 clear,int maxDepth,int rrDepth,int maxSubsurfaceEvents,float graphSceneTime,float graphSceneFrame,LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,int geomPropCount,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,int gsChunks,float gsTime){
   PtShadeIn X;
-  if(ptPathIntersect(S,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime)&&ptPathMaterial(S,&X,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime)&&
+  const int ir=ptPathIntersect(S,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime);
+  if(ir==3)ptPathMiss(S,lightParams,numLights,clear,texels,textures,numTextures);
+  else if(ir&&ptPathMaterial(S,&X,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime)&&
      ptPathShadeLight(S,&X,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime)&&ptPathEval(S,&X,lightParams,numLights,clear,texels,textures,numTextures,maxDepth,rrDepth,insts[X.ii].directLightMask)&&ptPathShadow(S,&X,tris,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,gsS,gsN,gsC,gsChunks,gsTime)&&ptPathShadeEnv(S,&X,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime)&&
      ptPathEval(S,&X,lightParams,numLights,clear,texels,textures,numTextures,maxDepth,rrDepth,insts[X.ii].directLightMask)&&ptPathShadow(S,&X,tris,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,gsS,gsN,gsC,gsChunks,gsTime))
     if(ptPathShadeBsdf(S,&X,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime)==3)
@@ -4023,6 +4027,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_intersect(LU_DEV const float* tris
     if(r==2){G->stage=3;return;}  // pt_wf_cutout decides, then this step reruns
     C->count=0;
     if(r==1){S.stage=1;break;}
+    if(r==3){S.stage=16;break;}  // pt_wf_miss
     ptWfBounceDone(&S,maxDepth);
   }
   ptPathStore(G,&S);
@@ -4513,6 +4518,48 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_shadow_env(LU_DEV const float* tri
 }
 #endif
 #if LU_WF_KERNEL == 4
+// Rays leaving the scene (stage 16).
+extern "C" __global__ void LU_WF_BOUNDS pt_wf_miss(LU_DEV const float* tris, LU_DEV const float* nrms,
+                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
+                                 LU_DEV const int* mats, LU_DEV const int* backMats,
+                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
+                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
+                                 int numMats,
+                                 LU_DEV const float* lightParams, int numLights,
+                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
+                                 LU_DEV const unsigned char* texels,
+                                 LU_DEV const TexDesc* textures, int numTextures,
+                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
+                                 LU_DEV const float* infls, LU_DEV const int* faces,
+                                 LU_DEV const float* domw, LU_DEV const int* domj,
+                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
+                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
+                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
+                                 int numVols, LU_DEV const unsigned char* emask,
+                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
+                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
+                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
+                                 LU_DEV const Node* pointBvh, int pointCount,
+                                 LU_DEV const PointBvhChunk* pointChunks,
+                                 int pointChunkCount,
+                                 LU_DEV float* accum, int sampleIdx, int numSamples,
+                                 LU_DEV float* hitDepth,
+                                 LU_DEV const GeomPropDesc* geomProps,
+                                 LU_DEV const float* geomPropValues,
+                                 int geomPropCount){
+  int px,py;if(!luWfPick(W,H,16,&px,&py))return;
+  if(px>=W||py>=H||!luWfStates)return;
+  const int pi=luWfCur[luWfTid()];
+  LU_DEV PtPath* G=&luWfStates[pi];
+  int ptFlags=(int)(cam.lens[3]+0.5f);
+  int maxDepth=ptFlags&255;if(maxDepth<1)maxDepth=1;
+  if(!G->alive||G->stage!=16)return;
+  PtPath S;ptPathLoad(&S,G);
+  ptPathMiss(&S,lightParams,numLights,mk(cam.clear[0],cam.clear[1],cam.clear[2]),texels,textures,numTextures);
+  ptWfBounceDone(&S,maxDepth);
+  ptPathStore(G,&S);
+}
+
 extern "C" __global__ void LU_WF_BOUNDS pt_wf_env(LU_DEV const float* tris, LU_DEV const float* nrms,
                                  LU_DEV const float* cols, LU_DEV const unsigned char* geo,
                                  LU_DEV const int* mats, LU_DEV const int* backMats,

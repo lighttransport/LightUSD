@@ -166,7 +166,7 @@ class CudaRayTracer {
   uint64_t wfGraphVars_[kWfPhaseCount]{};  // luWfGraph in the phase modules
   uint64_t wfGraph_{0};
   // Stage queues: kWfQueueStages lists of pixel indices, then their counts.
-  static constexpr int kWfQueueStages = 16;
+  static constexpr int kWfQueueStages = 17;
   static constexpr int kWfWarnKinds = 3;  // LU_WF_WARN_* counters after the queues
   bool wfWarned_[kWfWarnKinds]{};
   uint64_t wfQueueVars_[kWfPhaseCount]{};  // luWfQ in the phase modules
@@ -177,6 +177,7 @@ class CudaRayTracer {
   void* wfShadowEnv_{nullptr};  // pt_wf_shadow_env
   void* wfEvalEnv_{nullptr};  // pt_wf_eval_env
   void* wfEvalBsdf_{nullptr};  // pt_wf_eval_bsdf
+  void* wfMiss_{nullptr};  // pt_wf_miss (env program)
   size_t wfGraphBytesAlloc_{0};
   unsigned wfGraphBytes_{0};  // luWfCutout in the phase modules
   void* wfCutoutKernel_{nullptr};  // pt_wf_cutout (material program)

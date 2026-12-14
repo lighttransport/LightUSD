@@ -946,6 +946,7 @@ void CudaRayTracer::bindWavefront() {
   wfShadowEnv_ = nullptr;
   wfEvalEnv_ = nullptr;
   wfEvalBsdf_ = nullptr;
+  wfMiss_ = nullptr;
   wfCutoutKernel_ = nullptr;
   wfAliveVar_ = 0;
   if (!pathModule_) return;
@@ -1010,6 +1011,11 @@ void CudaRayTracer::bindWavefront() {
     return;
   wfEvalEnv_ = evalEnv;
   wfEvalBsdf_ = evalBsdf;
+  CUfunction miss = nullptr;
+  if (cuModuleGetFunction(&miss, reinterpret_cast<CUmodule>(wfModules_[3]), "pt_wf_miss") !=
+      CUDA_SUCCESS)
+    return;
+  wfMiss_ = miss;
   wfCutoutKernel_ = wfKernels_[kWfCutoutPhase];
   wfFinish_ = finish;
   wfReady_ = true;
@@ -1185,6 +1191,7 @@ bool CudaRayTracer::launchWavefrontTile(int w, int h, int x0, int y0, int tw, in
     if (!ok(cuMemcpyHtoDAsync(aliveVar, &zero, sizeof(zero), stream), "reset") ||
         (compactOn && !ok(cuMemsetD32Async(counts, 0, kWfQueueStages, stream), "reset")) ||
         !compactStage(0) || !launch(wfKernels_[0], "intersect") ||
+        !compactStage(16) || !launch(wfMiss_, "miss") ||
         !compactStage(1) || !launch(wfKernels_[1], "material") ||
         (sceneHasMaterialGraphs_ && !launchGraph()) ||
         !compactStage(2) || !launch(wfKernels_[2], "light") ||
