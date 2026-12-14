@@ -12,6 +12,7 @@
 #define LIGHTUSD_GPU_MATERIAL_TEX_SLOTS 12
 #define LIGHTUSD_GPU_GRAPH_FLOATS 1395
 #define LIGHTUSD_GPU_GRAPH_HEADER_FLOATS 51
+#define LIGHTUSD_GPU_GRAPH_OUTPUTS 49
 #define LIGHTUSD_GPU_GRAPH_NODE_FLOATS 21
 #define LIGHTUSD_GPU_GRAPH_MAX_NODES 64
 
@@ -103,23 +104,23 @@ __device__ __noinline__ float mtlxCorrectTransfer1(float x,int correction){
   else {float gamma=transfer==2?2.2f:(transfer==3?1.8f:(transfer==4?2.4f:(563.f/256.f)));y=powf(a,gamma);}
   return copysignf(y,x);
 }
-__device__ __noinline__ F4 sampleTexLevel(LU_DEV const unsigned char* texels, TexDesc td,
+__device__ __noinline__ F4 sampleTexLevel(LU_DEV const unsigned char* texels, LU_DEV const TexDesc* td,
                              float u, float v, int transferCorrection){
-  float su=wrapCoord(u,td.wrapS)*(td.width-1);
-  float sv=wrapCoord(v,td.wrapT)*(td.height-1);
+  float su=wrapCoord(u,td->wrapS)*(td->width-1);
+  float sv=wrapCoord(v,td->wrapT)*(td->height-1);
   int x0=(int)floorf(su), y0=(int)floorf(sv);
-  int x1=(x0+1<td.width)?(x0+1):(td.width-1);
-  int y1=(y0+1<td.height)?(y0+1):(td.height-1);
+  int x1=(x0+1<td->width)?(x0+1):(td->width-1);
+  int y1=(y0+1<td->height)?(y0+1):(td->height-1);
   float tx=su-x0, ty=sv-y0;
-  LU_DEV const unsigned char* p00=texels+td.offset+(y0*td.width+x0)*4;
-  LU_DEV const unsigned char* p10=texels+td.offset+(y0*td.width+x1)*4;
-  LU_DEV const unsigned char* p01=texels+td.offset+(y1*td.width+x0)*4;
-  LU_DEV const unsigned char* p11=texels+td.offset+(y1*td.width+x1)*4;
+  LU_DEV const unsigned char* p00=texels+td->offset+(y0*td->width+x0)*4;
+  LU_DEV const unsigned char* p10=texels+td->offset+(y0*td->width+x1)*4;
+  LU_DEV const unsigned char* p01=texels+td->offset+(y1*td->width+x0)*4;
+  LU_DEV const unsigned char* p11=texels+td->offset+(y1*td->width+x1)*4;
   F4 c00=mk4(p00[0]*(1.f/255.f),p00[1]*(1.f/255.f),p00[2]*(1.f/255.f),p00[3]*(1.f/255.f));
   F4 c10=mk4(p10[0]*(1.f/255.f),p10[1]*(1.f/255.f),p10[2]*(1.f/255.f),p10[3]*(1.f/255.f));
   F4 c01=mk4(p01[0]*(1.f/255.f),p01[1]*(1.f/255.f),p01[2]*(1.f/255.f),p01[3]*(1.f/255.f));
   F4 c11=mk4(p11[0]*(1.f/255.f),p11[1]*(1.f/255.f),p11[2]*(1.f/255.f),p11[3]*(1.f/255.f));
-  if (td.srgb) {
+  if (td->srgb) {
     c00.x=srgbToLinear(c00.x); c00.y=srgbToLinear(c00.y); c00.z=srgbToLinear(c00.z);
     c10.x=srgbToLinear(c10.x); c10.y=srgbToLinear(c10.y); c10.z=srgbToLinear(c10.z);
     c01.x=srgbToLinear(c01.x); c01.y=srgbToLinear(c01.y); c01.z=srgbToLinear(c01.z);
@@ -138,23 +139,25 @@ __device__ __noinline__ F4 sampleTexRGBAFallbackLod(LU_DEV const unsigned char* 
                                       float u, float v, float lod, F4 missing,
                                       int transferCorrection){
   if (!texels || !tex || id<0 || id>=numTex) return missing;
-  TexDesc td=tex[id];
+  // Descriptors are read in place: TexDesc is 468 bytes (UDIM table), and
+  // by-value copies made this the largest shared helper in every program.
+  LU_DEV const TexDesc* td=&tex[id];
   int baseId=id;
-  if (td.isUdim) {
+  if (td->isUdim) {
     int tileU=(int)floorf(u), tileV=(int)floorf(v);
     int lut=tileU+tileV*10;
     if (lut<0 || lut>=100) return missing;
-    int tileId=td.udimLayer[lut];
+    int tileId=td->udimLayer[lut];
     if (tileId<0 || tileId>=numTex) return missing;
-    baseId=tileId; td=tex[tileId]; u=u-floorf(u); v=v-floorf(v);
+    baseId=tileId; td=&tex[tileId]; u=u-floorf(u); v=v-floorf(v);
   }
-  if (td.width<=0 || td.height<=0) return missing;
-  float cl=fminf(fmaxf(lod,0.f),(float)((td.mipCount>0?td.mipCount:1)-1));
-  int l0=(int)floorf(cl), l1=(l0+1<td.mipCount)?l0+1:l0;
-  int id0=l0==0?baseId:td.firstMip+l0-1;
-  int id1=l1==0?baseId:td.firstMip+l1-1;
-  TexDesc t0=l0==0?td:tex[id0];
-  TexDesc t1=l1==0?td:tex[id1];
+  if (td->width<=0 || td->height<=0) return missing;
+  float cl=fminf(fmaxf(lod,0.f),(float)((td->mipCount>0?td->mipCount:1)-1));
+  int l0=(int)floorf(cl), l1=(l0+1<td->mipCount)?l0+1:l0;
+  int id0=l0==0?baseId:td->firstMip+l0-1;
+  int id1=l1==0?baseId:td->firstMip+l1-1;
+  LU_DEV const TexDesc* t0=&tex[id0];
+  LU_DEV const TexDesc* t1=&tex[id1];
   F4 a=sampleTexLevel(texels,t0,u,v,transferCorrection), b=sampleTexLevel(texels,t1,u,v,transferCorrection);
   float f=cl-floorf(cl);
   return mk4(a.x+(b.x-a.x)*f,a.y+(b.y-a.y)*f,a.z+(b.z-a.z)*f,a.w+(b.w-a.w)*f);
@@ -185,6 +188,79 @@ __device__ __noinline__ F4 mtlxBlackbody(float kelvin){float temperature=fminf(f
 // Compact MaterialX graph interpreter shared by CUDA and HIP. Graph blocks
 // are fixed-size, bounded, and dependency-first. Texture ids are already
 // remapped to the resident table.
+// Wavefront graph deferral. The material program (LU_WF_KERNEL 2) does not
+// carry the graph interpreter: evalMaterialXGraphUv there looks the call up
+// in this pixel's PtGraphRec. An unanswered call is recorded and returns 0;
+// the material phase then finishes in "record" mode, its results are
+// discarded, pt_wf_graph (graph program) evaluates the recorded calls and
+// the phase reruns. Each rerun matches the previous one up to its first
+// unanswered call, so every round answers at least one more call. Calls a
+// pass no longer makes (an answer changed its arguments, e.g. a graph normal
+// map feeding the later routes) are dropped after that pass.
+#define LU_WF_GRAPH_SLOTS (LIGHTUSD_GPU_GRAPH_OUTPUTS+3)
+#define LU_WF_GRAPH_ARGSETS 4
+#define LU_WF_GRAPH_MAX_ROUNDS 16
+typedef struct PtGraphArgs { int mid,gpTri;F3 n,p,vd;float time,frame; } PtGraphArgs;
+typedef struct PtGraphReq { int route,args,face,state,seen;float u,v,u1,v1;F4 res; } PtGraphReq;
+typedef struct PtGraphRec {
+  int count,nargs,missing,overflow,pass,rounds;
+  PtGraphArgs a[LU_WF_GRAPH_ARGSETS];PtGraphReq q[LU_WF_GRAPH_SLOTS];
+} PtGraphRec;
+#if defined(LU_WF_KERNEL)
+__device__ PtGraphRec* luWfGraph;
+__device__ int luWfGraphPixel(){
+  return (int)((blockIdx.y*blockDim.y+threadIdx.y)*(gridDim.x*blockDim.x)+
+               blockIdx.x*blockDim.x+threadIdx.x);
+}
+// Keys compare bitwise: a record pass can produce NaN arguments (e.g. a
+// zero normal-map answer normalized), and NaN never compares equal.
+__device__ bool luFEq(float a,float b){return __float_as_uint(a)==__float_as_uint(b);}
+__device__ bool luF3Eq(F3 a,F3 b){return luFEq(a.x,b.x)&&luFEq(a.y,b.y)&&luFEq(a.z,b.z);}
+#endif
+#if defined(LU_WF_KERNEL) && LU_WF_KERNEL == 2
+#define LU_WF_DEFER_GRAPH 1
+__device__ __noinline__ F4 evalMaterialXGraphUv(LU_DEV const float* graph, int mid, int route,
+                                    float u, float v, float u1, float v1, int face,
+                                 LU_DEV const unsigned char* texels,
+                                 LU_DEV const TexDesc* textures, int numTextures,
+                                 F3 normal,
+                                 F3 position,
+                                 F3 viewDirection,
+                                 float sceneTime,float sceneFrame,
+                                 LU_DEV const GeomPropDesc* geomProps,
+                                 LU_DEV const float* geomPropValues,
+                                 int geomPropCount, int geomPropTri) {
+  (void)texels;(void)textures;(void)numTextures;(void)geomPropValues;(void)geomPropCount;
+  const int base = mid * LIGHTUSD_GPU_GRAPH_FLOATS;
+  if (!graph || mid < 0 || route < 0 || base + 7 >= 0x3fffffff) return mk4(0.f,0.f,0.f,0.f);
+  int count = (int)fminf(fmaxf(graph[base], 0.f), (float)LIGHTUSD_GPU_GRAPH_MAX_NODES);
+  int wanted = (int)floorf(graph[base + 1 + route] + 0.5f);
+  if (count <= 0 || wanted < 0 || wanted >= count) return mk4(0.f,0.f,0.f,0.f);
+  (void)geomProps;
+  LU_DEV PtGraphRec* r=&luWfGraph[luWfGraphPixel()];
+  int ai=-1;
+  for(int i=0;i<r->nargs;++i){LU_DEV const PtGraphArgs* g=&r->a[i];
+    if(g->mid==mid&&g->gpTri==geomPropTri&&luFEq(g->time,sceneTime)&&luFEq(g->frame,sceneFrame)&&
+       luF3Eq(g->n,normal)&&luF3Eq(g->p,position)&&luF3Eq(g->vd,viewDirection)){ai=i;break;}}
+  if(ai>=0)
+    for(int i=0;i<r->count;++i){LU_DEV PtGraphReq* q=&r->q[i];
+      if(q->args==ai&&q->route==route&&q->face==face&&luFEq(q->u,u)&&luFEq(q->v,v)&&luFEq(q->u1,u1)&&luFEq(q->v1,v1)){
+        q->seen=r->pass;
+        if(q->state==2)return q->res;
+        r->missing=1;return mk4(0.f,0.f,0.f,0.f);}}
+  r->missing=1;
+  if(ai<0){
+    if(r->nargs>=LU_WF_GRAPH_ARGSETS){r->overflow=1;return mk4(0.f,0.f,0.f,0.f);}
+    ai=r->nargs++;LU_DEV PtGraphArgs* g=&r->a[ai];
+    g->mid=mid;g->gpTri=geomPropTri;g->time=sceneTime;g->frame=sceneFrame;
+    g->n=normal;g->p=position;g->vd=viewDirection;
+  }
+  if(r->count>=LU_WF_GRAPH_SLOTS){r->overflow=1;return mk4(0.f,0.f,0.f,0.f);}
+  LU_DEV PtGraphReq* q=&r->q[r->count++];
+  q->route=route;q->args=ai;q->face=face;q->state=1;q->seen=r->pass;q->u=u;q->v=v;q->u1=u1;q->v1=v1;
+  return mk4(0.f,0.f,0.f,0.f);
+}
+#else
 __device__ __noinline__ F4 evalMaterialXGraphUv(LU_DEV const float* graph, int mid, int route,
                                     float u, float v, float u1, float v1, int face,
                                  LU_DEV const unsigned char* texels,
@@ -337,7 +413,7 @@ for(int lane=0; lane<outputComponents; ++lane)
         values[i]=mk4(.5f,.5f,1.f,1.f);
         int src=ia;
 #pragma unroll 1
-for(int hop=0;hop<4&&src>=0&&src<count;hop++){int qp=base+LIGHTUSD_GPU_GRAPH_HEADER_FLOATS+src*LIGHTUSD_GPU_GRAPH_NODE_FLOATS,qop=(int)(graph[qp]+.5f);if(qop==45||qop==46)src=(int)floorf(graph[qp+1]+.5f);else break;}if(src>=0&&src<count){int sp=base+LIGHTUSD_GPU_GRAPH_HEADER_FLOATS+src*LIGHTUSD_GPU_GRAPH_NODE_FLOATS,sop=(int)(graph[sp]+.5f),stid=(int)floorf(graph[sp+16]+.5f);if((sop==1||sop==2)&&stid>=0&&stid<numTextures){float gu=ic>=0?c.x:u,gv=ic>=0?c.y:v;gu=gu*graph[sp+17]+graph[sp+19];gv=gv*graph[sp+18]+graph[sp+20];TexDesc td=textures[stid];float du=1.f/fmaxf((float)td.width,1.f),dv=1.f/fmaxf((float)td.height,1.f);F4 xm=sampleMaterialTexture(texels,textures,numTextures,stid,gu-du,gv,(unsigned int)face,0.f,mk4(0,0,0,1)),xp=sampleMaterialTexture(texels,textures,numTextures,stid,gu+du,gv,(unsigned int)face,0.f,mk4(0,0,0,1)),ym=sampleMaterialTexture(texels,textures,numTextures,stid,gu,gv-dv,(unsigned int)face,0.f,mk4(0,0,0,1)),yp=sampleMaterialTexture(texels,textures,numTextures,stid,gu,gv+dv,(unsigned int)face,0.f,mk4(0,0,0,1));float s=b.x*(1.f/16.f),dx=(xp.x-xm.x)*.5f*s,dy=(yp.x-ym.x)*.5f*s,il=rsqrtf(dx*dx+dy*dy+1.f);values[i]=mk4(-dx*il*.5f+.5f,-dy*il*.5f+.5f,il*.5f+.5f,1.f);}}
+for(int hop=0;hop<4&&src>=0&&src<count;hop++){int qp=base+LIGHTUSD_GPU_GRAPH_HEADER_FLOATS+src*LIGHTUSD_GPU_GRAPH_NODE_FLOATS,qop=(int)(graph[qp]+.5f);if(qop==45||qop==46)src=(int)floorf(graph[qp+1]+.5f);else break;}if(src>=0&&src<count){int sp=base+LIGHTUSD_GPU_GRAPH_HEADER_FLOATS+src*LIGHTUSD_GPU_GRAPH_NODE_FLOATS,sop=(int)(graph[sp]+.5f),stid=(int)floorf(graph[sp+16]+.5f);if((sop==1||sop==2)&&stid>=0&&stid<numTextures){float gu=ic>=0?c.x:u,gv=ic>=0?c.y:v;gu=gu*graph[sp+17]+graph[sp+19];gv=gv*graph[sp+18]+graph[sp+20];float du=1.f/fmaxf((float)textures[stid].width,1.f),dv=1.f/fmaxf((float)textures[stid].height,1.f);F4 xm=sampleMaterialTexture(texels,textures,numTextures,stid,gu-du,gv,(unsigned int)face,0.f,mk4(0,0,0,1)),xp=sampleMaterialTexture(texels,textures,numTextures,stid,gu+du,gv,(unsigned int)face,0.f,mk4(0,0,0,1)),ym=sampleMaterialTexture(texels,textures,numTextures,stid,gu,gv-dv,(unsigned int)face,0.f,mk4(0,0,0,1)),yp=sampleMaterialTexture(texels,textures,numTextures,stid,gu,gv+dv,(unsigned int)face,0.f,mk4(0,0,0,1));float s=b.x*(1.f/16.f),dx=(xp.x-xm.x)*.5f*s,dy=(yp.x-ym.x)*.5f*s,il=rsqrtf(dx*dx+dy*dy+1.f);values[i]=mk4(-dx*il*.5f+.5f,-dy*il*.5f+.5f,il*.5f+.5f,1.f);}}
       }
       else if(op==114){F3 q=norm3(viewDirection);values[i]=mk4(q.x,q.y,q.z,1.f);}
       else if(op==115) values[i]=mk4(sceneTime,sceneTime,sceneTime,sceneTime);
@@ -457,6 +533,7 @@ for(int k=0;k<4;k++)result[k]=determinant;}values[i]=mk4(result[0],result[1],res
   (void)face;
   return values[wanted];
 }
+#endif  // LU_WF_DEFER_GRAPH
 __device__ F4 evalMaterialXGraph(LU_DEV const float* graph, int mid, int route,
                                  float u, float v, int face,
                                  LU_DEV const unsigned char* texels,
@@ -472,12 +549,12 @@ __device__ F4 samplePtexRGBA(LU_DEV const unsigned char* texels, LU_DEV const Te
   if (!tex || id<0 || id>=numTex || !tex[id].isPtex ||
       face>=(unsigned int)tex[id].ptexFaceCount)
     return sampleTexRGBALod(texels,tex,numTex,id,u,v,lod);
-  const TexDesc td=tex[id];
+  LU_DEV const TexDesc* td=&tex[id];
   unsigned int val[4];
   #pragma unroll
   for (int c=0;c<4;++c) {
-    int lo=td.ptexRectTexelOffset+(int)face*8+c*2;
-    LU_DEV const unsigned char* a=texels+td.offset+lo*4;
+    int lo=td->ptexRectTexelOffset+(int)face*8+c*2;
+    LU_DEV const unsigned char* a=texels+td->offset+lo*4;
     LU_DEV const unsigned char* b=a+4;
     val[c]=(unsigned int)a[3]|((unsigned int)b[3]<<8);
   }
@@ -485,8 +562,8 @@ __device__ F4 samplePtexRGBA(LU_DEV const unsigned char* texels, LU_DEV const Te
   float pu=fminf(fmaxf(u,0.f),1.f), pv=fminf(fmaxf(v,0.f),1.f);
   float px=(float)val[0]+pu*(float)(val[2]-1u);
   float py=(float)val[1]+(1.f-pv)*(float)(val[3]-1u);
-  float au=td.width>1?px/(float)(td.width-1):0.f;
-  float av=td.height>1?py/(float)(td.height-1):0.f;
+  float au=td->width>1?px/(float)(td->width-1):0.f;
+  float av=td->height>1?py/(float)(td->height-1):0.f;
   return sampleTexRGBALod(texels,tex,numTex,id,au,av,0.f);
 }
 __device__ F4 sampleMaterialTexture(LU_DEV const unsigned char* texels,
@@ -516,16 +593,16 @@ __device__ F4 sampleMaterialTextureGraph(LU_DEV const unsigned char* texels,
 __device__ float textureLod(LU_DEV const TexDesc* tex, int numTex, int id,
                             float u, float v, float uvFootprint){
   if (!tex || id<0 || id>=numTex) return 0.f;
-  TexDesc td=tex[id];
-  if (td.isUdim) {
+  LU_DEV const TexDesc* td=&tex[id];
+  if (td->isUdim) {
     int lut=(int)floorf(u)+(int)floorf(v)*10;
-    if (lut<0 || lut>=100 || td.udimLayer[lut]<0 ||
-        td.udimLayer[lut]>=numTex) return 0.f;
-    td=tex[td.udimLayer[lut]];
+    if (lut<0 || lut>=100 || td->udimLayer[lut]<0 ||
+        td->udimLayer[lut]>=numTex) return 0.f;
+    td=&tex[td->udimLayer[lut]];
   }
-  float rho=uvFootprint*(float)(td.width>td.height?td.width:td.height);
+  float rho=uvFootprint*(float)(td->width>td->height?td->width:td->height);
   float lod=log2f(fmaxf(rho,1.f));
-  return fminf(fmaxf(lod,0.f),(float)((td.mipCount>0?td.mipCount:1)-1));
+  return fminf(fmaxf(lod,0.f),(float)((td->mipCount>0?td->mipCount:1)-1));
 }
 __device__ F4 sampleTexRGBALod(LU_DEV const unsigned char* texels, LU_DEV const TexDesc* tex,
                                int numTex, int id, float u, float v, float lod){
@@ -547,17 +624,17 @@ __device__ F3 sampleDomeEnv(LU_DEV const unsigned char* texels,LU_DEV const TexD
                             int numTex,int id,float u,float v,int rgbe){
   if (!rgbe) return sampleTexRGB(texels,tex,numTex,id,u,v);
   if (!texels||!tex||id<0||id>=numTex) return mk(0.f,0.f,0.f);
-  TexDesc td=tex[id];
-  if(td.width<=0||td.height<=0) return mk(0.f,0.f,0.f);
-  u=wrapCoord(u,td.wrapS);v=wrapCoord(v,td.wrapT);
-  float fx=u*(float)(td.width-1),fy=v*(float)(td.height-1);
+  LU_DEV const TexDesc* td=&tex[id];
+  if(td->width<=0||td->height<=0) return mk(0.f,0.f,0.f);
+  u=wrapCoord(u,td->wrapS);v=wrapCoord(v,td->wrapT);
+  float fx=u*(float)(td->width-1),fy=v*(float)(td->height-1);
   int x0=(int)floorf(fx),y0=(int)floorf(fy);
-  int x1=x0+1<td.width?x0+1:x0,y1=y0+1<td.height?y0+1:y0;
+  int x1=x0+1<td->width?x0+1:x0,y1=y0+1<td->height?y0+1:y0;
   float tx=fx-floorf(fx),ty=fy-floorf(fy);
-  F3 a=decodeRgbe(texels+td.offset+(y0*td.width+x0)*4);
-  F3 b=decodeRgbe(texels+td.offset+(y0*td.width+x1)*4);
-  F3 c=decodeRgbe(texels+td.offset+(y1*td.width+x0)*4);
-  F3 e=decodeRgbe(texels+td.offset+(y1*td.width+x1)*4);
+  F3 a=decodeRgbe(texels+td->offset+(y0*td->width+x0)*4);
+  F3 b=decodeRgbe(texels+td->offset+(y0*td->width+x1)*4);
+  F3 c=decodeRgbe(texels+td->offset+(y1*td->width+x0)*4);
+  F3 e=decodeRgbe(texels+td->offset+(y1*td->width+x1)*4);
   F3 ab=add(a,scale(sub(b,a),tx)),ce=add(c,scale(sub(e,c),tx));
   return add(ab,scale(sub(ce,ab),ty));
 }
@@ -993,8 +1070,8 @@ R"CUDA(  float t0=fmaxf(tmin,0.f);
 // Alpha-mask intersections participate in traversal, not just compositing: a
 // rejected texel must expose the next triangle and must not occlude AO/shadow
 // rays. Blend materials remain intersections and composite after shading.
-// Wavefront graph-opacity deferral. The intersect, light and BSDF programs
-// (LU_WF_KERNEL 1, 3, 4) do not carry the MaterialX graph evaluator: a cutout
+// Wavefront graph-opacity deferral. The intersect, light and environment
+// programs (LU_WF_KERNEL 1, 3, 4) do not carry the MaterialX graph evaluator: a cutout
 // candidate whose opacity comes from a graph is looked up in this pixel's
 // decision list; when undecided it is recorded as pending, the traversal
 // stops and the phase is abandoned (luWfDeferred), pt_wf_cutout (material
@@ -1380,49 +1457,61 @@ __device__ __noinline__ PtMat ptResolveMaterial(
       m.base=scale(mk(p[0],p[1],p[2]),p[3]);m.specularColor=mk(p[4],p[5],p[6]);m.specularWeight=fminf(fmaxf(p[7],0.f),1.f);m.transmissionColor=mk(p[8],p[9],p[10]);m.transmission=fminf(fmaxf(p[11],0.f),1.f);m.transmissionScatter=mk(fmaxf(p[12],0.f),fmaxf(p[13],0.f),fmaxf(p[14],0.f));m.transmissionDepth=fmaxf(p[15],0.f);m.opacity=fminf(fmaxf(p[39],0.f),1.f);m.authoredOpacity=m.opacity;m.alphaMode=p[54];m.thinWalled=p[71]>=.5f?1.f:0.f;
       m.subsurfaceColor=mk(p[16],p[17],p[18]);m.subsurface=fminf(fmaxf(p[19],0.f),1.f);m.radius=scale(mk(fmaxf(p[20],0.f),fmaxf(p[21],0.f),fmaxf(p[22],0.f)),fmaxf(p[23],0.f));m.coatColor=mk(p[24],p[25],p[26]);m.coatWeight=fminf(fmaxf(p[27],0.f),1.f);m.sheenColor=mk(p[28],p[29],p[30]);m.sheenWeight=fminf(fmaxf(p[31],0.f),1.f);m.ior=fmaxf(p[43],1.0001f);m.coatRoughness=fminf(fmaxf(p[44],.02f),1.f);m.coatIor=fmaxf(p[45],1.0001f);m.sheenRoughness=fminf(fmaxf(p[46],.02f),1.f);m.transmissionScatterG=fminf(fmaxf(p[47],-.95f),.95f);m.subsurfaceAnisotropy=fminf(fmaxf(p[63],-.95f),.95f);m.subsurfaceScatterAnisotropy=fminf(fmaxf(p[64],-.95f),.95f);m.anisotropy=fminf(fmaxf(p[57]+.5f*p[59],-.95f),.95f);m.anisotropyRotation=p[58];m.coatAnisotropy=fminf(fmaxf(p[65]+.5f*p[69],-.95f),.95f);m.coatRotation=p[66];m.coatAffectColor=fminf(fmaxf(p[67],0.f),1.f);m.coatAffectRoughness=fminf(fmaxf(p[68],0.f),1.f);m.coatDarkening=fminf(fmaxf(p[70],0.f),1.f);m.thinFilmWeight=fminf(fmaxf(p[48],0.f),1.f);m.thinFilmThickness=fmaxf(p[49],0.f)*1e-3f;m.thinFilmIor=fmaxf(p[50],1.f);m.dispersion=fmaxf(p[60]*p[62],0.f);m.dispersionAbbe=fmaxf(p[61],0.f);m.volumeAlbedo=mk(fmaxf(p[72],0.f),fmaxf(p[73],0.f),fmaxf(p[74],0.f));m.volumeDensity=fmaxf(p[75],0.f);m.volumeEmission=scale(mk(fmaxf(p[76],0.f),fmaxf(p[77],0.f),fmaxf(p[78],0.f)),fmaxf(p[79],0.f));m.emission=scale(mk(p[32],p[33],p[34]),fmaxf(p[35],0.f));}}
     if(matTex){int tid=matTex[mid*LIGHTUSD_GPU_MATERIAL_TEX_SLOTS];F4 q=sampleMaterialTexture(texels,textures,numTextures,tid,u,v,(unsigned)tri,0.f,mk4(1.f,1.f,1.f,1.f));m.base=mk(m.base.x*q.x,m.base.y*q.y,m.base.z*q.z);m.opacity*=q.w;int opacityTid=matTex[mid*LIGHTUSD_GPU_MATERIAL_TEX_SLOTS+5];if(opacityTid>=0){F4 oq=sampleMaterialTexture(texels,textures,numTextures,opacityTid,u,v,(unsigned)tri,0.f,mk4(1.f,1.f,1.f,1.f));LU_DEV const float* tp=matTexParam?&matTexParam[mid*LIGHTUSD_GPU_MATERIAL_TEX_PARAM_FLOATS]:0;int ch=tp?(int)(tp[66]+.5f):0;float sample=ch==1?oq.y:(ch==2?oq.z:(ch==3?oq.w:oq.x));m.opacity*=sample*(tp?tp[67]:1.f)+(tp?tp[68]:0.f);}}
-    if(matGraph){int gb=mid*1395;if(matGraph[gb+1]>=0.f){F4 q=evalMaterialXGraphUv(matGraph,mid,0,u,v,u1,v1,tri,texels,textures,numTextures);m.base=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+2]>=0.f)m.metal=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,1,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f),1.f);if(matGraph[gb+3]>=0.f)m.rough=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,2,u,v,u1,v1,tri,texels,textures,numTextures).x,.02f),1.f);if(matGraph[gb+4]>=0.f)m.opacity=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,3,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f),1.f);if(matGraph[gb+7]>=0.f)m.subsurface=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,6,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f),1.f);if(matGraph[gb+8]>=0.f){F4 q=evalMaterialXGraphUv(matGraph,mid,7,u,v,u1,v1,tri,texels,textures,numTextures);m.subsurfaceColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+9]>=0.f){F4 q=evalMaterialXGraphUv(matGraph,mid,8,u,v,u1,v1,tri,texels,textures,numTextures);m.radius=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+10]>=0.f)m.specularWeight=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,9,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f),1.f);if(matGraph[gb+11]>=0.f){F4 q=evalMaterialXGraphUv(matGraph,mid,10,u,v,u1,v1,tri,texels,textures,numTextures);m.specularColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+12]>=0.f)m.transmission=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,11,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f),1.f);if(matGraph[gb+13]>=0.f){F4 q=evalMaterialXGraphUv(matGraph,mid,12,u,v,u1,v1,tri,texels,textures,numTextures);m.transmissionColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+14]>=0.f)m.coatWeight=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,13,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f),1.f);if(matGraph[gb+15]>=0.f){F4 q=evalMaterialXGraphUv(matGraph,mid,14,u,v,u1,v1,tri,texels,textures,numTextures);m.coatColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+16]>=0.f)m.coatRoughness=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,15,u,v,u1,v1,tri,texels,textures,numTextures).x,.02f),1.f);if(matGraph[gb+17]>=0.f)m.sheenWeight=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,16,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f),1.f);if(matGraph[gb+18]>=0.f){F4 q=evalMaterialXGraphUv(matGraph,mid,17,u,v,u1,v1,tri,texels,textures,numTextures);m.sheenColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+19]>=0.f)m.sheenRoughness=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,18,u,v,u1,v1,tri,texels,textures,numTextures).x,.02f),1.f);if(matGraph[gb+20]>=0.f)m.ior=fmaxf(evalMaterialXGraphUv(matGraph,mid,19,u,v,u1,v1,tri,texels,textures,numTextures).x,1.0001f);}
+    // MaterialX output routes this function reads (48; all with the same
+    // arguments): evaluated by one call site in a loop rather than one inlined
+    // interpreter call per route.
+    F4 gr[LIGHTUSD_GPU_GRAPH_OUTPUTS];
+    if(matGraph){const int gb=mid*LIGHTUSD_GPU_GRAPH_FLOATS;
+      const unsigned usedLo=0xffffffdfu,usedHi=0x0001ffffu;
+      #pragma unroll 1
+      for(int r=0;r<LIGHTUSD_GPU_GRAPH_OUTPUTS;++r){
+        bool used=r<32?((usedLo>>r)&1u)!=0:((usedHi>>(r-32))&1u)!=0;
+        gr[r]=used&&matGraph[gb+1+r]>=0.f?evalMaterialXGraphUv(matGraph,mid,r,u,v,u1,v1,tri,texels,textures,numTextures):mk4(0.f,0.f,0.f,0.f);
+      }
+    }
+    if(matGraph){int gb=mid*1395;if(matGraph[gb+1]>=0.f){F4 q=gr[0];m.base=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+2]>=0.f)m.metal=fminf(fmaxf(gr[1].x,0.f),1.f);if(matGraph[gb+3]>=0.f)m.rough=fminf(fmaxf(gr[2].x,.02f),1.f);if(matGraph[gb+4]>=0.f)m.opacity=fminf(fmaxf(gr[3].x,0.f),1.f);if(matGraph[gb+7]>=0.f)m.subsurface=fminf(fmaxf(gr[6].x,0.f),1.f);if(matGraph[gb+8]>=0.f){F4 q=gr[7];m.subsurfaceColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+9]>=0.f){F4 q=gr[8];m.radius=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+10]>=0.f)m.specularWeight=fminf(fmaxf(gr[9].x,0.f),1.f);if(matGraph[gb+11]>=0.f){F4 q=gr[10];m.specularColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+12]>=0.f)m.transmission=fminf(fmaxf(gr[11].x,0.f),1.f);if(matGraph[gb+13]>=0.f){F4 q=gr[12];m.transmissionColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+14]>=0.f)m.coatWeight=fminf(fmaxf(gr[13].x,0.f),1.f);if(matGraph[gb+15]>=0.f){F4 q=gr[14];m.coatColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+16]>=0.f)m.coatRoughness=fminf(fmaxf(gr[15].x,.02f),1.f);if(matGraph[gb+17]>=0.f)m.sheenWeight=fminf(fmaxf(gr[16].x,0.f),1.f);if(matGraph[gb+18]>=0.f){F4 q=gr[17];m.sheenColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+19]>=0.f)m.sheenRoughness=fminf(fmaxf(gr[18].x,.02f),1.f);if(matGraph[gb+20]>=0.f)m.ior=fmaxf(gr[19].x,1.0001f);}
     if(matGraph){int gb=mid*LIGHTUSD_GPU_GRAPH_FLOATS;
-      if(matGraph[gb+21]>=0.f)m.base=scale(m.base,fmaxf(evalMaterialXGraphUv(matGraph,mid,20,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f));
-      if(matGraph[gb+22]>=0.f)m.rough=fminf(fmaxf(fmaxf(m.rough,evalMaterialXGraphUv(matGraph,mid,21,u,v,u1,v1,tri,texels,textures,numTextures).x),.02f),1.f);
-      if(matGraph[gb+23]>=0.f){F4 q=evalMaterialXGraphUv(matGraph,mid,22,u,v,u1,v1,tri,texels,textures,numTextures);m.transmissionScatter=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}
-      if(matGraph[gb+24]>=0.f)m.transmissionDepth=fmaxf(evalMaterialXGraphUv(matGraph,mid,23,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f);
-      if(matGraph[gb+25]>=0.f)m.transmissionScatterG=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,24,u,v,u1,v1,tri,texels,textures,numTextures).x,-.95f),.95f);
-      if(matGraph[gb+26]>=0.f){F4 q=evalMaterialXGraphUv(matGraph,mid,25,u,v,u1,v1,tri,texels,textures,numTextures);m.radius=mk(m.radius.x*fmaxf(q.x,0.f),m.radius.y*fmaxf(q.y,0.f),m.radius.z*fmaxf(q.z,0.f));}
-      if(matGraph[gb+27]>=0.f)m.subsurfaceAnisotropy=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,26,u,v,u1,v1,tri,texels,textures,numTextures).x,-.95f),.95f);
-      if(matGraph[gb+28]>=0.f)m.coatIor=fmaxf(evalMaterialXGraphUv(matGraph,mid,27,u,v,u1,v1,tri,texels,textures,numTextures).x,1.0001f);
-      if(matGraph[gb+29]>=0.f)m.thinFilmWeight=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,28,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f),1.f);
-      if(matGraph[gb+30]>=0.f)m.thinFilmThickness=fmaxf(evalMaterialXGraphUv(matGraph,mid,29,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f)*1e-3f;
-      if(matGraph[gb+31]>=0.f)m.thinFilmIor=fmaxf(evalMaterialXGraphUv(matGraph,mid,30,u,v,u1,v1,tri,texels,textures,numTextures).x,1.f);
-      if(matGraph[gb+32]>=0.f)m.anisotropy=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,31,u,v,u1,v1,tri,texels,textures,numTextures).x,-.95f),.95f);
-      if(matGraph[gb+33]>=0.f)m.anisotropyRotation=evalMaterialXGraphUv(matGraph,mid,32,u,v,u1,v1,tri,texels,textures,numTextures).x;
-      if(matGraph[gb+34]>=0.f)m.anisotropy=fminf(fmaxf(m.anisotropy+.5f*evalMaterialXGraphUv(matGraph,mid,33,u,v,u1,v1,tri,texels,textures,numTextures).x,-.95f),.95f);
-      if(matGraph[gb+35]>=0.f)m.dispersion=fmaxf(evalMaterialXGraphUv(matGraph,mid,34,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f);
-      if(matGraph[gb+36]>=0.f)m.dispersionAbbe=fmaxf(evalMaterialXGraphUv(matGraph,mid,35,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f);
-      if(matGraph[gb+37]>=0.f)m.dispersion*=fmaxf(evalMaterialXGraphUv(matGraph,mid,36,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f);
-      if(matGraph[gb+38]>=0.f)m.coatAnisotropy=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,37,u,v,u1,v1,tri,texels,textures,numTextures).x,-.95f),.95f);
-      if(matGraph[gb+39]>=0.f)m.coatRotation=evalMaterialXGraphUv(matGraph,mid,38,u,v,u1,v1,tri,texels,textures,numTextures).x;
-      if(matGraph[gb+40]>=0.f)m.coatAnisotropy=fminf(fmaxf(m.coatAnisotropy+.5f*evalMaterialXGraphUv(matGraph,mid,39,u,v,u1,v1,tri,texels,textures,numTextures).x,-.95f),.95f);
-      if(matGraph[gb+41]>=0.f)m.volumeDensity=fmaxf(evalMaterialXGraphUv(matGraph,mid,40,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f);
-      if(matGraph[gb+42]>=0.f){F4 q=evalMaterialXGraphUv(matGraph,mid,41,u,v,u1,v1,tri,texels,textures,numTextures);m.volumeAlbedo=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}
-      if(matGraph[gb+43]>=0.f){F4 q=evalMaterialXGraphUv(matGraph,mid,42,u,v,u1,v1,tri,texels,textures,numTextures);float s=matLightRt?fmaxf(matLightRt[mid*LIGHTUSD_GPU_OPENPBR_FLOATS+79],0.f):1.f;m.volumeEmission=scale(mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f)),s);}
-      if(matGraph[gb+44]>=0.f){float s=fmaxf(evalMaterialXGraphUv(matGraph,mid,43,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f);F3 c=matLightRt?mk(matLightRt[mid*LIGHTUSD_GPU_OPENPBR_FLOATS+76],matLightRt[mid*LIGHTUSD_GPU_OPENPBR_FLOATS+77],matLightRt[mid*LIGHTUSD_GPU_OPENPBR_FLOATS+78]):mk(1.f,1.f,1.f);m.volumeEmission=scale(c,s);}
+      if(matGraph[gb+21]>=0.f)m.base=scale(m.base,fmaxf(gr[20].x,0.f));
+      if(matGraph[gb+22]>=0.f)m.rough=fminf(fmaxf(fmaxf(m.rough,gr[21].x),.02f),1.f);
+      if(matGraph[gb+23]>=0.f){F4 q=gr[22];m.transmissionScatter=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}
+      if(matGraph[gb+24]>=0.f)m.transmissionDepth=fmaxf(gr[23].x,0.f);
+      if(matGraph[gb+25]>=0.f)m.transmissionScatterG=fminf(fmaxf(gr[24].x,-.95f),.95f);
+      if(matGraph[gb+26]>=0.f){F4 q=gr[25];m.radius=mk(m.radius.x*fmaxf(q.x,0.f),m.radius.y*fmaxf(q.y,0.f),m.radius.z*fmaxf(q.z,0.f));}
+      if(matGraph[gb+27]>=0.f)m.subsurfaceAnisotropy=fminf(fmaxf(gr[26].x,-.95f),.95f);
+      if(matGraph[gb+28]>=0.f)m.coatIor=fmaxf(gr[27].x,1.0001f);
+      if(matGraph[gb+29]>=0.f)m.thinFilmWeight=fminf(fmaxf(gr[28].x,0.f),1.f);
+      if(matGraph[gb+30]>=0.f)m.thinFilmThickness=fmaxf(gr[29].x,0.f)*1e-3f;
+      if(matGraph[gb+31]>=0.f)m.thinFilmIor=fmaxf(gr[30].x,1.f);
+      if(matGraph[gb+32]>=0.f)m.anisotropy=fminf(fmaxf(gr[31].x,-.95f),.95f);
+      if(matGraph[gb+33]>=0.f)m.anisotropyRotation=gr[32].x;
+      if(matGraph[gb+34]>=0.f)m.anisotropy=fminf(fmaxf(m.anisotropy+.5f*gr[33].x,-.95f),.95f);
+      if(matGraph[gb+35]>=0.f)m.dispersion=fmaxf(gr[34].x,0.f);
+      if(matGraph[gb+36]>=0.f)m.dispersionAbbe=fmaxf(gr[35].x,0.f);
+      if(matGraph[gb+37]>=0.f)m.dispersion*=fmaxf(gr[36].x,0.f);
+      if(matGraph[gb+38]>=0.f)m.coatAnisotropy=fminf(fmaxf(gr[37].x,-.95f),.95f);
+      if(matGraph[gb+39]>=0.f)m.coatRotation=gr[38].x;
+      if(matGraph[gb+40]>=0.f)m.coatAnisotropy=fminf(fmaxf(m.coatAnisotropy+.5f*gr[39].x,-.95f),.95f);
+      if(matGraph[gb+41]>=0.f)m.volumeDensity=fmaxf(gr[40].x,0.f);
+      if(matGraph[gb+42]>=0.f){F4 q=gr[41];m.volumeAlbedo=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}
+      if(matGraph[gb+43]>=0.f){F4 q=gr[42];float s=matLightRt?fmaxf(matLightRt[mid*LIGHTUSD_GPU_OPENPBR_FLOATS+79],0.f):1.f;m.volumeEmission=scale(mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f)),s);}
+      if(matGraph[gb+44]>=0.f){float s=fmaxf(gr[43].x,0.f);F3 c=matLightRt?mk(matLightRt[mid*LIGHTUSD_GPU_OPENPBR_FLOATS+76],matLightRt[mid*LIGHTUSD_GPU_OPENPBR_FLOATS+77],matLightRt[mid*LIGHTUSD_GPU_OPENPBR_FLOATS+78]):mk(1.f,1.f,1.f);m.volumeEmission=scale(c,s);}
       if(matGraph[gb+5]>=0.f || matGraph[gb+45]>=0.f){
         LU_DEV const float* params=matLightRt?matLightRt+mid*LIGHTUSD_GPU_OPENPBR_FLOATS:nullptr;
         F3 color=params?mk(params[32],params[33],params[34]):mk(1.f,1.f,1.f);
         if(matGraph[gb+5]>=0.f){
-          F4 sampled=evalMaterialXGraphUv(matGraph,mid,4,u,v,u1,v1,tri,texels,textures,numTextures);
+          F4 sampled=gr[4];
           color=mk(sampled.x,sampled.y,sampled.z);
         }
         float luminance=params?params[35]:1.f;
         if(matGraph[gb+45]>=0.f)
-          luminance=evalMaterialXGraphUv(matGraph,mid,44,u,v,u1,v1,tri,texels,textures,numTextures).x;
+          luminance=gr[44].x;
         m.emission=scale(mk(fmaxf(color.x,0.f),fmaxf(color.y,0.f),fmaxf(color.z,0.f)),
                          fmaxf(luminance,0.f));
       }
-      if(matGraph[gb+46]>=0.f)m.coatAffectColor=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,45,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f),1.f);
-      if(matGraph[gb+47]>=0.f)m.coatAffectRoughness=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,46,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f),1.f);
-      if(matGraph[gb+48]>=0.f)m.coatDarkening=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,47,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f),1.f);
-      if(matGraph[gb+49]>=0.f)m.subsurfaceScatterAnisotropy=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,48,u,v,u1,v1,tri,texels,textures,numTextures).x,-.95f),.95f);
+      if(matGraph[gb+46]>=0.f)m.coatAffectColor=fminf(fmaxf(gr[45].x,0.f),1.f);
+      if(matGraph[gb+47]>=0.f)m.coatAffectRoughness=fminf(fmaxf(gr[46].x,0.f),1.f);
+      if(matGraph[gb+48]>=0.f)m.coatDarkening=fminf(fmaxf(gr[47].x,0.f),1.f);
+      if(matGraph[gb+49]>=0.f)m.subsurfaceScatterAnisotropy=fminf(fmaxf(gr[48].x,-.95f),.95f);
     }
     if(matGraph&&matLightRt&&matGraph[mid*LIGHTUSD_GPU_GRAPH_FLOATS+9]>=0.f)
       m.radius=scale(m.radius,fmaxf(matLightRt[mid*LIGHTUSD_GPU_OPENPBR_FLOATS+23],0.f));
@@ -1776,6 +1865,8 @@ __device__ void ptPathInit(LU_TH PtPath* S,F3 ro,F3 rd,unsigned seed,int maxDept
 typedef struct PtShadeIn {
   PtMat m;F3 p,n,geomN,coatN;int front,ii;
   int neePending;F3 neeC,neeDir;float neePdf;  // phase 3a -> 3b
+  F3 lb_f0,lb_diffuseC,lb_sheenC,lb_coatF0,lb_interfaceF,lb_subsurfaceC,lb_transmissionC;  // phase 3b -> 3c
+  float lb_diffuseP,lb_glossyP,lb_coatP,lb_sum,lb_wc,lb_wg,lb_ws,lb_wt;int lb_exiting;
 } PtShadeIn;
 
 // Path step phase 1: closest hit, light/environment/splat hits, media and
@@ -2076,9 +2167,10 @@ __device__ __noinline__ int ptPathShadeLight(LU_TH PtPath* S,LU_TH PtShadeIn* X,
     return 1;
 }
 
-// Path step phase 3b: lobe weights, light MIS resolve, environment NEE,
-// BSDF/subsurface sampling, roulette. 0 = bounce done, 2 = deferred cutout.
-__device__ __noinline__ int ptPathShadeBsdf(LU_TH PtPath* S,LU_TH const PtShadeIn* X,LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 clear,int maxDepth,int rrDepth,int maxSubsurfaceEvents,float graphSceneTime,float graphSceneFrame,LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,int geomPropCount,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,int gsChunks,float gsTime){
+// Path step phase 3b: lobe weights, light-sample MIS resolve, environment
+// NEE (sample, shadow ray); the lobe weights go to phase 3c in X->lb_*.
+// 1 = continue to ptPathShadeBsdf, 0 = bounce done, 2 = deferred cutout.
+__device__ __noinline__ int ptPathShadeEnv(LU_TH PtPath* S,LU_TH PtShadeIn* X,LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 clear,int maxDepth,int rrDepth,int maxSubsurfaceEvents,float graphSceneTime,float graphSceneFrame,LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,int geomPropCount,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,int gsChunks,float gsTime){
     PtMat m=X->m;F3 p=X->p,n=X->n,geomN=X->geomN,coatN=X->coatN;bool front=X->front!=0;int ii=X->ii;(void)front;
     bool dielectricDelta=m.transmission>.999f&&m.metal<.001f&&m.rough<=.021f&&m.coatWeight<=0.f;
     bool neeMisPending=X->neePending!=0;F3 neeMisC=X->neeC,neeMisDir=X->neeDir;float neeMisLightPdf=X->neePdf;
@@ -2150,6 +2242,18 @@ __device__ __noinline__ int ptPathShadeBsdf(LU_TH PtPath* S,LU_TH const PtShadeI
         S->L=add(S->L,scale(c,envNl*mis/envPdf));}
       }
     }
+    X->lb_f0=f0;X->lb_diffuseC=diffuseC;X->lb_sheenC=sheenC;X->lb_coatF0=coatF0;X->lb_interfaceF=interfaceF;X->lb_subsurfaceC=subsurfaceC;X->lb_transmissionC=transmissionC;X->lb_diffuseP=diffuseP;X->lb_glossyP=glossyP;X->lb_coatP=coatP;X->lb_sum=sum;X->lb_wc=wc;X->lb_wg=wg;X->lb_ws=ws;X->lb_wt=wt;X->lb_exiting=exiting?1:0;
+    return 1;
+}
+
+// Path step phase 3c: BSDF/subsurface sampling, roulette.
+// 0 = bounce done (BSDF sampling traces no rays, so it never defers).
+__device__ __noinline__ int ptPathShadeBsdf(LU_TH PtPath* S,LU_TH const PtShadeIn* X,LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 clear,int maxDepth,int rrDepth,int maxSubsurfaceEvents,float graphSceneTime,float graphSceneFrame,LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,int geomPropCount,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,int gsChunks,float gsTime){
+    PtMat m=X->m;F3 p=X->p,n=X->n,geomN=X->geomN,coatN=X->coatN;bool front=X->front!=0;int ii=X->ii;(void)front;
+    bool dielectricDelta=m.transmission>.999f&&m.metal<.001f&&m.rough<=.021f&&m.coatWeight<=0.f;
+    F3 f0=X->lb_f0,diffuseC=X->lb_diffuseC,sheenC=X->lb_sheenC,coatF0=X->lb_coatF0,interfaceF=X->lb_interfaceF,subsurfaceC=X->lb_subsurfaceC,transmissionC=X->lb_transmissionC;
+    float diffuseP=X->lb_diffuseP,glossyP=X->lb_glossyP,coatP=X->lb_coatP,sum=X->lb_sum,wc=X->lb_wc,wg=X->lb_wg,ws=X->lb_ws,wt=X->lb_wt;
+    bool exiting=X->lb_exiting!=0;(void)exiting;
     float xi=rndf(&S->seed)*sum;F3 nd,w;float side=1.f;bool reflectionSample=false;
     if((xi-=wt)<0.f){
       ++S->transmissionEvents;
@@ -2223,7 +2327,7 @@ __device__ __noinline__ int ptPathShadeBsdf(LU_TH PtPath* S,LU_TH const PtShadeI
 __device__ __noinline__ void ptPathStep(LU_TH PtPath* S,LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 clear,int maxDepth,int rrDepth,int maxSubsurfaceEvents,float graphSceneTime,float graphSceneFrame,LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,int geomPropCount,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,int gsChunks,float gsTime){
   PtShadeIn X;
   if(ptPathIntersect(S,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime)&&ptPathMaterial(S,&X,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime)&&
-     ptPathShadeLight(S,&X,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime))
+     ptPathShadeLight(S,&X,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime)&&ptPathShadeEnv(S,&X,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime))
     ptPathShadeBsdf(S,&X,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime);
   if(S->alive){++S->bounce;if(S->bounce>=maxDepth)S->alive=0;}
 }
@@ -2529,9 +2633,10 @@ __device__ void ptPathFinish(F3 path,F3 o,F3 d,int px,int py,int W,int sampleIdx
 // Wavefront path tracing (CUDA): the host points luWfStates at a W*H PtPath
 // buffer and luWfShade at a W*H PtShadeIn buffer; trace() (path stage
 // program) then only starts each path. Each path step phase is its own
-// program (LU_WF_KERNEL 1-4): pt_wf_intersect, pt_wf_material, pt_wf_light
-// and pt_wf_bsdf advance paths whose PtPath.stage is 0, 1, 2, 5
-// (3, 4, 6: a cutout pending in pt_wf_cutout); pt_wf_bsdf counts the paths
+// program (LU_WF_KERNEL 1-5): pt_wf_intersect, pt_wf_material, pt_wf_light,
+// pt_wf_env and pt_wf_bsdf advance paths whose PtPath.stage is 0, 1, 2, 7, 5
+// (3, 4, 8: a cutout pending in pt_wf_cutout; 9: graph calls pending in
+// pt_wf_graph, LU_WF_KERNEL 6, which also holds pt_wf_cutout); pt_wf_bsdf counts the paths
 // still live (luWfAlive); pt_wf_finish accumulates. All
 // take trace()'s argument list so the host reuses one argument array.
 #if defined(LU_STAGE_PATH) || defined(LU_WF_KERNEL)
@@ -2541,6 +2646,7 @@ __device__ unsigned luWfAlive;
 __device__ unsigned luWfStateBytes=(unsigned)sizeof(PtPath);
 __device__ unsigned luWfShadeBytes=(unsigned)sizeof(PtShadeIn);
 __device__ unsigned luWfCutoutBytes=(unsigned)sizeof(PtCutout);
+__device__ unsigned luWfGraphBytes=(unsigned)sizeof(PtGraphRec);
 #ifndef LU_WF_STEPS
 #define LU_WF_STEPS 8
 #endif
@@ -3761,21 +3867,90 @@ extern "C" __global__ void pt_wf_material(LU_DEV const float* tris, LU_DEV const
   int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
   if(!G->alive||G->stage!=1)return;
   PtPath S=*G;PtShadeIn X;
-  if(ptPathMaterial(&S,&X,tris,nrms,cols,mats,backMats,matPbr,matLightRt,
+  LU_DEV PtGraphRec* R=&luWfGraph[luWfGraphPixel()];
+  R->missing=0;R->overflow=0;++R->pass;
+  int r=ptPathMaterial(&S,&X,tris,nrms,cols,mats,backMats,matPbr,matLightRt,
         matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,
         textures,numTextures,uvs,uvs1,blas,tlas,insts,
         mk(cam.clear[0],cam.clear[1],cam.clear[2]),
         maxDepth,rrDepth,(int)fmaxf(cam.pathLimits[0],1.f),
         cam.context[0],cam.context[1],geomProps,geomPropValues,geomPropCount,
         pointCount<0?pointCenters:nullptr,(LU_DEV const unsigned*)pointRadii,pointOrder,
-        pointMajor,pointCount<0?pointChunkCount:0,S.gsTime)){luWfShade[pi]=X;S.stage=2;}
+        pointMajor,pointCount<0?pointChunkCount:0,S.gsTime);
+  // Unanswered graph calls: discard this pass, pt_wf_graph answers them.
+  // Rounds are bounded (LU_WF_GRAPH_MAX_ROUNDS): past it the pass is kept as
+  // is, like an overflow.
+  if(R->missing&&!R->overflow&&R->rounds<LU_WF_GRAPH_MAX_ROUNDS){
+    ++R->rounds;
+    // Keep only the calls (and argument sets) this pass made.
+    int map[LU_WF_GRAPH_ARGSETS];int na=0;PtGraphArgs old[LU_WF_GRAPH_ARGSETS];
+    for(int i=0;i<LU_WF_GRAPH_ARGSETS;++i){map[i]=-1;old[i]=R->a[i];}
+    int k=0;
+    for(int i=0;i<R->count;++i){
+      if(R->q[i].seen!=R->pass)continue;
+      PtGraphReq q=R->q[i];
+      if(map[q.args]<0){R->a[na]=old[q.args];map[q.args]=na++;}
+      q.args=map[q.args];R->q[k++]=q;
+    }
+    R->count=k;R->nargs=na;
+    G->stage=9;return;
+  }
+  R->count=0;R->nargs=0;R->missing=0;R->rounds=0;
+  if(r){luWfShade[pi]=X;S.stage=2;}
   else ptWfBounceDone(&S,maxDepth);
   *G=S;
 }
 #endif
-#if LU_WF_KERNEL == 2
+#if LU_WF_KERNEL == 6
+// Evaluate the graph calls pt_wf_material recorded (stage 9), then send the
+// path back to the material phase.
+extern "C" __global__ void pt_wf_graph(LU_DEV const float* tris, LU_DEV const float* nrms,
+                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
+                                 LU_DEV const int* mats, LU_DEV const int* backMats,
+                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
+                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
+                                 int numMats,
+                                 LU_DEV const float* lightParams, int numLights,
+                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
+                                 LU_DEV const unsigned char* texels,
+                                 LU_DEV const TexDesc* textures, int numTextures,
+                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
+                                 LU_DEV const float* infls, LU_DEV const int* faces,
+                                 LU_DEV const float* domw, LU_DEV const int* domj,
+                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
+                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
+                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
+                                 int numVols, LU_DEV const unsigned char* emask,
+                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
+                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
+                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
+                                 LU_DEV const Node* pointBvh, int pointCount,
+                                 LU_DEV const PointBvhChunk* pointChunks,
+                                 int pointChunkCount,
+                                 LU_DEV float* accum, int sampleIdx, int numSamples,
+                                 LU_DEV float* hitDepth,
+                                 LU_DEV const GeomPropDesc* geomProps,
+                                 LU_DEV const float* geomPropValues,
+                                 int geomPropCount){
+  int px=blockIdx.x*blockDim.x+threadIdx.x,py=blockIdx.y*blockDim.y+threadIdx.y;
+  if(px>=W||py>=H||!luWfStates)return;
+  LU_DEV PtPath* G=&luWfStates[py*W+px];
+  if(!G->alive||G->stage!=9)return;
+  LU_DEV PtGraphRec* R=&luWfGraph[luWfGraphPixel()];
+  for(int i=0;i<R->count;++i){LU_DEV PtGraphReq* q=&R->q[i];
+    if(q->state!=1)continue;
+    LU_DEV const PtGraphArgs* g=&R->a[q->args];
+    q->res=evalMaterialXGraphUv(matGraph,g->mid,q->route,q->u,q->v,q->u1,q->v1,q->face,
+        texels,textures,numTextures,g->n,g->p,g->vd,g->time,g->frame,
+        geomProps,geomPropValues,geomPropCount,g->gpTri);
+    q->state=2;}
+  G->stage=1;
+}
+#endif
+
+#if LU_WF_KERNEL == 6
 // Decide a pending graph cutout (stage 3: from intersect, 4: from light
-// sampling, 6: from BSDF sampling) and
+// sampling, 8: from environment sampling) and
 // send the path back to the phase that deferred it.
 extern "C" __global__ void pt_wf_cutout(LU_DEV const float* tris, LU_DEV const float* nrms,
                                  LU_DEV const float* cols, LU_DEV const unsigned char* geo,
@@ -3808,7 +3983,7 @@ extern "C" __global__ void pt_wf_cutout(LU_DEV const float* tris, LU_DEV const f
   int px=blockIdx.x*blockDim.x+threadIdx.x,py=blockIdx.y*blockDim.y+threadIdx.y;
   if(px>=W||py>=H||!luWfStates)return;
   LU_DEV PtPath* G=&luWfStates[py*W+px];
-  if(!G->alive||(G->stage!=3&&G->stage!=4&&G->stage!=6))return;
+  if(!G->alive||(G->stage!=3&&G->stage!=4&&G->stage!=8))return;
   LU_DEV PtCutout* c=&luWfCutout[luWfPixel()];
   int ok=cutoutAllowsHit(c->tri,c->u,c->v,c->inst,cols,tris,c->dir,mats,backMats,
                          matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,
@@ -3816,7 +3991,7 @@ extern "C" __global__ void pt_wf_cutout(LU_DEV const float* tris, LU_DEV const f
   int i=c->count;
   if(i<LU_WF_CUTOUT_SLOTS){c->ktri[i]=c->tri;c->kinst[i]=c->inst;c->ku[i]=c->u;c->kv[i]=c->v;c->kok[i]=ok;c->count=i+1;}
   c->pending=0;
-  G->stage=G->stage==3?0:G->stage==4?2:5;
+  G->stage=G->stage==3?0:G->stage==4?2:7;
 }
 #endif
 
@@ -3868,12 +4043,64 @@ extern "C" __global__ void pt_wf_light(LU_DEV const float* tris, LU_DEV const fl
         pointMajor,pointCount<0?pointChunkCount:0,S.gsTime);
   if(r==2){G->stage=4;return;}  // pt_wf_cutout decides, then this reruns
   luWfCutout[luWfPixel()].count=0;
-  if(r==1)S.stage=5;else ptWfBounceDone(&S,maxDepth);
+  if(r==1)S.stage=7;else ptWfBounceDone(&S,maxDepth);
   *G=S;
 }
 #endif
 
 #if LU_WF_KERNEL == 4
+extern "C" __global__ void pt_wf_env(LU_DEV const float* tris, LU_DEV const float* nrms,
+                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
+                                 LU_DEV const int* mats, LU_DEV const int* backMats,
+                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
+                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
+                                 int numMats,
+                                 LU_DEV const float* lightParams, int numLights,
+                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
+                                 LU_DEV const unsigned char* texels,
+                                 LU_DEV const TexDesc* textures, int numTextures,
+                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
+                                 LU_DEV const float* infls, LU_DEV const int* faces,
+                                 LU_DEV const float* domw, LU_DEV const int* domj,
+                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
+                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
+                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
+                                 int numVols, LU_DEV const unsigned char* emask,
+                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
+                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
+                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
+                                 LU_DEV const Node* pointBvh, int pointCount,
+                                 LU_DEV const PointBvhChunk* pointChunks,
+                                 int pointChunkCount,
+                                 LU_DEV float* accum, int sampleIdx, int numSamples,
+                                 LU_DEV float* hitDepth,
+                                 LU_DEV const GeomPropDesc* geomProps,
+                                 LU_DEV const float* geomPropValues,
+                                 int geomPropCount){
+  int px=blockIdx.x*blockDim.x+threadIdx.x,py=blockIdx.y*blockDim.y+threadIdx.y;
+  if(px>=W||py>=H||!luWfStates)return;
+  const int pi=py*W+px;
+  LU_DEV PtPath* G=&luWfStates[pi];
+  int ptFlags=(int)(cam.lens[3]+0.5f);
+  int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
+  if(!G->alive||G->stage!=7)return;
+  PtPath S=*G;
+  int r=ptPathShadeEnv(&S,&luWfShade[pi],tris,nrms,cols,mats,backMats,matPbr,matLightRt,
+        matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,
+        textures,numTextures,uvs,uvs1,blas,tlas,insts,
+        mk(cam.clear[0],cam.clear[1],cam.clear[2]),
+        maxDepth,rrDepth,(int)fmaxf(cam.pathLimits[0],1.f),
+        cam.context[0],cam.context[1],geomProps,geomPropValues,geomPropCount,
+        pointCount<0?pointCenters:nullptr,(LU_DEV const unsigned*)pointRadii,pointOrder,
+        pointMajor,pointCount<0?pointChunkCount:0,S.gsTime);
+  if(r==2){G->stage=8;return;}  // pt_wf_cutout decides, then this reruns
+  luWfCutout[luWfPixel()].count=0;
+  if(r==1)S.stage=5;else ptWfBounceDone(&S,maxDepth);
+  *G=S;
+}
+#endif
+
+#if LU_WF_KERNEL == 5
 extern "C" __global__ void pt_wf_bsdf(LU_DEV const float* tris, LU_DEV const float* nrms,
                                  LU_DEV const float* cols, LU_DEV const unsigned char* geo,
                                  LU_DEV const int* mats, LU_DEV const int* backMats,
@@ -3910,7 +4137,7 @@ extern "C" __global__ void pt_wf_bsdf(LU_DEV const float* tris, LU_DEV const flo
   int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
   if(G->alive&&G->stage==5){
     PtPath S=*G;
-    int r=ptPathShadeBsdf(&S,&luWfShade[pi],tris,nrms,cols,mats,backMats,matPbr,matLightRt,
+    ptPathShadeBsdf(&S,&luWfShade[pi],tris,nrms,cols,mats,backMats,matPbr,matLightRt,
         matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,
         textures,numTextures,uvs,uvs1,blas,tlas,insts,
         mk(cam.clear[0],cam.clear[1],cam.clear[2]),
@@ -3918,8 +4145,7 @@ extern "C" __global__ void pt_wf_bsdf(LU_DEV const float* tris, LU_DEV const flo
         cam.context[0],cam.context[1],geomProps,geomPropValues,geomPropCount,
         pointCount<0?pointCenters:nullptr,(LU_DEV const unsigned*)pointRadii,pointOrder,
         pointMajor,pointCount<0?pointChunkCount:0,S.gsTime);
-    if(r==2)G->stage=6;  // pt_wf_cutout decides, then this reruns
-    else{luWfCutout[luWfPixel()].count=0;ptWfBounceDone(&S,maxDepth);*G=S;}
+    ptWfBounceDone(&S,maxDepth);*G=S;
   }
   if(G->alive)atomicAdd(&luWfAlive,1u);
 }

@@ -294,7 +294,7 @@ std::string CacheKey(int nvrtcMajor, int nvrtcMinor, int compileArch,
 // The kernel source compiles as separate stage programs (see LU_STAGE_* in
 // raytracer_kernel_src.txt): a smaller program per stage keeps NVRTC and the
 // driver's PTX JIT fast, and the stages compile in parallel.
-// Stages 2-5 are the wavefront path step phases (LU_WF_KERNEL 1-4).
+// Stages 2-7 are the wavefront path step phases (LU_WF_KERNEL 1-6).
 struct KernelStage { const char* name; const char* define; const char* entry; };
 constexpr KernelStage kKernelStages[] = {
     {"preview", "-DLU_STAGE_PREVIEW", "trace"},
@@ -302,7 +302,9 @@ constexpr KernelStage kKernelStages[] = {
     {"wf-intersect", "-DLU_WF_KERNEL=1", "pt_wf_intersect"},
     {"wf-material", "-DLU_WF_KERNEL=2", "pt_wf_material"},
     {"wf-light", "-DLU_WF_KERNEL=3", "pt_wf_light"},
-    {"wf-bsdf", "-DLU_WF_KERNEL=4", "pt_wf_bsdf"},
+    {"wf-env", "-DLU_WF_KERNEL=4", "pt_wf_env"},
+    {"wf-bsdf", "-DLU_WF_KERNEL=5", "pt_wf_bsdf"},
+    {"wf-graph", "-DLU_WF_KERNEL=6", "pt_wf_graph"},
 };
 constexpr int kWfPhaseStage = 2;
 constexpr int kKernelStageCount =
@@ -513,6 +515,8 @@ void CudaRayTracer::freeRuntime() {
     wfShade_ = 0;
     if (wfCutout_) cuMemFree(static_cast<CUdeviceptr>(wfCutout_));
     wfCutout_ = 0;
+    if (wfGraph_) cuMemFree(static_cast<CUdeviceptr>(wfGraph_));
+    wfGraph_ = 0;
     if (wfStates_) cuMemFree(static_cast<CUdeviceptr>(wfStates_));
     wfStates_ = 0;
     wfStatesBytes_ = 0;
@@ -820,6 +824,7 @@ void CudaRayTracer::bindWavefront() {
   for (auto& v : wfStatesVars_) v = 0;
   for (auto& v : wfShadeVars_) v = 0;
   for (auto& v : wfCutoutVars_) v = 0;
+  for (auto& v : wfGraphVars_) v = 0;
   wfCutoutKernel_ = nullptr;
   wfAliveVar_ = 0;
   if (!pathModule_) return;
@@ -844,7 +849,8 @@ void CudaRayTracer::bindWavefront() {
       !global(pathModule_, "luWfStates", &wfStatesVars_[0]) ||
       !u32(pathModule_, "luWfStateBytes", &wfStateBytes_) ||
       !u32(pathModule_, "luWfShadeBytes", &wfShadeBytes_) ||
-      !u32(pathModule_, "luWfCutoutBytes", &wfCutoutBytes_))
+      !u32(pathModule_, "luWfCutoutBytes", &wfCutoutBytes_) ||
+      !u32(pathModule_, "luWfGraphBytes", &wfGraphBytes_))
     return;
   for (int k = 0; k < kWfPhaseCount; ++k) {
     unsigned stateBytes = 0, shadeBytes = 0;
@@ -852,16 +858,17 @@ void CudaRayTracer::bindWavefront() {
         !global(wfModules_[k], "luWfStates", &wfStatesVars_[k + 1]) ||
         !global(wfModules_[k], "luWfShade", &wfShadeVars_[k]) ||
         !global(wfModules_[k], "luWfCutout", &wfCutoutVars_[k]) ||
+        !global(wfModules_[k], "luWfGraph", &wfGraphVars_[k]) ||
         !u32(wfModules_[k], "luWfStateBytes", &stateBytes) ||
         !u32(wfModules_[k], "luWfShadeBytes", &shadeBytes) ||
         stateBytes != wfStateBytes_ || shadeBytes != wfShadeBytes_)
       return;
   }
-  if (!global(wfModules_[kWfPhaseCount - 1], "luWfAlive", &wfAliveVar_) ||
+  if (!global(wfModules_[kWfBsdfPhase], "luWfAlive", &wfAliveVar_) ||
       !global(wfModules_[0], "luWfGraphs", &wfGraphsVar_))
     return;
   CUfunction cutout = nullptr;
-  if (cuModuleGetFunction(&cutout, reinterpret_cast<CUmodule>(wfModules_[1]),
+  if (cuModuleGetFunction(&cutout, reinterpret_cast<CUmodule>(wfModules_[kWfGraphPhase]),
                           "pt_wf_cutout") != CUDA_SUCCESS)
     return;
   wfCutoutKernel_ = cutout;
@@ -871,7 +878,8 @@ void CudaRayTracer::bindWavefront() {
 
 // One path-traced sample as a wavefront: trace() starts every path into the
 // state buffer; each iteration then launches the path step phases
-// (pt_wf_intersect, pt_wf_material, pt_wf_light, pt_wf_bsdf, then pt_wf_cutout
+// (pt_wf_intersect, pt_wf_material, pt_wf_graph for scenes with material
+// graphs, pt_wf_light, pt_wf_env, pt_wf_bsdf, then pt_wf_cutout
 // when graph cutouts can defer: separate programs) until no
 // path is live; pt_wf_finish accumulates. LUSDVIEW_CUDA_WAVEFRONT=1.
 bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
@@ -898,7 +906,8 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
   };
   if (!grow(&wfStates_, &wfStatesBytes_, pixels * wfStateBytes_) ||
       !grow(&wfShade_, &wfShadeBytesAlloc_, pixels * wfShadeBytes_) ||
-      !grow(&wfCutout_, &wfCutoutBytesAlloc_, pixels * wfCutoutBytes_)) {
+      !grow(&wfCutout_, &wfCutoutBytesAlloc_, pixels * wfCutoutBytes_) ||
+      !grow(&wfGraph_, &wfGraphBytesAlloc_, pixels * wfGraphBytes_)) {
     if (err) *err = "CUDA wavefront buffer allocation failed";
     return false;
   }
@@ -932,6 +941,13 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
             "bind"))
       return false;
   if (!ok(cuMemsetD8Async(cutout, 0, pixels * wfCutoutBytes_, stream), "clear")) return false;
+  // Deferred MaterialX graph calls of the material phase (see PtGraphRec).
+  const CUdeviceptr graph = static_cast<CUdeviceptr>(wfGraph_);
+  for (uint64_t var : wfGraphVars_)
+    if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(var), &graph, sizeof(graph), stream),
+            "bind"))
+      return false;
+  if (!ok(cuMemsetD8Async(graph, 0, pixels * wfGraphBytes_, stream), "clear")) return false;
   // Without graph-driven mask cutouts nothing can defer: skip the per-step state
   // commit in pt_wf_intersect and the pt_wf_cutout launches.
   static int graphs = 0;
@@ -953,7 +969,9 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
     }
     if (!ok(cuMemcpyHtoDAsync(aliveVar, &zero, sizeof(zero), stream), "reset") ||
         !launch(wfKernels_[0], "intersect") || !launch(wfKernels_[1], "material") ||
-        !launch(wfKernels_[2], "light") || !launch(wfKernels_[3], "bsdf") ||
+        (sceneHasMaterialGraphs_ && !launch(wfKernels_[kWfGraphPhase], "graph")) ||
+        !launch(wfKernels_[2], "light") || !launch(wfKernels_[3], "env") ||
+        !launch(wfKernels_[4], "bsdf") ||
         (graphs && !launch(wfCutoutKernel_, "cutout")))
       return false;
   }

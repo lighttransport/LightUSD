@@ -149,14 +149,20 @@ class CudaRayTracer {
   void* pathKernel_{nullptr};  // CUfunction (trace, path-tracing stage)
   // Wavefront path tracing (LUSDVIEW_CUDA_WAVEFRONT=1): entry points and
   // globals of the path stage program, and the per-pixel PtPath buffer.
-  static constexpr int kWfPhaseCount = 4;
-  void* wfModules_[kWfPhaseCount]{};  // CUmodule: intersect, material, light, bsdf
+  static constexpr int kWfPhaseCount = 6;
+  static constexpr int kWfGraphPhase = 5;  // pt_wf_graph + pt_wf_cutout
+  static constexpr int kWfBsdfPhase = 4;   // pt_wf_bsdf counts live paths (luWfAlive)
+  void* wfModules_[kWfPhaseCount]{};  // CUmodule: intersect, material, light, env, bsdf, graph
   void* wfKernels_[kWfPhaseCount]{};  // CUfunction
   void* wfFinish_{nullptr};
   bool wfReady_{false};
   uint64_t wfStatesVars_[kWfPhaseCount + 1]{};  // luWfStates in path + phase modules
   uint64_t wfShadeVars_[kWfPhaseCount]{};   // luWfShade in the phase modules
-  uint64_t wfCutoutVars_[kWfPhaseCount]{};  // luWfCutout in the phase modules
+  uint64_t wfCutoutVars_[kWfPhaseCount]{};
+  uint64_t wfGraphVars_[kWfPhaseCount]{};  // luWfGraph in the phase modules
+  uint64_t wfGraph_{0};
+  size_t wfGraphBytesAlloc_{0};
+  unsigned wfGraphBytes_{0};  // luWfCutout in the phase modules
   void* wfCutoutKernel_{nullptr};  // pt_wf_cutout (material program)
   uint64_t wfGraphsVar_{0};  // luWfGraphs (intersect program)
   bool sceneHasGraphCutouts_{false};
