@@ -82,6 +82,8 @@ struct Cam {
   float lens[4];       // focus distance, aperture radius, enabled, reserved
   float pathLimits[4]; // SSS events, volume events, motion segments, variance
   float context[4];    // MaterialX time, frame, reserved, reserved
+  float sampleBatch[4];  // path tracing: samples this launch (x), reserved
+  float sampleJitter[2 * kRtMaxSampleBatch];  // their Halton offsets (x, y)
 };
 
 #if defined(LUSDVIEW_HAVE_OPTIX)
@@ -275,7 +277,7 @@ std::string CacheKey(int nvrtcMajor, int nvrtcMinor, int compileArch,
   // The source hash normally invalidates PTX, but an explicit schema keeps a
   // loadable kernel compiled against an older argument/record contract from
   // surviving an ABI migration through copied or otherwise stale caches.
-  constexpr const char* kCacheSchema = "lusdview-cuda-ptx-v3";
+  constexpr const char* kCacheSchema = "lusdview-cuda-ptx-v4";  // v4: path stage LU_PT_GLOBAL
   uint64_t hash = UINT64_C(14695981039346656037);
   hash = HashBytes(hash, kKernelSrc, std::strlen(kKernelSrc));
   const std::string settings = std::string(kCacheSchema) + ":" +
@@ -409,8 +411,11 @@ bool CompileKernelStage(const char* source, const char* sourceName,
   }
   const std::string arch =
       "--gpu-architecture=compute_" + std::to_string(compileArch);
-  const char* opts[] = {arch.c_str(), "--use_fast_math", stage.define};
-  if (nvrtcCompileProgram(prog, 3, opts) != NVRTC_SUCCESS) {
+  // The path stage reads its phases' scene inputs from luPtScene, written by
+  // the host before a path-traced launch (RtPathScene).
+  const bool pathStage = std::strcmp(stage.name, "path") == 0;
+  const char* opts[] = {arch.c_str(), "--use_fast_math", stage.define, "-DLU_PT_GLOBAL"};
+  if (nvrtcCompileProgram(prog, pathStage ? 4 : 3, opts) != NVRTC_SUCCESS) {
     size_t logSize = 0;
     nvrtcGetProgramLogSize(prog, &logSize);
     log->assign(logSize, '\0');
@@ -2486,21 +2491,61 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
                         samples > static_cast<int>(pathTrace->minSamples);
   const int convergenceInterval =
       std::max(8, static_cast<int>(pathTrace ? pathTrace->minSamples / 4u : 8u));
-  for (int s = 0; s < samples; ++s) {
+  if (StageKernel(cam) == pathKernel_) {
+    // Same values trace() passes its path phases (kernel: LU_PT_GLOBAL).
+    RtPathScene ps{};
+    ps.tris = dT; ps.nrms = dN; ps.cols = dC; ps.mats = dM; ps.backMats = dBM;
+    ps.matPbr = dMP; ps.matLightRt = dML; ps.matGraph = dMG; ps.numMats = numMats;
+    ps.lightParams = dLP; ps.numLights = numLights;
+    ps.matTex = dMT; ps.matTexParam = dMTP; ps.texels = dTx; ps.textures = dTD;
+    ps.numTextures = numTextures;
+    ps.uvs = dU; ps.uvs1 = dU1; ps.blas = dBl; ps.tlas = dTl; ps.insts = dI;
+    ps.geomProps = dGeomPropDesc_; ps.geomPropValues = dGeomPropValues_;
+    ps.geomPropCount = geomPropCount_;
+    ps.gsS = dPC; ps.gsN = dPR; ps.gsC = dPO; ps.gsF = dPA;
+    RtFillPathSceneLimits(&ps, cam.clear, cam.lens, cam.pathLimits, cam.context,
+                          pointCount_, pointChunkCount_);
+    CUdeviceptr dScene = 0;
+    size_t sceneBytes = 0;
+    if (cuModuleGetGlobal(&dScene, &sceneBytes, reinterpret_cast<CUmodule>(pathModule_),
+                          "luPtScene") != CUDA_SUCCESS || sceneBytes != sizeof(ps)) {
+      if (err) *err = "CUDA path module has no matching luPtScene";
+      freeScene();
+      return false;
+    }
+    CU_OK(cuMemcpyHtoD(dScene, &ps, sizeof(ps)), "cuMemcpyHtoD(luPtScene)");
+  }
+  // Megakernel path tracing without convergence checks takes several samples
+  // per launch (RtSampleBatch, sized from the first launch's time); the
+  // wavefront traces one.
+  const bool wavefront = WavefrontEnabled() && wfReady_ && StageKernel(cam) == pathKernel_;
+  const bool batched = productionPath && !adaptive && !wavefront && samples > 1;
+  int batch = 1;
+  for (int s = 0; s < samples;) {
+    const int n = batched ? std::min(batch, samples - s) : 1;
     float jx, jy;
     const int absoluteSample = static_cast<int>(start) + s;
     RtPixelJitter(absoluteSample, numSamples, &jx, &jy);
     cam.sceneMin[3] = jx;
     cam.sceneExtent[3] = jy;
+    cam.sampleBatch[0] = static_cast<float>(n);
+    RtSampleJitter(absoluteSample, n, numSamples, cam.sampleJitter);
     sampleIdx = absoluteSample;
-    if (WavefrontEnabled() && wfReady_ && StageKernel(cam) == pathKernel_) {
+    const auto t0 = std::chrono::steady_clock::now();
+    if (wavefront) {
       if (!launchWavefront(gx, gy, w, h, args, err)) { freeScene(); return false; }
     } else {
       CU_OK(cuLaunchKernel(reinterpret_cast<CUfunction>(StageKernel(cam)), gx, gy, 1, 8, 8, 1, 0,
                            reinterpret_cast<CUstream>(stream_), args, nullptr),
             "cuLaunchKernel");
     }
-    const int completed = absoluteSample + 1;
+    if (batched && s == 0) {
+      CU_OK(cuCtxSynchronize(), "cuCtxSynchronize batch sizing");
+      batch = RtSampleBatch(std::chrono::duration<double, std::milli>(
+                                std::chrono::steady_clock::now() - t0).count() / n);
+    }
+    s += n;
+    const int completed = absoluteSample + n;
     if (adaptive && completed >= static_cast<int>(pathTrace->minSamples) &&
         completed % convergenceInterval == 0) {
       CU_OK(cuCtxSynchronize(), "cuCtxSynchronize convergence");

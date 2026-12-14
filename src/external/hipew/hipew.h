@@ -87,6 +87,8 @@ typedef hipError_t (*thipEventElapsedTime)(float *ms, hipEvent_t start,
                                            hipEvent_t stop);
 typedef hipError_t (*thipModuleLoadData)(hipModule_t *module, const void *image);
 typedef hipError_t (*thipModuleUnload)(hipModule_t module);
+typedef hipError_t (*thipModuleGetGlobal)(hipDeviceptr_t *dptr, size_t *bytes,
+                                          hipModule_t module, const char *name);
 typedef hipError_t (*thipModuleGetFunction)(hipFunction_t *function,
                                             hipModule_t module,
                                             const char *kname);
@@ -138,6 +140,7 @@ extern thipEventElapsedTime hipew_hipEventElapsedTime;
 extern thipModuleLoadData hipew_hipModuleLoadData;
 extern thipModuleUnload hipew_hipModuleUnload;
 extern thipModuleGetFunction hipew_hipModuleGetFunction;
+extern thipModuleGetGlobal hipew_hipModuleGetGlobal;
 extern thipModuleLaunchKernel hipew_hipModuleLaunchKernel;
 extern thipDeviceSynchronize hipew_hipDeviceSynchronize;
 extern thipGetErrorString hipew_hipGetErrorString;
@@ -178,6 +181,7 @@ extern thiprtcGetErrorString hipew_hiprtcGetErrorString;
 #define hipModuleLoadData hipew_hipModuleLoadData
 #define hipModuleUnload hipew_hipModuleUnload
 #define hipModuleGetFunction hipew_hipModuleGetFunction
+#define hipModuleGetGlobal hipew_hipModuleGetGlobal
 #define hipModuleLaunchKernel hipew_hipModuleLaunchKernel
 #define hipDeviceSynchronize hipew_hipDeviceSynchronize
 #define hipGetErrorString hipew_hipGetErrorString

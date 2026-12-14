@@ -39,6 +39,61 @@ inline void RtPixelJitter(int s, int spp, float* jx, float* jy) {
   *jy = radical(s, 3) - 0.5f;
 }
 
+// Path-traced samples per CUDA/HIP trace launch. The path kernel traces up to
+// kRtMaxSampleBatch samples per pixel per launch (LU_MAX_SAMPLE_BATCH in
+// raytracer_kernel_src.txt), starting a thread's next sample as soon as its
+// path ends; one sample per launch leaves most lanes idle while the warp's
+// longest path finishes. The batch is sized from a timed launch so one launch
+// takes about kRtTargetLaunchMs, well under OS GPU watchdogs.
+constexpr int kRtMaxSampleBatch = 16;
+constexpr double kRtTargetLaunchMs = 250.0;
+inline int RtSampleBatch(double msPerSample) {
+  if (!(msPerSample > 0.0)) return 1;
+  const double n = kRtTargetLaunchMs / msPerSample;
+  if (n >= kRtMaxSampleBatch) return kRtMaxSampleBatch;
+  return n < 1.0 ? 1 : static_cast<int>(n);
+}
+// The CUDA/HIP path kernel's launch-uniform phase inputs (PtScene in
+// raytracer_kernel_src.txt, LU_PT_GLOBAL): device addresses as 64-bit values,
+// written to the path module's luPtScene before a path-traced launch.
+struct RtPathScene {
+  uint64_t tris, nrms, cols, mats, backMats, matPbr, matLightRt, matGraph;
+  int32_t numMats;
+  uint64_t lightParams;
+  int32_t numLights;
+  uint64_t matTex, matTexParam, texels, textures;
+  int32_t numTextures;
+  uint64_t uvs, uvs1, blas, tlas, insts;
+  float clear[3];
+  int32_t maxDepth, rrDepth, maxSubsurfaceEvents;
+  float graphSceneTime, graphSceneFrame;
+  uint64_t geomProps, geomPropValues;
+  int32_t geomPropCount;
+  uint64_t gsS, gsN, gsC, gsF;
+  int32_t gsChunks;
+};
+static_assert(sizeof(RtPathScene) == 264, "RtPathScene must match the kernel's PtScene");
+// The derived per-launch values trace() computes from its camera record
+// (clear: rgb clear colour, lens[3]: path flags, pathLimits[0]: SSS events,
+// context: MaterialX time/frame); pointCount < 0 selects the splat kernel.
+inline void RtFillPathSceneLimits(RtPathScene* ps, const float clear[4], const float lens[4],
+                                  const float pathLimits[4], const float context[4],
+                                  int pointCount, int pointChunkCount) {
+  const int ptFlags = static_cast<int>(lens[3] + 0.5f);
+  for (int k = 0; k < 3; ++k) ps->clear[k] = clear[k];
+  ps->maxDepth = (ptFlags & 255) > 0 ? (ptFlags & 255) : 1;
+  ps->rrDepth = (ptFlags >> 8) & 255;
+  ps->maxSubsurfaceEvents = static_cast<int32_t>(pathLimits[0] > 1.0f ? pathLimits[0] : 1.0f);
+  ps->graphSceneTime = context[0];
+  ps->graphSceneFrame = context[1];
+  if (pointCount >= 0) ps->gsS = 0;
+  ps->gsChunks = pointCount < 0 ? pointChunkCount : 0;
+}
+// Halton offsets (RtPixelJitter) of samples first..first+count-1, as x, y pairs.
+inline void RtSampleJitter(int first, int count, int spp, float* xy) {
+  for (int k = 0; k < count; ++k) RtPixelJitter(first + k, spp, &xy[2 * k], &xy[2 * k + 1]);
+}
+
 
 // Interleaved vertex: matches the GL330 / VK450 shader attribute layout
 //   location 0: vec3 aPosition  (offset 0)

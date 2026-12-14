@@ -12,6 +12,27 @@
 #ifndef LU_TH
 #define LU_TH
 #endif
+// LU_PHASE_PROFILE (HIP, LUSDVIEW_HIP_PHASE_PROFILE=1): shader clocks each
+// path phase spends, summed per wave (the first active lane adds the wave's
+// time) into luPhaseProf[slot]; the host reads and prints them.
+#if defined(__HIP__) && defined(LU_PHASE_PROFILE)
+#define LU_PHASE_SLOTS 16
+__device__ unsigned long long luPhaseProf[LU_PHASE_SLOTS*2];
+__device__ __forceinline__ void luProfAdd(int slot,long long t0){
+  long long dt=wall_clock64()-t0;
+  if(dt<0)dt=0;
+  unsigned long long m=__ballot(1);
+  if(__lane_id()==__ffsll((unsigned long long)m)-1){
+    atomicAdd(&luPhaseProf[slot],(unsigned long long)dt);
+    atomicAdd(&luPhaseProf[LU_PHASE_SLOTS+slot],1ull);
+  }
+}
+#define LU_PROF_I(slot,expr) ({long long luT0_=wall_clock64();int luR_=(expr);luProfAdd(slot,luT0_);luR_;})
+#define LU_PROF_V(slot,stmt) do{long long luT0_=wall_clock64();stmt;luProfAdd(slot,luT0_);}while(0)
+#else
+#define LU_PROF_I(slot,expr) (expr)
+#define LU_PROF_V(slot,stmt) do{stmt;}while(0)
+#endif
 #define LIGHTUSD_GPU_OPENPBR_FLOATS 80
 #define LIGHTUSD_GPU_MATERIAL_TEX_PARAM_FLOATS 155
 #define LIGHTUSD_GPU_MATERIAL_TEX_SLOTS 12
@@ -20,10 +41,15 @@
 #define LIGHTUSD_GPU_GRAPH_OUTPUTS 49
 #define LIGHTUSD_GPU_GRAPH_NODE_FLOATS 21
 #define LIGHTUSD_GPU_GRAPH_MAX_NODES 64
+// Path-traced samples per launch at most (gpu_scene.hh kRtMaxSampleBatch).
+#define LU_MAX_SAMPLE_BATCH 16
 
 struct Node { float bmin[3]; float bmax[3]; int left; int right; int count; };
 struct PointBvhChunk { int first; int count; int orderFirst; int bvhFirst; int bvhCount; };
-struct Cam { float invVP[16]; float camPos[4]; float lightDir[4]; float clear[4]; float sceneMin[4]; float sceneExtent[4]; float vp[16]; float lens[4]; float pathLimits[4]; float context[4]; };
+struct Cam { float invVP[16]; float camPos[4]; float lightDir[4]; float clear[4]; float sceneMin[4]; float sceneExtent[4]; float vp[16]; float lens[4]; float pathLimits[4]; float context[4];
+  // Path tracing: sampleBatch[0] samples per launch (sampleIdx onward, at
+  // least 1); sampleJitter holds their host Halton offsets (x, y pairs).
+  float sampleBatch[4]; float sampleJitter[2*LU_MAX_SAMPLE_BATCH]; };
 // Per-instance placement for 2-level traversal. w2o transforms a world ray into
 // the prototype's object space (kept un-normalized so object t == world t). o2w
 // reconstructs world-space verts for area/normal AOVs. blasRoot = global node
@@ -44,15 +70,54 @@ typedef struct { float x, y, z; } F3;
 typedef struct { float x, y, z, w; } F4;
 __device__ F3 mk(float x, float y, float z){ F3 r; r.x=x; r.y=y; r.z=z; return r; }
 __device__ F4 mk4(float x, float y, float z, float w){ F4 r; r.x=x; r.y=y; r.z=z; r.w=w; return r; }
+
+// The path phases' launch-uniform inputs (scene buffers, counts, path limits).
+// With LU_PT_GLOBAL (HIP path stage) they live in one __constant__ struct the
+// host writes before the launch, and each phase reads them as locals: scalar
+// loads into SGPRs, instead of ~70 VGPRs of call arguments that the AMD
+// calling convention passes, saves and reloads around every phase call.
+// Without it they are ordinary parameters (LU_PT_PARAMS / LU_PT_ARGS).
+#if defined(LU_PT_GLOBAL)
+typedef struct PtScene { LU_DEV const float* tris;LU_DEV const float* nrms;LU_DEV const float* cols;LU_DEV const int* mats;LU_DEV const int* backMats;LU_DEV const float* matPbr;LU_DEV const float* matLightRt;LU_DEV const float* matGraph;int numMats;LU_DEV const float* lightParams;int numLights;LU_DEV const int* matTex;LU_DEV const float* matTexParam;LU_DEV const unsigned char* texels;LU_DEV const TexDesc* textures;int numTextures;LU_DEV const float* uvs;LU_DEV const float* uvs1;LU_DEV const Node* blas;LU_DEV const Node* tlas;LU_DEV const Inst* insts;F3 clear;int maxDepth;int rrDepth;int maxSubsurfaceEvents;float graphSceneTime;float graphSceneFrame;LU_DEV const GeomPropDesc* geomProps;LU_DEV const float* geomPropValues;int geomPropCount;LU_DEV const float* gsS;LU_DEV const unsigned* gsN;LU_DEV const int* gsC;LU_DEV const float* gsF;int gsChunks; } PtScene;
+static_assert(sizeof(PtScene) == 264, "PtScene layout mismatch (hip_raytracer.cc)");
+__constant__ PtScene luPtScene;
+#define LU_PT_PARAMS
+#define LU_PT_ARGS
+// Single scene inputs of the other phase helpers: parameter / argument
+// carrying its own separator (C trailing, L leading, N none) and the local
+// that replaces it.
+#define LU_SPC(x)
+#define LU_SPL(x)
+#define LU_SPN(x)
+#define LU_SAC(x)
+#define LU_SAL(x)
+#define LU_SAN(x)
+#define LU_PTL(decl,name) decl=luPtScene.name;
+#define LU_PT_LOCALS LU_DEV const float* tris=luPtScene.tris; LU_DEV const float* nrms=luPtScene.nrms; LU_DEV const float* cols=luPtScene.cols; LU_DEV const int* mats=luPtScene.mats; LU_DEV const int* backMats=luPtScene.backMats; LU_DEV const float* matPbr=luPtScene.matPbr; LU_DEV const float* matLightRt=luPtScene.matLightRt; LU_DEV const float* matGraph=luPtScene.matGraph; int numMats=luPtScene.numMats; LU_DEV const float* lightParams=luPtScene.lightParams; int numLights=luPtScene.numLights; LU_DEV const int* matTex=luPtScene.matTex; LU_DEV const float* matTexParam=luPtScene.matTexParam; LU_DEV const unsigned char* texels=luPtScene.texels; LU_DEV const TexDesc* textures=luPtScene.textures; int numTextures=luPtScene.numTextures; LU_DEV const float* uvs=luPtScene.uvs; LU_DEV const float* uvs1=luPtScene.uvs1; LU_DEV const Node* blas=luPtScene.blas; LU_DEV const Node* tlas=luPtScene.tlas; LU_DEV const Inst* insts=luPtScene.insts; F3 clear=luPtScene.clear; int maxDepth=luPtScene.maxDepth; int rrDepth=luPtScene.rrDepth; int maxSubsurfaceEvents=luPtScene.maxSubsurfaceEvents; float graphSceneTime=luPtScene.graphSceneTime; float graphSceneFrame=luPtScene.graphSceneFrame; LU_DEV const GeomPropDesc* geomProps=luPtScene.geomProps; LU_DEV const float* geomPropValues=luPtScene.geomPropValues; int geomPropCount=luPtScene.geomPropCount; LU_DEV const float* gsS=luPtScene.gsS; LU_DEV const unsigned* gsN=luPtScene.gsN; LU_DEV const int* gsC=luPtScene.gsC; LU_DEV const float* gsF=luPtScene.gsF; int gsChunks=luPtScene.gsChunks;
+#else
+#define LU_PT_PARAMS ,LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 clear,int maxDepth,int rrDepth,int maxSubsurfaceEvents,float graphSceneTime,float graphSceneFrame,LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,int geomPropCount,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,int gsChunks
+#define LU_PT_ARGS ,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks
+#define LU_PT_LOCALS
+#define LU_SPC(x) x,
+#define LU_SPL(x) ,x
+#define LU_SPN(x) x
+#define LU_SAC(x) x,
+#define LU_SAL(x) ,x
+#define LU_SAN(x) x
+#define LU_PTL(decl,name)
+#endif
 __device__ float lane4(F4 v,int i){return i==0?v.x:(i==1?v.y:(i==2?v.z:v.w));}
-__device__ __noinline__ unsigned int mtlxRotl32(unsigned int x,int k){return (x<<k)|(x>>(32-k));}
-__device__ __noinline__ unsigned int mtlxBjFinal(unsigned int a,unsigned int b,unsigned int c){c^=b;c-=mtlxRotl32(b,14);a^=c;a-=mtlxRotl32(c,11);b^=a;b-=mtlxRotl32(a,25);c^=b;c-=mtlxRotl32(b,16);a^=c;a-=mtlxRotl32(c,4);b^=a;b-=mtlxRotl32(a,14);c^=b;c-=mtlxRotl32(b,24);return c;}
+__device__ __forceinline__ unsigned int mtlxRotl32(unsigned int x,int k){return (x<<k)|(x>>(32-k));}
+__device__ __forceinline__ unsigned int mtlxBjFinal(unsigned int a,unsigned int b,unsigned int c){c^=b;c-=mtlxRotl32(b,14);a^=c;a-=mtlxRotl32(c,11);b^=a;b-=mtlxRotl32(a,25);c^=b;c-=mtlxRotl32(b,16);a^=c;a-=mtlxRotl32(c,4);b^=a;b-=mtlxRotl32(a,14);c^=b;c-=mtlxRotl32(b,24);return c;}
 __device__ __noinline__ float mtlxCellNoise(int x,int y,int z,int is3d){unsigned int s=0xdeadbeefu+((is3d?3u:2u)<<2u)+13u,h=mtlxBjFinal(s+(unsigned int)x,s+(unsigned int)y,s+(is3d?(unsigned int)z:0u));return (float)h/4294967295.f;}
-__device__ __noinline__ float mtlxGrad2(unsigned int hash,float x,float y){unsigned int h=hash&7u;float u=h<4u?x:y,v=2.f*(h<4u?y:x);return (h&1u?-u:u)+(h&2u?-v:v);}
+__device__ __forceinline__ float mtlxGrad2(unsigned int hash,float x,float y){unsigned int h=hash&7u;float u=h<4u?x:y,v=2.f*(h<4u?y:x);return (h&1u?-u:u)+(h&2u?-v:v);}
 __device__ __noinline__ float mtlxPerlin2(float x,float y,int channel){int ix=(int)floorf(x),iy=(int)floorf(y);float fx=x-ix,fy=y-iy,u=fx*fx*fx*(fx*(fx*6.f-15.f)+10.f),v=fy*fy*fy*(fy*(fy*6.f-15.f)+10.f);unsigned int s=0xdeadbeefu+(2u<<2u)+13u,h00=mtlxBjFinal(s+(unsigned int)ix,s+(unsigned int)iy,s),h10=mtlxBjFinal(s+(unsigned int)(ix+1),s+(unsigned int)iy,s),h01=mtlxBjFinal(s+(unsigned int)ix,s+(unsigned int)(iy+1),s),h11=mtlxBjFinal(s+(unsigned int)(ix+1),s+(unsigned int)(iy+1),s);if(channel>=0){int sh=channel*8;h00=(h00>>sh)&255u;h10=(h10>>sh)&255u;h01=(h01>>sh)&255u;h11=(h11>>sh)&255u;}float a=mtlxGrad2(h00,fx,fy),bb=mtlxGrad2(h10,fx-1.f,fy),cc=mtlxGrad2(h01,fx,fy-1.f),d=mtlxGrad2(h11,fx-1.f,fy-1.f);return .6616f*((1.f-v)*(a+(bb-a)*u)+v*(cc+(d-cc)*u));}
 __device__ __noinline__ float mtlxCellChannel(int x,int y,int z,int d3,int ch){unsigned int s=0xdeadbeefu+((d3?3u:2u)<<2u)+13u,h=mtlxBjFinal(s+(unsigned int)x,s+(unsigned int)y,s+(d3?(unsigned int)z:0u));if(ch>=0)h=(h>>(ch*8))&255u;return (float)h/(ch>=0?255.f:4294967295.f);}
-__device__ __noinline__ float mtlxGrad3(unsigned int h,float x,float y,float z){h&=15u;float u=h<8u?x:y,v=h<4u?y:((h==12u||h==14u)?x:z);return ((h&1u)?-u:u)+((h&2u)?-v:v);}
+__device__ __forceinline__ float mtlxGrad3(unsigned int h,float x,float y,float z){h&=15u;float u=h<8u?x:y,v=h<4u?y:((h==12u||h==14u)?x:z);return ((h&1u)?-u:u)+((h&2u)?-v:v);}
 __device__ __noinline__ float mtlxPerlin3(float px,float py,float pz,int channel){int ix=(int)floorf(px),iy=(int)floorf(py),iz=(int)floorf(pz);float f[3]={px-ix,py-iy,pz-iz},t[3];for(int i=0;i<3;i++)t[i]=f[i]*f[i]*f[i]*(f[i]*(f[i]*6.f-15.f)+10.f);unsigned int s=0xdeadbeefu+(3u<<2u)+13u;float g[8];for(int z=0;z<2;z++)for(int y=0;y<2;y++)for(int x=0;x<2;x++){unsigned int h=mtlxBjFinal(s+(unsigned int)(ix+x),s+(unsigned int)(iy+y),s+(unsigned int)(iz+z));if(channel>=0)h=(h>>(channel*8))&255u;g[z*4+y*2+x]=mtlxGrad3(h,f[0]-x,f[1]-y,f[2]-z);}float z0=(g[0]+(g[1]-g[0])*t[0])+(g[2]+(g[3]-g[2])*t[0]-(g[0]+(g[1]-g[0])*t[0]))*t[1],z1=(g[4]+(g[5]-g[4])*t[0])+(g[6]+(g[7]-g[6])*t[0]-(g[4]+(g[5]-g[4])*t[0]))*t[1];return .9820f*(z0+(z1-z0)*t[2]);}
+// mtlxPerlin3 for channels 0, 1 and 2 at once: they take different bytes of
+// the same eight lattice hashes, so hash once (same arithmetic per channel).
+__device__ __noinline__ F3 mtlxPerlin3Rgb(float px,float py,float pz){int ix=(int)floorf(px),iy=(int)floorf(py),iz=(int)floorf(pz);float f[3]={px-ix,py-iy,pz-iz},t[3];for(int i=0;i<3;i++)t[i]=f[i]*f[i]*f[i]*(f[i]*(f[i]*6.f-15.f)+10.f);unsigned int s=0xdeadbeefu+(3u<<2u)+13u;float g[3][8];for(int z=0;z<2;z++)for(int y=0;y<2;y++)for(int x=0;x<2;x++){unsigned int h=mtlxBjFinal(s+(unsigned int)(ix+x),s+(unsigned int)(iy+y),s+(unsigned int)(iz+z));for(int c=0;c<3;c++)g[c][z*4+y*2+x]=mtlxGrad3((h>>(c*8))&255u,f[0]-x,f[1]-y,f[2]-z);}float r[3];for(int c=0;c<3;c++){const float* G=g[c];float z0=(G[0]+(G[1]-G[0])*t[0])+(G[2]+(G[3]-G[2])*t[0]-(G[0]+(G[1]-G[0])*t[0]))*t[1],z1=(G[4]+(G[5]-G[4])*t[0])+(G[6]+(G[7]-G[6])*t[0]-(G[4]+(G[5]-G[4])*t[0]))*t[1];r[c]=.9820f*(z0+(z1-z0)*t[2]);}return mk(r[0],r[1],r[2]);}
 __device__ __noinline__ float mtlxPatternShape(float x,float y,float r,int kind){if(kind==2)return x*x+y*y<=r*r?1.f:0.f;if(kind==3){float sx=2*x,sy=2*y,dx[4]={sx+r,sx-r,sx,sx},dy[4]={sy,sy,sy-r,sy+r};for(int i=0;i<4;i++)if(dx[i]*dx[i]+dy[i]*dy[i]<=r*r)return 1.f;return 0.f;}float px=fabsf(y),py=fabsf(x),kx=-.866025f,ky=.5f,kz=.57735f,projection=fminf(kx*px+ky*py,0.f);px-=2*projection*kx;py-=2*projection*ky;px-=fminf(fmaxf(px,-kz*r),kz*r);py-=r;return sqrtf(px*px+py*py)*(py<0?-1.f:1.f)<=0?1.f:0.f;}
 __device__ __noinline__ float mtlxPattern(float x,float y,float parameter,int staggered,int kind){if(kind<=1){if(staggered&&fmodf(y,2.f)>1.f)x+=.5f;float nx=2*fmodf(x,1.f)-1,ny=2*fmodf(y,1.f)-1;if(kind==0)return fabsf(nx)>1-parameter||fabsf(ny)>1-parameter?1.f:0.f;return fabsf(nx-ny)*.70710678f<=parameter||fabsf(nx+ny)*.70710678f<=parameter?1.f:0.f;}if(!staggered)return mtlxPatternShape(2*fmodf(x,1.f)-1,2*fmodf(y,1.f)-1,parameter,kind);float half=kind==3?.5f:.866025f,shift=fmodf(y,2*half)>half?.5f:0,mx=fmodf(x+shift,1.f),my=fmodf(y,half),r=parameter*.5f;float a=mtlxPatternShape(mx,my,r,kind),b=mtlxPatternShape(1-mx,my,r,kind),c=mtlxPatternShape(mx-.5f,half-my,r,kind);return fmaxf(a,fmaxf(b,c));}
 __device__ __noinline__ F4 mtlxRampBlend(float x,float lo,float hi,F4 c0,F4 c1,int interpolation){float t=fabsf(hi-lo)>1e-8f?fminf(fmaxf((fminf(fmaxf(x,lo),hi)-lo)/(hi-lo),0.f),1.f):0;if(interpolation==1)t=t*t*(3-2*t);if(interpolation==2)t=x>=hi?1.f:0.f;return mk4(c0.x+t*(c1.x-c0.x),c0.y+t*(c1.y-c0.y),c0.z+t*(c1.z-c0.z),c0.w+t*(c1.w-c0.w));}
@@ -95,6 +160,20 @@ __device__ float wrapCoord(float x, int mode){
 __device__ float srgbToLinear(float x){
   return x<=0.04045f ? x*(1.f/12.92f) : powf((x+0.055f)*(1.f/1.055f),2.4f);
 }
+// sRGB-encoded 8-bit value -> linear (IEC 61966-2-1), correctly rounded:
+// decodes texels without a powf per channel.
+// Program-scope tables live in the constant address space under the OpenCL
+// and Metal shims.
+#if !defined(LU_CONST_TABLE)
+#if defined(__OPENCL_VERSION__)
+#define LU_CONST_TABLE __constant
+#elif defined(__METAL_VERSION__)
+#define LU_CONST_TABLE constant
+#else
+#define LU_CONST_TABLE __device__ const
+#endif
+#endif
+LU_CONST_TABLE float luSrgb8ToLinear[256]={0,0.000303526991,0.000607053982,0.000910580973,0.00121410796,0.00151763496,0.00182116195,0.00212468882,0.00242821593,0.0027317428,0.00303526991,0.00334653584,0.00367650739,0.00402471703,0.00439144205,0.00477695325,0.00518151652,0.00560539169,0.00604883302,0.00651209056,0.00699541019,0.00749903219,0.00802319311,0.00856812578,0.00913405884,0.00972121768,0.010329823,0.0109600937,0.0116122449,0.012286488,0.0129830325,0.0137020834,0.0144438436,0.0152085144,0.0159962941,0.0168073755,0.0176419541,0.01850022,0.0193823613,0.0202885624,0.0212190095,0.0221738853,0.0231533665,0.0241576321,0.0251868591,0.0262412224,0.0273208916,0.02842604,0.0295568351,0.0307134446,0.0318960324,0.0331047662,0.0343398079,0.0356013142,0.0368894488,0.0382043719,0.0395462364,0.0409151986,0.0423114114,0.043735031,0.045186203,0.0466650873,0.0481718257,0.0497065671,0.0512694567,0.0528606474,0.054480277,0.0561284907,0.0578054301,0.0595112368,0.0612460524,0.0630100146,0.064803265,0.0666259378,0.0684781671,0.0703600943,0.0722718537,0.0742135718,0.0761853829,0.078187421,0.0802198201,0.0822827071,0.0843762085,0.0865004584,0.0886555836,0.0908417106,0.0930589661,0.0953074694,0.097587347,0.0998987257,0.102241732,0.104616486,0.107023105,0.10946171,0.111932427,0.114435375,0.116970666,0.119538426,0.122138776,0.124771819,0.127437681,0.130136475,0.13286832,0.135633335,0.138431609,0.141263291,0.144128472,0.147027269,0.149959788,0.152926147,0.155926466,0.158960834,0.162029371,0.165132195,0.168269396,0.171441108,0.174647406,0.177888423,0.18116425,0.18447499,0.187820777,0.191201687,0.194617838,0.198069319,0.20155625,0.205078736,0.208636865,0.212230757,0.215860501,0.219526201,0.223227963,0.226965874,0.230740055,0.23455058,0.238397568,0.242281124,0.246201321,0.25015828,0.254152089,0.258182853,0.262250662,0.266355604,0.270497799,0.274677306,0.278894275,0.283148736,0.287440836,0.291770637,0.296138257,0.300543785,0.304987311,0.309468925,0.313988715,0.318546772,0.323143214,0.327778101,0.332451522,0.337163627,0.341914415,0.346704066,0.351532608,0.356400132,0.361306787,0.366252601,0.371237695,0.376262128,0.38132602,0.386429429,0.391572475,0.396755219,0.401977777,0.407240212,0.412542611,0.417885065,0.423267663,0.428690493,0.434153646,0.439657182,0.445201188,0.450785786,0.456411034,0.462076992,0.467783809,0.473531485,0.479320168,0.48514995,0.491020858,0.496932983,0.502886474,0.50888133,0.514917672,0.520995557,0.527115107,0.533276379,0.539479494,0.545724452,0.55201143,0.558340371,0.564711511,0.571124852,0.577580452,0.584078431,0.590618849,0.597201765,0.603827357,0.610495567,0.617206573,0.623960376,0.630757153,0.637596846,0.644479692,0.651405632,0.658374846,0.665387273,0.672443151,0.679542482,0.686685324,0.693871737,0.701101899,0.708375752,0.715693474,0.723055124,0.730460763,0.73791039,0.745404184,0.752942204,0.760524511,0.768151164,0.775822222,0.783537805,0.791297913,0.799102724,0.806952238,0.814846575,0.822785735,0.830769897,0.838799,0.846873224,0.854992628,0.863157213,0.871367097,0.8796224,0.887923121,0.896269381,0.904661179,0.913098633,0.921581864,0.930110872,0.938685715,0.947306514,0.955973327,0.964686275,0.973445296,0.982250571,0.991102099,1};
 __device__ __noinline__ float mtlxCorrectTransfer1(float x,int correction){
   if(correction==0)return x;
   if((correction>=1&&correction<=5)||correction==11){
@@ -117,24 +196,26 @@ __device__ __noinline__ F4 sampleTexLevel(LU_DEV const unsigned char* texels, LU
   int x1=(x0+1<td->width)?(x0+1):(td->width-1);
   int y1=(y0+1<td->height)?(y0+1):(td->height-1);
   float tx=su-x0, ty=sv-y0;
-  LU_DEV const unsigned char* p00=texels+td->offset+(y0*td->width+x0)*4;
-  LU_DEV const unsigned char* p10=texels+td->offset+(y0*td->width+x1)*4;
-  LU_DEV const unsigned char* p01=texels+td->offset+(y1*td->width+x0)*4;
-  LU_DEV const unsigned char* p11=texels+td->offset+(y1*td->width+x1)*4;
-  F4 c00=mk4(p00[0]*(1.f/255.f),p00[1]*(1.f/255.f),p00[2]*(1.f/255.f),p00[3]*(1.f/255.f));
-  F4 c10=mk4(p10[0]*(1.f/255.f),p10[1]*(1.f/255.f),p10[2]*(1.f/255.f),p10[3]*(1.f/255.f));
-  F4 c01=mk4(p01[0]*(1.f/255.f),p01[1]*(1.f/255.f),p01[2]*(1.f/255.f),p01[3]*(1.f/255.f));
-  F4 c11=mk4(p11[0]*(1.f/255.f),p11[1]*(1.f/255.f),p11[2]*(1.f/255.f),p11[3]*(1.f/255.f));
+  // One 32-bit load per texel (RGBA8; every packed level starts 4-aligned).
+  LU_DEV const unsigned* row0=(LU_DEV const unsigned*)(texels+td->offset)+y0*td->width;
+  LU_DEV const unsigned* row1=(LU_DEV const unsigned*)(texels+td->offset)+y1*td->width;
+  const unsigned w00=row0[x0],w10=row0[x1],w01=row1[x0],w11=row1[x1];
+  F4 c00,c10,c01,c11;
   if (td->srgb) {
-    c00.x=srgbToLinear(c00.x); c00.y=srgbToLinear(c00.y); c00.z=srgbToLinear(c00.z);
-    c10.x=srgbToLinear(c10.x); c10.y=srgbToLinear(c10.y); c10.z=srgbToLinear(c10.z);
-    c01.x=srgbToLinear(c01.x); c01.y=srgbToLinear(c01.y); c01.z=srgbToLinear(c01.z);
-    c11.x=srgbToLinear(c11.x); c11.y=srgbToLinear(c11.y); c11.z=srgbToLinear(c11.z);
+#define LU_TEXEL_SRGB(w) mk4(luSrgb8ToLinear[(w)&255u],luSrgb8ToLinear[((w)>>8)&255u],luSrgb8ToLinear[((w)>>16)&255u],(float)((w)>>24)*(1.f/255.f))
+    c00=LU_TEXEL_SRGB(w00); c10=LU_TEXEL_SRGB(w10); c01=LU_TEXEL_SRGB(w01); c11=LU_TEXEL_SRGB(w11);
+#undef LU_TEXEL_SRGB
+  } else {
+#define LU_TEXEL_UNORM(w) mk4((float)((w)&255u)*(1.f/255.f),(float)(((w)>>8)&255u)*(1.f/255.f),(float)(((w)>>16)&255u)*(1.f/255.f),(float)((w)>>24)*(1.f/255.f))
+    c00=LU_TEXEL_UNORM(w00); c10=LU_TEXEL_UNORM(w10); c01=LU_TEXEL_UNORM(w01); c11=LU_TEXEL_UNORM(w11);
+#undef LU_TEXEL_UNORM
   }
+  if (transferCorrection!=0) {
   c00.x=mtlxCorrectTransfer1(c00.x,transferCorrection); c00.y=mtlxCorrectTransfer1(c00.y,transferCorrection); c00.z=mtlxCorrectTransfer1(c00.z,transferCorrection);
   c10.x=mtlxCorrectTransfer1(c10.x,transferCorrection); c10.y=mtlxCorrectTransfer1(c10.y,transferCorrection); c10.z=mtlxCorrectTransfer1(c10.z,transferCorrection);
   c01.x=mtlxCorrectTransfer1(c01.x,transferCorrection); c01.y=mtlxCorrectTransfer1(c01.y,transferCorrection); c01.z=mtlxCorrectTransfer1(c01.z,transferCorrection);
   c11.x=mtlxCorrectTransfer1(c11.x,transferCorrection); c11.y=mtlxCorrectTransfer1(c11.y,transferCorrection); c11.z=mtlxCorrectTransfer1(c11.z,transferCorrection);
+  }
   F4 a=mk4(c00.x+(c10.x-c00.x)*tx,c00.y+(c10.y-c00.y)*tx,c00.z+(c10.z-c00.z)*tx,c00.w+(c10.w-c00.w)*tx);
   F4 b=mk4(c01.x+(c11.x-c01.x)*tx,c01.y+(c11.y-c01.y)*tx,c01.z+(c11.z-c01.z)*tx,c01.w+(c11.w-c01.w)*tx);
   return mk4(a.x+(b.x-a.x)*ty,a.y+(b.y-a.y)*ty,a.z+(b.z-a.z)*ty,a.w+(b.w-a.w)*ty);
@@ -321,6 +402,11 @@ __device__ __noinline__ F4 evalMaterialXGraphUv(LU_DEV const float* graph, int m
   return mk4(0.f,0.f,0.f,0.f);
 }
 #else
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_amdgcn_readfirstlane) && !defined(LU_GRAPH_NO_SCALAR_OP)
+#define LU_GRAPH_SCALAR_OP 1
+#endif
+#endif
 // Graph op families: scalar math 0; texture sampling 1; noise/procedural 2;
 // vector, color, geometry, compositing and matrix ops 3. The wavefront compiles one graph program per family (LU_GRAPH_FAMILY):
 // each runs nodes of its own family and stops at the first node of another,
@@ -372,6 +458,15 @@ for(int i=i0; i<count; ++i) {
       const F4 c=(ic>=0&&ic<count)?values[ic]:mk4(graph[p+12],graph[p+13],graph[p+14],graph[p+15]);
       const F4 fallback=a;
       const int tex=(int)floorf(graph[p+16]+0.5f);
+#if defined(LU_GRAPH_SCALAR_OP)
+      // Waterfall over the lanes' ops: each pass takes one lane's op as a
+      // wave-uniform value, so the dispatch below is scalar compares and
+      // branches and only the selected op runs (a per-lane op makes every
+      // lane test every case). One pass when the wave shares a material.
+      const int opLane=op;
+#pragma unroll 1
+      for(;;){ const int op=__builtin_amdgcn_readfirstlane(opLane); if(opLane==op){
+#endif
       if (LU_GOP(0) && (op==0)) values[i]=fallback;
       else if (LU_GOP(123) && (op==123)) {
         values[i]=fallback;
@@ -467,7 +562,7 @@ for(int lane=0; lane<outputComponents; ++lane)
       else if (LU_GOP(27) && (op==27)) { F3 n=mk(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x); values[i]=mk4(n.x,n.y,n.z,a.w); }
       else if (LU_GOP(28) && (op==28)) { float l=sqrtf(a.x*a.x+a.y*a.y+a.z*a.z); values[i]=mk4(l,l,l,l); }
       else if(LU_GOP(29) && (op==29)){int nc=(int)floorf(c.w+.5f);F4 q=mk4(0,0,0,0);if(nc==1)q.x=mtlxPerlin2(a.x,a.y,-1)*b.x+c.x;else if(nc==2){q.x=mtlxPerlin2(a.x,a.y,-1)*b.x+c.x;q.y=mtlxPerlin2(a.x+19,a.y+193,-1)*b.y+c.y;}else{q.x=mtlxPerlin2(a.x,a.y,0)*b.x+c.x;q.y=mtlxPerlin2(a.x,a.y,1)*b.y+c.y;q.z=mtlxPerlin2(a.x,a.y,2)*b.z+c.z;if(nc==4)q.w=mtlxPerlin2(a.x+19,a.y+193,-1)*b.w+c.w;}values[i]=q;}
-      else if(LU_GOP(40) && (op==40)){int nc=(int)floorf(c.w+.5f);F4 q=mk4(0,0,0,0);if(nc==1)q.x=mtlxPerlin3(a.x,a.y,a.z,-1)*b.x+c.x;else if(nc==2){q.x=mtlxPerlin3(a.x,a.y,a.z,-1)*b.x+c.x;q.y=mtlxPerlin3(a.x+19,a.y+193,a.z+17,-1)*b.y+c.y;}else{q.x=mtlxPerlin3(a.x,a.y,a.z,0)*b.x+c.x;q.y=mtlxPerlin3(a.x,a.y,a.z,1)*b.y+c.y;q.z=mtlxPerlin3(a.x,a.y,a.z,2)*b.z+c.z;if(nc==4)q.w=mtlxPerlin3(a.x+19,a.y+193,a.z+17,-1)*b.w+c.w;}values[i]=q;}
+      else if(LU_GOP(40) && (op==40)){int nc=(int)floorf(c.w+.5f);F4 q=mk4(0,0,0,0);if(nc==1)q.x=mtlxPerlin3(a.x,a.y,a.z,-1)*b.x+c.x;else if(nc==2){q.x=mtlxPerlin3(a.x,a.y,a.z,-1)*b.x+c.x;q.y=mtlxPerlin3(a.x+19,a.y+193,a.z+17,-1)*b.y+c.y;}else{F3 n3=mtlxPerlin3Rgb(a.x,a.y,a.z);q.x=n3.x*b.x+c.x;q.y=n3.y*b.y+c.y;q.z=n3.z*b.z+c.z;if(nc==4)q.w=mtlxPerlin3(a.x+19,a.y+193,a.z+17,-1)*b.w+c.w;}values[i]=q;}
       else if (LU_GOP(30) && (op==30)) values[i]=mk4(tanf(a.x),tanf(a.y),tanf(a.z),tanf(a.w));
       else if (LU_GOP(31) && (op==31)) values[i]=mk4(expf(a.x),expf(a.y),expf(a.z),expf(a.w));
       else if (LU_GOP(32) && (op==32)) values[i]=mk4(logf(fmaxf(a.x,1e-6f)),logf(fmaxf(a.y,1e-6f)),logf(fmaxf(a.z,1e-6f)),logf(fmaxf(a.w,1e-6f)));
@@ -551,7 +646,7 @@ for(int y=-1;y<=1;y++)
 for(int z=d3?-1:0;z<=(d3?1:0);z++){float qx=x+(mtlxCellChannel(ix+x,iy+y,iz+z,d3,0)-.5f)*b.x+.5f,qy=y+(mtlxCellChannel(ix+x,iy+y,iz+z,d3,1)-.5f)*b.x+.5f,qz=d3?z+(mtlxCellChannel(ix+x,iy+y,iz+z,d3,2)-.5f)*b.x+.5f:0,dx=qx-lx,dy=qy-ly,dz=d3?qz-lz:0,dist=dx*dx+dy*dy+dz*dz;if(dist<best[0]){best[2]=best[1];best[1]=best[0];best[0]=dist;fx=qx;fy=qy;fz=qz;}else if(dist<best[1]){best[2]=best[1];best[1]=dist;}else if(dist<best[2])best[2]=dist;}F4 q=mk4(0,0,0,0);if(style==1){int hx=(int)floorf(fx-lx+a.x),hy=(int)floorf(fy-ly+a.y),hz=d3?(int)floorf(fz-lz+a.z):0;if(channels>0)q.x=mtlxCellChannel(hx,hy,hz,d3,channels==1?-1:0);if(channels>1)q.y=mtlxCellChannel(hx,hy,hz,d3,1);if(channels>2)q.z=mtlxCellChannel(hx,hy,hz,d3,2);}else{q.x=sqrtf(best[0]);if(channels>1)q.y=sqrtf(best[1]);if(channels>2)q.z=sqrtf(best[2]);}values[i]=q;}
       else if(LU_GOP(98) && (op==98)){float dim=(tex>=0&&tex<count)?values[tex].x:graph[p+17],px=a.x,py=a.y,pz=a.z,amp=1;int oct=(int)floorf(b.x+.5f),channels=(int)floorf(graph[p+20]+.5f);oct=oct<0?0:(oct>16?16:oct);F4 q=mk4(0,0,0,0);
 #pragma unroll 1
-for(int o=0;o<oct;o++){if(channels==1)q.x+=amp*mtlxPerlin3(px,py,pz,-1);else if(channels==2){q.x+=amp*mtlxPerlin3(px,py,pz,-1);q.y+=amp*mtlxPerlin3(px+19,py+193,pz+17,-1);}else{q.x+=amp*mtlxPerlin3(px,py,pz,0);q.y+=amp*mtlxPerlin3(px,py,pz,1);q.z+=amp*mtlxPerlin3(px,py,pz,2);if(channels==4)q.w+=amp*mtlxPerlin3(px+19,py+193,pz+17,-1);}px*=c.x;py*=c.x;pz*=c.x;amp*=dim;}values[i]=q;}
+for(int o=0;o<oct;o++){if(channels==1)q.x+=amp*mtlxPerlin3(px,py,pz,-1);else if(channels==2){q.x+=amp*mtlxPerlin3(px,py,pz,-1);q.y+=amp*mtlxPerlin3(px+19,py+193,pz+17,-1);}else{F3 n3=mtlxPerlin3Rgb(px,py,pz);q.x+=amp*n3.x;q.y+=amp*n3.y;q.z+=amp*n3.z;if(channels==4)q.w+=amp*mtlxPerlin3(px+19,py+193,pz+17,-1);}px*=c.x;py*=c.x;pz*=c.x;amp*=dim;}values[i]=q;}
       else if(LU_GOP(99) && (op==99)){float sx=2*a.x,sy=2*a.y,cx=2*b.x,cy=2*b.y,r=c.x,r2=r*r,dx[4]={sx+r-cx,sx-r-cx,sx-cx,sx-cx},dy[4]={sy-cy,sy-cy,sy-r-cy,sy+r-cy},inside=0;
 #pragma unroll 1
 for(int k=0;k<4;k++)if(dx[k]*dx[k]+dy[k]*dy[k]<=r2)inside=1;values[i]=mk4(inside,inside,inside,inside);}
@@ -606,6 +701,9 @@ for(int k=col+1;k<dim;k++)m[row][k]-=f*m[col][k];}}
 #pragma unroll 1
 for(int k=0;k<4;k++)result[k]=determinant;}values[i]=mk4(result[0],result[1],result[2],result[3]);}
       else values[i]=fallback;
+#if defined(LU_GRAPH_SCALAR_OP)
+      break;}}
+#endif
   }
   (void)face;(void)route;
   return count;
@@ -640,16 +738,16 @@ __device__ __noinline__ F4 evalMaterialXGraphUv(LU_DEV const float* graph, int m
 // gr[r] is 0 for unused/unconnected routes, as evalMaterialXGraphUv returns.
 __device__ __noinline__ void evalMaterialXGraphRoutes(LU_DEV const float* graph, int mid,
                                     unsigned usedLo, unsigned usedHi,
-                                    float u, float v, float u1, float v1, int face,
-                                 LU_DEV const unsigned char* texels,
-                                 LU_DEV const TexDesc* textures, int numTextures,
+                                    float u, float v, float u1, float v1, int face
+                                 LU_SPL(LU_DEV const unsigned char* texels)
+                                 LU_SPL(LU_DEV const TexDesc* textures) LU_SPL(int numTextures),
                                  F3 normal,
                                  F3 position,
                                  F3 viewDirection,
-                                 float sceneTime,float sceneFrame,
-                                 LU_DEV const GeomPropDesc* geomProps,
-                                 LU_DEV const float* geomPropValues,
-                                 int geomPropCount, int geomPropTri, LU_TH F4* gr) {
+                                 float sceneTime,float sceneFrame
+                                 LU_SPL(LU_DEV const GeomPropDesc* geomProps)
+                                 LU_SPL(LU_DEV const float* geomPropValues)
+                                 LU_SPL(int geomPropCount), int geomPropTri, LU_TH F4* gr) { LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const GeomPropDesc* geomProps,geomProps) LU_PTL(LU_DEV const float* geomPropValues,geomPropValues) LU_PTL(int geomPropCount,geomPropCount) 
   #pragma unroll 1
   for(int r=0;r<LIGHTUSD_GPU_GRAPH_OUTPUTS;++r) gr[r]=mk4(0.f,0.f,0.f,0.f);
   const int base = mid * LIGHTUSD_GPU_GRAPH_FLOATS;
@@ -933,11 +1031,11 @@ __device__ F3 xfNrm(LU_DEV const float* w2o, F3 n){
             w2o[2]*n.x+w2o[6]*n.y+w2o[10]*n.z);
 }
 
-__device__ __noinline__ bool sampleGeometryLight(LU_DEV const float* lp, LU_DEV const float* tris,
-                                    LU_DEV const Inst* insts, LU_DEV const int* mats,
-                                    LU_DEV const float* matPbr, int numMats,
+__device__ __noinline__ bool sampleGeometryLight(LU_DEV const float* lp LU_SPL(LU_DEV const float* tris)
+                                    LU_SPL(LU_DEV const Inst* insts) LU_SPL(LU_DEV const int* mats)
+                                    LU_SPL(LU_DEV const float* matPbr) LU_SPL(int numMats),
                                     LU_TH unsigned* seed, LU_TH F3* outPos, LU_TH F3* outN,
-                                    LU_TH F3* outEmission, LU_TH float* outArea){
+                                    LU_TH F3* outEmission, LU_TH float* outArea){ LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const Inst* insts,insts) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(int numMats,numMats) 
   if (!lp || !tris || !insts || !mats || !outPos || !outN || !outEmission || !outArea ||
       fabsf(lp[52]-3.f)>0.25f || lp[54] < 1.f || lp[55] < 0.f) return false;
   int triOffset=(int)(lp[53]+0.5f), triCount=(int)(lp[54]+0.5f);
@@ -1000,42 +1098,94 @@ __device__ float triHit(LU_DEV const float* tv, F3 o, F3 d, LU_TH float* bu, LU_
 
 // Traverse one prototype's BLAS subtree (rooted at `root`) for the nearest hit in
 // OBJECT space. leaf `left` is already a GLOBAL tri id (rebased at concat time).
+// Ray entry distance into the node AABB (clamped to 0), or -1 when the box is
+// missed or lies beyond tmax. Same slab test as hitAabb.
+__device__ __forceinline__ float boxEntry(LU_DEV const Node* nd, F3 o, F3 inv, float tmax){
+  float t1=(nd->bmin[0]-o.x)*inv.x, t2=(nd->bmax[0]-o.x)*inv.x;
+  float tmin=fminf(t1,t2), tmx=fmaxf(t1,t2);
+  t1=(nd->bmin[1]-o.y)*inv.y; t2=(nd->bmax[1]-o.y)*inv.y;
+  tmin=fmaxf(tmin,fminf(t1,t2)); tmx=fminf(tmx,fmaxf(t1,t2));
+  t1=(nd->bmin[2]-o.z)*inv.z; t2=(nd->bmax[2]-o.z)*inv.z;
+  tmin=fmaxf(tmin,fminf(t1,t2)); tmx=fminf(tmx,fmaxf(t1,t2));
+  return (tmx>=fmaxf(tmin,0.f) && tmin<tmax) ? fmaxf(tmin,0.f) : -1.f;
+}
+
+// Traverse one prototype's BLAS subtree (rooted at `root`) for the nearest hit in
+// OBJECT space. leaf `left` is already a GLOBAL tri id (rebased at concat time).
+// Ordered: both child boxes are tested at the parent; the nearer child is
+// visited next and the farther one stacked with its entry distance, skipped
+// on pop once a closer hit is known. Any-hit rays (shadows) only need some
+// hit, so they skip the ordering.
 __device__ float traverseBLAS(LU_DEV const Node* nodes, LU_DEV const float* tris, int root, F3 o,
                               F3 d, float tmax, LU_TH int* hitTri, LU_TH float* bu, LU_TH float* bv,
                               bool anyHit){
   F3 inv = mk(1.f/d.x, 1.f/d.y, 1.f/d.z);
-  int stack[64]; int sp=0; stack[sp++]=root;
   float best=tmax; *hitTri=-1;
-  while (sp>0){
-    LU_DEV const Node* nd=&nodes[stack[--sp]];
-    if (!hitAabb(nd,o,inv,best)) continue;
+  if (boxEntry(&nodes[root],o,inv,best)<0.f) return best;
+  int stack[64]; float stackT[64]; int sp=0;
+  int ni=root;
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+  unsigned luNodes=0,luTris=0;
+#define LU_COUNT_NODE() (++luNodes)
+#define LU_COUNT_TRI() (++luTris)
+#else
+#define LU_COUNT_NODE() ((void)0)
+#define LU_COUNT_TRI() ((void)0)
+#endif
+  for (;;){
+    LU_DEV const Node* nd=&nodes[ni];
+    LU_COUNT_NODE();
     if (nd->count>0){
       for (int i=0;i<nd->count;i++){
+        LU_COUNT_TRI();
         int ti=nd->left+i;
         float u,v; float t=triHit(&tris[ti*9],o,d,&u,&v);
         if (t>0.f && t<best){ best=t; *hitTri=ti; *bu=u; *bv=v; if (anyHit) return best; }
       }
+      ni=-1;
     } else {
-      stack[sp++]=nd->left;
-      stack[sp++]=nd->right;
+      float tl=boxEntry(&nodes[nd->left],o,inv,best);
+      float tr=boxEntry(&nodes[nd->right],o,inv,best);
+      if (tl>=0.f && tr>=0.f){
+        bool leftFirst=anyHit || tl<=tr;
+        int nearI=leftFirst?nd->left:nd->right, farI=leftFirst?nd->right:nd->left;
+        if (sp<64){ stack[sp]=farI; stackT[sp]=leftFirst?tr:tl; ++sp; }
+        ni=nearI;
+      } else if (tl>=0.f) ni=nd->left;
+      else if (tr>=0.f) ni=nd->right;
+      else ni=-1;
+    }
+    if (ni<0){
+      // Pop the next stacked node still in front of the nearest hit.
+      while (sp>0){ --sp; if (stackT[sp]<best){ ni=stack[sp]; break; } }
+      if (ni<0) break;
     }
   }
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+  atomicAdd(&luPhaseProf[anyHit?16+12:28],1ull);  // BLAS entries
+  atomicAdd(&luPhaseProf[anyHit?16+14:14],(unsigned long long)luNodes);
+  atomicAdd(&luPhaseProf[anyHit?16+15:15],(unsigned long long)luTris);
+#endif
   return best;
 }
 
 // 2-level traversal: walk the TLAS; for each candidate instance transform the
 // world ray into object space (no dir renorm, so object t == world t) and descend
 // its BLAS. Tracks the nearest hit across instances + the hit instance index.
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+#define traverseTLAS traverseTLASImpl
+#endif
 __device__ float traverseTLAS(LU_DEV const Node* tlas, LU_DEV const Inst* insts, LU_DEV const Node* blas,
                               LU_DEV const float* tris, F3 ow, F3 dw, float tmax,
                               LU_TH int* hitTri, LU_TH float* bu, LU_TH float* bv, LU_TH int* hitInst,
                               bool anyHit){
   F3 invW = mk(1.f/dw.x, 1.f/dw.y, 1.f/dw.z);
-  int stack[48]; int sp=0; stack[sp++]=0;
   float best=tmax; *hitTri=-1; *hitInst=-1;
-  while (sp>0){
-    LU_DEV const Node* nd=&tlas[stack[--sp]];
-    if (!hitAabb(nd,ow,invW,best)) continue;
+  if (boxEntry(&tlas[0],ow,invW,best)<0.f) return best;
+  int stack[48]; float stackT[48]; int sp=0;
+  int ni=0;
+  for (;;){
+    LU_DEV const Node* nd=&tlas[ni];
     if (nd->count>0){
       for (int i=0;i<nd->count;i++){
         LU_DEV const Inst* I=&insts[nd->left+i];
@@ -1045,14 +1195,39 @@ __device__ float traverseTLAS(LU_DEV const Node* tlas, LU_DEV const Inst* insts,
         if (lt>=0 && t<best){ best=t; *hitTri=lt; *bu=lu; *bv=lv; *hitInst=nd->left+i;
                               if (anyHit) return best; }
       }
+      ni=-1;
     } else {
-      stack[sp++]=nd->left;
-      stack[sp++]=nd->right;
+      float tl=boxEntry(&tlas[nd->left],ow,invW,best);
+      float tr=boxEntry(&tlas[nd->right],ow,invW,best);
+      if (tl>=0.f && tr>=0.f){
+        bool leftFirst=anyHit || tl<=tr;
+        int nearI=leftFirst?nd->left:nd->right, farI=leftFirst?nd->right:nd->left;
+        if (sp<48){ stack[sp]=farI; stackT[sp]=leftFirst?tr:tl; ++sp; }
+        ni=nearI;
+      } else if (tl>=0.f) ni=nd->left;
+      else if (tr>=0.f) ni=nd->right;
+      else ni=-1;
+    }
+    if (ni<0){
+      while (sp>0){ --sp; if (stackT[sp]<best){ ni=stack[sp]; break; } }
+      if (ni<0) break;
     }
   }
   return best;
 }
 
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+#undef traverseTLAS
+__device__ float traverseTLAS(LU_DEV const Node* tlas, LU_DEV const Inst* insts, LU_DEV const Node* blas,
+                              LU_DEV const float* tris, F3 ow, F3 dw, float tmax,
+                              LU_TH int* hitTri, LU_TH float* bu, LU_TH float* bv, LU_TH int* hitInst,
+                              bool anyHit){
+  long long t0=wall_clock64();
+  float t=traverseTLASImpl(tlas,insts,blas,tris,ow,dw,tmax,hitTri,bu,bv,hitInst,anyHit);
+  luProfAdd(anyHit?11:10,t0);
+  return t;
+}
+#endif
 // Count node visits (TLAS + visited BLAS subtrees) for the traversal-cost heatmap.
 __device__ int traverseSteps(LU_DEV const Node* tlas, LU_DEV const Inst* insts, LU_DEV const Node* blas,
                              LU_DEV const float* tris, F3 ow, F3 dw, float tmax){
@@ -1246,13 +1421,13 @@ __device__ bool luWfDeferred(){return luWfCutout[luWfPixel()].pending!=0;}
 #endif
 
 __device__ __noinline__ bool cutoutAllowsHit(
-    int ht, float bu, float bv, int hitInst, LU_DEV const float* cols,
-    LU_DEV const float* tris, F3 rayDir, LU_DEV const int* mats, LU_DEV const int* backMats,
-    LU_DEV const float* matPbr, LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
-    int numMats,
-    LU_DEV const int* matTex, LU_DEV const float* matTexParam, LU_DEV const unsigned char* texels,
-    LU_DEV const TexDesc* textures, int numTextures, LU_DEV const float* uvs,
-    LU_DEV const float* uvs1, LU_DEV const Inst* insts) {
+    int ht, float bu, float bv, int hitInst LU_SPL(LU_DEV const float* cols)
+    LU_SPL(LU_DEV const float* tris), F3 rayDir LU_SPL(LU_DEV const int* mats) LU_SPL(LU_DEV const int* backMats)
+    LU_SPL(LU_DEV const float* matPbr) LU_SPL(LU_DEV const float* matLightRt) LU_SPL(LU_DEV const float* matGraph)
+    LU_SPL(int numMats)
+    LU_SPL(LU_DEV const int* matTex) LU_SPL(LU_DEV const float* matTexParam) LU_SPL(LU_DEV const unsigned char* texels)
+    LU_SPL(LU_DEV const TexDesc* textures) LU_SPL(int numTextures) LU_SPL(LU_DEV const float* uvs)
+    LU_SPL(LU_DEV const float* uvs1) LU_SPL(LU_DEV const Inst* insts)) { LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) LU_PTL(LU_DEV const Inst* insts,insts) 
   int mid=mats[ht];
   if (backMats && backMats[ht]>=0) {
     LU_DEV const float* tv=&tris[ht*9];
@@ -1311,14 +1486,14 @@ __device__ __noinline__ bool cutoutAllowsHit(
 }
 
 __device__ __noinline__ float traverseCutout(
-    LU_DEV const Node* tlas, LU_DEV const Inst* insts, LU_DEV const Node* blas, LU_DEV const float* tris,
-    F3 o, F3 d, float tmax, LU_TH int* ht, LU_TH float* bu, LU_TH float* bv, LU_TH int* hitInst,
-    LU_DEV const float* cols, LU_DEV const int* mats, LU_DEV const int* backMats, LU_DEV const float* matPbr,
-    LU_DEV const float* matLightRt, LU_DEV const float* matGraph, int numMats,
-    LU_DEV const int* matTex,
-    LU_DEV const float* matTexParam, LU_DEV const unsigned char* texels,
-    LU_DEV const TexDesc* textures, int numTextures, LU_DEV const float* uvs,
-    LU_DEV const float* uvs1, int shadowLight, bool shadowLinksAll) {
+    LU_SPC(LU_DEV const Node* tlas) LU_SPC(LU_DEV const Inst* insts) LU_SPC(LU_DEV const Node* blas) LU_SPC(LU_DEV const float* tris)
+    F3 o, F3 d, float tmax, LU_TH int* ht, LU_TH float* bu, LU_TH float* bv, LU_TH int* hitInst
+    LU_SPL(LU_DEV const float* cols) LU_SPL(LU_DEV const int* mats) LU_SPL(LU_DEV const int* backMats) LU_SPL(LU_DEV const float* matPbr)
+    LU_SPL(LU_DEV const float* matLightRt) LU_SPL(LU_DEV const float* matGraph) LU_SPL(int numMats)
+    LU_SPL(LU_DEV const int* matTex)
+    LU_SPL(LU_DEV const float* matTexParam) LU_SPL(LU_DEV const unsigned char* texels)
+    LU_SPL(LU_DEV const TexDesc* textures) LU_SPL(int numTextures) LU_SPL(LU_DEV const float* uvs)
+    LU_SPL(LU_DEV const float* uvs1), int shadowLight, bool shadowLinksAll) { LU_PTL(LU_DEV const Node* tlas,tlas) LU_PTL(LU_DEV const Inst* insts,insts) LU_PTL(LU_DEV const Node* blas,blas) LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) 
   float base=0.f;
   for (int pass=0; pass<64 && base<tmax; ++pass){
     F3 ro=add(o,scale(d,base));
@@ -1331,10 +1506,10 @@ __device__ __noinline__ float traverseCutout(
           : shadowLinksAll;
       if (!linked) { base += t + 1e-4f; continue; }
     }
-    if (cutoutAllowsHit(*ht,*bu,*bv,*hitInst,cols,tris,d,mats,backMats,
-                        matPbr,matLightRt,matGraph,
-                        numMats,matTex,matTexParam,texels,textures,numTextures,
-                        uvs,uvs1,insts)) return base+t;
+    if (cutoutAllowsHit(*ht,*bu,*bv,*hitInst LU_SAL(cols) LU_SAL(tris),d LU_SAL(mats) LU_SAL(backMats)
+                        LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph)
+                        LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures)
+                        LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(insts))) return base+t;
 #if defined(LU_WF_DEFER_CUTOUT)
     if (luWfDeferred()) return base+t;
 #endif
@@ -1342,6 +1517,80 @@ __device__ __noinline__ float traverseCutout(
   }
   *ht=-1; *hitInst=-1;
   return tmax;
+}
+
+// Shadow-ray visibility: whether some hit in (0, tmax) along o + t d blocks
+// it, i.e. lies on an instance linked to shadowLight and is opaque to
+// cutoutAllowsHit. The answer of traverseCutout's nearest-hit-and-continue
+// loop, but as one any-hit traversal: it stops at the first blocker, skips
+// unlinked instances whole and runs the cutout test only for materials that
+// can be cut out.
+__device__ __forceinline__ bool luMaybeCutout(int ti, LU_DEV const int* mats, LU_DEV const int* backMats,
+                                              LU_DEV const float* matLightRt, int numMats){
+  if (backMats && backMats[ti]>=0) return true;
+  int mid=mats[ti];
+  if (mid<0 || mid>=numMats || !matLightRt) return false;
+  float alphaMode=matLightRt[mid*LIGHTUSD_GPU_OPENPBR_FLOATS+54];
+  return alphaMode>0.5f && alphaMode<1.5f;
+}
+__device__ __noinline__ bool occludedAnyHit(
+    LU_SPC(LU_DEV const Node* tlas) LU_SPC(LU_DEV const Inst* insts) LU_SPC(LU_DEV const Node* blas) LU_SPC(LU_DEV const float* tris)
+    F3 o, F3 d, float tmax
+    LU_SPL(LU_DEV const float* cols) LU_SPL(LU_DEV const int* mats) LU_SPL(LU_DEV const int* backMats) LU_SPL(LU_DEV const float* matPbr)
+    LU_SPL(LU_DEV const float* matLightRt) LU_SPL(LU_DEV const float* matGraph) LU_SPL(int numMats)
+    LU_SPL(LU_DEV const int* matTex)
+    LU_SPL(LU_DEV const float* matTexParam) LU_SPL(LU_DEV const unsigned char* texels)
+    LU_SPL(LU_DEV const TexDesc* textures) LU_SPL(int numTextures) LU_SPL(LU_DEV const float* uvs)
+    LU_SPL(LU_DEV const float* uvs1), int shadowLight, bool shadowLinksAll) { LU_PTL(LU_DEV const Node* tlas,tlas) LU_PTL(LU_DEV const Inst* insts,insts) LU_PTL(LU_DEV const Node* blas,blas) LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) 
+  F3 invW=mk(1.f/d.x,1.f/d.y,1.f/d.z);
+  if (boxEntry(&tlas[0],o,invW,tmax)<0.f) return false;
+  int tstack[48]; int tsp=0; int ni=0;
+  for (;;){
+    LU_DEV const Node* nd=&tlas[ni];
+    if (nd->count>0){
+      for (int i=0;i<nd->count;i++){
+        const int ii=nd->left+i;
+        LU_DEV const Inst* I=&insts[ii];
+        if (shadowLight>=0 && !(shadowLight<32 ? ((I->shadowLightMask&(1u<<shadowLight))!=0)
+                                               : shadowLinksAll)) continue;
+        F3 oo=xfPt(I->w2o,o), dd=xfDir(I->w2o,d);  // un-normalized dd: t matches
+        F3 inv=mk(1.f/dd.x,1.f/dd.y,1.f/dd.z);
+        int bn=I->blasRoot;
+        if (boxEntry(&blas[bn],oo,inv,tmax)<0.f) continue;
+        int bstack[64]; int bsp=0;
+        for (;;){
+          LU_DEV const Node* b=&blas[bn];
+          if (b->count>0){
+            for (int k=0;k<b->count;k++){
+              const int ti=b->left+k;
+              float u,v; float t=triHit(&tris[ti*9],oo,dd,&u,&v);
+              if (t>0.f && t<tmax &&
+                  (!luMaybeCutout(ti,mats,backMats,matLightRt,numMats) ||
+                   cutoutAllowsHit(ti,u,v,ii LU_SAL(cols) LU_SAL(tris),d LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph)
+                                   LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures)
+                                   LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(insts))))
+                return true;
+            }
+            bn=-1;
+          } else {
+            bool hl=boxEntry(&blas[b->left],oo,inv,tmax)>=0.f;
+            bool hr=boxEntry(&blas[b->right],oo,inv,tmax)>=0.f;
+            if (hl && hr){ if (bsp<64) bstack[bsp++]=b->right; bn=b->left; }
+            else bn=hl?b->left:(hr?b->right:-1);
+          }
+          if (bn<0){ if (bsp==0) break; bn=bstack[--bsp]; }
+        }
+      }
+      ni=-1;
+    } else {
+      bool hl=boxEntry(&tlas[nd->left],o,invW,tmax)>=0.f;
+      bool hr=boxEntry(&tlas[nd->right],o,invW,tmax)>=0.f;
+      if (hl && hr){ if (tsp<48) tstack[tsp++]=nd->right; ni=nd->left; }
+      else ni=hl?nd->left:(hr?nd->right:-1);
+    }
+    if (ni<0){ if (tsp==0) break; ni=tstack[--tsp]; }
+  }
+  return false;
 }
 
 struct PtMat {
@@ -1555,16 +1804,16 @@ __device__ F3 ptObservedToScatterAlbedo(F3 observed,float g){
 }
 
 __device__ __noinline__ PtMat ptResolveMaterial(
-    int tri,float bu,float bv,int hitInst,bool front,LU_DEV const float* cols,
-    LU_DEV const int* mats,LU_DEV const int* backMats,
-    LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,
-    int numMats,LU_DEV const int* matTex,LU_DEV const float* matTexParam,
-    LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures,
-    LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Inst* insts,
-    F3 graphNormal,F3 graphPosition,F3 graphViewDirection,
-    float graphSceneTime,float graphSceneFrame,
-    LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,
-    int geomPropCount){
+    int tri,float bu,float bv,int hitInst,bool front LU_SPL(LU_DEV const float* cols)
+    LU_SPL(LU_DEV const int* mats) LU_SPL(LU_DEV const int* backMats)
+    LU_SPL(LU_DEV const float* matPbr) LU_SPL(LU_DEV const float* matLightRt) LU_SPL(LU_DEV const float* matGraph)
+    LU_SPL(int numMats) LU_SPL(LU_DEV const int* matTex) LU_SPL(LU_DEV const float* matTexParam)
+    LU_SPL(LU_DEV const unsigned char* texels) LU_SPL(LU_DEV const TexDesc* textures) LU_SPL(int numTextures)
+    LU_SPL(LU_DEV const float* uvs) LU_SPL(LU_DEV const float* uvs1) LU_SPL(LU_DEV const Inst* insts),
+    F3 graphNormal,F3 graphPosition,F3 graphViewDirection
+    LU_SPL(float graphSceneTime) LU_SPL(float graphSceneFrame)
+    LU_SPL(LU_DEV const GeomPropDesc* geomProps) LU_SPL(LU_DEV const float* geomPropValues)
+    LU_SPL(int geomPropCount)){ LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) LU_PTL(LU_DEV const Inst* insts,insts) LU_PTL(float graphSceneTime,graphSceneTime) LU_PTL(float graphSceneFrame,graphSceneFrame) LU_PTL(LU_DEV const GeomPropDesc* geomProps,geomProps) LU_PTL(LU_DEV const float* geomPropValues,geomPropValues) LU_PTL(int geomPropCount,geomPropCount) 
 #define evalMaterialXGraphUv(graph_,mid_,route_,u_,v_,u1_,v1_,face_,texels_,textures_,numTextures_) \
   evalMaterialXGraphUv(graph_,mid_,route_,u_,v_,u1_,v1_,face_,texels_,textures_,numTextures_,graphNormal,graphPosition,graphViewDirection,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,tri)
   PtMat m; m.base=mk(.6f,.6f,.6f);m.emission=mk(0.f,0.f,0.f);
@@ -1610,9 +1859,9 @@ __device__ __noinline__ PtMat ptResolveMaterial(
       }
 #else
       (void)gb;
-      evalMaterialXGraphRoutes(matGraph,mid,usedLo,usedHi,u,v,u1,v1,tri,texels,textures,numTextures,
-          graphNormal,graphPosition,graphViewDirection,graphSceneTime,graphSceneFrame,
-          geomProps,geomPropValues,geomPropCount,tri,gr);
+      LU_PROF_V(12,evalMaterialXGraphRoutes(matGraph,mid,usedLo,usedHi,u,v,u1,v1,tri LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures),
+          graphNormal,graphPosition,graphViewDirection,graphSceneTime,graphSceneFrame
+          LU_SAL(geomProps) LU_SAL(geomPropValues) LU_SAL(geomPropCount),tri,gr));
 #endif
     }
     if(matGraph){int gb=mid*1395;if(matGraph[gb+1]>=0.f){F4 q=gr[0];m.base=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+2]>=0.f)m.metal=fminf(fmaxf(gr[1].x,0.f),1.f);if(matGraph[gb+3]>=0.f)m.rough=fminf(fmaxf(gr[2].x,.02f),1.f);if(matGraph[gb+4]>=0.f)m.opacity=fminf(fmaxf(gr[3].x,0.f),1.f);if(matGraph[gb+7]>=0.f)m.subsurface=fminf(fmaxf(gr[6].x,0.f),1.f);if(matGraph[gb+8]>=0.f){F4 q=gr[7];m.subsurfaceColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+9]>=0.f){F4 q=gr[8];m.radius=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+10]>=0.f)m.specularWeight=fminf(fmaxf(gr[9].x,0.f),1.f);if(matGraph[gb+11]>=0.f){F4 q=gr[10];m.specularColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+12]>=0.f)m.transmission=fminf(fmaxf(gr[11].x,0.f),1.f);if(matGraph[gb+13]>=0.f){F4 q=gr[12];m.transmissionColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+14]>=0.f)m.coatWeight=fminf(fmaxf(gr[13].x,0.f),1.f);if(matGraph[gb+15]>=0.f){F4 q=gr[14];m.coatColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+16]>=0.f)m.coatRoughness=fminf(fmaxf(gr[15].x,.02f),1.f);if(matGraph[gb+17]>=0.f)m.sheenWeight=fminf(fmaxf(gr[16].x,0.f),1.f);if(matGraph[gb+18]>=0.f){F4 q=gr[17];m.sheenColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+19]>=0.f)m.sheenRoughness=fminf(fmaxf(gr[18].x,.02f),1.f);if(matGraph[gb+20]>=0.f)m.ior=fmaxf(gr[19].x,1.0001f);}
@@ -1695,9 +1944,9 @@ __device__ __noinline__ PtMat ptResolveMaterial(
   return m;
 }
 
-__device__ __noinline__ F3 ptEnvironment(LU_DEV const float* lights,int count,F3 d,F3 clear,
-                            LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,
-                            int numTextures, bool cameraRay){
+__device__ __noinline__ F3 ptEnvironment(LU_DEV const float* lights,int count,F3 d LU_SPL(F3 clear)
+                            LU_SPL(LU_DEV const unsigned char* texels) LU_SPL(LU_DEV const TexDesc* textures)
+                            LU_SPL(int numTextures), bool cameraRay){ LU_PTL(F3 clear,clear) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) 
   if(lights&&texels&&textures){
     for(int i=0;i<count;++i){
       LU_DEV const float* lp=&lights[i*80];int flags=(int)(lp[1]+.5f);
@@ -1764,14 +2013,32 @@ __device__ float ptEnvironmentCellWeight(LU_DEV const float* lights,int count,
   // The host caches total/max values from these same HDR texels, so rejection
   // sampling and MIS use one exact discrete proposal instead of an SH proxy.
   F3 e=ptEnvironment(lights,count,
-      ptEnvironmentCellDirection(cell,.5f,.5f),clear,texels,textures,numTextures,false);
+      ptEnvironmentCellDirection(cell,.5f,.5f) LU_SAL(clear) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures),false);
   return fmaxf(ptLum(e),1e-6f);
 }
-__device__ __noinline__ float ptEnvironmentWeightTotal(LU_DEV const float* lights,int count,F3 clear,
-                                           LU_DEV const unsigned char* texels,
-                                           LU_DEV const TexDesc* textures,int numTextures){
+// Whether ptEnvironment is the same in every direction (ignoring the camera-
+// ray visibility flag): no textured dome, and the first dome (if any) is a
+// plain color without an SH lobe; otherwise the viewer clear color. Then all
+// 32 proposal cells weigh the same and sampling is uniform over the sphere.
+__device__ bool ptEnvironmentUniform(LU_DEV const float* lights,int count){
+  bool firstDome=true;
+  for(int i=0;lights&&i<count;++i){
+    LU_DEV const float* lp=&lights[i*80];
+    if((int)(lp[0]+.5f)!=6)continue;
+    int flags=(int)(lp[1]+.5f);
+    if(flags&(1<<4))return false;
+    if(firstDome&&(flags&(1<<7)))return false;
+    firstDome=false;
+  }
+  return true;
+}
+__device__ __noinline__ float ptEnvironmentWeightTotal(LU_DEV const float* lights,int count LU_SPL(F3 clear)
+                                           LU_SPL(LU_DEV const unsigned char* texels)
+                                           LU_SPL(LU_DEV const TexDesc* textures) LU_SPL(int numTextures)){ LU_PTL(F3 clear,clear) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) 
   if(lights){for(int i=0;i<count;++i){LU_DEV const float* lp=&lights[i*80];
     if((int)(lp[0]+.5f)==6&&lp[79]>0.f)return lp[79];}}
+  if(ptEnvironmentUniform(lights,count))
+    return fmaxf(32.f*ptEnvironmentCellWeight(lights,count,clear,0,texels,textures,numTextures),1e-20f);
   float total=0.f;
   for(int cell=0;cell<32;++cell)
     total+=ptEnvironmentCellWeight(lights,count,clear,cell,texels,textures,numTextures);
@@ -1782,16 +2049,28 @@ __device__ float ptEnvironmentWeightMax(LU_DEV const float* lights,int count){
     if((int)(lp[0]+.5f)==6&&lp[51]>0.f)return lp[51];}}
   return 0.f;
 }
-__device__ __noinline__ F3 ptSampleEnvironment(LU_DEV const float* lights,int count,F3 clear,
-                                  LU_TH unsigned* seed,LU_TH float* pdf,LU_DEV const unsigned char* texels,
-                                  LU_DEV const TexDesc* textures,int numTextures,
-                                  float total,float maxWeight){
+__device__ __noinline__ F3 ptSampleEnvironment(LU_DEV const float* lights,int count LU_SPL(F3 clear),
+                                  LU_TH unsigned* seed,LU_TH float* pdf LU_SPL(LU_DEV const unsigned char* texels)
+                                  LU_SPL(LU_DEV const TexDesc* textures) LU_SPL(int numTextures),
+                                  float total,float maxWeight){ LU_PTL(F3 clear,clear) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) 
   int selected=0;float selectedWeight=1e-6f;
   if(maxWeight>0.f){
-    // Exact discrete rejection sampling of the same 32-cell distribution as
-    // the former reservoir scan. The CPU-packed SH maximum makes the average
-    // cost max/mean cell evaluations instead of an unconditional 32.
-    do{selected=min((int)(rndf(seed)*32.f),31);selectedWeight=ptEnvironmentCellWeight(lights,count,clear,selected,texels,textures,numTextures);}while(rndf(seed)*maxWeight>selectedWeight);
+    // A cached dome proposal comes with the host's cell table after the light
+    // records (weights, then running sums): draw the cell by binary search
+    // over the sums, one random number and no environment lookups.
+    LU_DEV const float* tab=lights+count*80;
+    total=tab[63];
+    float u=rndf(seed)*total;
+    #pragma unroll
+    for(int step=16;step>0;step>>=1)if(selected+step<=31&&tab[32+selected+step-1]<=u)selected+=step;
+    if(selected<31&&tab[32+selected]<=u)++selected;
+    selectedWeight=tab[selected];
+  }else if(ptEnvironmentUniform(lights,count)){
+    // Equal cell weights: the reservoir scan below would pick each cell with
+    // probability 1/32 after 32 environment lookups.
+    selected=min((int)(rndf(seed)*32.f),31);
+    *pdf=2.5464790894703255f/32.f;
+    return ptEnvironmentCellDirection(selected,rndf(seed),rndf(seed));
   }else{
     float running=0.f;
     for(int cell=0;cell<32;++cell){float w=ptEnvironmentCellWeight(lights,count,clear,cell,texels,textures,numTextures);running+=w;if(rndf(seed)<w/running){selected=cell;selectedWeight=w;}}
@@ -1799,15 +2078,20 @@ __device__ __noinline__ F3 ptSampleEnvironment(LU_DEV const float* lights,int co
   *pdf=selectedWeight/total*2.5464790894703255f;
   return ptEnvironmentCellDirection(selected,rndf(seed),rndf(seed));
 }
-__device__ __noinline__ float ptEnvironmentPdf(LU_DEV const float* lights,int count,F3 clear,
-                                  F3 direction,LU_DEV const unsigned char* texels,
-                                  LU_DEV const TexDesc* textures,int numTextures,
-                                  float total){
+__device__ __noinline__ float ptEnvironmentPdf(LU_DEV const float* lights,int count LU_SPL(F3 clear),
+                                  F3 direction LU_SPL(LU_DEV const unsigned char* texels)
+                                  LU_SPL(LU_DEV const TexDesc* textures) LU_SPL(int numTextures),
+                                  float total){ LU_PTL(F3 clear,clear) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) 
   direction=norm3(direction);float phi=atan2f(direction.y,direction.x);
   if(phi<0.f)phi+=6.28318530718f;
   int px=(int)(phi*(8.f/6.28318530718f));if(px>7)px=7;
   int pz=(int)((direction.z+1.f)*2.f);if(pz<0)pz=0;else if(pz>3)pz=3;
   int selected=pz*8+px;
+  if(ptEnvironmentUniform(lights,count))return 2.5464790894703255f/32.f;
+  if(ptEnvironmentWeightMax(lights,count)>0.f){
+    LU_DEV const float* tab=lights+count*80;  // the sampler's cell table
+    return tab[selected]/fmaxf(tab[63],1e-20f)*2.5464790894703255f;
+  }
   return ptEnvironmentCellWeight(lights,count,clear,selected,texels,textures,numTextures)/fmaxf(total,1e-20f)*2.5464790894703255f;
 }
 __device__ float ptSpectralIor(float iorD,float abbe,float dispersion,int channel){if(dispersion<=0.f||abbe<=0.f)return iorD;float lc=.6562725f,ld=.5875618f,lf=.4861327f,delta=(iorD-1.f)/fmaxf(abbe,1.f)*dispersion;float ic=1.f/(lc*lc),id=1.f/(ld*ld),iff=1.f/(lf*lf),B=delta/fmaxf(iff-ic,1e-6f),A=iorD-B*id,lambda=channel==0?lc:(channel==1?ld:lf);return fmaxf(A+B/(lambda*lambda),1.0001f);}
@@ -1994,6 +2278,7 @@ typedef struct PtPath {
   F3 mediumSigma[8],mediumSigmaS[8],mediumEmission[8];
   float mediumIor[8],mediumG[8];int mediumInstance[8];
 } PtPath;
+
 #if defined(LU_WF_KERNEL)
 // The wavefront phases move a path between global memory and the thread:
 // the fields before the medium stack, and only its live entries (0..depth;
@@ -2031,7 +2316,7 @@ __device__ void ptPathInit(LU_TH PtPath* S,F3 ro,F3 rd,unsigned seed,int maxDept
   S->sssSt=mk(0.f,0.f,0.f);S->sssAl=mk(1.f,1.f,1.f);S->sssW=mk(1.f,1.f,1.f);S->sssColor=mk(1.f,1.f,1.f);
   S->subsurfaceG=0.f;S->previousBsdfPdf=0.f;S->previousEnvironmentPdf=0.f;S->gsReady=0;
   S->previousDelta=1;S->previousLightMask=0xffffffffu;S->previousEligiblePower=0.f;
-  S->environmentWeightTotal=ptEnvironmentWeightTotal(lightParams,numLights,clear,texels,textures,numTextures);
+  S->environmentWeightTotal=ptEnvironmentWeightTotal(lightParams,numLights LU_SAL(clear) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures));
   S->environmentWeightMax=ptEnvironmentWeightMax(lightParams,numLights);
   for(int i=0;i<8;++i){S->mediumIor[i]=1.f;S->mediumSigma[i]=mk(0.f,0.f,0.f);S->mediumSigmaS[i]=mk(0.f,0.f,0.f);
     S->mediumEmission[i]=mk(0.f,0.f,0.f);S->mediumG[i]=0.f;S->mediumInstance[i]=-1;}
@@ -2068,16 +2353,16 @@ __device__ __noinline__ void ptPathSplat(LU_TH PtPath* S,LU_DEV const float* gsS
 // Path step phase 1b: a ray leaving the scene (ptPathIntersect returned 3)
 // picks up the environment, MIS-weighted against its BSDF sample. Ends the
 // path.
-__device__ __noinline__ void ptPathMiss(LU_TH PtPath* S,LU_DEV const float* lightParams,int numLights,F3 clear,
-    LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures){
-      if(!S->inSubsurface){float mis=S->previousDelta?1.f:ptPowerHeuristic(S->previousBsdfPdf,S->previousEnvironmentPdf<0.f?ptEnvironmentPdf(lightParams,numLights,clear,S->previousEnvDir,texels,textures,numTextures,S->environmentWeightTotal):S->previousEnvironmentPdf);S->L=add(S->L,scale(ptMul(S->beta,ptEnvironment(lightParams,numLights,S->rd,clear,texels,textures,numTextures,S->bounce==0)),mis));}
+__device__ __noinline__ void ptPathMiss(LU_TH PtPath* S LU_SPL(LU_DEV const float* lightParams) LU_SPL(int numLights),F3 clear
+    LU_SPL(LU_DEV const unsigned char* texels) LU_SPL(LU_DEV const TexDesc* textures) LU_SPL(int numTextures)){ LU_PTL(LU_DEV const float* lightParams,lightParams) LU_PTL(int numLights,numLights) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) 
+      if(!S->inSubsurface){float mis=S->previousDelta?1.f:ptPowerHeuristic(S->previousBsdfPdf,S->previousEnvironmentPdf<0.f?ptEnvironmentPdf(lightParams,numLights LU_SAL(clear),S->previousEnvDir LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures),S->environmentWeightTotal):S->previousEnvironmentPdf);S->L=add(S->L,scale(ptMul(S->beta,ptEnvironment(lightParams,numLights,S->rd LU_SAL(clear) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures),S->bounce==0)),mis));}
   S->alive=0;
 }
 
 // Path step phase 1: closest hit, light/environment/splat hits, media and
 // the subsurface walk. 1 = a surface to shade (S->hit*), 0 = bounce done,
 // 2 = deferred on a graph cutout (wavefront only; *S must be discarded).
-__device__ __noinline__ int ptPathArrive(LU_TH PtPath* S,LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 clear,int maxDepth,int rrDepth,int maxSubsurfaceEvents,float graphSceneTime,float graphSceneFrame,LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,int geomPropCount,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,int gsChunks,float gsTime){
+__device__ __noinline__ int ptPathArrive(LU_TH PtPath* S LU_PT_PARAMS,float gsTime){LU_PT_LOCALS 
     // Path step phase 1a: light/splat hits, the miss and media along the
     // segment ptPathIntersect traced (outside a subsurface walk). 1 = a
     // surface to shade, 3 = missed (ptPathMiss), 0 = bounce done.
@@ -2151,7 +2436,7 @@ __device__ __noinline__ int ptPathArrive(LU_TH PtPath* S,LU_DEV const float* tri
     return 1;
 }
 
-__device__ __noinline__ int ptPathIntersect(LU_TH PtPath* S,LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 clear,int maxDepth,int rrDepth,int maxSubsurfaceEvents,float graphSceneTime,float graphSceneFrame,LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,int geomPropCount,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,int gsChunks,float gsTime){
+__device__ __noinline__ int ptPathIntersect(LU_TH PtPath* S LU_PT_PARAMS,float gsTime){LU_PT_LOCALS 
     int tri=-1,ii=-1;float bu=0.f,bv=0.f;
     // --gsplat-kernel cycles: emission-only splats on camera/bounce rays; a
     // splat in front of the next surface ends the path (BSDF-sampled, w=1).
@@ -2159,29 +2444,45 @@ __device__ __noinline__ int ptPathIntersect(LU_TH PtPath* S,LU_DEV const float* 
     if(gsChunks>0&&!S->inSubsurface&&!S->gsReady)return 5;
     int gsId=-1;float gsT=1e30f;
     if(S->gsReady){gsId=S->hitGs;gsT=S->gsT;}
-    float t=traverseCutout(tlas,insts,blas,tris,S->ro,S->rd,gsId>=0?gsT:1e30f,&tri,&bu,&bv,&ii,
-      cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,
-      texels,textures,numTextures,uvs,uvs1,-1,false);
-    if(luWfDeferred())return 2;
-    S->gsReady=0;
-    // Outside a subsurface walk the hit goes to ptPathArrive (4).
-    if(!S->inSubsurface){S->hitTri=tri;S->hitInst=ii;S->hitU=bu;S->hitV=bv;S->hitT=t;S->hitGs=gsId;return 4;}
-    if(tri<0||ii<0){S->alive=0;return 0;}  // the walk left the scene (ptPathMiss adds nothing)
     // Hero-wavelength analog random walk. The exponential free-flight sample
     // already accounts for extinction, so a second Beer factor would bias SSS
     // dark. Interior events use their own budget rather than maxDepth.
+    //
+    // A walk step samples its free flight before tracing and traces only that
+    // far: no boundary within the flight is a scatter, so the walk never needs
+    // the farther boundary (Cycles' bounded volume rays). The capped step
+    // leaves through the boundary ahead and so traces unbounded. The sample
+    // uses a copy of the seed, committed after the trace: a deferred wavefront
+    // phase reruns from unchanged state.
+    float wsum=0.f,flight=1e30f,walkTmax=1e30f;
+    unsigned walkSeed=S->seed;
     if(S->inSubsurface){
       // Pick a channel by its current weight and sample its free path; weight
       // every active channel by its own transport over the mixture density.
       // A single extinction from the largest radius (the previous walk) let
       // short-mfp channels travel as far as the longest one: StandardShaderBall
       // bubblegum (radius scale 1/0/0.068) came out red -6%, blue +8%.
-      float wsum=(S->sssSt.x>0.f?S->sssW.x:0.f)+(S->sssSt.y>0.f?S->sssW.y:0.f)+(S->sssSt.z>0.f?S->sssW.z:0.f);
+      wsum=(S->sssSt.x>0.f?S->sssW.x:0.f)+(S->sssSt.y>0.f?S->sssW.y:0.f)+(S->sssSt.z>0.f?S->sssW.z:0.f);
       if(!(wsum>0.f)){S->alive=0;return 0;}
-      float up=rndf(&S->seed)*wsum,stk;
+      float up=rndf(&walkSeed)*wsum,stk;
       if(S->sssSt.x>0.f&&up<S->sssW.x)stk=S->sssSt.x;
       else{if(S->sssSt.x>0.f)up-=S->sssW.x;stk=(S->sssSt.y>0.f&&(up<S->sssW.y||S->sssSt.z<=0.f))?S->sssSt.y:S->sssSt.z;}
-      float flight=-logf(fmaxf(1e-7f,1.f-rndf(&S->seed)))/fmaxf(stk,1e-5f);
+      flight=-logf(fmaxf(1e-7f,1.f-rndf(&walkSeed)))/fmaxf(stk,1e-5f);
+      if(S->subsurfaceEvents<maxSubsurfaceEvents)walkTmax=flight;
+    }
+    float t=traverseCutout( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)S->ro,S->rd,fminf(gsId>=0?gsT:1e30f,walkTmax),&tri,&bu,&bv,&ii
+      LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam)
+      LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1),-1,false);
+    if(luWfDeferred())return 2;
+    S->gsReady=0;
+    // Outside a subsurface walk the hit goes to ptPathArrive (4).
+    if(!S->inSubsurface){S->hitTri=tri;S->hitInst=ii;S->hitU=bu;S->hitV=bv;S->hitT=t;S->hitGs=gsId;return 4;}
+    S->seed=walkSeed;
+    if(tri<0||ii<0){
+      if(walkTmax<1e30f){t=1e30f;}            // no boundary within the flight: scatter
+      else{S->alive=0;return 0;}              // the walk left the scene (ptPathMiss adds nothing)
+    }
+    if(S->inSubsurface){
       // Walk steps do not consume path depth (bubblegum needs hundreds of
       // steps at a 0.03-unit mfp; red converges by ~1024 events). Past the
       // event budget the walk leaves through the boundary ahead with its
@@ -2220,13 +2521,13 @@ __device__ __noinline__ int ptPathIntersect(LU_TH PtPath* S,LU_DEV const float* 
 }
 
 // Path step phase 2: hit geometry, material resolve, shading normals.
-__device__ __noinline__ int ptPathMaterial(LU_TH PtPath* S,LU_TH PtShadeIn* X,LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 clear,int maxDepth,int rrDepth,int maxSubsurfaceEvents,float graphSceneTime,float graphSceneFrame,LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,int geomPropCount,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,int gsChunks,float gsTime){
+__device__ __noinline__ int ptPathMaterial(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_PT_PARAMS,float gsTime){LU_PT_LOCALS 
     int tri=S->hitTri,ii=S->hitInst;float bu=S->hitU,bv=S->hitV,t=S->hitT;
     F3 p=add(S->ro,scale(S->rd,t));LU_DEV const float* tv=&tris[tri*9];
     F3 p0=xfPt(insts[ii].o2w,mk(tv[0],tv[1],tv[2]));F3 p1=xfPt(insts[ii].o2w,mk(tv[3],tv[4],tv[5]));F3 p2=xfPt(insts[ii].o2w,mk(tv[6],tv[7],tv[8]));
     F3 gn=norm3(cross3(sub(p1,p0),sub(p2,p0)));bool front=dot3(gn,S->rd)<0.f;
     F3 n=front?gn:scale(gn,-1.f);F3 geomN=n;
-    PtMat m=ptResolveMaterial(tri,bu,bv,ii,front,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,insts,n,p,scale(S->rd,-1.f),graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount);
+    PtMat m=ptResolveMaterial(tri,bu,bv,ii,front LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(insts),n,p,scale(S->rd,-1.f) LU_SAL(graphSceneTime) LU_SAL(graphSceneFrame) LU_SAL(geomProps) LU_SAL(geomPropValues) LU_SAL(geomPropCount));
     if(S->sssExitLambert){
       S->sssExitLambert=false;
       m.base=mk(1.f,1.f,1.f);m.emission=mk(0.f,0.f,0.f);m.metal=0.f;m.rough=1.f;
@@ -2290,7 +2591,7 @@ __device__ __noinline__ int ptPathMaterial(LU_TH PtPath* S,LU_TH PtShadeIn* X,LU
 // Path step phase 3a: emission and light sampling (shadow ray), with the
 // light-sampled MIS contribution handed to phase 3b in X->nee*.
 // 1 = continue to ptPathShadeBsdf, 0 = bounce done, 2 = deferred cutout.
-__device__ __noinline__ int ptPathShadeLight(LU_TH PtPath* S,LU_TH PtShadeIn* X,LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 clear,int maxDepth,int rrDepth,int maxSubsurfaceEvents,float graphSceneTime,float graphSceneFrame,LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,int geomPropCount,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,int gsChunks,float gsTime){
+__device__ __noinline__ int ptPathShadeLight(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_PT_PARAMS,float gsTime){LU_PT_LOCALS 
     PtMat m=X->m;F3 p=X->p,n=X->n,geomN=X->geomN,coatN=X->coatN;bool front=X->front!=0;int ii=X->ii;(void)front;
     S->L=add(S->L,ptMul(S->beta,m.emission));
     bool dielectricDelta=m.transmission>.999f&&m.metal<.001f&&m.rough<=.021f&&m.coatWeight<=0.f;
@@ -2325,7 +2626,7 @@ __device__ __noinline__ int ptPathShadeLight(LU_TH PtPath* S,LU_TH PtShadeIn* X,
             att=limit>=0.f?2.f/(1.f+limit):2.f*(1.f-limit)/(1.f+limit*limit);
           }
         } else{F3 q,geometryNormal=mk(0.f,0.f,0.f);
-          if(lt==7){if(!sampleGeometryLight(lp,tris,insts,mats,matPbr,numMats,&S->seed,&q,&geometryNormal,&lightEmission,&geometryArea))return 0;}
+          if(lt==7){if(!sampleGeometryLight(lp LU_SAL(tris) LU_SAL(insts) LU_SAL(mats) LU_SAL(matPbr) LU_SAL(numMats),&S->seed,&q,&geometryNormal,&lightEmission,&geometryArea))return 0;}
           else q=sampleLightPosition(lp,lt==8?3:lt,&S->seed);
           F3 v=sub(q,p);float d2=fmaxf(dot3(v,v),1e-6f);maxT=sqrtf(d2);ld=scale(v,1.f/maxT);att=1.f/d2;
           F3 center=mk(lp[4],lp[5],lp[6]),axisZ=norm3(mk(lp[48],lp[49],lp[50]));
@@ -2378,7 +2679,7 @@ __device__ __noinline__ int ptPathShadeLight(LU_TH PtPath* S,LU_TH PtShadeIn* X,
 // Path step phase 3b: lobe weights, light-sample MIS resolve, environment
 // NEE (sample, shadow ray); the lobe weights go to phase 3c in X->lb_*.
 // 1 = continue to ptPathShadeBsdf, 0 = bounce done, 2 = deferred cutout.
-__device__ __noinline__ int ptPathShadeEnv(LU_TH PtPath* S,LU_TH PtShadeIn* X,LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 clear,int maxDepth,int rrDepth,int maxSubsurfaceEvents,float graphSceneTime,float graphSceneFrame,LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,int geomPropCount,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,int gsChunks,float gsTime){
+__device__ __noinline__ int ptPathShadeEnv(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_PT_PARAMS,float gsTime){LU_PT_LOCALS 
     PtMat m=X->m;F3 p=X->p,n=X->n,geomN=X->geomN,coatN=X->coatN;bool front=X->front!=0;int ii=X->ii;(void)front;
     bool dielectricDelta=m.transmission>.999f&&m.metal<.001f&&m.rough<=.021f&&m.coatWeight<=0.f;
     bool neeMisPending=X->neePending!=0;F3 neeMisC=X->neeC,neeMisDir=X->neeDir;float neeMisLightPdf=X->neePdf;
@@ -2425,15 +2726,15 @@ __device__ __noinline__ int ptPathShadeEnv(LU_TH PtPath* S,LU_TH PtShadeIn* X,LU
     // depth budgets systematically loses low-energy environment reflections
     // on transmissive surfaces.
     if(!dielectricDelta&&(maxDepth>6||reflectionFraction>=.08f)){
-      F3 envDir=ptSampleEnvironment(lightParams,numLights,clear,&S->seed,&envPdf,
-          texels,textures,numTextures,S->environmentWeightTotal,
+      F3 envDir=ptSampleEnvironment(lightParams,numLights LU_SAL(clear),&S->seed,&envPdf
+          LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures),S->environmentWeightTotal,
           S->environmentWeightMax);
       float envNl=fmaxf(dot3(n,envDir),0.f);
       if(envNl>0.f&&dot3(geomN,envDir)>0.f){
       {  // contribution: ptPathEval; visibility: ptPathShadow
         X->shFlags=1|2;X->shLi=-1;X->shO=add(p,scale(geomN,1e-4f));X->shD=envDir;X->shT=1e30f;
         X->shGsO=add(p,scale(n,1e-4f));X->shGsSeed=gsPointSeed(p,0x51ed27u+(unsigned)S->bounce);
-        X->shC=ptEnvironment(lightParams,numLights,envDir,clear,texels,textures,numTextures,false);
+        X->shC=ptEnvironment(lightParams,numLights,envDir LU_SAL(clear) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures),false);
         X->evNl=envNl;X->evPdf=envPdf;X->evFlags|=4;X->shPdf=0.f;}
       }
     }
@@ -2444,8 +2745,8 @@ __device__ __noinline__ int ptPathShadeEnv(LU_TH PtPath* S,LU_TH PtShadeIn* X,LU
 // Path step phase 3c: BSDF/subsurface sampling, roulette.
 // 0 = bounce done (BSDF sampling traces no rays, so it never defers).
 // Path step phase 3c tail: path weight, roulette, next ray. 0 = bounce done.
-__device__ __noinline__ int ptPathBsdfFinish(LU_TH PtPath* S,F3 w,F3 nd,F3 p,F3 geomN,float side,
-    int maxDepth,int rrDepth,unsigned lightMask){
+__device__ __noinline__ int ptPathBsdfFinish(LU_TH PtPath* S,F3 w,F3 nd,F3 p,F3 geomN,float side
+    LU_SPL(int maxDepth) LU_SPL(int rrDepth),unsigned lightMask){ LU_PTL(int maxDepth,maxDepth) LU_PTL(int rrDepth,rrDepth) 
     S->beta=ptMul(S->beta,w);if(ptMax(S->beta)<1e-5f){S->alive=0;return 0;}
     bool transmissionRoulette=false;
     // Interactive paths commonly finish their useful dielectric work after
@@ -2462,7 +2763,7 @@ __device__ __noinline__ int ptPathBsdfFinish(LU_TH PtPath* S,F3 w,F3 nd,F3 p,F3 
     return 0;
 }
 
-__device__ __noinline__ int ptPathShadeBsdf(LU_TH PtPath* S,LU_TH PtShadeIn* X,LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 clear,int maxDepth,int rrDepth,int maxSubsurfaceEvents,float graphSceneTime,float graphSceneFrame,LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,int geomPropCount,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,int gsChunks,float gsTime){
+__device__ __noinline__ int ptPathShadeBsdf(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_PT_PARAMS,float gsTime){LU_PT_LOCALS 
     PtMat m=X->m;F3 p=X->p,n=X->n,geomN=X->geomN,coatN=X->coatN;bool front=X->front!=0;int ii=X->ii;(void)front;
     bool dielectricDelta=m.transmission>.999f&&m.metal<.001f&&m.rough<=.021f&&m.coatWeight<=0.f;
     F3 f0=X->lb_f0,diffuseC=X->lb_diffuseC,sheenC=X->lb_sheenC,coatF0=X->lb_coatF0,interfaceF=X->lb_interfaceF,subsurfaceC=X->lb_subsurfaceC,transmissionC=X->lb_transmissionC;
@@ -2521,7 +2822,7 @@ __device__ __noinline__ int ptPathShadeBsdf(LU_TH PtPath* S,LU_TH PtShadeIn* X,L
     // The sampled reflection is weighted in ptPathEval (3 = evaluate first).
     if(reflectionSample){if(dot3(geomN,nd)<=0.f){S->alive=0;return 0;}X->evFlags=8;X->evDir=nd;X->evSide=side;return 3;}
     S->previousBsdfPdf=0.f;S->previousEnvironmentPdf=0.f;
-    return ptPathBsdfFinish(S,w,nd,p,geomN,side,maxDepth,rrDepth,insts[ii].directLightMask);
+    return ptPathBsdfFinish(S,w,nd,p,geomN,side LU_SAL(maxDepth) LU_SAL(rrDepth),insts[ii].directLightMask);
 }
 
 __device__ void ptShadowVisible(LU_TH PtPath* S,LU_TH PtShadeIn* X,bool visible){
@@ -2535,19 +2836,26 @@ __device__ void ptShadowVisible(LU_TH PtPath* S,LU_TH PtShadeIn* X,bool visible)
 // Path step phase 3a'/3b': the shadow ray ptPathShadeLight/ptPathShadeEnv
 // left in X (shFlags): adds its contribution when visible. 1 = done, 2 =
 // deferred on a graph cutout (wavefront; reruns unchanged).
-__device__ __noinline__ int ptPathShadow(LU_TH PtPath* S,LU_TH PtShadeIn* X,LU_DEV const float* tris,
-    LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,
-    LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const int* matTex,
-    LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,
-    int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Node* blas,
-    LU_DEV const Node* tlas,LU_DEV const Inst* insts,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,
-    LU_DEV const int* gsC,int gsChunks,float gsTime){
+__device__ __noinline__ int ptPathShadow(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_SPL(LU_DEV const float* tris)
+    LU_SPL(LU_DEV const float* cols) LU_SPL(LU_DEV const int* mats) LU_SPL(LU_DEV const int* backMats) LU_SPL(LU_DEV const float* matPbr)
+    LU_SPL(LU_DEV const float* matLightRt) LU_SPL(LU_DEV const float* matGraph) LU_SPL(int numMats) LU_SPL(LU_DEV const int* matTex)
+    LU_SPL(LU_DEV const float* matTexParam) LU_SPL(LU_DEV const unsigned char* texels) LU_SPL(LU_DEV const TexDesc* textures)
+    LU_SPL(int numTextures) LU_SPL(LU_DEV const float* uvs) LU_SPL(LU_DEV const float* uvs1) LU_SPL(LU_DEV const Node* blas)
+    LU_SPL(LU_DEV const Node* tlas) LU_SPL(LU_DEV const Inst* insts),LU_DEV const float* gsS,LU_DEV const unsigned* gsN,
+    LU_DEV const int* gsC,int gsChunks,float gsTime){ LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) LU_PTL(LU_DEV const Node* blas,blas) LU_PTL(LU_DEV const Node* tlas,tlas) LU_PTL(LU_DEV const Inst* insts,insts) 
   const int f=X->shFlags;
   if((f&1)==0)return 1;
   int st=-1,si=-1;float su=0.f,sv=0.f;
-  if((f&2)!=0)traverseCutout(tlas,insts,blas,tris,X->shO,X->shD,X->shT,&st,&su,&sv,&si,cols,mats,backMats,
-      matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,
+#if defined(LU_WF_DEFER_CUTOUT)
+  if((f&2)!=0)traverseCutout( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)X->shO,X->shD,X->shT,&st,&su,&sv,&si LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats)
+      LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1),
       X->shLi,(f&4)!=0);
+#else
+  (void)su;(void)sv;(void)si;
+  if((f&2)!=0&&occludedAnyHit( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)X->shO,X->shD,X->shT LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats)
+      LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1),
+      X->shLi,(f&4)!=0))st=0;
+#endif
   if(luWfDeferred())return 2;
   // Splat occlusion is ptPathShadowSplat's (3).
   if(st<0&&(f&2)!=0&&gsChunks>0&&gsS)return 3;
@@ -2564,9 +2872,9 @@ __device__ __noinline__ void ptPathShadowSplat(LU_TH PtPath* S,LU_TH PtShadeIn* 
 // BSDF evaluations the shading phases left in X (evFlags), so that
 // ptEvaluateReflection lives in one program. 0 = bounce done (the BSDF's own
 // reflection sample), 1 = continue.
-__device__ __noinline__ int ptPathEval(LU_TH PtPath* S,LU_TH PtShadeIn* X,LU_DEV const float* lightParams,
-    int numLights,F3 clear,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,
-    int numTextures,int maxDepth,int rrDepth,unsigned lightMask){
+__device__ __noinline__ int ptPathEval(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_SPL(LU_DEV const float* lightParams)
+    LU_SPL(int numLights),F3 clear LU_SPL(LU_DEV const unsigned char* texels) LU_SPL(LU_DEV const TexDesc* textures)
+    LU_SPL(int numTextures) LU_SPL(int maxDepth) LU_SPL(int rrDepth),unsigned lightMask){ LU_PTL(LU_DEV const float* lightParams,lightParams) LU_PTL(int numLights,numLights) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(int maxDepth,maxDepth) LU_PTL(int rrDepth,rrDepth) 
   const int f=X->evFlags;X->evFlags=0;
   const PtMat m=X->m;const F3 n=X->n,coatN=X->coatN,v=scale(S->rd,-1.f);
   const F3 f0=X->lb_f0,diffuseC=X->lb_diffuseC,sheenC=X->lb_sheenC,coatF0=X->lb_coatF0;
@@ -2588,38 +2896,38 @@ __device__ __noinline__ int ptPathEval(LU_TH PtPath* S,LU_TH PtShadeIn* X,LU_DEV
       float nl=fmaxf(dot3(n,l),0.f);if(pdf<=1e-8f||nl<=0.f){S->alive=0;return 0;}
       F3 w=scale(r,nl/pdf);S->previousBsdfPdf=pdf;
       S->previousEnvironmentPdf=-1.f;S->previousEnvDir=l;  // pdf: on the next miss
-      return ptPathBsdfFinish(S,w,l,X->p,X->geomN,X->evSide,maxDepth,rrDepth,lightMask);
+      return ptPathBsdfFinish(S,w,l,X->p,X->geomN,X->evSide LU_SAL(maxDepth) LU_SAL(rrDepth),lightMask);
     }
   }
   return 1;
 }
 
 // Megakernel: ptPathShadow, then its splat occlusion when it asks for it.
-__device__ __forceinline__ int ptPathShadowStep(LU_TH PtPath* S,LU_TH PtShadeIn* X,LU_DEV const float* tris,
-    LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,
-    LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const int* matTex,
-    LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,
-    int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Node* blas,
-    LU_DEV const Node* tlas,LU_DEV const Inst* insts,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,
-    LU_DEV const int* gsC,int gsChunks,float gsTime){
-  int r=ptPathShadow(S,X,tris,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,
-      texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,gsS,gsN,gsC,gsChunks,gsTime);
+__device__ __forceinline__ int ptPathShadowStep(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_SPL(LU_DEV const float* tris)
+    LU_SPL(LU_DEV const float* cols) LU_SPL(LU_DEV const int* mats) LU_SPL(LU_DEV const int* backMats) LU_SPL(LU_DEV const float* matPbr)
+    LU_SPL(LU_DEV const float* matLightRt) LU_SPL(LU_DEV const float* matGraph) LU_SPL(int numMats) LU_SPL(LU_DEV const int* matTex)
+    LU_SPL(LU_DEV const float* matTexParam) LU_SPL(LU_DEV const unsigned char* texels) LU_SPL(LU_DEV const TexDesc* textures)
+    LU_SPL(int numTextures) LU_SPL(LU_DEV const float* uvs) LU_SPL(LU_DEV const float* uvs1) LU_SPL(LU_DEV const Node* blas)
+    LU_SPL(LU_DEV const Node* tlas) LU_SPL(LU_DEV const Inst* insts) LU_SPL(LU_DEV const float* gsS) LU_SPL(LU_DEV const unsigned* gsN)
+    LU_SPL(LU_DEV const int* gsC) LU_SPL(int gsChunks),float gsTime){ LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) LU_PTL(LU_DEV const Node* blas,blas) LU_PTL(LU_DEV const Node* tlas,tlas) LU_PTL(LU_DEV const Inst* insts,insts) LU_PTL(LU_DEV const float* gsS,gsS) LU_PTL(LU_DEV const unsigned* gsN,gsN) LU_PTL(LU_DEV const int* gsC,gsC) LU_PTL(int gsChunks,gsChunks) 
+  int r=ptPathShadow(S,X LU_SAL(tris) LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam)
+      LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(blas) LU_SAL(tlas) LU_SAL(insts),gsS,gsN,gsC,gsChunks,gsTime);
   if(r==3){ptPathShadowSplat(S,X,gsS,gsN,gsC,gsChunks,gsTime);r=1;}
   return r;
 }
 
 // One bounce of productionPath (also the wavefront path step).
-__device__ __noinline__ void ptPathStep(LU_TH PtPath* S,LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 clear,int maxDepth,int rrDepth,int maxSubsurfaceEvents,float graphSceneTime,float graphSceneFrame,LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,int geomPropCount,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,int gsChunks,float gsTime){
+__device__ __noinline__ void ptPathStep(LU_TH PtPath* S LU_PT_PARAMS,float gsTime){LU_PT_LOCALS 
   PtShadeIn X;
-  int ir=ptPathIntersect(S,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime);
-  if(ir==5){ptPathSplat(S,gsS,gsN,gsC,gsChunks,gsTime);ir=ptPathIntersect(S,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime);}
-  if(ir==4)ir=ptPathArrive(S,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime);
-  if(ir==3)ptPathMiss(S,lightParams,numLights,clear,texels,textures,numTextures);
-  else if(ir&&ptPathMaterial(S,&X,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime)&&
-     ptPathShadeLight(S,&X,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime)&&ptPathEval(S,&X,lightParams,numLights,clear,texels,textures,numTextures,maxDepth,rrDepth,insts[X.ii].directLightMask)&&ptPathShadowStep(S,&X,tris,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,gsS,gsN,gsC,gsChunks,gsTime)&&ptPathShadeEnv(S,&X,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime)&&
-     ptPathEval(S,&X,lightParams,numLights,clear,texels,textures,numTextures,maxDepth,rrDepth,insts[X.ii].directLightMask)&&ptPathShadowStep(S,&X,tris,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,gsS,gsN,gsC,gsChunks,gsTime))
-    if(ptPathShadeBsdf(S,&X,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime)==3)
-      ptPathEval(S,&X,lightParams,numLights,clear,texels,textures,numTextures,maxDepth,rrDepth,insts[X.ii].directLightMask);
+  int ir=LU_PROF_I(0,ptPathIntersect(S LU_PT_ARGS,gsTime));
+  if(ir==5){LU_PROF_V(1,ptPathSplat(S,gsS,gsN,gsC,gsChunks,gsTime));ir=LU_PROF_I(0,ptPathIntersect(S LU_PT_ARGS,gsTime));}
+  if(ir==4)ir=LU_PROF_I(2,ptPathArrive(S LU_PT_ARGS,gsTime));
+  if(ir==3)LU_PROF_V(3,ptPathMiss(S LU_SAL(lightParams) LU_SAL(numLights),clear LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures)));
+  else if(ir&&LU_PROF_I(4,ptPathMaterial(S,&X LU_PT_ARGS,gsTime))&&
+     LU_PROF_I(5,ptPathShadeLight(S,&X LU_PT_ARGS,gsTime))&&LU_PROF_I(6,ptPathEval(S,&X LU_SAL(lightParams) LU_SAL(numLights),clear LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(maxDepth) LU_SAL(rrDepth),insts[X.ii].directLightMask))&&LU_PROF_I(7,ptPathShadowStep(S,&X LU_SAL(tris) LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(blas) LU_SAL(tlas) LU_SAL(insts) LU_SAL(gsS) LU_SAL(gsN) LU_SAL(gsC) LU_SAL(gsChunks),gsTime))&&LU_PROF_I(8,ptPathShadeEnv(S,&X LU_PT_ARGS,gsTime))&&
+     LU_PROF_I(6,ptPathEval(S,&X LU_SAL(lightParams) LU_SAL(numLights),clear LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(maxDepth) LU_SAL(rrDepth),insts[X.ii].directLightMask))&&LU_PROF_I(7,ptPathShadowStep(S,&X LU_SAL(tris) LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(blas) LU_SAL(tlas) LU_SAL(insts) LU_SAL(gsS) LU_SAL(gsN) LU_SAL(gsC) LU_SAL(gsChunks),gsTime)))
+    if(LU_PROF_I(9,ptPathShadeBsdf(S,&X LU_PT_ARGS,gsTime))==3)
+      LU_PROF_I(6,ptPathEval(S,&X LU_SAL(lightParams) LU_SAL(numLights),clear LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(maxDepth) LU_SAL(rrDepth),insts[X.ii].directLightMask));
   if(S->alive){++S->bounce;if(S->bounce>=maxDepth)S->alive=0;}
 }
 
@@ -2638,7 +2946,7 @@ __device__ __noinline__ F3 productionPath(
     int gsChunks,float gsTime){
   PtPath S;
   ptPathInit(&S,ro,rd,seed,maxDepth,clear,lightParams,numLights,texels,textures,numTextures);
-  while(S.alive)ptPathStep(&S,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks,gsTime);
+  while(S.alive)ptPathStep(&S LU_PT_ARGS,gsTime);
   return S.L;
 }
 
@@ -2647,12 +2955,12 @@ __device__ __noinline__ F3 productionPath(
 // so stacked blend materials retain correct coverage without duplicating the
 // complete direct-lighting path for every hit.
 __device__ __noinline__ F3 approxPrimaryLayer(
-    int ht, float bu, float bv, int hitInst, LU_DEV const float* cols,
-    LU_DEV const int* mats, LU_DEV const float* matBase, LU_DEV const float* matPbr,
-    LU_DEV const float* matLightRt, LU_DEV const float* matGraph, int numMats, LU_DEV const int* matTex,
-    LU_DEV const float* matTexParam, LU_DEV const unsigned char* texels,
-    LU_DEV const TexDesc* textures, int numTextures, LU_DEV const float* uvs,
-    LU_DEV const Inst* insts) {
+    int ht, float bu, float bv, int hitInst LU_SPL(LU_DEV const float* cols)
+    LU_SPL(LU_DEV const int* mats), LU_DEV const float* matBase LU_SPL(LU_DEV const float* matPbr)
+    LU_SPL(LU_DEV const float* matLightRt) LU_SPL(LU_DEV const float* matGraph) LU_SPL(int numMats) LU_SPL(LU_DEV const int* matTex)
+    LU_SPL(LU_DEV const float* matTexParam) LU_SPL(LU_DEV const unsigned char* texels)
+    LU_SPL(LU_DEV const TexDesc* textures) LU_SPL(int numTextures) LU_SPL(LU_DEV const float* uvs)
+    LU_SPL(LU_DEV const Inst* insts)) { LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const Inst* insts,insts) 
   int mid = mats[ht];
   F3 base = mk(0.6f, 0.6f, 0.6f);
   F3 emission = mk(0.f, 0.f, 0.f);
@@ -2717,16 +3025,16 @@ __device__ F3 primaryLayerTransmissionTint(
 }
 
 __device__ __noinline__ F3 primaryLayerRefractedColor(
-    int tri, float bu, float bv, int hitInst, LU_DEV const float* tris,
-    LU_DEV const float* nrms,
-    LU_DEV const Inst* insts, LU_DEV const int* mats, LU_DEV const float* matLightRt, int numMats,
-    LU_DEV const Node* tlas, LU_DEV const Node* blas, LU_DEV const float* cols, LU_DEV const float* matBase,
-    LU_DEV const int* backMats,
-    LU_DEV const float* matPbr, LU_DEV const float* matGraph, LU_DEV const int* matTex,
-  LU_DEV const float* matTexParam, LU_DEV const unsigned char* texels,
-  LU_DEV const TexDesc* textures, int numTextures, LU_DEV const float* uvs,
-  LU_DEV const float* uvs1, F3 rayOrigin, F3 rayDir, F3 missColor,
-  LU_TH F3* outOrigin, LU_TH F3* outDir) {
+    int tri, float bu, float bv, int hitInst LU_SPL(LU_DEV const float* tris)
+    LU_SPL(LU_DEV const float* nrms)
+    LU_SPL(LU_DEV const Inst* insts) LU_SPL(LU_DEV const int* mats) LU_SPL(LU_DEV const float* matLightRt) LU_SPL(int numMats)
+    LU_SPL(LU_DEV const Node* tlas) LU_SPL(LU_DEV const Node* blas) LU_SPL(LU_DEV const float* cols), LU_DEV const float* matBase
+    LU_SPL(LU_DEV const int* backMats)
+    LU_SPL(LU_DEV const float* matPbr) LU_SPL(LU_DEV const float* matGraph) LU_SPL(LU_DEV const int* matTex)
+  LU_SPL(LU_DEV const float* matTexParam) LU_SPL(LU_DEV const unsigned char* texels)
+  LU_SPL(LU_DEV const TexDesc* textures) LU_SPL(int numTextures) LU_SPL(LU_DEV const float* uvs)
+  LU_SPL(LU_DEV const float* uvs1), F3 rayOrigin, F3 rayDir, F3 missColor,
+  LU_TH F3* outOrigin, LU_TH F3* outDir) { LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const float* nrms,nrms) LU_PTL(LU_DEV const Inst* insts,insts) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const Node* tlas,tlas) LU_PTL(LU_DEV const Node* blas,blas) LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) 
   if (!tris || !insts || !mats || tri < 0 || hitInst < 0) return mk(0.f, 0.f, 0.f);
   if (!matLightRt) return mk(0.f, 0.f, 0.f);
   F3 throughput = mk(1.f, 1.f, 1.f);
@@ -2783,10 +3091,10 @@ __device__ __noinline__ F3 primaryLayerRefractedColor(
     if (outOrigin) *outOrigin = add(hit, scale(refr, 1.0e-3f));
     if (outDir) *outDir = refr;
     int nextTri = -1, nextInst = -1; float nextBu = 0.f, nextBv = 0.f;
-    traverseCutout(tlas, insts, blas, tris, add(hit, scale(refr, 1.0e-3f)),
-                  refr, 1.0e30f, &nextTri, &nextBu, &nextBv, &nextInst,
-                  cols, mats, backMats, matPbr, matLightRt, matGraph, numMats,
-                  matTex, matTexParam, texels, textures, numTextures, uvs, uvs1,
+    traverseCutout( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris) add(hit, scale(refr, 1.0e-3f)),
+                  refr, 1.0e30f, &nextTri, &nextBu, &nextBv, &nextInst
+                  LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats)
+                  LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1),
                   -1, false);
     if (nextTri < 0 || nextInst < 0)
       return ptMul(throughput, missColor);
@@ -2803,10 +3111,10 @@ __device__ __noinline__ F3 primaryLayerRefractedColor(
     }
     if (nextTransmission<=1.0e-4f) {
       F3 result = approxPrimaryLayer(currentTri, currentBu, currentBv,
-                                      currentInst, cols, mats, matBase,
-                                      matPbr, matLightRt, matGraph, numMats, matTex,
-                                      matTexParam, texels, textures,
-                                      numTextures, uvs, insts);
+                                      currentInst LU_SAL(cols) LU_SAL(mats), matBase
+                                      LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex)
+                                      LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures)
+                                      LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(insts));
       return mk(throughput.x * result.x, throughput.y * result.y,
                 throughput.z * result.z);
     }
@@ -2902,9 +3210,9 @@ __device__ void ptPathFinish(F3 path,F3 o,F3 d,int px,int py,int W,int sampleIdx
     float volumeDepth=1e30f;
     if(numVols>0 && tris && tlas && insts){
       int vh=-1,vi=-1;float vu=0.f,vv=0.f;
-      volumeDepth=traverseCutout(tlas,insts,blas,tris,o,d,1e30f,&vh,&vu,&vv,
-          &vi,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,
-          matTexParam,texels,textures,numTextures,uvs,uvs1,-1,false);
+      volumeDepth=traverseCutout( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)o,d,1e30f,&vh,&vu,&vv,
+          &vi LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex)
+          LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1),-1,false);
     }
     for(int vi=0;vi<numVols;++vi)
       path=compositeVolume(volDens,&volParams[vi],o,d,path,&volumeDepth);
@@ -2945,7 +3253,81 @@ __device__ unsigned luWfGraphBytes=(unsigned)sizeof(PtGraphRec);
 #endif
 
 #if !defined(LU_WF_KERNEL)
-extern "C" __global__ void trace(LU_DEV const float* tris, LU_DEV const float* nrms,
+// Primary ray of pixel (px, py) through sub-pixel offset (jx, jy), with the
+// thin-lens sample of sampleIdx when depth of field is on.
+__device__ void luCameraRay(LU_TH const Cam* cam,int px,int py,int W,int H,float jx,float jy,
+                            int sampleIdx,LU_TH F3* ro,LU_TH F3* rd){
+  float u=(px+0.5f+jx)/W, vv=(py+0.5f+jy)/H;
+  float ndcx=u*2.f-1.f, ndcy=1.f-vv*2.f;
+  F3 nearW=unproject(cam->invVP,ndcx,ndcy,0.f);
+  F3 farW =unproject(cam->invVP,ndcx,ndcy,1.f);
+  F3 o=nearW; F3 d=norm3(sub(farW,nearW));
+  if (cam->lens[2] > 0.5f) {
+    F3 eye=mk(cam->camPos[0],cam->camPos[1],cam->camPos[2]);
+    F3 right=norm3(sub(unproject(cam->invVP,1.f,0.f,1.f),
+                       unproject(cam->invVP,-1.f,0.f,1.f)));
+    F3 up=norm3(sub(unproject(cam->invVP,0.f,1.f,1.f),
+                    unproject(cam->invVP,0.f,-1.f,1.f)));
+    unsigned lensSeed=hashU((unsigned)px*1973u+(unsigned)py*9277u+
+                            (unsigned)sampleIdx*26699u+17u);
+    float lensAngle=6.28318530718f*rndf(&lensSeed);
+    float lensRadius=cam->lens[1]*sqrtf(rndf(&lensSeed));
+    F3 lensOffset=add(scale(right,cosf(lensAngle)*lensRadius),
+                      scale(up,sinf(lensAngle)*lensRadius));
+    F3 cameraForward=norm3(sub(unproject(cam->invVP,0.f,0.f,1.f),eye));
+    float focusT=cam->lens[0]/fmaxf(dot3(d,cameraForward),1.0e-4f);
+    F3 focusPoint=add(eye,scale(d,focusT));
+    o=add(eye,lensOffset);
+    d=norm3(sub(focusPoint,o));
+  }
+  *ro=o; *rd=d;
+}
+
+// Motion-blurred Cycles splats: stratified shutter time of the sample
+// (radical inverse base 5 over samples, rotated per pixel), shared by the
+// camera ray and its shadow/bounce rays.
+__device__ float luSplatTime(LU_TH const Cam* cam,int px,int py,int W,int sampleIdx,
+                             int pointCount,int pointChunkCount){
+  float gsTime=0.5f;
+  if (pointCount<0 && ((unsigned)pointChunkCount>>24)>1u){
+    unsigned si=(unsigned)sampleIdx+1u; float f=1.f, r=0.f;
+    while(si>0u){ f*=0.2f; r+=f*(float)(si%5u); si/=5u; }
+    r+=(float)(hashU((unsigned)(py*W+px))>>8)*(1.f/16777216.f);
+    gsTime=r-floorf(r);
+    // Shutter segment (camera/mesh motion rendered per segment by the app):
+    // context[3] = 4*segments + centre.
+    if (cam->context[3]>=0.f){
+      const float S=floorf(cam->context[3]*0.25f);
+      const float c=cam->context[3]-4.f*S;
+      gsTime=fminf(fmaxf(c+(gsTime-0.5f)/fmaxf(S,1.f),0.f),1.f);
+    }
+  }
+  return gsTime;
+}
+
+// Path seed of a pixel sample.
+__device__ __forceinline__ unsigned luPathSeed(int px,int py,int sampleIdx,int ptFlags){
+  return hashU((unsigned)px*1973u^(unsigned)py*9277u^(unsigned)(sampleIdx+1)*26699u^
+               (unsigned)((ptFlags>>16)&127)^0x9e3779b9u);
+}
+
+// LU_TRACE_WAVES_PER_EU (HIP): minimum waves per SIMD the register allocation
+// must allow for the megakernel (0: the compiler's choice). The path program
+// on RDNA (wave32, 1536 VGPRs per SIMD) asks for 12, i.e. at most 128 VGPRs:
+// the compiler alone settles on 192 (8 waves), and path tracing is bound by
+// dependent BVH/texture loads that more resident waves hide; the few extra
+// spills cost less (9070 XT: StandardShaderBall gold -15%, bubblegum -11%,
+// graph scene -9%; 14 and 16 waves spill more and lose).
+#if defined(__HIP__) && !defined(LU_TRACE_WAVES_PER_EU) && defined(LU_STAGE_PATH) && \
+    (defined(__GFX10__) || defined(__GFX11__) || defined(__GFX12__))
+#define LU_TRACE_WAVES_PER_EU 12
+#endif
+#if defined(__HIP__) && defined(LU_TRACE_WAVES_PER_EU) && LU_TRACE_WAVES_PER_EU > 0
+#define LU_TRACE_ATTR __attribute__((amdgpu_waves_per_eu(LU_TRACE_WAVES_PER_EU)))
+#else
+#define LU_TRACE_ATTR
+#endif
+extern "C" __global__ void LU_TRACE_ATTR trace(LU_DEV const float* tris, LU_DEV const float* nrms,
                                  LU_DEV const float* cols, LU_DEV const unsigned char* geo,
                                  LU_DEV const int* mats, LU_DEV const int* backMats,
                                  LU_DEV const float* matPbr, LU_DEV const float* matBase,
@@ -2982,48 +3364,11 @@ extern "C" __global__ void trace(LU_DEV const float* tris, LU_DEV const float* n
   px+=luWfTile.x0;py+=luWfTile.y0;
 #endif
   if (px>=W||py>=H) return;
-  // Motion-blurred Cycles splats: stratified shutter time of this sample
-  // (radical inverse base 5 over samples, rotated per pixel), shared by the
-  // camera ray and its shadow/bounce rays.
-  float gsTime=0.5f;
-  if (pointCount<0 && ((unsigned)pointChunkCount>>24)>1u){
-    unsigned si=(unsigned)sampleIdx+1u; float f=1.f, r=0.f;
-    while(si>0u){ f*=0.2f; r+=f*(float)(si%5u); si/=5u; }
-    r+=(float)(hashU((unsigned)(py*W+px))>>8)*(1.f/16777216.f);
-    gsTime=r-floorf(r);
-    // Shutter segment (camera/mesh motion rendered per segment by the app):
-    // context[3] = 4*segments + centre.
-    if (cam.context[3]>=0.f){
-      const float S=floorf(cam.context[3]*0.25f);
-      const float c=cam.context[3]-4.f*S;
-      gsTime=fminf(fmaxf(c+(gsTime-0.5f)/fmaxf(S,1.f),0.f),1.f);
-    }
-  }
+  float gsTime=luSplatTime(&cam,px,py,W,sampleIdx,pointCount,pointChunkCount);
   // Sub-pixel jitter for supersampled AA rides the spare sceneMin.w/sceneExtent.w
   // lanes (0 for the 1-spp / center-sample case, so unchanged then).
-  float u=(px+0.5f+cam.sceneMin[3])/W, vv=(py+0.5f+cam.sceneExtent[3])/H;
-  float ndcx=u*2.f-1.f, ndcy=1.f-vv*2.f;
-  F3 nearW=unproject(cam.invVP,ndcx,ndcy,0.f);
-  F3 farW =unproject(cam.invVP,ndcx,ndcy,1.f);
-  F3 o=nearW; F3 d=norm3(sub(farW,nearW));
-  if (cam.lens[2] > 0.5f) {
-    F3 eye=mk(cam.camPos[0],cam.camPos[1],cam.camPos[2]);
-    F3 right=norm3(sub(unproject(cam.invVP,1.f,0.f,1.f),
-                       unproject(cam.invVP,-1.f,0.f,1.f)));
-    F3 up=norm3(sub(unproject(cam.invVP,0.f,1.f,1.f),
-                    unproject(cam.invVP,0.f,-1.f,1.f)));
-    unsigned lensSeed=hashU((unsigned)px*1973u+(unsigned)py*9277u+
-                            (unsigned)sampleIdx*26699u+17u);
-    float lensAngle=6.28318530718f*rndf(&lensSeed);
-    float lensRadius=cam.lens[1]*sqrtf(rndf(&lensSeed));
-    F3 lensOffset=add(scale(right,cosf(lensAngle)*lensRadius),
-                      scale(up,sinf(lensAngle)*lensRadius));
-    F3 cameraForward=norm3(sub(unproject(cam.invVP,0.f,0.f,1.f),eye));
-    float focusT=cam.lens[0]/fmaxf(dot3(d,cameraForward),1.0e-4f);
-    F3 focusPoint=add(eye,scale(d,focusT));
-    o=add(eye,lensOffset);
-    d=norm3(sub(focusPoint,o));
-  }
+  F3 o,d;
+  luCameraRay(&cam,px,py,W,H,cam.sceneMin[3],cam.sceneExtent[3],sampleIdx,&o,&d);
 
   int ptFlags=(int)(cam.lens[3]+0.5f);
   // Stage programs: the host compiles this source twice, LU_STAGE_PATH (path
@@ -3032,9 +3377,7 @@ extern "C" __global__ void trace(LU_DEV const float* tris, LU_DEV const float* n
 #if !defined(LU_STAGE_PREVIEW)
   if ((ptFlags & 0x800000)!=0 && (int)(cam.clear[3]+0.5f)==0) {
     int maxDepth=ptFlags&255, rrDepth=(ptFlags>>8)&255;
-    unsigned pathSeed=hashU((unsigned)px*1973u^(unsigned)py*9277u^
-                            (unsigned)(sampleIdx+1)*26699u^
-                            (unsigned)((ptFlags>>16)&127)^0x9e3779b9u);
+    unsigned pathSeed=luPathSeed(px,py,sampleIdx,ptFlags);
 #if defined(LU_STAGE_PATH)
     if(luWfStates){
       PtPath S;
@@ -3051,17 +3394,50 @@ extern "C" __global__ void trace(LU_DEV const float* tris, LU_DEV const float* n
     }
 #endif
 #if !defined(LU_WF_START)
-    F3 path=productionPath(tris,nrms,cols,mats,backMats,matPbr,matLightRt,
-        matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,
-        textures,numTextures,uvs,uvs1,blas,tlas,insts,o,d,
-        mk(cam.clear[0],cam.clear[1],cam.clear[2]),pathSeed,
-        maxDepth>0?maxDepth:1,rrDepth,(int)fmaxf(cam.pathLimits[0],1.f),
-        cam.context[0],cam.context[1],geomProps,geomPropValues,geomPropCount,
-        pointCount<0?pointCenters:nullptr,(LU_DEV const unsigned*)pointRadii,pointOrder,
-        pointMajor,pointCount<0?pointChunkCount:0,gsTime);
-    ptPathFinish(path,o,d,px,py,W,sampleIdx,numSamples,exp2f(cam.camPos[3]),accum,out,hitDepth,
-        volDens,volParams,numVols,tlas,insts,blas,tris,cols,mats,backMats,matPbr,matLightRt,
-        matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1);
+    // The launch's samples, sampleIdx onward (sampleBatch[0]; jitter from
+    // sampleJitter). A thread whose path ends starts its pixel's next sample
+    // in the same loop (path regeneration), so its lanes keep stepping paths
+    // instead of idling until the warp's longest path ends.
+    const int batch=min(max((int)(cam.sampleBatch[0]+0.5f),1),LU_MAX_SAMPLE_BATCH);
+    const F3 clearC=mk(cam.clear[0],cam.clear[1],cam.clear[2]);
+    const int depth=maxDepth>0?maxDepth:1;
+    const int sssEvents=(int)fmaxf(cam.pathLimits[0],1.f);
+    LU_DEV const float* gsS=pointCount<0?pointCenters:nullptr;
+    const int gsChunks=pointCount<0?pointChunkCount:0;
+    int s=sampleIdx;
+    PtPath S;
+    ptPathInit(&S,o,d,pathSeed,depth,clearC,lightParams,numLights,texels,textures,numTextures);
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+    long long luPathT0=wall_clock64();
+#endif
+    for(;;){
+      if(!S.alive){
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+        luProfAdd(13,luPathT0);
+#endif
+        ptPathFinish(S.L,o,d,px,py,W,s,numSamples,exp2f(cam.camPos[3]),accum,out,hitDepth,
+            volDens,volParams,numVols,tlas,insts,blas,tris,cols,mats,backMats,matPbr,matLightRt,
+            matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1);
+        if(++s>=sampleIdx+batch)break;
+        const int k=s-sampleIdx;
+        luCameraRay(&cam,px,py,W,H,cam.sampleJitter[2*k],cam.sampleJitter[2*k+1],s,&o,&d);
+        gsTime=luSplatTime(&cam,px,py,W,s,pointCount,pointChunkCount);
+        ptPathInit(&S,o,d,luPathSeed(px,py,s,ptFlags),depth,clearC,lightParams,numLights,
+                   texels,textures,numTextures);
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+        luPathT0=wall_clock64();
+#endif
+        if(!S.alive)continue;
+      }
+#if defined(LU_PT_GLOBAL)
+      ptPathStep(&S,gsTime);
+#else
+      ptPathStep(&S,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,
+          numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clearC,
+          depth,rrDepth,sssEvents,cam.context[0],cam.context[1],geomProps,geomPropValues,
+          geomPropCount,gsS,(LU_DEV const unsigned*)pointRadii,pointOrder,pointMajor,gsChunks,gsTime);
+#endif
+    }
 #endif
     return;
   }
@@ -3075,10 +3451,10 @@ extern "C" __global__ void trace(LU_DEV const float* tris, LU_DEV const float* n
   int ht, hitInst; float bu,bv;
   float t=1e30f;
   if (tris && tlas && insts) {
-    t=traverseCutout(tlas,insts,blas,tris,o,d,1e30f,&ht,&bu,&bv,
-                     &hitInst,cols,mats,backMats,matPbr,matLightRt,matGraph,
-                     numMats,matTex,
-                     matTexParam,texels,textures,numTextures,uvs,uvs1,-1,false);
+    t=traverseCutout( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)o,d,1e30f,&ht,&bu,&bv,
+                     &hitInst LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph)
+                     LU_SAL(numMats) LU_SAL(matTex)
+                     LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1),-1,false);
   } else { ht=-1; hitInst=-1; }
   int pointHit = -1;
   float pointWeight = 0.f;
@@ -3635,7 +4011,7 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
       if (lt==5) Ll=scale(norm3(mk(lp[8],lp[9],lp[10])),-1.0f);
       else if (lt==7) {
         F3 lightPos;
-        if (!sampleGeometryLight(lp,tris,insts,mats,matPbr,numMats,&lightSeed,
+        if (!sampleGeometryLight(lp LU_SAL(tris) LU_SAL(insts) LU_SAL(mats) LU_SAL(matPbr) LU_SAL(numMats),&lightSeed,
                                  &lightPos,&emitterN,&emitter,&geometryArea)) continue;
         F3 toL=sub(lightPos,hit);
         float dist2=fmaxf(dot3(toL,toL),1e-6f);
@@ -3668,10 +4044,10 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
       if ((lflags&2)!=0) {
         int sht,shi; float sbu,sbv;
         F3 so=add(hit,scale(Ns,1e-3f));
-        float st=traverseCutout(tlas,insts,blas,tris,so,Ll,
-                    fmaxf(maxT-2e-3f,1e-3f),&sht,&sbu,&sbv,&shi,cols,mats,
-                    backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,
-                    texels,textures,numTextures,uvs,uvs1,li,
+        float st=traverseCutout( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)so,Ll,
+                    fmaxf(maxT-2e-3f,1e-3f),&sht,&sbu,&sbv,&shi LU_SAL(cols) LU_SAL(mats)
+                    LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam)
+                    LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1),li,
                     (lflags&(1<<6))!=0);
         if (sht>=0 && st<maxT-2e-3f) shadow=0.f;
         if (shadow>0.f && cyclesSplats)
@@ -3763,9 +4139,9 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
       } else if (transmission > 0.f && materialOpacity >= 0.999f) {
         F3 refractedOrigin=o, refractedDir=d;
         F3 refracted=primaryLayerRefractedColor(
-            ht,bu,bv,hitInst,tris,nrms,insts,mats,matLightRt,numMats,tlas,blas,
-            cols,matBase,backMats,matPbr,matGraph,matTex,matTexParam,texels,
-            textures,numTextures,uvs,uvs1,o,d,bg,&refractedOrigin,&refractedDir);
+            ht,bu,bv,hitInst LU_SAL(tris) LU_SAL(nrms) LU_SAL(insts) LU_SAL(mats) LU_SAL(matLightRt) LU_SAL(numMats) LU_SAL(tlas) LU_SAL(blas)
+            LU_SAL(cols),matBase LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matGraph) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels)
+            LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1),o,d,bg,&refractedOrigin,&refractedDir);
         float cosine=fminf(fmaxf(dot3(N,scale(d,-1.f)),0.f),1.f);
         float f0=(specIor-1.f)/(specIor+1.f); f0*=f0;
         float fresnel=f0+(1.f-f0)*powf(1.f-cosine,5.f);
@@ -3778,9 +4154,9 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
         float topTransmission=fminf(fmaxf(transmission,0.f),1.f);
         F3 refractedOrigin=o, refractedDir=d;
         F3 topRefr=primaryLayerRefractedColor(
-            ht,bu,bv,hitInst,tris,nrms,insts,mats,matLightRt,numMats,tlas,blas,
-            cols,matBase,backMats,matPbr,matGraph,matTex,matTexParam,texels,
-            textures,numTextures,uvs,uvs1,o,d,bg,&refractedOrigin,
+            ht,bu,bv,hitInst LU_SAL(tris) LU_SAL(nrms) LU_SAL(insts) LU_SAL(mats) LU_SAL(matLightRt) LU_SAL(numMats) LU_SAL(tlas) LU_SAL(blas)
+            LU_SAL(cols),matBase LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matGraph) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels)
+            LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1),o,d,bg,&refractedOrigin,
             &refractedDir);
         throughColor=mk(throughColor.x*(1.f-topTransmission)+topRefr.x*topTransmission,
                         throughColor.y*(1.f-topTransmission)+topRefr.y*topTransmission,
@@ -3794,11 +4170,11 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
              (throughput.x+throughput.y+throughput.z)>0.009f; ++layer) {
           int nht=-1, ninst=-1; float nbu=0.f, nbv=0.f;
           F3 no=add(walkOrigin,scale(walkDir,cursor));
-          float nt=traverseCutout(tlas,insts,blas,tris,no,walkDir,1.0e30f,
-                                  &nht,&nbu,&nbv,&ninst,cols,mats,backMats,
-                                  matPbr,matLightRt,matGraph,numMats,matTex,
-                                  matTexParam,texels,textures,numTextures,
-                                  uvs,uvs1,-1,false);
+          float nt=traverseCutout( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)no,walkDir,1.0e30f,
+                                  &nht,&nbu,&nbv,&ninst LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats)
+                                  LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex)
+                                  LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures)
+                                  LU_SAL(uvs) LU_SAL(uvs1),-1,false);
           if (nht<0 || ninst<0 || nt>=1.0e29f) break;
           int nmid=mats[nht];
           float na=1.f;
@@ -3816,10 +4192,10 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
             na*=insts[ninst].tint[3];
           }
           na=fminf(fmaxf(na,0.f),1.f);
-          F3 lc=approxPrimaryLayer(nht,nbu,nbv,ninst,cols,mats,matBase,
-                                   matPbr,matLightRt,matGraph,numMats,matTex,
-                                   matTexParam,texels,textures,numTextures,
-                                   uvs,insts);
+          F3 lc=approxPrimaryLayer(nht,nbu,nbv,ninst LU_SAL(cols) LU_SAL(mats),matBase
+                                   LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex)
+                                   LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures)
+                                   LU_SAL(uvs) LU_SAL(insts));
           accum=add(accum,mk(lc.x*throughput.x*na,
                              lc.y*throughput.y*na,
                              lc.z*throughput.z*na));
@@ -3983,10 +4359,10 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
         F3 sd=cosHemi(Ng,rndf(&seed),rndf(&seed));
         F3 so=add(hit,scale(Ng,aoR*1e-2f));
         int sht,si; float su,sv;
-        traverseCutout(tlas,insts,blas,tris,so,sd,aoR,&sht,&su,&sv,&si,
-                       cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,
-                       matTexParam,
-                       texels,textures,numTextures,uvs,uvs1,-1,false);
+        traverseCutout( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)so,sd,aoR,&sht,&su,&sv,&si
+                       LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex)
+                       LU_SAL(matTexParam)
+                       LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1),-1,false);
         if (sht>=0) occ+=1.f;
       }
       float a=1.f-occ/(float)(NS); outc=mk(a,a,a);
@@ -4001,10 +4377,10 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
         F3 sd=norm3(add(Lc,add(scale(tt,rr*cosf(ang)),scale(bb,rr*sinf(ang)))));
         F3 so=add(hit,scale(N,1e-3f));
         int sht,si; float su,sv;
-        traverseCutout(tlas,insts,blas,tris,so,sd,1e30f,&sht,&su,&sv,&si,
-                       cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,
-                       matTexParam,
-                       texels,textures,numTextures,uvs,uvs1,-1,false);
+        traverseCutout( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)so,sd,1e30f,&sht,&su,&sv,&si
+                       LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex)
+                       LU_SAL(matTexParam)
+                       LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1),-1,false);
         if (sht<0) vis+=1.f;
       }
       float v=vis/(float)(NS); outc=mk(v,v,v);
@@ -4345,9 +4721,9 @@ extern "C" __global__ void pt_wf_cutout(LU_DEV const float* tris, LU_DEV const f
   LU_DEV PtPath* G=&luWfStates[luWfCur[luWfTid()]];
   if(!G->alive||(G->stage!=3&&G->stage!=4&&G->stage!=8))return;
   LU_DEV PtCutout* c=&luWfCutout[luWfPixel()];
-  int ok=cutoutAllowsHit(c->tri,c->u,c->v,c->inst,cols,tris,c->dir,mats,backMats,
-                         matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,
-                         texels,textures,numTextures,uvs,uvs1,insts)?1:0;
+  int ok=cutoutAllowsHit(c->tri,c->u,c->v,c->inst LU_SAL(cols) LU_SAL(tris),c->dir LU_SAL(mats) LU_SAL(backMats)
+                         LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam)
+                         LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(insts))?1:0;
   int i=c->count;
   if(i<LU_WF_CUTOUT_SLOTS){c->ktri[i]=c->tri;c->kinst[i]=c->inst;c->ku[i]=c->u;c->kv[i]=c->v;c->kok[i]=ok;c->count=i+1;}
   c->pending=0;
@@ -4449,8 +4825,8 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_eval_light(LU_DEV const float* tri
   int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
   PtPath S;ptPathLoad(&S,G);
   LU_TH PtShadeIn* X=&luWfShade[pi];
-  int r=ptPathEval(&S,X,lightParams,numLights,mk(cam.clear[0],cam.clear[1],cam.clear[2]),
-        texels,textures,numTextures,maxDepth,rrDepth,insts[X->ii].directLightMask);
+  int r=ptPathEval(&S,X LU_SAL(lightParams) LU_SAL(numLights),mk(cam.clear[0],cam.clear[1],cam.clear[2])
+        LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(maxDepth) LU_SAL(rrDepth),insts[X->ii].directLightMask);
   S.stage=11;(void)r;
   ptPathStore(G,&S);
 }
@@ -4491,8 +4867,8 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_eval_env(LU_DEV const float* tris,
   int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
   PtPath S;ptPathLoad(&S,G);
   LU_TH PtShadeIn* X=&luWfShade[pi];
-  int r=ptPathEval(&S,X,lightParams,numLights,mk(cam.clear[0],cam.clear[1],cam.clear[2]),
-        texels,textures,numTextures,maxDepth,rrDepth,insts[X->ii].directLightMask);
+  int r=ptPathEval(&S,X LU_SAL(lightParams) LU_SAL(numLights),mk(cam.clear[0],cam.clear[1],cam.clear[2])
+        LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(maxDepth) LU_SAL(rrDepth),insts[X->ii].directLightMask);
   S.stage=X->shFlags?12:5;(void)r;
   ptPathStore(G,&S);
 }
@@ -4533,8 +4909,8 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_eval_bsdf(LU_DEV const float* tris
   int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
   PtPath S;ptPathLoad(&S,G);
   LU_TH PtShadeIn* X=&luWfShade[pi];
-  int r=ptPathEval(&S,X,lightParams,numLights,mk(cam.clear[0],cam.clear[1],cam.clear[2]),
-        texels,textures,numTextures,maxDepth,rrDepth,insts[X->ii].directLightMask);
+  int r=ptPathEval(&S,X LU_SAL(lightParams) LU_SAL(numLights),mk(cam.clear[0],cam.clear[1],cam.clear[2])
+        LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(maxDepth) LU_SAL(rrDepth),insts[X->ii].directLightMask);
   (void)r;ptWfBounceDone(&S,maxDepth);
   ptPathStore(G,&S);
 }
@@ -4748,8 +5124,8 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_shadow_light(LU_DEV const float* t
   LU_DEV PtPath* G=&luWfStates[pi];
   if(!G->alive||G->stage!=11)return;
   PtPath S;ptPathLoad(&S,G);
-  int r=ptPathShadow(&S,&luWfShade[pi],tris,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,
-        matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,
+  int r=ptPathShadow(&S,&luWfShade[pi] LU_SAL(tris) LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats)
+        LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(blas) LU_SAL(tlas) LU_SAL(insts),
         pointCount<0?pointCenters:nullptr,(LU_DEV const unsigned*)pointRadii,pointOrder,
         pointCount<0?pointChunkCount:0,S.gsTime);
   if(r==2){G->stage=4;return;}  // pt_wf_cutout decides, then this reruns
@@ -4791,8 +5167,8 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_shadow_env(LU_DEV const float* tri
   LU_DEV PtPath* G=&luWfStates[pi];
   if(!G->alive||G->stage!=12)return;
   PtPath S;ptPathLoad(&S,G);
-  int r=ptPathShadow(&S,&luWfShade[pi],tris,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,
-        matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,
+  int r=ptPathShadow(&S,&luWfShade[pi] LU_SAL(tris) LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats)
+        LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(blas) LU_SAL(tlas) LU_SAL(insts),
         pointCount<0?pointCenters:nullptr,(LU_DEV const unsigned*)pointRadii,pointOrder,
         pointCount<0?pointChunkCount:0,S.gsTime);
   if(r==2){G->stage=8;return;}  // pt_wf_cutout decides, then this reruns
@@ -4839,7 +5215,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_miss(LU_DEV const float* tris, LU_
   int maxDepth=ptFlags&255;if(maxDepth<1)maxDepth=1;
   if(!G->alive||G->stage!=16)return;
   PtPath S;ptPathLoad(&S,G);
-  ptPathMiss(&S,lightParams,numLights,mk(cam.clear[0],cam.clear[1],cam.clear[2]),texels,textures,numTextures);
+  ptPathMiss(&S LU_SAL(lightParams) LU_SAL(numLights),mk(cam.clear[0],cam.clear[1],cam.clear[2]) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures));
   ptWfBounceDone(&S,maxDepth);
   ptPathStore(G,&S);
 }

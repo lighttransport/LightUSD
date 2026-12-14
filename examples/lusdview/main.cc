@@ -2192,6 +2192,17 @@ int main(int argc, char** argv) {
     lo.textureBudgetExplicit = textureBudgetExplicit;
     lo.textureCompressionExplicit = textureCompressionExplicit;
     lo.textureMipsExplicit = mipsExplicit;
+    // A run whose frames are path traced by CUDA/HIP samples RGBA8 texels: the
+    // RT texture table decodes block-compressed textures back to RGBA8, so CPU
+    // compression would only cost load time (an hour for 268 4K textures). Such
+    // a run keeps textures uncompressed unless --texture-compress asks; the RT
+    // table fits its budget by packing from a lower mip level instead.
+    // Interactive sessions keep the raster-driven choice.
+    if (wantPathTrace && (wantCuda || wantHip) && maxFrames >= 0 &&
+        !textureCompressionExplicit) {
+      lo.textureOptions.compression = lusdview::TextureCompressionMode::Off;
+      lo.textureCompressionExplicit = true;
+    }
     if (effectiveProfile == LargeSceneProfile::ProceduralHeavy && !headless &&
         maxFrames < 0) {
       // An explicit --texture-fit outranks a profile's implicit texture cap

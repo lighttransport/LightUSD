@@ -15,6 +15,11 @@ Scenes:
                export, Blender the .blend.
   graph-const  The same scene with every graph removed (make_graph_scene.py
                --const): its time is the graph scene's cost without graphs.
+  stress       Shading stress scene (make_stress_scene.py, generated on first use
+               under <scratch>/stressbench, ~40 min for its 96 4K textures):
+               256 distinct procedural/texture graphs on 256 unique spheres,
+               6.5M triangles. Pair it with --vram-budget (e.g. 4) to check
+               that lusdview fits a device budget; Blender reports its peak.
   gold, plastic, glass, bubblegum and registered variants
                StandardShaderBall render-parity scenes; Blender imports them
                through cycles_render.py as the parity reference does.
@@ -59,7 +64,10 @@ TRACE_RE = [(r"\[hip_raytracer\] \d+ pass\(es\): ([\d.]+) ms total", 1.0),
 COMPILE_RE = [(r"kernel compile\+load: ([\d.]+) ms", 1.0),
               (r"CUDA kernel stages ready in ([\d.]+) s", 1000.0),
               (r"RT compute pipeline: ([\d.]+) s", 1000.0)]
-GRAPH_SCENES = {"graph": ("graphbench", []), "graph-const": ("graphbench-const", ["--const"])}
+# Generated scenes: name -> (scratch subdirectory, generator script, its flags)
+GRAPH_SCENES = {"graph": ("graphbench", "make_graph_scene.py", []),
+                "graph-const": ("graphbench-const", "make_graph_scene.py", ["--const"]),
+                "stress": ("stressbench", "make_stress_scene.py", [])}
 
 
 def ex(p):
@@ -92,13 +100,13 @@ def run(cmd, env, log, interval):
 def scene_files(node, scene, scratch, blender, env):
     """(usd, blend or None, parity conversion dir or None)."""
     if scene in GRAPH_SCENES:
-        sub, flags = GRAPH_SCENES[scene]
+        sub, script, flags = GRAPH_SCENES[scene]
         g = os.path.join(scratch, sub)
         if not os.path.exists(os.path.join(g, "scene.blend")):
             if not blender:
                 sys.exit("scene %s: generate it with Blender (--blender) first" % scene)
             subprocess.check_call([blender, "-b", "--factory-startup", "--python",
-                                   os.path.join(HERE, "make_graph_scene.py"), "--", g] + flags, env=env)
+                                   os.path.join(HERE, script), "--", g] + flags, env=env)
         return os.path.join(g, "usd", "scene.usda"), os.path.join(g, "scene.blend"), None
     usd, conv = rp.scene_paths(node, scene)
     return ex(usd), None, ex(conv)
@@ -118,7 +126,8 @@ def bench_lusdview(node, r, usd, out, a, env, logdir):
            "--pt-firefly-clamp 0 --pt-max-depth %d --pt-rr-depth 99 --frames %d --size %dx%d "
            "--camera %s --screenshot %s --linear-output %s %s %s") % (
         host, flags, a.spp, a.bounces, frames, a.size, a.size, shlex.quote(a.camera),
-        shlex.quote(out[:-4] + ".png"), shlex.quote(out), a.extra, shlex.quote(usd))
+        shlex.quote(out[:-4] + ".png"), shlex.quote(out),
+        ("--vram-budget %g " % a.vram_budget if a.vram_budget else "") + a.extra, shlex.quote(usd))
     e = dict(env)
     e.update((node.get("gpu", {}).get(cls) or {}).get("env", {}))
     e.update(extra)
@@ -227,6 +236,8 @@ def main():
                     help="EEVEE renders excluded (shader compile, then its optimized pass)")
     ap.add_argument("--mem-interval", type=float, default=0.25, help="GPU memory sampling period (s)")
     ap.add_argument("--extra", default="", help="extra lusdview args")
+    ap.add_argument("--vram-budget", type=float, default=0.0,
+                    help="lusdview device memory budget in GiB (its --vram-budget)")
     ap.add_argument("--label", default="", help="tag stored with the results (e.g. a commit)")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()

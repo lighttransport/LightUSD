@@ -103,7 +103,18 @@ class HipRayTracer {
   // Opaque HIP handles (void* to avoid leaking hipew types into the header).
   bool ready_{false};        // device selected + kernel compiled
   void* module_{nullptr};    // hipModule_t
-  void* kernel_{nullptr};    // hipFunction_t (trace)
+  void* kernel_{nullptr};    // hipFunction_t (trace): preview stage (every mode but path tracing)
+  // Path-tracing stage: the same source compiled with LU_STAGE_PATH. Without
+  // the preview modes beside it the integrator gets the registers to itself
+  // (a combined kernel spills hundreds of VGPRs to scratch).
+  void* pathModule_{nullptr};
+  void* pathKernel_{nullptr};
+  template <class CamT> void* StageKernel(const CamT& cam) const {
+    const int flags = static_cast<int>(cam.lens[3] + 0.5f);
+    const bool path = (flags & 0x800000) != 0 &&
+                      static_cast<int>(cam.clear[3] + 0.5f) == 0;
+    return path && pathKernel_ ? pathKernel_ : kernel_;
+  }
   void* stream_{nullptr};    // non-default hipStream_t for trace + readback
   void* hostOut_{nullptr};   // page-locked RGBA readback buffer
   size_t hostOutCap_{0};

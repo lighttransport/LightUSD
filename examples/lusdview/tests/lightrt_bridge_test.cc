@@ -2667,13 +2667,68 @@ int main() {
     std::fprintf(stderr, "shared RT identical-texture deduplication is incorrect\n");
     return 1;
   }
+  // The same image bound as sRGB colour and as linear data shares its texels:
+  // a second descriptor chain (own sRGB flag and mip links), no second copy.
+  lusdview::DrawTextureCPU srgbTexture = mipTexture;
+  srgbTexture.srgb = true;
+  lusdview::DrawTextureCPU linearTexture = mipTexture;
+  linearTexture.srgb = false;
+  linearTexture.wrapS = 2;
+  lusdview::HostTextureTable aliasTable;
+  lusdview::BuildHostTextureTable({srgbTexture, linearTexture},
+                                  {mipMaterial, duplicateMaterial},
+                                  &aliasTable);
+  if (aliasTable.textures.size() != 6 || aliasTable.texels.size() != 84 ||
+      aliasTable.sourceToTable.size() != 2 ||
+      aliasTable.sourceToTable[0] != 0 || aliasTable.sourceToTable[1] != 3 ||
+      aliasTable.textures[0].srgb != 1 || aliasTable.textures[3].srgb != 0 ||
+      aliasTable.textures[3].wrapS != 2 ||
+      aliasTable.textures[3].offset != aliasTable.textures[0].offset ||
+      aliasTable.textures[4].offset != aliasTable.textures[1].offset ||
+      aliasTable.textures[5].offset != aliasTable.textures[2].offset ||
+      aliasTable.textures[3].firstMip != 4 ||
+      aliasTable.textures[4].firstMip != 5 ||
+      aliasTable.textures[5].firstMip != -1 ||
+      aliasTable.textures[5].srgb != 0) {
+    std::fprintf(stderr, "shared RT texel aliasing across sampling state is incorrect\n");
+    return 1;
+  }
+  // Over the byte budget the texture is packed from a lower mip level (here
+  // 2x2 + 1x1 = 20 bytes <= 32) ...
   lusdview::HostTextureTable budgetTable;
   lusdview::BuildHostTextureTable({mipTexture}, {mipMaterial}, &budgetTable,
                                   nullptr, 32);
-  if (!budgetTable.textures.empty() || !budgetTable.texels.empty() ||
+  if (budgetTable.textures.size() != 2 || budgetTable.texels.size() != 20 ||
       budgetTable.sourceToTable.size() != 1 ||
-      budgetTable.sourceToTable[0] != -1 || budgetTable.matTex.empty() ||
-      budgetTable.matTex[0] != -1) {
+      budgetTable.sourceToTable[0] != 0 || budgetTable.matTex.empty() ||
+      budgetTable.matTex[0] != 0 || budgetTable.textures[0].width != 2 ||
+      budgetTable.textures[0].mipCount != 2 ||
+      budgetTable.textures[0].firstMip != 1 ||
+      budgetTable.textures[1].width != 1 || budgetTable.texels[0] != 128 ||
+      budgetTable.texels[16] != 64) {
+    std::fprintf(stderr, "shared RT texture byte budget level skip is incorrect\n");
+    return 1;
+  }
+  // ... and past its stored mips by box reduction; one that cannot fit even
+  // at 1x1 is still rejected.
+  lusdview::DrawTextureCPU noMipTexture = mipTexture;
+  noMipTexture.mipImages.clear();
+  lusdview::HostTextureTable reducedTable;
+  lusdview::BuildHostTextureTable({noMipTexture}, {mipMaterial}, &reducedTable,
+                                  nullptr, 16);
+  if (reducedTable.textures.size() != 1 || reducedTable.texels.size() != 16 ||
+      reducedTable.textures[0].width != 2 || reducedTable.textures[0].height != 2 ||
+      reducedTable.texels[0] != 255) {
+    std::fprintf(stderr, "shared RT texture byte budget box reduction is incorrect\n");
+    return 1;
+  }
+  lusdview::HostTextureTable rejectTable;
+  lusdview::BuildHostTextureTable({mipTexture}, {mipMaterial}, &rejectTable,
+                                  nullptr, 2);
+  if (!rejectTable.textures.empty() || !rejectTable.texels.empty() ||
+      rejectTable.sourceToTable.size() != 1 ||
+      rejectTable.sourceToTable[0] != -1 || rejectTable.matTex.empty() ||
+      rejectTable.matTex[0] != -1) {
     std::fprintf(stderr, "shared RT texture byte budget is incorrect\n");
     return 1;
   }

@@ -524,16 +524,19 @@ static float RtSrgbToLinear(float value) {
                            : std::pow((value + 0.055f) / 1.055f, 2.4f);
 }
 
-static void CachePackedDomeTextureProposal(const HostScene& scene, float* p) {
-  if (!p) return;
+// Also writes the 32 cell weights to cellWeights when given; returns whether
+// it cached a proposal.
+static bool CachePackedDomeTextureProposal(const HostScene& scene, float* p,
+                                           float* cellWeights = nullptr) {
+  if (!p) return false;
   const int textureId = static_cast<int>(p[2] + 0.5f);
   if (textureId < 0 || static_cast<size_t>(textureId) >= scene.textures.size())
-    return;
+    return false;
   const HostTextureDesc& td = scene.textures[static_cast<size_t>(textureId)];
-  if (td.width < 1 || td.height < 1 || td.offset < 0) return;
+  if (td.width < 1 || td.height < 1 || td.offset < 0) return false;
   const size_t required = static_cast<size_t>(td.offset) +
       static_cast<size_t>(td.width) * static_cast<size_t>(td.height) * 4u;
-  if (required > scene.texels.size()) return;
+  if (required > scene.texels.size()) return false;
   const bool rgbe = (static_cast<int>(p[1] + 0.5f) & (1 << 8)) != 0;
   auto texel = [&](int x, int y, int channel) {
     x = (x % td.width + td.width) % td.width;
@@ -584,11 +587,46 @@ static void CachePackedDomeTextureProposal(const HostScene& scene, float* p) {
     const float b = filtered(2) * p[18];
     const float weight = std::max(1.0e-6f,
         0.2126f * r + 0.7152f * g + 0.0722f * b);
+    if (cellWeights) cellWeights[cell] = weight;
     total += weight;
     maximum = std::max(maximum, weight);
   }
   p[51] = std::max(maximum, 1.0e-6f);
   p[79] = std::max(total, 1.0e-20f);
+  return true;
+}
+
+// The 8x4 environment proposal's cell weights from a dome's order-2 SH
+// irradiance (p[52..78]), rotation rows and color: the CUDA/HIP path tracer's
+// environment sampling distribution when the dome has no packed texture.
+static void ShEnvironmentCellWeights(const float* p, float out[32]) {
+  for (int cell = 0; cell < 32; ++cell) {
+    const int zCell = cell / 8;
+    const int phiCell = cell - zCell * 8;
+    const float z = -1.0f + 2.0f * (float(zCell) + 0.5f) / 4.0f;
+    const float phi = 6.28318530718f * (float(phiCell) + 0.5f) / 8.0f;
+    const float radial = std::sqrt(std::max(0.0f, 1.0f - z * z));
+    const float dx = radial * std::cos(phi);
+    const float dy = radial * std::sin(phi);
+    const float dz = z;
+    const float ex = p[40] * dx + p[41] * dy + p[42] * dz;
+    const float ey = p[44] * dx + p[45] * dy + p[46] * dz;
+    const float ez = p[48] * dx + p[49] * dy + p[50] * dz;
+    const float b[9] = {
+        0.282095f, 0.488603f * ey, 0.488603f * ez, 0.488603f * ex,
+        1.092548f * ex * ey, 1.092548f * ey * ez,
+        0.315392f * (3.0f * ez * ez - 1.0f),
+        1.092548f * ex * ez, 0.546274f * (ex * ex - ey * ey)};
+    float rgb[3] = {0.0f, 0.0f, 0.0f};
+    for (int k = 0; k < 9; ++k)
+      for (int c = 0; c < 3; ++c) rgb[c] += b[k] * p[52 + k * 3 + c];
+    for (int c = 0; c < 3; ++c)
+      rgb[c] = std::max(rgb[c], 0.0f) * p[16 + c];
+    const float weight = std::max(0.2126f * rgb[0] + 0.7152f * rgb[1] +
+                                      0.0722f * rgb[2],
+                                  1.0e-6f);
+    out[cell] = weight;
+  }
 }
 
 void PackRtLightParams(const DrawLightCPU& light, int mappedEnvmapTexture,
@@ -683,35 +721,13 @@ void PackRtLightParams(const DrawLightCPU& light, int mappedEnvmapTexture,
     // CUDA/HIP path tracer's 8x4 environment proposal. Both are invariant for
     // the packed dome; computing them here removes the per-path normalization
     // scan and enables exact low-cost rejection sampling.
+    float weights[32];
+    ShEnvironmentCellWeights(p, weights);
     float total = 0.0f;
     float maxWeight = 0.0f;
     for (int cell = 0; cell < 32; ++cell) {
-      const int zCell = cell / 8;
-      const int phiCell = cell - zCell * 8;
-      const float z = -1.0f + 2.0f * (float(zCell) + 0.5f) / 4.0f;
-      const float phi = 6.28318530718f * (float(phiCell) + 0.5f) / 8.0f;
-      const float radial = std::sqrt(std::max(0.0f, 1.0f - z * z));
-      const float dx = radial * std::cos(phi);
-      const float dy = radial * std::sin(phi);
-      const float dz = z;
-      const float ex = p[40] * dx + p[41] * dy + p[42] * dz;
-      const float ey = p[44] * dx + p[45] * dy + p[46] * dz;
-      const float ez = p[48] * dx + p[49] * dy + p[50] * dz;
-      const float b[9] = {
-          0.282095f, 0.488603f * ey, 0.488603f * ez, 0.488603f * ex,
-          1.092548f * ex * ey, 1.092548f * ey * ez,
-          0.315392f * (3.0f * ez * ez - 1.0f),
-          1.092548f * ex * ez, 0.546274f * (ex * ex - ey * ey)};
-      float rgb[3] = {0.0f, 0.0f, 0.0f};
-      for (int k = 0; k < 9; ++k)
-        for (int c = 0; c < 3; ++c) rgb[c] += b[k] * p[52 + k * 3 + c];
-      for (int c = 0; c < 3; ++c)
-        rgb[c] = std::max(rgb[c], 0.0f) * p[16 + c];
-      const float weight = std::max(0.2126f * rgb[0] + 0.7152f * rgb[1] +
-                                        0.0722f * rgb[2],
-                                    1.0e-6f);
-      total += weight;
-      maxWeight = std::max(maxWeight, weight);
+      total += weights[cell];
+      maxWeight = std::max(maxWeight, weights[cell]);
     }
     // The fourth component of the final rotation row is padding. Cache the
     // rejection envelope there so GPU environment sampling need not rescan all
@@ -857,6 +873,96 @@ void BuildHostTextureTable(const std::vector<DrawTextureCPU>& sourceTextures,
   size_t skippedUnused = 0;
   size_t skippedBudget = 0;
   bool budgetRejected = false;
+
+  // Under a texel budget, drop the same number of top mip levels from every
+  // regular texture (the fewest that fit), instead of packing textures at
+  // full size until the budget rejects the rest: a 4096^2 set that does not
+  // fit renders at 1024^2 rather than half untextured. Identical images are
+  // counted once (the same file bound as colour and data shares texels, see
+  // aliasTexels). UDIM and Ptex keep their own paths at full size.
+  // Bucket key for identical-texel detection: the size plus evenly spaced
+  // samples of the bytes, not every byte (a 4096^2 level is 64 MiB). Equal
+  // keys are only candidates: packing still compares every byte.
+  auto sampledKey = [](int width, int height, const std::vector<uint8_t>& bytes) {
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+    mix(static_cast<uint64_t>(width)); mix(static_cast<uint64_t>(height));
+    mix(bytes.size());
+    constexpr size_t kSamples = 512, kChunk = 8;
+    if (bytes.size() <= kSamples * kChunk) {
+      for (uint8_t b : bytes) mix(b);
+      return h;
+    }
+    const size_t step = (bytes.size() - kChunk) / (kSamples - 1);
+    for (size_t i = 0; i < kSamples; ++i) {
+      uint64_t v = 0;
+      std::memcpy(&v, bytes.data() + i * step, kChunk);
+      mix(v);
+    }
+    return h;
+  };
+  int levelSkip = 0;
+  if (maxTexelBytes > 0) {
+    struct LevelPlan { int width, height, levels; };
+    std::unordered_map<uint64_t, LevelPlan> planned;
+    for (size_t ti = 0; ti < sourceTextures.size(); ++ti) {
+      const DrawTextureCPU& tex = sourceTextures[ti];
+      if (!used[ti] || tex.isUdim || tex.isPtex) continue;
+      const int w = tex.image.width > 0 ? tex.image.width : tex.compressed.width;
+      const int h = tex.image.height > 0 ? tex.image.height : tex.compressed.height;
+      if (w <= 0 || h <= 0) continue;
+      const size_t stored = tex.isHDR ? 0
+                            : (!tex.mipImages.empty() ? tex.mipImages.size()
+                                                      : tex.compressed.mips.size());
+      const std::vector<uint8_t>& src =
+          !tex.image.data.empty() ? tex.image.data : tex.compressed.data;
+      uint64_t key = sampledKey(w, h, src);
+      if (tex.isHDR) key ^= tex.srgb ? 0x5bd1e995ull : 0x27d4eb2full;  // packed per encoding
+      planned.emplace(key, LevelPlan{w, h, 1 + static_cast<int>(stored)});
+    }
+    auto bytesAt = [&](int skip) {
+      size_t total = 0;
+      for (const auto& entry : planned) {
+        const LevelPlan& t = entry.second;
+        const int last = std::max(t.levels - 1, skip);
+        for (int level = skip; level <= last; ++level)
+          total += size_t(std::max(1, t.width >> level)) *
+                   size_t(std::max(1, t.height >> level)) * 4u;
+      }
+      return total;
+    };
+    constexpr int kMaxLevelSkip = 16;
+    const size_t full = bytesAt(0);
+    while (levelSkip < kMaxLevelSkip && bytesAt(levelSkip) > maxTexelBytes) ++levelSkip;
+    if (levelSkip > 0)
+      LOGI("RT texture table: %zu textures, %.1f MiB at full size > %.1f MiB "
+           "budget; packed from mip level %d (%.1f MiB)",
+           planned.size(), double(full) / (1024.0 * 1024.0),
+           double(maxTexelBytes) / (1024.0 * 1024.0), levelSkip,
+           double(bytesAt(levelSkip)) / (1024.0 * 1024.0));
+  }
+  // 2x2 box reduction of an RGBA8 image (odd edges clamp).
+  auto halveImage = [](const light3d::Image& src) {
+    light3d::Image dst;
+    dst.width = std::max(1, src.width / 2);
+    dst.height = std::max(1, src.height / 2);
+    dst.channels = 4;
+    dst.data.resize(size_t(dst.width) * size_t(dst.height) * 4u);
+    for (int y = 0; y < dst.height; ++y)
+      for (int x = 0; x < dst.width; ++x)
+        for (int c = 0; c < 4; ++c) {
+          unsigned sum = 0;
+          for (int dy = 0; dy < 2; ++dy)
+            for (int dx = 0; dx < 2; ++dx) {
+              const int sx = std::min(2 * x + dx, src.width - 1);
+              const int sy = std::min(2 * y + dy, src.height - 1);
+              sum += src.data[(size_t(sy) * size_t(src.width) + size_t(sx)) * 4u + c];
+            }
+          dst.data[(size_t(y) * size_t(dst.width) + size_t(x)) * 4u + c] =
+              static_cast<uint8_t>((sum + 2u) / 4u);
+        }
+    return dst;
+  };
   std::unordered_map<uint64_t, std::vector<int>> packedTextureCandidates;
   size_t deduplicated = 0;
 
@@ -895,33 +1001,17 @@ void BuildHostTextureTable(const std::vector<DrawTextureCPU>& sourceTextures,
     }
     return decoded;
   };
-  auto hashBytes = [](uint64_t h, const uint8_t* data, size_t size) {
-    constexpr uint64_t kFnvOffset = 1469598103934665603ull;
-    if (h == 0) h = kFnvOffset;
-    for (size_t i = 0; i < size; ++i) {
-      h ^= static_cast<uint64_t>(data[i]);
-      h *= 1099511628211ull;
-    }
-    return h;
-  };
-  auto imageHash = [&](uint64_t h, const light3d::Image& image) {
-    h = hashBytes(h, reinterpret_cast<const uint8_t*>(&image.width),
-                  sizeof(image.width));
-    h = hashBytes(h, reinterpret_cast<const uint8_t*>(&image.height),
-                  sizeof(image.height));
-    h = hashBytes(h, reinterpret_cast<const uint8_t*>(&image.channels),
-                  sizeof(image.channels));
-    return hashBytes(h, image.data.data(), image.data.size());
-  };
-  auto samePackedTexture = [&](int baseId, const light3d::Image& image,
-                               const std::vector<light3d::Image>& mips,
-                               const DrawTextureCPU& tex) {
+  // Same texels (every level) as the packed texture baseId. Sampling state
+  // (sRGB decode, wrap) lives in the descriptor, so it is compared apart.
+  auto samePackedTexels = [&](int baseId, const light3d::Image& image,
+                              const std::vector<light3d::Image>& mips,
+                              const DrawTextureCPU& tex) {
     if (baseId < 0 || static_cast<size_t>(baseId) >= out->textures.size())
       return false;
     const HostTextureDesc* desc = &out->textures[static_cast<size_t>(baseId)];
     if (desc->width != image.width || desc->height != image.height ||
-        desc->srgb != (tex.srgb ? 1 : 0) || desc->wrapS != tex.wrapS ||
-        desc->wrapT != tex.wrapT || desc->mipCount != int(mips.size() + 1))
+        desc->isPtex != (tex.isPtex ? 1 : 0) ||
+        desc->mipCount != int(mips.size() + 1))
       return false;
     const light3d::Image* level = &image;
     for (size_t i = 0; i <= mips.size(); ++i) {
@@ -940,6 +1030,31 @@ void BuildHostTextureTable(const std::vector<DrawTextureCPU>& sourceTextures,
       level = &mips[i];
     }
     return true;
+  };
+  auto sameSampling = [&](int baseId, const DrawTextureCPU& tex) {
+    const HostTextureDesc& desc = out->textures[static_cast<size_t>(baseId)];
+    return desc.srgb == (tex.srgb ? 1 : 0) && desc.wrapS == tex.wrapS &&
+           desc.wrapT == tex.wrapT;
+  };
+  // New descriptors for baseId's texels and mip chain with tex's sampling
+  // state: the same image bound as colour (sRGB) and as data (linear), or
+  // with other wrap modes, keeps one copy of its texels.
+  auto aliasTexels = [&](int baseId, const DrawTextureCPU& tex) {
+    const int id = static_cast<int>(out->textures.size());
+    std::vector<HostTextureDesc> chain;
+    for (int level = baseId; level >= 0;) {
+      chain.push_back(out->textures[static_cast<size_t>(level)]);
+      level = chain.back().firstMip;
+    }
+    for (size_t k = 0; k < chain.size(); ++k) {
+      HostTextureDesc td = chain[k];
+      td.wrapS = tex.wrapS;
+      td.wrapT = tex.wrapT;
+      td.srgb = tex.srgb ? 1 : 0;
+      td.firstMip = k + 1 < chain.size() ? id + static_cast<int>(k) + 1 : -1;
+      out->textures.push_back(td);
+    }
+    return id;
   };
   auto appendImage = [&](const light3d::Image& image,
                          const std::vector<light3d::Image>& sourceMips,
@@ -1086,24 +1201,42 @@ void BuildHostTextureTable(const std::vector<DrawTextureCPU>& sourceTextures,
         image = &hdrPacked;
         mips = &kNoMips;  // the stored chain was built from the fallback
       }
-      uint64_t hash = imageHash(0, *image);
-      for (const light3d::Image& mip : *mips) hash = imageHash(hash, mip);
-      hash = hashBytes(hash, reinterpret_cast<const uint8_t*>(&tex.wrapS),
-                       sizeof(tex.wrapS));
-      hash = hashBytes(hash, reinterpret_cast<const uint8_t*>(&tex.wrapT),
-                       sizeof(tex.wrapT));
-      hash = hashBytes(hash, reinterpret_cast<const uint8_t*>(&tex.srgb),
-                       sizeof(tex.srgb));
+      light3d::Image reducedBase;
+      std::vector<light3d::Image> reducedMips;
+      if (levelSkip > 0 && !tex.isPtex && image->width > 1 && image->height > 1) {
+        const int stored = static_cast<int>(mips->size());
+        if (levelSkip <= stored) {
+          reducedBase = (*mips)[static_cast<size_t>(levelSkip - 1)];
+          reducedMips.assign(mips->begin() + levelSkip, mips->end());
+        } else {
+          reducedBase = stored > 0 ? mips->back() : *image;
+          for (int level = stored; level < levelSkip; ++level)
+            reducedBase = halveImage(reducedBase);
+        }
+        image = &reducedBase;
+        mips = &reducedMips;
+      }
+      uint64_t hash = sampledKey(image->width, image->height, image->data);
+      for (const light3d::Image& mip : *mips)
+        hash = hash * 31u + sampledKey(mip.width, mip.height, mip.data);
       int tableId = -1;
+      bool aliased = false;
       auto candidates = packedTextureCandidates.find(hash);
       if (candidates != packedTextureCandidates.end()) {
         for (int candidate : candidates->second) {
-          if (samePackedTexture(candidate, *image, *mips, tex)) {
+          if (!samePackedTexels(candidate, *image, *mips, tex)) continue;
+          if (sameSampling(candidate, tex)) {
             tableId = candidate;
-            ++deduplicated;
-            break;
+          } else if (!tex.isPtex) {
+            tableId = aliasTexels(candidate, tex);
+            aliased = true;
+          } else {
+            continue;  // Ptex atlases share only with identical descriptors
           }
+          ++deduplicated;
+          break;
         }
+        if (aliased) candidates->second.push_back(tableId);
       }
       if (tableId < 0) {
         tableId = appendImage(*image, *mips, tex, static_cast<int>(ti));
@@ -1503,6 +1636,35 @@ std::vector<DrawMeshCPU> BuildNonMeshRtProxyMeshes(const DrawScene& scene,
     flush();
   }
   return proxies;
+}
+
+// After the light records: the environment proposal of the dome the path
+// tracer samples (the first type-6 record with a cached total, as
+// ptEnvironmentWeightTotal picks it) as 32 cell weights then their running
+// sums (kRtEnvironmentTableFloats). The kernel draws a cell by binary search
+// instead of rejection sampling, which evaluated the environment once per
+// trial (max/mean trials per sample). Absent (no floats) without such a dome.
+static void AppendEnvironmentProposalTable(HostScene& hs) {
+  for (int i = 0; i < hs.numLights; ++i) {
+    float* p = &hs.lightParams[static_cast<size_t>(i) * kRtLightParamFloats];
+    if (static_cast<int>(p[0] + 0.5f) != 6 || !(p[79] > 0.0f)) continue;
+    float weights[32];
+    float saved[2] = {p[51], p[79]};
+    // p[79] > 0 means one of the two proposals was cached: the texture one
+    // when it applies (it overrides the SH one), else the SH one.
+    if (!CachePackedDomeTextureProposal(hs, p, weights)) ShEnvironmentCellWeights(p, weights);
+    p[51] = saved[0];
+    p[79] = saved[1];
+    const size_t base = static_cast<size_t>(hs.numLights) * kRtLightParamFloats;
+    hs.lightParams.resize(base + kRtEnvironmentTableFloats, 0.0f);
+    float running = 0.0f;
+    for (int c = 0; c < 32; ++c) {
+      running += weights[c];
+      hs.lightParams[base + c] = weights[c];
+      hs.lightParams[base + 32 + c] = running;
+    }
+    return;
+  }
 }
 
 bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
@@ -2196,6 +2358,7 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
       CachePackedDomeTextureProposal(
           *out, &out->lightParams[i * kRtLightParamFloats]);
   }
+  AppendEnvironmentProposalTable(*out);
   if (recordRefit) refitOut->valid = true;
   return true;
 }

@@ -9,6 +9,9 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <string>
+#include <thread>
+#include <vector>
 
 #include "hipew.h"
 #include "displacement_bake.hh"
@@ -36,7 +39,10 @@ struct Cam {
   float lens[4];       // focus distance, aperture radius, enabled, reserved
   float pathLimits[4]; // SSS events, volume events, motion segments, variance
   float context[4];    // MaterialX time, frame, reserved, reserved
+  float sampleBatch[4];  // path tracing: samples this launch (x), reserved
+  float sampleJitter[2 * kRtMaxSampleBatch];  // their Halton offsets (x, y)
 };
+
 
 // Trace kernel source, shared with the CUDA backend (compiled at runtime by
 // hiprtc here, NVRTC there).
@@ -96,6 +102,118 @@ int HipRuntimeInit(unsigned int mask) {
   } while (0)
 
 
+// LUSDVIEW_HIP_PHASE_PROFILE=1: compile the path stage with LU_PHASE_PROFILE
+// and print where its wave time goes after each trace.
+bool PhaseProfileEnabled() {
+  const char* v = std::getenv("LUSDVIEW_HIP_PHASE_PROFILE");
+  return v && *v && *v != '0';
+}
+
+// Compiles the kernel source with hiprtc (plus `define`, and any space-separated
+// LUSDVIEW_HIP_COMPILE_FLAGS for tuning experiments) and loads its `trace`.
+// LUSDVIEW_HIP_COMPILE_LOG=1 prints the compiler log (e.g. with
+// -Rpass-analysis=kernel-resource-usage); LUSDVIEW_HIP_CODE_DUMP=<prefix>
+// writes <prefix><stage>.co for llvm-readelf --notes.
+bool CompileHipStage(const char* source, const char* sourceName, const char* stage,
+                     const char* define, hipModule_t* moduleOut, hipFunction_t* fnOut,
+                     size_t* codeBytes, std::string* err) {
+  hiprtcProgram prog = nullptr;
+  if (hiprtcCreateProgram(&prog, source, sourceName, 0, nullptr, nullptr) != HIPRTC_SUCCESS) {
+    if (err) *err = std::string("hiprtcCreateProgram failed for ") + sourceName;
+    return false;
+  }
+  std::vector<std::string> optStore{"-ffast-math"};
+  if (define && *define) optStore.push_back(define);
+  if (std::strcmp(stage, "path") == 0 && PhaseProfileEnabled()) optStore.push_back("-DLU_PHASE_PROFILE");
+  // The path phases read their scene inputs from luPtScene (PtScene above)
+  // when the runtime can write a module global.
+  if (std::strcmp(stage, "path") == 0 && hipModuleGetGlobal) optStore.push_back("-DLU_PT_GLOBAL");
+  if (const char* extra = std::getenv("LUSDVIEW_HIP_COMPILE_FLAGS")) {
+    std::string tok;
+    for (const char* c = extra;; ++c) {
+      if (*c == ' ' || *c == '\0') {
+        if (!tok.empty()) optStore.push_back(tok);
+        tok.clear();
+        if (*c == '\0') break;
+      } else {
+        tok += *c;
+      }
+    }
+  }
+  std::vector<const char*> opts;
+  for (const std::string& o : optStore) opts.push_back(o.c_str());
+  const hiprtcResult nr = hiprtcCompileProgram(prog, static_cast<int>(opts.size()), opts.data());
+  size_t logSize = 0;
+  hiprtcGetProgramLogSize(prog, &logSize);
+  std::string log(logSize, '\0');
+  if (logSize) hiprtcGetProgramLog(prog, &log[0]);
+  if (!log.empty() && log.back() == '\0') log.pop_back();
+  if (nr != HIPRTC_SUCCESS) {
+    hiprtcDestroyProgram(&prog);
+    if (err) *err = std::string("hiprtc compile failed (") + stage + "):\n" + log;
+    return false;
+  }
+  if (std::getenv("LUSDVIEW_HIP_COMPILE_LOG"))
+    std::fprintf(stderr, "[hip_raytracer] %s compile log:\n%s\n", stage, log.c_str());
+  size_t codeSize = 0;
+  if (hiprtcGetCodeSize(prog, &codeSize) != HIPRTC_SUCCESS || codeSize == 0) {
+    hiprtcDestroyProgram(&prog);
+    if (err) *err = std::string("hiprtc produced no code object (") + stage + ")";
+    return false;
+  }
+  std::string code(codeSize, '\0');
+  const bool got = hiprtcGetCode(prog, &code[0]) == HIPRTC_SUCCESS;
+  hiprtcDestroyProgram(&prog);
+  if (!got) {
+    if (err) *err = std::string("hiprtc code extraction failed (") + stage + ")";
+    return false;
+  }
+  if (const char* dump = std::getenv("LUSDVIEW_HIP_CODE_DUMP")) {
+    if (*dump)
+      std::ofstream(std::string(dump) + stage + ".co", std::ios::binary)
+          .write(code.data(), static_cast<std::streamsize>(code.size()));
+  }
+  hipModule_t mod = nullptr;
+  if (hipModuleLoadData(&mod, code.data()) != hipSuccess) {
+    if (err) *err = std::string("HIP runtime rejected the code object (") + stage + ")";
+    return false;
+  }
+  hipFunction_t fn = nullptr;
+  if (hipModuleGetFunction(&fn, mod, "trace") != hipSuccess) {
+    hipModuleUnload(mod);
+    if (err) *err = std::string("HIP module has no trace entry point (") + stage + ")";
+    return false;
+  }
+  *moduleOut = mod;
+  *fnOut = fn;
+  if (codeBytes) *codeBytes = codeSize;
+  return true;
+}
+
+// Both stage programs: preview (LU_STAGE_PREVIEW) and path tracing
+// (LU_STAGE_PATH), compiled concurrently.
+bool CompileHipStages(const char* source, const char* sourceName, hipModule_t modules[2],
+                      hipFunction_t fns[2], size_t* codeBytes, std::string* err) {
+  std::string errs[2];
+  size_t bytes[2] = {0, 0};
+  bool ok[2] = {false, false};
+  std::thread pathThread([&] {
+    ok[1] = CompileHipStage(source, sourceName, "path", "-DLU_STAGE_PATH", &modules[1], &fns[1],
+                            &bytes[1], &errs[1]);
+  });
+  ok[0] = CompileHipStage(source, sourceName, "preview", "-DLU_STAGE_PREVIEW", &modules[0],
+                          &fns[0], &bytes[0], &errs[0]);
+  pathThread.join();
+  if (!ok[0] || !ok[1]) {
+    for (int i = 0; i < 2; ++i)
+      if (ok[i]) hipModuleUnload(modules[i]);
+    if (err) *err = !ok[0] ? errs[0] : errs[1];
+    return false;
+  }
+  if (codeBytes) *codeBytes = bytes[0] + bytes[1];
+  return true;
+}
+
 }  // namespace
 
 HipRayTracer::~HipRayTracer() {
@@ -107,8 +225,11 @@ void HipRayTracer::freeRuntime() {
   if (stream_) hipStreamDestroy(reinterpret_cast<hipStream_t>(stream_));
   if (hostOut_) hipHostFree(hostOut_);
   if (module_) hipModuleUnload(reinterpret_cast<hipModule_t>(module_));
+  if (pathModule_) hipModuleUnload(reinterpret_cast<hipModule_t>(pathModule_));
   module_ = nullptr;
   kernel_ = nullptr;
+  pathModule_ = nullptr;
+  pathKernel_ = nullptr;
   stream_ = nullptr;
   hostOut_ = nullptr;
   hostOutCap_ = 0;
@@ -214,40 +335,17 @@ bool HipRayTracer::init(std::string* err) {
   // hiprtc compile the kernel. No --offload-arch is passed: hiprtc targets the
   // current device automatically. (Unlike NVRTC there is no PTX step; hiprtc
   // emits a loadable code object directly.)
-  hiprtcProgram prog;
-  if (hiprtcCreateProgram(&prog, kKernelSrc, "trace.hip", 0, nullptr, nullptr) !=
-      HIPRTC_SUCCESS) {
-    if (err) *err = "hiprtcCreateProgram failed";
-    return false;
-  }
-  const char* opts[] = {"-ffast-math"};
-  // LUSDVIEW_RT_TIMING=1 also reports the hiprtc compile and module load time
-  // (paid on every start: the HIP code object is not cached).
   const auto compileBegin = std::chrono::steady_clock::now();
-  hiprtcResult nr = hiprtcCompileProgram(prog, 1, opts);
-  if (nr != HIPRTC_SUCCESS) {
-    size_t logSize = 0;
-    hiprtcGetProgramLogSize(prog, &logSize);
-    std::string log(logSize, '\0');
-    if (logSize) hiprtcGetProgramLog(prog, &log[0]);
-    if (err) *err = "hiprtc compile failed:\n" + log;
-    hiprtcDestroyProgram(&prog);
-    return false;
-  }
+  hipModule_t modules[2] = {nullptr, nullptr};
+  hipFunction_t fns[2] = {nullptr, nullptr};
   size_t codeSize = 0;
-  hiprtcGetCodeSize(prog, &codeSize);
-  std::string code(codeSize, '\0');
-  hiprtcGetCode(prog, &code[0]);
-  hiprtcDestroyProgram(&prog);
-
-  hipModule_t mod;
-  CU_OK(hipModuleLoadData(&mod, code.c_str()), "hipModuleLoadData");
-  module_ = mod;
-  hipFunction_t fn;
-  CU_OK(hipModuleGetFunction(&fn, mod, "trace"), "hipModuleGetFunction(trace)");
-  kernel_ = fn;
+  if (!CompileHipStages(kKernelSrc, "trace.hip", modules, fns, &codeSize, err)) return false;
+  module_ = modules[0];
+  kernel_ = fns[0];
+  pathModule_ = modules[1];
+  pathKernel_ = fns[1];
   if (std::getenv("LUSDVIEW_RT_TIMING")) {
-    std::fprintf(stderr, "[hip_raytracer] kernel compile+load: %.1f ms (%zu KB code)\n",
+    std::fprintf(stderr, "[hip_raytracer] kernel compile+load: %.1f ms (%zu KB code, 2 stages)\n",
                  std::chrono::duration<double, std::milli>(
                      std::chrono::steady_clock::now() - compileBegin).count(),
                  codeSize / 1024);
@@ -288,59 +386,27 @@ bool HipRayTracer::reloadKernel(const std::string& sourcePath,
   NormalizeKernelSource(&source);
   CU_OK(hipSetDevice(device_), "hipSetDevice live reload");
   const auto started = std::chrono::steady_clock::now();
-  hiprtcProgram program = nullptr;
-  if (hiprtcCreateProgram(&program, source.c_str(), sourcePath.c_str(), 0,
-                          nullptr, nullptr) != HIPRTC_SUCCESS) {
-    if (err) *err = "hiprtcCreateProgram failed for " + sourcePath;
-    return false;
-  }
-  const char* options[] = {"-ffast-math"};
-  const hiprtcResult compileResult = hiprtcCompileProgram(program, 1, options);
-  if (compileResult != HIPRTC_SUCCESS) {
-    size_t logSize = 0;
-    hiprtcGetProgramLogSize(program, &logSize);
-    std::string log(logSize, '\0');
-    if (logSize) hiprtcGetProgramLog(program, log.data());
-    if (!log.empty() && log.back() == '\0') log.pop_back();
-    hiprtcDestroyProgram(&program);
-    if (err) *err = "hiprtc live compile failed:\n" + log;
-    return false;
-  }
-  size_t codeSize = 0;
-  if (hiprtcGetCodeSize(program, &codeSize) != HIPRTC_SUCCESS || codeSize == 0) {
-    hiprtcDestroyProgram(&program);
-    if (err) *err = "hiprtc live compile produced no code object";
-    return false;
-  }
-  std::string code(codeSize, '\0');
-  if (hiprtcGetCode(program, code.data()) != HIPRTC_SUCCESS) {
-    hiprtcDestroyProgram(&program);
-    if (err) *err = "hiprtc live code extraction failed";
-    return false;
-  }
-  hiprtcDestroyProgram(&program);
-
-  hipModule_t replacement = nullptr;
-  if (hipModuleLoadData(&replacement, code.data()) != hipSuccess) {
-    if (err) *err = "HIP runtime rejected live-compiled code object";
-    return false;
-  }
-  hipFunction_t replacementKernel = nullptr;
-  if (hipModuleGetFunction(&replacementKernel, replacement, "trace") !=
-      hipSuccess) {
-    hipModuleUnload(replacement);
-    if (err) *err = "live HIP module has no trace entry point";
+  hipModule_t modules[2] = {nullptr, nullptr};
+  hipFunction_t fns[2] = {nullptr, nullptr};
+  std::string compileErr;
+  if (!CompileHipStages(source.c_str(), sourcePath.c_str(), modules, fns, nullptr, &compileErr)) {
+    if (err) *err = "hiprtc live compile failed:\n" + compileErr;
     return false;
   }
   if (hipDeviceSynchronize() != hipSuccess) {
-    hipModuleUnload(replacement);
+    hipModuleUnload(modules[0]);
+    hipModuleUnload(modules[1]);
     if (err) *err = "HIP synchronization failed before kernel swap";
     return false;
   }
   hipModule_t previous = reinterpret_cast<hipModule_t>(module_);
-  module_ = replacement;
-  kernel_ = replacementKernel;
+  hipModule_t previousPath = reinterpret_cast<hipModule_t>(pathModule_);
+  module_ = modules[0];
+  kernel_ = fns[0];
+  pathModule_ = modules[1];
+  pathKernel_ = fns[1];
   hipModuleUnload(previous);
+  if (previousPath) hipModuleUnload(previousPath);
   ++kernelGeneration_;
   lastKernelCompileMs_ = std::chrono::duration<double, std::milli>(
                              std::chrono::steady_clock::now() - started)
@@ -816,7 +882,7 @@ bool HipRayTracer::trace(const float invViewProj[16], const float viewProj[16],
         }
         pointCount_ = static_cast<int>(count);
         sampleIdx = s;
-        CU_OK(hipModuleLaunchKernel(reinterpret_cast<hipFunction_t>(kernel_), gx, gy,
+        CU_OK(hipModuleLaunchKernel(reinterpret_cast<hipFunction_t>(StageKernel(cam)), gx, gy,
                                     1, 8, 8, 1, 0, nullptr, args, nullptr),
               "hipModuleLaunchKernel Gaussian paging");
         CU_OK(hipDeviceSynchronize(), "hipDeviceSynchronize Gaussian paging");
@@ -869,28 +935,67 @@ bool HipRayTracer::trace(const float invViewProj[16], const float viewProj[16],
                         samples > static_cast<int>(pathTrace->minSamples);
   const int convergenceInterval =
       std::max(8, static_cast<int>(pathTrace ? pathTrace->minSamples / 4u : 8u));
-  for (int s = 0; s < samples; ++s) {
+  // Path tracing without convergence checks takes several samples per launch
+  // (RtSampleBatch, sized from the first launch's time).
+  if (StageKernel(cam) == pathKernel_ && hipModuleGetGlobal) {
+    // Same values trace() passes its path phases (kernel: LU_PT_GLOBAL).
+    auto addr = [](const void* p) { return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p)); };
+    RtPathScene ps{};
+    ps.tris = addr(dT); ps.nrms = addr(dN); ps.cols = addr(dC); ps.mats = addr(dM);
+    ps.backMats = addr(dBM); ps.matPbr = addr(dMP); ps.matLightRt = addr(dML);
+    ps.matGraph = addr(dMG); ps.numMats = numMats;
+    ps.lightParams = addr(dLP); ps.numLights = numLights;
+    ps.matTex = addr(dMT); ps.matTexParam = addr(dMTP); ps.texels = addr(dTx);
+    ps.textures = addr(dTD); ps.numTextures = numTextures;
+    ps.uvs = addr(dU); ps.uvs1 = addr(dU1); ps.blas = addr(dBl); ps.tlas = addr(dTl);
+    ps.insts = addr(dI);
+    ps.geomProps = addr(dGeomPropDesc); ps.geomPropValues = addr(dGeomPropValues);
+    ps.geomPropCount = geomPropCount_;
+    ps.gsS = addr(dPC); ps.gsN = addr(dPR); ps.gsC = addr(dPO); ps.gsF = addr(dPA);
+    RtFillPathSceneLimits(&ps, cam.clear, cam.lens, cam.pathLimits, cam.context,
+                          pointCount_, pointChunkCount_);
+    hipDeviceptr_t dScene = 0;
+    size_t sceneBytes = 0;
+    CU_OK(hipModuleGetGlobal(&dScene, &sceneBytes, reinterpret_cast<hipModule_t>(pathModule_),
+                             "luPtScene"),
+          "hipModuleGetGlobal(luPtScene)");
+    if (sceneBytes != sizeof(ps)) {
+      if (err) *err = "luPtScene size mismatch";
+      return false;
+    }
+    CU_OK(hipMemcpyHtoD(dScene, &ps, sizeof(ps)), "hipMemcpyHtoD(luPtScene)");
+  }
+  const bool batched = productionPath && !adaptive && samples > 1;
+  int batch = 1;
+  for (int s = 0; s < samples;) {
+    const int n = batched ? std::min(batch, samples - s) : 1;
     float jx, jy;
     const int absoluteSample = static_cast<int>(start) + s;
     RtPixelJitter(absoluteSample, numSamples, &jx, &jy);
     cam.sceneMin[3] = jx;
     cam.sceneExtent[3] = jy;
+    cam.sampleBatch[0] = static_cast<float>(n);
+    RtSampleJitter(absoluteSample, n, numSamples, cam.sampleJitter);
     sampleIdx = absoluteSample;
     auto t0 = std::chrono::steady_clock::now();
-    CU_OK(hipModuleLaunchKernel(reinterpret_cast<hipFunction_t>(kernel_), gx, gy, 1,
+    CU_OK(hipModuleLaunchKernel(reinterpret_cast<hipFunction_t>(StageKernel(cam)), gx, gy, 1,
                                 8, 8, 1, 0,
                                 reinterpret_cast<hipStream_t>(stream_), args,
                                 nullptr),
           "hipModuleLaunchKernel");
-    if (rtTiming) {
+    if (rtTiming || (batched && s == 0)) {
       CU_OK(hipDeviceSynchronize(), "hipDeviceSynchronize");
       auto t1 = std::chrono::steady_clock::now();
       double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-      traceMsTotal += ms;
-      std::fprintf(stderr, "[hip_raytracer] trace pass %d/%d: %.1f ms (%dx%d)\n",
-                   s + 1, samples, ms, w, h);
+      if (batched && s == 0) batch = RtSampleBatch(ms / n);
+      if (rtTiming) {
+        traceMsTotal += ms;
+        std::fprintf(stderr, "[hip_raytracer] trace pass %d-%d/%d: %.1f ms (%dx%d)\n",
+                     s + 1, s + n, samples, ms, w, h);
+      }
     }
-    const int completed = absoluteSample + 1;
+    s += n;
+    const int completed = absoluteSample + n;
     if (adaptive && completed >= static_cast<int>(pathTrace->minSamples) &&
         completed % convergenceInterval == 0) {
       if (!rtTiming)
@@ -943,6 +1048,32 @@ bool HipRayTracer::trace(const float invViewProj[16], const float viewProj[16],
                  "[hip_raytracer] %d pass(es): %.1f ms total, %.1f ms/pass (%dx%d)\n",
                  completedSamples, traceMsTotal,
                  traceMsTotal / double(completedSamples), w, h);
+  }
+  if (PhaseProfileEnabled() && pathModule_ && hipModuleGetGlobal) {
+    // Per-phase wave clocks accumulated by the LU_PHASE_PROFILE path stage.
+    hipDeviceptr_t dProf = 0;
+    size_t profBytes = 0;
+    unsigned long long prof[32] = {};
+    if (hipModuleGetGlobal(&dProf, &profBytes, reinterpret_cast<hipModule_t>(pathModule_),
+                           "luPhaseProf") == hipSuccess &&
+        profBytes == sizeof(prof) && hipMemcpyDtoH(prof, dProf, sizeof(prof)) == hipSuccess) {
+      static const char* kNames[16] = {"intersect", "splat", "arrive", "miss", "material",
+                                       "shade-light", "eval", "shadow", "shade-env", "shade-bsdf",
+                                       "  bvh closest", "  bvh any-hit", "  graph", "path total",
+                                       "", ""};
+      const double total = prof[13] ? static_cast<double>(prof[13]) : 1.0;
+      std::fprintf(stderr, "[hip_raytracer] phase profile (wave clocks, %% of path total):\n");
+      std::fprintf(stderr, "  BLAS visits: closest %.3e nodes %.3e tris, any-hit %.3e nodes %.3e tris\n",
+                   static_cast<double>(prof[14]), static_cast<double>(prof[15]),
+                   static_cast<double>(prof[30]), static_cast<double>(prof[31]));
+      std::fprintf(stderr, "  BLAS entries: closest %.3e\n", static_cast<double>(prof[28]));
+      for (int i = 0; i < 14; ++i) {
+        if (!prof[i] || !kNames[i][0]) continue;
+        std::fprintf(stderr, "  %-14s %6.1f%%  %.3e clk  %.0f clk/call\n", kNames[i],
+                     100.0 * static_cast<double>(prof[i]) / total, static_cast<double>(prof[i]),
+                     static_cast<double>(prof[i]) / static_cast<double>(prof[16 + i] ? prof[16 + i] : 1));
+      }
+    }
   }
   if (renderedSamples)
     *renderedSamples = start + static_cast<uint32_t>(completedSamples);

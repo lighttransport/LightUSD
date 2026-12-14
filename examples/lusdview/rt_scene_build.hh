@@ -25,6 +25,9 @@ namespace lusdview {
 // and 7 rows carrying the order-2 SH irradiance (27 floats, coeff-major RGB;
 // the RT surface ambient term).
 constexpr int kRtLightParamFloats = 80;
+// Optional table after the light records (see AppendEnvironmentProposalTable):
+// 32 environment cell weights, then their 32 running sums.
+constexpr int kRtEnvironmentTableFloats = 64;
 constexpr int kMaxRtLinkedLights = 32;
 
 // Pack a DrawLightCPU into the vec4-friendly RT light layout. `mappedEnvmapTexture`
