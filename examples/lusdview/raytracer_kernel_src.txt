@@ -231,11 +231,32 @@ typedef struct PtGraphRec {
   F4 vals[LIGHTUSD_GPU_GRAPH_MAX_NODES];  // node values of request cur
 } PtGraphRec;
 #if defined(LU_WF_KERNEL)
-__device__ PtGraphRec* luWfGraph;
-__device__ int luWfGraphPixel(){
-  return (int)((blockIdx.y*blockDim.y+threadIdx.y)*(gridDim.x*blockDim.x)+
-               blockIdx.x*blockDim.x+threadIdx.x);
+// Wavefront queues: before each phase, pt_wf_compact lists the pixels in the
+// phase's stage (items[stage*cap ...], count[stage]); the phase's threads then
+// take consecutive list entries, so warps hold only paths with work to do.
+typedef struct LuWfQueue { unsigned* items; unsigned* count; unsigned cap; } LuWfQueue;
+__device__ LuWfQueue luWfQ;
+// The pixel a wavefront thread works on (records are indexed per pixel).
+__shared__ int luWfCur[64];
+__device__ int luWfTid(){return (int)(threadIdx.y*blockDim.x+threadIdx.x);}
+// Pick this thread's pixel: entry t of the stage's list (stage >= 0 with a
+// bound queue), else the launch grid position. False: no pixel.
+__device__ bool luWfPick(int W,int H,int stage,int* px,int* py){
+  int p;
+  if(stage>=0&&luWfQ.items){
+    unsigned t=(blockIdx.y*gridDim.x+blockIdx.x)*(blockDim.x*blockDim.y)+(unsigned)luWfTid();
+    if(t>=luWfQ.count[stage])return false;
+    p=(int)luWfQ.items[(unsigned)stage*luWfQ.cap+t];
+  }else{
+    int x=blockIdx.x*blockDim.x+threadIdx.x,y=blockIdx.y*blockDim.y+threadIdx.y;
+    if(x>=W||y>=H)return false;
+    p=y*W+x;
+  }
+  luWfCur[luWfTid()]=p;*px=p%W;*py=p/W;
+  return true;
 }
+__device__ PtGraphRec* luWfGraph;
+__device__ int luWfGraphPixel(){return luWfCur[luWfTid()];}
 // Keys compare bitwise: a record pass can produce NaN arguments (e.g. a
 // zero normal-map answer normalized), and NaN never compares equal.
 __device__ bool luFEq(float a,float b){return __float_as_uint(a)==__float_as_uint(b);}
@@ -1149,10 +1170,7 @@ typedef struct PtCutout {
 #if defined(LU_WF_KERNEL)
 __device__ PtCutout* luWfCutout;
 __device__ int luWfGraphs;  // host: scene has graph-driven mask cutouts (can defer)
-__device__ int luWfPixel(){
-  return (int)((blockIdx.y*blockDim.y+threadIdx.y)*(gridDim.x*blockDim.x)+
-               blockIdx.x*blockDim.x+threadIdx.x);
-}
+__device__ int luWfPixel(){return luWfCur[luWfTid()];}
 #endif
 #if defined(LU_WF_KERNEL) && (LU_WF_KERNEL == 1 || LU_WF_KERNEL == 3 || LU_WF_KERNEL == 4)
 #define LU_WF_DEFER_CUTOUT 1
@@ -3866,7 +3884,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_intersect(LU_DEV const float* tris
                                  LU_DEV const GeomPropDesc* geomProps,
                                  LU_DEV const float* geomPropValues,
                                  int geomPropCount){
-  int px=blockIdx.x*blockDim.x+threadIdx.x,py=blockIdx.y*blockDim.y+threadIdx.y;
+  int px,py;if(!luWfPick(W,H,0,&px,&py))return;
   if(px>=W||py>=H||!luWfStates)return;
   const int pi=py*W+px;
   LU_DEV PtPath* G=&luWfStates[pi];
@@ -3926,7 +3944,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_material(LU_DEV const float* tris,
                                  LU_DEV const GeomPropDesc* geomProps,
                                  LU_DEV const float* geomPropValues,
                                  int geomPropCount){
-  int px=blockIdx.x*blockDim.x+threadIdx.x,py=blockIdx.y*blockDim.y+threadIdx.y;
+  int px,py;if(!luWfPick(W,H,1,&px,&py))return;
   if(px>=W||py>=H||!luWfStates)return;
   const int pi=py*W+px;
   LU_DEV PtPath* G=&luWfStates[pi];
@@ -4011,7 +4029,7 @@ LU_DEV const float* tris, LU_DEV const float* nrms,
                                  LU_DEV const GeomPropDesc* geomProps,
                                  LU_DEV const float* geomPropValues,
                                  int geomPropCount){
-  int px=blockIdx.x*blockDim.x+threadIdx.x,py=blockIdx.y*blockDim.y+threadIdx.y;
+  int px,py;if(!luWfPick(W,H,9,&px,&py))return;
   if(px>=W||py>=H||!luWfStates)return;
   LU_DEV PtPath* G=&luWfStates[py*W+px];
   if(!G->alive||G->stage!=9)return;
@@ -4034,6 +4052,21 @@ LU_DEV const float* tris, LU_DEV const float* nrms,
 #endif
 
 
+#if defined(LU_WF_KERNEL)
+// List the live pixels in a stage (see LuWfQueue); one warp atomic per warp.
+extern "C" __global__ void pt_wf_compact(int W,int H,int stage){
+  int x=blockIdx.x*blockDim.x+threadIdx.x,y=blockIdx.y*blockDim.y+threadIdx.y;
+  bool in=x<W&&y<H&&luWfStates;
+  if(in){LU_DEV const PtPath* G=&luWfStates[y*W+x];in=G->alive&&G->stage==stage;}
+  unsigned m=__ballot_sync(0xffffffffu,in);
+  if(!m)return;
+  int lane=(int)((threadIdx.x+threadIdx.y*blockDim.x)&31u),leader=__ffs(m)-1;
+  unsigned base=0;
+  if(lane==leader)base=atomicAdd(&luWfQ.count[stage],(unsigned)__popc(m));
+  base=__shfl_sync(0xffffffffu,base,leader);
+  if(in)luWfQ.items[(unsigned)stage*luWfQ.cap+base+__popc(m&((1u<<lane)-1u))]=(unsigned)(y*W+x);
+}
+#endif
 #if LU_WF_KERNEL == 9
 // Decide a pending graph cutout (stage 3: from intersect, 4: from light
 // sampling, 8: from environment sampling) and
@@ -4066,7 +4099,7 @@ extern "C" __global__ void pt_wf_cutout(LU_DEV const float* tris, LU_DEV const f
                                  LU_DEV const GeomPropDesc* geomProps,
                                  LU_DEV const float* geomPropValues,
                                  int geomPropCount){
-  int px=blockIdx.x*blockDim.x+threadIdx.x,py=blockIdx.y*blockDim.y+threadIdx.y;
+  int px,py;if(!luWfPick(W,H,-1,&px,&py))return;
   if(px>=W||py>=H||!luWfStates)return;
   LU_DEV PtPath* G=&luWfStates[py*W+px];
   if(!G->alive||(G->stage!=3&&G->stage!=4&&G->stage!=8))return;
@@ -4111,7 +4144,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_light(LU_DEV const float* tris, LU
                                  LU_DEV const GeomPropDesc* geomProps,
                                  LU_DEV const float* geomPropValues,
                                  int geomPropCount){
-  int px=blockIdx.x*blockDim.x+threadIdx.x,py=blockIdx.y*blockDim.y+threadIdx.y;
+  int px,py;if(!luWfPick(W,H,2,&px,&py))return;
   if(px>=W||py>=H||!luWfStates)return;
   const int pi=py*W+px;
   LU_DEV PtPath* G=&luWfStates[pi];
@@ -4163,7 +4196,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_env(LU_DEV const float* tris, LU_D
                                  LU_DEV const GeomPropDesc* geomProps,
                                  LU_DEV const float* geomPropValues,
                                  int geomPropCount){
-  int px=blockIdx.x*blockDim.x+threadIdx.x,py=blockIdx.y*blockDim.y+threadIdx.y;
+  int px,py;if(!luWfPick(W,H,7,&px,&py))return;
   if(px>=W||py>=H||!luWfStates)return;
   const int pi=py*W+px;
   LU_DEV PtPath* G=&luWfStates[pi];
@@ -4215,7 +4248,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_bsdf(LU_DEV const float* tris, LU_
                                  LU_DEV const GeomPropDesc* geomProps,
                                  LU_DEV const float* geomPropValues,
                                  int geomPropCount){
-  int px=blockIdx.x*blockDim.x+threadIdx.x,py=blockIdx.y*blockDim.y+threadIdx.y;
+  int px,py;if(!luWfPick(W,H,5,&px,&py))return;
   if(px>=W||py>=H||!luWfStates)return;
   const int pi=py*W+px;
   LU_DEV PtPath* G=&luWfStates[pi];
@@ -4270,7 +4303,7 @@ extern "C" __global__ void pt_wf_finish(LU_DEV const float* tris, LU_DEV const f
                                  LU_DEV const GeomPropDesc* geomProps,
                                  LU_DEV const float* geomPropValues,
                                  int geomPropCount){
-  int px=blockIdx.x*blockDim.x+threadIdx.x,py=blockIdx.y*blockDim.y+threadIdx.y;
+  int px,py;if(!luWfPick(W,H,-1,&px,&py))return;
   if(px>=W||py>=H||!luWfStates)return;
   LU_DEV const PtPath* G=&luWfStates[py*W+px];
   ptPathFinish(G->L,G->camO,G->camD,px,py,W,sampleIdx,numSamples,exp2f(cam.camPos[3]),accum,out,hitDepth,

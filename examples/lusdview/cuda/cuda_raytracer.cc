@@ -593,6 +593,9 @@ void CudaRayTracer::freeRuntime() {
     wfCutout_ = 0;
     if (wfGraph_) cuMemFree(static_cast<CUdeviceptr>(wfGraph_));
     wfGraph_ = 0;
+    if (wfQueue_) cuMemFree(static_cast<CUdeviceptr>(wfQueue_));
+    wfQueue_ = 0;
+    wfQueueBytesAlloc_ = 0;
     if (wfStates_) cuMemFree(static_cast<CUdeviceptr>(wfStates_));
     wfStates_ = 0;
     wfStatesBytes_ = 0;
@@ -935,6 +938,8 @@ void CudaRayTracer::bindWavefront() {
   for (auto& v : wfShadeVars_) v = 0;
   for (auto& v : wfCutoutVars_) v = 0;
   for (auto& v : wfGraphVars_) v = 0;
+  for (auto& v : wfQueueVars_) v = 0;
+  wfCompact_ = nullptr;
   wfCutoutKernel_ = nullptr;
   wfAliveVar_ = 0;
   if (!pathModule_) return;
@@ -969,6 +974,7 @@ void CudaRayTracer::bindWavefront() {
         !global(wfModules_[k], "luWfShade", &wfShadeVars_[k]) ||
         !global(wfModules_[k], "luWfCutout", &wfCutoutVars_[k]) ||
         !global(wfModules_[k], "luWfGraph", &wfGraphVars_[k]) ||
+        !global(wfModules_[k], "luWfQ", &wfQueueVars_[k]) ||
         !u32(wfModules_[k], "luWfStateBytes", &stateBytes) ||
         !u32(wfModules_[k], "luWfShadeBytes", &shadeBytes) ||
         stateBytes != wfStateBytes_ || shadeBytes != wfShadeBytes_)
@@ -977,6 +983,11 @@ void CudaRayTracer::bindWavefront() {
   if (!global(wfModules_[kWfBsdfPhase], "luWfAlive", &wfAliveVar_) ||
       !global(wfModules_[0], "luWfGraphs", &wfGraphsVar_))
     return;
+  CUfunction compact = nullptr;
+  if (cuModuleGetFunction(&compact, reinterpret_cast<CUmodule>(wfModules_[0]), "pt_wf_compact") !=
+      CUDA_SUCCESS)
+    return;
+  wfCompact_ = compact;
   wfCutoutKernel_ = wfKernels_[kWfCutoutPhase];
   wfFinish_ = finish;
   wfReady_ = true;
@@ -988,7 +999,7 @@ void CudaRayTracer::bindWavefront() {
 // with material graphs, pt_wf_light, pt_wf_env, pt_wf_bsdf, then pt_wf_cutout
 // when graph cutouts can defer: separate programs) until no
 // path is live; pt_wf_finish accumulates. LUSDVIEW_CUDA_WAVEFRONT=1.
-bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
+bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, int w, int h, void** args,
                                     std::string* err) {
   CUstream stream = reinterpret_cast<CUstream>(stream_);
   const size_t pixels = static_cast<size_t>(gx) * 8 * gy * 8;
@@ -1013,7 +1024,8 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
   if (!grow(&wfStates_, &wfStatesBytes_, pixels * wfStateBytes_) ||
       !grow(&wfShade_, &wfShadeBytesAlloc_, pixels * wfShadeBytes_) ||
       !grow(&wfCutout_, &wfCutoutBytesAlloc_, pixels * wfCutoutBytes_) ||
-      !grow(&wfGraph_, &wfGraphBytesAlloc_, pixels * wfGraphBytes_)) {
+      !grow(&wfGraph_, &wfGraphBytesAlloc_, pixels * wfGraphBytes_) ||
+      !grow(&wfQueue_, &wfQueueBytesAlloc_, (kWfQueueStages * pixels + kWfQueueStages) * 4)) {
     if (err) *err = "CUDA wavefront buffer allocation failed";
     return false;
   }
@@ -1054,6 +1066,34 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
             "bind"))
       return false;
   if (!ok(cuMemsetD8Async(graph, 0, pixels * wfGraphBytes_, stream), "clear")) return false;
+  // Stage queues (see LuWfQueue); LUSDVIEW_CUDA_WF_COMPACT=0 leaves them
+  // unbound, and every phase runs over the whole launch grid.
+  static const bool compactEnv = [] {
+    const char* v = std::getenv("LUSDVIEW_CUDA_WF_COMPACT");
+    return !v || std::atoi(v) != 0;
+  }();
+  // TODO: with graph-driven mask cutouts (pt_wf_cutout) the compacted
+  // wavefront differs from the megakernel in ~0.2% of pixels (relRMSE 3e-4);
+  // keep those scenes on the full grid, which is bit-identical, until found.
+  const bool compactOn = compactEnv && !sceneHasGraphCutouts_;
+  struct QueueDesc { uint64_t items, count; unsigned cap, pad; } qd{};
+  const CUdeviceptr counts = static_cast<CUdeviceptr>(wfQueue_) + kWfQueueStages * pixels * 4;
+  if (compactOn) {
+    qd.items = wfQueue_;
+    qd.count = static_cast<uint64_t>(counts);
+    qd.cap = static_cast<unsigned>(pixels);
+  }
+  for (uint64_t var : wfQueueVars_)
+    if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(var), &qd, sizeof(qd), stream), "bind"))
+      return false;
+  int qw = w, qh = h;
+  auto compactStage = [&](int stage) {
+    if (!compactOn) return true;
+    void* cargs[] = {&qw, &qh, &stage};
+    return ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wfCompact_), gx, gy, 1, 8, 8, 1, 0,
+                             stream, cargs, nullptr),
+              "compact");
+  };
   // Without graph-driven mask cutouts nothing can defer: skip the per-step state
   // commit in pt_wf_intersect and the pt_wf_cutout launches.
   static int graphs = 0;
@@ -1066,6 +1106,7 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
   // The graph op-family programs: a call alternating families advances one
   // family run per launch, so they cycle a few times per iteration.
   auto launchGraph = [&]() {
+    if (!compactStage(9)) return false;
     for (int round = 0; round < 3; ++round)
       for (int k : kWfGraphPhases)
         if (!launch(wfKernels_[k], "graph")) return false;
@@ -1082,10 +1123,13 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
       if (alive == 0) break;
     }
     if (!ok(cuMemcpyHtoDAsync(aliveVar, &zero, sizeof(zero), stream), "reset") ||
-        !launch(wfKernels_[0], "intersect") || !launch(wfKernels_[1], "material") ||
+        (compactOn && !ok(cuMemsetD32Async(counts, 0, kWfQueueStages, stream), "reset")) ||
+        !compactStage(0) || !launch(wfKernels_[0], "intersect") ||
+        !compactStage(1) || !launch(wfKernels_[1], "material") ||
         (sceneHasMaterialGraphs_ && !launchGraph()) ||
-        !launch(wfKernels_[2], "light") || !launch(wfKernels_[3], "env") ||
-        !launch(wfKernels_[4], "bsdf") ||
+        !compactStage(2) || !launch(wfKernels_[2], "light") ||
+        !compactStage(7) || !launch(wfKernels_[3], "env") ||
+        !compactStage(5) || !launch(wfKernels_[4], "bsdf") ||
         (graphs && !launch(wfCutoutKernel_, "cutout")))
       return false;
   }
@@ -2343,7 +2387,7 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
     cam.sceneExtent[3] = jy;
     sampleIdx = absoluteSample;
     if (WavefrontEnabled() && wfReady_ && StageKernel(cam) == pathKernel_) {
-      if (!launchWavefront(gx, gy, args, err)) { freeScene(); return false; }
+      if (!launchWavefront(gx, gy, w, h, args, err)) { freeScene(); return false; }
     } else {
       CU_OK(cuLaunchKernel(reinterpret_cast<CUfunction>(StageKernel(cam)), gx, gy, 1, 8, 8, 1, 0,
                            reinterpret_cast<CUstream>(stream_), args, nullptr),
