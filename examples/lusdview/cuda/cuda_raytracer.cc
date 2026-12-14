@@ -294,11 +294,16 @@ std::string CacheKey(int nvrtcMajor, int nvrtcMinor, int compileArch,
 // The kernel source compiles as separate stage programs (see LU_STAGE_* in
 // raytracer_kernel_src.txt): a smaller program per stage keeps NVRTC and the
 // driver's PTX JIT fast, and the stages compile in parallel.
-struct KernelStage { const char* name; const char* define; };
+// Stages 2-4 are the wavefront path step phases (LU_WF_KERNEL).
+struct KernelStage { const char* name; const char* define; const char* entry; };
 constexpr KernelStage kKernelStages[] = {
-    {"preview", "-DLU_STAGE_PREVIEW"},
-    {"path", "-DLU_STAGE_PATH"},
+    {"preview", "-DLU_STAGE_PREVIEW", "trace"},
+    {"path", "-DLU_STAGE_PATH", "trace"},
+    {"wf-intersect", "-DLU_WF_KERNEL=1", "pt_wf_intersect"},
+    {"wf-material", "-DLU_WF_KERNEL=2", "pt_wf_material"},
+    {"wf-shade", "-DLU_WF_KERNEL=3", "pt_wf_shade"},
 };
+constexpr int kWfPhaseStage = 2;
 constexpr int kKernelStageCount =
     static_cast<int>(sizeof(kKernelStages) / sizeof(kKernelStages[0]));
 
@@ -488,6 +493,12 @@ void CudaRayTracer::freeRuntime() {
     if (hostOut_) cuMemFreeHost(hostOut_);
     if (module_) cuModuleUnload(reinterpret_cast<CUmodule>(module_));
     if (pathModule_) cuModuleUnload(reinterpret_cast<CUmodule>(pathModule_));
+    for (void*& m : wfModules_) {
+      if (m) cuModuleUnload(reinterpret_cast<CUmodule>(m));
+      m = nullptr;
+    }
+    if (wfShade_) cuMemFree(static_cast<CUdeviceptr>(wfShade_));
+    wfShade_ = 0;
     if (wfStates_) cuMemFree(static_cast<CUdeviceptr>(wfStates_));
     wfStates_ = 0;
     wfStatesBytes_ = 0;
@@ -724,7 +735,8 @@ bool CudaRayTracer::init(std::string* err) {
         r.module = nullptr;
         return false;
       }
-      if (cuModuleGetFunction(&r.function, r.module, "trace") != CUDA_SUCCESS) {
+      if (cuModuleGetFunction(&r.function, r.module, kKernelStages[i].entry) !=
+          CUDA_SUCCESS) {
         cuModuleUnload(r.module);
         r.module = nullptr;
         return false;
@@ -764,6 +776,10 @@ bool CudaRayTracer::init(std::string* err) {
   kernel_ = results[0].function;
   pathModule_ = results[1].module;
   pathKernel_ = results[1].function;
+  for (int k = 0; k < 3; ++k) {
+    wfModules_[k] = results[kWfPhaseStage + k].module;
+    wfKernels_[k] = results[kWfPhaseStage + k].function;
+  }
   bindWavefront();
   kernelGeneration_ = 1;
   for (int i = 0; i < kKernelStageCount; ++i) {
@@ -784,56 +800,83 @@ bool CudaRayTracer::init(std::string* err) {
 }
 
 void CudaRayTracer::bindWavefront() {
-  wfStep_ = wfFinish_ = nullptr;
-  wfStatesVar_ = wfAliveVar_ = 0;
-  wfStateBytes_ = 0;
+  wfFinish_ = nullptr;
+  wfReady_ = false;
+  wfStateBytes_ = wfShadeBytes_ = 0;
+  for (auto& v : wfStatesVars_) v = 0;
+  for (auto& v : wfShadeVars_) v = 0;
+  wfAliveVar_ = 0;
   if (!pathModule_) return;
-  CUmodule mod = reinterpret_cast<CUmodule>(pathModule_);
-  CUfunction step = nullptr, finish = nullptr;
-  CUdeviceptr statesVar = 0, aliveVar = 0, bytesVar = 0;
   size_t size = 0;
-  if (cuModuleGetFunction(&step, mod, "pt_wf_step") != CUDA_SUCCESS ||
-      cuModuleGetFunction(&finish, mod, "pt_wf_finish") != CUDA_SUCCESS ||
-      cuModuleGetGlobal(&statesVar, &size, mod, "luWfStates") != CUDA_SUCCESS ||
-      cuModuleGetGlobal(&aliveVar, &size, mod, "luWfAlive") != CUDA_SUCCESS ||
-      cuModuleGetGlobal(&bytesVar, &size, mod, "luWfStateBytes") != CUDA_SUCCESS)
+  auto global = [&](void* module, const char* name, uint64_t* out) {
+    CUdeviceptr p = 0;
+    if (cuModuleGetGlobal(&p, &size, reinterpret_cast<CUmodule>(module), name) !=
+        CUDA_SUCCESS)
+      return false;
+    *out = static_cast<uint64_t>(p);
+    return true;
+  };
+  auto u32 = [&](void* module, const char* name, unsigned* out) {
+    uint64_t p = 0;
+    return global(module, name, &p) &&
+           cuMemcpyDtoH(out, static_cast<CUdeviceptr>(p), sizeof(*out)) == CUDA_SUCCESS &&
+           *out != 0;
+  };
+  CUfunction finish = nullptr;
+  if (cuModuleGetFunction(&finish, reinterpret_cast<CUmodule>(pathModule_), "pt_wf_finish") !=
+          CUDA_SUCCESS ||
+      !global(pathModule_, "luWfStates", &wfStatesVars_[0]) ||
+      !u32(pathModule_, "luWfStateBytes", &wfStateBytes_) ||
+      !u32(pathModule_, "luWfShadeBytes", &wfShadeBytes_))
     return;
-  unsigned bytes = 0;
-  if (cuMemcpyDtoH(&bytes, bytesVar, sizeof(bytes)) != CUDA_SUCCESS || bytes == 0) return;
-  wfStep_ = step;
+  for (int k = 0; k < 3; ++k) {
+    unsigned stateBytes = 0, shadeBytes = 0;
+    if (!wfModules_[k] || !wfKernels_[k] ||
+        !global(wfModules_[k], "luWfStates", &wfStatesVars_[k + 1]) ||
+        !global(wfModules_[k], "luWfShade", &wfShadeVars_[k]) ||
+        !u32(wfModules_[k], "luWfStateBytes", &stateBytes) ||
+        !u32(wfModules_[k], "luWfShadeBytes", &shadeBytes) ||
+        stateBytes != wfStateBytes_ || shadeBytes != wfShadeBytes_)
+      return;
+  }
+  if (!global(wfModules_[2], "luWfAlive", &wfAliveVar_)) return;
   wfFinish_ = finish;
-  wfStatesVar_ = static_cast<uint64_t>(statesVar);
-  wfAliveVar_ = static_cast<uint64_t>(aliveVar);
-  wfStateBytes_ = bytes;
+  wfReady_ = true;
 }
 
 // One path-traced sample as a wavefront: trace() starts every path into the
-// state buffer, pt_wf_step advances all live paths one bounce per launch
-// until none is live, pt_wf_finish accumulates. LUSDVIEW_CUDA_WAVEFRONT=1.
+// state buffer; each iteration then launches the three path step phases
+// (pt_wf_intersect, pt_wf_material, pt_wf_shade: separate programs) until no
+// path is live; pt_wf_finish accumulates. LUSDVIEW_CUDA_WAVEFRONT=1.
 bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
                                     std::string* err) {
   CUstream stream = reinterpret_cast<CUstream>(stream_);
-  const size_t need = static_cast<size_t>(gx) * 8 * gy * 8 * wfStateBytes_;
+  const size_t pixels = static_cast<size_t>(gx) * 8 * gy * 8;
   static bool logged = false;
   if (!logged) {
     logged = true;
-    std::fprintf(stderr, "[lusdview] CUDA wavefront path tracing (%u B path state)\n",
-                 wfStateBytes_);
+    std::fprintf(stderr,
+                 "[lusdview] CUDA wavefront path tracing (%u B path state, %u B shade input)\n",
+                 wfStateBytes_, wfShadeBytes_);
   }
-  if (wfStatesBytes_ < need) {
-    if (wfStates_) cuMemFree(static_cast<CUdeviceptr>(wfStates_));
-    wfStates_ = 0;
-    wfStatesBytes_ = 0;
+  auto grow = [&](uint64_t* buffer, size_t* have, size_t need) {
+    if (*have >= need) return true;
+    if (*buffer) cuMemFree(static_cast<CUdeviceptr>(*buffer));
+    *buffer = 0;
+    *have = 0;
     CUdeviceptr p = 0;
-    if (cuMemAlloc(&p, need) != CUDA_SUCCESS) {
-      if (err) *err = "CUDA wavefront state allocation failed";
-      return false;
-    }
-    wfStates_ = static_cast<uint64_t>(p);
-    wfStatesBytes_ = need;
+    if (cuMemAlloc(&p, need) != CUDA_SUCCESS) return false;
+    *buffer = static_cast<uint64_t>(p);
+    *have = need;
+    return true;
+  };
+  if (!grow(&wfStates_, &wfStatesBytes_, pixels * wfStateBytes_) ||
+      !grow(&wfShade_, &wfShadeBytesAlloc_, pixels * wfShadeBytes_)) {
+    if (err) *err = "CUDA wavefront buffer allocation failed";
+    return false;
   }
-  CUdeviceptr states = static_cast<CUdeviceptr>(wfStates_);
-  const CUdeviceptr statesVar = static_cast<CUdeviceptr>(wfStatesVar_);
+  const CUdeviceptr states = static_cast<CUdeviceptr>(wfStates_);
+  const CUdeviceptr shade = static_cast<CUdeviceptr>(wfShade_);
   const CUdeviceptr aliveVar = static_cast<CUdeviceptr>(wfAliveVar_);
   unsigned zero = 0, alive = 0;
   auto ok = [&](CUresult r, const char* what) {
@@ -841,33 +884,40 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, void** args,
     if (err) *err = std::string("CUDA wavefront: ") + what + " failed";
     return false;
   };
-  if (!ok(cuMemcpyHtoDAsync(statesVar, &states, sizeof(states), stream), "bind") ||
-      !ok(cuMemcpyHtoDAsync(aliveVar, &zero, sizeof(zero), stream), "reset") ||
-      !ok(cuLaunchKernel(reinterpret_cast<CUfunction>(pathKernel_), gx, gy, 1, 8, 8, 1,
-                         0, stream, args, nullptr), "start"))
-    return false;
-  // The live count is only read back every few launches; a launch with no
-  // live path costs one empty grid.
-  for (int launch = 0; launch < 65536; ++launch) {
-    if (launch % 4 != 0 && launch > 0) {
-      if (!ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wfStep_), gx, gy, 1, 8, 8, 1, 0,
-                             stream, args, nullptr), "step"))
-        return false;
-      continue;
-    }
-    if (!ok(cuMemcpyDtoHAsync(&alive, aliveVar, sizeof(alive), stream), "count") ||
-        !ok(cuStreamSynchronize(stream), "sync"))
+  auto launch = [&](void* fn, const char* what) {
+    return ok(cuLaunchKernel(reinterpret_cast<CUfunction>(fn), gx, gy, 1, 8, 8, 1, 0, stream,
+                             args, nullptr),
+              what);
+  };
+  for (uint64_t var : wfStatesVars_)
+    if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(var), &states, sizeof(states), stream),
+            "bind"))
       return false;
-    if (alive == 0) break;
+  for (uint64_t var : wfShadeVars_)
+    if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(var), &shade, sizeof(shade), stream),
+            "bind"))
+      return false;
+  if (!launch(pathKernel_, "start")) return false;
+  // The live count (pt_wf_shade) is read back every other iteration; an
+  // iteration with no live path costs three empty grids.
+  for (int iteration = 0; iteration < 65536; ++iteration) {
+    const bool check = (iteration & 1) == 0;
+    if (check && iteration > 0) {
+      if (!ok(cuMemcpyDtoHAsync(&alive, aliveVar, sizeof(alive), stream), "count") ||
+          !ok(cuStreamSynchronize(stream), "sync"))
+        return false;
+      if (alive == 0) break;
+    }
     if (!ok(cuMemcpyHtoDAsync(aliveVar, &zero, sizeof(zero), stream), "reset") ||
-        !ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wfStep_), gx, gy, 1, 8, 8, 1, 0,
-                           stream, args, nullptr), "step"))
+        !launch(wfKernels_[0], "intersect") || !launch(wfKernels_[1], "material") ||
+        !launch(wfKernels_[2], "shade"))
       return false;
   }
   CUdeviceptr none = 0;
-  return ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wfFinish_), gx, gy, 1, 8, 8, 1,
-                           0, stream, args, nullptr), "finish") &&
-         ok(cuMemcpyHtoDAsync(statesVar, &none, sizeof(none), stream), "unbind") &&
+  return launch(wfFinish_, "finish") &&
+         ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(wfStatesVars_[0]), &none, sizeof(none),
+                              stream),
+            "unbind") &&
          ok(cuStreamSynchronize(stream), "sync");
 }
 
@@ -894,8 +944,9 @@ bool CudaRayTracer::reloadKernel(const std::string& sourcePath,
     if (ok && cuModuleLoadData(&modules[i], ptx.c_str()) != CUDA_SUCCESS) {
       modules[i] = nullptr; ok = false; log = "CUDA driver rejected live-compiled PTX";
     }
-    if (ok && cuModuleGetFunction(&functions[i], modules[i], "trace") != CUDA_SUCCESS) {
-      ok = false; log = "live CUDA module has no trace entry point";
+    if (ok && cuModuleGetFunction(&functions[i], modules[i], kKernelStages[i].entry) !=
+                  CUDA_SUCCESS) {
+      ok = false; log = std::string("live CUDA module has no ") + kKernelStages[i].entry;
     }
     if (!ok) {
       for (auto* m : modules) if (m) cuModuleUnload(m);
@@ -912,6 +963,11 @@ bool CudaRayTracer::reloadKernel(const std::string& sourcePath,
   if (pathModule_) cuModuleUnload(reinterpret_cast<CUmodule>(pathModule_));
   pathModule_ = modules[1];
   pathKernel_ = functions[1];
+  for (int k = 0; k < 3; ++k) {
+    if (wfModules_[k]) cuModuleUnload(reinterpret_cast<CUmodule>(wfModules_[k]));
+    wfModules_[k] = modules[kWfPhaseStage + k];
+    wfKernels_[k] = functions[kWfPhaseStage + k];
+  }
   bindWavefront();
   CUmodule replacement = modules[0];
   CUfunction replacementKernel = functions[0];
@@ -2098,7 +2154,7 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
       const char* v = std::getenv("LUSDVIEW_CUDA_WAVEFRONT");
       return v && std::atoi(v) != 0;
     }();
-    if (wavefront && wfStep_ && StageKernel(cam) == pathKernel_) {
+    if (wavefront && wfReady_ && StageKernel(cam) == pathKernel_) {
       if (!launchWavefront(gx, gy, args, err)) { freeScene(); return false; }
     } else {
       CU_OK(cuLaunchKernel(reinterpret_cast<CUfunction>(StageKernel(cam)), gx, gy, 1, 8, 8, 1, 0,
