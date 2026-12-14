@@ -230,12 +230,24 @@ typedef struct PtGraphRec {
   PtGraphArgs a[LU_WF_GRAPH_ARGSETS];PtGraphReq q[LU_WF_GRAPH_SLOTS];
   F4 vals[LIGHTUSD_GPU_GRAPH_MAX_NODES];  // node values of request cur
 } PtGraphRec;
+#if defined(LU_WF_KERNEL) || defined(LU_WF_START)
+// The wavefront runs over one tile at a time: tw x th pixels at (x0, y0) of
+// the image. Per-path buffers hold the tile (indexed by tile-local pixel);
+// seeds and accumulation use image coordinates.
+typedef struct LuWfTile { int x0,y0,tw,th; } LuWfTile;
+__device__ LuWfTile luWfTile;
+#endif
 #if defined(LU_WF_KERNEL)
 // Wavefront queues: before each phase, pt_wf_compact lists the pixels in the
 // phase's stage (items[stage*cap ...], count[stage]); the phase's threads then
 // take consecutive list entries, so warps hold only paths with work to do.
-typedef struct LuWfQueue { unsigned* items; unsigned* count; unsigned cap; } LuWfQueue;
+// warn: counters of the wavefront's fallbacks (LU_WF_WARN_*), logged by the host.
+typedef struct LuWfQueue { unsigned* items; unsigned* count; unsigned* warn; unsigned cap; } LuWfQueue;
+#define LU_WF_WARN_GRAPH_OVERFLOW 0  // graph call/argument slots full: 0 answers
+#define LU_WF_WARN_GRAPH_ROUNDS 1    // graph rounds capped: pass kept with 0 answers
+#define LU_WF_WARN_CUTOUT_FULL 2     // cutout decision list full: treated as opaque
 __device__ LuWfQueue luWfQ;
+__device__ void luWfWarn(int kind){if(luWfQ.warn)atomicAdd(&luWfQ.warn[kind],1u);}
 // The pixel a wavefront thread works on (records are indexed per pixel).
 __shared__ int luWfCur[64];
 __device__ int luWfTid(){return (int)(threadIdx.y*blockDim.x+threadIdx.x);}
@@ -243,16 +255,19 @@ __device__ int luWfTid(){return (int)(threadIdx.y*blockDim.x+threadIdx.x);}
 // bound queue), else the launch grid position. False: no pixel.
 __device__ bool luWfPick(int W,int H,int stage,int* px,int* py){
   int p;
-  if(stage>=0&&luWfQ.items){
+  // A count of ~0u: this stage is not compacted (runs over the grid).
+  if(stage>=0&&luWfQ.items&&luWfQ.count[stage]!=0xffffffffu){
     unsigned t=(blockIdx.y*gridDim.x+blockIdx.x)*(blockDim.x*blockDim.y)+(unsigned)luWfTid();
     if(t>=luWfQ.count[stage])return false;
     p=(int)luWfQ.items[(unsigned)stage*luWfQ.cap+t];
   }else{
     int x=blockIdx.x*blockDim.x+threadIdx.x,y=blockIdx.y*blockDim.y+threadIdx.y;
-    if(x>=W||y>=H)return false;
-    p=y*W+x;
+    if(x>=luWfTile.tw||y>=luWfTile.th)return false;
+    p=y*luWfTile.tw+x;
   }
-  luWfCur[luWfTid()]=p;*px=p%W;*py=p/W;
+  // p: tile-local pixel (per-path buffers); px, py: image pixel.
+  luWfCur[luWfTid()]=p;*px=luWfTile.x0+p%luWfTile.tw;*py=luWfTile.y0+p/luWfTile.tw;
+  (void)W;(void)H;
   return true;
 }
 __device__ PtGraphRec* luWfGraph;
@@ -1180,7 +1195,7 @@ __device__ int luWfCutoutLookup(int ht,int inst,float bu,float bv,F3 dir){
   for(int i=0;i<c->count;++i)
     if(c->ktri[i]==ht&&c->kinst[i]==inst&&c->ku[i]==bu&&c->kv[i]==bv)return c->kok[i];
   // List full (many graph cutouts in one phase): treat as opaque.
-  if(c->count>=LU_WF_CUTOUT_SLOTS)return 1;
+  if(c->count>=LU_WF_CUTOUT_SLOTS){luWfWarn(LU_WF_WARN_CUTOUT_FULL);return 1;}
   c->pending=1;c->tri=ht;c->inst=inst;c->u=bu;c->v=bv;c->dir=dir;
   return -1;
 }
@@ -2766,6 +2781,12 @@ extern "C" __global__ void trace(LU_DEV const float* tris, LU_DEV const float* n
                                  int geomPropCount){
   int px=blockIdx.x*blockDim.x+threadIdx.x;
   int py=blockIdx.y*blockDim.y+threadIdx.y;
+#if defined(LU_WF_START)
+  // Launched over the wavefront tile (see LuWfTile).
+  if(px>=luWfTile.tw||py>=luWfTile.th)return;
+  const int wfLocal=py*luWfTile.tw+px;
+  px+=luWfTile.x0;py+=luWfTile.y0;
+#endif
   if (px>=W||py>=H) return;
   // Motion-blurred Cycles splats: stratified shutter time of this sample
   // (radical inverse base 5 over samples, rotated per pixel), shared by the
@@ -2826,7 +2847,11 @@ extern "C" __global__ void trace(LU_DEV const float* tris, LU_DEV const float* n
       ptPathInit(&S,o,d,pathSeed,maxDepth>0?maxDepth:1,mk(cam.clear[0],cam.clear[1],cam.clear[2]),
                  lightParams,numLights,texels,textures,numTextures);
       S.camO=o;S.camD=d;S.gsTime=gsTime;
+#if defined(LU_WF_START)
+      luWfStates[wfLocal]=S;
+#else
       luWfStates[py*W+px]=S;
+#endif
       if(S.alive)atomicAdd(&luWfAlive,1u);
       return;
     }
@@ -3886,7 +3911,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_intersect(LU_DEV const float* tris
                                  int geomPropCount){
   int px,py;if(!luWfPick(W,H,0,&px,&py))return;
   if(px>=W||py>=H||!luWfStates)return;
-  const int pi=py*W+px;
+  const int pi=luWfCur[luWfTid()];
   LU_DEV PtPath* G=&luWfStates[pi];
   int ptFlags=(int)(cam.lens[3]+0.5f);
   int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
@@ -3946,7 +3971,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_material(LU_DEV const float* tris,
                                  int geomPropCount){
   int px,py;if(!luWfPick(W,H,1,&px,&py))return;
   if(px>=W||py>=H||!luWfStates)return;
-  const int pi=py*W+px;
+  const int pi=luWfCur[luWfTid()];
   LU_DEV PtPath* G=&luWfStates[pi];
   int ptFlags=(int)(cam.lens[3]+0.5f);
   int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
@@ -3980,6 +4005,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_material(LU_DEV const float* tris,
     R->count=k;R->nargs=na;R->cur=0;R->node=0;
     G->stage=9;return;
   }
+  if(R->missing)luWfWarn(R->overflow?LU_WF_WARN_GRAPH_OVERFLOW:LU_WF_WARN_GRAPH_ROUNDS);
   R->count=0;R->nargs=0;R->missing=0;R->rounds=0;
   if(r){luWfShade[pi]=X;S.stage=2;}
   else ptWfBounceDone(&S,maxDepth);
@@ -4031,7 +4057,7 @@ LU_DEV const float* tris, LU_DEV const float* nrms,
                                  int geomPropCount){
   int px,py;if(!luWfPick(W,H,9,&px,&py))return;
   if(px>=W||py>=H||!luWfStates)return;
-  LU_DEV PtPath* G=&luWfStates[py*W+px];
+  LU_DEV PtPath* G=&luWfStates[luWfCur[luWfTid()]];
   if(!G->alive||G->stage!=9)return;
   LU_DEV PtGraphRec* R=&luWfGraph[luWfGraphPixel()];
   while(R->cur<R->count){
@@ -4054,17 +4080,26 @@ LU_DEV const float* tris, LU_DEV const float* nrms,
 
 #if defined(LU_WF_KERNEL)
 // List the live pixels in a stage (see LuWfQueue); one warp atomic per warp.
-extern "C" __global__ void pt_wf_compact(int W,int H,int stage){
+// countAlive: also count every live path (any stage) into luWfAlive, for the
+// host's termination test; the compacted pt_wf_bsdf only sees stage 5.
+extern "C" __global__ void pt_wf_compact(int W,int H,int stage,int countAlive){
   int x=blockIdx.x*blockDim.x+threadIdx.x,y=blockIdx.y*blockDim.y+threadIdx.y;
-  bool in=x<W&&y<H&&luWfStates;
-  if(in){LU_DEV const PtPath* G=&luWfStates[y*W+x];in=G->alive&&G->stage==stage;}
+  const int l=y*luWfTile.tw+x;  // tile-local pixel
+  bool in=x<luWfTile.tw&&y<luWfTile.th&&luWfStates,alive=false;
+  if(in){LU_DEV const PtPath* G=&luWfStates[l];alive=G->alive;in=alive&&G->stage==stage;}
+  (void)W;(void)H;
+  int lane=(int)((threadIdx.x+threadIdx.y*blockDim.x)&31u);
+  if(countAlive){
+    unsigned a=__ballot_sync(0xffffffffu,alive);
+    if(a&&lane==__ffs(a)-1)atomicAdd(&luWfAlive,(unsigned)__popc(a));
+  }
   unsigned m=__ballot_sync(0xffffffffu,in);
   if(!m)return;
-  int lane=(int)((threadIdx.x+threadIdx.y*blockDim.x)&31u),leader=__ffs(m)-1;
+  int leader=__ffs(m)-1;
   unsigned base=0;
   if(lane==leader)base=atomicAdd(&luWfQ.count[stage],(unsigned)__popc(m));
   base=__shfl_sync(0xffffffffu,base,leader);
-  if(in)luWfQ.items[(unsigned)stage*luWfQ.cap+base+__popc(m&((1u<<lane)-1u))]=(unsigned)(y*W+x);
+  if(in)luWfQ.items[(unsigned)stage*luWfQ.cap+base+__popc(m&((1u<<lane)-1u))]=(unsigned)l;
 }
 #endif
 #if LU_WF_KERNEL == 9
@@ -4101,7 +4136,7 @@ extern "C" __global__ void pt_wf_cutout(LU_DEV const float* tris, LU_DEV const f
                                  int geomPropCount){
   int px,py;if(!luWfPick(W,H,-1,&px,&py))return;
   if(px>=W||py>=H||!luWfStates)return;
-  LU_DEV PtPath* G=&luWfStates[py*W+px];
+  LU_DEV PtPath* G=&luWfStates[luWfCur[luWfTid()]];
   if(!G->alive||(G->stage!=3&&G->stage!=4&&G->stage!=8))return;
   LU_DEV PtCutout* c=&luWfCutout[luWfPixel()];
   int ok=cutoutAllowsHit(c->tri,c->u,c->v,c->inst,cols,tris,c->dir,mats,backMats,
@@ -4146,7 +4181,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_light(LU_DEV const float* tris, LU
                                  int geomPropCount){
   int px,py;if(!luWfPick(W,H,2,&px,&py))return;
   if(px>=W||py>=H||!luWfStates)return;
-  const int pi=py*W+px;
+  const int pi=luWfCur[luWfTid()];
   LU_DEV PtPath* G=&luWfStates[pi];
   int ptFlags=(int)(cam.lens[3]+0.5f);
   int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
@@ -4198,7 +4233,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_env(LU_DEV const float* tris, LU_D
                                  int geomPropCount){
   int px,py;if(!luWfPick(W,H,7,&px,&py))return;
   if(px>=W||py>=H||!luWfStates)return;
-  const int pi=py*W+px;
+  const int pi=luWfCur[luWfTid()];
   LU_DEV PtPath* G=&luWfStates[pi];
   int ptFlags=(int)(cam.lens[3]+0.5f);
   int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
@@ -4250,7 +4285,7 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_bsdf(LU_DEV const float* tris, LU_
                                  int geomPropCount){
   int px,py;if(!luWfPick(W,H,5,&px,&py))return;
   if(px>=W||py>=H||!luWfStates)return;
-  const int pi=py*W+px;
+  const int pi=luWfCur[luWfTid()];
   LU_DEV PtPath* G=&luWfStates[pi];
   int ptFlags=(int)(cam.lens[3]+0.5f);
   int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
@@ -4266,7 +4301,8 @@ extern "C" __global__ void LU_WF_BOUNDS pt_wf_bsdf(LU_DEV const float* tris, LU_
         pointMajor,pointCount<0?pointChunkCount:0,S.gsTime);
     ptWfBounceDone(&S,maxDepth);*G=S;
   }
-  if(G->alive)atomicAdd(&luWfAlive,1u);
+  // Compacted, pt_wf_compact counted the live paths (all stages).
+  if(G->alive&&(!luWfQ.items||luWfQ.count[5]==0xffffffffu))atomicAdd(&luWfAlive,1u);
 }
 #endif
 
@@ -4305,7 +4341,7 @@ extern "C" __global__ void pt_wf_finish(LU_DEV const float* tris, LU_DEV const f
                                  int geomPropCount){
   int px,py;if(!luWfPick(W,H,-1,&px,&py))return;
   if(px>=W||py>=H||!luWfStates)return;
-  LU_DEV const PtPath* G=&luWfStates[py*W+px];
+  LU_DEV const PtPath* G=&luWfStates[luWfCur[luWfTid()]];
   ptPathFinish(G->L,G->camO,G->camD,px,py,W,sampleIdx,numSamples,exp2f(cam.camPos[3]),accum,out,hitDepth,
       volDens,volParams,numVols,tlas,insts,blas,tris,cols,mats,backMats,matPbr,matLightRt,
       matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1);

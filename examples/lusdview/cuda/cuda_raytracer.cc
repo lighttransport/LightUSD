@@ -939,6 +939,7 @@ void CudaRayTracer::bindWavefront() {
   for (auto& v : wfCutoutVars_) v = 0;
   for (auto& v : wfGraphVars_) v = 0;
   for (auto& v : wfQueueVars_) v = 0;
+  for (auto& v : wfTileVars_) v = 0;
   wfCompact_ = nullptr;
   wfCutoutKernel_ = nullptr;
   wfAliveVar_ = 0;
@@ -962,6 +963,7 @@ void CudaRayTracer::bindWavefront() {
   if (cuModuleGetFunction(&finish, reinterpret_cast<CUmodule>(wfModules_[kWfCutoutPhase]), "pt_wf_finish") !=
           CUDA_SUCCESS ||
       !global(pathModule_, "luWfStates", &wfStatesVars_[0]) ||
+      !global(pathModule_, "luWfTile", &wfTileVars_[0]) ||
       !u32(pathModule_, "luWfStateBytes", &wfStateBytes_) ||
       !u32(pathModule_, "luWfShadeBytes", &wfShadeBytes_) ||
       !u32(pathModule_, "luWfCutoutBytes", &wfCutoutBytes_) ||
@@ -975,6 +977,7 @@ void CudaRayTracer::bindWavefront() {
         !global(wfModules_[k], "luWfCutout", &wfCutoutVars_[k]) ||
         !global(wfModules_[k], "luWfGraph", &wfGraphVars_[k]) ||
         !global(wfModules_[k], "luWfQ", &wfQueueVars_[k]) ||
+        !global(wfModules_[k], "luWfTile", &wfTileVars_[k + 1]) ||
         !u32(wfModules_[k], "luWfStateBytes", &stateBytes) ||
         !u32(wfModules_[k], "luWfShadeBytes", &shadeBytes) ||
         stateBytes != wfStateBytes_ || shadeBytes != wfShadeBytes_)
@@ -984,7 +987,9 @@ void CudaRayTracer::bindWavefront() {
       !global(wfModules_[0], "luWfGraphs", &wfGraphsVar_))
     return;
   CUfunction compact = nullptr;
-  if (cuModuleGetFunction(&compact, reinterpret_cast<CUmodule>(wfModules_[0]), "pt_wf_compact") !=
+  // From the bsdf program: its stage-5 pass also counts live paths (luWfAlive).
+  if (cuModuleGetFunction(&compact, reinterpret_cast<CUmodule>(wfModules_[kWfBsdfPhase]),
+                          "pt_wf_compact") !=
       CUDA_SUCCESS)
     return;
   wfCompact_ = compact;
@@ -999,9 +1004,30 @@ void CudaRayTracer::bindWavefront() {
 // with material graphs, pt_wf_light, pt_wf_env, pt_wf_bsdf, then pt_wf_cutout
 // when graph cutouts can defer: separate programs) until no
 // path is live; pt_wf_finish accumulates. LUSDVIEW_CUDA_WAVEFRONT=1.
+// The wavefront runs tile by tile so its per-path buffers (path state, shade
+// input, cutout and graph records: ~5 KB a pixel) stay bounded:
+// LUSDVIEW_CUDA_WF_TILE=<n> pixels a side (default 512).
 bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, int w, int h, void** args,
                                     std::string* err) {
+  (void)gx;
+  (void)gy;
+  static const int tileSide = [] {
+    const char* v = std::getenv("LUSDVIEW_CUDA_WF_TILE");
+    const int n = v ? std::atoi(v) : 512;
+    return n >= 8 ? n : 512;
+  }();
+  for (int y0 = 0; y0 < h; y0 += tileSide)
+    for (int x0 = 0; x0 < w; x0 += tileSide)
+      if (!launchWavefrontTile(w, h, x0, y0, std::min(tileSide, w - x0),
+                               std::min(tileSide, h - y0), args, err))
+        return false;
+  return true;
+}
+
+bool CudaRayTracer::launchWavefrontTile(int w, int h, int x0, int y0, int tw, int th,
+                                        void** args, std::string* err) {
   CUstream stream = reinterpret_cast<CUstream>(stream_);
+  const unsigned gx = static_cast<unsigned>((tw + 7) / 8), gy = static_cast<unsigned>((th + 7) / 8);
   const size_t pixels = static_cast<size_t>(gx) * 8 * gy * 8;
   static bool logged = false;
   if (!logged) {
@@ -1025,7 +1051,8 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, int w, int h, void
       !grow(&wfShade_, &wfShadeBytesAlloc_, pixels * wfShadeBytes_) ||
       !grow(&wfCutout_, &wfCutoutBytesAlloc_, pixels * wfCutoutBytes_) ||
       !grow(&wfGraph_, &wfGraphBytesAlloc_, pixels * wfGraphBytes_) ||
-      !grow(&wfQueue_, &wfQueueBytesAlloc_, (kWfQueueStages * pixels + kWfQueueStages) * 4)) {
+      !grow(&wfQueue_, &wfQueueBytesAlloc_,
+            (kWfQueueStages * pixels + kWfQueueStages + kWfWarnKinds) * 4)) {
     if (err) *err = "CUDA wavefront buffer allocation failed";
     return false;
   }
@@ -1045,6 +1072,12 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, int w, int h, void
   };
   for (uint64_t var : wfStatesVars_)
     if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(var), &states, sizeof(states), stream),
+            "bind"))
+      return false;
+  static int tile[4];  // LuWfTile; static: the async copies read it later
+  tile[0] = x0; tile[1] = y0; tile[2] = tw; tile[3] = th;
+  for (uint64_t var : wfTileVars_)
+    if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(var), tile, sizeof(tile), stream),
             "bind"))
       return false;
   for (uint64_t var : wfShadeVars_)
@@ -1072,11 +1105,18 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, int w, int h, void
     const char* v = std::getenv("LUSDVIEW_CUDA_WF_COMPACT");
     return !v || std::atoi(v) != 0;
   }();
-  // TODO: with graph-driven mask cutouts (pt_wf_cutout) the compacted
-  // wavefront differs from the megakernel in ~0.2% of pixels (relRMSE 3e-4);
-  // keep those scenes on the full grid, which is bit-identical, until found.
-  const bool compactOn = compactEnv && !sceneHasGraphCutouts_;
-  struct QueueDesc { uint64_t items, count; unsigned cap, pad; } qd{};
+  // LUSDVIEW_CUDA_WF_COMPACT_MASK=<hex>: compact only the stages whose bit is
+  // set (debugging: bisects a compaction-dependent difference).
+  static const long compactMask = [] {
+    const char* v = std::getenv("LUSDVIEW_CUDA_WF_COMPACT_MASK");
+    return v ? std::strtol(v, nullptr, 16) : -1L;
+  }();
+  const bool compactOn = compactEnv;
+  struct QueueDesc { uint64_t items, count, warn; unsigned cap, pad; } qd{};
+  const CUdeviceptr warnings = static_cast<CUdeviceptr>(wfQueue_) +
+                               (kWfQueueStages * pixels + kWfQueueStages) * 4;
+  qd.warn = static_cast<uint64_t>(warnings);
+  if (!ok(cuMemsetD32Async(warnings, 0, kWfWarnKinds, stream), "clear")) return false;
   const CUdeviceptr counts = static_cast<CUdeviceptr>(wfQueue_) + kWfQueueStages * pixels * 4;
   if (compactOn) {
     qd.items = wfQueue_;
@@ -1089,7 +1129,10 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, int w, int h, void
   int qw = w, qh = h;
   auto compactStage = [&](int stage) {
     if (!compactOn) return true;
-    void* cargs[] = {&qw, &qh, &stage};
+    if (compactMask >= 0 && !((compactMask >> stage) & 1))
+      return ok(cuMemsetD32Async(counts + stage * 4, 0xffffffffu, 1, stream), "reset");
+    int countAlive = stage == 5 ? 1 : 0;
+    void* cargs[] = {&qw, &qh, &stage, &countAlive};
     return ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wfCompact_), gx, gy, 1, 8, 8, 1, 0,
                              stream, cargs, nullptr),
               "compact");
@@ -1134,11 +1177,25 @@ bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, int w, int h, void
       return false;
   }
   CUdeviceptr none = 0;
-  return launch(wfFinish_, "finish") &&
-         ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(wfStatesVars_[0]), &none, sizeof(none),
-                              stream),
-            "unbind") &&
-         ok(cuStreamSynchronize(stream), "sync");
+  unsigned warned[kWfWarnKinds] = {};
+  if (!launch(wfFinish_, "finish") ||
+      !ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(wfStatesVars_[0]), &none, sizeof(none),
+                            stream),
+          "unbind") ||
+      !ok(cuMemcpyDtoHAsync(warned, warnings, sizeof(warned), stream), "warnings") ||
+      !ok(cuStreamSynchronize(stream), "sync"))
+    return false;
+  // The wavefront's fallbacks, once per kind (LU_WF_WARN_* in the kernel).
+  static const char* const kWarnText[kWfWarnKinds] = {
+      "MaterialX graph call slots full: some graph inputs evaluated as 0",
+      "MaterialX graph rounds capped: some graph inputs evaluated as 0",
+      "graph cutout decision list full: some cutouts treated as opaque"};
+  for (int k = 0; k < kWfWarnKinds; ++k)
+    if (warned[k] && !wfWarned_[k]) {
+      wfWarned_[k] = true;
+      LOGW("CUDA wavefront: %s (%u paths in this sample)", kWarnText[k], warned[k]);
+    }
+  return true;
 }
 
 bool CudaRayTracer::reloadKernel(const std::string& sourcePath,

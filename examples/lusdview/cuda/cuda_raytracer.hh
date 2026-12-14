@@ -165,7 +165,10 @@ class CudaRayTracer {
   uint64_t wfGraph_{0};
   // Stage queues: kWfQueueStages lists of pixel indices, then their counts.
   static constexpr int kWfQueueStages = 10;
+  static constexpr int kWfWarnKinds = 3;  // LU_WF_WARN_* counters after the queues
+  bool wfWarned_[kWfWarnKinds]{};
   uint64_t wfQueueVars_[kWfPhaseCount]{};  // luWfQ in the phase modules
+  uint64_t wfTileVars_[kWfPhaseCount + 1]{};  // luWfTile in path + phase modules
   uint64_t wfQueue_{0};
   size_t wfQueueBytesAlloc_{0};
   void* wfCompact_{nullptr};  // pt_wf_compact
@@ -182,6 +185,8 @@ class CudaRayTracer {
   unsigned wfStateBytes_{0}, wfShadeBytes_{0};
   void bindWavefront();
   bool launchWavefront(unsigned gx, unsigned gy, int w, int h, void** args, std::string* err);
+  bool launchWavefrontTile(int w, int h, int x0, int y0, int tw, int th, void** args,
+                           std::string* err);
   // The stage program a frame launches: path tracing (cam.lens[3] path flag
   // and no clear pass) or preview. Mirrors the branch at the top of trace().
   template <class CamT> void* StageKernel(const CamT& cam) const {
