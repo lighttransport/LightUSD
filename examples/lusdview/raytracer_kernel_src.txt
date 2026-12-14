@@ -4268,7 +4268,16 @@ LU_DEV const float* tris, LU_DEV const float* nrms,
         texels,textures,numTextures,g->n,g->p,g->vd,g->time,g->frame,
         geomProps,geomPropValues,geomPropCount,g->gpTri,R->node,R->vals);
     if(next<count){R->node=next;return;}
-    q->res=R->vals[wanted];q->state=2;++R->cur;R->node=0;
+    q->res=R->vals[wanted];q->state=2;
+    // R->vals now holds every node for these arguments: answer the other
+    // pending routes with the same arguments from it (one graph evaluation
+    // per shading point, as the megakernel's evalMaterialXGraphRoutes).
+    for(int j=R->cur+1;j<R->count;++j){LU_DEV PtGraphReq* o=&R->q[j];
+      if(o->state!=1||o->args!=q->args||o->face!=q->face||!luFEq(o->u,q->u)||!luFEq(o->v,q->v)||
+         !luFEq(o->u1,q->u1)||!luFEq(o->v1,q->v1))continue;
+      const int w=(int)floorf(matGraph[base+1+o->route]+0.5f);
+      o->res=(w>=0&&w<count)?R->vals[w]:mk4(0.f,0.f,0.f,0.f);o->state=2;}
+    ++R->cur;R->node=0;
   }
   G->stage=1;
 }
