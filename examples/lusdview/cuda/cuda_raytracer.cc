@@ -294,7 +294,7 @@ std::string CacheKey(int nvrtcMajor, int nvrtcMinor, int compileArch,
 // The kernel source compiles as separate stage programs (see LU_STAGE_* in
 // raytracer_kernel_src.txt): a smaller program per stage keeps NVRTC and the
 // driver's PTX JIT fast, and the stages compile in parallel.
-// Stages 2-12 are the wavefront phase programs (LU_WF_KERNEL 1-11).
+// Stages 2-13 are the wavefront phase programs (LU_WF_KERNEL 1-12).
 struct KernelStage { const char* name; const char* define; const char* entry; };
 constexpr KernelStage kKernelStages[] = {
     {"preview", "-DLU_STAGE_PREVIEW", "trace"},
@@ -310,6 +310,7 @@ constexpr KernelStage kKernelStages[] = {
     {"wf-cutout", "-DLU_WF_KERNEL=9", "pt_wf_cutout"},
     {"wf-graph-vec", "-DLU_WF_KERNEL=10", "pt_wf_graph_vec"},
     {"wf-shadow", "-DLU_WF_KERNEL=11", "pt_wf_shadow_light"},
+    {"wf-eval", "-DLU_WF_KERNEL=12", "pt_wf_eval_light"},
 };
 constexpr int kWfPhaseStage = 2;
 constexpr int kKernelStageCount =
@@ -943,6 +944,8 @@ void CudaRayTracer::bindWavefront() {
   for (auto& v : wfTileVars_) v = 0;
   wfCompact_ = nullptr;
   wfShadowEnv_ = nullptr;
+  wfEvalEnv_ = nullptr;
+  wfEvalBsdf_ = nullptr;
   wfCutoutKernel_ = nullptr;
   wfAliveVar_ = 0;
   if (!pathModule_) return;
@@ -1000,6 +1003,13 @@ void CudaRayTracer::bindWavefront() {
                           "pt_wf_shadow_env") != CUDA_SUCCESS)
     return;
   wfShadowEnv_ = shadowEnv;
+  CUfunction evalEnv = nullptr, evalBsdf = nullptr;
+  CUmodule evalModule = reinterpret_cast<CUmodule>(wfModules_[kWfEvalPhase]);
+  if (cuModuleGetFunction(&evalEnv, evalModule, "pt_wf_eval_env") != CUDA_SUCCESS ||
+      cuModuleGetFunction(&evalBsdf, evalModule, "pt_wf_eval_bsdf") != CUDA_SUCCESS)
+    return;
+  wfEvalEnv_ = evalEnv;
+  wfEvalBsdf_ = evalBsdf;
   wfCutoutKernel_ = wfKernels_[kWfCutoutPhase];
   wfFinish_ = finish;
   wfReady_ = true;
@@ -1178,10 +1188,13 @@ bool CudaRayTracer::launchWavefrontTile(int w, int h, int x0, int y0, int tw, in
         !compactStage(1) || !launch(wfKernels_[1], "material") ||
         (sceneHasMaterialGraphs_ && !launchGraph()) ||
         !compactStage(2) || !launch(wfKernels_[2], "light") ||
+        !compactStage(13) || !launch(wfKernels_[kWfEvalPhase], "light eval") ||
         !compactStage(11) || !launch(wfKernels_[kWfShadowPhase], "light shadow") ||
         !compactStage(7) || !launch(wfKernels_[3], "env") ||
+        !compactStage(14) || !launch(wfEvalEnv_, "env eval") ||
         !compactStage(12) || !launch(wfShadowEnv_, "env shadow") ||
         !compactStage(5) || !launch(wfKernels_[4], "bsdf") ||
+        !compactStage(15) || !launch(wfEvalBsdf_, "bsdf eval") ||
         (graphs && !launch(wfCutoutKernel_, "cutout")))
       return false;
   }

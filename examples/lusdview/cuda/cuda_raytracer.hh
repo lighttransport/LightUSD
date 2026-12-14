@@ -149,8 +149,9 @@ class CudaRayTracer {
   void* pathKernel_{nullptr};  // CUfunction (trace, path-tracing stage)
   // Wavefront path tracing (LUSDVIEW_CUDA_WAVEFRONT=1): entry points and
   // globals of the path stage program, and the per-pixel PtPath buffer.
-  static constexpr int kWfPhaseCount = 11;
+  static constexpr int kWfPhaseCount = 12;
   static constexpr int kWfShadowPhase = 10;  // pt_wf_shadow_light (+ pt_wf_shadow_env)
+  static constexpr int kWfEvalPhase = 11;  // pt_wf_eval_light (+ _env, _bsdf)
   // pt_wf_graph_{math,tex,noise,vec}: one program per graph op family.
   static constexpr int kWfGraphPhases[4] = {5, 6, 7, 9};
   static constexpr int kWfCutoutPhase = 8;  // pt_wf_cutout
@@ -165,7 +166,7 @@ class CudaRayTracer {
   uint64_t wfGraphVars_[kWfPhaseCount]{};  // luWfGraph in the phase modules
   uint64_t wfGraph_{0};
   // Stage queues: kWfQueueStages lists of pixel indices, then their counts.
-  static constexpr int kWfQueueStages = 13;
+  static constexpr int kWfQueueStages = 16;
   static constexpr int kWfWarnKinds = 3;  // LU_WF_WARN_* counters after the queues
   bool wfWarned_[kWfWarnKinds]{};
   uint64_t wfQueueVars_[kWfPhaseCount]{};  // luWfQ in the phase modules
@@ -174,6 +175,8 @@ class CudaRayTracer {
   size_t wfQueueBytesAlloc_{0};
   void* wfCompact_{nullptr};  // pt_wf_compact
   void* wfShadowEnv_{nullptr};  // pt_wf_shadow_env
+  void* wfEvalEnv_{nullptr};  // pt_wf_eval_env
+  void* wfEvalBsdf_{nullptr};  // pt_wf_eval_bsdf
   size_t wfGraphBytesAlloc_{0};
   unsigned wfGraphBytes_{0};  // luWfCutout in the phase modules
   void* wfCutoutKernel_{nullptr};  // pt_wf_cutout (material program)
