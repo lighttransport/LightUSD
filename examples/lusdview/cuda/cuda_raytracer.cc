@@ -306,6 +306,17 @@ constexpr KernelStage kKernelStages[] = {
 constexpr int kWfPhaseStage = 2;
 constexpr int kKernelStageCount =
     static_cast<int>(sizeof(kKernelStages) / sizeof(kKernelStages[0]));
+// The wavefront phase programs are compiled only when the wavefront is on.
+bool WavefrontEnabled() {
+  static const bool on = [] {
+    const char* v = std::getenv("LUSDVIEW_CUDA_WAVEFRONT");
+    return v && std::atoi(v) != 0;
+  }();
+  return on;
+}
+int ActiveKernelStages() {
+  return WavefrontEnabled() ? kKernelStageCount : kWfPhaseStage;
+}
 
 bool CompileKernelStage(const char* source, const char* sourceName,
                         int compileArch, const KernelStage& stage,
@@ -754,16 +765,16 @@ bool CudaRayTracer::init(std::string* err) {
     if (!r.ok) r.log = "CUDA compiled PTX failed module validation";
   };
   LOGI("CUDA kernel: NVRTC %d.%d, compute_%d, %d stage programs", nvrtcMajor,
-       nvrtcMinor, compileArch, kKernelStageCount);
+       nvrtcMinor, compileArch, ActiveKernelStages());
   const auto started = std::chrono::steady_clock::now();
   {
     std::vector<std::thread> workers;
-    for (int i = 1; i < kKernelStageCount; ++i) workers.emplace_back(runStage, i);
+    for (int i = 1; i < ActiveKernelStages(); ++i) workers.emplace_back(runStage, i);
     runStage(0);
     for (auto& w : workers) w.join();
   }
   cuCtxSetCurrent(reinterpret_cast<CUcontext>(ctx_));
-  for (int i = 0; i < kKernelStageCount; ++i) {
+  for (int i = 0; i < ActiveKernelStages(); ++i) {
     if (!results[i].ok) {
       for (auto& r : results) if (r.module) cuModuleUnload(r.module);
       if (err) *err = std::string("CUDA kernel stage '") +
@@ -782,7 +793,7 @@ bool CudaRayTracer::init(std::string* err) {
   }
   bindWavefront();
   kernelGeneration_ = 1;
-  for (int i = 0; i < kKernelStageCount; ++i) {
+  for (int i = 0; i < ActiveKernelStages(); ++i) {
     const StageResult& r = results[i];
     if (r.cached) {
       LOGI("CUDA kernel stage %s: cache hit %s", kKernelStages[i].name,
@@ -937,7 +948,7 @@ bool CudaRayTracer::reloadKernel(const std::string& sourcePath,
   const auto started = std::chrono::steady_clock::now();
   CUmodule modules[kKernelStageCount] = {};
   CUfunction functions[kKernelStageCount] = {};
-  for (int i = 0; i < kKernelStageCount; ++i) {
+  for (int i = 0; i < ActiveKernelStages(); ++i) {
     std::string ptx, log;
     bool ok = CompileKernelStage(source.c_str(), sourcePath.c_str(),
                                  compileArch_, kKernelStages[i], &ptx, &log);
@@ -2150,11 +2161,7 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
     cam.sceneMin[3] = jx;
     cam.sceneExtent[3] = jy;
     sampleIdx = absoluteSample;
-    static const bool wavefront = [] {
-      const char* v = std::getenv("LUSDVIEW_CUDA_WAVEFRONT");
-      return v && std::atoi(v) != 0;
-    }();
-    if (wavefront && wfReady_ && StageKernel(cam) == pathKernel_) {
+    if (WavefrontEnabled() && wfReady_ && StageKernel(cam) == pathKernel_) {
       if (!launchWavefront(gx, gy, args, err)) { freeScene(); return false; }
     } else {
       CU_OK(cuLaunchKernel(reinterpret_cast<CUfunction>(StageKernel(cam)), gx, gy, 1, 8, 8, 1, 0,
