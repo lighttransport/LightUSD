@@ -25,16 +25,33 @@ int SlotMaterialGraph(const float* rows, float* out) {
   constexpr int kHeader = LIGHTUSD_GPU_GRAPH_HEADER_FLOATS;
   constexpr int kNode = LIGHTUSD_GPU_GRAPH_NODE_FLOATS;
   constexpr int kMax = LIGHTUSD_GPU_GRAPH_MAX_NODES;
-  std::memcpy(out, rows, sizeof(float) * LIGHTUSD_GPU_GRAPH_FLOATS);
+  constexpr int kOutHeader = kSlottedGraphHeaderFloats;
+  constexpr int kOutNode = kSlottedGraphNodeFloats;
+  static_assert(kSlottedGraphFloats == kOutHeader + LIGHTUSD_GPU_GRAPH_MAX_NODES * kOutNode, "");
+  std::memset(out, 0, sizeof(float) * kSlottedGraphFloats);
+  std::memcpy(out, rows, sizeof(float) * kHeader);
+  for (int n = 0; n < kMax; ++n)
+    std::memcpy(out + kOutHeader + n * kOutNode, rows + kHeader + n * kNode, sizeof(float) * kNode);
   const int count = static_cast<int>(std::fmin(std::fmax(rows[0], 0.f), static_cast<float>(kMax)));
   if (count <= 0) return 0;
+  // Index fields as exact integers (the device casts them).
+  for (int n = 0; n < count; ++n) {
+    float* node = out + kOutHeader + n * kOutNode;
+    for (int f : {1, 2, 3, 16}) node[f] = static_cast<float>(static_cast<int>(std::floor(node[f] + 0.5f)));
+  }
   auto at = [&](int node, int field) { return rows[kHeader + node * kNode + field]; };
   std::vector<int> op(count);
   bool identity = false;
   for (int i = 0; i < count; ++i) {
     op[i] = static_cast<int>(at(i, 0) + 0.5f);  // as the device decodes it
     if (op[i] >= 107 && op[i] <= 113) identity = true;
-    if (op[i] < 0 || op[i] > 255) return count;  // unexpected: keep the rows as they are
+    if (op[i] < 0 || op[i] > 255) {  // unexpected: values[node], op as packed
+      for (int n = 0; n < count; ++n) {
+        float* node = out + kOutHeader + n * kOutNode;
+        node[0] = static_cast<float>((static_cast<int>(at(n, 0) + 0.5f) & 255) | (n << 8));
+      }
+      return count;
+    }
   }
   // References: a field the device reads as a node index that names an
   // EARLIER node (a later or own index is not a dependency: e.g. the dot
@@ -84,7 +101,7 @@ int SlotMaterialGraph(const float* rows, float* out) {
     slots = static_cast<int>(owner.size());
   }
   for (int i = 0; i < count; ++i) {
-    float* node = out + kHeader + i * kNode;
+    float* node = out + kOutHeader + i * kOutNode;
     for (int f = 1; f <= 3; ++f) {
       const int v = Decode(at(i, f));
       if (isRef(i, v)) node[f] = static_cast<float>(slot[v]);

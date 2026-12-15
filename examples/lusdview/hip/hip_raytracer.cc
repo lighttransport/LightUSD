@@ -603,11 +603,11 @@ bool HipRayTracer::build(const DrawScene& scene, size_t maxTris,
   if (!up(hs.matLightRt.data(), hs.matLightRt.size() * sizeof(float),
           &dMatLightRt_)) return false;
   {
-    std::vector<float> slotted(hs.matGraph.size());
+    std::vector<float> slotted(static_cast<size_t>(std::max(hs.numMats, 1)) * kSlottedGraphFloats);
     for (int material = 0; material < hs.numMats; ++material) {
       const size_t base = static_cast<size_t>(material) * static_cast<size_t>(kRtMaterialGraphFloats);
       if (base + kRtMaterialGraphFloats > hs.matGraph.size()) break;
-      SlotMaterialGraph(&hs.matGraph[base], &slotted[base]);
+      SlotMaterialGraph(&hs.matGraph[base], &slotted[static_cast<size_t>(material) * kSlottedGraphFloats]);
     }
     if (!up(slotted.data(), slotted.size() * sizeof(float), &dMatGraph_)) return false;
   }

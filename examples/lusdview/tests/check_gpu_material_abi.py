@@ -90,7 +90,22 @@ for rt_shader, label in ((viewer_vk_shader, "lusdview Vulkan ray query"),
 
 require(openpbr, r"kLightRtOpenPBRVec4s\s*=\s*20", "Tydra OpenPBR vec4 count")
 require(bridge, r"kLightRtOpenPBRFloats\s*==\s*LIGHTUSD_GPU_OPENPBR_FLOATS", "bridge OpenPBR guard")
-require(kernel, r"base\s*\+\s*LIGHTUSD_GPU_GRAPH_HEADER_FLOATS\s*\+\s*i\s*\*\s*LIGHTUSD_GPU_GRAPH_NODE_FLOATS", "CUDA/HIP graph record offset")
+require(kernel, r"base\s*\+\s*LU_GRAPH_HDR\s*\+\s*i\s*\*\s*LU_GRAPH_NODE", "CUDA/HIP graph record offset")
+# Packed rows (no LU_GRAPH_SLOTTED) use the ABI layout ...
+require(kernel, r"#define LU_GRAPH_STRIDE LIGHTUSD_GPU_GRAPH_FLOATS", "CUDA/HIP packed graph stride")
+require(kernel, r"#define LU_GRAPH_HDR LIGHTUSD_GPU_GRAPH_HEADER_FLOATS", "CUDA/HIP packed graph header")
+require(kernel, r"#define LU_GRAPH_NODE LIGHTUSD_GPU_GRAPH_NODE_FLOATS", "CUDA/HIP packed graph node")
+# ... and the slotted rows the layout of mtlx_graph_slots.hh.
+slots = (root / "examples/common/render-material/mtlx_graph_slots.hh").read_text()
+def slot_const(name):
+    m = re.search(r"%s\s*=\s*([^;]+);" % name, slots)
+    if not m:
+        raise SystemExit(f"GPU material ABI mismatch: {name} missing")
+    return int(eval(m.group(1), {}))
+for define, name in (("LU_GRAPH_STRIDE", "kSlottedGraphFloats"),
+                     ("LU_GRAPH_HDR", "kSlottedGraphHeaderFloats"),
+                     ("LU_GRAPH_NODE", "kSlottedGraphNodeFloats")):
+    require(kernel, r"#define %s %d\b" % (define, slot_const(name)), f"slotted {define}")
 require(shader, r"r\s*<\s*GRAPH_OUTPUTS", "Vulkan graph output routing")
 require(shader, r"op\s*==\s*21\)\s*value\[i\]\s*=\s*vec4\(graphs\[p\+14u\]\s*>=\s*0\.5\s*\?\s*uvb\s*:\s*uv,\s*0,\s*1\)",
         "Vulkan texcoord selects the UV set from the graph flag")

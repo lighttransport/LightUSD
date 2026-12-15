@@ -624,3 +624,15 @@ CUDA node, 512², 16 spp, fixed batch 8, ms/spp:
 Full stress scene after slotting (bench.py, 64 spp, `--vram-budget 4`, one run):
 lusdview WF2 21.75 ms/spp (peak 3946 MiB) against Cycles CUDA 17.8 (7056 MiB):
 the gap is now 1.2×.
+
+### Integer node records and switch dispatch (2026-12-15)
+
+The slotted rows now use aligned 24-float node records. The op word and the
+input slots are exact integers read with one `float4` load (no `floorf`), and
+each unconnected input's constant is one `float4`. The interpreter dispatches
+with `switch(op)` (123 case labels) instead of a 99-branch `if` chain. Both
+changes are bit-identical and measured neutral on CUDA node (stress512 23.0/23.2,
+graph 13.7/13.6, gold 38.8/38.9, bubblegum 62.7/62.7 ms/spp, before/after).
+Decoding and dispatch are not the shade kernel's cost. It stays at 255
+registers with a 912 B stack, bound by memory latency on path state and
+texture reads.

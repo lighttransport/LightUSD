@@ -20,8 +20,17 @@
 
 namespace lusdview {
 
+// Slotted layout (kernel LU_GRAPH_STRIDE/HDR/NODE): the 51-float header
+// padded to 52, nodes of 24 floats (the 21 packed fields, then 3 zeros), so
+// a material and each node start 16-byte aligned and a node loads as float4s.
+// The index fields (inputs 1..3, tex 16) hold exact integers.
+constexpr int kSlottedGraphHeaderFloats = 52;
+constexpr int kSlottedGraphNodeFloats = 24;
+constexpr int kSlottedGraphFloats = 52 + 64 * 24;  // LIGHTUSD_GPU_GRAPH_MAX_NODES nodes
+
 // Translates one material's rows (LIGHTUSD_GPU_GRAPH_FLOATS floats) into
-// `out` (same size) and returns the slots it needs (0 for an empty graph).
+// `out` (kSlottedGraphFloats floats) and returns the slots it needs (0 for
+// an empty graph).
 int SlotMaterialGraph(const float* rows, float* out);
 
 }  // namespace lusdview

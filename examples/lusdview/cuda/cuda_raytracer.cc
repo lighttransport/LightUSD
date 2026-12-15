@@ -1556,12 +1556,12 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
   {
     // Slotted rows (LU_GRAPH_SLOTTED, every CUDA program): values in
     // liveness-allocated slots instead of one per node.
-    std::vector<float> slotted(hs.matGraph.size());
+    std::vector<float> slotted(static_cast<size_t>(std::max(hs.numMats, 1)) * kSlottedGraphFloats);
     graphSlots_ = 1;
     for (int material = 0; material < hs.numMats; ++material) {
       const size_t base = static_cast<size_t>(material) * static_cast<size_t>(kRtMaterialGraphFloats);
       if (base + kRtMaterialGraphFloats > hs.matGraph.size()) break;
-      graphSlots_ = std::max(graphSlots_, SlotMaterialGraph(&hs.matGraph[base], &slotted[base]));
+      graphSlots_ = std::max(graphSlots_, SlotMaterialGraph(&hs.matGraph[base], &slotted[static_cast<size_t>(material) * kSlottedGraphFloats]));
     }
     if (!up(slotted.data(), slotted.size() * sizeof(float), &dMatGraph_)) return false;
   }
