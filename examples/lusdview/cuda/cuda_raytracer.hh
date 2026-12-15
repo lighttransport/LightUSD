@@ -189,6 +189,7 @@ class CudaRayTracer {
   void* wfCutoutKernel_{nullptr};  // pt_wf_cutout (material program)
   uint64_t wfGraphsVar_{0};  // luWfGraphs (intersect program)
   bool sceneHasGraphCutouts_{false};
+  bool sceneMaybeCutouts_{true};  // a mask-mode or back-face material: cutout tests
   uint64_t wfCutout_{0};
   size_t wfCutoutBytesAlloc_{0};
   unsigned wfCutoutBytes_{0};
@@ -198,11 +199,18 @@ class CudaRayTracer {
   // Queue-driven wavefront (pt_wf2_*, LUSDVIEW_CUDA_WF2): its descriptor
   // (kernel LuWf2) and one buffer for state, shadow records and queues.
   struct Wf2Desc {
-    uint64_t state, rec, sample, qIn, qOut, qShade, qShadow;
-    uint64_t inCount, outCount, shadeCount, shadowCount;
-    unsigned cap, pad;
+    uint64_t state, rec, sample, qLeanIn, qFullIn, qLeanOut, qFullOut, qShade, qShadow, qDead;
+    uint64_t leanInCount, fullInCount, leanOutCount, fullOutCount, shadeCount, shadowCount,
+        deadCount;
+    uint64_t sortKey, sortCount, qShadeSorted, qShadeRead;
+    int sort, numBuckets;
+    unsigned cap;
+    int leanOk;
   };
-  static constexpr int kWf2Kernels = 4;  // init, intersect, shade, shadow
+  // init, intersect, shade, shadow, intersect_lean, shadow (no cutouts), regen
+  static constexpr int kWf2Kernels = 7;
+  void* wf2SortScan_{nullptr};
+  void* wf2SortScatter_{nullptr};
   void* wf2Kernels_[kWf2Kernels]{};
   uint64_t wf2Vars_[kWf2Kernels]{};       // luWf2 in each kernel's module
   uint64_t wf2SceneVars_[kWf2Kernels]{};  // luPtScene in each kernel's module
