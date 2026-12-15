@@ -518,3 +518,27 @@ graphs disabled lusdview already takes 2.94 s. On the constant-material
 scenes lusdview and Cycles are at parity.
 
 Reproduce: `python3 tools/render-parity/bench.py --scenes graph,gold,bubblegum`.
+
+## CUDA queue wavefront (WF2) default vs Cycles CUDA (2026-12-15)
+
+RTX 5060 Ti node, 512², 64 spp, 8 bounces, no denoise/adaptive sampling,
+matched Russian roulette; `bench.py --renderers lusdview-cuda,lusdview-cuda-mk,cycles
+--cycles-device CUDA --repeat 3` (stress: repeat 1, `--vram-budget 4`). ms per
+sample, min of repeats. The GPU was shared with another long-running compute
+process, which penalises WF2's many short launches more than one megakernel.
+
+| scene | lusdview WF2 (default) | lusdview megakernel | Cycles CUDA | VRAM MiB WF2 / MK / Cycles |
+|---|---|---|---|---|
+| graph | 17.6 | 15.0 | 13.3 | 518 / 328 / 854 |
+| gold | 50.5 | 67.7 | 45.9 | 872 / 682 / 1468 |
+| bubblegum | 79.2 | 144.5 | 117.2 | 872 / 682 / 1500 |
+| stress (full, 4 GB budget) | 28.0 | — | 17.8 | 3974 / — / 7056 |
+
+- WF2 beats Cycles on bubblegum (1.5×) and is within 10% on gold; graph and
+  stress remain 1.3× and 1.6× behind.
+- Against the megakernel, WF2 wins on gold, bubblegum and stress (stress was
+  74.3 ms/spp on the megakernel) but loses on graph here. Kernel-time
+  sums (nsys/ncu, 16 spp) put WF2 ahead on graph too (11.2 vs 14.8); the wall
+  gap is launch latency under contention.
+- WF2 costs ~190 MiB of path-state queues at 512²; lusdview still uses
+  roughly half of Cycles' VRAM.
