@@ -596,3 +596,7 @@ path-state loads (~20% of stall samples) and the graph node fields read
 from global memory (~15%). Closing the rest of the gap to Cycles needs a smaller
 shade footprint (compact graph bytecode, fewer state words), not
 scheduling.
+
+Full stress scene (4K textures, `--vram-budget 4`, 64 spp, bench.py, one run):
+lusdview WF2 24.7 ms/spp (was 28.0; peak VRAM 3976 MiB) against Cycles CUDA 17.8
+(7056 MiB). The gap went from 1.6× to 1.4×.
