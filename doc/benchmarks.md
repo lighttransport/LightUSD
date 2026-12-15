@@ -654,3 +654,15 @@ texture reads.
 | gold | 45.8 | 44.3 |
 | bubblegum | 106.6 | 98.0 |
 | stress512 | 28.0 | 24.5 |
+
+### Full stress vs Cycles after the CUDA host-memory fix (2026-12-16)
+
+CUDA node (RTX 5060 Ti, GPU shared with a miner), 512², 64 spp, `--vram-budget 4`,
+one run each. lusdview CUDA WF2 includes the lean shade state; its host RSS
+peak is now 19.6 GB (was 40 GB and OOM-killed: the windowed CUDA viewport
+also uploaded the scene to the software GL host).
+
+| renderer | ms/spp | peak VRAM |
+|---|---|---|
+| lusdview CUDA | 20.93 | 3946 MiB |
+| Cycles CUDA | 18.59 | 7056 MiB |
