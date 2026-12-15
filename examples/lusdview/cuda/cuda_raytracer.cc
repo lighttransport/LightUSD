@@ -345,13 +345,37 @@ bool WavefrontEnabled() {
   }();
   return on;
 }
+// LUSDVIEW_CUDA_WF2=1: path tracing as the queue-driven wavefront (pt_wf2_*
+// in the path program; scenes without splats or volumes).
+bool Wf2Enabled() {
+  static const bool on = [] {
+    const char* v = std::getenv("LUSDVIEW_CUDA_WF2");
+    return v && std::atoi(v) != 0;
+  }();
+  return on && !WavefrontEnabled();
+}
 // With the wavefront on, the path program only starts paths (LU_WF_START):
 // it leaves out the megakernel integrator, the slowest program to compile.
+// With WF2 it also holds the pt_wf2_* kernels.
+// Each other pt_wf2_* kernel is a program of its own (stages 2-4, in
+// wfModules_[0..2]), so its callees are allocated registers for that kernel
+// alone, not for the megakernel the path program also holds.
+constexpr KernelStage kWf2Stages[] = {
+    {"wf2-intersect", "-DLU_WF2_ONLY=1", "pt_wf2_intersect"},
+    {"wf2-shade", "-DLU_WF2_ONLY=2", "pt_wf2_shade"},
+    {"wf2-shadow", "-DLU_WF2_ONLY=3", "pt_wf2_shadow"},
+};
+constexpr int kWf2StageCount = static_cast<int>(sizeof(kWf2Stages) / sizeof(kWf2Stages[0]));
 const KernelStage& StageAt(int i) {
   static const KernelStage kWfStart = {"path-wfstart", "-DLU_WF_START", "trace"};
-  return (i == 1 && WavefrontEnabled()) ? kWfStart : kKernelStages[i];
+  static const KernelStage kWf2Path = {"path-wf2", "-DLU_STAGE_PATH_WF2", "trace"};
+  if (i == 1 && WavefrontEnabled()) return kWfStart;
+  if (i == 1 && Wf2Enabled()) return kWf2Path;
+  if (i >= kWfPhaseStage && Wf2Enabled()) return kWf2Stages[i - kWfPhaseStage];
+  return kKernelStages[i];
 }
 int ActiveKernelStages() {
+  if (Wf2Enabled()) return kWfPhaseStage + kWf2StageCount;
   return WavefrontEnabled() ? kKernelStageCount : kWfPhaseStage;
 }
 
@@ -429,7 +453,9 @@ bool CompileKernelStage(const char* source, const char* sourceName,
       "--gpu-architecture=compute_" + std::to_string(compileArch);
   // The path stage reads its phases' scene inputs from luPtScene, written by
   // the host before a path-traced launch (RtPathScene).
-  const bool pathStage = std::strcmp(stage.name, "path") == 0;
+  const bool pathStage = std::strcmp(stage.name, "path") == 0 ||
+                         std::strncmp(stage.name, "path-wf2", 8) == 0 ||
+                         std::strncmp(stage.name, "wf2-", 4) == 0;
   std::vector<const char*> opts = {arch.c_str(), "--use_fast_math", stage.define};
   if (pathStage) opts.push_back("-DLU_PT_GLOBAL");
   for (const std::string& f : ExtraCompileFlags()) opts.push_back(f.c_str());
@@ -628,6 +654,9 @@ void CudaRayTracer::freeRuntime() {
     if (wfStates_) cuMemFree(static_cast<CUdeviceptr>(wfStates_));
     wfStates_ = 0;
     wfStatesBytes_ = 0;
+    if (wf2Buffer_) cuMemFree(static_cast<CUdeviceptr>(wf2Buffer_));
+    wf2Buffer_ = 0;
+    wf2BufferBytes_ = 0;
     if (greenCtx_) {
       using PfnGreenCtxDestroy = CUresult (*)(void*);
       if (auto destroy = reinterpret_cast<PfnGreenCtxDestroy>(CudaDriverSymbol("cuGreenCtxDestroy")))
@@ -931,6 +960,7 @@ bool CudaRayTracer::init(std::string* err) {
     wfKernels_[k] = results[kWfPhaseStage + k].function;
   }
   bindWavefront();
+  bindWf2();
   kernelGeneration_ = 1;
   for (int i = 0; i < ActiveKernelStages(); ++i) {
     const StageResult& r = results[i];
@@ -956,6 +986,131 @@ bool CudaRayTracer::init(std::string* err) {
   LOGI("CUDA kernel stages ready in %.1f s",
        std::chrono::duration<double>(std::chrono::steady_clock::now() - started)
            .count());
+  return true;
+}
+
+void CudaRayTracer::bindWf2() {
+  wf2Ready_ = false;
+  wf2StateWords_ = 0;
+  for (auto& f : wf2Kernels_) f = nullptr;
+  for (auto& v : wf2Vars_) v = 0;
+  for (auto& v : wf2SceneVars_) v = 0;
+  if (!pathModule_ || !Wf2Enabled()) return;
+  // init: path program; the others: their own programs.
+  void* modules[kWf2Kernels] = {pathModule_, wfModules_[0], wfModules_[1], wfModules_[2]};
+  static const char* const kNames[kWf2Kernels] = {"pt_wf2_init", "pt_wf2_intersect",
+                                                  "pt_wf2_shade", "pt_wf2_shadow"};
+  for (int k = 0; k < kWf2Kernels; ++k) {
+    CUmodule module = reinterpret_cast<CUmodule>(modules[k]);
+    CUfunction f = nullptr;
+    CUdeviceptr var = 0, scene = 0;
+    size_t size = 0, sceneSize = 0;
+    if (!module || cuModuleGetFunction(&f, module, kNames[k]) != CUDA_SUCCESS ||
+        cuModuleGetGlobal(&var, &size, module, "luWf2") != CUDA_SUCCESS ||
+        size != sizeof(Wf2Desc) ||
+        cuModuleGetGlobal(&scene, &sceneSize, module, "luPtScene") != CUDA_SUCCESS)
+      return;
+    unsigned words = 0;
+    CUdeviceptr wordsVar = 0;
+    if (cuModuleGetGlobal(&wordsVar, &size, module, "luWf2StateWords") != CUDA_SUCCESS ||
+        cuMemcpyDtoH(&words, wordsVar, sizeof(words)) != CUDA_SUCCESS || words == 0 ||
+        (k > 0 && words != wf2StateWords_))
+      return;
+    wf2StateWords_ = words;
+    wf2Kernels_[k] = f;
+    wf2Vars_[k] = static_cast<uint64_t>(var);
+    wf2SceneVars_[k] = static_cast<uint64_t>(scene);
+    wf2SceneBytes_ = sceneSize;
+  }
+  wf2Ready_ = true;
+  LOGI("CUDA path tracing: queue-driven wavefront (%u B path state)", wf2StateWords_ * 4u);
+}
+
+// One launch's samples (cam.sampleBatch[0] per pixel) through the pt_wf2_*
+// kernels: pt_wf2_init fills the intersect queue, then each iteration runs
+// intersect -> shade -> shadow over the queues the previous kernels filled,
+// until no path is left. The host reads the live count every few
+// iterations; an iteration with empty queues costs three empty launches.
+bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
+  CUstream stream = reinterpret_cast<CUstream>(stream_);
+  const size_t cap = static_cast<size_t>(w) * static_cast<size_t>(h);
+  auto ok = [&](CUresult r, const char* what) {
+    if (r == CUDA_SUCCESS) return true;
+    if (err) *err = std::string("CUDA wavefront (wf2): ") + what + " failed";
+    return false;
+  };
+  // state | records | samples | queues (intersect A, B, shade: one slot per
+  // path; shadow: two records per path) | counters
+  const size_t stateBytes = cap * wf2StateWords_ * 4;
+  const size_t recBytes = cap * 2 * 12 * 4;
+  const size_t sampleBytes = cap * 4;
+  const size_t queueBytes = cap * 4;
+  const size_t need = stateBytes + recBytes + sampleBytes + 5 * queueBytes + 4 * 4;
+  if (wf2BufferBytes_ < need) {
+    if (wf2Buffer_) cuMemFree(static_cast<CUdeviceptr>(wf2Buffer_));
+    wf2Buffer_ = 0;
+    wf2BufferBytes_ = 0;
+    CUdeviceptr p = 0;
+    if (!ok(cuMemAlloc(&p, need), "allocation")) return false;
+    wf2Buffer_ = static_cast<uint64_t>(p);
+    wf2BufferBytes_ = need;
+  }
+  const uint64_t base = wf2Buffer_;
+  const uint64_t state = base, rec = state + stateBytes, sample = rec + recBytes;
+  const uint64_t q0 = sample + sampleBytes;
+  // intersect A, intersect B, shade, shadow (2 per path)
+  const uint64_t q[4] = {q0, q0 + queueBytes, q0 + 2 * queueBytes, q0 + 3 * queueBytes};
+  const uint64_t counts = q0 + 5 * queueBytes;  // in A, in B, shade, shadow
+  // Two descriptors, intersect queue A or B as input; static: async copies.
+  static Wf2Desc desc[2];
+  for (int k = 0; k < 2; ++k) {
+    Wf2Desc& d = desc[k];
+    d.state = state; d.rec = rec; d.sample = sample;
+    d.qIn = q[k]; d.qOut = q[1 - k]; d.qShade = q[2]; d.qShadow = q[3];
+    d.inCount = counts + 4 * k; d.outCount = counts + 4 * (1 - k);
+    d.shadeCount = counts + 8; d.shadowCount = counts + 12;
+    d.cap = static_cast<unsigned>(cap); d.pad = 0;
+  }
+  auto bind = [&](const Wf2Desc& d) {
+    for (uint64_t var : wf2Vars_)
+      if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(var), &d, sizeof(Wf2Desc), stream),
+              "bind"))
+        return false;
+    return true;
+  };
+  const unsigned gx = static_cast<unsigned>((w + 7) / 8), gy = static_cast<unsigned>((h + 7) / 8);
+  const unsigned blocks1d = static_cast<unsigned>((cap + 63) / 64);
+  auto launch1d = [&](int k, unsigned blocks, const char* what) {
+    return ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wf2Kernels_[k]), blocks, 1, 1, 64, 1, 1,
+                             0, stream, args, nullptr),
+              what);
+  };
+  int cur = 0;
+  if (!bind(desc[cur]) ||
+      !ok(cuMemsetD32Async(static_cast<CUdeviceptr>(counts), 0, 4, stream), "reset") ||
+      !ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wf2Kernels_[0]), gx, gy, 1, 8, 8, 1, 0,
+                         stream, args, nullptr),
+          "init"))
+    return false;
+  unsigned live = 0;
+  for (int iteration = 0; iteration < (1 << 20); ++iteration) {
+    const CUdeviceptr inCount = static_cast<CUdeviceptr>(counts + 4 * cur);
+    if (iteration > 0 && (iteration & 3) == 0) {
+      if (!ok(cuMemcpyDtoHAsync(&live, inCount, sizeof(live), stream), "count") ||
+          !ok(cuStreamSynchronize(stream), "sync"))
+        return false;
+      if (live == 0) break;
+    }
+    const CUdeviceptr outCount = static_cast<CUdeviceptr>(counts + 4 * (1 - cur));
+    if (!ok(cuMemsetD32Async(static_cast<CUdeviceptr>(counts + 8), 0, 2, stream), "reset") ||
+        !launch1d(1, blocks1d, "intersect") ||
+        !ok(cuMemsetD32Async(outCount, 0, 1, stream), "reset") ||
+        !launch1d(2, blocks1d, "shade") ||
+        !launch1d(3, 2 * blocks1d, "shadow"))
+      return false;
+    cur = 1 - cur;
+    if (!bind(desc[cur])) return false;
+  }
   return true;
 }
 
@@ -1323,6 +1478,7 @@ bool CudaRayTracer::reloadKernel(const std::string& sourcePath,
     wfKernels_[k] = functions[kWfPhaseStage + k];
   }
   bindWavefront();
+  bindWf2();
   CUmodule replacement = modules[0];
   CUfunction replacementKernel = functions[0];
   CUmodule previous = reinterpret_cast<CUmodule>(module_);
@@ -2535,6 +2691,10 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
         return false;
       }
       CU_OK(cuMemcpyHtoD(dScene, &ps, sizeof(ps)), "cuMemcpyHtoD(luPtScene)");
+      if (wf2Ready_ && wf2SceneBytes_ == sizeof(ps))
+        for (int k = 1; k < kWf2Kernels; ++k)
+          CU_OK(cuMemcpyHtoD(static_cast<CUdeviceptr>(wf2SceneVars_[k]), &ps, sizeof(ps)),
+                "cuMemcpyHtoD(luPtScene, wf2)");
     } else if (!WavefrontEnabled()) {
       if (err) *err = "CUDA path module has no luPtScene";
       freeScene();
@@ -2545,6 +2705,8 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
   // per launch (RtSampleBatch, sized from the first launch's time); the
   // wavefront traces one.
   const bool wavefront = WavefrontEnabled() && wfReady_ && StageKernel(cam) == pathKernel_;
+  const bool wf2 = !wavefront && wf2Ready_ && wf2SceneBytes_ == sizeof(RtPathScene) && productionPath && StageKernel(cam) == pathKernel_ &&
+                   !(pointCount_ < 0 && pointChunkCount_ > 0) && numVols_ == 0;
   const bool batched = productionPath && !adaptive && !wavefront && samples > 1;
   int batch = 1;
   for (int s = 0; s < samples;) {
@@ -2560,6 +2722,8 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
     const auto t0 = std::chrono::steady_clock::now();
     if (wavefront) {
       if (!launchWavefront(gx, gy, w, h, args, err)) { freeScene(); return false; }
+    } else if (wf2) {
+      if (!launchWf2(w, h, args, err)) { freeScene(); return false; }
     } else {
       CU_OK(cuLaunchKernel(reinterpret_cast<CUfunction>(StageKernel(cam)), gx, gy, 1, 8, 8, 1, 0,
                            reinterpret_cast<CUstream>(stream_), args, nullptr),

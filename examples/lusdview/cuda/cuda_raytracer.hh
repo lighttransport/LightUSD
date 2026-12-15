@@ -195,6 +195,24 @@ class CudaRayTracer {
   uint64_t wfAliveVar_{0}, wfStates_{0}, wfShade_{0};
   size_t wfStatesBytes_{0}, wfShadeBytesAlloc_{0};
   unsigned wfStateBytes_{0}, wfShadeBytes_{0};
+  // Queue-driven wavefront (pt_wf2_*, LUSDVIEW_CUDA_WF2): its descriptor
+  // (kernel LuWf2) and one buffer for state, shadow records and queues.
+  struct Wf2Desc {
+    uint64_t state, rec, sample, qIn, qOut, qShade, qShadow;
+    uint64_t inCount, outCount, shadeCount, shadowCount;
+    unsigned cap, pad;
+  };
+  static constexpr int kWf2Kernels = 4;  // init, intersect, shade, shadow
+  void* wf2Kernels_[kWf2Kernels]{};
+  uint64_t wf2Vars_[kWf2Kernels]{};       // luWf2 in each kernel's module
+  uint64_t wf2SceneVars_[kWf2Kernels]{};  // luPtScene in each kernel's module
+  size_t wf2SceneBytes_{0};
+  uint64_t wf2Buffer_{0};
+  size_t wf2BufferBytes_{0};
+  unsigned wf2StateWords_{0};
+  bool wf2Ready_{false};
+  void bindWf2();
+  bool launchWf2(int w, int h, void** args, std::string* err);
   void bindWavefront();
   bool launchWavefront(unsigned gx, unsigned gy, int w, int h, void** args, std::string* err);
   bool launchWavefrontTile(int w, int h, int x0, int y0, int tw, int th, void** args,

@@ -12,6 +12,15 @@
 #ifndef LU_TH
 #define LU_TH
 #endif
+// LU_STAGE_PATH_WF2 (CUDA "path-wf2" program): the path program plus the
+// queue-driven wavefront kernels pt_wf2_* (see LuWf2).
+#if defined(LU_WF2_ONLY) && !defined(LU_STAGE_PATH_WF2)
+#define LU_STAGE_PATH_WF2 1
+#endif
+#if defined(LU_STAGE_PATH_WF2)
+#define LU_STAGE_PATH 1
+#define LU_WF2 1
+#endif
 // LU_PHASE_PROFILE (HIP, LUSDVIEW_HIP_PHASE_PROFILE=1): shader clocks each
 // path phase spends, summed per wave (the first active lane adds the wave's
 // time) into luPhaseProf[slot]; the host reads and prints them.
@@ -2507,7 +2516,18 @@ typedef struct PtShadeIn {
   // f), 2 the pending light-sample MIS pdf, 4 the environment sample (shC
   // from its radiance), 8 the reflection the BSDF sampled (evDir, evSide).
   int evFlags;F3 evDir;float evSide,evNl,evPdf;
+  // pt_wf2_shade: the light sample's shadow ray is traced later, so the
+  // light-sample MIS term it gates (neePending) goes to neeDefer, added with
+  // the shadow record when that finds the light visible (neeDeferOn).
+  int neeDeferOn;F3 neeDefer;
 } PtShadeIn;
+// The pending light-sample MIS term: to L, or deferred with its shadow ray.
+__device__ __forceinline__ void luNeeAdd(LU_TH PtPath* S,LU_TH PtShadeIn* X,F3 c){
+#if defined(LU_WF2)
+  if(X->neeDeferOn){X->neeDefer=add(X->neeDefer,c);return;}
+#endif
+  S->L=add(S->L,c);
+}
 
 // Path step phase 1 prelude (scenes with splats): the splat hit along the
 // next segment, for ptPathIntersect (which returned 5).
@@ -2879,7 +2899,7 @@ __device__ __noinline__ int ptPathShadeEnv(LU_TH PtPath* S,LU_TH PtShadeIn* X LU
     // For near-smooth glass use the same exact dielectric Fresnel factor for
     // reflection and transmission, including total internal reflection.
     float wg=ptLum(dielectricDelta?interfaceF:f0),wc=ptLum(coatC),sum=wd+wt+ws+wg+wc;
-    if(sum<=1e-7f){if(neeMisPending)S->L=add(S->L,neeMisC);{S->alive=0;return 0;}}
+    if(sum<=1e-7f){if(neeMisPending)luNeeAdd(S,X,neeMisC);{S->alive=0;return 0;}}
     float diffuseP=wd/sum,glossyP=dielectricDelta?0.f:wg/sum,coatP=wc/sum;
     // ptPathEval resolves it with the mixture pdf the BSDF sampler assigns.
     if(neeMisPending)X->evFlags|=2;
@@ -3056,7 +3076,7 @@ __device__ __noinline__ int ptPathEval(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_SPL
     float pdf=0.f;F3 r=ptEvaluateReflection(m,n,coatN,v,l,diffuseC,f0,sheenC,coatF0,m.coatWeight,
         mix?diffuseP:0.f,mix?glossyP:0.f,mix?coatP:0.f,&pdf);
     if(bit==1)X->shC=ptMul(S->beta,ptMul(r,X->shC));
-    else if(bit==2)S->L=add(S->L,scale(X->neeC,ptPowerHeuristic(X->neePdf,pdf)));
+    else if(bit==2)luNeeAdd(S,X,scale(X->neeC,ptPowerHeuristic(X->neePdf,pdf)));
     else if(bit==4){
       float mis=ptPowerHeuristic(X->evPdf,pdf);
       F3 c=ptMul(ptMul(S->beta,r),X->shC);
@@ -3088,6 +3108,9 @@ __device__ __forceinline__ int ptPathShadowStep(LU_TH PtPath* S,LU_TH PtShadeIn*
 // One bounce of productionPath (also the wavefront path step).
 __device__ __noinline__ void ptPathStep(LU_TH PtPath* S LU_PT_PARAMS,float gsTime){LU_PT_LOCALS 
   PtShadeIn X;
+#if defined(LU_WF2)
+  X.neeDeferOn=0;
+#endif
   int ir=LU_PROF_I(0,ptPathIntersect(S LU_PT_ARGS,gsTime));
   if(ir==5){LU_PROF_V(1,ptPathSplat(S,gsS,gsN,gsC,gsChunks,gsTime));ir=LU_PROF_I(0,ptPathIntersect(S LU_PT_ARGS,gsTime));}
   if(ir==4)ir=LU_PROF_I(2,ptPathArrive(S LU_PT_ARGS,gsTime));
@@ -3499,34 +3522,43 @@ __device__ __forceinline__ unsigned luPathSeed(int px,int py,int sampleIdx,int p
 #else
 #define LU_TRACE_ATTR
 #endif
-extern "C" __global__ void LU_TRACE_ATTR trace(LU_DEV const float* tris, LU_DEV const float* nrms,
-                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
-                                 LU_DEV const int* mats, LU_DEV const int* backMats,
-                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
-                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
-                                 int numMats,
-                                 LU_DEV const float* lightParams, int numLights,
-                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
-                                 LU_DEV const unsigned char* texels,
-                                 LU_DEV const TexDesc* textures, int numTextures,
-                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
-                                 LU_DEV const float* infls, LU_DEV const int* faces,
-                                 LU_DEV const float* domw, LU_DEV const int* domj,
-                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
-                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
-                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
-                                 int numVols, LU_DEV const unsigned char* emask,
-                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
-                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
-                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
-                                 LU_DEV const Node* pointBvh, int pointCount,
-                                 LU_DEV const PointBvhChunk* pointChunks,
-                                 int pointChunkCount,
-                                 LU_DEV float* accum, int sampleIdx, int numSamples,
-                                 LU_DEV float* hitDepth,
-                                 LU_DEV const GeomPropDesc* geomProps,
-                                 LU_DEV const float* geomPropValues,
-                                 int geomPropCount){
+// trace()'s parameters (also the pt_wf2_* kernels', which take the same
+// argument list).
+#define LU_TRACE_KPARAMS LU_DEV const float* tris, LU_DEV const float* nrms, \
+    LU_DEV const float* cols, LU_DEV const unsigned char* geo, \
+    LU_DEV const int* mats, LU_DEV const int* backMats, \
+    LU_DEV const float* matPbr, LU_DEV const float* matBase, \
+    LU_DEV const float* matLightRt, LU_DEV const float* matGraph, \
+    int numMats, \
+    LU_DEV const float* lightParams, int numLights, \
+    LU_DEV const int* matTex, LU_DEV const float* matTexParam, \
+    LU_DEV const unsigned char* texels, \
+    LU_DEV const TexDesc* textures, int numTextures, \
+    LU_DEV const float* uvs, LU_DEV const float* uvs1, \
+    LU_DEV const float* infls, LU_DEV const int* faces, \
+    LU_DEV const float* domw, LU_DEV const int* domj, \
+    LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts, \
+    LU_DEV unsigned char* out, int W, int H, Cam cam, \
+    LU_DEV const float* volDens, LU_DEV const VolParam* volParams, \
+    int numVols, LU_DEV const unsigned char* emask, \
+    LU_DEV const float* pointCenters, LU_DEV const float* pointMajor, \
+    LU_DEV const float* pointNormals, LU_DEV const float* pointRadii, \
+    LU_DEV const float* pointColors, LU_DEV const int* pointOrder, \
+    LU_DEV const Node* pointBvh, int pointCount, \
+    LU_DEV const PointBvhChunk* pointChunks, \
+    int pointChunkCount, \
+    LU_DEV float* accum, int sampleIdx, int numSamples, \
+    LU_DEV float* hitDepth, \
+    LU_DEV const GeomPropDesc* geomProps, \
+    LU_DEV const float* geomPropValues, \
+    int geomPropCount
+// A pt_wf2_* program (LU_WF2_ONLY) holds its one kernel: trace() is an
+// unused device function there, so the compiler drops it with its callees.
+#if defined(LU_WF2_ONLY)
+static __device__ __noinline__ void luWf2UnusedTrace(LU_TRACE_KPARAMS){
+#else
+extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
+#endif
   int px=blockIdx.x*blockDim.x+threadIdx.x;
   int py=blockIdx.y*blockDim.y+threadIdx.y;
 #if defined(LU_WF_START)
@@ -5539,4 +5571,236 @@ extern "C" __global__ void pt_wf_finish(LU_DEV const float* tris, LU_DEV const f
       volDens,volParams,LU_WF_KERNEL == 15?numVols:0,tlas,insts,blas,tris,cols,mats,backMats,matPbr,matLightRt,
       matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1);
 }
+#endif
+
+#if defined(LU_WF2) && defined(LU_PT_GLOBAL) && defined(__CUDACC__) && !defined(__HIP__)
+// ---------------------------------------------------------------------------
+// Queue-driven wavefront (Cycles' integrator layout), CUDA "path-wf2"
+// program. A pool of one path per pixel works through the launch's samples
+// (sampleIdx onward, cam.sampleBatch[0] of them) with three kernels per
+// iteration, each over a compacted queue:
+//   pt_wf2_intersect  adds what the path's two shadow records found visible,
+//                     accumulates a path that ended and starts its pixel's
+//                     next sample in the slot (path regeneration), then
+//                     traces the next segment (ptPathIntersect)
+//                                                            -> shade queue
+//   pt_wf2_shade      the megakernel's bounce after the intersection
+//                     (ptPathArrive/Miss/Material/ShadeLight/Eval/ShadeEnv/
+//                     ShadeBsdf) with the light and environment shadow rays
+//                     emitted as records instead of traced   -> intersect
+//                     queue (every path), shadow queue
+//   pt_wf2_shadow     one any-hit ray per record; marks it visible
+// pt_wf2_init starts the first samples. Path state lives in global memory
+// word-major (word w of slot p at state[w*cap + p]) so a phase's loads and
+// stores are coalesced; queues are appended with warp-aggregated atomics.
+// Shading runs the megakernel's functions, so a path gets the same samples;
+// only the order of its radiance sums differs (shadow results are added at
+// the next intersect), i.e. floating-point rounding.
+typedef struct LuWf2 {
+  unsigned* state;     // PtPath words, word-major over cap slots
+  float* rec;          // shadow records: LU_WF2_REC_WORDS words, word-major over 2*cap
+  int* sample;         // per slot: the sample its path traces
+  unsigned* qIn;       // slots for pt_wf2_intersect (count inCount)
+  unsigned* qOut;      // pt_wf2_shade appends here: next iteration's qIn
+  unsigned* qShade;    // pt_wf2_intersect -> pt_wf2_shade
+  unsigned* qShadow;   // record indices for pt_wf2_shadow
+  unsigned* inCount; unsigned* outCount; unsigned* shadeCount; unsigned* shadowCount;
+  unsigned cap, pad;
+} LuWf2;
+__constant__ LuWf2 luWf2;
+// Register cap for the pt_wf2_* kernels (blocks of 64 per SM); 0, the
+// default, leaves the compiler unconstrained (a cap spills: slower).
+#ifndef LU_WF2_MIN_BLOCKS
+#define LU_WF2_MIN_BLOCKS 0
+#endif
+#if LU_WF2_MIN_BLOCKS > 0
+#define LU_WF2_BOUNDS __launch_bounds__(64, LU_WF2_MIN_BLOCKS)
+#else
+#define LU_WF2_BOUNDS
+#endif
+// Shadow record words: origin, direction, tmax, flags, light index, the
+// radiance it adds when visible.
+#define LU_WF2_REC_WORDS 12
+#define LU_WF2_REC_EMIT (1u<<28)     // record holds a ray of this bounce
+#define LU_WF2_REC_VISIBLE (1u<<29)  // nothing occludes it (or no test)
+// Word index of a PtPath member (NVRTC has no offsetof).
+#define LU_WF2_WORD(S,m) ((int)(((const char*)&(S)->m-(const char*)(S))>>2))
+__device__ const unsigned luWf2StateWords=(unsigned)(sizeof(PtPath)/4);
+
+__device__ __forceinline__ unsigned luWf2Lane(){
+  return (threadIdx.y*blockDim.x+threadIdx.x)&31u;
+}
+// Append to a queue: one atomic per warp.
+__device__ __forceinline__ void luWf2Push(unsigned* q,unsigned* count,unsigned v){
+  const unsigned m=__activemask();
+  const unsigned lane=luWf2Lane();
+  const int leader=__ffs(m)-1;
+  unsigned base=0;
+  if((int)lane==leader)base=atomicAdd(count,(unsigned)__popc(m));
+  base=__shfl_sync(m,base,leader);
+  q[base+(unsigned)__popc(m&((1u<<lane)-1u))]=v;
+}
+// Copies the path's words between registers and the pool (toPool 0 loads):
+// the words before the medium stack, then the stack's live entries.
+__device__ __forceinline__ void luWf2Move(LU_TH PtPath* S,unsigned p,int toPool){
+  const unsigned cap=luWf2.cap;unsigned* g=luWf2.state+p;
+  unsigned* s=(unsigned*)S;
+  const int head=LU_WF2_WORD(S,mediumSigma);
+#pragma unroll 8
+  for(int i=0;i<head;++i){if(toPool)g[(size_t)i*cap]=s[i];else s[i]=g[(size_t)i*cap];}
+  const int d=S->mediumDepth<0?0:(S->mediumDepth>7?7:S->mediumDepth);
+#pragma unroll 1
+  for(int k=0;k<=d;++k){
+    const int w[6]={LU_WF2_WORD(S,mediumSigma[k]),LU_WF2_WORD(S,mediumSigmaS[k]),LU_WF2_WORD(S,mediumEmission[k]),
+                    LU_WF2_WORD(S,mediumIor[k]),LU_WF2_WORD(S,mediumG[k]),LU_WF2_WORD(S,mediumInstance[k])};
+#pragma unroll
+    for(int f=0;f<6;++f){
+      const int n=f<3?3:1;
+      for(int j=0;j<n;++j){const int x=w[f]+j;if(toPool)g[(size_t)x*cap]=s[x];else s[x]=g[(size_t)x*cap];}
+    }
+  }
+}
+__device__ void luWf2Load(LU_TH PtPath* S,unsigned p){luWf2Move(S,p,0);}
+__device__ void luWf2Store(unsigned p,LU_TH PtPath* S){luWf2Move(S,p,1);}
+__device__ __forceinline__ float* luWf2Rec(unsigned r,int w){return luWf2.rec+(size_t)w*(2u*luWf2.cap)+r;}
+
+// The shadow ray ptPathShadeLight (slot 0) or ptPathShadeEnv (slot 1) left in
+// X, as a record: what ptPathShadow would trace, and what ptShadowVisible
+// would add. A light sample whose MIS term is pending (shFlags&8) is taken
+// as visible here, its term collected in X->neeDefer for the record.
+__device__ int luWf2Emit(LU_TH PtPath* S,LU_TH PtShadeIn* X,unsigned p,int slot){
+#if defined(LU_WF2_DEBUG_INLINE_SHADOW)
+  (void)p;(void)slot;return ptPathShadowStep(S,X,0.f);
+#endif
+  const int f=X->shFlags;
+  if((f&1)==0)return 1;
+  const unsigned r=(unsigned)slot*luWf2.cap+p;
+  unsigned flags=(unsigned)f|LU_WF2_REC_EMIT;
+  if((f&2)==0)flags|=LU_WF2_REC_VISIBLE;  // no mesh occlusion test
+  F3 c=X->shC;
+  if((f&8)!=0){
+    X->neePending=1;X->neeC=X->shC;X->neeDir=X->shD;X->neePdf=X->shPdf;
+    X->neeDeferOn=1;X->neeDefer=mk(0.f,0.f,0.f);c=mk(0.f,0.f,0.f);
+  }
+  *luWf2Rec(r,0)=X->shO.x;*luWf2Rec(r,1)=X->shO.y;*luWf2Rec(r,2)=X->shO.z;
+  *luWf2Rec(r,3)=X->shD.x;*luWf2Rec(r,4)=X->shD.y;*luWf2Rec(r,5)=X->shD.z;
+  *luWf2Rec(r,6)=X->shT;*luWf2Rec(r,7)=__uint_as_float(flags);*luWf2Rec(r,8)=__int_as_float(X->shLi);
+  *luWf2Rec(r,9)=c.x;*luWf2Rec(r,10)=c.y;*luWf2Rec(r,11)=c.z;
+  if((flags&LU_WF2_REC_VISIBLE)==0)luWf2Push(luWf2.qShadow,luWf2.shadowCount,r);
+  X->shFlags=0;
+  return 1;
+}
+// Adds the slot's resolved shadow records to L (light, then environment) and
+// clears them.
+__device__ void luWf2Resolve(LU_TH PtPath* S,unsigned p){
+#pragma unroll
+  for(int slot=0;slot<2;++slot){
+    const unsigned r=(unsigned)slot*luWf2.cap+p;
+    const unsigned flags=__float_as_uint(*luWf2Rec(r,7));
+    if((flags&LU_WF2_REC_EMIT)==0)continue;
+    if((flags&LU_WF2_REC_VISIBLE)!=0)
+      S->L=add(S->L,mk(*luWf2Rec(r,9),*luWf2Rec(r,10),*luWf2Rec(r,11)));
+    *luWf2Rec(r,7)=0.f;
+  }
+}
+// Pixel of a pool slot.
+__device__ __forceinline__ void luWf2Pixel(unsigned p,int W,LU_TH int* px,LU_TH int* py){
+  *px=(int)(p%(unsigned)W);*py=(int)(p/(unsigned)W);
+}
+// The camera ray and fresh path of sample s of a pixel (as trace()).
+__device__ void luWf2Start(LU_TH PtPath* S,LU_TH const Cam* cam,int px,int py,int W,int H,int s,int sampleIdx,
+                           LU_DEV const float* lightParams,int numLights,LU_DEV const unsigned char* texels,
+                           LU_DEV const TexDesc* textures,int numTextures){
+  const int ptFlags=(int)(cam->lens[3]+0.5f),maxDepth=ptFlags&255;
+  const int k=s-sampleIdx;
+  F3 o,d;
+  if(k==0)luCameraRay(cam,px,py,W,H,cam->sceneMin[3],cam->sceneExtent[3],s,&o,&d);
+  else luCameraRay(cam,px,py,W,H,cam->sampleJitter[2*k],cam->sampleJitter[2*k+1],s,&o,&d);
+  ptPathInit(S,o,d,luPathSeed(px,py,s,ptFlags),maxDepth>0?maxDepth:1,
+             mk(cam->clear[0],cam->clear[1],cam->clear[2]),lightParams,numLights,texels,textures,numTextures);
+  S->camO=o;S->camD=d;S->gsTime=0.f;
+}
+
+// Starts the launch's first sample in every pixel's slot.
+#if !defined(LU_WF2_ONLY)
+extern "C" __global__ void pt_wf2_init(LU_TRACE_KPARAMS){
+  const int px=blockIdx.x*blockDim.x+threadIdx.x,py=blockIdx.y*blockDim.y+threadIdx.y;
+  if(px>=W||py>=H)return;
+  const unsigned p=(unsigned)(py*W+px);
+  PtPath S;
+  luWf2Start(&S,&cam,px,py,W,H,sampleIdx,sampleIdx,lightParams,numLights,texels,textures,numTextures);
+  luWf2.sample[p]=sampleIdx;
+  *luWf2Rec(p,7)=0.f;*luWf2Rec(luWf2.cap+p,7)=0.f;
+  luWf2Store(p,&S);
+  luWf2Push(luWf2.qIn,luWf2.inCount,p);
+}
+#endif
+
+#if LU_WF2_ONLY == 1
+extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_intersect(LU_TRACE_KPARAMS){
+  const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
+  if(t>=*luWf2.inCount)return;
+  const unsigned p=luWf2.qIn[t];
+  PtPath S;luWf2Load(&S,p);
+  luWf2Resolve(&S,p);
+  if(!S.alive){
+    // Finishing and regenerating here rather than in a kernel of their own:
+    // measured faster (no extra launch and state round trip per path end).
+    int px,py;luWf2Pixel(p,W,&px,&py);
+    const int batch=min(max((int)(cam.sampleBatch[0]+0.5f),1),LU_MAX_SAMPLE_BATCH);
+    int s=luWf2.sample[p];
+    for(;;){
+      ptPathFinish(S.L,S.camO,S.camD,px,py,W,s,numSamples,exp2f(cam.camPos[3]),accum,out,hitDepth,
+          volDens,volParams,numVols,tlas,insts,blas,tris,cols,mats,backMats,matPbr,matLightRt,
+          matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1);
+      if(++s>=sampleIdx+batch){luWf2.sample[p]=s;return;}  // the pixel's samples are done
+      luWf2Start(&S,&cam,px,py,W,H,s,sampleIdx,lightParams,numLights,texels,textures,numTextures);
+      if(S.alive)break;
+    }
+    luWf2.sample[p]=s;
+  }
+  S.stage=ptPathIntersect(&S,0.f);
+  luWf2Store(p,&S);
+  luWf2Push(luWf2.qShade,luWf2.shadeCount,p);
+}
+#endif
+
+#if LU_WF2_ONLY == 2
+extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_shade(LU_TRACE_KPARAMS){
+  const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
+  if(t>=*luWf2.shadeCount)return;
+  const unsigned p=luWf2.qShade[t];
+  PtPath S;luWf2Load(&S,p);
+  PtShadeIn X;X.neeDeferOn=0;X.neeDefer=mk(0.f,0.f,0.f);
+  const F3 clear=luPtScene.clear;
+  int ir=S.stage;
+  // ptPathStep after its ptPathIntersect (no splats in this program's scenes).
+  if(ir==4)ir=ptPathArrive(&S,0.f);
+  if(ir==3)ptPathMiss(&S,clear);
+  else if(ir&&ptPathMaterial(&S,&X,0.f)&&
+          ptPathShadeLight(&S,&X,0.f)&&ptPathEval(&S,&X,clear,insts[X.ii].directLightMask)&&luWf2Emit(&S,&X,p,0)&&
+          ptPathShadeEnv(&S,&X,0.f)&&ptPathEval(&S,&X,clear,insts[X.ii].directLightMask)&&luWf2Emit(&S,&X,p,1))
+    if(ptPathShadeBsdf(&S,&X,0.f)==3)ptPathEval(&S,&X,clear,insts[X.ii].directLightMask);
+  if(S.alive){++S.bounce;if(S.bounce>=luPtScene.maxDepth)S.alive=0;}
+  if(X.neeDeferOn){  // the light record's pending MIS term
+    const unsigned r=p;
+    *luWf2Rec(r,9)=X.neeDefer.x;*luWf2Rec(r,10)=X.neeDefer.y;*luWf2Rec(r,11)=X.neeDefer.z;
+  }
+  luWf2Store(p,&S);
+  luWf2Push(luWf2.qOut,luWf2.outCount,p);
+}
+#endif
+
+#if LU_WF2_ONLY == 3
+extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_shadow(LU_TRACE_KPARAMS){
+  const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
+  if(t>=*luWf2.shadowCount)return;
+  const unsigned r=luWf2.qShadow[t];
+  const F3 o=mk(*luWf2Rec(r,0),*luWf2Rec(r,1),*luWf2Rec(r,2));
+  const F3 d=mk(*luWf2Rec(r,3),*luWf2Rec(r,4),*luWf2Rec(r,5));
+  const unsigned flags=__float_as_uint(*luWf2Rec(r,7));
+  if(!occludedAnyHit(o,d,*luWf2Rec(r,6),__float_as_int(*luWf2Rec(r,8)),(flags&4u)!=0))
+    *luWf2Rec(r,7)=__uint_as_float(flags|LU_WF2_REC_VISIBLE);
+}
+#endif
 #endif
