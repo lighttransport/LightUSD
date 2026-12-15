@@ -666,3 +666,16 @@ also uploaded the scene to the software GL host).
 |---|---|---|
 | lusdview CUDA | 20.93 | 3946 MiB |
 | Cycles CUDA | 18.59 | 7056 MiB |
+
+### Shade split into material + light kernels: rejected (2026-12-16)
+
+Tried `pt_wf2_material` (arrive, miss, graph/texture material resolve, an
+84-word hand-off record) then `pt_wf2_light` (lights, environment, BSDF).
+Both halves still compiled to 255 registers (material: 1088 B stack, 636 B
+spills), since each still moves the whole path state. CUDA node 16 spp ms/spp,
+unsplit -> split: stress512 22.0 -> 27.4, graph 13.1 -> 18.7, gold 37.1 ->
+54.1, bubblegum 61.8 -> 80.4. Not committed.
+
+nsys per-kernel GPU time (16 spp, unsplit) shows shade is not the stress
+bottleneck: stress512 shadow 98 ms, intersect_lean 84, shade 51, regen 29,
+drain 23 of 293 ms. Traversal (shadow + intersect) is 62%.
