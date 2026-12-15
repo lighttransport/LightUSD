@@ -1096,8 +1096,6 @@ __device__ float triHit(LU_DEV const float* tv, F3 o, F3 d, LU_TH float* bu, LU_
   *bu=u; *bv=v; return t;
 }
 
-// Traverse one prototype's BLAS subtree (rooted at `root`) for the nearest hit in
-// OBJECT space. leaf `left` is already a GLOBAL tri id (rebased at concat time).
 // Ray entry distance into the node AABB (clamped to 0), or -1 when the box is
 // missed or lies beyond tmax. Same slab test as hitAabb.
 __device__ __forceinline__ float boxEntry(LU_DEV const Node* nd, F3 o, F3 inv, float tmax){
@@ -1110,6 +1108,125 @@ __device__ __forceinline__ float boxEntry(LU_DEV const Node* nd, F3 o, F3 inv, f
   return (tmx>=fmaxf(tmin,0.f) && tmin<tmax) ? fmaxf(tmin,0.f) : -1.f;
 }
 
+
+// 2-level traversal: walk the TLAS; for each candidate instance transform the
+// world ray into object space (no dir renorm, so object t == world t) and descend
+// its BLAS. Tracks the nearest hit across instances + the hit instance index.
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+#define traverseTLAS traverseTLASImpl
+#endif
+// LU_TRAV_UNIFIED=1 (opt in, e.g. LUSDVIEW_CUDA_COMPILE_FLAGS): walk the TLAS
+// and every BLAS in one loop, so lanes in different instances run the same
+// node code together. Same hits as the default (a TLAS loop calling a BLAS
+// walk per instance), but it pays off only with many instances per ray:
+// CUDA (RTX 5060 Ti) -16% on a 257-instance, 6.5M-triangle scene, +6..11% on
+// StandardShaderBall; HIP (RX 9070 XT) +12..14% there, neutral on the former.
+#if !defined(LU_TRAV_UNIFIED)
+#define LU_TRAV_UNIFIED 0
+#endif
+#if LU_TRAV_UNIFIED
+// One loop and one stack walk both levels (as Cycles' BVH2 traversal): a
+// TLAS leaf stacks its instances, entering an instance stacks an exit marker
+// and switches the ray to object space, and the marker switches it back. Lanes
+// of a warp in different instances then run the same node/triangle code
+// together; with a separate BLAS walk per instance they took turns. Visit
+// order is unchanged (nearer child first, a leaf's instances in order), so the
+// nearest hit is the same up to exact ties. Stack entries are (index<<2)|kind.
+#define LU_TRAV_TLAS 0  // TLAS node
+#define LU_TRAV_BLAS 1  // BLAS node
+#define LU_TRAV_INST 2  // instance
+#define LU_TRAV_EXIT 3  // back to world space
+#define LU_TRAV_STACK 96
+
+// One traversal step on a TLAS or BLAS node. Sets the children's entries and
+// distances (tl/tr < 0: missed) for an interior node, or the leaf's range;
+// returns 1 for a TLAS leaf (instances in *triFirst/*triCount).
+__device__ __forceinline__ int luTravNode(LU_DEV const Node* tlas, LU_DEV const Node* blas,
+    int kind, int idx, F3 o, F3 inv, float best, LU_TH float* tl, LU_TH float* tr,
+    LU_TH int* el, LU_TH int* er, LU_TH int* triFirst, LU_TH int* triCount){
+  *tl=-1.f; *tr=-1.f; *triCount=0;
+  LU_DEV const Node* nodes=kind==LU_TRAV_TLAS ? tlas : blas;
+  LU_DEV const Node* nd=&nodes[idx];
+  if (nd->count>0){ *triFirst=nd->left; *triCount=nd->count; return kind==LU_TRAV_TLAS; }
+  *tl=boxEntry(&nodes[nd->left],o,inv,best);
+  *tr=boxEntry(&nodes[nd->right],o,inv,best);
+  *el=(nd->left<<2)|kind; *er=(nd->right<<2)|kind;
+  return 0;
+}
+
+__device__ float traverseTLAS(LU_DEV const Node* tlas, LU_DEV const Inst* insts, LU_DEV const Node* blas,
+                              LU_DEV const float* tris, F3 ow, F3 dw, float tmax,
+                              LU_TH int* hitTri, LU_TH float* bu, LU_TH float* bv, LU_TH int* hitInst,
+                              bool anyHit){
+  const F3 invW = mk(1.f/dw.x, 1.f/dw.y, 1.f/dw.z);
+  float best=tmax; *hitTri=-1; *hitInst=-1;
+  if (boxEntry(&tlas[0],ow,invW,best)<0.f) return best;
+  int stack[LU_TRAV_STACK]; float stackT[LU_TRAV_STACK]; int sp=0;
+  F3 o=ow, d=dw, inv=invW; int inst=-1;
+  int cur=LU_TRAV_TLAS; float curT=0.f;  // the root; curT: entry distance of cur
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+  unsigned luNodes=0,luTris=0,luEntries=0;
+#endif
+  for (;;){
+    const int kind=cur&3, idx=cur>>2;
+    cur=-1;
+    if (kind==LU_TRAV_INST){
+      LU_DEV const Inst* I=&insts[idx];
+      const F3 oo=xfPt(I->w2o,ow), dd=xfDir(I->w2o,dw);  // un-normalized dd: t matches
+      const F3 iv=mk(1.f/dd.x,1.f/dd.y,1.f/dd.z);
+      const int root=I->blasRoot;
+      if (sp<LU_TRAV_STACK && boxEntry(&blas[root],oo,iv,best)>=0.f){
+        stack[sp]=LU_TRAV_EXIT; stackT[sp]=-1.f; ++sp;  // always popped
+        o=oo; d=dd; inv=iv; inst=idx;
+        cur=(root<<2)|LU_TRAV_BLAS;
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+        ++luEntries;
+#endif
+        continue;
+      }
+    } else if (kind==LU_TRAV_EXIT){
+      o=ow; d=dw; inv=invW; inst=-1;
+    } else {
+      float tl,tr; int el=0,er=0,triFirst=0,triCount=0;
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+      if (kind!=LU_TRAV_TLAS) ++luNodes;
+#endif
+      if (luTravNode(tlas,blas,kind,idx,o,inv,best,&tl,&tr,&el,&er,&triFirst,&triCount)){
+        for (int i=triCount-1;i>0;--i)
+          if (sp<LU_TRAV_STACK){ stack[sp]=((triFirst+i)<<2)|LU_TRAV_INST; stackT[sp]=curT; ++sp; }
+        cur=(triFirst<<2)|LU_TRAV_INST;
+        continue;
+      }
+      for (int i=0;i<triCount;i++){
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+        ++luTris;
+#endif
+        const int ti=triFirst+i;
+        float u,v; const float t=triHit(&tris[ti*9],o,d,&u,&v);
+        if (t>0.f && t<best){ best=t; *hitTri=ti; *bu=u; *bv=v; *hitInst=inst; if (anyHit) return best; }
+      }
+      if (tl>=0.f && tr>=0.f){
+        const bool leftFirst=anyHit || tl<=tr;
+        if (sp<LU_TRAV_STACK){ stack[sp]=leftFirst?er:el; stackT[sp]=leftFirst?tr:tl; ++sp; }
+        cur=leftFirst?el:er; curT=leftFirst?tl:tr;
+      } else if (tl>=0.f){ cur=el; curT=tl; }
+      else if (tr>=0.f){ cur=er; curT=tr; }
+    }
+    if (cur<0){
+      // Pop the next stacked entry still in front of the nearest hit.
+      while (sp>0){ --sp; if (stackT[sp]<best){ cur=stack[sp]; curT=stackT[sp]; break; } }
+      if (cur<0) break;
+    }
+  }
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+  atomicAdd(&luPhaseProf[anyHit?16+12:28],(unsigned long long)luEntries);  // BLAS entries
+  atomicAdd(&luPhaseProf[anyHit?16+14:14],(unsigned long long)luNodes);
+  atomicAdd(&luPhaseProf[anyHit?16+15:15],(unsigned long long)luTris);
+#endif
+  return best;
+}
+
+#else
 // Traverse one prototype's BLAS subtree (rooted at `root`) for the nearest hit in
 // OBJECT space. leaf `left` is already a GLOBAL tri id (rebased at concat time).
 // Ordered: both child boxes are tested at the parent; the nearer child is
@@ -1216,6 +1333,7 @@ __device__ float traverseTLAS(LU_DEV const Node* tlas, LU_DEV const Inst* insts,
   return best;
 }
 
+#endif
 #if defined(LU_PHASE_PROFILE) && defined(__HIP__)
 #undef traverseTLAS
 __device__ float traverseTLAS(LU_DEV const Node* tlas, LU_DEV const Inst* insts, LU_DEV const Node* blas,
@@ -1542,6 +1660,56 @@ __device__ __noinline__ bool occludedAnyHit(
     LU_SPL(LU_DEV const float* matTexParam) LU_SPL(LU_DEV const unsigned char* texels)
     LU_SPL(LU_DEV const TexDesc* textures) LU_SPL(int numTextures) LU_SPL(LU_DEV const float* uvs)
     LU_SPL(LU_DEV const float* uvs1), int shadowLight, bool shadowLinksAll) { LU_PTL(LU_DEV const Node* tlas,tlas) LU_PTL(LU_DEV const Inst* insts,insts) LU_PTL(LU_DEV const Node* blas,blas) LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) 
+#if LU_TRAV_UNIFIED
+  // One loop for both levels, as traverseTLAS (any hit: no ordering).
+  const F3 invW=mk(1.f/d.x,1.f/d.y,1.f/d.z);
+  if (boxEntry(&tlas[0],o,invW,tmax)<0.f) return false;
+  int stack[LU_TRAV_STACK]; int sp=0;
+  F3 oo=o, dd=d, inv=invW; int ii=-1;
+  int cur=LU_TRAV_TLAS;
+  for (;;){
+    const int kind=cur&3, idx=cur>>2;
+    cur=-1;
+    if (kind==LU_TRAV_INST){
+      LU_DEV const Inst* I=&insts[idx];
+      if (!(shadowLight>=0 && !(shadowLight<32 ? ((I->shadowLightMask&(1u<<shadowLight))!=0)
+                                                 : shadowLinksAll))){
+        const F3 io=xfPt(I->w2o,o), id=xfDir(I->w2o,d);  // un-normalized: t matches
+        const F3 iv=mk(1.f/id.x,1.f/id.y,1.f/id.z);
+        const int root=I->blasRoot;
+        if (sp<LU_TRAV_STACK && boxEntry(&blas[root],io,iv,tmax)>=0.f){
+          stack[sp++]=LU_TRAV_EXIT;
+          oo=io; dd=id; inv=iv; ii=idx;
+          cur=(root<<2)|LU_TRAV_BLAS;
+        }
+      }
+    } else if (kind==LU_TRAV_EXIT){
+      oo=o; dd=d; inv=invW; ii=-1;
+    } else {
+      float tl,tr; int el=0,er=0,triFirst=0,triCount=0;
+      if (luTravNode(tlas,blas,kind,idx,oo,inv,tmax,&tl,&tr,&el,&er,&triFirst,&triCount)){
+        for (int k=triCount-1;k>0;--k)
+          if (sp<LU_TRAV_STACK) stack[sp++]=((triFirst+k)<<2)|LU_TRAV_INST;
+        cur=(triFirst<<2)|LU_TRAV_INST;
+        continue;
+      }
+      for (int k=0;k<triCount;k++){
+        const int ti=triFirst+k;
+        float u,v; const float t=triHit(&tris[ti*9],oo,dd,&u,&v);
+        if (t>0.f && t<tmax &&
+              (!luMaybeCutout(ti,mats,backMats,matLightRt,numMats) ||
+                   cutoutAllowsHit(ti,u,v,ii LU_SAL(cols) LU_SAL(tris),d LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph)
+                                   LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures)
+                                   LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(insts))))
+          return true;
+      }
+      if (tl>=0.f && tr>=0.f){ if (sp<LU_TRAV_STACK) stack[sp++]=er; cur=el; }
+      else if (tl>=0.f) cur=el;
+      else if (tr>=0.f) cur=er;
+    }
+    if (cur<0){ if (sp==0) break; cur=stack[--sp]; }
+  }
+#else
   F3 invW=mk(1.f/d.x,1.f/d.y,1.f/d.z);
   if (boxEntry(&tlas[0],o,invW,tmax)<0.f) return false;
   int tstack[48]; int tsp=0; int ni=0;
@@ -1590,6 +1758,7 @@ __device__ __noinline__ bool occludedAnyHit(
     }
     if (ni<0){ if (tsp==0) break; ni=tstack[--tsp]; }
   }
+#endif
   return false;
 }
 
@@ -3324,6 +3493,9 @@ __device__ __forceinline__ unsigned luPathSeed(int px,int py,int sampleIdx,int p
 #endif
 #if defined(__HIP__) && defined(LU_TRACE_WAVES_PER_EU) && LU_TRACE_WAVES_PER_EU > 0
 #define LU_TRACE_ATTR __attribute__((amdgpu_waves_per_eu(LU_TRACE_WAVES_PER_EU)))
+#elif defined(__CUDACC__) && !defined(__HIP__) && defined(LU_TRACE_MIN_BLOCKS) && LU_TRACE_MIN_BLOCKS > 0
+// CUDA: resident 64-thread blocks per SM the register allocation must allow.
+#define LU_TRACE_ATTR __launch_bounds__(64, LU_TRACE_MIN_BLOCKS)
 #else
 #define LU_TRACE_ATTR
 #endif
@@ -3414,6 +3586,7 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_DEV const float* tris, LU_DEV 
       if(!S.alive){
 #if defined(LU_PHASE_PROFILE) && defined(__HIP__)
         luProfAdd(13,luPathT0);
+        luPathT0=wall_clock64();  // regenerated paths time from their own start
 #endif
         ptPathFinish(S.L,o,d,px,py,W,s,numSamples,exp2f(cam.camPos[3]),accum,out,hitDepth,
             volDens,volParams,numVols,tlas,insts,blas,tris,cols,mats,backMats,matPbr,matLightRt,

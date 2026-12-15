@@ -3,7 +3,7 @@
 
   python3 tools/render-parity/bench.py [--scenes graph,graph-const,gold,bubblegum]
       [--renderers lusdview-hip,cycles,eevee] [--cycles-device HIP]
-      [--size 512] [--spp 128] [--bounces 8] [--repeat 3] [--out results.json]
+      [--size 512] [--spp 128] [--bounces 8] [--min-bounces 0] [--repeat 3] [--out results.json]
 
 Paths come from a render-parity node config (--node, see SETUP.md) or from
 --lusdview / --blender / --assets / --scratch; GPU environment from the node's
@@ -123,9 +123,9 @@ def bench_lusdview(node, r, usd, out, a, env, logdir):
         host = "%s --headless" % shlex.quote(lv)
         frames = a.spp  # the loop runs until the target samples are accumulated
     cmd = ("%s %s --path-trace --pt-samples %d --pt-denoise off --pt-variance 0 "
-           "--pt-firefly-clamp 0 --pt-max-depth %d --pt-rr-depth 99 --frames %d --size %dx%d "
+           "--pt-firefly-clamp 0 --pt-max-depth %d --pt-rr-depth %d --frames %d --size %dx%d "
            "--camera %s --screenshot %s --linear-output %s %s %s") % (
-        host, flags, a.spp, a.bounces, frames, a.size, a.size, shlex.quote(a.camera),
+        host, flags, a.spp, a.bounces, a.min_bounces + 2, frames, a.size, a.size, shlex.quote(a.camera),
         shlex.quote(out[:-4] + ".png"), shlex.quote(out),
         ("--vram-budget %g " % a.vram_budget if a.vram_budget else "") + a.extra, shlex.quote(usd))
     e = dict(env)
@@ -160,9 +160,10 @@ def bench_blender(node, engine, usd, blend, conv, out, a, env, logdir):
                               shlex.quote(conv), shlex.quote(conv)))
     warmup = a.cycles_warmup if engine == "CYCLES" else a.eevee_warmup
     cmd = ("%s -b --factory-startup --python %s -- %s --size %d --spp %d --bounces %d --device %s "
-           "--engine %s --repeat %d") % (shlex.quote(blender), shlex.quote(os.path.join(HERE, "blender_bench.py")),
+           "--engine %s --repeat %d --min-bounces %d") % (
+                                         shlex.quote(blender), shlex.quote(os.path.join(HERE, "blender_bench.py")),
                                          src, a.size, a.spp, a.bounces, a.cycles_device, engine,
-                                         warmup + a.repeat)
+                                         warmup + a.repeat, a.min_bounces)
     e = dict(env)
     e.update(node.get("cycles_env", {}))
     e.pop("WAYLAND_DISPLAY", None); e.pop("DISPLAY", None)
@@ -229,6 +230,10 @@ def main():
     ap.add_argument("--size", type=int, default=512)
     ap.add_argument("--spp", type=int, default=128)
     ap.add_argument("--bounces", type=int, default=8)
+    ap.add_argument("--min-bounces", type=int, default=0,
+                    help="bounces before Russian roulette may end a path, for every renderer "
+                         "(Cycles min_light_bounces, Blender's default 0; lusdview "
+                         "--pt-rr-depth N+2: both then roulette from the second hit on)")
     ap.add_argument("--repeat", type=int, default=3)
     ap.add_argument("--cycles-warmup", type=int, default=1,
                     help="Cycles renders excluded from timing (kernel load)")
@@ -255,7 +260,7 @@ def main():
     stamp = time.strftime("%Y%m%d-%H%M%S")
     root = os.path.join(scratch, "bench", stamp)
     results = {"label": a.label, "stamp": stamp, "node": node.get("name"), "size": a.size,
-               "spp": a.spp, "bounces": a.bounces, "repeat": a.repeat,
+               "spp": a.spp, "bounces": a.bounces, "min_bounces": a.min_bounces, "repeat": a.repeat,
                "cycles_device": a.cycles_device, "rows": []}
     for scene in a.scenes.split(","):
         usd, blend, conv = scene_files(node, scene, scratch, ex(node.get("blender")), env)

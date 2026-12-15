@@ -35,7 +35,8 @@ sys.argv = sys.argv[:sys.argv.index('--') + 1] + rest
 # A .blend scene (make_graph_scene.py) is rendered as authored: only the
 # render settings are applied here, no USD import or material rebuild.
 if rest and rest[0].endswith('.blend'):
-    opt = {'--size': '512', '--spp': '256', '--seed': '0', '--device': 'HIP', '--bounces': '8'}
+    opt = {'--size': '512', '--spp': '256', '--seed': '0', '--device': 'HIP', '--bounces': '8',
+           '--min-bounces': '0'}
     for k in range(2, len(rest) - 1, 2):
         opt[rest[k]] = rest[k + 1]
     bpy.ops.wm.open_mainfile(filepath=os.path.abspath(rest[0]))
@@ -56,6 +57,9 @@ if rest and rest[0].endswith('.blend'):
     nb = int(opt['--bounces'])
     cy.max_bounces = cy.diffuse_bounces = cy.glossy_bounces = nb
     cy.transmission_bounces = cy.volume_bounces = nb
+    # Bounces before Russian roulette may end a path (the bench sets the
+    # same schedule for every renderer).
+    cy.min_light_bounces = int(opt['--min-bounces'])
     cy.sample_clamp_direct = cy.sample_clamp_indirect = 0.0
     cy.filter_width = 1.0
     cy.device = 'CPU'

@@ -21,6 +21,7 @@
 #include <fstream>
 #include <limits>
 #include <thread>
+#include <sstream>
 #include <vector>
 
 #if defined(_WIN32)
@@ -262,6 +263,20 @@ std::string DefaultCudaCacheDirectory() {
 #endif
 }
 
+// Extra NVRTC options from LUSDVIEW_CUDA_COMPILE_FLAGS (space separated), for
+// tuning experiments; part of the PTX cache key.
+const std::vector<std::string>& ExtraCompileFlags() {
+  static const std::vector<std::string> flags = [] {
+    std::vector<std::string> out;
+    if (const char* e = std::getenv("LUSDVIEW_CUDA_COMPILE_FLAGS")) {
+      std::istringstream in(e);
+      for (std::string f; in >> f;) out.push_back(f);
+    }
+    return out;
+  }();
+  return flags;
+}
+
 uint64_t HashBytes(uint64_t hash, const void* data, size_t size) {
   const auto* bytes = static_cast<const uint8_t*>(data);
   for (size_t i = 0; i < size; ++i) {
@@ -285,6 +300,7 @@ std::string CacheKey(int nvrtcMajor, int nvrtcMinor, int compileArch,
       std::to_string(nvrtcMinor) + ":compute_" + std::to_string(compileArch) +
       ":--use_fast_math:" + stage;
   hash = HashBytes(hash, settings.data(), settings.size());
+  for (const std::string& f : ExtraCompileFlags()) hash = HashBytes(hash, f.data(), f.size() + 1);
   char hex[17] = {};
   std::snprintf(hex, sizeof(hex), "%016llx",
                 static_cast<unsigned long long>(hash));
@@ -414,8 +430,10 @@ bool CompileKernelStage(const char* source, const char* sourceName,
   // The path stage reads its phases' scene inputs from luPtScene, written by
   // the host before a path-traced launch (RtPathScene).
   const bool pathStage = std::strcmp(stage.name, "path") == 0;
-  const char* opts[] = {arch.c_str(), "--use_fast_math", stage.define, "-DLU_PT_GLOBAL"};
-  if (nvrtcCompileProgram(prog, pathStage ? 4 : 3, opts) != NVRTC_SUCCESS) {
+  std::vector<const char*> opts = {arch.c_str(), "--use_fast_math", stage.define};
+  if (pathStage) opts.push_back("-DLU_PT_GLOBAL");
+  for (const std::string& f : ExtraCompileFlags()) opts.push_back(f.c_str());
+  if (nvrtcCompileProgram(prog, static_cast<int>(opts.size()), opts.data()) != NVRTC_SUCCESS) {
     size_t logSize = 0;
     nvrtcGetProgramLogSize(prog, &logSize);
     log->assign(logSize, '\0');
@@ -2505,15 +2523,23 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
     ps.gsS = dPC; ps.gsN = dPR; ps.gsC = dPO; ps.gsF = dPA;
     RtFillPathSceneLimits(&ps, cam.clear, cam.lens, cam.pathLimits, cam.context,
                           pointCount_, pointChunkCount_);
+    // Only the megakernel path stage reads it; the wavefront start program
+    // (and its stage kernels) take these as arguments and have no luPtScene.
     CUdeviceptr dScene = 0;
     size_t sceneBytes = 0;
     if (cuModuleGetGlobal(&dScene, &sceneBytes, reinterpret_cast<CUmodule>(pathModule_),
-                          "luPtScene") != CUDA_SUCCESS || sceneBytes != sizeof(ps)) {
-      if (err) *err = "CUDA path module has no matching luPtScene";
+                          "luPtScene") == CUDA_SUCCESS) {
+      if (sceneBytes != sizeof(ps)) {
+        if (err) *err = "CUDA path module luPtScene size does not match RtPathScene";
+        freeScene();
+        return false;
+      }
+      CU_OK(cuMemcpyHtoD(dScene, &ps, sizeof(ps)), "cuMemcpyHtoD(luPtScene)");
+    } else if (!WavefrontEnabled()) {
+      if (err) *err = "CUDA path module has no luPtScene";
       freeScene();
       return false;
     }
-    CU_OK(cuMemcpyHtoD(dScene, &ps, sizeof(ps)), "cuMemcpyHtoD(luPtScene)");
   }
   // Megakernel path tracing without convergence checks takes several samples
   // per launch (RtSampleBatch, sized from the first launch's time); the

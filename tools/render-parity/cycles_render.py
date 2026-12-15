@@ -27,7 +27,8 @@ import bpy
 argv = sys.argv[sys.argv.index('--') + 1:]
 src, out = argv[0], argv[1]
 opt = {'--size': '512', '--spp': '256', '--seed': '0', '--camera': 'camera', '--device': 'HIP', '--bounces': '8',
-       '--mtl': '', '--scene-json': '', '--env': '', '--env-intensity': '1', '--subd': '2'}
+       '--mtl': '', '--scene-json': '', '--env': '', '--env-intensity': '1', '--subd': '2',
+       '--min-bounces': '0'}
 i = 2
 while i < len(argv):
     opt[argv[i]] = argv[i + 1]
@@ -333,6 +334,7 @@ nb = int(opt['--bounces'])
 cy.max_bounces = nb
 cy.diffuse_bounces = cy.glossy_bounces = cy.transmission_bounces = cy.volume_bounces = nb
 cy.transparent_max_bounces = 32
+cy.min_light_bounces = int(opt['--min-bounces'])  # bounces before Russian roulette
 cy.sample_clamp_direct = cy.sample_clamp_indirect = 0.0
 cy.caustics_reflective = cy.caustics_refractive = True
 cy.blur_glossy = 0.0
