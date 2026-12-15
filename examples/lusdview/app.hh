@@ -764,6 +764,11 @@ class App
   // renderer_->uploadViewportImage). The raster scene upload is skipped (CPU
   // geometry is kept for the tracer), and rendering stays single-threaded.
   bool hipInteractive_{false};
+  // The scene was loaded straight into a CUDA/HIP tracer viewport, so the
+  // raster upload was skipped; uploadDeferredRasterScene() does it on the first
+  // switch to a technique that draws the raster scene.
+  bool rasterUploadDeferred_{false};
+  void uploadDeferredRasterScene();
   bool hipInteractiveBuilt_{false};  // HIP scene built lazily on the first frame
   int hipBuildAnnounceFrames_{0};    // frames rendered with the "building" overlay before kicking off the build
   std::string rtBuildNote_;          // RT build status for the progress overlay

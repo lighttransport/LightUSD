@@ -2897,12 +2897,18 @@ void App::applyLoaded(bool ok, bool progressive, bool alreadyUploaded) {
     PrepareRasterGeometryLightSamples(&draw_.lights, draw_.meshes);
   }
 
-  if (ok && hipInteractive_) {
-    // Windowed --hip: no raster upload (the HIP tracer renders the viewport from
-    // draw_ each frame); keep CPU geometry for the tracer build.
-    LOGI("loaded %s: %zu mesh(es), %zu tri(s)%s; HIP interactive (no raster upload)",
+  rasterUploadDeferred_ = false;
+  if (ok && (hipInteractive_ || cudaInteractive_)) {
+    // Windowed --hip / --cuda: no raster upload (the tracer renders the
+    // viewport from draw_ each frame); keep CPU geometry for the tracer build.
+    // Uploading too held every texture twice on the host whenever the GL
+    // context is software (llvmpipe keeps its textures in host memory): the
+    // 9.9 GB stress scene peaked at 40 GB with --cuda against 19 GB with --hip.
+    // A later switch to a raster technique uploads (uploadDeferredRasterScene).
+    rasterUploadDeferred_ = true;
+    LOGI("loaded %s: %zu mesh(es), %zu tri(s)%s; %s interactive (no raster upload)",
          loaded_.filepath.c_str(), draw_.meshes.size(), draw_.triangleCount,
-         draw_.truncated ? " [truncated]" : "");
+         draw_.truncated ? " [truncated]" : "", hipInteractive_ ? "HIP" : "CUDA");
   } else if (ok && alreadyUploaded) {
     renderer_->setLights(draw_.lights, draw_.meshes.size());
     LOGI("loaded %s: %zu mesh(es), %zu tri(s)%s; progressive display complete",
@@ -5933,6 +5939,8 @@ bool App::applyTechniqueSwitch(RenderTechnique t) {
     }
     pathTrace_.enabled = targetPath;
     gui_.setPathTraceSettings(pathTrace_);
+    if (!hipInteractive_ && !cudaInteractive_ && !cpuInteractive_)
+      uploadDeferredRasterScene();
     if (targetVulkanRt) renderer_->setRayTracing(true);
     activeOverlay_ = targetOverlay;
     previousTechnique_ = activeTechnique_;
@@ -6005,6 +6013,7 @@ bool App::applyTechniqueSwitch(RenderTechnique t) {
   if (!renderer_->uploadScene(draw_, &err)) {
     LOGW("Scene re-upload failed after backend switch: %s", err.c_str());
   }
+  rasterUploadDeferred_ = false;  // the new renderer holds the scene
 
   RenderTechnique resultTechnique;
   OverlayKind resultOverlay;
@@ -6053,6 +6062,19 @@ bool App::applyTechniqueSwitch(RenderTechnique t) {
   // SIGSEGV on other drivers). Hand over the new one.
   gui_.setRenderer(renderer_.get());
   return ok;
+}
+
+void App::uploadDeferredRasterScene() {
+  if (!rasterUploadDeferred_ || !renderer_) return;
+  rasterUploadDeferred_ = false;
+  std::string err;
+  if (!renderer_->uploadScene(draw_, &err)) {
+    LOGE("scene GPU upload failed for '%s': %s", loaded_.filepath.c_str(),
+         err.empty() ? "unknown error" : err.c_str());
+    return;
+  }
+  renderer_->setLights(draw_.lights, draw_.meshes.size());
+  LOGI("raster scene uploaded on switching from the tracer viewport");
 }
 
 bool App::renderHipViewport() {
