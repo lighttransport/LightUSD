@@ -792,6 +792,12 @@ void evalMaterialXGraph(vec2 uv) {
                 values[i] = vec4(q * cos(angle) + cross(axis, q) * sin(angle) +
                                   axis * dot(axis, q) * (1.0 - cos(angle)), c.w);
             }
+            else if (op == 69) {
+                // rotate2d, counterclockwise (matches the path tracers).
+                float r = radians(b.x);
+                values[i] = vec4(a.x * cos(r) - a.y * sin(r),
+                                 a.x * sin(r) + a.y * cos(r), a.zw);
+            }
             else if (op == 39) {
                 vec2 t = a.xy * uGraphNode4[i].yz +
                          vec2(uGraphNode4[i].w, uGraphNode5[i].x);
@@ -801,6 +807,7 @@ void evalMaterialXGraph(vec2 uv) {
             }
             else if (op == 44) values[i] = vec4(a.x, b.x, c.x, 1.0);
             else if (op == 45) values[i] = vec4(a[clamp(int(round(b.x)), 0, 3)]);
+            else if (op == 46) values[i] = a;  // convert
             else if (op == 53) {
                 for (int lane = 0; lane < 4; ++lane) {
                     int source = clamp(int(round(b[lane])), 0, 5);

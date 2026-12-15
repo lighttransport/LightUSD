@@ -2127,10 +2127,10 @@ int main() {
     "nodegraph": {"nodes": [
       {"name":"st", "category":"texcoord1", "type":"vector2"},
       {"name":"place", "category":"place2d", "type":"vector2",
-       "inputs":[{"name":"in", "nodename":"st"},
+       "inputs":[{"name":"texcoord", "nodename":"st"},
                   {"name":"scale", "value":[2.0,3.0]},
                   {"name":"offset", "value":[0.1,0.2]},
-                  {"name":"rotation", "value":30.0}]},
+                  {"name":"rotate", "value":30.0}]},
       {"name":"img", "category":"image", "type":"color3",
        "inputs":[{"name":"file", "type":"filename", "value":"x.png",
                     "colorspace":"lin_ap1_scene"},
@@ -2141,33 +2141,61 @@ int main() {
                      "output":"base"}]
   })json";
   std::string placedError;
-  if (!lusdview::CompileMaterialXGraphRuntime(&placedImageMat, &placedError) ||
-      placedImageMat.materialXGraph.nodes.size() != 3 ||
-      placedImageMat.materialXGraph.nodes[1].op !=
-          lusdview::MaterialXGraphOpCPU::Transform2D ||
-      placedImageMat.materialXGraph.nodes[0].value[2][2] != 1.0f ||
-      placedImageMat.materialXGraph.nodes[2].colorSpaceToken !=
-          "lin_ap1_scene" ||
-      placedImageMat.materialXGraph.nodes[2].value[2][3] != 1.0f) {
+  // place2d lowers to graph math (V flip, (in - pivot) / scale, rotate2d,
+  // - offset, + pivot, flip back); the image then reads its UV from that
+  // chain on input 1 (value[2][3] selects it), never from the hit UV.
+  const bool placedCompiled =
+      lusdview::CompileMaterialXGraphRuntime(&placedImageMat, &placedError);
+  const auto& placedNodes = placedImageMat.materialXGraph.nodes;
+  bool placedRotates = false;
+  // The rotate amount reaches rotate2d as amount * -1 (the graph runs in
+  // flipped V, which mirrors the rotation); the optimizer folds it later.
+  for (const auto& node : placedNodes) {
+    const int amount = node.input[1];
+    placedRotates |= node.op == lusdview::MaterialXGraphOpCPU::Rotate2D &&
+                     amount >= 0 && amount < static_cast<int>(placedNodes.size()) &&
+                     placedNodes[size_t(amount)].op == lusdview::MaterialXGraphOpCPU::Multiply &&
+                     placedNodes[size_t(amount)].value[0][0] == 30.0f &&
+                     placedNodes[size_t(amount)].value[1][0] == -1.0f;
+  }
+  if (!placedCompiled || placedNodes.size() < 5 || !placedRotates ||
+      placedNodes.front().op != lusdview::MaterialXGraphOpCPU::Texcoord ||
+      placedNodes.front().value[2][2] != 1.0f ||
+      placedNodes.back().op != lusdview::MaterialXGraphOpCPU::Image ||
+      placedNodes.back().input[1] != static_cast<int>(placedNodes.size()) - 2 ||
+      placedNodes.back().colorSpaceToken != "lin_ap1_scene" ||
+      placedNodes.back().value[2][3] != 1.0f) {
     std::fprintf(stderr, "MaterialX placed image graph failed: %s\n",
                  placedError.c_str());
+    for (size_t i = 0; i < placedNodes.size(); ++i)
+      std::fprintf(stderr, "  node %zu: op %d inputs %d %d %d value1 %g uvsel %g\n", i,
+                   static_cast<int>(placedNodes[i].op), placedNodes[i].input[0],
+                   placedNodes[i].input[1], placedNodes[i].input[2],
+                   placedNodes[i].value[1][0], placedNodes[i].value[2][3]);
     return 1;
   }
   std::vector<float> placedPack(lusdview::kRtMaterialGraphFloats, 0.0f);
   lusdview::PackMaterialXGraphRuntime(placedImageMat, placedPack.data());
-  const size_t placedNode = lusdview::kRtMaterialGraphHeaderFloats +
-                            2 * lusdview::kRtMaterialGraphNodeFloats;
-  const size_t placedTransform = lusdview::kRtMaterialGraphHeaderFloats +
-                                 lusdview::kRtMaterialGraphNodeFloats;
-  if (placedPack[placedNode] !=
-          static_cast<float>(lusdview::MaterialXGraphOpCPU::Image) ||
+  // The packer may fold/reorder; find the image and rotate2d nodes.
+  size_t placedNode = 0;
+  bool placedPackRotates = false;
+  for (int n = 0; n < lusdview::kRtMaterialGraphMaxNodes; ++n) {
+    const size_t at = lusdview::kRtMaterialGraphHeaderFloats +
+                      size_t(n) * lusdview::kRtMaterialGraphNodeFloats;
+    if (placedPack[at] == static_cast<float>(lusdview::MaterialXGraphOpCPU::Image))
+      placedNode = at;
+    placedPackRotates |=
+        placedPack[at] == static_cast<float>(lusdview::MaterialXGraphOpCPU::Rotate2D);
+  }
+  const float placedUvNode = placedNode ? placedPack[placedNode + 2] : -1.0f;
+  if (!placedNode || !placedPackRotates ||
+      placedUvNode < 0.0f ||
+      placedUvNode >= float((placedNode - lusdview::kRtMaterialGraphHeaderFloats) /
+                            lusdview::kRtMaterialGraphNodeFloats) ||
       placedPack[placedNode + 15] != 1.0f ||
-      placedPack[placedNode + 2] != 1.0f ||
       !Near(placedPack[placedNode + 4], 0.2f) ||
       !Near(placedPack[placedNode + 5], 0.3f) ||
-      !Near(placedPack[placedNode + 6], 0.4f) ||
-      placedPack[placedNode + 12] != 1.0f ||
-      !Near(placedPack[placedTransform + 15], 30.0f)) {
+      !Near(placedPack[placedNode + 6], 0.4f)) {
     std::fprintf(stderr, "MaterialX placed image graph packing failed\n");
     return 1;
   }

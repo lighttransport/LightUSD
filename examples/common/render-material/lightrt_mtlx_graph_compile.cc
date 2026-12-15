@@ -1241,6 +1241,17 @@ bool CompileMaterialXGraphRuntime(DrawMaterialCPU* mat, std::string* err) {
               nlohmann::json{{"name", "in2"}, {"nodename", abs2}}})}});
       continue;
     }
+    if (cat == "blur" && !name.empty()) {
+      // A point-sampled shading context has no neighbouring samples to
+      // filter: pass "in" through, as MaterialX's code generators do outside
+      // image-space filtering.
+      runtimeNodes.push_back(
+          {{"name", name}, {"category", "convert"}, {"type", type.empty() ? "color3" : type},
+           {"inputs", nlohmann::json::array({renamedInput(
+                          inputNamed(node, "in", {{"value", nlohmann::json::array({0, 0, 0})}}),
+                          "in")})}});
+      continue;
+    }
     if ((cat == "transformpoint" || cat == "transformvector" ||
          cat == "transformnormal") && !name.empty()) {
       // Space conversions. This graph's geometric nodes (position, normal,

@@ -719,6 +719,15 @@ vec4 swEvalMaterialXGraph(uint mid, int route, vec2 uv0, vec2 uv1, uint face) {
         v[i] = vec4(vec2(t.x * cos(a2) - t.y * sin(a2),
                          t.x * sin(a2) + t.y * cos(a2)), av.zw);
       }
+      else if (op == 44) v[i] = vec4(av.x, bv.x, cv.x, 1.0);  // combine
+      else if (op == 45) v[i] = vec4(av[clamp(int(floor(bv.x + 0.5)), 0, 3)]);  // extract
+      else if (op == 46) v[i] = av;  // convert
+      else if (op == 69) {
+        // rotate2d: counterclockwise by amount degrees (the CUDA/HIP kernel's
+        // convention; place2d compensates for the flipped V).
+        float r = radians(bv.x);
+        v[i] = vec4(av.x * cos(r) - av.y * sin(r), av.x * sin(r) + av.y * cos(r), av.zw);
+      }
       else if (op == 70) {
         int width = clamp(int(floor(graphRows[p + 3u] + 0.5)), 1, 4);
         float d = width == 1 ? distance(av.x, bv.x)

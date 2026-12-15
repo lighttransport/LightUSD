@@ -11434,9 +11434,15 @@ void VulkanRenderer::rebuildRtTextureTable() {
                         &rtLightsCpu_, rtTextureBudgetBytes_);
   matGraph_.assign(rtMaterialsCpu_.size() * kRtMaterialGraphFloats, 0.0f);
   for (size_t i = 0; i < rtMaterialsCpu_.size(); ++i)
-    PackMaterialXGraphRuntime(rtMaterialsCpu_[i],
-                              &matGraph_[i * kRtMaterialGraphFloats],
-                              &textures.sourceToTable);
+    {
+      // As the CUDA/HIP tracers (rt_scene_build.cc): UsdPreviewSurface slots a
+      // graph does not drive become image routes, so the emissive texture
+      // and UsdTransform2d reach the path tracer.
+      DrawMaterialCPU routed = rtMaterialsCpu_[i];
+      RouteSemanticTextures(&routed);
+      PackMaterialXGraphRuntime(routed, &matGraph_[i * kRtMaterialGraphFloats],
+                                &textures.sourceToTable);
+    }
   auto mapEnvmap = [&](int sourceId) -> int {
     return (sourceId >= 0 && static_cast<size_t>(sourceId) <
                                     textures.sourceToTable.size())
@@ -12256,9 +12262,15 @@ void VulkanRenderer::rebuildTlas() {
                           &rtLightsCpu_, rtTextureBudgetBytes_);
     matGraph_.assign(rtMaterialsCpu_.size() * kRtMaterialGraphFloats, 0.0f);
     for (size_t i = 0; i < rtMaterialsCpu_.size(); ++i)
-      PackMaterialXGraphRuntime(rtMaterialsCpu_[i],
-                                &matGraph_[i * kRtMaterialGraphFloats],
-                                &rtTextures.sourceToTable);
+      {
+        // As the CUDA/HIP tracers (rt_scene_build.cc): UsdPreviewSurface slots a
+        // graph does not drive become image routes, so the emissive texture
+        // and UsdTransform2d reach the path tracer.
+        DrawMaterialCPU routed = rtMaterialsCpu_[i];
+        RouteSemanticTextures(&routed);
+        PackMaterialXGraphRuntime(routed, &matGraph_[i * kRtMaterialGraphFloats],
+                                  &rtTextures.sourceToTable);
+      }
     auto mapEnvmap = [&](int sourceId) -> int {
       return (sourceId >= 0 && static_cast<size_t>(sourceId) <
                                       rtTextures.sourceToTable.size())

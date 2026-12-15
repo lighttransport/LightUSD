@@ -546,6 +546,7 @@ void evalRasterMaterialXGraphs(vec2 uv, out vec4 result[49]) {
       }
       else if (op == 44) v[i] = vec4(av.x, bv.x, cv.x, 1.0);
       else if (op == 45) v[i] = vec4(av[clamp(int(round(bv.x)), 0, 3)]);
+      else if (op == 46) v[i] = av;  // convert
       else if (op == 53) {
         vec4 swizzled;
         for (int lane = 0; lane < 4; ++lane) {
@@ -557,6 +558,12 @@ void evalRasterMaterialXGraphs(vec2 uv, out vec4 result[49]) {
       else if (op == 59 || op == 60) {
         vec2 st = c >= 0 ? cv.xy : uv;
         v[i] = mix(av, bv, clamp(op == 59 ? st.x : st.y, 0.0, 1.0));
+      }
+      else if (op == 69) {
+        // rotate2d: counterclockwise by amount degrees (the CUDA/HIP kernel's
+        // convention; place2d compensates for the flipped V).
+        float r = radians(bv.x);
+        v[i] = vec4(av.x * cos(r) - av.y * sin(r), av.x * sin(r) + av.y * cos(r), av.zw);
       }
       else if (op == 70) {
         int width = clamp(int(floor(mgraph.graphRows[p + 3u] + 0.5)), 1, 4);
