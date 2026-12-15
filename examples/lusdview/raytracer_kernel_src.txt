@@ -4,11 +4,6 @@
 #ifndef LU_DEV
 #define LU_DEV
 #endif
-// LU_WF_START: the wavefront's path-start program, trace() with path tracing
-// only and without the megakernel integrator (productionPath).
-#if defined(LU_WF_START) && !defined(LU_STAGE_PATH)
-#define LU_STAGE_PATH
-#endif
 #ifndef LU_TH
 #define LU_TH
 #endif
@@ -298,153 +293,16 @@ __device__ __noinline__ F4 mtlxBlackbody(float kelvin){float temperature=fminf(f
 // Compact MaterialX graph interpreter shared by CUDA and HIP. Graph blocks
 // are fixed-size, bounded, and dependency-first. Texture ids are already
 // remapped to the resident table.
-// Wavefront graph deferral. The material program (LU_WF_KERNEL 2) does not
-// carry the graph interpreter: evalMaterialXGraphUv there looks the call up
-// in this pixel's PtGraphRec. An unanswered call is recorded and returns 0;
-// the material phase then finishes in "record" mode, its results are
-// discarded, pt_wf_graph_{math,tex,noise} evaluate the recorded calls and
-// the phase reruns. Each rerun matches the previous one up to its first
-// unanswered call, so every round answers at least one more call. Calls a
-// pass no longer makes (an answer changed its arguments, e.g. a graph normal
-// map feeding the later routes) are dropped after that pass.
-#define LU_WF_GRAPH_SLOTS (LIGHTUSD_GPU_GRAPH_OUTPUTS+3)
-#define LU_WF_GRAPH_ARGSETS 4
-#define LU_WF_GRAPH_MAX_ROUNDS 16
-// Occupancy cap for the wavefront phase programs (8x8 blocks): blocks per SM
-// the register allocation must allow (16: 64 registers; 16 spp bubblegum on
-// an 8-SM limit: none 68 s, 8 49 s, 12 44 s, 16 43 s, megakernel 42 s).
-// 0 leaves the compiler unconstrained.
-#ifndef LU_WF_MIN_BLOCKS
-#define LU_WF_MIN_BLOCKS 16
-#endif
-#if LU_WF_MIN_BLOCKS > 0
-#define LU_WF_BOUNDS __launch_bounds__(64, LU_WF_MIN_BLOCKS)
-#else
-#define LU_WF_BOUNDS
-#endif
-#if defined(LU_WF_KERNEL) && LU_WF_KERNEL >= 6 && LU_WF_KERNEL <= 8
-#define LU_GRAPH_FAMILY (LU_WF_KERNEL - 6)  // pt_wf_graph_{math,tex,noise}
-#elif defined(LU_WF_KERNEL) && LU_WF_KERNEL == 10
-#define LU_GRAPH_FAMILY 3                   // pt_wf_graph_vec
-#endif
-typedef struct PtGraphArgs { int mid,gpTri;F3 n,p,vd;float time,frame; } PtGraphArgs;
-typedef struct PtGraphReq { int route,args,face,state,seen;float u,v,u1,v1;F4 res; } PtGraphReq;
-typedef struct PtGraphRec {
-  int count,nargs,missing,overflow,pass,rounds;
-  int cur,node;  // graph programs: request and node being evaluated
-  PtGraphArgs a[LU_WF_GRAPH_ARGSETS];PtGraphReq q[LU_WF_GRAPH_SLOTS];
-  F4 vals[LIGHTUSD_GPU_GRAPH_MAX_NODES];  // node values of request cur
-} PtGraphRec;
-#if defined(LU_WF_KERNEL) || defined(LU_WF_START)
-// The wavefront runs over one tile at a time: tw x th pixels at (x0, y0) of
-// the image. Per-path buffers hold the tile (indexed by tile-local pixel);
-// seeds and accumulation use image coordinates.
-typedef struct LuWfTile { int x0,y0,tw,th; } LuWfTile;
-__device__ LuWfTile luWfTile;
-#endif
-#if defined(LU_WF_KERNEL)
-// Wavefront queues: before each phase, pt_wf_compact lists the pixels in the
-// phase's stage (items[stage*cap ...], count[stage]); the phase's threads then
-// take consecutive list entries, so warps hold only paths with work to do.
-// warn: counters of the wavefront's fallbacks (LU_WF_WARN_*), logged by the host.
-typedef struct LuWfQueue { unsigned* items; unsigned* count; unsigned* warn; unsigned cap; } LuWfQueue;
-#define LU_WF_WARN_GRAPH_OVERFLOW 0  // graph call/argument slots full: 0 answers
-#define LU_WF_WARN_GRAPH_ROUNDS 1    // graph rounds capped: pass kept with 0 answers
-#define LU_WF_WARN_CUTOUT_FULL 2     // cutout decision list full: treated as opaque
-__device__ LuWfQueue luWfQ;
-__device__ void luWfWarn(int kind){if(luWfQ.warn)atomicAdd(&luWfQ.warn[kind],1u);}
-// The pixel a wavefront thread works on (records are indexed per pixel).
-__shared__ int luWfCur[64];
-__device__ int luWfTid(){return (int)(threadIdx.y*blockDim.x+threadIdx.x);}
-// Pick this thread's pixel: entry t of the stage's list (stage >= 0 with a
-// bound queue), else the launch grid position. False: no pixel.
-__device__ bool luWfPick(int W,int H,int stage,int* px,int* py){
-  int p;
-  // A count of ~0u: this stage is not compacted (runs over the grid).
-  if(stage>=0&&luWfQ.items&&luWfQ.count[stage]!=0xffffffffu){
-    unsigned t=(blockIdx.y*gridDim.x+blockIdx.x)*(blockDim.x*blockDim.y)+(unsigned)luWfTid();
-    if(t>=luWfQ.count[stage])return false;
-    p=(int)luWfQ.items[(unsigned)stage*luWfQ.cap+t];
-  }else{
-    int x=blockIdx.x*blockDim.x+threadIdx.x,y=blockIdx.y*blockDim.y+threadIdx.y;
-    if(x>=luWfTile.tw||y>=luWfTile.th)return false;
-    p=y*luWfTile.tw+x;
-  }
-  // p: tile-local pixel (per-path buffers); px, py: image pixel.
-  luWfCur[luWfTid()]=p;*px=luWfTile.x0+p%luWfTile.tw;*py=luWfTile.y0+p/luWfTile.tw;
-  (void)W;(void)H;
-  return true;
-}
-__device__ PtGraphRec* luWfGraph;
-__device__ int luWfGraphPixel(){return luWfCur[luWfTid()];}
-// Keys compare bitwise: a record pass can produce NaN arguments (e.g. a
-// zero normal-map answer normalized), and NaN never compares equal.
-__device__ bool luFEq(float a,float b){return __float_as_uint(a)==__float_as_uint(b);}
-__device__ bool luF3Eq(F3 a,F3 b){return luFEq(a.x,b.x)&&luFEq(a.y,b.y)&&luFEq(a.z,b.z);}
-#endif
-#if defined(LU_WF_KERNEL) && LU_WF_KERNEL == 2
-#define LU_WF_DEFER_GRAPH 1
-__device__ __noinline__ F4 evalMaterialXGraphUv(LU_DEV const float* graph, int mid, int route,
-                                    float u, float v, float u1, float v1, int face,
-                                 LU_DEV const unsigned char* texels,
-                                 LU_DEV const TexDesc* textures, int numTextures,
-                                 F3 normal,
-                                 F3 position,
-                                 F3 viewDirection,
-                                 float sceneTime,float sceneFrame,
-                                 LU_DEV const GeomPropDesc* geomProps,
-                                 LU_DEV const float* geomPropValues,
-                                 int geomPropCount, int geomPropTri) {
-  (void)texels;(void)textures;(void)numTextures;(void)geomPropValues;(void)geomPropCount;
-  const int base = mid * LIGHTUSD_GPU_GRAPH_FLOATS;
-  if (!graph || mid < 0 || route < 0 || base + 7 >= 0x3fffffff) return mk4(0.f,0.f,0.f,0.f);
-  int count = (int)fminf(fmaxf(graph[base], 0.f), (float)LIGHTUSD_GPU_GRAPH_MAX_NODES);
-  int wanted = (int)floorf(graph[base + 1 + route] + 0.5f);
-  if (count <= 0 || wanted < 0 || wanted >= count) return mk4(0.f,0.f,0.f,0.f);
-  (void)geomProps;
-  LU_DEV PtGraphRec* r=&luWfGraph[luWfGraphPixel()];
-  int ai=-1;
-  for(int i=0;i<r->nargs;++i){LU_DEV const PtGraphArgs* g=&r->a[i];
-    if(g->mid==mid&&g->gpTri==geomPropTri&&luFEq(g->time,sceneTime)&&luFEq(g->frame,sceneFrame)&&
-       luF3Eq(g->n,normal)&&luF3Eq(g->p,position)&&luF3Eq(g->vd,viewDirection)){ai=i;break;}}
-  if(ai>=0)
-    for(int i=0;i<r->count;++i){LU_DEV PtGraphReq* q=&r->q[i];
-      if(q->args==ai&&q->route==route&&q->face==face&&luFEq(q->u,u)&&luFEq(q->v,v)&&luFEq(q->u1,u1)&&luFEq(q->v1,v1)){
-        q->seen=r->pass;
-        if(q->state==2)return q->res;
-        r->missing=1;return mk4(0.f,0.f,0.f,0.f);}}
-  r->missing=1;
-  if(ai<0){
-    if(r->nargs>=LU_WF_GRAPH_ARGSETS){r->overflow=1;return mk4(0.f,0.f,0.f,0.f);}
-    ai=r->nargs++;LU_DEV PtGraphArgs* g=&r->a[ai];
-    g->mid=mid;g->gpTri=geomPropTri;g->time=sceneTime;g->frame=sceneFrame;
-    g->n=normal;g->p=position;g->vd=viewDirection;
-  }
-  if(r->count>=LU_WF_GRAPH_SLOTS){r->overflow=1;return mk4(0.f,0.f,0.f,0.f);}
-  LU_DEV PtGraphReq* q=&r->q[r->count++];
-  q->route=route;q->args=ai;q->face=face;q->state=1;q->seen=r->pass;q->u=u;q->v=v;q->u1=u1;q->v1=v1;
-  return mk4(0.f,0.f,0.f,0.f);
-}
-#else
 #if defined(__has_builtin)
 #if __has_builtin(__builtin_amdgcn_readfirstlane) && !defined(LU_GRAPH_NO_SCALAR_OP)
 #define LU_GRAPH_SCALAR_OP 1
 #endif
 #endif
-// Graph op families: scalar math 0; texture sampling 1; noise/procedural 2;
-// vector, color, geometry, compositing and matrix ops 3. The wavefront compiles one graph program per family (LU_GRAPH_FAMILY):
-// each runs nodes of its own family and stops at the first node of another,
-// with node values kept in the pixel's PtGraphRec between programs.
-#define LU_GOP_FAM(n) (((n)==1||(n)==2||(n)==49)?1:(((n)==29||(n)==40||((n)>=93&&(n)<=98)||((n)>=100&&(n)<=105)||((n)>=107&&(n)<=109)||(n)==117)?2:(((n)==3||((n)>=36&&(n)<=39)||((n)>=44&&(n)<=48)||((n)>=55&&(n)<=62)||((n)>=64&&(n)<=72)||((n)>=83&&(n)<=92)||(n)==99||(n)==106||((n)>=110&&(n)<=114)||((n)>=118&&(n)<=121))?3:0)))
-#if defined(LU_GRAPH_FAMILY)
-#define LU_GOP(n) (LU_GOP_FAM(n)==LU_GRAPH_FAMILY)
-#define LU_GV LU_DEV
-#define LU_GRANGE_ATTR __noinline__
-#else
+// LU_GOP(n): op n is compiled in (all ops; kept as the hook for per-scene
+// op specialization).
 #define LU_GOP(n) 1
 #define LU_GV LU_TH
 #define LU_GRANGE_ATTR __forceinline__
-#endif
 // Evaluate graph nodes from i0 into values[]; returns the node it stopped at
 // (count when the graph is complete).
 __device__ LU_GRANGE_ATTR int evalMaterialXGraphRange(LU_DEV const float* graph, int mid, int route,
@@ -468,9 +326,6 @@ __device__ LU_GRANGE_ATTR int evalMaterialXGraphRange(LU_DEV const float* graph,
 for(int i=i0; i<count; ++i) {
       const int p=base+LIGHTUSD_GPU_GRAPH_HEADER_FLOATS+i*LIGHTUSD_GPU_GRAPH_NODE_FLOATS;
       const int op=(int)(graph[p]+0.5f);
-#if defined(LU_GRAPH_FAMILY)
-      if (LU_GOP_FAM(op)!=LU_GRAPH_FAMILY) return i;  // next node belongs to another family
-#endif
       // floor(x + 0.5) preserves the packed -1 sentinel. A plain C cast
       // truncates -0.5 toward zero, turning constant inputs into self/slot-0
       // graph references and absent textures into texture zero.
@@ -796,7 +651,6 @@ __device__ __noinline__ void evalMaterialXGraphRoutes(LU_DEV const float* graph,
     if(wanted>=0&&wanted<count) gr[r]=values[wanted];
   }
 }
-#endif  // LU_WF_DEFER_GRAPH
 __device__ F4 evalMaterialXGraph(LU_DEV const float* graph, int mid, int route,
                                  float u, float v, int face,
                                  LU_DEV const unsigned char* texels,
@@ -1528,39 +1382,6 @@ R"CUDA(  float t0=fmaxf(tmin,0.f);
 // Alpha-mask intersections participate in traversal, not just compositing: a
 // rejected texel must expose the next triangle and must not occlude AO/shadow
 // rays. Blend materials remain intersections and composite after shading.
-// Wavefront graph-opacity deferral. The intersect, light and environment
-// programs (LU_WF_KERNEL 1, 3, 4) do not carry the MaterialX graph evaluator: a cutout
-// candidate whose opacity comes from a graph is looked up in this pixel's
-// decision list; when undecided it is recorded as pending, the traversal
-// stops and the phase is abandoned (luWfDeferred), pt_wf_cutout (material
-// program) decides it, and the phase reruns from its unchanged state.
-#define LU_WF_CUTOUT_SLOTS 8
-typedef struct PtCutout {
-  int pending,count;F3 dir;int tri,inst;float u,v;
-  int ktri[LU_WF_CUTOUT_SLOTS],kinst[LU_WF_CUTOUT_SLOTS];
-  float ku[LU_WF_CUTOUT_SLOTS],kv[LU_WF_CUTOUT_SLOTS];int kok[LU_WF_CUTOUT_SLOTS];
-} PtCutout;
-#if defined(LU_WF_KERNEL)
-__device__ PtCutout* luWfCutout;
-__device__ int luWfGraphs;  // host: scene has graph-driven mask cutouts (can defer)
-__device__ int luWfPixel(){return luWfCur[luWfTid()];}
-#endif
-#if defined(LU_WF_KERNEL) && (LU_WF_KERNEL == 1 || LU_WF_KERNEL == 11)
-#define LU_WF_DEFER_CUTOUT 1
-// 1 = opaque, 0 = cut out, -1 = recorded as pending.
-__device__ int luWfCutoutLookup(int ht,int inst,float bu,float bv,F3 dir){
-  LU_DEV PtCutout* c=&luWfCutout[luWfPixel()];
-  for(int i=0;i<c->count;++i)
-    if(c->ktri[i]==ht&&c->kinst[i]==inst&&c->ku[i]==bu&&c->kv[i]==bv)return c->kok[i];
-  // List full (many graph cutouts in one phase): treat as opaque.
-  if(c->count>=LU_WF_CUTOUT_SLOTS){luWfWarn(LU_WF_WARN_CUTOUT_FULL);return 1;}
-  c->pending=1;c->tri=ht;c->inst=inst;c->u=bu;c->v=bv;c->dir=dir;
-  return -1;
-}
-__device__ bool luWfDeferred(){return luWfCutout[luWfPixel()].pending!=0;}
-#else
-#define luWfDeferred() false
-#endif
 
 __device__ __noinline__ bool cutoutAllowsHit(
     int ht, float bu, float bv, int hitInst LU_SPL(LU_DEV const float* cols)
@@ -1615,12 +1436,8 @@ __device__ __noinline__ bool cutoutAllowsHit(
     opacity*=channel4(ot,ch)*(tp?tp[67]:1.f)+(tp?tp[68]:0.f);
   }
   if (matGraph && matGraph[mid*LIGHTUSD_GPU_GRAPH_FLOATS+4] >= 0.f) {
-#if defined(LU_WF_DEFER_CUTOUT)
-    return luWfCutoutLookup(ht,hitInst,bu,bv,rayDir)!=0;
-#else
     opacity=evalMaterialXGraph(matGraph,mid,3,ouu,ovv,(unsigned int)ht,
                                texels,textures,numTextures).x;
-#endif
   }
   LU_DEV const float* cv=&cols[ht*12];
   opacity*=(cv[3]*w0+cv[7]*bu+cv[11]*bv)*insts[hitInst].tint[3];
@@ -1652,9 +1469,6 @@ __device__ __noinline__ float traverseCutout(
                         LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph)
                         LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures)
                         LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(insts))) return base+t;
-#if defined(LU_WF_DEFER_CUTOUT)
-    if (luWfDeferred()) return base+t;
-#endif
     base+=t+1e-4f;
   }
   *ht=-1; *hitInst=-1;
@@ -2046,19 +1860,10 @@ __device__ LU_PT_PHASE PtMat ptResolveMaterial(
     F4 gr[LIGHTUSD_GPU_GRAPH_OUTPUTS];
     if(matGraph){const int gb=mid*LIGHTUSD_GPU_GRAPH_FLOATS;
       const unsigned usedLo=0xffffffdfu,usedHi=0x0001ffffu;
-#if defined(LU_WF_DEFER_GRAPH)
-      // Wavefront material program: each route is a recorded graph call.
-      #pragma unroll 1
-      for(int r=0;r<LIGHTUSD_GPU_GRAPH_OUTPUTS;++r){
-        bool used=r<32?((usedLo>>r)&1u)!=0:((usedHi>>(r-32))&1u)!=0;
-        gr[r]=used&&matGraph[gb+1+r]>=0.f?evalMaterialXGraphUv(matGraph,mid,r,u,v,u1,v1,tri,texels,textures,numTextures):mk4(0.f,0.f,0.f,0.f);
-      }
-#else
       (void)gb;
       LU_PROF_V(12,evalMaterialXGraphRoutes(matGraph,mid,usedLo,usedHi,u,v,u1,v1,tri LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures),
           graphNormal,graphPosition,graphViewDirection,graphSceneTime,graphSceneFrame
           LU_SAL(geomProps) LU_SAL(geomPropValues) LU_SAL(geomPropCount),tri,gr));
-#endif
     }
     if(matGraph){int gb=mid*1395;if(matGraph[gb+1]>=0.f){F4 q=gr[0];m.base=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+2]>=0.f)m.metal=fminf(fmaxf(gr[1].x,0.f),1.f);if(matGraph[gb+3]>=0.f)m.rough=fminf(fmaxf(gr[2].x,.02f),1.f);if(matGraph[gb+4]>=0.f)m.opacity=fminf(fmaxf(gr[3].x,0.f),1.f);if(matGraph[gb+7]>=0.f)m.subsurface=fminf(fmaxf(gr[6].x,0.f),1.f);if(matGraph[gb+8]>=0.f){F4 q=gr[7];m.subsurfaceColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+9]>=0.f){F4 q=gr[8];m.radius=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+10]>=0.f)m.specularWeight=fminf(fmaxf(gr[9].x,0.f),1.f);if(matGraph[gb+11]>=0.f){F4 q=gr[10];m.specularColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+12]>=0.f)m.transmission=fminf(fmaxf(gr[11].x,0.f),1.f);if(matGraph[gb+13]>=0.f){F4 q=gr[12];m.transmissionColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+14]>=0.f)m.coatWeight=fminf(fmaxf(gr[13].x,0.f),1.f);if(matGraph[gb+15]>=0.f){F4 q=gr[14];m.coatColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+16]>=0.f)m.coatRoughness=fminf(fmaxf(gr[15].x,.02f),1.f);if(matGraph[gb+17]>=0.f)m.sheenWeight=fminf(fmaxf(gr[16].x,0.f),1.f);if(matGraph[gb+18]>=0.f){F4 q=gr[17];m.sheenColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+19]>=0.f)m.sheenRoughness=fminf(fmaxf(gr[18].x,.02f),1.f);if(matGraph[gb+20]>=0.f)m.ior=fmaxf(gr[19].x,1.0001f);}
     if(matGraph){int gb=mid*LIGHTUSD_GPU_GRAPH_FLOATS;
@@ -2475,33 +2280,6 @@ typedef struct PtPath {
   float mediumIor[8],mediumG[8];int mediumInstance[8];
 } PtPath;
 
-#if defined(LU_WF_KERNEL)
-// The wavefront phases move a path between global memory and the thread:
-// the fields before the medium stack, and only its live entries (0..depth;
-// nothing reads above the top), not the whole 604-byte struct.
-__device__ __noinline__ void ptPathLoad(LU_TH PtPath* S,LU_DEV const PtPath* G){
-  const int head=(int)(((const char*)S->mediumSigma-(const char*)S)/4);  // words before the stack
-  const unsigned* g=(const unsigned*)G;unsigned* s=(unsigned*)S;
-#pragma unroll 4
-  for(int i=0;i<head;++i)s[i]=g[i];
-  const int d=S->mediumDepth<0?0:(S->mediumDepth>7?7:S->mediumDepth);
-#pragma unroll 1
-  for(int i=0;i<=d;++i){S->mediumSigma[i]=G->mediumSigma[i];S->mediumSigmaS[i]=G->mediumSigmaS[i];
-    S->mediumEmission[i]=G->mediumEmission[i];S->mediumIor[i]=G->mediumIor[i];
-    S->mediumG[i]=G->mediumG[i];S->mediumInstance[i]=G->mediumInstance[i];}
-}
-__device__ __noinline__ void ptPathStore(LU_DEV PtPath* G,LU_TH const PtPath* S){
-  const int head=(int)(((const char*)S->mediumSigma-(const char*)S)/4);  // words before the stack
-  const unsigned* s=(const unsigned*)S;unsigned* g=(unsigned*)G;
-#pragma unroll 4
-  for(int i=0;i<head;++i)g[i]=s[i];
-  const int d=S->mediumDepth<0?0:(S->mediumDepth>7?7:S->mediumDepth);
-#pragma unroll 1
-  for(int i=0;i<=d;++i){G->mediumSigma[i]=S->mediumSigma[i];G->mediumSigmaS[i]=S->mediumSigmaS[i];
-    G->mediumEmission[i]=S->mediumEmission[i];G->mediumIor[i]=S->mediumIor[i];
-    G->mediumG[i]=S->mediumG[i];G->mediumInstance[i]=S->mediumInstance[i];}
-}
-#endif
 
 __device__ void ptPathInit(LU_TH PtPath* S,F3 ro,F3 rd,unsigned seed,int maxDepth,F3 clear,
     LU_DEV const float* lightParams,int numLights,LU_DEV const unsigned char* texels,
@@ -2682,7 +2460,6 @@ __device__ __noinline__ int ptPathIntersect(LU_TH PtPath* S LU_PT_PARAMS,float g
     float t=traverseCutout( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)S->ro,S->rd,fminf(gsId>=0?gsT:1e30f,walkTmax),&tri,&bu,&bv,&ii
       LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam)
       LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1),-1,false);
-    if(luWfDeferred())return 2;
     S->gsReady=0;
     // Outside a subsurface walk the hit goes to ptPathArrive (4).
     if(!S->inSubsurface){S->hitTri=tri;S->hitInst=ii;S->hitU=bu;S->hitV=bv;S->hitT=t;S->hitGs=gsId;return 4;}
@@ -3055,17 +2832,10 @@ __device__ __noinline__ int ptPathShadow(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_S
   const int f=X->shFlags;
   if((f&1)==0)return 1;
   int st=-1,si=-1;float su=0.f,sv=0.f;
-#if defined(LU_WF_DEFER_CUTOUT)
-  if((f&2)!=0)traverseCutout( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)X->shO,X->shD,X->shT,&st,&su,&sv,&si LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats)
-      LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1),
-      X->shLi,(f&4)!=0);
-#else
   (void)su;(void)sv;(void)si;
   if((f&2)!=0&&occludedAnyHit( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)X->shO,X->shD,X->shT LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats)
       LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1),
       X->shLi,(f&4)!=0))st=0;
-#endif
-  if(luWfDeferred())return 2;
   // Splat occlusion is ptPathShadowSplat's (3).
   if(st<0&&(f&2)!=0&&gsChunks>0&&gsS)return 3;
   ptShadowVisible(S,X,st<0);
@@ -3441,30 +3211,7 @@ __device__ void ptPathFinish(F3 path,F3 o,F3 d,int px,int py,int W,int sampleIdx
     if(hitDepth)hitDepth[py*W+px]=volumeDepth;
 }
 
-// Wavefront path tracing (CUDA): the host points luWfStates at a W*H PtPath
-// buffer and luWfShade at a W*H PtShadeIn buffer; trace() (path stage
-// program) then only starts each path. Each path step phase is its own
-// program (LU_WF_KERNEL 1-5): pt_wf_intersect, pt_wf_material, pt_wf_light,
-// pt_wf_env and pt_wf_bsdf advance paths whose PtPath.stage is 0, 1, 2, 7, 5
-// (3, 4, 8: a cutout pending in pt_wf_cutout; 9: graph calls pending in
-// pt_wf_graph_{math,tex,noise,vec}, LU_WF_KERNEL 6-8 and 10; pt_wf_cutout
-// is LU_WF_KERNEL 9); pt_wf_bsdf counts the paths
-// still live (luWfAlive); pt_wf_finish accumulates. All
-// take trace()'s argument list so the host reuses one argument array.
-#if defined(LU_STAGE_PATH) || defined(LU_WF_KERNEL)
-__device__ PtPath* luWfStates;
-__device__ PtShadeIn* luWfShade;
-__device__ unsigned luWfAlive;
-__device__ unsigned luWfStateBytes=(unsigned)sizeof(PtPath);
-__device__ unsigned luWfShadeBytes=(unsigned)sizeof(PtShadeIn);
-__device__ unsigned luWfCutoutBytes=(unsigned)sizeof(PtCutout);
-__device__ unsigned luWfGraphBytes=(unsigned)sizeof(PtGraphRec);
-#ifndef LU_WF_STEPS
-#define LU_WF_STEPS 8
-#endif
-#endif
 
-#if !defined(LU_WF_KERNEL)
 // Primary ray of pixel (px, py) through sub-pixel offset (jx, jy), with the
 // thin-lens sample of sampleIdx when depth of field is on.
 __device__ void luCameraRay(LU_TH const Cam* cam,int px,int py,int W,int H,float jx,float jy,
@@ -3581,12 +3328,6 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
 #endif
   int px=blockIdx.x*blockDim.x+threadIdx.x;
   int py=blockIdx.y*blockDim.y+threadIdx.y;
-#if defined(LU_WF_START)
-  // Launched over the wavefront tile (see LuWfTile).
-  if(px>=luWfTile.tw||py>=luWfTile.th)return;
-  const int wfLocal=py*luWfTile.tw+px;
-  px+=luWfTile.x0;py+=luWfTile.y0;
-#endif
   if (px>=W||py>=H) return;
   float gsTime=luSplatTime(&cam,px,py,W,sampleIdx,pointCount,pointChunkCount);
   // Sub-pixel jitter for supersampled AA rides the spare sceneMin.w/sceneExtent.w
@@ -3602,22 +3343,6 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
   if ((ptFlags & 0x800000)!=0 && (int)(cam.clear[3]+0.5f)==0) {
     int maxDepth=ptFlags&255, rrDepth=(ptFlags>>8)&255;
     unsigned pathSeed=luPathSeed(px,py,sampleIdx,ptFlags);
-#if defined(LU_STAGE_PATH)
-    if(luWfStates){
-      PtPath S;
-      ptPathInit(&S,o,d,pathSeed,maxDepth>0?maxDepth:1,mk(cam.clear[0],cam.clear[1],cam.clear[2]),
-                 lightParams,numLights,texels,textures,numTextures);
-      S.camO=o;S.camD=d;S.gsTime=gsTime;
-#if defined(LU_WF_START)
-      luWfStates[wfLocal]=S;
-#else
-      luWfStates[py*W+px]=S;
-#endif
-      if(S.alive)atomicAdd(&luWfAlive,1u);
-      return;
-    }
-#endif
-#if !defined(LU_WF_START)
     // The launch's samples, sampleIdx onward (sampleBatch[0]; jitter from
     // sampleJitter). A thread whose path ends starts its pixel's next sample
     // in the same loop (path regeneration), so its lanes keep stepping paths
@@ -3663,7 +3388,6 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
           geomPropCount,gsS,(LU_DEV const unsigned*)pointRadii,pointOrder,pointMajor,gsChunks,gsTime);
 #endif
     }
-#endif
     return;
   }
 #endif
@@ -4668,930 +4392,12 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
   }
 }
 #endif  // LU_STAGE_PATH
-#endif  // !LU_WF_KERNEL
 
-#if defined(LU_WF_KERNEL)
-__device__ void ptWfBounceDone(LU_TH PtPath* S,int maxDepth){
-  S->stage=0;if(S->alive){++S->bounce;if(S->bounce>=maxDepth)S->alive=0;}
-}
-
-#if LU_WF_KERNEL == 1
-extern "C" __global__ void LU_WF_BOUNDS pt_wf_intersect(LU_DEV const float* tris, LU_DEV const float* nrms,
-                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
-                                 LU_DEV const int* mats, LU_DEV const int* backMats,
-                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
-                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
-                                 int numMats,
-                                 LU_DEV const float* lightParams, int numLights,
-                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
-                                 LU_DEV const unsigned char* texels,
-                                 LU_DEV const TexDesc* textures, int numTextures,
-                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
-                                 LU_DEV const float* infls, LU_DEV const int* faces,
-                                 LU_DEV const float* domw, LU_DEV const int* domj,
-                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
-                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
-                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
-                                 int numVols, LU_DEV const unsigned char* emask,
-                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
-                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
-                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
-                                 LU_DEV const Node* pointBvh, int pointCount,
-                                 LU_DEV const PointBvhChunk* pointChunks,
-                                 int pointChunkCount,
-                                 LU_DEV float* accum, int sampleIdx, int numSamples,
-                                 LU_DEV float* hitDepth,
-                                 LU_DEV const GeomPropDesc* geomProps,
-                                 LU_DEV const float* geomPropValues,
-                                 int geomPropCount){
-  int px,py;if(!luWfPick(W,H,0,&px,&py))return;
-  if(px>=W||py>=H||!luWfStates)return;
-  const int pi=luWfCur[luWfTid()];
-  LU_DEV PtPath* G=&luWfStates[pi];
-  int ptFlags=(int)(cam.lens[3]+0.5f);
-  int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
-  if(!G->alive||G->stage!=0)return;
-  PtPath S;ptPathLoad(&S,G);
-  LU_DEV PtCutout* C=&luWfCutout[luWfPixel()];
-  // Several steps per launch: subsurface walk steps are cheap and numerous.
-  for(int k=0;k<LU_WF_STEPS&&S.alive;++k){
-    // A deferred step restarts from the state before it: commit the steps
-    // already taken (only scenes with graph-driven mask cutouts can defer).
-    if(k>0&&luWfGraphs)ptPathStore(G,&S);
-    int r=ptPathIntersect(&S,tris,nrms,cols,mats,backMats,matPbr,matLightRt,
-        matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,
-        textures,numTextures,uvs,uvs1,blas,tlas,insts,
-        mk(cam.clear[0],cam.clear[1],cam.clear[2]),
-        maxDepth,rrDepth,(int)fmaxf(cam.pathLimits[0],1.f),
-        cam.context[0],cam.context[1],geomProps,geomPropValues,geomPropCount,
-        pointCount<0?pointCenters:nullptr,(LU_DEV const unsigned*)pointRadii,pointOrder,
-        pointMajor,pointCount<0?pointChunkCount:0,S.gsTime);
-    if(r==2){G->stage=3;return;}  // pt_wf_cutout decides, then this step reruns
-    C->count=0;
-    if(r==1){S.stage=1;break;}
-    if(r==3){S.stage=16;break;}  // pt_wf_miss
-    if(r==4){S.stage=17;break;}  // pt_wf_arrive
-    if(r==5){S.stage=0;break;}  // pt_wf_splat first (next iteration)
-    ptWfBounceDone(&S,maxDepth);
-  }
-  ptPathStore(G,&S);
-}
-#endif
-
-#if LU_WF_KERNEL == 2
-extern "C" __global__ void LU_WF_BOUNDS pt_wf_material(LU_DEV const float* tris, LU_DEV const float* nrms,
-                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
-                                 LU_DEV const int* mats, LU_DEV const int* backMats,
-                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
-                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
-                                 int numMats,
-                                 LU_DEV const float* lightParams, int numLights,
-                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
-                                 LU_DEV const unsigned char* texels,
-                                 LU_DEV const TexDesc* textures, int numTextures,
-                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
-                                 LU_DEV const float* infls, LU_DEV const int* faces,
-                                 LU_DEV const float* domw, LU_DEV const int* domj,
-                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
-                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
-                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
-                                 int numVols, LU_DEV const unsigned char* emask,
-                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
-                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
-                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
-                                 LU_DEV const Node* pointBvh, int pointCount,
-                                 LU_DEV const PointBvhChunk* pointChunks,
-                                 int pointChunkCount,
-                                 LU_DEV float* accum, int sampleIdx, int numSamples,
-                                 LU_DEV float* hitDepth,
-                                 LU_DEV const GeomPropDesc* geomProps,
-                                 LU_DEV const float* geomPropValues,
-                                 int geomPropCount){
-  int px,py;if(!luWfPick(W,H,1,&px,&py))return;
-  if(px>=W||py>=H||!luWfStates)return;
-  const int pi=luWfCur[luWfTid()];
-  LU_DEV PtPath* G=&luWfStates[pi];
-  int ptFlags=(int)(cam.lens[3]+0.5f);
-  int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
-  if(!G->alive||G->stage!=1)return;
-  PtPath S;ptPathLoad(&S,G);PtShadeIn X;
-  LU_DEV PtGraphRec* R=&luWfGraph[luWfGraphPixel()];
-  R->missing=0;R->overflow=0;++R->pass;
-  int r=ptPathMaterial(&S,&X,tris,nrms,cols,mats,backMats,matPbr,matLightRt,
-        matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,
-        textures,numTextures,uvs,uvs1,blas,tlas,insts,
-        mk(cam.clear[0],cam.clear[1],cam.clear[2]),
-        maxDepth,rrDepth,(int)fmaxf(cam.pathLimits[0],1.f),
-        cam.context[0],cam.context[1],geomProps,geomPropValues,geomPropCount,
-        pointCount<0?pointCenters:nullptr,(LU_DEV const unsigned*)pointRadii,pointOrder,
-        pointMajor,pointCount<0?pointChunkCount:0,S.gsTime);
-  // Unanswered graph calls: discard this pass, the graph programs answer them.
-  // Rounds are bounded (LU_WF_GRAPH_MAX_ROUNDS): past it the pass is kept as
-  // is, like an overflow.
-  if(R->missing&&!R->overflow&&R->rounds<LU_WF_GRAPH_MAX_ROUNDS){
-    ++R->rounds;
-    // Keep only the calls (and argument sets) this pass made.
-    int map[LU_WF_GRAPH_ARGSETS];int na=0;PtGraphArgs old[LU_WF_GRAPH_ARGSETS];
-    for(int i=0;i<LU_WF_GRAPH_ARGSETS;++i){map[i]=-1;old[i]=R->a[i];}
-    int k=0;
-    for(int i=0;i<R->count;++i){
-      if(R->q[i].seen!=R->pass)continue;
-      PtGraphReq q=R->q[i];
-      if(map[q.args]<0){R->a[na]=old[q.args];map[q.args]=na++;}
-      q.args=map[q.args];R->q[k++]=q;
-    }
-    R->count=k;R->nargs=na;R->cur=0;R->node=0;
-    G->stage=9;return;
-  }
-  if(R->missing)luWfWarn(R->overflow?LU_WF_WARN_GRAPH_OVERFLOW:LU_WF_WARN_GRAPH_ROUNDS);
-  R->count=0;R->nargs=0;R->missing=0;R->rounds=0;
-  if(r){luWfShade[pi]=X;S.stage=2;}
-  else ptWfBounceDone(&S,maxDepth);
-  ptPathStore(G,&S);
-}
-#endif
-#if (LU_WF_KERNEL >= 6 && LU_WF_KERNEL <= 8) || LU_WF_KERNEL == 10
-// Evaluate the graph calls pt_wf_material recorded (stage 9), one op family
-// per program: run the current call's nodes of this family, stop at a node
-// of another family (the next family program continues there). The program
-// that completes the last call sends the path back to the material phase.
-extern "C" __global__ void
-#if LU_WF_KERNEL == 6
-pt_wf_graph_math(
-#elif LU_WF_KERNEL == 7
-pt_wf_graph_tex(
-#elif LU_WF_KERNEL == 8
-pt_wf_graph_noise(
-#else
-pt_wf_graph_vec(
-#endif
-LU_DEV const float* tris, LU_DEV const float* nrms,
-                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
-                                 LU_DEV const int* mats, LU_DEV const int* backMats,
-                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
-                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
-                                 int numMats,
-                                 LU_DEV const float* lightParams, int numLights,
-                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
-                                 LU_DEV const unsigned char* texels,
-                                 LU_DEV const TexDesc* textures, int numTextures,
-                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
-                                 LU_DEV const float* infls, LU_DEV const int* faces,
-                                 LU_DEV const float* domw, LU_DEV const int* domj,
-                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
-                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
-                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
-                                 int numVols, LU_DEV const unsigned char* emask,
-                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
-                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
-                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
-                                 LU_DEV const Node* pointBvh, int pointCount,
-                                 LU_DEV const PointBvhChunk* pointChunks,
-                                 int pointChunkCount,
-                                 LU_DEV float* accum, int sampleIdx, int numSamples,
-                                 LU_DEV float* hitDepth,
-                                 LU_DEV const GeomPropDesc* geomProps,
-                                 LU_DEV const float* geomPropValues,
-                                 int geomPropCount){
-  int px,py;if(!luWfPick(W,H,9,&px,&py))return;
-  if(px>=W||py>=H||!luWfStates)return;
-  LU_DEV PtPath* G=&luWfStates[luWfCur[luWfTid()]];
-  if(!G->alive||G->stage!=9)return;
-  LU_DEV PtGraphRec* R=&luWfGraph[luWfGraphPixel()];
-  while(R->cur<R->count){
-    LU_DEV PtGraphReq* q=&R->q[R->cur];
-    if(q->state!=1){++R->cur;R->node=0;continue;}
-    LU_DEV const PtGraphArgs* g=&R->a[q->args];
-    const int base=g->mid*LIGHTUSD_GPU_GRAPH_FLOATS;
-    const int count=(int)fminf(fmaxf(matGraph[base],0.f),(float)LIGHTUSD_GPU_GRAPH_MAX_NODES);
-    const int wanted=(int)floorf(matGraph[base+1+q->route]+0.5f);
-    int next=evalMaterialXGraphRange(matGraph,g->mid,q->route,q->u,q->v,q->u1,q->v1,q->face,
-        texels,textures,numTextures,g->n,g->p,g->vd,g->time,g->frame,
-        geomProps,geomPropValues,geomPropCount,g->gpTri,R->node,R->vals);
-    if(next<count){R->node=next;return;}
-    q->res=R->vals[wanted];q->state=2;
-    // R->vals now holds every node for these arguments: answer the other
-    // pending routes with the same arguments from it (one graph evaluation
-    // per shading point, as the megakernel's evalMaterialXGraphRoutes).
-    for(int j=R->cur+1;j<R->count;++j){LU_DEV PtGraphReq* o=&R->q[j];
-      if(o->state!=1||o->args!=q->args||o->face!=q->face||!luFEq(o->u,q->u)||!luFEq(o->v,q->v)||
-         !luFEq(o->u1,q->u1)||!luFEq(o->v1,q->v1))continue;
-      const int w=(int)floorf(matGraph[base+1+o->route]+0.5f);
-      o->res=(w>=0&&w<count)?R->vals[w]:mk4(0.f,0.f,0.f,0.f);o->state=2;}
-    ++R->cur;R->node=0;
-  }
-  G->stage=1;
-}
-#endif
-
-
-#if defined(LU_WF_KERNEL)
-// List the live pixels in a stage (see LuWfQueue); one warp atomic per warp.
-// countAlive: also count every live path (any stage) into luWfAlive, for the
-// host's termination test; the compacted pt_wf_bsdf only sees stage 5.
-extern "C" __global__ void pt_wf_compact(int W,int H,int stage,int countAlive){
-  int x=blockIdx.x*blockDim.x+threadIdx.x,y=blockIdx.y*blockDim.y+threadIdx.y;
-  const int l=y*luWfTile.tw+x;  // tile-local pixel
-  bool in=x<luWfTile.tw&&y<luWfTile.th&&luWfStates,alive=false;
-  if(in){LU_DEV const PtPath* G=&luWfStates[l];alive=G->alive;in=alive&&G->stage==stage;}
-  (void)W;(void)H;
-  int lane=(int)((threadIdx.x+threadIdx.y*blockDim.x)&31u);
-  if(countAlive){
-    unsigned a=__ballot_sync(0xffffffffu,alive);
-    if(a&&lane==__ffs(a)-1)atomicAdd(&luWfAlive,(unsigned)__popc(a));
-  }
-  unsigned m=__ballot_sync(0xffffffffu,in);
-  if(!m)return;
-  int leader=__ffs(m)-1;
-  unsigned base=0;
-  if(lane==leader)base=atomicAdd(&luWfQ.count[stage],(unsigned)__popc(m));
-  base=__shfl_sync(0xffffffffu,base,leader);
-  if(in)luWfQ.items[(unsigned)stage*luWfQ.cap+base+__popc(m&((1u<<lane)-1u))]=(unsigned)l;
-}
-#endif
-#if LU_WF_KERNEL == 9
-// Decide a pending graph cutout (stage 3: from intersect, 4: from light
-// sampling, 8: from environment sampling) and
-// send the path back to the phase that deferred it.
-extern "C" __global__ void pt_wf_cutout(LU_DEV const float* tris, LU_DEV const float* nrms,
-                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
-                                 LU_DEV const int* mats, LU_DEV const int* backMats,
-                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
-                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
-                                 int numMats,
-                                 LU_DEV const float* lightParams, int numLights,
-                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
-                                 LU_DEV const unsigned char* texels,
-                                 LU_DEV const TexDesc* textures, int numTextures,
-                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
-                                 LU_DEV const float* infls, LU_DEV const int* faces,
-                                 LU_DEV const float* domw, LU_DEV const int* domj,
-                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
-                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
-                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
-                                 int numVols, LU_DEV const unsigned char* emask,
-                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
-                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
-                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
-                                 LU_DEV const Node* pointBvh, int pointCount,
-                                 LU_DEV const PointBvhChunk* pointChunks,
-                                 int pointChunkCount,
-                                 LU_DEV float* accum, int sampleIdx, int numSamples,
-                                 LU_DEV float* hitDepth,
-                                 LU_DEV const GeomPropDesc* geomProps,
-                                 LU_DEV const float* geomPropValues,
-                                 int geomPropCount){
-  int px,py;if(!luWfPick(W,H,-1,&px,&py))return;
-  if(px>=W||py>=H||!luWfStates)return;
-  LU_DEV PtPath* G=&luWfStates[luWfCur[luWfTid()]];
-  if(!G->alive||(G->stage!=3&&G->stage!=4&&G->stage!=8))return;
-  LU_DEV PtCutout* c=&luWfCutout[luWfPixel()];
-  int ok=cutoutAllowsHit(c->tri,c->u,c->v,c->inst LU_SAL(cols) LU_SAL(tris),c->dir LU_SAL(mats) LU_SAL(backMats)
-                         LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam)
-                         LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(insts))?1:0;
-  int i=c->count;
-  if(i<LU_WF_CUTOUT_SLOTS){c->ktri[i]=c->tri;c->kinst[i]=c->inst;c->ku[i]=c->u;c->kv[i]=c->v;c->kok[i]=ok;c->count=i+1;}
-  c->pending=0;
-  G->stage=G->stage==3?0:G->stage==4?11:12;
-}
-#endif
-
-
-#if LU_WF_KERNEL == 3
-extern "C" __global__ void LU_WF_BOUNDS pt_wf_light(LU_DEV const float* tris, LU_DEV const float* nrms,
-                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
-                                 LU_DEV const int* mats, LU_DEV const int* backMats,
-                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
-                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
-                                 int numMats,
-                                 LU_DEV const float* lightParams, int numLights,
-                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
-                                 LU_DEV const unsigned char* texels,
-                                 LU_DEV const TexDesc* textures, int numTextures,
-                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
-                                 LU_DEV const float* infls, LU_DEV const int* faces,
-                                 LU_DEV const float* domw, LU_DEV const int* domj,
-                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
-                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
-                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
-                                 int numVols, LU_DEV const unsigned char* emask,
-                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
-                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
-                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
-                                 LU_DEV const Node* pointBvh, int pointCount,
-                                 LU_DEV const PointBvhChunk* pointChunks,
-                                 int pointChunkCount,
-                                 LU_DEV float* accum, int sampleIdx, int numSamples,
-                                 LU_DEV float* hitDepth,
-                                 LU_DEV const GeomPropDesc* geomProps,
-                                 LU_DEV const float* geomPropValues,
-                                 int geomPropCount){
-  int px,py;if(!luWfPick(W,H,2,&px,&py))return;
-  if(px>=W||py>=H||!luWfStates)return;
-  const int pi=luWfCur[luWfTid()];
-  LU_DEV PtPath* G=&luWfStates[pi];
-  int ptFlags=(int)(cam.lens[3]+0.5f);
-  int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
-  if(!G->alive||G->stage!=2)return;
-  PtPath S;ptPathLoad(&S,G);
-  int r=ptPathShadeLight(&S,&luWfShade[pi],tris,nrms,cols,mats,backMats,matPbr,matLightRt,
-        matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,
-        textures,numTextures,uvs,uvs1,blas,tlas,insts,
-        mk(cam.clear[0],cam.clear[1],cam.clear[2]),
-        maxDepth,rrDepth,(int)fmaxf(cam.pathLimits[0],1.f),
-        cam.context[0],cam.context[1],geomProps,geomPropValues,geomPropCount,
-        pointCount<0?pointCenters:nullptr,(LU_DEV const unsigned*)pointRadii,pointOrder,
-        pointMajor,pointCount<0?pointChunkCount:0,S.gsTime);
-  if(r==2){G->stage=4;return;}  // pt_wf_cutout decides, then this reruns
-  luWfCutout[luWfPixel()].count=0;
-  if(r==1)S.stage=luWfShade[pi].evFlags?13:7;else ptWfBounceDone(&S,maxDepth);  // 13: weigh its shadow ray
-  ptPathStore(G,&S);
-}
-#endif
-
-
-#if LU_WF_KERNEL == 12
-// BSDF evaluations: light sample (13), environment sample + pending MIS
-// (14), the BSDF's reflection sample (15).
-extern "C" __global__ void LU_WF_BOUNDS pt_wf_eval_light(LU_DEV const float* tris, LU_DEV const float* nrms,
-                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
-                                 LU_DEV const int* mats, LU_DEV const int* backMats,
-                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
-                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
-                                 int numMats,
-                                 LU_DEV const float* lightParams, int numLights,
-                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
-                                 LU_DEV const unsigned char* texels,
-                                 LU_DEV const TexDesc* textures, int numTextures,
-                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
-                                 LU_DEV const float* infls, LU_DEV const int* faces,
-                                 LU_DEV const float* domw, LU_DEV const int* domj,
-                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
-                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
-                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
-                                 int numVols, LU_DEV const unsigned char* emask,
-                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
-                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
-                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
-                                 LU_DEV const Node* pointBvh, int pointCount,
-                                 LU_DEV const PointBvhChunk* pointChunks,
-                                 int pointChunkCount,
-                                 LU_DEV float* accum, int sampleIdx, int numSamples,
-                                 LU_DEV float* hitDepth,
-                                 LU_DEV const GeomPropDesc* geomProps,
-                                 LU_DEV const float* geomPropValues,
-                                 int geomPropCount){
-  int px,py;if(!luWfPick(W,H,13,&px,&py))return;
-  if(px>=W||py>=H||!luWfStates)return;
-  const int pi=luWfCur[luWfTid()];
-  LU_DEV PtPath* G=&luWfStates[pi];
-  if(!G->alive||G->stage!=13)return;
-  int ptFlags=(int)(cam.lens[3]+0.5f);
-  int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
-  PtPath S;ptPathLoad(&S,G);
-  LU_TH PtShadeIn* X=&luWfShade[pi];
-  int r=ptPathEval(&S,X LU_SAL(lightParams) LU_SAL(numLights),mk(cam.clear[0],cam.clear[1],cam.clear[2])
-        LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(maxDepth) LU_SAL(rrDepth),insts[X->ii].directLightMask);
-  S.stage=11;(void)r;
-  ptPathStore(G,&S);
-}
-extern "C" __global__ void LU_WF_BOUNDS pt_wf_eval_env(LU_DEV const float* tris, LU_DEV const float* nrms,
-                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
-                                 LU_DEV const int* mats, LU_DEV const int* backMats,
-                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
-                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
-                                 int numMats,
-                                 LU_DEV const float* lightParams, int numLights,
-                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
-                                 LU_DEV const unsigned char* texels,
-                                 LU_DEV const TexDesc* textures, int numTextures,
-                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
-                                 LU_DEV const float* infls, LU_DEV const int* faces,
-                                 LU_DEV const float* domw, LU_DEV const int* domj,
-                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
-                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
-                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
-                                 int numVols, LU_DEV const unsigned char* emask,
-                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
-                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
-                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
-                                 LU_DEV const Node* pointBvh, int pointCount,
-                                 LU_DEV const PointBvhChunk* pointChunks,
-                                 int pointChunkCount,
-                                 LU_DEV float* accum, int sampleIdx, int numSamples,
-                                 LU_DEV float* hitDepth,
-                                 LU_DEV const GeomPropDesc* geomProps,
-                                 LU_DEV const float* geomPropValues,
-                                 int geomPropCount){
-  int px,py;if(!luWfPick(W,H,14,&px,&py))return;
-  if(px>=W||py>=H||!luWfStates)return;
-  const int pi=luWfCur[luWfTid()];
-  LU_DEV PtPath* G=&luWfStates[pi];
-  if(!G->alive||G->stage!=14)return;
-  int ptFlags=(int)(cam.lens[3]+0.5f);
-  int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
-  PtPath S;ptPathLoad(&S,G);
-  LU_TH PtShadeIn* X=&luWfShade[pi];
-  int r=ptPathEval(&S,X LU_SAL(lightParams) LU_SAL(numLights),mk(cam.clear[0],cam.clear[1],cam.clear[2])
-        LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(maxDepth) LU_SAL(rrDepth),insts[X->ii].directLightMask);
-  S.stage=X->shFlags?12:5;(void)r;
-  ptPathStore(G,&S);
-}
-extern "C" __global__ void LU_WF_BOUNDS pt_wf_eval_bsdf(LU_DEV const float* tris, LU_DEV const float* nrms,
-                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
-                                 LU_DEV const int* mats, LU_DEV const int* backMats,
-                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
-                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
-                                 int numMats,
-                                 LU_DEV const float* lightParams, int numLights,
-                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
-                                 LU_DEV const unsigned char* texels,
-                                 LU_DEV const TexDesc* textures, int numTextures,
-                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
-                                 LU_DEV const float* infls, LU_DEV const int* faces,
-                                 LU_DEV const float* domw, LU_DEV const int* domj,
-                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
-                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
-                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
-                                 int numVols, LU_DEV const unsigned char* emask,
-                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
-                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
-                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
-                                 LU_DEV const Node* pointBvh, int pointCount,
-                                 LU_DEV const PointBvhChunk* pointChunks,
-                                 int pointChunkCount,
-                                 LU_DEV float* accum, int sampleIdx, int numSamples,
-                                 LU_DEV float* hitDepth,
-                                 LU_DEV const GeomPropDesc* geomProps,
-                                 LU_DEV const float* geomPropValues,
-                                 int geomPropCount){
-  int px,py;if(!luWfPick(W,H,15,&px,&py))return;
-  if(px>=W||py>=H||!luWfStates)return;
-  const int pi=luWfCur[luWfTid()];
-  LU_DEV PtPath* G=&luWfStates[pi];
-  if(!G->alive||G->stage!=15)return;
-  int ptFlags=(int)(cam.lens[3]+0.5f);
-  int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
-  PtPath S;ptPathLoad(&S,G);
-  LU_TH PtShadeIn* X=&luWfShade[pi];
-  int r=ptPathEval(&S,X LU_SAL(lightParams) LU_SAL(numLights),mk(cam.clear[0],cam.clear[1],cam.clear[2])
-        LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(maxDepth) LU_SAL(rrDepth),insts[X->ii].directLightMask);
-  (void)r;ptWfBounceDone(&S,maxDepth);
-  ptPathStore(G,&S);
-}
-#endif
-
-#if LU_WF_KERNEL == 13
-// Surface arrivals outside subsurface walks (stage 17).
-extern "C" __global__ void LU_WF_BOUNDS pt_wf_arrive(LU_DEV const float* tris, LU_DEV const float* nrms,
-                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
-                                 LU_DEV const int* mats, LU_DEV const int* backMats,
-                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
-                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
-                                 int numMats,
-                                 LU_DEV const float* lightParams, int numLights,
-                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
-                                 LU_DEV const unsigned char* texels,
-                                 LU_DEV const TexDesc* textures, int numTextures,
-                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
-                                 LU_DEV const float* infls, LU_DEV const int* faces,
-                                 LU_DEV const float* domw, LU_DEV const int* domj,
-                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
-                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
-                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
-                                 int numVols, LU_DEV const unsigned char* emask,
-                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
-                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
-                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
-                                 LU_DEV const Node* pointBvh, int pointCount,
-                                 LU_DEV const PointBvhChunk* pointChunks,
-                                 int pointChunkCount,
-                                 LU_DEV float* accum, int sampleIdx, int numSamples,
-                                 LU_DEV float* hitDepth,
-                                 LU_DEV const GeomPropDesc* geomProps,
-                                 LU_DEV const float* geomPropValues,
-                                 int geomPropCount){
-  int px,py;if(!luWfPick(W,H,17,&px,&py))return;
-  if(px>=W||py>=H||!luWfStates)return;
-  const int pi=luWfCur[luWfTid()];
-  LU_DEV PtPath* G=&luWfStates[pi];
-  int ptFlags=(int)(cam.lens[3]+0.5f);
-  int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
-  if(!G->alive||G->stage!=17)return;
-  PtPath S;ptPathLoad(&S,G);
-  int r=ptPathArrive(&S,tris,nrms,cols,mats,backMats,matPbr,matLightRt,
-        matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,
-        textures,numTextures,uvs,uvs1,blas,tlas,insts,
-        mk(cam.clear[0],cam.clear[1],cam.clear[2]),
-        maxDepth,rrDepth,(int)fmaxf(cam.pathLimits[0],1.f),
-        cam.context[0],cam.context[1],geomProps,geomPropValues,geomPropCount,
-        pointCount<0?pointCenters:nullptr,(LU_DEV const unsigned*)pointRadii,pointOrder,
-        pointMajor,pointCount<0?pointChunkCount:0,S.gsTime);
-  if(r==1)S.stage=1;else if(r==3)S.stage=16;else ptWfBounceDone(&S,maxDepth);
-  ptPathStore(G,&S);
-}
-#endif
-
-#if LU_WF_KERNEL == 16
-// Splat scenes only: the splat trace before intersect (stage 0) and the
-// splat occlusion of light (19) and environment (20) shadow rays.
-extern "C" __global__ void LU_WF_BOUNDS pt_wf_splat(LU_DEV const float* tris, LU_DEV const float* nrms,
-                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
-                                 LU_DEV const int* mats, LU_DEV const int* backMats,
-                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
-                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
-                                 int numMats,
-                                 LU_DEV const float* lightParams, int numLights,
-                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
-                                 LU_DEV const unsigned char* texels,
-                                 LU_DEV const TexDesc* textures, int numTextures,
-                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
-                                 LU_DEV const float* infls, LU_DEV const int* faces,
-                                 LU_DEV const float* domw, LU_DEV const int* domj,
-                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
-                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
-                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
-                                 int numVols, LU_DEV const unsigned char* emask,
-                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
-                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
-                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
-                                 LU_DEV const Node* pointBvh, int pointCount,
-                                 LU_DEV const PointBvhChunk* pointChunks,
-                                 int pointChunkCount,
-                                 LU_DEV float* accum, int sampleIdx, int numSamples,
-                                 LU_DEV float* hitDepth,
-                                 LU_DEV const GeomPropDesc* geomProps,
-                                 LU_DEV const float* geomPropValues,
-                                 int geomPropCount){
-  int px,py;if(!luWfPick(W,H,0,&px,&py))return;
-  if(px>=W||py>=H||!luWfStates)return;
-  const int pi=luWfCur[luWfTid()];
-  LU_DEV PtPath* G=&luWfStates[pi];
-  if(!G->alive||G->stage!=0)return;
-  if(G->inSubsurface||G->gsReady||pointCount>=0||pointChunkCount<=0)return;
-  PtPath S;ptPathLoad(&S,G);
-  ptPathSplat(&S,pointCenters,(LU_DEV const unsigned*)pointRadii,pointOrder,pointChunkCount,S.gsTime);
-  ptPathStore(G,&S);
-}
-extern "C" __global__ void LU_WF_BOUNDS pt_wf_shadow_splat_light(LU_DEV const float* tris, LU_DEV const float* nrms,
-                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
-                                 LU_DEV const int* mats, LU_DEV const int* backMats,
-                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
-                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
-                                 int numMats,
-                                 LU_DEV const float* lightParams, int numLights,
-                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
-                                 LU_DEV const unsigned char* texels,
-                                 LU_DEV const TexDesc* textures, int numTextures,
-                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
-                                 LU_DEV const float* infls, LU_DEV const int* faces,
-                                 LU_DEV const float* domw, LU_DEV const int* domj,
-                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
-                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
-                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
-                                 int numVols, LU_DEV const unsigned char* emask,
-                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
-                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
-                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
-                                 LU_DEV const Node* pointBvh, int pointCount,
-                                 LU_DEV const PointBvhChunk* pointChunks,
-                                 int pointChunkCount,
-                                 LU_DEV float* accum, int sampleIdx, int numSamples,
-                                 LU_DEV float* hitDepth,
-                                 LU_DEV const GeomPropDesc* geomProps,
-                                 LU_DEV const float* geomPropValues,
-                                 int geomPropCount){
-  int px,py;if(!luWfPick(W,H,19,&px,&py))return;
-  if(px>=W||py>=H||!luWfStates)return;
-  const int pi=luWfCur[luWfTid()];
-  LU_DEV PtPath* G=&luWfStates[pi];
-  if(!G->alive||G->stage!=19)return;
-  PtPath S;ptPathLoad(&S,G);
-  ptPathShadowSplat(&S,&luWfShade[pi],pointCenters,(LU_DEV const unsigned*)pointRadii,pointOrder,
-      pointCount<0?pointChunkCount:0,S.gsTime);
-  S.stage=7;
-  ptPathStore(G,&S);
-}
-extern "C" __global__ void LU_WF_BOUNDS pt_wf_shadow_splat_env(LU_DEV const float* tris, LU_DEV const float* nrms,
-                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
-                                 LU_DEV const int* mats, LU_DEV const int* backMats,
-                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
-                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
-                                 int numMats,
-                                 LU_DEV const float* lightParams, int numLights,
-                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
-                                 LU_DEV const unsigned char* texels,
-                                 LU_DEV const TexDesc* textures, int numTextures,
-                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
-                                 LU_DEV const float* infls, LU_DEV const int* faces,
-                                 LU_DEV const float* domw, LU_DEV const int* domj,
-                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
-                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
-                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
-                                 int numVols, LU_DEV const unsigned char* emask,
-                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
-                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
-                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
-                                 LU_DEV const Node* pointBvh, int pointCount,
-                                 LU_DEV const PointBvhChunk* pointChunks,
-                                 int pointChunkCount,
-                                 LU_DEV float* accum, int sampleIdx, int numSamples,
-                                 LU_DEV float* hitDepth,
-                                 LU_DEV const GeomPropDesc* geomProps,
-                                 LU_DEV const float* geomPropValues,
-                                 int geomPropCount){
-  int px,py;if(!luWfPick(W,H,20,&px,&py))return;
-  if(px>=W||py>=H||!luWfStates)return;
-  const int pi=luWfCur[luWfTid()];
-  LU_DEV PtPath* G=&luWfStates[pi];
-  if(!G->alive||G->stage!=20)return;
-  PtPath S;ptPathLoad(&S,G);
-  ptPathShadowSplat(&S,&luWfShade[pi],pointCenters,(LU_DEV const unsigned*)pointRadii,pointOrder,
-      pointCount<0?pointChunkCount:0,S.gsTime);
-  S.stage=5;
-  ptPathStore(G,&S);
-}
-#endif
-
-#if LU_WF_KERNEL == 11
-// The shadow rays of the light (stage 11) and environment (12) samples.
-extern "C" __global__ void LU_WF_BOUNDS pt_wf_shadow_light(LU_DEV const float* tris, LU_DEV const float* nrms,
-                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
-                                 LU_DEV const int* mats, LU_DEV const int* backMats,
-                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
-                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
-                                 int numMats,
-                                 LU_DEV const float* lightParams, int numLights,
-                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
-                                 LU_DEV const unsigned char* texels,
-                                 LU_DEV const TexDesc* textures, int numTextures,
-                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
-                                 LU_DEV const float* infls, LU_DEV const int* faces,
-                                 LU_DEV const float* domw, LU_DEV const int* domj,
-                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
-                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
-                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
-                                 int numVols, LU_DEV const unsigned char* emask,
-                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
-                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
-                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
-                                 LU_DEV const Node* pointBvh, int pointCount,
-                                 LU_DEV const PointBvhChunk* pointChunks,
-                                 int pointChunkCount,
-                                 LU_DEV float* accum, int sampleIdx, int numSamples,
-                                 LU_DEV float* hitDepth,
-                                 LU_DEV const GeomPropDesc* geomProps,
-                                 LU_DEV const float* geomPropValues,
-                                 int geomPropCount){
-  int px,py;if(!luWfPick(W,H,11,&px,&py))return;
-  if(px>=W||py>=H||!luWfStates)return;
-  const int pi=luWfCur[luWfTid()];
-  LU_DEV PtPath* G=&luWfStates[pi];
-  if(!G->alive||G->stage!=11)return;
-  PtPath S;ptPathLoad(&S,G);
-  int r=ptPathShadow(&S,&luWfShade[pi] LU_SAL(tris) LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats)
-        LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(blas) LU_SAL(tlas) LU_SAL(insts),
-        pointCount<0?pointCenters:nullptr,(LU_DEV const unsigned*)pointRadii,pointOrder,
-        pointCount<0?pointChunkCount:0,S.gsTime);
-  if(r==2){G->stage=4;return;}  // pt_wf_cutout decides, then this reruns
-  luWfCutout[luWfPixel()].count=0;
-  S.stage=r==3?19:7;  // 19: pt_wf_shadow_splat
-  ptPathStore(G,&S);
-}
-extern "C" __global__ void LU_WF_BOUNDS pt_wf_shadow_env(LU_DEV const float* tris, LU_DEV const float* nrms,
-                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
-                                 LU_DEV const int* mats, LU_DEV const int* backMats,
-                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
-                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
-                                 int numMats,
-                                 LU_DEV const float* lightParams, int numLights,
-                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
-                                 LU_DEV const unsigned char* texels,
-                                 LU_DEV const TexDesc* textures, int numTextures,
-                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
-                                 LU_DEV const float* infls, LU_DEV const int* faces,
-                                 LU_DEV const float* domw, LU_DEV const int* domj,
-                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
-                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
-                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
-                                 int numVols, LU_DEV const unsigned char* emask,
-                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
-                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
-                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
-                                 LU_DEV const Node* pointBvh, int pointCount,
-                                 LU_DEV const PointBvhChunk* pointChunks,
-                                 int pointChunkCount,
-                                 LU_DEV float* accum, int sampleIdx, int numSamples,
-                                 LU_DEV float* hitDepth,
-                                 LU_DEV const GeomPropDesc* geomProps,
-                                 LU_DEV const float* geomPropValues,
-                                 int geomPropCount){
-  int px,py;if(!luWfPick(W,H,12,&px,&py))return;
-  if(px>=W||py>=H||!luWfStates)return;
-  const int pi=luWfCur[luWfTid()];
-  LU_DEV PtPath* G=&luWfStates[pi];
-  if(!G->alive||G->stage!=12)return;
-  PtPath S;ptPathLoad(&S,G);
-  int r=ptPathShadow(&S,&luWfShade[pi] LU_SAL(tris) LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats)
-        LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(blas) LU_SAL(tlas) LU_SAL(insts),
-        pointCount<0?pointCenters:nullptr,(LU_DEV const unsigned*)pointRadii,pointOrder,
-        pointCount<0?pointChunkCount:0,S.gsTime);
-  if(r==2){G->stage=8;return;}  // pt_wf_cutout decides, then this reruns
-  luWfCutout[luWfPixel()].count=0;
-  S.stage=r==3?20:5;  // 20: pt_wf_shadow_splat
-  ptPathStore(G,&S);
-}
-#endif
-#if LU_WF_KERNEL == 4
-// Rays leaving the scene (stage 16).
-extern "C" __global__ void LU_WF_BOUNDS pt_wf_miss(LU_DEV const float* tris, LU_DEV const float* nrms,
-                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
-                                 LU_DEV const int* mats, LU_DEV const int* backMats,
-                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
-                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
-                                 int numMats,
-                                 LU_DEV const float* lightParams, int numLights,
-                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
-                                 LU_DEV const unsigned char* texels,
-                                 LU_DEV const TexDesc* textures, int numTextures,
-                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
-                                 LU_DEV const float* infls, LU_DEV const int* faces,
-                                 LU_DEV const float* domw, LU_DEV const int* domj,
-                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
-                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
-                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
-                                 int numVols, LU_DEV const unsigned char* emask,
-                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
-                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
-                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
-                                 LU_DEV const Node* pointBvh, int pointCount,
-                                 LU_DEV const PointBvhChunk* pointChunks,
-                                 int pointChunkCount,
-                                 LU_DEV float* accum, int sampleIdx, int numSamples,
-                                 LU_DEV float* hitDepth,
-                                 LU_DEV const GeomPropDesc* geomProps,
-                                 LU_DEV const float* geomPropValues,
-                                 int geomPropCount){
-  int px,py;if(!luWfPick(W,H,16,&px,&py))return;
-  if(px>=W||py>=H||!luWfStates)return;
-  const int pi=luWfCur[luWfTid()];
-  LU_DEV PtPath* G=&luWfStates[pi];
-  int ptFlags=(int)(cam.lens[3]+0.5f);
-  int maxDepth=ptFlags&255;if(maxDepth<1)maxDepth=1;
-  if(!G->alive||G->stage!=16)return;
-  PtPath S;ptPathLoad(&S,G);
-  ptPathMiss(&S LU_SAL(lightParams) LU_SAL(numLights),mk(cam.clear[0],cam.clear[1],cam.clear[2]) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures));
-  ptWfBounceDone(&S,maxDepth);
-  ptPathStore(G,&S);
-}
-
-extern "C" __global__ void LU_WF_BOUNDS pt_wf_env(LU_DEV const float* tris, LU_DEV const float* nrms,
-                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
-                                 LU_DEV const int* mats, LU_DEV const int* backMats,
-                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
-                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
-                                 int numMats,
-                                 LU_DEV const float* lightParams, int numLights,
-                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
-                                 LU_DEV const unsigned char* texels,
-                                 LU_DEV const TexDesc* textures, int numTextures,
-                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
-                                 LU_DEV const float* infls, LU_DEV const int* faces,
-                                 LU_DEV const float* domw, LU_DEV const int* domj,
-                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
-                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
-                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
-                                 int numVols, LU_DEV const unsigned char* emask,
-                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
-                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
-                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
-                                 LU_DEV const Node* pointBvh, int pointCount,
-                                 LU_DEV const PointBvhChunk* pointChunks,
-                                 int pointChunkCount,
-                                 LU_DEV float* accum, int sampleIdx, int numSamples,
-                                 LU_DEV float* hitDepth,
-                                 LU_DEV const GeomPropDesc* geomProps,
-                                 LU_DEV const float* geomPropValues,
-                                 int geomPropCount){
-  int px,py;if(!luWfPick(W,H,7,&px,&py))return;
-  if(px>=W||py>=H||!luWfStates)return;
-  const int pi=luWfCur[luWfTid()];
-  LU_DEV PtPath* G=&luWfStates[pi];
-  int ptFlags=(int)(cam.lens[3]+0.5f);
-  int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
-  if(!G->alive||G->stage!=7)return;
-  PtPath S;ptPathLoad(&S,G);
-  int r=ptPathShadeEnv(&S,&luWfShade[pi],tris,nrms,cols,mats,backMats,matPbr,matLightRt,
-        matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,
-        textures,numTextures,uvs,uvs1,blas,tlas,insts,
-        mk(cam.clear[0],cam.clear[1],cam.clear[2]),
-        maxDepth,rrDepth,(int)fmaxf(cam.pathLimits[0],1.f),
-        cam.context[0],cam.context[1],geomProps,geomPropValues,geomPropCount,
-        pointCount<0?pointCenters:nullptr,(LU_DEV const unsigned*)pointRadii,pointOrder,
-        pointMajor,pointCount<0?pointChunkCount:0,S.gsTime);
-  if(r==2){G->stage=8;return;}  // pt_wf_cutout decides, then this reruns
-  luWfCutout[luWfPixel()].count=0;
-  if(r==1)S.stage=luWfShade[pi].evFlags?14:5;else ptWfBounceDone(&S,maxDepth);  // 14: evaluate, then its shadow ray
-  ptPathStore(G,&S);
-}
-#endif
-
-#if LU_WF_KERNEL == 5
-extern "C" __global__ void LU_WF_BOUNDS pt_wf_bsdf(LU_DEV const float* tris, LU_DEV const float* nrms,
-                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
-                                 LU_DEV const int* mats, LU_DEV const int* backMats,
-                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
-                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
-                                 int numMats,
-                                 LU_DEV const float* lightParams, int numLights,
-                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
-                                 LU_DEV const unsigned char* texels,
-                                 LU_DEV const TexDesc* textures, int numTextures,
-                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
-                                 LU_DEV const float* infls, LU_DEV const int* faces,
-                                 LU_DEV const float* domw, LU_DEV const int* domj,
-                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
-                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
-                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
-                                 int numVols, LU_DEV const unsigned char* emask,
-                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
-                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
-                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
-                                 LU_DEV const Node* pointBvh, int pointCount,
-                                 LU_DEV const PointBvhChunk* pointChunks,
-                                 int pointChunkCount,
-                                 LU_DEV float* accum, int sampleIdx, int numSamples,
-                                 LU_DEV float* hitDepth,
-                                 LU_DEV const GeomPropDesc* geomProps,
-                                 LU_DEV const float* geomPropValues,
-                                 int geomPropCount){
-  int px,py;if(!luWfPick(W,H,5,&px,&py))return;
-  if(px>=W||py>=H||!luWfStates)return;
-  const int pi=luWfCur[luWfTid()];
-  LU_DEV PtPath* G=&luWfStates[pi];
-  int ptFlags=(int)(cam.lens[3]+0.5f);
-  int maxDepth=ptFlags&255,rrDepth=(ptFlags>>8)&255;if(maxDepth<1)maxDepth=1;
-  if(G->alive&&G->stage==5){
-    PtPath S;ptPathLoad(&S,G);
-    int r=ptPathShadeBsdf(&S,&luWfShade[pi],tris,nrms,cols,mats,backMats,matPbr,matLightRt,
-        matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,
-        textures,numTextures,uvs,uvs1,blas,tlas,insts,
-        mk(cam.clear[0],cam.clear[1],cam.clear[2]),
-        maxDepth,rrDepth,(int)fmaxf(cam.pathLimits[0],1.f),
-        cam.context[0],cam.context[1],geomProps,geomPropValues,geomPropCount,
-        pointCount<0?pointCenters:nullptr,(LU_DEV const unsigned*)pointRadii,pointOrder,
-        pointMajor,pointCount<0?pointChunkCount:0,S.gsTime);
-    if(r==3)S.stage=15;else ptWfBounceDone(&S,maxDepth);  // 15: weigh the reflection
-    ptPathStore(G,&S);
-  }
-  // Compacted, pt_wf_compact counted the live paths (all stages).
-  if(G->alive&&(!luWfQ.items||luWfQ.count[5]==0xffffffffu))atomicAdd(&luWfAlive,1u);
-}
-#endif
-
-#endif  // LU_WF_KERNEL
 
 // Volume pass + accumulation (in the cutout program: the volume depth ray
 // needs the full graph evaluator for graph cutouts).
 // pt_wf_finish: program 14 for scenes without volumes (no volume-depth
 // trace), program 15 with them.
-#if LU_WF_KERNEL == 14 || LU_WF_KERNEL == 15
-extern "C" __global__ void pt_wf_finish(LU_DEV const float* tris, LU_DEV const float* nrms,
-                                 LU_DEV const float* cols, LU_DEV const unsigned char* geo,
-                                 LU_DEV const int* mats, LU_DEV const int* backMats,
-                                 LU_DEV const float* matPbr, LU_DEV const float* matBase,
-                                 LU_DEV const float* matLightRt, LU_DEV const float* matGraph,
-                                 int numMats,
-                                 LU_DEV const float* lightParams, int numLights,
-                                 LU_DEV const int* matTex, LU_DEV const float* matTexParam,
-                                 LU_DEV const unsigned char* texels,
-                                 LU_DEV const TexDesc* textures, int numTextures,
-                                 LU_DEV const float* uvs, LU_DEV const float* uvs1,
-                                 LU_DEV const float* infls, LU_DEV const int* faces,
-                                 LU_DEV const float* domw, LU_DEV const int* domj,
-                                 LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts,
-                                 LU_DEV unsigned char* out, int W, int H, Cam cam,
-                                 LU_DEV const float* volDens, LU_DEV const VolParam* volParams,
-                                 int numVols, LU_DEV const unsigned char* emask,
-                                 LU_DEV const float* pointCenters, LU_DEV const float* pointMajor,
-                                 LU_DEV const float* pointNormals, LU_DEV const float* pointRadii,
-                                 LU_DEV const float* pointColors, LU_DEV const int* pointOrder,
-                                 LU_DEV const Node* pointBvh, int pointCount,
-                                 LU_DEV const PointBvhChunk* pointChunks,
-                                 int pointChunkCount,
-                                 LU_DEV float* accum, int sampleIdx, int numSamples,
-                                 LU_DEV float* hitDepth,
-                                 LU_DEV const GeomPropDesc* geomProps,
-                                 LU_DEV const float* geomPropValues,
-                                 int geomPropCount){
-  int px,py;if(!luWfPick(W,H,-1,&px,&py))return;
-  if(px>=W||py>=H||!luWfStates)return;
-  LU_DEV const PtPath* G=&luWfStates[luWfCur[luWfTid()]];
-  ptPathFinish(G->L,G->camO,G->camD,px,py,W,sampleIdx,numSamples,exp2f(cam.camPos[3]),accum,out,hitDepth,
-      volDens,volParams,LU_WF_KERNEL == 15?numVols:0,tlas,insts,blas,tris,cols,mats,backMats,matPbr,matLightRt,
-      matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1);
-}
-#endif
 
 #if defined(LU_WF2) && defined(LU_PT_GLOBAL) && defined(__CUDACC__) && !defined(__HIP__)
 // ---------------------------------------------------------------------------

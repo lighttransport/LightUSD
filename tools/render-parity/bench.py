@@ -24,7 +24,8 @@ Scenes:
                StandardShaderBall render-parity scenes; Blender imports them
                through cycles_render.py as the parity reference does.
 
-Renderers: lusdview-hip, lusdview-cuda, lusdview-cuda-wf (wavefront),
+Renderers: lusdview-hip, lusdview-cuda (queue wavefront, WF2),
+lusdview-cuda-mk (CUDA megakernel),
 lusdview-vk (Vulkan ray query), lusdview-slang (native Slang compute BVH),
 cycles (on --cycles-device), eevee.
 
@@ -51,7 +52,7 @@ import render_parity as rp  # noqa: E402
 LUSDVIEW = {
     "lusdview-hip": ("--hip", "hip", {}),
     "lusdview-cuda": ("--cuda", "cuda", {}),
-    "lusdview-cuda-wf": ("--cuda", "cuda", {"LUSDVIEW_CUDA_WAVEFRONT": "1"}),
+    "lusdview-cuda-mk": ("--cuda", "cuda", {"LUSDVIEW_CUDA_WF2": "0"}),
     "lusdview-vk": ("--backend vk", "vk", {"LUSDVIEW_RT_ALLOW_COLD_COMPILE": "1"}),
     "lusdview-slang": ("--backend vk", "vk", {"LUSDVIEW_RT_ALLOW_COLD_COMPILE": "1",
                                               "LUSDVIEW_RT_SLANG": "native",

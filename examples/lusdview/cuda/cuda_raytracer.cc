@@ -312,54 +312,29 @@ std::string CacheKey(int nvrtcMajor, int nvrtcMinor, int compileArch,
 // The kernel source compiles as separate stage programs (see LU_STAGE_* in
 // raytracer_kernel_src.txt): a smaller program per stage keeps NVRTC and the
 // driver's PTX JIT fast, and the stages compile in parallel.
-// Stages 2-17 are the wavefront phase programs (LU_WF_KERNEL 1-16).
+// With WF2 on, stages 2-7 are its kernel programs (kWf2Stages).
 struct KernelStage { const char* name; const char* define; const char* entry; };
 constexpr KernelStage kKernelStages[] = {
     {"preview", "-DLU_STAGE_PREVIEW", "trace"},
     {"path", "-DLU_STAGE_PATH", "trace"},
-    {"wf-intersect", "-DLU_WF_KERNEL=1", "pt_wf_intersect"},
-    {"wf-material", "-DLU_WF_KERNEL=2", "pt_wf_material"},
-    {"wf-light", "-DLU_WF_KERNEL=3", "pt_wf_light"},
-    {"wf-env", "-DLU_WF_KERNEL=4", "pt_wf_env"},
-    {"wf-bsdf", "-DLU_WF_KERNEL=5", "pt_wf_bsdf"},
-    {"wf-graph-math", "-DLU_WF_KERNEL=6", "pt_wf_graph_math"},
-    {"wf-graph-tex", "-DLU_WF_KERNEL=7", "pt_wf_graph_tex"},
-    {"wf-graph-noise", "-DLU_WF_KERNEL=8", "pt_wf_graph_noise"},
-    {"wf-cutout", "-DLU_WF_KERNEL=9", "pt_wf_cutout"},
-    {"wf-graph-vec", "-DLU_WF_KERNEL=10", "pt_wf_graph_vec"},
-    {"wf-shadow", "-DLU_WF_KERNEL=11", "pt_wf_shadow_light"},
-    {"wf-eval", "-DLU_WF_KERNEL=12", "pt_wf_eval_light"},
-    {"wf-arrive", "-DLU_WF_KERNEL=13", "pt_wf_arrive"},
-    {"wf-finish", "-DLU_WF_KERNEL=14", "pt_wf_finish"},
-    {"wf-finish-vol", "-DLU_WF_KERNEL=15", "pt_wf_finish"},
-    {"wf-splat", "-DLU_WF_KERNEL=16", "pt_wf_splat"},
 };
 constexpr int kWfPhaseStage = 2;
-constexpr int kKernelStageCount =
-    static_cast<int>(sizeof(kKernelStages) / sizeof(kKernelStages[0]));
-// The wavefront phase programs are compiled only when the wavefront is on.
-bool WavefrontEnabled() {
-  static const bool on = [] {
-    const char* v = std::getenv("LUSDVIEW_CUDA_WAVEFRONT");
-    return v && std::atoi(v) != 0;
-  }();
-  return on;
-}
-// LUSDVIEW_CUDA_WF2=1: path tracing as the queue-driven wavefront (pt_wf2_*
-// in the path program; scenes without splats or volumes).
+// Path tracing runs as the queue-driven wavefront (pt_wf2_*) by default:
+// on an RTX 5060 Ti it took 0.43-0.75x the megakernel's time on every
+// benchmark scene (doc/benchmarks.md). Scenes with splats or volumes, and
+// the debug modes, still run the megakernel. LUSDVIEW_CUDA_WF2=0: always the
+// megakernel.
 bool Wf2Enabled() {
   static const bool on = [] {
     const char* v = std::getenv("LUSDVIEW_CUDA_WF2");
-    return v && std::atoi(v) != 0;
+    return !v || std::atoi(v) != 0;
   }();
-  return on && !WavefrontEnabled();
+  return on;
 }
-// With the wavefront on, the path program only starts paths (LU_WF_START):
-// it leaves out the megakernel integrator, the slowest program to compile.
-// With WF2 it also holds the pt_wf2_* kernels.
-// Each other pt_wf2_* kernel is a program of its own (stages 2-7, in
-// wfModules_[0..5]), so its callees are allocated registers for that kernel
-// alone, not for the megakernel the path program also holds.
+// The path program also holds pt_wf2_init and pt_wf2_drain. Each other
+// pt_wf2_* kernel is a program of its own (stages 2-7, in wfModules_[0..5]),
+// so its callees are allocated registers for that kernel alone, not for the
+// megakernel the path program also holds.
 constexpr KernelStage kWf2Stages[] = {
     {"wf2-intersect", "-DLU_WF2_ONLY=1", "pt_wf2_intersect"},
     {"wf2-shade", "-DLU_WF2_ONLY=2", "pt_wf2_shade"},
@@ -369,17 +344,16 @@ constexpr KernelStage kWf2Stages[] = {
     {"wf2-regen", "-DLU_WF2_ONLY=6", "pt_wf2_regen"},
 };
 constexpr int kWf2StageCount = static_cast<int>(sizeof(kWf2Stages) / sizeof(kWf2Stages[0]));
+constexpr int kMaxKernelStages = kWfPhaseStage + kWf2StageCount;
 const KernelStage& StageAt(int i) {
-  static const KernelStage kWfStart = {"path-wfstart", "-DLU_WF_START", "trace"};
   static const KernelStage kWf2Path = {"path-wf2", "-DLU_STAGE_PATH_WF2", "trace"};
-  if (i == 1 && WavefrontEnabled()) return kWfStart;
   if (i == 1 && Wf2Enabled()) return kWf2Path;
   if (i >= kWfPhaseStage && Wf2Enabled()) return kWf2Stages[i - kWfPhaseStage];
   return kKernelStages[i];
 }
 int ActiveKernelStages() {
   if (Wf2Enabled()) return kWfPhaseStage + kWf2StageCount;
-  return WavefrontEnabled() ? kKernelStageCount : kWfPhaseStage;
+  return kWfPhaseStage;
 }
 
 // PTX -> SASS for the device with the toolkit's nvJitLink, loaded at run time
@@ -645,18 +619,6 @@ void CudaRayTracer::freeRuntime() {
       if (m) cuModuleUnload(reinterpret_cast<CUmodule>(m));
       m = nullptr;
     }
-    if (wfShade_) cuMemFree(static_cast<CUdeviceptr>(wfShade_));
-    wfShade_ = 0;
-    if (wfCutout_) cuMemFree(static_cast<CUdeviceptr>(wfCutout_));
-    wfCutout_ = 0;
-    if (wfGraph_) cuMemFree(static_cast<CUdeviceptr>(wfGraph_));
-    wfGraph_ = 0;
-    if (wfQueue_) cuMemFree(static_cast<CUdeviceptr>(wfQueue_));
-    wfQueue_ = 0;
-    wfQueueBytesAlloc_ = 0;
-    if (wfStates_) cuMemFree(static_cast<CUdeviceptr>(wfStates_));
-    wfStates_ = 0;
-    wfStatesBytes_ = 0;
     if (wf2Buffer_) cuMemFree(static_cast<CUdeviceptr>(wf2Buffer_));
     wf2Buffer_ = 0;
     wf2BufferBytes_ = 0;
@@ -880,7 +842,7 @@ bool CudaRayTracer::init(std::string* err) {
     CUfunction function = nullptr;
     bool cached = false, ok = false;
   };
-  StageResult results[kKernelStageCount];
+  StageResult results[kMaxKernelStages];
   auto runStage = [&](int i) {
     StageResult& r = results[i];
     const auto stageStart = std::chrono::steady_clock::now();
@@ -958,11 +920,7 @@ bool CudaRayTracer::init(std::string* err) {
   kernel_ = results[0].function;
   pathModule_ = results[1].module;
   pathKernel_ = results[1].function;
-  for (int k = 0; k < kWfPhaseCount; ++k) {
-    wfModules_[k] = results[kWfPhaseStage + k].module;
-    wfKernels_[k] = results[kWfPhaseStage + k].function;
-  }
-  bindWavefront();
+  for (int k = 0; k < kWf2StageCount; ++k) wfModules_[k] = results[kWfPhaseStage + k].module;
   bindWf2();
   kernelGeneration_ = 1;
   for (int i = 0; i < ActiveKernelStages(); ++i) {
@@ -1177,318 +1135,6 @@ bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
   return true;
 }
 
-void CudaRayTracer::bindWavefront() {
-  wfFinish_ = nullptr;
-  wfReady_ = false;
-  wfStateBytes_ = wfShadeBytes_ = 0;
-  for (auto& v : wfStatesVars_) v = 0;
-  for (auto& v : wfShadeVars_) v = 0;
-  for (auto& v : wfCutoutVars_) v = 0;
-  for (auto& v : wfGraphVars_) v = 0;
-  for (auto& v : wfQueueVars_) v = 0;
-  for (auto& v : wfTileVars_) v = 0;
-  wfCompact_ = nullptr;
-  wfShadowEnv_ = nullptr;
-  wfEvalEnv_ = nullptr;
-  wfEvalBsdf_ = nullptr;
-  wfMiss_ = nullptr;
-  wfShadowSplatLight_ = nullptr;
-  wfShadowSplatEnv_ = nullptr;
-  wfCutoutKernel_ = nullptr;
-  wfAliveVar_ = 0;
-  if (!pathModule_) return;
-  size_t size = 0;
-  auto global = [&](void* module, const char* name, uint64_t* out) {
-    CUdeviceptr p = 0;
-    if (cuModuleGetGlobal(&p, &size, reinterpret_cast<CUmodule>(module), name) !=
-        CUDA_SUCCESS)
-      return false;
-    *out = static_cast<uint64_t>(p);
-    return true;
-  };
-  auto u32 = [&](void* module, const char* name, unsigned* out) {
-    uint64_t p = 0;
-    return global(module, name, &p) &&
-           cuMemcpyDtoH(out, static_cast<CUdeviceptr>(p), sizeof(*out)) == CUDA_SUCCESS &&
-           *out != 0;
-  };
-  CUfunction finish = static_cast<CUfunction>(wfKernels_[kWfFinishPhase]);
-  if (!finish ||
-      !global(pathModule_, "luWfStates", &wfStatesVars_[0]) ||
-      !global(pathModule_, "luWfTile", &wfTileVars_[0]) ||
-      !u32(pathModule_, "luWfStateBytes", &wfStateBytes_) ||
-      !u32(pathModule_, "luWfShadeBytes", &wfShadeBytes_) ||
-      !u32(pathModule_, "luWfCutoutBytes", &wfCutoutBytes_) ||
-      !u32(pathModule_, "luWfGraphBytes", &wfGraphBytes_))
-    return;
-  for (int k = 0; k < kWfPhaseCount; ++k) {
-    unsigned stateBytes = 0, shadeBytes = 0;
-    if (!wfModules_[k] || !wfKernels_[k] ||
-        !global(wfModules_[k], "luWfStates", &wfStatesVars_[k + 1]) ||
-        !global(wfModules_[k], "luWfShade", &wfShadeVars_[k]) ||
-        !global(wfModules_[k], "luWfCutout", &wfCutoutVars_[k]) ||
-        !global(wfModules_[k], "luWfGraph", &wfGraphVars_[k]) ||
-        !global(wfModules_[k], "luWfQ", &wfQueueVars_[k]) ||
-        !global(wfModules_[k], "luWfTile", &wfTileVars_[k + 1]) ||
-        !u32(wfModules_[k], "luWfStateBytes", &stateBytes) ||
-        !u32(wfModules_[k], "luWfShadeBytes", &shadeBytes) ||
-        stateBytes != wfStateBytes_ || shadeBytes != wfShadeBytes_)
-      return;
-  }
-  if (!global(wfModules_[kWfBsdfPhase], "luWfAlive", &wfAliveVar_) ||
-      !global(wfModules_[0], "luWfGraphs", &wfGraphsVar_))
-    return;
-  CUfunction compact = nullptr;
-  // From the bsdf program: its stage-5 pass also counts live paths (luWfAlive).
-  if (cuModuleGetFunction(&compact, reinterpret_cast<CUmodule>(wfModules_[kWfBsdfPhase]),
-                          "pt_wf_compact") !=
-      CUDA_SUCCESS)
-    return;
-  wfCompact_ = compact;
-  CUfunction shadowEnv = nullptr;
-  if (cuModuleGetFunction(&shadowEnv, reinterpret_cast<CUmodule>(wfModules_[kWfShadowPhase]),
-                          "pt_wf_shadow_env") != CUDA_SUCCESS)
-    return;
-  wfShadowEnv_ = shadowEnv;
-  CUfunction evalEnv = nullptr, evalBsdf = nullptr;
-  CUmodule evalModule = reinterpret_cast<CUmodule>(wfModules_[kWfEvalPhase]);
-  if (cuModuleGetFunction(&evalEnv, evalModule, "pt_wf_eval_env") != CUDA_SUCCESS ||
-      cuModuleGetFunction(&evalBsdf, evalModule, "pt_wf_eval_bsdf") != CUDA_SUCCESS)
-    return;
-  wfEvalEnv_ = evalEnv;
-  wfEvalBsdf_ = evalBsdf;
-  CUfunction miss = nullptr;
-  if (cuModuleGetFunction(&miss, reinterpret_cast<CUmodule>(wfModules_[3]), "pt_wf_miss") !=
-      CUDA_SUCCESS)
-    return;
-  wfMiss_ = miss;
-  CUfunction splatLight = nullptr, splatEnv = nullptr;
-  CUmodule splatModule = reinterpret_cast<CUmodule>(wfModules_[kWfSplatPhase]);
-  if (cuModuleGetFunction(&splatLight, splatModule, "pt_wf_shadow_splat_light") != CUDA_SUCCESS ||
-      cuModuleGetFunction(&splatEnv, splatModule, "pt_wf_shadow_splat_env") != CUDA_SUCCESS)
-    return;
-  wfShadowSplatLight_ = splatLight;
-  wfShadowSplatEnv_ = splatEnv;
-  wfCutoutKernel_ = wfKernels_[kWfCutoutPhase];
-  wfFinish_ = finish;
-  wfReady_ = true;
-}
-
-// One path-traced sample as a wavefront: trace() starts every path into the
-// state buffer; each iteration then launches the path step phases
-// (pt_wf_intersect, pt_wf_material, pt_wf_graph_{math,tex,noise} for scenes
-// with material graphs, pt_wf_light, pt_wf_env, pt_wf_bsdf, then pt_wf_cutout
-// when graph cutouts can defer: separate programs) until no
-// path is live; pt_wf_finish accumulates. LUSDVIEW_CUDA_WAVEFRONT=1.
-// The wavefront runs tile by tile so its per-path buffers (path state, shade
-// input, cutout and graph records: ~5 KB a pixel) stay bounded:
-// LUSDVIEW_CUDA_WF_TILE=<n> pixels a side (default 512).
-bool CudaRayTracer::launchWavefront(unsigned gx, unsigned gy, int w, int h, void** args,
-                                    std::string* err) {
-  (void)gx;
-  (void)gy;
-  static const int tileSide = [] {
-    const char* v = std::getenv("LUSDVIEW_CUDA_WF_TILE");
-    const int n = v ? std::atoi(v) : 512;
-    return n >= 8 ? n : 512;
-  }();
-  for (int y0 = 0; y0 < h; y0 += tileSide)
-    for (int x0 = 0; x0 < w; x0 += tileSide)
-      if (!launchWavefrontTile(w, h, x0, y0, std::min(tileSide, w - x0),
-                               std::min(tileSide, h - y0), args, err))
-        return false;
-  return true;
-}
-
-bool CudaRayTracer::launchWavefrontTile(int w, int h, int x0, int y0, int tw, int th,
-                                        void** args, std::string* err) {
-  CUstream stream = reinterpret_cast<CUstream>(stream_);
-  const unsigned gx = static_cast<unsigned>((tw + 7) / 8), gy = static_cast<unsigned>((th + 7) / 8);
-  const size_t pixels = static_cast<size_t>(gx) * 8 * gy * 8;
-  static bool logged = false;
-  if (!logged) {
-    logged = true;
-    std::fprintf(stderr,
-                 "[lusdview] CUDA wavefront path tracing (%u B path state, %u B shade input)\n",
-                 wfStateBytes_, wfShadeBytes_);
-  }
-  auto grow = [&](uint64_t* buffer, size_t* have, size_t need) {
-    if (*have >= need) return true;
-    if (*buffer) cuMemFree(static_cast<CUdeviceptr>(*buffer));
-    *buffer = 0;
-    *have = 0;
-    CUdeviceptr p = 0;
-    if (cuMemAlloc(&p, need) != CUDA_SUCCESS) return false;
-    *buffer = static_cast<uint64_t>(p);
-    *have = need;
-    return true;
-  };
-  if (!grow(&wfStates_, &wfStatesBytes_, pixels * wfStateBytes_) ||
-      !grow(&wfShade_, &wfShadeBytesAlloc_, pixels * wfShadeBytes_) ||
-      !grow(&wfCutout_, &wfCutoutBytesAlloc_, pixels * wfCutoutBytes_) ||
-      !grow(&wfGraph_, &wfGraphBytesAlloc_, pixels * wfGraphBytes_) ||
-      !grow(&wfQueue_, &wfQueueBytesAlloc_,
-            (kWfQueueStages * pixels + kWfQueueStages + kWfWarnKinds) * 4)) {
-    if (err) *err = "CUDA wavefront buffer allocation failed";
-    return false;
-  }
-  const CUdeviceptr states = static_cast<CUdeviceptr>(wfStates_);
-  const CUdeviceptr shade = static_cast<CUdeviceptr>(wfShade_);
-  const CUdeviceptr aliveVar = static_cast<CUdeviceptr>(wfAliveVar_);
-  unsigned zero = 0, alive = 0;
-  auto ok = [&](CUresult r, const char* what) {
-    if (r == CUDA_SUCCESS) return true;
-    if (err) *err = std::string("CUDA wavefront: ") + what + " failed";
-    return false;
-  };
-  auto launch = [&](void* fn, const char* what) {
-    return ok(cuLaunchKernel(reinterpret_cast<CUfunction>(fn), gx, gy, 1, 8, 8, 1, 0, stream,
-                             args, nullptr),
-              what);
-  };
-  for (uint64_t var : wfStatesVars_)
-    if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(var), &states, sizeof(states), stream),
-            "bind"))
-      return false;
-  static int tile[4];  // LuWfTile; static: the async copies read it later
-  tile[0] = x0; tile[1] = y0; tile[2] = tw; tile[3] = th;
-  for (uint64_t var : wfTileVars_)
-    if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(var), tile, sizeof(tile), stream),
-            "bind"))
-      return false;
-  for (uint64_t var : wfShadeVars_)
-    if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(var), &shade, sizeof(shade), stream),
-            "bind"))
-      return false;
-  // Graph-cutout decisions (see PtCutout): bound in every phase program,
-  // cleared per sample.
-  const CUdeviceptr cutout = static_cast<CUdeviceptr>(wfCutout_);
-  for (uint64_t var : wfCutoutVars_)
-    if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(var), &cutout, sizeof(cutout), stream),
-            "bind"))
-      return false;
-  if (!ok(cuMemsetD8Async(cutout, 0, pixels * wfCutoutBytes_, stream), "clear")) return false;
-  // Deferred MaterialX graph calls of the material phase (see PtGraphRec).
-  const CUdeviceptr graph = static_cast<CUdeviceptr>(wfGraph_);
-  for (uint64_t var : wfGraphVars_)
-    if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(var), &graph, sizeof(graph), stream),
-            "bind"))
-      return false;
-  if (!ok(cuMemsetD8Async(graph, 0, pixels * wfGraphBytes_, stream), "clear")) return false;
-  // Stage queues (see LuWfQueue); LUSDVIEW_CUDA_WF_COMPACT=0 leaves them
-  // unbound, and every phase runs over the whole launch grid.
-  static const bool compactEnv = [] {
-    const char* v = std::getenv("LUSDVIEW_CUDA_WF_COMPACT");
-    return !v || std::atoi(v) != 0;
-  }();
-  // LUSDVIEW_CUDA_WF_COMPACT_MASK=<hex>: compact only the stages whose bit is
-  // set (debugging: bisects a compaction-dependent difference).
-  static const long compactMask = [] {
-    const char* v = std::getenv("LUSDVIEW_CUDA_WF_COMPACT_MASK");
-    return v ? std::strtol(v, nullptr, 16) : -1L;
-  }();
-  const bool compactOn = compactEnv;
-  struct QueueDesc { uint64_t items, count, warn; unsigned cap, pad; } qd{};
-  const CUdeviceptr warnings = static_cast<CUdeviceptr>(wfQueue_) +
-                               (kWfQueueStages * pixels + kWfQueueStages) * 4;
-  qd.warn = static_cast<uint64_t>(warnings);
-  if (!ok(cuMemsetD32Async(warnings, 0, kWfWarnKinds, stream), "clear")) return false;
-  const CUdeviceptr counts = static_cast<CUdeviceptr>(wfQueue_) + kWfQueueStages * pixels * 4;
-  if (compactOn) {
-    qd.items = wfQueue_;
-    qd.count = static_cast<uint64_t>(counts);
-    qd.cap = static_cast<unsigned>(pixels);
-  }
-  for (uint64_t var : wfQueueVars_)
-    if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(var), &qd, sizeof(qd), stream), "bind"))
-      return false;
-  int qw = w, qh = h;
-  auto compactStage = [&](int stage) {
-    if (!compactOn) return true;
-    if (compactMask >= 0 && !((compactMask >> stage) & 1))
-      return ok(cuMemsetD32Async(counts + stage * 4, 0xffffffffu, 1, stream), "reset");
-    int countAlive = stage == 5 ? 1 : 0;
-    void* cargs[] = {&qw, &qh, &stage, &countAlive};
-    // A stage can be compacted twice in one iteration (stage 0: pt_wf_splat,
-    // then pt_wf_intersect): start its list over.
-    return ok(cuMemsetD32Async(counts + stage * 4, 0, 1, stream), "reset") &&
-           ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wfCompact_), gx, gy, 1, 8, 8, 1, 0,
-                             stream, cargs, nullptr),
-              "compact");
-  };
-  // Without graph-driven mask cutouts nothing can defer: skip the per-step state
-  // commit in pt_wf_intersect and the pt_wf_cutout launches.
-  static int graphs = 0;
-  graphs = sceneHasGraphCutouts_ ? 1 : 0;
-  if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(wfGraphsVar_), &graphs, sizeof(graphs),
-                            stream),
-          "bind"))
-    return false;
-  if (!launch(pathKernel_, "start")) return false;
-  // The graph op-family programs: a call alternating families advances one
-  // family run per launch, so they cycle a few times per iteration.
-  auto launchGraph = [&]() {
-    if (!compactStage(9)) return false;
-    for (int round = 0; round < 3; ++round)
-      for (int k : kWfGraphPhases)
-        if (!launch(wfKernels_[k], "graph")) return false;
-    return true;
-  };
-  // The live count (pt_wf_bsdf) is read back every other iteration; an
-  // iteration with no live path costs one empty grid per phase.
-  // Splat scenes trace splats in their own program (pt_wf_splat).
-  const bool splats = pointCount_ < 0 && pointChunkCount_ > 0;
-  for (int iteration = 0; iteration < 65536; ++iteration) {
-    const bool check = (iteration & 1) == 0;
-    if (check && iteration > 0) {
-      if (!ok(cuMemcpyDtoHAsync(&alive, aliveVar, sizeof(alive), stream), "count") ||
-          !ok(cuStreamSynchronize(stream), "sync"))
-        return false;
-      if (alive == 0) break;
-    }
-    if (!ok(cuMemcpyHtoDAsync(aliveVar, &zero, sizeof(zero), stream), "reset") ||
-        (compactOn && !ok(cuMemsetD32Async(counts, 0, kWfQueueStages, stream), "reset")) ||
-        (splats && (!compactStage(0) || !launch(wfKernels_[kWfSplatPhase], "splat"))) ||
-        !compactStage(0) || !launch(wfKernels_[0], "intersect") ||
-        !compactStage(17) || !launch(wfKernels_[kWfArrivePhase], "arrive") ||
-        !compactStage(16) || !launch(wfMiss_, "miss") ||
-        !compactStage(1) || !launch(wfKernels_[1], "material") ||
-        (sceneHasMaterialGraphs_ && !launchGraph()) ||
-        !compactStage(2) || !launch(wfKernels_[2], "light") ||
-        !compactStage(13) || !launch(wfKernels_[kWfEvalPhase], "light eval") ||
-        !compactStage(11) || !launch(wfKernels_[kWfShadowPhase], "light shadow") ||
-        (splats && (!compactStage(19) || !launch(wfShadowSplatLight_, "light shadow splat"))) ||
-        !compactStage(7) || !launch(wfKernels_[3], "env") ||
-        !compactStage(14) || !launch(wfEvalEnv_, "env eval") ||
-        !compactStage(12) || !launch(wfShadowEnv_, "env shadow") ||
-        (splats && (!compactStage(20) || !launch(wfShadowSplatEnv_, "env shadow splat"))) ||
-        !compactStage(5) || !launch(wfKernels_[4], "bsdf") ||
-        !compactStage(15) || !launch(wfEvalBsdf_, "bsdf eval") ||
-        (graphs && !launch(wfCutoutKernel_, "cutout")))
-      return false;
-  }
-  CUdeviceptr none = 0;
-  unsigned warned[kWfWarnKinds] = {};
-  if (!launch(numVols_ > 0 ? wfKernels_[kWfFinishVolPhase] : wfFinish_, "finish") ||
-      !ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(wfStatesVars_[0]), &none, sizeof(none),
-                            stream),
-          "unbind") ||
-      !ok(cuMemcpyDtoHAsync(warned, warnings, sizeof(warned), stream), "warnings") ||
-      !ok(cuStreamSynchronize(stream), "sync"))
-    return false;
-  // The wavefront's fallbacks, once per kind (LU_WF_WARN_* in the kernel).
-  static const char* const kWarnText[kWfWarnKinds] = {
-      "MaterialX graph call slots full: some graph inputs evaluated as 0",
-      "MaterialX graph rounds capped: some graph inputs evaluated as 0",
-      "graph cutout decision list full: some cutouts treated as opaque"};
-  for (int k = 0; k < kWfWarnKinds; ++k)
-    if (warned[k] && !wfWarned_[k]) {
-      wfWarned_[k] = true;
-      LOGW("CUDA wavefront: %s (%u paths in this sample)", kWarnText[k], warned[k]);
-    }
-  return true;
-}
-
 bool CudaRayTracer::reloadKernel(const std::string& sourcePath,
                                  std::string* err) {
   if (!ctx_ || !module_ || compileArch_ <= 0) {
@@ -1503,8 +1149,8 @@ bool CudaRayTracer::reloadKernel(const std::string& sourcePath,
   NormalizeKernelSource(&source);
   cuCtxSetCurrent(reinterpret_cast<CUcontext>(ctx_));
   const auto started = std::chrono::steady_clock::now();
-  CUmodule modules[kKernelStageCount] = {};
-  CUfunction functions[kKernelStageCount] = {};
+  CUmodule modules[kMaxKernelStages] = {};
+  CUfunction functions[kMaxKernelStages] = {};
   for (int i = 0; i < ActiveKernelStages(); ++i) {
     std::string ptx, log;
     bool ok = CompileKernelStage(source.c_str(), sourcePath.c_str(),
@@ -1535,12 +1181,10 @@ bool CudaRayTracer::reloadKernel(const std::string& sourcePath,
   if (pathModule_) cuModuleUnload(reinterpret_cast<CUmodule>(pathModule_));
   pathModule_ = modules[1];
   pathKernel_ = functions[1];
-  for (int k = 0; k < kWfPhaseCount; ++k) {
+  for (int k = 0; k < kWf2StageCount; ++k) {
     if (wfModules_[k]) cuModuleUnload(reinterpret_cast<CUmodule>(wfModules_[k]));
     wfModules_[k] = modules[kWfPhaseStage + k];
-    wfKernels_[k] = functions[kWfPhaseStage + k];
   }
-  bindWavefront();
   bindWf2();
   CUmodule replacement = modules[0];
   CUfunction replacementKernel = functions[0];
@@ -1758,8 +1402,6 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
       }
     }
   }
-  // Mask-mode materials with a graph opacity route: the only cutouts the
-  // wavefront intersect/shade programs defer (see cutoutAllowsHit).
   // Any cutout test at all: a mask-mode material or a back-face material.
   sceneMaybeCutouts_ = false;
   for (int material = 0; material < hs.numMats; ++material) {
@@ -1769,16 +1411,6 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
   }
   for (int b : hs.backMat)
     if (b >= 0) { sceneMaybeCutouts_ = true; break; }
-  sceneHasGraphCutouts_ = false;
-  for (int material = 0; material < hs.numMats; ++material) {
-    const size_t g = static_cast<size_t>(material) * kRtMaterialGraphFloats + 4u;
-    const size_t l = static_cast<size_t>(material) * LIGHTUSD_GPU_OPENPBR_FLOATS + 54u;
-    if (g < hs.matGraph.size() && l < hs.matLightRt.size() && hs.matGraph[g] >= 0.0f &&
-        hs.matLightRt[l] > 0.5f && hs.matLightRt[l] < 1.5f) {
-      sceneHasGraphCutouts_ = true;
-      break;
-    }
-  }
   {
     std::vector<HostGeomPropDesc> desc;
     std::vector<float> values;
@@ -2751,8 +2383,7 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
     ps.gsS = dPC; ps.gsN = dPR; ps.gsC = dPO; ps.gsF = dPA;
     RtFillPathSceneLimits(&ps, cam.clear, cam.lens, cam.pathLimits, cam.context,
                           pointCount_, pointChunkCount_);
-    // Only the megakernel path stage reads it; the wavefront start program
-    // (and its stage kernels) take these as arguments and have no luPtScene.
+    // The path program's copy, and each pt_wf2_* program's.
     CUdeviceptr dScene = 0;
     size_t sceneBytes = 0;
     if (cuModuleGetGlobal(&dScene, &sceneBytes, reinterpret_cast<CUmodule>(pathModule_),
@@ -2767,19 +2398,19 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
         for (int k = 1; k < kWf2Kernels; ++k)
           CU_OK(cuMemcpyHtoD(static_cast<CUdeviceptr>(wf2SceneVars_[k]), &ps, sizeof(ps)),
                 "cuMemcpyHtoD(luPtScene, wf2)");
-    } else if (!WavefrontEnabled()) {
+    } else {
       if (err) *err = "CUDA path module has no luPtScene";
       freeScene();
       return false;
     }
   }
-  // Megakernel path tracing without convergence checks takes several samples
-  // per launch (RtSampleBatch, sized from the first launch's time); the
-  // wavefront traces one.
-  const bool wavefront = WavefrontEnabled() && wfReady_ && StageKernel(cam) == pathKernel_;
-  const bool wf2 = !wavefront && wf2Ready_ && wf2SceneBytes_ == sizeof(RtPathScene) && productionPath && StageKernel(cam) == pathKernel_ &&
+  // Path tracing without convergence checks takes several samples per launch
+  // (RtSampleBatch, sized from the first launch's time), in the megakernel
+  // or WF2 (not for splats or volumes).
+  const bool wf2 = wf2Ready_ && wf2SceneBytes_ == sizeof(RtPathScene) && productionPath &&
+                   StageKernel(cam) == pathKernel_ &&
                    !(pointCount_ < 0 && pointChunkCount_ > 0) && numVols_ == 0;
-  const bool batched = productionPath && !adaptive && !wavefront && samples > 1;
+  const bool batched = productionPath && !adaptive && samples > 1;
   int batch = 1;
   for (int s = 0; s < samples;) {
     const int n = batched ? std::min(batch, samples - s) : 1;
@@ -2792,9 +2423,7 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
     RtSampleJitter(absoluteSample, n, numSamples, cam.sampleJitter);
     sampleIdx = absoluteSample;
     const auto t0 = std::chrono::steady_clock::now();
-    if (wavefront) {
-      if (!launchWavefront(gx, gy, w, h, args, err)) { freeScene(); return false; }
-    } else if (wf2) {
+    if (wf2) {
       if (!launchWf2(w, h, args, err)) { freeScene(); return false; }
     } else {
       CU_OK(cuLaunchKernel(reinterpret_cast<CUfunction>(StageKernel(cam)), gx, gy, 1, 8, 8, 1, 0,

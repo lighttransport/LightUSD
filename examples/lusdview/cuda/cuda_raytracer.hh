@@ -147,56 +147,10 @@ class CudaRayTracer {
   void* kernel_{nullptr};    // CUfunction (trace, preview stage)
   void* pathModule_{nullptr};  // CUmodule (path-tracing stage)
   void* pathKernel_{nullptr};  // CUfunction (trace, path-tracing stage)
-  // Wavefront path tracing (LUSDVIEW_CUDA_WAVEFRONT=1): entry points and
-  // globals of the path stage program, and the per-pixel PtPath buffer.
-  static constexpr int kWfPhaseCount = 16;
-  static constexpr int kWfShadowPhase = 10;  // pt_wf_shadow_light (+ pt_wf_shadow_env)
-  static constexpr int kWfEvalPhase = 11;  // pt_wf_eval_light (+ _env, _bsdf)
-  static constexpr int kWfArrivePhase = 12;  // pt_wf_arrive
-  static constexpr int kWfFinishPhase = 13;  // pt_wf_finish (no volumes)
-  static constexpr int kWfFinishVolPhase = 14;  // pt_wf_finish (volumes)
-  static constexpr int kWfSplatPhase = 15;  // pt_wf_splat (+ pt_wf_shadow_splat_light/_env)
-  // pt_wf_graph_{math,tex,noise,vec}: one program per graph op family.
-  static constexpr int kWfGraphPhases[4] = {5, 6, 7, 9};
-  static constexpr int kWfCutoutPhase = 8;  // pt_wf_cutout
-  static constexpr int kWfBsdfPhase = 4;   // pt_wf_bsdf counts live paths (luWfAlive)
-  void* wfModules_[kWfPhaseCount]{};  // CUmodule: intersect, material, light, env, bsdf, graph x3, cutout, graph-vec
-  void* wfKernels_[kWfPhaseCount]{};  // CUfunction
-  void* wfFinish_{nullptr};
-  bool wfReady_{false};
-  uint64_t wfStatesVars_[kWfPhaseCount + 1]{};  // luWfStates in path + phase modules
-  uint64_t wfShadeVars_[kWfPhaseCount]{};   // luWfShade in the phase modules
-  uint64_t wfCutoutVars_[kWfPhaseCount]{};
-  uint64_t wfGraphVars_[kWfPhaseCount]{};  // luWfGraph in the phase modules
-  uint64_t wfGraph_{0};
-  // Stage queues: kWfQueueStages lists of pixel indices, then their counts.
-  static constexpr int kWfQueueStages = 21;
-  static constexpr int kWfWarnKinds = 3;  // LU_WF_WARN_* counters after the queues
-  bool wfWarned_[kWfWarnKinds]{};
-  uint64_t wfQueueVars_[kWfPhaseCount]{};  // luWfQ in the phase modules
-  uint64_t wfTileVars_[kWfPhaseCount + 1]{};  // luWfTile in path + phase modules
-  uint64_t wfQueue_{0};
-  size_t wfQueueBytesAlloc_{0};
-  void* wfCompact_{nullptr};  // pt_wf_compact
-  void* wfShadowEnv_{nullptr};  // pt_wf_shadow_env
-  void* wfEvalEnv_{nullptr};  // pt_wf_eval_env
-  void* wfEvalBsdf_{nullptr};  // pt_wf_eval_bsdf
-  void* wfMiss_{nullptr};  // pt_wf_miss (env program)
-  void* wfShadowSplatLight_{nullptr};  // pt_wf_shadow_splat_light
-  void* wfShadowSplatEnv_{nullptr};  // pt_wf_shadow_splat_env
-  size_t wfGraphBytesAlloc_{0};
-  unsigned wfGraphBytes_{0};  // luWfCutout in the phase modules
-  void* wfCutoutKernel_{nullptr};  // pt_wf_cutout (material program)
-  uint64_t wfGraphsVar_{0};  // luWfGraphs (intersect program)
-  bool sceneHasGraphCutouts_{false};
+  // pt_wf2_* stage programs (kWf2Stages, stages 2-7).
+  void* wfModules_[6]{};  // CUmodule
   bool sceneMaybeCutouts_{true};  // a mask-mode or back-face material: cutout tests
-  uint64_t wfCutout_{0};
-  size_t wfCutoutBytesAlloc_{0};
-  unsigned wfCutoutBytes_{0};
-  uint64_t wfAliveVar_{0}, wfStates_{0}, wfShade_{0};
-  size_t wfStatesBytes_{0}, wfShadeBytesAlloc_{0};
-  unsigned wfStateBytes_{0}, wfShadeBytes_{0};
-  // Queue-driven wavefront (pt_wf2_*, LUSDVIEW_CUDA_WF2): its descriptor
+  // Queue-driven wavefront (pt_wf2_*, default; LUSDVIEW_CUDA_WF2=0: off): its descriptor
   // (kernel LuWf2) and one buffer for state, shadow records and queues.
   struct Wf2Desc {
     uint64_t state, rec, sample, kind;
@@ -220,10 +174,6 @@ class CudaRayTracer {
   bool wf2Ready_{false};
   void bindWf2();
   bool launchWf2(int w, int h, void** args, std::string* err);
-  void bindWavefront();
-  bool launchWavefront(unsigned gx, unsigned gy, int w, int h, void** args, std::string* err);
-  bool launchWavefrontTile(int w, int h, int x0, int y0, int tw, int th, void** args,
-                           std::string* err);
   // The stage program a frame launches: path tracing (cam.lens[3] path flag
   // and no clear pass) or preview. Mirrors the branch at the top of trace().
   template <class CamT> void* StageKernel(const CamT& cam) const {
