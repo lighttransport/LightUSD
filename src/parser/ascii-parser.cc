@@ -132,6 +132,15 @@ void AsciiParser::Impl::RunSubtreeParse(
   bool ok = true;
   while (ok && sub.lexer_->peek_view().type != TokenType::Eof) {
     ok = sub.ParsePrim();
+    if (!ok) break;
+    // Sibling prim blocks in a captured run must be newline-separated. Any
+    // other layout invalidates the fast path so the serial parser emits its
+    // exact strict diagnostics or lenient warnings.
+    if (sub.lexer_->peek_view().type != TokenType::Eof &&
+        !sub.lexer_->newline_before_current()) {
+      ok = false;
+      break;
+    }
   }
   // The fragment is only usable when the sub-parse is indistinguishable from
   // what the serial parser would have done with the same bytes: clean parse,
@@ -467,17 +476,56 @@ bool AsciiParser::Impl::ParseAttempt(const char* data, size_t length,
     return false;
   }
 
+  // AOUSD layer content (aousd/specifications-public#3 correction): every root
+  // item except the final one is terminated. PrimSpec requires Crlf; a reorder
+  // rootPrims statement accepts Crlf or ';'. The final item may omit its
+  // trailing newline (optional singleline padding only).
+  auto end_layer_item = [&](bool reorder) -> bool {
+    if (AtEnd() || lexer_->has_error()) return true;
+    if (lexer_->newline_before_current()) return true;
+    if (Check(TokenType::Semicolon)) {
+      if (reorder) {
+        lexer_->consume();
+        return true;
+      }
+      if (options_.strict_aousd_conformance) {
+        AddError("Expected newline after root prim spec");
+        return false;
+      }
+      AddWarning("Expected newline after root prim spec (OpenUSD rejects this)");
+      lexer_->consume();
+      return true;
+    }
+    if (options_.strict_aousd_conformance) {
+      AddError("Expected newline between root layer items");
+      return false;
+    }
+    AddWarning("Expected newline between root layer items (OpenUSD rejects this)");
+    return true;
+  };
+
   // Parse root prims
   while (!AtEnd()) {
+    if (Check(TokenType::Semicolon)) {
+      if (options_.strict_aousd_conformance) {
+        AddError("Unexpected ';' in layer content");
+        return false;
+      }
+      AddWarning("Unexpected ';' in layer content (OpenUSD rejects this)");
+      lexer_->consume();
+      continue;
+    }
     // Pseudo-root namespace ordering is an authored field and must survive a
     // layer rewrite even when it mentions currently absent prim names.
     if (lexer_->peek_view().type == TokenType::Reorder) {
       lexer_->next();
       std::string what;
       if (!lexer_->expect(TokenType::Identifier, what)) return false;
+      bool recognized = false;
       if (what == "rootPrims") {
         if (!ParseOrderList(&layer_->meta().rootPrimOrder)) return false;
         layer_->meta().rootPrimOrder_set = true;
+        recognized = true;
       } else if (options_.strict_aousd_conformance) {
         AddError("Unsupported root reorder field: " + what);
         return false;
@@ -485,11 +533,13 @@ bool AsciiParser::Impl::ParseAttempt(const char* data, size_t length,
         if (Match(TokenType::Equals)) SkipValueLike();
         AddWarning("Unknown root reorder field ignored: " + what);
       }
+      if (!end_layer_item(recognized)) return false;
       continue;
     }
     if (!ParsePrimMaybeParallel()) {
       return false;
     }
+    if (!end_layer_item(false)) return false;
   }
 
   timer.lap("scan_dispatch");

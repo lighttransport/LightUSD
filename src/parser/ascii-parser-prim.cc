@@ -312,13 +312,31 @@ bool AsciiParser::Impl::ParsePrim() {
 bool AsciiParser::Impl::ParsePrimContents() {
   if (!builder_->current()) return false;
 
-  // pxr requires a newline (or `;`) after every prim-body statement, so
-  // `int x = 1 }` and a child's `}}` on one line are rejected.
+  // AOUSD PrimItem: order statements and property specs accept Crlf or ';',
+  // while child prim specs and variantSet statements require Crlf. A newline
+  // terminates any statement; a single same-line ';' terminates only the
+  // former category.
   bool need_sep = false;
-  auto check_sep = [&]() -> bool {
-    if (!need_sep || AtEnd() || lexer_->newline_before_current() ||
-        lexer_->has_error()) {
-      return true;  // a lexer error is reported by the statement parser
+  bool semicolon_ok = false;
+  auto consume_terminator = [&]() -> bool {
+    if (!need_sep || AtEnd() || lexer_->has_error()) return true;
+    if (lexer_->newline_before_current()) {
+      need_sep = false;
+      semicolon_ok = false;
+      return true;
+    }
+    if (Check(TokenType::Semicolon)) {
+      if (!semicolon_ok) {
+        if (options_.strict_aousd_conformance) {
+          AddError("Expected newline after prim spec");
+          return false;
+        }
+        AddWarning("Expected newline after prim spec (OpenUSD rejects this)");
+      }
+      lexer_->consume();
+      need_sep = false;
+      semicolon_ok = false;
+      return true;
     }
     if (options_.strict_aousd_conformance) {
       AddError("Expected newline or ';' after prim body statement");
@@ -326,20 +344,22 @@ bool AsciiParser::Impl::ParsePrimContents() {
     }
     AddWarning("Expected newline or ';' after prim body statement"
                " (OpenUSD rejects this)");
+    need_sep = false;
+    semicolon_ok = false;
     return true;
   };
   while (true) {
-    if (Check(TokenType::CloseBrace) || AtEnd()) {
-      if (!check_sep()) return false;
-      break;
-    }
-    // pxr accepts `;` as an optional statement separator in prim bodies.
-    if (Match(TokenType::Semicolon)) {
-      need_sep = false;
+    if (!consume_terminator()) return false;
+    if (Check(TokenType::CloseBrace) || AtEnd()) break;
+    if (Check(TokenType::Semicolon)) {
+      if (options_.strict_aousd_conformance) {
+        AddError("Unexpected ';' in prim body");
+        return false;
+      }
+      AddWarning("Unexpected ';' in prim body (OpenUSD rejects this)");
+      lexer_->consume();
       continue;
     }
-    if (!check_sep()) return false;
-    need_sep = true;
     const Token& tok = lexer_->peek();
 
     // Re-fetch each iteration: parsing a nested child prim (below) appends to
@@ -354,6 +374,8 @@ bool AsciiParser::Impl::ParsePrimContents() {
       if (!ParsePrimMaybeParallel()) {
         return false;
       }
+      need_sep = true;
+      semicolon_ok = false;
       continue;
     }
 
@@ -361,6 +383,8 @@ bool AsciiParser::Impl::ParsePrimContents() {
       if (!ParseRelationship()) {
         return false;
       }
+      need_sep = true;
+      semicolon_ok = true;
       continue;
     }
 
@@ -369,6 +393,8 @@ bool AsciiParser::Impl::ParsePrimContents() {
       if (lexer_->peek_view().type == TokenType::Rel) {
         if (!ParseRelationship(PrimSpec::RelationshipListOp::Reorder,
                                /*explicit_list=*/false)) return false;
+        need_sep = true;
+        semicolon_ok = true;
         continue;
       }
       std::string what;
@@ -383,6 +409,8 @@ bool AsciiParser::Impl::ParsePrimContents() {
         if (!ParseAttribute(PrimSpec::RelationshipListOp::Reorder,
                             /*explicit_connection=*/false, what)) return false;
       }
+      need_sep = true;
+      semicolon_ok = true;
       continue;
     }
 
@@ -400,6 +428,8 @@ bool AsciiParser::Impl::ParsePrimContents() {
           op = PrimSpec::RelationshipListOp::Add;
         }
         if (!ParseRelationship(op, /*explicit_list=*/false)) return false;
+        need_sep = true;
+        semicolon_ok = true;
         continue;
       }
       PrimSpec::RelationshipListOp op = PrimSpec::RelationshipListOp::Append;
@@ -410,6 +440,8 @@ bool AsciiParser::Impl::ParsePrimContents() {
       else if (op_tok == TokenType::Add)
         op = PrimSpec::RelationshipListOp::Add;
       if (!ParseAttribute(op, /*explicit_connection=*/false)) return false;
+      need_sep = true;
+      semicolon_ok = true;
       continue;
     }
 
@@ -427,6 +459,8 @@ bool AsciiParser::Impl::ParsePrimContents() {
       if (!ParseVariantSetBody(vs_name)) {
         return false;
       }
+      need_sep = true;
+      semicolon_ok = false;
       continue;
     }
 
@@ -435,11 +469,15 @@ bool AsciiParser::Impl::ParsePrimContents() {
       if (!ParseAttribute()) {
         return false;
       }
+      need_sep = true;
+      semicolon_ok = true;
       continue;
     }
 
     AddWarning("Skipping unknown token: " + tok.value);
     lexer_->next();
+    need_sep = true;
+    semicolon_ok = false;
   }
 
   return true;

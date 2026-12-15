@@ -790,7 +790,7 @@ void RunLz4Vectors() {
 
 
 // ---------------------------------------------------------------------------
-// USDA acceptance (normative PEG L9569-11375, repaired per LEAN-805..810).
+// USDA acceptance (normative PEG L9569-11375, repaired per LEAN-805..810, LEAN-813).
 // ---------------------------------------------------------------------------
 std::string g_repo_root;
 int g_usda_mismatch = 0;

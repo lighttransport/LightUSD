@@ -4088,7 +4088,11 @@ void TestPxrTextFormRules() {
         "def \"a\" {\n  int x (\n    append foo = []\n  )\n}\n",
         "def \"a\" {\n  float x\n  reorder properties = []\n}\n",
         "(\n  prepend foo = []\n)\n",
-        "def \"a\" {\n  varying float x = 1\n}\n"};
+        "def \"a\" {\n  varying float x = 1\n}\n",
+        "def \"a\" {} def \"b\" {}\n",
+        "def \"a\" {}; def \"b\" {}\n",
+        "reorder rootPrims = [\"b\"] def \"b\" {}\n",
+        "def \"a\" {\n  def \"b\" {};\n}\n"};
     for (const char* src : bad) {
       assert(!Parse(src, true).success);
       LoadResult lenient = Parse(src, false);
@@ -4098,6 +4102,16 @@ void TestPxrTextFormRules() {
     assert(Parse("def \"a\" (\n  apiSchemas = []\n  references = []\n) {\n"
                  "  rel r = []\n  int x = 1; }\n",
                  true).success);
+    // Corrected layer content separators: newline-terminated root prims,
+    // interleaved reorder rootPrims (Crlf or ';'), and no final newline.
+    assert(Parse("def \"a\" {}\ndef \"b\" {}\n", true).success);
+    assert(Parse("def \"a\" {}", true).success);
+    assert(Parse("def \"a\" {}  ", true).success);
+    assert(Parse("reorder rootPrims = [\"b\"]; def \"b\" {}\n", true).success);
+    assert(Parse("def \"a\" {}\nreorder rootPrims = [\"b\"]\ndef \"b\" {}\n",
+                 true).success);
+    assert(Parse("def \"a\" {}\nreorder rootPrims = [\"a\"]", true).success);
+    assert(Parse("def \"a\" {\n  custom int x = 1;\n}\n", true).success);
   }
 }
 
