@@ -568,3 +568,31 @@ Within an iteration, the gap between kernels is now 0.4 µs (median, nsys).
 The remaining idle time (about 10% of the graph render) falls between kernels
 where the other process's time slices land; the megakernel absorbs the same
 slices inside its kernel.
+
+### WF2 shade: material sort and per-scene graph ops (2026-12-15)
+
+- The shade queue is sorted by the hit's material inside partitions of the
+  slot array (as Cycles' sort partitions): warp-aggregated count, one-block
+  scan, scatter. On by default when two or more materials run graphs
+  (`LUSDVIEW_CUDA_WF2_SORT=0/1` forces it). A whole-image sort made shade
+  3.4× slower on gold: its word-major state loads stopped coalescing.
+- At scene build the shade program is recompiled with only the graph ops the
+  scene uses (`LU_GOPS_0..3`, cached per op set; 4–7 s cold, then cached;
+  `LUSDVIEW_CUDA_WF2_SPECIALIZE=0` keeps the all-ops program).
+
+CUDA node, 512², 16 spp, fixed batch 8, ms/spp, bit-identical images:
+
+| scene | before | after |
+|---|---|---|
+| stress512 | 26.6 | 25.5 |
+| graph | 16.4 | 15.4 |
+| gold | 46.5 | 45.7 |
+| bubblegum | 72.0 | 70.2 |
+
+On stress512 the sort lifts shade's active threads per warp from 7.6 to
+22.3 and cuts interpreter instructions 4×, but shade time drops only ~5%:
+at 255 registers (16% occupancy) it is bound by memory latency, i.e. the
+path-state loads (~20% of stall samples) and the graph node fields read
+from global memory (~15%). Closing the rest of the gap to Cycles needs a smaller
+shade footprint (compact graph bytecode, fewer state words), not
+scheduling.

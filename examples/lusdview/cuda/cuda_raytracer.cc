@@ -419,7 +419,8 @@ bool LinkPtxToCubin(const std::string& ptx, int smArch, std::string* cubin) {
 
 bool CompileKernelStage(const char* source, const char* sourceName,
                         int compileArch, const KernelStage& stage,
-                        std::string* ptx, std::string* log) {
+                        std::string* ptx, std::string* log,
+                        const std::vector<std::string>& defines = {}) {
   nvrtcProgram prog = nullptr;
   if (nvrtcCreateProgram(&prog, source, sourceName, 0, nullptr, nullptr) !=
       NVRTC_SUCCESS) {
@@ -436,6 +437,7 @@ bool CompileKernelStage(const char* source, const char* sourceName,
   std::vector<const char*> opts = {arch.c_str(), "--use_fast_math", stage.define};
   if (pathStage) opts.push_back("-DLU_PT_GLOBAL");
   for (const std::string& f : ExtraCompileFlags()) opts.push_back(f.c_str());
+  for (const std::string& d : defines) opts.push_back(d.c_str());
   if (nvrtcCompileProgram(prog, static_cast<int>(opts.size()), opts.data()) != NVRTC_SUCCESS) {
     size_t logSize = 0;
     nvrtcGetProgramLogSize(prog, &logSize);
@@ -928,6 +930,8 @@ bool CudaRayTracer::init(std::string* err) {
   pathKernel_ = results[1].function;
   for (int k = 0; k < kWf2StageCount; ++k) wfModules_[k] = results[kWfPhaseStage + k].module;
   bindWf2();
+  for (uint32_t& m : shadeOps_) m = ~0u;  // the all-ops shade program
+  liveSource_ = false;
   kernelGeneration_ = 1;
   for (int i = 0; i < ActiveKernelStages(); ++i) {
     const StageResult& r = results[i];
@@ -996,6 +1000,14 @@ void CudaRayTracer::bindWf2() {
                           "pt_wf2_compact") != CUDA_SUCCESS)
     return;
   wf2Compact_ = compact;
+  static const char* const kSortNames[3] = {"pt_wf2_hist", "pt_wf2_scan", "pt_wf2_scatter"};
+  for (int k = 0; k < 3; ++k) {
+    CUfunction f = nullptr;
+    if (cuModuleGetFunction(&f, reinterpret_cast<CUmodule>(wfModules_[3]), kSortNames[k]) !=
+        CUDA_SUCCESS)
+      return;
+    wf2Sort_[k] = f;
+  }
   // The drain threshold: as many paths as pt_wf2_drain keeps resident on
   // the GPU (its occupancy times the SMs in use).
   CUfunction drain = nullptr;
@@ -1041,6 +1053,82 @@ void CudaRayTracer::bindWf2() {
 // right before the kernel: intersect (lean, full) -> shade -> shadow ->
 // regen. The host reads the intersect queues' sizes each iteration: none
 // left ends the launch, few enough goes to pt_wf2_drain.
+// The shade program built for the scene's graph ops only (as Cycles'
+// per-scene kernel features): the interpreter's other ops are compiled out,
+// a smaller and faster shade kernel. Cached on disk per op set; a failure
+// keeps the all-ops program. LUSDVIEW_CUDA_WF2_SPECIALIZE=0: off.
+void CudaRayTracer::specializeWf2Shade() {
+  if (!wf2Ready_ || liveSource_ || !wfModules_[1] || compileArch_ <= 0) return;
+  if (const char* e = std::getenv("LUSDVIEW_CUDA_WF2_SPECIALIZE"))
+    if (std::atoi(e) == 0) return;
+  if (std::equal(graphOps_, graphOps_ + 4, shadeOps_)) return;
+  char name[96];
+  std::snprintf(name, sizeof(name), "wf2-shade-ops-%08x%08x%08x%08x", graphOps_[3], graphOps_[2],
+                graphOps_[1], graphOps_[0]);
+  std::vector<std::string> defines;
+  for (int i = 0; i < 4; ++i) {
+    char d[40];
+    std::snprintf(d, sizeof(d), "-DLU_GOPS_%d=0x%08xu", i, graphOps_[i]);
+    defines.emplace_back(d);
+  }
+  const auto started = std::chrono::steady_clock::now();
+  int nvrtcMajor = 0, nvrtcMinor = 0;
+  nvrtcVersion(&nvrtcMajor, &nvrtcMinor);
+  const std::string cacheDirectory =
+      cacheDirectory_.empty() ? DefaultCudaCacheDirectory() : cacheDirectory_;
+  const std::string ptxPath =
+      cacheDirectory.empty()
+          ? std::string()
+          : JoinCachePath(cacheDirectory, CacheKey(nvrtcMajor, nvrtcMinor, compileArch_, name));
+  const std::string cubinPath =
+      ptxPath.empty() ? std::string() : ptxPath + ".sm" + std::to_string(deviceArch_) + ".cubin";
+  std::string cubin, ptx, log, warning;
+  bool cached = !cubinPath.empty() && ReadCacheFile(cubinPath, &cubin);
+  if (!cached) {
+    if (!(!ptxPath.empty() && ReadCacheFile(ptxPath, &ptx)) &&
+        !CompileKernelStage(kKernelSrc, "trace.cu", compileArch_, kWf2Stages[1], &ptx, &log,
+                            defines)) {
+      LOGW("CUDA WF2 shade specialization failed, keeping all graph ops:\n%s", log.c_str());
+      return;
+    }
+    if (!ptxPath.empty()) WriteCacheFile(ptxPath, ptx, &warning);
+    LinkPtxToCubin(ptx, deviceArch_, &cubin);
+    if (!cubin.empty() && !cubinPath.empty()) WriteCacheFile(cubinPath, cubin, &warning);
+  }
+  CUmodule module = nullptr;
+  if (cuModuleLoadData(&module, cubin.empty() ? static_cast<const void*>(ptx.c_str())
+                                              : static_cast<const void*>(cubin.data())) !=
+      CUDA_SUCCESS) {
+    if (cached && !cubinPath.empty()) std::remove(cubinPath.c_str());
+    LOGW("CUDA WF2 shade specialization did not load, keeping all graph ops");
+    return;
+  }
+  cuCtxSynchronize();
+  void* previous = wfModules_[1];
+  wfModules_[1] = module;
+  bindWf2();
+  if (!wf2Ready_) {  // the new program does not bind: back to the old one
+    cuModuleUnload(module);
+    wfModules_[1] = previous;
+    bindWf2();
+    return;
+  }
+  cuModuleUnload(reinterpret_cast<CUmodule>(previous));
+  std::copy(graphOps_, graphOps_ + 4, shadeOps_);
+  LOGI("CUDA WF2 shade program for the scene's graph ops (%s, %.0f ms)",
+       cached ? "cached" : "compiled",
+       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
+           .count());
+}
+
+// Sort the shade queue by material: LUSDVIEW_CUDA_WF2_SORT=1/0 forces it;
+// by default on when two or more materials run graphs (a warp's paths
+// would otherwise interpret several graphs one after another).
+static bool Wf2SortShade(int graphMaterials) {
+  if (const char* e = std::getenv("LUSDVIEW_CUDA_WF2_SORT")) return std::atoi(e) != 0;
+  return graphMaterials >= 2;
+}
+
 bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
   CUstream stream = reinterpret_cast<CUstream>(stream_);
   const int tilesX = (w + 7) / 8, tilesY = (h + 7) / 8;
@@ -1056,7 +1144,18 @@ bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
   const size_t recBytes = cap * 2 * 12 * 4;
   const size_t slotBytes = cap * 4;
   enum { kLean, kFull, kShade, kShadow, kDead, kCounters };
-  const size_t need = stateBytes + recBytes + 2 * slotBytes + 6 * slotBytes + kCounters * 4 + 8;
+  const unsigned nKeys = static_cast<unsigned>(std::max(numMats_, 0)) + 1u;
+  // Sort partitions: the smallest power of two from 256 slots up that keeps
+  // the buckets within kMaxBuckets (one scan block walks them each bounce).
+  constexpr size_t kMaxBuckets = 32768;
+  unsigned partShift = 8;
+  while (partShift < 31 && ((cap + (size_t{1} << partShift) - 1) >> partShift) * nKeys > kMaxBuckets &&
+         (size_t{1} << partShift) < cap)
+    ++partShift;
+  const unsigned nBuckets =
+      static_cast<unsigned>(((cap + (size_t{1} << partShift) - 1) >> partShift) * nKeys);
+  const size_t need = stateBytes + recBytes + 2 * slotBytes + 6 * slotBytes + kCounters * 4 + 8 +
+                      slotBytes + size_t{nBuckets} * 4u;
   if (wf2BufferBytes_ < need) {
     if (wf2Buffer_) cuMemFree(static_cast<CUdeviceptr>(wf2Buffer_));
     wf2Buffer_ = 0;
@@ -1073,6 +1172,7 @@ bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
   const uint64_t counts = q0 + 6 * slotBytes;
   auto count = [&](int i) { return counts + 4u * static_cast<uint64_t>(i); };
   const uint64_t stop = counts + 4u * kCounters;  // 2 words (LuWf2.stop)
+  const uint64_t keys = stop + 8u, hist = keys + slotBytes;
   static Wf2Desc desc;  // static: the copies below are asynchronous
   desc.state = state; desc.rec = rec; desc.sample = sample; desc.kind = kind;
   desc.qLean = queue[kLean]; desc.qFull = queue[kFull]; desc.qShade = queue[kShade];
@@ -1083,6 +1183,12 @@ bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
   desc.leanOk = sceneMaybeCutouts_ ? 0 : 1;
   desc.tilesX = tilesX;
   desc.stop = stop;
+  desc.key = keys;
+  desc.hist = hist;
+  desc.nKeys = nKeys;
+  desc.partShift = partShift;
+  desc.nBuckets = nBuckets;
+  desc.pad = 0;
   desc.drainAt = wf2DrainThreads_;
   for (uint64_t var : wf2Vars_)
     if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(var), &desc, sizeof(Wf2Desc), stream),
@@ -1143,6 +1249,18 @@ bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
   // empties, so a GPU shared with other work keeps this context's time
   // slices (a wait per iteration handed them away every bounce).
   const unsigned drainBlocks = (wf2DrainThreads_ + 63) / 64;
+  const bool sorted = Wf2SortShade(graphMaterials_);
+  auto plain = [&](int k, unsigned blocks, unsigned threads) {
+    return ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wf2Sort_[k]), blocks, 1, 1, threads, 1,
+                             1, 0, stream, nullptr, nullptr),
+              "sort");
+  };
+  auto shadeQueue = [&]() {
+    if (!sorted) return compact(kind, kAll, kKindShade, cap, kShade);
+    const unsigned blocks = static_cast<unsigned>((cap + 255) / 256);
+    return ok(cuMemsetD32Async(static_cast<CUdeviceptr>(hist), 0, nBuckets, stream), "reset") &&
+           plain(0, blocks, 256) && plain(1, 1, 1024) && plain(2, blocks, 256);
+  };
   auto iteration = [&]() {
     return ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wf2Gate_), 1, 1, 1, 1, 1, 1, 0, stream,
                              nullptr, nullptr),
@@ -1151,7 +1269,7 @@ bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
                              0, stream, args, nullptr),
               "drain") &&
            launch1d(4, blocks1d, "intersect lean") && launch1d(1, blocks1d, "intersect") &&
-           reset(kShade, 2) && compact(kind, kAll, kKindShade, cap, kShade) &&
+           reset(kShade, 2) && shadeQueue() &&
            launch1d(2, blocks1d, "shade") &&
            compact(recFlags, kRecEmit | kRecVisible, kRecEmit, 2 * cap, kShadow) &&
            launch1d(shadowKernel, 2 * blocks1d, "shadow") && regen() && intersectQueues();
@@ -1225,6 +1343,8 @@ bool CudaRayTracer::reloadKernel(const std::string& sourcePath,
     wfModules_[k] = modules[kWfPhaseStage + k];
   }
   bindWf2();
+  liveSource_ = true;  // shade specialization compiles the built-in source
+  for (uint32_t& m : shadeOps_) m = ~0u;
   CUmodule replacement = modules[0];
   CUfunction replacementKernel = functions[0];
   CUmodule previous = reinterpret_cast<CUmodule>(module_);
@@ -1430,17 +1550,33 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
   if (!up(hs.matGraph.data(), hs.matGraph.size() * sizeof(float),
           &dMatGraph_)) return false;
   sceneHasMaterialGraphs_ = false;
-  for (int material = 0; material < hs.numMats && !sceneHasMaterialGraphs_;
-       ++material) {
+  graphMaterials_ = 0;
+  for (int material = 0; material < hs.numMats; ++material) {
     const size_t base = static_cast<size_t>(material) *
                         static_cast<size_t>(kRtMaterialGraphFloats);
     for (int route = 0; route < kRtMaterialGraphOutputCount; ++route) {
       if (hs.matGraph[base + 1u + static_cast<size_t>(route)] >= 0.0f) {
         sceneHasMaterialGraphs_ = true;
+        ++graphMaterials_;
         break;
       }
     }
   }
+  // The graph ops the scene's materials use (LU_GOPS_0..3 of a program
+  // specialized to them).
+  for (uint32_t& m : graphOps_) m = 0;
+  for (int material = 0; material < hs.numMats; ++material) {
+    const size_t base = static_cast<size_t>(material) * static_cast<size_t>(kRtMaterialGraphFloats);
+    const int count = std::clamp(static_cast<int>(hs.matGraph[base]), 0,
+                                 static_cast<int>(LIGHTUSD_GPU_GRAPH_MAX_NODES));
+    for (int node = 0; node < count; ++node) {
+      const int op = static_cast<int>(
+          hs.matGraph[base + LIGHTUSD_GPU_GRAPH_HEADER_FLOATS +
+                      static_cast<size_t>(node) * LIGHTUSD_GPU_GRAPH_NODE_FLOATS] + 0.5f);
+      if (op >= 0 && op < 128) graphOps_[op >> 5] |= 1u << (op & 31);
+    }
+  }
+  specializeWf2Shade();
   // Any cutout test at all: a mask-mode material or a back-face material.
   sceneMaybeCutouts_ = false;
   for (int material = 0; material < hs.numMats; ++material) {

@@ -157,15 +157,25 @@ class CudaRayTracer {
     uint64_t qLean, qFull, qShade, qShadow, qDead;
     uint64_t leanCount, fullCount, shadeCount, shadowCount, deadCount;
     uint64_t stop;
+    uint64_t key, hist;
     unsigned cap;
     int leanOk, tilesX;
     unsigned drainAt;
+    unsigned nKeys;
+    unsigned partShift, nBuckets;
+    int pad;
   };
   // init, intersect, shade, shadow, intersect_lean, shadow (no cutouts), regen
   static constexpr int kWf2Kernels = 7;
   void* wf2Compact_{nullptr};  // pt_wf2_compact
   void* wf2Drain_{nullptr};
   void* wf2Gate_{nullptr};       // pt_wf2_gate
+  void* wf2Sort_[3]{};           // pt_wf2_hist, pt_wf2_scan, pt_wf2_scatter
+  int graphMaterials_{0};        // materials with a graph route
+  uint32_t graphOps_[4]{};       // graph ops the scene uses (bit op)
+  uint32_t shadeOps_[4]{~0u, ~0u, ~0u, ~0u};  // ops of the loaded shade program
+  bool liveSource_{false};       // kernels were live-reloaded from a file
+  void specializeWf2Shade();
   unsigned* wf2HostStop_{nullptr};  // pinned: stop flags read back per chunk
   void* wf2Events_[2]{};
   unsigned wf2DrainThreads_{0};  // live paths at or under which pt_wf2_drain takes over
