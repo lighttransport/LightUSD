@@ -1027,52 +1027,55 @@ void CudaRayTracer::bindWf2() {
     wf2SceneVars_[k] = static_cast<uint64_t>(scene);
     wf2SceneBytes_ = sceneSize;
   }
-  CUfunction scan = nullptr, scatter = nullptr;
-  CUmodule lean = reinterpret_cast<CUmodule>(wfModules_[3]);
-  if (cuModuleGetFunction(&scan, lean, "pt_wf2_sort_scan") != CUDA_SUCCESS ||
-      cuModuleGetFunction(&scatter, lean, "pt_wf2_sort_scatter") != CUDA_SUCCESS)
+  CUfunction compact = nullptr;
+  if (cuModuleGetFunction(&compact, reinterpret_cast<CUmodule>(wfModules_[3]),
+                          "pt_wf2_compact") != CUDA_SUCCESS)
     return;
-  CUfunction route = nullptr;
-  if (cuModuleGetFunction(&route, lean, "pt_wf2_route") != CUDA_SUCCESS) return;
-  wf2Route_ = route;
-  wf2SortScan_ = scan;
-  wf2SortScatter_ = scatter;
+  wf2Compact_ = compact;
+  // The drain threshold: as many paths as pt_wf2_drain keeps resident on
+  // the GPU (its occupancy times the SMs in use).
+  CUfunction drain = nullptr;
+  if (cuModuleGetFunction(&drain, reinterpret_cast<CUmodule>(pathModule_), "pt_wf2_drain") !=
+      CUDA_SUCCESS)
+    return;
+  wf2Drain_ = drain;
+  int blocksPerSm = 0, sms = 0;
+  CUdevice dev = 0;
+  if (cuOccupancyMaxActiveBlocksPerMultiprocessor(&blocksPerSm, drain, 64, 0) != CUDA_SUCCESS ||
+      cuCtxGetDevice(&dev) != CUDA_SUCCESS ||
+      cuDeviceGetAttribute(&sms, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, dev) != CUDA_SUCCESS)
+    return;
+  if (const unsigned limited = RequestedSmCount(static_cast<unsigned>(sms)))
+    sms = static_cast<int>(limited);
+  wf2DrainThreads_ = static_cast<unsigned>(std::max(blocksPerSm, 1) * std::max(sms, 1) * 64);
+  LOGI("CUDA WF2 drain at <= %u live paths (%d blocks/SM x %d SMs)", wf2DrainThreads_,
+       blocksPerSm, sms);
   wf2Ready_ = true;
   LOGI("CUDA path tracing: queue-driven wavefront (%u B path state)", wf2StateWords_ * 4u);
 }
 
 // One launch's samples (cam.sampleBatch[0] per pixel) through the pt_wf2_*
-// kernels: pt_wf2_init fills the intersect queue, then each iteration runs
-// intersect -> shade -> shadow over the queues the previous kernels filled,
-// until no path is left. The host reads the live count every few
-// iterations; an iteration with empty queues costs three empty launches.
+// kernels. pt_wf2_init starts every pixel; then each iteration builds a
+// kernel's queue from the slots' kind words (pt_wf2_compact, slot order)
+// right before the kernel: intersect (lean, full) -> shade -> shadow ->
+// regen. The host reads the intersect queues' sizes each iteration: none
+// left ends the launch, few enough goes to pt_wf2_drain.
 bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
   CUstream stream = reinterpret_cast<CUstream>(stream_);
-  const size_t cap = static_cast<size_t>(w) * static_cast<size_t>(h);
+  const int tilesX = (w + 7) / 8, tilesY = (h + 7) / 8;
+  const size_t cap = static_cast<size_t>(tilesX) * static_cast<size_t>(tilesY) * 64u;
   auto ok = [&](CUresult r, const char* what) {
     if (r == CUDA_SUCCESS) return true;
     if (err) *err = std::string("CUDA wavefront (wf2): ") + what + " failed";
     return false;
   };
-  // state | records | samples | queues | counters. Queues: lean A/B, full
-  // A/B, shade, dead (a slot per path each), shadow (two records per path).
+  // state | records | samples | kinds | queues (lean, full, shade, dead: a
+  // slot each; shadow: two records per path) | counters
   const size_t stateBytes = cap * wf2StateWords_ * 4;
   const size_t recBytes = cap * 2 * 12 * 4;
-  const size_t sampleBytes = cap * 4;
-  const size_t queueBytes = cap * 4;
-  constexpr int kCounters = 8;  // lean A, lean B, full A, full B, shade, shadow, dead, -
-  // Material sort (LUSDVIEW_CUDA_WF2_SORT=1): a key per slot, a bucket per
-  // material plus one for no material, a sorted shade queue. Off by default:
-  // on CUDA node it cut shade time on stress512 (574 -> 502 ms GPU, 16 spp) but
-  // lengthened it on graph, gold and bubblegum (lost spatial coherence).
-  static const bool sortOn = [] {
-    const char* v = std::getenv("LUSDVIEW_CUDA_WF2_SORT");
-    return v && std::atoi(v) != 0;
-  }();
-  const int numBuckets = std::max(numMats_, 0) + 1;
-  const size_t sortBytes = cap * 4 + static_cast<size_t>(numBuckets) * 4 + queueBytes;
-  const size_t need =
-      stateBytes + recBytes + sampleBytes + 8 * queueBytes + kCounters * 4 + sortBytes;
+  const size_t slotBytes = cap * 4;
+  enum { kLean, kFull, kShade, kShadow, kDead, kCounters };
+  const size_t need = stateBytes + recBytes + 2 * slotBytes + 6 * slotBytes + kCounters * 4;
   if (wf2BufferBytes_ < need) {
     if (wf2Buffer_) cuMemFree(static_cast<CUdeviceptr>(wf2Buffer_));
     wf2Buffer_ = 0;
@@ -1082,40 +1085,27 @@ bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
     wf2Buffer_ = static_cast<uint64_t>(p);
     wf2BufferBytes_ = need;
   }
-  const uint64_t state = wf2Buffer_, rec = state + stateBytes, sample = rec + recBytes;
-  const uint64_t q0 = sample + sampleBytes;
-  auto queue = [&](int i) { return q0 + static_cast<uint64_t>(i) * queueBytes; };
-  const uint64_t qLean[2] = {queue(0), queue(1)}, qFull[2] = {queue(2), queue(3)};
-  const uint64_t qShade = queue(4), qDead = queue(5), qShadow = queue(6);  // shadow: 2 slots
-  const uint64_t counts = queue(8);
+  const uint64_t state = wf2Buffer_, rec = state + stateBytes, sample = rec + recBytes,
+                 kind = sample + slotBytes, q0 = kind + slotBytes;
+  const uint64_t queue[kCounters] = {q0, q0 + slotBytes, q0 + 2 * slotBytes,
+                                     q0 + 3 * slotBytes /* 2 slots */, q0 + 5 * slotBytes};
+  const uint64_t counts = q0 + 6 * slotBytes;
   auto count = [&](int i) { return counts + 4u * static_cast<uint64_t>(i); };
-  const uint64_t sortKey = counts + kCounters * 4, qShadeSorted = sortKey + cap * 4,
-                 sortCount = qShadeSorted + queueBytes;
-  // Two descriptors: iteration parity picks the in/out halves.
-  static Wf2Desc desc[2];
-  for (int k = 0; k < 2; ++k) {
-    Wf2Desc& d = desc[k];
-    d.state = state; d.rec = rec; d.sample = sample;
-    d.qLeanIn = qLean[k]; d.qLeanOut = qLean[1 - k];
-    d.qFullIn = qFull[k]; d.qFullOut = qFull[1 - k];
-    d.qShade = qShade; d.qShadow = qShadow; d.qDead = qDead;
-    d.leanInCount = count(k); d.leanOutCount = count(1 - k);
-    d.fullInCount = count(2 + k); d.fullOutCount = count(2 + (1 - k));
-    d.shadeCount = count(4); d.shadowCount = count(5); d.deadCount = count(6);
-    d.cap = static_cast<unsigned>(cap);
-    d.leanOk = sceneMaybeCutouts_ ? 0 : 1;
-    d.sortKey = sortKey; d.sortCount = sortCount; d.qShadeSorted = qShadeSorted;
-    d.qShadeRead = sortOn ? qShadeSorted : qShade;
-    d.sort = sortOn ? 1 : 0; d.numBuckets = numBuckets;
-  }
-  auto bind = [&](const Wf2Desc& d) {
-    for (uint64_t var : wf2Vars_)
-      if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(var), &d, sizeof(Wf2Desc), stream),
-              "bind"))
-        return false;
-    return true;
-  };
-  const unsigned gx = static_cast<unsigned>((w + 7) / 8), gy = static_cast<unsigned>((h + 7) / 8);
+  static Wf2Desc desc;  // static: the copies below are asynchronous
+  desc.state = state; desc.rec = rec; desc.sample = sample; desc.kind = kind;
+  desc.qLean = queue[kLean]; desc.qFull = queue[kFull]; desc.qShade = queue[kShade];
+  desc.qShadow = queue[kShadow]; desc.qDead = queue[kDead];
+  desc.leanCount = count(kLean); desc.fullCount = count(kFull); desc.shadeCount = count(kShade);
+  desc.shadowCount = count(kShadow); desc.deadCount = count(kDead);
+  desc.cap = static_cast<unsigned>(cap);
+  desc.leanOk = sceneMaybeCutouts_ ? 0 : 1;
+  desc.tilesX = tilesX;
+  desc.pad = 0;
+  for (uint64_t var : wf2Vars_)
+    if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(var), &desc, sizeof(Wf2Desc), stream),
+            "bind"))
+      return false;
+  const unsigned gx = static_cast<unsigned>(tilesX), gy = static_cast<unsigned>(tilesY);
   const unsigned blocks1d = static_cast<unsigned>((cap + 63) / 64);
   auto launch1d = [&](int k, unsigned blocks, const char* what) {
     return ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wf2Kernels_[k]), blocks, 1, 1, 64, 1, 1,
@@ -1125,43 +1115,64 @@ bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
   auto reset = [&](int first, int n) {
     return ok(cuMemsetD32Async(static_cast<CUdeviceptr>(count(first)), 0, n, stream), "reset");
   };
+  // pt_wf2_compact over n words: the matching slots to queue q.
+  auto compact = [&](uint64_t words, unsigned mask, unsigned want, size_t n, int q) {
+    CUdeviceptr wordsPtr = static_cast<CUdeviceptr>(words), qPtr = queue[q], countPtr = count(q);
+    unsigned count32 = static_cast<unsigned>(n);
+    void* params[] = {&wordsPtr, &mask, &want, &count32, &qPtr, &countPtr};
+    return ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wf2Compact_),
+                             static_cast<unsigned>((n + 255) / 256), 1, 1, 256, 1, 1, 0, stream,
+                             params, nullptr),
+              "compact");
+  };
+  constexpr unsigned kAll = ~0u, kNone = 0, kKindLean = 1, kKindFull = 2, kKindShade = 3,
+                     kKindDead = 4;
+  constexpr unsigned kRecEmit = 1u << 28, kRecVisible = 1u << 29;  // LU_WF2_REC_*
+  const uint64_t recFlags = rec + 7u * 2u * cap * 4u;  // record word 7 of each of the 2*cap
   // The shadow program without cutout evaluation when the scene has none.
   const int shadowKernel = sceneMaybeCutouts_ ? 3 : 5;
-  // pt_wf2_init fills the "out" queues of parity 1, i.e. parity 0's input.
-  int cur = 1;
-  if (!ok(cuMemsetD32Async(static_cast<CUdeviceptr>(sortCount), 0,
-                           static_cast<size_t>(numBuckets), stream), "reset") ||
-      !bind(desc[cur]) || !reset(0, kCounters) ||
+  auto regen = [&]() {
+    return reset(kDead, 1) && compact(kind, kAll, kKindDead, cap, kDead) &&
+           launch1d(6, blocks1d, "regen");
+  };
+  auto intersectQueues = [&]() {
+    return reset(kLean, 2) && compact(kind, kAll, kKindLean, cap, kLean) &&
+           compact(kind, kAll, kKindFull, cap, kFull);
+  };
+  (void)kNone;
+  // Kinds and record flags start clear: slots past the image's edge (whole
+  // tiles) are never written, and pt_wf2_compact scans every slot.
+  if (!ok(cuMemsetD32Async(static_cast<CUdeviceptr>(kind), 0, cap, stream), "reset") ||
+      !ok(cuMemsetD32Async(static_cast<CUdeviceptr>(recFlags), 0, 2 * cap, stream), "reset") ||
+      !reset(0, kCounters) ||
       !ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wf2Kernels_[0]), gx, gy, 1, 8, 8, 1, 0,
                          stream, args, nullptr),
           "init") ||
-      !launch1d(6, blocks1d, "regen"))  // pixels whose first sample missed everything
+      !regen() ||  // pixels whose first sample ended at once
+      !intersectQueues())
     return false;
-  cur = 0;
-  unsigned live[4] = {};
+  unsigned live[2] = {};
   for (int iteration = 0; iteration < (1 << 20); ++iteration) {
-    if (iteration > 0 && (iteration & 3) == 0) {
-      if (!ok(cuMemcpyDtoHAsync(live, static_cast<CUdeviceptr>(counts), sizeof(live), stream),
-              "count") ||
-          !ok(cuStreamSynchronize(stream), "sync"))
-        return false;
-      if (live[cur] + live[2 + cur] == 0) break;
-    }
-    if (!bind(desc[cur]) || !reset(4, 3) || !reset(1 - cur, 1) || !reset(2 + (1 - cur), 1) ||
-        !launch1d(4, blocks1d, "intersect lean") || !launch1d(1, blocks1d, "intersect") ||
-        (sortOn &&
-         (!ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wf2SortScan_), 1, 1, 1, 1, 1, 1, 0,
-                             stream, nullptr, nullptr), "sort scan") ||
-          !ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wf2SortScatter_), blocks1d, 1, 1, 64,
-                             1, 1, 0, stream, nullptr, nullptr), "sort scatter") ||
-          !ok(cuMemsetD32Async(static_cast<CUdeviceptr>(sortCount), 0,
-                               static_cast<size_t>(numBuckets), stream), "reset"))) ||
-        !launch1d(2, blocks1d, "shade") ||
-        !ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wf2Route_), blocks1d, 1, 1, 64, 1, 1, 0,
-                           stream, nullptr, nullptr), "route") || !launch1d(shadowKernel, 2 * blocks1d, "shadow") ||
-        !launch1d(6, blocks1d, "regen"))
+    if (!ok(cuMemcpyDtoHAsync(live, static_cast<CUdeviceptr>(count(kLean)), sizeof(live), stream),
+            "count") ||
+        !ok(cuStreamSynchronize(stream), "sync"))
       return false;
-    cur = 1 - cur;
+    const unsigned n = live[0] + live[1];
+    if (n == 0) break;
+    if (n <= wf2DrainThreads_) {
+      if (!ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wf2Drain_), (n + 63) / 64, 1, 1, 64, 1,
+                             1, 0, stream, args, nullptr),
+              "drain"))
+        return false;
+      break;
+    }
+    if ((live[0] && !launch1d(4, (live[0] + 63) / 64, "intersect lean")) ||
+        (live[1] && !launch1d(1, (live[1] + 63) / 64, "intersect")) ||
+        !reset(kShade, 2) || !compact(kind, kAll, kKindShade, cap, kShade) ||
+        !launch1d(2, blocks1d, "shade") ||
+        !compact(recFlags, kRecEmit | kRecVisible, kRecEmit, 2 * cap, kShadow) ||
+        !launch1d(shadowKernel, 2 * blocks1d, "shadow") || !regen() || !intersectQueues())
+      return false;
   }
   return true;
 }
@@ -2794,6 +2805,10 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
       CU_OK(cuCtxSynchronize(), "cuCtxSynchronize batch sizing");
       batch = RtSampleBatch(std::chrono::duration<double, std::milli>(
                                 std::chrono::steady_clock::now() - t0).count() / n);
+      // LUSDVIEW_RT_SAMPLE_BATCH=<n>: a fixed batch (profiling, where the
+      // first launch's time is not the real one).
+      if (const char* e = std::getenv("LUSDVIEW_RT_SAMPLE_BATCH"))
+        batch = std::min(std::max(std::atoi(e), 1), kRtMaxSampleBatch);
     }
     s += n;
     const int completed = absoluteSample + n;

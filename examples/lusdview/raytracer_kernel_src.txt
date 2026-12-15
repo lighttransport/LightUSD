@@ -2514,8 +2514,10 @@ __device__ void ptPathInit(LU_TH PtPath* S,F3 ro,F3 rd,unsigned seed,int maxDept
   S->previousDelta=1;S->previousLightMask=0xffffffffu;S->previousEligiblePower=0.f;
   S->environmentWeightTotal=ptEnvironmentWeightTotal(lightParams,numLights LU_SAL(clear) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures));
   S->environmentWeightMax=ptEnvironmentWeightMax(lightParams,numLights);
-  for(int i=0;i<8;++i){S->mediumIor[i]=1.f;S->mediumSigma[i]=mk(0.f,0.f,0.f);S->mediumSigmaS[i]=mk(0.f,0.f,0.f);
-    S->mediumEmission[i]=mk(0.f,0.f,0.f);S->mediumG[i]=0.f;S->mediumInstance[i]=-1;}
+  // Only entry 0 (outside every medium): a push writes every field of the
+  // entry it opens, and nothing reads past mediumDepth.
+  S->mediumIor[0]=1.f;S->mediumSigma[0]=mk(0.f,0.f,0.f);S->mediumSigmaS[0]=mk(0.f,0.f,0.f);
+  S->mediumEmission[0]=mk(0.f,0.f,0.f);S->mediumG[0]=0.f;S->mediumInstance[0]=-1;
   S->mediumDepth=0;S->heroChannel=-1;S->bounce=0;S->alive=maxDepth>0?1:0;S->stage=0;
 }
 
@@ -5593,59 +5595,55 @@ extern "C" __global__ void pt_wf_finish(LU_DEV const float* tris, LU_DEV const f
 
 #if defined(LU_WF2) && defined(LU_PT_GLOBAL) && defined(__CUDACC__) && !defined(__HIP__)
 // ---------------------------------------------------------------------------
-// Queue-driven wavefront (Cycles' integrator layout), CUDA "path-wf2"
-// program. A pool of one path per pixel works through the launch's samples
-// (sampleIdx onward, cam.sampleBatch[0] of them) with three kernels per
-// iteration, each over a compacted queue:
+// Queue-driven wavefront (Cycles' integrator layout), CUDA. A pool of one
+// path per pixel works through the launch's samples (sampleIdx onward,
+// cam.sampleBatch[0] of them). Each slot records the kernel that takes its
+// path next (luWf2.kind); pt_wf2_compact builds each kernel's queue from
+// those words in slot order, and slots follow the image in 8x8 tiles, so
+// a warp works on neighbouring pixels however the paths' depths diverge
+// (queues appended by atomics scatter pixels across the image after a few
+// regenerations: 4x the shading time). Per iteration:
 //   pt_wf2_intersect_lean  a path outside a subsurface walk in a scene
 //                     without cutouts: adds what its shadow records found
 //                     visible and traces the closest hit, reading and
-//                     writing only the words it needs  -> shade queue
+//                     writing only the words it needs           -> shade
 //   pt_wf2_intersect  any other path: the same with the whole state
-//                     (ptPathIntersect)                     -> shade queue
+//                     (ptPathIntersect; a walk's scatter steps in a loop)
 //   pt_wf2_shade      the megakernel's bounce after the intersection
 //                     (ptPathArrive/Miss/Material/ShadeLight/Eval/ShadeEnv/
 //                     ShadeBsdf) with the light and environment shadow rays
-//                     emitted as records instead of traced   -> next
-//                     iteration's intersect queues, dead queue, shadow queue
+//                     written as records instead of traced
+//                                       -> lean, full or dead; shadow records
 //   pt_wf2_shadow     one any-hit ray per record; marks it visible (a
 //                     program without cutout evaluation when the scene has
 //                     no cutouts)
 //   pt_wf2_regen      a path that ended: adds its shadow records,
 //                     accumulates its sample and starts the pixel's next one
-//                     in the slot (path regeneration); reads only L and the
-//                     camera ray                -> next intersect queues
-// pt_wf2_init starts the first samples. Path state lives in global memory
-// word-major (word w of slot p at state[w*cap + p]) so a phase's loads and
-// stores are coalesced; queues are appended with warp-aggregated atomics.
-// Shading runs the megakernel's functions, so a path gets the same samples;
-// only the order of its radiance sums differs (shadow results are added at
-// the next intersect), i.e. floating-point rounding.
+//                     in the slot (path regeneration)            -> lean/full
+// pt_wf2_init starts the first samples; pt_wf2_drain finishes the tail.
+// Path state lives in global memory word-major (word w of slot p at
+// state[w*cap + p]) so a kernel's loads and stores are coalesced. Shading
+// runs the megakernel's functions, so a path gets the same samples and the
+// same radiance.
 typedef struct LuWf2 {
   unsigned* state;     // PtPath words, word-major over cap slots
   float* rec;          // shadow records: LU_WF2_REC_WORDS words, word-major over 2*cap
   int* sample;         // per slot: the sample its path traces
-  // This iteration's intersect queues (lean: pt_wf2_intersect_lean; full:
-  // pt_wf2_intersect) and the next iteration's, which pt_wf2_shade and
-  // pt_wf2_regen fill.
-  unsigned* qLeanIn; unsigned* qFullIn; unsigned* qLeanOut; unsigned* qFullOut;
-  unsigned* qShade;    // intersect -> pt_wf2_shade
-  unsigned* qShadow;   // record indices for pt_wf2_shadow
-  unsigned* qDead;     // pt_wf2_shade -> pt_wf2_regen: paths that ended
-  unsigned* leanInCount; unsigned* fullInCount; unsigned* leanOutCount; unsigned* fullOutCount;
-  unsigned* shadeCount; unsigned* shadowCount; unsigned* deadCount;
-  // Shading order (Cycles' shader sort): the intersect kernels key each
-  // path by its hit's material (numMats: none) and count the keys in
-  // sortCount; pt_wf2_sort_scan turns the counts into bucket starts and
-  // pt_wf2_sort_scatter writes qShade in key order to qShadeSorted.
-  unsigned* sortKey;   // per slot
-  unsigned* sortCount; // numBuckets
-  unsigned* qShadeSorted;
-  unsigned* qShadeRead;  // what pt_wf2_shade reads: qShadeSorted, or qShade unsorted
-  int sort, numBuckets;
-  unsigned cap;
+  unsigned* kind;      // per slot: the kernel that takes its path next (LU_WF2_K_*)
+  // Queues pt_wf2_compact builds (slot order) and their counts.
+  unsigned* qLean; unsigned* qFull; unsigned* qShade; unsigned* qShadow; unsigned* qDead;
+  unsigned* leanCount; unsigned* fullCount; unsigned* shadeCount; unsigned* shadowCount;
+  unsigned* deadCount;
+  unsigned cap;        // slots: the image in whole 8x8 tiles
   int leanOk;          // the scene has no cutouts: pt_wf2_intersect_lean may run
+  int tilesX;          // 8x8 tiles per image row
+  int pad;
 } LuWf2;
+#define LU_WF2_K_NONE 0u   // the pixel's samples are done (or no pixel)
+#define LU_WF2_K_LEAN 1u
+#define LU_WF2_K_FULL 2u
+#define LU_WF2_K_SHADE 3u
+#define LU_WF2_K_DEAD 4u
 __constant__ LuWf2 luWf2;
 // Register cap for the pt_wf2_* kernels (blocks of 64 per SM); 0, the
 // default, leaves the compiler unconstrained (a cap spills: slower).
@@ -5674,41 +5672,39 @@ __constant__ LuWf2 luWf2;
 #define LU_WF2_REC_WORDS 12
 #define LU_WF2_REC_EMIT (1u<<28)     // record holds a ray of this bounce
 #define LU_WF2_REC_VISIBLE (1u<<29)  // nothing occludes it (or no test)
-// Word index of a PtPath member (NVRTC has no offsetof).
-#define LU_WF2_WORD(S,m) ((int)(((const char*)&(S)->m-(const char*)(S))>>2))
 __device__ const unsigned luWf2StateWords=(unsigned)(sizeof(PtPath)/4);
 
-__device__ __forceinline__ unsigned luWf2Lane(){
-  return (threadIdx.y*blockDim.x+threadIdx.x)&31u;
-}
-// Append to a queue: one atomic per warp.
-__device__ __forceinline__ void luWf2Push(unsigned* q,unsigned* count,unsigned v){
-  const unsigned m=__activemask();
-  const unsigned lane=luWf2Lane();
-  const int leader=__ffs(m)-1;
-  unsigned base=0;
-  if((int)lane==leader)base=atomicAdd(count,(unsigned)__popc(m));
-  base=__shfl_sync(m,base,leader);
-  q[base+(unsigned)__popc(m&((1u<<lane)-1u))]=v;
-}
-// Copies the path's words between registers and the pool (toPool 0 loads):
-// the words before the medium stack, then the stack's live entries.
+// PtPath's word layout: the head, then the medium stack (8 entries of
+// mediumSigma, mediumSigmaS, mediumEmission (F3), mediumIor, mediumG,
+// mediumInstance (one word): 96 words, the struct's last member).
+#define LU_WF2_STACK_WORDS 96
+#define LU_WF2_HEAD_WORDS ((int)(sizeof(PtPath)/4)-LU_WF2_STACK_WORDS)
+static_assert(sizeof(PtPath::mediumSigma)+sizeof(PtPath::mediumSigmaS)+sizeof(PtPath::mediumEmission)+
+              sizeof(PtPath::mediumIor)+sizeof(PtPath::mediumG)+sizeof(PtPath::mediumInstance)==
+              LU_WF2_STACK_WORDS*4,"PtPath medium stack layout");
+// Copies the path's words between the pool and S (toPool 0 loads): the head,
+// then the live medium entries. Every index is a compile-time constant (full
+// unroll, entries predicated on mediumDepth) so S can live in registers; a
+// variable index would put the whole struct in local memory (pt_wf2_shade
+// took twice as long on bubblegum). In registers the compiler may fuse a
+// multiply and an add that the megakernel rounds separately through memory:
+// on bubblegum 32% of pixels differ from it in the last bits (8e-5 at most,
+// the same samples); graph, gold and stress512 come out identical.
 __device__ __forceinline__ void luWf2Move(LU_TH PtPath* S,unsigned p,int toPool){
   const unsigned cap=luWf2.cap;unsigned* g=luWf2.state+p;
   unsigned* s=(unsigned*)S;
-  const int head=LU_WF2_WORD(S,mediumSigma);
-#pragma unroll 8
-  for(int i=0;i<head;++i){if(toPool)g[(size_t)i*cap]=s[i];else s[i]=g[(size_t)i*cap];}
-  const int d=S->mediumDepth<0?0:(S->mediumDepth>7?7:S->mediumDepth);
-#pragma unroll 1
-  for(int k=0;k<=d;++k){
-    const int w[6]={LU_WF2_WORD(S,mediumSigma[k]),LU_WF2_WORD(S,mediumSigmaS[k]),LU_WF2_WORD(S,mediumEmission[k]),
-                    LU_WF2_WORD(S,mediumIor[k]),LU_WF2_WORD(S,mediumG[k]),LU_WF2_WORD(S,mediumInstance[k])};
 #pragma unroll
-    for(int f=0;f<6;++f){
-      const int n=f<3?3:1;
-      for(int j=0;j<n;++j){const int x=w[f]+j;if(toPool)g[(size_t)x*cap]=s[x];else s[x]=g[(size_t)x*cap];}
-    }
+  for(int i=0;i<LU_WF2_HEAD_WORDS;++i){if(toPool)g[(size_t)i*cap]=s[i];else s[i]=g[(size_t)i*cap];}
+  const int d=S->mediumDepth;
+#pragma unroll
+  for(int k=0;k<8;++k){
+    if(k>d)break;
+    const int w[12]={LU_WF2_HEAD_WORDS+3*k,LU_WF2_HEAD_WORDS+3*k+1,LU_WF2_HEAD_WORDS+3*k+2,
+                     LU_WF2_HEAD_WORDS+24+3*k,LU_WF2_HEAD_WORDS+24+3*k+1,LU_WF2_HEAD_WORDS+24+3*k+2,
+                     LU_WF2_HEAD_WORDS+48+3*k,LU_WF2_HEAD_WORDS+48+3*k+1,LU_WF2_HEAD_WORDS+48+3*k+2,
+                     LU_WF2_HEAD_WORDS+72+k,LU_WF2_HEAD_WORDS+80+k,LU_WF2_HEAD_WORDS+88+k};
+#pragma unroll
+    for(int f=0;f<12;++f){const int x=w[f];if(toPool)g[(size_t)x*cap]=s[x];else s[x]=g[(size_t)x*cap];}
   }
 }
 __device__ void luWf2Load(LU_TH PtPath* S,unsigned p){luWf2Move(S,p,0);}
@@ -5726,21 +5722,10 @@ __device__ __forceinline__ F3 luWf2Get3(unsigned p,int w){
 __device__ __forceinline__ void luWf2Set3(unsigned p,int w,F3 v){
   luWf2SetF(p,w,v.x);luWf2SetF(p,w+1,v.y);luWf2SetF(p,w+2,v.z);
 }
-// Queues a path for pt_wf2_shade, keyed by the material of its hit.
-__device__ __forceinline__ void luWf2PushShade(unsigned p,int tri,LU_DEV const int* mats){
-  if(luWf2.sort){
-    const int nb=luWf2.numBuckets;
-    int k=tri>=0?mats[tri]:-1;
-    if(k<0||k>=nb-1)k=nb-1;
-    luWf2.sortKey[p]=(unsigned)k;
-    atomicAdd(&luWf2.sortCount[k],1u);
-  }
-  luWf2Push(luWf2.qShade,luWf2.shadeCount,p);
-}
-// The next iteration's intersect queue for a live path.
-__device__ __forceinline__ void luWf2PushNext(unsigned p,bool inSubsurface){
-  if(luWf2.leanOk&&!inSubsurface)luWf2Push(luWf2.qLeanOut,luWf2.leanOutCount,p);
-  else luWf2Push(luWf2.qFullOut,luWf2.fullOutCount,p);
+// The kernel that takes a path after shading or regeneration.
+__device__ __forceinline__ unsigned luWf2NextKind(bool alive,bool inSubsurface){
+  if(!alive)return LU_WF2_K_DEAD;
+  return luWf2.leanOk&&!inSubsurface?LU_WF2_K_LEAN:LU_WF2_K_FULL;
 }
 __device__ __forceinline__ float* luWf2Rec(unsigned r,int w){return luWf2.rec+(size_t)w*(2u*luWf2.cap)+r;}
 
@@ -5766,7 +5751,7 @@ __device__ int luWf2Emit(LU_TH PtPath* S,LU_TH PtShadeIn* X,unsigned p,int slot)
   *luWf2Rec(r,3)=X->shD.x;*luWf2Rec(r,4)=X->shD.y;*luWf2Rec(r,5)=X->shD.z;
   *luWf2Rec(r,6)=X->shT;*luWf2Rec(r,7)=__uint_as_float(flags);*luWf2Rec(r,8)=__int_as_float(X->shLi);
   *luWf2Rec(r,9)=c.x;*luWf2Rec(r,10)=c.y;*luWf2Rec(r,11)=c.z;
-  X->shFlags=0;  // pt_wf2_route queues the record's ray
+  X->shFlags=0;  // pt_wf2_compact queues the record's ray (EMIT, not VISIBLE)
   return 1;
 }
 // Adds the slot's resolved shadow records to L (light, then environment) and
@@ -5782,9 +5767,15 @@ __device__ F3 luWf2Resolve(F3 L,unsigned p){
   }
   return L;
 }
-// Pixel of a pool slot.
+// Slots follow the image in 8x8 tiles, row by row (the megakernel's block
+// shape): slot p is pixel (p%64)%8, (p%64)/8 of tile p/64.
 __device__ __forceinline__ void luWf2Pixel(unsigned p,int W,LU_TH int* px,LU_TH int* py){
-  *px=(int)(p%(unsigned)W);*py=(int)(p/(unsigned)W);
+  (void)W;
+  const unsigned tile=p>>6,in=p&63u,tx=tile%(unsigned)luWf2.tilesX,ty=tile/(unsigned)luWf2.tilesX;
+  *px=(int)(tx*8u+(in&7u));*py=(int)(ty*8u+(in>>3));
+}
+__device__ __forceinline__ unsigned luWf2Slot(int px,int py){
+  return ((unsigned)(py>>3)*(unsigned)luWf2.tilesX+(unsigned)(px>>3))*64u+(unsigned)((py&7)*8+(px&7));
 }
 // The camera ray and fresh path of sample s of a pixel (as trace()).
 __device__ void luWf2Start(LU_TH PtPath* S,LU_TH const Cam* cam,int px,int py,int W,int H,int s,int sampleIdx,
@@ -5805,22 +5796,51 @@ __device__ void luWf2Start(LU_TH PtPath* S,LU_TH const Cam* cam,int px,int py,in
 extern "C" __global__ void pt_wf2_init(LU_TRACE_KPARAMS){
   const int px=blockIdx.x*blockDim.x+threadIdx.x,py=blockIdx.y*blockDim.y+threadIdx.y;
   if(px>=W||py>=H)return;
-  const unsigned p=(unsigned)(py*W+px);
+  const unsigned p=luWf2Slot(px,py);
   PtPath S;
   luWf2Start(&S,&cam,px,py,W,H,sampleIdx,sampleIdx,lightParams,numLights,texels,textures,numTextures);
   luWf2.sample[p]=sampleIdx;
   *luWf2Rec(p,7)=0.f;*luWf2Rec(luWf2.cap+p,7)=0.f;
   luWf2Store(p,&S);
-  if(S.alive)luWf2PushNext(p,false);
-  else luWf2Push(luWf2.qDead,luWf2.deadCount,p);
+  luWf2.kind[p]=luWf2NextKind(S.alive!=0,false);
+}
+#endif
+#if !defined(LU_WF2_ONLY)
+// The tail: when the live paths can no longer fill the GPU, the host stops
+// the wavefront and this kernel runs each of them to the end of its pixel's
+// samples with the megakernel's step (ptPathStep: shadow rays inline), one
+// launch instead of three latency-bound kernels per bounce. A path here is
+// alive with its last bounce's shadow records pending (an intersect queue).
+extern "C" __global__ void pt_wf2_drain(LU_TRACE_KPARAMS){
+  const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
+  const unsigned nLean=*luWf2.leanCount,nFull=*luWf2.fullCount;
+  if(t>=nLean+nFull)return;
+  const unsigned p=t<nLean?luWf2.qLean[t]:luWf2.qFull[t-nLean];
+  int px,py;luWf2Pixel(p,W,&px,&py);
+  PtPath S;luWf2Load(&S,p);
+  S.L=luWf2Resolve(S.L,p);
+  const int batch=min(max((int)(cam.sampleBatch[0]+0.5f),1),LU_MAX_SAMPLE_BATCH);
+  int s=luWf2.sample[p];
+  for(;;){
+    if(!S.alive){
+      ptPathFinish(S.L,S.camO,S.camD,px,py,W,s,numSamples,exp2f(cam.camPos[3]),accum,out,hitDepth,
+          volDens,volParams,numVols,tlas,insts,blas,tris,cols,mats,backMats,matPbr,matLightRt,
+          matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1);
+      if(++s>=sampleIdx+batch)break;
+      luWf2Start(&S,&cam,px,py,W,H,s,sampleIdx,lightParams,numLights,texels,textures,numTextures);
+      if(!S.alive)continue;
+    }
+    ptPathStep(&S,0.f);
+  }
+  luWf2.sample[p]=s;
 }
 #endif
 
 #if LU_WF2_ONLY == 1
 extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_intersect(LU_TRACE_KPARAMS){
   const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
-  if(t>=*luWf2.fullInCount)return;
-  const unsigned p=luWf2.qFullIn[t];
+  if(t>=*luWf2.fullCount)return;
+  const unsigned p=luWf2.qFull[t];
   PtPath S;luWf2Load(&S,p);
   S.L=luWf2Resolve(S.L,p);
   // A subsurface walk step that scatters (0, alive) shades nothing: take
@@ -5833,8 +5853,7 @@ extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_intersect(LU_TRACE_KPARAMS){
     if(!S.alive)break;
   }
   luWf2Store(p,&S);
-  if(S.stage==0){luWf2Push(luWf2.qDead,luWf2.deadCount,p);return;}  // the walk ended the path
-  luWf2PushShade(p,S.stage==4||S.stage==1?S.hitTri:-1,mats);
+  luWf2.kind[p]=S.stage==0?LU_WF2_K_DEAD:LU_WF2_K_SHADE;  // 0: the walk ended the path
 }
 #endif
 #if LU_WF2_ONLY == 4
@@ -5842,8 +5861,8 @@ extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_intersect(LU_TRACE_KPARAMS){
 // splats (WF2's scenes): the closest hit, for ptPathArrive (4).
 extern "C" __global__ void LU_WF2_TRAV_BOUNDS pt_wf2_intersect_lean(LU_TRACE_KPARAMS){
   const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
-  if(t>=*luWf2.leanInCount)return;
-  const unsigned p=luWf2.qLeanIn[t];
+  if(t>=*luWf2.leanCount)return;
+  const unsigned p=luWf2.qLean[t];
   const int wL=LU_WF2_OFF(L);
   luWf2Set3(p,wL,luWf2Resolve(luWf2Get3(p,wL),p));
   const F3 ro=luWf2Get3(p,LU_WF2_OFF(ro)),rd=luWf2Get3(p,LU_WF2_OFF(rd));
@@ -5856,37 +5875,29 @@ extern "C" __global__ void LU_WF2_TRAV_BOUNDS pt_wf2_intersect_lean(LU_TRACE_KPA
   luWf2SetF(p,LU_WF2_OFF(hitU),bu);luWf2SetF(p,LU_WF2_OFF(hitV),bv);luWf2SetF(p,LU_WF2_OFF(hitT),th);
   *luWf2W(p,LU_WF2_OFF(hitGs))=(unsigned)-1;
   *luWf2W(p,LU_WF2_OFF(stage))=4u;
-  luWf2PushShade(p,tri,mats);
+  luWf2.kind[p]=LU_WF2_K_SHADE;
 }
-// After pt_wf2_shade, which leaves out queue atomics (their latency stalls
-// its few resident warps): the shaded paths and their shadow records to
-// the next kernels' queues. Reads three state words and two record flags.
-extern "C" __global__ void pt_wf2_route(){
-  const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
-  if(t>=*luWf2.shadeCount)return;
-  const unsigned p=luWf2.qShadeRead[t];
-#pragma unroll
-  for(int slot=0;slot<2;++slot){
-    const unsigned r=(unsigned)slot*luWf2.cap+p;
-    const unsigned flags=__float_as_uint(*luWf2Rec(r,7));
-    if((flags&LU_WF2_REC_EMIT)!=0&&(flags&LU_WF2_REC_VISIBLE)==0)
-      luWf2Push(luWf2.qShadow,luWf2.shadowCount,r);
+// The queue of the slots whose word in `words` matches (word & mask ==
+// want), in slot order: a block of up to 1024 threads counts its matches
+// per warp, takes its range of the queue with one atomic and writes them
+// in order.
+extern "C" __global__ void pt_wf2_compact(const unsigned* words,unsigned mask,unsigned want,
+                                          unsigned n,unsigned* q,unsigned* count){
+  __shared__ unsigned warpBase[32];
+  __shared__ unsigned blockBase;
+  const unsigned i=blockIdx.x*blockDim.x+threadIdx.x;
+  const bool take=i<n&&(words[i]&mask)==want;
+  const unsigned lane=threadIdx.x&31u,warp=threadIdx.x>>5;
+  const unsigned b=__ballot_sync(0xffffffffu,take);
+  if(lane==0)warpBase[warp]=(unsigned)__popc(b);
+  __syncthreads();
+  if(threadIdx.x==0){
+    unsigned run=0;
+    for(unsigned w=0;w<(blockDim.x+31u)/32u;++w){const unsigned c=warpBase[w];warpBase[w]=run;run+=c;}
+    blockBase=run?atomicAdd(count,run):0u;
   }
-  if(*luWf2W(p,LU_WF2_OFF(alive)))luWf2PushNext(p,*luWf2W(p,LU_WF2_OFF(inSubsurface))!=0u);
-  else luWf2Push(luWf2.qDead,luWf2.deadCount,p);
-}
-// Bucket starts from the counts (one block; the counts are reset for the
-// next iteration).
-extern "C" __global__ void pt_wf2_sort_scan(){
-  if(threadIdx.x!=0||blockIdx.x!=0)return;
-  unsigned run=0;
-  for(int k=0;k<luWf2.numBuckets;++k){const unsigned c=luWf2.sortCount[k];luWf2.sortCount[k]=run;run+=c;}
-}
-extern "C" __global__ void pt_wf2_sort_scatter(){
-  const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
-  if(t>=*luWf2.shadeCount)return;
-  const unsigned p=luWf2.qShade[t];
-  luWf2.qShadeSorted[atomicAdd(&luWf2.sortCount[luWf2.sortKey[p]],1u)]=p;
+  __syncthreads();
+  if(take)q[blockBase+warpBase[warp]+(unsigned)__popc(b&((1u<<lane)-1u))]=i;
 }
 #endif
 
@@ -5894,7 +5905,7 @@ extern "C" __global__ void pt_wf2_sort_scatter(){
 extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_shade(LU_TRACE_KPARAMS){
   const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
   if(t>=*luWf2.shadeCount)return;
-  const unsigned p=luWf2.qShadeRead[t];
+  const unsigned p=luWf2.qShade[t];
   PtPath S;luWf2Load(&S,p);
   PtShadeIn X;X.neeDeferOn=0;X.neeDefer=mk(0.f,0.f,0.f);
   const F3 clear=luPtScene.clear;
@@ -5918,7 +5929,8 @@ extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_shade(LU_TRACE_KPARAMS){
     const unsigned r=p;
     *luWf2Rec(r,9)=X.neeDefer.x;*luWf2Rec(r,10)=X.neeDefer.y;*luWf2Rec(r,11)=X.neeDefer.z;
   }
-  luWf2Store(p,&S);  // pt_wf2_route queues it by S.alive / S.inSubsurface
+  luWf2Store(p,&S);
+  luWf2.kind[p]=luWf2NextKind(S.alive!=0,S.inSubsurface!=0);
 }
 #endif
 
@@ -5949,14 +5961,16 @@ extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_regen(LU_TRACE_KPARAMS){
     ptPathFinish(L,camO,camD,px,py,W,s,numSamples,exp2f(cam.camPos[3]),accum,out,hitDepth,
         volDens,volParams,numVols,tlas,insts,blas,tris,cols,mats,backMats,matPbr,matLightRt,
         matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1);
-    if(++s>=sampleIdx+batch){luWf2.sample[p]=s;return;}  // the pixel's samples are done
+    if(++s>=sampleIdx+batch){  // the pixel's samples are done
+      luWf2.sample[p]=s;luWf2.kind[p]=LU_WF2_K_NONE;return;
+    }
     luWf2Start(&S,&cam,px,py,W,H,s,sampleIdx,lightParams,numLights,texels,textures,numTextures);
     if(S.alive)break;
     L=S.L;camO=S.camO;camD=S.camD;
   }
   luWf2.sample[p]=s;
   luWf2Store(p,&S);
-  luWf2PushNext(p,false);
+  luWf2.kind[p]=luWf2NextKind(true,false);
 }
 #endif
 #endif

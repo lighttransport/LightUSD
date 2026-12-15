@@ -199,19 +199,17 @@ class CudaRayTracer {
   // Queue-driven wavefront (pt_wf2_*, LUSDVIEW_CUDA_WF2): its descriptor
   // (kernel LuWf2) and one buffer for state, shadow records and queues.
   struct Wf2Desc {
-    uint64_t state, rec, sample, qLeanIn, qFullIn, qLeanOut, qFullOut, qShade, qShadow, qDead;
-    uint64_t leanInCount, fullInCount, leanOutCount, fullOutCount, shadeCount, shadowCount,
-        deadCount;
-    uint64_t sortKey, sortCount, qShadeSorted, qShadeRead;
-    int sort, numBuckets;
+    uint64_t state, rec, sample, kind;
+    uint64_t qLean, qFull, qShade, qShadow, qDead;
+    uint64_t leanCount, fullCount, shadeCount, shadowCount, deadCount;
     unsigned cap;
-    int leanOk;
+    int leanOk, tilesX, pad;
   };
   // init, intersect, shade, shadow, intersect_lean, shadow (no cutouts), regen
   static constexpr int kWf2Kernels = 7;
-  void* wf2SortScan_{nullptr};
-  void* wf2SortScatter_{nullptr};
-  void* wf2Route_{nullptr};
+  void* wf2Compact_{nullptr};  // pt_wf2_compact
+  void* wf2Drain_{nullptr};
+  unsigned wf2DrainThreads_{0};  // live paths at or under which pt_wf2_drain takes over
   void* wf2Kernels_[kWf2Kernels]{};
   uint64_t wf2Vars_[kWf2Kernels]{};       // luWf2 in each kernel's module
   uint64_t wf2SceneVars_[kWf2Kernels]{};  // luPtScene in each kernel's module
