@@ -620,3 +620,7 @@ CUDA node, 512², 16 spp, fixed batch 8, ms/spp:
 | graph | 15.4 | 13.6 |
 | gold | 45.8 | 38.6 |
 | bubblegum | 70.3 | 62.9 |
+
+Full stress scene after slotting (bench.py, 64 spp, `--vram-budget 4`, one run):
+lusdview WF2 21.75 ms/spp (peak 3946 MiB) against Cycles CUDA 17.8 (7056 MiB):
+the gap is now 1.2×.
