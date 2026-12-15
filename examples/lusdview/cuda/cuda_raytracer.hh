@@ -156,13 +156,18 @@ class CudaRayTracer {
     uint64_t state, rec, sample, kind;
     uint64_t qLean, qFull, qShade, qShadow, qDead;
     uint64_t leanCount, fullCount, shadeCount, shadowCount, deadCount;
+    uint64_t stop;
     unsigned cap;
-    int leanOk, tilesX, pad;
+    int leanOk, tilesX;
+    unsigned drainAt;
   };
   // init, intersect, shade, shadow, intersect_lean, shadow (no cutouts), regen
   static constexpr int kWf2Kernels = 7;
   void* wf2Compact_{nullptr};  // pt_wf2_compact
   void* wf2Drain_{nullptr};
+  void* wf2Gate_{nullptr};       // pt_wf2_gate
+  unsigned* wf2HostStop_{nullptr};  // pinned: stop flags read back per chunk
+  void* wf2Events_[2]{};
   unsigned wf2DrainThreads_{0};  // live paths at or under which pt_wf2_drain takes over
   void* wf2Kernels_[kWf2Kernels]{};
   uint64_t wf2Vars_[kWf2Kernels]{};       // luWf2 in each kernel's module

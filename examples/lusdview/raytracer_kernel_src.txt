@@ -4452,10 +4452,15 @@ typedef struct LuWf2 {
   unsigned* qLean; unsigned* qFull; unsigned* qShade; unsigned* qShadow; unsigned* qDead;
   unsigned* leanCount; unsigned* fullCount; unsigned* shadeCount; unsigned* shadowCount;
   unsigned* deadCount;
+  // stop[0]: the wavefront has handed its paths to pt_wf2_drain (every
+  // other pt_wf2_* kernel then returns at once); stop[1]: this iteration's
+  // pt_wf2_drain runs. pt_wf2_gate sets both, so the host never waits on a
+  // count between iterations.
+  unsigned* stop;
   unsigned cap;        // slots: the image in whole 8x8 tiles
   int leanOk;          // the scene has no cutouts: pt_wf2_intersect_lean may run
   int tilesX;          // 8x8 tiles per image row
-  int pad;
+  unsigned drainAt;    // live paths at or under which pt_wf2_drain takes over
 } LuWf2;
 #define LU_WF2_K_NONE 0u   // the pixel's samples are done (or no pixel)
 #define LU_WF2_K_LEAN 1u
@@ -4629,7 +4634,15 @@ extern "C" __global__ void pt_wf2_init(LU_TRACE_KPARAMS){
 // samples with the megakernel's step (ptPathStep: shadow rays inline), one
 // launch instead of three latency-bound kernels per bounce. A path here is
 // alive with its last bounce's shadow records pending (an intersect queue).
+// Each iteration starts here: once the intersect queues hold drainAt
+// paths or fewer, the wavefront stops and this iteration's drain runs.
+extern "C" __global__ void pt_wf2_gate(){
+  unsigned* st=luWf2.stop;
+  if(st[0]){st[1]=0u;return;}
+  if(*luWf2.leanCount+*luWf2.fullCount<=luWf2.drainAt){st[0]=1u;st[1]=1u;}
+}
 extern "C" __global__ void pt_wf2_drain(LU_TRACE_KPARAMS){
+  if(!luWf2.stop[1])return;
   const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
   const unsigned nLean=*luWf2.leanCount,nFull=*luWf2.fullCount;
   if(t>=nLean+nFull)return;
@@ -4657,7 +4670,7 @@ extern "C" __global__ void pt_wf2_drain(LU_TRACE_KPARAMS){
 #if LU_WF2_ONLY == 1
 extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_intersect(LU_TRACE_KPARAMS){
   const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
-  if(t>=*luWf2.fullCount)return;
+  if(luWf2.stop[0]||t>=*luWf2.fullCount)return;
   const unsigned p=luWf2.qFull[t];
   PtPath S;luWf2Load(&S,p);
   S.L=luWf2Resolve(S.L,p);
@@ -4679,7 +4692,7 @@ extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_intersect(LU_TRACE_KPARAMS){
 // splats (WF2's scenes): the closest hit, for ptPathArrive (4).
 extern "C" __global__ void LU_WF2_TRAV_BOUNDS pt_wf2_intersect_lean(LU_TRACE_KPARAMS){
   const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
-  if(t>=*luWf2.leanCount)return;
+  if(luWf2.stop[0]||t>=*luWf2.leanCount)return;
   const unsigned p=luWf2.qLean[t];
   const int wL=LU_WF2_OFF(L);
   luWf2Set3(p,wL,luWf2Resolve(luWf2Get3(p,wL),p));
@@ -4703,6 +4716,7 @@ extern "C" __global__ void pt_wf2_compact(const unsigned* words,unsigned mask,un
                                           unsigned n,unsigned* q,unsigned* count){
   __shared__ unsigned warpBase[32];
   __shared__ unsigned blockBase;
+  if(luWf2.stop[0])return;  // uniform: no block reaches the barriers
   const unsigned i=blockIdx.x*blockDim.x+threadIdx.x;
   const bool take=i<n&&(words[i]&mask)==want;
   const unsigned lane=threadIdx.x&31u,warp=threadIdx.x>>5;
@@ -4722,7 +4736,7 @@ extern "C" __global__ void pt_wf2_compact(const unsigned* words,unsigned mask,un
 #if LU_WF2_ONLY == 2
 extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_shade(LU_TRACE_KPARAMS){
   const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
-  if(t>=*luWf2.shadeCount)return;
+  if(luWf2.stop[0]||t>=*luWf2.shadeCount)return;
   const unsigned p=luWf2.qShade[t];
   PtPath S;luWf2Load(&S,p);
   PtShadeIn X;X.neeDeferOn=0;X.neeDefer=mk(0.f,0.f,0.f);
@@ -4755,7 +4769,7 @@ extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_shade(LU_TRACE_KPARAMS){
 #if LU_WF2_ONLY == 3 || LU_WF2_ONLY == 5
 extern "C" __global__ void LU_WF2_TRAV_BOUNDS pt_wf2_shadow(LU_TRACE_KPARAMS){
   const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
-  if(t>=*luWf2.shadowCount)return;
+  if(luWf2.stop[0]||t>=*luWf2.shadowCount)return;
   const unsigned r=luWf2.qShadow[t];
   const F3 o=mk(*luWf2Rec(r,0),*luWf2Rec(r,1),*luWf2Rec(r,2));
   const F3 d=mk(*luWf2Rec(r,3),*luWf2Rec(r,4),*luWf2Rec(r,5));
@@ -4767,7 +4781,7 @@ extern "C" __global__ void LU_WF2_TRAV_BOUNDS pt_wf2_shadow(LU_TRACE_KPARAMS){
 #if LU_WF2_ONLY == 6
 extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_regen(LU_TRACE_KPARAMS){
   const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
-  if(t>=*luWf2.deadCount)return;
+  if(luWf2.stop[0]||t>=*luWf2.deadCount)return;
   const unsigned p=luWf2.qDead[t];
   int px,py;luWf2Pixel(p,W,&px,&py);
   F3 L=luWf2Resolve(luWf2Get3(p,LU_WF2_OFF(L)),p);

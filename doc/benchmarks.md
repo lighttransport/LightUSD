@@ -542,3 +542,29 @@ process, which penalises WF2's many short launches more than one megakernel.
   gap is launch latency under contention.
 - WF2 costs ~190 MiB of path-state queues at 512²; lusdview still uses
   roughly half of Cycles' VRAM.
+
+### WF2 without per-iteration host waits (2026-12-15)
+
+The WF2 loop used to read the intersect queue sizes back to the host and wait
+for them after every bounce. On a shared GPU each wait emptied the stream and
+gave the time slice away. Now `pt_wf2_gate` decides on the GPU when the drain
+takes over, every later kernel returns at once, and the host queues
+iterations in chunks of 4, reading the stop flag of the previous chunk while
+the next one runs. Images are bit-identical at a fixed sample batch
+(`LUSDVIEW_RT_SAMPLE_BATCH=8`; with the adaptive batch the faster launches
+pick other batch sizes, which changes per-launch camera jitter).
+
+Same node and settings as above (`cuab2.sh`, 512², 64 spp, interleaved, min of 3;
+GPU still shared):
+
+| scene | WF2 before | WF2 now | megakernel |
+|---|---|---|---|
+| graph | 17.6 | 15.1 | 15.1 |
+| gold | 49.5 | 45.8 | 68.0 |
+| bubblegum | 77.0 | 72.2 | 144.1 |
+| stress512 | 28.0 | 25.3 | — |
+
+Within an iteration, the gap between kernels is now 0.4 µs (median, nsys).
+The remaining idle time (about 10% of the graph render) falls between kernels
+where the other process's time slices land; the megakernel absorbs the same
+slices inside its kernel.

@@ -622,6 +622,12 @@ void CudaRayTracer::freeRuntime() {
     if (wf2Buffer_) cuMemFree(static_cast<CUdeviceptr>(wf2Buffer_));
     wf2Buffer_ = 0;
     wf2BufferBytes_ = 0;
+    if (wf2HostStop_) cuMemFreeHost(wf2HostStop_);
+    wf2HostStop_ = nullptr;
+    for (void*& e : wf2Events_) {
+      if (e) cuEventDestroy(reinterpret_cast<CUevent>(e));
+      e = nullptr;
+    }
     if (greenCtx_) {
       using PfnGreenCtxDestroy = CUresult (*)(void*);
       if (auto destroy = reinterpret_cast<PfnGreenCtxDestroy>(CudaDriverSymbol("cuGreenCtxDestroy")))
@@ -997,6 +1003,23 @@ void CudaRayTracer::bindWf2() {
       CUDA_SUCCESS)
     return;
   wf2Drain_ = drain;
+  CUfunction gate = nullptr;
+  if (cuModuleGetFunction(&gate, reinterpret_cast<CUmodule>(pathModule_), "pt_wf2_gate") !=
+      CUDA_SUCCESS)
+    return;
+  wf2Gate_ = gate;
+  if (!wf2HostStop_) {
+    void* host = nullptr;
+    if (cuMemAllocHost(&host, 2 * 2 * sizeof(unsigned)) != CUDA_SUCCESS) return;
+    wf2HostStop_ = static_cast<unsigned*>(host);
+  }
+  for (void*& e : wf2Events_) {
+    CUevent ev = nullptr;
+    if (!e) {
+      if (cuEventCreate(&ev, CU_EVENT_DISABLE_TIMING) != CUDA_SUCCESS) return;
+      e = ev;
+    }
+  }
   int blocksPerSm = 0, sms = 0;
   CUdevice dev = 0;
   if (cuOccupancyMaxActiveBlocksPerMultiprocessor(&blocksPerSm, drain, 64, 0) != CUDA_SUCCESS ||
@@ -1033,7 +1056,7 @@ bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
   const size_t recBytes = cap * 2 * 12 * 4;
   const size_t slotBytes = cap * 4;
   enum { kLean, kFull, kShade, kShadow, kDead, kCounters };
-  const size_t need = stateBytes + recBytes + 2 * slotBytes + 6 * slotBytes + kCounters * 4;
+  const size_t need = stateBytes + recBytes + 2 * slotBytes + 6 * slotBytes + kCounters * 4 + 8;
   if (wf2BufferBytes_ < need) {
     if (wf2Buffer_) cuMemFree(static_cast<CUdeviceptr>(wf2Buffer_));
     wf2Buffer_ = 0;
@@ -1049,6 +1072,7 @@ bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
                                      q0 + 3 * slotBytes /* 2 slots */, q0 + 5 * slotBytes};
   const uint64_t counts = q0 + 6 * slotBytes;
   auto count = [&](int i) { return counts + 4u * static_cast<uint64_t>(i); };
+  const uint64_t stop = counts + 4u * kCounters;  // 2 words (LuWf2.stop)
   static Wf2Desc desc;  // static: the copies below are asynchronous
   desc.state = state; desc.rec = rec; desc.sample = sample; desc.kind = kind;
   desc.qLean = queue[kLean]; desc.qFull = queue[kFull]; desc.qShade = queue[kShade];
@@ -1058,7 +1082,8 @@ bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
   desc.cap = static_cast<unsigned>(cap);
   desc.leanOk = sceneMaybeCutouts_ ? 0 : 1;
   desc.tilesX = tilesX;
-  desc.pad = 0;
+  desc.stop = stop;
+  desc.drainAt = wf2DrainThreads_;
   for (uint64_t var : wf2Vars_)
     if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(var), &desc, sizeof(Wf2Desc), stream),
             "bind"))
@@ -1100,7 +1125,9 @@ bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
   (void)kNone;
   // Kinds and record flags start clear: slots past the image's edge (whole
   // tiles) are never written, and pt_wf2_compact scans every slot.
-  if (!ok(cuMemsetD32Async(static_cast<CUdeviceptr>(kind), 0, cap, stream), "reset") ||
+  // The stop flags first: the compactions below return while one is set.
+  if (!ok(cuMemsetD32Async(static_cast<CUdeviceptr>(stop), 0, 2, stream), "reset") ||
+      !ok(cuMemsetD32Async(static_cast<CUdeviceptr>(kind), 0, cap, stream), "reset") ||
       !ok(cuMemsetD32Async(static_cast<CUdeviceptr>(recFlags), 0, 2 * cap, stream), "reset") ||
       !reset(0, kCounters) ||
       !ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wf2Kernels_[0]), gx, gy, 1, 8, 8, 1, 0,
@@ -1109,28 +1136,40 @@ bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
       !regen() ||  // pixels whose first sample ended at once
       !intersectQueues())
     return false;
-  unsigned live[2] = {};
-  for (int iteration = 0; iteration < (1 << 20); ++iteration) {
-    if (!ok(cuMemcpyDtoHAsync(live, static_cast<CUdeviceptr>(count(kLean)), sizeof(live), stream),
-            "count") ||
-        !ok(cuStreamSynchronize(stream), "sync"))
+  // The host never waits between iterations: pt_wf2_gate decides on the
+  // GPU when the drain takes over, and every kernel after that returns at
+  // once. The host queues iterations in chunks and, while the GPU runs one
+  // chunk, reads the stop flag the chunk before left: the stream never
+  // empties, so a GPU shared with other work keeps this context's time
+  // slices (a wait per iteration handed them away every bounce).
+  const unsigned drainBlocks = (wf2DrainThreads_ + 63) / 64;
+  auto iteration = [&]() {
+    return ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wf2Gate_), 1, 1, 1, 1, 1, 1, 0, stream,
+                             nullptr, nullptr),
+              "gate") &&
+           ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wf2Drain_), drainBlocks, 1, 1, 64, 1, 1,
+                             0, stream, args, nullptr),
+              "drain") &&
+           launch1d(4, blocks1d, "intersect lean") && launch1d(1, blocks1d, "intersect") &&
+           reset(kShade, 2) && compact(kind, kAll, kKindShade, cap, kShade) &&
+           launch1d(2, blocks1d, "shade") &&
+           compact(recFlags, kRecEmit | kRecVisible, kRecEmit, 2 * cap, kShadow) &&
+           launch1d(shadowKernel, 2 * blocks1d, "shadow") && regen() && intersectQueues();
+  };
+  constexpr int kChunk = 4;
+  for (int chunk = 0; chunk < (1 << 18); ++chunk) {
+    for (int i = 0; i < kChunk; ++i)
+      if (!iteration()) return false;
+    const int slot = chunk & 1;
+    CUevent ev = reinterpret_cast<CUevent>(wf2Events_[slot]);
+    if (!ok(cuMemcpyDtoHAsync(wf2HostStop_ + 2 * slot, static_cast<CUdeviceptr>(stop), 4, stream),
+            "stop") ||
+        !ok(cuEventRecord(ev, stream), "event"))
       return false;
-    const unsigned n = live[0] + live[1];
-    if (n == 0) break;
-    if (n <= wf2DrainThreads_) {
-      if (!ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wf2Drain_), (n + 63) / 64, 1, 1, 64, 1,
-                             1, 0, stream, args, nullptr),
-              "drain"))
-        return false;
-      break;
-    }
-    if ((live[0] && !launch1d(4, (live[0] + 63) / 64, "intersect lean")) ||
-        (live[1] && !launch1d(1, (live[1] + 63) / 64, "intersect")) ||
-        !reset(kShade, 2) || !compact(kind, kAll, kKindShade, cap, kShade) ||
-        !launch1d(2, blocks1d, "shade") ||
-        !compact(recFlags, kRecEmit | kRecVisible, kRecEmit, 2 * cap, kShadow) ||
-        !launch1d(shadowKernel, 2 * blocks1d, "shadow") || !regen() || !intersectQueues())
-      return false;
+    if (chunk == 0) continue;
+    const int prev = slot ^ 1;
+    if (!ok(cuEventSynchronize(reinterpret_cast<CUevent>(wf2Events_[prev])), "sync")) return false;
+    if (wf2HostStop_[2 * prev]) break;
   }
   return true;
 }
