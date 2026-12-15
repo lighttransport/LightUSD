@@ -17,6 +17,7 @@
 #include "displacement_bake.hh"
 #include "log.hh"
 #include "lightrt_mtlx_bridge.hh"
+#include "mtlx_graph_slots.hh"
 #include "rt_scene_build.hh"  // Node, Inst, HostScene, BuildHostScene (shared)
 
 #if defined(_MSC_VER)
@@ -122,7 +123,8 @@ bool CompileHipStage(const char* source, const char* sourceName, const char* sta
     if (err) *err = std::string("hiprtcCreateProgram failed for ") + sourceName;
     return false;
   }
-  std::vector<std::string> optStore{"-ffast-math"};
+  // LU_GRAPH_SLOTTED: dMatGraph_ holds SlotMaterialGraph rows.
+  std::vector<std::string> optStore{"-ffast-math", "-DLU_GRAPH_SLOTTED"};
   if (define && *define) optStore.push_back(define);
   if (std::strcmp(stage, "path") == 0 && PhaseProfileEnabled()) optStore.push_back("-DLU_PHASE_PROFILE");
   // The path phases read their scene inputs from luPtScene (PtScene above)
@@ -600,8 +602,15 @@ bool HipRayTracer::build(const DrawScene& scene, size_t maxTris,
   if (!up(hs.matBase.data(), hs.matBase.size() * sizeof(float), &dMatBase_)) return false;
   if (!up(hs.matLightRt.data(), hs.matLightRt.size() * sizeof(float),
           &dMatLightRt_)) return false;
-  if (!up(hs.matGraph.data(), hs.matGraph.size() * sizeof(float),
-          &dMatGraph_)) return false;
+  {
+    std::vector<float> slotted(hs.matGraph.size());
+    for (int material = 0; material < hs.numMats; ++material) {
+      const size_t base = static_cast<size_t>(material) * static_cast<size_t>(kRtMaterialGraphFloats);
+      if (base + kRtMaterialGraphFloats > hs.matGraph.size()) break;
+      SlotMaterialGraph(&hs.matGraph[base], &slotted[base]);
+    }
+    if (!up(slotted.data(), slotted.size() * sizeof(float), &dMatGraph_)) return false;
+  }
   {
     std::vector<HostGeomPropDesc> desc;
     std::vector<float> values;

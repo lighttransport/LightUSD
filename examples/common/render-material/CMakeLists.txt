@@ -7,6 +7,7 @@ add_library(lightusd_render_material STATIC
   lightrt_mtlx_graph_phases.cc
   mtlx_graph_opt.cc
   lightrt_mtlx_pack.cc
+  mtlx_graph_slots.cc
   raster_surface.cc
   lightrt_mtlx_texture.c
   ${mtlx_dir}/color.c

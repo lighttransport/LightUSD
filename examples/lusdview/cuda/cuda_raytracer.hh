@@ -175,6 +175,8 @@ class CudaRayTracer {
   uint32_t graphOps_[4]{};       // graph ops the scene uses (bit op)
   uint32_t shadeOps_[4]{~0u, ~0u, ~0u, ~0u};  // ops of the loaded shade program
   bool liveSource_{false};       // kernels were live-reloaded from a file
+  int graphSlots_{1};            // most value slots a scene graph needs
+  int shadeSlots_{0};            // LU_GRAPH_SLOTS of the loaded shade program
   void specializeWf2Shade();
   unsigned* wf2HostStop_{nullptr};  // pinned: stop flags read back per chunk
   void* wf2Events_[2]{};

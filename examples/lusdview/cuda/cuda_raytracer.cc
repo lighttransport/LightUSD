@@ -37,6 +37,7 @@
 #include "displacement_bake.hh"
 #include "log.hh"
 #include "lightrt_mtlx_bridge.hh"
+#include "mtlx_graph_slots.hh"
 #include "rt_scene_build.hh"  // Node, Inst, HostScene, BuildHostScene (shared)
 #if defined(LUSDVIEW_HAVE_OPTIX)
 #include "lusdview_optix_device_ir.hh"
@@ -292,7 +293,7 @@ std::string CacheKey(int nvrtcMajor, int nvrtcMinor, int compileArch,
   // The source hash normally invalidates PTX, but an explicit schema keeps a
   // loadable kernel compiled against an older argument/record contract from
   // surviving an ABI migration through copied or otherwise stale caches.
-  constexpr const char* kCacheSchema = "lusdview-cuda-ptx-v4";  // v4: path stage LU_PT_GLOBAL
+  constexpr const char* kCacheSchema = "lusdview-cuda-ptx-v5";  // v5: LU_GRAPH_SLOTTED
   uint64_t hash = UINT64_C(14695981039346656037);
   hash = HashBytes(hash, kKernelSrc, std::strlen(kKernelSrc));
   const std::string settings = std::string(kCacheSchema) + ":" +
@@ -434,7 +435,8 @@ bool CompileKernelStage(const char* source, const char* sourceName,
   const bool pathStage = std::strcmp(stage.name, "path") == 0 ||
                          std::strncmp(stage.name, "path-wf2", 8) == 0 ||
                          std::strncmp(stage.name, "wf2-", 4) == 0;
-  std::vector<const char*> opts = {arch.c_str(), "--use_fast_math", stage.define};
+  std::vector<const char*> opts = {arch.c_str(), "--use_fast_math", stage.define,
+                                   "-DLU_GRAPH_SLOTTED"};
   if (pathStage) opts.push_back("-DLU_PT_GLOBAL");
   for (const std::string& f : ExtraCompileFlags()) opts.push_back(f.c_str());
   for (const std::string& d : defines) opts.push_back(d.c_str());
@@ -930,7 +932,8 @@ bool CudaRayTracer::init(std::string* err) {
   pathKernel_ = results[1].function;
   for (int k = 0; k < kWf2StageCount; ++k) wfModules_[k] = results[kWfPhaseStage + k].module;
   bindWf2();
-  for (uint32_t& m : shadeOps_) m = ~0u;  // the all-ops shade program
+  for (uint32_t& m : shadeOps_) m = ~0u;
+  shadeSlots_ = 0;  // the all-ops shade program
   liveSource_ = false;
   kernelGeneration_ = 1;
   for (int i = 0; i < ActiveKernelStages(); ++i) {
@@ -1061,11 +1064,12 @@ void CudaRayTracer::specializeWf2Shade() {
   if (!wf2Ready_ || liveSource_ || !wfModules_[1] || compileArch_ <= 0) return;
   if (const char* e = std::getenv("LUSDVIEW_CUDA_WF2_SPECIALIZE"))
     if (std::atoi(e) == 0) return;
-  if (std::equal(graphOps_, graphOps_ + 4, shadeOps_)) return;
-  char name[96];
-  std::snprintf(name, sizeof(name), "wf2-shade-ops-%08x%08x%08x%08x", graphOps_[3], graphOps_[2],
-                graphOps_[1], graphOps_[0]);
+  if (std::equal(graphOps_, graphOps_ + 4, shadeOps_) && shadeSlots_ == graphSlots_) return;
+  char name[112];
+  std::snprintf(name, sizeof(name), "wf2-shade-ops-%08x%08x%08x%08x-s%d", graphOps_[3],
+                graphOps_[2], graphOps_[1], graphOps_[0], graphSlots_);
   std::vector<std::string> defines;
+  defines.push_back("-DLU_GRAPH_SLOTS=" + std::to_string(graphSlots_));
   for (int i = 0; i < 4; ++i) {
     char d[40];
     std::snprintf(d, sizeof(d), "-DLU_GOPS_%d=0x%08xu", i, graphOps_[i]);
@@ -1115,8 +1119,9 @@ void CudaRayTracer::specializeWf2Shade() {
   }
   cuModuleUnload(reinterpret_cast<CUmodule>(previous));
   std::copy(graphOps_, graphOps_ + 4, shadeOps_);
-  LOGI("CUDA WF2 shade program for the scene's graph ops (%s, %.0f ms)",
-       cached ? "cached" : "compiled",
+  shadeSlots_ = graphSlots_;
+  LOGI("CUDA WF2 shade program for the scene's graph ops, %d value slots (%s, %.0f ms)",
+       graphSlots_, cached ? "cached" : "compiled",
        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
            .count());
 }
@@ -1345,6 +1350,7 @@ bool CudaRayTracer::reloadKernel(const std::string& sourcePath,
   bindWf2();
   liveSource_ = true;  // shade specialization compiles the built-in source
   for (uint32_t& m : shadeOps_) m = ~0u;
+  shadeSlots_ = 0;
   CUmodule replacement = modules[0];
   CUfunction replacementKernel = functions[0];
   CUmodule previous = reinterpret_cast<CUmodule>(module_);
@@ -1547,8 +1553,18 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
   if (!up(hs.matBase.data(), hs.matBase.size() * sizeof(float), &dMatBase_)) return false;
   if (!up(hs.matLightRt.data(), hs.matLightRt.size() * sizeof(float),
           &dMatLightRt_)) return false;
-  if (!up(hs.matGraph.data(), hs.matGraph.size() * sizeof(float),
-          &dMatGraph_)) return false;
+  {
+    // Slotted rows (LU_GRAPH_SLOTTED, every CUDA program): values in
+    // liveness-allocated slots instead of one per node.
+    std::vector<float> slotted(hs.matGraph.size());
+    graphSlots_ = 1;
+    for (int material = 0; material < hs.numMats; ++material) {
+      const size_t base = static_cast<size_t>(material) * static_cast<size_t>(kRtMaterialGraphFloats);
+      if (base + kRtMaterialGraphFloats > hs.matGraph.size()) break;
+      graphSlots_ = std::max(graphSlots_, SlotMaterialGraph(&hs.matGraph[base], &slotted[base]));
+    }
+    if (!up(slotted.data(), slotted.size() * sizeof(float), &dMatGraph_)) return false;
+  }
   sceneHasMaterialGraphs_ = false;
   graphMaterials_ = 0;
   for (int material = 0; material < hs.numMats; ++material) {

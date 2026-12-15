@@ -600,3 +600,23 @@ scheduling.
 Full stress scene (4K textures, `--vram-budget 4`, 64 spp, bench.py, one run):
 lusdview WF2 24.7 ms/spp (was 28.0; peak VRAM 3976 MiB) against Cycles CUDA 17.8
 (7056 MiB). The gap went from 1.6× to 1.4×.
+
+### Slotted graph values (2026-12-15)
+
+The CUDA/HIP interpreter used `values[node]` (64 F4s, 1 KB per thread), and
+`ptResolveMaterial` copied every route into `gr[49]` (784 B). Now
+`SlotMaterialGraph` (`mtlx_graph_slots.cc`) gives each node a
+liveness-allocated slot on the host. It also resolves the bump source and keeps
+`values[node]` for ramp, flake and matrix graphs. Routes are read straight
+from the slots. The specialized shade program sizes `values[]` to the
+scene's most slots (stress512 6, graph 3, gold/bubblegum 2). The shade stack
+went from ~4.3 KB to 912 B. Images are bit-identical.
+
+CUDA node, 512², 16 spp, fixed batch 8, ms/spp:
+
+| scene | before | after |
+|---|---|---|
+| stress512 | 25.6 | 23.0 |
+| graph | 15.4 | 13.6 |
+| gold | 45.8 | 38.6 |
+| bubblegum | 70.3 | 62.9 |
