@@ -4646,6 +4646,43 @@ __device__ void luWf2Load(LU_TH PtPath* S,unsigned p){luWf2Move(S,p,0);}
 __device__ void luWf2Store(unsigned p,LU_TH PtPath* S){luWf2Move(S,p,1);}
 // One PtPath word of a slot, read or written on its own (the lean kernels).
 #define LU_WF2_OFF(m) ((int)(((const char*)&((PtPath*)0)->m-(const char*)0)>>2))
+// luWf2Move for pt_wf2_shade, which never reads the camera ray or the splat
+// fields (regeneration and ptPathSplat/ptPathIntersect do) and only WRITES
+// the subsurface walk state (entering a walk): those words move only while
+// the path is in a walk (a walk ends with inSubsurface cleared, so out of a
+// walk they are dead). About a quarter fewer state words to load, store and
+// hold in registers.
+__device__ __forceinline__ bool luWf2ShadeNever(int w){
+  return (w>=LU_WF2_OFF(camO)&&w<LU_WF2_OFF(gsTime)+1)||w==LU_WF2_OFF(gsReady)||w==LU_WF2_OFF(gsT);
+}
+__device__ __forceinline__ bool luWf2ShadeWalk(int w){
+  return (w>=LU_WF2_OFF(sssSt)&&w<LU_WF2_OFF(sssColor)+3)||w==LU_WF2_OFF(subsurfaceG);
+}
+__device__ __forceinline__ void luWf2MoveShade(LU_TH PtPath* S,unsigned p,int toPool){
+  const unsigned cap=luWf2.cap;unsigned* g=luWf2.state+p;
+  unsigned* s=(unsigned*)S;
+  const int wWalk=LU_WF2_OFF(inSubsurface);
+  if(!toPool)s[wWalk]=g[(size_t)wWalk*cap];
+  const bool walk=S->inSubsurface!=0;
+#pragma unroll
+  for(int i=0;i<LU_WF2_HEAD_WORDS;++i){
+    if(i==wWalk&&!toPool)continue;
+    if(luWf2ShadeNever(i))continue;
+    if(luWf2ShadeWalk(i)&&!walk)continue;
+    if(toPool)g[(size_t)i*cap]=s[i];else s[i]=g[(size_t)i*cap];
+  }
+  const int d=S->mediumDepth;
+#pragma unroll
+  for(int k=0;k<8;++k){
+    if(k>d)break;
+    const int w[12]={LU_WF2_HEAD_WORDS+3*k,LU_WF2_HEAD_WORDS+3*k+1,LU_WF2_HEAD_WORDS+3*k+2,
+                     LU_WF2_HEAD_WORDS+24+3*k,LU_WF2_HEAD_WORDS+24+3*k+1,LU_WF2_HEAD_WORDS+24+3*k+2,
+                     LU_WF2_HEAD_WORDS+48+3*k,LU_WF2_HEAD_WORDS+48+3*k+1,LU_WF2_HEAD_WORDS+48+3*k+2,
+                     LU_WF2_HEAD_WORDS+72+k,LU_WF2_HEAD_WORDS+80+k,LU_WF2_HEAD_WORDS+88+k};
+#pragma unroll
+    for(int f=0;f<12;++f){const int x=w[f];if(toPool)g[(size_t)x*cap]=s[x];else s[x]=g[(size_t)x*cap];}
+  }
+}
 __device__ __forceinline__ unsigned* luWf2W(unsigned p,int word){
   return luWf2.state+(size_t)word*luWf2.cap+p;
 }
@@ -4910,7 +4947,7 @@ extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_shade(LU_TRACE_KPARAMS){
   const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
   if(luWf2.stop[0]||t>=*luWf2.shadeCount)return;
   const unsigned p=luWf2.qShade[t];
-  PtPath S;luWf2Load(&S,p);
+  PtPath S;luWf2MoveShade(&S,p,0);
   PtShadeIn X;X.neeDeferOn=0;X.neeDefer=mk(0.f,0.f,0.f);
   const F3 clear=luPtScene.clear;
   int ir=S.stage;
@@ -4933,7 +4970,7 @@ extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_shade(LU_TRACE_KPARAMS){
     const unsigned r=p;
     *luWf2Rec(r,9)=X.neeDefer.x;*luWf2Rec(r,10)=X.neeDefer.y;*luWf2Rec(r,11)=X.neeDefer.z;
   }
-  luWf2Store(p,&S);
+  luWf2MoveShade(&S,p,1);
   luWf2.kind[p]=luWf2NextKind(S.alive!=0,S.inSubsurface!=0);
 }
 #endif
