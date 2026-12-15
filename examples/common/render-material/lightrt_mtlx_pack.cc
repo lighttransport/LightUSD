@@ -35,7 +35,7 @@ void StoreUvVec4Rows(const DrawUvXformCPU& uv, float* dst) {
 }
 }  // namespace
 
-void RouteSemanticTextures(DrawMaterialCPU *mat) {
+void RouteSemanticTextures(DrawMaterialCPU *mat, bool keepNativeSlots) {
   if (!mat) return;
   using Node = MaterialXGraphNodeCPU;
   using Op = MaterialXGraphOpCPU;
@@ -47,6 +47,7 @@ void RouteSemanticTextures(DrawMaterialCPU *mat) {
   std::vector<std::pair<DrawTexSampleCPU, int>> coordinates;
   const auto route = [&](int lane, const DrawTexSampleCPU &sample) {
     if (sample.tex < 0 || graph.output[lane] >= 0) return;
+    if (keepNativeSlots && sample.isPtex) return;
     int coord = -1;
     for (const auto &entry : coordinates) {
       const auto &old = entry.first;
@@ -123,14 +124,14 @@ void RouteSemanticTextures(DrawMaterialCPU *mat) {
   route(0, mat->baseColorSample);
   route(1, mat->metallicSample);
   route(2, mat->roughnessSample);
-  route(3, mat->opacitySample);
+  if (!keepNativeSlots) route(3, mat->opacitySample);
   route(4, mat->emissiveSample);
   const bool had_normal_route = graph.output[5] >= 0;
-  route(5, mat->normalSample);
+  if (!keepNativeSlots) route(5, mat->normalSample);
   // The normal route's tangent basis must follow the UV set that feeds its
   // normal map. Only the semantic fallback knows that here; an authored graph
   // keeps its primary-set tangent.
-  if (!had_normal_route && mat->normalSample.tex >= 0)
+  if (!keepNativeSlots && !had_normal_route && mat->normalSample.tex >= 0)
     graph.normal_uv_set = mat->normalSample.uvSet;
   route(10, mat->specularColorSample);
   route(13, mat->coatWeightSample);

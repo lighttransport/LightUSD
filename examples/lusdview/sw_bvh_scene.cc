@@ -42,7 +42,7 @@ void BuildSwBvhMaterialData(const std::vector<DrawMaterialCPU>& materials,
   for (size_t i = 0; i < materials.size(); ++i) {
     // UsdPreviewSurface slots become image routes, as in rt_scene_build.cc.
     DrawMaterialCPU routed = materials[i];
-    RouteSemanticTextures(&routed);
+    RouteSemanticTextures(&routed, /*keepNativeSlots=*/true);
     PackMaterialXGraphRuntime(routed, &out->graphRows[i * kRtMaterialGraphFloats],
                               &table.sourceToTable);
   }

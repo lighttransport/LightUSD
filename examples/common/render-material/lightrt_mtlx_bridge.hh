@@ -222,7 +222,11 @@ void PackMaterialXGraphRuntime(
 
 // Descriptor ray shaders consume semantic texture inputs through graph routes.
 // Fill any missing routes from the legacy material texture slots.
-void RouteSemanticTextures(DrawMaterialCPU* mat);
+// keepNativeSlots: leave the normal-map and opacity slots and Ptex textures
+// to the renderer's own slot sampling (lusdview's tracers: the normal map's
+// tangent frame follows its UV set there, the alpha mask/cutout tests read
+// the opacity slot, and an image node cannot sample a Ptex atlas). lusdrender, which has no slot path, routes them all.
+void RouteSemanticTextures(DrawMaterialCPU* mat, bool keepNativeSlots = false);
 
 // Raster uses a bounded per-material image table rather than the RT scene-wide
 // texture table. Image-node texture ids are rewritten to local slots [0, 7].

@@ -2339,7 +2339,7 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
     // UV transform (UsdTransform2d), channel and scale/bias, including the
     // emissive slot ptResolveMaterial would not otherwise sample.
     DrawMaterialCPU routed = scene.materials[i];
-    RouteSemanticTextures(&routed);
+    RouteSemanticTextures(&routed, /*keepNativeSlots=*/true);
     const DrawMaterialCPU& dm = routed;
     PackRtMaterialConstants(dm, &out->matPbr[i * 6], &out->matBase[i * 3],
                             &out->matLightRt[i * kLightRtOpenPBRFloats]);

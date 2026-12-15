@@ -11439,7 +11439,7 @@ void VulkanRenderer::rebuildRtTextureTable() {
       // graph does not drive become image routes, so the emissive texture
       // and UsdTransform2d reach the path tracer.
       DrawMaterialCPU routed = rtMaterialsCpu_[i];
-      RouteSemanticTextures(&routed);
+      RouteSemanticTextures(&routed, /*keepNativeSlots=*/true);
       PackMaterialXGraphRuntime(routed, &matGraph_[i * kRtMaterialGraphFloats],
                                 &textures.sourceToTable);
     }
@@ -12267,7 +12267,7 @@ void VulkanRenderer::rebuildTlas() {
         // graph does not drive become image routes, so the emissive texture
         // and UsdTransform2d reach the path tracer.
         DrawMaterialCPU routed = rtMaterialsCpu_[i];
-        RouteSemanticTextures(&routed);
+        RouteSemanticTextures(&routed, /*keepNativeSlots=*/true);
         PackMaterialXGraphRuntime(routed, &matGraph_[i * kRtMaterialGraphFloats],
                                   &rtTextures.sourceToTable);
       }
