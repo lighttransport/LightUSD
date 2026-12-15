@@ -636,3 +636,21 @@ graph 13.7/13.6, gold 38.8/38.9, bubblegum 62.7/62.7 ms/spp, before/after).
 Decoding and dispatch are not the shade kernel's cost. It stays at 255
 registers with a 912 B stack, bound by memory latency on path state and
 texture reads.
+
+### Lean shade state (CUDA) and HIP check (2026-12-15)
+
+- CUDA WF2 shade now moves only the path-state words it uses: the camera ray
+  and splat fields never, the subsurface walk state only while in a walk.
+  CUDA node 16 spp ms/spp: stress512 23.1 → 21.8, graph 13.6 → 12.7, gold 39.1 →
+  36.9, bubblegum 62.9 → 61.3. Images differ only in multiply-add rounding
+  (bit-identical with `--fmad=false`).
+- HIP (RX 9070 XT, 32 CUs via `HSA_CU_MASK`, megakernel, 512², 64 spp, best of 3,
+  ms/pass): the slotted graph values and the removed route copy, against
+  602d95540. Images are bit-identical.
+
+| scene | before | after |
+|---|---|---|
+| graph | 11.5 | 10.2 |
+| gold | 45.8 | 44.3 |
+| bubblegum | 106.6 | 98.0 |
+| stress512 | 28.0 | 24.5 |
