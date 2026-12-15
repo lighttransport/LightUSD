@@ -1096,6 +1096,11 @@ struct DrawTextureCPU {
   bool compressedFinal{false};
   DrawCompressedImageCPU compressed;
   bool isUdim{false};
+  // Texcoord convention of the UDIM tiles' users. lusdview flips V at load
+  // (v = 1 - v_usd, images top row first): tile row floor(1 - v). A caller
+  // that keeps USD's v and stores rows bottom-up (lusdrender's CUDA and GL
+  // paths) sets this: tile row floor(v).
+  bool udimUsdRows{false};
   std::vector<DrawUdimTileCPU> udimTiles;
   std::array<int, 100> udimLayer{};
   int udimTileWidth{0};

@@ -744,6 +744,19 @@ if(UNIX AND NOT APPLE AND TARGET lusdview)
                          PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
                                     LABELS "lusdview;hip"
                                     RESOURCE_LOCK lusdview_gpu)
+    # Texcoord transforms (UsdTransform2d, MaterialX place2d) and UDIM tiles
+    # (MaterialX image and UsdPreviewSurface) probed against the specs.
+    foreach(_backend hip cuda)
+      add_test(
+        NAME lusdview-texcoord-udim-${_backend}
+        COMMAND ${LUSDR_PYTHON}
+                "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/check-texcoord-udim.py"
+                "$<TARGET_FILE:lusdview>" "${PROJECT_SOURCE_DIR}" "--${_backend}")
+      set_tests_properties(lusdview-texcoord-udim-${_backend}
+                           PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600
+                                      LABELS "lusdview;${_backend};materialx"
+                                      RESOURCE_LOCK lusdview_gpu)
+    endforeach()
   endif()
 
   add_test(

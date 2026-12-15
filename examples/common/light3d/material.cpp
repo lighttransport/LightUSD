@@ -643,16 +643,21 @@ vec3 kindColor(int k) {
 }
 
 vec4 sampleUdim(sampler2DArray tex, int slot, vec2 uv, vec4 missing) {
-    ivec2 tile = ivec2(floor(uv));
+    // UDIM tile rows count up in USD's v. lusdview's texcoords are flipped
+    // (v = 1 - v_usd, images top row first): row floor(1 - v), in-tile
+    // v + row. LUT entries offset by 1000 mark USD's v (row floor(v)).
+    bool usdRows = texelFetch(uUdimLutAtlas, ivec2(0, slot), 0).r >= 999;
+    ivec2 tile = ivec2(floor(uv.x), floor(usdRows ? uv.y : 1.0 - uv.y));
     int idx = tile.x + tile.y * 10;
-    if (idx < 0 || idx >= 100) {
+    if (tile.x < 0 || tile.x > 9 || idx < 0 || idx >= 100) {
         return missing;
     }
-    int layer = texelFetch(uUdimLutAtlas, ivec2(idx, slot), 0).r;
+    int layer = texelFetch(uUdimLutAtlas, ivec2(idx, slot), 0).r - (usdRows ? 1000 : 0);
     if (layer < 0) {
         return missing;
     }
-    return texture(tex, vec3(fract(uv), float(layer)));
+    float tv = usdRows ? uv.y - float(tile.y) : uv.y + float(tile.y);
+    return texture(tex, vec3(uv.x - float(tile.x), tv, float(layer)));
 }
 
 vec4 sampleRoutedUdim(int route, int slot, vec2 uv, vec4 missing) {

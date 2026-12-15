@@ -89,8 +89,12 @@ void RouteSemanticTextures(DrawMaterialCPU *mat) {
     }
     Node image;
     image.op = Op::Image;
-    image.input[0] = coord;
-    image.value[2][3] = 0.0f;  // image UVs come from input 0
+    // Input 0 is the image's fallback (a missing UDIM tile, an unresolved
+    // texture): the slot default, black. The UVs come from input 1.
+    image.value[0][0] = image.value[0][1] = image.value[0][2] = 0.0f;
+    image.value[0][3] = 1.0f;
+    image.input[1] = coord;
+    image.value[2][3] = 1.0f;  // image UVs come from input 1
     image.textureId = sample.tex;
     image.isUdim = sample.isUdim;
     image.uvOffset[0] = sample.uv.tx;

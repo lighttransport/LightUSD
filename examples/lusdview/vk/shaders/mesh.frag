@@ -249,12 +249,16 @@ vec3 kindColor(int k) {
 }
 
 vec4 sampleUdim(sampler2DArray tex, int slot, vec2 uv, vec4 missing) {
-  ivec2 tile = ivec2(floor(uv));
+  // UDIM tile rows count up in USD's v. lusdview's texcoords are flipped
+  // (v = 1 - v_usd): row floor(1 - v), in-tile v + row. Atlas G set: USD's v
+  // (row floor(v), in-tile v - row).
+  bool usdRows = texelFetch(uUdimLutAtlas, ivec2(0, slot), 0).g > 0.5;
+  ivec2 tile = ivec2(floor(uv.x), floor(usdRows ? uv.y : 1.0 - uv.y));
   int idx = tile.x + tile.y * 10;
-  if (idx < 0 || idx >= 100) return missing;
+  if (tile.x < 0 || tile.x > 9 || idx < 0 || idx >= 100) return missing;
   int layer = int(texelFetch(uUdimLutAtlas, ivec2(idx, slot), 0).r * 255.0 + 0.5) - 1;
   if (layer < 0) return missing;
-  return texture(tex, vec3(fract(uv), float(layer)));
+  return texture(tex, vec3(uv.x - float(tile.x), usdRows ? uv.y - float(tile.y) : uv.y + float(tile.y), float(layer)));
 }
 
 vec4 sampleGraphImage(int slot, float udimRow, vec2 uv, vec4 missing) {
@@ -341,13 +345,17 @@ vec4 mtlxSample2DLevel(sampler2D tex, vec2 uv, int level,
 
 vec4 mtlxSampleUDIMLevel(sampler2DArray tex, int slot, vec2 uv, int level,
                          int transferCorrection, vec4 missing) {
-  ivec2 tile = ivec2(floor(uv));
+  // UDIM tile rows count up in USD's v. lusdview's texcoords are flipped
+  // (v = 1 - v_usd): row floor(1 - v), in-tile v + row. Atlas G set: USD's v
+  // (row floor(v), in-tile v - row).
+  bool usdRows = texelFetch(uUdimLutAtlas, ivec2(0, slot), 0).g > 0.5;
+  ivec2 tile = ivec2(floor(uv.x), floor(usdRows ? uv.y : 1.0 - uv.y));
   int idx = tile.x + tile.y * 10;
-  if (idx < 0 || idx >= 100) return missing;
+  if (tile.x < 0 || tile.x > 9 || idx < 0 || idx >= 100) return missing;
   int layer = int(texelFetch(uUdimLutAtlas, ivec2(idx, slot), 0).r * 255.0 + 0.5) - 1;
   if (layer < 0) return missing;
   ivec2 size = textureSize(tex, level).xy;
-  vec2 localUv = fract(uv);
+  vec2 localUv = vec2(uv.x - float(tile.x), usdRows ? uv.y - float(tile.y) : uv.y + float(tile.y));
   vec2 p = localUv * vec2(size) - 0.5;
   ivec2 p0 = ivec2(floor(p));
   ivec2 p1 = p0 + ivec2(1);

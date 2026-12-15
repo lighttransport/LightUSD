@@ -479,13 +479,16 @@ vec4 swSampleTexture(int id, vec2 uv, vec2 duvdx, vec2 duvdy,
   if (id < 0 || id >= int(texDescs.length())) return missing;
   RtTexDesc td = texDescs[id];
   if (td.isUdim != 0) {
-    ivec2 tile = ivec2(floor(uv));
+    // UDIM tile row: floor(1 - v) for flipped texcoords (isUdim 1, v = 1 -
+    // v_usd), floor(v) for USD's v (isUdim 2). See luUdimTile.
+    const bool usdRows = td.isUdim == 2;
+    ivec2 tile = ivec2(floor(uv.x), floor(usdRows ? uv.y : 1.0 - uv.y));
     int lut = tile.x + tile.y * 10;
-    if (lut < 0 || lut >= 100) return missing;
+    if (tile.x < 0 || tile.x > 9 || lut < 0 || lut >= 100) return missing;
     int tileId = td.udimLayer[lut];
     if (tileId < 0 || tileId >= int(texDescs.length())) return missing;
     td = texDescs[tileId];
-    uv = fract(uv);
+    uv = vec2(uv.x - float(tile.x), usdRows ? uv.y - float(tile.y) : uv.y + float(tile.y));
   }
   if (td.width <= 0 || td.height <= 0) return missing;
   vec2 sourceUv = uv;
@@ -511,13 +514,16 @@ vec4 swSampleGraphTexture(int id, vec2 uv, uint face, vec4 missing,
   if (id < 0 || id >= int(texDescs.length())) return missing;
   RtTexDesc td = texDescs[id];
   if (td.isUdim != 0) {
-    ivec2 tile = ivec2(floor(uv));
+    // UDIM tile row: floor(1 - v) for flipped texcoords (isUdim 1, v = 1 -
+    // v_usd), floor(v) for USD's v (isUdim 2). See luUdimTile.
+    const bool usdRows = td.isUdim == 2;
+    ivec2 tile = ivec2(floor(uv.x), floor(usdRows ? uv.y : 1.0 - uv.y));
     int lut = tile.x + tile.y * 10;
-    if (lut < 0 || lut >= 100) return missing;
+    if (tile.x < 0 || tile.x > 9 || lut < 0 || lut >= 100) return missing;
     int tileId = td.udimLayer[lut];
     if (tileId < 0 || tileId >= int(texDescs.length())) return missing;
     td = texDescs[tileId];
-    uv = fract(uv);
+    uv = vec2(uv.x - float(tile.x), usdRows ? uv.y - float(tile.y) : uv.y + float(tile.y));
   }
   if (td.width <= 0 || td.height <= 0) return missing;
   if (td.isPtex != 0 && td.imageSlot >= 0 &&

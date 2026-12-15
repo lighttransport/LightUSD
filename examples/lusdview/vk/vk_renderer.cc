@@ -6117,6 +6117,8 @@ bool VulkanRenderer::updateUdimLookupAtlasRow(int row,
     const int layer = tex.udimLayer[static_cast<size_t>(i)];
     rgba[static_cast<size_t>(i) * 4] =
         static_cast<uint8_t>(layer >= 0 ? std::min(layer + 1, 255) : 0);
+    // G: the texture's users keep USD's v (udimUsdRows; shaders read entry 0).
+    rgba[static_cast<size_t>(i) * 4 + 1] = tex.udimUsdRows ? 255 : 0;
     rgba[static_cast<size_t>(i) * 4 + 3] = 255;
   }
   VkBuffer staging = VK_NULL_HANDLE;

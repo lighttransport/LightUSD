@@ -239,6 +239,22 @@ __device__ __noinline__ F4 sampleTexLevel(LU_DEV const unsigned char* texels, LU
   F4 b=mk4(c01.x+(c11.x-c01.x)*tx,c01.y+(c11.y-c01.y)*tx,c01.z+(c11.z-c01.z)*tx,c01.w+(c11.w-c01.w)*tx);
   return mk4(a.x+(b.x-a.x)*ty,a.y+(b.y-a.y)*ty,a.z+(b.z-a.z)*ty,a.w+(b.w-a.w)*ty);
 }
+// The UDIM tile a hit's UV falls in, and the UV within that tile. Tiles
+// count rows up in USD's v. isUdim 1: texcoords arrive flipped (v = 1 -
+// v_usd, images top row first; lusdview), tile row floor(1 - v), local
+// v + row. isUdim 2: USD's v with rows stored bottom-up (lusdrender), tile
+// row floor(v), local v - row.
+__device__ __forceinline__ bool luUdimTile(LU_DEV const TexDesc* td,int numTex,float u,float v,
+                                           LU_TH int* tileId,LU_TH float* tu,LU_TH float* tv){
+  const bool usdRows=td->isUdim==2;
+  const float rowF=floorf(usdRows?v:1.f-v),colF=floorf(u);
+  const int lut=(int)colF+(int)rowF*10;
+  if (colF<0.f || colF>9.f || lut<0 || lut>=100) return false;
+  const int id=td->udimLayer[lut];
+  if (id<0 || id>=numTex) return false;
+  *tileId=id;*tu=u-colF;*tv=usdRows?v-rowF:v+rowF;
+  return true;
+}
 __device__ __noinline__ F4 sampleTexRGBAFallbackLod(LU_DEV const unsigned char* texels,
                                       LU_DEV const TexDesc* tex, int numTex, int id,
                                       float u, float v, float lod, F4 missing,
@@ -249,12 +265,9 @@ __device__ __noinline__ F4 sampleTexRGBAFallbackLod(LU_DEV const unsigned char* 
   LU_DEV const TexDesc* td=&tex[id];
   int baseId=id;
   if (td->isUdim) {
-    int tileU=(int)floorf(u), tileV=(int)floorf(v);
-    int lut=tileU+tileV*10;
-    if (lut<0 || lut>=100) return missing;
-    int tileId=td->udimLayer[lut];
-    if (tileId<0 || tileId>=numTex) return missing;
-    baseId=tileId; td=&tex[tileId]; u=u-floorf(u); v=v-floorf(v);
+    int tileId;float tu,tv;
+    if (!luUdimTile(td,numTex,u,v,&tileId,&tu,&tv)) return missing;
+    baseId=tileId; td=&tex[tileId]; u=tu; v=tv;
   }
   if (td->width<=0 || td->height<=0) return missing;
   float cl=fminf(fmaxf(lod,0.f),(float)((td->mipCount>0?td->mipCount:1)-1));
@@ -712,10 +725,9 @@ __device__ float textureLod(LU_DEV const TexDesc* tex, int numTex, int id,
   if (!tex || id<0 || id>=numTex) return 0.f;
   LU_DEV const TexDesc* td=&tex[id];
   if (td->isUdim) {
-    int lut=(int)floorf(u)+(int)floorf(v)*10;
-    if (lut<0 || lut>=100 || td->udimLayer[lut]<0 ||
-        td->udimLayer[lut]>=numTex) return 0.f;
-    td=&tex[td->udimLayer[lut]];
+    int tileId;float tu,tv;
+    if (!luUdimTile(td,numTex,u,v,&tileId,&tu,&tv)) return 0.f;
+    td=&tex[tileId];
   }
   float rho=uvFootprint*(float)(td->width>td->height?td->width:td->height);
   float lod=log2f(fmaxf(rho,1.f));

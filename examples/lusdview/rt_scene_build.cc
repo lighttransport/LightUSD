@@ -1127,7 +1127,7 @@ void BuildHostTextureTable(const std::vector<DrawTextureCPU>& sourceTextures,
       virtualTex.wrapS = tex.wrapS;
       virtualTex.wrapT = tex.wrapT;
       virtualTex.srgb = tex.srgb ? 1 : 0;
-      virtualTex.isUdim = 1;
+      virtualTex.isUdim = tex.udimUsdRows ? 2 : 1;  // kernel luUdimTile
       for (int& layer : virtualTex.udimLayer) layer = -1;
       const int virtualId = static_cast<int>(out->textures.size());
       out->textures.push_back(virtualTex);
@@ -2333,7 +2333,14 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
                : -1;
   };
   for (size_t i = 0; i < scene.materials.size(); ++i) {
-    const DrawMaterialCPU& dm = scene.materials[i];
+    // The path tracer reads texture slots through graph routes (as
+    // lusdrender): RouteSemanticTextures turns each UsdPreviewSurface slot a
+    // graph does not already drive into image nodes with the slot's UV set,
+    // UV transform (UsdTransform2d), channel and scale/bias, including the
+    // emissive slot ptResolveMaterial would not otherwise sample.
+    DrawMaterialCPU routed = scene.materials[i];
+    RouteSemanticTextures(&routed);
+    const DrawMaterialCPU& dm = routed;
     PackRtMaterialConstants(dm, &out->matPbr[i * 6], &out->matBase[i * 3],
                             &out->matLightRt[i * kLightRtOpenPBRFloats]);
     PackMaterialXGraphRuntime(

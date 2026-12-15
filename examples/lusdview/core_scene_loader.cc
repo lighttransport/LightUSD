@@ -4192,10 +4192,19 @@ void FillCoreSample(const tydn::RenderTexture& rt, DrawTexSampleCPU* smp,
                     const std::string& uv0Name = std::string(),
                     const std::string& uv1Name = std::string()) {
   smp->uvSet = ResolveUvSet(rt, uv0Name, uv1Name);
+  // UsdTransform2d in USD's uv: rotate(in * scale) + translation (rotation
+  // counterclockwise). The renderers' texcoords are flipped (v' = 1 - v, see
+  // the V flip above), so apply it conjugated by the flip F(u, v) = (u, 1 - v):
+  // F M F negates the off-diagonal terms and moves the translation. Applied
+  // to v' directly, a rotation turned the wrong way and a v translation moved
+  // the wrong way (scales alone came out right).
   const float c = std::cos(rt.rotation), s = std::sin(rt.rotation);
-  smp->uv.m00 = c * rt.scale.x; smp->uv.m01 = -s * rt.scale.y;
-  smp->uv.m10 = s * rt.scale.x; smp->uv.m11 =  c * rt.scale.y;
-  smp->uv.tx = rt.offset.x; smp->uv.ty = rt.offset.y;
+  const float a00 = c * rt.scale.x, a01 = -s * rt.scale.y;
+  const float a10 = s * rt.scale.x, a11 = c * rt.scale.y;
+  smp->uv.m00 = a00; smp->uv.m01 = -a01;
+  smp->uv.m10 = -a10; smp->uv.m11 = a11;
+  smp->uv.tx = rt.offset.x + a01;
+  smp->uv.ty = 1.0f - a11 - rt.offset.y;
   smp->scale[0] = rt.scale_value.x; smp->scale[1] = rt.scale_value.y;
   smp->scale[2] = rt.scale_value.z; smp->scale[3] = rt.scale_value.w;
   smp->bias[0] = rt.bias.x; smp->bias[1] = rt.bias.y;
