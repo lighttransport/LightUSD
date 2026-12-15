@@ -1032,6 +1032,9 @@ void CudaRayTracer::bindWf2() {
   if (cuModuleGetFunction(&scan, lean, "pt_wf2_sort_scan") != CUDA_SUCCESS ||
       cuModuleGetFunction(&scatter, lean, "pt_wf2_sort_scatter") != CUDA_SUCCESS)
     return;
+  CUfunction route = nullptr;
+  if (cuModuleGetFunction(&route, lean, "pt_wf2_route") != CUDA_SUCCESS) return;
+  wf2Route_ = route;
   wf2SortScan_ = scan;
   wf2SortScatter_ = scatter;
   wf2Ready_ = true;
@@ -1153,7 +1156,9 @@ bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
                              1, 1, 0, stream, nullptr, nullptr), "sort scatter") ||
           !ok(cuMemsetD32Async(static_cast<CUdeviceptr>(sortCount), 0,
                                static_cast<size_t>(numBuckets), stream), "reset"))) ||
-        !launch1d(2, blocks1d, "shade") || !launch1d(shadowKernel, 2 * blocks1d, "shadow") ||
+        !launch1d(2, blocks1d, "shade") ||
+        !ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wf2Route_), blocks1d, 1, 1, 64, 1, 1, 0,
+                           stream, nullptr, nullptr), "route") || !launch1d(shadowKernel, 2 * blocks1d, "shadow") ||
         !launch1d(6, blocks1d, "regen"))
       return false;
     cur = 1 - cur;

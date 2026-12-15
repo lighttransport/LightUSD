@@ -20,6 +20,15 @@
 #if defined(LU_WF2_ONLY) && (LU_WF2_ONLY == 4 || LU_WF2_ONLY == 5)
 #define LU_NO_CUTOUT 1
 #endif
+// The path-step phases that take PtPath*/PtShadeIn*: out of line (one copy
+// for the megakernel's several callers), inlined in the pt_wf2_shade
+// program, where each has one call site: the state then lives in registers
+// instead of local memory.
+#if defined(LU_WF2_ONLY) && LU_WF2_ONLY == 2
+#define LU_PT_PHASE __forceinline__
+#else
+#define LU_PT_PHASE __noinline__
+#endif
 #if defined(LU_WF2_ONLY) && !defined(LU_STAGE_PATH_WF2)
 #define LU_STAGE_PATH_WF2 1
 #endif
@@ -1939,7 +1948,7 @@ __device__ F3 ptFresnelOpenPbr(float c,F3 f0,LU_TH const PtMat* s){
             s->specularColor.y*fdi+(fm.y-s->specularColor.y*fdi)*mt,
             s->specularColor.z*fdi+(fm.z-s->specularColor.z*fdi)*mt);
 }
-__device__ __noinline__ F3 ptEvaluateReflection(PtMat s,F3 n,F3 coatN,F3 v,F3 l,
+__device__ LU_PT_PHASE F3 ptEvaluateReflection(PtMat s,F3 n,F3 coatN,F3 v,F3 l,
     F3 diffuseC,F3 f0,F3 sheenC,F3 coatF0,float coatWeight,
     float diffuseP,float glossyP,float coatP,
     LU_TH float* pdf){
@@ -1990,7 +1999,7 @@ __device__ F3 ptObservedToScatterAlbedo(F3 observed,float g){
             ptObservedToScatterChannel(observed.z,g));
 }
 
-__device__ __noinline__ PtMat ptResolveMaterial(
+__device__ LU_PT_PHASE PtMat ptResolveMaterial(
     int tri,float bu,float bv,int hitInst,bool front LU_SPL(LU_DEV const float* cols)
     LU_SPL(LU_DEV const int* mats) LU_SPL(LU_DEV const int* backMats)
     LU_SPL(LU_DEV const float* matPbr) LU_SPL(LU_DEV const float* matLightRt) LU_SPL(LU_DEV const float* matGraph)
@@ -2551,7 +2560,7 @@ __device__ __noinline__ void ptPathSplat(LU_TH PtPath* S,LU_DEV const float* gsS
 // Path step phase 1b: a ray leaving the scene (ptPathIntersect returned 3)
 // picks up the environment, MIS-weighted against its BSDF sample. Ends the
 // path.
-__device__ __noinline__ void ptPathMiss(LU_TH PtPath* S LU_SPL(LU_DEV const float* lightParams) LU_SPL(int numLights),F3 clear
+__device__ LU_PT_PHASE void ptPathMiss(LU_TH PtPath* S LU_SPL(LU_DEV const float* lightParams) LU_SPL(int numLights),F3 clear
     LU_SPL(LU_DEV const unsigned char* texels) LU_SPL(LU_DEV const TexDesc* textures) LU_SPL(int numTextures)){ LU_PTL(LU_DEV const float* lightParams,lightParams) LU_PTL(int numLights,numLights) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) 
       if(!S->inSubsurface){float mis=S->previousDelta?1.f:ptPowerHeuristic(S->previousBsdfPdf,S->previousEnvironmentPdf<0.f?ptEnvironmentPdf(lightParams,numLights LU_SAL(clear),S->previousEnvDir LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures),S->environmentWeightTotal):S->previousEnvironmentPdf);S->L=add(S->L,scale(ptMul(S->beta,ptEnvironment(lightParams,numLights,S->rd LU_SAL(clear) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures),S->bounce==0)),mis));}
   S->alive=0;
@@ -2560,7 +2569,7 @@ __device__ __noinline__ void ptPathMiss(LU_TH PtPath* S LU_SPL(LU_DEV const floa
 // Path step phase 1: closest hit, light/environment/splat hits, media and
 // the subsurface walk. 1 = a surface to shade (S->hit*), 0 = bounce done,
 // 2 = deferred on a graph cutout (wavefront only; *S must be discarded).
-__device__ __noinline__ int ptPathArrive(LU_TH PtPath* S LU_PT_PARAMS,float gsTime){LU_PT_LOCALS 
+__device__ LU_PT_PHASE int ptPathArrive(LU_TH PtPath* S LU_PT_PARAMS,float gsTime){LU_PT_LOCALS 
     // Path step phase 1a: light/splat hits, the miss and media along the
     // segment ptPathIntersect traced (outside a subsurface walk). 1 = a
     // surface to shade, 3 = missed (ptPathMiss), 0 = bounce done.
@@ -2719,7 +2728,7 @@ __device__ __noinline__ int ptPathIntersect(LU_TH PtPath* S LU_PT_PARAMS,float g
 }
 
 // Path step phase 2: hit geometry, material resolve, shading normals.
-__device__ __noinline__ int ptPathMaterial(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_PT_PARAMS,float gsTime){LU_PT_LOCALS 
+__device__ LU_PT_PHASE int ptPathMaterial(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_PT_PARAMS,float gsTime){LU_PT_LOCALS 
     int tri=S->hitTri,ii=S->hitInst;float bu=S->hitU,bv=S->hitV,t=S->hitT;
     F3 p=add(S->ro,scale(S->rd,t));LU_DEV const float* tv=&tris[tri*9];
     F3 p0=xfPt(insts[ii].o2w,mk(tv[0],tv[1],tv[2]));F3 p1=xfPt(insts[ii].o2w,mk(tv[3],tv[4],tv[5]));F3 p2=xfPt(insts[ii].o2w,mk(tv[6],tv[7],tv[8]));
@@ -2789,7 +2798,7 @@ __device__ __noinline__ int ptPathMaterial(LU_TH PtPath* S,LU_TH PtShadeIn* X LU
 // Path step phase 3a: emission and light sampling (shadow ray), with the
 // light-sampled MIS contribution handed to phase 3b in X->nee*.
 // 1 = continue to ptPathShadeBsdf, 0 = bounce done, 2 = deferred cutout.
-__device__ __noinline__ int ptPathShadeLight(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_PT_PARAMS,float gsTime){LU_PT_LOCALS 
+__device__ LU_PT_PHASE int ptPathShadeLight(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_PT_PARAMS,float gsTime){LU_PT_LOCALS 
     PtMat m=X->m;F3 p=X->p,n=X->n,geomN=X->geomN,coatN=X->coatN;bool front=X->front!=0;int ii=X->ii;(void)front;
     S->L=add(S->L,ptMul(S->beta,m.emission));
     bool dielectricDelta=m.transmission>.999f&&m.metal<.001f&&m.rough<=.021f&&m.coatWeight<=0.f;
@@ -2877,7 +2886,7 @@ __device__ __noinline__ int ptPathShadeLight(LU_TH PtPath* S,LU_TH PtShadeIn* X 
 // Path step phase 3b: lobe weights, light-sample MIS resolve, environment
 // NEE (sample, shadow ray); the lobe weights go to phase 3c in X->lb_*.
 // 1 = continue to ptPathShadeBsdf, 0 = bounce done, 2 = deferred cutout.
-__device__ __noinline__ int ptPathShadeEnv(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_PT_PARAMS,float gsTime){LU_PT_LOCALS 
+__device__ LU_PT_PHASE int ptPathShadeEnv(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_PT_PARAMS,float gsTime){LU_PT_LOCALS 
     PtMat m=X->m;F3 p=X->p,n=X->n,geomN=X->geomN,coatN=X->coatN;bool front=X->front!=0;int ii=X->ii;(void)front;
     bool dielectricDelta=m.transmission>.999f&&m.metal<.001f&&m.rough<=.021f&&m.coatWeight<=0.f;
     bool neeMisPending=X->neePending!=0;F3 neeMisC=X->neeC,neeMisDir=X->neeDir;float neeMisLightPdf=X->neePdf;
@@ -2943,7 +2952,7 @@ __device__ __noinline__ int ptPathShadeEnv(LU_TH PtPath* S,LU_TH PtShadeIn* X LU
 // Path step phase 3c: BSDF/subsurface sampling, roulette.
 // 0 = bounce done (BSDF sampling traces no rays, so it never defers).
 // Path step phase 3c tail: path weight, roulette, next ray. 0 = bounce done.
-__device__ __noinline__ int ptPathBsdfFinish(LU_TH PtPath* S,F3 w,F3 nd,F3 p,F3 geomN,float side
+__device__ LU_PT_PHASE int ptPathBsdfFinish(LU_TH PtPath* S,F3 w,F3 nd,F3 p,F3 geomN,float side
     LU_SPL(int maxDepth) LU_SPL(int rrDepth),unsigned lightMask){ LU_PTL(int maxDepth,maxDepth) LU_PTL(int rrDepth,rrDepth) 
     S->beta=ptMul(S->beta,w);if(ptMax(S->beta)<1e-5f){S->alive=0;return 0;}
     bool transmissionRoulette=false;
@@ -2961,7 +2970,7 @@ __device__ __noinline__ int ptPathBsdfFinish(LU_TH PtPath* S,F3 w,F3 nd,F3 p,F3 
     return 0;
 }
 
-__device__ __noinline__ int ptPathShadeBsdf(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_PT_PARAMS,float gsTime){LU_PT_LOCALS 
+__device__ LU_PT_PHASE int ptPathShadeBsdf(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_PT_PARAMS,float gsTime){LU_PT_LOCALS 
     PtMat m=X->m;F3 p=X->p,n=X->n,geomN=X->geomN,coatN=X->coatN;bool front=X->front!=0;int ii=X->ii;(void)front;
     bool dielectricDelta=m.transmission>.999f&&m.metal<.001f&&m.rough<=.021f&&m.coatWeight<=0.f;
     F3 f0=X->lb_f0,diffuseC=X->lb_diffuseC,sheenC=X->lb_sheenC,coatF0=X->lb_coatF0,interfaceF=X->lb_interfaceF,subsurfaceC=X->lb_subsurfaceC,transmissionC=X->lb_transmissionC;
@@ -3070,7 +3079,7 @@ __device__ __noinline__ void ptPathShadowSplat(LU_TH PtPath* S,LU_TH PtShadeIn* 
 // BSDF evaluations the shading phases left in X (evFlags), so that
 // ptEvaluateReflection lives in one program. 0 = bounce done (the BSDF's own
 // reflection sample), 1 = continue.
-__device__ __noinline__ int ptPathEval(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_SPL(LU_DEV const float* lightParams)
+__device__ LU_PT_PHASE int ptPathEval(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_SPL(LU_DEV const float* lightParams)
     LU_SPL(int numLights),F3 clear LU_SPL(LU_DEV const unsigned char* texels) LU_SPL(LU_DEV const TexDesc* textures)
     LU_SPL(int numTextures) LU_SPL(int maxDepth) LU_SPL(int rrDepth),unsigned lightMask){ LU_PTL(LU_DEV const float* lightParams,lightParams) LU_PTL(int numLights,numLights) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(int maxDepth,maxDepth) LU_PTL(int rrDepth,rrDepth) 
   const int f=X->evFlags;X->evFlags=0;
@@ -5648,6 +5657,18 @@ __constant__ LuWf2 luWf2;
 #else
 #define LU_WF2_BOUNDS
 #endif
+// The traversal kernels' own cap (pt_wf2_intersect_lean, pt_wf2_shadow):
+// 12 blocks of 64 per SM, i.e. at most 80 registers. On an RTX 5060 Ti
+// (ncu, 1 spp) it beat no cap and 16 or 24 blocks on graph (8.33 ms against
+// 8.88) and stress512 (14.0 ms against 16.3). 0: no cap.
+#ifndef LU_WF2_TRAV_MIN_BLOCKS
+#define LU_WF2_TRAV_MIN_BLOCKS 12
+#endif
+#if LU_WF2_TRAV_MIN_BLOCKS > 0
+#define LU_WF2_TRAV_BOUNDS __launch_bounds__(64, LU_WF2_TRAV_MIN_BLOCKS)
+#else
+#define LU_WF2_TRAV_BOUNDS
+#endif
 // Shadow record words: origin, direction, tmax, flags, light index, the
 // radiance it adds when visible.
 #define LU_WF2_REC_WORDS 12
@@ -5745,8 +5766,7 @@ __device__ int luWf2Emit(LU_TH PtPath* S,LU_TH PtShadeIn* X,unsigned p,int slot)
   *luWf2Rec(r,3)=X->shD.x;*luWf2Rec(r,4)=X->shD.y;*luWf2Rec(r,5)=X->shD.z;
   *luWf2Rec(r,6)=X->shT;*luWf2Rec(r,7)=__uint_as_float(flags);*luWf2Rec(r,8)=__int_as_float(X->shLi);
   *luWf2Rec(r,9)=c.x;*luWf2Rec(r,10)=c.y;*luWf2Rec(r,11)=c.z;
-  if((flags&LU_WF2_REC_VISIBLE)==0)luWf2Push(luWf2.qShadow,luWf2.shadowCount,r);
-  X->shFlags=0;
+  X->shFlags=0;  // pt_wf2_route queues the record's ray
   return 1;
 }
 // Adds the slot's resolved shadow records to L (light, then environment) and
@@ -5803,15 +5823,24 @@ extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_intersect(LU_TRACE_KPARAMS){
   const unsigned p=luWf2.qFullIn[t];
   PtPath S;luWf2Load(&S,p);
   S.L=luWf2Resolve(S.L,p);
-  S.stage=ptPathIntersect(&S,0.f);
+  // A subsurface walk step that scatters (0, alive) shades nothing: take
+  // its bounce here (ptPathStep's ++bounce and depth test) and step again,
+  // rather than a shade launch and two state copies per step.
+  for(;;){
+    S.stage=ptPathIntersect(&S,0.f);
+    if(S.stage!=0)break;
+    if(S.alive){++S.bounce;if(S.bounce>=luPtScene.maxDepth)S.alive=0;}
+    if(!S.alive)break;
+  }
   luWf2Store(p,&S);
+  if(S.stage==0){luWf2Push(luWf2.qDead,luWf2.deadCount,p);return;}  // the walk ended the path
   luWf2PushShade(p,S.stage==4||S.stage==1?S.hitTri:-1,mats);
 }
 #endif
 #if LU_WF2_ONLY == 4
 // ptPathIntersect for a path outside a subsurface walk in a scene without
 // splats (WF2's scenes): the closest hit, for ptPathArrive (4).
-extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_intersect_lean(LU_TRACE_KPARAMS){
+extern "C" __global__ void LU_WF2_TRAV_BOUNDS pt_wf2_intersect_lean(LU_TRACE_KPARAMS){
   const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
   if(t>=*luWf2.leanInCount)return;
   const unsigned p=luWf2.qLeanIn[t];
@@ -5828,6 +5857,23 @@ extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_intersect_lean(LU_TRACE_KPARAMS)
   *luWf2W(p,LU_WF2_OFF(hitGs))=(unsigned)-1;
   *luWf2W(p,LU_WF2_OFF(stage))=4u;
   luWf2PushShade(p,tri,mats);
+}
+// After pt_wf2_shade, which leaves out queue atomics (their latency stalls
+// its few resident warps): the shaded paths and their shadow records to
+// the next kernels' queues. Reads three state words and two record flags.
+extern "C" __global__ void pt_wf2_route(){
+  const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
+  if(t>=*luWf2.shadeCount)return;
+  const unsigned p=luWf2.qShadeRead[t];
+#pragma unroll
+  for(int slot=0;slot<2;++slot){
+    const unsigned r=(unsigned)slot*luWf2.cap+p;
+    const unsigned flags=__float_as_uint(*luWf2Rec(r,7));
+    if((flags&LU_WF2_REC_EMIT)!=0&&(flags&LU_WF2_REC_VISIBLE)==0)
+      luWf2Push(luWf2.qShadow,luWf2.shadowCount,r);
+  }
+  if(*luWf2W(p,LU_WF2_OFF(alive)))luWf2PushNext(p,*luWf2W(p,LU_WF2_OFF(inSubsurface))!=0u);
+  else luWf2Push(luWf2.qDead,luWf2.deadCount,p);
 }
 // Bucket starts from the counts (one block; the counts are reset for the
 // next iteration).
@@ -5856,23 +5902,28 @@ extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_shade(LU_TRACE_KPARAMS){
   // ptPathStep after its ptPathIntersect (no splats in this program's scenes).
   if(ir==4)ir=ptPathArrive(&S,0.f);
   if(ir==3)ptPathMiss(&S,clear);
-  else if(ir&&ptPathMaterial(&S,&X,0.f)&&
-          ptPathShadeLight(&S,&X,0.f)&&ptPathEval(&S,&X,clear,insts[X.ii].directLightMask)&&luWf2Emit(&S,&X,p,0)&&
-          ptPathShadeEnv(&S,&X,0.f)&&ptPathEval(&S,&X,clear,insts[X.ii].directLightMask)&&luWf2Emit(&S,&X,p,1))
-    if(ptPathShadeBsdf(&S,&X,0.f)==3)ptPathEval(&S,&X,clear,insts[X.ii].directLightMask);
+  else if(ir&&ptPathMaterial(&S,&X,0.f)&&ptPathShadeLight(&S,&X,0.f)){
+    // ptPathStep's chain with one ptPathEval call site (inlined once):
+    // Eval, Emit light, ShadeEnv; Eval, Emit env, ShadeBsdf; Eval if it
+    // asks (3). A false Eval/ShadeEnv ends the bounce, ShadeBsdf's other
+    // results skip the last Eval.
+    for(int round=0;round<3;++round){
+      if(!ptPathEval(&S,&X,clear,insts[X.ii].directLightMask))break;
+      if(round==0){if(!(luWf2Emit(&S,&X,p,0)&&ptPathShadeEnv(&S,&X,0.f)))break;}
+      else if(round==1){if(!(luWf2Emit(&S,&X,p,1)&&ptPathShadeBsdf(&S,&X,0.f)==3))break;}
+    }
+  }
   if(S.alive){++S.bounce;if(S.bounce>=luPtScene.maxDepth)S.alive=0;}
   if(X.neeDeferOn){  // the light record's pending MIS term
     const unsigned r=p;
     *luWf2Rec(r,9)=X.neeDefer.x;*luWf2Rec(r,10)=X.neeDefer.y;*luWf2Rec(r,11)=X.neeDefer.z;
   }
-  luWf2Store(p,&S);
-  if(S.alive)luWf2PushNext(p,S.inSubsurface);
-  else luWf2Push(luWf2.qDead,luWf2.deadCount,p);
+  luWf2Store(p,&S);  // pt_wf2_route queues it by S.alive / S.inSubsurface
 }
 #endif
 
 #if LU_WF2_ONLY == 3 || LU_WF2_ONLY == 5
-extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_shadow(LU_TRACE_KPARAMS){
+extern "C" __global__ void LU_WF2_TRAV_BOUNDS pt_wf2_shadow(LU_TRACE_KPARAMS){
   const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
   if(t>=*luWf2.shadowCount)return;
   const unsigned r=luWf2.qShadow[t];

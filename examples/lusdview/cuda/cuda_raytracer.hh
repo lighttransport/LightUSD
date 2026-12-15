@@ -211,6 +211,7 @@ class CudaRayTracer {
   static constexpr int kWf2Kernels = 7;
   void* wf2SortScan_{nullptr};
   void* wf2SortScatter_{nullptr};
+  void* wf2Route_{nullptr};
   void* wf2Kernels_[kWf2Kernels]{};
   uint64_t wf2Vars_[kWf2Kernels]{};       // luWf2 in each kernel's module
   uint64_t wf2SceneVars_[kWf2Kernels]{};  // luPtScene in each kernel's module
