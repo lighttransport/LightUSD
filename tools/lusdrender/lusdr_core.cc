@@ -5119,6 +5119,12 @@ CameraFrame MakeUsdRecordCamera(const Bounds &bounds, lusdr::Axis up_axis,
 
 // Resolve the camera (named / autoframe / auto-fit) into ctx.camera and the
 // image height into ctx.height, from the current ctx.opt + ctx.bounds.
+void SetOrthographic(CameraFrame &c, float height, float aspect) {
+  c.ortho = true;
+  c.ymag = height;
+  c.xmag = height * std::max(aspect, 1.0e-6f);
+}
+
 void LookAtCamera(CameraFrame &c, const Vec3 &eye, const Vec3 &target, const Vec3 &up,
                   float fov_deg) {
   c.origin = eye;
@@ -5148,6 +5154,9 @@ void ResolveCameraCore(RenderContext &ctx) {
                   180.0 / 3.14159265358979323846);
     }
     LookAtCamera(ctx.camera, opt.look_eye, opt.look_target, opt.look_up, fov);
+    if (opt.look_ortho_height > 0.0f)
+      SetOrthographic(ctx.camera, opt.look_ortho_height,
+                      float(ctx.width) / float(std::max(height, 1)));
     ctx.height = height;
     return;
   }

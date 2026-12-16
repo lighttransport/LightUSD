@@ -87,14 +87,16 @@ Either way each frame is byte-identical to a single `-timecode t` render
 
 Time-sampled `visibility` is evaluated at the frame time.
 
-## Free camera (`-lookAt`, `-fov`)
+## Free camera (`-lookAt`, `-fov`, `-orthoHeight`)
 
 `-lookAt EX,EY,EZ TX,TY,TZ [UX,UY,UZ]` places a perspective camera at the eye
 looking at the target, with an optional up vector (default +Y). `-fov DEG` sets
-its vertical field of view; without it the auto-fit field of view is used. The
-free camera takes precedence over `-camera` and `-autoframe`. Without
-`-height`, the image is 16:9. The MCP `set_camera` and `orbit` tools place
-the camera the same way.
+its vertical field of view; without it the auto-fit field of view is used.
+`-orthoHeight H` makes it orthographic instead: H scene units tall, with the
+width from the image aspect. The free camera takes precedence over `-camera`
+and `-autoframe`. Without `-height`, the image is 16:9. The MCP `set_camera`
+(with `ortho_height` for an orthographic camera) and `orbit` tools place the
+camera the same way.
 
 ```sh
 lusdrender scene.usda out.png -w 640 -height 360 \
@@ -125,7 +127,8 @@ Tools:
   `notifications/progress` when the call has `_meta.progressToken`, and stops
   between frames on `notifications/cancelled`.
 - `set_resolution` {width, height}.
-- `set_camera` {eye, target, up, fov}, `orbit` {azimuth, elevation, distance}:
+- `set_camera` {eye, target, up, fov or ortho_height}, `orbit` {azimuth,
+  elevation, distance}:
   a free camera, kept across `set_time`. `autoframe`, `use_camera` {path} and
   `list_cameras` return to scene cameras.
 - `list_prims` {root, depth, type, limit}, `inspect_prim` {path, time}: prim

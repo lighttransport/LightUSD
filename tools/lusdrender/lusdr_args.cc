@@ -135,6 +135,8 @@ void PrintUsage(const char *prog) {
       << "  -camera <path|name>    Camera absolute path or camera name.\n"
       << "  -lookAt E T [U]        Free camera: eye, target, up as x,y,z.\n"
       << "  -fov DEG               Vertical field of view for -lookAt.\n"
+      << "  -orthoHeight H         Make the -lookAt camera orthographic, H scene\n"
+      << "                         units tall (width from the image aspect).\n"
       << "  -assetBaseDir <dir>    Resolve relative assets from this directory.\n"
       << "  -renderSettings <path> Select a UsdRender RenderSettings prim.\n"
       << "  --aov <color|depth|worldNormal|geometricNormal|shadingNormal|eyeNormal|primId|mtlxNode:NAME|mtlxDiffuseWeight|mtlxSpecularWeight|mtlxCoatWeight|mtlxTransmissionWeight> capture (.pfm for data)\n"
@@ -567,6 +569,15 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
         return false;
       }
       opt->look_fov_deg = float(f);
+    }
+    OPT_MATCH(a == "-orthoHeight" || a == "--orthoHeight") {
+      const char *v = need_value(a.c_str());
+      double h = 0.0;
+      if (!v || !ParseDoubleStrict(v, &h) || !(h > 0.0)) {
+        std::cerr << "-orthoHeight must be a positive height in scene units.\n";
+        return false;
+      }
+      opt->look_ortho_height = float(h);
     }
     OPT_MATCH(a == "-camera" || a == "--camera") {
       const char *v = need_value(a.c_str());
@@ -1585,6 +1596,10 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
     return false;
   }
 #endif
+  if (opt->look_ortho_height > 0.0f && !opt->look_at) {
+    std::cerr << "-orthoHeight needs -lookAt.\n";
+    return false;
+  }
   // Data AOVs are single-sample; only the look's implicit MSAA is waived.
   if (opt->usdrecord_look) {
     // usdrecord defaults: the camera light is always on (scene lights add to

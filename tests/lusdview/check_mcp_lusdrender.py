@@ -6,7 +6,8 @@ view (scene, time, camera, size) becomes a lusdrender command line that runs
 in process on a worker thread. This test renders through the tool, waits for
 the worker, and checks that the image is byte-identical to the returned
 command run through the lusdrender CLI. It also checks that a second render
-is refused while one is running.
+is refused while one is running, and that an orthographic viewer camera is
+rendered orthographic (-orthoHeight): doubling its height halves the object.
 
 usage: check_mcp_lusdrender.py LUSDVIEW LUSDRENDER MODEL OUTDIR
 Exits 77 (skip) when lusdview cannot start headless here.
@@ -63,6 +64,52 @@ def render_and_compare(client, lusdrender, out, name, look):
     return busy_refused
 
 
+def object_rows(path):
+    """Rows covered by the object (pixels unlike the corner), or None without
+    Pillow."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    image = Image.open(path).convert("RGB")
+    width, height = image.size
+    pixels = image.load()
+    background = pixels[0, 0]
+    rows = [y for y in range(height)
+            if any(max(abs(a - b) for a, b in zip(pixels[x, y], background)) > 8
+                   for x in range(width))]
+    return (rows[-1] - rows[0] + 1) if rows else 0
+
+
+def set_ortho(client, height):
+    camera = client.call("viewport", {"op": "get"})["camera"]
+    camera["projection"] = "orthographic"
+    camera["ortho_height"] = height
+    client.call("viewport", {"op": "set_camera", "camera": camera})
+
+
+def check_ortho(client, lusdrender, out):
+    rows = {}
+    for height in (6.0, 12.0):
+        set_ortho(client, height)
+        name = f"ortho-{height:g}"
+        render_and_compare(client, lusdrender, out, name, False)
+        command = client.call("lusdrender", {"op": "status"})["command"]
+        if "-orthoHeight" not in command or "-fov" in command:
+            raise RuntimeError(f"{name}: not rendered orthographic: {command}")
+        if abs(float(command[command.index("-orthoHeight") + 1]) - height) > 1e-4:
+            raise RuntimeError(f"{name}: wrong -orthoHeight: {command}")
+        rows[height] = object_rows(out / f"{name}.view.png")
+    if rows[6.0] is None:
+        print("note: Pillow unavailable; orthographic scale not measured")
+        return
+    ratio = rows[6.0] / max(rows[12.0], 1)
+    if not (rows[12.0] > 4 and abs(ratio - 2.0) <= 0.1):
+        raise RuntimeError(f"orthographic scale wrong: object {rows[6.0]} px tall "
+                           f"at height 6, {rows[12.0]} px at height 12")
+    print(f"ok   [ortho] object {rows[6.0]} px at height 6, {rows[12.0]} px at 12")
+
+
 def main():
     if len(sys.argv) != 5:
         print(__doc__)
@@ -94,6 +141,7 @@ def main():
                                       True)
         print("ok   second render refused while busy" if refused
               else "note: renders finished before a second request could overlap")
+        check_ortho(client, lusdrender, out)
         return 0
     except RuntimeError as exc:
         print(f"FAIL: {exc}")

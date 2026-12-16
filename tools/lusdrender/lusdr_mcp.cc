@@ -297,8 +297,10 @@ class Server {
         {{"width", integer}, {"height", integer}}));
     tools.push_back(Tool("set_camera",
         "Place a free camera at `eye` looking at `target` (optional `up`, vertical "
-        "`fov` in degrees). Kept across set_time until use_camera or autoframe.",
-        {{"eye", vec3}, {"target", vec3}, {"up", vec3}, {"fov", num}}, {"eye", "target"}));
+        "`fov` in degrees, or `ortho_height` in scene units for an orthographic "
+        "camera). Kept across set_time until use_camera or autoframe.",
+        {{"eye", vec3}, {"target", vec3}, {"up", vec3}, {"fov", num},
+         {"ortho_height", num}}, {"eye", "target"}));
     tools.push_back(Tool("orbit",
         "Free camera around the scene bounds centre: azimuth and elevation in degrees, "
         "distance in bounds radii (defaults 0, 20, 2.5).",
@@ -427,6 +429,8 @@ class Server {
       c.opt.width = w;
       c.opt.height = h;
       if (!manual_camera_) ResolveCameraCore(c);  // aspect-dependent framing
+      else if (c.camera.ortho && manual_ortho_)  // free ortho camera: refit width
+        SetOrthographic(c.camera, c.camera.ymag, float(w) / float(h));
     }
   }
 
@@ -554,6 +558,14 @@ class Server {
         fov = args["fov"].get<float>();
       }
       LookAtCamera(c.camera, eye, target, up, fov);
+      manual_ortho_ = false;
+      if (args.contains("ortho_height")) {
+        if (!args["ortho_height"].is_number() || args["ortho_height"].get<double>() <= 0.0)
+          Fail("ortho_height must be a positive height in scene units");
+        SetOrthographic(c.camera, args["ortho_height"].get<float>(),
+                        float(c.width) / float(std::max(c.height, 1)));
+        manual_ortho_ = true;
+      }
       manual_camera_ = true;
       return Text(SceneInfo()["camera"]);
     }
@@ -725,6 +737,7 @@ class Server {
   std::unique_ptr<RenderContext> ctx_;
   bool geom_animated_{false};
   bool manual_camera_{false};
+  bool manual_ortho_{false};  // set_camera with ortho_height (width follows the image)
   uint64_t serial_{0};
   std::mutex work_mu_;  // one tool call at a time
   std::mutex cancel_mu_;

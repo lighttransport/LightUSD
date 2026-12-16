@@ -798,6 +798,9 @@ struct Options {
   Vec3 look_target{0.0f, 0.0f, -1.0f};
   Vec3 look_up{0.0f, 1.0f, 0.0f};
   float look_fov_deg{0.0f};  // 0 = the auto-fit field of view
+  // -orthoHeight H: the -lookAt camera is orthographic, H scene units tall
+  // (width from the image aspect). 0 = perspective.
+  float look_ortho_height{0.0f};
   int width{960};
   int height{0};
   float fit_scale{1.8f};

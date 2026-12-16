@@ -7363,8 +7363,6 @@ std::vector<std::string> App::lusdrenderCommand(const std::string& scene,
   if (!cameraName_.empty()) {
     args.insert(args.end(), {"-camera", cameraName_});
   } else {
-    if (camera_.projection() == light3d::CameraProjection::Orthographic)
-      LOGW("lusdrender capture: orthographic viewer camera rendered as perspective");
     const light3d::Vec3 eye = camera_.eye();
     const light3d::Mat4 v = camera_.view();
     const light3d::Vec3 up{v.m[1], v.m[5], v.m[9]};
@@ -7372,8 +7370,22 @@ std::vector<std::string> App::lusdrenderCommand(const std::string& scene,
     const float dist = std::max(camera_.distance(), 1.0e-3f);
     const light3d::Vec3 target{eye.x + fwd.x * dist, eye.y + fwd.y * dist,
                                eye.z + fwd.z * dist};
-    args.insert(args.end(), {"-lookAt", vec(eye), vec(target), vec(up),
-                             "-fov", num(camera_.fovYDeg())});
+    // Vertical extent as the viewport draws it: proj().m[5] already includes
+    // any filmback conform scaling (1/tan(fovY/2), or 1/half-height when
+    // orthographic). The horizontal extent follows the capture's aspect.
+    const float m5 = std::max(camera_.proj(true).m[5], 1.0e-6f);
+    args.insert(args.end(), {"-lookAt", vec(eye), vec(target), vec(up)});
+    if (camera_.projection() == light3d::CameraProjection::Orthographic) {
+      double height = 2.0 / m5;
+      if (std::abs(height - camera_.orthographicHeight()) <
+          1.0e-6 * camera_.orthographicHeight())
+        height = camera_.orthographicHeight();  // no conform
+      args.insert(args.end(), {"-orthoHeight", num(height)});
+    } else {
+      double fov = 2.0 * std::atan(1.0 / m5) * 180.0 / 3.14159265358979323846;
+      if (std::abs(fov - camera_.fovYDeg()) < 1.0e-4) fov = camera_.fovYDeg();  // no conform
+      args.insert(args.end(), {"-fov", num(fov)});
+    }
   }
   args.insert(args.end(), lusdrenderArgs_.begin(), lusdrenderArgs_.end());
   return args;

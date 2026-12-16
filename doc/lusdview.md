@@ -262,14 +262,17 @@ With `--headless --screenshot`, `--capture-backend lusdrender` renders the
 screenshot with lusdrender's CPU path, in the viewer's process. It uses the
 viewer's scene, time (`--time`), capture size (`--size`) and camera: the named
 scene camera with `--camera`, otherwise the viewer's orbit camera passed as
-`-lookAt`/`-fov`. `--lusdrender-arg ARG` (repeatable) appends lusdrender
+`-lookAt` with `-fov`, or `-orthoHeight` when the viewer camera is
+orthographic. The field of view or height is the one the viewport draws,
+including any filmback conform. `--lusdrender-arg ARG` (repeatable) appends lusdrender
 options, for example `--lusdrender-arg -usdrecordLook`.
 
 lusdview logs the equivalent command line (`lusdrender capture: ...`); running
 it with the lusdrender CLI gives a byte-identical image. The ctest
 `lusdview-lusdrender-capture` checks this for a scene camera, the orbit camera,
-extra options and an animated scene. An orthographic viewer camera is rendered
-as perspective. The option needs a build with `LUSDVIEW_WITH_LUSDRENDER=ON`
+extra options and an animated scene; `lusdview-mcp-lusdrender` also covers an
+orthographic viewer camera. Lens shift on the orbit camera is not passed on.
+The option needs a build with `LUSDVIEW_WITH_LUSDRENDER=ON`
 (the default).
 
 ```sh

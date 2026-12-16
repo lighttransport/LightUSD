@@ -343,6 +343,8 @@ void ResolveCameraCore(RenderContext &ctx);
 // Place a perspective camera at eye looking at target (vertical fov in degrees).
 void LookAtCamera(CameraFrame &c, const Vec3 &eye, const Vec3 &target,
                   const Vec3 &up, float fov_deg);
+// Make c orthographic: height scene units tall, height * aspect wide.
+void SetOrthographic(CameraFrame &c, float height, float aspect);
 // Process-wide look switches the CPU path reads (sidedness, normals, Storm
 // look); set from the options before building a context.
 void ApplyCoreLookGlobals(const Options &opt);
