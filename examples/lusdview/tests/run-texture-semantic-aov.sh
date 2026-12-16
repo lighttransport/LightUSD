@@ -10,6 +10,7 @@ if [ "${LUSDVIEW_SEMANTIC_GENERATE_ONLY:-0}" != 1 ]; then
   [ -x "$BIN" ] || { echo "SKIP: lusdview not found"; exit "$SKIP"; }
 fi
 command -v python3 >/dev/null || { echo "SKIP: python3 missing"; exit "$SKIP"; }
+. "$(dirname "${BASH_SOURCE[0]}")/zip-fallback.sh"  # zip -0 via Python if zip is missing
 command -v zip >/dev/null || { echo "SKIP: zip missing"; exit "$SKIP"; }
 VK_DEVICE_ARGS=()
 if [ -n "${LUSDVIEW_VK_DEVICE:-}" ]; then

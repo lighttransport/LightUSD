@@ -94,8 +94,9 @@ for label, report, path in zip(("legacy", "core"), reports, sys.argv[3:5]):
 print("PASS: legacy/core native stereo capture contract")
 PY
 
-if command -v xvfb-run >/dev/null 2>&1; then
-  if xvfb-run -a env \
+. "$(dirname "${BASH_SOURCE[0]}")/gl-run.sh"
+if [ "$GL_RUN_OK" = 1 ]; then
+  if "${GL_RUN[@]}" env \
       XDG_CONFIG_HOME="$OUT/config-home" "$BIN" --core \
       --backend gl --frames 1 --size 64x48 --stereo \
       --camera /World/Rig/Left --render-report "$OUT/gl.json" \
@@ -129,7 +130,7 @@ PY
     exit 1
   fi
 
-  if xvfb-run -a env \
+  if "${GL_RUN[@]}" env \
       XDG_CONFIG_HOME="$OUT/config-home" "$BIN" --core \
       --backend vk --frames 1 --size 64x48 --stereo \
       --camera /World/Rig/Left --render-report "$OUT/vk-live.json" \
@@ -154,7 +155,7 @@ PY
     exit 1
   fi
 else
-  echo "INFO: OpenGL stereo leg skipped because xvfb-run is unavailable"
+  echo "INFO: OpenGL stereo leg skipped: no way to run OpenGL ($GL_RUN_DESC)"
 fi
 
 python3 "$ROOT/examples/lusdview/render-stereo.py" \
