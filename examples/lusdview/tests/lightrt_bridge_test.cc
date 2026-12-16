@@ -2454,6 +2454,47 @@ int main() {
       std::fprintf(stderr, "override texture cap not honored\n");
       return 1;
     }
+    // The 256-entry table matches the per-texel conversion it replaced, for
+    // every correction code and source encoding, on all 256 values.
+    lusdview::DrawTextureCPU ramp;
+    ramp.image.width = 256; ramp.image.height = 1; ramp.image.channels = 4;
+    ramp.image.data.resize(256u * 4u);
+    for (int v = 0; v < 256; ++v)
+      for (int c = 0; c < 4; ++c)
+        ramp.image.data[size_t(v) * 4u + size_t(c)] = uint8_t(c == 3 ? 255 - v : (v + 85 * c) & 255);
+    for (int srgb = 0; srgb < 2; ++srgb)
+      for (int corr = 1; corr <= 12; ++corr) {
+        ramp.srgb = srgb != 0;
+        lusdview::DrawTextureCPU got;
+        if (!lusdview::MaterialXBuildTransferOverrideTexture(ramp, corr, 1u << 20, &got)) {
+          std::fprintf(stderr, "override table: code %d not converted\n", corr);
+          return 1;
+        }
+        for (int v = 0; v < 256; ++v) {
+          float rgb[3];
+          for (int c = 0; c < 3; ++c) {
+            const float raw = ramp.image.data[size_t(v) * 4u + size_t(c)] / 255.0f;
+            rgb[c] = ramp.srgb ? (raw <= 0.04045f ? raw / 12.92f
+                                                  : std::pow((raw + 0.055f) / 1.055f, 2.4f))
+                               : raw;
+          }
+          lusdview::MaterialXGraphCorrectSampleTransfer(rgb, corr);
+          for (int c = 0; c < 4; ++c) {
+            uint8_t want = ramp.image.data[size_t(v) * 4u + size_t(c)];
+            if (c < 3) {
+              const float x = std::min(1.0f, std::max(0.0f, rgb[c]));
+              want = uint8_t((x <= 0.0031308f ? 12.92f * x
+                                              : 1.055f * std::pow(x, 1.0f / 2.4f) - 0.055f) *
+                                 255.0f + 0.5f);
+            }
+            if (got.image.data[size_t(v) * 4u + size_t(c)] != want) {
+              std::fprintf(stderr, "override table: code %d srgb %d value %d ch %d: %d != %d\n",
+                           corr, srgb, v, c, got.image.data[size_t(v) * 4u + size_t(c)], want);
+              return 1;
+            }
+          }
+        }
+      }
   }
 
   lusdview::DrawMaterialCPU fixedIdGraphMat;

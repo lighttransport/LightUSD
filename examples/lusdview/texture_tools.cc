@@ -49,6 +49,7 @@ void EncodeDomeLatlong(const float* equirectRgb, int width, int height,
 
 #if defined(LUSDVIEW_WITH_TEXTOOLS)
 #include <cstring>
+#include <array>
 #include <thread>
 #include <vector>
 
@@ -68,7 +69,10 @@ namespace lusdview {
 
 namespace {
 
+thread_local int tThreadBudget = 0;
+
 int TexToolsThreads() {
+  if (tThreadBudget > 0) return tThreadBudget;
   const unsigned hw = std::thread::hardware_concurrency();
   return static_cast<int>(hw > 8 ? 8 : hw);
 }
@@ -86,15 +90,13 @@ float LinearToSrgb(float c) {
 }
 
 const float* SrgbDecodeLut() {
-  static float lut[256];
-  static bool init = false;
-  if (!init) {
-    for (int i = 0; i < 256; ++i) {
-      lut[i] = SrgbToLinear(static_cast<float>(i) / 255.0f);
-    }
-    init = true;
-  }
-  return lut;
+  // Initialized once, thread-safe: texture workers call this concurrently.
+  static const std::array<float, 256> lut = [] {
+    std::array<float, 256> t{};
+    for (int i = 0; i < 256; ++i) t[size_t(i)] = SrgbToLinear(static_cast<float>(i) / 255.0f);
+    return t;
+  }();
+  return lut.data();
 }
 
 bool ValidRGBA8(const light3d::Image& img) {
@@ -106,6 +108,8 @@ bool ValidRGBA8(const light3d::Image& img) {
 }  // namespace
 
 bool TexToolsAvailable() { return true; }
+
+void TexToolsSetThreadBudget(int threads) { tThreadBudget = threads > 0 ? threads : 0; }
 
 bool TexToolsResizeRGBA8(light3d::Image* img, int dstW, int dstH, bool srgb,
                          std::string* err) {
@@ -811,6 +815,8 @@ bool TexToolsBuildMips(const light3d::Image&, const TexUsage&,
                        std::vector<light3d::Image>*) {
   return false;
 }
+
+void TexToolsSetThreadBudget(int) {}
 
 bool TexToolsBuildDomeIbl(const float* rgb, int width, int height,
                           bool highQuality, DomeIblCPU* out) {

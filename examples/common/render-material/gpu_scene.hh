@@ -1162,21 +1162,27 @@ inline bool MaterialXBuildTransferOverrideTexture(const DrawTextureCPU& src,
     return x <= 0.0031308f ? 12.92f * x
                            : 1.055f * std::pow(x, 1.0f / 2.4f) - 0.055f;
   };
+  // Decode, correction and encode act on each channel alone with the same
+  // function, so the per-texel result is a function of one 8-bit value: a
+  // 256-entry table computed by the same float operations gives the same
+  // bytes as converting every texel (a 4K map was ~100M powf calls).
+  uint8_t lut[256];
+  for (int v = 0; v < 256; ++v) {
+    const float raw = static_cast<float>(v) / 255.0f;
+    const float x = src.srgb ? decode(raw) : raw;
+    float rgb[3] = {x, x, x};
+    MaterialXGraphCorrectSampleTransfer(rgb, correction);
+    lut[v] = static_cast<uint8_t>(encode(rgb[0]) * 255.0f + 0.5f);
+  }
   *out = src;
   out->mipImages.clear();
   out->srgb = true;
   out->assetIdentifier = src.assetIdentifier + "#cs" + std::to_string(correction);
-  for (size_t i = 0; i < count; ++i) {
-    float rgb[3];
-    for (int c = 0; c < 3; ++c) {
-      const float raw = src.image.data[i * 4u + static_cast<size_t>(c)] / 255.0f;
-      rgb[c] = src.srgb ? decode(raw) : raw;
-    }
-    MaterialXGraphCorrectSampleTransfer(rgb, correction);
-    for (int c = 0; c < 3; ++c) {
-      out->image.data[i * 4u + static_cast<size_t>(c)] =
-          static_cast<uint8_t>(encode(rgb[c]) * 255.0f + 0.5f);
-    }
+  uint8_t* px = out->image.data.data();
+  for (size_t i = 0; i < count; ++i, px += 4) {
+    px[0] = lut[px[0]];
+    px[1] = lut[px[1]];
+    px[2] = lut[px[2]];
   }
   return true;
 }

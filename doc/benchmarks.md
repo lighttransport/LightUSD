@@ -1025,9 +1025,35 @@ gold and stress512).
 5. *HIP queue wavefront.* 2x slower than the megakernel: the shade kernel
    hits the 192-VGPR limit and spills, and raising it halves occupancy. Only
    worth revisiting with a much smaller shade kernel (item 3).
-6. *Scene load.* About 17 minutes on the full stress scene, 13 of them
-   generating texture mips serially; parallelizing that is independent of
-   rendering.
+6. *Scene load.* Done (below): 880 -> 172 s on the full stress scene. What
+   is left: ~75 s of USD read and PNG decode before the texture pass, and
+   17 s of geometry assembly in rt_scene_build.
 7. *Smaller items (<10% each).* 16-byte aligned triangle loads (+78 MiB on
    stress), precomputed triangle edges (changes rounding), spatial-split
    BVH.
+
+### Faster scene load: transfer-override table and parallel mips (2026-12-16)
+
+Full stress scene (96 4K PNGs, 273 textures, 6.5M tris), HIP, this machine
+(32 cores), wall time from start to the first trace:
+
+| build | load | texture pass | peak RSS |
+|---|---|---|---|
+| before | 880 s | 756 s | — |
+| 256-entry transfer table | (same pass, now mip-bound) | | |
+| + one texture per worker | 172 s | 64 s | 22.4 GB |
+
+- `MaterialXBuildTransferOverrideTexture` (textures with an explicit
+  MaterialX colorspace) ran six `powf` per texel, single-threaded. Decode,
+  correction and encode act on each 8-bit channel alone, so a 256-entry
+  table computed by the same float operations gives the same bytes
+  (`lightrt_bridge_test` checks all codes, both encodings, all values).
+- `FinalizeDrawTextures` built mip chains one texture at a time; textools'
+  own threads kept only ~1.3 of 32 cores busy. Textures now run one per
+  worker (cores, at most 16; `LUSDVIEW_TEXTURE_THREADS` caps), each worker's
+  textools calls single-threaded (`TexToolsSetThreadBudget`), GPU compressor
+  calls serialized, failure messages kept in texture order.
+
+Renders are byte-identical (stress512, bubblegum, full stress at 1 spp).
+The serial build's peak RSS on CUDA node was 19.6 GB (CUDA); the workers' float
+working sets add up to ~0.3 GB each.
