@@ -25,6 +25,11 @@ struct ValueClipStageCache;
 }  // namespace lightusd
 
 namespace lightusd_internal {
+// Edit-target state of a composed, file-backed stage (lightusd-c-layers.cc).
+struct EditLayers;
+std::shared_ptr<EditLayers> NewEditLayers(
+    const std::string& filename, const lightusd::LoadUSDOptions& load_options,
+    const void* composition_options);
 // Borrowed native resolver behind a public C handle (null-safe).
 lightusd::AssetResolver* AssetResolverForLoad(
     struct lightusd_asset_resolver* resolver);
@@ -95,7 +100,9 @@ struct lightusd_stage {
   mutable std::map<std::string, lightusd::UsdPrim> proxy_prims;
   mutable std::vector<const lightusd::UsdPrim*> proxy_ids;
   mutable std::map<std::string, uint32_t> proxy_path_ids;
-
+  // Composed file loads only: origin + opened edit-target layers
+  // (lightusd_stage_edit_layer / lightusd_stage_recompose).
+  std::shared_ptr<lightusd_internal::EditLayers> edit_layers;
 };
 
 namespace lightusd_internal {

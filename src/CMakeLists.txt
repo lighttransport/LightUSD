@@ -214,6 +214,7 @@ set(LIGHTUSD_HEADERS
     layer/prim-spec.hh
     layer/int64-listop.hh
     layer/layer.hh
+    layer/layer-stitch.hh
 
     # Stage (composed scene)
     stage/stage.hh
@@ -752,6 +753,10 @@ if(LIGHTUSD_BUILD_TESTS)
     target_link_libraries(test_geometry_optimize PRIVATE lightusd_core)
     add_test(NAME core_test_geometry_optimize COMMAND test_geometry_optimize)
     set_tests_properties(core_test_geometry_optimize PROPERTIES LABELS "core;converter")
+    add_executable(test_layer_stitch ../tests/core/test_layer_stitch.cc)
+    target_link_libraries(test_layer_stitch PRIVATE lightusd_core)
+    add_test(NAME core_test_layer_stitch COMMAND test_layer_stitch)
+    set_tests_properties(core_test_layer_stitch PROPERTIES LABELS "core;layers")
     add_executable(test_variant_inline ../tests/core/test_variant_inline.cc)
     target_link_libraries(test_variant_inline PRIVATE lightusd_core)
     add_test(NAME core_test_variant_inline COMMAND test_variant_inline)
@@ -1172,6 +1177,7 @@ option(LIGHTUSD_BUILD_C_API_EXAMPLE
 set(LIGHTUSD_C_SOURCES
     c-api/lightusd-c.cc
     c-api/lightusd-c-format.cc
+    c-api/lightusd-c-layers.cc
     c-api/lightusd-c-dependencies.cc
     c-api/lightusd-physics-c.cc
     c-api/lightusd-session-c.cc)
@@ -1955,6 +1961,34 @@ if(LIGHTUSD_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/usda/clips-primmeta-001.usda
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/usdc/schema-blendshape-001.usdc
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+    # Layer authoring C API: sublayer / customLayerData editing, stitch,
+    # squash, edit targets. Scratch files go to the build directory.
+    add_executable(test_lightusd_layer_edit
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/c-api/test_lightusd_layer_edit.c)
+    target_link_libraries(test_lightusd_layer_edit PRIVATE lightusd_c)
+    set_target_properties(test_lightusd_layer_edit PROPERTIES
+        C_STANDARD 11 LINKER_LANGUAGE CXX)
+    if(NOT MSVC)
+        target_compile_options(test_lightusd_layer_edit PRIVATE
+            -Wall -Wextra -Werror -pedantic)
+    endif()
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/layer-edit-test)
+    add_test(NAME core_test_c_api_layer_edit COMMAND test_lightusd_layer_edit
+        ${CMAKE_CURRENT_BINARY_DIR}/layer-edit-test)
+    set_tests_properties(core_test_c_api_layer_edit PROPERTIES
+        LABELS "core;c-api;layers")
+    # Optional: compare the stitch fixture against pxr UsdUtilsStitchLayers
+    # (Blender's bundled pxr; skipped when LIGHTUSD_BLENDER is not found).
+    set(LIGHTUSD_BLENDER "/mnt/nvme01/local/blender-5.3.0-linux-x64/blender"
+        CACHE FILEPATH "Blender executable with bundled pxr for oracle tests")
+    add_test(NAME core_test_stitch_pxr
+        COMMAND ${LIGHTUSD_BASH_CMD}
+            ${CMAKE_CURRENT_SOURCE_DIR}/../tests/c-api/run_stitch_pxr.sh
+            $<TARGET_FILE:test_lightusd_layer_edit> ${LIGHTUSD_BLENDER}
+            ${CMAKE_CURRENT_BINARY_DIR}/layer-edit-test)
+    set_tests_properties(core_test_stitch_pxr PROPERTIES
+        SKIP_RETURN_CODE 77 LABELS "core;c-api;layers;pxrdiff" TIMEOUT 180)
 
     add_test(NAME core_test_lightusd COMMAND test_lightusd_core
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
