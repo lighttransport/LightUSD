@@ -37,6 +37,9 @@
 #if defined(__HIP__) && defined(LU_PHASE_PROFILE)
 #define LU_PHASE_SLOTS 16
 __device__ unsigned long long luPhaseProf[LU_PHASE_SLOTS*2];
+// Occlusion-walk loop trips by kind: 0 TLAS node, 1 TLAS leaf, 2 BLAS node,
+// 3 BLAS leaf, 4 instance, 5 exit marker, 6 instance entries.
+__device__ unsigned long long luTravProf[8];
 __device__ __forceinline__ void luProfAdd(int slot,long long t0){
   long long dt=wall_clock64()-t0;
   if(dt<0)dt=0;
@@ -1143,10 +1146,13 @@ __device__ __forceinline__ void wideEntry(LU_DEV const WNode* n, F3 o, F3 inv, f
 #define LU_TRAV_UNIFIED 0
 #endif
 // LU_TRAV_UNIFIED_SHADOW=1: the unified walk for shadow rays (occludedAnyHit)
-// only; closest hit keeps the two-loop walk. Opt in: on the compact BVH the
-// HIP megakernel (RX 9070 XT) is slower with either switch (shadow only:
-// +5..12% on graph/gold/bubblegum, even on a 257-instance scene; both:
-// +5..25%). CUDA WF2 picks it per program (specializeWf2Traversal).
+// only; closest hit keeps the two-loop walk. Opt in: the HIP megakernel
+// (RX 9070 XT) is slower with either switch on the bench scenes (shadow
+// only: +2..6% on graph/gold/bubblegum, even on a 257-instance scene; both:
+// +5..20%). The walks then read the same nodes and test the same triangles
+// in about the same number of loop trips; what's left is the cost of a trip
+// through the unified loop's per-kind branches. CUDA WF2 picks it per
+// program (specializeWf2Traversal).
 #if !defined(LU_TRAV_UNIFIED_SHADOW)
 #define LU_TRAV_UNIFIED_SHADOW 0
 #endif
@@ -1227,6 +1233,33 @@ __device__ float traverseTLAS(LU_DEV const BNode* tlas, LU_DEV const Inst* insts
       const F3 oo=xfPt(I->w2o,ow), dd=xfDir(I->w2o,dw);  // un-normalized dd: t matches
       const F3 iv=mk(1.f/dd.x,1.f/dd.y,1.f/dd.z);
       const int root=I->blasRoot;
+#if defined(LU_BVH_WIDE)
+      // Test the root's children in this trip, and switch to object space
+      // (stacking the exit marker) only when one is hit: most instances a
+      // ray reaches are rejected right here, which otherwise cost a root
+      // trip and an exit trip each. Same boxes, same order.
+      float tl,tr; int l,r;
+      wideEntry(&blas[root],oo,iv,best,&tl,&tr,&l,&r);
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+      ++luNodes;
+#endif
+      if ((tl>=0.f || tr>=0.f) && sp<LU_TRAV_STACK){
+        stack[sp]=LU_TRAV_EXIT; stackT[sp]=-1.f; ++sp;  // always popped
+        o=oo; d=dd; inv=iv; inst=idx;
+        if (tl>=0.f && tr>=0.f){
+          const bool leftFirst=anyHit || tl<=tr;
+          if (sp<LU_TRAV_STACK){
+            stack[sp]=LU_TRAV_REF(leftFirst?r:l,LU_TRAV_BLAS); stackT[sp]=leftFirst?tr:tl; ++sp;
+          }
+          cur=LU_TRAV_REF(leftFirst?l:r,LU_TRAV_BLAS); curT=leftFirst?tl:tr;
+        } else if (tl>=0.f){ cur=LU_TRAV_REF(l,LU_TRAV_BLAS); curT=tl; }
+        else { cur=LU_TRAV_REF(r,LU_TRAV_BLAS); curT=tr; }
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+        ++luEntries;
+#endif
+        continue;
+      }
+#else
       if (sp<LU_TRAV_STACK && LU_TRAV_BLAS_ENTER(blas,root,oo,iv,best)){
         stack[sp]=LU_TRAV_EXIT; stackT[sp]=-1.f; ++sp;  // always popped
         o=oo; d=dd; inv=iv; inst=idx;
@@ -1236,12 +1269,17 @@ __device__ float traverseTLAS(LU_DEV const BNode* tlas, LU_DEV const Inst* insts
 #endif
         continue;
       }
+#endif
     } else if (kind==LU_TRAV_EXIT){
       o=ow; d=dw; inv=invW; inst=-1;
     } else {
       float tl,tr; int el=0,er=0,triFirst=0,triCount=0;
 #if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+#if defined(LU_BVH_WIDE)
+      if (kind!=LU_TRAV_TLAS && !(idx&1)) ++luNodes;  // node reads, not leaf entries
+#else
       if (kind!=LU_TRAV_TLAS) ++luNodes;
+#endif
 #endif
       if (luTravNode(tlas,blas,kind,idx,o,inv,best,&tl,&tr,&el,&er,&triFirst,&triCount)){
         for (int i=triCount-1;i>0;--i)
@@ -1290,9 +1328,19 @@ __device__ float traverseBLAS(LU_DEV const BNode* nodes, LU_DEV const float* tri
   float best=tmax; *hitTri=-1;
   int stack[64]; float stackT[64]; int sp=0;
   int ref=root;
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+  unsigned luNodes=0,luTris=0;
+#define LU_WPROF_FLUSH() (atomicAdd(&luPhaseProf[anyHit?30:14],(unsigned long long)luNodes), \
+                          atomicAdd(&luPhaseProf[anyHit?31:15],(unsigned long long)luTris))
+#define LU_WPROF(x) (x)
+#else
+#define LU_WPROF_FLUSH() ((void)0)
+#define LU_WPROF(x) ((void)0)
+#endif
   for (;;){
     if (ref>=0){
       float tl,tr; int l,r;
+      LU_WPROF(++luNodes);
       wideEntry(&nodes[ref],o,inv,best,&tl,&tr,&l,&r);
       if (tl>=0.f && tr>=0.f){
         const bool leftFirst=anyHit || tl<=tr;
@@ -1305,8 +1353,9 @@ __device__ float traverseBLAS(LU_DEV const BNode* nodes, LU_DEV const float* tri
       const int x=~ref, first=x>>2, cnt=(x&3)+1;
       for (int i=0;i<cnt;i++){
         const int ti=first+i;
+        LU_WPROF(++luTris);
         float u,v; const float t=triHit(&tris[ti*9],o,d,&u,&v);
-        if (t>0.f && t<best){ best=t; *hitTri=ti; *bu=u; *bv=v; if (anyHit) return best; }
+        if (t>0.f && t<best){ best=t; *hitTri=ti; *bu=u; *bv=v; if (anyHit){ LU_WPROF_FLUSH(); return best; } }
       }
       ref=LU_WREF_NONE;
     }
@@ -1315,6 +1364,7 @@ __device__ float traverseBLAS(LU_DEV const BNode* nodes, LU_DEV const float* tri
       if (ref==LU_WREF_NONE) break;
     }
   }
+  LU_WPROF_FLUSH();
   return best;
 }
 
@@ -1794,6 +1844,16 @@ __device__ __noinline__ bool occludedAnyHit(
     LU_SPL(LU_DEV const float* matTexParam) LU_SPL(LU_DEV const unsigned char* texels)
     LU_SPL(LU_DEV const TexDesc* textures) LU_SPL(int numTextures) LU_SPL(LU_DEV const float* uvs)
     LU_SPL(LU_DEV const float* uvs1), int shadowLight, bool shadowLinksAll) { LU_PTL(LU_DEV const BNode* tlas,tlas) LU_PTL(LU_DEV const Inst* insts,insts) LU_PTL(LU_DEV const BNode* blas,blas) LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) 
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+  unsigned luNodes=0,luTris=0,luTrips=0;  // BLAS node reads, triangle tests, loop trips
+#define LU_OPROF(x) (x)
+#define LU_ORET(v) do{ atomicAdd(&luPhaseProf[30],(unsigned long long)luNodes); \
+                       atomicAdd(&luPhaseProf[31],(unsigned long long)luTris); \
+                       atomicAdd(&luPhaseProf[27],(unsigned long long)luTrips); return (v); }while(0)
+#else
+#define LU_OPROF(x) ((void)0)
+#define LU_ORET(v) return (v)
+#endif
 #if LU_TRAV_UNIFIED || LU_TRAV_UNIFIED_SHADOW
   // One loop for both levels, as traverseTLAS (any hit: no ordering).
   const F3 invW=mk(1.f/d.x,1.f/d.y,1.f/d.z);
@@ -1802,7 +1862,12 @@ __device__ __noinline__ bool occludedAnyHit(
   F3 oo=o, dd=d, inv=invW; int ii=-1;
   int cur=LU_TRAV_TLAS;
   for (;;){
+    LU_OPROF(++luTrips);
     const int kind=cur&3, idx=cur>>2;
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__) && defined(LU_BVH_WIDE)
+    atomicAdd(&luTravProf[kind==LU_TRAV_INST ? 4 : kind==LU_TRAV_EXIT ? 5 :
+                          (kind==LU_TRAV_TLAS ? 0 : 2) + (idx&1)],1ull);
+#endif
     cur=-1;
     if (kind==LU_TRAV_INST){
       LU_DEV const Inst* I=&insts[idx];
@@ -1811,16 +1876,40 @@ __device__ __noinline__ bool occludedAnyHit(
         const F3 io=xfPt(I->w2o,o), id=xfDir(I->w2o,d);  // un-normalized: t matches
         const F3 iv=mk(1.f/id.x,1.f/id.y,1.f/id.z);
         const int root=I->blasRoot;
+#if defined(LU_BVH_WIDE)
+        // Root children tested in this trip; enter only on a hit (see traverseTLAS).
+        float tl,tr; int l,r;
+        LU_OPROF(++luNodes);
+        wideEntry(&blas[root],io,iv,tmax,&tl,&tr,&l,&r);
+        if ((tl>=0.f || tr>=0.f) && sp<LU_TRAV_STACK){
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+          atomicAdd(&luTravProf[6],1ull);
+#endif
+          stack[sp++]=LU_TRAV_EXIT;
+          oo=io; dd=id; inv=iv; ii=idx;
+          if (tl>=0.f && tr>=0.f){ if (sp<LU_TRAV_STACK) stack[sp++]=LU_TRAV_REF(r,LU_TRAV_BLAS); cur=LU_TRAV_REF(l,LU_TRAV_BLAS); }
+          else cur=LU_TRAV_REF(tl>=0.f?l:r,LU_TRAV_BLAS);
+        }
+#else
         if (sp<LU_TRAV_STACK && LU_TRAV_BLAS_ENTER(blas,root,io,iv,tmax)){
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+          atomicAdd(&luTravProf[6],1ull);
+#endif
           stack[sp++]=LU_TRAV_EXIT;
           oo=io; dd=id; inv=iv; ii=idx;
           cur=LU_TRAV_REF(root,LU_TRAV_BLAS);
         }
+#endif
       }
     } else if (kind==LU_TRAV_EXIT){
       oo=o; dd=d; inv=invW; ii=-1;
     } else {
       float tl,tr; int el=0,er=0,triFirst=0,triCount=0;
+#if defined(LU_BVH_WIDE)
+      LU_OPROF(luNodes+=(kind==LU_TRAV_BLAS && !(idx&1)));
+#else
+      LU_OPROF(luNodes+=(kind==LU_TRAV_BLAS));
+#endif
       if (luTravNode(tlas,blas,kind,idx,oo,inv,tmax,&tl,&tr,&el,&er,&triFirst,&triCount)){
         for (int k=triCount-1;k>0;--k)
           if (sp<LU_TRAV_STACK) stack[sp++]=((triFirst+k)<<2)|LU_TRAV_INST;
@@ -1829,13 +1918,14 @@ __device__ __noinline__ bool occludedAnyHit(
       }
       for (int k=0;k<triCount;k++){
         const int ti=triFirst+k;
+        LU_OPROF(++luTris);
         float u,v; const float t=triHit(&tris[ti*9],oo,dd,&u,&v);
         if (t>0.f && t<tmax &&
               (!luMaybeCutout(ti,mats,backMats,matLightRt,numMats) ||
                    cutoutAllowsHit(ti,u,v,ii LU_SAL(cols) LU_SAL(tris),d LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph)
                                    LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures)
                                    LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(insts))))
-          return true;
+          LU_ORET(true);
       }
       if (tl>=0.f && tr>=0.f){ if (sp<LU_TRAV_STACK) stack[sp++]=er; cur=el; }
       else if (tl>=0.f) cur=el;
@@ -1847,6 +1937,10 @@ __device__ __noinline__ bool occludedAnyHit(
   const F3 invW=mk(1.f/d.x,1.f/d.y,1.f/d.z);
   int tstack[48]; int tsp=0; int ref=0;
   for (;;){
+    LU_OPROF(++luTrips);
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+    atomicAdd(&luTravProf[ref>=0 ? 0 : 1],1ull);
+#endif
     if (ref>=0){
       float tl,tr; int l,r;
       wideEntry(&tlas[ref],o,invW,tmax,&tl,&tr,&l,&r);
@@ -1862,9 +1956,17 @@ __device__ __noinline__ bool occludedAnyHit(
         const F3 oo=xfPt(I->w2o,o), dd=xfDir(I->w2o,d);  // un-normalized dd: t matches
         const F3 inv=mk(1.f/dd.x,1.f/dd.y,1.f/dd.z);
         int bstack[64]; int bsp=0; int bn=I->blasRoot;
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+        atomicAdd(&luTravProf[6],1ull);
+#endif
         for (;;){
+          LU_OPROF(++luTrips);
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+          atomicAdd(&luTravProf[bn>=0 ? 2 : 3],1ull);
+#endif
           if (bn>=0){
             float tl,tr; int l,r;
+            LU_OPROF(++luNodes);
             wideEntry(&blas[bn],oo,inv,tmax,&tl,&tr,&l,&r);
             if (tl>=0.f && tr>=0.f){ if (bsp<64) bstack[bsp++]=r; bn=l; }
             else bn=tl>=0.f?l:(tr>=0.f?r:LU_WREF_NONE);
@@ -1872,13 +1974,14 @@ __device__ __noinline__ bool occludedAnyHit(
             const int y=~bn, bf=y>>2, bc=(y&3)+1;
             for (int k=0;k<bc;k++){
               const int ti=bf+k;
+              LU_OPROF(++luTris);
               float u,v; float t=triHit(&tris[ti*9],oo,dd,&u,&v);
               if (t>0.f && t<tmax &&
                   (!luMaybeCutout(ti,mats,backMats,matLightRt,numMats) ||
                    cutoutAllowsHit(ti,u,v,ii LU_SAL(cols) LU_SAL(tris),d LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph)
                                    LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures)
                                    LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(insts))))
-                return true;
+                LU_ORET(true);
             }
             bn=LU_WREF_NONE;
           }
@@ -1917,7 +2020,7 @@ __device__ __noinline__ bool occludedAnyHit(
                    cutoutAllowsHit(ti,u,v,ii LU_SAL(cols) LU_SAL(tris),d LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph)
                                    LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures)
                                    LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(insts))))
-                return true;
+                LU_ORET(true);
             }
             bn=-1;
           } else {
@@ -1939,7 +2042,7 @@ __device__ __noinline__ bool occludedAnyHit(
     if (ni<0){ if (tsp==0) break; ni=tstack[--tsp]; }
   }
 #endif
-  return false;
+  LU_ORET(false);
 }
 
 struct PtMat {

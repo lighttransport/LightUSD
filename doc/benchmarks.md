@@ -724,3 +724,35 @@ Full stress scene, `bench.py` (512², 64 spp, 8 bounces, 4 GB budget):
 Images are identical in every case. Both variants are slower on HIP, so HIP
 keeps the two-loop walk; `LUSDVIEW_HIP_COMPILE_FLAGS=-DLU_TRAV_UNIFIED=1`
 or `-DLU_TRAV_UNIFIED_SHADOW=1` opts in.
+
+#### Why unified traversal is slower on HIP (profiled 2026-12-16)
+
+The HIP phase profiler (`LUSDVIEW_HIP_PHASE_PROFILE=1`) now also counts the
+occlusion walk: BLAS node reads, triangle tests, and loop trips by kind.
+Gold, 64 spp:
+
+| shadow walk | BLAS nodes | tris | loop trips | instance entries | exits | clk/call |
+|---|---|---|---|---|---|---|
+| two-loop | 1.68e9 | 1.03e9 | 2.88e9 | 1.00e9 | — | 6131 |
+| unified, before | 1.68e9 | 1.03e9 | 4.80e9 | 1.00e9 | 0.93e9 | 9174 |
+| unified, after | 1.68e9 | 1.03e9 | ~3.0e9 | 0.20e9 | 0.12e9 | — |
+
+The nodes, triangles and register use (120 VGPRs, same spills) are the same.
+The unified loop spent two extra trips per instance a ray reached: one for
+the instance and one for the exit marker. Most of those instances are
+rejected by their root node's children. It now tests the root's children in
+the instance trip and enters (stacking the exit marker) only on a hit. Images
+are unchanged, CUDA is neutral.
+
+HIP after the fix (64 spp, ms/pass, 3 runs):
+
+| scene | two-loop | unified shadow | unified all |
+|---|---|---|---|
+| graph | 9.2–9.9 | 9.3–10.0 | 9.8–10.0 |
+| gold | 38.5–38.9 | 40.4–41.1 | 44.4–45.5 |
+| bubblegum | 85.7–90.2 | 90.8–95.0 | 101.8–108.8 |
+| stress512 | 19.6–20.0 | 19.8–20.0 | 19.9–20.8 |
+
+Unified shadow went from +9..12% to +2..6% slower. The rest is the cost of
+each trip through the unified loop's branches on a wave, so HIP keeps the
+two-loop walk.

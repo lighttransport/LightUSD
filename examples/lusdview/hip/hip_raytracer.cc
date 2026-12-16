@@ -1094,6 +1094,17 @@ bool HipRayTracer::trace(const float invViewProj[16], const float viewProj[16],
                    static_cast<double>(prof[14]), static_cast<double>(prof[15]),
                    static_cast<double>(prof[30]), static_cast<double>(prof[31]));
       std::fprintf(stderr, "  BLAS entries: closest %.3e\n", static_cast<double>(prof[28]));
+      std::fprintf(stderr, "  occlusion loop trips: %.3e\n", static_cast<double>(prof[27]));
+      unsigned long long trav[8] = {};
+      hipDeviceptr_t dTrav = 0;
+      size_t travBytes = 0;
+      if (hipModuleGetGlobal(&dTrav, &travBytes, reinterpret_cast<hipModule_t>(pathModule_),
+                             "luTravProf") == hipSuccess && travBytes == sizeof(trav) &&
+          hipMemcpyDtoH(trav, dTrav, sizeof(trav)) == hipSuccess)
+        std::fprintf(stderr, "  occlusion trips: TLAS node %.3e leaf %.3e, BLAS node %.3e leaf %.3e, "
+                     "instance %.3e, exit %.3e; instance entries %.3e\n",
+                     double(trav[0]), double(trav[1]), double(trav[2]), double(trav[3]),
+                     double(trav[4]), double(trav[5]), double(trav[6]));
       for (int i = 0; i < 14; ++i) {
         if (!prof[i] || !kNames[i][0]) continue;
         std::fprintf(stderr, "  %-14s %6.1f%%  %.3e clk  %.0f clk/call\n", kNames[i],
