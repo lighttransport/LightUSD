@@ -54,6 +54,58 @@ int main() {
   lightusd_string_destroy(warnings);
   assert(Report(stage).dump() == report.dump());
   lightusd_stage_destroy(stage);
+#ifdef LIGHTUSD_WITH_USDFBX
+  {
+    // FBX: explicit format, AUTO by extension and by binary magic.
+#define FBX_REQUIRE(c) do { if (!(c)) { std::cerr << "FBX: " #c "\n"; std::exit(1); } } while (0)
+    const char* fbx =
+        "FBXHeaderExtension: {\nFBXVersion: 7400\n}\nObjects: {\n"
+        "Geometry: 1, \"Geometry::tri\", \"Mesh\" {\nVertices: *9 { a: 0,0,0,1,0,0,0,1,0 }\n"
+        "PolygonVertexIndex: *3 { a: 0,1,-3 }\n}\nModel: 2, \"Model::tri\", \"Mesh\" {\n}\n"
+        "Model: 3, \"Model::cam\", \"Camera\" {\n}\nNodeAttribute: 4, \"NodeAttribute::cam\", \"Camera\" {\n}\n}\n"
+        "Connections: {\nC: \"OO\",1,2\nC: \"OO\",2,0\nC: \"OO\",3,0\nC: \"OO\",4,3\n}\n";
+    for (int mode = 0; mode < 2; ++mode) {
+      lightusd_import_options options;
+      lightusd_import_options_init(&options);
+      options.format = mode == 0 ? LIGHTUSD_IMPORT_FBX : LIGHTUSD_IMPORT_AUTO;
+      lightusd_stage* fs = nullptr;
+      FBX_REQUIRE(lightusd_import_memory(reinterpret_cast<const uint8_t*>(fbx), std::strlen(fbx),
+                                         mode == 0 ? "" : "scene.fbx", &options, &fs) == LIGHTUSD_OK);
+      auto tri = lightusd_stage_prim_at_path(fs, "/World/Geometry/tri");
+      FBX_REQUIRE(lightusd_prim_is_valid(tri));
+      lightusd_value_view pts{};
+      FBX_REQUIRE(lightusd_attr_get(tri, "points", &pts) == LIGHTUSD_OK && pts.count == 3);
+      auto rep = Report(fs);
+      FBX_REQUIRE(rep["status"].get<std::string>() == "success");
+      FBX_REQUIRE(rep.dump().find("fbx.camera") != std::string::npos);
+      lightusd_stage_destroy(fs);
+    }
+    // unsupported_policy=error rejects the camera
+    lightusd_import_options strict;
+    lightusd_import_options_init(&strict);
+    strict.format = LIGHTUSD_IMPORT_FBX;
+    strict.settings_json = "{\"unsupported_policy\":\"error\"}";
+    lightusd_stage* fs = nullptr;
+    FBX_REQUIRE(lightusd_import_memory(reinterpret_cast<const uint8_t*>(fbx), std::strlen(fbx), "", &strict,
+                                       &fs) != LIGHTUSD_OK && !fs);
+    // binary magic (no extension); a truncated header is a parse error
+    const uint8_t bin[] = {'K', 'a', 'y', 'd', 'a', 'r', 'a', ' ', 'F', 'B', 'X', ' ', 'B', 'i', 'n', 'a',
+                           'r', 'y', ' ', ' ', 0, 0x1a, 0, 0xe8, 0x1c, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    lightusd_import_options autodetect;
+    lightusd_import_options_init(&autodetect);
+    FBX_REQUIRE(lightusd_import_memory(bin, sizeof(bin), "", &autodetect, &fs) == LIGHTUSD_OK && fs);
+    FBX_REQUIRE(lightusd_prim_is_valid(lightusd_stage_prim_at_path(fs, "/World")));
+    lightusd_stage_destroy(fs);
+    fs = nullptr;
+    FBX_REQUIRE(lightusd_import_memory(bin, 26, "", &autodetect, &fs) == LIGHTUSD_ERR_PARSE && !fs);
+    // format 6 is not a format (4 is glTF, 5 is FBX)
+    lightusd_import_options reserved;
+    lightusd_import_options_init(&reserved);
+    reserved.format = 6;
+    FBX_REQUIRE(lightusd_import_memory(bin, sizeof(bin), "", &reserved, &fs) == LIGHTUSD_ERR_INVALID_ARG);
+#undef FBX_REQUIRE
+  }
+#endif
   const char* solver = R"(<mujoco><option solver="Newton" integrator="RK4" noslip_tolerance="0"/>
 <default><geom solimp=".8 .9 .02 .4 3" solref=".03 .8"/>
 <default class="child"><geom solimp=".7 .85 .01" solref=".05"/></default></default>

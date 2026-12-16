@@ -148,11 +148,12 @@ def load(
     in bytes (zero uses 512 MiB); omission preserves the ``max_memory`` input
     cap. ``max_depth`` bounds XML/include nesting (default 64).
     ``unsupported_policy`` selects ``warn``, ``error`` or non-executable source
-    ``preserve`` for known unsupported OBJ/MJCF features; see doc/usdobj.md.
+    ``preserve`` for known unsupported OBJ/MJCF/FBX features; see doc/usdobj.md
+    and doc/usdfbx.md. FBX (binary or ASCII 7.x) is Y-up, meters.
     """
     path = _os.fspath(path)
     extension = _os.path.splitext(path)[1].lower()
-    if format in ("obj", "urdf", "mjcf", "gltf") or (format in (None, "auto") and extension in (".obj", ".urdf", ".xml", ".mjcf", ".gltf", ".glb")):
+    if format in ("obj", "urdf", "mjcf", "gltf", "fbx") or (format in (None, "auto") and extension in (".obj", ".urdf", ".xml", ".mjcf", ".gltf", ".glb", ".fbx")):
         if variants:
             raise ValueError("variant selections apply to USD input only")
         if preserve_native_instances:
@@ -170,7 +171,7 @@ def load(
                        max_input=max_input, max_depth=max_depth,
                        unsupported_policy=unsupported_policy)
     if max_input is not None or max_depth is not None or unsupported_policy != "warn":
-        raise ValueError("resource/import policies require obj, urdf, mjcf or gltf input")
+        raise ValueError("resource/import policies require obj, urdf, mjcf, gltf or fbx input")
     return _core.load(
         _os.fspath(path),
         format=format,
@@ -205,12 +206,12 @@ def load_bytes(
     resolver: Optional[AssetResolver] = None,
     **import_options,
 ) -> Stage:
-    """Load USD bytes, or import explicit ``obj``, ``urdf``, ``mjcf`` or ``gltf`` bytes.
+    """Load USD bytes, or import explicit ``obj``, ``urdf``, ``mjcf``, ``gltf`` or ``fbx`` bytes.
 
     ``source`` anchors relative import assets; ``resolver`` can supply them
     without filesystem access. Other import options match :func:`load`.
     """
-    if format in ("obj", "urdf", "mjcf", "gltf"):
+    if format in ("obj", "urdf", "mjcf", "gltf", "fbx"):
         if max_threads or input_policy != "untrusted":
             raise ValueError("max_threads and input_policy apply to USD input only")
         if max_array_elements:
@@ -220,7 +221,7 @@ def load_bytes(
         return _import(data=data, source=_os.fspath(source), format=format,
                        max_memory=max_memory, resolver=resolver, **import_options)
     if import_options or source or resolver is not None:
-        raise ValueError("source, resolver and import options require obj, urdf, mjcf or gltf format")
+        raise ValueError("source, resolver and import options require obj, urdf, mjcf, gltf or fbx format")
     return _core.load_bytes(data, format=format, max_memory=max_memory,
                             max_crate_elements=max_crate_elements,
                             max_array_elements=max_array_elements,

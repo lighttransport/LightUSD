@@ -109,8 +109,8 @@ int main(int argc, char** argv) {
   lightusd_stage_destroy(stage);
   o.settings_json = nullptr;
 
-  // Format 4 is glTF; 5 is not (yet) a format.
-  o.format = 5;
+  // Format 4 is glTF, 5 is FBX; 6 is not (yet) a format.
+  o.format = 6;
   stage = nullptr;
   REQUIRE(Memory(glb_bytes, "", &o, &stage) == LIGHTUSD_ERR_INVALID_ARG && !stage);
   o.format = LIGHTUSD_IMPORT_AUTO;

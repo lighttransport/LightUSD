@@ -552,7 +552,7 @@ if(LIGHTUSD_BUILD_TESTS)
     TIMEOUT 30 LABELS "lusdrender;cpu;materialx;texture")
 
   # Skinned OBJ (skeleton lines + FBX animation sidecar) at two time codes.
-  if(LIGHTUSD_WITH_UFBX)
+  if(LIGHTUSD_WITH_USDFBX)
     add_test(NAME tool-lusdrender-obj-skel
       COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/obj-skel/render_smoke.py
               $<TARGET_FILE:lusdrender> ${CMAKE_CURRENT_BINARY_DIR}/obj-skel-render)

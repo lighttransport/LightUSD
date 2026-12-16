@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * Native OBJ/URDF/MJCF/glTF import. Link lightusd_render_c (or the shared C ABI).
+ * Native OBJ/URDF/MJCF/glTF/FBX import. Link lightusd_render_c (or the shared C ABI).
  * Returned stages have the ordinary lightusd_stage ownership contract.
  */
 #ifndef LIGHTUSD_IMPORT_C_H_
@@ -17,7 +17,14 @@ typedef enum lightusd_import_format {
   /* glTF 2.0 (.gltf / .glb). AUTO picks it by extension or the GLB magic.
    * Y-up unless settings_json sets up_axis "Z" explicitly (then /World is
    * rotated +90 degrees about X). See doc/usdgltf.md. */
-  LIGHTUSD_IMPORT_GLTF = 4
+  LIGHTUSD_IMPORT_GLTF = 4,
+  /* Binary (7.x, incl. 64-bit offsets) or ASCII (7.x) FBX. AUTO selects it
+   * by the ".fbx" extension or the "Kaydara FBX Binary" magic. Embedded
+   * textures are retained with the stage; external ones are read through
+   * the resolver. Cameras, lights, NURBS/line geometry, extra animation
+   * layers and unsupported texture slots are reported per unsupported_policy
+   * (import report features "fbx.*"). */
+  LIGHTUSD_IMPORT_FBX = 5
 } lightusd_import_format;
 typedef struct lightusd_import_options {
   uint32_t struct_size;

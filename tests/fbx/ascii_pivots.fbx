@@ -1,0 +1,237 @@
+; FBX 7.4.0 project file
+; Hand-written LightUSD test fixture (Apache-2.0): Z-up axes in meters,
+; pivots/offsets, pre/post rotation, rotation orders, IndexToDirect normals,
+; two UV sets, per-control-point colors, per-polygon materials, a 2-vertex
+; face (dropped), a camera (unsupported) and a translation animation with
+; linear, cubic and constant keys.
+; ----------------------------------------------------
+
+FBXHeaderExtension:  {
+	FBXHeaderVersion: 1003
+	FBXVersion: 7400
+	Creator: "LightUSD hand-written fixture"
+}
+GlobalSettings:  {
+	Version: 1000
+	Properties70:  {
+		P: "UpAxis", "int", "Integer", "",2
+		P: "UpAxisSign", "int", "Integer", "",1
+		P: "FrontAxis", "int", "Integer", "",1
+		P: "FrontAxisSign", "int", "Integer", "",-1
+		P: "CoordAxis", "int", "Integer", "",0
+		P: "CoordAxisSign", "int", "Integer", "",1
+		P: "UnitScaleFactor", "double", "Number", "",100
+		P: "TimeMode", "enum", "", "",6
+	}
+}
+Definitions:  {
+	Version: 100
+	Count: 3
+	ObjectType: "Model" {
+		Count: 3
+		PropertyTemplate: "FbxNode" {
+			Properties70:  {
+				P: "RotationActive", "bool", "", "",0
+				P: "Lcl Scaling", "Lcl Scaling", "", "A",1,1,1
+			}
+		}
+	}
+}
+Objects:  {
+	Geometry: 1000, "Geometry::quadtri", "Mesh" {
+		Vertices: *15 {
+			a: 0,0,0,1,0,0,1,1,0,0,1,0,2,0.5,0
+		}
+		PolygonVertexIndex: *9 {
+			a: 0,1,2,-4,1,4,-3,0,-3
+		}
+		GeometryVersion: 124
+		LayerElementNormal: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "IndexToDirect"
+			Normals: *6 {
+				a: 0,0,1,0,0.6,0.8
+			}
+			NormalsIndex: *9 {
+				a: 0,0,0,0,1,1,1,0,0
+			}
+		}
+		LayerElementUV: 0 {
+			Version: 101
+			Name: "map1"
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "IndexToDirect"
+			UV: *10 {
+				a: 0,0,1,0,1,1,0,1,0.5,0.5
+			}
+			UVIndex: *9 {
+				a: 0,1,2,3,1,4,2,0,2
+			}
+		}
+		LayerElementUV: 1 {
+			Version: 101
+			Name: "lightmap"
+			MappingInformationType: "ByControlPoint"
+			ReferenceInformationType: "Direct"
+			UV: *10 {
+				a: 0,0,0.5,0,0.5,0.5,0,0.5,1,0.25
+			}
+		}
+		LayerElementColor: 0 {
+			Version: 101
+			Name: "Col"
+			MappingInformationType: "ByVertice"
+			ReferenceInformationType: "Direct"
+			Colors: *20 {
+				a: 1,0,0,1,0,1,0,1,0,0,1,1,1,1,1,0.5,0.25,0.25,0.25,1
+			}
+		}
+		LayerElementMaterial: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "ByPolygon"
+			ReferenceInformationType: "IndexToDirect"
+			Materials: *3 {
+				a: 0,1,1
+			}
+		}
+		Layer: 0 {
+			Version: 100
+			LayerElement:  {
+				Type: "LayerElementNormal"
+				TypedIndex: 0
+			}
+		}
+	}
+	Model: 2000, "Model::pivoted", "Null" {
+		Version: 232
+		Properties70:  {
+			P: "RotationActive", "bool", "", "",1
+			P: "RotationOrder", "enum", "", "",4
+			P: "PreRotation", "Vector3D", "Vector", "",-90,0,0
+			P: "PostRotation", "Vector3D", "Vector", "",0,15,0
+			P: "RotationPivot", "Vector3D", "Vector", "",0.5,0.25,0
+			P: "ScalingPivot", "Vector3D", "Vector", "",0.5,0.5,0.5
+			P: "RotationOffset", "Vector3D", "Vector", "",0.1,0,0
+			P: "ScalingOffset", "Vector3D", "Vector", "",0,0.2,0
+			P: "Lcl Translation", "Lcl Translation", "", "A",1,2,3
+			P: "Lcl Rotation", "Lcl Rotation", "", "A",30,45,60
+			P: "Lcl Scaling", "Lcl Scaling", "", "A",2,1,0.5
+		}
+		Shading: Y
+		Culling: "CullingOff"
+	}
+	Model: 2001, "Model::quadtri", "Mesh" {
+		Version: 232
+		Properties70:  {
+			P: "RotationActive", "bool", "", "",1
+			P: "RotationOrder", "enum", "", "",5
+			P: "Lcl Translation", "Lcl Translation", "", "A",0.5,0,-1
+			P: "Lcl Rotation", "Lcl Rotation", "", "A",10,-20,35
+			P: "GeometricTranslation", "Vector3D", "Vector", "",0,0,0.25
+			P: "GeometricRotation", "Vector3D", "Vector", "",0,0,90
+		}
+		Shading: T
+		Culling: "CullingOff"
+	}
+	Model: 2002, "Model::cam", "Camera" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Translation", "Lcl Translation", "", "A",0,-5,1
+		}
+	}
+	NodeAttribute: 2100, "NodeAttribute::cam", "Camera" {
+		TypeFlags: "Camera"
+	}
+	Material: 3000, "Material::red", "" {
+		Version: 102
+		ShadingModel: "phong"
+		Properties70:  {
+			P: "DiffuseColor", "Color", "", "A",0.8,0.1,0.1
+			P: "DiffuseFactor", "Number", "", "A",0.5
+			P: "ShininessExponent", "Number", "", "A",48
+			P: "TransparencyFactor", "Number", "", "A",0.25
+		}
+	}
+	Material: 3001, "Material::glow", "" {
+		Version: 102
+		ShadingModel: "lambert"
+		Properties70:  {
+			P: "DiffuseColor", "Color", "", "A",0.2,0.3,0.4
+			P: "EmissiveColor", "Color", "", "A",1,0.5,0
+			P: "EmissiveFactor", "Number", "", "A",2
+		}
+	}
+	AnimationStack: 4000, "AnimStack::move", "" {
+		Properties70:  {
+			P: "LocalStart", "KTime", "Time", "",0
+			P: "LocalStop", "KTime", "Time", "",46186158000
+		}
+	}
+	AnimationLayer: 4001, "AnimLayer::BaseLayer", "" {
+	}
+	AnimationCurveNode: 4002, "AnimCurveNode::T", "" {
+		Properties70:  {
+			P: "d|X", "Number", "", "A",1
+			P: "d|Y", "Number", "", "A",2
+			P: "d|Z", "Number", "", "A",3
+		}
+	}
+	AnimationCurve: 4003, "AnimCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *3 {
+			a: 0,23093079000,46186158000
+		}
+		KeyValueFloat: *3 {
+			a: 1,3,2
+		}
+		KeyAttrFlags: *3 {
+			a: 4,8,2
+		}
+		KeyAttrDataFloat: *12 {
+			a: 0,0,0,0,0,0,218434821,0,0,0,0,0
+		}
+		KeyAttrRefCount: *3 {
+			a: 1,1,1
+		}
+	}
+	AnimationCurve: 4004, "AnimCurve::", "" {
+		Default: 0
+		KeyVer: 4009
+		KeyTime: *2 {
+			a: 0,46186158000
+		}
+		KeyValueFloat: *2 {
+			a: 3,-1
+		}
+		KeyAttrFlags: *1 {
+			a: 8
+		}
+		KeyAttrDataFloat: *4 {
+			a: 4,-4,218434821,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 2
+		}
+	}
+}
+Connections:  {
+	C: "OO",2000,0
+	C: "OO",2001,2000
+	C: "OO",2002,0
+	C: "OO",2100,2002
+	C: "OO",1000,2001
+	C: "OO",3000,2001
+	C: "OO",3001,2001
+	C: "OO",4001,4000
+	C: "OO",4002,4001
+	C: "OP",4002,2000, "Lcl Translation"
+	C: "OP",4003,4002, "d|X"
+	C: "OP",4004,4002, "d|Z"
+}
+Takes:  {
+	Current: "move"
+}
