@@ -109,6 +109,18 @@ json MCPServer::buildToolsList() const {
       {{"path", strProp("output image path (.png or .ppm)")}},
       json::array({"path"})));
   tools.push_back(tool(
+      "lusdrender",
+      "Render the current view (scene, time, camera) with lusdrender's CPU path, "
+      "the same image as the lusdrender command line it returns. op=render starts "
+      "it in the background (path required; width/height default to the viewport); "
+      "op=status reports busy and the last result.",
+      {{"op", strProp("render | status")},
+       {"path", strProp("output image path (.png or .exr), for op=render")},
+       {"usdrecord_look", {{"type", "boolean"}, {"description", "add -usdrecordLook"}}},
+       {"width", numProp("image width in pixels (optional)")},
+       {"height", numProp("image height in pixels (optional)")}},
+      json::array({"op"})));
+  tools.push_back(tool(
       "input",
       "Synthesize a keyboard key as if pressed in the viewport. "
       "key=v (cycle wireframe: off/wire/wire+shade) | x (toggle wireframe x-ray) | "
@@ -420,6 +432,8 @@ void MCPServer::drain() {
         payload = host_->mcpViewport(cmd->args, err);
       } else if (t == "screenshot") {
         payload = host_->mcpScreenshot(cmd->args, err);
+      } else if (t == "lusdrender") {
+        payload = host_->mcpLusdrender(cmd->args, err);
       } else if (t == "input") {
         payload = host_->mcpInput(cmd->args, err);
       } else if (t == "mouse") {

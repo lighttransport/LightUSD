@@ -278,6 +278,19 @@ as perspective. The option needs a build with `LUSDVIEW_WITH_LUSDRENDER=ON`
   --screenshot shot.png scene.usda
 ```
 
+In the GUI, **File > Render with lusdrender (CPU) > Render Image...** asks for
+an output file (PNG or EXR) and renders the current view at the viewport's
+size, on a worker thread so the viewer stays interactive. The **usdrecord
+look** toggle in the same menu adds `-usdrecordLook`; the status line under it
+shows progress and the saved file. The command line is logged
+(`lusdrender capture: ...`). The menu is disabled in builds without lusdrender.
+
+Agents use the same path through the MCP tool `lusdrender`: `op: "render"`
+with `path` (and optional `usdrecord_look`, `width`, `height`) starts it and
+returns the command line; `op: "status"` reports `busy` and the result. Only
+one render runs at a time. The ctest `lusdview-mcp-lusdrender` checks that the
+image equals the returned command run through the CLI.
+
 ## Production path tracing
 
 `--path-trace` is the production multi-bounce mode; the existing `--rt` remains

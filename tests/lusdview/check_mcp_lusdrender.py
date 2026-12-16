@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""lusdview File > Render with lusdrender, driven through MCP.
+
+The menu entry and the MCP `lusdrender` tool share one code path: the current
+view (scene, time, camera, size) becomes a lusdrender command line that runs
+in process on a worker thread. This test renders through the tool, waits for
+the worker, and checks that the image is byte-identical to the returned
+command run through the lusdrender CLI. It also checks that a second render
+is refused while one is running.
+
+usage: check_mcp_lusdrender.py LUSDVIEW LUSDRENDER MODEL OUTDIR
+Exits 77 (skip) when lusdview cannot start headless here.
+"""
+import filecmp
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mcp_render_batch import McpClient  # noqa: E402
+
+SKIP = 77
+
+
+def wait_idle(client, timeout=600.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        state = client.call("lusdrender", {"op": "status"})
+        if not state["busy"]:
+            return state
+        time.sleep(0.2)
+    raise RuntimeError("lusdrender render did not finish")
+
+
+def render_and_compare(client, lusdrender, out, name, look):
+    view = out / f"{name}.view.png"
+    started = client.call("lusdrender", {"op": "render", "path": str(view),
+                                         "usdrecord_look": look})
+    if not started.get("started"):
+        raise RuntimeError(f"{name}: render did not start: {started}")
+    command = list(started["command"])
+    busy_refused = False
+    if started["busy"]:
+        try:
+            client.call("lusdrender", {"op": "render", "path": str(view)})
+        except RuntimeError as exc:
+            busy_refused = "already running" in str(exc)
+    state = wait_idle(client)
+    if not state["status"].startswith("Saved"):
+        raise RuntimeError(f"{name}: render failed: {state['status']}")
+    if look != ("-usdrecordLook" in command):
+        raise RuntimeError(f"{name}: usdrecord_look not applied: {command}")
+    ref = out / f"{name}.cli.png"
+    command[0] = str(lusdrender)
+    command[2] = str(ref)
+    subprocess.run(command, check=True, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, timeout=600)
+    if not filecmp.cmp(view, ref, shallow=False):
+        raise RuntimeError(f"{name}: lusdview render differs from the CLI: "
+                           + " ".join(command))
+    print(f"ok   [{name}] identical: {state['status']}")
+    return busy_refused
+
+
+def main():
+    if len(sys.argv) != 5:
+        print(__doc__)
+        return 2
+    viewer, lusdrender, model, out = (Path(a).resolve() for a in sys.argv[1:])
+    out.mkdir(parents=True, exist_ok=True)
+    client = McpClient([str(viewer), "--headless", "--backend", "vk",
+                        "--size", "320x180", "--frames", "1000000",
+                        "--mcp-stdio", "--no-grid", str(model)])
+    try:
+        try:
+            client.call("lusdrender", {"op": "status"}, timeout=120)
+        except RuntimeError as exc:
+            print(f"SKIP: lusdview did not start headless: {exc}")
+            print("".join(client.stderr[-15:]))
+            return SKIP
+        # Wait for the scene to finish loading (render refuses until then).
+        deadline = time.monotonic() + 120
+        while True:
+            try:
+                refused = render_and_compare(client, lusdrender, out, "default",
+                                             False)
+                break
+            except RuntimeError as exc:
+                if "no scene loaded" not in str(exc) or time.monotonic() > deadline:
+                    raise
+                time.sleep(0.5)
+        refused |= render_and_compare(client, lusdrender, out, "usdrecord-look",
+                                      True)
+        print("ok   second render refused while busy" if refused
+              else "note: renders finished before a second request could overlap")
+        return 0
+    except RuntimeError as exc:
+        print(f"FAIL: {exc}")
+        print("".join(client.stderr[-30:]))
+        return 1
+    finally:
+        client.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

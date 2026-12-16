@@ -1555,6 +1555,42 @@ json App::mcpViewport(const json& args, std::string& err) {
               {"focus_distance", gui_.dofFocusDistance()}};
 }
 
+json App::mcpLusdrender(const json& args, std::string& err) {
+  const std::string op = args.value("op", std::string("status"));
+  auto state = [&]() {
+    std::lock_guard<std::mutex> lock(lusdrenderMu_);
+    std::string cmd;
+    for (const std::string& a : lusdrenderLastCommand_)
+      cmd += (cmd.empty() ? "" : " ") + a;
+    return json{{"busy", lusdrenderBusy_.load()},
+                {"status", lusdrenderStatus_},
+                {"command", lusdrenderLastCommand_},
+                {"command_line", cmd}};
+  };
+  if (op == "status") return state();
+  if (op != "render") {
+    err = "lusdrender: op must be render or status";
+    return json::object();
+  }
+  const std::string path = args.value("path", std::string());
+  if (path.empty()) {
+    err = "lusdrender: 'path' is required for op=render";
+    return json::object();
+  }
+  auto dim = [&](const char* key) {
+    return args.contains(key) && args[key].is_number() ? args[key].get<int>() : 0;
+  };
+  const std::string e = startLusdrenderRender(
+      args.value("usdrecord_look", false), path, dim("width"), dim("height"));
+  if (!e.empty()) {
+    err = "lusdrender: " + e;
+    return json::object();
+  }
+  json r = state();
+  r["started"] = true;
+  return r;
+}
+
 json App::mcpScreenshot(const json& args, std::string& err) {
   const std::string path = args.value("path", std::string());
   if (path.empty()) {

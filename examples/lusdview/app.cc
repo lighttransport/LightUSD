@@ -1866,6 +1866,8 @@ void App::getRequestedWindowSize(int* width, int* height) const {
 App::App(Backend backend) : backend_(backend) {}
 
 App::~App() {
+  // A File > Render with lusdrender job may still be running.
+  if (lusdrenderThread_.joinable()) lusdrenderThread_.join();
   if (previewRefinementCancel_) previewRefinementCancel_->store(true);
   if (previewRefinement_.valid()) previewRefinement_.wait();
 #if defined(LUSDVIEW_HAVE_MCP)
@@ -7343,12 +7345,9 @@ void App::logCapabilities() const {
 // Render `out` with lusdrender's CPU path, in process, from this viewer's
 // scene, camera, time code and capture size. The equivalent lusdrender command
 // line is logged, so the same image can be reproduced with the CLI.
-int App::runLusdrenderCapture(const std::string& scene, const std::string& out) {
-#if defined(LUSDVIEW_WITH_LUSDRENDER)
-  int w = 0, h = 0;
-  getRequestedWindowSize(&w, &h);
-  if (w <= 0 || h <= 0) { w = 1024; h = 768; }
-  camera_.setAspect(static_cast<float>(w) / static_cast<float>(h));
+std::vector<std::string> App::lusdrenderCommand(const std::string& scene,
+                                                const std::string& out, int w,
+                                                int h) const {
   auto num = [](double v) {
     char buf[64];
     std::snprintf(buf, sizeof(buf), "%.9g", v);
@@ -7377,23 +7376,99 @@ int App::runLusdrenderCapture(const std::string& scene, const std::string& out) 
                              "-fov", num(camera_.fovYDeg())});
   }
   args.insert(args.end(), lusdrenderArgs_.begin(), lusdrenderArgs_.end());
+  return args;
+}
+
+int App::runLusdrender(std::vector<std::string> args) {
   std::string cmd;
   for (const std::string& a : args) cmd += (cmd.empty() ? "" : " ") + a;
   LOGI("lusdrender capture: %s", cmd.c_str());
+#if defined(LUSDVIEW_WITH_LUSDRENDER)
   std::vector<char*> argv;
   for (std::string& a : args) argv.push_back(a.data());
   argv.push_back(nullptr);
-  const int rc = lusdrender::Run(static_cast<int>(args.size()), argv.data());
+  return lusdrender::Run(static_cast<int>(args.size()), argv.data());
+#else
+  LOGE("lusdrender: this lusdview was built without lusdrender");
+  return 2;
+#endif
+}
+
+int App::runLusdrenderCapture(const std::string& scene, const std::string& out) {
+  int w = 0, h = 0;
+  getRequestedWindowSize(&w, &h);
+  if (w <= 0 || h <= 0) { w = 1024; h = 768; }
+  camera_.setAspect(static_cast<float>(w) / static_cast<float>(h));
+  const int rc = runLusdrender(lusdrenderCommand(scene, out, w, h));
   if (rc == 0) {
     reportCaptureWidth_ = w;
     reportCaptureHeight_ = h;
   }
   return rc;
+}
+
+// File > Render with lusdrender: ask for an output file, then render the
+// current view (scene, time, camera, viewport size) on a worker thread.
+std::string App::startLusdrenderRender(bool usdrecordLook,
+                                      const std::string& outPath, int width,
+                                      int height) {
+#if !defined(LUSDVIEW_WITH_LUSDRENDER)
+  (void)usdrecordLook; (void)outPath; (void)width; (void)height;
+  return "this lusdview was built without lusdrender";
 #else
-  (void)scene;
-  (void)out;
-  LOGE("--capture-backend lusdrender: this lusdview was built without lusdrender");
-  return 2;
+  if (lusdrenderBusy_.load()) return "a lusdrender render is already running";
+  if (loaded_.filepath.empty()) return "no scene loaded";
+  if (lusdrenderThread_.joinable()) lusdrenderThread_.join();
+  std::string out = outPath;
+#if defined(HAVE_NFD)
+  if (out.empty()) {
+  NFD_Init();
+  nfdu8char_t* savePath = nullptr;
+  nfdu8filteritem_t filters[2] = {{"PNG image", "png"}, {"OpenEXR image", "exr"}};
+  const std::string defaultName =
+      std::filesystem::path(loaded_.filepath).stem().string() + ".png";
+  if (NFD_SaveDialogU8(&savePath, filters, 2, nullptr, defaultName.c_str()) ==
+          NFD_OKAY && savePath) {
+    out = savePath;
+    NFD_FreePathU8(savePath);
+  }
+  NFD_Quit();
+  }
+#else
+  if (out.empty())
+    out = (std::filesystem::path(loaded_.filepath).parent_path() /
+           (std::filesystem::path(loaded_.filepath).stem().string() +
+            "_lusdrender.png")).string();
+#endif
+  if (out.empty()) return "cancelled";
+  int w = width, h = height;
+  if (w <= 0 || h <= 0) gui_.viewportPixelSize(&w, &h);
+  if (w <= 0 || h <= 0) getRequestedWindowSize(&w, &h);
+  if (w <= 0 || h <= 0) { w = 1024; h = 768; }
+  std::vector<std::string> args = lusdrenderCommand(loaded_.filepath, out, w, h);
+  if (usdrecordLook) args.push_back("-usdrecordLook");
+  {
+    std::lock_guard<std::mutex> lock(lusdrenderMu_);
+    lusdrenderStatus_ = "Rendering " + std::to_string(w) + "x" +
+                        std::to_string(h) + "...";
+    lusdrenderLastCommand_ = args;
+  }
+  lusdrenderBusy_.store(true);
+  lusdrenderThread_ = std::thread([this, args, out]() {
+    const auto t0 = std::chrono::steady_clock::now();
+    const int rc = runLusdrender(args);
+    const double sec = std::chrono::duration<double>(
+                           std::chrono::steady_clock::now() - t0).count();
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), " (%.1f s)", sec);
+    {
+      std::lock_guard<std::mutex> lock(lusdrenderMu_);
+      lusdrenderStatus_ = rc == 0 ? "Saved " + out + buf
+                                  : "Failed (exit " + std::to_string(rc) + ")";
+    }
+    lusdrenderBusy_.store(false);
+  });
+  return std::string();
 #endif
 }
 
@@ -8144,6 +8219,7 @@ int App::run(const std::string& initialFile, int maxFrames,
     const bool quit = gui_.wantQuit();
     const bool cancelLoad = gui_.wantCancelLoad();
     const bool loadAllPayloads = gui_.wantLoadAllPayloads();
+    const bool lusdrenderRender = gui_.wantLusdrenderRender();
     std::vector<std::string> payloadReqs = gui_.takePayloadLoadRequests();
     const bool variantSwitch = gui_.wantVariantSwitch();
     const auto variantOverrides = gui_.variantOverrides();
@@ -8932,6 +9008,16 @@ int App::run(const std::string& initialFile, int maxFrames,
         startLoadAsync(loaded_.filepath);
     }
     if (open && !headless_) openFileDialog();
+    if (lusdrenderRender && !headless_)
+      (void)startLusdrenderRender(gui_.lusdrenderUsdrecordLook());
+    {
+      std::lock_guard<std::mutex> lock(lusdrenderMu_);
+#if defined(LUSDVIEW_WITH_LUSDRENDER)
+      gui_.setLusdrenderState(true, lusdrenderBusy_.load(), lusdrenderStatus_);
+#else
+      gui_.setLusdrenderState(false, false, lusdrenderStatus_);
+#endif
+    }
     if (openRecent && !headless_ && !recentPath.empty()) {
       startLoadAsync(recentPath);
     }

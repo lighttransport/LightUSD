@@ -619,6 +619,19 @@ void Gui::drawDockspaceAndMenu() {
         ImGui::EndMenu();
       }
       if (ImGui::MenuItem("Reload", "Ctrl+R", false, loaded_ != nullptr)) wantReload_ = true;
+      if (ImGui::BeginMenu("Render with lusdrender (CPU)", lusdrenderAvailable_)) {
+        // The current view (camera, time, viewport size) rendered by
+        // lusdrender's CPU path; same image as the lusdrender command line.
+        if (ImGui::MenuItem(lusdrenderBusy_ ? "Rendering..." : "Render Image...",
+                            nullptr, false, loaded_ != nullptr && !lusdrenderBusy_))
+          wantLusdrenderRender_ = true;
+        ImGui::MenuItem("usdrecord look", nullptr, &lusdrenderLook_);
+        if (!lusdrenderStatus_.empty())
+          ImGui::TextDisabled("%s", lusdrenderStatus_.c_str());
+        ImGui::EndMenu();
+      }
+      if (!lusdrenderAvailable_ && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("This lusdview was built without lusdrender");
       if (ImGui::MenuItem("Save ImGui Layout", "Ctrl+Shift+S")) {
         std::string err;
         if (saveImGuiLayout(&err)) {

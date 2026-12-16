@@ -456,6 +456,18 @@ if(UNIX AND NOT APPLE AND TARGET lusdview)
           SKIP_RETURN_CODE 77
           ENVIRONMENT
             "LUSDVIEW=$<TARGET_FILE:lusdview>;LUSDRENDER=$<TARGET_FILE:lusdrender>")
+        # File > Render with lusdrender, through its MCP tool: worker-thread
+        # render of the current view equals the returned CLI command.
+        add_test(
+          NAME lusdview-mcp-lusdrender
+          COMMAND ${LUSDR_PYTHON}
+                  ${PROJECT_SOURCE_DIR}/tests/lusdview/check_mcp_lusdrender.py
+                  $<TARGET_FILE:lusdview> $<TARGET_FILE:lusdrender>
+                  ${PROJECT_SOURCE_DIR}/models/parity-material-uv-subset.usda
+                  ${CMAKE_BINARY_DIR}/Testing/lusdview-mcp-lusdrender
+          )
+        set_tests_properties(lusdview-mcp-lusdrender PROPERTIES
+          SKIP_RETURN_CODE 77 TIMEOUT 600)
       endif()
     endif()
 

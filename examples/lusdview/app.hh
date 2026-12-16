@@ -673,6 +673,22 @@ class App
   bool lusdrenderCapture_{false};
   std::vector<std::string> lusdrenderArgs_;
   int runLusdrenderCapture(const std::string& scene, const std::string& out);
+  // lusdrender command line for the current view (scene, time, camera).
+  std::vector<std::string> lusdrenderCommand(const std::string& scene,
+                                             const std::string& out, int w,
+                                             int h) const;
+  int runLusdrender(std::vector<std::string> args);
+  // Starts a worker render of the current view; asks for the output file
+  // unless outPath is given. Returns an error message, or "" when started.
+  std::string startLusdrenderRender(bool usdrecordLook,
+                                    const std::string& outPath = std::string(),
+                                    int width = 0, int height = 0);
+  std::vector<std::string> lusdrenderLastCommand_;  // guarded by lusdrenderMu_
+  nlohmann::json mcpLusdrender(const nlohmann::json& a, std::string& e) override;
+  std::thread lusdrenderThread_;          // File > Render with lusdrender
+  std::atomic<bool> lusdrenderBusy_{false};
+  std::mutex lusdrenderMu_;               // guards lusdrenderStatus_
+  std::string lusdrenderStatus_;
   bool cudaRt_{false};    // --cuda: CUDA BVH ray-traced screenshot (cuew runtime)
   bool cpuRt_{false};     // --cpu-rt: CPU (lightrt_c) ray tracer
   std::string cameraName_;  // --camera: named USD camera to frame (--core path)
