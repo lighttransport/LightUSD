@@ -75,6 +75,12 @@
       "color": {
         "mae": 1.0
       }
+    },
+    "opacity_texture_blend": {
+      "primId": {
+        "agree": 0.8
+      },
+      "_note": "Storm's translucent pass does not write primId; pixels under the blended card report the opaque card behind it"
     }
   }
 }

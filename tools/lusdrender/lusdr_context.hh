@@ -170,6 +170,9 @@ bool LoadBackPlateImage(const std::string &color_path,
                         const std::string &depth_path,
                         BackPlateImage *out);
 
+// Bilinear latlong lookup (longitude wraps, latitude clamps), for the small
+// prefiltered and irradiance maps.
+Vec3 SampleEnvBilinear(const EnvImage &img, const Vec3 &dir);
 Vec3 SampleIblMip(const std::vector<EnvImage> &mips, const Vec3 &dir,
                   float roughness);
 

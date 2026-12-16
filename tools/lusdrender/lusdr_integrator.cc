@@ -2904,7 +2904,7 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
       // (0.2, never overridden for domes) times the material ambient (0.2).
       const bool dome = (ibl && ibl->valid) || lights.has_dome;
       if (ibl && ibl->valid)
-        lit = Add(lit, Mul(base, SampleEnv(ibl->diffuse, EnvDir(*ibl, n))));
+        lit = Add(lit, Mul(base, SampleEnvBilinear(ibl->diffuse, EnvDir(*ibl, n))));
       else if (lights.has_dome)
         lit = Add(lit, Mul(base, lights.env_color));
       if (dome) lit = Add(lit, Vec3{0.04f, 0.04f, 0.04f});
@@ -2943,7 +2943,7 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
       }
       return *ibl_params_ptr;
     };
-    Vec3 diffuse = SampleEnv(ibl->diffuse, EnvDir(*ibl, n));
+    Vec3 diffuse = SampleEnvBilinear(ibl->diffuse, EnvDir(*ibl, n));
     float ndotv = std::max(0.0f, Dot(n, view));
     // F0 (normal-incidence reflectance): specular workflow uses specularColor
     // directly; metallic workflow lerps the dielectric F0 (from IOR; ior 1.5 ->
@@ -3100,10 +3100,19 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
                    Mul(coat_env, coat_reflection));
       }
     }
+    // Storm's metallic workflow also drops the diffuse by (1 - metallic).
+    const float storm_metal = opt.usdrecord_look && tri.is_preview_surface &&
+                                      !tri.use_specular_workflow
+                                  ? tri.metallic : kd_metal;
     Vec3 kd = Mul(Vec3{1.0f - f0.x, 1.0f - f0.y, 1.0f - f0.z},
-                  1.0f - kd_metal);
+                  1.0f - storm_metal);
+    // Storm's PreviewSurface dome term puts the light at the eye (l = e), so
+    // its Fresnel factor is constant: diffuse * (1 - F0), with no darkening
+    // toward the silhouette. The MaterialX diffuse below is view dependent.
+    const bool storm_preview_ibl = opt.usdrecord_look && tri.is_preview_surface;
     Vec3 diff =
-        opt.material_shading == Options::MaterialShading::LightRtBsdf
+        opt.material_shading == Options::MaterialShading::LightRtBsdf &&
+                !storm_preview_ibl
             ? EvalMaterialIblDiffuse(tri, n, view, diffuse, opt, tri_openpbr)
             : Mul(Mul(Mul(tri.base_color, diffuse), kd), tri.occlusion);
     c_diffuse = Add(c_diffuse, diff);
