@@ -1142,7 +1142,15 @@ __device__ __forceinline__ void wideEntry(LU_DEV const WNode* n, F3 o, F3 inv, f
 #if !defined(LU_TRAV_UNIFIED)
 #define LU_TRAV_UNIFIED 0
 #endif
-#if LU_TRAV_UNIFIED
+// LU_TRAV_UNIFIED_SHADOW=1: the unified walk for shadow rays (occludedAnyHit)
+// only; closest hit keeps the two-loop walk. Opt in: on the compact BVH the
+// HIP megakernel (RX 9070 XT) is slower with either switch (shadow only:
+// +5..12% on graph/gold/bubblegum, even on a 257-instance scene; both:
+// +5..25%). CUDA WF2 picks it per program (specializeWf2Traversal).
+#if !defined(LU_TRAV_UNIFIED_SHADOW)
+#define LU_TRAV_UNIFIED_SHADOW 0
+#endif
+#if LU_TRAV_UNIFIED || LU_TRAV_UNIFIED_SHADOW
 // One loop and one stack walk both levels (as Cycles' BVH2 traversal): a
 // TLAS leaf stacks its instances, entering an instance stacks an exit marker
 // and switches the ray to object space, and the marker switches it back. Lanes
@@ -1195,6 +1203,8 @@ __device__ __forceinline__ int luTravNode(LU_DEV const BNode* tlas, LU_DEV const
   return 0;
 }
 #endif
+#endif  // LU_TRAV_UNIFIED || LU_TRAV_UNIFIED_SHADOW
+#if LU_TRAV_UNIFIED
 
 __device__ float traverseTLAS(LU_DEV const BNode* tlas, LU_DEV const Inst* insts, LU_DEV const BNode* blas,
                               LU_DEV const float* tris, F3 ow, F3 dw, float tmax,
@@ -1784,7 +1794,7 @@ __device__ __noinline__ bool occludedAnyHit(
     LU_SPL(LU_DEV const float* matTexParam) LU_SPL(LU_DEV const unsigned char* texels)
     LU_SPL(LU_DEV const TexDesc* textures) LU_SPL(int numTextures) LU_SPL(LU_DEV const float* uvs)
     LU_SPL(LU_DEV const float* uvs1), int shadowLight, bool shadowLinksAll) { LU_PTL(LU_DEV const BNode* tlas,tlas) LU_PTL(LU_DEV const Inst* insts,insts) LU_PTL(LU_DEV const BNode* blas,blas) LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) 
-#if LU_TRAV_UNIFIED
+#if LU_TRAV_UNIFIED || LU_TRAV_UNIFIED_SHADOW
   // One loop for both levels, as traverseTLAS (any hit: no ordering).
   const F3 invW=mk(1.f/d.x,1.f/d.y,1.f/d.z);
   if (LU_TRAV_ROOT_MISS(tlas,o,invW,tmax)) return false;

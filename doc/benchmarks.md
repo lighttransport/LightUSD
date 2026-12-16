@@ -711,3 +711,16 @@ Full stress scene, `bench.py` (512², 64 spp, 8 bounces, 4 GB budget):
 |---|---|---|
 | lusdview CUDA | 17.33 | 3930 MiB |
 | Cycles CUDA | 18.44 | 7056 MiB |
+
+#### Unified traversal on HIP (RX 9070 XT, 32 CUs, megakernel, 64 spp, ms/pass, 2 runs)
+
+| scene | two-loop | unified (all rays) | unified (shadow only) |
+|---|---|---|---|
+| graph | 9.0–9.4 | 9.9–10.5 | 9.6–10.0 |
+| gold | 37.8–39.0 | 47.2–47.9 | 42.7–43.3 |
+| bubblegum | 86.9–89.9 | 106.5–109.5 | 95.9–97.1 |
+| stress512 | 19.2–20.0 | 20.4–20.8 | 20.1–21.5 |
+
+Images are identical in every case. Both variants are slower on HIP, so HIP
+keeps the two-loop walk; `LUSDVIEW_HIP_COMPILE_FLAGS=-DLU_TRAV_UNIFIED=1`
+or `-DLU_TRAV_UNIFIED_SHADOW=1` opts in.
