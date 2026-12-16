@@ -629,7 +629,7 @@ bool BuildOBJSkeleton(const tydra::import_asset::OBJ::Skel& in, skel::Skeleton* 
       }
       *why += w;
 #else
-      *why += "skel_lib: FBX support (ufbx) is not built in\n";
+      *why += "skel_lib: FBX support (LIGHTUSD_WITH_USDFBX) is not built in\n";
 #endif
     } else {
       *why += "skel_lib '" + in.lib + "': only .fbx and USD sidecars are supported\n";
@@ -723,7 +723,7 @@ bool BuildOBJSkeleton(const tydra::import_asset::OBJ::Skel& in, skel::Skeleton* 
   }
   *has_anim = true;
 #else
-  *why += "skel_anim: FBX support (ufbx) is not built in\n";
+  *why += "skel_anim: FBX support (LIGHTUSD_WITH_USDFBX) is not built in\n";
 #endif
   return true;
 }

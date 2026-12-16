@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-// skin_compare SCENE MESH_PRIM FBX TOL FRAME...
+// skin_compare SCENE MESH_PRIM REF TOL FRAME...
 //
 // Deformed points of MESH_PRIM in SCENE as LightUSD evaluates them (UsdSkel
-// blend shapes, then Tydra EvaluateSkinnedPoints) against ufbx's own
-// deformation of the FBX node of the same name at the same frames (blend
-// offsets, then sum of weight * cluster.geometry_to_world * vertex on the
-// evaluated scene). Point sets are compared by nearest neighbour in both
+// blend shapes, then Tydra EvaluateSkinnedPoints) against reference points
+// of the same mesh at the same frames. REF is a text file with one line per
+// frame, `FRAME COUNT x y z ...`: the FBX deformation as ufbx computed it
+// (blend offsets, then normalized sum of weight * cluster geometry_to_world
+// * vertex), recorded when FBX import moved from ufbx to usdFBX (see
+// tests/obj-skel/*.ref). Point sets are compared by nearest neighbour in both
 // directions, so the mesh may come from the FBX itself or from an OBJ whose
 // skeleton/animation come from the FBX (skel_lib/skel_anim). Exits 1 when the
 // largest distance at some frame exceeds TOL.
@@ -17,7 +19,7 @@
 #include <string>
 #include <vector>
 
-#include "external/ufbx/ufbx.h"
+#include <map>
 #include "load-usd.hh"
 #include "stage/stage.hh"
 #include "schema/usd-skel.hh"
@@ -143,7 +145,7 @@ static int Dump(const char* scene, double time) {
 int main(int argc, char** argv) {
   if (argc == 4 && std::string(argv[1]) == "--dump") return Dump(argv[2], std::atof(argv[3]));
   if (argc < 6) {
-    std::fprintf(stderr, "usage: skin_compare SCENE MESH_PRIM FBX TOL FRAME...\n");
+    std::fprintf(stderr, "usage: skin_compare SCENE MESH_PRIM REF|- TOL FRAME...\n");
     return 2;
   }
   const double tol = std::atof(argv[4]);
@@ -158,27 +160,31 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "no prim %s\n", argv[2]);
     return 1;
   }
-  // FBX "-": no reference animation; the skeleton's rest pose must leave the
+  // REF "-": no reference animation; the skeleton's rest pose must leave the
   // mesh at its bind points (a self-consistent inline skeleton).
   const bool rest_mode = std::string(argv[3]) == "-";
-  std::ifstream f(rest_mode ? "/dev/null" : argv[3], std::ios::binary);
-  std::stringstream ss;
-  ss << f.rdbuf();
-  const std::string bytes = ss.str();
-  ufbx_load_opts opts = {};
-  opts.target_axes = ufbx_axes_right_handed_y_up;
-  opts.target_unit_meters = 1.0;
-  opts.space_conversion = UFBX_SPACE_CONVERSION_ADJUST_TRANSFORMS;
-  ufbx_error uerr;
-  ufbx_scene* scene =
-      rest_mode ? nullptr : ufbx_load_memory(bytes.data(), bytes.size(), &opts, &uerr);
-  if (!rest_mode && (!scene || !scene->anim_stacks.count)) {
-    std::fprintf(stderr, "ufbx: cannot load %s or no animation\n", argv[3]);
-    return 1;
+  std::map<double, std::vector<float>> reference;
+  if (!rest_mode) {
+    std::ifstream f(argv[3]);
+    std::string line;
+    while (std::getline(f, line)) {
+      std::istringstream ls(line);
+      double frame = 0;
+      size_t count = 0;
+      if (!(ls >> frame >> count)) continue;
+      std::vector<float>& v = reference[frame];
+      v.resize(count);
+      for (size_t i = 0; i < count; ++i) ls >> v[i];
+      if (!ls) {
+        std::fprintf(stderr, "bad reference line for frame %g\n", frame);
+        return 1;
+      }
+    }
+    if (reference.empty()) {
+      std::fprintf(stderr, "cannot read reference %s\n", argv[3]);
+      return 1;
+    }
   }
-  const double fps = scene ? scene->settings.frames_per_second : 24.0;
-  const std::string prim_path = argv[2];
-  const std::string mesh_name = prim_path.substr(prim_path.rfind('/') + 1);
   int fails = 0;
   for (int a = 5; a < argc; ++a) {
     const double frame = std::atof(argv[a]);
@@ -192,52 +198,20 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "LightUSD skinning failed: %s\n", err.c_str());
       return 1;
     }
-    ufbx_scene* ev = rest_mode ? nullptr
-                               : ufbx_evaluate_scene(scene, scene->anim_stacks.data[0]->anim,
-                                                     frame / fps, nullptr, &uerr);
     std::vector<float> want;
-    if (rest_mode) want.assign(points.begin(), points.end());
-    for (size_t i = 0; ev && i < ev->nodes.count; ++i) {
-      const ufbx_node* node = ev->nodes.data[i];
-      if (!node->mesh || (!node->mesh->skin_deformers.count && !node->mesh->blend_deformers.count))
-        continue;
-      // only the FBX node named like the prim (scenes may hold several meshes)
-      if (std::string(node->name.data, node->name.length) != mesh_name) continue;
-      const ufbx_mesh* m = node->mesh;
-      const ufbx_skin_deformer* skin = m->skin_deformers.count ? m->skin_deformers.data[0] : nullptr;
-      for (size_t v = 0; v < m->vertices.count; ++v) {
-        // blend shapes (ufbx's FBX in-between interpolation), then skinning
-        ufbx_vec3 base = m->vertices.data[v];
-        for (size_t d = 0; d < m->blend_deformers.count; ++d) {
-          const ufbx_vec3 o = ufbx_get_blend_vertex_offset(m->blend_deformers.data[d], v);
-          base.x += o.x, base.y += o.y, base.z += o.z;
-        }
-        if (!skin) {
-          const ufbx_vec3 p = ufbx_transform_position(&node->geometry_to_world, base);
-          want.insert(want.end(), {float(p.x), float(p.y), float(p.z)});
-          continue;
-        }
-        ufbx_vec3 acc = {0, 0, 0};
-        double sum = 0;
-        const ufbx_skin_vertex sv = skin->vertices.data[v];
-        for (uint32_t k = 0; k < sv.num_weights; ++k) {
-          const ufbx_skin_weight w = skin->weights.data[sv.weight_begin + k];
-          const ufbx_vec3 p = ufbx_transform_position(
-              &skin->clusters.data[w.cluster_index]->geometry_to_world, base);
-          acc.x += w.weight * p.x;
-          acc.y += w.weight * p.y;
-          acc.z += w.weight * p.z;
-          sum += w.weight;
-        }
-        // normalized weights, as UsdSkel (and the DCC that wrote the file)
-        if (sum > 0) acc.x /= sum, acc.y /= sum, acc.z /= sum;
-        want.insert(want.end(), {float(acc.x), float(acc.y), float(acc.z)});
+    if (rest_mode) {
+      want.assign(points.begin(), points.end());
+    } else {
+      auto it = reference.find(frame);
+      if (it == reference.end()) {
+        std::fprintf(stderr, "no reference for frame %g\n", frame);
+        return 1;
       }
+      want = it->second;
     }
-    if (ev) ufbx_free_scene(ev);
     if (std::getenv("SKIN_COMPARE_DEBUG"))
       for (size_t i = 0; i < 4 * 3 && i + 2 < got.size(); i += 3)
-        std::printf("  [%zu] lightusd (%g %g %g) ufbx (%g %g %g) bind (%g %g %g)\n", i / 3, got[i],
+        std::printf("  [%zu] lightusd (%g %g %g) reference (%g %g %g) bind (%g %g %g)\n", i / 3, got[i],
                     got[i + 1], got[i + 2], want[i], want[i + 1], want[i + 2], points[i],
                     points[i + 1], points[i + 2]);
     const double d = std::max(MaxNearest(got, want), MaxNearest(want, got));
@@ -247,6 +221,5 @@ int main(int argc, char** argv) {
                 got.size() / 3, want.size() / 3, d);
     fails += !ok;
   }
-  if (scene) ufbx_free_scene(scene);
   return fails ? 1 : 0;
 }

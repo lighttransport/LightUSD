@@ -325,7 +325,7 @@ vendored `tobj_skel`. When they are accepted, the import authors:
   `skel_rest`, the sidecar's, or the bind pose relative to the parent.
 - `skel:skeleton` and normalized weights on every mesh with `vw` weights.
 - An animation:
-  - from an `.fbx` sidecar (through ufbx, see [usdfbx.md](usdfbx.md)): a
+  - from an `.fbx` sidecar (through usdFBX, see [usdfbx.md](usdfbx.md)): a
     `/World/Skel/Anim` SkelAnimation sampled per frame;
   - from a USD sidecar: `/World/Skel/Anim` *references* the sidecar's
     SkelAnimation (the named prim or the first one), and the sidecar's time
@@ -340,8 +340,9 @@ unusable sidecar drops the skeleton with a warning (`obj.skel_invalid`, or the
 reason), and the weights are imported as without skeleton lines.
 
 Tests in `tests/obj-skel` (ctest label `skel`) compare LightUSD's skinning with:
-- ufbx's (`tool-obj-skin-ufbx`, `tool-obj-skin-usd-sidecar`,
-  `tool-obj-skin-inline-rest`);
+- reference points recorded from ufbx's deformation of the FBX rig
+  (`tool-obj-skin-fbx-ref`, `tool-obj-skin-usd-sidecar`), and the rest pose
+  (`tool-obj-skin-inline-rest`);
 - OpenUSD's UsdSkel (`tool-skel-skin-pxr`, with `OPENUSD_ROOT`);
 - a lusdrender smoke test (`tool-lusdrender-obj-skel`).
 

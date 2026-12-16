@@ -373,7 +373,15 @@ if(LIGHTUSD_WITH_USDOBJ)
     target_compile_definitions(lightusd_core PUBLIC LIGHTUSD_WITH_USDOBJ)
     # FBX layers and OBJ skel_lib/skel_anim sidecars through LightUSD's own
     # FBX parser (usdFBX, reader/fbx).
-    option(LIGHTUSD_WITH_USDFBX "Import FBX layers (usdFBX)" ON)
+    # LIGHTUSD_WITH_UFBX (the vendored ufbx reader, removed) still selects
+    # the default for build scripts that set it.
+    if(DEFINED LIGHTUSD_WITH_UFBX)
+        message(DEPRECATION "LIGHTUSD_WITH_UFBX is replaced by LIGHTUSD_WITH_USDFBX (usdFBX)")
+        set(_lightusd_usdfbx_default ${LIGHTUSD_WITH_UFBX})
+    else()
+        set(_lightusd_usdfbx_default ON)
+    endif()
+    option(LIGHTUSD_WITH_USDFBX "Import FBX layers (usdFBX)" ${_lightusd_usdfbx_default})
     if(LIGHTUSD_WITH_USDFBX)
         target_sources(lightusd_core PRIVATE reader/fbx-reader.cc reader/fbx/fbx-inflate.cc
             reader/fbx/fbx-parse.cc reader/fbx/fbx-scene.cc)
@@ -1639,35 +1647,36 @@ if(LIGHTUSD_BUILD_TESTS)
                 LABELS "obj;subd" TIMEOUT 600)
         endif()
         if(LIGHTUSD_WITH_USDFBX)
-            # Skinning of FBX layers (and OBJ + FBX sidecar) vs ufbx's own skinning.
-            add_executable(skin_compare ../tests/obj-skel/skin_compare.cc external/ufbx/ufbx.c)
+            # Skinning of FBX layers (and OBJ + FBX sidecar) vs reference points
+            # recorded from ufbx's own deformation (tests/obj-skel/*.ref).
+            add_executable(skin_compare ../tests/obj-skel/skin_compare.cc)
             target_link_libraries(skin_compare PRIVATE tydra lightusd_core)
             target_include_directories(skin_compare PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-            add_test(NAME tool-fbx-skin-ufbx
+            add_test(NAME tool-fbx-skin-ref
                 COMMAND skin_compare ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/fbx_scene.usda
-                        /W/Geometry/body ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/rig.fbx
+                        /W/Geometry/body ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/rig_body.ref
                         1e-4 1 6 12 18 24)
-            set_tests_properties(tool-fbx-skin-ufbx PROPERTIES LABELS "fbx;skel")
-            # FBX blend shape channels (+ skinning; an unskinned blended cube) vs ufbx.
-            add_test(NAME tool-fbx-blend-ufbx-body
+            set_tests_properties(tool-fbx-skin-ref PROPERTIES LABELS "fbx;skel")
+            # FBX blend shape channels (+ skinning; an unskinned blended cube).
+            add_test(NAME tool-fbx-blend-ref-body
                 COMMAND skin_compare ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/blend_scene.usda
-                        /W/Geometry/body ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/rig_blend.fbx
+                        /W/Geometry/body ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/rig_blend_body.ref
                         1e-4 1 6 12 18 24)
-            add_test(NAME tool-fbx-blend-ufbx-box
+            add_test(NAME tool-fbx-blend-ref-box
                 COMMAND skin_compare ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/blend_scene.usda
-                        /W/Geometry/box ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/rig_blend.fbx
+                        /W/Geometry/box ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/rig_blend_box.ref
                         1e-4 1 6 12 18 24)
-            set_tests_properties(tool-fbx-blend-ufbx-body tool-fbx-blend-ufbx-box
+            set_tests_properties(tool-fbx-blend-ref-body tool-fbx-blend-ref-box
                 PROPERTIES LABELS "fbx;skel")
             # OBJ skel_joint names + skel_lib/skel_anim FBX sidecar (skel-obj.md).
-            add_test(NAME tool-obj-skin-ufbx
+            add_test(NAME tool-obj-skin-fbx-ref
                 COMMAND skin_compare ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/obj_scene.usda
-                        /W/Links/Geometry/body ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/rig.fbx
+                        /W/Links/Geometry/body ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/rig_body.ref
                         1e-4 1 6 12 18 24)
             # OBJ skeleton + animation from a USD sidecar (skel_lib/skel_anim .usda).
             add_test(NAME tool-obj-skin-usd-sidecar
                 COMMAND skin_compare ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/usd_sidecar_scene.usda
-                        /W/Links/Geometry/body ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/rig.fbx
+                        /W/Links/Geometry/body ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/rig_body.ref
                         1e-4 1 6 12 18 24)
             set_tests_properties(tool-obj-skin-usd-sidecar PROPERTIES LABELS "obj;skel")
             # OBJ inline skeleton: the rest pose leaves the mesh at its bind points.
@@ -1680,7 +1689,7 @@ if(LIGHTUSD_BUILD_TESTS)
                         $<TARGET_FILE:lusdcat> $<TARGET_FILE:skin_compare>
                         ${CMAKE_CURRENT_BINARY_DIR}/obj-skel-pxr)
             set_tests_properties(tool-skel-skin-pxr PROPERTIES SKIP_RETURN_CODE 77)
-            set_tests_properties(tool-obj-skin-ufbx tool-obj-skin-inline-rest tool-skel-skin-pxr
+            set_tests_properties(tool-obj-skin-fbx-ref tool-obj-skin-inline-rest tool-skel-skin-pxr
                 PROPERTIES LABELS "obj;skel")
         endif()
         endif()  # LIGHTUSD_WITH_TYDRA
