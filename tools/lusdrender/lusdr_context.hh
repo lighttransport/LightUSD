@@ -340,6 +340,9 @@ bool BuildDeferredGaussianChunk(const Options &opt, EllipseSceneChunk *chunk);
 void PrintRTStats(const RenderContext &ctx);
 double RenderFrameTo(RenderContext &ctx, const std::string &path);
 void ResolveCameraCore(RenderContext &ctx);
+// Place a perspective camera at eye looking at target (vertical fov in degrees).
+void LookAtCamera(CameraFrame &c, const Vec3 &eye, const Vec3 &target,
+                  const Vec3 &up, float fov_deg);
 // Process-wide look switches the CPU path reads (sidedness, normals, Storm
 // look); set from the options before building a context.
 void ApplyCoreLookGlobals(const Options &opt);

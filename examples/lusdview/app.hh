@@ -247,6 +247,13 @@ class App
   void setHeadless(bool on) { headless_ = on; }
   // --cuda: trace the screenshot with the CUDA BVH ray tracer (cuew runtime).
   void setCudaRt(bool on) { cudaRt_ = on; }
+  // --capture-backend lusdrender: write --screenshot with lusdrender's CPU
+  // path (in process) from this viewer's scene, camera, time and size;
+  // extra lusdrender arguments (e.g. -usdrecordLook) are appended.
+  void setLusdrenderCapture(bool on, std::vector<std::string> extraArgs) {
+    lusdrenderCapture_ = on;
+    lusdrenderArgs_ = std::move(extraArgs);
+  }
   void setCudaRtBackend(CudaRtBackend backend) {
     cudaTracer_.setRtBackend(backend);
   }
@@ -663,6 +670,9 @@ class App
   int headlessWinW_{0};
   int headlessWinH_{0};
   bool gsplatCycles_{false}, gsplatSrgb_{false};  // --gsplat-kernel cycles
+  bool lusdrenderCapture_{false};
+  std::vector<std::string> lusdrenderArgs_;
+  int runLusdrenderCapture(const std::string& scene, const std::string& out);
   bool cudaRt_{false};    // --cuda: CUDA BVH ray-traced screenshot (cuew runtime)
   bool cpuRt_{false};     // --cpu-rt: CPU (lightrt_c) ray tracer
   std::string cameraName_;  // --camera: named USD camera to frame (--core path)

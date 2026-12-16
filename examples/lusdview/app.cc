@@ -56,6 +56,9 @@
 #include "skinning.hh"
 #include "texture_residency_policy.hh"
 #include "vchar_control_map.hh"
+#if defined(LUSDVIEW_WITH_LUSDRENDER)
+#include "lusdr_host.hh"
+#endif
 #if defined(HAVE_VULKAN)
 #include "vk/vk_renderer.hh"
 #endif
@@ -7337,6 +7340,63 @@ void App::logCapabilities() const {
        c.gpu_name.empty() ? "unknown" : c.gpu_name.c_str());
 }
 
+// Render `out` with lusdrender's CPU path, in process, from this viewer's
+// scene, camera, time code and capture size. The equivalent lusdrender command
+// line is logged, so the same image can be reproduced with the CLI.
+int App::runLusdrenderCapture(const std::string& scene, const std::string& out) {
+#if defined(LUSDVIEW_WITH_LUSDRENDER)
+  int w = 0, h = 0;
+  getRequestedWindowSize(&w, &h);
+  if (w <= 0 || h <= 0) { w = 1024; h = 768; }
+  camera_.setAspect(static_cast<float>(w) / static_cast<float>(h));
+  auto num = [](double v) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.9g", v);
+    return std::string(buf);
+  };
+  auto vec = [&](const light3d::Vec3& v) {
+    return num(v.x) + "," + num(v.y) + "," + num(v.z);
+  };
+  std::vector<std::string> args = {"lusdrender", scene, out,
+                                    "-w", std::to_string(w),
+                                    "-height", std::to_string(h),
+                                    "-timecode", num(animTime_)};
+  if (!cameraName_.empty()) {
+    args.insert(args.end(), {"-camera", cameraName_});
+  } else {
+    if (camera_.projection() == light3d::CameraProjection::Orthographic)
+      LOGW("lusdrender capture: orthographic viewer camera rendered as perspective");
+    const light3d::Vec3 eye = camera_.eye();
+    const light3d::Mat4 v = camera_.view();
+    const light3d::Vec3 up{v.m[1], v.m[5], v.m[9]};
+    const light3d::Vec3 fwd{-v.m[2], -v.m[6], -v.m[10]};
+    const float dist = std::max(camera_.distance(), 1.0e-3f);
+    const light3d::Vec3 target{eye.x + fwd.x * dist, eye.y + fwd.y * dist,
+                               eye.z + fwd.z * dist};
+    args.insert(args.end(), {"-lookAt", vec(eye), vec(target), vec(up),
+                             "-fov", num(camera_.fovYDeg())});
+  }
+  args.insert(args.end(), lusdrenderArgs_.begin(), lusdrenderArgs_.end());
+  std::string cmd;
+  for (const std::string& a : args) cmd += (cmd.empty() ? "" : " ") + a;
+  LOGI("lusdrender capture: %s", cmd.c_str());
+  std::vector<char*> argv;
+  for (std::string& a : args) argv.push_back(a.data());
+  argv.push_back(nullptr);
+  const int rc = lusdrender::Run(static_cast<int>(args.size()), argv.data());
+  if (rc == 0) {
+    reportCaptureWidth_ = w;
+    reportCaptureHeight_ = h;
+  }
+  return rc;
+#else
+  (void)scene;
+  (void)out;
+  LOGE("--capture-backend lusdrender: this lusdview was built without lusdrender");
+  return 2;
+#endif
+}
+
 int App::run(const std::string& initialFile, int maxFrames,
              const std::string& screenshot) {
   runStart_ = std::chrono::steady_clock::now();
@@ -7366,8 +7426,8 @@ int App::run(const std::string& initialFile, int maxFrames,
   // A headless --cuda/--hip run writes its own screenshot from the RT trace and
   // returns before the rasterized capture is used, so the raster scene upload +
   // per-frame draw are pure waste (huge on heavily-instanced scenes). Skip them.
-  rtOwnsScreenshot_ = (cudaRt_ || hipRt_ || cpuRt_) && headless_ &&
-                      !screenshot.empty();
+  rtOwnsScreenshot_ = (cudaRt_ || hipRt_ || cpuRt_ || lusdrenderCapture_) &&
+                      headless_ && !screenshot.empty();
   // Windowed --hip: the HIP tracer drives the viewport per frame (build once,
   // retrace on the orbit camera). Skip the raster scene upload (which would stall
   // on huge instanced scenes like Island) and render single-threaded so the
@@ -9102,6 +9162,10 @@ int App::run(const std::string& initialFile, int maxFrames,
     reportCaptureWidth_ = width;
     reportCaptureHeight_ = height;
     return finishRun(0);
+  }
+  // --capture-backend lusdrender: lusdrender's CPU path renders the capture.
+  if (lusdrenderCapture_ && !screenshot.empty()) {
+    return finishRun(runLusdrenderCapture(initialFile, screenshot));
   }
   // CUDA ray tracing: trace the loaded scene on the GPU (CUDA driver API + NVRTC
   // loaded at runtime via cuew) and write it in place of the rasterized capture.

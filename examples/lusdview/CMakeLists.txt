@@ -746,6 +746,15 @@ if(NOT TARGET lightrt_c)
 endif()
 target_link_libraries(${EXAMPLE_TARGET} PRIVATE lightrt_c)
 
+# --capture-backend lusdrender: headless captures rendered in-process by
+# lusdrender's CPU path (lusdr_host.hh), so they match the lusdrender CLI.
+option(LUSDVIEW_WITH_LUSDRENDER
+       "lusdview: link lusdrender for --capture-backend lusdrender" ON)
+if(LUSDVIEW_WITH_LUSDRENDER AND TARGET lusdrender_obj)
+  target_link_libraries(${EXAMPLE_TARGET} PRIVATE lusdrender_obj)
+  target_compile_definitions(${EXAMPLE_TARGET} PRIVATE LUSDVIEW_WITH_LUSDRENDER=1)
+endif()
+
 if(UNIX AND NOT APPLE)
   find_package(X11 REQUIRED)
   target_link_libraries(${EXAMPLE_TARGET} PRIVATE ${X11_LIBRARIES})
@@ -847,9 +856,13 @@ endif()
 # ---------------------------------------------------------------------------
 # civetweb HTTP/WebSocket server. Shared by the WebSocket image-stream server
 # (always built) and the optional MCP server. Built with websockets ENABLED.
-target_sources(${EXAMPLE_TARGET} PRIVATE
-    stream/stream_server.cc
-    ${PROJECT_SOURCE_DIR}/src/external/civetweb/civetweb.c)
+target_sources(${EXAMPLE_TARGET} PRIVATE stream/stream_server.cc)
+# lusdrender_obj (--capture-backend lusdrender) already compiles civetweb with
+# the same options (USE_WEBSOCKET=1 NO_SSL NO_CGI) for its stream/MCP servers.
+if(NOT (LUSDVIEW_WITH_LUSDRENDER AND TARGET lusdrender_obj AND LUSDRENDER_WITH_STREAM))
+  target_sources(${EXAMPLE_TARGET} PRIVATE
+      ${PROJECT_SOURCE_DIR}/src/external/civetweb/civetweb.c)
+endif()
 
 # Runtime-generated index-only prototype LODs. Keep this viewer-private: the
 # core library's optional LIGHTUSD_WITH_MESHOPT setting remains unchanged.

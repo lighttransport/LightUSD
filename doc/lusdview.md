@@ -256,6 +256,28 @@ GPU-Assisted Validation; the CUDA numerical marcher check passed Compute
 Sanitizer with zero errors. Peak additional renderer residency was 533 MiB
 (6,295 MiB total alongside an existing GPU workload); GPU-AV added 134 MiB.
 
+## Captures rendered by lusdrender (`--capture-backend lusdrender`)
+
+With `--headless --screenshot`, `--capture-backend lusdrender` renders the
+screenshot with lusdrender's CPU path, in the viewer's process. It uses the
+viewer's scene, time (`--time`), capture size (`--size`) and camera: the named
+scene camera with `--camera`, otherwise the viewer's orbit camera passed as
+`-lookAt`/`-fov`. `--lusdrender-arg ARG` (repeatable) appends lusdrender
+options, for example `--lusdrender-arg -usdrecordLook`.
+
+lusdview logs the equivalent command line (`lusdrender capture: ...`); running
+it with the lusdrender CLI gives a byte-identical image. The ctest
+`lusdview-lusdrender-capture` checks this for a scene camera, the orbit camera,
+extra options and an animated scene. An orthographic viewer camera is rendered
+as perspective. The option needs a build with `LUSDVIEW_WITH_LUSDRENDER=ON`
+(the default).
+
+```sh
+./build/lusdview --headless --backend vk --core --size 640x360 --time 12 \
+  --capture-backend lusdrender --lusdrender-arg -usdrecordLook \
+  --screenshot shot.png scene.usda
+```
+
 ## Production path tracing
 
 `--path-trace` is the production multi-bounce mode; the existing `--rt` remains

@@ -87,6 +87,20 @@ Either way each frame is byte-identical to a single `-timecode t` render
 
 Time-sampled `visibility` is evaluated at the frame time.
 
+## Free camera (`-lookAt`, `-fov`)
+
+`-lookAt EX,EY,EZ TX,TY,TZ [UX,UY,UZ]` places a perspective camera at the eye
+looking at the target, with an optional up vector (default +Y). `-fov DEG` sets
+its vertical field of view; without it the auto-fit field of view is used. The
+free camera takes precedence over `-camera` and `-autoframe`. Without
+`-height`, the image is 16:9. The MCP `set_camera` and `orbit` tools place
+the camera the same way.
+
+```sh
+lusdrender scene.usda out.png -w 640 -height 360 \
+  -lookAt 0,1,6 0,0,0 0,1,0 -fov 30
+```
+
 ## MCP server (`-mcp`)
 
 `lusdrender -mcp [input.usd] [flags]` runs an MCP server (JSON-RPC 2.0) for coding

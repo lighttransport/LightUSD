@@ -444,6 +444,19 @@ if(UNIX AND NOT APPLE AND TARGET lusdview)
         SKIP_RETURN_CODE 77
         ENVIRONMENT
           "LUSDVIEW=$<TARGET_FILE:lusdview>;LUSDRENDER=$<TARGET_FILE:lusdrender>")
+      # --capture-backend lusdrender: the viewer's capture equals the logged
+      # lusdrender command line, byte for byte.
+      if(LUSDVIEW_WITH_LUSDRENDER)
+        add_test(
+          NAME lusdview-lusdrender-capture
+          COMMAND ${LIGHTUSD_BASH_CMD}
+                  ${PROJECT_SOURCE_DIR}/tools/lusdrender/tests/run-lusdview-lusdrender-capture.sh
+          )
+        set_tests_properties(lusdview-lusdrender-capture PROPERTIES
+          SKIP_RETURN_CODE 77
+          ENVIRONMENT
+            "LUSDVIEW=$<TARGET_FILE:lusdview>;LUSDRENDER=$<TARGET_FILE:lusdrender>")
+      endif()
     endif()
 
     # Raster LOD must reach NON-instanced meshes, which also requires each one

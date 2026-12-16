@@ -5119,9 +5119,38 @@ CameraFrame MakeUsdRecordCamera(const Bounds &bounds, lusdr::Axis up_axis,
 
 // Resolve the camera (named / autoframe / auto-fit) into ctx.camera and the
 // image height into ctx.height, from the current ctx.opt + ctx.bounds.
+void LookAtCamera(CameraFrame &c, const Vec3 &eye, const Vec3 &target, const Vec3 &up,
+                  float fov_deg) {
+  c.origin = eye;
+  c.forward = Normalize(Sub(target, eye));
+  c.right = Normalize(Cross(c.forward, up));
+  if (Length(c.right) < 1.0e-6f) c.right = Vec3{1.0f, 0.0f, 0.0f};
+  c.up = Normalize(Cross(c.right, c.forward));
+  c.yfov = fov_deg * 3.14159265358979323846f / 180.0f;
+  c.ortho = false;
+  c.shift_x = c.shift_y = 0.0f;
+  const float dist = Length(Sub(target, eye));
+  c.znear = std::max(1.0e-4f, dist * 1.0e-4f);
+  c.zfar = std::max(1000.0f, dist * 100.0f);
+}
+
 void ResolveCameraCore(RenderContext &ctx) {
   const Options &opt = ctx.opt;
   int height = opt.height;
+  if (opt.look_at) {
+    if (height <= 0) height = std::max(1, int(std::lround(double(ctx.width) * 9.0 / 16.0)));
+    float fov = opt.look_fov_deg;
+    if (!(fov > 0.0f)) {
+      Options auto_opt = opt;
+      auto_opt.camera.clear();
+      auto_opt.width = ctx.width;
+      fov = float(double(MakeCameraFrame(auto_opt, ctx.bounds, height, ctx.up_axis).yfov) *
+                  180.0 / 3.14159265358979323846);
+    }
+    LookAtCamera(ctx.camera, opt.look_eye, opt.look_target, opt.look_up, fov);
+    ctx.height = height;
+    return;
+  }
   if (!opt.camera.empty()) {
     float cam_aspect = 16.0f / 9.0f;
     if (FindCoreCameraFrame(ctx.stage, opt.camera, ctx.frame_time, &ctx.camera,

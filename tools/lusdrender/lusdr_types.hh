@@ -791,6 +791,13 @@ struct Options {
   // (for example, a comparison camera sublayer around the real scene).
   std::string asset_base_dir;
   std::string camera;
+  // -lookAt eye target up / -fov: an explicit free camera (vertical field of
+  // view in degrees), used instead of a scene camera or auto-fit.
+  bool look_at{false};
+  Vec3 look_eye{0.0f, 0.0f, 0.0f};
+  Vec3 look_target{0.0f, 0.0f, -1.0f};
+  Vec3 look_up{0.0f, 1.0f, 0.0f};
+  float look_fov_deg{0.0f};  // 0 = the auto-fit field of view
   int width{960};
   int height{0};
   float fit_scale{1.8f};

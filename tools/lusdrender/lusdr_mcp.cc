@@ -99,20 +99,6 @@ bool Vec3Arg(const json &args, const char *key, Vec3 *out) {
   return true;
 }
 
-void LookAtCamera(CameraFrame &c, const Vec3 &eye, const Vec3 &target, const Vec3 &up,
-                  float fov_deg) {
-  c.origin = eye;
-  c.forward = Normalize(Sub(target, eye));
-  c.right = Normalize(Cross(c.forward, up));
-  if (Length(c.right) < 1.0e-6f) c.right = Vec3{1.0f, 0.0f, 0.0f};
-  c.up = Normalize(Cross(c.right, c.forward));
-  c.yfov = fov_deg * float(kPi) / 180.0f;
-  c.ortho = false;
-  c.shift_x = c.shift_y = 0.0f;
-  const float dist = Length(Sub(target, eye));
-  c.znear = std::max(1.0e-4f, dist * 1.0e-4f);
-  c.zfar = std::max(1000.0f, dist * 100.0f);
-}
 
 struct ToolError {
   std::string message;

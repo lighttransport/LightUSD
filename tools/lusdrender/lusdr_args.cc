@@ -133,6 +133,8 @@ void PrintUsage(const char *prog) {
       << "  -w, -width <N>         Output width (default 960).\n"
       << "  -height <N>            Output height (default from aspect or 540).\n"
       << "  -camera <path|name>    Camera absolute path or camera name.\n"
+      << "  -lookAt E T [U]        Free camera: eye, target, up as x,y,z.\n"
+      << "  -fov DEG               Vertical field of view for -lookAt.\n"
       << "  -assetBaseDir <dir>    Resolve relative assets from this directory.\n"
       << "  -renderSettings <path> Select a UsdRender RenderSettings prim.\n"
       << "  --aov <color|depth|worldNormal|geometricNormal|shadingNormal|eyeNormal|primId|mtlxNode:NAME|mtlxDiffuseWeight|mtlxSpecularWeight|mtlxCoatWeight|mtlxTransmissionWeight> capture (.pfm for data)\n"
@@ -533,6 +535,38 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
         return false;
       }
       opt->height_explicit = true;
+    }
+    OPT_MATCH(a == "-lookAt" || a == "--lookAt") {
+      // -lookAt ex,ey,ez tx,ty,tz [ux,uy,uz]
+      auto vec3 = [](const char *v, Vec3 *out) {
+        float x = 0, y = 0, z = 0;
+        char tail = 0;
+        if (!v || std::sscanf(v, "%f,%f,%f%c", &x, &y, &z, &tail) != 3) return false;
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
+        *out = Vec3{x, y, z};
+        return true;
+      };
+      const char *e = need_value(a.c_str());
+      const char *t = e ? need_value(a.c_str()) : nullptr;
+      if (!vec3(e, &opt->look_eye) || !vec3(t, &opt->look_target)) {
+        std::cerr << "-lookAt needs eye and target as x,y,z (and optionally up).\n";
+        return false;
+      }
+      if (i + 1 < argc && vec3(argv[i + 1], &opt->look_up)) ++i;
+      if (Length(Sub(opt->look_target, opt->look_eye)) <= 0.0f) {
+        std::cerr << "-lookAt eye and target must differ.\n";
+        return false;
+      }
+      opt->look_at = true;
+    }
+    OPT_MATCH(a == "-fov" || a == "--fov") {
+      const char *v = need_value(a.c_str());
+      double f = 0.0;
+      if (!v || !ParseDoubleStrict(v, &f) || !(f > 0.0 && f < 180.0)) {
+        std::cerr << "-fov must be a vertical angle in (0, 180) degrees.\n";
+        return false;
+      }
+      opt->look_fov_deg = float(f);
     }
     OPT_MATCH(a == "-camera" || a == "--camera") {
       const char *v = need_value(a.c_str());

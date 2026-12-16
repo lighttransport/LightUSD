@@ -337,6 +337,8 @@ int main(int argc, char** argv) {
       lusdview::TransparencyMode::Auto;
   bool transparencyExplicit = false;
   bool vkDeviceExplicit = false;
+  bool lusdrenderCapture = false;           // --capture-backend lusdrender
+  std::vector<std::string> lusdrenderArgs;  // --lusdrender-arg ARG (repeatable)
   bool wantCuda = false;      // --cuda: CUDA BVH ray-traced screenshot (cuew runtime)
   lusdview::CudaRtBackend cudaRtBackend = lusdview::CudaRtBackend::Auto;
   bool cudaRtBackendExplicit = false;
@@ -1144,7 +1146,17 @@ int main(int argc, char** argv) {
       }
     } if (std::strcmp(argv[i], "--hip") == 0) {
       wantHip = true;
-    } if (std::strcmp(argv[i], "--cpu-rt") == 0) {
+    } if (std::strcmp(argv[i], "--capture-backend") == 0 && (i + 1) < argc) {
+      const std::string backend = argv[++i];
+      if (backend == "lusdrender") {
+        lusdrenderCapture = true;
+      } else if (backend != "viewer") {
+        std::fprintf(stderr, "--capture-backend: expected viewer or lusdrender\n");
+        return 2;
+      }
+    } else if (std::strcmp(argv[i], "--lusdrender-arg") == 0 && (i + 1) < argc) {
+      lusdrenderArgs.push_back(argv[++i]);
+    } else if (std::strcmp(argv[i], "--cpu-rt") == 0) {
       wantCpuRt = true;
     } if (std::strcmp(argv[i], "--gsplat-kernel") == 0 && i + 1 < argc) {
       const std::string k = argv[++i];
@@ -1364,6 +1376,12 @@ int main(int argc, char** argv) {
           "  --no-optix    Alias for --cuda --cuda-rt-backend software.\n"
           "  --cuda-cache-dir PATH  Store compiled CUDA PTX in PATH (default: the "
           "platform cache directory under lusdview/cuda).\n"
+          "  --capture-backend viewer|lusdrender  Render the --headless --screenshot\n"
+          "                with lusdrender's CPU path (in process) from this view's\n"
+          "                scene, camera, time and size; identical to the logged\n"
+          "                lusdrender command line.\n"
+          "  --lusdrender-arg ARG  Extra lusdrender argument (repeatable), e.g.\n"
+          "                --lusdrender-arg -usdrecordLook.\n"
           "  --hip         Ray-trace the screenshot on HIP/ROCm (loaded at runtime "
           "via hipew + hiprtc; falls back if no AMD/ROCm device).\n"
           "  --rt-samples N  Supersampled AA for RT screenshots/CPU viewport "
@@ -2289,6 +2307,11 @@ int main(int argc, char** argv) {
     wantCuda = false;
     wantHip = false;
   }
+  if (lusdrenderCapture && (screenshot.empty() || !headless)) {
+    std::fprintf(stderr, "--capture-backend lusdrender needs --headless and --screenshot\n");
+    return 2;
+  }
+  app.setLusdrenderCapture(lusdrenderCapture, lusdrenderArgs);
   app.setCudaRt(wantCuda);
   app.setCudaRtBackend(cudaRtBackend);
   app.setCudaCacheDir(cudaCacheDir);
