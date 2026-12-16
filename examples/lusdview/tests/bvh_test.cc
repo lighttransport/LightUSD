@@ -3,6 +3,7 @@
 // brute force on random triangles (full-length and short maxT rays).
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <random>
 #include <vector>
@@ -125,7 +126,50 @@ static void Run(bool sah) {
     hits += bestTri >= 0;
   }
   CHECK(hits > 100);
-  std::printf("%s BVH: %zu nodes, %d/2000 rays hit, matches brute force\n",
+  // Compact copy: every interior node carries its children's boxes bit for
+  // bit, leaf children are encoded in place, interior refs follow the tree.
+  std::vector<lusdview::WNode> wide;
+  wide.push_back(lusdview::WNode{});  // nonzero base offset
+  const int wroot = lusdview::AppendWideBvh(nodes, root, &wide);
+  CHECK(wroot == 1);
+  CHECK(wide.size() == 1 + nodes.size() / 2);  // interior nodes only
+  std::vector<std::pair<int, int>> ws{{root, wroot}};
+  int leaves = 0;
+  while (!ws.empty()) {
+    const auto [ni, wi] = ws.back();
+    ws.pop_back();
+    const Node& nd = nodes[size_t(ni)];
+    const lusdview::WNode& w = wide[size_t(wi)];
+    const Node& l = nodes[size_t(nd.left)];
+    const Node& r = nodes[size_t(nd.right)];
+    const float want[12] = {l.bmin[0], l.bmax[0], l.bmin[1], l.bmax[1],
+                            r.bmin[0], r.bmax[0], r.bmin[1], r.bmax[1],
+                            l.bmin[2], l.bmax[2], r.bmin[2], r.bmax[2]};
+    CHECK(std::memcmp(w.a, want, 16) == 0 && std::memcmp(w.b, want + 4, 16) == 0 &&
+          std::memcmp(w.c, want + 8, 16) == 0);
+    const Node* kids[2] = {&l, &r};
+    const int kidIdx[2] = {nd.left, nd.right};
+    for (int side = 0; side < 2; ++side) {
+      const int ref = w.d[side];
+      if (kids[side]->count > 0) {
+        CHECK(ref < 0);
+        CHECK((~ref) >> 2 == kids[side]->left && ((~ref) & 3) + 1 == kids[side]->count);
+        ++leaves;
+      } else {
+        CHECK(ref > wi && size_t(ref) < wide.size());
+        ws.push_back({kidIdx[side], ref});
+      }
+    }
+  }
+  CHECK(size_t(leaves) == nodes.size() - nodes.size() / 2);
+  // A leaf root becomes one node whose two children are that leaf.
+  std::vector<Node> one(1);
+  one[0] = nodes[size_t(root)];
+  one[0].left = 8; one[0].count = 3;
+  std::vector<lusdview::WNode> w1;
+  CHECK(lusdview::AppendWideBvh(one, 0, &w1) == 0 && w1.size() == 1);
+  CHECK(w1[0].d[0] == ~((8 << 2) | 2) && w1[0].d[1] == w1[0].d[0]);
+  std::printf("%s BVH: %zu nodes, %d/2000 rays hit, matches brute force; compact copy ok\n",
               sah ? "SAH" : "median", nodes.size(), hits);
 }
 

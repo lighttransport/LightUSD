@@ -280,6 +280,58 @@ std::vector<Node> BuildTlasPar(std::vector<int>& idx, int first, int count,
 
 }  // namespace
 
+namespace {
+
+void WideBoxes(const Node& l, const Node& r, WNode* w) {
+  w->a[0] = l.bmin[0]; w->a[1] = l.bmax[0]; w->a[2] = l.bmin[1]; w->a[3] = l.bmax[1];
+  w->b[0] = r.bmin[0]; w->b[1] = r.bmax[0]; w->b[2] = r.bmin[1]; w->b[3] = r.bmax[1];
+  w->c[0] = l.bmin[2]; w->c[1] = l.bmax[2]; w->c[2] = r.bmin[2]; w->c[3] = r.bmax[2];
+  w->d[2] = 0; w->d[3] = 0;
+}
+
+bool LeafEncodable(const Node& n) {
+  return n.count >= 1 && n.count <= 4 && n.left >= 0 && n.left < (1 << 29);
+}
+
+}  // namespace
+
+int AppendWideBvh(const std::vector<Node>& nodes, int root, std::vector<WNode>* out) {
+  if (root < 0 || size_t(root) >= nodes.size()) return -1;
+  const Node& rn = nodes[size_t(root)];
+  if (rn.count > 0) {
+    if (!LeafEncodable(rn)) return -1;
+    WNode w;
+    WideBoxes(rn, rn, &w);
+    w.d[0] = w.d[1] = ~((rn.left << 2) | (rn.count - 1));
+    out->push_back(w);
+    return int(out->size() - 1);
+  }
+  struct Task { int node, parent, side; };
+  std::vector<Task> st{{root, -1, 0}};
+  const int first = int(out->size());
+  while (!st.empty()) {
+    const Task t = st.back();
+    st.pop_back();
+    const Node& n = nodes[size_t(t.node)];
+    const int w = int(out->size());
+    out->push_back(WNode{});
+    if (t.parent >= 0) (*out)[size_t(t.parent)].d[t.side] = w;
+    WNode& wn = (*out)[size_t(w)];
+    WideBoxes(nodes[size_t(n.left)], nodes[size_t(n.right)], &wn);
+    const int kids[2] = {n.left, n.right};
+    for (int side = 1; side >= 0; --side) {  // right pushed first: left is next
+      const Node& c = nodes[size_t(kids[side])];
+      if (c.count > 0) {
+        if (!LeafEncodable(c)) return -1;
+        (*out)[size_t(w)].d[side] = ~((c.left << 2) | (c.count - 1));
+      } else {
+        st.push_back({kids[side], w, side});
+      }
+    }
+  }
+  return first;
+}
+
 std::vector<Node> BuildTlas(std::vector<int>& idx, int count,
                             const std::vector<float>& cent,
                             const std::vector<float>& aabb) {

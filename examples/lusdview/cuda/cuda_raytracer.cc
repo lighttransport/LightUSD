@@ -293,7 +293,7 @@ std::string CacheKey(int nvrtcMajor, int nvrtcMinor, int compileArch,
   // The source hash normally invalidates PTX, but an explicit schema keeps a
   // loadable kernel compiled against an older argument/record contract from
   // surviving an ABI migration through copied or otherwise stale caches.
-  constexpr const char* kCacheSchema = "lusdview-cuda-ptx-v5";  // v5: LU_GRAPH_SLOTTED
+  constexpr const char* kCacheSchema = "lusdview-cuda-ptx-v7";  // v7: unified WF2 variants
   uint64_t hash = UINT64_C(14695981039346656037);
   hash = HashBytes(hash, kKernelSrc, std::strlen(kKernelSrc));
   const std::string settings = std::string(kCacheSchema) + ":" +
@@ -436,7 +436,7 @@ bool CompileKernelStage(const char* source, const char* sourceName,
                          std::strncmp(stage.name, "path-wf2", 8) == 0 ||
                          std::strncmp(stage.name, "wf2-", 4) == 0;
   std::vector<const char*> opts = {arch.c_str(), "--use_fast_math", stage.define,
-                                   "-DLU_GRAPH_SLOTTED"};
+                                   "-DLU_GRAPH_SLOTTED", "-DLU_BVH_WIDE"};
   if (pathStage) opts.push_back("-DLU_PT_GLOBAL");
   for (const std::string& f : ExtraCompileFlags()) opts.push_back(f.c_str());
   for (const std::string& d : defines) opts.push_back(d.c_str());
@@ -934,6 +934,7 @@ bool CudaRayTracer::init(std::string* err) {
   bindWf2();
   for (uint32_t& m : shadeOps_) m = ~0u;
   shadeSlots_ = 0;  // the all-ops shade program
+  for (bool& u : travUnified_) u = false;
   liveSource_ = false;
   kernelGeneration_ = 1;
   for (int i = 0; i < ActiveKernelStages(); ++i) {
@@ -1060,6 +1061,58 @@ void CudaRayTracer::bindWf2() {
 // per-scene kernel features): the interpreter's other ops are compiled out,
 // a smaller and faster shade kernel. Cached on disk per op set; a failure
 // keeps the all-ops program. LUSDVIEW_CUDA_WF2_SPECIALIZE=0: off.
+// Recompiles WF2 program `stage` (wfModules_ index) with `defines` as `name`
+// (cached like the init programs) and swaps it in. False, keeping the old
+// program, when it doesn't compile, load or bind.
+bool CudaRayTracer::respecializeWf2(int stage, const char* name,
+                                    const std::vector<std::string>& defines,
+                                    bool* cachedOut) {
+  int nvrtcMajor = 0, nvrtcMinor = 0;
+  nvrtcVersion(&nvrtcMajor, &nvrtcMinor);
+  const std::string cacheDirectory =
+      cacheDirectory_.empty() ? DefaultCudaCacheDirectory() : cacheDirectory_;
+  const std::string ptxPath =
+      cacheDirectory.empty()
+          ? std::string()
+          : JoinCachePath(cacheDirectory, CacheKey(nvrtcMajor, nvrtcMinor, compileArch_, name));
+  const std::string cubinPath =
+      ptxPath.empty() ? std::string() : ptxPath + ".sm" + std::to_string(deviceArch_) + ".cubin";
+  std::string cubin, ptx, log, warning;
+  bool cached = !cubinPath.empty() && ReadCacheFile(cubinPath, &cubin);
+  if (!cached) {
+    if (!(!ptxPath.empty() && ReadCacheFile(ptxPath, &ptx)) &&
+        !CompileKernelStage(kKernelSrc, "trace.cu", compileArch_, kWf2Stages[stage], &ptx, &log,
+                            defines)) {
+      LOGW("CUDA WF2 program %s failed to compile:\n%s", name, log.c_str());
+      return false;
+    }
+    if (!ptxPath.empty()) WriteCacheFile(ptxPath, ptx, &warning);
+    LinkPtxToCubin(ptx, deviceArch_, &cubin);
+    if (!cubin.empty() && !cubinPath.empty()) WriteCacheFile(cubinPath, cubin, &warning);
+  }
+  CUmodule module = nullptr;
+  if (cuModuleLoadData(&module, cubin.empty() ? static_cast<const void*>(ptx.c_str())
+                                              : static_cast<const void*>(cubin.data())) !=
+      CUDA_SUCCESS) {
+    if (cached && !cubinPath.empty()) std::remove(cubinPath.c_str());
+    LOGW("CUDA WF2 program %s did not load", name);
+    return false;
+  }
+  cuCtxSynchronize();
+  void* previous = wfModules_[stage];
+  wfModules_[stage] = module;
+  bindWf2();
+  if (!wf2Ready_) {  // the new program does not bind: back to the old one
+    cuModuleUnload(module);
+    wfModules_[stage] = previous;
+    bindWf2();
+    return false;
+  }
+  cuModuleUnload(reinterpret_cast<CUmodule>(previous));
+  if (cachedOut) *cachedOut = cached;
+  return true;
+}
+
 void CudaRayTracer::specializeWf2Shade() {
   if (!wf2Ready_ || liveSource_ || !wfModules_[1] || compileArch_ <= 0) return;
   if (const char* e = std::getenv("LUSDVIEW_CUDA_WF2_SPECIALIZE"))
@@ -1076,54 +1129,52 @@ void CudaRayTracer::specializeWf2Shade() {
     defines.emplace_back(d);
   }
   const auto started = std::chrono::steady_clock::now();
-  int nvrtcMajor = 0, nvrtcMinor = 0;
-  nvrtcVersion(&nvrtcMajor, &nvrtcMinor);
-  const std::string cacheDirectory =
-      cacheDirectory_.empty() ? DefaultCudaCacheDirectory() : cacheDirectory_;
-  const std::string ptxPath =
-      cacheDirectory.empty()
-          ? std::string()
-          : JoinCachePath(cacheDirectory, CacheKey(nvrtcMajor, nvrtcMinor, compileArch_, name));
-  const std::string cubinPath =
-      ptxPath.empty() ? std::string() : ptxPath + ".sm" + std::to_string(deviceArch_) + ".cubin";
-  std::string cubin, ptx, log, warning;
-  bool cached = !cubinPath.empty() && ReadCacheFile(cubinPath, &cubin);
-  if (!cached) {
-    if (!(!ptxPath.empty() && ReadCacheFile(ptxPath, &ptx)) &&
-        !CompileKernelStage(kKernelSrc, "trace.cu", compileArch_, kWf2Stages[1], &ptx, &log,
-                            defines)) {
-      LOGW("CUDA WF2 shade specialization failed, keeping all graph ops:\n%s", log.c_str());
-      return;
-    }
-    if (!ptxPath.empty()) WriteCacheFile(ptxPath, ptx, &warning);
-    LinkPtxToCubin(ptx, deviceArch_, &cubin);
-    if (!cubin.empty() && !cubinPath.empty()) WriteCacheFile(cubinPath, cubin, &warning);
-  }
-  CUmodule module = nullptr;
-  if (cuModuleLoadData(&module, cubin.empty() ? static_cast<const void*>(ptx.c_str())
-                                              : static_cast<const void*>(cubin.data())) !=
-      CUDA_SUCCESS) {
-    if (cached && !cubinPath.empty()) std::remove(cubinPath.c_str());
-    LOGW("CUDA WF2 shade specialization did not load, keeping all graph ops");
+  bool cached = false;
+  if (!respecializeWf2(1, name, defines, &cached)) {
+    LOGW("CUDA WF2 shade specialization failed, keeping all graph ops");
     return;
   }
-  cuCtxSynchronize();
-  void* previous = wfModules_[1];
-  wfModules_[1] = module;
-  bindWf2();
-  if (!wf2Ready_) {  // the new program does not bind: back to the old one
-    cuModuleUnload(module);
-    wfModules_[1] = previous;
-    bindWf2();
-    return;
-  }
-  cuModuleUnload(reinterpret_cast<CUmodule>(previous));
   std::copy(graphOps_, graphOps_ + 4, shadeOps_);
   shadeSlots_ = graphSlots_;
   LOGI("CUDA WF2 shade program for the scene's graph ops, %d value slots (%s, %.0f ms)",
        graphSlots_, cached ? "cached" : "compiled",
        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
            .count());
+}
+
+// One-loop (unified) two-level traversal, per WF2 program and scene. Lanes
+// of a warp in different instances then run the same node code together.
+// Measured on the compact BVH (RTX 5060 Ti, GPU time): shadow rays gain on
+// every scene tried (-9..-36%); closest hit gains only with many instances
+// (-36% at 257 instances, +27..50% on single-object scenes), and the full
+// intersect (subsurface walks inside one object) loses. The unified stack
+// packs leaf refs in 29 bits, so very large scenes keep the two-loop walk.
+// LUSDVIEW_CUDA_TRAV_UNIFIED=0/1 forces it off/on for both programs.
+static constexpr int kUnifiedClosestHitMinInstances = 64;
+
+void CudaRayTracer::specializeWf2Traversal() {
+  if (!wf2Ready_ || liveSource_ || compileArch_ <= 0) return;
+  int force = -1;
+  if (const char* e = std::getenv("LUSDVIEW_CUDA_TRAV_UNIFIED")) force = std::atoi(e) != 0;
+  for (const std::string& f : ExtraCompileFlags())
+    if (f.rfind("-DLU_TRAV_UNIFIED", 0) == 0) return;  // the flags decide
+  const bool fits = triCount_ < (1 << 26) && instCount_ < (1 << 26);
+  // wfModules_: 2 shadow, 4 shadow-plain, 3 intersect-lean.
+  const bool want[3] = {fits && force != 0, fits && force != 0,
+                        fits && (force == 1 ||
+                                 (force < 0 && instCount_ >= kUnifiedClosestHitMinInstances))};
+  const int stages[3] = {2, 4, 3};
+  for (int k = 0; k < 3; ++k) {
+    const int st = stages[k];
+    if (!wfModules_[st] || travUnified_[st] == want[k]) continue;
+    std::vector<std::string> defines;
+    if (want[k]) defines.push_back("-DLU_TRAV_UNIFIED=1");
+    std::string name = std::string(kWf2Stages[st].name) + (want[k] ? "-unified" : "");
+    if (respecializeWf2(st, name.c_str(), defines, nullptr)) travUnified_[st] = want[k];
+  }
+  LOGI("CUDA WF2 traversal: shadow %s, closest hit %s (%d instances)",
+       travUnified_[2] ? "unified" : "two-loop", travUnified_[3] ? "unified" : "two-loop",
+       instCount_);
 }
 
 // Sort the shade queue by material: LUSDVIEW_CUDA_WF2_SORT=1/0 forces it;
@@ -1347,6 +1398,7 @@ bool CudaRayTracer::reloadKernel(const std::string& sourcePath,
     if (wfModules_[k]) cuModuleUnload(reinterpret_cast<CUmodule>(wfModules_[k]));
     wfModules_[k] = modules[kWfPhaseStage + k];
   }
+  for (bool& u : travUnified_) u = false;
   bindWf2();
   liveSource_ = true;  // shade specialization compiles the built-in source
   for (uint32_t& m : shadeOps_) m = ~0u;
@@ -1520,9 +1572,20 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
   if (!up(hs.infl.data(), hs.infl.size() * sizeof(float), &dInfl_)) return false;
   if (!up(hs.domw.data(), hs.domw.size() * sizeof(float), &dDomW_)) return false;
   if (!up(hs.domj.data(), hs.domj.size() * sizeof(int), &dDomJoint_)) return false;
-  if (!up(hs.blas.data(), hs.blas.size() * sizeof(Node), &dBlasNodes_)) return false;
-  if (!up(hs.tlas.data(), hs.tlas.size() * sizeof(Node), &dTlasNodes_)) return false;
-  if (!up(hs.instances.data(), hs.instances.size() * sizeof(Inst), &dInstances_)) return false;
+  {
+    // The kernels walk the compact BVH2 (WNode, LU_BVH_WIDE), whose instance
+    // table points at the compact BLAS roots.
+    std::vector<WNode> wideBlas, wideTlas;
+    std::vector<Inst> wideInsts;
+    std::string wideErr;
+    if (!BuildWideBvhScene(hs, &wideBlas, &wideTlas, &wideInsts, &wideErr)) {
+      if (err) *err = wideErr;
+      return false;
+    }
+    if (!up(wideBlas.data(), wideBlas.size() * sizeof(WNode), &dBlasNodes_)) return false;
+    if (!up(wideTlas.data(), wideTlas.size() * sizeof(WNode), &dTlasNodes_)) return false;
+    if (!up(wideInsts.data(), wideInsts.size() * sizeof(Inst), &dInstances_)) return false;
+  }
   if (!up(hs.matTex.data(), hs.matTex.size() * sizeof(int), &dMatTex_)) return false;
   if (!up(hs.matTexParam.data(), hs.matTexParam.size() * sizeof(float),
           &dMatTexParam_)) return false;
@@ -1593,6 +1656,7 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
     }
   }
   specializeWf2Shade();
+  specializeWf2Traversal();
   // Any cutout test at all: a mask-mode material or a back-face material.
   sceneMaybeCutouts_ = false;
   for (int material = 0; material < hs.numMats; ++material) {
@@ -1937,15 +2001,21 @@ bool CudaRayTracer::refit(const DrawScene& scene, std::string* err) {
   CU_OK(cuMemcpyHtoD(static_cast<CUdeviceptr>(dNrms_), hs.nrms.data(),
                      hs.nrms.size() * sizeof(float)),
         "cuMemcpyHtoD(refit normals)");
-  CU_OK(cuMemcpyHtoD(static_cast<CUdeviceptr>(dBlasNodes_), hs.blas.data(),
-                     hs.blas.size() * sizeof(Node)),
-        "cuMemcpyHtoD(refit BLAS)");
-  CU_OK(cuMemcpyHtoD(static_cast<CUdeviceptr>(dTlasNodes_), hs.tlas.data(),
-                     hs.tlas.size() * sizeof(Node)),
-        "cuMemcpyHtoD(refit TLAS)");
-  CU_OK(cuMemcpyHtoD(static_cast<CUdeviceptr>(dInstances_), hs.instances.data(),
-                     hs.instances.size() * sizeof(Inst)),
-        "cuMemcpyHtoD(refit instances)");
+  {
+    // Same topology, so the compact copies keep their sizes.
+    std::vector<WNode> wideBlas, wideTlas;
+    std::vector<Inst> wideInsts;
+    if (!BuildWideBvhScene(hs, &wideBlas, &wideTlas, &wideInsts, err)) return false;
+    CU_OK(cuMemcpyHtoD(static_cast<CUdeviceptr>(dBlasNodes_), wideBlas.data(),
+                       wideBlas.size() * sizeof(WNode)),
+          "cuMemcpyHtoD(refit BLAS)");
+    CU_OK(cuMemcpyHtoD(static_cast<CUdeviceptr>(dTlasNodes_), wideTlas.data(),
+                       wideTlas.size() * sizeof(WNode)),
+          "cuMemcpyHtoD(refit TLAS)");
+    CU_OK(cuMemcpyHtoD(static_cast<CUdeviceptr>(dInstances_), wideInsts.data(),
+                       wideInsts.size() * sizeof(Inst)),
+          "cuMemcpyHtoD(refit instances)");
+  }
 #if defined(LUSDVIEW_HAVE_OPTIX)
   if (optixIasHandle_) {
     bool updated = optixGasUpdateEnabled_ &&

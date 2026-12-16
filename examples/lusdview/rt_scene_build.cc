@@ -2829,4 +2829,27 @@ void DropUploadedHostArrays(HostScene* hs) {
   r.pointCount = 0;
 }
 
+bool BuildWideBvhScene(const HostScene& hs, std::vector<WNode>* blas,
+                       std::vector<WNode>* tlas, std::vector<Inst>* insts,
+                       std::string* err) {
+  blas->clear(); tlas->clear();
+  *insts = hs.instances;
+  blas->reserve(hs.blas.size() / 2 + 1);
+  std::unordered_map<int, int> roots;
+  for (Inst& in : *insts) {
+    auto it = roots.find(in.blasRoot);
+    if (it == roots.end()) {
+      const int w = AppendWideBvh(hs.blas, in.blasRoot, blas);
+      if (w < 0) { if (err) *err = "BLAS leaf not encodable in the compact BVH"; return false; }
+      it = roots.emplace(in.blasRoot, w).first;
+    }
+    in.blasRoot = it->second;
+  }
+  if (!hs.tlas.empty() && AppendWideBvh(hs.tlas, 0, tlas) != 0) {
+    if (err) *err = "TLAS leaf not encodable in the compact BVH";
+    return false;
+  }
+  return true;
+}
+
 }  // namespace lusdview

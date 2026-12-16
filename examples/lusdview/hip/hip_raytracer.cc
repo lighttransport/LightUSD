@@ -124,7 +124,8 @@ bool CompileHipStage(const char* source, const char* sourceName, const char* sta
     return false;
   }
   // LU_GRAPH_SLOTTED: dMatGraph_ holds SlotMaterialGraph rows.
-  std::vector<std::string> optStore{"-ffast-math", "-DLU_GRAPH_SLOTTED"};
+  // LU_BVH_WIDE: dBlasNodes_/dTlasNodes_ hold the compact BVH2 (WNode).
+  std::vector<std::string> optStore{"-ffast-math", "-DLU_GRAPH_SLOTTED", "-DLU_BVH_WIDE"};
   if (define && *define) optStore.push_back(define);
   if (std::strcmp(stage, "path") == 0 && PhaseProfileEnabled()) optStore.push_back("-DLU_PHASE_PROFILE");
   // The path phases read their scene inputs from luPtScene (PtScene above)
@@ -562,9 +563,20 @@ bool HipRayTracer::build(const DrawScene& scene, size_t maxTris,
   if (!up(hs.infl.data(), hs.infl.size() * sizeof(float), &dInfl_)) return false;
   if (!up(hs.domw.data(), hs.domw.size() * sizeof(float), &dDomW_)) return false;
   if (!up(hs.domj.data(), hs.domj.size() * sizeof(int), &dDomJoint_)) return false;
-  if (!up(hs.blas.data(), hs.blas.size() * sizeof(Node), &dBlasNodes_)) return false;
-  if (!up(hs.tlas.data(), hs.tlas.size() * sizeof(Node), &dTlasNodes_)) return false;
-  if (!up(hs.instances.data(), hs.instances.size() * sizeof(Inst), &dInstances_)) return false;
+  {
+    // The kernels walk the compact BVH2 (WNode, LU_BVH_WIDE), whose instance
+    // table points at the compact BLAS roots.
+    std::vector<WNode> wideBlas, wideTlas;
+    std::vector<Inst> wideInsts;
+    std::string wideErr;
+    if (!BuildWideBvhScene(hs, &wideBlas, &wideTlas, &wideInsts, &wideErr)) {
+      if (err) *err = wideErr;
+      return false;
+    }
+    if (!up(wideBlas.data(), wideBlas.size() * sizeof(WNode), &dBlasNodes_)) return false;
+    if (!up(wideTlas.data(), wideTlas.size() * sizeof(WNode), &dTlasNodes_)) return false;
+    if (!up(wideInsts.data(), wideInsts.size() * sizeof(Inst), &dInstances_)) return false;
+  }
   if (!up(hs.matTex.data(), hs.matTex.size() * sizeof(int), &dMatTex_)) return false;
   if (!up(hs.matTexParam.data(), hs.matTexParam.size() * sizeof(float),
           &dMatTexParam_)) return false;
@@ -671,13 +683,19 @@ bool HipRayTracer::refit(const DrawScene& scene, std::string* err) {
                       hs.tris.size() * sizeof(float)), "hipMemcpyHtoD(tris)");
   CU_OK(hipMemcpyHtoD(reinterpret_cast<void*>(dNrms_), hs.nrms.data(),
                       hs.nrms.size() * sizeof(float)), "hipMemcpyHtoD(nrms)");
-  CU_OK(hipMemcpyHtoD(reinterpret_cast<void*>(dBlasNodes_), hs.blas.data(),
-                      hs.blas.size() * sizeof(Node)), "hipMemcpyHtoD(blas)");
-  CU_OK(hipMemcpyHtoD(reinterpret_cast<void*>(dTlasNodes_), hs.tlas.data(),
-                      hs.tlas.size() * sizeof(Node)), "hipMemcpyHtoD(tlas)");
-  CU_OK(hipMemcpyHtoD(reinterpret_cast<void*>(dInstances_), hs.instances.data(),
-                      hs.instances.size() * sizeof(Inst)),
-        "hipMemcpyHtoD(instances)");
+  {
+    // Same topology, so the compact copies keep their sizes.
+    std::vector<WNode> wideBlas, wideTlas;
+    std::vector<Inst> wideInsts;
+    if (!BuildWideBvhScene(hs, &wideBlas, &wideTlas, &wideInsts, err)) return false;
+    CU_OK(hipMemcpyHtoD(reinterpret_cast<void*>(dBlasNodes_), wideBlas.data(),
+                        wideBlas.size() * sizeof(WNode)), "hipMemcpyHtoD(blas)");
+    CU_OK(hipMemcpyHtoD(reinterpret_cast<void*>(dTlasNodes_), wideTlas.data(),
+                        wideTlas.size() * sizeof(WNode)), "hipMemcpyHtoD(tlas)");
+    CU_OK(hipMemcpyHtoD(reinterpret_cast<void*>(dInstances_), wideInsts.data(),
+                        wideInsts.size() * sizeof(Inst)),
+          "hipMemcpyHtoD(instances)");
+  }
   return true;
 }
 

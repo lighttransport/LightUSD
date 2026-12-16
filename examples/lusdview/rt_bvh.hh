@@ -39,4 +39,29 @@ std::vector<Node> BuildTlas(std::vector<int>& idx, int count,
                             const std::vector<float>& cent,
                             const std::vector<float>& aabb);
 
+// Compact BVH2 node for the GPU traversal (as Cycles' BVH2): an interior
+// node holds both children's boxes, so one 64-byte, float4-aligned read
+// tests both children; leaves have no node of their own. Must match `WNode`
+// in the trace kernel.
+//   a = (L.min.x, L.max.x, L.min.y, L.max.y)
+//   b = (R.min.x, R.max.x, R.min.y, R.max.y)
+//   c = (L.min.z, L.max.z, R.min.z, R.max.z)
+//   d = (left ref, right ref, 0, 0)
+// A child ref >= 0 is an interior node index; a leaf is ~((first<<2)|(count-1))
+// (leaves hold 1..4 primitives, first < 2^29).
+struct WNode {
+  float a[4];
+  float b[4];
+  float c[4];
+  int d[4];
+};
+static_assert(sizeof(WNode) == 64, "WNode must stay 64 bytes");
+
+// Appends the tree rooted at `root` of `nodes` to `out` in preorder (a left
+// child follows its parent) and returns the root's index in `out`, or -1 when
+// a leaf can't be encoded. A leaf root becomes one node whose two children
+// are that leaf. The children's boxes are copied bit for bit, so traversal
+// tests the same boxes in the same order as on `nodes`.
+int AppendWideBvh(const std::vector<Node>& nodes, int root, std::vector<WNode>* out);
+
 }  // namespace lusdview

@@ -294,6 +294,13 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
 bool RefitHostScene(const DrawScene& scene, const RefitMap& map, HostScene* hs,
                     std::string* err);
 
+// Compact BVH2 copies (WNode) of hs.blas and hs.tlas for the GPU traversal,
+// and the instance table with blasRoot remapped to the wide BLAS. The TLAS
+// root is wide node 0. False (with *err) if a leaf can't be encoded.
+bool BuildWideBvhScene(const HostScene& hs, std::vector<WNode>* blas,
+                       std::vector<WNode>* tlas, std::vector<Inst>* insts,
+                       std::string* err);
+
 // --gsplat-kernel cycles on the GPU backends: the Blender Cycles splat scene in
 // the LightRT encoding (src/external/lightrt/lightrt_c_gsplat.h), shared by the
 // Vulkan shader (raytrace.comp, bindings 15-18) and the CUDA/HIP kernel.

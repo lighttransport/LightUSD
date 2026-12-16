@@ -64,6 +64,16 @@ __device__ __forceinline__ void luProfAdd(int slot,long long t0){
 #define LU_MAX_SAMPLE_BATCH 16
 
 struct Node { float bmin[3]; float bmax[3]; int left; int right; int count; };
+#if defined(LU_BVH_WIDE)
+// Compact BVH2 node (rt_bvh.hh WNode, as Cycles' BVH2): both children's boxes
+// in one 64-byte read; leaves have no node. a/b = left/right (min.x, max.x,
+// min.y, max.y), c = (left min.z, max.z, right min.z, max.z), d.xy = child
+// refs: >= 0 interior node, else ~((first<<2)|(count-1)) for a leaf.
+struct WNode { float4 a, b, c; int4 d; };
+typedef WNode BNode;
+#else
+typedef Node BNode;
+#endif
 struct PointBvhChunk { int first; int count; int orderFirst; int bvhFirst; int bvhCount; };
 struct Cam { float invVP[16]; float camPos[4]; float lightDir[4]; float clear[4]; float sceneMin[4]; float sceneExtent[4]; float vp[16]; float lens[4]; float pathLimits[4]; float context[4];
   // Path tracing: sampleBatch[0] samples per launch (sampleIdx onward, at
@@ -97,7 +107,7 @@ __device__ F4 mk4(float x, float y, float z, float w){ F4 r; r.x=x; r.y=y; r.z=z
 // calling convention passes, saves and reloads around every phase call.
 // Without it they are ordinary parameters (LU_PT_PARAMS / LU_PT_ARGS).
 #if defined(LU_PT_GLOBAL)
-typedef struct PtScene { LU_DEV const float* tris;LU_DEV const float* nrms;LU_DEV const float* cols;LU_DEV const int* mats;LU_DEV const int* backMats;LU_DEV const float* matPbr;LU_DEV const float* matLightRt;LU_DEV const float* matGraph;int numMats;LU_DEV const float* lightParams;int numLights;LU_DEV const int* matTex;LU_DEV const float* matTexParam;LU_DEV const unsigned char* texels;LU_DEV const TexDesc* textures;int numTextures;LU_DEV const float* uvs;LU_DEV const float* uvs1;LU_DEV const Node* blas;LU_DEV const Node* tlas;LU_DEV const Inst* insts;F3 clear;int maxDepth;int rrDepth;int maxSubsurfaceEvents;float graphSceneTime;float graphSceneFrame;LU_DEV const GeomPropDesc* geomProps;LU_DEV const float* geomPropValues;int geomPropCount;LU_DEV const float* gsS;LU_DEV const unsigned* gsN;LU_DEV const int* gsC;LU_DEV const float* gsF;int gsChunks; } PtScene;
+typedef struct PtScene { LU_DEV const float* tris;LU_DEV const float* nrms;LU_DEV const float* cols;LU_DEV const int* mats;LU_DEV const int* backMats;LU_DEV const float* matPbr;LU_DEV const float* matLightRt;LU_DEV const float* matGraph;int numMats;LU_DEV const float* lightParams;int numLights;LU_DEV const int* matTex;LU_DEV const float* matTexParam;LU_DEV const unsigned char* texels;LU_DEV const TexDesc* textures;int numTextures;LU_DEV const float* uvs;LU_DEV const float* uvs1;LU_DEV const BNode* blas;LU_DEV const BNode* tlas;LU_DEV const Inst* insts;F3 clear;int maxDepth;int rrDepth;int maxSubsurfaceEvents;float graphSceneTime;float graphSceneFrame;LU_DEV const GeomPropDesc* geomProps;LU_DEV const float* geomPropValues;int geomPropCount;LU_DEV const float* gsS;LU_DEV const unsigned* gsN;LU_DEV const int* gsC;LU_DEV const float* gsF;int gsChunks; } PtScene;
 static_assert(sizeof(PtScene) == 264, "PtScene layout mismatch (hip_raytracer.cc)");
 __constant__ PtScene luPtScene;
 #define LU_PT_PARAMS
@@ -112,9 +122,9 @@ __constant__ PtScene luPtScene;
 #define LU_SAL(x)
 #define LU_SAN(x)
 #define LU_PTL(decl,name) decl=luPtScene.name;
-#define LU_PT_LOCALS LU_DEV const float* tris=luPtScene.tris; LU_DEV const float* nrms=luPtScene.nrms; LU_DEV const float* cols=luPtScene.cols; LU_DEV const int* mats=luPtScene.mats; LU_DEV const int* backMats=luPtScene.backMats; LU_DEV const float* matPbr=luPtScene.matPbr; LU_DEV const float* matLightRt=luPtScene.matLightRt; LU_DEV const float* matGraph=luPtScene.matGraph; int numMats=luPtScene.numMats; LU_DEV const float* lightParams=luPtScene.lightParams; int numLights=luPtScene.numLights; LU_DEV const int* matTex=luPtScene.matTex; LU_DEV const float* matTexParam=luPtScene.matTexParam; LU_DEV const unsigned char* texels=luPtScene.texels; LU_DEV const TexDesc* textures=luPtScene.textures; int numTextures=luPtScene.numTextures; LU_DEV const float* uvs=luPtScene.uvs; LU_DEV const float* uvs1=luPtScene.uvs1; LU_DEV const Node* blas=luPtScene.blas; LU_DEV const Node* tlas=luPtScene.tlas; LU_DEV const Inst* insts=luPtScene.insts; F3 clear=luPtScene.clear; int maxDepth=luPtScene.maxDepth; int rrDepth=luPtScene.rrDepth; int maxSubsurfaceEvents=luPtScene.maxSubsurfaceEvents; float graphSceneTime=luPtScene.graphSceneTime; float graphSceneFrame=luPtScene.graphSceneFrame; LU_DEV const GeomPropDesc* geomProps=luPtScene.geomProps; LU_DEV const float* geomPropValues=luPtScene.geomPropValues; int geomPropCount=luPtScene.geomPropCount; LU_DEV const float* gsS=luPtScene.gsS; LU_DEV const unsigned* gsN=luPtScene.gsN; LU_DEV const int* gsC=luPtScene.gsC; LU_DEV const float* gsF=luPtScene.gsF; int gsChunks=luPtScene.gsChunks;
+#define LU_PT_LOCALS LU_DEV const float* tris=luPtScene.tris; LU_DEV const float* nrms=luPtScene.nrms; LU_DEV const float* cols=luPtScene.cols; LU_DEV const int* mats=luPtScene.mats; LU_DEV const int* backMats=luPtScene.backMats; LU_DEV const float* matPbr=luPtScene.matPbr; LU_DEV const float* matLightRt=luPtScene.matLightRt; LU_DEV const float* matGraph=luPtScene.matGraph; int numMats=luPtScene.numMats; LU_DEV const float* lightParams=luPtScene.lightParams; int numLights=luPtScene.numLights; LU_DEV const int* matTex=luPtScene.matTex; LU_DEV const float* matTexParam=luPtScene.matTexParam; LU_DEV const unsigned char* texels=luPtScene.texels; LU_DEV const TexDesc* textures=luPtScene.textures; int numTextures=luPtScene.numTextures; LU_DEV const float* uvs=luPtScene.uvs; LU_DEV const float* uvs1=luPtScene.uvs1; LU_DEV const BNode* blas=luPtScene.blas; LU_DEV const BNode* tlas=luPtScene.tlas; LU_DEV const Inst* insts=luPtScene.insts; F3 clear=luPtScene.clear; int maxDepth=luPtScene.maxDepth; int rrDepth=luPtScene.rrDepth; int maxSubsurfaceEvents=luPtScene.maxSubsurfaceEvents; float graphSceneTime=luPtScene.graphSceneTime; float graphSceneFrame=luPtScene.graphSceneFrame; LU_DEV const GeomPropDesc* geomProps=luPtScene.geomProps; LU_DEV const float* geomPropValues=luPtScene.geomPropValues; int geomPropCount=luPtScene.geomPropCount; LU_DEV const float* gsS=luPtScene.gsS; LU_DEV const unsigned* gsN=luPtScene.gsN; LU_DEV const int* gsC=luPtScene.gsC; LU_DEV const float* gsF=luPtScene.gsF; int gsChunks=luPtScene.gsChunks;
 #else
-#define LU_PT_PARAMS ,LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 clear,int maxDepth,int rrDepth,int maxSubsurfaceEvents,float graphSceneTime,float graphSceneFrame,LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,int geomPropCount,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,int gsChunks
+#define LU_PT_PARAMS ,LU_DEV const float* tris,LU_DEV const float* nrms,LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,LU_DEV const BNode* blas,LU_DEV const BNode* tlas,LU_DEV const Inst* insts,F3 clear,int maxDepth,int rrDepth,int maxSubsurfaceEvents,float graphSceneTime,float graphSceneFrame,LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,int geomPropCount,LU_DEV const float* gsS,LU_DEV const unsigned* gsN,LU_DEV const int* gsC,LU_DEV const float* gsF,int gsChunks
 #define LU_PT_ARGS ,tris,nrms,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,lightParams,numLights,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,blas,tlas,insts,clear,maxDepth,rrDepth,maxSubsurfaceEvents,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,gsS,gsN,gsC,gsF,gsChunks
 #define LU_PT_LOCALS
 #define LU_SPC(x) x,
@@ -1099,6 +1109,30 @@ __device__ __forceinline__ float boxEntry(LU_DEV const Node* nd, F3 o, F3 inv, f
 #if defined(LU_PHASE_PROFILE) && defined(__HIP__)
 #define traverseTLAS traverseTLASImpl
 #endif
+#if defined(LU_BVH_WIDE)
+#define LU_WREF_NONE 0x7fffffff
+// Entry distances of both children of a compact node (boxEntry's slab test
+// on the same floats, so the same results), and their refs.
+__device__ __forceinline__ void wideEntry(LU_DEV const WNode* n, F3 o, F3 inv, float tmax,
+    LU_TH float* tl, LU_TH float* tr, LU_TH int* l, LU_TH int* r){
+  const float4 a=n->a, b=n->b, c=n->c; const int4 d=n->d;
+  float t1=(a.x-o.x)*inv.x, t2=(a.y-o.x)*inv.x;
+  float tmin=fminf(t1,t2), tmx=fmaxf(t1,t2);
+  t1=(a.z-o.y)*inv.y; t2=(a.w-o.y)*inv.y;
+  tmin=fmaxf(tmin,fminf(t1,t2)); tmx=fminf(tmx,fmaxf(t1,t2));
+  t1=(c.x-o.z)*inv.z; t2=(c.y-o.z)*inv.z;
+  tmin=fmaxf(tmin,fminf(t1,t2)); tmx=fminf(tmx,fmaxf(t1,t2));
+  *tl=(tmx>=fmaxf(tmin,0.f) && tmin<tmax) ? fmaxf(tmin,0.f) : -1.f;
+  t1=(b.x-o.x)*inv.x; t2=(b.y-o.x)*inv.x;
+  tmin=fminf(t1,t2); tmx=fmaxf(t1,t2);
+  t1=(b.z-o.y)*inv.y; t2=(b.w-o.y)*inv.y;
+  tmin=fmaxf(tmin,fminf(t1,t2)); tmx=fminf(tmx,fmaxf(t1,t2));
+  t1=(c.z-o.z)*inv.z; t2=(c.w-o.z)*inv.z;
+  tmin=fmaxf(tmin,fminf(t1,t2)); tmx=fminf(tmx,fmaxf(t1,t2));
+  *tr=(tmx>=fmaxf(tmin,0.f) && tmin<tmax) ? fmaxf(tmin,0.f) : -1.f;
+  *l=d.x; *r=d.y;
+}
+#endif
 // LU_TRAV_UNIFIED=1 (opt in, e.g. LUSDVIEW_CUDA_COMPILE_FLAGS): walk the TLAS
 // and every BLAS in one loop, so lanes in different instances run the same
 // node code together. Same hits as the default (a TLAS loop calling a BLAS
@@ -1125,7 +1159,30 @@ __device__ __forceinline__ float boxEntry(LU_DEV const Node* nd, F3 o, F3 inv, f
 // One traversal step on a TLAS or BLAS node. Sets the children's entries and
 // distances (tl/tr < 0: missed) for an interior node, or the leaf's range;
 // returns 1 for a TLAS leaf (instances in *triFirst/*triCount).
-__device__ __forceinline__ int luTravNode(LU_DEV const Node* tlas, LU_DEV const Node* blas,
+#if defined(LU_BVH_WIDE)
+// Entry payload of a compact-BVH ref: interior i -> 2i, leaf x -> 2x+1
+// (x = (first<<2)|(count-1)); an entry is (payload<<2)|kind.
+#define LU_TRAV_REF(ref,kind) (((((ref)>=0) ? ((ref)<<1) : (((~(ref))<<1)|1))<<2)|(kind))
+#define LU_TRAV_ROOT_MISS(n,o,inv,t) false
+#define LU_TRAV_BLAS_ENTER(n,root,o,inv,t) true
+__device__ __forceinline__ int luTravNode(LU_DEV const BNode* tlas, LU_DEV const BNode* blas,
+    int kind, int idx, F3 o, F3 inv, float best, LU_TH float* tl, LU_TH float* tr,
+    LU_TH int* el, LU_TH int* er, LU_TH int* triFirst, LU_TH int* triCount){
+  *tl=-1.f; *tr=-1.f; *triCount=0;
+  if (idx&1){
+    const int x=idx>>1; *triFirst=x>>2; *triCount=(x&3)+1;
+    return kind==LU_TRAV_TLAS;
+  }
+  int l,r;
+  wideEntry(&(kind==LU_TRAV_TLAS ? tlas : blas)[idx>>1],o,inv,best,tl,tr,&l,&r);
+  *el=LU_TRAV_REF(l,kind); *er=LU_TRAV_REF(r,kind);
+  return 0;
+}
+#else
+#define LU_TRAV_REF(ref,kind) (((ref)<<2)|(kind))
+#define LU_TRAV_ROOT_MISS(n,o,inv,t) (boxEntry(&(n)[0],o,inv,t)<0.f)
+#define LU_TRAV_BLAS_ENTER(n,root,o,inv,t) (boxEntry(&(n)[root],o,inv,t)>=0.f)
+__device__ __forceinline__ int luTravNode(LU_DEV const BNode* tlas, LU_DEV const BNode* blas,
     int kind, int idx, F3 o, F3 inv, float best, LU_TH float* tl, LU_TH float* tr,
     LU_TH int* el, LU_TH int* er, LU_TH int* triFirst, LU_TH int* triCount){
   *tl=-1.f; *tr=-1.f; *triCount=0;
@@ -1137,14 +1194,15 @@ __device__ __forceinline__ int luTravNode(LU_DEV const Node* tlas, LU_DEV const 
   *el=(nd->left<<2)|kind; *er=(nd->right<<2)|kind;
   return 0;
 }
+#endif
 
-__device__ float traverseTLAS(LU_DEV const Node* tlas, LU_DEV const Inst* insts, LU_DEV const Node* blas,
+__device__ float traverseTLAS(LU_DEV const BNode* tlas, LU_DEV const Inst* insts, LU_DEV const BNode* blas,
                               LU_DEV const float* tris, F3 ow, F3 dw, float tmax,
                               LU_TH int* hitTri, LU_TH float* bu, LU_TH float* bv, LU_TH int* hitInst,
                               bool anyHit){
   const F3 invW = mk(1.f/dw.x, 1.f/dw.y, 1.f/dw.z);
   float best=tmax; *hitTri=-1; *hitInst=-1;
-  if (boxEntry(&tlas[0],ow,invW,best)<0.f) return best;
+  if (LU_TRAV_ROOT_MISS(tlas,ow,invW,best)) return best;
   int stack[LU_TRAV_STACK]; float stackT[LU_TRAV_STACK]; int sp=0;
   F3 o=ow, d=dw, inv=invW; int inst=-1;
   int cur=LU_TRAV_TLAS; float curT=0.f;  // the root; curT: entry distance of cur
@@ -1159,10 +1217,10 @@ __device__ float traverseTLAS(LU_DEV const Node* tlas, LU_DEV const Inst* insts,
       const F3 oo=xfPt(I->w2o,ow), dd=xfDir(I->w2o,dw);  // un-normalized dd: t matches
       const F3 iv=mk(1.f/dd.x,1.f/dd.y,1.f/dd.z);
       const int root=I->blasRoot;
-      if (sp<LU_TRAV_STACK && boxEntry(&blas[root],oo,iv,best)>=0.f){
+      if (sp<LU_TRAV_STACK && LU_TRAV_BLAS_ENTER(blas,root,oo,iv,best)){
         stack[sp]=LU_TRAV_EXIT; stackT[sp]=-1.f; ++sp;  // always popped
         o=oo; d=dd; inv=iv; inst=idx;
-        cur=(root<<2)|LU_TRAV_BLAS;
+        cur=LU_TRAV_REF(root,LU_TRAV_BLAS);
 #if defined(LU_PHASE_PROFILE) && defined(__HIP__)
         ++luEntries;
 #endif
@@ -1207,6 +1265,88 @@ __device__ float traverseTLAS(LU_DEV const Node* tlas, LU_DEV const Inst* insts,
   atomicAdd(&luPhaseProf[anyHit?16+14:14],(unsigned long long)luNodes);
   atomicAdd(&luPhaseProf[anyHit?16+15:15],(unsigned long long)luTris);
 #endif
+  return best;
+}
+
+#elif defined(LU_BVH_WIDE)
+// Compact-BVH versions of the two-level walk below: the same box tests in the
+// same order (both children from one node read), so the same hits; only the
+// BLAS/TLAS root boxes, which can't reject anything their children don't,
+// aren't tested.
+__device__ float traverseBLAS(LU_DEV const BNode* nodes, LU_DEV const float* tris, int root, F3 o,
+                              F3 d, float tmax, LU_TH int* hitTri, LU_TH float* bu, LU_TH float* bv,
+                              bool anyHit){
+  F3 inv = mk(1.f/d.x, 1.f/d.y, 1.f/d.z);
+  float best=tmax; *hitTri=-1;
+  int stack[64]; float stackT[64]; int sp=0;
+  int ref=root;
+  for (;;){
+    if (ref>=0){
+      float tl,tr; int l,r;
+      wideEntry(&nodes[ref],o,inv,best,&tl,&tr,&l,&r);
+      if (tl>=0.f && tr>=0.f){
+        const bool leftFirst=anyHit || tl<=tr;
+        if (sp<64){ stack[sp]=leftFirst?r:l; stackT[sp]=leftFirst?tr:tl; ++sp; }
+        ref=leftFirst?l:r;
+      } else if (tl>=0.f) ref=l;
+      else if (tr>=0.f) ref=r;
+      else ref=LU_WREF_NONE;
+    } else {
+      const int x=~ref, first=x>>2, cnt=(x&3)+1;
+      for (int i=0;i<cnt;i++){
+        const int ti=first+i;
+        float u,v; const float t=triHit(&tris[ti*9],o,d,&u,&v);
+        if (t>0.f && t<best){ best=t; *hitTri=ti; *bu=u; *bv=v; if (anyHit) return best; }
+      }
+      ref=LU_WREF_NONE;
+    }
+    if (ref==LU_WREF_NONE){
+      while (sp>0){ --sp; if (stackT[sp]<best){ ref=stack[sp]; break; } }
+      if (ref==LU_WREF_NONE) break;
+    }
+  }
+  return best;
+}
+
+#if defined(LU_PHASE_PROFILE) && defined(__HIP__)
+#define traverseTLAS traverseTLASImpl
+#endif
+__device__ float traverseTLAS(LU_DEV const BNode* tlas, LU_DEV const Inst* insts, LU_DEV const BNode* blas,
+                              LU_DEV const float* tris, F3 ow, F3 dw, float tmax,
+                              LU_TH int* hitTri, LU_TH float* bu, LU_TH float* bv, LU_TH int* hitInst,
+                              bool anyHit){
+  F3 invW = mk(1.f/dw.x, 1.f/dw.y, 1.f/dw.z);
+  float best=tmax; *hitTri=-1; *hitInst=-1;
+  int stack[48]; float stackT[48]; int sp=0;
+  int ref=0;
+  for (;;){
+    if (ref>=0){
+      float tl,tr; int l,r;
+      wideEntry(&tlas[ref],ow,invW,best,&tl,&tr,&l,&r);
+      if (tl>=0.f && tr>=0.f){
+        const bool leftFirst=anyHit || tl<=tr;
+        if (sp<48){ stack[sp]=leftFirst?r:l; stackT[sp]=leftFirst?tr:tl; ++sp; }
+        ref=leftFirst?l:r;
+      } else if (tl>=0.f) ref=l;
+      else if (tr>=0.f) ref=r;
+      else ref=LU_WREF_NONE;
+    } else {
+      const int x=~ref, first=x>>2, cnt=(x&3)+1;
+      for (int i=0;i<cnt;i++){
+        LU_DEV const Inst* I=&insts[first+i];
+        F3 oo=xfPt(I->w2o,ow), dd=xfDir(I->w2o,dw);  // un-normalized dd: t matches
+        int lt; float lu,lv;
+        float t=traverseBLAS(blas,tris,I->blasRoot,oo,dd,best,&lt,&lu,&lv,anyHit);
+        if (lt>=0 && t<best){ best=t; *hitTri=lt; *bu=lu; *bv=lv; *hitInst=first+i;
+                              if (anyHit) return best; }
+      }
+      ref=LU_WREF_NONE;
+    }
+    if (ref==LU_WREF_NONE){
+      while (sp>0){ --sp; if (stackT[sp]<best){ ref=stack[sp]; break; } }
+      if (ref==LU_WREF_NONE) break;
+    }
+  }
   return best;
 }
 
@@ -1276,7 +1416,7 @@ __device__ float traverseBLAS(LU_DEV const Node* nodes, LU_DEV const float* tris
 #if defined(LU_PHASE_PROFILE) && defined(__HIP__)
 #define traverseTLAS traverseTLASImpl
 #endif
-__device__ float traverseTLAS(LU_DEV const Node* tlas, LU_DEV const Inst* insts, LU_DEV const Node* blas,
+__device__ float traverseTLAS(LU_DEV const BNode* tlas, LU_DEV const Inst* insts, LU_DEV const BNode* blas,
                               LU_DEV const float* tris, F3 ow, F3 dw, float tmax,
                               LU_TH int* hitTri, LU_TH float* bu, LU_TH float* bv, LU_TH int* hitInst,
                               bool anyHit){
@@ -1320,7 +1460,7 @@ __device__ float traverseTLAS(LU_DEV const Node* tlas, LU_DEV const Inst* insts,
 #endif
 #if defined(LU_PHASE_PROFILE) && defined(__HIP__)
 #undef traverseTLAS
-__device__ float traverseTLAS(LU_DEV const Node* tlas, LU_DEV const Inst* insts, LU_DEV const Node* blas,
+__device__ float traverseTLAS(LU_DEV const BNode* tlas, LU_DEV const Inst* insts, LU_DEV const BNode* blas,
                               LU_DEV const float* tris, F3 ow, F3 dw, float tmax,
                               LU_TH int* hitTri, LU_TH float* bu, LU_TH float* bv, LU_TH int* hitInst,
                               bool anyHit){
@@ -1331,7 +1471,43 @@ __device__ float traverseTLAS(LU_DEV const Node* tlas, LU_DEV const Inst* insts,
 }
 #endif
 // Count node visits (TLAS + visited BLAS subtrees) for the traversal-cost heatmap.
-__device__ int traverseSteps(LU_DEV const Node* tlas, LU_DEV const Inst* insts, LU_DEV const Node* blas,
+#if defined(LU_BVH_WIDE)
+// Compact BVH: counts node reads (each tests two children) and leaves.
+__device__ int traverseSteps(LU_DEV const BNode* tlas, LU_DEV const Inst* insts, LU_DEV const BNode* blas,
+                             LU_DEV const float* tris, F3 ow, F3 dw, float tmax){
+  F3 invW=mk(1.f/dw.x,1.f/dw.y,1.f/dw.z);
+  int stack[48]; int sp=0; stack[sp++]=0; float best=tmax; int steps=0;
+  while (sp>0){
+    const int ref=stack[--sp]; steps++;
+    if (ref>=0){
+      float tl,tr; int l,r; wideEntry(&tlas[ref],ow,invW,best,&tl,&tr,&l,&r);
+      if (tl>=0.f && sp<48) stack[sp++]=l;
+      if (tr>=0.f && sp<48) stack[sp++]=r;
+      continue;
+    }
+    const int x=~ref;
+    for (int i=0;i<(x&3)+1;i++){
+      LU_DEV const Inst* I=&insts[(x>>2)+i];
+      F3 oo=xfPt(I->w2o,ow), dd=xfDir(I->w2o,dw);
+      F3 invO=mk(1.f/dd.x,1.f/dd.y,1.f/dd.z);
+      int bstack[64]; int bsp=0; bstack[bsp++]=I->blasRoot;
+      while (bsp>0){
+        const int b=bstack[--bsp]; steps++;
+        if (b>=0){
+          float tl,tr; int l,r; wideEntry(&blas[b],oo,invO,best,&tl,&tr,&l,&r);
+          if (tl>=0.f && bsp<64) bstack[bsp++]=l;
+          if (tr>=0.f && bsp<64) bstack[bsp++]=r;
+        } else {
+          const int y=~b;
+          for (int j=0;j<(y&3)+1;j++){ int ti=(y>>2)+j; float u,v; float t=triHit(&tris[ti*9],oo,dd,&u,&v); if (t>0.f&&t<best) best=t; }
+        }
+      }
+    }
+  }
+  return steps;
+}
+#else
+__device__ int traverseSteps(LU_DEV const BNode* tlas, LU_DEV const Inst* insts, LU_DEV const BNode* blas,
                              LU_DEV const float* tris, F3 ow, F3 dw, float tmax){
   F3 invW=mk(1.f/dw.x,1.f/dw.y,1.f/dw.z);
   int stack[48]; int sp=0; stack[sp++]=0; float best=tmax; int steps=0;
@@ -1356,6 +1532,7 @@ __device__ int traverseSteps(LU_DEV const Node* tlas, LU_DEV const Inst* insts, 
   }
   return steps;
 }
+#endif
 
 // --- UsdVol volume (dense float grid, object-space AABB) ---
 // invModel: column-major mat4 (world->object). dim[3]=voxel dims, dim.w (packed
@@ -1551,14 +1728,14 @@ __device__ __noinline__ bool cutoutAllowsHit(
 }
 
 __device__ __noinline__ float traverseCutout(
-    LU_SPC(LU_DEV const Node* tlas) LU_SPC(LU_DEV const Inst* insts) LU_SPC(LU_DEV const Node* blas) LU_SPC(LU_DEV const float* tris)
+    LU_SPC(LU_DEV const BNode* tlas) LU_SPC(LU_DEV const Inst* insts) LU_SPC(LU_DEV const BNode* blas) LU_SPC(LU_DEV const float* tris)
     F3 o, F3 d, float tmax, LU_TH int* ht, LU_TH float* bu, LU_TH float* bv, LU_TH int* hitInst
     LU_SPL(LU_DEV const float* cols) LU_SPL(LU_DEV const int* mats) LU_SPL(LU_DEV const int* backMats) LU_SPL(LU_DEV const float* matPbr)
     LU_SPL(LU_DEV const float* matLightRt) LU_SPL(LU_DEV const float* matGraph) LU_SPL(int numMats)
     LU_SPL(LU_DEV const int* matTex)
     LU_SPL(LU_DEV const float* matTexParam) LU_SPL(LU_DEV const unsigned char* texels)
     LU_SPL(LU_DEV const TexDesc* textures) LU_SPL(int numTextures) LU_SPL(LU_DEV const float* uvs)
-    LU_SPL(LU_DEV const float* uvs1), int shadowLight, bool shadowLinksAll) { LU_PTL(LU_DEV const Node* tlas,tlas) LU_PTL(LU_DEV const Inst* insts,insts) LU_PTL(LU_DEV const Node* blas,blas) LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) 
+    LU_SPL(LU_DEV const float* uvs1), int shadowLight, bool shadowLinksAll) { LU_PTL(LU_DEV const BNode* tlas,tlas) LU_PTL(LU_DEV const Inst* insts,insts) LU_PTL(LU_DEV const BNode* blas,blas) LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) 
   float base=0.f;
   for (int pass=0; pass<64 && base<tmax; ++pass){
     F3 ro=add(o,scale(d,base));
@@ -1599,18 +1776,18 @@ __device__ __forceinline__ bool luMaybeCutout(int ti, LU_DEV const int* mats, LU
   return alphaMode>0.5f && alphaMode<1.5f;
 }
 __device__ __noinline__ bool occludedAnyHit(
-    LU_SPC(LU_DEV const Node* tlas) LU_SPC(LU_DEV const Inst* insts) LU_SPC(LU_DEV const Node* blas) LU_SPC(LU_DEV const float* tris)
+    LU_SPC(LU_DEV const BNode* tlas) LU_SPC(LU_DEV const Inst* insts) LU_SPC(LU_DEV const BNode* blas) LU_SPC(LU_DEV const float* tris)
     F3 o, F3 d, float tmax
     LU_SPL(LU_DEV const float* cols) LU_SPL(LU_DEV const int* mats) LU_SPL(LU_DEV const int* backMats) LU_SPL(LU_DEV const float* matPbr)
     LU_SPL(LU_DEV const float* matLightRt) LU_SPL(LU_DEV const float* matGraph) LU_SPL(int numMats)
     LU_SPL(LU_DEV const int* matTex)
     LU_SPL(LU_DEV const float* matTexParam) LU_SPL(LU_DEV const unsigned char* texels)
     LU_SPL(LU_DEV const TexDesc* textures) LU_SPL(int numTextures) LU_SPL(LU_DEV const float* uvs)
-    LU_SPL(LU_DEV const float* uvs1), int shadowLight, bool shadowLinksAll) { LU_PTL(LU_DEV const Node* tlas,tlas) LU_PTL(LU_DEV const Inst* insts,insts) LU_PTL(LU_DEV const Node* blas,blas) LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) 
+    LU_SPL(LU_DEV const float* uvs1), int shadowLight, bool shadowLinksAll) { LU_PTL(LU_DEV const BNode* tlas,tlas) LU_PTL(LU_DEV const Inst* insts,insts) LU_PTL(LU_DEV const BNode* blas,blas) LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) 
 #if LU_TRAV_UNIFIED
   // One loop for both levels, as traverseTLAS (any hit: no ordering).
   const F3 invW=mk(1.f/d.x,1.f/d.y,1.f/d.z);
-  if (boxEntry(&tlas[0],o,invW,tmax)<0.f) return false;
+  if (LU_TRAV_ROOT_MISS(tlas,o,invW,tmax)) return false;
   int stack[LU_TRAV_STACK]; int sp=0;
   F3 oo=o, dd=d, inv=invW; int ii=-1;
   int cur=LU_TRAV_TLAS;
@@ -1624,10 +1801,10 @@ __device__ __noinline__ bool occludedAnyHit(
         const F3 io=xfPt(I->w2o,o), id=xfDir(I->w2o,d);  // un-normalized: t matches
         const F3 iv=mk(1.f/id.x,1.f/id.y,1.f/id.z);
         const int root=I->blasRoot;
-        if (sp<LU_TRAV_STACK && boxEntry(&blas[root],io,iv,tmax)>=0.f){
+        if (sp<LU_TRAV_STACK && LU_TRAV_BLAS_ENTER(blas,root,io,iv,tmax)){
           stack[sp++]=LU_TRAV_EXIT;
           oo=io; dd=id; inv=iv; ii=idx;
-          cur=(root<<2)|LU_TRAV_BLAS;
+          cur=LU_TRAV_REF(root,LU_TRAV_BLAS);
         }
       }
     } else if (kind==LU_TRAV_EXIT){
@@ -1655,6 +1832,52 @@ __device__ __noinline__ bool occludedAnyHit(
       else if (tr>=0.f) cur=er;
     }
     if (cur<0){ if (sp==0) break; cur=stack[--sp]; }
+  }
+#elif defined(LU_BVH_WIDE)
+  const F3 invW=mk(1.f/d.x,1.f/d.y,1.f/d.z);
+  int tstack[48]; int tsp=0; int ref=0;
+  for (;;){
+    if (ref>=0){
+      float tl,tr; int l,r;
+      wideEntry(&tlas[ref],o,invW,tmax,&tl,&tr,&l,&r);
+      if (tl>=0.f && tr>=0.f){ if (tsp<48) tstack[tsp++]=r; ref=l; }
+      else ref=tl>=0.f?l:(tr>=0.f?r:LU_WREF_NONE);
+    } else {
+      const int x=~ref, first=x>>2, cnt=(x&3)+1;
+      for (int i=0;i<cnt;i++){
+        const int ii=first+i;
+        LU_DEV const Inst* I=&insts[ii];
+        if (shadowLight>=0 && !(shadowLight<32 ? ((I->shadowLightMask&(1u<<shadowLight))!=0)
+                                               : shadowLinksAll)) continue;
+        const F3 oo=xfPt(I->w2o,o), dd=xfDir(I->w2o,d);  // un-normalized dd: t matches
+        const F3 inv=mk(1.f/dd.x,1.f/dd.y,1.f/dd.z);
+        int bstack[64]; int bsp=0; int bn=I->blasRoot;
+        for (;;){
+          if (bn>=0){
+            float tl,tr; int l,r;
+            wideEntry(&blas[bn],oo,inv,tmax,&tl,&tr,&l,&r);
+            if (tl>=0.f && tr>=0.f){ if (bsp<64) bstack[bsp++]=r; bn=l; }
+            else bn=tl>=0.f?l:(tr>=0.f?r:LU_WREF_NONE);
+          } else {
+            const int y=~bn, bf=y>>2, bc=(y&3)+1;
+            for (int k=0;k<bc;k++){
+              const int ti=bf+k;
+              float u,v; float t=triHit(&tris[ti*9],oo,dd,&u,&v);
+              if (t>0.f && t<tmax &&
+                  (!luMaybeCutout(ti,mats,backMats,matLightRt,numMats) ||
+                   cutoutAllowsHit(ti,u,v,ii LU_SAL(cols) LU_SAL(tris),d LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph)
+                                   LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures)
+                                   LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(insts))))
+                return true;
+            }
+            bn=LU_WREF_NONE;
+          }
+          if (bn==LU_WREF_NONE){ if (bsp==0) break; bn=bstack[--bsp]; }
+        }
+      }
+      ref=LU_WREF_NONE;
+    }
+    if (ref==LU_WREF_NONE){ if (tsp==0) break; ref=tstack[--tsp]; }
   }
 #else
   F3 invW=mk(1.f/d.x,1.f/d.y,1.f/d.z);
@@ -2934,9 +3157,9 @@ __device__ __noinline__ int ptPathShadow(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_S
     LU_SPL(LU_DEV const float* cols) LU_SPL(LU_DEV const int* mats) LU_SPL(LU_DEV const int* backMats) LU_SPL(LU_DEV const float* matPbr)
     LU_SPL(LU_DEV const float* matLightRt) LU_SPL(LU_DEV const float* matGraph) LU_SPL(int numMats) LU_SPL(LU_DEV const int* matTex)
     LU_SPL(LU_DEV const float* matTexParam) LU_SPL(LU_DEV const unsigned char* texels) LU_SPL(LU_DEV const TexDesc* textures)
-    LU_SPL(int numTextures) LU_SPL(LU_DEV const float* uvs) LU_SPL(LU_DEV const float* uvs1) LU_SPL(LU_DEV const Node* blas)
-    LU_SPL(LU_DEV const Node* tlas) LU_SPL(LU_DEV const Inst* insts),LU_DEV const float* gsS,LU_DEV const unsigned* gsN,
-    LU_DEV const int* gsC,int gsChunks,float gsTime){ LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) LU_PTL(LU_DEV const Node* blas,blas) LU_PTL(LU_DEV const Node* tlas,tlas) LU_PTL(LU_DEV const Inst* insts,insts) 
+    LU_SPL(int numTextures) LU_SPL(LU_DEV const float* uvs) LU_SPL(LU_DEV const float* uvs1) LU_SPL(LU_DEV const BNode* blas)
+    LU_SPL(LU_DEV const BNode* tlas) LU_SPL(LU_DEV const Inst* insts),LU_DEV const float* gsS,LU_DEV const unsigned* gsN,
+    LU_DEV const int* gsC,int gsChunks,float gsTime){ LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) LU_PTL(LU_DEV const BNode* blas,blas) LU_PTL(LU_DEV const BNode* tlas,tlas) LU_PTL(LU_DEV const Inst* insts,insts) 
   const int f=X->shFlags;
   if((f&1)==0)return 1;
   int st=-1,si=-1;float su=0.f,sv=0.f;
@@ -2994,9 +3217,9 @@ __device__ __forceinline__ int ptPathShadowStep(LU_TH PtPath* S,LU_TH PtShadeIn*
     LU_SPL(LU_DEV const float* cols) LU_SPL(LU_DEV const int* mats) LU_SPL(LU_DEV const int* backMats) LU_SPL(LU_DEV const float* matPbr)
     LU_SPL(LU_DEV const float* matLightRt) LU_SPL(LU_DEV const float* matGraph) LU_SPL(int numMats) LU_SPL(LU_DEV const int* matTex)
     LU_SPL(LU_DEV const float* matTexParam) LU_SPL(LU_DEV const unsigned char* texels) LU_SPL(LU_DEV const TexDesc* textures)
-    LU_SPL(int numTextures) LU_SPL(LU_DEV const float* uvs) LU_SPL(LU_DEV const float* uvs1) LU_SPL(LU_DEV const Node* blas)
-    LU_SPL(LU_DEV const Node* tlas) LU_SPL(LU_DEV const Inst* insts) LU_SPL(LU_DEV const float* gsS) LU_SPL(LU_DEV const unsigned* gsN)
-    LU_SPL(LU_DEV const int* gsC) LU_SPL(int gsChunks),float gsTime){ LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) LU_PTL(LU_DEV const Node* blas,blas) LU_PTL(LU_DEV const Node* tlas,tlas) LU_PTL(LU_DEV const Inst* insts,insts) LU_PTL(LU_DEV const float* gsS,gsS) LU_PTL(LU_DEV const unsigned* gsN,gsN) LU_PTL(LU_DEV const int* gsC,gsC) LU_PTL(int gsChunks,gsChunks) 
+    LU_SPL(int numTextures) LU_SPL(LU_DEV const float* uvs) LU_SPL(LU_DEV const float* uvs1) LU_SPL(LU_DEV const BNode* blas)
+    LU_SPL(LU_DEV const BNode* tlas) LU_SPL(LU_DEV const Inst* insts) LU_SPL(LU_DEV const float* gsS) LU_SPL(LU_DEV const unsigned* gsN)
+    LU_SPL(LU_DEV const int* gsC) LU_SPL(int gsChunks),float gsTime){ LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) LU_PTL(LU_DEV const BNode* blas,blas) LU_PTL(LU_DEV const BNode* tlas,tlas) LU_PTL(LU_DEV const Inst* insts,insts) LU_PTL(LU_DEV const float* gsS,gsS) LU_PTL(LU_DEV const unsigned* gsN,gsN) LU_PTL(LU_DEV const int* gsC,gsC) LU_PTL(int gsChunks,gsChunks) 
   int r=ptPathShadow(S,X LU_SAL(tris) LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam)
       LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(blas) LU_SAL(tlas) LU_SAL(insts),gsS,gsN,gsC,gsChunks,gsTime);
   if(r==3){ptPathShadowSplat(S,X,gsS,gsN,gsC,gsChunks,gsTime);r=1;}
@@ -3027,7 +3250,7 @@ __device__ __noinline__ F3 productionPath(
     LU_DEV const float* matGraph,int numMats,LU_DEV const float* lightParams,int numLights,
     LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,
     LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1,
-    LU_DEV const Node* blas,LU_DEV const Node* tlas,LU_DEV const Inst* insts,F3 ro,F3 rd,F3 clear,
+    LU_DEV const BNode* blas,LU_DEV const BNode* tlas,LU_DEV const Inst* insts,F3 ro,F3 rd,F3 clear,
     unsigned seed,int maxDepth,int rrDepth,int maxSubsurfaceEvents,
     float graphSceneTime,float graphSceneFrame,
     LU_DEV const GeomPropDesc* geomProps,LU_DEV const float* geomPropValues,
@@ -3118,13 +3341,13 @@ __device__ __noinline__ F3 primaryLayerRefractedColor(
     int tri, float bu, float bv, int hitInst LU_SPL(LU_DEV const float* tris)
     LU_SPL(LU_DEV const float* nrms)
     LU_SPL(LU_DEV const Inst* insts) LU_SPL(LU_DEV const int* mats) LU_SPL(LU_DEV const float* matLightRt) LU_SPL(int numMats)
-    LU_SPL(LU_DEV const Node* tlas) LU_SPL(LU_DEV const Node* blas) LU_SPL(LU_DEV const float* cols), LU_DEV const float* matBase
+    LU_SPL(LU_DEV const BNode* tlas) LU_SPL(LU_DEV const BNode* blas) LU_SPL(LU_DEV const float* cols), LU_DEV const float* matBase
     LU_SPL(LU_DEV const int* backMats)
     LU_SPL(LU_DEV const float* matPbr) LU_SPL(LU_DEV const float* matGraph) LU_SPL(LU_DEV const int* matTex)
   LU_SPL(LU_DEV const float* matTexParam) LU_SPL(LU_DEV const unsigned char* texels)
   LU_SPL(LU_DEV const TexDesc* textures) LU_SPL(int numTextures) LU_SPL(LU_DEV const float* uvs)
   LU_SPL(LU_DEV const float* uvs1), F3 rayOrigin, F3 rayDir, F3 missColor,
-  LU_TH F3* outOrigin, LU_TH F3* outDir) { LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const float* nrms,nrms) LU_PTL(LU_DEV const Inst* insts,insts) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const Node* tlas,tlas) LU_PTL(LU_DEV const Node* blas,blas) LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) 
+  LU_TH F3* outOrigin, LU_TH F3* outDir) { LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const float* nrms,nrms) LU_PTL(LU_DEV const Inst* insts,insts) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const BNode* tlas,tlas) LU_PTL(LU_DEV const BNode* blas,blas) LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) 
   if (!tris || !insts || !mats || tri < 0 || hitInst < 0) return mk(0.f, 0.f, 0.f);
   if (!matLightRt) return mk(0.f, 0.f, 0.f);
   F3 throughput = mk(1.f, 1.f, 1.f);
@@ -3292,7 +3515,7 @@ R"CUDA(
 __device__ void ptPathFinish(F3 path,F3 o,F3 d,int px,int py,int W,int sampleIdx,int numSamples,
     float ex,LU_DEV float* accum,LU_DEV unsigned char* out,LU_DEV float* hitDepth,
     LU_DEV const float* volDens,LU_DEV const VolParam* volParams,int numVols,
-    LU_DEV const Node* tlas,LU_DEV const Inst* insts,LU_DEV const Node* blas,LU_DEV const float* tris,
+    LU_DEV const BNode* tlas,LU_DEV const Inst* insts,LU_DEV const BNode* blas,LU_DEV const float* tris,
     LU_DEV const float* cols,LU_DEV const int* mats,LU_DEV const int* backMats,
     LU_DEV const float* matPbr,LU_DEV const float* matLightRt,LU_DEV const float* matGraph,int numMats,
     LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,
@@ -3412,7 +3635,7 @@ __device__ __forceinline__ unsigned luPathSeed(int px,int py,int sampleIdx,int p
     LU_DEV const float* uvs, LU_DEV const float* uvs1, \
     LU_DEV const float* infls, LU_DEV const int* faces, \
     LU_DEV const float* domw, LU_DEV const int* domj, \
-    LU_DEV const Node* blas, LU_DEV const Node* tlas, LU_DEV const Inst* insts, \
+    LU_DEV const BNode* blas, LU_DEV const BNode* tlas, LU_DEV const Inst* insts, \
     LU_DEV unsigned char* out, int W, int H, Cam cam, \
     LU_DEV const float* volDens, LU_DEV const VolParam* volParams, \
     int numVols, LU_DEV const unsigned char* emask, \
