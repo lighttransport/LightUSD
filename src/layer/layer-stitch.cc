@@ -213,20 +213,7 @@ void Stitcher::StitchLayerMeta(LayerMeta& s, const LayerMeta& w) {
     s.expressionVariables_set =
         s.expressionVariables_set || w.expressionVariables_set;
   }
-  if (w.subLayers_set || !w.subLayers.empty()) {
-    for (size_t i = 0; i < w.subLayers.size(); ++i) {
-      if (Contains(s.subLayers, w.subLayers[i])) continue;
-      // Pad offsets so the appended entry keeps its own offset.
-      const bool has_offset = i < w.subLayerOffsets.size();
-      if (has_offset || s.subLayerOffsets.size() == s.subLayers.size()) {
-        s.subLayerOffsets.resize(s.subLayers.size(), {0.0, 1.0});
-        s.subLayerOffsets.push_back(has_offset ? w.subLayerOffsets[i]
-                                               : std::make_pair(0.0, 1.0));
-      }
-      s.subLayers.push_back(w.subLayers[i]);
-    }
-    s.subLayers_set = true;
-  }
+  // subLayers: strong's list is kept unchanged (as pxr UsdUtilsStitchLayers).
   if (w.imported_assets) {
     if (!s.imported_assets) {
       s.imported_assets = w.imported_assets;

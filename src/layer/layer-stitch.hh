@@ -52,9 +52,8 @@
 // Layer metadata
 //  - Scalar fields: strong wins when authored (`*_set`), else weak.
 //  - customLayerData / expressionVariables: dictionary merge.
-//  - subLayers: weak entries missing in strong are appended with their layer
-//    offsets. NOTE: pxr StitchLayers keeps strong's subLayers unchanged; this
-//    deliberately differs so a squash can keep the remaining stack.
+//  - subLayers: strong's list (and offsets) is kept unchanged, as pxr
+//    UsdUtilsStitchLayers does; weak's sublayers are not added.
 //  - relocates, rootPrimOrder: strong wins when authored, else weak.
 //
 // Opinion stacks left by composition (relationship / connection opinion

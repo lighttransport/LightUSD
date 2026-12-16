@@ -373,7 +373,6 @@ static const char* STITCH_EXPECTED =
     "    metersPerUnit = 1\n"
     "    subLayers = [\n"
     "        @s1.usda@,\n"
-    "        @w1.usda@,\n"
     "    ]\n"
     "    upAxis = \"Z\"\n"
     ")\n"
