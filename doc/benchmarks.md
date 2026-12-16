@@ -935,3 +935,19 @@ interleaved runs (the GPU is shared with another process):
 
 Images: graph byte-identical; gold, bubblegum and stress512 differ in under
 0.01% of pixels (ties), max 0.0026 on stress512.
+
+### Full stress scene, CUDA WF2 vs Cycles (2026-12-16, `8972826fd`)
+
+CUDA node (RTX 5060 Ti, shared with another process), 512², 64 spp, 4 GB VRAM
+budget, one run each, default software traversal:
+
+| renderer | ms/spp | first render | peak VRAM |
+|---|---|---|---|
+| lusdview CUDA (WF2) | 16.32 | 7.1 s | 4078 MiB |
+| Cycles CUDA | 18.28 | 15.2 s | 7056 MiB |
+
+lusdview is 1.12x faster than Cycles (17.33 ms/spp at `f736fbdb3`; the SAH
+TLAS and lighter regen since). This binary is built with OptiX, which
+builds the GAS/IAS at upload even with LUSDVIEW_CUDA_WF2_HWRT off: that is
+the extra ~150 MiB over the earlier 3930 MiB and most of the 7.1 s first
+render.
