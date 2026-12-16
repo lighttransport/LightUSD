@@ -951,3 +951,9 @@ TLAS and lighter regen since). This binary is built with OptiX, which
 builds the GAS/IAS at upload even with LUSDVIEW_CUDA_WF2_HWRT off: that is
 the extra ~150 MiB over the earlier 3930 MiB and most of the 7.1 s first
 render.
+
+OptiX builds now create the GAS/IAS only when something can trace them:
+`LUSDVIEW_CUDA_WF2_HWRT=1`, `--optix`, or `Auto` on a scene the OptiX
+preview transport supports (no MaterialX graphs, no points, level-set
+volumes only). stress512, 16 spp, lusdview process VRAM: 2048 -> 1920 MiB
+by default (image byte-identical), 2048 MiB with `HWRT=1`.

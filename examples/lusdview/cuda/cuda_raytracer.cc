@@ -1228,17 +1228,22 @@ static bool Wf2SortShade(int graphMaterials) {
   return graphMaterials >= 2;
 }
 
+// LUSDVIEW_CUDA_WF2_HWRT=1 (see wf2HardwareReady).
+static bool Wf2HwrtRequested() {
+  static const bool on = [] {
+    const char* e = std::getenv("LUSDVIEW_CUDA_WF2_HWRT");
+    return e && std::atoi(e) != 0;
+  }();
+  return on;
+}
+
 // WF2's closest-hit (lean intersect queue) and plain shadow rays on the
 // RT cores (OptiX: __raygen__wf2_closest/_shadow over the scene's IAS) when
 // the OptiX pipeline and acceleration structures are ready.
 // LUSDVIEW_CUDA_WF2_HWRT=0/1.
 bool CudaRayTracer::wf2HardwareReady() const {
 #if defined(LUSDVIEW_HAVE_OPTIX)
-  static const bool on = [] {
-    const char* e = std::getenv("LUSDVIEW_CUDA_WF2_HWRT");
-    return e && std::atoi(e) != 0;
-  }();
-  return on && wf2Hw_ && optixRuntime_.pipelineReady() && optixIasHandle_ && dOptixSbt_ &&
+  return Wf2HwrtRequested() && wf2Hw_ && optixRuntime_.pipelineReady() && optixIasHandle_ && dOptixSbt_ &&
          optixSbtHitCount_ > 0;
 #else
   return false;
@@ -1826,7 +1831,17 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
   if (!up(hs.lightParams.data(), hs.lightParams.size() * sizeof(float),
           &dLightParams_)) return false;
 #if defined(LUSDVIEW_HAVE_OPTIX)
-  if (optixRuntime_.attached() && triCount_ > 0) {
+  // The GAS/IAS serve WF2's hardware traversal (LUSDVIEW_CUDA_WF2_HWRT=1) and
+  // the OptiX preview transport, forced or chosen by Auto for a scene it can
+  // trace. Otherwise nothing traces them: skip their VRAM and build time.
+  const bool optixWanted =
+      Wf2HwrtRequested() || rtBackend_ == CudaRtBackend::Optix ||
+      (rtBackend_ == CudaRtBackend::Auto && !sceneHasMaterialGraphs_ && pointCount_ == 0 &&
+       (numVols_ == 0 || sceneAllLevelSetVolumes_));
+  if (!optixWanted && optixRuntime_.attached())
+    optixStatus_ = "OptiX acceleration not built (software BVH covers this scene; "
+                   "LUSDVIEW_CUDA_WF2_HWRT=1 builds it)";
+  if (optixWanted && optixRuntime_.attached() && triCount_ > 0) {
     optixGasUpdateEnabled_ = retainForRefit;
     size_t originalGasBytes = 0;
     bool complete = !hs.prototypes.empty();
