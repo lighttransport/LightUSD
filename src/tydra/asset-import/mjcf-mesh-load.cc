@@ -379,6 +379,45 @@ bool TriangulateLikeMuJoCo(Mesh* mesh) {
   return true;
 }
 
+// MuJoCo keeps an OBJ's vertices in `v` order, and its convex hull, and so its
+// contact points, depend on that order. The OBJ reader numbers points by first
+// use in the faces; put them back in source order (split corners of one source
+// vertex stay together, in their original relative order).
+static void SortPointsBySourceVertex(Mesh* mesh) {
+  const size_t n = mesh->positions.size() / 3;
+  if (n < 2 || mesh->source_vertices.size() != n) return;
+  const std::vector<int32_t> source = mesh->source_vertices;
+  if (std::is_sorted(source.begin(), source.end())) return;
+  std::vector<int32_t> order(n), moved_to(n);
+  for (size_t i = 0; i < n; ++i) order[i] = static_cast<int32_t>(i);
+  std::stable_sort(order.begin(), order.end(),
+                   [&](int32_t x, int32_t y) { return source[size_t(x)] < source[size_t(y)]; });
+  for (size_t i = 0; i < n; ++i) moved_to[size_t(order[i])] = static_cast<int32_t>(i);
+  auto permute = [&](auto* values) {
+    if (values->empty() || values->size() % n != 0) return;
+    const size_t width = values->size() / n;
+    const auto old = *values;
+    for (size_t i = 0; i < n; ++i)
+      for (size_t c = 0; c < width; ++c)
+        (*values)[i * width + c] = old[size_t(order[i]) * width + c];
+  };
+  permute(&mesh->positions);
+  // Face-varying tables (compact topology) are indexed per corner, not per point.
+  if (mesh->normal_indices.empty()) permute(&mesh->normals);
+  if (mesh->uv_indices.empty()) permute(&mesh->uvs);
+  permute(&mesh->colors);
+  permute(&mesh->joint_indices);
+  permute(&mesh->joint_weights);
+  permute(&mesh->source_vertices);
+  auto remap = [&](std::vector<int32_t>* indices) {
+    for (int32_t& i : *indices)
+      if (i >= 0 && size_t(i) < n) i = moved_to[size_t(i)];
+  };
+  remap(&mesh->indices);
+  remap(&mesh->subd.crease_indices);
+  remap(&mesh->subd.corner_indices);
+}
+
 bool LoadOBJ(const fs::path& filename, bool smoothnormal, Mesh* mesh, std::string* err) {
   MappedAsset asset;
   std::string resolved;
@@ -472,6 +511,7 @@ bool LoadOBJ(const fs::path& filename, bool smoothnormal, Mesh* mesh, std::strin
     obj.meshes.resize(1);
   }
   for (auto& part : obj.meshes) {
+    if (mujoco_faces) SortPointsBySourceVertex(&part);
     const int32_t base = static_cast<int32_t>(mesh->positions.size() / 3);
     mesh->positions.insert(mesh->positions.end(), part.positions.begin(),
                            part.positions.end());

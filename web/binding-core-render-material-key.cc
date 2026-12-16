@@ -208,6 +208,8 @@ bool RenderStream::ensureRenderMaterial_(const lightusd::UsdPrim &mat) {
     tr::ConverterConfig config;
     config.time_code = 0.0;
     config.material.load_textures = false;
+    config.material.prefer_preview_surface = prefer_preview_surface_;
+    config.asset_resolver = &asset_resolver_;
     config.material.allow_missing_textures = true;
     tr::RenderSceneConverter converter(config);
     tr::RenderMaterial material;
@@ -230,6 +232,7 @@ bool RenderStream::requiresRenderMaterial_(const lightusd::UsdPrim &mat) const {
     if (const lightusd::PrimSpec *spec = mat.GetPrimSpec()) {
       const std::vector<lightusd::Path> *mtlx =
           spec->connection("outputs:mtlx:surface");
+      if (spec->connection("outputs:mdl:surface")) return true;
       if (mtlx && !mtlx->empty()) return true;
     }
     if (const std::vector<lightusd::Path> *mtlx =
@@ -259,6 +262,7 @@ std::string RenderStream::materialSourceIdentity_(
     // RenderMaterial; absolute material paths are normalized by the encoder.
     bool has_mtlx_surface = false;
     if (const lightusd::PrimSpec *spec = mat.GetPrimSpec()) {
+      if (spec->connection("outputs:mdl:surface")) return "mdl:" + mat.GetPath().str();
       const std::vector<lightusd::Path> *mtlx =
           spec->connection("outputs:mtlx:surface");
       has_mtlx_surface = mtlx && !mtlx->empty();
@@ -271,7 +275,7 @@ std::string RenderStream::materialSourceIdentity_(
             mat.GetRelationship("mtlx:surface:source")) {
       has_mtlx_surface = has_mtlx_surface || !source->empty();
     }
-    if (has_mtlx_surface) {
+    if (has_mtlx_surface && !prefer_preview_surface_) {
       const std::string canonical = CanonicalMaterialGraph(stage_, mat);
       return canonical.empty() ? std::string() : "mtlx:" + canonical;
     }

@@ -107,7 +107,7 @@ private:
 /// Check if a prim is a Mesh
 bool IsMesh(const UsdPrim& prim);
 
-/// Get all meshes in stage
+/// Get all meshes in stage, including those below native instances (instance proxies).
 std::vector<UsdGeomMesh> GetAllMeshes(const Stage& stage);
 
 }  // namespace lightusd

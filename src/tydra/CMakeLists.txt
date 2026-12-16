@@ -74,6 +74,14 @@ set(TYDRA_SOURCES
     ../external/lightrt/mtlxrender/mtlx_xml.c
     ../external/lightrt/mtlxrender/texture.c
     urdf-to-usd.cc
+    usd-to-mjcf.cc
+    simready-lint.cc
+    mass-properties.cc
+    domain-randomize.cc
+    collision-decompose.cc
+    episode.cc
+    sensor-cast.cc
+    affordance.cc
     urdf-to-usd-support.cc
     urdf-to-usd-profile.cc
     urdf-to-usd-geometry.cc
@@ -99,6 +107,7 @@ set(TYDRA_HEADERS
     texture-cache.hh
     materialx.hh
     urdf-to-usd.hh
+    usd-to-mjcf.hh
     urdf-payload.hh
 )
 

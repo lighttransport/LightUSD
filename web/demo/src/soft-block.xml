@@ -1,0 +1,10 @@
+<mujoco model="Soft block">
+  <option timestep="0.001" integrator="Euler" viscosity="0.015"/>
+  <worldbody>
+    <geom name="ground" type="plane" size="0.65 0.65 0.05" rgba="0.23 0.30 0.34 1"/>
+    <flexcomp name="block" type="grid" dim="3" count="3 3 3" spacing="0.095 0.095 0.095"
+              pos="0 0 0.48" euler="12 9 0" mass="0.30" radius="0.011" rgba="0.47 0.81 0.42 1">
+      <elasticity young="2500" poisson="0.30" damping="0.01"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>

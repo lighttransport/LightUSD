@@ -111,6 +111,8 @@ void MergeContentRootInto(const PrimSpec& src, PrimSpec* dst) {
     if (const ArcListOp* edit = src.connection_edit(slot.name_id))
       dst->ensure_connection_edit(std::string(names.get(slot.name_id))) = *edit;
   }
+  for (const auto& [name, edit] : src.relationship_edits())
+    dst->ensure_relationship_edit(name) = edit;
 }
 
 // Build one "{set=variant}" holder prim from inline PrimVariantData and append it

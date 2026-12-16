@@ -1,0 +1,21 @@
+#usda 1.0
+# EXPECT-OK
+(
+    doc = "PhysxSDFMeshCollisionAPI extends physics:approximation with the token 'sdf' (as authored by NVIDIA SimReady assets); the physics validators must accept it."
+    defaultPrim = "World"
+    upAxis = "Z"
+)
+
+def Xform "World"
+{
+    def Mesh "Body" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsCollisionAPI", "PhysicsMeshCollisionAPI", "PhysxCollisionAPI", "PhysxSDFMeshCollisionAPI"]
+    )
+    {
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        float physics:mass = 1.0
+        uniform token physics:approximation = "sdf"
+    }
+}

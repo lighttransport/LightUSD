@@ -1,0 +1,13 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    upAxis = "Y"
+    metersPerUnit = 1
+)
+def Xform "World" (
+    prepend apiSchemas = ["AuthorshipAPI:gen", "AuthorshipAPI:ok"]
+)
+{
+    uniform string[] authorship:gen:inputs = ["prompt", "A fluffy bunny", "seed"]
+    uniform string[] authorship:ok:inputs = ["prompt", "x", "seed", "1"]
+}

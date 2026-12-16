@@ -75,14 +75,15 @@ rule groups in `-g`/`--include-keywords` (for example `UsdGeomValidators` →
   severity so exit codes line up with pxr's.
 
 `tests/run-lusdchecker-vs-usdchecker.sh` is the differential parity harness: it
-runs both checkers over `tests/usda` and fails if an exact mapped reference
-finding lacks a matching lusdchecker finding and site. It runs in ctest as
-`lusdchecker_vs_usdchecker` and self-skips when pxr is not installed.
+runs both checkers over the fixture corpus and fails on missing or unexpected
+findings. It runs in ctest as `lusdchecker_vs_usdchecker` and skips when the
+reference is unavailable.
 
 ## Current scope
 
 Validation is performed on the authored layer by default. `--composed`
-resolves external arcs, validates the flattened result, and reports composition
+uses the same PCP composition engine as `lusdcat -f`, validates the composed
+result, and reports composition
 errors and cross-arc attribute/property-kind type conflicts, and enumerates
 every combination of authored variant selections (see "usdchecker parity"
 above). Schema checks are structural and cover the schemas known to
@@ -226,14 +227,20 @@ JSON, SARIF, baselines, strict gates, `--dumpRules`, and `--includeKeywords`.
 ## Reference coverage and regression
 
 The checked-in mapping pins OpenUSD commit
-`2095fafafd033fa23386d7ec6d58c7cc33974518`. Schema definitions retain the repository's
-newer 26.08 manifest. The differential harness compares exact reference error
-IDs, severity, prim sites, and process results, allows additional findings, and
-reports unexercised IDs explicitly. A successful corpus run establishes parity
-for that corpus, not for arbitrary third-party plugins or all possible USD.
+`96c1989167d2aaab5bd34627f32a321a6b79866b`. The harness compares mapped IDs and
+severity at the rule's prim, subtree, or layer scope. Multiple findings can
+match at the same mapped site. The report lists unexercised reference IDs and
+reverse findings whose mapped validators are absent from the reference build.
+
+Review unexpected findings against both tools before updating
+[`tests/checker-parity-exceptions.json`](../../tests/checker-parity-exceptions.json).
+Record deliberate LightUSD-only checks by exact unmapped rule ID. For an
+existing discrepancy in a mapped rule, record the exact fixture, rule,
+location, and severity. Include a reason and remove the entry when the
+discrepancy is resolved. The JSON report lists every exception used.
 
 ```sh
-ctest --test-dir build_ninja -R 'lusdchecker|validation_registry' --output-on-failure
+scripts/xctest.sh ctest --test-dir build_ninja -R 'lusdchecker|validation_registry' --output-on-failure
 USDCHECKER_PATH=/path/to/OpenUSD/dist/bin/usdchecker \
   python3 tests/checker-parity.py --require-reference --report /tmp/parity.json
 ```

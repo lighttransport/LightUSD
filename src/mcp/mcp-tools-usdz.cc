@@ -37,7 +37,8 @@ std::string DirOf(const std::string& path) {
   return pos == std::string::npos ? std::string() : path.substr(0, pos + 1);
 }
 
-// Relative asset references authored on the stage (defaults only).
+// Relative asset defaults, including those stored on the shared holders.
+// The C API composes into serializable holders, so proxy paths add no assets.
 std::set<std::string> CollectAssetPaths(const ::lightusd::Stage& stage) {
   std::set<std::string> out;
   auto add = [&](::lightusd::StringView p) {

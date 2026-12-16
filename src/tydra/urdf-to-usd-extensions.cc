@@ -104,21 +104,55 @@ void AddNewtonActuatorFromJson(Scope *scope, std::set<std::string> *siblings,
   }
 }
 
+const char *MjcSitePrimType(const Json &site) {
+  const std::string type = JsonString(site, "type");
+  if (type == "capsule") return "Capsule";
+  if (type == "cylinder") return "Cylinder";
+  if (type == "box") return "Cube";
+  return "Sphere";  // sphere, ellipsoid (non-uniform scale), and the MuJoCo default
+}
+
 void AddMjcSiteFromJson(Scope *scope, const Json &site,
                         const std::string &name) {
-  tn::PrimSpec *prim = scope->Add(name, "Sphere");
+  tn::PrimSpec *prim = scope->Add(name, MjcSitePrimType(site));
   if (!prim) return;
   AuthorMjcSite(prim, site, nullptr);
 }
 
 void AuthorMjcSite(tn::PrimSpec *prim, const Json &site,
                    const Matrix4 *local) {
+  // MJCF site sizes: sphere [r]; capsule/cylinder [r, half-height]; box/ellipsoid [x, y, z] half sizes.
+  const std::string type = JsonString(site, "type");
+  std::vector<double> sizes = JsonDoubles(site, "sizes");
   double radius = 0.005;
-  ReadNumber(site, "size", &radius);
-  if (radius <= 0.0) radius = 0.005;
-  Set(prim, "radius", tn::Value(radius), "double");
-  if (local) SetTransform(prim, *local);
-  else SetTransformFromJson(prim, site);
+  if (sizes.empty() && ReadNumber(site, "size", &radius)) sizes = {radius};
+  if (sizes.empty()) sizes = {0.005};
+  for (double &v : sizes) if (v <= 0.0) v = 0.005;
+  const bool has_matrix = local || !JsonDoubles(site, "matrix").empty();
+  Matrix4 m = local ? *local : has_matrix ? MatrixFromArray(JsonDoubles(site, "matrix")) : IdentityMatrix();
+  bool scaled = false;
+  auto scale_rows = [&](double sx, double sy, double sz) {  // row-vector matrix: p * S * M
+    scaled = true;
+    const double s[3] = {sx, sy, sz};
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 4; ++j) m[i * 4 + j] *= s[i];
+  };
+  const std::string prim_type = prim->type_name();
+  if (prim_type == "Capsule" || prim_type == "Cylinder") {
+    Set(prim, "radius", tn::Value(sizes[0]), "double");
+    Set(prim, "height", tn::Value(2.0 * (sizes.size() > 1 ? sizes[1] : sizes[0])), "double");
+    SetToken(prim, "axis", "Z", true);
+  } else if (prim_type == "Cube") {
+    Set(prim, "size", tn::Value(2.0), "double");
+    scale_rows(sizes[0], sizes.size() > 1 ? sizes[1] : sizes[0], sizes.size() > 2 ? sizes[2] : sizes[0]);
+  } else if (type == "ellipsoid" && sizes.size() >= 3) {
+    Set(prim, "radius", tn::Value(1.0), "double");
+    scale_rows(sizes[0], sizes[1], sizes[2]);
+  } else {
+    Set(prim, "radius", tn::Value(sizes[0]), "double");
+  }
+  if (has_matrix || scaled) SetTransform(prim, m);
+  SetSourceDisplayName(prim, JsonString(site, "name"));
   AddAPI(prim, "MjcSiteAPI");
   // MuJoCo 3.16's MjcSiteAPI has NewtonSiteAPI built in; Newton only loads
   // sites that are Gprim descendants of a rigid body.
@@ -645,6 +679,12 @@ void AddEqualityConstraint(tn::Layer *layer, Scope *scope,
   Set(prim, "physics:excludeFromArticulation", tn::Value(true), "bool");
   AddAPI(prim, type == "weld" ? "MjcEqualityWeldAPI" : "MjcEqualityConnectAPI");
   solver(prim);
+  // MJCF site form: the two sites define the anchors. The USD joint frames hold the same pose, but the exporter needs the
+  // site names to write the form back (a body-anchor equality solves slightly differently).
+  if (site_json[0]) {
+    Set(prim, "lusd:equalitySite1", tn::Value::MakeToken(site1), "token", true);
+    Set(prim, "lusd:equalitySite2", tn::Value::MakeToken(site2), "token", true);
+  }
   double v = 0.0;
   if (type == "weld" && ReadNumber(e, "torquescale", &v))
     Set(prim, "mjc:torqueScale", tn::Value(static_cast<float>(v)), "float");
@@ -814,6 +854,7 @@ void AddMjcKeyframeFromJson(Scope *scope, std::set<std::string> *used,
       Unique(JsonString(k, "name", "key_" + std::to_string(index)), "key", used);
   tn::PrimSpec *prim = scope->Add(name, "MjcKeyframe");
   if (!prim) return;
+  SetSourceDisplayName(prim, JsonString(k, "name"));
   for (const char *key : {"qpos", "qvel", "act", "ctrl", "mpos", "mquat"}) {
     std::vector<double> values = JsonDoubles(k, key);
     if (!values.empty()) {

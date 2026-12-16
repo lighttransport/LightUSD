@@ -388,6 +388,160 @@ void AppendToolSchemas(nlohmann::json &result) {
   }
 
   // =========================================================================
+  // Physics tools
+  // =========================================================================
+  {
+    nlohmann::json schema;
+    schema["type"] = "object";
+    schema["properties"]["groups"] = {
+        {"type", "array"},
+        {"items", {{"type", "string"}}},
+        {"description",
+         "Only records in these groups: scenes, rigid_bodies, colliders, joints, materials, "
+         "articulation_roots, filtered_pairs, actuators, sites, tendons, equalities, sensors, contacts, "
+         "keyframes, extensions, collision_groups. Default: all."}};
+    schema["properties"]["path_prefix"] = str_prop("Only records whose prim path starts with this");
+    schema["properties"]["property_prefix"] = str_prop("Only properties whose name starts with this (e.g. \"mjc:\")");
+    schema["properties"]["include_properties"] =
+        bool_prop("Include property values and relationship targets (default true); false lists only paths and groups");
+    schema["properties"]["limit"] = int_prop("Maximum records returned (default 100, at most 2000)");
+    schema["properties"]["max_elements"] = int_prop("Array values longer than this are truncated (default 16)");
+    schema["properties"]["time"] = num_prop("Time code to evaluate at (default 0)");
+    add_tool("physics_inspect",
+             "Inspect the authored physics of the session stage: counts per physics group (bodies, colliders, "
+             "joints, actuators, tendons, sensors, ...) and the records with their UsdPhysics, MuJoCo (mjc:) and "
+             "Newton properties. Descriptive only; nothing is simulated.",
+             schema);
+  }
+
+  {
+    nlohmann::json schema;
+    schema["type"] = "object";
+    schema["properties"]["groups"] = {
+        {"type", "array"},
+        {"items", {{"type", "string"}}},
+        {"description", "Rule groups (default [\"physics\"]); add \"core\" or use \"all\" for more."}};
+    schema["properties"]["max_issues"] = int_prop("Maximum issues listed (default 50); by_rule always has the totals");
+    schema["properties"]["uri"] = str_prop("Validate this file instead of the session stage");
+    schema["properties"]["data"] = str_prop("Base64 USD data to validate instead of the session stage");
+    schema["properties"]["simready"] = {{"type", "boolean"},
+                                        {"description", "Also run the sim-readiness lint on the session stage (inertia, "
+                                                        "mass vs. volume, joint limits, drives, articulation roots, colliders, "
+                                                        "adjacent-body filtering); adds a `simready` object with a 0-100 score"}};
+    schema["properties"]["affordances"] = {{"type", "boolean"},
+                                           {"description", "Also validate affordance annotations (grasp/handle poses, joints, "
+                                                           "approach and closing-span ray checks); adds an `affordances` object"}};
+    add_tool("physics_validate",
+             "Run the physics validation rules (articulations, joints, masses, colliders, MuJoCo/Newton extension "
+             "attributes) on the session stage. Returns totals per rule and the first issues. With `simready: true` it "
+             "also scores how ready the stage is for a physics engine.",
+             schema);
+  }
+
+  {
+    nlohmann::json schema;
+    schema["type"] = "object";
+    schema["properties"]["uri"] = str_prop("Path of a .urdf, MJCF .xml or .obj file");
+    schema["properties"]["text"] =
+        str_prop("Inline URDF, MJCF or OBJ source instead of `uri` (mesh files then need `asset_dirs`)");
+    schema["properties"]["input_format"] = str_prop("auto (default), urdf, mjcf or obj");
+    schema["properties"]["profile"] =
+        str_prop("newton (default: UsdPhysics + MuJoCo + Newton), openusd (UsdPhysics + MuJoCo only) or legacy");
+    schema["properties"]["up_axis"] = str_prop("Z (default) or Y");
+    schema["properties"]["asset_dirs"] = {
+        {"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Directories searched for mesh files"}};
+    schema["properties"]["allow_missing"] = bool_prop("Continue when a referenced mesh file is missing");
+    add_tool("robot_convert",
+             "Convert a URDF, MJCF or OBJ robot description into USD Physics and load it as the session stage. "
+             "Returns link, joint and actuator counts and the importer warnings.",
+             schema);
+  }
+
+  {
+    nlohmann::json schema;
+    schema["type"] = "object";
+    schema["properties"]["model_name"] = str_prop("<mujoco model=...> (default \"exported\")");
+    schema["properties"]["write_meshes"] = bool_prop("Export mesh geometry as OBJ files (default true)");
+    schema["properties"]["mesh_dir"] = str_prop("Relative directory for the OBJ files (default \"assets\")");
+    schema["properties"]["output_dir"] = str_prop("Write model.xml and the meshes into this directory");
+    schema["properties"]["file_name"] = str_prop("MJCF file name inside output_dir (default model.xml)");
+    schema["properties"]["include_xml"] = bool_prop("Return the XML text in the result (default true)");
+    add_tool("physics_export_mjcf",
+             "Export the physics of the session stage as MuJoCo MJCF (bodies, joints, geoms, actuators, tendons, "
+             "equalities, sensors, keyframes, cameras, lights, options). Returns the XML and warnings.",
+             schema);
+  }
+
+  {
+    nlohmann::json schema;
+    schema["type"] = "object";
+    schema["properties"]["ranges"] = {{"type", "object"},
+                                      {"description", "Parameter -> [lo, hi] multiplier: mass, friction, restitution, damping, "
+                                                      "stiffness, force, gravity, light, color"}};
+    schema["properties"]["count"] = int_prop("Samples to draw (default 1, at most 256)");
+    schema["properties"]["seed"] = int_prop("Seed (default 0); the same seed gives the same draws");
+    schema["properties"]["log_uniform"] = bool_prop("Draw in log space");
+    schema["properties"]["include_layers"] = bool_prop("Return the override layers (default true)");
+    schema["properties"]["textures"] = {{"type", "array"}, {"items", {{"type", "string"}}},
+                                        {"description", "Candidate base-color textures (asset paths, written verbatim); "
+                                                        "each sample picks one per base-color image node"}};
+    add_tool("physics_randomize",
+             "Seeded domain randomization of the session stage: returns the parameter matrix and one USD override layer "
+             "per sample. The session is not modified.",
+             schema);
+  }
+
+  {
+    nlohmann::json schema;
+    schema["type"] = "object";
+    schema["properties"]["mode"] = str_prop("\"rangefinder\", \"lidar\" or \"camera\"");
+    schema["properties"]["time"] = {{"type", "number"}, {"description", "Time code (default 0)"}};
+    schema["properties"]["sites"] = {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "rangefinder: site prim paths"}};
+    schema["properties"]["cutoff"] = {{"type", "number"}, {"description", "rangefinder: clip distances"}};
+    schema["properties"]["sensor"] = str_prop("lidar: sensor prim path (x forward, z up)");
+    schema["properties"]["elevations"] = {{"type", "array"}, {"items", {{"type", "number"}}}, {"description", "lidar: ring elevations in degrees"}};
+    schema["properties"]["azimuth_count"] = int_prop("lidar: azimuth steps over 360 degrees (default 360)");
+    schema["properties"]["range_min"] = {{"type", "number"}, {"description", "lidar: minimum range"}};
+    schema["properties"]["range_max"] = {{"type", "number"}, {"description", "lidar: maximum range"}};
+    schema["properties"]["noise"] = {{"type", "number"}, {"description", "lidar: gaussian range noise sigma"}};
+    schema["properties"]["dropout"] = {{"type", "number"}, {"description", "lidar: probability of a missing return"}};
+    schema["properties"]["seed"] = int_prop("lidar: noise seed");
+    schema["properties"]["max_points"] = int_prop("lidar: points listed (default 1000, at most 20000)");
+    schema["properties"]["camera"] = str_prop("camera: Camera prim path");
+    schema["properties"]["width"] = int_prop("camera: image width (default 160, at most 512)");
+    schema["properties"]["height"] = int_prop("camera: image height (default 120, at most 512)");
+    schema["required"] = nlohmann::json::array({"mode"});
+    add_tool("sensor_cast",
+             "Ground-truth sensing on the session stage: rangefinder distances, a LiDAR scan, or a camera summary "
+             "(visible objects with pixel counts and depth range).",
+             schema);
+  }
+
+  {
+    nlohmann::json schema;
+    schema["type"] = "object";
+    schema["properties"]["csv"] = str_prop("Rollout table: a time column (seconds) plus joint / target: / body pose columns");
+    schema["properties"]["fps"] = {{"type", "number"}, {"description", "Time codes per second (default 30)"}};
+    schema["properties"]["angles_in_degrees"] = bool_prop("Revolute values are already degrees (default radians)");
+    schema["required"] = nlohmann::json::array({"csv"});
+    add_tool("episode_layer",
+             "Turn a rollout table into a USD override layer with time samples over the session stage.",
+             schema);
+  }
+
+  {
+    nlohmann::json schema;
+    schema["type"] = "object";
+    schema["properties"]["concavity"] = {{"type", "number"}, {"description", "Stop splitting below this (default 0.02)"}};
+    schema["properties"]["max_parts"] = int_prop("Parts per mesh (default 16, at most 64)");
+    schema["properties"]["include_hull"] = bool_prop("Also process meshes marked convexHull");
+    schema["properties"]["include_layer"] = bool_prop("Return the override layer (default true)");
+    add_tool("collision_decompose",
+             "Convex decomposition of the session stage's mesh colliders; returns per-mesh statistics and an override layer.",
+             schema);
+  }
+
+  // =========================================================================
   // Scripting
   // =========================================================================
   {

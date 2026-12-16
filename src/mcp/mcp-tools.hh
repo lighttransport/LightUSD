@@ -55,6 +55,18 @@ LIGHTUSD_MCP_TOOL(SchemaGetType);
 LIGHTUSD_MCP_TOOL(Search);
 LIGHTUSD_MCP_TOOL(UsdValidate);
 
+// Physics (mcp-tools-physics.cc): snapshot, validation, robot conversion, MJCF export
+LIGHTUSD_MCP_TOOL(PhysicsInspect);
+LIGHTUSD_MCP_TOOL(PhysicsValidate);
+LIGHTUSD_MCP_TOOL(RobotConvert);
+LIGHTUSD_MCP_TOOL(PhysicsExportMjcf);
+
+// Simulation data generation (mcp-tools-sim.cc)
+LIGHTUSD_MCP_TOOL(PhysicsRandomize);
+LIGHTUSD_MCP_TOOL(SensorCast);
+LIGHTUSD_MCP_TOOL(EpisodeLayer);
+LIGHTUSD_MCP_TOOL(CollisionDecompose);
+
 // USDZ packaging (mcp-tools-usdz.cc)
 LIGHTUSD_MCP_TOOL(USDZConvert);
 LIGHTUSD_MCP_TOOL(USDZPack);

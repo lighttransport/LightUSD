@@ -217,6 +217,8 @@ void AddNewtonActuatorFromJson(Scope *scope, std::set<std::string> *siblings,
 void AddMjcSiteFromJson(Scope *scope, const Json &site,
                         const std::string &name);
 void AuthorMjcSite(tn::PrimSpec *prim, const Json &site, const Matrix4 *local);
+/// USD prim type a MuJoCo site is authored as: Sphere (sphere, ellipsoid), Capsule, Cylinder or Cube (box).
+const char *MjcSitePrimType(const Json &site);
 Matrix4 InverseRigid(const Matrix4 &m);
 Matrix4 MultiplyRowMajor(const Matrix4 &a, const Matrix4 &b);
 // MJCF flexcomp soft bodies (payload "deformables") as UsdPhysics

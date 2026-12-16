@@ -99,6 +99,13 @@ class LayerRegistry {
   LayerRegistry(const LayerRegistry &) = delete;
   LayerRegistry &operator=(const LayerRegistry &) = delete;
 
+  /// Install a provider before any dependency load. As with other readers,
+  /// the provider must be thread-safe when a cache loads layers concurrently.
+  void SetLayerLoader(std::function<std::shared_ptr<Layer>(
+                          const std::string&, std::string*)> loader) {
+    layer_loader_ = std::move(loader);
+  }
+
   /// Enable exact first-read source snapshots before loading any layers.
   /// Requires a caller-selected disk directory and a total byte limit. A
   /// failed snapshot is a load failure, never permission to reread a source.
@@ -203,6 +210,7 @@ class LayerRegistry {
   }
 
  private:
+  std::function<std::shared_ptr<Layer>(const std::string&, std::string*)> layer_loader_;
   std::unordered_map<std::string, std::shared_ptr<Layer>> by_resolved_;
   std::unordered_set<const Layer*> file_layers_;
   std::string snapshot_directory_;

@@ -1,4 +1,4 @@
-Grabbed from Blender v4.5
+HDRIs from Poly Haven, as selected by Blender v4.5.
 
 All HDRIs are licensed as CC0.
 
@@ -13,5 +13,19 @@ Originals used for each HDRI:
 - Sunrise: https://polyhaven.com/a/spruit_sunrise
 - Sunset: https://polyhaven.com/a/venice_sunset
 
-1K resolution of each was taken, and compressed with oiiotool:
-oiiotool input.exr --ch R,G,B -d float --compression dwab:300 --clamp:min=0.0:max=32000.0 -o output.exr
+Blender ships DWAB-compressed copies, which TinyEXR cannot decode. The
+files here were re-made from the Poly Haven 1K originals
+(https://dl.polyhaven.org/file/ph-assets/HDRIs/exr/1k/<name>_1k.exr) in a
+format TinyEXR decodes:
+
+  oiiotool <name>_1k.exr --ch R,G,B --clamp:min=0.0:max=32000.0 \
+    --resize:filter=lanczos3 512x256 --clamp:min=0.0 -d float -o tmp.exr
+
+then stored as half float with the half mantissa rounded to 5-6 bits (at most
+1.5% relative error) and PIZ or ZIP compression, whichever is smaller, keeping
+the most mantissa bits that fit in 256 KB:
+
+  city       PIZ  6 bits    courtyard  ZIP  5 bits
+  forest     ZIP  5 bits    interior   ZIP  5 bits
+  night      PIZ  5 bits    studio     PIZ  5 bits
+  sunrise    ZIP  6 bits    sunset     ZIP  6 bits

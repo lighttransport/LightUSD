@@ -1630,6 +1630,23 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
         ft.purpose_bit = purpose_bit;
         ft.mat_id = 0;
         ft.double_sided = ds_flag;
+        if (have_normal_attribute) {
+          // Sum of per-corner hashes: the same key whichever corner a
+          // reordered face starts from. Coarse quantization (1/256) so float
+          // round-off in a round trip does not change it.
+          uint32_t key = 0;
+          const Vec3 cn[3] = {norm_at(cursor + 0, i0, n), norm_at(corner1, i1, n),
+                              norm_at(corner2, i2, n)};
+          for (const Vec3 &corner_n : cn) {
+            uint32_t corner_h = 2166136261u;
+            for (float comp : {corner_n.x, corner_n.y, corner_n.z}) {
+              corner_h ^= uint32_t(int32_t(std::lrint(comp * 256.0f)));
+              corner_h *= 16777619u;
+            }
+            key += corner_h ^ (corner_h >> 16);
+          }
+          ft.shade_key = uint16_t(key | 1u);  // nonzero when authored
+        }
         tris->push_back(ft);
       } else {
         TriInfo tri = tmpl;  // per-mesh material; per-tri geometry below
@@ -5541,6 +5558,7 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
         else
           ti.base_color = Vec3{0.5f, 0.5f, 0.5f};
         ti.capture_prim_id = id;
+        ti.capture_material_id = CaptureMaterialId("");
         point_info.push_back(ti);
         // Storm/UsdGeomPoints extent includes the widths.
         const float r = point_radii.back();
@@ -5581,7 +5599,13 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
     }
     std::vector<int> counts(counts32.begin(), counts32.end());
     std::vector<float> widths = ReadFloatArrayLazy(job.prim, "widths", time);
-    const bool flat = job.prim.GetPropertyValue("normals") != nullptr;
+    // Storm draws unoriented BasisCurves as camera-facing ribbons with
+    // square ends (no end caps, no round joints): -usdrecordLook traces them,
+    // refined cubics included, as flat curves.
+    const bool storm_ribbon = ctx.opt.usdrecord_look && include_flat &&
+                              job.prim.GetTypeName() == "BasisCurves";
+    const bool flat =
+        job.prim.GetPropertyValue("normals") != nullptr || storm_ribbon;
     if (flat && !include_flat) continue;
     std::vector<float> curve_points, curve_radii;
     std::vector<uint32_t> curve_first, curve_count;
@@ -5639,6 +5663,7 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
         for (size_t i = 0; i + 1 < c && seg < curve_info.size(); ++i, ++seg) {
           if (!colors.empty()) curve_info[seg].base_color = col;
           curve_info[seg].capture_prim_id = id;
+          curve_info[seg].capture_material_id = CaptureMaterialId("");
         }
         vtx += k < counts32.size() ? size_t(std::max(0, counts32[k])) : c;
       }
@@ -5682,6 +5707,10 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
       return false;
     }
     ctx.direct.point_info = std::move(point_info);
+    if (ctx.direct.points_as_discs) {
+      ctx.direct.point_centers_src = std::move(point_centers);
+      ctx.direct.point_radii_src = std::move(point_radii);
+    }
   }
   if (ctx.opt.stats) {
     std::cerr << "native curves: round " << ctx.direct.round_curve_chunks.size()
@@ -7181,6 +7210,7 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
                     : Vec3{1.0f, 1.0f, 1.0f},
                 job.color_primvar);
             r.mat.capture_prim_id = CapturePrimId(job.prim.GetPath().str());
+            r.mat.capture_material_id = CaptureMaterialId(job.material_path);
             if (!r.uv1.empty()) {
               // Material lanes (RtTexUvLane) -> CPU shader lane slots.
               static const std::pair<uint32_t, uint32_t> kLaneMap[] = {
@@ -7205,6 +7235,8 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
             if (job.back_material) {
               r.back_mat = TriMatFromResolved(*job.back_material);
               r.back_mat.capture_prim_id = r.mat.capture_prim_id;
+              r.back_mat.capture_material_id =
+                  CaptureMaterialId(job.back_material->material_path);
               r.has_back = true;
               if constexpr (std::is_same<typename TVec::value_type,
                                          FlatTri>::value) {
@@ -9127,6 +9159,7 @@ bool CaptureSource(const std::string& source, CaptureAov* aov) {
   else if (source == "shadingNormal") *aov = CaptureAov::ShadingNormal;
   else if (source == "Neye" || source == "eyeNormal") *aov = CaptureAov::EyeNormal;
   else if (source == "primId") *aov = CaptureAov::PrimId;
+  else if (source == "materialId") *aov = CaptureAov::MaterialId;
   else return false;
   return true;
 }
@@ -9639,6 +9672,92 @@ static bool WriteCapturePrimMap(const RenderContext& ctx, const std::string& pat
   return bool(out);
 }
 
+// --aov materialId: maps every id in the image back to its bound material
+// path ("<fallback>" for prims without one).
+static bool WriteCaptureMaterialMap(const RenderContext& ctx, const std::string& path) {
+  using Json = lightusd::minijson::Value;
+  std::map<uint32_t, std::string> names;
+  bool valid = true;
+  auto add = [&](const std::string& name) {
+    auto found = names.emplace(CaptureMaterialId(name), name.empty() ? kCaptureFallbackMaterial : name);
+    if (!found.second && found.first->second != (name.empty() ? kCaptureFallbackMaterial : name))
+      valid = false;
+  };
+  add("");
+  ctx.stage.Traverse([&](const lightusd::UsdPrim& prim) {
+    if (prim.GetTypeName() == "Material") add(prim.GetPath().str());
+    return true;
+  });
+  auto check = [&](const TriMat& mat) {
+    if (!names.count(mat.capture_material_id)) valid = false;
+  };
+  for (const auto& mat : ctx.flat_mats) check(mat);
+  for (const auto& b : ctx.blas) for (const auto& mat : b.mat_table) check(mat);
+  if (!valid) {
+    std::cerr << "materialId capture: material id collision or unknown material\n";
+    return false;
+  }
+  Json entries = Json::array();
+  for (const auto& item : names)
+    entries.push_back(Json{{"id", item.first}, {"materialPath", item.second}});
+  Json report{{"schemaVersion", 1}, {"background", 0}, {"semantics", "boundMaterial"},
+              {"materials", entries}};
+  std::ofstream out(path + ".ids.json"); out << report.dump(2) << '\n'; out.close();
+  return bool(out);
+}
+
+// Storm's refined points (pointDisk.glslfx) under MSAA: the sprite size S (in
+// pixels, from the authored width at the point's eye depth) is enlarged to
+// S' = S + (16 - S) * 0.0825 below 16 px, plus 0.5, and the disk sample mask
+// puts the 50%-coverage edge at radius S'/2 - 0.75. -usdrecordLook rebuilds
+// the disc radii to that edge for the current camera.
+static bool FitStormPointDiscs(RenderContext &ctx) {
+  DirectScene &d = ctx.direct;
+  if (!d.points_as_discs || d.point_radii_src.empty() || ctx.height <= 0)
+    return true;
+  const CameraFrame &cam = ctx.camera;
+  const float key[8] = {cam.origin.x, cam.origin.y, cam.origin.z, cam.forward.x,
+                        cam.forward.y, cam.forward.z,
+                        cam.ortho ? -cam.ymag : cam.yfov, float(ctx.height)};
+  if (std::equal(key, key + 8, d.point_fit_key)) return true;
+  const size_t n = d.point_radii_src.size();
+  std::vector<float> radii(n);
+  const float half_h = 0.5f * float(ctx.height);
+  const float tan_half = std::tan(0.5f * cam.yfov);
+  for (size_t i = 0; i < n; ++i) {
+    const Vec3 p{d.point_centers_src[i * 3], d.point_centers_src[i * 3 + 1],
+                 d.point_centers_src[i * 3 + 2]};
+    const float z = Dot(Sub(p, cam.origin), cam.forward);
+    const float px_per_unit =
+        cam.ortho ? float(ctx.height) / std::max(1.0e-12f, cam.ymag)
+                  : half_h / (std::max(1.0e-12f, tan_half) * std::max(1.0e-12f, z));
+    const float r = d.point_radii_src[i];
+    float s = 2.0f * r * px_per_unit;
+    float edge = 0.0f;
+    if (s > 0.0f && z > 0.0f) {
+      if (s < 16.0f) s += (16.0f - s) * 0.0825f;
+      s += 0.5f;
+      edge = std::max(0.0f, 0.5f * s - 0.75f);
+    }
+    radii[i] = std::max(1.0e-7f, edge / px_per_unit);
+  }
+  lrt_tri_build_options build_opts;
+  std::memset(&build_opts, 0, sizeof(build_opts));
+  build_opts.quality = ctx.opt.quality;
+  build_opts.layout = LRT_TRI_LAYOUT_AUTO;
+  build_opts.num_threads = WorkerThreadCount(ctx.opt.threads);
+  lrt_result lrt_err = LRT_RESULT_OK;
+  d.points.reset(lrt_points_scene_build(d.point_centers_src.data(), radii.data(),
+                                        nullptr, LRT_POINT_DISC, n, &build_opts,
+                                        &lrt_err));
+  if (!d.points) {
+    std::cerr << "Failed to rebuild the point discs (err=" << int(lrt_err) << ").\n";
+    return false;
+  }
+  std::copy(key, key + 8, d.point_fit_key);
+  return true;
+}
+
 // Render the current camera/parameters of `ctx` and write to `path`.
 // Reuses the persistent BVH (no rebuild). Returns the trace time in seconds
 // (or a negative value on write failure).
@@ -9652,6 +9771,8 @@ double RenderFrameTo(RenderContext &ctx, const std::string &path) {
     std::cerr << "Capture image dimensions exceed limits: " << budget_error << "\n"; return -1;
   }
   if (ctx.opt.aov == CaptureAov::PrimId && !WriteCapturePrimMap(ctx, path)) return -1;
+  if (!FitStormPointDiscs(ctx)) return -1;
+  if (ctx.opt.aov == CaptureAov::MaterialId && !WriteCaptureMaterialMap(ctx, path)) return -1;
   const auto t0 = std::chrono::steady_clock::now();
   lightusd::Image img = RenderImage(
       ctx.scene, &ctx.direct, ctx.tris, ctx.flat_mats, ctx.lights,

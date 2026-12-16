@@ -855,6 +855,20 @@ LIGHTUSD_API lightusd_status lightusd_render_material_mtlx_config(
     const lightusd_render_scene* scene, int32_t id,
     lightusd_render_materialx_config_info* out);
 
+typedef struct lightusd_render_mdl_config_info {
+  lightusd_sv source_asset;
+  lightusd_sv resolved_asset;
+  lightusd_sv definition;
+  lightusd_sv module_name;
+  lightusd_sv version;
+  uint8_t approximated;
+  uint8_t _pad[7];
+} lightusd_render_mdl_config_info;
+
+LIGHTUSD_API lightusd_status lightusd_render_material_mdl_config(
+    const lightusd_render_scene* scene, int32_t id,
+    lightusd_render_mdl_config_info* out);
+
 /* Copy retained displacement/volume terminal paths. `which` is 0=displacement
  * and 1=volume. Uses lightusd_sv_copy size-query semantics. */
 LIGHTUSD_API lightusd_status lightusd_render_material_terminal_path_copy(

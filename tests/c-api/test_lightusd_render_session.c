@@ -782,8 +782,45 @@ static void test_nested_instance_cross_prototype_paths(void) {
   for (size_t i = 0; i < 4; ++i) remove(paths[i]);
 }
 
+static void test_mdl_material_config(void) {
+  const char source[] =
+      "#usda 1.0\n"
+      "def Material \"Look\" {\n"
+      " token outputs:mdl:surface.connect = </Look/MDL.outputs:out>\n"
+      " def Shader \"MDL\" {\n"
+      "  uniform token info:implementationSource = \"sourceAsset\"\n"
+      "  uniform asset info:mdl:sourceAsset = @./OmniPBR.mdl@\n"
+      "  uniform token info:mdl:sourceAsset:subIdentifier = \"OmniPBR\"\n"
+      "  color3f inputs:diffuse_color_constant = (0.5, 0.4, 0.3)\n"
+      "  token outputs:out\n"
+      " }\n"
+      "}\n"
+      "def Mesh \"Triangle\" {\n"
+      " rel material:binding = </Look>\n"
+      " point3f[] points = [(0,0,0),(1,0,0),(0,1,0)]\n"
+      " int[] faceVertexCounts = [3]\n"
+      " int[] faceVertexIndices = [0,1,2]\n"
+      " uniform token subdivisionScheme = \"none\"\n"
+      "}\n";
+  lightusd_stage* stage = NULL;
+  assert(lightusd_stage_load_from_memory((const uint8_t*)source,
+      sizeof(source) - 1, NULL, &stage) == LIGHTUSD_OK);
+  lightusd_render_config config;
+  lightusd_render_config_init(&config);
+  lightusd_render_scene* scene = NULL;
+  assert(lightusd_render_convert(stage, &config, &scene) == LIGHTUSD_OK);
+  lightusd_render_mdl_config_info mdl = {0};
+  assert(lightusd_render_material_mdl_config(scene, 0, &mdl) == LIGHTUSD_OK);
+  assert(mdl.approximated);
+  assert(mdl.definition.len == strlen("OmniPBR"));
+  assert(memcmp(mdl.definition.data, "OmniPBR", mdl.definition.len) == 0);
+  lightusd_render_scene_destroy(scene);
+  lightusd_stage_destroy(stage);
+}
+
 int main(void) {
   test_conversion_diagnostics();
+  test_mdl_material_config();
   test_nested_instance_node_paths();
   test_nested_instance_cross_prototype_paths();
   test_resource_budget();

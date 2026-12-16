@@ -470,8 +470,26 @@ each; the GPU backends reject them.
 | 4x multisampling: coverage per sample, shading once per pixel | `-msaa 4` |
 | Smooth generated normals for meshes without valid authored normals | `-usdrecordNormals` |
 
-`-usdrecordLook` turns on all five, and also takes usdrecord's shading and
-scene defaults:
+Under `-msaa` with a transparent background, a sample on another surface than
+the pixel centre's is shaded itself, so edges where one mesh covers another
+blend as in Storm. `-msaaPerPrimitive` shades every triangle a pixel's samples
+see, as Storm's per-primitive shading does, so edges inside a mesh (overlapping
+hair cards, an eyelid on skin) blend too; `-usdrecordLook` turns it on.
+`-msaaPerMesh` (the default without `-usdrecordLook`) shades once per mesh, or
+one of its geom subsets, together with any layer lying almost on it.
+
+A covered sample is shaded at the pixel centre, as Storm evaluates a
+fragment, with the triangle's attributes extrapolated past its edge. This
+also applies on a silhouette, where the centre itself misses. Under
+`-usdrecordSidedness`, faces whose depths agree to round-off (2e-6 of the
+distance) count as coincident: a front face wins over a single-sided back
+face, then a key from the geometry and the authored normals decides, so a
+round trip that moves points by an ulp or reorders faces shows the same
+surface. Faces farther apart are separate surfaces, and the nearer one wins
+as in Storm's depth test.
+
+`-usdrecordLook` turns on all five plus `-msaaPerPrimitive`, and also takes
+usdrecord's shading and scene defaults:
 
 | usdrecord behaviour | under `-usdrecordLook` |
 | --- | --- |
@@ -482,7 +500,12 @@ scene defaults:
 | Purposes default + proxy | unless `-purpose` is given |
 | An untextured DomeLight lights only the fallback material, not UsdPreviewSurface | automatic |
 | DomeLight lights the scene but is hidden from the camera | `-hideDome` (`-enableDomeLightVisibility` shows it) |
+| Textured DomeLight maps as Storm builds them: the lat-long resampled to a cubemap of width/4 per face with 2x2 box mips (both convolutions sample that cube), a 1024-sample GGX prefilter per level with filtered importance sampling, lod = roughness x levels, irradiance over a 180 x 64 grid, bilinear lookups | automatic (`-ibl envmap` keeps the envmap backend) |
 | Depth AOV is OpenGL window depth over the camera clipping range | `-aovDepthMode window` |
+| Points are sprites sized from the authored width at the point's depth, enlarged below 16 px and edged by the MSAA disk mask (pointDisk.glslfx) | automatic |
+| Unoriented BasisCurves (cubics after refinement) are camera-facing ribbons with square ends, lit with the ribbon's face normal | automatic |
+| Neye AOV is UNorm8: negative components clamp to 0, values quantized to 1/255 | automatic |
+| UsdPreviewSurface dome diffuse is diffuseColor x (1 - metallic) x (1 - F0) x irradiance, with no grazing falloff (the dome's EdotH is 1) | automatic |
 
 With `-autoframe` and no `-camera`, the camera is resolved as usdrecord does: a
 RenderSettings camera, else a prim named `main_cam`
@@ -499,7 +522,14 @@ ignored, as Hydra does.
 lusdrender scene.usda out.png -rtPreview -usdrecordLook -autoframe
 lusdrender scene.usda depth.pfm -usdrecordLook -autoframe --aov depth      # window depth
 lusdrender scene.usda neye.pfm -usdrecordLook -autoframe --aov eyeNormal   # Storm Neye
+lusdrender scene.usda mat.pfm -usdrecordLook -autoframe --aov materialId    # + mat.pfm.ids.json
 ```
+
+`--aov materialId` writes the id of each pixel's bound material (GeomSubset
+bindings included; 0 is background). `<out>.ids.json` maps the ids to material
+paths, and prims without a bound material share the `<fallback>` entry.
+Storm has no material AOV, so the parity check compares it against Storm's
+primId: every Storm prim must map to a single material.
 
 `tool-lusdrender-usdrecord-sidedness`, `tool-lusdrender-usdrecord-look` and
 `tool-lusdrender-usdrecord-aovs` cover these options without OpenUSD.
@@ -541,6 +571,12 @@ textured dome, a spot cone on a floor, and clamp/black wrapping. A scene picks i
 `customLayerData` `usdrecordParityFrame` and a usdrecord `--complexity` with
 `usdrecordParityComplexity` (curves and points need refined drawing). Per-scene
 tolerances and known differences are in `limits.json` under `"scenes"`.
+
+`--envs` adds `dome_*` scenes: three spheres (rough dielectric, rough metal,
+glossy) under each HDRI in `models/textures/envs` (`--env-dir` picks another
+folder) and two synthetic float EXR maps, a sun and sky and
+a studio with three softboxes. `--aov materialId` checks the material AOV
+against Storm's primId.
 
 It writes `results.json` and an `index.html` grid. The ctest
 `tool-lusdrender-usdrecord-parity` runs it when `LIGHTUSD_USDRECORD_AOV_ROOT`

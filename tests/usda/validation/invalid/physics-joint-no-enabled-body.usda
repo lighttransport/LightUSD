@@ -1,0 +1,23 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    upAxis = "Y"
+    metersPerUnit = 1
+)
+def Xform "World"
+{
+    def Xform "Disabled" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+    )
+    {
+        bool physics:rigidBodyEnabled = 0
+    }
+    def Xform "Plain"
+    {
+    }
+    def PhysicsFixedJoint "Joint"
+    {
+        rel physics:body0 = </World/Disabled>
+        rel physics:body1 = </World/Plain>
+    }
+}

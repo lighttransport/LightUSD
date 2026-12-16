@@ -385,7 +385,8 @@ bool PreviewVolumeRenderer::load(const ScenePreviewResult& result,
   };
   std::vector<LightSource> lights;
   RenderSceneConverter converter;
-  stage.Traverse([&](const usd::UsdPrim& prim) {
+  // Lights below native instances belong to every instance: visit instance proxies.
+  stage.TraverseInstanceProxies([&](const usd::UsdPrim& prim) {
     if (prim.GetTypeName().find("Light") != std::string::npos) {
       RenderLight light;
       if (converter.ConvertLight(stage, prim, &light)) {

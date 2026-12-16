@@ -1,0 +1,17 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+def Xform "World"
+{
+    def Xform "body" (prepend apiSchemas = ["PhysicsRigidBodyAPI"])
+    {
+    }
+    def Xform "W" (
+        prepend references = @./joint-nested-ref-asset.usda@</Instances/X>
+    )
+    {
+    }
+}

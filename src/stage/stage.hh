@@ -344,6 +344,14 @@ public:
   template<typename Fn>
   void Traverse(Fn&& callback) const;
 
+  /// Like Traverse, but also visits prims below native instances (instance
+  /// proxies, whose children come from the prototype), each reported at its
+  /// own instance path. Stage::Traverse walks layer specs and skips them; use
+  /// this for consumers that must see instanced content (physics, ...).
+  void TraverseInstanceProxies(void* context, VisitFn callback) const;
+  template<typename Fn>
+  void TraverseInstanceProxies(Fn&& callback) const;
+
   /// Traverse prims matching a predicate
   template<typename Fn, typename Pred>
   void TraverseIf(Fn&& callback, Pred&& predicate) const;
@@ -446,6 +454,15 @@ void Stage::Traverse(Fn&& callback) const {
   using Callback = typename std::decay<Fn>::type;
   Callback local(std::forward<Fn>(callback));
   Traverse(&local, [](void* context, const UsdPrim& prim) {
+    return (*static_cast<Callback*>(context))(prim);
+  });
+}
+
+template<typename Fn>
+void Stage::TraverseInstanceProxies(Fn&& callback) const {
+  using Callback = typename std::decay<Fn>::type;
+  Callback local(std::forward<Fn>(callback));
+  TraverseInstanceProxies(&local, [](void* context, const UsdPrim& prim) {
     return (*static_cast<Callback*>(context))(prim);
   });
 }

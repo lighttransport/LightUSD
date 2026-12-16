@@ -315,6 +315,7 @@ bool BuildGeomPayload(const pugi::xml_node& geom_node, const AttrMap& cls,
       // UsdGeom has no ellipsoid and consumers ignore a nonuniformly scaled
       // sphere's scale (Newton keeps the unit radius; OpenUSD rejects such
       // colliders): bake the radii into a mesh, a convex hull as a collider.
+      payload->ellipsoid_radii = {radii[0], radii[1], radii[2]};
       payload->mesh = MakeSphereMesh(1.0, 24, 12);
       for (size_t i = 0; i < payload->mesh.positions.size(); ++i)
         payload->mesh.positions[i] = static_cast<float>(payload->mesh.positions[i] * radii[i % 3]);

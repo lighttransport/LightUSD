@@ -11,6 +11,8 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { LightUSDLoader } from '../src/lightusd/LightUSDLoader.js';
 import { LightUSDLoaderUtils } from '../src/lightusd/LightUSDLoaderUtils.js';
+import { mujocoJointFrames, mujocoWrapGeomNames } from '../src/mjcf-export-frames.js';
+import { parseIndexedMujocoOBJ } from '../src/mjcf-indexed-obj.js';
 import { weldMeshGeometry } from '../src/mjcf-mesh-weld.js';
 import LightUSDFactory from '../src/lightusd/lightusd.js';
 
@@ -100,6 +102,7 @@ Options:
   --max-mem-mb <N>     Raise the USDC writer's max memory estimate to N MB.
   --dump-json <path>   Write the generated createURDFPhysicsScene JSON payload
   --no-verify          Do not verify expected USD/MuJoCo schema text
+  --profile            Print import and conversion timings as JSON
   --sample             Use an embedded URDF + OBJ smoke-test robot
   -v, --verbose        Print mesh and export details
   -h, --help           Show this help
@@ -122,6 +125,7 @@ function parseArgs(argv = process.argv.slice(2)) {
     maxUsdcMb: 0,
     maxMemMb: 0,
     verify: true,
+    profile: false,
     sample: false,
     verbose: false
   };
@@ -164,6 +168,8 @@ function parseArgs(argv = process.argv.slice(2)) {
       opts.maxMemMb = Number(requireValue(argv, ++i, arg)) || 0;
     } else if (arg === '--dump-json') {
       opts.dumpJson = requireValue(argv, ++i, arg);
+    } else if (arg === '--profile') {
+      opts.profile = true;
     } else if (arg === '--no-verify') {
       opts.verify = false;
     } else if (arg === '--sample') {
@@ -664,13 +670,26 @@ function primitiveObjectFromGeometry(geometry, name) {
 // the native loader which merges all `v`/`f` records.
 function flattenToSingleMesh(object, name) {
   object.updateMatrixWorld(true);
-  const positions = [];
-  const normals = [];
-  const uvs = [];
-  const indices = [];
-  let base = 0;
+  let vertexCount = 0;
+  let cornerCount = 0;
   let hasNormals = true;
   let hasUVs = true;
+  object.traverse(obj => {
+    if (!obj.isMesh) return;
+    const geom = obj.geometry;
+    const pos = geom?.getAttribute('position');
+    if (!pos) return;
+    vertexCount += pos.count;
+    cornerCount += geom.getIndex()?.count ?? pos.count;
+    hasNormals &&= !!geom.getAttribute('normal');
+    hasUVs &&= !!geom.getAttribute('uv');
+  });
+  const positions = new Float32Array(vertexCount * 3);
+  const normals = hasNormals ? new Float32Array(vertexCount * 3) : null;
+  const uvs = hasUVs ? new Float32Array(vertexCount * 2) : null;
+  const indices = new Uint32Array(cornerCount);
+  let base = 0;
+  let corner = 0;
   const v = new THREE.Vector3();
   const nrm = new THREE.Vector3();
   object.traverse((obj) => {
@@ -685,27 +704,28 @@ function flattenToSingleMesh(object, name) {
     const normalMat = new THREE.Matrix3().getNormalMatrix(m);
     for (let i = 0; i < pos.count; i++) {
       v.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(m);
-      positions.push(v.x, v.y, v.z);
-      if (nAttr) {
+      v.toArray(positions, (base + i) * 3);
+      if (normals) {
         nrm.set(nAttr.getX(i), nAttr.getY(i), nAttr.getZ(i)).applyMatrix3(normalMat).normalize();
-        normals.push(nrm.x, nrm.y, nrm.z);
-      } else {
-        hasNormals = false;
+        nrm.toArray(normals, (base + i) * 3);
       }
-      if (uvAttr) uvs.push(uvAttr.getX(i), uvAttr.getY(i)); else hasUVs = false;
+      if (uvs) {
+        uvs[(base + i) * 2] = uvAttr.getX(i);
+        uvs[(base + i) * 2 + 1] = uvAttr.getY(i);
+      }
     }
     if (idx) {
-      for (let i = 0; i < idx.count; i++) indices.push(base + idx.getX(i));
+      for (let i = 0; i < idx.count; i++) indices[corner++] = base + idx.getX(i);
     } else {
-      for (let i = 0; i < pos.count; i++) indices.push(base + i);
+      for (let i = 0; i < pos.count; i++) indices[corner++] = base + i;
     }
     base += pos.count;
   });
   const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  if (hasNormals && normals.length) geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  if (hasUVs && uvs.length) geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geom.setIndex(indices);
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  if (normals?.length) geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  if (uvs?.length) geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geom.setIndex(new THREE.BufferAttribute(indices, 1));
   // Loaders return per-corner vertices (OBJ); share corners that agree on
   // position, normal and uv so the exported mesh is indexed.
   return primitiveObjectFromGeometry(weldMeshGeometry(geom, { mode: 'keep' }), name);
@@ -1456,10 +1476,8 @@ function buildMujocoActuators(root) {
 // AddMjcTendonFromJson). Preserve solver, limit, visual, and routing metadata
 // so the USD MuJoCo extension can round-trip richer fixed/spatial tendons.
 function parseMujocoTendons(root) {
-  const tendonRoot = firstChild(root, 'tendon');
-  if (!tendonRoot) return [];
   const out = [];
-  for (const node of childElements(tendonRoot)) {
+  for (const node of childElements(root, 'tendon').flatMap(section => childElements(section))) {
     if (node.name !== 'fixed' && node.name !== 'spatial') continue;
     const range = parseNumbers(node.attrs.range, []);
     const frcRange = parseNumbers(node.attrs.actuatorfrcrange, []);
@@ -1488,8 +1506,7 @@ function parseMujocoTendons(root) {
         } else if (w.name === 'pulley') {
           const divisor = numberAttr(w.attrs, 'divisor');
           if (Number.isFinite(divisor)) {
-            if (!tendon.routeDivisors) tendon.routeDivisors = [];
-            tendon.routeDivisors.push(divisor);
+            path.push({ pulley: divisor });
           }
         }
       }
@@ -1534,7 +1551,7 @@ function collectMujocoSites(worldbody) {
     for (const s of childElements(bodyNode, 'site')) {
       if (!s.attrs.name) continue;
       const siteWorld = new THREE.Matrix4().copy(bodyWorld).multiply(matrixFromPoseAttrs(s.attrs));
-      const site = { name: s.attrs.name, matrix: matrixToUSDArray(siteWorld) };
+      const site = { name: s.attrs.name, body: bodyNode.attrs.name, matrix: matrixToUSDArray(siteWorld) };
       if (s.attrs.group !== undefined) site.group = parseInt(s.attrs.group, 10) || 0;
       const size = parseNumbers(s.attrs.size, []);
       if (size.length) site.size = size[0];
@@ -1543,16 +1560,19 @@ function collectMujocoSites(worldbody) {
     for (const child of childElements(bodyNode, 'body')) visit(child, bodyWorld);
   };
   for (const body of childElements(worldbody, 'body')) visit(body, new THREE.Matrix4());
+  for (const site of childElements(worldbody, 'site')) {
+    if (site.attrs.name) out.push({
+      name: site.attrs.name, matrix: matrixToUSDArray(matrixFromPoseAttrs(site.attrs))
+    });
+  }
   return out;
 }
 
 // MJCF <general>/<muscle> (and tendon/site-targeted) actuators -> MjcActuator
 // payload entries, preserving the MuJoCo gain/bias/lengthrange parameters.
 function parseMujocoMuscleActuators(root) {
-  const actRoot = firstChild(root, 'actuator');
-  if (!actRoot) return [];
   const out = [];
-  for (const node of childElements(actRoot)) {
+  for (const node of childElements(root, 'actuator').flatMap(section => childElements(section))) {
     const type = node.name;
     const tendon = node.attrs.tendon || '';
     const site = node.attrs.site || '';
@@ -1918,11 +1938,9 @@ function parseMujocoContactPairs(root) {
   return out;
 }
 
-async function mujocoGeomPayloads(geomNode, meshAssets, hfields, fallbackName, opts, bodyWorld = new THREE.Matrix4()) {
+async function mujocoGeomPayloads(geomNode, meshAssets, hfields, meshRefs, fallbackName, opts, bodyWorld) {
   const geomType = geomNode.attrs.type || (geomNode.attrs.mesh ? 'mesh' : 'sphere');
-  // Bake the body-chain world transform into the geom matrix: the USD converter
-  // places every link Xform at identity, so each geom carries its full world
-  // placement (body_world * geom-local pose).
+  // Link Xforms carry the body pose; child geometry is authored in that frame.
   const originMatrix = new THREE.Matrix4().copy(bodyWorld).multiply(matrixFromPoseAttrs(geomNode.attrs));
   if (geomType === 'hfield') {
     const hf = hfields.get(geomNode.attrs.hfield);
@@ -1947,27 +1965,43 @@ async function mujocoGeomPayloads(geomNode, meshAssets, hfields, fallbackName, o
       }
       throw new Error(`MJCF mesh asset not found: ${meshName}`);
     }
-    if (!fs.existsSync(meshAsset.path)) {
-      if (opts.allowMissing) {
-        console.warn(`Skipping MJCF mesh file not found on disk: ${meshAsset.path}`);
-        return [];
-      }
-      throw new Error(`MJCF mesh file not found: ${meshAsset.path}`);
-    }
     const ext = extension(meshAsset.path);
-    let object = null;
-    if (ext === '.stl') {
-      object = await loadSTLObject(meshAsset);
-    } else if (ext === '.obj') {
-      object = await loadOBJObject(meshAsset);
-    } else if (USD_MESH_EXTENSIONS.has(ext)) {
-      object = await loadUSDObject(meshAsset);
-    } else if (opts.allowMissing) {
-      console.warn(`Skipping unsupported MJCF mesh extension ${ext || '(none)'}: ${meshAsset.path}`);
-      return [];
-    } else {
-      throw new Error(`Unsupported MJCF mesh extension ${ext || '(none)'}: ${meshAsset.path}`);
+    const cacheKey = JSON.stringify([meshAsset.path, ext === '.stl' && !!meshAsset.smoothnormal]);
+    let meshRef = meshRefs.get(cacheKey);
+    if (meshRef === undefined) {
+      if (!fs.existsSync(meshAsset.path)) {
+        if (opts.allowMissing) {
+          console.warn(`Skipping MJCF mesh file not found on disk: ${meshAsset.path}`);
+          return [];
+        }
+        throw new Error(`MJCF mesh file not found on disk: ${meshAsset.path}`);
+      }
+      let object;
+      let indexed;
+      if (ext === '.stl') {
+        object = await loadSTLObject(meshAsset);
+      } else if (ext === '.obj') {
+        const text = fs.readFileSync(meshAsset.path, 'utf8');
+        indexed = parseIndexedMujocoOBJ(text);
+        if (!indexed) object = new OBJLoader().parse(text);
+      } else if (USD_MESH_EXTENSIONS.has(ext)) {
+        object = await loadUSDObject(meshAsset);
+      } else if (opts.allowMissing) {
+        console.warn(`Skipping unsupported MJCF mesh extension ${ext || '(none)'}: ${meshAsset.path}`);
+        return [];
+      } else {
+        throw new Error(`Unsupported MJCF mesh extension ${ext || '(none)'}: ${meshAsset.path}`);
+      }
+      // The native exporter accepts the same meshRef on multiple prims.
+      // Cache only geometry, with each geom's name and transform authored separately.
+      const geometry = indexed
+        ? primitiveObjectFromGeometry(indexed, fallbackName)
+        : flattenToSingleMesh(object, fallbackName);
+      const [payload] = collectMeshPayloads(geometry, new THREE.Matrix4(), fallbackName);
+      meshRef = payload?.meshRef ?? null;
+      meshRefs.set(cacheKey, meshRef);
     }
+    if (meshRef === null) return [];
     const scale = parseNumbers(geomNode.attrs.scale, meshAsset.scale || [1, 1, 1]);
     // MuJoCo mesh refpos/refquat: translate vertices by -refpos and rotate by
     // the conjugate of refquat before placement (e.g. shadow_dexee fingers).
@@ -1979,10 +2013,7 @@ async function mujocoGeomPayloads(geomNode, meshAssets, hfields, fallbackName, o
       .multiply(new THREE.Matrix4().makeRotationFromQuaternion(refQuat))
       .multiply(new THREE.Matrix4().makeTranslation(-(rp[0] || 0), -(rp[1] || 0), -(rp[2] || 0)))
       .multiply(new THREE.Matrix4().makeScale(scale[0] || 1, scale[1] || 1, scale[2] || 1));
-    // A MuJoCo <mesh> is a single mesh: merge any multi-object source file
-    // (e.g. ms_human_700 Rib1L.obj's 12 `o` groups) into one, matching the
-    // native loader and MuJoCo semantics.
-    return collectMeshPayloads(flattenToSingleMesh(object, fallbackName), meshMatrix, fallbackName);
+    return [{ name: fallbackName, matrix: matrixToUSDArray(meshMatrix), meshRef }];
   }
 
   const size = parseNumbers(geomNode.attrs.size, []);
@@ -2105,6 +2136,7 @@ async function buildMujocoPayload(xmlText, opts, baseDir) {
 
   const defaults = parseMujocoDefaults(root);
   const meshAssets = collectMujocoAssets(root, baseDir, opts);
+  const meshRefs = new Map();
   const hfields = collectMujocoHFields(root, baseDir, opts);
   // MuJoCo merges every <worldbody> block (the local one plus any pulled in via
   // <include>) into a single world; visit them all, not just the first.
@@ -2117,6 +2149,7 @@ async function buildMujocoPayload(xmlText, opts, baseDir) {
   const joints = [];
   const actuators = buildMujocoActuators(root);
   const tendons = parseMujocoTendons(root);
+  const wrapNames = mujocoWrapGeomNames(tendons);
   const equalities = parseMujocoEqualities(root);
   const filteredPairs = parseMujocoContactExcludes(root);
   const contactPairs = parseMujocoContactPairs(root);
@@ -2158,14 +2191,25 @@ async function buildMujocoPayload(xmlText, opts, baseDir) {
       : (geomClass.includes('collision') || geomClass.includes('collider')) ? false
       : true;
     const geomWorld = new THREE.Matrix4().copy(bodyWorld).multiply(matrixFromPoseAttrs(geomNode.attrs));
+    const type = effAttrs.type || (effAttrs.mesh ? 'mesh' : 'sphere');
+    const wrap = wrapNames.has(effAttrs.name) && (type === 'sphere' || type === 'cylinder');
+    const collides = Number(effAttrs.contype ?? 1) !== 0 || Number(effAttrs.conaffinity ?? 1) !== 0;
     let payloads = null;
-    if (!isVisual && !opts.tessellateCollisionShapes) {
+    if (wrap || (!isVisual && !opts.tessellateCollisionShapes)) {
       payloads = shapePayloadForMujocoGeom(geomNode, geomWorld, geomName, bodyWorld);
     }
     if (!payloads) {
-      payloads = await mujocoGeomPayloads(geomNode, meshAssets, hfields, geomName, opts, bodyWorld);
+      payloads = await mujocoGeomPayloads(geomNode, meshAssets, hfields, meshRefs, geomName, opts, bodyWorld);
     }
-    if (isVisual) {
+    if (wrap) {
+      for (const payload of payloads) {
+        payload.mjcGeom = effAttrs.name;
+        if (!isVisual && !collides) payload.purpose = 'guide';
+        const rgba = parseNumbers(effAttrs.rgba, []);
+        if (rgba.length === 4) payload.rgba = rgba;
+      }
+    }
+    if (isVisual || (wrap && !collides)) {
       // A world-fixed geom that is visible AND a collider (MuJoCo default
       // contype=conaffinity=1; non-collider only when BOTH are 0) is ALSO
       // emitted as a USD collider so floors/ground/hfield actually collide.
@@ -2173,16 +2217,12 @@ async function buildMujocoPayload(xmlText, opts, baseDir) {
       // (`none`), not a convex hull that would flatten terrain. Build these from
       // the pristine payloads (sharing meshRef, no buffer duplication) before
       // the visual map mutates them. Robot bodies keep the group-based split.
-      if (dualCollider) {
-        const contype = effAttrs.contype !== undefined ? Number(effAttrs.contype) : 1;
-        const conaffinity = effAttrs.conaffinity !== undefined ? Number(effAttrs.conaffinity) : 1;
-        if (contype !== 0 || conaffinity !== 0) {
-          for (const payload of payloads) {
-            const col = { ...payload, approximation: 'none' };
-            addMujocoPhysicsAttrs(col, geomNode);
-            linkPayload.collisions.push(col);
-            collisionCount += 1;
-          }
+      if ((dualCollider || wrap) && collides) {
+        for (const payload of payloads) {
+          const col = { ...payload, approximation: 'none' };
+          addMujocoPhysicsAttrs(col, geomNode);
+          linkPayload.collisions.push(col);
+          collisionCount += 1;
         }
       }
       linkPayload.visuals.push(...payloads.map((payload) => {
@@ -2213,13 +2253,15 @@ async function buildMujocoPayload(xmlText, opts, baseDir) {
     const childclass = bodyNode.attrs.childclass || inheritedChildclass;
     // Accumulate the body-chain world transform (this body relative to parent,
     // composed onto the parent's world frame).
-    const bodyWorld = new THREE.Matrix4().copy(parentWorld).multiply(matrixFromPoseAttrs(bodyNode.attrs));
+    const bodyLocal = matrixFromPoseAttrs(bodyNode.attrs);
+    const bodyWorld = new THREE.Matrix4().copy(parentWorld).multiply(bodyLocal);
     // A <freejoint> (or <joint type="free">) -> 6-DOF floating base: not joined
     // to its parent. Marked so the converter emits a free articulation root.
     const hasFree = !!firstChild(bodyNode, 'freejoint')
       || childElements(bodyNode, 'joint').some((j) => j.attrs.type === 'free');
     const linkPayload = {
       name: linkName,
+      matrix: matrixToUSDArray(bodyWorld),
       inertial: parseMujocoInertial(bodyNode),
       visuals: [],
       collisions: []
@@ -2229,9 +2271,10 @@ async function buildMujocoPayload(xmlText, opts, baseDir) {
       linkPayload.mocap = true;
     }
 
+    const identity = new THREE.Matrix4();
     let geomIndex = 0;
     for (const rawGeomNode of childElements(bodyNode, 'geom')) {
-      await appendGeomToLink(rawGeomNode, childclass, linkPayload, bodyWorld, linkName, geomIndex);
+      await appendGeomToLink(rawGeomNode, childclass, linkPayload, identity, linkName, geomIndex);
       geomIndex++;
     }
 
@@ -2239,13 +2282,10 @@ async function buildMujocoPayload(xmlText, opts, baseDir) {
 
     if (parentName && !hasFree) {
       const jointNodes = childElements(bodyNode, 'joint');
-      const bodyOrigin = parseNumbers(bodyNode.attrs.pos, [0, 0, 0]);
-      const bodyMatrix = matrixToUSDArray(matrixFromPoseAttrs(bodyNode.attrs));
-      const identityMatrix = matrixToUSDArray(new THREE.Matrix4());
 
       // Build one joint entry from a <joint> node connecting prev -> child with
       // the given origin frame.
-      const makeJoint = (jointNode, prev, child, origin, originMatrix) => {
+      const makeJoint = (jointNode, prev, child, matrix) => {
         const jAttrs = resolveElementAttrs(jointNode, defaults.joint, defaults.rootJoint, childclass);
         const axis = parseNumbers(jAttrs.axis, [0, 0, 1]);
         const range = parseNumbers(jAttrs.range, []);
@@ -2259,9 +2299,8 @@ async function buildMujocoPayload(xmlText, opts, baseDir) {
           parent: prev,
           child,
           axis,
-          axisToken: axisToToken(axis),
-          origin,
-          originMatrix,
+          ...mujocoJointFrames(matrix, parseNumbers(jAttrs.pos, [0, 0, 0]), axis),
+          originMatrix: matrixToUSDArray(matrix),
           limit: range.length >= 2 ? { lower: range[0] * limScale, upper: range[1] * limScale } : {},
           dynamics: {
             damping: numberAttr(jAttrs, 'damping'),
@@ -2272,7 +2311,7 @@ async function buildMujocoPayload(xmlText, opts, baseDir) {
 
       if (jointNodes.length <= 1) {
         if (jointNodes[0]) {
-          joints.push(makeJoint(jointNodes[0], parentName, linkName, bodyOrigin, bodyMatrix));
+          joints.push(makeJoint(jointNodes[0], parentName, linkName, bodyLocal));
         } else {
           joints.push({
             name: `${parentName}_to_${linkName}_fixed`,
@@ -2280,9 +2319,8 @@ async function buildMujocoPayload(xmlText, opts, baseDir) {
             parent: parentName,
             child: linkName,
             axis: [1, 0, 0],
-            axisToken: 'X',
-            origin: bodyOrigin,
-            originMatrix: bodyMatrix,
+            ...mujocoJointFrames(bodyLocal, [0, 0, 0], [1, 0, 0]),
+            originMatrix: matrixToUSDArray(bodyLocal),
             limit: {},
             dynamics: {}
           });
@@ -2291,18 +2329,16 @@ async function buildMujocoPayload(xmlText, opts, baseDir) {
         // MuJoCo allows multiple <joint> per body (composing DOFs). Represent
         // them as a chain of single-DOF joints through (N-1) massless
         // intermediate link Xforms, matching the C++ MJCF parser. Only the
-        // first joint carries the body offset; geometry is world-baked on the
-        // real body, so the empty intermediates add no visible geometry.
+        // first joint carries the body offset. The empty intermediate links
+        // start at the real body's rest frame.
         let prev = parentName;
         for (let k = 0; k < jointNodes.length; k++) {
           const last = k === jointNodes.length - 1;
           const child = last ? linkName : `${linkName}__mjcdof_${k + 1}`;
           if (!last) {
-            links.push({ name: child, inertial: { mass: 0 }, visuals: [], collisions: [] });
+            links.push({ name: child, matrix: matrixToUSDArray(bodyWorld), inertial: { mass: 0 }, visuals: [], collisions: [] });
           }
-          joints.push(makeJoint(jointNodes[k], prev, child,
-            k === 0 ? bodyOrigin : [0, 0, 0],
-            k === 0 ? bodyMatrix : identityMatrix));
+          joints.push(makeJoint(jointNodes[k], prev, child, k === 0 ? bodyLocal : identity));
           prev = child;
         }
       }
@@ -2505,15 +2541,13 @@ function writeExport(native, format, outPath) {
   if (format === 'usdc') {
     const data = native.exportAsUSDC();
     if (!data) throw new Error(native.error() || 'USDC export failed');
-    const bytes = new Uint8Array(data);
-    fs.writeFileSync(outPath, bytes);
-    return bytes.length;
+    fs.writeFileSync(outPath, data);
+    return data.byteLength;
   }
   const data = native.exportAsUSDZ();
   if (!data) throw new Error(native.error() || 'USDZ export failed');
-  const bytes = new Uint8Array(data);
-  fs.writeFileSync(outPath, bytes);
-  return bytes.length;
+  fs.writeFileSync(outPath, data);
+  return data.byteLength;
 }
 
 function findDynamicRootLinkCandidates(payload) {
@@ -2566,6 +2600,7 @@ async function main() {
   const opts = parseArgs();
   const inputPath = opts.sample ? null : path.resolve(opts.inputFile);
   const urdfDir = inputPath ? path.dirname(inputPath) : process.cwd();
+  const importStart = performance.now();
   const urdfText = opts.sample ? SAMPLE_URDF : fs.readFileSync(inputPath, 'utf8');
 
   if (inputPath && !opts.assetDirs.length) {
@@ -2573,12 +2608,14 @@ async function main() {
   }
 
   const { payload, stats } = await buildPayload(urdfText, opts, urdfDir);
+  if (opts.profile) console.log(`PROFILE ${JSON.stringify({ importMs: performance.now() - importStart })}`);
   if (opts.dumpJson) {
     fs.mkdirSync(path.dirname(path.resolve(opts.dumpJson)), { recursive: true });
     fs.writeFileSync(opts.dumpJson, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
   }
 
   const lightusd = await LightUSDFactory();
+  const convertStart = performance.now();
   const native = new lightusd.USDZConverterNative();
   let payloadJSON;
   try {
@@ -2603,12 +2640,30 @@ async function main() {
     }
   }
 
+  meshBuffers.clear();
   const created = native.createURDFPhysicsScene(payloadJSON);
   if (!created) {
     throw new Error(native.error() || 'createURDFPhysicsScene failed');
   }
+  native.clearURDFMeshBuffers();
   const warn = native.warn?.();
-  if (warn) console.warn(warn.trim());
+  if (warn) {
+    const lines = [...new Set(warn.trim().split('\n').filter(Boolean))];
+    if (opts.verbose) {
+      console.warn(lines.join('\n'));
+    } else {
+      const groups = new Map();
+      for (const line of lines) {
+        const kind = line.replace(/`[^`]*`/g, '…');
+        const group = groups.get(kind);
+        if (group) group.count++;
+        else groups.set(kind, { line, count: 1 });
+      }
+      for (const { line, count } of groups.values()) {
+        console.warn(count === 1 ? line : `${line} (${count} occurrences; use --verbose for details)`);
+      }
+    }
+  }
 
   // Raise the USDC writer's conservative WASM size caps when requested, so
   // mesh-dense scenes can export past the 100MB default.
@@ -2642,6 +2697,7 @@ async function main() {
     console.log(`Wrote ${outPath} (${bytes} ${format === 'usda' ? 'chars' : 'bytes'})`);
   }
   native.delete();
+  if (opts.profile) console.log(`PROFILE ${JSON.stringify({ convertMs: performance.now() - convertStart })}`);
 
   console.log(`Verified ${payload.name}: ${stats.links} links, ${stats.joints} joints, ${stats.visuals} visual meshes, ${stats.collisions} collisions, ${stats.actuators || 0} Newton actuators.`);
   if (opts.verbose) {

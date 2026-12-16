@@ -2023,6 +2023,7 @@ static int LusdrenderMain(int argc, char **argv) {
     }
   }
   SetIblBackendEnvmap(opt.ibl_envmap);
+  SetIblStorm(opt.usdrecord_look && !opt.ibl_envmap);
   SetPreviewSubdivisionLevel(opt.subdivision_level);
   SetPreviewSphereSubdivisions(opt.sphere_subdivisions, opt.openusd_sphere,
                                opt.openusd_primitive_tessellation);

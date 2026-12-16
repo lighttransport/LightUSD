@@ -63,8 +63,22 @@ namespace {
 // duplicate triangles have equal keys and keep the traversal order). Without this,
 // coincident layers (layered clothing) resolve by round-off: the hit flips from
 // pixel to pixel and between two near-identical scenes, giving dark speckles
-// and fake changes.
-constexpr float kFrontFacePreferRelEps = 1.0e-4f;
+// and fake changes. The window covers round-off only (about 16 ulps of t):
+// faces farther apart are distinct surfaces and the nearer wins, as Storm's
+// depth test (a wider 1e-4 let a front face show through a thin single-sided
+// back face, e.g. a folded hair card).
+// Storm's Neye AOV is HdFormatUNorm8Vec4 and renderPass.glslfx writes the
+// raw normal into it, so usdrecord's Neye has negative components clamped to
+// 0 and is quantized to 1/255. -usdrecordLook reproduces that.
+static Vec3 StormNeye(const Vec3 &n, const Options &opt) {
+  if (!opt.usdrecord_look) return n;
+  auto q = [](float v) {
+    return std::round(std::min(1.0f, std::max(0.0f, v)) * 255.0f) / 255.0f;
+  };
+  return Vec3{q(n.x), q(n.y), q(n.z)};
+}
+
+constexpr float kFrontFacePreferRelEps = 2.0e-6f;
 
 bool SingleSidedBackFace(const FlatTri &ft, const float dir[3]) {
   if (ft.double_sided) return false;
@@ -77,17 +91,35 @@ bool VecLess(const Vec3 &a, const Vec3 &b) {
   return a.z < b.z;
 }
 
-// Strict order on triangles from their geometry only (sorted vertices).
+// Strict order on triangles from their geometry (sorted vertices), then their
+// authored corner normals. Vertices are compared on a power-of-two grid 2^-16 of
+// the larger coordinate magnitude, so two coincident faces whose points differ
+// by float round-off (a round trip of the same meshes) compare equal and do not
+// flip on an ulp; coincident faces of different meshes with different normals
+// (a hard-edged duplicate) are then ordered by their normals, which a round
+// trip preserves.
 bool TriGeometryLess(const FlatTri &a, const FlatTri &b) {
-  Vec3 va[3] = {a.p0, a.p1, a.p2};
-  Vec3 vb[3] = {b.p0, b.p1, b.p2};
+  float m = 0.0f;
+  for (const FlatTri *t : {&a, &b})
+    for (const Vec3 &p : {t->p0, t->p1, t->p2})
+      m = std::max({m, std::fabs(p.x), std::fabs(p.y), std::fabs(p.z)});
+  const float g = (m > 0.0f && std::isfinite(m))
+                      ? std::ldexp(1.0f, std::ilogb(m) - 16)
+                      : 1.0f;
+  const float ig = 1.0f / g;  // exact: g is a power of two
+  auto q = [ig](const Vec3 &p) {
+    return Vec3{std::nearbyint(p.x * ig), std::nearbyint(p.y * ig),
+                std::nearbyint(p.z * ig)};
+  };
+  Vec3 va[3] = {q(a.p0), q(a.p1), q(a.p2)};
+  Vec3 vb[3] = {q(b.p0), q(b.p1), q(b.p2)};
   std::sort(va, va + 3, VecLess);
   std::sort(vb, vb + 3, VecLess);
   for (int k = 0; k < 3; ++k) {
     if (VecLess(va[k], vb[k])) return true;
     if (VecLess(vb[k], va[k])) return false;
   }
-  return false;
+  return a.shade_key < b.shade_key;
 }
 
 constexpr float kFrontFaceMinWindow = 1.0e-6f;
@@ -299,6 +331,57 @@ int VisibleAnyHitFilter(void *user, uint32_t prim_id, float t, float u, float v)
   return 1;
 }
 }  // namespace
+
+// Relative depth window within which two surfaces count as one layer for
+// -msaa per-surface shading (SurfaceHitNear). It is far wider than the
+// front-face window (kFrontFacePreferRelEps): that one decides which
+// coincident face a ray sees, this one only which shade a pixel's samples
+// take, so it can be wider. Layers
+// farther apart than 0.1% of the depth stay separate surfaces and blend on an
+// edge. Measured on round-trip pairs, 1e-2 changes almost nothing over 1e-3.
+// check_usdrecord_look.py ("coincident layers cross") pins the behaviour.
+constexpr float kSameLayerRelEps = 1.0e-3f;
+
+namespace {
+bool SurfaceHitNearIn(lrt_tri_scene *scene, const std::vector<FlatTri> &tris,
+                      size_t first, size_t count, const lrt_ray &ray, float t0,
+                      float t1, uint32_t mat_id) {
+  if (!scene || first >= tris.size()) return false;
+  count = std::min(count, tris.size() - first);
+  lrt_ray query = ray;
+  query.tmin = std::max(ray.tmin, t0);
+  query.tmax = std::min(ray.tmax, t1);
+  if (!(query.tmin <= query.tmax)) return false;
+  static constexpr size_t kMaxHits = 32;
+  lrt_hit hits[kMaxHits];
+  const size_t n = lrt_tri_intersect_n(scene, &query, hits, kMaxHits);
+  for (size_t i = 0; i < n; ++i) {
+    const uint32_t p = hits[i].prim_id;
+    if (p != LRT_TRI_NO_HIT && size_t(p) < count && tris[first + p].mat_id == mat_id)
+      return true;
+  }
+  return false;
+}
+}  // namespace
+
+// Whether the ray also meets a triangle of surface `mat_id` (a mesh job) at
+// nearly depth `t`: a second layer coincident with the hit there (skin under a
+// decal or blend layer). Which of two such layers is in front of a sample can
+// flip on round-off between two near-identical scenes, so per-surface shading
+// treats them as one surface.
+bool SurfaceHitNear(lrt_tri_scene *scene,
+                    const std::vector<TriangleSceneChunk> *chunks,
+                    const std::vector<FlatTri> &tris, const lrt_ray &ray,
+                    float t, uint32_t mat_id) {
+  const float w = std::max(std::fabs(t) * kSameLayerRelEps, kFrontFaceMinWindow);
+  if (chunks && !chunks->empty()) {
+    for (const TriangleSceneChunk &c : *chunks)
+      if (SurfaceHitNearIn(c.scene.get(), tris, c.first, c.count, ray, t - w, t + w, mat_id))
+        return true;
+    return false;
+  }
+  return SurfaceHitNearIn(scene, tris, 0, tris.size(), ray, t - w, t + w, mat_id);
+}
 
 // Whether any visible triangle lies on the ray: the existence test of
 // IntersectVisibleTriangle(Chunk)s without finding the closest hit, for
@@ -1223,13 +1306,27 @@ bool IntersectDirectScene(const DirectScene *direct, const Vec3 &ray_org,
         best->n = Normalize(Sub(ray_org, p));
       }
     }
-    // Ray-facing discs and Storm's camera-facing curve ribbons.
-    if (face_viewer) best->n = Normalize(Mul(ray_dir, -1.0f));
+    // Ray-facing discs and Storm's camera-facing curve ribbons. A ribbon
+    // spans the tangent and T x view, so its face normal (Storm's Hair
+    // normal, cross(dFdx(P), dFdy(P))) tilts with the tangent's depth.
+    if (face_viewer) {
+      const Vec3 v = Normalize(Mul(ray_dir, -1.0f));
+      best->n = v;
+      if (!sphere) {
+        const Vec3 t = Sub(ti.p1, ti.p0);
+        const Vec3 n = Cross(Cross(t, v), t);
+        if (Length(n) > 1.0e-12f) {
+          best->n = Normalize(n);
+          if (Dot(best->n, v) < 0.0f) best->n = Mul(best->n, -1.0f);
+        }
+      }
+    }
     best->base_color = ti.base_color;
     best->emission = ti.emission;
     best->hit = true;
     best->unlit = false;
     best->capture_prim_id = ti.capture_prim_id;
+    best->capture_material_id = ti.capture_material_id;
   };
   test_scene(direct->spheres.get(), direct->sphere_info, 0,
              direct->sphere_info.size(), true);
@@ -1243,7 +1340,7 @@ bool IntersectDirectScene(const DirectScene *direct, const Vec3 &ray_org,
              direct->round_curve_info.size(), false, ribbons);
   test_curve_chunks(direct->round_curve_chunks);
   test_scene(direct->flat_curves.get(), direct->flat_curve_info, 0,
-             direct->flat_curve_info.size(), false);
+             direct->flat_curve_info.size(), false, ribbons);
   test_curve_chunks(direct->flat_curve_chunks);
   test_scene(direct->points.get(), direct->point_info, 0,
              direct->point_info.size(), true, direct->points_as_discs);
@@ -2468,6 +2565,7 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
     tri.base_color = direct_hit.base_color;
     tri.emission = direct_hit.emission;
     tri.capture_prim_id = direct_hit.capture_prim_id;
+    tri.capture_material_id = direct_hit.capture_material_id;
   } else {
     tri = hit_tri;
     tri_openpbr = hit_openpbr;
@@ -2480,7 +2578,7 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
   // no depth, Neye or primId, so the AOV is whatever lies behind them.
   if (opt.usdrecord_look && tri_hit && !direct_hit.hit && depth < 8 &&
       (opt.aov == CaptureAov::Depth || opt.aov == CaptureAov::EyeNormal ||
-       opt.aov == CaptureAov::PrimId) &&
+       opt.aov == CaptureAov::PrimId || opt.aov == CaptureAov::MaterialId) &&
       (tri.opacity <= 0.0f ||
        (tri.is_preview_surface && tri.opacity < 0.999f &&
         tri.opacity_threshold <= 0.0f))) {
@@ -2552,11 +2650,15 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
       // Storm flips a doubleSided back face toward the viewer.
       if (opt.usdrecord_sidedness && tri.double_sided && Dot(n, ray_dir) > 0.0f)
         n = Mul(n, -1.0f);
-      return Vec3{Dot(n, camera.right), Dot(n, camera.up),
-                  -Dot(n, camera.forward)};
+      return StormNeye(Vec3{Dot(n, camera.right), Dot(n, camera.up),
+                            -Dot(n, camera.forward)}, opt);
     }
     if (opt.aov == CaptureAov::PrimId) {
       const float id = float(tri.capture_prim_id);
+      return Vec3{id, id, id};
+    }
+    if (opt.aov == CaptureAov::MaterialId) {
+      const float id = float(tri.capture_material_id);
       return Vec3{id, id, id};
     }
   }
@@ -3100,19 +3202,29 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
                    Mul(coat_env, coat_reflection));
       }
     }
-    // Storm's metallic workflow also drops the diffuse by (1 - metallic).
-    const float storm_metal = opt.usdrecord_look && tri.is_preview_surface &&
-                                      !tri.use_specular_workflow
-                                  ? tri.metallic : kd_metal;
     Vec3 kd = Mul(Vec3{1.0f - f0.x, 1.0f - f0.y, 1.0f - f0.z},
-                  1.0f - storm_metal);
-    // Storm's PreviewSurface dome term puts the light at the eye (l = e), so
-    // its Fresnel factor is constant: diffuse * (1 - F0), with no darkening
-    // toward the silhouette. The MaterialX diffuse below is view dependent.
-    const bool storm_preview_ibl = opt.usdrecord_look && tri.is_preview_surface;
+                  1.0f - kd_metal);
+    // Storm's UsdPreviewSurface dome diffuse is diffuseColor * (1 - metallic)
+    // * (1 - F0) * irradiance: for the dome, previewSurface.glslfx takes the
+    // light at the eye, so EdotH = 1 and its Fresnel factor is 0 (no grazing
+    // falloff, unlike the BSDF diffuse lobe).
+    const bool storm_preview_diffuse =
+        opt.usdrecord_look && tri.is_preview_surface;
+    if (storm_preview_diffuse) {
+      // previewSurface.glslfx evaluateIndirectLighting: metallic workflow
+      // F0 = mix(R^2, diffuseColor, metallic), d *= 1 - metallic; specular
+      // workflow F0 = specularColor. Then d *= 1 - F0.
+      float r = (1.0f - tri.ior) / (1.0f + tri.ior);
+      r *= r;
+      const Vec3 sf0 = tri.use_specular_workflow
+                           ? tri.specular_color
+                           : Lerp(Vec3{r, r, r}, tri.base_color, tri.metallic);
+      const float metal = tri.use_specular_workflow ? 0.0f : tri.metallic;
+      kd = Mul(Vec3{1.0f - sf0.x, 1.0f - sf0.y, 1.0f - sf0.z}, 1.0f - metal);
+    }
     Vec3 diff =
         opt.material_shading == Options::MaterialShading::LightRtBsdf &&
-                !storm_preview_ibl
+                !storm_preview_diffuse
             ? EvalMaterialIblDiffuse(tri, n, view, diffuse, opt, tri_openpbr)
             : Mul(Mul(Mul(tri.base_color, diffuse), kd), tri.occlusion);
     c_diffuse = Add(c_diffuse, diff);
@@ -4505,6 +4617,11 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
       for (int x = 0; x < img.width; x++) {
         Vec3 color{0.0f, 0.0f, 0.0f};
         int covered = 0;  // samples whose primary ray hit a surface
+        // -msaa per-surface: the centre's surface (mat_id) while its samples
+        // are queried; a sample on a coincident layer of it reports
+        // kSameLayerTri.
+        uint32_t layer_mat = LRT_TRI_NO_HIT;
+        static constexpr uint32_t kSameLayerTri = LRT_TRI_NO_HIT - 1;
         // One primary sample at sub-pixel offset (jx, jy); `s` seeds the
         // per-sample streams. Sets *hit when the primary ray hit a surface.
         // coverage_only: report *hit only (Shade's hit test, no shading).
@@ -4567,6 +4684,11 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
             *hit = visible && th.prim_id != LRT_TRI_NO_HIT && size_t(th.prim_id) < tris.size();
             if (*hit) *tri_out = th.prim_id;
             *hit_t = *hit ? th.t : 0.0f;
+            // On another surface than layer_mat (the centre's): a layer of
+            // layer_mat at nearly the same depth makes it the same surface.
+            if (*hit && layer_mat != LRT_TRI_NO_HIT && tris[th.prim_id].mat_id != layer_mat &&
+                SurfaceHitNear(scene, triangle_chunks, tris, ray, th.t, layer_mat))
+              *tri_out = kSameLayerTri;
             return Vec3{0, 0, 0};
           }
           if (coverage_only) {
@@ -4657,6 +4779,8 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
             bool h = false;
             float ct = 0.0f;
             sample_at(0, 0.5f, 0.5f, &ct, &h, false, &center_tri);
+            if (center_tri != LRT_TRI_NO_HIT && !opt.msaa_per_primitive)
+              layer_mat = tris[center_tri].mat_id;
           }
           for (int s = 0; s < opt.msaa; ++s) {
             float jx, jy;
@@ -4665,14 +4789,24 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
             bool hit = false;
             if (per_surface && center_hit) {
               // Storm shades each primitive covering the pixel once: a sample
-              // on the centre's triangle takes the centre's shade, a sample
-              // on another surface its own.
+              // on the centre's surface takes the centre's shade, a sample on
+              // another surface its own. -msaaPerPrimitive (on with
+              // -usdrecordLook) makes a surface a triangle, as Storm.
+              // -msaaPerMesh makes it a mesh job (one mesh, or one geom
+              // subset of it: its mat_id) plus layers coincident with it, so
+              // which of two triangles owns a sample near their shared edge
+              // cannot change the pixel.
               uint32_t tri = LRT_TRI_NO_HIT;
               if (tri_query) {
                 sample_at(s, jx, jy, &t, &hit, false, &tri);
                 if (!hit) continue;
                 ++covered;
-                if (tri == center_tri) { color = Add(color, center); continue; }
+                if (tri == center_tri || tri == kSameLayerTri ||
+                    (!opt.msaa_per_primitive && center_tri != LRT_TRI_NO_HIT &&
+                     tris[tri].mat_id == tris[center_tri].mat_id)) {
+                  color = Add(color, center);
+                  continue;
+                }
               }
               g_centre_attr = true;
               const Vec3 own = sample_at(s, jx, jy, &t, &hit);
@@ -4694,7 +4828,12 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
               sample_at(s, jx, jy, &t, &hit, /*coverage_only=*/true);
               if (!hit) continue;
             }
+            // A sample covered where the centre misses (a silhouette) is a
+            // fragment Storm still evaluates at the pixel centre, its
+            // attributes extrapolated past the edge.
+            g_centre_attr = per_surface && !center_hit && !coverage_only;
             const Vec3 surf = sample_at(s, jx, jy, &t, &hit, coverage_only);
+            g_centre_attr = false;
             if (!hit) {
               if (!opt.transparent_background) color = Add(color, surf);
               continue;

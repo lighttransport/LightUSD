@@ -113,4 +113,39 @@ for format in usda usdc; do
   done
 done
 
-echo "PASS: lusdzconvert texture remap, directory input, and output formats"
+cat >"${WORK}/instance-asset.usda" <<'USD'
+#usda 1.0
+def Xform "Asset" {
+    def Xform "Child" {
+        custom asset image = @Texture.png@
+    }
+}
+USD
+cat >"${WORK}/instances.usda" <<'USD'
+#usda 1.0
+(defaultPrim = "World")
+def Xform "World" {
+    def Xform "A" (
+        references = @instance-asset.usda@</Asset>
+        instanceable = true
+    ) {}
+    def Xform "B" (
+        references = @instance-asset.usda@</Asset>
+        instanceable = true
+    ) {}
+}
+USD
+for format in usda usdc; do
+    output="${WORK}/outputs/instances-${format}.usdz"
+    checked="${WORK}/outputs/instances-checked.usda"
+    if ! "${LUSDZCONVERT}" "${WORK}/instances.usda" "${output}" --rootLayerFormat "${format}" ||
+       ! "${LUSDCAT}" --rewrite-layer "${output}" -o "${checked}" ||
+       [ "$(grep -c 'references = </Flattened_Prototype_' "${checked}")" -ne 2 ] ||
+       ! grep -q 'def Xform "Child"' "${checked}" ||
+       ! grep -Fq '@Texture.png@' "${checked}"; then
+        echo "FAIL: ${format} package did not preserve both textured instances"
+        exit 1
+    fi
+done
+
+echo "PASS: lusdzconvert texture remap, directory input, output formats, and native instances"

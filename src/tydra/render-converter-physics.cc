@@ -65,7 +65,8 @@ void RenderSceneConverter::Impl::ExtractPhysicsAnnotations(const Stage& stage,
                                                      RenderScene* scene) {
   if (!scene) return;
 
-  stage.Traverse([&](const UsdPrim& prim) {
+  // Instance proxies included so physics inside native instances is annotated.
+  stage.TraverseInstanceProxies([&](const UsdPrim& prim) {
     const std::string path = prim.GetPath().str();
 
     if (::lightusd::IsPhysicsScene(prim)) {

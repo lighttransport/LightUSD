@@ -73,9 +73,9 @@ inline bool BuildRealtimePbrMaterial(
     // Schlick base lobe.
     p.openPbrCoatRemap = s.is_standard_surface ? 0 : 1;
     p.standardSurface = s.is_standard_surface;
-    // Authored coat_darkening (OpenPBR nodedef default 1.0). Standard Surface
-    // has no such input: its coat only filters the base by coat_color and the
-    // coat's directional transmittance, so the OpenPBR default must not apply.
+    // Authored coat_darkening (OpenPBR nodedef default 1.0).
+    // Standard Surface has no coat darkening: its coat only tints the base
+    // through coat_affect_color (default 0), as MaterialX's graph does.
     p.coatDarkening = s.is_standard_surface ? 0.0f : s.coat_darkening.value.x;
     p.baseWeight = s.base_weight.value.x;
     CopyShaderParam3ToOpenPBR(s.base_color, p.baseColor);

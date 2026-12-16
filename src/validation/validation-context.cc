@@ -758,7 +758,9 @@ void ValidateRegisteredStage(const Layer& layer, const ValidationOptions& option
     }
     for (const auto& [name, type] : expected) {
       if (prim.property(name) && DeclaredType(prim, name) != type)
-        AddWarning(result, "shade.shader.typeMismatch", prim.path().str() + "." + name,
+        AddWarning(result, Starts(name, "outputs:") ? "shade.materialX.outputType"
+                                                  : "shade.shader.typeMismatch",
+                   prim.path().str() + "." + name,
                    "Shader definition requires '" + type + "', authored '" + DeclaredType(prim, name) + "'");
     }
     if (implementation == "id" && IsMaterialXShaderId(id) &&

@@ -464,6 +464,8 @@ void Cache::Impl::ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out) {
     // first compose; anything filled afterwards is recorded as clip-shadowed
     // for AttributeEval.
     bool clips_snapshot_taken = false;
+    bool saw_clip_dictionary = false;
+    std::vector<std::string> clip_order;
     std::vector<PropNameId> pre_clip_props;
     const auto snapshot_pre_clip_props = [&]() {
       // Read through a const view: the mutable accessor would allocate the
@@ -522,11 +524,17 @@ void Cache::Impl::ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out) {
                 GetPropNameTable().intern(pr.name), pr.value);
           }
         }
-        for (const auto &rp : s.variant->relationships) {
-          if (out->relationship(rp.first)) continue;
-          for (const Path &t : rp.second) {
-            out->add_relationship(rp.first, Path(Mapping(s.map_idx).Apply(t.str())));
+        if (!s.variant->relationships.empty()) {
+          PrimSpec relationships;
+          relationships.set_specifier(PrimSpecifier::Over);
+          for (const auto& [name, targets] : s.variant->relationships) {
+            relationships.set_relationship_targets(name, targets);
+            const auto flags = s.variant->relationshipFlags.find(name);
+            if (flags != s.variant->relationshipFlags.end())
+              relationships.set_relationship_flags(name, flags->second);
           }
+          Compositor::CopyLocalOpinions(*out, relationships, 0.0, 1.0,
+              [&](const std::string& path) { return Mapping(s.map_idx).Apply(path); });
         }
         continue;
       }
@@ -613,6 +621,43 @@ void Cache::Impl::ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out) {
       const std::vector<SpecRef>& specs = stack.has_value_clips ? clip_specs : local_specs;
       if (specs.empty()) continue;
 
+      // Clip-set edits are scoped to a prim-index node's layer stack. An
+      // explicit list or delete on the referencing prim cannot erase clip
+      // sets introduced by another reference.
+      std::vector<std::string> node_clips;
+      const std::vector<std::string>* active_clip_sets = nullptr;
+      if (stack.has_value_clips) {
+        std::unordered_set<std::string> defined;
+        for (auto it = specs.rbegin(); it != specs.rend(); ++it) {
+          const auto& metadata = it->spec->meta();
+          if (const auto dictionary = metadata.clips().as_dictionary()) {
+            saw_clip_dictionary = true;
+            std::vector<std::string> names;
+            for (const auto& entry : dictionary.entries()) {
+              if (!entry.first.empty() && entry.second.is_dictionary())
+                names.push_back(entry.first);
+            }
+            std::sort(names.begin(), names.end());
+            for (const auto& name : names) {
+              defined.insert(name);
+              if (std::find(node_clips.begin(), node_clips.end(), name) == node_clips.end())
+                node_clips.push_back(name);
+            }
+          }
+          if (metadata.clipSetEdits().authored)
+            node_clips = ApplyStringListOp(metadata.clipSetEdits(), node_clips);
+        }
+        node_clips.erase(std::remove_if(node_clips.begin(), node_clips.end(),
+                                       [&](const std::string& name) {
+                                         return !defined.count(name);
+                                       }), node_clips.end());
+        for (const auto& name : node_clips) {
+          if (std::find(clip_order.begin(), clip_order.end(), name) == clip_order.end())
+            clip_order.push_back(name);
+        }
+        active_clip_sets = &node_clips;
+      }
+
       // A relocate authored in a layer stack does NOT remap the TARGET paths of
       // opinions authored in THAT SAME stack's own layers -- only targets brought
       // in via arcs BENEATH it (pxr: "relocates only affect target paths brought
@@ -672,7 +717,7 @@ void Cache::Impl::ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out) {
         // constructing a per-property std::function/string remapper for this
         // overwhelmingly common case.
         Compositor::CopyLocalOpinions(*out, *spec, spec_off.offset,
-                                      spec_off.scale);
+                                      spec_off.scale, {}, nullptr, active_clip_sets);
       } else {
         Compositor::CopyLocalOpinions(
             *out, *spec, spec_off.offset, spec_off.scale,
@@ -716,26 +761,24 @@ void Cache::Impl::ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out) {
                 const std::string inst_arc = cm.ReverseApply(inst_root);
                 const std::string prim_unrelo =
                     FullyUnrelocate(it->first, prim);
-                if (NamespaceMapping::AtOrUnder(prim_unrelo, inst_arc)) {
-                  // Un-do the composed (root-stack) relocate that `cm` applied,
-                  // returning the reference-mapped but PRE-relocate path — the
-                  // invalid self-instance target is kept there (pxr does not
-                  // relocate it, unlike an other-instance target).
-                  const size_t dot = cr.find_first_of(".[");
-                  const std::string cr_prim =
-                      dot == std::string::npos ? cr : cr.substr(0, dot);
-                  const std::string cr_suf =
-                      dot == std::string::npos ? std::string() : cr.substr(dot);
-                  const std::string ur = FullyUnrelocate(0, cr_prim);
-                  if (!ur.empty()) return ur + cr_suf;
-                }
+                // A relocated self-instance target is still an invalid
+                // reference from the class into the inheriting instance.
+                if (NamespaceMapping::AtOrUnder(prim_unrelo, inst_arc))
+                  return std::string();
                 return cr;
               }
               return r;
-            });
+            }, nullptr, active_clip_sets);
       }
         snapshot_pre_clip_props();
       }
+    }
+    if (saw_clip_dictionary) {
+      StringListOps& edits = out->meta().clipSetEdits();
+      edits = StringListOps();
+      edits.authored = true;
+      edits.is_explicit = true;
+      edits.explicit_items = std::move(clip_order);
     }
     if (specifier_seen) {
       out->set_specifier(resolved_specifier);

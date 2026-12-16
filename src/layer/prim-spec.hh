@@ -439,6 +439,11 @@ public:
   void remap_target_prefix(const std::string& old_prefix,
                            const std::string& new_prefix);
 
+  /// Remove relationship targets and connections that are not at or under
+  /// `prefix`: an external reference/payload cannot express them (OpenUSD
+  /// drops such targets). Properties stay, possibly without targets.
+  void drop_targets_outside(const std::string& prefix);
+
   /// Record the declared USD type name of a property (e.g. "color3f",
   /// "token", "float[]"). Needed to faithfully re-emit attributes that have
   /// no authored default value (connection-only / declared-only) and to

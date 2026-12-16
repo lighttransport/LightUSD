@@ -143,6 +143,130 @@ def scenes():
 
 
 # --------------------------------------------------------------------------
+# dome-light (environment map) scenes
+
+ENV_DIR = HERE.parents[1] / "models" / "textures" / "envs"
+
+
+def write_exr(path, rgb):
+    """Scanline float RGB OpenEXR, no compression (one line per block).
+    Storm reads Radiance .hdr differently from EXR, so the synthetic maps use
+    EXR, which both renderers read the same way."""
+    import struct
+    h, w, _ = rgb.shape
+    def attr(name, typ, data):
+        return name.encode() + b"\0" + typ.encode() + b"\0" + struct.pack("<i", len(data)) + data
+    chans = b"".join(c + b"\0" + struct.pack("<iBBBBii", 2, 0, 0, 0, 0, 1, 1) for c in (b"B", b"G", b"R")) + b"\0"
+    hdr = (b"\x76\x2f\x31\x01" + struct.pack("<i", 2)
+           + attr("channels", "chlist", chans)
+           + attr("compression", "compression", b"\0")
+           + attr("dataWindow", "box2i", struct.pack("<iiii", 0, 0, w - 1, h - 1))
+           + attr("displayWindow", "box2i", struct.pack("<iiii", 0, 0, w - 1, h - 1))
+           + attr("lineOrder", "lineOrder", b"\0")
+           + attr("pixelAspectRatio", "float", struct.pack("<f", 1.0))
+           + attr("screenWindowCenter", "v2f", struct.pack("<ff", 0, 0))
+           + attr("screenWindowWidth", "float", struct.pack("<f", 1.0)) + b"\0")
+    line_bytes = w * 3 * 4
+    table_start = len(hdr)
+    first = table_start + 8 * h
+    offsets = struct.pack(f"<{h}Q", *[first + y * (8 + line_bytes) for y in range(h)])
+    data = np.asarray(rgb, np.float32)
+    with open(path, "wb") as f:
+        f.write(hdr); f.write(offsets)
+        for y in range(h):
+            f.write(struct.pack("<ii", y, line_bytes))
+            for c in (2, 1, 0):  # channels in alphabetical order: B, G, R
+                f.write(data[y, :, c].astype("<f4").tobytes())
+
+
+def latlong_dirs(w, h):
+    """World directions of the texels of a lat-long map (+Y up), used only to
+    place features in the synthetic maps."""
+    u = (np.arange(w) + 0.5) / w
+    v = (np.arange(h) + 0.5) / h
+    phi = u[None, :] * 2 * np.pi
+    theta = v[:, None] * np.pi
+    x = -np.sin(theta) * np.sin(phi)
+    y = np.cos(theta) * np.ones_like(phi)
+    z = -np.sin(theta) * np.cos(phi)
+    return x, y, z
+
+
+def synthetic_sunsky(w=512, h=256):
+    x, y, z = latlong_dirs(w, h)
+    up = np.clip(y, 0, 1)
+    zenith, horizon = np.array([0.25, 0.45, 1.0]), np.array([1.0, 1.05, 1.1])
+    t = up ** 0.4
+    sky = horizon * (1 - t)[..., None] + zenith * t[..., None]
+    ground = np.array([0.25, 0.2, 0.15])
+    img = np.where((y >= 0)[..., None], sky, ground * np.ones_like(sky))
+    sun = np.array([0.5, 0.6, -0.62]); sun /= np.linalg.norm(sun)
+    cosang = x * sun[0] + y * sun[1] + z * sun[2]
+    disk = cosang > np.cos(np.radians(3.0))
+    img[disk] = np.array([400.0, 360.0, 300.0])
+    glow = np.exp((cosang - 1) * 40.0)[..., None] * np.array([3.0, 2.4, 1.6])
+    return img + glow
+
+
+def synthetic_studio(w=512, h=256):
+    x, y, z = latlong_dirs(w, h)
+    img = np.full((h, w, 3), 0.03)
+    # Softboxes: key (front-left-up), fill (front-right), rim (back-up).
+    for d, size, power in (((-0.6, 0.5, 0.62), 0.35, 30.0),
+                           ((0.75, 0.15, 0.65), 0.45, 8.0),
+                           ((0.0, 0.7, -0.7), 0.3, 20.0)):
+        d = np.array(d) / np.linalg.norm(d)
+        c = x * d[0] + y * d[1] + z * d[2]
+        # Square-ish box in the tangent plane of d.
+        right = np.cross([0, 1, 0], d); right /= np.linalg.norm(right)
+        upv = np.cross(d, right)
+        pr = (x * right[0] + y * right[1] + z * right[2])
+        pu = (x * upv[0] + y * upv[1] + z * upv[2])
+        box = (c > 0) & (np.abs(pr) < size * c) & (np.abs(pu) < size * 0.6 * c)
+        img[box] = power
+    return img
+
+
+ENV_BALLS = "".join(
+    preview(f"M{i}", inputs) for i, inputs in enumerate((
+        [("diffuseColor", "color3f", "(0.8, 0.8, 0.8)"), ("roughness", "float", "0.7")],
+        [("diffuseColor", "color3f", "(0.95, 0.75, 0.4)"), ("metallic", "float", "1"),
+         ("roughness", "float", "0.3")],
+        [("diffuseColor", "color3f", "(0.1, 0.2, 0.6)"), ("roughness", "float", "0.08")])))
+for _i, _x in enumerate((-0.85, 0.3, 1.45)):
+    ENV_BALLS += bound(f"""def Sphere "Ball{_i}" {{
+  double radius = 0.5
+  double3 xformOp:translate = ({_x}, 0.2, 0)
+  uniform token[] xformOpOrder = ["xformOp:translate"]
+}}
+""", f"M{_i}")
+
+
+def env_scenes(out, env_dir=ENV_DIR):
+    """dome_<name>: three spheres (rough dielectric, rough metal, glossy) lit by
+    a textured DomeLight: the repo's HDRIs plus synthetic sun/sky and studio."""
+    s = {}
+    envs = out / "envs"
+    envs.mkdir(parents=True, exist_ok=True)
+    maps = {}
+    for name, fn in (("sunsky", synthetic_sunsky), ("studio_softbox", synthetic_studio)):
+        path = envs / f"{name}.exr"
+        if not path.is_file():
+            write_exr(path, fn())
+        maps[name] = path
+    if env_dir and Path(env_dir).is_dir():
+        for f in sorted(Path(env_dir).glob("*.exr")):
+            maps[f.stem] = f.resolve()
+    for name, path in maps.items():
+        s[f"dome_{name}"] = stage(ENV_BALLS + f"""def DomeLight "Dome" {{
+  asset inputs:texture:file = @{path}@
+  float inputs:intensity = 1
+}}
+""", camera=True)
+    return s
+
+
+# --------------------------------------------------------------------------
 # image I/O
 
 def read_pfm(path):
@@ -185,6 +309,8 @@ def scene_complexity(text):
 
 
 def usdrecord(root, scene, aov, out, width, log, frame=None):
+    # Storm has no material AOV: materialId is checked against its primId.
+    aov = {"materialId": "primId"}.get(aov, aov)
     env = environment({}, root)
     # Dependency libraries (tbb, OpenSubdiv, ...) may live in a sibling
     # install the reference was built against.
@@ -296,8 +422,33 @@ def primid_metrics(ref, got, ref_bg=-1.0, got_bg=0.0):
             "refLabels": int(len(set(rv.tolist()))), "gotLabels": int(len(set(gv.tolist())))}
 
 
+def materialid_metrics(ref, got):
+    """Storm primId vs lusdrender materialId: every Storm prim must map to one
+    material (many-to-one, majority vote over interior pixels)."""
+    r = np.rint(ref[..., 0]).astype(np.int64)
+    g = np.rint(got[..., 0]).astype(np.int64)
+    def interior(lbl):
+        m = np.ones(lbl.shape, bool)
+        m[1:, :] &= lbl[1:, :] == lbl[:-1, :]; m[:-1, :] &= lbl[:-1, :] == lbl[1:, :]
+        m[:, 1:] &= lbl[:, 1:] == lbl[:, :-1]; m[:, :-1] &= lbl[:, :-1] == lbl[:, 1:]
+        return m
+    keep = interior(r) & interior(g)
+    rv, gv = r[keep], g[keep]
+    pairs = {}
+    for a, b in zip(rv.tolist(), gv.tolist()):
+        pairs[(a, b)] = pairs.get((a, b), 0) + 1
+    best = {-1: (0, 0)}
+    for (a, b), n in pairs.items():
+        if a != -1 and n > best.get(a, (None, -1))[1]:
+            best[a] = (b, n)
+    agree = sum(n for (a, b), n in pairs.items() if best.get(a, (None,))[0] == b)
+    return {"agree": float(agree / max(1, rv.size)),
+            "refLabels": int(len(set(rv.tolist()))), "gotLabels": int(len(set(gv.tolist())))}
+
+
 METRICS = {"color": color_metrics, "depth": depth_metrics,
-           "Neye": neye_metrics, "primId": primid_metrics}
+           "Neye": neye_metrics, "primId": primid_metrics,
+           "materialId": materialid_metrics}
 
 
 def to_png(img, path, kind):
@@ -336,6 +487,10 @@ def main():
                    default=os.environ.get("LIGHTUSD_ASSETS_ROOT"),
                    help="lightusd-assets checkout; adds its "
                         "lightusd/usdrecord-parity/scenes corpus")
+    p.add_argument("--envs", action="store_true",
+                   help="add dome_* scenes: models/textures/envs HDRIs plus "
+                        "synthetic sun/sky and studio maps")
+    p.add_argument("--env-dir", type=Path, default=ENV_DIR)
     p.add_argument("--no-builtin", action="store_true",
                    help="skip the generated built-in scenes")
     p.add_argument("--aov", default="color,depth,Neye,primId")
@@ -360,6 +515,8 @@ def main():
 
     aovs = [x for x in a.aov.split(",") if x]
     all_scenes = {} if a.no_builtin else scenes()
+    if a.envs:
+        all_scenes.update(env_scenes(a.out, a.env_dir))
     files = {}
     if a.assets_root:
         corpus = Path(a.assets_root) / "lightusd" / "usdrecord-parity" / "scenes"

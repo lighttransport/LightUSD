@@ -299,7 +299,8 @@ int32_t RenderStream::registerMaterial_(const lightusd::UsdPrim &mat) {
       addTextureKey_("data", rec.opacity_texture, &source_texture_keys_);
     }
 
-    const std::string key = material_dedup_ ? rec.key : mat_path;
+    const bool deduplicate = material_dedup_ && source_identity.rfind("mdl:", 0) != 0;
+    const std::string key = deduplicate ? rec.key : mat_path;
     auto it = material_key_to_id_.find(key);
     if (it != material_key_to_id_.end()) {
       material_path_to_id_[mat_path] = it->second;

@@ -181,7 +181,8 @@ public:
       PrimSpec& target, const PrimSpec& source, double time_offset = 0.0,
       double time_scale = 1.0,
       const std::function<std::string(const std::string&)>& remap_path = {},
-      std::vector<std::string>* dict_conflicts = nullptr);
+      std::vector<std::string>* dict_conflicts = nullptr,
+      const std::vector<std::string>* active_clip_sets = nullptr);
 
   // ============================================================
   // Layer cache
@@ -307,7 +308,15 @@ private:
     std::string anchor;
   };
   std::vector<PendingGraft> pending_graft_;
+  // Destinations already grafted, keyed by (source anchor, destination path):
+  // the same source subtree reaching one destination through two routes is
+  // grafted once, but a DIFFERENT source layer (e.g. a variant payload and the
+  // reference arc it overlays) must still graft onto that destination so its
+  // weaker opinions fill in. Keying on the destination alone dropped them.
   std::set<std::string> graft_paths_;
+  static std::string GraftKey(const std::string& anchor, const std::string& path) {
+    return anchor + '\n' + path;
+  }
   std::map<const Layer*, std::set<std::string>> grafted_variant_content_;
 
   // Internal composition methods
@@ -330,7 +339,8 @@ private:
   void GraftSubtree(const Layer& src, const std::string& src_anchor,
                     const std::string& src_root, const std::string& dst_root,
                     double t_offset = 0.0, double t_scale = 1.0,
-                    bool variant_content = false);
+                    bool variant_content = false,
+                    bool external_arc = false);
   bool ApplyVariants(PrimSpec& prim, const Layer& layer,
                      const std::string& anchor_path, int depth,
                      size_t pending_graft_begin);

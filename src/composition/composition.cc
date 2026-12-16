@@ -11,6 +11,7 @@
 #include "layer/arc-reference.hh"
 #include "layer/listop-field-table.hh"
 #include "external/fast_float/include/fast_float/fast_float.h"
+#include <unordered_map>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -104,6 +105,10 @@ std::unique_ptr<Layer> Compositor::Compose(const Layer& root_layer,
     std::vector<PendingGraft> batch = std::move(pending_graft_);
     pending_graft_.clear();
     std::vector<std::pair<size_t, std::string>> added;  // index in result, anchor
+    // Prims appended by THIS batch are not in the path index until it is
+    // rebuilt below, so two grafts landing on one new path (different source
+    // layers: variant payload + reference) must merge here, not both be added.
+    std::unordered_map<std::string, uint32_t> batch_added;
     std::map<std::string, size_t> added_paths;
     for (auto& g : batch) {
       std::string gp = g.prim.path().str();
@@ -137,6 +142,15 @@ std::unique_ptr<Layer> Compositor::Compose(const Layer& root_layer,
         ComposePrim(*existing, *result, g.prim, g.anchor, 0);
         continue;
       }
+      if (const auto dup = batch_added.find(gp); dup != batch_added.end()) {
+        // Earlier graft in this batch is stronger (pending order is LIVRPS
+        // order): fill only what it lacks.
+        if (PrimSpec* earlier = result->prim_mutable(dup->second)) {
+          CopyLocalOpinions(*earlier, g.prim);
+        }
+        continue;
+      }
+      batch_added.emplace(gp, static_cast<uint32_t>(result->prim_count()));
       if (!grafted_variant_content_.empty()) added_paths.emplace(std::move(gp), added.size());
       added.emplace_back(result->prim_count(), g.anchor);
       result->add_prim(std::move(g.prim));
@@ -550,15 +564,17 @@ void Compositor::ResolveRefArc(Layer& layer, PrimSpec& prim,
     if (tp == self) return;  // self-reference
     ResolveArcsForPrim(layer, *target, anchor_path, depth + 1);
     // Retarget relationship/connection paths from the referenced prim's
-    // namespace into the host's (targets outside the referenced subtree are
-    // unmappable and dropped, matching pxr).
+    // namespace into the host's. An internal reference has an identity
+    // fallback (matching pxr): targets outside the referenced subtree are
+    // kept, except those under the host itself, which cannot be inverted.
     auto remap = [&](const std::string& p) -> std::string {
-      if (p == tp) return self;
-      if (p.size() > tp.size() && p.compare(0, tp.size(), tp) == 0 &&
-          (p[tp.size()] == '/' || p[tp.size()] == '.')) {
-        return self + p.substr(tp.size());
-      }
-      return std::string();
+      auto at_or_under = [&](const std::string& root) {
+        return p.compare(0, root.size(), root) == 0 &&
+               (p.size() == root.size() || p[root.size()] == '/' ||
+                p[root.size()] == '.');
+      };
+      if (at_or_under(tp)) return self + p.substr(tp.size());
+      return at_or_under(self) ? std::string() : p;
     };
     CopyLocalOpinions(prim, *target, 0.0, 1.0, remap);
     GraftSubtree(layer, anchor_path, tp, self);
@@ -652,14 +668,16 @@ void Compositor::ResolveRefArc(Layer& layer, PrimSpec& prim,
     return std::string();
   };
   CopyLocalOpinions(prim, *target, t_offset, t_scale, remap);
-  GraftSubtree(*ext, resolved, tp, self, t_offset, t_scale);
+  GraftSubtree(*ext, resolved, tp, self, t_offset, t_scale,
+               /*variant_content=*/false, /*external_arc=*/true);
   PopStack();
 }
 
 void Compositor::GraftSubtree(const Layer& src, const std::string& src_anchor,
                               const std::string& src_root,
                               const std::string& dst_root, double t_offset,
-                              double t_scale, bool variant_content) {
+                              double t_scale, bool variant_content,
+                              bool external_arc) {
   // Copy every descendant of src_root in `src` to the matching path under
   // dst_root, buffered in pending_graft_ (added after pass 2). Local overrides
   // already present in the result win (checked when appending).
@@ -679,11 +697,12 @@ void Compositor::GraftSubtree(const Layer& src, const std::string& src_anchor,
       return;  // not a descendant of src_root
     }
     std::string new_path = dst_root + dp.substr(src_root.size());
-    if (!graft_paths_.insert(new_path).second && !variant_content) return;
+    if (!graft_paths_.insert(GraftKey(src_anchor, new_path)).second && !variant_content) return;  // already grafted from this source
     PrimSpec g = d.Clone();
     g.set_path(Path(new_path));
     // Retarget relationship/connection paths that point inside the grafted
     // subtree; bake the arc's layer offset into the clone's time samples.
+    if (external_arc) g.drop_targets_outside(src_root);
     g.remap_target_prefix(src_root, dst_root);
     if (t_offset != 0.0 || t_scale != 1.0) {
       g.remap_time_sample_times(t_offset, t_scale);

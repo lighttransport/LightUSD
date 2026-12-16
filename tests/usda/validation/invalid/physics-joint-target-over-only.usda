@@ -1,0 +1,22 @@
+#usda 1.0
+# EXPECT: physics.joint.bodyTarget
+(
+    doc = "A joint body target that exists only as an typeless over defines no prim on the composed stage: it is unresolved, not merely non-Xformable."
+    defaultPrim = "World"
+    upAxis = "Z"
+)
+
+def Xform "World"
+{
+    def Xform "geo"
+    {
+        over "mesh"
+        {
+        }
+    }
+
+    def PhysicsFixedJoint "j"
+    {
+        rel physics:body0 = </World/geo/mesh>
+    }
+}

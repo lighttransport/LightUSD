@@ -37,6 +37,7 @@ expected<Cache, std::string> Cache::Open(
   Cache cache;
   cache.impl_->resolver = &resolver;
   cache.impl_->options = options;
+  cache.impl_->registry.SetLayerLoader(options.layer_loader);
   if (cache.impl_->options.strict_aousd_conformance) {
     cache.impl_->options.usda_parse_options.strict_aousd_conformance = true;
   }

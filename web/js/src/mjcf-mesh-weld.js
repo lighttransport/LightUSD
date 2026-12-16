@@ -7,12 +7,6 @@
 // welded, indexed mesh is both ~6x smaller and closer to MuJoCo's shading.
 import * as THREE from 'three';
 
-const bitsKey = (u32, offset, count) => {
-  let key = '';
-  for (let i = 0; i < count; ++i) key += u32[offset + i] + ',';
-  return key;
-};
-
 // MuJoCo vertex normals: face normals weighted by area; unless smoothnormal,
 // a face whose normal deviates from the vertex average by more than
 // acos(0.8) is left out so sharp edges stay sharp.
@@ -65,36 +59,77 @@ export function weldMeshGeometry(geometry, { mode = 'keep', smoothnormal = false
   const uv = mode === 'stl' ? null : geometry.getAttribute('uv');
   const index = geometry.getIndex();
   const corners = index ? index.count : pos.count;
-  const p32 = new Float32Array(3), n32 = new Float32Array(3), t32 = new Float32Array(2);
-  const pu = new Uint32Array(p32.buffer), nu = new Uint32Array(n32.buffer), tu = new Uint32Array(t32.buffer);
-  const map = new Map();
-  const outPos = [], outNrm = [], outUv = [], outIdx = new Uint32Array(corners);
-  for (let c = 0; c < corners; ++c) {
+  const capacity = Math.min(pos.count, corners);
+  const welded = weldMeshCorners(corners, capacity, !!nrm, !!uv, (c, vertex) => {
     const i = index ? index.getX(c) : c;
-    p32[0] = pos.getX(i); p32[1] = pos.getY(i); p32[2] = pos.getZ(i);
-    let key = bitsKey(pu, 0, 3);
-    if (nrm) { n32[0] = nrm.getX(i); n32[1] = nrm.getY(i); n32[2] = nrm.getZ(i); key += bitsKey(nu, 0, 3); }
-    if (uv) { t32[0] = uv.getX(i); t32[1] = uv.getY(i); key += bitsKey(tu, 0, 2); }
-    let out = map.get(key);
-    if (out === undefined) {
-      out = outPos.length / 3;
-      map.set(key, out);
-      outPos.push(p32[0], p32[1], p32[2]);
-      if (nrm) outNrm.push(n32[0], n32[1], n32[2]);
-      if (uv) outUv.push(t32[0], t32[1]);
+    vertex[0] = pos.getX(i);
+    vertex[1] = pos.getY(i);
+    vertex[2] = pos.getZ(i);
+    let next = 3;
+    if (nrm) {
+      vertex[next++] = nrm.getX(i);
+      vertex[next++] = nrm.getY(i);
+      vertex[next++] = nrm.getZ(i);
     }
-    outIdx[c] = out;
-  }
-  const welded = new THREE.BufferGeometry();
-  const positions = new Float32Array(outPos);
-  welded.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    if (uv) {
+      vertex[next++] = uv.getX(i);
+      vertex[next] = uv.getY(i);
+    }
+  });
   if (mode === 'stl') {
-    welded.setAttribute('normal', new THREE.Float32BufferAttribute(
-      mujocoVertexNormals(positions, outIdx, smoothnormal), 3));
-  } else if (nrm) {
-    welded.setAttribute('normal', new THREE.Float32BufferAttribute(outNrm, 3));
+    welded.setAttribute('normal', new THREE.BufferAttribute(mujocoVertexNormals(
+      welded.getAttribute('position').array, welded.getIndex().array, smoothnormal), 3));
   }
-  if (uv) welded.setAttribute('uv', new THREE.Float32BufferAttribute(outUv, 2));
+  return welded;
+}
+
+export function weldMeshCorners(corners, capacity, hasNormals, hasUVs, readCorner) {
+  const stride = 3 + (hasNormals ? 3 : 0) + (hasUVs ? 2 : 0);
+  // Hash the Float32 bits and confirm collisions by comparing the stored
+  // vertex. This preserves seams and first-use ordering without per-corner
+  // string keys or boxed output coordinates.
+  let slots = 1;
+  while (slots < capacity * 1.5) slots *= 2;
+  const mask = slots - 1;
+  const table = new Uint32Array(slots);
+  const vertices = new Float32Array(capacity * stride);
+  const bits = new Uint32Array(vertices.buffer);
+  const vertex = new Float32Array(stride);
+  const key = new Uint32Array(vertex.buffer);
+  const outIdx = new Uint32Array(corners);
+  let unique = 0;
+  for (let c = 0; c < corners; ++c) {
+    readCorner(c, vertex);
+    let hash = 2166136261;
+    for (let k = 0; k < stride; ++k) hash = Math.imul(hash ^ key[k], 16777619);
+    hash ^= hash >>> 16;
+    let slot = hash & mask;
+    while (table[slot]) {
+      const offset = (table[slot] - 1) * stride;
+      let k = 0;
+      while (k < stride && bits[offset + k] === key[k]) ++k;
+      if (k === stride) break;
+      slot = (slot + 1) & mask;
+    }
+    if (!table[slot]) {
+      vertices.set(vertex, unique * stride);
+      table[slot] = ++unique;
+    }
+    outIdx[c] = table[slot] - 1;
+  }
+  function unpack(offset, size) {
+    const result = new Float32Array(unique * size);
+    for (let i = 0; i < unique; ++i) {
+      for (let k = 0; k < size; ++k) result[i * size + k] = vertices[i * stride + offset + k];
+    }
+    return new THREE.BufferAttribute(result, size);
+  }
+
+  const welded = new THREE.BufferGeometry();
+  const positions = unpack(0, 3);
+  welded.setAttribute('position', positions);
+  if (hasNormals) welded.setAttribute('normal', unpack(3, 3));
+  if (hasUVs) welded.setAttribute('uv', unpack(stride - 2, 2));
   welded.setIndex(new THREE.BufferAttribute(outIdx, 1));
   return welded;
 }

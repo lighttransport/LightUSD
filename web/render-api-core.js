@@ -4228,6 +4228,11 @@
     }
     return this.getMaterialWithFormat(materialId, 'json');
   }});
+  Object.defineProperty(Module.RenderStream.prototype, 'getMaterialMdlConfig', {value: function(materialId) {
+    const data = outputString(this, '_lightusd_wasm_render_output_material_string',
+      [materialId, 12], 'getMaterialMdlConfig');
+    return data ? JSON.parse(data) : null;
+  }});
   Object.defineProperty(Module.RenderStream.prototype, 'outputTextureMeta', {value: function(materialId, slot) {
     if (arguments.length !== 2 || typeof materialId !== 'number' || typeof slot !== 'number') {
       throw new TypeError('outputTextureMeta: expected numeric material id and slot');

@@ -1,0 +1,55 @@
+<mujoco model="Muscle arm">
+  <option timestep="0.002"/>
+  <default>
+    <geom rgba="0.88 0.81 0.66 1"/>
+    <default class="attachment">
+      <geom type="sphere" size="0.015" density="0" contype="0" conaffinity="0"/>
+    </default>
+    <default class="attachment_link">
+      <geom type="capsule" size="0.008" density="0" contype="0" conaffinity="0" rgba="0.73 0.66 0.53 1"/>
+    </default>
+  </default>
+  <worldbody>
+    <geom name="ground" type="plane" size="0.8 0.65 0.05" rgba="0.23 0.30 0.34 1"/>
+    <body name="upper_arm" pos="-0.23 0 0.46">
+      <geom name="stand_base" type="cylinder" pos="0 0 -0.44" size="0.072 0.02" rgba="0.22 0.29 0.34 1"/>
+      <geom name="stand" type="capsule" fromto="0 0 -0.415 0 0 -0.02" size="0.033" rgba="0.25 0.32 0.38 1"/>
+      <geom name="humerus" type="capsule" fromto="0 0 0 0.29 0 0" size="0.038"/>
+      <site name="flexor_origin" pos="0.075 -0.085 0.070"/>
+      <site name="extensor_origin" pos="0.075 -0.085 -0.070"/>
+      <geom name="flexor_origin_marker" class="attachment" pos="0.075 -0.085 0.070" rgba="0.96 0.28 0.31 1"/>
+      <geom class="attachment" pos="0.075 -0.085 -0.070" rgba="0.19 0.68 0.94 1"/>
+      <geom class="attachment_link" fromto="0.075 0 0 0.075 -0.085 0.070"/>
+      <geom class="attachment_link" fromto="0.075 0 0 0.075 -0.085 -0.070"/>
+      <body name="forearm" pos="0.29 0 0" gravcomp="1">
+        <joint name="elbow" axis="0 1 0" range="-60 60" damping="0.19" stiffness="0.8"/>
+        <geom name="elbow_joint" type="sphere" size="0.044" contype="0" conaffinity="0" rgba="0.74 0.65 0.51 1"/>
+        <geom name="radius" type="capsule" fromto="0.035 0.024 0 0.24 0.024 0" size="0.021"/>
+        <geom name="ulna" type="capsule" fromto="0.035 -0.022 0 0.23 -0.022 0" size="0.018"/>
+        <site name="flexor_insertion" pos="0.15 -0.085 0.064"/>
+        <site name="extensor_insertion" pos="0.15 -0.085 -0.064"/>
+        <geom name="flexor_insertion_marker" class="attachment" pos="0.15 -0.085 0.064" rgba="0.96 0.28 0.31 1"/>
+        <geom class="attachment" pos="0.15 -0.085 -0.064" rgba="0.19 0.68 0.94 1"/>
+        <geom class="attachment_link" fromto="0.15 -0.022 0 0.15 -0.085 0.064"/>
+        <geom class="attachment_link" fromto="0.15 -0.022 0 0.15 -0.085 -0.064"/>
+      </body>
+    </body>
+  </worldbody>
+  <contact>
+    <exclude body1="upper_arm" body2="forearm"/>
+  </contact>
+  <tendon>
+    <spatial name="flexor_tendon" width="0.008" rgba="0.96 0.28 0.31 1">
+      <site site="flexor_origin"/>
+      <site site="flexor_insertion"/>
+    </spatial>
+    <spatial name="extensor_tendon" width="0.008" rgba="0.19 0.68 0.94 1">
+      <site site="extensor_origin"/>
+      <site site="extensor_insertion"/>
+    </spatial>
+  </tendon>
+  <actuator>
+    <muscle name="Flexor" tendon="flexor_tendon" ctrlrange="0 1" lengthrange="0.20 0.40" force="32"/>
+    <muscle name="Extensor" tendon="extensor_tendon" ctrlrange="0 1" lengthrange="0.20 0.40" force="32"/>
+  </actuator>
+</mujoco>

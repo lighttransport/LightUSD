@@ -283,6 +283,7 @@ EMSCRIPTEN_KEEPALIVE int32_t lightusd_wasm_render_set_flag(
     case 9: stream->setLoadTextureInNative(value); break;
     case 10: stream->setCombineUDIMTiles(value); break;
     case 11: stream->setIncludeCustomAnimation(value); break;
+    case 12: stream->setPreferPreviewSurface(value); break;
     default: return -1;
   }
   return 0;

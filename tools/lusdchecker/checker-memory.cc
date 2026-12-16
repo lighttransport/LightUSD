@@ -169,6 +169,11 @@ Json CheckMemory(const uint8_t* data, size_t size, const std::string& filename,
   if (size > limit) return fail("input exceeds maxMemoryMB");
   // Snapshot the caller's registered assets. Never mutate the caller's store.
   Resolver assets = supplied ? *supplied : Resolver();
+  // Memory-only: a dependency that was not supplied is missing, never a file
+  // to open.
+  auto resolver_config = assets.GetConfig();
+  resolver_config.allow_filesystem = false;
+  assets.SetConfig(resolver_config);
   assets.RegisterMemoryAsset(filename, size ? std::vector<uint8_t>(data, data + size) : std::vector<uint8_t>());
   assets.SetCustomResolver([&](const std::string& path, const std::string& anchor) {
     const std::string candidate = Resolver::NormalizePath(Resolver::JoinPath(Resolver::GetDirectory(anchor), path));

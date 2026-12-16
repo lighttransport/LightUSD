@@ -338,6 +338,34 @@ bool Build::plan(usd::pcp::ComposedBatch& batch) {
   usd::Stage stage;
   stage.SetRootLayer(std::move(*batch.layer));
   meta = stage.GetRootLayer()->meta();
+  // Capture only the hierarchy needed to expand cameras and lights across
+  // batches. The geometry pass keeps native instances shared.
+  auto capture_extra_ancestry = [&](usd::UsdPrim prim) {
+    for (; prim; prim = prim.GetParent()) {
+      const std::string path = prim.GetPath().str();
+      auto inserted = extra_source_prims.try_emplace(path);
+      if (!inserted.second) break;
+      auto& spec = inserted.first->second;
+      spec.set_path(usd::Path(path));
+      spec.set_specifier(prim.GetSpecifier());
+      spec.set_type_name(prim.GetTypeName());
+      spec.meta().active = prim.GetMeta().active;
+      if (!prim.GetMeta().instance_prototype().empty())
+        spec.meta().instance_prototype() = prim.GetMeta().instance_prototype();
+      if (prim.GetPropertyValue("xformOpOrder")) {
+        auto local = Identity();
+        usd::ComputeLocalTransform(prim, local.data(), opts.time_code);
+        std::vector<std::string> order;
+        if (usd::HasResetXformStack(prim)) order.emplace_back("!resetXformStack!");
+        order.emplace_back("xformOp:transform");
+        spec.upsert_property("xformOp:transform", usd::Value::MakeMatrix4d(local.data()));
+        spec.upsert_property("xformOpOrder", usd::Value::MakeTokenArray(order));
+      }
+      for (const char* field : {"visibility", "purpose"})
+        if (const auto* value = prim.GetValueAtTime(field, opts.time_code))
+          spec.upsert_property(field, *value);
+    }
+  };
   const auto& prims = stage.GetRootLayer()->prims();
   for (size_t i = 0; i < prims.size(); ++i) {
     usd::UsdPrim prim(&prims[i], stage.GetRootLayer(),
@@ -347,6 +375,7 @@ bool Build::plan(usd::pcp::ComposedBatch& batch) {
       if (prim.GetMeta().instance_prototype() != prim.GetPath().str())
         native_prototypes[prim.GetPath().str()] =
             prim.GetMeta().instance_prototype();
+      capture_extra_ancestry(prim);
     }
     if (prim.GetTypeName() == "PointInstancer") {
       for (const auto& p : usd::UsdGeomPointInstancer(prim).GetPrototypes()) {
@@ -364,9 +393,11 @@ bool Build::plan(usd::pcp::ComposedBatch& batch) {
         material_specs.emplace(path, prims[i].Clone());
     }
     if ((type == "Camera" || type.find("Light") != std::string::npos) &&
-        (i >= batch.repeated.size() || !batch.repeated[i]) &&
-        Visible(prim, opts.time_code)) {
+        (i >= batch.repeated.size() || !batch.repeated[i])) {
+      capture_extra_ancestry(prim);
+      auto& source = extra_source_prims.at(prim.GetPath().str());
       auto copy = prims[i].Clone();
+      copy.meta().instance_prototype() = source.meta().instance_prototype();
       for (const auto& name : prim.GetPropertyNames()) {
         if (name.rfind("xformOp:", 0) == 0 || name == "xformOpOrder")
           copy.remove_property(name);
@@ -453,15 +484,11 @@ bool Build::plan(usd::pcp::ComposedBatch& batch) {
             "inputs:color",
             usd::Value::MakeColor3f(color[0], color[1], color[2]));
       }
-      auto world = Identity();
-      usd::ComputeWorldTransform(stage, prim, world.data(), opts.time_code);
-      copy.upsert_property("xformOp:transform",
-                           usd::Value::MakeMatrix4d(world.data()));
-      copy.upsert_property("xformOpOrder",
-                           usd::Value::MakeTokenArray(
-                               std::vector<std::string>{"xformOp:transform"}));
+      for (const char* field : {"xformOp:transform", "xformOpOrder"})
+        if (const auto* value = source.property_value(field))
+          copy.upsert_property(field, *value);
       copy.clear_child_indices();
-      extras.push_back(std::move(copy));
+      source = std::move(copy);
     }
     if (type != "Mesh") continue;
     const auto* extent = prim.GetPropertyValue("extent");
@@ -515,6 +542,7 @@ std::string Build::resolve_prototype(std::string path) const {
   return {};
 }
 bool Build::finish_plan() {
+  if (!finish_extras()) return false;
   std::set<std::string> canonical;
   for (const auto& path : point_prototypes) {
     const auto resolved = resolve_prototype(path);
@@ -558,6 +586,53 @@ bool Build::finish_plan() {
       prepare_material(stage, stage.GetPrimAtPath(usd::Path(item.first)));
   material_specs.clear();
   return check("materials", materials.size());
+}
+
+bool Build::finish_extras() {
+  usd::Layer catalog;
+  std::map<std::string, uint32_t> indices;
+  for (auto& item : extra_source_prims) {
+    const auto parent = item.second.path().parent().str();
+    const auto index = catalog.add_prim(std::move(item.second));
+    const auto found = indices.find(parent);
+    if (found == indices.end()) catalog.add_root(index);
+    else catalog.set_parent(index, found->second);
+    indices.emplace(item.first, index);
+  }
+  extra_source_prims.clear();
+  catalog.finalize();
+  usd::Stage stage;
+  stage.SetRootLayer(std::move(catalog));
+  bool ok = true;
+  size_t visited = 0;
+  stage.TraverseInstanceProxies([&](const usd::UsdPrim& prim) {
+    if ((visited++ & 4095) == 0 && !check("preview-extras", visited)) {
+      ok = false;
+      return false;
+    }
+    const auto& type = prim.GetTypeName();
+    if ((type != "Camera" && type.find("Light") == std::string::npos) ||
+        !Visible(prim, opts.time_code))
+      return true;
+    auto copy = prim.GetPrimSpec()->Clone();
+    copy.set_path(prim.GetPath());
+    copy.clear_child_indices();
+    copy.meta().instance_prototype().clear();
+    for (const char* name :
+         {"light:link", "shadow:link", "collection:lightLink:includes",
+          "collection:shadowLink:includes"}) {
+      if (const auto* targets = prim.GetRelationship(name))
+        copy.set_relationship_targets(name, *targets);
+    }
+    auto world = Identity();
+    usd::ComputeWorldTransform(stage, prim, world.data(), opts.time_code);
+    copy.upsert_property("xformOp:transform", usd::Value::MakeMatrix4d(world.data()));
+    copy.upsert_property("xformOpOrder", usd::Value::MakeTokenArray(
+        std::vector<std::string>{"xformOp:transform"}));
+    extras.push_back(std::move(copy));
+    return true;
+  });
+  return ok;
 }
 
 std::array<float, 4> Build::shade(const std::string& path,

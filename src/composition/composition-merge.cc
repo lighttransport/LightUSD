@@ -188,7 +188,8 @@ void Compositor::CopyLocalOpinions(
     PrimSpec& target, const PrimSpec& source, double time_offset,
     double time_scale,
     const std::function<std::string(const std::string&)>& remap_path,
-    std::vector<std::string>* dict_conflicts) {
+    std::vector<std::string>* dict_conflicts,
+    const std::vector<std::string>* active_clip_sets) {
   // PrimMetadata's mutable cold-field accessors allocate. Keep a const view
   // for all gap tests so metadata-free prims stay allocation-free.
   const PrimMetadata& target_meta = target.meta();
@@ -519,9 +520,9 @@ void Compositor::CopyLocalOpinions(
     std::vector<PrimSpec::RelationshipOpinion> opinions;
     if (const auto* existing = target.relationship_opinion_stack(rel_name)) {
       opinions = *existing;
-    } else if (const std::vector<Path>* items = target.relationship(rel_name)) {
+    } else {
       PrimSpec::RelationshipOpinion opinion;
-      opinion.items = *items;
+      if (const auto* items = target.relationship(rel_name)) opinion.items = *items;
       const auto& edits = target.relationship_edits();
       auto it = edits.find(rel_name);
       if (it != edits.end() && it->second.authored) {
@@ -575,10 +576,9 @@ void Compositor::CopyLocalOpinions(
     if (const auto* source_stack =
             source.relationship_opinion_stack(rel_name)) {
       for (const auto& opinion : *source_stack) remap_opinion(opinion);
-    } else if (const std::vector<Path>* items =
-                   source.relationship(rel_name)) {
+    } else {
       PrimSpec::RelationshipOpinion opinion;
-      opinion.items = *items;
+      if (const auto* items = source.relationship(rel_name)) opinion.items = *items;
       const auto& edits = source.relationship_edits();
       auto it = edits.find(rel_name);
       if (it != edits.end() && it->second.authored) {
@@ -779,10 +779,22 @@ void Compositor::CopyLocalOpinions(
                                  dict_conflicts, "sdrMetadata.");
       if (cs.sdrMetadataAuthored()) target.meta().setSdrMetadataAuthored();
     }
-    if (cs.clips().is_dictionary()) {
+    Value filtered_clips;
+    const Value* clips = &cs.clips();
+    if (active_clip_sets && clips->is_dictionary()) {
+      filtered_clips = Value::MakeDictionary();
+      const auto dictionary = clips->as_dictionary();
+      for (const auto& name : *active_clip_sets) {
+        if (const auto entry = dictionary.find(name))
+          filtered_clips.as_dictionary().set(name, *entry);
+      }
+      clips = &filtered_clips;
+    }
+    if (clips->is_dictionary() &&
+        (!active_clip_sets || !clips->as_dictionary().entries().empty())) {
       if (!ct.clips().is_dictionary())
-        target.meta().clips() = cs.clips();
-      else MergeWeakerDictionary(&target.meta().clips(), cs.clips(),
+        target.meta().clips() = *clips;
+      else MergeWeakerDictionary(&target.meta().clips(), *clips,
                                  dict_conflicts, "clips.");
       if (cs.clipsAuthored()) target.meta().setClipsAuthored();
     }

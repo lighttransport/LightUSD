@@ -21,7 +21,6 @@ try {
     const cors = {'access-control-allow-origin':'*', 'access-control-allow-methods':'GET, OPTIONS', 'access-control-allow-headers':'*'};
     if (req.method() === 'OPTIONS') return req.respond({status:204, headers:cors});
     if (url.hostname === 'api.github.com') {
-      if (rejectMenagerie && url.pathname.includes('/google-deepmind/mujoco_menagerie/')) return req.respond({status:403, headers:cors, body:'rate limit'});
       const match = /^\/repos\/(lighttransport\/lightusd-assets|usd-wg\/assets|google-deepmind\/mujoco_menagerie)\/contents\/(.+)$/.exec(url.pathname);
       if (!match) return req.abort();
       if (rejectAssetApi && match[1] !== 'google-deepmind/mujoco_menagerie') return req.respond({status:403, headers:cors, body:'rate limit'});
@@ -43,6 +42,7 @@ try {
       return req.respond({status:200, headers:cors, body:fs.readFileSync(file)});
     }
     if (url.hostname === 'raw.githubusercontent.com' && url.pathname.startsWith('/google-deepmind/mujoco_menagerie/')) {
+      if (rejectMenagerie) return req.respond({status:403, headers:cors, body:'blocked model download'});
       const rel = url.pathname.split('/').slice(4).join('/');
       const file = path.resolve(menagerie, decodeURIComponent(rel));
       if (!file.startsWith(path.resolve(menagerie) + path.sep) || !fs.existsSync(file)) return req.respond({status:404, headers:cors, body:'missing'});
@@ -53,10 +53,10 @@ try {
   await page.goto(base, {waitUntil:'networkidle2'});
   assert.equal(await page.$eval('a.button', e => e.getAttribute('href')), './demos/');
   await page.goto(`${base}demos/`, {waitUntil:'networkidle2'});
-  assert.equal(await page.$$eval('.demo-card', cards => cards.length), 5);
-  assert.deepEqual(await page.$$eval('.demo-card a.demo-link', links => links.map(link => link.getAttribute('href'))), ['./usd-viewer.html', './usd-assets.html', './menagerie.html', './openchess.html', './validation.html']);
-  assert.match(await page.$$eval('.demo-card', cards => cards[3].textContent), /26 MB/);
-  for (const href of ['usd-viewer.html', 'usd-assets.html', 'openchess.html', 'validation.html', 'menagerie.html']) {
+  assert.equal(await page.$$eval('.demo-card', cards => cards.length), 7);
+  assert.deepEqual(await page.$$eval('.demo-card a.demo-link', links => links.map(link => link.getAttribute('href'))), ['./usd-viewer.html', './webgpu-viewer.html', './usd-assets.html', './physics-menagerie.html', './simready-physics.html', './openchess.html', './validation.html']);
+  assert.match(await page.$$eval('.demo-card', cards => cards.find(card => card.querySelector('a[href="./openchess.html"]')).textContent), /26 MB/);
+  for (const href of ['usd-viewer.html', 'usd-assets.html', 'openchess.html', 'validation.html', 'physics-menagerie.html']) {
     assert.ok(await page.$(`a[href$="${href}"]`), href);
   }
   await page.goto(`${base}demos/usd-viewer.html`, {waitUntil:'domcontentloaded'});
@@ -85,7 +85,7 @@ try {
   assert.doesNotMatch(await page.$eval('#status', e => e.textContent), /Missing assets|texture\(s\) failed/i);
   assert.ok(Number(await page.$eval('#demo-root', e => e.dataset.pieceMaterials)) > 0, 'OpenChess pieces must receive materials');
   assert.ok(Number(await page.$eval('#demo-root', e => e.dataset.texturedPieceMaterials)) > 0, 'OpenChess pieces must receive textures');
-  await page.goto(`${base}demos/menagerie.html`, {waitUntil:'domcontentloaded'});
+  await page.goto(`${base}demos/physics-menagerie.html`, {waitUntil:'domcontentloaded'});
   await page.waitForFunction(() => /^(Simulating|Menagerie load failed)/.test(document.querySelector('#status')?.textContent || ''), {timeout:240000});
   const status = await page.$eval('#status', e => e.textContent);
   assert.match(status, /^Simulating/, status);
@@ -101,10 +101,14 @@ try {
   assert.equal(await page.$eval('#menagerie-mode', e => e.value), 'base');
   assert.ok(await page.evaluate(() => { const before = window.__menagerieControls.base(); window.__menagerieControls.moveBy([0.1, 0, 0]); return Math.abs(window.__menagerieControls.base()[0] - before[0] - 0.1) < 1e-5; }), 'base gizmo should update the MuJoCo body position');
   await page.select('#menagerie-mode', 'off');
+  await page.click('#conversion-mode');
+  await page.waitForFunction(() => !document.querySelector('#convertToUSD').disabled);
+  await page.click('#convertToUSD');
+  await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('Converted MJCF'));
   rejectMenagerie = true;
-  await page.$eval('#menagerie-load', e => e.click());
+  await page.$eval('#model-list button[aria-current="true"]', e => e.click());
   await page.waitForFunction(() => document.querySelector('#status')?.textContent.startsWith('Menagerie load failed:'), {timeout:30000});
-  assert.match(await page.$eval('#status', e => e.textContent), /403.*rate limiting/);
+  assert.match(await page.$eval('#status', e => e.textContent), /HTTP 403 downloading/);
   // A failed network request is intentionally reported to the console, not as
   // an uncaught page exception.
   assert.deepEqual(errors, []);

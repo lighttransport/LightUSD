@@ -660,7 +660,16 @@ void WriteProperty(StreamWriter& os, const PropSlot& slot, const PrimSpec& spec,
 
   // Connection statement: `<type> <name>.connect = </path>` (or `[...]`).
   if (has_conn) {
-    emit_connection(/*wrote_meta=*/has_value);
+    // USDA allows no metadata after a `.connect` statement: without a value
+    // line to carry it, emit it on a bare declaration first.
+    const PropMeta* pm = spec.property_meta(slot.name_id);
+    const bool declare = !has_value && pm && !pm->empty();
+    if (declare) {
+      emit_decl();
+      WritePropMeta(os, spec, slot.name_id, depth, opts);
+      os << "\n";
+    }
+    emit_connection(/*wrote_meta=*/has_value || declare);
   }
 
   // Declared-only attribute (no value, no connection): emit the bare
@@ -1156,6 +1165,13 @@ void WriteVariantSets(StreamWriter& os,
               continue;
             }
             WriteProperty(os, sslot, *self, depth + 2, opts, segsink);
+          }
+          for (const auto& name : self->relationship_names()) {
+            const auto* targets = self->relationship(name);
+            const std::vector<Path> empty;
+            WriteRelationship(os, name, targets ? *targets : empty, *self,
+                              stable.find(name), depth + 2, opts);
+            frame.emitted_property_names.push_back(name);
           }
           for (uint32_t ci : self->child_indices()) {
             const PrimSpec* child = var.content->prim(ci);

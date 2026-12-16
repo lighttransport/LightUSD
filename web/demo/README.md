@@ -346,17 +346,70 @@ The Pages site contains the USD viewer, assets browser, OpenChessSet,
 validation, and the Menagerie physics demo. Other demos remain in the source
 and normal development build. OpenChess and the assets browser retrieve the
 pinned USD Working Group and LightUSD root assets through the GitHub Contents API; referenced layers and textures use GitHub raw content to avoid exhausting the API quota.
-The physics demo lists a pinned MuJoCo Menagerie revision using that API and
-fetches its file bodies from GitHub's raw content host. The initial supported
-robot is Franka Panda; asset licenses are in the upstream repositories. In the physics demo, choose IK target or Move base and drag the arrows in the left view. Manipulation pauses the simulation; IK uses a bounded approximate solver, and the base move updates the MuJoCo model as well as both previews. GitHub
-API rate limits or blocked network access are reported in the demo.
+### MuJoCo Menagerie
 
-`web/site/build-pages.sh` builds LightUSD's JS/WASM from this checkout and
-copies it into the Pages artifact. It also builds full MuJoCo WASM from the
-pinned Light Transport MuJoCo revision; set `MUJOCO_WASM_DIST` to a compatible
-already-built `wasm/dist` directory to reuse it locally. Emscripten, CMake,
-Ninja, Bun and network access for source/dependency downloads are required.
-The result is `web/site/dist/`, suitable for hosting under a project subpath.
+Run `npm run dev` in `web/demo` and open `physics-menagerie.html`. The npm dev and build
+commands prepare the full MuJoCo runtime and stage it in `public/mujoco/`.
+`npm run prepare:mujoco` performs that step on its own. The first source build
+requires Git, Emscripten, CMake, Ninja, and network access. Later runs reuse a
+cache under `web/build_ninja/mujoco/`. Set `MUJOCO_WASM_DIST` to a compatible
+distribution containing `mujoco.js` and `mujoco.wasm` to use an existing build.
+
+The catalog uses pinned Menagerie metadata. The viewer downloads only the
+selected model's assets from GitHub. Physics opens with the bundled Simple Arm,
+which uses primitive geometry and needs no Menagerie model downloads. The viewer
+offers play/pause, reset, orbit, IK for Simple Arm and Panda, and Move base for models with a supported
+root. Move base pauses playback. A fixed base stays at its new anchor during
+playback, while gravity still acts on its movable joints. Gravity and the
+ground plane start enabled. Physics prefers the ground
+and gravity settings in the model's `scene.xml` when it provides a ground
+surface for that model. Otherwise it uses the model's ground or adds a plane
+at Z = 0. Changing the ground resets the simulation. Conversion uses two views and offers MJCF to USD and USD to MJCF with
+downloads. The asset folder picker supplies sidecars for local MJCF files.
+The Physics toolbar's **Collision meshes** toggle shows rigid colliders and
+the live flex edges used by cloth and soft bodies.
+Sensor previews keep their full clip range. The main viewport draws compact
+sensor guides and fits the model independently of those guides.
+In Physics mode, select a sensor site or camera from **Sensor**, then choose
+**Translate sensor** or **Rotate sensor** and drag the gizmo. Editing pauses
+playback and updates the sensor in the current simulation. A manually edited
+tracking camera becomes body-mounted until reset. **Reset** restores the
+authored sensor poses and camera modes.
+
+For models such as MS Human 700, open **Tendon actuation** below the viewer.
+Filter by actuator or tendon name, then select an actuator to highlight its
+route and see tendon length and actuator force. Set the excitation and run
+the simulation to see the muscle respond. Reset restores the initial controls.
+The bundled **Muscle Arm** preset opens on a close-up and automatically
+alternates between flexion and extension. The red flexor and blue extensor
+thicken according to their MuJoCo activation, shown beside the elbow angle.
+Use **Flex**, **Extend**, or **Relax** to take over, or use **Auto cycle** to
+resume the demonstration. The actuator panel still offers individual excitation
+controls.
+
+Select **Pinned Cloth** in Physics mode, then press **Play simulation** to
+watch the free edge fall under gravity while the seven pinned vertices stay
+fixed. **Wind along X** sets the air speed and direction. Drag the cloth
+directly to pull it, or drag the background to orbit. Grabbing a paused
+cloth starts playback. **Reset** restores the flat sheet and keeps the wind
+setting. The preset is bundled with the demo.
+
+Select **Soft Block** to drop a tetrahedral block onto the ground. Grab its
+surface to pull it, release to let it fall, and reset to put it back in its
+starting pose.
+
+To regenerate the catalog after updating the Menagerie lock, run
+`node scripts/generate-menagerie-catalog.mjs` from `web/demo`.
+
+Run the focused regression from the repository root with
+`scripts/xctest.sh node web/js/tests/menagerie-browser.test.mjs`. Set
+`MENAGERIE_MOCK_ROOT` to the pinned checkout for offline model downloads or
+`MENAGERIE_TEST_URL` to the demo directory of a running production server.
+Pass `--sensors` to check framing and sensor gizmos on Agility Cassie and
+Berkeley Humanoid.
+
+`web/site/build-pages.sh` uses the same MuJoCo preparation command and stages
+the built demos in `web/site/dist/` for hosting under a project subpath.
 
 `.github/workflows/static.yml` deploys only on `pages-v*` tag pushes or manual
 `workflow_dispatch`, not on branch pushes. Configure Pages to use GitHub
@@ -425,3 +478,26 @@ through the harness. For Windows Chrome, use the
 `LIGHTUSD_CHROME_CDP` to the forwarded DevTools URL. Blender 5.3 Cycles
 references use the [full asset capture scripts](../../tools/render_compare/README.md).
 Set `LIGHTUSD_CYCLES_DEVICE=CPU` for CPU reference rendering.
+
+### SimReady Physics
+
+Open `simready-physics.html` from the demo index. The catalog reads the
+[NVIDIA SimReady dataset](https://huggingface.co/datasets/nvidia/simready-assets)
+and the [SimReady Central preview manifest](https://huggingface.co/spaces/nvidia/simready-central)
+at runtime. The demo downloads the selected lightweight USD and its collider
+companion. LightUSD WASM composes the selected preview.
+
+Choose **Box** for a MuJoCo drop test or **Dishwasher** to pose hinges and
+sliders. **Show colliders** overlays the authored collider geometry. The
+MuJoCo preview uses a ground plane and convex colliders. Joint sliders pose the
+model within published ranges. Both controls depend on the selected asset’s
+published physics data.
+
+After preparing the demo WASM and installing the JS test dependencies, run
+`scripts/xctest.sh node web/js/tests/simready-physics-browser.test.mjs` from the
+repository root. Add `--live` to exercise the public assets or `--production`
+to test a previously built demo.
+
+The viewer selects the published web texture variant and loads tier-one KTX2
+maps after drawing the geometry. The studio environment lights textured
+UsdPreviewSurface materials and transmissive MaterialX glass.

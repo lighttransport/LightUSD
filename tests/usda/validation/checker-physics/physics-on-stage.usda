@@ -1,0 +1,20 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+def Xform "World"
+{
+    def Xform "B" (prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"])
+    {
+        float physics:mass = -1
+        def Plane "p" (prepend apiSchemas = ["PhysicsCollisionAPI"])
+        {
+        }
+    }
+    def PhysicsRevoluteJoint "J"
+    {
+        rel physics:body0 = </Nope>
+    }
+}

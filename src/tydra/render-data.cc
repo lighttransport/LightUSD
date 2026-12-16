@@ -446,6 +446,11 @@ size_t RenderScene::memory_usage() const {
     AddBytes(&total, material.mtlx_config.name_space.capacity());
     AddBytes(&total, material.mtlx_config.colorspace.capacity());
     AddBytes(&total, material.mtlx_config.source_uri.capacity());
+    AddBytes(&total, material.mdl_config.source_asset.capacity());
+    AddBytes(&total, material.mdl_config.resolved_asset.capacity());
+    AddBytes(&total, material.mdl_config.definition.capacity());
+    AddBytes(&total, material.mdl_config.module_name.capacity());
+    AddBytes(&total, material.mdl_config.version.capacity());
     if (material.preview_surface) {
       AddBytes(&total, sizeof(PreviewSurfaceShader));
     }

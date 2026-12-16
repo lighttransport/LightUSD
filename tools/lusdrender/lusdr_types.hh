@@ -613,6 +613,10 @@ struct EnvImage {
   int width{0};
   int height{0};
   std::vector<Vec3> pixels;
+  // Storm-matched dome maps (-usdrecordLook): bilinear lookups, and on the
+  // first prefiltered level the GL lod scale (lod = roughness * levels).
+  bool bilinear{false};
+  float lod_scale{0.0f};
 };
 
 struct LightCache {
@@ -672,6 +676,7 @@ struct IblCache {
   std::vector<EnvImage> prefiltered;
   int brdf_size{0};
   std::vector<float> brdf_lut;
+  bool brdf_bilinear{false};  // Storm-matched maps (-usdrecordLook)
   // DomeLight orientation: when the dome prim carries a non-identity world
   // rotation, these are its local axes in world space (the rows of the world
   // rotation). A world direction is mapped into the dome's local frame by
@@ -709,6 +714,7 @@ enum class CaptureAov {
   ShadingNormal,
   EyeNormal,  // shading normal in GL eye space (+z toward the viewer), Storm Neye
   PrimId,
+  MaterialId,  // bound material path id (ids.json maps it back)
   MaterialXNode,
   MaterialXDiffuseWeight,
   MaterialXSpecularWeight,
@@ -939,6 +945,14 @@ struct Options {
   // -msaa N: Storm-style multisampling on the CPU preview path: coverage from
   // N samples (standard 2x/4x/8x positions), shading once per pixel. 0 = off.
   int msaa{0};
+  // -msaaPerPrimitive: with -msaa and a transparent background, a sample on
+  // another triangle than the pixel centre's is shaded itself (as Storm's
+  // per-primitive shading; closest to its image). On by default with
+  // -usdrecordLook. -msaaPerMesh: samples on the centre's mesh or a coincident
+  // layer of it take the centre's shade, which does not depend on which of
+  // two triangles owns a sample on their shared edge.
+  bool msaa_per_primitive{false};
+  bool msaa_per_primitive_explicit{false};
   // -distantSolidAngle: scale unnormalized DistantLights by their cone's solid
   // angle (UsdLux/Hydra Storm semantics) instead of treating intensity as
   // irradiance.
@@ -1024,6 +1038,7 @@ struct DirectHit {
   bool hit{false};
   bool unlit{false};  // emission only (Cycles Gaussian splats)
   uint32_t capture_prim_id{0};
+  uint32_t capture_material_id{0};
 };
 
 struct TetPrim {
@@ -1099,6 +1114,10 @@ struct DirectScene {
   std::vector<TriInfo> flat_curve_info;
   std::vector<TriInfo> bez_curve_info;
   std::vector<TriInfo> point_info;
+  // Source point centres / world radii, kept for -usdrecordLook, which
+  // rebuilds the disc radii from the final camera (Storm's sprite size).
+  std::vector<float> point_centers_src, point_radii_src;
+  float point_fit_key[8] = {0, 0, 0, 0, 0, 0, 0, 0};
   std::vector<TetPrim> tet_prims;
   std::vector<DirectShape> shapes;
   std::unordered_set<std::string> direct_paths;

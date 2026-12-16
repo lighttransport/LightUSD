@@ -127,10 +127,16 @@ std::shared_ptr<Layer> LayerRegistry::GetOrLoad(AssetResolver &resolver,
     if (err) *err += "Failed to resolve asset path: " + asset_path + "\n";
     return nullptr;
   }
+  // "pkg.usdz[entry]" of a registered in-memory package is not a file either.
+  std::string outer_package, package_entry;
+  const bool memory_package =
+      AssetResolver::IsPackagePath(resolved) &&
+      AssetResolver::ParsePackagePath(resolved, &outer_package, &package_entry) &&
+      resolver.HasMemoryAsset(outer_package);
   const bool native_file = AssetResolver::GetIdentifierScheme(resolved).empty() &&
                            !resolver.NeedsResolverRead(resolved) &&
                            resolver.NativeFilesystemEnabled() &&
-                           !resolver.HasMemoryAsset(resolved);
+                           !resolver.HasMemoryAsset(resolved) && !memory_package;
   LayerLoadOptions effective = options;
   // Keep dependent resources on the same resolver/context as their OBJ layer.
   if (!native_file) {
@@ -165,6 +171,7 @@ std::shared_ptr<Layer> LayerRegistry::GetOrLoad(AssetResolver &resolver,
   std::shared_ptr<LayerSourceSnapshot> snapshot;
   auto load_resolved = [&](std::string* load_warn,
                            std::string* load_err) -> std::shared_ptr<Layer> {
+    if (layer_loader_) return layer_loader_(resolved, load_err);
     if (snapshot_budget_ && (!native_file || SnapshotFormat(resolved))) {
       {
 #if defined(LIGHTUSD_ENABLE_THREAD)

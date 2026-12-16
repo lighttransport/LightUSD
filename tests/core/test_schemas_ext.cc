@@ -2,6 +2,8 @@
 /// Tests all 11 committed schema modules: Skel, AR, Mtlx, Media, Physics.
 
 #include "schema/usd-skel.hh"
+#include "mdl/mdl-module.hh"
+#include "pcp/layer-registry.hh"
 #include "schema/usd-ar.hh"
 #include "schema/usd-mtlx.hh"
 #include "schema/usd-media.hh"
@@ -994,6 +996,31 @@ static void test_domain_schema_breadth() {
 // Main
 // ============================================================
 
+static void test_mdl_module() {
+  TEST("bounded MDL import and declarations");
+  const std::string source = R"mdl(mdl 1.7;
+import ::OmniPBR::*;
+export material Oak(color tint = color(0.2, 0.3, 0.4)) =
+    OmniPBR::OmniPBR(diffuse_color_constant: tint, metallic_constant: 0.25);
+)mdl";
+  mdl::Module parsed;
+  if (!mdl::Parse(source, &parsed) || parsed.version != "1.7" ||
+      parsed.imports.size() != 1 || parsed.materials.size() != 1 ||
+      !parsed.materials.at("Oak").omni_pbr ||
+      parsed.materials.at("Oak").aliases.at("diffuse_color_constant") != "tint" ||
+      mdl::Parse("mdl 1.7; export material Bad() = broken(;", &parsed) ||
+      mdl::Parse(std::string(mdl::kMaxModuleBytes + 1, ' '), &parsed)) {
+    FAIL("MDL declaration handling"); return;
+  }
+  std::string warn, err;
+  const auto layer = pcp::LoadLayerFromMemory("oak.mdl",
+      reinterpret_cast<const uint8_t*>(source.data()), source.size(), &warn, &err, {});
+  if (!layer || !layer->prim_at_path(Path("/MDL/Materials/Oak/Shader"))) {
+    FAIL("MDL synthetic material missing"); return;
+  }
+  PASS();
+}
+
 int main() {
   printf("Extended Schema Tests\n");
   printf("=====================\n\n");
@@ -1013,6 +1040,7 @@ int main() {
 
   printf("\nMaterialX:\n");
   test_mtlx_types();
+  test_mdl_module();
   test_connected_shader_constant();
 
   printf("\nMedia:\n");

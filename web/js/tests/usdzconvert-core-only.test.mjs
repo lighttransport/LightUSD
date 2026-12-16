@@ -826,7 +826,7 @@ def Xform "World" {
     assert.ok(graphJson.includes('volume_density'));
     assert.ok(graph.nodegraph || graph.connections,
       'volume graph copy should retain nodegraph content');
-    assert.throws(() => stream.outputMaterialString(mesh.materialId, 12),
+    assert.throws(() => stream.outputMaterialString(mesh.materialId, 13),
       /invalid material or string kind/);
   } finally {
     stream.end();
@@ -1500,9 +1500,10 @@ def Xform "Second" (
     }
     assert.ok(Math.abs(minX) < 1e-5,
       `authored prototype must remain at the origin, got ${minX}`);
-    assert.ok(Math.abs(maxX - 10.01) < 1e-5,
-      `baked instance must retain root translation and scale, got ${maxX}`);
+    assert.ok(Math.abs(maxX - 20.01) < 1e-5,
+      `second baked instance must retain root translation and scale, got ${maxX}`);
     const xs = Array.from({ length: points.length / 3 }, (_, i) => points[i * 3]);
+    assert.equal(xs.length, 9, 'prototype and both instances are in the merged mesh');
     assert.ok(xs.some((x) => Math.abs(x - 10.01) < 1e-5),
       'first baked instance must retain its root translation and scale');
   } finally {

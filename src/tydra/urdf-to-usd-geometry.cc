@@ -286,6 +286,14 @@ void AddCollisionAPIs(tn::PrimSpec *prim, bool mesh_collision,
     values = JsonDoublesFrom(src, "mjc", "geomSize");
     if (!values.empty() && profile.legacy)
       SetDoubles(prim, "mjc:geomSize", values, true);
+    if (!values.empty() && !profile.legacy && values.size() == 3) {
+      const Json *mjc = JsonObject(src, "mjc");
+      if (mjc && JsonString(*mjc, "geomType") == "ellipsoid") {
+        // a non-uniform MJCF ellipsoid baked into this mesh: keep the source primitive (half sizes, in the prim frame)
+        SetToken(prim, "mjc:geomType", "ellipsoid", true);
+        SetDoubles(prim, "mjc:geomSize", values, true);
+      }
+    }
     if (!profile.legacy) {
       double mass = 0.0, density = 0.0;
       const bool has_mass = ReadNumberFrom(src, "mjc", "mass", &mass);

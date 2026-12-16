@@ -1,0 +1,38 @@
+<mujoco model="Simple arm">
+  <option timestep="0.004"/>
+  <default>
+    <joint damping="0.4"/>
+    <default class="visual">
+      <geom group="0" contype="0" conaffinity="0" density="0"/>
+    </default>
+    <default class="collision">
+      <geom group="3" contype="1" conaffinity="0" density="750"/>
+    </default>
+  </default>
+  <worldbody>
+    <geom name="ground" type="plane" size="0.9 0.9 0.05" rgba="0.23 0.30 0.34 1"/>
+    <body name="base">
+      <geom class="visual" type="cylinder" pos="0 0 0.055" size="0.14 0.055" rgba="0.18 0.24 0.31 1"/>
+      <geom class="collision" type="cylinder" pos="0 0 0.055" size="0.135 0.055"/>
+      <body name="turret" pos="0 0 0.16" gravcomp="1">
+        <joint name="joint1" axis="0 0 1" range="-165 165"/>
+        <geom class="visual" type="sphere" size="0.073" rgba="0.16 0.68 0.71 1"/>
+        <geom class="collision" type="sphere" size="0.067"/>
+        <body name="upper_arm" pos="0 0 0.07" gravcomp="1">
+          <joint name="joint2" axis="0 1 0" range="-110 110"/>
+          <geom class="visual" type="capsule" fromto="0 0 0 0 0 0.33" size="0.052" rgba="0.18 0.56 0.72 1"/>
+          <geom class="collision" type="capsule" fromto="0 0 0.015 0 0 0.315" size="0.046"/>
+          <body name="forearm" pos="0 0 0.33" euler="0 55 0" gravcomp="1">
+            <joint name="joint3" axis="0 1 0" range="-100 100"/>
+            <geom class="visual" type="capsule" fromto="0 0 0 0 0 0.25" size="0.040" rgba="0.22 0.71 0.78 1"/>
+            <geom class="collision" type="capsule" fromto="0 0 0.015 0 0 0.235" size="0.034"/>
+            <body name="hand" pos="0 0 0.25" gravcomp="1">
+              <geom class="visual" type="sphere" size="0.050" rgba="0.97 0.72 0.35 1"/>
+              <geom class="collision" type="sphere" size="0.045"/>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>

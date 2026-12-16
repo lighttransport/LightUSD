@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <memory>
 #include <limits>
 #include <unordered_set>
@@ -54,6 +55,7 @@
 #include "schema/geom-point-instancer.hh"
 #include "schema/color-space.hh"
 #include "schema/geom-xform.hh"
+#include "schema/usd-shade.hh"
 #include "schema/usd-skel.hh"
 
 using namespace lightusd::tydra;
@@ -4075,6 +4077,11 @@ def Xform "Scene"
     )
     {
     }
+    def "PreviewMat" (
+        references = @materials/test.mtlx@</MaterialX/Materials/M_Preview>
+    )
+    {
+    }
 }
 )";
   const char* mtlx = R"(<?xml version="1.0"?>
@@ -4127,6 +4134,13 @@ def Xform "Scene"
   </open_pbr_surface>
   <surfacematerial name="M_OpenPBR" type="material">
     <input name="surfaceshader" type="surfaceshader" nodename="OpenPBRTest" />
+  </surfacematerial>
+  <UsdPreviewSurface name="PreviewTest" type="surfaceshader">
+    <input name="diffuseColor" type="color3" value="0.25, 0.5, 0.75" />
+    <input name="normal" type="vector3" value="0, 0.6, 0.8" />
+  </UsdPreviewSurface>
+  <surfacematerial name="M_Preview" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="PreviewTest" />
   </surfacematerial>
 </materialx>
 )";
@@ -4226,6 +4240,17 @@ def Xform "Scene"
                    0.068f) < 1.0e-6f);
   assert(std::fabs(openpbr_material.openpbr->subsurface_scale.value.x -
                    0.0325f) < 1.0e-6f);
+
+  const UsdPrim preview_shader = stage.GetPrimAtPath("/Scene/PreviewMat/PreviewTest");
+  assert(IsPreviewSurface(preview_shader));
+  const Value* preview_normal = preview_shader.GetPropertyValue("inputs:normal");
+  assert(preview_normal && preview_normal->as_float3());
+  const auto preview_it = result.scene.material_by_path.find("/Scene/PreviewMat");
+  assert(preview_it != result.scene.material_by_path.end());
+  const RenderMaterial& preview = result.scene.materials[static_cast<size_t>(preview_it->second)];
+  assert(preview.shader_type == RenderMaterial::ShaderType::PreviewSurface);
+  assert(preview.preview_surface && !preview.default_fallback);
+  assert(std::fabs(preview.preview_surface->normal.value.y - 0.6f) < 1.0e-6f);
 
   auto texture_for = [&](const char* asset) -> const RenderTexture& {
     for (const RenderTexture& texture : result.scene.textures) {
@@ -5068,6 +5093,101 @@ def Xform "Root"
 // indexed off that pointer, which runs past the chunk allocation once a mesh
 // exceeds kElementsPerChunk/3 (~5461) points. Build a grid well past that and
 // require every tangent to come out finite and correct.
+// Physics annotations must cover prims inside native instances (instance
+// proxies), reported at each instance path.
+void TestPhysicsAnnotationsInstances() {
+  std::cout << "Testing USD Physics annotations under native instances...\n";
+  const char* usda = R"(#usda 1.0
+(
+    defaultPrim = "Proto"
+    upAxis = "Z"
+)
+
+def Xform "Proto" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+)
+{
+    def Cube "Col" (
+        prepend apiSchemas = ["PhysicsCollisionAPI"]
+    )
+    {
+    }
+}
+
+def Xform "A" (
+    instanceable = true
+    references = </Proto>
+)
+{
+}
+
+def Xform "B" (
+    instanceable = true
+    references = </Proto>
+)
+{
+}
+)";
+  LoadResult lr = LoadUSDAFromString(usda, std::strlen(usda));
+  assert(lr.success);
+  pcp::CompositionOptions co;
+  co.flatten_instances = true;
+  co.instance_flatten_mode = pcp::InstanceFlattenMode::Holder;
+  std::string warn, err;
+  const bool composed = ComposeLoadedStage(&lr.stage, &warn, &err, &co, "<memory>");
+  assert(composed);
+  (void)composed;
+
+  RenderSceneConverter conv;
+  ConvertResult res = conv.Convert(lr.stage);
+  assert(res.success);
+  std::set<std::string> bodies, colliders;
+  for (const auto& b : res.scene.physics.rigid_bodies) bodies.insert(b.prim_path);
+  for (const auto& c : res.scene.physics.colliders) colliders.insert(c.prim_path);
+  assert((bodies == std::set<std::string>{"/Proto", "/A", "/B"}));
+  assert((colliders == std::set<std::string>{"/Proto/Col", "/A/Col", "/B/Col"}));
+  std::cout << "  TestPhysicsAnnotationsInstances PASSED" << std::endl;
+}
+
+// FindPrimsByType/FindLights must report prims at every native instance path.
+void TestFindPrimsUnderInstances() {
+  std::cout << "Testing prim lookup under native instances...\n";
+  const char* usda = R"(#usda 1.0
+def Xform "Proto" {
+    def SphereLight "L" {
+    }
+    def Mesh "M" {
+    }
+}
+def Xform "A" (
+    instanceable = true
+    references = </Proto>
+)
+{
+}
+def Xform "B" (
+    instanceable = true
+    references = </Proto>
+)
+{
+}
+)";
+  LoadResult lr = LoadUSDAFromString(usda, std::strlen(usda));
+  assert(lr.success);
+  pcp::CompositionOptions co;
+  co.flatten_instances = true;
+  co.instance_flatten_mode = pcp::InstanceFlattenMode::Holder;
+  std::string warn, err;
+  const bool composed = ComposeLoadedStage(&lr.stage, &warn, &err, &co, "<memory>");
+  assert(composed);
+  std::set<std::string> lights, meshes;
+  for (const auto& p : FindPrimsByType(lr.stage, "SphereLight")) lights.insert(p.GetPath().str());
+  for (const auto& p : FindPrimsByType(lr.stage, "Mesh")) meshes.insert(p.GetPath().str());
+  assert((lights == std::set<std::string>{"/Proto/L", "/A/L", "/B/L"}));
+  assert((meshes == std::set<std::string>{"/Proto/M", "/A/M", "/B/M"}));
+  std::cout << "  TestFindPrimsUnderInstances PASSED" << std::endl;
+}
+
 void TestLargeMeshTangents() {
   std::cout << "Testing tangents on a multi-chunk mesh...\n";
 
@@ -10447,6 +10567,8 @@ int main() {
   TestAudit2026_07();
   TestAudit2026_07_Gaps();
   TestPhysicsAnnotations();
+  TestPhysicsAnnotationsInstances();
+  TestFindPrimsUnderInstances();
   TestRenderConverterCurves();
   TestConverterMemoryBudget();
   TestLightLinkCollectionRanges();

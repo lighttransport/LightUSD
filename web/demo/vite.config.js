@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { readFileSync, readdirSync } from 'node:fs'
 import path from 'path'
-import { copyLocalWasmProducts, localWasmProductsBuildId } from '../build-utils.mjs'
+import { annotateWasmFeatureImports, copyLocalWasmProducts, localWasmProductsBuildId } from '../build-utils.mjs'
 import { compression } from 'vite-plugin-compression2'
 import { assetDevServer } from './asset-dev-server.mjs'
 
@@ -79,7 +79,8 @@ export default defineConfig(async ({ command }) => {
             usd_viewer: path.resolve(__dirname, 'usd-viewer.html'),
             webgpu_viewer: path.resolve(__dirname, 'webgpu-viewer.html'),
             openchess: path.resolve(__dirname, 'openchess.html'),
-            menagerie: path.resolve(__dirname, 'menagerie.html'),
+            simready_physics: path.resolve(__dirname, 'simready-physics.html'),
+            physics_menagerie: path.resolve(__dirname, 'physics-menagerie.html'),
           } : {
             main: path.resolve(__dirname, 'index.html'),
             validation: path.resolve(__dirname, 'validation.html'),
@@ -106,7 +107,8 @@ export default defineConfig(async ({ command }) => {
             usd_viewer: path.resolve(__dirname, 'usd-viewer.html'),
             webgpu_viewer: path.resolve(__dirname, 'webgpu-viewer.html'),
             openchess: path.resolve(__dirname, 'openchess.html'),
-            menagerie: path.resolve(__dirname, 'menagerie.html'),
+            simready_physics: path.resolve(__dirname, 'simready-physics.html'),
+            physics_menagerie: path.resolve(__dirname, 'physics-menagerie.html'),
             animation_blending: path.resolve(__dirname, 'animation-blending.html'),
             procedural_usd: path.resolve(__dirname, 'procedural-usd.html'),
             usdz_packager: path.resolve(__dirname, 'usdz-packager.html'),
@@ -122,6 +124,7 @@ export default defineConfig(async ({ command }) => {
     },
     // Use only gzip here. Vite will emit the WASM referenced by the npm package.
     plugins: [
+      annotateWasmFeatureImports(lightusdRoot),
       assetDevServer(assetRoot),
       {
         name: 'mutracer-notices',

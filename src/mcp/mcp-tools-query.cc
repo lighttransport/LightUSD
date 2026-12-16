@@ -146,7 +146,7 @@ bool Search(Context& ctx, const json& args, json& result, std::string& err) {
   const std::string query = args["query"].get<std::string>();
   const std::string scope = args.value("scope", std::string("all"));
   json by_name = json::array(), by_type = json::array();
-  NativeStage(ctx.stage)->Traverse([&](const ::lightusd::UsdPrim& p) {
+  NativeStage(ctx.stage)->TraverseInstanceProxies([&](const ::lightusd::UsdPrim& p) {
     if ((scope == "names" || scope == "all") && ContainsCI(p.GetName(), query)) {
       by_name.push_back(p.GetPath().str());
     }

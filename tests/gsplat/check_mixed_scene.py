@@ -134,7 +134,8 @@ def main():
         log = result.stdout
         if result.returncode:
             unavailable = ("Failed to create LightRT Vulkan engine", "HIP runtime not available",
-                           "no HIP device", "hipErrorNoDevice", "backend not built in")
+                           "no HIP device", "hipErrorNoDevice", "backend not built in",
+                           "hiprtc not available")
             caps = next((line for line in log.splitlines() if line.startswith("Vulkan caps:")), "")
             if any(reason in log for reason in unavailable) or (caps and "ray_query" not in caps):
                 print(f"SKIP: {a.backend} device unavailable\n{log[-1500:]}")

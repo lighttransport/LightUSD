@@ -531,16 +531,18 @@ ScenePreviewLodCamera InitialScenePreviewLodCamera(
   if (stage.GetRootLayer()->meta().upAxis == "Z") camera.up = {0, 0, 1};
   if (camera_name.empty()) return camera;
   usd::UsdPrim chosen;
-  stage.Traverse([&](const usd::UsdPrim& prim) {
-    if (prim.GetTypeName() == "Camera" &&
-        (prim.GetPath().str() == camera_name ||
-         prim.GetName() == camera_name)) {
-      chosen = prim;
-      return false;
-    }
-    return true;
-  });
-  if (!chosen) return camera;
+  if (camera_name.front() == '/') {
+    chosen = stage.GetPrimAtPath(camera_name);
+  } else {
+    stage.TraverseInstanceProxies([&](const usd::UsdPrim& prim) {
+      if (prim.GetTypeName() == "Camera" && prim.GetName() == camera_name) {
+        chosen = prim;
+        return false;
+      }
+      return true;
+    });
+  }
+  if (!chosen || chosen.GetTypeName() != "Camera") return camera;
   auto matrix = preview_detail::Identity();
   usd::ComputeWorldTransform(stage, chosen, matrix.data());
   for (size_t k = 0; k < 3; ++k) {

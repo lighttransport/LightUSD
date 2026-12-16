@@ -646,6 +646,7 @@ void RenderStream::buildRenderScene_() {
     cfg.mesh.retain_triangulation = true;
     cfg.mesh.retain_only_triangle_corner_remap = true;
     cfg.mesh.retain_analytic_geometry = true;
+    cfg.material.prefer_preview_surface = prefer_preview_surface_;
     cfg.material.load_textures = load_texture_in_native_;
     cfg.material.combine_udim_tiles = combine_udim_tiles_;
     cfg.material.allow_missing_textures = true;

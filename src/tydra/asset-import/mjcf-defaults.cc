@@ -15,6 +15,12 @@ Json MeshPayloadToJson(const MeshPayload& payload) {
   Json j = MeshRefJSON(payload.mesh, *active_reader);
   j["name"] = payload.name;
   j["matrix"] = Array(payload.matrix);
+  // The tessellated ellipsoid keeps its source primitive so an exporter can restore it (a mesh and an ellipsoid
+  // do not make the same contacts).
+  if (!payload.ellipsoid_radii.empty()) {
+    j["mjc"]["geomType"] = "ellipsoid";
+    j["mjc"]["geomSize"] = Array(payload.ellipsoid_radii);
+  }
   return j;
 }
 

@@ -490,6 +490,12 @@ void ApplyMjcSceneOptions(tn::PrimSpec *scene, const Json &root) {
       set_bool(*f, key, std::string("mjc:flag:") + key);
     }
   }
+  if (const Json *st = JsonObject(*ms, "statistic")) {
+    const std::string p = "mjc:statistic:";
+    for (const char *key : {"meaninertia", "meanmass", "meansize", "extent"})
+      set_num(*st, key, p + key);
+    set_vec3(*st, "center", p + "center");
+  }
   if (const Json *c = JsonObject(*ms, "compiler")) {
     const std::string p = "mjc:compiler:";
     set_bool(*c, "autolimits", p + "autoLimits");

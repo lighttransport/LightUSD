@@ -353,6 +353,7 @@ binding-udim.cc binding-core-udim.cc
   add_lightusd_wasm_module(lightusd_validator_wasm EXCLUDE_FROM_ALL
     SOURCES binding-validator.cc binding-validation.cc
       ../tools/lusdchecker/lusdchecker.cc
+      ../tools/lusdchecker/checker-media.cc
       ../tools/lusdchecker/checker-memory.cc ../tools/lusdchecker/checker-options.cc
       ../tools/lusdchecker/report.cc)
   target_compile_definitions(lightusd_validator_wasm PRIVATE LUSDCHECKER_MEMORY_ONLY=1)

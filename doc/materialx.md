@@ -559,6 +559,26 @@ def Material "OpenPBRMaterial" {
 - JS: OpenPBR to MeshPhysicalMaterial / OpenPBRMaterial conversion
 - JS: NodeGraph optimizer
 
+### Conformance (v1.1.0 RC)
+
+The C11 MaterialX core is checked against a formal model by
+[materialx-conformance](https://github.com/lighttransport/materialx-conformance)
+([status site](https://materialx-conformance.lighttransport.workers.dev/)):
+
+- Lean 4 model of MaterialX 1.39 (document format, nodedefs, nodegraphs, standard
+  node operations, OpenPBR 1.1.2); its generated vectors are replayed natively by
+  `core_test_mtlx_lean_vectors`.
+- Three-way resolved-document dumps (Lean model, `lmtlxinfo`, reference MaterialX
+  1.39.5) over the standard libraries, fixtures and corpus, plus a legacy-upgrade
+  differential; divergences found there were fixed in LightUSD.
+- OpenPBR wiring and exact lobe weights, nodegraph formula checks, and certified
+  albedo cells (rational certificates in Lean, leaf checks in Rocq with a Lean bridge;
+  most of the table is still oracle data).
+- Rendering: the `usdrecord-parity` `mtlx_standard_surface` case is held to colour
+  MAE <= 1.5 against Storm (measured ~0.64 after the coat_darkening fix).
+
+Findings are kept in that repository's `verif/lean/ISSUES.md`; none are submitted upstream yet.
+
 ### Partial / In Progress
 
 - MaterialX file import via references (basic, no full composition)
@@ -570,7 +590,7 @@ def Material "OpenPBRMaterial" {
 
 ## References
 
-- [MaterialX Specification](https://www.materialx.org/docs/api/MaterialX_v1_38_Spec.pdf)
+- [MaterialX Specification 1.39](https://materialx.org/Specification.html)
 - [OpenPBR Specification](https://academysoftwarefoundation.github.io/OpenPBR/)
 - [USD MaterialX Schema](https://openusd.org/release/api/usd_mtlx_page.html)
 - [Blender USD Export](https://docs.blender.org/manual/en/latest/files/import_export/usd.html)

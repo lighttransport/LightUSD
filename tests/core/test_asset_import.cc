@@ -392,6 +392,42 @@ int main() {
     std::remove(stl.c_str());
     std::remove(xml.c_str());
   }
+  // MJCF OBJ meshes keep the file's `v` order (MuJoCo's hull and contacts
+  // depend on it), not the order in which the faces first use the vertices.
+  {
+    // in the working directory (ctest's), so no platform temp path is assumed
+    const std::string obj = "lightusd_vorder_test.obj";
+    FILE* f = std::fopen(obj.c_str(), "wb");
+    assert(f);
+    std::fputs("v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nvn 0 0 1\n"
+               "f 4//1 2//1 3//1\nf 1//1 3//1 2//1\nf 1//1 2//1 4//1\nf 1//1 4//1 3//1\n", f);
+    std::fclose(f);
+    const std::string model = "<mujoco><asset><mesh name='m' file='" + obj +
+                              "'/></asset><worldbody><geom type='mesh' mesh='m'/></worldbody></mujoco>";
+    lightusd_import_options_init(&options);
+    options.format = LIGHTUSD_IMPORT_MJCF;
+    lightusd_stage* imported = nullptr;
+    const std::string xml = "lightusd_vorder_test.xml";
+    f = std::fopen(xml.c_str(), "wb");
+    assert(f);
+    std::fputs(model.c_str(), f);
+    std::fclose(f);
+    assert(lightusd_import_file(xml.c_str(), &options, &imported) == LIGHTUSD_OK ||
+           (std::cerr << lightusd_last_error() << "\n", false));
+    std::remove(xml.c_str());
+    lightusd_string* text = nullptr;
+    assert(lightusd_stage_export_usda(imported, &text) == LIGHTUSD_OK);
+    const auto view = lightusd_string_view(text);
+    const std::string usda(view.data, view.len);
+    lightusd_string_destroy(text);
+    lightusd_stage_destroy(imported);
+    std::remove(obj.c_str());
+    if (usda.find("points = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]") == std::string::npos ||
+        usda.find("faceVertexIndices = [3, 1, 2, 0, 2, 1, 0, 1, 3, 0, 3, 2]") == std::string::npos) {
+      std::cerr << usda << "\n";
+      assert(false && "MJCF OBJ vertex order");
+    }
+  }
   // openusd profile: MuJoCo data without a UsdPhysics home is authored in the
   // MjcPhysics schema (mjc:*, Mjc* APIs/prims) instead of being dropped, and
   // survives USDA, USDC and USDZ reload. No newton:* data is authored.

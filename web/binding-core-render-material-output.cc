@@ -368,7 +368,7 @@ int RenderStream::outputMaterialInfo(
 int RenderStream::outputMaterialStringCopy(int material_id, uint8_t kind,
                                             uint8_t* out, uint32_t cap) const {
   if (material_id < 0 || static_cast<size_t>(material_id) >= materials_.size() ||
-      kind > 11) return -1;
+      kind > 12) return -1;
   const MaterialRecord& rec = materials_[static_cast<size_t>(material_id)];
   const tr::RenderMaterial* render_mat = outputRenderMaterial_(material_id);
   std::string value;
@@ -419,6 +419,19 @@ int RenderStream::outputMaterialStringCopy(int material_id, uint8_t kind,
       break;
     case 11:
       if (render_mat) value = render_mat->preview_surface_nodegraph_json;
+      break;
+    case 12:
+      if (render_mat && !render_mat->mdl_config.source_asset.empty()) {
+        const auto& mdl = render_mat->mdl_config;
+        minijson::Value config;
+        config["sourceAsset"] = mdl.source_asset;
+        config["resolvedAsset"] = mdl.resolved_asset;
+        config["definition"] = mdl.definition;
+        config["moduleName"] = mdl.module_name;
+        config["version"] = mdl.version;
+        config["approximated"] = mdl.approximated;
+        value = config.dump();
+      }
       break;
   }
   return CopyOutputString(value, out, cap);

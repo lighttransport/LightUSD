@@ -569,7 +569,8 @@ if(LIGHTUSD_BUILD_TESTS)
   add_executable(lusdview_scene_safety_test
       tests/scene_safety_test.cc
       scene_optimize.cc
-      ${LUSDVIEW_LIGHTRT_MTLX_DIR}/bsdf.c)
+      ${LUSDVIEW_LIGHTRT_MTLX_DIR}/bsdf.c
+      ${LUSDVIEW_LIGHTRT_MTLX_DIR}/certified_bsdf.c)
   target_compile_features(lusdview_scene_safety_test PRIVATE cxx_std_17)
   lusdview_set_warning_flags(lusdview_scene_safety_test)
   target_include_directories(lusdview_scene_safety_test PRIVATE

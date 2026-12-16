@@ -127,7 +127,8 @@ struct NamespaceMapping {
   /// paths it does not rename still address the same composed prims.
   bool crosses_arc = false;
   /// True for a LOCAL class-based arc (inherit/specialize whose class and
-  /// instance live in the SAME layer stack). pxr gives such arcs an identity-
+  /// instance live in the SAME layer stack) and for an internal
+  /// reference/payload. pxr gives such arcs an identity-
   /// plus-pair map function: target paths outside the class namespace pass
   /// through unchanged, EXCEPT paths at/under the arc's destination (the
   /// inheriting instance) — those are "invalid instance target" errors
@@ -311,27 +312,29 @@ struct NamespaceMapping {
       bool reachable = true;
       for (const Pair &in : inner.pairs) {
         // A variant-strip inner pair maps the variant CONTENT site onto its
-        // own host namespace: either the crate holder child (source under its
-        // own target, "/X/{s=v}" -> "/X") or the USDA content-root sentinel
-        // ("/__self__" -> "/X", which matches no real host path). Host-
-        // namespace paths authored in the variant body (connection/rel
+        // own host namespace: either the crate holder child ("/X/{s=v}" ->
+        // "/X") or the USDA content-root sentinel ("/__self__" -> "/X").
+        // Host-namespace paths authored in the variant body (connection/rel
         // targets) pass through such a pair UNCHANGED and must still be
         // mapped by `outer`; longest-prefix matching keeps content-site paths
-        // on the inner pair, so carrying the outer pair cannot alias. Only an
-        // outer source under the inner SOURCE is already covered above.
-        // An intra-stack class pair (local inherit/specialize) likewise maps
-        // between SIBLING sites of one namespace: paths outside the class
-        // pass through it unchanged and remain addressable by `outer`.
-        if (in.first == "/__self__" || AtOrUnder(in.first, in.second) ||
-            inner.intra_stack) {
+        // on the inner pair, so carrying the outer pair cannot alias.
+        const bool variant = in.first == "/__self__" ||
+                             in.first.str().find('{') != std::string::npos;
+        // An intra-stack pair (local inherit/specialize, internal reference)
+        // likewise maps between SIBLING sites of one namespace: paths outside
+        // it pass through unchanged and remain addressable by `outer`.
+        if (variant || inner.intra_stack) {
           if (AtOrUnder(o.first, in.first)) {
             reachable = false;
             break;
           }
           continue;
         }
-        if (AtOrUnder(o.first, in.first) || AtOrUnder(o.first, in.second) ||
-            AtOrUnder(in.first, o.first)) {
+        // An external reference/payload has no identity fallback: a path it
+        // cannot map does not reach `outer` (pxr drops such a target, even
+        // when its spelling lies inside an outer arc's namespace).
+        if (inner.crosses_arc || AtOrUnder(o.first, in.first) ||
+            AtOrUnder(o.first, in.second) || AtOrUnder(in.first, o.first)) {
           reachable = false;
           break;
         }

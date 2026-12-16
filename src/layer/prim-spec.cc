@@ -1036,6 +1036,42 @@ void PrimSpec::remap_target_prefix(const std::string& old_prefix,
   }
 }
 
+void PrimSpec::drop_targets_outside(const std::string& prefix) {
+  if (!cold_data_) return;
+  auto outside = [&](const std::string& s) {
+    return !(s.compare(0, prefix.size(), prefix) == 0 &&
+             (s.size() == prefix.size() || s[prefix.size()] == '/' ||
+              s[prefix.size()] == '.'));
+  };
+  auto drop = [&](std::vector<Path>& targets) {
+    targets.erase(std::remove_if(targets.begin(), targets.end(),
+                                 [&](const Path& t) { return outside(t.str()); }),
+                  targets.end());
+  };
+  auto drop_edit = [&](ArcListOp& edit) {
+    for (auto* list : {&edit.added, &edit.prepended, &edit.appended,
+                       &edit.deleted, &edit.ordered}) {
+      list->erase(std::remove_if(list->begin(), list->end(), outside), list->end());
+    }
+  };
+  for (auto& kv : cold().relationships) drop(kv.second);
+  for (auto& kv : cold().connections) drop(kv.second);
+  for (auto& kv : cold_data_->rel_edits) drop_edit(kv.second);
+  for (auto& kv : cold_data_->connection_edits) drop_edit(kv.second);
+  for (auto& kv : cold_data_->rel_opinion_stacks) {
+    for (RelationshipOpinion& opinion : kv.second) {
+      drop(opinion.items);
+      drop_edit(opinion.edit);
+    }
+  }
+  for (auto& kv : cold_data_->connection_opinion_stacks) {
+    for (RelationshipOpinion& opinion : kv.second) {
+      drop(opinion.items);
+      drop_edit(opinion.edit);
+    }
+  }
+}
+
 PrimSpec::ColdData& PrimSpec::ensure_cold_data() {
   if (!cold_data_) cold_data_ = std::make_unique<ColdData>();
   return *cold_data_;

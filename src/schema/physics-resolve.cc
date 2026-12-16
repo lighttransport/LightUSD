@@ -68,6 +68,13 @@ std::string JointBody(const Stage& stage, const std::string& target) {
   return collision;
 }
 
+// An authored joint target that names no defined prim.
+bool TargetUnresolved(const Stage& stage, const std::string& target) {
+  if (target.empty()) return false;
+  const UsdPrim prim = stage.GetPrimAtPath(target);
+  return !prim.IsValid() || !prim.IsDefined();
+}
+
 // Prim types UsdPhysics turns into collision shapes (non-geometric prims
 // with CollisionAPI produce no collider, but still anchor joint bodies).
 bool IsShapeType(const std::string& type) {
@@ -91,7 +98,8 @@ ResolvedPhysics ResolvePhysics(const Stage& stage) {
   const float mpu = static_cast<float>(stage.GetMetersPerUnit());
   std::map<std::string, size_t> merge_index;
 
-  stage.Traverse([&](const UsdPrim& prim) {
+  // Instance proxies included: bodies/colliders inside native instances resolve per instance.
+  stage.TraverseInstanceProxies([&](const UsdPrim& prim) {
     const std::string& type = prim.GetTypeName();
     const std::string path = prim.GetPath().str();
     if (type == "PhysicsScene") {
@@ -141,6 +149,8 @@ ResolvedPhysics ResolvePhysics(const Stage& stage) {
       j.rel1 = FirstTarget(prim, "physics:body1");
       j.body0 = JointBody(stage, j.rel0);
       j.body1 = JointBody(stage, j.rel1);
+      j.target0_unresolved = TargetUnresolved(stage, j.rel0);
+      j.target1_unresolved = TargetUnresolved(stage, j.rel1);
       j.joint_enabled = BoolOr(prim, "physics:jointEnabled", true);
       j.collision_enabled = BoolOr(prim, "physics:collisionEnabled", false);
       j.exclude_from_articulation = BoolOr(prim, "physics:excludeFromArticulation", false);

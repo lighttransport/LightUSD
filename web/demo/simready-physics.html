@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SimReady Physics · LightUSD</title>
+  <link rel="stylesheet" href="./demos.css">
+  <style>
+    body.simready { margin: 0; color: #e7eef3; background: #10161a; font-family: system-ui, sans-serif; }
+    .simready header { display: flex; align-items: baseline; gap: 20px; padding: 16px 24px; border-bottom: 1px solid #34414a; }
+    .simready h1 { margin: 0; font-size: 1.25rem; }
+    .simready a { color: #a9dcd5; }
+    .simready main { display: grid; grid-template-columns: minmax(230px, 300px) minmax(0, 1fr); min-height: calc(100dvh - 61px); }
+    .simready aside { padding: 19px; border-right: 1px solid #34414a; }
+    .simready input[type="search"] { width: 100%; box-sizing: border-box; margin-top: 8px; }
+    .simready input, .simready button { background: #182329; color: inherit; border: 1px solid #43535b; border-radius: 6px; padding: 7px 9px; font: inherit; }
+    .simready button { cursor: pointer; }
+    .simready button[aria-current="true"] { background: #234340; border-color: #79bbb1; }
+    .simready button:disabled { opacity: .45; cursor: default; }
+    .simready .row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .simready #asset-list { display: grid; gap: 5px; padding: 0; list-style: none; max-height: 49vh; overflow: auto; }
+    .simready #asset-list button { display: flex; align-items: center; gap: 9px; text-align: left; width: 100%; overflow-wrap: anywhere; }
+    .simready .asset-thumbnail { display: grid; place-items: center; flex: none; overflow: hidden; width: 40px; height: 40px; border-radius: 4px; background: #10161a; color: #95a8ad; }
+    .simready .asset-thumbnail::before { content: '◇'; grid-area: 1 / 1; }
+    .simready .asset-thumbnail img { grid-area: 1 / 1; position: relative; width: 100%; height: 100%; object-fit: contain; background: #10161a; }
+    .simready small, .simready output, .simready p { color: #adbec9; }
+    .simready .stage { min-width: 0; padding: 20px 24px; }
+    .simready h2 { margin: 0 0 5px; font-size: 1.45rem; overflow-wrap: anywhere; }
+    .simready #viewport { margin: 12px 0; height: clamp(290px, 61vh, 900px); border: 1px solid #394952; border-radius: 10px; overflow: hidden; }
+    .simready canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+    .simready #joint-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin: 12px 0; }
+    .simready #joint-controls label { display: grid; gap: 3px; }
+    .simready [hidden] { display: none !important; }
+    @media (max-width: 700px) {
+      .simready main { grid-template-columns: 1fr; }
+      .simready aside { border-right: 0; border-bottom: 1px solid #34414a; }
+      .simready #asset-list { max-height: 130px; }
+      .simready .stage { padding: 16px; }
+    }
+  </style>
+</head>
+<body class="simready">
+  <header><a href="./index.html">LightUSD demos</a><h1>SimReady Physics</h1></header>
+  <main>
+    <aside aria-label="SimReady catalog">
+      <label for="asset-search">Search NVIDIA assets</label>
+      <input id="asset-search" type="search" placeholder="Name or package ID">
+      <p id="catalog-status" role="status">Loading catalog…</p>
+      <div class="row">
+        <button id="example-drop" disabled>Box</button>
+        <button id="example-joints" disabled>Dishwasher</button>
+        <button id="retry-catalog" hidden>Retry catalog</button>
+      </div>
+      <ul id="asset-list" aria-label="Assets"></ul>
+      <nav class="row" aria-label="Catalog pages">
+        <button id="previous" disabled>Previous</button>
+        <output id="asset-page"></output>
+        <button id="next" disabled>Next</button>
+      </nav>
+    </aside>
+    <section class="stage" aria-label="Interactive USD">
+      <h2 id="asset-name">Interactive USD</h2>
+      <div class="row">
+        <a id="asset-source" href="https://huggingface.co/datasets/nvidia/simready-assets" target="_blank" rel="noopener">NVIDIA SimReady Assets</a>
+        <a href="https://huggingface.co/datasets/nvidia/simready-assets#license" target="_blank" rel="noopener">CC BY 4.0</a>
+      </div>
+      <div id="viewport" aria-label="3D viewport"></div>
+      <div class="row">
+        <button id="fit" disabled>Fit view</button>
+        <label><input id="colliders" type="checkbox" disabled> Show colliders</label>
+        <button id="retry-asset" hidden>Retry asset</button>
+      </div>
+      <p id="asset-status" role="status">Select an asset to load its web preview.</p>
+      <section id="joint-panel" hidden aria-label="Joint posing">
+        <div class="row"><strong>Joint posing</strong><button id="reset-joints">Reset joints</button></div>
+        <div id="joint-controls"></div>
+      </section>
+      <section id="drop-panel" hidden aria-label="MuJoCo drop test">
+        <div class="row"><strong>MuJoCo drop test</strong><button id="play-drop">Drop</button>
+          <button id="reset-drop" disabled>Reset drop</button><output id="drop-time">0.00 s</output></div>
+      </section>
+      <p id="physics-status"></p>
+    </section>
+  </main>
+  <script type="module" src="./src/entries/simready-physics.js"></script>
+</body>
+</html>

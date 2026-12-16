@@ -1,0 +1,29 @@
+#usda 1.0
+# EXPECT-OK
+(
+    doc = "Spatial tendon: mjc:sideSites:indices is parallel to the tendon route (one entry per mjc:path:indices element, -1 = no side site); an actuator may target a tendon."
+    defaultPrim = "World"
+    upAxis = "Z"
+)
+
+def Xform "World"
+{
+    def Xform "p0" {}
+    def Xform "geom" {}
+    def Xform "p1" {}
+    def Xform "side" {}
+
+    def MjcTendon "t"
+    {
+        rel mjc:path = [</World/p0>, </World/geom>, </World/p1>]
+        uniform int[] mjc:path:indices = [0, 1, 2]
+        rel mjc:sideSites = </World/side>
+        uniform int[] mjc:sideSites:indices = [-1, 0, -1]
+        uniform token mjc:type = "spatial"
+    }
+
+    def MjcActuator "a"
+    {
+        rel mjc:target = </World/t>
+    }
+}
