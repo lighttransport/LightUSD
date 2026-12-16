@@ -833,3 +833,61 @@ Tried on gold:
 Also fixed for HIP: `pt_wf2_drain` now carries the megakernel's waves-per-EU
 attribute. It shares trace's out-of-line phases, and without the attribute
 the path program's `trace` grew from 120 to 184 VGPRs.
+
+### WF2 traversal on the RT cores (OptiX), opt-in (2026-12-16)
+
+`LUSDVIEW_CUDA_WF2_HWRT=1` (a build with OptiX: `-DLIGHTUSD_LUSDVIEW_OPTIX=ON
+-DOptiX_ROOT=<optix-dev v9.1.0>`) moves two of WF2's traversals onto the RT
+cores, through OptiX over the scene's IAS:
+
+- **Closest hits of the lean intersect queue:** `__raygen__wf2_closest`
+  writes each hit into the path state, then `pt_wf2_intersect_hw` does the
+  rest of `pt_wf2_intersect_lean`.
+- **Plain shadow rays:** `__raygen__wf2_shadow`, terminating on the first
+  hit.
+
+Scenes with cutouts keep the software kernels, and so do shadow rays in
+scenes with shadow linking. Subsurface walks and the drain tail also stay in
+software. The raygens run in a pipeline of their own, so the preview
+raygen's stack does not size theirs.
+
+Correctness, 16 spp:
+
+- **Shadow visibility:** identical to the software walk (gold differs in
+  the same pixels with and without hardware shadows).
+- **Closest hits:** differ in rounding (OptiX's watertight triangle test), so
+  images differ per pixel but agree statistically. Stress512: image means
+  117.459 and 117.461, 32x32 block means within 0.4/255. Gold: mean
+  relative difference 1.8e-4.
+- **Default path:** byte-identical to the previous build.
+
+GPU time per kernel with `ncu` (RTX 5060 Ti, 512², 1 spp, each kernel
+isolated, so the other process on the GPU does not count):
+
+| gold, 1 spp, ms | software | OptiX |
+|---|---|---|
+| lean intersect | 2.40 | — |
+| shadow | 2.70 | — |
+| OptiX launches (34) | — | 1.19 |
+| `pt_wf2_intersect_hw` | — | 0.26 |
+| shade | 4.67 | 4.72 |
+| render total | 11.10 | 7.59 |
+
+The two traversals cost 1.45 ms instead of 5.10 (3.5x less), and the render
+uses 32% less GPU time. Building the acceleration structures takes 2.15 ms
+once per scene.
+
+Wall time on CUDA node is the opposite: 64 spp ms/spp, best of 3, software
+against OptiX: graph 11.1 vs 26.5, gold 40.1 vs 65.8, bubblegum 55.0 vs 85.9,
+stress512 19.3 vs 39.2. That GPU is shared with another process at 99%.
+After each OptiX launch the GPU sits idle for our process for about 3 ms:
+222 gaps over 0.5 ms with OptiX against 103 without (nsys, gold, 16 spp).
+The software run's gaps come only at the chunk boundaries' stop-flag
+copies. Each OptiX launch apparently yields the time slice to the other
+context. On a GPU of its own that cost should not exist, but this machine
+cannot show it, so the switch stays off by default until a measurement on
+an idle GPU.
+
+VRAM: the GAS and IAS are built whenever an OptiX build attaches to the
+device, beside the software BVH, which the drain and full intersect still
+use.

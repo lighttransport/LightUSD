@@ -5274,6 +5274,31 @@ extern "C" __global__ void LU_WF2_B64 LU_WF2_TRAV_BOUNDS pt_wf2_intersect_lean(L
   luWf2.key[p]=luWf2Key(mats,tri);
   luWf2.kind[p]=LU_WF2_K_SHADE;
 }
+// pt_wf2_intersect_lean after a hardware traversal (CUDA with OptiX:
+// __raygen__wf2_closest wrote the hit into the state): the rest of it.
+extern "C" __global__ void LU_WF2_B64 LU_WF2_TRAV_BOUNDS pt_wf2_intersect_hw(LU_TRACE_KPARAMS){
+  const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
+  if(luWf2.stop[0]||t>=*luWf2.leanCount)return;
+  const unsigned p=luWf2.qLean[t];
+  const int wL=LU_WF2_OFF(L);
+  luWf2Set3(p,wL,luWf2Resolve(luWf2Get3(p,wL),p));
+  const int tri=(int)*luWf2W(p,LU_WF2_OFF(hitTri));
+  *luWf2W(p,LU_WF2_OFF(gsReady))=0u;
+  *luWf2W(p,LU_WF2_OFF(hitGs))=(unsigned)-1;
+  *luWf2W(p,LU_WF2_OFF(stage))=4u;
+  luWf2.key[p]=luWf2Key(mats,tri);
+  luWf2.kind[p]=LU_WF2_K_SHADE;
+}
+// The state words __raygen__wf2_closest reads and writes (OptixWf2Offset
+// order: ro, rd, hitTri, hitInst, hitU, hitV, hitT), written by
+// pt_wf2_hw_offsets (one thread) for the host to read once.
+__device__ unsigned luWf2HwOffsets[8];
+extern "C" __global__ void pt_wf2_hw_offsets(){
+  luWf2HwOffsets[0]=LU_WF2_OFF(ro);luWf2HwOffsets[1]=LU_WF2_OFF(rd);
+  luWf2HwOffsets[2]=LU_WF2_OFF(hitTri);luWf2HwOffsets[3]=LU_WF2_OFF(hitInst);
+  luWf2HwOffsets[4]=LU_WF2_OFF(hitU);luWf2HwOffsets[5]=LU_WF2_OFF(hitV);
+  luWf2HwOffsets[6]=LU_WF2_OFF(hitT);luWf2HwOffsets[7]=0u;
+}
 // The material-sorted shade queue (see LuWf2.key): count, offsets, place.
 // Order inside a bucket follows the atomics; each path's result does not
 // depend on its queue position.

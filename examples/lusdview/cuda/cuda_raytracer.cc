@@ -130,6 +130,17 @@ struct alignas(8) OptixPreviewParams {
   uintptr_t volumes;
   uint32_t numVolumes;
   uint32_t volumePadding;
+  // WF2 traversal (optix_device.cu: __raygen__wf2_*).
+  uintptr_t wf2State;
+  uintptr_t wf2Rec;
+  uintptr_t wf2QLean;
+  uintptr_t wf2LeanCount;
+  uintptr_t wf2QShadow;
+  uintptr_t wf2ShadowCount;
+  uintptr_t wf2Stop;
+  uint32_t wf2Cap;
+  uint32_t wf2Mode;
+  uint32_t wf2Off[kOptixWf2OffsetCount];
 };
 static_assert(sizeof(OptixPreviewParams) == kOptixLaunchParamsBytes,
               "OptiX launch parameter ABI changed");
@@ -719,6 +730,8 @@ void CudaRayTracer::freeScene() {
   F(dOptixInstances_);
   F(dOptixIas_);
   F(dOptixSbt_);
+  F(dOptixWf2Raygen_);
+  F(dOptixWf2Params_);
   optixSbtMissOffset_ = 0;
   optixSbtHitOffset_ = 0;
   optixSbtHitStride_ = 0;
@@ -1005,6 +1018,23 @@ void CudaRayTracer::bindWf2() {
                           "pt_wf2_compact") != CUDA_SUCCESS)
     return;
   wf2Compact_ = compact;
+  // Optional: the lean intersect's finish after a hardware traversal.
+  wf2Hw_ = nullptr;
+  {
+    CUmodule lean = reinterpret_cast<CUmodule>(wfModules_[3]);
+    CUfunction hw = nullptr, offsetsKernel = nullptr;
+    CUdeviceptr offsets = 0;
+    size_t offsetsBytes = 0;
+    if (cuModuleGetFunction(&hw, lean, "pt_wf2_intersect_hw") == CUDA_SUCCESS &&
+        cuModuleGetFunction(&offsetsKernel, lean, "pt_wf2_hw_offsets") == CUDA_SUCCESS &&
+        cuLaunchKernel(offsetsKernel, 1, 1, 1, 1, 1, 1, 0, nullptr, nullptr, nullptr) ==
+            CUDA_SUCCESS &&
+        cuCtxSynchronize() == CUDA_SUCCESS &&
+        cuModuleGetGlobal(&offsets, &offsetsBytes, lean, "luWf2HwOffsets") == CUDA_SUCCESS &&
+        offsetsBytes == sizeof(wf2HwOffsets_) &&
+        cuMemcpyDtoH(wf2HwOffsets_, offsets, sizeof(wf2HwOffsets_)) == CUDA_SUCCESS)
+      wf2Hw_ = hw;
+  }
   static const char* const kSortNames[3] = {"pt_wf2_hist", "pt_wf2_scan", "pt_wf2_scatter"};
   for (int k = 0; k < 3; ++k) {
     CUfunction f = nullptr;
@@ -1198,6 +1228,23 @@ static bool Wf2SortShade(int graphMaterials) {
   return graphMaterials >= 2;
 }
 
+// WF2's closest-hit (lean intersect queue) and plain shadow rays on the
+// RT cores (OptiX: __raygen__wf2_closest/_shadow over the scene's IAS) when
+// the OptiX pipeline and acceleration structures are ready.
+// LUSDVIEW_CUDA_WF2_HWRT=0/1.
+bool CudaRayTracer::wf2HardwareReady() const {
+#if defined(LUSDVIEW_HAVE_OPTIX)
+  static const bool on = [] {
+    const char* e = std::getenv("LUSDVIEW_CUDA_WF2_HWRT");
+    return e && std::atoi(e) != 0;
+  }();
+  return on && wf2Hw_ && optixRuntime_.pipelineReady() && optixIasHandle_ && dOptixSbt_ &&
+         optixSbtHitCount_ > 0;
+#else
+  return false;
+#endif
+}
+
 bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
   CUstream stream = reinterpret_cast<CUstream>(stream_);
   const int tilesX = (w + 7) / 8, tilesY = (h + 7) / 8;
@@ -1291,6 +1338,79 @@ bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
   const uint64_t recFlags = rec + 7u * 2u * cap * 4u;  // record word 7 of each of the 2*cap
   // The shadow program without cutout evaluation when the scene has none.
   const int shadowKernel = sceneMaybeCutouts_ ? 3 : 5;
+  // Hardware traversal: closest hits of the lean queue (scenes without
+  // cutouts, as that queue), and shadow rays without cutouts or links.
+  const bool hwClosest = wf2HardwareReady() && !sceneMaybeCutouts_;
+  const bool hwShadow = hwClosest && !sceneShadowLinked_;
+#if defined(LUSDVIEW_HAVE_OPTIX)
+  const size_t rgHeader = OptixRuntime::sbtRecordHeaderBytes();
+  if (hwClosest) {
+    if (!dOptixWf2Raygen_) {
+      std::vector<uint8_t> records;
+      std::string rgErr;
+      CUdeviceptr d = 0;
+      if (!optixRuntime_.packWf2Raygen(&records, &rgErr) ||
+          !ok(cuMemAlloc(&d, records.size()), "OptiX raygen records") ||
+          !ok(cuMemcpyHtoD(d, records.data(), records.size()), "OptiX raygen records")) {
+        if (d) cuMemFree(d);
+        if (err && err->empty()) *err = "OptiX WF2 raygen records: " + rgErr;
+        return false;
+      }
+      dOptixWf2Raygen_ = static_cast<uintptr_t>(d);
+    }
+    if (!dOptixWf2Params_) {
+      CUdeviceptr d = 0;
+      if (!ok(cuMemAlloc(&d, sizeof(OptixPreviewParams)), "OptiX WF2 params")) return false;
+      dOptixWf2Params_ = static_cast<uintptr_t>(d);
+    }
+    static OptixPreviewParams hp;  // static: the copy below is asynchronous
+    hp = OptixPreviewParams{};
+    hp.traversable = optixIasHandle_;
+    hp.wf2State = static_cast<uintptr_t>(state);
+    hp.wf2Rec = static_cast<uintptr_t>(rec);
+    hp.wf2QLean = static_cast<uintptr_t>(queue[kLean]);
+    hp.wf2LeanCount = static_cast<uintptr_t>(count(kLean));
+    hp.wf2QShadow = static_cast<uintptr_t>(queue[kShadow]);
+    hp.wf2ShadowCount = static_cast<uintptr_t>(count(kShadow));
+    hp.wf2Stop = static_cast<uintptr_t>(stop);
+    hp.wf2Cap = static_cast<uint32_t>(cap);
+    hp.wf2Mode = 1u;
+    for (int i = 0; i < kOptixWf2OffsetCount; ++i) hp.wf2Off[i] = wf2HwOffsets_[i];
+    if (!ok(cuMemcpyHtoDAsync(static_cast<CUdeviceptr>(dOptixWf2Params_), &hp, sizeof(hp),
+                              stream),
+            "OptiX WF2 params"))
+      return false;
+    if (!wf2HwLogged_) {
+      wf2HwLogged_ = true;
+      LOGI("CUDA WF2 traversal on the RT cores (OptiX): closest hit%s",
+           hwShadow ? " and shadow rays" : " (shadow rays: software, the scene links lights)");
+    }
+  }
+  auto optixRaygen = [&](int which, size_t width, const char* what) {
+    std::string e;
+    if (optixRuntime_.launchRaygen(reinterpret_cast<uintptr_t>(stream), dOptixWf2Params_,
+                                   sizeof(OptixPreviewParams), dOptixWf2Raygen_ + which * rgHeader,
+                                   dOptixSbt_, optixSbtMissOffset_, optixSbtHitOffset_,
+                                   optixSbtHitStride_, optixSbtHitCount_,
+                                   static_cast<unsigned>(width), &e))
+      return true;
+    if (err) *err = std::string("CUDA wavefront (wf2): ") + what + ": " + e;
+    return false;
+  };
+#else
+  auto optixRaygen = [&](int, size_t, const char*) { return false; };
+#endif
+  auto intersectLean = [&]() {
+    if (!hwClosest) return launch1d(4, blocks1d, "intersect lean");
+    return optixRaygen(0, cap, "OptiX closest hit") &&
+           ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wf2Hw_), blocks1d, 1, 1, 64, 1, 1, 0,
+                             stream, args, nullptr),
+              "intersect hw");
+  };
+  auto shadowRays = [&]() {
+    if (!hwShadow) return launch1d(shadowKernel, 2 * blocks1d, "shadow");
+    return optixRaygen(1, 2 * cap, "OptiX shadow");
+  };
   auto regen = [&]() {
     return reset(kDead, 1) && compact(kind, kAll, kKindDead, cap, kDead) &&
            launch1d(6, blocks1d, "regen");
@@ -1339,11 +1459,11 @@ bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
            ok(cuLaunchKernel(reinterpret_cast<CUfunction>(wf2Drain_), drainBlocks, 1, 1, 64, 1, 1,
                              0, stream, args, nullptr),
               "drain") &&
-           launch1d(4, blocks1d, "intersect lean") && launch1d(1, blocks1d, "intersect") &&
+           intersectLean() && launch1d(1, blocks1d, "intersect") &&
            reset(kShade, 2) && shadeQueue() &&
            launch1d(2, blocks1d, "shade") &&
            compact(recFlags, kRecEmit | kRecVisible, kRecEmit, 2 * cap, kShadow) &&
-           launch1d(shadowKernel, 2 * blocks1d, "shadow") && regen() && intersectQueues();
+           shadowRays() && regen() && intersectQueues();
   };
   constexpr int kChunk = 4;
   for (int chunk = 0; chunk < (1 << 18); ++chunk) {
@@ -1683,6 +1803,16 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
   }
   for (int b : hs.backMat)
     if (b >= 0) { sceneMaybeCutouts_ = true; break; }
+  // Shadow linking: a shadow ray then skips the instances not linked to
+  // its light (occludedAnyHit), which the hardware shadow traversal does
+  // not do.
+  // (Masks carry a bit per existing light, 32 at most; past 32 a record
+  // carries its light's links-all flag: treated as linked.)
+  sceneShadowLinked_ = hs.numLights > 32;
+  const uint32_t allLights =
+      hs.numLights >= 32 ? 0xffffffffu : (uint32_t{1} << std::max(hs.numLights, 0)) - 1u;
+  for (const Inst& instance : hs.instances)
+    if ((instance.shadowLightMask & allLights) != allLights) { sceneShadowLinked_ = true; break; }
   {
     std::vector<HostGeomPropDesc> desc;
     std::vector<float> values;
