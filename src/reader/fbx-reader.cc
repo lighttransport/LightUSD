@@ -791,6 +791,7 @@ std::shared_ptr<Layer> LoadFBXLayerFromMemory(const std::string& source, const u
 
   auto layer = std::make_shared<Layer>();
   layer->meta().defaultPrim = "World";
+  layer->meta().defaultPrim_set = true;
   layer->meta().upAxis = "Y";
   layer->meta().upAxis_set = true;
   layer->meta().metersPerUnit = 1.0;
@@ -827,6 +828,7 @@ std::shared_ptr<Layer> LoadFBXLayerFromMemory(const std::string& source, const u
     }
     ia::Json mats = ia::Json::array();
     size_t embedded = 0;
+    std::set<std::string> embedded_names;
     for (const FBXMaterial& fm : fbx.materials) {
       ia::Json j{{"name", fm.name.empty() ? std::string("material") : fm.name},
                  {"rgba", ia::Json::array({fm.diffuse[0], fm.diffuse[1], fm.diffuse[2], fm.opacity})}};
@@ -848,6 +850,7 @@ std::shared_ptr<Layer> LoadFBXLayerFromMemory(const std::string& source, const u
             reader.textures[name] = t.embedded;
           }
           file = name;
+          embedded_names.insert(name);
         } else {
           ia::AssetBytes bytes;
           std::string resolved, why;
@@ -893,6 +896,14 @@ std::shared_ptr<Layer> LoadFBXLayerFromMemory(const std::string& source, const u
     if (!ia::GatherTextures(reader, &result, err)) return nullptr;
     material_paths = AuthorImportMaterials(layer.get(), result.payload["materials"]);
     RetainImportAssets(result, layer.get());
+    // Embedded images have no source file: like glTF's, they are written beside
+    // a saved layer under the authored relative path.
+    if (layer->meta().imported_assets && !embedded_names.empty()) {
+      auto assets = std::make_shared<ImportedAssets>(*layer->meta().imported_assets);
+      for (const std::string& name : embedded_names)
+        if (assets->by_identifier.count(name)) assets->generated.insert(name);
+      layer->meta().imported_assets = std::move(assets);
+    }
   }
 
   std::set<std::string> used;

@@ -1195,6 +1195,7 @@ set(LIGHTUSD_C_SOURCES
     c-api/lightusd-c.cc
     c-api/lightusd-c-format.cc
     c-api/lightusd-c-layers.cc
+    sha256.cc
     c-api/lightusd-c-dependencies.cc
     c-api/lightusd-physics-c.cc
     c-api/lightusd-session-c.cc)
@@ -1779,6 +1780,17 @@ if(LIGHTUSD_BUILD_TESTS)
         add_test(NAME core_test_gltf_import_c
             COMMAND test_gltf_import_c ${CMAKE_CURRENT_SOURCE_DIR}/../tests/gltf)
         set_tests_properties(core_test_gltf_import_c PROPERTIES LABELS "gltf")
+    endif()
+    if(LIGHTUSD_WITH_GLTF AND LIGHTUSD_WITH_USDFBX)
+        # Asset localization of imported glTF/FBX (embedded + external textures).
+        add_executable(test_lightusd_localize ../tests/c-api/test_lightusd_localize.cc)
+        target_link_libraries(test_lightusd_localize PRIVATE lightusd_render_c)
+        target_include_directories(test_lightusd_localize PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/localize-test)
+        add_test(NAME core_test_c_api_localize
+            COMMAND test_lightusd_localize ${CMAKE_CURRENT_SOURCE_DIR}/../tests
+                    ${CMAKE_CURRENT_BINARY_DIR}/localize-test)
+        set_tests_properties(core_test_c_api_localize PROPERTIES LABELS "c-api;gltf;fbx")
     endif()
 
     add_executable(test_texture_alias ../tests/core/test_texture_alias.cc)

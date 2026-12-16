@@ -5,6 +5,9 @@
 // layer stitching / sublayer squashing, and layer-stack edit targets.
 
 #include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <fstream>
 #include <cmath>
 #include <map>
 #include <memory>
@@ -20,6 +23,7 @@
 #include "load-usd.hh"
 #include "pcp/prim-index.hh"
 #include "resolver/asset-resolver.hh"
+#include "sha256.hh"
 #include "writer/usdc-writer.hh"
 
 namespace n = lightusd;
@@ -617,5 +621,186 @@ lightusd_status lightusd_stage_recompose(lightusd_stage* stage) {
   stage->stage = std::move(composed);
   stage->warnings = std::move(warn);
   stage->generation.fetch_add(1, std::memory_order_acq_rel);
+  return LIGHTUSD_OK;
+}
+
+// ------------------------------------------------------------
+// Asset localization
+// ------------------------------------------------------------
+namespace {
+
+void JsonEscape(const std::string& in, std::string* out) {
+  *out += '"';
+  for (unsigned char c : in) {
+    if (c == '"' || c == '\\') {
+      *out += '\\';
+      *out += static_cast<char>(c);
+    } else if (c < 0x20) {
+      char buf[8];
+      std::snprintf(buf, sizeof buf, "\\u%04x", c);
+      *out += buf;
+    } else {
+      *out += static_cast<char>(c);
+    }
+  }
+  *out += '"';
+}
+
+std::string LowerExtension(const std::string& path) {
+  std::string base = path;
+  const size_t slash = base.find_last_of("/\\");
+  if (slash != std::string::npos) base = base.substr(slash + 1);
+  const size_t dot = base.find_last_of('.');
+  if (dot == std::string::npos || dot == 0) return "";
+  std::string ext = base.substr(dot);
+  for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  // keep plain extensions only (no "<UDIM>" / "[...]" decorations)
+  for (char ch : ext.substr(1))
+    if (!std::isalnum(static_cast<unsigned char>(ch))) return "";
+  return ext;
+}
+
+std::string BaseName(const std::string& path) {
+  const size_t slash = path.find_last_of("/\\");
+  return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+std::shared_ptr<const std::vector<uint8_t>> AssetBytes(const lightusd_stage* stage,
+                                                       const std::string& path,
+                                                       uint64_t max_bytes) {
+  auto g = stage->generated_assets.find(path);
+  if (g != stage->generated_assets.end() && g->second) return g->second;
+  auto r = stage->import_asset_paths.find(path);
+  if (r != stage->import_asset_paths.end()) {
+    auto b = stage->import_assets.find(r->second);
+    if (b != stage->import_assets.end() && b->second) return b->second;
+  }
+  fs::path file(path);
+  if (file.is_relative()) {
+    if (stage->source_dir.empty()) return nullptr;
+    file = fs::path(stage->source_dir) / file;
+  }
+  std::error_code ec;
+  if (!fs::is_regular_file(file, ec)) return nullptr;
+  const uintmax_t size = fs::file_size(file, ec);
+  if (ec || size > max_bytes) return nullptr;
+  std::ifstream in(file.string(), std::ios::binary);
+  if (!in) return nullptr;
+  auto bytes = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(size));
+  if (size && !in.read(reinterpret_cast<char*>(bytes->data()), static_cast<std::streamsize>(size)))
+    return nullptr;
+  return bytes;
+}
+
+}  // namespace
+
+lightusd_status lightusd_stage_localize_assets(lightusd_stage* stage, const char* prefix,
+                                               int content_addressed, uint64_t max_bytes,
+                                               lightusd_string** report_json) {
+  if (report_json) *report_json = nullptr;
+  lightusd_status st;
+  n::Layer* layer = MutableRoot(stage, &st);
+  if (!layer) return st;
+  std::string dir = prefix ? prefix : "";
+  while (!dir.empty() && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
+  if (dir.find("..") != std::string::npos || (!dir.empty() && (dir[0] == '/' || dir[0] == '\\')))
+    return Fail(LIGHTUSD_ERR_INVALID_ARG, "localize prefix must be a relative path without '..'");
+  if (!max_bytes) max_bytes = 512ull * 1024ull * 1024ull;
+
+  // Authored attribute asset paths (defaults; arrays included).
+  std::set<std::string> paths;
+  auto add = [&](n::StringView p) {
+    if (!p.empty() && p.find("://") == n::StringView::npos) paths.emplace(p.data(), p.size());
+  };
+  stage->stage.Traverse([&](const n::UsdPrim& prim) {
+    for (const std::string& name : prim.GetPropertyNames()) {
+      const n::Value* v = prim.GetPropertyValue(name);
+      if (!v || v->type_id() != n::TypeId::AssetPath) continue;
+      if (v->is_array()) {
+        if (const auto a = v->as_token_array())
+          for (const auto p : *a) add(p);
+      } else if (const auto p = v->as_asset_path()) {
+        add(*p);
+      }
+    }
+    return true;
+  });
+
+  std::map<std::string, std::string> remap;
+  std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>> added;
+  std::set<std::string> taken;
+  std::vector<std::string> missing;
+  std::string json = "{\"assets\":[";
+  bool first = true;
+  for (const std::string& path : paths) {
+    auto bytes = AssetBytes(stage, path, max_bytes);
+    if (!bytes) {
+      missing.push_back(path);
+      continue;
+    }
+    std::string name;
+    if (content_addressed) {
+      name = n::sha256(reinterpret_cast<const char*>(bytes->data()), bytes->size()).substr(0, 32) +
+             LowerExtension(path);
+    } else {
+      const std::string base = BaseName(path);
+      name = base;
+      for (int k = 2; taken.count(name) && added.find((dir.empty() ? "" : dir + "/") + name) == added.end(); ++k) {
+        const size_t dot = base.find_last_of('.');
+        name = (dot == std::string::npos ? base : base.substr(0, dot)) + "_" + std::to_string(k) +
+               (dot == std::string::npos ? "" : base.substr(dot));
+      }
+    }
+    const std::string target = dir.empty() ? name : dir + "/" + name;
+    // the same base name with other bytes must not overwrite
+    if (!content_addressed && added.count(target) && *added[target] != *bytes) {
+      std::string base = BaseName(path), alt;
+      const size_t dot = base.find_last_of('.');
+      for (int k = 2;; ++k) {
+        alt = (dir.empty() ? "" : dir + "/") +
+              (dot == std::string::npos ? base : base.substr(0, dot)) + "_" + std::to_string(k) +
+              (dot == std::string::npos ? "" : base.substr(dot));
+        if (!added.count(alt)) break;
+      }
+      remap[path] = alt;
+      added[alt] = bytes;
+    } else {
+      remap[path] = target;
+      added[target] = bytes;
+    }
+    taken.insert(BaseName(remap[path]));
+    if (!first) json += ',';
+    first = false;
+    json += "{\"from\":";
+    JsonEscape(path, &json);
+    json += ",\"to\":";
+    JsonEscape(remap[path], &json);
+    json += ",\"size\":" + std::to_string(bytes->size()) + "}";
+  }
+  json += "],\"missing\":[";
+  for (size_t i = 0; i < missing.size(); ++i) {
+    if (i) json += ',';
+    JsonEscape(missing[i], &json);
+  }
+  json += "]}";
+
+  if (!remap.empty()) {
+    for (size_t i = 0; i < layer->prim_count(); ++i)
+      if (n::PrimSpec* p = layer->prim_mutable(static_cast<uint32_t>(i))) p->remap_asset_paths(remap);
+    for (const auto& kv : remap) {
+      if (kv.first != kv.second) stage->generated_assets.erase(kv.first);
+    }
+    for (const auto& kv : added) {
+      stage->generated_assets[kv.first] = kv.second;
+      stage->import_asset_paths[kv.first] = kv.first;
+    }
+    RefreshStage(stage);
+  }
+  if (report_json) {
+    lightusd_string* s = new (std::nothrow) lightusd_string();
+    if (!s) return Fail(LIGHTUSD_ERR_OUT_OF_MEMORY, "alloc failed");
+    s->s = std::move(json);
+    *report_json = s;
+  }
   return LIGHTUSD_OK;
 }

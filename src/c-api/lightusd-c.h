@@ -734,6 +734,26 @@ LIGHTUSD_API lightusd_status lightusd_stage_stitch_layer(lightusd_stage* strong,
 LIGHTUSD_API lightusd_status lightusd_stage_squash_sublayers(lightusd_stage* stage,
                                                  lightusd_string** warnings);
 
+/* Make a stage's attribute asset paths (textures) self-contained, e.g. before
+ * saving an imported stage into another directory. Every attribute asset path
+ * authored in the root layer whose bytes are available -- an importer-retained
+ * or generated asset, or a readable file (absolute, or relative to the
+ * directory the stage was loaded or imported from) -- becomes a generated
+ * asset under `prefix` ("tex" -> "tex/<name>"), and the root layer's paths are
+ * rewritten to it. lightusd_stage_save then writes those files beside the
+ * layer (USDZ packages them). Names: content_addressed != 0 uses the first 32
+ * hex digits of the bytes' SHA-256 plus the original extension (identical
+ * images share one file); otherwise the original base name, deduplicated.
+ * URLs ("scheme://") and paths with no bytes are left as they are and listed
+ * as missing. *report_json (optional, owned) is
+ * {"assets":[{"from":..,"to":..,"size":..}],"missing":[..]}. Files larger than
+ * max_bytes (0 = 512 MiB) are reported missing. Prim handles are invalidated. */
+LIGHTUSD_API lightusd_status lightusd_stage_localize_assets(lightusd_stage* stage,
+                                                const char* prefix,
+                                                int content_addressed,
+                                                uint64_t max_bytes,
+                                                lightusd_string** report_json);
+
 /* ------------------------------------------------------------
  * Edit targets: author into one layer of a composed stage's root layer stack
  * ------------------------------------------------------------

@@ -769,6 +769,7 @@ static bool ConvertOBJSceneToLayer(tydra::import_asset::OBJ& obj,
     else if (warn) *warn += why;
   }
   layer->meta().defaultPrim = "World";
+  layer->meta().defaultPrim_set = true;
   layer->meta().upAxis = JsonString(payload, "upAxis", "Z");
   layer->meta().upAxis_set = true;
   if (payload["unsupported"].is_array() && !payload["unsupported"].empty()) {
