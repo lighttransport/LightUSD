@@ -516,18 +516,43 @@ UsdSkel skinning, MaterialX standard_surface (constant and textured), linear
 and cubic BasisCurves, Points, UsdTransform2d, primvar readers, authored
 faceVarying normals, leftHanded orientation, negative scale, holes,
 resetXformStack, references with variants, disk/cylinder/spot lights and
-colour temperature/exposure. A scene picks its render time with layer
+colour temperature/exposure, and combined cases: every UsdPreviewSurface
+texture input on one lit card, a normal map under a rect light, texture alpha
+blended over a textured card, a cut-out with a normal map, emissive next to lit
+surfaces, a metal/dielectric roughness sweep, a four-light rig, a lat-long
+textured dome, a spot cone on a floor, and clamp/black wrapping. A scene picks its render time with layer
 `customLayerData` `usdrecordParityFrame` and a usdrecord `--complexity` with
 `usdrecordParityComplexity` (curves and points need refined drawing). Per-scene
 tolerances and known differences are in `limits.json` under `"scenes"`.
 
 It writes `results.json` and an `index.html` grid. The ctest
 `tool-lusdrender-usdrecord-parity` runs it when `LIGHTUSD_USDRECORD_AOV_ROOT`
-points at such an install and skips otherwise. On the 60 scenes every
-one is within 5 sRGB levels of colour MAE (25 for curves and points), alpha IoU >= 0.99, window depth
-within 2e-4 and primId agreement 1.0, apart from one known difference: Storm
-alpha-blends the data AOVs of translucent fallback-material prims
-(`displayOpacity`).
+points at such an install and skips otherwise.
+
+The default limits, about 1.3 to 2 times the measured worst case on 71 scenes,
+are colour MAE 2 sRGB levels with p99 40 and alpha IoU 0.99, window depth
+median 3e-4 with coverage agreement 0.99, Neye mean angle 0.8 degrees and primId
+agreement 0.998. Scenes over a default carry an override in `limits.json` with
+a `_note`. Known differences from Storm:
+
+- Curves: Storm draws flat ribbons with square ends, lusdrender round tubes
+  shaded facing the camera (colour MAE up to about 19, window depth median
+  about 5e-4 because a tube's front lies nearer than a ribbon).
+- Points: disc edges differ by about one pixel (colour MAE about 16, Neye about
+  6 degrees).
+- Implicit prims: Storm tessellates cylinders, cones and capsules more coarsely
+  than the analytic normals lusdrender uses (Neye about 2.4 degrees).
+- Translucent fallback-material prims (`displayOpacity`): Storm blends them in
+  an order-dependent pass and alpha-blends their Neye.
+- Translucent UsdPreviewSurface prims write no primId in Storm, so pixels under
+  a blended surface report the opaque surface behind it.
+- Glossy reflections of a low-resolution lat-long dome: Storm prefilters a
+  cube map whose mip layout differs from lusdrender's lat-long mips; a shiny
+  sphere reads about 4 levels brighter (colour MAE 2.6 for the scene).
+
+The Storm reference must keep the sign of Neye: upstream Storm stores that AOV
+as UNorm8, which clamps negative components to 0 and fails every scene. The
+lighttransport OpenUSD fork stores it as half float.
 
 Data AOVs follow Storm under `-usdrecordLook`: cut-out holes and translucent
 UsdPreviewSurface prims write no depth, Neye or primId; Neye is the normal
@@ -553,6 +578,15 @@ spots (ShapingAPI cone angle, default 90, and focus exponent); and UsdUVTexture'
 borders in black. In every mode, a mirroring transform (negative determinant)
 keeps the authored front face, and a UsdPreviewSurface `diffuseColor` driven
 by a `UsdPrimvarReader_float3` shades that primvar per corner.
+
+With a textured DomeLight, `-usdrecordLook` lights UsdPreviewSurface as Storm's
+previewSurface shader does: Storm evaluates the dome with the light at the eye,
+so the diffuse term is irradiance x diffuseColor x (1 - F0) x (1 - metallic)
+with no darkening toward the silhouette, and the specular term is the
+prefiltered radiance x (F0 x A + B) from the split-sum table. The prefiltered
+and irradiance lat-long maps are sampled bilinearly in every mode.
+MaterialX standard_surface applies no coat darkening (that input exists only in
+OpenPBR, whose default of 1 was previously applied to standard_surface too).
 
 ### Explicit large-array load limits
 
