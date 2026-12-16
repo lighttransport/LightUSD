@@ -964,7 +964,9 @@ bool HipRayTracer::build(const DrawScene& scene, size_t maxTris,
   HostScene& hs = retained_ ? *retained_ : local;
   if (!BuildHostScene(scene, maxTris, maxInstances, displacementScale, &hs, err,
                       progress, retained_ ? &refitMap_ : nullptr,
-                      textureBudgetBytes_, nullptr, purposeVisibleMask)) {
+                      textureBudgetBytes_, nullptr, purposeVisibleMask,
+                      /*nativePointCarriers=*/true, /*skipGaussianPoints=*/false,
+                      /*wideTexels=*/true)) {
     if (err) *err = "HIP: " + *err;
     retained_.reset();
     return false;

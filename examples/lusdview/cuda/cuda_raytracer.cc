@@ -1583,7 +1583,9 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
   if (!BuildHostScene(scene, maxTris, maxInstances, displacementScale, &hs, err,
                       progress, retained_ ? &refitMap_ : nullptr,
                       textureBudgetBytes_, nullptr,
-                      purposeVisibleMask)) {
+                      purposeVisibleMask,
+                      /*nativePointCarriers=*/true, /*skipGaussianPoints=*/false,
+                      /*wideTexels=*/true)) {
     if (err) *err = "CUDA: " + *err;
     retained_.reset();
     refitMap_ = RefitMap{};

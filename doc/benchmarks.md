@@ -1057,3 +1057,48 @@ Full stress scene (96 4K PNGs, 273 textures, 6.5M tris), HIP, this machine
 Renders are byte-identical (stress512, bubblegum, full stress at 1 spp).
 The serial build's peak RSS on CUDA node was 19.6 GB (CUDA); the workers' float
 working sets add up to ~0.3 GB each.
+
+### Parallel PNG decode, mip sRGB table, wide HDR/16-bit texels (2026-12-16)
+
+Same scene and machine, both builds run back to back under the same load:
+
+| build | load | material discovery | texture pass | peak RSS |
+|---|---|---|---|---|
+| previous (`d27db0226`) | 154 s | 72 s | 53 s | 22.4 GB |
+| this | 92 s | 17 s | 44.5 s | 24.1 GB |
+
+- **Parallel decode.** Material discovery decoded each texture where a
+  material first asked for it, serially (~0.9 s per 4K PNG). A miss now
+  reserves its draw slot and hands read + decode to a worker pool
+  (`LUSDVIEW_TEXTURE_THREADS`); results are settled in request order before
+  anything reads pixels or the decoder budget changes, so slot ids and budget
+  decisions are exactly the serial ones. `TextureDecoder::Decode` is split
+  into `DecodeUnadmitted` (thread-safe) + `Admit` (serial budget charge). Not
+  used for `.usdz` or a hard `--texture-budget-mb` (a rejected texture would
+  already own a slot); files whose header doesn't read stay serial. MaterialX
+  colorspace-override copies of a pending texture get their slot at once and
+  are built when the source settles (`MaterialXPendingTextures`).
+- **sRGB table in textools mips.** The sRGB-aware mip builder linearized every
+  base texel with `powf`; 8-bit input has 256 values, so a table from the same
+  expressions gives the same floats.
+- Renders are byte-identical (full stress, stress512, graph). Peak RSS rises
+  ~1.7 GB from decodes in flight.
+
+**Wide texels (CUDA/HIP).** The RT texture table stored everything as RGBA8:
+HDR textures were clamped to 1 and sRGB-encoded on the CPU, 16-bit PNGs were
+narrowed at decode. Now (`wideTexels`, CUDA and HIP only; other backends keep
+RGBA8):
+
+- HDR: half floats, linear, unclamped; 16-bit: the source unorm16 texels with
+  their sRGB flag. The kernel converts at fetch (`sampleTexLevelWide`; format
+  in `TexDesc::srgb` bits 4..7, layout unchanged).
+- Mips are box-filtered in linear light and stored as half (HDR textures had
+  no RT mips before).
+- The decoder keeps a 16-bit copy (`TextureDecodeOptions::keep_16bit`,
+  `DrawTextureCPU::rgba16`), dropped if the image is resized.
+
+8-bit-only scenes are byte-identical with unchanged speed (HIP and CUDA).
+Gold and bubblegum (ACEScg EXR walls/floor) change by 0.2% mean, max 0.004 /
+0.037, and run 2-3% slower on CUDA (8-byte texels, trilinear over the new
+mips). A 16-bit PNG emissive test reads 300/65535 where the old path read the
+rounded 1/255.

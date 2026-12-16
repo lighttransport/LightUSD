@@ -1768,7 +1768,8 @@ bool EvaluateMaterialXStringToLightRtVolumeWithBaseDir(
 
 
 void BakeMaterialXGraphTextures(DrawMaterialCPU* mat, DrawScene* scene,
-                                bool flipLoadedImages) {
+                                bool flipLoadedImages,
+                                const MaterialXPendingTextures* pending) {
   if (!mat || !scene || mat->materialXNodeGraphJson.empty()) return;
   if (!mat->materialXGraph.valid) {
     std::string compileError;
@@ -1943,6 +1944,8 @@ void BakeMaterialXGraphTextures(DrawMaterialCPU* mat, DrawScene* scene,
     if (MaterialXGraphColorSpaceSupported(node.colorSpaceToken) &&
         node.textureId >= 0 &&
         static_cast<size_t>(node.textureId) < scene->textures.size()) {
+      const long long pendingBytes =
+          pending ? pending->pendingBytes(node.textureId) : -1;
       const bool sampledSrgb =
           scene->textures[static_cast<size_t>(node.textureId)].srgb;
       node.colorSpaceTransferCorrection = MaterialXGraphTransferCorrection(
@@ -1955,12 +1958,26 @@ void BakeMaterialXGraphTextures(DrawMaterialCPU* mat, DrawScene* scene,
         const auto key = std::make_pair(node.textureId,
                                         node.colorSpaceTransferCorrection);
         auto cached = overrideTextures.find(key);
+        constexpr size_t kOverrideMaxBytes = 64u << 20;
+        if (cached == overrideTextures.end() && pendingBytes >= 0) {
+          if (static_cast<size_t>(pendingBytes) <= kOverrideMaxBytes) {
+            // Decoding can only shrink the image, so this build will fit.
+            const int derivedId = static_cast<int>(scene->textures.size());
+            scene->textures.emplace_back();
+            pending->deferDerived(derivedId, node.textureId,
+                                  node.colorSpaceTransferCorrection,
+                                  kOverrideMaxBytes);
+            cached = overrideTextures.emplace(key, derivedId).first;
+          } else {
+            pending->settle(node.textureId);
+          }
+        }
         if (cached == overrideTextures.end()) {
           DrawTextureCPU derived;
           int derivedId = -1;
           if (MaterialXBuildTransferOverrideTexture(
                   scene->textures[static_cast<size_t>(node.textureId)],
-                  node.colorSpaceTransferCorrection, 64u << 20, &derived)) {
+                  node.colorSpaceTransferCorrection, kOverrideMaxBytes, &derived)) {
             derivedId = static_cast<int>(scene->textures.size());
             scene->textures.push_back(std::move(derived));
           }

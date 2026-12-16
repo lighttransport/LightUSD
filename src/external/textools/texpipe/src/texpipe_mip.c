@@ -228,6 +228,31 @@ tp_result tp_build_mips(const tir_allocator *a, const tir_image_view *faces,
                                                     (size_t)base->height * 4 *
                                                     sizeof(float));
                 if (!lin_base) { tp_dealloc(a, base3); tp_mip_chain_free(a, out); return TP_ERROR_OUT_OF_MEMORY; }
+                if (base->type == TIR_U8) {
+                    /* 8-bit input has 256 values: a table from the same
+                     * expressions gives the same floats without a powf per
+                     * texel. */
+                    float lin_lut[256], unit_lut[256];
+                    int i;
+                    for (i = 0; i < 256; ++i) {
+                        unit_lut[i] = (float)i / 255.0f;
+                        lin_lut[i] = tp_srgb_to_linear(unit_lut[i]);
+                    }
+                    const size_t stride = base->row_stride_bytes
+                                              ? base->row_stride_bytes
+                                              : (size_t)base->width * 4;
+                    for (by = 0; by < base->height; ++by) {
+                        const uint8_t *row = (const uint8_t *)base->data +
+                                             (size_t)by * stride;
+                        float *o = lin_base + (size_t)by * base->width * 4;
+                        for (bx = 0; bx < base->width; ++bx, row += 4, o += 4) {
+                            o[0] = lin_lut[row[0]];
+                            o[1] = lin_lut[row[1]];
+                            o[2] = lin_lut[row[2]];
+                            o[3] = unit_lut[row[3]];
+                        }
+                    }
+                } else
                 for (by = 0; by < base->height; ++by)
                     for (bx = 0; bx < base->width; ++bx) {
                         size_t o = ((size_t)by * base->width + bx) * 4;

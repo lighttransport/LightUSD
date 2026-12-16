@@ -2736,6 +2736,52 @@ int main() {
     std::fprintf(stderr, "shared RT identical-texture deduplication is incorrect\n");
     return 1;
   }
+  // Wide texels (CUDA/HIP): a 16-bit source keeps its unorm16 texels and sRGB
+  // flag at level 0, mips are linear half; HDR is half throughout, unclamped.
+  {
+    auto halfAt = [](const lusdview::HostTextureTable& t, size_t byte) {
+      return uint16_t(t.texels[byte] | (t.texels[byte + 1] << 8));
+    };
+    lusdview::DrawTextureCPU tex16 = mipTexture;
+    tex16.mipImages.clear();
+    tex16.image.width = tex16.image.height = 2;
+    tex16.image.data.assign(2 * 2 * 4, 1);
+    tex16.srgb = true;
+    tex16.rgba16 = {0, 0, 0, 65535, 65535, 65535, 65535, 65535,
+                    0, 0, 0, 65535, 65535, 65535, 65535, 65535};
+    lusdview::DrawTextureCPU hdr = tex16;
+    hdr.rgba16.clear();
+    hdr.isHDR = true;
+    hdr.hdrRGB.assign(2 * 2 * 3, 4.0f);
+    hdr.image.data.assign(2 * 2 * 4, 255);
+    lusdview::DrawMaterialCPU twoMaterial = mipMaterial;
+    twoMaterial.baseColorTex = 1;
+    lusdview::HostTextureTable wide;
+    lusdview::BuildHostTextureTable({tex16, hdr}, {mipMaterial, twoMaterial},
+                                    &wide, nullptr, 0, /*wideTexels=*/true);
+    const int fmt16 = lusdview::kTexFmtRgba16 << 4;
+    const int fmtHalf = lusdview::kTexFmtRgba16F << 4;
+    if (wide.textures.size() != 4 || wide.texels.size() != 2 * 40 ||
+        wide.textures[0].srgb != (fmt16 | 1) ||
+        wide.textures[1].srgb != fmtHalf || wide.textures[1].width != 1 ||
+        wide.textures[0].mipCount != 2 || wide.textures[0].firstMip != 1 ||
+        halfAt(wide, 8) != 65535 ||                       // texel 1 red, unorm16
+        halfAt(wide, 32) != 0x3800 ||                     // mip: mean of 0 and 1
+        halfAt(wide, 38) != 0x3c00 ||                     // mip alpha 1.0
+        wide.textures[2].srgb != fmtHalf ||
+        halfAt(wide, size_t(wide.textures[2].offset)) != 0x4400 ||  // 4.0
+        halfAt(wide, size_t(wide.textures[3].offset)) != 0x4400) {
+      std::fprintf(stderr, "shared RT wide (HDR/16-bit) texel packing is incorrect\n");
+      return 1;
+    }
+    lusdview::HostTextureTable narrow;
+    lusdview::BuildHostTextureTable({tex16}, {mipMaterial}, &narrow);
+    if (narrow.textures.empty() || narrow.textures[0].srgb != 1 ||
+        narrow.texels.size() != 2 * 2 * 4) {
+      std::fprintf(stderr, "8-bit RT texture packing changed without wideTexels\n");
+      return 1;
+    }
+  }
   // The same image bound as sRGB colour and as linear data shares its texels:
   // a second descriptor chain (own sRGB flag and mip links), no second copy.
   lusdview::DrawTextureCPU srgbTexture = mipTexture;

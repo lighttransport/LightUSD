@@ -1052,6 +1052,10 @@ struct DrawTextureCPU {
   // image field is a tonemapped RGBA8 fallback when a backend cannot use it.
   std::vector<float> hdrRGB;
   bool isHDR{false};
+  // Full-precision RGBA16 copy of a 16-bit integer source (same extent as
+  // `image`, which holds the narrowed RGBA8). Backends that sample 16-bit
+  // texels directly use it; everything else ignores it.
+  std::vector<uint16_t> rgba16;
   std::string assetIdentifier;  // Tydra TextureImage::asset_identifier, if known
   bool deferredDecode{false};  // slot exists; pixels arrive asynchronously
   bool inferSrgb{false};       // Resolve automatic colorspace when decoding.
@@ -1176,6 +1180,7 @@ inline bool MaterialXBuildTransferOverrideTexture(const DrawTextureCPU& src,
   }
   *out = src;
   out->mipImages.clear();
+  out->rgba16.clear();  // the override applies to the 8-bit texels only
   out->srgb = true;
   out->assetIdentifier = src.assetIdentifier + "#cs" + std::to_string(correction);
   uint8_t* px = out->image.data.data();

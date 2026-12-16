@@ -163,7 +163,15 @@ void BuildHostTextureTable(const std::vector<DrawTextureCPU>& sourceTextures,
                            const std::vector<DrawMaterialCPU>& materials,
                            HostTextureTable* out,
                            const std::vector<DrawLightCPU>* lights = nullptr,
-                           size_t maxTexelBytes = 0);
+                           size_t maxTexelBytes = 0,
+                           bool wideTexels = false);
+
+// Texel formats, stored in HostTextureDesc::srgb bits 4..7 (bit 0 stays the
+// sRGB transfer flag). Only the shared CUDA/HIP kernel decodes the wide ones,
+// so only those backends ask BuildHostTextureTable for them.
+constexpr int kTexFmtRgba8 = 0;    // 4 bytes/texel
+constexpr int kTexFmtRgba16 = 1;   // unorm16 x4, 8 bytes/texel
+constexpr int kTexFmtRgba16F = 2;  // half x4 (linear), 8 bytes/texel
 
 // Build camera-independent solid approximations for Points and Curves. RT
 // backends consume these; raster backends retain the original carriers and
@@ -280,7 +288,10 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
                     bool nativePointCarriers = true,
                     // Leave Gaussian carriers out (traced separately by the
                     // Cycles splat kernel, --gsplat-kernel cycles).
-                    bool skipGaussianPoints = false);
+                    bool skipGaussianPoints = false,
+                    // Pack HDR and 16-bit sources as wide texels (see
+                    // kTexFmtRgba16*), converted at texel fetch.
+                    bool wideTexels = false);
 
 // Re-pose `hs` in place from `scene`'s CURRENT vertex data: rewrite tris/nrms
 // in the recorded leaf order, then refit every BLAS/TLAS node bound over the

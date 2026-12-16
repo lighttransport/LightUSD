@@ -237,6 +237,52 @@ __device__ __noinline__ float mtlxCorrectTransfer1(float x,int correction){
   else {float gamma=transfer==2?2.2f:(transfer==3?1.8f:(transfer==4?2.4f:(563.f/256.f)));y=powf(a,gamma);}
   return copysignf(y,x);
 }
+// IEEE half bits -> float (normals, subnormals, inf/nan), for wide texels.
+__device__ __forceinline__ float luHalfToFloat(unsigned h){
+  const unsigned s=(h&0x8000u)<<16, e=(h>>10)&31u, m=h&1023u;
+  if (e==0u) { const float f=(float)m*(1.f/16777216.f); return s?-f:f; }
+  return __uint_as_float(s|(e==31u?(0x7f800000u|(m<<13)):(((e+112u)<<23)|(m<<13))));
+}
+// Wide texels (HDR / 16-bit sources), 8 bytes each as two 32-bit words:
+// unorm16 (format 1) or half (format 2). The colour transfer is applied here,
+// at fetch, instead of when the texture was packed. Kept out of line so the
+// RGBA8 path below is unchanged.
+__device__ __noinline__ F4 sampleTexLevelWide(LU_DEV const unsigned char* texels, LU_DEV const TexDesc* td,
+                                 float u, float v, int transferCorrection){
+  float su=wrapCoord(u,td->wrapS)*(td->width-1);
+  float sv=wrapCoord(v,td->wrapT)*(td->height-1);
+  int x0=(int)floorf(su), y0=(int)floorf(sv);
+  int x1=(x0+1<td->width)?(x0+1):(td->width-1);
+  int y1=(y0+1<td->height)?(y0+1):(td->height-1);
+  float tx=su-x0, ty=sv-y0;
+  LU_DEV const unsigned* r0=(LU_DEV const unsigned*)(texels+td->offset)+(y0*td->width)*2;
+  LU_DEV const unsigned* r1=(LU_DEV const unsigned*)(texels+td->offset)+(y1*td->width)*2;
+  const unsigned a0=r0[x0*2],a1=r0[x0*2+1],b0=r0[x1*2],b1=r0[x1*2+1];
+  const unsigned e0=r1[x0*2],e1=r1[x0*2+1],f0=r1[x1*2],f1=r1[x1*2+1];
+  F4 c00,c10,c01,c11;
+  if ((td->srgb>>4)==1) {
+#define LU_TEXEL_U16(lo,hi) mk4((float)((lo)&65535u)*(1.f/65535.f),(float)((lo)>>16)*(1.f/65535.f),(float)((hi)&65535u)*(1.f/65535.f),(float)((hi)>>16)*(1.f/65535.f))
+    c00=LU_TEXEL_U16(a0,a1); c10=LU_TEXEL_U16(b0,b1); c01=LU_TEXEL_U16(e0,e1); c11=LU_TEXEL_U16(f0,f1);
+#undef LU_TEXEL_U16
+    if (td->srgb&1) {
+#define LU_TEXEL_LIN(c) c.x=srgbToLinear(c.x); c.y=srgbToLinear(c.y); c.z=srgbToLinear(c.z)
+      LU_TEXEL_LIN(c00); LU_TEXEL_LIN(c10); LU_TEXEL_LIN(c01); LU_TEXEL_LIN(c11);
+#undef LU_TEXEL_LIN
+    }
+  } else {
+#define LU_TEXEL_F16(lo,hi) mk4(luHalfToFloat((lo)&65535u),luHalfToFloat((lo)>>16),luHalfToFloat((hi)&65535u),luHalfToFloat((hi)>>16))
+    c00=LU_TEXEL_F16(a0,a1); c10=LU_TEXEL_F16(b0,b1); c01=LU_TEXEL_F16(e0,e1); c11=LU_TEXEL_F16(f0,f1);
+#undef LU_TEXEL_F16
+  }
+  if (transferCorrection!=0) {
+#define LU_TEXEL_TC(c) c.x=mtlxCorrectTransfer1(c.x,transferCorrection); c.y=mtlxCorrectTransfer1(c.y,transferCorrection); c.z=mtlxCorrectTransfer1(c.z,transferCorrection)
+    LU_TEXEL_TC(c00); LU_TEXEL_TC(c10); LU_TEXEL_TC(c01); LU_TEXEL_TC(c11);
+#undef LU_TEXEL_TC
+  }
+  F4 a=mk4(c00.x+(c10.x-c00.x)*tx,c00.y+(c10.y-c00.y)*tx,c00.z+(c10.z-c00.z)*tx,c00.w+(c10.w-c00.w)*tx);
+  F4 b=mk4(c01.x+(c11.x-c01.x)*tx,c01.y+(c11.y-c01.y)*tx,c01.z+(c11.z-c01.z)*tx,c01.w+(c11.w-c01.w)*tx);
+  return mk4(a.x+(b.x-a.x)*ty,a.y+(b.y-a.y)*ty,a.z+(b.z-a.z)*ty,a.w+(b.w-a.w)*ty);
+}
 __device__ __noinline__ F4 sampleTexLevel(LU_DEV const unsigned char* texels, LU_DEV const TexDesc* td,
                              float u, float v, int transferCorrection){
   float su=wrapCoord(u,td->wrapS)*(td->width-1);
@@ -306,7 +352,15 @@ __device__ __noinline__ F4 sampleTexRGBAFallbackLod(LU_DEV const unsigned char* 
   int id1=l1==0?baseId:td->firstMip+l1-1;
   LU_DEV const TexDesc* t0=&tex[id0];
   LU_DEV const TexDesc* t1=&tex[id1];
-  F4 a=sampleTexLevel(texels,t0,u,v,transferCorrection), b=sampleTexLevel(texels,t1,u,v,transferCorrection);
+  // Wide (HDR / 16-bit) chains are wide at every level.
+  F4 a,b;
+  if (t0->srgb>>4) {
+    a=sampleTexLevelWide(texels,t0,u,v,transferCorrection);
+    b=sampleTexLevelWide(texels,t1,u,v,transferCorrection);
+  } else {
+    a=sampleTexLevel(texels,t0,u,v,transferCorrection);
+    b=sampleTexLevel(texels,t1,u,v,transferCorrection);
+  }
   float f=cl-floorf(cl);
   return mk4(a.x+(b.x-a.x)*f,a.y+(b.y-a.y)*f,a.z+(b.z-a.z)*f,a.w+(b.w-a.w)*f);
 }

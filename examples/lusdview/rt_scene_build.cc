@@ -827,11 +827,43 @@ uint32_t RtLightCollectionMaskForPath(
   return mask;
 }
 
+// IEEE half bits for a float, round to nearest even; overflow saturates to
+// the largest finite half (texels are radiometric values, never infinities).
+static uint16_t FloatToHalfBits(float f) {
+  uint32_t x;
+  std::memcpy(&x, &f, sizeof(x));
+  const uint32_t sign = (x >> 16) & 0x8000u;
+  x &= 0x7fffffffu;
+  if (x > 0x7f800000u) return 0;              // NaN -> 0
+  if (x >= 0x477ff000u) return uint16_t(sign | 0x7bffu);  // >= 65520 -> max
+  if (x < 0x38800000u) {                       // half subnormal or zero
+    if (x < 0x33000000u) return uint16_t(sign);
+    const uint32_t m = (x & 0x7fffffu) | 0x800000u;
+    const int shift = 126 - int(x >> 23);      // 14..24
+    const uint32_t q = m >> shift, r = m & ((1u << shift) - 1u);
+    const uint32_t half = 1u << (shift - 1);
+    return uint16_t(sign | (q + (r > half || (r == half && (q & 1u)))));
+  }
+  const uint32_t base = ((x >> 13) - 0x1c000u);  // rebias exponent
+  const uint32_t r = x & 0x1fffu;
+  return uint16_t(sign | (base + (r > 0x1000u || (r == 0x1000u && (base & 1u)))));
+}
+
+// A texture whose full-precision texels are retained: linear float HDR, or a
+// 16-bit integer source. Both must match the RGBA8 fallback's extent.
+static bool WideTexelSource(const DrawTextureCPU& tex) {
+  if (tex.isPtex || tex.isUdim || tex.image.width <= 0 || tex.image.height <= 0)
+    return false;
+  const size_t n = size_t(tex.image.width) * size_t(tex.image.height);
+  if (tex.isHDR) return tex.hdrRGB.size() == n * 3u;
+  return tex.rgba16.size() == n * 4u;
+}
+
 void BuildHostTextureTable(const std::vector<DrawTextureCPU>& sourceTextures,
                            const std::vector<DrawMaterialCPU>& materials,
                            HostTextureTable* out,
                            const std::vector<DrawLightCPU>* lights,
-                           size_t maxTexelBytes) {
+                           size_t maxTexelBytes, bool wideTexels) {
   if (!out) return;
   *out = HostTextureTable{};
   out->matTex.assign(
@@ -903,7 +935,7 @@ void BuildHostTextureTable(const std::vector<DrawTextureCPU>& sourceTextures,
   };
   int levelSkip = 0;
   if (maxTexelBytes > 0) {
-    struct LevelPlan { int width, height, levels; };
+    struct LevelPlan { int width, height, levels, texelBytes = 4; };
     std::unordered_map<uint64_t, LevelPlan> planned;
     for (size_t ti = 0; ti < sourceTextures.size(); ++ti) {
       const DrawTextureCPU& tex = sourceTextures[ti];
@@ -918,6 +950,12 @@ void BuildHostTextureTable(const std::vector<DrawTextureCPU>& sourceTextures,
           !tex.image.data.empty() ? tex.image.data : tex.compressed.data;
       uint64_t key = sampledKey(w, h, src);
       if (tex.isHDR) key ^= tex.srgb ? 0x5bd1e995ull : 0x27d4eb2full;  // packed per encoding
+      if (wideTexels && WideTexelSource(tex)) {
+        int levels = 1;
+        for (int e = std::max(w, h); e > 1; e /= 2) ++levels;
+        planned.emplace(key ^ 0x9e3779b97f4a7c15ull, LevelPlan{w, h, levels, 8});
+        continue;
+      }
       planned.emplace(key, LevelPlan{w, h, 1 + static_cast<int>(stored)});
     }
     auto bytesAt = [&](int skip) {
@@ -927,7 +965,7 @@ void BuildHostTextureTable(const std::vector<DrawTextureCPU>& sourceTextures,
         const int last = std::max(t.levels - 1, skip);
         for (int level = skip; level <= last; ++level)
           total += size_t(std::max(1, t.width >> level)) *
-                   size_t(std::max(1, t.height >> level)) * 4u;
+                   size_t(std::max(1, t.height >> level)) * size_t(t.texelBytes);
       }
       return total;
     };
@@ -1116,6 +1154,101 @@ void BuildHostTextureTable(const std::vector<DrawTextureCPU>& sourceTextures,
     }
     return id;
   };
+  // HDR and 16-bit sources as wide texels: the base level keeps the source
+  // encoding (half linear, or unorm16 with its sRGB flag) and the kernel
+  // converts at fetch; mips are box-filtered in linear light and stored as
+  // half. Nothing is clamped to 1 or narrowed to 8 bits.
+  size_t wideTextures = 0;
+  auto appendWide = [&](const DrawTextureCPU& tex, const light3d::Image& image,
+                        int skip) -> int {
+    const int w0 = image.width, h0 = image.height;
+    const size_t n0 = size_t(w0) * size_t(h0);
+    const bool hdr = tex.isHDR;
+    std::vector<float> lin(n0 * 4u);  // linear RGBA of the current level
+    for (size_t i = 0; i < n0; ++i) {
+      for (int c = 0; c < 3; ++c) {
+        float v;
+        if (hdr) {
+          v = tex.hdrRGB[i * 3u + size_t(c)];
+          if (!std::isfinite(v)) v = 0.0f;
+        } else {
+          v = float(tex.rgba16[i * 4u + size_t(c)]) * (1.0f / 65535.0f);
+          if (tex.srgb)
+            v = v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
+        }
+        lin[i * 4u + size_t(c)] = v;
+      }
+      lin[i * 4u + 3] = hdr ? (image.data.size() == n0 * 4u
+                                   ? float(image.data[i * 4u + 3]) / 255.0f : 1.0f)
+                            : float(tex.rgba16[i * 4u + 3]) * (1.0f / 65535.0f);
+    }
+    struct Level { int w, h, fmt, srgb; std::vector<uint16_t> data; };
+    std::vector<Level> levels;
+    int w = w0, h = h0;
+    for (int level = 0;; ++level) {
+      if (level >= skip) {
+        Level l{w, h, kTexFmtRgba16F, 0, {}};
+        if (level == 0 && !hdr) {  // the untouched source
+          l.fmt = kTexFmtRgba16;
+          l.srgb = tex.srgb ? 1 : 0;
+          l.data = tex.rgba16;
+        } else {
+          l.data.resize(lin.size());
+          for (size_t i = 0; i < lin.size(); ++i) l.data[i] = FloatToHalfBits(lin[i]);
+        }
+        levels.push_back(std::move(l));
+      }
+      if (w == 1 && h == 1) break;
+      const int nw = std::max(1, w / 2), nh = std::max(1, h / 2);
+      std::vector<float> next(size_t(nw) * size_t(nh) * 4u);
+      for (int y = 0; y < nh; ++y)
+        for (int x = 0; x < nw; ++x)
+          for (int c = 0; c < 4; ++c) {
+            float sum = 0.0f;
+            for (int dy = 0; dy < 2; ++dy)
+              for (int dx = 0; dx < 2; ++dx) {
+                const int sx = std::min(2 * x + dx, w - 1);
+                const int sy = std::min(2 * y + dy, h - 1);
+                sum += lin[(size_t(sy) * size_t(w) + size_t(sx)) * 4u + size_t(c)];
+              }
+            next[(size_t(y) * size_t(nw) + size_t(x)) * 4u + size_t(c)] = sum * 0.25f;
+          }
+      lin.swap(next);
+      w = nw;
+      h = nh;
+    }
+    size_t payloadBytes = 0;
+    for (const Level& l : levels) payloadBytes += l.data.size() * sizeof(uint16_t);
+    if (maxTexelBytes > 0 &&
+        (payloadBytes > maxTexelBytes ||
+         out->texels.size() > maxTexelBytes - payloadBytes)) {
+      budgetRejected = true;
+      return -1;
+    }
+    if (out->texels.size() + payloadBytes >
+        static_cast<size_t>(std::numeric_limits<int>::max()))
+      return -1;
+    const int id = static_cast<int>(out->textures.size());
+    for (size_t level = 0; level < levels.size(); ++level) {
+      const Level& l = levels[level];
+      HostTextureDesc td;
+      td.offset = static_cast<int>(out->texels.size());
+      td.width = l.w;
+      td.height = l.h;
+      td.wrapS = tex.wrapS;
+      td.wrapT = tex.wrapT;
+      td.srgb = l.srgb | (l.fmt << 4);
+      td.mipCount = static_cast<int>(levels.size() - level);
+      td.firstMip = td.mipCount > 1 ? id + static_cast<int>(level) + 1 : -1;
+      for (int& layer : td.udimLayer) layer = -1;
+      const uint8_t* bytes = reinterpret_cast<const uint8_t*>(l.data.data());
+      out->texels.insert(out->texels.end(), bytes,
+                         bytes + l.data.size() * sizeof(uint16_t));
+      out->textures.push_back(td);
+    }
+    ++wideTextures;
+    return id;
+  };
   for (size_t ti = 0; ti < sourceTextures.size(); ++ti) {
     if (!used[ti]) {
       ++skippedUnused;
@@ -1174,6 +1307,14 @@ void BuildHostTextureTable(const std::vector<DrawTextureCPU>& sourceTextures,
       // rendered ~0.5x). Pack the retained linear floats instead, encoded the
       // way this descriptor decodes them (sRGB curve when td.srgb, else
       // linear). Values above 1 still clamp: RT texels are 8-bit.
+      if (wideTexels && WideTexelSource(tex) && image == sourceImage) {
+        const int id = appendWide(tex, *image, levelSkip);
+        if (id >= 0 || budgetRejected) {
+          if (budgetRejected) { ++skippedBudget; budgetRejected = false; }
+          out->sourceToTable[ti] = id;
+          continue;
+        }
+      }
       light3d::Image hdrPacked;
       static const std::vector<light3d::Image> kNoMips;
       if (tex.isHDR && !tex.isPtex && image->width > 0 && image->height > 0 &&
@@ -1273,10 +1414,10 @@ void BuildHostTextureTable(const std::vector<DrawTextureCPU>& sourceTextures,
   }
   LOGD("RT texture table: %zu source texture(s), %zu descriptor(s), %.2f MiB "
        "packed, skipped %zu unused / %zu budget-rejected source texture(s), "
-       "deduplicated %zu%s",
+       "deduplicated %zu, %zu wide (HDR/16-bit)%s",
        sourceTextures.size(), out->textures.size(),
        static_cast<double>(out->texels.size()) / (1024.0 * 1024.0),
-       skippedUnused, skippedBudget, deduplicated,
+       skippedUnused, skippedBudget, deduplicated, wideTextures,
        maxTexelBytes ? (" (budget " +
                         std::to_string(maxTexelBytes / (1024.0 * 1024.0)) +
                         " MiB)").c_str()
@@ -1673,7 +1814,7 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
                     size_t textureBudgetBytes,
                     const std::vector<uint8_t>* meshVisible,
                     uint32_t purposeVisibleMask, bool nativePointCarriers,
-                    bool skipGaussianPoints) {
+                    bool skipGaussianPoints, bool wideTexels) {
   if (refitOut) {
     refitOut->valid = false;
     refitOut->meshes.clear();
@@ -2301,7 +2442,7 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
                        0.0f);
   HostTextureTable textureTable;
   BuildHostTextureTable(scene.textures, scene.materials, &textureTable,
-                        &scene.lights, textureBudgetBytes);
+                        &scene.lights, textureBudgetBytes, wideTexels);
   // Runtime domes are baked directly to IBL data and therefore have no entry
   // in DrawScene::textures. Append their compact RGBE latlong here so CUDA/HIP
   // can render HDR misses/reflections without duplicating the float cubemap.

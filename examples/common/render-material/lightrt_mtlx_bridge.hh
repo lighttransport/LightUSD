@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <cstdint>
 #include <string>
@@ -94,8 +95,22 @@ void MakeConstantOpenPBRMaterial(DrawMaterialCPU* mat);
 // texture table when Tydra did not extract a direct slot. The retained graph
 // IR is also packed separately for descriptor-indexed runtime evaluation; this
 // bake remains the raster/legacy compatibility path.
+// Hooks for a loader that decodes textures in the background. A texture the
+// loader still owns has no pixels yet; the transfer-override copy below needs
+// them, so its slot is reserved now and built by the loader at settle time.
+struct MaterialXPendingTextures {
+  // Upper bound on the RGBA8 bytes of a texture still being decoded, or -1 if
+  // the texture is final (pixels present, srgb settled).
+  std::function<long long(int textureId)> pendingBytes;
+  std::function<void(int textureId)> settle;  // make it final now
+  // Build MaterialXBuildTransferOverrideTexture(src, correction, maxBytes)
+  // into slot `derivedId` once `src` is final.
+  std::function<void(int derivedId, int src, int correction, size_t maxBytes)>
+      deferDerived;
+};
 void BakeMaterialXGraphTextures(DrawMaterialCPU* mat, DrawScene* scene,
-                                bool flipLoadedImages = false);
+                                bool flipLoadedImages = false,
+                                const MaterialXPendingTextures* pending = nullptr);
 
 // Parse the retained JSON graph into the canonical runtime IR. Returns false
 // for malformed graphs; callers retain the semantic/bake fallback in that case.
