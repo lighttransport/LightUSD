@@ -626,8 +626,19 @@ void Gui::drawDockspaceAndMenu() {
                             nullptr, false, loaded_ != nullptr && !lusdrenderBusy_))
           wantLusdrenderRender_ = true;
         ImGui::MenuItem("usdrecord look", nullptr, &lusdrenderLook_);
-        if (!lusdrenderStatus_.empty())
-          ImGui::TextDisabled("%s", lusdrenderStatus_.c_str());
+        if (!lusdrenderStatus_.empty()) {
+          // Show "Saved <file name> (t)" here; a full output path would make
+          // the submenu wide enough to be pushed over its parent menu.
+          std::string shown = lusdrenderStatus_;
+          const size_t time = shown.rfind(" (");
+          const size_t slash = shown.find_last_of("/\\", time);
+          if (shown.rfind("Saved ", 0) == 0 && slash != std::string::npos &&
+              slash > 6)
+            shown = "Saved " + shown.substr(slash + 1);
+          ImGui::TextDisabled("%s", shown.c_str());
+          if (shown != lusdrenderStatus_ && ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", lusdrenderStatus_.c_str());
+        }
         ImGui::EndMenu();
       }
       if (!lusdrenderAvailable_ && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))

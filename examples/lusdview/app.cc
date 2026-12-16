@@ -7460,7 +7460,7 @@ std::string App::startLusdrenderRender(bool usdrecordLook,
     const double sec = std::chrono::duration<double>(
                            std::chrono::steady_clock::now() - t0).count();
     char buf[64];
-    std::snprintf(buf, sizeof(buf), " (%.1f s)", sec);
+    std::snprintf(buf, sizeof(buf), sec < 10.0 ? " (%.2f s)" : " (%.1f s)", sec);
     {
       std::lock_guard<std::mutex> lock(lusdrenderMu_);
       lusdrenderStatus_ = rc == 0 ? "Saved " + out + buf
