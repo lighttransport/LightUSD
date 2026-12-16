@@ -9,10 +9,15 @@
 // directions, so the mesh may come from the FBX itself or from an OBJ whose
 // skeleton/animation come from the FBX (skel_lib/skel_anim). Exits 1 when the
 // largest distance at some frame exceeds TOL.
+//
+// A REF.txt in place of the FBX holds reference points, one line per frame:
+// `frame x y z x y z ...` (tests/gltf: Blender's evaluation of the mesh the
+// glTF importer converted).
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -161,7 +166,26 @@ int main(int argc, char** argv) {
   // FBX "-": no reference animation; the skeleton's rest pose must leave the
   // mesh at its bind points (a self-consistent inline skeleton).
   const bool rest_mode = std::string(argv[3]) == "-";
-  std::ifstream f(rest_mode ? "/dev/null" : argv[3], std::ios::binary);
+  const std::string ref_path = argv[3];
+  const bool ref_mode =
+      ref_path.size() > 4 && ref_path.compare(ref_path.size() - 4, 4, ".txt") == 0;
+  std::map<double, std::vector<float>> ref;
+  if (ref_mode) {
+    std::ifstream rf(ref_path);
+    std::string line;
+    while (std::getline(rf, line)) {
+      std::istringstream ls(line);
+      double frame;
+      if (!(ls >> frame)) continue;
+      std::vector<float>& pts = ref[frame];
+      for (float x; ls >> x;) pts.push_back(x);
+    }
+    if (ref.empty()) {
+      std::fprintf(stderr, "no reference points in %s\n", argv[3]);
+      return 1;
+    }
+  }
+  std::ifstream f(rest_mode || ref_mode ? "/dev/null" : argv[3], std::ios::binary);
   std::stringstream ss;
   ss << f.rdbuf();
   const std::string bytes = ss.str();
@@ -171,8 +195,9 @@ int main(int argc, char** argv) {
   opts.space_conversion = UFBX_SPACE_CONVERSION_ADJUST_TRANSFORMS;
   ufbx_error uerr;
   ufbx_scene* scene =
-      rest_mode ? nullptr : ufbx_load_memory(bytes.data(), bytes.size(), &opts, &uerr);
-  if (!rest_mode && (!scene || !scene->anim_stacks.count)) {
+      rest_mode || ref_mode ? nullptr
+                            : ufbx_load_memory(bytes.data(), bytes.size(), &opts, &uerr);
+  if (!rest_mode && !ref_mode && (!scene || !scene->anim_stacks.count)) {
     std::fprintf(stderr, "ufbx: cannot load %s or no animation\n", argv[3]);
     return 1;
   }
@@ -192,11 +217,19 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "LightUSD skinning failed: %s\n", err.c_str());
       return 1;
     }
-    ufbx_scene* ev = rest_mode ? nullptr
+    ufbx_scene* ev = rest_mode || ref_mode ? nullptr
                                : ufbx_evaluate_scene(scene, scene->anim_stacks.data[0]->anim,
                                                      frame / fps, nullptr, &uerr);
     std::vector<float> want;
     if (rest_mode) want.assign(points.begin(), points.end());
+    if (ref_mode) {
+      auto it = ref.find(frame);
+      if (it == ref.end()) {
+        std::fprintf(stderr, "no reference frame %g\n", frame);
+        return 1;
+      }
+      want = it->second;
+    }
     for (size_t i = 0; ev && i < ev->nodes.count; ++i) {
       const ufbx_node* node = ev->nodes.data[i];
       if (!node->mesh || (!node->mesh->skin_deformers.count && !node->mesh->blend_deformers.count))

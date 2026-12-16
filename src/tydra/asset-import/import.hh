@@ -59,6 +59,9 @@ struct ImportReport {
 struct Options {
   std::string format = "auto";
   std::string up_axis = "Z";
+  // up_axis was set by the caller. glTF keeps its native Y-up unless "Z" is
+  // requested explicitly (the default "Z" is the OBJ/URDF/MJCF convention).
+  bool up_axis_explicit = false;
   // USD output profile: "newton" (Newton 1.8 / newton-usd-schemas 0.6 /
   // MuJoCo 3.16 decoder parity), "openusd" (standard schemas + MjcPhysics) or
   // "legacy" (historical output). See doc/usd-physics.md.

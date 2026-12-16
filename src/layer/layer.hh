@@ -13,6 +13,7 @@
 #include <vector>
 #include <memory>
 #include <map>
+#include <set>
 #include <unordered_map>
 
 namespace lightusd {
@@ -21,6 +22,9 @@ namespace lightusd {
 // teardown and Layer cloning without copying texture payloads.
 struct ImportedAssets {
   std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>> by_identifier;
+  // Identifiers with no source file (relative paths such as the embedded
+  // images of a glTF): written beside a saved layer, packaged in a USDZ.
+  std::set<std::string> generated;
 };
 
 /// Layer metadata
