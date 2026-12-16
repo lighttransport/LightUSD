@@ -935,6 +935,7 @@ bool CudaRayTracer::init(std::string* err) {
   for (uint32_t& m : shadeOps_) m = ~0u;
   shadeSlots_ = 0;  // the all-ops shade program
   for (bool& u : travUnified_) u = false;
+  regenNoVolumes_ = false;
   liveSource_ = false;
   kernelGeneration_ = 1;
   for (int i = 0; i < ActiveKernelStages(); ++i) {
@@ -1152,6 +1153,18 @@ void CudaRayTracer::specializeWf2Shade() {
 // LUSDVIEW_CUDA_TRAV_UNIFIED=0/1 forces it off/on for both programs.
 static constexpr int kUnifiedClosestHitMinInstances = 64;
 
+// pt_wf2_regen without the volume compositing trace when the scene has no
+// volumes (graph scene: regen 43 -> 16 ms GPU time at 16 spp).
+void CudaRayTracer::specializeWf2Regen() {
+  if (!wf2Ready_ || liveSource_ || compileArch_ <= 0 || !wfModules_[5]) return;
+  const bool want = numVols_ == 0;
+  if (regenNoVolumes_ == want) return;
+  std::vector<std::string> defines;
+  if (want) defines.push_back("-DLU_NO_VOLUMES");
+  const std::string name = std::string(kWf2Stages[5].name) + (want ? "-novol" : "");
+  if (respecializeWf2(5, name.c_str(), defines, nullptr)) regenNoVolumes_ = want;
+}
+
 void CudaRayTracer::specializeWf2Traversal() {
   if (!wf2Ready_ || liveSource_ || compileArch_ <= 0) return;
   int force = -1;
@@ -1210,7 +1223,7 @@ bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
     ++partShift;
   const unsigned nBuckets =
       static_cast<unsigned>(((cap + (size_t{1} << partShift) - 1) >> partShift) * nKeys);
-  const size_t need = stateBytes + recBytes + 2 * slotBytes + 6 * slotBytes + kCounters * 4 + 8 +
+  const size_t need = stateBytes + recBytes + 2 * slotBytes + 6 * slotBytes + kCounters * 4 + 16 +
                       slotBytes + size_t{nBuckets} * 4u;
   if (wf2BufferBytes_ < need) {
     if (wf2Buffer_) cuMemFree(static_cast<CUdeviceptr>(wf2Buffer_));
@@ -1227,8 +1240,10 @@ bool CudaRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
                                      q0 + 3 * slotBytes /* 2 slots */, q0 + 5 * slotBytes};
   const uint64_t counts = q0 + 6 * slotBytes;
   auto count = [&](int i) { return counts + 4u * static_cast<uint64_t>(i); };
-  const uint64_t stop = counts + 4u * kCounters;  // 2 words (LuWf2.stop)
-  const uint64_t keys = stop + 8u, hist = keys + slotBytes;
+  // 4 words (LuWf2.stop): 0-1 the stop flags, 2 the environment weight
+  // total pt_wf2_init leaves for later path starts.
+  const uint64_t stop = counts + 4u * kCounters;
+  const uint64_t keys = stop + 16u, hist = keys + slotBytes;
   static Wf2Desc desc;  // static: the copies below are asynchronous
   desc.state = state; desc.rec = rec; desc.sample = sample; desc.kind = kind;
   desc.qLean = queue[kLean]; desc.qFull = queue[kFull]; desc.qShade = queue[kShade];
@@ -1399,6 +1414,7 @@ bool CudaRayTracer::reloadKernel(const std::string& sourcePath,
     wfModules_[k] = modules[kWfPhaseStage + k];
   }
   for (bool& u : travUnified_) u = false;
+  regenNoVolumes_ = false;
   bindWf2();
   liveSource_ = true;  // shade specialization compiles the built-in source
   for (uint32_t& m : shadeOps_) m = ~0u;
@@ -1657,6 +1673,7 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
   }
   specializeWf2Shade();
   specializeWf2Traversal();
+  specializeWf2Regen();
   // Any cutout test at all: a mask-mode material or a back-face material.
   sceneMaybeCutouts_ = false;
   for (int material = 0; material < hs.numMats; ++material) {

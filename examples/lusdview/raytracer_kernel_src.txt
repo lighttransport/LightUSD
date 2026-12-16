@@ -2725,22 +2725,28 @@ typedef struct PtPath {
 } PtPath;
 
 
-__device__ void ptPathInit(LU_TH PtPath* S,F3 ro,F3 rd,unsigned seed,int maxDepth,F3 clear,
-    LU_DEV const float* lightParams,int numLights,LU_DEV const unsigned char* texels,
-    LU_DEV const TexDesc* textures,int numTextures){
+// envTotal: ptEnvironmentWeightTotal of the scene (the same for every path).
+__device__ void ptPathInitEnv(LU_TH PtPath* S,F3 ro,F3 rd,unsigned seed,int maxDepth,
+    LU_DEV const float* lightParams,int numLights,float envTotal){
   S->L=mk(0.f,0.f,0.f);S->beta=mk(1.f,1.f,1.f);S->ro=ro;S->rd=rd;S->seed=seed;
   S->subsurfaceEvents=0;S->transparentEvents=0;S->transmissionEvents=0;
   S->inSubsurface=0;S->sssExitLambert=0;
   S->sssSt=mk(0.f,0.f,0.f);S->sssAl=mk(1.f,1.f,1.f);S->sssW=mk(1.f,1.f,1.f);S->sssColor=mk(1.f,1.f,1.f);
   S->subsurfaceG=0.f;S->previousBsdfPdf=0.f;S->previousEnvironmentPdf=0.f;S->gsReady=0;
   S->previousDelta=1;S->previousLightMask=0xffffffffu;S->previousEligiblePower=0.f;
-  S->environmentWeightTotal=ptEnvironmentWeightTotal(lightParams,numLights LU_SAL(clear) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures));
+  S->environmentWeightTotal=envTotal;
   S->environmentWeightMax=ptEnvironmentWeightMax(lightParams,numLights);
   // Only entry 0 (outside every medium): a push writes every field of the
   // entry it opens, and nothing reads past mediumDepth.
   S->mediumIor[0]=1.f;S->mediumSigma[0]=mk(0.f,0.f,0.f);S->mediumSigmaS[0]=mk(0.f,0.f,0.f);
   S->mediumEmission[0]=mk(0.f,0.f,0.f);S->mediumG[0]=0.f;S->mediumInstance[0]=-1;
   S->mediumDepth=0;S->heroChannel=-1;S->bounce=0;S->alive=maxDepth>0?1:0;S->stage=0;
+}
+__device__ void ptPathInit(LU_TH PtPath* S,F3 ro,F3 rd,unsigned seed,int maxDepth,F3 clear,
+    LU_DEV const float* lightParams,int numLights,LU_DEV const unsigned char* texels,
+    LU_DEV const TexDesc* textures,int numTextures){
+  ptPathInitEnv(S,ro,rd,seed,maxDepth,lightParams,numLights,
+      ptEnvironmentWeightTotal(lightParams,numLights LU_SAL(clear) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures)));
 }
 
 // What material resolve hands to shading (wavefront: one per path).
@@ -3634,6 +3640,10 @@ __device__ void ptPathFinish(F3 path,F3 o,F3 d,int px,int py,int W,int sampleIdx
     LU_DEV const int* matTex,LU_DEV const float* matTexParam,LU_DEV const unsigned char* texels,
     LU_DEV const TexDesc* textures,int numTextures,LU_DEV const float* uvs,LU_DEV const float* uvs1){
     float volumeDepth=1e30f;
+    // LU_NO_VOLUMES: a program for scenes without volumes. Unused, the
+    // volume trace below still sized pt_wf2_regen's registers (254, 17%
+    // occupancy; without it 40).
+#if !defined(LU_NO_VOLUMES)
     if(numVols>0 && tris && tlas && insts){
       int vh=-1,vi=-1;float vu=0.f,vv=0.f;
       volumeDepth=traverseCutout( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)o,d,1e30f,&vh,&vu,&vv,
@@ -3642,6 +3652,7 @@ __device__ void ptPathFinish(F3 path,F3 o,F3 d,int px,int py,int W,int sampleIdx
     }
     for(int vi=0;vi<numVols;++vi)
       path=compositeVolume(volDens,&volParams[vi],o,d,path,&volumeDepth);
+#endif
     int idx=(py*W+px)*4;
     float ar=(sampleIdx==0)?path.x:accum[idx]+path.x;
     float ag=(sampleIdx==0)?path.y:accum[idx+1]+path.y;
@@ -4887,7 +4898,8 @@ typedef struct LuWf2 {
   // stop[0]: the wavefront has handed its paths to pt_wf2_drain (every
   // other pt_wf2_* kernel then returns at once); stop[1]: this iteration's
   // pt_wf2_drain runs. pt_wf2_gate sets both, so the host never waits on a
-  // count between iterations.
+  // count between iterations. stop[2]: the scene's environment weight total
+  // (float bits) from pt_wf2_init, for the later path starts.
   unsigned* stop;
   // Shade queue sorted by material (as Cycles' shader sort): the intersect
   // kernels store each slot's key (the hit's material, a miss: nKeys-1);
@@ -5090,16 +5102,17 @@ __device__ __forceinline__ unsigned luWf2Slot(int px,int py){
   return ((unsigned)(py>>3)*(unsigned)luWf2.tilesX+(unsigned)(px>>3))*64u+(unsigned)((py&7)*8+(px&7));
 }
 // The camera ray and fresh path of sample s of a pixel (as trace()).
+// envTotal: the scene's ptEnvironmentWeightTotal; pt_wf2_init computes it
+// and leaves it in luWf2.stop[2] for the later starts (regen, drain), which
+// then skip evaluating the environment for every new path.
 __device__ void luWf2Start(LU_TH PtPath* S,LU_TH const Cam* cam,int px,int py,int W,int H,int s,int sampleIdx,
-                           LU_DEV const float* lightParams,int numLights,LU_DEV const unsigned char* texels,
-                           LU_DEV const TexDesc* textures,int numTextures){
+                           LU_DEV const float* lightParams,int numLights,float envTotal){
   const int ptFlags=(int)(cam->lens[3]+0.5f),maxDepth=ptFlags&255;
   const int k=s-sampleIdx;
   F3 o,d;
   if(k==0)luCameraRay(cam,px,py,W,H,cam->sceneMin[3],cam->sceneExtent[3],s,&o,&d);
   else luCameraRay(cam,px,py,W,H,cam->sampleJitter[2*k],cam->sampleJitter[2*k+1],s,&o,&d);
-  ptPathInit(S,o,d,luPathSeed(px,py,s,ptFlags),maxDepth>0?maxDepth:1,
-             mk(cam->clear[0],cam->clear[1],cam->clear[2]),lightParams,numLights,texels,textures,numTextures);
+  ptPathInitEnv(S,o,d,luPathSeed(px,py,s,ptFlags),maxDepth>0?maxDepth:1,lightParams,numLights,envTotal);
   S->camO=o;S->camD=d;S->gsTime=0.f;
 }
 
@@ -5110,7 +5123,10 @@ extern "C" __global__ void pt_wf2_init(LU_TRACE_KPARAMS){
   if(px>=W||py>=H)return;
   const unsigned p=luWf2Slot(px,py);
   PtPath S;
-  luWf2Start(&S,&cam,px,py,W,H,sampleIdx,sampleIdx,lightParams,numLights,texels,textures,numTextures);
+  const float envTotal=ptEnvironmentWeightTotal(lightParams,numLights LU_SAL(mk(cam.clear[0],cam.clear[1],cam.clear[2]))
+                                                LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures));
+  if(px==0&&py==0)luWf2.stop[2]=__float_as_uint(envTotal);
+  luWf2Start(&S,&cam,px,py,W,H,sampleIdx,sampleIdx,lightParams,numLights,envTotal);
   luWf2.sample[p]=sampleIdx;
   *luWf2Rec(p,7)=0.f;*luWf2Rec(luWf2.cap+p,7)=0.f;
   luWf2Store(p,&S);
@@ -5147,7 +5163,7 @@ extern "C" __global__ void pt_wf2_drain(LU_TRACE_KPARAMS){
           volDens,volParams,numVols,tlas,insts,blas,tris,cols,mats,backMats,matPbr,matLightRt,
           matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1);
       if(++s>=sampleIdx+batch)break;
-      luWf2Start(&S,&cam,px,py,W,H,s,sampleIdx,lightParams,numLights,texels,textures,numTextures);
+      luWf2Start(&S,&cam,px,py,W,H,s,sampleIdx,lightParams,numLights,__uint_as_float(luWf2.stop[2]));
       if(!S.alive)continue;
     }
     ptPathStep(&S,0.f);
@@ -5341,7 +5357,7 @@ extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_regen(LU_TRACE_KPARAMS){
     if(++s>=sampleIdx+batch){  // the pixel's samples are done
       luWf2.sample[p]=s;luWf2.kind[p]=LU_WF2_K_NONE;return;
     }
-    luWf2Start(&S,&cam,px,py,W,H,s,sampleIdx,lightParams,numLights,texels,textures,numTextures);
+    luWf2Start(&S,&cam,px,py,W,H,s,sampleIdx,lightParams,numLights,__uint_as_float(luWf2.stop[2]));
     if(S.alive)break;
     L=S.L;camO=S.camO;camD=S.camD;
   }
