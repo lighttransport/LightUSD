@@ -2,7 +2,7 @@ Upstream: https://github.com/syoyo/tinygltf
 Tag: v3.1.0 (commit 97789b346ed792f413b9520c80bb479f3b63368f)
 License: MIT, see LICENSE
 Files: tiny_gltf_v3.h, tiny_gltf_v3.c, tinygltf_json_c.h, LICENSE, copied
-verbatim (no local patches). Replaces the unused v2.9.x single header
+verbatim except for the local patches below. Replaces the unused v2.9.x single header
 (src/external/tiny_gltf.h, which needed nlohmann json).
 
 v3 is the C11 rewrite: arena allocation with a caller-supplied allocator and
@@ -12,3 +12,11 @@ TINYGLTF3_ENABLE_STB_IMAGE are defined (LightUSD defines neither). Used by
 src/reader/gltf-reader.cc (glTF/GLB -> UsdGeom/UsdShade/UsdSkel layers);
 external buffers are read through tg3_fs_callbacks routed to the importer's
 resolver hooks, images are never read or decoded by tinygltf.
+
+Local patches (marked "LightUSD" in tiny_gltf_v3.c):
+1. Arena allocation failures are not silently dropped. Upstream, an element
+   list whose arena allocation fails (memory budget or allocator refusal) is
+   skipped and the parse still returns TG3_OK with that array empty (for
+   example no scenes or no primitive attributes). The arena now records the
+   failure (tg3_arena.alloc_failed, set in tg3__arena_alloc) and tg3_parse /
+   tg3_parse_glb push TG3_ERR_OUT_OF_MEMORY and return it.

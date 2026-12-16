@@ -152,6 +152,7 @@ struct tg3_arena {
     size_t max_single_alloc;
     size_t block_size;
     tg3_allocator alloc;
+    int alloc_failed; /* LightUSD: set when an allocation was refused */
 };
 
 typedef struct tg3__parse_ctx {
@@ -248,12 +249,18 @@ static void *tg3__arena_alloc(tg3_arena *arena, size_t size) {
     tg3__arena_block *block;
     void *ptr;
     if (!arena || size == 0) return NULL;
-    if (arena->max_single_alloc && size > arena->max_single_alloc) return NULL;
+    if (arena->max_single_alloc && size > arena->max_single_alloc) {
+        arena->alloc_failed = 1;
+        return NULL;
+    }
     size = (size + (TG3__ARENA_ALIGNMENT - 1u)) & ~(size_t)(TG3__ARENA_ALIGNMENT - 1u);
     block = arena->current;
     if (!block || (block->used + size > block->capacity)) {
         block = tg3__arena_new_block(arena, size);
-        if (!block) return NULL;
+        if (!block) {
+            arena->alloc_failed = 1;
+            return NULL;
+        }
     }
     ptr = block->base + block->used;
     block->used += size;
@@ -2944,6 +2951,13 @@ TINYGLTF3_API tg3_error_code tg3_parse(tg3_model *model, tg3_error_stack *errors
 #endif
     ret = tg3__parse_from_json(&ctx, &json_doc, model);
     tg3json_value_free(&json_doc);
+    /* LightUSD: many array parses skip an element list whose allocation
+     * failed; never return such a partial model as success. */
+    if (arena->alloc_failed) {
+        tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY,
+                        "Arena allocation failed (memory budget)", NULL, -1);
+        ret = TG3_ERR_OUT_OF_MEMORY;
+    }
     /* Arena stays attached to model->arena_ on both success and failure;
      * tg3_model_free reclaims it. Destroying here would dangle arena-allocated
      * error messages on the user-facing tg3_error_stack. */
@@ -3010,6 +3024,12 @@ TINYGLTF3_API tg3_error_code tg3_parse_glb(tg3_model *model, tg3_error_stack *er
 #endif
     err = tg3__parse_from_json(&ctx, &json_doc, model);
     tg3json_value_free(&json_doc);
+    /* LightUSD: see tg3_parse. */
+    if (arena->alloc_failed) {
+        tg3__error_push(errors, TG3_SEVERITY_ERROR, TG3_ERR_OUT_OF_MEMORY,
+                        "Arena allocation failed (memory budget)", NULL, -1);
+        err = TG3_ERR_OUT_OF_MEMORY;
+    }
     /* Arena stays attached to model->arena_ on both paths; model_free owns it. */
     return err;
 }
