@@ -877,6 +877,21 @@ The two traversals cost 1.45 ms instead of 5.10 (3.5x less), and the render
 uses 32% less GPU time. Building the acceleration structures takes 2.15 ms
 once per scene.
 
+| stress512, 1 spp, ms | software | OptiX |
+|---|---|---|
+| lean intersect | 1.27 | — |
+| shadow | 1.15 | — |
+| OptiX launches (18) | — | 0.76 |
+| `pt_wf2_intersect_hw` | — | 0.10 |
+| shade | 1.38 | 1.38 |
+| drain | 1.36 | 1.39 |
+| render total | 5.84 | 4.31 |
+
+On stress512 traversal goes from 2.42 to 0.86 ms (2.8x less) and the render
+from 5.84 to 4.31 (26% less). The drain tail, still software, is now a third
+of the render. Building the acceleration structures for its 257 meshes takes
+92.7 ms, plus 2.9 ms of compaction, once per scene.
+
 Wall time on CUDA node is the opposite: 64 spp ms/spp, best of 3, software
 against OptiX: graph 11.1 vs 26.5, gold 40.1 vs 65.8, bubblegum 55.0 vs 85.9,
 stress512 19.3 vs 39.2. That GPU is shared with another process at 99%.
