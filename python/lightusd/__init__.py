@@ -107,7 +107,7 @@ def load(
     input_policy: str = "untrusted",
     resolver: Optional[AssetResolver] = None,
     preserve_native_instances: bool = False,
-    up_axis: str = "Z",
+    up_axis: Optional[str] = None,
     asset_dirs: Sequence[_PathLike] = (),
     packages: Optional[dict[str, _PathLike]] = None,
     allow_missing: bool = False,
@@ -141,7 +141,9 @@ def load(
     Native imports resolve assets relative to the source file, with optional
     ``asset_dirs`` and URDF ``packages`` roots. ``allow_missing`` converts
     missing assets into stage warnings. OBJ preserves source coordinates;
-    URDF and MJCF use SI units and the requested ``up_axis``.
+    URDF and MJCF use SI units and the requested ``up_axis`` (default Z).
+    glTF (``.gltf``/``.glb``) keeps its Y-up axes unless ``up_axis="Z"``
+    (see doc/usdgltf.md).
     For native imports, ``max_input`` independently caps each source/dependency
     in bytes (zero uses 512 MiB); omission preserves the ``max_memory`` input
     cap. ``max_depth`` bounds XML/include nesting (default 64).
@@ -150,7 +152,7 @@ def load(
     """
     path = _os.fspath(path)
     extension = _os.path.splitext(path)[1].lower()
-    if format in ("obj", "urdf", "mjcf") or (format in (None, "auto") and extension in (".obj", ".urdf", ".xml", ".mjcf")):
+    if format in ("obj", "urdf", "mjcf", "gltf") or (format in (None, "auto") and extension in (".obj", ".urdf", ".xml", ".mjcf", ".gltf", ".glb")):
         if variants:
             raise ValueError("variant selections apply to USD input only")
         if preserve_native_instances:
@@ -168,7 +170,7 @@ def load(
                        max_input=max_input, max_depth=max_depth,
                        unsupported_policy=unsupported_policy)
     if max_input is not None or max_depth is not None or unsupported_policy != "warn":
-        raise ValueError("resource/import policies require obj, urdf or mjcf input")
+        raise ValueError("resource/import policies require obj, urdf, mjcf or gltf input")
     return _core.load(
         _os.fspath(path),
         format=format,
@@ -203,12 +205,12 @@ def load_bytes(
     resolver: Optional[AssetResolver] = None,
     **import_options,
 ) -> Stage:
-    """Load USD bytes, or import explicit ``obj``, ``urdf`` or ``mjcf`` bytes.
+    """Load USD bytes, or import explicit ``obj``, ``urdf``, ``mjcf`` or ``gltf`` bytes.
 
     ``source`` anchors relative import assets; ``resolver`` can supply them
     without filesystem access. Other import options match :func:`load`.
     """
-    if format in ("obj", "urdf", "mjcf"):
+    if format in ("obj", "urdf", "mjcf", "gltf"):
         if max_threads or input_policy != "untrusted":
             raise ValueError("max_threads and input_policy apply to USD input only")
         if max_array_elements:
@@ -218,7 +220,7 @@ def load_bytes(
         return _import(data=data, source=_os.fspath(source), format=format,
                        max_memory=max_memory, resolver=resolver, **import_options)
     if import_options or source or resolver is not None:
-        raise ValueError("source, resolver and import options require obj, urdf or mjcf format")
+        raise ValueError("source, resolver and import options require obj, urdf, mjcf or gltf format")
     return _core.load_bytes(data, format=format, max_memory=max_memory,
                             max_crate_elements=max_crate_elements,
                             max_array_elements=max_array_elements,
@@ -236,7 +238,7 @@ def is_usd(path: _PathLike) -> bool:
 
 
 def _import(*, path=None, data=None, source="", format="auto", max_memory=0,
-            resolver=None, up_axis="Z", asset_dirs=(), packages=None,
+            resolver=None, up_axis=None, asset_dirs=(), packages=None,
             allow_missing=False, tessellate_collision_shapes=False,
             max_input=None, max_depth=None, unsupported_policy="warn",
             profile="newton", obj_topology="expanded", layout="flat", progress=None,
@@ -252,7 +254,7 @@ def _import(*, path=None, data=None, source="", format="auto", max_memory=0,
         raise ValueError("max_depth must be in [1, 1024]")
     if unsupported_policy not in ("warn", "error", "preserve"):
         raise ValueError("unsupported_policy must be warn, error or preserve")
-    if up_axis not in ("Y", "Z"):
+    if up_axis not in (None, "Y", "Z"):
         raise ValueError("up_axis must be Y or Z")
     if profile not in ("newton", "openusd", "legacy"):
         raise ValueError("profile must be newton, openusd or legacy")
@@ -284,8 +286,8 @@ def _import(*, path=None, data=None, source="", format="auto", max_memory=0,
         raise ValueError("flex_tet_surface_guard requires flex_tet_coarse_spacing")
     if volumetric_device not in ("cpu", "cuda", "hip", "auto"):
         raise ValueError("volumetric_device must be cpu, cuda, hip or auto")
-    settings = json.dumps({
-        "up_axis": up_axis, "profile": profile, "asset_dirs": [_os.fspath(p) for p in asset_dirs],
+    settings = {
+        "profile": profile, "asset_dirs": [_os.fspath(p) for p in asset_dirs],
         "packages": {k: _os.fspath(v) for k, v in (packages or {}).items()},
         "allow_missing": allow_missing,
         "tessellate_collision_shapes": tessellate_collision_shapes,
@@ -295,7 +297,11 @@ def _import(*, path=None, data=None, source="", format="auto", max_memory=0,
         "flex_tet_spacing": float(flex_tet_spacing),
         "flex_tet_coarse_spacing": float(flex_tet_coarse_spacing), "volumetric_device": volumetric_device,
         "flex_tet_surface_guard": flex_tet_surface_guard,
-    })
+    }
+    # Omitted: the format's own default (Z for OBJ/URDF/MJCF, Y for glTF).
+    if up_axis is not None:
+        settings["up_axis"] = up_axis
+    settings = json.dumps(settings)
     return _core._import_scene(path=path, data=data, source=source, format=format,
                                settings=settings, max_memory=max_memory, resolver=resolver,
                                max_input=max_input, max_depth=max_depth, progress=progress)
