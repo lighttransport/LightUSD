@@ -957,3 +957,7 @@ OptiX builds now create the GAS/IAS only when something can trace them:
 preview transport supports (no MaterialX graphs, no points, level-set
 volumes only). stress512, 16 spp, lusdview process VRAM: 2048 -> 1920 MiB
 by default (image byte-identical), 2048 MiB with `HWRT=1`.
+
+Full stress rerun with that change (`d01422376`), same settings: lusdview
+CUDA 16.26 ms/spp, peak 3948 MiB, first render under 0.1 s; Cycles CUDA
+18.28 ms/spp, 7056 MiB, 16.8 s first render.
