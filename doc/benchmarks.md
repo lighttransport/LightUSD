@@ -679,3 +679,35 @@ unsplit -> split: stress512 22.0 -> 27.4, graph 13.1 -> 18.7, gold 37.1 ->
 nsys per-kernel GPU time (16 spp, unsplit) shows shade is not the stress
 bottleneck: stress512 shadow 98 ms, intersect_lean 84, shade 51, regen 29,
 drain 23 of 293 ms. Traversal (shadow + intersect) is 62%.
+
+### Compact BVH2 traversal (2026-12-16)
+
+The CUDA and HIP kernels walk a compact BVH2 (both child boxes in one
+64-byte node, leaves encoded in the child refs), converted from the
+existing trees at upload. CUDA WF2 also uses the one-loop two-level walk
+for shadow rays always and for closest hit with >= 64 instances
+(`LUSDVIEW_CUDA_TRAV_UNIFIED=0/1` forces it). Images are bit-identical
+to the previous build on graph, gold, bubblegum and stress512 (CUDA and
+HIP).
+
+GPU kernel time, RTX 5060 Ti (CUDA node, shared with a GPU miner), 512²,
+16 spp, `LUSDVIEW_RT_SAMPLE_BATCH=8`, ms:
+
+| scene | before | after |
+|---|---|---|
+| stress512 | 291 | 238–243 |
+| bubblegum | 915–1058 | 783–829 |
+| gold | 514 | 484–506 |
+| graph | 152 | 143–148 |
+
+stress512 per kernel: shadow 105 → 59–66, lean intersect 80 → 50.
+
+HIP, RX 9070 XT (32 CUs), megakernel, 64 spp, ms/pass: graph 10.1 → 9.4,
+gold 42.3 → 37.9, bubblegum 95.2 → 88.2, stress512 24.3 → 19.9.
+
+Full stress scene, `bench.py` (512², 64 spp, 8 bounces, 4 GB budget):
+
+| renderer | ms/spp | peak VRAM |
+|---|---|---|
+| lusdview CUDA | 17.33 | 3930 MiB |
+| Cycles CUDA | 18.44 | 7056 MiB |
