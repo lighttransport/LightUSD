@@ -175,8 +175,15 @@ def main():
         pid = client.proc.pid
         lifecycle = (initial.get("window_generation"),
                      initial.get("renderer_generation"))
-        baseline_rss = rss_kib(pid)
-        peak_rss = baseline_rss
+        startup_rss = rss_kib(pid)
+        peak_rss = startup_rss
+        # Leak baseline: memory after the first pass over every case. The
+        # renderer creates its device resources lazily on the first frames,
+        # so a baseline taken at startup counts that one-time setup as
+        # growth, and how much of it lands before the first measurement
+        # depends on machine load (e.g. other tests running in parallel).
+        # With repeat == 1 there is no second pass, so startup is used.
+        baseline_rss = startup_rss
         completed = 0
         captured = {}
         repeat = int(manifest.get("repeat", 1))
@@ -278,6 +285,10 @@ def main():
                   f"triangles={info['triangle_count']} pid={pid} "
                   f"lifecycle={lifecycle} rss_kib={current_rss}")
             completed += 1
+            if (repeat > 1 and iteration == 0 and
+                    index == len(manifest["cases"]) - 1 and
+                    current_rss is not None):
+                baseline_rss = current_rss
         max_growth_mb = manifest.get("max_rss_growth_mb")
         if max_growth_mb is not None and baseline_rss is not None:
             final_rss = rss_kib(pid)
@@ -287,7 +298,8 @@ def main():
                     f"resident-memory growth {growth_kib / 1024.0:.1f} MiB "
                     f"exceeds {max_growth_mb} MiB")
         print(f"PASS: {completed} cases rendered in one lusdview process; "
-              f"baseline_rss_kib={baseline_rss} peak_rss_kib={peak_rss}")
+              f"startup_rss_kib={startup_rss} baseline_rss_kib={baseline_rss} "
+              f"peak_rss_kib={peak_rss}")
         return 0
     except Exception as exc:
         log = client.stderr_text()
