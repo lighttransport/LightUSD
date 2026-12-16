@@ -25,6 +25,9 @@ case " ${LUSDVIEW_SEMANTIC_BACKENDS:-} " in
   *" vk-rt "*) VK_PREFLIGHT_RT_ARGS=(--rt) ;;
 esac
 OUT="${LUSDVIEW_TEST_OUT:-$(mktemp -d)}"; mkdir -p "$OUT"
+# The coat-normal fixtures embed $OUT in asset paths: native viewers on
+# Windows need a Windows path there, not a Git-bash /tmp path.
+command -v cygpath >/dev/null 2>&1 && OUT="$(cygpath -m "$OUT")"
 [ -n "${LUSDVIEW_TEST_OUT:-}" ] || trap 'rm -rf "$OUT"' EXIT
 printf '%s\n' '{"window_size":{"width":256,"height":256}}' > "$OUT/config.json"
 
