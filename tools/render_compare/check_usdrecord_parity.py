@@ -387,6 +387,12 @@ def depth_metrics(ref, got):
 
 
 def neye_metrics(ref, got):
+    # Stock usdrecord writes Neye to Storm's UNorm8 buffer (negative components
+    # clamped to 0, 1/255 steps), and lusdrender -usdrecordLook reproduces that.
+    # A float Neye (an AOV-capable usdrecord) keeps the negatives: bring it to
+    # the same UNorm8 form so either reference compares like for like.
+    if (ref < -1e-6).any():
+        ref = np.round(np.clip(ref, 0.0, 1.0) * 255.0) / 255.0
     rn = np.linalg.norm(ref, axis=2)
     gn = np.linalg.norm(got, axis=2)
     both = erode((rn > 0.5) & (gn > 0.5))

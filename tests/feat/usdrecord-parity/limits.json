@@ -68,12 +68,6 @@
         "agree": 0.8
       },
       "_note": "Storm's translucent pass does not write primId; pixels under the blended card report the opaque card behind it"
-    },
-    "dome_texture_latlong": {
-      "color": {
-        "mae": 3.5
-      },
-      "_note": "glossy reflections of a low-resolution lat-long dome: Storm's prefiltered cube mips differ from the lat-long mips (shiny sphere about 4 levels brighter)"
     }
   }
 }
