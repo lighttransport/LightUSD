@@ -961,3 +961,73 @@ by default (image byte-identical), 2048 MiB with `HWRT=1`.
 Full stress rerun with that change (`d01422376`), same settings: lusdview
 CUDA 16.26 ms/spp, peak 3948 MiB, first render under 0.1 s; Cycles CUDA
 18.28 ms/spp, 7056 MiB, 16.8 s first render.
+
+### Status: HIP/CUDA path tracer settled (2026-12-16)
+
+Full stress scene (CUDA node, RTX 5060 Ti, 512², 64 spp): lusdview CUDA 16.26
+ms/spp in 3948 MiB, Cycles CUDA 18.28 ms/spp in 7056 MiB. The campaign
+started at 74.3 ms/spp (4.1x behind Cycles).
+
+**Defaults**
+
+| | CUDA | HIP |
+|---|---|---|
+| path tracer | queue wavefront (WF2) | megakernel |
+| BLAS boxes | software, compact BVH2 | RDNA ray accelerators (4-wide box nodes), RDNA2+ |
+| TLAS | binned SAH, one instance per leaf | same |
+| unified one-loop walk | shadow rays; closest hit at 64+ instances | off |
+| shade program | specialized per scene (graph ops, value slots) | — |
+| OptiX GAS/IAS | built only when something traces them | — |
+
+**Opt-in and diagnostic switches kept**
+
+- `LUSDVIEW_CUDA_WF2=0`: the CUDA megakernel instead of WF2.
+- `LUSDVIEW_CUDA_WF2_HWRT=1`: WF2 closest-hit and plain shadow rays on the
+  RT cores (OptiX build). 3.5x less traversal GPU time on gold, but slower in
+  wall time on a GPU shared with another process; needs an idle-GPU
+  measurement before it can be the default.
+- `LUSDVIEW_CUDA_WF2_SORT`, `LUSDVIEW_CUDA_WF2_SPECIALIZE`,
+  `LUSDVIEW_CUDA_TRAV_UNIFIED`: force the per-scene choices.
+- `LUSDVIEW_HIP_WF2=1`: HIP queue wavefront (2x slower than the megakernel).
+- `LUSDVIEW_HIP_HWBVH=0`: HIP software BLAS walk.
+- `LUSDVIEW_HIP_COMPILE_FLAGS=-DLU_TRAV_UNIFIED_SHADOW=1` / `-DLU_TRAV_UNIFIED=1`:
+  HIP unified walk (2-6% / 15-20% slower).
+- `LUSDVIEW_RT_SAMPLE_BATCH=<n>`: fixed sample batch (comparable images,
+  profiling); `LUSDVIEW_HIP_PHASE_PROFILE=1`, `LUSDVIEW_HIP_WF2_PROFILE=1`:
+  where the time goes.
+
+Removed in this clean-up, all measured as losses or neutral: the HIP WF2
+`__launch_bounds__(64)` and waves-per-EU hints, the out-of-line phase
+switch for the shade program, and the per-walk split of the HIP hardware
+BVH switch. Images are byte-identical before and after (CUDA and HIP,
+gold and stress512).
+
+**Remaining optimization, roughly by expected gain**
+
+1. *Idle-GPU measurement of OptiX WF2 (CUDA).* The RT cores cut traversal
+   GPU time 2.8-3.5x (render GPU time -26 to -32%); every wall-time loss
+   seen came from yielding to the miner after each OptiX launch. If it holds
+   on an idle GPU, make HWRT the default and compare against Cycles on
+   OptiX, which is the fair match then.
+2. *Drain tail on the RT cores (CUDA).* With HWRT the software drain is a
+   third of stress512's GPU time. It runs the megakernel step, which can't
+   call `optixTrace`; options are an OptiX-module drain (the path step
+   compiled into the OptiX program) or a cheaper drain trigger.
+3. *Shade kernel (both).* Still 255 registers on CUDA, waiting on memory
+   (path state ~20%, graph node reads ~15%). Splitting it lost 25-46%; what
+   is left is per-material specialization of the graph (constant folding
+   into code), not data layout.
+4. *HIP hardware triangles.* gfx12's box-node instruction returns t but not
+   both barycentrics in the BVH4 triangle mode, so triangles stay in
+   software. The RDNA4 BVH8 / dual-ray forms
+   (`image_bvh8_intersect_ray`, `image_bvh_dual_intersect_ray`) were not
+   tried; their node format needs RADV's gfx12 layout.
+5. *HIP queue wavefront.* 2x slower than the megakernel: the shade kernel
+   hits the 192-VGPR limit and spills, and raising it halves occupancy. Only
+   worth revisiting with a much smaller shade kernel (item 3).
+6. *Scene load.* About 17 minutes on the full stress scene, 13 of them
+   generating texture mips serially; parallelizing that is independent of
+   rendering.
+7. *Smaller items (<10% each).* 16-byte aligned triangle loads (+78 MiB on
+   stress), precomputed triangle edges (changes rounding), spatial-split
+   BVH.

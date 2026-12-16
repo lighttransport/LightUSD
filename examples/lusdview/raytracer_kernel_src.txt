@@ -19,8 +19,7 @@
 // for the megakernel's several callers), inlined in the pt_wf2_shade
 // program, where each has one call site: the state then lives in registers
 // instead of local memory.
-// LU_PT_PHASE_NOINLINE: out of line in the shade program too.
-#if defined(LU_WF2_ONLY) && LU_WF2_ONLY == 2 && !defined(LU_PT_PHASE_NOINLINE)
+#if defined(LU_WF2_ONLY) && LU_WF2_ONLY == 2
 #define LU_PT_PHASE __forceinline__
 #else
 #define LU_PT_PHASE __noinline__
@@ -86,13 +85,6 @@ typedef Node BNode;
      defined(__gfx1032__) || defined(__gfx1033__) || defined(__gfx1034__) || defined(__gfx1035__) || \
      defined(__gfx1036__))
 #define LU_HW_BVH4_ON 1
-// Per walk (tuning): LU_HW_BVH4_CLOSEST=0 / LU_HW_BVH4_SHADOW=0 keep that one in software.
-#if !defined(LU_HW_BVH4_CLOSEST)
-#define LU_HW_BVH4_CLOSEST 1
-#endif
-#if !defined(LU_HW_BVH4_SHADOW)
-#define LU_HW_BVH4_SHADOW 1
-#endif
 typedef float luV4f __attribute__((ext_vector_type(4)));
 typedef unsigned luV4u __attribute__((ext_vector_type(4)));
 #else
@@ -1459,7 +1451,7 @@ __device__ float traverseTLAS(LU_DEV const BNode* tlas, LU_DEV const Inst* insts
         LU_DEV const Inst* I=&insts[first+i];
         F3 oo=xfPt(I->w2o,ow), dd=xfDir(I->w2o,dw);  // un-normalized dd: t matches
         int lt; float lu,lv;
-#if LU_HW_BVH4_ON && LU_HW_BVH4_CLOSEST
+#if LU_HW_BVH4_ON
         float t=traverseBLASHw(luHwRoots[first+i],tris,oo,dd,best,&lt,&lu,&lv,anyHit);
 #else
         float t=traverseBLAS(blas,tris,I->blasRoot,oo,dd,best,&lt,&lu,&lv,anyHit);
@@ -2022,7 +2014,7 @@ __device__ __noinline__ bool occludedAnyHit(
                                                : shadowLinksAll)) continue;
         const F3 oo=xfPt(I->w2o,o), dd=xfDir(I->w2o,d);  // un-normalized dd: t matches
         const F3 inv=mk(1.f/dd.x,1.f/dd.y,1.f/dd.z);
-#if LU_HW_BVH4_ON && LU_HW_BVH4_SHADOW
+#if LU_HW_BVH4_ON
         {
           const luV4f vo={oo.x,oo.y,oo.z,0.f}, vd={dd.x,dd.y,dd.z,0.f}, vi={inv.x,inv.y,inv.z,0.f};
           unsigned hs[64]; int hsp=0; unsigned hc=(unsigned)luHwRoots[ii];
@@ -5033,25 +5025,13 @@ __constant__ LuWf2 luWf2;
 #endif
 #if defined(__HIP__)
 // HIP: __launch_bounds__'s second argument is not CUDA's blocks per SM; no
-// caps from it. Every 64-thread pt_wf2_* kernel declares its block size
-// instead (LU_WF2_B64): HIP otherwise assumes blocks of up to 1024 threads
-// and allocates at most 192 VGPRs (pt_wf2_shade then spilled 563).
+// caps from it. (Declaring the 64-thread block size raises the VGPR limit
+// from 192, where pt_wf2_shade spills, but halves occupancy: measured 2x
+// slower, doc/benchmarks.md "Queue wavefront on HIP".)
 #undef LU_WF2_MIN_BLOCKS
 #define LU_WF2_MIN_BLOCKS 0
 #undef LU_WF2_TRAV_MIN_BLOCKS
 #define LU_WF2_TRAV_MIN_BLOCKS 0
-#ifndef LU_WF2_HIP_B64
-#define LU_WF2_HIP_B64 0
-#endif
-#endif
-#if defined(__HIP__) && LU_WF2_HIP_B64
-#define LU_WF2_B64 __launch_bounds__(64)
-#elif defined(__HIP__) && defined(LU_WF2_WAVES_PER_EU) && LU_WF2_WAVES_PER_EU > 0
-// The megakernel's register hint (LU_TRACE_WAVES_PER_EU) for the pt_wf2_*
-// kernels.
-#define LU_WF2_B64 __attribute__((amdgpu_waves_per_eu(LU_WF2_WAVES_PER_EU)))
-#else
-#define LU_WF2_B64
 #endif
 // Warp ops of the queue kernels. They assume 32-lane warps: CUDA, and HIP
 // on RDNA's wave32 (a wave64 target does not compile, and the HIP host
@@ -5270,7 +5250,7 @@ __device__ void luWf2Start(LU_TH PtPath* S,LU_TH const Cam* cam,int px,int py,in
 
 // Starts the launch's first sample in every pixel's slot.
 #if !defined(LU_WF2_ONLY)
-extern "C" __global__ void LU_WF2_B64 pt_wf2_init(LU_TRACE_KPARAMS){
+extern "C" __global__ void pt_wf2_init(LU_TRACE_KPARAMS){
   const int px=blockIdx.x*blockDim.x+threadIdx.x,py=blockIdx.y*blockDim.y+threadIdx.y;
   if(px>=W||py>=H)return;
   const unsigned p=luWf2Slot(px,py);
@@ -5329,7 +5309,7 @@ extern "C" __global__ void LU_TRACE_ATTR pt_wf2_drain(LU_TRACE_KPARAMS){
 #endif
 
 #if LU_WF2_ONLY == 1
-extern "C" __global__ void LU_WF2_B64 LU_WF2_BOUNDS pt_wf2_intersect(LU_TRACE_KPARAMS){
+extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_intersect(LU_TRACE_KPARAMS){
   const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
   if(luWf2.stop[0]||t>=*luWf2.fullCount)return;
   const unsigned p=luWf2.qFull[t];
@@ -5352,7 +5332,7 @@ extern "C" __global__ void LU_WF2_B64 LU_WF2_BOUNDS pt_wf2_intersect(LU_TRACE_KP
 #if LU_WF2_ONLY == 4
 // ptPathIntersect for a path outside a subsurface walk in a scene without
 // splats (WF2's scenes): the closest hit, for ptPathArrive (4).
-extern "C" __global__ void LU_WF2_B64 LU_WF2_TRAV_BOUNDS pt_wf2_intersect_lean(LU_TRACE_KPARAMS){
+extern "C" __global__ void LU_WF2_TRAV_BOUNDS pt_wf2_intersect_lean(LU_TRACE_KPARAMS){
   const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
   if(luWf2.stop[0]||t>=*luWf2.leanCount)return;
   const unsigned p=luWf2.qLean[t];
@@ -5373,7 +5353,7 @@ extern "C" __global__ void LU_WF2_B64 LU_WF2_TRAV_BOUNDS pt_wf2_intersect_lean(L
 }
 // pt_wf2_intersect_lean after a hardware traversal (CUDA with OptiX:
 // __raygen__wf2_closest wrote the hit into the state): the rest of it.
-extern "C" __global__ void LU_WF2_B64 LU_WF2_TRAV_BOUNDS pt_wf2_intersect_hw(LU_TRACE_KPARAMS){
+extern "C" __global__ void LU_WF2_TRAV_BOUNDS pt_wf2_intersect_hw(LU_TRACE_KPARAMS){
   const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
   if(luWf2.stop[0]||t>=*luWf2.leanCount)return;
   const unsigned p=luWf2.qLean[t];
@@ -5476,7 +5456,7 @@ extern "C" __global__ void pt_wf2_compact(const unsigned* words,unsigned mask,un
 #endif
 
 #if LU_WF2_ONLY == 2
-extern "C" __global__ void LU_WF2_B64 LU_WF2_BOUNDS pt_wf2_shade(LU_TRACE_KPARAMS){
+extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_shade(LU_TRACE_KPARAMS){
   const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
   if(luWf2.stop[0]||t>=*luWf2.shadeCount)return;
   const unsigned p=luWf2.qShade[t];
@@ -5509,7 +5489,7 @@ extern "C" __global__ void LU_WF2_B64 LU_WF2_BOUNDS pt_wf2_shade(LU_TRACE_KPARAM
 #endif
 
 #if LU_WF2_ONLY == 3 || LU_WF2_ONLY == 5
-extern "C" __global__ void LU_WF2_B64 LU_WF2_TRAV_BOUNDS pt_wf2_shadow(LU_TRACE_KPARAMS){
+extern "C" __global__ void LU_WF2_TRAV_BOUNDS pt_wf2_shadow(LU_TRACE_KPARAMS){
   const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
   if(luWf2.stop[0]||t>=*luWf2.shadowCount)return;
   const unsigned r=luWf2.qShadow[t];
@@ -5521,7 +5501,7 @@ extern "C" __global__ void LU_WF2_B64 LU_WF2_TRAV_BOUNDS pt_wf2_shadow(LU_TRACE_
 }
 #endif
 #if LU_WF2_ONLY == 6
-extern "C" __global__ void LU_WF2_B64 LU_WF2_BOUNDS pt_wf2_regen(LU_TRACE_KPARAMS){
+extern "C" __global__ void LU_WF2_BOUNDS pt_wf2_regen(LU_TRACE_KPARAMS){
   const unsigned t=blockIdx.x*blockDim.x+threadIdx.x;
   if(luWf2.stop[0]||t>=*luWf2.deadCount)return;
   const unsigned p=luWf2.qDead[t];
