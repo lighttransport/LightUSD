@@ -1,6 +1,16 @@
 # lusdview integration tests (screenshots, backends, deformation). Included
 # from examples/lusdview/CMakeLists.txt when LIGHTUSD_BUILD_TESTS is ON. GUI
 # runs must go through xvfb (scripts/xctest.sh); GPU-only checks skip with 77.
+#
+# Registered on Linux and Windows. Shell tests run through LIGHTUSD_BASH_CMD
+# (Git bash on Windows); Python tests use LUSDR_PYTHON. On Windows, configure
+# -DLIGHTUSD_PYTHON_EXECUTABLE=<python with numpy and Pillow> because
+# find_program may return the Microsoft Store python stub. Linux-only cases
+# (xvfb-run, ROCm library paths, NVIDIA PRIME offload) keep their own guards.
+set(LUSDVIEW_REGISTER_TESTS OFF)
+if(TARGET lusdview AND (WIN32 OR (UNIX AND NOT APPLE)))
+  set(LUSDVIEW_REGISTER_TESTS ON)
+endif()
 if(LIGHTUSD_PYTHON_EXECUTABLE)
   set(LUSDR_PYTHON "${LIGHTUSD_PYTHON_EXECUTABLE}")
 else()
@@ -10,7 +20,7 @@ endif()
 
 # Windowless Vulkan render regression. This works on both hardware and
 # software Vulkan devices and self-skips when no Vulkan device is available.
-if(UNIX AND NOT APPLE AND TARGET lusdview)
+if(LUSDVIEW_REGISTER_TESTS)
   # Opt-in external Island production smoke. With no ISLAND_USD environment
   # variable this returns 77 immediately, proving the corpus remains optional
   # in ordinary CI while making the real-data gate discoverable via CTest.
@@ -263,7 +273,7 @@ endif()
 # test. The script detects that device and exits 77 (skip); see
 # tests/lusdview/gpu_backend.py.
 #
-if(UNIX AND NOT APPLE AND TARGET lusdview)
+if(LUSDVIEW_REGISTER_TESTS)
   # HIP is loaded dynamically by lusdview.  CTest often runs with a minimal
   # loader environment, so discover the ROCm runtime directory at configure
   # time and propagate it to lusdview tests.  Preserve any caller-supplied
@@ -630,7 +640,7 @@ endif()
 # Reading only the Mesh's own `material:binding` drops the material and every
 # texture with it. Renders headless (Vulkan offscreen); SKIPs without a GPU.
 #
-if(UNIX AND NOT APPLE AND TARGET lusdview)
+if(LUSDVIEW_REGISTER_TESTS)
   add_test(
     NAME lusdview-material-binding-inheritance
     COMMAND ${CMAKE_COMMAND} -E env
@@ -894,7 +904,12 @@ if(UNIX AND NOT APPLE AND TARGET lusdview)
     # Mixed mesh + splat scene: splat shadows on every preview tracer, and
     # Cycles-matching visibility/emission (incl. bounce light) on the path
     # tracers. Skips without the device or numpy.
-    find_program(LUSDVIEW_GSPLAT_PYTHON NAMES python3 python)
+    # The gsplat checks need numpy: use the configured interpreter.
+    if(LUSDR_PYTHON)
+      set(LUSDVIEW_GSPLAT_PYTHON "${LUSDR_PYTHON}")
+    else()
+      find_program(LUSDVIEW_GSPLAT_PYTHON NAMES python3 python)
+    endif()
     if(LUSDVIEW_GSPLAT_PYTHON)
       foreach(_gs_mixed cpu rt hip cuda pt-vk pt-sw pt-hip pt-cuda)
         add_test(

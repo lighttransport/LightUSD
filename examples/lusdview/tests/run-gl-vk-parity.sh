@@ -91,6 +91,7 @@ with open(sys.argv[1], "rb") as f:
     print(*map(int, f.readline().split()))
 PY
   ) || { echo "FAIL: malformed OpenGL screenshot for $name"; exit 1; }
+  gl_h="${gl_h%$'\r'}"  # native Windows python ends lines with CRLF
   LOG_VK="$(run_bounded env XDG_CONFIG_HOME="$TMP/config-home" \
     "$BIN" --config "$TMP/config.json" --backend vk --headless --frames 2 \
     --size "${gl_w}x${gl_h}" --no-grid --screenshot "$vk_out" "$fixture" 2>&1)" && vk_ok=1

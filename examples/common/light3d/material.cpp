@@ -1652,20 +1652,25 @@ void main() {
         const size_t size = static_cast<size_t>(SizeofResource(module, resource));
         if (!source || size == 0) return std::string();
 
+        // The shader is split into adjacent literals (MSVC's per-literal size
+        // limit): `return R"glsl(` opens the first piece, `R"glsl(` each later
+        // one. Skip exactly the opener that was found, so no piece loses its
+        // first characters.
         const std::string text(source, size);
         const std::string function = "const char* getMaterialFragmentShaderGL330()";
-        const std::string begin = "return R\"glsl(";
+        const std::string open = "R\"glsl(";
         const std::string end = ")glsl\"";
         size_t cursor = text.find(function);
-        cursor = cursor == std::string::npos ? cursor : text.find(begin, cursor);
+        cursor = cursor == std::string::npos ? cursor : text.find("return " + open, cursor);
+        if (cursor != std::string::npos) cursor += std::string("return ").size();
         const size_t functionEnd = text.find("// ==================== GL430", cursor);
         std::string result;
         while (cursor != std::string::npos && cursor < functionEnd) {
-            cursor += begin.size();
+            cursor += open.size();
             const size_t endPos = text.find(end, cursor);
             if (endPos == std::string::npos || endPos >= functionEnd) break;
             result.append(text, cursor, endPos - cursor);
-            cursor = text.find("R\"glsl(", endPos + end.size());
+            cursor = text.find(open, endPos + end.size());
         }
         return result;
     }();

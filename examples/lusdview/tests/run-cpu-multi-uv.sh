@@ -445,11 +445,13 @@ render_vk() {
     "$RENDER" "$OUT/$name.usda" "$image" -vkr -w 96 -height 96 \
       -bg 0,0,0 -largeSceneProfile off -smooth >"$log" 2>&1
   fi
-  [ -s "$image" ] && grep -q 'backend: LightRT VK' "$log"
+  # The compute-trace fallback (devices without ray query) has no material
+  # graph, so it cannot select a second UV set: only the ray-query path counts.
+  [ -s "$image" ] && grep -q 'backend: LightRT VK (ray_query' "$log"
 }
 for name in st1 pretransformed control mixed mixed_pre mixed_ctl normal_st1 normal_pre normal_flat; do
   if ! render_vk "$name"; then
-    echo "SKIP: -vkr ray-query backend unavailable"
+    echo "SKIP: -vkr ray-query backend unavailable ($(grep -m1 'backend:' "$OUT/vk_$name.log" 2>/dev/null || echo 'no backend line'))"
     VKR=0
     break
   fi
