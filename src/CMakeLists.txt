@@ -378,6 +378,13 @@ if(LIGHTUSD_WITH_USDOBJ)
         target_sources(lightusd_core PRIVATE reader/fbx-reader.cc external/ufbx/ufbx.c)
         target_compile_definitions(lightusd_core PUBLIC LIGHTUSD_WITH_UFBX)
     endif()
+    # glTF / GLB layers through tinygltf v3 (MIT, C11; no file I/O or image
+    # decoding of its own).
+    option(LIGHTUSD_WITH_GLTF "Import glTF/GLB layers using tinygltf" ON)
+    if(LIGHTUSD_WITH_GLTF)
+        target_sources(lightusd_core PRIVATE reader/gltf-reader.cc external/tinygltf/tiny_gltf_v3.c)
+        target_compile_definitions(lightusd_core PUBLIC LIGHTUSD_WITH_GLTF)
+    endif()
 endif()
 if(LIGHTUSD_USE_PCH)
   target_precompile_headers(lightusd_core PRIVATE
@@ -1620,6 +1627,23 @@ if(LIGHTUSD_BUILD_TESTS)
         add_executable(test_obj_reader ../tests/core/test_obj_reader.cc)
         target_link_libraries(test_obj_reader PRIVATE lightusd_core)
         add_test(NAME core_test_obj_reader COMMAND test_obj_reader)
+        if(LIGHTUSD_WITH_GLTF)
+            add_executable(test_gltf_reader ../tests/core/test_gltf_reader.cc)
+            target_link_libraries(test_gltf_reader PRIVATE lightusd_core)
+            add_test(NAME core_test_gltf_reader
+                COMMAND test_gltf_reader ${CMAKE_CURRENT_SOURCE_DIR}/../tests/gltf)
+            set_tests_properties(core_test_gltf_reader PROPERTIES LABELS "gltf")
+            if(TARGET lusdcat AND UNIX)
+                # Bounds vs Blender's glTF import + USD export (pxr); skipped
+                # unless LIGHTUSD_BLENDER names a Blender 5.x.
+                add_test(NAME tool-gltf-blender-usd
+                    COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/../tests/gltf/run_blender_cross.sh
+                            $<TARGET_FILE:lusdcat> ${CMAKE_CURRENT_SOURCE_DIR}/../tests/gltf
+                            ${CMAKE_CURRENT_BINARY_DIR}/gltf-blender-usd)
+                set_tests_properties(tool-gltf-blender-usd PROPERTIES SKIP_RETURN_CODE 77
+                    LABELS "gltf" TIMEOUT 600)
+            endif()
+        endif()
         if(LIGHTUSD_WITH_TYDRA)
         # OBJ subdivision tags vs OpenSubdiv (skipped unless OSD_ROOT is set).
         add_executable(obj_subd_dump ../tests/obj-subd/obj_subd_dump.cc)
@@ -1654,6 +1678,20 @@ if(LIGHTUSD_BUILD_TESTS)
                         1e-4 1 6 12 18 24)
             set_tests_properties(tool-fbx-blend-ufbx-body tool-fbx-blend-ufbx-box
                 PROPERTIES LABELS "fbx;skel")
+            if(LIGHTUSD_WITH_GLTF)
+                # glTF skin/animation and morph targets vs Blender's own
+                # evaluation of the exported scene (tests/gltf/make_assets.py).
+                add_test(NAME tool-gltf-skin-blender
+                    COMMAND skin_compare ${CMAKE_CURRENT_SOURCE_DIR}/../tests/gltf/rig_scene.usda
+                            /W/Skinned/body ${CMAKE_CURRENT_SOURCE_DIR}/../tests/gltf/rig_ref.txt
+                            1e-4 1 6 12 18 24)
+                add_test(NAME tool-gltf-morph-blender
+                    COMMAND skin_compare ${CMAKE_CURRENT_SOURCE_DIR}/../tests/gltf/morph_scene.usda
+                            /W/box/box ${CMAKE_CURRENT_SOURCE_DIR}/../tests/gltf/morph_ref.txt
+                            1e-4 1 6 12 18 24)
+                set_tests_properties(tool-gltf-skin-blender tool-gltf-morph-blender
+                    PROPERTIES LABELS "gltf;skel")
+            endif()
             # OBJ skel_joint names + skel_lib/skel_anim FBX sidecar (skel-obj.md).
             add_test(NAME tool-obj-skin-ufbx
                 COMMAND skin_compare ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/obj_scene.usda
@@ -1715,6 +1753,13 @@ if(LIGHTUSD_BUILD_TESTS)
     add_executable(test_asset_import ../tests/core/test_asset_import.cc)
     target_link_libraries(test_asset_import PRIVATE lightusd_render_c)
     add_test(NAME core_test_asset_import COMMAND test_asset_import)
+    if(LIGHTUSD_WITH_GLTF)
+        add_executable(test_gltf_import_c ../tests/core/test_gltf_import_c.cc)
+        target_link_libraries(test_gltf_import_c PRIVATE lightusd_render_c)
+        add_test(NAME core_test_gltf_import_c
+            COMMAND test_gltf_import_c ${CMAKE_CURRENT_SOURCE_DIR}/../tests/gltf)
+        set_tests_properties(core_test_gltf_import_c PROPERTIES LABELS "gltf")
+    endif()
 
     add_executable(test_texture_alias ../tests/core/test_texture_alias.cc)
     target_link_libraries(test_texture_alias PRIVATE tydra lightusd_core)

@@ -57,6 +57,8 @@ Reports do not claim complete detection of every unsupported input directive.
 Some conversion warnings still use the general `import.warning` or
 `import.conversion_warning` codes. Current specific codes include
 `obj.parse_error`, `obj.parser_warning`, `obj.material_unresolved`,
+`gltf.parse_error`, `gltf.unsupported_extension` and the other `gltf.*` codes
+(see [usdgltf.md](usdgltf.md#diagnostics-and-policies)),
 `import.texture_unresolved`, `import.memory_limit`, `import.input_limit`,
 `import.depth_limit`, `mjcf.element_unsupported`, `mjcf.equality_unsupported`,
 `mjcf.tendon_wrap_type` (a wrap geom that is not a sphere or cylinder) and
