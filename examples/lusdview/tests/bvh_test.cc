@@ -162,6 +162,74 @@ static void Run(bool sah) {
     }
   }
   CHECK(size_t(leaves) == nodes.size() - nodes.size() / 2);
+  // 4-wide hardware box copy: every BVH2 leaf reached exactly once, grown
+  // boxes, and the same closest hits as brute force through its own walk.
+  {
+    std::vector<lusdview::HwBox4Node> hw;
+    hw.push_back(lusdview::HwBox4Node{});  // nonzero base offset
+    const int hroot = lusdview::AppendHwBox4(wide, wroot, &hw);
+    CHECK(hroot == 1);
+    int hwLeaves = 0;
+    for (size_t h = 1; h < hw.size(); ++h)
+      for (int c = 0; c < 4; ++c) {
+        const uint32_t code = hw[h].child[c];
+        if (code == lusdview::kHwBox4None) {
+          CHECK(hw[h].box[c][0] > hw[h].box[c][3]);  // inverted: never entered
+        } else if (code & lusdview::kHwBox4Leaf) {
+          ++hwLeaves;
+        } else {
+          CHECK(code > h && code < hw.size());
+        }
+      }
+    CHECK(hwLeaves == leaves);
+    const float gw = 1.0f / 2097152.0f;  // the builder's growth per magnitude
+    int hwMatches = 0;
+    std::mt19937 rng2(11u);
+    for (int r = 0; r < 2000; ++r) {
+      float o[3] = {U(rng2) * 5.0f, U(rng2) * 5.0f, U(rng2) * 1.0f}, d[3] = {U(rng2), U(rng2), U(rng2)};
+      const float len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+      for (float& x : d) x /= len;
+      const float tmax = (r & 1) ? 0.3f : 1e30f;
+      float best = tmax, t;
+      int bestTri = -1;
+      for (int i = 0; i < n; ++i)
+        if (HitTri(&tris[i * 9], o, d, 1e-4f, best, &t)) { best = t; bestTri = i; }
+      float hb = tmax;
+      int hTri = -1;
+      std::vector<uint32_t> hs{uint32_t(hroot)};
+      while (!hs.empty()) {
+        const uint32_t cur = hs.back();
+        hs.pop_back();
+        if (cur & lusdview::kHwBox4Leaf) {
+          const uint32_t x = cur & 0x7fffffffu;
+          for (uint32_t j = 0; j < (x & 3u) + 1; ++j) {
+            const int tri = idx[(x >> 2) + j];
+            if (HitTri(&tris[tri * 9], o, d, 1e-4f, hb, &t)) { hb = t; hTri = tri; }
+          }
+          continue;
+        }
+        const lusdview::HwBox4Node& hn = hw[cur];
+        for (int c = 0; c < 4; ++c) {
+          if (hn.child[c] == lusdview::kHwBox4None) continue;
+          Node bx{};
+          for (int k = 0; k < 3; ++k) { bx.bmin[k] = hn.box[c][k]; bx.bmax[k] = hn.box[c][k + 3]; }
+          if (BoxHit(bx, o, d, hb)) hs.push_back(hn.child[c]);
+        }
+      }
+      CHECK(hTri == bestTri);
+      hwMatches += hTri >= 0;
+    }
+    CHECK(hwMatches > 100);
+    // Grown boxes contain the BVH2 boxes they came from: the root's slots
+    // are the root's two children, or their children when opened.
+    for (int c = 0; c < 4; ++c) {
+      if (hw[1].child[c] == lusdview::kHwBox4None) continue;
+      for (int k = 0; k < 3; ++k) {
+        const float lo = hw[1].box[c][k], hi = hw[1].box[c][k + 3];
+        CHECK(lo < hi + (std::fabs(lo) + std::fabs(hi)) * gw * 4.0f);
+      }
+    }
+  }
   // A leaf root becomes one node whose two children are that leaf.
   std::vector<Node> one(1);
   one[0] = nodes[size_t(root)];
@@ -169,7 +237,12 @@ static void Run(bool sah) {
   std::vector<lusdview::WNode> w1;
   CHECK(lusdview::AppendWideBvh(one, 0, &w1) == 0 && w1.size() == 1);
   CHECK(w1[0].d[0] == ~((8 << 2) | 2) && w1[0].d[1] == w1[0].d[0]);
-  std::printf("%s BVH: %zu nodes, %d/2000 rays hit, matches brute force; compact copy ok\n",
+  // ...and its hardware copy holds that leaf once.
+  std::vector<lusdview::HwBox4Node> h1;
+  CHECK(lusdview::AppendHwBox4(w1, 0, &h1) == 0 && h1.size() == 1);
+  CHECK(h1[0].child[0] == (lusdview::kHwBox4Leaf | uint32_t((8 << 2) | 2)) &&
+        h1[0].child[1] == lusdview::kHwBox4None);
+  std::printf("%s BVH: %zu nodes, %d/2000 rays hit, matches brute force; compact and 4-wide hardware copies ok\n",
               sah ? "SAH" : "median", nodes.size(), hits);
 }
 

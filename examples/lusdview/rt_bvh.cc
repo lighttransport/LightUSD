@@ -2,6 +2,8 @@
 // lusdview — shared CPU BVH builders (see rt_bvh.hh).
 #include "rt_bvh.hh"
 
+#include <cmath>
+
 #include <algorithm>
 #include <future>
 
@@ -353,6 +355,93 @@ int AppendWideBvh(const std::vector<Node>& nodes, int root, std::vector<WNode>* 
         (*out)[size_t(w)].d[side] = ~((c.left << 2) | (c.count - 1));
       } else {
         st.push_back({kids[side], w, side});
+      }
+    }
+  }
+  return first;
+}
+
+namespace {
+
+struct HwSlot {
+  float box[6];  // min xyz, max xyz
+  int ref;       // WNode ref: >= 0 interior, else ~((first<<2)|(count-1))
+};
+
+HwSlot WideSlot(const WNode& w, int side) {
+  HwSlot s;
+  const float* xy = side ? w.b : w.a;
+  s.box[0] = xy[0]; s.box[3] = xy[1];
+  s.box[1] = xy[2]; s.box[4] = xy[3];
+  s.box[2] = w.c[side ? 2 : 0]; s.box[5] = w.c[side ? 3 : 1];
+  s.ref = w.d[side];
+  return s;
+}
+
+float HwSlotArea(const HwSlot& s) {
+  const float x = s.box[3] - s.box[0], y = s.box[4] - s.box[1], z = s.box[5] - s.box[2];
+  return x * y + y * z + z * x;
+}
+
+// Grow [lo, hi] outward by about 4 ulps of its largest magnitude.
+void HwGrow(float* lo, float* hi) {
+  const float e = (std::fabs(*lo) + std::fabs(*hi)) * (1.0f / 2097152.0f) + 1e-30f;
+  *lo -= e;
+  *hi += e;
+}
+
+}  // namespace
+
+int AppendHwBox4(const std::vector<WNode>& wide, int root, std::vector<HwBox4Node>* out) {
+  if (root < 0 || size_t(root) >= wide.size()) return -1;
+  struct Task { int wnode, parent, slot; };
+  std::vector<Task> st{{root, -1, 0}};
+  const int first = int(out->size());
+  while (!st.empty()) {
+    const Task t = st.back();
+    st.pop_back();
+    const WNode& w = wide[size_t(t.wnode)];
+    HwSlot slots[4];
+    int n = 0;
+    slots[n++] = WideSlot(w, 0);
+    if (w.d[1] != w.d[0]) slots[n++] = WideSlot(w, 1);  // a leaf root repeats its leaf
+    while (n < 4) {
+      int open = -1;
+      float best = -1.0f;
+      for (int i = 0; i < n; ++i)
+        if (slots[i].ref >= 0 && HwSlotArea(slots[i]) > best) {
+          best = HwSlotArea(slots[i]);
+          open = i;
+        }
+      if (open < 0) break;
+      const WNode& c = wide[size_t(slots[open].ref)];
+      slots[open] = WideSlot(c, 0);
+      slots[n++] = WideSlot(c, 1);
+    }
+    const int h = int(out->size());
+    out->push_back(HwBox4Node{});
+    if (t.parent >= 0) (*out)[size_t(t.parent)].child[t.slot] = uint32_t(h);
+    HwBox4Node& hn = (*out)[size_t(h)];
+    for (int i = 0; i < 4; ++i) {
+      if (i >= n) {
+        hn.child[i] = kHwBox4None;
+        for (int k = 0; k < 3; ++k) {
+          hn.box[i][k] = 1.0f;
+          hn.box[i][k + 3] = -1.0f;
+        }
+        continue;
+      }
+      for (int k = 0; k < 3; ++k) {
+        hn.box[i][k] = slots[i].box[k];
+        hn.box[i][k + 3] = slots[i].box[k + 3];
+        HwGrow(&hn.box[i][k], &hn.box[i][k + 3]);
+      }
+      if (slots[i].ref >= 0) {
+        st.push_back({slots[i].ref, h, i});
+      } else {
+        const uint32_t code = kHwBox4Leaf | uint32_t(~slots[i].ref);
+        if (code == kHwBox4None) return -1;
+        hn.child[i] = code;
       }
     }
   }

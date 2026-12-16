@@ -20,6 +20,8 @@
 #include "mtlx_graph_slots.hh"
 #include "rt_scene_build.hh"  // Node, Inst, HostScene, BuildHostScene (shared)
 
+#include <unordered_map>
+
 #if defined(_MSC_VER)
 #include "kernel_resource.hh"
 #endif
@@ -110,6 +112,38 @@ bool PhaseProfileEnabled() {
   return v && *v && *v != '0';
 }
 
+// The preview and path programs walk each instance's BLAS on the ray
+// accelerators (RDNA2 and later; kernel LU_HW_BVH4 over a HwBox4Node copy of
+// the compact BLAS); other targets compile the software walk.
+// LUSDVIEW_HIP_HWBVH=0 keeps the software walk everywhere.
+bool HipHwBvhEnabled() {
+  const char* v = std::getenv("LUSDVIEW_HIP_HWBVH");
+  return !(v && *v == '0');
+}
+
+// The 4-wide hardware box nodes of every BLAS in `wideBlas`, and each
+// instance's root among them (prototypes shared by instances are built once).
+bool BuildHwBox4Scene(const std::vector<WNode>& wideBlas, const std::vector<Inst>& insts,
+                      std::vector<HwBox4Node>* nodes, std::vector<int>* roots,
+                      std::string* err) {
+  std::unordered_map<int, int> built;
+  roots->assign(insts.size(), 0);
+  for (size_t i = 0; i < insts.size(); ++i) {
+    const int wroot = insts[i].blasRoot;
+    auto it = built.find(wroot);
+    if (it == built.end()) {
+      const int h = AppendHwBox4(wideBlas, wroot, nodes);
+      if (h < 0) {
+        if (err) *err = "hardware BVH: a BLAS leaf can't be encoded";
+        return false;
+      }
+      it = built.emplace(wroot, h).first;
+    }
+    (*roots)[i] = it->second;
+  }
+  return true;
+}
+
 // Compiles the kernel source with hiprtc (plus `define`, and any space-separated
 // LUSDVIEW_HIP_COMPILE_FLAGS for tuning experiments) and loads its `trace`.
 // LUSDVIEW_HIP_COMPILE_LOG=1 prints the compiler log (e.g. with
@@ -134,6 +168,7 @@ bool CompileHipStage(const char* source, const char* sourceName, const char* sta
   // The path phases read their scene inputs from luPtScene (PtScene above)
   // when the runtime can write a module global.
   if ((pathProgram || wf2Program) && hipModuleGetGlobal) optStore.push_back("-DLU_PT_GLOBAL");
+  if (!wf2Program && HipHwBvhEnabled() && hipModuleGetGlobal) optStore.push_back("-DLU_HW_BVH4");
   if (const char* extra = std::getenv("LUSDVIEW_HIP_COMPILE_FLAGS")) {
     std::string tok;
     for (const char* c = extra;; ++c) {
@@ -769,7 +804,7 @@ void HipRayTracer::freeScene() {
   F(dMatLightRt_); F(dMatGraph_); F(dGeomPropDesc_); F(dGeomPropValues_); F(dMatTex_);
   F(dMatTexParam_); F(dLightParams_);
   F(dTexels_); F(dTextures_); F(dUV_); F(dUV1_); F(dInfl_); F(dFace_); F(dDomW_); F(dDomJoint_);
-  F(dBlasNodes_); F(dTlasNodes_); F(dInstances_); F(dOut_); F(dAccum_);
+  F(dBlasNodes_); F(dTlasNodes_); F(dInstances_); F(dHwBvh_); F(dHwRoots_); F(dOut_); F(dAccum_);
   F(dVolDens_); F(dVolParams_);
   F(dPointCenters_); F(dPointMajorAxes_); F(dPointNormals_);
   F(dPointRadii_); F(dPointColors_); F(dPointOrder_); F(dPointBvh_);
@@ -1066,6 +1101,15 @@ bool HipRayTracer::build(const DrawScene& scene, size_t maxTris,
     if (!up(wideBlas.data(), wideBlas.size() * sizeof(WNode), &dBlasNodes_)) return false;
     if (!up(wideTlas.data(), wideTlas.size() * sizeof(WNode), &dTlasNodes_)) return false;
     if (!up(wideInsts.data(), wideInsts.size() * sizeof(Inst), &dInstances_)) return false;
+    if (HipHwBvhEnabled() && hipModuleGetGlobal) {
+      std::vector<HwBox4Node> hwNodes;
+      std::vector<int> hwRoots;
+      if (!BuildHwBox4Scene(wideBlas, wideInsts, &hwNodes, &hwRoots, err)) return false;
+      if (!up(hwNodes.data(), hwNodes.size() * sizeof(HwBox4Node), &dHwBvh_)) return false;
+      if (!up(hwRoots.data(), hwRoots.size() * sizeof(int), &dHwRoots_)) return false;
+      std::fprintf(stderr, "[hip_raytracer] hardware BVH: %zu box nodes (%.1f MiB)\n",
+                   hwNodes.size(), double(hwNodes.size() * sizeof(HwBox4Node)) / 1048576.0);
+    }
   }
   if (!up(hs.matTex.data(), hs.matTex.size() * sizeof(int), &dMatTex_)) return false;
   if (!up(hs.matTexParam.data(), hs.matTexParam.size() * sizeof(float),
@@ -1217,6 +1261,23 @@ bool HipRayTracer::refit(const DrawScene& scene, std::string* err) {
     CU_OK(hipMemcpyHtoD(reinterpret_cast<void*>(dInstances_), wideInsts.data(),
                         wideInsts.size() * sizeof(Inst)),
           "hipMemcpyHtoD(instances)");
+    if (dHwBvh_) {
+      // Refit boxes can change which children the 4-wide collapse opens, and
+      // with it the node count: build and upload anew.
+      std::vector<HwBox4Node> hwNodes;
+      std::vector<int> hwRoots;
+      if (!BuildHwBox4Scene(wideBlas, wideInsts, &hwNodes, &hwRoots, err)) return false;
+      hipFree(reinterpret_cast<void*>(dHwBvh_));
+      dHwBvh_ = 0;
+      void* p = nullptr;
+      CU_OK(hipMalloc(&p, hwNodes.size() * sizeof(HwBox4Node)), "hipMalloc(hw bvh)");
+      dHwBvh_ = reinterpret_cast<uintptr_t>(p);
+      CU_OK(hipMemcpyHtoD(p, hwNodes.data(), hwNodes.size() * sizeof(HwBox4Node)),
+            "hipMemcpyHtoD(hw bvh)");
+      CU_OK(hipMemcpyHtoD(reinterpret_cast<void*>(dHwRoots_), hwRoots.data(),
+                          hwRoots.size() * sizeof(int)),
+            "hipMemcpyHtoD(hw roots)");
+    }
   }
   return true;
 }
@@ -1288,6 +1349,23 @@ bool HipRayTracer::trace(const float invViewProj[16], const float viewProj[16],
     cam.pathLimits[1] = static_cast<float>(pathTrace->maxVolumeEvents);
     cam.pathLimits[2] = static_cast<float>(pathTrace->motionSegments);
     cam.pathLimits[3] = pathTrace->varianceThreshold;
+  }
+  // LU_HW_BVH4 programs read the hardware box nodes from module globals.
+  if (dHwBvh_ && hipModuleGetGlobal) {
+    const uint64_t hw[2] = {static_cast<uint64_t>(dHwBvh_), static_cast<uint64_t>(dHwRoots_)};
+    const char* names[2] = {"luHwBvhBase", "luHwRoots"};
+    for (void* m : {module_, pathModule_}) {
+      if (!m) continue;
+      for (int k = 0; k < 2; ++k) {
+        hipDeviceptr_t var = 0;
+        size_t bytes = 0;
+        if (hipModuleGetGlobal(&var, &bytes, reinterpret_cast<hipModule_t>(m), names[k]) !=
+                hipSuccess ||
+            bytes != sizeof(uint64_t))
+          continue;  // a program compiled without LU_HW_BVH4
+        CU_OK(hipMemcpyHtoD(var, &hw[k], sizeof(uint64_t)), "hipMemcpyHtoD(hw bvh globals)");
+      }
+    }
   }
   void* dT = reinterpret_cast<void*>(dTris_), *dN = reinterpret_cast<void*>(dNrms_),
         *dC = reinterpret_cast<void*>(dCols_), *dG = reinterpret_cast<void*>(dGeo_),

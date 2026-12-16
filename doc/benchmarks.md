@@ -906,3 +906,32 @@ an idle GPU.
 VRAM: the GAS and IAS are built whenever an OptiX build attaches to the
 device, beside the software BVH, which the drain and full intersect still
 use.
+
+### HIP BLAS walk on the RDNA ray accelerators (2026-12-16)
+
+HIP now tests BLAS boxes with `image_bvh64_intersect_ray` (RDNA2 and later)
+over a 4-wide copy of each compact BLAS (`rt_bvh.hh` `HwBox4Node`, 128 B: four
+child codes and boxes, grown by about 4 ulps so the hardware never rejects a
+child the software test enters). The hardware returns the entered children
+nearest first; leaves still use the software `triHit`, so hits are the same
+triangles with the same t/u/v, and only which of two equally distant
+triangles wins can change. The TLAS stays in software. On by default for
+the preview and path programs; `LUSDVIEW_HIP_HWBVH=0` turns it off, and
+other AMD targets compile the software walk.
+
+Probed on gfx1201: the descriptor needs the size field opened to the whole
+VA range (`0x8000ffff` in dword 3); its triangle mode returns t·den and den
+but not both barycentrics, so triangles stay in software.
+
+9070 XT, half the GPU, megakernel, 512², 64 spp, ms per pass, best of 4
+interleaved runs (the GPU is shared with another process):
+
+| scene | software | hardware boxes |
+|---|---|---|
+| graph | 9.4 | 9.0 |
+| gold | 35.3 | 32.0 |
+| bubblegum | 71.5 | 69.8 |
+| stress512 | 17.3 | 16.4 |
+
+Images: graph byte-identical; gold, bubblegum and stress512 differ in under
+0.01% of pixels (ties), max 0.0026 on stress512.

@@ -196,6 +196,8 @@ class HipRayTracer {
   uintptr_t dBlasNodes_{0};  // concatenated BLAS nodes (local-space geometry)
   uintptr_t dTlasNodes_{0};  // TLAS nodes over instance world AABBs
   uintptr_t dInstances_{0};  // Inst[] table (w2o,o2w,tint,blasRoot,instId)
+  uintptr_t dHwBvh_{0};      // LUSDVIEW_HIP_HWBVH: HwBox4Node[] (rt_bvh.hh), all BLASes
+  uintptr_t dHwRoots_{0};    // LUSDVIEW_HIP_HWBVH: per instance, its root in dHwBvh_
   uintptr_t dVolDens_{0};    // UsdVol: concatenated dense float density grids
   uintptr_t dVolParams_{0};  // UsdVol: VolParam[] (one per volume)
   uintptr_t dPointCenters_{0};

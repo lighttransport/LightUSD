@@ -5,6 +5,7 @@
 // interior (left/right = child node indices).
 #pragma once
 
+#include <cstdint>
 #include <vector>
 
 namespace lusdview {
@@ -70,5 +71,28 @@ static_assert(sizeof(WNode) == 64, "WNode must stay 64 bytes");
 // are that leaf. The children's boxes are copied bit for bit, so traversal
 // tests the same boxes in the same order as on `nodes`.
 int AppendWideBvh(const std::vector<Node>& nodes, int root, std::vector<WNode>* out);
+
+// AMD RDNA2+ hardware box node (image_bvh64_intersect_ray, "box32", 128 B):
+// four child codes, then each child's box (min xyz, max xyz). The hardware
+// returns the codes of the children the ray enters before tmax, nearest
+// first, and 0xffffffff for the rest; it never reads the codes. Here a code
+// is an interior node index (< 2^31), or 0x80000000 | (first<<2) | (count-1)
+// for a leaf of 1..4 triangles. An unused slot has code 0xffffffff and an
+// inverted box.
+struct HwBox4Node {
+  uint32_t child[4];
+  float box[4][6];
+  uint32_t pad[4];
+};
+static_assert(sizeof(HwBox4Node) == 128, "HwBox4Node must stay 128 bytes");
+constexpr uint32_t kHwBox4Leaf = 0x80000000u;
+constexpr uint32_t kHwBox4None = 0xffffffffu;
+
+// Appends a 4-wide copy of the compact BVH2 tree rooted at `root` of `wide`
+// to `out` (each node takes its BVH2 node's two children and opens the
+// largest interior ones until it has four) and returns the root's index in
+// `out`, or -1 when a leaf can't be encoded. Boxes are grown by a few ulps,
+// so the hardware's box test never rejects a child the software test enters.
+int AppendHwBox4(const std::vector<WNode>& wide, int root, std::vector<HwBox4Node>* out);
 
 }  // namespace lusdview
