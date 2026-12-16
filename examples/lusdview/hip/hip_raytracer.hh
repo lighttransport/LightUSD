@@ -115,6 +115,48 @@ class HipRayTracer {
                       static_cast<int>(cam.clear[3] + 0.5f) == 0;
     return path && pathKernel_ ? pathKernel_ : kernel_;
   }
+  // Queue-driven wavefront (pt_wf2_*, as CudaRayTracer's WF2): the path
+  // program holds pt_wf2_init/drain/gate; each other kernel is a program
+  // of its own (wfModules_: intersect, shade, shadow, intersect-lean,
+  // shadow-plain, regen).
+  static constexpr int kWf2Programs = 6;
+  static constexpr int kWf2Kernels = 7;  // init + the six programs' kernels
+  void bindWf2();
+  void freeWf2();
+  bool compileWf2Programs(const char* source, std::string* err);
+  bool respecializeWf2(int program, const std::vector<std::string>& defines);
+  void specializeWf2();
+  bool launchWf2(int w, int h, void** args, std::string* err);
+  void* wfModules_[kWf2Programs]{};
+  void* wf2Kernels_[kWf2Kernels]{};
+  uint64_t wf2Vars_[kWf2Kernels]{};       // each program's luWf2
+  uint64_t wf2SceneVars_[kWf2Kernels]{};  // each program's luPtScene
+  size_t wf2SceneBytes_{0};
+  void* wf2Compact_{nullptr};
+  void* wf2Sort_[3]{};
+  void* wf2Drain_{nullptr};
+  void* wf2Gate_{nullptr};
+  unsigned* wf2HostStop_{nullptr};  // page-locked: two chunks' stop flags
+  void* wf2Events_[2]{};
+  uintptr_t wf2Buffer_{0};
+  size_t wf2BufferBytes_{0};
+  unsigned wf2StateWords_{0};
+  unsigned wf2DrainThreads_{0};
+  bool wf2Ready_{false};
+  // Per scene (build): the specialization inputs and what the programs
+  // were last built for.
+  bool sceneMaybeCutouts_{true};
+  int graphMaterials_{0};
+  int graphSlots_{64};
+  uint32_t graphOps_[4]{};
+  std::string wf2Specialized_[kWf2Programs];
+  // Programs a specialization replaced: unloaded with the others in
+  // freeWf2, not mid-run (rocprofv3 aborts on a mid-run hipModuleUnload).
+  std::vector<void*> wf2Retired_;
+  // LUSDVIEW_HIP_WF2_PROFILE=1: GPU time per WF2 kernel (event pairs, a
+  // pool reused across launches), printed after each trace.
+  std::vector<void*> wf2ProfEvents_;
+  std::vector<const char*> wf2ProfNames_;
   void* stream_{nullptr};    // non-default hipStream_t for trace + readback
   void* hostOut_{nullptr};   // page-locked RGBA readback buffer
   size_t hostOutCap_{0};

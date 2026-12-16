@@ -116,8 +116,9 @@ bool PhaseProfileEnabled() {
 // -Rpass-analysis=kernel-resource-usage); LUSDVIEW_HIP_CODE_DUMP=<prefix>
 // writes <prefix><stage>.co for llvm-readelf --notes.
 bool CompileHipStage(const char* source, const char* sourceName, const char* stage,
-                     const char* define, hipModule_t* moduleOut, hipFunction_t* fnOut,
-                     size_t* codeBytes, std::string* err) {
+                     const std::vector<std::string>& defines, const char* entry,
+                     hipModule_t* moduleOut, hipFunction_t* fnOut, size_t* codeBytes,
+                     std::string* err) {
   hiprtcProgram prog = nullptr;
   if (hiprtcCreateProgram(&prog, source, sourceName, 0, nullptr, nullptr) != HIPRTC_SUCCESS) {
     if (err) *err = std::string("hiprtcCreateProgram failed for ") + sourceName;
@@ -126,11 +127,13 @@ bool CompileHipStage(const char* source, const char* sourceName, const char* sta
   // LU_GRAPH_SLOTTED: dMatGraph_ holds SlotMaterialGraph rows.
   // LU_BVH_WIDE: dBlasNodes_/dTlasNodes_ hold the compact BVH2 (WNode).
   std::vector<std::string> optStore{"-ffast-math", "-DLU_GRAPH_SLOTTED", "-DLU_BVH_WIDE"};
-  if (define && *define) optStore.push_back(define);
-  if (std::strcmp(stage, "path") == 0 && PhaseProfileEnabled()) optStore.push_back("-DLU_PHASE_PROFILE");
+  optStore.insert(optStore.end(), defines.begin(), defines.end());
+  const bool pathProgram = std::strcmp(stage, "path") == 0;
+  const bool wf2Program = std::strncmp(stage, "wf2-", 4) == 0;
+  if (pathProgram && PhaseProfileEnabled()) optStore.push_back("-DLU_PHASE_PROFILE");
   // The path phases read their scene inputs from luPtScene (PtScene above)
   // when the runtime can write a module global.
-  if (std::strcmp(stage, "path") == 0 && hipModuleGetGlobal) optStore.push_back("-DLU_PT_GLOBAL");
+  if ((pathProgram || wf2Program) && hipModuleGetGlobal) optStore.push_back("-DLU_PT_GLOBAL");
   if (const char* extra = std::getenv("LUSDVIEW_HIP_COMPILE_FLAGS")) {
     std::string tok;
     for (const char* c = extra;; ++c) {
@@ -182,9 +185,9 @@ bool CompileHipStage(const char* source, const char* sourceName, const char* sta
     return false;
   }
   hipFunction_t fn = nullptr;
-  if (hipModuleGetFunction(&fn, mod, "trace") != hipSuccess) {
+  if (hipModuleGetFunction(&fn, mod, entry) != hipSuccess) {
     hipModuleUnload(mod);
-    if (err) *err = std::string("HIP module has no trace entry point (") + stage + ")";
+    if (err) *err = std::string("HIP module has no ") + entry + " entry point (" + stage + ")";
     return false;
   }
   *moduleOut = mod;
@@ -193,19 +196,44 @@ bool CompileHipStage(const char* source, const char* sourceName, const char* sta
   return true;
 }
 
+// Path tracing as the queue-driven wavefront (pt_wf2_*, CudaRayTracer's
+// WF2). LUSDVIEW_HIP_WF2=0/1.
+bool HipWf2Enabled() {
+  static const bool on = [] {
+    const char* v = std::getenv("LUSDVIEW_HIP_WF2");
+    return v && std::atoi(v) != 0;
+  }();
+  return on;
+}
+
+// The WF2 kernel programs (HipRayTracer::wfModules_ order) and their
+// entry points; the path program (LU_STAGE_PATH_WF2) adds pt_wf2_init,
+// pt_wf2_drain and pt_wf2_gate to the megakernel.
+struct HipWf2Program { const char* name; const char* define; const char* entry; };
+constexpr HipWf2Program kHipWf2Programs[] = {
+    {"wf2-intersect", "-DLU_WF2_ONLY=1", "pt_wf2_intersect"},
+    {"wf2-shade", "-DLU_WF2_ONLY=2", "pt_wf2_shade"},
+    {"wf2-shadow", "-DLU_WF2_ONLY=3", "pt_wf2_shadow"},
+    {"wf2-intersect-lean", "-DLU_WF2_ONLY=4", "pt_wf2_intersect_lean"},
+    {"wf2-shadow-plain", "-DLU_WF2_ONLY=5", "pt_wf2_shadow"},
+    {"wf2-regen", "-DLU_WF2_ONLY=6", "pt_wf2_regen"},
+};
+
 // Both stage programs: preview (LU_STAGE_PREVIEW) and path tracing
-// (LU_STAGE_PATH), compiled concurrently.
+// (LU_STAGE_PATH, or LU_STAGE_PATH_WF2 with WF2 on), compiled concurrently.
 bool CompileHipStages(const char* source, const char* sourceName, hipModule_t modules[2],
-                      hipFunction_t fns[2], size_t* codeBytes, std::string* err) {
+                      hipFunction_t fns[2], size_t* codeBytes, std::string* err,
+                      bool wf2 = HipWf2Enabled()) {
   std::string errs[2];
   size_t bytes[2] = {0, 0};
   bool ok[2] = {false, false};
   std::thread pathThread([&] {
-    ok[1] = CompileHipStage(source, sourceName, "path", "-DLU_STAGE_PATH", &modules[1], &fns[1],
-                            &bytes[1], &errs[1]);
+    ok[1] = CompileHipStage(source, sourceName, "path",
+                            {wf2 ? "-DLU_STAGE_PATH_WF2" : "-DLU_STAGE_PATH"}, "trace",
+                            &modules[1], &fns[1], &bytes[1], &errs[1]);
   });
-  ok[0] = CompileHipStage(source, sourceName, "preview", "-DLU_STAGE_PREVIEW", &modules[0],
-                          &fns[0], &bytes[0], &errs[0]);
+  ok[0] = CompileHipStage(source, sourceName, "preview", {"-DLU_STAGE_PREVIEW"}, "trace",
+                          &modules[0], &fns[0], &bytes[0], &errs[0]);
   pathThread.join();
   if (!ok[0] || !ok[1]) {
     for (int i = 0; i < 2; ++i)
@@ -225,6 +253,13 @@ HipRayTracer::~HipRayTracer() {
 
 void HipRayTracer::freeRuntime() {
   if (ready_) freeScene();
+  freeWf2();
+  if (wf2HostStop_) hipHostFree(wf2HostStop_);
+  wf2HostStop_ = nullptr;
+  for (void*& e : wf2Events_) {
+    if (e) hipEventDestroy(reinterpret_cast<hipEvent_t>(e));
+    e = nullptr;
+  }
   if (stream_) hipStreamDestroy(reinterpret_cast<hipStream_t>(stream_));
   if (hostOut_) hipHostFree(hostOut_);
   if (module_) hipModuleUnload(reinterpret_cast<hipModule_t>(module_));
@@ -237,6 +272,446 @@ void HipRayTracer::freeRuntime() {
   hostOut_ = nullptr;
   hostOutCap_ = 0;
   ready_ = false;
+}
+
+// ---------------------------------------------------------------------------
+// Queue-driven wavefront (as CudaRayTracer's WF2; see LuWf2 in the kernel).
+
+void HipRayTracer::freeWf2() {
+  wf2Ready_ = false;
+  for (void*& m : wfModules_) {
+    if (m) hipModuleUnload(reinterpret_cast<hipModule_t>(m));
+    m = nullptr;
+  }
+  for (std::string& n : wf2Specialized_) n.clear();
+  for (void* m : wf2Retired_) hipModuleUnload(reinterpret_cast<hipModule_t>(m));
+  wf2Retired_.clear();
+  if (wf2Buffer_) hipFree(reinterpret_cast<void*>(wf2Buffer_));
+  wf2Buffer_ = 0;
+  wf2BufferBytes_ = 0;
+}
+
+// The six WF2 programs from `source`, compiled concurrently, then bound.
+bool HipRayTracer::compileWf2Programs(const char* source, std::string* err) {
+  if (!hipModuleGetGlobal || !hipMemsetD32Async || !hipMemcpyHtoDAsync || !hipEventSynchronize ||
+      !hipModuleOccupancyMaxActiveBlocksPerMultiprocessor || !hipDeviceGetAttribute) {
+    if (err) *err = "the HIP runtime lacks an entry point the wavefront needs";
+    return false;
+  }
+  hipModule_t modules[kWf2Programs] = {};
+  std::string errs[kWf2Programs];
+  bool ok[kWf2Programs] = {};
+  std::vector<std::thread> threads;
+  for (int k = 0; k < kWf2Programs; ++k)
+    threads.emplace_back([&, k] {
+      hipFunction_t fn = nullptr;
+      ok[k] = CompileHipStage(source, "trace.hip", kHipWf2Programs[k].name,
+                              {kHipWf2Programs[k].define}, kHipWf2Programs[k].entry, &modules[k],
+                              &fn, nullptr, &errs[k]);
+    });
+  for (std::thread& t : threads) t.join();
+  for (int k = 0; k < kWf2Programs; ++k) {
+    if (ok[k]) continue;
+    for (int j = 0; j < kWf2Programs; ++j)
+      if (ok[j]) hipModuleUnload(modules[j]);
+    if (err) *err = errs[k];
+    return false;
+  }
+  for (int k = 0; k < kWf2Programs; ++k) wfModules_[k] = modules[k];
+  bindWf2();
+  if (!wf2Ready_) {
+    freeWf2();
+    if (err) *err = "the WF2 programs do not bind";
+    return false;
+  }
+  return true;
+}
+
+// CUs this process may use: HSA_CU_MASK's entry for the device ("<dev>:<cu
+// ranges>"), as a fraction of `total`.
+static unsigned HipMaskedCuCount(int device, unsigned total) {
+  const char* m = std::getenv("HSA_CU_MASK");
+  if (!m || !*m) return total;
+  const std::string spec(m);
+  size_t pos = 0;
+  while (pos < spec.size()) {
+    size_t end = spec.find_first_of(" ;", pos);
+    if (end == std::string::npos) end = spec.size();
+    const std::string entry = spec.substr(pos, end - pos);
+    pos = end + 1;
+    const size_t colon = entry.find(':');
+    if (colon == std::string::npos) continue;
+    // "<dev>" or "<first>-<last>" device lists
+    bool mine = false;
+    const std::string devs = entry.substr(0, colon);
+    const size_t dash = devs.find('-');
+    if (dash == std::string::npos) {
+      mine = std::atoi(devs.c_str()) == device;
+    } else {
+      mine = device >= std::atoi(devs.substr(0, dash).c_str()) &&
+             device <= std::atoi(devs.substr(dash + 1).c_str());
+    }
+    if (!mine) continue;
+    unsigned count = 0;
+    const std::string ranges = entry.substr(colon + 1);
+    size_t r = 0;
+    while (r < ranges.size()) {
+      size_t e = ranges.find(',', r);
+      if (e == std::string::npos) e = ranges.size();
+      const std::string range = ranges.substr(r, e - r);
+      r = e + 1;
+      const size_t d = range.find('-');
+      const int a = std::atoi(range.c_str());
+      const int b = d == std::string::npos ? a : std::atoi(range.substr(d + 1).c_str());
+      if (b >= a) count += static_cast<unsigned>(b - a + 1);
+    }
+    return count ? std::min(count, total) : total;
+  }
+  return total;
+}
+
+void HipRayTracer::bindWf2() {
+  wf2Ready_ = false;
+  wf2StateWords_ = 0;
+  for (auto& f : wf2Kernels_) f = nullptr;
+  for (auto& v : wf2Vars_) v = 0;
+  for (auto& v : wf2SceneVars_) v = 0;
+  if (!pathModule_ || !HipWf2Enabled()) return;
+  void* modules[kWf2Kernels] = {pathModule_,   wfModules_[0], wfModules_[1], wfModules_[2],
+                                wfModules_[3], wfModules_[4], wfModules_[5]};
+  static const char* const kNames[kWf2Kernels] = {
+      "pt_wf2_init",           "pt_wf2_intersect", "pt_wf2_shade", "pt_wf2_shadow",
+      "pt_wf2_intersect_lean", "pt_wf2_shadow",    "pt_wf2_regen"};
+  for (int k = 0; k < kWf2Kernels; ++k) {
+    hipModule_t module = reinterpret_cast<hipModule_t>(modules[k]);
+    hipFunction_t f = nullptr;
+    hipDeviceptr_t var = 0, scene = 0, wordsVar = 0;
+    size_t size = 0, sceneSize = 0, wordsSize = 0;
+    unsigned words = 0;
+    if (!module || hipModuleGetFunction(&f, module, kNames[k]) != hipSuccess ||
+        hipModuleGetGlobal(&var, &size, module, "luWf2") != hipSuccess ||
+        size != sizeof(RtWf2Desc) ||
+        hipModuleGetGlobal(&scene, &sceneSize, module, "luPtScene") != hipSuccess ||
+        hipModuleGetGlobal(&wordsVar, &wordsSize, module, "luWf2StateWords") != hipSuccess ||
+        hipMemcpyDtoH(&words, wordsVar, sizeof(words)) != hipSuccess || words == 0 ||
+        (k > 0 && words != wf2StateWords_))
+      return;
+    wf2StateWords_ = words;
+    wf2Kernels_[k] = f;
+    wf2Vars_[k] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(var));
+    wf2SceneVars_[k] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(scene));
+    wf2SceneBytes_ = sceneSize;
+  }
+  hipModule_t lean = reinterpret_cast<hipModule_t>(wfModules_[3]);
+  hipModule_t path = reinterpret_cast<hipModule_t>(pathModule_);
+  hipFunction_t f = nullptr;
+  if (hipModuleGetFunction(&f, lean, "pt_wf2_compact") != hipSuccess) return;
+  wf2Compact_ = f;
+  static const char* const kSortNames[3] = {"pt_wf2_hist", "pt_wf2_scan", "pt_wf2_scatter"};
+  for (int k = 0; k < 3; ++k) {
+    if (hipModuleGetFunction(&f, lean, kSortNames[k]) != hipSuccess) return;
+    wf2Sort_[k] = f;
+  }
+  hipFunction_t drain = nullptr;
+  if (hipModuleGetFunction(&drain, path, "pt_wf2_drain") != hipSuccess) return;
+  wf2Drain_ = drain;
+  if (hipModuleGetFunction(&f, path, "pt_wf2_gate") != hipSuccess) return;
+  wf2Gate_ = f;
+  if (!wf2HostStop_) {
+    void* host = nullptr;
+    if (hipHostMalloc(&host, 2 * 2 * sizeof(unsigned), 0u) != hipSuccess) return;
+    wf2HostStop_ = static_cast<unsigned*>(host);
+  }
+  for (void*& e : wf2Events_) {
+    if (e) continue;
+    hipEvent_t ev = nullptr;
+    if (hipEventCreate(&ev) != hipSuccess) return;
+    e = ev;
+  }
+  // The drain threshold: as many paths as pt_wf2_drain keeps resident. HIP
+  // counts RDNA's work-group processors (2 CUs each) as multiprocessors,
+  // whatever HSA_CU_MASK leaves on; the mask counts CUs.
+  constexpr int kAttrMultiprocessorCount = 63;  // hipDeviceAttributeMultiprocessorCount
+  int blocksPerMp = 0, mps = 0;
+  if (hipModuleOccupancyMaxActiveBlocksPerMultiprocessor(&blocksPerMp, drain, 64, 0) !=
+          hipSuccess ||
+      hipDeviceGetAttribute(&mps, kAttrMultiprocessorCount, device_) != hipSuccess || mps <= 0)
+    return;
+  const unsigned cus = 2u * static_cast<unsigned>(mps);
+  const unsigned usable = HipMaskedCuCount(device_, cus);
+  const double share = static_cast<double>(usable) / static_cast<double>(cus);
+  wf2DrainThreads_ = static_cast<unsigned>(
+      std::max(1.0, std::max(blocksPerMp, 1) * mps * share) * 64.0);
+  wf2Ready_ = true;
+  LOGI("HIP path tracing: queue-driven wavefront (%u B path state; drain at <= %u live paths, "
+       "%d blocks/MP x %d MPs x %.2f)",
+       wf2StateWords_ * 4u, wf2DrainThreads_, blocksPerMp, mps, share);
+}
+
+// Recompiles WF2 program `program` with `defines` (beside its own) and
+// swaps it in; false, keeping the old program, when it does not compile
+// or bind.
+bool HipRayTracer::respecializeWf2(int program, const std::vector<std::string>& defines) {
+  std::string key;
+  for (const std::string& d : defines) key += d + " ";
+  if (wf2Specialized_[program] == key) return true;
+  std::vector<std::string> all{kHipWf2Programs[program].define};
+  all.insert(all.end(), defines.begin(), defines.end());
+  hipModule_t module = nullptr;
+  hipFunction_t fn = nullptr;
+  std::string err;
+  if (!CompileHipStage(kKernelSrc, "trace.hip", kHipWf2Programs[program].name, all,
+                       kHipWf2Programs[program].entry, &module, &fn, nullptr, &err)) {
+    LOGW("HIP WF2 program %s did not compile: %s", kHipWf2Programs[program].name, err.c_str());
+    return false;
+  }
+  hipDeviceSynchronize();
+  void* previous = wfModules_[program];
+  wfModules_[program] = module;
+  bindWf2();
+  if (!wf2Ready_) {
+    hipModuleUnload(module);
+    wfModules_[program] = previous;
+    bindWf2();
+    return false;
+  }
+  if (previous) wf2Retired_.push_back(previous);
+  wf2Specialized_[program] = key;
+  return true;
+}
+
+// Per scene, as CudaRayTracer: the shade program for the scene's graph ops
+// and value slots (LUSDVIEW_HIP_WF2_SPECIALIZE=0: all ops), and regen
+// without the volume code when the scene has no volumes.
+void HipRayTracer::specializeWf2() {
+  if (!wf2Ready_) return;
+  const auto started = std::chrono::steady_clock::now();
+  bool shadeOps = true;
+  if (const char* e = std::getenv("LUSDVIEW_HIP_WF2_SPECIALIZE")) shadeOps = std::atoi(e) != 0;
+  std::vector<std::string> shade;
+  if (shadeOps) {
+    shade.push_back("-DLU_GRAPH_SLOTS=" + std::to_string(graphSlots_));
+    for (int i = 0; i < 4; ++i) {
+      char d[40];
+      std::snprintf(d, sizeof(d), "-DLU_GOPS_%d=0x%08xu", i, graphOps_[i]);
+      shade.emplace_back(d);
+    }
+  }
+  std::vector<std::string> regen;
+  if (numVols_ == 0) regen.push_back("-DLU_NO_VOLUMES");
+  const bool shadeOk = respecializeWf2(1, shade), regenOk = respecializeWf2(5, regen);
+  LOGI("HIP WF2 programs for the scene: shade %s (%d value slots), regen %s (%.0f ms)",
+       !shadeOk ? "all ops (specialization failed)" : shadeOps ? "the scene's graph ops" : "all ops",
+       graphSlots_, !regenOk ? "unchanged" : numVols_ == 0 ? "without volumes" : "with volumes",
+       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
+           .count());
+}
+
+// Sort the shade queue by material (CudaRayTracer's rule):
+// LUSDVIEW_HIP_WF2_SORT=1/0 forces it; by default on with two or more
+// graph materials.
+static bool HipWf2SortShade(int graphMaterials) {
+  if (const char* e = std::getenv("LUSDVIEW_HIP_WF2_SORT")) return std::atoi(e) != 0;
+  return graphMaterials >= 2;
+}
+
+// One launch's samples through the pt_wf2_* kernels: CudaRayTracer::launchWf2
+// with the HIP runtime (same buffers, queues, chunked stop-flag reads).
+bool HipRayTracer::launchWf2(int w, int h, void** args, std::string* err) {
+  hipStream_t stream = reinterpret_cast<hipStream_t>(stream_);
+  const int tilesX = (w + 7) / 8, tilesY = (h + 7) / 8;
+  const size_t cap = static_cast<size_t>(tilesX) * static_cast<size_t>(tilesY) * 64u;
+  auto ok = [&](hipError_t r, const char* what) {
+    if (r == hipSuccess) return true;
+    if (err) *err = std::string("HIP wavefront (wf2): ") + what + " failed";
+    return false;
+  };
+  auto dptr = [](uint64_t a) { return reinterpret_cast<hipDeviceptr_t>(static_cast<uintptr_t>(a)); };
+  const size_t stateBytes = cap * wf2StateWords_ * 4;
+  const size_t recBytes = cap * 2 * 12 * 4;
+  const size_t slotBytes = cap * 4;
+  enum { kLean, kFull, kShade, kShadow, kDead, kCounters };
+  const unsigned nKeys = static_cast<unsigned>(std::max(numMats_, 0)) + 1u;
+  constexpr size_t kMaxBuckets = 32768;
+  unsigned partShift = 8;
+  while (partShift < 31 && ((cap + (size_t{1} << partShift) - 1) >> partShift) * nKeys > kMaxBuckets &&
+         (size_t{1} << partShift) < cap)
+    ++partShift;
+  const unsigned nBuckets =
+      static_cast<unsigned>(((cap + (size_t{1} << partShift) - 1) >> partShift) * nKeys);
+  const size_t need = stateBytes + recBytes + 2 * slotBytes + 6 * slotBytes + kCounters * 4 + 16 +
+                      slotBytes + size_t{nBuckets} * 4u;
+  if (wf2BufferBytes_ < need) {
+    if (wf2Buffer_) hipFree(reinterpret_cast<void*>(wf2Buffer_));
+    wf2Buffer_ = 0;
+    wf2BufferBytes_ = 0;
+    void* p = nullptr;
+    if (!ok(hipMalloc(&p, need), "allocation")) return false;
+    wf2Buffer_ = reinterpret_cast<uintptr_t>(p);
+    wf2BufferBytes_ = need;
+  }
+  const uint64_t state = wf2Buffer_, rec = state + stateBytes, sample = rec + recBytes,
+                 kind = sample + slotBytes, q0 = kind + slotBytes;
+  const uint64_t queue[kCounters] = {q0, q0 + slotBytes, q0 + 2 * slotBytes,
+                                     q0 + 3 * slotBytes /* 2 slots */, q0 + 5 * slotBytes};
+  const uint64_t counts = q0 + 6 * slotBytes;
+  auto count = [&](int i) { return counts + 4u * static_cast<uint64_t>(i); };
+  const uint64_t stop = counts + 4u * kCounters;  // 4 words, LuWf2.stop
+  const uint64_t keys = stop + 16u, hist = keys + slotBytes;
+  static RtWf2Desc desc;  // static: the copies below are asynchronous
+  desc.state = state; desc.rec = rec; desc.sample = sample; desc.kind = kind;
+  desc.qLean = queue[kLean]; desc.qFull = queue[kFull]; desc.qShade = queue[kShade];
+  desc.qShadow = queue[kShadow]; desc.qDead = queue[kDead];
+  desc.leanCount = count(kLean); desc.fullCount = count(kFull); desc.shadeCount = count(kShade);
+  desc.shadowCount = count(kShadow); desc.deadCount = count(kDead);
+  desc.cap = static_cast<uint32_t>(cap);
+  desc.leanOk = sceneMaybeCutouts_ ? 0 : 1;
+  desc.tilesX = tilesX;
+  desc.stop = stop;
+  desc.key = keys;
+  desc.hist = hist;
+  desc.nKeys = nKeys;
+  desc.partShift = partShift;
+  desc.nBuckets = nBuckets;
+  desc.pad = 0;
+  desc.drainAt = wf2DrainThreads_;
+  for (uint64_t var : wf2Vars_)
+    if (!ok(hipMemcpyHtoDAsync(dptr(var), &desc, sizeof(desc), stream), "bind")) return false;
+  const unsigned gx = static_cast<unsigned>(tilesX), gy = static_cast<unsigned>(tilesY);
+  const unsigned blocks1d = static_cast<unsigned>((cap + 63) / 64);
+  static const bool profile = [] {
+    const char* e = std::getenv("LUSDVIEW_HIP_WF2_PROFILE");
+    return e && std::atoi(e) != 0;
+  }();
+  // Profiling: an event pair around each launch (`what` names it).
+  auto timed = [&](const char* what, auto&& launchIt) {
+    if (!profile) return launchIt();
+    const size_t i = wf2ProfNames_.size();
+    while (wf2ProfEvents_.size() < 2 * (i + 1)) {
+      hipEvent_t ev = nullptr;
+      if (hipEventCreate(&ev) != hipSuccess) return launchIt();
+      wf2ProfEvents_.push_back(ev);
+    }
+    hipEventRecord(reinterpret_cast<hipEvent_t>(wf2ProfEvents_[2 * i]), stream);
+    const bool r = launchIt();
+    hipEventRecord(reinterpret_cast<hipEvent_t>(wf2ProfEvents_[2 * i + 1]), stream);
+    wf2ProfNames_.push_back(what);
+    return r;
+  };
+  auto launch1d = [&](int k, unsigned blocks, const char* what) {
+    return timed(what, [&] {
+      return ok(hipModuleLaunchKernel(reinterpret_cast<hipFunction_t>(wf2Kernels_[k]), blocks, 1,
+                                      1, 64, 1, 1, 0, stream, args, nullptr),
+                what);
+    });
+  };
+  auto reset = [&](int first, int n) {
+    return ok(hipMemsetD32Async(dptr(count(first)), 0, static_cast<size_t>(n), stream), "reset");
+  };
+  auto compact = [&](uint64_t words, unsigned mask, unsigned want, size_t n, int q) {
+    hipDeviceptr_t wordsPtr = dptr(words), qPtr = dptr(queue[q]), countPtr = dptr(count(q));
+    unsigned count32 = static_cast<unsigned>(n);
+    void* params[] = {&wordsPtr, &mask, &want, &count32, &qPtr, &countPtr};
+    return timed("compact", [&] {
+      return ok(hipModuleLaunchKernel(reinterpret_cast<hipFunction_t>(wf2Compact_),
+                                      static_cast<unsigned>((n + 255) / 256), 1, 1, 256, 1, 1, 0,
+                                      stream, params, nullptr),
+                "compact");
+    });
+  };
+  constexpr unsigned kAll = ~0u, kKindLean = 1, kKindFull = 2, kKindShade = 3, kKindDead = 4;
+  constexpr unsigned kRecEmit = 1u << 28, kRecVisible = 1u << 29;  // LU_WF2_REC_*
+  const uint64_t recFlags = rec + 7u * 2u * cap * 4u;  // record word 7 of each of the 2*cap
+  const int shadowKernel = sceneMaybeCutouts_ ? 3 : 5;
+  auto regen = [&]() {
+    return reset(kDead, 1) && compact(kind, kAll, kKindDead, cap, kDead) &&
+           launch1d(6, blocks1d, "regen");
+  };
+  auto intersectQueues = [&]() {
+    return reset(kLean, 2) && compact(kind, kAll, kKindLean, cap, kLean) &&
+           compact(kind, kAll, kKindFull, cap, kFull);
+  };
+  if (!ok(hipMemsetD32Async(dptr(stop), 0, 2, stream), "reset") ||
+      !ok(hipMemsetD32Async(dptr(kind), 0, cap, stream), "reset") ||
+      !ok(hipMemsetD32Async(dptr(recFlags), 0, 2 * cap, stream), "reset") ||
+      !reset(0, kCounters) ||
+      !timed("init", [&] {
+        return ok(hipModuleLaunchKernel(reinterpret_cast<hipFunction_t>(wf2Kernels_[0]), gx, gy, 1,
+                                        8, 8, 1, 0, stream, args, nullptr),
+                  "init");
+      }) ||
+      !regen() || !intersectQueues())
+    return false;
+  const unsigned drainBlocks = (wf2DrainThreads_ + 63) / 64;
+  const bool sorted = HipWf2SortShade(graphMaterials_);
+  auto plain = [&](int k, unsigned blocks, unsigned threads) {
+    return timed("sort", [&] {
+      return ok(hipModuleLaunchKernel(reinterpret_cast<hipFunction_t>(wf2Sort_[k]), blocks, 1, 1,
+                                      threads, 1, 1, 0, stream, nullptr, nullptr),
+                "sort");
+    });
+  };
+  auto shadeQueue = [&]() {
+    if (!sorted) return compact(kind, kAll, kKindShade, cap, kShade);
+    const unsigned blocks = static_cast<unsigned>((cap + 255) / 256);
+    return ok(hipMemsetD32Async(dptr(hist), 0, nBuckets, stream), "reset") &&
+           plain(0, blocks, 256) && plain(1, 1, 1024) && plain(2, blocks, 256);
+  };
+  auto iteration = [&]() {
+    return ok(hipModuleLaunchKernel(reinterpret_cast<hipFunction_t>(wf2Gate_), 1, 1, 1, 1, 1, 1,
+                                    0, stream, nullptr, nullptr),
+              "gate") &&
+           timed("drain", [&] {
+             return ok(hipModuleLaunchKernel(reinterpret_cast<hipFunction_t>(wf2Drain_),
+                                             drainBlocks, 1, 1, 64, 1, 1, 0, stream, args,
+                                             nullptr),
+                       "drain");
+           }) &&
+           launch1d(4, blocks1d, "intersect lean") && launch1d(1, blocks1d, "intersect") &&
+           reset(kShade, 2) && shadeQueue() && launch1d(2, blocks1d, "shade") &&
+           compact(recFlags, kRecEmit | kRecVisible, kRecEmit, 2 * cap, kShadow) &&
+           launch1d(shadowKernel, 2 * blocks1d, "shadow") && regen() && intersectQueues();
+  };
+  constexpr int kChunk = 4;
+  for (int chunk = 0; chunk < (1 << 18); ++chunk) {
+    for (int i = 0; i < kChunk; ++i)
+      if (!iteration()) return false;
+    const int slot = chunk & 1;
+    hipEvent_t ev = reinterpret_cast<hipEvent_t>(wf2Events_[slot]);
+    if (!ok(hipMemcpyDtoHAsync(wf2HostStop_ + 2 * slot, dptr(stop), 4, stream), "stop") ||
+        !ok(hipEventRecord(ev, stream), "event"))
+      return false;
+    if (chunk == 0) continue;
+    const int prev = slot ^ 1;
+    if (!ok(hipEventSynchronize(reinterpret_cast<hipEvent_t>(wf2Events_[prev])), "sync"))
+      return false;
+    if (wf2HostStop_[2 * prev]) break;
+  }
+  if (profile) {
+    hipStreamSynchronize(stream);
+    std::vector<std::pair<std::string, double>> sums;
+    double total = 0.0;
+    for (size_t i = 0; i < wf2ProfNames_.size(); ++i) {
+      float ms = 0.f;
+      hipEventElapsedTime(&ms, reinterpret_cast<hipEvent_t>(wf2ProfEvents_[2 * i]),
+                          reinterpret_cast<hipEvent_t>(wf2ProfEvents_[2 * i + 1]));
+      auto it = std::find_if(sums.begin(), sums.end(),
+                             [&](const auto& p) { return p.first == wf2ProfNames_[i]; });
+      if (it == sums.end()) sums.emplace_back(wf2ProfNames_[i], ms);
+      else it->second += ms;
+      total += ms;
+    }
+    std::string line;
+    for (const auto& p : sums) {
+      char b[64];
+      std::snprintf(b, sizeof(b), " %s=%.1f", p.first.c_str(), p.second);
+      line += b;
+    }
+    std::fprintf(stderr, "[hip_raytracer] wf2 profile: %.1f ms over %zu launches:%s\n", total,
+                 wf2ProfNames_.size(), line.c_str());
+    wf2ProfNames_.clear();
+  }
+  return true;
 }
 
 bool HipRayTracer::enumerateDevices(std::vector<std::string>* names,
@@ -347,6 +822,11 @@ bool HipRayTracer::init(std::string* err) {
   kernel_ = fns[0];
   pathModule_ = modules[1];
   pathKernel_ = fns[1];
+  if (HipWf2Enabled()) {
+    std::string wf2Err;
+    if (!compileWf2Programs(kKernelSrc, &wf2Err))
+      LOGW("HIP WF2 unavailable, path tracing keeps the megakernel: %s", wf2Err.c_str());
+  }
   if (std::getenv("LUSDVIEW_RT_TIMING")) {
     std::fprintf(stderr, "[hip_raytracer] kernel compile+load: %.1f ms (%zu KB code, 2 stages)\n",
                  std::chrono::duration<double, std::milli>(
@@ -410,6 +890,16 @@ bool HipRayTracer::reloadKernel(const std::string& sourcePath,
   pathKernel_ = fns[1];
   hipModuleUnload(previous);
   if (previousPath) hipModuleUnload(previousPath);
+  // The WF2 programs from the new source too (their luWf2/luPtScene layout
+  // must match the path program's); on failure the megakernel runs.
+  freeWf2();
+  if (HipWf2Enabled()) {
+    std::string wf2Err;
+    if (compileWf2Programs(source.c_str(), &wf2Err))
+      specializeWf2();
+    else
+      LOGW("HIP WF2 unavailable after live reload: %s", wf2Err.c_str());
+  }
   ++kernelGeneration_;
   lastKernelCompileMs_ = std::chrono::duration<double, std::milli>(
                              std::chrono::steady_clock::now() - started)
@@ -616,13 +1106,44 @@ bool HipRayTracer::build(const DrawScene& scene, size_t maxTris,
           &dMatLightRt_)) return false;
   {
     std::vector<float> slotted(static_cast<size_t>(std::max(hs.numMats, 1)) * kSlottedGraphFloats);
+    graphSlots_ = 1;
     for (int material = 0; material < hs.numMats; ++material) {
       const size_t base = static_cast<size_t>(material) * static_cast<size_t>(kRtMaterialGraphFloats);
       if (base + kRtMaterialGraphFloats > hs.matGraph.size()) break;
-      SlotMaterialGraph(&hs.matGraph[base], &slotted[static_cast<size_t>(material) * kSlottedGraphFloats]);
+      graphSlots_ = std::max(graphSlots_, SlotMaterialGraph(&hs.matGraph[base], &slotted[static_cast<size_t>(material) * kSlottedGraphFloats]));
     }
     if (!up(slotted.data(), slotted.size() * sizeof(float), &dMatGraph_)) return false;
   }
+  // The WF2 specialization inputs (as CudaRayTracer::build): the graph ops
+  // the materials use, how many materials run a graph, and whether any
+  // cutout test exists (a mask-mode or a back-face material).
+  graphMaterials_ = 0;
+  for (uint32_t& m : graphOps_) m = 0;
+  for (int material = 0; material < hs.numMats; ++material) {
+    const size_t base = static_cast<size_t>(material) * static_cast<size_t>(kRtMaterialGraphFloats);
+    if (base + kRtMaterialGraphFloats > hs.matGraph.size()) break;
+    for (int route = 0; route < kRtMaterialGraphOutputCount; ++route)
+      if (hs.matGraph[base + 1u + static_cast<size_t>(route)] >= 0.0f) {
+        ++graphMaterials_;
+        break;
+      }
+    const int count = std::clamp(static_cast<int>(hs.matGraph[base]), 0,
+                                 static_cast<int>(LIGHTUSD_GPU_GRAPH_MAX_NODES));
+    for (int node = 0; node < count; ++node) {
+      const int op = static_cast<int>(
+          hs.matGraph[base + LIGHTUSD_GPU_GRAPH_HEADER_FLOATS +
+                      static_cast<size_t>(node) * LIGHTUSD_GPU_GRAPH_NODE_FLOATS] + 0.5f);
+      if (op >= 0 && op < 128) graphOps_[op >> 5] |= 1u << (op & 31);
+    }
+  }
+  sceneMaybeCutouts_ = false;
+  for (int material = 0; material < hs.numMats; ++material) {
+    const size_t l = static_cast<size_t>(material) * LIGHTUSD_GPU_OPENPBR_FLOATS + 54u;
+    if (l < hs.matLightRt.size() && hs.matLightRt[l] > 0.5f && hs.matLightRt[l] < 1.5f)
+      sceneMaybeCutouts_ = true;
+  }
+  for (int b : hs.backMat)
+    if (b >= 0) { sceneMaybeCutouts_ = true; break; }
   {
     std::vector<HostGeomPropDesc> desc;
     std::vector<float> values;
@@ -635,6 +1156,7 @@ bool HipRayTracer::build(const DrawScene& scene, size_t maxTris,
   }
   if (!up(hs.lightParams.data(), hs.lightParams.size() * sizeof(float),
           &dLightParams_)) return false;
+  specializeWf2();
   if (progress) progress->phase = 4;  // done
 
   // Refit only needs tris/nrms/blas/tlas/instances; drop the pose-invariant
@@ -991,7 +1513,18 @@ bool HipRayTracer::trace(const float invViewProj[16], const float viewProj[16],
       return false;
     }
     CU_OK(hipMemcpyHtoD(dScene, &ps, sizeof(ps)), "hipMemcpyHtoD(luPtScene)");
+    if (wf2Ready_ && wf2SceneBytes_ == sizeof(ps))
+      for (int k = 1; k < kWf2Kernels; ++k)
+        CU_OK(hipMemcpyHtoD(reinterpret_cast<hipDeviceptr_t>(
+                                static_cast<uintptr_t>(wf2SceneVars_[k])),
+                            &ps, sizeof(ps)),
+              "hipMemcpyHtoD(luPtScene, wf2)");
   }
+  // The queue wavefront for path tracing without splats or volumes (as
+  // CudaRayTracer::trace).
+  const bool wf2 = wf2Ready_ && wf2SceneBytes_ == sizeof(RtPathScene) && productionPath &&
+                   StageKernel(cam) == pathKernel_ &&
+                   !(pointCount_ < 0 && pointChunkCount_ > 0) && numVols_ == 0;
   const bool batched = productionPath && !adaptive && samples > 1;
   int batch = 1;
   for (int s = 0; s < samples;) {
@@ -1005,16 +1538,25 @@ bool HipRayTracer::trace(const float invViewProj[16], const float viewProj[16],
     RtSampleJitter(absoluteSample, n, numSamples, cam.sampleJitter);
     sampleIdx = absoluteSample;
     auto t0 = std::chrono::steady_clock::now();
-    CU_OK(hipModuleLaunchKernel(reinterpret_cast<hipFunction_t>(StageKernel(cam)), gx, gy, 1,
-                                8, 8, 1, 0,
-                                reinterpret_cast<hipStream_t>(stream_), args,
-                                nullptr),
-          "hipModuleLaunchKernel");
+    if (wf2) {
+      if (!launchWf2(w, h, args, err)) return false;
+    } else {
+      CU_OK(hipModuleLaunchKernel(reinterpret_cast<hipFunction_t>(StageKernel(cam)), gx, gy, 1,
+                                  8, 8, 1, 0,
+                                  reinterpret_cast<hipStream_t>(stream_), args,
+                                  nullptr),
+            "hipModuleLaunchKernel");
+    }
     if (rtTiming || (batched && s == 0)) {
       CU_OK(hipDeviceSynchronize(), "hipDeviceSynchronize");
       auto t1 = std::chrono::steady_clock::now();
       double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-      if (batched && s == 0) batch = RtSampleBatch(ms / n);
+      if (batched && s == 0) {
+        batch = RtSampleBatch(ms / n);
+        // LUSDVIEW_RT_SAMPLE_BATCH=<n>: a fixed batch (as the CUDA tracer).
+        if (const char* e = std::getenv("LUSDVIEW_RT_SAMPLE_BATCH"))
+          batch = std::min(std::max(std::atoi(e), 1), kRtMaxSampleBatch);
+      }
       if (rtTiming) {
         traceMsTotal += ms;
         std::fprintf(stderr, "[hip_raytracer] trace pass %d-%d/%d: %.1f ms (%dx%d)\n",

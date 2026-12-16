@@ -756,3 +756,80 @@ HIP after the fix (64 spp, ms/pass, 3 runs):
 Unified shadow went from +9..12% to +2..6% slower. The rest is the cost of
 each trip through the unified loop's branches on a wave, so HIP keeps the
 two-loop walk.
+
+### SAH instance BVH (2026-12-16)
+
+The TLAS was a median split with up to 4 instances per leaf. It is now a
+binned SAH build with one instance per leaf (`LUSDVIEW_TLAS_MEDIAN=1` keeps
+the median build; scenes over 2^20 instances use it). Images are unchanged.
+On gold the HIP closest-hit walk read 1.26e9 BLAS nodes instead of 2.19e9.
+
+| HIP, 64 spp, ms/pass | median | SAH |
+|---|---|---|
+| graph | 9.0–9.6 | 8.8–9.0 |
+| gold | 36.6–38.6 | 34.7–36.9 |
+| bubblegum | 85–89 | 82–85 |
+| stress512 | 18.7–19.5 | 17.5–17.7 |
+
+CUDA WF2 GPU time: shadow −12..22%, total −1..5%.
+
+### Lighter `pt_wf2_regen` (CUDA, 2026-12-16)
+
+ncu had `pt_wf2_regen` at 254 registers and memory-bound. Two causes:
+
+- The volume compositing in `ptPathFinish` sized its registers even with no
+  volumes. Regen is recompiled with `LU_NO_VOLUMES` for such scenes.
+- Every new path evaluated the environment weight total, a per-scene
+  constant. `pt_wf2_init` now computes it once per launch.
+
+| CUDA GPU time, 16 spp, ms | before | after |
+|---|---|---|
+| graph | 142–144 (regen 43) | 131–133 (regen 15) |
+| gold | 472 (regen 74–77) | 458 (regen 66) |
+| bubblegum | 763–764 (regen 85) | 755 (regen 76) |
+| stress512 | 231–234 (regen 38–41) | 208–214 (regen 19–24) |
+
+Images identical.
+
+### Queue wavefront on HIP: ported, not adopted (2026-12-16)
+
+The WF2 schedule now runs on HIP (`LUSDVIEW_HIP_WF2=1`): the same
+programs, queues and chunked host loop as CUDA, with the warp ops
+(`__match_any_sync` and friends) as wave32 equivalents. Images match the
+megakernel up to rounding (gold: max 1.6e-4, mean relative 5e-8; the split
+programs contract multiply-adds differently). It is 2x slower, so HIP keeps
+the megakernel by default.
+
+RX 9070 XT, 32 CUs, 512², 16 spp at a batch of 8, ms/pass, best of 2–3
+runs (the GPU is shared with another process):
+
+| scene | megakernel | WF2 |
+|---|---|---|
+| graph | 9.4 | 18.2 |
+| gold | 35.9 | 68.0 |
+| stress512 | 17.6 | 32.6 |
+
+Per-kernel GPU time (`LUSDVIEW_HIP_WF2_PROFILE=1`), gold, 8 samples, best
+run: shade 186–217, intersect lean 70–78, shadow 53–84, intersect 22–55,
+drain 19–40, compact 17–27, sort 18 ms. The kernels alone (about 420 ms,
+52 ms/spp) cost more than the whole megakernel (36 ms/spp), so this is not
+launch overhead.
+
+Why CUDA and HIP differ: the CUDA megakernel ran at 255 registers and very
+low occupancy, which splitting fixed. The HIP megakernel is already tuned
+(`amdgpu_waves_per_eu(12)`, 120 VGPRs plus scratch). The WF2 shade program
+inlines the path phases to keep the state in registers. On HIP that leaves
+one large function at 192 VGPRs that spills 563 of them.
+
+Tried on gold:
+
+- **`__launch_bounds__(64)`:** frees up to 256 VGPRs, but occupancy drops.
+  Shade took 452 ms and the full intersect 480 ms, against 218 and 36.
+  Kept as `-DLU_WF2_HIP_B64=1`, off.
+- **Phases out of line in shade:** `-DLU_PT_PHASE_NOINLINE`, no gain.
+- **Waves-per-EU hints for the WF2 kernels:** `-DLU_WF2_WAVES_PER_EU=8`
+  or `12`, no gain; 12 made shade slower.
+
+Also fixed for HIP: `pt_wf2_drain` now carries the megakernel's waves-per-EU
+attribute. It shares trace's out-of-line phases, and without the attribute
+the path program's `trace` grew from 120 to 184 VGPRs.

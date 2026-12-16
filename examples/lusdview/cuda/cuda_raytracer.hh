@@ -152,19 +152,7 @@ class CudaRayTracer {
   bool sceneMaybeCutouts_{true};  // a mask-mode or back-face material: cutout tests
   // Queue-driven wavefront (pt_wf2_*, default; LUSDVIEW_CUDA_WF2=0: off): its descriptor
   // (kernel LuWf2) and one buffer for state, shadow records and queues.
-  struct Wf2Desc {
-    uint64_t state, rec, sample, kind;
-    uint64_t qLean, qFull, qShade, qShadow, qDead;
-    uint64_t leanCount, fullCount, shadeCount, shadowCount, deadCount;
-    uint64_t stop;
-    uint64_t key, hist;
-    unsigned cap;
-    int leanOk, tilesX;
-    unsigned drainAt;
-    unsigned nKeys;
-    unsigned partShift, nBuckets;
-    int pad;
-  };
+  using Wf2Desc = RtWf2Desc;
   // init, intersect, shade, shadow, intersect_lean, shadow (no cutouts), regen
   static constexpr int kWf2Kernels = 7;
   void* wf2Compact_{nullptr};  // pt_wf2_compact

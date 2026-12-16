@@ -72,6 +72,22 @@ struct RtPathScene {
   uint64_t gsS, gsN, gsC, gsF;
   int32_t gsChunks;
 };
+// The queue wavefront's launch descriptor (LuWf2 in raytracer_kernel_src.txt;
+// pt_wf2_* kernels, CUDA and HIP): device addresses and sizes, written to
+// each WF2 program's luWf2 before a launch.
+struct RtWf2Desc {
+  uint64_t state, rec, sample, kind;
+  uint64_t qLean, qFull, qShade, qShadow, qDead;
+  uint64_t leanCount, fullCount, shadeCount, shadowCount, deadCount;
+  uint64_t stop;
+  uint64_t key, hist;
+  uint32_t cap;
+  int32_t leanOk, tilesX;
+  uint32_t drainAt;
+  uint32_t nKeys;
+  uint32_t partShift, nBuckets;
+  int32_t pad;
+};
 static_assert(sizeof(RtPathScene) == 264, "RtPathScene must match the kernel's PtScene");
 // The derived per-launch values trace() computes from its camera record
 // (clear: rgb clear colour, lens[3]: path flags, pathLimits[0]: SSS events,
