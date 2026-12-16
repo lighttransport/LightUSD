@@ -371,11 +371,13 @@ if(LIGHTUSD_WITH_USDOBJ)
     target_sources(lightusd_core PRIVATE reader/obj-reader.cc reader/skel-author.cc)
     target_link_libraries(lightusd_core PUBLIC lightusd_obj_import)
     target_compile_definitions(lightusd_core PUBLIC LIGHTUSD_WITH_USDOBJ)
-    # FBX layers and OBJ skel_lib/skel_anim sidecars through ufbx (MIT/PD).
-    option(LIGHTUSD_WITH_UFBX "Import FBX layers using ufbx" ON)
-    if(LIGHTUSD_WITH_UFBX)
-        target_sources(lightusd_core PRIVATE reader/fbx-reader.cc external/ufbx/ufbx.c)
-        target_compile_definitions(lightusd_core PUBLIC LIGHTUSD_WITH_UFBX)
+    # FBX layers and OBJ skel_lib/skel_anim sidecars through LightUSD's own
+    # FBX parser (usdFBX, reader/fbx).
+    option(LIGHTUSD_WITH_USDFBX "Import FBX layers (usdFBX)" ON)
+    if(LIGHTUSD_WITH_USDFBX)
+        target_sources(lightusd_core PRIVATE reader/fbx-reader.cc reader/fbx/fbx-inflate.cc
+            reader/fbx/fbx-parse.cc reader/fbx/fbx-scene.cc)
+        target_compile_definitions(lightusd_core PUBLIC LIGHTUSD_WITH_USDFBX)
     endif()
 endif()
 if(LIGHTUSD_USE_PCH)
@@ -1614,6 +1616,15 @@ if(LIGHTUSD_BUILD_TESTS)
         add_executable(test_obj_reader ../tests/core/test_obj_reader.cc)
         target_link_libraries(test_obj_reader PRIVATE lightusd_core)
         add_test(NAME core_test_obj_reader COMMAND test_obj_reader)
+        if(LIGHTUSD_WITH_USDFBX)
+            # usdFBX: fixture imports + truncation/corruption/nesting robustness.
+            add_executable(test_fbx_reader ../tests/fbx/test_fbx_reader.cc)
+            target_include_directories(test_fbx_reader PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+            target_link_libraries(test_fbx_reader PRIVATE lightusd_core)
+            add_test(NAME core_test_fbx_reader
+                COMMAND test_fbx_reader ${CMAKE_CURRENT_SOURCE_DIR}/../tests/fbx 400)
+            set_tests_properties(core_test_fbx_reader PROPERTIES LABELS "fbx" TIMEOUT 300)
+        endif()
         if(LIGHTUSD_WITH_TYDRA)
         # OBJ subdivision tags vs OpenSubdiv (skipped unless OSD_ROOT is set).
         add_executable(obj_subd_dump ../tests/obj-subd/obj_subd_dump.cc)
@@ -1627,9 +1638,9 @@ if(LIGHTUSD_BUILD_TESTS)
             set_tests_properties(tool-obj-subd-osd PROPERTIES SKIP_RETURN_CODE 77
                 LABELS "obj;subd" TIMEOUT 600)
         endif()
-        if(LIGHTUSD_WITH_UFBX)
+        if(LIGHTUSD_WITH_USDFBX)
             # Skinning of FBX layers (and OBJ + FBX sidecar) vs ufbx's own skinning.
-            add_executable(skin_compare ../tests/obj-skel/skin_compare.cc)
+            add_executable(skin_compare ../tests/obj-skel/skin_compare.cc external/ufbx/ufbx.c)
             target_link_libraries(skin_compare PRIVATE tydra lightusd_core)
             target_include_directories(skin_compare PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
             add_test(NAME tool-fbx-skin-ufbx

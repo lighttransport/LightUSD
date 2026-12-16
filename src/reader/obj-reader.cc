@@ -2,7 +2,7 @@
 #include "obj-reader.hh"
 #include "reader/skel-author.hh"
 #include "pcp/layer-registry.hh"
-#if defined(LIGHTUSD_WITH_UFBX)
+#if defined(LIGHTUSD_WITH_USDFBX)
 #include "reader/fbx-reader.hh"
 #endif
 
@@ -432,7 +432,7 @@ void AddMaterialFromJson(Scope* scope, std::set<std::string>* used,
                         path = mat_path + "/Map_" + std::to_string(k);
       auto* uv = scope->Add(stem + "_UV", "Shader");
       SetToken(uv, "info:id", "UsdPrimvarReader_float2", true);
-      Set(uv, "inputs:varname", tn::Value(std::string("st")), "string");
+      Set(uv, "inputs:varname", tn::Value(JsonString(map, "varname", "st")), "string");
       Declare(uv, "outputs:result", tn::TypeId::Float2, "float2");
       auto* transform = scope->Add(stem + "_Transform", "Shader");
       SetToken(transform, "info:id", "UsdTransform2d", true);
@@ -617,7 +617,7 @@ bool BuildOBJSkeleton(const tydra::import_asset::OBJ::Skel& in, skel::Skeleton* 
       if (UsdSidecarSkeleton(in.lib, in.lib_bytes, in.lib_skeleton, &lib, why))
         for (size_t i = 0; i < lib.names.size(); ++i) lib_joint.emplace(lib.names[i], i);
     } else if (SidecarExt(in.lib) == "fbx") {
-#if defined(LIGHTUSD_WITH_UFBX)
+#if defined(LIGHTUSD_WITH_USDFBX)
       FBXScene fbx;
       std::string w, e;
       if (ReadFBXScene(in.lib_bytes.data(), in.lib_bytes.size(), "", false, &fbx, &w, &e, 100000,
@@ -688,7 +688,7 @@ bool BuildOBJSkeleton(const tydra::import_asset::OBJ::Skel& in, skel::Skeleton* 
     *why += "skel_anim '" + in.anim + "': only .fbx and USD sidecars are supported\n";
     return true;
   }
-#if defined(LIGHTUSD_WITH_UFBX)
+#if defined(LIGHTUSD_WITH_USDFBX)
   FBXScene fbx;
   std::string w, e;
   if (!ReadFBXScene(in.anim_bytes.data(), in.anim_bytes.size(), in.anim_name, false, &fbx, &w,
@@ -968,6 +968,24 @@ static bool ConvertOBJSceneToLayer(tydra::import_asset::OBJ& obj,
                true);
   }
   return true;
+}
+std::vector<std::string> AuthorImportMaterials(Layer* layer, const Json& materials) {
+  Scope scope{layer};
+  UniqueNames names;
+  std::set<std::string> used;
+  std::vector<std::string> paths;
+  size_t mi = 0;
+  for (const auto& input : materials) {
+    Json material = input;
+    auto name = names.Get(JsonString(material, "name", "material"));
+    material["name"] = name;
+    paths.push_back("/World/Materials/" + name);
+    AddMaterialFromJson(&scope, &used, material, mi++);
+  }
+  return paths;
+}
+void RetainImportAssets(tydra::import_asset::Result& result, Layer* layer) {
+  RetainAssets(result, layer);
 }
 // Compatibility bridge for callers already holding the robot JSON contract.
 bool ConvertOBJPayloadToLayer(const Json& payload, Layer* layer, std::string* err) {

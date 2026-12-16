@@ -201,11 +201,7 @@ option(LIGHTUSD_ENABLE_NLOHMANN_JSON_COMPAT
 option(LIGHTUSD_WITH_USD_TO_GLTF "Build with USD to glTF example" ON)
 option(LIGHTUSD_WITH_USDOBJ "Build with usdObj support(import wavefront .obj)"
        ON)
-# usdFbx (an OpenFBX stub) was retired: .fbx layers are read through ufbx
-# (LIGHTUSD_WITH_UFBX, src/reader/fbx-reader.cc).
-if(LIGHTUSD_WITH_USDFBX)
-  message(WARNING "LIGHTUSD_WITH_USDFBX is retired and ignored; FBX import uses ufbx (LIGHTUSD_WITH_UFBX)")
-endif()
+# FBX import (LIGHTUSD_WITH_USDFBX) is part of the core library (src/reader/fbx).
 option(LIGHTUSD_WITH_USDVOX
        "Build with usdVox support(import MagicaVoxel .vox)" ON)
 option(LIGHTUSD_WITH_USDVOL
