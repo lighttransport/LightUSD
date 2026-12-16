@@ -457,7 +457,28 @@ for name in st1 pretransformed control mixed mixed_pre mixed_ctl normal_st1 norm
   fi
 done
 
-python3 - "$OUT" "$VKR" <<'PY'
+# The Vulkan compute trace (-vk; also what -vkr falls back to without ray
+# query) shades on the CPU from per-triangle UVs; it carries the second set
+# too, and each texture lane picks its set from the material.
+VKC=1
+for name in st1 pretransformed control mixed mixed_pre mixed_ctl; do
+  log="$OUT/vkc_$name.log"
+  if command -v timeout >/dev/null 2>&1; then
+    timeout --kill-after=5s "${LUSDVIEW_RENDER_TIMEOUT:-180s}" \
+      "$RENDER" "$OUT/$name.usda" "$OUT/vkc_$name.png" -vk -w 96 -height 96 \
+      -bg 0,0,0 -largeSceneProfile off -smooth >"$log" 2>&1
+  else
+    "$RENDER" "$OUT/$name.usda" "$OUT/vkc_$name.png" -vk -w 96 -height 96 \
+      -bg 0,0,0 -largeSceneProfile off -smooth >"$log" 2>&1
+  fi
+  if [ ! -s "$OUT/vkc_$name.png" ] || ! grep -q 'compute trace' "$log"; then
+    echo "SKIP: -vk compute trace unavailable ($(grep -m1 'backend:' "$log" 2>/dev/null || echo 'no backend line'))"
+    VKC=0
+    break
+  fi
+done
+
+python3 - "$OUT" "$VKR" "$VKC" <<'PY'
 import pathlib
 import struct
 import sys
@@ -465,6 +486,7 @@ import zlib
 
 out = pathlib.Path(sys.argv[1])
 vkr_enabled = len(sys.argv) > 2 and sys.argv[2] == '1'
+vkc_enabled = len(sys.argv) > 3 and sys.argv[3] == '1'
 
 
 def pixels(name):
@@ -633,6 +655,24 @@ if vkr_enabled:
     check_normal('lusdrender -vkr', vk_diff)
 else:
     print('SKIP: -vkr ray-query backend unavailable')
+if vkc_enabled:
+    def vkc_diff(a, b):
+        pa, pb = png_rgb(out / f'vkc_{a}.png'), png_rgb(out / f'vkc_{b}.png')
+        return max(abs(x - y) for x, y in zip(pa, pb))
+    same = vkc_diff('st1', 'pretransformed')
+    print(f'lusdrender -vk compute: st1 vs the same lookup through st: '
+          f'max channel diff {same}')
+    if same > 1:
+        raise SystemExit('FAIL: the compute trace sampled st for a texture '
+                         'that reads the second UV set')
+    control = vkc_diff('st1', 'control')
+    print(f'lusdrender -vk compute: st1 vs identity-st control: {control}')
+    if control < 5:
+        raise SystemExit('FAIL: compute trace rendered st1 and the identity '
+                         'control identically; the check is vacuous')
+    check_mixed('lusdrender -vk compute', vkc_diff)
+else:
+    print('SKIP: -vk compute trace unavailable')
 
 print('PASS: a texture can select the second UV set and matches the equivalent '
       'pre-transformed lookup, including one material mixing two UV sets')
