@@ -215,8 +215,13 @@ def main():
                               "no rocm-capable device",
                               "ray query unsupported", "failed to initialize",
                               "pipeline cache is cold",
-                              "rt=software")
-        unavailable = any(token in log.lower() for token in unavailable_tokens)
+                              "rt=software",
+                              # runtime kernel compiler missing (HIP/CUDA
+                              # runtime present, hiprtc/nvrtc library not)
+                              "hiprtc not available", "nvrtc not available")
+        # The reason can be in the viewer log or only in the MCP error.
+        text = (log + "\n" + str(exc)).lower()
+        unavailable = any(token in text for token in unavailable_tokens)
         print(("SKIP" if unavailable else "FAIL") + f": {exc}", file=sys.stderr)
         if log:
             print(log[-16000:], file=sys.stderr)
