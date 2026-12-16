@@ -1990,3 +1990,25 @@ if(LUSDVIEW_ENABLE_MCP)
   set_tests_properties(lusdview-core-physics-preview PROPERTIES
     SKIP_RETURN_CODE 77 TIMEOUT 120 LABELS "lusdview;core;physics")
 endif()
+
+# Isolate every lusdview test from the user's lusdview config: each test
+# gets its own empty config directory (where config.json and imgui.ini are
+# looked up), so a local config cannot change results and a test that writes
+# one cannot affect another. Scripts that set XDG_CONFIG_HOME or pass
+# --config themselves still win. Windows reads APPDATA first; LOCALAPPDATA
+# also holds the texture cache, so it is left alone.
+get_property(_lusdview_config_tests DIRECTORY PROPERTY TESTS)
+foreach(_lusdview_test IN LISTS _lusdview_config_tests)
+  if(_lusdview_test MATCHES "^lusdview")
+    set(_lusdview_config_home
+        "${CMAKE_BINARY_DIR}/Testing/lusdview-config/${_lusdview_test}")
+    file(MAKE_DIRECTORY "${_lusdview_config_home}")
+    if(WIN32)
+      set(_lusdview_config_env "APPDATA=${_lusdview_config_home}")
+    else()
+      set(_lusdview_config_env "XDG_CONFIG_HOME=${_lusdview_config_home}")
+    endif()
+    set_property(TEST "${_lusdview_test}" APPEND PROPERTY ENVIRONMENT
+                 "${_lusdview_config_env}")
+  endif()
+endforeach()
