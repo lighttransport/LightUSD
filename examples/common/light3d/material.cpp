@@ -1955,7 +1955,7 @@ void main() {
             bitangent = -bitangent;
         N = normalize(mat3(tangent, bitangent, N) * normalize(mapped));
     }
-    if (uHasMetallicTex) {
+)glsl" R"glsl(    if (uHasMetallicTex) {
         vec2 uv = applyUv(uUvSet.y == 1 ? vUV1 : vUV,
                           uMetallicUv0, uMetallicUv1);
         metallic = clamp(channelOf(texture(uMetallicTex, uv), uMetallicChannel) *
