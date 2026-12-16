@@ -2924,6 +2924,14 @@ void RetainImportedAssets(lightusd_stage* stage, const n::ImportedAssets& assets
     }
     stage->import_asset_paths[item.first] = previous->second;
   }
+  // Embedded files (glTF images) have no source file: write them beside a
+  // saved layer, and package them, under the authored relative path.
+  for (const auto& name : assets.generated) {
+    auto bytes = assets.by_identifier.find(name);
+    if (bytes == assets.by_identifier.end() || !bytes->second) continue;
+    stage->generated_assets[name] = bytes->second;
+    stage->import_asset_paths[name] = name;
+  }
 }
 
 lightusd::Layer* MutableNativeRootLayer(lightusd_stage* stage) {

@@ -1747,6 +1747,13 @@ if(LIGHTUSD_BUILD_TESTS)
     add_executable(test_asset_import ../tests/core/test_asset_import.cc)
     target_link_libraries(test_asset_import PRIVATE lightusd_render_c)
     add_test(NAME core_test_asset_import COMMAND test_asset_import)
+    if(LIGHTUSD_WITH_GLTF)
+        add_executable(test_gltf_import_c ../tests/core/test_gltf_import_c.cc)
+        target_link_libraries(test_gltf_import_c PRIVATE lightusd_render_c)
+        add_test(NAME core_test_gltf_import_c
+            COMMAND test_gltf_import_c ${CMAKE_CURRENT_SOURCE_DIR}/../tests/gltf)
+        set_tests_properties(core_test_gltf_import_c PROPERTIES LABELS "gltf")
+    endif()
 
     add_executable(test_texture_alias ../tests/core/test_texture_alias.cc)
     target_link_libraries(test_texture_alias PRIVATE tydra lightusd_core)
