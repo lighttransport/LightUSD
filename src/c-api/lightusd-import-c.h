@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * Native OBJ/URDF/MJCF import. Link lightusd_render_c (or the shared C ABI).
+ * Native OBJ/URDF/MJCF/FBX import. Link lightusd_render_c (or the shared C ABI).
  * Returned stages have the ordinary lightusd_stage ownership contract.
  */
 #ifndef LIGHTUSD_IMPORT_C_H_
@@ -13,7 +13,15 @@ typedef enum lightusd_import_format {
   LIGHTUSD_IMPORT_AUTO = 0,
   LIGHTUSD_IMPORT_OBJ = 1,
   LIGHTUSD_IMPORT_URDF = 2,
-  LIGHTUSD_IMPORT_MJCF = 3
+  LIGHTUSD_IMPORT_MJCF = 3,
+  /* 4 is reserved. */
+  /* Binary (7.x, incl. 64-bit offsets) or ASCII (7.x) FBX. AUTO selects it
+   * by the ".fbx" extension or the "Kaydara FBX Binary" magic. Embedded
+   * textures are retained with the stage; external ones are read through
+   * the resolver. Cameras, lights, NURBS/line geometry, extra animation
+   * layers and unsupported texture slots are reported per unsupported_policy
+   * (import report features "fbx.*"). */
+  LIGHTUSD_IMPORT_FBX = 5
 } lightusd_import_format;
 typedef struct lightusd_import_options {
   uint32_t struct_size;
