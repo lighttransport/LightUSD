@@ -137,6 +137,23 @@ def rss_kib(pid):
     return None
 
 
+def owned_rss_kib(pid):
+    """Private (anonymous) resident memory on Linux, or None when unavailable.
+
+    The leak check uses RssAnon rather than VmRSS: VmRSS also counts the GPU
+    driver's file-backed and shared mappings, and when another process uses
+    the GPU at the same time the NVIDIA driver maps roughly 130 MiB more of
+    each into the viewer, while its own private memory is unchanged.
+    """
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            if line.startswith("RssAnon:"):
+                return int(line.split()[1])
+    except (FileNotFoundError, PermissionError, ValueError):
+        pass
+    return None
+
+
 def main():
     if len(sys.argv) < 4:
         print(f"usage: {sys.argv[0]} lusdview manifest.json output-dir "
@@ -175,8 +192,10 @@ def main():
         pid = client.proc.pid
         lifecycle = (initial.get("window_generation"),
                      initial.get("renderer_generation"))
-        startup_rss = rss_kib(pid)
-        peak_rss = startup_rss
+        startup_rss = owned_rss_kib(pid)
+        peak_rss = rss_kib(pid)
+        # The leak check counts the process's private memory (RssAnon, see
+        # owned_rss_kib): GPU driver mappings grow with other GPU users.
         # Leak baseline: memory after the first pass over every case. The
         # renderer creates its device resources lazily on the first frames,
         # so a baseline taken at startup counts that one-time setup as
@@ -288,18 +307,18 @@ def main():
             if (repeat > 1 and iteration == 0 and
                     index == len(manifest["cases"]) - 1 and
                     current_rss is not None):
-                baseline_rss = current_rss
+                baseline_rss = owned_rss_kib(pid)
         max_growth_mb = manifest.get("max_rss_growth_mb")
         if max_growth_mb is not None and baseline_rss is not None:
-            final_rss = rss_kib(pid)
+            final_rss = owned_rss_kib(pid)
             growth_kib = (final_rss or baseline_rss) - baseline_rss
             if growth_kib > float(max_growth_mb) * 1024.0:
                 raise RuntimeError(
                     f"resident-memory growth {growth_kib / 1024.0:.1f} MiB "
                     f"exceeds {max_growth_mb} MiB")
         print(f"PASS: {completed} cases rendered in one lusdview process; "
-              f"startup_rss_kib={startup_rss} baseline_rss_kib={baseline_rss} "
-              f"peak_rss_kib={peak_rss}")
+              f"rss_anon_kib startup={startup_rss} baseline={baseline_rss}; "
+              f"peak_vmrss_kib={peak_rss}")
         return 0
     except Exception as exc:
         log = client.stderr_text()
