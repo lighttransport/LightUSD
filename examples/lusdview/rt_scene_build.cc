@@ -2172,7 +2172,21 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
       tcent[i * 3 + k] = 0.5f * (instAabb[i * 6 + k] + instAabb[i * 6 + 3 + k]);
   std::vector<int> tidx(out->instCount);
   for (size_t i = 0; i < out->instCount; ++i) tidx[i] = static_cast<int>(i);
-  out->tlas = BuildTlas(tidx, static_cast<int>(out->instCount), tcent, instAabb);
+  {
+    // Binned-SAH TLAS (as the BLAS): instance boxes overlap, and the median
+    // split's 4-instance leaves made rays enter many instances their root
+    // node then rejects. The parallel median build stays for huge instance
+    // counts, where a serial SAH build would be slow.
+    // One instance per leaf: on gold it read 43% fewer BLAS nodes than the
+    // median split (2-instance leaves: 31%). LUSDVIEW_TLAS_MEDIAN=1 forces
+    // the median split.
+    static const bool kTlasMedian = std::getenv("LUSDVIEW_TLAS_MEDIAN") != nullptr;
+    constexpr int kTlasLeaf = 1;
+    constexpr size_t kTlasSahMaxInstances = size_t(1) << 20;
+    out->tlas = (!kTlasMedian && out->instCount <= kTlasSahMaxInstances)
+        ? BuildTlasSah(tidx, static_cast<int>(out->instCount), tcent, instAabb, kTlasLeaf)
+        : BuildTlas(tidx, static_cast<int>(out->instCount), tcent, instAabb);
+  }
   out->tlasNodeCount = out->tlas.size();
   std::vector<Inst> ordered(out->instCount);
   for (size_t i = 0; i < out->instCount; ++i) ordered[i] = out->instances[tidx[i]];

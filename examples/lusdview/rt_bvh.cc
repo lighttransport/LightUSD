@@ -47,31 +47,27 @@ int BuildBvh(std::vector<Node>& nodes, std::vector<int>& idx, int first, int cou
   return self;
 }
 
-int BuildBvhSah(std::vector<Node>& nodes, std::vector<int>& idx, int first, int count,
-                const std::vector<float>& cent, const std::vector<float>& tris) {
+namespace {
+
+struct Box {
+  float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+  void grow(const Box& b) {
+    for (int k = 0; k < 3; ++k) { lo[k] = std::min(lo[k], b.lo[k]); hi[k] = std::max(hi[k], b.hi[k]); }
+  }
+  float area() const {
+    if (lo[0] > hi[0]) return 0.0f;
+    const float dx = hi[0] - lo[0], dy = hi[1] - lo[1], dz = hi[2] - lo[2];
+    return 2.0f * (dx * dy + dy * dz + dz * dx);
+  }
+};
+
+// Binned SAH over `cent` (3 floats per primitive) with primitive boxes from
+// `primBox(i)`; leaves of at most `maxLeaf` primitives. Appends nodes, root
+// first, and reorders idx[first, first+count) to leaf order.
+template <class PrimBox>
+int BuildSah(std::vector<Node>& nodes, std::vector<int>& idx, int first, int count,
+             const std::vector<float>& cent, PrimBox primBox, int maxLeaf) {
   constexpr int kBins = 16;
-  constexpr int kMaxLeaf = 4;
-  struct Box {
-    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
-    void grow(const Box& b) {
-      for (int k = 0; k < 3; ++k) { lo[k] = std::min(lo[k], b.lo[k]); hi[k] = std::max(hi[k], b.hi[k]); }
-    }
-    float area() const {
-      if (lo[0] > hi[0]) return 0.0f;
-      const float dx = hi[0] - lo[0], dy = hi[1] - lo[1], dz = hi[2] - lo[2];
-      return 2.0f * (dx * dy + dy * dz + dz * dx);
-    }
-  };
-  auto triBox = [&](int t) {
-    Box b;
-    const float* tv = &tris[size_t(t) * 9];
-    for (int v = 0; v < 3; ++v)
-      for (int k = 0; k < 3; ++k) {
-        b.lo[k] = std::min(b.lo[k], tv[v * 3 + k]);
-        b.hi[k] = std::max(b.hi[k], tv[v * 3 + k]);
-      }
-    return b;
-  };
   struct Task { int node, first, count; };
   const int root = static_cast<int>(nodes.size());
   nodes.push_back({});
@@ -82,7 +78,7 @@ int BuildBvhSah(std::vector<Node>& nodes, std::vector<int>& idx, int first, int 
     Box bounds, cbounds;
     for (int i = 0; i < t.count; ++i) {
       const int tri = idx[t.first + i];
-      bounds.grow(triBox(tri));
+      bounds.grow(primBox(tri));
       for (int k = 0; k < 3; ++k) {
         const float c = cent[size_t(tri) * 3 + k];
         cbounds.lo[k] = std::min(cbounds.lo[k], c);
@@ -91,7 +87,7 @@ int BuildBvhSah(std::vector<Node>& nodes, std::vector<int>& idx, int first, int 
     }
     Node nd{};
     for (int k = 0; k < 3; ++k) { nd.bmin[k] = bounds.lo[k]; nd.bmax[k] = bounds.hi[k]; }
-    if (t.count <= kMaxLeaf) {
+    if (t.count <= maxLeaf) {
       nd.left = t.first; nd.right = 0; nd.count = t.count;
       nodes[size_t(t.node)] = nd;
       continue;
@@ -110,7 +106,7 @@ int BuildBvhSah(std::vector<Node>& nodes, std::vector<int>& idx, int first, int 
         int b = int((cent[size_t(tri) * 3 + axis] - cbounds.lo[axis]) * scale);
         b = std::min(std::max(b, 0), kBins - 1);
         ++cnt[b];
-        bin[b].grow(triBox(tri));
+        bin[b].grow(primBox(tri));
       }
       float rightArea[kBins];
       int rightCount[kBins];
@@ -158,6 +154,37 @@ int BuildBvhSah(std::vector<Node>& nodes, std::vector<int>& idx, int first, int 
     stack.push_back({left, t.first, mid - t.first});
   }
   return root;
+}
+
+}  // namespace
+
+int BuildBvhSah(std::vector<Node>& nodes, std::vector<int>& idx, int first, int count,
+                const std::vector<float>& cent, const std::vector<float>& tris) {
+  auto triBox = [&](int t) {
+    Box b;
+    const float* tv = &tris[size_t(t) * 9];
+    for (int v = 0; v < 3; ++v)
+      for (int k = 0; k < 3; ++k) {
+        b.lo[k] = std::min(b.lo[k], tv[v * 3 + k]);
+        b.hi[k] = std::max(b.hi[k], tv[v * 3 + k]);
+      }
+    return b;
+  };
+  return BuildSah(nodes, idx, first, count, cent, triBox, 4);
+}
+
+std::vector<Node> BuildTlasSah(std::vector<int>& idx, int count, const std::vector<float>& cent,
+                               const std::vector<float>& aabb, int maxLeaf) {
+  std::vector<Node> nodes;
+  if (count <= 0) return nodes;
+  nodes.reserve(size_t(count) * 2);
+  auto instBox = [&](int i) {
+    Box b;
+    for (int k = 0; k < 3; ++k) { b.lo[k] = aabb[size_t(i) * 6 + k]; b.hi[k] = aabb[size_t(i) * 6 + 3 + k]; }
+    return b;
+  };
+  BuildSah(nodes, idx, 0, count, cent, instBox, maxLeaf);
+  return nodes;
 }
 
 namespace {

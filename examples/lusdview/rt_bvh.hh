@@ -39,6 +39,13 @@ std::vector<Node> BuildTlas(std::vector<int>& idx, int count,
                             const std::vector<float>& cent,
                             const std::vector<float>& aabb);
 
+// Binned-SAH TLAS over instance world AABBs (`aabb` 6 floats/instance,
+// `cent` 3), leaves of at most `maxLeaf` instances; same contract as
+// BuildTlas (root at 0, idx reordered to leaf order). Serial.
+std::vector<Node> BuildTlasSah(std::vector<int>& idx, int count,
+                               const std::vector<float>& cent,
+                               const std::vector<float>& aabb, int maxLeaf);
+
 // Compact BVH2 node for the GPU traversal (as Cycles' BVH2): an interior
 // node holds both children's boxes, so one 64-byte, float4-aligned read
 // tests both children; leaves have no node of their own. Must match `WNode`
