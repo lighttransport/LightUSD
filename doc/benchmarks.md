@@ -1119,10 +1119,13 @@ Full stress scene load, HIP, this machine, wall time to the first image:
   linear base is premultiplied once instead of per level
   (`tir_options.input_premultiplied`), and border windows use SSE2 across
   the four channels. Mips and images are byte-identical.
-- **`LUSDVIEW_MIP_FROM_PREVIOUS=1` (opt-in):** builds each level from the
-  previous one (sRGB chains still filter in linear light). Chains build about
-  1.85x faster; level 1 is identical and deeper levels differ by about 0.003
-  on average (0–1 scale). Off by default so mips match the reference images.
+- **From-previous mips (default since 2026-12-17; `LUSDVIEW_MIP_FROM_PREVIOUS=0`
+  builds every level from the base):** builds each level from the previous
+  one (sRGB chains still filter in linear light). Chains build about 1.85x
+  faster; level 1 is identical and deeper levels differ by about 0.003 on
+  average (0–1 scale). No lusdview test depends on the exact mip pixels
+  (the full suite with it forced on failed only the known gsplat and
+  unbuildable lusdrender tests), so no references changed.
 
 ### Compiled material-graph shapes, CUDA WF2 (2026-12-17)
 
