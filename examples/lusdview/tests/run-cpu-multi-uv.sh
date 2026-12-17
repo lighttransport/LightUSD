@@ -459,9 +459,10 @@ done
 
 # The Vulkan compute trace (-vk; also what -vkr falls back to without ray
 # query) shades on the CPU from per-triangle UVs; it carries the second set
-# too, and each texture lane picks its set from the material.
+# too, and each texture lane picks its set from the material, including the
+# normal map, whose tangent basis follows the set it reads.
 VKC=1
-for name in st1 pretransformed control mixed mixed_pre mixed_ctl; do
+for name in st1 pretransformed control mixed mixed_pre mixed_ctl normal_st1 normal_pre normal_flat; do
   log="$OUT/vkc_$name.log"
   if command -v timeout >/dev/null 2>&1; then
     timeout --kill-after=5s "${LUSDVIEW_RENDER_TIMEOUT:-180s}" \
@@ -671,6 +672,7 @@ if vkc_enabled:
         raise SystemExit('FAIL: compute trace rendered st1 and the identity '
                          'control identically; the check is vacuous')
     check_mixed('lusdrender -vk compute', vkc_diff)
+    check_normal('lusdrender -vk compute', vkc_diff)
 else:
     print('SKIP: -vk compute trace unavailable')
 

@@ -4,6 +4,7 @@
 #include <set>
 #include <mutex>
 #include "lusdr_gpu_common.hh"
+#include "lusdr_context.hh"  // PerturbNormalStorm, SampleTangentNormal
 
 #include <algorithm>
 #include <cstdlib>
@@ -1401,6 +1402,45 @@ bool ShadeAndWriteImage(const Options &opt, const GpuTriScene &s,
                           -rays[base + size_t(sp)].dir[1],
                           -rays[base + size_t(sp)].dir[2]};
             if (Dot(N, V) < 0.0f) N = Mul(N, -1.0f);
+            // Tangent-space normal map, as the CPU integrator: the tangent
+            // basis comes from the triangle's positions and the UVs of the set
+            // the normal texture reads (after its UV transform).
+            if (mat && textures && mat->normal_tex_id >= 0 &&
+                size_t(mat->normal_tex_id) < textures->size() &&
+                hit.prim_id * 6u + 5u < s.tri_uvs.size()) {
+              const Texture &nt = (*textures)[size_t(mat->normal_tex_id)];
+              Vec3 P[3];
+              bool have_p = false;
+              if (triangle_positions) {
+                have_p = triangle_positions(hit.prim_id, P);
+              } else if (size_t(hit.prim_id) * 3u + 2u < s.flat_idx.size()) {
+                have_p = true;
+                for (int k = 0; k < 3; ++k) {
+                  const size_t vi = size_t(s.flat_idx[size_t(hit.prim_id) * 3u + k]) * 3u;
+                  if (vi + 2u >= s.flat_verts.size()) { have_p = false; break; }
+                  P[k] = Vec3{s.flat_verts[vi], s.flat_verts[vi + 1], s.flat_verts[vi + 2]};
+                }
+              }
+              if (!nt.is_ptex && have_p) {
+                const bool second =
+                    hit.prim_id * 6u + 5u < s.tri_uvs1.size() &&
+                    RtTexUvSet(mat->uv_set_bits, kRtTexUvNormal);
+                const std::vector<float> &set = second ? s.tri_uvs1 : s.tri_uvs;
+                const size_t o = size_t(hit.prim_id) * 6u;
+                float tu[3], tv[3];
+                for (int k = 0; k < 3; ++k) {
+                  tu[k] = set[o + 2 * k];
+                  tv[k] = set[o + 2 * k + 1];
+                  mat->uv_xforms[kRtTexUvNormal].apply(&tu[k], &tv[k]);
+                }
+                const float w0 = 1.0f - hit.u - hit.v;
+                const float su = tu[0] * w0 + tu[1] * hit.u + tu[2] * hit.v;
+                const float sv = tv[0] * w0 + tv[1] * hit.u + tv[2] * hit.v;
+                const Vec3 Nt = SampleTangentNormal(nt, su, sv, 0.0f);
+                N = PerturbNormalStorm(P[0], P[1], P[2], N, tu[0], tv[0], tu[1],
+                                       tv[1], tu[2], tv[2], Nt);
+              }
+            }
             // Fixed key light + a dim camera headlight so the silhouette reads even
             // when the key grazes the surface; ambient lifts the shadow terminator.
             float key = std::max(0.0f, Dot(N, light));
