@@ -115,10 +115,42 @@ bool PhaseProfileEnabled() {
 // The preview and path programs walk each instance's BLAS on the ray
 // accelerators (RDNA2 and later; kernel LU_HW_BVH4 over a HwBox4Node copy of
 // the compact BLAS); other targets compile the software walk.
-// LUSDVIEW_HIP_HWBVH=0 keeps the software walk everywhere.
+// LUSDVIEW_HIP_HWBVH=0 keeps the software walk everywhere (see also
+// HipHwBvh8Requested for the RDNA4 BVH8 layout).
 bool HipHwBvhEnabled() {
   const char* v = std::getenv("LUSDVIEW_HIP_HWBVH");
   return !(v && *v == '0');
+}
+
+// On RDNA4 (gfx12) the BLAS walks use BVH8 box and triangle-pair nodes by
+// default, testing triangles in hardware too; other GPUs use the 4-wide box
+// nodes. LUSDVIEW_HIP_HWBVH=4 keeps the 4-wide box nodes on gfx12 as well.
+bool HipHwBvh8Requested() {
+  const char* v = std::getenv("LUSDVIEW_HIP_HWBVH");
+  return !v || !*v || std::strcmp(v, "8") == 0;
+}
+
+// The BVH8 nodes of every BLAS in `wideBlas` (triangles `tris`), and each
+// instance's root node id (prototypes shared by instances are built once).
+bool BuildHwBvh8Scene(const std::vector<WNode>& wideBlas, const std::vector<Inst>& insts,
+                      const float* tris, std::vector<HwBvh8Node>* nodes,
+                      std::vector<int>* roots, std::string* err) {
+  std::unordered_map<int, int> built;
+  roots->assign(insts.size(), 0);
+  for (size_t i = 0; i < insts.size(); ++i) {
+    const int wroot = insts[i].blasRoot;
+    auto it = built.find(wroot);
+    if (it == built.end()) {
+      const int h = AppendHwBvh8(wideBlas, wroot, tris, nodes);
+      if (h < 0) {
+        if (err) *err = "hardware BVH8: a BLAS can't be encoded";
+        return false;
+      }
+      it = built.emplace(wroot, int(HwBvh8Id(h, kHwBvh8Box))).first;
+    }
+    (*roots)[i] = it->second;
+  }
+  return true;
 }
 
 // The 4-wide hardware box nodes of every BLAS in `wideBlas`, and each
@@ -168,7 +200,10 @@ bool CompileHipStage(const char* source, const char* sourceName, const char* sta
   // The path phases read their scene inputs from luPtScene (PtScene above)
   // when the runtime can write a module global.
   if ((pathProgram || wf2Program) && hipModuleGetGlobal) optStore.push_back("-DLU_PT_GLOBAL");
-  if (!wf2Program && HipHwBvhEnabled() && hipModuleGetGlobal) optStore.push_back("-DLU_HW_BVH4");
+  if (!wf2Program && HipHwBvhEnabled() && hipModuleGetGlobal) {
+    optStore.push_back("-DLU_HW_BVH4");
+    if (HipHwBvh8Requested()) optStore.push_back("-DLU_HW_BVH8");
+  }
   if (const char* extra = std::getenv("LUSDVIEW_HIP_COMPILE_FLAGS")) {
     std::string tok;
     for (const char* c = extra;; ++c) {
@@ -857,6 +892,20 @@ bool HipRayTracer::init(std::string* err) {
   kernel_ = fns[0];
   pathModule_ = modules[1];
   pathKernel_ = fns[1];
+  // Which hardware BVH layout the compiled programs walk (BVH8 only on gfx12).
+  hwBvh8_ = false;
+  if (HipHwBvh8Requested() && hipModuleGetGlobal) {
+    hipDeviceptr_t var = 0;
+    size_t bytes = 0;
+    int active = 0;
+    if (hipModuleGetGlobal(&var, &bytes, reinterpret_cast<hipModule_t>(module_), "luHwBvh8Active") ==
+            hipSuccess &&
+        bytes == sizeof(int) && hipMemcpyDtoH(&active, var, sizeof(int)) == hipSuccess)
+      hwBvh8_ = active != 0;
+    const char* req = std::getenv("LUSDVIEW_HIP_HWBVH");
+    if (!hwBvh8_ && req && std::strcmp(req, "8") == 0)
+      LOGW("LUSDVIEW_HIP_HWBVH=8 needs an RDNA4 (gfx12) GPU; using 4-wide box nodes");
+  }
   if (HipWf2Enabled()) {
     std::string wf2Err;
     if (!compileWf2Programs(kKernelSrc, &wf2Err))
@@ -1103,7 +1152,16 @@ bool HipRayTracer::build(const DrawScene& scene, size_t maxTris,
     if (!up(wideBlas.data(), wideBlas.size() * sizeof(WNode), &dBlasNodes_)) return false;
     if (!up(wideTlas.data(), wideTlas.size() * sizeof(WNode), &dTlasNodes_)) return false;
     if (!up(wideInsts.data(), wideInsts.size() * sizeof(Inst), &dInstances_)) return false;
-    if (HipHwBvhEnabled() && hipModuleGetGlobal) {
+    if (HipHwBvhEnabled() && hipModuleGetGlobal && hwBvh8_) {
+      std::vector<HwBvh8Node> hwNodes;
+      std::vector<int> hwRoots;
+      if (!BuildHwBvh8Scene(wideBlas, wideInsts, hs.tris.data(), &hwNodes, &hwRoots, err))
+        return false;
+      if (!up(hwNodes.data(), hwNodes.size() * sizeof(HwBvh8Node), &dHwBvh_)) return false;
+      if (!up(hwRoots.data(), hwRoots.size() * sizeof(int), &dHwRoots_)) return false;
+      std::fprintf(stderr, "[hip_raytracer] hardware BVH8: %zu box+triangle nodes (%.1f MiB)\n",
+                   hwNodes.size(), double(hwNodes.size() * sizeof(HwBvh8Node)) / 1048576.0);
+    } else if (HipHwBvhEnabled() && hipModuleGetGlobal) {
       std::vector<HwBox4Node> hwNodes;
       std::vector<int> hwRoots;
       if (!BuildHwBox4Scene(wideBlas, wideInsts, &hwNodes, &hwRoots, err)) return false;
@@ -1267,15 +1325,23 @@ bool HipRayTracer::refit(const DrawScene& scene, std::string* err) {
       // Refit boxes can change which children the 4-wide collapse opens, and
       // with it the node count: build and upload anew.
       std::vector<HwBox4Node> hwNodes;
+      std::vector<HwBvh8Node> hw8Nodes;
       std::vector<int> hwRoots;
-      if (!BuildHwBox4Scene(wideBlas, wideInsts, &hwNodes, &hwRoots, err)) return false;
+      if (hwBvh8_) {
+        if (!BuildHwBvh8Scene(wideBlas, wideInsts, hs.tris.data(), &hw8Nodes, &hwRoots, err))
+          return false;
+      } else if (!BuildHwBox4Scene(wideBlas, wideInsts, &hwNodes, &hwRoots, err)) {
+        return false;
+      }
+      void* src = hwBvh8_ ? static_cast<void*>(hw8Nodes.data()) : static_cast<void*>(hwNodes.data());
+      const size_t bytes = hwBvh8_ ? hw8Nodes.size() * sizeof(HwBvh8Node)
+                                   : hwNodes.size() * sizeof(HwBox4Node);
       hipFree(reinterpret_cast<void*>(dHwBvh_));
       dHwBvh_ = 0;
       void* p = nullptr;
-      CU_OK(hipMalloc(&p, hwNodes.size() * sizeof(HwBox4Node)), "hipMalloc(hw bvh)");
+      CU_OK(hipMalloc(&p, bytes), "hipMalloc(hw bvh)");
       dHwBvh_ = reinterpret_cast<uintptr_t>(p);
-      CU_OK(hipMemcpyHtoD(p, hwNodes.data(), hwNodes.size() * sizeof(HwBox4Node)),
-            "hipMemcpyHtoD(hw bvh)");
+      CU_OK(hipMemcpyHtoD(p, src, bytes), "hipMemcpyHtoD(hw bvh)");
       CU_OK(hipMemcpyHtoD(reinterpret_cast<void*>(dHwRoots_), hwRoots.data(),
                           hwRoots.size() * sizeof(int)),
             "hipMemcpyHtoD(hw roots)");

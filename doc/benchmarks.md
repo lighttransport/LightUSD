@@ -989,7 +989,8 @@ started at 74.3 ms/spp (4.1x behind Cycles).
 - `LUSDVIEW_CUDA_WF2_SORT`, `LUSDVIEW_CUDA_WF2_SPECIALIZE`,
   `LUSDVIEW_CUDA_TRAV_UNIFIED`: force the per-scene choices.
 - `LUSDVIEW_HIP_WF2=1`: HIP queue wavefront (2x slower than the megakernel).
-- `LUSDVIEW_HIP_HWBVH=0`: HIP software BLAS walk.
+- `LUSDVIEW_HIP_HWBVH=0`: HIP software BLAS walk; `=4`: 4-wide hardware
+  box nodes with software triangle tests (the default off RDNA4).
 - `LUSDVIEW_HIP_COMPILE_FLAGS=-DLU_TRAV_UNIFIED_SHADOW=1` / `-DLU_TRAV_UNIFIED=1`:
   HIP unified walk (2-6% / 15-20% slower).
 - `LUSDVIEW_RT_SAMPLE_BATCH=<n>`: fixed sample batch (comparable images,
@@ -1156,8 +1157,34 @@ Moller-Trumbore test on every hit/miss, max |dt| 1.2e-6, |du|/|dv| 3e-7.
 The result carries t, both barycentrics, the primitive id and a back-face
 bit for each triangle of a pair (unlike the 4-wide instruction).
 
-Remaining for a real integration: BVH8 box nodes (quantized 12-bit child
-boxes, exponents, child offsets) and a BVH8 builder, packing triangle
-pairs (two per node in the simple format, more with compression), and
-matching the software walk's results (it would change tie order and add
-watertight-hardware rounding, so not byte-identical).
+### RDNA4 hardware triangle tests: BVH8 BLAS walk (2026-12-17)
+
+On RDNA4 (gfx12) the HIP BLAS walks now use `image_bvh8_intersect_ray`
+over BVH8 nodes (`AppendHwBvh8` in `rt_bvh.cc`): box nodes with up to
+eight 12-bit quantized children, and uncompressed primitive nodes holding
+one triangle pair, so triangles are tested in hardware too. The TLAS stays
+in software. This is the default on gfx12; `LUSDVIEW_HIP_HWBVH=4` keeps the
+4-wide box nodes, which other GPUs use.
+
+RX 9070 XT (`HSA_CU_MASK=0:0-31`), 512x512, 16 spp, sample batch 8, best of
+4 interleaved runs, ms/pass:
+
+| scene | 4-wide boxes | BVH8 boxes + triangles |
+|---|---|---|
+| gold | 37.3 | 34.9 (-6%) |
+| bubblegum | 77.7 | 75.3 (-3%) |
+| graph | 9.4 | 9.3 (-1%) |
+| stress512 | 16.7 | 14.7 (-12%) |
+| full stress (one run each) | 16.7 | 14.4 (-14%) |
+
+Images match the software triangle test to rounding, not byte for byte:
+image means agree within 2e-4, and 0.01-1.2% of pixels differ by more than
+5% (paths that diverge after a slightly different hit point). The hardware
+walk applies the software test's `t > 1e-4` self-intersection epsilon;
+without it, subsurface walks re-hit their own surface (bubblegum's mean
+shifted 0.5%).
+
+Cost: hardware nodes take about 4x the memory of the 4-wide box nodes
+(540 MiB vs 130 MiB on the stress scenes), because each triangle pair
+stores its full-float vertices in a 128-byte node. RADV's compressed
+multi-pair primitive nodes would cut that if memory matters.

@@ -146,6 +146,7 @@ class HipRayTracer {
   // Per scene (build): the specialization inputs and what the programs
   // were last built for.
   bool sceneMaybeCutouts_{true};
+  bool hwBvh8_{false};  // the compiled programs walk HwBvh8Node (LUSDVIEW_HIP_HWBVH=8 on gfx12)
   int graphMaterials_{0};
   int graphSlots_{64};
   uint32_t graphOps_[4]{};

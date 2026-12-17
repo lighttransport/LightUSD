@@ -90,7 +90,20 @@ typedef unsigned luV4u __attribute__((ext_vector_type(4)));
 #else
 #define LU_HW_BVH4_ON 0
 #endif
-#if defined(LU_HW_BVH4) && defined(__HIP__)
+// LU_HW_BVH8 (HIP default; LUSDVIEW_HIP_HWBVH=4 turns it off): on RDNA4 (gfx12) BLAS walks use
+// image_bvh8_intersect_ray over rt_bvh.hh HwBvh8Node box and triangle-pair
+// nodes, so triangles are tested in hardware too; luHwRoots holds each
+// instance's root node id. luHwBvh8Active tells the host which layout the
+// compiled program reads.
+#if defined(LU_HW_BVH8) && LU_HW_BVH4_ON && defined(__GFX12__)
+#define LU_HW_BVH8_ON 1
+typedef float luV3f __attribute__((ext_vector_type(3)));
+typedef unsigned luV10u __attribute__((ext_vector_type(10)));
+#else
+#define LU_HW_BVH8_ON 0
+#endif
+#if (defined(LU_HW_BVH4) || defined(LU_HW_BVH8)) && defined(__HIP__)
+__device__ int luHwBvh8Active = LU_HW_BVH8_ON;
 __device__ unsigned long long luHwBvhBase;
 __device__ const int* luHwRoots;
 #endif
@@ -1483,6 +1496,48 @@ __device__ __forceinline__ luV4u luHwBox(unsigned node, float tmax, luV4f o, luV
   return __builtin_amdgcn_image_bvh_intersect_ray_l(
       ((luHwBvhBase+(unsigned long long)node*128ull)>>3)|5ull, tmax, o, d, inv, desc);
 }
+#if LU_HW_BVH8_ON
+// One BVH8 node test. Box nodes return up to eight child ids nearest first
+// (0xffffffff past the last); primitive nodes return t, u, v and
+// (triangle << 1 | backface) for each triangle of the pair in dwords 0-3 and
+// 4-7. Descriptor as Mesa RADV builds it for gfx12: closest-point box sort,
+// sort triangles first, IJ return, wide sort and compressed format on.
+__device__ __forceinline__ luV10u luHw8(unsigned node, float tmax, luV3f o, luV3f d){
+  const luV4u desc={0u,(1u<<20)|(1u<<31),0xffffffffu,
+                    0x3ffu|(1u<<19)|(1u<<21)|(1u<<22)|(1u<<24)|(1u<<31)};
+  luV3f ro,rd;
+  return __builtin_amdgcn_image_bvh8_intersect_ray(luHwBvhBase>>3,tmax,0xff,o,d,node,desc,&ro,&rd);
+}
+#define LU_HW8_STACK 80
+#define LU_HW8_PUSH7(r,stk,sp) do{ _Pragma("unroll") for (int q_=7;q_>=1;--q_) \
+                                     if ((r)[q_]!=0xffffffffu && (sp)<LU_HW8_STACK) (stk)[(sp)++]=(r)[q_]; }while(0)
+__device__ float traverseBLASHw8(int root, F3 o, F3 d, float tmax,
+                                 LU_TH int* hitTri, LU_TH float* bu, LU_TH float* bv, bool anyHit){
+  const luV3f vo={o.x,o.y,o.z}, vd={d.x,d.y,d.z};
+  float best=tmax; *hitTri=-1;
+  unsigned stack[LU_HW8_STACK]; int sp=0; unsigned cur=(unsigned)root;
+  for (;;){
+    const luV10u r=luHw8(cur,best,vo,vd);
+    if ((cur&15u)==5u){
+      cur=r[0];
+      LU_HW8_PUSH7(r,stack,sp);
+    } else {
+#pragma unroll
+      for (int j=0;j<2;++j){
+        const float t=__uint_as_float(r[j*4]);
+        if (t>1e-4f && t<best){  // triHit's self-intersection epsilon
+          best=t; *hitTri=(int)(r[j*4+3]>>1);
+          *bu=__uint_as_float(r[j*4+1]&0x7fffffffu); *bv=__uint_as_float(r[j*4+2]&0x7fffffffu);
+          if (anyHit) return best;
+        }
+      }
+      cur=0xffffffffu;
+    }
+    if (cur==0xffffffffu){ if (sp==0) break; cur=stack[--sp]; }
+  }
+  return best;
+}
+#endif
 #define LU_HW_PUSH3(r,stk,sp) do{ if((r).w!=0xffffffffu && (sp)<64) (stk)[(sp)++]=(r).w; \
                                    if((r).z!=0xffffffffu && (sp)<64) (stk)[(sp)++]=(r).z; \
                                    if((r).y!=0xffffffffu && (sp)<64) (stk)[(sp)++]=(r).y; }while(0)
@@ -1585,7 +1640,9 @@ __device__ float traverseTLAS(LU_DEV const BNode* tlas, LU_DEV const Inst* insts
         LU_DEV const Inst* I=&insts[first+i];
         F3 oo=xfPt(I->w2o,ow), dd=xfDir(I->w2o,dw);  // un-normalized dd: t matches
         int lt; float lu,lv;
-#if LU_HW_BVH4_ON
+#if LU_HW_BVH8_ON
+        float t=traverseBLASHw8(luHwRoots[first+i],oo,dd,best,&lt,&lu,&lv,anyHit);
+#elif LU_HW_BVH4_ON
         float t=traverseBLASHw(luHwRoots[first+i],tris,oo,dd,best,&lt,&lu,&lv,anyHit);
 #else
         float t=traverseBLAS(blas,tris,I->blasRoot,oo,dd,best,&lt,&lu,&lv,anyHit);
@@ -2148,7 +2205,37 @@ __device__ __noinline__ bool occludedAnyHit(
                                                : shadowLinksAll)) continue;
         const F3 oo=xfPt(I->w2o,o), dd=xfDir(I->w2o,d);  // un-normalized dd: t matches
         const F3 inv=mk(1.f/dd.x,1.f/dd.y,1.f/dd.z);
-#if LU_HW_BVH4_ON
+#if LU_HW_BVH8_ON
+        (void)inv;
+        {
+          const luV3f vo={oo.x,oo.y,oo.z}, vd={dd.x,dd.y,dd.z};
+          unsigned hs[LU_HW8_STACK]; int hsp=0; unsigned hc=(unsigned)luHwRoots[ii];
+          for (;;){
+            LU_OPROF(++luTrips);
+            const luV10u r=luHw8(hc,tmax,vo,vd);
+            if ((hc&15u)==5u){
+              LU_OPROF(++luNodes);
+              hc=r[0];
+              LU_HW8_PUSH7(r,hs,hsp);
+            } else {
+              for (int k=0;k<2;k++){
+                const float t=__uint_as_float(r[k*4]);
+                if (!(t>1e-4f && t<tmax)) continue;  // triHit's epsilon
+                const int ti=(int)(r[k*4+3]>>1);
+                const float u=__uint_as_float(r[k*4+1]&0x7fffffffu), v=__uint_as_float(r[k*4+2]&0x7fffffffu);
+                LU_OPROF(++luTris);
+                if (!luMaybeCutout(ti,mats,backMats,matLightRt,numMats) ||
+                     cutoutAllowsHit(ti,u,v,ii LU_SAL(cols) LU_SAL(tris),d LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph)
+                                     LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures)
+                                     LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(insts)))
+                  LU_ORET(true);
+              }
+              hc=0xffffffffu;
+            }
+            if (hc==0xffffffffu){ if (hsp==0) break; hc=hs[--hsp]; }
+          }
+        }
+#elif LU_HW_BVH4_ON
         {
           const luV4f vo={oo.x,oo.y,oo.z,0.f}, vd={dd.x,dd.y,dd.z,0.f}, vi={inv.x,inv.y,inv.z,0.f};
           unsigned hs[64]; int hsp=0; unsigned hc=(unsigned)luHwRoots[ii];
