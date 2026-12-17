@@ -282,14 +282,17 @@ albedo / pi times the irradiance. Storm (usdrecord) and lusdrender use a
 different convention, where a distant light of intensity 1 gives albedo x cos.
 So a lit scene looks about pi times darker in the viewport than in a lusdrender
 capture. View > Storm light units switches the raster preview to Storm's units.
-The viewport's ambient floor (when there is no dome light) and the default
-light used when a scene has no lights are not changed. Compare with lusdrender's
+It also matches the rest of Storm's lighting: the default headlight used when a
+scene has no lights gives albedo x cos, like Storm's camera light, and the
+no-IBL ambient floor (0.12 x albedo in physical units) drops to Storm's
+near-zero constant term (0.008 x albedo). Dome lights are not changed. Compare with lusdrender's
 `-usdrecordLook` output: lusdrender's default display transform adds a tone
 curve. The setting is also the config key `render.storm_light_units` (true or
 false) and the MCP `viewport` op `set_light_units` (`units`: `storm` or
 `physical`); `viewport get` reports `light_units`. The ctest
-`lusdview-light-units` checks that the Storm-unit light term matches a
-lusdrender capture of the same view within 5%.
+`lusdview-light-units` checks that a lit plane and the same plane with no
+lights both match a lusdrender capture of the same view within 5% in Storm
+units.
 The option needs a build with `LUSDVIEW_WITH_LUSDRENDER=ON`
 (the default).
 

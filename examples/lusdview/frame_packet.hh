@@ -23,6 +23,7 @@ struct FramePacket {
   float cameraPos[3]{0, 0, 0};
   float exposure{0.0f};
   float rasterLightScale{1.0f};
+  float rasterAmbient{0.12f};
   float materialXTime{0.0f};
   float materialXFrame{0.0f};
   RtCameraLens cameraLens;
@@ -72,6 +73,7 @@ struct FramePacket {
     p.cameraPos[2] = cameraPos[2];
     p.exposure = exposure;
     p.rasterLightScale = rasterLightScale;
+    p.rasterAmbient = rasterAmbient;
     p.materialXTime = materialXTime;
     p.materialXFrame = materialXFrame;
     p.cameraLens = cameraLens;

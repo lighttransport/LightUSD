@@ -8,14 +8,16 @@ to albedo * cos = 0.5. lusdview's raster preview uses physical units by default
 `viewport set_light_units storm` (View > Storm light units) it must match the
 lusdrender capture of the same view.
 
-The viewport adds the same ambient floor f in both units (its no-IBL raster
-preview floor), so at the image centre, in linear values:
-  physical p = a E / pi + f,   storm s = a E + f,   so a E = (s - p) / (1 - 1/pi).
-Checks:
-  * that a E is within 5% of lusdrender's value (-usdrecordLook, which writes
-    the plain sRGB transform; lusdrender's default display transform adds a
-    tone curve);
-  * that `viewport get` reports the units set.
+Storm units also swap the preview's no-IBL ambient floor (0.12 x base) for
+Storm's near-zero constant term. At the image centre, in linear values:
+  physical p = a E / pi + 0.12 a,   storm s ~= a E.
+Checks, against lusdrender with -usdrecordLook (the plain sRGB transform;
+lusdrender's default display transform adds a tone curve):
+  * storm s is within 5% of lusdrender;
+  * physical p minus lusdrender / pi leaves a floor in [0, 0.25 x lusdrender);
+  * the same plane with no authored lights (Storm's camera light; the
+    viewport's default headlight) also matches within 5% in storm units;
+  * `viewport get` reports the units set.
 
 usage: check_light_units.py LUSDVIEW OUTDIR
 Exits 77 (skip) when lusdview cannot start headless here or Pillow is missing.
@@ -92,6 +94,28 @@ def centre_linear(path):
     return srgb_to_linear(sum(vals) / len(vals))
 
 
+def wait_loaded(client, timeout=120.0):
+    deadline = time.monotonic() + timeout
+    while True:
+        info = client.call("get_scene_info")
+        if not info.get("loading") and info.get("loaded"):
+            return
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"scene did not finish loading: {info}")
+        time.sleep(0.1)
+
+
+def lusdrender_capture(client, path):
+    started = client.call("lusdrender", {"op": "render", "path": str(path),
+                                         "width": 160, "height": 120,
+                                         "usdrecord_look": True})
+    if not started.get("started"):
+        raise RuntimeError(f"lusdrender render did not start: {started}")
+    state = wait_idle(client)
+    if not state["status"].startswith("Saved"):
+        raise RuntimeError(f"lusdrender render failed: {state['status']}")
+
+
 def screenshot(client, path):
     # A frame rendered after the preceding settings and camera edits.
     capture_when_ready(client, path, timeout=60.0)
@@ -131,14 +155,7 @@ def main():
             print(f"SKIP: lusdview did not start headless: {exc}")
             print("".join(client.stderr[-15:]))
             return SKIP
-        deadline = time.monotonic() + 120
-        while True:
-            info = client.call("get_scene_info")
-            if not info.get("loading") and info.get("loaded"):
-                break
-            if time.monotonic() > deadline:
-                raise RuntimeError(f"scene did not finish loading: {info}")
-            time.sleep(0.1)
+        wait_loaded(client)
         # Head-on view of the plane: the light is along +Z, as is the camera.
         client.call("viewport", {"op": "set", "target": [0, 0, 0], "yaw": 0.0,
                                  "pitch": 0.0, "distance": 6.0})
@@ -155,28 +172,40 @@ def main():
         screenshot(client, storm)
 
         capture = out / "lusdrender.png"
-        started = client.call("lusdrender", {"op": "render", "path": str(capture),
-                                             "width": 160, "height": 120,
-                                             "usdrecord_look": True})
-        if not started.get("started"):
-            raise RuntimeError(f"lusdrender render did not start: {started}")
-        state = wait_idle(client)
-        if not state["status"].startswith("Saved"):
-            raise RuntimeError(f"lusdrender render failed: {state['status']}")
+        lusdrender_capture(client, capture)
 
-        p, s, r = (centre_linear(x) for x in (physical, storm, capture))
-        print(f"centre (linear): physical {p:.4f}  storm {s:.4f}  lusdrender {r:.4f}")
+        p, st, r = (centre_linear(x) for x in (physical, storm, capture))
+        print(f"lit centre (linear): physical {p:.4f}  storm {st:.4f}  lusdrender {r:.4f}")
         if r < 0.2:
             raise RuntimeError(f"lusdrender centre too dark ({r:.4f}); plane not lit?")
-        light = (s - p) / (1.0 - 1.0 / math.pi)
-        floor = s - light
-        print(f"light term {light:.4f}, ambient floor {floor:.4f}")
-        if abs(light - r) > 0.05 * r:
-            raise RuntimeError(f"storm-unit light term {light:.4f} differs from "
-                               f"lusdrender {r:.4f}")
+        if abs(st - r) > 0.05 * r:
+            raise RuntimeError(f"storm units {st:.4f} differ from lusdrender {r:.4f}")
+        floor = p - r / math.pi
+        print(f"physical ambient floor {floor:.4f}")
         if not 0.0 <= floor < 0.25 * r:
-            raise RuntimeError(f"implausible ambient floor {floor:.4f}")
-        print(f"ok   storm units match lusdrender ({light:.4f} vs {r:.4f})")
+            raise RuntimeError(f"implausible physical ambient floor {floor:.4f}")
+        print(f"ok   lit: storm units match lusdrender ({st:.4f} vs {r:.4f})")
+
+        # No authored lights: Storm's camera light against the default headlight.
+        unlit = out / "no-lights.usda"
+        unlit.write_text(SCENE[:SCENE.index('def DistantLight')])
+        client.call("load_usd", {"path": str(unlit)})
+        time.sleep(0.5)
+        wait_loaded(client)
+        client.call("viewport", {"op": "set", "target": [0, 0, 0], "yaw": 0.0,
+                                 "pitch": 0.0, "distance": 6.0})
+        storm_unlit = out / "storm-no-lights.png"
+        screenshot(client, storm_unlit)
+        capture_unlit = out / "lusdrender-no-lights.png"
+        lusdrender_capture(client, capture_unlit)
+        su, ru = centre_linear(storm_unlit), centre_linear(capture_unlit)
+        print(f"no-light centre (linear): storm {su:.4f}  lusdrender {ru:.4f}")
+        if ru < 0.2:
+            raise RuntimeError(f"lusdrender no-light centre too dark ({ru:.4f})")
+        if abs(su - ru) > 0.05 * ru:
+            raise RuntimeError(f"storm-unit headlight {su:.4f} differs from "
+                               f"lusdrender {ru:.4f}")
+        print(f"ok   no lights: storm units match lusdrender ({su:.4f} vs {ru:.4f})")
         return 0
     except RuntimeError as exc:
         print(f"FAIL: {exc}")

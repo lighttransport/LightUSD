@@ -470,6 +470,7 @@ uniform vec4 uLightIesProfile[kMaxRasterLights * 6];
 // DomeLight split-sum IBL (precomputed at load; replaces the constant ambient
 // floor when present).
 uniform bool uHasIbl;
+uniform float uAmbientScale;
 uniform vec3 uIblColor;             // dome effectiveColor (intensity baked in)
 uniform float uExposure;            // authored Camera exposure, in stops
 uniform mat3 uEnvRotation;          // world -> environment direction
@@ -1605,7 +1606,7 @@ void main() {
                        coatTint * cw * uIblColor;
         ambient = ambient * (vec3(1.0) - coatF0 * cw) + coatIbl;
     } else {
-        ambient = baseColor * 0.12;
+        ambient = baseColor * (0.12 * uAmbientScale);
     }
     // Keep the advanced lobes visible in the ambient-only preview as well.
     // With an IBL, transmission uses a refracted environment sample; without
@@ -1697,6 +1698,7 @@ uniform int uClippingPlaneCount;
 uniform vec4 uClippingPlanes[8];
 uniform vec3 uCameraPos;
 uniform vec3 uLightDir;
+uniform float uAmbientScale;
 uniform vec3 uLightColor;
 uniform float uExposure;
 uniform vec3 uBaseColor;
@@ -2205,7 +2207,7 @@ void main() {
                     max(4.0 * nv * nl, 1e-5);
         direct = (diff + spec) * lc * nl;
     }
-    vec3 color = base * 0.12 * occlusion + direct + emissive;
+    vec3 color = base * (0.12 * uAmbientScale) * occlusion + direct + emissive;
     color += uSubsurfaceColor * clamp(uSubsurface, 0.0, 1.0) * 0.03;
     color += uTransmissionColor * clamp(uTransmission, 0.0, 1.0) * 0.04;
     if (uRenderMode == 7) color = base;

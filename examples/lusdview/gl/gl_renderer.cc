@@ -863,7 +863,7 @@ void main() {
       "uniform vec4 uLightIesAxisX[16],uLightIesAxisY[16],uLightIesProfile[96];\n"
       "float sampleIes(int li,vec3 d,vec3 a,vec3 ax,vec3 ay){if(dot(uLightIesProfile[li*6],uLightIesProfile[li*6])+dot(uLightIesProfile[li*6+1],uLightIesProfile[li*6+1])<1e-8)return 1.;float fy=clamp(degrees(acos(clamp(dot(d,a),-1.,1.)))/60.,0.,3.);int y0=int(floor(fy)),y1=min(y0+1,3);float az=degrees(atan(dot(d,ay),dot(d,ax)));if(az<0.)az+=360.;float fx=az/60.;int x0=min(int(floor(fx)),5),x1=(x0+1)%6;float tx=fx-float(x0);float a0=mix(uLightIesProfile[y0*6+x0/4][x0%4],uLightIesProfile[y0*6+x1/4][x1%4],tx),a1=mix(uLightIesProfile[y1*6+x0/4][x0%4],uLightIesProfile[y1*6+x1/4][x1%4],tx);return mix(a0,a1,fy-float(y0));}\n"
       // DomeLight IBL (diffuse-only here: prototypes carry no material scalars).
-      "uniform bool uHasIbl;\n"
+      "uniform bool uHasIbl; uniform float uAmbientScale;\n"
       "uniform vec3 uIblColor;\n"
       "uniform float uExposure;\n"
       "uniform mat3 uEnvRotation;\n"
@@ -958,7 +958,7 @@ void main() {
       "    float shape=1.0;if(ss.w>0.5&&lt!=5){float cc=dot(normalize(da.xyz),-L),o=cos(radians(clamp(da.w,0.0,180.0))),inn=cos(radians(clamp(da.w*(1.0-clamp(ss.y,0.0,1.0)),0.0,180.0)));shape=smoothstep(o,max(inn,o+1e-5),cc)*pow(max(cc,0.0),max(ss.z,0.0));}float ies=sampleIes(li,normalize(-L),normalize(da.xyz),normalize(uLightIesAxisX[li].xyz),normalize(uLightIesAxisY[li].xyz));\n"
       "    float nl=max(dot(Nf,L),0.0);if(nl<=0.0||shape<=0.0)continue;vec3 H=normalize(L+V);float nh=max(dot(Nf,H),0.0),vh=max(dot(V,H),0.0);vec3 F=fresnel(vh,vec3(0.04));\n"
       "    vec3 spec=ggxD(nh,r)*ggxG1(nv,r)*ggxG1(nl,r)*F/max(4.0*nv*nl,1e-5),diff=(vec3(1.0)-F)*vColor*(1.0/3.14159265);float vis=li==uShadowLightSlot?shadowVis(vWorldPos,Nf,L):1;direct+=(diff*lc.w+spec*ss.x)*lc.rgb*(att*shape*ies*nl*vis)/float(sc);}}\n"
-      "  vec3 amb = uHasIbl ? texture(uIrradianceMap, normalize(uEnvRotation * Nf)).rgb * uIblColor : vec3(0.20);\n"
+      "  vec3 amb = uHasIbl ? texture(uIrradianceMap, normalize(uEnvRotation * Nf)).rgb * uIblColor : vec3(0.20 * uAmbientScale);\n"
       "  vec3 col = vColor*amb + direct;\n"
       "  FragColor = vec4(linearToSrgb((col + uEmissive) * exp2(uExposure)), vOpacity);\n"
       "}\n";
@@ -1464,7 +1464,7 @@ void GLRenderer::buildTessProgram() {
       "uniform vec4 uLightPositionType[16],uLightDirectionAngle[16];\n"
       "uniform vec4 uLightColorDiffuse[16],uLightSpecularShape[16],uLightAreaParams[16];\n"
       "uniform vec4 uLightIesAxisX[16],uLightIesAxisY[16],uLightIesProfile[96];\n"
-      "uniform bool uHasIbl; uniform vec3 uIblColor; uniform mat3 uEnvRotation;\n"
+      "uniform bool uHasIbl; uniform vec3 uIblColor; uniform mat3 uEnvRotation; uniform float uAmbientScale;\n"
       "float sampleIes(int li,vec3 d,vec3 a,vec3 ax,vec3 ay){if(dot(uLightIesProfile[li*6],uLightIesProfile[li*6])+dot(uLightIesProfile[li*6+1],uLightIesProfile[li*6+1])<1e-8)return 1.;float fy=clamp(degrees(acos(clamp(dot(d,a),-1.,1.)))/60.,0.,3.);int y0=int(floor(fy)),y1=min(y0+1,3);float az=degrees(atan(dot(d,ay),dot(d,ax)));if(az<0.)az+=360.;float fx=az/60.;int x0=min(int(floor(fx)),5),x1=(x0+1)%6;float tx=fx-float(x0);float a0=mix(uLightIesProfile[y0*6+x0/4][x0%4],uLightIesProfile[y0*6+x1/4][x1%4],tx),a1=mix(uLightIesProfile[y1*6+x0/4][x0%4],uLightIesProfile[y1*6+x1/4][x1%4],tx);return mix(a0,a1,fy-float(y0));}\n"
       "uniform float uExposure;\n"
       "uniform samplerCube uIrradianceMap;\n"
@@ -1487,7 +1487,7 @@ void GLRenderer::buildTessProgram() {
       "  float nv=max(dot(Nf,V),1e-4),r=0.5;vec3 direct=vec3(0);\n"
       "  for(int li=0;li<16;++li){if(li>=uLightCount)break;if((uLightMask&(1u<<uint(li)))==0u)continue;vec4 pt=uLightPositionType[li],da=uLightDirectionAngle[li],lc=uLightColorDiffuse[li],ss=uLightSpecularShape[li];int lt=int(pt.w+0.5),sc=(lt==2||lt==3||lt==4)?4:1;for(int si=0;si<sc;++si){vec3 samplePos=pt.xyz,ax=normalize(uLightIesAxisX[li].xyz),ay=normalize(uLightIesAxisY[li].xyz);if(lt==3){samplePos+=ax*((si&1)==0?-0.25:0.25)*uLightAreaParams[li].y+ay*((si&2)==0?-0.25:0.25)*uLightAreaParams[li].z;}else if(lt==2||lt==4){float k=0.3535533906;samplePos+=ax*(((si&1)==0?-k:k)*uLightAreaParams[li].x)+ay*(((si&2)==0?-k:k)*uLightAreaParams[li].x);}vec3 L;float att=1.0;if(lt==5)L=normalize(da.xyz);else{vec3 q=samplePos-vWorldPos;float d2=max(dot(q,q),1e-6);L=q*inversesqrt(d2);att=1.0/d2;}float shape=1.0;if(ss.w>0.5&&lt!=5){float cc=dot(normalize(da.xyz),-L),o=cos(radians(clamp(da.w,0.0,180.0))),inn=cos(radians(clamp(da.w*(1.0-clamp(ss.y,0.0,1.0)),0.0,180.0)));shape=smoothstep(o,max(inn,o+1e-5),cc)*pow(max(cc,0.0),max(ss.z,0.0));}float ies=sampleIes(li,normalize(-L),normalize(da.xyz),normalize(uLightIesAxisX[li].xyz),normalize(uLightIesAxisY[li].xyz));float nl=max(dot(Nf,L),0.0);if(nl<=0.0||shape<=0.0)continue;vec3 H=normalize(L+V);float nh=max(dot(Nf,H),0.0),vh=max(dot(V,H),0.0);vec3 F=fresnel(vh,vec3(0.04));vec3 spec=ggxD(nh,r)*ggxG1(nv,r)*ggxG1(nl,r)*F/max(4.0*nv*nl,1e-5),diff=(vec3(1)-F)*base*(1.0/3.14159265);direct+=(diff*lc.w+spec*ss.x)*lc.rgb*(att*shape*ies*nl)/float(sc);}}\n"
       "  if(uLightCount==0){vec3 L=(dot(uLightDir,uLightDir)>1e-8)?normalize(uLightDir):normalize(vec3(0.3,0.5,0.8));vec3 lc=(dot(uLightColor,uLightColor)>1e-8)?uLightColor:vec3(1);float nl=max(dot(Nf,L),0.0);vec3 H=normalize(L+V);float nh=max(dot(Nf,H),0.0),vh=max(dot(V,H),0.0);vec3 F=fresnel(vh,vec3(0.04));vec3 spec=ggxD(nh,r)*ggxG1(nv,r)*ggxG1(nl,r)*F/max(4.0*nv*nl,1e-5),diff=(vec3(1)-F)*base*(1.0/3.14159265);direct=(diff+spec)*lc*nl;}\n"
-      "  vec3 amb=uHasIbl?texture(uIrradianceMap,normalize(uEnvRotation*Nf)).rgb*uIblColor:vec3(0.20);\n"
+      "  vec3 amb=uHasIbl?texture(uIrradianceMap,normalize(uEnvRotation*Nf)).rgb*uIblColor:vec3(0.20*uAmbientScale);\n"
       "  vec3 col=base*amb+direct;\n"
       "  FragColor=vec4(linearToSrgb(col*exp2(uExposure)),1.0);\n"
       "}\n";
@@ -1580,7 +1580,7 @@ void main(){
 in vec2 vLocal; in vec4 vColor; in vec3 vWorld; in vec3 vView;
 flat in int vInstanceId;
 uniform vec3 uCameraRight,uCameraUp,uLightDir,uLightColor;
-uniform int uLightCount; uniform uint uLightMask;
+uniform int uLightCount; uniform uint uLightMask; uniform float uAmbientScale;
 uniform vec4 uLightPositionType[16],uLightDirectionAngle[16];
 uniform vec4 uLightColorDiffuse[16],uLightSpecularShape[16],uLightAreaParams[16];
 uniform vec4 uLightIesAxisX[16],uLightIesAxisY[16],uLightIesProfile[96];
@@ -1608,7 +1608,7 @@ void main(){
   vec3 V=normalize(vView);float nv=max(dot(N,V),1e-4),r=.5;vec3 direct=vec3(0);
   for(int li=0;li<16;++li){if(li>=uLightCount)break;if((uLightMask&(1u<<uint(li)))==0u)continue;vec4 pt=uLightPositionType[li],da=uLightDirectionAngle[li],lc=uLightColorDiffuse[li],ss=uLightSpecularShape[li];int lt=int(pt.w+.5),sc=(lt==2||lt==3||lt==4)?4:1;for(int si=0;si<sc;++si){vec3 samplePos=pt.xyz,ax=normalize(uLightIesAxisX[li].xyz),ay=normalize(uLightIesAxisY[li].xyz);if(lt==3){samplePos+=ax*((si&1)==0?-0.25:0.25)*uLightAreaParams[li].y+ay*((si&2)==0?-0.25:0.25)*uLightAreaParams[li].z;}else if(lt==2||lt==4){float k=0.3535533906;samplePos+=ax*(((si&1)==0?-k:k)*uLightAreaParams[li].x)+ay*(((si&2)==0?-k:k)*uLightAreaParams[li].x);}vec3 L;float att=1;if(lt==5)L=normalize(da.xyz);else{vec3 q=samplePos-vWorld;float d2=max(dot(q,q),1e-6);L=q*inversesqrt(d2);att=1/d2;}float shape=1;if(ss.w>.5&&lt!=5){float cc=dot(normalize(da.xyz),-L),o=cos(radians(clamp(da.w,0,180))),inn=cos(radians(clamp(da.w*(1-clamp(ss.y,0,1)),0,180)));shape=smoothstep(o,max(inn,o+1e-5),cc)*pow(max(cc,0),max(ss.z,0));}float ies=sampleIes(li,normalize(-L),normalize(da.xyz),normalize(uLightIesAxisX[li].xyz),normalize(uLightIesAxisY[li].xyz));float nl=max(dot(N,L),0);if(nl<=0||shape<=0)continue;vec3 H=normalize(V+L);float nh=max(dot(N,H),0),vh=max(dot(V,H),0);vec3 ff=F(vh,vec3(.04)),spec=D(nh,r)*G(nv,r)*G(nl,r)*ff/max(4*nv*nl,1e-5),diff=(vec3(1)-ff)*vColor.rgb*(1.0/3.14159265);direct+=(diff*lc.w+spec*ss.x)*lc.rgb*(att*shape*ies*nl)/float(sc);}}
   if(uLightCount==0){vec3 L=normalize(uLightDir),H=normalize(V+L);float nl=max(dot(N,L),0),nh=max(dot(N,H),0),vh=max(dot(V,H),0);vec3 ff=F(vh,vec3(.04)),spec=D(nh,r)*G(nv,r)*G(nl,r)*ff/max(4*nv*nl,1e-5),diff=(vec3(1)-ff)*vColor.rgb*(1.0/3.14159265);direct=(diff+spec)*uLightColor*nl;}
-  vec3 col=vColor.rgb*.12+direct;
+  vec3 col=vColor.rgb*(.12*uAmbientScale)+direct;
   fragColor=vec4(linearToSrgb(col*exp2(uExposure)),vColor.a);
 }
 )GLSL";
@@ -3888,6 +3888,8 @@ void GLRenderer::drawMeshes(const RenderFrameParams& params, bool wireframe,
         glUniformMatrix3fv(tNormalMat_, 1, GL_FALSE, nmat);
         glUniform3fv(tCameraPos_, 1, params.cameraPos);
         glUniform1f(tExposure_, params.exposure);
+        glUniform1f(glGetUniformLocation(tessProgram_, "uAmbientScale"),
+                    params.rasterAmbient / 0.12f);
         glUniform3fv(tLightDir_, 1, params.lightDir);
         glUniform1i(tHasIbl_, iblActive_ ? 1 : 0);
         if (iblActive_) {
@@ -4442,6 +4444,8 @@ void GLRenderer::drawMeshes(const RenderFrameParams& params, bool wireframe,
     glUniformMatrix4fv(iUViewProj_, 1, GL_FALSE, VP.m);
     glUniform3fv(iCameraPos_, 1, params.cameraPos);
     glUniform1f(iExposure_, params.exposure);
+    glUniform1f(glGetUniformLocation(instProgram_, "uAmbientScale"),
+                params.rasterAmbient / 0.12f);
     const bool hasPointShadow = pointShadowCameras_.lightSlot >= 0 &&
                                 pointShadowDepthTex_ != 0;
     const bool hasPlanarShadow = shadowCamera_.lightSlot >= 0 && shadowDepthTex_ != 0;
@@ -4646,6 +4650,8 @@ void GLRenderer::drawNonMesh(const RenderFrameParams& params) {
   glUniform3fv(nmLightColor_,1,params.lightColor);
   UploadRasterLightArray(nonMeshProgram_, rasterLights_, params.rasterLightScale);
   glUniform1f(nmExposure_,params.exposure);
+  glUniform1f(glGetUniformLocation(nonMeshProgram_, "uAmbientScale"),
+              params.rasterAmbient / 0.12f);
   glUniform1i(nmRenderMode_,static_cast<int>(params.mode));
   glDisable(GL_CULL_FACE);
   glEnable(GL_DEPTH_TEST);
@@ -5007,6 +5013,8 @@ void GLRenderer::renderFrame(const RenderFrameParams& params) {
   glUseProgram(program_);
   glUniform3fv(uCameraPos_, 1, params.cameraPos);
   glUniform1f(uExposure_, params.exposure);
+  glUniform1f(glGetUniformLocation(program_, "uAmbientScale"),
+              params.rasterAmbient / 0.12f);
   glUniform3fv(uLightDir_, 1, params.lightDir);
   glUniform3fv(uLightColor_, 1, params.lightColor);
   UploadRasterLightArray(program_, rasterLights_, params.rasterLightScale);

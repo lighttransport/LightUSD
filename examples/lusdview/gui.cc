@@ -6749,6 +6749,10 @@ void Gui::renderViewportScene(FramePacket* packet) {
   p.cameraPos[2] = eye.z;
   p.exposure = cam_->exposure();
   p.rasterLightScale = stormLightUnits_ ? 3.14159265358979f : 1.0f;
+  // Storm units: usdrecord's only constant term is 0.2 * (0.01 + 0.01) =
+  // 0.004 (material ambient x scene and camera-light ambient), about 0.008 x
+  // a mid-grey base colour, instead of the preview's 0.12 x base floor.
+  p.rasterAmbient = stormLightUnits_ ? 0.008f : 0.12f;
   p.materialXFrame = static_cast<float>(timeline_.current);
   p.materialXTime = static_cast<float>(timeline_.fps > 0.0
                                            ? timeline_.current / timeline_.fps
@@ -6859,7 +6863,7 @@ void Gui::renderViewportScene(FramePacket* packet) {
     p.lightDir[0] = towardCamera.x;
     p.lightDir[1] = towardCamera.y;
     p.lightDir[2] = towardCamera.z;
-    p.lightColor[0] = p.lightColor[1] = p.lightColor[2] = 1.0f;
+    p.lightColor[0] = p.lightColor[1] = p.lightColor[2] = p.rasterLightScale;
   }
   // Per-phase frame timing (LUSDVIEW_TIME_FRAME): isolates where a heavy scene
   // spends its frame -- instance cull/upload (CPU + GPU upload) vs renderFrame
@@ -6920,6 +6924,7 @@ void Gui::renderViewportScene(FramePacket* packet) {
   packet->cameraPos[0] = eye.x; packet->cameraPos[1] = eye.y; packet->cameraPos[2] = eye.z;
   packet->exposure = p.exposure;
   packet->rasterLightScale = p.rasterLightScale;
+  packet->rasterAmbient = p.rasterAmbient;
   packet->materialXTime = p.materialXTime;
   packet->materialXFrame = p.materialXFrame;
   packet->cameraLens = p.cameraLens;
