@@ -9450,22 +9450,22 @@ bool UpdateFlatFrame(RenderContext &ctx, double t) {
         if (fc.first[i] < first + count && first < fc.first[i] + fc.count[i]) return true;
       return false;
     };
-    auto update = [&](lrt_tri_scene **sc, size_t first, size_t count) {
+    auto update = [&](lrt_tri_scene **slot, size_t first, size_t count) {
       if (!touched(first, count)) return true;
       lrt_result e = LRT_RESULT_OK;
       lrt_tri_scene *ns = lrt_tri_scene_build(ctx.vertices.data() + first * 9, count, &bo, &e);
       if (!ns) return false;
-      lrt_tri_scene_free(*sc);
-      *sc = ns;
+      lrt_tri_scene_free(*slot);
+      *slot = ns;
       return true;
     };
     if (ctx.scene) {
       if (!update(&ctx.scene, 0, ntris)) return false;
     } else {
       for (TriangleSceneChunk &chunk : ctx.triangle_chunks) {
-        lrt_tri_scene *sc = chunk.scene.release();
-        const bool ok = update(&sc, chunk.first, chunk.count);
-        chunk.scene.reset(sc);
+        lrt_tri_scene *chunk_scene = chunk.scene.release();
+        const bool ok = update(&chunk_scene, chunk.first, chunk.count);
+        chunk.scene.reset(chunk_scene);
         if (!ok) return false;
       }
     }
