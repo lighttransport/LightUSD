@@ -139,13 +139,19 @@ if(NOT APPLE AND ((LIGHTUSD_BUILD_QUICKLOOK AND LUSDQUICKLOOK_WITH_VULKAN)
   if(LUSDVIEW_ENABLE_GL_THREAD)
     target_compile_definitions(lightusd_vulkan_preview INTERFACE LUSDVIEW_ENABLE_GL_THREAD=1)
   endif()
-  if(TARGET lusdrender AND LUSDRENDER_WITH_VULKAN)
+  # On lusdrender_obj, like the Metal raster: lusdrender.cc and lusdr_args.cc
+  # (compiled there) test HAVE_SHARED_VK_RASTER too, and lusdr_raster.cc
+  # needs that target's HAVE_CUDA_RT declarations and lusdview includes.
+  if(TARGET lusdrender_obj AND LUSDRENDER_WITH_VULKAN)
     if(NOT TARGET lightusd_metal_preview)
-      target_sources(lusdrender PRIVATE
+      target_sources(lusdrender_obj PRIVATE
           ${PROJECT_SOURCE_DIR}/tools/lusdrender/lusdr_raster.cc)
     endif()
-    target_compile_definitions(lusdrender PRIVATE HAVE_SHARED_VK_RASTER=1)
-    target_link_libraries(lusdrender lightusd_vulkan_preview)
+    target_compile_definitions(lusdrender_obj PRIVATE HAVE_SHARED_VK_RASTER=1)
+    target_link_libraries(lusdrender_obj lightusd_vulkan_preview)
+    if(TARGET lusdrender)
+      target_link_libraries(lusdrender lightusd_vulkan_preview)
+    endif()
   endif()
 endif()
 
