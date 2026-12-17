@@ -580,7 +580,7 @@ slices inside its kernel.
   scene uses (`LU_GOPS_0..3`, cached per op set; 4–7 s cold, then cached;
   `LUSDVIEW_CUDA_WF2_SPECIALIZE=0` keeps the all-ops program).
 
-CUDA node, 512², 16 spp, fixed batch 8, ms/spp, bit-identical images:
+RTX 5060 Ti, 512², 16 spp, fixed batch 8, ms/spp, bit-identical images:
 
 | scene | before | after |
 |---|---|---|
@@ -612,7 +612,7 @@ from the slots. The specialized shade program sizes `values[]` to the
 scene's most slots (stress512 6, graph 3, gold/bubblegum 2). The shade stack
 went from ~4.3 KB to 912 B. Images are bit-identical.
 
-CUDA node, 512², 16 spp, fixed batch 8, ms/spp:
+RTX 5060 Ti, 512², 16 spp, fixed batch 8, ms/spp:
 
 | scene | before | after |
 |---|---|---|
@@ -631,7 +631,7 @@ The slotted rows now use aligned 24-float node records. The op word and the
 input slots are exact integers read with one `float4` load (no `floorf`), and
 each unconnected input's constant is one `float4`. The interpreter dispatches
 with `switch(op)` (123 case labels) instead of a 99-branch `if` chain. Both
-changes are bit-identical and measured neutral on CUDA node (stress512 23.0/23.2,
+changes are bit-identical and measured neutral on the RTX 5060 Ti (stress512 23.0/23.2,
 graph 13.7/13.6, gold 38.8/38.9, bubblegum 62.7/62.7 ms/spp, before/after).
 Decoding and dispatch are not the shade kernel's cost. It stays at 255
 registers with a 912 B stack, bound by memory latency on path state and
@@ -641,7 +641,7 @@ texture reads.
 
 - CUDA WF2 shade now moves only the path-state words it uses: the camera ray
   and splat fields never, the subsurface walk state only while in a walk.
-  CUDA node 16 spp ms/spp: stress512 23.1 → 21.8, graph 13.6 → 12.7, gold 39.1 →
+  RTX 5060 Ti 16 spp ms/spp: stress512 23.1 → 21.8, graph 13.6 → 12.7, gold 39.1 →
   36.9, bubblegum 62.9 → 61.3. Images differ only in multiply-add rounding
   (bit-identical with `--fmad=false`).
 - HIP (RX 9070 XT, 32 CUs via `HSA_CU_MASK`, megakernel, 512², 64 spp, best of 3,
@@ -657,7 +657,7 @@ texture reads.
 
 ### Full stress vs Cycles after the CUDA host-memory fix (2026-12-16)
 
-CUDA node (RTX 5060 Ti, GPU shared with a miner), 512², 64 spp, `--vram-budget 4`,
+RTX 5060 Ti (GPU shared with another process), 512², 64 spp, `--vram-budget 4`,
 one run each. lusdview CUDA WF2 includes the lean shade state; its host RSS
 peak is now 19.6 GB (was 40 GB and OOM-killed: the windowed CUDA viewport
 also uploaded the scene to the software GL host).
@@ -672,7 +672,7 @@ also uploaded the scene to the software GL host).
 Tried `pt_wf2_material` (arrive, miss, graph/texture material resolve, an
 84-word hand-off record) then `pt_wf2_light` (lights, environment, BSDF).
 Both halves still compiled to 255 registers (material: 1088 B stack, 636 B
-spills), since each still moves the whole path state. CUDA node 16 spp ms/spp,
+spills), since each still moves the whole path state. RTX 5060 Ti 16 spp ms/spp,
 unsplit -> split: stress512 22.0 -> 27.4, graph 13.1 -> 18.7, gold 37.1 ->
 54.1, bubblegum 61.8 -> 80.4. Not committed.
 
@@ -690,7 +690,7 @@ for shadow rays always and for closest hit with >= 64 instances
 to the previous build on graph, gold, bubblegum and stress512 (CUDA and
 HIP).
 
-GPU kernel time, RTX 5060 Ti (CUDA node, shared with a GPU miner), 512²,
+GPU kernel time, RTX 5060 Ti (shared with another GPU process), 512²,
 16 spp, `LUSDVIEW_RT_SAMPLE_BATCH=8`, ms:
 
 | scene | before | after |
@@ -892,7 +892,7 @@ from 5.84 to 4.31 (26% less). The drain tail, still software, is now a third
 of the render. Building the acceleration structures for its 257 meshes takes
 92.7 ms, plus 2.9 ms of compaction, once per scene.
 
-Wall time on CUDA node is the opposite: 64 spp ms/spp, best of 3, software
+Wall time on the RTX 5060 Ti is the opposite: 64 spp ms/spp, best of 3, software
 against OptiX: graph 11.1 vs 26.5, gold 40.1 vs 65.8, bubblegum 55.0 vs 85.9,
 stress512 19.3 vs 39.2. That GPU is shared with another process at 99%.
 After each OptiX launch the GPU sits idle for our process for about 3 ms:
@@ -938,7 +938,7 @@ Images: graph byte-identical; gold, bubblegum and stress512 differ in under
 
 ### Full stress scene, CUDA WF2 vs Cycles (2026-12-16, `8972826fd`)
 
-CUDA node (RTX 5060 Ti, shared with another process), 512², 64 spp, 4 GB VRAM
+RTX 5060 Ti (shared with another process), 512², 64 spp, 4 GB VRAM
 budget, one run each, default software traversal:
 
 | renderer | ms/spp | first render | peak VRAM |
@@ -964,7 +964,7 @@ CUDA 16.26 ms/spp, peak 3948 MiB, first render under 0.1 s; Cycles CUDA
 
 ### Status: HIP/CUDA path tracer settled (2026-12-16)
 
-Full stress scene (CUDA node, RTX 5060 Ti, 512², 64 spp): lusdview CUDA 16.26
+Full stress scene (RTX 5060 Ti, 512², 64 spp): lusdview CUDA 16.26
 ms/spp in 3948 MiB, Cycles CUDA 18.28 ms/spp in 7056 MiB. The campaign
 started at 74.3 ms/spp (4.1x behind Cycles).
 
@@ -1007,7 +1007,7 @@ gold and stress512).
 
 1. *Idle-GPU measurement of OptiX WF2 (CUDA).* The RT cores cut traversal
    GPU time 2.8-3.5x (render GPU time -26 to -32%); every wall-time loss
-   seen came from yielding to the miner after each OptiX launch. If it holds
+   seen came from yielding to the other GPU process after each OptiX launch. If it holds
    on an idle GPU, make HWRT the default and compare against Cycles on
    OptiX, which is the fair match then.
 2. *Drain tail on the RT cores (CUDA).* With HWRT the software drain is a
@@ -1056,7 +1056,7 @@ Full stress scene (96 4K PNGs, 273 textures, 6.5M tris), HIP, this machine
   calls serialized, failure messages kept in texture order.
 
 Renders are byte-identical (stress512, bubblegum, full stress at 1 spp).
-The serial build's peak RSS on CUDA node was 19.6 GB (CUDA); the workers' float
+The serial build's peak RSS on the CUDA host was 19.6 GB (CUDA); the workers' float
 working sets add up to ~0.3 GB each.
 
 ### Parallel PNG decode, mip sRGB table, wide HDR/16-bit texels (2026-12-16)

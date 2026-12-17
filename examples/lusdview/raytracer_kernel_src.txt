@@ -5635,9 +5635,6 @@ __device__ __forceinline__ float* luWf2Rec(unsigned r,int w){return luWf2.rec+(s
 // would add. A light sample whose MIS term is pending (shFlags&8) is taken
 // as visible here, its term collected in X->neeDefer for the record.
 __device__ int luWf2Emit(LU_TH PtPath* S,LU_TH PtShadeIn* X,unsigned p,int slot){
-#if defined(LU_WF2_DEBUG_INLINE_SHADOW)
-  (void)p;(void)slot;return ptPathShadowStep(S,X,0.f);
-#endif
   const int f=X->shFlags;
   if((f&1)==0)return 1;
   const unsigned r=(unsigned)slot*luWf2.cap+p;
