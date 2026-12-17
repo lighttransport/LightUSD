@@ -437,60 +437,6 @@ if(LUSDVIEW_REGISTER_TESTS)
       )
     set_tests_properties(lusdview-uv-set-routing PROPERTIES SKIP_RETURN_CODE 77)
 
-    # Cross-tool parity oracle: ONE scene through BOTH binaries. lusdview and
-    # lusdrender consume the same Tydra RenderScene, so they must read
-    # GeomSubset material bindings and the secondary UV set the same way.
-    # Nothing else in the suite compares the two -- which is precisely how a run
-    # of lusdview-only material/UV regressions stayed invisible while every
-    # per-tool test kept passing. Needs a real Vulkan device (lusdview
-    # --headless); skips without one.
-    if(TARGET lusdrender)
-      add_test(
-        NAME lusdview-lusdrender-parity
-        COMMAND ${LIGHTUSD_BASH_CMD}
-                ${PROJECT_SOURCE_DIR}/tools/lusdrender/tests/run-cross-tool-parity.sh
-        )
-      set_tests_properties(lusdview-lusdrender-parity PROPERTIES
-        SKIP_RETURN_CODE 77
-        ENVIRONMENT
-          "LUSDVIEW=$<TARGET_FILE:lusdview>;LUSDRENDER=$<TARGET_FILE:lusdrender>")
-      # --capture-backend lusdrender: the viewer's capture equals the logged
-      # lusdrender command line, byte for byte.
-      if(LUSDVIEW_WITH_LUSDRENDER)
-        add_test(
-          NAME lusdview-lusdrender-capture
-          COMMAND ${LIGHTUSD_BASH_CMD}
-                  ${PROJECT_SOURCE_DIR}/tools/lusdrender/tests/run-lusdview-lusdrender-capture.sh
-          )
-        set_tests_properties(lusdview-lusdrender-capture PROPERTIES
-          SKIP_RETURN_CODE 77
-          ENVIRONMENT
-            "LUSDVIEW=$<TARGET_FILE:lusdview>;LUSDRENDER=$<TARGET_FILE:lusdrender>")
-        # File > Render with lusdrender, through its MCP tool: worker-thread
-        # render of the current view equals the returned CLI command.
-        add_test(
-          NAME lusdview-mcp-lusdrender
-          COMMAND ${LUSDR_PYTHON}
-                  ${PROJECT_SOURCE_DIR}/tests/lusdview/check_mcp_lusdrender.py
-                  $<TARGET_FILE:lusdview> $<TARGET_FILE:lusdrender>
-                  ${PROJECT_SOURCE_DIR}/models/parity-material-uv-subset.usda
-                  ${CMAKE_BINARY_DIR}/Testing/lusdview-mcp-lusdrender
-          )
-        set_tests_properties(lusdview-mcp-lusdrender PROPERTIES
-          SKIP_RETURN_CODE 77 TIMEOUT 600)
-        # View > Storm light units: the raster preview lit in Storm's and
-        # lusdrender's units matches a lusdrender capture of the same view.
-        add_test(
-          NAME lusdview-light-units
-          COMMAND ${LUSDR_PYTHON}
-                  ${PROJECT_SOURCE_DIR}/tests/lusdview/check_light_units.py
-                  $<TARGET_FILE:lusdview>
-                  ${CMAKE_BINARY_DIR}/Testing/lusdview-light-units
-          )
-        set_tests_properties(lusdview-light-units PROPERTIES
-          SKIP_RETURN_CODE 77 TIMEOUT 600)
-      endif()
-    endif()
 
     # Raster LOD must reach NON-instanced meshes, which also requires each one
     # to carry its own AABB (the core loader used to hand every static mesh the
@@ -642,6 +588,63 @@ if(LUSDVIEW_REGISTER_TESTS)
       )
   else()
     message(STATUS "lightusd: skipping lusdview screenshot diff test; xvfb-run not found")
+  endif()
+
+  # Headless Vulkan: these need no X server, so they register without xvfb-run
+  # (Windows included).
+  # Cross-tool parity oracle: ONE scene through BOTH binaries. lusdview and
+  # lusdrender consume the same Tydra RenderScene, so they must read
+  # GeomSubset material bindings and the secondary UV set the same way.
+  # Nothing else in the suite compares the two -- which is precisely how a run
+  # of lusdview-only material/UV regressions stayed invisible while every
+  # per-tool test kept passing. Needs a real Vulkan device (lusdview
+  # --headless); skips without one.
+  if(TARGET lusdrender)
+    add_test(
+      NAME lusdview-lusdrender-parity
+      COMMAND ${LIGHTUSD_BASH_CMD}
+              ${PROJECT_SOURCE_DIR}/tools/lusdrender/tests/run-cross-tool-parity.sh
+      )
+    set_tests_properties(lusdview-lusdrender-parity PROPERTIES
+      SKIP_RETURN_CODE 77
+      ENVIRONMENT
+        "LUSDVIEW=$<TARGET_FILE:lusdview>;LUSDRENDER=$<TARGET_FILE:lusdrender>")
+    # --capture-backend lusdrender: the viewer's capture equals the logged
+    # lusdrender command line, byte for byte.
+    if(LUSDVIEW_WITH_LUSDRENDER)
+      add_test(
+        NAME lusdview-lusdrender-capture
+        COMMAND ${LIGHTUSD_BASH_CMD}
+                ${PROJECT_SOURCE_DIR}/tools/lusdrender/tests/run-lusdview-lusdrender-capture.sh
+        )
+      set_tests_properties(lusdview-lusdrender-capture PROPERTIES
+        SKIP_RETURN_CODE 77
+        ENVIRONMENT
+          "LUSDVIEW=$<TARGET_FILE:lusdview>;LUSDRENDER=$<TARGET_FILE:lusdrender>")
+      # File > Render with lusdrender, through its MCP tool: worker-thread
+      # render of the current view equals the returned CLI command.
+      add_test(
+        NAME lusdview-mcp-lusdrender
+        COMMAND ${LUSDR_PYTHON}
+                ${PROJECT_SOURCE_DIR}/tests/lusdview/check_mcp_lusdrender.py
+                $<TARGET_FILE:lusdview> $<TARGET_FILE:lusdrender>
+                ${PROJECT_SOURCE_DIR}/models/parity-material-uv-subset.usda
+                ${CMAKE_BINARY_DIR}/Testing/lusdview-mcp-lusdrender
+        )
+      set_tests_properties(lusdview-mcp-lusdrender PROPERTIES
+        SKIP_RETURN_CODE 77 TIMEOUT 600)
+      # View > Storm light units: the raster preview lit in Storm's and
+      # lusdrender's units matches a lusdrender capture of the same view.
+      add_test(
+        NAME lusdview-light-units
+        COMMAND ${LUSDR_PYTHON}
+                ${PROJECT_SOURCE_DIR}/tests/lusdview/check_light_units.py
+                $<TARGET_FILE:lusdview>
+                ${CMAKE_BINARY_DIR}/Testing/lusdview-light-units
+        )
+      set_tests_properties(lusdview-light-units PROPERTIES
+        SKIP_RETURN_CODE 77 TIMEOUT 600)
+    endif()
   endif()
 endif()
 
