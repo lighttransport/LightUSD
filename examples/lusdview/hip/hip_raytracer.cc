@@ -132,9 +132,10 @@ bool HipHwBvh8Requested() {
 
 // The BVH8 nodes of every BLAS in `wideBlas` (triangles `tris`), and each
 // instance's root node id (prototypes shared by instances are built once).
-bool BuildHwBvh8Scene(const std::vector<WNode>& wideBlas, const std::vector<Inst>& insts,
-                      const float* tris, std::vector<HwBvh8Node>* nodes,
-                      std::vector<int>* roots, std::string* err) {
+bool BuildHwBvh8Scene(const std::vector<WNode>& wideBlas, const std::vector<WNode>& wideTlas,
+                      const std::vector<Inst>& insts, const float* tris,
+                      std::vector<HwBvh8Node>* nodes, std::vector<int>* roots,
+                      uint32_t* tlasRoot, std::string* err) {
   std::unordered_map<int, int> built;
   roots->assign(insts.size(), 0);
   for (size_t i = 0; i < insts.size(); ++i) {
@@ -149,6 +150,16 @@ bool BuildHwBvh8Scene(const std::vector<WNode>& wideBlas, const std::vector<Inst
       it = built.emplace(wroot, int(HwBvh8Id(h, kHwBvh8Box))).first;
     }
     (*roots)[i] = it->second;
+  }
+  // The top level too, unless LUSDVIEW_HIP_HWTLAS=0 (software TLAS walk).
+  *tlasRoot = 0xffffffffu;
+  const char* sw = std::getenv("LUSDVIEW_HIP_HWTLAS");
+  if (!wideTlas.empty() && !(sw && *sw == '0')) {
+    std::vector<HwBvh8Instance> hi(insts.size());
+    for (size_t i = 0; i < insts.size(); ++i)
+      HwBvh8InstanceBounds(wideBlas, insts[i].blasRoot, insts[i].w2o, insts[i].o2w, &hi[i]);
+    const int t = AppendHwTlas8(wideTlas, 0, hi, nodes);
+    if (t >= 0) *tlasRoot = HwBvh8Id(t, kHwBvh8Box);
   }
   return true;
 }
@@ -1155,12 +1166,14 @@ bool HipRayTracer::build(const DrawScene& scene, size_t maxTris,
     if (HipHwBvhEnabled() && hipModuleGetGlobal && hwBvh8_) {
       std::vector<HwBvh8Node> hwNodes;
       std::vector<int> hwRoots;
-      if (!BuildHwBvh8Scene(wideBlas, wideInsts, hs.tris.data(), &hwNodes, &hwRoots, err))
+      if (!BuildHwBvh8Scene(wideBlas, wideTlas, wideInsts, hs.tris.data(), &hwNodes, &hwRoots,
+                            &hwTlasRoot_, err))
         return false;
       if (!up(hwNodes.data(), hwNodes.size() * sizeof(HwBvh8Node), &dHwBvh_)) return false;
       if (!up(hwRoots.data(), hwRoots.size() * sizeof(int), &dHwRoots_)) return false;
-      std::fprintf(stderr, "[hip_raytracer] hardware BVH8: %zu box+triangle nodes (%.1f MiB)\n",
-                   hwNodes.size(), double(hwNodes.size() * sizeof(HwBvh8Node)) / 1048576.0);
+      std::fprintf(stderr, "[hip_raytracer] hardware BVH8: %zu nodes (%.1f MiB), %s top level\n",
+                   hwNodes.size(), double(hwNodes.size() * sizeof(HwBvh8Node)) / 1048576.0,
+                   hwTlasRoot_ != 0xffffffffu ? "hardware" : "software");
     } else if (HipHwBvhEnabled() && hipModuleGetGlobal) {
       std::vector<HwBox4Node> hwNodes;
       std::vector<int> hwRoots;
@@ -1328,7 +1341,8 @@ bool HipRayTracer::refit(const DrawScene& scene, std::string* err) {
       std::vector<HwBvh8Node> hw8Nodes;
       std::vector<int> hwRoots;
       if (hwBvh8_) {
-        if (!BuildHwBvh8Scene(wideBlas, wideInsts, hs.tris.data(), &hw8Nodes, &hwRoots, err))
+        if (!BuildHwBvh8Scene(wideBlas, wideTlas, wideInsts, hs.tris.data(), &hw8Nodes, &hwRoots,
+                              &hwTlasRoot_, err))
           return false;
       } else if (!BuildHwBox4Scene(wideBlas, wideInsts, &hwNodes, &hwRoots, err)) {
         return false;
@@ -1432,6 +1446,15 @@ bool HipRayTracer::trace(const float invViewProj[16], const float viewProj[16],
             bytes != sizeof(uint64_t))
           continue;  // a program compiled without LU_HW_BVH4
         CU_OK(hipMemcpyHtoD(var, &hw[k], sizeof(uint64_t)), "hipMemcpyHtoD(hw bvh globals)");
+      }
+      hipDeviceptr_t var = 0;
+      size_t bytes = 0;
+      if (hipModuleGetGlobal(&var, &bytes, reinterpret_cast<hipModule_t>(m), "luHwTlasRoot") ==
+              hipSuccess &&
+          bytes == sizeof(uint32_t)) {
+        const uint32_t root = hwBvh8_ ? hwTlasRoot_ : 0xffffffffu;
+        CU_OK(hipMemcpyHtoD(var, const_cast<uint32_t*>(&root), sizeof(root)),
+              "hipMemcpyHtoD(hw tlas root)");
       }
     }
   }

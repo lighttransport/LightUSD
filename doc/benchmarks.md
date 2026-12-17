@@ -1162,8 +1162,8 @@ bit for each triangle of a pair (unlike the 4-wide instruction).
 On RDNA4 (gfx12) the HIP BLAS walks now use `image_bvh8_intersect_ray`
 over BVH8 nodes (`AppendHwBvh8` in `rt_bvh.cc`): box nodes with up to
 eight 12-bit quantized children, and compressed primitive nodes holding up
-to eight triangle pairs, so triangles are tested in hardware too. The TLAS stays
-in software. This is the default on gfx12; `LUSDVIEW_HIP_HWBVH=4` keeps the
+to eight triangle pairs, so triangles are tested in hardware too. The TLAS
+runs on the hardware too (below). This is the default on gfx12; `LUSDVIEW_HIP_HWBVH=4` keeps the
 4-wide box nodes, which other GPUs use.
 
 RX 9070 XT (`HSA_CU_MASK=0:0-31`), 512x512, 16 spp, sample batch 8, best of
@@ -1205,3 +1205,30 @@ interleaved, a less loaded machine than the table above): gold 33.1 ->
 31.2 (-6%), bubblegum 68.5 -> 62.3 (-9%), graph 8.6 -> 8.2 (-5%),
 stress512 15.3 -> 13.5 ms/pass (-12%), against -6/-3/-1/-12% for the
 uncompressed nodes.
+
+### RDNA4 hardware top level: instance nodes (2026-12-17)
+
+The TLAS now runs on the ray accelerators too (`AppendHwTlas8` in
+`rt_bvh.cc`): BVH8 box nodes over GFX12 instance nodes (256 bytes: the
+world-to-object matrix, row-major 3x4; the instance index as 24-bit user
+data; one child box covering the BLAS in object space), in the same node
+buffer as the BLAS nodes. At an instance node the hardware returns the
+object-space ray, or 0xffffffff in dword 7 when the ray misses the
+instance's object-space box, and the walk continues into that instance's
+BLAS on one shared stack; draining back to the TLAS entries restores the
+world ray. Shadow rays check each instance's light mask before entering.
+`LUSDVIEW_HIP_HWTLAS=0` keeps the software TLAS walk.
+
+RX 9070 XT, 16 spp, best of 4 interleaved, ms/pass:
+
+| scene | software TLAS | hardware TLAS |
+|---|---|---|
+| gold | 32.1 | 28.4 (-12%) |
+| bubblegum | 67.5 | 63.5 (-6%) |
+| graph | 8.3 | 8.1 (-2%) |
+| stress512 | 13.5 | 12.8 (-5%) |
+
+Images: graph and stress512 byte-identical; gold and bubblegum differ only
+by rounding (no pixel by 1% or more), from the hardware's ray transform. A
+device probe with 300 randomly rotated, scaled and translated instances of
+two BLASes matched brute force on 20000 rays.

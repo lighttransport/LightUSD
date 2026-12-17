@@ -119,4 +119,28 @@ inline uint32_t HwBvh8Id(int index, uint32_t type) { return uint32_t(index) * 16
 int AppendHwBvh8(const std::vector<WNode>& wide, int root, const float* tris,
                  std::vector<HwBvh8Node>* out);
 
+// RDNA4 BVH8 top level: box nodes over instance nodes (type 6, two 128-byte
+// nodes each). An instance node holds the world-to-object matrix, the
+// instance's index as 24-bit user data, and one child box covering its
+// BLAS in object space; the hardware transforms the ray into object space
+// when it reaches one and returns that ray, so the walk continues in the
+// instance's BLAS (its root id is kept on the side, `luHwRoots`).
+constexpr uint32_t kHwBvh8Instance = 6u;
+struct HwBvh8Instance {
+  float w2o[12];      // world->object, row-major 3x4
+  float objBox[6];    // the BLAS bounds in object space (min xyz, max xyz)
+  float worldBox[6];  // the instance's bounds in world space
+};
+
+// Appends the top level for the compact TLAS rooted at `root` of `wide`
+// (leaves index `inst`) to `out` and returns its root box node's index, or
+// -1 when it can't be encoded (more than 2^24 instances).
+int AppendHwTlas8(const std::vector<WNode>& wide, int root,
+                  const std::vector<HwBvh8Instance>& inst, std::vector<HwBvh8Node>* out);
+
+// Object- and world-space bounds of every instance, from its BLAS root's
+// two child boxes in `wideBlas` and its transforms.
+void HwBvh8InstanceBounds(const std::vector<WNode>& wideBlas, int blasRoot, const float w2o[12],
+                          const float o2w[12], HwBvh8Instance* out);
+
 }  // namespace lusdview

@@ -794,6 +794,173 @@ int AppendHwBvh8(const std::vector<WNode>& wide, int root, const float* tris,
   return first;
 }
 
+void HwBvh8InstanceBounds(const std::vector<WNode>& wideBlas, int blasRoot, const float w2o[12],
+                          const float o2w[12], HwBvh8Instance* out) {
+  std::memcpy(out->w2o, w2o, sizeof(out->w2o));
+  const WNode& w = wideBlas[size_t(blasRoot)];
+  HwSlot l = WideSlot(w, 0), r = WideSlot(w, 1);
+  for (int k = 0; k < 3; ++k) {
+    out->objBox[k] = std::min(l.box[k], r.box[k]);
+    out->objBox[k + 3] = std::max(l.box[k + 3], r.box[k + 3]);
+    out->worldBox[k] = INFINITY;
+    out->worldBox[k + 3] = -INFINITY;
+  }
+  for (int c = 0; c < 8; ++c) {
+    const float p[3] = {out->objBox[(c & 1) ? 3 : 0], out->objBox[(c & 2) ? 4 : 1],
+                        out->objBox[(c & 4) ? 5 : 2]};
+    for (int k = 0; k < 3; ++k) {
+      const float x = o2w[k * 4] * p[0] + o2w[k * 4 + 1] * p[1] + o2w[k * 4 + 2] * p[2] + o2w[k * 4 + 3];
+      out->worldBox[k] = std::min(out->worldBox[k], x);
+      out->worldBox[k + 3] = std::max(out->worldBox[k + 3], x);
+    }
+  }
+}
+
+namespace {
+
+// Origin, power-of-two extents and exponent/count word of a BVH8 node (or
+// instance node) whose children have the (grown) boxes `boxes`.
+void Bvh8Frame(const float (*boxes)[6], int nk, float origin[3], float ext[3], uint32_t* expCount) {
+  for (int k = 0; k < 3; ++k) {
+    float lo = INFINITY, hi = -INFINITY;
+    for (int i = 0; i < nk; ++i) {
+      lo = std::min(lo, boxes[i][k]);
+      hi = std::max(hi, boxes[i][k + 3]);
+    }
+    origin[k] = lo;
+    const float e = std::max(hi - lo, 1e-30f);
+    uint32_t u = (FloatBits(e) + 0x7fffffu) & 0x7f800000u;
+    std::memcpy(&ext[k], &u, 4);
+    while (origin[k] + ext[k] < hi) ext[k] *= 2.0f;
+  }
+  *expCount = ((FloatBits(ext[0]) >> 23) & 0xffu) | (((FloatBits(ext[1]) >> 23) & 0xffu) << 8) |
+              (((FloatBits(ext[2]) >> 23) & 0xffu) << 16) | (uint32_t(nk - 1) << 28);
+}
+
+}  // namespace
+
+int AppendHwTlas8(const std::vector<WNode>& wide, int root,
+                  const std::vector<HwBvh8Instance>& inst, std::vector<HwBvh8Node>* out) {
+  if (root < 0 || size_t(root) >= wide.size() || inst.size() >= (size_t(1) << 24)) return -1;
+  const auto slotCost = [](const HwSlot& s) {
+    return s.ref >= 0 ? 1 : int(uint32_t(~s.ref) & 3u) + 1;
+  };
+  struct Task { int wnode, node; };
+  const int first = int(out->size());
+  out->push_back(HwBvh8Node{});
+  std::vector<Task> st{{root, first}};
+  while (!st.empty()) {
+    const Task t = st.back();
+    st.pop_back();
+    const WNode& w = wide[size_t(t.wnode)];
+    HwSlot slots[8];
+    int n = 0, used = 0;
+    slots[n++] = WideSlot(w, 0);
+    used += slotCost(slots[0]);
+    if (w.d[1] != w.d[0]) {
+      slots[n++] = WideSlot(w, 1);
+      used += slotCost(slots[1]);
+    }
+    for (;;) {
+      int open = -1;
+      float best = -1.0f;
+      for (int i = 0; i < n; ++i) {
+        if (slots[i].ref < 0) continue;
+        const WNode& c = wide[size_t(slots[i].ref)];
+        const int grow = slotCost(WideSlot(c, 0)) + slotCost(WideSlot(c, 1)) - 1;
+        if (used + grow <= 8 && HwSlotArea(slots[i]) > best) {
+          best = HwSlotArea(slots[i]);
+          open = i;
+        }
+      }
+      if (open < 0) break;
+      const WNode& c = wide[size_t(slots[open].ref)];
+      used += slotCost(WideSlot(c, 0)) + slotCost(WideSlot(c, 1)) - 1;
+      slots[open] = WideSlot(c, 0);
+      slots[n++] = WideSlot(c, 1);
+    }
+    float boxes[8][6];
+    int refs[8], instIdx[8];
+    int nInt = 0, nInst = 0;
+    for (int i = 0; i < n; ++i)
+      if (slots[i].ref >= 0) {
+        std::memcpy(boxes[nInt], slots[i].box, sizeof(boxes[0]));
+        refs[nInt++] = slots[i].ref;
+      }
+    for (int i = 0; i < n; ++i) {
+      if (slots[i].ref >= 0) continue;
+      const uint32_t x = uint32_t(~slots[i].ref);
+      for (int j = 0; j < int(x & 3u) + 1; ++j) {
+        const int ii = int(x >> 2) + j;
+        if (size_t(ii) >= inst.size()) return -1;
+        instIdx[nInst] = ii;
+        std::memcpy(boxes[nInt + nInst], inst[size_t(ii)].worldBox, sizeof(boxes[0]));
+        ++nInst;
+      }
+    }
+    const int nk = nInt + nInst;
+    for (int i = 0; i < nk; ++i)
+      for (int k = 0; k < 3; ++k) HwGrow(&boxes[i][k], &boxes[i][k + 3]);
+    float origin[3], ext[3];
+    uint32_t expCount;
+    Bvh8Frame(boxes, nk, origin, ext, &expCount);
+    const int intBase = int(out->size());
+    out->resize(out->size() + size_t(nInt));
+    const int instBase = int(out->size());
+    out->resize(out->size() + size_t(2 * nInst));
+    if (out->size() >= (size_t(1) << 28)) return -1;
+    for (int j = 0; j < nInst; ++j) {
+      const HwBvh8Instance& in = inst[size_t(instIdx[j])];
+      HwBvh8Node& node = (*out)[size_t(instBase + 2 * j)];
+      std::memset(&node, 0, sizeof(node));
+      std::memset(&(*out)[size_t(instBase + 2 * j + 1)], 0, sizeof(HwBvh8Node));
+      for (int k = 0; k < 12; ++k) node.w[k] = FloatBits(in.w2o[k]);
+      node.w[12] = 0;  // BLAS address (unused: the walk keeps its own roots)
+      node.w[13] = 0;
+      node.w[14] = 0xffffffffu;  // parent
+      node.w[15] = (0xffu << 24) | uint32_t(instIdx[j]);  // cull mask | user data
+      float ob[1][6];
+      std::memcpy(ob[0], in.objBox, sizeof(ob[0]));
+      for (int k = 0; k < 3; ++k) HwGrow(&ob[0][k], &ob[0][k + 3]);
+      float io[3], ie[3];
+      uint32_t iec;
+      Bvh8Frame(ob, 1, io, ie, &iec);
+      for (int k = 0; k < 3; ++k) node.w[16 + k] = FloatBits(io[k]);
+      node.w[19] = iec;
+      EncodeBvh8Child(io, ie, ob[0], kHwBvh8Box, 0u, &node.w[20]);
+      for (int c = 1; c < 4; ++c) {
+        node.w[20 + c * 3] = 0xffffffffu;
+        node.w[21 + c * 3] = 0xfffu;
+        node.w[22 + c * 3] = 0;
+      }
+    }
+    HwBvh8Node& node = (*out)[size_t(t.node)];
+    std::memset(&node, 0, sizeof(node));
+    node.w[0] = HwBvh8Id(intBase, 0);
+    node.w[1] = HwBvh8Id(instBase, 0);
+    node.w[2] = 0xffffffffu;
+    for (int k = 0; k < 3; ++k) node.w[3 + k] = FloatBits(origin[k]);
+    node.w[6] = expCount;
+    node.w[7] = 0x7f;
+    for (int i = 0; i < 8; ++i) {
+      uint32_t* c = &node.w[8 + i * 3];
+      if (i >= nk) {
+        c[0] = 0xffffffffu;
+        c[1] = 0xfffu;
+        c[2] = 0;
+        continue;
+      }
+      if (i < nInt) {
+        EncodeBvh8Child(origin, ext, boxes[i], kHwBvh8Box, 1u, c);
+        st.push_back({refs[i], intBase + i});
+      } else {
+        EncodeBvh8Child(origin, ext, boxes[i], kHwBvh8Instance, 2u, c);
+      }
+    }
+  }
+  return first;
+}
+
 std::vector<Node> BuildTlas(std::vector<int>& idx, int count,
                             const std::vector<float>& cent,
                             const std::vector<float>& aabb) {
