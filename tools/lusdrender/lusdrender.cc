@@ -1821,6 +1821,42 @@ static int TryRunInstancedVk(const lightusd::Stage &stage,
 }
 #endif  // HAVE_VULKAN
 
+namespace lusdrender {
+namespace {
+// The typed view of the current RenderView() call (Run() is serialized).
+const ViewRequest *g_active_view = nullptr;
+}  // namespace
+}  // namespace lusdrender
+
+// Apply a RenderView() request's typed values over the parsed options, with
+// the side effects the matching flags have in ParseArgs.
+static bool ApplyViewRequest(const lusdrender::ViewRequest &v, Options *opt) {
+  if (v.width > 0) { opt->width = v.width; opt->width_explicit = true; }
+  if (v.height > 0) { opt->height = v.height; opt->height_explicit = true; }
+  if (v.has_time) opt->timecode = v.time;
+  if (!v.camera.empty()) {
+    opt->camera = v.camera;
+    opt->camera_explicit = true;
+    return true;
+  }
+  if (!v.free_camera) return true;
+  const Vec3 e{v.eye[0], v.eye[1], v.eye[2]};
+  const Vec3 t{v.target[0], v.target[1], v.target[2]};
+  if (Length(Sub(t, e)) <= 0.0f) {
+    std::cerr << "RenderView: eye and target coincide.\n";
+    return false;
+  }
+  opt->look_at = true;
+  opt->look_eye = e;
+  opt->look_target = t;
+  opt->look_up = Vec3{v.up[0], v.up[1], v.up[2]};
+  if (v.fov_deg > 0.0f) opt->look_fov_deg = v.fov_deg;
+  if (v.ortho_height > 0.0f) opt->look_ortho_height = v.ortho_height;
+  opt->look_shift_x = v.lens_shift[0];
+  opt->look_shift_y = v.lens_shift[1];
+  return true;
+}
+
 static int LusdrenderMain(int argc, char **argv) {
   lusdview::PreviewGpuBudgetReport previewBudgetReport;
   lightusd::tydra::ScenePreviewRequest scenePreview;
@@ -1852,6 +1888,10 @@ static int LusdrenderMain(int argc, char **argv) {
 #endif
   Options opt;
   if (!ParseArgs(argc, argv, &opt)) {
+    return EXIT_FAILURE;
+  }
+  if (lusdrender::g_active_view &&
+      !ApplyViewRequest(*lusdrender::g_active_view, &opt)) {
     return EXIT_FAILURE;
   }
   if (opt.verified_math && !mtlx_verified_math_enable(1)) {
@@ -2073,12 +2113,12 @@ static int LusdrenderMain(int argc, char **argv) {
   // loader): -js runs a JavaScript animation/control script, -mcp runs an MCP
   // stdio control server. Both keep the scene + BVH resident for repeated
   // re-rendering.
-  if (opt.mcp || !opt.js_script.empty()) {
+  if (opt.mcp) return RunMCPServer(opt);
+  if (!opt.js_script.empty()) {
 #ifdef LIGHTUSD_WITH_QJS
-    if (opt.mcp) return RunMCPMode(opt);
     return RunJSScriptMode(opt, opt.js_script);
 #else
-    std::cerr << "-js/-mcp require building with -DLIGHTUSD_WITH_QJS=ON.\n";
+    std::cerr << "-js requires building with -DLIGHTUSD_WITH_QJS=ON.\n";
     return EXIT_FAILURE;
 #endif
   }
@@ -3220,6 +3260,59 @@ int Run(int argc, char **argv, const HostHooks &hooks) {
   MutableHostHooks() = hooks;
   const int rc = LusdrenderMain(argc, argv);
   MutableHostHooks() = HostHooks();
+  return rc;
+}
+
+namespace {
+std::string FormatFloat(double v) {
+  char buf[64];
+  std::snprintf(buf, sizeof(buf), "%.9g", v);
+  return buf;
+}
+std::string FormatVec3(const float v[3]) {
+  return FormatFloat(v[0]) + "," + FormatFloat(v[1]) + "," + FormatFloat(v[2]);
+}
+// Options that RenderView() passes as text: everything but the typed view.
+std::vector<std::string> BaseArgs(const ViewRequest &view) {
+  std::vector<std::string> args{"lusdrender", view.scene, view.output};
+  if (view.usdrecord_look) args.push_back("-usdrecordLook");
+  args.insert(args.end(), view.extra_args.begin(), view.extra_args.end());
+  return args;
+}
+}  // namespace
+
+std::vector<std::string> ViewCommandLine(const ViewRequest &view) {
+  std::vector<std::string> args = BaseArgs(view);
+  if (view.width > 0) args.insert(args.end(), {"-w", std::to_string(view.width)});
+  if (view.height > 0)
+    args.insert(args.end(), {"-height", std::to_string(view.height)});
+  if (view.has_time) args.insert(args.end(), {"-timecode", FormatFloat(view.time)});
+  if (!view.camera.empty()) {
+    args.insert(args.end(), {"-camera", view.camera});
+  } else if (view.free_camera) {
+    args.insert(args.end(), {"-lookAt", FormatVec3(view.eye),
+                             FormatVec3(view.target), FormatVec3(view.up)});
+    if (view.ortho_height > 0.0f)
+      args.insert(args.end(), {"-orthoHeight", FormatFloat(view.ortho_height)});
+    else if (view.fov_deg > 0.0f)
+      args.insert(args.end(), {"-fov", FormatFloat(view.fov_deg)});
+    if (view.lens_shift[0] != 0.0f || view.lens_shift[1] != 0.0f)
+      args.insert(args.end(), {"-lensShift", FormatFloat(view.lens_shift[0]) + "," +
+                                                 FormatFloat(view.lens_shift[1])});
+  }
+  return args;
+}
+
+int RenderView(const ViewRequest &view, const HostHooks &hooks) {
+  std::vector<std::string> args = BaseArgs(view);
+  std::vector<char *> argv;
+  for (std::string &a : args) argv.push_back(a.data());
+  argv.push_back(nullptr);
+  static std::mutex view_mutex;  // g_active_view is one slot
+  std::lock_guard<std::mutex> lock(view_mutex);
+  g_active_view = &view;
+  const int rc = Run(int(args.size()), argv.data(), hooks);
+  g_active_view = nullptr;
   return rc;
 }
 }  // namespace lusdrender

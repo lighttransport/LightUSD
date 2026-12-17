@@ -470,6 +470,7 @@ uniform vec4 uLightIesProfile[kMaxRasterLights * 6];
 // DomeLight split-sum IBL (precomputed at load; replaces the constant ambient
 // floor when present).
 uniform bool uHasIbl;
+uniform float uAmbientScale;
 uniform vec3 uIblColor;             // dome effectiveColor (intensity baked in)
 uniform float uExposure;            // authored Camera exposure, in stops
 uniform mat3 uEnvRotation;          // world -> environment direction
@@ -1605,7 +1606,7 @@ void main() {
                        coatTint * cw * uIblColor;
         ambient = ambient * (vec3(1.0) - coatF0 * cw) + coatIbl;
     } else {
-        ambient = baseColor * 0.12;
+        ambient = baseColor * (0.12 * uAmbientScale);
     }
     // Keep the advanced lobes visible in the ambient-only preview as well.
     // With an IBL, transmission uses a refracted environment sample; without
@@ -1652,20 +1653,25 @@ void main() {
         const size_t size = static_cast<size_t>(SizeofResource(module, resource));
         if (!source || size == 0) return std::string();
 
+        // The shader is split into adjacent literals (MSVC's per-literal size
+        // limit): `return R"glsl(` opens the first piece, `R"glsl(` each later
+        // one. Skip exactly the opener that was found, so no piece loses its
+        // first characters.
         const std::string text(source, size);
         const std::string function = "const char* getMaterialFragmentShaderGL330()";
-        const std::string begin = "return R\"glsl(";
+        const std::string open = "R\"glsl(";
         const std::string end = ")glsl\"";
         size_t cursor = text.find(function);
-        cursor = cursor == std::string::npos ? cursor : text.find(begin, cursor);
+        cursor = cursor == std::string::npos ? cursor : text.find("return " + open, cursor);
+        if (cursor != std::string::npos) cursor += std::string("return ").size();
         const size_t functionEnd = text.find("// ==================== GL430", cursor);
         std::string result;
         while (cursor != std::string::npos && cursor < functionEnd) {
-            cursor += begin.size();
+            cursor += open.size();
             const size_t endPos = text.find(end, cursor);
             if (endPos == std::string::npos || endPos >= functionEnd) break;
             result.append(text, cursor, endPos - cursor);
-            cursor = text.find("R\"glsl(", endPos + end.size());
+            cursor = text.find(open, endPos + end.size());
         }
         return result;
     }();
@@ -1692,6 +1698,7 @@ uniform int uClippingPlaneCount;
 uniform vec4 uClippingPlanes[8];
 uniform vec3 uCameraPos;
 uniform vec3 uLightDir;
+uniform float uAmbientScale;
 uniform vec3 uLightColor;
 uniform float uExposure;
 uniform vec3 uBaseColor;
@@ -1955,7 +1962,7 @@ void main() {
             bitangent = -bitangent;
         N = normalize(mat3(tangent, bitangent, N) * normalize(mapped));
     }
-    if (uHasMetallicTex) {
+)glsl" R"glsl(    if (uHasMetallicTex) {
         vec2 uv = applyUv(uUvSet.y == 1 ? vUV1 : vUV,
                           uMetallicUv0, uMetallicUv1);
         metallic = clamp(channelOf(texture(uMetallicTex, uv), uMetallicChannel) *
@@ -2200,7 +2207,7 @@ void main() {
                     max(4.0 * nv * nl, 1e-5);
         direct = (diff + spec) * lc * nl;
     }
-    vec3 color = base * 0.12 * occlusion + direct + emissive;
+    vec3 color = base * (0.12 * uAmbientScale) * occlusion + direct + emissive;
     color += uSubsurfaceColor * clamp(uSubsurface, 0.0, 1.0) * 0.03;
     color += uTransmissionColor * clamp(uTransmission, 0.0, 1.0) * 0.04;
     if (uRenderMode == 7) color = base;

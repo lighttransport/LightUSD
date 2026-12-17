@@ -269,6 +269,14 @@ class Gui {
   bool wantQuit() const { return wantQuit_; }
   bool wantCancelLoad() const { return wantCancelLoad_; }
   bool wantLoadAllPayloads() const { return wantLoadAllPayloads_; }
+  // File > Render with lusdrender (CPU).
+  bool wantLusdrenderRender() const { return wantLusdrenderRender_; }
+  bool lusdrenderUsdrecordLook() const { return lusdrenderLook_; }
+  void setLusdrenderState(bool available, bool busy, const std::string& status) {
+    lusdrenderAvailable_ = available;
+    lusdrenderBusy_ = busy;
+    lusdrenderStatus_ = status;
+  }
   std::vector<std::string> takePayloadLoadRequests() {
     return std::move(payloadLoadRequests_);
   }
@@ -338,6 +346,11 @@ class Gui {
   int wireframeMode() const { return wireCycle_; }
   bool wireXray() const { return wireXray_; }
   void setWireXray(bool on) { wireXray_ = on; }
+  // Raster preview light units: false = physical (diffuse albedo/pi *
+  // irradiance), true = Storm's and lusdrender's (a distant light of
+  // intensity 1 gives albedo * cos).
+  bool stormLightUnits() const { return stormLightUnits_; }
+  void setStormLightUnits(bool on) { stormLightUnits_ = on; }
   bool toggleWireXray() { wireXray_ = !wireXray_; return wireXray_; }
   void setCullEnabled(bool on) { cullEnabled_ = on; }
   // Offload per-instance culling to a worker thread (interactive responsiveness).
@@ -434,6 +447,7 @@ class Gui {
     wantOpen_ = wantReload_ = wantQuit_ = wantCancelLoad_ = false;
     wantOpenRecent_ = false;
     wantLoadAllPayloads_ = false;
+    wantLusdrenderRender_ = false;
     payloadLoadRequests_.clear();
     wantVariantSwitch_ = false;
     variantOverrides_.clear();
@@ -749,6 +763,7 @@ class Gui {
   // When false (default) scene wireframe is depth tested; when true it draws
   // through surfaces (x-ray). Toggled with X / View > Wireframe X-ray.
   bool wireXray_{false};
+  bool stormLightUnits_{false};
   int curveMaxSegments_{8};
   std::array<float, 16> lastCurveView_{};
   bool haveLastCurveView_{false};
@@ -993,6 +1008,11 @@ class Gui {
   bool wantQuit_{false};
   bool wantCancelLoad_{false};
   bool wantLoadAllPayloads_{false};
+  bool wantLusdrenderRender_{false};
+  bool lusdrenderLook_{false};
+  bool lusdrenderAvailable_{false};
+  bool lusdrenderBusy_{false};
+  std::string lusdrenderStatus_;
   std::vector<std::string> payloadLoadRequests_;
   bool wantVariantSwitch_{false};
   std::map<std::string, std::map<std::string, std::string>> variantOverrides_;

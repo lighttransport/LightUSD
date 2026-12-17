@@ -89,9 +89,12 @@ json MCPServer::buildToolsList() const {
       "| bookmark_save {slot} | bookmark_load {slot} | focus_dof {focus the "
       "thin lens on the picked/selected object} | set "
       "{absolute target[3],yaw,pitch,distance}; get reads the full camera snapshot; "
-      "set_camera {camera} applies a rigid pose/projection snapshot.",
+      "set_camera {camera} applies a rigid pose/projection snapshot; "
+      "set_light_units {units: storm|physical} sets the raster preview's light "
+      "units (storm: as usdrecord and lusdrender, about pi times brighter).",
       {{"camera", {{"type", "object"}, {"description", "Camera snapshot returned by op=get"}}},
-       {"op", strProp("get | set_camera | orbit | pan | dolly | forward | backward | fit | home | isometric | front | back | right | left | top | bottom | bookmark_save | bookmark_load | focus_dof | set")},
+       {"op", strProp("get | set_camera | orbit | pan | dolly | forward | backward | fit | home | isometric | front | back | right | left | top | bottom | bookmark_save | bookmark_load | focus_dof | set | set_light_units")},
+       {"units", strProp("storm | physical (set_light_units)")},
        {"dx", numProp("pixels (orbit/pan)")},
        {"dy", numProp("pixels (orbit/pan)")},
        {"amount", numProp("dolly amount (+ zooms in)")},
@@ -108,6 +111,18 @@ json MCPServer::buildToolsList() const {
       "frame, so orbit/pan/dolly then call screenshot as a separate request.",
       {{"path", strProp("output image path (.png or .ppm)")}},
       json::array({"path"})));
+  tools.push_back(tool(
+      "lusdrender",
+      "Render the current view (scene, time, camera) with lusdrender's CPU path, "
+      "the same image as the lusdrender command line it returns. op=render starts "
+      "it in the background (path required; width/height default to the viewport); "
+      "op=status reports busy and the last result.",
+      {{"op", strProp("render | status")},
+       {"path", strProp("output image path (.png or .exr), for op=render")},
+       {"usdrecord_look", {{"type", "boolean"}, {"description", "add -usdrecordLook"}}},
+       {"width", numProp("image width in pixels (optional)")},
+       {"height", numProp("image height in pixels (optional)")}},
+      json::array({"op"})));
   tools.push_back(tool(
       "input",
       "Synthesize a keyboard key as if pressed in the viewport. "
@@ -420,6 +435,8 @@ void MCPServer::drain() {
         payload = host_->mcpViewport(cmd->args, err);
       } else if (t == "screenshot") {
         payload = host_->mcpScreenshot(cmd->args, err);
+      } else if (t == "lusdrender") {
+        payload = host_->mcpLusdrender(cmd->args, err);
       } else if (t == "input") {
         payload = host_->mcpInput(cmd->args, err);
       } else if (t == "mouse") {

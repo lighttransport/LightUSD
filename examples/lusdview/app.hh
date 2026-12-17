@@ -57,6 +57,8 @@
 struct GLFWwindow;
 
 namespace lightusd {  class Stage;  }
+namespace lusdrender { struct ViewRequest; }
+
 namespace lusdview {
 
 // The orbit camera is shared with examples/lmetalview
@@ -175,6 +177,7 @@ class App
   void setPanSensitivity(float s) { camera_.setPanSensitivity(s); }
   void setDollySensitivity(float s) { camera_.setDollySensitivity(s); }
   void setInvertYaw(bool on) { camera_.setInvertYaw(on); }
+  void setStormLightUnits(bool on) { gui_.setStormLightUnits(on); }
   void setInvertDolly(bool on) { camera_.setInvertDolly(on); }
 
   // USD composition behavior for subsequent loads (set from CLI/config before
@@ -247,6 +250,13 @@ class App
   void setHeadless(bool on) { headless_ = on; }
   // --cuda: trace the screenshot with the CUDA BVH ray tracer (cuew runtime).
   void setCudaRt(bool on) { cudaRt_ = on; }
+  // --capture-backend lusdrender: write --screenshot with lusdrender's CPU
+  // path (in process) from this viewer's scene, camera, time and size;
+  // extra lusdrender arguments (e.g. -usdrecordLook) are appended.
+  void setLusdrenderCapture(bool on, std::vector<std::string> extraArgs) {
+    lusdrenderCapture_ = on;
+    lusdrenderArgs_ = std::move(extraArgs);
+  }
   void setCudaRtBackend(CudaRtBackend backend) {
     cudaTracer_.setRtBackend(backend);
   }
@@ -663,6 +673,26 @@ class App
   int headlessWinW_{0};
   int headlessWinH_{0};
   bool gsplatCycles_{false}, gsplatSrgb_{false};  // --gsplat-kernel cycles
+  bool lusdrenderCapture_{false};
+  std::vector<std::string> lusdrenderArgs_;
+  int runLusdrenderCapture(const std::string& scene, const std::string& out);
+  // lusdrender view request for the current view (scene, time, camera);
+  // defined only in lusdrender builds (LUSDVIEW_WITH_LUSDRENDER).
+  ::lusdrender::ViewRequest lusdrenderView(const std::string& scene,
+                                         const std::string& out, int w, int h,
+                                         bool usdrecordLook) const;
+  int runLusdrender(const ::lusdrender::ViewRequest& view);
+  // Starts a worker render of the current view; asks for the output file
+  // unless outPath is given. Returns an error message, or "" when started.
+  std::string startLusdrenderRender(bool usdrecordLook,
+                                    const std::string& outPath = std::string(),
+                                    int width = 0, int height = 0);
+  std::vector<std::string> lusdrenderLastCommand_;  // guarded by lusdrenderMu_
+  nlohmann::json mcpLusdrender(const nlohmann::json& a, std::string& e) override;
+  std::thread lusdrenderThread_;          // File > Render with lusdrender
+  std::atomic<bool> lusdrenderBusy_{false};
+  std::mutex lusdrenderMu_;               // guards lusdrenderStatus_
+  std::string lusdrenderStatus_;
   bool cudaRt_{false};    // --cuda: CUDA BVH ray-traced screenshot (cuew runtime)
   bool cpuRt_{false};     // --cpu-rt: CPU (lightrt_c) ray tracer
   std::string cameraName_;  // --camera: named USD camera to frame (--core path)

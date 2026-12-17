@@ -797,6 +797,18 @@ struct Options {
   // (for example, a comparison camera sublayer around the real scene).
   std::string asset_base_dir;
   std::string camera;
+  // -lookAt eye target up / -fov: an explicit free camera (vertical field of
+  // view in degrees), used instead of a scene camera or auto-fit.
+  bool look_at{false};
+  Vec3 look_eye{0.0f, 0.0f, 0.0f};
+  Vec3 look_target{0.0f, 0.0f, -1.0f};
+  Vec3 look_up{0.0f, 1.0f, 0.0f};
+  float look_fov_deg{0.0f};  // 0 = the auto-fit field of view
+  // -orthoHeight H: the -lookAt camera is orthographic, H scene units tall
+  // (width from the image aspect). 0 = perspective.
+  float look_ortho_height{0.0f};
+  // -lensShift SX,SY: normalized filmback offsets of the -lookAt camera.
+  float look_shift_x{0.0f}, look_shift_y{0.0f};
   int width{960};
   int height{0};
   float fit_scale{1.8f};
@@ -862,6 +874,7 @@ struct Options {
   bool gsplat_srgb{false};
   std::string js_script;  // -js <file>: drive rendering from a JS script
   bool mcp{false};        // -mcp: run an MCP stdio control server
+  int mcp_http{0};        // -mcpHttp PORT: MCP over HTTP (127.0.0.1)
   int stream_http{0};     // -streamHttp <port>: WebSocket browser stream server
   std::string stream_codec{"jpeg"};  // -streamCodec: idle-refine codec (png|qoi)
   int stream_motion_res{1280};       // -streamMotionRes: motion-frame long-edge cap

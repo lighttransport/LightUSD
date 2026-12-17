@@ -1524,9 +1524,16 @@ json App::mcpViewport(const json& args, std::string& err) {
     camera_.setOrbit(tgt, args.value("yaw", camera_.yaw()),
                      args.value("pitch", camera_.pitch()),
                      args.value("distance", camera_.distance()));
+  } else if (op == "set_light_units") {
+    const std::string units = args.value("units", std::string());
+    if (units != "storm" && units != "physical") {
+      err = "set_light_units: units must be 'storm' or 'physical'";
+      return json::object();
+    }
+    gui_.setStormLightUnits(units == "storm");
   } else {
     err = "viewport: unknown op '" + op +
-          "' (orbit|pan|dolly|forward|backward|fit|home|isometric|front|back|right|left|top|bottom|bookmark_save|bookmark_load|focus_dof|set)";
+          "' (orbit|pan|dolly|forward|backward|fit|home|isometric|front|back|right|left|top|bottom|bookmark_save|bookmark_load|focus_dof|set|set_light_units)";
     return json::object();
   }
   // Effective projection after filmback conform, in OpenGL camera convention.
@@ -1552,7 +1559,44 @@ json App::mcpViewport(const json& args, std::string& err) {
               {"eye", vec3json(camera_.eye())},
               {"near", camera_.nearPlane()},
               {"far", camera_.farPlane()},
-              {"focus_distance", gui_.dofFocusDistance()}};
+              {"focus_distance", gui_.dofFocusDistance()},
+              {"light_units", gui_.stormLightUnits() ? "storm" : "physical"}};
+}
+
+json App::mcpLusdrender(const json& args, std::string& err) {
+  const std::string op = args.value("op", std::string("status"));
+  auto state = [&]() {
+    std::lock_guard<std::mutex> lock(lusdrenderMu_);
+    std::string cmd;
+    for (const std::string& a : lusdrenderLastCommand_)
+      cmd += (cmd.empty() ? "" : " ") + a;
+    return json{{"busy", lusdrenderBusy_.load()},
+                {"status", lusdrenderStatus_},
+                {"command", lusdrenderLastCommand_},
+                {"command_line", cmd}};
+  };
+  if (op == "status") return state();
+  if (op != "render") {
+    err = "lusdrender: op must be render or status";
+    return json::object();
+  }
+  const std::string path = args.value("path", std::string());
+  if (path.empty()) {
+    err = "lusdrender: 'path' is required for op=render";
+    return json::object();
+  }
+  auto dim = [&](const char* key) {
+    return args.contains(key) && args[key].is_number() ? args[key].get<int>() : 0;
+  };
+  const std::string e = startLusdrenderRender(
+      args.value("usdrecord_look", false), path, dim("width"), dim("height"));
+  if (!e.empty()) {
+    err = "lusdrender: " + e;
+    return json::object();
+  }
+  json r = state();
+  r["started"] = true;
+  return r;
 }
 
 json App::mcpScreenshot(const json& args, std::string& err) {

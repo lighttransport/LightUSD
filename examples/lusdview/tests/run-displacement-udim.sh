@@ -4,6 +4,7 @@ SKIP=77
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 BIN="${LUSDVIEW:-$ROOT/build_ninja/lusdview}"
 [ -x "$BIN" ] || { echo "SKIP: lusdview not found"; exit "$SKIP"; }
+. "$(dirname "${BASH_SOURCE[0]}")/zip-fallback.sh"  # zip -0 via Python if zip is missing
 command -v zip >/dev/null || { echo "SKIP: zip missing"; exit "$SKIP"; }
 OUT="${LUSDVIEW_TEST_OUT:-$(mktemp -d)}"
 [ -n "${LUSDVIEW_TEST_OUT:-}" ] || trap 'rm -rf "$OUT"' EXIT

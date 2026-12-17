@@ -30,6 +30,9 @@ struct GpuTriScene {
   std::vector<Vec3> base_colors;    // per-triangle base color
   std::vector<uint32_t> material_ids;  // source mesh/material per triangle
   std::vector<float> tri_uvs;          // six floats per triangle
+  // Second UV set, six floats per triangle parallel to tri_uvs; empty unless
+  // some mesh carries one (a material lane reads it, see uv_set_bits).
+  std::vector<float> tri_uvs1;
   std::vector<uint32_t> flat_ptex;     // PtexTriRef per triangle when any mesh binds Ptex
   std::vector<Vec3> normals;        // per-triangle flat face normal (fallback)
   std::vector<Vec3> vn0, vn1, vn2;  // per-triangle vertex normals (smooth shading)

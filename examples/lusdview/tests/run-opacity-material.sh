@@ -20,7 +20,9 @@ cat > "$CONFIG" <<'JSON'
 JSON
 XVFB=""
 DISPLAY_OK=0
-if [ -n "${DISPLAY:-}" ]; then
+if [ "${OS:-}" = Windows_NT ]; then
+  DISPLAY_OK=1  # OpenGL runs in the Windows desktop session
+elif [ -n "${DISPLAY:-}" ]; then
   DISPLAY_OK=1
   if command -v xdpyinfo >/dev/null 2>&1 &&
      ! xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then

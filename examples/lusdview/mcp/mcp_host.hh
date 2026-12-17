@@ -27,6 +27,9 @@ class McpHost {
   // Capture the current viewport to an image file (PNG/JPEG/PPM by extension), for
   // visual debugging over MCP. Returns the path + dimensions.
   virtual nlohmann::json mcpScreenshot(const nlohmann::json& args, std::string& err) = 0;
+  // Render the current view with lusdrender's CPU path (op=render, async) or
+  // report the render state (op=status).
+  virtual nlohmann::json mcpLusdrender(const nlohmann::json& args, std::string& err) = 0;
   // Synthesize a keyboard key press (render-mode / wireframe / framing keys),
   // i.e. drive the viewer as if the user pressed a key.
   virtual nlohmann::json mcpInput(const nlohmann::json& args, std::string& err) = 0;

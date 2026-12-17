@@ -6,6 +6,7 @@ LUSDVIEW="${1:?usage: $0 /path/to/lusdview /repo/root}"
 ROOT="${2:?usage: $0 /path/to/lusdview /repo/root}"
 SKIP=77
 TMP="$(mktemp -d /tmp/lusdview-raster-geometry-light.XXXXXX)"
+command -v cygpath >/dev/null 2>&1 && TMP="$(cygpath -m "$TMP")"  # native exes need a Windows path
 cleanup() {
   rm -rf "$TMP"
 }
@@ -41,10 +42,19 @@ for candidate in $(seq 50 89); do
     break
   fi
 done
-gl_log="$(xvfb-run --server-num="$xvfb_server" --error-file="$TMP/xvfb.log" \
-  -s '-screen 0 640x480x24' timeout 45s "$LUSDVIEW" \
-  --backend gl --camera /World/Camera --frames 3 --size 128x128 \
-  --screenshot "$TMP/gl.ppm" "$asset" 2>&1)"
+# OpenGL needs a window: an Xvfb server on Linux, the desktop elsewhere
+# (Windows). Without either, the render fails and is reported as a skip.
+gl_args=(--backend gl --camera /World/Camera --frames 3 --size 128x128
+         --screenshot "$TMP/gl.ppm" "$asset")
+if command -v xvfb-run >/dev/null 2>&1; then
+  gl_log="$(xvfb-run --server-num="$xvfb_server" --error-file="$TMP/xvfb.log" \
+    -s '-screen 0 640x480x24' timeout 45s "$LUSDVIEW" "${gl_args[@]}" 2>&1)"
+elif [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || [ "${OS:-}" = Windows_NT ]; then
+  gl_log="$(timeout 45s "$LUSDVIEW" "${gl_args[@]}" 2>&1)"
+else
+  echo "SKIP: no xvfb-run and no display for the OpenGL render"
+  exit "$SKIP"
+fi
 gl_rc=$?
 if [ "$gl_rc" -ne 0 ]; then
   if [ "$gl_rc" -eq 124 ] || [ "$gl_rc" -eq 137 ] ||

@@ -4,6 +4,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TMP="$(mktemp -d)"
+command -v cygpath >/dev/null 2>&1 && TMP="$(cygpath -m "${TMP}")"  # native exes need a Windows path
 trap 'rm -rf "$TMP"' EXIT
 
 ROOT="$TMP/usd-assets"

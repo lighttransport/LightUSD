@@ -44,6 +44,12 @@ make -j16
 
 Default port: 8085. Body-size limits are configured via `MCPServerOptions`.
 
+### Renderer server (lusdrender)
+
+`lusdrender -mcp` is a separate MCP server for rendering: load a scene, move it in
+time, place cameras, render PNGs (to files or inline), render frame ranges and
+compare images. See [lusdrender.md](lusdrender.md#mcp-server--mcp).
+
 ### JS/WASM Server
 
 An Express-based MCP server bridging to LightUSD WASM. See `web/mcp-server/`.

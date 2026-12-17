@@ -189,6 +189,12 @@ bool ParseConfigFile(const fs::path& path, StartupConfig* cfg,
       if (!ParseBool(*adaptive, "render.adaptive_quality", &on, err)) return false;
       cfg->adaptiveQuality = on;
     }
+    if (const json* units =
+            FindMember(*render, {"storm_light_units", "storm-light-units"})) {
+      bool on = false;
+      if (!ParseBool(*units, "render.storm_light_units", &on, err)) return false;
+      cfg->stormLightUnits = on;
+    }
     if (const json* target =
             FindMember(*render, {"target_fps", "target-fps"})) {
       float value = 0.0f;

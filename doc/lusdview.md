@@ -256,6 +256,65 @@ GPU-Assisted Validation; the CUDA numerical marcher check passed Compute
 Sanitizer with zero errors. Peak additional renderer residency was 533 MiB
 (6,295 MiB total alongside an existing GPU workload); GPU-AV added 134 MiB.
 
+## Captures rendered by lusdrender (`--capture-backend lusdrender`)
+
+With `--headless --screenshot`, `--capture-backend lusdrender` renders the
+screenshot with lusdrender's CPU path, in the viewer's process. It uses the
+viewer's scene, time (`--time`), capture size (`--size`) and camera: the named
+scene camera with `--camera`, otherwise the viewer's orbit camera passed as
+`-lookAt` with `-fov`, or `-orthoHeight` when the viewer camera is
+orthographic, and `-lensShift` when the viewer camera has a lens shift. The
+field of view or height is the one the viewport draws, including any filmback
+conform. lusdview calls lusdrender's in-process API (`lusdrender::RenderView`)
+with these as typed values. `--lusdrender-arg ARG` (repeatable) appends lusdrender
+options, for example `--lusdrender-arg -usdrecordLook`.
+
+lusdview logs the equivalent command line (`lusdrender capture: ...`); running
+it with the lusdrender CLI gives a byte-identical image. The ctest
+`lusdview-lusdrender-capture` checks this for a scene camera, the orbit camera,
+extra options and an animated scene; `lusdview-mcp-lusdrender` also covers an
+orthographic viewer camera and a lens-shifted one.
+
+### Light units (View > Storm light units)
+
+By default the raster preview lights scene lights in physical units: diffuse is
+albedo / pi times the irradiance. Storm (usdrecord) and lusdrender use a
+different convention, where a distant light of intensity 1 gives albedo x cos.
+So a lit scene looks about pi times darker in the viewport than in a lusdrender
+capture. View > Storm light units switches the raster preview to Storm's units.
+It also matches the rest of Storm's lighting: the default headlight used when a
+scene has no lights gives albedo x cos, like Storm's camera light, and the
+no-IBL ambient floor (0.12 x albedo in physical units) drops to Storm's
+near-zero constant term (0.008 x albedo). Dome lights are not changed. Compare with lusdrender's
+`-usdrecordLook` output: lusdrender's default display transform adds a tone
+curve. The setting is also the config key `render.storm_light_units` (true or
+false) and the MCP `viewport` op `set_light_units` (`units`: `storm` or
+`physical`); `viewport get` reports `light_units`. The ctest
+`lusdview-light-units` checks that a lit plane and the same plane with no
+lights both match a lusdrender capture of the same view within 5% in Storm
+units.
+The option needs a build with `LUSDVIEW_WITH_LUSDRENDER=ON`
+(the default).
+
+```sh
+./build/lusdview --headless --backend vk --core --size 640x360 --time 12 \
+  --capture-backend lusdrender --lusdrender-arg -usdrecordLook \
+  --screenshot shot.png scene.usda
+```
+
+In the GUI, **File > Render with lusdrender (CPU) > Render Image...** asks for
+an output file (PNG or EXR) and renders the current view at the viewport's
+size, on a worker thread so the viewer stays interactive. The **usdrecord
+look** toggle in the same menu adds `-usdrecordLook`; the status line under it
+shows progress and the saved file. The command line is logged
+(`lusdrender capture: ...`). The menu is disabled in builds without lusdrender.
+
+Agents use the same path through the MCP tool `lusdrender`: `op: "render"`
+with `path` (and optional `usdrecord_look`, `width`, `height`) starts it and
+returns the command line; `op: "status"` reports `busy` and the result. Only
+one render runs at a time. The ctest `lusdview-mcp-lusdrender` checks that the
+image equals the returned command run through the CLI.
+
 ## Production path tracing
 
 `--path-trace` is the production multi-bounce mode; the existing `--rt` remains

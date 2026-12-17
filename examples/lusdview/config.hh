@@ -22,6 +22,7 @@ struct StartupConfig {
   std::optional<bool> invertDolly;
   std::optional<std::string> cameraConform;
   std::optional<bool> adaptiveQuality;
+  std::optional<bool> stormLightUnits;  // render.storm_light_units
   std::optional<float> targetRenderFps;
   std::optional<float> minRenderScale;
   std::optional<std::string> transparency;  // auto | weighted | sorted

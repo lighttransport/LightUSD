@@ -222,6 +222,7 @@ fi
 
 if [ -z "$OUT_DIR" ]; then
   OUT_DIR="$(mktemp -d)"
+  command -v cygpath >/dev/null 2>&1 && OUT_DIR="$(cygpath -m "${OUT_DIR}")"  # native exes need a Windows path
   CLEAN_OUT=1
 else
   mkdir -p "$OUT_DIR"

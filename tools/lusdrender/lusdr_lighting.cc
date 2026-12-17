@@ -796,6 +796,30 @@ bool LoadBackPlateImage(const std::string &color_path,
   return true;
 }
 
+// Bilinear latlong lookup: longitude wraps, latitude clamps. The prefiltered
+// mips are small (64x32 and below), so a nearest lookup showed every texel row
+// as a ring in glossy reflections; Storm filters its prefiltered maps linearly.
+Vec3 SampleEnvBilinear(const EnvImage &img, const Vec3 &dir) {
+  if (img.width <= 0 || img.height <= 0 || img.pixels.empty())
+    return Vec3{0.0f, 0.0f, 0.0f};
+  float u = 0.0f, v = 0.0f;
+  LatlongUV(dir, &u, &v);
+  if (!std::isfinite(u) || !std::isfinite(v)) return Vec3{0, 0, 0};
+  const float fx = (u - std::floor(u)) * float(img.width) - 0.5f;
+  const float fy = ClampFloat(v, 0.0f, 1.0f) * float(img.height) - 0.5f;
+  const int x0 = int(std::floor(fx)), y0 = int(std::floor(fy));
+  const float tx = fx - float(x0), ty = fy - float(y0);
+  auto at = [&img](int x, int y) -> Vec3 {
+    x %= img.width;
+    if (x < 0) x += img.width;
+    y = y < 0 ? 0 : (y >= img.height ? img.height - 1 : y);
+    const size_t i = size_t(y) * size_t(img.width) + size_t(x);
+    return i < img.pixels.size() ? img.pixels[i] : Vec3{0, 0, 0};
+  };
+  return Lerp(Lerp(at(x0, y0), at(x0 + 1, y0), tx),
+              Lerp(at(x0, y0 + 1), at(x0 + 1, y0 + 1), tx), ty);
+}
+
 Vec3 SampleIblMip(const std::vector<EnvImage> &mips, const Vec3 &dir,
                   float roughness) {
   if (mips.empty()) return Vec3{0.0f, 0.0f, 0.0f};
@@ -808,7 +832,7 @@ Vec3 SampleIblMip(const std::vector<EnvImage> &mips, const Vec3 &dir,
   size_t l0 = size_t(std::floor(f));
   size_t l1 = std::min(mips.size() - 1, l0 + 1);
   float t = f - float(l0);
-  return Lerp(SampleEnv(mips[l0], dir), SampleEnv(mips[l1], dir), t);
+  return Lerp(SampleEnvBilinear(mips[l0], dir), SampleEnvBilinear(mips[l1], dir), t);
 }
 
 void SampleBrdfLut(const IblCache &ibl, float ndotv, float roughness, float *a,
