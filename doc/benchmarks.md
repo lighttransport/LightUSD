@@ -1142,3 +1142,22 @@ default cap it keeps the interpreter: compiling all its shapes took 15 min
 for -4% frame time. First compile of gold's shade program: 5.3 -> 9.9 s
 (cached afterwards). Upper bound measured on HIP by skipping graph
 evaluation entirely: 20-25% (graph, stress512).
+
+### RDNA4 hardware triangle test: probe (2026-12-17)
+
+`tools/render-parity/probes/rdna4_bvh8_triangle_probe.hip` builds one GFX12
+primitive node by hand (uncompressed: 52-bit header, nine full floats, ids
+at the indices midpoint, a 29-bit pair descriptor at the end of the 128-byte
+node; layout from Mesa RADV `src/amd/vulkan/bvh/README.md` and `encode.h`)
+and intersects it with `__builtin_amdgcn_image_bvh8_intersect_ray` using
+RADV's descriptor (IJ return, pointer flags, compressed/wide-sort/instance
+enable). On the RX 9070 XT, 4096 random rays agree with a software
+Moller-Trumbore test on every hit/miss, max |dt| 1.2e-6, |du|/|dv| 3e-7.
+The result carries t, both barycentrics, the primitive id and a back-face
+bit for each triangle of a pair (unlike the 4-wide instruction).
+
+Remaining for a real integration: BVH8 box nodes (quantized 12-bit child
+boxes, exponents, child offsets) and a BVH8 builder, packing triangle
+pairs (two per node in the simple format, more with compression), and
+matching the software walk's results (it would change tie order and add
+watertight-hardware rounding, so not byte-identical).
