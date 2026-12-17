@@ -118,6 +118,23 @@ void ParallelFor(size_t n, F f) {
   for (auto& th : ts) th.join();
 }
 
+// Like ParallelFor but for few, uneven items (whole meshes): no small-n serial
+// cutoff, and items are handed out one at a time so a large mesh doesn't hold
+// up a statically assigned chunk.
+template <class F>
+void ParallelForEach(size_t n, F f) {
+  const unsigned nt = static_cast<unsigned>(
+      std::min<size_t>(RtBuildWorkerLimit(), n));
+  if (nt <= 1) { for (size_t i = 0; i < n; ++i) f(i); return; }
+  std::atomic<size_t> next{0};
+  std::vector<std::thread> ts;
+  for (unsigned t = 0; t < nt; ++t)
+    ts.emplace_back([&] {
+      for (size_t i; (i = next.fetch_add(1)) < n;) f(i);
+    });
+  for (auto& th : ts) th.join();
+}
+
 size_t GaussianBvhChunkLimit() {
   constexpr size_t kDefault = size_t(262) * 1024;
   const char* value = std::getenv("LUSDVIEW_GAUSSIAN_CHUNK");
@@ -978,6 +995,9 @@ void BuildHostTextureTable(const std::vector<DrawTextureCPU>& sourceTextures,
            planned.size(), double(full) / (1024.0 * 1024.0),
            double(maxTexelBytes) / (1024.0 * 1024.0), levelSkip,
            double(bytesAt(levelSkip)) / (1024.0 * 1024.0));
+    // Packing appends texture by texture; reserve the planned total so the
+    // table isn't re-copied as it grows (UDIM/PTex extras may still grow it).
+    out->texels.reserve(out->texels.size() + bytesAt(levelSkip));
   }
   // 2x2 box reduction of an RGBA8 image (odd edges clamp).
   auto halveImage = [](const light3d::Image& src) {
@@ -2129,10 +2149,10 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
   };
   setPhase(0, sourceMeshes.size());  // geometry
   size_t buildBatchMeshes = std::max<size_t>(1, size_t(RtBuildWorkerLimit()) * 2);
-  // A reduced RT cap is also the memory contract: do not retain a worker-sized
-  // set of large MeshBuild temporaries while assembling the next batch. The
+  // A reduced RT cap is also the memory contract: retain at most one
+  // MeshBuild per worker (not two) while assembling the next batch. The
   // environment variable below remains an explicit tuning escape hatch.
-  if (compactNonMeshProxies) buildBatchMeshes = 1;
+  if (compactNonMeshProxies) buildBatchMeshes = RtBuildWorkerLimit();
   if (const char *env = std::getenv("LUSDVIEW_RT_BUILD_BATCH_MESHES")) {
     char *end = nullptr;
     const unsigned long long parsed = std::strtoull(env, &end, 10);
@@ -2158,11 +2178,31 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
   std::vector<size_t> sourceTriOffsets(sourceMeshes.size(), 0);
   std::vector<size_t> sourceTriCounts(sourceMeshes.size(), 0);
   setPhase(1, sourceMeshes.size());  // assemble
+  {
+    // Every per-triangle array has a fixed width, so reserve the scene's total
+    // once: growing them mesh by mesh re-copied (and re-faulted) ~1.7 GB of
+    // geometry on large scenes. The bound is the source triangle count,
+    // clamped to the cap plus one mesh of overshoot.
+    size_t total = 0, largest = 0;
+    for (const DrawMeshCPU* m : sourceMeshes) {
+      const size_t n = m->indices.size() / 3;
+      total += n;
+      largest = std::max(largest, n);
+    }
+    if (cap < total) total = std::min(total, cap + largest);
+    out->tris.reserve(total * 9);  out->nrms.reserve(total * 9);
+    out->tan.reserve(total * 9);   out->bin.reserve(total * 9);
+    out->cols.reserve(total * 12); out->uv.reserve(total * 6);
+    out->uv1.reserve(total * 6);   out->infl.reserve(total * 3);
+    out->domw.reserve(total * 3);  out->geo.reserve(total);
+    out->emask.reserve(total);     out->mat.reserve(total);
+    out->face.reserve(total);      out->domj.reserve(total);
+  }
   for (size_t first = 0; first < sourceMeshes.size() && !out->truncated;
        first += buildBatchMeshes) {
     const size_t count = std::min(buildBatchMeshes, sourceMeshes.size() - first);
     std::vector<MeshBuild> mbs(count);
-    ParallelFor(count, [&](size_t i) {
+    ParallelForEach(count, [&](size_t i) {
       mbs[i] = BuildOneMesh(scene, *sourceMeshes[first + i], displacementScale);
       tickBuild();
     });
