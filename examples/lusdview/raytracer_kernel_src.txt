@@ -2918,9 +2918,13 @@ __device__ LU_PT_PHASE PtMat ptResolveMaterial(
   // by ALab and usdview. Treat it as an interface in the production integrator
   // instead of stochastic coverage; otherwise most paths skip refraction and
   // the few accepted hits become an over-bright alpha/transmission mixture.
+  // OpenPBR geometry_opacity is coverage by definition (its transmission has
+  // its own input), so the PreviewSurface convention must not apply to it.
   if(m.alphaMode>1.5f&&m.authoredOpacity>=.125f&&
      m.authoredOpacity<.999f&&m.ior>1.01f&&
-     m.transmission<=1e-4f){
+     m.transmission<=1e-4f&&
+     !(matTexParam&&mid>=0&&mid<numMats&&
+       matTexParam[mid*LIGHTUSD_GPU_MATERIAL_TEX_PARAM_FLOATS+139]>.125f)){
     m.transmission=1.f;m.implicitGlass=1.f;
   }
 #undef evalMaterialXGraphUv

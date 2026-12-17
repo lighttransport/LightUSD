@@ -218,7 +218,13 @@ void PackRtMaterialTextureParams(const DrawMaterialCPU& mat, float* dst) {
   dst[131] = mat.useSpecularWorkflow ? 1.0f : 0.0f;
   Store4(mat.specularColorSample.scale, dst + 132);
   Store4(mat.specularColorSample.bias, dst + 136);
-  dst[139] = mat.openPbrSpecularModel ? 1.0f : 0.0f;
+  // 1 = OpenPBR specular model (readers test > 0.5); 0.25 = any other
+  // authored OpenPBR surface (> 0.125), e.g. one whose PreviewSurface fallback
+  // supplied the initial constants. Legacy PreviewSurface conventions such as
+  // "fractional Blend opacity with an IOR is glass" must skip OpenPBR, where
+  // geometry_opacity is coverage and transmission has its own input.
+  dst[139] = mat.openPbrSpecularModel ? 1.0f
+                                      : (mat.hasOpenPBRSurface ? 0.25f : 0.0f);
   StoreUvCompact(mat.coatNormalSample.uv, dst + 140);
   dst[146] = static_cast<float>(mat.coatNormalSample.uvSet);
   Store4(mat.coatNormalSample.scale, dst + 147);

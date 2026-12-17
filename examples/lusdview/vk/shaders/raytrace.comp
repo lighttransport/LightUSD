@@ -2386,7 +2386,10 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
                                                 resolvedMode);
   float authoredOpacity = lrt(mid, 12u).w > 0.5
                               ? lrt(mid, 9u).w : mat(mid, 0u).a;
-  if (resolvedMode > 1.5 && s.ior > 1.01 && authoredOpacity < 0.999)
+  // PreviewSurface convention only: OpenPBR geometry_opacity is coverage
+  // (matTexParams[139] > 0.125 marks an authored OpenPBR surface).
+  if (resolvedMode > 1.5 && s.ior > 1.01 && authoredOpacity < 0.999 &&
+      !(matTexParams[pb + 139u] > 0.125))
     s.transmission = max(s.transmission, 1.0 - resolvedOpacity);
   {
     float coatDarkening = clamp(lrt(mid, 17u).z, 0.0, 1.0);
