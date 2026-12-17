@@ -1161,8 +1161,8 @@ bit for each triangle of a pair (unlike the 4-wide instruction).
 
 On RDNA4 (gfx12) the HIP BLAS walks now use `image_bvh8_intersect_ray`
 over BVH8 nodes (`AppendHwBvh8` in `rt_bvh.cc`): box nodes with up to
-eight 12-bit quantized children, and uncompressed primitive nodes holding
-one triangle pair, so triangles are tested in hardware too. The TLAS stays
+eight 12-bit quantized children, and compressed primitive nodes holding up
+to eight triangle pairs, so triangles are tested in hardware too. The TLAS stays
 in software. This is the default on gfx12; `LUSDVIEW_HIP_HWBVH=4` keeps the
 4-wide box nodes, which other GPUs use.
 
@@ -1184,7 +1184,24 @@ walk applies the software test's `t > 1e-4` self-intersection epsilon;
 without it, subsurface walks re-hit their own surface (bubblegum's mean
 shifted 0.5%).
 
-Cost: hardware nodes take about 4x the memory of the 4-wide box nodes
-(540 MiB vs 130 MiB on the stress scenes), because each triangle pair
-stores its full-float vertices in a 128-byte node. RADV's compressed
-multi-pair primitive nodes would cut that if memory matters.
+Memory: the first version stored one triangle pair with full-float
+vertices per 128-byte node, about 4x the 4-wide box nodes (540 MiB vs
+130 MiB on the stress scenes). Primitive nodes now use the compressed
+layout RADV's encoder writes (`encode_triangles_gfx12.comp`): the pairs of
+one box node share as few nodes as fit, with up to 15 deduplicated
+vertices stored as per-axis payloads under a common prefix, and triangle
+ids as a base plus low-bit payloads. A box child names its pair through
+the pair index in its node pointer. Images are byte-identical to the
+uncompressed nodes.
+
+| scene | uncompressed | compressed |
+|---|---|---|
+| gold | 169,057 nodes, 20.6 MiB | 73,107 nodes, 8.9 MiB |
+| graph | 23,706 nodes, 2.9 MiB | 10,444 nodes, 1.3 MiB |
+| stress512 / full stress | 4,425,906 nodes, 540.3 MiB | 1,918,113 nodes, 234.1 MiB |
+
+Compression costs no speed. Against the 4-wide box nodes (best of 4
+interleaved, a less loaded machine than the table above): gold 33.1 ->
+31.2 (-6%), bubblegum 68.5 -> 62.3 (-9%), graph 8.6 -> 8.2 (-5%),
+stress512 15.3 -> 13.5 ms/pass (-12%), against -6/-3/-1/-12% for the
+uncompressed nodes.

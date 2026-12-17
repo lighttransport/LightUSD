@@ -494,49 +494,130 @@ uint32_t FloatBits(float f) {
   return u;
 }
 
-// One or two triangles (`tri1` < 0 for one) as a primitive node.
-void EncodeBvh8Pair(const float* tris, int tri0, int tri1, HwBvh8Node* node) {
+// Compressed primitive node (Mesa RADV encode_triangles_gfx12.comp): up to
+// eight triangle pairs sharing one list of at most 15 vertices, each stored
+// as a per-axis payload below a common prefix with shared trailing zero
+// bits; triangle ids as a base plus low-bit payloads. Geometry ids are all
+// 0 (no bits). Each pair keeps prim_range_stop, so a box child names one
+// pair through its node pointer's pair index.
+struct Bvh8Packed {
+  int pairs = 0;
+  int tri[8][2];             // tri[p][1] < 0: single triangle
+  uint32_t vtx[15][3];       // unique vertex bit patterns
+  int nv = 0;
+  uint8_t vi[8][6];          // per pair: tri0 v0..v2, tri1 v0..v2
+};
+
+int Bvh8Msb(uint32_t x) { int n = -1; while (x) { ++n; x >>= 1; } return n; }
+
+// Bits a packed node needs, or a value over 1024 when it can't be encoded.
+uint32_t Bvh8PackedBits(const Bvh8Packed& pk, uint32_t* tzOut, uint32_t pb[3],
+                        uint32_t* idBaseBits, uint32_t* idBits) {
+  if (pk.nv > 15) return 2048;
+  uint32_t nonzero = 0, mask[3] = {0, 0, 0};
+  for (int i = 0; i < pk.nv; ++i)
+    for (int k = 0; k < 3; ++k) {
+      nonzero |= pk.vtx[i][k];
+      mask[k] |= pk.vtx[0][k] ^ pk.vtx[i][k];
+    }
+  uint32_t tz = 0;
+  while (tz < 31 && !((nonzero >> tz) & 1u)) ++tz;
+  uint32_t bits = 52;
+  for (int k = 0; k < 3; ++k) {
+    const uint32_t m = uint32_t(Bvh8Msb(mask[k]) + 1);
+    pb[k] = m > tz ? m - tz : 1;
+    bits += (32 - tz - pb[k]) + uint32_t(pk.nv) * pb[k];
+  }
+  const uint32_t base = uint32_t(pk.tri[0][0]);
+  uint32_t x = 0;
+  for (int p = 0; p < pk.pairs; ++p)
+    for (int j = 0; j < 2; ++j) x |= uint32_t(pk.tri[p][j] >= 0 ? pk.tri[p][j] : pk.tri[p][0]) ^ base;
+  *idBaseBits = uint32_t(Bvh8Msb(base) + 1);
+  *idBits = uint32_t(Bvh8Msb(x) + 1);
+  bits += *idBaseBits + uint32_t(2 * pk.pairs - 1) * *idBits + 29u * uint32_t(pk.pairs);
+  *tzOut = tz;
+  return bits;
+}
+
+// Adds a pair to `pk` if the node still fits; returns false (unchanged) if not.
+bool Bvh8PackAdd(const float* tris, int t0, int t1, Bvh8Packed* pk) {
+  if (pk->pairs == 8) return false;
+  Bvh8Packed n = *pk;
+  const int p = n.pairs++;
+  n.tri[p][0] = t0;
+  n.tri[p][1] = t1;
+  for (int j = 0; j < 6; ++j) n.vi[p][j] = 0;
+  for (int j = 0; j < (t1 >= 0 ? 6 : 3); ++j) {
+    const float* v = tris + size_t(j < 3 ? t0 : t1) * 9 + size_t(j % 3) * 3;
+    uint32_t u[3];
+    for (int k = 0; k < 3; ++k) u[k] = FloatBits(v[k]);
+    int f = -1;
+    for (int i = 0; i < n.nv && f < 0; ++i)
+      if (n.vtx[i][0] == u[0] && n.vtx[i][1] == u[1] && n.vtx[i][2] == u[2]) f = i;
+    if (f < 0) {
+      if (n.nv == 15) return false;
+      f = n.nv++;
+      for (int k = 0; k < 3; ++k) n.vtx[f][k] = u[k];
+    }
+    n.vi[p][j] = uint8_t(f);
+  }
+  uint32_t tz, pb[3], ib, ip;
+  if (Bvh8PackedBits(n, &tz, pb, &ib, &ip) > 1024) return false;
+  *pk = n;
+  return true;
+}
+
+void EncodeBvh8Packed(const Bvh8Packed& pk, HwBvh8Node* node) {
   std::memset(node, 0, sizeof(*node));
+  uint32_t tz, pb[3], ib, ip;
+  Bvh8PackedBits(pk, &tz, pb, &ib, &ip);
+  uint32_t mid = 52;
+  for (int k = 0; k < 3; ++k) mid += (32 - tz - pb[k]) + uint32_t(pk.nv) * pb[k];
   Bvh8BitWriter b;
   b.d = node->w;
-  const uint32_t mid = ((52 + 31) / 32 * 32) / 8 + 9 * 2 * 4 + 2 * 4;  // indices midpoint, bytes
-  b.Write(31, 5);  // x/y/z vertex bits - 1
-  b.Write(31, 5);
-  b.Write(31, 5);
-  b.Write(0, 5);   // trailing zero bits
-  b.Write(14, 4);  // geometry index base bits / 2
-  b.Write(14, 4);  // geometry index bits / 2
-  b.Write(0, 3);   // triangle pairs - 1
-  b.Write(0, 1);   // vertex type
-  b.Write(28, 5);  // primitive index base bits
-  b.Write(28, 5);  // primitive index bits
-  b.Write(mid * 8, 10);
-  const int ts[2] = {tri0, tri1};
-  for (int k = 0; k < (tri1 >= 0 ? 2 : 1); ++k)
-    for (int i = 0; i < 9; ++i) b.Write(FloatBits(tris[size_t(ts[k]) * 9 + size_t(i)]), 32);
-  if (tri1 >= 0) {
-    b.SkipTo(mid * 8 - 2 * 28);
-    b.Write(0, 28);  // geometry ids
-    b.Write(0, 28);
-    b.Write(uint32_t(tri0), 28);
-    b.Write(uint32_t(tri1), 28);
-  } else {
-    b.SkipTo(mid * 8 - 28);
-    b.Write(0, 28);
-    b.Write(uint32_t(tri0), 28);
+  for (int k = 0; k < 3; ++k) b.Write(pb[k] - 1, 5);
+  b.Write(tz, 5);
+  b.Write(0, 4);  // geometry index base bits / 2
+  b.Write(0, 4);  // geometry index bits / 2
+  b.Write(uint32_t(pk.pairs - 1), 3);
+  b.Write(0, 1);  // vertex type
+  b.Write(ib, 5);
+  b.Write(ip, 5);
+  b.Write(mid, 10);
+  for (int k = 0; k < 3; ++k) {
+    const uint32_t baseBits = 32 - tz - pb[k];
+    if (baseBits > 0) b.Write(pk.vtx[0][k] >> (tz + pb[k]), baseBits);
   }
-  b.SkipTo(32 * 32 - 29);
-  b.Write(1, 1);  // prim_range_stop
-  b.Write(0, 1);  // tri1 double sided
-  b.Write(tri1 >= 0 ? 1 : 0, 1);  // tri1 opaque
-  b.Write(tri1 >= 0 ? 3 : 0, 4);
-  b.Write(tri1 >= 0 ? 4 : 0, 4);
-  b.Write(tri1 >= 0 ? 5 : 0, 4);
-  b.Write(0, 1);  // tri0 double sided
-  b.Write(1, 1);  // tri0 opaque
-  b.Write(0, 4);
-  b.Write(1, 4);
-  b.Write(2, 4);
+  for (int i = 0; i < pk.nv; ++i)
+    for (int k = 0; k < 3; ++k) {
+      const uint32_t m = pb[k] >= 32 ? 0xffffffffu : ((1u << pb[k]) - 1u);
+      b.Write((pk.vtx[i][k] >> tz) & m, pb[k]);
+    }
+  const uint32_t im = ip >= 32 ? 0xffffffffu : ((1u << ip) - 1u);
+  if (ib) b.Write(uint32_t(pk.tri[0][0]), ib);
+  for (int p = 0; p < pk.pairs; ++p) {
+    const uint32_t t0 = uint32_t(pk.tri[p][0]);
+    const uint32_t t1 = uint32_t(pk.tri[p][1] >= 0 ? pk.tri[p][1] : pk.tri[p][0]);
+    if (ip) {
+      if (p > 0) b.Write(t0 & im, ip);
+      b.Write(t1 & im, ip);
+    }
+  }
+  b.SkipTo(1024 - 29u * uint32_t(pk.pairs));
+  for (int p = pk.pairs - 1; p >= 0; --p) {
+    const bool two = pk.tri[p][1] >= 0;
+    b.Write(1, 1);  // prim_range_stop
+    b.Write(0, 1);  // tri1 double sided
+    b.Write(two ? 1 : 0, 1);  // tri1 opaque
+    b.Write(two ? pk.vi[p][3] : 0, 4);
+    b.Write(two ? pk.vi[p][4] : 0, 4);
+    b.Write(two ? pk.vi[p][5] : 0, 4);
+    b.Write(0, 1);  // tri0 double sided
+    b.Write(1, 1);  // tri0 opaque
+    b.Write(pk.vi[p][0], 4);
+    b.Write(pk.vi[p][1], 4);
+    b.Write(pk.vi[p][2], 4);
+  }
   b.Finish();
 }
 
@@ -566,7 +647,7 @@ void TriPairBox(const float* tris, int t0, int t1, float* box) {
 // The 12-bit child box encoding of `box` inside a node at `origin` with
 // power-of-two `ext` per axis: min rounded down, max rounded up minus one.
 void EncodeBvh8Child(const float* origin, const float* ext, const float* box, uint32_t type,
-                     uint32_t* c) {
+                     uint32_t size, uint32_t* c) {
   uint32_t q[6];
   for (int k = 0; k < 3; ++k) {
     const double lo = std::floor(double(box[k] - origin[k]) / double(ext[k]) * 4096.0);
@@ -576,7 +657,7 @@ void EncodeBvh8Child(const float* origin, const float* ext, const float* box, ui
   }
   c[0] = q[0] | (q[1] << 12);
   c[1] = q[2] | (q[3] << 12) | (0xffu << 24);  // cull mask
-  c[2] = q[4] | (q[5] << 12) | (type << 24) | (1u << 28);  // node size 1 x 128 B
+  c[2] = q[4] | (q[5] << 12) | (type << 24) | (size << 28);  // size: 128-B steps to the next child
 }
 
 }  // namespace
@@ -661,13 +742,28 @@ int AppendHwBvh8(const std::vector<WNode>& wide, int root, const float* tris,
       // Guard the rounding of origin + ext against falling short of hi.
       while (origin[k] + ext[k] < hi) ext[k] *= 2.0f;
     }
+    // Pack the pairs into as few compressed primitive nodes as fit; a pair's
+    // child type is its index in its node, and the last pair of a node steps
+    // to the next node (size 1), the others stay (size 0).
+    Bvh8Packed packs[8];
+    int nPack = 0, pairIdx[8] = {0}, lastInPack[8] = {0};
+    for (int i = 0; i < nPrim; ++i) {
+      const Bvh8Slot& k = kids[nInt + i];
+      if (nPack == 0 || !Bvh8PackAdd(tris, k.tri0, k.tri1, &packs[nPack - 1])) {
+        packs[nPack] = Bvh8Packed{};
+        if (!Bvh8PackAdd(tris, k.tri0, k.tri1, &packs[nPack])) return -1;
+        ++nPack;
+      }
+      pairIdx[i] = packs[nPack - 1].pairs - 1;
+    }
+    for (int i = 0; i < nPrim; ++i)
+      lastInPack[i] = (i + 1 == nPrim) || pairIdx[i + 1] == 0;
     const int intBase = int(out->size());
     out->resize(out->size() + size_t(nInt));
     const int primBase = int(out->size());
-    out->resize(out->size() + size_t(nPrim));
+    out->resize(out->size() + size_t(nPack));
     if (out->size() >= (size_t(1) << 28)) return -1;
-    for (int i = 0; i < nPrim; ++i)
-      EncodeBvh8Pair(tris, kids[nInt + i].tri0, kids[nInt + i].tri1, &(*out)[size_t(primBase + i)]);
+    for (int i = 0; i < nPack; ++i) EncodeBvh8Packed(packs[i], &(*out)[size_t(primBase + i)]);
     HwBvh8Node& node = (*out)[size_t(t.node)];
     std::memset(&node, 0, sizeof(node));
     node.w[0] = HwBvh8Id(intBase, 0);
@@ -685,7 +781,13 @@ int AppendHwBvh8(const std::vector<WNode>& wide, int root, const float* tris,
         c[2] = 0;
         continue;
       }
-      EncodeBvh8Child(origin, ext, kids[i].box, i < nInt ? kHwBvh8Box : 0u, c);
+      if (i < nInt) {
+        EncodeBvh8Child(origin, ext, kids[i].box, kHwBvh8Box, 1u, c);
+      } else {
+        const int p = pairIdx[i - nInt];
+        EncodeBvh8Child(origin, ext, kids[i].box, uint32_t(p & 3) | (p >= 4 ? 8u : 0u),
+                        lastInPack[i - nInt] ? 1u : 0u, c);
+      }
       if (i < nInt) st.push_back({kids[i].ref, intBase + i});
     }
   }

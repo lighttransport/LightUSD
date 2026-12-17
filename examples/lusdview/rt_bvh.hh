@@ -97,10 +97,11 @@ int AppendHwBox4(const std::vector<WNode>& wide, int root, std::vector<HwBox4Nod
 
 // AMD RDNA4 (gfx12) BVH8 nodes for image_bvh8_intersect_ray, 128 B each, in
 // the layout Mesa RADV documents (src/amd/vulkan/bvh/README.md, MIT):
-// box nodes with up to eight quantized children, and uncompressed primitive
-// nodes holding one triangle pair with full-float vertices and the global
-// triangle index as primitive id. A node's id is (index * 128) >> 3, plus
-// type 5 for box nodes (0 for primitive nodes).
+// box nodes with up to eight quantized children, and compressed primitive
+// nodes holding up to eight triangle pairs (shared, prefix-compressed
+// vertices; the global triangle index as primitive id). A node's id is
+// (index * 128) >> 3, plus type 5 for box nodes; a primitive child's id adds
+// its pair index in the node instead ((p & 3) | (p >= 4 ? 8 : 0)).
 struct HwBvh8Node {
   uint32_t w[32];
 };
@@ -113,7 +114,7 @@ inline uint32_t HwBvh8Id(int index, uint32_t type) { return uint32_t(index) * 16
 // index in `out`, or -1 when it can't be encoded (a triangle index past 2^28,
 // or more than 2^28 nodes). Each box node opens its BVH2 children, largest
 // interior first, until eight child slots are used; a leaf takes one slot
-// per triangle pair. Child boxes are grown by a few ulps before quantizing,
+// per triangle pair, and a node's pairs share as few primitive nodes as fit. Child boxes are grown by a few ulps before quantizing,
 // so the hardware never rejects a child the software box test enters.
 int AppendHwBvh8(const std::vector<WNode>& wide, int root, const float* tris,
                  std::vector<HwBvh8Node>* out);

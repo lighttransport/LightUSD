@@ -261,21 +261,59 @@ static void Run(bool sah) {
         }
         const uint32_t type = (c[2] >> 24) & 0xfu;
         if (type == lusdview::kHwBvh8Box) { kids[i].id = nextInt | type; nextInt += 16; }
-        else { kids[i].id = nextPrim; nextPrim += 16; }
+        else { kids[i].id = nextPrim | type; nextPrim += 16u * (c[2] >> 28); }
       }
       return nk;
     };
-    // A primitive node's triangles: (first, second or -1), from the ids
-    // written before the indices midpoint (pair: geo1 geo0 prim0 prim1).
-    const auto primTris = [&](const lusdview::HwBvh8Node& nd, int* t0, int* t1) {
-      const bool pair = ((nd.w[31] >> (32 - 29 + 3)) & 0xfu) == 3u;  // tri1_v0_index (bit 998)
-      const uint32_t mid = (((52 + 31) / 32 * 32) / 8 + 9 * 2 * 4 + 2 * 4) * 8;
-      const auto read28 = [&](uint32_t bit) {
+    // A compressed primitive node's pair `pr`: its triangle ids (second -1
+    // for a single triangle) and decoded vertices, read back with the
+    // hardware's rules (prefix | payload << trailing zeros; id payloads
+    // below the base id's high bits).
+    const auto primTris = [&](const lusdview::HwBvh8Node& nd, int pr, int* t0, int* t1, float vtx[6][3]) {
+      const auto rd = [&](uint32_t bit, uint32_t nb) -> uint32_t {
+        if (nb == 0) return 0;
         const uint64_t lo = nd.w[bit / 32], hi = bit / 32 + 1 < 32 ? nd.w[bit / 32 + 1] : 0;
-        return int(((lo | (hi << 32)) >> (bit % 32)) & 0xfffffffu);
+        const uint64_t v = (lo | (hi << 32)) >> (bit % 32);
+        return uint32_t(nb >= 32 ? v : (v & ((1ull << nb) - 1)));
       };
-      *t0 = read28(mid);
-      *t1 = pair ? read28(mid + 28) : -1;
+      uint32_t pb[3], tz, pairs, ib, ip, mid, bit = 0;
+      for (int k = 0; k < 3; ++k) { pb[k] = rd(bit, 5) + 1; bit += 5; }
+      tz = rd(bit, 5); bit += 5;
+      bit += 8;  // geometry index bits
+      pairs = rd(bit, 3) + 1; bit += 3;
+      bit += 1;
+      ib = rd(bit, 5); bit += 5;
+      ip = rd(bit, 5); bit += 5;
+      mid = rd(bit, 10); bit += 10;
+      CHECK(bit == 52 && uint32_t(pr) < pairs);
+      uint32_t prefix[3];
+      for (int k = 0; k < 3; ++k) {
+        const uint32_t bb = 32 - tz - pb[k];
+        prefix[k] = bb ? (rd(bit, bb) << (tz + pb[k])) : 0;
+        bit += bb;
+      }
+      const uint32_t vbase = bit, vstride = pb[0] + pb[1] + pb[2];
+      const uint32_t base = rd(mid, ib);
+      const auto id = [&](uint32_t k) {  // k-th payload after the base
+        const uint32_t v = rd(mid + ib + k * ip, ip);
+        if (ip >= ib) return int(v);
+        const uint32_t m = ip ? ((1u << ip) - 1u) : 0u;
+        return int(v | (base & ~m));
+      };
+      const uint32_t dbit = 1024 - 29u * uint32_t(pr + 1);
+      const bool two = rd(dbit + 2, 1) != 0;  // tri1 opaque: set only for a second triangle
+      uint32_t vi[6];
+      for (int j = 0; j < 3; ++j) { vi[3 + j] = rd(dbit + 3 + 4 * uint32_t(j), 4); vi[j] = rd(dbit + 17 + 4 * uint32_t(j), 4); }
+      *t0 = pr == 0 ? int(base) : id(2 * uint32_t(pr) - 1);
+      *t1 = two ? id(2 * uint32_t(pr)) : -1;
+      for (int j = 0; j < 6; ++j) {
+        uint32_t b2 = vbase + vi[j] * vstride;
+        for (int k = 0; k < 3; ++k) {
+          const uint32_t u = prefix[k] | (rd(b2, pb[k]) << tz);
+          b2 += pb[k];
+          std::memcpy(&vtx[j][k], &u, 4);
+        }
+      }
     };
     std::vector<int> seen8(size_t(n), 0);
     std::vector<uint32_t> s8{lusdview::HwBvh8Id(r8, lusdview::kHwBvh8Box)};
@@ -285,10 +323,13 @@ static void Run(bool sah) {
       const lusdview::HwBvh8Node& nd = h8[id >> 4];
       if ((id & 15u) != lusdview::kHwBvh8Box) {
         int t0, t1;
-        primTris(nd, &t0, &t1);
+        float vtx[6][3];
+        primTris(nd, int(id & 3u) + ((id & 8u) ? 4 : 0), &t0, &t1, vtx);
         CHECK(t0 >= 0 && t0 < n);
         ++seen8[size_t(t0)];
         if (t1 >= 0) { CHECK(t1 < n); ++seen8[size_t(t1)]; }
+        for (int j = 0; j < (t1 >= 0 ? 6 : 3); ++j)  // vertices decode bit for bit
+          CHECK(std::memcmp(vtx[j], &leafTris[size_t(j < 3 ? t0 : t1) * 9 + size_t(j % 3) * 3], 12) == 0);
         continue;
       }
       Kid kids[8];
@@ -297,7 +338,8 @@ static void Run(bool sah) {
         CHECK((kids[i].id >> 4) > (id >> 4) && (kids[i].id >> 4) < h8.size());
         if ((kids[i].id & 15u) != lusdview::kHwBvh8Box) {
           int t0, t1;
-          primTris(h8[kids[i].id >> 4], &t0, &t1);
+          float vtx[6][3];
+          primTris(h8[kids[i].id >> 4], int(kids[i].id & 3u) + ((kids[i].id & 8u) ? 4 : 0), &t0, &t1, vtx);
           for (int tt : {t0, t1}) {
             if (tt < 0) continue;
             for (int v = 0; v < 3; ++v)
@@ -331,7 +373,8 @@ static void Run(bool sah) {
         const lusdview::HwBvh8Node& nd = h8[id >> 4];
         if ((id & 15u) != lusdview::kHwBvh8Box) {
           int ts[2];
-          primTris(nd, &ts[0], &ts[1]);
+          float vtx[6][3];
+          primTris(nd, int(id & 3u) + ((id & 8u) ? 4 : 0), &ts[0], &ts[1], vtx);
           for (int tt : ts)
             if (tt >= 0 && HitTri(&leafTris[size_t(tt) * 9], o, d, 1e-4f, hb, &t)) { hb = t; hTri = tt; }
           continue;
