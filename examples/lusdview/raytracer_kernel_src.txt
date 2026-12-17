@@ -1587,6 +1587,77 @@ __device__ float traverseHw8All(F3 ow, F3 dw, float tmax, LU_TH int* hitTri, LU_
   }
   return best;
 }
+// Hardware traversal stack (ds_bvh_stack_push8_pop1_rtn, RDNA4): the
+// stack lives in LDS, LU_HW_STK entries per thread, interleaved per wave32
+// with a 32-entry stride. One instruction pushes a box node's children
+// (nearest first) and returns the next node; an all-skip vector only pops;
+// an empty stack returns 0xfffffffe. Pushing past LU_HW_STK sets bit 30 of
+// the returned address and older entries are lost, so the walk then starts
+// over on the register stack from its best hit so far. TLAS nodes sit after
+// every BLAS node in the buffer, so a popped id at or past the TLAS root
+// means the walk is back in the top level. Opt-in (LUSDVIEW_HIP_HWSTACK=1;
+// the host defines LU_HW_NO_STACK otherwise): it renders identically but
+// measured within noise of the register stack, and deeper LDS stacks cost
+// occupancy.
+#if !defined(LU_HW_NO_STACK)
+#ifndef LU_HW_STK
+#define LU_HW_STK 16
+#endif
+typedef unsigned luV8u __attribute__((ext_vector_type(8)));
+__shared__ unsigned luHwStk[64*LU_HW_STK];
+__device__ __forceinline__ unsigned luHwStkAddr(){
+  const unsigned tid=threadIdx.x+blockDim.x*(threadIdx.y+blockDim.y*threadIdx.z);
+  const unsigned base=(unsigned)(size_t)(__attribute__((address_space(3))) unsigned*)luHwStk;
+  return ((tid&31u)+(tid>>5)*(LU_HW_STK*32u)+base/4u)<<15;
+}
+#define LU_HW_SKIP8 ((luV8u){0xfffffff9u,0xfffffff9u,0xfffffff9u,0xfffffff9u,0xfffffff9u,0xfffffff9u,0xfffffff9u,0xfffffff9u})
+__device__ float traverseHw8Stk(F3 ow, F3 dw, float tmax, LU_TH int* hitTri, LU_TH float* bu,
+                                LU_TH float* bv, LU_TH int* hitInst, bool anyHit){
+  const luV3f wo={ow.x,ow.y,ow.z}, wd={dw.x,dw.y,dw.z};
+  luV3f o=wo, d=wd;
+  float best=tmax; *hitTri=-1; *hitInst=-1;
+  const unsigned tlasFirst=luHwTlasRoot>>4;
+  unsigned addr=luHwStkAddr(), cur=luHwTlasRoot; int inst=-1;
+  for (;;){
+    luV3f ro,rd;
+    const luV4u desc={0u,(1u<<20)|(1u<<31),0xffffffffu,
+                      0x3ffu|(1u<<19)|(1u<<21)|(1u<<22)|(1u<<24)|(1u<<31)};
+    const luV10u r=__builtin_amdgcn_image_bvh8_intersect_ray(luHwBvhBase>>3,best,0xff,o,d,cur,desc,&ro,&rd);
+    const unsigned ty=cur&15u;
+    luV8u push=LU_HW_SKIP8;
+    if (ty==5u){
+      push=(luV8u){r[0],r[1],r[2],r[3],r[4],r[5],r[6],r[7]};
+    } else if (ty==6u){
+      if (r[7]!=0xffffffffu){
+        inst=(int)(r[6]&0xffffffu); o=ro; d=rd;
+        push=(luV8u){(unsigned)luHwRoots[inst],0xffffffffu,0xffffffffu,0xffffffffu,
+                     0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu};
+      }
+    } else {
+#pragma unroll
+      for (int j=0;j<2;++j){
+        const float t=__uint_as_float(r[j*4]);
+        if (t>1e-4f && t<best){
+          best=t; *hitTri=(int)(r[j*4+3]>>1); *hitInst=inst;
+          *bu=__uint_as_float(r[j*4+1]&0x7fffffffu); *bv=__uint_as_float(r[j*4+2]&0x7fffffffu);
+          if (anyHit) return best;
+        }
+      }
+    }
+    const auto sr=__builtin_amdgcn_ds_bvh_stack_push8_pop1_rtn(addr,0xffffffffu,push,LU_HW_STK);
+    cur=sr[0]; addr=sr[1];
+    if (addr&(1u<<30)){  // overflow: entries lost, redo on the register stack
+      int lt,li; float lu,lv;
+      const float t=traverseHw8All(ow,dw,best,&lt,&lu,&lv,&li,anyHit);
+      if (lt>=0){ best=t; *hitTri=lt; *bu=lu; *bv=lv; *hitInst=li; }
+      return best;
+    }
+    if (cur==0xfffffffeu) break;
+    if (inst>=0 && (cur>>4)>=tlasFirst){ o=wo; d=wd; inst=-1; }
+  }
+  return best;
+}
+#endif
 #endif
 #define LU_HW_PUSH3(r,stk,sp) do{ if((r).w!=0xffffffffu && (sp)<64) (stk)[(sp)++]=(r).w; \
                                    if((r).z!=0xffffffffu && (sp)<64) (stk)[(sp)++]=(r).z; \
@@ -1670,7 +1741,11 @@ __device__ float traverseTLAS(LU_DEV const BNode* tlas, LU_DEV const Inst* insts
                               LU_TH int* hitTri, LU_TH float* bu, LU_TH float* bv, LU_TH int* hitInst,
                               bool anyHit){
 #if LU_HW_BVH8_ON
+#if !defined(LU_HW_NO_STACK)
+  if (luHwTlasRoot!=0xffffffffu) return traverseHw8Stk(ow,dw,tmax,hitTri,bu,bv,hitInst,anyHit);
+#else
   if (luHwTlasRoot!=0xffffffffu) return traverseHw8All(ow,dw,tmax,hitTri,bu,bv,hitInst,anyHit);
+#endif
 #endif
   F3 invW = mk(1.f/dw.x, 1.f/dw.y, 1.f/dw.z);
   float best=tmax; *hitTri=-1; *hitInst=-1;
@@ -2242,6 +2317,55 @@ __device__ __noinline__ bool occludedAnyHit(
     // As traverseHw8All, testing each hit for cutouts and skipping instances
     // the light doesn't shadow.
     const luV3f wo={o.x,o.y,o.z}, wd={d.x,d.y,d.z};
+#if !defined(LU_HW_NO_STACK)
+    {
+      luV3f so=wo, sd=wd;
+      const unsigned tlasFirst=luHwTlasRoot>>4;
+      unsigned addr=luHwStkAddr(), sc=luHwTlasRoot; int si=-1; bool overflow=false;
+      for (;;){
+        LU_OPROF(++luTrips);
+        luV3f ro,rd;
+        const luV4u desc={0u,(1u<<20)|(1u<<31),0xffffffffu,
+                          0x3ffu|(1u<<19)|(1u<<21)|(1u<<22)|(1u<<24)|(1u<<31)};
+        const luV10u r=__builtin_amdgcn_image_bvh8_intersect_ray(luHwBvhBase>>3,tmax,0xff,so,sd,sc,desc,&ro,&rd);
+        const unsigned ty=sc&15u;
+        luV8u push=LU_HW_SKIP8;
+        if (ty==5u){
+          LU_OPROF(++luNodes);
+          push=(luV8u){r[0],r[1],r[2],r[3],r[4],r[5],r[6],r[7]};
+        } else if (ty==6u){
+          if (r[7]!=0xffffffffu){
+            const int ni=(int)(r[6]&0xffffffu);
+            LU_DEV const Inst* I=&insts[ni];
+            if (shadowLight<0 || (shadowLight<32 ? ((I->shadowLightMask&(1u<<shadowLight))!=0) : shadowLinksAll)){
+              si=ni; so=ro; sd=rd;
+              push=(luV8u){(unsigned)luHwRoots[ni],0xffffffffu,0xffffffffu,0xffffffffu,
+                           0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu};
+            }
+          }
+        } else {
+          for (int k=0;k<2;k++){
+            const float t=__uint_as_float(r[k*4]);
+            if (!(t>1e-4f && t<tmax)) continue;
+            const int ti=(int)(r[k*4+3]>>1);
+            const float u=__uint_as_float(r[k*4+1]&0x7fffffffu), v=__uint_as_float(r[k*4+2]&0x7fffffffu);
+            LU_OPROF(++luTris);
+            if (!luMaybeCutout(ti,mats,backMats,matLightRt,numMats) ||
+                 cutoutAllowsHit(ti,u,v,si LU_SAL(cols) LU_SAL(tris),d LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph)
+                                 LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures)
+                                 LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(insts)))
+              LU_ORET(true);
+          }
+        }
+        const auto sr=__builtin_amdgcn_ds_bvh_stack_push8_pop1_rtn(addr,0xffffffffu,push,LU_HW_STK);
+        sc=sr[0]; addr=sr[1];
+        if (addr&(1u<<30)){ overflow=true; break; }  // entries lost: register-stack walk below
+        if (sc==0xfffffffeu) break;
+        if (si>=0 && (sc>>4)>=tlasFirst){ so=wo; sd=wd; si=-1; }
+      }
+      if (!overflow) LU_ORET(false);
+    }
+#endif
     luV3f ho=wo, hd=wd;
     unsigned hs[LU_HW8_STACK]; int hsp=0, blasBottom=-1, ii=-1; unsigned hc=luHwTlasRoot;
     for (;;){

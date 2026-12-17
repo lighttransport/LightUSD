@@ -213,7 +213,13 @@ bool CompileHipStage(const char* source, const char* sourceName, const char* sta
   if ((pathProgram || wf2Program) && hipModuleGetGlobal) optStore.push_back("-DLU_PT_GLOBAL");
   if (!wf2Program && HipHwBvhEnabled() && hipModuleGetGlobal) {
     optStore.push_back("-DLU_HW_BVH4");
-    if (HipHwBvh8Requested()) optStore.push_back("-DLU_HW_BVH8");
+    if (HipHwBvh8Requested()) {
+      optStore.push_back("-DLU_HW_BVH8");
+      // LUSDVIEW_HIP_HWSTACK=1: the RDNA4 LDS stack instruction instead of
+      // the register traversal stack (same images, within 1-2% speed).
+      const char* hs = std::getenv("LUSDVIEW_HIP_HWSTACK");
+      if (!(hs && *hs == '1')) optStore.push_back("-DLU_HW_NO_STACK");
+    }
   }
   if (const char* extra = std::getenv("LUSDVIEW_HIP_COMPILE_FLAGS")) {
     std::string tok;

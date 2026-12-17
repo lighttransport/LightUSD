@@ -1232,3 +1232,21 @@ Images: graph and stress512 byte-identical; gold and bubblegum differ only
 by rounding (no pixel by 1% or more), from the hardware's ray transform. A
 device probe with 300 randomly rotated, scaled and translated instances of
 two BLASes matched brute force on 20000 rays.
+
+### RDNA4 hardware traversal stack (2026-12-17, opt-in)
+
+`LUSDVIEW_HIP_HWSTACK=1` runs the BVH8 walks on RDNA4's LDS stack
+instruction (`ds_bvh_stack_push8_pop1_rtn`): one instruction pushes a box
+node's children nearest first and returns the next node, an all-skip
+vector (`0xfffffff9`) only pops, and an empty stack returns `0xfffffffe`.
+Pushing past the ring sets bit 30 of the returned address and older
+entries are lost; the walk then redoes the ray on the register stack from
+its best hit so far. Probed on the RX 9070 XT; the stack needs LDS reserved
+in the kernel, or pops return nothing.
+
+Images are byte-identical to the register stack. Speed, 6 interleaved
+rounds, median ms/pass (register -> LDS): gold 30.3 -> 30.1, bubblegum
+64.0 -> 62.8, graph 8.1 -> 8.1, stress512 12.8 -> 12.6, all within this
+machine's noise. Deeper stacks are much slower (gold: 16 entries 27.8,
+32 entries 41.8, 64 entries 89.4 ms/pass), presumably because the LDS per
+64-thread block limits occupancy. So the register stack stays the default.
