@@ -2506,7 +2506,9 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
   if (rtBackend_ == CudaRtBackend::SoftwareBvh) {
     optixFallbackReason_ = "software BVH explicitly selected";
   } else if (rtBackend_ == CudaRtBackend::Auto) {
-    if (sceneHasMaterialGraphs_) {
+    if (productionPath) {
+      optixFallbackReason_ = "production path tracing uses the shared path tracer";
+    } else if (sceneHasMaterialGraphs_) {
       optixFallbackReason_ = "MaterialX graph evaluation requires software BVH";
     } else if (!optixSupportsMode(renderMode)) {
       optixFallbackReason_ = "selected AOV is not implemented by OptiX";
@@ -2520,8 +2522,17 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
                                  : optixStatus_;
     }
   }
+  // Auto keeps production path tracing on the shared path tracer (the HIP
+  // and Vulkan kernels' integrator, WF2 by default): optix_device.cu's own
+  // path mode is a simplified integrator without transmission, the OpenPBR
+  // coat/opacity/subsurface model or the clear colour, so a scene without
+  // MaterialX graphs rendered differently from every other backend. OptiX
+  // stays the Auto choice for preview and AOV modes; its RT cores serve the
+  // shared path tracer through LUSDVIEW_CUDA_WF2_HWRT=1, and
+  // --cuda-rt-backend optix still forces this path.
   const bool useOptix = rtBackend_ == CudaRtBackend::Optix ||
-                        (rtBackend_ == CudaRtBackend::Auto && optixCompatible &&
+                        (rtBackend_ == CudaRtBackend::Auto && !productionPath &&
+                         optixCompatible &&
                          optixReady && pointCount_ == 0 &&
                          (numVols_ == 0 || sceneAllLevelSetVolumes_));
   if (useOptix) {
