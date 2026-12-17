@@ -316,9 +316,15 @@ def usdrecord(root, scene, aov, out, width, log, frame=None):
     # install the reference was built against.
     extra = os.environ.get("LIGHTUSD_OPENUSD_EXTRA_LIBS")
     if extra:
-        env["LD_LIBRARY_PATH"] = env.get("LD_LIBRARY_PATH", "") + os.pathsep + extra
+        # Windows finds DLLs through PATH.
+        key = "PATH" if os.name == "nt" else "LD_LIBRARY_PATH"
+        env[key] = env.get(key, "") + os.pathsep + extra
     python = os.environ.get("LIGHTUSD_OPENUSD_PYTHON", sys.executable)
-    cmd = [python, str(root / "bin/usdrecord"), "--egl", "-r", "GL", "-w", str(width)]
+    cmd = [python, str(root / "bin/usdrecord"), "-r", "GL", "-w", str(width)]
+    # Headless EGL context (Linux). On Windows usdrecord makes its GL context
+    # through Qt, which needs an interactive desktop session.
+    if os.name != "nt":
+        cmd.insert(2, "--egl")
     if aov != "color":
         cmd += ["--captureAov", aov]
     complexity = scene_complexity(Path(scene).read_text())

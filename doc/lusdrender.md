@@ -574,6 +574,17 @@ python3 tools/render_compare/check_usdrecord_parity.py \
   --out /tmp/usdrecord-parity --limits tests/feat/usdrecord-parity/limits.json
 ```
 
+On Linux usdrecord runs headless with `--egl`. On Windows it makes its OpenGL
+context through Qt, so the check must run in an interactive desktop session
+(not over SSH or as a service, where Storm finds no renderer). For example,
+start it from a scheduled task created with `schtasks /Create ... /IT`. There,
+`LIGHTUSD_OPENUSD_EXTRA_LIBS` (directories of dependency DLLs such as TBB,
+OpenSubdiv and MaterialX) is added to `PATH`, and the Python running usdrecord
+must be the one OpenUSD was built against. If MaterialX's standard library is
+in a separate install, point `PXR_MTLX_STDLIB_SEARCH_PATHS` at its
+`libraries` folder. On Windows all scenes pass with the same limits; the
+per-scene colour MAE differs from Linux by a median of 0.001.
+
 With `--assets-root` (or `LIGHTUSD_ASSETS_ROOT`) it also renders the
 lightusd-assets corpus `lightusd/usdrecord-parity/scenes`: textures (colour
 space, wrap, scale/bias, roughness/metallic, normal and emissive maps), opacity
