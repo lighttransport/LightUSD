@@ -1588,6 +1588,18 @@ int main(int argc, char** argv) {
     }
   }
 
+  // Asset paths in the scene resolve against its directory; with a relative
+  // scene path that directory was relative too and textures silently went
+  // missing when lusdview ran from another folder. Anchor local files here.
+  if (!file.empty() && file.find("://") == std::string::npos) {
+    std::error_code ec;
+    const std::filesystem::path p(file);
+    if (p.is_relative() && std::filesystem::exists(p, ec)) {
+      const std::filesystem::path abs = std::filesystem::absolute(p, ec);
+      if (!ec) file = abs.lexically_normal().string();
+    }
+  }
+
 #if defined(__APPLE__)
   if (backendExplicit && backend == lusdview::Backend::GL) {
     LOGW("OpenGL is deprecated on macOS. Select --backend metal for native GPU rendering.");
