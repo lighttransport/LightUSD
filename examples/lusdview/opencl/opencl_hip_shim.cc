@@ -35,6 +35,7 @@
 #endif
 
 #include "hipew.h"
+#include "gpu_scene.hh"  // kRtMaxSampleBatch (Cam size)
 
 namespace {
 
@@ -267,13 +268,31 @@ std::string StripChunkMarkers(std::string s) {
 bool Translate(const std::string& rawSrc, std::string* out, std::vector<Param>* params,
                std::string* err) {
   const std::string src = StripChunkMarkers(rawSrc);
-  const std::string key = "extern \"C\" __global__ void trace(";
-  const size_t at = src.find(key);
+  // `extern "C" __global__ void [LU_TRACE_ATTR] trace(<params>){`; the
+  // attribute macro is CUDA/HIP-only and the parameter list may be the
+  // LU_TRACE_KPARAMS macro, whose #define body is spliced in here.
+  std::string key = "extern \"C\" __global__ void trace(";
+  size_t at = src.find(key);
+  if (at == std::string::npos) {
+    key = "extern \"C\" __global__ void LU_TRACE_ATTR trace(";
+    at = src.find(key);
+  }
   if (at == std::string::npos) { *err = "trace() entry point not found"; return false; }
   const size_t open = at + key.size();
   const size_t close = src.find("){", open);
   if (close == std::string::npos) { *err = "trace() signature not terminated"; return false; }
-  const std::string plist = src.substr(open, close - open);
+  std::string plist = src.substr(open, close - open);
+  if (Trim(plist) == "LU_TRACE_KPARAMS") {
+    const std::string def = "#define LU_TRACE_KPARAMS ";
+    const size_t d = src.find(def);
+    if (d == std::string::npos) { *err = "LU_TRACE_KPARAMS definition not found"; return false; }
+    plist.clear();
+    for (size_t i = d + def.size(); i < src.size(); ++i) {
+      if (src[i] == '\\' && i + 1 < src.size() && src[i + 1] == '\n') { ++i; continue; }
+      if (src[i] == '\n') break;
+      plist += src[i];
+    }
+  }
   params->clear();
   size_t start = 0;
   while (start <= plist.size()) {
@@ -281,7 +300,8 @@ bool Translate(const std::string& rawSrc, std::string* out, std::vector<Param>* 
     if (comma == std::string::npos) comma = plist.size();
     const std::string decl = Trim(plist.substr(start, comma - start));
     if (decl.find('*') != std::string::npos) params->push_back({Kind::Pointer, sizeof(cl_mem)});
-    else if (decl.compare(0, 4, "Cam ") == 0) params->push_back({Kind::Cam, 64 * sizeof(float)});
+    else if (decl.compare(0, 4, "Cam ") == 0)  // must match the host/kernel Cam
+      params->push_back({Kind::Cam, (68 + 2 * lusdview::kRtMaxSampleBatch) * sizeof(float)});
     else params->push_back({Kind::Scalar4, 4});
     start = comma + 1;
   }
@@ -500,8 +520,15 @@ hiprtcResult rCreateProgram(hiprtcProgram* prog, const char* src, const char*, i
   *prog = reinterpret_cast<hiprtcProgram>(p);
   return 0;
 }
-hiprtcResult rCompileProgram(hiprtcProgram prog, int, const char* const*) {
+hiprtcResult rCompileProgram(hiprtcProgram prog, int numOptions, const char* const* options) {
   Program* p = reinterpret_cast<Program*>(prog);
+  // The host selects the kernel stage and data layouts (-DLU_STAGE_*,
+  // -DLU_BVH_WIDE, -DLU_GRAPH_SLOTTED, ...) with -D options; OpenCL takes
+  // them verbatim. Other hiprtc flags (-ffast-math, -O3) don't apply.
+  std::string defines;
+  for (int i = 0; i < numOptions; ++i)
+    if (options && options[i] && std::strncmp(options[i], "-D", 2) == 0)
+      defines += std::string(" ") + options[i];
   if (!gContext || gCurrent < 0) { p->log = "OpenCL device not selected"; return 1; }
   Module* m = new Module();
   std::string cl_src, err;
@@ -534,6 +561,7 @@ hiprtcResult rCompileProgram(hiprtcProgram prog, int, const char* const*) {
   if (optimize && optimize[0]) disableOpt = optimize[0] == '0';
   if (disableOpt) opts += " -cl-opt-disable";
   if (const char* o = std::getenv("LUSDVIEW_OPENCL_OPTIONS")) opts = o;
+  opts += defines;
   std::fprintf(stderr, "[opencl] building trace for %s (%s) with \"%s\"\n", dev.name.c_str(),
                dev.platformName.c_str(), opts.c_str());
   e = cl.BuildProgram(m->program, 1, &dev.id, opts.c_str(), nullptr, nullptr);

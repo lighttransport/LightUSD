@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "hipew.h"
+#include "gpu_scene.hh"  // kRtMaxSampleBatch (Cam size)
 
 #if !__has_feature(objc_arc)
 #error "metal_hip_shim.mm must be compiled with -fobjc-arc"
@@ -103,15 +104,36 @@ std::string Trim(const std::string& s) {
 
 // Turn the CUDA/HIP trace() entry into an inline function plus a Metal kernel
 // that unpacks a constant argument struct. Returns false if not found.
+// The kernel's by-value Cam (must match the host's in hip_raytracer.cc).
+constexpr size_t kCamBytes = (68 + 2 * lusdview::kRtMaxSampleBatch) * sizeof(float);
+
 bool TranslateKernel(const std::string& src, std::string* msl, std::vector<Param>* params,
                      size_t* argBytes, std::string* err) {
-  const std::string key = "extern \"C\" __global__ void trace(";
-  const size_t at = src.find(key);
+  // `extern "C" __global__ void [LU_TRACE_ATTR] trace(<params>){`; the
+  // attribute macro is CUDA/HIP-only and the parameter list may be the
+  // LU_TRACE_KPARAMS macro, whose #define body is spliced in here.
+  std::string key = "extern \"C\" __global__ void trace(";
+  size_t at = src.find(key);
+  if (at == std::string::npos) {
+    key = "extern \"C\" __global__ void LU_TRACE_ATTR trace(";
+    at = src.find(key);
+  }
   if (at == std::string::npos) { *err = "trace() entry point not found"; return false; }
   const size_t open = at + key.size();
   const size_t close = src.find("){", open);
   if (close == std::string::npos) { *err = "trace() signature not terminated"; return false; }
-  const std::string plist = src.substr(open, close - open);
+  std::string plist = src.substr(open, close - open);
+  if (Trim(plist) == "LU_TRACE_KPARAMS") {
+    const std::string def = "#define LU_TRACE_KPARAMS ";
+    const size_t d = src.find(def);
+    if (d == std::string::npos) { *err = "LU_TRACE_KPARAMS definition not found"; return false; }
+    plist.clear();
+    for (size_t i = d + def.size(); i < src.size(); ++i) {
+      if (src[i] == '\\' && i + 1 < src.size() && src[i + 1] == '\n') { ++i; continue; }
+      if (src[i] == '\n') break;
+      plist += src[i];
+    }
+  }
   params->clear();
   size_t start = 0;
   while (start <= plist.size()) {
@@ -125,7 +147,7 @@ bool TranslateKernel(const std::string& src, std::string* msl, std::vector<Param
     while (nb > 0 && (std::isalnum(static_cast<unsigned char>(p.decl[nb - 1])) || p.decl[nb - 1] == '_')) --nb;
     p.name = p.decl.substr(nb);
     if (p.decl.find('*') != std::string::npos) { p.size = 8; p.align = 8; }
-    else if (p.decl.compare(0, 4, "Cam ") == 0) { p.size = 64 * sizeof(float); p.align = 4; }
+    else if (p.decl.compare(0, 4, "Cam ") == 0) { p.size = kCamBytes; p.align = 4; }
     else { p.size = 4; p.align = 4; }  // int / unsigned / float
     params->push_back(p);
     start = comma + 1;
@@ -144,7 +166,8 @@ bool TranslateKernel(const std::string& src, std::string* msl, std::vector<Param
       src.substr(close);
   std::string wrap = "\nstruct TraceArgs {\n";
   for (const Param& p : *params) wrap += "  " + p.decl + ";\n";
-  wrap += "};\nstatic_assert(sizeof(Cam) == 256, \"Cam layout\");\n";
+  wrap += "};\nstatic_assert(sizeof(Cam) == " + std::to_string(kCamBytes) +
+          ", \"Cam layout\");\n";
   wrap += "static_assert(sizeof(TraceArgs) == " + std::to_string(*argBytes) + ", \"TraceArgs layout\");\n";
   wrap += "kernel void trace(constant TraceArgs& a [[buffer(0)]],\n"
           "    uint3 tg [[threadgroup_position_in_grid]],\n"
@@ -284,7 +307,7 @@ hiprtcResult rCreateProgram(hiprtcProgram* prog, const char* src, const char*, i
   *prog = reinterpret_cast<hiprtcProgram>(p);
   return 0;
 }
-hiprtcResult rCompileProgram(hiprtcProgram prog, int, const char* const*) {
+hiprtcResult rCompileProgram(hiprtcProgram prog, int numOptions, const char* const* options) {
   Program* p = reinterpret_cast<Program*>(prog);
   Module* m = new Module();
   std::string msl, err;
@@ -298,6 +321,18 @@ hiprtcResult rCompileProgram(hiprtcProgram prog, int, const char* const*) {
     MTLCompileOptions* opts = [MTLCompileOptions new];
     opts.languageVersion = MTLLanguageVersion3_0;
     opts.mathMode = std::getenv("LUSDVIEW_METAL_FAST_MATH") ? MTLMathModeFast : MTLMathModeSafe;
+    // The host selects the kernel stage and data layouts with -DNAME[=VALUE]
+    // options (-DLU_STAGE_*, -DLU_BVH_WIDE, ...); other hiprtc flags don't apply.
+    NSMutableDictionary* macros = [NSMutableDictionary dictionary];
+    for (int i = 0; i < numOptions; ++i) {
+      if (!options || !options[i] || std::strncmp(options[i], "-D", 2) != 0) continue;
+      const std::string d = options[i] + 2;
+      const size_t eq = d.find('=');
+      const std::string name = d.substr(0, eq);
+      const std::string value = eq == std::string::npos ? "1" : d.substr(eq + 1);
+      macros[@(name.c_str())] = @(value.c_str());
+    }
+    opts.preprocessorMacros = macros;
     NSError* e = nil;
     id<MTLLibrary> lib = [gDevice newLibraryWithSource:@(msl.c_str()) options:opts error:&e];
     if (!lib) {
