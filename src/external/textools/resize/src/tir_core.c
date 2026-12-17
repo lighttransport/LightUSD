@@ -414,6 +414,7 @@ tir_result tir_sampler_create(const tir_allocator *a, int src_w, int src_h,
 
         s->premult = premult;
         s->already_premult = (o.alpha == TIR_ALPHA_PREMULTIPLIED);
+        s->premult_in = premult && !o.input_premultiplied;
         s->hicomp_ch = hicomp_ch;
         s->ar_strength = ar_strength;
         /* highlight compression clamps negatives to 0 after expand -- but only

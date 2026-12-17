@@ -89,6 +89,21 @@ static tp_result tp_surface_alloc(const tir_allocator *a, tp_surface *s, int w,
 /* Level 0 is the authored image: a straight type-convert, no resample. */
 static void tp_copy_base(const tir_image_view *src, tp_surface *dst) {
     int x, y, c;
+    if (src->type == TIR_U8 && src->channels == dst->channels) {
+        /* 256 possible inputs: a table of the same v/255.0f quotients gives
+         * identical floats without a type switch and divide per sample. */
+        float lut[256];
+        const size_t n = (size_t)dst->width * (size_t)dst->channels;
+        const size_t sstride = src->row_stride_bytes ? src->row_stride_bytes : n;
+        size_t i;
+        for (i = 0; i < 256; ++i) lut[i] = (float)(uint8_t)i / 255.0f;
+        for (y = 0; y < dst->height; ++y) {
+            const uint8_t *srow = (const uint8_t *)src->data + (size_t)y * sstride;
+            float *drow = (float *)((uint8_t *)dst->data + (size_t)y * dst->stride);
+            for (i = 0; i < n; ++i) drow[i] = lut[srow[i]];
+        }
+        return;
+    }
     for (y = 0; y < dst->height; ++y) {
         float *drow = (float *)((uint8_t *)dst->data + (size_t)y * dst->stride);
         for (x = 0; x < dst->width; ++x)
@@ -261,6 +276,18 @@ tp_result tp_build_mips(const tir_allocator *a, const tir_image_view *faces,
                         lin_base[o + 2] = tp_srgb_to_linear(tp_read_sample(base, bx, by, 2));
                         lin_base[o + 3] = tp_read_sample(base, bx, by, 3);
                     }
+                /* Every level resamples lin_base, and tir would premultiply
+                 * each of its rows again per level: do it once here (the same
+                 * rgb*a) and tell tir the input is already premultiplied. */
+                if (opt->alpha == TIR_ALPHA_PREMULTIPLY) {
+                    size_t k, np = (size_t)base->width * (size_t)base->height;
+                    for (k = 0; k < np; ++k) {
+                        float al = lin_base[k * 4 + 3];
+                        lin_base[k * 4 + 0] *= al;
+                        lin_base[k * 4 + 1] *= al;
+                        lin_base[k * 4 + 2] *= al;
+                    }
+                }
             }
             if (rough_op) {
                 int bx, by, bc;
@@ -332,6 +359,7 @@ tp_result tp_build_mips(const tir_allocator *a, const tir_image_view *faces,
                     /* Filter in linear light (forces from-base). */
                     srcv = *base;
                     srcv.data = lin_base;
+                    topt.input_premultiplied = (opt->alpha == TIR_ALPHA_PREMULTIPLY);
                     srcv.channels = channels;
                     srcv.type = TIR_F32;
                     srcv.row_stride_bytes = 0;
