@@ -1146,18 +1146,24 @@ struct DrawTextureCPU {
 // chain generated from `image`) filters in the override's space. Returns false
 // when the source cannot be converted (non-RGBA8 payloads, UDIM, Ptex, final
 // compressed, or larger than `maxBytes`); callers keep the per-sample fallback.
-inline bool MaterialXBuildTransferOverrideTexture(const DrawTextureCPU& src,
-                                                  int correction,
-                                                  size_t maxBytes,
-                                                  DrawTextureCPU* out) {
-  if (!out || correction == 0 || src.isUdim || src.compressedFinal ||
+inline bool MaterialXTransferOverrideEligible(const DrawTextureCPU& src,
+                                              int correction, size_t maxBytes) {
+  if (correction == 0 || src.isUdim || src.compressedFinal ||
       src.ptexMipLevels > 1 || src.image.width <= 0 || src.image.height <= 0 ||
       src.image.channels != 4) {
     return false;
   }
   const size_t count = static_cast<size_t>(src.image.width) *
                        static_cast<size_t>(src.image.height);
-  if (src.image.data.size() != count * 4u || count * 4u > maxBytes) return false;
+  return src.image.data.size() == count * 4u && count * 4u <= maxBytes;
+}
+
+// Decode, correction and encode act on each channel alone with the same
+// function, so the per-texel result is a function of one 8-bit value: a
+// 256-entry table computed by the same float operations gives the same
+// bytes as converting every texel (a 4K map was ~100M powf calls).
+inline void MaterialXTransferOverrideLut(bool srcSrgb, int correction,
+                                         uint8_t lut[256]) {
   auto decode = [](float x) {
     return x <= 0.04045f ? x / 12.92f : std::pow((x + 0.055f) / 1.055f, 2.4f);
   };
@@ -1166,29 +1172,61 @@ inline bool MaterialXBuildTransferOverrideTexture(const DrawTextureCPU& src,
     return x <= 0.0031308f ? 12.92f * x
                            : 1.055f * std::pow(x, 1.0f / 2.4f) - 0.055f;
   };
-  // Decode, correction and encode act on each channel alone with the same
-  // function, so the per-texel result is a function of one 8-bit value: a
-  // 256-entry table computed by the same float operations gives the same
-  // bytes as converting every texel (a 4K map was ~100M powf calls).
-  uint8_t lut[256];
   for (int v = 0; v < 256; ++v) {
     const float raw = static_cast<float>(v) / 255.0f;
-    const float x = src.srgb ? decode(raw) : raw;
+    const float x = srcSrgb ? decode(raw) : raw;
     float rgb[3] = {x, x, x};
     MaterialXGraphCorrectSampleTransfer(rgb, correction);
     lut[v] = static_cast<uint8_t>(encode(rgb[0]) * 255.0f + 0.5f);
   }
-  *out = src;
-  out->mipImages.clear();
-  out->rgba16.clear();  // the override applies to the 8-bit texels only
+}
+
+// Everything of the derived texture except its texels: a copy of `src`
+// without image.data (left empty), mips or 16-bit texels.
+inline void MaterialXTransferOverrideHeader(const DrawTextureCPU& src,
+                                            int correction,
+                                            DrawTextureCPU* out) {
+  DrawTextureCPU& s = const_cast<DrawTextureCPU&>(src);
+  std::vector<uint8_t> texels;
+  std::vector<uint16_t> texels16;
+  std::vector<light3d::Image> mips;
+  texels.swap(s.image.data);
+  texels16.swap(s.rgba16);
+  mips.swap(s.mipImages);
+  *out = s;
+  texels.swap(s.image.data);
+  texels16.swap(s.rgba16);
+  mips.swap(s.mipImages);
   out->srgb = true;
   out->assetIdentifier = src.assetIdentifier + "#cs" + std::to_string(correction);
-  uint8_t* px = out->image.data.data();
-  for (size_t i = 0; i < count; ++i, px += 4) {
-    px[0] = lut[px[0]];
-    px[1] = lut[px[1]];
-    px[2] = lut[px[2]];
+}
+
+// The derived texels: RGB through `lut`, alpha unchanged.
+inline void MaterialXTransferOverrideTexels(const uint8_t* src, size_t count,
+                                            const uint8_t lut[256],
+                                            uint8_t* dst) {
+  for (size_t i = 0; i < count; ++i, src += 4, dst += 4) {
+    dst[0] = lut[src[0]];
+    dst[1] = lut[src[1]];
+    dst[2] = lut[src[2]];
+    dst[3] = src[3];
   }
+}
+
+inline bool MaterialXBuildTransferOverrideTexture(const DrawTextureCPU& src,
+                                                  int correction,
+                                                  size_t maxBytes,
+                                                  DrawTextureCPU* out) {
+  if (!out || !MaterialXTransferOverrideEligible(src, correction, maxBytes))
+    return false;
+  const size_t count = static_cast<size_t>(src.image.width) *
+                       static_cast<size_t>(src.image.height);
+  uint8_t lut[256];
+  MaterialXTransferOverrideLut(src.srgb, correction, lut);
+  MaterialXTransferOverrideHeader(src, correction, out);
+  out->image.data.resize(count * 4u);
+  MaterialXTransferOverrideTexels(src.image.data.data(), count, lut,
+                                  out->image.data.data());
   return true;
 }
 

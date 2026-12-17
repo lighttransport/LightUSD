@@ -3736,8 +3736,17 @@ struct CoreTexCache {
     std::shared_ptr<std::pair<bool, tydn::TextureDecoder::Pending>> result;
     std::future<void> done;
   };
+  // MaterialX transfer-override textures being built on the pool. Their
+  // slots are only read once settled; the source texels they read stay put
+  // (a vector's buffer survives the textures vector reallocating).
+  struct DerivedBuild {
+    int id = -1;
+    std::shared_ptr<DrawTextureCPU> tex;
+    std::future<void> done;
+  };
   std::unique_ptr<Pool> pool;
   std::deque<PendingDecode> pending;
+  std::vector<DerivedBuild> derivedBuilds;
   DrawScene* draw = nullptr;
 };
 
@@ -3774,13 +3783,40 @@ void SettleCoreTextures(CoreTexCache& tc, int upTo = -1) {
     dt.isHDR = !dt.hdrRGB.empty();
     dt.srgb = srgb;
     for (const auto& [derivedId, correction, maxBytes] : p.derived) {
-      DrawTextureCPU derived;
-      if (MaterialXBuildTransferOverrideTexture(
-              tc.draw->textures[static_cast<size_t>(p.idx)], correction,
-              maxBytes, &derived))
-        tc.draw->textures[static_cast<size_t>(derivedId)] = std::move(derived);
+      const DrawTextureCPU& src = tc.draw->textures[static_cast<size_t>(p.idx)];
+      if (!MaterialXTransferOverrideEligible(src, correction, maxBytes))
+        continue;
+      // Copying and converting a large texture is memory-bound: run it on
+      // the pool and install it when settled.
+      CoreTexCache::DerivedBuild b;
+      b.id = derivedId;
+      b.tex = std::make_shared<DrawTextureCPU>();
+      MaterialXTransferOverrideHeader(src, correction, b.tex.get());
+      const size_t count = static_cast<size_t>(src.image.width) *
+                           static_cast<size_t>(src.image.height);
+      auto task = std::make_shared<std::packaged_task<void()>>(
+          [tex = b.tex, from = src.image.data.data(), count,
+           srgb = src.srgb, correction = correction] {
+            uint8_t lut[256];
+            MaterialXTransferOverrideLut(srgb, correction, lut);
+            tex->image.data.resize(count * 4u);
+            MaterialXTransferOverrideTexels(from, count, lut,
+                                            tex->image.data.data());
+          });
+      b.done = task->get_future();
+      if (tc.pool) tc.pool->submit([task] { (*task)(); });
+      else (*task)();
+      tc.derivedBuilds.push_back(std::move(b));
     }
     if (tc.progress) tc.progress->texturesDone.fetch_add(1);
+  }
+  // Install finished override textures up to `upTo` (all when -1).
+  auto& builds = tc.derivedBuilds;
+  for (auto it = builds.begin(); it != builds.end();) {
+    if (upTo >= 0 && it->id > upTo) { ++it; continue; }
+    it->done.wait();
+    tc.draw->textures[static_cast<size_t>(it->id)] = std::move(*it->tex);
+    it = builds.erase(it);
   }
 }
 
