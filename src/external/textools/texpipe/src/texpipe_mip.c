@@ -204,6 +204,10 @@ tp_result tp_build_mips(const tir_allocator *a, const tir_image_view *faces,
         const tir_image_view *base = &faces[face];
         tir_image_view src_base = *base;
         float *base3 = NULL, *lin_base = NULL, *sq_base = NULL;
+        /* sRGB-aware FROM_PREVIOUS: the previous level's linear-light result
+         * (before re-encoding to sRGB), resampled for the next level. */
+        float *lin_prev = NULL;
+        int lin_prev_w = 0, lin_prev_h = 0;
         int srgb_aware = 0, rough_op = 0;
         float base_coverage = 0.0f;
         int do_coverage = (opt->content == TP_CONTENT_ALPHA_TESTED &&
@@ -315,6 +319,7 @@ tp_result tp_build_mips(const tir_allocator *a, const tir_image_view *faces,
                 tp_dealloc(a, base3);
                 tp_dealloc(a, lin_base);
                 tp_dealloc(a, sq_base);
+                tp_dealloc(a, lin_prev);
                 tp_mip_chain_free(a, out);
                 return pr;
             }
@@ -355,8 +360,17 @@ tp_result tp_build_mips(const tir_allocator *a, const tir_image_view *faces,
                  * map it in place (Toksvig). */
                 topt.normal_length_out = rough;
 
-                if (srgb_aware) {
-                    /* Filter in linear light (forces from-base). */
+                if (srgb_aware && lin_prev) {
+                    /* Filter in linear light from the previous level. */
+                    srcv = *base;
+                    srcv.data = lin_prev;
+                    srcv.width = lin_prev_w;
+                    srcv.height = lin_prev_h;
+                    srcv.channels = channels;
+                    srcv.type = TIR_F32;
+                    srcv.row_stride_bytes = 0;
+                } else if (srgb_aware) {
+                    /* Filter in linear light from the base. */
                     srcv = *base;
                     srcv.data = lin_base;
                     topt.input_premultiplied = (opt->alpha == TIR_ALPHA_PREMULTIPLY);
@@ -374,8 +388,28 @@ tp_result tp_build_mips(const tir_allocator *a, const tir_image_view *faces,
                 tr = tir_resize(a, &srcv, &dstv, &topt);
                 if (!TIR_OK(tr)) {
                     tp_dealloc(a, base3);
+                    tp_dealloc(a, lin_prev);
                     tp_mip_chain_free(a, out);
                     return TP_ERROR_UNSUPPORTED;
+                }
+                if (srgb_aware && opt->mip_source == TP_MIP_FROM_PREVIOUS &&
+                    level + 1 < num_levels) {
+                    /* Keep this level's raw linear result as the next source;
+                     * on allocation failure the next level falls back to
+                     * the base. */
+                    size_t nb = (size_t)w * (size_t)h * 4 * sizeof(float);
+                    float *cur = (float *)tp_alloc(a, nb);
+                    if (cur) {
+                        int yy;
+                        for (yy = 0; yy < h; ++yy)
+                            memcpy(cur + (size_t)yy * w * 4,
+                                   (uint8_t *)s->data + (size_t)yy * s->stride,
+                                   (size_t)w * 4 * sizeof(float));
+                    }
+                    tp_dealloc(a, lin_prev);
+                    lin_prev = cur;
+                    lin_prev_w = w;
+                    lin_prev_h = h;
                 }
                 if (do_coverage)
                     tp_alpha_scale_to_coverage(s, base_coverage,
@@ -455,6 +489,7 @@ tp_result tp_build_mips(const tir_allocator *a, const tir_image_view *faces,
         tp_dealloc(a, base3);
         tp_dealloc(a, lin_base);
         tp_dealloc(a, sq_base);
+        tp_dealloc(a, lin_prev);
     }
 
     /* Cube seam fixup: make face borders bit-identical per mip level, after all

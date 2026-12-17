@@ -1102,3 +1102,23 @@ Gold and bubblegum (ACEScg EXR walls/floor) change by 0.2% mean, max 0.004 /
 0.037, and run 2-3% slower on CUDA (8-byte texels, trilinear over the new
 mips). A 16-bit PNG emissive test reads 300/65535 where the old path read the
 rounded 1/255.
+
+### Faster mip chains (2026-12-17)
+
+Full stress scene load, HIP, this machine, wall time to the first image:
+
+| build | load |
+|---|---|
+| before (`38280c75a` + mesh-build reserves) | 87.2 s |
+| exact mip speedups (`351db28cb`) | 76.7–77.8 s |
+| + `LUSDVIEW_MIP_FROM_PREVIOUS=1` | 68.0 s |
+
+- **Exact speedups (default):** sRGB colour chains filter every level from
+  the full linear base. The 8-bit base now converts through a table, the
+  linear base is premultiplied once instead of per level
+  (`tir_options.input_premultiplied`), and border windows use SSE2 across
+  the four channels. Mips and images are byte-identical.
+- **`LUSDVIEW_MIP_FROM_PREVIOUS=1` (opt-in):** builds each level from the
+  previous one (sRGB chains still filter in linear light). Chains build about
+  1.85x faster; level 1 is identical and deeper levels differ by about 0.003
+  on average (0–1 scale). Off by default so mips match the reference images.

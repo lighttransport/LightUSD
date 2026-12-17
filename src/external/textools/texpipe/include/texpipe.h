@@ -79,7 +79,9 @@ typedef enum tp_container {
 
 typedef enum tp_mip_source {
     TP_MIP_FROM_BASE = 0,     /* resample level 0 at each target size (default) */
-    TP_MIP_FROM_PREVIOUS = 1  /* resample the previous level (lower quality)    */
+    TP_MIP_FROM_PREVIOUS = 1  /* resample the previous level (faster, slightly
+                               * softer; sRGB-aware chains filter the previous
+                               * level in linear light) */
 } tp_mip_source;
 
 /* Texture projection. TP_PROJ_OCTA runs an octahedral fold-seam fixup per mip

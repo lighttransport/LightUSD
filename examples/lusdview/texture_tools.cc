@@ -48,6 +48,7 @@ void EncodeDomeLatlong(const float* equirectRgb, int width, int height,
 }  // namespace lusdview
 
 #if defined(LUSDVIEW_WITH_TEXTOOLS)
+#include <cstdlib>
 #include <cstring>
 #include <array>
 #include <thread>
@@ -465,6 +466,14 @@ bool TexToolsBuildMips(const light3d::Image& base, const TexUsage& usage,
     opt.channel_op[c] = static_cast<tp_channel_op>(usage.channelOp[c]);
   }
   opt.threads = TexToolsThreads();
+  // LUSDVIEW_MIP_FROM_PREVIOUS=1: build each level from the previous one
+  // instead of from the base (about 2x faster chains, slightly softer deep
+  // levels). Off by default so mips match the reference images.
+  static const bool kMipFromPrevious = [] {
+    const char* e = std::getenv("LUSDVIEW_MIP_FROM_PREVIOUS");
+    return e && e[0] && std::strcmp(e, "0") != 0;
+  }();
+  if (kMipFromPrevious) opt.mip_source = TP_MIP_FROM_PREVIOUS;
 
   tir_image_view baseView{const_cast<uint8_t*>(base.data.data()), base.width,
                           base.height, 4, TIR_U8, 0};
