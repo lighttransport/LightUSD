@@ -734,6 +734,21 @@ if(UNIX AND NOT APPLE AND TARGET lusdview)
                        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
                                   LABELS "lusdview;camera;hip")
 
+  # Only builds with the OpenCL path tracer (LUSDVIEW_WITH_OPENCL_RT, default ON).
+  if(LUSDVIEW_WITH_OPENCL_RT)
+  add_test(
+    NAME lusdview-opencl-render
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>"
+            "ASSET=${PROJECT_SOURCE_DIR}/models/suzanne-pbr.usda"
+            ${LIGHTUSD_BASH_CMD}
+            "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-opencl-render.sh"
+  )
+  set_tests_properties(lusdview-opencl-render
+                       PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+                                  LABELS "lusdview;gpu;opencl")
+  endif()
+
   if(LUSDR_PYTHON)
     add_test(
       NAME lusdview-hip-glass-absorption
