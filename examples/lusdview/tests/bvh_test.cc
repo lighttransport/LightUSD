@@ -230,6 +230,125 @@ static void Run(bool sah) {
       }
     }
   }
+  // RDNA4 BVH8 copy, decoded on the CPU with the hardware's quantization
+  // rules: every triangle sits in exactly one primitive node, child boxes
+  // contain their subtrees, and the closest hits match brute force.
+  {
+    std::vector<float> leafTris(size_t(n) * 9);  // tris in leaf order, as lusdview keeps them
+    for (int i = 0; i < n; ++i)
+      std::memcpy(&leafTris[size_t(i) * 9], &tris[size_t(idx[i]) * 9], 9 * sizeof(float));
+    std::vector<lusdview::HwBvh8Node> h8;
+    h8.push_back(lusdview::HwBvh8Node{});  // nonzero base offset
+    const int r8 = lusdview::AppendHwBvh8(wide, wroot, leafTris.data(), &h8);
+    CHECK(r8 == 1);
+    struct Kid { float lo[3], hi[3]; uint32_t id; };
+    const auto bits = [](uint32_t u) { float f; std::memcpy(&f, &u, 4); return f; };
+    const auto decode = [&](const lusdview::HwBvh8Node& nd, Kid* kids) {
+      const int nk = int(nd.w[6] >> 28) + 1;
+      float org[3], ext[3];
+      for (int k = 0; k < 3; ++k) {
+        org[k] = bits(nd.w[3 + k]);
+        ext[k] = bits(((nd.w[6] >> (8 * k)) & 0xffu) << 23);
+      }
+      uint32_t nextInt = nd.w[0], nextPrim = nd.w[1];
+      for (int i = 0; i < nk; ++i) {
+        const uint32_t* c = &nd.w[8 + i * 3];
+        const uint32_t q[6] = {c[0] & 0xfffu, (c[0] >> 12) & 0xfffu, c[1] & 0xfffu,
+                               (c[1] >> 12) & 0xfffu, c[2] & 0xfffu, (c[2] >> 12) & 0xfffu};
+        for (int k = 0; k < 3; ++k) {
+          kids[i].lo[k] = org[k] + float(q[k]) * ext[k] / 4096.0f;
+          kids[i].hi[k] = org[k] + float(q[k + 3] + 1) * ext[k] / 4096.0f;
+        }
+        const uint32_t type = (c[2] >> 24) & 0xfu;
+        if (type == lusdview::kHwBvh8Box) { kids[i].id = nextInt | type; nextInt += 16; }
+        else { kids[i].id = nextPrim; nextPrim += 16; }
+      }
+      return nk;
+    };
+    // A primitive node's triangles: (first, second or -1), from the ids
+    // written before the indices midpoint (pair: geo1 geo0 prim0 prim1).
+    const auto primTris = [&](const lusdview::HwBvh8Node& nd, int* t0, int* t1) {
+      const bool pair = ((nd.w[31] >> (32 - 29 + 3)) & 0xfu) == 3u;  // tri1_v0_index (bit 998)
+      const uint32_t mid = (((52 + 31) / 32 * 32) / 8 + 9 * 2 * 4 + 2 * 4) * 8;
+      const auto read28 = [&](uint32_t bit) {
+        const uint64_t lo = nd.w[bit / 32], hi = bit / 32 + 1 < 32 ? nd.w[bit / 32 + 1] : 0;
+        return int(((lo | (hi << 32)) >> (bit % 32)) & 0xfffffffu);
+      };
+      *t0 = read28(mid);
+      *t1 = pair ? read28(mid + 28) : -1;
+    };
+    std::vector<int> seen8(size_t(n), 0);
+    std::vector<uint32_t> s8{lusdview::HwBvh8Id(r8, lusdview::kHwBvh8Box)};
+    while (!s8.empty()) {
+      const uint32_t id = s8.back();
+      s8.pop_back();
+      const lusdview::HwBvh8Node& nd = h8[id >> 4];
+      if ((id & 15u) != lusdview::kHwBvh8Box) {
+        int t0, t1;
+        primTris(nd, &t0, &t1);
+        CHECK(t0 >= 0 && t0 < n);
+        ++seen8[size_t(t0)];
+        if (t1 >= 0) { CHECK(t1 < n); ++seen8[size_t(t1)]; }
+        continue;
+      }
+      Kid kids[8];
+      const int nk = decode(nd, kids);
+      for (int i = 0; i < nk; ++i) {
+        CHECK((kids[i].id >> 4) > (id >> 4) && (kids[i].id >> 4) < h8.size());
+        if ((kids[i].id & 15u) != lusdview::kHwBvh8Box) {
+          int t0, t1;
+          primTris(h8[kids[i].id >> 4], &t0, &t1);
+          for (int tt : {t0, t1}) {
+            if (tt < 0) continue;
+            for (int v = 0; v < 3; ++v)
+              for (int k = 0; k < 3; ++k) {
+                const float x = leafTris[size_t(tt) * 9 + size_t(v) * 3 + size_t(k)];
+                CHECK(x >= kids[i].lo[k] && x <= kids[i].hi[k]);
+              }
+          }
+        }
+        s8.push_back(kids[i].id);
+      }
+    }
+    for (int i = 0; i < n; ++i) CHECK(seen8[size_t(i)] == 1);
+    std::mt19937 rng3(11u);
+    int m8 = 0;
+    for (int r = 0; r < 2000; ++r) {
+      float o[3] = {U(rng3) * 5.0f, U(rng3) * 5.0f, U(rng3) * 1.0f}, d[3] = {U(rng3), U(rng3), U(rng3)};
+      const float len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+      for (float& x : d) x /= len;
+      const float tmax = (r & 1) ? 0.3f : 1e30f;
+      float best = tmax, t;
+      int bestTri = -1;
+      for (int i = 0; i < n; ++i)
+        if (HitTri(&leafTris[size_t(i) * 9], o, d, 1e-4f, best, &t)) { best = t; bestTri = i; }
+      float hb = tmax;
+      int hTri = -1;
+      std::vector<uint32_t> hs{lusdview::HwBvh8Id(r8, lusdview::kHwBvh8Box)};
+      while (!hs.empty()) {
+        const uint32_t id = hs.back();
+        hs.pop_back();
+        const lusdview::HwBvh8Node& nd = h8[id >> 4];
+        if ((id & 15u) != lusdview::kHwBvh8Box) {
+          int ts[2];
+          primTris(nd, &ts[0], &ts[1]);
+          for (int tt : ts)
+            if (tt >= 0 && HitTri(&leafTris[size_t(tt) * 9], o, d, 1e-4f, hb, &t)) { hb = t; hTri = tt; }
+          continue;
+        }
+        Kid kids[8];
+        const int nk = decode(nd, kids);
+        for (int i = 0; i < nk; ++i) {
+          Node bx{};
+          for (int k = 0; k < 3; ++k) { bx.bmin[k] = kids[i].lo[k]; bx.bmax[k] = kids[i].hi[k]; }
+          if (BoxHit(bx, o, d, hb)) hs.push_back(kids[i].id);
+        }
+      }
+      CHECK(hTri == bestTri);
+      m8 += hTri >= 0;
+    }
+    CHECK(m8 > 100);
+  }
   // A leaf root becomes one node whose two children are that leaf.
   std::vector<Node> one(1);
   one[0] = nodes[size_t(root)];
@@ -242,7 +361,7 @@ static void Run(bool sah) {
   CHECK(lusdview::AppendHwBox4(w1, 0, &h1) == 0 && h1.size() == 1);
   CHECK(h1[0].child[0] == (lusdview::kHwBox4Leaf | uint32_t((8 << 2) | 2)) &&
         h1[0].child[1] == lusdview::kHwBox4None);
-  std::printf("%s BVH: %zu nodes, %d/2000 rays hit, matches brute force; compact and 4-wide hardware copies ok\n",
+  std::printf("%s BVH: %zu nodes, %d/2000 rays hit, matches brute force; compact, 4-wide and BVH8 hardware copies ok\n",
               sah ? "SAH" : "median", nodes.size(), hits);
 }
 

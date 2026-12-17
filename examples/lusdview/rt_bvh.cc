@@ -3,6 +3,7 @@
 #include "rt_bvh.hh"
 
 #include <cmath>
+#include <cstring>
 
 #include <algorithm>
 #include <future>
@@ -443,6 +444,249 @@ int AppendHwBox4(const std::vector<WNode>& wide, int root, std::vector<HwBox4Nod
         if (code == kHwBox4None) return -1;
         hn.child[i] = code;
       }
+    }
+  }
+  return first;
+}
+
+namespace {
+
+// Node encoding below follows Mesa RADV's GFX12 encoder
+// (src/amd/vulkan/bvh/encode.h, MIT licence): its bit writer, box-child
+// quantization and uncompressed single/pair triangle node.
+struct Bvh8BitWriter {
+  uint32_t* d;
+  uint32_t off = 0, temp = 0, count = 0, total = 0;
+  void Write(uint32_t data, uint32_t bits) {
+    total += bits;
+    if (count + bits >= 32) {
+      temp |= data << count;
+      d[off++] = temp;
+      bits -= 32 - count;
+      data = count == 0 ? 0 : (data >> (32 - count));
+      temp = 0;
+      count = 0;
+    }
+    if (bits) temp |= data << count;
+    count += bits;
+  }
+  void SkipTo(uint32_t target) {
+    if (target <= total + 32) {
+      Write(0, target - total);
+      return;
+    }
+    if (count > 0) {
+      d[off] = temp;
+      temp = 0;
+    }
+    count = target % 32;
+    total = target;
+    off = target / 32;
+  }
+  void Finish() {
+    if (count > 0) d[off] = temp;
+  }
+};
+
+uint32_t FloatBits(float f) {
+  uint32_t u;
+  std::memcpy(&u, &f, 4);
+  return u;
+}
+
+// One or two triangles (`tri1` < 0 for one) as a primitive node.
+void EncodeBvh8Pair(const float* tris, int tri0, int tri1, HwBvh8Node* node) {
+  std::memset(node, 0, sizeof(*node));
+  Bvh8BitWriter b;
+  b.d = node->w;
+  const uint32_t mid = ((52 + 31) / 32 * 32) / 8 + 9 * 2 * 4 + 2 * 4;  // indices midpoint, bytes
+  b.Write(31, 5);  // x/y/z vertex bits - 1
+  b.Write(31, 5);
+  b.Write(31, 5);
+  b.Write(0, 5);   // trailing zero bits
+  b.Write(14, 4);  // geometry index base bits / 2
+  b.Write(14, 4);  // geometry index bits / 2
+  b.Write(0, 3);   // triangle pairs - 1
+  b.Write(0, 1);   // vertex type
+  b.Write(28, 5);  // primitive index base bits
+  b.Write(28, 5);  // primitive index bits
+  b.Write(mid * 8, 10);
+  const int ts[2] = {tri0, tri1};
+  for (int k = 0; k < (tri1 >= 0 ? 2 : 1); ++k)
+    for (int i = 0; i < 9; ++i) b.Write(FloatBits(tris[size_t(ts[k]) * 9 + size_t(i)]), 32);
+  if (tri1 >= 0) {
+    b.SkipTo(mid * 8 - 2 * 28);
+    b.Write(0, 28);  // geometry ids
+    b.Write(0, 28);
+    b.Write(uint32_t(tri0), 28);
+    b.Write(uint32_t(tri1), 28);
+  } else {
+    b.SkipTo(mid * 8 - 28);
+    b.Write(0, 28);
+    b.Write(uint32_t(tri0), 28);
+  }
+  b.SkipTo(32 * 32 - 29);
+  b.Write(1, 1);  // prim_range_stop
+  b.Write(0, 1);  // tri1 double sided
+  b.Write(tri1 >= 0 ? 1 : 0, 1);  // tri1 opaque
+  b.Write(tri1 >= 0 ? 3 : 0, 4);
+  b.Write(tri1 >= 0 ? 4 : 0, 4);
+  b.Write(tri1 >= 0 ? 5 : 0, 4);
+  b.Write(0, 1);  // tri0 double sided
+  b.Write(1, 1);  // tri0 opaque
+  b.Write(0, 4);
+  b.Write(1, 4);
+  b.Write(2, 4);
+  b.Finish();
+}
+
+struct Bvh8Slot {
+  float box[6];  // min xyz, max xyz
+  int ref;       // interior WNode index, or -1 for a primitive pair
+  int tri0, tri1;
+};
+
+void TriPairBox(const float* tris, int t0, int t1, float* box) {
+  for (int k = 0; k < 3; ++k) {
+    box[k] = INFINITY;
+    box[k + 3] = -INFINITY;
+  }
+  const int ts[2] = {t0, t1};
+  for (int j = 0; j < 2; ++j) {
+    if (ts[j] < 0) continue;
+    const float* v = tris + size_t(ts[j]) * 9;
+    for (int i = 0; i < 3; ++i)
+      for (int k = 0; k < 3; ++k) {
+        box[k] = std::min(box[k], v[i * 3 + k]);
+        box[k + 3] = std::max(box[k + 3], v[i * 3 + k]);
+      }
+  }
+}
+
+// The 12-bit child box encoding of `box` inside a node at `origin` with
+// power-of-two `ext` per axis: min rounded down, max rounded up minus one.
+void EncodeBvh8Child(const float* origin, const float* ext, const float* box, uint32_t type,
+                     uint32_t* c) {
+  uint32_t q[6];
+  for (int k = 0; k < 3; ++k) {
+    const double lo = std::floor(double(box[k] - origin[k]) / double(ext[k]) * 4096.0);
+    const double hi = std::ceil(double(box[k + 3] - origin[k]) / double(ext[k]) * 4096.0) - 1.0;
+    q[k] = uint32_t(std::min(std::max(lo, 0.0), 4095.0));
+    q[k + 3] = uint32_t(std::min(std::max(hi, 0.0), 4095.0));
+  }
+  c[0] = q[0] | (q[1] << 12);
+  c[1] = q[2] | (q[3] << 12) | (0xffu << 24);  // cull mask
+  c[2] = q[4] | (q[5] << 12) | (type << 24) | (1u << 28);  // node size 1 x 128 B
+}
+
+}  // namespace
+
+int AppendHwBvh8(const std::vector<WNode>& wide, int root, const float* tris,
+                 std::vector<HwBvh8Node>* out) {
+  if (root < 0 || size_t(root) >= wide.size() || !tris) return -1;
+  const auto slotCost = [](const HwSlot& s) {
+    return s.ref >= 0 ? 1 : ((int(uint32_t(~s.ref) & 3u) + 1) + 1) / 2;
+  };
+  struct Task { int wnode, node; };
+  const int first = int(out->size());
+  out->push_back(HwBvh8Node{});
+  std::vector<Task> st{{root, first}};
+  while (!st.empty()) {
+    const Task t = st.back();
+    st.pop_back();
+    const WNode& w = wide[size_t(t.wnode)];
+    HwSlot slots[8];
+    int n = 0, used = 0;
+    slots[n++] = WideSlot(w, 0);
+    used += slotCost(slots[0]);
+    if (w.d[1] != w.d[0]) {  // a leaf root repeats its leaf
+      slots[n++] = WideSlot(w, 1);
+      used += slotCost(slots[1]);
+    }
+    for (;;) {
+      int open = -1;
+      float best = -1.0f;
+      for (int i = 0; i < n; ++i) {
+        if (slots[i].ref < 0) continue;
+        const WNode& c = wide[size_t(slots[i].ref)];
+        const int grow = slotCost(WideSlot(c, 0)) + slotCost(WideSlot(c, 1)) - 1;
+        if (used + grow <= 8 && HwSlotArea(slots[i]) > best) {
+          best = HwSlotArea(slots[i]);
+          open = i;
+        }
+      }
+      if (open < 0) break;
+      const WNode& c = wide[size_t(slots[open].ref)];
+      used += slotCost(WideSlot(c, 0)) + slotCost(WideSlot(c, 1)) - 1;
+      slots[open] = WideSlot(c, 0);
+      slots[n++] = WideSlot(c, 1);
+    }
+    // Interior children first, then one primitive child per triangle pair.
+    Bvh8Slot kids[8];
+    int nInt = 0, nPrim = 0;
+    for (int i = 0; i < n; ++i)
+      if (slots[i].ref >= 0) {
+        Bvh8Slot& k = kids[nInt++];
+        std::memcpy(k.box, slots[i].box, sizeof(k.box));
+        k.ref = slots[i].ref;
+        k.tri0 = k.tri1 = -1;
+      }
+    for (int i = 0; i < n; ++i) {
+      if (slots[i].ref >= 0) continue;
+      const uint32_t x = uint32_t(~slots[i].ref);
+      const int firstTri = int(x >> 2), cnt = int(x & 3u) + 1;
+      for (int j = 0; j < cnt; j += 2) {
+        Bvh8Slot& k = kids[nInt + nPrim++];
+        k.ref = -1;
+        k.tri0 = firstTri + j;
+        k.tri1 = j + 1 < cnt ? firstTri + j + 1 : -1;
+        if (k.tri1 >= (1 << 28)) return -1;
+        TriPairBox(tris, k.tri0, k.tri1, k.box);
+      }
+    }
+    const int nk = nInt + nPrim;
+    float origin[3], ext[3];
+    for (int k = 0; k < 3; ++k) {
+      for (int i = 0; i < nk; ++i) HwGrow(&kids[i].box[k], &kids[i].box[k + 3]);
+      float lo = INFINITY, hi = -INFINITY;
+      for (int i = 0; i < nk; ++i) {
+        lo = std::min(lo, kids[i].box[k]);
+        hi = std::max(hi, kids[i].box[k + 3]);
+      }
+      origin[k] = lo;
+      // Round the extent up to a power of two (never zero).
+      const float e = std::max(hi - lo, 1e-30f);
+      ext[k] = [](uint32_t u) { float f; std::memcpy(&f, &u, 4); return f; }(
+          (FloatBits(e) + 0x7fffffu) & 0x7f800000u);
+      // Guard the rounding of origin + ext against falling short of hi.
+      while (origin[k] + ext[k] < hi) ext[k] *= 2.0f;
+    }
+    const int intBase = int(out->size());
+    out->resize(out->size() + size_t(nInt));
+    const int primBase = int(out->size());
+    out->resize(out->size() + size_t(nPrim));
+    if (out->size() >= (size_t(1) << 28)) return -1;
+    for (int i = 0; i < nPrim; ++i)
+      EncodeBvh8Pair(tris, kids[nInt + i].tri0, kids[nInt + i].tri1, &(*out)[size_t(primBase + i)]);
+    HwBvh8Node& node = (*out)[size_t(t.node)];
+    std::memset(&node, 0, sizeof(node));
+    node.w[0] = HwBvh8Id(intBase, 0);
+    node.w[1] = HwBvh8Id(primBase, 0);
+    node.w[2] = 0xffffffffu;  // parent (unused)
+    for (int k = 0; k < 3; ++k) node.w[3 + k] = FloatBits(origin[k]);
+    node.w[6] = ((FloatBits(ext[0]) >> 23) & 0xffu) | (((FloatBits(ext[1]) >> 23) & 0xffu) << 8) |
+                (((FloatBits(ext[2]) >> 23) & 0xffu) << 16) | (uint32_t(nk - 1) << 28);
+    node.w[7] = 0x7f;  // no OBB
+    for (int i = 0; i < 8; ++i) {
+      uint32_t* c = &node.w[8 + i * 3];
+      if (i >= nk) {
+        c[0] = 0xffffffffu;
+        c[1] = 0xfffu;
+        c[2] = 0;
+        continue;
+      }
+      EncodeBvh8Child(origin, ext, kids[i].box, i < nInt ? kHwBvh8Box : 0u, c);
+      if (i < nInt) st.push_back({kids[i].ref, intBase + i});
     }
   }
   return first;
