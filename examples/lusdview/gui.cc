@@ -693,6 +693,13 @@ void Gui::drawDockspaceAndMenu() {
             "Off: hidden wireframe edges are occluded by surfaces.\n"
             "On: draw every edge through geometry (x-ray).");
       }
+      ImGui::MenuItem("Storm light units", nullptr, &stormLightUnits_);
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "On: light scene lights as Storm (usdrecord) and lusdrender do,\n"
+            "where a distant light of intensity 1 gives albedo * cos.\n"
+            "Off: physical units (diffuse albedo / pi), about pi times darker.");
+      }
       ImGui::Separator();
       if (ImGui::BeginMenu("Selection display")) {
         static const char* labels[] = {"Off", "Bounds only",
@@ -6741,6 +6748,7 @@ void Gui::renderViewportScene(FramePacket* packet) {
   p.cameraPos[1] = eye.y;
   p.cameraPos[2] = eye.z;
   p.exposure = cam_->exposure();
+  p.rasterLightScale = stormLightUnits_ ? 3.14159265358979f : 1.0f;
   p.materialXFrame = static_cast<float>(timeline_.current);
   p.materialXTime = static_cast<float>(timeline_.fps > 0.0
                                            ? timeline_.current / timeline_.fps
@@ -6911,6 +6919,7 @@ void Gui::renderViewportScene(FramePacket* packet) {
   std::memcpy(packet->proj, projM.m, sizeof(packet->proj));
   packet->cameraPos[0] = eye.x; packet->cameraPos[1] = eye.y; packet->cameraPos[2] = eye.z;
   packet->exposure = p.exposure;
+  packet->rasterLightScale = p.rasterLightScale;
   packet->materialXTime = p.materialXTime;
   packet->materialXFrame = p.materialXFrame;
   packet->cameraLens = p.cameraLens;

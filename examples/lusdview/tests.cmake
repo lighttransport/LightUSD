@@ -478,6 +478,17 @@ if(LUSDVIEW_REGISTER_TESTS)
           )
         set_tests_properties(lusdview-mcp-lusdrender PROPERTIES
           SKIP_RETURN_CODE 77 TIMEOUT 600)
+        # View > Storm light units: the raster preview lit in Storm's and
+        # lusdrender's units matches a lusdrender capture of the same view.
+        add_test(
+          NAME lusdview-light-units
+          COMMAND ${LUSDR_PYTHON}
+                  ${PROJECT_SOURCE_DIR}/tests/lusdview/check_light_units.py
+                  $<TARGET_FILE:lusdview>
+                  ${CMAKE_BINARY_DIR}/Testing/lusdview-light-units
+          )
+        set_tests_properties(lusdview-light-units PROPERTIES
+          SKIP_RETURN_CODE 77 TIMEOUT 600)
       endif()
     endif()
 

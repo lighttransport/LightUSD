@@ -2047,6 +2047,9 @@ int main(int argc, char** argv) {
     if (config.config.invertDolly) {
       app.setInvertDolly(*config.config.invertDolly);
     }
+    if (config.config.stormLightUnits) {
+      app.setStormLightUnits(*config.config.stormLightUnits);
+    }
     app.setRecentScenes(config.config.recentScenes);
     if (config.config.vulkanDevice && !vkDeviceExplicit) {
       devicePreference.vulkanDevice = *config.config.vulkanDevice;

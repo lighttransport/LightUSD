@@ -5174,6 +5174,8 @@ void ResolveCameraCore(RenderContext &ctx) {
     if (opt.look_ortho_height > 0.0f)
       SetOrthographic(ctx.camera, opt.look_ortho_height,
                       float(ctx.width) / float(std::max(height, 1)));
+    ctx.camera.shift_x = opt.look_shift_x;
+    ctx.camera.shift_y = opt.look_shift_y;
     ctx.height = height;
     return;
   }

@@ -57,6 +57,8 @@
 struct GLFWwindow;
 
 namespace lightusd {  class Stage;  }
+namespace lusdrender { struct ViewRequest; }
+
 namespace lusdview {
 
 // The orbit camera is shared with examples/lmetalview
@@ -175,6 +177,7 @@ class App
   void setPanSensitivity(float s) { camera_.setPanSensitivity(s); }
   void setDollySensitivity(float s) { camera_.setDollySensitivity(s); }
   void setInvertYaw(bool on) { camera_.setInvertYaw(on); }
+  void setStormLightUnits(bool on) { gui_.setStormLightUnits(on); }
   void setInvertDolly(bool on) { camera_.setInvertDolly(on); }
 
   // USD composition behavior for subsequent loads (set from CLI/config before
@@ -673,11 +676,12 @@ class App
   bool lusdrenderCapture_{false};
   std::vector<std::string> lusdrenderArgs_;
   int runLusdrenderCapture(const std::string& scene, const std::string& out);
-  // lusdrender command line for the current view (scene, time, camera).
-  std::vector<std::string> lusdrenderCommand(const std::string& scene,
-                                             const std::string& out, int w,
-                                             int h) const;
-  int runLusdrender(std::vector<std::string> args);
+  // lusdrender view request for the current view (scene, time, camera);
+  // defined only in lusdrender builds (LUSDVIEW_WITH_LUSDRENDER).
+  ::lusdrender::ViewRequest lusdrenderView(const std::string& scene,
+                                         const std::string& out, int w, int h,
+                                         bool usdrecordLook) const;
+  int runLusdrender(const ::lusdrender::ViewRequest& view);
   // Starts a worker render of the current view; asks for the output file
   // unless outPath is given. Returns an error message, or "" when started.
   std::string startLusdrenderRender(bool usdrecordLook,

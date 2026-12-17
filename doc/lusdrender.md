@@ -87,13 +87,35 @@ Either way each frame is byte-identical to a single `-timecode t` render
 
 Time-sampled `visibility` is evaluated at the frame time.
 
-## Free camera (`-lookAt`, `-fov`, `-orthoHeight`)
+## Rendering from another program (`lusdr_host.hh`)
+
+Link the `lusdrender_obj` CMake target and include `lusdr_host.hh`:
+
+- `lusdrender::Run(argc, argv, hooks)` runs lusdrender with a command line,
+  as its `main()` does. The hooks can adjust each stage's resolver
+  configuration, for example to add asset translators.
+- `lusdrender::RenderView(view, hooks)` renders a `ViewRequest`: scene and
+  output paths, size, time code, and either a scene camera or a free camera
+  (eye, target, up, field of view or orthographic height, lens shift). These
+  are applied as typed values, not as text; any other lusdrender options go
+  in `extra_args`.
+- `lusdrender::ViewCommandLine(view)` returns the equivalent command line,
+  which gives the same image with the CLI.
+
+Calls are serialized, because some renderer settings are process-wide.
+lusdview's File > Render with lusdrender and `--capture-backend lusdrender`
+use `RenderView`.
+
+## Free camera (`-lookAt`, `-fov`, `-orthoHeight`, `-lensShift`)
 
 `-lookAt EX,EY,EZ TX,TY,TZ [UX,UY,UZ]` places a perspective camera at the eye
 looking at the target, with an optional up vector (default +Y). `-fov DEG` sets
 its vertical field of view; without it the auto-fit field of view is used.
 `-orthoHeight H` makes it orthographic instead: H scene units tall, with the
-width from the image aspect. The free camera takes precedence over `-camera`
+width from the image aspect. `-lensShift SX,SY` shifts the lens by normalized
+filmback offsets (2 x apertureOffset / aperture, as for a UsdGeomCamera); SX
+0.5 moves the image content left by a quarter of its width. Both need
+`-lookAt`. The free camera takes precedence over `-camera`
 and `-autoframe`. Without `-height`, the image is 16:9. The MCP `set_camera`
 (with `ortho_height` for an orthographic camera) and `orbit` tools place the
 camera the same way.

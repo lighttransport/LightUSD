@@ -807,6 +807,8 @@ struct Options {
   // -orthoHeight H: the -lookAt camera is orthographic, H scene units tall
   // (width from the image aspect). 0 = perspective.
   float look_ortho_height{0.0f};
+  // -lensShift SX,SY: normalized filmback offsets of the -lookAt camera.
+  float look_shift_x{0.0f}, look_shift_y{0.0f};
   int width{960};
   int height{0};
   float fit_scale{1.8f};

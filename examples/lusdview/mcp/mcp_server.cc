@@ -89,9 +89,12 @@ json MCPServer::buildToolsList() const {
       "| bookmark_save {slot} | bookmark_load {slot} | focus_dof {focus the "
       "thin lens on the picked/selected object} | set "
       "{absolute target[3],yaw,pitch,distance}; get reads the full camera snapshot; "
-      "set_camera {camera} applies a rigid pose/projection snapshot.",
+      "set_camera {camera} applies a rigid pose/projection snapshot; "
+      "set_light_units {units: storm|physical} sets the raster preview's light "
+      "units (storm: as usdrecord and lusdrender, about pi times brighter).",
       {{"camera", {{"type", "object"}, {"description", "Camera snapshot returned by op=get"}}},
-       {"op", strProp("get | set_camera | orbit | pan | dolly | forward | backward | fit | home | isometric | front | back | right | left | top | bottom | bookmark_save | bookmark_load | focus_dof | set")},
+       {"op", strProp("get | set_camera | orbit | pan | dolly | forward | backward | fit | home | isometric | front | back | right | left | top | bottom | bookmark_save | bookmark_load | focus_dof | set | set_light_units")},
+       {"units", strProp("storm | physical (set_light_units)")},
        {"dx", numProp("pixels (orbit/pan)")},
        {"dy", numProp("pixels (orbit/pan)")},
        {"amount", numProp("dolly amount (+ zooms in)")},

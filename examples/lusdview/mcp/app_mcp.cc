@@ -1524,9 +1524,16 @@ json App::mcpViewport(const json& args, std::string& err) {
     camera_.setOrbit(tgt, args.value("yaw", camera_.yaw()),
                      args.value("pitch", camera_.pitch()),
                      args.value("distance", camera_.distance()));
+  } else if (op == "set_light_units") {
+    const std::string units = args.value("units", std::string());
+    if (units != "storm" && units != "physical") {
+      err = "set_light_units: units must be 'storm' or 'physical'";
+      return json::object();
+    }
+    gui_.setStormLightUnits(units == "storm");
   } else {
     err = "viewport: unknown op '" + op +
-          "' (orbit|pan|dolly|forward|backward|fit|home|isometric|front|back|right|left|top|bottom|bookmark_save|bookmark_load|focus_dof|set)";
+          "' (orbit|pan|dolly|forward|backward|fit|home|isometric|front|back|right|left|top|bottom|bookmark_save|bookmark_load|focus_dof|set|set_light_units)";
     return json::object();
   }
   // Effective projection after filmback conform, in OpenGL camera convention.
@@ -1552,7 +1559,8 @@ json App::mcpViewport(const json& args, std::string& err) {
               {"eye", vec3json(camera_.eye())},
               {"near", camera_.nearPlane()},
               {"far", camera_.farPlane()},
-              {"focus_distance", gui_.dofFocusDistance()}};
+              {"focus_distance", gui_.dofFocusDistance()},
+              {"light_units", gui_.stormLightUnits() ? "storm" : "physical"}};
 }
 
 json App::mcpLusdrender(const json& args, std::string& err) {

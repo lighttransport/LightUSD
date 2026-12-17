@@ -7,7 +7,9 @@ in process on a worker thread. This test renders through the tool, waits for
 the worker, and checks that the image is byte-identical to the returned
 command run through the lusdrender CLI. It also checks that a second render
 is refused while one is running, and that an orthographic viewer camera is
-rendered orthographic (-orthoHeight): doubling its height halves the object.
+rendered orthographic (-orthoHeight): doubling its height halves the object,
+and that a lens shift on the viewer camera is passed on (-lensShift): a shift
+of 0.25 moves the object by an eighth of the image width.
 
 usage: check_mcp_lusdrender.py LUSDVIEW LUSDRENDER MODEL OUTDIR
 Exits 77 (skip) when lusdview cannot start headless here.
@@ -110,6 +112,49 @@ def check_ortho(client, lusdrender, out):
     print(f"ok   [ortho] object {rows[6.0]} px at height 6, {rows[12.0]} px at 12")
 
 
+def object_center_x(path):
+    """Mean column of the object's pixels, or None without Pillow."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    image = Image.open(path).convert("RGB")
+    width, height = image.size
+    pixels = image.load()
+    background = pixels[0, 0]
+    cols = [x for y in range(height) for x in range(width)
+            if max(abs(a - b) for a, b in zip(pixels[x, y], background)) > 8]
+    return sum(cols) / len(cols) if cols else None
+
+
+def check_lens_shift(client, lusdrender, out):
+    """A lens-shifted free camera renders as in the viewport and the CLI."""
+    centers = {}
+    for shift in (0.0, 0.25):
+        camera = client.call("viewport", {"op": "get"})["camera"]
+        camera["projection"] = "perspective"
+        camera["shift"] = [shift, 0.0]
+        client.call("viewport", {"op": "set_camera", "camera": camera})
+        name = f"shift-{shift:g}"
+        render_and_compare(client, lusdrender, out, name, False)
+        command = client.call("lusdrender", {"op": "status"})["command"]
+        if shift and ("-lensShift" not in command or
+                      abs(float(command[command.index("-lensShift") + 1]
+                                .split(",")[0]) - shift) > 1e-6):
+            raise RuntimeError(f"{name}: lens shift not passed: {command}")
+        if not shift and "-lensShift" in command:
+            raise RuntimeError(f"{name}: unexpected -lensShift: {command}")
+        centers[shift] = object_center_x(out / f"{name}.view.png")
+    if centers[0.0] is None:
+        print("note: Pillow unavailable; lens shift offset not measured")
+        return
+    # A horizontal shift s moves the image by s half-widths (160 px here).
+    moved = centers[0.0] - centers[0.25]
+    if abs(moved - 0.25 * 160) > 6:
+        raise RuntimeError(f"lens shift moved the object {moved:.1f} px, expected 40")
+    print(f"ok   [shift] object moved {moved:.1f} px for shift 0.25")
+
+
 def main():
     if len(sys.argv) != 5:
         print(__doc__)
@@ -142,6 +187,7 @@ def main():
         print("ok   second render refused while busy" if refused
               else "note: renders finished before a second request could overlap")
         check_ortho(client, lusdrender, out)
+        check_lens_shift(client, lusdrender, out)
         return 0
     except RuntimeError as exc:
         print(f"FAIL: {exc}")

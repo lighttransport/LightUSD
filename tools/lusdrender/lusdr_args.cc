@@ -137,6 +137,8 @@ void PrintUsage(const char *prog) {
       << "  -fov DEG               Vertical field of view for -lookAt.\n"
       << "  -orthoHeight H         Make the -lookAt camera orthographic, H scene\n"
       << "                         units tall (width from the image aspect).\n"
+      << "  -lensShift SX,SY       Lens shift of the -lookAt camera (normalized\n"
+      << "                         filmback offsets, as UsdGeomCamera's).\n"
       << "  -assetBaseDir <dir>    Resolve relative assets from this directory.\n"
       << "  -renderSettings <path> Select a UsdRender RenderSettings prim.\n"
       << "  --aov <color|depth|worldNormal|geometricNormal|shadingNormal|eyeNormal|primId|materialId|mtlxNode:NAME|mtlxDiffuseWeight|mtlxSpecularWeight|mtlxCoatWeight|mtlxTransmissionWeight> capture (.pfm for data)\n"
@@ -584,6 +586,17 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
         return false;
       }
       opt->look_ortho_height = float(h);
+    }
+    OPT_MATCH(a == "-lensShift" || a == "--lensShift") {
+      const char *v = need_value(a.c_str());
+      float sx = 0.0f, sy = 0.0f;
+      if (!v || std::sscanf(v, "%f,%f", &sx, &sy) != 2 || !std::isfinite(sx) ||
+          !std::isfinite(sy)) {
+        std::cerr << "-lensShift takes SX,SY (normalized filmback offsets).\n";
+        return false;
+      }
+      opt->look_shift_x = sx;
+      opt->look_shift_y = sy;
     }
     OPT_MATCH(a == "-camera" || a == "--camera") {
       const char *v = need_value(a.c_str());
@@ -1613,8 +1626,9 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
     return false;
   }
 #endif
-  if (opt->look_ortho_height > 0.0f && !opt->look_at) {
-    std::cerr << "-orthoHeight needs -lookAt.\n";
+  if ((opt->look_ortho_height > 0.0f || opt->look_shift_x != 0.0f ||
+       opt->look_shift_y != 0.0f) && !opt->look_at) {
+    std::cerr << "-orthoHeight and -lensShift need -lookAt.\n";
     return false;
   }
   // Data AOVs are single-sample; only the look's implicit MSAA is waived.

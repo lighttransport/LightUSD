@@ -7342,76 +7342,80 @@ void App::logCapabilities() const {
        c.gpu_name.empty() ? "unknown" : c.gpu_name.c_str());
 }
 
-// Render `out` with lusdrender's CPU path, in process, from this viewer's
-// scene, camera, time code and capture size. The equivalent lusdrender command
-// line is logged, so the same image can be reproduced with the CLI.
-std::vector<std::string> App::lusdrenderCommand(const std::string& scene,
-                                                const std::string& out, int w,
-                                                int h) const {
-  auto num = [](double v) {
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%.9g", v);
-    return std::string(buf);
-  };
-  auto vec = [&](const light3d::Vec3& v) {
-    return num(v.x) + "," + num(v.y) + "," + num(v.z);
-  };
-  std::vector<std::string> args = {"lusdrender", scene, out,
-                                    "-w", std::to_string(w),
-                                    "-height", std::to_string(h),
-                                    "-timecode", num(animTime_)};
+#if defined(LUSDVIEW_WITH_LUSDRENDER)
+// The current view as a lusdrender request: scene, camera, time code and
+// capture size, rendered in process with lusdrender's CPU path. The
+// equivalent command line is logged, so the CLI reproduces the image.
+::lusdrender::ViewRequest App::lusdrenderView(const std::string& scene,
+                                            const std::string& out, int w,
+                                            int h, bool usdrecordLook) const {
+  ::lusdrender::ViewRequest view;
+  view.scene = scene;
+  view.output = out;
+  view.width = w;
+  view.height = h;
+  view.has_time = true;
+  view.time = animTime_;
+  view.usdrecord_look = usdrecordLook;
+  view.extra_args = lusdrenderArgs_;
   if (!cameraName_.empty()) {
-    args.insert(args.end(), {"-camera", cameraName_});
-  } else {
-    const light3d::Vec3 eye = camera_.eye();
-    const light3d::Mat4 v = camera_.view();
-    const light3d::Vec3 up{v.m[1], v.m[5], v.m[9]};
-    const light3d::Vec3 fwd{-v.m[2], -v.m[6], -v.m[10]};
-    const float dist = std::max(camera_.distance(), 1.0e-3f);
-    const light3d::Vec3 target{eye.x + fwd.x * dist, eye.y + fwd.y * dist,
-                               eye.z + fwd.z * dist};
-    // Vertical extent as the viewport draws it: proj().m[5] already includes
-    // any filmback conform scaling (1/tan(fovY/2), or 1/half-height when
-    // orthographic). The horizontal extent follows the capture's aspect.
-    const float m5 = std::max(camera_.proj(true).m[5], 1.0e-6f);
-    args.insert(args.end(), {"-lookAt", vec(eye), vec(target), vec(up)});
-    if (camera_.projection() == light3d::CameraProjection::Orthographic) {
-      double height = 2.0 / m5;
-      if (std::abs(height - camera_.orthographicHeight()) <
-          1.0e-6 * camera_.orthographicHeight())
-        height = camera_.orthographicHeight();  // no conform
-      args.insert(args.end(), {"-orthoHeight", num(height)});
-    } else {
-      double fov = 2.0 * std::atan(1.0 / m5) * 180.0 / 3.14159265358979323846;
-      if (std::abs(fov - camera_.fovYDeg()) < 1.0e-4) fov = camera_.fovYDeg();  // no conform
-      args.insert(args.end(), {"-fov", num(fov)});
-    }
+    view.camera = cameraName_;
+    return view;
   }
-  args.insert(args.end(), lusdrenderArgs_.begin(), lusdrenderArgs_.end());
-  return args;
+  const light3d::Vec3 eye = camera_.eye();
+  const light3d::Mat4 v = camera_.view();
+  const light3d::Vec3 up{v.m[1], v.m[5], v.m[9]};
+  const light3d::Vec3 fwd{-v.m[2], -v.m[6], -v.m[10]};
+  const float dist = std::max(camera_.distance(), 1.0e-3f);
+  view.free_camera = true;
+  const float e[3] = {eye.x, eye.y, eye.z};
+  const float t[3] = {eye.x + fwd.x * dist, eye.y + fwd.y * dist,
+                      eye.z + fwd.z * dist};
+  const float u[3] = {up.x, up.y, up.z};
+  std::copy(e, e + 3, view.eye);
+  std::copy(t, t + 3, view.target);
+  std::copy(u, u + 3, view.up);
+  // Vertical extent as the viewport draws it: proj().m[5] already includes
+  // any filmback conform scaling (1/tan(fovY/2), or 1/half-height when
+  // orthographic). The horizontal extent follows the capture's aspect.
+  const float m5 = std::max(camera_.proj(true).m[5], 1.0e-6f);
+  if (camera_.projection() == light3d::CameraProjection::Orthographic) {
+    float height = 2.0f / m5;
+    if (std::abs(height - camera_.orthographicHeight()) <
+        1.0e-6f * camera_.orthographicHeight())
+      height = camera_.orthographicHeight();  // no conform
+    view.ortho_height = height;
+  } else {
+    float fov = 2.0f * std::atan(1.0f / m5) * 180.0f / 3.14159265358979f;
+    if (std::abs(fov - camera_.fovYDeg()) < 1.0e-4f) fov = camera_.fovYDeg();  // no conform
+    view.fov_deg = fov;
+  }
+  view.lens_shift[0] = camera_.lensShiftX();
+  view.lens_shift[1] = camera_.lensShiftY();
+  return view;
 }
 
-int App::runLusdrender(std::vector<std::string> args) {
+int App::runLusdrender(const ::lusdrender::ViewRequest& view) {
   std::string cmd;
-  for (const std::string& a : args) cmd += (cmd.empty() ? "" : " ") + a;
+  for (const std::string& a : ::lusdrender::ViewCommandLine(view))
+    cmd += (cmd.empty() ? "" : " ") + a;
   LOGI("lusdrender capture: %s", cmd.c_str());
-#if defined(LUSDVIEW_WITH_LUSDRENDER)
-  std::vector<char*> argv;
-  for (std::string& a : args) argv.push_back(a.data());
-  argv.push_back(nullptr);
-  return lusdrender::Run(static_cast<int>(args.size()), argv.data());
-#else
-  LOGE("lusdrender: this lusdview was built without lusdrender");
-  return 2;
-#endif
+  return ::lusdrender::RenderView(view);
 }
+#endif
 
 int App::runLusdrenderCapture(const std::string& scene, const std::string& out) {
   int w = 0, h = 0;
   getRequestedWindowSize(&w, &h);
   if (w <= 0 || h <= 0) { w = 1024; h = 768; }
   camera_.setAspect(static_cast<float>(w) / static_cast<float>(h));
-  const int rc = runLusdrender(lusdrenderCommand(scene, out, w, h));
+#if defined(LUSDVIEW_WITH_LUSDRENDER)
+  const int rc = runLusdrender(lusdrenderView(scene, out, w, h, false));
+#else
+  (void)scene; (void)out;
+  LOGE("lusdrender: this lusdview was built without lusdrender");
+  const int rc = 2;
+#endif
   if (rc == 0) {
     reportCaptureWidth_ = w;
     reportCaptureHeight_ = h;
@@ -7457,8 +7461,9 @@ std::string App::startLusdrenderRender(bool usdrecordLook,
   if (w <= 0 || h <= 0) gui_.viewportPixelSize(&w, &h);
   if (w <= 0 || h <= 0) getRequestedWindowSize(&w, &h);
   if (w <= 0 || h <= 0) { w = 1024; h = 768; }
-  std::vector<std::string> args = lusdrenderCommand(loaded_.filepath, out, w, h);
-  if (usdrecordLook) args.push_back("-usdrecordLook");
+  const ::lusdrender::ViewRequest view =
+      lusdrenderView(loaded_.filepath, out, w, h, usdrecordLook);
+  const std::vector<std::string> args = ::lusdrender::ViewCommandLine(view);
   {
     std::lock_guard<std::mutex> lock(lusdrenderMu_);
     lusdrenderStatus_ = "Rendering " + std::to_string(w) + "x" +
@@ -7466,9 +7471,9 @@ std::string App::startLusdrenderRender(bool usdrecordLook,
     lusdrenderLastCommand_ = args;
   }
   lusdrenderBusy_.store(true);
-  lusdrenderThread_ = std::thread([this, args, out]() {
+  lusdrenderThread_ = std::thread([this, view, out]() {
     const auto t0 = std::chrono::steady_clock::now();
-    const int rc = runLusdrender(args);
+    const int rc = runLusdrender(view);
     const double sec = std::chrono::duration<double>(
                            std::chrono::steady_clock::now() - t0).count();
     char buf[64];

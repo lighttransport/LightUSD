@@ -346,6 +346,11 @@ class Gui {
   int wireframeMode() const { return wireCycle_; }
   bool wireXray() const { return wireXray_; }
   void setWireXray(bool on) { wireXray_ = on; }
+  // Raster preview light units: false = physical (diffuse albedo/pi *
+  // irradiance), true = Storm's and lusdrender's (a distant light of
+  // intensity 1 gives albedo * cos).
+  bool stormLightUnits() const { return stormLightUnits_; }
+  void setStormLightUnits(bool on) { stormLightUnits_ = on; }
   bool toggleWireXray() { wireXray_ = !wireXray_; return wireXray_; }
   void setCullEnabled(bool on) { cullEnabled_ = on; }
   // Offload per-instance culling to a worker thread (interactive responsiveness).
@@ -758,6 +763,7 @@ class Gui {
   // When false (default) scene wireframe is depth tested; when true it draws
   // through surfaces (x-ray). Toggled with X / View > Wireframe X-ray.
   bool wireXray_{false};
+  bool stormLightUnits_{false};
   int curveMaxSegments_{8};
   std::array<float, 16> lastCurveView_{};
   bool haveLastCurveView_{false};

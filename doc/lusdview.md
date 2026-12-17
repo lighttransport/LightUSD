@@ -263,15 +263,33 @@ screenshot with lusdrender's CPU path, in the viewer's process. It uses the
 viewer's scene, time (`--time`), capture size (`--size`) and camera: the named
 scene camera with `--camera`, otherwise the viewer's orbit camera passed as
 `-lookAt` with `-fov`, or `-orthoHeight` when the viewer camera is
-orthographic. The field of view or height is the one the viewport draws,
-including any filmback conform. `--lusdrender-arg ARG` (repeatable) appends lusdrender
+orthographic, and `-lensShift` when the viewer camera has a lens shift. The
+field of view or height is the one the viewport draws, including any filmback
+conform. lusdview calls lusdrender's in-process API (`lusdrender::RenderView`)
+with these as typed values. `--lusdrender-arg ARG` (repeatable) appends lusdrender
 options, for example `--lusdrender-arg -usdrecordLook`.
 
 lusdview logs the equivalent command line (`lusdrender capture: ...`); running
 it with the lusdrender CLI gives a byte-identical image. The ctest
 `lusdview-lusdrender-capture` checks this for a scene camera, the orbit camera,
 extra options and an animated scene; `lusdview-mcp-lusdrender` also covers an
-orthographic viewer camera. Lens shift on the orbit camera is not passed on.
+orthographic viewer camera and a lens-shifted one.
+
+### Light units (View > Storm light units)
+
+By default the raster preview lights scene lights in physical units: diffuse is
+albedo / pi times the irradiance. Storm (usdrecord) and lusdrender use a
+different convention, where a distant light of intensity 1 gives albedo x cos.
+So a lit scene looks about pi times darker in the viewport than in a lusdrender
+capture. View > Storm light units switches the raster preview to Storm's units.
+The viewport's ambient floor (when there is no dome light) and the default
+light used when a scene has no lights are not changed. Compare with lusdrender's
+`-usdrecordLook` output: lusdrender's default display transform adds a tone
+curve. The setting is also the config key `render.storm_light_units` (true or
+false) and the MCP `viewport` op `set_light_units` (`units`: `storm` or
+`physical`); `viewport get` reports `light_units`. The ctest
+`lusdview-light-units` checks that the Storm-unit light term matches a
+lusdrender capture of the same view within 5%.
 The option needs a build with `LUSDVIEW_WITH_LUSDRENDER=ON`
 (the default).
 

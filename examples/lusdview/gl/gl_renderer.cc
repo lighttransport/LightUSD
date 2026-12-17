@@ -84,7 +84,8 @@ void SetUvUniform(GLint loc0, GLint loc1, const DrawUvXformCPU& uv) {
   glUniform3f(loc1, uv.m10, uv.m11, uv.ty);
 }
 
-void UploadRasterLightArray(GLuint program, const RasterLightSet& lights) {
+void UploadRasterLightArray(GLuint program, const RasterLightSet& lights,
+                            float scale) {
   float positionType[kMaxRasterLights * 4]{};
   float directionAngle[kMaxRasterLights * 4]{};
   float colorDiffuse[kMaxRasterLights * 4]{};
@@ -98,6 +99,7 @@ void UploadRasterLightArray(GLuint program, const RasterLightSet& lights) {
     std::memcpy(positionType + i * 4, src.positionType, 4 * sizeof(float));
     std::memcpy(directionAngle + i * 4, src.directionAngle, 4 * sizeof(float));
     std::memcpy(colorDiffuse + i * 4, src.colorDiffuse, 4 * sizeof(float));
+    for (int c = 0; c < 3; ++c) colorDiffuse[i * 4 + c] *= scale;
     std::memcpy(specularShape + i * 4, src.specularShape, 4 * sizeof(float));
     std::memcpy(areaParams + i * 4, src.areaParams, 4 * sizeof(float));
     std::memcpy(iesAxisX + i * 4, src.iesAxisX, 4 * sizeof(float));
@@ -3878,7 +3880,7 @@ void GLRenderer::drawMeshes(const RenderFrameParams& params, bool wireframe,
           params.mode == RenderMode::Shaded) {
         const GLMaterial& dmat = materials_[static_cast<size_t>(materialId)];
         glUseProgram(tessProgram_);
-        UploadRasterLightArray(tessProgram_, rasterLights_);
+        UploadRasterLightArray(tessProgram_, rasterLights_, params.rasterLightScale);
         UploadRasterLightMask(tessProgram_, rasterLights_, static_cast<int>(mi));
         UploadClippingPlanes(tessProgram_, params);
         glUniformMatrix4fv(tMVP_, 1, GL_FALSE, MVP.m);
@@ -4469,7 +4471,7 @@ void GLRenderer::drawMeshes(const RenderFrameParams& params, bool wireframe,
       glUniformMatrix3fv(iEnvRotation_, 1, GL_FALSE, iblRotation_);
     }
     glUniform3fv(iLightColor_, 1, params.lightColor);
-    UploadRasterLightArray(instProgram_, rasterLights_);
+    UploadRasterLightArray(instProgram_, rasterLights_, params.rasterLightScale);
     const float black[3] = {0.0f, 0.0f, 0.0f};
     glUniform3fv(iEmissive_, 1, overrideEmissive ? overrideEmissive : black);
     glUniform1i(iRenderMode_, static_cast<int>(params.mode));
@@ -4642,7 +4644,7 @@ void GLRenderer::drawNonMesh(const RenderFrameParams& params) {
   glUniform3fv(nmCameraUp_,1,up);
   glUniform3fv(nmLightDir_,1,params.lightDir);
   glUniform3fv(nmLightColor_,1,params.lightColor);
-  UploadRasterLightArray(nonMeshProgram_, rasterLights_);
+  UploadRasterLightArray(nonMeshProgram_, rasterLights_, params.rasterLightScale);
   glUniform1f(nmExposure_,params.exposure);
   glUniform1i(nmRenderMode_,static_cast<int>(params.mode));
   glDisable(GL_CULL_FACE);
@@ -5007,7 +5009,7 @@ void GLRenderer::renderFrame(const RenderFrameParams& params) {
   glUniform1f(uExposure_, params.exposure);
   glUniform3fv(uLightDir_, 1, params.lightDir);
   glUniform3fv(uLightColor_, 1, params.lightColor);
-  UploadRasterLightArray(program_, rasterLights_);
+  UploadRasterLightArray(program_, rasterLights_, params.rasterLightScale);
   const bool hasShadow = shadowCamera_.lightSlot >= 0 && shadowDepthTex_ != 0;
   const bool hasPointShadow = pointShadowCameras_.lightSlot >= 0 &&
                               pointShadowDepthTex_ != 0;
