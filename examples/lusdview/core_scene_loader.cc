@@ -4710,6 +4710,16 @@ int BuildCoreMaterial(const lightusd_stage* stageHandle,
   auto colorSlot = [&](const tydn::ShaderParam& sp, bool srgb, int* texField,
                        DrawTexSampleCPU* smp, float* neutralize3) {
     if (sp.texture_id < 0) return;
+    // An authored raw/sRGB sourceColorSpace wins over the slot's colour
+    // default; empty/"auto" keeps it (the loader infers from the file).
+    if (static_cast<size_t>(sp.texture_id) < scratch.textures.size()) {
+      const std::string& cs =
+          scratch.textures[static_cast<size_t>(sp.texture_id)].source_color_space;
+      // Other named spaces keep the slot default: the MaterialX transfer
+      // correction handles them relative to it.
+      if (cs == "raw") srgb = false;
+      else if (cs == "sRGB" || cs == "srgb") srgb = true;
+    }
     int t = LoadCoreTexture(texCache, draw, scratch, sp.texture_id, srgb);
     if (t < 0) return;
     *texField = t;
