@@ -434,6 +434,35 @@ __device__ __forceinline__ int luGraphSlot(LU_DEV const float* graph,int base,in
 }
 // Evaluate graph nodes from i0 into values[]; returns the node it stopped at
 // (count when the graph is complete).
+// LU_GRAPH_SHAPES (a scene's compiled graph shapes, prepended to the shade
+// program by the host, mtlx_graph_shapes.hh): the evaluator is a template
+// over a shape. A generated shape gives each node's op word and input slots
+// as constants and its loop is unrolled, so the op dispatch folds away;
+// LuShapeRuntime reads them from the rows as below.
+#if defined(LU_GRAPH_SHAPES) && defined(LU_GRAPH_SLOTTED)
+#define LU_SHAPES_ON 1
+struct LuShapeRuntime {
+  static constexpr bool kStatic = false;
+  static constexpr int N = 0;
+  __device__ static constexpr int opw(int) { return 0; }
+  __device__ static constexpr int ia(int) { return 0; }
+  __device__ static constexpr int ib(int) { return 0; }
+  __device__ static constexpr int ic(int) { return 0; }
+};
+template <class SH>
+__device__ LU_GRANGE_ATTR int evalGraphRangeT(LU_DEV const float* graph, int mid, int route,
+                                    float u, float v, float u1, float v1, int face,
+                                 LU_DEV const unsigned char* texels,
+                                 LU_DEV const TexDesc* textures, int numTextures,
+                                 F3 normal,
+                                 F3 position,
+                                 F3 viewDirection,
+                                 float sceneTime,float sceneFrame,
+                                 LU_DEV const GeomPropDesc* geomProps,
+                                 LU_DEV const float* geomPropValues,
+                                 int geomPropCount, int geomPropTri,
+                                 int i0, LU_GV F4* values) {
+#else
 __device__ LU_GRANGE_ATTR int evalMaterialXGraphRange(LU_DEV const float* graph, int mid, int route,
                                     float u, float v, float u1, float v1, int face,
                                  LU_DEV const unsigned char* texels,
@@ -446,21 +475,36 @@ __device__ LU_GRANGE_ATTR int evalMaterialXGraphRange(LU_DEV const float* graph,
                                  LU_DEV const float* geomPropValues,
                                  int geomPropCount, int geomPropTri,
                                  int i0, LU_GV F4* values) {
+#endif
   const int stride = LU_GRAPH_STRIDE;
   const int base = mid * stride;
   int count = (int)fminf(fmaxf(graph[base], 0.f), (float)LIGHTUSD_GPU_GRAPH_MAX_NODES);
+#if defined(LU_SHAPES_ON)
+  if (SH::kStatic) count = SH::N;  // the shape was keyed on this count
+#endif
 
   
+#if defined(LU_SHAPES_ON)
+  auto step=[&](const int i) {
+#else
 #pragma unroll 1
 for(int i=i0; i<count; ++i) {
+#endif
       const int p=base+LU_GRAPH_HDR+i*LU_GRAPH_NODE;
 #if defined(LU_GRAPH_SLOTTED)
       // Aligned 24-float node (SlotMaterialGraph): op word and the input
       // slots as exact integers in one float4, each constant one float4.
       const LU_DEV float4* nq=(const LU_DEV float4*)(graph+p);
+#if defined(LU_SHAPES_ON)
+      const float4 nh=SH::kStatic?make_float4(0.f,0.f,0.f,0.f):nq[0];
+      const int opw=SH::kStatic?SH::opw(i):(int)nh.x,op=opw&255,di=(opw>>8)&255;
+      const int ia=SH::kStatic?SH::ia(i):(int)nh.y,ib=SH::kStatic?SH::ib(i):(int)nh.z,
+                ic=SH::kStatic?SH::ic(i):(int)nh.w;
+#else
       const float4 nh=nq[0];
       const int opw=(int)nh.x,op=opw&255,di=(opw>>8)&255;
       const int ia=(int)nh.y,ib=(int)nh.z,ic=(int)nh.w;
+#endif
       float4 k;
       const F4 a=(ia>=0&&ia<count)?values[ia]:(k=nq[1],mk4(k.x,k.y,k.z,k.w));
       const F4 b=(ib>=0&&ib<count)?values[ib]:(k=nq[2],mk4(k.x,k.y,k.z,k.w));
@@ -734,10 +778,46 @@ for(int k=0;k<4;k++)result[k]=determinant;}values[di]=mk4(result[0],result[1],re
 #if defined(LU_GRAPH_SCALAR_OP)
       break;}}
 #endif
+#if defined(LU_SHAPES_ON)
+  };
+  if (SH::kStatic) {
+#pragma unroll
+    for (int i = 0; i < SH::N; ++i)
+      if (i >= i0) step(i);
+  } else {
+#pragma unroll 1
+    for (int i = i0; i < count; ++i) step(i);
   }
+#else
+  }
+#endif
   (void)face;(void)route;
   return count;
 }
+#if defined(LU_SHAPES_ON)
+// The scene's shape of material `mid` (luMaterialShape, generated), else the
+// row interpreter.
+__device__ LU_GRANGE_ATTR int evalMaterialXGraphRange(LU_DEV const float* graph, int mid, int route,
+                                    float u, float v, float u1, float v1, int face,
+                                 LU_DEV const unsigned char* texels,
+                                 LU_DEV const TexDesc* textures, int numTextures,
+                                 F3 normal,
+                                 F3 position,
+                                 F3 viewDirection,
+                                 float sceneTime,float sceneFrame,
+                                 LU_DEV const GeomPropDesc* geomProps,
+                                 LU_DEV const float* geomPropValues,
+                                 int geomPropCount, int geomPropTri,
+                                 int i0, LU_GV F4* values) {
+#define LU_SHAPE_CALL(S) return evalGraphRangeT<S>(graph,mid,route,u,v,u1,v1,face,texels,textures,numTextures,normal,position,viewDirection,sceneTime,sceneFrame,geomProps,geomPropValues,geomPropCount,geomPropTri,i0,values);
+  switch (luMaterialShape(mid)) {
+    LU_GRAPH_SHAPE_CASES(LU_SHAPE_CALL)
+    default: break;
+  }
+  LU_SHAPE_CALL(LuShapeRuntime)
+#undef LU_SHAPE_CALL
+}
+#endif
 __device__ __noinline__ F4 evalMaterialXGraphUv(LU_DEV const float* graph, int mid, int route,
                                     float u, float v, float u1, float v1, int face,
                                  LU_DEV const unsigned char* texels,

@@ -1122,3 +1122,23 @@ Full stress scene load, HIP, this machine, wall time to the first image:
   previous one (sRGB chains still filter in linear light). Chains build about
   1.85x faster; level 1 is identical and deeper levels differ by about 0.003
   on average (0–1 scale). Off by default so mips match the reference images.
+
+### Compiled material-graph shapes, CUDA WF2 (2026-12-17)
+
+The WF2 shade program can compile each distinct graph *shape* (node count,
+op words, input slots; constants and textures still come from the rows) as
+a template instantiation with constant ops, so the op dispatch folds away.
+`LUSDVIEW_GRAPH_SHAPES=N` caps the shapes (default 32, 0 = off); a scene
+with more keeps the interpreter. Images are byte-identical (graph, gold,
+bubblegum, stress512).
+
+| ncu, 1 spp, RTX 5060 Ti | shade off | shade on | frame off | frame on |
+|---|---|---|---|---|
+| graph scene (few shapes) | 1.24 ms | 1.13 ms | 3.44 ms | 3.30 ms |
+| stress512, cap 256 (>128 shapes) | 1.48 ms | 1.38 ms | 6.07 ms | 5.84 ms |
+
+stress512 gives almost every material its own graph structure, so at the
+default cap it keeps the interpreter: compiling all its shapes took 15 min
+for -4% frame time. First compile of gold's shade program: 5.3 -> 9.9 s
+(cached afterwards). Upper bound measured on HIP by skipping graph
+evaluation entirely: 20-25% (graph, stress512).

@@ -175,13 +175,16 @@ class CudaRayTracer {
   bool liveSource_{false};       // kernels were live-reloaded from a file
   int graphSlots_{1};            // most value slots a scene graph needs
   int shadeSlots_{0};
+  std::string graphShapeSrc_;     // generated LU_GRAPH_SHAPES prefix (mtlx_graph_shapes.hh)
+  uint64_t graphShapeKey_{0};
+  uint64_t shadeShapeKey_{0};
   bool travUnified_[6]{};        // wfModules_[k] built with LU_TRAV_UNIFIED=1
   bool regenNoVolumes_{false};   // wfModules_[5] built with LU_NO_VOLUMES            // LU_GRAPH_SLOTS of the loaded shade program
   void specializeWf2Shade();
   void specializeWf2Traversal();
   void specializeWf2Regen();
   bool respecializeWf2(int stage, const char* name, const std::vector<std::string>& defines,
-                       bool* cached);
+                       bool* cached, const std::string& sourcePrefix = std::string());
   unsigned* wf2HostStop_{nullptr};  // pinned: stop flags read back per chunk
   void* wf2Events_[2]{};
   unsigned wf2DrainThreads_{0};  // live paths at or under which pt_wf2_drain takes over

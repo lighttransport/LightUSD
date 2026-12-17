@@ -38,6 +38,7 @@
 #include "log.hh"
 #include "lightrt_mtlx_bridge.hh"
 #include "mtlx_graph_slots.hh"
+#include "mtlx_graph_shapes.hh"
 #include "rt_scene_build.hh"  // Node, Inst, HostScene, BuildHostScene (shared)
 #if defined(LUSDVIEW_HAVE_OPTIX)
 #include "lusdview_optix_device_ir.hh"
@@ -1097,7 +1098,7 @@ void CudaRayTracer::bindWf2() {
 // program, when it doesn't compile, load or bind.
 bool CudaRayTracer::respecializeWf2(int stage, const char* name,
                                     const std::vector<std::string>& defines,
-                                    bool* cachedOut) {
+                                    bool* cachedOut, const std::string& sourcePrefix) {
   int nvrtcMajor = 0, nvrtcMinor = 0;
   nvrtcVersion(&nvrtcMajor, &nvrtcMinor);
   const std::string cacheDirectory =
@@ -1112,7 +1113,8 @@ bool CudaRayTracer::respecializeWf2(int stage, const char* name,
   bool cached = !cubinPath.empty() && ReadCacheFile(cubinPath, &cubin);
   if (!cached) {
     if (!(!ptxPath.empty() && ReadCacheFile(ptxPath, &ptx)) &&
-        !CompileKernelStage(kKernelSrc, "trace.cu", compileArch_, kWf2Stages[stage], &ptx, &log,
+        !CompileKernelStage((sourcePrefix + kKernelSrc).c_str(),
+                            "trace.cu", compileArch_, kWf2Stages[stage], &ptx, &log,
                             defines)) {
       LOGW("CUDA WF2 program %s failed to compile:\n%s", name, log.c_str());
       return false;
@@ -1148,10 +1150,13 @@ void CudaRayTracer::specializeWf2Shade() {
   if (!wf2Ready_ || liveSource_ || !wfModules_[1] || compileArch_ <= 0) return;
   if (const char* e = std::getenv("LUSDVIEW_CUDA_WF2_SPECIALIZE"))
     if (std::atoi(e) == 0) return;
-  if (std::equal(graphOps_, graphOps_ + 4, shadeOps_) && shadeSlots_ == graphSlots_) return;
-  char name[112];
-  std::snprintf(name, sizeof(name), "wf2-shade-ops-%08x%08x%08x%08x-s%d", graphOps_[3],
-                graphOps_[2], graphOps_[1], graphOps_[0], graphSlots_);
+  if (std::equal(graphOps_, graphOps_ + 4, shadeOps_) && shadeSlots_ == graphSlots_ &&
+      shadeShapeKey_ == graphShapeKey_)
+    return;
+  char name[140];
+  std::snprintf(name, sizeof(name), "wf2-shade-ops-%08x%08x%08x%08x-s%d-g%016llx", graphOps_[3],
+                graphOps_[2], graphOps_[1], graphOps_[0], graphSlots_,
+                static_cast<unsigned long long>(graphShapeKey_));
   std::vector<std::string> defines;
   defines.push_back("-DLU_GRAPH_SLOTS=" + std::to_string(graphSlots_));
   for (int i = 0; i < 4; ++i) {
@@ -1161,14 +1166,15 @@ void CudaRayTracer::specializeWf2Shade() {
   }
   const auto started = std::chrono::steady_clock::now();
   bool cached = false;
-  if (!respecializeWf2(1, name, defines, &cached)) {
+  if (!respecializeWf2(1, name, defines, &cached, graphShapeSrc_)) {
     LOGW("CUDA WF2 shade specialization failed, keeping all graph ops");
     return;
   }
   std::copy(graphOps_, graphOps_ + 4, shadeOps_);
   shadeSlots_ = graphSlots_;
-  LOGI("CUDA WF2 shade program for the scene's graph ops, %d value slots (%s, %.0f ms)",
-       graphSlots_, cached ? "cached" : "compiled",
+  shadeShapeKey_ = graphShapeKey_;
+  LOGI("CUDA WF2 shade program for the scene's graph ops, %d value slots%s (%s, %.0f ms)",
+       graphSlots_, graphShapeSrc_.empty() ? "" : ", compiled graph shapes", cached ? "cached" : "compiled",
        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
            .count());
 }
@@ -1770,6 +1776,17 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
       graphSlots_ = std::max(graphSlots_, SlotMaterialGraph(&hs.matGraph[base], &slotted[static_cast<size_t>(material) * kSlottedGraphFloats]));
     }
     if (!up(slotted.data(), slotted.size() * sizeof(float), &dMatGraph_)) return false;
+    // Compiled graph shapes for the shade program (LUSDVIEW_GRAPH_SHAPES=0
+    // keeps the row interpreter).
+    graphShapeSrc_.clear();
+    graphShapeKey_ = 0;
+    // LUSDVIEW_GRAPH_SHAPES=N caps the distinct shapes compiled (0 = none);
+    // a scene with more keeps the interpreter.
+    int maxShapes = 32;
+    if (const char* e = std::getenv("LUSDVIEW_GRAPH_SHAPES")) maxShapes = std::atoi(e);
+    if (maxShapes > 0)
+      graphShapeSrc_ = BuildGraphShapeSource(slotted.data(), hs.numMats, maxShapes,
+                                             &graphShapeKey_);
   }
   sceneHasMaterialGraphs_ = false;
   graphMaterials_ = 0;
