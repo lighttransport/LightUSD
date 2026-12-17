@@ -1895,7 +1895,8 @@ float primaryLayerTransmissionWeight(uint iid, int prim, bool front, vec2 bc) {
   float transmission = clamp(lrt(mid, 2u).w, 0.0, 1.0);
   float authoredOpacity = lrt(mid, 12u).w > 0.5
                               ? lrt(mid, 9u).w : mat(mid, 0u).a;
-  if (max(lrt(mid, 10u).w, 1.0) > 1.01 && authoredOpacity < 0.999) {
+  if (max(lrt(mid, 10u).w, 1.0) > 1.01 && authoredOpacity < 0.999 &&
+      !(matTexParams[mid * 155u + 139u] > 0.125)) {
     float mode = 0.0;
     float opacity = materialOpacityAtHit(iid, prim, bc, front, mode);
     if (mode > 1.5) transmission = max(transmission, 1.0 - opacity);
@@ -2806,7 +2807,8 @@ vec3 ptShadowVisibility(PtSurface s, vec3 direction, float maxT,
       float authoredOpacity = mid != 0xffffffffu
           ? (lrt(mid, 12u).w > 0.5 ? lrt(mid, 9u).w : mat(mid, 0u).a)
           : 1.0;
-      if (ior > 1.01 && authoredOpacity < 0.999)
+      if (ior > 1.01 && authoredOpacity < 0.999 &&
+          !(mid != 0xffffffffu && matTexParams[mid * 155u + 139u] > 0.125))
         transmission = max(transmission, 1.0 - alpha);
       // Refractive transmission occludes light sampling, as in the HIP/CUDA
       // kernel (traverseCutout): the BSDF path already carries light through
@@ -3057,7 +3059,9 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
                    ? lrt(alphaMid, 9u).w : mat(alphaMid, 0u).a);
         bool dielectricBlend = explicitTransmission > 1.0e-4 ||
                                (materialIor > 1.01 &&
-                                authoredOpacity < 0.999);
+                                authoredOpacity < 0.999 &&
+                                !(alphaMid != 0xffffffffu &&
+                                  matTexParams[alphaMid * 155u + 139u] > 0.125));
         if (!dielectricBlend && opacity < 1.0 && rnd(seed) >= opacity) {
           ro += rd * (hitT + 1.0e-4);
           ++transparentEvents;

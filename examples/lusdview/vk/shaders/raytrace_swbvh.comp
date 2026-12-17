@@ -1215,7 +1215,8 @@ float swLayerTransmissionWeight(int iid, int tri, vec2 bc) {
   // UsdPreviewSurface glass commonly authors opacity + IOR without an
   // explicit OpenPBR transmission input. Treat that as dielectric
   // transmission, matching the production path integrator and raster path.
-  if (alphaMode > 1.5 && ior > 1.01 && authoredOpacity < 0.999)
+  if (alphaMode > 1.5 && ior > 1.01 && authoredOpacity < 0.999 &&
+      !(matTexParams[uint(mid) * 155u + 139u] > 0.125))
     transmission = max(transmission, 1.0 - opacity);
   return transmission;
 }
@@ -1940,7 +1941,8 @@ vec3 swPtVisibility(SwPtSurface s, vec3 direction, float maxT,
       float authoredOpacity = mid >= 0
           ? (lrt(mid, 12u).w > 0.5 ? lrt(mid, 9u).w : mat(mid, 0u).a)
           : 1.0;
-      if (ior > 1.01 && authoredOpacity < 0.999)
+      if (ior > 1.01 && authoredOpacity < 0.999 &&
+          !(mid >= 0 && matTexParams[uint(mid) * 155u + 139u] > 0.125))
         transmission = max(transmission, 1.0 - alpha);
       // Refractive transmission occludes light sampling, as in raytrace.comp
       // and HIP: light through glass is carried by the refraction path,
@@ -2242,7 +2244,9 @@ vec3 swProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
             : 1.0;
         bool dielectricBlend = explicitTransmission > 1.0e-4 ||
                                (materialIor > 1.01 &&
-                                authoredOpacity < 0.999);
+                                authoredOpacity < 0.999 &&
+                                !(alphaMid >= 0 &&
+                                  matTexParams[uint(alphaMid) * 155u + 139u] > 0.125));
         if (!dielectricBlend && opacity < 1.0 && swRandom(seed) >= opacity) {
           ro += rd * (hitT + 1.0e-4);
           ++transparentEvents;

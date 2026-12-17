@@ -53,6 +53,14 @@ const float* CpuTextureParams(const HostScene& scene, int material_id) {
   return &scene.matTexParam[base];
 }
 
+// Slot 139 > 0.125 marks an authored OpenPBR surface (1 = OpenPBR specular
+// model, 0.25 = other OpenPBR). Its geometry_opacity is coverage, so the
+// PreviewSurface "fractional opacity + IOR = glass" convention skips it.
+bool CpuAuthoredOpenPbr(const HostScene& scene, int material_id) {
+  const float* params = CpuTextureParams(scene, material_id);
+  return params && params[139] > 0.125f;
+}
+
 bool CpuSlotUsesSecondUvSet(const float* params, int slot) {
   if (!params) return false;
   return (static_cast<int>(params[69] + 0.5f) & (1 << slot)) != 0;
@@ -1936,7 +1944,8 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
                                       ? hs_.matLightRt[base + 39]
                                       : hs_.matPbr[static_cast<size_t>(mid) * 6 + 5];
     if (hs_.matLightRt[base + 54] > 1.5f &&
-        hs_.matLightRt[base + 43] > 1.01f && authoredOpacity < 0.999f)
+        hs_.matLightRt[base + 43] > 1.01f && authoredOpacity < 0.999f &&
+        !CpuAuthoredOpenPbr(hs_, mid))
       transmission =
         std::max(transmission, 1.0f - cpuLayerAlpha(tri, inst, bu, bv));
     return transmission;

@@ -4081,7 +4081,8 @@ __device__ __noinline__ F3 primaryLayerRefractedColor(
       LU_DEV const float* nextP=&matLightRt[nextMid*LIGHTUSD_GPU_OPENPBR_FLOATS];
       nextTransmission=fminf(fmaxf(nextP[11],0.f),1.f);
       float nextOpacity=nextP[51]>0.5f?nextP[39]:matPbr[nextMid*6+5];
-      if (nextP[54]>1.5f && nextP[43]>1.01f && nextOpacity<0.999f)
+      if (nextP[54]>1.5f && nextP[43]>1.01f && nextOpacity<0.999f &&
+          !(matTexParam&&matTexParam[nextMid*LIGHTUSD_GPU_MATERIAL_TEX_PARAM_FLOATS+139]>.125f))
         nextTransmission=fmaxf(nextTransmission,1.f-nextOpacity);
     }
     if (nextTransmission<=1.0e-4f) {
@@ -4854,7 +4855,8 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
     if (alphaMode > 1.5f && opacityTex >= 0 && authoredOpacity >= 0.999f &&
         materialOpacity >= 0.5f)
       materialOpacity=1.f;
-    if (alphaMode > 1.5f && specIor > 1.01f && authoredOpacity < 0.999f)
+    if (alphaMode > 1.5f && specIor > 1.01f && authoredOpacity < 0.999f &&
+        !(matTexParam&&mid>=0&&mid<numMats&&matTexParam[mid*LIGHTUSD_GPU_MATERIAL_TEX_PARAM_FLOATS+139]>.125f))
       // PreviewSurface represents implicit glass through fractional opacity
       // and IOR. Its transmission is the uncovered fraction, not a full
       // transmission override: the latter drops the authored shaded layer.
