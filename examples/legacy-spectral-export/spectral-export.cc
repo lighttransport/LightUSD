@@ -6,7 +6,8 @@
 // A material with only `wavelength:reflectance` samples is written as a 1 x 1 texture. The LightRT
 // tool examples/mtlxrender/spectral_checker reads these files.
 //
-// usage: lusd-spectral-export <stage.usd[a|c|z]> <output prefix>   (writes <prefix><N>.spdtex)
+// usage: lusd-spectral-export <stage.usd[a|c|z]> <output prefix>   (writes <prefix><N>.spdtex and
+//        <prefix>light.txt for the first light with a spectral preset)
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -81,6 +82,34 @@ int main(int argc, char **argv) {
     }
     std::printf("%s: material %zu (%s) %d x %d\n", path.c_str(), i, m.name.c_str(), w, h);
     ++written;
+  }
+  // The first light with a spectral emission preset: <prefix>light.txt holds the argument that
+  // spectral_checker --light takes ("D65", "F11", "blackbody:3200", ...).
+  for (const auto &l : scene.lights) {
+    if (!l.spd_emission.has_value()) continue;
+    using lightusd::legacy::tydra::IlluminantPreset;
+    const auto &e = *l.spd_emission;
+    std::string spec;
+    switch (e.preset) {
+      case IlluminantPreset::A: spec = "A"; break;
+      case IlluminantPreset::D50: spec = "D50"; break;
+      case IlluminantPreset::D65: spec = "D65"; break;
+      case IlluminantPreset::E: spec = "E"; break;
+      case IlluminantPreset::F1: spec = "F1"; break;
+      case IlluminantPreset::F2: spec = "F2"; break;
+      case IlluminantPreset::F7: spec = "F7"; break;
+      case IlluminantPreset::F11: spec = "F11"; break;
+      case IlluminantPreset::Blackbody: spec = "blackbody:" + std::to_string(static_cast<int>(e.color_temperature + 0.5f)); break;
+      default: break;
+    }
+    if (spec.empty()) continue;
+    const std::string path = std::string(argv[2]) + "light.txt";
+    FILE *f = std::fopen(path.c_str(), "w");
+    if (!f) { std::fprintf(stderr, "cannot write %s\n", path.c_str()); return 1; }
+    std::fprintf(f, "%s\n", spec.c_str());
+    std::fclose(f);
+    std::printf("%s: light %s -> %s\n", path.c_str(), l.name.c_str(), spec.c_str());
+    break;
   }
   if (!written) std::fprintf(stderr, "no material with spectral reflectance\n");
   return written ? 0 : 1;
