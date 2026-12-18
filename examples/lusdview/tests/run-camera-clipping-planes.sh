@@ -7,7 +7,8 @@ SKIP=77
 ROOT="${2:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 BIN="${1:-${LUSDVIEW:-$ROOT/build_ninja/lusdview}}"
 [ -x "$BIN" ] || { echo "SKIP: lusdview not found"; exit "$SKIP"; }
-command -v xvfb-run >/dev/null || { echo "SKIP: xvfb-run required"; exit "$SKIP"; }
+. "$(dirname "${BASH_SOURCE[0]}")/gl-run.sh"
+[ "$GL_RUN_OK" = 1 ] || { echo "SKIP: no way to run OpenGL ($GL_RUN_DESC)"; exit "$SKIP"; }
 OUT="${LUSDVIEW_TEST_OUT:-$(mktemp -d)}"
 [ -n "${LUSDVIEW_TEST_OUT:-}" ] || trap 'rm -rf "$OUT"' EXIT
 mkdir -p "$OUT"
@@ -62,7 +63,7 @@ render() {
   if [ "$backend" = vk ]; then
     "$BIN" --headless "${args[@]}" >"$log" 2>&1
   else
-    xvfb-run -a "$BIN" "${args[@]}" >"$log" 2>&1
+    "${GL_RUN[@]}" "$BIN" "${args[@]}" >"$log" 2>&1
   fi
 }
 

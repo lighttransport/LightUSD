@@ -15,7 +15,9 @@ OUT="$(mktemp -d /tmp/lusdview-gl-warmup.XXXXXX)"
 trap 'rm -rf "$OUT"' EXIT
 
 RUN=()
-if [ -n "${DISPLAY:-}" ] && command -v xdpyinfo >/dev/null 2>&1 &&
+if [ "${OS:-}" = Windows_NT ]; then
+  :  # OpenGL runs in the Windows desktop session
+elif [ -n "${DISPLAY:-}" ] && command -v xdpyinfo >/dev/null 2>&1 &&
    xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then
   :
 elif command -v xvfb-run >/dev/null 2>&1; then

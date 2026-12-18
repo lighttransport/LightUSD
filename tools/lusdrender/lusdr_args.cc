@@ -133,6 +133,12 @@ void PrintUsage(const char *prog) {
       << "  -w, -width <N>         Output width (default 960).\n"
       << "  -height <N>            Output height (default from aspect or 540).\n"
       << "  -camera <path|name>    Camera absolute path or camera name.\n"
+      << "  -lookAt E T [U]        Free camera: eye, target, up as x,y,z.\n"
+      << "  -fov DEG               Vertical field of view for -lookAt.\n"
+      << "  -orthoHeight H         Make the -lookAt camera orthographic, H scene\n"
+      << "                         units tall (width from the image aspect).\n"
+      << "  -lensShift SX,SY       Lens shift of the -lookAt camera (normalized\n"
+      << "                         filmback offsets, as UsdGeomCamera's).\n"
       << "  -assetBaseDir <dir>    Resolve relative assets from this directory.\n"
       << "  -renderSettings <path> Select a UsdRender RenderSettings prim.\n"
       << "  --aov <color|depth|worldNormal|geometricNormal|shadingNormal|eyeNormal|primId|materialId|mtlxNode:NAME|mtlxDiffuseWeight|mtlxSpecularWeight|mtlxCoatWeight|mtlxTransmissionWeight> capture (.pfm for data)\n"
@@ -199,7 +205,8 @@ void PrintUsage(const char *prog) {
       << "  -frames <FRAMESPEC>    Render an animation; one image per time code.\n"
       << "                         FRAMESPEC: t | start:end | start:end x stride,\n"
       << "                         comma-separated. Output path uses # for the\n"
-      << "                         frame number (e.g. frame.####.png).\n"
+      << "                         frame number (e.g. frame.####.png). Frames\n"
+      << "                         re-stream only the meshes that change.\n"
       << "  -mask <PATH[,PATH...]> Restrict rendering to these prim subtrees;\n"
       << "                         defer payloads outside the selected subtrees.\n"
       << "  -variant <SET=SEL>     Override variant selection (e.g.\n"
@@ -274,10 +281,13 @@ void PrintUsage(const char *prog) {
       << "                         API: lusdrender.{setCamera,orbit,setResolution,\n"
       << "                         setAmbient,setBackground,setShadows,setSamples,\n"
       << "                         autoframe,bounds,stats,render}.\n"
-      << "  -mcp                   Run an MCP stdio control server over the\n"
-      << "                         resident scene (tools: eval,set_camera,orbit,\n"
-      << "                         set_resolution,render,bounds,stats).\n"
 #endif
+      << "  -mcp                   Run an MCP server (stdio JSON-RPC) that keeps the\n"
+      << "                         scene + BVH resident: load, set_time, render,\n"
+      << "                         render_frames, cameras, prim inspection, compare,\n"
+      << "                         stats (+ eval with QuickJS). The input is optional.\n"
+      << "  -mcpHttp <port>        With -mcp: serve MCP over HTTP POST /mcp on\n"
+      << "                         127.0.0.1:<port> instead of stdio.\n"
       << "  -streamHttp <port>     Serve a WebSocket browser viewer that streams\n"
       << "                         rendered frames; orbit/pan/dolly from the browser\n"
       << "                         re-render on the resident scene (no output needed).\n"
@@ -535,6 +545,58 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
         return false;
       }
       opt->height_explicit = true;
+    }
+    OPT_MATCH(a == "-lookAt" || a == "--lookAt") {
+      // -lookAt ex,ey,ez tx,ty,tz [ux,uy,uz]
+      auto vec3 = [](const char *v, Vec3 *out) {
+        float x = 0, y = 0, z = 0;
+        char tail = 0;
+        if (!v || std::sscanf(v, "%f,%f,%f%c", &x, &y, &z, &tail) != 3) return false;
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
+        *out = Vec3{x, y, z};
+        return true;
+      };
+      const char *e = need_value(a.c_str());
+      const char *t = e ? need_value(a.c_str()) : nullptr;
+      if (!vec3(e, &opt->look_eye) || !vec3(t, &opt->look_target)) {
+        std::cerr << "-lookAt needs eye and target as x,y,z (and optionally up).\n";
+        return false;
+      }
+      if (i + 1 < argc && vec3(argv[i + 1], &opt->look_up)) ++i;
+      if (Length(Sub(opt->look_target, opt->look_eye)) <= 0.0f) {
+        std::cerr << "-lookAt eye and target must differ.\n";
+        return false;
+      }
+      opt->look_at = true;
+    }
+    OPT_MATCH(a == "-fov" || a == "--fov") {
+      const char *v = need_value(a.c_str());
+      double f = 0.0;
+      if (!v || !ParseDoubleStrict(v, &f) || !(f > 0.0 && f < 180.0)) {
+        std::cerr << "-fov must be a vertical angle in (0, 180) degrees.\n";
+        return false;
+      }
+      opt->look_fov_deg = float(f);
+    }
+    OPT_MATCH(a == "-orthoHeight" || a == "--orthoHeight") {
+      const char *v = need_value(a.c_str());
+      double h = 0.0;
+      if (!v || !ParseDoubleStrict(v, &h) || !(h > 0.0)) {
+        std::cerr << "-orthoHeight must be a positive height in scene units.\n";
+        return false;
+      }
+      opt->look_ortho_height = float(h);
+    }
+    OPT_MATCH(a == "-lensShift" || a == "--lensShift") {
+      const char *v = need_value(a.c_str());
+      float sx = 0.0f, sy = 0.0f;
+      if (!v || std::sscanf(v, "%f,%f", &sx, &sy) != 2 || !std::isfinite(sx) ||
+          !std::isfinite(sy)) {
+        std::cerr << "-lensShift takes SX,SY (normalized filmback offsets).\n";
+        return false;
+      }
+      opt->look_shift_x = sx;
+      opt->look_shift_y = sy;
     }
     OPT_MATCH(a == "-camera" || a == "--camera") {
       const char *v = need_value(a.c_str());
@@ -1430,6 +1492,17 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
       opt->rt_preview = true;
       opt->direct_prims = false;
     }
+    OPT_MATCH(a == "-mcpHttp" || a == "--mcpHttp") {
+      const char *v = need_value(a.c_str());
+      if (!v || !ParseIntStrict(v, &opt->mcp_http) || opt->mcp_http <= 0 ||
+          opt->mcp_http > 65535) {
+        std::cerr << "-mcpHttp requires a port in 1..65535.\n";
+        return false;
+      }
+      opt->mcp = true;
+      opt->rt_preview = true;
+      opt->direct_prims = false;
+    }
     OPT_MATCH(a == "-streamHttp" || a == "--streamHttp") {
       const char *v = need_value(a.c_str());
       if (!v || !ParseIntStrict(v, &opt->stream_http) ||
@@ -1529,7 +1602,7 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
     }
     opt->input = opt->mtlx_file;
     opt->output = positional[0];
-  } else if (positional.empty() || positional.size() > 2 ||
+  } else if ((positional.empty() && !opt->mcp) || positional.size() > 2 ||
              (!output_optional && positional.size() != 2)) {
     PrintUsage(argv[0]);
     return false;
@@ -1553,6 +1626,11 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
     return false;
   }
 #endif
+  if ((opt->look_ortho_height > 0.0f || opt->look_shift_x != 0.0f ||
+       opt->look_shift_y != 0.0f) && !opt->look_at) {
+    std::cerr << "-orthoHeight and -lensShift need -lookAt.\n";
+    return false;
+  }
   // Data AOVs are single-sample; only the look's implicit MSAA is waived.
   if (opt->usdrecord_look) {
     // usdrecord defaults: the camera light is always on (scene lights add to
@@ -1616,7 +1694,7 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
   }
   if (opt->diagnostic_emission) opt->gpu_shade = Options::GpuShadeMode::Cpu;
   if (opt->mtlx_file.empty()) {
-    opt->input = positional[0];
+    opt->input = positional.empty() ? std::string() : positional[0];
     opt->output = positional.size() > 1 ? positional[1] : std::string();
   }
   if (opt->metal_raster && (opt->vulkan || opt->vulkan_rt || opt->use_d3d ||

@@ -15330,6 +15330,7 @@ void VulkanRenderer::renderFrame(const RenderFrameParams& params) {
   rtTemporalReset_ = params.rtTemporalReset;
   for (int i = 0; i < 3; ++i) lightDir_[i] = params.lightDir[i];
   for (int i = 0; i < 3; ++i) lightColor_[i] = params.lightColor[i];
+  rasterLightScale_ = params.rasterLightScale;
   for (int i = 0; i < 4; ++i) clear_[i] = params.clearColor[i];
   if (captureBlackBackground_) std::fill_n(clear_, 3, 0.0f);
   hasParams_ = (params.view && params.proj);
@@ -17151,6 +17152,10 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
       fr->lightColor[3] = 0.0f;
       std::memcpy(fr->rasterLights, rasterLights_.lights.data(),
                   sizeof(fr->rasterLights));
+      if (rasterLightScale_ != 1.0f)
+        for (int i = 0; i < rasterLights_.count; ++i)
+          for (int c = 0; c < 3; ++c)
+            fr->rasterLights[i].colorDiffuse[c] *= rasterLightScale_;
       fr->rasterLightInfo[0] = static_cast<uint32_t>(rasterLights_.count);
       fr->rasterLightInfo[1] = fr->rasterLightInfo[2] =
           fr->rasterLightInfo[3] = 0u;

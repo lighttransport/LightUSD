@@ -94,10 +94,14 @@ for label, report, path in zip(("legacy", "core"), reports, sys.argv[3:5]):
 print("PASS: legacy/core native stereo capture contract")
 PY
 
-if command -v xvfb-run >/dev/null 2>&1; then
-  if xvfb-run -a env \
+. "$(dirname "${BASH_SOURCE[0]}")/gl-run.sh"
+# The OpenGL and live Vulkan legs open a real window. Windows will not make a
+# titled window smaller than about 120 pixels wide, so these legs use 200x120
+# (a 400-wide side-by-side capture) rather than the headless legs' 64x48.
+if [ "$GL_RUN_OK" = 1 ]; then
+  if "${GL_RUN[@]}" env \
       XDG_CONFIG_HOME="$OUT/config-home" "$BIN" --core \
-      --backend gl --frames 1 --size 64x48 --stereo \
+      --backend gl --frames 1 --size 200x120 --stereo \
       --camera /World/Rig/Left --render-report "$OUT/gl.json" \
       --screenshot "$OUT/gl.ppm" "$OUT/stereo.usda" \
       >"$OUT/gl.log" 2>&1; then
@@ -113,7 +117,7 @@ if report.get("stereo", {}).get("live_viewport") is not True:
 data = pathlib.Path(sys.argv[2]).read_bytes()
 header, pixels = data.split(b"\n255\n", 1)
 width, height = map(int, header.splitlines()[1].split())
-if width != 128 or len(pixels) != width * height * 3:
+if width != 400 or len(pixels) != width * height * 3:
     raise SystemExit("FAIL: OpenGL native stereo dimensions are wrong")
 stride, eye = width * 3, (width // 2) * 3
 left = b"".join(pixels[y * stride:y * stride + eye] for y in range(height))
@@ -129,9 +133,9 @@ PY
     exit 1
   fi
 
-  if xvfb-run -a env \
+  if "${GL_RUN[@]}" env \
       XDG_CONFIG_HOME="$OUT/config-home" "$BIN" --core \
-      --backend vk --frames 1 --size 64x48 --stereo \
+      --backend vk --frames 1 --size 200x120 --stereo \
       --camera /World/Rig/Left --render-report "$OUT/vk-live.json" \
       --screenshot "$OUT/vk-live.ppm" "$OUT/stereo.usda" \
       >"$OUT/vk-live.log" 2>&1; then
@@ -143,7 +147,7 @@ if report.get("stereo", {}).get("live_viewport") is not True:
 data = pathlib.Path(sys.argv[2]).read_bytes()
 header, pixels = data.split(b"\n255\n", 1)
 width, height = map(int, header.splitlines()[1].split())
-if width != 128 or len(pixels) != width * height * 3:
+if width != 400 or len(pixels) != width * height * 3:
     raise SystemExit("FAIL: Vulkan live stereo dimensions are wrong")
 print("PASS: Vulkan live stereo viewport")
 PY
@@ -154,7 +158,7 @@ PY
     exit 1
   fi
 else
-  echo "INFO: OpenGL stereo leg skipped because xvfb-run is unavailable"
+  echo "INFO: OpenGL stereo leg skipped: no way to run OpenGL ($GL_RUN_DESC)"
 fi
 
 python3 "$ROOT/examples/lusdview/render-stereo.py" \

@@ -4,6 +4,7 @@
 #include <set>
 #include <mutex>
 #include "lusdr_gpu_common.hh"
+#include "lusdr_context.hh"  // PerturbNormalStorm, SampleTangentNormal
 
 #include <algorithm>
 #include <cstdlib>
@@ -90,6 +91,7 @@ bool BuildGpuTriScene(const std::vector<Vec3> &base_colors,
     std::vector<Vec3>().swap(out->base_colors);
     std::vector<uint32_t>().swap(out->material_ids);
     std::vector<float>().swap(out->tri_uvs);
+    std::vector<float>().swap(out->tri_uvs1);
     std::vector<Vec3>().swap(out->normals);
     std::vector<Vec3>().swap(out->vn0);
     std::vector<Vec3>().swap(out->vn1);
@@ -155,6 +157,9 @@ bool BuildGpuTriScene(const std::vector<Vec3> &base_colors,
   bool any_ptex = false;
   for (const auto &g : geos) any_ptex = any_ptex || !g.ptex_tri.empty();
   if (any_ptex) out->flat_ptex.reserve(total_tris);
+  bool any_uv1 = false;
+  for (const auto &g : geos) any_uv1 = any_uv1 || !g.uvs1.empty();
+  if (any_uv1) out->tri_uvs1.reserve(total_tris * 6u);
   uint32_t base_idx = 0;
   for (size_t mesh_idx = 0; mesh_idx < geos.size(); ++mesh_idx) {
     const auto &g = geos[mesh_idx];
@@ -211,10 +216,17 @@ bool BuildGpuTriScene(const std::vector<Vec3> &base_colors,
       }
       out->material_ids.push_back(g.source_material_id==UINT32_MAX?static_cast<uint32_t>(mesh_idx):g.source_material_id);
       const bool perVertexUv = g.uvs.size() == size_t(nv) * 2u;
+      const bool perVertexUv1 = g.uvs1.size() == size_t(nv) * 2u;
       const uint32_t uv_idx[3] = {i0, i1, i2};
       for (uint32_t corner : uv_idx) {
         out->tri_uvs.push_back(perVertexUv ? g.uvs[corner * 2u] : 0.0f);
         out->tri_uvs.push_back(perVertexUv ? g.uvs[corner * 2u + 1u] : 0.0f);
+      }
+      if (any_uv1) {
+        for (uint32_t corner : uv_idx) {
+          out->tri_uvs1.push_back(perVertexUv1 ? g.uvs1[corner * 2u] : 0.0f);
+          out->tri_uvs1.push_back(perVertexUv1 ? g.uvs1[corner * 2u + 1u] : 0.0f);
+        }
       }
     }
     if (any_ptex) {
@@ -1202,8 +1214,11 @@ bool ShadeAndWriteImage(const Options &opt, const GpuTriScene &s,
             const Texture &texture = (*textures)[size_t(mat.opacity_tex.id)];
             const size_t uv = size_t(hit.prim_id) * 6u;
             const float a = 1.0f - hit.u - hit.v;
-            float u = s.tri_uvs[uv] * a + s.tri_uvs[uv + 2] * hit.u + s.tri_uvs[uv + 4] * hit.v;
-            float v = s.tri_uvs[uv + 1] * a + s.tri_uvs[uv + 3] * hit.u + s.tri_uvs[uv + 5] * hit.v;
+            const std::vector<float> &set =
+                RtTexUvSet(mat.uv_set_bits, kRtTexUvOpacity) &&
+                        uv + 5u < s.tri_uvs1.size() ? s.tri_uvs1 : s.tri_uvs;
+            float u = set[uv] * a + set[uv + 2] * hit.u + set[uv + 4] * hit.v;
+            float v = set[uv + 1] * a + set[uv + 3] * hit.u + set[uv + 5] * hit.v;
             mat.uv_xforms[kRtTexUvOpacity].apply(&u, &v);
             float value = 1.0f;
             bool sampled = false;
@@ -1293,15 +1308,22 @@ bool ShadeAndWriteImage(const Options &opt, const GpuTriScene &s,
               bc = mat->base_color;
               emission=mat->emission;
               const bool have_uv=hit.prim_id*6u+5u<s.tri_uvs.size();
-              float u=0,v=0;
+              const bool have_uv1=hit.prim_id*6u+5u<s.tri_uvs1.size();
+              float u=0,v=0,u1=0,v1=0;
               if(have_uv) {
                 const size_t uv=size_t(hit.prim_id)*6u;
                 const float w0=1-hit.u-hit.v;
                 u=s.tri_uvs[uv]*w0+s.tri_uvs[uv+2]*hit.u+s.tri_uvs[uv+4]*hit.v;
                 v=s.tri_uvs[uv+1]*w0+s.tri_uvs[uv+3]*hit.u+s.tri_uvs[uv+5]*hit.v;
+                if(have_uv1) {
+                  u1=s.tri_uvs1[uv]*w0+s.tri_uvs1[uv+2]*hit.u+s.tri_uvs1[uv+4]*hit.v;
+                  v1=s.tri_uvs1[uv+1]*w0+s.tri_uvs1[uv+3]*hit.u+s.tri_uvs1[uv+5]*hit.v;
+                }
               }
               auto transformed_uv = [&](uint32_t slot) {
-                float tu = u, tv = v;
+                // A lane bound to the second UV set (uv_set_bits) reads it.
+                const bool second = have_uv1 && RtTexUvSet(mat->uv_set_bits, slot);
+                float tu = second ? u1 : u, tv = second ? v1 : v;
                 mat->uv_xforms[slot].apply(&tu, &tv);
                 return std::pair<float, float>{tu, tv};
               };
@@ -1380,6 +1402,45 @@ bool ShadeAndWriteImage(const Options &opt, const GpuTriScene &s,
                           -rays[base + size_t(sp)].dir[1],
                           -rays[base + size_t(sp)].dir[2]};
             if (Dot(N, V) < 0.0f) N = Mul(N, -1.0f);
+            // Tangent-space normal map, as the CPU integrator: the tangent
+            // basis comes from the triangle's positions and the UVs of the set
+            // the normal texture reads (after its UV transform).
+            if (mat && textures && mat->normal_tex_id >= 0 &&
+                size_t(mat->normal_tex_id) < textures->size() &&
+                hit.prim_id * 6u + 5u < s.tri_uvs.size()) {
+              const Texture &nt = (*textures)[size_t(mat->normal_tex_id)];
+              Vec3 P[3];
+              bool have_p = false;
+              if (triangle_positions) {
+                have_p = triangle_positions(hit.prim_id, P);
+              } else if (size_t(hit.prim_id) * 3u + 2u < s.flat_idx.size()) {
+                have_p = true;
+                for (int k = 0; k < 3; ++k) {
+                  const size_t vi = size_t(s.flat_idx[size_t(hit.prim_id) * 3u + k]) * 3u;
+                  if (vi + 2u >= s.flat_verts.size()) { have_p = false; break; }
+                  P[k] = Vec3{s.flat_verts[vi], s.flat_verts[vi + 1], s.flat_verts[vi + 2]};
+                }
+              }
+              if (!nt.is_ptex && have_p) {
+                const bool second =
+                    hit.prim_id * 6u + 5u < s.tri_uvs1.size() &&
+                    RtTexUvSet(mat->uv_set_bits, kRtTexUvNormal);
+                const std::vector<float> &set = second ? s.tri_uvs1 : s.tri_uvs;
+                const size_t o = size_t(hit.prim_id) * 6u;
+                float tu[3], tv[3];
+                for (int k = 0; k < 3; ++k) {
+                  tu[k] = set[o + 2 * k];
+                  tv[k] = set[o + 2 * k + 1];
+                  mat->uv_xforms[kRtTexUvNormal].apply(&tu[k], &tv[k]);
+                }
+                const float w0 = 1.0f - hit.u - hit.v;
+                const float su = tu[0] * w0 + tu[1] * hit.u + tu[2] * hit.v;
+                const float sv = tv[0] * w0 + tv[1] * hit.u + tv[2] * hit.v;
+                const Vec3 Nt = SampleTangentNormal(nt, su, sv, 0.0f);
+                N = PerturbNormalStorm(P[0], P[1], P[2], N, tu[0], tv[0], tu[1],
+                                       tv[1], tu[2], tv[2], Nt);
+              }
+            }
             // Fixed key light + a dim camera headlight so the silhouette reads even
             // when the key grazes the surface; ambient lifts the shadow terminator.
             float key = std::max(0.0f, Dot(N, light));

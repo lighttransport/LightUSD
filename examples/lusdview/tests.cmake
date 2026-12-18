@@ -1,6 +1,16 @@
 # lusdview integration tests (screenshots, backends, deformation). Included
 # from examples/lusdview/CMakeLists.txt when LIGHTUSD_BUILD_TESTS is ON. GUI
 # runs must go through xvfb (scripts/xctest.sh); GPU-only checks skip with 77.
+#
+# Registered on Linux and Windows. Shell tests run through LIGHTUSD_BASH_CMD
+# (Git bash on Windows); Python tests use LUSDR_PYTHON. On Windows, configure
+# -DLIGHTUSD_PYTHON_EXECUTABLE=<python with numpy and Pillow> because
+# find_program may return the Microsoft Store python stub. Linux-only cases
+# (xvfb-run, ROCm library paths, NVIDIA PRIME offload) keep their own guards.
+set(LUSDVIEW_REGISTER_TESTS OFF)
+if(TARGET lusdview AND (WIN32 OR (UNIX AND NOT APPLE)))
+  set(LUSDVIEW_REGISTER_TESTS ON)
+endif()
 if(LIGHTUSD_PYTHON_EXECUTABLE)
   set(LUSDR_PYTHON "${LIGHTUSD_PYTHON_EXECUTABLE}")
 else()
@@ -10,7 +20,7 @@ endif()
 
 # Windowless Vulkan render regression. This works on both hardware and
 # software Vulkan devices and self-skips when no Vulkan device is available.
-if(UNIX AND NOT APPLE AND TARGET lusdview)
+if(LUSDVIEW_REGISTER_TESTS)
   # Opt-in external Island production smoke. With no ISLAND_USD environment
   # variable this returns 77 immediately, proving the corpus remains optional
   # in ordinary CI while making the real-data gate discoverable via CTest.
@@ -263,7 +273,7 @@ endif()
 # test. The script detects that device and exits 77 (skip); see
 # tests/lusdview/gpu_backend.py.
 #
-if(UNIX AND NOT APPLE AND TARGET lusdview)
+if(LUSDVIEW_REGISTER_TESTS)
   # HIP is loaded dynamically by lusdview.  CTest often runs with a minimal
   # loader environment, so discover the ROCm runtime directory at configure
   # time and propagate it to lusdview tests.  Preserve any caller-supplied
@@ -427,24 +437,6 @@ if(UNIX AND NOT APPLE AND TARGET lusdview)
       )
     set_tests_properties(lusdview-uv-set-routing PROPERTIES SKIP_RETURN_CODE 77)
 
-    # Cross-tool parity oracle: ONE scene through BOTH binaries. lusdview and
-    # lusdrender consume the same Tydra RenderScene, so they must read
-    # GeomSubset material bindings and the secondary UV set the same way.
-    # Nothing else in the suite compares the two -- which is precisely how a run
-    # of lusdview-only material/UV regressions stayed invisible while every
-    # per-tool test kept passing. Needs a real Vulkan device (lusdview
-    # --headless); skips without one.
-    if(TARGET lusdrender)
-      add_test(
-        NAME lusdview-lusdrender-parity
-        COMMAND ${LIGHTUSD_BASH_CMD}
-                ${PROJECT_SOURCE_DIR}/tools/lusdrender/tests/run-cross-tool-parity.sh
-        )
-      set_tests_properties(lusdview-lusdrender-parity PROPERTIES
-        SKIP_RETURN_CODE 77
-        ENVIRONMENT
-          "LUSDVIEW=$<TARGET_FILE:lusdview>;LUSDRENDER=$<TARGET_FILE:lusdrender>")
-    endif()
 
     # Raster LOD must reach NON-instanced meshes, which also requires each one
     # to carry its own AABB (the core loader used to hand every static mesh the
@@ -597,6 +589,63 @@ if(UNIX AND NOT APPLE AND TARGET lusdview)
   else()
     message(STATUS "lightusd: skipping lusdview screenshot diff test; xvfb-run not found")
   endif()
+
+  # Headless Vulkan: these need no X server, so they register without xvfb-run
+  # (Windows included).
+  # Cross-tool parity oracle: ONE scene through BOTH binaries. lusdview and
+  # lusdrender consume the same Tydra RenderScene, so they must read
+  # GeomSubset material bindings and the secondary UV set the same way.
+  # Nothing else in the suite compares the two -- which is precisely how a run
+  # of lusdview-only material/UV regressions stayed invisible while every
+  # per-tool test kept passing. Needs a real Vulkan device (lusdview
+  # --headless); skips without one.
+  if(TARGET lusdrender)
+    add_test(
+      NAME lusdview-lusdrender-parity
+      COMMAND ${LIGHTUSD_BASH_CMD}
+              ${PROJECT_SOURCE_DIR}/tools/lusdrender/tests/run-cross-tool-parity.sh
+      )
+    set_tests_properties(lusdview-lusdrender-parity PROPERTIES
+      SKIP_RETURN_CODE 77
+      ENVIRONMENT
+        "LUSDVIEW=$<TARGET_FILE:lusdview>;LUSDRENDER=$<TARGET_FILE:lusdrender>")
+    # --capture-backend lusdrender: the viewer's capture equals the logged
+    # lusdrender command line, byte for byte.
+    if(LUSDVIEW_WITH_LUSDRENDER)
+      add_test(
+        NAME lusdview-lusdrender-capture
+        COMMAND ${LIGHTUSD_BASH_CMD}
+                ${PROJECT_SOURCE_DIR}/tools/lusdrender/tests/run-lusdview-lusdrender-capture.sh
+        )
+      set_tests_properties(lusdview-lusdrender-capture PROPERTIES
+        SKIP_RETURN_CODE 77
+        ENVIRONMENT
+          "LUSDVIEW=$<TARGET_FILE:lusdview>;LUSDRENDER=$<TARGET_FILE:lusdrender>")
+      # File > Render with lusdrender, through its MCP tool: worker-thread
+      # render of the current view equals the returned CLI command.
+      add_test(
+        NAME lusdview-mcp-lusdrender
+        COMMAND ${LUSDR_PYTHON}
+                ${PROJECT_SOURCE_DIR}/tests/lusdview/check_mcp_lusdrender.py
+                $<TARGET_FILE:lusdview> $<TARGET_FILE:lusdrender>
+                ${PROJECT_SOURCE_DIR}/models/parity-material-uv-subset.usda
+                ${CMAKE_BINARY_DIR}/Testing/lusdview-mcp-lusdrender
+        )
+      set_tests_properties(lusdview-mcp-lusdrender PROPERTIES
+        SKIP_RETURN_CODE 77 TIMEOUT 600)
+      # View > Storm light units: the raster preview lit in Storm's and
+      # lusdrender's units matches a lusdrender capture of the same view.
+      add_test(
+        NAME lusdview-light-units
+        COMMAND ${LUSDR_PYTHON}
+                ${PROJECT_SOURCE_DIR}/tests/lusdview/check_light_units.py
+                $<TARGET_FILE:lusdview>
+                ${CMAKE_BINARY_DIR}/Testing/lusdview-light-units
+        )
+      set_tests_properties(lusdview-light-units PROPERTIES
+        SKIP_RETURN_CODE 77 TIMEOUT 600)
+    endif()
+  endif()
 endif()
 
 #
@@ -605,7 +654,7 @@ endif()
 # Reading only the Mesh's own `material:binding` drops the material and every
 # texture with it. Renders headless (Vulkan offscreen); SKIPs without a GPU.
 #
-if(UNIX AND NOT APPLE AND TARGET lusdview)
+if(LUSDVIEW_REGISTER_TESTS)
   add_test(
     NAME lusdview-material-binding-inheritance
     COMMAND ${CMAKE_COMMAND} -E env
@@ -909,7 +958,12 @@ if(UNIX AND NOT APPLE AND TARGET lusdview)
     # Mixed mesh + splat scene: splat shadows on every preview tracer, and
     # Cycles-matching visibility/emission (incl. bounce light) on the path
     # tracers. Skips without the device or numpy.
-    find_program(LUSDVIEW_GSPLAT_PYTHON NAMES python3 python)
+    # The gsplat checks need numpy: use the configured interpreter.
+    if(LUSDR_PYTHON)
+      set(LUSDVIEW_GSPLAT_PYTHON "${LUSDR_PYTHON}")
+    else()
+      find_program(LUSDVIEW_GSPLAT_PYTHON NAMES python3 python)
+    endif()
     if(LUSDVIEW_GSPLAT_PYTHON)
       foreach(_gs_mixed cpu rt hip cuda pt-vk pt-sw pt-hip pt-cuda)
         add_test(
@@ -1990,3 +2044,25 @@ if(LUSDVIEW_ENABLE_MCP)
   set_tests_properties(lusdview-core-physics-preview PROPERTIES
     SKIP_RETURN_CODE 77 TIMEOUT 120 LABELS "lusdview;core;physics")
 endif()
+
+# Isolate every lusdview test from the user's lusdview config: each test
+# gets its own empty config directory (where config.json and imgui.ini are
+# looked up), so a local config cannot change results and a test that writes
+# one cannot affect another. Scripts that set XDG_CONFIG_HOME or pass
+# --config themselves still win. Windows reads APPDATA first; LOCALAPPDATA
+# also holds the texture cache, so it is left alone.
+get_property(_lusdview_config_tests DIRECTORY PROPERTY TESTS)
+foreach(_lusdview_test IN LISTS _lusdview_config_tests)
+  if(_lusdview_test MATCHES "^lusdview")
+    set(_lusdview_config_home
+        "${CMAKE_BINARY_DIR}/Testing/lusdview-config/${_lusdview_test}")
+    file(MAKE_DIRECTORY "${_lusdview_config_home}")
+    if(WIN32)
+      set(_lusdview_config_env "APPDATA=${_lusdview_config_home}")
+    else()
+      set(_lusdview_config_env "XDG_CONFIG_HOME=${_lusdview_config_home}")
+    endif()
+    set_property(TEST "${_lusdview_test}" APPEND PROPERTY ENVIRONMENT
+                 "${_lusdview_config_env}")
+  endif()
+endforeach()

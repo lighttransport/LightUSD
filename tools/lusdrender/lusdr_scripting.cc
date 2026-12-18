@@ -379,195 +379,34 @@ int RunJSScriptMode(const Options &opt, const std::string &script_path) {
   return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
-// Build a lusdrender.* JS expression from an MCP tool call and evaluate it
-// against the persistent engine, returning the JSON result.
-bool McpCallTool(jsengine::JSEngineState &engine, const std::string &name,
-                 const nlohmann::json &args, nlohmann::json &out,
-                 std::string &err) {
-  auto num = [&](const char *k, double d) -> double {
-    return args.contains(k) && args[k].is_number() ? args[k].get<double>() : d;
-  };
-  auto arr3 = [&](const char *k, double a, double b, double c, double v[3]) {
-    v[0] = a; v[1] = b; v[2] = c;
-    if (args.contains(k) && args[k].is_array() && args[k].size() == 3) {
-      for (int i = 0; i < 3; ++i)
-        if (args[k][i].is_number()) v[i] = args[k][i].get<double>();
-    }
-  };
-  std::string code;
-  char buf[512];
-  if (name == "eval") {
-    if (!args.contains("script") || !args["script"].is_string()) {
-      err = "eval requires a 'script' string";
-      return false;
-    }
-    code = args["script"].get<std::string>();
-  } else if (name == "set_camera") {
-    double e[3], t[3];
-    arr3("eye", 0, 0, 0, e);
-    arr3("target", 0, 0, 0, t);
-    const double fov = num("fov", 0.0);
-    std::snprintf(buf, sizeof(buf),
-                  "lusdrender.setCamera(%.9g,%.9g,%.9g,%.9g,%.9g,%.9g%s)", e[0],
-                  e[1], e[2], t[0], t[1], t[2],
-                  fov > 0.0 ? (std::string(",") + std::to_string(fov)).c_str()
-                            : "");
-    code = buf;
-  } else if (name == "orbit") {
-    std::snprintf(buf, sizeof(buf), "lusdrender.orbit(%.9g,%.9g,%.9g)",
-                  num("azimuth", 0.0), num("elevation", 20.0),
-                  num("distance", 2.5));
-    code = buf;
-  } else if (name == "set_time") {
-    if (args.contains("time") && args["time"].is_number()) {
-      std::snprintf(buf, sizeof(buf), "lusdrender.setTime(%.9g)",
-                    args["time"].get<double>());
-      code = buf;
-    } else {
-      code = "lusdrender.setTime()";  // default time
-    }
-  } else if (name == "set_resolution") {
-    std::snprintf(buf, sizeof(buf), "lusdrender.setResolution(%d,%d)",
-                  int(num("width", 960)), int(num("height", 540)));
-    code = buf;
-  } else if (name == "render") {
-    const std::string path =
-        args.contains("path") && args["path"].is_string()
-            ? args["path"].get<std::string>()
-            : "out.png";
-    code = "lusdrender.render(" + nlohmann::json(path).dump() + ")";
-  } else if (name == "bounds") {
-    code = "lusdrender.bounds()";
-  } else if (name == "stats") {
-    code = "lusdrender.stats()";
-  } else {
-    err = "unknown tool: " + name;
-    return false;
-  }
-  if (!jsengine::RunJSScript(engine, code, out, err)) {
-    return false;  // err set
-  }
-  return true;
-}
+// MCP `eval`: one persistent engine bound to the server's current context;
+// re-created when the server loads another scene.
+namespace {
+jsengine::JSEngineState g_mcp_engine;
+RenderContext *g_mcp_engine_ctx = nullptr;
+bool g_mcp_engine_live = false;
+}  // namespace
 
-nlohmann::json McpToolList() {
-  auto tool = [](const char *n, const char *desc, nlohmann::json props,
-                 std::vector<std::string> req) {
-    nlohmann::json schema;
-    schema["type"] = "object";
-    schema["properties"] = props;
-    if (!req.empty()) schema["required"] = req;
-    return nlohmann::json{{"name", n}, {"description", desc},
-                          {"inputSchema", schema}};
-  };
-  auto vec3 = []() {
-    return nlohmann::json{{"type", "array"},
-                          {"items", {{"type", "number"}}},
-                          {"minItems", 3},
-                          {"maxItems", 3}};
-  };
-  auto num = []() { return nlohmann::json{{"type", "number"}}; };
-  nlohmann::json tools = nlohmann::json::array();
-  tools.push_back(tool("eval",
-                       "Run JavaScript against the persistent render context "
-                       "(lusdrender.* API). Returns the script value.",
-                       {{"script", {{"type", "string"}}}}, {"script"}));
-  tools.push_back(tool("set_camera",
-                       "Position the camera with eye+target (+optional fov deg).",
-                       {{"eye", vec3()}, {"target", vec3()}, {"fov", num()}},
-                       {"eye", "target"}));
-  tools.push_back(tool("orbit",
-                       "Orbit the camera around the scene center.",
-                       {{"azimuth", num()}, {"elevation", num()},
-                        {"distance", num()}},
-                       {}));
-  tools.push_back(tool("set_time",
-                       "Re-evaluate geometry/transforms at a time code (omit "
-                       "for the default time) and rebuild the BVH.",
-                       {{"time", num()}}, {}));
-  tools.push_back(tool("set_resolution", "Set output image resolution.",
-                       {{"width", num()}, {"height", num()}}, {}));
-  tools.push_back(tool("render",
-                       "Render the current camera to a PNG path (reuses the BVH).",
-                       {{"path", {{"type", "string"}}}}, {"path"}));
-  tools.push_back(tool("bounds", "Get the scene bounding box.",
-                       nlohmann::json::object(), {}));
-  tools.push_back(tool("stats", "Get triangle/BVH/resolution stats.",
-                       nlohmann::json::object(), {}));
-  return tools;
-}
-
-int RunMCPMode(const Options &opt) {
-  RenderContext ctx;
-  if (!BuildRenderContext(opt, ctx)) return EXIT_FAILURE;
-  if (opt.stats) PrintRTStats(ctx);
-
-  jsengine::JSEngineState engine;
-  std::string err;
-  if (!jsengine::InitJSEngine(engine, err)) {
-    std::cerr << "JS engine init failed: " << err << "\n";
-    return EXIT_FAILURE;
-  }
-  qjs::RegisterLusdrenderModule(engine, &ctx);
-  std::cerr << "lusdrender MCP server ready (stdio JSON-RPC). Tools: eval, "
-               "set_camera, orbit, set_resolution, render, bounds, stats.\n";
-
-  std::string line;
-  while (std::getline(std::cin, line)) {
-    if (line.empty()) continue;
-    nlohmann::json req;
-    try {
-      req = nlohmann::json::parse(line);
-    } catch (...) {
-      continue;
-    }
-    const std::string method = req.value("method", std::string());
-    const bool has_id = req.contains("id");
-    nlohmann::json resp;
-    resp["jsonrpc"] = "2.0";
-    if (has_id) resp["id"] = req["id"];
-    auto send = [&]() {
-      std::cout << resp.dump() << "\n";
-      std::cout.flush();
-    };
-
-    if (method == "initialize") {
-      resp["result"] = {
-          {"protocolVersion", "2024-11-05"},
-          {"serverInfo", {{"name", "lusdrender"}, {"version", "1.0"}}},
-          {"capabilities", {{"tools", nlohmann::json::object()}}}};
-      send();
-    } else if (method == "tools/list") {
-      resp["result"] = {{"tools", McpToolList()}};
-      send();
-    } else if (method == "tools/call") {
-      const auto params = req.value("params", nlohmann::json::object());
-      const std::string tname = params.value("name", std::string());
-      const auto targs = params.value("arguments", nlohmann::json::object());
-      nlohmann::json out;
-      std::string e2;
-      const bool ok = McpCallTool(engine, tname, targs, out, e2);
-      if (!ok) {
-        resp["result"] = {
-            {"isError", true},
-            {"content", nlohmann::json::array(
-                            {{{"type", "text"}, {"text", e2}}})}};
-      } else {
-        resp["result"] = {
-            {"content", nlohmann::json::array(
-                            {{{"type", "text"}, {"text", out.dump()}}})}};
-      }
-      send();
-    } else if (has_id) {
-      resp["error"] = {{"code", -32601}, {"message", "method not found: " + method}};
-      send();
-    }
-    // notifications (no id) other than the above are ignored.
-  }
-
-  jsengine::DestroyJSEngine(engine);
+void McpJsReset() {
+  if (g_mcp_engine_live) jsengine::DestroyJSEngine(g_mcp_engine);
+  g_mcp_engine_live = false;
+  g_mcp_engine_ctx = nullptr;
   qjs::g_render_ctx = nullptr;
-  return EXIT_SUCCESS;
+}
+
+bool McpJsEval(RenderContext *ctx, const std::string &code, std::string *json_out,
+               std::string *err) {
+  if (!g_mcp_engine_live || g_mcp_engine_ctx != ctx) {
+    McpJsReset();
+    if (!jsengine::InitJSEngine(g_mcp_engine, *err)) return false;
+    qjs::RegisterLusdrenderModule(g_mcp_engine, ctx);
+    g_mcp_engine_live = true;
+    g_mcp_engine_ctx = ctx;
+  }
+  nlohmann::json out;
+  if (!jsengine::RunJSScript(g_mcp_engine, code, out, *err)) return false;
+  *json_out = out.dump();
+  return true;
 }
 
 }  // namespace lusdr

@@ -65,6 +65,106 @@ retained MaterialX routes take precedence; shared UV coordinates are reused to
 stay within the graph node budget. A capacity diagnostic identifies any route
 that cannot fit.
 
+## Animation (`-frames`)
+
+`-frames FRAMESPEC` renders one image per time code in one process (usdrecord's
+FRAMESPEC syntax; `#` in the output path is the frame number). The stage is loaded
+once. When only the camera animates, the BVH is kept. Otherwise, on the CPU path
+without native instancing, each frame:
+
+- collects the mesh list at the new time and compares it with the previous frame;
+- re-streams only the meshes whose world matrix moved or whose data can change
+  (time-sampled properties, skinning, blend shapes), keeping their resolved
+  materials and textures;
+- rebuilds only the BVH chunks (`-triangleChunk`) that hold those triangles.
+
+The frame is rebuilt from scratch when the mesh list or a mesh's triangle count
+changes (animated visibility or topology), when material or shader inputs are
+time-sampled, with value clips, native instances, curves, points or splats.
+Either way each frame is byte-identical to a single `-timecode t` render
+(`check_frames_update.py`, ctest `tool-lusdrender-frames-update`). `-stats` prints
+`frame t: updated` or `frame t: rebuilt` with the stream and BVH times.
+
+Time-sampled `visibility` is evaluated at the frame time.
+
+## Rendering from another program (`lusdr_host.hh`)
+
+Link the `lusdrender_obj` CMake target and include `lusdr_host.hh`:
+
+- `lusdrender::Run(argc, argv, hooks)` runs lusdrender with a command line,
+  as its `main()` does. The hooks can adjust each stage's resolver
+  configuration, for example to add asset translators.
+- `lusdrender::RenderView(view, hooks)` renders a `ViewRequest`: scene and
+  output paths, size, time code, and either a scene camera or a free camera
+  (eye, target, up, field of view or orthographic height, lens shift). These
+  are applied as typed values, not as text; any other lusdrender options go
+  in `extra_args`.
+- `lusdrender::ViewCommandLine(view)` returns the equivalent command line,
+  which gives the same image with the CLI.
+
+Calls are serialized, because some renderer settings are process-wide.
+lusdview's File > Render with lusdrender and `--capture-backend lusdrender`
+use `RenderView`.
+
+## Free camera (`-lookAt`, `-fov`, `-orthoHeight`, `-lensShift`)
+
+`-lookAt EX,EY,EZ TX,TY,TZ [UX,UY,UZ]` places a perspective camera at the eye
+looking at the target, with an optional up vector (default +Y). `-fov DEG` sets
+its vertical field of view; without it the auto-fit field of view is used.
+`-orthoHeight H` makes it orthographic instead: H scene units tall, with the
+width from the image aspect. `-lensShift SX,SY` shifts the lens by normalized
+filmback offsets (2 x apertureOffset / aperture, as for a UsdGeomCamera); SX
+0.5 moves the image content left by a quarter of its width. Both need
+`-lookAt`. The free camera takes precedence over `-camera`
+and `-autoframe`. Without `-height`, the image is 16:9. The MCP `set_camera`
+(with `ortho_height` for an orthographic camera) and `orbit` tools place the
+camera the same way.
+
+```sh
+lusdrender scene.usda out.png -w 640 -height 360 \
+  -lookAt 0,1,6 0,0,0 0,1,0 -fov 30
+```
+
+## MCP server (`-mcp`)
+
+`lusdrender -mcp [input.usd] [flags]` runs an MCP server (JSON-RPC 2.0) for coding
+agents. It keeps one scene and its BVH resident; renders go through the same code as
+the CLI, so a render with the same flags, camera and time is byte-identical to the
+CLI's. It does not need QuickJS. Transports:
+
+- stdio (default): one JSON message per line on stdin/stdout; logs go to stderr.
+- HTTP: `-mcpHttp PORT` serves `POST /mcp` on 127.0.0.1 (one JSON-RPC message per
+  request; notifications get 202). Requests carrying a non-local `Origin` header are
+  refused. Stops on EOF on stdin.
+
+Tools:
+
+- `load` {path, args}: load a scene; `args` are lusdrender CLI flags
+  (`-usdrecordLook`, `-camera /Cam`, `-w 640`, `-timecode 12`, ...).
+- `set_time` {time}: move to a time code; only changing meshes are re-streamed
+  (see Animation). Reports `updated`, `rebuilt` or `static`.
+- `render` {path, width, height, msaa}: write a PNG, or return it inline (base64
+  image content) without `path`. Size and msaa persist for later renders.
+- `render_frames` {frames, path}: usdrecord FRAMESPEC, `#` in the path. Sends
+  `notifications/progress` when the call has `_meta.progressToken`, and stops
+  between frames on `notifications/cancelled`.
+- `set_resolution` {width, height}.
+- `set_camera` {eye, target, up, fov or ortho_height}, `orbit` {azimuth,
+  elevation, distance}:
+  a free camera, kept across `set_time`. `autoframe`, `use_camera` {path} and
+  `list_cameras` return to scene cameras.
+- `list_prims` {root, depth, type, limit}, `inspect_prim` {path, time}: prim
+  tree, attribute values at a time (arrays over 16 elements summarized),
+  relationships and children.
+- `compare` {a, b, threshold}: pixels whose largest channel difference is above
+  the threshold (default 8), max and mean difference, changed bounding box.
+- `get_scene_info` (alias `stats`), `bounds`.
+- `eval` {script}: JavaScript against the `lusdrender.*` API (QuickJS builds only).
+
+Tool errors return `isError` results. `load` re-parses flags only; switches the CLI
+applies before rendering (scene-preview LOD selection, memory-cap printing) are not
+applied. Test: `check_mcp.py` (ctest `tool-lusdrender-mcp`).
+
 ## Shared lusdview RT materials (Vulkan, CUDA, and HIP)
 
 `-cuda`, `-vkr`, and the default `-hip` mode use the GUI-free RT core shared with
@@ -474,6 +574,17 @@ python3 tools/render_compare/check_usdrecord_parity.py \
   --out /tmp/usdrecord-parity --limits tests/feat/usdrecord-parity/limits.json
 ```
 
+On Linux usdrecord runs headless with `--egl`. On Windows it makes its OpenGL
+context through Qt, so the check must run in an interactive desktop session
+(not over SSH or as a service, where Storm finds no renderer). For example,
+start it from a scheduled task created with `schtasks /Create ... /IT`. There,
+`LIGHTUSD_OPENUSD_EXTRA_LIBS` (directories of dependency DLLs such as TBB,
+OpenSubdiv and MaterialX) is added to `PATH`, and the Python running usdrecord
+must be the one OpenUSD was built against. If MaterialX's standard library is
+in a separate install, point `PXR_MTLX_STDLIB_SEARCH_PATHS` at its
+`libraries` folder. On Windows all scenes pass with the same limits; the
+per-scene colour MAE differs from Linux by a median of 0.001.
+
 With `--assets-root` (or `LIGHTUSD_ASSETS_ROOT`) it also renders the
 lightusd-assets corpus `lightusd/usdrecord-parity/scenes`: textures (colour
 space, wrap, scale/bias, roughness/metallic, normal and emissive maps), opacity
@@ -485,7 +596,11 @@ UsdSkel skinning, MaterialX standard_surface (constant and textured), linear
 and cubic BasisCurves, Points, UsdTransform2d, primvar readers, authored
 faceVarying normals, leftHanded orientation, negative scale, holes,
 resetXformStack, references with variants, disk/cylinder/spot lights and
-colour temperature/exposure. A scene picks its render time with layer
+colour temperature/exposure, and combined cases: every UsdPreviewSurface
+texture input on one lit card, a normal map under a rect light, texture alpha
+blended over a textured card, a cut-out with a normal map, emissive next to lit
+surfaces, a metal/dielectric roughness sweep, a four-light rig, a lat-long
+textured dome, a spot cone on a floor, and clamp/black wrapping. A scene picks its render time with layer
 `customLayerData` `usdrecordParityFrame` and a usdrecord `--complexity` with
 `usdrecordParityComplexity` (curves and points need refined drawing). Per-scene
 tolerances and known differences are in `limits.json` under `"scenes"`.
@@ -498,11 +613,32 @@ against Storm's primId.
 
 It writes `results.json` and an `index.html` grid. The ctest
 `tool-lusdrender-usdrecord-parity` runs it when `LIGHTUSD_USDRECORD_AOV_ROOT`
-points at such an install and skips otherwise. On the 60 scenes every
-one is within 5 sRGB levels of colour MAE (25 for curves and points), alpha IoU >= 0.99, window depth
-within 2e-4 and primId agreement 1.0, apart from one known difference: Storm
-alpha-blends the data AOVs of translucent fallback-material prims
-(`displayOpacity`).
+points at such an install and skips otherwise.
+
+The default limits, about 1.3 to 2 times the measured worst case on 71 scenes,
+are colour MAE 2 sRGB levels with p99 40 and alpha IoU 0.99, window depth
+median 3e-4 with coverage agreement 0.99, Neye mean angle 0.8 degrees and primId
+agreement 0.998. Scenes over a default carry an override in `limits.json` with
+a `_note`. Known differences from Storm:
+
+- Curves: Storm draws flat ribbons with square ends, lusdrender round tubes
+  shaded facing the camera (colour MAE up to about 19, window depth median
+  about 5e-4 because a tube's front lies nearer than a ribbon).
+- Points: disc edges differ by about one pixel (colour MAE about 16, Neye about
+  6 degrees).
+- Implicit prims: Storm tessellates cylinders, cones and capsules more coarsely
+  than the analytic normals lusdrender uses (Neye about 2.4 degrees).
+- Translucent fallback-material prims (`displayOpacity`): Storm blends them in
+  an order-dependent pass and alpha-blends their Neye.
+- Translucent UsdPreviewSurface prims write no primId in Storm, so pixels under
+  a blended surface report the opaque surface behind it.
+- Glossy reflections of a low-resolution lat-long dome: Storm prefilters a
+  cube map whose mip layout differs from lusdrender's lat-long mips; a shiny
+  sphere reads about 4 levels brighter (colour MAE 2.6 for the scene).
+
+The Storm reference must keep the sign of Neye: upstream Storm stores that AOV
+as UNorm8, which clamps negative components to 0 and fails every scene. The
+lighttransport OpenUSD fork stores it as half float.
 
 Data AOVs follow Storm under `-usdrecordLook`: cut-out holes and translucent
 UsdPreviewSurface prims write no depth, Neye or primId; Neye is the normal
@@ -528,6 +664,15 @@ spots (ShapingAPI cone angle, default 90, and focus exponent); and UsdUVTexture'
 borders in black. In every mode, a mirroring transform (negative determinant)
 keeps the authored front face, and a UsdPreviewSurface `diffuseColor` driven
 by a `UsdPrimvarReader_float3` shades that primvar per corner.
+
+With a textured DomeLight, `-usdrecordLook` lights UsdPreviewSurface as Storm's
+previewSurface shader does: Storm evaluates the dome with the light at the eye,
+so the diffuse term is irradiance x diffuseColor x (1 - F0) x (1 - metallic)
+with no darkening toward the silhouette, and the specular term is the
+prefiltered radiance x (F0 x A + B) from the split-sum table. The prefiltered
+and irradiance lat-long maps are sampled bilinearly in every mode.
+MaterialX standard_surface applies no coat darkening (that input exists only in
+OpenPBR, whose default of 1 was previously applied to standard_surface too).
 
 ### Explicit large-array load limits
 

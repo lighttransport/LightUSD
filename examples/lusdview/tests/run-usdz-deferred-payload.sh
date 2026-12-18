@@ -12,6 +12,7 @@ if [ ! -x "$LUSDVIEW" ]; then
   echo "SKIP: lusdview binary not found at $LUSDVIEW"
   exit $SKIP
 fi
+. "$(dirname "${BASH_SOURCE[0]}")/zip-fallback.sh"  # zip -0 via Python if zip is missing
 if ! command -v node >/dev/null 2>&1 || ! command -v zip >/dev/null 2>&1; then
   echo "SKIP: node and zip are required for the deferred USDZ payload test"
   exit $SKIP

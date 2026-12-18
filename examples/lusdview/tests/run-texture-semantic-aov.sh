@@ -10,6 +10,7 @@ if [ "${LUSDVIEW_SEMANTIC_GENERATE_ONLY:-0}" != 1 ]; then
   [ -x "$BIN" ] || { echo "SKIP: lusdview not found"; exit "$SKIP"; }
 fi
 command -v python3 >/dev/null || { echo "SKIP: python3 missing"; exit "$SKIP"; }
+. "$(dirname "${BASH_SOURCE[0]}")/zip-fallback.sh"  # zip -0 via Python if zip is missing
 command -v zip >/dev/null || { echo "SKIP: zip missing"; exit "$SKIP"; }
 VK_DEVICE_ARGS=()
 if [ -n "${LUSDVIEW_VK_DEVICE:-}" ]; then
@@ -24,6 +25,9 @@ case " ${LUSDVIEW_SEMANTIC_BACKENDS:-} " in
   *" vk-rt "*) VK_PREFLIGHT_RT_ARGS=(--rt) ;;
 esac
 OUT="${LUSDVIEW_TEST_OUT:-$(mktemp -d)}"; mkdir -p "$OUT"
+# The coat-normal fixtures embed $OUT in asset paths: native viewers on
+# Windows need a Windows path there, not a Git-bash /tmp path.
+command -v cygpath >/dev/null 2>&1 && OUT="$(cygpath -m "$OUT")"
 [ -n "${LUSDVIEW_TEST_OUT:-}" ] || trap 'rm -rf "$OUT"' EXIT
 printf '%s\n' '{"window_size":{"width":256,"height":256}}' > "$OUT/config.json"
 

@@ -162,7 +162,7 @@ void shadeFragment() {
                  ? vColor * texture(uIrradianceMap,
                                     normalize(mat3(fr.envRot) * Nf)).rgb *
                        fr.iblColor.rgb
-                 : vColor * 0.20;
+                 : vColor * (0.20 / 0.12 * max(intBitsToFloat(fr.mode.z), 0.0));
   vec3 direct = vec3(0.0);
   uint lightMask = uint(meta[vDrawSlot].ids.z);
   for (uint li = 0u; li < min(fr.rasterLightInfo.x, 16u); ++li) {

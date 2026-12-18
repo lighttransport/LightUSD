@@ -619,6 +619,30 @@ void Gui::drawDockspaceAndMenu() {
         ImGui::EndMenu();
       }
       if (ImGui::MenuItem("Reload", "Ctrl+R", false, loaded_ != nullptr)) wantReload_ = true;
+      if (ImGui::BeginMenu("Render with lusdrender (CPU)", lusdrenderAvailable_)) {
+        // The current view (camera, time, viewport size) rendered by
+        // lusdrender's CPU path; same image as the lusdrender command line.
+        if (ImGui::MenuItem(lusdrenderBusy_ ? "Rendering..." : "Render Image...",
+                            nullptr, false, loaded_ != nullptr && !lusdrenderBusy_))
+          wantLusdrenderRender_ = true;
+        ImGui::MenuItem("usdrecord look", nullptr, &lusdrenderLook_);
+        if (!lusdrenderStatus_.empty()) {
+          // Show "Saved <file name> (t)" here; a full output path would make
+          // the submenu wide enough to be pushed over its parent menu.
+          std::string shown = lusdrenderStatus_;
+          const size_t time = shown.rfind(" (");
+          const size_t slash = shown.find_last_of("/\\", time);
+          if (shown.rfind("Saved ", 0) == 0 && slash != std::string::npos &&
+              slash > 6)
+            shown = "Saved " + shown.substr(slash + 1);
+          ImGui::TextDisabled("%s", shown.c_str());
+          if (shown != lusdrenderStatus_ && ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", lusdrenderStatus_.c_str());
+        }
+        ImGui::EndMenu();
+      }
+      if (!lusdrenderAvailable_ && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("This lusdview was built without lusdrender");
       if (ImGui::MenuItem("Save ImGui Layout", "Ctrl+Shift+S")) {
         std::string err;
         if (saveImGuiLayout(&err)) {
@@ -668,6 +692,13 @@ void Gui::drawDockspaceAndMenu() {
         ImGui::SetTooltip(
             "Off: hidden wireframe edges are occluded by surfaces.\n"
             "On: draw every edge through geometry (x-ray).");
+      }
+      ImGui::MenuItem("Storm light units", nullptr, &stormLightUnits_);
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "On: light scene lights as Storm (usdrecord) and lusdrender do,\n"
+            "where a distant light of intensity 1 gives albedo * cos.\n"
+            "Off: physical units (diffuse albedo / pi), about pi times darker.");
       }
       ImGui::Separator();
       if (ImGui::BeginMenu("Selection display")) {
@@ -6717,6 +6748,11 @@ void Gui::renderViewportScene(FramePacket* packet) {
   p.cameraPos[1] = eye.y;
   p.cameraPos[2] = eye.z;
   p.exposure = cam_->exposure();
+  p.rasterLightScale = stormLightUnits_ ? 3.14159265358979f : 1.0f;
+  // Storm units: usdrecord's only constant term is 0.2 * (0.01 + 0.01) =
+  // 0.004 (material ambient x scene and camera-light ambient), about 0.008 x
+  // a mid-grey base colour, instead of the preview's 0.12 x base floor.
+  p.rasterAmbient = stormLightUnits_ ? 0.008f : 0.12f;
   p.materialXFrame = static_cast<float>(timeline_.current);
   p.materialXTime = static_cast<float>(timeline_.fps > 0.0
                                            ? timeline_.current / timeline_.fps
@@ -6827,7 +6863,7 @@ void Gui::renderViewportScene(FramePacket* packet) {
     p.lightDir[0] = towardCamera.x;
     p.lightDir[1] = towardCamera.y;
     p.lightDir[2] = towardCamera.z;
-    p.lightColor[0] = p.lightColor[1] = p.lightColor[2] = 1.0f;
+    p.lightColor[0] = p.lightColor[1] = p.lightColor[2] = p.rasterLightScale;
   }
   // Per-phase frame timing (LUSDVIEW_TIME_FRAME): isolates where a heavy scene
   // spends its frame -- instance cull/upload (CPU + GPU upload) vs renderFrame
@@ -6887,6 +6923,8 @@ void Gui::renderViewportScene(FramePacket* packet) {
   std::memcpy(packet->proj, projM.m, sizeof(packet->proj));
   packet->cameraPos[0] = eye.x; packet->cameraPos[1] = eye.y; packet->cameraPos[2] = eye.z;
   packet->exposure = p.exposure;
+  packet->rasterLightScale = p.rasterLightScale;
+  packet->rasterAmbient = p.rasterAmbient;
   packet->materialXTime = p.materialXTime;
   packet->materialXFrame = p.materialXFrame;
   packet->cameraLens = p.cameraLens;

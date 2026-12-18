@@ -6,6 +6,7 @@ set -euo pipefail
 viewer="${LUSDVIEW:-build_ninja/lusdview}"
 generator="${LUSDVIEW_PTEX_GENERATOR:-build_ninja/lusdview_ptex_atlas_test}"
 out="$(mktemp -d "${TMPDIR:-/tmp}/lusdview-ptex-demand.XXXXXX")"
+command -v cygpath >/dev/null 2>&1 && out="$(cygpath -m "$out")"  # native exes need a Windows path
 trap 'rm -rf "$out"' EXIT
 
 if [[ ! -x "$viewer" || ! -x "$generator" ]]; then

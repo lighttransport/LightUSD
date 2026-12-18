@@ -139,9 +139,8 @@ if(NOT APPLE AND ((LIGHTUSD_BUILD_QUICKLOOK AND LUSDQUICKLOOK_WITH_VULKAN)
   if(LUSDVIEW_ENABLE_GL_THREAD)
     target_compile_definitions(lightusd_vulkan_preview INTERFACE LUSDVIEW_ENABLE_GL_THREAD=1)
   endif()
-  # On lusdrender_obj, like the Metal raster: lusdrender.cc and lusdr_args.cc
-  # (compiled there) test HAVE_SHARED_VK_RASTER too, and lusdr_raster.cc
-  # needs that target's HAVE_CUDA_RT declarations and lusdview includes.
+  # The renderer lives in the lusdrender_obj OBJECT library (lusdr_host.hh);
+  # the shared raster source needs its HAVE_CUDA_RT / include settings.
   if(TARGET lusdrender_obj AND LUSDRENDER_WITH_VULKAN)
     if(NOT TARGET lightusd_metal_preview)
       target_sources(lusdrender_obj PRIVATE
@@ -149,9 +148,6 @@ if(NOT APPLE AND ((LIGHTUSD_BUILD_QUICKLOOK AND LUSDQUICKLOOK_WITH_VULKAN)
     endif()
     target_compile_definitions(lusdrender_obj PRIVATE HAVE_SHARED_VK_RASTER=1)
     target_link_libraries(lusdrender_obj lightusd_vulkan_preview)
-    if(TARGET lusdrender)
-      target_link_libraries(lusdrender lightusd_vulkan_preview)
-    endif()
   endif()
 endif()
 
@@ -202,6 +198,23 @@ if(LUSDVIEW_TEXTURE_GLSLANG)
   check_language(CUDA)
   if(CMAKE_CUDA_COMPILER)
     enable_language(CUDA)
+    # nvcc may use an older host GCC than the C++ compiler; its implicit link
+    # directory (/usr/lib/gcc/<triple>/<old>) would then put the older
+    # libstdc++ ahead of the one the C++ objects were compiled for, which
+    # fails on newer runtime symbols (e.g. __cxa_call_terminate, GCC 14+).
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+      string(REGEX MATCH "^[0-9]+" _lusdview_gcc_major
+             "${CMAKE_CXX_COMPILER_VERSION}")
+      set(_lusdview_cuda_dirs)
+      foreach(_dir IN LISTS CMAKE_CUDA_IMPLICIT_LINK_DIRECTORIES)
+        if(_dir MATCHES "/gcc/[^/]+/([0-9]+)$" AND
+           NOT CMAKE_MATCH_1 STREQUAL _lusdview_gcc_major)
+          continue()
+        endif()
+        list(APPEND _lusdview_cuda_dirs "${_dir}")
+      endforeach()
+      set(CMAKE_CUDA_IMPLICIT_LINK_DIRECTORIES "${_lusdview_cuda_dirs}")
+    endif()
     target_sources(${EXAMPLE_TARGET} PRIVATE
         ${PROJECT_SOURCE_DIR}/tools/lusdview-texture-bench/cuda_processor.cu)
     set_source_files_properties(

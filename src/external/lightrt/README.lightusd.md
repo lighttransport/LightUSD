@@ -59,6 +59,11 @@ Core CPU kernel (`lightrt_c_tri.{c,h}`), not upstream:
 - MinGW/MSVC Windows portability (`_aligned_malloc`, `<threads.h>` gating,
   `_BitScanReverse64`/`Forward` fallbacks; 32-bit MSVC scans the two halves
   with `_BitScanReverse`)
+- `lrt_tri_intersect_n_window()`: multi-hit query that keeps only hits within
+  a window past the closest one (pruned during traversal, cut exactly on
+  return); `lusdrender`'s visible-hit query depends on it
+- SSE 4-wide node test in the `lrt_tri_intersect_n` walk (bit-identical to the
+  scalar test)
 - `lrt_tri_scene_save_to_memory_edges()`: serializes a watertight scene with
   classic edge leaves (v0, v1 - v0, v2 - v0; header flags 4/8 and the aux
   vertex region dropped), byte-identical in the block region to a

@@ -121,6 +121,15 @@ bool RunGpuComputeChunked(const Options &opt, const std::vector<Vec3> &base_colo
       shade.material_ids.insert(shade.material_ids.end(), scene->material_ids.begin(),
                                 scene->material_ids.end());
       shade.tri_uvs.insert(shade.tri_uvs.end(), scene->tri_uvs.begin(), scene->tri_uvs.end());
+      if (!scene->tri_uvs1.empty() || !shade.tri_uvs1.empty()) {
+        // Second UV set, parallel to tri_uvs across chunks (zeros where absent).
+        shade.tri_uvs1.resize(global_first * 6u, 0.0f);
+        if (scene->tri_uvs1.empty())
+          shade.tri_uvs1.insert(shade.tri_uvs1.end(), scene->ntris * 6u, 0.0f);
+        else
+          shade.tri_uvs1.insert(shade.tri_uvs1.end(), scene->tri_uvs1.begin(),
+                                scene->tri_uvs1.end());
+      }
       if (!scene->flat_ptex.empty() || !shade.flat_ptex.empty()) {
         // Ptex references stay in global triangle order across chunks.
         shade.flat_ptex.resize(global_first, kPtexTriInvalid);

@@ -59,6 +59,9 @@
 #if defined(LUSDVIEW_HAVE_D3D12)
 #include "d3d12/d3d12_raytracer.hh"
 #endif
+#if defined(LUSDVIEW_WITH_LUSDRENDER)
+#include "lusdr_host.hh"
+#endif
 #if defined(HAVE_VULKAN)
 #include "vk/vk_renderer.hh"
 #endif
@@ -1866,6 +1869,8 @@ void App::getRequestedWindowSize(int* width, int* height) const {
 App::App(Backend backend) : backend_(backend) {}
 
 App::~App() {
+  // A File > Render with lusdrender job may still be running.
+  if (lusdrenderThread_.joinable()) lusdrenderThread_.join();
   if (previewRefinementCancel_) previewRefinementCancel_->store(true);
   if (previewRefinement_.valid()) previewRefinement_.wait();
 #if defined(LUSDVIEW_HAVE_MCP)
@@ -7362,6 +7367,153 @@ void App::logCapabilities() const {
        c.gpu_name.empty() ? "unknown" : c.gpu_name.c_str());
 }
 
+#if defined(LUSDVIEW_WITH_LUSDRENDER)
+// The current view as a lusdrender request: scene, camera, time code and
+// capture size, rendered in process with lusdrender's CPU path. The
+// equivalent command line is logged, so the CLI reproduces the image.
+::lusdrender::ViewRequest App::lusdrenderView(const std::string& scene,
+                                            const std::string& out, int w,
+                                            int h, bool usdrecordLook) const {
+  ::lusdrender::ViewRequest view;
+  view.scene = scene;
+  view.output = out;
+  view.width = w;
+  view.height = h;
+  view.has_time = true;
+  view.time = animTime_;
+  view.usdrecord_look = usdrecordLook;
+  view.extra_args = lusdrenderArgs_;
+  if (!cameraName_.empty()) {
+    view.camera = cameraName_;
+    return view;
+  }
+  const light3d::Vec3 eye = camera_.eye();
+  const light3d::Mat4 v = camera_.view();
+  const light3d::Vec3 up{v.m[1], v.m[5], v.m[9]};
+  const light3d::Vec3 fwd{-v.m[2], -v.m[6], -v.m[10]};
+  const float dist = std::max(camera_.distance(), 1.0e-3f);
+  view.free_camera = true;
+  const float e[3] = {eye.x, eye.y, eye.z};
+  const float t[3] = {eye.x + fwd.x * dist, eye.y + fwd.y * dist,
+                      eye.z + fwd.z * dist};
+  const float u[3] = {up.x, up.y, up.z};
+  std::copy(e, e + 3, view.eye);
+  std::copy(t, t + 3, view.target);
+  std::copy(u, u + 3, view.up);
+  // Vertical extent as the viewport draws it: proj().m[5] already includes
+  // any filmback conform scaling (1/tan(fovY/2), or 1/half-height when
+  // orthographic). The horizontal extent follows the capture's aspect.
+  const float m5 = std::max(camera_.proj(true).m[5], 1.0e-6f);
+  if (camera_.projection() == light3d::CameraProjection::Orthographic) {
+    float height = 2.0f / m5;
+    if (std::abs(height - camera_.orthographicHeight()) <
+        1.0e-6f * camera_.orthographicHeight())
+      height = camera_.orthographicHeight();  // no conform
+    view.ortho_height = height;
+  } else {
+    float fov = 2.0f * std::atan(1.0f / m5) * 180.0f / 3.14159265358979f;
+    if (std::abs(fov - camera_.fovYDeg()) < 1.0e-4f) fov = camera_.fovYDeg();  // no conform
+    view.fov_deg = fov;
+  }
+  view.lens_shift[0] = camera_.lensShiftX();
+  view.lens_shift[1] = camera_.lensShiftY();
+  return view;
+}
+
+int App::runLusdrender(const ::lusdrender::ViewRequest& view) {
+  std::string cmd;
+  for (const std::string& a : ::lusdrender::ViewCommandLine(view))
+    cmd += (cmd.empty() ? "" : " ") + a;
+  LOGI("lusdrender capture: %s", cmd.c_str());
+  return ::lusdrender::RenderView(view);
+}
+#endif
+
+int App::runLusdrenderCapture(const std::string& scene, const std::string& out) {
+  int w = 0, h = 0;
+  getRequestedWindowSize(&w, &h);
+  if (w <= 0 || h <= 0) { w = 1024; h = 768; }
+  camera_.setAspect(static_cast<float>(w) / static_cast<float>(h));
+#if defined(LUSDVIEW_WITH_LUSDRENDER)
+  const int rc = runLusdrender(lusdrenderView(scene, out, w, h, false));
+#else
+  (void)scene; (void)out;
+  LOGE("lusdrender: this lusdview was built without lusdrender");
+  const int rc = 2;
+#endif
+  if (rc == 0) {
+    reportCaptureWidth_ = w;
+    reportCaptureHeight_ = h;
+  }
+  return rc;
+}
+
+// File > Render with lusdrender: ask for an output file, then render the
+// current view (scene, time, camera, viewport size) on a worker thread.
+std::string App::startLusdrenderRender(bool usdrecordLook,
+                                      const std::string& outPath, int width,
+                                      int height) {
+#if !defined(LUSDVIEW_WITH_LUSDRENDER)
+  (void)usdrecordLook; (void)outPath; (void)width; (void)height;
+  return "this lusdview was built without lusdrender";
+#else
+  if (lusdrenderBusy_.load()) return "a lusdrender render is already running";
+  if (loaded_.filepath.empty()) return "no scene loaded";
+  if (lusdrenderThread_.joinable()) lusdrenderThread_.join();
+  std::string out = outPath;
+#if defined(HAVE_NFD)
+  if (out.empty()) {
+  NFD_Init();
+  nfdu8char_t* savePath = nullptr;
+  nfdu8filteritem_t filters[2] = {{"PNG image", "png"}, {"OpenEXR image", "exr"}};
+  const std::string defaultName =
+      std::filesystem::path(loaded_.filepath).stem().string() + ".png";
+  if (NFD_SaveDialogU8(&savePath, filters, 2, nullptr, defaultName.c_str()) ==
+          NFD_OKAY && savePath) {
+    out = savePath;
+    NFD_FreePathU8(savePath);
+  }
+  NFD_Quit();
+  }
+#else
+  if (out.empty())
+    out = (std::filesystem::path(loaded_.filepath).parent_path() /
+           (std::filesystem::path(loaded_.filepath).stem().string() +
+            "_lusdrender.png")).string();
+#endif
+  if (out.empty()) return "cancelled";
+  int w = width, h = height;
+  if (w <= 0 || h <= 0) gui_.viewportPixelSize(&w, &h);
+  if (w <= 0 || h <= 0) getRequestedWindowSize(&w, &h);
+  if (w <= 0 || h <= 0) { w = 1024; h = 768; }
+  const ::lusdrender::ViewRequest view =
+      lusdrenderView(loaded_.filepath, out, w, h, usdrecordLook);
+  const std::vector<std::string> args = ::lusdrender::ViewCommandLine(view);
+  {
+    std::lock_guard<std::mutex> lock(lusdrenderMu_);
+    lusdrenderStatus_ = "Rendering " + std::to_string(w) + "x" +
+                        std::to_string(h) + "...";
+    lusdrenderLastCommand_ = args;
+  }
+  lusdrenderBusy_.store(true);
+  lusdrenderThread_ = std::thread([this, view, out]() {
+    const auto t0 = std::chrono::steady_clock::now();
+    const int rc = runLusdrender(view);
+    const double sec = std::chrono::duration<double>(
+                           std::chrono::steady_clock::now() - t0).count();
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), sec < 10.0 ? " (%.2f s)" : " (%.1f s)", sec);
+    {
+      std::lock_guard<std::mutex> lock(lusdrenderMu_);
+      lusdrenderStatus_ = rc == 0 ? "Saved " + out + buf
+                                  : "Failed (exit " + std::to_string(rc) + ")";
+    }
+    lusdrenderBusy_.store(false);
+  });
+  return std::string();
+#endif
+}
+
 int App::run(const std::string& initialFile, int maxFrames,
              const std::string& screenshot) {
   runStart_ = std::chrono::steady_clock::now();
@@ -7391,8 +7543,9 @@ int App::run(const std::string& initialFile, int maxFrames,
   // A headless --cuda/--hip run writes its own screenshot from the RT trace and
   // returns before the rasterized capture is used, so the raster scene upload +
   // per-frame draw are pure waste (huge on heavily-instanced scenes). Skip them.
-  rtOwnsScreenshot_ = (cudaRt_ || hipRt_ || cpuRt_ || d3d12Rt_) && headless_ &&
-                      !screenshot.empty();
+  rtOwnsScreenshot_ = (cudaRt_ || hipRt_ || cpuRt_ || d3d12Rt_ ||
+                       lusdrenderCapture_) &&
+                      headless_ && !screenshot.empty();
   // Windowed --hip: the HIP tracer drives the viewport per frame (build once,
   // retrace on the orbit camera). Skip the raster scene upload (which would stall
   // on huge instanced scenes like Island) and render single-threaded so the
@@ -8109,6 +8262,7 @@ int App::run(const std::string& initialFile, int maxFrames,
     const bool quit = gui_.wantQuit();
     const bool cancelLoad = gui_.wantCancelLoad();
     const bool loadAllPayloads = gui_.wantLoadAllPayloads();
+    const bool lusdrenderRender = gui_.wantLusdrenderRender();
     std::vector<std::string> payloadReqs = gui_.takePayloadLoadRequests();
     const bool variantSwitch = gui_.wantVariantSwitch();
     const auto variantOverrides = gui_.variantOverrides();
@@ -8897,6 +9051,16 @@ int App::run(const std::string& initialFile, int maxFrames,
         startLoadAsync(loaded_.filepath);
     }
     if (open && !headless_) openFileDialog();
+    if (lusdrenderRender && !headless_)
+      (void)startLusdrenderRender(gui_.lusdrenderUsdrecordLook());
+    {
+      std::lock_guard<std::mutex> lock(lusdrenderMu_);
+#if defined(LUSDVIEW_WITH_LUSDRENDER)
+      gui_.setLusdrenderState(true, lusdrenderBusy_.load(), lusdrenderStatus_);
+#else
+      gui_.setLusdrenderState(false, false, lusdrenderStatus_);
+#endif
+    }
     if (openRecent && !headless_ && !recentPath.empty()) {
       startLoadAsync(recentPath);
     }
@@ -9221,6 +9385,10 @@ int App::run(const std::string& initialFile, int maxFrames,
     LOGW("--d3d12: this build has no D3D12 tracer (Windows, LUSDVIEW_WITH_SLANG=ON)");
     return finishRun(1);
 #endif
+  }
+  // --capture-backend lusdrender: lusdrender's CPU path renders the capture.
+  if (lusdrenderCapture_ && !screenshot.empty()) {
+    return finishRun(runLusdrenderCapture(initialFile, screenshot));
   }
   // CUDA ray tracing: trace the loaded scene on the GPU (CUDA driver API + NVRTC
   // loaded at runtime via cuew) and write it in place of the rasterized capture.

@@ -316,9 +316,15 @@ def usdrecord(root, scene, aov, out, width, log, frame=None):
     # install the reference was built against.
     extra = os.environ.get("LIGHTUSD_OPENUSD_EXTRA_LIBS")
     if extra:
-        env["LD_LIBRARY_PATH"] = env.get("LD_LIBRARY_PATH", "") + os.pathsep + extra
+        # Windows finds DLLs through PATH.
+        key = "PATH" if os.name == "nt" else "LD_LIBRARY_PATH"
+        env[key] = env.get(key, "") + os.pathsep + extra
     python = os.environ.get("LIGHTUSD_OPENUSD_PYTHON", sys.executable)
-    cmd = [python, str(root / "bin/usdrecord"), "--egl", "-r", "GL", "-w", str(width)]
+    cmd = [python, str(root / "bin/usdrecord"), "-r", "GL", "-w", str(width)]
+    # Headless EGL context (Linux). On Windows usdrecord makes its GL context
+    # through Qt, which needs an interactive desktop session.
+    if os.name != "nt":
+        cmd.insert(2, "--egl")
     if aov != "color":
         cmd += ["--captureAov", aov]
     complexity = scene_complexity(Path(scene).read_text())
@@ -387,6 +393,12 @@ def depth_metrics(ref, got):
 
 
 def neye_metrics(ref, got):
+    # Stock usdrecord writes Neye to Storm's UNorm8 buffer (negative components
+    # clamped to 0, 1/255 steps), and lusdrender -usdrecordLook reproduces that.
+    # A float Neye (an AOV-capable usdrecord) keeps the negatives: bring it to
+    # the same UNorm8 form so either reference compares like for like.
+    if (ref < -1e-6).any():
+        ref = np.round(np.clip(ref, 0.0, 1.0) * 255.0) / 255.0
     rn = np.linalg.norm(ref, axis=2)
     gn = np.linalg.norm(got, axis=2)
     both = erode((rn > 0.5) & (gn > 0.5))

@@ -1375,6 +1375,7 @@ class VulkanRenderer final : public Renderer {
   PathTraceSettings pathTrace_;
   float lightDir_[3]{0.40160966f, 0.64257544f, 0.48193160f};
   float lightColor_[3]{1.0f, 1.0f, 1.0f};
+  float rasterLightScale_{1.0f};  // RenderFrameParams::rasterLightScale
   float clear_[4]{0.12f, 0.12f, 0.13f, 1.0f};
 
   // --- Ray tracing (ray query / compute-BVH) state ---

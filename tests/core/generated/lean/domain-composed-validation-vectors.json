@@ -1449,7 +1449,7 @@
  {"weakCounts": [0, 1],
   "weak":
   "#usda 1.0\ndef Shader \"Subject\" {\nuniform token info:id = \"ND_constant_color3\"\nfloat outputs:out = 1\n}\n",
-  "rule": "shade.shader.typeMismatch",
+  "rule": "shade.materialX.outputType",
   "root":
   "#usda 1.0\n(subLayers = [@weak.usda@])\nover \"Subject\" {\ncolor3f outputs:out = (0,1,0)\n}\n",
   "materialXPorts":
@@ -1467,7 +1467,7 @@
  {"weakCounts": [0, 0],
   "weak":
   "#usda 1.0\ndef Shader \"Subject\" {\nuniform token info:id = \"ND_constant_color3\"\ncolor3f outputs:out = (0,1,0)\n}\n",
-  "rule": "shade.shader.typeMismatch",
+  "rule": "shade.materialX.outputType",
   "root":
   "#usda 1.0\n(subLayers = [@weak.usda@])\nover \"Subject\" {\nfloat outputs:out = 1\n}\n",
   "materialXPorts":

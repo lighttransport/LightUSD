@@ -3006,7 +3006,7 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
       // (0.2, never overridden for domes) times the material ambient (0.2).
       const bool dome = (ibl && ibl->valid) || lights.has_dome;
       if (ibl && ibl->valid)
-        lit = Add(lit, Mul(base, SampleEnv(ibl->diffuse, EnvDir(*ibl, n))));
+        lit = Add(lit, Mul(base, SampleEnvBilinear(ibl->diffuse, EnvDir(*ibl, n))));
       else if (lights.has_dome)
         lit = Add(lit, Mul(base, lights.env_color));
       if (dome) lit = Add(lit, Vec3{0.04f, 0.04f, 0.04f});
@@ -3045,7 +3045,7 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
       }
       return *ibl_params_ptr;
     };
-    Vec3 diffuse = SampleEnv(ibl->diffuse, EnvDir(*ibl, n));
+    Vec3 diffuse = SampleEnvBilinear(ibl->diffuse, EnvDir(*ibl, n));
     float ndotv = std::max(0.0f, Dot(n, view));
     // F0 (normal-incidence reflectance): specular workflow uses specularColor
     // directly; metallic workflow lerps the dielectric F0 (from IOR; ior 1.5 ->
