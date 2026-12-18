@@ -36,7 +36,7 @@ This proposal introduces spectral data support for USD, enabling physically-base
 | Tydra `SpectralData` cubic interpolation | same | Catmull-Rom shared with `lte_sampled_eval` (`CatmullRomAt`); compiles, not exercised by a test; `lte_sampled_eval` itself is tested to reproduce linear data |
 | `wavelength:emission` on lights | `src/legacy` reader, writer, Tydra | Stage data reaches `RenderLight::spd_emission` with `illuminantPreset` (A, D50, D65, E, F1, F2, F7, F11, blackbody), `colorTemperature`, `unitForWavelength` and `interpolation`. Tested from USDA (`tydra_light_spectral_preset_usda_test`) |
 | Populating material `spd_reflectance` / `spd_ior` from a stage | Tydra | `UsdPreviewSurface` shader, falling back to the Material prim, with `unitForWavelength` and `iorInterpolation` (sellmeier from three (B, C) pairs); tested from USDA. `OpenPBRSurface` too; Material-prim fallback tested through the converter |
-| Spectral EXR textures | `src/spectral/lte_spectral_image.{h,c}`, Tydra | Loader to 8 coefficients per texel (file and memory), bilinear filtering; tested on the 24 patch EXRs (`core_lte_spectral_image`). `asset wavelength:reflectance:texture` on the shader or Material reaches `spd_reflectance_texture` of `PreviewSurfaceShader` and `OpenPBRSurfaceShader` (TinyEXR v3 builds; `tydra_material_spectral_texture_test`). Renderers do not sample it yet |
+| Spectral EXR textures | `src/spectral/lte_spectral_image.{h,c}`, Tydra | Loader to 8 coefficients per texel (file and memory), bilinear filtering; tested on the 24 patch EXRs (`core_lte_spectral_image`). `asset wavelength:reflectance:texture` on the shader or Material reaches `spd_reflectance_texture` of `PreviewSurfaceShader` and `OpenPBRSurfaceShader` (TinyEXR v3 builds; `tydra_material_spectral_texture_test`). `lusd-spectral-export <stage> <prefix>` writes it (or a 1 x 1 texture from `wavelength:reflectance` samples) as `.spdtex`; LightRT's `spectral_checker --spdtex` renders it and matches the measured bands (dE00 0.06 under D65). The LightRT path tracer does not sample it |
 | Fluorescence | | Specified below; not implemented |
 
 ## Stage/Layer Metadata
@@ -270,7 +270,7 @@ increase for `Phi <= 1`, but the per-wavelength albedo bound no longer holds.
 ## Future Work
 
 - Spectral textures from several single-channel images (UDIM-like patterns)
-- Sample `spd_reflectance_texture` in the renderers (LightRT, Vulkan)
+- Sample `spd_reflectance_texture` in the path tracers (LightRT, Vulkan); only the `spectral_checker` tool does so now
 - Port `src/spectral` and its tests to `lightusd/dev`
 
 ## References

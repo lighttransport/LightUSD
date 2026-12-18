@@ -2158,6 +2158,13 @@ if(LIGHTUSD_BUILD_TESTS)
   #
   if(LIGHTUSD_WITH_LEGACY_TYDRA)
     add_subdirectory(${PROJECT_SOURCE_DIR}/tests/legacy/unit)
+
+    # Stage -> Tydra -> .spdtex spectral coefficient textures (read by LightRT's spectral_checker).
+    add_executable(lusd-spectral-export
+      ${PROJECT_SOURCE_DIR}/examples/legacy-spectral-export/spectral-export.cc)
+    target_include_directories(lusd-spectral-export PRIVATE ${PROJECT_SOURCE_DIR}/src
+                               ${PROJECT_SOURCE_DIR}/src/legacy)
+    target_link_libraries(lusd-spectral-export PRIVATE ${LIGHTUSD_LEGACY_TARGET_STATIC})
     add_subdirectory(${PROJECT_SOURCE_DIR}/tests/legacy/mcp)
   endif()
 
