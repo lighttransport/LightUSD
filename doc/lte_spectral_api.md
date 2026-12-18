@@ -1,12 +1,18 @@
 # LTE SpectralAPI Extension Proposal
 
-> **STATUS: DRAFT PROPOSAL — NOT IMPLEMENTED.** This document specifies a *proposed* USD extension. As of this writing the `wavelength:` USD attributes described below are **not parsed or composed** by the lightusd reader/writer, and the standard-illuminant SPD tables do **not** exist. Partial in-memory scaffolding exists in Tydra render-data only (see [Implementation Status](#implementation-status)). Do not rely on this as a shipping feature.
+> **STATUS: v1.0 DRAFT — partly implemented.** Values of the `wavelength:` attributes already
+> load and round-trip. Numerics (CIE illuminant tables, blackbody, Sellmeier, `spectrum8`
+> encode/decode) are implemented in `src/spectral/` and tested. Tydra population from a stage,
+> spectral textures, fluorescence and registration of the metadata keys are not. No AOUSD or
+> OpenUSD spectral schema exists (UsdLux normalises emission to an RGB reference); this
+> namespace is an LTE extension and may be renamed if one appears.
 
 ## Revision History
 
 | Version | Status | Date | Notes |
 |---------|--------|------|-------|
 | 0.9 | Draft (unimplemented) | 2024 | Initial proposal |
+| 1.0 | Draft (partly implemented) | 2026-12 | `spectrum8` moments, spectral textures, fluorescence, blackbody preset, CIE tables |
 
 ## Extension Name
 
@@ -18,17 +24,19 @@ This proposal introduces spectral data support for USD, enabling physically-base
 
 ## Implementation Status
 
-What exists in lightusd source today (data structures only, no USD attribute I/O):
-
 | Item | Source | State |
 |------|--------|-------|
-| `SpectralData` / `SpectralIOR` / `SpectralEmission` structs + `evaluate()` | `src/tydra/render-data-shader.hh`, `render-data-pprint.cc` | In-memory render-data; linear/held/cubic interpolation and the Sellmeier IOR equation are implemented |
-| `IlluminantPreset` enum (A, D50, D65, E, F1, F2, F7, F11), `WavelengthUnit` | `src/tydra/render-data-shader.hh` | Enum + string conversion only; **preset SPD tables are NOT implemented** (`SpectralEmission::evaluate()` returns a `1.0` placeholder for presets) |
-| `LightAPI::spectralEmission` (`float2[] wavelength:emission`) | `src/usdLux.hh` | Struct field only; not read from / written to USD |
-| `PreviewSurfaceShader::spd_reflectance`, `spd_ior` | `src/tydra/render-data-shader.hh` | Optional fields; never populated from a USD stage |
-| `SpectralEmissionToJson()` | `src/tydra/materialx-to-json.cc` | Serializes the in-memory struct to JSON |
-
-Not implemented: parsing/composition of any `wavelength:*` USD attribute or its metadata; illuminant preset SPD data; spectral textures; fluorescence; blackbody presets.
+| `wavelength:*` attribute values (`float2[]`, `float[]`, `asset`) | reader | Load and round-trip. Checked with `lusdcat` |
+| Metadata `unitForWavelength`, `iorInterpolation`, `illuminantPreset` | reader | Preserved, with a "unknown metadata" warning; not registered |
+| CIE illuminant SPDs A, D50, D65, E, F1, F2, F7, F11 | `src/spectral/lte_illuminants.inc` | Implemented: 380-780 nm, 5 nm, from the CIE tables (`scripts/gen-lte-illuminants.py`) |
+| Blackbody preset | `lte_blackbody_eval` | Implemented |
+| Sellmeier IOR | `lte_sellmeier_ior` | Implemented, tested against BK7 |
+| `spectrum8` encode/decode | `lte_spectrum8_*` | Implemented; 0.0127 mean absolute reflectance error on the 24 ColorChecker patches |
+| Tydra `SpectralEmission::evaluate` presets | `src/legacy/tydra/render-data-pprint.cc` | Uses the tables (compiles; not exercised by a test) |
+| Tydra `SpectralData` cubic interpolation | same | Zero-tangent Hermite, differs from the Catmull-Rom of `lte_sampled_eval`; not yet unified |
+| Populating `spd_*` from a stage | Tydra | Not implemented |
+| Spectral EXR textures | `src/external/tinyexr` | Reader vendored and tested; not connected to material textures |
+| Fluorescence | | Specified below; not implemented |
 
 ## Stage/Layer Metadata
 
@@ -212,13 +220,61 @@ asset inputs:spectralTexture.assetInfo = {
 }
 ```
 
+## Compact reflectance: `spectrum8` (v1.0)
+
+Eight coefficients of the cosine series used by LightBSDF spectral (EXT-004,
+`doc/design/lightbsdf-spectral.md` in the conformance repository):
+
+```
+s(lambda) = sum_{k=0..7} c_k cos(k pi t),   t = (lambda - 380 nm) / 400 nm,  380 <= lambda <= 780
+```
+
+Decoded values are clamped to [0, 1] for reflectance and transmittance, and to >= 0 for
+emission shapes; the spectrum is 0 outside 380-780 nm. Eight terms give a mean CIEDE2000 of 0.40
+(max 1.39) against the 401-band ColorChecker data under D65; under narrow-band F11 the max is 2.86.
+
+| Attribute | Type | Meaning |
+|-----------|------|---------|
+| `wavelength:reflectance:moments` | `float[8]` | `spectrum8` coefficients. Takes precedence over `wavelength:reflectance` samples |
+| `wavelength:reflectance:texture` | `asset` | Spectral OpenEXR (`T.<wavelength>nm` channels or the Fourier layout); resampled to 8 coefficients at load |
+
+Samples and coefficients describe the same spectrum; a writer that has both writes both, and a
+reader uses the coefficients. `wavelength:reflectance:texture` composes with the samples as a
+multiplier on the sampled or coefficient value (texel x constant), following the usual
+`inputs:` / texture pattern.
+
+Other names derived from the same pattern: `wavelength:transmission`, `wavelength:emission:moments`
+(shape only; luminance stays in `inputs:intensity`).
+
+## Fluorescence (v1.0)
+
+For the diffuse and subsurface lobes of a material.
+
+| Attribute | Type | Meaning |
+|-----------|------|---------|
+| `wavelength:fluorescence:excitation` | `float2[]` or `float[8]` via `:moments` | Absorbed fraction per wavelength, in [0, 1] |
+| `wavelength:fluorescence:emission` | `float2[]` or `float[8]` via `:moments` | Emission shape; normalised to unit integral at evaluation |
+| `wavelength:fluorescence:yield` | `float` | Energy quantum yield in [0, 1]. 0 disables |
+
+Semantics are given in the LightBSDF spectral design document: the absorbed energy
+`a(l) rho(l) L(l)` is re-emitted with the shape `E` and yield `Phi`; total energy does not
+increase for `Phi <= 1`, but the per-wavelength albedo bound no longer holds.
+
+## Blackbody preset (v1.0)
+
+`wavelength:emission` with metadata `illuminantPreset = "blackbody"` and
+`colorTemperature = <Kelvin>` (float, > 0). The SPD is the Planck distribution scaled to 100 at
+560 nm, like the CIE presets. Without a positive `colorTemperature` the preset is empty.
+
 ## Future Work
 
-- Support for spectral textures using multiple single-channel images (similar to UDIM texture patterns)
-- Fluorescence support (wavelength shifting materials)
-- Blackbody radiation preset with color temperature parameter
+- Spectral textures from several single-channel images (UDIM-like patterns)
+- Register the metadata keys so readers stop warning; or move them to `customData`
+- Unify the Tydra `SpectralData` cubic interpolation with `lte_sampled_eval`
+- Populate `spd_*` in Tydra from a stage, and read `colorTemperature`
 
 ## References
 
 - [CIE Standard Illuminants](https://cie.co.at/)
 - [Sellmeier Equation (Wikipedia)](https://en.wikipedia.org/wiki/Sellmeier_equation)
+- Fichet et al., An OpenEXR Layout for Spectral Images, JCGT 10(3), 2021

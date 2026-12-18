@@ -769,6 +769,9 @@ std::string SpectralEmissionToJson(const SpectralEmission &data) {
   // Add preset if specified
   if (data.preset != IlluminantPreset::None) {
     ss << ",\n    \"preset\": \"" << to_string(data.preset) << "\"";
+    if (data.preset == IlluminantPreset::Blackbody) {
+      ss << ",\n    \"color_temperature\": " << data.color_temperature;
+    }
   }
 
   ss << "\n  }";

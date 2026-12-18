@@ -692,6 +692,7 @@ if (LIGHTUSD_WITH_LEGACY_TYDRA)
         ${PROJECT_SOURCE_DIR}/src/legacy/tydra/render-data.hh
         ${PROJECT_SOURCE_DIR}/src/legacy/tydra/render-data-internal.hh
         ${PROJECT_SOURCE_DIR}/src/legacy/tydra/render-data-pprint.cc
+        ${PROJECT_SOURCE_DIR}/src/spectral/lte_spectral.c
         ${PROJECT_SOURCE_DIR}/src/legacy/tydra/render-data-pprint.hh
         ${PROJECT_SOURCE_DIR}/src/legacy/tydra/raytracing-data.cc
         ${PROJECT_SOURCE_DIR}/src/legacy/tydra/raytracing-data.hh

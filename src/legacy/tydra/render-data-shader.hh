@@ -61,6 +61,7 @@ enum class IlluminantPreset {
   F2,    ///< CIE Fluorescent Illuminant F2 (cool white fluorescent)
   F7,    ///< CIE Fluorescent Illuminant F7 (D65 simulator)
   F11,   ///< CIE Fluorescent Illuminant F11 (narrow-band cool white)
+  Blackbody, ///< Planck blackbody at SpectralEmission::color_temperature (Kelvin)
 };
 
 ///
@@ -128,6 +129,7 @@ struct SpectralEmission {
   SpectralInterpolation interpolation{SpectralInterpolation::Linear};
   WavelengthUnit unit{WavelengthUnit::Nanometers};
   IlluminantPreset preset{IlluminantPreset::None};
+  float color_temperature{0.0f};  ///< Kelvin, used when preset == Blackbody
 
   bool has_data() const {
     return !samples.empty() || preset != IlluminantPreset::None;

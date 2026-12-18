@@ -7,6 +7,7 @@
 
 #include "tydra/render-data-pprint.hh"
 #include "tydra/render-data.hh"
+#include "../../spectral/lte_spectral.h"
 
 namespace lightusd { namespace legacy {
 
@@ -484,6 +485,8 @@ std::string to_string(IlluminantPreset preset) {
       return "f7";
     case IlluminantPreset::F11:
       return "f11";
+    case IlluminantPreset::Blackbody:
+      return "blackbody";
   }
   return "none";
 }
@@ -634,12 +637,17 @@ float SpectralIOR::evaluate(float wavelength_nm) const {
 }
 
 float SpectralEmission::evaluate(float wavelength_nm) const {
-  // If using a preset, return a placeholder (actual SPD data should be
-  // loaded from built-in tables in a real implementation)
+  // Presets: CIE relative SPD (100 at 560 nm) or a Planck blackbody normalised the same way.
+  // Explicit samples take precedence over a preset. Presets are defined on nanometres only.
   if (preset != IlluminantPreset::None && samples.empty()) {
-    // Placeholder: return normalized value at D65 peak
-    // Real implementation should use CIE standard illuminant tables
-    return 1.0f;
+    if (preset == IlluminantPreset::Blackbody) {
+      return lte_blackbody_eval(color_temperature, wavelength_nm);
+    }
+    static const lte_illuminant kMap[] = {
+        LTE_ILLUMINANT_A,  LTE_ILLUMINANT_D50, LTE_ILLUMINANT_D65, LTE_ILLUMINANT_E,
+        LTE_ILLUMINANT_F1, LTE_ILLUMINANT_F2,  LTE_ILLUMINANT_F7,  LTE_ILLUMINANT_F11};
+    return lte_illuminant_eval(kMap[static_cast<int>(preset) - static_cast<int>(IlluminantPreset::A)],
+                               wavelength_nm);
   }
 
   if (samples.empty()) {
