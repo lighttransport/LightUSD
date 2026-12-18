@@ -1365,7 +1365,10 @@ void VulkanRenderer::detectRtSupport() {
 // correct on lavapipe and with ACO_DEBUG=nosched, and the shader writes only
 // images, so there is no aliasing for the scheduler to get wrong. ACO reads
 // ACO_DEBUG at its first compile, which comes after device creation, so add
-// nosched here when the fallback is the RT path on RADV. Set
+// nosched here when the fallback is the RT path on RADV RDNA4 (gfx12).
+// Without it the graph benchmark scene faults the GPU (device lost). Cost on
+// the RX 9070 XT: 2.5-5.7x slower rendering, and ACO_DEBUG disables RADV's
+// shader cache, so every launch recompiles (4-5 min for MaterialX). Set
 // LUSDVIEW_RADV_NOSCHED=0 to keep the scheduler (e.g. to recheck a newer Mesa).
 void VulkanRenderer::applyRadvComputeBvhWorkaround() {
   if (rtSupported_ || !phys_) return;  // hardware ray query: not affected
@@ -1378,6 +1381,10 @@ void VulkanRenderer::applyRadvComputeBvhWorkaround() {
   props.pNext = &driver;
   vkGetPhysicalDeviceProperties2(phys_, &props);
   if (driver.driverID != VK_DRIVER_ID_MESA_RADV) return;
+  // Confirmed on RDNA4 only. RADV names devices "... (RADV GFX1201)"; older
+  // RADV GPUs (the ones that really depend on this fallback) keep the
+  // scheduler, which is 2.5-5.7x faster here and keeps the shader cache.
+  if (std::strstr(props.properties.deviceName, "GFX12") == nullptr) return;
   std::string flags;
   if (const char* cur = std::getenv("ACO_DEBUG")) flags = cur;
   if (flags.find("nosched") != std::string::npos) return;
