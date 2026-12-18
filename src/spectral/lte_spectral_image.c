@@ -83,18 +83,30 @@ int lte_spectral_texture_from_cube(const float *wl, int n, const float *cube, in
   return 0;
 }
 
+static int texture_from_image(exr_spectral_image *img, lte_spectral_texture *out) {
+  int rc = -1;
+  if ((img->type == EXR_SPECTRUM_REFLECTIVE || img->type == EXR_SPECTRUM_EMISSIVE) &&
+      img->num_wavelengths > 0 && img->stokes[0])
+    rc = lte_spectral_texture_from_cube(img->wavelengths, img->num_wavelengths, img->stokes[0],
+                                        img->width, img->height, out);
+  exr_spectral_image_free(img);
+  return rc;
+}
+
 int lte_spectral_texture_load(const char *path, lte_spectral_texture *out) {
   exr_spectral_image img;
   memset(&img, 0, sizeof img);
   exr_result r = exr_spectral_load_from_file(path, NULL, &img);
   if (r != EXR_SUCCESS) return r < 0 ? (int)r : -(int)r;
-  int rc = -1;
-  if ((img.type == EXR_SPECTRUM_REFLECTIVE || img.type == EXR_SPECTRUM_EMISSIVE) &&
-      img.num_wavelengths > 0 && img.stokes[0])
-    rc = lte_spectral_texture_from_cube(img.wavelengths, img.num_wavelengths, img.stokes[0],
-                                        img.width, img.height, out);
-  exr_spectral_image_free(&img);
-  return rc;
+  return texture_from_image(&img, out);
+}
+
+int lte_spectral_texture_load_memory(const void *data, size_t size, lte_spectral_texture *out) {
+  exr_spectral_image img;
+  memset(&img, 0, sizeof img);
+  exr_result r = exr_spectral_load_from_memory(data, size, NULL, &img);
+  if (r != EXR_SUCCESS) return r < 0 ? (int)r : -(int)r;
+  return texture_from_image(&img, out);
 }
 
 void lte_spectral_texture_free(lte_spectral_texture *t) {

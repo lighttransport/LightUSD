@@ -5,6 +5,7 @@
 // Material and texture conversion routines split from render-data.cc
 //
 #include <cstdlib>
+#include <cstring>
 #include <numeric>
 #include <set>
 
@@ -31,6 +32,11 @@
 #include "value-pprint.hh"
 #include "core/logger.hh"
 #include "materialx-to-json.hh"
+#if defined(LIGHTUSD_EXR_V3)
+extern "C" {
+#include "../../spectral/lte_spectral_image.h"
+}
+#endif
 #include "core/security-policy.hh"
 
 //
@@ -3504,6 +3510,44 @@ bool BuildSpectralEmission(const std::vector<value::float2> &samples, const Attr
   return true;
 }
 
+#if defined(LIGHTUSD_EXR_V3)
+bool ReadSpectralReflectanceTexture(const AssetResolutionResolver &resolver,
+                                    const std::map<std::string, Property> &props,
+                                    nonstd::optional<SpectralTexture> *out, std::string *warn) {
+  auto it = props.find("wavelength:reflectance:texture");
+  if (!out || it == props.end() || !it->second.is_attribute() || it->second.is_empty()) return false;
+  auto path = it->second.get_attribute().get_value<value::AssetPath>();
+  if (!path.has_value() || path.value().GetAssetPath().empty()) return false;
+  Asset asset;
+  std::string resolved, err;
+  AssetInfo info;
+  if (!RawAssetRead(path.value(), info, resolver, &asset, resolved, nullptr, nullptr, &err)) {
+    if (warn) *warn = "wavelength:reflectance:texture: " + err;
+    return false;
+  }
+  lte_spectral_texture tex;
+  std::memset(&tex, 0, sizeof tex);
+  const int rc = lte_spectral_texture_load_memory(asset.data(), asset.size(), &tex);
+  if (rc != 0) {
+    if (warn) *warn = "wavelength:reflectance:texture: not a spectral EXR (" + resolved + ")";
+    return false;
+  }
+  SpectralTexture t;
+  t.width = tex.width;
+  t.height = tex.height;
+  t.coefficients.assign(tex.coeffs, tex.coeffs + size_t(tex.width) * size_t(tex.height) * 8);
+  lte_spectral_texture_free(&tex);
+  *out = std::move(t);
+  return true;
+}
+#else
+bool ReadSpectralReflectanceTexture(const AssetResolutionResolver &, const std::map<std::string, Property> &,
+                                    nonstd::optional<SpectralTexture> *, std::string *warn) {
+  if (warn) *warn = "wavelength:reflectance:texture needs the TinyEXR v3 build";
+  return false;
+}
+#endif
+
 void ReadSpectralMaterialProps(const std::map<std::string, Property> &props,
                                nonstd::optional<SpectralData> *reflectance,
                                nonstd::optional<SpectralIOR> *ior) {
@@ -3619,6 +3663,13 @@ bool RenderSceneConverter::ConvertPreviewSurfaceShader(
 #undef TRANSFORM_PREVIEW_COLOR
 
   ReadSpectralMaterialProps(shader.props, &rshader.spd_reflectance, &rshader.spd_ior);
+  {
+    std::string tex_warn;
+    if (!ReadSpectralReflectanceTexture(env.asset_resolver, shader.props, &rshader.spd_reflectance_texture, &tex_warn) &&
+        !tex_warn.empty()) {
+      PushWarn(tex_warn);
+    }
+  }
   (*rshader_out) = rshader;
   return true;
 }
@@ -3815,6 +3866,13 @@ bool RenderSceneConverter::ConvertOpenPBRSurfaceShader(
   }
 
   ReadSpectralMaterialProps(shader.props, &rshader.spd_reflectance, &rshader.spd_ior);
+  {
+    std::string tex_warn;
+    if (!ReadSpectralReflectanceTexture(env.asset_resolver, shader.props, &rshader.spd_reflectance_texture, &tex_warn) &&
+        !tex_warn.empty()) {
+      PushWarn(tex_warn);
+    }
+  }
 
   (*rshader_out) = rshader;
   return true;

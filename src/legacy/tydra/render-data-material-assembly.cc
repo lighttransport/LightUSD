@@ -762,6 +762,13 @@ bool RenderSceneConverter::ConvertMaterial(const RenderSceneConverterEnv &env,
       ReadSpectralMaterialProps(material.props,
                                 pss.spd_reflectance.has_value() ? nullptr : &pss.spd_reflectance,
                                 pss.spd_ior.has_value() ? nullptr : &pss.spd_ior);
+      if (!pss.spd_reflectance_texture.has_value()) {
+        std::string tex_warn;
+        if (!ReadSpectralReflectanceTexture(env.asset_resolver, material.props, &pss.spd_reflectance_texture, &tex_warn) &&
+            !tex_warn.empty()) {
+          PushWarn(tex_warn);
+        }
+      }
       rmat.surfaceShader = pss;
     }
 
@@ -777,6 +784,13 @@ bool RenderSceneConverter::ConvertMaterial(const RenderSceneConverterEnv &env,
           material.props,
           openpbr_shader.spd_reflectance.has_value() ? nullptr : &openpbr_shader.spd_reflectance,
           openpbr_shader.spd_ior.has_value() ? nullptr : &openpbr_shader.spd_ior);
+      if (!openpbr_shader.spd_reflectance_texture.has_value()) {
+        std::string tex_warn;
+        if (!ReadSpectralReflectanceTexture(env.asset_resolver, material.props, &openpbr_shader.spd_reflectance_texture, &tex_warn) &&
+            !tex_warn.empty()) {
+          PushWarn(tex_warn);
+        }
+      }
       rmat.openPBRShader = openpbr_shader;
     }
 

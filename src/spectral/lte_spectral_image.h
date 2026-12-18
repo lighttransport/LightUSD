@@ -4,6 +4,8 @@
 #ifndef LTE_SPECTRAL_IMAGE_H
 #define LTE_SPECTRAL_IMAGE_H
 
+#include <stddef.h>
+
 #include "lte_spectral.h"
 
 #ifdef __cplusplus
@@ -26,6 +28,8 @@ int lte_spectral_texture_from_cube(const float *wl, int n, const float *cube, in
 
 /* Load a reflective or emissive spectral EXR. Returns 0, or a negative tinyexr result / -1. */
 int lte_spectral_texture_load(const char *path, lte_spectral_texture *out);
+/* Same from an in-memory EXR file. */
+int lte_spectral_texture_load_memory(const void *data, size_t size, lte_spectral_texture *out);
 void lte_spectral_texture_free(lte_spectral_texture *t);
 
 /* Bilinear filtering of the coefficients (exact for the linear series); u, v in [0,1], v = 0 at

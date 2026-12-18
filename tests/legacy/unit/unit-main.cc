@@ -337,6 +337,8 @@ TEST_LIST = {
     tydra_light_spectral_preset_usda_test },
   { "tydra_material_spectral_convert_test",
     tydra_material_spectral_convert_test },
+  { "tydra_material_spectral_texture_test",
+    tydra_material_spectral_texture_test },
   { "tydra_material_spectral_usda_test",
     tydra_material_spectral_usda_test },
   { "tydra_geometry_light_validation_test",

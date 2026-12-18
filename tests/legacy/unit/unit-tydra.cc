@@ -3390,6 +3390,51 @@ def Material "Mat"
   }
 }
 
+void tydra_material_spectral_texture_test(void) {
+  const std::string usda = R"(#usda 1.0
+def Mesh "Quad" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+    rel material:binding = </Mat>
+}
+def Material "Mat"
+{
+    token outputs:surface.connect = </Mat/S.outputs:surface>
+    def Shader "S"
+    {
+        uniform token info:id = "UsdPreviewSurface"
+        asset wavelength:reflectance:texture = @tests/data/spectral/1.DS.exr@
+        token outputs:surface
+    }
+}
+)";
+  Stage stage;
+  std::string warn, err;
+  TEST_CHECK(LoadUSDAFromMemory(reinterpret_cast<const uint8_t *>(usda.data()), usda.size(),
+                                "tex.usda", &stage, &warn, &err));
+  lightusd::legacy::tydra::RenderSceneConverterEnv env(stage);
+  lightusd::legacy::tydra::RenderScene scene;
+  lightusd::legacy::tydra::RenderSceneConverter converter;
+  TEST_CHECK(converter.ConvertToRenderScene(env, &scene));
+  TEST_MSG("ConvertToRenderScene failed: %s", converter.GetError().c_str());
+  TEST_CHECK(scene.materials.size() == 1 && scene.materials[0].surfaceShader.has_value());
+  if (scene.materials.size() != 1 || !scene.materials[0].surfaceShader.has_value()) return;
+  const auto &sh = scene.materials[0].surfaceShader.value();
+  TEST_MSG("warnings: %s", converter.GetWarning().c_str());
+  TEST_CHECK(sh.spd_reflectance_texture.has_value());
+  if (!sh.spd_reflectance_texture.has_value()) return;
+  const auto &t = *sh.spd_reflectance_texture;
+  TEST_CHECK(t.has_data());
+  // Dark Skin (patch 1) is a smooth reflectance of roughly 0.1-0.5 across the visible range;
+  // the mean (c0) of the cosine series is the average reflectance.
+  TEST_CHECK(t.coefficients.size() == size_t(t.width) * size_t(t.height) * 8);
+  TEST_CHECK(t.coefficients[0] > 0.05f && t.coefficients[0] < 0.6f);
+}
+
 void tydra_geometry_light_validation_test(void) {
   auto make_mesh = []() {
     GeomMesh mesh;

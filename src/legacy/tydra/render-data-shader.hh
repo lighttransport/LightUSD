@@ -18,6 +18,7 @@
 
 #include "nonstd/optional.hpp"
 #include "value-types.hh"
+#include "asset-resolution.hh"
 
 namespace lightusd { namespace legacy {
 namespace tydra {
@@ -97,6 +98,18 @@ struct SpectralData {
     }
     return wavelength;
   }
+};
+
+///
+/// Spectral reflectance texture (`asset wavelength:reflectance:texture`): a spectral EXR resampled
+/// to eight cosine coefficients per texel (src/spectral/lte_spectral_image.h).
+///
+struct SpectralTexture {
+  int32_t width{0};
+  int32_t height{0};
+  std::vector<float> coefficients;  ///< width * height * 8, row-major from the top row
+
+  bool has_data() const { return width > 0 && height > 0 && coefficients.size() == size_t(width) * size_t(height) * 8; }
 };
 
 ///
@@ -203,6 +216,7 @@ class PreviewSurfaceShader {
   // LTE SpectralAPI: Optional spectral properties
   // Only exported if has_data() returns true
   nonstd::optional<SpectralData> spd_reflectance;  ///< wavelength:reflectance
+  nonstd::optional<SpectralTexture> spd_reflectance_texture;  ///< wavelength:reflectance:texture
   nonstd::optional<SpectralIOR> spd_ior;           ///< wavelength:ior
 
   uint64_t handle{0};  // Handle ID for Graphics API. 0 = invalid
@@ -229,6 +243,12 @@ std::string SpectralMetaString(const AttrMeta &metas, const char *key);
 /// preset are present.
 bool BuildSpectralEmission(const std::vector<value::float2> &samples, const AttrMeta &metas,
                            SpectralEmission *out);
+
+/// Load `asset wavelength:reflectance:texture` from the properties through an asset resolver. Returns false (with *warn set) when the property is absent or the file is not a
+/// usable spectral EXR; *out is untouched then.
+bool ReadSpectralReflectanceTexture(const AssetResolutionResolver &resolver,
+                                    const std::map<std::string, Property> &props,
+                                    nonstd::optional<SpectralTexture> *out, std::string *warn);
 
 /// Read the LTE spectral properties of a prim (`float2[] wavelength:reflectance`,
 /// `float2[] wavelength:ior`, with metadata `iorInterpolation` / `unitForWavelength` on the
@@ -337,6 +357,7 @@ class OpenPBRSurfaceShader {
   // Only exported to JSON if has_data() returns true
   // MaterialX property names use "spd_" prefix (e.g., "spd_reflectance", "spd_ior")
   nonstd::optional<SpectralData> spd_reflectance;  ///< wavelength:reflectance -> spd_reflectance
+  nonstd::optional<SpectralTexture> spd_reflectance_texture;  ///< wavelength:reflectance:texture
   nonstd::optional<SpectralIOR> spd_ior;           ///< wavelength:ior -> spd_ior
   nonstd::optional<SpectralEmission> spd_emission; ///< wavelength:emission -> spd_emission
 

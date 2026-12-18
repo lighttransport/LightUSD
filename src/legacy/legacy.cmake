@@ -953,8 +953,13 @@ if(LIGHTUSD_WITH_EXR)
       INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/src/external/tinyexr/include;${PROJECT_SOURCE_DIR}/src/external/tinyexr/src"
       COMPILE_DEFINITIONS "EXR_NO_JPH;EXR_NO_ZSTD")
 
+    # Spectral EXR -> eight cosine coefficients per texel (LTE SpectralAPI textures).
+    set_source_files_properties(${PROJECT_SOURCE_DIR}/src/spectral/lte_spectral_image.c PROPERTIES
+      INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/src/external/tinyexr/include")
+
     list(APPEND LIGHTUSD_DEP_SOURCES ${TINYEXR_V3_SOURCES}
-      ${PROJECT_SOURCE_DIR}/src/imageio/exr-codec.c)
+      ${PROJECT_SOURCE_DIR}/src/imageio/exr-codec.c
+      ${PROJECT_SOURCE_DIR}/src/spectral/lte_spectral_image.c)
 
   else()
     # TinyEXR v1 API (legacy; deprecated, kept behind LIGHTUSD_USE_TINYEXR_V3=OFF).
