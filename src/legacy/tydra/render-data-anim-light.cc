@@ -72,7 +72,7 @@ template<typename LightType>
 static bool ExtractCommonLightProperties(
     const RenderSceneConverterEnv &env,
     const LightType &light,  // BoundableLight or NonboundableLight
-    RenderLight *rlight) {
+    RenderLight *rlight, std::string *warn = nullptr) {
 
   // Extract color
   if (light.color.authored() && !light.color.is_blocked()) {
@@ -187,6 +187,25 @@ static bool ExtractCommonLightProperties(
       rlight->spd_emission = std::move(spd);
     }
   }
+  if (!rlight->spd_emission.has_value()) {
+    // `asset wavelength:emission:file` (CSV / JSON) when no inline samples or preset are authored.
+    SpectralFileSamples file;
+    AttrMeta metas;
+    if (ReadSpectralFile(env.asset_resolver, light.props, "emission", &file, &metas, warn)) {
+      std::vector<value::float2> samples;
+      for (const vec2 &p : file.samples) samples.push_back(value::float2{p[0], p[1]});
+      SpectralEmission spd;
+      if (BuildSpectralEmission(samples, metas, &spd)) {
+        if (file.unit_um) spd.unit = WavelengthUnit::Micrometers;
+        if (SpectralMetaString(metas, "unitForWavelength") == "nanometers") spd.unit = WavelengthUnit::Nanometers;
+        if (SpectralMetaString(metas, "interpolation").empty()) {
+          if (file.interpolation == "cubic") spd.interpolation = SpectralInterpolation::Cubic;
+          else if (file.interpolation == "held") spd.interpolation = SpectralInterpolation::Held;
+        }
+        rlight->spd_emission = std::move(spd);
+      }
+    }
+  }
 
   return true;
 }
@@ -274,7 +293,10 @@ bool RenderSceneConverter::ConvertSphereLight(
   rlight.type = RenderLight::Type::Sphere;
 
   // Extract common properties
-  if (!ExtractCommonLightProperties(env, light, &rlight)) {
+  std::string spd_warn;
+  const bool common_ok = ExtractCommonLightProperties(env, light, &rlight, &spd_warn);
+  if (!spd_warn.empty()) PushWarn(spd_warn);
+  if (!common_ok) {
     return false;
   }
 
@@ -311,7 +333,10 @@ bool RenderSceneConverter::ConvertDistantLight(
   rlight.type = RenderLight::Type::Distant;
 
   // Extract common properties
-  if (!ExtractCommonLightProperties(env, light, &rlight)) {
+  std::string spd_warn;
+  const bool common_ok = ExtractCommonLightProperties(env, light, &rlight, &spd_warn);
+  if (!spd_warn.empty()) PushWarn(spd_warn);
+  if (!common_ok) {
     return false;
   }
 
@@ -347,7 +372,10 @@ bool RenderSceneConverter::ConvertDomeLight(
   rlight.type = RenderLight::Type::Dome;
 
   // Extract common properties
-  if (!ExtractCommonLightProperties(env, light, &rlight)) {
+  std::string spd_warn;
+  const bool common_ok = ExtractCommonLightProperties(env, light, &rlight, &spd_warn);
+  if (!spd_warn.empty()) PushWarn(spd_warn);
+  if (!common_ok) {
     return false;
   }
 
@@ -552,7 +580,10 @@ bool RenderSceneConverter::ConvertRectLight(
   rlight.type = RenderLight::Type::Rect;
 
   // Extract common properties
-  if (!ExtractCommonLightProperties(env, light, &rlight)) {
+  std::string spd_warn;
+  const bool common_ok = ExtractCommonLightProperties(env, light, &rlight, &spd_warn);
+  if (!spd_warn.empty()) PushWarn(spd_warn);
+  if (!common_ok) {
     return false;
   }
 
@@ -611,7 +642,10 @@ bool RenderSceneConverter::ConvertDiskLight(
   rlight.type = RenderLight::Type::Disk;
 
   // Extract common properties
-  if (!ExtractCommonLightProperties(env, light, &rlight)) {
+  std::string spd_warn;
+  const bool common_ok = ExtractCommonLightProperties(env, light, &rlight, &spd_warn);
+  if (!spd_warn.empty()) PushWarn(spd_warn);
+  if (!common_ok) {
     return false;
   }
 
@@ -647,7 +681,10 @@ bool RenderSceneConverter::ConvertCylinderLight(
   rlight.type = RenderLight::Type::Cylinder;
 
   // Extract common properties
-  if (!ExtractCommonLightProperties(env, light, &rlight)) {
+  std::string spd_warn;
+  const bool common_ok = ExtractCommonLightProperties(env, light, &rlight, &spd_warn);
+  if (!spd_warn.empty()) PushWarn(spd_warn);
+  if (!common_ok) {
     return false;
   }
 
@@ -691,7 +728,10 @@ bool RenderSceneConverter::ConvertGeometryLight(
   rlight.type = RenderLight::Type::Geometry;
 
   // Extract common properties
-  if (!ExtractCommonLightProperties(env, light, &rlight)) {
+  std::string spd_warn;
+  const bool common_ok = ExtractCommonLightProperties(env, light, &rlight, &spd_warn);
+  if (!spd_warn.empty()) PushWarn(spd_warn);
+  if (!common_ok) {
     return false;
   }
 

@@ -13,6 +13,7 @@
 |---------|--------|------|-------|
 | 0.9 | Draft (unimplemented) | 2024 | Initial proposal |
 | 1.0 | Draft (partly implemented) | 2026-12 | `spectrum8` moments, spectral textures, fluorescence, blackbody preset, CIE tables |
+| 1.1 | Draft (partly implemented) | 2026-12 | CSV and JSON spectral input files (`wavelength:*:file`, `spectralColumn`) |
 
 ## Extension Name
 
@@ -37,6 +38,7 @@ This proposal introduces spectral data support for USD, enabling physically-base
 | `wavelength:emission` on lights | `src/legacy` reader, writer, Tydra | Stage data reaches `RenderLight::spd_emission` with `illuminantPreset` (A, D50, D65, E, F1, F2, F7, F11, blackbody), `colorTemperature`, `unitForWavelength` and `interpolation`. Tested from USDA (`tydra_light_spectral_preset_usda_test`) |
 | Populating material `spd_reflectance` / `spd_ior` from a stage | Tydra | `UsdPreviewSurface` shader, falling back to the Material prim, with `unitForWavelength` and `iorInterpolation` (sellmeier from three (B, C) pairs); tested from USDA. `OpenPBRSurface` too; Material-prim fallback tested through the converter |
 | Spectral EXR textures | `src/spectral/lte_spectral_image.{h,c}`, Tydra | Loader to 8 coefficients per texel (file and memory), bilinear filtering; tested on the 24 patch EXRs (`core_lte_spectral_image`). `asset wavelength:reflectance:texture` on the shader or Material reaches `spd_reflectance_texture` of `PreviewSurfaceShader` and `OpenPBRSurfaceShader` (TinyEXR v3 builds; `tydra_material_spectral_texture_test`). `lusd-spectral-export <stage> <prefix>` writes it (or a 1 x 1 texture from `wavelength:reflectance` samples) as `.spdtex`; LightRT's `spectral_checker --spdtex` renders it and matches the measured bands (dE00 0.06 under D65). `<prefix>materials.mtlx` carries the sampled `wavelength:reflectance` and `wavelength:ior` (Sellmeier B and C) as a `lightbsdf_spectral_surface` (EXT-004); LightRT's `mtlxrender --spectral` encodes the samples as cosine-8 or, for peaky data such as band-cut filters, an adaptive knot curve (linear / held / Hermite segments) under its error budget, and path-traces them with importance-sampled hero wavelengths. Spectral textures reach it as `image` nodes of type `spectrum8` (`.spdtex`, bilinear per texel, cosine-8). The attribute metadata `spectralTolerance` (CIEDE2000 budget, float) and `spectralEncoding` (`auto`, `cosine8`, `knots`) on `wavelength:reflectance` are read into `SpectralData::tolerance` / `encoding` and exported as `fit tol= enc=` options (`tydra_material_spectral_usda_test`) |
+| CSV / JSON spectral input files (`asset wavelength:{reflectance,ior,emission}:file`, `spectralColumn`) | `src/spectral/lte_spectral_file.{h,c}`, Tydra | Parser tested under ASan/UBSan (`core_lte_spectral_file`: CSV delimiters, header/unit/scale, JSON layouts incl. PhysLight cameras, malformed input); Tydra reads it into `spd_reflectance`, `spd_ior`, `spd_emission` (see "Spectral input files") |
 | Fluorescence | | Specified below; not implemented |
 
 ## Stage/Layer Metadata
@@ -220,6 +222,106 @@ asset inputs:spectralTexture.assetInfo = {
     double[] wavelengths = [450.0, 550.0, 650.0]
 }
 ```
+
+## Spectral input files: CSV and JSON (v1.1)
+
+Measured spectra usually arrive as spreadsheets or JSON, not as USD arrays. Three file-valued attributes
+read them directly, so a stage can point at data without a conversion step:
+
+```
+asset wavelength:reflectance:file = @gold.csv@
+asset wavelength:ior:file         = @bk7.json@
+asset wavelength:emission:file    = @d65_led.csv@ (spectralColumn = "led_3000K")
+```
+
+| Attribute | On | Fills | Wins over the file |
+|-----------|----|-------|--------------------|
+| `asset wavelength:reflectance:file` | shader or Material prim | `spd_reflectance` | inline `float2[] wavelength:reflectance` |
+| `asset wavelength:ior:file` | shader or Material prim | `spd_ior` (tabulated; no Sellmeier) | inline `float2[] wavelength:ior` |
+| `asset wavelength:emission:file` | lights | `spd_emission` | inline `float2[] wavelength:emission` or an `illuminantPreset` |
+
+Attribute metadata applies to the file as it does to inline samples and overrides the file header:
+`unitForWavelength`, `iorInterpolation` / `interpolation`, `spectralTolerance`, `spectralEncoding`,
+and, new for files, `spectralColumn` (string): the spectrum to use from a multi-spectrum file, either its
+name or a 0-based index. The default is the first. A file that cannot be read or parsed produces a
+warning that names the attribute, file and line, and leaves the property unset (never a partial spectrum).
+
+The implementation is `src/spectral/lte_spectral_file.{h,c}` (pure C11, no dependencies, reusable by
+renderers) and `ReadSpectralFile` / `ReadSpectralMaterialFiles` in Tydra.
+
+### Common rules
+
+- **Samples** are (wavelength, value) pairs with non-decreasing wavelengths. Repeating a wavelength is
+  allowed and encodes a step. Values and wavelengths must be finite (`nan`, `inf` are rejected).
+  At least two samples are required.
+- **Wavelength unit**: `nanometers` (default) or `micrometers`, stated by the file's `unit`, by the
+  header cell (`wavelength (nm)`, `[um]`), or by attribute metadata. No guessing from magnitude.
+- **Missing values** (an empty CSV cell, a JSON `null`) drop that sample from that spectrum only.
+- **Scale**: `scale` multiplies the values (for example 0.01 for percent). A per-spectrum JSON `scale` is applied
+  to that spectrum's values and the top-level `scale` to every spectrum (they multiply).
+- **No extrapolation or resampling** takes place at load time; the renderer evaluates the samples as it
+  does inline ones.
+- **Limits**: 4096 spectra, 1,000,000 samples, JSON nesting depth 16; input is untrusted.
+
+### Metadata fields (both formats)
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `unit` | `nanometers` \| `micrometers` | Wavelength unit (aliases `nm`, `um`, `µm`) |
+| `quantity` | string | Physical quantity, e.g. `reflectance`, `ior`, `emission`, `sensitivity`; informational |
+| `interpolation` | `linear` \| `held` \| `cubic` | Suggested interpolation; metadata on the attribute wins |
+| `scale` | number | Multiplier for the values (default 1) |
+| `source` | string | Provenance (citation, URL, instrument); copied to the render data, never interpreted |
+| `license` | string | Data licence (SPDX id preferred) |
+
+### CSV
+
+UTF-8, optional BOM, LF or CRLF. The delimiter is detected from the first data line: `,`, `;`, a tab,
+else whitespace. Blank lines are ignored.
+
+```
+# unit: nanometers
+# quantity: reflectance
+# interpolation: linear
+# source: measured, X-Rite ColorChecker patch 17
+# license: CC0-1.0
+wavelength,gold,silver
+400,0.30,0.95
+450,0.35,0.96
+```
+
+- **Comment lines** start with `#`. `# key: value` with a metadata field name above sets that field;
+  other comments are ignored.
+- **Header** (optional): the first non-comment line, when its first cell is not a number. Column 0 is the
+  wavelength; the other cells name the spectra. Without a header the spectra are named `col0`, `col1`, ...
+  (value columns, in order). A header cell of the form `wavelength (nm)` or `wavelength [um]` states the unit.
+- **Data**: column 0 is the wavelength; every other column is one spectrum.
+
+### JSON
+
+One object (UTF-8). Unknown keys are ignored. Three layouts:
+
+1. **Shared grid** (one or more spectra):
+   ```json
+   { "format": "lte-spectrum", "version": 1, "unit": "nanometers", "quantity": "emission",
+     "interpolation": "linear", "source": "...", "license": "CC0-1.0",
+     "wavelengths": [400, 500, 600, 700],
+     "spectra": { "flat": [1, 1, 1, 1], "ramp": { "values": [0, 50, 100, 150], "scale": 0.01 } } }
+   ```
+   `spectra` is an object (the keys are the names) or an array (named `col0`, ...; an element may be an object with `name`,
+   `values` and `scale`). A single spectrum may use `"values": [...]` in place of `spectra`.
+2. **Sample pairs** (one spectrum): `"samples": [[400, 0.3], [450, 0.35]]`.
+3. **PhysLight cameras** (read as is, so the `physlight/src` files load unchanged):
+   `spectral_data.index.main` names the channels (`R`, `G`, `B`), and `spectral_data.data.main` maps a
+   wavelength (string key, in any order) to one value per channel. The header's `license` is read.
+
+Select with `spectralColumn`: `"B"` picks the PhysLight blue channel.
+
+### Interaction with encoding
+
+File samples are ordinary `SpectralData`: `spectralEncoding` / `spectralTolerance` decide whether the
+renderer fits cosine-8 or an adaptive knot curve. Peaky data (band-cut filters, LED lines) belongs in a file
+with `spectralEncoding = "knots"` and no resampling.
 
 ## Compact reflectance: `spectrum8` (v1.0)
 

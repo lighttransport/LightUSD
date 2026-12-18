@@ -346,7 +346,8 @@ void AsciiParser::Impl::ParsePropertyMetadata(const std::string& prop_name) {
       // above and need no warning.
       if (!(key == "unitForWavelength" || key == "iorInterpolation" ||
             key == "illuminantPreset" || key == "colorTemperature" ||
-            key == "spectralTolerance" || key == "spectralEncoding")) {
+            key == "spectralTolerance" || key == "spectralEncoding" ||
+            key == "spectralColumn")) {
         AddWarning("Unknown property metadata (preserved): " + key);
       }
     }

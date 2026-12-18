@@ -263,6 +263,29 @@ void ReadSpectralMaterialProps(const std::map<std::string, Property> &props,
                                nonstd::optional<SpectralData> *reflectance,
                                nonstd::optional<SpectralIOR> *ior);
 
+/// Samples read from `asset wavelength:<kind>:file` (CSV or JSON, doc/lte_spectral_api.md "Spectral input files").
+struct SpectralFileSamples {
+  std::vector<vec2> samples;  ///< (wavelength in `unit_um ? um : nm`, value)
+  bool unit_um{false};
+  std::string interpolation;  ///< "", "linear", "held" or "cubic" as stated in the file
+  std::string quantity, source, license, column;
+};
+
+/// Read `asset wavelength:<kind>:file` (kind: "reflectance", "ior", "emission", ...) from `props` through the
+/// asset resolver. The attribute metadata `spectralColumn` selects the spectrum of a multi-column file (name or 0-based
+/// index; default the first). Returns false when the property is absent (*warn untouched) or the file cannot be read or
+/// parsed (*warn set). `*metas` (may be null) receives the attribute metadata for the caller's overrides.
+bool ReadSpectralFile(const AssetResolutionResolver &resolver, const std::map<std::string, Property> &props,
+                      const std::string &kind, SpectralFileSamples *out, AttrMeta *metas, std::string *warn);
+
+/// File-based counterpart of ReadSpectralMaterialProps: fills `reflectance` / `ior` from
+/// `wavelength:reflectance:file` / `wavelength:ior:file` only when the matching output is non-null and empty, so inline
+/// `float2[]` samples win. Attribute metadata (`unitForWavelength`, `iorInterpolation`, `spectralTolerance`,
+/// `spectralEncoding`) overrides the file header. Warnings (unreadable or malformed files) are appended to *warn.
+void ReadSpectralMaterialFiles(const AssetResolutionResolver &resolver, const std::map<std::string, Property> &props,
+                               nonstd::optional<SpectralData> *reflectance, nonstd::optional<SpectralIOR> *ior,
+                               std::string *warn);
+
 // MaterialX OpenPBR Surface shader optimized for WebGL/Vulkan rendering
 class OpenPBRSurfaceShader {
  public:

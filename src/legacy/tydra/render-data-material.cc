@@ -49,6 +49,7 @@ extern "C" {
 #include "tydra/scene-access.hh"
 #include "tydra/shader-network.hh"
 #include "tydra/render-data-material-internal.hh"
+#include "../../spectral/lte_spectral_file.h"
 
 namespace lightusd { namespace legacy {
 
@@ -3585,6 +3586,82 @@ void ReadSpectralMaterialProps(const std::map<std::string, Property> &props,
   }
 }
 
+bool ReadSpectralFile(const AssetResolutionResolver &resolver, const std::map<std::string, Property> &props,
+                      const std::string &kind, SpectralFileSamples *out, AttrMeta *metas, std::string *warn) {
+  const std::string name = "wavelength:" + kind + ":file";
+  auto it = props.find(name);
+  if (!out || it == props.end() || !it->second.is_attribute() || it->second.is_empty()) return false;
+  const Attribute &attr = it->second.get_attribute();
+  if (attr.is_blocked()) return false;
+  auto path = attr.get_value<value::AssetPath>();
+  if (!path.has_value() || path.value().GetAssetPath().empty()) return false;
+  Asset asset;
+  std::string resolved, err;
+  AssetInfo info;
+  if (!RawAssetRead(path.value(), info, resolver, &asset, resolved, nullptr, nullptr, &err)) {
+    if (warn) *warn += name + ": " + err + "\n";
+    return false;
+  }
+  const std::string column = SpectralMetaString(attr.metas(), "spectralColumn");
+  lte_spectrum_file f;
+  char perr[256];
+  if (lte_spectrum_file_parse(reinterpret_cast<const char *>(asset.data()), asset.size(), column.empty() ? nullptr : column.c_str(), &f,
+                              perr, sizeof perr) != 0) {
+    if (warn) *warn += name + ": " + resolved + ": " + perr + "\n";
+    return false;
+  }
+  SpectralFileSamples r;
+  for (int i = 0; i < f.n; ++i) r.samples.push_back(vec2{{f.pairs[i][0], f.pairs[i][1]}});
+  r.unit_um = f.unit_um != 0;
+  r.interpolation = f.interpolation;
+  r.quantity = f.quantity;
+  r.source = f.source;
+  r.license = f.license;
+  r.column = f.column;
+  lte_spectrum_file_free(&f);
+  if (metas) *metas = attr.metas();
+  *out = std::move(r);
+  return true;
+}
+
+void ReadSpectralMaterialFiles(const AssetResolutionResolver &resolver, const std::map<std::string, Property> &props,
+                               nonstd::optional<SpectralData> *reflectance, nonstd::optional<SpectralIOR> *ior,
+                               std::string *warn) {
+  auto apply_interp = [](const std::string &m, SpectralInterpolation *i) {
+    if (m == "cubic") *i = SpectralInterpolation::Cubic;
+    else if (m == "held") *i = SpectralInterpolation::Held;
+    else if (m == "linear") *i = SpectralInterpolation::Linear;
+  };
+  SpectralFileSamples f;
+  AttrMeta metas;
+  if (reflectance && !reflectance->has_value() && ReadSpectralFile(resolver, props, "reflectance", &f, &metas, warn)) {
+    SpectralData d;
+    d.samples = std::move(f.samples);
+    if (f.unit_um || SpectralMetaString(metas, "unitForWavelength") == "micrometers") d.unit = WavelengthUnit::Micrometers;
+    if (SpectralMetaString(metas, "unitForWavelength") == "nanometers") d.unit = WavelengthUnit::Nanometers;
+    apply_interp(f.interpolation, &d.interpolation);
+    apply_interp(SpectralMetaString(metas, "iorInterpolation"), &d.interpolation);
+    d.encoding = SpectralMetaString(metas, "spectralEncoding");
+    const std::string tol = SpectralMetaString(metas, "spectralTolerance");
+    if (!tol.empty()) d.tolerance = static_cast<float>(std::atof(tol.c_str()));
+    *reflectance = std::move(d);
+  }
+  if (ior && !ior->has_value() && ReadSpectralFile(resolver, props, "ior", &f, &metas, warn)) {
+    SpectralIOR d;
+    d.samples = std::move(f.samples);
+    if (f.unit_um || SpectralMetaString(metas, "unitForWavelength") == "micrometers") d.unit = WavelengthUnit::Micrometers;
+    if (SpectralMetaString(metas, "unitForWavelength") == "nanometers") d.unit = WavelengthUnit::Nanometers;
+    apply_interp(f.interpolation, &d.interpolation);
+    const std::string m = SpectralMetaString(metas, "iorInterpolation");
+    if (m == "sellmeier") {
+      if (warn) *warn += "wavelength:ior:file: Sellmeier coefficients are not read from files; use inline wavelength:ior\n";
+    } else {
+      apply_interp(m, &d.interpolation);
+      *ior = std::move(d);
+    }
+  }
+}
+
 bool RenderSceneConverter::ConvertPreviewSurfaceShader(
     const RenderSceneConverterEnv &env, const Path &shader_abs_path,
     const UsdPreviewSurface &shader, PreviewSurfaceShader *rshader_out,
@@ -3669,6 +3746,11 @@ bool RenderSceneConverter::ConvertPreviewSurfaceShader(
 #undef TRANSFORM_PREVIEW_COLOR
 
   ReadSpectralMaterialProps(shader.props, &rshader.spd_reflectance, &rshader.spd_ior);
+  {
+    std::string file_warn;
+    ReadSpectralMaterialFiles(env.asset_resolver, shader.props, &rshader.spd_reflectance, &rshader.spd_ior, &file_warn);
+    if (!file_warn.empty()) PushWarn(file_warn);
+  }
   {
     std::string tex_warn;
     if (!ReadSpectralReflectanceTexture(env.asset_resolver, shader.props, &rshader.spd_reflectance_texture, &tex_warn) &&
@@ -3872,6 +3954,11 @@ bool RenderSceneConverter::ConvertOpenPBRSurfaceShader(
   }
 
   ReadSpectralMaterialProps(shader.props, &rshader.spd_reflectance, &rshader.spd_ior);
+  {
+    std::string file_warn;
+    ReadSpectralMaterialFiles(env.asset_resolver, shader.props, &rshader.spd_reflectance, &rshader.spd_ior, &file_warn);
+    if (!file_warn.empty()) PushWarn(file_warn);
+  }
   {
     std::string tex_warn;
     if (!ReadSpectralReflectanceTexture(env.asset_resolver, shader.props, &rshader.spd_reflectance_texture, &tex_warn) &&

@@ -3442,6 +3442,83 @@ def Material "Mat"
   TEST_CHECK(t.coefficients[0] > 0.05f && t.coefficients[0] < 0.6f);
 }
 
+void tydra_material_spectral_file_test(void) {
+  // CSV reflectance (column picked by name), JSON IOR in micrometers, a CSV light, and a missing file
+  // (warning, no spectrum). Paths are relative to the repository root like the texture test.
+  const std::string usda = R"(#usda 1.0
+def Mesh "Quad" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+    rel material:binding = </Mat>
+}
+def Material "Mat"
+{
+    token outputs:surface.connect = </Mat/S.outputs:surface>
+    def Shader "S"
+    {
+        uniform token info:id = "UsdPreviewSurface"
+        asset wavelength:reflectance:file = @tests/data/spectral/files/flat_gold.csv@ (
+            spectralColumn = "silver"
+            spectralEncoding = "knots"
+        )
+        asset wavelength:ior:file = @tests/data/spectral/files/single.json@
+        token outputs:surface
+    }
+}
+def SphereLight "Lamp"
+{
+    asset wavelength:emission:file = @tests/data/spectral/files/spectra.json@ (
+        spectralColumn = "ramp"
+    )
+}
+def SphereLight "Missing"
+{
+    asset wavelength:emission:file = @tests/data/spectral/files/nope.csv@
+}
+)";
+  Stage stage;
+  std::string warn, err;
+  TEST_CHECK(LoadUSDAFromMemory(reinterpret_cast<const uint8_t *>(usda.data()), usda.size(),
+                                "file.usda", &stage, &warn, &err));
+  TEST_MSG("LoadUSDAFromMemory failed: %s", err.c_str());
+  TEST_CHECK(warn.find("Unknown property metadata") == std::string::npos);
+  lightusd::legacy::tydra::RenderSceneConverterEnv env(stage);
+  lightusd::legacy::tydra::RenderScene scene;
+  lightusd::legacy::tydra::RenderSceneConverter converter;
+  TEST_CHECK(converter.ConvertToRenderScene(env, &scene));
+  TEST_MSG("ConvertToRenderScene failed: %s", converter.GetError().c_str());
+  TEST_CHECK(scene.materials.size() == 1 && scene.materials[0].surfaceShader.has_value());
+  if (scene.materials.size() != 1 || !scene.materials[0].surfaceShader.has_value()) return;
+  const auto &sh = scene.materials[0].surfaceShader.value();
+  TEST_MSG("warnings: %s", converter.GetWarning().c_str());
+  TEST_CHECK(sh.spd_reflectance.has_value());
+  if (sh.spd_reflectance.has_value()) {
+    TEST_CHECK(sh.spd_reflectance->samples.size() == 7);
+    TEST_CHECK(std::fabs(sh.spd_reflectance->samples[3][1] - 0.97f) < 1e-6f);   // "silver", not "gold"
+    TEST_CHECK(sh.spd_reflectance->encoding == "knots");
+    TEST_CHECK(sh.spd_reflectance->interpolation == lightusd::legacy::tydra::SpectralInterpolation::Linear);
+  }
+  TEST_CHECK(sh.spd_ior.has_value());
+  if (sh.spd_ior.has_value()) {
+    TEST_CHECK(sh.spd_ior->unit == lightusd::legacy::tydra::WavelengthUnit::Micrometers);   // from the file
+    TEST_CHECK(std::fabs(sh.spd_ior->evaluate(500.0f) - 1.52f) < 1e-4f);
+  }
+  size_t with_spd = 0;
+  for (const auto &l : scene.lights) {
+    if (l.spd_emission.has_value()) {
+      ++with_spd;
+      TEST_CHECK(l.spd_emission->has_data());
+      TEST_CHECK(std::fabs(l.spd_emission->evaluate(600.0f) - 1.0f) < 1e-4f);   // ramp: 100 * 0.01
+    }
+  }
+  TEST_CHECK(with_spd == 1);   // the missing file leaves its light without a spectrum
+  TEST_CHECK(converter.GetWarning().find("nope.csv") != std::string::npos);
+}
+
 void tydra_geometry_light_validation_test(void) {
   auto make_mesh = []() {
     GeomMesh mesh;

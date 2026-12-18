@@ -1,0 +1,5 @@
+{
+  "header": { "schema_version": "0.1.0", "manufacturer": "Test", "model": "Cam", "document_creator": "synthetic", "license": "CC0-1.0" },
+  "spectral_data": { "units": "relative", "index": { "main": ["R", "G", "B"] },
+    "data": { "main": { "390": [0.3, 0.2, 0.1], "380": [0.1, 0.1, 0.2], "400": [0.5, 0.4, 0.3] } } }
+}

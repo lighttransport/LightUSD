@@ -1,0 +1,8 @@
+# unit: micrometers
+# scale: 0.01
+# quantity: reflectance
+lambda (um);R
+0.40;10
+0.50;20
+0.60;;
+0.70;40

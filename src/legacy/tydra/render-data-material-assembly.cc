@@ -762,6 +762,11 @@ bool RenderSceneConverter::ConvertMaterial(const RenderSceneConverterEnv &env,
       ReadSpectralMaterialProps(material.props,
                                 pss.spd_reflectance.has_value() ? nullptr : &pss.spd_reflectance,
                                 pss.spd_ior.has_value() ? nullptr : &pss.spd_ior);
+      {
+        std::string file_warn;
+        ReadSpectralMaterialFiles(env.asset_resolver, material.props, &pss.spd_reflectance, &pss.spd_ior, &file_warn);
+        if (!file_warn.empty()) PushWarn(file_warn);
+      }
       if (!pss.spd_reflectance_texture.has_value()) {
         std::string tex_warn;
         if (!ReadSpectralReflectanceTexture(env.asset_resolver, material.props, &pss.spd_reflectance_texture, &tex_warn) &&

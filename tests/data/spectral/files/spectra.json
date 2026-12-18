@@ -1,0 +1,11 @@
+{
+  "format": "lte-spectrum", "version": 1,
+  "unit": "nanometers", "quantity": "emission", "interpolation": "linear",
+  "source": "synthetic test data (not a measurement)", "license": "CC0-1.0",
+  "wavelengths": [400, 500, 600, 700],
+  "spectra": {
+    "flat": [1, 1, 1, 1],
+    "ramp": { "values": [0, 50, 100, 150], "scale": 0.01 },
+    "gap": [1, null, 3, 4]
+  }
+}
