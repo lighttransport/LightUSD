@@ -3455,14 +3455,20 @@ bool ReadSpectralPairs(const Property &prop, std::vector<vec2> *out, SpectralInt
   out->clear();
   for (const value::float2 &p : v.value()) out->push_back(vec2{{p[0], p[1]}});
   (void)interp_default_name;
-  auto u = attr.metas().get<std::string>("unitForWavelength");
-  if (u.has_value() && u.value() == "micrometers") *unit = WavelengthUnit::Micrometers;
-  auto m = attr.metas().get<std::string>("iorInterpolation");
-  if (m.has_value()) {
-    if (m.value() == "sellmeier") *interp = SpectralInterpolation::Sellmeier;
-    else if (m.value() == "cubic") *interp = SpectralInterpolation::Cubic;
-    else if (m.value() == "held") *interp = SpectralInterpolation::Held;
-  }
+  // The USDA reader keeps unregistered attribute metadata as raw text, quotes included.
+  auto meta_string = [&attr](const char *key) -> std::string {
+    auto it = attr.metas().unregisteredMetas.find(key);
+    if (it == attr.metas().unregisteredMetas.end()) return std::string();
+    std::string t = it->second;
+    while (!t.empty() && (t.back() == ' ' || t.back() == '\t' || t.back() == '\r')) t.pop_back();
+    if (t.size() >= 2 && t.front() == '"' && t.back() == '"') t = t.substr(1, t.size() - 2);
+    return t;
+  };
+  if (meta_string("unitForWavelength") == "micrometers") *unit = WavelengthUnit::Micrometers;
+  const std::string m = meta_string("iorInterpolation");
+  if (m == "sellmeier") *interp = SpectralInterpolation::Sellmeier;
+  else if (m == "cubic") *interp = SpectralInterpolation::Cubic;
+  else if (m == "held") *interp = SpectralInterpolation::Held;
   return true;
 }
 

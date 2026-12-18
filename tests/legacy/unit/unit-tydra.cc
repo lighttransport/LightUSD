@@ -3216,7 +3216,7 @@ void tydra_material_spectral_props_test(void) {
   ior.set_value(std::vector<float2>{float2{1.03961212f, 0.00600069867f},
                                     float2{0.231792344f, 0.0200179144f},
                                     float2{1.01046945f, 103.560653f}});
-  ior.metas().set<std::string>("iorInterpolation", "sellmeier");
+  ior.metas().unregisteredMetas["iorInterpolation"] = "\"sellmeier\"";
   props["wavelength:ior"] = Property(ior, true);
 
   nonstd::optional<ty::SpectralData> r;
@@ -3242,6 +3242,48 @@ void tydra_material_spectral_props_test(void) {
   nonstd::optional<ty::SpectralIOR> n2;
   ty::ReadSpectralMaterialProps(std::map<std::string, Property>(), &r2, &n2);
   TEST_CHECK(!r2.has_value() && !n2.has_value());
+}
+
+void tydra_material_spectral_usda_test(void) {
+  // The same properties authored in USDA: attribute metadata must survive the reader.
+  const std::string usda = R"(#usda 1.0
+def Material "M"
+{
+    def Shader "S"
+    {
+        uniform token info:id = "UsdPreviewSurface"
+        float2[] wavelength:reflectance = [(450, 0.2), (550, 0.4), (650, 0.9)]
+        float2[] wavelength:ior = [(1.03961212, 0.00600069867), (0.231792344, 0.0200179144), (1.01046945, 103.560653)] (
+            iorInterpolation = "sellmeier"
+            unitForWavelength = "micrometers"
+        )
+    }
+}
+)";
+  Stage stage;
+  std::string warn, err;
+  TEST_CHECK(LoadUSDAFromMemory(reinterpret_cast<const uint8_t *>(usda.data()), usda.size(),
+                                "spectral.usda", &stage, &warn, &err));
+  TEST_MSG("LoadUSDAFromMemory failed: %s", err.c_str());
+  const Prim *prim = nullptr;
+  std::string ferr;
+  TEST_CHECK(stage.find_prim_at_path(Path("/M/S", ""), prim, &ferr));
+  if (!prim) return;
+  const lightusd::legacy::Shader *sh = prim->as<lightusd::legacy::Shader>();
+  TEST_CHECK(sh != nullptr);
+  if (!sh) return;
+  nonstd::optional<lightusd::legacy::tydra::SpectralData> r;
+  nonstd::optional<lightusd::legacy::tydra::SpectralIOR> n;
+  const lightusd::legacy::UsdPreviewSurface *ps = sh->value.as<lightusd::legacy::UsdPreviewSurface>();
+  TEST_CHECK(ps != nullptr);
+  if (!ps) return;
+  lightusd::legacy::tydra::ReadSpectralMaterialProps(ps->props, &r, &n);
+  TEST_CHECK(r.has_value() && r->samples.size() == 3);
+  TEST_CHECK(n.has_value());
+  if (n.has_value()) {
+    TEST_CHECK(n->interpolation == lightusd::legacy::tydra::SpectralInterpolation::Sellmeier);
+    TEST_CHECK(std::fabs(n->evaluate(587.6f) - 1.5168f) < 2e-4f);
+  }
 }
 
 void tydra_geometry_light_validation_test(void) {

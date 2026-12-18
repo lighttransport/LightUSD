@@ -333,6 +333,8 @@ TEST_LIST = {
     tydra_light_spectral_emission_conversion_test },
   { "tydra_material_spectral_props_test",
     tydra_material_spectral_props_test },
+  { "tydra_material_spectral_usda_test",
+    tydra_material_spectral_usda_test },
   { "tydra_geometry_light_validation_test",
     tydra_geometry_light_validation_test },
   { "tydra_mesh_fallback_policy_test", tydra_mesh_fallback_policy_test },
