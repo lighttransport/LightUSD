@@ -34,8 +34,8 @@ This proposal introduces spectral data support for USD, enabling physically-base
 | `spectrum8` encode/decode | `lte_spectrum8_*` | Implemented; 0.0127 mean absolute reflectance error on the 24 ColorChecker patches |
 | Tydra `SpectralEmission::evaluate` presets | `src/legacy/tydra/render-data-pprint.cc` | Uses the tables (compiles; not exercised by a test) |
 | Tydra `SpectralData` cubic interpolation | same | Catmull-Rom shared with `lte_sampled_eval` (`CatmullRomAt`); compiles, not exercised by a test; `lte_sampled_eval` itself is tested to reproduce linear data |
-| `wavelength:emission` on lights | `src/legacy` reader, writer, Tydra | In the light attribute table and writer, so the existing `spectralEmission` -> `spd_emission` path sees stage data. Compile-checked only (`src/legacy` has no test target). Presets and `colorTemperature` metadata are not yet read into `SpectralEmission` |
-| Populating material `spd_reflectance` / `spd_ior` from a stage | Tydra | Not implemented |
+| `wavelength:emission` on lights | `src/legacy` reader, writer, Tydra | Stage data reaches `RenderLight::spd_emission` with `illuminantPreset` (A, D50, D65, E, F1, F2, F7, F11, blackbody), `colorTemperature`, `unitForWavelength` and `interpolation`. Tested from USDA (`tydra_light_spectral_preset_usda_test`) |
+| Populating material `spd_reflectance` / `spd_ior` from a stage | Tydra | `UsdPreviewSurface` shader, falling back to the Material prim, with `unitForWavelength` and `iorInterpolation` (sellmeier from three (B, C) pairs); tested from USDA. Not for `OpenPBRSurface` |
 | Spectral EXR textures | `src/spectral/lte_spectral_image.{h,c}` | Loader to 8 coefficients per texel with bilinear filtering; tested on the 24 patch EXRs (`core_lte_spectral_image`). Not connected to the material texture binding |
 | Fluorescence | | Specified below; not implemented |
 
@@ -270,7 +270,7 @@ increase for `Phi <= 1`, but the per-wavelength albedo bound no longer holds.
 ## Future Work
 
 - Spectral textures from several single-channel images (UDIM-like patterns)
-- Populate material `spd_reflectance` / `spd_ior` in Tydra from a stage; read `illuminantPreset` and `colorTemperature` into `SpectralEmission`
+- Populate `spd_*` for `OpenPBRSurface`
 - Bind `wavelength:reflectance:texture` to `lte_spectral_texture` in the material texture path
 - Port `src/spectral` and its tests to `lightusd/dev`
 

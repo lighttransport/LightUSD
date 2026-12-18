@@ -218,6 +218,18 @@ class PreviewSurfaceShader {
   }
 };
 
+/// Raw attribute metadata value with its quotes and trailing blanks removed ("" when absent).
+/// The USDA reader keeps unregistered attribute metadata as raw text (AttrMetas::unregisteredMetas).
+std::string SpectralMetaString(const AttrMeta &metas, const char *key);
+
+/// Build a SpectralEmission from `wavelength:emission` samples and the attribute metadata
+/// `illuminantPreset` ("a", "d50", "d65", "e", "f1", "f2", "f7", "f11", "blackbody"),
+/// `colorTemperature` (Kelvin, blackbody only), `unitForWavelength` and `iorInterpolation`-style
+/// `interpolation` ("linear", "held", "cubic"). Returns false when neither samples nor a valid
+/// preset are present.
+bool BuildSpectralEmission(const std::vector<value::float2> &samples, const AttrMeta &metas,
+                           SpectralEmission *out);
+
 /// Read the LTE spectral properties of a prim (`float2[] wavelength:reflectance`,
 /// `float2[] wavelength:ior`, with metadata `iorInterpolation` / `unitForWavelength` on the
 /// attribute) from its custom properties. A property that is absent or malformed leaves the

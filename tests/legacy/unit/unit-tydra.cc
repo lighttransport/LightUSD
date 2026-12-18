@@ -3286,6 +3286,64 @@ def Material "M"
   }
 }
 
+void tydra_light_spectral_preset_usda_test(void) {
+  const std::string usda = R"(#usda 1.0
+def DistantLight "Sun"
+{
+    float2[] wavelength:emission (
+        illuminantPreset = "d65"
+    )
+}
+def SphereLight "Lamp"
+{
+    float2[] wavelength:emission (
+        illuminantPreset = "blackbody"
+        colorTemperature = 3200
+    )
+}
+def SphereLight "Samples"
+{
+    float2[] wavelength:emission = [(0.45, 0.25), (0.55, 1.0), (0.65, 0.5)] (
+        unitForWavelength = "micrometers"
+    )
+}
+)";
+  Stage stage;
+  std::string warn, err;
+  TEST_CHECK(LoadUSDAFromMemory(reinterpret_cast<const uint8_t *>(usda.data()), usda.size(),
+                                "lights.usda", &stage, &warn, &err));
+  TEST_MSG("LoadUSDAFromMemory failed: %s", err.c_str());
+  lightusd::legacy::tydra::RenderSceneConverterEnv env(stage);
+  lightusd::legacy::tydra::RenderScene scene;
+  lightusd::legacy::tydra::RenderSceneConverter converter;
+  TEST_CHECK(converter.ConvertToRenderScene(env, &scene));
+  TEST_MSG("ConvertToRenderScene failed: %s", converter.GetError().c_str());
+  TEST_CHECK(scene.lights.size() == 3);
+  namespace ty = lightusd::legacy::tydra;
+  int seen = 0;
+  for (const ty::RenderLight &l : scene.lights) {
+    TEST_CHECK(l.spd_emission.has_value());
+    if (!l.spd_emission.has_value()) continue;
+    const ty::SpectralEmission &e = *l.spd_emission;
+    if (l.type == ty::RenderLight::Type::Distant) {
+      TEST_CHECK(e.preset == ty::IlluminantPreset::D65);
+      TEST_CHECK(NearlyEqual(e.evaluate(560.0f), 100.0f));  // tables are scaled to 100 at 560 nm
+      ++seen;
+    } else if (e.preset == ty::IlluminantPreset::Blackbody) {
+      TEST_CHECK(NearlyEqual(e.color_temperature, 3200.0f));
+      TEST_CHECK(NearlyEqual(e.evaluate(560.0f), 100.0f));
+      TEST_CHECK(e.evaluate(700.0f) > e.evaluate(450.0f));  // 3200 K is red-weighted
+      ++seen;
+    } else {
+      TEST_CHECK(e.unit == ty::WavelengthUnit::Micrometers);
+      TEST_CHECK(e.samples.size() == 3);
+      TEST_CHECK(NearlyEqual(e.evaluate(550.0f), 1.0f));
+      ++seen;
+    }
+  }
+  TEST_CHECK(seen == 3);
+}
+
 void tydra_geometry_light_validation_test(void) {
   auto make_mesh = []() {
     GeomMesh mesh;

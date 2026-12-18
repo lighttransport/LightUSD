@@ -179,10 +179,11 @@ static bool ExtractCommonLightProperties(
 
   if (light.spectralEmission.authored() &&
       !light.spectralEmission.is_blocked()) {
+    // The attribute may carry only an `illuminantPreset` and no samples.
     std::vector<value::float2> samples;
-    if (light.spectralEmission.get_value(&samples) && !samples.empty()) {
-      SpectralEmission spd;
-      spd.samples = std::move(samples);
+    light.spectralEmission.get_value(&samples);
+    SpectralEmission spd;
+    if (BuildSpectralEmission(samples, light.spectralEmission.metas(), &spd)) {
       rlight->spd_emission = std::move(spd);
     }
   }

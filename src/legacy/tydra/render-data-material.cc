@@ -4,6 +4,7 @@
 //
 // Material and texture conversion routines split from render-data.cc
 //
+#include <cstdlib>
 #include <numeric>
 #include <set>
 
@@ -3455,15 +3456,7 @@ bool ReadSpectralPairs(const Property &prop, std::vector<vec2> *out, SpectralInt
   out->clear();
   for (const value::float2 &p : v.value()) out->push_back(vec2{{p[0], p[1]}});
   (void)interp_default_name;
-  // The USDA reader keeps unregistered attribute metadata as raw text, quotes included.
-  auto meta_string = [&attr](const char *key) -> std::string {
-    auto it = attr.metas().unregisteredMetas.find(key);
-    if (it == attr.metas().unregisteredMetas.end()) return std::string();
-    std::string t = it->second;
-    while (!t.empty() && (t.back() == ' ' || t.back() == '\t' || t.back() == '\r')) t.pop_back();
-    if (t.size() >= 2 && t.front() == '"' && t.back() == '"') t = t.substr(1, t.size() - 2);
-    return t;
-  };
+  auto meta_string = [&attr](const char *key) { return SpectralMetaString(attr.metas(), key); };
   if (meta_string("unitForWavelength") == "micrometers") *unit = WavelengthUnit::Micrometers;
   const std::string m = meta_string("iorInterpolation");
   if (m == "sellmeier") *interp = SpectralInterpolation::Sellmeier;
@@ -3473,6 +3466,43 @@ bool ReadSpectralPairs(const Property &prop, std::vector<vec2> *out, SpectralInt
 }
 
 }  // namespace
+
+std::string SpectralMetaString(const AttrMeta &metas, const char *key) {
+  auto it = metas.unregisteredMetas.find(key);
+  if (it == metas.unregisteredMetas.end()) return std::string();
+  std::string t = it->second;
+  while (!t.empty() && (t.back() == ' ' || t.back() == '\t' || t.back() == '\r')) t.pop_back();
+  if (t.size() >= 2 && t.front() == '"' && t.back() == '"') t = t.substr(1, t.size() - 2);
+  return t;
+}
+
+bool BuildSpectralEmission(const std::vector<value::float2> &samples, const AttrMeta &metas,
+                           SpectralEmission *out) {
+  SpectralEmission e;
+  for (const value::float2 &p : samples) e.samples.push_back(vec2{{p[0], p[1]}});
+  if (SpectralMetaString(metas, "unitForWavelength") == "micrometers") {
+    e.unit = WavelengthUnit::Micrometers;
+  }
+  const std::string interp = SpectralMetaString(metas, "interpolation");
+  if (interp == "cubic") e.interpolation = SpectralInterpolation::Cubic;
+  else if (interp == "held") e.interpolation = SpectralInterpolation::Held;
+  static const struct { const char *name; IlluminantPreset preset; } kPresets[] = {
+      {"a", IlluminantPreset::A},     {"d50", IlluminantPreset::D50}, {"d65", IlluminantPreset::D65},
+      {"e", IlluminantPreset::E},     {"f1", IlluminantPreset::F1},   {"f2", IlluminantPreset::F2},
+      {"f7", IlluminantPreset::F7},   {"f11", IlluminantPreset::F11}, {"blackbody", IlluminantPreset::Blackbody}};
+  const std::string preset = SpectralMetaString(metas, "illuminantPreset");
+  for (const auto &k : kPresets) {
+    if (preset == k.name) e.preset = k.preset;
+  }
+  if (e.preset == IlluminantPreset::Blackbody) {
+    const std::string t = SpectralMetaString(metas, "colorTemperature");
+    e.color_temperature = t.empty() ? 0.0f : static_cast<float>(std::atof(t.c_str()));
+    if (!(e.color_temperature > 0.0f)) e.preset = IlluminantPreset::None;  // no temperature: no SPD
+  }
+  if (!e.has_data()) return false;
+  *out = std::move(e);
+  return true;
+}
 
 void ReadSpectralMaterialProps(const std::map<std::string, Property> &props,
                                nonstd::optional<SpectralData> *reflectance,

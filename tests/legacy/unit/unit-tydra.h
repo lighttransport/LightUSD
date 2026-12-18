@@ -22,6 +22,7 @@ void tydra_light_shaping_ies_conversion_test(void);
 void tydra_light_spectral_emission_conversion_test(void);
 void tydra_material_spectral_props_test(void);
 void tydra_material_spectral_usda_test(void);
+void tydra_light_spectral_preset_usda_test(void);
 void tydra_geometry_light_validation_test(void);
 void tydra_mesh_fallback_policy_test(void);
 void tydra_progress_cancellation_test(void);
