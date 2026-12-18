@@ -12,6 +12,9 @@
  */
 
 #include "tir_internal.h"
+#if defined(__x86_64__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 
 static float *ring_row(tir_sampler *s, float *base, int src_y) {
     return base + (size_t)(src_y % s->ring_cap) * s->ring_stride;
@@ -44,6 +47,18 @@ static void h_exc_dot(const tir__axis *ax, const float *src, float *dst,
     const int32_t *idx = ax->exc_idx + (size_t)e * (size_t)ax->taps;
     const float *ew = ax->exc_w + (size_t)e * (size_t)ax->taps;
     int c, t, n = ax->count[x];
+#if defined(__x86_64__) || defined(_M_X64)
+    if (wc == 4) {
+        /* All four channels at once. Each lane is still a separate
+         * mul-then-add in tap order, so the sums match the scalar loop. */
+        __m128 acc = _mm_setzero_ps();
+        for (t = 0; t < n; ++t)
+            acc = _mm_add_ps(acc, _mm_mul_ps(_mm_set1_ps(ew[t]),
+                                             _mm_loadu_ps(src + (size_t)idx[t] * 4u)));
+        _mm_storeu_ps(dst + (size_t)x * 4u, acc);
+        return;
+    }
+#endif
     for (c = 0; c < wc; ++c) {
         float acc = 0.0f;
         for (t = 0; t < n; ++t)
@@ -106,7 +121,7 @@ static void finalize_row(tir_sampler *s, int r) {
 
     if (s->opt.mode == TIR_MODE_NORMAL_MAP)
         tir__normal_decode_row(s, s->decode_row);
-    if (s->premult) s->k.premult4(s->decode_row, (size_t)s->sw);
+    if (s->premult_in) s->k.premult4(s->decode_row, (size_t)s->sw);
     if (s->hicomp_ch)
         tir__rangecompress_row(s->decode_row, (size_t)s->sw, s->wc,
                                s->hicomp_ch);

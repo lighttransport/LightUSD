@@ -208,7 +208,8 @@ class VulkanRenderer final : public Renderer {
                            ? tlas_ != VK_NULL_HANDLE
                            : (rtTechnique_ == RtTechnique::kComputeBvh &&
                               ((swTlasNodeCount_ > 0u && swInstCount_ > 0u) || swGsCount_ > 0));
-    return ready ? rtAccumFrame_ + 1u : 0u;
+    // Mid-sample (banded path dispatch) rtAccumFrame_ is still in progress.
+    return ready ? rtAccumFrame_ + (swPathBand_ == 0u ? 1u : 0u) : 0u;
   }
   uint32_t rayTracingTlasChunks() const override { return rtTlasChunkCount_; }
   double rayTracingInitializationMs() const override { return rtInitMs_; }
@@ -508,6 +509,7 @@ class VulkanRenderer final : public Renderer {
   // (LUSDVIEW_HAVE_SWRT_SHADER) -- otherwise a no-op, so --rt keeps its
   // current rasterization fallback until that shader exists.
   void detectSwRtSupport();
+  void applyRadvComputeBvhWorkaround();
   // Flattens the current scene via rt_scene_build.cc's BuildHostScene() and
   // uploads the triangle SoA + BVH (BLAS/TLAS) + instance arrays as SSBOs.
   // Pure host-side + buffer upload, no shader dependency -- always compiled,
@@ -1332,6 +1334,22 @@ class VulkanRenderer final : public Renderer {
   std::vector<int> pendingMaterialConstants_;
   std::vector<DrawTextureCPU> rtTexturesCpu_;
   std::vector<DrawLightCPU> rtLightsCpu_;
+  // Ray tracers read Ptex face rects from the CPU texture table, but streamed
+  // Ptex pages only reach the raster image. rtTexturesForTracing() returns
+  // rtTexturesCpu_, or (when a streamed Ptex texture exists) a cached copy
+  // with those atlases rebuilt fully resident plus matching GPU images.
+  const std::vector<DrawTextureCPU>& rtTexturesForTracing();
+  VkImageView rtPtexView(size_t slot) const;
+  void destroyRtResidentPtex();
+  struct RtResidentPtex {
+    size_t slot{0};
+    VkImage img{VK_NULL_HANDLE};
+    VkDeviceMemory mem{VK_NULL_HANDLE};
+    VkImageView view{VK_NULL_HANDLE};
+  };
+  std::vector<DrawTextureCPU> rtResidentTextures_;
+  std::vector<RtResidentPtex> rtResidentPtex_;
+  std::vector<uintptr_t> rtResidentKey_;
 
   // Last frame parameters (copied; caller's pointers are transient)
   bool hasParams_{false};
@@ -1533,6 +1551,7 @@ class VulkanRenderer final : public Renderer {
   VkDeviceMemory accumImageMem_{VK_NULL_HANDLE};
   VkImageView accumImageView_{VK_NULL_HANDLE};
   uint32_t rtAccumFrame_{0};        // current accumulated sample index (0 = reset)
+  uint32_t swPathBand_{0};          // next band of a banded compute-BVH path sample
   float lastRtPV_[16]{};            // proj*view of the last traced frame
   int lastRtMode_{-1};              // render mode of the last traced frame
   uint64_t rtAccumGen_{0};          // bumped on geometry / viewport invalidation

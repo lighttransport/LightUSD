@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "lightrt_mtlx_graph_phases.hh"
+#include "mtlx_graph_opt.hh"
 
 #include <algorithm>
 #include <functional>
@@ -983,10 +984,6 @@ bool PackMaterialXGraphRuntimePhase(
     oldToNew[static_cast<size_t>(oldIndex)] = static_cast<int>(sorted.size());
     sorted.push_back(std::move(graph.nodes[static_cast<size_t>(oldIndex)]));
   }
-  if (sorted.size() > kRtMaterialGraphMaxNodes) {
-    if (err) *err = "MaterialX graph exceeds the 64-node runtime limit";
-    return false;
-  }
   for (MaterialXGraphNodeCPU& node : sorted) {
     for (int& input : node.input)
       if (input >= 0) input = oldToNew[static_cast<size_t>(input)];
@@ -995,6 +992,13 @@ bool PackMaterialXGraphRuntimePhase(
   }
   for (int& output : graph.output)
     if (output >= 0) output = oldToNew[static_cast<size_t>(output)];
+  // Bypass forwarding nodes, fold constant arithmetic and merge equal nodes
+  // before the node budget applies (see mtlx_graph_opt.hh).
+  OptimizeMaterialXGraphRuntime(&sorted, &graph.output);
+  if (sorted.size() > kRtMaterialGraphMaxNodes) {
+    if (err) *err = "MaterialX graph exceeds the 64-node runtime limit";
+    return false;
+  }
   graph.nodes = std::move(sorted);
   graph.valid = true;
   return true;

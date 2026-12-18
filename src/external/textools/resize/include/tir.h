@@ -209,6 +209,11 @@ typedef struct tir_options {
 
     /* -- alpha ------------------------------------------------------------ */
     tir_alpha_mode alpha;       /* PREMULTIPLY */
+    int input_premultiplied;    /* 0; 1 with PREMULTIPLY = the caller already
+                                 * multiplied RGB by alpha (same rgb*a), so
+                                 * skip that step but still unpremultiply the
+                                 * output. Lets a caller resampling one base
+                                 * many times premultiply it once. */
 
     /* -- normal-map mode --------------------------------------------------- */
     tir_normal_enc normal_encoding; /* SNORM */

@@ -95,6 +95,24 @@ extern "C" {
 
 #else
 
+// 8-bit PNG fast path: wuffs' inflate is ~2x faster than stb_image's and
+// decodes the same pixels. PNG modules only, all functions static so it
+// cannot clash with another wuffs copy linked into the same binary.
+#if !defined(LIGHTUSD_NO_BUILTIN_IMAGE_LOADER) && \
+    !defined(LIGHTUSD_NO_WUFFS_PNG_FASTPATH)
+#define LIGHTUSD_WUFFS_PNG_FASTPATH 1
+#define WUFFS_IMPLEMENTATION
+#define WUFFS_CONFIG__STATIC_FUNCTIONS
+#define WUFFS_CONFIG__MODULES
+#define WUFFS_CONFIG__MODULE__BASE
+#define WUFFS_CONFIG__MODULE__ADLER32
+#define WUFFS_CONFIG__MODULE__CRC32
+#define WUFFS_CONFIG__MODULE__DEFLATE
+#define WUFFS_CONFIG__MODULE__ZLIB
+#define WUFFS_CONFIG__MODULE__PNG
+#include "external/wuffs-unsupported-snapshot.c"
+#endif
+
 #if !defined( LIGHTUSD_NO_BUILTIN_IMAGE_LOADER)
 
 // fpng, stb_image
@@ -138,6 +156,8 @@ extern "C" {
 #endif
 
 #include <cstring>  // for std::memcpy
+#include <cstdlib>
+#include <memory>
 #include <cstdint>  // for SIZE_MAX
 #include <mutex>
 
@@ -302,7 +322,7 @@ bool DecodeImageWUFF(const uint8_t *bytes, const size_t size,
   }
   std::vector<uint8_t> work(static_cast<size_t>(work_range.min_incl));
   status = decoder->decode_frame(
-      &output, &source, WUFFS_BASE__PIXEL_BLEND__SRC,
+      &output, &source, static_cast<wuffs_base__pixel_blend>(0) /* WUFFS_BASE__PIXEL_BLEND__SRC: the macro is a C cast (-Wold-style-cast) */,
       wuffs_base__make_slice_u8(work.data(), work.size()), nullptr);
   if (status.is_error()) {
     if (err) *err = std::string("WUFFS: image decode failed: ") +
@@ -379,10 +399,66 @@ bool GetImageInfoWUFF(const uint8_t *bytes, const size_t size,
 
 // Decode image(png, jpg, ...) using STB
 // 16bit PNG is supported.
+#if defined(LIGHTUSD_WUFFS_PNG_FASTPATH)
+// Decode an 8-bit PNG to RGBA8 with wuffs. Returns false (caller falls back
+// to stb_image) for anything else or on any error. Checksums are not
+// verified, matching stb_image.
+static bool DecodePng8Wuffs(const uint8_t *bytes, size_t size, Image *image) {
+  static const uint8_t kSig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+  // Signature, then IHDR (length, type, w, h, bit depth at byte 24).
+  if (size < 33 || std::memcmp(bytes, kSig, 8) != 0 ||
+      std::memcmp(bytes + 12, "IHDR", 4) != 0 || bytes[24] > 8) {
+    return false;
+  }
+  std::unique_ptr<wuffs_png__decoder, decltype(&std::free)> dec(
+      wuffs_png__decoder__alloc(), &std::free);
+  if (!dec) return false;
+  wuffs_png__decoder__set_quirk(dec.get(), WUFFS_BASE__QUIRK_IGNORE_CHECKSUM, 1);
+  wuffs_base__io_buffer src = wuffs_base__ptr_u8__reader(
+      const_cast<uint8_t *>(bytes), size, true);
+  wuffs_base__image_config ic = wuffs_base__null_image_config();
+  if (wuffs_png__decoder__decode_image_config(dec.get(), &ic, &src).repr)
+    return false;
+  const uint32_t w = wuffs_base__pixel_config__width(&ic.pixcfg);
+  const uint32_t h = wuffs_base__pixel_config__height(&ic.pixcfg);
+  size_t total = 0;
+  if (w < 1 || h < 1 || !safe::mul3(size_t(w), size_t(h), size_t(4), &total) ||
+      total > kMaxDecodedImageBytes) {
+    return false;
+  }
+  wuffs_base__pixel_config__set(&ic.pixcfg,
+                                WUFFS_BASE__PIXEL_FORMAT__RGBA_NONPREMUL,
+                                WUFFS_BASE__PIXEL_SUBSAMPLING__NONE, w, h);
+  std::vector<uint8_t> px(total);
+  wuffs_base__pixel_buffer pb;
+  if (wuffs_base__pixel_buffer__set_from_slice(
+          &pb, &ic.pixcfg, wuffs_base__make_slice_u8(px.data(), total)).repr)
+    return false;
+  const uint64_t wlen = wuffs_png__decoder__workbuf_len(dec.get()).max_incl;
+  if (wlen > kMaxDecodedImageBytes) return false;
+  std::vector<uint8_t> work(static_cast<size_t>(wlen) + 1);
+  if (wuffs_png__decoder__decode_frame(
+          dec.get(), &pb, &src, static_cast<wuffs_base__pixel_blend>(0) /* WUFFS_BASE__PIXEL_BLEND__SRC: the macro is a C cast (-Wold-style-cast) */,
+          wuffs_base__make_slice_u8(work.data(), static_cast<size_t>(wlen)),
+          nullptr).repr)
+    return false;
+  image->width = int(w);
+  image->height = int(h);
+  image->channels = 4;
+  image->bpp = 8;
+  image->format = Image::PixelFormat::UInt;
+  image->data = std::move(px);
+  return true;
+}
+#endif
+
 bool DecodeImageSTB(const uint8_t *bytes, const size_t size,
                     const std::string &uri, Image *image, std::string *warn,
                     std::string *err) {
   (void)warn;
+#if defined(LIGHTUSD_WUFFS_PNG_FASTPATH)
+  if (DecodePng8Wuffs(bytes, size, image)) return true;
+#endif
 
   int w = 0, h = 0, comp = 0, req_comp = 0;
 

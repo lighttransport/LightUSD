@@ -223,6 +223,7 @@ struct tir_sampler {
     float n_enc_a, n_enc_b; /* normal encode v = (n - b) / a (dest type) */
     int premult;            /* premult -> filter -> unpremult */
     int already_premult;    /* filter as-is, no unpremult */
+    int premult_in;         /* premult the input rows (premult && !input_premultiplied) */
     int hicomp_ch;          /* leading channels to range-compress (0 = off) */
     float ar_strength;      /* 0 = off */
     float clamp_lo, clamp_hi;

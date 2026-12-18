@@ -25,6 +25,8 @@
 #include "lod_math.hh"  // UnitCubeCorner, kBoxIndices (shared box proxy geometry)
 #include "log.hh"
 #include "rt_scene_build.hh"  // kRtLightParamFloats, PackRtLightParams
+#include "ptex_atlas.hh"            // MakePtexAtlasResident
+#include "sw_bvh_scene.hh"
 #include "scene_optimize.hh"
 #include "preview_gpu_budget.hh"
 #include "static_chunk_cull.hh"
@@ -90,6 +92,99 @@
 #define LUSDVIEW_HAVE_SWRT_FULL_SHADER 1
 #endif
 #endif
+
+// Native Slang compute-BVH shaders and the reference traversal probe.
+#if defined(LUSDVIEW_HAVE_SLANG_SWBVH) && LUSDVIEW_HAVE_SLANG_SWBVH
+#include "swbvh_native_slang.h"
+#include "swbvh_path_native_slang.h"
+#include "swbvh_path_full_native_slang.h"
+#include "swbvh_preview_native_slang.h"
+#include "swbvh_preview_full_native_slang.h"
+#if defined(LUSDVIEW_HAVE_GLSL_PROBE) && LUSDVIEW_HAVE_GLSL_PROBE
+#include "swbvh_probe_glsl.h"
+#endif
+#endif
+namespace {
+enum class SwbvhVariant { Compact = 0, Full = 1, Path = 2, PathFull = 3 };
+struct SpirvRef {
+  const void* code;
+  size_t bytes;
+};
+SpirvRef SwbvhSpirv(const void* glslangCode, size_t glslangBytes, SwbvhVariant variant) {
+#if defined(LUSDVIEW_HAVE_SLANG_SWBVH) && LUSDVIEW_HAVE_SLANG_SWBVH
+  const char* env = std::getenv("LUSDVIEW_RT_SLANG");
+  // Preview (non-path-traced) variants. native: the Slang ports
+  // (rt/vk/swbvh_preview{,_full}.slang). probe / probe-native: the BVH
+  // traversal probe built by glslang / Slang (hit-identity colours).
+  const bool preview = variant == SwbvhVariant::Compact || variant == SwbvhVariant::Full;
+  if (env && preview && std::strcmp(env, "native") == 0) {
+    const bool full = variant == SwbvhVariant::Full;
+    const unsigned char* data = full ? kSlangSwbvhPreviewFullNative : kSlangSwbvhPreviewNative;
+    const size_t size = full ? kSlangSwbvhPreviewFullNativeSize : kSlangSwbvhPreviewNativeSize;
+    static std::vector<uint32_t> words[2];
+    std::vector<uint32_t>& w = words[full ? 1 : 0];
+    if (w.empty()) {
+      w.resize(size / 4);
+      std::memcpy(w.data(), data, w.size() * 4);
+      std::fprintf(stderr, "[lusdview] compute-BVH preview%s: native Slang SPIR-V (%zu bytes)\n",
+                   full ? " (MaterialX)" : "", size);
+    }
+    return {w.data(), w.size() * 4};
+  }
+  if (env && preview && (std::strcmp(env, "probe-native") == 0 || std::strcmp(env, "probe") == 0)) {
+    const bool native = std::strcmp(env, "probe-native") == 0;
+    const unsigned char* data = kSlangSwbvhNative;
+    size_t size = kSlangSwbvhNativeSize;
+#if defined(LUSDVIEW_HAVE_GLSL_PROBE) && LUSDVIEW_HAVE_GLSL_PROBE
+    if (!native) { data = kGlslSwbvhProbe; size = kGlslSwbvhProbeSize; }
+#endif
+    static std::vector<uint32_t> words[2];
+    std::vector<uint32_t>& w = words[native ? 0 : 1];
+    if (w.empty()) {
+      w.resize(size / 4);
+      std::memcpy(w.data(), data, w.size() * 4);
+      std::fprintf(stderr, "[lusdview] compute-BVH preview: %s SPIR-V (%zu bytes)\n",
+                   native ? "native Slang probe" : "glslang probe", size);
+    }
+    return {w.data(), w.size() * 4};
+  }
+  if (env && (variant == SwbvhVariant::Path || variant == SwbvhVariant::PathFull) &&
+      std::strcmp(env, "native") == 0) {
+    const bool full = variant == SwbvhVariant::PathFull;
+    const unsigned char* data = full ? kSlangSwbvhPathFullNative : kSlangSwbvhPathNative;
+    const size_t size = full ? kSlangSwbvhPathFullNativeSize : kSlangSwbvhPathNativeSize;
+    static std::vector<uint32_t> words[2];
+    std::vector<uint32_t>& w = words[full ? 1 : 0];
+    // Diagnostics: LUSDVIEW_RT_SLANG_FULL_SPV=<file> replaces only the native
+    // MaterialX variant, so experimental builds of it can be tested without
+    // rebuilding lusdview.
+    const char* fullSpv = full ? std::getenv("LUSDVIEW_RT_SLANG_FULL_SPV") : nullptr;
+    if (w.empty() && fullSpv && fullSpv[0]) {
+      std::ifstream in(fullSpv, std::ios::binary | std::ios::ate);
+      const std::streamoff n = in ? static_cast<std::streamoff>(in.tellg()) : 0;
+      if (n > 0 && n % 4 == 0) {
+        w.resize(static_cast<size_t>(n) / 4);
+        in.seekg(0);
+        in.read(reinterpret_cast<char*>(w.data()), n);
+        std::fprintf(stderr, "[lusdview] compute-BVH path (MaterialX): SPIR-V from %s (%lld bytes)\n",
+                     fullSpv, static_cast<long long>(n));
+      } else {
+        std::fprintf(stderr, "[lusdview] LUSDVIEW_RT_SLANG_FULL_SPV: cannot read %s\n", fullSpv);
+      }
+    }
+    if (w.empty()) {
+      w.resize(size / 4);
+      std::memcpy(w.data(), data, w.size() * 4);
+      std::fprintf(stderr, "[lusdview] compute-BVH path%s: native Slang SPIR-V (%zu bytes)\n",
+                   full ? " (MaterialX)" : "", size);
+    }
+    return {w.data(), w.size() * 4};
+  }
+#endif
+  (void)variant;
+  return {glslangCode, glslangBytes};
+}
+}  // namespace
 #if defined(LUSDVIEW_HAVE_SKIN_SHADER) && LUSDVIEW_HAVE_SKIN_SHADER
 #include "skin_comp.spv.h"  // RT GPU compute skinning (optional)
 #endif
@@ -185,19 +280,48 @@ VkResult TracedQueueWaitIdle(VkQueue queue) {
   });
 }
 
+// The renderer has no device-lost recovery, and a submit that fails with
+// VK_ERROR_DEVICE_LOST leaves its fence unsignalled, so the next UINT64_MAX
+// wait never returns (seen on an RX 570 under Windows when a multi-second
+// path-trace dispatch dies). Fail the process instead of hanging.
+// Rows per compute-BVH path-trace submission (0 = whole frame). Default:
+// 128 on Windows, whose GPU watchdog resets multi-second dispatches.
+uint32_t SwPathBandRows() {
+  static const uint32_t rows = [] {
+    if (const char* v = std::getenv("LUSDVIEW_RT_SW_BAND_ROWS"))
+      return static_cast<uint32_t>(std::max(0, std::atoi(v)));
+#if defined(_WIN32)
+    return 128u;
+#else
+    return 0u;
+#endif
+  }();
+  return rows;
+}
+
+VkResult CheckDeviceLost(const char* call, VkResult result) {
+  if (result == VK_ERROR_DEVICE_LOST) {
+    LOGE("Vulkan device lost in %s; exiting (no device-lost recovery)", call);
+    std::fflush(stdout);
+    std::fflush(stderr);
+    std::_Exit(3);
+  }
+  return result;
+}
+
 VkResult TracedWaitForFences(VkDevice device, uint32_t count,
                              const VkFence* fences, VkBool32 waitAll,
                              uint64_t timeout) {
-  return TraceVkApiCall("vkWaitForFences", [&] {
+  return CheckDeviceLost("vkWaitForFences", TraceVkApiCall("vkWaitForFences", [&] {
     return ::vkWaitForFences(device, count, fences, waitAll, timeout);
-  });
+  }));
 }
 
 VkResult TracedQueueSubmit(VkQueue queue, uint32_t count,
                            const VkSubmitInfo* submits, VkFence fence) {
-  return TraceVkApiCall("vkQueueSubmit", [&] {
+  return CheckDeviceLost("vkQueueSubmit", TraceVkApiCall("vkQueueSubmit", [&] {
     return ::vkQueueSubmit(queue, count, submits, fence);
-  });
+  }));
 }
 
 VkResult TracedEnumeratePhysicalDevices(VkInstance instance, uint32_t* count,
@@ -1234,6 +1358,47 @@ void VulkanRenderer::detectRtSupport() {
 #endif
 }
 
+// RADV workaround for the compute-BVH path tracer (raytrace_swbvh.comp).
+// On an RX 9070 XT (gfx1201, Mesa 26) ACO's instruction scheduler miscompiles
+// that shader: part of a plain Lambert plane gets a non-unit shading normal,
+// lighting it 1.25x (lusdview-gsplat-mixed-*-pt-sw). The same SPIR-V is
+// correct on lavapipe and with ACO_DEBUG=nosched, and the shader writes only
+// images, so there is no aliasing for the scheduler to get wrong. ACO reads
+// ACO_DEBUG at its first compile, which comes after device creation, so add
+// nosched here when the fallback is the RT path on RADV RDNA4 (gfx12).
+// Without it the graph benchmark scene faults the GPU (device lost). Cost on
+// the RX 9070 XT: 2.5-5.7x slower rendering, and ACO_DEBUG disables RADV's
+// shader cache, so every launch recompiles (4-5 min for MaterialX). Set
+// LUSDVIEW_RADV_NOSCHED=0 to keep the scheduler (e.g. to recheck a newer Mesa).
+void VulkanRenderer::applyRadvComputeBvhWorkaround() {
+  if (rtSupported_ || !phys_) return;  // hardware ray query: not affected
+  if (const char* v = std::getenv("LUSDVIEW_RADV_NOSCHED"))
+    if (std::atoi(v) == 0) return;
+  VkPhysicalDeviceDriverProperties driver{};
+  driver.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+  VkPhysicalDeviceProperties2 props{};
+  props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+  props.pNext = &driver;
+  vkGetPhysicalDeviceProperties2(phys_, &props);
+  if (driver.driverID != VK_DRIVER_ID_MESA_RADV) return;
+  // Confirmed on RDNA4 only. RADV names devices "... (RADV GFX1201)"; older
+  // RADV GPUs (the ones that really depend on this fallback) keep the
+  // scheduler, which is 2.5-5.7x faster here and keeps the shader cache.
+  if (std::strstr(props.properties.deviceName, "GFX12") == nullptr) return;
+  std::string flags;
+  if (const char* cur = std::getenv("ACO_DEBUG")) flags = cur;
+  if (flags.find("nosched") != std::string::npos) return;
+  flags += flags.empty() ? "nosched" : ",nosched";
+#if defined(_WIN32)
+  _putenv_s("ACO_DEBUG", flags.c_str());
+#else
+  setenv("ACO_DEBUG", flags.c_str(), 1);
+#endif
+  LOGI("ray tracing: RADV compute-BVH fallback; ACO_DEBUG=%s "
+       "(scheduler miscompile workaround, LUSDVIEW_RADV_NOSCHED=0 disables)",
+       flags.c_str());
+}
+
 void VulkanRenderer::detectSwRtSupport() {
 #if defined(LUSDVIEW_HAVE_SWRT_SHADER) && LUSDVIEW_HAVE_SWRT_SHADER
   if (rtTechnique_ == RtTechnique::kHardware) return;  // hardware already selected
@@ -1250,6 +1415,7 @@ void VulkanRenderer::detectSwRtSupport() {
 
 bool VulkanRenderer::createDevice(std::string* err) {
   detectRtSupport();
+  applyRadvComputeBvhWorkaround();
 
   float prio = 1.0f;
   VkDeviceQueueCreateInfo qci{};
@@ -1442,6 +1608,14 @@ bool VulkanRenderer::createDevice(std::string* err) {
   caps_.supportsBC6H = supported.textureCompressionBC;   // BPTC float is part of BC
   caps_.supportsETC2 = supported.textureCompressionETC2;
   caps_.supportsASTC = supported.textureCompressionASTC_LDR;
+  // Debug safety net (Slang migration): LUSDVIEW_VK_ROBUST=1 makes out-of-
+  // bounds buffer reads return zero instead of faulting the GPU.
+  if (const char* robust = std::getenv("LUSDVIEW_VK_ROBUST")) {
+    if (robust[0] == '1' && supported.robustBufferAccess) {
+      enabledFeatures.robustBufferAccess = VK_TRUE;
+      LOGI("Vulkan robustBufferAccess enabled (LUSDVIEW_VK_ROBUST=1)");
+    }
+  }
   if (supported.textureCompressionBC) enabledFeatures.textureCompressionBC = VK_TRUE;
   if (supported.textureCompressionETC2) enabledFeatures.textureCompressionETC2 = VK_TRUE;
   if (supported.textureCompressionASTC_LDR)
@@ -5985,6 +6159,8 @@ bool VulkanRenderer::updateUdimLookupAtlasRow(int row,
     const int layer = tex.udimLayer[static_cast<size_t>(i)];
     rgba[static_cast<size_t>(i) * 4] =
         static_cast<uint8_t>(layer >= 0 ? std::min(layer + 1, 255) : 0);
+    // G: the texture's users keep USD's v (udimUsdRows; shaders read entry 0).
+    rgba[static_cast<size_t>(i) * 4 + 1] = tex.udimUsdRows ? 255 : 0;
     rgba[static_cast<size_t>(i) * 4 + 3] = 255;
   }
   VkBuffer staging = VK_NULL_HANDLE;
@@ -9897,18 +10073,7 @@ void VulkanRenderer::appendMesh(const DrawMeshCPU& sm) {
     if (!sm.geomProps.empty()) {
       std::vector<RtGeomPropDescGPU> props;
       std::vector<float> values;
-      for (const DrawGeomPropCPU& prop : sm.geomProps) {
-        if (((prop.components < 1 || prop.components > 4) &&
-             prop.components != 9 && prop.components != 16) ||
-            prop.values.size() != sm.vertices.size() * prop.components)
-          continue;
-        RtGeomPropDescGPU desc{};
-        desc.hash = MaterialXGeomPropHash(prop.name);
-        desc.components = prop.components;
-        desc.valueOffset = static_cast<uint32_t>(values.size());
-        props.push_back(desc);
-        values.insert(values.end(), prop.values.begin(), prop.values.end());
-      }
+      PackGeomProps(sm.geomProps, sm.vertices.size(), &props, &values);
       if (!props.empty() && !values.empty() &&
           createHostBuffer(props.size() * sizeof(RtGeomPropDescGPU),
                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, props.data(),
@@ -11307,13 +11472,19 @@ void VulkanRenderer::rebuildRtTextureTable() {
   rtMatGraphMem_ = VK_NULL_HANDLE;
 
   HostTextureTable textures;
-  BuildHostTextureTable(rtTexturesCpu_, rtMaterialsCpu_, &textures,
+  BuildHostTextureTable(rtTexturesForTracing(), rtMaterialsCpu_, &textures,
                         &rtLightsCpu_, rtTextureBudgetBytes_);
   matGraph_.assign(rtMaterialsCpu_.size() * kRtMaterialGraphFloats, 0.0f);
   for (size_t i = 0; i < rtMaterialsCpu_.size(); ++i)
-    PackMaterialXGraphRuntime(rtMaterialsCpu_[i],
-                              &matGraph_[i * kRtMaterialGraphFloats],
-                              &textures.sourceToTable);
+    {
+      // As the CUDA/HIP tracers (rt_scene_build.cc): UsdPreviewSurface slots a
+      // graph does not drive become image routes, so the emissive texture
+      // and UsdTransform2d reach the path tracer.
+      DrawMaterialCPU routed = rtMaterialsCpu_[i];
+      RouteSemanticTextures(&routed, /*keepNativeSlots=*/true);
+      PackMaterialXGraphRuntime(routed, &matGraph_[i * kRtMaterialGraphFloats],
+                                &textures.sourceToTable);
+    }
   auto mapEnvmap = [&](int sourceId) -> int {
     return (sourceId >= 0 && static_cast<size_t>(sourceId) <
                                     textures.sourceToTable.size())
@@ -11484,14 +11655,7 @@ void VulkanRenderer::rebuildTlas() {
   // device budget required the raster fallback.  On a large splat this transient
   // peak was enough to trigger an allocation failure even though the fallback
   // itself needed no RT point buffers.
-  uint64_t forcedPointBudget = 0;
-  if (const char *value = std::getenv("LUSDVIEW_GAUSSIAN_GPU_BUDGET_MB")) {
-    char *end = nullptr;
-    const unsigned long long mb = std::strtoull(value, &end, 10);
-    if (value[0] != '\0' && end != value && *end == '\0' && mb > 0 &&
-        mb <= (std::numeric_limits<uint64_t>::max)() / (1024ull * 1024ull))
-      forcedPointBudget = mb * 1024ull * 1024ull;
-  }
+  uint64_t forcedPointBudget = GaussianGpuBudgetOverrideBytes();
   if (forcedPointBudget == 0) {
     uint64_t used = 0, budget = 0;
     constexpr uint64_t kPointHeadroom = 256ull * 1024ull * 1024ull;
@@ -12136,13 +12300,19 @@ void VulkanRenderer::rebuildTlas() {
                    lrtMats.data(), &rtMatLightRtBuf_, &rtMatLightRtMem_);
   if (rebuildRtTextures) {
     HostTextureTable rtTextures;
-    BuildHostTextureTable(rtTexturesCpu_, rtMaterialsCpu_, &rtTextures,
+    BuildHostTextureTable(rtTexturesForTracing(), rtMaterialsCpu_, &rtTextures,
                           &rtLightsCpu_, rtTextureBudgetBytes_);
     matGraph_.assign(rtMaterialsCpu_.size() * kRtMaterialGraphFloats, 0.0f);
     for (size_t i = 0; i < rtMaterialsCpu_.size(); ++i)
-      PackMaterialXGraphRuntime(rtMaterialsCpu_[i],
-                                &matGraph_[i * kRtMaterialGraphFloats],
-                                &rtTextures.sourceToTable);
+      {
+        // As the CUDA/HIP tracers (rt_scene_build.cc): UsdPreviewSurface slots a
+        // graph does not drive become image routes, so the emissive texture
+        // and UsdTransform2d reach the path tracer.
+        DrawMaterialCPU routed = rtMaterialsCpu_[i];
+        RouteSemanticTextures(&routed, /*keepNativeSlots=*/true);
+        PackMaterialXGraphRuntime(routed, &matGraph_[i * kRtMaterialGraphFloats],
+                                  &rtTextures.sourceToTable);
+      }
     auto mapEnvmap = [&](int sourceId) -> int {
       return (sourceId >= 0 && static_cast<size_t>(sourceId) <
                                       rtTextures.sourceToTable.size())
@@ -12434,9 +12604,7 @@ void VulkanRenderer::rebuildTlas() {
   }
   for (size_t i = 0; i < ptexImages.size(); ++i) {
     ptexImages[i].sampler = sampler_;
-    ptexImages[i].imageView =
-        (i < texSlotViews_.size() && texSlotViews_[i]) ? texSlotViews_[i]
-                                                        : whiteView_;
+    ptexImages[i].imageView = rtPtexView(i);
     ptexImages[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   }
   w[17].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -12460,53 +12628,6 @@ void VulkanRenderer::rebuildTlas() {
   tlasDirty_ = false;
   rtTextureTableDirty_ = false;
   ++rtAccumGen_;  // geometry changed -> restart progressive accumulation
-}
-
-static bool MaterialsNeedFullRtShader(
-    const std::vector<DrawMaterialCPU>& materials) {
-  return std::any_of(materials.begin(), materials.end(),
-                     [](const DrawMaterialCPU& m) {
-    const MaterialXGraphRuntimeCPU& graph = m.materialXGraph;
-    if (graph.nodes.empty()) return false;
-    auto constantOnly = [&](auto&& self, int index) -> bool {
-      if (index < 0 || static_cast<size_t>(index) >= graph.nodes.size())
-        return false;
-      const MaterialXGraphNodeCPU& node =
-          graph.nodes[static_cast<size_t>(index)];
-      if (node.op == MaterialXGraphOpCPU::Constant) return true;
-      return node.op == MaterialXGraphOpCPU::Convert &&
-             self(self, node.input[0]);
-    };
-    // The compact shader evaluates all semantic texture lanes plus directly
-    // connected image/tiledimage nodes (and normalmap(image)).  Procedural or
-    // arithmetic graphs still promote transactionally to the full interpreter.
-    for (int route = 0; route < MaterialXGraphRuntimeCPU::kOutputCount;
-         ++route) {
-      int nodeIndex = graph.output[route];
-      if (nodeIndex < 0) continue;
-      // Constant graph lanes are already baked into DrawMaterialCPU. They do
-      // not require the large runtime MaterialX interpreter on Vulkan.
-      if (constantOnly(constantOnly, nodeIndex)) continue;
-      const bool compactRoute = route <= 5 || route == 10 ||
-                                (route >= 13 && route <= 15) || route == 19;
-      if (!compactRoute || static_cast<size_t>(nodeIndex) >= graph.nodes.size())
-        return true;
-      const MaterialXGraphNodeCPU* node =
-          &graph.nodes[static_cast<size_t>(nodeIndex)];
-      if (route == 5 && node->op == MaterialXGraphOpCPU::NormalMap) {
-        nodeIndex = node->input[0];
-        if (nodeIndex < 0 || static_cast<size_t>(nodeIndex) >= graph.nodes.size())
-          return true;
-        node = &graph.nodes[static_cast<size_t>(nodeIndex)];
-      }
-      if ((node->op != MaterialXGraphOpCPU::Image &&
-           node->op != MaterialXGraphOpCPU::TiledImage) ||
-          node->textureId < 0 || node->input[0] >= 0 || node->input[1] >= 0 ||
-          node->input[2] >= 0)
-        return true;
-    }
-    return false;
-  });
 }
 
 static bool MaterialsUseProceduralRtMaterialX(
@@ -12859,7 +12980,20 @@ void VulkanRenderer::selectFullRtShaderIfNeeded(
       VkShaderModule module = createShader(code, bytes);
       if (!module) return false;
       const std::string cachePath = RtPipelineCachePath(properties, code, bytes);
-      const std::string readyPath = RtPipelineReadyPath(cachePath, code, bytes);
+      // Keep the AMD Windows full pipeline's optimization policy identical on
+      // cold and warm runs. A marker from the old policy does not prove this
+      // particular pipeline variant is cached.
+#if defined(_WIN32)
+      const bool disableOptimization = properties.vendorID == 0x1002;
+#else
+      const bool disableOptimization = false;
+#endif
+      std::string readyPath = RtPipelineReadyPath(cachePath, code, bytes);
+      if (disableOptimization && !readyPath.empty()) readyPath += ".noopt";
+      // Path pipelines are created dispatch-base capable (banded dispatch,
+      // see traceRtBvh); the flag is part of the driver cache key.
+      const bool pathPipeline = std::strcmp(label, "path") == 0;
+      if (pathPipeline && !readyPath.empty()) readyPath += ".base";
       std::vector<uint8_t> initial;
       if (!cachePath.empty()) {
         std::ifstream input(cachePath, std::ios::binary);
@@ -12901,10 +13035,16 @@ void VulkanRenderer::selectFullRtShaderIfNeeded(
       info.stage.module = module;
       info.stage.pName = "main";
       info.layout = swRtPipelineLayout_;
-      if (pipelineCompileRequiredSupported_ && !allowColdCompile) {
-        info.flags = VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
-      } else if (!warm) {
-        info.flags = VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+      if (pathPipeline) info.flags |= VK_PIPELINE_CREATE_DISPATCH_BASE_BIT;
+      if (disableOptimization ||
+          (!(pipelineCompileRequiredSupported_ && !allowColdCompile) && !warm))
+        info.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+      if (pipelineCompileRequiredSupported_ && !allowColdCompile)
+        info.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+      if (VkApiTraceEnabled()) {
+        LOGI("[vk-api] compute-BVH full %s: cache=%s bytes=%zu flags=0x%x",
+             label, warm ? "warm" : "cold", initial.size(),
+             static_cast<unsigned>(info.flags));
       }
       VkPipeline pipeline = VK_NULL_HANDLE;
       const auto pipelineStart = std::chrono::steady_clock::now();
@@ -12957,11 +13097,15 @@ void VulkanRenderer::selectFullRtShaderIfNeeded(
     VkPipeline fullPreview = VK_NULL_HANDLE;
     VkPipeline fullPath = VK_NULL_HANDLE;
     if ((swRtPipeline_ &&
-         !createFull(raytrace_swbvh_full_comp_spv,
-                     sizeof(raytrace_swbvh_full_comp_spv), "preview",
+         !createFull(SwbvhSpirv(raytrace_swbvh_full_comp_spv, sizeof(raytrace_swbvh_full_comp_spv),
+                                SwbvhVariant::Full).code,
+                     SwbvhSpirv(raytrace_swbvh_full_comp_spv, sizeof(raytrace_swbvh_full_comp_spv),
+                                SwbvhVariant::Full).bytes, "preview",
                      &fullPreview)) ||
-        !createFull(raytrace_swbvh_path_full_comp_spv,
-                    sizeof(raytrace_swbvh_path_full_comp_spv),
+        !createFull(SwbvhSpirv(raytrace_swbvh_path_full_comp_spv,
+                               sizeof(raytrace_swbvh_path_full_comp_spv), SwbvhVariant::PathFull).code,
+                    SwbvhSpirv(raytrace_swbvh_path_full_comp_spv,
+                               sizeof(raytrace_swbvh_path_full_comp_spv), SwbvhVariant::PathFull).bytes,
                     "path",
                     &fullPath)) {
       if (fullPreview) vkDestroyPipeline(device_, fullPreview, nullptr);
@@ -13166,6 +13310,8 @@ bool VulkanRenderer::createSwRtResources(std::string* err) {
     info.stage.module = module;
     info.stage.pName = "main";
     info.layout = swRtPipelineLayout_;
+    if (output == &swRtPathPipeline_)
+      info.flags |= VK_PIPELINE_CREATE_DISPATCH_BASE_BIT;
     const auto start = std::chrono::steady_clock::now();
     const VkResult result = vkCreateComputePipelines(
         device_, cache, 1, &info, nullptr, output);
@@ -13209,15 +13355,20 @@ bool VulkanRenderer::createSwRtResources(std::string* err) {
   // wasted work and can itself trigger the same long NVIDIA JIT stall that led
   // us here from hardware ray query.
   if (!pathTrace_.enabled &&
-      !createCachedPipeline(raytrace_swbvh_comp_spv,
-                            sizeof(raytrace_swbvh_comp_spv), "preview",
+      !createCachedPipeline(SwbvhSpirv(raytrace_swbvh_comp_spv, sizeof(raytrace_swbvh_comp_spv),
+                                       SwbvhVariant::Compact).code,
+                            SwbvhSpirv(raytrace_swbvh_comp_spv, sizeof(raytrace_swbvh_comp_spv),
+                                       SwbvhVariant::Compact).bytes, "preview",
                             &swRtPipeline_)) {
     if (err) *err = "sw-rt compute pipeline";
     return false;
   }
 #if defined(LUSDVIEW_HAVE_SWRT_PATH_SHADER) && LUSDVIEW_HAVE_SWRT_PATH_SHADER
-  if (!createCachedPipeline(raytrace_swbvh_path_comp_spv,
-                            sizeof(raytrace_swbvh_path_comp_spv), "path",
+  if (!createCachedPipeline(SwbvhSpirv(raytrace_swbvh_path_comp_spv,
+                                       sizeof(raytrace_swbvh_path_comp_spv), SwbvhVariant::Path).code,
+                            SwbvhSpirv(raytrace_swbvh_path_comp_spv,
+                                       sizeof(raytrace_swbvh_path_comp_spv), SwbvhVariant::Path).bytes,
+                            "path",
                             &swRtPathPipeline_)) {
     if (err) *err = "sw-rt production path pipeline";
     return false;
@@ -13301,50 +13452,22 @@ void VulkanRenderer::rebuildSwMaterialLightSSBOs() {
   if (rtMatGraphBuf_) { vkDestroyBuffer(device_, rtMatGraphBuf_, nullptr); rtMatGraphBuf_ = VK_NULL_HANDLE; }
   if (rtMatGraphMem_) { vkFreeMemory(device_, rtMatGraphMem_, nullptr); rtMatGraphMem_ = VK_NULL_HANDLE; }
 
-  std::vector<float> mats = matColor_;       // 3 vec4 per material (see beginScene)
-  if (mats.empty()) mats.assign(12, 0.0f);
-  std::vector<float> lrtMats = matLightRt_;  // 14 vec4 per material (LightRT/OpenPBR)
-  if (lrtMats.empty()) lrtMats.assign(kVkLightRtOpenPBRFloats, 0.0f);
-  createHostBuffer(mats.size() * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                   mats.data(), &rtMatBuf_, &rtMatMem_);
-  createHostBuffer(lrtMats.size() * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                   lrtMats.data(), &rtMatLightRtBuf_, &rtMatLightRtMem_);
-
-  HostTextureTable rtTextures;
-  BuildHostTextureTable(rtTexturesCpu_, rtMaterialsCpu_, &rtTextures,
-                        &rtLightsCpu_, rtTextureBudgetBytes_);
-  matGraph_.assign(rtMaterialsCpu_.size() * kRtMaterialGraphFloats, 0.0f);
-  for (size_t i = 0; i < rtMaterialsCpu_.size(); ++i)
-    PackMaterialXGraphRuntime(rtMaterialsCpu_[i],
-                              &matGraph_[i * kRtMaterialGraphFloats],
-                              &rtTextures.sourceToTable);
-  auto mapEnvmap = [&](int sourceId) -> int {
-    return (sourceId >= 0 &&
-            static_cast<size_t>(sourceId) < rtTextures.sourceToTable.size())
-               ? rtTextures.sourceToTable[static_cast<size_t>(sourceId)]
-               : -1;
-  };
-  // Pack and upload the current scene in the same rebuild. Snapshotting
-  // lightParams_ before this loop left the compute-BVH path one rebuild behind;
-  // a fresh scene therefore traced with an all-zero/stale light buffer.
-  lightParams_.assign(rtLightsCpu_.size() * kVkRtLightFloats, 0.0f);
-  for (size_t i = 0; i < rtLightsCpu_.size(); ++i) {
-    PackRtLightParams(rtLightsCpu_[i], mapEnvmap(rtLightsCpu_[i].envmapTexture),
-                      &lightParams_[i * kVkRtLightFloats]);
-  }
-  std::vector<float> lights = lightParams_;
-  if (lights.empty()) {
-    lights.assign(kVkRtLightFloats, 0.0f);
-    lights[0] = 9.0f;  // invalid sentinel; shader falls back to its headlight
-  }
-  createHostBuffer(lights.size() * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                   lights.data(), &rtLightBuf_, &rtLightMem_);
+  // Packing is shared with the D3D12 host (sw_bvh_scene.cc).
+  SwBvhMaterialData packed;
+  BuildSwBvhMaterialData(rtMaterialsCpu_, rtTexturesForTracing(), rtLightsCpu_,
+                         rtTextureBudgetBytes_, &packed);
+  matGraph_ = rtMaterialsCpu_.empty() ? std::vector<float>{} : packed.graphRows;
+  lightParams_ = rtLightsCpu_.empty() ? std::vector<float>{} : packed.lightRows;
+  HostTextureTable& rtTextures = packed.textures;
+  createHostBuffer(packed.matRows.size() * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                   packed.matRows.data(), &rtMatBuf_, &rtMatMem_);
+  createHostBuffer(packed.lrtRows.size() * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                   packed.lrtRows.data(), &rtMatLightRtBuf_, &rtMatLightRtMem_);
+  createHostBuffer(packed.lightRows.size() * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                   packed.lightRows.data(), &rtLightBuf_, &rtLightMem_);
   const uint32_t dummyTexel = 0xffffffffu;
   HostTextureDesc dummyTexDesc;
   for (int& layer : dummyTexDesc.udimLayer) layer = -1;
-  if (rtTextures.matTex.empty()) rtTextures.matTex.assign(kRtMaterialTexSlots, -1);
-  if (rtTextures.matTexParam.empty())
-    rtTextures.matTexParam.assign(kRtMaterialTextureParamFloats, 0.0f);
   createHostBuffer(rtTextures.texels.empty() ? sizeof(dummyTexel)
                                               : rtTextures.texels.size(),
                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -13367,12 +13490,8 @@ void VulkanRenderer::rebuildSwMaterialLightSSBOs() {
                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                    rtTextures.matTexParam.data(), &rtMatTexParamBuf_,
                    &rtMatTexParamMem_);
-  const float dummyGraph = 0.0f;
-  createHostBuffer(matGraph_.empty() ? sizeof(dummyGraph)
-                                     : matGraph_.size() * sizeof(float),
-                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                   matGraph_.empty() ? static_cast<const void*>(&dummyGraph)
-                                     : static_cast<const void*>(matGraph_.data()),
+  createHostBuffer(packed.graphRows.size() * sizeof(float),
+                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, packed.graphRows.data(),
                    &rtMatGraphBuf_, &rtMatGraphMem_);
 }
 
@@ -13511,17 +13630,7 @@ void VulkanRenderer::rebuildSwBvh() {
   ok = uploadInts(hs.face, &swFaceBuf_, &swFaceMem_) && ok;
   std::vector<HostGeomPropDesc> geomPropDesc;
   std::vector<float> geomPropValues;
-  for (const HostGeomProp& prop : hs.geomProps) {
-    if (((prop.components < 1 || prop.components > 4) &&
-         prop.components != 9 && prop.components != 16) ||
-        prop.values.size() != hs.triCount * 3u * prop.components) continue;
-    HostGeomPropDesc desc;
-    desc.hash = MaterialXGeomPropHash(prop.name);
-    desc.components = prop.components;
-    desc.valueOffset = static_cast<uint32_t>(geomPropValues.size());
-    geomPropDesc.push_back(desc);
-    geomPropValues.insert(geomPropValues.end(), prop.values.begin(), prop.values.end());
-  }
+  PackGeomProps(hs.geomProps, hs.triCount * 3u, &geomPropDesc, &geomPropValues);
   const HostGeomPropDesc dummyGeomPropDesc{};
   const float dummyGeomPropValue = 0.0f;
   ok = createHostBuffer(geomPropDesc.empty() ? sizeof(dummyGeomPropDesc) :
@@ -13638,9 +13747,7 @@ void VulkanRenderer::rebuildSwBvh() {
   }
   for (size_t i = 0; i < ptexImages.size(); ++i) {
     ptexImages[i].sampler = sampler_;
-    ptexImages[i].imageView =
-        (i < texSlotViews_.size() && texSlotViews_[i]) ? texSlotViews_[i]
-                                                        : whiteView_;
+    ptexImages[i].imageView = rtPtexView(i);
     ptexImages[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   }
   VkWriteDescriptorSet w[31]{};
@@ -13988,8 +14095,18 @@ void VulkanRenderer::traceRtBvh(VkCommandBuffer cb) {
                     ? rtTemporalReset_
                     : (rtAccumGen_ != lastRtAccumGen_ ||
                        std::memcmp(PV.m, lastRtPV_, sizeof(lastRtPV_)) != 0));
+  // Path tracing may split one sample over several frames, one band of rows
+  // per submission, so no single dispatch outlives a GPU watchdog (Windows
+  // TDR: a ~3 s RX 570 sample was reset as VIDEO_ENGINE_TIMEOUT).
+  const uint32_t groupsX = (static_cast<uint32_t>(vpW_) + 7) / 8;
+  const uint32_t groupsY = (static_cast<uint32_t>(vpH_) + 7) / 8;
+  const uint32_t bandGroups =
+      tracePipeline == swRtPathPipeline_ ? SwPathBandRows() / 8u : 0u;
+  const uint32_t bands =
+      bandGroups > 0u ? std::max(1u, (groupsY + bandGroups - 1u) / bandGroups) : 1u;
+  if (reset || swPathBand_ >= bands) swPathBand_ = 0;
   if (reset) rtAccumFrame_ = 0;
-  else ++rtAccumFrame_;
+  else if (swPathBand_ == 0) ++rtAccumFrame_;
   std::memcpy(lastRtPV_, PV.m, sizeof(lastRtPV_));
   lastRtMode_ = rtMode_;
   lastRtAccumGen_ = rtAccumGen_;
@@ -14023,8 +14140,14 @@ void VulkanRenderer::traceRtBvh(VkCommandBuffer cb) {
                       : 0u;
   vkCmdPushConstants(cb, swRtPipelineLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
                      sizeof(SwRtPushC), &pc);
-  vkCmdDispatch(cb, (static_cast<uint32_t>(vpW_) + 7) / 8,
-                (static_cast<uint32_t>(vpH_) + 7) / 8, 1);
+  if (bands > 1u) {
+    const uint32_t y0 = swPathBand_ * bandGroups;
+    vkCmdDispatchBase(cb, 0, y0, 0, groupsX, std::min(bandGroups, groupsY - y0), 1);
+    swPathBand_ = (swPathBand_ + 1u) % bands;
+  } else {
+    swPathBand_ = 0;
+    vkCmdDispatch(cb, groupsX, groupsY, 1);
+  }
 
   auto imgBarrier = [&](VkImage img, VkImageLayout oldL, VkImageLayout newL,
                         VkAccessFlags srcA, VkAccessFlags dstA, VkPipelineStageFlags srcS,
@@ -14174,6 +14297,8 @@ bool VulkanRenderer::reloadRayTracingShader(const uint32_t* words,
   info.stage.module = shader;
   info.stage.pName = "main";
   info.layout = liveLayout;
+  if (livePipeline == &swRtPathPipeline_)
+    info.flags |= VK_PIPELINE_CREATE_DISPATCH_BASE_BIT;
   // Cycles splats need the full path-tracing shader (see createRtResources).
   const bool allowColdCompileHere = [this] {
     const char* value = std::getenv("LUSDVIEW_RT_ALLOW_COLD_COMPILE");
@@ -18436,10 +18561,81 @@ void VulkanRenderer::destroySwapchain() {
   }
 }
 
+const std::vector<DrawTextureCPU>& VulkanRenderer::rtTexturesForTracing() {
+  std::vector<uintptr_t> key;
+  for (size_t i = 0; i < rtTexturesCpu_.size(); ++i) {
+    const DrawTextureCPU& t = rtTexturesCpu_[i];
+    if (!t.isPtex || t.ptexPhysicalCacheSlots == 0 || !t.HasPtexSourceData()) continue;
+    key.insert(key.end(), {uintptr_t(i), uintptr_t(t.PtexSourceData().data()),
+                           uintptr_t(t.PtexSourceData().size()), uintptr_t(t.srgb),
+                           uintptr_t(t.ptexTileEdge), uintptr_t(t.ptexGutter)});
+  }
+  if (key.empty()) {
+    if (!rtResidentKey_.empty()) {
+      destroyRtResidentPtex();
+      rtResidentTextures_.clear();
+      rtResidentKey_.clear();
+    }
+    return rtTexturesCpu_;
+  }
+  if (key != rtResidentKey_ || rtResidentTextures_.size() != rtTexturesCpu_.size()) {
+    if (device_) vkDeviceWaitIdle(device_);
+    destroyRtResidentPtex();
+    rtResidentKey_ = key;
+    std::vector<size_t> slots;
+    for (size_t k = 0; k < key.size(); k += 6) slots.push_back(size_t(key[k]));
+    // Copy everything except the streamed atlases (rebuilt below).
+    rtResidentTextures_.clear();
+    rtResidentTextures_.reserve(rtTexturesCpu_.size());
+    for (const DrawTextureCPU& t : rtTexturesCpu_) rtResidentTextures_.push_back(t);
+    size_t mb = 256;
+    if (const char* e = std::getenv("LUSDVIEW_RT_PTEX_RESIDENT_MB")) mb = size_t(std::max(1, std::atoi(e)));
+    for (size_t slot : slots) {
+      DrawTextureCPU& t = rtResidentTextures_[slot];
+      std::string err;
+      if (!MakePtexAtlasResident(&t, mb << 20, &err)) {
+        LOGW("[vk_rt] Ptex slot %zu: resident rebuild failed (%s); fallback faces only",
+             slot, err.c_str());
+        continue;
+      }
+      RtResidentPtex r;
+      r.slot = slot;
+      if (!createTextureImage(t.image, &r.img, &r.mem, &r.view, nullptr, t.srgb)) {
+        LOGW("[vk_rt] Ptex slot %zu: resident image upload failed", slot);
+        t = rtTexturesCpu_[slot];
+        continue;
+      }
+      LOGI("[vk_rt] Ptex slot %zu: streamed atlas rebuilt resident for ray tracing (%dx%d)",
+           slot, t.image.width, t.image.height);
+      rtResidentPtex_.push_back(r);
+    }
+  }
+  return rtResidentTextures_;
+}
+
+VkImageView VulkanRenderer::rtPtexView(size_t slot) const {
+  for (const RtResidentPtex& r : rtResidentPtex_)
+    if (r.slot == slot) return r.view;
+  return (slot < texSlotViews_.size() && texSlotViews_[slot]) ? texSlotViews_[slot] : whiteView_;
+}
+
+void VulkanRenderer::destroyRtResidentPtex() {
+  for (RtResidentPtex& r : rtResidentPtex_) {
+    if (r.view) vkDestroyImageView(device_, r.view, nullptr);
+    if (r.img) vkDestroyImage(device_, r.img, nullptr);
+    if (r.mem) vkFreeMemory(device_, r.mem, nullptr);
+  }
+  rtResidentPtex_.clear();
+}
+
 void VulkanRenderer::shutdown() {
   // The warm worker owns temporary Vulkan objects and must finish before any
   // device-owned layout or render pass is released.
   if (oitPromotionJob_.valid()) oitPromotionJob_.wait();
+  if (device_) {
+    vkDeviceWaitIdle(device_);
+    destroyRtResidentPtex();
+  }
   if (oitPromotion_ && device_) {
     for (auto pipeline : oitPromotion_->pipelines)
       if (pipeline) vkDestroyPipeline(device_, pipeline, nullptr);

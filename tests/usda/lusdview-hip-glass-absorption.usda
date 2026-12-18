@@ -1,0 +1,62 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+def Xform "World"
+{
+    def Camera "Camera"
+    {
+        token projection = "orthographic"
+        float horizontalAperture = 20
+        float verticalAperture = 20
+        float2 clippingRange = (0.01, 100)
+        double3 xformOp:translate = (0, 0, 5)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Material "Absorber"
+    {
+        token outputs:mtlx:surface.connect = </World/Absorber/Surface.outputs:surface>
+        def Shader "Surface"
+        {
+            uniform token info:id = "OpenPBRSurface"
+            float inputs:specular_ior = 1.0001
+            float inputs:specular_roughness = 0
+            float inputs:transmission_weight = 1
+            color3f inputs:transmission_color = (0.25, 0.5, 1)
+            float inputs:transmission_depth = 1
+            token outputs:surface
+        }
+    }
+    def Material "White"
+    {
+        token outputs:surface.connect = </World/White/Surface.outputs:surface>
+        def Shader "Surface"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (0, 0, 0)
+            float inputs:ior = 1
+            color3f inputs:emissiveColor = (1, 1, 1)
+            token outputs:surface
+        }
+    }
+    def Mesh "Slab" (prepend apiSchemas = ["MaterialBindingAPI"])
+    {
+        rel material:binding = </World/Absorber>
+        uniform token subdivisionScheme = "none"
+        uniform bool doubleSided = 1
+        point3f[] points = [(-3,-3,-0.5), (3,-3,-0.5), (3,3,-0.5), (-3,3,-0.5),
+                            (-3,-3,0.5), (3,-3,0.5), (3,3,0.5), (-3,3,0.5)]
+        int[] faceVertexCounts = [4,4,4,4,4,4]
+        int[] faceVertexIndices = [3,2,1,0, 4,5,6,7, 0,1,5,4, 1,2,6,5, 2,3,7,6, 3,0,4,7]
+    }
+    def Mesh "Emitter" (prepend apiSchemas = ["MaterialBindingAPI"])
+    {
+        rel material:binding = </World/White>
+        uniform token subdivisionScheme = "none"
+        point3f[] points = [(-5,-5,-2), (5,-5,-2), (5,5,-2), (-5,5,-2)]
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0,1,2,3]
+    }
+}

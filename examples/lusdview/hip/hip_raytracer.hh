@@ -103,7 +103,62 @@ class HipRayTracer {
   // Opaque HIP handles (void* to avoid leaking hipew types into the header).
   bool ready_{false};        // device selected + kernel compiled
   void* module_{nullptr};    // hipModule_t
-  void* kernel_{nullptr};    // hipFunction_t (trace)
+  void* kernel_{nullptr};    // hipFunction_t (trace): preview stage (every mode but path tracing)
+  // Path-tracing stage: the same source compiled with LU_STAGE_PATH. Without
+  // the preview modes beside it the integrator gets the registers to itself
+  // (a combined kernel spills hundreds of VGPRs to scratch).
+  void* pathModule_{nullptr};
+  void* pathKernel_{nullptr};
+  template <class CamT> void* StageKernel(const CamT& cam) const {
+    const int flags = static_cast<int>(cam.lens[3] + 0.5f);
+    const bool path = (flags & 0x800000) != 0 &&
+                      static_cast<int>(cam.clear[3] + 0.5f) == 0;
+    return path && pathKernel_ ? pathKernel_ : kernel_;
+  }
+  // Queue-driven wavefront (pt_wf2_*, as CudaRayTracer's WF2): the path
+  // program holds pt_wf2_init/drain/gate; each other kernel is a program
+  // of its own (wfModules_: intersect, shade, shadow, intersect-lean,
+  // shadow-plain, regen).
+  static constexpr int kWf2Programs = 6;
+  static constexpr int kWf2Kernels = 7;  // init + the six programs' kernels
+  void bindWf2();
+  void freeWf2();
+  bool compileWf2Programs(const char* source, std::string* err);
+  bool respecializeWf2(int program, const std::vector<std::string>& defines);
+  void specializeWf2();
+  bool launchWf2(int w, int h, void** args, std::string* err);
+  void* wfModules_[kWf2Programs]{};
+  void* wf2Kernels_[kWf2Kernels]{};
+  uint64_t wf2Vars_[kWf2Kernels]{};       // each program's luWf2
+  uint64_t wf2SceneVars_[kWf2Kernels]{};  // each program's luPtScene
+  size_t wf2SceneBytes_{0};
+  void* wf2Compact_{nullptr};
+  void* wf2Sort_[3]{};
+  void* wf2Drain_{nullptr};
+  void* wf2Gate_{nullptr};
+  unsigned* wf2HostStop_{nullptr};  // page-locked: two chunks' stop flags
+  void* wf2Events_[2]{};
+  uintptr_t wf2Buffer_{0};
+  size_t wf2BufferBytes_{0};
+  unsigned wf2StateWords_{0};
+  unsigned wf2DrainThreads_{0};
+  bool wf2Ready_{false};
+  // Per scene (build): the specialization inputs and what the programs
+  // were last built for.
+  bool sceneMaybeCutouts_{true};
+  bool hwBvh8_{false};
+  uint32_t hwTlasRoot_{0xffffffffu};  // BVH8 top level root id, or 0xffffffff (software TLAS)  // the compiled programs walk HwBvh8Node (LUSDVIEW_HIP_HWBVH=8 on gfx12)
+  int graphMaterials_{0};
+  int graphSlots_{64};
+  uint32_t graphOps_[4]{};
+  std::string wf2Specialized_[kWf2Programs];
+  // Programs a specialization replaced: unloaded with the others in
+  // freeWf2, not mid-run (rocprofv3 aborts on a mid-run hipModuleUnload).
+  std::vector<void*> wf2Retired_;
+  // LUSDVIEW_HIP_WF2_PROFILE=1: GPU time per WF2 kernel (event pairs, a
+  // pool reused across launches), printed after each trace.
+  std::vector<void*> wf2ProfEvents_;
+  std::vector<const char*> wf2ProfNames_;
   void* stream_{nullptr};    // non-default hipStream_t for trace + readback
   void* hostOut_{nullptr};   // page-locked RGBA readback buffer
   size_t hostOutCap_{0};
@@ -143,6 +198,8 @@ class HipRayTracer {
   uintptr_t dBlasNodes_{0};  // concatenated BLAS nodes (local-space geometry)
   uintptr_t dTlasNodes_{0};  // TLAS nodes over instance world AABBs
   uintptr_t dInstances_{0};  // Inst[] table (w2o,o2w,tint,blasRoot,instId)
+  uintptr_t dHwBvh_{0};      // LUSDVIEW_HIP_HWBVH: HwBox4Node[] (rt_bvh.hh), all BLASes
+  uintptr_t dHwRoots_{0};    // LUSDVIEW_HIP_HWBVH: per instance, its root in dHwBvh_
   uintptr_t dVolDens_{0};    // UsdVol: concatenated dense float density grids
   uintptr_t dVolParams_{0};  // UsdVol: VolParam[] (one per volume)
   uintptr_t dPointCenters_{0};

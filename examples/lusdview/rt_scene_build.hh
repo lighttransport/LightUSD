@@ -25,6 +25,9 @@ namespace lusdview {
 // and 7 rows carrying the order-2 SH irradiance (27 floats, coeff-major RGB;
 // the RT surface ambient term).
 constexpr int kRtLightParamFloats = 80;
+// Optional table after the light records (see AppendEnvironmentProposalTable):
+// 32 environment cell weights, then their 32 running sums.
+constexpr int kRtEnvironmentTableFloats = 64;
 constexpr int kMaxRtLinkedLights = 32;
 
 // Pack a DrawLightCPU into the vec4-friendly RT light layout. `mappedEnvmapTexture`
@@ -160,7 +163,15 @@ void BuildHostTextureTable(const std::vector<DrawTextureCPU>& sourceTextures,
                            const std::vector<DrawMaterialCPU>& materials,
                            HostTextureTable* out,
                            const std::vector<DrawLightCPU>* lights = nullptr,
-                           size_t maxTexelBytes = 0);
+                           size_t maxTexelBytes = 0,
+                           bool wideTexels = false);
+
+// Texel formats, stored in HostTextureDesc::srgb bits 4..7 (bit 0 stays the
+// sRGB transfer flag). Only the shared CUDA/HIP kernel decodes the wide ones,
+// so only those backends ask BuildHostTextureTable for them.
+constexpr int kTexFmtRgba8 = 0;    // 4 bytes/texel
+constexpr int kTexFmtRgba16 = 1;   // unorm16 x4, 8 bytes/texel
+constexpr int kTexFmtRgba16F = 2;  // half x4 (linear), 8 bytes/texel
 
 // Build camera-independent solid approximations for Points and Curves. RT
 // backends consume these; raster backends retain the original carriers and
@@ -277,7 +288,10 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
                     bool nativePointCarriers = true,
                     // Leave Gaussian carriers out (traced separately by the
                     // Cycles splat kernel, --gsplat-kernel cycles).
-                    bool skipGaussianPoints = false);
+                    bool skipGaussianPoints = false,
+                    // Pack HDR and 16-bit sources as wide texels (see
+                    // kTexFmtRgba16*), converted at texel fetch.
+                    bool wideTexels = false);
 
 // Re-pose `hs` in place from `scene`'s CURRENT vertex data: rewrite tris/nrms
 // in the recorded leaf order, then refit every BLAS/TLAS node bound over the
@@ -290,6 +304,13 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
 // the caller should fall back to a full build.
 bool RefitHostScene(const DrawScene& scene, const RefitMap& map, HostScene* hs,
                     std::string* err);
+
+// Compact BVH2 copies (WNode) of hs.blas and hs.tlas for the GPU traversal,
+// and the instance table with blasRoot remapped to the wide BLAS. The TLAS
+// root is wide node 0. False (with *err) if a leaf can't be encoded.
+bool BuildWideBvhScene(const HostScene& hs, std::vector<WNode>* blas,
+                       std::vector<WNode>* tlas, std::vector<Inst>* insts,
+                       std::string* err);
 
 // --gsplat-kernel cycles on the GPU backends: the Blender Cycles splat scene in
 // the LightRT encoding (src/external/lightrt/lightrt_c_gsplat.h), shared by the
@@ -344,5 +365,47 @@ bool BuildGsplatGpuData(const GsplatKeys& keys, bool srgb, GsplatGpuData* out);
 
 // Device budget for the splat buffers: LUSDVIEW_GSPLAT_VRAM_MB, default 4 GiB.
 uint64_t GsplatGpuBudgetBytes();
+
+// ---- Device-upload preparation shared by the GPU path tracers (HIP/OpenCL/
+// Metal via hipew, CUDA, Vulkan compute-BVH; D3D12 next) --------------------
+
+// Pack MaterialX geomprops into the kernel lookup table: one descriptor per
+// usable prop (1-4, 9 or 16 components, exactly valuesPerComponent values per
+// component) and their values concatenated in order.
+uint32_t MaterialXGeomPropHash(const std::string& name);  // lightrt_mtlx_bridge.hh
+template <typename Prop, typename Desc>
+void PackGeomProps(const std::vector<Prop>& props, size_t valuesPerComponent,
+                   std::vector<Desc>* desc, std::vector<float>* values) {
+  desc->clear();
+  values->clear();
+  for (const Prop& prop : props) {
+    if (((prop.components < 1 || prop.components > 4) &&
+         prop.components != 9 && prop.components != 16) ||
+        prop.values.size() != valuesPerComponent * prop.components) continue;
+    Desc d{};
+    d.hash = MaterialXGeomPropHash(prop.name);
+    d.components = prop.components;
+    d.valueOffset = static_cast<uint32_t>(values->size());
+    desc->push_back(d);
+    values->insert(values->end(), prop.values.begin(), prop.values.end());
+  }
+}
+
+// LUSDVIEW_GAUSSIAN_GPU_BUDGET_MB in bytes, or 0 when unset/invalid.
+uint64_t GaussianGpuBudgetOverrideBytes();
+// Budget for resident analytic-Gaussian buffers: the env override, else the
+// free device memory less 256 MiB headroom (0 = unknown, no limit).
+uint64_t GaussianGpuBudgetBytes(uint64_t freeDeviceBytes);
+// Host bytes of the analytic-Gaussian point arrays the kernel consumes.
+uint64_t GaussianHostBytes(const HostScene& hs);
+// Move the point arrays (centers .. chunks, count) from one scene to another;
+// the source keeps pointCount 0 (used for chunk paging).
+void MoveGaussianPoints(HostScene* from, HostScene* to);
+// Replace the analytic point arrays with the Cycles splat encoding (the
+// kernel sees pointCount < 0 with this). Returns the kernel's chunk word:
+// chunkCount | min(nkeys, 64) << 24.
+int ApplyCyclesGsplats(GsplatGpuData* gs, HostScene* hs);
+// After upload, a scene retained for refit keeps only tris/nrms/BVH/instances.
+void DropUploadedHostArrays(HostScene* hs);
 
 }  // namespace lusdview

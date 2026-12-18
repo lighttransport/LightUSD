@@ -196,6 +196,7 @@ set(LIGHTUSD_GPU_RT_COMMON_SOURCES
     displacement_bake.cc
     rt_bvh.cc
     rt_scene_build.cc
+    sw_bvh_scene.cc
     cuda/cuda_raytracer.cc
     hip/hip_raytracer.cc
     ${COMMON_DIR}/light3d/math.cpp
@@ -231,11 +232,50 @@ if(LUSDVIEW_HAVE_OPTIX)
   list(APPEND LIGHTUSD_GPU_RT_COMMON_SOURCES cuda/optix_runtime.cc)
 endif()
 if(MSVC)
-  list(APPEND LIGHTUSD_GPU_RT_COMMON_SOURCES
-       kernel_resource.cc raytracer_kernel_resource.rc)
+  list(APPEND LIGHTUSD_GPU_RT_COMMON_SOURCES kernel_resource.cc)
 endif()
 
+# Apple: run the HIP/CUDA path-tracing kernel on Metal. metal/metal_hip_shim.mm
+# serves the hipew entry points with Metal (MSL runtime compile of the same
+# kernel source), so `--hip` / `--metal-rt` path-traces on Apple GPUs.
+if(APPLE)
+  option(LUSDVIEW_WITH_METAL_RT "Path-trace the HIP kernel on Metal (Apple)" ON)
+endif()
+if(APPLE AND LUSDVIEW_WITH_METAL_RT)
+  list(APPEND LIGHTUSD_GPU_RT_COMMON_SOURCES metal/metal_hip_shim.mm)
+  set_source_files_properties(metal/metal_hip_shim.mm PROPERTIES
+      COMPILE_OPTIONS "-fobjc-arc")
+endif()
+# OpenCL: the same kernel through any OpenCL GPU driver, selected at runtime
+# (--opencl-rt / LUSDVIEW_RT_API=opencl). The ICD loader is opened at runtime.
+# Slang kernel toolchain (doc/d3d12-slang-plan.md, M0): opt-in, builds and
+# validates the Slang kernels only; nothing links them yet.
+option(LUSDVIEW_WITH_SLANG "Build the Slang RT kernels (needs slangc)" OFF)
+if(LUSDVIEW_WITH_SLANG)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/slang/slang.cmake)
+endif()
+option(LUSDVIEW_WITH_OPENCL_RT "Path-trace the HIP kernel on OpenCL (runtime-selected)" ON)
+if(LUSDVIEW_WITH_OPENCL_RT)
+  list(APPEND LIGHTUSD_GPU_RT_COMMON_SOURCES opencl/opencl_hip_shim.cc)
+endif()
 add_library(lightusd_gpu_rt_common STATIC ${LIGHTUSD_GPU_RT_COMMON_SOURCES})
+if(LUSDVIEW_WITH_OPENCL_RT)
+  target_compile_definitions(lightusd_gpu_rt_common PRIVATE LUSDVIEW_WITH_OPENCL_RT=1)
+  if(NOT WIN32)
+    target_link_libraries(lightusd_gpu_rt_common PUBLIC ${CMAKE_DL_LIBS})
+  endif()
+endif()
+if(APPLE AND LUSDVIEW_WITH_METAL_RT)
+  target_compile_definitions(lightusd_gpu_rt_common PRIVATE LUSDVIEW_WITH_METAL_RT=1)
+  target_link_libraries(lightusd_gpu_rt_common PUBLIC
+      "-framework Metal" "-framework Foundation")
+endif()
+if(MSVC)
+  # The linker drops resources compiled into a static library, so the kernel
+  # source resource must be compiled into each executable that links this one.
+  target_sources(lightusd_gpu_rt_common INTERFACE
+                 ${CMAKE_CURRENT_SOURCE_DIR}/raytracer_kernel_resource.rc)
+endif()
 target_compile_features(lightusd_gpu_rt_common PUBLIC cxx_std_17)
 target_include_directories(lightusd_gpu_rt_common PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -381,6 +421,25 @@ if(LIGHTUSD_BUILD_TESTS)
       LIGHTUSD_PTEX_MIP_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/tests/usdc/ptex-mip")
   target_link_libraries(lusdview_ptex_atlas_test PRIVATE
       tydra lightusd_core lightusd_preview_images)
+
+  add_executable(lusdview_bvh_test tests/bvh_test.cc rt_bvh.cc)
+  target_compile_features(lusdview_bvh_test PRIVATE cxx_std_17)
+  lusdview_set_warning_flags(lusdview_bvh_test)
+  target_include_directories(lusdview_bvh_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  add_test(NAME lusdview_bvh COMMAND lusdview_bvh_test)
+
+  add_executable(lusdview_mtlx_graph_opt_test
+      tests/mtlx_graph_opt_test.cc
+      ${COMMON_DIR}/render-material/mtlx_graph_opt.cc)
+  target_compile_features(lusdview_mtlx_graph_opt_test PRIVATE cxx_std_17)
+  lusdview_set_warning_flags(lusdview_mtlx_graph_opt_test)
+  target_include_directories(lusdview_mtlx_graph_opt_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}
+      ${PROJECT_SOURCE_DIR}/src
+      ${PROJECT_SOURCE_DIR}/src/external
+      ${COMMON_DIR}
+      ${COMMON_DIR}/render-material)
+  add_test(NAME lusdview_mtlx_graph_opt COMMAND lusdview_mtlx_graph_opt_test)
 
   add_executable(lusdview_lightrt_bridge_test
       tests/lightrt_bridge_test.cc
@@ -833,6 +892,9 @@ option(LUSDVIEW_ENABLE_GL_THREAD
        "Build the dedicated GL/Vulkan render thread (--threaded)" ON)
 if(LUSDVIEW_WITH_VULKAN)
   include(${CMAKE_CURRENT_SOURCE_DIR}/vk/vulkan.cmake)
+endif()
+if(WIN32 AND LUSDVIEW_WITH_SLANG AND LUSDVIEW_SLANG_HAVE_DXIL)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/d3d12/d3d12.cmake)
 endif()
 
 # ---------------------------------------------------------------------------

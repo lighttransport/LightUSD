@@ -87,6 +87,8 @@ typedef hipError_t (*thipEventElapsedTime)(float *ms, hipEvent_t start,
                                            hipEvent_t stop);
 typedef hipError_t (*thipModuleLoadData)(hipModule_t *module, const void *image);
 typedef hipError_t (*thipModuleUnload)(hipModule_t module);
+typedef hipError_t (*thipModuleGetGlobal)(hipDeviceptr_t *dptr, size_t *bytes,
+                                          hipModule_t module, const char *name);
 typedef hipError_t (*thipModuleGetFunction)(hipFunction_t *function,
                                             hipModule_t module,
                                             const char *kname);
@@ -96,6 +98,18 @@ typedef hipError_t (*thipModuleLaunchKernel)(
     unsigned int blockDimZ, unsigned int sharedMemBytes, hipStream_t stream,
     void **kernelParams, void **extra);
 typedef hipError_t (*thipDeviceSynchronize)(void);
+/* Optional (null when the runtime lacks them): the CUDA-style queue wavefront
+ * needs them; without them lusdview keeps the path megakernel. */
+typedef hipError_t (*thipMemsetD32Async)(hipDeviceptr_t dst, int value, size_t count,
+                                         hipStream_t stream);
+typedef hipError_t (*thipMemcpyHtoDAsync)(hipDeviceptr_t dst, const void *src,
+                                          size_t sizeBytes, hipStream_t stream);
+typedef hipError_t (*thipEventSynchronize)(hipEvent_t event);
+typedef hipError_t (*thipModuleOccupancyMaxActiveBlocksPerMultiprocessor)(
+    int *numBlocks, hipFunction_t f, int blockSize, size_t dynSharedMemPerBlk);
+/* attr: a hipDeviceAttribute_t value (hipDeviceAttributeMultiprocessorCount
+ * is 63 since ROCm 5's attribute renumbering). */
+typedef hipError_t (*thipDeviceGetAttribute)(int *value, int attr, int deviceId);
 typedef const char *(*thipGetErrorString)(hipError_t hipError);
 
 typedef hiprtcResult (*thiprtcCreateProgram)(hiprtcProgram *prog, const char *src,
@@ -138,6 +152,13 @@ extern thipEventElapsedTime hipew_hipEventElapsedTime;
 extern thipModuleLoadData hipew_hipModuleLoadData;
 extern thipModuleUnload hipew_hipModuleUnload;
 extern thipModuleGetFunction hipew_hipModuleGetFunction;
+extern thipModuleGetGlobal hipew_hipModuleGetGlobal;
+extern thipMemsetD32Async hipew_hipMemsetD32Async;
+extern thipMemcpyHtoDAsync hipew_hipMemcpyHtoDAsync;
+extern thipEventSynchronize hipew_hipEventSynchronize;
+extern thipModuleOccupancyMaxActiveBlocksPerMultiprocessor
+    hipew_hipModuleOccupancyMaxActiveBlocksPerMultiprocessor;
+extern thipDeviceGetAttribute hipew_hipDeviceGetAttribute;
 extern thipModuleLaunchKernel hipew_hipModuleLaunchKernel;
 extern thipDeviceSynchronize hipew_hipDeviceSynchronize;
 extern thipGetErrorString hipew_hipGetErrorString;
@@ -178,6 +199,13 @@ extern thiprtcGetErrorString hipew_hiprtcGetErrorString;
 #define hipModuleLoadData hipew_hipModuleLoadData
 #define hipModuleUnload hipew_hipModuleUnload
 #define hipModuleGetFunction hipew_hipModuleGetFunction
+#define hipModuleGetGlobal hipew_hipModuleGetGlobal
+#define hipMemsetD32Async hipew_hipMemsetD32Async
+#define hipMemcpyHtoDAsync hipew_hipMemcpyHtoDAsync
+#define hipEventSynchronize hipew_hipEventSynchronize
+#define hipModuleOccupancyMaxActiveBlocksPerMultiprocessor \
+  hipew_hipModuleOccupancyMaxActiveBlocksPerMultiprocessor
+#define hipDeviceGetAttribute hipew_hipDeviceGetAttribute
 #define hipModuleLaunchKernel hipew_hipModuleLaunchKernel
 #define hipDeviceSynchronize hipew_hipDeviceSynchronize
 #define hipGetErrorString hipew_hipGetErrorString

@@ -44,6 +44,12 @@ thipEventElapsedTime hipEventElapsedTime;
 thipModuleLoadData hipModuleLoadData;
 thipModuleUnload hipModuleUnload;
 thipModuleGetFunction hipModuleGetFunction;
+thipModuleGetGlobal hipModuleGetGlobal;
+thipMemsetD32Async hipMemsetD32Async;
+thipMemcpyHtoDAsync hipMemcpyHtoDAsync;
+thipEventSynchronize hipEventSynchronize;
+thipModuleOccupancyMaxActiveBlocksPerMultiprocessor hipModuleOccupancyMaxActiveBlocksPerMultiprocessor;
+thipDeviceGetAttribute hipDeviceGetAttribute;
 thipModuleLaunchKernel hipModuleLaunchKernel;
 thipDeviceSynchronize hipDeviceSynchronize;
 thipGetErrorString hipGetErrorString;
@@ -198,6 +204,16 @@ int hipewInit(unsigned int mask) {
     HIPEW_FIND(g_hip_lib, hipModuleUnload, thipModuleUnload, hipModuleUnload);
     HIPEW_FIND(g_hip_lib, hipModuleGetFunction, thipModuleGetFunction,
                hipModuleGetFunction);
+    /* Optional (diagnostics only): absent symbols leave it null. */
+    hipModuleGetGlobal = (thipModuleGetGlobal)hipew_dlsym(g_hip_lib, "hipModuleGetGlobal");
+    /* Optional (the queue wavefront): absent symbols leave them null. */
+    hipMemsetD32Async = (thipMemsetD32Async)hipew_dlsym(g_hip_lib, "hipMemsetD32Async");
+    hipMemcpyHtoDAsync = (thipMemcpyHtoDAsync)hipew_dlsym(g_hip_lib, "hipMemcpyHtoDAsync");
+    hipEventSynchronize = (thipEventSynchronize)hipew_dlsym(g_hip_lib, "hipEventSynchronize");
+    hipModuleOccupancyMaxActiveBlocksPerMultiprocessor =
+        (thipModuleOccupancyMaxActiveBlocksPerMultiprocessor)hipew_dlsym(
+            g_hip_lib, "hipModuleOccupancyMaxActiveBlocksPerMultiprocessor");
+    hipDeviceGetAttribute = (thipDeviceGetAttribute)hipew_dlsym(g_hip_lib, "hipDeviceGetAttribute");
     HIPEW_FIND(g_hip_lib, hipModuleLaunchKernel, thipModuleLaunchKernel,
                hipModuleLaunchKernel);
     HIPEW_FIND(g_hip_lib, hipDeviceSynchronize, thipDeviceSynchronize,

@@ -23,6 +23,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <condition_variable>
+#include <deque>
 #include <future>
 #include <iomanip>
 #include <limits>
@@ -3686,7 +3688,163 @@ struct CoreTexCache {
   bool ptexBudgetWarned = false;
   bool deferOrdinary = false;
   LoadControl* progress = nullptr;
+
+  // Parallel ordinary-texture decode. A miss reserves its draw slot at once
+  // and hands the read + decode to a worker; results are settled -- budget
+  // charged, pixels moved into the slot -- strictly in request order, before
+  // anything reads pixels or the decoder's budget changes. Budget decisions
+  // and slot indices are therefore exactly those of a serial decode.
+  struct Pool {
+    explicit Pool(unsigned n) {
+      for (unsigned i = 0; i < n; ++i)
+        threads.emplace_back([this] {
+          for (;;) {
+            std::function<void()> job;
+            {
+              std::unique_lock<std::mutex> lock(mu);
+              cv.wait(lock, [this] { return stop || !jobs.empty(); });
+              if (jobs.empty()) return;
+              job = std::move(jobs.front());
+              jobs.pop_front();
+            }
+            job();
+          }
+        });
+    }
+    ~Pool() {
+      { std::lock_guard<std::mutex> lock(mu); stop = true; }
+      cv.notify_all();
+      for (std::thread& t : threads) t.join();
+    }
+    void submit(std::function<void()> job) {
+      { std::lock_guard<std::mutex> lock(mu); jobs.push_back(std::move(job)); }
+      cv.notify_one();
+    }
+    std::mutex mu;
+    std::condition_variable cv;
+    std::deque<std::function<void()>> jobs;
+    std::vector<std::thread> threads;
+    bool stop = false;
+  };
+  struct PendingDecode {
+    int idx = -1;
+    bool srgb = false;
+    bool inferSrgb = false;
+    std::string asset;
+    uint64_t headerBytes = 0;  // RGBA8 bytes at the file's own size
+    std::vector<std::tuple<int, int, size_t>> derived;  // MaterialX overrides
+    std::shared_ptr<std::pair<bool, tydn::TextureDecoder::Pending>> result;
+    std::future<void> done;
+  };
+  // MaterialX transfer-override textures being built on the pool. Their
+  // slots are only read once settled; the source texels they read stay put
+  // (a vector's buffer survives the textures vector reallocating).
+  struct DerivedBuild {
+    int id = -1;
+    std::shared_ptr<DrawTextureCPU> tex;
+    std::future<void> done;
+  };
+  std::unique_ptr<Pool> pool;
+  std::deque<PendingDecode> pending;
+  std::vector<DerivedBuild> derivedBuilds;
+  DrawScene* draw = nullptr;
 };
+
+void TonemapHDRToRGBA8(const std::vector<float>& rgb, uint32_t width,
+                       uint32_t height, light3d::Image* out);
+
+// Settle queued decodes, oldest first, until texture `upTo` (or all, -1) is
+// final. A decode that fails here (a file whose header read fine but whose
+// body did not) leaves its slot empty: the slot index was already handed out.
+void SettleCoreTextures(CoreTexCache& tc, int upTo = -1) {
+  while (!tc.pending.empty() &&
+         (upTo < 0 || tc.pending.front().idx <= upTo)) {
+    CoreTexCache::PendingDecode p = std::move(tc.pending.front());
+    tc.pending.pop_front();
+    p.done.wait();
+    DrawTextureCPU& dt = tc.draw->textures[static_cast<size_t>(p.idx)];
+    tydn::DecodedImage img;
+    bool srgb = p.srgb;
+    if (p.result->first && tc.decoder->Admit(&p.result->second, &img)) {
+      dt.image.width = static_cast<int>(img.width);
+      dt.image.height = static_cast<int>(img.height);
+      dt.image.channels = 4;
+      if (img.hdr) {
+        dt.hdrRGB = std::move(img.float_pixels);
+        TonemapHDRToRGBA8(dt.hdrRGB, img.width, img.height, &dt.image);
+      } else {
+        if (p.inferSrgb) srgb = img.srgb;
+        dt.image.data = std::move(img.pixels);
+        dt.rgba16 = std::move(img.pixels16);
+      }
+    } else {
+      LOGW("core: texture '%s' failed to decode", p.asset.c_str());
+    }
+    dt.isHDR = !dt.hdrRGB.empty();
+    dt.srgb = srgb;
+    for (const auto& [derivedId, correction, maxBytes] : p.derived) {
+      const DrawTextureCPU& src = tc.draw->textures[static_cast<size_t>(p.idx)];
+      if (!MaterialXTransferOverrideEligible(src, correction, maxBytes))
+        continue;
+      // Copying and converting a large texture is memory-bound: run it on
+      // the pool and install it when settled.
+      CoreTexCache::DerivedBuild b;
+      b.id = derivedId;
+      b.tex = std::make_shared<DrawTextureCPU>();
+      MaterialXTransferOverrideHeader(src, correction, b.tex.get());
+      const size_t count = static_cast<size_t>(src.image.width) *
+                           static_cast<size_t>(src.image.height);
+      auto task = std::make_shared<std::packaged_task<void()>>(
+          [tex = b.tex, from = src.image.data.data(), count,
+           srgb = src.srgb, correction = correction] {
+            uint8_t lut[256];
+            MaterialXTransferOverrideLut(srgb, correction, lut);
+            tex->image.data.resize(count * 4u);
+            MaterialXTransferOverrideTexels(from, count, lut,
+                                            tex->image.data.data());
+          });
+      b.done = task->get_future();
+      if (tc.pool) tc.pool->submit([task] { (*task)(); });
+      else (*task)();
+      tc.derivedBuilds.push_back(std::move(b));
+    }
+    if (tc.progress) tc.progress->texturesDone.fetch_add(1);
+  }
+  // Install finished override textures up to `upTo` (all when -1).
+  auto& builds = tc.derivedBuilds;
+  for (auto it = builds.begin(); it != builds.end();) {
+    if (upTo >= 0 && it->id > upTo) { ++it; continue; }
+    it->done.wait();
+    tc.draw->textures[static_cast<size_t>(it->id)] = std::move(*it->tex);
+    it = builds.erase(it);
+  }
+}
+
+// The graph bake's view of the queue above.
+MaterialXPendingTextures CorePendingTextureHooks(CoreTexCache& tc) {
+  MaterialXPendingTextures hooks;
+  auto find = [&tc](int id) -> CoreTexCache::PendingDecode* {
+    for (CoreTexCache::PendingDecode& p : tc.pending)
+      if (p.idx == id) return &p;
+    return nullptr;
+  };
+  hooks.pendingBytes = [&tc, find](int id) -> long long {
+    CoreTexCache::PendingDecode* p = find(id);
+    if (!p) return -1;
+    if (p->inferSrgb) {  // its colour space is only known once decoded
+      SettleCoreTextures(tc, id);
+      return -1;
+    }
+    return static_cast<long long>(p->headerBytes);
+  };
+  hooks.settle = [&tc](int id) { SettleCoreTextures(tc, id); };
+  hooks.deferDerived = [find](int derivedId, int src, int correction,
+                              size_t maxBytes) {
+    if (CoreTexCache::PendingDecode* p = find(src))
+      p->derived.emplace_back(derivedId, correction, maxBytes);
+  };
+  return hooks;
+}
 
 // ".ktx2" suffix (case-insensitive).
 bool EndsWithKtx2(const std::string& s) {
@@ -3744,8 +3902,10 @@ void TonemapHDRToRGBA8(const std::vector<float>& rgb, uint32_t width,
 bool DecodeCoreImage(CoreTexCache& tc, const std::string& asset,
                      bool srgb, light3d::Image* out,
                      std::vector<float>* hdrRGB = nullptr,
-                     bool* inferredSrgb = nullptr) {
+                     bool* inferredSrgb = nullptr,
+                     std::vector<uint16_t>* rgba16 = nullptr) {
   if (!tc.decoder || asset.empty()) return false;
+  SettleCoreTextures(tc);  // keep budget charges in request order
   tydn::DecodedImage img;
   if (!tc.decoder->Decode(asset, srgb, &img, inferredSrgb != nullptr)) return false;
   if (img.hdr) {
@@ -3754,6 +3914,7 @@ bool DecodeCoreImage(CoreTexCache& tc, const std::string& asset,
     return !out->data.empty();
   }
   if (inferredSrgb) *inferredSrgb = img.srgb;
+  if (rgba16) *rgba16 = std::move(img.pixels16);
   out->width = static_cast<int>(img.width);
   out->height = static_cast<int>(img.height);
   out->channels = 4;
@@ -3775,6 +3936,7 @@ bool DecodeDeferredDrawTextureImpl(const DrawTextureCPU& placeholder,
                          ? static_cast<uint32_t>(runtime.maxTextureSize)
                          : 0u;
   options.budget_bytes = budgetBytes;
+  options.keep_16bit = true;
   tydn::TextureDecoder decoder(options);
   tydn::DecodedImage image;
   if (!decoder.Decode(placeholder.assetIdentifier, placeholder.srgb, &image,
@@ -3793,6 +3955,7 @@ bool DecodeDeferredDrawTextureImpl(const DrawTextureCPU& placeholder,
   } else {
     if (placeholder.inferSrgb) decoded->srgb = image.srgb;
     decoded->image.data = std::move(image.pixels);
+    decoded->rgba16 = std::move(image.pixels16);
     decoded->hdrRGB.clear();
     decoded->isHDR = false;
   }
@@ -3808,6 +3971,7 @@ bool DecodeDeferredDrawTextureImpl(const DrawTextureCPU& placeholder,
 bool DecodeCorePtexFallback(CoreTexCache& tc, const std::string& asset,
                             bool srgb, light3d::Image* out) {
   if (!tc.decoder) return false;
+  SettleCoreTextures(tc);
   tydn::DecodedImage img;
   if (!tc.decoder->DecodePtexFace(asset, 0, 0, srgb, &img)) return false;
   out->width = static_cast<int>(img.width);
@@ -4157,8 +4321,41 @@ int LoadCoreTexture(CoreTexCache& tc, DrawScene* draw,
     }
   }
 #endif
+  if (!built && tc.pool && tc.draw == draw &&
+      !::lightusd::AssetResolver::IsPackagePath(asset)) {
+    // Only files whose header reads go async: a missing or unreadable file
+    // stays on the serial path below and is negative-cached exactly as before.
+    const std::string path =
+        lightusd::io::IsAbsPath(asset) || tc.decoder->options().base_dir.empty()
+            ? asset
+            : tc.decoder->options().base_dir + "/" + asset;
+    if (auto info = lightusd::image::GetImageInfoFromFile(path)) {
+      CoreTexCache::PendingDecode p;
+      p.headerBytes = uint64_t(info.value().width) * info.value().height * 4u;
+      p.srgb = srgb;
+      p.inferSrgb = inferSrgb;
+      p.asset = asset;
+      p.result = std::make_shared<std::pair<bool, tydn::TextureDecoder::Pending>>();
+      auto task = std::make_shared<std::packaged_task<void()>>(
+          [dec = tc.decoder.get(), asset, srgb, inferSrgb, r = p.result] {
+            r->first = dec->DecodeUnadmitted(asset, srgb, &r->second, inferSrgb);
+          });
+      p.done = task->get_future();
+      tc.pool->submit([task] { (*task)(); });
+      dt.assetIdentifier = asset;
+      dt.srgb = srgb;
+      dt.wrapS = CoreWrapToDraw(rt.wrap_s);
+      dt.wrapT = CoreWrapToDraw(rt.wrap_t);
+      const int idx = static_cast<int>(draw->textures.size());
+      p.idx = idx;
+      draw->textures.push_back(std::move(dt));
+      tc.pending.push_back(std::move(p));
+      tc.byKey[key] = idx;
+      return idx;
+    }
+  }
   if (!built && !DecodeCoreImage(tc, asset, srgb, &dt.image, &dt.hdrRGB,
-                                inferSrgb ? &srgb : nullptr)) {
+                                inferSrgb ? &srgb : nullptr, &dt.rgba16)) {
     tc.byKey[key] = -1;  // negative-cache the miss
     if (tc.progress) tc.progress->texturesDone.fetch_add(1);
     return -1;
@@ -4192,10 +4389,19 @@ void FillCoreSample(const tydn::RenderTexture& rt, DrawTexSampleCPU* smp,
                     const std::string& uv0Name = std::string(),
                     const std::string& uv1Name = std::string()) {
   smp->uvSet = ResolveUvSet(rt, uv0Name, uv1Name);
+  // UsdTransform2d in USD's uv: rotate(in * scale) + translation (rotation
+  // counterclockwise). The renderers' texcoords are flipped (v' = 1 - v, see
+  // the V flip above), so apply it conjugated by the flip F(u, v) = (u, 1 - v):
+  // F M F negates the off-diagonal terms and moves the translation. Applied
+  // to v' directly, a rotation turned the wrong way and a v translation moved
+  // the wrong way (scales alone came out right).
   const float c = std::cos(rt.rotation), s = std::sin(rt.rotation);
-  smp->uv.m00 = c * rt.scale.x; smp->uv.m01 = -s * rt.scale.y;
-  smp->uv.m10 = s * rt.scale.x; smp->uv.m11 =  c * rt.scale.y;
-  smp->uv.tx = rt.offset.x; smp->uv.ty = rt.offset.y;
+  const float a00 = c * rt.scale.x, a01 = -s * rt.scale.y;
+  const float a10 = s * rt.scale.x, a11 = c * rt.scale.y;
+  smp->uv.m00 = a00; smp->uv.m01 = -a01;
+  smp->uv.m10 = -a10; smp->uv.m11 = a11;
+  smp->uv.tx = rt.offset.x + a01;
+  smp->uv.ty = 1.0f - a11 - rt.offset.y;
   smp->scale[0] = rt.scale_value.x; smp->scale[1] = rt.scale_value.y;
   smp->scale[2] = rt.scale_value.z; smp->scale[3] = rt.scale_value.w;
   smp->bias[0] = rt.bias.x; smp->bias[1] = rt.bias.y;
@@ -4366,6 +4572,7 @@ bool CopyPublicMaterial(const lightusd_stage* stage, const std::string& path,
     LUSDVIEW_READ_OPENPBR_PARAM(subsurface_color);
     LUSDVIEW_READ_OPENPBR_PARAM(subsurface_radius);
     LUSDVIEW_READ_OPENPBR_PARAM(subsurface_scale);
+    LUSDVIEW_READ_OPENPBR_PARAM(subsurface_anisotropy);
     LUSDVIEW_READ_OPENPBR_PARAM(coat_weight);
     LUSDVIEW_READ_OPENPBR_PARAM(coat_color);
     LUSDVIEW_READ_OPENPBR_PARAM(coat_roughness);
@@ -4539,6 +4746,16 @@ int BuildCoreMaterial(const lightusd_stage* stageHandle,
   auto colorSlot = [&](const tydn::ShaderParam& sp, bool srgb, int* texField,
                        DrawTexSampleCPU* smp, float* neutralize3) {
     if (sp.texture_id < 0) return;
+    // An authored raw/sRGB sourceColorSpace wins over the slot's colour
+    // default; empty/"auto" keeps it (the loader infers from the file).
+    if (static_cast<size_t>(sp.texture_id) < scratch.textures.size()) {
+      const std::string& cs =
+          scratch.textures[static_cast<size_t>(sp.texture_id)].source_color_space;
+      // Other named spaces keep the slot default: the MaterialX transfer
+      // correction handles them relative to it.
+      if (cs == "raw") srgb = false;
+      else if (cs == "sRGB" || cs == "srgb") srgb = true;
+    }
     int t = LoadCoreTexture(texCache, draw, scratch, sp.texture_id, srgb);
     if (t < 0) return;
     *texField = t;
@@ -4647,6 +4864,7 @@ int BuildCoreMaterial(const lightusd_stage* stageHandle,
     dm.opacityTex = t;
     dm.opacityChannel = channel;
     if (jpegOpacityCoverage) {
+      SettleCoreTextures(texCache, t);
       jpegOpacityCoverage =
           static_cast<size_t>(t) < draw->textures.size() &&
           looksLikeBinaryCoverage(draw->textures[static_cast<size_t>(t)].image,
@@ -5112,7 +5330,12 @@ int BuildCoreMaterial(const lightusd_stage* stageHandle,
     dm.occlusion = rm.preview_surface->occlusion.value.x;
   }
 
-  BakeMaterialXGraphTextures(&dm, draw);
+  if (texCache.pool) {
+    const MaterialXPendingTextures hooks = CorePendingTextureHooks(texCache);
+    BakeMaterialXGraphTextures(&dm, draw, false, &hooks);
+  } else {
+    BakeMaterialXGraphTextures(&dm, draw);
+  }
   DiagnoseUnsupportedRealtimeLobes(dm, draw);
   if (std::getenv("LUSDVIEW_DEBUG_MATERIALS")) {
     LOGI("core material '%s': shader=%s alpha=%.4f mode=%d opacityTex=%d "
@@ -7450,6 +7673,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   // budget soft: over-subscribe rather than drop, so the failure mode is
   // "blurrier", never "missing".
   texOpts.min_edge = opts.textureFitThresholdBytes > 0 ? 64u : 0u;
+  texOpts.keep_16bit = true;  // CUDA/HIP sample 16-bit sources unnarrowed
   lightusd::USDZReader usdzArchive;
   if (path.size() >= 5 && path.compare(path.size() - 5, 5, ".usdz") == 0 &&
       usdzArchive.OpenFile(path)) {
@@ -7458,6 +7682,19 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   texCache.decoder = std::make_unique<tydn::TextureDecoder>(texOpts);
   texCache.deferOrdinary = opts.asyncTextureDecode &&
                            !opts.forceTextureDecode && !texOpts.usdz;
+  {
+    // Decode ordinary textures on workers while materials keep resolving.
+    // Not for .usdz (the archive index is built lazily, unsynchronized) nor a
+    // hard byte budget (a texture it rejects would already own a slot).
+    unsigned threads = std::min(16u, std::max(1u, std::thread::hardware_concurrency()));
+    if (const char* env = std::getenv("LUSDVIEW_TEXTURE_THREADS"))
+      threads = static_cast<unsigned>(std::max(1, std::atoi(env)));
+    const bool hardBudget = texOpts.budget_bytes > 0 && texOpts.min_edge == 0;
+    if (!texCache.deferOrdinary && !texOpts.usdz && !hardBudget && threads > 1) {
+      texCache.pool = std::make_unique<CoreTexCache::Pool>(threads);
+      texCache.draw = draw;
+    }
+  }
 
   // Resolve a material prim path to a DrawScene material index (cached by path).
   // Unbound / unconvertible -> 0 (default gray material).
@@ -7637,6 +7874,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   };
   auto publishAvailableTextures = [&]() {
     if (!stream || !streamOk) return;
+    SettleCoreTextures(texCache);
     if (streamedMaterialCount != draw->materials.size() ||
         streamedTextureCount != draw->textures.size()) {
       streamOk = stream->pushResources(
@@ -9822,6 +10060,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     // entirely. Floor it well above zero instead.
     const size_t kFloor = 64ull * 1024ull * 1024ull;
     if (remaining < kFloor) remaining = kFloor;
+    SettleCoreTextures(texCache);  // charges made under the old limit
     texCache.decoder->SetBudgetBytes(uint64_t(remaining));
     if (timing) {
       LOGI("core timing: texture-fit budget %.1f MiB -> %.1f MiB after %.1f MiB "
@@ -10431,6 +10670,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
           dm.opacityTex >= 0 &&
           static_cast<size_t>(dm.opacityTex) < draw->textures.size() &&
           dm.opacitySample.uvSet == 0) {
+        SettleCoreTextures(texCache, dm.opacityTex);
         const DrawTextureCPU& tex =
             draw->textures[static_cast<size_t>(dm.opacityTex)];
         std::string asset = tex.assetIdentifier;
@@ -11389,6 +11629,8 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   GatherCoreCameras(stage_owner.get(), time, opts.viewCamera, &texCache, draw,
                     &draw->cameras);
 
+  SettleCoreTextures(texCache);
+  texCache.pool.reset();
   LOGI("core: '%s' -> %zu draws (%zu guide, %zu proxy, %zu render), %lld instances, "
        "%zu unique tris (%lld effective), %zu materials, %zu textures, "
        "%zu cameras, instXform VRAM ~%.2f GB, up=%s%s",

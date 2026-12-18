@@ -249,12 +249,16 @@ vec3 kindColor(int k) {
 }
 
 vec4 sampleUdim(sampler2DArray tex, int slot, vec2 uv, vec4 missing) {
-  ivec2 tile = ivec2(floor(uv));
+  // UDIM tile rows count up in USD's v. lusdview's texcoords are flipped
+  // (v = 1 - v_usd): row floor(1 - v), in-tile v + row. Atlas G set: USD's v
+  // (row floor(v), in-tile v - row).
+  bool usdRows = texelFetch(uUdimLutAtlas, ivec2(0, slot), 0).g > 0.5;
+  ivec2 tile = ivec2(floor(uv.x), floor(usdRows ? uv.y : 1.0 - uv.y));
   int idx = tile.x + tile.y * 10;
-  if (idx < 0 || idx >= 100) return missing;
+  if (tile.x < 0 || tile.x > 9 || idx < 0 || idx >= 100) return missing;
   int layer = int(texelFetch(uUdimLutAtlas, ivec2(idx, slot), 0).r * 255.0 + 0.5) - 1;
   if (layer < 0) return missing;
-  return texture(tex, vec3(fract(uv), float(layer)));
+  return texture(tex, vec3(uv.x - float(tile.x), usdRows ? uv.y - float(tile.y) : uv.y + float(tile.y), float(layer)));
 }
 
 vec4 sampleGraphImage(int slot, float udimRow, vec2 uv, vec4 missing) {
@@ -341,13 +345,17 @@ vec4 mtlxSample2DLevel(sampler2D tex, vec2 uv, int level,
 
 vec4 mtlxSampleUDIMLevel(sampler2DArray tex, int slot, vec2 uv, int level,
                          int transferCorrection, vec4 missing) {
-  ivec2 tile = ivec2(floor(uv));
+  // UDIM tile rows count up in USD's v. lusdview's texcoords are flipped
+  // (v = 1 - v_usd): row floor(1 - v), in-tile v + row. Atlas G set: USD's v
+  // (row floor(v), in-tile v - row).
+  bool usdRows = texelFetch(uUdimLutAtlas, ivec2(0, slot), 0).g > 0.5;
+  ivec2 tile = ivec2(floor(uv.x), floor(usdRows ? uv.y : 1.0 - uv.y));
   int idx = tile.x + tile.y * 10;
-  if (idx < 0 || idx >= 100) return missing;
+  if (tile.x < 0 || tile.x > 9 || idx < 0 || idx >= 100) return missing;
   int layer = int(texelFetch(uUdimLutAtlas, ivec2(idx, slot), 0).r * 255.0 + 0.5) - 1;
   if (layer < 0) return missing;
   ivec2 size = textureSize(tex, level).xy;
-  vec2 localUv = fract(uv);
+  vec2 localUv = vec2(uv.x - float(tile.x), usdRows ? uv.y - float(tile.y) : uv.y + float(tile.y));
   vec2 p = localUv * vec2(size) - 0.5;
   ivec2 p0 = ivec2(floor(p));
   ivec2 p1 = p0 + ivec2(1);
@@ -538,6 +546,7 @@ void evalRasterMaterialXGraphs(vec2 uv, out vec4 result[49]) {
       }
       else if (op == 44) v[i] = vec4(av.x, bv.x, cv.x, 1.0);
       else if (op == 45) v[i] = vec4(av[clamp(int(round(bv.x)), 0, 3)]);
+      else if (op == 46) v[i] = av;  // convert
       else if (op == 53) {
         vec4 swizzled;
         for (int lane = 0; lane < 4; ++lane) {
@@ -549,6 +558,12 @@ void evalRasterMaterialXGraphs(vec2 uv, out vec4 result[49]) {
       else if (op == 59 || op == 60) {
         vec2 st = c >= 0 ? cv.xy : uv;
         v[i] = mix(av, bv, clamp(op == 59 ? st.x : st.y, 0.0, 1.0));
+      }
+      else if (op == 69) {
+        // rotate2d: counterclockwise by amount degrees (the CUDA/HIP kernel's
+        // convention; place2d compensates for the flipped V).
+        float r = radians(bv.x);
+        v[i] = vec4(av.x * cos(r) - av.y * sin(r), av.x * sin(r) + av.y * cos(r), av.zw);
       }
       else if (op == 70) {
         int width = clamp(int(floor(mgraph.graphRows[p + 3u] + 0.5)), 1, 4);

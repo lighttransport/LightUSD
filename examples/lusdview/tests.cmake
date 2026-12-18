@@ -783,6 +783,46 @@ if(LUSDVIEW_REGISTER_TESTS)
                        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
                                   LABELS "lusdview;camera;hip")
 
+  # Only builds with the OpenCL path tracer (LUSDVIEW_WITH_OPENCL_RT, default ON).
+  if(LUSDVIEW_WITH_OPENCL_RT)
+  add_test(
+    NAME lusdview-opencl-render
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>"
+            "ASSET=${PROJECT_SOURCE_DIR}/models/suzanne-pbr.usda"
+            ${LIGHTUSD_BASH_CMD}
+            "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-opencl-render.sh"
+  )
+  set_tests_properties(lusdview-opencl-render
+                       PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+                                  LABELS "lusdview;gpu;opencl")
+  endif()
+
+  if(LUSDR_PYTHON)
+    add_test(
+      NAME lusdview-hip-glass-absorption
+      COMMAND ${LUSDR_PYTHON}
+              "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/check-hip-glass-absorption.py"
+              "$<TARGET_FILE:lusdview>" "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(lusdview-hip-glass-absorption
+                         PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+                                    LABELS "lusdview;hip"
+                                    RESOURCE_LOCK lusdview_gpu)
+    # Texcoord transforms (UsdTransform2d, MaterialX place2d) and UDIM tiles
+    # (MaterialX image and UsdPreviewSurface) probed against the specs.
+    foreach(_backend hip cuda)
+      add_test(
+        NAME lusdview-texcoord-udim-${_backend}
+        COMMAND ${LUSDR_PYTHON}
+                "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/check-texcoord-udim.py"
+                "$<TARGET_FILE:lusdview>" "${PROJECT_SOURCE_DIR}" "--${_backend}")
+      set_tests_properties(lusdview-texcoord-udim-${_backend}
+                           PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600
+                                      LABELS "lusdview;${_backend};materialx"
+                                      RESOURCE_LOCK lusdview_gpu)
+    endforeach()
+  endif()
+
   add_test(
     NAME lusdview-camera-stereo-contract
     COMMAND ${LIGHTUSD_BASH_CMD}

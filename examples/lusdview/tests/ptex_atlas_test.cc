@@ -702,6 +702,61 @@ void RunCpuPtexAnisotropicSampler() {
 
 }  // namespace
 
+// A streamed atlas (physical cache, lazy faces) rebuilt for offline tracers
+// must match a plain fully resident build and carry no cache metadata.
+void RunMakeResident() {
+  const std::vector<uint8_t> bytes =
+      SyntheticPtex(0, 3, false, 1, false, false, false, 32);
+  lightusd::ptx::Reader reader;
+  std::string error;
+  CHECK(lightusd::ptx::Reader::OpenMemory(bytes.data(), bytes.size(), &reader,
+                                          &error));
+  lusdview::PtexAtlasOptions streamed;
+  streamed.maxFaceEdge = 8;
+  streamed.initialFaceLimit = 1;
+  streamed.forcePhysicalCache = true;
+  streamed.maxPhysicalCacheBytes = 4u * 1024u * 1024u;
+  lusdview::DrawTextureCPU texture;
+  texture.isPtex = true;
+  lusdview::PtexAtlasBuildStats stats;
+  CHECK(lusdview::BuildPtexAtlas(reader, streamed, false, &texture.image,
+                                 &texture.ptexFaceRects, &stats, &error));
+  CHECK(stats.physicalCacheSlots > 0);
+  texture.ptexPhysicalCacheSlots = stats.physicalCacheSlots;
+  texture.ptexTileEdge = streamed.maxFaceEdge;
+  texture.ptexGutter = streamed.gutter;
+  texture.streamingMutable = true;
+  texture.ptexDemandDriven = true;
+  texture.ptexSourceData = bytes;
+  bool anyReserved = false;
+  for (const auto& r : texture.ptexFaceRects) anyReserved |= r.reserved != 0;
+  CHECK(anyReserved);  // lazy faces start as placeholders
+
+  CHECK(lusdview::MakePtexAtlasResident(&texture, 64u * 1024u * 1024u, &error));
+  CHECK(texture.ptexPhysicalCacheSlots == 0);
+  CHECK(!texture.streamingMutable && !texture.ptexDemandDriven);
+  CHECK(texture.ptexFaceRects.size() == 32u);
+  for (const auto& r : texture.ptexFaceRects) CHECK(r.reserved == 0);
+
+  lusdview::PtexAtlasOptions plain;
+  plain.maxFaceEdge = 8;
+  plain.maxAtlasBytes = 64u * 1024u * 1024u;
+  light3d::Image expected;
+  std::vector<lusdview::DrawPtexFaceRectCPU> expectedRects;
+  lusdview::PtexAtlasBuildStats plainStats;
+  CHECK(lusdview::BuildPtexAtlas(reader, plain, false, &expected,
+                                 &expectedRects, &plainStats, &error));
+  CHECK(texture.image.width == expected.width &&
+        texture.image.height == expected.height);
+  CHECK(texture.image.data == expected.data);
+  CHECK(texture.ptexRectTexelOffset == plainStats.rectTexelOffset);
+
+  lusdview::DrawTextureCPU notStreamed;  // no-op without a page cache
+  notStreamed.isPtex = true;
+  notStreamed.ptexSourceData = bytes;
+  CHECK(!lusdview::MakePtexAtlasResident(&notStreamed, 1u << 20, &error));
+}
+
 int main(int argc, char** argv) {
   // The camera-demand integration test needs a deterministic native Ptex asset
   // but must not commit a binary fixture. Reuse this writer so CTest generates
@@ -726,6 +781,7 @@ int main(int argc, char** argv) {
   RunConstantTiles();
   RunMalformedTileTable();
   RunPhysicalCacheReservation();
+  RunMakeResident();
   RunPhysicalCacheCannotStarveFallback();
   RunVirtualFallbackDownsample();
   RunCpuPtexMipSampler();

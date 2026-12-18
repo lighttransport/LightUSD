@@ -250,6 +250,7 @@ class App
   void setHeadless(bool on) { headless_ = on; }
   // --cuda: trace the screenshot with the CUDA BVH ray tracer (cuew runtime).
   void setCudaRt(bool on) { cudaRt_ = on; }
+  void setD3D12Rt(bool on) { d3d12Rt_ = on; }
   // --capture-backend lusdrender: write --screenshot with lusdrender's CPU
   // path (in process) from this viewer's scene, camera, time and size;
   // extra lusdrender arguments (e.g. -usdrecordLook) are appended.
@@ -673,6 +674,7 @@ class App
   int headlessWinW_{0};
   int headlessWinH_{0};
   bool gsplatCycles_{false}, gsplatSrgb_{false};  // --gsplat-kernel cycles
+  bool d3d12Rt_{false};   // --d3d12: D3D12 compute path tracer (headless)
   bool lusdrenderCapture_{false};
   std::vector<std::string> lusdrenderArgs_;
   int runLusdrenderCapture(const std::string& scene, const std::string& out);
@@ -792,6 +794,11 @@ class App
   // renderer_->uploadViewportImage). The raster scene upload is skipped (CPU
   // geometry is kept for the tracer), and rendering stays single-threaded.
   bool hipInteractive_{false};
+  // The scene was loaded straight into a CUDA/HIP tracer viewport, so the
+  // raster upload was skipped; uploadDeferredRasterScene() does it on the first
+  // switch to a technique that draws the raster scene.
+  bool rasterUploadDeferred_{false};
+  void uploadDeferredRasterScene();
   bool hipInteractiveBuilt_{false};  // HIP scene built lazily on the first frame
   int hipBuildAnnounceFrames_{0};    // frames rendered with the "building" overlay before kicking off the build
   std::string rtBuildNote_;          // RT build status for the progress overlay

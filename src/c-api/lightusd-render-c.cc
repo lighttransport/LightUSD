@@ -834,6 +834,7 @@ const td::ShaderParam* FindParamOpenPBR(const td::OpenPBRSurfaceShader& s,
   if (n == "subsurface_color") return &s.subsurface_color;
   if (n == "subsurface_radius") return &s.subsurface_radius;
   if (n == "subsurface_scale") return &s.subsurface_scale;
+  if (n == "subsurface_anisotropy") return &s.subsurface_anisotropy;
   if (n == "coat_weight") return &s.coat_weight;
   if (n == "coat_color") return &s.coat_color;
   if (n == "coat_roughness") return &s.coat_roughness;

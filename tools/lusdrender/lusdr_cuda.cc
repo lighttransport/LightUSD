@@ -316,6 +316,9 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
       }
     } else {
       dst.isUdim = true;
+      // USD's v with rows flipped bottom-up (or native Vulkan: flipped v,
+      // top-first rows, as lusdview): the UDIM tile row follows.
+      dst.udimUsdRows = flip_texture_rows;
       for (const Texture::UdimTile &tile : src.udim_tiles) {
         lusdview::DrawUdimTileCPU out_tile;
         out_tile.udim = static_cast<uint32_t>(tile.udim);

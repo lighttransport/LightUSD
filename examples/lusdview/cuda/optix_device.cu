@@ -45,6 +45,20 @@ struct LusdviewOptixLaunchParams {
   const struct VolParam* volumes;
   unsigned int numVolumes;
   unsigned int volumePadding;
+  // Queue wavefront (WF2) traversal, __raygen__wf2_closest/_shadow: the
+  // CUDA tracer's path state (word-major over wf2Cap slots), shadow records
+  // (word-major over 2*wf2Cap) and queues; wf2Off: state word offsets
+  // (OptixWf2Offset). wf2Mode 1: the hit program reports only what WF2 reads.
+  unsigned int* wf2State;
+  float* wf2Rec;
+  const unsigned int* wf2QLean;
+  const unsigned int* wf2LeanCount;
+  const unsigned int* wf2QShadow;
+  const unsigned int* wf2ShadowCount;
+  const unsigned int* wf2Stop;
+  unsigned int wf2Cap;
+  unsigned int wf2Mode;
+  unsigned int wf2Off[lusdview::kOptixWf2OffsetCount];
 };
 
 static_assert(sizeof(LusdviewOptixLaunchParams) == lusdview::kOptixLaunchParamsBytes,
@@ -1039,6 +1053,66 @@ extern "C" __global__ void __raygen__lusdview() {
 
 extern "C" __global__ void __miss__lusdview() {}
 
+// WF2 closest hit for the lean intersect queue: the ray from each queued
+// path's state, the hit (or a miss: triangle and instance -1, t 1e30) back
+// into it. pt_wf2_intersect_hw then finishes what pt_wf2_intersect_lean
+// does after its traversal. Launched over the queue's capacity; threads
+// past the count (on the device) return.
+static __device__ __forceinline__ unsigned int* wf2Word(unsigned int slot, unsigned int word) {
+  return lusdviewOptixLaunchParams.wf2State +
+         static_cast<size_t>(word) * lusdviewOptixLaunchParams.wf2Cap + slot;
+}
+
+extern "C" __global__ void __raygen__wf2_closest() {
+  const LusdviewOptixLaunchParams& P = lusdviewOptixLaunchParams;
+  const unsigned int t = optixGetLaunchIndex().x;
+  if (P.wf2Stop[0] || t >= *P.wf2LeanCount) return;
+  const unsigned int p = P.wf2QLean[t];
+  const unsigned int ro = P.wf2Off[lusdview::kOptixWf2Ro], rd = P.wf2Off[lusdview::kOptixWf2Rd];
+  const float3 origin = make_float3(__uint_as_float(*wf2Word(p, ro)),
+                                    __uint_as_float(*wf2Word(p, ro + 1u)),
+                                    __uint_as_float(*wf2Word(p, ro + 2u)));
+  const float3 direction = make_float3(__uint_as_float(*wf2Word(p, rd)),
+                                       __uint_as_float(*wf2Word(p, rd + 1u)),
+                                       __uint_as_float(*wf2Word(p, rd + 2u)));
+  unsigned int triangle = 0u, hitT = 0u, p2 = 0u, p3 = 0u, p4 = 0u, p5 = 0u;
+  unsigned int instance = 0u, baryU = 0u, baryV = 0u, p9 = 0u, p10 = 0u, p11 = 0u;
+  // tmin 1e-4: the software triangle test's (t <= 1e-4 is no hit).
+  optixTrace(P.traversable, origin, direction, 1.0e-4f, 1.0e30f, 0.0f,
+             OptixVisibilityMask(255), OPTIX_RAY_FLAG_DISABLE_ANYHIT, 0, 1, 0,
+             triangle, hitT, p2, p3, p4, p5, instance, baryU, baryV, p9, p10, p11);
+  const bool hit = triangle != 0u;
+  *wf2Word(p, P.wf2Off[lusdview::kOptixWf2HitTri]) = hit ? triangle - 1u : 0xffffffffu;
+  *wf2Word(p, P.wf2Off[lusdview::kOptixWf2HitInst]) = hit ? instance : 0xffffffffu;
+  *wf2Word(p, P.wf2Off[lusdview::kOptixWf2HitU]) = hit ? baryU : 0u;
+  *wf2Word(p, P.wf2Off[lusdview::kOptixWf2HitV]) = hit ? baryV : 0u;
+  *wf2Word(p, P.wf2Off[lusdview::kOptixWf2HitT]) = hit ? hitT : __float_as_uint(1.0e30f);
+}
+
+// WF2 shadow rays (scenes without cutouts or shadow linking): a record is
+// visible when nothing lies in (1e-4, tmax), as occludedAnyHit's plain walk.
+extern "C" __global__ void __raygen__wf2_shadow() {
+  const LusdviewOptixLaunchParams& P = lusdviewOptixLaunchParams;
+  const unsigned int t = optixGetLaunchIndex().x;
+  if (P.wf2Stop[0] || t >= *P.wf2ShadowCount) return;
+  const unsigned int r = P.wf2QShadow[t];
+  const size_t stride = 2u * static_cast<size_t>(P.wf2Cap);
+  const float* rec = P.wf2Rec + r;
+  const float3 origin = make_float3(rec[0], rec[stride], rec[2 * stride]);
+  const float3 direction = make_float3(rec[3 * stride], rec[4 * stride], rec[5 * stride]);
+  const float tmax = rec[6 * stride];
+  unsigned int triangle = 0u, p1 = 0u, p2 = 0u, p3 = 0u, p4 = 0u, p5 = 0u;
+  unsigned int p6 = 0u, p7 = 0u, p8 = 0u, p9 = 0u, p10 = 0u, p11 = 0u;
+  optixTrace(P.traversable, origin, direction, 1.0e-4f, tmax, 0.0f,
+             OptixVisibilityMask(255),
+             OPTIX_RAY_FLAG_DISABLE_ANYHIT | OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0, 1, 0,
+             triangle, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11);
+  if (triangle == 0u) {
+    float* flags = P.wf2Rec + 7 * stride + r;
+    *flags = __uint_as_float(__float_as_uint(*flags) | (1u << 29));  // LU_WF2_REC_VISIBLE
+  }
+}
+
 extern "C" __global__ void __closesthit__lusdview() {
   struct HitData {
     unsigned long long triangleOffset;
@@ -1047,8 +1121,18 @@ extern "C" __global__ void __closesthit__lusdview() {
       reinterpret_cast<const HitData*>(optixGetSbtDataPointer());
   const unsigned int primitive = optixGetPrimitiveIndex();
   const unsigned long long triangle = hitData->triangleOffset + primitive;
-  const float* n = lusdviewOptixLaunchParams.normals + triangle * 9ull;
   const float2 bary = optixGetTriangleBarycentrics();
+  if (lusdviewOptixLaunchParams.wf2Mode) {
+    // WF2: the hit as the software traversal reports it (triangle index in
+    // the shared array, the instance's index in the IAS build input, t).
+    optixSetPayload_0(static_cast<unsigned int>(triangle + 1ull));
+    optixSetPayload_1(__float_as_uint(optixGetRayTmax()));
+    optixSetPayload_6(optixGetInstanceIndex());
+    optixSetPayload_7(__float_as_uint(bary.x));
+    optixSetPayload_8(__float_as_uint(bary.y));
+    return;
+  }
+  const float* n = lusdviewOptixLaunchParams.normals + triangle * 9ull;
   const float w = 1.0f - bary.x - bary.y;
   float3 normal = make_float3(w * n[0] + bary.x * n[3] + bary.y * n[6],
                               w * n[1] + bary.x * n[4] + bary.y * n[7],

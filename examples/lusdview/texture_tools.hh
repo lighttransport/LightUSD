@@ -72,6 +72,11 @@ struct TexUsage {
 bool TexToolsBuildMips(const light3d::Image& base, const TexUsage& usage,
                        std::vector<light3d::Image>* outMips);
 
+// Threads the calling thread's textools calls may use (resize, mips, BC
+// compression); 0 restores the default (up to 8). A worker of a pool that
+// already runs one texture per thread sets 1.
+void TexToolsSetThreadBudget(int threads);
+
 // Resample a mirrored-ball or angular (light-probe) dome image (float RGB)
 // into an equirect latlong image of outW x outW/2, so the IBL bake and env
 // backgrounds can consume it. `format` matches DrawLightCPU::DomeTextureFormat

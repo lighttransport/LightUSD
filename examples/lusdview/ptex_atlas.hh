@@ -151,4 +151,14 @@ bool BuildPtexPage(const lightusd::ptx::Reader& reader, uint32_t face,
 void EncodePtexFaceRectTexels(const DrawPtexFaceRectCPU& rect,
                               uint8_t texels[10u * 4u]);
 
+
+// Offline tracers (D3D12, one-shot path traces) read the CPU atlas, not the
+// GPU page cache, so a streamed Ptex texture (ptexPhysicalCacheSlots > 0)
+// shows only its fallback faces there. Rebuilds `texture` in place as a fully
+// resident atlas from its Ptex source: no physical cache, every face at the
+// best mip that fits `maxAtlasBytes`. Returns false (texture unchanged) when
+// it is not a streamed Ptex texture or the rebuild fails.
+bool MakePtexAtlasResident(DrawTextureCPU* texture, size_t maxAtlasBytes,
+                           std::string* err);
+
 }  // namespace lusdview

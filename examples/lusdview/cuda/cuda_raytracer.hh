@@ -142,12 +142,75 @@ class CudaRayTracer {
 
   // Opaque CUDA handles (void* to avoid leaking cuew/driver types into the header).
   void* ctx_{nullptr};       // CUcontext
+  void* greenCtx_{nullptr};  // CUgreenCtx when the SM count is limited
   void* module_{nullptr};    // CUmodule
-  void* kernel_{nullptr};    // CUfunction (trace)
+  void* kernel_{nullptr};    // CUfunction (trace, preview stage)
+  void* pathModule_{nullptr};  // CUmodule (path-tracing stage)
+  void* pathKernel_{nullptr};  // CUfunction (trace, path-tracing stage)
+  // pt_wf2_* stage programs (kWf2Stages, stages 2-7).
+  void* wfModules_[6]{};  // CUmodule
+  bool sceneMaybeCutouts_{true};  // a mask-mode or back-face material: cutout tests
+  // Queue-driven wavefront (pt_wf2_*, default; LUSDVIEW_CUDA_WF2=0: off): its descriptor
+  // (kernel LuWf2) and one buffer for state, shadow records and queues.
+  using Wf2Desc = RtWf2Desc;
+  // init, intersect, shade, shadow, intersect_lean, shadow (no cutouts), regen
+  static constexpr int kWf2Kernels = 7;
+  void* wf2Compact_{nullptr};  // pt_wf2_compact
+  void* wf2Drain_{nullptr};
+  void* wf2Gate_{nullptr};       // pt_wf2_gate
+  // Hardware traversal for WF2 (OptiX): pt_wf2_intersect_hw finishes the lean
+  // intersect after __raygen__wf2_closest; the raygen programs' SBT records
+  // and launch parameters; the state offsets they use (luWf2HwOffsets).
+  void* wf2Hw_{nullptr};
+  uint32_t wf2HwOffsets_[8]{};
+  uintptr_t dOptixWf2Raygen_{0};
+  uintptr_t dOptixWf2Params_{0};
+  bool sceneShadowLinked_{false};  // an instance not linked to every light
+  bool wf2HwLogged_{false};
+  bool wf2HardwareReady() const;
+  void* wf2Sort_[3]{};           // pt_wf2_hist, pt_wf2_scan, pt_wf2_scatter
+  int graphMaterials_{0};        // materials with a graph route
+  uint32_t graphOps_[4]{};       // graph ops the scene uses (bit op)
+  uint32_t shadeOps_[4]{~0u, ~0u, ~0u, ~0u};  // ops of the loaded shade program
+  bool liveSource_{false};       // kernels were live-reloaded from a file
+  int graphSlots_{1};            // most value slots a scene graph needs
+  int shadeSlots_{0};
+  std::string graphShapeSrc_;     // generated LU_GRAPH_SHAPES prefix (mtlx_graph_shapes.hh)
+  uint64_t graphShapeKey_{0};
+  uint64_t shadeShapeKey_{0};
+  bool travUnified_[6]{};        // wfModules_[k] built with LU_TRAV_UNIFIED=1
+  bool regenNoVolumes_{false};   // wfModules_[5] built with LU_NO_VOLUMES            // LU_GRAPH_SLOTS of the loaded shade program
+  void specializeWf2Shade();
+  void specializeWf2Traversal();
+  void specializeWf2Regen();
+  bool respecializeWf2(int stage, const char* name, const std::vector<std::string>& defines,
+                       bool* cached, const std::string& sourcePrefix = std::string());
+  unsigned* wf2HostStop_{nullptr};  // pinned: stop flags read back per chunk
+  void* wf2Events_[2]{};
+  unsigned wf2DrainThreads_{0};  // live paths at or under which pt_wf2_drain takes over
+  void* wf2Kernels_[kWf2Kernels]{};
+  uint64_t wf2Vars_[kWf2Kernels]{};       // luWf2 in each kernel's module
+  uint64_t wf2SceneVars_[kWf2Kernels]{};  // luPtScene in each kernel's module
+  size_t wf2SceneBytes_{0};
+  uint64_t wf2Buffer_{0};
+  size_t wf2BufferBytes_{0};
+  unsigned wf2StateWords_{0};
+  bool wf2Ready_{false};
+  void bindWf2();
+  bool launchWf2(int w, int h, void** args, std::string* err);
+  // The stage program a frame launches: path tracing (cam.lens[3] path flag
+  // and no clear pass) or preview. Mirrors the branch at the top of trace().
+  template <class CamT> void* StageKernel(const CamT& cam) const {
+    const int flags = static_cast<int>(cam.lens[3] + 0.5f);
+    const bool path = (flags & 0x800000) != 0 &&
+                      static_cast<int>(cam.clear[3] + 0.5f) == 0;
+    return path && pathKernel_ ? pathKernel_ : kernel_;
+  }
   void* stream_{nullptr};    // non-default CUstream for trace + readback
   void* hostOut_{nullptr};   // page-locked RGBA readback buffer
   size_t hostOutCap_{0};
   int device_{0};
+  int deviceArch_ = 0;  // sm_XX of the device, for nvJitLink SASS
   int compileArch_{0};
   uint64_t kernelGeneration_{0};
   double lastKernelCompileMs_{0.0};

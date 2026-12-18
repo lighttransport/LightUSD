@@ -337,6 +337,7 @@ int main(int argc, char** argv) {
       lusdview::TransparencyMode::Auto;
   bool transparencyExplicit = false;
   bool vkDeviceExplicit = false;
+  bool wantD3D12 = false;     // --d3d12: D3D12 compute path tracer (Windows)
   bool lusdrenderCapture = false;           // --capture-backend lusdrender
   std::vector<std::string> lusdrenderArgs;  // --lusdrender-arg ARG (repeatable)
   bool wantCuda = false;      // --cuda: CUDA BVH ray-traced screenshot (cuew runtime)
@@ -1086,6 +1087,8 @@ int main(int argc, char** argv) {
         LOGE("--focus-distance must be a finite positive number"); return 1;
       }
       focusDistanceOverride = v;
+    } if (std::strcmp(argv[i], "--d3d12") == 0) {
+      wantD3D12 = true;
     } if (std::strcmp(argv[i], "--cuda") == 0) {
       wantCuda = true;
     } if (std::strcmp(argv[i], "--optix") == 0) {
@@ -1144,7 +1147,18 @@ int main(int argc, char** argv) {
         LOGE("--cuda-cache-dir requires a non-empty path");
         return 1;
       }
-    } if (std::strcmp(argv[i], "--hip") == 0) {
+    } if (std::strcmp(argv[i], "--opencl-rt") == 0) {
+      // The HIP backend's host code on OpenCL (opencl/opencl_hip_shim.cc).
+#if defined(_WIN32)
+      _putenv_s("LUSDVIEW_RT_API", "opencl");
+#else
+      setenv("LUSDVIEW_RT_API", "opencl", 1);
+#endif
+      wantHip = true;
+    } if (std::strcmp(argv[i], "--hip") == 0 ||
+               std::strcmp(argv[i], "--metal-rt") == 0) {
+      // --metal-rt: the HIP backend, served by Metal on Apple builds
+      // (LUSDVIEW_WITH_METAL_RT, metal/metal_hip_shim.mm).
       wantHip = true;
     } if (std::strcmp(argv[i], "--capture-backend") == 0 && (i + 1) < argc) {
       const std::string backend = argv[++i];
@@ -1369,6 +1383,8 @@ int main(int argc, char** argv) {
           "  --preview-volume-headlight / --preview-volume-no-shadows  Lighting controls.\n"
           "  --preview-no-source-refine  Keep the initial cached samples.\n"
           "  --preview-volume-carrier  Use cached isosurface meshes.\n"
+          "  --d3d12       Path-trace the headless screenshot on D3D12 (Windows;\n"
+          "                native Slang compute-BVH kernel, software BVH).\n"
           "  --cuda        Ray-trace the screenshot on CUDA (driver API + NVRTC "
           "loaded at runtime via cuew; falls back if no CUDA device).\n"
           "  --cuda-rt-backend MODE  CUDA traversal: auto, optix, or software.\n"
@@ -1587,6 +1603,18 @@ int main(int argc, char** argv) {
       return 0;
     } else if (i == argumentIndex && argv[i][0] != '-') {
       file = argv[i];
+    }
+  }
+
+  // Asset paths in the scene resolve against its directory; with a relative
+  // scene path that directory was relative too and textures silently went
+  // missing when lusdview ran from another folder. Anchor local files here.
+  if (!file.empty() && file.find("://") == std::string::npos) {
+    std::error_code ec;
+    const std::filesystem::path p(file);
+    if (p.is_relative() && std::filesystem::exists(p, ec)) {
+      const std::filesystem::path abs = std::filesystem::absolute(p, ec);
+      if (!ec) file = abs.lexically_normal().string();
     }
   }
 
@@ -2197,6 +2225,17 @@ int main(int argc, char** argv) {
     lo.textureBudgetExplicit = textureBudgetExplicit;
     lo.textureCompressionExplicit = textureCompressionExplicit;
     lo.textureMipsExplicit = mipsExplicit;
+    // A run whose frames are path traced by CUDA/HIP samples RGBA8 texels: the
+    // RT texture table decodes block-compressed textures back to RGBA8, so CPU
+    // compression would only cost load time (an hour for 268 4K textures). Such
+    // a run keeps textures uncompressed unless --texture-compress asks; the RT
+    // table fits its budget by packing from a lower mip level instead.
+    // Interactive sessions keep the raster-driven choice.
+    if (wantPathTrace && (wantCuda || wantHip) && maxFrames >= 0 &&
+        !textureCompressionExplicit) {
+      lo.textureOptions.compression = lusdview::TextureCompressionMode::Off;
+      lo.textureCompressionExplicit = true;
+    }
     if (effectiveProfile == LargeSceneProfile::ProceduralHeavy && !headless &&
         maxFrames < 0) {
       // An explicit --texture-fit outranks a profile's implicit texture cap
@@ -2316,10 +2355,11 @@ int main(int argc, char** argv) {
   }
   app.setLusdrenderCapture(lusdrenderCapture, lusdrenderArgs);
   app.setCudaRt(wantCuda);
+  app.setD3D12Rt(wantD3D12);
   app.setCudaRtBackend(cudaRtBackend);
   app.setCudaCacheDir(cudaCacheDir);
   app.setHipRt(wantHip);
-  if (gsplatCycles && !wantCpuRt && !wantRt && !wantCuda && !wantHip) {
+  if (gsplatCycles && !wantCpuRt && !wantRt && !wantCuda && !wantHip && !wantD3D12) {
     // The Cycles splat kernel runs in the ray tracers (CPU, Vulkan --rt,
     // --cuda, --hip); raster has no equivalent, so default to the CPU one.
     LOGW("--gsplat-kernel cycles: no ray tracer requested; using --cpu-rt");

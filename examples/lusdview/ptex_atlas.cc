@@ -769,4 +769,40 @@ bool BuildPtexAtlas(const lightusd::ptx::Reader& reader,
   return true;
 }
 
+
+bool MakePtexAtlasResident(DrawTextureCPU* texture, size_t maxAtlasBytes,
+                           std::string* err) {
+  if (!texture || !texture->isPtex || texture->ptexPhysicalCacheSlots == 0 ||
+      !texture->HasPtexSourceData())
+    return false;
+  const std::vector<uint8_t>& source = texture->PtexSourceData();
+  lightusd::ptx::Reader reader;
+  if (!lightusd::ptx::Reader::OpenMemory(source.data(), source.size(), &reader, err))
+    return false;
+  PtexAtlasOptions options;
+  options.maxFaceEdge = texture->ptexTileEdge > 0 ? texture->ptexTileEdge : 512u;
+  options.gutter = texture->ptexGutter;
+  options.maxAtlasBytes = maxAtlasBytes;
+  light3d::Image image;
+  std::vector<DrawPtexFaceRectCPU> rects;
+  PtexAtlasBuildStats stats;
+  if (!BuildPtexAtlas(reader, options, texture->srgb, &image, &rects, &stats, err))
+    return false;
+  texture->image = std::move(image);
+  texture->mipImages.clear();
+  texture->ptexFaceRects = std::move(rects);
+  texture->ptexRectTexelOffset = stats.rectTexelOffset;
+  texture->ptexDownsampledFaces = stats.downsampledFaces;
+  texture->ptexAtlasBytes = texture->image.data.size();
+  texture->ptexMipLevels = stats.mipLevels;
+  texture->ptexPhysicalCacheOffsetY = 0;
+  texture->ptexPhysicalCacheSlotEdge = 0;
+  texture->ptexPhysicalCacheSlots = 0;
+  texture->ptexDemandDriven = false;
+  texture->ptexForceResidency = false;
+  texture->streamingMutable = false;
+  texture->compressed = DrawCompressedImageCPU{};
+  return true;
+}
+
 }  // namespace lusdview

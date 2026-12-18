@@ -325,6 +325,8 @@ bool ToDecoded(::lightusd::Image* src, bool force_rgba,
 bool ResizeDecoded(DecodedImage* img, uint32_t w, uint32_t h, bool srgb) {
   if (w == 0 || h == 0 || img->width == 0 || img->height == 0) return false;
   if (img->width == w && img->height == h) return true;
+  img->pixels16.clear();  // the full-precision copy would no longer match
+  img->pixels16.shrink_to_fit();
 
   if (img->hdr) {
     ::lightusd::Image src;
@@ -466,6 +468,22 @@ bool TextureDecoder::AttachBudgetLease(DecodedImage* image, bool srgb) {
 bool TextureDecoder::Decode(const std::string& asset, bool srgb,
                             DecodedImage* out, bool infer_srgb) {
   if (!out) return false;
+  Pending pending;
+  return DecodeUnadmitted(asset, srgb, &pending, infer_srgb) &&
+         Admit(&pending, out);
+}
+
+bool TextureDecoder::Admit(Pending* pending, DecodedImage* out) {
+  if (!pending || !out) return false;
+  if (pending->capped) ++downscaled_;
+  if (!AttachBudgetLease(&pending->image, pending->srgb)) return false;
+  *out = std::move(pending->image);
+  return true;
+}
+
+bool TextureDecoder::DecodeUnadmitted(const std::string& asset, bool srgb,
+                                      Pending* out, bool infer_srgb) const {
+  if (!out) return false;
 
   ::lightusd::Image src;
   uint32_t source_channels = 0;
@@ -478,11 +496,34 @@ bool TextureDecoder::Decode(const std::string& asset, bool srgb,
     // PNG. Grayscale and scene-linear float images use linear filtering.
     srgb = src.format != ::lightusd::Image::PixelFormat::Float && channels >= 3;
   }
+  std::vector<uint16_t> wide;
+  if (options_.keep_16bit && src.bpp == 16 &&
+      src.format == ::lightusd::Image::PixelFormat::UInt && src.width > 0 &&
+      src.height > 0 && src.channels >= 1 && src.channels <= 4) {
+    const size_t ch = static_cast<size_t>(src.channels);
+    size_t npix = 0, rgba = 0, bytes = 0;
+    if (safe::mul(static_cast<size_t>(src.width),
+                  static_cast<size_t>(src.height), &npix) &&
+        safe::mul(npix, size_t{4}, &rgba) &&
+        safe::mul(npix * ch, sizeof(uint16_t), &bytes) &&
+        src.data.size() >= bytes) {
+      wide.assign(rgba, 65535u);
+      const uint8_t* s = src.data.data();
+      for (size_t i = 0; i < npix; ++i) {
+        uint16_t v[4] = {0, 0, 0, 65535u};
+        std::memcpy(v, s + i * ch * 2, ch * 2);
+        uint16_t* d = wide.data() + i * 4;
+        if (ch <= 2) { d[0] = d[1] = d[2] = v[0]; if (ch == 2) d[3] = v[1]; }
+        else { d[0] = v[0]; d[1] = v[1]; d[2] = v[2]; if (ch == 4) d[3] = v[3]; }
+      }
+    }
+  }
   if (!NarrowTo8Bit(&src)) return false;
 
   DecodedImage img;
   if (!ToDecoded(&src, options_.force_rgba, &img)) return false;
   img.srgb = srgb && !img.hdr;
+  if (!img.hdr && img.channels == 4) img.pixels16 = std::move(wide);
   src.data.clear();
   src.data.shrink_to_fit();
 
@@ -494,12 +535,12 @@ bool TextureDecoder::Decode(const std::string& asset, bool srgb,
       const double ratio = double(options_.max_edge) / double(longest);
       uint32_t w = 0, h = 0;
       ScaledExtent(img, ratio, &w, &h);
-      if (ResizeDecoded(&img, w, h, srgb)) ++downscaled_;
+      if (ResizeDecoded(&img, w, h, srgb)) out->capped = true;
     }
   }
 
-  if (!AttachBudgetLease(&img, srgb)) return false;
-  *out = std::move(img);
+  out->srgb = srgb;
+  out->image = std::move(img);
   return true;
 }
 

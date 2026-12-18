@@ -73,8 +73,18 @@ static double materialx_conductor_fresnel(double cosine, double n, double k) {
  * underestimates near-mirror albedo at grazing view, so the factor creates up to 8.9%
  * energy (issues/materialx/03). Plain single scatter is <= 1 per interface; certified
  * glass uses the shared scale below instead. */
+#ifdef MTLX_BSDF_DEVICE
+/* GPU build (mtlxview HIP backend, bsdf.c compiled as __host__ __device__):
+ * reference mode only -- the diagnostic energy modes / sampled tables are
+ * host-only switches and fold to their defaults. */
+#define g_energy_mode 0
+#define g_conservative_film_fn ((MtlxFilmReflectanceFn)0)
+#define g_ms_dielectric 0
+#define g_layering_graph 0
+#else
 static int g_energy_mode = 0;
 static MtlxFilmReflectanceFn g_conservative_film_fn = 0;
+#endif
 static double fitted_ggx_comp(double favg, double ess) {
     return g_energy_mode >= 1 ? 1.0 : 1.0 + favg * (1.0 - ess) / ess;
 }
@@ -892,9 +902,11 @@ static v3 coat_substrate_attenuation(const Layers *L, float ndotv,
  * for a restricted direction set (entering side, alpha >= 0.707, see the domain table in
  * doc/validation/certified-albedo.md) and empirical (f32_lobe_error) elsewhere. */
 #include "cert_albedo_table.h"
+#ifndef MTLX_BSDF_DEVICE
 void bsdf_set_energy_mode(int mode) { g_energy_mode = mode; }
 int bsdf_energy_mode(void) { return g_energy_mode; }
 void bsdf_set_conservative_film_fn(MtlxFilmReflectanceFn fn) { g_conservative_film_fn = fn; }
+#endif
 /* 1.5e-3: the worst-case binary32 lobe error proved in materialx-conformance (LobeErrorTotal.
  * reserve_covers_proved_domain) is 1.23e-3 on the proved domain; 1e-3 did not cover it. */
 #define CERT_ALBEDO_RESERVE 1.5e-3
@@ -997,7 +1009,11 @@ static v3 eval_reflection_split(const Layers *L, v3 N, v3 wo, v3 wi, float *pdf,
         if (ess>0.0 && isfinite(ess)) {
             double favg=f0+(1.0-f0)/21.0;
             double comp=1.0+favg*(1.0-ess)/ess;
-            v3 albedo=v3_splat((float)((a*f0+b)*comp));
+            /* Schlick split: F0 scales `a`, F90 (= specular_weight) scales `b`.
+             * Without the F90 factor a specular_weight 0 base still lost ~14%
+             * of its diffuse at grazing view (Cycles ~5-8% brighter). */
+            const double f90=(double)L->diffuse_F90;
+            v3 albedo=v3_splat((float)((a*f0+b*f90)*comp));
             if (L->tf_weight > 0.0f && L->tf_thickness > 0.0f) {
                 v3 film0=film_fresnel(1.0f,L->base_ior,L->tf_thickness,L->tf_ior);
                 v3 favg_film=v3_add(film0,v3_scale(v3_sub(one,film0),1.0f/21.0f));
@@ -1019,6 +1035,7 @@ static v3 eval_reflection_split(const Layers *L, v3 N, v3 wo, v3 wi, float *pdf,
                 /* conservative: at least the specular lobe's sampled directional albedo */
                 float rs = interior_reflection_albedo(clampf(NdotV, 0.0f, 1.0f), L->alpha,
                                                       1.0f / maxf(L->base_ior, 1.0001f));
+                rs *= L->diffuse_F90;
                 albedo = v3_make(fmaxf(albedo.x, rs), fmaxf(albedo.y, rs), fmaxf(albedo.z, rs));
             }
             if (L->base_ior < 1.0f && L->glass_w > 0.0f) {
@@ -1249,6 +1266,10 @@ static v3 eval_reflection(const Layers *L, v3 N, v3 wo, v3 wi, float *pdf) {
  * enclosure of that exact E, so this diagnostic option has no global energy
  * guarantee. Off by default (the OpenPBR specification does not require it).
  * The albedo is tabulated on first use for each IOR, under a lock, by VNDF sampling. */
+#ifdef MTLX_BSDF_DEVICE
+static float ms_dielectric_albedo(float mu, float alpha, float eta) { (void)mu; (void)alpha; (void)eta; return 1.0f; }
+static float interior_reflection_albedo(float mu, float alpha, float eta) { (void)mu; (void)alpha; (void)eta; return 0.0f; }
+#else
 static int g_ms_dielectric = 0;
 void bsdf_set_dielectric_multiscatter(int enable) { g_ms_dielectric = enable != 0; }
 
@@ -1325,6 +1346,7 @@ static float interior_reflection_albedo(float mu, float alpha, float eta) {
     return clampf(sampled_albedo_table(mu, alpha, eta, 1), 0.0f, 1.0f);
 }
 
+#endif
 /* With an OpenPBR thin film the base reflection uses lerp(F, F_airy, tf_weight)
  * (eval_reflection_split, substrate index 1/eta for this side). Transmission must use
  * 1 minus the same Fresnel, or R + T != 1. Returns the per-channel factor
@@ -1351,9 +1373,11 @@ static v3 film_transmission_ratio(const Layers *L, float cosi, float eta, float 
  * E_R = (a F0 + b) comp the fitted MaterialX directional albedo (issues/materialx/02).
  * Default "physical" applies the Fresnel once. Diagnostic for like-for-like comparison
  * with OSL / the MaterialX reference; not energy-certified. */
+#ifndef MTLX_BSDF_DEVICE
 static int g_layering_graph = 0;
 void bsdf_set_layering_graph(int on) { g_layering_graph = on; }
 int bsdf_layering_graph(void) { return g_layering_graph; }
+#endif
 static float graph_layer_throughput(const Layers *L, float nv) {
     if (!g_layering_graph || !L->openpbr_base || !(L->base_specular_weight > 0.0f)) return 1.0f;
     double v = fmin(1.0, fmax(0.0, (double)nv)), alpha = fmin(1.0, fmax(1.0e-8, (double)L->alpha));
@@ -1413,10 +1437,12 @@ static v3 eval_rough_transmission(const OpenPBRParams *p, const Layers *L,
  * glass branch's probability as well. Applied identically in sampling and
  * evaluation, so MIS pdfs stay consistent; entering rays are unchanged. */
 static void interior_glass_rebalance(Layers *L, int entering) {
-    /* Rough glass only: for smooth glass the rare-sample tail is mild, while the
-     * extra interior reflection samples triple the noise of depth-limited renders
-     * (MaterialXView comparison, pt-max-depth 2). */
-    if (entering || !L->openpbr_base || !(L->glass_w > 0.0f) || !(L->alpha > 0.01f)) return;
+    /* All roughnesses. This used to be gated to alpha > 0.01 (roughness > 0.1)
+     * because the extra interior samples add noise to depth-limited renders, but
+     * for smooth glass the tail is not mild in a full render: StandardShaderBall
+     * glass (roughness 0.016) converged from below, 0.917 / 0.938 / 0.940 of
+     * Cycles at 256 / 1k / 4k spp, with the deficit in the refractive caustics. */
+    if (entering || !L->openpbr_base || !(L->glass_w > 0.0f)) return;
     float add = L->pg, n = 1.0f + add;
     L->pd /= n; L->ps = (L->ps + add) / n; L->pc /= n; L->pg /= n; L->pm /= n;
 }
@@ -1531,6 +1557,7 @@ int bsdf_sample(const OpenPBRParams *p, v3 Ns, v3 wo, pcg32 *rng, BsdfSample *ou
 
     /* choose a reflection lobe to generate a direction */
     v3 wi;
+    int picked_diffuse = 0;              /* only the diffuse lobe enters the SSS walk */
     if (u < L.pg + L.pc) {              /* coat GGX */
         v3 H = v3_normalize(to_world(sample_ggx_h(L.coat_alpha, u1, u2), T, B, N));
         wi = v3_sub(v3_scale(H, 2.0f * v3_dot(wo, H)), wo);
@@ -1578,6 +1605,7 @@ int bsdf_sample(const OpenPBRParams *p, v3 Ns, v3 wo, pcg32 *rng, BsdfSample *ou
         wi = v3_sub(v3_scale(H, 2.0f * v3_dot(view, H)), view);
     } else {                             /* diffuse / sheen (cosine) */
         wi = to_world(sample_cosine_hemisphere(u1, u2), T, B, N);
+        picked_diffuse = 1;
     }
     if (v3_dot(N, wi) <= 0.0f) return 0;
 
@@ -1588,7 +1616,7 @@ int bsdf_sample(const OpenPBRParams *p, v3 Ns, v3 wo, pcg32 *rng, BsdfSample *ou
     out->throughput = v3_scale(f, v3_dot(N, wi) / pdf);
     out->pdf = pdf;
     out->specular = 0; out->transmission = 0; out->crossed = 0;
-    out->subsurface = (p->subsurface > 0.5f) ? 1 : 0;
+    out->subsurface = (picked_diffuse && p->subsurface > 0.5f) ? 1 : 0;
     return 1;
 }
 

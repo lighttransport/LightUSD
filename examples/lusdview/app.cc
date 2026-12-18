@@ -56,6 +56,9 @@
 #include "skinning.hh"
 #include "texture_residency_policy.hh"
 #include "vchar_control_map.hh"
+#if defined(LUSDVIEW_HAVE_D3D12)
+#include "d3d12/d3d12_raytracer.hh"
+#endif
 #if defined(LUSDVIEW_WITH_LUSDRENDER)
 #include "lusdr_host.hh"
 #endif
@@ -2899,12 +2902,18 @@ void App::applyLoaded(bool ok, bool progressive, bool alreadyUploaded) {
     PrepareRasterGeometryLightSamples(&draw_.lights, draw_.meshes);
   }
 
-  if (ok && hipInteractive_) {
-    // Windowed --hip: no raster upload (the HIP tracer renders the viewport from
-    // draw_ each frame); keep CPU geometry for the tracer build.
-    LOGI("loaded %s: %zu mesh(es), %zu tri(s)%s; HIP interactive (no raster upload)",
+  rasterUploadDeferred_ = false;
+  if (ok && (hipInteractive_ || cudaInteractive_)) {
+    // Windowed --hip / --cuda: no raster upload (the tracer renders the
+    // viewport from draw_ each frame); keep CPU geometry for the tracer build.
+    // Uploading too held every texture twice on the host whenever the GL
+    // context is software (llvmpipe keeps its textures in host memory): the
+    // 9.9 GB stress scene peaked at 40 GB with --cuda against 19 GB with --hip.
+    // A later switch to a raster technique uploads (uploadDeferredRasterScene).
+    rasterUploadDeferred_ = true;
+    LOGI("loaded %s: %zu mesh(es), %zu tri(s)%s; %s interactive (no raster upload)",
          loaded_.filepath.c_str(), draw_.meshes.size(), draw_.triangleCount,
-         draw_.truncated ? " [truncated]" : "");
+         draw_.truncated ? " [truncated]" : "", hipInteractive_ ? "HIP" : "CUDA");
   } else if (ok && alreadyUploaded) {
     renderer_->setLights(draw_.lights, draw_.meshes.size());
     LOGI("loaded %s: %zu mesh(es), %zu tri(s)%s; progressive display complete",
@@ -5935,6 +5944,8 @@ bool App::applyTechniqueSwitch(RenderTechnique t) {
     }
     pathTrace_.enabled = targetPath;
     gui_.setPathTraceSettings(pathTrace_);
+    if (!hipInteractive_ && !cudaInteractive_ && !cpuInteractive_)
+      uploadDeferredRasterScene();
     if (targetVulkanRt) renderer_->setRayTracing(true);
     activeOverlay_ = targetOverlay;
     previousTechnique_ = activeTechnique_;
@@ -6007,6 +6018,7 @@ bool App::applyTechniqueSwitch(RenderTechnique t) {
   if (!renderer_->uploadScene(draw_, &err)) {
     LOGW("Scene re-upload failed after backend switch: %s", err.c_str());
   }
+  rasterUploadDeferred_ = false;  // the new renderer holds the scene
 
   RenderTechnique resultTechnique;
   OverlayKind resultOverlay;
@@ -6055,6 +6067,19 @@ bool App::applyTechniqueSwitch(RenderTechnique t) {
   // SIGSEGV on other drivers). Hand over the new one.
   gui_.setRenderer(renderer_.get());
   return ok;
+}
+
+void App::uploadDeferredRasterScene() {
+  if (!rasterUploadDeferred_ || !renderer_) return;
+  rasterUploadDeferred_ = false;
+  std::string err;
+  if (!renderer_->uploadScene(draw_, &err)) {
+    LOGE("scene GPU upload failed for '%s': %s", loaded_.filepath.c_str(),
+         err.empty() ? "unknown error" : err.c_str());
+    return;
+  }
+  renderer_->setLights(draw_.lights, draw_.meshes.size());
+  LOGI("raster scene uploaded on switching from the tracer viewport");
 }
 
 bool App::renderHipViewport() {
@@ -7518,7 +7543,8 @@ int App::run(const std::string& initialFile, int maxFrames,
   // A headless --cuda/--hip run writes its own screenshot from the RT trace and
   // returns before the rasterized capture is used, so the raster scene upload +
   // per-frame draw are pure waste (huge on heavily-instanced scenes). Skip them.
-  rtOwnsScreenshot_ = (cudaRt_ || hipRt_ || cpuRt_ || lusdrenderCapture_) &&
+  rtOwnsScreenshot_ = (cudaRt_ || hipRt_ || cpuRt_ || d3d12Rt_ ||
+                       lusdrenderCapture_) &&
                       headless_ && !screenshot.empty();
   // Windowed --hip: the HIP tracer drives the viewport per frame (build once,
   // retrace on the orbit camera). Skip the raster scene upload (which would stall
@@ -9115,6 +9141,26 @@ int App::run(const std::string& initialFile, int maxFrames,
         return finishRun(1);
       }
       fixedFrameBudgetReached = accepted >= pathTrace_.targetSamples;
+      // LUSDVIEW_RT_TIMING=1: trace time of the accumulation, comparable to
+      // the CUDA/HIP trace timings. Measured from the first accepted sample
+      // (setup frames excluded) and scaled to the whole sample count.
+      static const bool kRtTiming = std::getenv("LUSDVIEW_RT_TIMING") != nullptr;
+      static std::chrono::steady_clock::time_point timingStart;
+      static uint32_t timingStartSamples = 0;
+      if (kRtTiming && accepted > 0 && timingStartSamples == 0) {
+        timingStart = std::chrono::steady_clock::now();
+        timingStartSamples = accepted;
+      }
+      if (kRtTiming && fixedFrameBudgetReached && accepted > timingStartSamples &&
+          timingStartSamples > 0) {
+        // Frames in flight are bounded by the swap fences, so the end time
+        // is at most a frame or two early.
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - timingStart).count();
+        const double perSample = ms / static_cast<double>(accepted - timingStartSamples);
+        std::fprintf(stderr, "[vk_rt] path trace %u spp: %.1f ms (%.2f ms/spp)\n",
+                     accepted, perSample * static_cast<double>(accepted), perSample);
+      }
       // Shutter motion is rendered as one segment per accepted sample
       // (round robin). Converging mid-cycle would weight the segments
       // unequally and skew the motion blur, so only test (and stop) after
@@ -9265,6 +9311,80 @@ int App::run(const std::string& initialFile, int maxFrames,
     reportCaptureWidth_ = width;
     reportCaptureHeight_ = height;
     return finishRun(0);
+  }
+  // D3D12 compute path tracing (doc/d3d12-slang-plan.md M3): the native Slang
+  // compute-BVH kernel as DXIL on the scene Vulkan's compute-BVH host packs.
+  // Headless, path tracing only, no motion blur.
+  if (d3d12Rt_ && !screenshot.empty() && !draw_.empty()) {
+#if defined(LUSDVIEW_HAVE_D3D12)
+    std::string derr;
+    if (coreStageSnapshot_) {
+      restoreCoreDrawRestPose();
+      UpdateCoreAnimatedMeshWorlds(animatedStage(), &draw_, animTime_);
+      poseCoreDrawForTracer(animTime_);
+    }
+    ensureRtTexturePayloads();
+    D3D12RayTracer tracer;
+    tracer.setGsplatKernel(gsplatCycles_, gsplatSrgb_);
+    int w = 0, h = 0;
+    getRequestedWindowSize(&w, &h);
+    if (w <= 0 || h <= 0) { w = 1024; h = 768; }
+    if (!pathTrace_.enabled) {
+      LOGW("--d3d12 needs --path-trace");
+    } else if (!tracer.init(-1, &derr) ||
+               !tracer.build(draw_, gui_.purposeVisibleMask(), 0, &derr)) {
+      LOGW("D3D12 path tracing unavailable: %s", derr.c_str());
+    } else {
+      camera_.setAspect(static_cast<float>(w) / static_cast<float>(h));
+      const light3d::Mat4 pv = camera_.proj(true) * camera_.view();
+      const light3d::Mat4 inv = pv.inverse();
+      const light3d::Vec3 eye = camera_.eye();
+      D3D12TraceParams params{};
+      std::memcpy(params.invViewProj, inv.m, sizeof(params.invViewProj));
+      params.camPos[0] = eye.x; params.camPos[1] = eye.y; params.camPos[2] = eye.z;
+      CopyPreviewLightDir(draw_, params.lightDir);
+      const float* clear = CaptureClearColor(captureBlackBackground_, gui_.clearColorRgb());
+      for (int i = 0; i < 4; ++i) params.clearColor[i] = clear[i];
+      params.focusDistance = cameraLens_.focusDistance;
+      params.apertureRadius = cameraLens_.apertureRadius;
+      params.samples = std::max<uint32_t>(pathTrace_.targetSamples, 1u);
+      params.maxDepth = pathTrace_.maxDepth;
+      params.rrDepth = pathTrace_.russianRouletteDepth;
+      params.seed = pathTrace_.seed;
+      params.maxSubsurfaceEvents = pathTrace_.maxSubsurfaceEvents;
+      if (const char* rows = std::getenv("LUSDVIEW_RT_SW_BAND_ROWS"))
+        params.bandRows = static_cast<uint32_t>(std::max(0, std::atoi(rows)));
+      std::vector<float> linear;
+      if (!tracer.trace(params, w, h, &linear, &derr)) {
+        LOGW("D3D12 path trace failed: %s", derr.c_str());
+        return finishRun(1);
+      }
+      pathTraceRenderedSamples_ = params.samples;
+      reportCaptureWidth_ = w;
+      reportCaptureHeight_ = h;
+      std::string werr;
+      const std::vector<float> display = PreparePathDisplay(
+          linear, w, h, pathTrace_, pathTraceRenderedSamples_);
+      const std::vector<uint8_t> rgba =
+          ToneMapPathDisplay(display, w, h, camera_.exposure());
+      if (WriteScreenshotImage(screenshot, rgba, w, h, &werr))
+        LOGI("D3D12 path trace wrote %s (%dx%d, %zu tris, %s)", screenshot.c_str(),
+             w, h, tracer.triangleCount(), tracer.adapterName().c_str());
+      else
+        LOGW("D3D12 screenshot write failed: %s", werr.c_str());
+      if (!linearOutput_.empty()) {
+        if (WriteLinearExr(linearOutput_, linear, w, h, &werr))
+          LOGI("D3D12 path trace wrote linear EXR %s", linearOutput_.c_str());
+        else
+          LOGW("D3D12 linear EXR write failed: %s", werr.c_str());
+      }
+      return finishRun(0);
+    }
+    return finishRun(1);
+#else
+    LOGW("--d3d12: this build has no D3D12 tracer (Windows, LUSDVIEW_WITH_SLANG=ON)");
+    return finishRun(1);
+#endif
   }
   // --capture-backend lusdrender: lusdrender's CPU path renders the capture.
   if (lusdrenderCapture_ && !screenshot.empty()) {

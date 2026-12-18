@@ -13,6 +13,14 @@
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_EXT_control_flow_attributes : enable
 
+// Packed MaterialX graph layout: mirrors LIGHTUSD_GPU_GRAPH_* in
+// examples/common/render-material/gpu_material_abi.h (check_gpu_material_abi.py).
+const uint GRAPH_FLOATS = 1395u;
+const uint GRAPH_HEADER = 51u;
+const uint GRAPH_NODE = 21u;
+const int GRAPH_NODES = 64;
+const int GRAPH_OUTPUTS = 49;
+
 #ifndef LUSDVIEW_RT_DISABLE_MTLX
 #define LUSDVIEW_RT_DISABLE_MTLX 0
 #endif
@@ -746,13 +754,16 @@ vec4 sampleRtTextureLod(int id, vec2 uv, float lod, vec4 missing) {
   if (id < 0 || id >= int(texDescs.length())) return missing;
   RtTexDesc td = texDescs[id];
   if (td.isUdim != 0) {
-    ivec2 tile = ivec2(floor(uv));
+    // UDIM tile row: floor(1 - v) for flipped texcoords (isUdim 1, v = 1 -
+    // v_usd), floor(v) for USD's v (isUdim 2). See luUdimTile.
+    const bool usdRows = td.isUdim == 2;
+    ivec2 tile = ivec2(floor(uv.x), floor(usdRows ? uv.y : 1.0 - uv.y));
     int lut = tile.x + tile.y * 10;
-    if (lut < 0 || lut >= 100) return missing;
+    if (tile.x < 0 || tile.x > 9 || lut < 0 || lut >= 100) return missing;
     int tileId = td.udimLayer[lut];
     if (tileId < 0 || tileId >= int(texDescs.length())) return missing;
     td = texDescs[tileId];
-    uv = fract(uv);
+    uv = vec2(uv.x - float(tile.x), usdRows ? uv.y - float(tile.y) : uv.y + float(tile.y));
   }
   if (td.width <= 0 || td.height <= 0) return missing;
   float clampedLod = clamp(lod, 0.0, float(max(td.mipCount - 1, 0)));
@@ -830,13 +841,16 @@ vec4 sampleRtGraphTexture(int id, vec2 uv, uint face, vec4 missing,
     return value;
   }
   if (td.isUdim != 0) {
-    ivec2 tile = ivec2(floor(uv));
+    // UDIM tile row: floor(1 - v) for flipped texcoords (isUdim 1, v = 1 -
+    // v_usd), floor(v) for USD's v (isUdim 2). See luUdimTile.
+    const bool usdRows = td.isUdim == 2;
+    ivec2 tile = ivec2(floor(uv.x), floor(usdRows ? uv.y : 1.0 - uv.y));
     int lut = tile.x + tile.y * 10;
-    if (lut < 0 || lut >= 100) return missing;
+    if (tile.x < 0 || tile.x > 9 || lut < 0 || lut >= 100) return missing;
     int tileId = td.udimLayer[lut];
     if (tileId < 0 || tileId >= int(texDescs.length())) return missing;
     td = texDescs[tileId];
-    uv = fract(uv);
+    uv = vec2(uv.x - float(tile.x), usdRows ? uv.y - float(tile.y) : uv.y + float(tile.y));
   }
   if (td.width <= 0 || td.height <= 0) return missing;
   return sampleRtGraphTextureLevel(td, uv, correction);
@@ -871,21 +885,21 @@ vec4 evalMaterialXGraph(uint mid, int route, vec2 uv0, vec2 uv1, uint face) {
   // the CPU before this shader is selected.  Keeping this tiny lowering here
   // avoids instantiating the 64-node interpreter (and its very expensive
   // driver JIT) for ordinary MaterialX texture materials.
-  const uint STRIDE = 1395u;
+  const uint STRIDE = GRAPH_FLOATS;
   uint base = mid * STRIDE;
-  if (route < 0 || route >= 49 ||
+  if (route < 0 || route >= GRAPH_OUTPUTS ||
       base + 1u + uint(route) >= uint(graphRows.length()))
     return vec4(0.0);
   int wanted = int(graphRows[base + 1u + uint(route)]);
-  int count = int(clamp(graphRows[base], 0.0, 64.0));
+  int count = int(clamp(graphRows[base], 0.0, float(GRAPH_NODES)));
   if (wanted < 0 || wanted >= count) return vec4(0.0);
-  uint p = base + 51u + uint(wanted) * 21u;
+  uint p = base + GRAPH_HEADER + uint(wanted) * GRAPH_NODE;
   int op = int(graphRows[p] + 0.5);
   bool normalMap = op == 3;
   if (normalMap) {
     wanted = int(graphRows[p + 1u]);
     if (wanted < 0 || wanted >= count) return vec4(0.0);
-    p = base + 51u + uint(wanted) * 21u;
+    p = base + GRAPH_HEADER + uint(wanted) * GRAPH_NODE;
     op = int(graphRows[p] + 0.5);
   }
   if (op != 1 && op != 2) return vec4(0.0);
@@ -934,15 +948,15 @@ int evalMaterialXGraphNodes(uint mid, vec2 uv0, vec2 uv1, uint face,
                             vec3 graphViewDirection, float sceneTime,
                             float sceneFrame, MeshDesc geomMesh,
                             uint geomI0, uint geomI1, uint geomI2, vec2 geomBc,
-                            out vec4 v[64]) {
-  const uint STRIDE = 1395u;
+                            out vec4 v[GRAPH_NODES]) {
+  const uint STRIDE = GRAPH_FLOATS;
   uint base = mid * STRIDE;
   if (base + STRIDE > uint(graphRows.length())) return 0;
-  int count = int(clamp(graphRows[base], 0.0, 64.0));
+  int count = int(clamp(graphRows[base], 0.0, float(GRAPH_NODES)));
   // The CPU packer guarantees dependency-first order. One runtime-bounded pass
   // avoids the former fixed-point nest and its pathological driver-JIT cost.
   [[dont_unroll]] for (int i = 0; i < count; ++i) {
-      uint p = base + 51u + uint(i) * 21u;
+      uint p = base + GRAPH_HEADER + uint(i) * GRAPH_NODE;
       int op = int(graphRows[p] + 0.5);
       int a = int(graphRows[p + 1u]);
       int b = int(graphRows[p + 2u]);
@@ -1128,14 +1142,14 @@ int evalMaterialXGraphNodes(uint mid, vec2 uv0, vec2 uv1, uint face,
         v[i] = vec4(0.5, 0.5, 1.0, 1.0);
         int source = a;
         for (int hop = 0; hop < 4 && source >= 0 && source < count; ++hop) {
-          uint qp = base + 51u + uint(source) * 21u;
+          uint qp = base + GRAPH_HEADER + uint(source) * GRAPH_NODE;
           int qop = int(round(graphRows[qp]));
           if (qop == 45 || qop == 46)
             source = int(floor(graphRows[qp + 1u] + 0.5));
           else break;
         }
         if (source >= 0 && source < count) {
-          uint sp = base + 51u + uint(source) * 21u;
+          uint sp = base + GRAPH_HEADER + uint(source) * GRAPH_NODE;
           int sourceOp = int(round(graphRows[sp]));
           int sourceTexture = int(floor(graphRows[sp + 16u] + 0.5));
           if ((sourceOp == 1 || sourceOp == 2) && sourceTexture >= 0 &&
@@ -1415,22 +1429,37 @@ int evalMaterialXGraphNodes(uint mid, vec2 uv0, vec2 uv1, uint face,
   return count;
 }
 
-vec4 materialXGraphRoute(uint base, int route, int count, vec4 v[64]) {
+vec4 materialXGraphRoute(uint base, int route, int count, vec4 v[GRAPH_NODES]) {
   if (count == 0) return vec4(0.0);
   int node = int(graphRows[base + 1u + uint(route)]);
   return node >= 0 && node < count ? v[node] : vec4(0.0);
 }
 
+// The graph values of the last (mid, uv0, uv1, face) evaluated by this
+// invocation. A shading point reads up to ~10 routes with the same arguments;
+// each used to re-run the whole graph. The key compares bitwise, so a reuse
+// returns exactly what a fresh evaluation would.
+uint gGraphCacheMid = 0xffffffffu;
+uvec4 gGraphCacheUv = uvec4(0u);
+uint gGraphCacheFace = 0u;
+int gGraphCacheCount = 0;
+vec4 gGraphCacheValues[GRAPH_NODES];
+
 vec4 evalMaterialXGraph(uint mid, int route, vec2 uv0, vec2 uv1, uint face) {
-  const uint stride = 1395u;
+  const uint stride = GRAPH_FLOATS;
   uint base = mid * stride;
-  if (route < 0 || route >= 49 || base + stride > uint(graphRows.length()) ||
+  if (route < 0 || route >= GRAPH_OUTPUTS || base + stride > uint(graphRows.length()) ||
       graphRows[base + 1u + uint(route)] < 0.0) return vec4(0.0);
-  vec4 values[64];
-  int count = evalMaterialXGraphNodes(
-      mid, uv0, uv1, face, vec3(0, 0, 1), vec3(0), vec3(0, 0, 1), 0.0, 0.0,
-      meshes[0], 0u, 0u, 0u, vec2(0), values);
-  return materialXGraphRoute(base, route, count, values);
+  uvec4 uvKey = uvec4(floatBitsToUint(uv0), floatBitsToUint(uv1));
+  if (mid != gGraphCacheMid || face != gGraphCacheFace || uvKey != gGraphCacheUv) {
+    gGraphCacheCount = evalMaterialXGraphNodes(
+        mid, uv0, uv1, face, vec3(0, 0, 1), vec3(0), vec3(0, 0, 1), 0.0, 0.0,
+        meshes[0], 0u, 0u, 0u, vec2(0), gGraphCacheValues);
+    gGraphCacheMid = mid;
+    gGraphCacheFace = face;
+    gGraphCacheUv = uvKey;
+  }
+  return materialXGraphRoute(base, route, gGraphCacheCount, gGraphCacheValues);
 }
 #endif
 
@@ -1438,9 +1467,12 @@ float rtTextureLod(int id, vec2 uv, float uvFootprint) {
   if (id < 0 || id >= int(texDescs.length())) return 0.0;
   RtTexDesc td = texDescs[id];
   if (td.isUdim != 0) {
-    ivec2 tile = ivec2(floor(uv));
+    // UDIM tile row: floor(1 - v) for flipped texcoords (isUdim 1, v = 1 -
+    // v_usd), floor(v) for USD's v (isUdim 2). See luUdimTile.
+    const bool usdRows = td.isUdim == 2;
+    ivec2 tile = ivec2(floor(uv.x), floor(usdRows ? uv.y : 1.0 - uv.y));
     int lut = tile.x + tile.y * 10;
-    if (lut < 0 || lut >= 100) return 0.0;
+    if (tile.x < 0 || tile.x > 9 || lut < 0 || lut >= 100) return 0.0;
     int tileId = td.udimLayer[lut];
     if (tileId < 0 || tileId >= int(texDescs.length())) return 0.0;
     td = texDescs[tileId];
@@ -1531,7 +1563,7 @@ bool materialAllowsHit(uint iid, int prim, vec2 bc, bool frontFace) {
     alpha *= fetchCol(cbuff, i0).a * w0 + fetchCol(cbuff, i1).a * bc.x +
              fetchCol(cbuff, i2).a * bc.y;
   }
-  uint gb = mid * 1395u;
+  uint gb = mid * GRAPH_FLOATS;
   if (gb + 4u < uint(graphRows.length()) && graphRows[gb + 4u] >= 0.0)
     alpha = evalMaterialXGraph(mid, 3, uv0, uv1, uint(max(prim, 0))).x *
             ii.tint.a;
@@ -1587,7 +1619,7 @@ float materialOpacityAtHit(uint iid, int prim, vec2 bc, bool frontFace,
     alpha *= fetchCol(cbuff, i0).a * w0 + fetchCol(cbuff, i1).a * bc.x +
              fetchCol(cbuff, i2).a * bc.y;
   }
-  uint gb = mid * 1395u;
+  uint gb = mid * GRAPH_FLOATS;
   if (gb + 4u < uint(graphRows.length()) && graphRows[gb + 4u] >= 0.0)
     alpha = evalMaterialXGraph(mid, 3, uv0, uv1, uint(max(prim, 0))).x *
             ii.tint.a;
@@ -1685,7 +1717,7 @@ vec3 approximatePrimaryLayerColor(uint iid, int prim, vec2 bc, bool front,
       emission = lrt(mid, 8u).rgb * lrt(mid, 8u).w;
     }
     uint face = uint(max(prim, 0));
-    uint gb = mid * 1395u;
+    uint gb = mid * GRAPH_FLOATS;
     if (gb + 9u < uint(graphRows.length())) {
       if (graphRows[gb + 1u] >= 0.0)
         base = evalMaterialXGraph(mid, 0, uv0, uv1, face).rgb;
@@ -1863,7 +1895,8 @@ float primaryLayerTransmissionWeight(uint iid, int prim, bool front, vec2 bc) {
   float transmission = clamp(lrt(mid, 2u).w, 0.0, 1.0);
   float authoredOpacity = lrt(mid, 12u).w > 0.5
                               ? lrt(mid, 9u).w : mat(mid, 0u).a;
-  if (max(lrt(mid, 10u).w, 1.0) > 1.01 && authoredOpacity < 0.999) {
+  if (max(lrt(mid, 10u).w, 1.0) > 1.01 && authoredOpacity < 0.999 &&
+      !(matTexParams[mid * 155u + 139u] > 0.125)) {
     float mode = 0.0;
     float opacity = materialOpacityAtHit(iid, prim, bc, front, mode);
     if (mode > 1.5) transmission = max(transmission, 1.0 - opacity);
@@ -2151,6 +2184,17 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
                        vec3(matTexParams[pb + 40u], matTexParams[pb + 41u],
                             matTexParams[pb + 42u]);
   s.base *= baseTexFactor;
+  // displayColor multiplies the base of non-OpenPBR materials, as in the HIP/
+  // CUDA kernel (rt_scene_build keeps it in `cols`) and the raster shaders.
+  // Unbound displayColor gprims get the white "displayColorFallback" material,
+  // so without this they shaded white regardless of their colour:
+  // StandardShaderBall's 0.502 light backplanes made the room ~9% too bright.
+  // An OpenPBR record below replaces s.base and ignores it, as in HIP.
+  if (md.vtxColorAddr != 0ul) {
+    Cols dcb = Cols(md.vtxColorAddr);
+    s.base *= fetchCol(dcb, i0).rgb * w0 + fetchCol(dcb, i1).rgb * bc.x +
+              fetchCol(dcb, i2).rgb * bc.y;
+  }
   s.metallic = clamp(mat(mid, 1u).x, 0.0, 1.0);
   s.roughness = clamp(mat(mid, 1u).y, 0.02, 1.0);
   s.emission = max(mat(mid, 2u).rgb, vec3(0.0));
@@ -2169,7 +2213,7 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
     s.subsurfaceColor = max(lrt(mid, 4u).rgb, vec3(0.0));
     s.subsurface = clamp(lrt(mid, 4u).w, 0.0, 1.0);
     s.subsurfaceRadius = max(lrt(mid, 5u).rgb * lrt(mid, 5u).w,
-                             vec3(1.0e-5));
+                             vec3(0.0));
     s.coatColor = max(lrt(mid, 6u).rgb, vec3(0.0));
     s.coatWeight = clamp(lrt(mid, 6u).w, 0.0, 1.0);
     s.sheenColor = max(lrt(mid, 7u).rgb, vec3(0.0));
@@ -2196,17 +2240,17 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
     s.volumeDensity = max(lrt(mid, 18u).w, 0.0);
     s.volumeEmission = max(lrt(mid, 19u).rgb * lrt(mid, 19u).w, vec3(0.0));
   }
-  uint gb = mid * 1395u, face = uint(max(prim, 0));
+  uint gb = mid * GRAPH_FLOATS, face = uint(max(prim, 0));
 #if LUSDVIEW_RT_DISABLE_MTLX
 #define readPtGraph(route) evalMaterialXGraph(mid, route, uv0, uv1, face)
 #else
-  vec4 graphValues[64];
+  vec4 graphValues[GRAPH_NODES];
   int graphCount = evalMaterialXGraphNodes(
       mid, uv0, uv1, face, s.n, s.p, viewDir, pc.context.x, pc.context.y,
       md, i0, i1, i2, bc, graphValues);
 #define readPtGraph(route) materialXGraphRoute(gb, route, graphCount, graphValues)
 #endif
-  if (gb + 49u < uint(graphRows.length())) {
+  if (gb + uint(GRAPH_OUTPUTS) < uint(graphRows.length())) {
     if (graphRows[gb + 1u] >= 0.0)
       s.base = max(readPtGraph(0).rgb, vec3(0.0));
     if (graphRows[gb + 2u] >= 0.0)
@@ -2236,7 +2280,7 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
       s.subsurfaceRadius = max(
           readPtGraph(8).rgb *
               max(lrt(mid, 5u).w, 0.0),
-          vec3(1.0e-5));
+          vec3(0.0));
     if (graphRows[gb + 10u] >= 0.0)
       s.specularWeight = clamp(readPtGraph(9).x,
                                0.0, 1.0);
@@ -2307,7 +2351,7 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
   }
   if (gb + 6u < uint(graphRows.length()) && graphRows[gb + 6u] >= 0.0) {
     int normalNode = int(graphRows[gb + 6u]);
-    uint normalOffset = gb + 51u + uint(normalNode) * 21u;
+    uint normalOffset = gb + GRAPH_HEADER + uint(normalNode) * GRAPH_NODE;
     tangentNormal = readPtGraph(5).xyz;
     if (normalNode < int(graphRows[gb]) && int(graphRows[normalOffset]) == 3)
       tangentNormal = tangentNormal * 2.0 - 1.0;
@@ -2343,11 +2387,14 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
                                                 resolvedMode);
   float authoredOpacity = lrt(mid, 12u).w > 0.5
                               ? lrt(mid, 9u).w : mat(mid, 0u).a;
-  if (resolvedMode > 1.5 && s.ior > 1.01 && authoredOpacity < 0.999)
+  // PreviewSurface convention only: OpenPBR geometry_opacity is coverage
+  // (matTexParams[139] > 0.125 marks an authored OpenPBR surface).
+  if (resolvedMode > 1.5 && s.ior > 1.01 && authoredOpacity < 0.999 &&
+      !(matTexParams[pb + 139u] > 0.125))
     s.transmission = max(s.transmission, 1.0 - resolvedOpacity);
   {
     float coatDarkening = clamp(lrt(mid, 17u).z, 0.0, 1.0);
-    if (gb + 49u < uint(graphRows.length()) && graphRows[gb + 48u] >= 0.0)
+    if (gb + uint(GRAPH_OUTPUTS) < uint(graphRows.length()) && graphRows[gb + 48u] >= 0.0)
       coatDarkening = clamp(readPtGraph(47).x, 0.0, 1.0);
     s.coatDark = ptCoatDarkening(s.base, s.subsurfaceColor, s.subsurface, s.metallic,
                               s.specularWeight, s.coatIor, s.coatWeight * coatDarkening);
@@ -2429,6 +2476,32 @@ vec3 ptSampleGgx(vec3 n, vec3 v, float roughness, float anisotropy,
   return normalize(l);
 }
 
+// Subsurface entry direction as in Cycles' Random Walk: refract the incoming
+// ray through a GGX microfacet (alpha = roughness^2). The IOR is the
+// Principled/OpenPBR one after the specular_weight adjustment (F0 scaled by
+// specular_weight, clamped to [1.01, 3.8]), as Cycles does; only the direction
+// is modelled, the weight is unchanged. Falls back to a cosine direction.
+vec3 ptSssEntryDir(vec3 n, vec3 ng, vec3 wi, float rough, float ior, float specW,
+          inout uint seed) {
+  float r = (ior - 1.0) / (ior + 1.0);
+  float s = sqrt(clamp(r * r * max(specW, 0.0), 0.0, 0.99));
+  float eta = 1.0 / clamp((1.0 + s) / (1.0 - s), 1.01, 3.8);
+  vec3 d;
+  if (dot(n, wi) > 0.0) {
+    float pdf;
+    vec3 refl = ptSampleGgx(n, wi, rough, 0.0, 0.0, seed, pdf);
+    vec3 h = normalize(refl + wi);
+    float c = dot(h, wi), k = 1.0 - eta * eta * (1.0 - c * c);
+    d = (c > 0.0 && k > 0.0) ? normalize(h * (eta * c - sqrt(k)) - wi * eta)
+                             : ptCosineDirection(-n, seed);
+  } else {
+    d = ptCosineDirection(-n, seed);
+  }
+  if (dot(d, ng) >= 0.0) d = ptCosineDirection(-ng, seed);
+  return d;
+}
+
+
 float ptGgxDirectionPdf(vec3 n, vec3 v, vec3 l, float roughness,
                         float anisotropy, float rotation) {
   if (dot(n, l) <= 0.0) return 0.0;
@@ -2454,6 +2527,26 @@ vec3 ptFresnelBase(float c, vec3 f0, float specW, float metal) {
 // OpenPBR coat directional albedo with Turquin compensation (LightRT
 // coat_substrate_attenuation): albedo = (a f0 + b) comp. The coat lobe is scaled
 // by comp and the base by 1 - coatWeight albedo.
+// OpenPBR base-layer Fresnel (HIP ptFresnelOpenPbr): specular_weight scales
+// F0 and the dielectric part is the exact Fresnel of the effective IOR
+// (1+sqrt F0')/(1-sqrt F0'), which still reaches 1 at grazing. Metals keep
+// Schlick to the base colour; thin film keeps the fitted Schlick path.
+// OpenPBR metal Fresnel: Hoffman F82-tint generalized Schlick (as LightRT's
+// materialx_schlick, exponent 5, F90 = 1); specular_color is the tint at mu=1/7.
+vec3 ptFresnelF82(float c, vec3 f0, vec3 tint) {
+  float x = clamp(c, 0.0, 1.0), om = 1.0 - x, p = pow(om, 5.0), dip = x * p * om;
+  return f0 + (vec3(1.0) - f0) * p -
+         (f0 + (vec3(1.0) - f0) * 0.4626644) * (vec3(1.0) - tint) * 17.6513846 * dip;
+}
+vec3 ptFresnelOpenPbr(float c, vec3 f0, PtSurface s) {
+  if (s.thinFilmWeight > 0.0 && s.thinFilmThickness > 0.0)
+    return ptFresnelBase(c, f0, s.specularWeight, s.metallic);
+  float r = (s.ior - 1.0) / (s.ior + 1.0);
+  float fd = clamp(r * r * max(s.specularWeight, 0.0), 0.0, 0.99999), rt = sqrt(fd);
+  float fdi = rt > 1.0e-6 ? fresnelDielectric(c, 1.0, (1.0 + rt) / (1.0 - rt)) : 0.0;
+  float mt = clamp(s.metallic, 0.0, 1.0);
+  return mix(s.specularColor * fdi, ptFresnelF82(c, s.base, s.specularColor), mt);
+}
 vec3 ptCoatComp(float nv, float rough, vec3 f0, out vec3 albedo) {
   float x = clamp(nv, 0.0, 1.0), y = max(rough * rough, 0.002), x2 = x * x, y2 = y * y;
   float r0 = .1003 - .6303 * x + 9.748 * y - 2.038 * x * y + 29.34 * x2 - 8.245 * y2 - 26.44 * x2 * y + 19.99 * x * y2 - 5.448 * x2 * y2;
@@ -2476,7 +2569,7 @@ vec3 ptEvaluateReflection(PtSurface s, vec3 v, vec3 l,
   if (nl <= 0.0) { pdf = 0.0; return vec3(0.0); }
   vec3 h = normalize(v + l);
   float nh = max(dot(s.n, h), 0.0), vh = max(dot(v, h), 0.0);
-  vec3 F = ptFresnelBase(vh, f0, s.specularWeight, s.metallic);
+  vec3 F = ptFresnelOpenPbr(vh, f0, s);
   vec3 t, b; ptRotatedBasis(s.n, s.anisotropyRotation, t, b);
   vec3 glossy = F * ggxDAniso(nh, dot(h, t), dot(h, b), s.roughness,
                               s.anisotropy) *
@@ -2512,7 +2605,7 @@ vec3 ptEvaluateReflection(PtSurface s, vec3 v, vec3 l,
   // diffuse base sits under the specular layer (1 - F(view)); the sheen attenuates
   // what lies below it by its directional albedo; the coat attenuates the whole
   // base by 1 - coatWeight F_coat(view).
-  vec3 Fv = ptFresnelBase(nv, f0, s.specularWeight, s.metallic);
+  vec3 Fv = ptFresnelOpenPbr(nv, f0, s);
   float sheenAlb = (0.5 + 0.5 * s.sheenRoughness) / 21.0;
   vec3 sheenAtt = vec3(1.0) - min(sheenCoefficient * sheenAlb, vec3(1.0));
   vec3 base = (vec3(1.0) - Fv) * sheenAtt * diffuseCoefficient /
@@ -2578,9 +2671,10 @@ vec3 ptEnvironment(vec3 d, bool cameraRay) {
 // Analytic area lights are not in the geometry acceleration structure. A
 // delta reflection or refraction must still be able to see their emitting
 // surfaces. Non-delta paths use explicit light sampling instead.
-bool ptDeltaAreaLight(vec3 origin, vec3 direction, float maxT, uint lightMask,
-                      out vec3 emission, out float lightT) {
+bool ptDeltaAreaLightIdx(vec3 origin, vec3 direction, float maxT, uint lightMask,
+                         out vec3 emission, out float lightT, out int lightIndex) {
   bool found = false;
+  lightIndex = -1;
   uint count = uint(lightRows.length()) / RT_LIGHT_ROWS;
   for (uint li = 0u; li < count; ++li) {
     int type = int(light(li, 0u).x + 0.5);
@@ -2617,9 +2711,16 @@ bool ptDeltaAreaLight(vec3 origin, vec3 direction, float maxT, uint lightMask,
     maxT = t;
     lightT = t;
     emission = max(light(li, 3u).rgb, vec3(0.0)) * shape;
+    lightIndex = int(li);
     found = true;
   }
   return found;
+}
+
+bool ptDeltaAreaLight(vec3 origin, vec3 direction, float maxT, uint lightMask,
+                      out vec3 emission, out float lightT) {
+  int ignored;
+  return ptDeltaAreaLightIdx(origin, direction, maxT, lightMask, emission, lightT, ignored);
 }
 
 vec3 ptEnvironmentCellDirection(int cell, vec2 jitter) {
@@ -2706,12 +2807,15 @@ vec3 ptShadowVisibility(PtSurface s, vec3 direction, float maxT,
       float authoredOpacity = mid != 0xffffffffu
           ? (lrt(mid, 12u).w > 0.5 ? lrt(mid, 9u).w : mat(mid, 0u).a)
           : 1.0;
-      if (ior > 1.01 && authoredOpacity < 0.999)
+      if (ior > 1.01 && authoredOpacity < 0.999 &&
+          !(mid != 0xffffffffu && matTexParams[mid * 155u + 139u] > 0.125))
         transmission = max(transmission, 1.0 - alpha);
-      vec3 tint = mid != 0xffffffffu
-          ? max(lrt(mid, 2u).rgb, vec3(0.0)) : vec3(1.0);
-      float f0 = pow((ior - 1.0) / max(ior + 1.0, 1.0e-5), 2.0);
-      visibility *= mix(vec3(1.0 - alpha), tint * (1.0 - f0), transmission);
+      // Refractive transmission occludes light sampling, as in the HIP/CUDA
+      // kernel (traverseCutout): the BSDF path already carries light through
+      // the refraction, so tinting the shadow ray through it counted that
+      // light twice (StandardShaderBall glass +14% vs HIP and Cycles).
+      if (transmission > 1.0e-3) return vec3(0.0);
+      visibility *= vec3(1.0 - alpha);
       if (max(max(visibility.r, visibility.g), visibility.b) < 1.0e-3)
         return vec3(0.0);
       continue;
@@ -2721,7 +2825,16 @@ vec3 ptShadowVisibility(PtSurface s, vec3 direction, float maxT,
   return vec3(0.0);  // conservative overflow: never leak light
 }
 
-vec3 ptSampleDirect(PtSurface s, uint iid, vec3 viewDir, inout uint seed) {
+// MIS with BSDF-sampled hits (raytracer_kernel_src.txt mirrors this): for a
+// disk/rect light, when `allowDefer`, the contribution is returned through
+// `deferred` (unweighted) with its solid-angle light pdf, to be weighted once
+// the caller knows the lobe probabilities. `eligibleOut` is the selection
+// normalizer the BSDF-hit side needs.
+vec3 ptSampleDirect(PtSurface s, uint iid, vec3 viewDir, inout uint seed,
+                    bool allowDefer, out bool deferred, out vec3 deferredDir,
+                    out float deferredLightPdf, out float eligibleOut) {
+  deferred = false; deferredDir = vec3(0.0, 0.0, 1.0);
+  deferredLightPdf = 0.0; eligibleOut = 0.0;
   uint count = uint(lightRows.length()) / RT_LIGHT_ROWS;
   if (count == 0u) return vec3(0.0);
   // Sample only authored lights that can contribute to this instance. Dome
@@ -2745,6 +2858,7 @@ vec3 ptSampleDirect(PtSurface s, uint iid, vec3 viewDir, inout uint seed) {
     }
   }
   if (eligiblePower <= 0.0) return vec3(0.0);
+  eligibleOut = eligiblePower;
   int lightType = int(light(li, 0u).x + 0.5);
   float lightArea = light(li, 5u).w > 1.0e-7 ? light(li, 5u).w : 1.0;
   float selectedPower = ptLuminance(light(li, 3u).rgb) * lightArea;
@@ -2824,9 +2938,16 @@ vec3 ptSampleDirect(PtSurface s, uint iid, vec3 viewDir, inout uint seed) {
                                    0.0, 0.0, 0.0, ignoredPdf);
   float areaFactor = lightType >= 1 && lightType <= 4
                          ? max(light(li, 5u).w, 1.0e-7) : 1.0;
-  return visibility * brdf * light(li, 3u).rgb *
+  vec3 contribution = visibility * brdf * light(li, 3u).rgb *
          (attenuation * areaFactor * emitterCosine * shape * nl /
           max(selectionPdf, 1.0e-8));
+  if (allowDefer && (lightType == 2 || lightType == 3)) {
+    deferred = true;
+    deferredDir = toLight;
+    deferredLightPdf = selectionPdf /
+        (max(attenuation, 1.0e-30) * areaFactor * max(emitterCosine, 1.0e-6));
+  }
+  return contribution;
 }
 
 vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
@@ -2834,12 +2955,15 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
   vec3 radiance = vec3(0.0), throughput = vec3(1.0);
   uint subsurfaceEvents = 0u;
   uint transparentEvents = 0u;
-  bool inSubsurface = false;
-  vec3 subsurfaceSigma = vec3(1.0), subsurfaceAlbedo = vec3(1.0);
+  bool inSubsurface = false, sssExitLambert = false;
+  vec3 subsurfaceSigma = vec3(0.0), subsurfaceAlbedo = vec3(1.0);
+  vec3 subsurfaceW = vec3(1.0), subsurfaceColorX = vec3(1.0);
   float subsurfaceG = 0.0;
   float previousBsdfPdf = 0.0, previousEnvironmentPdf = 0.0;
   bool previousDelta = true;
   uint previousLightMask = 0xffffffffu;
+  // MIS for disk/rect lights: the previous vertex's light-selection normalizer.
+  float previousEligiblePower = 0.0;
   float mediumIor[8]; vec3 mediumSigma[8]; vec3 mediumEmission[8];
   int mediumInstance[8]; int mediumDepth = 0; int heroChannel = -1;
   mediumIor[0] = 1.0; mediumSigma[0] = vec3(0.0);
@@ -2872,7 +2996,24 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
         throughput *= segmentTr;
       }
       radiance += throughput * lightEmission;
-      break;
+      // Lights do not occlude: continue to the surface behind the light.
+      // Inside a medium the segment transmittance was just applied, so stop.
+      if (mediumDepth > 0) break;
+    } else if (bounce > 0u && !previousDelta && !inSubsurface && mediumDepth == 0 &&
+               previousEligiblePower > 0.0 && previousBsdfPdf > 0.0) {
+      // Near-mirror reflections of area lights: count the BSDF-sampled hit
+      // with the power heuristic against the light pdf the previous vertex
+      // used (its light-sampled side is weighted to match). No occlusion.
+      int hitLight;
+      if (ptDeltaAreaLightIdx(ro, rd, hitT, previousLightMask, lightEmission,
+                              lightT, hitLight) && hitLight >= 0) {
+        uint hl = uint(hitLight);
+        float area = light(hl, 5u).w > 1.0e-7 ? light(hl, 5u).w : 1.0;
+        float cosE = max(-dot(rd, normalize(light(hl, 2u).xyz)), 1.0e-6);
+        float selectPdf = ptLuminance(light(hl, 3u).rgb) * area / previousEligiblePower;
+        float lightPdf = selectPdf * lightT * lightT / (area * cosE);
+        radiance += throughput * lightEmission * ptPowerHeuristic(previousBsdfPdf, lightPdf);
+      }
     }
     if (!hitSurface) {
       if (gsId >= 0) {
@@ -2918,7 +3059,9 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
                    ? lrt(alphaMid, 9u).w : mat(alphaMid, 0u).a);
         bool dielectricBlend = explicitTransmission > 1.0e-4 ||
                                (materialIor > 1.01 &&
-                                authoredOpacity < 0.999);
+                                authoredOpacity < 0.999 &&
+                                !(alphaMid != 0xffffffffu &&
+                                  matTexParams[alphaMid * 155u + 139u] > 0.125));
         if (!dielectricBlend && opacity < 1.0 && rnd(seed) >= opacity) {
           ro += rd * (hitT + 1.0e-4);
           ++transparentEvents;
@@ -2930,31 +3073,85 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
     // Boundary-aware analog random walk. The sampled exponential free flight
     // already accounts for extinction, so applying Beer attenuation here
     // would count extinction twice and turn high-albedo SSS materials black.
+    // Per-channel (spectral) walk, as the HIP kernel: pick a channel by its
+    // current weight, sample its free path, weight every active channel by
+    // its own transport over the mixture density. Zero-radius channels
+    // (sigma 0) were split off at the entry. Walk steps do not consume path
+    // depth; past the event budget the walk leaves through the boundary
+    // ahead with its weights unchanged.
     if (inSubsurface) {
-      float majorant = max(max(subsurfaceSigma.x, subsurfaceSigma.y),
-                           max(subsurfaceSigma.z, 1.0e-5));
-      float flight = -log(max(1.0e-7, 1.0 - rnd(seed))) / majorant;
-      if (flight < hitT && subsurfaceEvents < maxSubsurfaceEvents &&
-          bounce + 2u < maxDepth) {
-        throughput *= subsurfaceAlbedo;
+      vec3 act = vec3(greaterThan(subsurfaceSigma, vec3(0.0)));
+      float wsum = dot(subsurfaceW, act);
+      if (!(wsum > 0.0)) break;
+      float up = rnd(seed) * wsum, stk;
+      if (act.x > 0.0 && up < subsurfaceW.x) stk = subsurfaceSigma.x;
+      else {
+        if (act.x > 0.0) up -= subsurfaceW.x;
+        stk = (act.y > 0.0 && (up < subsurfaceW.y || act.z <= 0.0))
+                  ? subsurfaceSigma.y : subsurfaceSigma.z;
+      }
+      float flight = -log(max(1.0e-7, 1.0 - rnd(seed))) / max(stk, 1.0e-5);
+      bool capped = flight < hitT && subsurfaceEvents >= maxSubsurfaceEvents;
+      bool scatter = flight < hitT && !capped;
+      if (!capped) {
+        float d = scatter ? flight : hitT;
+        vec3 e = exp(-subsurfaceSigma * d);
+        if (scatter) e *= subsurfaceSigma;
+        float den = dot(subsurfaceW * e, act) / wsum;
+        if (!(den > 0.0)) break;
+        vec3 g = scatter ? subsurfaceAlbedo * e : e;
+        subsurfaceW = mix(subsurfaceW, subsurfaceW * g / den, act);
+      }
+      if (scatter) {
         ro += rd * flight;
         rd = ptSampleHg(rd, subsurfaceG, seed);
         ++subsurfaceEvents;
+        --bounce;
         continue;
       }
-      ro += rd * (hitT + 1.0e-4);
+      throughput *= mix(subsurfaceColorX, subsurfaceW, act);
       inSubsurface = false;
+      if (!hitSurface) break;
+      // Leave through a white Lambertian about the exit face's outward normal,
+      // as the compute-BVH and Slang tracers (and Cycles) do; a straight exit
+      // never saw delta lights. Re-trace the exit point from just outside so
+      // the regular surface path shades it (flagged below): a second inlined
+      // resolve/light-sampling site made the full shader fault on NVIDIA.
+      ro += rd * (hitT + 1.0e-3); rd = -rd;
+      sssExitLambert = true;
+      previousDelta = false; previousEligiblePower = 0.0;
+      --bounce;
       continue;
     }
     PtSurface s;
     resolvePtSurface(iid, prim, bc, front, o2w, -rd, s);
+    if (sssExitLambert) {
+      sssExitLambert = false;
+      vec3 no = dot(s.ng, rd) < 0.0 ? s.ng : -s.ng;
+      s.n = no; s.ng = no; s.coatN = no;
+      s.base = vec3(1.0); s.metallic = 0.0; s.roughness = 1.0;
+      s.transmission = 0.0; s.subsurface = 0.0; s.specularWeight = 0.0;
+      s.coatWeight = 0.0; s.sheenWeight = 0.0; s.thinFilmWeight = 0.0;
+      s.coatDark = vec3(1.0); s.emission = vec3(0.0);
+    }
     radiance += throughput * s.emission;
     bool dielectricDelta = s.transmission > 0.999 && s.metallic < 0.001 &&
                            s.roughness <= 0.021 && s.coatWeight <= 0.0;
     // A delta interface is evaluated by its sampled ray, including analytic
     // emitters. Sampling its finite-width GGX approximation here would count
     // the same reflection a second time.
-    if (!dielectricDelta) radiance += throughput * ptSampleDirect(s, iid, -rd, seed);
+    bool neeMisPending = false; vec3 neeMisDir; float neeMisLightPdf = 0.0;
+    vec3 neeMisC = vec3(0.0);
+    previousEligiblePower = 0.0;
+    if (!dielectricDelta) {
+      // The BSDF side can only find disk/rect lights on a traced next segment
+      // outside media; elsewhere the light-sampled side keeps full weight.
+      bool allowDefer = bounce + 1u < maxDepth && mediumDepth == 0 && !inSubsurface;
+      vec3 direct = ptSampleDirect(s, iid, -rd, seed, allowDefer, neeMisPending,
+                                   neeMisDir, neeMisLightPdf, previousEligiblePower);
+      if (neeMisPending) neeMisC = throughput * direct;
+      else radiance += throughput * direct;
+    }
     float dielectricF0 = pow((s.ior - 1.0) / (s.ior + 1.0), 2.0);
     vec3 dielectric = s.specularColor * dielectricF0 * s.specularWeight;
     vec3 f0 = mix(dielectric, s.base, s.metallic);
@@ -2988,7 +3185,9 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
     // OpenPBR subsurface_color is observed multiple-scatter reflectance. It is
     // converted to collision albedo when the random walk begins, so do not
     // multiply it again at the interface.
-    vec3 subsurfaceCoefficient = (vec3(1.0) - interfaceF) * vec3(
+    // Subsurface sits under the specular layer like the diffuse base.
+    vec3 subsurfaceCoefficient =
+        (vec3(1.0) - ptFresnelOpenPbr(max(dot(s.n, -rd), 0.0), f0, s)) * vec3(
         (subsurfaceEvents < maxSubsurfaceEvents ? s.subsurface : 0.0) *
         (1.0 - s.metallic) * (1.0 - s.transmission));
     float coatF0 = pow((s.coatIor - 1.0) / (s.coatIor + 1.0), 2.0);
@@ -3005,10 +3204,19 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
     float coatEnergy = ptLuminance(coatCoefficient);
     float energySum = diffuseEnergy + transmissionEnergy + subsurfaceEnergy +
                       glossyEnergy + coatEnergy;
-    if (energySum <= 1.0e-7) break;
+    if (energySum <= 1.0e-7) { if (neeMisPending) radiance += neeMisC; break; }
     float diffuseProbability = diffuseEnergy / energySum;
     float glossyProbability = dielectricDelta ? 0.0 : glossyEnergy / energySum;
     float coatProbability = coatEnergy / energySum;
+    if (neeMisPending) {
+      // Same mixture pdf the reflection sampler below assigns to neeMisDir.
+      float bsdfPdf = 0.0;
+      ptEvaluateReflection(s, -rd, neeMisDir, diffuseCoefficient, f0,
+                           sheenCoefficient, coatF0Color, s.coatWeight,
+                           diffuseProbability, glossyProbability,
+                           coatProbability, bsdfPdf);
+      radiance += neeMisC * ptPowerHeuristic(neeMisLightPdf, bsdfPdf);
+    }
 
     // Explicit environment next-event sampling from a luminance-weighted,
     // equal-solid-angle z/phi distribution. The coarse 32-cell CDF follows
@@ -3091,27 +3299,49 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
     } else if ((choose -= subsurfaceEnergy) < 0.0) {
       float probability = subsurfaceEnergy / energySum;
       weight = subsurfaceCoefficient / max(probability, 1.0e-6);
-      float radius = max(s.subsurfaceRadius.x,
-                         max(s.subsurfaceRadius.y, s.subsurfaceRadius.z));
-      subsurfaceSigma = vec3(1.0 / max(radius, 1.0e-5));
+      float rmax = max(s.subsurfaceRadius.x,
+                       max(s.subsurfaceRadius.y, s.subsurfaceRadius.z));
+      bvec3 walked = bvec3(s.subsurfaceRadius.x > 1.0e-7 && s.subsurfaceRadius.x > 1.0e-4 * rmax,
+                           s.subsurfaceRadius.y > 1.0e-7 && s.subsurfaceRadius.y > 1.0e-4 * rmax,
+                           s.subsurfaceRadius.z > 1.0e-7 && s.subsurfaceRadius.z > 1.0e-4 * rmax);
+      subsurfaceSigma = mix(vec3(0.0), vec3(1.0) / max(s.subsurfaceRadius, vec3(1.0e-30)),
+                            vec3(walked));
+      subsurfaceW = vec3(1.0);
+      subsurfaceColorX = s.subsurfaceColor;
       vec3 color = clamp(s.subsurfaceColor, vec3(0.0), vec3(0.999999));
       vec3 similarity = vec3(4.09712) + vec3(4.20863) * color -
           sqrt(vec3(9.59217) + vec3(41.6808) * color +
                vec3(17.7126) * color * color);
       vec3 similarity2 = similarity * similarity;
-      float scatterG = clamp(s.subsurfaceAnisotropy +
-                                 0.5 * s.subsurfaceScatterAnisotropy,
+      // standard_surface / OpenPBR names of the same HG g.
+      float scatterG = clamp(s.subsurfaceAnisotropy + s.subsurfaceScatterAnisotropy,
                              -0.95, 0.95);
       subsurfaceAlbedo = clamp((vec3(1.0) - similarity2) /
           max(vec3(1.0) - scatterG * similarity2, vec3(1.0e-6)),
           vec3(0.0), vec3(0.999999));
       subsurfaceG = scatterG;
-      ro = s.p - s.ng * 1.0e-4;
-      rd = ptCosineDirection(-s.n, seed);
       throughput *= max(weight, vec3(0.0));
-      inSubsurface = true;
       previousDelta = true;
       ++subsurfaceEvents;
+      {
+        // Zero-radius channels reflect as a diffuse of subsurface_color at the
+        // entry point: split them off stochastically (weights over the branch
+        // probability) instead of carrying them along another channel's walk.
+        vec3 act = vec3(walked);
+        float nact = act.x + act.y + act.z, qd = (3.0 - nact) / 3.0;
+        if (qd > 0.0 && rnd(seed) < qd) {
+          throughput *= (vec3(1.0) - act) * s.subsurfaceColor / qd;
+          ro = s.p + s.ng * 1.0e-4;
+          rd = ptCosineDirection(s.n, seed);
+          continue;
+        }
+        throughput *= act / (1.0 - qd);
+      }
+      // Start just under the geometric surface, heading inward.
+      ro = s.p - s.ng * 1.0e-5;
+      rd = ptSssEntryDir(s.n, s.ng, -rd, s.roughness, s.ior, s.specularWeight,
+                         seed);
+      inSubsurface = true;
       continue;
     } else if ((choose -= coatEnergy) < 0.0) {
       float pdf;
@@ -3647,7 +3877,7 @@ void main() {
       }
 
 #if !LUSDVIEW_RT_FAST_MATERIAL
-      uint graphBase = mid * 1395u;
+      uint graphBase = mid * GRAPH_FLOATS;
       if (graphBase + 20u < uint(graphRows.length())) {
         if (graphRows[graphBase + 1u] >= 0.0)
           base = evalMaterialXGraph(mid, 0, uv0h, uv1h, sourceFace).rgb;
@@ -4215,7 +4445,7 @@ void main() {
       }
     }
     if (hasMaterial(ii) && mid != 0xffffffffu) {
-      uint gb = mid * 1395u;
+      uint gb = mid * GRAPH_FLOATS;
       if (gb + 9u < uint(graphRows.length())) {
         if (graphRows[gb + 1u] >= 0.0)
           base = evalMaterialXGraph(uint(mid), 0, uv0h, uv1h, sourceFace).rgb;
