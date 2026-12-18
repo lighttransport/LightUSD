@@ -27,15 +27,16 @@ This proposal introduces spectral data support for USD, enabling physically-base
 | Item | Source | State |
 |------|--------|-------|
 | `wavelength:*` attribute values (`float2[]`, `float[]`, `asset`) | reader | Load and round-trip. Checked with `lusdcat` |
-| Metadata `unitForWavelength`, `iorInterpolation`, `illuminantPreset` | reader | Preserved, with a "unknown metadata" warning; not registered |
+| Metadata `unitForWavelength`, `iorInterpolation`, `illuminantPreset`, `colorTemperature` | reader | Preserved verbatim; no "unknown metadata" warning (`ascii-parser-utils.cc`, `ascii-parser-metadata.cc`) |
 | CIE illuminant SPDs A, D50, D65, E, F1, F2, F7, F11 | `src/spectral/lte_illuminants.inc` | Implemented: 380-780 nm, 5 nm, from the CIE tables (`scripts/gen-lte-illuminants.py`) |
 | Blackbody preset | `lte_blackbody_eval` | Implemented |
 | Sellmeier IOR | `lte_sellmeier_ior` | Implemented, tested against BK7 |
 | `spectrum8` encode/decode | `lte_spectrum8_*` | Implemented; 0.0127 mean absolute reflectance error on the 24 ColorChecker patches |
 | Tydra `SpectralEmission::evaluate` presets | `src/legacy/tydra/render-data-pprint.cc` | Uses the tables (compiles; not exercised by a test) |
-| Tydra `SpectralData` cubic interpolation | same | Zero-tangent Hermite, differs from the Catmull-Rom of `lte_sampled_eval`; not yet unified |
-| Populating `spd_*` from a stage | Tydra | Not implemented |
-| Spectral EXR textures | `src/external/tinyexr` | Reader vendored and tested; not connected to material textures |
+| Tydra `SpectralData` cubic interpolation | same | Catmull-Rom shared with `lte_sampled_eval` (`CatmullRomAt`); compiles, not exercised by a test; `lte_sampled_eval` itself is tested to reproduce linear data |
+| `wavelength:emission` on lights | `src/legacy` reader, writer, Tydra | In the light attribute table and writer, so the existing `spectralEmission` -> `spd_emission` path sees stage data. Compile-checked only (`src/legacy` has no test target). Presets and `colorTemperature` metadata are not yet read into `SpectralEmission` |
+| Populating material `spd_reflectance` / `spd_ior` from a stage | Tydra | Not implemented |
+| Spectral EXR textures | `src/spectral/lte_spectral_image.{h,c}` | Loader to 8 coefficients per texel with bilinear filtering; tested on the 24 patch EXRs (`core_lte_spectral_image`). Not connected to the material texture binding |
 | Fluorescence | | Specified below; not implemented |
 
 ## Stage/Layer Metadata
@@ -269,9 +270,9 @@ increase for `Phi <= 1`, but the per-wavelength albedo bound no longer holds.
 ## Future Work
 
 - Spectral textures from several single-channel images (UDIM-like patterns)
-- Register the metadata keys so readers stop warning; or move them to `customData`
-- Unify the Tydra `SpectralData` cubic interpolation with `lte_sampled_eval`
-- Populate `spd_*` in Tydra from a stage, and read `colorTemperature`
+- Populate material `spd_reflectance` / `spd_ior` in Tydra from a stage; read `illuminantPreset` and `colorTemperature` into `SpectralEmission`
+- Bind `wavelength:reflectance:texture` to `lte_spectral_texture` in the material texture path
+- Port `src/spectral` and its tests to `lightusd/dev`
 
 ## References
 
