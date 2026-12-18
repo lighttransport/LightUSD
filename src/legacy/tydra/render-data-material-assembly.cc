@@ -773,6 +773,10 @@ bool RenderSceneConverter::ConvertMaterial(const RenderSceneConverterEnv &env,
         PUSH_ERROR_AND_RETURN(fmt::format(
             "Failed to convert OpenPBRSurface : {}", surfacePath.prim_part()));
       }
+      ReadSpectralMaterialProps(
+          material.props,
+          openpbr_shader.spd_reflectance.has_value() ? nullptr : &openpbr_shader.spd_reflectance,
+          openpbr_shader.spd_ior.has_value() ? nullptr : &openpbr_shader.spd_ior);
       rmat.openPBRShader = openpbr_shader;
     }
 

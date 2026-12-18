@@ -3814,6 +3814,8 @@ bool RenderSceneConverter::ConvertOpenPBRSurfaceShader(
     }
   }
 
+  ReadSpectralMaterialProps(shader.props, &rshader.spd_reflectance, &rshader.spd_ior);
+
   (*rshader_out) = rshader;
   return true;
 }

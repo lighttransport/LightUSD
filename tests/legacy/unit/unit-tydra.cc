@@ -3344,6 +3344,52 @@ def SphereLight "Samples"
   TEST_CHECK(seen == 3);
 }
 
+void tydra_material_spectral_convert_test(void) {
+  // Spectral data authored on the Material prim reaches the converted material through the whole
+  // converter (the shader has none).
+  const std::string usda = R"(#usda 1.0
+def Mesh "Quad" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+    rel material:binding = </Mat>
+}
+def Material "Mat"
+{
+    token outputs:surface.connect = </Mat/S.outputs:surface>
+    float2[] wavelength:reflectance = [(450, 0.2), (550, 0.4), (650, 0.9)]
+    def Shader "S"
+    {
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor = (0.5, 0.5, 0.5)
+        token outputs:surface
+    }
+}
+)";
+  Stage stage;
+  std::string warn, err;
+  TEST_CHECK(LoadUSDAFromMemory(reinterpret_cast<const uint8_t *>(usda.data()), usda.size(),
+                                "mat.usda", &stage, &warn, &err));
+  TEST_MSG("LoadUSDAFromMemory failed: %s", err.c_str());
+  lightusd::legacy::tydra::RenderSceneConverterEnv env(stage);
+  lightusd::legacy::tydra::RenderScene scene;
+  lightusd::legacy::tydra::RenderSceneConverter converter;
+  TEST_CHECK(converter.ConvertToRenderScene(env, &scene));
+  TEST_MSG("ConvertToRenderScene failed: %s", converter.GetError().c_str());
+  TEST_CHECK(scene.materials.size() == 1);
+  if (scene.materials.size() != 1) return;
+  TEST_CHECK(scene.materials[0].surfaceShader.has_value());
+  if (!scene.materials[0].surfaceShader.has_value()) return;
+  const auto &sh = scene.materials[0].surfaceShader.value();
+  TEST_CHECK(sh.hasSpectralReflectance());
+  if (sh.spd_reflectance.has_value()) {
+    TEST_CHECK(NearlyEqual(sh.spd_reflectance->evaluate(500.0f), 0.3f));
+  }
+}
+
 void tydra_geometry_light_validation_test(void) {
   auto make_mesh = []() {
     GeomMesh mesh;
