@@ -3252,7 +3252,10 @@ def Material "M"
     def Shader "S"
     {
         uniform token info:id = "UsdPreviewSurface"
-        float2[] wavelength:reflectance = [(450, 0.2), (550, 0.4), (650, 0.9)]
+        float2[] wavelength:reflectance = [(450, 0.2), (550, 0.4), (650, 0.9)] (
+            spectralTolerance = 0.25
+            spectralEncoding = "knots"
+        )
         float2[] wavelength:ior = [(1.03961212, 0.00600069867), (0.231792344, 0.0200179144), (1.01046945, 103.560653)] (
             iorInterpolation = "sellmeier"
             unitForWavelength = "micrometers"
@@ -3279,6 +3282,10 @@ def Material "M"
   if (!ps) return;
   lightusd::legacy::tydra::ReadSpectralMaterialProps(ps->props, &r, &n);
   TEST_CHECK(r.has_value() && r->samples.size() == 3);
+  if (r.has_value()) {
+    TEST_CHECK(std::fabs(r->tolerance - 0.25f) < 1e-6f);
+    TEST_CHECK(r->encoding == "knots");
+  }
   TEST_CHECK(n.has_value());
   if (n.has_value()) {
     TEST_CHECK(n->interpolation == lightusd::legacy::tydra::SpectralInterpolation::Sellmeier);

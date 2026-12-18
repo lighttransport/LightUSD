@@ -3556,6 +3556,12 @@ void ReadSpectralMaterialProps(const std::map<std::string, Property> &props,
     SpectralData d;
     if (ReadSpectralPairs(it->second, &d.samples, &d.interpolation, &d.unit, "") &&
         d.interpolation != SpectralInterpolation::Sellmeier) {
+      if (it->second.is_attribute()) {
+        const AttrMeta &metas = it->second.get_attribute().metas();
+        d.encoding = SpectralMetaString(metas, "spectralEncoding");
+        const std::string tol = SpectralMetaString(metas, "spectralTolerance");
+        if (!tol.empty()) d.tolerance = static_cast<float>(std::atof(tol.c_str()));
+      }
       *reflectance = std::move(d);
     }
   }

@@ -41,6 +41,8 @@ std::string FitText(const lightusd::legacy::tydra::SpectralData &d) {
   using lightusd::legacy::tydra::SpectralInterpolation;
   std::string t = "fit";
   char buf[64];
+  if (d.tolerance > 0.0f) { std::snprintf(buf, sizeof buf, " tol=%g", d.tolerance); t += buf; }
+  if (d.encoding == "cosine8" || d.encoding == "knots" || d.encoding == "auto") t += " enc=" + d.encoding;
   auto add = [&](float nm, float v) {
     std::snprintf(buf, sizeof buf, " %.4f:%.6f", nm, v);
     t += buf;
@@ -88,6 +90,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   int written = 0;
+  std::vector<std::string> tex_file(scene.materials.size());  // basename of each material's .spdtex
   for (size_t i = 0; i < scene.materials.size(); ++i) {
     const auto &m = scene.materials[i];
     if (!m.surfaceShader.has_value()) continue;
@@ -118,6 +121,12 @@ int main(int argc, char **argv) {
       return 1;
     }
     std::printf("%s: material %zu (%s) %d x %d\n", path.c_str(), i, m.name.c_str(), w, h);
+    {
+      const std::string p = path;
+      const size_t slash = p.find_last_of('/');
+      if (sh.spd_reflectance_texture.has_value() && sh.spd_reflectance_texture->has_data())
+        tex_file[i] = slash == std::string::npos ? p : p.substr(slash + 1);
+    }
     ++written;
   }
   // MaterialX document: sampled spectral inputs of every material.
@@ -130,11 +139,14 @@ int main(int argc, char **argv) {
       const auto &sh = m.surfaceShader.value();
       const bool refl = sh.spd_reflectance.has_value() && sh.spd_reflectance->has_data();
       const bool ior = sh.spd_ior.has_value() && sh.spd_ior->has_data();
-      if (!refl && !ior) continue;
+      const bool tex = !tex_file[i].empty();
+      if (!refl && !ior && !tex) continue;
       const std::string name = XmlName(m.name.empty() ? "material" + std::to_string(i) : m.name);
       mtlx += "  <lightbsdf_spectral_surface name=\"spd_" + name + "\" type=\"surfaceshader\">\n";
       char buf[256];
-      if (refl)
+      if (tex) {
+        mtlx += "    <input name=\"base_color\" type=\"spectrum8\" nodename=\"spd_" + name + "_tex\"/>\n";
+      } else if (refl)
         mtlx += "    <input name=\"base_color\" type=\"spectrum_curve\" value=\"" + FitText(*sh.spd_reflectance) + "\"/>\n";
       if (ior) {
         const auto &n = *sh.spd_ior;
@@ -150,6 +162,9 @@ int main(int argc, char **argv) {
       }
       mtlx += "  </lightbsdf_spectral_surface>\n  <surfacematerial name=\"" + name + "\" type=\"material\">"
               "<input name=\"surfaceshader\" type=\"surfaceshader\" nodename=\"spd_" + name + "\"/></surfacematerial>\n";
+      if (tex)
+        mtlx += "  <image name=\"spd_" + name + "_tex\" type=\"spectrum8\"><input name=\"file\" type=\"filename\" value=\"" +
+                tex_file[i] + "\"/></image>\n";
       ++nmat;
     }
     mtlx += "</materialx>\n";

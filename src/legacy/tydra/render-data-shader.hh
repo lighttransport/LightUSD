@@ -81,6 +81,10 @@ struct SpectralData {
   std::vector<vec2> samples;  ///< (wavelength, value) pairs
   SpectralInterpolation interpolation{SpectralInterpolation::Linear};
   WavelengthUnit unit{WavelengthUnit::Nanometers};
+  /// Attribute metadata `spectralTolerance` (CIEDE2000 budget for an adaptive encoding, 0 = renderer
+  /// default) and `spectralEncoding` ("auto", "cosine8" or "knots"; empty = auto).
+  float tolerance{0.0f};
+  std::string encoding;
 
   /// Check if spectral data is present
   bool has_data() const { return !samples.empty(); }
