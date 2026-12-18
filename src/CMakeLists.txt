@@ -897,6 +897,17 @@ if(LIGHTUSD_BUILD_TESTS)
     endif()
     add_test(NAME core_lte_spectral
       COMMAND test_lte_spectral ${CMAKE_CURRENT_SOURCE_DIR}/../tests/data/spectral)
+    add_executable(test_lte_spectral_image ../tests/core/test_lte_spectral_image.c
+      spectral/lte_spectral.c spectral/lte_spectral_image.c ${exr_test_sources})
+    target_include_directories(test_lte_spectral_image PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+      external/tinyexr/include external/tinyexr/src)
+    target_compile_definitions(test_lte_spectral_image PRIVATE EXR_NO_JPH EXR_NO_ZSTD)
+    set_target_properties(test_lte_spectral_image PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    if(UNIX)
+      target_link_libraries(test_lte_spectral_image PRIVATE m)
+    endif()
+    add_test(NAME core_lte_spectral_image
+      COMMAND test_lte_spectral_image ${CMAKE_CURRENT_SOURCE_DIR}/../tests/data/spectral)
     add_test(NAME core_exr_spectral
       COMMAND test_exr_spectral ${CMAKE_CURRENT_SOURCE_DIR}/../tests/data/spectral)
     add_executable(test_array_parser_c ../tests/core/test_array_parser_c.c)

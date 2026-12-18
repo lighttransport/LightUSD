@@ -42,6 +42,10 @@ int main(int argc, char **argv) {
   CHECK(near(lte_sampled_eval(p, 3, LTE_INTERP_HELD, 450), 0.0, 1e-6), "held");
   CHECK(near(lte_sampled_eval(p, 3, LTE_INTERP_CUBIC, 500), 1.0, 1e-6), "cubic hits samples");
   CHECK(lte_sampled_eval(p, 3, LTE_INTERP_LINEAR, 300) == 0.0f, "clamp low");
+  /* Catmull-Rom reproduces linear data on nonuniform samples */
+  const float lin[5][2] = {{400, 1.0f}, {430, 1.3f}, {500, 2.0f}, {520, 2.2f}, {700, 4.0f}};
+  for (float nm = 405; nm < 695; nm += 17)
+    CHECK(near(lte_sampled_eval(lin, 5, LTE_INTERP_CUBIC, nm), 1.0 + 0.01 * (nm - 400), 1e-4), "cubic linear at %g", nm);
   /* Flat 1 encodes to (1, 0, ...) and decodes to 1. */
   const float flat[2][2] = {{380, 1}, {780, 1}};
   float c8[8];

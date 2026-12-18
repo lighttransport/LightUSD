@@ -505,6 +505,29 @@ std::string to_string(WavelengthUnit unit) {
 // LTE SpectralAPI Evaluate Implementations
 // ============================================================================
 
+namespace {
+
+// Catmull-Rom on nonuniform samples, interval i (samples[i].x <= wl < samples[i+1].x). Tangents
+// come from the neighbouring samples, one-sided at the ends; the same formula as
+// lte_sampled_eval in src/spectral/lte_spectral.c.
+float CatmullRomAt(const std::vector<vec2> &s, size_t i, float wl) {
+  const float x0 = s[i][0], x1 = s[i + 1][0], y0 = s[i][1], y1 = s[i + 1][1];
+  const float h = x1 - x0;
+  if (!(h > 0.0f)) {
+    return y0;
+  }
+  const float t = (wl - x0) / h;
+  float m0 = i > 0 ? (y1 - s[i - 1][1]) / (x1 - s[i - 1][0]) : (y1 - y0) / h;
+  float m1 = i + 2 < s.size() ? (s[i + 2][1] - y0) / (s[i + 2][0] - x0) : (y1 - y0) / h;
+  m0 *= h;
+  m1 *= h;
+  const float t2 = t * t, t3 = t2 * t;
+  return (2 * t3 - 3 * t2 + 1) * y0 + (t3 - 2 * t2 + t) * m0 + (-2 * t3 + 3 * t2) * y1 +
+         (t3 - t2) * m1;
+}
+
+}  // namespace
+
 float SpectralData::evaluate(float wavelength) const {
   if (samples.empty()) {
     return 0.0f;
@@ -543,17 +566,8 @@ float SpectralData::evaluate(float wavelength) const {
       return v0 + t * (v1 - v0);
     }
 
-    case SpectralInterpolation::Cubic: {
-      // Simple cubic interpolation (Catmull-Rom style)
-      // For proper cubic, we'd need more samples
-      float t = (wl - wl0) / (wl1 - wl0);
-      float t2 = t * t;
-      float t3 = t2 * t;
-      // Hermite basis (simplified, assumes tangent = 0 at endpoints)
-      float h00 = 2.0f * t3 - 3.0f * t2 + 1.0f;
-      float h01 = -2.0f * t3 + 3.0f * t2;
-      return h00 * v0 + h01 * v1;
-    }
+    case SpectralInterpolation::Cubic:
+      return CatmullRomAt(samples, i, wl);
 
     case SpectralInterpolation::Sellmeier:
       // Sellmeier not applicable to generic spectral data
@@ -618,14 +632,8 @@ float SpectralIOR::evaluate(float wavelength_nm) const {
       return v0 + t * (v1 - v0);
     }
 
-    case SpectralInterpolation::Cubic: {
-      float t = (wl - wl0) / (wl1 - wl0);
-      float t2 = t * t;
-      float t3 = t2 * t;
-      float h00 = 2.0f * t3 - 3.0f * t2 + 1.0f;
-      float h01 = -2.0f * t3 + 3.0f * t2;
-      return h00 * v0 + h01 * v1;
-    }
+    case SpectralInterpolation::Cubic:
+      return CatmullRomAt(samples, i, wl);
 
     case SpectralInterpolation::Sellmeier:
       // Already handled above
@@ -688,14 +696,8 @@ float SpectralEmission::evaluate(float wavelength_nm) const {
       return v0 + t * (v1 - v0);
     }
 
-    case SpectralInterpolation::Cubic: {
-      float t = (wl - wl0) / (wl1 - wl0);
-      float t2 = t * t;
-      float t3 = t2 * t;
-      float h00 = 2.0f * t3 - 3.0f * t2 + 1.0f;
-      float h01 = -2.0f * t3 + 3.0f * t2;
-      return h00 * v0 + h01 * v1;
-    }
+    case SpectralInterpolation::Cubic:
+      return CatmullRomAt(samples, i, wl);
 
     case SpectralInterpolation::Sellmeier:
       // Not applicable to emission
