@@ -322,7 +322,7 @@ bool DecodeImageWUFF(const uint8_t *bytes, const size_t size,
   }
   std::vector<uint8_t> work(static_cast<size_t>(work_range.min_incl));
   status = decoder->decode_frame(
-      &output, &source, WUFFS_BASE__PIXEL_BLEND__SRC,
+      &output, &source, static_cast<wuffs_base__pixel_blend>(0) /* WUFFS_BASE__PIXEL_BLEND__SRC: the macro is a C cast (-Wold-style-cast) */,
       wuffs_base__make_slice_u8(work.data(), work.size()), nullptr);
   if (status.is_error()) {
     if (err) *err = std::string("WUFFS: image decode failed: ") +
@@ -438,7 +438,7 @@ static bool DecodePng8Wuffs(const uint8_t *bytes, size_t size, Image *image) {
   if (wlen > kMaxDecodedImageBytes) return false;
   std::vector<uint8_t> work(static_cast<size_t>(wlen) + 1);
   if (wuffs_png__decoder__decode_frame(
-          dec.get(), &pb, &src, WUFFS_BASE__PIXEL_BLEND__SRC,
+          dec.get(), &pb, &src, static_cast<wuffs_base__pixel_blend>(0) /* WUFFS_BASE__PIXEL_BLEND__SRC: the macro is a C cast (-Wold-style-cast) */,
           wuffs_base__make_slice_u8(work.data(), static_cast<size_t>(wlen)),
           nullptr).repr)
     return false;
