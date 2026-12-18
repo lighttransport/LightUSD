@@ -9,6 +9,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "safec.h"
 #include "exr_internal.h"
 #if defined(_MSC_VER)
 #include <intrin.h>
@@ -24,7 +25,8 @@ static void cpuidex(int out[4], int leaf, int subleaf) {
 static unsigned long long xgetbv0(void) { return _xgetbv(0); }
 #else
 #include <cpuid.h>
-static void cpuidex(int out[4], int leaf, int subleaf) {
+/* Audited: __get_cpuid_count writes only the four register locals. */
+__unsafe static void cpuidex(int out[4], int leaf, int subleaf) {
     unsigned int a, b, c, d;
     if (!__get_cpuid_count((unsigned int)leaf, (unsigned int)subleaf, &a, &b, &c, &d)) {
         out[0] = out[1] = out[2] = out[3] = 0;
@@ -32,7 +34,8 @@ static void cpuidex(int out[4], int leaf, int subleaf) {
     }
     out[0] = (int)a; out[1] = (int)b; out[2] = (int)c; out[3] = (int)d;
 }
-static unsigned long long xgetbv0(void) {
+/* Audited: reads XCR0 only. */
+__unsafe static unsigned long long xgetbv0(void) {
     unsigned int eax, edx;
     __asm__ volatile("xgetbv" : "=a"(eax), "=d"(edx) : "c"(0));
     return ((unsigned long long)edx << 32) | eax;
@@ -63,12 +66,18 @@ static uint32_t detect_caps(void) {
             }
         }
     }
+    if (max_leaf >= 7) {
+        cpuidex(r, 7, 0);
+        if (r[1] & (1 << 8)) caps |= EXR_CAP_BMI2; /* EBX.8 */
+    }
     return caps;
 }
 #endif /* EXR_X86 */
 
-static uint32_t cpu_caps_cached(void) {
-    static volatile long state = 0;
+/* Only the winning thread writes caps; readers acquire the published state. */
+__unsafe static uint32_t cpu_caps_cached(void) {
+    static exr_atomic_long state = 0;
+    /* Written once by the exr_once owner before state reaches 2. */
     static uint32_t caps = 0;
     int owner;
     if (exr_once_load(&state) == 2) return caps;
@@ -88,8 +97,9 @@ static uint32_t cpu_caps_cached(void) {
     return caps;
 }
 
-/* Benchmark-only forced tier: -1 = use real detection (default). */
-static int g_caps_force = -1;
+/* Benchmark-only forced tier: -1 = use real detection (default). Set by
+ * exr_cpu_caps_force before any worker threads start. */
+__unsafe static int g_caps_force = -1;
 
 uint32_t exr_cpu_caps(void) {
     uint32_t real = cpu_caps_cached();
@@ -97,25 +107,25 @@ uint32_t exr_cpu_caps(void) {
     if (g_caps_force == 0) return 0; /* scalar */
     {
         uint32_t c = real & (EXR_SIMD_SSE2 | EXR_SIMD_SSE41);
-        if (g_caps_force >= 2) c |= real & (EXR_SIMD_AVX2 | CAP_F16C);
+        if (g_caps_force >= 2)
+            c |= real & (EXR_SIMD_AVX2 | CAP_F16C | EXR_CAP_BMI2);
         return c;
     }
 }
 
 void exr_cpu_caps_force(int level) { g_caps_force = level; }
 
-/* The dispatch table (scalar by default; init upgrades it). */
-exr_simd_vtbl exr_simd = {
-    exr_half_to_float_scalar, exr_float_to_half_scalar,
-    exr_interleave_scalar, exr_predictor_decode_scalar,
-    exr_predictor_encode_scalar, exr_u8_to_f32_scalar,
-    exr_u16_to_f32_scalar, exr_f32_to_u8_scalar,
-    exr_f32_to_u16_scalar, exr_axpy_scalar, exr_mat3_scalar
-};
+/* The dispatch table itself (scalar defaults) is defined in exr_simd_table.c:
+ * its static initializer of unchecked kernel addresses stays plain C. */
+
+/* Audited: the __unsafe functions below only store kernel addresses into the
+ * dispatch table. Every kernel takes (dst, src, n) spans of n elements (the
+ * matrix kernel also 9 floats of m) and keeps no pointer; callers in checked
+ * files pass bounded spans through small __unsafe wrappers. */
 
 /* Util-module kernels: scalar defaults, then optional SIMD upgrade. Shared by
  * exr_simd_init() and exr_simd_force() so parity tests can pin a tier. */
-static void util_set_scalar(void) {
+__unsafe static void util_set_scalar(void) {
     exr_simd.u8_to_f32 = exr_u8_to_f32_scalar;
     exr_simd.u16_to_f32 = exr_u16_to_f32_scalar;
     exr_simd.f32_to_u8 = exr_f32_to_u8_scalar;
@@ -124,7 +134,7 @@ static void util_set_scalar(void) {
     exr_simd.mat3 = exr_mat3_scalar;
 }
 
-static void util_set_simd(int level) {
+__unsafe static void util_set_simd(int level) {
     (void)level;
 #if defined(EXR_X86)
     {
@@ -152,8 +162,8 @@ static void util_set_simd(int level) {
 #endif
 }
 
-void exr_simd_init(void) {
-    static volatile long state = 0;
+__unsafe void exr_simd_init(void) {
+    static exr_atomic_long state = 0;
     uint32_t caps;
     int owner;
     if (exr_once_load(&state) == 2) return;
@@ -171,13 +181,19 @@ void exr_simd_init(void) {
     exr_simd.interleave = exr_interleave_scalar;
     exr_simd.predictor_decode = exr_predictor_decode_scalar;
     exr_simd.predictor_encode = exr_predictor_encode_scalar;
+    exr_simd.adler32 = exr_adler32_scalar;
+    exr_simd.zx_join16 = exr_zx_join16_scalar;
+    exr_simd.zx_join32 = exr_zx_join32_scalar;
     util_set_scalar();
 
 #if defined(EXR_X86)
+    if (caps & EXR_SIMD_AVX2) exr_simd.adler32 = exr_adler32_avx2;
     if (caps & EXR_SIMD_SSE2) {
         exr_simd.interleave = exr_interleave_sse2;
         exr_simd.predictor_decode = exr_predictor_decode_sse2;
         exr_simd.predictor_encode = exr_predictor_encode_sse2;
+        exr_simd.zx_join16 = exr_zx_join16_sse2;
+        exr_simd.zx_join32 = exr_zx_join32_sse2;
     }
     if (caps & EXR_SIMD_AVX2) exr_simd.interleave = exr_interleave_avx2;
     if (caps & CAP_F16C) {
@@ -197,12 +213,15 @@ void exr_simd_init(void) {
     exr_once_finish(&state);
 }
 
-void exr_simd_force(int level) {
+__unsafe void exr_simd_force(int level) {
     exr_simd.half_to_float = exr_half_to_float_scalar;
     exr_simd.float_to_half = exr_float_to_half_scalar;
     exr_simd.interleave = exr_interleave_scalar;
     exr_simd.predictor_decode = exr_predictor_decode_scalar;
     exr_simd.predictor_encode = exr_predictor_encode_scalar;
+    exr_simd.adler32 = exr_adler32_scalar;
+    exr_simd.zx_join16 = exr_zx_join16_scalar;
+    exr_simd.zx_join32 = exr_zx_join32_scalar;
     util_set_scalar();
     util_set_simd(level);
 #if defined(EXR_X86)
@@ -212,9 +231,13 @@ void exr_simd_force(int level) {
             exr_simd.interleave = exr_interleave_sse2;
             exr_simd.predictor_decode = exr_predictor_decode_sse2;
             exr_simd.predictor_encode = exr_predictor_encode_sse2;
+            exr_simd.zx_join16 = exr_zx_join16_sse2;
+            exr_simd.zx_join32 = exr_zx_join32_sse2;
         }
-        if (level >= 2 && (caps & EXR_SIMD_AVX2))
+        if (level >= 2 && (caps & EXR_SIMD_AVX2)) {
             exr_simd.interleave = exr_interleave_avx2;
+            exr_simd.adler32 = exr_adler32_avx2;
+        }
         if (level >= 2 && (caps & CAP_F16C)) {
             exr_simd.half_to_float = exr_half_to_float_f16c;
             exr_simd.float_to_half = exr_float_to_half_f16c;
@@ -238,13 +261,16 @@ uint32_t exr_simd_capabilities(void) {
            (EXR_SIMD_SSE2 | EXR_SIMD_SSE41 | EXR_SIMD_AVX2 | EXR_SIMD_NEON);
 }
 
-const char *exr_simd_info(void) {
+const char *__null_terminated exr_simd_info(void) {
     uint32_t c = cpu_caps_cached();
 #if defined(EXR_NEON)
     (void)c;
     return "neon";
 #else
-    if (c & EXR_SIMD_AVX2) return (c & CAP_F16C) ? "avx2+f16c" : "avx2";
+    if (c & EXR_SIMD_AVX2) {
+        if (c & CAP_F16C) return "avx2+f16c";
+        return "avx2";
+    }
     if (c & EXR_SIMD_SSE41) return "sse4.1";
     if (c & EXR_SIMD_SSE2) return "sse2";
     return "scalar";

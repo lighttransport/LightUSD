@@ -15,6 +15,12 @@
 
 #ifndef TINYEXR_EXR_H_
 #define TINYEXR_EXR_H_
+#ifdef __SAFE_C__
+#include <safec.h>
+/* not yet ported to strict Safe C: trust declarations, do not check code */
+#pragma clang safe_c legacy
+#endif
+
 
 #include <stddef.h>
 #include <stdint.h>
@@ -28,7 +34,7 @@ extern "C" {
  * ========================================================================== */
 
 #define EXR_VERSION_MAJOR 3
-#define EXR_VERSION_MINOR 1
+#define EXR_VERSION_MINOR 5
 #define EXR_VERSION_PATCH 0
 
 /* ============================================================================
@@ -71,8 +77,16 @@ typedef struct exr_allocator {
  * must outlive readers/writers using it and is not thread-safe. */
 typedef struct exr_context exr_context;
 
-exr_result exr_context_create(const exr_allocator *alloc, exr_context **out);
+/* Returns an owned context, or NULL on failure. If status is supplied, it
+ * receives the result code. Freestanding callers must supply an allocator. */
+#ifdef __SAFE_C__
+exr_context *_Owned _Nullable exr_context_create(const exr_allocator *alloc,
+                                                 exr_result *status);
+void exr_context_destroy(exr_context *_Owned _Nullable ctx);
+#else
+exr_context *exr_context_create(const exr_allocator *alloc, exr_result *status);
 void exr_context_destroy(exr_context *ctx);
+#endif
 /* Resource limits used by operations carrying this context. Both default to
  * 1 GiB. A value of zero explicitly disables that limit. max_image_bytes caps
  * native pixel/sample/count storage across a whole-image load/save, or native
@@ -111,8 +125,39 @@ typedef enum exr_compression {
     EXR_COMPRESSION_DWAB = 9,  /* not yet supported */
     EXR_COMPRESSION_HTJ2K256 = 10, /* HTJ2K/JPH, 256 scanlines/block */
     EXR_COMPRESSION_HTJ2K32 = 11,  /* HTJ2K/JPH, 32 scanlines/block */
-    EXR_COMPRESSION_ZSTD = 12  /* zstd, 32 scanlines/block */
+    /* zstd as written by TinyEXR 3.5.0 and earlier: a bare frame, 32
+     * scanlines/block. Read-only; writers store EXR_COMPRESSION_ZSTD instead.
+     * (OpenEXR uses 12 for lossy LJ2K, which is not supported.) */
+    EXR_COMPRESSION_ZSTD_LEGACY = 12,
+    EXR_COMPRESSION_ZSTD = 13, /* OpenEXR zstd, 1 scanline/block */
+    /* Lossless JPEG XL, 256 scanlines/block. A TinyEXR extension: OpenEXR
+     * cannot read it. Not for deep parts. Reading needs a build with
+     * EXR_ENABLE_JXL_DECODE, writing one with EXR_ENABLE_JXL_ENCODE;
+     * otherwise EXR_ERROR_UNSUPPORTED. See
+     * EXR_ATTR_JXL_MANTISSA_BITS for the lossy (quantised) variant. */
+    EXR_COMPRESSION_JXL = 128
 } exr_compression;
+
+/* "int" header attribute read by the writer for EXR_COMPRESSION_JXL. Absent or
+ * below 1: lossless. n >= 1: HALF and FLOAT samples are rounded to n mantissa
+ * bits (HALF has 10, FLOAT 23) before lossless coding, so a normal value moves
+ * by at most 2^-(n+1) of its magnitude. Infinities, NaN and UINT channels are
+ * kept, finite values stay finite, and a chunk that does not shrink is stored
+ * unrounded. Set it with exr_header_set_int_attribute; it stays in the file,
+ * and any TinyEXR with JPEG XL reads the result. */
+#define EXR_ATTR_JXL_MANTISSA_BITS "tinyexrJxlMantissaBits"
+
+/* "float" header attribute read by the writer for EXR_COMPRESSION_JXL: true
+ * lossy coding (JPEG XL VarDCT) of the colour channels at this libjxl
+ * "distance" (1 is visually near lossless; values are kept within 0.01..15).
+ * The colour channels are R, G and B together, or else Y, where HALF or FLOAT
+ * and not subsampled; every other channel stays lossless (and is subject to
+ * EXR_ATTR_JXL_MANTISSA_BITS). There is no per-sample error bound. A chunk
+ * with infinities or NaN in its colour channels is written lossless. Writing
+ * needs the libjxl backend (EXR_JXL_ENCODER=libjxl), else
+ * EXR_ERROR_UNSUPPORTED; reading needs only EXR_ENABLE_JXL_DECODE. Values are
+ * treated as linear light with BT.709 primaries. */
+#define EXR_ATTR_JXL_DISTANCE "tinyexrJxlDistance"
 
 typedef enum exr_line_order {
     EXR_LINEORDER_INCREASING_Y = 0,
@@ -415,11 +460,18 @@ exr_result exr_reader_open_source_ctx(exr_context *ctx,
                                      exr_reader **out);
 /* Convenience: open a reader on a file path (stdio). Defined in the optional
  * exr_stdio.c module; unavailable in freestanding builds that omit it. */
-exr_result exr_reader_open_file(const char *path, const exr_allocator *alloc,
-                                exr_reader **out);
-exr_result exr_reader_open_file_ctx(exr_context *ctx, const char *path,
-                                    const exr_allocator *alloc,
-                                    exr_reader **out);
+/* Returns an owned reader or NULL. An optional status receives the result. */
+#ifdef __SAFE_C__
+exr_reader *_Owned _Nullable exr_reader_open_file(const char *path,
+    const exr_allocator *alloc, exr_result *status);
+exr_reader *_Owned _Nullable exr_reader_open_file_ctx(exr_context *ctx,
+    const char *path, const exr_allocator *alloc, exr_result *status);
+#else
+exr_reader *exr_reader_open_file(const char *path,
+                                const exr_allocator *alloc, exr_result *status);
+exr_reader *exr_reader_open_file_ctx(exr_context *ctx, const char *path,
+                                    const exr_allocator *alloc, exr_result *status);
+#endif
 void exr_reader_close(exr_reader *r);
 
 /* Parse the file/version + all part headers + offset tables (no pixel decode).
@@ -626,8 +678,11 @@ exr_result exr_writer_end_stream(exr_writer *w);
  *     "S0.550,000000nm"); S0 is intensity, S1..S3 the polarisation state.
  *   - reflective:                         "T.{wavelength}nm".
  * A "spectralLayoutVersion" string attribute (value "1.0") marks the file as
- * spectral; units live in "ROOT/units" (reflective) or "emissiveUnits"
- * (emissive/polarised), with optional "polarisationHandedness".
+ * spectral (layout of afichet/spectral-exr, JCGT 10(3) 2021). Emissive and
+ * polarised images carry "emissiveUnits" (and "polarisationHandedness");
+ * reflective images carry no units. Names are parsed strictly:
+ * "{S0..S3|T}.{digits}[,{digits}]nm" with at least one digit; other SI
+ * prefixes, "Hz" and exponents allowed by the reference reader are rejected.
  * ========================================================================== */
 
 typedef enum exr_spectrum_type {
@@ -662,8 +717,8 @@ int exr_is_spectral_channel(const char *channel_name);
  * it does NOT equal ascending wavelength — always rely on this sort. */
 int32_t exr_spectral_wavelengths(const exr_header *hdr, float *out, int32_t max);
 
-/* Copy the spectral units string ("ROOT/units" for reflective, else
- * "emissiveUnits") into buf (NUL-terminated). EXR_SUCCESS if present, else
+/* Copy the spectral units string ("emissiveUnits"; legacy "ROOT/units" written
+ * by older tinyexr for reflective images is still read) into buf (NUL-terminated). EXR_SUCCESS if present, else
  * EXR_ERROR_INVALID_ARGUMENT. */
 exr_result exr_spectral_units(const exr_header *hdr, char *buf, size_t buf_size);
 
@@ -703,6 +758,12 @@ typedef struct exr_spectral_image {
  * *out is filled and must be released with exr_spectral_image_free().
  * Selects the first flat spectral part in multipart input. Returns
  * EXR_ERROR_UNSUPPORTED if none exists. Subsampled planes are point-expanded. */
+/* Read one spectral part using an existing memory or callback reader. Use
+ * part = -1 to select the first flat spectral part. A callback reader can
+ * return EXR_WOULD_BLOCK; satisfy its pending read before retrying. */
+exr_result exr_spectral_read_part(exr_reader *reader, int32_t part,
+                                  exr_spectral_image *out);
+/* Optional stdio wrapper, available when linking exr_stdio.c. */
 exr_result exr_spectral_load_from_file(const char *path,
                                        const exr_allocator *alloc,
                                        exr_spectral_image *out);
@@ -751,6 +812,47 @@ exr_result exr_spectral_setup_reflective(const exr_allocator *alloc,
                                          const float *samples, const char *units,
                                          exr_image *out_img);
 
+/* ----------------------------------------------------------------------------
+ * Compressed spectral images (Fourier coefficients, HTJ2K).
+ *
+ * The transform of Fichet & Peters, "Compression of Spectral Images using
+ * Spectral JPEG XL" (JCGT 14(1), 2025): a real Fourier transform over the
+ * wavelengths, the AC coefficients divided by the mean (DC) and rescaled to
+ * [0,1] per frequency. The coefficient images are stored as channels of one
+ * OpenEXR part ("fourier.<T|S0..S3>.cNNNN" plus spectralFourier* attributes,
+ * no spectralLayoutVersion) instead of JPEG XL files; save it with
+ * EXR_COMPRESSION_HTJ2K256 / HTJ2K32. The spectral loaders
+ * (exr_spectral_load_*, exr_spectral_read_part) decode such parts back to
+ * bands transparently.
+ * ------------------------------------------------------------------------- */
+#define EXR_SPECTRAL_FOURIER_VERSION "1.0"
+
+typedef struct exr_spectral_fourier_params {
+    exr_pixel_type dc_pixel_type; /* DC (mean) channel: HALF or FLOAT */
+    int32_t ac_bits;      /* AC bits 1..14 at the first frequency (the integer
+                             level is stored as the raw HALF bit pattern);
+                             0 = FLOAT, unquantised */
+    int32_t ac_bits_last; /* AC bits at the last frequency (1..14); the bits in
+                             between follow the paper's sigmoid curve (eq. 5).
+                             Equal to ac_bits = flat. */
+    int32_t ac_subsample; /* 1, or 2 = AC at half resolution (even sizes only) */
+} exr_spectral_fourier_params;
+
+/* FLOAT DC, flat 12-bit AC, no subsampling. */
+void exr_spectral_fourier_default_params(exr_spectral_fourier_params *params);
+
+/* Build a single-part exr_image of Fourier coefficients from `src` (params
+ * NULL = defaults). Needs >= 2 strictly increasing wavelengths. On success
+ * *out_img is owned by the caller (exr_image_free); save it with
+ * exr_save_to_file/memory and an HTJ2K compression. */
+exr_result exr_spectral_fourier_setup(const exr_allocator *alloc,
+                                      const exr_spectral_image *src,
+                                      const exr_spectral_fourier_params *params,
+                                      exr_image *out_img);
+
+/* True if the header carries "spectralFourierVersion". */
+int exr_is_spectral_fourier(const exr_header *hdr);
+
 /* ============================================================================
  * Utilities
  * ========================================================================== */
@@ -780,8 +882,8 @@ typedef enum exr_zlib_backend {
     EXR_ZLIB_LIBDEFLATE   /* force libdeflate (else EXR_ERROR_UNSUPPORTED) */
 } exr_zlib_backend;
 
-/* Select the zlib backend for subsequent (de)compression. Not thread-safe with
- * concurrent decoding: call before kicking off a decode, not during one.
+/* Select the zlib backend for subsequent compression and decompression calls.
+ * A concurrent change may take effect between chunks of the same image.
  * Returns EXR_ERROR_UNSUPPORTED if libdeflate is requested but not compiled in
  * (the backend is left unchanged). */
 exr_result exr_zlib_set_backend(exr_zlib_backend backend);
@@ -871,7 +973,11 @@ exr_result exr_resizer_push_row(exr_resizer *r, int src_y, const void *src_row);
  * index. Returns EXR_WOULD_BLOCK if more source rows must be pushed first, or
  * EXR_SUCCESS with *out_dst_y == dst_h once finished. */
 exr_result exr_resizer_pull_row(exr_resizer *r, int *out_dst_y, void *dst_row);
+#ifdef __SAFE_C__
+void exr_resizer_destroy(exr_resizer *_Owned _Nullable r);
+#else
 void exr_resizer_destroy(exr_resizer *r);
+#endif
 
 /* ---- Tonemapping (linear-light float RGB -> display-referred) ------------- */
 
@@ -1012,7 +1118,19 @@ exr_result exr_rgba_float_to_part(const exr_allocator *a, const float *rgba,
  * Parallelism applies to the in-memory load/save paths for scanline and
  * single-level tiled parts; deep, mipmap/ripmap, and the streaming reader/writer
  * APIs remain single-threaded. When threads > 1, any custom exr_allocator passed
- * to load/save must be thread-safe. The setting is process-global. */
+ * to load/save must be thread-safe. The setting is process-global.
+ *
+ * Worker threads are started on first use and kept for later calls. Setting 1
+ * stops and joins them (unless a load/save is running at that moment); do that
+ * before unloading a shared library that contains TinyEXR. On Apple platforms
+ * Grand Central Dispatch owns the threads.
+ *
+ * HTJ2K loads made without an exr_context and with the default allocator keep
+ * their codec buffers for the life of the process, at most one set per worker
+ * thread (this count, at least one), so that repeated loads reuse them. A set
+ * holds the coefficient planes of one chunk: roughly 4 bytes per sample of a
+ * chunk for HALF data and 8 for FLOAT/UINT. Loads with a context keep theirs
+ * in the context instead, until exr_context_destroy. */
 void exr_set_num_threads(int n);
 int exr_get_num_threads(void);
 
