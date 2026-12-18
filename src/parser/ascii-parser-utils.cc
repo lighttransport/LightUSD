@@ -342,7 +342,12 @@ void AsciiParser::Impl::ParsePropertyMetadata(const std::string& prop_name) {
           m.authored |= PropMeta::kUnknownMeta;
         }
       }
-      AddWarning("Unknown property metadata (preserved): " + key);
+      // LTE spectral extension keys (doc/lte_spectral_api.md) are known: they are kept verbatim
+      // above and need no warning.
+      if (!(key == "unitForWavelength" || key == "iorInterpolation" ||
+            key == "illuminantPreset" || key == "colorTemperature")) {
+        AddWarning("Unknown property metadata (preserved): " + key);
+      }
     }
   }
   Match(TokenType::CloseParen);

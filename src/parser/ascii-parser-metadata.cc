@@ -319,7 +319,9 @@ bool AsciiParser::Impl::ParseStageMetadata() {
                                     std::string(base + vstart, vend - vstart));
           }
         }
-        AddWarning("Unknown stage metadata (preserved): " + key);
+        if (key != "unitForWavelength") {  // LTE spectral key, kept verbatim above
+          AddWarning("Unknown stage metadata (preserved): " + key);
+        }
       }
     }
 
