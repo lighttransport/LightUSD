@@ -346,7 +346,8 @@
   X("inputs:specular", specular) \
   X("inputs:normalize", normalize) \
   X("inputs:enableColorTemperature", enableColorTemperature) \
-  X("inputs:colorTemperature", colorTemperature)
+  X("inputs:colorTemperature", colorTemperature) \
+  X("wavelength:emission", spectralEmission)
 
 // Composite macros for light reconstruction
 // Use these in ReconstructPrim to reduce boilerplate

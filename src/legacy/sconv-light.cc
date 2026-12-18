@@ -53,7 +53,18 @@ namespace experimental {
   if (!EmitTypedAnimatableAttr("inputs:diffuse", (light)->diffuse, fields, err)) return false; \
   if (!EmitTypedAnimatableAttr("inputs:normalize", (light)->normalize, fields, err)) return false; \
   if (!EmitTypedAnimatableAttr("inputs:enableColorTemperature", (light)->enableColorTemperature, fields, err)) return false; \
-  if (!EmitTypedAnimatableAttr("inputs:colorTemperature", (light)->colorTemperature, fields, err)) return false;
+  if (!EmitTypedAnimatableAttr("inputs:colorTemperature", (light)->colorTemperature, fields, err)) return false; \
+  /* wavelength:emission: LTE spectral extension, a plain TypedAttribute<float2[]> */ \
+  { \
+    auto _se = (light)->spectralEmission.get_value(); \
+    if (_se.has_value()) { \
+      crate::CrateValue _cv; \
+      value::Value _v(_se.value()); \
+      if (!ConvertValue(_v, _cv, err)) return false; \
+      fields.push_back({"wavelength:emission", _cv}); \
+    } \
+    sconv_detail::EmitAttrVariability("wavelength:emission", (light)->spectralEmission, fields); \
+  }
 
 bool CrateWriter::ExtractSphereLightProperties(
     const Prim& prim,
