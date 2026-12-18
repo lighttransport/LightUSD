@@ -3200,6 +3200,50 @@ void tydra_light_spectral_emission_conversion_test(void) {
   }
 }
 
+void tydra_material_spectral_props_test(void) {
+  using lightusd::legacy::Attribute;
+  using lightusd::legacy::Property;
+  namespace ty = lightusd::legacy::tydra;
+  using lightusd::legacy::value::float2;
+  std::map<std::string, Property> props;
+
+  Attribute refl;
+  refl.set_value(std::vector<float2>{float2{450.0f, 0.2f}, float2{550.0f, 0.4f}, float2{650.0f, 0.9f}});
+  props["wavelength:reflectance"] = Property(refl, /* custom */ true);
+
+  // Sellmeier BK7: three (B, C) pairs, C in um^2.
+  Attribute ior;
+  ior.set_value(std::vector<float2>{float2{1.03961212f, 0.00600069867f},
+                                    float2{0.231792344f, 0.0200179144f},
+                                    float2{1.01046945f, 103.560653f}});
+  ior.metas().set<std::string>("iorInterpolation", "sellmeier");
+  props["wavelength:ior"] = Property(ior, true);
+
+  nonstd::optional<ty::SpectralData> r;
+  nonstd::optional<ty::SpectralIOR> n;
+  ty::ReadSpectralMaterialProps(props, &r, &n);
+  TEST_CHECK(r.has_value());
+  if (r.has_value()) {
+    TEST_CHECK(r->samples.size() == 3);
+    TEST_CHECK(NearlyEqual(r->evaluate(500.0f), 0.3f));  // linear between (450, .2) and (550, .4)
+    TEST_CHECK(NearlyEqual(r->evaluate(650.0f), 0.9f));
+  }
+  TEST_CHECK(n.has_value());
+  if (n.has_value()) {
+    TEST_CHECK(n->interpolation == ty::SpectralInterpolation::Sellmeier);
+    TEST_CHECK(n->samples.empty());
+    TEST_CHECK(NearlyEqual(n->sellmeier_C3, 103.560653f));
+    // BK7 index at 587.6 nm is 1.5168.
+    TEST_CHECK(std::fabs(n->evaluate(587.6f) - 1.5168f) < 2e-4f);
+  }
+
+  // Nothing authored: outputs stay untouched.
+  nonstd::optional<ty::SpectralData> r2;
+  nonstd::optional<ty::SpectralIOR> n2;
+  ty::ReadSpectralMaterialProps(std::map<std::string, Property>(), &r2, &n2);
+  TEST_CHECK(!r2.has_value() && !n2.has_value());
+}
+
 void tydra_geometry_light_validation_test(void) {
   auto make_mesh = []() {
     GeomMesh mesh;

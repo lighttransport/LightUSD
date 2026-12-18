@@ -218,6 +218,15 @@ class PreviewSurfaceShader {
   }
 };
 
+/// Read the LTE spectral properties of a prim (`float2[] wavelength:reflectance`,
+/// `float2[] wavelength:ior`, with metadata `iorInterpolation` / `unitForWavelength` on the
+/// attribute) from its custom properties. A property that is absent or malformed leaves the
+/// matching output untouched. For `iorInterpolation = "sellmeier"` the three (B, C) pairs go to
+/// the Sellmeier coefficients. See doc/lte_spectral_api.md.
+void ReadSpectralMaterialProps(const std::map<std::string, Property> &props,
+                               nonstd::optional<SpectralData> *reflectance,
+                               nonstd::optional<SpectralIOR> *ior);
+
 // MaterialX OpenPBR Surface shader optimized for WebGL/Vulkan rendering
 class OpenPBRSurfaceShader {
  public:

@@ -758,6 +758,10 @@ bool RenderSceneConverter::ConvertMaterial(const RenderSceneConverterEnv &env,
         PUSH_ERROR_AND_RETURN(fmt::format(
             "Failed to convert UsdPreviewSurface : {}", surfacePath.prim_part()));
       }
+      // Spectral properties authored on the Material prim apply when the shader has none.
+      ReadSpectralMaterialProps(material.props,
+                                pss.spd_reflectance.has_value() ? nullptr : &pss.spd_reflectance,
+                                pss.spd_ior.has_value() ? nullptr : &pss.spd_ior);
       rmat.surfaceShader = pss;
     }
 

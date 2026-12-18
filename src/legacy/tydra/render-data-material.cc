@@ -3443,6 +3443,62 @@ bool RenderSceneConverter::ConvertPreviewSurfaceShaderParam(
   }
 }
 
+namespace {
+
+bool ReadSpectralPairs(const Property &prop, std::vector<vec2> *out, SpectralInterpolation *interp,
+                       WavelengthUnit *unit, const char *interp_default_name) {
+  if (!prop.is_attribute() || prop.is_empty()) return false;
+  const Attribute &attr = prop.get_attribute();
+  if (attr.is_blocked()) return false;
+  auto v = attr.get_value<std::vector<value::float2>>();
+  if (!v.has_value() || v.value().empty()) return false;
+  out->clear();
+  for (const value::float2 &p : v.value()) out->push_back(vec2{{p[0], p[1]}});
+  (void)interp_default_name;
+  auto u = attr.metas().get<std::string>("unitForWavelength");
+  if (u.has_value() && u.value() == "micrometers") *unit = WavelengthUnit::Micrometers;
+  auto m = attr.metas().get<std::string>("iorInterpolation");
+  if (m.has_value()) {
+    if (m.value() == "sellmeier") *interp = SpectralInterpolation::Sellmeier;
+    else if (m.value() == "cubic") *interp = SpectralInterpolation::Cubic;
+    else if (m.value() == "held") *interp = SpectralInterpolation::Held;
+  }
+  return true;
+}
+
+}  // namespace
+
+void ReadSpectralMaterialProps(const std::map<std::string, Property> &props,
+                               nonstd::optional<SpectralData> *reflectance,
+                               nonstd::optional<SpectralIOR> *ior) {
+  auto it = props.find("wavelength:reflectance");
+  if (reflectance && it != props.end()) {
+    SpectralData d;
+    if (ReadSpectralPairs(it->second, &d.samples, &d.interpolation, &d.unit, "") &&
+        d.interpolation != SpectralInterpolation::Sellmeier) {
+      *reflectance = std::move(d);
+    }
+  }
+  it = props.find("wavelength:ior");
+  if (ior && it != props.end()) {
+    SpectralIOR d;
+    if (ReadSpectralPairs(it->second, &d.samples, &d.interpolation, &d.unit, "")) {
+      if (d.interpolation == SpectralInterpolation::Sellmeier) {
+        // Three (B, C) pairs: B1..B3 and C1..C3 in um^2.
+        if (d.samples.size() == 3) {
+          d.sellmeier_B1 = d.samples[0][0]; d.sellmeier_C1 = d.samples[0][1];
+          d.sellmeier_B2 = d.samples[1][0]; d.sellmeier_C2 = d.samples[1][1];
+          d.sellmeier_B3 = d.samples[2][0]; d.sellmeier_C3 = d.samples[2][1];
+          d.samples.clear();
+          *ior = std::move(d);
+        }
+      } else {
+        *ior = std::move(d);
+      }
+    }
+  }
+}
+
 bool RenderSceneConverter::ConvertPreviewSurfaceShader(
     const RenderSceneConverterEnv &env, const Path &shader_abs_path,
     const UsdPreviewSurface &shader, PreviewSurfaceShader *rshader_out,
@@ -3526,6 +3582,7 @@ bool RenderSceneConverter::ConvertPreviewSurfaceShader(
   TRANSFORM_PREVIEW_COLOR(specularColor)
 #undef TRANSFORM_PREVIEW_COLOR
 
+  ReadSpectralMaterialProps(shader.props, &rshader.spd_reflectance, &rshader.spd_ior);
   (*rshader_out) = rshader;
   return true;
 }
