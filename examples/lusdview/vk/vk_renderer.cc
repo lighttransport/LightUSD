@@ -1358,6 +1358,40 @@ void VulkanRenderer::detectRtSupport() {
 #endif
 }
 
+// RADV workaround for the compute-BVH path tracer (raytrace_swbvh.comp).
+// On an RX 9070 XT (gfx1201, Mesa 26) ACO's instruction scheduler miscompiles
+// that shader: part of a plain Lambert plane gets a non-unit shading normal,
+// lighting it 1.25x (lusdview-gsplat-mixed-*-pt-sw). The same SPIR-V is
+// correct on lavapipe and with ACO_DEBUG=nosched, and the shader writes only
+// images, so there is no aliasing for the scheduler to get wrong. ACO reads
+// ACO_DEBUG at its first compile, which comes after device creation, so add
+// nosched here when the fallback is the RT path on RADV. Set
+// LUSDVIEW_RADV_NOSCHED=0 to keep the scheduler (e.g. to recheck a newer Mesa).
+void VulkanRenderer::applyRadvComputeBvhWorkaround() {
+  if (rtSupported_ || !phys_) return;  // hardware ray query: not affected
+  if (const char* v = std::getenv("LUSDVIEW_RADV_NOSCHED"))
+    if (std::atoi(v) == 0) return;
+  VkPhysicalDeviceDriverProperties driver{};
+  driver.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+  VkPhysicalDeviceProperties2 props{};
+  props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+  props.pNext = &driver;
+  vkGetPhysicalDeviceProperties2(phys_, &props);
+  if (driver.driverID != VK_DRIVER_ID_MESA_RADV) return;
+  std::string flags;
+  if (const char* cur = std::getenv("ACO_DEBUG")) flags = cur;
+  if (flags.find("nosched") != std::string::npos) return;
+  flags += flags.empty() ? "nosched" : ",nosched";
+#if defined(_WIN32)
+  _putenv_s("ACO_DEBUG", flags.c_str());
+#else
+  setenv("ACO_DEBUG", flags.c_str(), 1);
+#endif
+  LOGI("ray tracing: RADV compute-BVH fallback; ACO_DEBUG=%s "
+       "(scheduler miscompile workaround, LUSDVIEW_RADV_NOSCHED=0 disables)",
+       flags.c_str());
+}
+
 void VulkanRenderer::detectSwRtSupport() {
 #if defined(LUSDVIEW_HAVE_SWRT_SHADER) && LUSDVIEW_HAVE_SWRT_SHADER
   if (rtTechnique_ == RtTechnique::kHardware) return;  // hardware already selected
@@ -1374,6 +1408,7 @@ void VulkanRenderer::detectSwRtSupport() {
 
 bool VulkanRenderer::createDevice(std::string* err) {
   detectRtSupport();
+  applyRadvComputeBvhWorkaround();
 
   float prio = 1.0f;
   VkDeviceQueueCreateInfo qci{};

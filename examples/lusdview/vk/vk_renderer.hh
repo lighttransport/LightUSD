@@ -509,6 +509,7 @@ class VulkanRenderer final : public Renderer {
   // (LUSDVIEW_HAVE_SWRT_SHADER) -- otherwise a no-op, so --rt keeps its
   // current rasterization fallback until that shader exists.
   void detectSwRtSupport();
+  void applyRadvComputeBvhWorkaround();
   // Flattens the current scene via rt_scene_build.cc's BuildHostScene() and
   // uploads the triangle SoA + BVH (BLAS/TLAS) + instance arrays as SSBOs.
   // Pure host-side + buffer upload, no shader dependency -- always compiled,
