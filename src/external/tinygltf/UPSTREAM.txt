@@ -25,3 +25,8 @@ Local patches (marked "LightUSD" in tiny_gltf_v3.c):
    but passed to fs.read_file, which must confine them (the importer resolves
    them lexically against the .gltf directory and refuses escapes). Absolute
    paths, drive prefixes and NUL bytes are still rejected.
+3. tg3__error_pushf no longer stores a pointer to its stack buffer when the
+   arena copy of the formatted message fails (no arena, or the memory budget
+   is exhausted): a static placeholder message is stored instead. Upstream,
+   reading such an entry after the call is a use of a dead stack buffer
+   (found by valgrind on the memory-budget test).

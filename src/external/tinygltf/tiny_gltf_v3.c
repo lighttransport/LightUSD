@@ -327,7 +327,9 @@ static void tg3__error_pushf(tg3_error_stack *es, tg3_arena *arena,
     char buf[1024];
     int n;
     va_list ap;
-    const char *msg = buf;
+    /* LightUSD: never store `buf` (a stack address) in the error stack when
+     * the arena copy fails (e.g. the memory budget is exhausted). */
+    const char *msg = "error message not stored (arena allocation failed)";
     if (!es) return;
     va_start(ap, fmt);
     n = tg3__vsnprintf(buf, sizeof(buf), fmt, ap);
