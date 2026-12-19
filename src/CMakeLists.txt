@@ -1644,6 +1644,12 @@ if(LIGHTUSD_BUILD_TESTS)
             add_test(NAME core_test_gltf_reader
                 COMMAND test_gltf_reader ${CMAKE_CURRENT_SOURCE_DIR}/../tests/gltf)
             set_tests_properties(core_test_gltf_reader PROPERTIES LABELS "gltf")
+            add_executable(test_gltf_extensions ../tests/core/test_gltf_extensions.cc)
+            target_link_libraries(test_gltf_extensions PRIVATE lightusd_core)
+            target_include_directories(test_gltf_extensions PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+            add_test(NAME core_test_gltf_extensions
+                COMMAND test_gltf_extensions ${CMAKE_CURRENT_SOURCE_DIR}/../tests/gltf)
+            set_tests_properties(core_test_gltf_extensions PROPERTIES LABELS "gltf")
             if(TARGET lusdcat AND UNIX)
                 # Bounds vs Blender's glTF import + USD export (pxr); skipped
                 # unless LIGHTUSD_BLENDER names a Blender 5.x.

@@ -275,6 +275,14 @@ bool AuthorBlendShapes(Layer* layer, const std::string& mesh_path,
     Set(p, "offsets", Value::MakeFloatCompArray(b.offsets, TypeId::Vector3f, 3), "vector3f[]",
         true);
     Set(p, "pointIndices", Value::MakeIntArray(b.point_indices), "int[]", true);
+    if (!b.normal_offsets.empty()) {
+      if (b.normal_offsets.size() != 3 * np) {
+        if (err) *err = "blend shape " + b.name + ": normal offsets do not match the point indices";
+        return false;
+      }
+      Set(p, "normalOffsets", Value::MakeFloatCompArray(b.normal_offsets, TypeId::Vector3f, 3),
+          "vector3f[]", true);
+    }
     for (const auto& in : b.inbetweens) {
       if (in.offsets.size() != 3 * np) {
         if (err) *err = "blend shape " + b.name + ": in-between size mismatch";

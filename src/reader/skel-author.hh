@@ -48,6 +48,7 @@ struct BlendShape {
   std::string prim;   // child prim name (identifier) under the mesh
   std::vector<int32_t> point_indices;
   std::vector<float> offsets;
+  std::vector<float> normal_offsets;  // empty, or parallel to offsets (normalOffsets)
   struct Inbetween {
     std::string name;  // identifier
     double weight = 0.5;

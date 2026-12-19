@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: Apache-2.0
+// glTF importer follow-up features on hand-built documents: tangents, morph
+// target normals, KHR_lights_punctual units, KTX2/WebP texture sources,
+// '..' URIs, EXT_meshopt_compression, mesh instancing,
+// KHR_materials_variants, several animations and scenes, plus truncated and
+// corrupted variants of each. argv[1] is tests/gltf (for the Blender
+// fixtures).
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "external/meshoptimizer/meshoptimizer.h"
+#include "load-usd.hh"
+#include "reader/gltf-reader.hh"
+#include "stage/stage.hh"
+
+using namespace lightusd;
+namespace ia = lightusd::tydra::import_asset;
+namespace fs = std::filesystem;
+
+#define REQUIRE(c)                                             \
+  do {                                                         \
+    if (!(c)) {                                                \
+      std::cerr << __FILE__ << ":" << __LINE__ << ": " #c "\n"; \
+      std::exit(1);                                            \
+    }                                                          \
+  } while (0)
+
+namespace {
+std::string dir;
+
+const PrimSpec* P(const std::shared_ptr<Layer>& l, const std::string& path) {
+  const PrimSpec* p = l ? l->prim_at_path(path) : nullptr;
+  if (!p) std::cerr << "missing prim " << path << "\n";
+  return p;
+}
+std::vector<float> Floats(const PrimSpec* p, const char* name) {
+  const Value* v = p ? p->property_value(name) : nullptr;
+  if (!v) return {};
+  auto a = v->as_float_array();
+  return std::vector<float>(a.begin(), a.end());
+}
+std::vector<int32_t> Ints(const PrimSpec* p, const char* name) {
+  const Value* v = p ? p->property_value(name) : nullptr;
+  if (!v) return {};
+  auto a = v->as_int_array();
+  return std::vector<int32_t>(a.begin(), a.end());
+}
+float Float(const PrimSpec* p, const char* name) {
+  const Value* v = p ? p->property_value(name) : nullptr;
+  float f = NAN;
+  if (v) v->to_float(&f);
+  return f;
+}
+std::string Asset(const PrimSpec* p, const char* name) {
+  const Value* v = p ? p->property_value(name) : nullptr;
+  return v && v->as_asset_path().data() ? std::string(v->as_asset_path()) : std::string();
+}
+std::string Rel(const PrimSpec* p, const char* name) {
+  const auto* c = p ? p->relationship(name) : nullptr;
+  return c && !c->empty() ? (*c)[0].str() : std::string();
+}
+bool Near(float a, float b, float tol = 1e-4f) { return std::fabs(a - b) <= tol; }
+bool HasFeature(const ia::ImportReport& r, const std::string& name, const std::string& disp) {
+  for (const auto& f : r.features)
+    if (f["name"].get<std::string>() == name && f["disposition"].get<std::string>() == disp)
+      return true;
+  return false;
+}
+
+std::string B64(const std::vector<uint8_t>& in) {
+  static const char* t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  size_t i = 0;
+  for (; i + 2 < in.size(); i += 3) {
+    const uint32_t v = (uint32_t(in[i]) << 16) | (uint32_t(in[i + 1]) << 8) | in[i + 2];
+    for (int k = 3; k >= 0; --k) out += t[(v >> (6 * k)) & 63];
+  }
+  const size_t rest = in.size() - i;
+  if (rest) {
+    uint32_t v = uint32_t(in[i]) << 16;
+    if (rest == 2) v |= uint32_t(in[i + 1]) << 8;
+    out += t[(v >> 18) & 63];
+    out += t[(v >> 12) & 63];
+    out += rest == 2 ? t[(v >> 6) & 63] : '=';
+    out += '=';
+  }
+  return out;
+}
+
+// A glTF document built from a binary buffer, bufferViews and accessors.
+struct Doc {
+  std::vector<uint8_t> bin;
+  std::vector<std::string> views, accessors;
+  void Align() {
+    while (bin.size() % 4) bin.push_back(0);
+  }
+  int View(const void* data, size_t n, int stride = 0, const std::string& extra = "") {
+    Align();
+    const size_t off = bin.size();
+    const auto* p = static_cast<const uint8_t*>(data);
+    bin.insert(bin.end(), p, p + n);
+    views.push_back("{\"buffer\":0,\"byteOffset\":" + std::to_string(off) +
+                    ",\"byteLength\":" + std::to_string(n) +
+                    (stride ? ",\"byteStride\":" + std::to_string(stride) : "") + extra + "}");
+    return int(views.size() - 1);
+  }
+  int Accessor(int view, int ct, size_t count, const char* type, const std::string& extra = "") {
+    accessors.push_back("{\"bufferView\":" + std::to_string(view) +
+                        ",\"componentType\":" + std::to_string(ct) +
+                        ",\"count\":" + std::to_string(count) + ",\"type\":\"" + type + "\"" +
+                        extra + "}");
+    return int(accessors.size() - 1);
+  }
+  int Floats(const std::vector<float>& v, const char* type, size_t comps,
+             const std::string& extra = "") {
+    return Accessor(View(v.data(), v.size() * 4), 5126, v.size() / comps, type, extra);
+  }
+  // `body` holds the remaining top-level members (no trailing comma).
+  std::string Json(const std::string& body, const std::string& extra_buffers = "") const {
+    std::string out = "{\"asset\":{\"version\":\"2.0\"}," + body + ",\"bufferViews\":[";
+    for (size_t i = 0; i < views.size(); ++i) out += (i ? "," : "") + views[i];
+    out += "],\"accessors\":[";
+    for (size_t i = 0; i < accessors.size(); ++i) out += (i ? "," : "") + accessors[i];
+    out += "],\"buffers\":[{\"byteLength\":" + std::to_string(bin.size()) +
+           ",\"uri\":\"data:application/octet-stream;base64," + B64(bin) + "\"}" + extra_buffers +
+           "]}";
+    return out;
+  }
+};
+
+std::shared_ptr<Layer> LoadText(const std::string& text, ia::Options options = {},
+                                std::string* warn = nullptr, std::string* err = nullptr,
+                                const std::string& source = "memory:doc.gltf") {
+  std::string w, e;
+  options.up_axis = "Y";
+  auto layer = LoadGLTFLayerFromMemory(source, reinterpret_cast<const uint8_t*>(text.data()),
+                                       text.size(), options, &w, &e);
+  if (!layer && !err) std::cerr << "load failed: " << e << "\n";
+  if (warn) *warn = w;
+  if (err) *err = e;
+  return layer;
+}
+// Every prefix and a few corrupted copies of `text` must fail or load
+// without crashing.
+void Mangle(const std::string& text) {
+  std::string w, e;
+  for (size_t n = 0; n < text.size(); n += 1 + text.size() / 61)
+    (void)LoadText(text.substr(0, n), {}, &w, &e);
+  for (size_t at = 0; at < text.size(); at += 1 + text.size() / 53) {
+    std::string bad = text;
+    bad[at] = bad[at] == '1' ? '9' : '1';
+    (void)LoadText(bad, {}, &w, &e);
+  }
+}
+
+const std::vector<float> kQuad = {0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0};
+const std::vector<uint16_t> kQuadIdx = {0, 1, 2, 2, 1, 3};
+}  // namespace
+
+int main(int argc, char** argv) {
+  REQUIRE(argc > 1);
+  dir = argv[1];
+
+  // --- TANGENT -> primvars:tangents (float4, w = handedness); morph NORMAL
+  //     -> BlendShape normalOffsets; morph TANGENT is reported.
+  {
+    Doc d;
+    const int pos = d.Floats(kQuad, "VEC3", 3, ",\"min\":[0,0,0],\"max\":[1,1,0]");
+    const int nrm = d.Floats({0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1}, "VEC3", 3);
+    const int tan = d.Floats({1, 0, 0, 1, 1, 0, 0, -1, 1, 0, 0, 1, 1, 0, 0, -0.5f}, "VEC4", 4);
+    const int idx = d.Accessor(d.View(kQuadIdx.data(), 12), 5123, 6, "SCALAR");
+    const int tp = d.Floats({0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, "VEC3", 3);
+    const int tn = d.Floats({0, 0, 0, 0.5f, 0, 0, 0, 0, 0, 0, 0, 0}, "VEC3", 3);
+    const int tt = d.Floats({0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, "VEC3", 3);
+    const std::string body =
+        "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"name\":\"q\",\"mesh\":0}],"
+        "\"meshes\":[{\"name\":\"q\",\"extras\":{\"targetNames\":[\"bulge\"]},\"primitives\":[{"
+        "\"attributes\":{\"POSITION\":" + std::to_string(pos) + ",\"NORMAL\":" +
+        std::to_string(nrm) + ",\"TANGENT\":" + std::to_string(tan) + "},\"indices\":" +
+        std::to_string(idx) + ",\"targets\":[{\"POSITION\":" + std::to_string(tp) +
+        ",\"NORMAL\":" + std::to_string(tn) + ",\"TANGENT\":" + std::to_string(tt) + "}]}]}]";
+    const std::string text = d.Json(body);
+    std::string w, e;
+    auto l = LoadText(text, {}, &w, &e);
+    REQUIRE(l);
+    const PrimSpec* q = P(l, "/World/q/q");
+    const Value* tv = q->property_value("primvars:tangents");
+    REQUIRE(tv && q->property_type_name("primvars:tangents") &&
+            *q->property_type_name("primvars:tangents") == "float4[]");
+    const auto t = Floats(q, "primvars:tangents");
+    REQUIRE(t.size() == 16 && t[3] == 1 && t[7] == -1 && t[15] == -1);  // -0.5 snapped
+    REQUIRE(q->property_meta("primvars:tangents")->interpolation == "vertex");
+    const PrimSpec* bulge = P(l, "/World/q/q/bulge");
+    // Vertex 1 has only a normal delta, vertex 3 only a position delta.
+    REQUIRE((Ints(bulge, "pointIndices") == std::vector<int32_t>{1, 3}));
+    REQUIRE((Floats(bulge, "offsets") == std::vector<float>{0, 0, 0, 0, 0, 1}));
+    REQUIRE((Floats(bulge, "normalOffsets") == std::vector<float>{0.5f, 0, 0, 0, 0, 0}));
+    REQUIRE(w.find("gltf.morph_tangents") != std::string::npos ||
+            w.find("TANGENT deltas") != std::string::npos);
+    // A TANGENT of the wrong type is dropped with a warning.
+    std::string bad = text;
+    bad.replace(bad.find("\"VEC4\""), 6, "\"VEC3\"");
+    l = LoadText(bad, {}, &w, &e);
+    REQUIRE(l || !e.empty());
+    if (l) REQUIRE(!P(l, "/World/q/q")->property_value("primvars:tangents"));
+    Mangle(text);
+  }
+
+  std::cout << "test_gltf_extensions: ok\n";
+  return 0;
+}

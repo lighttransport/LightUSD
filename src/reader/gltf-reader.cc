@@ -217,6 +217,7 @@ bool Supported(const std::string& name) {
 // One primitive's arrays, as authored on a UsdGeomMesh.
 struct PrimData {
   std::vector<float> points, normals, colors;
+  std::vector<float> tangents;  // xyz + handedness w, per vertex
   int color_comps = 0;
   std::vector<std::vector<float>> uvs;  // TEXCOORD_n, V flipped
   std::vector<int32_t> indices;         // triangle list
@@ -224,6 +225,7 @@ struct PrimData {
   std::vector<float> weights;
   int influences = 0;
   std::vector<std::vector<float>> targets;  // morph POSITION offsets
+  std::vector<std::vector<float>> target_normals;  // morph NORMAL offsets (empty: none)
 };
 
 // An animation channel with its sampler data.
@@ -554,6 +556,18 @@ bool Importer::ReadPrimitive(const tg3_primitive& p, const std::string& where, P
     if (!ReadFloats(n->value, &d->normals, &comps, "NORMAL")) return false;
     if (comps != 3 || d->normals.size() != d->points.size()) d->normals.clear();
   }
+  if (const auto* t = FindAttr(p.attributes, p.attributes_count, "TANGENT")) {
+    if (!ReadFloats(t->value, &d->tangents, &comps, "TANGENT")) return false;
+    if (comps != 4 || d->tangents.size() != 4 * np) {
+      reader_.Warn("glTF TANGENT must be VEC4 per vertex (" + where + "); dropped",
+                   "gltf.tangent");
+      d->tangents.clear();
+    } else {
+      // The handedness sign is +1 or -1; anything else is snapped.
+      for (size_t i = 3; i < d->tangents.size(); i += 4)
+        d->tangents[i] = d->tangents[i] < 0 ? -1.0f : 1.0f;
+    }
+  }
   for (int set = 0;; ++set) {
     const std::string name = "TEXCOORD_" + std::to_string(set);
     const auto* uv = FindAttr(p.attributes, p.attributes_count, name.c_str());
@@ -600,11 +614,11 @@ bool Importer::ReadPrimitive(const tg3_primitive& p, const std::string& where, P
     d->weights = std::move(weights);
     d->influences = prev + 4;
   }
+  bool morph_tangents = false;
   for (uint32_t t = 0; t < p.targets_count; ++t) {
-    std::vector<float> offsets;
-    const auto* tp = p.target_attribute_counts
-                         ? FindAttr(p.targets[t], p.target_attribute_counts[t], "POSITION")
-                         : nullptr;
+    std::vector<float> offsets, normals;
+    const uint32_t na = p.target_attribute_counts ? p.target_attribute_counts[t] : 0;
+    const auto* tp = na ? FindAttr(p.targets[t], na, "POSITION") : nullptr;
     if (tp) {
       if (!ReadFloats(tp->value, &offsets, &comps, "morph target POSITION")) return false;
       if (comps != 3 || offsets.size() != d->points.size())
@@ -612,8 +626,21 @@ bool Importer::ReadPrimitive(const tg3_primitive& p, const std::string& where, P
     } else {
       offsets.assign(d->points.size(), 0.0f);
     }
+    // Normal deltas apply to the mesh normals: ignored when the mesh has none.
+    const auto* tn = na ? FindAttr(p.targets[t], na, "NORMAL") : nullptr;
+    if (tn && !d->normals.empty()) {
+      if (!ReadFloats(tn->value, &normals, &comps, "morph target NORMAL")) return false;
+      if (comps != 3 || normals.size() != d->points.size())
+        return Fail("morph target NORMAL must match POSITION");
+    }
+    morph_tangents |= na && FindAttr(p.targets[t], na, "TANGENT") != nullptr;
     d->targets.push_back(std::move(offsets));
+    d->target_normals.push_back(std::move(normals));
   }
+  if (morph_tangents)
+    reader_.Warn("glTF morph target TANGENT deltas are not imported (UsdSkelBlendShape has no "
+                 "tangent offsets; " + where + ")",
+                 "gltf.morph_tangents");
   return true;
 }
 
@@ -1034,6 +1061,13 @@ bool Importer::AuthorMesh(const std::string& path, PrimData& d, int material,
     Set(p, "normals", Value::MakeFloatCompArray(d.normals, TypeId::Normal3f, 3), "normal3f[]");
     Interpolation(p, "normals", "vertex");
   }
+  if (!d.tangents.empty()) {
+    // float4 as in glTF: xyz tangent, w the bitangent sign
+    // (bitangent = w * cross(normal, tangent)).
+    Set(p, "primvars:tangents", Value::MakeFloatCompArray(d.tangents, TypeId::Float4, 4),
+        "float4[]");
+    Interpolation(p, "primvars:tangents", "vertex");
+  }
   for (size_t s = 0; s < d.uvs.size(); ++s) {
     const std::string name = s ? "primvars:st" + std::to_string(s) : "primvars:st";
     Set(p, name, Value::MakeFloatCompArray(d.uvs[s], TypeId::Texcoord2f, 2), "texCoord2f[]");
@@ -1101,11 +1135,17 @@ bool Importer::AuthorMesh(const std::string& path, PrimData& d, int material,
       s.name = b.token;
       s.prim = prims.Get(b.token, "shape");
       const auto& off = d.targets[b.target];
-      for (size_t v = 0; v < np; ++v)
-        if (off[3 * v] != 0 || off[3 * v + 1] != 0 || off[3 * v + 2] != 0) {
-          s.point_indices.push_back(int32_t(v));
-          s.offsets.insert(s.offsets.end(), {off[3 * v], off[3 * v + 1], off[3 * v + 2]});
-        }
+      const auto& nrm = d.target_normals[b.target];
+      for (size_t v = 0; v < np; ++v) {
+        const bool moved = off[3 * v] != 0 || off[3 * v + 1] != 0 || off[3 * v + 2] != 0;
+        const bool turned =
+            !nrm.empty() && (nrm[3 * v] != 0 || nrm[3 * v + 1] != 0 || nrm[3 * v + 2] != 0);
+        if (!moved && !turned) continue;
+        s.point_indices.push_back(int32_t(v));
+        s.offsets.insert(s.offsets.end(), {off[3 * v], off[3 * v + 1], off[3 * v + 2]});
+        if (!nrm.empty())
+          s.normal_offsets.insert(s.normal_offsets.end(), {nrm[3 * v], nrm[3 * v + 1], nrm[3 * v + 2]});
+      }
       shapes.push_back(std::move(s));
     }
     if (!shapes.empty() && !skel::AuthorBlendShapes(layer_, path, shapes, err_)) return false;
