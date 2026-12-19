@@ -472,6 +472,9 @@ void AddMaterialFromJson(Scope* scope, std::set<std::string>* used,
                                  : channel == "m" ? "a" : "r";
       Declare(texture, "outputs:rgb", tn::TypeId::Float3, "float3");
       Declare(texture, "outputs:" + output, tn::TypeId::Float, "float");
+      // Defining the map prims may have moved prim storage: look up again.
+      ps = scope->layer->prim_at_path_mutable(mat_path + "/PreviewSurface");
+      if (!ps) return;
       Connect(
           ps, "inputs:" + input,
           input == "normal"
