@@ -246,6 +246,56 @@ int main(int argc, char** argv) {
     REQUIRE(Near(nits(pt) / (0.5f / (3.14159265f * r * r)), 1, 1e-5f));
   }
 
+  // --- KHR_texture_basisu / EXT_texture_webp: kept as files, PNG fallback
+  {
+    Doc d;
+    const int pos = d.Floats(kQuad, "VEC3", 3, ",\"min\":[0,0,0],\"max\":[1,1,0]");
+    const int uv = d.Floats({0, 0, 1, 0, 0, 1, 1, 1}, "VEC2", 2);
+    const std::vector<uint8_t> ktx = {0xAB, 'K', 'T', 'X', ' ', '2', '0', 0xBB, '\r', '\n', 0x1A, '\n'};
+    const std::vector<uint8_t> webp = {'R', 'I', 'F', 'F', 4, 0, 0, 0, 'W', 'E', 'B', 'P'};
+    const std::vector<uint8_t> png = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+    const int vk = d.View(ktx.data(), ktx.size());
+    const int vw = d.View(webp.data(), webp.size());
+    const int vp = d.View(png.data(), png.size());
+    const std::string body =
+        "\"extensionsUsed\":[\"KHR_texture_basisu\",\"EXT_texture_webp\"],"
+        "\"extensionsRequired\":[\"KHR_texture_basisu\"],"
+        "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"name\":\"n\",\"mesh\":0}],"
+        "\"meshes\":[{\"name\":\"m\",\"primitives\":[{\"attributes\":{\"POSITION\":" +
+        std::to_string(pos) + ",\"TEXCOORD_0\":" + std::to_string(uv) + "},\"material\":0}]}],"
+        "\"materials\":[{\"name\":\"mat\",\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},"
+        "\"metallicRoughnessTexture\":{\"index\":1}},\"emissiveTexture\":{\"index\":2}}],"
+        "\"textures\":[{\"extensions\":{\"KHR_texture_basisu\":{\"source\":0}}},"
+        "{\"source\":2,\"extensions\":{\"EXT_texture_webp\":{\"source\":1}}},"
+        "{\"extensions\":{\"EXT_texture_webp\":{\"source\":1}}}],"
+        "\"images\":[{\"name\":\"k\",\"mimeType\":\"image/ktx2\",\"bufferView\":" +
+        std::to_string(vk) + "},{\"name\":\"w\",\"mimeType\":\"image/webp\",\"bufferView\":" +
+        std::to_string(vw) + "},{\"name\":\"p\",\"mimeType\":\"image/png\",\"bufferView\":" +
+        std::to_string(vp) + "}]";
+    ia::Options o;
+    o.report = std::make_shared<ia::ImportReport>();
+    std::string w, e;
+    auto l = LoadText(d.Json(body), o, &w, &e);
+    REQUIRE(l);
+    const std::string base = "/World/Materials/mat/";
+    REQUIRE(Asset(P(l, base + "baseColorTexture"), "inputs:file") == "textures/doc_k.ktx2");
+    REQUIRE(Asset(P(l, base + "metallicRoughnessTexture"), "inputs:file") == "textures/doc_p.png");
+    REQUIRE(Asset(P(l, base + "emissiveTexture"), "inputs:file") == "textures/doc_w.webp");
+    const auto& assets = l->meta().imported_assets;
+    REQUIRE(assets && (*assets->by_identifier.at("textures/doc_k.ktx2")) == ktx);
+    REQUIRE(HasFeature(*o.report, "KHR_texture_basisu", "imported"));
+    REQUIRE(HasFeature(*o.report, "EXT_texture_webp", "approximated"));
+    REQUIRE(HasFeature(*o.report, "EXT_texture_webp", "imported"));
+    REQUIRE(w.find("fallback") != std::string::npos);
+    // An extension source out of range: no texture, a warning, no crash.
+    std::string bad = d.Json(body);
+    bad.replace(bad.find("\"KHR_texture_basisu\":{\"source\":0}"), 33,
+                "\"KHR_texture_basisu\":{\"source\":9}");
+    l = LoadText(bad, {}, &w, &e);
+    REQUIRE(l && !l->prim_at_path(base + "baseColorTexture"));
+    Mangle(d.Json(body));
+  }
+
   std::cout << "test_gltf_extensions: ok\n";
   return 0;
 }

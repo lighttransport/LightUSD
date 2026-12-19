@@ -212,7 +212,9 @@ bool Numbers(const tg3_value* v, double* out, uint32_t n) {
 // Extensions the importer maps (others are reported per unsupported_policy).
 const char* const kSupported[] = {"KHR_materials_emissive_strength", "KHR_texture_transform",
                                   "KHR_mesh_quantization", "KHR_lights_punctual",
-                                  "KHR_materials_ior", "KHR_materials_clearcoat"};
+                                  "KHR_materials_ior", "KHR_materials_clearcoat",
+                                  "KHR_texture_basisu", "EXT_texture_webp",
+                                  "EXT_meshopt_compression", "KHR_meshopt_compression"};
 bool Supported(const std::string& name) {
   for (const char* s : kSupported)
     if (name == s) return true;
@@ -730,13 +732,36 @@ std::string Importer::TextureNode(const std::string& mat_path, const std::string
   }
   const tg3_texture& tex = m_.textures[texture];
   std::string file;
-  if (tex.source < 0) {
-    reader_.Warn("glTF texture " + std::to_string(texture) +
-                     " has no core image source (KTX2/WebP extensions are not imported)",
+  // KHR_texture_basisu (KTX2) / EXT_texture_webp: the image is kept as an
+  // asset file, never decoded. A core (PNG/JPEG) source given beside it is
+  // preferred as the widely readable fallback.
+  int source = tex.source;
+  for (const char* name : {"KHR_texture_basisu", "EXT_texture_webp"}) {
+    double ext_source = -1;
+    if (!Number(Member(Extension(tex.ext, name), "source"), &ext_source) || ext_source < 0 ||
+        ext_source >= double(m_.images_count))
+      continue;
+    if (tex.source >= 0) {
+      reader_.Warn("glTF texture " + std::to_string(texture) + ": " + name +
+                       " image not used, bound the PNG/JPEG fallback source",
+                   "gltf.texture_fallback");
+      if (reader_.options.report) reader_.options.report->Feature(name, "approximated", source_);
+    } else {
+      source = int(ext_source);
+      reader_.Warn("glTF texture " + std::to_string(texture) + ": " + name +
+                       " image bound as is (not decoded; renderers need " +
+                       (name[0] == 'K' ? "KTX2/Basis" : "WebP") + " support)",
+                   "gltf.texture_compressed");
+      if (reader_.options.report) reader_.options.report->Feature(name, "imported", source_);
+    }
+    break;
+  }
+  if (source < 0) {
+    reader_.Warn("glTF texture " + std::to_string(texture) + " has no image source",
                  "gltf.texture_unresolved");
     return {};
   }
-  if (!ImageAsset(tex.source, &file)) return {};
+  if (!ImageAsset(source, &file)) return {};
   const tg3_value* xf = Extension(ext, "KHR_texture_transform");
   double tc = tex_coord;
   if (xf) Number(Member(xf, "texCoord"), &tc);
