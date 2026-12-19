@@ -24,14 +24,15 @@ except ImportError:
 
 LUSDCAT, SRC, WORK = sys.argv[sys.argv.index("--") + 1:][:3]
 os.makedirs(WORK, exist_ok=True)
-FIXTURES = ["tex_cube.glb", "multi_mat.glb", "hierarchy.glb", "morph.glb"]
+FIXTURES = ["tex_cube.glb", "multi_mat.glb", "hierarchy.glb", "morph.glb", "features.glb",
+            "webp_fallback.glb"]
 
 
 def stats(path):
     stage = Usd.Stage.Open(path)
     box = Gf.Range3d()
     points = 0
-    for prim in stage.Traverse():
+    for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
         if not prim.IsA(UsdGeom.Mesh):
             continue
         pts = UsdGeom.Mesh(prim).GetPointsAttr().Get(Usd.TimeCode(1))

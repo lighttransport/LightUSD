@@ -378,6 +378,67 @@ int main(int argc, char** argv) {
     const PrimSpec* anim = P(l, "/World/Skeletons/Morph/Anim");
     REQUIRE(anim && anim->time_samples(GetPropNameTable().find("blendShapeWeights")));
   }
+  // --- morph target normals (Blender exports them): BlendShape normalOffsets
+  {
+    auto l = Load("morph.glb");
+    const PrimSpec* puff = P(l, "/World/box/box/puff");
+    const auto no = Floats(puff, "normalOffsets");
+    REQUIRE(!no.empty() && no.size() == Floats(puff, "offsets").size());
+  }
+  // --- follow-up features (make_assets.py "features"): shared mesh,
+  //     tangents, material variants, light units, two animations
+  {
+    ia::Options o;
+    o.report = std::make_shared<ia::ImportReport>();
+    std::string w, e;
+    auto l = Load("features.glb", o, &w, &e);
+    REQUIRE(l);
+    // crate and crate2 share one glTF mesh: one prototype, two instances.
+    const PrimSpec* proto = P(l, "/World/Prototypes/crate/crate");
+    REQUIRE(proto && proto->type_name() == "Mesh");
+    for (const char* inst : {"/World/crate/crate", "/World/crate2/crate"}) {
+      const PrimSpec* i = P(l, inst);
+      REQUIRE(i && i->meta().instanceable && i->meta().references.size() == 1);
+    }
+    // Blender's exported tangents: float4, w = +-1.
+    const auto tan = Floats(proto, "primvars:tangents");
+    REQUIRE(tan.size() == Floats(proto, "points").size() / 3 * 4);
+    for (size_t k = 3; k < tan.size(); k += 4) REQUIRE(tan[k] == 1 || tan[k] == -1);
+    // Variants Rusty / Clean, and "default" (crate_mat) selected.
+    const auto& sets = proto->meta().variantSets();
+    REQUIRE(sets.size() == 1 && sets[0].selected == "default" && sets[0].variants.size() == 3);
+    REQUIRE(sets[0].variants[0].name == "Rusty" &&
+            sets[0].variants[0].relationships.at("material:binding")[0].str() ==
+                "/World/Materials/rusty");
+    REQUIRE(sets[0].variants[2].relationships.at("material:binding")[0].str() ==
+            "/World/Materials/crate_mat");
+    // Blender's 3 W/m2 sun = 2049 lux; its 500 W spot = 500 * 683 / (4 pi) cd.
+    const PrimSpec* sun = P(l, "/World/sun/sun");
+    REQUIRE(sun && sun->type_name() == "DistantLight");
+    REQUIRE(Near(Float(sun, "inputs:intensity") * std::exp2(Float(sun, "inputs:exposure")), 2049, 0.01f));
+    const PrimSpec* spot = P(l, "/World/spot/spot");
+    REQUIRE(spot && Near(Float(spot, "gltf:intensity"), 500 * 683 / (4 * 3.14159265f), 0.5f));
+    REQUIRE(Near(Float(spot, "inputs:shaping:cone:angle"), 30, 1e-3f));
+    // Two actions: "wave" is bound, "nod" an extra SkelAnimation.
+    const PrimSpec* sk = P(l, "/World/Skeletons/arm");
+    REQUIRE(Rel(sk, "skel:animationSource") == "/World/Skeletons/arm/Anim");
+    const PrimSpec* nod = P(l, "/World/Skeletons/arm/nod");
+    REQUIRE(nod && nod->type_name() == "SkelAnimation" &&
+            nod->time_samples(GetPropNameTable().find("rotations")));
+    REQUIRE(o.report->status == "success");
+  }
+  // --- EXT_texture_webp from Blender: PNG fallback preferred, WebP-only bound as is
+  {
+    auto l = Load("webp_fallback.glb");
+    REQUIRE(l && Asset(P(l, "/World/Materials/checker_mat/baseColorTexture"), "inputs:file") ==
+                     "textures/webp_fallback_checker.png");
+    l = Load("webp_only.glb");
+    const std::string file =
+        Asset(P(l, "/World/Materials/checker_mat/baseColorTexture"), "inputs:file");
+    REQUIRE(file == "textures/webp_only_checker.webp");
+    const auto& webp = *l->meta().imported_assets->by_identifier.at(file);
+    REQUIRE(webp.size() > 12 && std::memcmp(webp.data() + 8, "WEBP", 4) == 0);
+  }
   // --- hand-written document: quantized/interleaved/strip/sparse/texture transform
   {
     ia::Options o;

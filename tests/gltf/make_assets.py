@@ -21,6 +21,16 @@ Writes into OUTDIR (all tiny; Blender's glTF exporter, Y-up):
   morph.glb                 a cube with shape keys "puff" (animated) and
                             "lean" (static 0.4)
   morph_ref.txt             morph.glb's deformed cube, as rig_ref.txt
+  features.glb              follow-up features: a normal-mapped "crate" mesh
+                            shared by two objects (tangents exported; one
+                            mesh, two nodes), KHR_materials_variants
+                            ("Rusty" / "Clean" on the crate), a sun (3 W/m2)
+                            and a spot light (500 W), and a 2-joint rig with
+                            two actions ("wave", "nod") in NLA tracks (two
+                            glTF animations)
+  webp_fallback.glb         a textured quad whose texture has an
+                            EXT_texture_webp source and a PNG fallback
+  webp_only.glb             the same with only the WebP image
 """
 import math
 import os
@@ -226,4 +236,99 @@ for frame, w in ((1, 0.0), (12, 1.0), (24, 0.25)):
 scene.frame_set(1)
 export("morph.glb", export_animations=True, export_morph=True)
 write_ref("morph_ref.txt", box)
+
+# --- features: shared mesh + tangents + variants + lights + two actions
+scene = reset()
+bpy.context.preferences.addons['io_scene_gltf2'].preferences.KHR_materials_variants_ui = True
+img = checker_image()
+crate_mat = bpy.data.materials.new("crate_mat")
+nt = crate_mat.node_tree
+bsdf = nt.nodes["Principled BSDF"]
+tex = nt.nodes.new("ShaderNodeTexImage")
+tex.image = img
+tex.image.colorspace_settings.name = 'Non-Color'
+nmap = nt.nodes.new("ShaderNodeNormalMap")
+nt.links.new(tex.outputs["Color"], nmap.inputs["Color"])
+nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+rusty = bpy.data.materials.new("rusty")
+rusty.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.5, 0.2, 0.05, 1)
+clean = bpy.data.materials.new("clean")
+clean.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.9, 0.9, 0.9, 1)
+bpy.ops.mesh.primitive_cube_add(size=1.0)
+crate = bpy.context.object
+crate.name = crate.data.name = "crate"
+crate.data.materials.append(crate_mat)
+crate2 = bpy.data.objects.new("crate2", crate.data)  # linked duplicate: one glTF mesh
+scene.collection.objects.link(crate2)
+crate2.location = (3, 0, 0)
+variants = scene.gltf2_KHR_materials_variants_variants
+for i, name in enumerate(("Rusty", "Clean")):
+    v = variants.add()
+    v.variant_idx = i
+    v.name = name
+dm = crate.data.gltf2_variant_default_materials.add()
+dm.material_slot_index, dm.default_material = 0, crate_mat
+for i, m in enumerate((rusty, clean)):
+    d = crate.data.gltf2_variant_mesh_data.add()
+    d.material_slot_index, d.material = 0, m
+    d.variants.add().variant.variant_idx = i
+sun_data = bpy.data.lights.new("sun", 'SUN')
+sun_data.energy = 3.0
+sun = bpy.data.objects.new("sun", sun_data)
+scene.collection.objects.link(sun)
+spot_data = bpy.data.lights.new("spot", 'SPOT')
+spot_data.energy = 500.0
+spot_data.spot_size = math.radians(60)
+spot_data.spot_blend = 0.25
+spot = bpy.data.objects.new("spot", spot_data)
+scene.collection.objects.link(spot)
+spot.location = (0, 0, 5)
+me = bpy.data.meshes.new("stick")
+me.from_pydata([(-0.1, 0, 0), (0.1, 0, 0), (0.1, 0, 2), (-0.1, 0, 2)], [], [(0, 1, 2, 3)])
+stick = bpy.data.objects.new("stick", me)
+scene.collection.objects.link(stick)
+stick.location = (-3, 0, 0)
+bpy.ops.object.armature_add(enter_editmode=True, location=(-3, 0, 0))
+arm = bpy.context.object
+arm.name = arm.data.name = "arm"
+eb = arm.data.edit_bones
+eb[0].name = "lower"
+eb[0].head, eb[0].tail = (0, 0, 0), (0, 0, 1)
+upper = eb.new("upper")
+upper.head, upper.tail, upper.parent, upper.use_connect = (0, 0, 1), (0, 0, 2), eb[0], True
+bpy.ops.object.mode_set(mode='OBJECT')
+stick.select_set(True)
+arm.select_set(True)
+bpy.context.view_layer.objects.active = arm
+bpy.ops.object.parent_set(type='ARMATURE_AUTO')
+ad = arm.animation_data_create()
+for name, bone, axis in (("wave", "upper", 1), ("nod", "lower", 0)):
+    act = bpy.data.actions.new(name)
+    ad.action = act
+    pb = arm.pose.bones[bone]
+    pb.rotation_mode = 'XYZ'
+    for frame, deg in ((1, 0), (12, 45), (24, 0)):
+        rot = [0.0, 0.0, 0.0]
+        rot[axis] = math.radians(deg)
+        pb.rotation_euler = rot
+        pb.keyframe_insert("rotation_euler", frame=frame)
+    pb.rotation_euler = (0, 0, 0)
+    track = ad.nla_tracks.new()
+    track.name = name
+    track.strips.new(name, 1, act)
+    ad.action = None
+scene.frame_set(1)
+export("features.glb", export_lights=True, export_animations=True, export_skins=True,
+       export_tangents=True, export_animation_mode='NLA_TRACKS')
+
+# --- webp textures (fallback PNG / WebP only)
+reset()
+img = checker_image()
+bpy.ops.mesh.primitive_plane_add(size=1.0)
+quad = bpy.context.object
+quad.name = quad.data.name = "quad"
+quad.data.materials.append(textured_material(img))
+export("webp_fallback.glb", export_image_format='AUTO', export_image_add_compressed_images=True,
+       export_compressed_images_type='WEBP', export_compressed_images_fallback=True)
+export("webp_only.glb", export_image_format='WEBP')
 print("wrote", sorted(os.listdir(OUT)))
