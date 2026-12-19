@@ -392,7 +392,11 @@ if(LIGHTUSD_WITH_USDOBJ)
     # decoding of its own).
     option(LIGHTUSD_WITH_GLTF "Import glTF/GLB layers using tinygltf" ON)
     if(LIGHTUSD_WITH_GLTF)
-        target_sources(lightusd_core PRIVATE reader/gltf-reader.cc external/tinygltf/tiny_gltf_v3.c)
+        # meshoptimizer (MIT, src/external/meshoptimizer): only its codec and
+        # filter sources, for EXT_meshopt_compression / KHR_meshopt_compression.
+        target_sources(lightusd_core PRIVATE reader/gltf-reader.cc external/tinygltf/tiny_gltf_v3.c
+            external/meshoptimizer/vertexcodec.cpp external/meshoptimizer/indexcodec.cpp
+            external/meshoptimizer/vertexfilter.cpp)
         target_compile_definitions(lightusd_core PUBLIC LIGHTUSD_WITH_GLTF)
     endif()
 endif()

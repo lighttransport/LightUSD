@@ -14,6 +14,7 @@
 #include <map>
 #include <set>
 
+#include "external/meshoptimizer/meshoptimizer.h"
 #include "external/tinygltf/tiny_gltf_v3.h"
 #include "reader/skel-author.hh"
 
@@ -381,6 +382,7 @@ class Importer {
     return Fail("cancelled");
   }
   bool ViewBytes(int bv_index, uint64_t offset, uint64_t need, const uint8_t** out);
+  bool DecodeMeshopt(int bv_index, const tg3_value* ext, const char* name);
   template <class T>
   bool ReadAccessor(int index, std::vector<T>* out, size_t* comps, bool integral, const char* what);
   bool ReadFloats(int index, std::vector<float>* out, size_t* comps, const char* what) {
@@ -411,6 +413,7 @@ class Importer {
   std::vector<std::string> node_path_;     // Xform prim per node ("" when not in the scene)
   std::vector<std::string> material_paths_;
   std::map<int, std::string> image_paths_;
+  std::map<int, std::vector<uint8_t>> decoded_views_;  // EXT_meshopt_compression
   std::set<std::string> generated_names_;
   std::map<std::string, UniqueNames> children_;  // per parent prim path
   std::vector<Channel> channels_;
@@ -422,6 +425,20 @@ bool Importer::ViewBytes(int bv_index, uint64_t offset, uint64_t need, const uin
   if (bv_index < 0 || uint32_t(bv_index) >= m_.buffer_views_count)
     return Fail("bufferView index out of range");
   const tg3_buffer_view& bv = m_.buffer_views[bv_index];
+  for (const char* name : {"EXT_meshopt_compression", "KHR_meshopt_compression"}) {
+    const tg3_value* mo = Extension(bv.ext, name);
+    if (!mo) continue;
+    auto it = decoded_views_.find(bv_index);
+    if (it == decoded_views_.end()) {
+      if (!DecodeMeshopt(bv_index, mo, name)) return false;
+      it = decoded_views_.find(bv_index);
+    }
+    const std::vector<uint8_t>& data = it->second;
+    if (offset > data.size() || need > data.size() - offset)
+      return Fail("accessor exceeds its bufferView");
+    *out = data.data() + offset;
+    return true;
+  }
   if (bv.buffer < 0 || uint32_t(bv.buffer) >= m_.buffers_count)
     return Fail("buffer index out of range");
   const tg3_buffer& b = m_.buffers[bv.buffer];
@@ -430,6 +447,67 @@ bool Importer::ViewBytes(int bv_index, uint64_t offset, uint64_t need, const uin
   if (offset > bv.byte_length || need > bv.byte_length - offset)
     return Fail("accessor exceeds its bufferView");
   *out = b.data.data + bv.byte_offset + offset;
+  return true;
+}
+
+// EXT_meshopt_compression / KHR_meshopt_compression: the bufferView's bytes
+// are meshoptimizer-encoded in extension.buffer (the view's own buffer may be
+// a data-less fallback). Decoded once into decoded_views_.
+bool Importer::DecodeMeshopt(int bv_index, const tg3_value* mo, const char* name) {
+  const std::string w = std::string(name) + " (bufferView " + std::to_string(bv_index) + "): ";
+  double buffer = -1, offset = 0, length = -1, stride = -1, count = -1;
+  if (!Number(Member(mo, "buffer"), &buffer) || !Number(Member(mo, "byteLength"), &length) ||
+      !Number(Member(mo, "byteStride"), &stride) || !Number(Member(mo, "count"), &count))
+    return Fail(w + "buffer, byteLength, byteStride and count are required");
+  Number(Member(mo, "byteOffset"), &offset);
+  const tg3_value* mode_v = Member(mo, "mode");
+  const tg3_value* filter_v = Member(mo, "filter");
+  auto str = [](const tg3_value* v) {
+    return v && v->type == TG3_VALUE_STRING ? Str(v->string_val) : std::string();
+  };
+  const std::string mode = str(mode_v), filter = filter_v ? str(filter_v) : "NONE";
+  if (buffer < 0 || buffer >= double(m_.buffers_count) || offset < 0 || length < 0 ||
+      stride < 1 || stride > 256 || count < 0 || offset != std::floor(offset) ||
+      length != std::floor(length) || stride != std::floor(stride) || count != std::floor(count) ||
+      count > 4294967295.0 || offset > 1.8e19 || length > 1.8e19)
+    return Fail(w + "invalid buffer range, byteStride or count");
+  const tg3_buffer& src = m_.buffers[size_t(buffer)];
+  const uint64_t off = uint64_t(offset), len = uint64_t(length);
+  if (off > src.data.count || len > src.data.count - off)
+    return Fail(w + "compressed range exceeds its buffer (missing or short buffer data)");
+  const size_t n = size_t(count), st = size_t(stride);
+  const tg3_buffer_view& bv = m_.buffer_views[bv_index];
+  if (uint64_t(n) * st != bv.byte_length)
+    return Fail(w + "count * byteStride does not match the bufferView byteLength");
+  if (!reader_.ChargeArray(n, st, err_)) return Fail(w + "memory limit");
+  std::vector<uint8_t> out(n * st);
+  const unsigned char* in = src.data.data + off;
+  int rc = -1;
+  if (mode == "ATTRIBUTES") {
+    if (st % 4) return Fail(w + "ATTRIBUTES byteStride must be a multiple of 4");
+    rc = meshopt_decodeVertexBuffer(out.data(), n, st, in, size_t(len));
+  } else if (mode == "TRIANGLES" || mode == "INDICES") {
+    if (st != 2 && st != 4) return Fail(w + "index byteStride must be 2 or 4");
+    if (mode == "TRIANGLES") {
+      if (n % 3) return Fail(w + "TRIANGLES count must be a multiple of 3");
+      rc = meshopt_decodeIndexBuffer(out.data(), n, st, in, size_t(len));
+    } else {
+      rc = meshopt_decodeIndexSequence(out.data(), n, st, in, size_t(len));
+    }
+  } else {
+    return Fail(w + "unknown mode '" + mode + "'");
+  }
+  if (rc != 0) return Fail(w + "corrupt compressed data (meshopt error " + std::to_string(rc) + ")");
+  if (filter != "NONE") {
+    if (mode != "ATTRIBUTES") return Fail(w + "filters apply to ATTRIBUTES only");
+    if (filter == "OCTAHEDRAL" && (st == 4 || st == 8)) meshopt_decodeFilterOct(out.data(), n, st);
+    else if (filter == "QUATERNION" && st == 8) meshopt_decodeFilterQuat(out.data(), n, st);
+    else if (filter == "EXPONENTIAL") meshopt_decodeFilterExp(out.data(), n, st);
+    else if (filter == "COLOR" && (st == 4 || st == 8)) meshopt_decodeFilterColor(out.data(), n, st);
+    else return Fail(w + "filter '" + filter + "' is invalid for byteStride " + std::to_string(st));
+  }
+  if (reader_.options.report) reader_.options.report->Feature(name, "imported", source_);
+  decoded_views_[bv_index] = std::move(out);
   return true;
 }
 

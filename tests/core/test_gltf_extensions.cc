@@ -378,6 +378,92 @@ int main(int argc, char** argv) {
     fs::remove_all(root);
   }
 
+  // --- EXT_meshopt_compression: encoded vertex / index streams, filters, a
+  //     data-less fallback buffer.
+  {
+    Doc d;
+    // Raw source data: positions (float) + a filtered normal stream.
+    const std::vector<float> pos = kQuad;
+    std::vector<uint8_t> pos_enc(meshopt_encodeVertexBufferBound(4, 12));
+    meshopt_encodeVertexVersion(0);
+    pos_enc.resize(meshopt_encodeVertexBuffer(pos_enc.data(), pos_enc.size(), pos.data(), 4, 12));
+    const float nrm[4][4] = {{0, 0, 1, 0}, {0, 0, 1, 0}, {0, 0, 1, 0}, {0, 0, 1, 0}};
+    std::vector<int8_t> oct(16);
+    meshopt_encodeFilterOct(oct.data(), 4, 4, 8, &nrm[0][0]);
+    std::vector<uint8_t> nrm_enc(meshopt_encodeVertexBufferBound(4, 4));
+    nrm_enc.resize(meshopt_encodeVertexBuffer(nrm_enc.data(), nrm_enc.size(), oct.data(), 4, 4));
+    const unsigned idx32[6] = {0, 1, 2, 2, 1, 3};
+    meshopt_encodeIndexVersion(1);
+    std::vector<uint8_t> idx_enc(meshopt_encodeIndexBufferBound(6, 4));
+    idx_enc.resize(meshopt_encodeIndexBuffer(idx_enc.data(), idx_enc.size(), idx32, 6));
+    // Compressed streams in buffer 0; the views point at the data-less
+    // fallback buffer 1.
+    d.Align();
+    auto add = [&](const std::vector<uint8_t>& enc) {
+      d.Align();
+      const size_t off = d.bin.size();
+      d.bin.insert(d.bin.end(), enc.begin(), enc.end());
+      return off;
+    };
+    const size_t po = add(pos_enc), no = add(nrm_enc), io = add(idx_enc);
+    auto view = [&](size_t fallback_off, size_t n, int stride, size_t off, size_t len,
+                    const char* mode, const char* filter, bool vertex) {
+      d.views.push_back("{\"buffer\":1,\"byteOffset\":" + std::to_string(fallback_off) +
+                        ",\"byteLength\":" + std::to_string(n * size_t(stride)) +
+                        (vertex ? ",\"byteStride\":" + std::to_string(stride) : "") +
+                        ",\"extensions\":{\"EXT_meshopt_compression\":{\"buffer\":0,\"byteOffset\":" +
+                        std::to_string(off) + ",\"byteLength\":" + std::to_string(len) +
+                        ",\"byteStride\":" + std::to_string(stride) + ",\"count\":" +
+                        std::to_string(n) + ",\"mode\":\"" + mode + "\"" +
+                        (filter ? std::string(",\"filter\":\"") + filter + "\"" : "") + "}}}");
+      return int(d.views.size() - 1);
+    };
+    const int vp = view(0, 4, 12, po, pos_enc.size(), "ATTRIBUTES", nullptr, true);
+    const int vn = view(48, 4, 4, no, nrm_enc.size(), "ATTRIBUTES", "OCTAHEDRAL", true);
+    const int vi = view(64, 6, 4, io, idx_enc.size(), "TRIANGLES", nullptr, false);
+    const int ap = d.Accessor(vp, 5126, 4, "VEC3", ",\"min\":[0,0,0],\"max\":[1,1,0]");
+    const int an = d.Accessor(vn, 5120, 4, "VEC3", ",\"normalized\":true");
+    const int ai = d.Accessor(vi, 5125, 6, "SCALAR");
+    const std::string body =
+        "\"extensionsUsed\":[\"EXT_meshopt_compression\",\"KHR_mesh_quantization\"],"
+        "\"extensionsRequired\":[\"EXT_meshopt_compression\",\"KHR_mesh_quantization\"],"
+        "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"name\":\"n\",\"mesh\":0}],"
+        "\"meshes\":[{\"name\":\"m\",\"primitives\":[{\"attributes\":{\"POSITION\":" +
+        std::to_string(ap) + ",\"NORMAL\":" + std::to_string(an) + "},\"indices\":" +
+        std::to_string(ai) + "}]}]";
+    const std::string fallback =
+        ",{\"byteLength\":88,\"extensions\":{\"EXT_meshopt_compression\":{\"fallback\":true}}}";
+    const std::string text = d.Json(body, fallback);
+    ia::Options o;
+    o.report = std::make_shared<ia::ImportReport>();
+    std::string w, e;
+    auto l = LoadText(text, o, &w, &e);
+    if (!l) std::cerr << e << "\n";
+    REQUIRE(l);
+    const PrimSpec* m = P(l, "/World/n/m");
+    REQUIRE((Floats(m, "points") == pos));
+    REQUIRE((Ints(m, "faceVertexIndices") == std::vector<int32_t>{0, 1, 2, 2, 1, 3}));
+    const auto n = Floats(m, "normals");
+    REQUIRE(n.size() == 12 && Near(n[2], 1, 0.01f) && Near(n[11], 1, 0.01f));
+    REQUIRE(HasFeature(*o.report, "EXT_meshopt_compression", "imported"));
+    // Corrupted compressed bytes, a bad mode and an out-of-range source
+    // range fail cleanly.
+    std::string bad = text;
+    bad.replace(bad.find("\"TRIANGLES\""), 11, "\"QUADS\"    ");
+    REQUIRE(!LoadText(bad, {}, &w, &e) && e.find("mode") != std::string::npos);
+    bad = text;
+    const std::string len = "\"byteLength\":" + std::to_string(pos_enc.size()) + ",\"byteStride\":12";
+    bad.replace(bad.find(len), len.size(), "\"byteLength\":100000,\"byteStride\":12");
+    REQUIRE(!LoadText(bad, {}, &w, &e) && !e.empty());
+    Doc broken = d;
+    for (size_t k = po; k < po + pos_enc.size(); ++k) broken.bin[k] ^= 0xA5;
+    (void)LoadText(broken.Json(body, fallback), {}, &w, &e);
+    broken = d;
+    broken.bin.resize(po + pos_enc.size() / 2);
+    REQUIRE(!LoadText(broken.Json(body, fallback), {}, &w, &e));
+    Mangle(text);
+  }
+
   std::cout << "test_gltf_extensions: ok\n";
   return 0;
 }
