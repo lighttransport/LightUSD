@@ -214,6 +214,7 @@ set(LIGHTUSD_HEADERS
     layer/prim-spec.hh
     layer/int64-listop.hh
     layer/layer.hh
+    layer/layer-stitch.hh
 
     # Stage (composed scene)
     stage/stage.hh
@@ -371,11 +372,32 @@ if(LIGHTUSD_WITH_USDOBJ)
     target_sources(lightusd_core PRIVATE reader/obj-reader.cc reader/skel-author.cc)
     target_link_libraries(lightusd_core PUBLIC lightusd_obj_import)
     target_compile_definitions(lightusd_core PUBLIC LIGHTUSD_WITH_USDOBJ)
-    # FBX layers and OBJ skel_lib/skel_anim sidecars through ufbx (MIT/PD).
-    option(LIGHTUSD_WITH_UFBX "Import FBX layers using ufbx" ON)
-    if(LIGHTUSD_WITH_UFBX)
-        target_sources(lightusd_core PRIVATE reader/fbx-reader.cc external/ufbx/ufbx.c)
-        target_compile_definitions(lightusd_core PUBLIC LIGHTUSD_WITH_UFBX)
+    # FBX layers and OBJ skel_lib/skel_anim sidecars through LightUSD's own
+    # FBX parser (usdFBX, reader/fbx).
+    # LIGHTUSD_WITH_UFBX (the vendored ufbx reader, removed) still selects
+    # the default for build scripts that set it.
+    if(DEFINED LIGHTUSD_WITH_UFBX)
+        message(DEPRECATION "LIGHTUSD_WITH_UFBX is replaced by LIGHTUSD_WITH_USDFBX (usdFBX)")
+        set(_lightusd_usdfbx_default ${LIGHTUSD_WITH_UFBX})
+    else()
+        set(_lightusd_usdfbx_default ON)
+    endif()
+    option(LIGHTUSD_WITH_USDFBX "Import FBX layers (usdFBX)" ${_lightusd_usdfbx_default})
+    if(LIGHTUSD_WITH_USDFBX)
+        target_sources(lightusd_core PRIVATE reader/fbx-reader.cc reader/fbx/fbx-inflate.cc
+            reader/fbx/fbx-parse.cc reader/fbx/fbx-scene.cc)
+        target_compile_definitions(lightusd_core PUBLIC LIGHTUSD_WITH_USDFBX)
+    endif()
+    # glTF / GLB layers through tinygltf v3 (MIT, C11; no file I/O or image
+    # decoding of its own).
+    option(LIGHTUSD_WITH_GLTF "Import glTF/GLB layers using tinygltf" ON)
+    if(LIGHTUSD_WITH_GLTF)
+        # meshoptimizer (MIT, src/external/meshoptimizer): only its codec and
+        # filter sources, for EXT_meshopt_compression / KHR_meshopt_compression.
+        target_sources(lightusd_core PRIVATE reader/gltf-reader.cc external/tinygltf/tiny_gltf_v3.c
+            external/meshoptimizer/vertexcodec.cpp external/meshoptimizer/indexcodec.cpp
+            external/meshoptimizer/vertexfilter.cpp)
+        target_compile_definitions(lightusd_core PUBLIC LIGHTUSD_WITH_GLTF)
     endif()
 endif()
 if(LIGHTUSD_USE_PCH)
@@ -752,6 +774,10 @@ if(LIGHTUSD_BUILD_TESTS)
     target_link_libraries(test_geometry_optimize PRIVATE lightusd_core)
     add_test(NAME core_test_geometry_optimize COMMAND test_geometry_optimize)
     set_tests_properties(core_test_geometry_optimize PROPERTIES LABELS "core;converter")
+    add_executable(test_layer_stitch ../tests/core/test_layer_stitch.cc)
+    target_link_libraries(test_layer_stitch PRIVATE lightusd_core)
+    add_test(NAME core_test_layer_stitch COMMAND test_layer_stitch)
+    set_tests_properties(core_test_layer_stitch PROPERTIES LABELS "core;layers")
     add_executable(test_variant_inline ../tests/core/test_variant_inline.cc)
     target_link_libraries(test_variant_inline PRIVATE lightusd_core)
     add_test(NAME core_test_variant_inline COMMAND test_variant_inline)
@@ -1172,6 +1198,8 @@ option(LIGHTUSD_BUILD_C_API_EXAMPLE
 set(LIGHTUSD_C_SOURCES
     c-api/lightusd-c.cc
     c-api/lightusd-c-format.cc
+    c-api/lightusd-c-layers.cc
+    sha256.cc
     c-api/lightusd-c-dependencies.cc
     c-api/lightusd-physics-c.cc
     c-api/lightusd-session-c.cc)
@@ -1614,6 +1642,38 @@ if(LIGHTUSD_BUILD_TESTS)
         add_executable(test_obj_reader ../tests/core/test_obj_reader.cc)
         target_link_libraries(test_obj_reader PRIVATE lightusd_core)
         add_test(NAME core_test_obj_reader COMMAND test_obj_reader)
+        if(LIGHTUSD_WITH_GLTF)
+            add_executable(test_gltf_reader ../tests/core/test_gltf_reader.cc)
+            target_link_libraries(test_gltf_reader PRIVATE lightusd_core)
+            add_test(NAME core_test_gltf_reader
+                COMMAND test_gltf_reader ${CMAKE_CURRENT_SOURCE_DIR}/../tests/gltf)
+            set_tests_properties(core_test_gltf_reader PROPERTIES LABELS "gltf")
+            add_executable(test_gltf_extensions ../tests/core/test_gltf_extensions.cc)
+            target_link_libraries(test_gltf_extensions PRIVATE lightusd_core)
+            target_include_directories(test_gltf_extensions PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+            add_test(NAME core_test_gltf_extensions
+                COMMAND test_gltf_extensions ${CMAKE_CURRENT_SOURCE_DIR}/../tests/gltf)
+            set_tests_properties(core_test_gltf_extensions PROPERTIES LABELS "gltf")
+            if(TARGET lusdcat AND UNIX)
+                # Bounds vs Blender's glTF import + USD export (pxr); skipped
+                # unless LIGHTUSD_BLENDER names a Blender 5.x.
+                add_test(NAME tool-gltf-blender-usd
+                    COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/../tests/gltf/run_blender_cross.sh
+                            $<TARGET_FILE:lusdcat> ${CMAKE_CURRENT_SOURCE_DIR}/../tests/gltf
+                            ${CMAKE_CURRENT_BINARY_DIR}/gltf-blender-usd)
+                set_tests_properties(tool-gltf-blender-usd PROPERTIES SKIP_RETURN_CODE 77
+                    LABELS "gltf" TIMEOUT 600)
+            endif()
+        endif()
+        if(LIGHTUSD_WITH_USDFBX)
+            # usdFBX: fixture imports + truncation/corruption/nesting robustness.
+            add_executable(test_fbx_reader ../tests/fbx/test_fbx_reader.cc)
+            target_include_directories(test_fbx_reader PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+            target_link_libraries(test_fbx_reader PRIVATE lightusd_core)
+            add_test(NAME core_test_fbx_reader
+                COMMAND test_fbx_reader ${CMAKE_CURRENT_SOURCE_DIR}/../tests/fbx 400)
+            set_tests_properties(core_test_fbx_reader PROPERTIES LABELS "fbx" TIMEOUT 300)
+        endif()
         if(LIGHTUSD_WITH_TYDRA)
         # OBJ subdivision tags vs OpenSubdiv (skipped unless OSD_ROOT is set).
         add_executable(obj_subd_dump ../tests/obj-subd/obj_subd_dump.cc)
@@ -1627,36 +1687,51 @@ if(LIGHTUSD_BUILD_TESTS)
             set_tests_properties(tool-obj-subd-osd PROPERTIES SKIP_RETURN_CODE 77
                 LABELS "obj;subd" TIMEOUT 600)
         endif()
-        if(LIGHTUSD_WITH_UFBX)
-            # Skinning of FBX layers (and OBJ + FBX sidecar) vs ufbx's own skinning.
+        if(LIGHTUSD_WITH_USDFBX)
+            # Skinning of FBX layers (and OBJ + FBX sidecar) vs reference points
+            # recorded from ufbx's own deformation (tests/obj-skel/*.ref).
             add_executable(skin_compare ../tests/obj-skel/skin_compare.cc)
             target_link_libraries(skin_compare PRIVATE tydra lightusd_core)
             target_include_directories(skin_compare PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-            add_test(NAME tool-fbx-skin-ufbx
+            add_test(NAME tool-fbx-skin-ref
                 COMMAND skin_compare ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/fbx_scene.usda
-                        /W/Geometry/body ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/rig.fbx
+                        /W/Geometry/body ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/rig_body.ref
                         1e-4 1 6 12 18 24)
-            set_tests_properties(tool-fbx-skin-ufbx PROPERTIES LABELS "fbx;skel")
-            # FBX blend shape channels (+ skinning; an unskinned blended cube) vs ufbx.
-            add_test(NAME tool-fbx-blend-ufbx-body
+            set_tests_properties(tool-fbx-skin-ref PROPERTIES LABELS "fbx;skel")
+            # FBX blend shape channels (+ skinning; an unskinned blended cube).
+            add_test(NAME tool-fbx-blend-ref-body
                 COMMAND skin_compare ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/blend_scene.usda
-                        /W/Geometry/body ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/rig_blend.fbx
+                        /W/Geometry/body ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/rig_blend_body.ref
                         1e-4 1 6 12 18 24)
-            add_test(NAME tool-fbx-blend-ufbx-box
+            add_test(NAME tool-fbx-blend-ref-box
                 COMMAND skin_compare ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/blend_scene.usda
-                        /W/Geometry/box ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/rig_blend.fbx
+                        /W/Geometry/box ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/rig_blend_box.ref
                         1e-4 1 6 12 18 24)
-            set_tests_properties(tool-fbx-blend-ufbx-body tool-fbx-blend-ufbx-box
+            set_tests_properties(tool-fbx-blend-ref-body tool-fbx-blend-ref-box
                 PROPERTIES LABELS "fbx;skel")
+            if(LIGHTUSD_WITH_GLTF)
+                # glTF skin/animation and morph targets vs Blender's own
+                # evaluation of the exported scene (tests/gltf/make_assets.py).
+                add_test(NAME tool-gltf-skin-blender
+                    COMMAND skin_compare ${CMAKE_CURRENT_SOURCE_DIR}/../tests/gltf/rig_scene.usda
+                            /W/Skinned/body ${CMAKE_CURRENT_SOURCE_DIR}/../tests/gltf/rig_ref.txt
+                            1e-4 1 6 12 18 24)
+                add_test(NAME tool-gltf-morph-blender
+                    COMMAND skin_compare ${CMAKE_CURRENT_SOURCE_DIR}/../tests/gltf/morph_scene.usda
+                            /W/box/box ${CMAKE_CURRENT_SOURCE_DIR}/../tests/gltf/morph_ref.txt
+                            1e-4 1 6 12 18 24)
+                set_tests_properties(tool-gltf-skin-blender tool-gltf-morph-blender
+                    PROPERTIES LABELS "gltf;skel")
+            endif()
             # OBJ skel_joint names + skel_lib/skel_anim FBX sidecar (skel-obj.md).
-            add_test(NAME tool-obj-skin-ufbx
+            add_test(NAME tool-obj-skin-fbx-ref
                 COMMAND skin_compare ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/obj_scene.usda
-                        /W/Links/Geometry/body ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/rig.fbx
+                        /W/Links/Geometry/body ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/rig_body.ref
                         1e-4 1 6 12 18 24)
             # OBJ skeleton + animation from a USD sidecar (skel_lib/skel_anim .usda).
             add_test(NAME tool-obj-skin-usd-sidecar
                 COMMAND skin_compare ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/usd_sidecar_scene.usda
-                        /W/Links/Geometry/body ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/rig.fbx
+                        /W/Links/Geometry/body ${CMAKE_CURRENT_SOURCE_DIR}/../tests/obj-skel/rig_body.ref
                         1e-4 1 6 12 18 24)
             set_tests_properties(tool-obj-skin-usd-sidecar PROPERTIES LABELS "obj;skel")
             # OBJ inline skeleton: the rest pose leaves the mesh at its bind points.
@@ -1669,7 +1744,7 @@ if(LIGHTUSD_BUILD_TESTS)
                         $<TARGET_FILE:lusdcat> $<TARGET_FILE:skin_compare>
                         ${CMAKE_CURRENT_BINARY_DIR}/obj-skel-pxr)
             set_tests_properties(tool-skel-skin-pxr PROPERTIES SKIP_RETURN_CODE 77)
-            set_tests_properties(tool-obj-skin-ufbx tool-obj-skin-inline-rest tool-skel-skin-pxr
+            set_tests_properties(tool-obj-skin-fbx-ref tool-obj-skin-inline-rest tool-skel-skin-pxr
                 PROPERTIES LABELS "obj;skel")
         endif()
         endif()  # LIGHTUSD_WITH_TYDRA
@@ -1709,6 +1784,24 @@ if(LIGHTUSD_BUILD_TESTS)
     add_executable(test_asset_import ../tests/core/test_asset_import.cc)
     target_link_libraries(test_asset_import PRIVATE lightusd_render_c)
     add_test(NAME core_test_asset_import COMMAND test_asset_import)
+    if(LIGHTUSD_WITH_GLTF)
+        add_executable(test_gltf_import_c ../tests/core/test_gltf_import_c.cc)
+        target_link_libraries(test_gltf_import_c PRIVATE lightusd_render_c)
+        add_test(NAME core_test_gltf_import_c
+            COMMAND test_gltf_import_c ${CMAKE_CURRENT_SOURCE_DIR}/../tests/gltf)
+        set_tests_properties(core_test_gltf_import_c PROPERTIES LABELS "gltf")
+    endif()
+    if(LIGHTUSD_WITH_GLTF AND LIGHTUSD_WITH_USDFBX)
+        # Asset localization of imported glTF/FBX (embedded + external textures).
+        add_executable(test_lightusd_localize ../tests/c-api/test_lightusd_localize.cc)
+        target_link_libraries(test_lightusd_localize PRIVATE lightusd_render_c)
+        target_include_directories(test_lightusd_localize PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/localize-test)
+        add_test(NAME core_test_c_api_localize
+            COMMAND test_lightusd_localize ${CMAKE_CURRENT_SOURCE_DIR}/../tests
+                    ${CMAKE_CURRENT_BINARY_DIR}/localize-test)
+        set_tests_properties(core_test_c_api_localize PROPERTIES LABELS "c-api;gltf;fbx")
+    endif()
 
     add_executable(test_texture_alias ../tests/core/test_texture_alias.cc)
     target_link_libraries(test_texture_alias PRIVATE tydra lightusd_core)
@@ -1955,6 +2048,34 @@ if(LIGHTUSD_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/usda/clips-primmeta-001.usda
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/usdc/schema-blendshape-001.usdc
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+    # Layer authoring C API: sublayer / customLayerData editing, stitch,
+    # squash, edit targets. Scratch files go to the build directory.
+    add_executable(test_lightusd_layer_edit
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/c-api/test_lightusd_layer_edit.c)
+    target_link_libraries(test_lightusd_layer_edit PRIVATE lightusd_c)
+    set_target_properties(test_lightusd_layer_edit PROPERTIES
+        C_STANDARD 11 LINKER_LANGUAGE CXX)
+    if(NOT MSVC)
+        target_compile_options(test_lightusd_layer_edit PRIVATE
+            -Wall -Wextra -Werror -pedantic)
+    endif()
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/layer-edit-test)
+    add_test(NAME core_test_c_api_layer_edit COMMAND test_lightusd_layer_edit
+        ${CMAKE_CURRENT_BINARY_DIR}/layer-edit-test)
+    set_tests_properties(core_test_c_api_layer_edit PROPERTIES
+        LABELS "core;c-api;layers")
+    # Optional: compare the stitch fixture against pxr UsdUtilsStitchLayers
+    # (Blender's bundled pxr; skipped when LIGHTUSD_BLENDER is not found).
+    set(LIGHTUSD_BLENDER "/mnt/nvme01/local/blender-5.3.0-linux-x64/blender"
+        CACHE FILEPATH "Blender executable with bundled pxr for oracle tests")
+    add_test(NAME core_test_stitch_pxr
+        COMMAND ${LIGHTUSD_BASH_CMD}
+            ${CMAKE_CURRENT_SOURCE_DIR}/../tests/c-api/run_stitch_pxr.sh
+            $<TARGET_FILE:test_lightusd_layer_edit> ${LIGHTUSD_BLENDER}
+            ${CMAKE_CURRENT_BINARY_DIR}/layer-edit-test)
+    set_tests_properties(core_test_stitch_pxr PROPERTIES
+        SKIP_RETURN_CODE 77 LABELS "core;c-api;layers;pxrdiff" TIMEOUT 180)
 
     add_test(NAME core_test_lightusd COMMAND test_lightusd_core
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})

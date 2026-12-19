@@ -32,8 +32,12 @@ notes are removed rather than archived; find them in Git history.
 - [openusd-schema-compatibility.md](openusd-schema-compatibility.md) — OpenUSD
   schema compatibility baseline.
 - [usdobj.md](usdobj.md) — Wavefront OBJ support (`usdObj`).
-- [usdfbx.md](usdfbx.md) — FBX import through ufbx (meshes, skins, skeletons,
-  animation, blend shapes).
+- [usdfbx.md](usdfbx.md) — FBX import (usdFBX: LightUSD's own binary/ASCII
+  FBX parser; meshes, instancing, materials, skins, skeletons, cameras,
+  lights, animation stacks and layers, blend shapes).
+- [usdgltf.md](usdgltf.md) — glTF 2.0 / GLB import through tinygltf v3 (hierarchy,
+  meshes, UsdPreviewSurface materials, skins, morph targets, animation,
+  cameras, KHR_lights_punctual).
 - [import-report.md](import-report.md) — Native import reports and policies.
 - [physics-query.md](physics-query.md) — Typed physics snapshots.
 - [physics-validation.md](physics-validation.md) — Structured physics validation.

@@ -8,8 +8,11 @@
 #if defined(LIGHTUSD_WITH_USDOBJ)
 #include "reader/obj-reader.hh"
 #endif
-#if defined(LIGHTUSD_WITH_UFBX)
+#if defined(LIGHTUSD_WITH_USDFBX)
 #include "reader/fbx-reader.hh"
+#endif
+#if defined(LIGHTUSD_WITH_GLTF)
+#include "reader/gltf-reader.hh"
 #endif
 #include "core-util.hh"
 #include "safe-file-size.hh"
@@ -116,7 +119,19 @@ bool IsOBJIdentifier(const std::string& key) {
   return EndsWithNoCase(AssetResolver::ParsePackagePath(key, &package, &entry) ? entry : key, ".obj");
 }
 #endif
-#if defined(LIGHTUSD_WITH_UFBX)
+#if defined(LIGHTUSD_WITH_GLTF)
+tydra::import_asset::Options GLTFOptions(const LayerLoadOptions& options) {
+  auto gltf = OBJOptions(options);
+  gltf.format = "gltf";
+  gltf.up_axis = "Y";  // glTF's own axes
+  return gltf;
+}
+bool IsGLTFKey(const std::string& key) {
+  std::string package, entry;
+  return IsGLTFIdentifier(AssetResolver::ParsePackagePath(key, &package, &entry) ? entry : key);
+}
+#endif
+#if defined(LIGHTUSD_WITH_USDFBX)
 bool IsFBXIdentifier(const std::string& key) {
   std::string package, entry;
   return EndsWithNoCase(AssetResolver::ParsePackagePath(key, &package, &entry) ? entry : key, ".fbx");
@@ -251,7 +266,13 @@ std::shared_ptr<Layer> LoadLayerFromUSDZEntry(USDZReader &reader,
 
   const std::string label = package_label + "[" + reader.EntryName(static_cast<size_t>(idx)) + "]";
 #if defined(LIGHTUSD_WITH_USDOBJ)
-  if (EndsWithNoCase(reader.EntryName(static_cast<size_t>(idx)), ".obj")) {
+  const bool entry_obj = EndsWithNoCase(reader.EntryName(static_cast<size_t>(idx)), ".obj");
+#if defined(LIGHTUSD_WITH_GLTF)
+  const bool entry_gltf = IsGLTFIdentifier(reader.EntryName(static_cast<size_t>(idx)));
+#else
+  const bool entry_gltf = false;
+#endif
+  if (entry_obj || entry_gltf) {
     auto obj_options = OBJOptions(options);
     auto resolve_entry = [&reader, &package_label](
         const std::string& name, const std::string& anchor, size_t* index,
@@ -305,6 +326,13 @@ std::shared_ptr<Layer> LoadLayerFromUSDZEntry(USDZReader &reader,
       };
       return true;
     };
+#if defined(LIGHTUSD_WITH_GLTF)
+    if (entry_gltf) {
+      obj_options.format = "gltf";
+      obj_options.up_axis = "Y";
+      return LoadGLTFLayerFromMemory(label, data, size, obj_options, warn, err);
+    }
+#endif
     return LoadOBJLayerFromMemory(label, data, size, obj_options, warn, err);
   }
 #endif
@@ -492,7 +520,11 @@ std::shared_ptr<Layer> LoadLayerFromFileUnstamped(
   if (ext == "obj")
     return LoadOBJLayerFromFile(resolved_path, OBJOptions(options), warn, err);
 #endif
-#if defined(LIGHTUSD_WITH_UFBX)
+#if defined(LIGHTUSD_WITH_GLTF)
+  if (ext == "gltf" || ext == "glb")
+    return LoadGLTFLayerFromFile(resolved_path, GLTFOptions(options), warn, err);
+#endif
+#if defined(LIGHTUSD_WITH_USDFBX)
   if (ext == "fbx")
     return LoadFBXLayerFromFile(resolved_path, OBJOptions(options), warn, err);
 #endif
@@ -1137,9 +1169,13 @@ std::shared_ptr<Layer> LoadLayerFromMemory(const std::string &key,
   if (IsOBJIdentifier(key))
     return LoadOBJLayerFromMemory(key, data, size, OBJOptions(options), warn, err);
 #endif
-#if defined(LIGHTUSD_WITH_UFBX)
+#if defined(LIGHTUSD_WITH_USDFBX)
   if (IsFBXIdentifier(key))
     return LoadFBXLayerFromMemory(key, data, size, OBJOptions(options), warn, err);
+#endif
+#if defined(LIGHTUSD_WITH_GLTF)
+  if (IsGLTFKey(key) || IsGLBData(data, size))
+    return LoadGLTFLayerFromMemory(key, data, size, GLTFOptions(options), warn, err);
 #endif
 
   LoadOptions lopts;
@@ -1166,8 +1202,13 @@ std::shared_ptr<Layer> LoadLayerFromMemoryOwned(const std::string &key,
     return LoadLayerFromMemory(key, reinterpret_cast<const uint8_t*>(data.data()),
                                 data.size(), warn, err, options);
 #endif
-#if defined(LIGHTUSD_WITH_UFBX)
+#if defined(LIGHTUSD_WITH_USDFBX)
   if (IsFBXIdentifier(key))
+    return LoadLayerFromMemory(key, reinterpret_cast<const uint8_t*>(data.data()),
+                                data.size(), warn, err, options);
+#endif
+#if defined(LIGHTUSD_WITH_GLTF)
+  if (IsGLTFKey(key))
     return LoadLayerFromMemory(key, reinterpret_cast<const uint8_t*>(data.data()),
                                 data.size(), warn, err, options);
 #endif

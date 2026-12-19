@@ -15,6 +15,14 @@
 #ifdef LIGHTUSD_WITH_USDOBJ
 #include "reader/obj-reader.hh"
 #endif
+#ifdef LIGHTUSD_WITH_GLTF
+#include "reader/gltf-reader.hh"
+#endif
+#ifdef LIGHTUSD_WITH_USDFBX
+#include "reader/fbx-reader.hh"
+#include "reader/fbx/fbx-parse.hh"
+#endif
+#include <fstream>
 #include "tydra/asset-import/import.hh"
 #include "../tydra/urdf-to-usd.hh"
 namespace ia = lightusd::tydra::import_asset;
@@ -28,7 +36,7 @@ lightusd_status Options(const lightusd_import_options* in, ia::Options* out) {
   if (!in) return LIGHTUSD_OK;
   // Callers built before the progress fields pass the shorter struct.
   constexpr size_t kBaseSize = offsetof(lightusd_import_options, progress);
-  if (in->struct_size < kBaseSize || in->format > LIGHTUSD_IMPORT_MJCF ||
+  if (in->struct_size < kBaseSize || in->format > LIGHTUSD_IMPORT_FBX ||
       in->max_memory_bytes > SIZE_MAX || in->max_input_bytes > SIZE_MAX ||
       !in->max_depth || in->max_depth > 1024)
     return Fail(LIGHTUSD_ERR_INVALID_ARG, "Invalid import options");
@@ -44,7 +52,7 @@ lightusd_status Options(const lightusd_import_options* in, ia::Options* out) {
       return false;
     };
   }
-  const char* formats[] = {"auto", "obj", "urdf", "mjcf"};
+  const char* formats[] = {"auto", "obj", "urdf", "mjcf", "gltf", "fbx"};
   out->format = formats[in->format];
   if (in->max_memory_bytes)
     out->max_memory = static_cast<size_t>(in->max_memory_bytes);
@@ -61,8 +69,10 @@ lightusd_status Options(const lightusd_import_options* in, ia::Options* out) {
     for (const auto& member : *settings.object_items()) {
       const auto& key = member.key;
       const auto& v = member.value();
-      if (key == "up_axis" && v.is_string())
+      if (key == "up_axis" && v.is_string()) {
         out->up_axis = v.get<std::string>();
+        out->up_axis_explicit = true;
+      }
       else if (key == "profile" && v.is_string()) {
         out->profile = v.get<std::string>();
         if (out->profile != "newton" && out->profile != "openusd" &&
@@ -211,6 +221,27 @@ bool IsOBJ(const std::string& source, const ia::Options& options) {
   for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   return options.format == "obj" || (options.format == "auto" && ext == ".obj");
 }
+#ifdef LIGHTUSD_WITH_USDFBX
+// FBX by format, or AUTO by extension or binary magic (`head`: the first
+// bytes when known).
+bool IsFBX(const std::string& source, const ia::Options& options, const uint8_t* head, size_t size) {
+  if (options.format == "fbx") return true;
+  if (options.format != "auto") return false;
+  std::string ext = ghc::filesystem::path(source).extension().string();
+  for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return ext == ".fbx" || lightusd::fbx::IsBinaryFBX(head, size);
+}
+// AUTO sniffing of a local file without an extension match (no resolver
+// hooks: those own all I/O).
+bool FileHasFBXMagic(const std::string& filename, const ia::Options& options) {
+  if (options.format != "auto" || options.read || options.open) return false;
+  std::ifstream f(filename, std::ios::binary);
+  uint8_t head[21] = {};
+  f.read(reinterpret_cast<char*>(head), sizeof(head));
+  return f.gcount() == std::streamsize(sizeof(head)) && lightusd::fbx::IsBinaryFBX(head, sizeof(head));
+}
+#endif
+// OBJ and glTF layers carry their retained textures in imported_assets.
 lightusd_status FinishOBJ(std::shared_ptr<lightusd::Layer> layer,
                          const std::string& source, std::string warnings,
                          lightusd_stage** out) {
@@ -226,6 +257,14 @@ lightusd_status FinishOBJ(std::shared_ptr<lightusd::Layer> layer,
   handle->source_dir = ghc::filesystem::path(source).parent_path().string();
   *out = handle;
   return LIGHTUSD_OK;
+}
+#endif
+#ifdef LIGHTUSD_WITH_GLTF
+bool IsGLTF(const std::string& source, const ia::Options& options,
+            const uint8_t* data = nullptr, size_t size = 0) {
+  return options.format == "gltf" ||
+         (options.format == "auto" &&
+          (lightusd::IsGLTFIdentifier(source) || lightusd::IsGLBData(data, size)));
 }
 #endif
 lightusd_status Finish(ia::Result& result, const std::string& source,
@@ -335,6 +374,22 @@ lightusd_status lightusd_import_file(const char* filename,
   if (status != LIGHTUSD_OK) return status;
   return ReportedImport(opts, filename, out, [&](std::string* err) {
     ia::Result result;
+#ifdef LIGHTUSD_WITH_GLTF
+    if (IsGLTF(filename, opts)) {
+      std::string warn;
+      auto layer = lightusd::LoadGLTFLayerFromFile(filename, opts, &warn, err);
+      if (!layer) return Failure(*err);
+      return FinishOBJ(std::move(layer), filename, std::move(warn), out);
+    }
+#endif
+#ifdef LIGHTUSD_WITH_USDFBX
+    if (IsFBX(filename, opts, nullptr, 0) || FileHasFBXMagic(filename, opts)) {
+      std::string warn;
+      auto layer = lightusd::LoadFBXLayerFromFile(filename, opts, &warn, err);
+      if (!layer) return Failure(*err);
+      return FinishOBJ(std::move(layer), filename, std::move(warn), out);
+    }
+#endif
 #ifdef LIGHTUSD_WITH_USDOBJ
     if (IsOBJ(filename, opts)) {
       std::string warn;
@@ -368,6 +423,23 @@ lightusd_status lightusd_import_memory(const uint8_t* data, size_t size,
       return Fail(LIGHTUSD_ERR_RESOURCE_LIMIT, *err);
     }
     ia::Result result;
+#ifdef LIGHTUSD_WITH_GLTF
+    if (IsGLTF(source ? source : "", opts, data, size)) {
+      std::string warn;
+      auto layer = lightusd::LoadGLTFLayerFromMemory(source ? source : "", data, size, opts,
+                                                     &warn, err);
+      if (!layer) return Failure(*err);
+      return FinishOBJ(std::move(layer), source ? source : "", std::move(warn), out);
+    }
+#endif
+#ifdef LIGHTUSD_WITH_USDFBX
+    if (IsFBX(source ? source : "", opts, data, size)) {
+      std::string warn;
+      auto layer = lightusd::LoadFBXLayerFromMemory(source ? source : "", data, size, opts, &warn, err);
+      if (!layer) return Failure(*err);
+      return FinishOBJ(std::move(layer), source ? source : "", std::move(warn), out);
+    }
+#endif
 #ifdef LIGHTUSD_WITH_USDOBJ
     if (IsOBJ(source ? source : "", opts)) {
       std::string warn;

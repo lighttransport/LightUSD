@@ -48,6 +48,7 @@ struct BlendShape {
   std::string prim;   // child prim name (identifier) under the mesh
   std::vector<int32_t> point_indices;
   std::vector<float> offsets;
+  std::vector<float> normal_offsets;  // empty, or parallel to offsets (normalOffsets)
   struct Inbetween {
     std::string name;  // identifier
     double weight = 0.5;
@@ -65,6 +66,12 @@ std::vector<std::string> JointPaths(const Skeleton& s);
 // per second and range from the animation.
 bool AuthorSkeleton(Layer* layer, const std::string& skel_path, const Skeleton& s,
                     const Animation* anim, std::string* err);
+
+// Define `anim_path` (SkelAnimation) with `anim`'s joint samples and blend
+// shape channels for skeleton `s`, without binding it (an additional clip
+// a Skeleton's skel:animationSource can be pointed at).
+bool AuthorSkelAnimation(Layer* layer, const std::string& anim_path, const Skeleton& s,
+                         const Animation& anim, std::string* err);
 
 // Apply SkelBindingAPI to a mesh and point skel:skeleton at `skel_path`. Skin
 // weight primvars are authored by the caller.

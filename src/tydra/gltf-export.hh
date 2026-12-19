@@ -11,6 +11,10 @@ struct GltfExportOptions {
   const ::lightusd::AssetResolver* resolver = nullptr;
   std::string asset_anchor;
   bool fail_on_loss = false;
+  // Share bit-identical vertices (position, normal, UV) within a primitive and
+  // write an index buffer. Lossless; without it every triangle gets three
+  // unshared vertices.
+  bool weld_vertices = true;
 };
 struct GltfExportResult {
   bool success = false;

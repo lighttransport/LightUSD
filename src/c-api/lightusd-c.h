@@ -636,12 +636,156 @@ LIGHTUSD_API lightusd_status lightusd_stage_set_metadata(lightusd_stage* stage, 
 LIGHTUSD_API lightusd_sv lightusd_stage_default_prim_path(const lightusd_stage* stage);
 LIGHTUSD_API lightusd_status lightusd_stage_set_default_prim(lightusd_stage* stage,
                                                  const char* prim_name);
+/* Root-layer subLayers list, strongest first (owned strlist). */
 LIGHTUSD_API lightusd_status lightusd_stage_sublayers(const lightusd_stage* stage,
                                           lightusd_strlist** out);
+/* Root-layer sublayer editing. All of these mark subLayers as authored and
+ * keep the per-sublayer layer offsets aligned with the list (an inserted
+ * entry gets the identity offset). `asset_path` is copied and stored
+ * verbatim (not resolved). Snapshot stages return LIGHTUSD_ERR_UNSUPPORTED.
+ *  - append: weakest position (unchanged legacy name).
+ *  - insert: `index` 0 = strongest; index == count appends; larger is
+ *    LIGHTUSD_ERR_INVALID_ARG.
+ *  - remove by index (LIGHTUSD_ERR_INVALID_ARG when out of range) or by asset
+ *    path (first exact match; LIGHTUSD_ERR_NOT_FOUND when absent).
+ *  - set: replace the whole list (`paths` may be NULL when count is 0, which
+ *    authors an explicit empty list); all layer offsets are reset to
+ *    identity. */
 LIGHTUSD_API lightusd_status lightusd_stage_add_sublayer_path(lightusd_stage* stage,
                                                   const char* asset_path);
+LIGHTUSD_API lightusd_status lightusd_stage_insert_sublayer_path(lightusd_stage* stage,
+                                                     size_t index,
+                                                     const char* asset_path);
+LIGHTUSD_API lightusd_status lightusd_stage_remove_sublayer(lightusd_stage* stage,
+                                                size_t index);
+LIGHTUSD_API lightusd_status lightusd_stage_remove_sublayer_path(lightusd_stage* stage,
+                                                     const char* asset_path);
+LIGHTUSD_API lightusd_status lightusd_stage_set_sublayer_paths(lightusd_stage* stage,
+                                                   const char* const* paths,
+                                                   size_t count);
+/* Borrowed root-layer customLayerData (NULL dict when unauthored). */
 LIGHTUSD_API lightusd_status lightusd_stage_custom_layer_data(const lightusd_stage* stage,
                                                   lightusd_dict_ref* out);
+/* Author one customLayerData entry on the root layer. `key_path` is a
+ * dot-separated path ("lattixsi.edit.id"); missing intermediate dictionaries
+ * are created, and an intermediate entry that exists but is not a dictionary
+ * is LIGHTUSD_ERR_TYPE_MISMATCH. Keys must be non-empty (so a key containing
+ * '.' cannot be addressed). `type`/`data`/`count` follow lightusd_attr_set
+ * scalars and arrays (bool = uint8_t, string/token/asset = const char*;
+ * string arrays are unsupported). LIGHTUSD_TYPE_DICTIONARY with data NULL
+ * authors an empty dictionary. Replaces an existing value of any type.
+ * Round-trips through USDA and USDC. */
+LIGHTUSD_API lightusd_status lightusd_stage_set_custom_layer_data(
+    lightusd_stage* stage, const char* key_path, lightusd_type type,
+    const void* data, size_t count);
+/* Remove the entry at dot-separated `key_path` (a whole sub-dictionary when it
+ * names one). LIGHTUSD_ERR_NOT_FOUND when absent. Removing the last key
+ * leaves an authored empty dictionary. */
+LIGHTUSD_API lightusd_status lightusd_stage_remove_custom_layer_data(
+    lightusd_stage* stage, const char* key_path);
+
+/* ------------------------------------------------------------
+ * Layer stitching (UsdUtilsStitchLayers parity)
+ * ------------------------------------------------------------
+ * Merge every spec of `weak`'s root layer into `strong`'s root layer; strong
+ * opinions win. This is a spec-level merge of two layers: no arc is
+ * followed and list ops stay list ops. Rules (full list in
+ * src/layer/layer-stitch.hh):
+ *  - missing prims are copied with their subtree; `over` + weak `def`/`class`
+ *    takes the weak specifier; empty typeName takes the weak one;
+ *  - attribute defaults, scalar metadata: strong wins when authored;
+ *    time samples: union, strong wins at equal times;
+ *  - dictionaries (customData, assetInfo, customLayerData, ...): recursive
+ *    merge, strong wins per key;
+ *  - list ops (references, payload, inherits, specializes, apiSchemas,
+ *    variantSetNames, relationship targets, connections): strong explicit
+ *    wins; weak explicit becomes strong's edits applied to it; two
+ *    prepend/append/delete ops combine into one (strong items first removed
+ *    from weak's sublists); `add`/`reorder` ops cannot be combined and keep
+ *    strong with a warning;
+ *  - variant sets / variants merge recursively;
+ *  - layer metadata: strong wins; customLayerData merges; weak subLayers
+ *    missing in strong are appended (pxr keeps strong's list unchanged).
+ * `strong` and `weak` may be any non-snapshot / any stages (weak is only
+ * read; they must differ). Warnings (combinations that kept strong while
+ * discarding a weak opinion, type conflicts) are returned newline-separated
+ * in *warnings when non-NULL (owned; NULL when there are none). Data that
+ * cannot be represented after the merge returns LIGHTUSD_ERR_UNSUPPORTED
+ * with the details in lightusd_last_error(); `strong` then holds every
+ * other merged spec. Prim handles of `strong` are invalidated. */
+LIGHTUSD_API lightusd_status lightusd_stage_stitch_layer(lightusd_stage* strong,
+                                             const lightusd_stage* weak,
+                                             lightusd_string** warnings);
+/* Squash the root layer's own sublayer stack into the root layer: each
+ * subLayers entry (strongest first) is resolved against the directory of the
+ * stage's source file (absolute paths are used as-is), loaded as a single
+ * uncomposed layer (its own sublayers squashed recursively first), its layer
+ * offset is baked into its time samples, and it is stitched into the root
+ * layer; finally subLayers and their offsets are cleared. References,
+ * payloads, inherits, specializes and variants are NOT followed: they stay
+ * authored as list ops. Intended for stages loaded with composed = 0 (or
+ * created); on a composed stage the root layer is already flattened.
+ * Relative asset paths inside a sublayer from another directory are not
+ * re-anchored (reported as a warning), nor is a timeCodesPerSecond mismatch
+ * (warning). Errors: LIGHTUSD_ERR_UNSUPPORTED (snapshot, relative sublayer on
+ * a stage that is not file-backed, sublayer cycle), LIGHTUSD_ERR_IO /
+ * LIGHTUSD_ERR_PARSE (sublayer load), plus the stitch errors. On error the
+ * root layer is left unchanged. *warnings as for lightusd_stage_stitch_layer. */
+LIGHTUSD_API lightusd_status lightusd_stage_squash_sublayers(lightusd_stage* stage,
+                                                 lightusd_string** warnings);
+
+/* Make a stage's attribute asset paths (textures) self-contained, e.g. before
+ * saving an imported stage into another directory. Every attribute asset path
+ * authored in the root layer whose bytes are available -- an importer-retained
+ * or generated asset, or a readable file (absolute, or relative to the
+ * directory the stage was loaded or imported from) -- becomes a generated
+ * asset under `prefix` ("tex" -> "tex/<name>"), and the root layer's paths are
+ * rewritten to it. lightusd_stage_save then writes those files beside the
+ * layer (USDZ packages them). Names: content_addressed != 0 uses the first 32
+ * hex digits of the bytes' SHA-256 plus the original extension (identical
+ * images share one file); otherwise the original base name, deduplicated.
+ * URLs ("scheme://") and paths with no bytes are left as they are and listed
+ * as missing. *report_json (optional, owned) is
+ * {"assets":[{"from":..,"to":..,"size":..}],"missing":[..]}. Files larger than
+ * max_bytes (0 = 512 MiB) are reported missing. Prim handles are invalidated. */
+LIGHTUSD_API lightusd_status lightusd_stage_localize_assets(lightusd_stage* stage,
+                                                const char* prefix,
+                                                int content_addressed,
+                                                uint64_t max_bytes,
+                                                lightusd_string** report_json);
+
+/* ------------------------------------------------------------
+ * Edit targets: author into one layer of a composed stage's root layer stack
+ * ------------------------------------------------------------
+ * A stage loaded with composition holds one flattened layer; the layers it
+ * was composed from are not kept. lightusd_stage_edit_layer gives an
+ * explicit, mutable handle to ONE layer of the root layer stack:
+ *   index 0     -> the root layer itself (uncomposed),
+ *   index i > 0 -> the root layer's subLayers[i - 1] (strongest first, as
+ *                  listed by the edit root's subLayers when it is opened).
+ * The layer is loaded uncomposed from disk on first use (requires a
+ * file-backed stage from lightusd_stage_load; LIGHTUSD_ERR_UNSUPPORTED
+ * otherwise, LIGHTUSD_ERR_INVALID_ARG past the end) and cached on `stage`:
+ * repeated calls return the SAME layer object, so every edit made through
+ * any returned handle (lightusd_stage_define_prim, lightusd_attr_set,
+ * metadata / sublayer / customLayerData setters, ...) is shared. *out is a
+ * retained reference; release it with lightusd_stage_destroy. The handle is
+ * a normal stage: export or save it to write that layer on its own.
+ * Sublayer paths resolve against the root file's directory. Nested sublayers
+ * (sublayers of sublayers) are not exposed. */
+LIGHTUSD_API lightusd_status lightusd_stage_edit_layer(lightusd_stage* stage, size_t index,
+                                           lightusd_stage** out);
+/* Rebuild `stage`'s composed view from its edit layers: the edit root (or
+ * the root file when it was never opened) is composed again; every opened
+ * sublayer edit layer is used from memory in place of its file (by resolved
+ * path), unopened layers and all arcs resolve from disk as in
+ * lightusd_stage_load. Layers are serialized to USDC bytes for composition
+ * (cost proportional to the edited layers). Edits authored directly on the
+ * composed (flattened) stage are DISCARDED by a recompose. Prim handles are
+ * invalidated (generation bumps). Same errors as lightusd_stage_load;
+ * LIGHTUSD_ERR_UNSUPPORTED for a stage without a composed file origin. On
+ * error the previous composed view is kept. */
+LIGHTUSD_API lightusd_status lightusd_stage_recompose(lightusd_stage* stage);
 
 typedef struct lightusd_stage_stats {
   uint64_t prim_count;

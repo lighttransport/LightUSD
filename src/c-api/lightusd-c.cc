@@ -904,6 +904,10 @@ lightusd_status lightusd_stage_load(const char* filename,
         stage->source_filename = absolute.string();
         stage->source_dir = absolute.parent_path().string();
       }
+      if (composed) {
+        stage->edit_layers = lightusd_internal::NewEditLayers(
+            stage->source_filename, *stage->file_eval_options, &co);
+      }
     }
   }
   if (!ok) {
@@ -1488,6 +1492,7 @@ lightusd_status lightusd_stage_add_sublayer_path(lightusd_stage* stage,
   n::Layer* layer = RootLayerOf(stage);
   if (!layer) return Fail(LIGHTUSD_ERR_INTERNAL, "stage has no root layer");
   layer->meta().subLayers.push_back(asset_path);
+  layer->meta().subLayers_set = true;
   return LIGHTUSD_OK;
 }
 
@@ -2923,6 +2928,14 @@ void RetainImportedAssets(lightusd_stage* stage, const n::ImportedAssets& assets
       previous = packages.emplace(item.second.get(), name).first;
     }
     stage->import_asset_paths[item.first] = previous->second;
+  }
+  // Embedded files (glTF images) have no source file: write them beside a
+  // saved layer, and package them, under the authored relative path.
+  for (const auto& name : assets.generated) {
+    auto bytes = assets.by_identifier.find(name);
+    if (bytes == assets.by_identifier.end() || !bytes->second) continue;
+    stage->generated_assets[name] = bytes->second;
+    stage->import_asset_paths[name] = name;
   }
 }
 
