@@ -214,6 +214,38 @@ int main(int argc, char** argv) {
     Mangle(text);
   }
 
+  // --- KHR_lights_punctual: photometric units -> UsdLux intensity/exposure
+  {
+    Doc d;
+    const std::string body =
+        "\"extensionsUsed\":[\"KHR_lights_punctual\"],"
+        "\"extensions\":{\"KHR_lights_punctual\":{\"lights\":["
+        "{\"type\":\"directional\",\"intensity\":3,\"name\":\"sun\"},"
+        "{\"type\":\"spot\",\"intensity\":10,\"range\":5,\"spot\":{\"innerConeAngle\":0.25,"
+        "\"outerConeAngle\":0.5}},{\"type\":\"point\",\"intensity\":0.5}]}},"
+        "\"scene\":0,\"scenes\":[{\"nodes\":[0,1,2]}],\"nodes\":["
+        "{\"name\":\"a\",\"extensions\":{\"KHR_lights_punctual\":{\"light\":0}}},"
+        "{\"name\":\"b\",\"extensions\":{\"KHR_lights_punctual\":{\"light\":1}}},"
+        "{\"name\":\"c\",\"extensions\":{\"KHR_lights_punctual\":{\"light\":2}}}]";
+    auto l = LoadText(d.Json(body));
+    REQUIRE(l);
+    auto nits = [](const PrimSpec* p) {
+      return Float(p, "inputs:intensity") * std::exp2(Float(p, "inputs:exposure"));
+    };
+    const PrimSpec* sun = P(l, "/World/a/sun");
+    REQUIRE(sun->type_name() == "DistantLight" && Near(nits(sun), 3) &&
+            Near(Float(sun, "inputs:exposure"), 1) && Near(Float(sun, "inputs:angle"), 0));
+    const PrimSpec* spot = P(l, "/World/b/light");
+    const float r = 0.05f;
+    REQUIRE(spot->type_name() == "SphereLight" &&
+            Near(nits(spot) / (10 / (3.14159265f * r * r)), 1, 1e-5f));
+    REQUIRE(Near(Float(spot, "inputs:shaping:cone:angle"), float(0.5 * 180 / 3.14159265358979)));
+    REQUIRE(Near(Float(spot, "inputs:shaping:cone:softness"), 0.5f));
+    REQUIRE(Near(Float(spot, "gltf:range"), 5));
+    const PrimSpec* pt = P(l, "/World/c/light");
+    REQUIRE(Near(nits(pt) / (0.5f / (3.14159265f * r * r)), 1, 1e-5f));
+  }
+
   std::cout << "test_gltf_extensions: ok\n";
   return 0;
 }

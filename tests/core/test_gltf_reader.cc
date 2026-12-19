@@ -321,7 +321,15 @@ int main(int argc, char** argv) {
     const float fl = Float(cam, "focalLength"), va = Float(cam, "verticalAperture");
     REQUIRE(Near(float(2 * std::atan(va / 2 / fl)), 0.39959652f));
     const PrimSpec* lamp = P(l, "/World/lamp/lamp");
-    REQUIRE(lamp && lamp->type_name() == "SphereLight" && Float(lamp, "inputs:intensity") > 1000);
+    REQUIRE(lamp && lamp->type_name() == "SphereLight");
+    // Blender's 100 W point lamp exports as 100 * 683 / (4 pi) cd; the USD
+    // luminance of the r = 0.05 sphere is I / (pi r^2) = intensity * 2^exposure.
+    const float cd = Float(lamp, "gltf:intensity");
+    REQUIRE(Near(cd, 100 * 683 / (4 * 3.14159265f), 0.5f));
+    const float nits = Float(lamp, "inputs:intensity") * std::exp2(Float(lamp, "inputs:exposure"));
+    REQUIRE(Near(nits / (cd / (3.14159265f * 0.05f * 0.05f)), 1, 1e-5f));
+    REQUIRE(Float(lamp, "inputs:intensity") >= 1 && Float(lamp, "inputs:intensity") < 2);
+    REQUIRE(Near(Float(lamp, "inputs:radius"), 0.05f));
     // up_axis "Z" on request: /World rotates Y-up into Z-up.
     ia::Options z;
     z.up_axis = "Z";

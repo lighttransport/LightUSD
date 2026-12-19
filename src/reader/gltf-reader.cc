@@ -57,6 +57,11 @@ void Set(PrimSpec* p, const std::string& name, Value value, const std::string& t
   p->upsert_property(name, std::move(value), uniform ? PropSlot::kFlagUniform : 0);
   p->set_property_type_name(name, type);
 }
+// A custom (non-schema) attribute, e.g. gltf:intensity.
+void SetCustom(PrimSpec* p, const std::string& name, Value value, const std::string& type) {
+  p->upsert_property(name, std::move(value), PropSlot::kFlagCustom);
+  p->set_property_type_name(name, type);
+}
 void SetToken(PrimSpec* p, const std::string& n, const std::string& v, bool uniform = false) {
   Set(p, n, Value::MakeToken(v), "token", uniform);
 }
@@ -1010,21 +1015,51 @@ void Importer::AuthorCamera(int camera, const std::string& path) {
   }
 }
 
+// glTF KHR_lights_punctual is photometric: point and spot lights give their
+// luminous intensity I in candela, directional lights their illuminance E in
+// lux. UsdLux lights emit luminance (nits) = inputs:intensity *
+// 2^inputs:exposure:
+//  - point / spot: a SphereLight of radius kLightRadius (treatAsPoint) with
+//    luminance L whose luminous intensity matches: I = L * pi * r^2, so
+//    L = I / (pi r^2). Spot cones do not renormalize (no ShapingAPI focus).
+//  - directional: a DistantLight (angle 0) with L = E, inputs:normalize on
+//    so that the illuminance does not depend on the angular size.
+// L is split as intensity * 2^exposure with an integer exposure >= 0 and
+// intensity in [1, 2) (exposure 0 below 1). The glTF values are kept as
+// gltf:intensity / gltf:intensityUnit for reference.
+constexpr double kLightRadius = 0.05;  // scene units (meters)
+void LightIntensity(double luminance, float* intensity, float* exposure) {
+  double e = 0;
+  if (luminance >= 2 && std::isfinite(luminance)) e = std::floor(std::log2(luminance));
+  *exposure = float(e);
+  *intensity = float(luminance / std::exp2(e));
+}
+
 void Importer::AuthorLight(int light, const std::string& path) {
   const tg3_light& l = m_.lights[light];
   const bool directional = Eq(l.type, "directional"), spot = Eq(l.type, "spot");
   PrimSpec* p = Define(layer_, path, directional ? "DistantLight" : "SphereLight");
   if (!p) return;
   if (!Str(l.name).empty()) p->meta().displayName() = Str(l.name);
-  // glTF intensity (candela for point/spot, lux for directional) is
-  // authored as is; USD lights are unit-less.
-  Set(p, "inputs:intensity", Value(float(l.intensity)), "float");
+  const double raw = std::isfinite(l.intensity) && l.intensity > 0 ? l.intensity : 0.0;
+  const double luminance = directional ? raw : raw / (kPi * kLightRadius * kLightRadius);
+  float intensity = 0, exposure = 0;
+  LightIntensity(luminance, &intensity, &exposure);
+  Set(p, "inputs:intensity", Value(intensity), "float");
+  Set(p, "inputs:exposure", Value(exposure), "float");
   Set(p, "inputs:color", Value::MakeColor3f(float(l.color[0]), float(l.color[1]), float(l.color[2])),
       "color3f");
-  if (!directional) {
+  SetCustom(p, "gltf:intensity", Value(float(raw)), "float");
+  SetCustom(p, "gltf:intensityUnit", Value(std::string(directional ? "lux" : "candela")), "string");
+  if (directional) {
+    Set(p, "inputs:angle", Value(0.0f), "float");
+    Set(p, "inputs:normalize", Value(true), "bool");
+  } else {
     Set(p, "treatAsPoint", Value(true), "bool");
-    Set(p, "inputs:radius", Value(0.0f), "float");
+    Set(p, "inputs:radius", Value(float(kLightRadius)), "float");
   }
+  if (l.range > 0)  // no UsdLux equivalent of the attenuation cutoff
+    SetCustom(p, "gltf:range", Value(float(l.range)), "float");
   if (spot) {
     API(p, "ShapingAPI");
     const double outer = l.spot.outer_cone_angle, inner = l.spot.inner_cone_angle;
