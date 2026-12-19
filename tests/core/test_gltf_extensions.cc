@@ -614,6 +614,74 @@ int main(int argc, char** argv) {
     Mangle(text);
   }
 
+  // --- several animations: the first drives the scene, the others become
+  //     extra SkelAnimation prims; other scenes are listed in the report.
+  {
+    Doc d;
+    const int pos = d.Floats(kQuad, "VEC3", 3, ",\"min\":[0,0,0],\"max\":[1,1,0]");
+    const std::vector<uint8_t> joints = {0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+    const int aj = d.Accessor(d.View(joints.data(), joints.size()), 5121, 4, "VEC4");
+    const int aw = d.Floats({1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0}, "VEC4", 4);
+    const int t = d.Floats({0, 1}, "SCALAR", 1, ",\"min\":[0],\"max\":[1]");
+    const int rot = d.Floats({0, 0, 0, 1, 0, 0, 0.7071068f, 0.7071068f}, "VEC4", 4);
+    const int tr = d.Floats({0, 0, 0, 0, 2, 0}, "VEC3", 3);
+    const std::string body =
+        "\"scene\":0,\"scenes\":[{\"name\":\"main\",\"nodes\":[0,2,3]},{\"name\":\"alt\",\"nodes\":[3]}],"
+        "\"nodes\":[{\"name\":\"root\",\"children\":[1]},{\"name\":\"tip\",\"translation\":[0,1,0]},"
+        "{\"name\":\"body\",\"mesh\":0,\"skin\":0},{\"name\":\"prop\"}],"
+        "\"skins\":[{\"name\":\"rig\",\"joints\":[0,1]}],"
+        "\"meshes\":[{\"name\":\"m\",\"primitives\":[{\"attributes\":{\"POSITION\":" +
+        std::to_string(pos) + ",\"JOINTS_0\":" + std::to_string(aj) + ",\"WEIGHTS_0\":" +
+        std::to_string(aw) + "}}]}],"
+        "\"animations\":["
+        "{\"name\":\"bend\",\"samplers\":[{\"input\":" + std::to_string(t) + ",\"output\":" +
+        std::to_string(rot) + "}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":1,\"path\":\"rotation\"}}]},"
+        "{\"name\":\"lift off\",\"samplers\":[{\"input\":" + std::to_string(t) + ",\"output\":" +
+        std::to_string(tr) + "}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}},"
+        "{\"sampler\":0,\"target\":{\"node\":3,\"path\":\"translation\"}}]},"
+        "{\"name\":\"slide\",\"samplers\":[{\"input\":" + std::to_string(t) + ",\"output\":" +
+        std::to_string(tr) + "}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":3,\"path\":\"translation\"}}]}]";
+    ia::Options o;
+    o.report = std::make_shared<ia::ImportReport>();
+    std::string w, e;
+    const std::string text = d.Json(body);
+    auto l = LoadText(text, o, &w, &e);
+    REQUIRE(l);
+    Dump(l, "animations");
+    const PrimSpec* sk = P(l, "/World/Skeletons/rig");
+    REQUIRE(Rel(sk, "skel:animationSource") == "/World/Skeletons/rig/Anim");
+    const PrimSpec* bend = P(l, "/World/Skeletons/rig/Anim");
+    const PrimSpec* lift = P(l, "/World/Skeletons/rig/lift_off");
+    REQUIRE(bend && lift && lift->type_name() == "SkelAnimation");
+    REQUIRE(lift->meta().displayName() == "lift off");
+    REQUIRE(!l->prim_at_path("/World/Skeletons/rig/slide"));  // moves no joint
+    // lift off: root joint translated from 0 to 2 in Y over 24 frames.
+    const auto* ts = lift->time_samples(GetPropNameTable().find("translations"));
+    REQUIRE(ts && ts->size() == 25);
+    const Value* last = lift->time_sample_value(ts->back().second);
+    std::vector<float> tv;
+    for (float f : last->as_float_array()) tv.push_back(f);
+    REQUIRE(tv.size() == 6 && Near(tv[1], 2) && Near(tv[4], 1));  // tip stays 1 above root
+    // The first animation keeps driving the node xformOps (prop does not move).
+    REQUIRE(!P(l, "/World/prop")->time_samples(GetPropNameTable().find("xformOp:translate")));
+    REQUIRE(HasFeature(*o.report, "animations", "approximated"));  // lift off: prop dropped
+    REQUIRE(HasFeature(*o.report, "animations", "skipped"));       // slide
+    REQUIRE(HasFeature(*o.report, "scenes", "skipped"));
+    REQUIRE(w.find("'alt'") != std::string::npos);
+    REQUIRE(Count(*o.report, "animations") == 3 && Count(*o.report, "animation_clips") == 1 &&
+            Count(*o.report, "scenes") == 2);
+    // Strict policy refuses the partial import.
+    o.unsupported_policy = ia::UnsupportedPolicy::Error;
+    REQUIRE(!LoadText(text, o, &w, &e) && !e.empty());
+    // A non-default scene selected by "scene".
+    std::string alt = text;
+    alt.replace(alt.find("\"scene\":0"), 9, "\"scene\":1");
+    l = LoadText(alt, {}, &w, &e);
+    REQUIRE(l && P(l, "/World/prop") && !l->prim_at_path("/World/root"));
+    REQUIRE(w.find("'main'") != std::string::npos);
+    Mangle(text);
+  }
+
   std::cout << "test_gltf_extensions: ok\n";
   return 0;
 }

@@ -404,7 +404,8 @@ class Importer {
   void AuthorCamera(int camera, const std::string& path);
   void AuthorLight(int light, const std::string& path);
   bool BuildSkin(int skin, const std::string& path, SkelInfo* out);
-  bool LoadAnimation();
+  bool LoadAnimation(uint32_t index);
+  bool SampleSkeleton(const SkelInfo& sk, skel::Animation* anim, bool* animated);
   void NodeLocal(int node, double time, NodeTRS* out) const;
 
   ia::Reader& reader_;
@@ -1464,17 +1465,84 @@ bool Importer::BuildSkin(int skin_index, const std::string& path, SkelInfo* out)
   return true;
 }
 
-bool Importer::LoadAnimation() {
+// Joint transforms (relative to the parent joint) and blend shape weights
+// of `sk` under the loaded animation, at times_. `animated` tells whether
+// the animation moves a joint or a weight of this skeleton.
+bool Importer::SampleSkeleton(const SkelInfo& sk, skel::Animation* anim, bool* animated) {
+  std::set<int> affecting;  // nodes whose animation moves a joint
+  for (int j : sk.nodes)
+    for (int a = j; a >= 0; a = parent_[size_t(a)]) affecting.insert(a);
+  bool joint_anim = false, weight_anim = false;
+  for (const Channel& c : channels_) {
+    if (c.path <= 2 && affecting.count(c.node)) joint_anim = true;
+    if (c.path == 3)
+      for (const auto& b : sk.blends) weight_anim |= b.node == c.node;
+  }
+  anim->fps = kFps;
+  for (const auto& b : sk.blends) {
+    anim->blend_shapes.push_back(b.token);
+    anim->blend_default.push_back(b.weight);
+  }
+  *animated = (joint_anim || weight_anim) && !times_.empty();
+  if (!*animated) return true;
+  const size_t nj = sk.nodes.size();
+  if (!reader_.ChargeArray(times_.size(), 40 * nj + 4 * sk.blends.size() + 64, err_))
+    return Fail("memory limit");
+  for (double t : times_) anim->times.push_back(t * kFps);
+  std::vector<Mat> worlds(m_.nodes_count);
+  for (size_t k = 0; k < times_.size(); ++k) {
+    if (nj) {
+      for (int n : order_) {
+        if (!affecting.count(n)) continue;
+        NodeTRS s;
+        NodeLocal(n, times_[k], &s);
+        Mat local = TRS(s.t, s.r, s.s);
+        worlds[size_t(n)] = parent_[size_t(n)] >= 0
+                                ? skel::Mul(local, worlds[size_t(parent_[size_t(n)])])
+                                : local;
+      }
+    }
+    std::vector<float> t(3 * nj), r(4 * nj), s(3 * nj);
+    for (size_t j = 0; j < nj; ++j) {
+      Mat local = worlds[size_t(sk.nodes[j])];
+      const int pj = sk.skeleton.parent[j];
+      if (pj >= 0) {
+        Mat inv;
+        if (!skel::Invert(worlds[size_t(sk.nodes[size_t(pj)])], &inv)) inv = skel::Identity();
+        local = skel::Mul(local, inv);
+      }
+      skel::Decompose(local, &t[3 * j], &r[4 * j], &s[3 * j]);
+    }
+    anim->translations.push_back(std::move(t));
+    anim->rotations.push_back(std::move(r));
+    anim->scales.push_back(std::move(s));
+    if (weight_anim) {
+      std::vector<float> w;
+      for (const auto& b : sk.blends) {
+        float v = b.weight;
+        for (int ci : node_channels_[size_t(b.node)]) {
+          const Channel& c = channels_[size_t(ci)];
+          if (c.path != 3 || b.target >= c.comps) continue;
+          std::vector<float> all(c.comps);
+          c.Eval(times_[k], all.data());
+          v = all[b.target];
+        }
+        w.push_back(v);
+      }
+      anim->blend_weights.push_back(std::move(w));
+    }
+  }
+  return Proceed("convert");
+}
+
+// Load animation `index` into channels_ / times_ / node_channels_ (replacing
+// the previous one).
+bool Importer::LoadAnimation(uint32_t index) {
   node_channels_.assign(m_.nodes_count, {});
-  if (!m_.animations_count) return true;
-  if (m_.animations_count > 1)
-    if (!reader_.Unsupported("glTF has " + std::to_string(m_.animations_count) +
-                                 " animations; only the first ('" + Str(m_.animations[0].name) +
-                                 "') is imported",
-                             "gltf.extra_animations", "animations", source_, 0,
-                             Json{{"animations", uint64_t(m_.animations_count)}}.dump(), "json"))
-      return Fail(reader_.failure);
-  const tg3_animation& an = m_.animations[0];
+  channels_.clear();
+  times_.clear();
+  if (index >= m_.animations_count) return true;
+  const tg3_animation& an = m_.animations[index];
   bool approximated = false;
   std::set<float> keys;
   for (uint32_t i = 0; i < an.channels_count; ++i) {
@@ -1587,7 +1655,7 @@ bool Importer::Run() {
     world_[size_t(n)] = parent_[size_t(n)] >= 0 ? skel::Mul(local, world_[size_t(parent_[size_t(n)])])
                                                 : local;
   }
-  if (!LoadAnimation()) return false;
+  if (!LoadAnimation(0)) return false;
 
   // Scene roots: the default scene (or the first), else every parentless node.
   std::vector<int> roots;
@@ -1598,10 +1666,22 @@ bool Importer::Run() {
       if (n < 0 || uint32_t(n) >= nn) return Fail("scene node out of range");
       if (parent_[size_t(n)] < 0) roots.push_back(n);
     }
-    if (m_.scenes_count > 1)
-      reader_.Warn("glTF has " + std::to_string(m_.scenes_count) +
-                       " scenes; only scene " + std::to_string(scene) + " is imported",
-                   "gltf.extra_scenes");
+    // Other scenes are listed (name and root nodes) in the report: a USD
+    // layer has one stage, the default scene's.
+    for (uint32_t k = 0; k < m_.scenes_count; ++k) {
+      if (int(k) == scene) continue;
+      Json nodes = Json::array();
+      for (uint32_t i = 0; i < m_.scenes[k].nodes_count; ++i)
+        nodes.push_back(int64_t(m_.scenes[k].nodes[i]));
+      const std::string label = Str(m_.scenes[k].name);
+      if (!reader_.Unsupported("glTF scene " + std::to_string(k) + " ('" + label +
+                                   "') is not imported; the layer holds the default scene " +
+                                   std::to_string(scene),
+                               "gltf.extra_scenes", "scenes", source_, 0,
+                               Json{{"scene", uint64_t(k)}, {"name", label}, {"nodes", nodes}}.dump(),
+                               "json"))
+        return Fail(reader_.failure);
+    }
   } else {
     for (uint32_t i = 0; i < nn; ++i)
       if (parent_[i] < 0) roots.push_back(int(i));
@@ -1847,76 +1927,66 @@ bool Importer::Run() {
   // Skeletons and their animation (joints sampled at times_).
   std::vector<double> tc;
   for (double t : times_) tc.push_back(t * kFps);
+  const size_t primary_samples = times_.size();
   for (SkelInfo& sk : skels) {
-    std::set<int> affecting;  // nodes whose animation moves a joint
-    for (int j : sk.nodes)
-      for (int a = j; a >= 0; a = parent_[size_t(a)]) affecting.insert(a);
-    bool joint_anim = false, weight_anim = false;
-    for (const Channel& c : channels_) {
-      if (c.path <= 2 && affecting.count(c.node)) joint_anim = true;
-      if (c.path == 3)
-        for (const auto& b : sk.blends) weight_anim |= b.node == c.node;
-    }
     skel::Animation anim;
-    anim.fps = kFps;
-    for (const auto& b : sk.blends) {
-      anim.blend_shapes.push_back(b.token);
-      anim.blend_default.push_back(b.weight);
-    }
-    const bool animated = (joint_anim || weight_anim) && !tc.empty();
-    if (animated) {
-      const size_t nj = sk.nodes.size();
-      if (!reader_.ChargeArray(tc.size(), 40 * nj + 4 * sk.blends.size() + 64, err_))
-        return Fail("memory limit");
-      anim.times = tc;
-      std::vector<Mat> worlds(nn);
-      for (size_t k = 0; k < times_.size(); ++k) {
-        if (nj) {
-          for (int n : order_) {
-            if (!affecting.count(n)) continue;
-            NodeTRS s;
-            NodeLocal(n, times_[k], &s);
-            Mat local = TRS(s.t, s.r, s.s);
-            worlds[size_t(n)] = parent_[size_t(n)] >= 0
-                                    ? skel::Mul(local, worlds[size_t(parent_[size_t(n)])])
-                                    : local;
-          }
-        }
-        std::vector<float> t(3 * nj), r(4 * nj), s(3 * nj);
-        for (size_t j = 0; j < nj; ++j) {
-          Mat local = worlds[size_t(sk.nodes[j])];
-          const int pj = sk.skeleton.parent[j];
-          if (pj >= 0) {
-            Mat inv;
-            if (!skel::Invert(worlds[size_t(sk.nodes[size_t(pj)])], &inv)) inv = skel::Identity();
-            local = skel::Mul(local, inv);
-          }
-          skel::Decompose(local, &t[3 * j], &r[4 * j], &s[3 * j]);
-        }
-        anim.translations.push_back(std::move(t));
-        anim.rotations.push_back(std::move(r));
-        anim.scales.push_back(std::move(s));
-        if (weight_anim) {
-          std::vector<float> w;
-          for (const auto& b : sk.blends) {
-            float v = b.weight;
-            for (int ci : node_channels_[size_t(b.node)]) {
-              const Channel& c = channels_[size_t(ci)];
-              if (c.path != 3 || b.target >= c.comps) continue;
-              std::vector<float> all(c.comps);
-              c.Eval(times_[k], all.data());
-              v = all[b.target];
-            }
-            w.push_back(v);
-          }
-          anim.blend_weights.push_back(std::move(w));
-        }
-      }
-      if (!Proceed("convert")) return false;
-    }
+    bool animated = false;
+    if (!SampleSkeleton(sk, &anim, &animated)) return false;
     const bool has_anim = animated || !anim.blend_shapes.empty();
     if (!skel::AuthorSkeleton(layer_, sk.path, sk.skeleton, has_anim ? &anim : nullptr, err_))
       return false;
+  }
+  // Further animations: each becomes one more SkelAnimation beside the bound
+  // Anim of every skeleton it moves (point skel:animationSource at it to
+  // play it). Their node (non-joint) transforms cannot be layered on the
+  // xformOps and are reported.
+  std::map<std::string, UniqueNames> anim_names;
+  size_t extra_clips = 0;
+  for (uint32_t ai = 1; ai < m_.animations_count; ++ai) {
+    if (!LoadAnimation(ai)) return false;
+    const std::string label = Str(m_.animations[ai].name);
+    std::set<int> moved;  // nodes with TRS channels
+    for (const Channel& c : channels_)
+      if (c.path <= 2) moved.insert(c.node);
+    std::set<int> covered;
+    Json clips = Json::array();
+    for (SkelInfo& sk : skels) {
+      skel::Animation anim;
+      bool animated = false;
+      if (!SampleSkeleton(sk, &anim, &animated)) return false;
+      for (int j : sk.nodes)
+        for (int a = j; a >= 0; a = parent_[size_t(a)]) covered.insert(a);
+      if (!animated) continue;
+      UniqueNames& names = anim_names[sk.path];
+      names.used.insert("Anim");
+      const std::string path = sk.path + "/" + names.Get(label, "Anim" + std::to_string(ai));
+      if (!skel::AuthorSkelAnimation(layer_, path, sk.skeleton, anim, err_)) return false;
+      if (!label.empty()) {
+        PrimSpec* a = layer_->prim_at_path_mutable(path);
+        if (a && label != path.substr(path.rfind('/') + 1))
+          a->meta().displayName() = label;
+      }
+      clips.push_back(path);
+      ++extra_clips;
+    }
+    size_t lost = 0;
+    for (int n : moved) lost += covered.count(n) ? 0 : 1;
+    if (lost || clips.empty()) {
+      if (!reader_.Unsupported(
+              "glTF animation " + std::to_string(ai) + " ('" + label + "'): " +
+                  (clips.empty() ? std::string("not imported")
+                                 : "node transforms not imported (" + std::to_string(lost) +
+                                       " nodes); joints and weights imported as SkelAnimation") +
+                  "; only the first animation drives the xformOps",
+              "gltf.extra_animations", "animations", source_, 0,
+              Json{{"animation", uint64_t(ai)}, {"name", label}, {"nodes", uint64_t(lost)},
+                   {"clips", clips}}
+                  .dump(),
+              "json", !clips.empty()))
+        return Fail(reader_.failure);
+    } else if (reader_.options.report) {
+      reader_.options.report->Feature("animations", "imported", source_);
+    }
   }
   if (!tc.empty()) {
     auto& meta = layer_->meta();
@@ -1939,7 +2009,10 @@ bool Importer::Run() {
       report->counts["material_variants"] = uint64_t(variant_names_.size());
       report->counts["material_variant_meshes"] = uint64_t(variant_meshes);
     }
-    report->counts["animation_samples"] = uint64_t(times_.size());
+    report->counts["animation_samples"] = uint64_t(primary_samples);
+    report->counts["animations"] = uint64_t(m_.animations_count);
+    report->counts["scenes"] = uint64_t(m_.scenes_count);
+    report->counts["animation_clips"] = uint64_t(extra_clips);
   }
   return true;
 }
