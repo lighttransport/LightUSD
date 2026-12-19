@@ -1029,6 +1029,10 @@ typedef struct tg3_parse_options {
                                          *     Default: 1. Set to 0 only when the
                                          *     caller performs its own checks. */
     uint64_t max_external_file_size;    /* 0 = no limit */
+    int32_t  allow_parent_uri_segments; /* LightUSD: 1 = pass URIs with '..'
+                                         *     segments to fs.read_file, which
+                                         *     then must confine them itself.
+                                         *     Default: 0 (rejected). */
 } tg3_parse_options;
 
 typedef struct tg3_write_options {

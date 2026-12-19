@@ -20,3 +20,8 @@ Local patches (marked "LightUSD" in tiny_gltf_v3.c):
    example no scenes or no primitive attributes). The arena now records the
    failure (tg3_arena.alloc_failed, set in tg3__arena_alloc) and tg3_parse /
    tg3_parse_glb push TG3_ERR_OUT_OF_MEMORY and return it.
+2. tg3_parse_options.allow_parent_uri_segments (default 0): when set, external
+   buffer URIs with '..' segments are no longer rejected by tg3__uri_is_safe
+   but passed to fs.read_file, which must confine them (the importer resolves
+   them lexically against the .gltf directory and refuses escapes). Absolute
+   paths, drive prefixes and NUL bytes are still rejected.

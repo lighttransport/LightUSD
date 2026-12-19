@@ -141,6 +141,48 @@ std::string PercentDecode(const std::string& s) {
   return out;
 }
 bool IsDataURI(const std::string& uri) { return uri.compare(0, 5, "data:") == 0; }
+// A relative (percent-decoded) URI with its '.' / '..' segments resolved
+// lexically against the .gltf directory. An escape above it (more '..' than
+// directories) is allowed only when the filesystem resolver will confine the
+// result to its roots (no resolver hooks and an asset search path, which
+// Reader::Open checks after canonicalization); otherwise it is refused.
+bool ConfineURI(const std::string& uri, const ia::Options& options, std::string* out,
+                std::string* why) {
+  if (uri.empty() || uri[0] == '/' || uri[0] == '\\' || uri.find('\0') != std::string::npos ||
+      (uri.size() >= 2 && uri[1] == ':' && std::isalpha(static_cast<unsigned char>(uri[0])))) {
+    *why = "absolute URI '" + uri + "' refused";
+    return false;
+  }
+  std::vector<std::string> parts;
+  size_t escapes = 0;
+  size_t start = 0;
+  for (size_t i = 0; i <= uri.size(); ++i) {
+    if (i < uri.size() && uri[i] != '/' && uri[i] != '\\') continue;
+    const std::string seg = uri.substr(start, i - start);
+    start = i + 1;
+    if (seg.empty() || seg == ".") continue;
+    if (seg == "..") {
+      if (!parts.empty() && parts.back() != "..") parts.pop_back();
+      else {
+        parts.push_back(seg);
+        ++escapes;
+      }
+      continue;
+    }
+    parts.push_back(seg);
+  }
+  if (escapes && (options.open || options.read || options.asset_dirs.empty())) {
+    *why = "URI '" + uri + "' resolves outside the glTF file's directory";
+    return false;
+  }
+  out->clear();
+  for (const auto& seg : parts) *out += (out->empty() ? "" : "/") + seg;
+  if (out->empty()) {
+    *why = "URI '" + uri + "' names a directory";
+    return false;
+  }
+  return true;
+}
 // data:[<mime>][;base64],<payload>; only base64 payloads are accepted.
 bool DecodeDataURI(const std::string& uri, std::string* mime, std::vector<uint8_t>* out) {
   const size_t comma = uri.find(',');
@@ -668,7 +710,9 @@ bool Importer::ImageAsset(int image, std::string* path) {
   if (!uri.empty() && !IsDataURI(uri)) {
     ia::AssetBytes bytes;
     std::string resolved, why;
-    if (!reader_.ReadTexture(PercentDecode(uri), source_, &bytes, &resolved, &why)) {
+    std::string confined;
+    if (!ConfineURI(PercentDecode(uri), reader_.options, &confined, &why) ||
+        !reader_.ReadTexture(confined, source_, &bytes, &resolved, &why)) {
       if (!reader_.failure.empty()) return false;
       reader_.Warn("glTF image '" + uri + "': " + why, "gltf.texture_unresolved");
       return false;
@@ -1723,14 +1767,16 @@ struct TgFs {
   ia::Reader* reader;
   std::string anchor, error;
 };
-// External buffers: the URI (tinygltf already rejected absolute and '..'
-// paths) is percent-decoded and read through the importer's hooks.
+// External buffers: the URI (tinygltf already rejected absolute paths) is
+// percent-decoded, confined to the .gltf directory and read through the
+// importer's hooks.
 int32_t TgReadFile(uint8_t** out, uint64_t* size, const char* path, uint32_t len, void* ud) {
   auto* fs = static_cast<TgFs*>(ud);
   std::vector<uint8_t> bytes;
   std::string resolved, why;
-  if (!fs->reader->Read(PercentDecode(std::string(path, len)), fs->anchor, &bytes, &resolved,
-                        &why)) {
+  std::string confined;
+  if (!ConfineURI(PercentDecode(std::string(path, len)), fs->reader->options, &confined, &why) ||
+      !fs->reader->Read(confined, fs->anchor, &bytes, &resolved, &why)) {
     fs->error = why;
     return 0;
   }
@@ -1801,6 +1847,7 @@ std::shared_ptr<Layer> LoadGLTFLayerFromMemory(const std::string& source, const 
   opts.fs.free_file = TgFreeFile;
   opts.fs.user_data = &fs;
   opts.max_external_file_size = effective.max_input;
+  opts.allow_parent_uri_segments = 1;  // confined by ConfineURI (TgReadFile)
   struct Model {
     tg3_model model{};
     tg3_error_stack errors{};

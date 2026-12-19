@@ -1228,7 +1228,7 @@ static int tg3__parse_accessor(tg3__parse_ctx *ctx, const tg3json_value *o, tg3_
 /* Reject URIs that could escape base_dir or smuggle a different path through
  * path-resolution layers. Returns 1 if the URI is safe to concatenate with
  * base_dir, 0 if it must be rejected. */
-static int tg3__uri_is_safe(const char *uri, uint32_t uri_len) {
+static int tg3__uri_is_safe(const char *uri, uint32_t uri_len, int allow_parent) {
     uint32_t i;
     if (!uri || uri_len == 0) return 0;
     /* No NUL bytes — fopen would truncate; protects against smuggling. */
@@ -1240,8 +1240,9 @@ static int tg3__uri_is_safe(const char *uri, uint32_t uri_len) {
         ((uri[0] >= 'A' && uri[0] <= 'Z') || (uri[0] >= 'a' && uri[0] <= 'z'))) {
         return 0;
     }
-    /* Reject any ".." segment, separator-aware on both / and \. */
-    for (i = 0; i + 1 < uri_len; ++i) {
+    /* Reject any ".." segment, separator-aware on both / and \. LightUSD:
+     * unless the caller confines them (allow_parent_uri_segments). */
+    for (i = 0; !allow_parent && i + 1 < uri_len; ++i) {
         if (uri[i] == '.' && uri[i + 1] == '.') {
             int at_start = (i == 0) || uri[i - 1] == '/' || uri[i - 1] == '\\';
             int at_end = (i + 2 == uri_len) || uri[i + 2] == '/' || uri[i + 2] == '\\';
@@ -1261,7 +1262,7 @@ static int tg3__load_external_file(tg3__parse_ctx *ctx, uint8_t **out_data, uint
                         "No filesystem callbacks available", NULL, -1);
         return 0;
     }
-    if (!tg3__uri_is_safe(uri, uri_len)) {
+    if (!tg3__uri_is_safe(uri, uri_len, ctx->opts.allow_parent_uri_segments)) {
         tg3__error_push(ctx->errors, TG3_SEVERITY_ERROR, TG3_ERR_INVALID_VALUE,
                         "External URI rejected (absolute path, '..' segment, or NUL byte)",
                         NULL, -1);

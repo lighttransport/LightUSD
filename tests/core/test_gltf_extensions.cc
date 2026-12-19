@@ -296,6 +296,88 @@ int main(int argc, char** argv) {
     Mangle(d.Json(body));
   }
 
+  // --- '..' URIs: allowed inside the .gltf directory, escapes refused
+  {
+    const fs::path root = fs::temp_directory_path() / "lightusd_gltf_dotdot";
+    fs::remove_all(root);
+    fs::create_directories(root / "scene" / "sub");
+    fs::create_directories(root / "outside");
+    Doc d;
+    const int pos = d.Floats(kQuad, "VEC3", 3, ",\"min\":[0,0,0],\"max\":[1,1,0]");
+    const int uv = d.Floats({0, 0, 1, 0, 0, 1, 1, 1}, "VEC2", 2);
+    {
+      std::ofstream f(root / "scene" / "data.bin", std::ios::binary);
+      f.write(reinterpret_cast<const char*>(d.bin.data()), std::streamsize(d.bin.size()));
+      std::ofstream png(root / "scene" / "tex.png", std::ios::binary);
+      png << "\x89PNG\r\n\x1a\n";
+      std::ofstream out(root / "outside" / "data.bin", std::ios::binary);
+      out.write(reinterpret_cast<const char*>(d.bin.data()), std::streamsize(d.bin.size()));
+    }
+    auto doc = [&](const std::string& buffer_uri, const std::string& image_uri) {
+      std::string out = "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+                        "\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"name\":\"m\",\"primitives\":[{"
+                        "\"attributes\":{\"POSITION\":" + std::to_string(pos) + ",\"TEXCOORD_0\":" +
+                        std::to_string(uv) + "},\"material\":0}]}],"
+                        "\"materials\":[{\"name\":\"mat\",\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}}],"
+                        "\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"" + image_uri + "\"}],"
+                        "\"bufferViews\":[";
+      for (size_t i = 0; i < d.views.size(); ++i) out += (i ? "," : "") + d.views[i];
+      out += "],\"accessors\":[";
+      for (size_t i = 0; i < d.accessors.size(); ++i) out += (i ? "," : "") + d.accessors[i];
+      out += "],\"buffers\":[{\"byteLength\":" + std::to_string(d.bin.size()) + ",\"uri\":\"" +
+             buffer_uri + "\"}]}";
+      return out;
+    };
+    const std::string src = (root / "scene" / "sub" / "doc.gltf").string();
+    std::string w, e;
+    // sub/../data.bin -> scene/sub/../data.bin escapes sub/ (the .gltf dir):
+    // refused. Inside: sub/./x/../ stays in sub/.
+    {
+      std::ofstream f(root / "scene" / "sub" / "data.bin", std::ios::binary);
+      f.write(reinterpret_cast<const char*>(d.bin.data()), std::streamsize(d.bin.size()));
+      std::ofstream png(root / "scene" / "sub" / "tex.png", std::ios::binary);
+      png << "\x89PNG\r\n\x1a\n";
+    }
+    auto l = LoadText(doc("x/../data.bin", "./y/%2E%2E/tex.png"), {}, &w, &e, src);
+    if (!l) std::cerr << e << "\n";
+    REQUIRE(l && P(l, "/World/node0/m"));
+    REQUIRE(Asset(P(l, "/World/Materials/mat/baseColorTexture"), "inputs:file").find("/sub/tex.png") !=
+            std::string::npos);
+    // Escapes above the .gltf directory are refused (buffer: import fails;
+    // image: warning, no texture).
+    REQUIRE(!LoadText(doc("../../outside/data.bin", "tex.png"), {}, &w, &e, src));
+    REQUIRE(e.find("outside") != std::string::npos);
+    REQUIRE(!LoadText(doc("x/../../data.bin", "tex.png"), {}, &w, &e, src));
+    l = LoadText(doc("data.bin", "../tex.png"), {}, &w, &e, src);
+    REQUIRE(l && !l->prim_at_path("/World/Materials/mat/baseColorTexture"));
+    REQUIRE(w.find("outside") != std::string::npos);
+    // ... unless an asset search path contains the target.
+    ia::Options roots;
+    roots.asset_dirs = {(root / "scene").string()};
+    l = LoadText(doc("../data.bin", "../tex.png"), roots, &w, &e, src);
+    if (!l) std::cerr << e << "\n";
+    REQUIRE(l && Asset(P(l, "/World/Materials/mat/baseColorTexture"), "inputs:file")
+                         .find("scene/tex.png") != std::string::npos);
+    REQUIRE(!LoadText(doc("../../outside/data.bin", "tex.png"), roots, &w, &e, src));
+    // Resolver hooks never see an escaping name.
+    ia::Options hooks;
+    std::vector<std::string> asked;
+    hooks.open = [&](const std::string& name, const std::string&, ia::AssetSource* s, std::string*) {
+      asked.push_back(name);
+      s->identifier = "mem:" + name;
+      s->read = [&](std::vector<uint8_t>* out, std::string*) {
+        *out = d.bin;
+        return true;
+      };
+      return true;
+    };
+    REQUIRE(!LoadText(doc("../data.bin", "tex.png"), hooks, &w, &e, "mem:a/doc.gltf"));
+    REQUIRE(asked.empty());
+    REQUIRE(LoadText(doc("q/../data.bin", "tex.png"), hooks, &w, &e, "mem:a/doc.gltf"));
+    REQUIRE(!asked.empty() && asked[0] == "data.bin");
+    fs::remove_all(root);
+  }
+
   std::cout << "test_gltf_extensions: ok\n";
   return 0;
 }
