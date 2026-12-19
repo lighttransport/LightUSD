@@ -149,7 +149,7 @@ def load(
     cap. ``max_depth`` bounds XML/include nesting (default 64).
     ``unsupported_policy`` selects ``warn``, ``error`` or non-executable source
     ``preserve`` for known unsupported OBJ/MJCF/FBX features; see doc/usdobj.md
-    and doc/usdfbx.md. FBX (binary or ASCII 7.x) is Y-up, meters.
+    and doc/usdfbx.md. FBX (binary or ASCII 6.x/7.x) is Y-up, meters.
     """
     path = _os.fspath(path)
     extension = _os.path.splitext(path)[1].lower()

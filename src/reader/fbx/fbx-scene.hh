@@ -54,12 +54,19 @@ struct Curve {
   double Eval(double t) const;
 };
 
-// Animated property of an object: up to three components.
+// Animated property of an object: up to three components. A stack's
+// properties are listed layer by layer (bottom first); each layer's value
+// overrides or adds to the result of the layers below it.
 struct AnimProp {
   uint32_t object = 0;
   std::string prop;            // "Lcl Translation", "DeformPercent", ...
   int curves[3] = {-1, -1, -1};  // into Scene::curves
   double defaults[3] = {0, 0, 0};
+  int layer = 0;                // index of the layer in its stack
+  bool additive = false;        // BlendMode Additive (otherwise it overrides)
+  bool compose_rotation = true;  // additive rotation: compose (by layer) or add angles (by channel)
+  bool compose_scale = true;     // additive scale: multiply (otherwise add)
+  double Value(const std::vector<Curve>& curves_, int k, double t) const;
 };
 
 struct Model {
@@ -78,6 +85,7 @@ struct Model {
   bool rotation_active = true;
   int inherit = 1;  // 0 RrSs, 1 RSrs, 2 Rrs
   bool visible = true;
+  int attribute = -1;  // object index of a Camera/Light NodeAttribute
 };
 
 // A layer element mapped onto the polygon vertices of a mesh.
@@ -95,8 +103,7 @@ struct MeshGeom {
   bool has_normals = false;
   LayerData normals;
   std::vector<LayerData> uvs;
-  bool has_colors = false;
-  LayerData colors;  // rgba
+  std::vector<LayerData> colors;  // rgba sets
   std::vector<int32_t> face_materials;  // per emitted face (-1: none)
 };
 
@@ -123,6 +130,10 @@ class Scene {
   std::vector<std::string> notes;  // unsupported/approximated features (feature\tmessage)
 
   bool Build(const Document& d, std::string* err);
+  // FBX 6.x: objects named "Class::Name" (no ids), Properties60, mesh data
+  // inside the Model, attributes (camera/light properties) on the Model,
+  // Connect records by name, and animation in Takes (not read).
+  bool legacy() const { return legacy_; }
 
   // Properties70 lookup (object first, then its class template). Returns the
   // P node or UINT32_MAX.
@@ -142,7 +153,8 @@ class Scene {
   bool ReadMesh(uint32_t geometry, MeshGeom* out, std::string* err) const;
 
   // Animation stacks (object indices) and the animated properties of a stack
-  // (its first layer).
+  // (all its layers of full weight; muted, partial-weight and solo layers are
+  // skipped and reported).
   std::vector<uint32_t> Stacks() const;
   bool StackRange(uint32_t stack, double* begin, double* end) const;
   bool Animation(uint32_t stack, std::vector<AnimProp>* out, std::string* err);
@@ -151,9 +163,11 @@ class Scene {
   // `time` (seconds) when non-null.
   void Evaluate(const std::vector<AnimProp>* anim, double time, std::vector<Mat>* node_world,
                 std::vector<Mat>* geometry_world) const;
-  // Value of an object property (first component) at `time`.
+  // Value of an object property (component `comp`) at `time`.
   double EvalProp(const std::vector<AnimProp>& anim, uint32_t object, const char* prop,
-                  double fallback, double time) const;
+                  double fallback, double time, int comp = 0) const;
+  // Whether `object`'s property `prop` is animated in `anim`.
+  static bool Animated(const std::vector<AnimProp>& anim, uint32_t object, const char* prop);
 
   void Note(const std::string& feature, const std::string& message) {
     notes.push_back(feature + "\t" + message);
@@ -161,8 +175,16 @@ class Scene {
 
  private:
   std::unordered_map<int64_t, uint32_t> by_id_;
+  bool legacy_ = false;
+  uint32_t value_index_ = 4;  // first value of a P (7.x) / Property (6.x) record
+  uint32_t settings_node_ = UINT32_MAX;  // GlobalSettings
+  bool BuildLegacy(std::string* err);
+  bool AddObject(Object o, std::string* err);
+  bool AddConnection(uint32_t child, uint32_t parent, std::string_view prop, std::string* err);
   std::unordered_map<std::string, uint32_t> templates_;  // class -> Properties70 node
   bool ReadSettings(std::string* err);
+  bool LayerProps(uint32_t layer, int index, bool additive, bool compose_rotation, bool compose_scale,
+                  std::vector<AnimProp>* out, std::string* err);
   bool ReadModels(std::string* err);
   bool ReadLayer(uint32_t geom_node, const char* element, const char* values_name,
                  const char* index_name, int width, uint32_t element_node,

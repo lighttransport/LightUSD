@@ -92,9 +92,9 @@ bool ParseBinary(const uint8_t* data, size_t size, Document* doc, std::string* e
   if (size < kHeaderSize) return b.Fail("truncated header");
   doc->binary = true;
   doc->version = uint32_t(LoadLE(data + 23, 4));
-  if (doc->version < 7000 || doc->version >= 8000)
+  if (doc->version < 6000 || doc->version >= 8000)
     return b.Fail("unsupported binary FBX version " + std::to_string(doc->version) +
-                  " (7.x supported)");
+                  " (6.x and 7.x supported)");
   const bool wide = doc->version >= 7500;
   const size_t hdr = wide ? 25 : 13;
   const int w = wide ? 8 : 4;
@@ -378,9 +378,9 @@ bool ParseASCII(const uint8_t* data, size_t size, Document* doc, std::string* er
   const uint32_t fv = hx == UINT32_MAX ? UINT32_MAX : doc->Child(hx, "FBXVersion");
   const Property* v = fv == UINT32_MAX ? nullptr : doc->Prop(fv, 0);
   doc->version = v && v->IsNumber() ? uint32_t(v->AsInt()) : 0;
-  if (doc->version < 7000 || doc->version >= 8000)
+  if (doc->version < 6000 || doc->version >= 8000)
     return b.Fail("unsupported ASCII FBX version " + std::to_string(doc->version) +
-                  " (7.x supported)");
+                  " (6.x and 7.x supported)");
   return true;
 }
 

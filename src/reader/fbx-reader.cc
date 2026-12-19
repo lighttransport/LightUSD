@@ -54,6 +54,38 @@ Mat NormalMatrix(const Mat& m) {
   return n;
 }
 
+// Rotation part with unit rows (drops scale; cameras and lights carry none).
+Mat Orthonormal(const Mat& m) {
+  Mat o = m;
+  for (int r = 0; r < 3; ++r) {
+    const double len = std::sqrt(m[size_t(4 * r)] * m[size_t(4 * r)] + m[size_t(4 * r + 1)] * m[size_t(4 * r + 1)] +
+                                 m[size_t(4 * r + 2)] * m[size_t(4 * r + 2)]);
+    if (len > 0)
+      for (int c = 0; c < 3; ++c) o[size_t(4 * r + c)] = m[size_t(4 * r + c)] / len;
+  }
+  return o;
+}
+// USD camera/light local axes -> FBX node axes (row vectors). FBX cameras
+// look down +X with +Y up (USD: -Z, +Y up); FBX lights shine down -Y (USD:
+// -Z).
+Mat AxesFrom(const double x[3], const double y[3], const double z[3]) {
+  Mat m = skel::Identity();
+  for (int c = 0; c < 3; ++c) {
+    m[size_t(c)] = x[c];
+    m[size_t(4 + c)] = y[c];
+    m[size_t(8 + c)] = z[c];
+  }
+  return m;
+}
+Mat CameraAxes() {
+  const double x[3] = {0, 0, 1}, y[3] = {0, 1, 0}, z[3] = {-1, 0, 0};
+  return AxesFrom(x, y, z);
+}
+Mat LightAxes() {
+  const double x[3] = {1, 0, 0}, y[3] = {0, 0, -1}, z[3] = {0, 1, 0};
+  return AxesFrom(x, y, z);
+}
+
 void Set(PrimSpec* p, const std::string& name, Value value, const std::string& type,
          bool uniform = false) {
   p->upsert_property(name, std::move(value), uniform ? PropSlot::kFlagUniform : 0);
@@ -80,6 +112,7 @@ std::string Identifier(const std::string& s) {
 struct ReadOptions {
   std::string take;
   bool with_meshes = true;
+  bool all_takes = false;
   size_t max_frames = 100000, max_memory = SIZE_MAX, max_depth = 64;
   // Called between phases and per mesh/frame batch; false cancels.
   std::function<bool(const char*, size_t)> progress;
@@ -103,10 +136,16 @@ bool ReadMaterial(const fbx::Scene& sc, uint32_t mo, FBXMaterial* out,
     const double f = sc.PropNumber(mo, "DiffuseFactor", 1.0);
     for (int k = 0; k < 3; ++k) out->diffuse[k] = fbx::SatFloat(v[k] * f);
   }
+  auto clamp01 = [](double x) { return std::min(1.0, std::max(0.0, x)); };
   if (sc.FindProp(mo, "Opacity") != UINT32_MAX) {
-    out->opacity = fbx::SatFloat(sc.PropNumber(mo, "Opacity", 1.0));
+    out->opacity = fbx::SatFloat(clamp01(sc.PropNumber(mo, "Opacity", 1.0)));
+  } else if (sc.PropVec3(mo, "TransparentColor", v)) {
+    // transparency = TransparentColor * TransparencyFactor (Maya writes a
+    // black color and factor 1 for opaque materials)
+    const double f = sc.PropNumber(mo, "TransparencyFactor", 1.0);
+    out->opacity = fbx::SatFloat(clamp01(1.0 - f * (v[0] + v[1] + v[2]) / 3.0));
   } else if (sc.FindProp(mo, "TransparencyFactor") != UINT32_MAX) {
-    out->opacity = fbx::SatFloat(std::min(1.0, std::max(0.0, 1.0 - sc.PropNumber(mo, "TransparencyFactor", 0.0))));
+    out->opacity = fbx::SatFloat(clamp01(1.0 - sc.PropNumber(mo, "TransparencyFactor", 0.0)));
   }
   if (sc.PropVec3(mo, "EmissiveColor", v) || sc.PropVec3(mo, "Emissive", v)) {
     const double f = sc.PropNumber(mo, "EmissiveFactor", 1.0);
@@ -132,12 +171,57 @@ bool ReadMaterial(const fbx::Scene& sc, uint32_t mo, FBXMaterial* out,
       out->roughness = fbx::SatFloat(std::sqrt(2.0 / (n + 2.0)));
     }
   }
-  // PBR conventions (Maya standardSurface, 3ds Max Physical)
+  // PBR conventions: Maya Standard Surface (Maya|base * Maya|baseColor, ...),
+  // Maya Stingray PBS (Maya|base_color, Maya|emissive, ...) and 3ds Max
+  // Physical (3dsMax|Parameters|...).
+  auto number = [&](const char* n, double fallback) { return sc.PropNumber(mo, n, fallback); };
+  auto has = [&](const char* n) { return sc.FindProp(mo, n) != UINT32_MAX; };
   for (const char* n : {"Maya|baseColor", "Maya|base_color", "3dsMax|Parameters|base_color"})
     if (sc.PropVec3(mo, n, v)) {
-      for (int k = 0; k < 3; ++k) out->diffuse[k] = fbx::SatFloat(v[k]);
+      double w = 1;
+      if (std::string(n) == "Maya|baseColor") w = number("Maya|base", 1.0);
+      if (std::string(n) == "3dsMax|Parameters|base_color") w = number("3dsMax|Parameters|base_weight", 1.0);
+      for (int k = 0; k < 3; ++k) out->diffuse[k] = fbx::SatFloat(v[k] * w);
       break;
     }
+  if (sc.PropVec3(mo, "Maya|emissionColor", v)) {  // Standard Surface
+    const double w = number("Maya|emission", 0.0);
+    for (int k = 0; k < 3; ++k) out->emissive[k] = fbx::SatFloat(v[k] * w);
+  } else if (sc.PropVec3(mo, "Maya|emissive", v)) {  // Stingray PBS
+    const double w = number("Maya|emissive_intensity", 1.0);
+    for (int k = 0; k < 3; ++k) out->emissive[k] = fbx::SatFloat(v[k] * w);
+  } else if (sc.PropVec3(mo, "3dsMax|Parameters|emit_color", v)) {
+    const double w = number("3dsMax|Parameters|emission", 0.0);
+    for (int k = 0; k < 3; ++k) out->emissive[k] = fbx::SatFloat(v[k] * w);
+  }
+  if (sc.PropVec3(mo, "Maya|opacity", v)) {  // Standard Surface opacity is a color
+    out->opacity = fbx::SatFloat(clamp01((v[0] + v[1] + v[2]) / 3.0));
+  } else if (has("3dsMax|Parameters|transparency")) {
+    out->opacity = fbx::SatFloat(clamp01(1.0 - number("3dsMax|Parameters|transparency", 0.0)));
+  }
+  for (const char* n : {"Maya|coat", "3dsMax|Parameters|coating"})
+    if (has(n)) {
+      out->has_clearcoat = true;
+      out->clearcoat = fbx::SatFloat(clamp01(number(n, 0.0)));
+      out->clearcoat_roughness = fbx::SatFloat(
+          clamp01(number(std::string(n) == "Maya|coat" ? "Maya|coatRoughness" : "3dsMax|Parameters|coat_roughness", 0.1)));
+      break;
+    }
+  for (const char* n : {"Maya|specularIOR", "3dsMax|Parameters|trans_ior"})
+    if (has(n)) {
+      const double ior = number(n, 1.5);
+      if (ior >= 1.0 && ior <= 10.0) {
+        out->has_ior = true;
+        out->ior = fbx::SatFloat(ior);
+      }
+      break;
+    }
+  // Lobes without a UsdPreviewSurface input: reported when enabled.
+  for (const char* n : {"Maya|transmission", "Maya|subsurface", "Maya|sheen", "Maya|thinFilmThickness",
+                        "3dsMax|Parameters|scattering", "3dsMax|Parameters|sheen"})
+    if (number(n, 0.0) > 0)
+      notes->push_back({"fbx.material_property", "material '" + out->name + "': '" + std::string(n) +
+                                                     "' has no UsdPreviewSurface equivalent; ignored"});
   auto pbr_scalar = [&](std::initializer_list<const char*> names, bool* has, float* dst) {
     for (const char* n : names)
       if (sc.FindProp(mo, n) != UINT32_MAX) {
@@ -186,20 +270,50 @@ bool ReadMaterial(const fbx::Scene& sc, uint32_t mo, FBXMaterial* out,
         {"Maya|specularRoughness", "roughness"},
         {"Maya|TEX_roughness_map", "roughness"},
         {"3dsMax|Parameters|roughness_map", "roughness"},
+        {"3dsMax|Parameters|bump_map", "normal"},
+        {"3dsMax|Parameters|emit_color_map", "emissiveColor"},
+        {"TransparentColor", "opacity"},
+        {"TransparencyFactor", "opacity"},
+        {"Opacity", "opacity"},
+        {"Maya|opacity", "opacity"},
+        {"3dsMax|Parameters|cutout_map", "opacity"},
+        {"Maya|TEX_ao_map", "occlusion"},
+        {"3dsMax|Parameters|ao_map", "occlusion"},
     };
     std::string input;
     for (const auto& kv : kInputs)
       if (prop == kv.first) input = kv.second;
     if (prop == "ReflectionFactor" && !blender) input.clear();
+    if (prop == "Bump" || prop == "Maya|bumpMap") {
+      notes->push_back({"fbx.bump_map", "height (bump) map on '" + out->name +
+                                            "' has no UsdPreviewSurface input; not connected"});
+      continue;
+    }
     if (input.empty()) {
       notes->push_back({"fbx.texture_property",
                         "texture on material property '" + prop + "' of '" + out->name + "' is not connected"});
+      continue;
+    }
+    bool taken = false;
+    for (const FBXTexture& prev : out->maps) taken |= prev.input == input;
+    if (taken) {
+      notes->push_back({"fbx.texture_property", "texture on material property '" + prop + "' of '" + out->name +
+                                                    "': input '" + input + "' already has a texture; not connected"});
       continue;
     }
     FBXTexture t;
     t.input = input;
     t.property = prop;
     t.color = input == "diffuseColor" || input == "emissiveColor";
+    // Phong transparency maps: their alpha is the opacity (the common
+    // exporter convention); other opacity maps are grayscale.
+    if (prop == "TransparentColor" || prop == "TransparencyFactor") {
+      t.channel = "m";
+      notes->push_back({"fbx.material_approx", "transparency map on '" + out->name +
+                                                   "': its alpha channel is used as opacity"});
+    }
+    if (prop == "3dsMax|Parameters|bump_map")
+      notes->push_back({"fbx.material_approx", "bump map on '" + out->name + "' is used as a tangent-space normal map"});
     t.relative = ChildString(sc, tex, "RelativeFilename");
     t.absolute = ChildString(sc, tex, "FileName");
     if (t.absolute.empty()) t.absolute = ChildString(sc, tex, "Filename");
@@ -237,6 +351,124 @@ bool ReadMaterial(const fbx::Scene& sc, uint32_t mo, FBXMaterial* out,
       break;
     }
     out->maps.push_back(std::move(t));
+  }
+  return true;
+}
+
+// Camera NodeAttribute -> UsdGeomCamera parameters.
+void ReadCamera(const fbx::Scene& sc, uint32_t attr, FBXCamera* c,
+                std::vector<std::pair<std::string, std::string>>* notes) {
+  const double unit = sc.settings.unit_meters;
+  c->ortho = sc.PropNumber(attr, "CameraProjectionType", 0) == 1;
+  // Film back (inches) and the render aspect; the gate fit decides which film
+  // dimension is kept when the two aspects differ.
+  double film[2] = {sc.PropNumber(attr, "FilmWidth", 0.816), sc.PropNumber(attr, "FilmHeight", 0.612)};
+  for (double& f : film)
+    if (!(f > 0) || !std::isfinite(f) || f > 1e4) f = 1;
+  const double squeeze = sc.PropNumber(attr, "FilmSqueezeRatio", 1.0);
+  if (squeeze > 0 && squeeze < 100) film[1] *= squeeze;
+  double aw = sc.PropNumber(attr, "AspectWidth", sc.PropNumber(attr, "AspectW", 0));
+  double ah = sc.PropNumber(attr, "AspectHeight", sc.PropNumber(attr, "AspectH", 0));
+  const int aspect_mode = fbx::SatInt32(sc.PropNumber(attr, "AspectRatioMode", 0));
+  if (aspect_mode == 3 && aw > 0) ah = aw * ah;  // fixed width: height is a ratio
+  if (aspect_mode == 4 && ah > 0) aw = ah * aw;  // fixed height: width is a ratio
+  const double film_aspect = film[0] / film[1];
+  double aspect = aw > 0 && ah > 0 && std::isfinite(aw / ah) ? aw / ah : film_aspect;
+  if (!(aspect > 1e-6 && aspect < 1e6)) aspect = film_aspect;
+  int fit = fbx::SatInt32(sc.PropNumber(attr, "GateFit", 0));
+  if (fit == 3) fit = aspect > film_aspect ? 2 : 1;  // fill
+  if (fit == 4) fit = aspect < film_aspect ? 2 : 1;  // overscan
+  double ap[2] = {film[0], film[1]};
+  if (fit == 1) ap[0] = film[1] * aspect;       // vertical
+  else if (fit == 2) ap[1] = film[0] / aspect;  // horizontal
+  else if (fit != 0 && fit != 5)
+    notes->push_back({"fbx.camera_gate_fit", "camera '" + c->name + "': unknown gate fit; the film back is used"});
+  for (int k = 0; k < 2; ++k) c->aperture[k] = fbx::SatFloat(ap[k] * 25.4);
+  c->offset[0] = fbx::SatFloat(sc.PropNumber(attr, "FilmOffsetX", 0) * 25.4);
+  c->offset[1] = fbx::SatFloat(sc.PropNumber(attr, "FilmOffsetY", 0) * 25.4);
+  // Focal length (mm), or from the field of view when only that is given.
+  if (sc.FindProp(attr, "FocalLength") != UINT32_MAX) {
+    c->focal_length = fbx::SatFloat(sc.PropNumber(attr, "FocalLength", 50));
+  } else {
+    const int mode = fbx::SatInt32(sc.PropNumber(attr, "ApertureMode", 2));
+    const bool horizontal = mode == 0 || mode == 1;
+    const double fov = sc.PropNumber(attr, horizontal ? "FieldOfViewX" : "FieldOfViewY",
+                                     sc.PropNumber(attr, "FieldOfView", 40));
+    const double half = std::tan(std::min(179.0, std::max(1e-3, fov)) * 3.14159265358979323846 / 360.0);
+    c->focal_length = fbx::SatFloat(0.5 * double(c->aperture[horizontal ? 0 : 1]) / half);
+  }
+  if (!(c->focal_length > 0)) c->focal_length = 50;
+  double near_p = sc.PropNumber(attr, "NearPlane", 10) * unit, far_p = sc.PropNumber(attr, "FarPlane", 4000) * unit;
+  if (!(near_p > 0) || !std::isfinite(near_p)) near_p = 0.1;
+  if (!(far_p > near_p) || !std::isfinite(far_p)) far_p = std::max(near_p * 2, 1000.0);
+  c->clipping[0] = fbx::SatFloat(near_p);
+  c->clipping[1] = fbx::SatFloat(far_p);
+  if (c->ortho) {
+    // Orthographic extent of the fitted dimension: Blender writes its
+    // ortho_scale (meters); FBX SDK files use OrthoZoom * 30 scene units.
+    const bool blender = sc.settings.creator.find("Blender") != std::string::npos && sc.doc->binary;
+    const double zoom = sc.PropNumber(attr, "OrthoZoom", 1);
+    double extent = blender ? zoom : zoom * 30.0 * unit;
+    if (!(extent > 0) || !std::isfinite(extent) || extent > 1e9) extent = 1;
+    // USD orthographic apertures are in tenths of scene units (meters).
+    const bool vertical = fit == 1;
+    const double w = vertical ? extent * aspect : extent, h = vertical ? extent : extent / aspect;
+    c->aperture[0] = fbx::SatFloat(w * 10.0);
+    c->aperture[1] = fbx::SatFloat(h * 10.0);
+    c->offset[0] = c->offset[1] = 0;
+    if (!blender)
+      notes->push_back({"fbx.camera_ortho_extent", "orthographic camera '" + c->name +
+                                                       "': extent taken as OrthoZoom * 30 scene units"});
+  }
+}
+
+// Light NodeAttribute -> UsdLux parameters. False: not a supported type.
+bool ReadLight(const fbx::Scene& sc, uint32_t attr, FBXLight* l,
+               std::vector<std::pair<std::string, std::string>>* notes) {
+  const int type = fbx::SatInt32(sc.PropNumber(attr, "LightType", 0));
+  double color[3] = {1, 1, 1};
+  sc.PropVec3(attr, "Color", color);
+  for (int k = 0; k < 3; ++k) l->color[k] = fbx::SatFloat(std::max(0.0, color[k]));
+  // FBX intensities are percentages (100: the application's unit intensity).
+  l->intensity = fbx::SatFloat(std::max(0.0, sc.PropNumber(attr, "Intensity", 100) / 100.0));
+  if (sc.PropNumber(attr, "CastLight", 1) == 0) l->intensity = 0;
+  l->shadow = sc.PropNumber(attr, "CastShadows", 1) != 0;
+  const std::string what = "light '" + l->name + "'";
+  switch (type) {
+    case 0:
+      l->type = "SphereLight";
+      l->point = true;
+      break;
+    case 1:
+      l->type = "DistantLight";
+      break;
+    case 2: {
+      l->type = "SphereLight";
+      l->point = true;
+      l->shaping = true;
+      // OuterAngle / InnerAngle: full cone angles (degrees)
+      double outer = sc.PropNumber(attr, "OuterAngle", sc.PropNumber(attr, "ConeAngle", 45));
+      double inner = sc.PropNumber(attr, "InnerAngle", sc.PropNumber(attr, "HotSpot", outer));
+      if (!(outer > 0) || !std::isfinite(outer)) outer = 45;
+      outer = std::min(outer, 360.0);
+      if (!(inner >= 0) || inner > outer) inner = outer;
+      l->cone_angle = fbx::SatFloat(outer / 2);
+      l->cone_softness = fbx::SatFloat((outer - inner) / outer);
+      break;
+    }
+    case 3:
+      l->type = sc.PropNumber(attr, "AreaLightShape", 0) == 1 ? "SphereLight" : "RectLight";
+      notes->push_back({"fbx.light_area_size", "area " + what + ": FBX stores no size; USD defaults are used"});
+      break;
+    default:
+      notes->push_back({"fbx.light_volume", "volume " + what + " is not imported"});
+      return false;
+  }
+  if (sc.FindProp(attr, "DecayType") != UINT32_MAX) {
+    const int decay = fbx::SatInt32(sc.PropNumber(attr, "DecayType", 2));
+    if (decay != 2 && type != 1)
+      notes->push_back({"fbx.light_decay", what + ": decay type " + std::to_string(decay) +
+                                               " is approximated by UsdLux's physical (quadratic) falloff"});
   }
   return true;
 }
@@ -345,23 +577,30 @@ bool ReadFBX(const uint8_t* data, size_t size, const ReadOptions& ro, FBXScene* 
   out->skeleton.bind = rest_world;
   std::vector<char> bound(nj, 0);
 
-  // Animation stack (needed early: animated node transforms).
-  const std::vector<uint32_t> stacks = sc.Stacks();
-  int stack_sel = -1;
-  for (uint32_t s : stacks)
+  // Animation stacks (needed early: animated node transforms). The selected
+  // (or first) stack comes first; with all_takes the others follow.
+  const std::vector<uint32_t> all_stacks = sc.Stacks();
+  std::vector<uint32_t> stacks;
+  for (uint32_t s : all_stacks)
     if (ro.take.empty() || sc.objects[s].name == ro.take) {
-      stack_sel = int(s);
+      stacks.push_back(s);
       break;
     }
-  if (!ro.take.empty() && stack_sel < 0 && warn) *warn += "FBX: animation '" + ro.take + "' not found\n";
-  std::vector<fbx::AnimProp> anim;
-  if (stack_sel >= 0 && !sc.Animation(uint32_t(stack_sel), &anim, err)) return false;
-  std::vector<char> animated(nm, 0);  // node transform animated (self or ancestor)
-  for (const auto& a : anim) {
-    const int m = a.object < sc.model_of.size() ? sc.model_of[a.object] : -1;
-    if (m >= 0 && (a.prop == "Lcl Translation" || a.prop == "Lcl Rotation" || a.prop == "Lcl Scaling"))
-      animated[size_t(m)] = 1;
-  }
+  if (!ro.take.empty() && stacks.empty() && warn) *warn += "FBX: animation '" + ro.take + "' not found\n";
+  if (ro.all_takes && !stacks.empty())
+    for (uint32_t s : all_stacks)
+      if (s != stacks[0]) stacks.push_back(s);
+  std::vector<std::vector<fbx::AnimProp>> anims(stacks.size());
+  for (size_t k = 0; k < stacks.size(); ++k)
+    if (!sc.Animation(stacks[k], &anims[k], err)) return false;
+  const int stack_sel = stacks.empty() ? -1 : int(stacks[0]);
+  std::vector<char> animated(nm, 0);  // node transform animated (self or ancestor), any stack
+  for (const auto& an : anims)
+    for (const auto& a : an) {
+      const int m = a.object < sc.model_of.size() ? sc.model_of[a.object] : -1;
+      if (m >= 0 && (a.prop == "Lcl Translation" || a.prop == "Lcl Rotation" || a.prop == "Lcl Scaling"))
+        animated[size_t(m)] = 1;
+    }
   for (size_t i = 0; i < nm; ++i)
     for (int a = sc.models[i].parent; a >= 0 && !animated[i]; a = sc.models[size_t(a)].parent)
       if (animated[size_t(a)]) animated[i] = 1;
@@ -373,9 +612,30 @@ bool ReadFBX(const uint8_t* data, size_t size, const ReadOptions& ro, FBXScene* 
   };
   std::vector<Channel> blend_channels;  // parallel to animation.blend_shapes
   std::vector<float> blend_default;
-  std::vector<std::pair<int, size_t>> animated_meshes;  // (model, FBXMesh) with xform samples
-  std::map<uint32_t, int> material_index;               // material object -> FBXScene::materials
+  std::vector<std::string> blend_tokens;
+  // Animated targets: model index per FBXScene::targets entry.
+  std::vector<int> target_model;
+  auto add_target = [&](int kind, size_t index, int model) {
+    out->targets.push_back({kind, index});
+    target_model.push_back(model);
+  };
+  std::map<uint32_t, int> material_index;  // material object -> FBXScene::materials
   std::map<uint32_t, std::shared_ptr<const std::vector<uint8_t>>> videos;
+  // Instancing: a Mesh geometry used by several models, none of them
+  // deformed, all with the same materials, becomes one prototype.
+  std::map<uint32_t, std::vector<size_t>> geometry_users;
+  for (size_t mi = 0; mi < nm; ++mi)
+    if (sc.models[mi].geometry >= 0) geometry_users[uint32_t(sc.models[mi].geometry)].push_back(mi);
+  auto instanced = [&](uint32_t geom) {
+    const auto& users = geometry_users[geom];
+    if (users.size() < 2) return false;
+    for (uint32_t d : sc.Sources(geom, "Deformer"))
+      if (sc.objects[d].sub == "Skin" || sc.objects[d].sub == "BlendShape") return false;
+    for (size_t u : users)
+      if (sc.models[u].materials != sc.models[users[0]].materials) return false;
+    return true;
+  };
+  std::map<uint32_t, size_t> prototype_of;  // geometry object -> FBXMesh index
   for (size_t mi = 0; mi < nm; ++mi) {
     const fbx::Model& model = sc.models[mi];
     if (model.geometry < 0) continue;
@@ -421,15 +681,30 @@ bool ReadFBX(const uint8_t* data, size_t size, const ReadOptions& ro, FBXScene* 
       bound[size_t(j)] = 1;
     }
     if (!ro.with_meshes) continue;
+    const bool shared = instanced(geom);
+    auto add_instance = [&](size_t proto) {
+      FBXMesh inst;
+      inst.name = sc.objects[model.object].name;
+      inst.instance_of = int(proto);
+      inst.xform_times.push_back(0);
+      inst.xforms.push_back(g2w);
+      if (animated[mi] && stack_sel >= 0) add_target(0, out->meshes.size(), int(mi));
+      out->meshes.push_back(std::move(inst));
+    };
+    if (shared && prototype_of.count(geom)) {
+      add_instance(prototype_of[geom]);
+      continue;
+    }
     if (!proceed("mesh")) return false;
     fbx::MeshGeom geo;
     if (!sc.ReadMesh(geom, &geo, err)) return false;
     FBXMesh m;
-    m.name = sc.objects[model.object].name;
+    m.name = shared ? sc.objects[geom].name : sc.objects[model.object].name;
+    m.prototype = shared;
     const size_t np = geo.points.size() / 3;
-    const bool xform_anim = animated[mi] && !skinned && stack_sel >= 0;
-    const Mat bake = xform_anim ? skel::Identity() : g2w;
-    if (xform_anim) animated_meshes.push_back({int(mi), out->meshes.size()});
+    const bool xform_anim = !shared && animated[mi] && !skinned && stack_sel >= 0;
+    const Mat bake = xform_anim || shared ? skel::Identity() : g2w;
+    if (xform_anim) add_target(0, out->meshes.size(), int(mi));
     if (!charge(4.0 * double(geo.points.size()))) return false;
     m.points.resize(geo.points.size());
     for (size_t v = 0; v < np; ++v) TransformPoint(bake, &geo.points[3 * v], &m.points[3 * v]);
@@ -459,9 +734,15 @@ bool ReadFBX(const uint8_t* data, size_t size, const ReadOptions& ro, FBXScene* 
         m.extra_uvs.push_back({geo.uvs[u].name, std::move(values), std::move(geo.uvs[u].indices)});
       }
     }
-    if (geo.has_colors) {
-      m.colors.assign(geo.colors.values.begin(), geo.colors.values.end());
-      m.color_indices = std::move(geo.colors.indices);
+    for (size_t c = 0; c < geo.colors.size(); ++c) {
+      std::vector<float> values(geo.colors[c].values.begin(), geo.colors[c].values.end());
+      if (c == 0) {
+        m.colors = std::move(values);
+        m.color_indices = std::move(geo.colors[c].indices);
+        m.color_name = geo.colors[c].name;
+      } else {
+        m.extra_colors.push_back({geo.colors[c].name, std::move(values), std::move(geo.colors[c].indices)});
+      }
     }
     // materials (per emitted face)
     if (!model.materials.empty()) {
@@ -627,6 +908,48 @@ bool ReadFBX(const uint8_t* data, size_t size, const ReadOptions& ro, FBXScene* 
       }
     }
     out->meshes.push_back(std::move(m));
+    if (shared) {
+      prototype_of[geom] = out->meshes.size() - 1;
+      add_instance(out->meshes.size() - 1);
+    }
+  }
+  // Cameras and lights (node attributes).
+  const Mat camera_axes = CameraAxes(), light_axes = LightAxes();
+  auto attr_xform = [&](int kind, const Mat& node) {
+    return skel::Mul(kind == 1 ? camera_axes : light_axes, Orthonormal(node));
+  };
+  for (size_t mi = 0; mi < nm && ro.with_meshes; ++mi) {
+    const fbx::Model& model = sc.models[mi];
+    if (model.attribute < 0) continue;
+    const uint32_t attr = uint32_t(model.attribute);
+    const std::string name = sc.objects[model.object].name;
+    int kind = 0;
+    if (sc.objects[attr].sub == "Camera") {
+      FBXCamera c;
+      c.name = name;
+      ReadCamera(sc, attr, &c, &out->unsupported);
+      kind = 1;
+      c.xform_times.push_back(0);
+      c.xforms.push_back(attr_xform(kind, node_world[mi]));
+      if (animated[mi] && stack_sel >= 0) add_target(kind, out->cameras.size(), int(mi));
+      out->cameras.push_back(std::move(c));
+    } else {
+      FBXLight l;
+      l.name = name;
+      if (!ReadLight(sc, attr, &l, &out->unsupported)) continue;
+      kind = 2;
+      l.xform_times.push_back(0);
+      l.xforms.push_back(attr_xform(kind, node_world[mi]));
+      if (animated[mi] && stack_sel >= 0) add_target(kind, out->lights.size(), int(mi));
+      out->lights.push_back(std::move(l));
+    }
+    for (const auto& an : anims)
+      for (const char* prop : {"FocalLength", "FieldOfView", "Intensity", "Color", "OrthoZoom"})
+        if (fbx::Scene::Animated(an, attr, prop)) {
+          out->unsupported.push_back({"fbx.attribute_animation", "animated " + std::string(prop) + " of '" + name +
+                                                                     "' is not imported (its first value is used)"});
+          break;
+        }
   }
   // Channel tokens unique in the scene; prim names unique per mesh.
   {
@@ -641,16 +964,25 @@ bool ReadFBX(const uint8_t* data, size_t size, const ReadOptions& ro, FBXScene* 
         b.name = base;
         for (int k = 2; tokens.count(b.name); ++k) b.name = base + "_" + std::to_string(k);
         tokens.insert(b.name);
-        out->animation.blend_shapes.push_back(b.name);
+        blend_tokens.push_back(b.name);
       }
     }
-    out->animation.blend_default = blend_default;
   }
 
-  // Animation: sample the chosen stack at the scene frame rate.
-  if (stack_sel >= 0 && (nj || !blend_channels.empty() || !animated_meshes.empty())) {
+  // Animation: sample each stack at the scene frame rate. The first one is
+  // the bound animation (out->animation, the targets' own samples); the others
+  // become FBXScene::takes.
+  auto target_xform = [&](size_t t, const std::vector<Mat>& nw, const std::vector<Mat>& gw) {
+    const int kind = out->targets[t].first;
+    const size_t mi = size_t(target_model[t]);
+    return kind == 0 ? gw[mi] : attr_xform(kind, nw[mi]);
+  };
+  const size_t ntargets = out->targets.size();
+  auto sample = [&](size_t k, skel::Animation* sa, std::vector<double>* times,
+                    std::vector<std::vector<Mat>>* txf) {
+    const std::vector<fbx::AnimProp>& an = anims[k];
     double tb = 0, te = 0;
-    sc.StackRange(uint32_t(stack_sel), &tb, &te);
+    sc.StackRange(stacks[k], &tb, &te);
     const double fps = sc.settings.fps;
     const double f0 = std::round(tb * fps);
     const double f1 = std::round(te * fps);
@@ -659,19 +991,23 @@ bool ReadFBX(const uint8_t* data, size_t size, const ReadOptions& ro, FBXScene* 
     const double limit = std::min(double(ro.max_frames), std::max(1.0, 2e8 / nodes));
     const double span = std::isfinite(f0) && std::isfinite(f1) && f1 >= f0 ? f1 - f0 + 1 : 0;
     const size_t frames = span < limit ? size_t(span) : size_t(limit);
-    if (span > limit && warn) *warn += "FBX: animation truncated to " + std::to_string(frames) + " frames\n";
+    if (span > limit && warn)
+      *warn += "FBX: animation '" + sc.objects[stacks[k]].name + "' truncated to " + std::to_string(frames) +
+               " frames\n";
     if (!charge(double(frames) * (40.0 * double(nj) + 4.0 * double(blend_channels.size()) +
-                                  136.0 * double(animated_meshes.size()))))
+                                  136.0 * double(ntargets))))
       return false;
-    out->animation.name = sc.objects[size_t(stack_sel)].name;
-    out->animation.fps = fps;
+    sa->name = sc.objects[stacks[k]].name;
+    sa->fps = fps;
+    txf->assign(ntargets, {});
     const bool skel_anim = nj || !blend_channels.empty();
-    for (size_t k = 0; k < frames; ++k) {
-      if ((k & 63) == 0 && !proceed("animation")) return false;
-      const double frame = f0 + double(k);
+    for (size_t f = 0; f < frames; ++f) {
+      if ((f & 63) == 0 && !proceed("animation")) return false;
+      const double frame = f0 + double(f);
       const double t = frame / fps;
       std::vector<Mat> nw, gw;
-      sc.Evaluate(&anim, t, &nw, &gw);
+      sc.Evaluate(&an, t, &nw, &gw);
+      times->push_back(frame);
       if (skel_anim) {
         std::vector<Mat> jw(nj);
         for (size_t j = 0; j < nj; ++j) jw[j] = nw[size_t(joint_model[j])];
@@ -680,25 +1016,50 @@ bool ReadFBX(const uint8_t* data, size_t size, const ReadOptions& ro, FBXScene* 
           std::vector<float> w;
           for (size_t c = 0; c < blend_channels.size(); ++c) {
             const double dflt = double(blend_default[c]) * blend_channels[c].scale * 100.0;
-            w.push_back(fbx::SatFloat(sc.EvalProp(anim, blend_channels[c].object, "DeformPercent", dflt, t) * 0.01 /
-                              blend_channels[c].scale));
+            w.push_back(fbx::SatFloat(sc.EvalProp(an, blend_channels[c].object, "DeformPercent", dflt, t) * 0.01 /
+                                      blend_channels[c].scale));
           }
-          out->animation.blend_weights.push_back(std::move(w));
+          sa->blend_weights.push_back(std::move(w));
         }
-        std::vector<float> tt(3 * nj), r(4 * nj), s(3 * nj);
-        for (size_t j = 0; j < nj; ++j) skel::Decompose(locals[j], &tt[3 * j], &r[4 * j], &s[3 * j]);
-        out->animation.times.push_back(frame);
-        out->animation.translations.push_back(std::move(tt));
-        out->animation.rotations.push_back(std::move(r));
-        out->animation.scales.push_back(std::move(s));
+        std::vector<float> tt(3 * nj), r(4 * nj), sv(3 * nj);
+        for (size_t j = 0; j < nj; ++j) skel::Decompose(locals[j], &tt[3 * j], &r[4 * j], &sv[3 * j]);
+        sa->times.push_back(frame);
+        sa->translations.push_back(std::move(tt));
+        sa->rotations.push_back(std::move(r));
+        sa->scales.push_back(std::move(sv));
       }
-      for (const auto& am : animated_meshes) {
-        FBXMesh& m = out->meshes[am.second];
-        m.xform_times.push_back(frame);
-        m.xforms.push_back(gw[size_t(am.first)]);
+      for (size_t q = 0; q < ntargets; ++q) (*txf)[q].push_back(target_xform(q, nw, gw));
+    }
+    return true;
+  };
+  if (stack_sel >= 0 && (nj || !blend_channels.empty() || ntargets)) {
+    for (size_t k = 0; k < stacks.size(); ++k) {
+      skel::Animation sa;
+      std::vector<double> times;
+      std::vector<std::vector<Mat>> txf;
+      if (!sample(k, &sa, &times, &txf)) return false;
+      if (k == 0) {
+        out->animation = std::move(sa);
+        out->has_animation = !out->animation.times.empty();
+        for (size_t q = 0; q < ntargets && !times.empty(); ++q) {
+          const size_t idx = out->targets[q].second;
+          const int kind = out->targets[q].first;
+          auto& xt = kind == 0 ? out->meshes[idx].xform_times
+                     : kind == 1 ? out->cameras[idx].xform_times : out->lights[idx].xform_times;
+          auto& xf = kind == 0 ? out->meshes[idx].xforms : kind == 1 ? out->cameras[idx].xforms : out->lights[idx].xforms;
+          xt = times;
+          xf = std::move(txf[q]);
+        }
+      } else {
+        FBXTake take;
+        take.name = sa.name;
+        take.has_skel = !sa.times.empty();
+        take.animation = std::move(sa);
+        take.times = std::move(times);
+        take.xforms = std::move(txf);
+        out->takes.push_back(std::move(take));
       }
     }
-    if (skel_anim) out->has_animation = !out->animation.times.empty();
   }
   if (!out->has_animation) {
     out->animation.times.clear();
@@ -709,12 +1070,12 @@ bool ReadFBX(const uint8_t* data, size_t size, const ReadOptions& ro, FBXScene* 
     // static channel weights: a SkelAnimation without samples
     if (!blend_channels.empty()) out->has_animation = true;
   }
-  // Animated meshes sampled to nothing keep their rest transform.
-  for (const auto& am : animated_meshes) {
-    FBXMesh& m = out->meshes[am.second];
-    if (!m.xforms.empty()) continue;
-    m.xform_times.push_back(0);
-    m.xforms.push_back(geom_world[size_t(am.first)]);
+  out->animation.blend_shapes = blend_tokens;
+  out->animation.blend_default = blend_default;
+  for (FBXTake& t : out->takes) {
+    t.animation.blend_shapes = blend_tokens;
+    t.animation.blend_default = blend_default;
+    if (!blend_channels.empty()) t.has_skel = true;
   }
   for (const std::string& n : sc.notes) {
     const size_t tab = n.find('\t');
@@ -725,8 +1086,10 @@ bool ReadFBX(const uint8_t* data, size_t size, const ReadOptions& ro, FBXScene* 
 }  // namespace
 
 bool ReadFBXScene(const uint8_t* data, size_t size, const std::string& take, bool with_meshes, FBXScene* out,
-                  std::string* warn, std::string* err, size_t max_frames, size_t max_memory, size_t max_depth) {
+                  std::string* warn, std::string* err, size_t max_frames, size_t max_memory, size_t max_depth,
+                  bool all_takes) {
   ReadOptions ro;
+  ro.all_takes = all_takes;
   ro.take = take;
   ro.with_meshes = with_meshes;
   ro.max_frames = max_frames;
@@ -754,6 +1117,7 @@ std::shared_ptr<Layer> LoadFBXLayerFromMemory(const std::string& source, const u
   ReadOptions ro;
   ro.max_memory = options.max_memory - size;  // the input is part of the budget
   ro.max_depth = options.max_depth ? options.max_depth : 64;
+  ro.all_takes = true;
   size_t reported = 0;
   ro.progress = [&](const char* phase, size_t used) {
     (void)phase;
@@ -777,9 +1141,11 @@ std::shared_ptr<Layer> LoadFBXLayerFromMemory(const std::string& source, const u
   std::set<std::string> seen;
   for (const auto& u : fbx.unsupported) {
     if (!seen.insert(u.first + "\n" + u.second).second) continue;
-    const bool approx = u.first == "fbx.inherit_type" || u.first == "fbx.anim_layers" ||
+    const bool approx = u.first == "fbx.inherit_type" || u.first == "fbx.anim_layer_solo" ||
                         u.first == "fbx.layered_texture" || u.first == "fbx.left_handed_axes" ||
-                        u.first == "fbx.layer_index";
+                        u.first == "fbx.layer_index" || u.first == "fbx.light_area_size" ||
+                        u.first == "fbx.light_decay" || u.first == "fbx.camera_ortho_extent" ||
+                        u.first == "fbx.camera_gate_fit" || u.first == "fbx.material_approx";
     std::string data_json = ia::Json{{"feature", u.first}, {"message", u.second}}.dump();
     if (!reader.Unsupported("FBX: " + u.second, u.first.c_str(), u.first.c_str(), source, 0, std::move(data_json),
                             "json", approx)) {
@@ -813,6 +1179,30 @@ std::shared_ptr<Layer> LoadFBXLayerFromMemory(const std::string& source, const u
   if (skinned &&
       !skel::AuthorSkeleton(layer.get(), skel_path, fbx.skeleton, fbx.has_animation ? &fbx.animation : nullptr, err))
     return nullptr;
+  // Further animation stacks: a SkelAnimation each (the first stays bound).
+  std::vector<std::string> take_names, take_anim;  // variant names, SkelAnimation paths
+  {
+    std::set<std::string> names{Identifier(fbx.animation.name.empty() ? "take" : fbx.animation.name)};
+    take_names.push_back(*names.begin());
+    take_anim.push_back(skinned && fbx.has_animation ? skel_path + "/Anim" : "");
+    for (const FBXTake& t : fbx.takes) {
+      const std::string base = Identifier(t.name.empty() ? "take" : t.name);
+      std::string name = base;
+      for (int k = 2; names.count(name); ++k) name = base + "_" + std::to_string(k);
+      names.insert(name);
+      take_names.push_back(name);
+      std::string anim_path;
+      if (skinned && t.has_skel) {
+        anim_path = skel_path + "/Anim_" + name;
+        if (!skel::AuthorSkelAnimation(layer.get(), anim_path, fbx.skeleton, t.animation, err)) return nullptr;
+      }
+      take_anim.push_back(anim_path);
+    }
+  }
+  // With several stacks and animated node transforms, each stack is a
+  // variant of the "take" set on /World holding the targets' transform
+  // samples and the Skeleton's animationSource (the first one selected).
+  const bool take_variants = !fbx.takes.empty() && !fbx.targets.empty();
   Define(layer.get(), "/World/Geometry", "Xform");
 
   // Materials (the OBJ importer's material contract) and their textures.
@@ -836,6 +1226,11 @@ std::shared_ptr<Layer> LoadFBXLayerFromMemory(const std::string& source, const u
         j["emissiveColor"] = ia::Json::array({fm.emissive[0], fm.emissive[1], fm.emissive[2]});
       if (fm.has_metallic) j["metallic"] = fm.metallic;
       if (fm.has_roughness) j["roughness"] = fm.roughness;
+      if (fm.has_clearcoat) {
+        j["clearcoat"] = fm.clearcoat;
+        j["clearcoatRoughness"] = fm.clearcoat_roughness;
+      }
+      if (fm.has_ior) j["ior"] = fm.ior;
       ia::Json maps = ia::Json::array();
       for (const FBXTexture& t : fm.maps) {
         std::string file;
@@ -885,6 +1280,7 @@ std::shared_ptr<Layer> LoadFBXLayerFromMemory(const std::string& source, const u
                      {"scale", ia::Json::array({t.scale[0], t.scale[1]})},
                      {"offset", ia::Json::array({t.offset[0], t.offset[1]})},
                      {"clamp", t.clamp}};
+        if (!t.channel.empty()) map["channel"] = t.channel;
         auto uv = uv_primvar.find(t.uv_set);
         if (!t.uv_set.empty() && uv != uv_primvar.end() && uv->second != "st") map["varname"] = uv->second;
         maps.push_back(std::move(map));
@@ -906,19 +1302,89 @@ std::shared_ptr<Layer> LoadFBXLayerFromMemory(const std::string& source, const u
     }
   }
 
-  std::set<std::string> used;
   double t_begin = 0, t_end = 0;
   bool xform_time = false;
-  for (FBXMesh& m : fbx.meshes) {
-    std::string name = Identifier(m.name.empty() ? "mesh" : m.name);
-    for (int k = 2; used.count(name); ++k) name = Identifier(m.name) + "_" + std::to_string(k);
-    used.insert(name);
-    const std::string path = "/World/Geometry/" + name;
+  auto time_range = [&](const std::vector<double>& times) {
+    if (times.empty()) return;
+    if (!xform_time) t_begin = times.front(), t_end = times.back();
+    t_begin = std::min(t_begin, times.front());
+    t_end = std::max(t_end, times.back());
+    xform_time = true;
+  };
+  // xformOp:transform: one value, or time samples. Animated targets in take
+  // variants get only the op order here (their samples are in the variants).
+  auto author_xform = [&](PrimSpec* p, const std::vector<double>& times, const std::vector<Mat>& xforms,
+                          bool in_variants) {
+    if (xforms.empty()) return;
+    if (!in_variants) {
+      if (xforms.size() == 1) {
+        p->upsert_property("xformOp:transform", Value::MakeMatrix4d(xforms[0].data()), 0);
+      } else {
+        const PropNameId xid = GetPropNameTable().intern("xformOp:transform");
+        p->add_property_slot(xid, TypeId::Matrix4d, PropSlot::kFlagTimeSampled);
+        for (size_t k = 0; k < xforms.size() && k < times.size(); ++k)
+          p->add_time_sample(xid, times[k], Value::MakeMatrix4d(xforms[k].data()));
+        time_range(times);
+      }
+      p->set_property_type_name("xformOp:transform", "matrix4d");
+    }
+    Set(p, "xformOpOrder", Value::MakeTokenArray(std::vector<std::string>{"xformOp:transform"}), "token[]", true);
+  };
+  // Prim paths of the targets (for the take variants).
+  std::vector<std::string> target_path(fbx.targets.size());
+  std::map<std::pair<int, size_t>, size_t> target_of;
+  for (size_t t = 0; t < fbx.targets.size(); ++t) target_of[fbx.targets[t]] = t;
+  auto note_target = [&](int kind, size_t index, const std::string& path) {
+    auto it = target_of.find({kind, index});
+    if (it != target_of.end()) target_path[it->second] = path;
+    return it != target_of.end() && take_variants;
+  };
+  auto unique = [](std::set<std::string>* used, const std::string& raw, const char* fallback) {
+    const std::string base = Identifier(raw.empty() ? fallback : raw);
+    std::string name = base;
+    for (int k = 2; used->count(name); ++k) name = base + "_" + std::to_string(k);
+    used->insert(name);
+    return name;
+  };
+
+  std::set<std::string> used, used_prototypes;
+  std::vector<std::string> mesh_path(fbx.meshes.size());
+  for (size_t mi = 0; mi < fbx.meshes.size(); ++mi) {
+    FBXMesh& m = fbx.meshes[mi];
+    if (m.instance_of >= 0) {
+      // An instance of a prototype (authored before its first instance).
+      const std::string path = "/World/Geometry/" + unique(&used, m.name, "mesh");
+      PrimSpec* p = Define(layer.get(), path, "Mesh");
+      const std::string& proto = size_t(m.instance_of) < mi ? mesh_path[size_t(m.instance_of)] : std::string();
+      if (!p || proto.empty()) {
+        if (err) *err = "Cannot define FBX instance prim";
+        return nullptr;
+      }
+      mesh_path[mi] = path;
+      p->meta().displayName() = m.name;
+      p->meta().references.push_back("<" + proto + ">");
+      p->meta().instanceable = true;
+      p->meta().instanceable_authored = true;
+      author_xform(p, m.xform_times, m.xforms, note_target(0, mi, path));
+      continue;
+    }
+    std::string path;
+    if (m.prototype) {
+      if (used_prototypes.empty()) {
+        PrimSpec* scope = Define(layer.get(), "/World/Prototypes", "Scope");
+        if (scope) scope->set_specifier(PrimSpecifier::Class);
+      }
+      path = "/World/Prototypes/" + unique(&used_prototypes, m.name, "mesh");
+    } else {
+      path = "/World/Geometry/" + unique(&used, m.name, "mesh");
+    }
+    mesh_path[mi] = path;
     PrimSpec* p = Define(layer.get(), path, "Mesh");
     if (!p) {
       if (err) *err = "Cannot define FBX mesh prim";
       return nullptr;
     }
+    if (m.prototype) p->set_specifier(PrimSpecifier::Class);
     p->meta().displayName() = m.name;
     const size_t np = m.points.size() / 3;
     Set(p, "points", Value::MakeFloatCompArray(m.points, TypeId::Point3f, 3), "point3f[]");
@@ -943,23 +1409,32 @@ std::shared_ptr<Layer> LoadFBXLayerFromMemory(const std::string& source, const u
       Interpolation(p, pv, "faceVarying");
       Set(p, pv + ":indices", Value::MakeIntArray(uv.indices), "int[]");
     }
-    if (!m.color_indices.empty() && m.color_indices.size() == m.indices.size()) {
-      const size_t nc = m.colors.size() / 4;
+    // Vertex colors: the first set is displayColor (+ displayOpacity), the
+    // others colorN (+ colorNOpacity).
+    auto author_colors = [&](const std::string& color, const std::string& opacity, const std::vector<float>& rgba,
+                             const std::vector<int32_t>& indices) {
+      if (indices.empty() || indices.size() != m.indices.size()) return;
+      const size_t nc = rgba.size() / 4;
       std::vector<float> rgb(3 * nc), alpha(nc);
       bool opaque = true;
       for (size_t c = 0; c < nc; ++c) {
-        for (size_t q = 0; q < 3; ++q) rgb[3 * c + q] = m.colors[4 * c + q];
-        alpha[c] = m.colors[4 * c + 3];
+        for (size_t q = 0; q < 3; ++q) rgb[3 * c + q] = rgba[4 * c + q];
+        alpha[c] = rgba[4 * c + 3];
         opaque &= alpha[c] == 1.0f;
       }
-      Set(p, "primvars:displayColor", Value::MakeFloatCompArray(std::move(rgb), TypeId::Color3f, 3), "color3f[]");
-      Interpolation(p, "primvars:displayColor", "faceVarying");
-      Set(p, "primvars:displayColor:indices", Value::MakeIntArray(m.color_indices), "int[]");
+      Set(p, color, Value::MakeFloatCompArray(std::move(rgb), TypeId::Color3f, 3), "color3f[]");
+      Interpolation(p, color, "faceVarying");
+      Set(p, color + ":indices", Value::MakeIntArray(indices), "int[]");
       if (!opaque) {
-        Set(p, "primvars:displayOpacity", Value::MakeFloatArray(std::move(alpha)), "float[]");
-        Interpolation(p, "primvars:displayOpacity", "faceVarying");
-        Set(p, "primvars:displayOpacity:indices", Value::MakeIntArray(m.color_indices), "int[]");
+        Set(p, opacity, Value::MakeFloatArray(std::move(alpha)), "float[]");
+        Interpolation(p, opacity, "faceVarying");
+        Set(p, opacity + ":indices", Value::MakeIntArray(indices), "int[]");
       }
+    };
+    author_colors("primvars:displayColor", "primvars:displayOpacity", m.colors, m.color_indices);
+    for (size_t k = 0; k < m.extra_colors.size(); ++k) {
+      const std::string pv = "primvars:color" + std::to_string(k + 1);
+      author_colors(pv, pv + "Opacity", m.extra_colors[k].values, m.extra_colors[k].indices);
     }
     if (skinned && m.influences > 0 && m.joint_weights.size() == np * size_t(m.influences)) {
       skel::BindMesh(p, skel_path);
@@ -968,22 +1443,7 @@ std::shared_ptr<Layer> LoadFBXLayerFromMemory(const std::string& source, const u
       Interpolation(p, "primvars:skel:jointIndices", "vertex", m.influences);
       Interpolation(p, "primvars:skel:jointWeights", "vertex", m.influences);
     }
-    if (!m.xforms.empty()) {
-      if (m.xforms.size() == 1) {
-        p->upsert_property("xformOp:transform", Value::MakeMatrix4d(m.xforms[0].data()), 0);
-      } else {
-        const PropNameId xid = GetPropNameTable().intern("xformOp:transform");
-        p->add_property_slot(xid, TypeId::Matrix4d, PropSlot::kFlagTimeSampled);
-        for (size_t k = 0; k < m.xforms.size(); ++k)
-          p->add_time_sample(xid, m.xform_times[k], Value::MakeMatrix4d(m.xforms[k].data()));
-        if (!xform_time) t_begin = m.xform_times.front(), t_end = m.xform_times.back();
-        t_begin = std::min(t_begin, m.xform_times.front());
-        t_end = std::max(t_end, m.xform_times.back());
-        xform_time = true;
-      }
-      p->set_property_type_name("xformOp:transform", "matrix4d");
-      Set(p, "xformOpOrder", Value::MakeTokenArray(std::vector<std::string>{"xformOp:transform"}), "token[]", true);
-    }
+    if (!m.prototype) author_xform(p, m.xform_times, m.xforms, note_target(0, mi, path));
     // material binding: the whole mesh, or GeomSubsets per material
     if (!material_paths.empty() && !m.face_materials.empty()) {
       std::map<int32_t, std::vector<int32_t>> faces;
@@ -1019,6 +1479,122 @@ std::shared_ptr<Layer> LoadFBXLayerFromMemory(const std::string& source, const u
       if (!skel::AuthorBlendShapes(layer.get(), path, m.blend_shapes, err)) return nullptr;
     }
   }
+  // Cameras (UsdGeomCamera) and lights (UsdLux).
+  if (!fbx.cameras.empty()) Define(layer.get(), "/World/Cameras", "Xform");
+  std::set<std::string> used_cameras, used_lights;
+  for (size_t ci = 0; ci < fbx.cameras.size(); ++ci) {
+    const FBXCamera& c = fbx.cameras[ci];
+    const std::string path = "/World/Cameras/" + unique(&used_cameras, c.name, "camera");
+    PrimSpec* p = Define(layer.get(), path, "Camera");
+    if (!p) continue;
+    p->meta().displayName() = c.name;
+    Set(p, "projection", Value::MakeToken(c.ortho ? "orthographic" : "perspective"), "token");
+    Set(p, "focalLength", Value(c.focal_length), "float");
+    Set(p, "horizontalAperture", Value(c.aperture[0]), "float");
+    Set(p, "verticalAperture", Value(c.aperture[1]), "float");
+    if (c.offset[0] != 0) Set(p, "horizontalApertureOffset", Value(c.offset[0]), "float");
+    if (c.offset[1] != 0) Set(p, "verticalApertureOffset", Value(c.offset[1]), "float");
+    Set(p, "clippingRange", Value::MakeFloat2(c.clipping[0], c.clipping[1]), "float2");
+    author_xform(p, c.xform_times, c.xforms, note_target(1, ci, path));
+  }
+  if (!fbx.lights.empty()) Define(layer.get(), "/World/Lights", "Xform");
+  for (size_t li = 0; li < fbx.lights.size(); ++li) {
+    const FBXLight& l = fbx.lights[li];
+    const std::string path = "/World/Lights/" + unique(&used_lights, l.name, "light");
+    PrimSpec* p = Define(layer.get(), path, l.type);
+    if (!p) continue;
+    p->meta().displayName() = l.name;
+    Set(p, "inputs:intensity", Value(l.intensity), "float");
+    Set(p, "inputs:color", Value::MakeColor3f(l.color[0], l.color[1], l.color[2]), "color3f");
+    if (!l.shadow) Set(p, "inputs:shadow:enable", Value(false), "bool");
+    if (l.point) Set(p, "treatAsPoint", Value(true), "bool");
+    if (l.shaping) {
+      p->meta().apiSchemas().push_back("ShapingAPI");
+      p->meta().apiSchemasQualifier() = "prepend";
+      p->meta().setApiSchemasAuthored();
+      Set(p, "inputs:shaping:cone:angle", Value(l.cone_angle), "float");
+      Set(p, "inputs:shaping:cone:softness", Value(l.cone_softness), "float");
+    }
+    author_xform(p, l.xform_times, l.xforms, note_target(2, li, path));
+  }
+  // Take variants (see take_variants): the selected stack first.
+  if (take_variants) {
+    PrimVariantSetData set;
+    set.name = "take";
+    set.selected = take_names[0];
+    for (size_t k = 0; k < take_names.size(); ++k) {
+      PrimVariantData v;
+      v.name = take_names[k];
+      v.content = std::make_shared<Layer>();
+      Layer* cl = v.content.get();
+      auto over = [&](const std::string& path) -> PrimSpec* {
+        // "/World/..." -> "/__self__/..."; ancestors are overs too
+        const std::string rel = path.substr(std::string("/World").size());
+        std::string cur = "/__self__";
+        PrimSpec* q = Define(cl, cur, "");
+        if (q) q->set_specifier(PrimSpecifier::Over);
+        size_t at = 1;
+        while (at <= rel.size()) {
+          const size_t next = rel.find('/', at);
+          cur += "/" + rel.substr(at, next == std::string::npos ? std::string::npos : next - at);
+          q = cl->prim_at_path_mutable(cur);
+          if (!q) {
+            q = Define(cl, cur, "");
+            if (q) q->set_specifier(PrimSpecifier::Over);
+          }
+          if (next == std::string::npos) break;
+          at = next + 1;
+        }
+        return cl->prim_at_path_mutable(cur);
+      };
+      const std::vector<double>* times = nullptr;
+      for (size_t t = 0; t < fbx.targets.size(); ++t) {
+        if (target_path[t].empty()) continue;
+        const int kind = fbx.targets[t].first;
+        const size_t idx = fbx.targets[t].second;
+        const std::vector<double>& xt =
+            k == 0 ? (kind == 0 ? fbx.meshes[idx].xform_times
+                      : kind == 1 ? fbx.cameras[idx].xform_times : fbx.lights[idx].xform_times)
+                   : fbx.takes[k - 1].times;
+        const std::vector<Mat>& xf =
+            k == 0 ? (kind == 0 ? fbx.meshes[idx].xforms : kind == 1 ? fbx.cameras[idx].xforms : fbx.lights[idx].xforms)
+                   : fbx.takes[k - 1].xforms[t];
+        PrimSpec* q = over(target_path[t]);
+        if (!q || xf.empty()) continue;
+        const PropNameId xid = GetPropNameTable().intern("xformOp:transform");
+        if (xf.size() == 1) {
+          q->upsert_property("xformOp:transform", Value::MakeMatrix4d(xf[0].data()), 0);
+        } else {
+          q->add_property_slot(xid, TypeId::Matrix4d, PropSlot::kFlagTimeSampled);
+          for (size_t f = 0; f < xf.size() && f < xt.size(); ++f)
+            q->add_time_sample(xid, xt[f], Value::MakeMatrix4d(xf[f].data()));
+          times = &xt;
+        }
+        q->set_property_type_name("xformOp:transform", "matrix4d");
+      }
+      if (times) time_range(*times);
+      if (!take_anim[k].empty()) {
+        PrimSpec* q = over(skel_path);
+        if (q) q->set_relationship_targets("skel:animationSource", {Path(take_anim[k])});
+      }
+      set.variants.push_back(std::move(v));
+    }
+    PrimSpec* world = layer->prim_at_path_mutable("/World");
+    if (world) {
+      world->meta().variantSets().push_back(std::move(set));
+      auto& edits = world->meta().variantSetNameEdits();
+      edits.authored = true;
+      edits.prepended.push_back("take");
+      world->meta().variantSelections().emplace_back("take", take_names[0]);
+      world->meta().setVariantSelectionsAuthored();
+      world->meta().variantSelection = "take=" + take_names[0];
+    }
+    // The selected take's animationSource lives in the variant.
+    PrimSpec* sk = layer->prim_at_path_mutable(skel_path);
+    if (sk) sk->remove_relationship("skel:animationSource");
+  }
+  for (const FBXTake& t : fbx.takes)
+    if (!take_variants && t.has_skel) time_range(t.animation.times);
   if (xform_time) {
     auto& meta = layer->meta();
     if (!meta.timeCodesPerSecond_set) {

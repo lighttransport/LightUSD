@@ -18,12 +18,14 @@ typedef enum lightusd_import_format {
    * Y-up unless settings_json sets up_axis "Z" explicitly (then /World is
    * rotated +90 degrees about X). See doc/usdgltf.md. */
   LIGHTUSD_IMPORT_GLTF = 4,
-  /* Binary (7.x, incl. 64-bit offsets) or ASCII (7.x) FBX. AUTO selects it
-   * by the ".fbx" extension or the "Kaydara FBX Binary" magic. Embedded
-   * textures are retained with the stage; external ones are read through
-   * the resolver. Cameras, lights, NURBS/line geometry, extra animation
-   * layers and unsupported texture slots are reported per unsupported_policy
-   * (import report features "fbx.*"). */
+  /* Binary (6.x/7.x, incl. 64-bit offsets) or ASCII (6.x/7.x) FBX. AUTO
+   * selects it by the ".fbx" extension or the "Kaydara FBX Binary" magic.
+   * Embedded textures are retained with the stage; external ones are read
+   * through the resolver. Shared geometry becomes instanceable references
+   * and further animation stacks a "take" variant set: compose (flatten) the
+   * stage to resolve them. NURBS/line geometry, volume lights, skipped
+   * animation layers, 6.x takes and unsupported material inputs are reported
+   * per unsupported_policy (import report features "fbx.*"). */
   LIGHTUSD_IMPORT_FBX = 5
 } lightusd_import_format;
 typedef struct lightusd_import_options {
