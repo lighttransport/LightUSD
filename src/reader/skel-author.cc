@@ -143,6 +143,66 @@ std::vector<std::string> JointPaths(const Skeleton& s) {
   return paths;
 }
 
+bool AuthorSkelAnimation(Layer* layer, const std::string& anim_path, const Skeleton& s, const Animation& anim,
+                         std::string* err) {
+  const size_t n = s.names.size();
+  const std::vector<std::string> paths = JointPaths(s);
+  const auto id = layer->define_prim_at_path(anim_path, "SkelAnimation");
+  PrimSpec* a = id == UINT32_MAX ? nullptr : layer->prim_mutable(id);
+  if (!a) {
+    if (err) *err = "cannot define SkelAnimation " + anim_path;
+    return false;
+  }
+  Set(a, "joints", Value::MakeTokenArray(paths), "token[]", true);
+  const uint16_t ts = PropSlot::kFlagTimeSampled | PropSlot::kFlagArray;
+  if (!anim.blend_shapes.empty()) {
+    const size_t nb = anim.blend_shapes.size();
+    Set(a, "blendShapes", Value::MakeTokenArray(anim.blend_shapes), "token[]", true);
+    if (!anim.blend_weights.empty()) {
+      const PropNameId wid = GetPropNameTable().intern("blendShapeWeights");
+      a->add_property_slot(wid, TypeId::Float, ts);
+      a->set_property_type_name("blendShapeWeights", "float[]");
+      for (size_t k = 0; k < anim.times.size() && k < anim.blend_weights.size(); ++k) {
+        if (anim.blend_weights[k].size() != nb) {
+          if (err) *err = "blend shape weights have the wrong width";
+          return false;
+        }
+        a->add_time_sample(wid, anim.times[k],
+                           Value::MakeArrayFromRaw(TypeId::Float, anim.blend_weights[k].data(), nb));
+      }
+    } else {
+      std::vector<float> w = anim.blend_default;
+      w.resize(nb, 0.0f);
+      Set(a, "blendShapeWeights", Value::MakeFloatArray(std::move(w)), "float[]");
+    }
+  }
+  for (size_t k = 0; k < anim.times.size() && n; ++k)
+    if (anim.translations.size() != anim.times.size() || anim.rotations.size() != anim.times.size() ||
+        anim.scales.size() != anim.times.size() || anim.translations[k].size() != 3 * n ||
+        anim.rotations[k].size() != 4 * n || anim.scales[k].size() != 3 * n) {
+      if (err) *err = "joint animation arrays have the wrong size";
+      return false;
+    }
+  if (!n || anim.times.empty()) return true;  // no joint channels to sample
+  const PropNameId tid = GetPropNameTable().intern("translations");
+  const PropNameId rid = GetPropNameTable().intern("rotations");
+  const PropNameId sid = GetPropNameTable().intern("scales");
+  a->add_property_slot(tid, TypeId::Float3, ts);
+  a->add_property_slot(rid, TypeId::Quatf, ts);
+  a->add_property_slot(sid, TypeId::Half3, ts);
+  a->set_property_type_name("translations", "float3[]");
+  a->set_property_type_name("rotations", "quatf[]");
+  a->set_property_type_name("scales", "half3[]");
+  for (size_t k = 0; k < anim.times.size(); ++k) {
+    const double t = anim.times[k];
+    a->add_time_sample(tid, t, Value::MakeArrayFromRaw(TypeId::Float3, anim.translations[k].data(), n));
+    a->add_time_sample(rid, t, Value::MakeArrayFromRaw(TypeId::Quatf, anim.rotations[k].data(), n));
+    // half3[]: LightUSD stores half element types as floats (value-storage.c).
+    a->add_time_sample(sid, t, Value::MakeArrayFromRaw(TypeId::Half3, anim.scales[k].data(), n));
+  }
+  return true;
+}
+
 bool AuthorSkeleton(Layer* layer, const std::string& skel_path, const Skeleton& s,
                     const Animation* anim, std::string* err) {
   const size_t n = s.names.size();
@@ -151,8 +211,7 @@ bool AuthorSkeleton(Layer* layer, const std::string& skel_path, const Skeleton& 
     return false;
   }
   const auto skel_id = layer->define_prim_at_path(skel_path, "Skeleton");
-  auto id = skel_id;
-  PrimSpec* p = id == UINT32_MAX ? nullptr : layer->prim_mutable(id);
+  PrimSpec* p = skel_id == UINT32_MAX ? nullptr : layer->prim_mutable(skel_id);
   if (!p) {
     if (err) *err = "cannot define Skeleton " + skel_path;
     return false;
@@ -165,78 +224,7 @@ bool AuthorSkeleton(Layer* layer, const std::string& skel_path, const Skeleton& 
   if (!anim || (anim->times.empty() && anim->blend_shapes.empty())) return true;
 
   const std::string anim_path = skel_path + "/Anim";
-  id = layer->define_prim_at_path(anim_path, "SkelAnimation");
-  PrimSpec* a = id == UINT32_MAX ? nullptr : layer->prim_mutable(id);
-  if (!a) {
-    if (err) *err = "cannot define SkelAnimation " + anim_path;
-    return false;
-  }
-  Set(a, "joints", Value::MakeTokenArray(paths), "token[]", true);
-  const uint16_t ts = PropSlot::kFlagTimeSampled | PropSlot::kFlagArray;
-  if (!anim->blend_shapes.empty()) {
-    const size_t nb = anim->blend_shapes.size();
-    Set(a, "blendShapes", Value::MakeTokenArray(anim->blend_shapes), "token[]", true);
-    if (!anim->blend_weights.empty()) {
-      const PropNameId wid = GetPropNameTable().intern("blendShapeWeights");
-      a->add_property_slot(wid, TypeId::Float, ts);
-      a->set_property_type_name("blendShapeWeights", "float[]");
-      for (size_t k = 0; k < anim->times.size() && k < anim->blend_weights.size(); ++k) {
-        if (anim->blend_weights[k].size() != nb) {
-          if (err) *err = "blend shape weights have the wrong width";
-          return false;
-        }
-        a->add_time_sample(wid, anim->times[k],
-                           Value::MakeArrayFromRaw(TypeId::Float, anim->blend_weights[k].data(), nb));
-      }
-    } else {
-      std::vector<float> w = anim->blend_default;
-      w.resize(nb, 0.0f);
-      Set(a, "blendShapeWeights", Value::MakeFloatArray(std::move(w)), "float[]");
-    }
-  }
-  for (size_t k = 0; k < anim->times.size() && n; ++k)
-    if (anim->translations.size() != anim->times.size() || anim->rotations.size() != anim->times.size() ||
-        anim->scales.size() != anim->times.size() || anim->translations[k].size() != 3 * n ||
-        anim->rotations[k].size() != 4 * n || anim->scales[k].size() != 3 * n) {
-      if (err) *err = "joint animation arrays have the wrong size";
-      return false;
-    }
-  if (!n || anim->times.empty()) {  // no joint channels to sample
-    p = layer->prim_mutable(skel_id);
-    p->meta().apiSchemas().push_back("SkelBindingAPI");
-    p->meta().apiSchemasQualifier() = "prepend";
-    p->meta().setApiSchemasAuthored();
-    p->set_relationship_targets("skel:animationSource", {Path(anim_path)});
-    if (!anim->times.empty()) {
-      auto& meta = layer->meta();
-      meta.timeCodesPerSecond = anim->fps;
-      meta.timeCodesPerSecond_set = true;
-      meta.startTimeCode = anim->times.front();
-      meta.startTimeCode_set = true;
-      meta.endTimeCode = anim->times.back();
-      meta.endTimeCode_set = true;
-    }
-    return true;
-  }
-  const PropNameId tid = GetPropNameTable().intern("translations");
-  const PropNameId rid = GetPropNameTable().intern("rotations");
-  const PropNameId sid = GetPropNameTable().intern("scales");
-  a->add_property_slot(tid, TypeId::Float3, ts);
-  a->add_property_slot(rid, TypeId::Quatf, ts);
-  a->add_property_slot(sid, TypeId::Half3, ts);
-  a->set_property_type_name("translations", "float3[]");
-  a->set_property_type_name("rotations", "quatf[]");
-  a->set_property_type_name("scales", "half3[]");
-  for (size_t k = 0; k < anim->times.size(); ++k) {
-    const double t = anim->times[k];
-    a->add_time_sample(tid, t,
-                       Value::MakeArrayFromRaw(TypeId::Float3, anim->translations[k].data(), n));
-    a->add_time_sample(rid, t,
-                       Value::MakeArrayFromRaw(TypeId::Quatf, anim->rotations[k].data(), n));
-    // half3[]: LightUSD stores half element types as floats (value-storage.c).
-    a->add_time_sample(sid, t,
-                       Value::MakeArrayFromRaw(TypeId::Half3, anim->scales[k].data(), n));
-  }
+  if (!AuthorSkelAnimation(layer, anim_path, s, *anim, err)) return false;
   // Defining the animation prim may have moved prim storage: look up again.
   p = layer->prim_mutable(skel_id);
   // skel:animationSource is a SkelBindingAPI property: OpenUSD resolves it only
@@ -245,13 +233,15 @@ bool AuthorSkeleton(Layer* layer, const std::string& skel_path, const Skeleton& 
   p->meta().apiSchemasQualifier() = "prepend";
   p->meta().setApiSchemasAuthored();
   p->set_relationship_targets("skel:animationSource", {Path(anim_path)});
-  auto& meta = layer->meta();
-  meta.timeCodesPerSecond = anim->fps;
-  meta.timeCodesPerSecond_set = true;
-  meta.startTimeCode = anim->times.front();
-  meta.startTimeCode_set = true;
-  meta.endTimeCode = anim->times.back();
-  meta.endTimeCode_set = true;
+  if (!anim->times.empty()) {
+    auto& meta = layer->meta();
+    meta.timeCodesPerSecond = anim->fps;
+    meta.timeCodesPerSecond_set = true;
+    meta.startTimeCode = anim->times.front();
+    meta.startTimeCode_set = true;
+    meta.endTimeCode = anim->times.back();
+    meta.endTimeCode_set = true;
+  }
   return true;
 }
 

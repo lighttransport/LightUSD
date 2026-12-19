@@ -66,6 +66,11 @@ std::vector<std::string> JointPaths(const Skeleton& s);
 bool AuthorSkeleton(Layer* layer, const std::string& skel_path, const Skeleton& s,
                     const Animation* anim, std::string* err);
 
+// Define `anim_path` (SkelAnimation) with the joint samples and blend shape
+// channels of `anim` (no binding, no layer time codes).
+bool AuthorSkelAnimation(Layer* layer, const std::string& anim_path, const Skeleton& s,
+                         const Animation& anim, std::string* err);
+
 // Apply SkelBindingAPI to a mesh and point skel:skeleton at `skel_path`. Skin
 // weight primvars are authored by the caller.
 void BindMesh(PrimSpec* mesh, const std::string& skel_path);
