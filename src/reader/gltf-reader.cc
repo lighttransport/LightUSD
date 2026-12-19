@@ -257,7 +257,8 @@ const char* const kSupported[] = {"KHR_materials_emissive_strength", "KHR_textur
                                   "KHR_mesh_quantization", "KHR_lights_punctual",
                                   "KHR_materials_ior", "KHR_materials_clearcoat",
                                   "KHR_texture_basisu", "EXT_texture_webp",
-                                  "EXT_meshopt_compression", "KHR_meshopt_compression"};
+                                  "EXT_meshopt_compression", "KHR_meshopt_compression",
+                                  "KHR_materials_variants"};
 bool Supported(const std::string& name) {
   for (const char* s : kSupported)
     if (name == s) return true;
@@ -276,6 +277,9 @@ struct PrimData {
   int influences = 0;
   std::vector<std::vector<float>> targets;  // morph POSITION offsets
   std::vector<std::vector<float>> target_normals;  // morph NORMAL offsets (empty: none)
+  // KHR_materials_variants: material per document variant (-1: the
+  // primitive's default material); empty without mappings.
+  std::vector<int> variant_materials;
 };
 
 // An animation channel with its sampler data.
@@ -367,7 +371,7 @@ class Importer {
       : reader_(reader), m_(m), source_(source), layer_(layer), err_(err) {}
   bool Run();
   std::shared_ptr<ImportedAssets> assets = std::make_shared<ImportedAssets>();
-  size_t mesh_prims = 0, material_count = 0, texture_count = 0;
+  size_t mesh_prims = 0, material_count = 0, texture_count = 0, variant_meshes = 0;
 
  private:
   bool Fail(const std::string& message) {
@@ -414,6 +418,8 @@ class Importer {
   std::vector<std::string> material_paths_;
   std::map<int, std::string> image_paths_;
   std::map<int, std::vector<uint8_t>> decoded_views_;  // EXT_meshopt_compression
+  std::vector<std::string> variant_names_;  // KHR_materials_variants (identifiers)
+  std::string variant_default_;             // variant selecting the default materials
   std::set<std::string> generated_names_;
   std::map<std::string, UniqueNames> children_;  // per parent prim path
   std::vector<Channel> channels_;
@@ -763,6 +769,31 @@ bool Importer::ReadPrimitive(const tg3_primitive& p, const std::string& where, P
     morph_tangents |= na && FindAttr(p.targets[t], na, "TANGENT") != nullptr;
     d->targets.push_back(std::move(offsets));
     d->target_normals.push_back(std::move(normals));
+  }
+  if (const tg3_value* mv = Extension(p.ext, "KHR_materials_variants")) {
+    const tg3_value* maps = Member(mv, "mappings");
+    if (maps && maps->type == TG3_VALUE_ARRAY && !variant_names_.empty()) {
+      d->variant_materials.assign(variant_names_.size(), -1);
+      for (uint32_t i = 0; i < maps->array_count; ++i) {
+        double mat = -1;
+        const tg3_value* vs = Member(&maps->array_data[i], "variants");
+        if (!Number(Member(&maps->array_data[i], "material"), &mat) || mat < 0 ||
+            mat >= double(m_.materials_count) || !vs || vs->type != TG3_VALUE_ARRAY) {
+          reader_.Warn("glTF KHR_materials_variants mapping " + std::to_string(i) + " is invalid (" +
+                           where + ")",
+                       "gltf.material_variants");
+          continue;
+        }
+        for (uint32_t k = 0; k < vs->array_count; ++k) {
+          double v = -1;
+          if (Number(&vs->array_data[k], &v) && v >= 0 && v < double(variant_names_.size()))
+            d->variant_materials[size_t(v)] = int(mat);
+          else
+            reader_.Warn("glTF KHR_materials_variants variant index out of range (" + where + ")",
+                         "gltf.material_variants");
+        }
+      }
+    }
   }
   if (morph_tangents)
     reader_.Warn("glTF morph target TANGENT deltas are not imported (UsdSkelBlendShape has no "
@@ -1270,7 +1301,36 @@ bool Importer::AuthorMesh(const std::string& path, PrimData& d, int material,
       Interpolation(p, "primvars:displayOpacity", "vertex");
     }
   }
-  if (material >= 0 && size_t(material) < material_paths_.size()) {
+  auto material_path = [&](int mi) {
+    return mi >= 0 && size_t(mi) < material_paths_.size() ? material_paths_[size_t(mi)]
+                                                          : std::string();
+  };
+  if (!d.variant_materials.empty()) {
+    // KHR_materials_variants: the binding lives only in the variants (a
+    // local opinion would be stronger than any variant). "<default>" binds
+    // the primitive's own material, as glTF does with no variant active.
+    API(p, "MaterialBindingAPI");
+    PrimVariantSetData set;
+    set.name = "materialVariant";
+    set.selected = variant_default_;
+    for (size_t v = 0; v <= variant_names_.size(); ++v) {
+      PrimVariantData opt;
+      const int mi = v < variant_names_.size() && d.variant_materials[v] >= 0
+                         ? d.variant_materials[v]
+                         : material;
+      opt.name = v < variant_names_.size() ? variant_names_[v] : variant_default_;
+      const std::string mp = material_path(mi);
+      if (!mp.empty()) opt.relationships["material:binding"] = {Path(mp)};
+      set.variants.push_back(std::move(opt));
+    }
+    p->meta().variantSets().push_back(std::move(set));
+    p->meta().variantSelections().emplace_back("materialVariant", variant_default_);
+    p->meta().setVariantSelectionsAuthored();
+    ++variant_meshes;
+    if (material >= 0 && size_t(material) < material_paths_.size() &&
+        m_.materials[material].double_sided)
+      Set(p, "doubleSided", Value(true), "bool", true);
+  } else if (material >= 0 && size_t(material) < material_paths_.size()) {
     API(p, "MaterialBindingAPI");
     p->set_relationship_targets("material:binding", {Path(material_paths_[size_t(material)])});
     if (m_.materials[material].double_sided) Set(p, "doubleSided", Value(true), "bool", true);
@@ -1643,6 +1703,21 @@ bool Importer::Run() {
   top.used.insert("Skeletons");
   top.used.insert("Skinned");
 
+  // KHR_materials_variants: the document's variant names, as variant
+  // identifiers (unique), plus a name for "no variant" (default materials).
+  if (const tg3_value* mv = Extension(m_.ext, "KHR_materials_variants")) {
+    const tg3_value* list = Member(mv, "variants");
+    UniqueNames names;
+    names.used.insert("default");
+    for (uint32_t i = 0; list && list->type == TG3_VALUE_ARRAY && i < list->array_count; ++i) {
+      const tg3_value* nm = Member(&list->array_data[i], "name");
+      variant_names_.push_back(names.Get(
+          nm && nm->type == TG3_VALUE_STRING ? Str(nm->string_val) : std::string(),
+          "variant" + std::to_string(i)));
+    }
+    names.used.erase("default");
+    variant_default_ = names.Get("default", "default");
+  }
   // Materials.
   {
     UniqueNames names;
@@ -1860,6 +1935,10 @@ bool Importer::Run() {
     report->counts["skeletons"] = uint64_t(skels.size());
     report->counts["instances"] = uint64_t(instances);
     report->counts["prototypes"] = uint64_t(prototypes.size());
+    if (!variant_names_.empty()) {
+      report->counts["material_variants"] = uint64_t(variant_names_.size());
+      report->counts["material_variant_meshes"] = uint64_t(variant_meshes);
+    }
     report->counts["animation_samples"] = uint64_t(times_.size());
   }
   return true;

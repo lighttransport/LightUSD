@@ -546,6 +546,74 @@ int main(int argc, char** argv) {
     Mangle(text);
   }
 
+  // --- KHR_materials_variants -> a materialVariant variant set per mesh
+  {
+    Doc d;
+    const int pos = d.Floats(kQuad, "VEC3", 3, ",\"min\":[0,0,0],\"max\":[1,1,0]");
+    const std::string body =
+        "\"extensionsUsed\":[\"KHR_materials_variants\"],"
+        "\"extensions\":{\"KHR_materials_variants\":{\"variants\":[{\"name\":\"Red Paint\"},"
+        "{\"name\":\"default\"},{\"name\":\"chrome\"}]}},"
+        "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"name\":\"n\",\"mesh\":0}],"
+        "\"meshes\":[{\"name\":\"m\",\"primitives\":[{\"attributes\":{\"POSITION\":" +
+        std::to_string(pos) + "},\"material\":0,\"extensions\":{\"KHR_materials_variants\":{"
+        "\"mappings\":[{\"material\":1,\"variants\":[0]},{\"material\":2,\"variants\":[2,7]}]}}},"
+        "{\"attributes\":{\"POSITION\":" + std::to_string(pos) + "},\"material\":0}]}],"
+        "\"materials\":[{\"name\":\"base\"},{\"name\":\"red\"},{\"name\":\"chrome\"}]";
+    ia::Options o;
+    o.report = std::make_shared<ia::ImportReport>();
+    std::string w, e;
+    const std::string text = d.Json(body);
+    auto l = LoadText(text, o, &w, &e);
+    REQUIRE(l);
+    Dump(l, "variants");
+    const PrimSpec* m0 = P(l, "/World/n/m_0");
+    REQUIRE(!m0->relationship("material:binding"));  // only inside the variants
+    const auto& sets = m0->meta().variantSets();
+    REQUIRE(sets.size() == 1 && sets[0].name == "materialVariant" && sets[0].selected == "default");
+    std::vector<std::string> got;
+    for (const auto& v : sets[0].variants) {
+      auto it = v.relationships.find("material:binding");
+      got.push_back(v.name + "=" + (it == v.relationships.end() ? "" : it->second[0].str()));
+    }
+    REQUIRE((got == std::vector<std::string>{"Red_Paint=/World/Materials/red",
+                                              "default_1=/World/Materials/base",
+                                              "chrome=/World/Materials/chrome",
+                                              "default=/World/Materials/base"}));
+    REQUIRE(w.find("out of range") != std::string::npos);  // variant 7
+    // The unmapped primitive keeps its plain binding.
+    REQUIRE(Rel(P(l, "/World/n/m_1"), "material:binding") == "/World/Materials/base");
+    REQUIRE(Count(*o.report, "material_variants") == 3 &&
+            Count(*o.report, "material_variant_meshes") == 1);
+    // Composed: the selection picks the binding.
+    const std::string path = (fs::temp_directory_path() / "lightusd_gltf_variants.gltf").string();
+    const std::string root = (fs::temp_directory_path() / "lightusd_gltf_variants.usda").string();
+    for (const char* sel : {"", "chrome"}) {
+      {
+        std::ofstream f(path, std::ios::binary);
+        f << text;
+        std::ofstream r(root);
+        r << "#usda 1.0\n(defaultPrim = \"W\")\n"
+             "def Xform \"W\" (references = @lightusd_gltf_variants.gltf@) {\n";
+        if (*sel)
+          r << "  over \"n\" {\n    over \"m_0\" (\n      variants = {\n        string materialVariant = \""
+            << sel << "\"\n      }\n    ) {\n    }\n  }\n";
+        r << "}\n";
+      }
+      Stage stage;
+      if (!LoadUSDComposed(root, &stage, &w, &e)) std::cerr << e << "\n";
+      REQUIRE(e.empty());
+      auto prim = stage.GetPrimAtPath(Path("/W/n/m_0"));
+      REQUIRE(prim.IsValid());
+      std::vector<Path> mat;
+      REQUIRE(prim.GetMappedRelationshipTargets("material:binding", &mat) && mat.size() == 1);
+      REQUIRE(mat[0].str() == (*sel ? "/W/Materials/chrome" : "/W/Materials/base"));
+    }
+    std::remove(path.c_str());
+    std::remove(root.c_str());
+    Mangle(text);
+  }
+
   std::cout << "test_gltf_extensions: ok\n";
   return 0;
 }
