@@ -1639,6 +1639,7 @@ bool Importer::Run() {
   }
   UniqueNames& top = children_["/World"];
   top.used.insert("Materials");
+  top.used.insert("Prototypes");
   top.used.insert("Skeletons");
   top.used.insert("Skinned");
 
@@ -1653,6 +1654,39 @@ bool Importer::Run() {
       ++material_count;
     }
   }
+  // Meshes used by several unskinned scene nodes are authored once, as a
+  // prototype under the abstract (class) /World/Prototypes, and each node
+  // gets an instanceable prim with an internal reference to it. Meshes with
+  // morph targets stay per node (their blend shape weights and skeleton
+  // binding are per node).
+  std::map<int, int> mesh_users;
+  for (int n : scene_nodes) {
+    const tg3_node& node = m_.nodes[n];
+    if (node.mesh < 0 || uint32_t(node.mesh) >= m_.meshes_count || node.skin >= 0) continue;
+    const tg3_mesh& mesh = m_.meshes[node.mesh];
+    bool morphed = false;
+    for (uint32_t k = 0; k < mesh.primitives_count; ++k) morphed |= mesh.primitives[k].targets_count > 0;
+    if (!morphed) ++mesh_users[node.mesh];
+  }
+  std::map<int, std::string> prototypes;  // mesh -> prototype path
+  UniqueNames prototype_names;
+  size_t instances = 0;
+  // Mesh prims of `mesh`'s primitives under `parent` (names unique there).
+  auto author_primitives = [&](int mesh_index, const std::string& parent, const std::string& label,
+                               const SkelInfo* sk, int n) {
+    const tg3_mesh& mesh = m_.meshes[mesh_index];
+    for (uint32_t k = 0; k < mesh.primitives_count; ++k) {
+      PrimData d;
+      bool skip = false;
+      const std::string where = "mesh " + std::to_string(mesh_index) + " primitive " + std::to_string(k);
+      if (!ReadPrimitive(mesh.primitives[k], where, &d, &skip)) return false;
+      if (skip) continue;
+      const std::string name = children_[parent].Get(
+          mesh.primitives_count > 1 ? label + "_" + std::to_string(k) : label, "mesh");
+      if (!AuthorMesh(parent + "/" + name, d, mesh.primitives[k].material, sk, n, k)) return false;
+    }
+    return true;
+  };
   // Node hierarchy and attachments.
   node_path_.assign(nn, std::string());
   std::vector<std::pair<int, std::string>> skinned_nodes;
@@ -1686,15 +1720,30 @@ bool Importer::Run() {
     const tg3_mesh& mesh = m_.meshes[node.mesh];
     const SkelInfo* sk = morph_skel >= 0 ? &skels[size_t(morph_skel)] : nullptr;
     const std::string mesh_label = Str(mesh.name).empty() ? "mesh" : Str(mesh.name);
-    for (uint32_t k = 0; k < mesh.primitives_count; ++k) {
-      PrimData d;
-      bool skip = false;
-      const std::string where = "mesh " + std::to_string(node.mesh) + " primitive " + std::to_string(k);
-      if (!ReadPrimitive(mesh.primitives[k], where, &d, &skip)) return false;
-      if (skip) continue;
-      const std::string name = children_[path].Get(
-          mesh.primitives_count > 1 ? mesh_label + "_" + std::to_string(k) : mesh_label, "mesh");
-      if (!AuthorMesh(path + "/" + name, d, mesh.primitives[k].material, sk, n, k)) return false;
+    if (mesh_users[node.mesh] > 1) {
+      auto proto = prototypes.find(node.mesh);
+      if (proto == prototypes.end()) {
+        if (layer_->define_prim_at_path("/World/Prototypes", "Scope", PrimSpecifier::Class) ==
+            UINT32_MAX)
+          return Fail("cannot define /World/Prototypes");
+        const std::string pp = "/World/Prototypes/" +
+                               prototype_names.Get(mesh_label, "mesh" + std::to_string(node.mesh));
+        if (!Define(layer_, pp, "Xform")) return Fail("cannot define " + pp);
+        if (!author_primitives(node.mesh, pp, mesh_label, nullptr, n)) return false;
+        proto = prototypes.emplace(node.mesh, pp).first;
+      }
+      const std::string ip = path + "/" + children_[path].Get(mesh_label, "mesh");
+      PrimSpec* inst = Define(layer_, ip, "Xform");
+      if (!inst) return Fail("cannot define " + ip);
+      inst->meta().references = std::vector<std::string>{"<" + proto->second + ">"};
+      ArcListOp& arc = inst->meta().ensure_arc_edits().references;
+      arc = ArcListOp();
+      arc.authored = true;
+      inst->meta().instanceable = true;
+      inst->meta().instanceable_authored = true;
+      ++instances;
+    } else if (!author_primitives(node.mesh, path, mesh_label, sk, n)) {
+      return false;
     }
     if (!Proceed("convert")) return false;
   }
@@ -1809,6 +1858,8 @@ bool Importer::Run() {
     report->counts["materials"] = uint64_t(material_count);
     report->counts["textures"] = uint64_t(texture_count);
     report->counts["skeletons"] = uint64_t(skels.size());
+    report->counts["instances"] = uint64_t(instances);
+    report->counts["prototypes"] = uint64_t(prototypes.size());
     report->counts["animation_samples"] = uint64_t(times_.size());
   }
   return true;

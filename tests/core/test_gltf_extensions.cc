@@ -5,6 +5,7 @@
 // KHR_materials_variants, several animations and scenes, plus truncated and
 // corrupted variants of each. argv[1] is tests/gltf (for the Blender
 // fixtures).
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -20,6 +21,7 @@
 #include "load-usd.hh"
 #include "reader/gltf-reader.hh"
 #include "stage/stage.hh"
+#include "writer/usda-writer.hh"
 
 using namespace lightusd;
 namespace ia = lightusd::tydra::import_asset;
@@ -73,6 +75,10 @@ bool HasFeature(const ia::ImportReport& r, const std::string& name, const std::s
     if (f["name"].get<std::string>() == name && f["disposition"].get<std::string>() == disp)
       return true;
   return false;
+}
+
+uint64_t Count(const ia::ImportReport& r, const char* name) {
+  return r.counts[name].get<uint64_t>();
 }
 
 std::string B64(const std::vector<uint8_t>& in) {
@@ -135,6 +141,15 @@ struct Doc {
     return out;
   }
 };
+
+// LIGHTUSD_GLTF_TEST_DUMP=<dir>: write each checked layer as USDA there (for
+// cross-checking the authored structure with OpenUSD).
+void Dump(const std::shared_ptr<Layer>& l, const std::string& name) {
+  const char* out = std::getenv("LIGHTUSD_GLTF_TEST_DUMP");
+  if (!out || !l) return;
+  std::ofstream f(std::string(out) + "/" + name + ".usda");
+  f << WriteLayerToString(*l);
+}
 
 std::shared_ptr<Layer> LoadText(const std::string& text, ia::Options options = {},
                                 std::string* warn = nullptr, std::string* err = nullptr,
@@ -461,6 +476,73 @@ int main(int argc, char** argv) {
     broken = d;
     broken.bin.resize(po + pos_enc.size() / 2);
     REQUIRE(!LoadText(broken.Json(body, fallback), {}, &w, &e));
+    Mangle(text);
+  }
+
+  // --- mesh instancing: one prototype, instanceable internal references
+  {
+    Doc d;
+    const int pos = d.Floats(kQuad, "VEC3", 3, ",\"min\":[0,0,0],\"max\":[1,1,0]");
+    const std::string body =
+        "\"scene\":0,\"scenes\":[{\"nodes\":[0,1,2]}],\"nodes\":["
+        "{\"name\":\"a\",\"mesh\":0},{\"name\":\"b\",\"mesh\":0,\"translation\":[2,0,0]},"
+        "{\"name\":\"c\",\"mesh\":1}],"
+        "\"meshes\":[{\"name\":\"m\",\"primitives\":[{\"attributes\":{\"POSITION\":" +
+        std::to_string(pos) + "},\"material\":0},{\"attributes\":{\"POSITION\":" +
+        std::to_string(pos) + "},\"material\":1}]},{\"name\":\"solo\",\"primitives\":[{"
+        "\"attributes\":{\"POSITION\":" + std::to_string(pos) + "}}]}],"
+        "\"materials\":[{\"name\":\"red\"},{\"name\":\"blue\"}]";
+    ia::Options o;
+    o.report = std::make_shared<ia::ImportReport>();
+    const std::string text = d.Json(body);
+    auto l = LoadText(text, o);
+    REQUIRE(l);
+    Dump(l, "instances");
+    const PrimSpec* proto = P(l, "/World/Prototypes");
+    REQUIRE(proto && proto->specifier() == PrimSpecifier::Class);
+    REQUIRE(P(l, "/World/Prototypes/m/m_0") && P(l, "/World/Prototypes/m/m_1"));
+    REQUIRE(Rel(P(l, "/World/Prototypes/m/m_1"), "material:binding") == "/World/Materials/blue");
+    for (const char* inst : {"/World/a/m", "/World/b/m"}) {
+      const PrimSpec* i = P(l, inst);
+      REQUIRE(i && i->meta().instanceable && i->meta().references.size() == 1 &&
+              i->meta().references.get()[0] == "</World/Prototypes/m>");
+      REQUIRE(!l->prim_at_path(std::string(inst) + "/m_0"));  // not duplicated
+    }
+    REQUIRE(P(l, "/World/c/solo") && P(l, "/World/c/solo")->type_name() == "Mesh");
+    REQUIRE(Count(*o.report, "meshes") == 3 && Count(*o.report, "instances") == 2 &&
+            Count(*o.report, "prototypes") == 1);
+    // Composed: each instance shows both primitives, bound to the materials.
+    const std::string path = (fs::temp_directory_path() / "lightusd_gltf_instances.gltf").string();
+    {
+      std::ofstream f(path, std::ios::binary);
+      f << text;
+    }
+    const std::string root = (fs::temp_directory_path() / "lightusd_gltf_instances.usda").string();
+    {
+      std::ofstream f(root);
+      f << "#usda 1.0\n(defaultPrim = \"W\")\n"
+           "def Xform \"W\" (references = @lightusd_gltf_instances.gltf@) {}\n";
+    }
+    Stage stage;
+    std::string w, e;
+    if (!LoadUSDComposed(root, &stage, &w, &e)) std::cerr << e << "\n";
+    REQUIRE(e.empty());
+    std::vector<std::string> meshes;
+    stage.TraverseInstanceProxies([&](const UsdPrim& p) {
+      if (p.GetTypeName() == "Mesh" && !p.IsAbstract()) {
+        std::vector<Path> mat;
+        p.GetMappedRelationshipTargets("material:binding", &mat);
+        meshes.push_back(p.GetPath().str() + "=" + (mat.empty() ? "" : mat[0].str()));
+      }
+      return true;
+    });
+    std::sort(meshes.begin(), meshes.end());
+    REQUIRE((meshes == std::vector<std::string>{
+                           "/W/a/m/m_0=/W/Materials/red", "/W/a/m/m_1=/W/Materials/blue",
+                           "/W/b/m/m_0=/W/Materials/red", "/W/b/m/m_1=/W/Materials/blue",
+                           "/W/c/solo="}));
+    std::remove(path.c_str());
+    std::remove(root.c_str());
     Mangle(text);
   }
 
