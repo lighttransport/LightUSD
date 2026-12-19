@@ -24,6 +24,7 @@ struct FBXTexture {
   std::string uv_set;              // UVSet ("" or "default": the first set)
   float scale[2] = {1, 1}, offset[2] = {0, 0};
   bool clamp = false, color = false;
+  std::string channel;  // scalar maps: "" (red) or "m" (alpha)
 };
 
 struct FBXMaterial {
@@ -33,6 +34,8 @@ struct FBXMaterial {
   float emissive[3] = {0, 0, 0};
   bool has_metallic = false, has_roughness = false;
   float metallic = 0, roughness = 0.5f;
+  bool has_clearcoat = false, has_ior = false;
+  float clearcoat = 0, clearcoat_roughness = 0.01f, ior = 1.5f;
   std::vector<FBXTexture> maps;
 };
 

@@ -136,10 +136,16 @@ bool ReadMaterial(const fbx::Scene& sc, uint32_t mo, FBXMaterial* out,
     const double f = sc.PropNumber(mo, "DiffuseFactor", 1.0);
     for (int k = 0; k < 3; ++k) out->diffuse[k] = fbx::SatFloat(v[k] * f);
   }
+  auto clamp01 = [](double x) { return std::min(1.0, std::max(0.0, x)); };
   if (sc.FindProp(mo, "Opacity") != UINT32_MAX) {
-    out->opacity = fbx::SatFloat(sc.PropNumber(mo, "Opacity", 1.0));
+    out->opacity = fbx::SatFloat(clamp01(sc.PropNumber(mo, "Opacity", 1.0)));
+  } else if (sc.PropVec3(mo, "TransparentColor", v)) {
+    // transparency = TransparentColor * TransparencyFactor (Maya writes a
+    // black color and factor 1 for opaque materials)
+    const double f = sc.PropNumber(mo, "TransparencyFactor", 1.0);
+    out->opacity = fbx::SatFloat(clamp01(1.0 - f * (v[0] + v[1] + v[2]) / 3.0));
   } else if (sc.FindProp(mo, "TransparencyFactor") != UINT32_MAX) {
-    out->opacity = fbx::SatFloat(std::min(1.0, std::max(0.0, 1.0 - sc.PropNumber(mo, "TransparencyFactor", 0.0))));
+    out->opacity = fbx::SatFloat(clamp01(1.0 - sc.PropNumber(mo, "TransparencyFactor", 0.0)));
   }
   if (sc.PropVec3(mo, "EmissiveColor", v) || sc.PropVec3(mo, "Emissive", v)) {
     const double f = sc.PropNumber(mo, "EmissiveFactor", 1.0);
@@ -165,12 +171,57 @@ bool ReadMaterial(const fbx::Scene& sc, uint32_t mo, FBXMaterial* out,
       out->roughness = fbx::SatFloat(std::sqrt(2.0 / (n + 2.0)));
     }
   }
-  // PBR conventions (Maya standardSurface, 3ds Max Physical)
+  // PBR conventions: Maya Standard Surface (Maya|base * Maya|baseColor, ...),
+  // Maya Stingray PBS (Maya|base_color, Maya|emissive, ...) and 3ds Max
+  // Physical (3dsMax|Parameters|...).
+  auto number = [&](const char* n, double fallback) { return sc.PropNumber(mo, n, fallback); };
+  auto has = [&](const char* n) { return sc.FindProp(mo, n) != UINT32_MAX; };
   for (const char* n : {"Maya|baseColor", "Maya|base_color", "3dsMax|Parameters|base_color"})
     if (sc.PropVec3(mo, n, v)) {
-      for (int k = 0; k < 3; ++k) out->diffuse[k] = fbx::SatFloat(v[k]);
+      double w = 1;
+      if (std::string(n) == "Maya|baseColor") w = number("Maya|base", 1.0);
+      if (std::string(n) == "3dsMax|Parameters|base_color") w = number("3dsMax|Parameters|base_weight", 1.0);
+      for (int k = 0; k < 3; ++k) out->diffuse[k] = fbx::SatFloat(v[k] * w);
       break;
     }
+  if (sc.PropVec3(mo, "Maya|emissionColor", v)) {  // Standard Surface
+    const double w = number("Maya|emission", 0.0);
+    for (int k = 0; k < 3; ++k) out->emissive[k] = fbx::SatFloat(v[k] * w);
+  } else if (sc.PropVec3(mo, "Maya|emissive", v)) {  // Stingray PBS
+    const double w = number("Maya|emissive_intensity", 1.0);
+    for (int k = 0; k < 3; ++k) out->emissive[k] = fbx::SatFloat(v[k] * w);
+  } else if (sc.PropVec3(mo, "3dsMax|Parameters|emit_color", v)) {
+    const double w = number("3dsMax|Parameters|emission", 0.0);
+    for (int k = 0; k < 3; ++k) out->emissive[k] = fbx::SatFloat(v[k] * w);
+  }
+  if (sc.PropVec3(mo, "Maya|opacity", v)) {  // Standard Surface opacity is a color
+    out->opacity = fbx::SatFloat(clamp01((v[0] + v[1] + v[2]) / 3.0));
+  } else if (has("3dsMax|Parameters|transparency")) {
+    out->opacity = fbx::SatFloat(clamp01(1.0 - number("3dsMax|Parameters|transparency", 0.0)));
+  }
+  for (const char* n : {"Maya|coat", "3dsMax|Parameters|coating"})
+    if (has(n)) {
+      out->has_clearcoat = true;
+      out->clearcoat = fbx::SatFloat(clamp01(number(n, 0.0)));
+      out->clearcoat_roughness = fbx::SatFloat(
+          clamp01(number(std::string(n) == "Maya|coat" ? "Maya|coatRoughness" : "3dsMax|Parameters|coat_roughness", 0.1)));
+      break;
+    }
+  for (const char* n : {"Maya|specularIOR", "3dsMax|Parameters|trans_ior"})
+    if (has(n)) {
+      const double ior = number(n, 1.5);
+      if (ior >= 1.0 && ior <= 10.0) {
+        out->has_ior = true;
+        out->ior = fbx::SatFloat(ior);
+      }
+      break;
+    }
+  // Lobes without a UsdPreviewSurface input: reported when enabled.
+  for (const char* n : {"Maya|transmission", "Maya|subsurface", "Maya|sheen", "Maya|thinFilmThickness",
+                        "3dsMax|Parameters|scattering", "3dsMax|Parameters|sheen"})
+    if (number(n, 0.0) > 0)
+      notes->push_back({"fbx.material_property", "material '" + out->name + "': '" + std::string(n) +
+                                                     "' has no UsdPreviewSurface equivalent; ignored"});
   auto pbr_scalar = [&](std::initializer_list<const char*> names, bool* has, float* dst) {
     for (const char* n : names)
       if (sc.FindProp(mo, n) != UINT32_MAX) {
@@ -219,20 +270,50 @@ bool ReadMaterial(const fbx::Scene& sc, uint32_t mo, FBXMaterial* out,
         {"Maya|specularRoughness", "roughness"},
         {"Maya|TEX_roughness_map", "roughness"},
         {"3dsMax|Parameters|roughness_map", "roughness"},
+        {"3dsMax|Parameters|bump_map", "normal"},
+        {"3dsMax|Parameters|emit_color_map", "emissiveColor"},
+        {"TransparentColor", "opacity"},
+        {"TransparencyFactor", "opacity"},
+        {"Opacity", "opacity"},
+        {"Maya|opacity", "opacity"},
+        {"3dsMax|Parameters|cutout_map", "opacity"},
+        {"Maya|TEX_ao_map", "occlusion"},
+        {"3dsMax|Parameters|ao_map", "occlusion"},
     };
     std::string input;
     for (const auto& kv : kInputs)
       if (prop == kv.first) input = kv.second;
     if (prop == "ReflectionFactor" && !blender) input.clear();
+    if (prop == "Bump" || prop == "Maya|bumpMap") {
+      notes->push_back({"fbx.bump_map", "height (bump) map on '" + out->name +
+                                            "' has no UsdPreviewSurface input; not connected"});
+      continue;
+    }
     if (input.empty()) {
       notes->push_back({"fbx.texture_property",
                         "texture on material property '" + prop + "' of '" + out->name + "' is not connected"});
+      continue;
+    }
+    bool taken = false;
+    for (const FBXTexture& prev : out->maps) taken |= prev.input == input;
+    if (taken) {
+      notes->push_back({"fbx.texture_property", "texture on material property '" + prop + "' of '" + out->name +
+                                                    "': input '" + input + "' already has a texture; not connected"});
       continue;
     }
     FBXTexture t;
     t.input = input;
     t.property = prop;
     t.color = input == "diffuseColor" || input == "emissiveColor";
+    // Phong transparency maps: their alpha is the opacity (the common
+    // exporter convention); other opacity maps are grayscale.
+    if (prop == "TransparentColor" || prop == "TransparencyFactor") {
+      t.channel = "m";
+      notes->push_back({"fbx.material_approx", "transparency map on '" + out->name +
+                                                   "': its alpha channel is used as opacity"});
+    }
+    if (prop == "3dsMax|Parameters|bump_map")
+      notes->push_back({"fbx.material_approx", "bump map on '" + out->name + "' is used as a tangent-space normal map"});
     t.relative = ChildString(sc, tex, "RelativeFilename");
     t.absolute = ChildString(sc, tex, "FileName");
     if (t.absolute.empty()) t.absolute = ChildString(sc, tex, "Filename");
@@ -1145,6 +1226,11 @@ std::shared_ptr<Layer> LoadFBXLayerFromMemory(const std::string& source, const u
         j["emissiveColor"] = ia::Json::array({fm.emissive[0], fm.emissive[1], fm.emissive[2]});
       if (fm.has_metallic) j["metallic"] = fm.metallic;
       if (fm.has_roughness) j["roughness"] = fm.roughness;
+      if (fm.has_clearcoat) {
+        j["clearcoat"] = fm.clearcoat;
+        j["clearcoatRoughness"] = fm.clearcoat_roughness;
+      }
+      if (fm.has_ior) j["ior"] = fm.ior;
       ia::Json maps = ia::Json::array();
       for (const FBXTexture& t : fm.maps) {
         std::string file;
@@ -1194,6 +1280,7 @@ std::shared_ptr<Layer> LoadFBXLayerFromMemory(const std::string& source, const u
                      {"scale", ia::Json::array({t.scale[0], t.scale[1]})},
                      {"offset", ia::Json::array({t.offset[0], t.offset[1]})},
                      {"clamp", t.clamp}};
+        if (!t.channel.empty()) map["channel"] = t.channel;
         auto uv = uv_primvar.find(t.uv_set);
         if (!t.uv_set.empty() && uv != uv_primvar.end() && uv->second != "st") map["varname"] = uv->second;
         maps.push_back(std::move(map));

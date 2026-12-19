@@ -218,6 +218,14 @@ void Fixtures() {
     REQUIRE(l);
     REQUIRE(HasProp(*l, "/World/Geometry/spinner", "xformOp:transform"));
     REQUIRE(!HasProp(*l, "/World/Geometry/part0", "xformOp:transform"));
+    // Sampled through the parent's ZXY rotation and non-uniform scale (values
+    // from Blender's own evaluation, Z-up -> Y-up).
+    const auto spin = Samples(*l, "/World/Geometry/spinner", "xformOp:transform");
+    REQUIRE(spin.size() == 12 && spin[0].first == 1 && spin[5].first == 6);
+    REQUIRE(Near(spin[0].second[12], 1) && Near(spin[0].second[13], 3) && Near(spin[0].second[14], -2));
+    REQUIRE(Near(spin[5].second[12], 1.543541) && Near(spin[5].second[13], 3.574076) &&
+            Near(spin[5].second[14], -2.612372));
+    REQUIRE(Near(spin[5].second[0], spin[0].second[4]) && Near(spin[5].second[4], -spin[0].second[0]));  // Z 90
   }
   // ASCII: second UV set, colors with alpha, a camera
   {
@@ -346,6 +354,33 @@ void Fixtures() {
     Layer flat = Flat("instances.fbx");
     REQUIRE(HasProp(flat, "/World/Geometry/tile_copy1", "points"));
   }
+  // Material conventions: Standard Surface, Stingray PBS, Phong transparency
+  {
+    auto bytes = Read("materials.fbx");
+    auto l = Load("materials.fbx", bytes, opts, &err);
+    REQUIRE(l);
+    const std::string s = "/World/Materials/surface/PreviewSurface", g = "/World/Materials/stingray/PreviewSurface",
+                      ph = "/World/Materials/phong/PreviewSurface";
+    const float* base = Attr(*l, s, "inputs:diffuseColor")->as_float3();
+    REQUIRE(base && Near(base[0], 0.5) && Near(base[1], 0));  // Maya|base * Maya|baseColor
+    const float* em = Attr(*l, s, "inputs:emissiveColor")->as_float3();
+    REQUIRE(em && Near(em[1], 2));  // emission * emissionColor
+    REQUIRE(Near(Float(*l, s, "inputs:opacity"), 0.5) && Near(Float(*l, s, "inputs:metallic"), 0.7));
+    REQUIRE(Near(Float(*l, s, "inputs:roughness"), 0.3) && Near(Float(*l, s, "inputs:clearcoat"), 0.4));
+    REQUIRE(Near(Float(*l, s, "inputs:clearcoatRoughness"), 0.2) && Near(Float(*l, s, "inputs:ior"), 1.33));
+    const PrimSpec* sp = Prim(*l, s);
+    for (const char* in : {"inputs:normal", "inputs:metallic", "inputs:opacity"}) REQUIRE(sp->connection(in));
+    const float* sem = Attr(*l, g, "inputs:emissiveColor")->as_float3();
+    REQUIRE(sem && Near(sem[0], 0.5) && Near(sem[2], 0));  // emissive * emissive_intensity
+    REQUIRE(Prim(*l, g)->connection("inputs:occlusion") && Prim(*l, g)->connection("inputs:emissiveColor"));
+    REQUIRE(Near(Float(*l, ph, "inputs:opacity"), 0.75));  // 1 - TransparentColor * TransparencyFactor
+    const auto* op = Prim(*l, ph)->connection("inputs:opacity");
+    REQUIRE(op && op->size() == 1 && (*op)[0].str().find("outputs:a") != std::string::npos);
+    REQUIRE(!Prim(*l, ph)->connection("inputs:normal"));  // bump maps are not normal maps
+    const std::string report = ReportJSON("materials.fbx", bytes);
+    for (const char* f : {"fbx.material_property", "fbx.bump_map", "fbx.texture_property", "fbx.material_approx"})
+      REQUIRE(report.find(f) != std::string::npos);
+  }
   // Budget and cancellation
   {
     auto bytes = Read("hierarchy.fbx");
@@ -416,7 +451,7 @@ void Robustness(int mutations) {
   size_t loaded = 0, failed = 0;
   for (const char* name : {"../obj-skel/rig.fbx", "../obj-skel/rig_blend.fbx", "textured.fbx", "multimat.fbx",
                            "hierarchy.fbx", "ascii_pivots.fbx", "camlights.fbx", "takes.fbx", "instances.fbx",
-                           "layers.fbx"}) {
+                           "layers.fbx", "materials.fbx"}) {
     const auto bytes = Read(name);
     REQUIRE(Survives(bytes));
     const size_t step = bytes.size() > 4096 ? bytes.size() / 1500 : 1;
