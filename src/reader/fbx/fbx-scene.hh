@@ -130,6 +130,10 @@ class Scene {
   std::vector<std::string> notes;  // unsupported/approximated features (feature\tmessage)
 
   bool Build(const Document& d, std::string* err);
+  // FBX 6.x: objects named "Class::Name" (no ids), Properties60, mesh data
+  // inside the Model, attributes (camera/light properties) on the Model,
+  // Connect records by name, and animation in Takes (not read).
+  bool legacy() const { return legacy_; }
 
   // Properties70 lookup (object first, then its class template). Returns the
   // P node or UINT32_MAX.
@@ -171,6 +175,12 @@ class Scene {
 
  private:
   std::unordered_map<int64_t, uint32_t> by_id_;
+  bool legacy_ = false;
+  uint32_t value_index_ = 4;  // first value of a P (7.x) / Property (6.x) record
+  uint32_t settings_node_ = UINT32_MAX;  // GlobalSettings
+  bool BuildLegacy(std::string* err);
+  bool AddObject(Object o, std::string* err);
+  bool AddConnection(uint32_t child, uint32_t parent, std::string_view prop, std::string* err);
   std::unordered_map<std::string, uint32_t> templates_;  // class -> Properties70 node
   bool ReadSettings(std::string* err);
   bool LayerProps(uint32_t layer, int index, bool additive, bool compose_rotation, bool compose_scale,

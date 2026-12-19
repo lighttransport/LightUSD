@@ -381,6 +381,23 @@ void Fixtures() {
     for (const char* f : {"fbx.material_property", "fbx.bump_map", "fbx.texture_property", "fbx.material_approx"})
       REQUIRE(report.find(f) != std::string::npos);
   }
+  // FBX 6.1 (ASCII and binary): static scene, Properties60, names as ids
+  for (const char* name : {"legacy61.fbx", "legacy61_bin.fbx"}) {
+    auto bytes = Read(name);
+    auto l = Load(name, bytes, opts, &err);
+    REQUIRE(l);
+    const Value* pts = Attr(*l, "/World/Geometry/tri", "points");
+    REQUIRE(pts);
+    const auto p0 = pts->as_float_array();
+    REQUIRE(p0.size() >= 3);
+    // group (Z 90) * tri at (1, 2, 3), Z-up -> Y-up
+    REQUIRE(Near(p0[0], -2) && Near(p0[1], 3) && Near(p0[2], -1));
+    REQUIRE(Prim(*l, "/World/Geometry/tri/material_1"));
+    REQUIRE(Near(Float(*l, "/World/Cameras/cam", "focalLength"), 35));
+    REQUIRE(Near(Float(*l, "/World/Lights/lamp", "inputs:intensity"), 2));
+    REQUIRE(Prim(*l, "/World/Skel") && HasProp(*l, "/World/Geometry/strip", "primvars:skel:jointWeights"));
+    REQUIRE(ReportJSON(name, bytes).find("fbx.legacy_takes") != std::string::npos);
+  }
   // Budget and cancellation
   {
     auto bytes = Read("hierarchy.fbx");
@@ -444,14 +461,14 @@ void Robustness(int mutations) {
     REQUIRE(!Survives(h));
     const std::string unterminated = "FBXHeaderExtension: {\nFBXVersion: 7400\n}\nA: \"abc";
     REQUIRE(!Survives(std::vector<uint8_t>(unterminated.begin(), unterminated.end())));
-    const std::string old = "FBXHeaderExtension: {\nFBXVersion: 6100\n}\n";
+    const std::string old = "FBXHeaderExtension: {\nFBXVersion: 5800\n}\n";
     REQUIRE(!Survives(std::vector<uint8_t>(old.begin(), old.end())));
   }
   // Truncation at many offsets and random corruption of every fixture.
   size_t loaded = 0, failed = 0;
   for (const char* name : {"../obj-skel/rig.fbx", "../obj-skel/rig_blend.fbx", "textured.fbx", "multimat.fbx",
                            "hierarchy.fbx", "ascii_pivots.fbx", "camlights.fbx", "takes.fbx", "instances.fbx",
-                           "layers.fbx", "materials.fbx"}) {
+                           "layers.fbx", "materials.fbx", "legacy61.fbx", "legacy61_bin.fbx"}) {
     const auto bytes = Read(name);
     REQUIRE(Survives(bytes));
     const size_t step = bytes.size() > 4096 ? bytes.size() / 1500 : 1;

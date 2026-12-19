@@ -182,8 +182,140 @@ double Curve::Eval(double t) const {
   return is * is * is * v0 + 3 * is * is * s * p1 + 3 * is * s * s * p2 + s * s * s * v1;
 }
 
+bool Scene::AddObject(Object o, std::string* err) {
+  if (!doc->Charge(sizeof(Object) + o.name.size() + 64, err)) return false;
+  if (by_id_.count(o.id)) return true;  // duplicate id: keep the first
+  by_id_[o.id] = uint32_t(objects.size());
+  objects.push_back(std::move(o));
+  return true;
+}
+
+bool Scene::AddConnection(uint32_t child, uint32_t parent, std::string_view prop, std::string* err) {
+  if (!doc->Charge(sizeof(Connection) + 16, err)) return false;
+  Connection cn;
+  cn.child = child;
+  cn.parent = parent;
+  cn.prop = prop;
+  const uint32_t k = uint32_t(connections.size());
+  connections.push_back(cn);
+  parents[cn.child].push_back(k);
+  if (cn.parent == UINT32_MAX) root_children.push_back(k);
+  else children[cn.parent].push_back(k);
+  return true;
+}
+
+bool Scene::BuildLegacy(std::string* err) {
+  const Document& d = *doc;
+  legacy_ = true;
+  value_index_ = 3;
+  // Objects are keyed by their full "Class::Name" (binary: "Name\0\1Class")
+  // string; ids are synthesized in file order.
+  std::unordered_map<std::string_view, int64_t> ids;
+  int64_t next = 1;
+  const uint32_t objs = d.Child(0, "Objects");
+  std::vector<std::pair<uint32_t, uint32_t>> owned;  // (synthetic object, owner model object)
+  if (objs != UINT32_MAX) {
+    bool ok = true;
+    d.ForChildren(objs, [&](uint32_t n) {
+      if (!ok) return;
+      if (d.nodes[n].name == "GlobalSettings") {
+        settings_node_ = n;
+        return;
+      }
+      const Property* key = d.Prop(n, 0);
+      if (!key || !key->IsString() || ids.count(key->data)) return;
+      Object o;
+      o.id = next++;
+      o.node = n;
+      o.cls = d.nodes[n].name;
+      o.name = ObjectName(key, d.binary, nullptr);
+      const Property* sub = d.Prop(n, 1);
+      if (sub && sub->IsString()) o.sub = sub->data;
+      ids[key->data] = o.id;
+      const std::string_view cls = o.cls, osub = o.sub;
+      const size_t before = objects.size();
+      if (!AddObject(std::move(o), err)) {
+        ok = false;
+        return;
+      }
+      if (objects.size() == before || cls != "Model") return;
+      // The model's own data as separate objects: its mesh, or its camera /
+      // light attribute (properties on the model node).
+      Object part;
+      part.node = n;
+      part.name = objects.back().name;
+      if (osub == "Mesh" && d.Child(n, "Vertices") != UINT32_MAX) {
+        part.cls = "Geometry";
+        part.sub = "Mesh";
+      } else if (osub == "Camera" || osub == "Light") {
+        part.cls = "NodeAttribute";
+        part.sub = osub;
+      } else {
+        return;
+      }
+      part.id = next++;
+      const uint32_t model = uint32_t(objects.size() - 1);
+      if (!AddObject(std::move(part), err)) {
+        ok = false;
+        return;
+      }
+      owned.push_back({uint32_t(objects.size() - 1), model});
+    });
+    if (!ok) return false;
+  }
+  children.assign(objects.size(), {});
+  parents.assign(objects.size(), {});
+  for (const auto& o : owned)
+    if (!AddConnection(o.first, o.second, {}, err)) return false;
+  // Connect: "OO", child, parent | "OP", child, parent, property. The scene
+  // root is "Model::Scene" (binary "Scene\0\1Model").
+  auto find = [&](const Property* p, uint32_t* out) {
+    if (!p || !p->IsString()) return false;
+    const std::string_view k = p->data;
+    if (k == "Model::Scene" || k == std::string_view("Scene\x00\x01Model", 12)) {
+      *out = UINT32_MAX;
+      return true;
+    }
+    auto it = ids.find(k);
+    if (it == ids.end()) return false;
+    *out = by_id_[it->second];
+    return true;
+  };
+  // Deformers and shapes attach to the mesh model; geometry-level users look
+  // them up on the mesh object.
+  std::unordered_map<uint32_t, uint32_t> mesh_of;  // model object -> synthetic mesh object
+  for (const auto& o : owned)
+    if (objects[o.first].cls == "Geometry") mesh_of[o.second] = o.first;
+  const uint32_t conns = d.Child(0, "Connections");
+  if (conns != UINT32_MAX) {
+    bool ok = true;
+    d.ForChildren(conns, [&](uint32_t n) {
+      if (!ok || d.nodes[n].name != "Connect") return;
+      const Property* type = d.Prop(n, 0);
+      if (!type || !type->IsString() || (type->data != "OO" && type->data != "OP")) return;
+      uint32_t c, p;
+      if (!find(d.Prop(n, 1), &c) || c == UINT32_MAX || !find(d.Prop(n, 2), &p)) return;
+      std::string_view prop;
+      if (type->data == "OP") {
+        const Property* name = d.Prop(n, 3);
+        if (name && name->IsString()) prop = name->data;
+      }
+      if (p != UINT32_MAX && objects[c].cls == "Deformer" && mesh_of.count(p)) p = mesh_of[p];
+      if (!AddConnection(c, p, prop, err)) ok = false;
+    });
+    if (!ok) return false;
+  }
+  if (d.Child(0, "Takes") != UINT32_MAX) {
+    bool any = false;
+    d.ForChildren(d.Child(0, "Takes"), [&](uint32_t t) { any |= d.nodes[t].name == "Take"; });
+    if (any) Note("fbx.legacy_takes", "FBX 6.x take animation is not imported (static scene only)");
+  }
+  return ReadSettings(err) && ReadModels(err);
+}
+
 bool Scene::Build(const Document& d, std::string* err) {
   doc = &d;
+  if (d.version < 7000) return BuildLegacy(err);
   // Templates: Definitions/ObjectType "<Class>"/PropertyTemplate/Properties70
   const uint32_t defs = d.Child(0, "Definitions");
   if (defs != UINT32_MAX)
@@ -277,7 +409,7 @@ uint32_t Scene::FindProp(uint32_t object, std::string_view name) const {
     return UINT32_MAX;
   };
   if (object < objects.size()) {
-    const uint32_t p70 = doc->Child(objects[object].node, "Properties70");
+    const uint32_t p70 = doc->Child(objects[object].node, legacy_ ? "Properties60" : "Properties70");
     if (p70 != UINT32_MAX) {
       const uint32_t r = search(p70);
       if (r != UINT32_MAX) return r;
@@ -290,7 +422,7 @@ uint32_t Scene::FindProp(uint32_t object, std::string_view name) const {
 
 double Scene::PropNumber(uint32_t object, std::string_view name, double fallback) const {
   const uint32_t p = FindProp(object, name);
-  const Property* v = p == UINT32_MAX ? nullptr : doc->Prop(p, 4);
+  const Property* v = p == UINT32_MAX ? nullptr : doc->Prop(p, value_index_);
   return v && v->IsNumber() ? v->AsDouble() : fallback;
 }
 
@@ -299,7 +431,7 @@ bool Scene::PropVec3(uint32_t object, std::string_view name, double out[3]) cons
   if (p == UINT32_MAX) return false;
   double v[3];
   for (int k = 0; k < 3; ++k) {
-    const Property* c = doc->Prop(p, uint32_t(4 + k));
+    const Property* c = doc->Prop(p, uint32_t(value_index_ + k));
     if (!c || !c->IsNumber()) return false;
     v[k] = c->AsDouble();
   }
@@ -309,7 +441,7 @@ bool Scene::PropVec3(uint32_t object, std::string_view name, double out[3]) cons
 
 std::string Scene::PropString(uint32_t object, std::string_view name) const {
   const uint32_t p = FindProp(object, name);
-  const Property* v = p == UINT32_MAX ? nullptr : doc->Prop(p, 4);
+  const Property* v = p == UINT32_MAX ? nullptr : doc->Prop(p, value_index_);
   return v && v->IsString() ? std::string(v->data) : std::string();
 }
 
@@ -336,13 +468,13 @@ std::vector<uint32_t> Scene::Destinations(uint32_t object, std::string_view cls)
 bool Scene::ReadSettings(std::string* err) {
   (void)err;
   // GlobalSettings is not an object; read its Properties70 directly.
-  const uint32_t gs = doc->Child(0, "GlobalSettings");
-  const uint32_t p70 = gs == UINT32_MAX ? UINT32_MAX : doc->Child(gs, "Properties70");
+  const uint32_t gs = settings_node_ != UINT32_MAX ? settings_node_ : doc->Child(0, "GlobalSettings");
+  const uint32_t p70 = gs == UINT32_MAX ? UINT32_MAX : doc->Child(gs, legacy_ ? "Properties60" : "Properties70");
   auto number = [&](std::string_view name, double fallback) {
     if (p70 == UINT32_MAX) return fallback;
     for (uint32_t c = doc->nodes[p70].first_child; c != UINT32_MAX; c = doc->nodes[c].next_sibling) {
       const Property* n = doc->Prop(c, 0);
-      const Property* v = doc->Prop(c, 4);
+      const Property* v = doc->Prop(c, value_index_);
       if (n && n->IsString() && n->data == name) return v && v->IsNumber() ? v->AsDouble() : fallback;
     }
     return fallback;
@@ -451,6 +583,9 @@ bool Scene::ReadModels(std::string* err) {
                                                          "' of '" + objects[o].name + "' is not imported");
       else if (src.cls == "Material")
         m.materials.push_back(c.child);
+      else if (src.cls == "Texture" && legacy_)
+        Note("fbx.legacy_texture", "FBX 6.x texture '" + src.name + "' on model '" + objects[o].name +
+                                       "' (not on a material property) is not imported");
     }
   }
   // Parents: the first Model destination (OO); scene root otherwise.

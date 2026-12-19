@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
-// usdFBX document parser: binary FBX 7.x (32- and 64-bit record offsets,
-// zlib-compressed arrays) and ASCII FBX 7.x into one node tree.
+// usdFBX document parser: binary FBX 6.x/7.x (32- and 64-bit record
+// offsets, zlib-compressed arrays) and ASCII FBX 6.x/7.x into one node tree.
 //
 // The tree is flat (an arena of nodes and properties); strings and arrays
 // reference the input buffer, which must outlive the Document. Arrays are
@@ -75,7 +75,7 @@ struct Node {
 class Document {
  public:
   bool binary = false;
-  uint32_t version = 0;  // 7400, 7500, ...
+  uint32_t version = 0;  // 6100, 7400, 7500, ...
   std::vector<Node> nodes;  // nodes[0] is the synthetic root
   std::vector<Property> props;
 
@@ -114,7 +114,7 @@ class Document {
 };
 
 // Parse binary or ASCII FBX. Returns false with `err` set on malformed input,
-// unsupported versions (< 7000 binary, < 7000 ASCII) or budget overruns.
+// unsupported versions (< 6000 or >= 8000) or budget overruns.
 bool Parse(const uint8_t* data, size_t size, const Limits& limits, Document* doc,
            std::string* err);
 

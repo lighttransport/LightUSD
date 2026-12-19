@@ -1,0 +1,104 @@
+; FBX 6.1.0 project file
+; Written by tests/fbx/make_legacy.py (LightUSD, Apache-2.0)
+; ----------------------------------------------------
+
+FBXHeaderExtension:  {
+	FBXHeaderVersion: 1003
+	FBXVersion: 6100
+	Creator: "LightUSD make_legacy.py"
+}
+Objects:  {
+	Model: "Model::group", "Null" {
+		Version: 232
+		Properties60:  {
+			Property: "Lcl Translation", "Lcl Translation", "", 0.0, 0.0, 0.0
+			Property: "Lcl Rotation", "Lcl Rotation", "", 0.0, 0.0, 90.0
+			Property: "Lcl Scaling", "Lcl Scaling", "", 1.0, 1.0, 1.0
+		}
+	}
+	Model: "Model::tri", "Mesh" {
+		Version: 232
+		Properties60:  {
+			Property: "Lcl Translation", "Lcl Translation", "", 1.0, 2.0, 3.0
+		}
+		Vertices: 0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0,0.0,1.0,1.0,0.0
+		PolygonVertexIndex: 0,1,-3,1,3,-3
+		LayerElementMaterial: 0 {
+			MappingInformationType: "ByPolygon"
+			ReferenceInformationType: "IndexToDirect"
+			Materials: 0,1
+		}
+	}
+	Model: "Model::cam", "Camera" {
+		Properties60:  {
+			Property: "Lcl Translation", "Lcl Translation", "", 0.0, -5.0, 0.0
+			Property: "FocalLength", "Number", "", 35.0
+		}
+	}
+	Model: "Model::lamp", "Light" {
+		Properties60:  {
+			Property: "Lcl Translation", "Lcl Translation", "", 0.0, 0.0, 4.0
+			Property: "LightType", "enum", "", 0
+			Property: "Intensity", "Number", "", 200.0
+		}
+	}
+	Model: "Model::bone", "LimbNode" {
+		Properties60:  {
+			Property: "Lcl Translation", "Lcl Translation", "", 0.0, 0.0, 1.0
+		}
+	}
+	Model: "Model::strip", "Mesh" {
+		Vertices: 0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,2.0
+		PolygonVertexIndex: 0,1,-3
+	}
+	Deformer: "Deformer::Skin strip", "Skin"
+	Deformer: "SubDeformer::Cluster bone", "Cluster" {
+		Indexes: 0,1,2
+		Weights: 1.0,1.0,0.5
+		Transform: 1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,-1.0,1.0
+		TransformLink: 1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0,1.0
+	}
+	Material: "Material::red", "" {
+		ShadingModel: "lambert"
+		Properties60:  {
+			Property: "DiffuseColor", "ColorRGB", "", 0.8, 0.1, 0.1
+		}
+	}
+	Material: "Material::blue", "" {
+		ShadingModel: "lambert"
+		Properties60:  {
+			Property: "DiffuseColor", "ColorRGB", "", 0.1, 0.1, 0.8
+		}
+	}
+	GlobalSettings:  {
+		Version: 1000
+		Properties60:  {
+			Property: "UpAxis", "int", "", 2
+			Property: "UpAxisSign", "int", "", 1
+			Property: "FrontAxis", "int", "", 1
+			Property: "FrontAxisSign", "int", "", -1
+			Property: "CoordAxis", "int", "", 0
+			Property: "CoordAxisSign", "int", "", 1
+			Property: "UnitScaleFactor", "double", "", 100.0
+		}
+	}
+}
+Connections:  {
+	Connect: "OO", "Model::group", "Model::Scene"
+	Connect: "OO", "Model::tri", "Model::group"
+	Connect: "OO", "Material::red", "Model::tri"
+	Connect: "OO", "Material::blue", "Model::tri"
+	Connect: "OO", "Model::cam", "Model::Scene"
+	Connect: "OO", "Model::lamp", "Model::Scene"
+	Connect: "OO", "Model::bone", "Model::Scene"
+	Connect: "OO", "Model::strip", "Model::Scene"
+	Connect: "OO", "Deformer::Skin strip", "Model::strip"
+	Connect: "OO", "SubDeformer::Cluster bone", "Deformer::Skin strip"
+	Connect: "OO", "Model::bone", "SubDeformer::Cluster bone"
+}
+Takes:  {
+	Current: "Take 001"
+	Take: "Take 001" {
+		LocalTime: 0, 46186158000
+	}
+}
