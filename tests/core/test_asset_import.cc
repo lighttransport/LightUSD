@@ -62,7 +62,7 @@ int main() {
         "FBXHeaderExtension: {\nFBXVersion: 7400\n}\nObjects: {\n"
         "Geometry: 1, \"Geometry::tri\", \"Mesh\" {\nVertices: *9 { a: 0,0,0,1,0,0,0,1,0 }\n"
         "PolygonVertexIndex: *3 { a: 0,1,-3 }\n}\nModel: 2, \"Model::tri\", \"Mesh\" {\n}\n"
-        "Model: 3, \"Model::cam\", \"Camera\" {\n}\nNodeAttribute: 4, \"NodeAttribute::cam\", \"Camera\" {\n}\n}\n"
+        "Model: 3, \"Model::curve\", \"NurbsCurve\" {\n}\nGeometry: 4, \"Geometry::curve\", \"NurbsCurve\" {\n}\n}\n"
         "Connections: {\nC: \"OO\",1,2\nC: \"OO\",2,0\nC: \"OO\",3,0\nC: \"OO\",4,3\n}\n";
     for (int mode = 0; mode < 2; ++mode) {
       lightusd_import_options options;
@@ -77,10 +77,10 @@ int main() {
       FBX_REQUIRE(lightusd_attr_get(tri, "points", &pts) == LIGHTUSD_OK && pts.count == 3);
       auto rep = Report(fs);
       FBX_REQUIRE(rep["status"].get<std::string>() == "success");
-      FBX_REQUIRE(rep.dump().find("fbx.camera") != std::string::npos);
+      FBX_REQUIRE(rep.dump().find("fbx.geometry_NurbsCurve") != std::string::npos);
       lightusd_stage_destroy(fs);
     }
-    // unsupported_policy=error rejects the camera
+    // unsupported_policy=error rejects the NURBS curve
     lightusd_import_options strict;
     lightusd_import_options_init(&strict);
     strict.format = LIGHTUSD_IMPORT_FBX;

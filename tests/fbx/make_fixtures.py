@@ -15,14 +15,25 @@ Writes into OUTDIR (binary FBX 7.4, Blender's exporter, Y-up):
                      an animated (unskinned) child: node transform animation
   zup.fbx            hierarchy's first objects exported with Z-up axes and a
                      unit scale of 0.01 (axis/unit conversion)
+  camlights.fbx      a perspective camera aimed at the origin, an orthographic
+                     camera, point/sun/spot/area lights (the spot animated)
+  takes.fbx          an armature and an unskinned cube, each with two actions
+                     (one animation stack per action)
+  instances.fbx      one mesh shared by three objects (linked duplicates),
+                     two UV sets and two vertex color sets
+
+Names after OUTDIR select fixtures (default: all).
 """
 import math
 import os
 import sys
 
 import bpy
+import mathutils
 
-OUT = sys.argv[sys.argv.index("--") + 1]
+ARGS = sys.argv[sys.argv.index("--") + 1:]
+OUT = ARGS[0]
+ONLY = set(ARGS[1:])
 os.makedirs(OUT, exist_ok=True)
 
 
@@ -132,10 +143,114 @@ def hierarchy(name, **kw):
     export(name, **kw)
 
 
-textured(True)
-textured(False)
-multimat()
-hierarchy("hierarchy.fbx")
-hierarchy("zup.fbx", axis_forward='Y', axis_up='Z', global_scale=0.01,
-          apply_unit_scale=True, bake_anim=False)
+def aim(ob, target):
+    d = mathutils.Vector(target) - ob.location
+    ob.rotation_euler = d.to_track_quat('-Z', 'Y').to_euler()
+
+
+def camlights():
+    reset()
+    bpy.ops.object.camera_add(location=(4, -3, 2))
+    cam = bpy.context.object
+    cam.name = "persp"
+    cam.data.lens = 35
+    cam.data.sensor_fit = 'HORIZONTAL'
+    cam.data.sensor_width = 36
+    cam.data.clip_start, cam.data.clip_end = 0.5, 250
+    aim(cam, (0, 0, 0))
+    bpy.ops.object.camera_add(location=(0, 0, 10))
+    ortho = bpy.context.object
+    ortho.name = "top"
+    ortho.data.type = 'ORTHO'
+    ortho.data.ortho_scale = 8
+    for name, kind, loc, energy, color in (
+            ("bulb", 'POINT', (2, 2, 3), 1000, (1, 0.5, 0.25)),
+            ("sun", 'SUN', (0, 0, 5), 3, (1, 1, 1)),
+            ("spot", 'SPOT', (-3, 0, 4), 500, (0.5, 0.5, 1)),
+            ("panel", 'AREA', (0, 3, 3), 200, (1, 1, 1))):
+        bpy.ops.object.light_add(type=kind, location=loc)
+        ob = bpy.context.object
+        ob.name = name
+        ob.data.energy = energy
+        ob.data.color = color
+        aim(ob, (0, 0, 0))
+        if kind == 'SPOT':
+            ob.data.spot_size = math.radians(60)
+            ob.data.spot_blend = 0.25
+            for frame, x in ((1, -3), (12, 3)):
+                ob.location.x = x
+                ob.keyframe_insert("location", frame=frame)
+            aim(ob, (0, 0, 0))
+    export("camlights.fbx", object_types={'CAMERA', 'LIGHT'})
+
+
+def takes():
+    reset()
+    bpy.ops.object.armature_add(location=(0, 0, 0))
+    arm = bpy.context.object
+    arm.name = "rig"
+    bpy.ops.mesh.primitive_cube_add(size=1, location=(3, 0, 0))
+    cube = bpy.context.object
+    cube.name = cube.data.name = "mover"
+    for ob, path, frames in ((arm, 'pose.bones["Bone"].rotation_euler', None),
+                             (cube, "location", None)):
+        for act_name, amount in (("walk", 1.0), ("jump", 2.0)):
+            ob.animation_data_create()
+            act = bpy.data.actions.new("%s_%s" % (ob.name, act_name))
+            ob.animation_data.action = act
+            for frame, v in ((1, 0.0), (12, amount)):
+                if ob is arm:
+                    pb = arm.pose.bones["Bone"]
+                    pb.rotation_mode = 'XYZ'
+                    pb.rotation_euler = (v, 0, 0)
+                    pb.keyframe_insert("rotation_euler", frame=frame)
+                else:
+                    ob.location = (3, 0, v)
+                    ob.keyframe_insert("location", frame=frame)
+            act.use_fake_user = True
+        ob.animation_data.action = None
+    export("takes.fbx", bake_anim_use_all_actions=True)
+
+
+def instances():
+    reset()
+    bpy.ops.mesh.primitive_plane_add(size=1)
+    base = bpy.context.object
+    base.name = base.data.name = "tile"
+    me = base.data
+    me.uv_layers.new(name="second")
+    for i, d in enumerate(me.uv_layers["second"].data):
+        d.uv = (0.5 * d.uv[0], 0.5 * d.uv[1] + 0.5)
+    for name, rgba in (("Col", (1, 0, 0, 1)), ("Tint", (0, 0, 1, 0.5))):
+        attr = me.color_attributes.new(name, 'FLOAT_COLOR', 'CORNER')
+        for d in attr.data:
+            d.color = rgba
+    for i, loc in enumerate(((2, 0, 0), (0, 2, 0))):
+        dup = base.copy()  # shares the mesh datablock
+        dup.name = "tile_copy%d" % i
+        dup.location = loc
+        dup.rotation_euler = (0, 0, math.radians(30 * (i + 1)))
+        bpy.context.collection.objects.link(dup)
+    export("instances.fbx")
+
+
+def want(name):
+    return not ONLY or name in ONLY
+
+
+if want("textured"):
+    textured(True)
+    textured(False)
+if want("multimat"):
+    multimat()
+if want("hierarchy"):
+    hierarchy("hierarchy.fbx")
+    hierarchy("zup.fbx", axis_forward='Y', axis_up='Z', global_scale=0.01,
+              apply_unit_scale=True, bake_anim=False)
+if want("camlights"):
+    camlights()
+if want("takes"):
+    takes()
+if want("instances"):
+    instances()
 print("fixtures written to", OUT)

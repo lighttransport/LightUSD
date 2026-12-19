@@ -7,6 +7,7 @@
 // memory errors.
 //
 //   test_fbx_reader TESTS_DIR [mutations]
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -20,6 +21,7 @@
 #include "reader/fbx-reader.hh"
 #include "reader/fbx/fbx-inflate.hh"
 #include "reader/fbx/fbx-parse.hh"
+#include "stage/stage.hh"
 
 using namespace lightusd;
 
@@ -54,6 +56,57 @@ const PrimSpec* Prim(const Layer& l, const std::string& path) { return l.prim_at
 bool HasProp(const Layer& l, const std::string& prim, const std::string& prop) {
   const PrimSpec* p = Prim(l, prim);
   return p && p->property(prop) != nullptr;
+}
+
+// Composed (flattened) copy of an imported layer: instances and take
+// variants resolve only through composition.
+// (`edit` runs on the imported layer first.)
+Layer Flat(const std::string& name, void (*edit)(Layer*) = nullptr) {
+  std::string err;
+  auto l = Load(name, Read(name), tydra::import_asset::Options(), &err);
+  REQUIRE(l);
+  if (edit) edit(l.get());
+  Stage st;
+  st.SetRootLayer(std::move(*l));
+  return st.Flatten();
+}
+
+const Value* Attr(const Layer& l, const std::string& prim, const std::string& prop) {
+  const PrimSpec* p = Prim(l, prim);
+  return p ? p->property_value(prop) : nullptr;
+}
+float Float(const Layer& l, const std::string& prim, const std::string& prop) {
+  const Value* v = Attr(l, prim, prop);
+  REQUIRE(v && v->as_float());
+  return *v->as_float();
+}
+// Samples of a time-sampled matrix4d property (time -> 16 doubles).
+std::vector<std::pair<double, std::vector<double>>> Samples(const Layer& l, const std::string& prim,
+                                                            const std::string& prop) {
+  std::vector<std::pair<double, std::vector<double>>> out;
+  const PrimSpec* p = Prim(l, prim);
+  if (!p) return out;
+  const auto* ts = p->time_samples(GetPropNameTable().intern(prop));
+  if (!ts) return out;
+  for (const auto& s : *ts) {
+    const Value* v = p->time_sample_value(s.second);
+    if (v && v->as_matrix4d()) out.push_back({s.first, std::vector<double>(v->as_matrix4d(), v->as_matrix4d() + 16)});
+  }
+  return out;
+}
+const double* Matrix(const Layer& l, const std::string& prim) {
+  const Value* v = Attr(l, prim, "xformOp:transform");
+  return v ? v->as_matrix4d() : nullptr;
+}
+bool Near(double a, double b, double eps = 1e-4) { return std::fabs(a - b) <= eps; }
+std::string ReportJSON(const std::string& name, const std::vector<uint8_t>& bytes) {
+  tydra::import_asset::Options keep;
+  auto report = std::make_shared<tydra::import_asset::ImportReport>();
+  keep.report = report;
+  keep.unsupported_policy = tydra::import_asset::UnsupportedPolicy::Preserve;
+  std::string err;
+  REQUIRE(Load(name, bytes, keep, &err));
+  return report->ToJSON().dump();
 }
 
 // Parse + full scene read: must never crash; result may be success or a
@@ -166,7 +219,7 @@ void Fixtures() {
     REQUIRE(HasProp(*l, "/World/Geometry/spinner", "xformOp:transform"));
     REQUIRE(!HasProp(*l, "/World/Geometry/part0", "xformOp:transform"));
   }
-  // ASCII: second UV set, colors with alpha, camera reported as unsupported
+  // ASCII: second UV set, colors with alpha, a camera
   {
     auto bytes = Read("ascii_pivots.fbx");
     auto l = Load("ascii_pivots.fbx", bytes, opts, &err);
@@ -174,18 +227,124 @@ void Fixtures() {
     REQUIRE(HasProp(*l, "/World/Geometry/quadtri", "primvars:st1"));
     REQUIRE(HasProp(*l, "/World/Geometry/quadtri", "primvars:displayOpacity"));
     REQUIRE(Prim(*l, "/World/Geometry/quadtri/material_0") && Prim(*l, "/World/Geometry/quadtri/material_1"));
+    REQUIRE(Prim(*l, "/World/Cameras/cam") && Prim(*l, "/World/Cameras/cam")->type_name() == "Camera");
+  }
+  // Cameras and lights (Blender): axis conventions, film back, clipping,
+  // orthographic extent, light types, cone, intensity, animated transform.
+  {
+    auto l = Load("camlights.fbx", Read("camlights.fbx"), opts, &err);
+    REQUIRE(l);
+    const double* m = Matrix(*l, "/World/Cameras/persp");
+    REQUIRE(m);
+    // at (4, 2, 3) (Y-up), looking at the origin down its -Z axis
+    REQUIRE(Near(m[12], 4) && Near(m[13], 2) && Near(m[14], 3));
+    const double d = std::sqrt(29.0);
+    REQUIRE(Near(-m[8], -4 / d) && Near(-m[9], -2 / d) && Near(-m[10], -3 / d));
+    REQUIRE(Near(m[5], 0.928477, 1e-3));  // up stays up
+    REQUIRE(Near(Float(*l, "/World/Cameras/persp", "focalLength"), 35));
+    REQUIRE(Near(Float(*l, "/World/Cameras/persp", "horizontalAperture"), 36, 1e-2));
+    REQUIRE(Near(Float(*l, "/World/Cameras/persp", "verticalAperture"), 20.25, 1e-2));  // 16:9, horizontal fit
+    const float* clip = Attr(*l, "/World/Cameras/persp", "clippingRange")->as_float2();
+    REQUIRE(clip && Near(clip[0], 0.5) && Near(clip[1], 250, 1e-2));
+    // orthographic, ortho_scale 8 m (tenths of scene units)
+    REQUIRE(Near(Float(*l, "/World/Cameras/top", "horizontalAperture"), 80, 1e-3));
+    const double* top = Matrix(*l, "/World/Cameras/top");
+    REQUIRE(top && Near(top[9], 1));  // looking down -Y
+    REQUIRE(Prim(*l, "/World/Lights/bulb")->type_name() == "SphereLight");
+    REQUIRE(Near(Float(*l, "/World/Lights/bulb", "inputs:intensity"), 1000));
+    const double* bulb = Matrix(*l, "/World/Lights/bulb");
+    const double b = std::sqrt(17.0);
+    REQUIRE(bulb && Near(-bulb[8], -2 / b) && Near(-bulb[9], -3 / b) && Near(-bulb[10], 2 / b));
+    REQUIRE(Prim(*l, "/World/Lights/sun")->type_name() == "DistantLight");
+    const double* sun = Matrix(*l, "/World/Lights/sun");
+    REQUIRE(sun && Near(sun[9], 1));  // shining down -Y
+    REQUIRE(Prim(*l, "/World/Lights/panel")->type_name() == "RectLight");
+    REQUIRE(Near(Float(*l, "/World/Lights/spot", "inputs:shaping:cone:angle"), 30));
+    REQUIRE(Near(Float(*l, "/World/Lights/spot", "inputs:shaping:cone:softness"), 0.25));
+    const auto spot = Samples(*l, "/World/Lights/spot", "xformOp:transform");
+    REQUIRE(spot.size() == 12 && Near(spot.front().second[12], -3) && Near(spot.back().second[12], 3));
+  }
+  // Hand-written: animation layers, takes, FBX SDK camera/light conventions,
+  // vertex color sets, unsupported-feature policies.
+  {
+    auto bytes = Read("layers.fbx");
+    auto l = Load("layers.fbx", bytes, opts, &err);
+    REQUIRE(l);
+    const PrimSpec* world = Prim(*l, "/World");
+    REQUIRE(world && world->meta().variantSets().size() == 1 && world->meta().variantSets()[0].variants.size() == 2);
+    Layer flat = Flat("layers.fbx");
+    auto box = Samples(flat, "/World/Geometry/box", "xformOp:transform");
+    REQUIRE(box.size() == 31);
+    // base X 0 -> 2, additive +1 Y, additive Z 90 rotation; the muted and
+    // 50% layers are skipped
+    REQUIRE(Near(box[0].second[12], 0) && Near(box[0].second[13], 1) && Near(box[0].second[14], 0));
+    REQUIRE(Near(box[30].second[12], 2) && Near(box[30].second[13], 1));
+    REQUIRE(Near(box[0].second[1], 1) && Near(box[0].second[4], -1));  // x axis -> +Y
+    // the second take, selected
+    flat = Flat("layers.fbx", [](Layer* layer) {
+      PrimSpec* w = layer->prim_at_path_mutable("/World");
+      for (auto& set : w->meta().variantSets()) set.selected = "idle";
+      for (auto& sel : w->meta().variantSelections()) sel.second = "idle";
+      w->meta().variantSelection = "take=idle";
+    });
+    box = Samples(flat, "/World/Geometry/box", "xformOp:transform");
+    REQUIRE(box.size() == 16 && Near(box[0].second[14], 5));
+    // OrthoZoom * 30 scene units (meters), 2:1 horizontal fit
+    REQUIRE(Near(Float(*l, "/World/Cameras/ortho", "horizontalAperture"), 600, 1e-2));
+    REQUIRE(Near(Float(*l, "/World/Cameras/ortho", "verticalAperture"), 300, 1e-2));
+    REQUIRE(Near(Float(*l, "/World/Lights/spot", "inputs:shaping:cone:angle"), 20));
+    REQUIRE(Near(Float(*l, "/World/Lights/spot", "inputs:shaping:cone:softness"), 0.5));
+    REQUIRE(Near(Float(*l, "/World/Lights/spot", "inputs:intensity"), 2.5));
+    REQUIRE(HasProp(*l, "/World/Lights/spot", "inputs:shadow:enable"));
+    REQUIRE(Prim(*l, "/World/Lights/orb")->type_name() == "SphereLight" && !Prim(*l, "/World/Lights/fog"));
+    REQUIRE(HasProp(*l, "/World/Geometry/box", "primvars:displayColor"));
+    REQUIRE(HasProp(*l, "/World/Geometry/box", "primvars:color1"));
+    REQUIRE(HasProp(*l, "/World/Geometry/box", "primvars:color1Opacity"));
     REQUIRE(l->meta().customLayerData_set);
     auto strict = opts;
     strict.unsupported_policy = tydra::import_asset::UnsupportedPolicy::Error;
     err.clear();
-    REQUIRE(!Load("ascii_pivots.fbx", bytes, strict, &err));
-    REQUIRE(err.find("Camera") != std::string::npos);
-    auto report = std::make_shared<tydra::import_asset::ImportReport>();
-    auto keep = opts;
-    keep.report = report;
-    keep.unsupported_policy = tydra::import_asset::UnsupportedPolicy::Preserve;
-    REQUIRE(Load("ascii_pivots.fbx", bytes, keep, &err));
-    REQUIRE(report->ToJSON().dump().find("fbx.camera") != std::string::npos);
+    REQUIRE(!Load("layers.fbx", bytes, strict, &err));
+    const std::string report = ReportJSON("layers.fbx", bytes);
+    for (const char* f : {"fbx.anim_layer_muted", "fbx.anim_layer_weight", "fbx.light_volume", "fbx.light_decay",
+                          "fbx.camera_ortho_extent", "fbx.light_area_size"})
+      REQUIRE(report.find(f) != std::string::npos);
+  }
+  // Several stacks (Blender actions): one SkelAnimation each, take variants
+  // for the node animation.
+  {
+    auto l = Load("takes.fbx", Read("takes.fbx"), opts, &err);
+    REQUIRE(l);
+    const PrimSpec* world = Prim(*l, "/World");
+    REQUIRE(world && world->meta().variantSets().size() == 1);
+    const size_t takes = world->meta().variantSets()[0].variants.size();
+    REQUIRE(takes >= 2);
+    size_t anims = 0;
+    for (const auto& p : l->prims()) anims += p.type_name() == "SkelAnimation";
+    REQUIRE(anims == takes);
+    Layer flat = Flat("takes.fbx");
+    REQUIRE(Samples(flat, "/World/Geometry/mover", "xformOp:transform").size() > 1);
+    const PrimSpec* sk = Prim(flat, "/World/Skel");
+    REQUIRE(sk && sk->relationship("skel:animationSource") && !sk->relationship("skel:animationSource")->empty());
+  }
+  // Shared geometry: one prototype, three instances; two UV and color sets.
+  {
+    auto l = Load("instances.fbx", Read("instances.fbx"), opts, &err);
+    REQUIRE(l);
+    REQUIRE(Prim(*l, "/World/Prototypes/tile") && HasProp(*l, "/World/Prototypes/tile", "points"));
+    REQUIRE(Prim(*l, "/World/Prototypes/tile")->specifier() == PrimSpecifier::Class);
+    REQUIRE(HasProp(*l, "/World/Prototypes/tile", "primvars:st1"));
+    REQUIRE(HasProp(*l, "/World/Prototypes/tile", "primvars:color1"));
+    int instances = 0;
+    for (const char* n : {"tile", "tile_copy0", "tile_copy1"}) {
+      const PrimSpec* p = Prim(*l, std::string("/World/Geometry/") + n);
+      REQUIRE(p && p->meta().instanceable && p->meta().references.size() == 1);
+      REQUIRE(!HasProp(*l, std::string("/World/Geometry/") + n, "points") && Matrix(*l, p->path().str()));
+      ++instances;
+    }
+    REQUIRE(instances == 3);
+    Layer flat = Flat("instances.fbx");
+    REQUIRE(HasProp(flat, "/World/Geometry/tile_copy1", "points"));
   }
   // Budget and cancellation
   {
@@ -256,7 +415,8 @@ void Robustness(int mutations) {
   // Truncation at many offsets and random corruption of every fixture.
   size_t loaded = 0, failed = 0;
   for (const char* name : {"../obj-skel/rig.fbx", "../obj-skel/rig_blend.fbx", "textured.fbx", "multimat.fbx",
-                           "hierarchy.fbx", "ascii_pivots.fbx"}) {
+                           "hierarchy.fbx", "ascii_pivots.fbx", "camlights.fbx", "takes.fbx", "instances.fbx",
+                           "layers.fbx"}) {
     const auto bytes = Read(name);
     REQUIRE(Survives(bytes));
     const size_t step = bytes.size() > 4096 ? bytes.size() / 1500 : 1;

@@ -442,9 +442,8 @@ bool Scene::ReadModels(std::string* err) {
       const Object& src = objects[c.child];
       if (src.cls == "NodeAttribute" && (src.sub == "LimbNode" || src.sub == "Limb" || src.sub == "Root"))
         m.bone = true;
-      else if (src.cls == "NodeAttribute" && (src.sub == "Camera" || src.sub == "Light"))
-        Note(src.sub == "Camera" ? "fbx.camera" : "fbx.light",
-             std::string(src.sub) + " '" + objects[o].name + "' is not imported");
+      else if (src.cls == "NodeAttribute" && (src.sub == "Camera" || src.sub == "Light") && m.attribute < 0)
+        m.attribute = int(c.child);
       else if (src.cls == "Geometry" && src.sub == "Mesh" && m.geometry < 0)
         m.geometry = int(c.child);
       else if (src.cls == "Geometry" && src.sub != "Mesh" && src.sub != "Shape")
@@ -499,15 +498,29 @@ void Scene::Evaluate(const std::vector<AnimProp>* anim, double time, std::vector
     const Model& m = models[i];
     trs[i] = {m.t[0], m.t[1], m.t[2], m.r[0], m.r[1], m.r[2], m.s[0], m.s[1], m.s[2]};
   }
+  // Rotations added by additive layers (composed after the base rotation,
+  // in the model's rotation order); cleared by an overriding layer.
+  std::vector<std::vector<Mat>> extra_rot;
   if (anim)
     for (const AnimProp& a : *anim) {
       const int mi = a.object < model_of.size() ? model_of[a.object] : -1;
       if (mi < 0) continue;
       int base = a.prop == "Lcl Translation" ? 0 : a.prop == "Lcl Rotation" ? 3 : a.prop == "Lcl Scaling" ? 6 : -1;
       if (base < 0) continue;
-      for (int k = 0; k < 3; ++k)
-        trs[size_t(mi)][size_t(base + k)] =
-            a.curves[k] >= 0 ? curves[size_t(a.curves[k])].Eval(time) : a.defaults[k];
+      auto& v = trs[size_t(mi)];
+      double x[3];
+      for (int k = 0; k < 3; ++k) x[k] = a.Value(curves, k, time);
+      if (!a.additive) {
+        for (int k = 0; k < 3; ++k) v[size_t(base + k)] = x[k];
+        if (base == 3 && !extra_rot.empty()) extra_rot[size_t(mi)].clear();
+      } else if (base == 3 && a.compose_rotation) {
+        if (extra_rot.empty()) extra_rot.resize(n);
+        extra_rot[size_t(mi)].push_back(EulerMatrix(x, models[size_t(mi)].order));
+      } else if (base == 6 && a.compose_scale) {
+        for (int k = 0; k < 3; ++k) v[size_t(base + k)] *= x[k];
+      } else {
+        for (int k = 0; k < 3; ++k) v[size_t(base + k)] += x[k];
+      }
     }
   std::vector<Mat> world(n), unscaled(n);
   std::vector<std::array<double, 3>> inherit_scale(n);
@@ -531,7 +544,11 @@ void Scene::Evaluate(const std::vector<AnimProp>* anim, double time, std::vector
       Mat post_inv;
       const Mat post = EulerMatrix(m.post, 0);
       if (!skel::Invert(post, &post_inv)) post_inv = skel::Identity();
-      rot = skel::Mul(skel::Mul(post_inv, EulerMatrix(r, m.order)), EulerMatrix(m.pre, 0));
+      Mat lr = EulerMatrix(r, m.order);
+      // additive layer rotations apply before the base (row vectors: first)
+      if (!extra_rot.empty())
+        for (const Mat& e : extra_rot[size_t(i)]) lr = skel::Mul(e, lr);
+      rot = skel::Mul(skel::Mul(post_inv, lr), EulerMatrix(m.pre, 0));
     } else {
       rot = EulerMatrix(r, 0);
     }
@@ -585,12 +602,33 @@ void Scene::Evaluate(const std::vector<AnimProp>* anim, double time, std::vector
   }
 }
 
+double AnimProp::Value(const std::vector<Curve>& curves_, int k, double t) const {
+  if (k < 0 || k > 2) return 0;
+  const int c = curves[k];
+  return c >= 0 && size_t(c) < curves_.size() ? curves_[size_t(c)].Eval(t) : defaults[k];
+}
+
 double Scene::EvalProp(const std::vector<AnimProp>& anim, uint32_t object, const char* prop,
-                       double fallback, double time) const {
+                       double fallback, double time, int comp) const {
+  double v = fallback;
+  if (comp == 0) {
+    v = PropNumber(object, prop, fallback);
+  } else {
+    double d[3];
+    if (comp > 0 && comp < 3 && PropVec3(object, prop, d)) v = d[comp];
+  }
   for (const AnimProp& a : anim)
-    if (a.object == object && a.prop == prop)
-      return a.curves[0] >= 0 ? curves[size_t(a.curves[0])].Eval(time) : a.defaults[0];
-  return PropNumber(object, prop, fallback);
+    if (a.object == object && a.prop == prop) {
+      const double x = a.Value(curves, comp, time);
+      v = a.additive ? v + x : x;
+    }
+  return v;
+}
+
+bool Scene::Animated(const std::vector<AnimProp>& anim, uint32_t object, const char* prop) {
+  for (const AnimProp& a : anim)
+    if (a.object == object && a.prop == prop) return true;
+  return false;
 }
 
 std::vector<uint32_t> Scene::Stacks() const {
@@ -621,10 +659,50 @@ bool Scene::Animation(uint32_t stack, std::vector<AnimProp>* out, std::string* e
   out->clear();
   const std::vector<uint32_t> layers = Sources(stack, "AnimationLayer");
   if (layers.empty()) return true;
-  if (layers.size() > 1)
-    Note("fbx.anim_layers", "animation stack '" + objects[stack].name + "' has " +
-                                std::to_string(layers.size()) + " layers; only the first is used");
-  for (uint32_t cn : Sources(layers[0], "AnimationCurveNode")) {
+  bool solo = false;
+  for (uint32_t layer : layers) solo |= PropNumber(layer, "Solo", 0) != 0;
+  if (solo)
+    Note("fbx.anim_layer_solo", "animation stack '" + objects[stack].name +
+                                    "': layer solo flags are ignored (all unmuted layers are blended)");
+  for (size_t li = 0; li < layers.size(); ++li) {
+    const uint32_t layer = layers[li];
+    const std::string lname = "animation layer '" + objects[layer].name + "' of '" + objects[stack].name + "'";
+    if (PropNumber(layer, "Mute", 0) != 0) {
+      Note("fbx.anim_layer_muted", lname + " is muted; skipped");
+      continue;
+    }
+    const double weight = PropNumber(layer, "Weight", 100.0);
+    if (li > 0 && std::fabs(weight - 100.0) > 1e-3) {
+      Note("fbx.anim_layer_weight", lname + " has weight " + std::to_string(weight) +
+                                        "%; only full-weight layers are blended, skipped");
+      continue;
+    }
+    if (li > 0) {
+      // an animated layer weight cannot be blended either
+      bool animated_weight = false;
+      for (uint32_t k : children[layer]) {
+        const Connection& c = connections[k];
+        if (objects[c.child].cls == "AnimationCurveNode" && c.prop == "Weight") animated_weight = true;
+      }
+      if (animated_weight) {
+        Note("fbx.anim_layer_weight", lname + " has an animated weight; skipped");
+        continue;
+      }
+    }
+    const int mode = SatInt32(PropNumber(layer, "BlendMode", 0));
+    const bool additive = li > 0 && mode == 0;  // the bottom layer replaces the static values
+    if (li > 0 && mode != 0 && mode != 1 && mode != 2)
+      Note("fbx.anim_layer_blend", lname + " has an unknown blend mode; treated as override");
+    const bool compose_rotation = PropNumber(layer, "RotationAccumulationMode", 0) == 0;
+    const bool compose_scale = PropNumber(layer, "ScaleAccumulationMode", 0) == 0;
+    if (!LayerProps(layer, int(li), additive, compose_rotation, compose_scale, out, err)) return false;
+  }
+  return true;
+}
+
+bool Scene::LayerProps(uint32_t layer, int index, bool additive, bool compose_rotation, bool compose_scale,
+                       std::vector<AnimProp>* out, std::string* err) {
+  for (uint32_t cn : Sources(layer, "AnimationCurveNode")) {
     // destination property (OP connection from the curve node)
     for (uint32_t k : parents[cn]) {
       const Connection& c = connections[k];
@@ -632,6 +710,10 @@ bool Scene::Animation(uint32_t stack, std::vector<AnimProp>* out, std::string* e
       AnimProp a;
       a.object = c.parent;
       a.prop = std::string(c.prop);
+      a.layer = index;
+      a.additive = additive;
+      a.compose_rotation = compose_rotation;
+      a.compose_scale = compose_scale;
       static const char* kComp[3][3] = {{"d|X", "d|Y", "d|Z"}, {"d|R", "d|G", "d|B"}, {"", "", ""}};
       // single-channel nodes (d|DeformPercent, d|Visibility, ...) use slot 0
       int slot = 0;
@@ -818,8 +900,8 @@ bool Scene::ReadMesh(uint32_t geometry, MeshGeom* out, std::string* err) const {
     for (auto& f : found) all->push_back(f.second);
   };
   std::vector<uint32_t> els;
-  LayerData normals, colors;
-  std::vector<LayerData> uvs;
+  LayerData normals;
+  std::vector<LayerData> uvs, colors;
   element("LayerElementNormal", &els);
   if (!els.empty() && !ReadLayer(g, "normals", "Normals", "NormalsIndex", 3, els[0], corner_vertex,
                                  corner_face, np, nfaces, &normals, err))
@@ -832,9 +914,12 @@ bool Scene::ReadMesh(uint32_t geometry, MeshGeom* out, std::string* err) const {
     if (!uv.indices.empty()) uvs.push_back(std::move(uv));
   }
   element("LayerElementColor", &els);
-  if (!els.empty() && !ReadLayer(g, "colors", "Colors", "ColorIndex", 4, els[0], corner_vertex,
-                                 corner_face, np, nfaces, &colors, err))
-    return false;
+  for (uint32_t e : els) {
+    LayerData col;
+    if (!ReadLayer(g, "colors", "Colors", "ColorIndex", 4, e, corner_vertex, corner_face, np, nfaces, &col, err))
+      return false;
+    if (!col.indices.empty()) colors.push_back(std::move(col));
+  }
   // materials per polygon
   std::vector<int64_t> mats;
   bool all_same = false;
@@ -848,17 +933,22 @@ bool Scene::ReadMesh(uint32_t geometry, MeshGeom* out, std::string* err) const {
   // emit faces of >= 3 vertices
   auto keep = [&](const LayerData& l) { return !l.indices.empty() && l.indices.size() == corners; };
   out->has_normals = keep(normals);
-  out->has_colors = keep(colors);
   if (out->has_normals) {
     out->normals.values = std::move(normals.values);
     out->normals.width = 3;
     out->normals.name = normals.name;
   }
-  if (out->has_colors) {
-    out->colors.values = std::move(colors.values);
-    out->colors.width = 4;
-    out->colors.name = colors.name;
-  }
+  std::vector<const std::vector<int32_t>*> color_src;
+  for (auto& col : colors)
+    if (keep(col)) {
+      LayerData l;
+      l.values = std::move(col.values);
+      l.width = 4;
+      l.name = col.name;
+      l.indices.reserve(corners);
+      out->colors.push_back(std::move(l));
+      color_src.push_back(&col.indices);
+    }
   for (auto& uv : uvs)
     if (keep(uv)) {
       LayerData l;
@@ -878,7 +968,7 @@ bool Scene::ReadMesh(uint32_t geometry, MeshGeom* out, std::string* err) const {
     for (size_t c = b; c < e; ++c) {
       out->indices.push_back(corner_vertex[c]);
       if (out->has_normals) out->normals.indices.push_back(normals.indices[c]);
-      if (out->has_colors) out->colors.indices.push_back(colors.indices[c]);
+      for (size_t u = 0; u < color_src.size(); ++u) out->colors[u].indices.push_back((*color_src[u])[c]);
       for (size_t u = 0; u < uv_src.size(); ++u) out->uvs[u].indices.push_back((*uv_src[u])[c]);
     }
     int32_t m = -1;
