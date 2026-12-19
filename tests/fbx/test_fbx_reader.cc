@@ -464,6 +464,59 @@ void Robustness(int mutations) {
     const std::string old = "FBXHeaderExtension: {\nFBXVersion: 5800\n}\n";
     REQUIRE(!Survives(std::vector<uint8_t>(old.begin(), old.end())));
   }
+  // Hostile values on the new paths: cameras/lights with absurd or
+  // non-finite properties, layers with odd weights/modes, 6.x self- and
+  // dangling connections, a shared geometry on a parenting cycle.
+  {
+    const char* head = "FBXHeaderExtension: {\nFBXVersion: 7400\n}\n";
+    const std::string tri =
+        "Geometry: 1, \"Geometry::g\", \"Mesh\" {\nVertices: *9 { a: 0,0,0,1,0,0,0,1,0 }\n"
+        "PolygonVertexIndex: *3 { a: 0,1,-3 }\n}\n";
+    const std::vector<std::string> hostile = {
+        std::string(head) + "Objects: {\nModel: 2, \"Model::c\", \"Camera\" {\n}\n"
+            "NodeAttribute: 3, \"NodeAttribute::c\", \"Camera\" {\nProperties70: {\n"
+            "P: \"FilmWidth\", \"double\", \"Number\", \"\",1e308\nP: \"FilmHeight\", \"double\", \"Number\", \"\",-1\n"
+            "P: \"AspectRatioMode\", \"enum\", \"\", \"\",4\nP: \"AspectWidth\", \"double\", \"Number\", \"\",1e308\n"
+            "P: \"AspectHeight\", \"double\", \"Number\", \"\",1e308\nP: \"GateFit\", \"enum\", \"\", \"\",99\n"
+            "P: \"CameraProjectionType\", \"enum\", \"\", \"\",1\nP: \"OrthoZoom\", \"double\", \"Number\", \"\",-5\n"
+            "P: \"NearPlane\", \"double\", \"Number\", \"\",1e308\nP: \"FarPlane\", \"double\", \"Number\", \"\",-1\n"
+            "}\n}\n}\nConnections: {\nC: \"OO\",2,0\nC: \"OO\",3,2\n}\n",
+        std::string(head) + "Objects: {\nModel: 2, \"Model::l\", \"Light\" {\n}\n"
+            "NodeAttribute: 3, \"NodeAttribute::l\", \"Light\" {\nProperties70: {\n"
+            "P: \"LightType\", \"enum\", \"\", \"\",2\nP: \"OuterAngle\", \"Number\", \"\", \"A\",1e308\n"
+            "P: \"InnerAngle\", \"Number\", \"\", \"A\",-7\nP: \"Intensity\", \"Number\", \"\", \"A\",-1e308\n"
+            "P: \"Color\", \"Color\", \"\", \"A\",1e308,-1,0\n}\n}\n}\nConnections: {\nC: \"OO\",2,0\nC: \"OO\",3,2\n}\n",
+        std::string(head) + "Objects: {\n" + tri + "Model: 2, \"Model::a\", \"Mesh\" {\n}\nModel: 4, \"Model::b\", \"Mesh\" {\n}\n"
+            "AnimationStack: 5, \"AnimStack::s\", \"\" {\nProperties70: {\nP: \"LocalStart\", \"KTime\", \"Time\", \"\",0\n"
+            "P: \"LocalStop\", \"KTime\", \"Time\", \"\",46186158000\n}\n}\n"
+            "AnimationLayer: 6, \"AnimLayer::x\", \"\" {\n}\nAnimationLayer: 7, \"AnimLayer::y\", \"\" {\nProperties70: {\n"
+            "P: \"BlendMode\", \"enum\", \"\", \"\",77\nP: \"Weight\", \"Number\", \"\", \"A\",100\n}\n}\n"
+            "AnimationCurveNode: 8, \"AnimCurveNode::R\", \"\" {\n}\nAnimationStack: 9, \"AnimStack::t\", \"\" {\n}\n}\n"
+            "Connections: {\nC: \"OO\",1,2\nC: \"OO\",1,4\nC: \"OO\",2,4\nC: \"OO\",4,2\nC: \"OO\",6,5\nC: \"OO\",7,5\n"
+            "C: \"OO\",8,7\nC: \"OP\",8,2, \"Lcl Rotation\"\nC: \"OP\",8,4, \"Lcl Scaling\"\n}\n",
+        "FBXHeaderExtension: {\nFBXVersion: 6100\n}\nObjects: {\nModel: \"Model::m\", \"Mesh\" {\n"
+            "Vertices: 0,0,0,1,0,0,0,1,0\nPolygonVertexIndex: 0,1,-3\n}\nModel: \"Model::m\", \"Camera\" {\n}\n"
+            "Deformer: \"Deformer::s\", \"Skin\" {\n}\nModel: \"Model::Scene\", \"Null\" {\n}\n}\n"
+            "Connections: {\nConnect: \"OO\", \"Model::m\", \"Model::m\"\nConnect: \"OO\", \"Model::x\", \"Model::Scene\"\n"
+            "Connect: \"OO\", \"Deformer::s\", \"Model::m\"\nConnect: \"OP\", \"Model::m\"\nConnect: \"QQ\", 1, 2\n}\n",
+    };
+    for (const std::string& h : hostile) {
+      std::vector<uint8_t> v(h.begin(), h.end());
+      REQUIRE(Survives(v));
+      std::string err;
+      auto l = Load("hostile.fbx", v, tydra::import_asset::Options(), &err);
+      REQUIRE(l);
+      for (const auto& p : l->prims())
+        for (const char* a : {"horizontalAperture", "verticalAperture", "focalLength", "inputs:intensity",
+                              "inputs:shaping:cone:angle", "inputs:shaping:cone:softness"})
+          if (const Value* x = p.property_value(a))
+            REQUIRE(x->as_float() && std::isfinite(*x->as_float()) && *x->as_float() >= 0);
+      for (size_t n = 0; n < v.size(); n += 7) {
+        std::vector<uint8_t> t(v.begin(), v.begin() + long(n));
+        Survives(t);
+      }
+    }
+  }
   // Truncation at many offsets and random corruption of every fixture.
   size_t loaded = 0, failed = 0;
   for (const char* name : {"../obj-skel/rig.fbx", "../obj-skel/rig_blend.fbx", "textured.fbx", "multimat.fbx",
