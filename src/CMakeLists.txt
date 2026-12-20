@@ -388,6 +388,15 @@ if(LIGHTUSD_WITH_USDOBJ)
             reader/fbx/fbx-parse.cc reader/fbx/fbx-scene.cc)
         target_compile_definitions(lightusd_core PUBLIC LIGHTUSD_WITH_USDFBX)
     endif()
+    # Maya ASCII/Binary layers (usdMaya): the standalone C11 mayaio reader
+    # (reader/maya, libc only) plus the USD authoring in maya-reader.cc.
+    option(LIGHTUSD_WITH_USDMAYA "Import Maya .ma/.mb layers (usdMaya)" ON)
+    if(LIGHTUSD_WITH_USDMAYA)
+        set(LIGHTUSD_MAYAIO_SOURCES reader/maya/maya-scene.c reader/maya/maya-ascii.c
+            reader/maya/maya-binary.c reader/maya/maya-mesh.c)
+        target_sources(lightusd_core PRIVATE reader/maya-reader.cc ${LIGHTUSD_MAYAIO_SOURCES})
+        target_compile_definitions(lightusd_core PUBLIC LIGHTUSD_WITH_USDMAYA)
+    endif()
     # glTF / GLB layers through tinygltf v3 (MIT, C11; no file I/O or image
     # decoding of its own).
     option(LIGHTUSD_WITH_GLTF "Import glTF/GLB layers using tinygltf" ON)
@@ -1673,6 +1682,23 @@ if(LIGHTUSD_BUILD_TESTS)
             add_test(NAME core_test_fbx_reader
                 COMMAND test_fbx_reader ${CMAKE_CURRENT_SOURCE_DIR}/../tests/fbx 400)
             set_tests_properties(core_test_fbx_reader PROPERTIES LABELS "fbx" TIMEOUT 300)
+        endif()
+        if(LIGHTUSD_WITH_USDMAYA)
+            # usdMaya: fixture imports (.ma/.mb) + truncation/corruption robustness.
+            add_executable(test_maya_reader ../tests/maya/test_maya_reader.cc)
+            target_include_directories(test_maya_reader PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+            target_link_libraries(test_maya_reader PRIVATE lightusd_core)
+            add_test(NAME core_test_maya_reader
+                COMMAND test_maya_reader ${CMAKE_CURRENT_SOURCE_DIR}/../tests/maya 400)
+            set_tests_properties(core_test_maya_reader PROPERTIES LABELS "maya" TIMEOUT 300)
+            # mayaio stays dependency-free strict C11 (reusable outside LightUSD).
+            add_library(mayaio_c11_check OBJECT ${LIGHTUSD_MAYAIO_SOURCES})
+            set_target_properties(mayaio_c11_check PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON
+                C_EXTENSIONS OFF)
+            if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+                target_compile_options(mayaio_c11_check PRIVATE -Wall -Wextra -pedantic -Werror)
+            endif()
+            add_dependencies(test_maya_reader mayaio_c11_check)
         endif()
         if(LIGHTUSD_WITH_TYDRA)
         # OBJ subdivision tags vs OpenSubdiv (skipped unless OSD_ROOT is set).

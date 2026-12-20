@@ -101,7 +101,7 @@ int main() {
     // format 6 is not a format (4 is glTF, 5 is FBX)
     lightusd_import_options reserved;
     lightusd_import_options_init(&reserved);
-    reserved.format = 6;
+    reserved.format = 7;  // 6 is Maya
     FBX_REQUIRE(lightusd_import_memory(bin, sizeof(bin), "", &reserved, &fs) == LIGHTUSD_ERR_INVALID_ARG);
 #undef FBX_REQUIRE
   }

@@ -11,6 +11,9 @@
 #if defined(LIGHTUSD_WITH_USDFBX)
 #include "reader/fbx-reader.hh"
 #endif
+#if defined(LIGHTUSD_WITH_USDMAYA)
+#include "reader/maya-reader.hh"
+#endif
 #if defined(LIGHTUSD_WITH_GLTF)
 #include "reader/gltf-reader.hh"
 #endif
@@ -135,6 +138,17 @@ bool IsGLTFKey(const std::string& key) {
 bool IsFBXIdentifier(const std::string& key) {
   std::string package, entry;
   return EndsWithNoCase(AssetResolver::ParsePackagePath(key, &package, &entry) ? entry : key, ".fbx");
+}
+#endif
+#if defined(LIGHTUSD_WITH_USDMAYA)
+bool IsMayaIdentifier(const std::string& key) {
+  std::string package, entry;
+  return IsMayaExtension(AssetResolver::ParsePackagePath(key, &package, &entry) ? entry : key);
+}
+tydra::import_asset::Options MayaOptions(const LayerLoadOptions& options) {
+  auto maya = OBJOptions(options);
+  maya.format = "maya";
+  return maya;
 }
 #endif
 
@@ -527,6 +541,10 @@ std::shared_ptr<Layer> LoadLayerFromFileUnstamped(
 #if defined(LIGHTUSD_WITH_USDFBX)
   if (ext == "fbx")
     return LoadFBXLayerFromFile(resolved_path, OBJOptions(options), warn, err);
+#endif
+#if defined(LIGHTUSD_WITH_USDMAYA)
+  if (ext == "ma" || ext == "mb")
+    return LoadMayaLayerFromFile(resolved_path, MayaOptions(options), warn, err);
 #endif
 
   // `.usd` is ambiguous (USDA text OR crate binary). Disambiguate by the crate
@@ -1173,6 +1191,10 @@ std::shared_ptr<Layer> LoadLayerFromMemory(const std::string &key,
   if (IsFBXIdentifier(key))
     return LoadFBXLayerFromMemory(key, data, size, OBJOptions(options), warn, err);
 #endif
+#if defined(LIGHTUSD_WITH_USDMAYA)
+  if (IsMayaIdentifier(key))
+    return LoadMayaLayerFromMemory(key, data, size, MayaOptions(options), warn, err);
+#endif
 #if defined(LIGHTUSD_WITH_GLTF)
   if (IsGLTFKey(key) || IsGLBData(data, size))
     return LoadGLTFLayerFromMemory(key, data, size, GLTFOptions(options), warn, err);
@@ -1204,6 +1226,11 @@ std::shared_ptr<Layer> LoadLayerFromMemoryOwned(const std::string &key,
 #endif
 #if defined(LIGHTUSD_WITH_USDFBX)
   if (IsFBXIdentifier(key))
+    return LoadLayerFromMemory(key, reinterpret_cast<const uint8_t*>(data.data()),
+                                data.size(), warn, err, options);
+#endif
+#if defined(LIGHTUSD_WITH_USDMAYA)
+  if (IsMayaIdentifier(key))
     return LoadLayerFromMemory(key, reinterpret_cast<const uint8_t*>(data.data()),
                                 data.size(), warn, err, options);
 #endif
