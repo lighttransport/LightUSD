@@ -25,9 +25,15 @@ if(NOT TARGET lightusd_gpu_rt_common)
     set(LIGHTUSD_GPU_RT_KERNEL_TXT ${LIGHTUSD_GPU_RT_VIEW_DIR}/raytracer_kernel_src.txt)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
                  ${LIGHTUSD_GPU_RT_KERNEL_TXT})
+    set(LIGHTUSD_GPU_RT_SUBD_HDR
+        ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_subd_kernel.h)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                 ${LIGHTUSD_GPU_RT_SUBD_HDR})
     file(READ ${LIGHTUSD_GPU_RT_KERNEL_TXT} LIGHTUSD_GPU_RT_KERNEL_CONTENT)
+    file(READ ${LIGHTUSD_GPU_RT_SUBD_HDR} LIGHTUSD_GPU_RT_SUBD_CONTENT)
     file(WRITE ${LIGHTUSD_GPU_RT_KERNEL_DIR}/raytracer_kernel.inc
-      "const char* kKernelSrc = R\"CUDA(${LIGHTUSD_GPU_RT_KERNEL_CONTENT})CUDA\";\n")
+      "const char* kKernelSrc = R\"CUDA(${LIGHTUSD_GPU_RT_KERNEL_CONTENT})CUDA\";\n"
+      "const char* kSubdKernelHdr = R\"SUBD(${LIGHTUSD_GPU_RT_SUBD_CONTENT})SUBD\";\n")
   endif()
 
   include(${PROJECT_SOURCE_DIR}/cmake/lightusd-ptex.cmake)
@@ -41,6 +47,8 @@ if(NOT TARGET lightusd_gpu_rt_common)
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/displacement_bake.cc
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/rt_bvh.cc
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/rt_scene_build.cc
+    ${LIGHTUSD_GPU_RT_VIEW_DIR}/subd_words.cc
+    ${LIGHTUSD_GPU_RT_VIEW_DIR}/ribbon_curves.cc
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/cuda/cuda_raytracer.cc
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/hip/hip_raytracer.cc
     ${LIGHTUSD_GPU_RT_COMMON_DIR}/light3d/math.cpp

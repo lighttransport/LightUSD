@@ -20,6 +20,8 @@
 #include "lightrt_mtlx_bridge.hh"
 #include "ptex_atlas.hh"
 #include "log.hh"
+#include "ribbon_curves.hh"
+#include "subd_words.hh"
 #include "texture_tools.hh"
 #include "lightrt_c_gsplat.h"
 #include "tydra/gsplat-tracer.hh"
@@ -180,12 +182,17 @@ struct MeshBuild {
   float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
   std::vector<float> instO2W;   // 12 floats/placement (1 for non-instanced)
   std::vector<float> instTint;  // 4 floats/placement (rgba)
+  // --subd-direct: the BLAS is built over the patch sub-rectangle boxes
+  // (leaf refs are box indices) and the triangles stay in mesh order.
+  bool subd = false;
+  std::vector<uint32_t> subdWords;  // subd_words.hh layout
+  std::vector<uint32_t> subdBoxes;  // (patch, rect code) per box, BVH leaf order
 };
 
 // Flatten one mesh into local-space leaf-order triangle SoA + per-prototype BLAS.
 // Pure (reads scene/mesh only), so it runs in parallel across meshes.
 MeshBuild BuildOneMesh(const DrawScene& scene, const DrawMeshCPU& m,
-                       float displacementScale) {
+                       float displacementScale, bool subdDirect) {
   MeshBuild mb;
   if (m.vertices.empty() || m.indices.empty()) return mb;
   const bool instanced = m.instanceCount() > 0;
@@ -431,15 +438,53 @@ MeshBuild BuildOneMesh(const DrawScene& scene, const DrawMeshCPU& m,
   }
   std::vector<int> bidx(ltc);
   for (size_t i = 0; i < ltc; ++i) bidx[i] = static_cast<int>(i);
-  mb.blas.reserve(ltc * 2);
+  // --subd-direct: a BVH over the patch boxes (each box given to the builder
+  // as the degenerate triangle (min, max, min), whose bounds are the box);
+  // the triangles keep mesh order, which the cage map indexes.
+  SubdWordsBuild subdBuild;
+  if ((subdDirect && !m.subd.empty()) || !m.ribbon.empty()) {
+    std::string why;
+    const bool packed = !m.ribbon.empty() ? BuildRibbonWords(m.ribbon, ltc, &subdBuild, &why)
+                                          : BuildSubdWords(m.subd, ltc, &subdBuild, &why);
+    if (packed) {
+      const size_t nb = subdBuild.boxCount;
+      std::vector<float> boxTris(nb * 9), boxCent(nb * 3);
+      for (size_t b = 0; b < nb; ++b) {
+        const float* bx = &subdBuild.aabbs[b * 6];
+        for (int k = 0; k < 3; ++k) {
+          boxTris[b * 9 + k] = bx[k];
+          boxTris[b * 9 + 3 + k] = bx[3 + k];
+          boxTris[b * 9 + 6 + k] = bx[k];
+          boxCent[b * 3 + k] = 0.5f * (bx[k] + bx[3 + k]);
+          mb.lo[k] = std::min(mb.lo[k], bx[k]);
+          mb.hi[k] = std::max(mb.hi[k], bx[3 + k]);
+        }
+      }
+      std::vector<int> boxIdx(nb);
+      for (size_t b = 0; b < nb; ++b) boxIdx[b] = static_cast<int>(b);
+      mb.blas.reserve(nb * 2);
+      BuildBvhSah(mb.blas, boxIdx, 0, static_cast<int>(nb), boxCent, boxTris);
+      const uint32_t primOff = subdBuild.words[2];
+      mb.subdBoxes.reserve(nb * 2);
+      for (int b : boxIdx) {
+        mb.subdBoxes.push_back(subdBuild.words[primOff + uint32_t(b) * 2u]);
+        mb.subdBoxes.push_back(subdBuild.words[primOff + uint32_t(b) * 2u + 1u]);
+      }
+      mb.subdWords = std::move(subdBuild.words);
+      mb.subd = true;
+    } else {
+      fprintf(stderr, "[lusdview] --subd-direct: %s; tracing the control cage\n", why.c_str());
+    }
+  }
+  if (!mb.subd) mb.blas.reserve(ltc * 2);
   // Binned-SAH BLAS by default (fewer node visits per ray; ~11% faster
   // bubblegum on the D3D12 wavefront tracer). LUSDVIEW_BVH_MEDIAN=1 keeps the
   // median split. Traversal stacks are bounded (32 entries for TLAS + BLAS in
   // the wavefront kernels), so a SAH tree deeper than max(24, median depth)
   // is rebuilt with the median split.
   static const bool kMedian = std::getenv("LUSDVIEW_BVH_MEDIAN") != nullptr;
-  bool built = false;
-  if (!kMedian) {
+  bool built = mb.subd;
+  if (!kMedian && !built) {
     const size_t base = mb.blas.size();
     const int root = BuildBvhSah(mb.blas, bidx, 0, static_cast<int>(ltc), cent, lt);
     int maxDepth = 0;
@@ -1500,10 +1545,38 @@ size_t RtProxyTriangleLimit() {
 
 }  // namespace
 
+std::vector<DrawMeshCPU> BuildRibbonProxyMeshes(const DrawScene& scene) {
+  std::vector<DrawMeshCPU> proxies;
+  for (const DrawCurvesCPU& src : scene.curves) {
+    RibbonSegments rs;
+    if (!BuildRibbonSegments(src, &rs)) continue;
+    DrawMeshCPU mesh;
+    InitProxyMesh(src.name, src.absPath, src.purpose, src.materialId, &mesh);
+    const size_t nseg = rs.seg.size() / 11;
+    mesh.vertices.reserve(nseg * 3);
+    mesh.indices.reserve(nseg * 3);
+    for (size_t k = 0; k < nseg; ++k) {
+      const float* s = &rs.seg[k * 11];
+      // The segment's control polygon carries its attributes; its normal is
+      // only a placeholder (the tracer shades the ribbon).
+      float n[3] = {0.0f, 0.0f, 1.0f};
+      const uint32_t base = static_cast<uint32_t>(mesh.vertices.size());
+      for (int j = 0; j < 3; ++j)
+        AddProxyVertex(s + 3 * j, n, &rs.color[k * 3], rs.opacity[k], &mesh);
+      mesh.indices.insert(mesh.indices.end(), {base, base + 1, base + 2});
+    }
+    mesh.submeshes[0].indexCount = static_cast<uint32_t>(mesh.indices.size());
+    mesh.ribbon.seg = std::move(rs.seg);
+    proxies.push_back(std::move(mesh));
+  }
+  return proxies;
+}
+
 std::vector<DrawMeshCPU> BuildNonMeshRtProxyMeshes(const DrawScene& scene,
                                                   bool compact,
                                                   size_t maxTriangles, bool tessellateAnalytic,
-                                                  bool skipGaussianPoints) {
+                                                  bool skipGaussianPoints,
+                                                  bool skipRibbonCurves) {
   std::vector<DrawMeshCPU> proxies;
   proxies.reserve(scene.points.size() + scene.curves.size());
   const size_t proxyTriangleLimit = RtProxyTriangleLimit();
@@ -1708,6 +1781,7 @@ std::vector<DrawMeshCPU> BuildNonMeshRtProxyMeshes(const DrawScene& scene,
   }
 
   for (const DrawCurvesCPU& src : scene.curves) {
+    if (skipRibbonCurves && src.hasControl()) continue;
     DrawMeshCPU mesh;
     InitProxyMesh(src.name, src.absPath, src.purpose, src.materialId, &mesh);
     auto flush = [&]() {
@@ -1834,7 +1908,8 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
                     size_t textureBudgetBytes,
                     const std::vector<uint8_t>* meshVisible,
                     uint32_t purposeVisibleMask, bool nativePointCarriers,
-                    bool skipGaussianPoints, bool wideTexels) {
+                    bool skipGaussianPoints, bool wideTexels, bool subdDirect,
+                    bool ribbonCurves) {
   if (refitOut) {
     refitOut->valid = false;
     refitOut->meshes.clear();
@@ -1990,6 +2065,7 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
   // locations and width while keeping host/GPU residency bounded.
   if (compactCarriers && out->pointCenters.size() / 3 < compactPointBudget) {
     for (const DrawCurvesCPU& src : scene.curves) {
+      if (ribbonCurves && src.hasControl()) continue;
       const size_t n = src.points.size() / 3;
       for (size_t i = 0; i < n && out->pointCenters.size() / 3 < compactPointBudget; ++i) {
         float center[3];
@@ -2099,7 +2175,16 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
     nonMeshProxies = BuildNonMeshRtProxyMeshes(scene, !nativePointCarriers,
                                               nativePointCarriers ? 0 : maxTris,
                                               !nativePointCarriers,
-                                              skipGaussianPoints);
+                                              skipGaussianPoints, ribbonCurves);
+  if (ribbonCurves) {
+    std::vector<DrawMeshCPU> ribbons = BuildRibbonProxyMeshes(scene);
+    size_t nseg = 0;
+    for (DrawMeshCPU& r : ribbons) {
+      nseg += r.ribbon.segments();
+      nonMeshProxies.push_back(std::move(r));
+    }
+    if (nseg) LOGI("RT geometry: %zu analytic ribbon segments (--ribbon-curves)", nseg);
+  }
   if (compactNonMeshProxies) {
     LOGI("RT geometry: compact analytic point/curve carriers enabled "
          "(sample budget=%zu, max-tris=%zu)", compactPointBudget, maxTris);
@@ -2203,7 +2288,7 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
     const size_t count = std::min(buildBatchMeshes, sourceMeshes.size() - first);
     std::vector<MeshBuild> mbs(count);
     ParallelForEach(count, [&](size_t i) {
-      mbs[i] = BuildOneMesh(scene, *sourceMeshes[first + i], displacementScale);
+      mbs[i] = BuildOneMesh(scene, *sourceMeshes[first + i], displacementScale, subdDirect);
       tickBuild();
     });
     for (size_t local = 0; local < count && !out->truncated; ++local) {
@@ -2259,8 +2344,28 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
     }
     AppendMove(out->face, mb.face);
     AppendMove(out->domj, mb.domj);
+    // --subd-direct leaves address the scene's patch boxes, tagged
+    // kSubdLeafBase (the kernel's LU_SUBD_LEAF_BASE).
+    size_t leafOff = triOff;
+    if (mb.subd) {
+      const size_t boxOff = out->subdBoxes.size() / 4;
+      const uint32_t wordOff = static_cast<uint32_t>(out->subdWords.size());
+      out->subdMeshes.push_back(static_cast<uint32_t>(triOff));
+      out->subdMeshes.push_back(static_cast<uint32_t>(triOff + mbTriCount));
+      out->subdMeshes.push_back(wordOff);
+      out->subdMeshes.push_back(0u);
+      for (size_t b = 0; b + 1 < mb.subdBoxes.size(); b += 2) {
+        out->subdBoxes.push_back(wordOff);
+        out->subdBoxes.push_back(mb.subdBoxes[b]);
+        out->subdBoxes.push_back(mb.subdBoxes[b + 1]);
+        out->subdBoxes.push_back(static_cast<uint32_t>(triOff));
+      }
+      AppendMove(out->subdWords, mb.subdWords);
+      std::vector<uint32_t>().swap(mb.subdBoxes);
+      leafOff = kSubdLeafBase + boxOff;
+    }
     for (Node nd : mb.blas) {
-      if (nd.count > 0) nd.left += static_cast<int>(triOff);
+      if (nd.count > 0) nd.left += static_cast<int>(leafOff);
       else { nd.left += static_cast<int>(nodeOff); nd.right += static_cast<int>(nodeOff); }
       out->blas.push_back(nd);
     }
@@ -2561,7 +2666,9 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
           *out, &out->lightParams[i * kRtLightParamFloats]);
   }
   AppendEnvironmentProposalTable(*out);
-  if (recordRefit) refitOut->valid = true;
+  // Refit recomputes BLAS leaf bounds from triangles; patch-box leaves have
+  // none.
+  if (recordRefit && out->subdMeshes.empty()) refitOut->valid = true;
   return true;
 }
 

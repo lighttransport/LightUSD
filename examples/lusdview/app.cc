@@ -3409,6 +3409,16 @@ void App::drainProgressiveLoad() {
     metadata.points = source.points;
     metadata.vertexCounts = source.vertexCounts;
     metadata.widths = source.widths;
+    // --ribbon-curves: the ray tracers build analytic ribbons from these.
+    metadata.ctrlCounts = source.ctrlCounts;
+    metadata.ctrlPoints = source.ctrlPoints;
+    metadata.ctrlWidths = source.ctrlWidths;
+    metadata.ctrlColors = source.ctrlColors;
+    metadata.ctrlType = source.ctrlType;
+    metadata.ctrlBasis = source.ctrlBasis;
+    metadata.ctrlWrap = source.ctrlWrap;
+    metadata.ctrlWidthsInterp = source.ctrlWidthsInterp;
+    metadata.ctrlColorsInterp = source.ctrlColorsInterp;
     std::memcpy(metadata.world, source.world, sizeof(metadata.world));
     std::memcpy(metadata.aabbMin, source.aabbMin, sizeof(metadata.aabbMin));
     std::memcpy(metadata.aabbMax, source.aabbMax, sizeof(metadata.aabbMax));
@@ -5830,6 +5840,8 @@ bool App::createAndInitRenderer(Backend backend, std::string* err) {
   else if (backend == Backend::Vulkan) {
     renderer_ = CreateVulkanRenderer();
     renderer_->setGsplatKernel(gsplatCycles_, gsplatSrgb_);
+    renderer_->setSubdDirect(loadOpts_.subdDirect);
+    renderer_->setRibbonCurves(loadOpts_.ribbonCurves);
   }
 #endif
 #if defined(HAVE_METAL)
@@ -7647,6 +7659,9 @@ int App::run(const std::string& initialFile, int maxFrames,
     else {
       renderer_ = CreateVulkanRenderer();
       renderer_->setGsplatKernel(gsplatCycles_, gsplatSrgb_);
+      renderer_->setSubdDirect(loadOpts_.subdDirect);
+      renderer_->setRibbonCurves(loadOpts_.ribbonCurves);
+    renderer_->setRibbonCurves(loadOpts_.ribbonCurves);
     }
 #endif
     if (!renderer_) {

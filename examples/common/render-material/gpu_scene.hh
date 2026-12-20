@@ -188,6 +188,41 @@ struct MorphTargetChannelsCPU {
   std::vector<int> channelIds;    // mesh-local channel id per usdWeights entry
 };
 
+// Direct subdivision (lusdview --subd-direct): the limit surface of a
+// catmullClark mesh as bicubic Bezier patches (object space). The mesh's
+// triangles stay the control cage: a patch hit is reported as a hit on the cage
+// triangle of the same face holding the hit's face parameter, so materials,
+// primvars and GeomSubsets work unchanged; position and normal come from the
+// patch.
+struct DrawSubdPatchCPU {
+  uint32_t face{0};           // base face (cage face index)
+  uint16_t subface{0xFFFF};   // corner of a non-quad face, 0xFFFF = quad
+  uint16_t corners{4};        // corner count of the base face
+  float origin[2]{0, 0};      // face parameter = origin + u*du + v*dv
+  float du[2]{1, 0};
+  float dv[2]{0, 1};
+};
+struct DrawSubdCPU {
+  std::vector<float> bezier;             // 48 floats per patch
+  std::vector<uint8_t> transition;       // per patch (lrt_subd crack bits)
+  std::vector<DrawSubdPatchCPU> patches;
+  // Per cage triangle (parallel to indices/3): base face, and the face-corner
+  // slot of each of its 3 vertices packed 8 bits each (slot 0xFF = unknown).
+  std::vector<uint32_t> triFace;
+  std::vector<uint32_t> triSlots;
+  bool empty() const { return patches.empty(); }
+};
+
+// --ribbon-curves: analytic ray-facing ribbons (LightRT tri_rfribbon): one
+// quadratic Bezier segment per proxy triangle (the triangle is the segment's
+// control polygon), 11 floats per segment: p0, p1, p2 (xyz), r0, r1 (half
+// widths at u = 0, 1), in the mesh's space.
+struct DrawRibbonCPU {
+  std::vector<float> seg;
+  bool empty() const { return seg.empty(); }
+  size_t segments() const { return seg.size() / 11; }
+};
+
 struct DrawMeshCPU {
   std::string name;
   std::string absPath;
@@ -273,6 +308,8 @@ struct DrawMeshCPU {
   int influenceTexHeight{0};
   int maxInfluencesPerVertex{0};
   std::vector<uint32_t> indices;  // triangulated, grouped by submesh/material
+  DrawSubdCPU subd;  // --subd-direct patches (empty = none)
+  DrawRibbonCPU ribbon;  // --ribbon-curves proxy (see DrawRibbonCPU)
   // Compact static triangle copy retained after the full CPU vertex/index data
   // is released. Viewport picking decodes these positions and intersects the
   // clicked pixel ray with actual triangles instead of treating the AABB as a
@@ -1443,6 +1480,17 @@ struct DrawCurvesCPU {
   float world[16]{};                    // column-major local-to-world
   float aabbMin[3]{0, 0, 0};
   float aabbMax[3]{0, 0, 0};
+  // --ribbon-curves: the authored (untessellated) BasisCurves, local space,
+  // for analytic ribbon ray tracing. Empty otherwise. type/basis/wrap and
+  // ctrlWidthsInterp use the lightusd_render_curves_info encodings (tydra
+  // CurveType/CurveBasis/CurveWrap/Interpolation).
+  std::vector<uint32_t> ctrlCounts;
+  std::vector<float> ctrlPoints;
+  std::vector<float> ctrlWidths;
+  std::vector<float> ctrlColors;  // displayColor as authored (ctrlColorsInterp)
+  uint8_t ctrlType{1}, ctrlBasis{0}, ctrlWrap{0};
+  uint8_t ctrlWidthsInterp{0}, ctrlColorsInterp{0};
+  bool hasControl() const { return !ctrlCounts.empty() && !ctrlPoints.empty(); }
 };
 
 struct DrawCameraCPU {

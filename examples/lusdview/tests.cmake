@@ -77,6 +77,42 @@ if(LUSDVIEW_REGISTER_TESTS)
   set_tests_properties(lusdview-vk-render PROPERTIES
                        SKIP_RETURN_CODE 77 TIMEOUT 300)
 
+  add_test(
+    NAME lusdview-vk-subd-direct
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>"
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-subd-direct.sh"
+    )
+  set_tests_properties(lusdview-vk-subd-direct PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;vulkan;rt")
+
+  add_test(
+    NAME lusdview-hip-subd-direct
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" SUBD_BACKEND=hip
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-subd-direct.sh"
+    )
+  set_tests_properties(lusdview-hip-subd-direct PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;hip;rt")
+
+  add_test(
+    NAME lusdview-vk-ribbon-curves
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>"
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-ribbon-curves.sh"
+    )
+  set_tests_properties(lusdview-vk-ribbon-curves PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;vulkan;rt")
+
+  add_test(
+    NAME lusdview-hip-ribbon-curves
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" RIBBON_BACKEND=hip
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-ribbon-curves.sh"
+    )
+  set_tests_properties(lusdview-hip-ribbon-curves PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;hip;rt")
+
   if(LUSDR_PYTHON)
     add_test(NAME lusdview-core-mesh-materials
       COMMAND ${LUSDR_PYTHON}

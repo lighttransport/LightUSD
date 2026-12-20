@@ -427,6 +427,12 @@ class Renderer {
   // --gsplat-kernel cycles: trace Gaussian splats with the Blender Cycles
   // kernel (RT backends that support it); srgb = Blender's colour convention.
   virtual void setGsplatKernel(bool /*cycles*/, bool /*srgb*/) {}
+  // --subd-direct: limit-surface patches are traced only by the hardware
+  // ray-query pipeline, so a renderer may accept a one-time blocking compile.
+  virtual void setSubdDirect(bool /*enabled*/) {}
+  // --ribbon-curves: curves with control data (DrawCurvesCPU ctrl*) are traced
+  // as analytic ribbons by ray-query renderers that support it.
+  virtual void setRibbonCurves(bool /*enabled*/) {}
   // Shutter segment the next RT frame renders (app-driven camera/mesh motion
   // blur): normalized centre in [0,1] and width; centre < 0 = whole shutter.
   virtual void setGsplatShutterSegment(float /*center*/, float /*width*/) {}

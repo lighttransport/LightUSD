@@ -182,7 +182,14 @@ class App
 
   // USD composition behavior for subsequent loads (set from CLI/config before
   // run(); payload whitelist is managed internally by recompose).
-  void setLoadOptions(const LoadOptions& o) { loadOpts_ = o; }
+  void setLoadOptions(const LoadOptions& o) {
+    loadOpts_ = o;
+    // Selects the HIP programs, so it must precede their compile (init).
+    if (!hipTracer_.initialized()) {
+      hipTracer_.setSubdDirect(o.subdDirect);
+      hipTracer_.setRibbonCurves(o.ribbonCurves);
+    }
+  }
   const LoadOptions& loadOptions() const { return loadOpts_; }
   void setUploadBudgetMs(double ms) { uploadBudgetMs_ = ms; }
   void setQuitAfterFullUpload(bool on) { quitAfterFullUpload_ = on; }
