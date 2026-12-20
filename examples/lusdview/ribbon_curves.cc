@@ -76,7 +76,10 @@ size_t VaryingCount(uint8_t type, uint8_t wrap, size_t n, size_t spans) {
   return spans + 1;
 }
 
-// Cubic span -> quadratic segments within tol * radius (depth <= 4).
+// Cubic span -> quadratic segments (depth <= 4). The tolerance is the larger
+// of 5% of the radius (silhouette wobble on thick tubes) and 0.2% of the span
+// chord (sub-pixel unless one span fills hundreds of pixels): a radius-only
+// bound splits thin hair strands far below pixel size.
 void SplitToQuadratics(const Span& s, int depth, std::vector<Span>* out) {
   const float* p0 = s.p[0];
   const float* p1 = s.p[1];
@@ -90,7 +93,9 @@ void SplitToQuadratics(const Span& s, int depth, std::vector<Span>* out) {
   }
   const float err = std::sqrt(3.0f) / 36.0f * std::sqrt(third2);
   const float rAvg = 0.25f * (s.w0 + s.w1);
-  const bool accept = err <= 0.02f * std::max(rAvg, 1.0e-5f) || depth >= 4 ||
+  const float tol = std::max(0.05f * std::max(rAvg, 1.0e-5f),
+                             2.0e-3f * std::sqrt(chord2));
+  const bool accept = err <= tol || depth >= 4 ||
                       chord2 <= 1.0e-24f;
   if (accept) {
     // Two quadratics that keep the cubic's end tangents (a = p0 + 3/4

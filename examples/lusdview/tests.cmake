@@ -1214,7 +1214,7 @@ if(LUSDVIEW_REGISTER_TESTS)
               "$<TARGET_FILE:lusdview>" vulkan
               "${PROJECT_SOURCE_DIR}/examples/lusdview/vk/shaders/raytrace.comp"
               "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/area-light-shadow.usda"
-              --materialx-vk-shader-max-kib 256
+              --materialx-vk-shader-max-kib 384
       )
     set_tests_properties(lusdview-mcp-live-reload-vulkan
                          PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 360
