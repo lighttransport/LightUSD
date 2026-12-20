@@ -110,6 +110,9 @@ add_library(lightrt_c STATIC
   ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_c_tri.h
   ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_c_gsplat.c
   ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_c_gsplat.h
+  ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_c_subd.c
+  ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_c_subd.h
+  ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_subd_kernel.h
   ${PROJECT_SOURCE_DIR}/src/external/lightrt/mtlxrender/bsdf.c
   ${PROJECT_SOURCE_DIR}/src/external/lightrt/mtlxrender/certified_bsdf.c
   ${PROJECT_SOURCE_DIR}/src/external/lightrt/mtlxrender/bsdf.h
@@ -176,6 +179,8 @@ add_library(lusdrender_obj OBJECT
   lusdr_mcp.cc
   lusdr_stream.cc
   lusdr_core.cc
+  lusdr_subd.cc
+  lusdr_subd_gpu.cc
   lusdr_lod.cc
   lusdr_scene.cc
   lusdr_rt_lod.cc
@@ -312,6 +317,8 @@ set(LUSDRENDER_CXX_SOURCES
   lusdr_mcp.cc
   lusdr_stream.cc
   lusdr_core.cc
+  lusdr_subd.cc
+  lusdr_subd_gpu.cc
   lusdr_lod.cc
   lusdr_scene.cc
   lusdr_rt_lod.cc
@@ -421,6 +428,25 @@ if(LUSDRENDER_WITH_VULKAN)
   target_compile_definitions(lusdrender_obj PRIVATE HAVE_VULKAN=1)
   target_include_directories(lusdrender_obj PRIVATE ${LIGHTRT_VK_SRC})
 endif()
+
+# -subd direct on HIP / CUDA compiles the vendored lightrt_subd_kernel.h at
+# runtime (hiprtc / nvrtc); embed it as a byte array so device and CPU kernels
+# are the same source.
+set(LUSDR_SUBD_KERNEL_HDR ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_subd_kernel.h)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${LUSDR_SUBD_KERNEL_HDR})
+file(READ ${LUSDR_SUBD_KERNEL_HDR} _lusdr_subd_hex HEX)
+string(LENGTH "${_lusdr_subd_hex}" _lusdr_subd_hexlen)
+math(EXPR _lusdr_subd_len "${_lusdr_subd_hexlen} / 2")
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _lusdr_subd_bytes "${_lusdr_subd_hex}")
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/lusdr_subd_kernel_src.h.tmp
+  "// Generated from src/external/lightrt/lightrt_subd_kernel.h; do not edit.\n"
+  "#pragma once\n#include <cstddef>\n"
+  "static const unsigned char kLusdrSubdKernelSrc[] = {${_lusdr_subd_bytes}};\n"
+  "static const size_t kLusdrSubdKernelSrcSize = ${_lusdr_subd_len};\n")
+configure_file(${CMAKE_CURRENT_BINARY_DIR}/lusdr_subd_kernel_src.h.tmp
+               ${CMAKE_CURRENT_BINARY_DIR}/lusdr_subd_kernel_src.h COPYONLY)
+target_include_directories(lusdrender_obj PRIVATE ${CMAKE_CURRENT_BINARY_DIR}
+    ${PROJECT_SOURCE_DIR}/src/external/hipew)
 
 # --- LightRT HIP/ROCm backend (optional, runtime-loaded via hipew) ----------
 # A GPU compute trace path mirroring the Vulkan one. The trace kernel is compiled
@@ -1326,6 +1352,7 @@ if(LIGHTUSD_BUILD_TESTS)
         shaped-area-lights
         sphere-light-nee
         subdivision-schemes
+        subd-direct
         textureless-dome
         texture-value-modifiers
         texture-value-modifiers-gpu

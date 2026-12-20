@@ -477,41 +477,17 @@ void ComputeVertexLimitNormals(const Topology &topo, const uint32_t *fvi,
   });
 }
 
-Result SnapToLimit(const MeshView &base_mesh, const Options &options,
-                   RefinedMesh *inout, std::string *err) {
-  if (!inout) {
-    return Fail(Result::InvalidArgument, err, "inout RefinedMesh is null.");
+// Closed-form limit positions of every vertex (unreferenced vertices and
+// limit == refined cases copy the source). `dst` must not alias `src`.
+void ComputeVertexLimitPositions(const Topology &topo, const uint32_t *fvi,
+                                 const std::vector<float> &edge_sharp,
+                                 const std::vector<float> &vert_sharp,
+                                 const float *src, const Options &options,
+                                 float *dst) {
+  if (src != dst) {
+    std::memcpy(dst, src, sizeof(float) * 3 * size_t(topo.num_points));
   }
-  if (options.scheme == Scheme::None) {
-    return Fail(Result::UnsupportedScheme, err,
-                "scheme 'none' has no limit surface.");
-  }
-  if (options.level < 1) {
-    return Fail(Result::InvalidArgument, err,
-                "SnapToLimit requires options.level >= 1.");
-  }
-
-  Topology topo;
-  std::vector<uint32_t> fvi;
-  std::vector<float> edge_sharp;
-  std::vector<float> vert_sharp;
-  Result r = BuildFinalLevelState(base_mesh, options, &topo, &fvi,
-                                  &edge_sharp, &vert_sharp, err);
-  if (r != Result::Success) {
-    return r;
-  }
-  if (inout->points.size() != size_t(topo.num_points) * 3) {
-    return Fail(Result::InvalidArgument, err,
-                "RefinedMesh does not match base_mesh refined to "
-                "options.level.");
-  }
-  if (options.scheme == Scheme::Bilinear) {
-    return Result::Success;  // bilinear limit == refined mesh
-  }
-
   const bool loop = (options.scheme == Scheme::Loop);
-  const std::vector<float> src = inout->points;  // snapshot
-  std::vector<float> &dst = inout->points;
 
   ParallelFor(options, topo.num_points, [&](uint32_t v) {
     const uint32_t ebegin = topo.vert_edge_offsets[v];
@@ -567,7 +543,7 @@ Result SnapToLimit(const MeshView &base_mesh, const Options &options,
         const uint32_t f = topo.vert_faces[i];
         const uint32_t begin = topo.face_offsets[f];
         const uint32_t nf = topo.face_offsets[f + 1] - begin;
-        uint32_t k = CornerOfVertex(topo, fvi.data(), f, v);
+        uint32_t k = CornerOfVertex(topo, fvi, f, v);
         k += 2;
         if (k >= nf) {
           k -= nf;
@@ -597,6 +573,44 @@ Result SnapToLimit(const MeshView &base_mesh, const Options &options,
     dst[size_t(v) * 3 + 1] = acc.y;
     dst[size_t(v) * 3 + 2] = acc.z;
   });
+
+}
+
+Result SnapToLimit(const MeshView &base_mesh, const Options &options,
+                   RefinedMesh *inout, std::string *err) {
+  if (!inout) {
+    return Fail(Result::InvalidArgument, err, "inout RefinedMesh is null.");
+  }
+  if (options.scheme == Scheme::None) {
+    return Fail(Result::UnsupportedScheme, err,
+                "scheme 'none' has no limit surface.");
+  }
+  if (options.level < 1) {
+    return Fail(Result::InvalidArgument, err,
+                "SnapToLimit requires options.level >= 1.");
+  }
+
+  Topology topo;
+  std::vector<uint32_t> fvi;
+  std::vector<float> edge_sharp;
+  std::vector<float> vert_sharp;
+  Result r = BuildFinalLevelState(base_mesh, options, &topo, &fvi,
+                                  &edge_sharp, &vert_sharp, err);
+  if (r != Result::Success) {
+    return r;
+  }
+  if (inout->points.size() != size_t(topo.num_points) * 3) {
+    return Fail(Result::InvalidArgument, err,
+                "RefinedMesh does not match base_mesh refined to "
+                "options.level.");
+  }
+  if (options.scheme == Scheme::Bilinear) {
+    return Result::Success;  // bilinear limit == refined mesh
+  }
+
+  const std::vector<float> src = inout->points;  // snapshot
+  ComputeVertexLimitPositions(topo, fvi.data(), edge_sharp, vert_sharp,
+                              src.data(), options, inout->points.data());
 
   return Result::Success;
 }

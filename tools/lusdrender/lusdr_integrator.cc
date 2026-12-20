@@ -16,6 +16,8 @@
 #include <vector>
 
 #include "image-writer.hh"
+#include "lusdr_subd.hh"
+#include "lusdr_subd_gpu.hh"
 #include "lusdr_context.hh"
 #include "lusdr_thread.hh"
 #include "lusdr_gsplat_cycles.hh"
@@ -51,6 +53,9 @@ std::atomic<bool> g_cull_single_sided_back_faces{true};
 
 void SetCullSingleSidedBackFaces(bool cull) {
   g_cull_single_sided_back_faces.store(cull, std::memory_order_relaxed);
+}
+bool CullSingleSidedBackFaces() {
+  return g_cull_single_sided_back_faces.load(std::memory_order_relaxed);
 }
 
 namespace {
@@ -410,9 +415,10 @@ bool AnyVisibleTriangle(lrt_tri_scene *scene, const std::vector<FlatTri> &tris,
       if (test(chunk.scene.get(), chunk.first, std::min(chunk.count, tris.size() - chunk.first)))
         return true;
     }
-    return false;
+    return g_subd_direct_scene && SubdDirectOccluded(tris, ray, purpose_mask);
   }
-  return scene && test(scene, 0, tris.size());
+  if (scene && test(scene, 0, tris.size())) return true;
+  return g_subd_direct_scene && SubdDirectOccluded(tris, ray, purpose_mask);
 }
 
 bool Occluded(lrt_tri_scene *scene, const std::vector<FlatTri> &tris,
@@ -453,6 +459,7 @@ bool Occluded(lrt_tri_scene *scene, const std::vector<FlatTri> &tris,
         return true;
     }
   }
+  if (g_subd_direct_scene && SubdDirectOccluded(tris, ray, purpose_mask)) return true;
   if (direct) {
     if (direct->spheres && lrt_tri_occluded1(direct->spheres.get(), &ray)) return true;
     if (direct->has_round_curves()) {
@@ -2294,13 +2301,19 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
                                    opt.purpose_mask, &hit)
                              : IntersectVisibleTriangles(
                                    scene, tris, ray, opt.purpose_mask, &hit);
-    if (visible &&
+    // -subd direct: a closer limit-surface patch replaces the triangle hit.
+    const bool visible_subd =
+        SubdDirectClosest(tris, ray, opt.purpose_mask,
+                          visible && hit.prim_id != LRT_TRI_NO_HIT, &hit);
+    Vec3 subd_normal{0, 0, 0};
+    const bool subd_hit = visible_subd && SubdDirectHitNormal(hit.prim_id, hit.t, &subd_normal);
+    if ((visible || visible_subd) &&
         hit.prim_id != LRT_TRI_NO_HIT && size_t(hit.prim_id) < tris.size()) {
       // Rebuild the full TriInfo from the slim FlatTri (geometry + purpose) and
       // its material table entry, exactly the record the flat path stored inline
       // before the material was hoisted into flat_mats.
       const FlatTri &ft = tris[size_t(hit.prim_id)];
-      if (depth == 0 && g_centre_attr) {
+      if (depth == 0 && g_centre_attr && !subd_hit) {
         // Barycentrics of the pixel-centre ray on this triangle's plane
         // (Moller-Trumbore without the inside test).
         const Vec3 e1 = Sub(ft.p1, ft.p0), e2 = Sub(ft.p2, ft.p0);
@@ -2317,7 +2330,8 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
       }
       boundary_key.second = ft.mat_id;
       uint32_t mid = ft.mat_id;
-      if (size_t(mid) < mats.size() && Dot(ft.n, ray_dir) > 0.0f) {
+      if (size_t(mid) < mats.size() &&
+          Dot(subd_hit ? subd_normal : ft.n, ray_dir) > 0.0f) {
         const uint32_t back = mats[mid].backface_id;
         if (size_t(back) < mats.size()) mid = back;
       }
@@ -2357,6 +2371,13 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
         if (Length(sn) > 1.0e-12f) hit_tri.n = Normalize(sn);
       }
       hit_shading_normal = hit_tri.n;
+      if (subd_hit) {
+        // Limit-surface normal (authored normals do not apply to a
+        // subdivision surface).
+        hit_tri.n = subd_normal;
+        hit_geometric_normal = subd_normal;
+        hit_shading_normal = subd_normal;
+      }
       if (tri_uvs) {
         const size_t uv_base = size_t(hit.prim_id) * 6;
         if (uv_base + 5 < tri_uvs->size()) {
@@ -4630,6 +4651,12 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
   // Workers pull rows from a shared counter: the object usually covers the
   // middle of the frame, so fixed bands of rows left most threads idle.
   std::atomic<int> next_row{0};
+  // -subd direct on a GPU: trace the plain (non-MSAA, static camera) primary
+  // samples' patch hits in one batch; sample_at's queries pick them up.
+  const bool subd_gpu_primary = g_subd_direct_scene && GetSubdGpu() != SubdGpuBackend::None &&
+                                opt.msaa <= 0 && !(direct && direct->camera_keys.size() > 1) &&
+                                !(direct && direct->gsplat_motion);
+  if (subd_gpu_primary) SubdGpuPrimaryPass(camera, img.width, img.height, spp, opt.stats);
   auto render_rows = [&]() {
     std::vector<std::unique_ptr<lightusd::tydra::MtlxVolumeEvaluator>> volume_evaluators;
     if (volumes) {
@@ -4722,7 +4749,9 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
                     ? IntersectVisibleTriangleChunks(*triangle_chunks, tris, ray,
                                                      opt.purpose_mask, &th)
                     : IntersectVisibleTriangles(scene, tris, ray, opt.purpose_mask, &th);
-            *hit = visible && th.prim_id != LRT_TRI_NO_HIT && size_t(th.prim_id) < tris.size();
+            const bool visible_any = SubdDirectClosest(
+                tris, ray, opt.purpose_mask, visible && th.prim_id != LRT_TRI_NO_HIT, &th);
+            *hit = visible_any && th.prim_id != LRT_TRI_NO_HIT && size_t(th.prim_id) < tris.size();
             if (*hit) *tri_out = th.prim_id;
             *hit_t = *hit ? th.t : 0.0f;
             // On another surface than layer_mat (the centre's): a layer of
@@ -4890,7 +4919,10 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
             PixelJitter(s, spp, &jx, &jy);
             float t = 0.0f;
             bool hit = false;
+            if (subd_gpu_primary)
+              SubdSetPrimarySample((int64_t(y) * img.width + x) * spp + s);
             const Vec3 surf = sample_at(s, jx, jy, &t, &hit);
+            SubdSetPrimarySample(-1);
             // usdrecord clears to (0,0,0,0): with a transparent background a
             // miss adds nothing and the pixel is premultiplied by coverage.
             if (!hit && opt.transparent_background) continue;
@@ -4930,6 +4962,10 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
     for (unsigned t = 0; t < workers; ++t)
       pool.push_back(std::make_unique<StackThread>(render_rows));
     for (auto &th : pool) th->join();
+  }
+  if (subd_gpu_primary) {
+    if (opt.stats) SubdGpuPrimaryReport();
+    SubdGpuPrimaryClear();
   }
   if (materialx_error.load(std::memory_order_relaxed)) {
     std::cerr << "MaterialX surface evaluation failed during rendering.\n";

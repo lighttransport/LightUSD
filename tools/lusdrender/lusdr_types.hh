@@ -864,6 +864,16 @@ struct Options {
   lrt_tri_quality quality{LRT_TRI_BUILD_FAST};
   int threads{0};
   int subdivision_level{0};
+  // -subd direct: trace catmullClark limit surfaces (Bezier patches) on the
+  // flat CPU path instead of refining; -subdIsolation sets the feature-adaptive
+  // isolation depth.
+  bool subd_direct{false};
+  int subd_isolation{4};
+  int subd_crease_isolation{0};  // 0 = subd_isolation
+  // -subd direct with -hip/-cuda/-vk/-vkr: GPU for the patch primary rays
+  // (0 none, 1 HIP, 2 CUDA, 3 Vulkan compute, 4 Vulkan ray query); shading
+  // stays on the CPU path.
+  int subd_gpu{0};
   // Icosphere subdivision level for generated USD Sphere prims (0..6).
   int sphere_subdivisions{4};
   bool openusd_sphere{false};

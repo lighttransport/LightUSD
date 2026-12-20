@@ -50,6 +50,7 @@
 #include "usdVol.hh"
 #include "lusdr_gsplat_cycles.hh"
 #include "lusdr_context.hh"
+#include "lusdr_subd.hh"
 #include "lusdr_generated.hh"
 #include "lusdr_rt_lod.hh"
 #include "lightrt_mtlx_bridge.hh"
@@ -981,7 +982,36 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
   bool have_subdiv_secondary = false;
   bool generated_from_subdivision = false;
   bool analytic = analytic_prim;
-  if (!analytic && g_subdivision_level > 0) {
+  // -subd direct: trace the limit surface; the cage is streamed below with
+  // degenerate BVH geometry (materials/primvars/subsets stay on it).
+  SubdCapture *subd_cap = nullptr;
+  if (!analytic && t_subd_capture && SubdDirectEnabled() &&
+      !(disp_scale != 0.0f && (displacement != 0.0f || displacement_tex_id >= 0))) {
+    std::vector<uint32_t> u_counts(counts.size()), u_indices(indices.size());
+    bool ok = !counts.empty() && !indices.empty();
+    for (size_t i = 0; ok && i < counts.size(); ++i) {
+      ok = counts[i] >= 0;
+      u_counts[i] = ok ? uint32_t(counts[i]) : 0u;
+    }
+    for (size_t i = 0; ok && i < indices.size(); ++i) {
+      ok = indices[i] >= 0 && size_t(indices[i]) < npts;
+      u_indices[i] = ok ? uint32_t(indices[i]) : 0u;
+    }
+    if (ok) {
+      std::vector<float> wp(npts * 3);
+      for (size_t i = 0; i < npts; ++i) {
+        const Vec3 q = TransformPoint(
+            world, Vec3{points[3 * i], points[3 * i + 1], points[3 * i + 2]});
+        wp[3 * i + 0] = q.x;
+        wp[3 * i + 1] = q.y;
+        wp[3 * i + 2] = q.z;
+      }
+      if (BuildSubdCapture(prim, wp, u_counts, u_indices, time, face_mask,
+                           t_subd_capture))
+        subd_cap = t_subd_capture;
+    }
+  }
+  if (!analytic && !subd_cap && g_subdivision_level > 0) {
     lightusd::tydra::MeshFloatAttribute cage_st;
     lightusd::EvalOptions st_eval;
     st_eval.time = lightusd::TimeQuery::Numeric(time);
@@ -1562,10 +1592,24 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
                             *orientation->as_token() == "leftHanded") !=
                            (world_det < 0.0);
   const bool have_mask = face_mask && !face_mask->empty();
+  if (subd_cap) subd_cap->left_handed = left_handed;
   size_t cursor = 0;
   size_t face_idx = 0;
   for (int32_t c : counts) {
     const size_t face = face_idx++;
+    const size_t face_tri_begin = tris->size();
+    struct FaceTriRecord {
+      SubdCapture *cap;
+      size_t face, begin;
+      const TVec *tris;
+      ~FaceTriRecord() {
+        if (!cap || face >= cap->face_first_tri.size()) return;
+        const size_t n = tris->size() - begin;
+        if (n == 0) return;
+        cap->face_first_tri[face] = uint32_t(begin);
+        cap->face_ntri[face] = uint8_t(std::min<size_t>(n, 255));
+      }
+    } face_tri_record{subd_cap, face, face_tri_begin, tris};
     if (c < 3 || cursor + size_t(c) > indices.size()) {
       cursor += size_t(std::max<int32_t>(0, c));
       continue;
@@ -1604,7 +1648,17 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
       // TLAS mode culls purpose-invisible triangles at build time (closest-hit
       // can't filter per-prim like the flat multi-hit path does).
       if (purpose_cull && !visible_for_fit) continue;
-      if (out_indices) {
+      if (subd_cap) {
+        // Traced as patches: degenerate in the triangle BVH (never hit).
+        if (out_indices) {
+          out_indices->push_back(vbase + uint32_t(i0));
+          out_indices->push_back(vbase + uint32_t(i0));
+          out_indices->push_back(vbase + uint32_t(i0));
+        } else {
+          vertices->insert(vertices->end(),
+                           {p0.x, p0.y, p0.z, p0.x, p0.y, p0.z, p0.x, p0.y, p0.z});
+        }
+      } else if (out_indices) {
         out_indices->push_back(vbase + uint32_t(i0));
         out_indices->push_back(vbase + uint32_t(i1));
         out_indices->push_back(vbase + uint32_t(i2));
@@ -7638,7 +7692,14 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
     bool has_back{false};
     bool has_openpbr{false};
     lightusd::tydra::LightRtOpenPBRParams openpbr;
+    SubdCapture subd;  // -subd direct patches (job-local cage triangle ids)
   };
+  // -subd direct applies to the flat (FlatTri) stream only; the instanced
+  // stream keeps tessellating.
+  constexpr bool kFlatStream =
+      std::is_same<typename TVec::value_type, FlatTri>::value;
+  const bool capture_subd = kFlatStream && SubdDirectEnabled();
+  if (capture_subd && out_tris->empty()) SubdAccumReset();
   const unsigned nthreads =
       std::min<unsigned>(WorkerThreadCount(threads),
                          jobs.empty() ? 1u : unsigned(jobs.size()));
@@ -7724,6 +7785,10 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
             const MeshJobCore &job = jobs[i];
             R &r = results[i];
             uint32_t jvb = 0;  // job-local vertex base (indices rebased at concat)
+            struct CaptureScope {
+              explicit CaptureScope(SubdCapture *c) { t_subd_capture = c; }
+              ~CaptureScope() { t_subd_capture = nullptr; }
+            } capture_scope(capture_subd ? &r.subd : nullptr);
             AddRTPreviewMeshCore(
                 job.prim, stage, &blend_weights, job.world, job.purpose,
                 purpose_mask, time,
@@ -7846,6 +7911,7 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
             for (auto &ts : r.t) ts.mat_id = mid;
           }
         }
+        if (capture_subd && r.subd.active) SubdAccumAppend(&r.subd, out_tris->size());
         out_tris->insert(out_tris->end(), r.t.begin(), r.t.end());
         if (want_uvs)
           out_tri_uvs->insert(out_tri_uvs->end(), r.uv.begin(), r.uv.end());
@@ -8030,6 +8096,8 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   }
   ctx.vertices.clear();
   ctx.tris.clear();
+  SubdAccumReset();
+  SubdAccumFinalize(false);  // drop the previous frame's patch scene
   ctx.flat_mats.clear();
   ctx.flat_openpbr_mats.clear();
   ctx.textures.clear();
@@ -8202,6 +8270,7 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
       }
       ctx.triangle_chunks.push_back(std::move(chunk));
     }
+    if (!SubdAccumFinalize(ctx.opt.stats)) return false;
     const auto bvh_t1 = std::chrono::steady_clock::now();
     ctx.bvh_seconds = std::chrono::duration<double>(bvh_t1 - bvh_t0).count();
     if (ctx.triangle_chunks.size() == 1) {
@@ -9875,6 +9944,8 @@ bool RefreshVolumesCore(RenderContext &ctx, double time) {
 bool UpdateFlatFrame(RenderContext &ctx, double t) {
   FlatFrameCache &fc = ctx.flat_frame;
   if (!fc.valid || ctx.use_tlas || ctx.tlas) return false;
+  // Direct subdivision patches are rebuilt with the whole frame.
+  if (SubdDirectEnabled()) return false;
   const DirectScene &d = ctx.direct;
   if (d.points || d.has_round_curves() || d.has_flat_curves() || d.has_ribbons() ||
       d.bez_curves || d.has_ellipses() || d.gsplat_scene || d.spheres || d.tets ||
@@ -10474,6 +10545,10 @@ void PrintRTStats(const RenderContext &ctx) {
   if (g_subdivision_level > 0)
     std::cerr << "subdivision level: " << g_subdivision_level << "\n";
   std::cerr << "triangles: " << ctx.stats.triangles << "\n";
+  if (ctx.bounds.valid)
+    std::cerr << "scene bounds: (" << ctx.bounds.lo.x << ", " << ctx.bounds.lo.y << ", "
+              << ctx.bounds.lo.z << ") - (" << ctx.bounds.hi.x << ", " << ctx.bounds.hi.y
+              << ", " << ctx.bounds.hi.z << ")\n";
   if (ctx.use_tlas) {
     size_t unique_tris = 0;
     for (const Blas &b : ctx.blas) unique_tris += b.tris.size();

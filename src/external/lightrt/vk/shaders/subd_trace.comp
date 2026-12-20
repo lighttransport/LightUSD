@@ -1,0 +1,197 @@
+#version 460
+// subd_trace.comp -- Vulkan trace of lrt_subd (direct ray tracing of bicubic
+// Bezier patches by Bezier clipping). One invocation = one ray.
+//
+// Default: software BVH traversal of the lrt_subd node image (same image the
+// CPU / HIP / CUDA kernels traverse). With -DLRT_SUBD_RTX: hardware ray query
+// over a procedural-AABB BLAS (one AABB per BVH leaf); each AABB candidate runs
+// the same Bezier-clip routine on the leaf's patches and commits the hit with
+// rayQueryGenerateIntersectionEXT.
+//
+// Rays:  8 floats {org.xyz, tmin, dir.xyz, tmax} (lrt_subd_ray).
+// Hits:  4 words  {t, u, v, patch} (lrt_subd_gpu_hit); patch = ~0u on a miss.
+//
+// SPDX-License-Identifier: Apache-2.0
+#extension GL_GOOGLE_include_directive : require
+#ifdef LRT_SUBD_RTX
+#extension GL_EXT_ray_query : require
+#endif
+
+layout(local_size_x = 64) in;
+
+struct subd_node {
+  vec3 bmin;
+  uint idx;
+  vec3 bmax;
+  uint count;
+};
+
+#ifdef LRT_SUBD_RTX
+layout(set = 0, binding = 0) uniform accelerationStructureEXT tlas;
+#else
+layout(std430, binding = 0) readonly buffer Nodes { subd_node nodes[]; };
+#endif
+layout(std430, binding = 1) readonly buffer Refs { uint refs[]; };
+layout(std430, binding = 2) readonly buffer Patches { float patches[]; };
+layout(std430, binding = 3) readonly buffer Wcp { uint wcp_words[]; };
+layout(std430, binding = 4) readonly buffer Rays { float rays[]; };
+layout(std430, binding = 5) writeonly buffer Hits { uint hits[]; };
+#ifdef LRT_SUBD_RTX
+// AABB primitive -> BVH leaf (refs offset, count)
+layout(std430, binding = 6) readonly buffer Leaves { uvec2 leaves[]; };
+#endif
+
+layout(push_constant) uniform PC {
+  uint n;
+  int any_hit;
+  float eps0;
+  float eps_cone;
+  float uv_margin;
+  int max_level;
+  float root_abs; // max |coordinate| of the scene bounds
+  uint has_wcp;
+} pc;
+
+float subd_patch_cp(uint pid, uint k) { return patches[pid * 48u + k]; }
+uint subd_patch_wcp(uint pid) {
+  if (pc.has_wcp == 0u) return 0u;
+  return (wcp_words[pid >> 2] >> ((pid & 3u) * 8u)) & 0xFFu;
+}
+
+#include "subd_kernel.glsl"
+
+#ifndef LRT_SUBD_RTX
+bool subd_slab(uint ni, vec3 org, vec3 inv, float tmin, float tmax, out float tnear) {
+  vec3 bmn = nodes[ni].bmin, bmx = nodes[ni].bmax;
+  for (int c = 0; c < 3; ++c) {
+    precise float t0 = (bmn[c] - org[c]) * inv[c];
+    precise float t1 = (bmx[c] - org[c]) * inv[c];
+    float lo = t0 < t1 ? t0 : t1;
+    float hi = t0 < t1 ? t1 : t0;
+    if (lo == lo) tmin = lo > tmin ? lo : tmin;
+    if (hi == hi) tmax = hi < tmax ? hi : tmax;
+  }
+  precise float g = tmax * 1.0000004;
+  tmax = g;
+  tnear = tmin;
+  return tmin <= tmax;
+}
+#endif
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= pc.n) return;
+  vec3 org = vec3(rays[i * 8u + 0u], rays[i * 8u + 1u], rays[i * 8u + 2u]);
+  float tmin = rays[i * 8u + 3u];
+  vec3 dir = vec3(rays[i * 8u + 4u], rays[i * 8u + 5u], rays[i * 8u + 6u]);
+  float tmax = rays[i * 8u + 7u];
+  uint ohit = 0xFFFFFFFFu;
+  float ot = 0.0, ou = 0.0, ov = 0.0;
+  bool ok = !any(isnan(org)) && !any(isinf(org)) && !any(isnan(dir)) &&
+            !any(isinf(dir)) && tmax >= tmin;
+  precise float len = sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+  if (ok && len > 0.0) {
+    precise float il = 1.0 / len;
+    precise vec3 d = vec3(dir[0] * il, dir[1] * il, dir[2] * il);
+    vec3 mx, my;
+    subd_ray_frame(d, mx, my);
+    precise float zmin = tmin * len;
+    precise float zmax = tmax * len;
+    subd_prm prm;
+    {
+      float a = pc.root_abs;
+      for (int c = 0; c < 3; ++c) a = abs(org[c]) > a ? abs(org[c]) : a;
+      precise float m = a * 1.9073486328125e-06;
+      prm.margin = m;
+    }
+    prm.uv_margin = pc.uv_margin;
+    prm.max_level = pc.max_level;
+    prm.any_hit = pc.any_hit;
+    prm.eps = pc.eps0;
+#ifdef LRT_SUBD_RTX
+    rayQueryEXT rq;
+    // tmin 0: the clip routine applies zmin itself (a candidate AABB may start
+    // before tmin while its surface hit lies after it).
+    rayQueryInitializeEXT(rq, tlas, pc.any_hit != 0 ? gl_RayFlagsTerminateOnFirstHitEXT : 0u,
+                          0xFFu, org, 0.0, d, zmax);
+    while (rayQueryProceedEXT(rq)) {
+      if (rayQueryGetIntersectionTypeEXT(rq, false) !=
+          gl_RayQueryCandidateIntersectionAABBEXT)
+        continue;
+      uint leaf = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, false));
+      uvec2 lr = leaves[leaf];
+      bool got = false;
+      for (uint k = 0u; k < lr.y; ++k) {
+        uint pid = refs[lr.x + k];
+        subd_to_ray_space(pid, org, mx, my, d);
+        prm.eps = subd_ref_eps(pc.eps0, pc.eps_cone, zmin);
+        subd_res r;
+        if (subd_patch_intersect(subd_patch_wcp(pid), zmin, zmax, prm, r)) {
+          // equal-t ties across leaves: keep the lowest patch id (the CPU
+          // traversal order is not reproducible in hardware)
+          if (r.t < zmax || ohit == 0xFFFFFFFFu || pid < ohit) {
+            zmax = r.t;
+            ot = r.t;
+            ou = r.u;
+            ov = r.v;
+            ohit = pid;
+            got = true;
+          }
+        }
+      }
+      if (got) rayQueryGenerateIntersectionEXT(rq, zmax);
+    }
+#else
+    vec3 inv = vec3(1.0 / d[0], 1.0 / d[1], 1.0 / d[2]);
+    uint stack[LRT_SUBD_BVH_STACK];
+    int sp = 0;
+    stack[sp++] = 0u;
+    while (sp > 0) {
+      uint ni = stack[--sp];
+      float tn;
+      if (!subd_slab(ni, org, inv, zmin, zmax, tn)) continue;
+      uint cnt = nodes[ni].count, idx = nodes[ni].idx;
+      if (cnt == 0u) {
+        uint l = idx, rr = idx + 1u;
+        float tl, tr;
+        bool hl = subd_slab(l, org, inv, zmin, zmax, tl);
+        bool hr = subd_slab(rr, org, inv, zmin, zmax, tr);
+        if (sp + 2 > LRT_SUBD_BVH_STACK) continue;
+        if (hl && hr) {
+          if (tl <= tr) { stack[sp++] = rr; stack[sp++] = l; }
+          else { stack[sp++] = l; stack[sp++] = rr; }
+        } else if (hl) {
+          stack[sp++] = l;
+        } else if (hr) {
+          stack[sp++] = rr;
+        }
+        continue;
+      }
+      bool done = false;
+      for (uint k = 0u; k < cnt; ++k) {
+        uint pid = refs[idx + k];
+        subd_to_ray_space(pid, org, mx, my, d);
+        prm.eps = subd_ref_eps(pc.eps0, pc.eps_cone, zmin);
+        subd_res r;
+        if (subd_patch_intersect(subd_patch_wcp(pid), zmin, zmax, prm, r)) {
+          zmax = r.t;
+          ot = r.t;
+          ou = r.u;
+          ov = r.v;
+          ohit = pid;
+          if (pc.any_hit != 0) { done = true; break; }
+        }
+      }
+      if (done) break;
+    }
+#endif
+    if (ohit != 0xFFFFFFFFu) {
+      precise float tw = ot * il;
+      ot = tw;
+    }
+  }
+  hits[i * 4u + 0u] = floatBitsToUint(ot);
+  hits[i * 4u + 1u] = floatBitsToUint(ou);
+  hits[i * 4u + 2u] = floatBitsToUint(ov);
+  hits[i * 4u + 3u] = ohit;
+}
