@@ -461,6 +461,16 @@ if(LIGHTUSD_BUILD_TESTS)
   add_test(NAME lightrt-gsplat COMMAND test_lightrt_gsplat)
   set_tests_properties(lightrt-gsplat PROPERTIES TIMEOUT 120
                        LABELS "lightrt;gsplat;gpu")
+
+  # Analytic ruled-ribbon primitives: bilinear equivalence, fp64 oracle, edge
+  # cases, seams, occlusion parity, serialization and refit (CPU).
+  add_executable(test_lightrt_ribbon
+    ${PROJECT_SOURCE_DIR}/src/external/lightrt/test_ribbon.c)
+  target_link_libraries(test_lightrt_ribbon PRIVATE lightrt_c)
+  set_target_properties(test_lightrt_ribbon PROPERTIES C_STANDARD 11)
+  add_test(NAME lightrt-ribbon COMMAND test_lightrt_ribbon)
+  set_tests_properties(lightrt-ribbon PROPERTIES TIMEOUT 300
+                       LABELS "lightrt;ribbon;cpu")
 endif()
 
 # The viewer defines this GUI-free target before pulling lusdrender in for its
@@ -1310,6 +1320,7 @@ if(LIGHTUSD_BUILD_TESTS)
         mtlx-usdz-udim-equivalence
         opacity-texture-alpha
         payload-mask
+        ribbon-curves
         purpose-filtering
         purpose-visibility
         shaped-area-lights

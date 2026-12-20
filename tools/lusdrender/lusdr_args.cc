@@ -229,6 +229,7 @@ void PrintUsage(const char *prog) {
       << "  -gpuMaterialPathTriangles N  Material path limit (default 1000000).\n"
       << "  -triangleChunk N       CPU triangle chunk limit (default 262144).\n"
       << "  -curveChunk N          Curve segments per chunk (automatic by default).\n"
+      << "  -ribbonMode <quad|cubic|flat>  Analytic ribbon kernel (default quad).\n"
       << "  -gaussianChunk N       Splats per chunk (default 262144).\n"
       << "  -gaussianMax N         Explicit diagnostic splat cap (default unlimited).\n"
       << "  -hermiteSegments N     Hermite tessellation, 1..1024 (default 8).\n"
@@ -1073,6 +1074,20 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
           opt->subdivision_level > lightusd::tsd::kMaxLevel) {
         std::cerr << "Invalid subdivision level. Expected 0.."
                   << lightusd::tsd::kMaxLevel << ".\n";
+        return false;
+      }
+    }
+    OPT_MATCH(a == "-ribbonMode" || a == "--ribbon-mode") {
+      const char *v = need_value(a.c_str());
+      const std::string mode = v ? v : "";
+      if (mode == "quad") {
+        opt->ribbon_mode = RibbonMode::Quad;
+      } else if (mode == "cubic") {
+        opt->ribbon_mode = RibbonMode::Cubic;
+      } else if (mode == "flat") {
+        opt->ribbon_mode = RibbonMode::Flat;
+      } else {
+        std::cerr << "Invalid -ribbonMode. Expected quad|cubic|flat.\n";
         return false;
       }
     }

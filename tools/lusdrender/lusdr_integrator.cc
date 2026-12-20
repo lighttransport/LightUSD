@@ -467,6 +467,10 @@ bool Occluded(lrt_tri_scene *scene, const std::vector<FlatTri> &tris,
       for (const CurveSceneChunk &chunk : direct->flat_curve_chunks)
         if (lrt_tri_occluded1(chunk.scene.get(), &ray)) return true;
     }
+    for (const CurveSceneChunk &chunk : direct->ribbon_chunks)
+      if (chunk.scene && lrt_tri_occluded1(chunk.scene.get(), &ray)) return true;
+    for (const CurveSceneChunk &chunk : direct->rfribbon_chunks)
+      if (chunk.scene && lrt_tri_occluded1(chunk.scene.get(), &ray)) return true;
     if (direct->points && lrt_tri_occluded1(direct->points.get(), &ray)) return true;
     if (direct->bez_curves &&
         lrt_tri_occluded1(direct->bez_curves.get(), &ray)) return true;
@@ -1342,6 +1346,43 @@ bool IntersectDirectScene(const DirectScene *direct, const Vec3 &ray_org,
   test_scene(direct->flat_curves.get(), direct->flat_curve_info, 0,
              direct->flat_curve_info.size(), false, ribbons);
   test_curve_chunks(direct->flat_curve_chunks);
+  // Analytic ruled ribbons: the hit reports (u,v) on the ribbon, so the
+  // shading frame comes from the ribbon surface rather than the chord quad.
+  auto test_ribbon_chunks = [&](const std::vector<CurveSceneChunk> &chunks,
+                                bool ray_facing) {
+    for (const CurveSceneChunk &chunk : chunks) {
+      if (!chunk.scene) continue;
+      lrt_hit h;
+      if (!lrt_tri_intersect1(chunk.scene.get(), &ray, &h) ||
+          h.prim_id == LRT_TRI_NO_HIT || size_t(h.prim_id) >= chunk.info.size() ||
+          h.t >= best->t)
+        continue;
+      float P[3], Ng[3], dPdu[3], dPdv[3];
+      if (lrt_tri_ribbon_frame(chunk.scene.get(), h.prim_id, h.u, h.v, P, Ng,
+                              dPdu, dPdv) != LRT_RESULT_OK)
+        continue;
+      const TriInfo &ti = chunk.info[size_t(h.prim_id)];
+      const Vec3 v = Normalize(Mul(ray_dir, -1.0f));
+      Vec3 n{Ng[0], Ng[1], Ng[2]};
+      if (ray_facing) {
+        const Vec3 T{dPdu[0], dPdu[1], dPdu[2]};
+        const Vec3 nn = Cross(Cross(T, v), T);
+        n = Length(nn) > 1.0e-12f ? Normalize(nn) : v;
+      }
+      if (Length(n) < 1.0e-12f) n = v;
+      if (Dot(n, v) < 0.0f) n = Mul(n, -1.0f);
+      best->t = h.t;
+      best->n = n;
+      best->base_color = ti.base_color;
+      best->emission = ti.emission;
+      best->hit = true;
+      best->unlit = false;
+      best->capture_prim_id = ti.capture_prim_id;
+      best->capture_material_id = ti.capture_material_id;
+    }
+  };
+  test_ribbon_chunks(direct->ribbon_chunks, false);
+  test_ribbon_chunks(direct->rfribbon_chunks, true);
   test_scene(direct->points.get(), direct->point_info, 0,
              direct->point_info.size(), true, direct->points_as_discs);
   auto test_ellipses = [&](const EllipseSceneChunk &chunk) {

@@ -1,0 +1,123 @@
+#usda 1.0
+(
+    doc = "Synthetic BasisCurves fixture for the analytic ruled-ribbon kernels: cubic bezier/bspline/catmullRom with twist, all width and normal interpolation modes, unoriented curves for the ray-facing path, displayColor, and linear curves."
+    upAxis = "Y"
+    defaultPrim = "Ribbons"
+)
+
+def Xform "Ribbons"
+{
+    # Cubic bezier with a 90 degree twist between the ends.
+    def BasisCurves "Bezier90"
+    {
+        uniform token type = "cubic"
+        uniform token basis = "bezier"
+        uniform token wrap = "nonperiodic"
+        int[] curveVertexCounts = [4, 4]
+        point3f[] points = [
+            (-3.0, 0.0, 0.0), (-3.0, 1.2, 0.4), (-1.8, 1.2, 0.4), (-1.8, 0.0, 0.0),
+            (-1.4, 0.0, 0.0), (-1.4, 1.2, 0.4), (-0.2, 1.2, 0.4), (-0.2, 0.0, 0.0)
+        ]
+        normal3f[] normals = [
+            (0, 0, 1), (1, 0, 0), (1, 0, 0), (0, 0, 1),
+            (0, 0, 1), (0, 1, 0), (0, 1, 0), (0, 0, 1)
+        ]
+        float[] widths = [0.12, 0.16, 0.16, 0.12, 0.10, 0.14, 0.14, 0.10]
+    }
+
+    # Cubic bspline with a 180 degree twist (vertex widths + vertex normals).
+    def BasisCurves "BSpline180"
+    {
+        uniform token type = "cubic"
+        uniform token basis = "bspline"
+        uniform token wrap = "nonperiodic"
+        int[] curveVertexCounts = [6]
+        point3f[] points = [
+            (0.4, 0.0, 0.0), (0.4, 1.0, 0.0), (1.0, 1.4, 0.3),
+            (1.6, 1.0, 0.3), (1.6, 0.0, 0.0), (1.6, 0.0, 0.0)
+        ]
+        normal3f[] normals = [
+            (0, 0, 1), (0, 0, 1), (0, 0, -1), (0, 0, -1), (0, 0, 1), (0, 0, 1)
+        ]
+        float[] widths = [0.18, 0.16, 0.14, 0.12, 0.10, 0.08]
+    }
+
+    # CatmullRom, pinned wrap, constant width and uniform normals.
+    def BasisCurves "CatmullPinned"
+    {
+        uniform token type = "cubic"
+        uniform token basis = "catmullRom"
+        uniform token wrap = "pinned"
+        int[] curveVertexCounts = [5]
+        point3f[] points = [
+            (2.2, 0.0, 0.0), (2.2, 0.9, 0.2), (2.8, 1.3, 0.4),
+            (3.4, 0.9, 0.2), (3.4, 0.0, 0.0)
+        ]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1)]
+        float[] widths = [0.14]
+    }
+
+    # Periodic bezier: wrap = periodic, varying widths, per-vertex colour.
+    def BasisCurves "BezierPeriodic"
+    {
+        uniform token type = "cubic"
+        uniform token basis = "bezier"
+        uniform token wrap = "periodic"
+        int[] curveVertexCounts = [6]
+        point3f[] points = [
+            (4.0, 0.0, 0.0), (4.0, 1.0, 0.0), (5.0, 1.0, 0.0),
+            (5.0, 0.0, 0.0), (5.0, -1.0, 0.0), (4.0, -1.0, 0.0)
+        ]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)]
+        float[] widths = [0.10, 0.12, 0.14, 0.12, 0.10, 0.08, 0.10]
+        color3f[] primvars:displayColor = [
+            (0.9, 0.2, 0.2), (0.2, 0.9, 0.2), (0.2, 0.2, 0.9),
+            (0.9, 0.9, 0.2), (0.9, 0.2, 0.9), (0.2, 0.9, 0.9)
+        ]
+    }
+
+    # Unoriented cubic helix (no normals): the ray-facing kernel.
+    def BasisCurves "HelixUnoriented"
+    {
+        uniform token type = "cubic"
+        uniform token basis = "bezier"
+        uniform token wrap = "nonperiodic"
+        int[] curveVertexCounts = [7]
+        point3f[] points = [
+            (-4.0, 0.0, 0.0), (-3.7, 0.6, 0.6), (-3.4, 0.0, 1.2),
+            (-3.1, -0.6, 0.6), (-2.8, 0.0, 1.2), (-2.5, 0.6, 0.6),
+            (-2.2, 0.0, 0.0)
+        ]
+        float[] widths = [0.12, 0.12, 0.12, 0.12, 0.12, 0.12, 0.12]
+        color3f[] primvars:displayColor = [(0.3, 0.6, 0.9)]
+    }
+
+    # Unoriented catmullRom, tapered root to tip.
+    def BasisCurves "TaperedUnoriented"
+    {
+        uniform token type = "cubic"
+        uniform token basis = "catmullRom"
+        uniform token wrap = "nonperiodic"
+        int[] curveVertexCounts = [6]
+        point3f[] points = [
+            (0.0, -1.4, 0.0), (0.3, -1.4, 0.2), (0.5, -0.9, 0.4),
+            (0.3, -0.4, 0.2), (0.0, -0.4, 0.0), (0.0, -0.2, 0.0)
+        ]
+        float[] widths = [0.24, 0.18, 0.12, 0.08, 0.04, 0.01]
+    }
+
+    # Linear curves: a polyline with a per-curve width and one with vertex
+    # widths/normals.
+    def BasisCurves "Linear"
+    {
+        uniform token type = "linear"
+        uniform token wrap = "nonperiodic"
+        int[] curveVertexCounts = [4, 4]
+        point3f[] points = [
+            (1.0, -1.2, 0.0), (1.4, -0.9, 0.2), (1.8, -1.2, 0.4), (2.2, -0.9, 0.2),
+            (2.6, -1.2, 0.0), (3.0, -0.9, 0.2), (3.4, -1.2, 0.4), (3.8, -0.9, 0.2)
+        ]
+        float[] widths = [0.08, 0.06]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1)]
+    }
+}
