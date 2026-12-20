@@ -563,6 +563,8 @@ class VulkanRenderer final : public Renderer {
   // --ribbon-curves: analytic ribbon segments of a curve prim (vk_subd.cc).
   bool createRibbonBuffers(VkMeshGPU& m, const DrawRibbonCPU& ribbon);
   void appendRibbonProxy(const DrawCurvesCPU& curves);
+  // Curves without --ribbon-curves: triangle-tube proxy for RT (vk_subd.cc).
+  bool appendCurveTubeProxy(const DrawCurvesCPU& curves);
   void destroySubdBuffers(VkMeshGPU& m);
   void buildSubdBlas(VkMeshGPU& m);
   void refitBlas(VkMeshGPU& m);         // MODE_UPDATE in-place rebuild (dynamic BLAS)
@@ -948,7 +950,7 @@ class VulkanRenderer final : public Renderer {
     uint32_t lightMask{0xffffffffu};
     uint32_t shadowMask{0xffffffffu};
     bool translucent{false};
-    bool rtRibbon{false};  // traced as --ribbon-curves while rtActive_
+    bool rtRibbon{false};  // has an RT proxy (ribbons or tubes): skipped while rtActive_
   };
   VkPipeline nativeCarrierPipeline_{VK_NULL_HANDLE};
   VkPipeline oitNativeCarrierPipeline_{VK_NULL_HANDLE};
@@ -1547,12 +1549,13 @@ class VulkanRenderer final : public Renderer {
   bool gsplatCycles_{false}, gsplatSrgb_{false}, rtGsplatCycles_{false};
   bool subdDirect_{false};  // --subd-direct (see setSubdDirect)
   bool ribbonCurves_{false};  // --ribbon-curves (see setRibbonCurves)
-  // --ribbon-curves proxy meshes (one triangle per ribbon segment, world
-  // space): RT only, outside meshes_ (which stays 1:1 with the DrawScene). In
-  // the TLAS their descriptors follow the box-proxy slot.
+  // Curve proxy meshes for RT, world space, outside meshes_ (which stays 1:1
+  // with the DrawScene): --ribbon-curves segments (one triangle per segment,
+  // AABB BLAS, subdLeafCount > 0) or triangle tubes (plain BLAS). In the TLAS
+  // their descriptors follow the box-proxy slot.
   std::vector<VkMeshGPU> ribbonMeshes_;
-  // Per nativeCurves_ entry: 1 = traced as ribbons, so the raster carrier
-  // overlay skips it while ray tracing.
+  // Per nativeCurves_ entry: 1 = traced (ribbons or tubes), so the raster
+  // carrier overlay skips it while ray tracing.
   std::vector<uint8_t> nativeCurveRibbon_;
   uint32_t rtGsplatKeys_{1};  // motion keys per splat in the point buffers
   float gsSegCenter_{-1.0f}, gsSegWidth_{1.0f};  // app shutter segment

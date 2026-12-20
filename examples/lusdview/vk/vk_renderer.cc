@@ -10316,10 +10316,12 @@ void VulkanRenderer::appendCurves(const DrawCurvesCPU& curves) {
   oitRequirementsDirty_ = true;
   if (curves.points.size() < 6) return;
   const bool ribbon = ribbonCurves_ && rtSupported_ && curves.hasControl();
+  bool traced = ribbon;
   if (ribbon) appendRibbonProxy(curves);
+  else if (rtSupported_) traced = appendCurveTubeProxy(curves);
   nativeCurves_.push_back(curves);
   nativeCurveRibbon_.resize(nativeCurves_.size() - 1, 0u);
-  nativeCurveRibbon_.push_back(ribbon ? 1u : 0u);
+  nativeCurveRibbon_.push_back(traced ? 1u : 0u);
   BakeCurveWorld(&nativeCurves_.back());
 }
 
@@ -10332,11 +10334,13 @@ void VulkanRenderer::appendCurves(DrawCurvesCPU&& curves) {
   oitRequirementsDirty_ = true;
   if (curves.points.size() < 6) return;
   const bool ribbon = ribbonCurves_ && rtSupported_ && curves.hasControl();
+  bool traced = ribbon;
   if (ribbon) appendRibbonProxy(curves);
+  else if (rtSupported_) traced = appendCurveTubeProxy(curves);
   BakeCurveWorld(&curves);
   nativeCurves_.push_back(std::move(curves));
   nativeCurveRibbon_.resize(nativeCurves_.size() - 1, 0u);
-  nativeCurveRibbon_.push_back(ribbon ? 1u : 0u);
+  nativeCurveRibbon_.push_back(traced ? 1u : 0u);
 }
 
 void VulkanRenderer::destroyNativeCarrierResources() {
@@ -12102,11 +12106,15 @@ void VulkanRenderer::rebuildTlas() {
     info.tint[3] = s.opacity;
     instInfos.push_back(info);
   }
-  // --ribbon-curves proxies: world-space AABB BLAS, one identity instance each.
+  // Curve proxies: world space, one identity instance each; ribbons use an
+  // AABB BLAS, tubes a triangle BLAS.
   for (size_t k = 0; k < ribbonMeshes_.size(); ++k) {
     VkMeshGPU& m = ribbonMeshes_[k];
     if (!((rtPurposeMask_ >> (static_cast<uint32_t>(m.purposeId) & 3u)) & 1u)) continue;
-    if (m.blas == VK_NULL_HANDLE) buildSubdBlas(m);
+    if (m.blas == VK_NULL_HANDLE) {
+      if (m.subdLeafCount) buildSubdBlas(m);
+      else buildBlas(m);
+    }
     if (m.blasAddr == 0) continue;
     VkAccelerationStructureInstanceKHR inst{};
     const uint32_t rid = boxMeshId + 1u + static_cast<uint32_t>(k);

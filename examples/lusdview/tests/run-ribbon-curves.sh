@@ -7,6 +7,8 @@
 # RIBBON_BACKEND=vk (default): the Vulkan ray-query path; skips (77) without a
 # hardware ray-query device. RIBBON_BACKEND=hip: the HIP path; skips without
 # a HIP device.
+# RIBBON_MODE=tubes: render without --ribbon-curves (the triangle-tube RT
+# proxy) against the same reference, so curves cannot go missing from RT.
 #
 # Also run via ctest: `ctest -R 'lusdview-(vk|hip)-ribbon-curves'`.
 set -uo pipefail
@@ -17,6 +19,12 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 LUSDVIEW="${LUSDVIEW:-$REPO_ROOT/build/lusdview}"
 LUSDVIEW_RENDER_TIMEOUT="${LUSDVIEW_RENDER_TIMEOUT:-240s}"
 RIBBON_BACKEND="${RIBBON_BACKEND:-vk}"
+RIBBON_MODE="${RIBBON_MODE:-ribbon}"
+case "$RIBBON_MODE" in
+  ribbon) MODE_FLAGS=(--ribbon-curves) ;;
+  tubes) MODE_FLAGS=() ;;
+  *) echo "FAIL: RIBBON_MODE must be ribbon or tubes"; exit 1 ;;
+esac
 case "$RIBBON_BACKEND" in
   vk) BACKEND_FLAGS=(--rt) ;;
   hip) BACKEND_FLAGS=(--hip) ;;
@@ -139,7 +147,7 @@ render() {
     --no-grid --camera /Cam --mode normals "$@" --screenshot "$out" "$asset" 2>&1
 }
 
-log="$(render "$TMP/ribbon.ppm" "$TMP/curves.usda" --ribbon-curves)"
+log="$(render "$TMP/ribbon.ppm" "$TMP/curves.usda" "${MODE_FLAGS[@]}")"
 echo "$log" | grep -E "caps:|ribbon|HIP RT wrote|error" | sort -u
 if [ "$RIBBON_BACKEND" = vk ]; then
   if ! grep -Eq "caps: v1 .*rt=hardware" <<< "$log"; then
@@ -154,7 +162,7 @@ else
   fi
   uploaded="analytic ribbon segments (--ribbon-curves)"
 fi
-if ! grep -q "$uploaded" <<< "$log"; then
+if [ "$RIBBON_MODE" = ribbon ] && ! grep -q "$uploaded" <<< "$log"; then
   echo "FAIL: the loops were not uploaded as analytic ribbons"
   exit 1
 fi
@@ -194,7 +202,7 @@ covered = sum(1 for i in range(0, len(ref), 3) if tuple(ref[i:i + 3]) != bg)
 diff = sum(1 for i in range(0, len(rib), 3)
            if max(abs(rib[i] - ref[i]), abs(rib[i + 1] - ref[i + 1]),
                   abs(rib[i + 2] - ref[i + 2])) > 32)
-print("ribbons vs tube mesh: %d of %d covered pixels differ (>32/255)" % (diff, covered))
+print("curves vs tube mesh: %d of %d covered pixels differ (>32/255)" % (diff, covered))
 if covered < 3000:
     raise SystemExit("FAIL: the reference tubes cover too little of the frame (%d px)" % covered)
 # Silhouette anti-aliasing and the tube's 48-gon facets account for a thin

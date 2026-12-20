@@ -100,6 +100,31 @@ void VulkanRenderer::appendRibbonProxy(const DrawCurvesCPU& curves) {
   }
 }
 
+// Without --ribbon-curves the RT path still needs the curves: the raster
+// carrier overlay is not drawn into ray-traced frames. Same triangle tubes as
+// the HIP path (BuildNonMeshRtProxyMeshes, full quality, world space).
+bool VulkanRenderer::appendCurveTubeProxy(const DrawCurvesCPU& curves) {
+  DrawScene one;
+  one.curves.push_back(curves);
+  std::vector<DrawMeshCPU> proxies = BuildNonMeshRtProxyMeshes(one);
+  bool any = false;
+  for (DrawMeshCPU& p : proxies) {
+    const size_t before = meshes_.size();
+    appendMesh(p);  // uploads into meshes_.back()
+    if (meshes_.size() != before + 1) continue;
+    VkMeshGPU gm = meshes_.back();
+    meshes_.pop_back();
+    if (gm.indexCount < 3) {
+      destroyMeshResources(gm);
+      continue;
+    }
+    ribbonMeshes_.push_back(gm);
+    tlasDirty_ = true;
+    any = true;
+  }
+  return any;
+}
+
 void VulkanRenderer::destroySubdBuffers(VkMeshGPU& m) {
   if (m.subdBuf) vkDestroyBuffer(device_, m.subdBuf, nullptr);
   if (m.subdMem) vkFreeMemory(device_, m.subdMem, nullptr);
