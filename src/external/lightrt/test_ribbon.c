@@ -232,8 +232,10 @@ static lrt_ray aim_ray(const FSeg *segs, size_t n, int kind) {
     } else {
         for (int a = 0; a < 3; ++a) P[a] = C[a] + v * w[a];
     }
-    const double jitter[3] = {rndr(-0.15f, 0.15f), rndr(-0.15f, 0.15f),
-                             rndr(-0.15f, 0.15f)};
+    /* One draw per statement: initializer-list evaluation order is
+     * unspecified, so gcc and clang would see different jitter. */
+    double jitter[3];
+    for (int a = 0; a < 3; ++a) jitter[a] = rndr(-0.15f, 0.15f);
     const double org[3] = {P[0] + jitter[0], P[1] + jitter[1], P[2] - 2.0};
     double dir[3] = {P[0] - org[0], P[1] - org[1], P[2] - org[2]};
     const double dl = sqrt(d_dot(dir, dir));
@@ -476,8 +478,13 @@ static void test_bilinear(void) {
         seed(7);
         int mism = 0, mism_v = 0, hits = 0;
         for (int i = 0; i < 500; ++i) {
-            lrt_ray r = ray_at(rndr(-0.5f, 2.5f), rndr(-1.5f, 1.5f), -5.0f,
-                               0, 0, 1);
+            /* Draw x then y explicitly: argument evaluation order is
+             * unspecified (gcc and clang differ), which changed the ray set
+             * and left clang with fewer than 100 hits. y in [-1, 1] puts
+             * about half the rays on the 2 x 1 patch (~2/3 * 1/2 * 500). */
+            const float rx = rndr(-0.5f, 2.5f);
+            const float ry = rndr(-1.0f, 1.0f);
+            lrt_ray r = ray_at(rx, ry, -5.0f, 0, 0, 1);
             const lrt_hit h1 = trace(rib, r), h2 = trace(bil, r);
             const int a = h1.prim_id != LRT_TRI_NO_HIT;
             const int b = h2.prim_id != LRT_TRI_NO_HIT;
@@ -908,7 +915,10 @@ static void bench(void) {
     for (int i = 0; i < NSTRANDS; ++i) {
         const int group = i % 3; /* hair canopy / curls / grass */
         float x = rndr(-10, 10), y = 0.0f, z = rndr(-10, 10);
-        float dir[3] = {rndr(-0.3f, 0.3f), 1.0f, rndr(-0.3f, 0.3f)};
+        float dir[3];
+        dir[0] = rndr(-0.3f, 0.3f);
+        dir[1] = 1.0f;
+        dir[2] = rndr(-0.3f, 0.3f);
         for (int j = 0; j + 1 < NPTS; ++j, ++w) {
             FSeg *s = &segs[w];
             memset(s, 0, sizeof(*s));
@@ -981,9 +991,11 @@ static void bench(void) {
         const int NRAYS = 100000;
         int hits = 0;
         for (int i = 0; i < NRAYS; ++i) {
-            lrt_ray r = ray_at(rndr(-12, 12), rndr(-1, 6), rndr(-12, 12),
-                               rndr(-0.3f, 0.3f), rndr(-1.0f, -0.3f),
-                               rndr(-0.3f, 0.3f));
+            /* Sequenced draws (argument order is unspecified). */
+            const float ox = rndr(-12, 12), oy = rndr(-1, 6), oz = rndr(-12, 12);
+            const float dx = rndr(-0.3f, 0.3f), dy = rndr(-1.0f, -0.3f),
+                        dz = rndr(-0.3f, 0.3f);
+            lrt_ray r = ray_at(ox, oy, oz, dx, dy, dz);
             lrt_hit h;
             if (lrt_tri_intersect1(sc, &r, &h)) hits++;
         }
