@@ -1829,6 +1829,64 @@ float ribbonHit(uint seg, vec3 org, vec3 dir, float tmin, float tmax,
   return bt;
 }
 
+// Oriented segment `seg` of a kind-2 blob (15 floats: p0 p1 p2 w0 w1): the
+// flat strip C(u) + v w(u), v in [-1, 1] (authored curve normals). Port of
+// LightRT tri_ribbon_isect_one; mirrors luOrientedRibbonHit in
+// raytracer_kernel_src.txt. hitN: the strip normal C'(u) x w(u), facing the ray.
+float orientedRibbonHit(uint seg, vec3 org, vec3 dir, float tmin, float tmax,
+                        out vec3 hitP, out vec3 hitN) {
+  hitP = vec3(0.0); hitN = vec3(0.0, 0.0, 1.0);
+  uint so = g_subdBuf.w[0] + seg * 15u;
+  vec3 p0 = vec3(ribF(so), ribF(so + 1u), ribF(so + 2u));
+  vec3 p1 = vec3(ribF(so + 3u), ribF(so + 4u), ribF(so + 5u));
+  vec3 p2 = vec3(ribF(so + 6u), ribF(so + 7u), ribF(so + 8u));
+  vec3 w0 = vec3(ribF(so + 9u), ribF(so + 10u), ribF(so + 11u));
+  vec3 dw = vec3(ribF(so + 12u), ribF(so + 13u), ribF(so + 14u)) - w0;
+  vec3 c0 = p0, c1 = 2.0 * (p1 - p0), c2 = p0 - 2.0 * p1 + p2;
+  vec3 pm = 0.25 * p0 + 0.5 * p1 + 0.25 * p2;
+  float dd = dot(dir, dir);
+  if (!(dd > 1e-20)) return -1.0;
+  float tref = dot(pm - org, dir) / dd;
+  if (!(tref > 0.0)) tref = 0.0;
+  vec3 O = org + tref * dir;
+  vec3 q0 = cross(c0 - O, dir), q1 = cross(c1, dir), q2 = cross(c2, dir);
+  float k[4];
+  k[0] = dot(q0, w0);
+  k[1] = dot(q1, w0) + dot(q0, dw);
+  k[2] = dot(q2, w0) + dot(q1, dw);
+  k[3] = dot(q2, dw);
+  float b0 = k[0], b1 = k[0] + k[1] / 3.0, b2 = k[0] + 2.0 * k[1] / 3.0 + k[2] / 3.0,
+        b3 = k[0] + k[1] + k[2] + k[3];
+  if ((b0 > 0.0 && b1 > 0.0 && b2 > 0.0 && b3 > 0.0) ||
+      (b0 < 0.0 && b1 < 0.0 && b2 < 0.0 && b3 < 0.0)) return -1.0;
+  float roots[3];
+  int nr = ribRoots3(k, roots);
+  bool hit = false; float bt = tmax, bu = 0.0;
+  for (int i = 0; i < nr; ++i) {
+    float u = roots[i];
+    vec3 C = c0 + c1 * u + c2 * u * u;
+    vec3 w = w0 + dw * u;
+    vec3 n = cross(dir, w);
+    float den = dot(n, n);
+    if (!(den > 1e-20)) continue;
+    vec3 Co = C - O;
+    float sN = dot(cross(Co, w), n) / den;
+    float vs = dot(cross(Co, dir), n) / den;
+    float t = tref + sN;
+    if (!(vs >= -1.0 && vs <= 1.0)) continue;
+    if (!(t >= max(tmin, 1e-4) && t < bt)) continue;
+    bt = t; bu = u; hit = true;
+  }
+  if (!hit) return -1.0;
+  vec3 n = cross(c1 + 2.0 * c2 * bu, w0 + dw * bu);
+  if (!(dot(n, n) > 1e-30)) n = -dir;
+  n = normalize(n);
+  if (dot(n, dir) > 0.0) n = -n;
+  hitP = org + bt * dir;
+  hitN = n;
+  return bt;
+}
+
 vec2 subdCornerPos(uint slot, uint n, bool quad) {
   if (quad) {
     return slot == 0u ? vec2(0.0, 0.0) : slot == 1u ? vec2(1.0, 0.0)
@@ -1906,9 +1964,10 @@ bool subdCandidate(uint iid, uint leaf, vec3 org, vec3 dir, float tmin, float tm
   MeshDesc md = meshes[insts[iid].meshId];
   if (md.subdAddr == 0ul) return false;
   subdBind(md.subdAddr);
-  if (g_subdBuf.w[19] == 1u) {  // --ribbon-curves segment
+  if (g_subdBuf.w[19] == 1u || g_subdBuf.w[19] == 2u) {  // --ribbon-curves (2: oriented)
     uint seg = g_subdBuf.w[g_subdBuf.w[2] + leaf * 2u];
-    float t = ribbonHit(seg, org, dir, tmin, tmax, sc.rp, sc.rn);
+    float t = g_subdBuf.w[19] == 2u ? orientedRibbonHit(seg, org, dir, tmin, tmax, sc.rp, sc.rn)
+                                    : ribbonHit(seg, org, dir, tmin, tmax, sc.rp, sc.rn);
     if (!(t > 0.0)) return false;
     sc.t = t; sc.prim = int(seg); sc.bc = vec2(1.0 / 3.0); sc.front = true;
     sc.patchId = kRibbonPatch;

@@ -5,10 +5,10 @@
 # tell a limit surface from a fallback to the cage.
 #
 # SUBD_BACKEND=vk (default): the Vulkan ray-query path; skips (77) without a
-# hardware ray-query device. SUBD_BACKEND=hip: the HIP path tracer's kernel;
+# hardware ray-query device. SUBD_BACKEND=hip / cuda: the HIP / CUDA shared kernels;
 # skips without a HIP device.
 #
-# Also run via ctest: `ctest -R 'lusdview-(vk|hip)-subd-direct'`.
+# Also run via ctest: `ctest -R 'lusdview-(vk|hip|cuda)-subd-direct'`.
 set -uo pipefail
 SKIP=77
 
@@ -20,7 +20,8 @@ SUBD_BACKEND="${SUBD_BACKEND:-vk}"
 case "$SUBD_BACKEND" in
   vk) BACKEND_FLAGS=(--rt) ;;
   hip) BACKEND_FLAGS=(--hip) ;;
-  *) echo "FAIL: SUBD_BACKEND must be vk or hip"; exit 1 ;;
+  cuda) BACKEND_FLAGS=(--cuda) ;;
+  *) echo "FAIL: SUBD_BACKEND must be vk, hip or cuda"; exit 1 ;;
 esac
 
 if [ ! -x "$LUSDVIEW" ]; then
@@ -78,13 +79,19 @@ render() {
 }
 
 log="$(render "$TMP/direct.ppm" --subd-direct)"
-echo "$log" | grep -E "caps:|subd-direct|HIP|error" | sort -u
+echo "$log" | grep -E "caps:|subd-direct|HIP|CUDA|error" | sort -u
 if [ "$SUBD_BACKEND" = vk ]; then
   if ! grep -Eq "caps: v1 .*rt=hardware" <<< "$log"; then
     echo "SKIP: no hardware Vulkan ray query in this environment"
     exit $SKIP
   fi
   uploaded="vk: --subd-direct: 288 patches"
+elif [ "$SUBD_BACKEND" = cuda ]; then
+  if ! grep -q "CUDA RT wrote" <<< "$log"; then
+    echo "SKIP: no CUDA device or runtime in this environment"
+    exit $SKIP
+  fi
+  uploaded="CUDA --subd-direct: 1 meshes, 288 patch boxes"
 else
   if ! grep -q "HIP RT wrote" <<< "$log"; then
     echo "SKIP: no HIP device or runtime in this environment"

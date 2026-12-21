@@ -1552,11 +1552,12 @@ std::vector<DrawMeshCPU> BuildRibbonProxyMeshes(const DrawScene& scene) {
     if (!BuildRibbonSegments(src, &rs)) continue;
     DrawMeshCPU mesh;
     InitProxyMesh(src.name, src.absPath, src.purpose, src.materialId, &mesh);
-    const size_t nseg = rs.seg.size() / 11;
+    const size_t stride = rs.oriented ? 15u : 11u;
+    const size_t nseg = rs.seg.size() / stride;
     mesh.vertices.reserve(nseg * 3);
     mesh.indices.reserve(nseg * 3);
     for (size_t k = 0; k < nseg; ++k) {
-      const float* s = &rs.seg[k * 11];
+      const float* s = &rs.seg[k * stride];
       // The segment's control polygon carries its attributes; its normal is
       // only a placeholder (the tracer shades the ribbon).
       float n[3] = {0.0f, 0.0f, 1.0f};
@@ -1567,6 +1568,7 @@ std::vector<DrawMeshCPU> BuildRibbonProxyMeshes(const DrawScene& scene) {
     }
     mesh.submeshes[0].indexCount = static_cast<uint32_t>(mesh.indices.size());
     mesh.ribbon.seg = std::move(rs.seg);
+    mesh.ribbon.oriented = rs.oriented;
     proxies.push_back(std::move(mesh));
   }
   return proxies;

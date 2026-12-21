@@ -60,9 +60,10 @@ bool BuildSubdWords(const DrawSubdCPU& sd, size_t ntri, SubdWordsBuild* out,
 
 // --ribbon-curves: the same container for analytic ribbon segments
 // (DrawRibbonCPU; segment k is proxy triangle k). Header: [0] segments
-// (11 floats each), [2] prims as (segment, 0xFFFFFFFF), [13] segment count,
-// [19] kind = 1; one box per segment.
-constexpr uint32_t kSubdKindPatch = 0, kSubdKindRibbon = 1;
+// (11 floats each; 15 when oriented), [2] prims as (segment, 0xFFFFFFFF),
+// [13] segment count, [19] kind = 1 (ray-facing) or 2 (oriented); one box
+// per segment.
+constexpr uint32_t kSubdKindPatch = 0, kSubdKindRibbon = 1, kSubdKindOrientedRibbon = 2;
 constexpr uint32_t kRibbonPrimCode = 0xFFFFFFFFu;
 bool BuildRibbonWords(const DrawRibbonCPU& rb, size_t ntri, SubdWordsBuild* out,
                       std::string* why);

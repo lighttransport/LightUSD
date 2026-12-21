@@ -189,6 +189,10 @@ class App
       hipTracer_.setSubdDirect(o.subdDirect);
       hipTracer_.setRibbonCurves(o.ribbonCurves);
     }
+    if (!cudaTracer_.initialized()) {
+      cudaTracer_.setSubdDirect(o.subdDirect);
+      cudaTracer_.setRibbonCurves(o.ribbonCurves);
+    }
   }
   const LoadOptions& loadOptions() const { return loadOpts_; }
   void setUploadBudgetMs(double ms) { uploadBudgetMs_ = ms; }

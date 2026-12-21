@@ -161,6 +161,10 @@ static const char* kKernelSrc = GetEmbeddedKernelSource().c_str();
 #include "raytracer_kernel.inc"
 #endif
 
+// --subd-direct / --ribbon-curves (CudaRayTracer::setSubdDirect): programs
+// compiled with LU_SUBD_DIRECT and LightRT's patch kernel as an NVRTC header.
+bool g_cudaSubdDirect = false;
+
 // raytracer_kernel_src.txt also serves as the source of C++ raw-string chunks:
 // three `)CUDA" ... R"CUDA(` boundaries keep each MSVC literal below C2026's
 // size limit. The C++ compiler removes those wrappers from kKernelSrc; do the
@@ -314,6 +318,13 @@ std::string CacheKey(int nvrtcMajor, int nvrtcMinor, int compileArch,
       ":--use_fast_math:" + stage;
   hash = HashBytes(hash, settings.data(), settings.size());
   for (const std::string& f : ExtraCompileFlags()) hash = HashBytes(hash, f.data(), f.size() + 1);
+  if (g_cudaSubdDirect) {
+    static const char kSubd[] = "-DLU_SUBD_DIRECT";
+    hash = HashBytes(hash, kSubd, sizeof(kSubd));
+#if !defined(_MSC_VER)
+    hash = HashBytes(hash, kSubdKernelHdr, std::strlen(kSubdKernelHdr));
+#endif
+  }
   char hex[17] = {};
   std::snprintf(hex, sizeof(hex), "%016llx",
                 static_cast<unsigned long long>(hash));
@@ -435,7 +446,17 @@ bool CompileKernelStage(const char* source, const char* sourceName,
                         std::string* ptx, std::string* log,
                         const std::vector<std::string>& defines = {}) {
   nvrtcProgram prog = nullptr;
-  if (nvrtcCreateProgram(&prog, source, sourceName, 0, nullptr, nullptr) !=
+#if defined(_MSC_VER)
+  const bool subdDirect = false;  // the patch kernel header is not embedded
+  const char* subdHdr[1] = {nullptr};
+#else
+  const bool subdDirect = g_cudaSubdDirect;
+  const char* subdHdr[1] = {kSubdKernelHdr};
+#endif
+  const char* subdHdrName[1] = {"lightrt_subd_kernel.h"};
+  if (nvrtcCreateProgram(&prog, source, sourceName, subdDirect ? 1 : 0,
+                         subdDirect ? subdHdr : nullptr,
+                         subdDirect ? subdHdrName : nullptr) !=
       NVRTC_SUCCESS) {
     *log = "nvrtcCreateProgram failed";
     return false;
@@ -452,6 +473,7 @@ bool CompileKernelStage(const char* source, const char* sourceName,
   if (pathStage) opts.push_back("-DLU_PT_GLOBAL");
   for (const std::string& f : ExtraCompileFlags()) opts.push_back(f.c_str());
   for (const std::string& d : defines) opts.push_back(d.c_str());
+  if (subdDirect) opts.push_back("-DLU_SUBD_DIRECT");
   if (nvrtcCompileProgram(prog, static_cast<int>(opts.size()), opts.data()) != NVRTC_SUCCESS) {
     size_t logSize = 0;
     nvrtcGetProgramLogSize(prog, &logSize);
@@ -719,6 +741,9 @@ void CudaRayTracer::freeScene() {
   F(dMatTexParam_); F(dLightParams_);
   F(dTexels_); F(dTextures_); F(dUV_); F(dUV1_); F(dInfl_); F(dFace_); F(dDomW_); F(dDomJoint_);
   F(dBlasNodes_); F(dTlasNodes_); F(dInstances_); F(dOut_); F(dAccum_);
+  F(dSubdWords_); F(dSubdBoxes_); F(dSubdMeshes_);
+  subdMeshCount_ = 0;
+  subdEpsCone_ = -1.0f;
   for (uintptr_t gas : dOptixGases_) {
     if (gas) cuMemFree(static_cast<CUdeviceptr>(gas));
   }
@@ -1259,9 +1284,87 @@ static bool Wf2HwrtRequested() {
 // RT cores (OptiX: __raygen__wf2_closest/_shadow over the scene's IAS) when
 // the OptiX pipeline and acceleration structures are ready.
 // LUSDVIEW_CUDA_WF2_HWRT=0/1.
+void CudaRayTracer::setSubdDirect(bool on) {
+  if (ctx_ && on != subdDirect_)
+    LOGW("CUDA: --subd-direct must be set before the kernels are compiled");
+  subdDirect_ = on;
+  g_cudaSubdDirect = subdDirect_ || ribbonCurves_;
+}
+
+// --ribbon-curves rides on the same tagged-leaf machinery (LU_SUBD_DIRECT
+// programs) as --subd-direct.
+void CudaRayTracer::setRibbonCurves(bool on) {
+  if (ctx_ && on != ribbonCurves_)
+    LOGW("CUDA: --ribbon-curves must be set before the kernels are compiled");
+  ribbonCurves_ = on;
+  g_cudaSubdDirect = subdDirect_ || ribbonCurves_;
+}
+
+// The scene's patch arrays -> every program's luSubd* module globals (a
+// program compiled without LU_SUBD_DIRECT has none and is skipped).
+bool CudaRayTracer::writeSubdGlobals(std::string* err) {
+  const uint64_t ptrs[3] = {static_cast<uint64_t>(dSubdWords_),
+                            static_cast<uint64_t>(dSubdBoxes_),
+                            static_cast<uint64_t>(dSubdMeshes_)};
+  const char* names[3] = {"luSubdWords", "luSubdBoxes", "luSubdMeshes"};
+  std::vector<void*> mods{module_, pathModule_};
+  for (void* m : wfModules_) mods.push_back(m);
+  for (void* m : mods) {
+    if (!m) continue;
+    CUmodule mod = reinterpret_cast<CUmodule>(m);
+    for (int k = 0; k < 3; ++k) {
+      CUdeviceptr var = 0;
+      size_t bytes = 0;
+      if (cuModuleGetGlobal(&var, &bytes, mod, names[k]) != CUDA_SUCCESS ||
+          bytes != sizeof(uint64_t))
+        continue;
+      CU_OK(cuMemcpyHtoD(var, &ptrs[k], sizeof(uint64_t)), "cuMemcpyHtoD(subd globals)");
+    }
+    CUdeviceptr var = 0;
+    size_t bytes = 0;
+    if (cuModuleGetGlobal(&var, &bytes, mod, "luSubdMeshCount") == CUDA_SUCCESS &&
+        bytes == sizeof(int))
+      CU_OK(cuMemcpyHtoD(var, &subdMeshCount_, sizeof(int)), "cuMemcpyHtoD(subd count)");
+  }
+  return true;
+}
+
+// Pixel-footprint clip tolerance for patches: half the angle between the
+// rays through two horizontally adjacent pixels at the center.
+bool CudaRayTracer::writeSubdEpsCone(const float invViewProj[16], const float camPos[3],
+                                     int w, std::string* err) {
+  auto unproject = [&](float x, float y, float out[3]) {
+    const float* m = invViewProj;
+    float v[4];
+    for (int r = 0; r < 4; ++r) v[r] = m[r] * x + m[4 + r] * y + m[8 + r] * 0.5f + m[12 + r];
+    const float iw = std::fabs(v[3]) > 1e-30f ? 1.0f / v[3] : 1.0f;
+    for (int c = 0; c < 3; ++c) out[c] = v[c] * iw - camPos[c];
+    const float l = std::sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]);
+    for (int c = 0; c < 3; ++c) out[c] = l > 0.0f ? out[c] / l : 0.0f;
+  };
+  float d0[3], d1[3];
+  unproject(0.0f, 0.0f, d0);
+  unproject(2.0f / float(std::max(w, 1)), 0.0f, d1);
+  const float dx = d1[0] - d0[0], dy = d1[1] - d0[1], dz = d1[2] - d0[2];
+  float cone = 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz);
+  if (!(cone > 0.0f && cone < 1.0f)) cone = 0.0f;
+  std::vector<void*> mods{module_, pathModule_};
+  for (void* m : wfModules_) mods.push_back(m);
+  for (void* m : mods) {
+    if (!m) continue;
+    CUdeviceptr var = 0;
+    size_t bytes = 0;
+    if (cuModuleGetGlobal(&var, &bytes, reinterpret_cast<CUmodule>(m), "luSubdEpsCone") ==
+            CUDA_SUCCESS && bytes == sizeof(float))
+      CU_OK(cuMemcpyHtoD(var, &cone, sizeof(float)), "cuMemcpyHtoD(luSubdEpsCone)");
+  }
+  subdEpsCone_ = cone;
+  return true;
+}
+
 bool CudaRayTracer::wf2HardwareReady() const {
 #if defined(LUSDVIEW_HAVE_OPTIX)
-  return Wf2HwrtRequested() && wf2Hw_ && optixRuntime_.pipelineReady() && optixIasHandle_ && dOptixSbt_ &&
+  return Wf2HwrtRequested() && !g_cudaSubdDirect && wf2Hw_ && optixRuntime_.pipelineReady() && optixIasHandle_ && dOptixSbt_ &&
          optixSbtHitCount_ > 0;
 #else
   return false;
@@ -1603,7 +1706,7 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
                       textureBudgetBytes_, nullptr,
                       purposeVisibleMask,
                       /*nativePointCarriers=*/true, /*skipGaussianPoints=*/false,
-                      /*wideTexels=*/true)) {
+                      /*wideTexels=*/true, subdDirect_, ribbonCurves_)) {
     if (err) *err = "CUDA: " + *err;
     retained_.reset();
     refitMap_ = RefitMap{};
@@ -1746,6 +1849,19 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
     if (!up(wideBlas.data(), wideBlas.size() * sizeof(WNode), &dBlasNodes_)) return false;
     if (!up(wideTlas.data(), wideTlas.size() * sizeof(WNode), &dTlasNodes_)) return false;
     if (!up(wideInsts.data(), wideInsts.size() * sizeof(Inst), &dInstances_)) return false;
+  }
+  if (!hs.subdMeshes.empty()) {
+    if (!up(hs.subdWords.data(), hs.subdWords.size() * sizeof(uint32_t), &dSubdWords_) ||
+        !up(hs.subdBoxes.data(), hs.subdBoxes.size() * sizeof(uint32_t), &dSubdBoxes_) ||
+        !up(hs.subdMeshes.data(), hs.subdMeshes.size() * sizeof(uint32_t), &dSubdMeshes_))
+      return false;
+    subdMeshCount_ = static_cast<int>(hs.subdMeshes.size() / 4);
+    LOGI("CUDA %s: %d meshes, %zu patch boxes, %.1f MiB",
+         subdDirect_ && ribbonCurves_ ? "--subd-direct/--ribbon-curves"
+         : subdDirect_ ? "--subd-direct" : "--ribbon-curves", subdMeshCount_,
+         hs.subdBoxes.size() / 4,
+         double((hs.subdWords.size() + hs.subdBoxes.size() + hs.subdMeshes.size()) * 4) /
+             1048576.0);
   }
   if (!up(hs.matTex.data(), hs.matTex.size() * sizeof(int), &dMatTex_)) return false;
   if (!up(hs.matTexParam.data(), hs.matTexParam.size() * sizeof(float),
@@ -2324,6 +2440,11 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
   const auto traceStarted = std::chrono::steady_clock::now();
   if (!ctx_ || (!dTris_ && pointCount_ == 0)) { if (err) *err = "CUDA scene not built"; return false; }
   cuCtxSetCurrent(reinterpret_cast<CUcontext>(ctx_));
+  // Every frame: programs can be recompiled (WF2 specialization, live
+  // reload) after the scene upload, and the clip tolerance follows the view.
+  if ((subdDirect_ || ribbonCurves_) && subdMeshCount_ > 0 &&
+      (!writeSubdGlobals(err) || !writeSubdEpsCone(invViewProj, camPos, w, err)))
+    return false;
 #if defined(LUSDVIEW_HAVE_OPTIX)
   if (!optixCameraProbeDone_ && optixIasHandle_ && dOptixSbt_) {
     optixCameraProbeDone_ = true;
@@ -2528,6 +2649,11 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
   // through LUSDVIEW_CUDA_WF2_HWRT=1, and --cuda-rt-backend optix still
   // forces this separate renderer.
   const bool useOptix = rtBackend_ == CudaRtBackend::Optix;
+  if (useOptix && (subdDirect_ || ribbonCurves_)) {
+    if (err) *err = "--cuda-rt-backend optix cannot trace --subd-direct / --ribbon-curves "
+                    "(no patch leaves in OptiX); use auto or software";
+    return false;
+  }
   if (useOptix) {
 #if defined(LUSDVIEW_HAVE_OPTIX)
     if (!optixIasHandle_ || !dOptixSbt_ || !optixRuntime_.pipelineReady()) {

@@ -10,6 +10,14 @@ depends on.
 
 ## Last re-sync
 
+2026-12-21: the analytic ruled-ribbon curve kernels (bilinear, oriented,
+ray-facing and cubic ribbons in `lightrt_c_tri.{c,h}`) were written here first
+and are now upstream: lightrt branch `ribbon-curves`
+(lighttransport/lightrt#11), whose diff is this copy's ribbon changes
+applied to upstream `main`. `test_ribbon.c` is upstream
+`tests/test_lightrt_c_ribbon.c` (ctest `lightrt_c_ribbon_test`), differing
+only in the include path and usage line. Ribbon fixes go to both copies.
+
 2026-12-20: subdivision-surface direct ray tracing (`lrt_subd`, JCGT 4(1) 2015
 Bezier clipping) vendored from lightrt working tree (branch
 `lightbsdf-walk-gpu-precision`, not yet committed upstream):

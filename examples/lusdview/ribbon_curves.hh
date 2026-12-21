@@ -8,7 +8,9 @@
 // lusdrender -ribbonMode quad, tools/lusdrender/lusdr_core.cc). Each segment is
 // traced by the ray-facing ribbon test (LightRT tri_rfribbon_isect_one, ported
 // to the Vulkan and HIP kernels): a flat strip that always faces the ray,
-// shaded with a round-tube normal.
+// shaded with a round-tube normal. Curves with authored normals become
+// oriented flat ribbons instead (LightRT tri_ribbon_isect_one): the strip
+// spans +-r along normalize(N x T), so it faces N.
 #pragma once
 
 #include <cstdint>
@@ -19,7 +21,9 @@
 namespace lusdview {
 
 struct RibbonSegments {
-  std::vector<float> seg;      // 11 floats per segment (DrawRibbonCPU layout), world space
+  // 11 floats per segment, or 15 when oriented (DrawRibbonCPU layout), world space
+  std::vector<float> seg;
+  bool oriented{false};        // authored normals: flat oriented ribbons
   std::vector<float> color;    // rgb per segment (displayColor, or 0.5 grey)
   std::vector<float> opacity;  // per segment
 };

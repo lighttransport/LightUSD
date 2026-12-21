@@ -217,10 +217,15 @@ struct DrawSubdCPU {
 // quadratic Bezier segment per proxy triangle (the triangle is the segment's
 // control polygon), 11 floats per segment: p0, p1, p2 (xyz), r0, r1 (half
 // widths at u = 0, 1), in the mesh's space.
+// oriented: authored normals, 15 floats per segment instead: p0, p1, p2,
+// w0, w1 (half-width bitangents at u = 0, 1; the flat strip C(u) + v w(u),
+// v in [-1, 1], LightRT tri_ribbon_isect_one).
 struct DrawRibbonCPU {
   std::vector<float> seg;
+  bool oriented{false};
+  size_t stride() const { return oriented ? 15u : 11u; }
   bool empty() const { return seg.empty(); }
-  size_t segments() const { return seg.size() / 11; }
+  size_t segments() const { return seg.size() / stride(); }
 };
 
 struct DrawMeshCPU {
@@ -1488,8 +1493,11 @@ struct DrawCurvesCPU {
   std::vector<float> ctrlPoints;
   std::vector<float> ctrlWidths;
   std::vector<float> ctrlColors;  // displayColor as authored (ctrlColorsInterp)
+  // Authored normals (ctrlNormalsInterp): the curves are oriented flat
+  // ribbons facing them. Empty: round (ray-facing) ribbons.
+  std::vector<float> ctrlNormals;
   uint8_t ctrlType{1}, ctrlBasis{0}, ctrlWrap{0};
-  uint8_t ctrlWidthsInterp{0}, ctrlColorsInterp{0};
+  uint8_t ctrlWidthsInterp{0}, ctrlColorsInterp{0}, ctrlNormalsInterp{2};
   bool hasControl() const { return !ctrlCounts.empty() && !ctrlPoints.empty(); }
 };
 

@@ -2281,9 +2281,9 @@ int main(int argc, char** argv) {
     lo.subdDirect = subdDirect;
     lo.subdIsolation = subdIsolation;
     lo.ribbonCurves = ribbonCurves;
-    if (subdDirect && !wantRt && !wantPathTrace && !wantHip)
-      LOGW("--subd-direct: limit surfaces are ray traced (Vulkan ray query, HIP); "
-           "rasterized views show the control cage (add --rt or --hip)");
+    if (subdDirect && !wantRt && !wantPathTrace && !wantHip && !wantCuda)
+      LOGW("--subd-direct: limit surfaces are ray traced (Vulkan ray query, HIP, CUDA); "
+           "rasterized views show the control cage (add --rt, --hip or --cuda)");
     lo.subdivisionAutoMaxLevel =
         std::max(0, std::min(10, subdivisionAutoMaxLevel));
     for (const auto& kv : subdivisionPrimLevels) {

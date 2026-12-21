@@ -63,6 +63,10 @@ struct RenderCurves {
   Interpolation colors_interp = Interpolation::Constant;
   FloatChunked opacities;  // displayOpacity, scalar
   Interpolation opacities_interp = Interpolation::Constant;
+  // Authored normals (oriented ribbons), xyz, primvar indices resolved.
+  // Empty when not authored; normals_interp then stays Vertex.
+  FloatChunked normals;
+  Interpolation normals_interp = Interpolation::Vertex;
 
   CurveType type = CurveType::Cubic;
   CurveBasis basis = CurveBasis::Bezier;  // cubic BasisCurves only

@@ -834,7 +834,11 @@ typedef enum lightusd_curves_buffer_kind {
   LIGHTUSD_CURVES_BUF_OPACITIES = 6,          /* f32 x1 */
   LIGHTUSD_CURVES_BUF_TESSELLATED_WIDTHS = 7,/* f32 x1 */
   LIGHTUSD_CURVES_BUF_TESSELLATED_COLORS = 8,/* f32 x3 */
-  LIGHTUSD_CURVES_BUF_TESSELLATED_OPACITIES = 9 /* f32 x1 */
+  LIGHTUSD_CURVES_BUF_TESSELLATED_OPACITIES = 9,/* f32 x1 */
+  /* Authored normals (oriented ribbons), indices resolved; element count per
+   * normals_interpolation. Only with LIGHTUSD_CURVES_CONVERT_RETAIN_CONTROL_
+   * POINTS; empty when not authored. */
+  LIGHTUSD_CURVES_BUF_NORMALS = 10            /* f32 x3 */
 } lightusd_curves_buffer_kind;
 LIGHTUSD_API lightusd_status lightusd_render_curves_buffer(
     lightusd_render_scene* scene, int32_t curves_id, uint8_t kind,
@@ -851,7 +855,8 @@ typedef struct lightusd_render_curves_info {
   uint8_t widths_interpolation;
   uint8_t colors_interpolation;
   uint8_t opacities_interpolation;
-  uint8_t _pad[4];
+  uint8_t normals_interpolation; /* LIGHTUSD_CURVES_BUF_NORMALS elements */
+  uint8_t _pad[3];
 } lightusd_render_curves_info;
 LIGHTUSD_API lightusd_status lightusd_render_curves_get_info(
     const lightusd_render_scene* scene, int32_t curves_id,

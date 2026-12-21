@@ -489,6 +489,20 @@ bool RenderSceneConverter::Impl::ConvertCurves(const UsdPrim& prim,
     if(tuple>=normals.size()/3)return false;
     *value=normals[tuple*3+component];return std::isfinite(*value);
   };
+  if (have_normals && config_.curves.retain_control_points) {
+    // Keep the authored normals (indices resolved) for analytic oriented
+    // ribbons, which evaluate them with the curve basis themselves.
+    out->normals_interp = normal_interp=="constant" ? Interpolation::Constant :
+                          normal_interp=="uniform" ? Interpolation::Uniform :
+                          normal_interp=="varying" ? Interpolation::Varying :
+                          Interpolation::Vertex;
+    for (size_t tuple=0; tuple<normal_tuples; ++tuple) {
+      float n[3]={};
+      for (size_t component=0; component<3; ++component)
+        if(!normal_component(tuple,component,&n[component])) return false;
+      out->normals.append_exact(n,3);
+    }
+  }
 
   //
   // widths (classified by element count; default schema interp is vertex).

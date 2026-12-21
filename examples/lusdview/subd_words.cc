@@ -243,7 +243,8 @@ bool BuildRibbonWords(const DrawRibbonCPU& rb, size_t ntri, SubdWordsBuild* out,
                       std::string* why) {
   *out = SubdWordsBuild{};
   const size_t nseg = rb.segments();
-  if (nseg == 0 || rb.seg.size() != nseg * 11 || nseg != ntri) {
+  const size_t stride = rb.stride();
+  if (nseg == 0 || rb.seg.size() != nseg * stride || nseg != ntri) {
     if (why)
       *why = std::to_string(nseg) + " ribbon segments for " + std::to_string(ntri) +
              " proxy triangles";
@@ -258,8 +259,13 @@ bool BuildRibbonWords(const DrawRibbonCPU& rb, size_t ntri, SubdWordsBuild* out,
   for (size_t k = 0; k < nseg; ++k) {
     w.push_back(static_cast<uint32_t>(k));
     w.push_back(kRibbonPrimCode);
-    const float* s = &rb.seg[k * 11];
-    const float r = std::max(s[9], s[10]);
+    const float* s = &rb.seg[k * stride];
+    // Strip half-extent: the radius, or an oriented strip's bitangent length
+    // (w(u) interpolates linearly, so its ends bound it).
+    const float r = rb.oriented
+        ? std::max(std::sqrt(s[9] * s[9] + s[10] * s[10] + s[11] * s[11]),
+                   std::sqrt(s[12] * s[12] + s[13] * s[13] + s[14] * s[14]))
+        : std::max(s[9], s[10]);
     float mn[3], mx[3];
     for (int c = 0; c < 3; ++c) {
       mn[c] = std::min({s[c], s[3 + c], s[6 + c]});
@@ -275,7 +281,7 @@ bool BuildRibbonWords(const DrawRibbonCPU& rb, size_t ntri, SubdWordsBuild* out,
   w[12] = FloatBits(rootAbs);
   w[13] = static_cast<uint32_t>(nseg);
   w[15] = static_cast<uint32_t>(ntri);
-  w[19] = kSubdKindRibbon;
+  w[19] = rb.oriented ? kSubdKindOrientedRibbon : kSubdKindRibbon;
   out->words = std::move(w);
   out->boxCount = static_cast<uint32_t>(nseg);
   out->patchCount = 0;

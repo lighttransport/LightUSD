@@ -93,8 +93,8 @@ void VulkanRenderer::appendRibbonProxy(const DrawCurvesCPU& curves) {
       destroyMeshResources(gm);
       continue;
     }
-    LOGI("vk: --ribbon-curves: '%s' %zu segments", curves.absPath.c_str(),
-         p.ribbon.segments());
+    LOGI("vk: --ribbon-curves: '%s' %zu %ssegments", curves.absPath.c_str(),
+         p.ribbon.segments(), p.ribbon.oriented ? "oriented " : "");
     ribbonMeshes_.push_back(gm);
     tlasDirty_ = true;
   }

@@ -9023,6 +9023,14 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
       dc.ctrlWrap = curveInfo.wrap;
       dc.ctrlWidthsInterp = curveInfo.widths_interpolation;
       dc.ctrlColorsInterp = curveInfo.colors_interpolation;
+      // Authored normals make the curve an oriented flat ribbon. A failed
+      // read leaves it round.
+      std::vector<float> normals;
+      if (readCurveFloats(curveScene.get(), 0, LIGHTUSD_CURVES_BUF_NORMALS, &normals) &&
+          normals.size() >= 3) {
+        dc.ctrlNormals = std::move(normals);
+        dc.ctrlNormalsInterp = curveInfo.normals_interpolation;
+      }
     }
     dc.vertexCounts = haveTessellation ? std::move(tessellatedCounts)
                                        : std::move(controlCounts);
