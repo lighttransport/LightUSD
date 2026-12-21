@@ -1981,6 +1981,17 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
   const size_t instCap = maxInstances ? maxInstances : ~size_t(0);
   const bool compactCarriers = maxTris > 0 && maxTris <= 64000000;
   const size_t compactPointBudget = compactCarriers ? maxTris / 8 : 0;
+  // Compact mode still traces curves as continuous triangle tubes (the same
+  // proxy the Vulkan RT path uses) when they fit a quarter of the triangle
+  // budget; only larger curve sets fall back to per-sample analytic disks,
+  // which read as a row of translucent dots rather than a strand.
+  size_t curveTubeTris = 0;
+  for (const DrawCurvesCPU& src : scene.curves) {
+    if (ribbonCurves && src.hasControl()) continue;
+    curveTubeTris += (src.points.size() / 3) * 16u;
+  }
+  const bool compactCurveTubes = compactCarriers && nativePointCarriers &&
+                                 curveTubeTris <= maxTris / 4;
   auto setPhase = [&](int p, size_t total) {
     if (progress) { progress->phase = p; progress->done = 0; progress->total = total; }
   };
@@ -2115,7 +2126,8 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
   // Compact RT mode represents curve samples as analytic splats instead of
   // expanding every segment into a triangle tube. This retains the authored
   // locations and width while keeping host/GPU residency bounded.
-  if (compactCarriers && out->pointCenters.size() / 3 < compactPointBudget) {
+  if (compactCarriers && !compactCurveTubes &&
+      out->pointCenters.size() / 3 < compactPointBudget) {
     for (const DrawCurvesCPU& src : scene.curves) {
       if (ribbonCurves && src.hasControl()) continue;
       const size_t n = src.points.size() / 3;
@@ -2228,6 +2240,18 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
                                               nativePointCarriers ? 0 : maxTris,
                                               !nativePointCarriers,
                                               skipGaussianPoints, ribbonCurves);
+  if (compactNonMeshProxies && compactCurveTubes && !scene.curves.empty()) {
+    DrawScene curvesOnly;
+    curvesOnly.curves = scene.curves;
+    std::vector<DrawMeshCPU> tubes = BuildNonMeshRtProxyMeshes(
+        curvesOnly, false, 0, false, false, ribbonCurves);
+    size_t ntri = 0;
+    for (DrawMeshCPU& t : tubes) {
+      ntri += t.indices.size() / 3;
+      nonMeshProxies.push_back(std::move(t));
+    }
+    if (ntri) LOGI("RT geometry: curves as %zu tube triangles", ntri);
+  }
   if (ribbonCurves) {
     std::vector<DrawMeshCPU> ribbons = BuildRibbonProxyMeshes(scene);
     size_t nseg = 0;

@@ -77,7 +77,10 @@ struct PrimaryCache {
   std::vector<uint64_t> keys;
   std::atomic<uint64_t> used{0}, fallback{0};
 };
-PrimaryCache g_primary;
+PrimaryCache &Primary() {
+  static PrimaryCache v;
+  return v;
+}
 thread_local int64_t t_primary_index = -1;
 
 uint64_t RayKey(const float org[3], const float dir[3], float tmin, float tmax) {
@@ -107,9 +110,9 @@ SubdGpuBackend GetSubdGpu() { return g_subd_gpu; }
 void SubdSetPrimarySample(int64_t index) { t_primary_index = index; }
 
 void SubdGpuPrimaryClear() {
-  g_primary.scene = nullptr;
-  std::vector<lrt_subd_gpu_hit>().swap(g_primary.hits);
-  std::vector<uint64_t>().swap(g_primary.keys);
+  Primary().scene = nullptr;
+  std::vector<lrt_subd_gpu_hit>().swap(Primary().hits);
+  std::vector<uint64_t>().swap(Primary().keys);
 }
 
 bool SubdGpuPrimaryPass(const CameraFrame &camera, int w, int h, int spp, bool stats) {
@@ -122,7 +125,7 @@ bool SubdGpuPrimaryPass(const CameraFrame &camera, int w, int h, int spp, bool s
   std::vector<lrt_ray> cam;
   GenerateCameraRays(camera, w, h, spp, &cam);
   std::vector<lrt_subd_ray> rays(cam.size());
-  g_primary.keys.resize(cam.size());
+  Primary().keys.resize(cam.size());
   for (size_t i = 0; i < cam.size(); ++i) {
     const lrt_ray &r = cam[i];
     lrt_subd_ray &q = rays[i];
@@ -131,23 +134,23 @@ bool SubdGpuPrimaryPass(const CameraFrame &camera, int w, int h, int spp, bool s
     // QueryPatches' first query of a primary ray: [max(tmin, guard), tmax]
     q.tmin = std::max(r.tmin, sc->tmin_guard);
     q.tmax = r.tmax;
-    g_primary.keys[i] = RayKey(r.org, r.dir, r.tmin, r.tmax);
+    Primary().keys[i] = RayKey(r.org, r.dir, r.tmin, r.tmax);
   }
   std::string err;
-  if (!SubdGpuTrace(g_subd_gpu, g_subd_gpu_device, sc->scene, rays, &g_primary.hits, &err)) {
+  if (!SubdGpuTrace(g_subd_gpu, g_subd_gpu_device, sc->scene, rays, &Primary().hits, &err)) {
     std::cerr << "-subd direct: " << SubdGpuBackendName(g_subd_gpu)
               << " primary trace failed (" << err << "); tracing patches on the CPU.\n";
     SubdGpuPrimaryClear();
     return false;
   }
-  g_primary.scene = sc->scene;
-  g_primary.used = 0;
-  g_primary.fallback = 0;
+  Primary().scene = sc->scene;
+  Primary().used = 0;
+  Primary().fallback = 0;
   if (stats) {
     const double secs =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     size_t nhit = 0;
-    for (const lrt_subd_gpu_hit &hh : g_primary.hits) nhit += hh.patch != LRT_SUBD_NO_HIT;
+    for (const lrt_subd_gpu_hit &hh : Primary().hits) nhit += hh.patch != LRT_SUBD_NO_HIT;
     std::cerr << "subd direct: " << SubdGpuBackendName(g_subd_gpu) << " primary pass "
               << rays.size() << " rays, " << nhit << " patch hits, " << secs << " s\n";
   }
@@ -155,17 +158,29 @@ bool SubdGpuPrimaryPass(const CameraFrame &camera, int w, int h, int spp, bool s
 }
 
 void SubdGpuPrimaryReport() {
-  if (!g_primary.scene) return;
-  std::cerr << "subd direct: GPU primary hits used " << g_primary.used.load()
-            << ", CPU fallback " << g_primary.fallback.load() << "\n";
+  if (!Primary().scene) return;
+  std::cerr << "subd direct: GPU primary hits used " << Primary().used.load()
+            << ", CPU fallback " << Primary().fallback.load() << "\n";
 }
 
 namespace {
 
-std::unique_ptr<SubdDirectScene> g_owned;
-std::vector<float> g_acc_bezier;
-std::vector<uint8_t> g_acc_transition;
-std::vector<SubdPatchRef> g_acc_refs;
+std::unique_ptr<SubdDirectScene> &Owned() {
+  static std::unique_ptr<SubdDirectScene> v;
+  return v;
+}
+std::vector<float> &AccBezier() {
+  static std::vector<float> v;
+  return v;
+}
+std::vector<uint8_t> &AccTransition() {
+  static std::vector<uint8_t> v;
+  return v;
+}
+std::vector<SubdPatchRef> &AccRefs() {
+  static std::vector<SubdPatchRef> v;
+  return v;
+}
 
 std::string TokenOr(const lightusd::UsdPrim &prim, const char *name,
                     const char *fallback) {
@@ -335,9 +350,9 @@ bool BuildSubdCapture(const lightusd::UsdPrim &prim, const std::vector<float> &w
 }
 
 void SubdAccumReset() {
-  g_acc_bezier.clear();
-  g_acc_transition.clear();
-  g_acc_refs.clear();
+  AccBezier().clear();
+  AccTransition().clear();
+  AccRefs().clear();
 }
 
 void SubdAccumAppend(SubdCapture *cap, size_t global_tri_base) {
@@ -359,18 +374,18 @@ void SubdAccumAppend(SubdCapture *cap, size_t global_tri_base) {
       r.du[c] = pi.du[c];
       r.dv[c] = pi.dv[c];
     }
-    g_acc_refs.push_back(r);
-    g_acc_bezier.insert(g_acc_bezier.end(), cap->bezier.begin() + std::ptrdiff_t(p * 48),
+    AccRefs().push_back(r);
+    AccBezier().insert(AccBezier().end(), cap->bezier.begin() + std::ptrdiff_t(p * 48),
                         cap->bezier.begin() + std::ptrdiff_t(p * 48 + 48));
-    g_acc_transition.push_back(pi.transition);
+    AccTransition().push_back(pi.transition);
   }
   cap->Clear();
 }
 
 bool SubdAccumFinalize(bool stats) {
   g_subd_direct_scene = nullptr;
-  g_owned.reset();
-  if (!g_subd_direct || g_acc_refs.empty()) {
+  Owned().reset();
+  if (!g_subd_direct || AccRefs().empty()) {
     SubdAccumReset();
     return true;
   }
@@ -378,8 +393,8 @@ bool SubdAccumFinalize(bool stats) {
   lrt_subd_options_init(&so);
   char err[256] = {0};
   std::unique_ptr<SubdDirectScene> s(new SubdDirectScene());
-  s->scene = lrt_subd_scene_build(g_acc_bezier.data(), g_acc_transition.data(),
-                                  uint32_t(g_acc_refs.size()), &so, err, sizeof(err));
+  s->scene = lrt_subd_scene_build(AccBezier().data(), AccTransition().data(),
+                                  uint32_t(AccRefs().size()), &so, err, sizeof(err));
   if (!s->scene) {
     std::cerr << "-subd direct: patch BVH build failed: " << err << "\n";
     SubdAccumReset();
@@ -388,7 +403,7 @@ bool SubdAccumFinalize(bool stats) {
   lrt_subd_image img;
   lrt_subd_scene_image(s->scene, &img);
   s->tmin_guard = 4.0f * img.eps;
-  s->refs = std::move(g_acc_refs);
+  s->refs = std::move(AccRefs());
   if (stats) {
     std::cerr << "subd direct: " << s->refs.size() << " Bezier patches, "
               << (lrt_subd_scene_memory(s->scene) + s->refs.size() * sizeof(SubdPatchRef)) /
@@ -396,8 +411,8 @@ bool SubdAccumFinalize(bool stats) {
               << " MiB (patches + BVH + cage map), eps " << img.eps << "\n";
   }
   SubdAccumReset();
-  g_owned = std::move(s);
-  g_subd_direct_scene = g_owned.get();
+  Owned() = std::move(s);
+  g_subd_direct_scene = Owned().get();
   return true;
 }
 
@@ -414,12 +429,12 @@ bool QueryPatches(const SubdDirectScene &sc, const std::vector<FlatTri> &tris,
   // [tmin, ray.tmax] is known; the first iteration below then needs no trace.
   lrt_subd_hit gpu_h;
   bool have_gpu = false;
-  if (t_primary_index >= 0 && g_primary.scene == sc.scene &&
-      size_t(t_primary_index) < g_primary.hits.size()) {
-    if (g_primary.keys[size_t(t_primary_index)] ==
+  if (t_primary_index >= 0 && Primary().scene == sc.scene &&
+      size_t(t_primary_index) < Primary().hits.size()) {
+    if (Primary().keys[size_t(t_primary_index)] ==
         RayKey(ray.org, ray.dir, ray.tmin, ray.tmax)) {
-      const lrt_subd_gpu_hit &g = g_primary.hits[size_t(t_primary_index)];
-      g_primary.used.fetch_add(1, std::memory_order_relaxed);
+      const lrt_subd_gpu_hit &g = Primary().hits[size_t(t_primary_index)];
+      Primary().used.fetch_add(1, std::memory_order_relaxed);
       if (g.patch == LRT_SUBD_NO_HIT || g.t > tmax) return false;
       lrt_subd_image img;
       lrt_subd_scene_image(sc.scene, &img);
@@ -431,7 +446,7 @@ bool QueryPatches(const SubdDirectScene &sc, const std::vector<FlatTri> &tris,
       lrt_subd_normal(cp, g.u, g.v, gpu_h.ng);
       have_gpu = true;
     } else {
-      g_primary.fallback.fetch_add(1, std::memory_order_relaxed);
+      Primary().fallback.fetch_add(1, std::memory_order_relaxed);
     }
   }
   for (int iter = 0; iter < 8 && tmin < tmax; ++iter) {

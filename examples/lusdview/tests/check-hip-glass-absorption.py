@@ -49,7 +49,10 @@ def main():
         if any(message in log for message in (
                 "HIP runtime not available", "hiprtc not available", "no HIP device",
                 "HIP ray tracing unavailable: hipInit",
-                "HIP ray tracing unavailable: hipGetDeviceCount")):
+                "HIP ray tracing unavailable: hipGetDeviceCount",
+                # Current wording: "HIP ray tracing unavailable: HIP hipInit: ..."
+                "HIP ray tracing unavailable: HIP hipInit",
+                "HIP ray tracing unavailable: HIP hipGetDeviceCount")):
             print(log)
             return 77
         if result.returncode or "HIP path trace wrote linear EXR" not in log:

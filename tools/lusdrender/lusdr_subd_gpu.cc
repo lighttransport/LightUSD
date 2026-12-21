@@ -404,14 +404,17 @@ bool VkTrace(VkState *st, int device, bool rtx, const lrt_subd_scene *scene,
 }
 #endif
 
-std::mutex g_mutex;
+std::mutex &GpuMutex() {
+  static std::mutex v;
+  return v;
+}
 
 }  // namespace
 
 bool SubdGpuTrace(SubdGpuBackend b, int device, const lrt_subd_scene *scene,
                   const std::vector<lrt_subd_ray> &rays,
                   std::vector<lrt_subd_gpu_hit> *hits, std::string *err) {
-  std::lock_guard<std::mutex> lock(g_mutex);
+  std::lock_guard<std::mutex> lock(GpuMutex());
   if (!scene || !hits || !err) return false;
   if (rays.empty()) {
     hits->clear();

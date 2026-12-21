@@ -797,7 +797,19 @@ bool CudaRayTracer::init(std::string* err) {
   // OptiX is an optional acceleration transport. A missing/incompatible OptiX
   // runtime must never make the software CUDA BVH unavailable in AUTO mode.
   std::string optixError;
-  if (optixRuntime_.attachCudaContext(ctx_, &optixError)) {
+  // OptiX on a green-context-derived CUcontext (LUSDVIEW_CUDA_SM_COUNT) can
+  // crash inside the driver (seen with 620.70: SIGSEGV in libnvoptix during
+  // optixDeviceContextCreate), so the SM-limited path skips the OptiX probe
+  // and runs the software BVH unless LUSDVIEW_CUDA_GREEN_OPTIX=1.
+  const char* greenOptix = std::getenv("LUSDVIEW_CUDA_GREEN_OPTIX");
+  const bool skipOptix = greenCtx_ != nullptr &&
+                         !(greenOptix && std::strcmp(greenOptix, "1") == 0);
+  if (skipOptix) {
+    optixStatus_ = "skipped under the CUDA SM limit (green context; "
+                   "LUSDVIEW_CUDA_GREEN_OPTIX=1 to probe)";
+    LOGW("CUDA device %d OptiX transport probe: %s; software BVH remains active",
+         device_, optixStatus_.c_str());
+  } else if (optixRuntime_.attachCudaContext(ctx_, &optixError)) {
     if (!optixRuntime_.createPreviewPipeline(
             kLusdviewOptixDeviceIr, kLusdviewOptixDeviceIrSize,
             &optixError)) {

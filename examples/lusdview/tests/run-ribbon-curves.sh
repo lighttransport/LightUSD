@@ -7,6 +7,8 @@
 # RIBBON_BACKEND=vk (default): the Vulkan ray-query path; skips (77) without a
 # hardware ray-query device. RIBBON_BACKEND=hip: the HIP path; skips without
 # a HIP device.
+# RIBBON_BACKEND=cuda: the CUDA path; tubes mode only (no analytic ribbons
+# there yet); skips without a CUDA device.
 # RIBBON_MODE=tubes: render without --ribbon-curves (the triangle-tube RT
 # proxy) against the same reference, so curves cannot go missing from RT.
 #
@@ -28,9 +30,14 @@ esac
 case "$RIBBON_BACKEND" in
   vk) BACKEND_FLAGS=(--rt) ;;
   hip) BACKEND_FLAGS=(--hip) ;;
-  *) echo "FAIL: RIBBON_BACKEND must be vk or hip"; exit 1 ;;
+  cuda) BACKEND_FLAGS=(--cuda) ;;
+  *) echo "FAIL: RIBBON_BACKEND must be vk, hip or cuda"; exit 1 ;;
 esac
 
+if [ "$RIBBON_BACKEND" = cuda ] && [ "$RIBBON_MODE" != tubes ]; then
+  echo "FAIL: the CUDA path has no --ribbon-curves; use RIBBON_MODE=tubes"
+  exit 1
+fi
 if [ ! -x "$LUSDVIEW" ]; then
   echo "SKIP: lusdview binary not found at $LUSDVIEW (set LUSDVIEW=...)"
   exit $SKIP
@@ -148,13 +155,19 @@ render() {
 }
 
 log="$(render "$TMP/ribbon.ppm" "$TMP/curves.usda" "${MODE_FLAGS[@]}")"
-echo "$log" | grep -E "caps:|ribbon|HIP RT wrote|error" | sort -u
+echo "$log" | grep -E "caps:|ribbon|tube|HIP RT wrote|CUDA RT wrote|error" | sort -u
 if [ "$RIBBON_BACKEND" = vk ]; then
   if ! grep -Eq "caps: v1 .*rt=hardware" <<< "$log"; then
     echo "SKIP: no hardware Vulkan ray query in this environment"
     exit $SKIP
   fi
   uploaded="vk: --ribbon-curves: '/Loops'"
+elif [ "$RIBBON_BACKEND" = cuda ]; then
+  if ! grep -q "CUDA RT wrote" <<< "$log"; then
+    echo "SKIP: no CUDA device or runtime in this environment"
+    exit $SKIP
+  fi
+  uploaded=""
 else
   if ! grep -q "HIP RT wrote" <<< "$log"; then
     echo "SKIP: no HIP device or runtime in this environment"

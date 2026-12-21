@@ -5552,7 +5552,7 @@ static size_t RibbonSpanCount(const std::string &type, const std::string &basis,
 // linear/periodic curves where it is the point/span count), matching the
 // Tydra converter's varying_total.
 static size_t RibbonVaryingCount(const std::string &type,
-                                 const std::string &basis,
+                                 const std::string & /*basis*/,
                                  const std::string &wrap, size_t n,
                                  size_t spans) {
   if (type == "linear") return n;

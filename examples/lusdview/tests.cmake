@@ -122,6 +122,24 @@ if(LUSDVIEW_REGISTER_TESTS)
   set_tests_properties(lusdview-vk-curve-tubes PROPERTIES
                        SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;vulkan;rt")
 
+  add_test(
+    NAME lusdview-hip-curve-tubes
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" RIBBON_MODE=tubes RIBBON_BACKEND=hip
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-ribbon-curves.sh"
+    )
+  set_tests_properties(lusdview-hip-curve-tubes PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;hip;rt")
+
+  add_test(
+    NAME lusdview-cuda-curve-tubes
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" RIBBON_MODE=tubes RIBBON_BACKEND=cuda
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-ribbon-curves.sh"
+    )
+  set_tests_properties(lusdview-cuda-curve-tubes PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
+
   if(LUSDR_PYTHON)
     add_test(NAME lusdview-core-mesh-materials
       COMMAND ${LUSDR_PYTHON}

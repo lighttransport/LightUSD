@@ -455,6 +455,8 @@ if(LIGHTUSD_BUILD_TESTS)
       tests/lightrt_bridge_test.cc
       lighting_ies.cc
       rt_scene_build.cc
+      subd_words.cc
+      ribbon_curves.cc
       rt_bvh.cc
       texture_tools.cc
       ptex_atlas.cc
