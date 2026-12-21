@@ -348,6 +348,11 @@ class VulkanRenderer final : public Renderer {
     VkDeviceAddress subdAabbAddr{0};
     uint32_t subdLeafCount{0};
     uint32_t subdPatchCount{0};
+    // --subd-direct with a raster grid (subd_raster.hh): this entry holds the
+    // tessellated limit surface that raster passes draw, plus the patch
+    // buffers above; subdCages_[rtCage] holds the control cage whose
+    // vertex/index/face/material buffers ray hits are reported on.
+    int rtCage{-1};
     VkDeviceAddress jointAddr{0};            // RT skin-weights AOV (joint ids)
     VkDeviceAddress weightAddr{0};           // RT skin-weights AOV (weights)
     VkBuffer geomPropDescBuf{VK_NULL_HANDLE};
@@ -1548,6 +1553,10 @@ class VulkanRenderer final : public Renderer {
   // --gsplat-kernel cycles: the point buffers hold the LightRT splat encoding.
   bool gsplatCycles_{false}, gsplatSrgb_{false}, rtGsplatCycles_{false};
   bool subdDirect_{false};  // --subd-direct (see setSubdDirect)
+  // Control cages of the meshes_ entries drawn as raster grids (VkMeshGPU::
+  // rtCage); RT-only, never drawn. inSubdSplit_ guards appendMesh's recursion.
+  std::vector<VkMeshGPU> subdCages_;
+  bool inSubdSplit_{false};
   bool ribbonCurves_{false};  // --ribbon-curves (see setRibbonCurves)
   // Curve proxy meshes for RT, world space, outside meshes_ (which stays 1:1
   // with the DrawScene): --ribbon-curves segments (one triangle per segment,

@@ -25,6 +25,7 @@
 #include "lod_math.hh"  // UnitCubeCorner, kBoxIndices (shared box proxy geometry)
 #include "log.hh"
 #include "rt_scene_build.hh"  // kRtLightParamFloats, PackRtLightParams
+#include "subd_raster.hh"
 #include "ptex_atlas.hh"            // MakePtexAtlasResident
 #include "sw_bvh_scene.hh"
 #include "scene_optimize.hh"
@@ -7576,6 +7577,8 @@ void VulkanRenderer::destroyScene() {
     if (m.blasScratchMem) vkFreeMemory(device_, m.blasScratchMem, nullptr);
   }
   meshes_.clear();
+  for (VkMeshGPU& m : subdCages_) destroyMeshResources(m);
+  subdCages_.clear();
   for (VkMeshGPU& m : ribbonMeshes_) destroyMeshResources(m);
   ribbonMeshes_.clear();
   nativeCurveRibbon_.clear();
@@ -9641,6 +9644,41 @@ void VulkanRenderer::updateMeshWorld(int meshIndex, const float world[16]) {
 }
 
 void VulkanRenderer::appendMesh(const DrawMeshCPU& sm) {
+  // --subd-direct, static meshes: raster passes draw a per-patch grid of the
+  // limit surface (subd_raster.hh) in this slot; the control cage it replaces
+  // keeps the patch BLAS's hit attributes (VkMeshGPU::rtCage).
+  if (!inSubdSplit_ && !sm.subd.empty() && sm.morphChannelCount == 0 && sm.jointIdx.empty()) {
+    DrawMeshCPU grid;
+    std::string why;
+    if (BuildSubdRasterMesh(sm, SubdRasterGrid(), &grid, &why)) {
+      inSubdSplit_ = true;
+      appendMesh(sm);  // the cage, with its patch buffers
+      VkMeshGPU cage = meshes_.back();
+      meshes_.pop_back();
+      appendMesh(grid);
+      inSubdSplit_ = false;
+      VkMeshGPU& r = meshes_.back();
+      if (cage.subdLeafCount > 0 && r.vbo) {
+        r.subdBuf = cage.subdBuf;  r.subdMem = cage.subdMem;  r.subdAddr = cage.subdAddr;
+        r.subdAabbBuf = cage.subdAabbBuf;  r.subdAabbMem = cage.subdAabbMem;
+        r.subdAabbAddr = cage.subdAabbAddr;
+        r.subdLeafCount = cage.subdLeafCount;  r.subdPatchCount = cage.subdPatchCount;
+        cage.subdBuf = VK_NULL_HANDLE;  cage.subdMem = VK_NULL_HANDLE;  cage.subdAddr = 0;
+        cage.subdAabbBuf = VK_NULL_HANDLE;  cage.subdAabbMem = VK_NULL_HANDLE;
+        cage.subdAabbAddr = 0;  cage.subdLeafCount = 0;
+        r.rtCage = static_cast<int>(subdCages_.size());
+        subdCages_.push_back(cage);
+        LOGI("vk: --subd-direct: '%s' raster grid %zu triangles (%dx%d per patch)",
+             sm.absPath.c_str(), grid.indices.size() / 3, SubdRasterGrid(), SubdRasterGrid());
+      } else {
+        // No patch BLAS: the grid serves ray tracing too.
+        destroyMeshResources(cage);
+      }
+      return;
+    }
+    LOGW("vk: --subd-direct: '%s' raster grid unavailable (%s); drawing the cage",
+         sm.absPath.c_str(), why.c_str());
+  }
   oitRequirementsDirty_ = true;
   std::string validationError;
   if (!ValidateDrawMesh(sm, rtMaterialsCpu_.size(), &validationError)) {
@@ -11904,25 +11942,28 @@ void VulkanRenderer::rebuildTlas() {
   for (uint32_t i = 0; i < meshes_.size(); ++i) {
     VkMeshGPU& m = meshes_[i];
     MeshDescGPU& d = descs[i];
-    d.vtxAddr = m.vboAddr;
-    d.idxAddr = m.eboAddr;
-    d.vtxColorAddr = m.vtxColorAddr;
-    d.uv1Addr = m.uv1Addr;
-    d.inflAddr = m.inflAddr;
-    d.faceAddr = m.faceAddr;
-    d.triMatAddr = m.triMatAddr;
-    d.submeshAddr = m.rtSubmeshAddr;
-    d.jointAddr = m.jointAddr;
-    d.weightAddr = m.weightAddr;
-    d.geomPropDescAddr = m.geomPropDescAddr;
-    d.geomPropValueAddr = m.geomPropValueAddr;
-    d.geomPropCount = m.geomPropCount;
+    // A raster-grid subd mesh reports ray hits on its control cage.
+    const VkMeshGPU& a = m.rtCage >= 0 && static_cast<size_t>(m.rtCage) < subdCages_.size()
+                             ? subdCages_[static_cast<size_t>(m.rtCage)] : m;
+    d.vtxAddr = a.vboAddr;
+    d.idxAddr = a.eboAddr;
+    d.vtxColorAddr = a.vtxColorAddr;
+    d.uv1Addr = a.uv1Addr;
+    d.inflAddr = a.inflAddr;
+    d.faceAddr = a.faceAddr;
+    d.triMatAddr = a.triMatAddr;
+    d.submeshAddr = a.rtSubmeshAddr;
+    d.jointAddr = a.jointAddr;
+    d.weightAddr = a.weightAddr;
+    d.geomPropDescAddr = a.geomPropDescAddr;
+    d.geomPropValueAddr = a.geomPropValueAddr;
+    d.geomPropCount = a.geomPropCount;
     d.subdAddr = m.subdAddr;
     d.matId = (m.matId < 0) ? 0xffffffffu : static_cast<uint32_t>(m.matId);
-    d.geometricNormal = (m.geometricNormal ? 1u : 0u) |
+    d.geometricNormal = (a.geometricNormal ? 1u : 0u) |
                         ((static_cast<uint32_t>(m.purposeId) & 3u) << 1) |  // bits1-2 purpose
                         ((static_cast<uint32_t>(m.kindId) & 7u) << 3);      // bits3-5 kind
-    d.submeshCount = m.rtSubmeshCount;
+    d.submeshCount = a.rtSubmeshCount;
     for (int k = 0; k < 3; ++k) {
       d.nrm0[k] = m.normalMat[0 * 3 + k];
       d.nrm1[k] = m.normalMat[1 * 3 + k];

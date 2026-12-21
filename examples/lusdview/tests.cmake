@@ -96,6 +96,15 @@ if(LUSDVIEW_REGISTER_TESTS)
                        SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;hip;rt")
 
   add_test(
+    NAME lusdview-raster-subd-direct
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" SUBD_BACKEND=raster
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-subd-direct.sh"
+    )
+  set_tests_properties(lusdview-raster-subd-direct PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;vulkan")
+
+  add_test(
     NAME lusdview-cuda-subd-direct
     COMMAND ${CMAKE_COMMAND} -E env
             "LUSDVIEW=$<TARGET_FILE:lusdview>" SUBD_BACKEND=cuda

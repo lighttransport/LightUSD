@@ -5,7 +5,8 @@
 # tell a limit surface from a fallback to the cage.
 #
 # SUBD_BACKEND=vk (default): the Vulkan ray-query path; skips (77) without a
-# hardware ray-query device. SUBD_BACKEND=hip / cuda: the HIP / CUDA shared kernels;
+# hardware ray-query device. SUBD_BACKEND=hip / cuda: the HIP / CUDA shared kernels; SUBD_BACKEND=raster:
+# the Vulkan raster pass (the per-patch limit-surface grid);
 # skips without a HIP device.
 #
 # Also run via ctest: `ctest -R 'lusdview-(vk|hip|cuda)-subd-direct'`.
@@ -21,7 +22,8 @@ case "$SUBD_BACKEND" in
   vk) BACKEND_FLAGS=(--rt) ;;
   hip) BACKEND_FLAGS=(--hip) ;;
   cuda) BACKEND_FLAGS=(--cuda) ;;
-  *) echo "FAIL: SUBD_BACKEND must be vk, hip or cuda"; exit 1 ;;
+  raster) BACKEND_FLAGS=() ;;
+  *) echo "FAIL: SUBD_BACKEND must be vk, hip, cuda or raster"; exit 1 ;;
 esac
 
 if [ ! -x "$LUSDVIEW" ]; then
@@ -86,6 +88,12 @@ if [ "$SUBD_BACKEND" = vk ]; then
     exit $SKIP
   fi
   uploaded="vk: --subd-direct: 288 patches"
+elif [ "$SUBD_BACKEND" = raster ]; then
+  if [ ! -s "$TMP/direct.ppm" ]; then
+    echo "SKIP: no Vulkan device in this environment"
+    exit $SKIP
+  fi
+  uploaded="vk: --subd-direct: '[^']*' raster grid [0-9]* triangles"
 elif [ "$SUBD_BACKEND" = cuda ]; then
   if ! grep -q "CUDA RT wrote" <<< "$log"; then
     echo "SKIP: no CUDA device or runtime in this environment"
