@@ -1623,6 +1623,15 @@ if(LUSDVIEW_REGISTER_TESTS)
   set_tests_properties(lusdview-incremental-layer-reload
                        PROPERTIES LABELS "lusdview" SKIP_RETURN_CODE 77 TIMEOUT 90)
 
+  add_test(
+    NAME lusdview-incremental-subd-reload
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>"
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-incremental-subd-reload.sh"
+    )
+  set_tests_properties(lusdview-incremental-subd-reload
+                       PROPERTIES LABELS "lusdview;vulkan" SKIP_RETURN_CODE 77 TIMEOUT 120)
+
   if(LUSDVIEW_XVFB_RUN)
     add_test(
       NAME lusdview-incremental-layer-reload-gl

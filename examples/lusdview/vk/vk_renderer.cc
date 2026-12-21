@@ -7435,6 +7435,15 @@ VkDeviceAddress VulkanRenderer::bufferDeviceAddress(VkBuffer buf) const {
 }
 
 void VulkanRenderer::destroyMeshResources(VkMeshGPU& m) {
+  // A --subd-direct raster grid owns its control cage (subdCages_): free it
+  // with the grid, so replaced or rolled-back slots do not leak it. The entry
+  // stays (emptied) so other grids' rtCage indices remain valid.
+  if (m.rtCage >= 0 && static_cast<size_t>(m.rtCage) < subdCages_.size()) {
+    VkMeshGPU& cage = subdCages_[static_cast<size_t>(m.rtCage)];
+    m.rtCage = -1;
+    destroyMeshResources(cage);
+    cage = VkMeshGPU{};
+  }
   if (m.vbo) vkDestroyBuffer(device_, m.vbo, nullptr);
   if (m.vboMem) vkFreeMemory(device_, m.vboMem, nullptr);
   if (m.vboDisp) vkDestroyBuffer(device_, m.vboDisp, nullptr);
@@ -9668,8 +9677,12 @@ void VulkanRenderer::appendMesh(const DrawMeshCPU& sm) {
         cage.subdAabbAddr = 0;  cage.subdLeafCount = 0;
         r.rtCage = static_cast<int>(subdCages_.size());
         subdCages_.push_back(cage);
-        LOGI("vk: --subd-direct: '%s' raster grid %zu triangles (%dx%d per patch)",
-             sm.absPath.c_str(), grid.indices.size() / 3, SubdRasterGrid(), SubdRasterGrid());
+        size_t liveCages = 0;
+        for (const VkMeshGPU& c : subdCages_) liveCages += c.vbo != VK_NULL_HANDLE;
+        LOGI("vk: --subd-direct: '%s' raster grid %zu triangles (%dx%d per patch), "
+             "%zu live cages",
+             sm.absPath.c_str(), grid.indices.size() / 3, SubdRasterGrid(), SubdRasterGrid(),
+             liveCages);
       } else {
         // No patch BLAS: the grid serves ray tracing too.
         destroyMeshResources(cage);
