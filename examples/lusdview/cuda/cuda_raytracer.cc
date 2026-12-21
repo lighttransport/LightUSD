@@ -2509,44 +2509,25 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
       default: return false;
     }
   };
-  const bool optixCompatible = optixSupportsMode(renderMode) &&
-                               !sceneHasMaterialGraphs_;
-  bool optixReady = false;
-#if defined(LUSDVIEW_HAVE_OPTIX)
-  optixReady = optixIasHandle_ && dOptixSbt_ && optixRuntime_.pipelineReady();
-#endif
   if (rtBackend_ == CudaRtBackend::SoftwareBvh) {
     optixFallbackReason_ = "software BVH explicitly selected";
   } else if (rtBackend_ == CudaRtBackend::Auto) {
-    if (productionPath) {
-      optixFallbackReason_ = "production path tracing uses the shared path tracer";
-    } else if (sceneHasMaterialGraphs_) {
-      optixFallbackReason_ = "MaterialX graph evaluation requires software BVH";
-    } else if (!optixSupportsMode(renderMode)) {
-      optixFallbackReason_ = "selected AOV is not implemented by OptiX";
-    } else if (pointCount_ != 0) {
-      optixFallbackReason_ = "analytic point/curve carriers require software BVH";
-    } else if (numVols_ != 0 && !sceneAllLevelSetVolumes_) {
-      optixFallbackReason_ = "density volume traversal uses software BVH";
-    } else if (!optixReady) {
-      optixFallbackReason_ = optixStatus_.empty()
-                                 ? "OptiX pipeline or acceleration is unavailable"
-                                 : optixStatus_;
-    }
+    optixFallbackReason_ = productionPath
+        ? "production path tracing uses the shared path tracer"
+        : "preview/AOV use the shared kernels (--cuda-rt-backend optix forces OptiX)";
   }
   // Auto keeps production path tracing on the shared path tracer (the HIP
   // and Vulkan kernels' integrator, WF2 by default): optix_device.cu's own
   // path mode is a simplified integrator without transmission, the OpenPBR
   // coat/opacity/subsurface model or the clear colour, so a scene without
-  // MaterialX graphs rendered differently from every other backend. OptiX
-  // stays the Auto choice for preview and AOV modes; its RT cores serve the
-  // shared path tracer through LUSDVIEW_CUDA_WF2_HWRT=1, and
-  // --cuda-rt-backend optix still forces this path.
-  const bool useOptix = rtBackend_ == CudaRtBackend::Optix ||
-                        (rtBackend_ == CudaRtBackend::Auto && !productionPath &&
-                         optixCompatible &&
-                         optixReady && pointCount_ == 0 &&
-                         (numVols_ == 0 || sceneAllLevelSetVolumes_));
+  // MaterialX graphs rendered differently from every other backend. Preview
+  // and AOV modes went the same way: optix_device.cu's shading drifted from
+  // the shared kernels (flat material colours, no thin-lens DOF, one sample
+  // per pixel, no normal/occlusion textures), so Auto now renders them with
+  // the shared kernels too. OptiX's RT cores serve the shared path tracer
+  // through LUSDVIEW_CUDA_WF2_HWRT=1, and --cuda-rt-backend optix still
+  // forces this separate renderer.
+  const bool useOptix = rtBackend_ == CudaRtBackend::Optix;
   if (useOptix) {
 #if defined(LUSDVIEW_HAVE_OPTIX)
     if (!optixIasHandle_ || !dOptixSbt_ || !optixRuntime_.pipelineReady()) {
