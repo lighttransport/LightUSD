@@ -1244,6 +1244,462 @@ __device__ bool hitAabb(LU_DEV const Node* nd, F3 o, F3 inv, float tmax){
   return tmx>=fmaxf(tmin,0.f) && tmin<tmax;
 }
 
+#if defined(LU_SUBD_DIRECT)
+// ---- --subd-direct (HIP): Catmull-Clark limit-surface patches --------------
+// A subd mesh's BLAS is built over the boxes of its patch sub-rectangles
+// (subd_words.hh); its leaf refs are LU_SUBD_LEAF_BASE + box. A box hit runs
+// LightRT's Bezier clipping (lightrt_subd_kernel.h, supplied to hiprtc as a
+// header) in object space and is reported as a hit on the cage triangle that
+// holds its face parameter (luSubdCageHit), so material, primvar and cutout
+// lookups stay triangle based. luSubdSurface maps such a cage hit back to its
+// patch for the limit-surface normal. Mirrors vk/shaders/raytrace.comp.
+typedef unsigned int uint32_t;
+typedef unsigned char uint8_t;
+#ifndef __CUDACC_RTC__
+typedef __SIZE_TYPE__ size_t;
+#endif
+#define LRT_SUBD_FN __device__ static inline
+#define LRT_SUBD_SQRTF sqrtf
+#include "lightrt_subd_kernel.h"
+#define LU_SUBD_LEAF_BASE 0x10000000
+__device__ const unsigned* luSubdWords;   // per-mesh word blobs (subd_words.hh)
+__device__ const unsigned* luSubdBoxes;   // 4 words/box: blob, patch, rect code, cage tri base
+__device__ const unsigned* luSubdMeshes;  // 4 words/mesh: tri begin, tri end, blob, 0 (by tri)
+__device__ int luSubdMeshCount;
+// Pixel-footprint floor of the clip tolerance (cone half angle): the mesh
+// tolerance alone (1e-5 of its diagonal) drives clipping to its level limit
+// long after a hit is sub-pixel accurate.
+__device__ float luSubdEpsCone;
+
+__device__ inline float luSubdF(const unsigned* W, unsigned i){ return __uint_as_float(W[i]); }
+__device__ inline void luSubdCorner(unsigned slot, unsigned n, bool quad, float* x, float* y){
+  if (quad){ *x=(slot==1u||slot==2u)?1.f:0.f; *y=slot>=2u?1.f:0.f; return; }
+  const float a=6.283185307179586f*float(slot)/float(n>1u?n:1u);
+  *x=cosf(a); *y=sinf(a);
+}
+// Face parameter (s, t) of sub-quad `sub` of an n-gon -> position in the
+// regular n-gon: corners v_j, mid(e_j), centroid, mid(e_{j-1}).
+__device__ void luSubdNgonPos(unsigned sub, unsigned n, float s, float t, float* qx, float* qy){
+  const unsigned j=sub%n, jn=(j+1u)%n, jp=(j+n-1u)%n;
+  const float wa=(1.f-s)*(1.f-t), wb=s*(1.f-t), wc=s*t, wd=(1.f-s)*t;
+  float ax,ay,bx,by,cx,cy; luSubdCorner(j,n,false,&ax,&ay); luSubdCorner(jn,n,false,&bx,&by);
+  luSubdCorner(jp,n,false,&cx,&cy);
+  float ex=0.f, ey=0.f;
+  for (unsigned i=0;i<n;++i){ float x,y; luSubdCorner(i,n,false,&x,&y); ex+=x; ey+=y; }
+  *qx=ax*(wa+.5f*wb+.5f*wd)+bx*(.5f*wb)+cx*(.5f*wd)+ex*(wc/float(n));
+  *qy=ay*(wa+.5f*wb+.5f*wd)+by*(.5f*wb)+cy*(.5f*wd)+ey*(wc/float(n));
+}
+// Patch (u, v) -> mesh-local cage triangle + barycentrics (b1/b2 = weights of
+// its vertices 1/2).
+__device__ void luSubdCageHit(LU_DEV const unsigned* W, unsigned pid, float u, float v,
+                              int* tri, float* b1, float* b2){
+  const unsigned rec=W[4]+pid*8u;
+  const unsigned face=W[rec], subq=W[rec+1u]&0xFFFFu, n=W[rec+1u]>>16;
+  float s=luSubdF(W,rec+2u)+u*luSubdF(W,rec+4u)+v*luSubdF(W,rec+6u);
+  float t=luSubdF(W,rec+3u)+u*luSubdF(W,rec+5u)+v*luSubdF(W,rec+7u);
+  s=fminf(fmaxf(s,0.f),1.f); t=fminf(fmaxf(t,0.f),1.f);
+  const bool quad=subq==0xFFFFu && n==4u;
+  float qx=s, qy=t;
+  if (!quad && n>=3u) luSubdNgonPos(subq,n,s,t,&qx,&qy);
+  const unsigned fs=W[5], t0=W[fs+face], t1=W[fs+face+1u], ftris=W[6], slots0=W[7];
+  float best=-1e30f; *tri=0; *b1=0.f; *b2=0.f;
+  for (unsigned k=t0;k<t1 && k<t0+64u;++k){
+    const unsigned tr=W[ftris+k], sl=W[slots0+tr];
+    const unsigned s0=sl&0xFFu, s1=(sl>>8)&0xFFu, s2=(sl>>16)&0xFFu;
+    if (s0==0xFFu||s1==0xFFu||s2==0xFFu) continue;
+    float ax,ay,bx,by,cx,cy;
+    luSubdCorner(s0,n,quad,&ax,&ay); luSubdCorner(s1,n,quad,&bx,&by); luSubdCorner(s2,n,quad,&cx,&cy);
+    const float det=(bx-ax)*(cy-ay)-(cx-ax)*(by-ay);
+    if (fabsf(det)<1e-12f) continue;
+    float l1=((qx-ax)*(cy-ay)-(cx-ax)*(qy-ay))/det;
+    float l2=((bx-ax)*(qy-ay)-(qx-ax)*(by-ay))/det;
+    const float mn=fminf(fminf(l1,l2),1.f-l1-l2);
+    if (mn>best){ best=mn; *tri=(int)tr; l1=fminf(fmaxf(l1,0.f),1.f); *b1=l1; *b2=fminf(fmaxf(l2,0.f),1.f-l1); }
+  }
+}
+// ---- --ribbon-curves: ray-facing quadratic ribbons --------------------------
+// A blob of kind 1 (subd_words.hh BuildRibbonWords) holds 11 floats per
+// segment (p0 p1 p2 r0 r1); box k is segment k, reported as proxy triangle k.
+// Port of LightRT tri_rfribbon_isect_one (lightrt_c_tri.c) with its recursive
+// root finder unrolled for degree <= 3. Mirrors vk/shaders/raytrace.comp.
+__device__ inline float luRibPoly3(const float* c, float u){
+  return ((c[3]*u+c[2])*u+c[1])*u+c[0];
+}
+__device__ inline float luRibPolyD3(const float* c, float u){
+  return (3.f*c[3]*u+2.f*c[2])*u+c[1];
+}
+// Roots in [0,1] of c0 + c1 u + c2 u^2 (deg <= 2, already trimmed), ascending.
+__device__ int luRibRoots2(const float* c, int deg, float* roots){
+  if (deg<=0) return 0;
+  if (deg==1){
+    if (c[1]==0.f) return 0;
+    const float x=-c[0]/c[1];
+    if (!(x>=0.f && x<=1.f)) return 0;
+    roots[0]=x; return 1;
+  }
+  const float disc=c[1]*c[1]-4.f*c[2]*c[0];
+  if (!(disc>=0.f)) return 0;
+  const float sq=sqrtf(disc);
+  const float q=-0.5f*(c[1]+copysignf(sq,c[1]));
+  float r0, r1;
+  if (q!=0.f){ r0=q/c[2]; r1=c[0]/q; } else { r0=r1=-c[1]/(2.f*c[2]); }
+  if (r0>r1){ const float tm=r0; r0=r1; r1=tm; }
+  int n=0;
+  if (r0>=0.f && r0<=1.f) roots[n++]=r0;
+  if (r1>=0.f && r1<=1.f && (n==0 || r1-roots[n-1]>1e-6f)) roots[n++]=r1;
+  return n;
+}
+__device__ int luRibTrim(float* c, int deg){
+  while (deg>0){
+    float s=0.f; for (int j=0;j<deg;++j) s+=fabsf(c[j]);
+    if (fabsf(c[deg])>1e-7f*fmaxf(1.f,s)) break;
+    --deg;
+  }
+  return deg;
+}
+// tri_poly_roots_01 for deg <= 3.
+__device__ int luRibRoots3(const float* cin, float* roots){
+  float c[4]={cin[0],cin[1],cin[2],cin[3]};
+  const int deg=luRibTrim(c,3);
+  if (deg<=2) return luRibRoots2(c,deg,roots);
+  float dc[3]={c[1],2.f*c[2],3.f*c[3]};
+  const int dd=luRibTrim(dc,2);
+  float crit[2];
+  const int ncrit=luRibRoots2(dc,dd,crit);
+  float scl=1.f; for (int j=0;j<=3;++j) scl=fmaxf(scl,fabsf(c[j]));
+  int n=0; float a=0.f;
+  for (int i=0;i<=ncrit;++i){
+    const float b=(i==ncrit)?1.f:crit[i];
+    if (!(b>a)) continue;
+    const float fa=luRibPoly3(c,a), fb=luRibPoly3(c,b);
+    if (fa==0.f){ if (n<3) roots[n++]=a; }
+    else if (fa*fb<=0.f){
+      float lo=a, hi=b, x=0.5f*(a+b);
+      for (int it=0;it<16;++it){
+        const float f=luRibPoly3(c,x), df=luRibPolyD3(c,x);
+        if (fabsf(f)<=1e-6f*scl) break;
+        if ((f<0.f)==(fa<0.f)) lo=x; else hi=x;
+        float xn=0.f; if (df!=0.f) xn=x-f/df;
+        if (!(xn>lo && xn<hi)) xn=0.5f*(lo+hi);
+        x=xn;
+        if (hi-lo<=1e-6f){ x=0.5f*(lo+hi); break; }
+      }
+      if (n<3) roots[n++]=x;
+    }
+    if (i==ncrit && fb==0.f && n<3) roots[n++]=b;
+    a=b;
+    if (n>=3) break;
+  }
+  for (int i=1;i<n;++i){ const float k=roots[i]; int j=i-1; while (j>=0 && roots[j]>k){ roots[j+1]=roots[j]; --j; } roots[j+1]=k; }
+  int m=0;
+  for (int i=0;i<n;++i){ if (m>0 && roots[i]-roots[m-1]<=1e-6f) continue; roots[m++]=roots[i]; }
+  return m;
+}
+// Octahedral unit-vector code in [0,0.5]^2, stored as the barycentrics: the
+// proxy triangle's attributes are constant per segment, so they interpolate
+// unchanged.
+__device__ inline void luRibOctEnc(F3 n, float* a, float* b){
+  const float l=fabsf(n.x)+fabsf(n.y)+fabsf(n.z);
+  float x=n.x/l, y=n.y/l;
+  if (n.z<0.f){ const float ox=x; x=(1.f-fabsf(y))*(ox>=0.f?1.f:-1.f); y=(1.f-fabsf(ox))*(y>=0.f?1.f:-1.f); }
+  *a=0.25f*(x+1.f); *b=0.25f*(y+1.f);
+}
+__device__ inline F3 luRibOctDec(float a, float b){
+  float x=4.f*a-1.f, y=4.f*b-1.f;
+  const float z=1.f-fabsf(x)-fabsf(y);
+  if (z<0.f){ const float ox=x; x=(1.f-fabsf(y))*(ox>=0.f?1.f:-1.f); y=(1.f-fabsf(ox))*(y>=0.f?1.f:-1.f); }
+  return norm3(mk(x,y,z));
+}
+// One ribbon segment (object space, d need not be unit; t in units of d).
+// Returns t (> 0) with the hit's round-tube normal packed into bu/bv, else -1.
+__device__ __noinline__ float luRibbonHit(LU_DEV const unsigned* W, unsigned seg, F3 o, F3 d,
+                                          float tmax, float* bu, float* bv){
+  const unsigned so=W[0]+seg*11u;
+  float p0[3], p1[3], p2[3];
+  for (int a=0;a<3;++a){ p0[a]=luSubdF(W,so+a); p1[a]=luSubdF(W,so+3u+a); p2[a]=luSubdF(W,so+6u+a); }
+  const float r0=luSubdF(W,so+9u), r1=luSubdF(W,so+10u);
+  const float dir[3]={d.x,d.y,d.z}, org[3]={o.x,o.y,o.z};
+  const float dd=dir[0]*dir[0]+dir[1]*dir[1]+dir[2]*dir[2];
+  const float dlen=sqrtf(dd);
+  if (!(dlen>1e-20f)) return -1.f;
+  const float dh[3]={dir[0]/dlen,dir[1]/dlen,dir[2]/dlen};
+  float ax[3]={0.f,0.f,0.f}; ax[fabsf(dh[0])<0.9f?0:1]=1.f;
+  float e1[3]={dh[1]*ax[2]-dh[2]*ax[1], dh[2]*ax[0]-dh[0]*ax[2], dh[0]*ax[1]-dh[1]*ax[0]};
+  const float el=sqrtf(e1[0]*e1[0]+e1[1]*e1[1]+e1[2]*e1[2]);
+  if (!(el>1e-20f)) return -1.f;
+  for (int a=0;a<3;++a) e1[a]/=el;
+  const float e2[3]={dh[1]*e1[2]-dh[2]*e1[1], dh[2]*e1[0]-dh[0]*e1[2], dh[0]*e1[1]-dh[1]*e1[0]};
+  float c0[3], c1[3], c2[3], pm[3];
+  for (int a=0;a<3;++a){
+    c0[a]=p0[a]; c1[a]=2.f*(p1[a]-p0[a]); c2[a]=p0[a]-2.f*p1[a]+p2[a];
+    pm[a]=0.25f*p0[a]+0.5f*p1[a]+0.25f*p2[a];
+  }
+  float tref=((pm[0]-org[0])*dir[0]+(pm[1]-org[1])*dir[1]+(pm[2]-org[2])*dir[2])/dd;
+  if (!(tref>0.f)) tref=0.f;
+  const float O[3]={org[0]+tref*dir[0],org[1]+tref*dir[1],org[2]+tref*dir[2]};
+  const float m0[3]={c0[0]-O[0],c0[1]-O[1],c0[2]-O[2]};
+  const float a0x=m0[0]*e1[0]+m0[1]*e1[1]+m0[2]*e1[2], a0y=m0[0]*e2[0]+m0[1]*e2[1]+m0[2]*e2[2];
+  const float a1x=c1[0]*e1[0]+c1[1]*e1[1]+c1[2]*e1[2], a1y=c1[0]*e2[0]+c1[1]*e2[1]+c1[2]*e2[2];
+  const float a2x=c2[0]*e1[0]+c2[1]*e1[1]+c2[2]*e1[2], a2y=c2[0]*e2[0]+c2[1]*e2[1]+c2[2]*e2[2];
+  float g[4];
+  g[0]=a0x*a1x+a0y*a1y;
+  g[1]=2.f*(a0x*a2x+a0y*a2y)+a1x*a1x+a1y*a1y;
+  g[2]=3.f*(a1x*a2x+a1y*a2y);
+  g[3]=2.f*(a2x*a2x+a2y*a2y);
+  // Bernstein sign test: no closest-point root in [0,1] (the caps are still
+  // tested below).
+  const float gb0=g[0], gb1=g[0]+g[1]/3.f, gb2=g[0]+2.f*g[1]/3.f+g[2]/3.f, gb3=g[0]+g[1]+g[2]+g[3];
+  const bool noRoot=(gb0>0.f&&gb1>0.f&&gb2>0.f&&gb3>0.f)||(gb0<0.f&&gb1<0.f&&gb2<0.f&&gb3<0.f);
+  float roots[3];
+  const int nr=noRoot?0:luRibRoots3(g,roots);
+  // Candidates (a swept-sphere / capsule chain): at each closest-point root
+  // the local cylinder around the tangent, accepted when its front point
+  // stays inside the segment; then the two end points as spheres (a ray whose
+  // closest approach lies past a segment end -- without them the outside of
+  // every bend cracks). A candidate is inside when its projected distance
+  // |x| <= r (at a true closest point x is across the strip; this also rejects
+  // spurious roots where the tangent nearly vanishes, e.g. pinned B-spline
+  // ends). Depth along the ray to the front surface: h = sqrt(r^2 - |x|^2)
+  // for a sphere, h / sin(ray, tangent) for the cylinder.
+  bool hit=false; float bt=tmax; F3 hn=mk(0.f,0.f,1.f);
+  const F3 D=mk(dh[0],dh[1],dh[2]);
+  const F3 OO=mk(O[0],O[1],O[2]);
+  for (int i=0;i<nr+2;++i){
+    const bool cap=i>=nr;
+    const float u=cap?float(i-nr):roots[i];
+    const float x0=a0x+a1x*u+a2x*u*u, x1=a0y+a1y*u+a2y*u*u;
+    const float r=r0+u*(r1-r0);
+    if (!(r>0.f)) continue;
+    const float x2=x0*x0+x1*x1;
+    if (!(x2<=r*r)) continue;
+    const float h=sqrtf(fmaxf(0.f,r*r-x2));
+    const F3 C=mk(c0[0]+c1[0]*u+c2[0]*u*u, c0[1]+c1[1]*u+c2[1]*u*u, c0[2]+c1[2]*u+c2[2]*u*u);
+    const float sc=dot3(sub(C,OO),D);
+    // Start: the sphere at an end, or the local cylinder at a root.
+    float s0=sc-h, w0=u;
+    F3 fallCtr=C; bool fallOk=cap;
+    if (!cap){
+      const F3 Cp=mk(c1[0]+2.f*c2[0]*u, c1[1]+2.f*c2[1]*u, c1[2]+2.f*c2[2]*u);
+      const float cl=sqrtf(dot3(Cp,Cp));
+      if (!(cl>1e-20f)) continue;
+      const F3 T=scale(Cp,1.f/cl);
+      const float ct=dot3(T,D), st=sqrtf(fmaxf(0.f,1.f-ct*ct));
+      if (st>1e-3f){
+        s0=sc-h/st;
+        const float ax=dot3(sub(add(OO,scale(D,s0)),C),T);
+        w0=u+ax/cl;
+        fallCtr=add(C,scale(T,ax));
+        fallOk=w0>=0.f && w0<=1.f;
+      }
+    }
+    // Newton on the swept-sphere surface of the curved axis:
+    // F1 = |P(s) - C(w)|^2 - r(w)^2, F2 = (P(s) - C(w)).C'(w).
+    float sN=s0, wN=fminf(fmaxf(w0,0.f),1.f);
+    for (int it=0;it<4;++it){
+      const F3 Pw=add(OO,scale(D,sN));
+      const F3 Cw=mk(c0[0]+c1[0]*wN+c2[0]*wN*wN, c0[1]+c1[1]*wN+c2[1]*wN*wN, c0[2]+c1[2]*wN+c2[2]*wN*wN);
+      const F3 C1=mk(c1[0]+2.f*c2[0]*wN, c1[1]+2.f*c2[1]*wN, c1[2]+2.f*c2[2]*wN);
+      const F3 C2=mk(2.f*c2[0],2.f*c2[1],2.f*c2[2]);
+      const F3 e=sub(Pw,Cw);
+      const float rw=r0+wN*(r1-r0), dr=r1-r0;
+      const float f1=dot3(e,e)-rw*rw, f2=dot3(e,C1);
+      const float j11=2.f*dot3(e,D), j12=-2.f*dot3(e,C1)-2.f*rw*dr;
+      const float j21=dot3(D,C1), j22=-dot3(C1,C1)+dot3(e,C2);
+      const float det=j11*j22-j12*j21;
+      if (!(fabsf(det)>1e-30f)) break;
+      sN-=(f1*j22-j12*f2)/det;
+      wN-=(j11*f2-j21*f1)/det;
+    }
+    float depth=0.f; F3 ctr;
+    bool ok=false;
+    if (wN>=0.f && wN<=1.f){
+      const F3 Cw=mk(c0[0]+c1[0]*wN+c2[0]*wN*wN, c0[1]+c1[1]*wN+c2[1]*wN*wN, c0[2]+c1[2]*wN+c2[2]*wN*wN);
+      const F3 e=sub(add(OO,scale(D,sN)),Cw);
+      const float rw=r0+wN*(r1-r0);
+      // Converged onto the front surface (not the back: sN before the axis).
+      if (fabsf(sqrtf(dot3(e,e))-rw)<=1e-3f*rw && dot3(e,D)<=0.f){ depth=sc-sN; ctr=Cw; ok=true; }
+    }
+    if (!ok){
+      if (!fallOk) continue;
+      depth=sc-s0; ctr=fallCtr;
+    }
+    const float t=tref+(sc-depth)/dlen;
+    if (!(t>=1e-4f && t<bt)) continue;
+    // A ray leaving this capsule piece's surface (shadow / bounce rays) does
+    // not hit it again: the pieces of a chain overlap slightly at joints.
+    {
+      const F3 q=sub(mk(org[0],org[1],org[2]),ctr);
+      if (dot3(q,q)<=1.0004f*r*r) continue;
+    }
+    bt=t; hn=sub(add(OO,scale(D,sc-depth)),ctr); hit=true;
+  }
+  if (!hit) return -1.f;
+  const F3 n=norm3(hn);
+  luRibOctEnc(n,bu,bv);
+  return bt;
+}
+
+// One patch box: Bezier clipping of the patch cropped to the box's
+// rectangle, in object space (d need not be unit; t in units of d).
+// Returns t (> 0) and the cage hit, else -1.
+__device__ __noinline__ float luSubdBoxHit(int box, F3 o, F3 d, float tmax, bool anyHit,
+                                           int* hitTri, float* bu, float* bv){
+  LU_DEV const unsigned* B=luSubdBoxes+(size_t)box*4u;
+  LU_DEV const unsigned* W=luSubdWords+B[0];
+  const unsigned pid=B[1], code=B[2];
+  if (W[19]==1u){  // --ribbon-curves segment
+    const float t=luRibbonHit(W,pid,o,d,tmax,bu,bv);
+    if (!(t>0.f)) return -1.f;
+    *hitTri=(int)(B[3]+pid);
+    return t;
+  }
+  const float su=1.f/float(1u<<(code&7u)), sv=1.f/float(1u<<((code>>10)&7u));
+  const float u0=float((code>>3)&127u)*su, v0=float((code>>13)&127u)*sv;
+  const float len=sqrtf(d.x*d.x+d.y*d.y+d.z*d.z);
+  if (!(len>0.f)) return -1.f;
+  const float il=1.f/len;
+  const float dn[3]={d.x*il,d.y*il,d.z*il}, org[3]={o.x,o.y,o.z};
+  float m[9]; lrt_subd_ray_frame(dn,m);
+  const float zmin=1e-4f*len;
+  float zmax=tmax*len;
+  lrt_subd_clip_params prm;
+  float a=luSubdF(W,12);
+  for (int c=0;c<3;++c) a=fabsf(org[c])>a?fabsf(org[c]):a;
+  prm.margin=a*1.9073486328125e-06f;
+  prm.uv_margin=luSubdF(W,10);
+  prm.max_level=(int)W[11];
+  prm.any_hit=anyHit?1:0;
+  float cp[48], rp[48], src[48];
+  const unsigned cpo=W[0]+pid*48u;
+  for (int k=0;k<48;++k) cp[k]=luSubdF(W,cpo+(unsigned)k);
+  lrt_subd_to_ray_space(rp,cp,org,m);
+  lrt_subd_crop_patch(src,rp,u0,u0+su,v0,v0+sv);
+  {
+    float pmn[3], pmx[3];
+    lrt_subd_minmax(src,pmn,pmx,0.f);
+    const float tz=pmn[2]>zmin?pmn[2]:zmin;
+    const float cone=fmaxf(luSubdF(W,9),luSubdEpsCone);
+    prm.eps=luSubdF(W,8)+cone*(tz>0.f?tz:0.f);
+  }
+  // Rectangle edges on the patch boundary carry the patch's transition bits.
+  const unsigned onEdge=(u0==0.f?1u:0u)|(u0+su==1.f?2u:0u)|(v0==0.f?4u:0u)|(v0+sv==1.f?8u:0u);
+  const unsigned wcp=(W[3]!=0u?((W[W[3]+(pid>>2)]>>((pid&3u)*8u))&0xFFu):0u)&onEdge;
+  lrt_subd_clip_result r; r.t=zmax; r.u=0.f; r.v=0.f; r.level=0; r.fail=0u;
+  bool got=false; float hu=0.f, hv=0.f;
+  if (lrt_subd_clip(src,zmin,zmax,&prm,&r)){ zmax=r.t; hu=u0+r.u*su; hv=v0+r.v*sv; got=true; }
+  if (!(got&&anyHit) && (r.fail&wcp)!=0u){
+    for (int q=0;q<4;++q){
+      const float hs=su*.5f, ht=sv*.5f;
+      const float qu=u0+((q&2)?hs:0.f), qv=v0+((q&1)?ht:0.f);
+      lrt_subd_crop_patch(src,rp,qu,qu+hs,qv,qv+ht);
+      lrt_subd_clip_result c; c.t=zmax; c.u=0.f; c.v=0.f; c.level=0; c.fail=0u;
+      if (lrt_subd_clip(src,zmin,zmax,&prm,&c)){
+        zmax=c.t; hu=qu+c.u*hs; hv=qv+c.v*ht; got=true;
+        if (anyHit) break;
+      }
+    }
+  }
+  if (!got) return -1.f;
+  luSubdCageHit(W,pid,hu,hv,hitTri,bu,bv);
+  *hitTri+=(int)B[3];
+  return zmax*il;
+}
+// Closest hit among the boxes [first, first+cnt) of a tagged leaf; updates
+// *best and the hit. Returns true when an any-hit query is satisfied.
+__device__ bool luSubdLeaf(int first, int cnt, F3 o, F3 d, float* best, bool anyHit,
+                           LU_TH int* hitTri, LU_TH float* bu, LU_TH float* bv){
+  for (int i=0;i<cnt;i++){
+    int st; float sbu, sbv;
+    const float t=luSubdBoxHit(first-LU_SUBD_LEAF_BASE+i,o,d,*best,anyHit,&st,&sbu,&sbv);
+    if (t>0.f && t<*best){ *best=t; *hitTri=st; *bu=sbu; *bv=sbv; if (anyHit) return true; }
+  }
+  return false;
+}
+// Global cage triangle hit (tri, barycentrics) of a subd mesh -> object-space
+// limit-surface normal (unit, oriented like the cage triangle tv) and, when
+// pObj is set, position. False when `tri` is not a subd mesh's.
+__device__ __noinline__ bool luSubdSurface(int tri, float b1, float b2, LU_DEV const float* tv,
+                                           F3* nObj, F3* pObj){
+  if (luSubdMeshCount<=0 || tri<0) return false;
+  int lo=0, hi=luSubdMeshCount-1, mi=-1;
+  while (lo<=hi){
+    const int mid=(lo+hi)>>1;
+    LU_DEV const unsigned* M=luSubdMeshes+mid*4;
+    if ((unsigned)tri<M[0]) hi=mid-1; else if ((unsigned)tri>=M[1]) lo=mid+1; else { mi=mid; break; }
+  }
+  if (mi<0) return false;
+  LU_DEV const unsigned* M=luSubdMeshes+mi*4;
+  LU_DEV const unsigned* W=luSubdWords+M[2];
+  if (W[19]==1u){  // ribbon: the hit normal rides in the barycentrics
+    *nObj=luRibOctDec(b1,b2);
+    if (pObj) *pObj=mk(__int_as_float(0x7fc00000),0.f,0.f);  // no position
+    return true;
+  }
+  const unsigned lt=(unsigned)tri-M[0];
+  const unsigned face=W[W[1]+lt], sl=W[W[7]+lt];
+  const unsigned fp0=W[W[16]+face], fp1=W[W[16]+face+1u];
+  if (fp0>=fp1) return false;
+  const unsigned rec0=W[4]+W[W[17]+fp0]*8u;
+  const unsigned n=W[rec0+1u]>>16;
+  const bool quad=(W[rec0+1u]&0xFFFFu)==0xFFFFu && n==4u;
+  const unsigned s0=sl&0xFFu, s1=(sl>>8)&0xFFu, s2=(sl>>16)&0xFFu;
+  if (s0==0xFFu||s1==0xFFu||s2==0xFFu) return false;
+  float ax,ay,bx,by,cx,cy;
+  luSubdCorner(s0,n,quad,&ax,&ay); luSubdCorner(s1,n,quad,&bx,&by); luSubdCorner(s2,n,quad,&cx,&cy);
+  const float w0=1.f-b1-b2;
+  const float qx=ax*w0+bx*b1+cx*b2, qy=ay*w0+by*b1+cy*b2;
+  // Face parameter (s, t) [and sub-quad] of the cage point (inverse of
+  // luSubdCageHit's map; Newton on the bilinear sub-quad for an n-gon).
+  float s=qx, t=qy; unsigned subq=0xFFFFu;
+  if (!quad){
+    float bestM=-1e30f;
+    for (unsigned j=0;j<n && j<64u;++j){
+      float ss=.5f, tt=.5f;
+      for (int it=0;it<8;++it){
+        float px,py; luSubdNgonPos(j,n,ss,tt,&px,&py);
+        const float e=1e-3f;
+        float sx,sy,tx,ty; luSubdNgonPos(j,n,ss+e,tt,&sx,&sy); luSubdNgonPos(j,n,ss,tt+e,&tx,&ty);
+        const float j00=(sx-px)/e, j10=(sy-py)/e, j01=(tx-px)/e, j11=(ty-py)/e;
+        const float dt=j00*j11-j01*j10;
+        if (!(fabsf(dt)>1e-20f)) break;
+        const float rx=qx-px, ry=qy-py;
+        ss+=(rx*j11-ry*j01)/dt; tt+=(j00*ry-j10*rx)/dt;
+      }
+      const float mm=fminf(fminf(ss,tt),fminf(1.f-ss,1.f-tt));
+      if (mm>bestM){ bestM=mm; s=ss; t=tt; subq=j; }
+    }
+  }
+  // The patch of that face whose parameter rectangle holds (s, t).
+  float bestM=-1e30f, pu=0.f, pv=0.f; unsigned pid=0xFFFFFFFFu;
+  for (unsigned k=fp0;k<fp1;++k){
+    const unsigned p=W[W[17]+k], rec=W[4]+p*8u;
+    if (!quad && (W[rec+1u]&0xFFFFu)!=subq) continue;
+    const float ox=luSubdF(W,rec+2u), oy=luSubdF(W,rec+3u);
+    const float ux=luSubdF(W,rec+4u), uy=luSubdF(W,rec+5u);
+    const float vx=luSubdF(W,rec+6u), vy=luSubdF(W,rec+7u);
+    const float dt=ux*vy-uy*vx;
+    if (!(fabsf(dt)>1e-30f)) continue;
+    const float rx=s-ox, ry=t-oy;
+    const float u=(rx*vy-ry*vx)/dt, v=(ux*ry-uy*rx)/dt;
+    const float mm=fminf(fminf(u,v),fminf(1.f-u,1.f-v));
+    if (mm>bestM){ bestM=mm; pid=p; pu=u; pv=v; }
+  }
+  if (pid==0xFFFFFFFFu) return false;
+  pu=fminf(fmaxf(pu,0.f),1.f); pv=fminf(fmaxf(pv,0.f),1.f);
+  float cp[48];
+  const unsigned cpo=W[0]+pid*48u;
+  for (int k=0;k<48;++k) cp[k]=luSubdF(W,cpo+(unsigned)k);
+  float nn[3]; lrt_subd_normal(cp,pu,pv,nn);
+  if (pObj){ float P[3]; lrt_subd_eval(cp,pu,pv,P,0,0); *pObj=mk(P[0],P[1],P[2]); }
+  F3 nl=mk(nn[0],nn[1],nn[2]);
+  const F3 cg=cross3(sub(mk(tv[3],tv[4],tv[5]),mk(tv[0],tv[1],tv[2])),
+                     sub(mk(tv[6],tv[7],tv[8]),mk(tv[0],tv[1],tv[2])));
+  if (dot3(nl,cg)<0.f) nl=mk(-nl.x,-nl.y,-nl.z);
+  *nObj=nl;
+  return true;
+}
+#endif
+
 // Moller-Trumbore. Returns t (>0) on hit and the barycentrics, else -1.
 __device__ float triHit(LU_DEV const float* tv, F3 o, F3 d, LU_TH float* bu, LU_TH float* bv){
   F3 p0=mk(tv[0],tv[1],tv[2]), p1=mk(tv[3],tv[4],tv[5]), p2=mk(tv[6],tv[7],tv[8]);
@@ -1309,6 +1765,14 @@ __device__ __forceinline__ void wideEntry(LU_DEV const WNode* n, F3 o, F3 inv, f
 // walk per instance), but it pays off only with many instances per ray:
 // CUDA (RTX 5060 Ti) -16% on a 257-instance, 6.5M-triangle scene, +6..11% on
 // StandardShaderBall; HIP (RX 9070 XT) +12..14% there, neutral on the former.
+#if defined(LU_SUBD_DIRECT)
+// The unified walk packs triangle ids into its stack entries; patch leaves
+// (LU_SUBD_LEAF_BASE + box) use the two-loop walk.
+#undef LU_TRAV_UNIFIED
+#undef LU_TRAV_UNIFIED_SHADOW
+#define LU_TRAV_UNIFIED 0
+#define LU_TRAV_UNIFIED_SHADOW 0
+#endif
 #if !defined(LU_TRAV_UNIFIED)
 #define LU_TRAV_UNIFIED 0
 #endif
@@ -1674,6 +2138,11 @@ __device__ float traverseBLASHw(int root, LU_DEV const float* tris, F3 o, F3 d, 
       LU_HW_PUSH3(r,stack,sp);
     } else if (cur!=0xffffffffu){
       const unsigned x=cur&0x7fffffffu; const int first=(int)(x>>2), cnt=(int)(x&3u)+1;
+#if defined(LU_SUBD_DIRECT)
+      if (first>=LU_SUBD_LEAF_BASE){
+        if (luSubdLeaf(first,cnt,o,d,&best,anyHit,hitTri,bu,bv)) return best;
+      } else
+#endif
       for (int i=0;i<cnt;i++){
         const int ti=first+i;
         float u,v; const float t=triHit(&tris[ti*9],o,d,&u,&v);
@@ -1716,6 +2185,11 @@ __device__ float traverseBLAS(LU_DEV const BNode* nodes, LU_DEV const float* tri
       else ref=LU_WREF_NONE;
     } else {
       const int x=~ref, first=x>>2, cnt=(x&3)+1;
+#if defined(LU_SUBD_DIRECT)
+      if (first>=LU_SUBD_LEAF_BASE){
+        if (luSubdLeaf(first,cnt,o,d,&best,anyHit,hitTri,bu,bv)){ LU_WPROF_FLUSH(); return best; }
+      } else
+#endif
       for (int i=0;i<cnt;i++){
         const int ti=first+i;
         LU_WPROF(++luTris);
@@ -2476,6 +2950,20 @@ __device__ __noinline__ bool occludedAnyHit(
               LU_HW_PUSH3(r,hs,hsp);
             } else if (hc!=0xffffffffu){
               const unsigned y=hc&0x7fffffffu; const int bf=(int)(y>>2), bc=(int)(y&3u)+1;
+#if defined(LU_SUBD_DIRECT)
+              if (bf>=LU_SUBD_LEAF_BASE){
+                for (int k=0;k<bc;k++){
+                  int st; float su,sv;
+                  const float t=luSubdBoxHit(bf-LU_SUBD_LEAF_BASE+k,oo,dd,tmax,true,&st,&su,&sv);
+                  if (t>0.f && t<tmax &&
+                      (!luMaybeCutout(st,mats,backMats,matLightRt,numMats) ||
+                     cutoutAllowsHit(st,su,sv,ii LU_SAL(cols) LU_SAL(tris),d LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph)
+                                     LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures)
+                                     LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(insts))))
+                    LU_ORET(true);
+                }
+              } else
+#endif
               for (int k=0;k<bc;k++){
                 const int ti=bf+k;
                 LU_OPROF(++luTris);
@@ -2510,6 +2998,20 @@ __device__ __noinline__ bool occludedAnyHit(
             else bn=tl>=0.f?l:(tr>=0.f?r:LU_WREF_NONE);
           } else {
             const int y=~bn, bf=y>>2, bc=(y&3)+1;
+#if defined(LU_SUBD_DIRECT)
+            if (bf>=LU_SUBD_LEAF_BASE){
+              for (int k=0;k<bc;k++){
+                int st; float su,sv;
+                const float t=luSubdBoxHit(bf-LU_SUBD_LEAF_BASE+k,oo,dd,tmax,true,&st,&su,&sv);
+                if (t>0.f && t<tmax &&
+                    (!luMaybeCutout(st,mats,backMats,matLightRt,numMats) ||
+                     cutoutAllowsHit(st,su,sv,ii LU_SAL(cols) LU_SAL(tris),d LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph)
+                                     LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures)
+                                     LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(insts))))
+                  LU_ORET(true);
+              }
+            } else
+#endif
             for (int k=0;k<bc;k++){
               const int ti=bf+k;
               LU_OPROF(++luTris);
@@ -3504,7 +4006,12 @@ __device__ LU_PT_PHASE int ptPathMaterial(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_
     int tri=S->hitTri,ii=S->hitInst;float bu=S->hitU,bv=S->hitV,t=S->hitT;
     F3 p=add(S->ro,scale(S->rd,t));LU_DEV const float* tv=&tris[tri*9];
     F3 p0=xfPt(insts[ii].o2w,mk(tv[0],tv[1],tv[2]));F3 p1=xfPt(insts[ii].o2w,mk(tv[3],tv[4],tv[5]));F3 p2=xfPt(insts[ii].o2w,mk(tv[6],tv[7],tv[8]));
-    F3 gn=norm3(cross3(sub(p1,p0),sub(p2,p0)));bool front=dot3(gn,S->rd)<0.f;
+    F3 gn=norm3(cross3(sub(p1,p0),sub(p2,p0)));
+    bool subdHit=false;
+#if defined(LU_SUBD_DIRECT)
+    {F3 sn;if(luSubdSurface(tri,bu,bv,tv,&sn,0)){gn=norm3(xfNrm(insts[ii].w2o,sn));subdHit=true;}}
+#endif
+    bool front=dot3(gn,S->rd)<0.f;
     F3 n=front?gn:scale(gn,-1.f);F3 geomN=n;
     PtMat m=ptResolveMaterial(tri,bu,bv,ii,front LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1) LU_SAL(insts),n,p,scale(S->rd,-1.f) LU_SAL(graphSceneTime) LU_SAL(graphSceneFrame) LU_SAL(geomProps) LU_SAL(geomPropValues) LU_SAL(geomPropCount));
     if(S->sssExitLambert){
@@ -3523,7 +4030,7 @@ __device__ LU_PT_PHASE int ptPathMaterial(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_
     // Keeping traversal on the geometric normal avoids self-intersection while
     // retaining the intended high-frequency material response.
     float w0=1.f-bu-bv;
-    if(nrms){LU_DEV const float* nv=&nrms[tri*9];
+    if(nrms&&!subdHit){LU_DEV const float* nv=&nrms[tri*9];
       F3 localN=mk(nv[0]*w0+nv[3]*bu+nv[6]*bv,
                    nv[1]*w0+nv[4]*bu+nv[7]*bv,
                    nv[2]*w0+nv[5]*bu+nv[8]*bv);
@@ -4033,8 +4540,20 @@ __device__ __noinline__ F3 primaryLayerRefractedColor(
                  mk(tris[currentTri * 9 + 6], tris[currentTri * 9 + 7],
                     tris[currentTri * 9 + 8]));
     F3 geometricN = norm3(cross3(sub(p1, p0), sub(p2, p0)));
+    bool subdHit = false;
+    F3 subdP = mk(0.f, 0.f, 0.f);
+#if defined(LU_SUBD_DIRECT)
+    {
+      F3 sn;
+      if (luSubdSurface(currentTri, currentBu, currentBv, &tris[currentTri * 9], &sn, &subdP)) {
+        geometricN = norm3(xfNrm(insts[currentInst].w2o, sn));
+        subdP = xfPt(insts[currentInst].o2w, subdP);
+        subdHit = true;
+      }
+    }
+#endif
     F3 n = geometricN;
-    if (nrms) {
+    if (nrms && !subdHit) {
       LU_DEV const float* nv = &nrms[currentTri * 9];
       float w0 = 1.f - currentBu - currentBv;
       F3 localN = mk(nv[0]*w0 + nv[3]*currentBu + nv[6]*currentBv,
@@ -4063,6 +4582,7 @@ __device__ __noinline__ F3 primaryLayerRefractedColor(
                      throughput.z * tint.z);
     F3 hit = add(add(scale(p0, 1.f - currentBu - currentBv),
                      scale(p1, currentBu)), scale(p2, currentBv));
+    if (subdHit && subdP.x == subdP.x) hit = subdP;  // (ribbons: no position)
     if (outOrigin) *outOrigin = add(hit, scale(refr, 1.0e-3f));
     if (outDir) *outDir = refr;
     int nextTri = -1, nextInst = -1; float nextBu = 0.f, nextBv = 0.f;
@@ -4474,6 +4994,12 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
     F3 wp1=xfPt(I->o2w,mk(tv[3],tv[4],tv[5]));
     F3 wp2=xfPt(I->o2w,mk(tv[6],tv[7],tv[8]));
     F3 N;
+#if defined(LU_SUBD_DIRECT)
+    F3 subdN;
+    if (luSubdSurface(ht,bu,bv,tv,&subdN,0)){
+      N=norm3(xfNrm(I->w2o,subdN));  // limit surface (oriented like the cage)
+    } else
+#endif
     if (geo[ht]&1){
       N=norm3(cross3(sub(wp1,wp0),sub(wp2,wp0)));
       if (dot3(N,d)>0.f) N=scale(N,-1.f);  // two-sided

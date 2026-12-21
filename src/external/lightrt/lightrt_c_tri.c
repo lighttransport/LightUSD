@@ -589,7 +589,10 @@ enum {
     TRI_PRIM_BILINEAR = 12, /* bilinear patch leaves (lrt_quad4, exact)  */
     TRI_PRIM_BEZPATCH = 13, /* bicubic Bezier surface leaves (lrt_bezpatch4) */
     TRI_PRIM_RBEZPATCH = 14, /* rational bicubic Bezier (NURBS) leaves    */
-    TRI_PRIM_TRIMNURBS = 15 /* trimmed NURBS (rbez leaf + scene trim loops) */
+    TRI_PRIM_TRIMNURBS = 15, /* trimmed NURBS (rbez leaf + scene trim loops) */
+    TRI_PRIM_RIBBON = 16, /* oriented quadratic ribbon leaves (lrt_ribbon4) */
+    TRI_PRIM_RFRIBBON = 17, /* ray-facing quadratic ribbon (lrt_rfribbon4) */
+    TRI_PRIM_RIBBON3 = 18 /* oriented cubic ribbon leaves (lrt_ribbon3_4) */
 };
 
 /* Built-in SDF shapes (lrt_sdf_shape in the header). Evaluated on-device too;
@@ -625,6 +628,23 @@ typedef struct tri_rlcseg {
     float pR[3], rR;
     uint32_t prim;
 } tri_rlcseg;
+
+/* Build-time ruled-ribbon segments. The oriented kinds carry the half-width
+ * bitangents w0/w1 at u=0/u=1; the ray-facing kind carries the two radii. */
+typedef struct tri_ribseg {
+    float p0[3], p1[3], p2[3], w0[3], w1[3];
+    uint32_t prim;
+} tri_ribseg;
+
+typedef struct tri_rfribseg {
+    float p0[3], p1[3], p2[3], r0, r1;
+    uint32_t prim;
+} tri_rfribseg;
+
+typedef struct tri_rib3seg {
+    float p0[3], p1[3], p2[3], p3[3], w0[3], w1[3];
+    uint32_t prim;
+} tri_rib3seg;
 
 struct lrt_tri_scene {
     int layout;    /* traversal width: 4 or 8 */
@@ -880,6 +900,9 @@ typedef struct tri_build_ctx {
                            * `verts` (3 floats/vertex) for indexed triangle input */
     const tri_subseg *subsegs; /* curve sub-segments (NULL for triangles) */
     const tri_rlcseg *rlcsegs; /* round-linear curve segs (TRI_PRIM_RLCURVE) */
+    const tri_ribseg *ribsegs;   /* oriented quadratic ribbons (TRI_PRIM_RIBBON) */
+    const tri_rfribseg *rfribsegs; /* ray-facing quad ribbons (TRI_PRIM_RFRIBBON) */
+    const tri_rib3seg *rib3segs;  /* oriented cubic ribbons (TRI_PRIM_RIBBON3) */
     size_t ntris;
     float *plo;      /* 3*ntris */
     float *phi;      /* 3*ntris */
@@ -3031,6 +3054,112 @@ static uint32_t tri_emit_leaf(tri_collapse_ctx *cc, const tri_bnode *bn) {
             (double)count;
         return TRI_MAKE_LEAF_REF(first_block, nblocks);
     }
+    if (bc->emit_kind == TRI_PRIM_RIBBON) { /* oriented quadratic ribbons */
+        for (uint32_t b = 0; b < nblocks; b++) {
+            lrt_ribbon4 *blk =
+                (lrt_ribbon4 *)tri_block_ptr(s->blocks, s->block_count, s->block_stride);
+            s->block_count++;
+            for (uint32_t lane = 0; lane < 4u; lane++) {
+                uint32_t k = b * 4u + lane;
+                if (k < count) {
+                    const tri_ribseg *rs = &bc->ribsegs[bc->indices[bn->a + k]];
+                    for (int a = 0; a < 3; a++) {
+                        (&blk->p0x[a * 4])[lane] = rs->p0[a];
+                        (&blk->p1x[a * 4])[lane] = rs->p1[a];
+                        (&blk->p2x[a * 4])[lane] = rs->p2[a];
+                        (&blk->w0x[a * 4])[lane] = rs->w0[a];
+                        (&blk->w1x[a * 4])[lane] = rs->w1[a];
+                    }
+                    blk->prim[lane] = rs->prim;
+                } else {
+                    for (int a = 0; a < 3; a++) {
+                        (&blk->p0x[a * 4])[lane] = 0.0f;
+                        (&blk->p1x[a * 4])[lane] = 0.0f;
+                        (&blk->p2x[a * 4])[lane] = 0.0f;
+                        (&blk->w0x[a * 4])[lane] = 0.0f;
+                        (&blk->w1x[a * 4])[lane] = 0.0f;
+                    }
+                    blk->prim[lane] = LRT_TRI_NO_HIT;
+                }
+            }
+        }
+        cc->leaf_count++;
+        cc->sah_leaf +=
+            (double)(tri_surface_area(bn->lo, bn->hi) / cc->root_area) *
+            (double)count;
+        return TRI_MAKE_LEAF_REF(first_block, nblocks);
+    }
+    if (bc->emit_kind == TRI_PRIM_RFRIBBON) { /* ray-facing quadratic ribbons */
+        for (uint32_t b = 0; b < nblocks; b++) {
+            lrt_rfribbon4 *blk =
+                (lrt_rfribbon4 *)tri_block_ptr(s->blocks, s->block_count, s->block_stride);
+            s->block_count++;
+            for (uint32_t lane = 0; lane < 4u; lane++) {
+                uint32_t k = b * 4u + lane;
+                if (k < count) {
+                    const tri_rfribseg *rs = &bc->rfribsegs[bc->indices[bn->a + k]];
+                    for (int a = 0; a < 3; a++) {
+                        (&blk->p0x[a * 4])[lane] = rs->p0[a];
+                        (&blk->p1x[a * 4])[lane] = rs->p1[a];
+                        (&blk->p2x[a * 4])[lane] = rs->p2[a];
+                    }
+                    blk->r0[lane] = rs->r0;
+                    blk->r1[lane] = rs->r1;
+                    blk->prim[lane] = rs->prim;
+                } else {
+                    for (int a = 0; a < 3; a++) {
+                        (&blk->p0x[a * 4])[lane] = 0.0f;
+                        (&blk->p1x[a * 4])[lane] = 0.0f;
+                        (&blk->p2x[a * 4])[lane] = 0.0f;
+                    }
+                    blk->r0[lane] = blk->r1[lane] = 0.0f;
+                    blk->prim[lane] = LRT_TRI_NO_HIT;
+                }
+            }
+        }
+        cc->leaf_count++;
+        cc->sah_leaf +=
+            (double)(tri_surface_area(bn->lo, bn->hi) / cc->root_area) *
+            (double)count;
+        return TRI_MAKE_LEAF_REF(first_block, nblocks);
+    }
+    if (bc->emit_kind == TRI_PRIM_RIBBON3) { /* oriented cubic ribbons */
+        for (uint32_t b = 0; b < nblocks; b++) {
+            lrt_ribbon3_4 *blk =
+                (lrt_ribbon3_4 *)tri_block_ptr(s->blocks, s->block_count, s->block_stride);
+            s->block_count++;
+            for (uint32_t lane = 0; lane < 4u; lane++) {
+                uint32_t k = b * 4u + lane;
+                if (k < count) {
+                    const tri_rib3seg *rs = &bc->rib3segs[bc->indices[bn->a + k]];
+                    for (int a = 0; a < 3; a++) {
+                        (&blk->p0x[a * 4])[lane] = rs->p0[a];
+                        (&blk->p1x[a * 4])[lane] = rs->p1[a];
+                        (&blk->p2x[a * 4])[lane] = rs->p2[a];
+                        (&blk->p3x[a * 4])[lane] = rs->p3[a];
+                        (&blk->w0x[a * 4])[lane] = rs->w0[a];
+                        (&blk->w1x[a * 4])[lane] = rs->w1[a];
+                    }
+                    blk->prim[lane] = rs->prim;
+                } else {
+                    for (int a = 0; a < 3; a++) {
+                        (&blk->p0x[a * 4])[lane] = 0.0f;
+                        (&blk->p1x[a * 4])[lane] = 0.0f;
+                        (&blk->p2x[a * 4])[lane] = 0.0f;
+                        (&blk->p3x[a * 4])[lane] = 0.0f;
+                        (&blk->w0x[a * 4])[lane] = 0.0f;
+                        (&blk->w1x[a * 4])[lane] = 0.0f;
+                    }
+                    blk->prim[lane] = LRT_TRI_NO_HIT;
+                }
+            }
+        }
+        cc->leaf_count++;
+        cc->sah_leaf +=
+            (double)(tri_surface_area(bn->lo, bn->hi) / cc->root_area) *
+            (double)count;
+        return TRI_MAKE_LEAF_REF(first_block, nblocks);
+    }
     if (bc->emit_kind == TRI_PRIM_BEZCURVE) { /* round Bezier curve leaves */
         for (uint32_t b = 0; b < nblocks; b++) {
             lrt_bez4 *blk =
@@ -4199,6 +4328,136 @@ static inline void tri_point4_isect(const lrt_point4 *blk, const tri_ray_ctx *rc
     }
 }
 
+/* ---- Polynomial helpers shared by the ruled-ribbon kernels ---------------- *
+ * Horner evaluation of c0 + c1 u + ... + c_deg u^deg and its derivative. */
+static float tri_poly_eval(const float *c, int deg, float u) {
+    float r = c[deg];
+    for (int j = deg - 1; j >= 0; j--) r = r * u + c[j];
+    return r;
+}
+
+static float tri_poly_deriv(const float *c, int deg, float u) {
+    if (deg < 1) return 0.0f;
+    float r = (float)deg * c[deg];
+    for (int j = deg - 1; j >= 1; j--) r = r * u + (float)j * c[j];
+    return r;
+}
+
+/* All real roots of the polynomial in [0,1], sorted ascending and
+ * deduplicated at 1e-6. Returns the count (<= deg). deg is 1..4.
+ *
+ * Degree >= 3 splits [0,1] at the critical points (roots of the derivative,
+ * found recursively), then refines each sign-change bracket with a
+ * safeguarded Newton-bisection. */
+static int tri_poly_roots_01(const float *c_in, int deg, float roots[4]) {
+    float c[5];
+    for (int j = 0; j <= deg; j++) c[j] = c_in[j];
+    /* Normalize/trim: drop leading coefficients negligible against the rest. */
+    while (deg > 0) {
+        float s = 0.0f;
+        for (int j = 0; j < deg; j++) s += fabsf(c[j]);
+        float scale = fmaxf(1.0f, s);
+        if (fabsf(c[deg]) > 1e-7f * scale) break;
+        deg--;
+    }
+    if (deg == 0) return 0;
+
+    if (deg == 1) {
+        if (c[1] == 0.0f) return 0;
+        float x = -c[0] / c[1];
+        if (!(x >= 0.0f && x <= 1.0f)) return 0;
+        roots[0] = x;
+        return 1;
+    }
+    if (deg == 2) {
+        float disc = c[1] * c[1] - 4.0f * c[2] * c[0];
+        if (!(disc >= 0.0f)) return 0;
+        float sq = sqrtf(disc);
+        float q = -0.5f * (c[1] + copysignf(sq, c[1]));
+        float r0, r1;
+        if (q != 0.0f) {
+            r0 = q / c[2];
+            r1 = c[0] / q;
+        } else {
+            r0 = r1 = -c[1] / (2.0f * c[2]);
+        }
+        if (r0 > r1) {
+            float tmp = r0;
+            r0 = r1;
+            r1 = tmp;
+        }
+        int n = 0;
+        if (r0 >= 0.0f && r0 <= 1.0f) roots[n++] = r0;
+        if (r1 >= 0.0f && r1 <= 1.0f && (n == 0 || r1 - roots[n - 1] > 1e-6f))
+            roots[n++] = r1;
+        return n;
+    }
+
+    /* deg >= 3: critical points from the derivative, then bracket refinement. */
+    float dc[5] = {0, 0, 0, 0, 0};
+    for (int j = 0; j < deg; j++) dc[j] = (float)(j + 1) * c[j + 1];
+    float crit[4];
+    int ncrit = tri_poly_roots_01(dc, deg - 1, crit);
+
+    float scale = 1.0f;
+    for (int j = 0; j <= deg; j++) scale = fmaxf(scale, fabsf(c[j]));
+
+    int n = 0;
+    float a = 0.0f;
+    for (int i = 0; i <= ncrit; i++) {
+        float b = (i == ncrit) ? 1.0f : crit[i];
+        if (!(b > a)) continue;
+        float fa = tri_poly_eval(c, deg, a);
+        float fb = tri_poly_eval(c, deg, b);
+        if (fa == 0.0f) {
+            if (n < 4) roots[n++] = a;
+        } else if (fa * fb <= 0.0f) {
+            float lo = a, hi = b, x = 0.5f * (a + b);
+            int ok = 0;
+            for (int it = 0; it < 16; it++) {
+                float f = tri_poly_eval(c, deg, x);
+                float df = tri_poly_deriv(c, deg, x);
+                if (fabsf(f) <= 1e-6f * scale) {
+                    ok = 1;
+                    break;
+                }
+                if ((f < 0.0f) == (fa < 0.0f)) lo = x;
+                else hi = x;
+                float xn = 0.0f;
+                if (df != 0.0f) xn = x - f / df;
+                if (!(xn > lo && xn < hi)) xn = 0.5f * (lo + hi);
+                x = xn;
+                if (hi - lo <= 1e-6f) {
+                    x = 0.5f * (lo + hi);
+                    ok = 1;
+                    break;
+                }
+            }
+            (void)ok;
+            if (n < 4) roots[n++] = x;
+        }
+        if (i == ncrit && fb == 0.0f && n < 4) roots[n++] = b;
+        a = b;
+        if (n >= deg) break;
+    }
+    /* Sort + dedupe. */
+    for (int i = 1; i < n; i++) {
+        float key = roots[i];
+        int j = i - 1;
+        while (j >= 0 && roots[j] > key) {
+            roots[j + 1] = roots[j];
+            j--;
+        }
+        roots[j + 1] = key;
+    }
+    int m = 0;
+    for (int i = 0; i < n; i++) {
+        if (m > 0 && roots[i] - roots[m - 1] <= 1e-6f) continue;
+        roots[m++] = roots[i];
+    }
+    return m;
+}
+
 /* ---- Flat (ribbon) linear curve: ray-facing quad ------------------------- *
  * A segment p0(r0)->p1(r1) drawn as a ribbon whose width direction faces the
  * ray: b = normalize(cross(p1-p0, dir)); quad corners p0+-r0*b, p1+-r1*b. This is
@@ -4272,6 +4531,355 @@ static inline void tri_flat4_isect(const lrt_flat4 *blk, const tri_ray_ctx *rc,
                                &t, &u)) {
             *best_t = t;
             *best_u = u;
+            *best_prim = blk->prim[lane];
+        }
+    }
+}
+
+/* ---- Ruled ribbons ------------------------------------------------------- *
+ * S(u,v) = C(u) + v*w(u), u in [0,1], v in [-1,1], with C a Bezier
+ * centreline and w the linearly interpolated half-width bitangent. A ray hits
+ * the surface where the skew line through C(u) along w(u) meets it, i.e. where
+ * (C(u) - O) is coplanar with d and w(u). Coplanarity is the polynomial
+ * k(u) = ((C(u)-O) x d) . w(u); each root is recovered to (t, v) by solving the
+ * 3x3 system [d | w | n] with n = d x w (Yuksel 2022 / Reshetov 2022). */
+static inline float tri_rib_dot(const float a[3], const float b[3]) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+static inline void tri_rib_cross(const float a[3], const float b[3], float o[3]) {
+    o[0] = a[1] * b[2] - a[2] * b[1];
+    o[1] = a[2] * b[0] - a[0] * b[2];
+    o[2] = a[0] * b[1] - a[1] * b[0];
+}
+/* Reference point on the ray near the curve midpoint: the origin O used for
+ * the coplanarity polynomial (any point on the ray works, this one keeps the
+ * coefficients small). */
+static inline void tri_rib_ref_origin(const tri_ray_ctx *rc,
+                                      const float pmid[3], float O[3],
+                                      float *tref) {
+    float dd = tri_rib_dot(rc->dir, rc->dir);
+    float t = 0.0f;
+    if (dd > 1e-20f) {
+        float m[3] = {pmid[0] - rc->org[0], pmid[1] - rc->org[1],
+                      pmid[2] - rc->org[2]};
+        t = tri_rib_dot(m, rc->dir) / dd;
+        if (!(t > 0.0f)) t = 0.0f;
+    }
+    for (int a = 0; a < 3; a++) O[a] = rc->org[a] + t * rc->dir[a];
+    *tref = t;
+}
+/* Bernstein-form sign test for a cubic in power basis: reject when the
+ * control values do not straddle zero. */
+static inline int tri_rib_bern_reject3(float k0, float k1, float k2, float k3) {
+    float b0 = k0;
+    float b1 = k0 + k1 / 3.0f;
+    float b2 = k0 + 2.0f * k1 / 3.0f + k2 / 3.0f;
+    float b3 = k0 + k1 + k2 + k3;
+    if (b0 > 0.0f && b1 > 0.0f && b2 > 0.0f && b3 > 0.0f) return 1;
+    if (b0 < 0.0f && b1 < 0.0f && b2 < 0.0f && b3 < 0.0f) return 1;
+    return 0;
+}
+static inline int tri_rib_bern_reject4(float k0, float k1, float k2, float k3,
+                                       float k4) {
+    float b0 = k0;
+    float b1 = k0 + k1 / 4.0f;
+    float b2 = k0 + k1 / 2.0f + k2 / 6.0f;
+    float b3 = k0 + 3.0f * k1 / 4.0f + k2 / 2.0f + k3 / 4.0f;
+    float b4 = k0 + k1 + k2 + k3 + k4;
+    if (b0 > 0.0f && b1 > 0.0f && b2 > 0.0f && b3 > 0.0f && b4 > 0.0f) return 1;
+    if (b0 < 0.0f && b1 < 0.0f && b2 < 0.0f && b3 < 0.0f && b4 < 0.0f) return 1;
+    return 0;
+}
+
+/* Oriented quadratic ribbon. Reports u and v_hit = 0.5*(v_signed+1). */
+static int tri_ribbon_isect_one(const tri_ray_ctx *rc, float best_t,
+                                const float p0[3], const float p1[3],
+                                const float p2[3], const float w0[3],
+                                const float w1[3], float *t_out, float *u_out,
+                                float *v_out) {
+    float c0[3], c1[3], c2[3], dw[3];
+    for (int a = 0; a < 3; a++) {
+        c0[a] = p0[a];
+        c1[a] = 2.0f * (p1[a] - p0[a]);
+        c2[a] = p0[a] - 2.0f * p1[a] + p2[a];
+        dw[a] = w1[a] - w0[a];
+    }
+    float pmid[3] = {0.25f * p0[0] + 0.5f * p1[0] + 0.25f * p2[0],
+                     0.25f * p0[1] + 0.5f * p1[1] + 0.25f * p2[1],
+                     0.25f * p0[2] + 0.5f * p1[2] + 0.25f * p2[2]};
+    float O[3], tref;
+    tri_rib_ref_origin(rc, pmid, O, &tref);
+    float m0[3] = {c0[0] - O[0], c0[1] - O[1], c0[2] - O[2]};
+    float q0[3], q1[3], q2[3];
+    tri_rib_cross(m0, rc->dir, q0);
+    tri_rib_cross(c1, rc->dir, q1);
+    tri_rib_cross(c2, rc->dir, q2);
+    float k0 = tri_rib_dot(q0, w0);
+    float k1 = tri_rib_dot(q1, w0) + tri_rib_dot(q0, dw);
+    float k2 = tri_rib_dot(q2, w0) + tri_rib_dot(q1, dw);
+    float k3 = tri_rib_dot(q2, dw);
+    if (tri_rib_bern_reject3(k0, k1, k2, k3)) return 0;
+    float k[4] = {k0, k1, k2, k3};
+    float roots[4];
+    int nr = tri_poly_roots_01(k, 3, roots);
+    int hit = 0;
+    float bt = best_t, bu = 0.0f, bv = 0.0f;
+    for (int i = 0; i < nr; i++) {
+        float u = roots[i];
+        float C[3], w[3];
+        for (int a = 0; a < 3; a++) {
+            C[a] = c0[a] + c1[a] * u + c2[a] * u * u;
+            w[a] = w0[a] + u * dw[a];
+        }
+        float n[3];
+        tri_rib_cross(rc->dir, w, n);
+        float den = tri_rib_dot(n, n);
+        if (den <= 1e-20f) continue;
+        float Co[3] = {C[0] - O[0], C[1] - O[1], C[2] - O[2]};
+        float cw[3], cd[3];
+        tri_rib_cross(Co, w, cw);
+        tri_rib_cross(Co, rc->dir, cd);
+        float s = tri_rib_dot(cw, n) / den;
+        float vs = tri_rib_dot(cd, n) / den;
+        float t = tref + s;
+        if (!(vs >= -1.0f && vs <= 1.0f)) continue;
+        if (!(t >= rc->tmin && t < bt)) continue;
+        bt = t;
+        bu = u;
+        bv = 0.5f * (vs + 1.0f);
+        hit = 1;
+    }
+    if (!hit) return 0;
+    *t_out = bt;
+    *u_out = bu;
+    *v_out = bv;
+    return 1;
+}
+
+static inline void tri_ribbon4_isect(const lrt_ribbon4 *blk,
+                                     const tri_ray_ctx *rc, float *best_t,
+                                     float *best_u, float *best_v,
+                                     uint32_t *best_prim) {
+    for (int lane = 0; lane < 4; lane++) {
+        if (blk->prim[lane] == LRT_TRI_NO_HIT) continue;
+        float p0[3] = {blk->p0x[lane], blk->p0y[lane], blk->p0z[lane]};
+        float p1[3] = {blk->p1x[lane], blk->p1y[lane], blk->p1z[lane]};
+        float p2[3] = {blk->p2x[lane], blk->p2y[lane], blk->p2z[lane]};
+        float w0[3] = {blk->w0x[lane], blk->w0y[lane], blk->w0z[lane]};
+        float w1[3] = {blk->w1x[lane], blk->w1y[lane], blk->w1z[lane]};
+        float t, u, v;
+        if (tri_ribbon_isect_one(rc, *best_t, p0, p1, p2, w0, w1, &t, &u, &v)) {
+            *best_t = t;
+            *best_u = u;
+            *best_v = v;
+            *best_prim = blk->prim[lane];
+        }
+    }
+}
+
+/* Ray-facing quadratic ribbon: the width direction is perpendicular to both
+ * C'(u) and the ray, so the 2D projection of C onto the plane perpendicular to
+ * d is a planar curve and the hit is where the ray's projection lies inside the
+ * ribbon of half-width r(u) around it. */
+static int tri_rfribbon_isect_one(const tri_ray_ctx *rc, float best_t,
+                                  const float p0[3], const float p1[3],
+                                  const float p2[3], float r0, float r1,
+                                  float *t_out, float *u_out, float *v_out) {
+    float dlen = sqrtf(tri_rib_dot(rc->dir, rc->dir));
+    if (!(dlen > 1e-20f)) return 0;
+    float dhat[3] = {rc->dir[0] / dlen, rc->dir[1] / dlen,
+                     rc->dir[2] / dlen};
+    float axis[3] = {0.0f, 0.0f, 0.0f};
+    axis[fabsf(dhat[0]) < 0.9f ? 0 : 1] = 1.0f;
+    float e1[3], e2[3];
+    tri_rib_cross(dhat, axis, e1);
+    float el = sqrtf(tri_rib_dot(e1, e1));
+    if (!(el > 1e-20f)) return 0;
+    for (int a = 0; a < 3; a++) e1[a] /= el;
+    tri_rib_cross(dhat, e1, e2);
+
+    float c0[3], c1[3], c2[3];
+    for (int a = 0; a < 3; a++) {
+        c0[a] = p0[a];
+        c1[a] = 2.0f * (p1[a] - p0[a]);
+        c2[a] = p0[a] - 2.0f * p1[a] + p2[a];
+    }
+    float pmid[3] = {0.25f * p0[0] + 0.5f * p1[0] + 0.25f * p2[0],
+                     0.25f * p0[1] + 0.5f * p1[1] + 0.25f * p2[1],
+                     0.25f * p0[2] + 0.5f * p1[2] + 0.25f * p2[2]};
+    float O[3], tref;
+    tri_rib_ref_origin(rc, pmid, O, &tref);
+
+    float a0[2], a1[2], a2[2];
+    {
+        float m[3] = {c0[0] - O[0], c0[1] - O[1], c0[2] - O[2]};
+        a0[0] = tri_rib_dot(m, e1);
+        a0[1] = tri_rib_dot(m, e2);
+        a1[0] = tri_rib_dot(c1, e1);
+        a1[1] = tri_rib_dot(c1, e2);
+        a2[0] = tri_rib_dot(c2, e1);
+        a2[1] = tri_rib_dot(c2, e2);
+    }
+    /* Coefficients of (C2D . C2D'). */
+    float g0 = a0[0] * a1[0] + a0[1] * a1[1];
+    float g1 = 2.0f * (a0[0] * a2[0] + a0[1] * a2[1]) +
+               a1[0] * a1[0] + a1[1] * a1[1];
+    float g2 = 3.0f * (a1[0] * a2[0] + a1[1] * a2[1]);
+    float g3 = 2.0f * (a2[0] * a2[0] + a2[1] * a2[1]);
+    if (tri_rib_bern_reject3(g0, g1, g2, g3)) return 0;
+    float g[4] = {g0, g1, g2, g3};
+    float roots[4];
+    int nr = tri_poly_roots_01(g, 3, roots);
+    int hit = 0;
+    float bt = best_t, bu = 0.0f, bv = 0.0f;
+    for (int i = 0; i < nr; i++) {
+        float u = roots[i];
+        float x[2] = {a0[0] + a1[0] * u + a2[0] * u * u,
+                     a0[1] + a1[1] * u + a2[1] * u * u};
+        float xp[2] = {a1[0] + 2.0f * a2[0] * u, a1[1] + 2.0f * a2[1] * u};
+        float xl2 = xp[0] * xp[0] + xp[1] * xp[1];
+        if (xl2 <= 1e-20f) continue;
+        float r = r0 + u * (r1 - r0);
+        if (!(r > 0.0f)) continue;
+        float invl = 1.0f / sqrtf(xl2);
+        float b2[2] = {-xp[1] * invl, xp[0] * invl};
+        /* w = r*b2, and the hit satisfies O + s*d = C + vs*w, whose projection
+         * onto the plane perpendicular to d is O2D = C2D + vs*r*b2, i.e.
+         * vs = -(x . b2)/r with x = C2D - O2D. */
+        float vs = -(x[0] * b2[0] + x[1] * b2[1]) / r;
+        if (!(fabsf(vs) <= 1.0f)) continue;
+        float C[3];
+        for (int a = 0; a < 3; a++)
+            C[a] = c0[a] + c1[a] * u + c2[a] * u * u;
+        float Co[3] = {C[0] - O[0], C[1] - O[1], C[2] - O[2]};
+        float s = tri_rib_dot(Co, dhat);
+        float t = tref + s / dlen;
+        if (!(t >= rc->tmin && t < bt)) continue;
+        bt = t;
+        bu = u;
+        bv = 0.5f * (vs + 1.0f);
+        hit = 1;
+    }
+    if (!hit) return 0;
+    *t_out = bt;
+    *u_out = bu;
+    *v_out = bv;
+    return 1;
+}
+
+static inline void tri_rfribbon4_isect(const lrt_rfribbon4 *blk,
+                                       const tri_ray_ctx *rc, float *best_t,
+                                       float *best_u, float *best_v,
+                                       uint32_t *best_prim) {
+    for (int lane = 0; lane < 4; lane++) {
+        if (blk->prim[lane] == LRT_TRI_NO_HIT) continue;
+        float p0[3] = {blk->p0x[lane], blk->p0y[lane], blk->p0z[lane]};
+        float p1[3] = {blk->p1x[lane], blk->p1y[lane], blk->p1z[lane]};
+        float p2[3] = {blk->p2x[lane], blk->p2y[lane], blk->p2z[lane]};
+        float t, u, v;
+        if (tri_rfribbon_isect_one(rc, *best_t, p0, p1, p2, blk->r0[lane],
+                                   blk->r1[lane], &t, &u, &v)) {
+            *best_t = t;
+            *best_u = u;
+            *best_v = v;
+            *best_prim = blk->prim[lane];
+        }
+    }
+}
+
+/* Oriented cubic ribbon: same construction as the quadratic kernel with a
+ * cubic centreline, so the coplanarity polynomial has degree 4. */
+static int tri_ribbon3_isect_one(const tri_ray_ctx *rc, float best_t,
+                                 const float p0[3], const float p1[3],
+                                 const float p2[3], const float p3[3],
+                                 const float w0[3], const float w1[3],
+                                 float *t_out, float *u_out, float *v_out) {
+    float c0[3], c1[3], c2[3], c3[3], dw[3];
+    for (int a = 0; a < 3; a++) {
+        c0[a] = p0[a];
+        c1[a] = 3.0f * (p1[a] - p0[a]);
+        c2[a] = 3.0f * (p0[a] - 2.0f * p1[a] + p2[a]);
+        c3[a] = -p0[a] + 3.0f * p1[a] - 3.0f * p2[a] + p3[a];
+        dw[a] = w1[a] - w0[a];
+    }
+    float pmid[3] = {0.125f * p0[0] + 0.375f * p1[0] + 0.375f * p2[0] +
+                         0.125f * p3[0],
+                     0.125f * p0[1] + 0.375f * p1[1] + 0.375f * p2[1] +
+                         0.125f * p3[1],
+                     0.125f * p0[2] + 0.375f * p1[2] + 0.375f * p2[2] +
+                         0.125f * p3[2]};
+    float O[3], tref;
+    tri_rib_ref_origin(rc, pmid, O, &tref);
+    float q[5][3];
+    {
+        float m0[3] = {c0[0] - O[0], c0[1] - O[1], c0[2] - O[2]};
+        tri_rib_cross(m0, rc->dir, q[0]);
+        tri_rib_cross(c1, rc->dir, q[1]);
+        tri_rib_cross(c2, rc->dir, q[2]);
+        tri_rib_cross(c3, rc->dir, q[3]);
+    }
+    float k[5];
+    for (int i = 0; i <= 4; i++) {
+        float acc = 0.0f;
+        if (i <= 3) acc += tri_rib_dot(q[i], w0);
+        if (i >= 1) acc += tri_rib_dot(q[i - 1], dw);
+        k[i] = acc;
+    }
+    if (tri_rib_bern_reject4(k[0], k[1], k[2], k[3], k[4])) return 0;
+    float roots[4];
+    int nr = tri_poly_roots_01(k, 4, roots);
+    int hit = 0;
+    float bt = best_t, bu = 0.0f, bv = 0.0f;
+    for (int i = 0; i < nr; i++) {
+        float u = roots[i];
+        float C[3], w[3];
+        for (int a = 0; a < 3; a++) {
+            C[a] = c0[a] + u * (c1[a] + u * (c2[a] + u * c3[a]));
+            w[a] = w0[a] + u * dw[a];
+        }
+        float n[3];
+        tri_rib_cross(rc->dir, w, n);
+        float den = tri_rib_dot(n, n);
+        if (den <= 1e-20f) continue;
+        float Co[3] = {C[0] - O[0], C[1] - O[1], C[2] - O[2]};
+        float cw[3], cd[3];
+        tri_rib_cross(Co, w, cw);
+        tri_rib_cross(Co, rc->dir, cd);
+        float s = tri_rib_dot(cw, n) / den;
+        float vs = tri_rib_dot(cd, n) / den;
+        float t = tref + s;
+        if (!(vs >= -1.0f && vs <= 1.0f)) continue;
+        if (!(t >= rc->tmin && t < bt)) continue;
+        bt = t;
+        bu = u;
+        bv = 0.5f * (vs + 1.0f);
+        hit = 1;
+    }
+    if (!hit) return 0;
+    *t_out = bt;
+    *u_out = bu;
+    *v_out = bv;
+    return 1;
+}
+
+static inline void tri_ribbon3_4_isect(const lrt_ribbon3_4 *blk,
+                                      const tri_ray_ctx *rc, float *best_t,
+                                      float *best_u, float *best_v,
+                                      uint32_t *best_prim) {
+    for (int lane = 0; lane < 4; lane++) {
+        if (blk->prim[lane] == LRT_TRI_NO_HIT) continue;
+        float p0[3] = {blk->p0x[lane], blk->p0y[lane], blk->p0z[lane]};
+        float p1[3] = {blk->p1x[lane], blk->p1y[lane], blk->p1z[lane]};
+        float p2[3] = {blk->p2x[lane], blk->p2y[lane], blk->p2z[lane]};
+        float p3[3] = {blk->p3x[lane], blk->p3y[lane], blk->p3z[lane]};
+        float w0[3] = {blk->w0x[lane], blk->w0y[lane], blk->w0z[lane]};
+        float w1[3] = {blk->w1x[lane], blk->w1y[lane], blk->w1z[lane]};
+        float t, u, v;
+        if (tri_ribbon3_isect_one(rc, *best_t, p0, p1, p2, p3, w0, w1, &t, &u,
+                                  &v)) {
+            *best_t = t;
+            *best_u = u;
+            *best_v = v;
             *best_prim = blk->prim[lane];
         }
     }
@@ -6178,6 +6786,30 @@ static int tri_intersect_scalar(const lrt_tri_scene *s, const lrt_ray *ray,
                 }
                 continue;
             }
+            if (s->prim_kind == TRI_PRIM_RIBBON) {
+                const lrt_ribbon4 *blocks = (const lrt_ribbon4 *)s->blocks;
+                for (uint32_t b = 0; b < nblk; b++) {
+                    tri_ribbon4_isect(&blocks[blk0 + b], &rc, &best_t, &best_u,
+                                      &best_v, &best_prim);
+                }
+                continue;
+            }
+            if (s->prim_kind == TRI_PRIM_RFRIBBON) {
+                const lrt_rfribbon4 *blocks = (const lrt_rfribbon4 *)s->blocks;
+                for (uint32_t b = 0; b < nblk; b++) {
+                    tri_rfribbon4_isect(&blocks[blk0 + b], &rc, &best_t,
+                                        &best_u, &best_v, &best_prim);
+                }
+                continue;
+            }
+            if (s->prim_kind == TRI_PRIM_RIBBON3) {
+                const lrt_ribbon3_4 *blocks = (const lrt_ribbon3_4 *)s->blocks;
+                for (uint32_t b = 0; b < nblk; b++) {
+                    tri_ribbon3_4_isect(&blocks[blk0 + b], &rc, &best_t,
+                                        &best_u, &best_v, &best_prim);
+                }
+                continue;
+            }
             if (s->prim_kind == TRI_PRIM_QUAD ||
                 s->prim_kind == TRI_PRIM_TETRA) {
                 for (uint32_t b = 0; b < nblk; b++) {
@@ -6429,6 +7061,39 @@ static int tri_occluded_scalar(const lrt_tri_scene *s, const lrt_ray *ray) {
                     float t = t_max, u = 0.0f;
                     uint32_t prim = LRT_TRI_NO_HIT;
                     tri_bez4_isect(&blocks[blk0 + b], &rc, &t, &u, &prim, 1);
+                    if (prim != LRT_TRI_NO_HIT) return 1;
+                }
+                continue;
+            }
+            if (s->prim_kind == TRI_PRIM_RIBBON) {
+                const lrt_ribbon4 *blocks = (const lrt_ribbon4 *)s->blocks;
+                for (uint32_t b = 0; b < nblk; b++) {
+                    float t = t_max, u = 0.0f, v = 0.0f;
+                    uint32_t prim = LRT_TRI_NO_HIT;
+                    tri_ribbon4_isect(&blocks[blk0 + b], &rc, &t, &u, &v,
+                                      &prim);
+                    if (prim != LRT_TRI_NO_HIT) return 1;
+                }
+                continue;
+            }
+            if (s->prim_kind == TRI_PRIM_RFRIBBON) {
+                const lrt_rfribbon4 *blocks = (const lrt_rfribbon4 *)s->blocks;
+                for (uint32_t b = 0; b < nblk; b++) {
+                    float t = t_max, u = 0.0f, v = 0.0f;
+                    uint32_t prim = LRT_TRI_NO_HIT;
+                    tri_rfribbon4_isect(&blocks[blk0 + b], &rc, &t, &u, &v,
+                                        &prim);
+                    if (prim != LRT_TRI_NO_HIT) return 1;
+                }
+                continue;
+            }
+            if (s->prim_kind == TRI_PRIM_RIBBON3) {
+                const lrt_ribbon3_4 *blocks = (const lrt_ribbon3_4 *)s->blocks;
+                for (uint32_t b = 0; b < nblk; b++) {
+                    float t = t_max, u = 0.0f, v = 0.0f;
+                    uint32_t prim = LRT_TRI_NO_HIT;
+                    tri_ribbon3_4_isect(&blocks[blk0 + b], &rc, &t, &u, &v,
+                                        &prim);
                     if (prim != LRT_TRI_NO_HIT) return 1;
                 }
                 continue;
@@ -12309,7 +12974,9 @@ int lrt_tri_intersect1(const lrt_tri_scene *s, const lrt_ray *ray, lrt_hit *hit)
     if (s->prim_kind == TRI_PRIM_QUAD || s->prim_kind == TRI_PRIM_TETRA ||
         s->prim_kind == TRI_PRIM_SDF || s->prim_kind == TRI_PRIM_BILINEAR ||
         s->prim_kind == TRI_PRIM_BEZPATCH || s->prim_kind == TRI_PRIM_RBEZPATCH ||
-        s->prim_kind == TRI_PRIM_TRIMNURBS)
+        s->prim_kind == TRI_PRIM_TRIMNURBS || s->prim_kind == TRI_PRIM_RIBBON ||
+        s->prim_kind == TRI_PRIM_RFRIBBON ||
+        s->prim_kind == TRI_PRIM_RIBBON3)
         return tri_intersect_scalar(s, ray, hit);
 #if LRT_TRI_NEON_SHIM
     /* The round-linear curve leaf (Embree CSG port, blendv/movemask-heavy) is
@@ -12557,7 +13224,9 @@ int lrt_tri_occluded1(const lrt_tri_scene *s, const lrt_ray *ray) {
     if (s->prim_kind == TRI_PRIM_QUAD || s->prim_kind == TRI_PRIM_TETRA ||
         s->prim_kind == TRI_PRIM_SDF || s->prim_kind == TRI_PRIM_BILINEAR ||
         s->prim_kind == TRI_PRIM_BEZPATCH || s->prim_kind == TRI_PRIM_RBEZPATCH ||
-        s->prim_kind == TRI_PRIM_TRIMNURBS)
+        s->prim_kind == TRI_PRIM_TRIMNURBS || s->prim_kind == TRI_PRIM_RIBBON ||
+        s->prim_kind == TRI_PRIM_RFRIBBON ||
+        s->prim_kind == TRI_PRIM_RIBBON3)
         return tri_occluded_scalar(s, ray);
 #if LRT_TRI_NEON_SHIM
     if (s->prim_kind == TRI_PRIM_RLCURVE) return tri_occluded_scalar(s, ray);
@@ -13945,6 +14614,278 @@ lrt_tri_scene *lrt_flatcurve_scene_build(const lrt_hair_strands *strands,
     return s;
 }
 
+/* ---- Ruled ribbon scenes ------------------------------------------------- *
+ * Each segment is an independent ruled ribbon S(u,v) = C(u) + v*w(u) over
+ * u,v in [0,1]x[-1,1]; share endpoints for C0 continuity. The BVH is built
+ * from per-segment AABBs exactly as for the other AABB-driven kinds, and the
+ * leaves are the SoA ribbon blocks traced by the scalar ribbon kernels. */
+
+/* Expand [lo,hi] by the two ribbon corners p +- w. */
+static inline void tri_rib_expand(float lo[3], float hi[3], const float p[3],
+                                  const float w[3]) {
+    for (int a = 0; a < 3; a++) {
+        float c0 = tri_box_sub(p[a], w[a]);
+        float c1 = tri_box_add(p[a], w[a]);
+        float l = tri_minf(c0, c1), h = tri_maxf(c0, c1);
+        if (l < lo[a]) lo[a] = l;
+        if (h > hi[a]) hi[a] = h;
+    }
+}
+
+/* Expand [lo,hi] by the corners of ribbon lane `lane` of leaf block `blk`.
+ * kind selects the corner set; shared by the builders and tri_leaf_box. */
+static void tri_ribbon_prim_aabb(int kind, const void *blk, int lane,
+                                 float lo[3], float hi[3]) {
+    if (kind == TRI_PRIM_RIBBON) {
+        const lrt_ribbon4 *b = (const lrt_ribbon4 *)blk;
+        const float p0[3] = {b->p0x[lane], b->p0y[lane], b->p0z[lane]};
+        const float p1[3] = {b->p1x[lane], b->p1y[lane], b->p1z[lane]};
+        const float p2[3] = {b->p2x[lane], b->p2y[lane], b->p2z[lane]};
+        const float w0[3] = {b->w0x[lane], b->w0y[lane], b->w0z[lane]};
+        const float w1[3] = {b->w1x[lane], b->w1y[lane], b->w1z[lane]};
+        tri_rib_expand(lo, hi, p0, w0);
+        tri_rib_expand(lo, hi, p1, w0);
+        tri_rib_expand(lo, hi, p1, w1);
+        tri_rib_expand(lo, hi, p2, w1);
+    } else if (kind == TRI_PRIM_RFRIBBON) {
+        const lrt_rfribbon4 *b = (const lrt_rfribbon4 *)blk;
+        const float p0[3] = {b->p0x[lane], b->p0y[lane], b->p0z[lane]};
+        const float p1[3] = {b->p1x[lane], b->p1y[lane], b->p1z[lane]};
+        const float p2[3] = {b->p2x[lane], b->p2y[lane], b->p2z[lane]};
+        const float rm = 0.5f * (b->r0[lane] + b->r1[lane]);
+        const float r0[3] = {b->r0[lane], b->r0[lane], b->r0[lane]};
+        const float rmv[3] = {rm, rm, rm};
+        const float r1[3] = {b->r1[lane], b->r1[lane], b->r1[lane]};
+        tri_rib_expand(lo, hi, p0, r0);
+        tri_rib_expand(lo, hi, p1, rmv);
+        tri_rib_expand(lo, hi, p2, r1);
+    } else { /* TRI_PRIM_RIBBON3 */
+        const lrt_ribbon3_4 *b = (const lrt_ribbon3_4 *)blk;
+        const float pp[4][3] = {{b->p0x[lane], b->p0y[lane], b->p0z[lane]},
+                               {b->p1x[lane], b->p1y[lane], b->p1z[lane]},
+                               {b->p2x[lane], b->p2y[lane], b->p2z[lane]},
+                               {b->p3x[lane], b->p3y[lane], b->p3z[lane]}};
+        const float w0[3] = {b->w0x[lane], b->w0y[lane], b->w0z[lane]};
+        const float w1[3] = {b->w1x[lane], b->w1y[lane], b->w1z[lane]};
+        for (int i = 0; i < 4; i++) {
+            tri_rib_expand(lo, hi, pp[i], w0);
+            tri_rib_expand(lo, hi, pp[i], w1);
+        }
+    }
+}
+
+/* Fill bc->plo/phi/cen/indices from the ribbon segments of bc->emit_kind. */
+static void tri_ribbon_fill_aabb(tri_build_ctx *bc, int kind, size_t nseg) {
+    for (size_t i = 0; i < nseg; i++) {
+        float lo[3] = {TRI_INF_F, TRI_INF_F, TRI_INF_F};
+        float hi[3] = {-TRI_INF_F, -TRI_INF_F, -TRI_INF_F};
+        if (kind == TRI_PRIM_RIBBON) {
+            const tri_ribseg *rs = &bc->ribsegs[i];
+            tri_rib_expand(lo, hi, rs->p0, rs->w0);
+            tri_rib_expand(lo, hi, rs->p1, rs->w0);
+            tri_rib_expand(lo, hi, rs->p1, rs->w1);
+            tri_rib_expand(lo, hi, rs->p2, rs->w1);
+        } else if (kind == TRI_PRIM_RFRIBBON) {
+            const tri_rfribseg *rs = &bc->rfribsegs[i];
+            const float rm = 0.5f * (rs->r0 + rs->r1);
+            const float r0[3] = {rs->r0, rs->r0, rs->r0};
+            const float rmv[3] = {rm, rm, rm};
+            const float r1[3] = {rs->r1, rs->r1, rs->r1};
+            tri_rib_expand(lo, hi, rs->p0, r0);
+            tri_rib_expand(lo, hi, rs->p1, rmv);
+            tri_rib_expand(lo, hi, rs->p2, r1);
+        } else {
+            const tri_rib3seg *rs = &bc->rib3segs[i];
+            const float *pp[4] = {rs->p0, rs->p1, rs->p2, rs->p3};
+            for (int j = 0; j < 4; j++) {
+                tri_rib_expand(lo, hi, pp[j], rs->w0);
+                tri_rib_expand(lo, hi, pp[j], rs->w1);
+            }
+        }
+        for (int a = 0; a < 3; a++) {
+            bc->plo[i * 3 + a] = lo[a];
+            bc->phi[i * 3 + a] = hi[a];
+            bc->cen[i * 3 + a] = 0.5f * (lo[a] + hi[a]);
+        }
+        bc->indices[i] = (uint32_t)i;
+    }
+}
+
+static lrt_tri_scene *tri_finish_aabb_build(tri_build_ctx *bc, size_t nprims,
+                                            int prim_kind, unsigned num_threads,
+                                            lrt_result *err);
+
+/* Shared tail of the three ribbon builders: scratch, AABBs, BVH, blocks,
+ * shade data. bc->ribsegs/rfribsegs/rib3segs and block_stride are pre-set. */
+static lrt_tri_scene *tri_ribbon_finish(tri_build_ctx *bc, size_t nseg,
+                                        int prim_kind,
+                                        const lrt_tri_build_options *opts,
+                                        lrt_result *err) {
+    lrt_tri_build_options o;
+    if (opts) o = *opts;
+    else memset(&o, 0, sizeof(o));
+    unsigned num_threads = o.num_threads ? o.num_threads : 1u;
+    uint32_t max_leaf = o.max_leaf_size ? o.max_leaf_size : TRI_DEFAULT_LEAF;
+    if (max_leaf > TRI_MAX_LEAF) max_leaf = TRI_MAX_LEAF;
+    bc->ntris = nseg;
+    bc->max_leaf = max_leaf;
+    bc->block_shift = 2u;
+    bc->quality = LRT_TRI_BUILD_DEFAULT;
+    bc->emit_kind = prim_kind;
+    if (tri_alloc_aabb_scratch(bc, nseg)) {
+        tri_set_err(err, LRT_RESULT_OUT_OF_MEMORY);
+        return NULL;
+    }
+    tri_ribbon_fill_aabb(bc, prim_kind, nseg);
+    lrt_tri_scene *s = tri_finish_aabb_build(bc, nseg, prim_kind, num_threads,
+                                            err);
+    tri_free_aabb_scratch(bc);
+    if (!s) return NULL;
+    s->original_ntris = (uint32_t)nseg;
+    tri_build_shade_data(s);
+    s->kernel_name = "ribbon-bvh4/scalar";
+    return s;
+}
+
+lrt_tri_scene *lrt_ribbon_scene_build(const lrt_ribbon_segments *segs,
+                                      const lrt_tri_build_options *opts,
+                                      lrt_result *err) {
+    tri_set_err(err, LRT_RESULT_OK);
+    if (!segs || !segs->p0 || !segs->p1 || !segs->p2 || !segs->w0 || !segs->w1 ||
+        segs->nseg == 0 || segs->nseg > 0x07FFFFFFu) {
+        tri_set_err(err, LRT_RESULT_INVALID_ARGUMENT);
+        return NULL;
+    }
+    size_t nseg = segs->nseg;
+    tri_ribseg *src = (tri_ribseg *)malloc(nseg * sizeof(tri_ribseg));
+    if (!src) {
+        tri_set_err(err, LRT_RESULT_OUT_OF_MEMORY);
+        return NULL;
+    }
+    int bad = 0;
+    for (size_t i = 0; i < nseg; i++) {
+        tri_ribseg *rs = &src[i];
+        for (int a = 0; a < 3; a++) {
+            rs->p0[a] = segs->p0[i * 3 + a];
+            rs->p1[a] = segs->p1[i * 3 + a];
+            rs->p2[a] = segs->p2[i * 3 + a];
+            rs->w0[a] = segs->w0[i * 3 + a];
+            rs->w1[a] = segs->w1[i * 3 + a];
+            if (!isfinite(rs->p0[a]) || !isfinite(rs->p1[a]) ||
+                !isfinite(rs->p2[a]) || !isfinite(rs->w0[a]) ||
+                !isfinite(rs->w1[a]))
+                bad = 1;
+        }
+        rs->prim = (uint32_t)i;
+    }
+    lrt_tri_scene *s = NULL;
+    if (bad) {
+        tri_set_err(err, LRT_RESULT_INVALID_BOUNDS);
+    } else {
+        tri_build_ctx bc;
+        memset(&bc, 0, sizeof(bc));
+        bc.ribsegs = src;
+        bc.block_stride = (uint32_t)sizeof(lrt_ribbon4);
+        s = tri_ribbon_finish(&bc, nseg, TRI_PRIM_RIBBON, opts, err);
+    }
+    free(src);
+    return s;
+}
+
+lrt_tri_scene *lrt_rfribbon_scene_build(const lrt_rfribbon_segments *segs,
+                                        const lrt_tri_build_options *opts,
+                                        lrt_result *err) {
+    tri_set_err(err, LRT_RESULT_OK);
+    if (!segs || !segs->p0 || !segs->p1 || !segs->p2 || !segs->r0 ||
+        !segs->r1 || segs->nseg == 0 || segs->nseg > 0x07FFFFFFu) {
+        tri_set_err(err, LRT_RESULT_INVALID_ARGUMENT);
+        return NULL;
+    }
+    size_t nseg = segs->nseg;
+    tri_rfribseg *src = (tri_rfribseg *)malloc(nseg * sizeof(tri_rfribseg));
+    if (!src) {
+        tri_set_err(err, LRT_RESULT_OUT_OF_MEMORY);
+        return NULL;
+    }
+    int bad = 0, any_r = 0;
+    for (size_t i = 0; i < nseg; i++) {
+        tri_rfribseg *rs = &src[i];
+        for (int a = 0; a < 3; a++) {
+            rs->p0[a] = segs->p0[i * 3 + a];
+            rs->p1[a] = segs->p1[i * 3 + a];
+            rs->p2[a] = segs->p2[i * 3 + a];
+            if (!isfinite(rs->p0[a]) || !isfinite(rs->p1[a]) ||
+                !isfinite(rs->p2[a]))
+                bad = 1;
+        }
+        float r0 = segs->r0[i], r1 = segs->r1[i];
+        if (!isfinite(r0) || !isfinite(r1)) bad = 1;
+        rs->r0 = r0 > 0.0f ? r0 : 0.0f;
+        rs->r1 = r1 > 0.0f ? r1 : 0.0f;
+        if (rs->r0 > 0.0f || rs->r1 > 0.0f) any_r = 1;
+        rs->prim = (uint32_t)i;
+    }
+    if (!bad && !any_r) bad = 1;
+    lrt_tri_scene *s = NULL;
+    if (bad) {
+        tri_set_err(err, LRT_RESULT_INVALID_BOUNDS);
+    } else {
+        tri_build_ctx bc;
+        memset(&bc, 0, sizeof(bc));
+        bc.rfribsegs = src;
+        bc.block_stride = (uint32_t)sizeof(lrt_rfribbon4);
+        s = tri_ribbon_finish(&bc, nseg, TRI_PRIM_RFRIBBON, opts, err);
+    }
+    free(src);
+    return s;
+}
+
+lrt_tri_scene *lrt_ribbon3_scene_build(const lrt_ribbon3_segments *segs,
+                                       const lrt_tri_build_options *opts,
+                                       lrt_result *err) {
+    tri_set_err(err, LRT_RESULT_OK);
+    if (!segs || !segs->p0 || !segs->p1 || !segs->p2 || !segs->p3 ||
+        !segs->w0 || !segs->w1 || segs->nseg == 0 ||
+        segs->nseg > 0x07FFFFFFu) {
+        tri_set_err(err, LRT_RESULT_INVALID_ARGUMENT);
+        return NULL;
+    }
+    size_t nseg = segs->nseg;
+    tri_rib3seg *src = (tri_rib3seg *)malloc(nseg * sizeof(tri_rib3seg));
+    if (!src) {
+        tri_set_err(err, LRT_RESULT_OUT_OF_MEMORY);
+        return NULL;
+    }
+    int bad = 0;
+    for (size_t i = 0; i < nseg; i++) {
+        tri_rib3seg *rs = &src[i];
+        for (int a = 0; a < 3; a++) {
+            rs->p0[a] = segs->p0[i * 3 + a];
+            rs->p1[a] = segs->p1[i * 3 + a];
+            rs->p2[a] = segs->p2[i * 3 + a];
+            rs->p3[a] = segs->p3[i * 3 + a];
+            rs->w0[a] = segs->w0[i * 3 + a];
+            rs->w1[a] = segs->w1[i * 3 + a];
+            if (!isfinite(rs->p0[a]) || !isfinite(rs->p1[a]) ||
+                !isfinite(rs->p2[a]) || !isfinite(rs->p3[a]) ||
+                !isfinite(rs->w0[a]) || !isfinite(rs->w1[a]))
+                bad = 1;
+        }
+        rs->prim = (uint32_t)i;
+    }
+    lrt_tri_scene *s = NULL;
+    if (bad) {
+        tri_set_err(err, LRT_RESULT_INVALID_BOUNDS);
+    } else {
+        tri_build_ctx bc;
+        memset(&bc, 0, sizeof(bc));
+        bc.rib3segs = src;
+        bc.block_stride = (uint32_t)sizeof(lrt_ribbon3_4);
+        s = tri_ribbon_finish(&bc, nseg, TRI_PRIM_RIBBON3, opts, err);
+    }
+    free(src);
+    return s;
+}
 /* Round cubic-Bezier curve scene. cps = 16*nseg floats (per segment: 4 control
  * points, each xyz + radius). Each segment is an independent cubic tube; share
  * endpoints across segments for C0 continuity. */
@@ -14304,6 +15245,9 @@ static void tri_build_shade_data(lrt_tri_scene *s) {
         case TRI_PRIM_TRIMNURBS: stride = 64; has_dom = 1; break;
         case TRI_PRIM_RLCURVE:
         case TRI_PRIM_FLATCURVE: stride = 8; break;
+        case TRI_PRIM_RIBBON: stride = 15; break;
+        case TRI_PRIM_RFRIBBON: stride = 11; break;
+        case TRI_PRIM_RIBBON3: stride = 18; break;
         default: return;
     }
     if (s->layout != 4 || s->block_stride < 4u * sizeof(uint32_t)) return;
@@ -14371,6 +15315,50 @@ static void tri_build_shade_data(lrt_tri_scene *s) {
                     o[2] = fl->p0z[lane]; o[3] = fl->r0[lane];
                     o[4] = fl->p1x[lane]; o[5] = fl->p1y[lane];
                     o[6] = fl->p1z[lane]; o[7] = fl->r1[lane];
+                } break;
+                case TRI_PRIM_RIBBON: {
+                    const lrt_ribbon4 *rb = (const lrt_ribbon4 *)blk;
+                    static const size_t off[5] = {
+                        offsetof(lrt_ribbon4, p0x), offsetof(lrt_ribbon4, p1x),
+                        offsetof(lrt_ribbon4, p2x), offsetof(lrt_ribbon4, w0x),
+                        offsetof(lrt_ribbon4, w1x)};
+                    for (int c = 0; c < 5; c++) {
+                        const float *src = (const float *)(
+                            (const char *)rb + off[c]);
+                        for (int a = 0; a < 3; a++)
+                            o[c * 3 + a] = src[a * 4 + lane];
+                    }
+                } break;
+                case TRI_PRIM_RFRIBBON: {
+                    const lrt_rfribbon4 *rf = (const lrt_rfribbon4 *)blk;
+                    static const size_t off[3] = {
+                        offsetof(lrt_rfribbon4, p0x),
+                        offsetof(lrt_rfribbon4, p1x),
+                        offsetof(lrt_rfribbon4, p2x)};
+                    for (int c = 0; c < 3; c++) {
+                        const float *src = (const float *)(
+                            (const char *)rf + off[c]);
+                        for (int a = 0; a < 3; a++)
+                            o[c * 3 + a] = src[a * 4 + lane];
+                    }
+                    o[9] = rf->r0[lane];
+                    o[10] = rf->r1[lane];
+                } break;
+                case TRI_PRIM_RIBBON3: {
+                    const lrt_ribbon3_4 *rb = (const lrt_ribbon3_4 *)blk;
+                    static const size_t off[6] = {
+                        offsetof(lrt_ribbon3_4, p0x),
+                        offsetof(lrt_ribbon3_4, p1x),
+                        offsetof(lrt_ribbon3_4, p2x),
+                        offsetof(lrt_ribbon3_4, p3x),
+                        offsetof(lrt_ribbon3_4, w0x),
+                        offsetof(lrt_ribbon3_4, w1x)};
+                    for (int c = 0; c < 6; c++) {
+                        const float *src = (const float *)(
+                            (const char *)rb + off[c]);
+                        for (int a = 0; a < 3; a++)
+                            o[c * 3 + a] = src[a * 4 + lane];
+                    }
                 } break;
                 default: break;
             }
@@ -15049,6 +16037,117 @@ lrt_result lrt_tri_curve_frame(const lrt_tri_scene *s, uint32_t prim_id, float u
         T_out[0] = T[0]; T_out[1] = T[1]; T_out[2] = T[2];
     }
     if (r_out) *r_out = r;
+    return LRT_RESULT_OK;
+}
+
+static inline void tri_vcross3(const float a[3], const float b[3],
+                               float o[3]) {
+    o[0] = a[1] * b[2] - a[2] * b[1];
+    o[1] = a[2] * b[0] - a[0] * b[2];
+    o[2] = a[0] * b[1] - a[1] * b[0];
+}
+
+lrt_result lrt_tri_ribbon_frame(const lrt_tri_scene *s, uint32_t prim_id,
+                                float u, float v, float P_out[3],
+                                float Ng_out[3], float dPdu_out[3],
+                                float dPdv_out[3]) {
+    if (!s) return LRT_RESULT_INVALID_ARGUMENT;
+    int k = s->prim_kind;
+    if (k != TRI_PRIM_RIBBON && k != TRI_PRIM_RFRIBBON &&
+        k != TRI_PRIM_RIBBON3)
+        return LRT_RESULT_INVALID_ARGUMENT;
+    if (!s->shade_cps) return LRT_RESULT_UNSUPPORTED;
+    if (prim_id >= s->shade_nprims) return LRT_RESULT_INVALID_ARGUMENT;
+    const float *cp = &s->shade_cps[(size_t)prim_id * s->shade_stride];
+
+    float P[3], dPdu[3], dPdv[3], Ng[3];
+    if (k == TRI_PRIM_RIBBON || k == TRI_PRIM_RIBBON3) {
+        /* stride 15 (quadratic) / 18 (cubic): p0..pn, w0, w1, each xyz. */
+        int n = k == TRI_PRIM_RIBBON ? 3 : 4;
+        const float *w0 = cp + n * 3, *w1 = w0 + 3;
+        float vs = 2.0f * v - 1.0f;
+        float C[3], Cp[3], w[3], dw[3];
+        for (int a = 0; a < 3; a++) {
+            /* The stored points are Bezier control points: evaluate the
+             * Bernstein basis and its derivative in u. */
+            C[a] = 0.0f;
+            Cp[a] = 0.0f;
+            w[a] = w0[a] + u * (w1[a] - w0[a]);
+            dw[a] = w1[a] - w0[a];
+        }
+        if (n == 3) {
+            float u1 = 1.0f - u;
+            float b[3] = {u1 * u1, 2.0f * u1 * u, u * u};
+            float db[3] = {-2.0f * u1, 2.0f * (u1 - u), 2.0f * u};
+            for (int a = 0; a < 3; a++)
+                for (int j = 0; j < 3; j++) {
+                    C[a] += b[j] * cp[j * 3 + a];
+                    Cp[a] += db[j] * cp[j * 3 + a];
+                }
+        } else {
+            float u1 = 1.0f - u;
+            float b[4] = {u1 * u1 * u1, 3.0f * u1 * u1 * u, 3.0f * u1 * u * u,
+                          u * u * u};
+            float db[4] = {-3.0f * u1 * u1, 3.0f * u1 * (u1 - 2.0f * u),
+                           3.0f * u * (2.0f * u1 - u), 3.0f * u * u};
+            for (int a = 0; a < 3; a++)
+                for (int j = 0; j < 4; j++) {
+                    C[a] += b[j] * cp[j * 3 + a];
+                    Cp[a] += db[j] * cp[j * 3 + a];
+                }
+        }
+        for (int a = 0; a < 3; a++) {
+            P[a] = C[a] + vs * w[a];
+            dPdu[a] = Cp[a] + vs * dw[a];
+            dPdv[a] = w[a];
+        }
+        tri_vcross3(dPdu, dPdv, Ng);
+        float nl = sqrtf(Ng[0] * Ng[0] + Ng[1] * Ng[1] + Ng[2] * Ng[2]);
+        if (nl > 1e-20f) {
+            for (int a = 0; a < 3; a++) Ng[a] /= nl;
+        } else {
+            Ng[0] = Ng[1] = Ng[2] = 0.0f;
+        }
+    } else {
+        /* ray-facing: stride 11: p0 p1 p2 r0 r1. */
+        const float *r = cp + 9;
+        float u1 = 1.0f - u;
+        float b[3] = {u1 * u1, 2.0f * u1 * u, u * u};
+        float db[3] = {-2.0f * u1, 2.0f * (u1 - u), 2.0f * u};
+        float Cpp[3];
+        for (int a = 0; a < 3; a++) {
+            P[a] = 0.0f;
+            dPdu[a] = 0.0f;
+            for (int j = 0; j < 3; j++) {
+                P[a] += b[j] * cp[j * 3 + a];
+                dPdu[a] += db[j] * cp[j * 3 + a];
+            }
+            /* second derivative of the quadratic, for the binormal */
+            Cpp[a] = 2.0f * (cp[6 + a] - 2.0f * cp[3 + a] + cp[a]);
+        }
+        float rr = r[0] + u * (r[1] - r[0]);
+        dPdv[0] = rr;
+        dPdv[1] = dPdv[2] = 0.0f;
+        tri_vcross3(dPdu, Cpp, Ng);
+        float nl = sqrtf(Ng[0] * Ng[0] + Ng[1] * Ng[1] + Ng[2] * Ng[2]);
+        if (nl > 1e-20f) {
+            for (int a = 0; a < 3; a++) Ng[a] /= nl;
+        } else {
+            Ng[0] = Ng[1] = Ng[2] = 0.0f;
+        }
+    }
+    if (P_out) {
+        P_out[0] = P[0]; P_out[1] = P[1]; P_out[2] = P[2];
+    }
+    if (Ng_out) {
+        Ng_out[0] = Ng[0]; Ng_out[1] = Ng[1]; Ng_out[2] = Ng[2];
+    }
+    if (dPdu_out) {
+        dPdu_out[0] = dPdu[0]; dPdu_out[1] = dPdu[1]; dPdu_out[2] = dPdu[2];
+    }
+    if (dPdv_out) {
+        dPdv_out[0] = dPdv[0]; dPdv_out[1] = dPdv[1]; dPdv_out[2] = dPdv[2];
+    }
     return LRT_RESULT_OK;
 }
 
@@ -16265,6 +17364,9 @@ static uint32_t tri_kind_block_stride(int prim_kind, int layout) {
     case TRI_PRIM_RLCURVE: return (uint32_t)sizeof(lrt_rlc4);
     case TRI_PRIM_FLATCURVE: return (uint32_t)sizeof(lrt_flat4);
     case TRI_PRIM_BEZCURVE: return (uint32_t)sizeof(lrt_bez4);
+    case TRI_PRIM_RIBBON: return (uint32_t)sizeof(lrt_ribbon4);
+    case TRI_PRIM_RFRIBBON: return (uint32_t)sizeof(lrt_rfribbon4);
+    case TRI_PRIM_RIBBON3: return (uint32_t)sizeof(lrt_ribbon3_4);
     default: return 0u;
     }
 }
@@ -16733,6 +17835,27 @@ static void tri_leaf_box(const lrt_tri_scene *s, uint32_t ref, float lo[3],
         }
         return;
     }
+    /* Ruled ribbon leaves (BVH4): box = union of the ribbon corner sets. */
+    if (s->prim_kind == TRI_PRIM_RIBBON || s->prim_kind == TRI_PRIM_RFRIBBON ||
+        s->prim_kind == TRI_PRIM_RIBBON3) {
+        for (uint32_t b = 0; b < nblk; b++) {
+            const void *blk =
+                (const char *)s->blocks + (size_t)(blk0 + b) * s->block_stride;
+            const uint32_t *prim =
+                (const uint32_t *)((const char *)blk + s->block_stride -
+                                   4u * sizeof(uint32_t));
+            for (int lane = 0; lane < 4; lane++) {
+                if (prim[lane] == LRT_TRI_NO_HIT) continue;
+                float plo[3], phi[3];
+                tri_ribbon_prim_aabb(s->prim_kind, blk, lane, plo, phi);
+                for (int a = 0; a < 3; a++) {
+                    if (plo[a] < lo[a]) lo[a] = plo[a];
+                    if (phi[a] > hi[a]) hi[a] = phi[a];
+                }
+            }
+        }
+        return;
+    }
     /* Linear curve leaves (BVH4): box = union of the two end spheres. */
     if (s->prim_kind == TRI_PRIM_RLCURVE || s->prim_kind == TRI_PRIM_FLATCURVE) {
         for (uint32_t b = 0; b < nblk; b++) {
@@ -17105,6 +18228,137 @@ lrt_result lrt_curve_refit(lrt_tri_scene *s, const lrt_hair_strands *strands) {
     tri_build_shade_data(s);
     return tri_refit_propagate(s);
 }
+
+/* Shared ribbon refit: `vals` holds nseg packed segments in the shade order
+ * (p0,p1,p2[,p3],w0,w1 for the oriented kinds; p0,p1,p2,r0,r1 for the
+ * ray-facing one) and is scattered into the leaf blocks by prim id. */
+static lrt_result tri_ribbon_refit_common(lrt_tri_scene *s, int kind,
+                                          const float *vals, size_t nseg,
+                                          int stride) {
+    if (!s || !vals || nseg == 0) return LRT_RESULT_INVALID_ARGUMENT;
+    if (s->mem_mapped) return LRT_RESULT_INVALID_ARGUMENT; /* read-only */
+    if (s->prim_kind != kind) return LRT_RESULT_INVALID_ARGUMENT;
+    if ((size_t)s->original_ntris != nseg) return LRT_RESULT_INVALID_ARGUMENT;
+    for (size_t i = 0; i < nseg * (size_t)stride; i++)
+        if (!isfinite(vals[i])) return LRT_RESULT_INVALID_BOUNDS;
+
+    for (uint32_t bi = 0; bi < s->block_count; bi++) {
+        char *blk = (char *)s->blocks + (size_t)bi * s->block_stride;
+        const uint32_t *prim =
+            (const uint32_t *)(blk + s->block_stride - 4u * sizeof(uint32_t));
+        for (int lane = 0; lane < 4; lane++) {
+            uint32_t pid = prim[lane];
+            if (pid == LRT_TRI_NO_HIT) continue;
+            if ((size_t)pid >= nseg) return LRT_RESULT_INVALID_ARGUMENT;
+            const float *v = &vals[(size_t)pid * (size_t)stride];
+            if (kind == TRI_PRIM_RIBBON) {
+                lrt_ribbon4 *b = (lrt_ribbon4 *)blk;
+                for (int a = 0; a < 3; a++) {
+                    (&b->p0x[a * 4])[lane] = v[0 + a];
+                    (&b->p1x[a * 4])[lane] = v[3 + a];
+                    (&b->p2x[a * 4])[lane] = v[6 + a];
+                    (&b->w0x[a * 4])[lane] = v[9 + a];
+                    (&b->w1x[a * 4])[lane] = v[12 + a];
+                }
+            } else if (kind == TRI_PRIM_RFRIBBON) {
+                lrt_rfribbon4 *b = (lrt_rfribbon4 *)blk;
+                for (int a = 0; a < 3; a++) {
+                    (&b->p0x[a * 4])[lane] = v[0 + a];
+                    (&b->p1x[a * 4])[lane] = v[3 + a];
+                    (&b->p2x[a * 4])[lane] = v[6 + a];
+                }
+                b->r0[lane] = v[9];
+                b->r1[lane] = v[10];
+            } else {
+                lrt_ribbon3_4 *b = (lrt_ribbon3_4 *)blk;
+                for (int a = 0; a < 3; a++) {
+                    (&b->p0x[a * 4])[lane] = v[0 + a];
+                    (&b->p1x[a * 4])[lane] = v[3 + a];
+                    (&b->p2x[a * 4])[lane] = v[6 + a];
+                    (&b->p3x[a * 4])[lane] = v[9 + a];
+                    (&b->w0x[a * 4])[lane] = v[12 + a];
+                    (&b->w1x[a * 4])[lane] = v[15 + a];
+                }
+            }
+        }
+    }
+    /* Refresh the per-prim shade cache, then recompute node bounds. */
+    free(s->shade_cps);
+    free(s->shade_dom);
+    s->shade_cps = NULL;
+    s->shade_dom = NULL;
+    s->shade_nprims = 0;
+    s->shade_stride = 0;
+    tri_build_shade_data(s);
+    return tri_refit_propagate(s);
+}
+
+lrt_result lrt_ribbon_refit(lrt_tri_scene *s, const lrt_ribbon_segments *segs) {
+    if (!segs || !segs->p0 || !segs->p1 || !segs->p2 || !segs->w0 ||
+        !segs->w1 || segs->nseg == 0)
+        return LRT_RESULT_INVALID_ARGUMENT;
+    size_t nseg = segs->nseg;
+    float *vals = (float *)malloc(nseg * 15 * sizeof(float));
+    if (!vals) return LRT_RESULT_OUT_OF_MEMORY;
+    for (size_t i = 0; i < nseg; i++)
+        for (int a = 0; a < 3; a++) {
+            vals[i * 15 + 0 + a] = segs->p0[i * 3 + a];
+            vals[i * 15 + 3 + a] = segs->p1[i * 3 + a];
+            vals[i * 15 + 6 + a] = segs->p2[i * 3 + a];
+            vals[i * 15 + 9 + a] = segs->w0[i * 3 + a];
+            vals[i * 15 + 12 + a] = segs->w1[i * 3 + a];
+        }
+    lrt_result res = tri_ribbon_refit_common(s, TRI_PRIM_RIBBON, vals, nseg, 15);
+    free(vals);
+    return res;
+}
+
+lrt_result lrt_rfribbon_refit(lrt_tri_scene *s,
+                              const lrt_rfribbon_segments *segs) {
+    if (!segs || !segs->p0 || !segs->p1 || !segs->p2 || !segs->r0 ||
+        !segs->r1 || segs->nseg == 0)
+        return LRT_RESULT_INVALID_ARGUMENT;
+    size_t nseg = segs->nseg;
+    float *vals = (float *)malloc(nseg * 11 * sizeof(float));
+    if (!vals) return LRT_RESULT_OUT_OF_MEMORY;
+    for (size_t i = 0; i < nseg; i++) {
+        for (int a = 0; a < 3; a++) {
+            vals[i * 11 + 0 + a] = segs->p0[i * 3 + a];
+            vals[i * 11 + 3 + a] = segs->p1[i * 3 + a];
+            vals[i * 11 + 6 + a] = segs->p2[i * 3 + a];
+        }
+        vals[i * 11 + 9] = segs->r0[i] > 0.0f ? segs->r0[i] : 0.0f;
+        vals[i * 11 + 10] = segs->r1[i] > 0.0f ? segs->r1[i] : 0.0f;
+    }
+    lrt_result res =
+        tri_ribbon_refit_common(s, TRI_PRIM_RFRIBBON, vals, nseg, 11);
+    free(vals);
+    return res;
+}
+
+lrt_result lrt_ribbon3_refit(lrt_tri_scene *s,
+                             const lrt_ribbon3_segments *segs) {
+    if (!segs || !segs->p0 || !segs->p1 || !segs->p2 || !segs->p3 ||
+        !segs->w0 || !segs->w1 || segs->nseg == 0)
+        return LRT_RESULT_INVALID_ARGUMENT;
+    size_t nseg = segs->nseg;
+    float *vals = (float *)malloc(nseg * 18 * sizeof(float));
+    if (!vals) return LRT_RESULT_OUT_OF_MEMORY;
+    for (size_t i = 0; i < nseg; i++)
+        for (int a = 0; a < 3; a++) {
+            vals[i * 18 + 0 + a] = segs->p0[i * 3 + a];
+            vals[i * 18 + 3 + a] = segs->p1[i * 3 + a];
+            vals[i * 18 + 6 + a] = segs->p2[i * 3 + a];
+            vals[i * 18 + 9 + a] = segs->p3[i * 3 + a];
+            vals[i * 18 + 12 + a] = segs->w0[i * 3 + a];
+            vals[i * 18 + 15 + a] = segs->w1[i * 3 + a];
+        }
+    lrt_result res =
+        tri_ribbon_refit_common(s, TRI_PRIM_RIBBON3, vals, nseg, 18);
+    free(vals);
+    return res;
+}
+
 
 /* --------------------------------------------------------------------------
  * Instancing / TLAS: a BVH4 over instance world-AABBs; each leaf transforms

@@ -20,6 +20,8 @@
 #include "lightrt_mtlx_bridge.hh"
 #include "ptex_atlas.hh"
 #include "log.hh"
+#include "ribbon_curves.hh"
+#include "subd_words.hh"
 #include "texture_tools.hh"
 #include "lightrt_c_gsplat.h"
 #include "tydra/gsplat-tracer.hh"
@@ -180,12 +182,17 @@ struct MeshBuild {
   float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
   std::vector<float> instO2W;   // 12 floats/placement (1 for non-instanced)
   std::vector<float> instTint;  // 4 floats/placement (rgba)
+  // --subd-direct: the BLAS is built over the patch sub-rectangle boxes
+  // (leaf refs are box indices) and the triangles stay in mesh order.
+  bool subd = false;
+  std::vector<uint32_t> subdWords;  // subd_words.hh layout
+  std::vector<uint32_t> subdBoxes;  // (patch, rect code) per box, BVH leaf order
 };
 
 // Flatten one mesh into local-space leaf-order triangle SoA + per-prototype BLAS.
 // Pure (reads scene/mesh only), so it runs in parallel across meshes.
 MeshBuild BuildOneMesh(const DrawScene& scene, const DrawMeshCPU& m,
-                       float displacementScale) {
+                       float displacementScale, bool subdDirect) {
   MeshBuild mb;
   if (m.vertices.empty() || m.indices.empty()) return mb;
   const bool instanced = m.instanceCount() > 0;
@@ -431,15 +438,53 @@ MeshBuild BuildOneMesh(const DrawScene& scene, const DrawMeshCPU& m,
   }
   std::vector<int> bidx(ltc);
   for (size_t i = 0; i < ltc; ++i) bidx[i] = static_cast<int>(i);
-  mb.blas.reserve(ltc * 2);
+  // --subd-direct: a BVH over the patch boxes (each box given to the builder
+  // as the degenerate triangle (min, max, min), whose bounds are the box);
+  // the triangles keep mesh order, which the cage map indexes.
+  SubdWordsBuild subdBuild;
+  if ((subdDirect && !m.subd.empty()) || !m.ribbon.empty()) {
+    std::string why;
+    const bool packed = !m.ribbon.empty() ? BuildRibbonWords(m.ribbon, ltc, &subdBuild, &why)
+                                          : BuildSubdWords(m.subd, ltc, &subdBuild, &why);
+    if (packed) {
+      const size_t nb = subdBuild.boxCount;
+      std::vector<float> boxTris(nb * 9), boxCent(nb * 3);
+      for (size_t b = 0; b < nb; ++b) {
+        const float* bx = &subdBuild.aabbs[b * 6];
+        for (int k = 0; k < 3; ++k) {
+          boxTris[b * 9 + k] = bx[k];
+          boxTris[b * 9 + 3 + k] = bx[3 + k];
+          boxTris[b * 9 + 6 + k] = bx[k];
+          boxCent[b * 3 + k] = 0.5f * (bx[k] + bx[3 + k]);
+          mb.lo[k] = std::min(mb.lo[k], bx[k]);
+          mb.hi[k] = std::max(mb.hi[k], bx[3 + k]);
+        }
+      }
+      std::vector<int> boxIdx(nb);
+      for (size_t b = 0; b < nb; ++b) boxIdx[b] = static_cast<int>(b);
+      mb.blas.reserve(nb * 2);
+      BuildBvhSah(mb.blas, boxIdx, 0, static_cast<int>(nb), boxCent, boxTris);
+      const uint32_t primOff = subdBuild.words[2];
+      mb.subdBoxes.reserve(nb * 2);
+      for (int b : boxIdx) {
+        mb.subdBoxes.push_back(subdBuild.words[primOff + uint32_t(b) * 2u]);
+        mb.subdBoxes.push_back(subdBuild.words[primOff + uint32_t(b) * 2u + 1u]);
+      }
+      mb.subdWords = std::move(subdBuild.words);
+      mb.subd = true;
+    } else {
+      fprintf(stderr, "[lusdview] --subd-direct: %s; tracing the control cage\n", why.c_str());
+    }
+  }
+  if (!mb.subd) mb.blas.reserve(ltc * 2);
   // Binned-SAH BLAS by default (fewer node visits per ray; ~11% faster
   // bubblegum on the D3D12 wavefront tracer). LUSDVIEW_BVH_MEDIAN=1 keeps the
   // median split. Traversal stacks are bounded (32 entries for TLAS + BLAS in
   // the wavefront kernels), so a SAH tree deeper than max(24, median depth)
   // is rebuilt with the median split.
   static const bool kMedian = std::getenv("LUSDVIEW_BVH_MEDIAN") != nullptr;
-  bool built = false;
-  if (!kMedian) {
+  bool built = mb.subd;
+  if (!kMedian && !built) {
     const size_t base = mb.blas.size();
     const int root = BuildBvhSah(mb.blas, bidx, 0, static_cast<int>(ltc), cent, lt);
     int maxDepth = 0;
@@ -1500,10 +1545,38 @@ size_t RtProxyTriangleLimit() {
 
 }  // namespace
 
+std::vector<DrawMeshCPU> BuildRibbonProxyMeshes(const DrawScene& scene) {
+  std::vector<DrawMeshCPU> proxies;
+  for (const DrawCurvesCPU& src : scene.curves) {
+    RibbonSegments rs;
+    if (!BuildRibbonSegments(src, &rs)) continue;
+    DrawMeshCPU mesh;
+    InitProxyMesh(src.name, src.absPath, src.purpose, src.materialId, &mesh);
+    const size_t nseg = rs.seg.size() / 11;
+    mesh.vertices.reserve(nseg * 3);
+    mesh.indices.reserve(nseg * 3);
+    for (size_t k = 0; k < nseg; ++k) {
+      const float* s = &rs.seg[k * 11];
+      // The segment's control polygon carries its attributes; its normal is
+      // only a placeholder (the tracer shades the ribbon).
+      float n[3] = {0.0f, 0.0f, 1.0f};
+      const uint32_t base = static_cast<uint32_t>(mesh.vertices.size());
+      for (int j = 0; j < 3; ++j)
+        AddProxyVertex(s + 3 * j, n, &rs.color[k * 3], rs.opacity[k], &mesh);
+      mesh.indices.insert(mesh.indices.end(), {base, base + 1, base + 2});
+    }
+    mesh.submeshes[0].indexCount = static_cast<uint32_t>(mesh.indices.size());
+    mesh.ribbon.seg = std::move(rs.seg);
+    proxies.push_back(std::move(mesh));
+  }
+  return proxies;
+}
+
 std::vector<DrawMeshCPU> BuildNonMeshRtProxyMeshes(const DrawScene& scene,
                                                   bool compact,
                                                   size_t maxTriangles, bool tessellateAnalytic,
-                                                  bool skipGaussianPoints) {
+                                                  bool skipGaussianPoints,
+                                                  bool skipRibbonCurves) {
   std::vector<DrawMeshCPU> proxies;
   proxies.reserve(scene.points.size() + scene.curves.size());
   const size_t proxyTriangleLimit = RtProxyTriangleLimit();
@@ -1708,6 +1781,7 @@ std::vector<DrawMeshCPU> BuildNonMeshRtProxyMeshes(const DrawScene& scene,
   }
 
   for (const DrawCurvesCPU& src : scene.curves) {
+    if (skipRibbonCurves && src.hasControl()) continue;
     DrawMeshCPU mesh;
     InitProxyMesh(src.name, src.absPath, src.purpose, src.materialId, &mesh);
     auto flush = [&]() {
@@ -1719,80 +1793,132 @@ std::vector<DrawMeshCPU> BuildNonMeshRtProxyMeshes(const DrawScene& scene,
     };
     const size_t pointCount = src.points.size() / 3;
     const float scale = CarrierWorldScale(src.world);
+    const int kSegments = compact ? 4 : 8;
+    auto widthAt = [&](size_t i) {
+      return (src.widths.empty() ? 1.0f
+              : src.widths[std::min(i, src.widths.size() - 1)]) * scale;
+    };
+    auto normalize3 = [](float* v) {
+      const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+      if (l <= 1.0e-20f) return false;
+      v[0] /= l; v[1] /= l; v[2] /= l;
+      return true;
+    };
     size_t begin = 0;
     for (uint32_t authoredCount : src.vertexCounts) {
       const size_t end = std::min(pointCount, begin + authoredCount);
-      for (size_t i = begin; i + 1 < end; ++i) {
-        const int kSegments = compact ? 4 : 8;
-        if (!reserveTriangles(static_cast<size_t>(kSegments) * 2)) {
-          flush();
-          return proxies;
+      // One continuous tube per strand: a ring at each (deduplicated) point,
+      // oriented by the averaged tangent with a parallel-transported frame,
+      // so bends close instead of opening gaps between per-segment cylinders.
+      std::vector<size_t> ids;
+      std::vector<float> wp;
+      for (size_t i = begin; i < end; ++i) {
+        float p[3];
+        CarrierWorldPoint(src.world, &src.points[i * 3], p);
+        if (!wp.empty()) {
+          const float* q = &wp[wp.size() - 3];
+          const float d2 = (p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) +
+                           (p[2] - q[2]) * (p[2] - q[2]);
+          if (d2 <= 1.0e-16f) continue;
         }
-        if (!mesh.indices.empty() &&
-            mesh.indices.size() / 3 + 16 > proxyTriangleLimit)
-          flush();
-        float p0[3], p1[3];
-        CarrierWorldPoint(src.world, &src.points[i * 3], p0);
-        CarrierWorldPoint(src.world, &src.points[(i + 1) * 3], p1);
-        float axis[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
-        const float axisLen = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] +
-                                        axis[2] * axis[2]);
-        if (axisLen <= 1.0e-8f) continue;
-        for (float& v : axis) v /= axisLen;
-        const float ref[3] = {std::fabs(axis[1]) < 0.9f ? 0.0f : 1.0f,
-                              std::fabs(axis[1]) < 0.9f ? 1.0f : 0.0f, 0.0f};
-        float side[3] = {axis[1] * ref[2] - axis[2] * ref[1],
-                         axis[2] * ref[0] - axis[0] * ref[2],
-                         axis[0] * ref[1] - axis[1] * ref[0]};
-        const float sl = std::sqrt(side[0] * side[0] + side[1] * side[1] +
-                                   side[2] * side[2]);
-        for (float& v : side) v /= sl;
-        const float up[3] = {side[1] * axis[2] - side[2] * axis[1],
-                             side[2] * axis[0] - side[0] * axis[2],
-                             side[0] * axis[1] - side[1] * axis[0]};
-        const float width = (src.widths.empty() ? 1.0f
-            : src.widths.size() == 1 ? src.widths[0]
-            : 0.5f * (src.widths[std::min(i, src.widths.size() - 1)] +
-                      src.widths[std::min(i + 1, src.widths.size() - 1)])) * scale;
-        float color[3] = {1.0f, 1.0f, 1.0f};
-        if (src.colors.size() >= pointCount * 3) {
-          for (int c = 0; c < 3; ++c) {
-            color[c] = 0.5f * (src.colors[i * 3 + c] +
-                               src.colors[(i + 1) * 3 + c]);
-          }
-        }
-        float opacity = 1.0f;
-        if (!src.opacities.empty()) {
-          const float o0 = src.opacities[src.opacities.size() > i ? i : 0];
-          const float o1 =
-              src.opacities[src.opacities.size() > i + 1 ? i + 1 : 0];
-          opacity = 0.5f * (o0 + o1);
-        }
-        const uint32_t base = static_cast<uint32_t>(mesh.vertices.size());
-        for (int ring = 0; ring < 2; ++ring) {
-          const float* center = ring == 0 ? p0 : p1;
-          for (int k = 0; k < kSegments; ++k) {
-            const float angle = 6.28318530718f * static_cast<float>(k) /
-                                static_cast<float>(kSegments);
-            const float normal[3] = {side[0] * std::cos(angle) + up[0] * std::sin(angle),
-                                     side[1] * std::cos(angle) + up[1] * std::sin(angle),
-                                     side[2] * std::cos(angle) + up[2] * std::sin(angle)};
-            const float p[3] = {center[0] + normal[0] * width * 0.5f,
-                                center[1] + normal[1] * width * 0.5f,
-                                center[2] + normal[2] * width * 0.5f};
-            AddProxyVertex(p, normal, color, opacity, &mesh);
-          }
-        }
-        for (uint32_t k = 0; k < static_cast<uint32_t>(kSegments); ++k) {
-          const uint32_t next = (k + 1) % static_cast<uint32_t>(kSegments);
-          mesh.indices.insert(mesh.indices.end(),
-                              {base + k, base + kSegments + k,
-                               base + kSegments + next,
-                               base + k, base + kSegments + next,
-                               base + next});
-        }
+        ids.push_back(i);
+        wp.insert(wp.end(), p, p + 3);
       }
       begin = end;
+      const size_t n = ids.size();
+      if (n < 2) continue;
+      float side[3] = {0, 0, 0};
+      uint32_t prevRing = 0;
+      bool havePrev = false;
+      for (size_t j = 0; j < n; ++j) {
+        const float* pj = &wp[j * 3];
+        float t[3] = {0, 0, 0};
+        for (int s2 = -1; s2 <= 1; s2 += 2) {
+          const size_t a = s2 < 0 ? (j ? j - 1 : j) : j;
+          const size_t b = s2 < 0 ? j : (j + 1 < n ? j + 1 : j);
+          if (a == b) continue;
+          float d[3] = {wp[b * 3] - wp[a * 3], wp[b * 3 + 1] - wp[a * 3 + 1],
+                        wp[b * 3 + 2] - wp[a * 3 + 2]};
+          if (normalize3(d)) { t[0] += d[0]; t[1] += d[1]; t[2] += d[2]; }
+        }
+        if (!normalize3(t)) {
+          float d[3] = {wp[(j ? j : 1) * 3] - wp[(j ? j - 1 : 0) * 3],
+                        wp[(j ? j : 1) * 3 + 1] - wp[(j ? j - 1 : 0) * 3 + 1],
+                        wp[(j ? j : 1) * 3 + 2] - wp[(j ? j - 1 : 0) * 3 + 2]};
+          if (!normalize3(d)) continue;
+          t[0] = d[0]; t[1] = d[1]; t[2] = d[2];
+        }
+        // Parallel transport: remove the tangent component of the previous
+        // side vector; start (or restart on degeneracy) from a fixed reference.
+        float sd = side[0] * t[0] + side[1] * t[1] + side[2] * t[2];
+        float sv[3] = {side[0] - sd * t[0], side[1] - sd * t[1], side[2] - sd * t[2]};
+        if (!havePrev || !normalize3(sv)) {
+          const float ref[3] = {std::fabs(t[1]) < 0.9f ? 0.0f : 1.0f,
+                                std::fabs(t[1]) < 0.9f ? 1.0f : 0.0f, 0.0f};
+          sv[0] = t[1] * ref[2] - t[2] * ref[1];
+          sv[1] = t[2] * ref[0] - t[0] * ref[2];
+          sv[2] = t[0] * ref[1] - t[1] * ref[0];
+          if (!normalize3(sv)) continue;
+        }
+        side[0] = sv[0]; side[1] = sv[1]; side[2] = sv[2];
+        const float up[3] = {side[1] * t[2] - side[2] * t[1],
+                             side[2] * t[0] - side[0] * t[2],
+                             side[0] * t[1] - side[1] * t[0]};
+        // Keep the tube's cross-section width at bends (the ring is in the
+        // bisector plane, which is wider than the segments' normal planes:
+        // fine for a proxy, it overlaps the neighbour slightly).
+        const size_t i = ids[j];
+        const float r = 0.5f * widthAt(i);
+        float color[3] = {1.0f, 1.0f, 1.0f};
+        if (src.colors.size() >= pointCount * 3)
+          for (int c = 0; c < 3; ++c) color[c] = src.colors[i * 3 + c];
+        const float opacity = src.opacities.empty()
+            ? 1.0f : src.opacities[src.opacities.size() > i ? i : 0];
+        if (havePrev) {
+          if (!reserveTriangles(static_cast<size_t>(kSegments) * 2)) {
+            flush();
+            return proxies;
+          }
+        }
+        if (havePrev && mesh.indices.size() / 3 + 16 > proxyTriangleLimit) {
+          // Start a new mesh: re-emit the previous ring there so the strand
+          // stays closed across the split.
+          std::vector<DrawVertex> ringV(mesh.vertices.begin() + prevRing,
+                                        mesh.vertices.begin() + prevRing + kSegments);
+          std::vector<float> ringC(mesh.vertexColors.begin() + prevRing * 3,
+                                   mesh.vertexColors.begin() + (prevRing + kSegments) * 3);
+          std::vector<float> ringA(mesh.vertexAlpha.begin() + prevRing,
+                                   mesh.vertexAlpha.begin() + prevRing + kSegments);
+          flush();
+          const uint32_t nb = static_cast<uint32_t>(mesh.vertices.size());
+          for (int k = 0; k < kSegments; ++k) {
+            const DrawVertex& v = ringV[k];
+            const float pp[3] = {v.px, v.py, v.pz}, nn[3] = {v.nx, v.ny, v.nz};
+            AddProxyVertex(pp, nn, &ringC[k * 3], ringA[k], &mesh);
+          }
+          prevRing = nb;
+        }
+        const uint32_t ring = static_cast<uint32_t>(mesh.vertices.size());
+        for (int k = 0; k < kSegments; ++k) {
+          const float angle = 6.28318530718f * static_cast<float>(k) /
+                              static_cast<float>(kSegments);
+          const float nrm[3] = {side[0] * std::cos(angle) + up[0] * std::sin(angle),
+                                side[1] * std::cos(angle) + up[1] * std::sin(angle),
+                                side[2] * std::cos(angle) + up[2] * std::sin(angle)};
+          const float pv[3] = {pj[0] + nrm[0] * r, pj[1] + nrm[1] * r, pj[2] + nrm[2] * r};
+          AddProxyVertex(pv, nrm, color, opacity, &mesh);
+        }
+        if (havePrev) {
+          for (uint32_t k = 0; k < static_cast<uint32_t>(kSegments); ++k) {
+            const uint32_t next = (k + 1) % static_cast<uint32_t>(kSegments);
+            mesh.indices.insert(mesh.indices.end(),
+                                {prevRing + k, ring + k, ring + next,
+                                 prevRing + k, ring + next, prevRing + next});
+          }
+        }
+        prevRing = ring;
+        havePrev = true;
+      }
     }
     flush();
   }
@@ -1834,7 +1960,8 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
                     size_t textureBudgetBytes,
                     const std::vector<uint8_t>* meshVisible,
                     uint32_t purposeVisibleMask, bool nativePointCarriers,
-                    bool skipGaussianPoints, bool wideTexels) {
+                    bool skipGaussianPoints, bool wideTexels, bool subdDirect,
+                    bool ribbonCurves) {
   if (refitOut) {
     refitOut->valid = false;
     refitOut->meshes.clear();
@@ -1854,6 +1981,17 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
   const size_t instCap = maxInstances ? maxInstances : ~size_t(0);
   const bool compactCarriers = maxTris > 0 && maxTris <= 64000000;
   const size_t compactPointBudget = compactCarriers ? maxTris / 8 : 0;
+  // Compact mode still traces curves as continuous triangle tubes (the same
+  // proxy the Vulkan RT path uses) when they fit a quarter of the triangle
+  // budget; only larger curve sets fall back to per-sample analytic disks,
+  // which read as a row of translucent dots rather than a strand.
+  size_t curveTubeTris = 0;
+  for (const DrawCurvesCPU& src : scene.curves) {
+    if (ribbonCurves && src.hasControl()) continue;
+    curveTubeTris += (src.points.size() / 3) * 16u;
+  }
+  const bool compactCurveTubes = compactCarriers && nativePointCarriers &&
+                                 curveTubeTris <= maxTris / 4;
   auto setPhase = [&](int p, size_t total) {
     if (progress) { progress->phase = p; progress->done = 0; progress->total = total; }
   };
@@ -1988,8 +2126,10 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
   // Compact RT mode represents curve samples as analytic splats instead of
   // expanding every segment into a triangle tube. This retains the authored
   // locations and width while keeping host/GPU residency bounded.
-  if (compactCarriers && out->pointCenters.size() / 3 < compactPointBudget) {
+  if (compactCarriers && !compactCurveTubes &&
+      out->pointCenters.size() / 3 < compactPointBudget) {
     for (const DrawCurvesCPU& src : scene.curves) {
+      if (ribbonCurves && src.hasControl()) continue;
       const size_t n = src.points.size() / 3;
       for (size_t i = 0; i < n && out->pointCenters.size() / 3 < compactPointBudget; ++i) {
         float center[3];
@@ -2099,7 +2239,28 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
     nonMeshProxies = BuildNonMeshRtProxyMeshes(scene, !nativePointCarriers,
                                               nativePointCarriers ? 0 : maxTris,
                                               !nativePointCarriers,
-                                              skipGaussianPoints);
+                                              skipGaussianPoints, ribbonCurves);
+  if (compactNonMeshProxies && compactCurveTubes && !scene.curves.empty()) {
+    DrawScene curvesOnly;
+    curvesOnly.curves = scene.curves;
+    std::vector<DrawMeshCPU> tubes = BuildNonMeshRtProxyMeshes(
+        curvesOnly, false, 0, false, false, ribbonCurves);
+    size_t ntri = 0;
+    for (DrawMeshCPU& t : tubes) {
+      ntri += t.indices.size() / 3;
+      nonMeshProxies.push_back(std::move(t));
+    }
+    if (ntri) LOGI("RT geometry: curves as %zu tube triangles", ntri);
+  }
+  if (ribbonCurves) {
+    std::vector<DrawMeshCPU> ribbons = BuildRibbonProxyMeshes(scene);
+    size_t nseg = 0;
+    for (DrawMeshCPU& r : ribbons) {
+      nseg += r.ribbon.segments();
+      nonMeshProxies.push_back(std::move(r));
+    }
+    if (nseg) LOGI("RT geometry: %zu analytic ribbon segments (--ribbon-curves)", nseg);
+  }
   if (compactNonMeshProxies) {
     LOGI("RT geometry: compact analytic point/curve carriers enabled "
          "(sample budget=%zu, max-tris=%zu)", compactPointBudget, maxTris);
@@ -2203,7 +2364,7 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
     const size_t count = std::min(buildBatchMeshes, sourceMeshes.size() - first);
     std::vector<MeshBuild> mbs(count);
     ParallelForEach(count, [&](size_t i) {
-      mbs[i] = BuildOneMesh(scene, *sourceMeshes[first + i], displacementScale);
+      mbs[i] = BuildOneMesh(scene, *sourceMeshes[first + i], displacementScale, subdDirect);
       tickBuild();
     });
     for (size_t local = 0; local < count && !out->truncated; ++local) {
@@ -2259,8 +2420,28 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
     }
     AppendMove(out->face, mb.face);
     AppendMove(out->domj, mb.domj);
+    // --subd-direct leaves address the scene's patch boxes, tagged
+    // kSubdLeafBase (the kernel's LU_SUBD_LEAF_BASE).
+    size_t leafOff = triOff;
+    if (mb.subd) {
+      const size_t boxOff = out->subdBoxes.size() / 4;
+      const uint32_t wordOff = static_cast<uint32_t>(out->subdWords.size());
+      out->subdMeshes.push_back(static_cast<uint32_t>(triOff));
+      out->subdMeshes.push_back(static_cast<uint32_t>(triOff + mbTriCount));
+      out->subdMeshes.push_back(wordOff);
+      out->subdMeshes.push_back(0u);
+      for (size_t b = 0; b + 1 < mb.subdBoxes.size(); b += 2) {
+        out->subdBoxes.push_back(wordOff);
+        out->subdBoxes.push_back(mb.subdBoxes[b]);
+        out->subdBoxes.push_back(mb.subdBoxes[b + 1]);
+        out->subdBoxes.push_back(static_cast<uint32_t>(triOff));
+      }
+      AppendMove(out->subdWords, mb.subdWords);
+      std::vector<uint32_t>().swap(mb.subdBoxes);
+      leafOff = kSubdLeafBase + boxOff;
+    }
     for (Node nd : mb.blas) {
-      if (nd.count > 0) nd.left += static_cast<int>(triOff);
+      if (nd.count > 0) nd.left += static_cast<int>(leafOff);
       else { nd.left += static_cast<int>(nodeOff); nd.right += static_cast<int>(nodeOff); }
       out->blas.push_back(nd);
     }
@@ -2561,7 +2742,9 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
           *out, &out->lightParams[i * kRtLightParamFloats]);
   }
   AppendEnvironmentProposalTable(*out);
-  if (recordRefit) refitOut->valid = true;
+  // Refit recomputes BLAS leaf bounds from triangles; patch-box leaves have
+  // none.
+  if (recordRefit && out->subdMeshes.empty()) refitOut->valid = true;
   return true;
 }
 

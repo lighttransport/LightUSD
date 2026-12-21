@@ -994,6 +994,102 @@ int lrt_tlas_occluded1(const lrt_tlas *t, const lrt_ray *ray, uint32_t ray_mask)
  * BVH over the new world bounds. */
 lrt_result lrt_tlas_refit(lrt_tlas *t, const lrt_instance *insts, size_t ninsts);
 
+/* Ribbon segment description structs used by the builders */
+typedef struct lrt_ribbon_segments {
+    const float *p0;   /* 3*nseg – start control point of quadratic Bézier */
+    const float *p1;   /* 3*nseg – middle control point */
+    const float *p2;   /* 3*nseg – end control point */
+    const float *w0;   /* 3*nseg – half‑width bitangent at u=0   */
+    const float *w1;   /* 3*nseg – half‑width bitangent at u=1   */
+    size_t nseg;
+} lrt_ribbon_segments;
+
+typedef struct lrt_rfribbon_segments {
+    const float *p0;   /* 3*nseg – quadratic centreline start   */
+    const float *p1;   /* 3*nseg – quadratic centreline middle*/
+    const float *p2;   /* 3*nseg – quadratic centreline end   */
+    const float *r0;   /* nseg – radius at u=0                  */
+    const float *r1;   /* nseg – radius at u=1                  */
+    size_t nseg;
+} lrt_rfribbon_segments;
+
+typedef struct lrt_ribbon3_segments {
+    const float *p0;   /* 3*nseg – cubic centreline start       */
+    const float *p1;   /* 3*nseg – cubic CP1                  */
+    const float *p2;   /* 3*nseg – cubic CP2                  */
+    const float *p3;   /* 3*nseg – cubic centreline end         */
+    const float *w0;   /* 3*nseg – half‑width bitangent at u=0  */
+    const float *w1;   /* 3*nseg – half‑width bitangent at u=1  */
+    size_t nseg;
+} lrt_ribbon3_segments;
+
+/* Leaf‑block structs – fixed SoA layout, size pinned by a static assert.
+ * prim[4] is always the last array (the shade/refit code finds it at
+ * block_stride - 16). */
+#if defined(__cplusplus)
+#define LRT_TRI_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define LRT_TRI_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+typedef struct lrt_ribbon4 {          /* 16 arrays x 16 B = 256 B */
+    float p0x[4], p0y[4], p0z[4];
+    float p1x[4], p1y[4], p1z[4];
+    float p2x[4], p2y[4], p2z[4];
+    float w0x[4], w0y[4], w0z[4];
+    float w1x[4], w1y[4], w1z[4];
+    uint32_t prim[4];
+} lrt_ribbon4;
+LRT_TRI_STATIC_ASSERT(sizeof(lrt_ribbon4) == 256, "lrt_ribbon4");
+
+typedef struct lrt_rfribbon4 {        /* 12 arrays x 16 B = 192 B */
+    float p0x[4], p0y[4], p0z[4];
+    float p1x[4], p1y[4], p1z[4];
+    float p2x[4], p2y[4], p2z[4];
+    float r0[4], r1[4];
+    uint32_t prim[4];
+} lrt_rfribbon4;
+LRT_TRI_STATIC_ASSERT(sizeof(lrt_rfribbon4) == 192, "lrt_rfribbon4");
+
+typedef struct lrt_ribbon3_4 {        /* 19 arrays x 16 B = 304 B */
+    float p0x[4], p0y[4], p0z[4];
+    float p1x[4], p1y[4], p1z[4];
+    float p2x[4], p2y[4], p2z[4];
+    float p3x[4], p3y[4], p3z[4];
+    float w0x[4], w0y[4], w0z[4];
+    float w1x[4], w1y[4], w1z[4];
+    uint32_t prim[4];
+} lrt_ribbon3_4;
+LRT_TRI_STATIC_ASSERT(sizeof(lrt_ribbon3_4) == 304, "lrt_ribbon3_4");
+#undef LRT_TRI_STATIC_ASSERT
+
+/* Builder prototypes */
+lrt_tri_scene *lrt_ribbon_scene_build(const lrt_ribbon_segments *segs,
+                                      const lrt_tri_build_options *opts,
+                                      lrt_result *err);
+lrt_tri_scene *lrt_rfribbon_scene_build(const lrt_rfribbon_segments *segs,
+                                        const lrt_tri_build_options *opts,
+                                        lrt_result *err);
+lrt_tri_scene *lrt_ribbon3_scene_build(const lrt_ribbon3_segments *segs,
+                                       const lrt_tri_build_options *opts,
+                                       lrt_result *err);
+
+/* Post‑hit ruled‑surface frame for TRI_PRIM_RIBBON / TRI_PRIM_RIBBON3 /
+ * TRI_PRIM_RFRIBBON. (u,v) are the values reported in lrt_hit. Thread‑safe.
+ *
+ * For TRI_PRIM_RFRIBBON the surface is ray-facing: Ng_out is the centreline
+ * normal (binormal), and dPdv_out holds the cross-ribbon radius {r,0,0} rather
+ * than a vector. The caller computes the actual shading normal from the view
+ * direction V as normalize(cross(cross(dPdu, V), dPdu)). */
+lrt_result lrt_tri_ribbon_frame(const lrt_tri_scene *s, uint32_t prim_id,
+                                float u, float v, float P_out[3],
+                                float Ng_out[3], float dPdu_out[3],
+                                float dPdv_out[3]);
+
+/* Refit functions */
+lrt_result lrt_ribbon_refit(lrt_tri_scene *s, const lrt_ribbon_segments *segs);
+lrt_result lrt_rfribbon_refit(lrt_tri_scene *s, const lrt_rfribbon_segments *segs);
+lrt_result lrt_ribbon3_refit(lrt_tri_scene *s, const lrt_ribbon3_segments *segs);
+
 #ifdef __cplusplus
 }
 #endif

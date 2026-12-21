@@ -167,7 +167,8 @@ typedef struct lightusd_render_config {
   uint8_t discard_instance_source_arrays; /* preference; draw expansion still retains required arrays */
   uint8_t use_default_asset_resolver; /* filesystem resolver anchored to source directory */
   uint8_t material_binding_purpose; /* lightusd_material_binding_purpose */
-  uint8_t _pad1; /* strict conversion flag; use config_set_strict below */
+  uint8_t _pad1; /* bit 0: strict conversion; bit 1: direct subdivision;
+                   bits 4-7: patch isolation level. Use the setters below. */
   uint64_t max_resident_bytes; /* estimated retained scene must fit; zero invalid */
   uint64_t max_render_records; /* 1..INT32_MAX or UNLIMITED (capped at INT32_MAX) */
   uint64_t max_render_depth;
@@ -178,6 +179,13 @@ LIGHTUSD_API void lightusd_render_config_init(lightusd_render_config* cfg);
 /* Require warning-free conversion without changing the config struct ABI. */
 LIGHTUSD_API lightusd_status lightusd_render_config_set_strict(
     lightusd_render_config* cfg, uint8_t enabled);
+/* Direct ray tracing of subdivision surfaces. With enabled=1, catmullClark
+   meshes are not refined to triangles: conversion keeps the cage triangles
+   and adds a bicubic Bezier patch table (LIGHTUSD_MESH_BUF_SUBD_*) for a
+   renderer that intersects the limit surface. isolation is the feature-
+   adaptive depth, 1..8; 0 selects the default (4). */
+LIGHTUSD_API lightusd_status lightusd_render_config_set_subdivision_direct(
+    lightusd_render_config* cfg, uint8_t enabled, uint8_t isolation);
 
 typedef enum lightusd_render_conversion_disposition {
   LIGHTUSD_RENDER_PRESERVED_UNSUPPORTED = 0,
@@ -243,6 +251,15 @@ LIGHTUSD_API lightusd_status lightusd_render_convert_curves(
     uint32_t tessellation_segments, const char* const* asset_search_paths,
     size_t asset_search_path_count, uint8_t allow_parent_paths,
     lightusd_render_scene** out);
+/* lightusd_render_convert_curves with flags. LIGHTUSD_CURVES_CONVERT_RETAIN_
+ * CONTROL_POINTS keeps the authored control points (LIGHTUSD_CURVES_BUF_POINTS,
+ * e.g. for analytic curve ray tracing) next to the tessellation. */
+#define LIGHTUSD_CURVES_CONVERT_RETAIN_CONTROL_POINTS 1u
+LIGHTUSD_API lightusd_status lightusd_render_convert_curves_ex(
+    const lightusd_stage* stage, lightusd_prim prim, double time_code,
+    uint32_t tessellation_segments, const char* const* asset_search_paths,
+    size_t asset_search_path_count, uint8_t allow_parent_paths,
+    uint32_t flags, lightusd_render_scene** out);
 /* Convert one mesh prim into a scene containing one mesh record. This keeps
  * per-prim conversion bounded for streaming consumers. subdivision_level is
  * clamped to the converter's supported range. */
@@ -754,10 +771,30 @@ typedef enum lightusd_mesh_buffer_kind {
   LIGHTUSD_MESH_BUF_OPACITIES = 12,      /* f32 x1 */
   LIGHTUSD_MESH_BUF_SUBDIVISION_FACE_SOURCE = 13, /* u32 x1 */
   LIGHTUSD_MESH_BUF_FACE_TRIANGLE_OFFSETS = 14, /* u32 x1, face_count + 1 */
-  LIGHTUSD_MESH_BUF_SANITIZE_FACE_REMAP = 15 /* i32 x1: authored face ->
+  LIGHTUSD_MESH_BUF_SANITIZE_FACE_REMAP = 15, /* i32 x1: authored face ->
                                              sanitized face, -1 when dropped;
                                              empty if no faces were dropped */
+  /* Direct subdivision (lightusd_render_config_set_subdivision_direct);
+     empty otherwise. */
+  LIGHTUSD_MESH_BUF_SUBD_BEZIER = 16,     /* f32 x48: 16 Bezier control points
+                                             per patch, row-major */
+  LIGHTUSD_MESH_BUF_SUBD_PATCHES = 17,    /* u8 x32: lightusd_subd_patch */
+  LIGHTUSD_MESH_BUF_SUBD_TRANSITION = 18  /* u8 x1 per patch: edge-transition
+                                             mask */
 } lightusd_mesh_buffer_kind;
+
+/* One record of LIGHTUSD_MESH_BUF_SUBD_PATCHES. The patch's (u,v) maps to
+   the parameter of its base face: origin + u*du + v*dv. subface is the
+   sub-quad of an n-gon, 0xFFFF for a quad face. */
+typedef struct lightusd_subd_patch {
+  uint32_t face;
+  uint16_t subface;
+  uint8_t depth;
+  uint8_t type;
+  float origin[2];
+  float du[2];
+  float dv[2];
+} lightusd_subd_patch;
 
 LIGHTUSD_API lightusd_status lightusd_render_mesh_buffer(lightusd_render_scene* scene,
                                              int32_t mesh_id, uint8_t kind,

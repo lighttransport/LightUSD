@@ -50,6 +50,7 @@
 #include "usdVol.hh"
 #include "lusdr_gsplat_cycles.hh"
 #include "lusdr_context.hh"
+#include "lusdr_subd.hh"
 #include "lusdr_generated.hh"
 #include "lusdr_rt_lod.hh"
 #include "lightrt_mtlx_bridge.hh"
@@ -981,7 +982,36 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
   bool have_subdiv_secondary = false;
   bool generated_from_subdivision = false;
   bool analytic = analytic_prim;
-  if (!analytic && g_subdivision_level > 0) {
+  // -subd direct: trace the limit surface; the cage is streamed below with
+  // degenerate BVH geometry (materials/primvars/subsets stay on it).
+  SubdCapture *subd_cap = nullptr;
+  if (!analytic && t_subd_capture && SubdDirectEnabled() &&
+      !(disp_scale != 0.0f && (displacement != 0.0f || displacement_tex_id >= 0))) {
+    std::vector<uint32_t> u_counts(counts.size()), u_indices(indices.size());
+    bool ok = !counts.empty() && !indices.empty();
+    for (size_t i = 0; ok && i < counts.size(); ++i) {
+      ok = counts[i] >= 0;
+      u_counts[i] = ok ? uint32_t(counts[i]) : 0u;
+    }
+    for (size_t i = 0; ok && i < indices.size(); ++i) {
+      ok = indices[i] >= 0 && size_t(indices[i]) < npts;
+      u_indices[i] = ok ? uint32_t(indices[i]) : 0u;
+    }
+    if (ok) {
+      std::vector<float> wp(npts * 3);
+      for (size_t i = 0; i < npts; ++i) {
+        const Vec3 q = TransformPoint(
+            world, Vec3{points[3 * i], points[3 * i + 1], points[3 * i + 2]});
+        wp[3 * i + 0] = q.x;
+        wp[3 * i + 1] = q.y;
+        wp[3 * i + 2] = q.z;
+      }
+      if (BuildSubdCapture(prim, wp, u_counts, u_indices, time, face_mask,
+                           t_subd_capture))
+        subd_cap = t_subd_capture;
+    }
+  }
+  if (!analytic && !subd_cap && g_subdivision_level > 0) {
     lightusd::tydra::MeshFloatAttribute cage_st;
     lightusd::EvalOptions st_eval;
     st_eval.time = lightusd::TimeQuery::Numeric(time);
@@ -1562,10 +1592,24 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
                             *orientation->as_token() == "leftHanded") !=
                            (world_det < 0.0);
   const bool have_mask = face_mask && !face_mask->empty();
+  if (subd_cap) subd_cap->left_handed = left_handed;
   size_t cursor = 0;
   size_t face_idx = 0;
   for (int32_t c : counts) {
     const size_t face = face_idx++;
+    const size_t face_tri_begin = tris->size();
+    struct FaceTriRecord {
+      SubdCapture *cap;
+      size_t face, begin;
+      const TVec *tris;
+      ~FaceTriRecord() {
+        if (!cap || face >= cap->face_first_tri.size()) return;
+        const size_t n = tris->size() - begin;
+        if (n == 0) return;
+        cap->face_first_tri[face] = uint32_t(begin);
+        cap->face_ntri[face] = uint8_t(std::min<size_t>(n, 255));
+      }
+    } face_tri_record{subd_cap, face, face_tri_begin, tris};
     if (c < 3 || cursor + size_t(c) > indices.size()) {
       cursor += size_t(std::max<int32_t>(0, c));
       continue;
@@ -1604,7 +1648,17 @@ void AddRTPreviewMeshCore(const lightusd::UsdPrim &prim,
       // TLAS mode culls purpose-invisible triangles at build time (closest-hit
       // can't filter per-prim like the flat multi-hit path does).
       if (purpose_cull && !visible_for_fit) continue;
-      if (out_indices) {
+      if (subd_cap) {
+        // Traced as patches: degenerate in the triangle BVH (never hit).
+        if (out_indices) {
+          out_indices->push_back(vbase + uint32_t(i0));
+          out_indices->push_back(vbase + uint32_t(i0));
+          out_indices->push_back(vbase + uint32_t(i0));
+        } else {
+          vertices->insert(vertices->end(),
+                           {p0.x, p0.y, p0.z, p0.x, p0.y, p0.z, p0.x, p0.y, p0.z});
+        }
+      } else if (out_indices) {
         out_indices->push_back(vbase + uint32_t(i0));
         out_indices->push_back(vbase + uint32_t(i1));
         out_indices->push_back(vbase + uint32_t(i2));
@@ -5428,6 +5482,360 @@ static bool RefineCubicCurvesCore(const lightusd::UsdPrim &prim, const float *pt
   return !out_counts->empty();
 }
 
+// One cubic Bezier span of a BasisCurves prim, in world space.
+struct CurveSpan {
+  float p[4][3];  // cubic Bezier control points (linear: p1/p2 on the chord)
+  float n0[3], n1[3];
+  float w0, w1;  // width at span endpoints (pre-world scale)
+  bool has_normals;
+  size_t curve{0};      // authored curve index (displayColor uniform)
+  size_t first_point{0};  // first source point of the curve (vertex colors)
+};
+
+// Uniform cubic basis weights at t (bspline / catmullRom / bezier), matching
+// EvalCubicBasisWeights in render-converter-curves.cc.
+static void RibbonBasisWeights(const std::string &basis, float t, float w[4]) {
+  const float t2 = t * t, t3 = t2 * t;
+  if (basis == "bspline") {
+    w[0] = (1 - 3 * t + 3 * t2 - t3) / 6;
+    w[1] = (3 * t3 - 6 * t2 + 4) / 6;
+    w[2] = (-3 * t3 + 3 * t2 + 3 * t + 1) / 6;
+    w[3] = t3 / 6;
+  } else if (basis == "catmullRom") {
+    w[0] = 0.5f * (-t3 + 2 * t2 - t);
+    w[1] = 0.5f * (3 * t3 - 5 * t2 + 2);
+    w[2] = 0.5f * (-3 * t3 + 4 * t2 + t);
+    w[3] = 0.5f * (t3 - t2);
+  } else {  // bezier
+    const float s = 1 - t;
+    w[0] = s * s * s;
+    w[1] = 3 * t * s * s;
+    w[2] = 3 * t2 * s;
+    w[3] = t3;
+  }
+}
+
+// Map a span's local control-point index to the source point index of a curve
+// with n points, for periodic (wrap) and pinned (duplicated ends) curves.
+static size_t RibbonPointIndex(const std::string &basis,
+                               const std::string &wrap, size_t n, size_t i) {
+  if (wrap == "periodic") return n ? i % n : 0;
+  if (wrap == "pinned" && basis != "bezier") {
+    const size_t dup = basis == "bspline" ? 2u : 1u;
+    if (i < dup) return 0;
+    if (i >= n + dup) return n ? n - 1 : 0;
+    return i - dup;
+  }
+  return i;
+}
+
+// Number of spans of one curve (0 = skip it), matching the tessellation plans
+// of the Tydra curve converter.
+static size_t RibbonSpanCount(const std::string &type, const std::string &basis,
+                              const std::string &wrap, size_t n) {
+  if (type == "linear") {
+    if (wrap == "periodic" && n >= 3) return n;
+    return n >= 2 ? n - 1 : 0;
+  }
+  const bool bezier = basis == "bezier";
+  if (wrap == "periodic")
+    return n >= 3 && (!bezier || n % 3 == 0) ? (bezier ? n / 3 : n) : 0;
+  if (wrap == "pinned" && !bezier) {
+    const size_t dup = basis == "bspline" ? 2u : 1u;
+    return n >= 2 ? (n + 2 * dup) - 3 : 0;
+  }
+  if (n < 4 || (bezier && (n - 4) % 3 != 0)) return 0;
+  return bezier ? (n - 4) / 3 + 1 : n - 3;
+}
+
+// Per-curve varying element count (the number of span endpoints, except for
+// linear/periodic curves where it is the point/span count), matching the
+// Tydra converter's varying_total.
+static size_t RibbonVaryingCount(const std::string &type,
+                                 const std::string & /*basis*/,
+                                 const std::string &wrap, size_t n,
+                                 size_t spans) {
+  if (type == "linear") return n;
+  if (wrap == "periodic") return spans;
+  return spans + 1;
+}
+
+// Append the spans of one BasisCurves prim in world space. Returns false when
+// the prim is not an eligible cubic/linear BasisCurves (the caller keeps the
+// legacy path).
+static bool ExtractBasisCurveSpans(
+    const lightusd::UsdPrim &prim, const matrix4d &world, double time,
+    const lightusd::tydra::ValueArrayRead<float> &points,
+    const std::vector<int> &counts, std::vector<CurveSpan> *out) {
+  if (!out || prim.GetTypeName() != "BasisCurves") return false;
+  auto token = [&](const char *name, const char *fallback) {
+    const lightusd::Value *v = prim.GetPropertyValue(name);
+    const auto t = v ? v->as_token() : nullptr;
+    return t ? std::string(*t) : std::string(fallback);
+  };
+  const std::string type = token("type", "cubic");
+  if (type != "linear" && type != "cubic") return false;
+  std::string basis = type == "linear" ? "bezier" : token("basis", "bezier");
+  if (basis != "bezier" && basis != "bspline" && basis != "catmullRom") {
+    std::cerr << "WARN: BasisCurves '" << prim.GetPath().str()
+              << "': unsupported basis, treating as bezier.\n";
+    basis = "bezier";
+  }
+  const std::string wrap = token("wrap", "nonperiodic");
+  const size_t npts = points.size() / 3;
+
+  // Widths (classified by element count; authored interpolation overrides).
+  const std::vector<float> widths = ReadFloatArrayLazy(prim, "widths", time);
+  std::string width_meta;
+  if (const auto *spec = prim.GetPrimSpec())
+    if (const auto *meta = spec->property_meta("widths"))
+      if (!meta->interpolation.empty()) width_meta = meta->interpolation;
+
+  // Normals, authored as `normals` or `primvars:normals`.
+  std::string normal_name;
+  for (const char *cand : {"normals", "primvars:normals"}) {
+    if (prim.GetPropertyValue(cand)) {
+      normal_name = cand;
+      break;
+    }
+  }
+  const std::vector<float> normals =
+      normal_name.empty() ? std::vector<float>()
+                          : ReadFloatArrayLazy(prim, normal_name.c_str(), time);
+  const bool have_normals = normals.size() >= 3 && normals.size() % 3 == 0;
+  std::string normal_meta;
+  if (have_normals)
+    if (const auto *spec = prim.GetPrimSpec())
+      if (const auto *meta = spec->property_meta(normal_name))
+        if (!meta->interpolation.empty()) normal_meta = meta->interpolation;
+
+  matrix4d inv_world;
+  const bool invertible = lusdr::inverse(world, inv_world, 1.0e-12);
+
+  const size_t ncurves = counts.size();
+  size_t total_points = 0, varying_total = 0;
+  for (int c : counts) {
+    const size_t n = size_t(std::max(0, c));
+    const size_t spans = RibbonSpanCount(type, basis, wrap, n);
+    total_points += n;
+    varying_total += RibbonVaryingCount(type, basis, wrap, n, spans);
+  }
+  // Classify a primvar by element count (metadata wins when authored).
+  auto interp_of = [&](size_t elements, const std::string &meta) {
+    if (elements == 0) return std::string();
+    if (!meta.empty()) return meta;
+    if (elements == 1) return std::string("constant");
+    if (elements == ncurves) return std::string("uniform");
+    if (elements == total_points) return std::string("vertex");
+    if (elements == varying_total) return std::string("varying");
+    return std::string();
+  };
+  const std::string w_interp = interp_of(widths.size(), width_meta);
+  const std::string n_interp =
+      have_normals ? interp_of(normals.size() / 3, normal_meta) : std::string();
+
+  size_t cursor = 0, varying_cursor = 0;
+  for (size_t ci = 0; ci < ncurves; ++ci) {
+    const size_t n = size_t(std::max(0, counts[ci]));
+    if (cursor + n > npts) break;
+    const size_t spans = RibbonSpanCount(type, basis, wrap, n);
+    for (size_t sp = 0; sp < spans; ++sp) {
+      CurveSpan span;
+      span.has_normals = have_normals;
+      span.curve = ci;
+      span.first_point = cursor;
+      size_t idx[4];
+      if (type == "linear") {
+        const size_t i0 = cursor + sp;
+        const size_t i1 = wrap == "periodic" && n >= 3
+                              ? cursor + (sp + 1) % n
+                              : cursor + sp + 1;
+        for (int a = 0; a < 3; ++a) {
+          const float q0 = points[i0 * 3 + a], q3 = points[i1 * 3 + a];
+          span.p[0][a] = q0;
+          span.p[1][a] = (2 * q0 + q3) / 3;
+          span.p[2][a] = (q0 + 2 * q3) / 3;
+          span.p[3][a] = q3;
+        }
+        idx[0] = i0; idx[1] = i0; idx[2] = i1; idx[3] = i1;
+      } else {
+        const size_t step = basis == "bezier" ? 3u : 1u;
+        const size_t b = sp * step;
+        float q[4][3];
+        for (int j = 0; j < 4; ++j) {
+          const size_t src = RibbonPointIndex(basis, wrap, n, b + size_t(j));
+          idx[j] = b + size_t(j);
+          for (int a = 0; a < 3; ++a) q[j][a] = points[(cursor + src) * 3 + a];
+        }
+        if (basis == "bezier") {
+          for (int j = 0; j < 4; ++j)
+            for (int a = 0; a < 3; ++a) span.p[j][a] = q[j][a];
+        } else if (basis == "bspline") {
+          for (int a = 0; a < 3; ++a) {
+            span.p[0][a] = (q[0][a] + 4 * q[1][a] + q[2][a]) / 6;
+            span.p[1][a] = (2 * q[1][a] + q[2][a]) / 3;
+            span.p[2][a] = (q[1][a] + 2 * q[2][a]) / 3;
+            span.p[3][a] = (q[1][a] + 4 * q[2][a] + q[3][a]) / 6;
+          }
+        } else {  // catmullRom
+          for (int a = 0; a < 3; ++a) {
+            span.p[0][a] = q[1][a];
+            span.p[1][a] = q[1][a] + (q[2][a] - q[0][a]) / 6;
+            span.p[2][a] = q[2][a] - (q[3][a] - q[1][a]) / 6;
+            span.p[3][a] = q[2][a];
+          }
+        }
+      }
+      for (int j = 0; j < 4; ++j) {
+        const Vec3 wp = TransformPoint(
+            world, Vec3{span.p[j][0], span.p[j][1], span.p[j][2]});
+        span.p[j][0] = wp.x;
+        span.p[j][1] = wp.y;
+        span.p[j][2] = wp.z;
+      }
+
+      // Endpoint widths: constant/uniform repeat, varying interpolates the
+      // span ends, vertex evaluates the basis over the four source widths.
+      auto width_at = [&](float t) -> float {
+        if (widths.empty()) return 0.02f;
+        if (w_interp == "constant") return widths[0];
+        if (w_interp == "uniform")
+          return widths[std::min(ci, widths.size() - 1)];
+        if (w_interp == "varying") {
+          const size_t i0 = std::min(varying_cursor + sp, widths.size() - 1);
+          const size_t i1 = std::min(varying_cursor + sp + 1, widths.size() - 1);
+          return widths[i0] * (1 - t) + widths[i1] * t;
+        }
+        float wv[4];
+        RibbonBasisWeights(type == "linear" ? "bezier" : basis, t, wv);
+        float acc = 0;
+        for (int k = 0; k < 4; ++k)
+          acc += wv[k] *
+                 widths[std::min(cursor + idx[k], widths.empty() ? 0 : npts - 1)];
+        return acc;
+      };
+      span.w0 = width_at(0.0f);
+      span.w1 = width_at(1.0f);
+
+      // Endpoint normals, transformed by the inverse transpose (world space).
+      for (int end = 0; end < 2; ++end) {
+        float *dst = end == 0 ? span.n0 : span.n1;
+        dst[0] = dst[1] = dst[2] = 0.0f;
+        if (!have_normals) continue;
+        const float t = end == 1 ? 1.0f : 0.0f;
+        float nw[3] = {0, 0, 1};
+        if (n_interp == "constant") {
+          for (int a = 0; a < 3; ++a) nw[a] = normals[a];
+        } else if (n_interp == "uniform") {
+          const size_t i = std::min(ci, normals.size() / 3 - 1);
+          for (int a = 0; a < 3; ++a) nw[a] = normals[i * 3 + a];
+        } else if (n_interp == "varying") {
+          const size_t i0 = std::min(varying_cursor + sp, normals.size() / 3 - 1);
+          const size_t i1 =
+              std::min(varying_cursor + sp + 1, normals.size() / 3 - 1);
+          for (int a = 0; a < 3; ++a)
+            nw[a] = normals[i0 * 3 + a] * (1 - t) + normals[i1 * 3 + a] * t;
+        } else if (n_interp == "vertex") {
+          float wv[4];
+          RibbonBasisWeights(type == "linear" ? "bezier" : basis, t, wv);
+          for (int a = 0; a < 3; ++a) {
+            float acc = 0;
+            for (int k = 0; k < 4; ++k)
+              acc += wv[k] * normals[std::min(cursor + idx[k], npts - 1) * 3 + a];
+            nw[a] = acc;
+          }
+        }
+        if (invertible) {
+          const float x = nw[0], y = nw[1], z = nw[2];
+          nw[0] = float(inv_world.m[0][0] * x + inv_world.m[0][1] * y +
+                       inv_world.m[0][2] * z);
+          nw[1] = float(inv_world.m[1][0] * x + inv_world.m[1][1] * y +
+                       inv_world.m[1][2] * z);
+          nw[2] = float(inv_world.m[2][0] * x + inv_world.m[2][1] * y +
+                       inv_world.m[2][2] * z);
+        }
+        const float len = std::sqrt(nw[0] * nw[0] + nw[1] * nw[1] +
+                                    nw[2] * nw[2]);
+        if (len > 1.0e-12f) {
+          for (int a = 0; a < 3; ++a) dst[a] = nw[a] / len;
+        } else {
+          dst[2] = 1.0f;
+        }
+      }
+      out->push_back(span);
+    }
+    cursor += n;
+    varying_cursor += RibbonVaryingCount(type, basis, wrap, n, spans);
+  }
+  return !out->empty();
+}
+
+// Split a cubic span into quadratic pieces until the cubic-to-quadratic error
+// is under tol*max(r_avg,1e-5) and (oriented) the normal twist is <= 30 deg.
+static void SplitSpanToQuadratics(const CurveSpan &span, bool oriented,
+                                  float tol, int depth,
+                                  std::vector<CurveSpan> *out) {
+  if (!out) return;
+  const float *p0 = span.p[0], *p1 = span.p[1];
+  const float *p2 = span.p[2], *p3 = span.p[3];
+  const float third[3] = {p3[0] - 3 * p2[0] + 3 * p1[0] - p0[0],
+                         p3[1] - 3 * p2[1] + 3 * p1[1] - p0[1],
+                         p3[2] - 3 * p2[2] + 3 * p1[2] - p0[2]};
+  const float err = std::sqrt(3.0f) / 36.0f *
+                    std::sqrt(third[0] * third[0] + third[1] * third[1] +
+                              third[2] * third[2]);
+  const float chord = std::sqrt((p3[0] - p0[0]) * (p3[0] - p0[0]) +
+                                (p3[1] - p0[1]) * (p3[1] - p0[1]) +
+                                (p3[2] - p0[2]) * (p3[2] - p0[2]));
+  const float r_avg = 0.5f * (span.w0 + span.w1);
+  bool accept = err <= tol * std::max(r_avg, 1.0e-5f);
+  if (accept && oriented) {
+    const float dot = span.n0[0] * span.n1[0] + span.n0[1] * span.n1[1] +
+                      span.n0[2] * span.n1[2];
+    accept = dot >= std::cos(30.0f * 3.14159265358979323846f / 180.0f);
+  }
+  if (depth >= 4 || chord <= 1.0e-12f) accept = true;
+  if (accept) {
+    CurveSpan q = span;
+    for (int a = 0; a < 3; ++a) {
+      q.p[0][a] = p0[a];
+      q.p[2][a] = p3[a];
+      q.p[1][a] = (3 * (p1[a] + p2[a]) - (p0[a] + p3[a])) * 0.25f;
+    }
+    out->push_back(q);
+    return;
+  }
+  // de Casteljau split at 0.5 (positions), midpoint width and normal.
+  CurveSpan l = span, r = span;
+  for (int a = 0; a < 3; ++a) {
+    const float b0 = 0.5f * (p0[a] + p1[a]);
+    const float b1 = 0.5f * (p1[a] + p2[a]);
+    const float b2 = 0.5f * (p2[a] + p3[a]);
+    const float c0 = 0.5f * (b0 + b1);
+    const float c1 = 0.5f * (b1 + b2);
+    const float d0 = 0.5f * (c0 + c1);
+    l.p[1][a] = b0; l.p[2][a] = c0; l.p[3][a] = d0;
+    r.p[0][a] = d0; r.p[1][a] = c1; r.p[2][a] = b2;
+  }
+  const float wm = 0.5f * (span.w0 + span.w1);
+  l.w1 = wm;
+  r.w0 = wm;
+  float nm[3] = {span.n0[0] + span.n1[0], span.n0[1] + span.n1[1],
+                 span.n0[2] + span.n1[2]};
+  const float nl = std::sqrt(nm[0] * nm[0] + nm[1] * nm[1] + nm[2] * nm[2]);
+  if (nl > 1.0e-12f) {
+    for (int a = 0; a < 3; ++a) nm[a] /= nl;
+  } else {
+    for (int a = 0; a < 3; ++a) nm[a] = span.n0[a];
+  }
+  for (int a = 0; a < 3; ++a) {
+    l.n1[a] = nm[a];
+    r.n0[a] = nm[a];
+  }
+  SplitSpanToQuadratics(l, oriented, tol, depth + 1, out);
+  SplitSpanToQuadratics(r, oriented, tol, depth + 1, out);
+}
+
 bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
                      double time, bool include_flat) {
   if (jobs.empty()) return true;
@@ -5519,8 +5927,76 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
   };
   ctx.direct.round_curve_chunks.clear();
   ctx.direct.flat_curve_chunks.clear();
+  ctx.direct.ribbon_chunks.clear();
+  ctx.direct.rfribbon_chunks.clear();
   ctx.direct.round_curve_info.clear();
   ctx.direct.flat_curve_info.clear();
+
+  // Build the analytic ruled-ribbon chunks from flat arrays of quadratic (or
+  // cubic) segments. `info` holds one TriInfo per segment.
+  auto build_ribbon_chunks = [&](const std::vector<float> &q0,
+                                 const std::vector<float> &q1,
+                                 const std::vector<float> &q2,
+                                 const std::vector<float> &q3,
+                                 const std::vector<float> &w0,
+                                 const std::vector<float> &w1,
+                                 const std::vector<float> &r0,
+                                 const std::vector<float> &r1,
+                                 const std::vector<TriInfo> &info,
+                                 bool oriented, bool cubic,
+                                 std::vector<CurveSceneChunk> *chunks) -> bool {
+    const size_t nseg = info.size();
+    for (size_t start = 0; start < nseg;) {
+      const size_t count = std::min(chunk_segments, nseg - start);
+      CurveSceneChunk chunk;
+      chunk.first = start;
+      chunk.count = count;
+      chunk.info.assign(info.begin() + start, info.begin() + start + count);
+      lrt_result err = LRT_RESULT_OK;
+      if (oriented && cubic) {
+        lrt_ribbon3_segments segs;
+        std::memset(&segs, 0, sizeof(segs));
+        segs.p0 = q0.data() + start * 3;
+        segs.p1 = q1.data() + start * 3;
+        segs.p2 = q2.data() + start * 3;
+        segs.p3 = q3.data() + start * 3;
+        segs.w0 = w0.data() + start * 3;
+        segs.w1 = w1.data() + start * 3;
+        segs.nseg = count;
+        chunk.scene.reset(lrt_ribbon3_scene_build(&segs, &build_opts, &err));
+      } else if (oriented) {
+        lrt_ribbon_segments segs;
+        std::memset(&segs, 0, sizeof(segs));
+        segs.p0 = q0.data() + start * 3;
+        segs.p1 = q1.data() + start * 3;
+        segs.p2 = q2.data() + start * 3;
+        segs.w0 = w0.data() + start * 3;
+        segs.w1 = w1.data() + start * 3;
+        segs.nseg = count;
+        chunk.scene.reset(lrt_ribbon_scene_build(&segs, &build_opts, &err));
+      } else {
+        lrt_rfribbon_segments segs;
+        std::memset(&segs, 0, sizeof(segs));
+        segs.p0 = q0.data() + start * 3;
+        segs.p1 = q1.data() + start * 3;
+        segs.p2 = q2.data() + start * 3;
+        segs.r0 = r0.data() + start;
+        segs.r1 = r1.data() + start;
+        segs.nseg = count;
+        chunk.scene.reset(lrt_rfribbon_scene_build(&segs, &build_opts, &err));
+      }
+      if (!chunk.scene) {
+        std::cerr << "Failed to build LightRT "
+                  << (oriented ? (cubic ? "cubic" : "quadratic") : "ray-facing")
+                  << " ribbon chunk [" << start << ", " << (start + count)
+                  << "] (err=" << int(err) << "). Try -curveChunk.\n";
+        return false;
+      }
+      chunks->push_back(std::move(chunk));
+      start += count;
+    }
+    return true;
+  };
   // Process one authored curve prim at a time. The previous implementation
   // accumulated every transformed point/radius in scene-wide vectors before
   // splitting them, which defeated the chunk limit for scenes with many large
@@ -5609,6 +6085,123 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
     const bool flat =
         job.prim.GetPropertyValue("normals") != nullptr || storm_ribbon;
     if (flat && !include_flat) continue;
+    // Analytic ruled ribbons: cubic/linear BasisCurves with the ribbon kernel
+    // enabled. Authored normals select the oriented kernel, otherwise the
+    // ray-facing one (unoriented curves under -usdrecordLook).
+    if (include_flat && flat && job.prim.GetTypeName() == "BasisCurves" &&
+        ctx.opt.ribbon_mode != RibbonMode::Flat) {
+      std::vector<CurveSpan> spans;
+      std::vector<int> span_counts(counts.begin(), counts.end());
+      if (ExtractBasisCurveSpans(job.prim, job.world, time, point_source.view,
+                                span_counts, &spans) &&
+          (spans[0].has_normals || storm_ribbon)) {
+        const bool cubic_mode = ctx.opt.ribbon_mode == RibbonMode::Cubic;
+        std::vector<float> q0, q1, q2, q3, wv0, wv1, rv0, rv1;
+        std::vector<TriInfo> info;
+        const std::vector<float> colors = display_colors(job.prim);
+        const uint32_t id = CapturePrimId(job.prim.GetPath().str());
+        const float wscale = ApproxScale(job.world);
+        const Vec3 prev_w{0, 0, 1};
+        for (const CurveSpan &span : spans) {
+          const bool oriented = span.has_normals;
+          std::vector<CurveSpan> pieces;
+          if (cubic_mode && oriented) {
+            pieces.push_back(span);
+          } else {
+            SplitSpanToQuadratics(span, oriented, 0.02f, 0, &pieces);
+          }
+          for (const CurveSpan &pc : pieces) {
+            const size_t seg = info.size();
+            TriInfo ti;
+            ti.p0 = Vec3{pc.p[0][0], pc.p[0][1], pc.p[0][2]};
+            ti.p1 = Vec3{pc.p[2][0], pc.p[2][1], pc.p[2][2]};
+            ti.p2 = Add(ti.p0, Vec3{0, 1, 0});
+            size_t ci = 0;
+            if (colors.size() == counts.size() * 3) ci = std::min(pc.curve, counts.size() - 1);
+            else if (colors.size() >= 3) {
+              const size_t vtx = std::min(pc.first_point, total_points - 1);
+              ci = colors.size() == total_points * 3 ? vtx : 0;
+            }
+            if (colors.size() >= ci * 3 + 3)
+              ti.base_color =
+                  Vec3{colors[ci * 3], colors[ci * 3 + 1], colors[ci * 3 + 2]};
+            else
+              ti.base_color = Vec3{0.5f, 0.5f, 0.5f};
+            ti.capture_prim_id = id;
+            ti.capture_material_id = CaptureMaterialId("");
+            info.push_back(ti);
+            (void)seg;
+            for (int a = 0; a < 3; ++a) {
+              q0.push_back(pc.p[0][a]);
+              q1.push_back(pc.p[1][a]);
+              q2.push_back(pc.p[2][a]);
+              q3.push_back(pc.p[3][a]);
+            }
+            if (oriented) {
+              for (int end = 0; end < 2; ++end) {
+                const float *t0 = pc.p[0], *t1 = pc.p[3];
+                float tan[3] = {t1[0] - t0[0], t1[1] - t0[1], t1[2] - t0[2]};
+                if (tan[0] * tan[0] + tan[1] * tan[1] + tan[2] * tan[2] < 1e-20f) {
+                  tan[0] = pc.p[1][0] - t0[0];
+                  tan[1] = pc.p[1][1] - t0[1];
+                  tan[2] = pc.p[1][2] - t0[2];
+                }
+                const float *nn = end == 0 ? pc.n0 : pc.n1;
+                float wv[3] = {tan[1] * nn[2] - tan[2] * nn[1],
+                               tan[2] * nn[0] - tan[0] * nn[2],
+                               tan[0] * nn[1] - tan[1] * nn[0]};
+                float wl = std::sqrt(wv[0] * wv[0] + wv[1] * wv[1] + wv[2] * wv[2]);
+                const float rr = std::max(1.0e-5f, 0.5f *
+                    (end == 0 ? pc.w0 : pc.w1) * wscale);
+                if (wl < 1.0e-8f) {
+                  // Degenerate: project the previous bitangent onto the plane
+                  // perpendicular to the tangent.
+                  const float tl =
+                      std::sqrt(tan[0] * tan[0] + tan[1] * tan[1] + tan[2] * tan[2]);
+                  const float th[3] = {tan[0] / tl, tan[1] / tl, tan[2] / tl};
+                  const float pd = prev_w.x * th[0] + prev_w.y * th[1] +
+                                   prev_w.z * th[2];
+                  wv[0] = prev_w.x - pd * th[0];
+                  wv[1] = prev_w.y - pd * th[1];
+                  wv[2] = prev_w.z - pd * th[2];
+                  wl = std::sqrt(wv[0] * wv[0] + wv[1] * wv[1] + wv[2] * wv[2]);
+                  if (wl < 1.0e-8f) {
+                    wv[0] = th[1];
+                    wv[1] = -th[0];
+                    wv[2] = 0.0f;
+                    wl = std::sqrt(wv[0] * wv[0] + wv[1] * wv[1] +
+                                   wv[2] * wv[2]);
+                    if (wl < 1.0e-8f) {
+                      wv[0] = 0;
+                      wv[1] = th[2];
+                      wv[2] = -th[1];
+                      wl = 1.0f;
+                    }
+                  }
+                }
+                if (end == 0) {
+                  for (int a = 0; a < 3; ++a) wv0.push_back(wv[a] / wl * rr);
+                } else {
+                  for (int a = 0; a < 3; ++a) wv1.push_back(wv[a] / wl * rr);
+                }
+              }
+            } else {
+              rv0.push_back(std::max(1.0e-5f, 0.5f * pc.w0 * wscale));
+              rv1.push_back(std::max(1.0e-5f, 0.5f * pc.w1 * wscale));
+            }
+          }
+        }
+        if (info.empty()) continue;
+        const bool oriented = spans[0].has_normals;
+        const bool cubic_emit = oriented && cubic_mode;
+        if (!build_ribbon_chunks(q0, q1, q2, q3, wv0, wv1, rv0, rv1, info,
+                                oriented, cubic_emit,
+                                oriented ? &ctx.direct.ribbon_chunks
+                                         : &ctx.direct.rfribbon_chunks))
+          return false;
+        continue;
+      }
+    }
     std::vector<float> curve_points, curve_radii;
     std::vector<uint32_t> curve_first, curve_count;
     std::vector<TriInfo> curve_info;
@@ -5717,6 +6310,10 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
   if (ctx.opt.stats) {
     std::cerr << "native curves: round " << ctx.direct.round_curve_chunks.size()
               << " chunk(s), flat " << ctx.direct.flat_curve_chunks.size()
+              << " chunk(s), oriented ribbon "
+              << ctx.direct.ribbon_chunks.size()
+              << " chunk(s), ray-facing ribbon "
+              << ctx.direct.rfribbon_chunks.size()
               << " chunk(s), segment limit " << chunk_segments << "\n";
     if (ctx.stats.skipped_curves != 0)
       std::cerr << "native curves skipped: " << ctx.stats.skipped_curves
@@ -7095,7 +7692,14 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
     bool has_back{false};
     bool has_openpbr{false};
     lightusd::tydra::LightRtOpenPBRParams openpbr;
+    SubdCapture subd;  // -subd direct patches (job-local cage triangle ids)
   };
+  // -subd direct applies to the flat (FlatTri) stream only; the instanced
+  // stream keeps tessellating.
+  constexpr bool kFlatStream =
+      std::is_same<typename TVec::value_type, FlatTri>::value;
+  const bool capture_subd = kFlatStream && SubdDirectEnabled();
+  if (capture_subd && out_tris->empty()) SubdAccumReset();
   const unsigned nthreads =
       std::min<unsigned>(WorkerThreadCount(threads),
                          jobs.empty() ? 1u : unsigned(jobs.size()));
@@ -7181,6 +7785,10 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
             const MeshJobCore &job = jobs[i];
             R &r = results[i];
             uint32_t jvb = 0;  // job-local vertex base (indices rebased at concat)
+            struct CaptureScope {
+              explicit CaptureScope(SubdCapture *c) { t_subd_capture = c; }
+              ~CaptureScope() { t_subd_capture = nullptr; }
+            } capture_scope(capture_subd ? &r.subd : nullptr);
             AddRTPreviewMeshCore(
                 job.prim, stage, &blend_weights, job.world, job.purpose,
                 purpose_mask, time,
@@ -7303,6 +7911,7 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
             for (auto &ts : r.t) ts.mat_id = mid;
           }
         }
+        if (capture_subd && r.subd.active) SubdAccumAppend(&r.subd, out_tris->size());
         out_tris->insert(out_tris->end(), r.t.begin(), r.t.end());
         if (want_uvs)
           out_tri_uvs->insert(out_tri_uvs->end(), r.uv.begin(), r.uv.end());
@@ -7487,6 +8096,8 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   }
   ctx.vertices.clear();
   ctx.tris.clear();
+  SubdAccumReset();
+  SubdAccumFinalize(false);  // drop the previous frame's patch scene
   ctx.flat_mats.clear();
   ctx.flat_openpbr_mats.clear();
   ctx.textures.clear();
@@ -7623,6 +8234,7 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
         uint64_t(ctx.vertices.size()) * sizeof(float);
     const bool have_curves = ctx.direct.points || ctx.direct.has_round_curves() ||
                              ctx.direct.has_flat_curves() ||
+                             ctx.direct.has_ribbons() ||
                              ctx.direct.bez_curves || ctx.direct.has_ellipses();
     if (ctx.tris.empty()) {
       if (have_curves) return true;  // curves-only scene: traced via DirectScene
@@ -7658,6 +8270,7 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
       }
       ctx.triangle_chunks.push_back(std::move(chunk));
     }
+    if (!SubdAccumFinalize(ctx.opt.stats)) return false;
     const auto bvh_t1 = std::chrono::steady_clock::now();
     ctx.bvh_seconds = std::chrono::duration<double>(bvh_t1 - bvh_t0).count();
     if (ctx.triangle_chunks.size() == 1) {
@@ -9331,9 +9944,12 @@ bool RefreshVolumesCore(RenderContext &ctx, double time) {
 bool UpdateFlatFrame(RenderContext &ctx, double t) {
   FlatFrameCache &fc = ctx.flat_frame;
   if (!fc.valid || ctx.use_tlas || ctx.tlas) return false;
+  // Direct subdivision patches are rebuilt with the whole frame.
+  if (SubdDirectEnabled()) return false;
   const DirectScene &d = ctx.direct;
-  if (d.points || d.has_round_curves() || d.has_flat_curves() || d.bez_curves ||
-      d.has_ellipses() || d.gsplat_scene || d.spheres || d.tets || !d.shapes.empty())
+  if (d.points || d.has_round_curves() || d.has_flat_curves() || d.has_ribbons() ||
+      d.bez_curves || d.has_ellipses() || d.gsplat_scene || d.spheres || d.tets ||
+      !d.shapes.empty())
     return false;
   const Options &opt = ctx.opt;
   const auto stream_t0 = std::chrono::steady_clock::now();
@@ -9657,6 +10273,8 @@ static bool WriteCapturePrimMap(const RenderContext& ctx, const std::string& pat
   };
   for (const auto& chunk : ctx.direct.round_curve_chunks) check_info(chunk.info);
   for (const auto& chunk : ctx.direct.flat_curve_chunks) check_info(chunk.info);
+  for (const auto& chunk : ctx.direct.ribbon_chunks) check_info(chunk.info);
+  for (const auto& chunk : ctx.direct.rfribbon_chunks) check_info(chunk.info);
   check_info(ctx.direct.round_curve_info);
   check_info(ctx.direct.flat_curve_info);
   check_info(ctx.direct.point_info);
@@ -9872,19 +10490,30 @@ void PrintRTStats(const RenderContext &ctx) {
     std::cerr << "rt skipped curves: " << ctx.stats.skipped_curves
               << " (invalid data: " << ctx.stats.invalid_curve_data << ")\n";
   size_t round_curve_segments = 0, flat_curve_segments = 0;
+  size_t ribbon_segments = 0, rfribbon_segments = 0;
   size_t round_curve_chunks = ctx.direct.round_curve_chunks.size();
   size_t flat_curve_chunks = ctx.direct.flat_curve_chunks.size();
+  size_t ribbon_chunks = ctx.direct.ribbon_chunks.size();
+  size_t rfribbon_chunks = ctx.direct.rfribbon_chunks.size();
   for (const CurveSceneChunk &chunk : ctx.direct.round_curve_chunks)
     round_curve_segments += chunk.info.size();
   for (const CurveSceneChunk &chunk : ctx.direct.flat_curve_chunks)
     flat_curve_segments += chunk.info.size();
-  if (round_curve_chunks != 0 || flat_curve_chunks != 0) {
+  for (const CurveSceneChunk &chunk : ctx.direct.ribbon_chunks)
+    ribbon_segments += chunk.info.size();
+  for (const CurveSceneChunk &chunk : ctx.direct.rfribbon_chunks)
+    rfribbon_segments += chunk.info.size();
+  if (round_curve_chunks != 0 || flat_curve_chunks != 0 ||
+      ribbon_chunks != 0 || rfribbon_chunks != 0) {
     const size_t metadata_bytes =
-        (round_curve_segments + flat_curve_segments) * sizeof(TriInfo);
+        (round_curve_segments + flat_curve_segments + ribbon_segments +
+         rfribbon_segments) * sizeof(TriInfo);
     std::cerr << "rt native curve chunks: round " << round_curve_chunks
               << " (" << round_curve_segments << " segments), flat "
               << flat_curve_chunks << " (" << flat_curve_segments
-              << " segments), metadata "
+              << " segments), ribbon " << ribbon_chunks << " ("
+              << ribbon_segments << " segments), rfribbon " << rfribbon_chunks
+              << " (" << rfribbon_segments << " segments), metadata "
               << double(metadata_bytes) / (1024.0 * 1024.0) << " MiB\n";
   }
   size_t native_gaussian_count = 0;
@@ -9916,6 +10545,10 @@ void PrintRTStats(const RenderContext &ctx) {
   if (g_subdivision_level > 0)
     std::cerr << "subdivision level: " << g_subdivision_level << "\n";
   std::cerr << "triangles: " << ctx.stats.triangles << "\n";
+  if (ctx.bounds.valid)
+    std::cerr << "scene bounds: (" << ctx.bounds.lo.x << ", " << ctx.bounds.lo.y << ", "
+              << ctx.bounds.lo.z << ") - (" << ctx.bounds.hi.x << ", " << ctx.bounds.hi.y
+              << ", " << ctx.bounds.hi.z << ")\n";
   if (ctx.use_tlas) {
     size_t unique_tris = 0;
     for (const Blas &b : ctx.blas) unique_tris += b.tris.size();

@@ -447,6 +447,9 @@ int main(int argc, char** argv) {
   bool asyncTextureDecode = false;
   bool subdivisionAutoExplicit = false;
   int subdivisionAutoMaxLevel = 3;
+  bool subdDirect = false;
+  int subdIsolation = 4;
+  bool ribbonCurves = false;
   bool subdivisionAutoMaxExplicit = false;
   std::map<std::string, int> subdivisionPrimLevels;
   std::optional<double> timeCode;         // --time T: evaluate the scene at this
@@ -811,6 +814,12 @@ int main(int argc, char** argv) {
       subdivisionLevel = std::max(0, std::atoi(argv[++i]));
     } if (std::strncmp(argv[i], "--subdivision-level=", 20) == 0) {
       subdivisionLevel = std::max(0, std::atoi(argv[i] + 20));
+    } if (std::strcmp(argv[i], "--subd-direct") == 0) {
+      subdDirect = true;
+    } if (std::strcmp(argv[i], "--ribbon-curves") == 0) {
+      ribbonCurves = true;
+    } if (std::strcmp(argv[i], "--subd-isolation") == 0 && (i + 1) < argc) {
+      subdIsolation = std::clamp(std::atoi(argv[++i]), 1, 8);
     } if (std::strcmp(argv[i], "--subdivision-auto") == 0) {
       subdivisionAuto = true;
       subdivisionAutoExplicit = true;
@@ -1538,6 +1547,15 @@ int main(int argc, char** argv) {
           "subdivisionScheme is not none.\n"
           "  --subdivision-prim /Prim/Path=N  Override subdivision level for one "
           "mesh prim. Repeatable; ':' is also accepted as the separator.\n"
+          "  --subd-direct  Ray trace catmullClark meshes as their limit surface "
+          "(bicubic Bezier patches, Bezier clipping) instead of refining them. "
+          "Vulkan ray query (--rt) and HIP (--hip); other renderers show the control "
+          "cage.\n"
+          "  --subd-isolation N  Feature isolation depth for --subd-direct, 1..8 "
+          "(default 4).\n"
+          "  --ribbon-curves  Ray trace BasisCurves as analytic ray-facing ribbons "
+          "(quadratic Bezier segments) instead of tessellated tubes/overlays. "
+          "Vulkan ray query (--rt) and HIP (--hip).\n"
           "  --subdivision-auto  Estimate per-prim subdivision levels from the "
           "auto-fit camera screen coverage and re-convert once. Explicit "
           "--subdivision-prim overrides win.\n"
@@ -2260,6 +2278,12 @@ int main(int argc, char** argv) {
     }
     lo.subdivisionLevel = std::max(0, subdivisionLevel.value_or(2));
     lo.subdivisionAuto = subdivisionAuto;
+    lo.subdDirect = subdDirect;
+    lo.subdIsolation = subdIsolation;
+    lo.ribbonCurves = ribbonCurves;
+    if (subdDirect && !wantRt && !wantPathTrace && !wantHip)
+      LOGW("--subd-direct: limit surfaces are ray traced (Vulkan ray query, HIP); "
+           "rasterized views show the control cage (add --rt or --hip)");
     lo.subdivisionAutoMaxLevel =
         std::max(0, std::min(10, subdivisionAutoMaxLevel));
     for (const auto& kv : subdivisionPrimLevels) {

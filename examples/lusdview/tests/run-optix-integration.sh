@@ -84,8 +84,12 @@ PY
 
 if command -v xvfb-run >/dev/null 2>&1 && [ -f "$ANIM_ASSET" ]; then
   echo "=== animated update-capable GAS ==="
+  # The CUDA/OptiX scene builds on a background thread while playback runs,
+  # and refit starts only on the first traced frame after it: 40 frames
+  # finished before the build on a busy host. 400 is still about a second
+  # of windowed frames once built.
   anim_log="$(xvfb-run -a -s '-screen 0 640x480x24' "$LUSDVIEW" \
-    --cuda --cuda-rt-backend optix --play --frames 40 --size 320x240 \
+    --cuda --cuda-rt-backend optix --play --frames 400 --size 320x240 \
     "$ANIM_ASSET" 2>&1)"
   echo "$anim_log"
   if ! grep -q "OptiX refit active:" <<<"$anim_log"; then

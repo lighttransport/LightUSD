@@ -885,8 +885,9 @@ struct MeshDescGPU {
   uint64_t geomPropValueAddr;
   uint32_t geomPropCount;
   uint32_t geomPropPad;
+  uint64_t subdAddr;         // --subd-direct word buffer (vk_subd.cc); 0 = none
 };
-static_assert(sizeof(MeshDescGPU) == 168, "MeshDescGPU must match the scalar shader layout");
+static_assert(sizeof(MeshDescGPU) == 176, "MeshDescGPU must match the scalar shader layout");
 
 struct RtGeomPropDescGPU {
   uint32_t hash;
@@ -7443,6 +7444,7 @@ void VulkanRenderer::destroyMeshResources(VkMeshGPU& m) {
   if (m.faceMem) vkFreeMemory(device_, m.faceMem, nullptr);
   if (m.triMatBuf) vkDestroyBuffer(device_, m.triMatBuf, nullptr);
   if (m.triMatMem) vkFreeMemory(device_, m.triMatMem, nullptr);
+  destroySubdBuffers(m);
   if (m.rtSubmeshBuf) vkDestroyBuffer(device_, m.rtSubmeshBuf, nullptr);
   if (m.rtSubmeshMem) vkFreeMemory(device_, m.rtSubmeshMem, nullptr);
   if (m.geomPropDescBuf) vkDestroyBuffer(device_, m.geomPropDescBuf, nullptr);
@@ -7516,6 +7518,7 @@ void VulkanRenderer::destroyScene() {
     if (m.faceMem) vkFreeMemory(device_, m.faceMem, nullptr);
     if (m.triMatBuf) vkDestroyBuffer(device_, m.triMatBuf, nullptr);
     if (m.triMatMem) vkFreeMemory(device_, m.triMatMem, nullptr);
+    destroySubdBuffers(m);
     if (m.rtSubmeshBuf) vkDestroyBuffer(device_, m.rtSubmeshBuf, nullptr);
     if (m.rtSubmeshMem) vkFreeMemory(device_, m.rtSubmeshMem, nullptr);
     if (m.geomPropDescBuf) vkDestroyBuffer(device_, m.geomPropDescBuf, nullptr);
@@ -7573,6 +7576,9 @@ void VulkanRenderer::destroyScene() {
     if (m.blasScratchMem) vkFreeMemory(device_, m.blasScratchMem, nullptr);
   }
   meshes_.clear();
+  for (VkMeshGPU& m : ribbonMeshes_) destroyMeshResources(m);
+  ribbonMeshes_.clear();
+  nativeCurveRibbon_.clear();
   destroyNativeCarrierResources();
   nativeCarrierRequestedSegments_ = -1;
   nativeCarrierBuildFailed_ = false;
@@ -10127,6 +10133,7 @@ void VulkanRenderer::appendMesh(const DrawMeshCPU& sm) {
     // faceBuf was created above (always); take its device address for the RT path.
     if (gm.faceBuf) gm.faceAddr = bufferDeviceAddress(gm.faceBuf);
     if (gm.triMatBuf) gm.triMatAddr = bufferDeviceAddress(gm.triMatBuf);
+    if (!sm.subd.empty() && !dyn) createSubdBuffers(gm, sm.subd);
     tlasDirty_ = true;  // BLAS built lazily in rebuildTlas() before the next trace
   }
 
@@ -10308,7 +10315,13 @@ void VulkanRenderer::appendPoints(const DrawPointsCPU& points) {
 void VulkanRenderer::appendCurves(const DrawCurvesCPU& curves) {
   oitRequirementsDirty_ = true;
   if (curves.points.size() < 6) return;
+  const bool ribbon = ribbonCurves_ && rtSupported_ && curves.hasControl();
+  bool traced = ribbon;
+  if (ribbon) appendRibbonProxy(curves);
+  else if (rtSupported_) traced = appendCurveTubeProxy(curves);
   nativeCurves_.push_back(curves);
+  nativeCurveRibbon_.resize(nativeCurves_.size() - 1, 0u);
+  nativeCurveRibbon_.push_back(traced ? 1u : 0u);
   BakeCurveWorld(&nativeCurves_.back());
 }
 
@@ -10320,8 +10333,14 @@ void VulkanRenderer::appendPoints(DrawPointsCPU&& points) {
 void VulkanRenderer::appendCurves(DrawCurvesCPU&& curves) {
   oitRequirementsDirty_ = true;
   if (curves.points.size() < 6) return;
+  const bool ribbon = ribbonCurves_ && rtSupported_ && curves.hasControl();
+  bool traced = ribbon;
+  if (ribbon) appendRibbonProxy(curves);
+  else if (rtSupported_) traced = appendCurveTubeProxy(curves);
   BakeCurveWorld(&curves);
   nativeCurves_.push_back(std::move(curves));
+  nativeCurveRibbon_.resize(nativeCurves_.size() - 1, 0u);
+  nativeCurveRibbon_.push_back(traced ? 1u : 0u);
 }
 
 void VulkanRenderer::destroyNativeCarrierResources() {
@@ -10468,8 +10487,11 @@ bool VulkanRenderer::rebuildNativeCarrierBuffer(int curveSegments) {
     ranges.push_back(range);
   }
 
-  for (const DrawCurvesCPU& curves : nativeCurves_) {
+  for (size_t curveIndex = 0; curveIndex < nativeCurves_.size(); ++curveIndex) {
+    const DrawCurvesCPU& curves = nativeCurves_[curveIndex];
     NativeCarrierRange range;
+    range.rtRibbon = curveIndex < nativeCurveRibbon_.size() &&
+                     nativeCurveRibbon_[curveIndex] != 0u;
     range.first = static_cast<uint32_t>(records.size());
     range.kind = 1;
     range.materialId = curves.materialId;
@@ -10582,6 +10604,7 @@ uint64_t VulkanRenderer::drawNativeCarriers(VkCommandBuffer cb,
          !nativeCarrierVisible_[visibleIndex]))
       continue;
     if (range.count == 0) continue;
+    if (range.rtRibbon && rtActive_) continue;  // traced (--ribbon-curves)
     push.ids[0] = range.kind;
     push.ids[1] = range.materialId;
     push.ids[2] = range.carrierId;
@@ -10965,6 +10988,10 @@ void VulkanRenderer::buildBlas(VkMeshGPU& m) {
   // The BLAS reads this mesh's vertex/index buffers, so any queued staging copy
   // filling them must have landed first.
   flushPendingUploads();
+  if (m.subdLeafCount > 0) {
+    buildSubdBlas(m);
+    return;
+  }
   if (m.blas != VK_NULL_HANDLE || m.indexCount < 3 || !pfnCreateAS_) return;
 
   VkAccelerationStructureGeometryKHR geom{};
@@ -11173,7 +11200,7 @@ void VulkanRenderer::buildBlasWave(const std::vector<uint32_t>& meshIds) {
       // AS cannot be refit -- build it directly, uncompacted, with ALLOW_UPDATE
       // (buildBlas adds the flag). The size cost is bounded by the deforming
       // meshes, not the scene.
-      if (m.blasDynamic) {
+      if (m.blasDynamic || m.subdLeafCount > 0) {  // subd: AABB BLAS
         buildBlas(m);
         ++blasUniqueBuilt_;
         continue;
@@ -11594,7 +11621,7 @@ void VulkanRenderer::rebuildTlas() {
   // setRayTracing() calls createSwRtResources() instead of
   // createRtResources() -- the explicit check documents the invariant).
   if (!rtSupported_ || rtTechnique_ != RtTechnique::kHardware ||
-      (meshes_.empty() && nativePoints_.empty()) || !rtSet_) return;
+      (meshes_.empty() && nativePoints_.empty() && ribbonMeshes_.empty()) || !rtSet_) return;
   gaussianRtDisabled_ = false;
   const bool rebuildRtTextures =
       rtTextureTableDirty_ || !rtTexelBuf_ || !rtTexDescBuf_ ||
@@ -11858,7 +11885,8 @@ void VulkanRenderer::rebuildTlas() {
   // One descriptor per mesh + one trailing slot for the shared box proxy
   // (boxMeshId == meshes_.size()).
   const uint32_t boxMeshId = static_cast<uint32_t>(meshes_.size());
-  std::vector<MeshDescGPU> descs(meshes_.size() + 1);
+  // --ribbon-curves proxies follow the box slot: ribbonMeshId(k) = box + 1 + k.
+  std::vector<MeshDescGPU> descs(meshes_.size() + 1 + ribbonMeshes_.size());
   auto setRow3x4 = [](VkAccelerationStructureInstanceKHR& inst, const float o2w[12]) {
     for (int r = 0; r < 3; ++r)
       for (int c = 0; c < 4; ++c) inst.transform.matrix[r][c] = o2w[r * 4 + c];
@@ -11889,6 +11917,7 @@ void VulkanRenderer::rebuildTlas() {
     d.geomPropDescAddr = m.geomPropDescAddr;
     d.geomPropValueAddr = m.geomPropValueAddr;
     d.geomPropCount = m.geomPropCount;
+    d.subdAddr = m.subdAddr;
     d.matId = (m.matId < 0) ? 0xffffffffu : static_cast<uint32_t>(m.matId);
     d.geometricNormal = (m.geometricNormal ? 1u : 0u) |
                         ((static_cast<uint32_t>(m.purposeId) & 3u) << 1) |  // bits1-2 purpose
@@ -11934,6 +11963,26 @@ void VulkanRenderer::rebuildTlas() {
     }
     p.grid = m.lodGrid.valid ? &m.lodGrid : nullptr;
     protos.push_back(p);
+  }
+  for (size_t k = 0; k < ribbonMeshes_.size(); ++k) {
+    const VkMeshGPU& m = ribbonMeshes_[k];
+    MeshDescGPU& d = descs[boxMeshId + 1u + k];
+    d.vtxAddr = m.vboAddr;
+    d.idxAddr = m.eboAddr;
+    d.vtxColorAddr = m.vtxColorAddr;
+    d.faceAddr = m.faceAddr;
+    d.triMatAddr = m.triMatAddr;
+    d.submeshAddr = m.rtSubmeshAddr;
+    d.subdAddr = m.subdAddr;
+    d.matId = (m.matId < 0) ? 0xffffffffu : static_cast<uint32_t>(m.matId);
+    d.geometricNormal = (m.geometricNormal ? 1u : 0u) |
+                        ((static_cast<uint32_t>(m.purposeId) & 3u) << 1);
+    d.submeshCount = m.rtSubmeshCount;
+    for (int c = 0; c < 3; ++c) {
+      d.nrm0[c] = m.normalMat[0 * 3 + c];
+      d.nrm1[c] = m.normalMat[1 * 3 + c];
+      d.nrm2[c] = m.normalMat[2 * 3 + c];
+    }
   }
   // Box proxy descriptor (flat geometric-normal cube; tint comes from instInfo).
   descs[boxMeshId].vtxAddr = boxMesh_.vboAddr;
@@ -12055,6 +12104,35 @@ void VulkanRenderer::rebuildTlas() {
     info.tint[1] = s.tint[1];
     info.tint[2] = s.tint[2];
     info.tint[3] = s.opacity;
+    instInfos.push_back(info);
+  }
+  // Curve proxies: world space, one identity instance each; ribbons use an
+  // AABB BLAS, tubes a triangle BLAS.
+  for (size_t k = 0; k < ribbonMeshes_.size(); ++k) {
+    VkMeshGPU& m = ribbonMeshes_[k];
+    if (!((rtPurposeMask_ >> (static_cast<uint32_t>(m.purposeId) & 3u)) & 1u)) continue;
+    if (m.blas == VK_NULL_HANDLE) {
+      if (m.subdLeafCount) buildSubdBlas(m);
+      else buildBlas(m);
+    }
+    if (m.blasAddr == 0) continue;
+    VkAccelerationStructureInstanceKHR inst{};
+    const uint32_t rid = boxMeshId + 1u + static_cast<uint32_t>(k);
+    inst.instanceCustomIndex = rid & 0xFFFFFFu;
+    inst.mask = 0xFF;
+    inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+    inst.accelerationStructureReference = m.blasAddr;
+    inst.transform.matrix[0][0] = 1.0f;
+    inst.transform.matrix[1][1] = 1.0f;
+    inst.transform.matrix[2][2] = 1.0f;
+    insts.push_back(inst);
+    InstanceInfoGPU info{};
+    info.meshId = rid;
+    info.useMaterial = 1u;
+    info.directLightMask = ~uint32_t{0};
+    info.shadowLightMask = ~uint32_t{0};
+    info.tint[0] = info.tint[1] = info.tint[2] = 1.0f;
+    info.tint[3] = 1.0f;
     instInfos.push_back(info);
   }
   // Splat-only scenes still need a (masked-off) TLAS instance; that holds for
@@ -12847,8 +12925,12 @@ bool VulkanRenderer::createRtResources(std::string* err) {
   // no Cycles splat path), so it accepts the one-time blocking compile too.
   const bool allowBlockingColdCompile = [this] {
     const char* value = std::getenv("LUSDVIEW_RT_ALLOW_COLD_COMPILE");
-    return (value != nullptr && std::atoi(value) != 0) || gsplatCycles_;
+    return (value != nullptr && std::atoi(value) != 0) || gsplatCycles_ ||
+           subdDirect_ || ribbonCurves_;
   }();
+  if (subdDirect_ && !rtCacheWarm)
+    LOGI("Vulkan RT: compiling the ray-query pipeline for --subd-direct "
+         "(the compute-BVH fallback traces only the control cage)");
   if (gsplatCycles_ && !rtCacheWarm)
     LOGI("Vulkan RT: compiling the ray-query pipeline for Cycles splats "
          "(cold cache; one-time)");
@@ -14302,7 +14384,8 @@ bool VulkanRenderer::reloadRayTracingShader(const uint32_t* words,
   // Cycles splats need the full path-tracing shader (see createRtResources).
   const bool allowColdCompileHere = [this] {
     const char* value = std::getenv("LUSDVIEW_RT_ALLOW_COLD_COMPILE");
-    return (value != nullptr && std::atoi(value) != 0) || gsplatCycles_;
+    return (value != nullptr && std::atoi(value) != 0) || gsplatCycles_ ||
+           subdDirect_ || ribbonCurves_;
   }();
   if (pipelineCompileRequiredSupported_ && !allowColdCompileHere) {
     // Live full-shader promotion is optional. A cache miss must not strand the
@@ -16542,7 +16625,7 @@ void VulkanRenderer::presentImpl(ImDrawData* drawData, int fbW, int fbH) {
   flushPendingUploads();
 
   bool rtFrame = rtActive_ && rtSupported_ && hasParams_ && offscreenFb_ &&
-                       rtImage_ && (!meshes_.empty() || !nativePoints_.empty());
+                       rtImage_ && (!meshes_.empty() || !nativePoints_.empty() || !ribbonMeshes_.empty());
   const bool externalFrame = externalColorValid_;
 
   // Split-timer (LUSDVIEW_TIME_PRESENT): the previous frame's GPU cost surfaces as

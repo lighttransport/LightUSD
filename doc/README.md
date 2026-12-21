@@ -35,6 +35,9 @@ notes are removed rather than archived; find them in Git history.
 - [usdfbx.md](usdfbx.md) — FBX import (usdFBX: LightUSD's own binary/ASCII
   FBX parser; meshes, instancing, materials, skins, skeletons, cameras,
   lights, animation stacks and layers, blend shapes).
+- [usdmaya.md](usdmaya.md) — Maya ASCII (.ma) / Maya Binary (.mb) import
+  (usdMaya: the standalone C11 mayaio reader; DAG, subdivision meshes with
+  creases, cameras, lights, basic materials).
 - [usdgltf.md](usdgltf.md) — glTF 2.0 / GLB import through tinygltf v3 (hierarchy,
   meshes, UsdPreviewSurface materials, skins, morph targets, animation,
   cameras, KHR_lights_punctual).

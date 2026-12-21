@@ -33,6 +33,13 @@ class HipRayTracer {
     gsSegCenter_ = center;
     gsSegWidth_ = width;
   }
+  // --subd-direct: trace catmullClark meshes that carry limit-surface patches
+  // (DrawMeshCPU::subd) directly (kernel LU_SUBD_DIRECT, LightRT Bezier
+  // clipping). Set before init(): it selects the compiled programs (and keeps
+  // the hardware BVH to 4-wide box nodes, whose leaves can hold patches).
+  void setSubdDirect(bool on);
+  void setRibbonCurves(bool on);
+  bool subdDirect() const { return subdDirect_; }
   HipRayTracer() = default;
   ~HipRayTracer();
 
@@ -200,6 +207,14 @@ class HipRayTracer {
   uintptr_t dInstances_{0};  // Inst[] table (w2o,o2w,tint,blasRoot,instId)
   uintptr_t dHwBvh_{0};      // LUSDVIEW_HIP_HWBVH: HwBox4Node[] (rt_bvh.hh), all BLASes
   uintptr_t dHwRoots_{0};    // LUSDVIEW_HIP_HWBVH: per instance, its root in dHwBvh_
+  // --subd-direct: HostScene::subdWords/subdBoxes/subdMeshes (module globals
+  // luSubdWords/luSubdBoxes/luSubdMeshes).
+  bool subdDirect_{false};
+  bool ribbonCurves_{false};
+  uintptr_t dSubdWords_{0}, dSubdBoxes_{0}, dSubdMeshes_{0};
+  int subdMeshCount_{0};
+  float subdEpsCone_{-1.0f};  // last value written to luSubdEpsCone
+  bool writeSubdGlobals(std::string* err);
   uintptr_t dVolDens_{0};    // UsdVol: concatenated dense float density grids
   uintptr_t dVolParams_{0};  // UsdVol: VolParam[] (one per volume)
   uintptr_t dPointCenters_{0};

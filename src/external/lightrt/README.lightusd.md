@@ -10,6 +10,19 @@ depends on.
 
 ## Last re-sync
 
+2026-12-20: subdivision-surface direct ray tracing (`lrt_subd`, JCGT 4(1) 2015
+Bezier clipping) vendored from lightrt working tree (branch
+`lightbsdf-walk-gpu-precision`, not yet committed upstream):
+`lightrt_c_subd.{c,h}`, `lightrt_subd_kernel.h` (portable C11 kernel, also the
+HIP/CUDA device code), `lightrt_c_subd_gpu.{h,cu}` (HIP + CUDA from one source),
+`vk/shaders/subd_{kernel.glsl,trace.comp}` + `subd_trace{,_rtx}.spv.h`
+(Vulkan compute BVH and AABB ray-query paths). The Vulkan host code
+(`lrt_vk_subd_scene_*`) was appended to lightusd's `lightrt_c_vk.{c,h}` by hand
+(the upstream diff does not apply to the forked file); `compile_shaders.sh`
+gained the two `subd_trace` lines. The kernel's hull clip range is the exact
+pairwise-crossing form (the reference `scanConvex` walk missed roots; found by
+the Lean vectors, `tests/subd_lean_vectors.txt` upstream).
+
 2026-12-10: `mtlxrender/bsdf.c` and `mtlx_eval.h` 3-way merged (base `0b7757f`)
 against lightrt `feature/mtlx-openpbr-viewer` @ `50ff8a1`: OpenPBR diffuse
 attenuation scaled by specular_weight (`602013a`), interior glass rebalance at

@@ -731,6 +731,11 @@ inline bool IsMaterialXAov(CaptureAov aov) {
 }
 enum class MaterialDiagnostic { None, Roughness, Metallic };
 
+// Analytic ribbon kernel selection for BasisCurves: quadratic split + oriented
+// quadratic kernel (the default), the oriented cubic kernel (no split), or the
+// legacy flat/ray-facing linear path.
+enum class RibbonMode { Quad, Cubic, Flat };
+
 struct Options {
   std::shared_ptr<const lightusd::HostServices> host_services;
   // Per-render controls. Zero selects the documented automatic limit.
@@ -740,6 +745,7 @@ struct Options {
   size_t gpu_material_path_triangles{1000000};
   size_t triangle_chunk{262144};
   size_t curve_chunk{0};
+  RibbonMode ribbon_mode{RibbonMode::Quad};
   size_t gaussian_max{0};
   size_t gaussian_chunk{262144};
   unsigned hermite_segments{8};
@@ -858,6 +864,16 @@ struct Options {
   lrt_tri_quality quality{LRT_TRI_BUILD_FAST};
   int threads{0};
   int subdivision_level{0};
+  // -subd direct: trace catmullClark limit surfaces (Bezier patches) on the
+  // flat CPU path instead of refining; -subdIsolation sets the feature-adaptive
+  // isolation depth.
+  bool subd_direct{false};
+  int subd_isolation{4};
+  int subd_crease_isolation{0};  // 0 = subd_isolation
+  // -subd direct with -hip/-cuda/-vk/-vkr: GPU for the patch primary rays
+  // (0 none, 1 HIP, 2 CUDA, 3 Vulkan compute, 4 Vulkan ray query); shading
+  // stays on the CPU path.
+  int subd_gpu{0};
   // Icosphere subdivision level for generated USD Sphere prims (0..6).
   int sphere_subdivisions{4};
   bool openusd_sphere{false};
@@ -1107,6 +1123,10 @@ struct DirectScene {
   std::vector<EllipseSceneChunk> ellipse_chunks;
   std::vector<CurveSceneChunk> round_curve_chunks;
   std::vector<CurveSceneChunk> flat_curve_chunks;
+  // Analytic ruled ribbons: oriented (TRI_PRIM_RIBBON/RIBBON3) and ray-facing
+  // (TRI_PRIM_RFRIBBON) chunks, built from BasisCurves spans.
+  std::vector<CurveSceneChunk> ribbon_chunks;
+  std::vector<CurveSceneChunk> rfribbon_chunks;
   std::unique_ptr<lrt_tri_scene, void (*)(lrt_tri_scene *)> bez_curves{nullptr,
                                                                        lrt_tri_scene_free};
   std::unique_ptr<lrt_tri_scene, void (*)(lrt_tri_scene *)> tets{nullptr,
@@ -1142,6 +1162,9 @@ struct DirectScene {
     return round_curves || !round_curve_chunks.empty();
   }
   bool has_flat_curves() const { return flat_curves || !flat_curve_chunks.empty(); }
+  bool has_ribbons() const {
+    return !ribbon_chunks.empty() || !rfribbon_chunks.empty();
+  }
 };
 
 struct RTPreviewStats {

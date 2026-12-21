@@ -1403,6 +1403,64 @@ bool FillFlatGeometry(const tydn::RenderMesh& m, DrawMeshCPU* dm,
   }
 
   if (dm->vertices.empty()) return false;
+
+  // --subd-direct: carry the limit-surface patches plus, per cage triangle,
+  // its base face and the face-corner slot of each vertex, so a patch hit can
+  // be mapped back onto the cage triangle that holds its face parameter.
+  dm->subd = DrawSubdCPU();
+  if (!m.subd_patches.empty() &&
+      (!haveCornerMap || m.subd_bezier.size() != m.subd_patches.size() * 48 ||
+       faceOffsets.size() != m.face_vertex_counts.size() + 1)) {
+    LOGW("--subd-direct: %s: patch table does not match the cage (corner map "
+         "%d, bezier %zu/%zu, face offsets %zu/%zu); tracing the cage",
+         m.prim_path.c_str(), int(haveCornerMap), m.subd_bezier.size(),
+         m.subd_patches.size() * 48, faceOffsets.size(),
+         m.face_vertex_counts.size() + 1);
+  }
+  if (!m.subd_patches.empty() && haveCornerMap &&
+      m.subd_bezier.size() == m.subd_patches.size() * 48 &&
+      faceOffsets.size() == m.face_vertex_counts.size() + 1) {
+    const size_t ntri = ncorners / 3;
+    DrawSubdCPU& sd = dm->subd;
+    sd.triFace.resize(ntri);
+    sd.triSlots.resize(ntri);
+    for (size_t t = 0; t < ntri; ++t) {
+      const uint32_t c0 = m.triangulated_face_vertex_indices[t * 3];
+      const auto it = std::upper_bound(faceOffsets.begin(), faceOffsets.end(), c0);
+      const uint32_t f =
+          it == faceOffsets.begin() ? 0u
+                                    : static_cast<uint32_t>(it - faceOffsets.begin() - 1);
+      uint32_t slots = 0;
+      for (int k = 0; k < 3; ++k) {
+        const uint32_t cid = m.triangulated_face_vertex_indices[t * 3 + k];
+        const uint32_t slot = (f + 1 < faceOffsets.size() && cid >= faceOffsets[f] &&
+                               cid < faceOffsets[f + 1])
+                                  ? cid - faceOffsets[f]
+                                  : 0xFFu;
+        slots |= std::min<uint32_t>(slot, 0xFFu) << (8 * k);
+      }
+      sd.triFace[t] = f;
+      sd.triSlots[t] = slots;
+    }
+    sd.bezier = m.subd_bezier;
+    sd.transition = m.subd_transition;
+    sd.patches.resize(m.subd_patches.size());
+    for (size_t p = 0; p < m.subd_patches.size(); ++p) {
+      const auto& in = m.subd_patches[p];
+      DrawSubdPatchCPU& out = sd.patches[p];
+      out.face = in.face;
+      out.subface = in.subface;
+      out.corners = static_cast<uint16_t>(
+          in.face < m.face_vertex_counts.size()
+              ? std::min<uint32_t>(m.face_vertex_counts[in.face], 0xFFFFu)
+              : 0u);
+      for (int k = 0; k < 2; ++k) {
+        out.origin[k] = in.origin[k];
+        out.du[k] = in.du[k];
+        out.dv[k] = in.dv[k];
+      }
+    }
+  }
   dm->submeshes.push_back(
       DrawSubmesh{0, static_cast<uint32_t>(dm->indices.size()), 0});
 
@@ -1849,11 +1907,34 @@ bool ExpandPtexCorners(const tydn::RenderMesh& source, DrawMeshCPU* mesh) {
 void TransformDrawVertices(const double world[16], DrawMeshCPU* mesh) {
   float m[16];
   for (int k = 0; k < 16; ++k) m[k] = static_cast<float>(world[k]);
+  // Normals transform by the inverse transpose of the linear part: with
+  // columns a, b, c that is (b x c, c x a, a x b) / det. The 1/|det| scale
+  // drops out in the normalization below; its sign keeps mirrored
+  // transforms' normals on the correct side.
+  float nm[9];
+  {
+    const double a[3] = {world[0], world[1], world[2]};
+    const double b[3] = {world[4], world[5], world[6]};
+    const double c[3] = {world[8], world[9], world[10]};
+    const double bc[3] = {b[1] * c[2] - b[2] * c[1], b[2] * c[0] - b[0] * c[2],
+                          b[0] * c[1] - b[1] * c[0]};
+    const double ca[3] = {c[1] * a[2] - c[2] * a[1], c[2] * a[0] - c[0] * a[2],
+                          c[0] * a[1] - c[1] * a[0]};
+    const double ab[3] = {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
+                          a[0] * b[1] - a[1] * b[0]};
+    const double det = a[0] * bc[0] + a[1] * bc[1] + a[2] * bc[2];
+    const double sgn = det < 0.0 ? -1.0 : 1.0;
+    for (int k = 0; k < 3; ++k) {
+      nm[k] = static_cast<float>(sgn * bc[k]);
+      nm[3 + k] = static_cast<float>(sgn * ca[k]);
+      nm[6 + k] = static_cast<float>(sgn * ab[k]);
+    }
+  }
   for (DrawVertex& v : mesh->vertices) {
     float wp[3], wn[3];
     for (int c = 0; c < 3; ++c) {
       wp[c] = v.px * m[c] + v.py * m[4 + c] + v.pz * m[8 + c] + m[12 + c];
-      wn[c] = v.nx * m[c] + v.ny * m[4 + c] + v.nz * m[8 + c];
+      wn[c] = v.nx * nm[c] + v.ny * nm[3 + c] + v.nz * nm[6 + c];
     }
     v.px = wp[0]; v.py = wp[1]; v.pz = wp[2];
     const float nl =
@@ -1863,6 +1944,17 @@ void TransformDrawVertices(const double world[16], DrawMeshCPU* mesh) {
     } else {
       v.nx = v.ny = v.nz = 0.0f;
     }
+  }
+  // --subd-direct patches live in the same space as the vertices; Bezier
+  // patches are affine-invariant, so moving the control points moves the
+  // limit surface exactly.
+  std::vector<float>& cp = mesh->subd.bezier;
+  for (size_t i = 0; i + 2 < cp.size(); i += 3) {
+    float wp[3];
+    for (int c = 0; c < 3; ++c)
+      wp[c] = cp[i] * m[c] + cp[i + 1] * m[4 + c] + cp[i + 2] * m[8 + c] +
+              m[12 + c];
+    cp[i] = wp[0]; cp[i + 1] = wp[1]; cp[i + 2] = wp[2];
   }
 }
 
@@ -7578,6 +7670,8 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   tydn::ConverterConfig cfg;
   cfg.material.binding_purpose = opts.materialPurpose;
   cfg.mesh.subdivision_level = std::max(0, opts.subdivisionLevel);
+  cfg.mesh.subdivision_direct = opts.subdDirect;
+  cfg.mesh.subdivision_direct_isolation = opts.subdIsolation;
   cfg.mesh.subdivision_prim_levels.insert(opts.subdivisionPrimLevels.begin(),
                                           opts.subdivisionPrimLevels.end());
   cfg.mesh.triangulate = true;
@@ -7592,7 +7686,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   // The viewer consumes tessellated polylines and immediately copies them
   // into bounded DrawCurvesCPU carriers; retaining the authored control-point
   // stream here would add another full curve-array allocation.
-  cfg.curves.retain_control_points = false;
+  cfg.curves.retain_control_points = opts.ribbonCurves;  // ribbons need them
   // Keep the converter from decoding texture pixels: it records RenderTexture
   // metadata (asset path, wrap, scale/bias, channel) regardless, and we decode
   // the pixels ourselves in LoadCoreTexture (base dir / .usdz aware).
@@ -8762,10 +8856,12 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     if (!result) return LIGHTUSD_ERR_INVALID_ARG;
     const lightusd_prim prim = lightusd_stage_prim_at_path(
         stage_owner.get(), curvePath.c_str());
-    return lightusd_render_convert_curves(
+    return lightusd_render_convert_curves_ex(
         stage_owner.get(), prim, time, cfg.curves.tessellation_segments,
         clipSearchPaths.data(), clipSearchPaths.size(),
-        opts.allowParentRelativePaths ? 1 : 0, result->put());
+        opts.allowParentRelativePaths ? 1 : 0,
+        opts.ribbonCurves ? LIGHTUSD_CURVES_CONVERT_RETAIN_CONTROL_POINTS : 0u,
+        result->put());
   };
   auto readCurveFloats = [](lightusd_render_scene* scene, int32_t curveId,
                             uint8_t kind, std::vector<float>* out) {
@@ -8916,6 +9012,18 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     }
     const bool haveTessellation = curveInfo.tessellated_point_count > 0 &&
                                   !tessellatedPoints.empty();
+    if (opts.ribbonCurves && !curveInfo.is_nurbs && !curveInfo.is_hermite &&
+        !controlPoints.empty() && !controlCounts.empty()) {
+      dc.ctrlCounts = controlCounts;
+      dc.ctrlPoints = controlPoints;
+      dc.ctrlWidths = widths;
+      dc.ctrlColors = colors;
+      dc.ctrlType = curveInfo.type;
+      dc.ctrlBasis = curveInfo.basis;
+      dc.ctrlWrap = curveInfo.wrap;
+      dc.ctrlWidthsInterp = curveInfo.widths_interpolation;
+      dc.ctrlColorsInterp = curveInfo.colors_interpolation;
+    }
     dc.vertexCounts = haveTessellation ? std::move(tessellatedCounts)
                                        : std::move(controlCounts);
     dc.points = haveTessellation ? std::move(tessellatedPoints)
@@ -8969,7 +9077,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
                             source.begin() + (begin + count) * comps);
           }
         };
-        DrawCurvesCPU sampled;
+        DrawCurvesCPU sampled;  // (strand subsampling drops ribbon control data)
         sampled.name = dc.name;
         sampled.absPath = dc.absPath;
         sampled.purpose = dc.purpose;
@@ -10407,6 +10515,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
         loc.jointIdx.empty() && loc.jointWt.empty() &&
         loc.influenceOffsetCount.empty() && loc.influenceTexels.empty() &&
         loc.morphOffsetCount.empty() && loc.morphDeltaHalf.empty() &&
+        loc.subd.empty() &&  // patches need their own BLAS
         loc.instanceCount() == 0;
     if (debugBatch) {
       if (loc.instanceCount() > 0) ++dbgInstanced;
@@ -10756,9 +10865,12 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     // sorted-alpha pass orders DrawMeshes by camera depth; batching two Blend
     // prims with the same material collapses their depths and makes their
     // submesh order depend on scene traversal instead.
+    // --subd-direct patches index this mesh's own triangles, so a patch mesh
+    // gets a batch of its own (see the single-material path below).
     const int sourceBatchIsolationId =
         morphBatchId != 0 ? morphBatchId
-                          : (needsBlendSortIsolation ? ++nextMorphBatchId : 0);
+                          : ((needsBlendSortIsolation || !loc.subd.empty())
+                                 ? ++nextMorphBatchId : 0);
     if (needsPtex && !ExpandPtexCorners(m, &loc)) {
       LOGW("Ptex material on '%s' requires unsupported non-quad or mismatched "
            "topology; using texture fallback",
@@ -10880,6 +10992,45 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
       batchSetupSeconds +=
           std::chrono::duration<double>(BatchClock::now() - setupStart).count();
     }
+    // --subd-direct with per-face materials: the patches map onto this mesh's
+    // own triangles, so keep the mesh whole (its isolated batch) instead of
+    // routing triangles to per-material batches. Order the triangles by
+    // material -- permuting every per-triangle array alike -- so each material
+    // is one contiguous submesh run.
+    std::vector<std::pair<uint32_t, MaterialPair>> subdMatRuns;  // (first tri, mats)
+    if (!triMat.empty() && !loc.subd.empty()) {
+      const size_t ntri = loc.indices.size() / 3;
+      if (triMat.size() == ntri && loc.subd.triFace.size() == ntri &&
+          loc.subd.triSlots.size() == ntri) {
+        std::vector<uint32_t> order(ntri);
+        for (size_t t = 0; t < ntri; ++t) order[t] = static_cast<uint32_t>(t);
+        std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
+          return triMat[a] < triMat[b];
+        });
+        auto permute = [&](auto* v, size_t stride) {
+          if (v->size() != ntri * stride) return;
+          auto src = *v;
+          for (size_t t = 0; t < ntri; ++t)
+            for (size_t k = 0; k < stride; ++k)
+              (*v)[t * stride + k] = src[size_t(order[t]) * stride + k];
+        };
+        permute(&loc.indices, 3);
+        permute(&loc.sourceFaceId, 1);
+        permute(&loc.subd.triFace, 1);
+        permute(&loc.subd.triSlots, 1);
+        for (size_t t = 0; t < ntri; ++t) {
+          const MaterialPair& mp = triMat[order[t]];
+          if (subdMatRuns.empty() || subdMatRuns.back().second != mp)
+            subdMatRuns.emplace_back(static_cast<uint32_t>(t), mp);
+        }
+        triMat.clear();  // single-material path, one submesh per run
+      } else {
+        LOGW("--subd-direct: '%s': per-face materials do not match its "
+             "triangles; tracing the control cage",
+             meshPath.c_str());
+        loc.subd = DrawSubdCPU();
+      }
+    }
     if (triMat.empty()) {
       // --- Single-material fast path: append the whole mesh to one batch. ---
       // A Ptex file's face ids are local to one source mesh. Isolate that mesh
@@ -10902,6 +11053,10 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
       }
       b.matId = wholeMat;
       b.backMatId = wholeBackMat;
+      // Isolated above: this mesh is the batch's first and only geometry, so
+      // its triangle numbering, which the patches reference, carries over.
+      if (!loc.subd.empty() && b.dm.vertices.empty())
+        b.dm.subd = std::move(loc.subd);
       // Geometry-property descriptors only; the per-vertex values are appended
       // with the vertices so a batch that already holds geometry stays parallel.
       if (hasGeomProps && b.dm.geomProps.empty()) {
@@ -11163,10 +11318,22 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
         uint32_t* dst = b.dm.indices.data() + logicalIndexOffset;
         for (size_t i = 0; i < indexCount; ++i) dst[i] = vbase + loc.indices[i];
       }
-      appendLogicalSubmesh(
-          &b, logicalIndexOffset,
-          static_cast<uint32_t>(b.dm.indices.size()) - logicalIndexOffset,
-          wholeMat, wholeBackMat);
+      if (subdMatRuns.empty()) {
+        appendLogicalSubmesh(
+            &b, logicalIndexOffset,
+            static_cast<uint32_t>(b.dm.indices.size()) - logicalIndexOffset,
+            wholeMat, wholeBackMat);
+      } else {
+        const uint32_t ntri = static_cast<uint32_t>(indexCount / 3);
+        for (size_t r = 0; r < subdMatRuns.size(); ++r) {
+          const uint32_t t0 = subdMatRuns[r].first;
+          const uint32_t t1 =
+              r + 1 < subdMatRuns.size() ? subdMatRuns[r + 1].first : ntri;
+          appendLogicalSubmesh(&b, logicalIndexOffset + t0 * 3, (t1 - t0) * 3,
+                               subdMatRuns[r].second.first,
+                               subdMatRuns[r].second.second);
+        }
+      }
       const uint32_t faceBase = needsPtex ? 0u : b.nextFaceId;
       for (uint32_t face : loc.sourceFaceId)
         b.dm.sourceFaceId.push_back(faceBase + face);

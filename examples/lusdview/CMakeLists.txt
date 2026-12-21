@@ -172,9 +172,17 @@ if(NOT MSVC)
   # ordinary `cmake --build` can silently keep compiling/loading stale PTX.
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
                ${LUSDVIEW_KERNEL_SRC_TXT})
+  # --subd-direct: the HIP program includes LightRT's Bezier-clipping kernel
+  # (passed to hiprtc as the header "lightrt_subd_kernel.h").
+  set(LUSDVIEW_SUBD_KERNEL_HDR
+      ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_subd_kernel.h)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+               ${LUSDVIEW_SUBD_KERNEL_HDR})
   file(READ ${LUSDVIEW_KERNEL_SRC_TXT} LUSDVIEW_KERNEL_SRC_CONTENT)
+  file(READ ${LUSDVIEW_SUBD_KERNEL_HDR} LUSDVIEW_SUBD_KERNEL_CONTENT)
   file(WRITE ${LUSDVIEW_KERNEL_INC_GEN}
-       "const char* kKernelSrc = R\"CUDA(${LUSDVIEW_KERNEL_SRC_CONTENT})CUDA\";\n")
+       "const char* kKernelSrc = R\"CUDA(${LUSDVIEW_KERNEL_SRC_CONTENT})CUDA\";\n"
+       "const char* kSubdKernelHdr = R\"SUBD(${LUSDVIEW_SUBD_KERNEL_CONTENT})SUBD\";\n")
 endif()
 
 if(MSVC)
@@ -196,6 +204,8 @@ set(LIGHTUSD_GPU_RT_COMMON_SOURCES
     displacement_bake.cc
     rt_bvh.cc
     rt_scene_build.cc
+    subd_words.cc
+    ribbon_curves.cc
     sw_bvh_scene.cc
     cuda/cuda_raytracer.cc
     hip/hip_raytracer.cc
@@ -445,6 +455,8 @@ if(LIGHTUSD_BUILD_TESTS)
       tests/lightrt_bridge_test.cc
       lighting_ies.cc
       rt_scene_build.cc
+      subd_words.cc
+      ribbon_curves.cc
       rt_bvh.cc
       texture_tools.cc
       ptex_atlas.cc

@@ -192,6 +192,17 @@ void PrintUsage(const char *prog) {
       << "  -diagnosticMaterial NAME  Resolved native roughness/metallic, sRGB/no tone map\n"
       << "  -subdiv <N>            Subdivision level for Mesh subdivisionScheme\n"
       << "                         catmullClark/loop/bilinear (default 0).\n"
+      << "  -subd <direct|tessellate>\n"
+      << "                         direct: ray trace catmullClark meshes as their\n"
+      << "                         limit surface (feature-adaptive Bezier patches,\n"
+      << "                         Bezier clipping; non-instanced scenes). With\n"
+      << "                         -hip/-cuda/-vk/-vkr the patch primary rays are\n"
+      << "                         traced on that GPU; shading stays on the CPU.\n"
+      << "  -subdIsolation <N>     Feature isolation depth for -subd direct, 1..8\n"
+      << "                         (default 4).\n"
+      << "  -subdCreaseIsolation <N> Isolate semi-sharp creases up to N levels\n"
+      << "                         (exact until their sharpness decays; deeper\n"
+      << "                         creases use fitted end caps). 0 = isolation.\n"
       << "  -openusdSphere        Use the OpenUSD adapter sphere tessellation.\n"
       << "  -openusdPrimitives    Match OpenUSD implicit-surface tessellation for\n"
       << "                         generated Capsule, Cone, Cylinder, and Sphere.\n"
@@ -229,6 +240,7 @@ void PrintUsage(const char *prog) {
       << "  -gpuMaterialPathTriangles N  Material path limit (default 1000000).\n"
       << "  -triangleChunk N       CPU triangle chunk limit (default 262144).\n"
       << "  -curveChunk N          Curve segments per chunk (automatic by default).\n"
+      << "  -ribbonMode <quad|cubic|flat>  Analytic ribbon kernel (default quad).\n"
       << "  -gaussianChunk N       Splats per chunk (default 262144).\n"
       << "  -gaussianMax N         Explicit diagnostic splat cap (default unlimited).\n"
       << "  -hermiteSegments N     Hermite tessellation, 1..1024 (default 8).\n"
@@ -1076,6 +1088,48 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
         return false;
       }
     }
+    OPT_MATCH(a == "-ribbonMode" || a == "--ribbon-mode") {
+      const char *v = need_value(a.c_str());
+      const std::string mode = v ? v : "";
+      if (mode == "quad") {
+        opt->ribbon_mode = RibbonMode::Quad;
+      } else if (mode == "cubic") {
+        opt->ribbon_mode = RibbonMode::Cubic;
+      } else if (mode == "flat") {
+        opt->ribbon_mode = RibbonMode::Flat;
+      } else {
+        std::cerr << "Invalid -ribbonMode. Expected quad|cubic|flat.\n";
+        return false;
+      }
+    }
+    OPT_MATCH(a == "-subd" || a == "--subd") {
+      const char *v = need_value(a.c_str());
+      const std::string mode = v ? v : "";
+      if (mode == "direct") {
+        opt->subd_direct = true;
+      } else if (mode == "tessellate") {
+        opt->subd_direct = false;
+      } else {
+        std::cerr << "Invalid -subd. Expected direct|tessellate.\n";
+        return false;
+      }
+    }
+    OPT_MATCH(a == "-subdIsolation" || a == "--subd-isolation") {
+      const char *v = need_value(a.c_str());
+      if (!v || !ParseIntStrict(v, &opt->subd_isolation) ||
+          opt->subd_isolation < 1 || opt->subd_isolation > 8) {
+        std::cerr << "Invalid -subdIsolation. Expected 1..8.\n";
+        return false;
+      }
+    }
+    OPT_MATCH(a == "-subdCreaseIsolation" || a == "--subd-crease-isolation") {
+      const char *v = need_value(a.c_str());
+      if (!v || !ParseIntStrict(v, &opt->subd_crease_isolation) ||
+          opt->subd_crease_isolation < 0 || opt->subd_crease_isolation > 8) {
+        std::cerr << "Invalid -subdCreaseIsolation. Expected 0..8.\n";
+        return false;
+      }
+    }
     OPT_MATCH(a == "-complexity" || a == "--complexity") {
       // OpenUSD usdrecord refinement presets -> subdivision level
       // (low=1.0, medium=1.1, high=1.2, veryhigh=1.3 -> refine 0/1/2/3).
@@ -1693,6 +1747,18 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
     return false;
   }
   if (opt->diagnostic_emission) opt->gpu_shade = Options::GpuShadeMode::Cpu;
+  if (opt->subd_direct && (opt->hip || opt->cuda || opt->vulkan)) {
+    // Direct subd traces the patches on the chosen GPU (primary rays, one
+    // batch) and shades on the CPU path; the GPU renderers themselves only
+    // trace triangles.
+    if (opt->vulkan_raster || opt->vulkan_instanced || opt->path_trace || opt->use_d3d) {
+      std::cerr << "-subd direct supports -hip, -cuda, -vk and -vkr (GPU patch tracing, CPU "
+                   "shading); not -vkRaster, -vkInstanced, --path-trace or D3D.\n";
+      return false;
+    }
+    opt->subd_gpu = opt->hip ? 1 : opt->cuda ? 2 : opt->vulkan_rt ? 4 : 3;
+    opt->hip = opt->cuda = opt->vulkan = opt->vulkan_rt = false;
+  }
   if (opt->mtlx_file.empty()) {
     opt->input = positional.empty() ? std::string() : positional[0];
     opt->output = positional.size() > 1 ? positional[1] : std::string();

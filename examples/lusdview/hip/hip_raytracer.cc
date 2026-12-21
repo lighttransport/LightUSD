@@ -125,7 +125,13 @@ bool HipHwBvhEnabled() {
 // On RDNA4 (gfx12) the BLAS walks use BVH8 box and triangle-pair nodes by
 // default, testing triangles in hardware too; other GPUs use the 4-wide box
 // nodes. LUSDVIEW_HIP_HWBVH=4 keeps the 4-wide box nodes on gfx12 as well.
+// --subd-direct (HipRayTracer::setSubdDirect): programs compiled with
+// LU_SUBD_DIRECT and LightRT's patch kernel as a hiprtc header.
+bool g_hipSubdDirect = false;
+
 bool HipHwBvh8Requested() {
+  // BVH8 leaves are baked triangle pairs; patch leaves need box nodes.
+  if (g_hipSubdDirect) return false;
   const char* v = std::getenv("LUSDVIEW_HIP_HWBVH");
   return !v || !*v || std::strcmp(v, "8") == 0;
 }
@@ -197,7 +203,19 @@ bool CompileHipStage(const char* source, const char* sourceName, const char* sta
                      hipModule_t* moduleOut, hipFunction_t* fnOut, size_t* codeBytes,
                      std::string* err) {
   hiprtcProgram prog = nullptr;
-  if (hiprtcCreateProgram(&prog, source, sourceName, 0, nullptr, nullptr) != HIPRTC_SUCCESS) {
+#if defined(_MSC_VER)
+  const bool subdDirect = false;  // the patch kernel header is not embedded
+#else
+  const bool subdDirect = g_hipSubdDirect;
+#endif
+  const char* subdHdr[1] = {nullptr};
+  const char* subdHdrName[1] = {"lightrt_subd_kernel.h"};
+#if !defined(_MSC_VER)
+  subdHdr[0] = kSubdKernelHdr;
+#endif
+  if (hiprtcCreateProgram(&prog, source, sourceName, subdDirect ? 1 : 0,
+                          subdDirect ? subdHdr : nullptr,
+                          subdDirect ? subdHdrName : nullptr) != HIPRTC_SUCCESS) {
     if (err) *err = std::string("hiprtcCreateProgram failed for ") + sourceName;
     return false;
   }
@@ -205,6 +223,7 @@ bool CompileHipStage(const char* source, const char* sourceName, const char* sta
   // LU_BVH_WIDE: dBlasNodes_/dTlasNodes_ hold the compact BVH2 (WNode).
   std::vector<std::string> optStore{"-ffast-math", "-DLU_GRAPH_SLOTTED", "-DLU_BVH_WIDE"};
   optStore.insert(optStore.end(), defines.begin(), defines.end());
+  if (subdDirect) optStore.push_back("-DLU_SUBD_DIRECT");
   const bool pathProgram = std::strcmp(stage, "path") == 0;
   const bool wf2Program = std::strncmp(stage, "wf2-", 4) == 0;
   if (pathProgram && PhaseProfileEnabled()) optStore.push_back("-DLU_PHASE_PROFILE");
@@ -857,6 +876,9 @@ void HipRayTracer::freeScene() {
   F(dMatTexParam_); F(dLightParams_);
   F(dTexels_); F(dTextures_); F(dUV_); F(dUV1_); F(dInfl_); F(dFace_); F(dDomW_); F(dDomJoint_);
   F(dBlasNodes_); F(dTlasNodes_); F(dInstances_); F(dHwBvh_); F(dHwRoots_); F(dOut_); F(dAccum_);
+  F(dSubdWords_); F(dSubdBoxes_); F(dSubdMeshes_);
+  subdMeshCount_ = 0;
+  subdEpsCone_ = -1.0f;
   F(dVolDens_); F(dVolParams_);
   F(dPointCenters_); F(dPointMajorAxes_); F(dPointNormals_);
   F(dPointRadii_); F(dPointColors_); F(dPointOrder_); F(dPointBvh_);
@@ -1032,7 +1054,7 @@ bool HipRayTracer::build(const DrawScene& scene, size_t maxTris,
                       progress, retained_ ? &refitMap_ : nullptr,
                       textureBudgetBytes_, nullptr, purposeVisibleMask,
                       /*nativePointCarriers=*/true, /*skipGaussianPoints=*/false,
-                      /*wideTexels=*/true)) {
+                      /*wideTexels=*/true, subdDirect_, ribbonCurves_)) {
     if (err) *err = "HIP: " + *err;
     retained_.reset();
     return false;
@@ -1189,6 +1211,19 @@ bool HipRayTracer::build(const DrawScene& scene, size_t maxTris,
       std::fprintf(stderr, "[hip_raytracer] hardware BVH: %zu box nodes (%.1f MiB)\n",
                    hwNodes.size(), double(hwNodes.size() * sizeof(HwBox4Node)) / 1048576.0);
     }
+  }
+  if (!hs.subdMeshes.empty()) {
+    if (!up(hs.subdWords.data(), hs.subdWords.size() * sizeof(uint32_t), &dSubdWords_) ||
+        !up(hs.subdBoxes.data(), hs.subdBoxes.size() * sizeof(uint32_t), &dSubdBoxes_) ||
+        !up(hs.subdMeshes.data(), hs.subdMeshes.size() * sizeof(uint32_t), &dSubdMeshes_))
+      return false;
+    subdMeshCount_ = static_cast<int>(hs.subdMeshes.size() / 4);
+    LOGI("HIP %s: %d meshes, %zu patch boxes, %.1f MiB",
+         subdDirect_ && ribbonCurves_ ? "--subd-direct/--ribbon-curves"
+         : subdDirect_ ? "--subd-direct" : "--ribbon-curves", subdMeshCount_,
+         hs.subdBoxes.size() / 4,
+         double((hs.subdWords.size() + hs.subdBoxes.size() + hs.subdMeshes.size()) * 4) /
+             1048576.0);
   }
   if (!up(hs.matTex.data(), hs.matTex.size() * sizeof(int), &dMatTex_)) return false;
   if (!up(hs.matTexParam.data(), hs.matTexParam.size() * sizeof(float),
@@ -1370,6 +1405,54 @@ bool HipRayTracer::refit(const DrawScene& scene, std::string* err) {
   return true;
 }
 
+void HipRayTracer::setSubdDirect(bool on) {
+  if (ready_ && on != subdDirect_)
+    LOGW("HIP: --subd-direct must be set before the kernels are compiled");
+  subdDirect_ = on;
+  g_hipSubdDirect = subdDirect_ || ribbonCurves_;
+}
+
+// --ribbon-curves rides on the same tagged-leaf machinery (LU_SUBD_DIRECT
+// programs, BVH4) as --subd-direct.
+void HipRayTracer::setRibbonCurves(bool on) {
+  if (ready_ && on != ribbonCurves_)
+    LOGW("HIP: --ribbon-curves must be set before the kernels are compiled");
+  ribbonCurves_ = on;
+  g_hipSubdDirect = subdDirect_ || ribbonCurves_;
+}
+
+// The scene's patch arrays -> every program's luSubd* module globals (a
+// program compiled without LU_SUBD_DIRECT has none and is skipped).
+bool HipRayTracer::writeSubdGlobals(std::string* err) {
+  if (!hipModuleGetGlobal) return true;
+  const uint64_t ptrs[3] = {static_cast<uint64_t>(dSubdWords_),
+                            static_cast<uint64_t>(dSubdBoxes_),
+                            static_cast<uint64_t>(dSubdMeshes_)};
+  const char* names[3] = {"luSubdWords", "luSubdBoxes", "luSubdMeshes"};
+  std::vector<void*> mods{module_, pathModule_};
+  for (void* m : wfModules_) mods.push_back(m);
+  for (void* m : mods) {
+    if (!m) continue;
+    for (int k = 0; k < 3; ++k) {
+      hipDeviceptr_t var = 0;
+      size_t bytes = 0;
+      if (hipModuleGetGlobal(&var, &bytes, reinterpret_cast<hipModule_t>(m), names[k]) !=
+              hipSuccess ||
+          bytes != sizeof(uint64_t))
+        continue;
+      CU_OK(hipMemcpyHtoD(var, const_cast<uint64_t*>(&ptrs[k]), sizeof(uint64_t)),
+            "hipMemcpyHtoD(subd globals)");
+    }
+    hipDeviceptr_t var = 0;
+    size_t bytes = 0;
+    if (hipModuleGetGlobal(&var, &bytes, reinterpret_cast<hipModule_t>(m), "luSubdMeshCount") ==
+            hipSuccess &&
+        bytes == sizeof(int))
+      CU_OK(hipMemcpyHtoD(var, &subdMeshCount_, sizeof(int)), "hipMemcpyHtoD(subd count)");
+  }
+  return true;
+}
+
 bool HipRayTracer::trace(const float invViewProj[16], const float viewProj[16],
                           const float camPos[3],
                           const float lightDir[3], const float clearColor[3],
@@ -1437,6 +1520,45 @@ bool HipRayTracer::trace(const float invViewProj[16], const float viewProj[16],
     cam.pathLimits[1] = static_cast<float>(pathTrace->maxVolumeEvents);
     cam.pathLimits[2] = static_cast<float>(pathTrace->motionSegments);
     cam.pathLimits[3] = pathTrace->varianceThreshold;
+  }
+  if ((subdDirect_ || ribbonCurves_) && !writeSubdGlobals(err)) return false;
+  // Pixel-footprint clip tolerance for --subd-direct patches: half the angle
+  // between the rays through two horizontally adjacent pixels at the center.
+  if ((subdDirect_ || ribbonCurves_) && subdMeshCount_ > 0 && hipModuleGetGlobal) {
+    auto unproject = [&](float x, float y, float out[3]) {
+      const float* m = invViewProj;
+      float v[4];
+      for (int r = 0; r < 4; ++r) v[r] = m[r] * x + m[4 + r] * y + m[8 + r] * 0.5f + m[12 + r];
+      const float iw = std::fabs(v[3]) > 1e-30f ? 1.0f / v[3] : 1.0f;
+      for (int c = 0; c < 3; ++c) out[c] = v[c] * iw - camPos[c];
+      const float l = std::sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]);
+      for (int c = 0; c < 3; ++c) out[c] = l > 0.0f ? out[c] / l : 0.0f;
+    };
+    float d0[3], d1[3];
+    unproject(0.0f, 0.0f, d0);
+    unproject(2.0f / float(std::max(w, 1)), 0.0f, d1);
+    const float dx = d1[0] - d0[0], dy = d1[1] - d0[1], dz = d1[2] - d0[2];
+    float cone = 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (!(cone > 0.0f && cone < 1.0f)) cone = 0.0f;
+    {
+      for (void* m : {module_, pathModule_}) {
+        if (!m) continue;
+        hipDeviceptr_t var = 0;
+        size_t vb = 0;
+        if (hipModuleGetGlobal(&var, &vb, reinterpret_cast<hipModule_t>(m), "luSubdEpsCone") ==
+                hipSuccess && vb == sizeof(float))
+          CU_OK(hipMemcpyHtoD(var, &cone, sizeof(float)), "hipMemcpyHtoD(luSubdEpsCone)");
+      }
+      for (void* m : wfModules_) {
+        if (!m) continue;
+        hipDeviceptr_t var = 0;
+        size_t vb = 0;
+        if (hipModuleGetGlobal(&var, &vb, reinterpret_cast<hipModule_t>(m), "luSubdEpsCone") ==
+                hipSuccess && vb == sizeof(float))
+          CU_OK(hipMemcpyHtoD(var, &cone, sizeof(float)), "hipMemcpyHtoD(luSubdEpsCone)");
+      }
+      subdEpsCone_ = cone;
+    }
   }
   // LU_HW_BVH4 programs read the hardware box nodes from module globals.
   if (dHwBvh_ && hipModuleGetGlobal) {

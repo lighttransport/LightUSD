@@ -148,6 +148,13 @@ struct LoadOptions {
   int subdivisionLevel{0};
   bool subdivisionAuto{false};
   int subdivisionAutoMaxLevel{3};
+  // --subd-direct: catmullClark meshes keep their control cage and carry the
+  // limit surface as Bezier patches (DrawMeshCPU::subd) for the RT backends.
+  bool subdDirect{false};
+  int subdIsolation{4};
+  // --ribbon-curves: keep BasisCurves control data (DrawCurvesCPU ctrl*) so
+  // the ray tracers can trace them as analytic ribbons.
+  bool ribbonCurves{false};
   std::map<std::string, int> subdivisionPrimLevels;
   // Variant selection overrides: key = prim full path, value = map of
   // variantSet name -> variant name. Applied before composition so variant

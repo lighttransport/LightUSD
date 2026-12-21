@@ -82,6 +82,7 @@ struct MeshDesc {
   uint64_t geomPropValueAddr;
   uint     geomPropCount;
   uint     geomPropPad;
+  uint64_t subdAddr;      // --subd-direct word buffer (vk_subd.cc); 0 = none
 };
 
 // Per-TLAS-instance info, indexed by gl_InstanceID (full range).
@@ -1520,6 +1521,483 @@ uint selectedMaterial(MeshDesc md, int prim, bool frontFace) {
                                : md.matId;
 }
 
+// ---- --subd-direct: limit-surface patches (vk_subd.cc builds the data) -----
+// A subd mesh's BLAS holds one procedural AABB per leaf of its patchId BVH. An
+// AABB candidate runs the vendored Bezier-clipping kernel (lightrt
+// subd_kernel.glsl) in object space; the hit is then reported as a hit on the
+// cage triangle that holds its face parameter (prim + barycentrics), so
+// material, primvar and subset lookups stay triangle based. Position and
+// normal come from the patchId (subdSurface).
+layout(buffer_reference, scalar) readonly buffer SubdWords { uint w[]; };
+SubdWords g_subdBuf;
+uint g_subdPatchOff;
+uint g_subdWcpOff;
+float subd_patch_cp(uint pid, uint k) {
+  return uintBitsToFloat(g_subdBuf.w[g_subdPatchOff + pid * 48u + k]);
+}
+uint subd_patch_wcp(uint pid) {
+  if (g_subdWcpOff == 0u) return 0u;
+  return (g_subdBuf.w[g_subdWcpOff + (pid >> 2)] >> ((pid & 3u) * 8u)) & 0xFFu;
+}
+#include "../../../../src/external/lightrt/vk/shaders/subd_kernel.glsl"
+
+void subdBind(uint64_t addr) {
+  g_subdBuf = SubdWords(addr);
+  g_subdPatchOff = g_subdBuf.w[0];
+  g_subdWcpOff = g_subdBuf.w[3];
+}
+
+// Closest (or any) patchId hit among the refs of one leaf, object space.
+// One procedural AABB = one dyadic sub-rectangle of one patch (see
+// vk/vk_subd.cc). Crop the ray-space patch to the rectangle and clip it; the
+// transition-edge retry (subd_patch_intersect) applies only on rectangle edges
+// that lie on the patch boundary.
+// Pixel-footprint floor of the clip tolerance, set per pixel in main(): the
+// default world-space eps alone (1e-5 of the mesh diagonal) drives clipping
+// to its level limit long after a hit is sub-pixel accurate.
+float g_subdEps0 = 0.0, g_subdEpsCone = 0.0;
+bool subdLeafHit(uint64_t addr, uint leaf, vec3 org, vec3 dir, float tmin, float tmax,
+                 bool anyHit, out float outT, out vec2 outUv, out uint outPatch) {
+  outT = tmax; outUv = vec2(0.0); outPatch = 0xFFFFFFFFu;
+  subdBind(addr);
+  uint primOff = g_subdBuf.w[2];
+  uint pid = g_subdBuf.w[primOff + leaf * 2u];
+  uint code = g_subdBuf.w[primOff + leaf * 2u + 1u];
+  float su = 1.0 / float(1u << (code & 7u));
+  float sv = 1.0 / float(1u << ((code >> 10) & 7u));
+  float u0 = float((code >> 3) & 127u) * su;
+  float v0 = float((code >> 13) & 127u) * sv;
+  // Object-space tolerance; the pixel floor is in world units, so scale it by
+  // this instance's object/world ratio (|dir| for a unit world ray).
+  precise float len = sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
+  if (!(len > 0.0)) return false;
+  float eps0 = max(uintBitsToFloat(g_subdBuf.w[8]), g_subdEps0 * len);
+  float epsCone = max(uintBitsToFloat(g_subdBuf.w[9]), g_subdEpsCone);
+  precise float il = 1.0 / len;
+  precise vec3 d = vec3(dir.x * il, dir.y * il, dir.z * il);
+  vec3 mx, my;
+  subd_ray_frame(d, mx, my);
+  precise float zmin = tmin * len;
+  precise float zmax = tmax * len;
+  subd_prm prm;
+  float a = uintBitsToFloat(g_subdBuf.w[12]);
+  for (int c = 0; c < 3; ++c) a = abs(org[c]) > a ? abs(org[c]) : a;
+  precise float m = a * 1.9073486328125e-06;
+  prm.margin = m;
+  prm.uv_margin = uintBitsToFloat(g_subdBuf.w[10]);
+  prm.max_level = int(g_subdBuf.w[11]);
+  prm.any_hit = anyHit ? 1 : 0;
+  subd_to_ray_space(pid, org, mx, my, d);
+  prm.eps = subd_ref_eps(eps0, epsCone, zmin);
+  // Rectangle edges on the patch boundary carry the patch's transition bits
+  // (bit0 u=0, bit1 u=1, bit2 v=0, bit3 v=1).
+  uint onEdge = (u0 == 0.0 ? 1u : 0u) | (u0 + su == 1.0 ? 2u : 0u) |
+                (v0 == 0.0 ? 4u : 0u) | (v0 + sv == 1.0 ? 8u : 0u);
+  uint wcp = subd_patch_wcp(pid) & onEdge;
+  bool got = false;
+  subd_res r = subd_res(zmax, 0.0, 0.0, 0, 0u);
+  subd_crop_rp_to_src(u0, u0 + su, v0, v0 + sv);
+  if (subd_clip(zmin, zmax, prm, r)) {
+    zmax = r.t;
+    outUv = vec2(u0 + r.u * su, v0 + r.v * sv);
+    got = true;
+  }
+  if (!(got && anyHit) && (r.fail & wcp) != 0u) {
+    for (int q = 0; q < 4; ++q) {
+      float hu = su * 0.5, hv = sv * 0.5;
+      float qu = u0 + ((q & 2) != 0 ? hu : 0.0);
+      float qv = v0 + ((q & 1) != 0 ? hv : 0.0);
+      subd_crop_rp_to_src(qu, qu + hu, qv, qv + hv);
+      subd_res c = subd_res(zmax, 0.0, 0.0, 0, 0u);
+      if (subd_clip(zmin, zmax, prm, c)) {
+        zmax = c.t;
+        outUv = vec2(qu + c.u * hu, qv + c.v * hv);
+        got = true;
+        if (anyHit) break;
+      }
+    }
+  }
+  if (got) {
+    outPatch = pid;
+    precise float tw = zmax * il;
+    outT = tw;
+  }
+  return got;
+}
+
+// ---- --ribbon-curves: round quadratic ribbons --------------------------------
+// A word blob of kind 1 (subd_words.hh BuildRibbonWords): 11 floats per
+// segment (p0 p1 p2 r0 r1); AABB leaf k is segment k = proxy triangle k.
+// Ray-facing closest-point roots (LightRT tri_rfribbon_isect_one, root finder
+// unrolled for degree <= 3) seed a swept-sphere surface: Newton from each root
+// (local cylinder) and each end (sphere). Mirrors raytracer_kernel_src.txt
+// luRibbonHit.
+float ribPoly3(float c[4], float u) { return ((c[3] * u + c[2]) * u + c[1]) * u + c[0]; }
+float ribPolyD3(float c[4], float u) { return (3.0 * c[3] * u + 2.0 * c[2]) * u + c[1]; }
+int ribTrim(inout float c[4], int deg) {
+  while (deg > 0) {
+    float s = 0.0;
+    for (int j = 0; j < deg; ++j) s += abs(c[j]);
+    if (abs(c[deg]) > 1e-7 * max(1.0, s)) break;
+    --deg;
+  }
+  return deg;
+}
+int ribRoots2(float c[4], int deg, inout float roots[3]) {
+  if (deg <= 0) return 0;
+  if (deg == 1) {
+    if (c[1] == 0.0) return 0;
+    float x = -c[0] / c[1];
+    if (!(x >= 0.0 && x <= 1.0)) return 0;
+    roots[0] = x;
+    return 1;
+  }
+  float disc = c[1] * c[1] - 4.0 * c[2] * c[0];
+  if (!(disc >= 0.0)) return 0;
+  float sq = sqrt(disc);
+  float q = -0.5 * (c[1] + (c[1] < 0.0 ? -sq : sq));
+  float r0, r1;
+  if (q != 0.0) { r0 = q / c[2]; r1 = c[0] / q; } else { r0 = -c[1] / (2.0 * c[2]); r1 = r0; }
+  if (r0 > r1) { float tm = r0; r0 = r1; r1 = tm; }
+  int n = 0;
+  if (r0 >= 0.0 && r0 <= 1.0) roots[n++] = r0;
+  if (r1 >= 0.0 && r1 <= 1.0 && (n == 0 || r1 - roots[n - 1] > 1e-6)) roots[n++] = r1;
+  return n;
+}
+int ribRoots3(float cin[4], inout float roots[3]) {
+  float c[4] = cin;
+  int deg = ribTrim(c, 3);
+  if (deg <= 2) return ribRoots2(c, deg, roots);
+  float dc[4] = float[4](c[1], 2.0 * c[2], 3.0 * c[3], 0.0);
+  int dd = ribTrim(dc, 2);
+  float crit[3];
+  int ncrit = ribRoots2(dc, dd, crit);
+  float scl = 1.0;
+  for (int j = 0; j <= 3; ++j) scl = max(scl, abs(c[j]));
+  int n = 0;
+  float a = 0.0;
+  for (int i = 0; i <= ncrit; ++i) {
+    float b = (i == ncrit) ? 1.0 : crit[i];
+    if (!(b > a)) continue;
+    float fa = ribPoly3(c, a), fb = ribPoly3(c, b);
+    if (fa == 0.0) {
+      if (n < 3) roots[n++] = a;
+    } else if (fa * fb <= 0.0) {
+      float lo = a, hi = b, x = 0.5 * (a + b);
+      for (int it = 0; it < 16; ++it) {
+        float f = ribPoly3(c, x), df = ribPolyD3(c, x);
+        if (abs(f) <= 1e-6 * scl) break;
+        if ((f < 0.0) == (fa < 0.0)) lo = x; else hi = x;
+        float xn = 0.0;
+        if (df != 0.0) xn = x - f / df;
+        if (!(xn > lo && xn < hi)) xn = 0.5 * (lo + hi);
+        x = xn;
+        if (hi - lo <= 1e-6) { x = 0.5 * (lo + hi); break; }
+      }
+      if (n < 3) roots[n++] = x;
+    }
+    if (i == ncrit && fb == 0.0 && n < 3) roots[n++] = b;
+    a = b;
+    if (n >= 3) break;
+  }
+  for (int i = 1; i < n; ++i) {
+    float k = roots[i];
+    int j = i - 1;
+    while (j >= 0 && roots[j] > k) { roots[j + 1] = roots[j]; --j; }
+    roots[j + 1] = k;
+  }
+  int m = 0;
+  for (int i = 0; i < n; ++i) {
+    if (m > 0 && roots[i] - roots[m - 1] <= 1e-6) continue;
+    roots[m++] = roots[i];
+  }
+  return m;
+}
+float ribF(uint i) { return uintBitsToFloat(g_subdBuf.w[i]); }
+// Segment `seg` of the bound blob; object-space ray (dir need not be unit,
+// t in units of dir). Returns the hit t (else -1) with the object-space hit
+// point and unit normal.
+float ribbonHit(uint seg, vec3 org, vec3 dir, float tmin, float tmax,
+                out vec3 hitP, out vec3 hitN) {
+  hitP = vec3(0.0); hitN = vec3(0.0, 0.0, 1.0);
+  uint so = g_subdBuf.w[0] + seg * 11u;
+  vec3 p0 = vec3(ribF(so), ribF(so + 1u), ribF(so + 2u));
+  vec3 p1 = vec3(ribF(so + 3u), ribF(so + 4u), ribF(so + 5u));
+  vec3 p2 = vec3(ribF(so + 6u), ribF(so + 7u), ribF(so + 8u));
+  float r0 = ribF(so + 9u), r1 = ribF(so + 10u);
+  float dd = dot(dir, dir);
+  float dlen = sqrt(dd);
+  if (!(dlen > 1e-20)) return -1.0;
+  vec3 D = dir / dlen;
+  vec3 ax = abs(D.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+  vec3 e1 = cross(D, ax);
+  float el = length(e1);
+  if (!(el > 1e-20)) return -1.0;
+  e1 /= el;
+  vec3 e2 = cross(D, e1);
+  vec3 c0 = p0, c1 = 2.0 * (p1 - p0), c2 = p0 - 2.0 * p1 + p2;
+  vec3 pm = 0.25 * p0 + 0.5 * p1 + 0.25 * p2;
+  float tref = dot(pm - org, dir) / dd;
+  if (!(tref > 0.0)) tref = 0.0;
+  vec3 O = org + tref * dir;
+  vec3 m0 = c0 - O;
+  float a0x = dot(m0, e1), a0y = dot(m0, e2);
+  float a1x = dot(c1, e1), a1y = dot(c1, e2);
+  float a2x = dot(c2, e1), a2y = dot(c2, e2);
+  float g[4];
+  g[0] = a0x * a1x + a0y * a1y;
+  g[1] = 2.0 * (a0x * a2x + a0y * a2y) + a1x * a1x + a1y * a1y;
+  g[2] = 3.0 * (a1x * a2x + a1y * a2y);
+  g[3] = 2.0 * (a2x * a2x + a2y * a2y);
+  float gb0 = g[0], gb1 = g[0] + g[1] / 3.0, gb2 = g[0] + 2.0 * g[1] / 3.0 + g[2] / 3.0,
+        gb3 = g[0] + g[1] + g[2] + g[3];
+  bool noRoot = (gb0 > 0.0 && gb1 > 0.0 && gb2 > 0.0 && gb3 > 0.0) ||
+                (gb0 < 0.0 && gb1 < 0.0 && gb2 < 0.0 && gb3 < 0.0);
+  float roots[3];
+  int nr = noRoot ? 0 : ribRoots3(g, roots);
+  bool hit = false;
+  float bt = tmax;
+  for (int i = 0; i < nr + 2; ++i) {
+    bool cap = i >= nr;
+    float u = cap ? float(i - nr) : roots[i];
+    float x0 = a0x + a1x * u + a2x * u * u, x1 = a0y + a1y * u + a2y * u * u;
+    float r = r0 + u * (r1 - r0);
+    if (!(r > 0.0)) continue;
+    float x2 = x0 * x0 + x1 * x1;
+    if (!(x2 <= r * r)) continue;
+    float h = sqrt(max(0.0, r * r - x2));
+    vec3 C = c0 + c1 * u + c2 * (u * u);
+    float sc = dot(C - O, D);
+    float s0 = sc - h, w0 = u;
+    vec3 fallCtr = C;
+    bool fallOk = cap;
+    if (!cap) {
+      vec3 Cp = c1 + 2.0 * c2 * u;
+      float cl = length(Cp);
+      if (!(cl > 1e-20)) continue;
+      vec3 T = Cp / cl;
+      float ct = dot(T, D), st = sqrt(max(0.0, 1.0 - ct * ct));
+      if (st > 1e-3) {
+        s0 = sc - h / st;
+        float axo = dot(O + D * s0 - C, T);
+        w0 = u + axo / cl;
+        fallCtr = C + T * axo;
+        fallOk = w0 >= 0.0 && w0 <= 1.0;
+      }
+    }
+    float sN = s0, wN = clamp(w0, 0.0, 1.0);
+    for (int it = 0; it < 4; ++it) {
+      vec3 Pw = O + D * sN;
+      vec3 Cw = c0 + c1 * wN + c2 * (wN * wN);
+      vec3 C1 = c1 + 2.0 * c2 * wN;
+      vec3 e = Pw - Cw;
+      float rw = r0 + wN * (r1 - r0), dr = r1 - r0;
+      float f1 = dot(e, e) - rw * rw, f2 = dot(e, C1);
+      float j11 = 2.0 * dot(e, D), j12 = -2.0 * dot(e, C1) - 2.0 * rw * dr;
+      float j21 = dot(D, C1), j22 = -dot(C1, C1) + dot(e, 2.0 * c2);
+      float det = j11 * j22 - j12 * j21;
+      if (!(abs(det) > 1e-30)) break;
+      sN -= (f1 * j22 - j12 * f2) / det;
+      wN -= (j11 * f2 - j21 * f1) / det;
+    }
+    float depth = 0.0;
+    vec3 ctr = vec3(0.0);
+    bool ok = false;
+    if (wN >= 0.0 && wN <= 1.0) {
+      vec3 Cw = c0 + c1 * wN + c2 * (wN * wN);
+      vec3 e = O + D * sN - Cw;
+      float rw = r0 + wN * (r1 - r0);
+      if (abs(length(e) - rw) <= 1e-3 * rw && dot(e, D) <= 0.0) {
+        depth = sc - sN; ctr = Cw; ok = true;
+      }
+    }
+    if (!ok) {
+      if (!fallOk) continue;
+      depth = sc - s0; ctr = fallCtr;
+    }
+    float t = tref + (sc - depth) / dlen;
+    if (!(t >= tmin && t < bt)) continue;
+    // A ray leaving this capsule piece (shadow / bounce rays) does not hit it
+    // again: the pieces of a chain overlap slightly at joints.
+    vec3 q = org - ctr;
+    if (dot(q, q) <= 1.0004 * r * r) continue;
+    vec3 P = O + D * (sc - depth);
+    bt = t; hitP = P; hitN = P - ctr; hit = true;
+  }
+  if (!hit) return -1.0;
+  hitN = normalize(hitN);
+  return bt;
+}
+
+vec2 subdCornerPos(uint slot, uint n, bool quad) {
+  if (quad) {
+    return slot == 0u ? vec2(0.0, 0.0) : slot == 1u ? vec2(1.0, 0.0)
+         : slot == 2u ? vec2(1.0, 1.0) : vec2(0.0, 1.0);
+  }
+  float ang = 6.283185307179586 * float(slot) / float(max(n, 1u));
+  return vec2(cos(ang), sin(ang));
+}
+
+// Patch (u,v) -> cage triangle + barycentrics (bc.x = weight of vertex 1).
+void subdCageHit(uint patchId, vec2 uv, out int prim, out vec2 bc) {
+  uint rec = g_subdBuf.w[4] + patchId * 8u;
+  uint face = g_subdBuf.w[rec];
+  uint sub = g_subdBuf.w[rec + 1u] & 0xFFFFu;
+  uint n = g_subdBuf.w[rec + 1u] >> 16;
+  vec2 o = vec2(uintBitsToFloat(g_subdBuf.w[rec + 2u]), uintBitsToFloat(g_subdBuf.w[rec + 3u]));
+  vec2 du = vec2(uintBitsToFloat(g_subdBuf.w[rec + 4u]), uintBitsToFloat(g_subdBuf.w[rec + 5u]));
+  vec2 dv = vec2(uintBitsToFloat(g_subdBuf.w[rec + 6u]), uintBitsToFloat(g_subdBuf.w[rec + 7u]));
+  vec2 st = clamp(o + uv.x * du + uv.y * dv, vec2(0.0), vec2(1.0));
+  bool quad = sub == 0xFFFFu && n == 4u;
+  vec2 q = st;
+  if (!quad && n >= 3u) {
+    // Sub-quad j of an n-gon: corners v_j, mid(e_j), centroid, mid(e_{j-1}),
+    // placed in a regular n-gon (linear-in-face primvars).
+    uint j = sub % n, jn = (j + 1u) % n, jp = (j + n - 1u) % n;
+    float s = st.x, t = st.y;
+    float wa = (1.0 - s) * (1.0 - t), wb = s * (1.0 - t), wc = s * t, wd = (1.0 - s) * t;
+    q = subdCornerPos(j, n, false) * (wa + 0.5 * wb + 0.5 * wd) +
+        subdCornerPos(jn, n, false) * (0.5 * wb) + subdCornerPos(jp, n, false) * (0.5 * wd);
+    vec2 cen = vec2(0.0);
+    for (uint i = 0u; i < n; ++i) cen += subdCornerPos(i, n, false);
+    q += cen * (wc / float(n));
+  }
+  uint fs = g_subdBuf.w[5];
+  uint t0 = g_subdBuf.w[fs + face], t1 = g_subdBuf.w[fs + face + 1u];
+  uint ftris = g_subdBuf.w[6], slots0 = g_subdBuf.w[7];
+  float best = -1.0e30;
+  prim = 0;
+  bc = vec2(0.0);
+  for (uint k = t0; k < t1 && k < t0 + 64u; ++k) {
+    uint tri = g_subdBuf.w[ftris + k];
+    uint sl = g_subdBuf.w[slots0 + tri];
+    uint s0 = sl & 0xFFu, s1 = (sl >> 8) & 0xFFu, s2 = (sl >> 16) & 0xFFu;
+    if (s0 == 0xFFu || s1 == 0xFFu || s2 == 0xFFu) continue;
+    vec2 a = subdCornerPos(s0, n, quad), b = subdCornerPos(s1, n, quad),
+         c = subdCornerPos(s2, n, quad);
+    float det = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+    if (abs(det) < 1.0e-12) continue;
+    float l1 = ((q.x - a.x) * (c.y - a.y) - (c.x - a.x) * (q.y - a.y)) / det;
+    float l2 = ((b.x - a.x) * (q.y - a.y) - (q.x - a.x) * (b.y - a.y)) / det;
+    float mn = min(min(l1, l2), 1.0 - l1 - l2);
+    if (mn > best) {
+      best = mn;
+      prim = int(tri);
+      l1 = clamp(l1, 0.0, 1.0);
+      bc = vec2(l1, clamp(l2, 0.0, 1.0 - l1));
+    }
+  }
+}
+
+// AABB candidate of a subd mesh -> cage hit. tmax: the current committed t
+// (or the ray tmax). The caller applies its usual acceptance tests to the
+// returned (iid, prim, bc, front) and then generates the intersection at t.
+// patchId kRibbonPatch: a --ribbon-curves segment (rp/rn: object-space hit
+// point and normal; prim = the segment's proxy triangle).
+const uint kRibbonPatch = 0xFFFFFFFEu;
+struct SubdCand {
+  uint iid; int prim; vec2 bc; bool front; float t; uint patchId; vec2 uv;
+  vec3 rp; vec3 rn;
+};
+bool subdCandidate(uint iid, uint leaf, vec3 org, vec3 dir, float tmin, float tmax,
+                   bool anyHit, out SubdCand sc) {
+  sc.iid = iid; sc.prim = 0; sc.bc = vec2(0.0); sc.front = true; sc.t = tmax;
+  sc.patchId = 0xFFFFFFFFu; sc.uv = vec2(0.0); sc.rp = vec3(0.0); sc.rn = vec3(0.0, 0.0, 1.0);
+  MeshDesc md = meshes[insts[iid].meshId];
+  if (md.subdAddr == 0ul) return false;
+  subdBind(md.subdAddr);
+  if (g_subdBuf.w[19] == 1u) {  // --ribbon-curves segment
+    uint seg = g_subdBuf.w[g_subdBuf.w[2] + leaf * 2u];
+    float t = ribbonHit(seg, org, dir, tmin, tmax, sc.rp, sc.rn);
+    if (!(t > 0.0)) return false;
+    sc.t = t; sc.prim = int(seg); sc.bc = vec2(1.0 / 3.0); sc.front = true;
+    sc.patchId = kRibbonPatch;
+    return true;
+  }
+  if (!subdLeafHit(md.subdAddr, leaf, org, dir, tmin, tmax, anyHit, sc.t, sc.uv, sc.patchId))
+    return false;
+  subdCageHit(sc.patchId, sc.uv, sc.prim, sc.bc);
+  // Facing as for the cage triangle: hardware ray tracing treats a triangle
+  // as front facing when it appears clockwise from the ray origin.
+  Verts vb = Verts(md.vtxAddr);
+  Idx ib = Idx(md.idxAddr);
+  vec3 p0 = fetchPos(vb, ib.i[uint(sc.prim) * 3u]);
+  vec3 p1 = fetchPos(vb, ib.i[uint(sc.prim) * 3u + 1u]);
+  vec3 p2 = fetchPos(vb, ib.i[uint(sc.prim) * 3u + 2u]);
+  sc.front = dot(cross(p1 - p0, p2 - p0), dir) > 0.0;
+  return true;
+}
+
+// The surface of the most recent committed subd hit (traceAcceptedPrimary),
+// matched by (iid, prim): object-space position and patchId normal.
+bool g_subdHitValid = false;
+uint g_subdHitIid = 0u;
+int g_subdHitPrim = -1;
+uint g_subdHitPatch = 0u;
+vec2 g_subdHitUv = vec2(0.0);
+vec3 g_ribHitP = vec3(0.0), g_ribHitN = vec3(0.0, 0.0, 1.0);
+void subdNoteHit(bool valid, SubdCand sc) {
+  g_subdHitValid = valid;
+  g_subdHitIid = sc.iid;
+  g_subdHitPrim = sc.prim;
+  g_subdHitPatch = sc.patchId;
+  g_subdHitUv = sc.uv;
+  g_ribHitP = sc.rp;
+  g_ribHitN = sc.rn;
+}
+void subdEvalPatch(uint patchId, vec2 uv, out vec3 P, out vec3 Pu, out vec3 Pv) {
+  float u = uv.x, v = uv.y;
+  float bu[4], du[4], bv[4], dv[4];
+  float iu = 1.0 - u, iv = 1.0 - v;
+  bu[0] = iu * iu * iu; bu[1] = 3.0 * u * iu * iu; bu[2] = 3.0 * u * u * iu; bu[3] = u * u * u;
+  bv[0] = iv * iv * iv; bv[1] = 3.0 * v * iv * iv; bv[2] = 3.0 * v * v * iv; bv[3] = v * v * v;
+  du[0] = -3.0 * iu * iu; du[1] = 3.0 * iu * iu - 6.0 * u * iu;
+  du[2] = 6.0 * u * iu - 3.0 * u * u; du[3] = 3.0 * u * u;
+  dv[0] = -3.0 * iv * iv; dv[1] = 3.0 * iv * iv - 6.0 * v * iv;
+  dv[2] = 6.0 * v * iv - 3.0 * v * v; dv[3] = 3.0 * v * v;
+  P = vec3(0.0); Pu = vec3(0.0); Pv = vec3(0.0);
+  for (uint j = 0u; j < 4u; ++j) {
+    for (uint i = 0u; i < 4u; ++i) {
+      uint k = (4u * j + i) * 3u;
+      vec3 c = vec3(subd_patch_cp(patchId, k), subd_patch_cp(patchId, k + 1u),
+                    subd_patch_cp(patchId, k + 2u));
+      P += c * (bu[i] * bv[j]);
+      Pu += c * (du[i] * bv[j]);
+      Pv += c * (bu[i] * dv[j]);
+    }
+  }
+}
+
+// The recorded hit is a --ribbon-curves segment: its normal is the surface's
+// own (outward), not to be oriented like the proxy triangle.
+bool subdHitIsRibbon() { return g_subdHitValid && g_subdHitPatch == kRibbonPatch; }
+bool subdSurface(uint iid, int prim, out vec3 pObj, out vec3 nObj) {
+  pObj = vec3(0.0); nObj = vec3(0.0, 0.0, 1.0);
+  if (!g_subdHitValid || g_subdHitIid != iid || g_subdHitPrim != prim) return false;
+  if (g_subdHitPatch == kRibbonPatch) {
+    pObj = g_ribHitP;
+    nObj = g_ribHitN;
+    return true;
+  }
+  MeshDesc md = meshes[insts[iid].meshId];
+  if (md.subdAddr == 0ul) return false;
+  subdBind(md.subdAddr);
+  vec3 P, Pu, Pv;
+  subdEvalPatch(g_subdHitPatch, g_subdHitUv, P, Pu, Pv);
+  vec3 n = cross(Pu, Pv);
+  if (!(dot(n, n) > 1.0e-30)) {
+    // Degenerate tangent at a patchId corner: take the normal just inside.
+    vec3 P2, Pu2, Pv2;
+    subdEvalPatch(g_subdHitPatch, clamp(g_subdHitUv, vec2(1.0e-3), vec2(1.0 - 1.0e-3)),
+                  P2, Pu2, Pv2);
+    n = cross(Pu2, Pv2);
+    if (!(dot(n, n) > 1.0e-30)) n = vec3(0.0, 0.0, 1.0);
+  }
+  pObj = P;
+  nObj = normalize(n);
+  return true;
+}
+
 bool materialAllowsHit(uint iid, int prim, vec2 bc, bool frontFace) {
   InstInfo ii = insts[iid];
   MeshDesc md = meshes[ii.meshId];
@@ -1647,12 +2125,33 @@ bool traceAcceptedPrimary(vec3 o, vec3 d, float minT, float maxT,
                           out float outT) {
   bool found = false;
   float best = maxT;
+  SubdCand bestSubd;
+  bool bestIsSubd = false;
   for (uint ti = 0u; ti < tlasChunkCount(); ++ti) {
     rayQueryEXT rq;
     rayQueryInitializeEXT(rq, TLAS[ti], 0u, 0xFF, o, minT, d, best);
+    SubdCand rqLast;
     while (rayQueryProceedEXT(rq)) {
-      if (rayQueryGetIntersectionTypeEXT(rq, false) !=
-          gl_RayQueryCandidateIntersectionTriangleEXT) continue;
+      uint ctype = rayQueryGetIntersectionTypeEXT(rq, false);
+      if (ctype == gl_RayQueryCandidateIntersectionAABBEXT) {
+        // --subd-direct patch leaf
+        SubdCand sc;
+        if (subdCandidate(globalInstanceId(ti, rayQueryGetIntersectionInstanceIdEXT(rq, false)),
+                          uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, false)),
+                          rayQueryGetIntersectionObjectRayOriginEXT(rq, false),
+                          rayQueryGetIntersectionObjectRayDirectionEXT(rq, false),
+                          rayQueryGetRayTMinEXT(rq),
+                          rayQueryGetIntersectionTypeEXT(rq, true) !=
+                                  gl_RayQueryCommittedIntersectionNoneEXT
+                              ? rayQueryGetIntersectionTEXT(rq, true) : best,
+                          false, sc) &&
+            materialAllowsHit(sc.iid, sc.prim, sc.bc, sc.front)) {
+          rayQueryGenerateIntersectionEXT(rq, sc.t);
+          rqLast = sc;
+        }
+        continue;
+      }
+      if (ctype != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
       uint iid = globalInstanceId(
           ti, rayQueryGetIntersectionInstanceIdEXT(rq, false));
       int prim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
@@ -1661,20 +2160,32 @@ bool traceAcceptedPrimary(vec3 o, vec3 d, float minT, float maxT,
       if (materialAllowsHit(iid, prim, bc, front))
         rayQueryConfirmIntersectionEXT(rq);
     }
-    if (rayQueryGetIntersectionTypeEXT(rq, true) !=
-        gl_RayQueryCommittedIntersectionTriangleEXT) continue;
+    uint ctype = rayQueryGetIntersectionTypeEXT(rq, true);
+    if (ctype == gl_RayQueryCommittedIntersectionNoneEXT) continue;
     float t = rayQueryGetIntersectionTEXT(rq, true);
     if (t >= best) continue;
     best = t;
     found = true;
-    outIid = globalInstanceId(
-        ti, rayQueryGetIntersectionInstanceIdEXT(rq, true));
-    outPrim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
-    outBc = rayQueryGetIntersectionBarycentricsEXT(rq, true);
-    outFront = rayQueryGetIntersectionFrontFaceEXT(rq, true);
+    if (ctype == gl_RayQueryCommittedIntersectionGeneratedEXT) {
+      outIid = rqLast.iid;
+      outPrim = rqLast.prim;
+      outBc = rqLast.bc;
+      outFront = rqLast.front;
+      bestSubd = rqLast;
+      bestIsSubd = true;
+    } else {
+      outIid = globalInstanceId(
+          ti, rayQueryGetIntersectionInstanceIdEXT(rq, true));
+      outPrim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
+      outBc = rayQueryGetIntersectionBarycentricsEXT(rq, true);
+      outFront = rayQueryGetIntersectionFrontFaceEXT(rq, true);
+      bestIsSubd = false;
+    }
     outO2w = rayQueryGetIntersectionObjectToWorldEXT(rq, true);
     outT = t;
   }
+  // Shading of this hit takes position and normal from the patch.
+  subdNoteHit(found && bestIsSubd, bestSubd);
   return found;
 }
 
@@ -1938,6 +2449,15 @@ vec3 primaryLayerRefractedColor(uint iid, int prim, vec2 bc, bool front,
     vec3 geometricN = normalize(cross(p1 - p0, p2 - p0));
     vec3 smoothObj = fetchNrm(vb, i0) * w0 + fetchNrm(vb, i1) * currentBc.x +
                      fetchNrm(vb, i2) * currentBc.y;
+    {
+      vec3 subdP, subdN;  // --subd-direct: the limit surface
+      if (subdSurface(currentIid, currentPrim, subdP, subdN)) {
+        hit = currentO2w * vec4(subdP, 1.0);
+        smoothObj = subdN;
+        vec3 gw = normalize(mat3(currentO2w) * subdN);
+        geometricN = (subdHitIsRibbon() || dot(gw, geometricN) >= 0.0) ? gw : -gw;
+      }
+    }
     vec3 smoothWorld = mat3(currentO2w) * smoothObj;
     vec3 N = dot(smoothWorld, smoothWorld) > 1.0e-8
                  ? normalize(smoothWorld) : geometricN;
@@ -2129,8 +2649,18 @@ void resolvePtSurface(uint iid, int prim, vec2 bc, bool front, mat4x3 o2w,
   vec3 p2 = o2w * vec4(fetchPos(vb, i2), 1.0);
   s.p = p0 * w0 + p1 * bc.x + p2 * bc.y;
   vec3 geometricNormal = normalize(cross(p1 - p0, p2 - p0));
+  vec3 subdP, subdN;
+  bool subdHit = subdSurface(iid, prim, subdP, subdN);
+  if (subdHit) {
+    // --subd-direct: the limit surface, oriented like the cage triangle.
+    s.p = o2w * vec4(subdP, 1.0);
+    mat3 nm = isInstanced(ii) ? instanceNormalMatrix(o2w)
+                              : mat3(md.nrm0.xyz, md.nrm1.xyz, md.nrm2.xyz);
+    vec3 nw = normalize(nm * subdN);
+    geometricNormal = (subdHitIsRibbon() || dot(nw, geometricNormal) >= 0.0) ? nw : -nw;
+  }
   s.ng = dot(geometricNormal, viewDir) >= 0.0 ? geometricNormal : -geometricNormal;
-  if ((md.geometricNormal & 1u) != 0u) s.n = geometricNormal;
+  if (subdHit || (md.geometricNormal & 1u) != 0u) s.n = geometricNormal;
   else {
     vec3 nObj = fetchNrm(vb, i0) * w0 + fetchNrm(vb, i1) * bc.x +
                 fetchNrm(vb, i2) * bc.y;
@@ -3439,6 +3969,17 @@ void main() {
   vec3 farW  = farH.xyz / farH.w;
   vec3 origin = nearW;
   vec3 dir = normalize(farW - nearW);
+  {
+    // --subd-direct clip tolerance: half a pixel's footprint (angle for a
+    // perspective camera, near-plane width for an orthographic one).
+    vec2 ndc1 = ndc + vec2(2.0 / float(size.x), 0.0);
+    vec4 nearH1 = pc.invViewProj * vec4(ndc1, 0.0, 1.0);
+    vec4 farH1 = pc.invViewProj * vec4(ndc1, 1.0, 1.0);
+    vec3 nearW1 = nearH1.xyz / nearH1.w;
+    vec3 dir1 = normalize(farH1.xyz / farH1.w - nearW1);
+    g_subdEps0 = 0.5 * length(nearW1 - nearW);
+    g_subdEpsCone = 0.5 * length(dir1 - dir);
+  }
   if (pc.lens.z > 0.5) {
     vec3 eye = pc.camPos.xyz;
     vec3 right = normalize(
@@ -3595,20 +4136,32 @@ void main() {
             rayQueryInitializeEXT(sq, TLAS[ti],
                                   gl_RayFlagsTerminateOnFirstHitEXT, 0xFF,
                                   p.center + N * 1.0e-3, 1.0e-3, L, 1.0e30);
+            SubdCand sqLast;
             while (rayQueryProceedEXT(sq)) {
-              if (rayQueryGetIntersectionTypeEXT(sq, false) ==
-                  gl_RayQueryCandidateIntersectionTriangleEXT) {
-                uint si = globalInstanceId(
-                    ti, rayQueryGetIntersectionInstanceIdEXT(sq, false));
-                int sp = rayQueryGetIntersectionPrimitiveIndexEXT(sq, false);
-                vec2 sb = rayQueryGetIntersectionBarycentricsEXT(sq, false);
-                bool sf = rayQueryGetIntersectionFrontFaceEXT(sq, false);
+              SubdCand sqSc;
+              bool sqSd = rayQueryGetIntersectionTypeEXT(sq, false) ==
+                      gl_RayQueryCandidateIntersectionAABBEXT &&
+                  subdCandidate(globalInstanceId(ti, rayQueryGetIntersectionInstanceIdEXT(sq, false)),
+                                uint(rayQueryGetIntersectionPrimitiveIndexEXT(sq, false)),
+                                rayQueryGetIntersectionObjectRayOriginEXT(sq, false),
+                                rayQueryGetIntersectionObjectRayDirectionEXT(sq, false),
+                                rayQueryGetRayTMinEXT(sq),
+                                rayQueryGetIntersectionTypeEXT(sq, true) !=
+                                        gl_RayQueryCommittedIntersectionNoneEXT
+                                    ? rayQueryGetIntersectionTEXT(sq, true) : (1.0e30),
+                                true, sqSc);
+              if (sqSd || rayQueryGetIntersectionTypeEXT(sq, false) ==
+                      gl_RayQueryCandidateIntersectionTriangleEXT) {
+                uint si = (sqSd ? sqSc.iid : globalInstanceId(ti, rayQueryGetIntersectionInstanceIdEXT(sq, false)));
+                int sp = (sqSd ? sqSc.prim : rayQueryGetIntersectionPrimitiveIndexEXT(sq, false));
+                vec2 sb = (sqSd ? sqSc.bc : rayQueryGetIntersectionBarycentricsEXT(sq, false));
+                bool sf = (sqSd ? sqSc.front : rayQueryGetIntersectionFrontFaceEXT(sq, false));
                 if (materialAllowsHit(si, sp, sb, sf))
-                  rayQueryConfirmIntersectionEXT(sq);
+                  { if (sqSd) { rayQueryGenerateIntersectionEXT(sq, sqSc.t); sqLast = sqSc; } else rayQueryConfirmIntersectionEXT(sq); }
               }
             }
-            if (rayQueryGetIntersectionTypeEXT(sq, true) ==
-                gl_RayQueryCommittedIntersectionTriangleEXT)
+            if (rayQueryGetIntersectionTypeEXT(sq, true) !=
+                gl_RayQueryCommittedIntersectionNoneEXT)
               shadow = 0.0;
           }
         }
@@ -3662,6 +4215,15 @@ void main() {
                     ? instanceNormalMatrix(o2w)
                     : mat3(md.nrm0.xyz, md.nrm1.xyz, md.nrm2.xyz);
       N = normalize(nm * nObj);
+    }
+    // --subd-direct: limit-surface normal, oriented like the cage triangle.
+    vec3 subdP, subdN;
+    bool subdHit = subdSurface(iid, prim, subdP, subdN);
+    if (subdHit) {
+      mat3 nm = isInstanced(ii) ? instanceNormalMatrix(o2w)
+                                : mat3(md.nrm0.xyz, md.nrm1.xyz, md.nrm2.xyz);
+      vec3 nw = normalize(nm * subdN);
+      N = (subdHitIsRibbon() || dot(nw, cross(wp1 - wp0, wp2 - wp0)) >= 0.0) ? nw : -nw;
     }
     // Two-sided shading for the geometric-normal + instanced paths: face the normal
     // toward the ray so inward-wound / back-facing triangles still light correctly
@@ -3963,23 +4525,35 @@ void main() {
             rayQueryInitializeEXT(sq, TLAS[ti],
                                   gl_RayFlagsTerminateOnFirstHitEXT, 0xFF,
                                   hit + N * 1.0e-3, 1.0e-3, L, 1.0e30);
+            SubdCand sqLast;
             while (rayQueryProceedEXT(sq)) {
-              if (rayQueryGetIntersectionTypeEXT(sq, false) ==
-                  gl_RayQueryCandidateIntersectionTriangleEXT) {
-                uint si = globalInstanceId(ti,
-                    rayQueryGetIntersectionInstanceIdEXT(sq, false));
-                int sp = rayQueryGetIntersectionPrimitiveIndexEXT(sq, false);
-                vec2 sb = rayQueryGetIntersectionBarycentricsEXT(sq, false);
-                bool sf = rayQueryGetIntersectionFrontFaceEXT(sq, false);
+              SubdCand sqSc;
+              bool sqSd = rayQueryGetIntersectionTypeEXT(sq, false) ==
+                      gl_RayQueryCandidateIntersectionAABBEXT &&
+                  subdCandidate(globalInstanceId(ti, rayQueryGetIntersectionInstanceIdEXT(sq, false)),
+                                uint(rayQueryGetIntersectionPrimitiveIndexEXT(sq, false)),
+                                rayQueryGetIntersectionObjectRayOriginEXT(sq, false),
+                                rayQueryGetIntersectionObjectRayDirectionEXT(sq, false),
+                                rayQueryGetRayTMinEXT(sq),
+                                rayQueryGetIntersectionTypeEXT(sq, true) !=
+                                        gl_RayQueryCommittedIntersectionNoneEXT
+                                    ? rayQueryGetIntersectionTEXT(sq, true) : (1.0e30),
+                                true, sqSc);
+              if (sqSd || rayQueryGetIntersectionTypeEXT(sq, false) ==
+                      gl_RayQueryCandidateIntersectionTriangleEXT) {
+                uint si = (sqSd ? sqSc.iid : globalInstanceId(ti, rayQueryGetIntersectionInstanceIdEXT(sq, false)));
+                int sp = (sqSd ? sqSc.prim : rayQueryGetIntersectionPrimitiveIndexEXT(sq, false));
+                vec2 sb = (sqSd ? sqSc.bc : rayQueryGetIntersectionBarycentricsEXT(sq, false));
+                bool sf = (sqSd ? sqSc.front : rayQueryGetIntersectionFrontFaceEXT(sq, false));
                 if (li >= 32u ||
                     (insts[si].shadowLightMask & (1u << li)) != 0u) {
                   if (materialAllowsHit(si, sp, sb, sf))
-                    rayQueryConfirmIntersectionEXT(sq);
+                    { if (sqSd) { rayQueryGenerateIntersectionEXT(sq, sqSc.t); sqLast = sqSc; } else rayQueryConfirmIntersectionEXT(sq); }
                 }
               }
             }
-            if (rayQueryGetIntersectionTypeEXT(sq, true) ==
-                gl_RayQueryCommittedIntersectionTriangleEXT) shadow = 0.0;
+            if (rayQueryGetIntersectionTypeEXT(sq, true) !=
+                gl_RayQueryCommittedIntersectionNoneEXT) shadow = 0.0;
           }
           if (shadow > 0.0)
             shadow *= gsShadow(hit + N * 1.0e-3, L,
@@ -4629,32 +5203,52 @@ void main() {
             rayQueryInitializeEXT(sq, TLAS[ti],
                                   gl_RayFlagsTerminateOnFirstHitEXT, 0xFF,
                                   shadowOrigin, shadowCursor, L, bestT);
+            SubdCand sqLast;
             while (rayQueryProceedEXT(sq)) {
-              if (rayQueryGetIntersectionTypeEXT(sq, false) ==
-                  gl_RayQueryCandidateIntersectionTriangleEXT) {
-                uint ci = globalInstanceId(
-                    ti, rayQueryGetIntersectionInstanceIdEXT(sq, false));
-                int cp = rayQueryGetIntersectionPrimitiveIndexEXT(sq, false);
-                vec2 cb = rayQueryGetIntersectionBarycentricsEXT(sq, false);
-                bool cf = rayQueryGetIntersectionFrontFaceEXT(sq, false);
+              SubdCand sqSc;
+              bool sqSd = rayQueryGetIntersectionTypeEXT(sq, false) ==
+                      gl_RayQueryCandidateIntersectionAABBEXT &&
+                  subdCandidate(globalInstanceId(ti, rayQueryGetIntersectionInstanceIdEXT(sq, false)),
+                                uint(rayQueryGetIntersectionPrimitiveIndexEXT(sq, false)),
+                                rayQueryGetIntersectionObjectRayOriginEXT(sq, false),
+                                rayQueryGetIntersectionObjectRayDirectionEXT(sq, false),
+                                rayQueryGetRayTMinEXT(sq),
+                                rayQueryGetIntersectionTypeEXT(sq, true) !=
+                                        gl_RayQueryCommittedIntersectionNoneEXT
+                                    ? rayQueryGetIntersectionTEXT(sq, true) : (bestT),
+                                true, sqSc);
+              if (sqSd || rayQueryGetIntersectionTypeEXT(sq, false) ==
+                      gl_RayQueryCandidateIntersectionTriangleEXT) {
+                uint ci = (sqSd ? sqSc.iid : globalInstanceId(ti, rayQueryGetIntersectionInstanceIdEXT(sq, false)));
+                int cp = (sqSd ? sqSc.prim : rayQueryGetIntersectionPrimitiveIndexEXT(sq, false));
+                vec2 cb = (sqSd ? sqSc.bc : rayQueryGetIntersectionBarycentricsEXT(sq, false));
+                bool cf = (sqSd ? sqSc.front : rayQueryGetIntersectionFrontFaceEXT(sq, false));
                 bool linked = li < 32u
                     ? (insts[ci].shadowLightMask & (1u << li)) != 0u
                     : (flags & (1 << 6)) != 0;
                 if (linked && materialAllowsHit(ci, cp, cb, cf))
-                  rayQueryConfirmIntersectionEXT(sq);
+                  { if (sqSd) { rayQueryGenerateIntersectionEXT(sq, sqSc.t); sqLast = sqSc; } else rayQueryConfirmIntersectionEXT(sq); }
               }
             }
-            if (rayQueryGetIntersectionTypeEXT(sq, true) ==
-                gl_RayQueryCommittedIntersectionTriangleEXT) {
+            if (rayQueryGetIntersectionTypeEXT(sq, true) !=
+                gl_RayQueryCommittedIntersectionNoneEXT) {
               float candidateT = rayQueryGetIntersectionTEXT(sq, true);
               if (candidateT < bestT) {
                 found = true;
                 bestT = candidateT;
-                bestIid = globalInstanceId(
-                    ti, rayQueryGetIntersectionInstanceIdEXT(sq, true));
-                bestPrim = rayQueryGetIntersectionPrimitiveIndexEXT(sq, true);
-                bestBc = rayQueryGetIntersectionBarycentricsEXT(sq, true);
-                bestFront = rayQueryGetIntersectionFrontFaceEXT(sq, true);
+                if (rayQueryGetIntersectionTypeEXT(sq, true) ==
+                    gl_RayQueryCommittedIntersectionGeneratedEXT) {
+                  bestIid = sqLast.iid;
+                  bestPrim = sqLast.prim;
+                  bestBc = sqLast.bc;
+                  bestFront = sqLast.front;
+                } else {
+                  bestIid = globalInstanceId(
+                      ti, rayQueryGetIntersectionInstanceIdEXT(sq, true));
+                  bestPrim = rayQueryGetIntersectionPrimitiveIndexEXT(sq, true);
+                  bestBc = rayQueryGetIntersectionBarycentricsEXT(sq, true);
+                  bestFront = rayQueryGetIntersectionFrontFaceEXT(sq, true);
+                }
               }
             }
           }
@@ -4679,19 +5273,31 @@ void main() {
                                   gl_RayFlagsTerminateOnFirstHitEXT, 0xFF,
                                   shadowOrigin, shadowCursor, L,
                                   max(maxShadowT - 2e-3, 1e-3));
+            SubdCand tqLast;
             while (rayQueryProceedEXT(tq)) {
-              if (rayQueryGetIntersectionTypeEXT(tq, false) ==
-                  gl_RayQueryCandidateIntersectionTriangleEXT) {
-                uint ci = globalInstanceId(
-                    ti, rayQueryGetIntersectionInstanceIdEXT(tq, false));
-                int cp = rayQueryGetIntersectionPrimitiveIndexEXT(tq, false);
-                vec2 cb = rayQueryGetIntersectionBarycentricsEXT(tq, false);
-                bool cf = rayQueryGetIntersectionFrontFaceEXT(tq, false);
+              SubdCand tqSc;
+              bool tqSd = rayQueryGetIntersectionTypeEXT(tq, false) ==
+                      gl_RayQueryCandidateIntersectionAABBEXT &&
+                  subdCandidate(globalInstanceId(ti, rayQueryGetIntersectionInstanceIdEXT(tq, false)),
+                                uint(rayQueryGetIntersectionPrimitiveIndexEXT(tq, false)),
+                                rayQueryGetIntersectionObjectRayOriginEXT(tq, false),
+                                rayQueryGetIntersectionObjectRayDirectionEXT(tq, false),
+                                rayQueryGetRayTMinEXT(tq),
+                                rayQueryGetIntersectionTypeEXT(tq, true) !=
+                                        gl_RayQueryCommittedIntersectionNoneEXT
+                                    ? rayQueryGetIntersectionTEXT(tq, true) : (max(maxShadowT - 2e-3, 1e-3)),
+                                true, tqSc);
+              if (tqSd || rayQueryGetIntersectionTypeEXT(tq, false) ==
+                      gl_RayQueryCandidateIntersectionTriangleEXT) {
+                uint ci = (tqSd ? tqSc.iid : globalInstanceId(ti, rayQueryGetIntersectionInstanceIdEXT(tq, false)));
+                int cp = (tqSd ? tqSc.prim : rayQueryGetIntersectionPrimitiveIndexEXT(tq, false));
+                vec2 cb = (tqSd ? tqSc.bc : rayQueryGetIntersectionBarycentricsEXT(tq, false));
+                bool cf = (tqSd ? tqSc.front : rayQueryGetIntersectionFrontFaceEXT(tq, false));
                 bool linked = li < 32u
                     ? (insts[ci].shadowLightMask & (1u << li)) != 0u
                     : (flags & (1 << 6)) != 0;
                 if (linked && materialAllowsHit(ci, cp, cb, cf))
-                  rayQueryConfirmIntersectionEXT(tq);
+                  { if (tqSd) { rayQueryGenerateIntersectionEXT(tq, tqSc.t); tqLast = tqSc; } else rayQueryConfirmIntersectionEXT(tq); }
               }
             }
             tailHit = rayQueryGetIntersectionTypeEXT(tq, true) !=
@@ -5110,16 +5716,28 @@ void main() {
                                 gl_RayFlagsTerminateOnFirstHitEXT, 0xFF,
                                 hit + Ng * (aoRadius * 1e-2), 1e-4, sd,
                                 aoRadius);
+          SubdCand aqLast;
           while (rayQueryProceedEXT(aq)) {
-            if (rayQueryGetIntersectionTypeEXT(aq, false) ==
-                gl_RayQueryCandidateIntersectionTriangleEXT) {
-              uint ci = globalInstanceId(
-                  ti, rayQueryGetIntersectionInstanceIdEXT(aq, false));
-              int cp = rayQueryGetIntersectionPrimitiveIndexEXT(aq, false);
-              vec2 cb = rayQueryGetIntersectionBarycentricsEXT(aq, false);
-              bool cf = rayQueryGetIntersectionFrontFaceEXT(aq, false);
+            SubdCand aqSc;
+            bool aqSd = rayQueryGetIntersectionTypeEXT(aq, false) ==
+                    gl_RayQueryCandidateIntersectionAABBEXT &&
+                subdCandidate(globalInstanceId(ti, rayQueryGetIntersectionInstanceIdEXT(aq, false)),
+                              uint(rayQueryGetIntersectionPrimitiveIndexEXT(aq, false)),
+                              rayQueryGetIntersectionObjectRayOriginEXT(aq, false),
+                              rayQueryGetIntersectionObjectRayDirectionEXT(aq, false),
+                              rayQueryGetRayTMinEXT(aq),
+                              rayQueryGetIntersectionTypeEXT(aq, true) !=
+                                      gl_RayQueryCommittedIntersectionNoneEXT
+                                  ? rayQueryGetIntersectionTEXT(aq, true) : (aoRadius),
+                              true, aqSc);
+            if (aqSd || rayQueryGetIntersectionTypeEXT(aq, false) ==
+                    gl_RayQueryCandidateIntersectionTriangleEXT) {
+              uint ci = (aqSd ? aqSc.iid : globalInstanceId(ti, rayQueryGetIntersectionInstanceIdEXT(aq, false)));
+              int cp = (aqSd ? aqSc.prim : rayQueryGetIntersectionPrimitiveIndexEXT(aq, false));
+              vec2 cb = (aqSd ? aqSc.bc : rayQueryGetIntersectionBarycentricsEXT(aq, false));
+              bool cf = (aqSd ? aqSc.front : rayQueryGetIntersectionFrontFaceEXT(aq, false));
               if (materialAllowsHit(ci, cp, cb, cf))
-                rayQueryConfirmIntersectionEXT(aq);
+                { if (aqSd) { rayQueryGenerateIntersectionEXT(aq, aqSc.t); aqLast = aqSc; } else rayQueryConfirmIntersectionEXT(aq); }
             }
           }
           aoHit = rayQueryGetIntersectionTypeEXT(aq, true) !=
@@ -5143,16 +5761,28 @@ void main() {
           rayQueryInitializeEXT(sq, TLAS[ti],
                                 gl_RayFlagsTerminateOnFirstHitEXT, 0xFF,
                                 hit + N * 1e-3, 1e-3, sd, 1e30);
+          SubdCand sqLast;
           while (rayQueryProceedEXT(sq)) {
-            if (rayQueryGetIntersectionTypeEXT(sq, false) ==
-                gl_RayQueryCandidateIntersectionTriangleEXT) {
-              uint ci = globalInstanceId(
-                  ti, rayQueryGetIntersectionInstanceIdEXT(sq, false));
-              int cp = rayQueryGetIntersectionPrimitiveIndexEXT(sq, false);
-              vec2 cb = rayQueryGetIntersectionBarycentricsEXT(sq, false);
-              bool cf = rayQueryGetIntersectionFrontFaceEXT(sq, false);
+            SubdCand sqSc;
+            bool sqSd = rayQueryGetIntersectionTypeEXT(sq, false) ==
+                    gl_RayQueryCandidateIntersectionAABBEXT &&
+                subdCandidate(globalInstanceId(ti, rayQueryGetIntersectionInstanceIdEXT(sq, false)),
+                              uint(rayQueryGetIntersectionPrimitiveIndexEXT(sq, false)),
+                              rayQueryGetIntersectionObjectRayOriginEXT(sq, false),
+                              rayQueryGetIntersectionObjectRayDirectionEXT(sq, false),
+                              rayQueryGetRayTMinEXT(sq),
+                              rayQueryGetIntersectionTypeEXT(sq, true) !=
+                                      gl_RayQueryCommittedIntersectionNoneEXT
+                                  ? rayQueryGetIntersectionTEXT(sq, true) : (1e30),
+                              true, sqSc);
+            if (sqSd || rayQueryGetIntersectionTypeEXT(sq, false) ==
+                    gl_RayQueryCandidateIntersectionTriangleEXT) {
+              uint ci = (sqSd ? sqSc.iid : globalInstanceId(ti, rayQueryGetIntersectionInstanceIdEXT(sq, false)));
+              int cp = (sqSd ? sqSc.prim : rayQueryGetIntersectionPrimitiveIndexEXT(sq, false));
+              vec2 cb = (sqSd ? sqSc.bc : rayQueryGetIntersectionBarycentricsEXT(sq, false));
+              bool cf = (sqSd ? sqSc.front : rayQueryGetIntersectionFrontFaceEXT(sq, false));
               if (materialAllowsHit(ci, cp, cb, cf))
-                rayQueryConfirmIntersectionEXT(sq);
+                { if (sqSd) { rayQueryGenerateIntersectionEXT(sq, sqSc.t); sqLast = sqSc; } else rayQueryConfirmIntersectionEXT(sq); }
             }
           }
           softShadowHit = rayQueryGetIntersectionTypeEXT(sq, true) !=

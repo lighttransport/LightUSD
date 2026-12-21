@@ -81,7 +81,7 @@ endif()
 set(LUSDVIEW_VULKAN_INCLUDE ${COMMON_DIR}/vulkan-headers/include)
 set(LUSDVIEW_VOLK_DIR ${COMMON_DIR}/volk)
 
-add_library(lightusd_vulkan_renderer OBJECT vk/vk_renderer.cc)
+add_library(lightusd_vulkan_renderer OBJECT vk/vk_renderer.cc vk/vk_subd.cc)
 if(LUSDVIEW_WITH_SLANG)
   # Native Slang compute-BVH SPIR-V, selected by LUSDVIEW_RT_SLANG=native.
   add_dependencies(lightusd_vulkan_renderer lusdview_slang_swbvh)

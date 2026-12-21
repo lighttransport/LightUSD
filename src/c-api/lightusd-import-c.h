@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * Native OBJ/URDF/MJCF/glTF/FBX import. Link lightusd_render_c (or the shared C ABI).
+ * Native OBJ/URDF/MJCF/glTF/FBX/Maya import. Link lightusd_render_c (or the shared C ABI).
  * Returned stages have the ordinary lightusd_stage ownership contract.
  */
 #ifndef LIGHTUSD_IMPORT_C_H_
@@ -26,7 +26,12 @@ typedef enum lightusd_import_format {
    * stage to resolve them. NURBS/line geometry, volume lights, skipped
    * animation layers, 6.x takes and unsupported material inputs are reported
    * per unsupported_policy (import report features "fbx.*"). */
-  LIGHTUSD_IMPORT_FBX = 5
+  LIGHTUSD_IMPORT_FBX = 5,
+  /* Maya ASCII (.ma) or Maya Binary (.mb). AUTO selects it by extension,
+   * the "//Maya ASCII" header or the FOR4/FOR8 "Maya" IFF header. The DAG,
+   * polygon meshes (smooth preview -> catmullClark, creases), cameras,
+   * lights and basic materials are imported; see doc/usdmaya.md. */
+  LIGHTUSD_IMPORT_MAYA = 6
 } lightusd_import_format;
 typedef struct lightusd_import_options {
   uint32_t struct_size;

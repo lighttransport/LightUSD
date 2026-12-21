@@ -337,6 +337,22 @@ uint32_t lrt_vk_rtx_scene_ntlas(const lrt_vk_rtx_scene *s);
 
 void lrt_vk_rtx_scene_free(lrt_vk_engine *e, lrt_vk_rtx_scene *s);
 
+/* Subdivision surfaces (lightrt_c_subd.h): direct ray tracing of bicubic
+ * Bezier patches by Bezier clipping. rtx = 0: compute-shader traversal of the
+ * lrt_subd BVH image (any Vulkan device); rtx = 1: hardware ray query over one
+ * procedural AABB per BVH leaf, same clip routine (needs LRT_VK_CAP_RAY_QUERY).
+ * rays: lrt_subd_ray[n] (32 B), hits: lrt_subd_gpu_hit[n] (16 B), both from
+ * lightrt_c_subd_gpu.h. eps <= 0 uses the scene default. Returns 0 on success. */
+struct lrt_subd_scene;
+typedef struct lrt_vk_subd_scene lrt_vk_subd_scene;
+lrt_vk_subd_scene *lrt_vk_subd_scene_build(lrt_vk_engine *e,
+                                           const struct lrt_subd_scene *s, int rtx,
+                                           lrt_result *err);
+int lrt_vk_subd_scene_trace(lrt_vk_engine *e, lrt_vk_subd_scene *g, const void *rays,
+                            uint32_t n, int any_hit, float eps, void *hits,
+                            lrt_result *err);
+void lrt_vk_subd_scene_free(lrt_vk_engine *e, lrt_vk_subd_scene *g);
+
 /* --- Analytic-primitive GPU shading (spheres + boxes) ---------------------
  *
  * Scope: GPU *shading evaluation* only — no triangle BVH, no MaterialX node

@@ -2625,6 +2625,13 @@ if(LIGHTUSD_BUILD_TESTS)
   target_link_libraries(feat-subdiv PRIVATE ${LIGHTUSD_LEGACY_TARGET_STATIC})
   target_include_directories(feat-subdiv PRIVATE ${PROJECT_SOURCE_DIR}/src)
 
+  # Feature-adaptive patch table (direct ray tracing) against tsd's limit
+  # surface; OpenSubdiv regression shapes are added when OpenSubdiv_ROOT is set.
+  add_executable(feat-subdiv-patch tests/feat/subdiv/test-subdiv-patch.cc)
+  add_sanitizers(feat-subdiv-patch)
+  target_link_libraries(feat-subdiv-patch PRIVATE ${LIGHTUSD_LEGACY_TARGET_STATIC})
+  target_include_directories(feat-subdiv-patch PRIVATE ${PROJECT_SOURCE_DIR}/src)
+
   # Opt-in: verify tsd against an OpenSubdiv source checkout.
   # The required sdc/vtr/far sources are compiled directly from
   # ${OpenSubdiv_ROOT}; no pre-built OpenSubdiv needed.

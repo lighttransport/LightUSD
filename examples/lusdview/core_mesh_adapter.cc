@@ -80,6 +80,14 @@ bool ConvertMeshThroughPublicAPI(
   else if (converterConfig.material.binding_purpose == "full")
     config.material_binding_purpose = LIGHTUSD_MATERIAL_BINDING_FULL;
   config.time_code = converterConfig.time_code;
+  if (converterConfig.mesh.subdivision_direct &&
+      lightusd_render_config_set_subdivision_direct(
+          &config, 1,
+          static_cast<uint8_t>(std::min(
+              8, std::max(1, converterConfig.mesh.subdivision_direct_isolation)))) !=
+          LIGHTUSD_OK) {
+    return false;
+  }
   config.max_threads = 1;
   config.use_default_asset_resolver = 0;
   for (lightusd_prim owner = prim; lightusd_prim_is_valid(owner);
@@ -168,6 +176,13 @@ bool ConvertMeshThroughPublicAPI(
       !CopyPublicVectorBuffer<int32_t>(
           scene, 0, LIGHTUSD_MESH_BUF_SANITIZE_FACE_REMAP,
           &mesh.sanitize_face_remap) ||
+      !CopyPublicVectorBuffer<float>(scene, 0, LIGHTUSD_MESH_BUF_SUBD_BEZIER,
+                                     &mesh.subd_bezier) ||
+      !CopyPublicVectorBuffer<tydn::RenderMesh::SubdPatch>(
+          scene, 0, LIGHTUSD_MESH_BUF_SUBD_PATCHES, &mesh.subd_patches) ||
+      !CopyPublicVectorBuffer<uint8_t>(scene, 0,
+                                       LIGHTUSD_MESH_BUF_SUBD_TRANSITION,
+                                       &mesh.subd_transition) ||
       !AppendPublicBuffer<tydn::FloatChunked, float>(
           scene, 0, LIGHTUSD_MESH_BUF_NORMALS, &mesh.normals) ||
       !AppendPublicBuffer<tydn::FloatChunked, float>(

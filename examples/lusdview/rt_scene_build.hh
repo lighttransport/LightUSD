@@ -24,6 +24,9 @@ namespace lusdview {
 // the world->environment rotation (rows of R^T; dome env sampling on miss),
 // and 7 rows carrying the order-2 SH irradiance (27 floats, coeff-major RGB;
 // the RT surface ambient term).
+// --subd-direct: BLAS leaf refs at or above this address patch boxes
+// (HostScene::subdBoxes) instead of triangles; kernel LU_SUBD_LEAF_BASE.
+constexpr size_t kSubdLeafBase = size_t(1) << 28;
 constexpr int kRtLightParamFloats = 80;
 // Optional table after the light records (see AppendEnvironmentProposalTable):
 // 32 environment cell weights, then their 32 running sums.
@@ -183,7 +186,14 @@ std::vector<DrawMeshCPU> BuildNonMeshRtProxyMeshes(const DrawScene& scene,
                                                   bool compact = false,
                                                   size_t maxTriangles = 0,
                                                   bool tessellateAnalytic = false,
-                                                  bool skipGaussianPoints = false);
+                                                  bool skipGaussianPoints = false,
+                                                  // Leave curves with control data
+                                                  // out (--ribbon-curves).
+                                                  bool skipRibbonCurves = false);
+
+// --ribbon-curves: one proxy mesh per curve prim with control data, one
+// triangle per analytic ribbon segment (DrawMeshCPU::ribbon), world space.
+std::vector<DrawMeshCPU> BuildRibbonProxyMeshes(const DrawScene& scene);
 
 // Fully-built host scene, device-upload ready. Arrays mirror the kernel inputs.
 struct HostScene {
@@ -212,6 +222,12 @@ struct HostScene {
   // scene level avoids another 4 B/triangle on ordinary large scenes.
   std::vector<int> backMat;
   std::vector<Node> blas;       // BLAS nodes, rebased to the global arrays
+  // --subd-direct (BuildHostScene subdDirect): per-mesh word blobs
+  // (subd_words.hh) concatenated; 4 words per patch box (blob offset, patch,
+  // rectangle code, mesh's first triangle), addressed by BLAS leaves
+  // kSubdLeafBase + box; 4 words per subd mesh (first triangle, end, blob
+  // offset, 0) in triangle order.
+  std::vector<uint32_t> subdWords, subdBoxes, subdMeshes;
   std::vector<Node> tlas;       // TLAS nodes (root at 0)
   std::vector<Inst> instances;  // leaf-order (matches the TLAS)
   std::vector<HostPrototype> prototypes;
@@ -291,7 +307,14 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
                     bool skipGaussianPoints = false,
                     // Pack HDR and 16-bit sources as wide texels (see
                     // kTexFmtRgba16*), converted at texel fetch.
-                    bool wideTexels = false);
+                    bool wideTexels = false,
+                    // Build catmullClark meshes that carry limit-surface
+                    // patches (DrawMeshCPU::subd) as patch-box BLASes (HIP
+                    // kernel LU_SUBD_DIRECT); see subdWords below.
+                    bool subdDirect = false,
+                    // Trace curves with control data (--ribbon-curves) as
+                    // analytic ribbons (DrawMeshCPU::ribbon proxies).
+                    bool ribbonCurves = false);
 
 // Re-pose `hs` in place from `scene`'s CURRENT vertex data: rewrite tris/nrms
 // in the recorded leaf order, then refit every BLAS/TLAS node bound over the
