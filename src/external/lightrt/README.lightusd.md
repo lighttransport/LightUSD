@@ -10,6 +10,20 @@ depends on.
 
 ## Last re-sync
 
+2026-12-22: subd clip and ribbon fixes, from lightrt branch
+`subd-clip-soundness` (based on `main` @ `637b689`, not yet merged upstream):
+- `lightrt_subd_kernel.h`, `vk/shaders/subd_kernel.glsl`,
+  `subd_trace{,_rtx}.spv.h`: the clip range is the hull of all 16 points (the
+  union of the rows' ranges lost hits on twisted patches), leaf depth is checked
+  against the ray interval again, wider clip band.
+- `lightrt_ribbon_kernel.h` (new): ribbon intersectors shared by lusdview's
+  CUDA/HIP programs and the CPU tests; `vk/shaders/raytrace.comp` mirrors it.
+  `test_ribbon_kernel.c` is upstream `tests/test_lightrt_ribbon_kernel.c`.
+- `lightrt_c_tri.c` `tri_poly_roots_01`: scale-invariant (ribbons at small
+  scales lost their hits); `test_ribbon.c` gained the scale test.
+The proofs and Lean vectors stay upstream (`formal/`, `docs/subd-bezclip.md`,
+`docs/ribbon-kernel.md`).
+
 2026-12-21: the analytic ruled-ribbon curve kernels (bilinear, oriented,
 ray-facing and cubic ribbons in `lightrt_c_tri.{c,h}`) were written here first
 and are now upstream: lightrt `main` @ `7069d84` (merge of

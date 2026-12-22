@@ -1493,11 +1493,13 @@ struct DrawCurvesCPU {
   std::vector<float> ctrlPoints;
   std::vector<float> ctrlWidths;
   std::vector<float> ctrlColors;  // displayColor as authored (ctrlColorsInterp)
+  std::vector<float> ctrlOpacities;  // displayOpacity as authored (ctrlOpacitiesInterp)
   // Authored normals (ctrlNormalsInterp): the curves are oriented flat
   // ribbons facing them. Empty: round (ray-facing) ribbons.
   std::vector<float> ctrlNormals;
   uint8_t ctrlType{1}, ctrlBasis{0}, ctrlWrap{0};
   uint8_t ctrlWidthsInterp{0}, ctrlColorsInterp{0}, ctrlNormalsInterp{2};
+  uint8_t ctrlOpacitiesInterp{0};
   bool hasControl() const { return !ctrlCounts.empty() && !ctrlPoints.empty(); }
 };
 

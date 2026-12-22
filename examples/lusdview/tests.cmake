@@ -114,6 +114,33 @@ if(LUSDVIEW_REGISTER_TESTS)
                        SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
 
   add_test(
+    NAME lusdview-vk-subd-twist
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" SUBD_SCENE=twist
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-subd-direct.sh"
+    )
+  set_tests_properties(lusdview-vk-subd-twist PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;vulkan;rt")
+
+  add_test(
+    NAME lusdview-hip-subd-twist
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" SUBD_SCENE=twist SUBD_BACKEND=hip
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-subd-direct.sh"
+    )
+  set_tests_properties(lusdview-hip-subd-twist PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;hip;rt")
+
+  add_test(
+    NAME lusdview-cuda-subd-twist
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" SUBD_SCENE=twist SUBD_BACKEND=cuda
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-subd-direct.sh"
+    )
+  set_tests_properties(lusdview-cuda-subd-twist PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
+
+  add_test(
     NAME lusdview-vk-ribbon-curves
     COMMAND ${CMAKE_COMMAND} -E env
             "LUSDVIEW=$<TARGET_FILE:lusdview>"
@@ -165,6 +192,60 @@ if(LUSDVIEW_REGISTER_TESTS)
             ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-ribbon-curves.sh"
     )
   set_tests_properties(lusdview-cuda-oriented-ribbons PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
+
+  add_test(
+    NAME lusdview-vk-ribbon-colors
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" RIBBON_MODE=color
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-ribbon-curves.sh"
+    )
+  set_tests_properties(lusdview-vk-ribbon-colors PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;vulkan;rt")
+
+  add_test(
+    NAME lusdview-vk-ribbon-tiny
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" RIBBON_MODE=tiny
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-ribbon-curves.sh"
+    )
+  set_tests_properties(lusdview-vk-ribbon-tiny PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;vulkan;rt")
+
+  add_test(
+    NAME lusdview-hip-ribbon-colors
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" RIBBON_MODE=color RIBBON_BACKEND=hip
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-ribbon-curves.sh"
+    )
+  set_tests_properties(lusdview-hip-ribbon-colors PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;hip;rt")
+
+  add_test(
+    NAME lusdview-hip-ribbon-tiny
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" RIBBON_MODE=tiny RIBBON_BACKEND=hip
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-ribbon-curves.sh"
+    )
+  set_tests_properties(lusdview-hip-ribbon-tiny PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;hip;rt")
+
+  add_test(
+    NAME lusdview-cuda-ribbon-colors
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" RIBBON_MODE=color RIBBON_BACKEND=cuda
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-ribbon-curves.sh"
+    )
+  set_tests_properties(lusdview-cuda-ribbon-colors PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
+
+  add_test(
+    NAME lusdview-cuda-ribbon-tiny
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" RIBBON_MODE=tiny RIBBON_BACKEND=cuda
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-ribbon-curves.sh"
+    )
+  set_tests_properties(lusdview-cuda-ribbon-tiny PROPERTIES
                        SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
 
   add_test(

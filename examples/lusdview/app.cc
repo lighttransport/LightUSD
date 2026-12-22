@@ -3414,6 +3414,7 @@ void App::drainProgressiveLoad() {
     metadata.ctrlPoints = source.ctrlPoints;
     metadata.ctrlWidths = source.ctrlWidths;
     metadata.ctrlColors = source.ctrlColors;
+    metadata.ctrlOpacities = source.ctrlOpacities;
     metadata.ctrlNormals = source.ctrlNormals;
     metadata.ctrlNormalsInterp = source.ctrlNormalsInterp;
     metadata.ctrlType = source.ctrlType;
@@ -3421,6 +3422,7 @@ void App::drainProgressiveLoad() {
     metadata.ctrlWrap = source.ctrlWrap;
     metadata.ctrlWidthsInterp = source.ctrlWidthsInterp;
     metadata.ctrlColorsInterp = source.ctrlColorsInterp;
+    metadata.ctrlOpacitiesInterp = source.ctrlOpacitiesInterp;
     std::memcpy(metadata.world, source.world, sizeof(metadata.world));
     std::memcpy(metadata.aabbMin, source.aabbMin, sizeof(metadata.aabbMin));
     std::memcpy(metadata.aabbMax, source.aabbMax, sizeof(metadata.aabbMax));

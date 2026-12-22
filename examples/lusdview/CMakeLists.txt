@@ -176,13 +176,18 @@ if(NOT MSVC)
   # (passed to hiprtc as the header "lightrt_subd_kernel.h").
   set(LUSDVIEW_SUBD_KERNEL_HDR
       ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_subd_kernel.h)
+  # --ribbon-curves: likewise the ribbon intersectors.
+  set(LUSDVIEW_RIBBON_KERNEL_HDR
+      ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_ribbon_kernel.h)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-               ${LUSDVIEW_SUBD_KERNEL_HDR})
+               ${LUSDVIEW_SUBD_KERNEL_HDR} ${LUSDVIEW_RIBBON_KERNEL_HDR})
   file(READ ${LUSDVIEW_KERNEL_SRC_TXT} LUSDVIEW_KERNEL_SRC_CONTENT)
   file(READ ${LUSDVIEW_SUBD_KERNEL_HDR} LUSDVIEW_SUBD_KERNEL_CONTENT)
+  file(READ ${LUSDVIEW_RIBBON_KERNEL_HDR} LUSDVIEW_RIBBON_KERNEL_CONTENT)
   file(WRITE ${LUSDVIEW_KERNEL_INC_GEN}
        "const char* kKernelSrc = R\"CUDA(${LUSDVIEW_KERNEL_SRC_CONTENT})CUDA\";\n"
-       "const char* kSubdKernelHdr = R\"SUBD(${LUSDVIEW_SUBD_KERNEL_CONTENT})SUBD\";\n")
+       "const char* kSubdKernelHdr = R\"SUBD(${LUSDVIEW_SUBD_KERNEL_CONTENT})SUBD\";\n"
+       "const char* kRibbonKernelHdr = R\"SUBD(${LUSDVIEW_RIBBON_KERNEL_CONTENT})SUBD\";\n")
 endif()
 
 if(MSVC)

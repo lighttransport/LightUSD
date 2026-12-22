@@ -323,6 +323,7 @@ std::string CacheKey(int nvrtcMajor, int nvrtcMinor, int compileArch,
     hash = HashBytes(hash, kSubd, sizeof(kSubd));
 #if !defined(_MSC_VER)
     hash = HashBytes(hash, kSubdKernelHdr, std::strlen(kSubdKernelHdr));
+    hash = HashBytes(hash, kRibbonKernelHdr, std::strlen(kRibbonKernelHdr));
 #endif
   }
   char hex[17] = {};
@@ -448,13 +449,13 @@ bool CompileKernelStage(const char* source, const char* sourceName,
   nvrtcProgram prog = nullptr;
 #if defined(_MSC_VER)
   const bool subdDirect = false;  // the patch kernel header is not embedded
-  const char* subdHdr[1] = {nullptr};
+  const char* subdHdr[2] = {nullptr, nullptr};
 #else
   const bool subdDirect = g_cudaSubdDirect;
-  const char* subdHdr[1] = {kSubdKernelHdr};
+  const char* subdHdr[2] = {kSubdKernelHdr, kRibbonKernelHdr};
 #endif
-  const char* subdHdrName[1] = {"lightrt_subd_kernel.h"};
-  if (nvrtcCreateProgram(&prog, source, sourceName, subdDirect ? 1 : 0,
+  const char* subdHdrName[2] = {"lightrt_subd_kernel.h", "lightrt_ribbon_kernel.h"};
+  if (nvrtcCreateProgram(&prog, source, sourceName, subdDirect ? 2 : 0,
                          subdDirect ? subdHdr : nullptr,
                          subdDirect ? subdHdrName : nullptr) !=
       NVRTC_SUCCESS) {
@@ -2446,7 +2447,10 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
       (!writeSubdGlobals(err) || !writeSubdEpsCone(invViewProj, camPos, w, err)))
     return false;
 #if defined(LUSDVIEW_HAVE_OPTIX)
-  if (!optixCameraProbeDone_ && optixIasHandle_ && dOptixSbt_) {
+  // Only when OptiX renders: a launch that faults invalidates the CUDA context,
+  // and the shared software-BVH kernels then fail with it.
+  if (rtBackend_ == CudaRtBackend::Optix && !optixCameraProbeDone_ &&
+      optixIasHandle_ && dOptixSbt_) {
     optixCameraProbeDone_ = true;
     constexpr uint32_t kProbeWidth = 32;
     constexpr uint32_t kProbeHeight = 32;
@@ -2509,7 +2513,7 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
       LOGI("OptiX real-camera traversal verified: %zu/%u hit pixels",
            hits, kProbeWidth * kProbeHeight);
     } else {
-      LOGW("OptiX real-camera traversal failed: %s; software BVH remains active",
+      LOGW("OptiX real-camera traversal failed: %s",
            probeError.empty() ? "CUDA allocation/copy failure"
                               : probeError.c_str());
     }

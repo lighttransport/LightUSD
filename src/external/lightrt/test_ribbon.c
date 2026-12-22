@@ -1011,6 +1011,59 @@ static void bench(void) {
     unpack_free(&k);
 }
 
+/* ------------------------------------------------------------------------- */
+/* 8. Scale invariance: the same scene and rays, scaled, hit the same way.   */
+/* ------------------------------------------------------------------------- */
+static void test_scale(void) {
+    static const float scales[3] = {1e-2f, 1e-4f, 1e3f};
+    for (int kind = 0; kind < 3; ++kind) {
+        seed(123);
+        FSeg segs[4], sm[4];
+        make_segs(segs, 4, kind == KIND_RIB3 ? 4 : 3);
+        Packed k = pack(segs, 4);
+        lrt_tri_scene *sc = build_kind(kind, &k);
+        for (int si = 0; si < 3; ++si) {
+            const float f = scales[si];
+            for (int i = 0; i < 4; ++i) {
+                sm[i] = segs[i];
+                for (int j = 0; j < 4; ++j)
+                    for (int a = 0; a < 3; ++a) sm[i].p[j][a] *= f;
+                for (int a = 0; a < 3; ++a) {
+                    sm[i].w0[a] *= f;
+                    sm[i].w1[a] *= f;
+                }
+                sm[i].r0 *= f;
+                sm[i].r1 *= f;
+            }
+            Packed ks = pack(sm, 4);
+            lrt_tri_scene *ss = build_kind(kind, &ks);
+            char msg[128];
+            snprintf(msg, sizeof(msg), "kind %d: build at scale %g", kind, f);
+            check(sc != NULL && ss != NULL, msg);
+            if (sc && ss) {
+                int hits = 0, bad = 0;
+                for (int i = 0; i < 5000; ++i) {
+                    lrt_ray r = aim_ray(segs, 4, kind), q = r;
+                    for (int a = 0; a < 3; ++a) q.org[a] *= f;
+                    const lrt_hit h0 = trace(sc, r), h1 = trace(ss, q);
+                    const int a = h0.prim_id != LRT_TRI_NO_HIT;
+                    const int b = h1.prim_id != LRT_TRI_NO_HIT;
+                    hits += a;
+                    if (a != b || (a && fabsf(h1.t / f - h0.t) > 1e-3f)) bad++;
+                }
+                snprintf(msg, sizeof(msg),
+                         "kind %d scale %g: %d of 5000 rays differ (%d hits)",
+                         kind, f, bad, hits);
+                check(hits > 1000 && bad <= 10, msg);
+            }
+            lrt_tri_scene_free(ss);
+            unpack_free(&ks);
+        }
+        lrt_tri_scene_free(sc);
+        unpack_free(&k);
+    }
+}
+
 int main(int argc, char **argv) {
     int do_bench = 0;
     for (int i = 1; i < argc; ++i)
@@ -1023,6 +1076,7 @@ int main(int argc, char **argv) {
     test_occlusion();
     test_serialization();
     test_refit();
+    test_scale();
 
     if (g_fail == 0)
         printf("PASS: %d checks\n", g_checks);

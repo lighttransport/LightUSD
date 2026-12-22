@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "lightrt_c_subd.h"
+#include "lightrt_ribbon_kernel.h"
 
 namespace lusdview {
 
@@ -255,7 +256,10 @@ bool BuildRibbonWords(const DrawRibbonCPU& rb, size_t ntri, SubdWordsBuild* out,
   for (float f : rb.seg) w.push_back(FloatBits(f));
   w[2] = static_cast<uint32_t>(w.size());
   out->aabbs.reserve(nseg * 6);
+  // Rounding pads scale with the whole mesh, so find its magnitude first.
   float rootAbs = 0.0f;
+  for (size_t k = 0; k < nseg; ++k)
+    for (int c = 0; c < 9; ++c) rootAbs = std::max(rootAbs, std::fabs(rb.seg[k * stride + c]));
   for (size_t k = 0; k < nseg; ++k) {
     w.push_back(static_cast<uint32_t>(k));
     w.push_back(kRibbonPrimCode);
@@ -267,16 +271,9 @@ bool BuildRibbonWords(const DrawRibbonCPU& rb, size_t ntri, SubdWordsBuild* out,
                    std::sqrt(s[12] * s[12] + s[13] * s[13] + s[14] * s[14]))
         : std::max(s[9], s[10]);
     float mn[3], mx[3];
-    for (int c = 0; c < 3; ++c) {
-      mn[c] = std::min({s[c], s[3 + c], s[6 + c]});
-      mx[c] = std::max({s[c], s[3 + c], s[6 + c]});
-      rootAbs = std::max({rootAbs, std::fabs(mn[c]), std::fabs(mx[c])});
-    }
-    // The quadratic lies in its control hull; the strip extends r around it
-    // (plus float rounding at the scene's magnitude).
-    const float pad = r * 1.0001f + 4.0e-6f * rootAbs;
-    for (int c = 0; c < 3; ++c) out->aabbs.push_back(mn[c] - pad);
-    for (int c = 0; c < 3; ++c) out->aabbs.push_back(mx[c] + pad);
+    lrt_ribbon_bounds(s, s + 3, s + 6, r, rootAbs, mn, mx);
+    out->aabbs.insert(out->aabbs.end(), mn, mn + 3);
+    out->aabbs.insert(out->aabbs.end(), mx, mx + 3);
   }
   w[12] = FloatBits(rootAbs);
   w[13] = static_cast<uint32_t>(nseg);

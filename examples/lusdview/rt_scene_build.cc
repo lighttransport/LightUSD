@@ -1558,12 +1558,17 @@ std::vector<DrawMeshCPU> BuildRibbonProxyMeshes(const DrawScene& scene) {
     mesh.indices.reserve(nseg * 3);
     for (size_t k = 0; k < nseg; ++k) {
       const float* s = &rs.seg[k * stride];
-      // The segment's control polygon carries its attributes; its normal is
-      // only a placeholder (the tracer shades the ribbon).
+      // The segment's control polygon carries its attributes; a hit at u reads
+      // them with vertex weights (1 - u, 0, u). Its normal is only a
+      // placeholder (the tracer shades the ribbon).
       float n[3] = {0.0f, 0.0f, 1.0f};
       const uint32_t base = static_cast<uint32_t>(mesh.vertices.size());
-      for (int j = 0; j < 3; ++j)
-        AddProxyVertex(s + 3 * j, n, &rs.color[k * 3], rs.opacity[k], &mesh);
+      const float* c = &rs.color[k * 6];
+      const float* o = &rs.opacity[k * 2];
+      const float cm[3] = {0.5f * (c[0] + c[3]), 0.5f * (c[1] + c[4]), 0.5f * (c[2] + c[5])};
+      AddProxyVertex(s, n, c, o[0], &mesh);
+      AddProxyVertex(s + 3, n, cm, 0.5f * (o[0] + o[1]), &mesh);
+      AddProxyVertex(s + 6, n, c + 3, o[1], &mesh);
       mesh.indices.insert(mesh.indices.end(), {base, base + 1, base + 2});
     }
     mesh.submeshes[0].indexCount = static_cast<uint32_t>(mesh.indices.size());

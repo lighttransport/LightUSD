@@ -288,62 +288,48 @@ LRT_SUBD_FN int lrt_subd_hull_range(const float y[4], float rng[2]) {
   return 1;
 }
 
-/* Clip range in u (dir 0) or v (dir 1) from the rotated patch's y. Every
- * curve along the clip direction must cross, else no clip (returns 0). */
+/* Clip range in u (dir 0) or v (dir 1) from the rotated patch's y: where the
+ * convex hull of all 16 points (k/3, y), k along the clip direction, meets
+ * the band |y| <= tol (tol = the rounding margin, so a root a rounding error
+ * beyond the domain edge still clips). The hull's lower and upper boundaries
+ * are those of the per-column minima and maxima, so the range is spanned by
+ * the axis crossings of these two polygons plus the domain ends inside the
+ * band (formal/LightRT/Subd/ClipRange.lean clipRange_sound). A union of the
+ * four rows' own ranges is NOT enough: rows crossing in opposite directions
+ * (saddles, folded patches) cancel outside it (rowUnion_unsound there).
+ * Returns 0 when the hull misses the band. */
 LRT_SUBD_FN int lrt_subd_clip_range(const float tp[48], int dir, float tol,
                                      float out[2]) {
-  float t0 = 1.0f, t1 = 0.0f;
-  for (int a = 0; a < 4; ++a) {
-    float y[4], ylo[4], yhi[4], rng[2];
-    int inside = 1;
-    for (int b = 0; b < 4; ++b) {
+  float lo[4], hi[4], rng[2];
+  for (int b = 0; b < 4; ++b) {
+    for (int a = 0; a < 4; ++a) {
       int i = dir == 0 ? b : a;
       int j = dir == 0 ? a : b;
-      y[b] = tp[(4 * j + i) * 3 + 1];
-      ylo[b] = y[b] + tol;
-      yhi[b] = y[b] - tol;
-      if (fabsf(y[b]) > tol) inside = 0;
+      float y = tp[(4 * j + i) * 3 + 1];
+      if (a == 0 || y < lo[b]) lo[b] = y;
+      if (a == 0 || y > hi[b]) hi[b] = y;
     }
-    /* Parameter range where the control polygon's hull meets the band
-     * |y| <= tol (tol = the rounding margin): the union of the crossings of
-     * its two border lines. A root a rounding error beyond the domain edge
-     * then still clips (the reference's zero line would see no crossing and
-     * fall back to halving, which converges only linearly at patch edges). */
-    int got = 0;
-    float r0 = 1.0f, r1 = 0.0f;
-    if (lrt_subd_hull_range(ylo, rng)) {
-      r0 = rng[0] < r0 ? rng[0] : r0;
-      r1 = rng[1] > r1 ? rng[1] : r1;
-      got = 1;
-    }
-    if (lrt_subd_hull_range(yhi, rng)) {
-      r0 = rng[0] < r0 ? rng[0] : r0;
-      r1 = rng[1] > r1 ? rng[1] : r1;
-      got = 1;
-    }
-    if (inside) {
-      r0 = 0.0f;
-      r1 = 1.0f;
-      got = 1;
-    } else if (got) {
-      /* an end inside the band belongs to the range */
-      if (fabsf(y[0]) <= tol) r0 = 0.0f;
-      if (fabsf(y[3]) <= tol) r1 = 1.0f;
-    } else {
-      /* entirely beyond one border: either rejected by the bounds test or
-       * both borders were missed by a hull spanning the band; no clip */
-      if (fabsf(y[0]) <= tol || fabsf(y[3]) <= tol) {
-        r0 = fabsf(y[0]) <= tol ? 0.0f : 1.0f;
-        r1 = fabsf(y[3]) <= tol ? 1.0f : 0.0f;
-        if (r0 > r1) return 0;
-        got = 1;
-      } else {
-        return 0;
-      }
-    }
-    t0 = r0 < t0 ? r0 : t0;
-    t1 = r1 > t1 ? r1 : t1;
+    lo[b] = lo[b] - tol;
+    hi[b] = hi[b] + tol;
   }
+  float t0 = 2.0f, t1 = -1.0f;
+  if (lrt_subd_hull_range(lo, rng)) {
+    t0 = rng[0];
+    t1 = rng[1];
+  }
+  if (lrt_subd_hull_range(hi, rng)) {
+    t0 = rng[0] < t0 ? rng[0] : t0;
+    t1 = rng[1] > t1 ? rng[1] : t1;
+  }
+  if (lo[0] <= 0.0f && hi[0] >= 0.0f) {
+    t0 = 0.0f;
+    t1 = t1 < 0.0f ? 0.0f : t1;
+  }
+  if (lo[3] <= 0.0f && hi[3] >= 0.0f) {
+    t1 = 1.0f;
+    t0 = t0 > 1.0f ? 1.0f : t0;
+  }
+  if (t0 > t1) return 0;
   out[0] = t0;
   out[1] = t1;
   return 1;
@@ -433,6 +419,7 @@ LRT_SUBD_FN int lrt_subd_leaf(const float mp[48], float u0, float u1, float v0,
                               lrt_subd_clip_result *res) {
   int hit = 0;
   float bu = 0.0f, bv = 0.0f;
+  const float zfar = zmax;
   const float third = 1.0f / 3.0f;
   for (int j = 0; j < 3; ++j) {
     for (int i = 0; i < 3; ++i) {
@@ -454,6 +441,9 @@ LRT_SUBD_FN int lrt_subd_leaf(const float mp[48], float u0, float u1, float v0,
   }
   float P[3];
   lrt_subd_eval(mp, bu, bv, P, 0, 0);
+  /* The cubic's depth can leave the interval the bilinear root was in; a hit
+   * beyond zmax would replace a nearer one. */
+  if (P[2] < zmin || P[2] > zfar) return 0;
   res->t = P[2];
   res->u = lrt_subd_lerp(u0, u1, bu);
   res->v = lrt_subd_lerp(v0, v1, bv);
@@ -538,7 +528,7 @@ LRT_SUBD_FN int lrt_subd_clip(const float rp[48], float zmin, float zmax,
     float tt0 = 0.0f, tt1 = 1.0f, tw = 1.0f;
     if (clip_ok) {
       float rng[2];
-      if (lrt_subd_clip_range(tp, e.dir, 0.25f * m_eps, rng)) {
+      if (lrt_subd_clip_range(tp, e.dir, 0.5f * m_eps, rng)) {
         tt0 = rng[0];
         tt1 = rng[1];
         tw = tt1 - tt0;

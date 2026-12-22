@@ -13,6 +13,9 @@
 # proxy) against the same reference, so curves cannot go missing from RT.
 # RIBBON_MODE=oriented: the loops carry authored normals, so --ribbon-curves
 # traces them as flat oriented strips; the reference is a strip mesh.
+# RIBBON_MODE=color: per-vertex displayColor along the loops (albedo view)
+# against the tube mesh with the same interpolated colors.
+# RIBBON_MODE=tiny: the ribbon scene at 1/1000 scale (hair in meters).
 #
 # Also run via ctest: `ctest -R 'lusdview-(vk|hip|cuda)-ribbon-curves'`.
 set -uo pipefail
@@ -25,10 +28,12 @@ LUSDVIEW_RENDER_TIMEOUT="${LUSDVIEW_RENDER_TIMEOUT:-240s}"
 RIBBON_BACKEND="${RIBBON_BACKEND:-vk}"
 RIBBON_MODE="${RIBBON_MODE:-ribbon}"
 case "$RIBBON_MODE" in
-  ribbon|oriented) MODE_FLAGS=(--ribbon-curves) ;;
+  ribbon|oriented|color|tiny) MODE_FLAGS=(--ribbon-curves) ;;
   tubes) MODE_FLAGS=() ;;
-  *) echo "FAIL: RIBBON_MODE must be ribbon, oriented or tubes"; exit 1 ;;
+  *) echo "FAIL: RIBBON_MODE must be ribbon, oriented, color, tiny or tubes"; exit 1 ;;
 esac
+VIEW=normals
+[ "$RIBBON_MODE" = color ] && VIEW=albedo
 case "$RIBBON_BACKEND" in
   vk) BACKEND_FLAGS=(--rt) ;;
   hip) BACKEND_FLAGS=(--hip) ;;
@@ -58,18 +63,20 @@ python3 - "$TMP/curves.usda" "$TMP/tubes.usda" "$RIBBON_MODE" <<'PY'
 import math, sys
 
 ORIENTED = sys.argv[3] == "oriented"
+COLOR = sys.argv[3] == "color"
+SC = 1e-3 if sys.argv[3] == "tiny" else 1.0
 
 R = 0.08
-CAM = '''def Camera "Cam"
+CAM = ('''def Camera "Cam"
 {
     float focalLength = 35
     float horizontalAperture = 36
     float verticalAperture = 36
-    float2 clippingRange = (0.01, 100)
-    matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 0.8660254, -0.5, 0), (0, 0.5, 0.8660254, 0), (0, 2.0, 3.4641016, 1) )
+    float2 clippingRange = (%.9g, %.9g)
+    matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 0.8660254, -0.5, 0), (0, 0.5, 0.8660254, 0), (0, %.9g, %.9g, 1) )
     uniform token[] xformOpOrder = ["xformOp:transform"]
 }
-'''
+''') % (0.01 * SC, 100 * SC, 2.0 * SC, 3.4641016 * SC)
 
 def loop(k, cx, cy, cz, rad, amp, n=10):
     pts = []
@@ -95,6 +102,14 @@ def ctrl_normals(P):
 
 nloops = [ctrl_normals(P) for P in loops]
 
+def ctrl_colors(P):
+    # Strong variation from one control point to the next.
+    n = len(P)
+    return [(0.5 + 0.45 * math.cos(2 * math.pi * i / n), 0.5 + 0.45 * math.sin(4 * math.pi * i / n),
+             0.9 if i % 2 else 0.1) for i in range(n)]
+
+cloops = [ctrl_colors(P) for P in loops]
+
 def bspline(P, s):
     # Uniform periodic cubic B-spline at s in [0, n).
     n = len(P)
@@ -117,8 +132,11 @@ with open(sys.argv[1], "w") as f:
             '    uniform token basis = "bspline"\n    uniform token wrap = "periodic"\n')
     f.write('    int[] curveVertexCounts = [%s]\n' % ", ".join(str(len(l)) for l in loops))
     f.write('    point3f[] points = [%s]\n' % ", ".join(
-        "(%.6f, %.6f, %.6f)" % p for l in loops for p in l))
-    f.write('    float[] widths = [%.6f] (interpolation = "constant")\n' % (2 * R))
+        "(%.9g, %.9g, %.9g)" % tuple(SC * x for x in p) for l in loops for p in l))
+    f.write('    float[] widths = [%.9g] (interpolation = "constant")\n' % (2 * R * SC))
+    if COLOR:
+        f.write('    color3f[] primvars:displayColor = [%s] (interpolation = "vertex")\n' % ", ".join(
+            "(%.6f, %.6f, %.6f)" % p for l in cloops for p in l))
     if ORIENTED:
         f.write('    normal3f[] normals = [%s] (interpolation = "vertex")\n' % ", ".join(
             "(%.6f, %.6f, %.6f)" % p for l in nloops for p in l))
@@ -126,8 +144,8 @@ with open(sys.argv[1], "w") as f:
     f.write(CAM)
 
 M, K = 64, 48  # samples per span, around the tube
-pts, nrms, counts, idx = [], [], [], []
-for P, NP in zip(loops, nloops):
+pts, nrms, cols, counts, idx = [], [], [], [], []
+for P, NP, CP in zip(loops, nloops, cloops):
     if ORIENTED:
         # Flat strip C(s) +- R b(s), b = normalize(N(s) x T(s)), N the
         # authored normals evaluated with the curve basis; shaded with the
@@ -165,11 +183,13 @@ for P, NP in zip(loops, nloops):
             b = sub(b, tuple(T[j][a] * dot(b, T[j]) for a in range(3)))
             b = unit(b)
         c = cross(T[j], b)
+        col = bspline(CP, n * j / N)
         for k in range(K):
             a = 2 * math.pi * k / K
             d = tuple(math.cos(a) * b[x] + math.sin(a) * c[x] for x in range(3))
             pts.append(tuple(C[j][x] + R * d[x] for x in range(3)))
             nrms.append(d)
+            cols.append(col)
     for j in range(N):
         for k in range(K):
             j1, k1 = (j + 1) % N, (k + 1) % K
@@ -181,7 +201,11 @@ with open(sys.argv[2], "w") as f:
     f.write('def Mesh "Tubes"\n{\n    uniform token subdivisionScheme = "none"\n')
     f.write('    int[] faceVertexCounts = [%s]\n' % ", ".join(map(str, counts)))
     f.write('    int[] faceVertexIndices = [%s]\n' % ", ".join(map(str, idx)))
-    f.write('    point3f[] points = [%s]\n' % ", ".join("(%.6f, %.6f, %.6f)" % p for p in pts))
+    f.write('    point3f[] points = [%s]\n' % ", ".join(
+        "(%.9g, %.9g, %.9g)" % tuple(SC * x for x in p) for p in pts))
+    if COLOR:
+        f.write('    color3f[] primvars:displayColor = [%s] (interpolation = "vertex")\n' % ", ".join(
+            "(%.6f, %.6f, %.6f)" % p for p in cols))
     f.write('    normal3f[] normals = [%s] (interpolation = "vertex")\n}\n' % ", ".join(
         "(%.6f, %.6f, %.6f)" % p for p in nrms))
     f.write(CAM)
@@ -193,7 +217,7 @@ render() {
   timeout --kill-after=5s "$LUSDVIEW_RENDER_TIMEOUT" env -u DISPLAY -u WAYLAND_DISPLAY \
     LUSDVIEW_RT_ALLOW_COLD_COMPILE=1 \
     "$LUSDVIEW" --config "$CONFIG" --headless "${BACKEND_FLAGS[@]}" --frames 2 --size 320x320 \
-    --no-grid --camera /Cam --mode normals "$@" --screenshot "$out" "$asset" 2>&1
+    --no-grid --camera /Cam --mode "$VIEW" "$@" --screenshot "$out" "$asset" 2>&1
 }
 
 log="$(render "$TMP/ribbon.ppm" "$TMP/curves.usda" "${MODE_FLAGS[@]}")"

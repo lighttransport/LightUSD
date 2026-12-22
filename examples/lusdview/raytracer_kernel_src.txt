@@ -1261,6 +1261,8 @@ typedef __SIZE_TYPE__ size_t;
 #define LRT_SUBD_FN __device__ static inline
 #define LRT_SUBD_SQRTF sqrtf
 #include "lightrt_subd_kernel.h"
+#define LRT_RIBBON_FN __device__ static inline
+#include "lightrt_ribbon_kernel.h"
 #define LU_SUBD_LEAF_BASE 0x10000000
 __device__ const unsigned* luSubdWords;   // per-mesh word blobs (subd_words.hh)
 __device__ const unsigned* luSubdBoxes;   // 4 words/box: blob, patch, rect code, cage tri base
@@ -1317,287 +1319,45 @@ __device__ void luSubdCageHit(LU_DEV const unsigned* W, unsigned pid, float u, f
     if (mn>best){ best=mn; *tri=(int)tr; l1=fminf(fmaxf(l1,0.f),1.f); *b1=l1; *b2=fminf(fmaxf(l2,0.f),1.f-l1); }
   }
 }
-// ---- --ribbon-curves: ray-facing quadratic ribbons --------------------------
-// A blob of kind 1 (subd_words.hh BuildRibbonWords) holds 11 floats per
-// segment (p0 p1 p2 r0 r1); box k is segment k, reported as proxy triangle k.
-// Port of LightRT tri_rfribbon_isect_one (lightrt_c_tri.c) with its recursive
-// root finder unrolled for degree <= 3. Mirrors vk/shaders/raytrace.comp.
-__device__ inline float luRibPoly3(const float* c, float u){
-  return ((c[3]*u+c[2])*u+c[1])*u+c[0];
+// ---- --ribbon-curves: quadratic ribbon segments -----------------------------
+// A blob of kind 1 (subd_words.hh BuildRibbonWords) holds 11 floats per segment
+// (p0 p1 p2 r0 r1: round tubes), kind 2 holds 15 (p0 p1 p2 w0 w1: flat strips
+// from authored curve normals); box k is segment k, reported as proxy triangle
+// k. The intersectors are LightRT's lightrt_ribbon_kernel.h. A hit stores the
+// segment parameter u as the weight of the proxy's vertex 2 (vertices 0 and 2
+// carry the attributes of the segment ends); luRibbonNormal recovers the normal
+// from the hit point and u.
+__device__ inline void luRibbonLoad(LU_DEV const unsigned* W, unsigned seg, unsigned n, float* s){
+  const unsigned so=W[0]+seg*n;
+  for (unsigned k=0;k<n;++k) s[k]=luSubdF(W,so+k);
 }
-__device__ inline float luRibPolyD3(const float* c, float u){
-  return (3.f*c[3]*u+2.f*c[2])*u+c[1];
-}
-// Roots in [0,1] of c0 + c1 u + c2 u^2 (deg <= 2, already trimmed), ascending.
-__device__ int luRibRoots2(const float* c, int deg, float* roots){
-  if (deg<=0) return 0;
-  if (deg==1){
-    if (c[1]==0.f) return 0;
-    const float x=-c[0]/c[1];
-    if (!(x>=0.f && x<=1.f)) return 0;
-    roots[0]=x; return 1;
-  }
-  const float disc=c[1]*c[1]-4.f*c[2]*c[0];
-  if (!(disc>=0.f)) return 0;
-  const float sq=sqrtf(disc);
-  const float q=-0.5f*(c[1]+copysignf(sq,c[1]));
-  float r0, r1;
-  if (q!=0.f){ r0=q/c[2]; r1=c[0]/q; } else { r0=r1=-c[1]/(2.f*c[2]); }
-  if (r0>r1){ const float tm=r0; r0=r1; r1=tm; }
-  int n=0;
-  if (r0>=0.f && r0<=1.f) roots[n++]=r0;
-  if (r1>=0.f && r1<=1.f && (n==0 || r1-roots[n-1]>1e-6f)) roots[n++]=r1;
-  return n;
-}
-__device__ int luRibTrim(float* c, int deg){
-  while (deg>0){
-    float s=0.f; for (int j=0;j<deg;++j) s+=fabsf(c[j]);
-    if (fabsf(c[deg])>1e-7f*fmaxf(1.f,s)) break;
-    --deg;
-  }
-  return deg;
-}
-// tri_poly_roots_01 for deg <= 3.
-__device__ int luRibRoots3(const float* cin, float* roots){
-  float c[4]={cin[0],cin[1],cin[2],cin[3]};
-  const int deg=luRibTrim(c,3);
-  if (deg<=2) return luRibRoots2(c,deg,roots);
-  float dc[3]={c[1],2.f*c[2],3.f*c[3]};
-  const int dd=luRibTrim(dc,2);
-  float crit[2];
-  const int ncrit=luRibRoots2(dc,dd,crit);
-  float scl=1.f; for (int j=0;j<=3;++j) scl=fmaxf(scl,fabsf(c[j]));
-  int n=0; float a=0.f;
-  for (int i=0;i<=ncrit;++i){
-    const float b=(i==ncrit)?1.f:crit[i];
-    if (!(b>a)) continue;
-    const float fa=luRibPoly3(c,a), fb=luRibPoly3(c,b);
-    if (fa==0.f){ if (n<3) roots[n++]=a; }
-    else if (fa*fb<=0.f){
-      float lo=a, hi=b, x=0.5f*(a+b);
-      for (int it=0;it<16;++it){
-        const float f=luRibPoly3(c,x), df=luRibPolyD3(c,x);
-        if (fabsf(f)<=1e-6f*scl) break;
-        if ((f<0.f)==(fa<0.f)) lo=x; else hi=x;
-        float xn=0.f; if (df!=0.f) xn=x-f/df;
-        if (!(xn>lo && xn<hi)) xn=0.5f*(lo+hi);
-        x=xn;
-        if (hi-lo<=1e-6f){ x=0.5f*(lo+hi); break; }
-      }
-      if (n<3) roots[n++]=x;
-    }
-    if (i==ncrit && fb==0.f && n<3) roots[n++]=b;
-    a=b;
-    if (n>=3) break;
-  }
-  for (int i=1;i<n;++i){ const float k=roots[i]; int j=i-1; while (j>=0 && roots[j]>k){ roots[j+1]=roots[j]; --j; } roots[j+1]=k; }
-  int m=0;
-  for (int i=0;i<n;++i){ if (m>0 && roots[i]-roots[m-1]<=1e-6f) continue; roots[m++]=roots[i]; }
-  return m;
-}
-// Octahedral unit-vector code in [0,0.5]^2, stored as the barycentrics: the
-// proxy triangle's attributes are constant per segment, so they interpolate
-// unchanged.
-__device__ inline void luRibOctEnc(F3 n, float* a, float* b){
-  const float l=fabsf(n.x)+fabsf(n.y)+fabsf(n.z);
-  float x=n.x/l, y=n.y/l;
-  if (n.z<0.f){ const float ox=x; x=(1.f-fabsf(y))*(ox>=0.f?1.f:-1.f); y=(1.f-fabsf(ox))*(y>=0.f?1.f:-1.f); }
-  *a=0.25f*(x+1.f); *b=0.25f*(y+1.f);
-}
-__device__ inline F3 luRibOctDec(float a, float b){
-  float x=4.f*a-1.f, y=4.f*b-1.f;
-  const float z=1.f-fabsf(x)-fabsf(y);
-  if (z<0.f){ const float ox=x; x=(1.f-fabsf(y))*(ox>=0.f?1.f:-1.f); y=(1.f-fabsf(ox))*(y>=0.f?1.f:-1.f); }
-  return norm3(mk(x,y,z));
-}
-// One ribbon segment (object space, d need not be unit; t in units of d).
-// Returns t (> 0) with the hit's round-tube normal packed into bu/bv, else -1.
+// Object space, d need not be unit; t in units of d. Returns t (> 0) or -1.
 __device__ __noinline__ float luRibbonHit(LU_DEV const unsigned* W, unsigned seg, F3 o, F3 d,
-                                          float tmax, float* bu, float* bv){
-  const unsigned so=W[0]+seg*11u;
-  float p0[3], p1[3], p2[3];
-  for (int a=0;a<3;++a){ p0[a]=luSubdF(W,so+a); p1[a]=luSubdF(W,so+3u+a); p2[a]=luSubdF(W,so+6u+a); }
-  const float r0=luSubdF(W,so+9u), r1=luSubdF(W,so+10u);
-  const float dir[3]={d.x,d.y,d.z}, org[3]={o.x,o.y,o.z};
-  const float dd=dir[0]*dir[0]+dir[1]*dir[1]+dir[2]*dir[2];
-  const float dlen=sqrtf(dd);
-  if (!(dlen>1e-20f)) return -1.f;
-  const float dh[3]={dir[0]/dlen,dir[1]/dlen,dir[2]/dlen};
-  float ax[3]={0.f,0.f,0.f}; ax[fabsf(dh[0])<0.9f?0:1]=1.f;
-  float e1[3]={dh[1]*ax[2]-dh[2]*ax[1], dh[2]*ax[0]-dh[0]*ax[2], dh[0]*ax[1]-dh[1]*ax[0]};
-  const float el=sqrtf(e1[0]*e1[0]+e1[1]*e1[1]+e1[2]*e1[2]);
-  if (!(el>1e-20f)) return -1.f;
-  for (int a=0;a<3;++a) e1[a]/=el;
-  const float e2[3]={dh[1]*e1[2]-dh[2]*e1[1], dh[2]*e1[0]-dh[0]*e1[2], dh[0]*e1[1]-dh[1]*e1[0]};
-  float c0[3], c1[3], c2[3], pm[3];
-  for (int a=0;a<3;++a){
-    c0[a]=p0[a]; c1[a]=2.f*(p1[a]-p0[a]); c2[a]=p0[a]-2.f*p1[a]+p2[a];
-    pm[a]=0.25f*p0[a]+0.5f*p1[a]+0.25f*p2[a];
+                                          float tmax, float* u){
+  const float org[3]={o.x,o.y,o.z}, dir[3]={d.x,d.y,d.z};
+  const float mag=fmaxf(luSubdF(W,12),fmaxf(fabsf(o.x),fmaxf(fabsf(o.y),fabsf(o.z))));
+  const float tmin=lrt_ribbon_tmin(mag,sqrtf(dot3(d,d)));
+  float s[15];
+  if (W[19]==2u){
+    float v;
+    luRibbonLoad(W,seg,15u,s);
+    return lrt_ribbon_strip_hit(s,s+3,s+6,s+9,s+12,org,dir,tmin,tmax,u,&v);
   }
-  float tref=((pm[0]-org[0])*dir[0]+(pm[1]-org[1])*dir[1]+(pm[2]-org[2])*dir[2])/dd;
-  if (!(tref>0.f)) tref=0.f;
-  const float O[3]={org[0]+tref*dir[0],org[1]+tref*dir[1],org[2]+tref*dir[2]};
-  const float m0[3]={c0[0]-O[0],c0[1]-O[1],c0[2]-O[2]};
-  const float a0x=m0[0]*e1[0]+m0[1]*e1[1]+m0[2]*e1[2], a0y=m0[0]*e2[0]+m0[1]*e2[1]+m0[2]*e2[2];
-  const float a1x=c1[0]*e1[0]+c1[1]*e1[1]+c1[2]*e1[2], a1y=c1[0]*e2[0]+c1[1]*e2[1]+c1[2]*e2[2];
-  const float a2x=c2[0]*e1[0]+c2[1]*e1[1]+c2[2]*e1[2], a2y=c2[0]*e2[0]+c2[1]*e2[1]+c2[2]*e2[2];
-  float g[4];
-  g[0]=a0x*a1x+a0y*a1y;
-  g[1]=2.f*(a0x*a2x+a0y*a2y)+a1x*a1x+a1y*a1y;
-  g[2]=3.f*(a1x*a2x+a1y*a2y);
-  g[3]=2.f*(a2x*a2x+a2y*a2y);
-  // Bernstein sign test: no closest-point root in [0,1] (the caps are still
-  // tested below).
-  const float gb0=g[0], gb1=g[0]+g[1]/3.f, gb2=g[0]+2.f*g[1]/3.f+g[2]/3.f, gb3=g[0]+g[1]+g[2]+g[3];
-  const bool noRoot=(gb0>0.f&&gb1>0.f&&gb2>0.f&&gb3>0.f)||(gb0<0.f&&gb1<0.f&&gb2<0.f&&gb3<0.f);
-  float roots[3];
-  const int nr=noRoot?0:luRibRoots3(g,roots);
-  // Candidates (a swept-sphere / capsule chain): at each closest-point root
-  // the local cylinder around the tangent, accepted when its front point
-  // stays inside the segment; then the two end points as spheres (a ray whose
-  // closest approach lies past a segment end -- without them the outside of
-  // every bend cracks). A candidate is inside when its projected distance
-  // |x| <= r (at a true closest point x is across the strip; this also rejects
-  // spurious roots where the tangent nearly vanishes, e.g. pinned B-spline
-  // ends). Depth along the ray to the front surface: h = sqrt(r^2 - |x|^2)
-  // for a sphere, h / sin(ray, tangent) for the cylinder.
-  bool hit=false; float bt=tmax; F3 hn=mk(0.f,0.f,1.f);
-  const F3 D=mk(dh[0],dh[1],dh[2]);
-  const F3 OO=mk(O[0],O[1],O[2]);
-  for (int i=0;i<nr+2;++i){
-    const bool cap=i>=nr;
-    const float u=cap?float(i-nr):roots[i];
-    const float x0=a0x+a1x*u+a2x*u*u, x1=a0y+a1y*u+a2y*u*u;
-    const float r=r0+u*(r1-r0);
-    if (!(r>0.f)) continue;
-    const float x2=x0*x0+x1*x1;
-    if (!(x2<=r*r)) continue;
-    const float h=sqrtf(fmaxf(0.f,r*r-x2));
-    const F3 C=mk(c0[0]+c1[0]*u+c2[0]*u*u, c0[1]+c1[1]*u+c2[1]*u*u, c0[2]+c1[2]*u+c2[2]*u*u);
-    const float sc=dot3(sub(C,OO),D);
-    // Start: the sphere at an end, or the local cylinder at a root.
-    float s0=sc-h, w0=u;
-    F3 fallCtr=C; bool fallOk=cap;
-    if (!cap){
-      const F3 Cp=mk(c1[0]+2.f*c2[0]*u, c1[1]+2.f*c2[1]*u, c1[2]+2.f*c2[2]*u);
-      const float cl=sqrtf(dot3(Cp,Cp));
-      if (!(cl>1e-20f)) continue;
-      const F3 T=scale(Cp,1.f/cl);
-      const float ct=dot3(T,D), st=sqrtf(fmaxf(0.f,1.f-ct*ct));
-      if (st>1e-3f){
-        s0=sc-h/st;
-        const float ax=dot3(sub(add(OO,scale(D,s0)),C),T);
-        w0=u+ax/cl;
-        fallCtr=add(C,scale(T,ax));
-        fallOk=w0>=0.f && w0<=1.f;
-      }
-    }
-    // Newton on the swept-sphere surface of the curved axis:
-    // F1 = |P(s) - C(w)|^2 - r(w)^2, F2 = (P(s) - C(w)).C'(w).
-    float sN=s0, wN=fminf(fmaxf(w0,0.f),1.f);
-    for (int it=0;it<4;++it){
-      const F3 Pw=add(OO,scale(D,sN));
-      const F3 Cw=mk(c0[0]+c1[0]*wN+c2[0]*wN*wN, c0[1]+c1[1]*wN+c2[1]*wN*wN, c0[2]+c1[2]*wN+c2[2]*wN*wN);
-      const F3 C1=mk(c1[0]+2.f*c2[0]*wN, c1[1]+2.f*c2[1]*wN, c1[2]+2.f*c2[2]*wN);
-      const F3 C2=mk(2.f*c2[0],2.f*c2[1],2.f*c2[2]);
-      const F3 e=sub(Pw,Cw);
-      const float rw=r0+wN*(r1-r0), dr=r1-r0;
-      const float f1=dot3(e,e)-rw*rw, f2=dot3(e,C1);
-      const float j11=2.f*dot3(e,D), j12=-2.f*dot3(e,C1)-2.f*rw*dr;
-      const float j21=dot3(D,C1), j22=-dot3(C1,C1)+dot3(e,C2);
-      const float det=j11*j22-j12*j21;
-      if (!(fabsf(det)>1e-30f)) break;
-      sN-=(f1*j22-j12*f2)/det;
-      wN-=(j11*f2-j21*f1)/det;
-    }
-    float depth=0.f; F3 ctr;
-    bool ok=false;
-    if (wN>=0.f && wN<=1.f){
-      const F3 Cw=mk(c0[0]+c1[0]*wN+c2[0]*wN*wN, c0[1]+c1[1]*wN+c2[1]*wN*wN, c0[2]+c1[2]*wN+c2[2]*wN*wN);
-      const F3 e=sub(add(OO,scale(D,sN)),Cw);
-      const float rw=r0+wN*(r1-r0);
-      // Converged onto the front surface (not the back: sN before the axis).
-      if (fabsf(sqrtf(dot3(e,e))-rw)<=1e-3f*rw && dot3(e,D)<=0.f){ depth=sc-sN; ctr=Cw; ok=true; }
-    }
-    if (!ok){
-      if (!fallOk) continue;
-      depth=sc-s0; ctr=fallCtr;
-    }
-    const float t=tref+(sc-depth)/dlen;
-    if (!(t>=1e-4f && t<bt)) continue;
-    // A ray leaving this capsule piece's surface (shadow / bounce rays) does
-    // not hit it again: the pieces of a chain overlap slightly at joints.
-    {
-      const F3 q=sub(mk(org[0],org[1],org[2]),ctr);
-      if (dot3(q,q)<=1.0004f*r*r) continue;
-    }
-    bt=t; hn=sub(add(OO,scale(D,sc-depth)),ctr); hit=true;
-  }
-  if (!hit) return -1.f;
-  const F3 n=norm3(hn);
-  luRibOctEnc(n,bu,bv);
-  return bt;
+  luRibbonLoad(W,seg,11u,s);
+  return lrt_ribbon_tube_hit(s,s+3,s+6,s[9],s[10],org,dir,tmin,tmax,u);
 }
-
-// One oriented ribbon segment (blob kind 2: 15 floats p0 p1 p2 w0 w1): the
-// flat strip S(u,v) = C(u) + v w(u), v in [-1,1], w linear (authored curve
-// normals). Port of LightRT tri_ribbon_isect_one: the ray meets the strip
-// where (C(u) - O) is coplanar with d and w(u), a cubic in u; each root is
-// recovered to (t, v) through n = d x w. Returns t (> 0) with the strip
-// normal (C'(u) x w(u), facing the ray) packed into bu/bv, else -1.
-// Mirrors vk/shaders/raytrace.comp.
-__device__ __noinline__ float luOrientedRibbonHit(LU_DEV const unsigned* W, unsigned seg, F3 o,
-                                                  F3 d, float tmax, float* bu, float* bv){
-  const unsigned so=W[0]+seg*15u;
-  float c0[3], c1[3], c2[3], w0[3], dw[3], pm[3];
-  for (int a=0;a<3;++a){
-    const float p0=luSubdF(W,so+a), p1=luSubdF(W,so+3u+a), p2=luSubdF(W,so+6u+a);
-    w0[a]=luSubdF(W,so+9u+a); dw[a]=luSubdF(W,so+12u+a)-w0[a];
-    c0[a]=p0; c1[a]=2.f*(p1-p0); c2[a]=p0-2.f*p1+p2;
-    pm[a]=0.25f*p0+0.5f*p1+0.25f*p2;
+__device__ __noinline__ F3 luRibbonNormal(LU_DEV const unsigned* W, unsigned seg, float u, F3 p, F3 d){
+  float s[15], n[3];
+  if (W[19]==2u){
+    const float dir[3]={d.x,d.y,d.z};
+    luRibbonLoad(W,seg,15u,s);
+    lrt_ribbon_strip_normal(s,s+3,s+6,s+9,s+12,dir,u,n);
+  } else {
+    const float P[3]={p.x,p.y,p.z};
+    luRibbonLoad(W,seg,11u,s);
+    lrt_ribbon_tube_normal(s,s+3,s+6,s[9],s[10],P,u,n);
   }
-  const F3 D=d;
-  const float dd=dot3(D,D);
-  if (!(dd>1e-20f)) return -1.f;
-  float tref=((pm[0]-o.x)*D.x+(pm[1]-o.y)*D.y+(pm[2]-o.z)*D.z)/dd;
-  if (!(tref>0.f)) tref=0.f;
-  const F3 O=add(o,scale(D,tref));
-  const F3 m0=mk(c0[0]-O.x,c0[1]-O.y,c0[2]-O.z);
-  const F3 q0=cross3(m0,D), q1=cross3(mk(c1[0],c1[1],c1[2]),D), q2=cross3(mk(c2[0],c2[1],c2[2]),D);
-  const F3 W0=mk(w0[0],w0[1],w0[2]), DW=mk(dw[0],dw[1],dw[2]);
-  float k[4];
-  k[0]=dot3(q0,W0);
-  k[1]=dot3(q1,W0)+dot3(q0,DW);
-  k[2]=dot3(q2,W0)+dot3(q1,DW);
-  k[3]=dot3(q2,DW);
-  const float b0=k[0], b1=k[0]+k[1]/3.f, b2=k[0]+2.f*k[1]/3.f+k[2]/3.f, b3=k[0]+k[1]+k[2]+k[3];
-  if ((b0>0.f&&b1>0.f&&b2>0.f&&b3>0.f)||(b0<0.f&&b1<0.f&&b2<0.f&&b3<0.f)) return -1.f;
-  float roots[3];
-  const int nr=luRibRoots3(k,roots);
-  bool hit=false; float bt=tmax, bu_=0.f;
-  for (int i=0;i<nr;++i){
-    const float u=roots[i];
-    const F3 C=mk(c0[0]+c1[0]*u+c2[0]*u*u, c0[1]+c1[1]*u+c2[1]*u*u, c0[2]+c1[2]*u+c2[2]*u*u);
-    const F3 w=add(W0,scale(DW,u));
-    const F3 n=cross3(D,w);
-    const float den=dot3(n,n);
-    if (!(den>1e-20f)) continue;
-    const F3 Co=sub(C,O);
-    const float sN=dot3(cross3(Co,w),n)/den;
-    const float vs=dot3(cross3(Co,D),n)/den;
-    const float t=tref+sN;
-    if (!(vs>=-1.f && vs<=1.f)) continue;
-    if (!(t>=1e-4f && t<bt)) continue;
-    bt=t; bu_=u; hit=true;
-  }
-  if (!hit) return -1.f;
-  const F3 T=mk(c1[0]+2.f*c2[0]*bu_, c1[1]+2.f*c2[1]*bu_, c1[2]+2.f*c2[2]*bu_);
-  F3 n=cross3(T,add(W0,scale(DW,bu_)));
-  if (!(dot3(n,n)>1e-30f)) n=scale(D,-1.f);
-  n=norm3(n);
-  if (dot3(n,D)>0.f) n=scale(n,-1.f);
-  luRibOctEnc(n,bu,bv);
-  return bt;
+  return mk(n[0],n[1],n[2]);
 }
 
 // One patch box: Bezier clipping of the patch cropped to the box's
@@ -1609,9 +1369,9 @@ __device__ __noinline__ float luSubdBoxHit(int box, F3 o, F3 d, float tmax, bool
   LU_DEV const unsigned* W=luSubdWords+B[0];
   const unsigned pid=B[1], code=B[2];
   if (W[19]==1u || W[19]==2u){  // --ribbon-curves segment (2: oriented)
-    const float t=W[19]==2u ? luOrientedRibbonHit(W,pid,o,d,tmax,bu,bv)
-                            : luRibbonHit(W,pid,o,d,tmax,bu,bv);
+    const float t=luRibbonHit(W,pid,o,d,tmax,bv);
     if (!(t>0.f)) return -1.f;
+    *bu=0.f;
     *hitTri=(int)(B[3]+pid);
     return t;
   }
@@ -1679,9 +1439,11 @@ __device__ bool luSubdLeaf(int first, int cnt, F3 o, F3 d, float* best, bool any
 }
 // Global cage triangle hit (tri, barycentrics) of a subd mesh -> object-space
 // limit-surface normal (unit, oriented like the cage triangle tv) and, when
-// pObj is set, position. False when `tri` is not a subd mesh's.
+// pObj is set, position. False when `tri` is not a subd mesh's. pHit, dir: the
+// object-space hit point and ray direction (used by ribbon segments); with
+// pObj set, pHit is any earlier point of that ray and the hit is recomputed.
 __device__ __noinline__ bool luSubdSurface(int tri, float b1, float b2, LU_DEV const float* tv,
-                                           F3* nObj, F3* pObj){
+                                           F3 pHit, F3 dir, F3* nObj, F3* pObj){
   if (luSubdMeshCount<=0 || tri<0) return false;
   int lo=0, hi=luSubdMeshCount-1, mi=-1;
   while (lo<=hi){
@@ -1692,9 +1454,14 @@ __device__ __noinline__ bool luSubdSurface(int tri, float b1, float b2, LU_DEV c
   if (mi<0) return false;
   LU_DEV const unsigned* M=luSubdMeshes+mi*4;
   LU_DEV const unsigned* W=luSubdWords+M[2];
-  if (W[19]==1u || W[19]==2u){  // ribbon: the hit normal rides in the barycentrics
-    *nObj=luRibOctDec(b1,b2);
-    if (pObj) *pObj=mk(__int_as_float(0x7fc00000),0.f,0.f);  // no position
+  if (W[19]==1u || W[19]==2u){  // --ribbon-curves segment
+    const unsigned seg=(unsigned)tri-M[0];
+    if (pObj){
+      const float t=luRibbonHit(W,seg,pHit,dir,1e30f,&b2);
+      if (t>0.f) pHit=add(pHit,scale(dir,t));
+      *pObj=pHit;
+    }
+    *nObj=luRibbonNormal(W,seg,b2,pHit,dir);
     return true;
   }
   const unsigned lt=(unsigned)tri-M[0];
@@ -4071,7 +3838,7 @@ __device__ LU_PT_PHASE int ptPathMaterial(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_
     F3 gn=norm3(cross3(sub(p1,p0),sub(p2,p0)));
     bool subdHit=false;
 #if defined(LU_SUBD_DIRECT)
-    {F3 sn;if(luSubdSurface(tri,bu,bv,tv,&sn,0)){gn=norm3(xfNrm(insts[ii].w2o,sn));subdHit=true;}}
+    {F3 sn;if(luSubdSurface(tri,bu,bv,tv,xfPt(insts[ii].w2o,p),xfDir(insts[ii].w2o,S->rd),&sn,0)){gn=norm3(xfNrm(insts[ii].w2o,sn));subdHit=true;}}
 #endif
     bool front=dot3(gn,S->rd)<0.f;
     F3 n=front?gn:scale(gn,-1.f);F3 geomN=n;
@@ -4586,7 +4353,7 @@ __device__ __noinline__ F3 primaryLayerRefractedColor(
   if (outDir) *outDir = rayDir;
   int currentTri = tri, currentInst = hitInst;
   float currentBu = bu, currentBv = bv;
-  F3 currentDir = rayDir;
+  F3 currentDir = rayDir, currentOrg = rayOrigin;
   // Match the Vulkan RT bounded walk: retain transmission through three
   // refractive interfaces before falling back to the approximate underlay.
   for (int bounce = 0; bounce < 3; ++bounce) {
@@ -4607,7 +4374,9 @@ __device__ __noinline__ F3 primaryLayerRefractedColor(
 #if defined(LU_SUBD_DIRECT)
     {
       F3 sn;
-      if (luSubdSurface(currentTri, currentBu, currentBv, &tris[currentTri * 9], &sn, &subdP)) {
+      if (luSubdSurface(currentTri, currentBu, currentBv, &tris[currentTri * 9],
+                        xfPt(insts[currentInst].w2o, currentOrg),
+                        xfDir(insts[currentInst].w2o, currentDir), &sn, &subdP)) {
         geometricN = norm3(xfNrm(insts[currentInst].w2o, sn));
         subdP = xfPt(insts[currentInst].o2w, subdP);
         subdHit = true;
@@ -4644,7 +4413,7 @@ __device__ __noinline__ F3 primaryLayerRefractedColor(
                      throughput.z * tint.z);
     F3 hit = add(add(scale(p0, 1.f - currentBu - currentBv),
                      scale(p1, currentBu)), scale(p2, currentBv));
-    if (subdHit && subdP.x == subdP.x) hit = subdP;  // (ribbons: no position)
+    if (subdHit) hit = subdP;
     if (outOrigin) *outOrigin = add(hit, scale(refr, 1.0e-3f));
     if (outDir) *outDir = refr;
     int nextTri = -1, nextInst = -1; float nextBu = 0.f, nextBv = 0.f;
@@ -4657,6 +4426,7 @@ __device__ __noinline__ F3 primaryLayerRefractedColor(
       return ptMul(throughput, missColor);
     currentTri = nextTri; currentInst = nextInst;
     currentBu = nextBu; currentBv = nextBv; currentDir = refr;
+    currentOrg = add(hit, scale(refr, 1.0e-3f));
     int nextMid=mats[currentTri];
     float nextTransmission=0.f;
     if (nextMid>=0 && nextMid<numMats) {
@@ -5058,7 +4828,7 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
     F3 N;
 #if defined(LU_SUBD_DIRECT)
     F3 subdN;
-    if (luSubdSurface(ht,bu,bv,tv,&subdN,0)){
+    if (luSubdSurface(ht,bu,bv,tv,xfPt(I->w2o,hit),xfDir(I->w2o,d),&subdN,0)){
       N=norm3(xfNrm(I->w2o,subdN));  // limit surface (oriented like the cage)
     } else
 #endif
