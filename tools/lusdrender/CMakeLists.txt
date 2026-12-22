@@ -506,6 +506,17 @@ if(LIGHTUSD_BUILD_TESTS)
     ${PROJECT_SOURCE_DIR}/src/external/lightrt/test_ribbon.c)
   target_link_libraries(test_lightrt_ribbon PRIVATE lightrt_c)
   set_target_properties(test_lightrt_ribbon PROPERTIES C_STANDARD 11)
+  # Render-time cubic spans against the same curves stored as segments.
+  add_executable(test_lightrt_cubic_curves
+    ${PROJECT_SOURCE_DIR}/src/external/lightrt/test_cubic_curves.c)
+  target_link_libraries(test_lightrt_cubic_curves PRIVATE lightrt_c)
+  set_target_properties(test_lightrt_cubic_curves PROPERTIES C_STANDARD 11)
+  if(NOT MSVC)
+    # The test evaluates the polyline itself: same rounding as the SSE kernel.
+    target_compile_options(test_lightrt_cubic_curves PRIVATE -ffp-contract=off)
+  endif()
+  add_test(NAME lightrt-cubic-curves COMMAND test_lightrt_cubic_curves)
+  set_tests_properties(lightrt-cubic-curves PROPERTIES TIMEOUT 120 LABELS "lightrt")
   # The ribbon kernel shared with the CUDA/HIP programs, against brute force.
   add_executable(test_lightrt_ribbon_kernel
     ${PROJECT_SOURCE_DIR}/src/external/lightrt/test_ribbon_kernel.c)
@@ -1403,6 +1414,7 @@ if(LIGHTUSD_BUILD_TESTS)
         payload-mask
         ribbon-curves
         curve-primvar-counts
+        curve-mem-profile
         purpose-filtering
         purpose-visibility
         shaped-area-lights

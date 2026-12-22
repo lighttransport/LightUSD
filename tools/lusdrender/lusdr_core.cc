@@ -5422,37 +5422,26 @@ static size_t RibbonSpanCount(const std::string &type, const std::string &basis,
 // follow the control points (vertex) or the span ends (varying). Returns false
 // when the control
 // points already are the polyline, or for unsupported curves.
+struct BasisCurvePlan {
+  std::string type, wrap, basis;
+  bool vertex_w{false};  // widths follow the control points, else the span ends
+};
+static bool ReadBasisCurvePlan(const lightusd::UsdPrim &prim, size_t npts,
+                               const std::vector<int> &counts,
+                               std::vector<float> *widths, BasisCurvePlan *plan);
 static bool RefineBasisCurvesCore(const lightusd::UsdPrim &prim, const float *pts,
                                   size_t npts, const std::vector<int> &counts,
                                   std::vector<float> widths, unsigned cubic_samples,
                                   std::vector<float> *out_pts,
                                   std::vector<int> *out_counts,
                                   std::vector<float> *out_widths) {
-  if (prim.GetTypeName() != "BasisCurves") return false;
-  auto token = [&](const char *name, const char *fallback) {
-    const lightusd::Value *v = prim.GetPropertyValue(name);
-    const auto t = v ? v->as_token() : nullptr;
-    return t ? std::string(*t) : std::string(fallback);
-  };
-  const std::string type = token("type", "cubic");
-  const std::string wrap = token("wrap", "nonperiodic");
-  const std::string basis = type == "linear" ? "bezier" : token("basis", "bezier");
-  if (type != "linear" && type != "cubic") return false;
-  if (wrap != "nonperiodic" && wrap != "periodic" && wrap != "pinned") return false;
-  if (basis != "bspline" && basis != "catmullRom" && basis != "bezier") return false;
-  const bool periodic = wrap == "periodic";
-  if (type == "linear" && !periodic) return false;
-  bool authored_varying = false;
-  if (const auto *spec = prim.GetPrimSpec())
-    if (const auto *meta = spec->property_meta("widths"))
-      authored_varying = meta->interpolation == "varying";
-  bool vertex_w = widths.size() == npts && !authored_varying;
-  if (type == "cubic" && wrap == "pinned" && basis != "bezier" && !vertex_w) {
-    std::vector<uint32_t> map;
-    if (lightusd::tydra::BuildPinnedVaryingMap(counts.data(), counts.size(),
-                                               basis == "bspline", widths.size(), &map))
-      widths = lightusd::tydra::GatherTuples(widths.data(), 1, map);
-  }
+  BasisCurvePlan plan;
+  if (!ReadBasisCurvePlan(prim, npts, counts, &widths, &plan)) return false;
+  const std::string &type = plan.type, &wrap = plan.wrap, &basis = plan.basis;
+  const bool vertex_w = plan.vertex_w, periodic = wrap == "periodic";
+  const int lrt_basis = basis == "bspline"      ? LRT_CUBIC_BSPLINE
+                  : basis == "catmullRom" ? LRT_CUBIC_CATMULL_ROM
+                                          : LRT_CUBIC_BEZIER;
   const int samples = type == "linear" ? 1 : int(std::max(1u, cubic_samples));
   const size_t step = type == "linear" || basis != "bezier" ? 1 : 3;
   size_t cursor = 0;
@@ -5470,6 +5459,7 @@ static bool RefineBasisCurvesCore(const lightusd::UsdPrim &prim, const float *pt
       // Skipped curve: keep the varying-width cursor in step for the rest.
       cursor += n;
       varying_cursor += nvarying;
+      out_counts->push_back(0);  // per-curve data stays aligned
       continue;
     }
     int emitted = 0;
@@ -5479,18 +5469,12 @@ static bool RefineBasisCurvesCore(const lightusd::UsdPrim &prim, const float *pt
         idx[j] = type == "linear" ? (s + (j >> 1)) % n
                                   : RibbonPointIndex(basis, wrap, n, s * step + j);
       for (int k = (s == 0 ? 0 : 1); k <= samples; ++k) {
-        const float t = float(k) / float(samples), t2 = t * t, t3 = t2 * t, it = 1 - t;
+        const float t = float(k) / float(samples), it = 1 - t;
         float w[4];
         if (type == "linear") {
           w[0] = it; w[1] = 0; w[2] = t; w[3] = 0;
-        } else if (basis == "bspline") {
-          w[0] = it * it * it / 6; w[1] = (3 * t3 - 6 * t2 + 4) / 6;
-          w[2] = (-3 * t3 + 3 * t2 + 3 * t + 1) / 6; w[3] = t3 / 6;
-        } else if (basis == "catmullRom") {
-          w[0] = 0.5f * (-t3 + 2 * t2 - t); w[1] = 0.5f * (3 * t3 - 5 * t2 + 2);
-          w[2] = 0.5f * (-3 * t3 + 4 * t2 + t); w[3] = 0.5f * (t3 - t2);
         } else {
-          w[0] = it * it * it; w[1] = 3 * it * it * t; w[2] = 3 * it * t2; w[3] = t3;
+          lrt_cubic_weights(lrt_basis, t, w);
         }
         float p[3] = {0, 0, 0}, wd = 0;
         for (int j = 0; j < 4; ++j)
@@ -5513,7 +5497,129 @@ static bool RefineBasisCurvesCore(const lightusd::UsdPrim &prim, const float *pt
     cursor += n;
     varying_cursor += nvarying;
   }
-  return !out_counts->empty();
+  return !out_pts->empty();
+}
+
+static bool ReadBasisCurvePlan(const lightusd::UsdPrim &prim, size_t npts,
+                               const std::vector<int> &counts,
+                               std::vector<float> *widths, BasisCurvePlan *plan) {
+  if (prim.GetTypeName() != "BasisCurves") return false;
+  auto token = [&](const char *name, const char *fallback) {
+    const lightusd::Value *v = prim.GetPropertyValue(name);
+    const auto t = v ? v->as_token() : nullptr;
+    return t ? std::string(*t) : std::string(fallback);
+  };
+  const std::string type = token("type", "cubic");
+  const std::string wrap = token("wrap", "nonperiodic");
+  const std::string basis = type == "linear" ? "bezier" : token("basis", "bezier");
+  if (type != "linear" && type != "cubic") return false;
+  if (wrap != "nonperiodic" && wrap != "periodic" && wrap != "pinned") return false;
+  if (basis != "bspline" && basis != "catmullRom" && basis != "bezier") return false;
+  const bool periodic = wrap == "periodic";
+  if (type == "linear" && !periodic) return false;
+  bool authored_varying = false;
+  if (const auto *spec = prim.GetPrimSpec())
+    if (const auto *meta = spec->property_meta("widths"))
+      authored_varying = meta->interpolation == "varying";
+  bool vertex_w = widths->size() == npts && !authored_varying;
+  if (type == "cubic" && wrap == "pinned" && basis != "bezier" && !vertex_w) {
+    std::vector<uint32_t> map;
+    if (lightusd::tydra::BuildPinnedVaryingMap(counts.data(), counts.size(),
+                                               basis == "bspline", widths->size(), &map))
+      *widths = lightusd::tydra::GatherTuples(widths->data(), 1, map);
+  }
+  plan->type = type;
+  plan->wrap = wrap;
+  plan->basis = basis;
+  plan->vertex_w = vertex_w;
+  return true;
+}
+
+// Round cubic BasisCurves as control points for lrt_cubic_curve_scene_build
+// (-memProfile compact). Strands and segments are those AppendCurvePolylines
+// makes from the same arguments.
+struct CubicStrands {
+  std::vector<float> points;          // x y z radius, in world space
+  std::vector<uint32_t> span_first;
+  std::vector<uint8_t> span_flags;
+  std::vector<float> span_radii;      // empty: radii follow the points
+  std::vector<uint32_t> strand_span;  // first span of each strand, then the end
+  int basis{0};
+};
+static bool ExtractCubicStrands(const lightusd::UsdPrim &prim, const float *pts,
+                                size_t npts, const std::vector<int> &counts,
+                                std::vector<float> widths, const matrix4d &world,
+                                CubicStrands *out) {
+  *out = CubicStrands();
+  if (prim.GetTypeName() != "BasisCurves") return false;
+  if (widths.size() == 1) widths.assign(npts, widths[0]);
+  BasisCurvePlan plan;
+  if (!ReadBasisCurvePlan(prim, npts, counts, &widths, &plan) || plan.type != "cubic")
+    return false;
+  const bool closed = plan.wrap == "periodic";
+  out->basis = plan.basis == "bspline"      ? LRT_CUBIC_BSPLINE
+               : plan.basis == "catmullRom" ? LRT_CUBIC_CATMULL_ROM
+                                            : LRT_CUBIC_BEZIER;
+  const size_t step = plan.basis == "bezier" ? 3 : 1;
+  const float half = 0.5f * ApproxScale(world);
+  const bool vary = !plan.vertex_w && widths.size() > 1;
+  const float constant = widths.empty() ? 0.02f : widths[0];
+  size_t cursor = 0, varying_cursor = 0;
+  for (int c : counts) {
+    const size_t n = size_t(std::max(0, c));
+    size_t spans = RibbonSpanCount(plan.type, plan.basis, plan.wrap, n);
+    if (!closed && plan.basis == "bezier") spans = n >= 1 ? (n - 1) / 3 : 0;
+    const size_t nvarying = closed ? spans : spans + 1;
+    if (cursor + n <= npts && spans != 0) {
+      const uint32_t first = uint32_t(out->points.size() / 4);
+      out->strand_span.push_back(uint32_t(out->span_first.size()));
+      for (size_t i = 0; i < spans * step + 4 - step; ++i) {
+        const size_t k = cursor + RibbonPointIndex(plan.basis, plan.wrap, n, i);
+        const Vec3 p = TransformPoint(
+            world, Vec3{pts[k * 3], pts[k * 3 + 1], pts[k * 3 + 2]});
+        out->points.insert(out->points.end(),
+                           {p.x, p.y, p.z, half * (plan.vertex_w ? widths[k] : constant)});
+      }
+      for (size_t s = 0; s < spans; ++s) {
+        out->span_first.push_back(first + uint32_t(s * step));
+        out->span_flags.push_back(uint8_t((s == 0 ? LRT_CUBIC_START : 0) |
+                                          (s + 1 == spans ? LRT_CUBIC_END : 0)));
+        if (vary) {
+          const size_t v1 = closed ? (s + 1) % nvarying : s + 1;
+          const bool have = widths.size() > varying_cursor + std::max(s, v1);
+          out->span_radii.push_back(half * (have ? widths[varying_cursor + s] : constant));
+          out->span_radii.push_back(half * (have ? widths[varying_cursor + v1] : constant));
+        }
+      }
+    }
+    cursor += n;
+    varying_cursor += nvarying;
+  }
+  out->strand_span.push_back(uint32_t(out->span_first.size()));
+  return !out->span_first.empty();
+}
+
+// The spans of strands [s0, s1) as one LightRT scene.
+static lrt_tri_scene *BuildCubicScene(const CubicStrands &c, size_t s0, size_t s1,
+                                      unsigned segments,
+                                      const lrt_tri_build_options &opts,
+                                      lrt_result *err) {
+  const size_t a = c.strand_span[s0], b = c.strand_span[s1];
+  const uint32_t p0 = c.span_first[a];
+  std::vector<uint32_t> first(c.span_first.begin() + a, c.span_first.begin() + b);
+  for (uint32_t &f : first) f -= p0;
+  lrt_cubic_curves d;
+  std::memset(&d, 0, sizeof(d));
+  d.points = c.points.data() + size_t(p0) * 4;
+  d.npoints = size_t(first.back()) + 4;
+  d.span_first = first.data();
+  d.span_flags = c.span_flags.data() + a;
+  d.span_radii = c.span_radii.empty() ? nullptr : c.span_radii.data() + a * 2;
+  d.nspans = b - a;
+  d.basis = c.basis;
+  d.segments = segments;
+  d.min_radius = 1.0e-5f;
+  return lrt_cubic_curve_scene_build(&d, &opts, err);
 }
 
 // Strands of a curve prim without usable tangents: refined BasisCurves, else the
@@ -5526,7 +5632,7 @@ static void AppendCurvePolylines(const lightusd::UsdPrim &prim, const float *pts
                                  std::vector<float> *curve_radii,
                                  std::vector<uint32_t> *first,
                                  std::vector<uint32_t> *count,
-                                 std::vector<TriInfo> *info, Bounds *bounds) {
+                                 Bounds *bounds) {
   if (widths.size() == 1) widths.assign(npts, widths[0]);
   std::vector<float> refined_points, refined_widths;
   std::vector<int> refined_counts;
@@ -5538,7 +5644,7 @@ static void AppendCurvePolylines(const lightusd::UsdPrim &prim, const float *pts
     widths = std::move(refined_widths);
   }
   AppendLinearCurveStrands(pts, npts, *counts, widths, world, curve_points,
-                           curve_radii, first, count, info, bounds);
+                           curve_radii, first, count, bounds);
 }
 
 // One cubic Bezier span of a BasisCurves prim, in world space.
@@ -5911,6 +6017,102 @@ static void SplitSpanToQuadratics(const CurveSpan &span, bool oriented,
   SplitSpanToQuadratics(r, oriented, tol, depth + 1, out);
 }
 
+static void ReportPhaseRSS(const RenderContext &ctx, const char *phase);
+
+static constexpr size_t kCurveBuildBytesPerSegment = 400;
+
+static const char *MemProfileName(Options::MemProfile p) {
+  return p == Options::MemProfile::Speed     ? "speed"
+         : p == Options::MemProfile::Compact ? "compact"
+         : p == Options::MemProfile::Auto    ? "auto"
+                                             : "balanced";
+}
+
+static void PrintCurveMemoryAdvice(const Options &opt, const std::string &why) {
+  const bool compact = opt.mem_profile == Options::MemProfile::Compact;
+  std::cerr << "Aborting curve build: " << why << ".\n  Raise -maxMem, restrict with -mask, "
+            << (compact ? "or lower -hermiteSegments"
+                : opt.mem_profile == Options::MemProfile::Speed
+                    ? "use -memProfile balanced, or lower -hermiteSegments"
+                    : "use -memProfile compact, or lower -hermiteSegments")
+            << ".\n";
+}
+
+// LightRT allocates outside the tracked pool: check the process size before
+// every curve scene (its scratch is about kCurveBuildBytesPerSegment for each
+// stored segment or cubic span), so a scene over the cap stops here and not in
+// the kernel.
+static bool CurveBuildFits(const Options &opt, size_t prims) {
+  std::string why;
+  if (!MemBudget::Get().WouldExceed(prims * kCurveBuildBytesPerSegment, &why)) return true;
+  PrintCurveMemoryAdvice(opt, why);
+  return false;
+}
+
+// Segments a set of curve prims will be cut into, from curveVertexCounts alone.
+// `cubic_spans` are the spans -memProfile compact stores as control points;
+// `cubic_segments` is their part of `segments`.
+struct CurveCensus {
+  uint64_t segments{0}, cubic_spans{0}, cubic_segments{0};
+
+  void Add(const lightusd::UsdPrim &prim, double time, unsigned samples) {
+    const std::string &type = prim.GetTypeName();
+    if (type != "BasisCurves" && type != "HermiteCurves" && type != "NurbsCurves") return;
+    auto token = [&](const char *name, const char *fallback) {
+      const lightusd::Value *v = prim.GetPropertyValue(name);
+      const auto t = v ? v->as_token() : nullptr;
+      return t ? std::string(*t) : std::string(fallback);
+    };
+    const bool cubic = type == "BasisCurves" && token("type", "cubic") == "cubic";
+    const bool flat = prim.GetPropertyValue("normals") != nullptr;
+    const std::string basis = token("basis", "bezier"), wrap = token("wrap", "nonperiodic");
+    for (int32_t c : ReadIntArrayLazy(prim, "curveVertexCounts", time)) {
+      if (c < 2) continue;
+      if (!cubic) {
+        segments += uint64_t(c - 1) * (type == "HermiteCurves" ? samples : 1u);
+        continue;
+      }
+      const uint64_t spans = RibbonSpanCount("cubic", basis, wrap, size_t(c));
+      segments += spans * samples;
+      if (!flat) {
+        cubic_spans += spans;
+        cubic_segments += spans * samples;
+      }
+    }
+  }
+  // Retained bytes: tree, leaves and shading data, as measured on Island's hair.
+  uint64_t Bytes(Options::MemProfile p) const {
+    if (p == Options::MemProfile::Compact)
+      return cubic_spans * 64 + (segments - cubic_segments) * 110;
+    return segments * (p == Options::MemProfile::Speed ? 140 : 110);
+  }
+};
+
+// Resolve -memProfile auto and stop before building curves that cannot fit.
+static bool PlanCurveMemory(RenderContext &ctx, const CurveCensus &census) {
+  using P = Options::MemProfile;
+  Options &opt = ctx.opt;
+  const bool automatic = opt.mem_profile == P::Auto;
+  if (automatic) {
+    // The fastest profile whose curves leave half of the free budget to the rest.
+    opt.mem_profile = P::Compact;
+    for (P p : {P::Speed, P::Balanced})
+      if (!MemBudget::Get().WouldExceed(size_t(census.Bytes(p) * 2), nullptr)) {
+        opt.mem_profile = p;
+        break;
+      }
+  }
+  const uint64_t bytes = census.Bytes(opt.mem_profile);
+  if (opt.stats)
+    std::cerr << "memory profile: " << MemProfileName(opt.mem_profile)
+              << (automatic ? " (auto)" : "") << ", " << census.segments
+              << " curve segment(s), about " << MemBudget::GiB(size_t(bytes)) << "\n";
+  std::string why;
+  if (census.segments == 0 || !MemBudget::Get().WouldExceed(size_t(bytes), &why)) return true;
+  PrintCurveMemoryAdvice(opt, why);
+  return false;
+}
+
 bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
                      double time, bool include_flat) {
   if (jobs.empty()) return true;
@@ -5935,15 +6137,42 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
     return s;
   };
   size_t chunk_segments = ctx.opt.curve_chunk ? ctx.opt.curve_chunk : size_t(262144);
+  const bool keep_shading = ctx.opt.mem_profile == Options::MemProfile::Speed;
+  const bool compact = ctx.opt.mem_profile == Options::MemProfile::Compact;
+
+  // Round cubic strands kept as control points; the chunk limit counts spans.
+  auto build_cubic_chunks = [&](const CubicStrands &c, const CurveRuns &runs) -> bool {
+    const size_t n = ctx.opt.hermite_segments, strands = c.strand_span.size() - 1;
+    for (size_t s0 = 0; s0 < strands;) {
+      size_t s1 = s0 + 1;
+      while (s1 < strands && c.strand_span[s1 + 1] - c.strand_span[s0] <= chunk_segments) ++s1;
+      const size_t a = c.strand_span[s0], count = c.strand_span[s1] - a;
+      if (!CurveBuildFits(ctx.opt, count)) return false;
+      auto *chunks = &ctx.direct.round_curve_chunks;
+      CurveSceneChunk chunk;
+      chunk.first = chunks->empty() ? 0 : chunks->back().first + chunks->back().count;
+      chunk.count = count * n;
+      chunk.runs = runs.Slice(a * n, chunk.count);
+      chunk.scene.reset(BuildCubicScene(c, s0, s1, unsigned(n), build_opts, &lrt_err));
+      if (!chunk.scene) {
+        std::cerr << "Failed to build LightRT cubic curve chunk (err=" << int(lrt_err)
+                  << "). Try -curveChunk or -memProfile balanced.\n";
+        return false;
+      }
+      chunks->push_back(std::move(chunk));
+      s0 = s1;
+    }
+    return true;
+  };
 
   auto build_curve_chunks = [&](const std::vector<float> &pts,
                                 const std::vector<float> &radii,
                                 const std::vector<uint32_t> &strand_first,
                                 const std::vector<uint32_t> &strand_count,
-                                std::vector<TriInfo> *info,
-                                size_t *info_offset,
+                                const CurveRuns &runs,
                                 std::vector<CurveSceneChunk> *chunks,
                                 bool flat, const char *label) -> bool {
+    size_t run_offset = 0;
     for (size_t s = 0; s < strand_first.size();) {
       size_t segs = 0;
       const size_t group_start = s;
@@ -5977,16 +6206,14 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
       chunk.first = chunks->empty() ? 0 :
           chunks->back().first + chunks->back().count;
       chunk.count = segs;
-      if (!info || !info_offset || *info_offset > info->size() ||
-          info->size() - *info_offset < segs) {
+      chunk.runs = runs.Slice(run_offset, segs);
+      if (chunk.runs.count != segs) {
         std::cerr << "Failed to map " << label << " curve metadata at chunk ["
                   << chunk.first << ", " << (chunk.first + segs) << "].\n";
         return false;
       }
-      chunk.info.reserve(segs);
-      for (size_t i = 0; i < segs; ++i)
-        chunk.info.push_back(std::move((*info)[*info_offset + i]));
-      *info_offset += segs;
+      run_offset += segs;
+      if (!CurveBuildFits(ctx.opt, segs)) return false;
       chunk.scene.reset(flat ? lrt_flatcurve_scene_build(&hs, &build_opts, &lrt_err)
                              : lrt_roundcurve_scene_build(&hs, &build_opts, &lrt_err));
       if (!chunk.scene) {
@@ -5996,10 +6223,12 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
                   << "). Try -curveChunk.\n";
         return false;
       }
+      if (!keep_shading) (void)lrt_tri_scene_compact_shading(chunk.scene.get());
       chunks->push_back(std::move(chunk));
     }
     return true;
   };
+  ctx.direct.ClearCurveTree();
   ctx.direct.round_curve_chunks.clear();
   ctx.direct.flat_curve_chunks.clear();
   ctx.direct.ribbon_chunks.clear();
@@ -6008,7 +6237,7 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
   ctx.direct.flat_curve_info.clear();
 
   // Build the analytic ruled-ribbon chunks from flat arrays of quadratic (or
-  // cubic) segments. `info` holds one TriInfo per segment.
+  // cubic) segments. `runs` holds the shading data of every segment.
   auto build_ribbon_chunks = [&](const std::vector<float> &q0,
                                  const std::vector<float> &q1,
                                  const std::vector<float> &q2,
@@ -6017,16 +6246,17 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
                                  const std::vector<float> &w1,
                                  const std::vector<float> &r0,
                                  const std::vector<float> &r1,
-                                 const std::vector<TriInfo> &info,
+                                 const CurveRuns &runs,
                                  bool oriented, bool cubic,
                                  std::vector<CurveSceneChunk> *chunks) -> bool {
-    const size_t nseg = info.size();
+    const size_t nseg = runs.count;
     for (size_t start = 0; start < nseg;) {
       const size_t count = std::min(chunk_segments, nseg - start);
       CurveSceneChunk chunk;
       chunk.first = start;
       chunk.count = count;
-      chunk.info.assign(info.begin() + start, info.begin() + start + count);
+      chunk.runs = runs.Slice(start, count);
+      if (!CurveBuildFits(ctx.opt, count)) return false;
       lrt_result err = LRT_RESULT_OK;
       if (oriented && cubic) {
         lrt_ribbon3_segments segs;
@@ -6067,6 +6297,7 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
                   << "] (err=" << int(err) << "). Try -curveChunk.\n";
         return false;
       }
+      if (!keep_shading) (void)lrt_tri_scene_compact_shading(chunk.scene.get());
       chunks->push_back(std::move(chunk));
       start += count;
     }
@@ -6172,9 +6403,10 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
           (spans[0].has_normals || storm_ribbon)) {
         const bool cubic_mode = ctx.opt.ribbon_mode == RibbonMode::Cubic;
         std::vector<float> q0, q1, q2, q3, wv0, wv1, rv0, rv1;
-        std::vector<TriInfo> info;
+        CurveRuns runs;
         const std::vector<float> colors = display_colors(job.prim);
         const uint32_t id = CapturePrimId(job.prim.GetPath().str());
+        const uint32_t material_id = CaptureMaterialId("");
         const float wscale = ApproxScale(job.world);
         const Vec3 prev_w{0, 0, 1};
         for (const CurveSpan &span : spans) {
@@ -6186,11 +6418,7 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
             SplitSpanToQuadratics(span, oriented, 0.02f, 0, &pieces);
           }
           for (const CurveSpan &pc : pieces) {
-            const size_t seg = info.size();
-            TriInfo ti;
-            ti.p0 = Vec3{pc.p[0][0], pc.p[0][1], pc.p[0][2]};
-            ti.p1 = Vec3{pc.p[2][0], pc.p[2][1], pc.p[2][2]};
-            ti.p2 = Add(ti.p0, Vec3{0, 1, 0});
+            CurveRun run;
             size_t ci = 0;
             if (colors.size() == counts.size() * 3) ci = std::min(pc.curve, counts.size() - 1);
             else if (colors.size() >= 3) {
@@ -6198,14 +6426,13 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
               ci = colors.size() == total_points * 3 ? vtx : 0;
             }
             if (colors.size() >= ci * 3 + 3)
-              ti.base_color =
+              run.base_color =
                   Vec3{colors[ci * 3], colors[ci * 3 + 1], colors[ci * 3 + 2]};
             else
-              ti.base_color = Vec3{0.5f, 0.5f, 0.5f};
-            ti.capture_prim_id = id;
-            ti.capture_material_id = CaptureMaterialId("");
-            info.push_back(ti);
-            (void)seg;
+              run.base_color = Vec3{0.5f, 0.5f, 0.5f};
+            run.capture_prim_id = id;
+            run.capture_material_id = material_id;
+            runs.Append(run, 1);
             for (int a = 0; a < 3; ++a) {
               q0.push_back(pc.p[0][a]);
               q1.push_back(pc.p[1][a]);
@@ -6266,10 +6493,10 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
             }
           }
         }
-        if (info.empty()) continue;
+        if (runs.count == 0) continue;
         const bool oriented = spans[0].has_normals;
         const bool cubic_emit = oriented && cubic_mode;
-        if (!build_ribbon_chunks(q0, q1, q2, q3, wv0, wv1, rv0, rv1, info,
+        if (!build_ribbon_chunks(q0, q1, q2, q3, wv0, wv1, rv0, rv1, runs,
                                 oriented, cubic_emit,
                                 oriented ? &ctx.direct.ribbon_chunks
                                          : &ctx.direct.rfribbon_chunks))
@@ -6279,8 +6506,11 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
     }
     std::vector<float> curve_points, curve_radii;
     std::vector<uint32_t> curve_first, curve_count;
-    std::vector<TriInfo> curve_info;
-    size_t curve_info_offset = 0;
+    CurveRuns curve_runs;
+    CubicStrands cubic;
+    if (compact && !flat)
+      ExtractCubicStrands(job.prim, point_source.view.begin(),
+                          point_source.view.size() / 3, counts, widths, job.world, &cubic);
     const bool hermite = job.prim.GetTypeName() == "HermiteCurves";
     lightusd::tydra::ValueArrayRead<float> tangents;
     const bool have_tangents =
@@ -6290,7 +6520,7 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
           point_source.view.begin(), tangents.begin(),
           point_source.view.size() / 3, counts, widths,
           ctx.opt.hermite_segments, job.world, &curve_points,
-          &curve_radii, &curve_first, &curve_count, &curve_info, &ctx.bounds);
+          &curve_radii, &curve_first, &curve_count, &ctx.bounds);
     } else {
       if (hermite && have_tangents && !tangents.empty())
         std::cerr << "WARN: HermiteCurves '" << job.prim.GetPath().str()
@@ -6298,28 +6528,28 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
       AppendCurvePolylines(job.prim, point_source.view.begin(),
                            point_source.view.size() / 3, &counts, widths,
                            ctx.opt.hermite_segments, job.world, &curve_points,
-                           &curve_radii, &curve_first, &curve_count, &curve_info,
+                           &curve_radii, &curve_first, &curve_count,
                            &ctx.bounds);
     }
     {
       // primvars:displayColor (constant / uniform per curve / first vertex)
-      // and the primId of every segment.
+      // and the primId, one run per emitted strand. counts has one entry per
+      // authored curve; those with fewer than two points emit no strand.
       const std::vector<float> colors = display_colors(job.prim);
-      const uint32_t id = CapturePrimId(job.prim.GetPath().str());
-      size_t seg = 0, vtx = 0;
+      CurveRun run;
+      run.capture_prim_id = CapturePrimId(job.prim.GetPath().str());
+      run.capture_material_id = CaptureMaterialId("");
+      size_t strand = 0, vtx = 0;
       for (size_t k = 0; k < counts.size(); ++k) {
         const size_t c = size_t(std::max(0, counts[k]));
         size_t ci = 0;
         if (colors.size() == counts.size() * 3) ci = k;
         else if (colors.size() == total_points * 3) ci = std::min(vtx, total_points - 1);
-        Vec3 col{0.5f, 0.5f, 0.5f};
+        run.base_color = colors.empty() ? kCurveColor : Vec3{0.5f, 0.5f, 0.5f};
         if (colors.size() >= ci * 3 + 3)
-          col = Vec3{colors[ci * 3], colors[ci * 3 + 1], colors[ci * 3 + 2]};
-        for (size_t i = 0; i + 1 < c && seg < curve_info.size(); ++i, ++seg) {
-          if (!colors.empty()) curve_info[seg].base_color = col;
-          curve_info[seg].capture_prim_id = id;
-          curve_info[seg].capture_material_id = CaptureMaterialId("");
-        }
+          run.base_color = Vec3{colors[ci * 3], colors[ci * 3 + 1], colors[ci * 3 + 2]};
+        if (c >= 2 && strand < curve_count.size())
+          curve_runs.Append(run, size_t(curve_count[strand++]) - 1);
         vtx += k < counts32.size() ? size_t(std::max(0, counts32[k])) : c;
       }
       // uniform colours index authored curves; refined counts keep one entry
@@ -6342,15 +6572,45 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
         Expand(&ctx.bounds, Add(p, Vec3{max_r, max_r, max_r}));
       }
     }
+    if (!cubic.span_first.empty() &&
+        cubic.span_first.size() * ctx.opt.hermite_segments == curve_runs.count) {
+      if (!build_cubic_chunks(cubic, curve_runs)) return false;
+      continue;
+    }
     if (!build_curve_chunks(
             curve_points, curve_radii, curve_first, curve_count,
-            &curve_info, &curve_info_offset,
+            curve_runs,
             flat ? &ctx.direct.flat_curve_chunks
                  : &ctx.direct.round_curve_chunks,
             flat, flat ? "flat" : "round"))
       return false;
   }
   ctx.direct.curves_face_viewer = ctx.opt.usdrecord_look;
+  {
+    using Kind = DirectScene::CurveChunkKind;
+    DirectScene &d = ctx.direct;
+    for (const auto &list : {std::make_pair(&d.round_curve_chunks, Kind::Segments),
+                             std::make_pair(&d.flat_curve_chunks, Kind::Segments),
+                             std::make_pair(&d.ribbon_chunks, Kind::Ribbon),
+                             std::make_pair(&d.rfribbon_chunks, Kind::RayFacingRibbon)})
+      for (const CurveSceneChunk &c : *list.first)
+        d.curve_chunk_refs.push_back({&c, list.second});
+    if (d.curve_chunk_refs.size() >= 4) {
+      std::vector<lrt_tri_scene *> scenes;
+      std::vector<lrt_instance> insts(d.curve_chunk_refs.size());
+      for (size_t i = 0; i < insts.size(); ++i) {
+        scenes.push_back(d.curve_chunk_refs[i].chunk->scene.get());
+        std::memset(&insts[i], 0, sizeof(insts[i]));
+        insts[i].blas_id = insts[i].instance_id = uint32_t(i);
+        insts[i].obj2world[0] = insts[i].obj2world[5] = insts[i].obj2world[10] = 1.0f;
+        insts[i].mask = 0xffffffffu;
+      }
+      // Without the tree every chunk is tested in turn, with the same result.
+      lrt_result err = LRT_RESULT_OK;
+      d.curve_tlas.reset(lrt_tlas_build(scenes.data(), scenes.size(), insts.data(),
+                                        insts.size(), &build_opts, &err));
+    }
+  }
   if (!point_info.empty()) {
     ctx.direct.points_as_discs = ctx.opt.usdrecord_look;
     ctx.direct.points.reset(lrt_points_scene_build(
@@ -6446,20 +6706,20 @@ bool BuildCoreFlatCurveMeshes(
             point_source.view.begin(), tangents.begin(),
             point_source.view.size() / 3, counts, widths,
             opt.hermite_segments, job.world, &curve_points,
-            &curve_radii, &strand_first, &strand_count, nullptr, nullptr);
+            &curve_radii, &strand_first, &strand_count, nullptr);
       } else {
         AppendCurvePolylines(
               job.prim, point_source.view.begin(),
               point_source.view.size() / 3, &counts, widths, opt.hermite_segments,
               job.world, &curve_points, &curve_radii, &strand_first,
-            &strand_count, nullptr, nullptr);
+            &strand_count, nullptr);
       }
     } else {
       AppendCurvePolylines(
               job.prim, point_source.view.begin(),
               point_source.view.size() / 3, &counts, widths, opt.hermite_segments,
               job.world, &curve_points, &curve_radii, &strand_first,
-          &strand_count, nullptr, nullptr);
+          &strand_count, nullptr);
     }
     for (size_t strand = 0; strand < strand_first.size(); ++strand) {
       const size_t first = strand_first[strand];
@@ -7338,197 +7598,12 @@ void CollectProtoJobs(const lightusd::Stage &stage,
   }
 }
 
-// Build one curve prototype into a curve BLAS (round hair) in prototype-LOCAL
-// space, with one TriInfo per segment for hit resolution. The instance transform
-// is applied later by the TLAS. Instanced curves are treated as round (the common
-// XGen case; per-instance flat/ribbon curves are not separated). Returns false
-// only on a LightRT build failure.
-bool BuildCurveBlasUnbounded(const lightusd::Stage &stage,
-                    const std::string &proto_path, lusdr::Purpose purpose,
-                    double time, const lrt_tri_build_options &build_opts,
-                    const lightusd::ValueClipStageLoader &clip_loader,
-                    Blas *out, Bounds *local, const Options &opt,
-                    // Sub-BLAS split: a large curve prototype is split into
-                    // several disjoint sub-BLAS so their (serial) LBVH collapses
-                    // run CONCURRENTLY. The first sub-BLAS fills `out`/`local`;
-                    // any extras are appended here (the caller places each as a
-                    // TLAS instance at the prototype's transform). Null => never
-                    // split (single BLAS, byte-identical to the old path).
-                    std::vector<Blas> *extra_blas = nullptr,
-                    std::vector<Bounds> *extra_bounds = nullptr) {
-  std::vector<CurveJobCore> curves;
-  CollectProtoCurves(stage, proto_path, purpose, time, &curves);
-  if (curves.empty()) return true;
-  std::vector<float> pts, radii;
-  std::vector<uint32_t> first, count;
-  // Curve endpoints (curve_seg) are derived directly from the transformed points
-  // below, so pass info == null: AppendLinearCurveStrands skips the redundant
-  // 120 B/segment TriInfo intermediate (its only payload here is p0/p1 -- already
-  // in pts -- and the constant kCurveColor). On a 3 M-segment prototype that
-  // removes ~360 MB of build + slim work that was the dominant serial cost.
-  // The FULL prototype bounds (over all points). Every sub-BLAS reports this same
-  // bounds so the TLAS / autoframe is byte-identical to the unsplit path: the
-  // world bounds is the transformed-AABB hull, and a union of partial AABB hulls
-  // is tighter than the full AABB's hull under a rotated transform (would reframe
-  // the camera). Conservative per sub-BLAS but correct (geometry is within).
-  Bounds proto_bounds;
-  for (const CurveJobCore &job : curves) {
-    CurvePointViewCore point_source;
-    if (!ReadCurvePointViewCore(job.prim, time, clip_loader, &point_source))
-      continue;
-    std::vector<int32_t> c32 =
-        ReadIntArrayLazy(job.prim, "curveVertexCounts", time);
-    if (c32.empty()) continue;
-    std::vector<int> c(c32.begin(), c32.end());
-    std::vector<float> w = ReadFloatArrayLazy(job.prim, "widths", time);
-    if (job.prim.GetTypeName() == "HermiteCurves") {
-      lightusd::tydra::ValueArrayRead<float> tangents;
-      const bool have_tangents = ReadFloatArrayViewLazy(
-          job.prim, "tangents", time, &tangents);
-      if (have_tangents && tangents.size() == point_source.view.size()) {
-        AppendHermiteCurveStrands(
-            point_source.view.begin(), tangents.begin(),
-            point_source.view.size() / 3, c, w,
-            opt.hermite_segments, job.world, &pts, &radii,
-            &first, &count, /*info=*/nullptr, &proto_bounds);
-      } else {
-        AppendCurvePolylines(
-              job.prim, point_source.view.begin(),
-              point_source.view.size() / 3, &c, w, opt.hermite_segments, job.world,
-                                 &pts, &radii, &first, &count, /*info=*/nullptr,
-                                 &proto_bounds);
-      }
-    } else {
-      AppendCurvePolylines(
-              job.prim, point_source.view.begin(),
-              point_source.view.size() / 3, &c, w, opt.hermite_segments, job.world,
-                               &pts, &radii, &first, &count, /*info=*/nullptr,
-                               &proto_bounds);
-    }
-  }
-  if (first.empty()) return true;
-  const TriMat kCurveMat = ExtractTriMat([] {
-    TriInfo t;
-    t.base_color = kCurveColor;
-    return t;
-  }());
-
-  // Partition strands into groups of ~kCurveSplitSegs segments so each group's
-  // BLAS build/collapse is a separate, concurrent job. Small prototypes (the
-  // common case) stay a single BLAS -> byte-identical to the unsplit path.
-  size_t total_segs = 0;
-  for (uint32_t c : count) total_segs += size_t(c) - 1u;
-  const size_t kCurveSplitSegs = size_t(1) << 20;  // ~1M segments/sub-BLAS
-  std::vector<std::array<size_t, 2>> groups;  // {s0, s1}
-  if (!extra_blas || total_segs <= kCurveSplitSegs) {
-    groups.push_back({0, first.size()});
-  } else {
-    const size_t nsub = (total_segs + kCurveSplitSegs - 1) / kCurveSplitSegs;
-    const size_t per = (total_segs + nsub - 1) / nsub;
-    size_t s0 = 0, acc = 0;
-    for (size_t s = 0; s < first.size(); s++) {
-      acc += size_t(count[s]) - 1u;
-      if (acc >= per && s + 1 < first.size()) {
-        groups.push_back({s0, s + 1});
-        s0 = s + 1;
-        acc = 0;
-      }
-    }
-    groups.push_back({s0, first.size()});
-  }
-  if (extra_blas && groups.size() > 1) {
-    extra_blas->resize(groups.size() - 1);
-    extra_bounds->resize(groups.size() - 1);
-  }
-
-  // Phase A (serial): for each group, derive its per-segment endpoints
-  // (curve_seg) straight from the shared transformed points and cut its rebased
-  // strand offsets. One material (kCurveMat) covers every segment. Points are NOT
-  // copied: each sub-scene reads the shared pts/radii at a base offset.
-  struct SubGeom {
-    std::vector<uint32_t> sf, sc;  // rebased strand offsets/counts
-    uint32_t pbase, npts;
-    Blas *dst;
-  };
-  std::vector<SubGeom> subs(groups.size());
-  for (size_t g = 0; g < groups.size(); ++g) {
-    const size_t s0 = groups[g][0], s1 = groups[g][1];
-    Blas *dst = g == 0 ? out : &(*extra_blas)[g - 1];
-    *(g == 0 ? local : &(*extra_bounds)[g - 1]) = proto_bounds;  // full bounds
-    SubGeom &sg = subs[g];
-    sg.dst = dst;
-    sg.pbase = first[s0];
-    sg.npts = first[s1 - 1] + count[s1 - 1] - sg.pbase;
-    sg.sf.resize(s1 - s0);
-    sg.sc.resize(s1 - s0);
-    size_t nseg_sub = 0;
-    for (size_t s = s0; s < s1; s++) {
-      sg.sf[s - s0] = first[s] - sg.pbase;
-      sg.sc[s - s0] = count[s];
-      nseg_sub += size_t(count[s]) - 1u;
-    }
-    dst->mat_table.push_back(kCurveMat);  // index 0 for every segment
-    dst->curve_seg.reserve(nseg_sub * 6);
-    dst->curve_seg_mat.assign(nseg_sub, 0u);
-    for (size_t s = s0; s < s1; s++) {
-      const size_t pf = first[s];  // global point base (pts is concatenated)
-      for (uint32_t i = 0; i + 1u < count[s]; i++) {
-        const float *a = &pts[(pf + i) * 3];
-        const float *b = &pts[(pf + i + 1) * 3];
-        dst->curve_seg.push_back(a[0]);
-        dst->curve_seg.push_back(a[1]);
-        dst->curve_seg.push_back(a[2]);
-        dst->curve_seg.push_back(b[0]);
-        dst->curve_seg.push_back(b[1]);
-        dst->curve_seg.push_back(b[2]);
-      }
-    }
-  }
-
-  // Phase B (parallel): build each sub-BLAS's round-hair scene (its serial LBVH
-  // collapse runs concurrently with the others). Reads the shared pts/radii.
-  std::atomic<bool> ok{true};
-  std::atomic<size_t> gcur{0};
-  auto gw = [&]() {
-    for (;;) {
-      const size_t g = gcur.fetch_add(1, std::memory_order_relaxed);
-      if (g >= subs.size()) break;
-      SubGeom &sg = subs[g];
-      lrt_hair_strands hs;
-      std::memset(&hs, 0, sizeof(hs));
-      hs.points = pts.data() + size_t(sg.pbase) * 3;
-      hs.radius = radii.data() + sg.pbase;
-      hs.strand_first = sg.sf.data();
-      hs.strand_count = sg.sc.data();
-      hs.nstrands = sg.sf.size();
-      hs.npoints = sg.npts;
-      lrt_result e = LRT_RESULT_OK;
-      sg.dst->scene = lrt_roundcurve_scene_build(&hs, &build_opts, &e);
-      sg.dst->is_curve = true;
-      if (!sg.dst->scene) ok.store(false, std::memory_order_relaxed);
-    }
-  };
-  const unsigned gt = std::min<unsigned>(
-      WorkerThreadCount(int(build_opts.num_threads)), unsigned(subs.size()));
-  if (gt <= 1) {
-    gw();
-  } else {
-    std::vector<std::thread> pool;
-    pool.reserve(gt);
-    for (unsigned t = 0; t < gt; ++t) pool.emplace_back(gw);
-    for (std::thread &th : pool) th.join();
-  }
-  if (!ok.load()) {
-    std::cerr << "Failed to build curve BLAS.\n";
-    return false;
-  }
-  return true;
-}
-
-// Memory-bounded variant used by the render path.  BuildCurveBlasUnbounded is
-// retained temporarily as a reference for the split/hit-index layout; this
-// implementation avoids retaining the complete transformed prototype while
-// LightRT builds its sub-BLASes.
+// Build one curve prototype into curve BLASes (round hair) in prototype-LOCAL
+// space. The instance transform is applied later by the TLAS. Instanced curves
+// are treated as round (the common XGen case; per-instance flat/ribbon curves are
+// not separated). Returns false only on a LightRT build failure.
+// Splits large prototypes into sub-BLASes so the complete transformed prototype
+// is never held at once.
 bool BuildCurveBlas(const lightusd::Stage &stage,
                     const std::string &proto_path, lusdr::Purpose purpose,
                     double time, const lrt_tri_build_options &build_opts,
@@ -7557,28 +7632,27 @@ bool BuildCurveBlas(const lightusd::Stage &stage,
   size_t batch_segments = 0;
   Bounds prototype_bounds;
   bool have_blas = false;
+  const bool compact = opt.mem_profile == Options::MemProfile::Compact &&
+                       extra_blas && extra_bounds;
 
-  auto flush = [&]() -> bool {
-    if (batch_first.empty()) return true;
+  auto next_blas = [&]() -> Blas * {
     Blas *dst = out;
     if (have_blas) {
-      if (!extra_blas || !extra_bounds) return false;
+      if (!extra_blas || !extra_bounds) return nullptr;
       extra_blas->emplace_back();
       extra_bounds->emplace_back();
       dst = &extra_blas->back();
     }
     dst->mat_table.push_back(curve_mat);
-    dst->curve_seg.reserve(batch_segments * 6);
-    dst->curve_seg_mat.assign(batch_segments, 0u);
-    for (size_t s = 0; s < batch_first.size(); ++s) {
-      const size_t first = batch_first[s];
-      for (uint32_t i = 0; i + 1u < batch_count[s]; ++i) {
-        const float *p0 = &batch_points[(first + i) * 3];
-        const float *p1 = &batch_points[(first + i + 1u) * 3];
-        dst->curve_seg.insert(dst->curve_seg.end(),
-                              {p0[0], p0[1], p0[2], p1[0], p1[1], p1[2]});
-      }
-    }
+    dst->is_curve = true;
+    have_blas = true;
+    return dst;
+  };
+  auto flush = [&]() -> bool {
+    if (batch_first.empty()) return true;
+    if (!CurveBuildFits(opt, batch_segments)) return false;
+    Blas *dst = next_blas();
+    if (!dst) return false;
     lrt_hair_strands hair;
     std::memset(&hair, 0, sizeof(hair));
     hair.points = batch_points.data();
@@ -7589,9 +7663,9 @@ bool BuildCurveBlas(const lightusd::Stage &stage,
     hair.npoints = batch_points.size() / 3;
     lrt_result result = LRT_RESULT_OK;
     dst->scene = lrt_roundcurve_scene_build(&hair, &build_opts, &result);
-    dst->is_curve = true;
     if (!dst->scene) return false;
-    have_blas = true;
+    if (opt.mem_profile != Options::MemProfile::Speed)
+      (void)lrt_tri_scene_compact_shading(dst->scene);
     batch_points.clear();
     batch_radii.clear();
     batch_first.clear();
@@ -7615,6 +7689,10 @@ bool BuildCurveBlas(const lightusd::Stage &stage,
     // temporary vectors below are released before the next prim is decoded.
     std::vector<float> prim_points, prim_radii;
     std::vector<uint32_t> prim_first, prim_count;
+    CubicStrands cubic;
+    if (compact)
+      ExtractCubicStrands(job.prim, point_source.view.begin(),
+                          point_source.view.size() / 3, counts, widths, job.world, &cubic);
     if (job.prim.GetTypeName() == "HermiteCurves") {
       lightusd::tydra::ValueArrayRead<float> tangents;
       const bool have_tangents = ReadFloatArrayViewLazy(
@@ -7624,21 +7702,39 @@ bool BuildCurveBlas(const lightusd::Stage &stage,
             point_source.view.begin(), tangents.begin(),
             point_source.view.size() / 3, counts, widths,
             opt.hermite_segments, job.world, &prim_points,
-            &prim_radii, &prim_first, &prim_count, /*info=*/nullptr,
+            &prim_radii, &prim_first, &prim_count,
             &prototype_bounds);
       } else {
         AppendCurvePolylines(
               job.prim, point_source.view.begin(),
               point_source.view.size() / 3, &counts, widths, opt.hermite_segments,
               job.world, &prim_points, &prim_radii, &prim_first,
-            &prim_count, /*info=*/nullptr, &prototype_bounds);
+            &prim_count, &prototype_bounds);
       }
     } else {
       AppendCurvePolylines(
               job.prim, point_source.view.begin(),
               point_source.view.size() / 3, &counts, widths, opt.hermite_segments,
               job.world, &prim_points, &prim_radii, &prim_first,
-          &prim_count, /*info=*/nullptr, &prototype_bounds);
+          &prim_count, &prototype_bounds);
+    }
+    if (!cubic.span_first.empty() && cubic.strand_span.size() == prim_first.size() + 1) {
+      const size_t strands = prim_first.size();
+      for (size_t s0 = 0; s0 < strands;) {
+        size_t s1 = s0 + 1;
+        while (s1 < strands && cubic.strand_span[s1 + 1] - cubic.strand_span[s0] <= split_segments)
+          ++s1;
+        if (!CurveBuildFits(opt, cubic.strand_span[s1] - cubic.strand_span[s0])) return false;
+        lrt_result err = LRT_RESULT_OK;
+        Blas *dst = next_blas();
+        dst->scene = BuildCubicScene(cubic, s0, s1, opt.hermite_segments, build_opts, &err);
+        if (!dst->scene) {
+          std::cerr << "Failed to build curve BLAS (err=" << int(err) << ").\n";
+          return false;
+        }
+        s0 = s1;
+      }
+      continue;
     }
     for (size_t s = 0; s < prim_first.size(); ++s) {
       const size_t segments = size_t(prim_count[s]) - 1u;
@@ -8183,8 +8279,11 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   ctx.direct.gsplat_scene.reset();
   ctx.direct.gsplat_tracer.reset();
   ctx.triangle_chunks.clear();
+  ctx.direct.ClearCurveTree();
   ctx.direct.round_curve_chunks.clear();
   ctx.direct.flat_curve_chunks.clear();
+  ctx.direct.ribbon_chunks.clear();
+  ctx.direct.rfribbon_chunks.clear();
   const bool want_openpbr =
       opt.material_shading == Options::MaterialShading::LightRtBsdf;
 
@@ -8216,7 +8315,19 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   // Curves (BasisCurves/HermiteCurves/NurbsCurves, plus any baked from curve-prototype
   // instancers) build into ctx.direct as LightRT hair scenes; RenderImage traces
   // them via the DirectScene path in both the flat and TLAS render modes.
+  ReportPhaseRSS(ctx, "scene load");
+  if (!curve_jobs.empty() || !curve_inst.protos.empty()) {
+    CurveCensus census;
+    for (const CurveJobCore &j : curve_jobs) census.Add(j.prim, time, opt.hermite_segments);
+    for (const ProtoBuildReq &p : curve_inst.protos) {
+      std::vector<CurveJobCore> jobs;
+      CollectProtoCurves(ctx.stage, p.path, p.purpose, time, &jobs);
+      for (const CurveJobCore &j : jobs) census.Add(j.prim, time, opt.hermite_segments);
+    }
+    if (!PlanCurveMemory(ctx, census)) return false;
+  }
   if (!BuildCoreCurves(ctx, curve_jobs, time)) return false;
+  ReportPhaseRSS(ctx, "direct curves");
   ctx.stats.curve_strands = 0;
   for (const CurveJobCore &cj : curve_jobs)
     if (IsCurvePrimCore(cj.prim)) ++ctx.stats.curve_strands;
@@ -8596,6 +8707,8 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   const auto stream_t1 = std::chrono::steady_clock::now();
   ctx.stream_seconds =
       std::chrono::duration<double>(stream_t1 - stream_t0).count();
+
+  ReportPhaseRSS(ctx, "prototype geometry");
 
   // Guard the BLAS builds (LightRT allocates outside our pool): the build adds
   // ~kBvhBytesPerTri per UNIQUE triangle (prototypes stored once).
@@ -9122,6 +9235,7 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   ctx.stats.meshes = base_job_count + instances.size();
 
   lrt_result terr = LRT_RESULT_OK;
+  ReportPhaseRSS(ctx, "instance placement");
   ctx.tlas = lrt_tlas_build(blas_ptrs.data(), blas_ptrs.size(),
                             lrt_insts.data(), lrt_insts.size(), &build_opts,
                             &terr);
@@ -10337,10 +10451,18 @@ static bool WriteCapturePrimMap(const RenderContext& ctx, const std::string& pat
         return;
       }
   };
-  for (const auto& chunk : ctx.direct.round_curve_chunks) check_info(chunk.info);
-  for (const auto& chunk : ctx.direct.flat_curve_chunks) check_info(chunk.info);
-  for (const auto& chunk : ctx.direct.ribbon_chunks) check_info(chunk.info);
-  for (const auto& chunk : ctx.direct.rfribbon_chunks) check_info(chunk.info);
+  auto check_runs = [&](const std::vector<CurveSceneChunk>& chunks) {
+    for (const auto& chunk : chunks)
+      for (const CurveRun& run : chunk.runs.runs)
+        if (!run.capture_prim_id || !names.count(run.capture_prim_id)) {
+          valid = false;
+          return;
+        }
+  };
+  check_runs(ctx.direct.round_curve_chunks);
+  check_runs(ctx.direct.flat_curve_chunks);
+  check_runs(ctx.direct.ribbon_chunks);
+  check_runs(ctx.direct.rfribbon_chunks);
   check_info(ctx.direct.round_curve_info);
   check_info(ctx.direct.flat_curve_info);
   check_info(ctx.direct.point_info);
@@ -10515,6 +10637,57 @@ double RenderFrameTo(RenderContext &ctx, const std::string &path) {
   return std::chrono::duration<double>(t1 - t0).count();
 }
 
+// Resident memory after a load/build step (-stats).
+static void ReportPhaseRSS(const RenderContext &ctx, const char *phase) {
+  if (ctx.opt.stats)
+    std::cerr << "rss after " << phase << ": "
+              << MemBudget::GiB(MemBudget::ProcessRSS(ctx.opt.host_services.get()))
+              << "\n";
+}
+
+// Where the retained memory is, by owner (-stats).
+static void PrintMemoryBreakdown(const RenderContext &ctx) {
+  struct Kind { const char *name; size_t nodes, blocks, shading, extra, count; };
+  Kind mesh{"mesh", 0, 0, 0, 0, 0}, curve{"instanced curves", 0, 0, 0, 0, 0},
+      direct{"direct curves", 0, 0, 0, 0, 0};
+  auto add = [](Kind *k, const lrt_tri_scene *s) {
+    if (!s) return;
+    size_t n = 0, b = 0, d = 0;
+    lrt_tri_scene_memory(s, &n, &b, &d);
+    k->nodes += n; k->blocks += b; k->shading += d; ++k->count;
+  };
+  auto bytes = [](const auto &v) { return v.capacity() * sizeof(v[0]); };
+  for (const Blas &b : ctx.blas) {
+    Kind *k = b.is_curve ? &curve : &mesh;
+    add(k, b.scene);
+    k->extra += bytes(b.vertices) + bytes(b.uverts) + bytes(b.indices) +
+                bytes(b.tris) + bytes(b.tri_uvs) + bytes(b.tri_uvs1) +
+                bytes(b.tri_geomprops) + bytes(b.tri_geomprops_valid) +
+                bytes(b.tri_colors) + bytes(b.tri_colors_slot) +
+                bytes(b.tri_normals) + bytes(b.mat_table);
+  }
+  add(&mesh, ctx.scene);
+  for (const TriangleSceneChunk &c : ctx.triangle_chunks) add(&mesh, c.scene.get());
+  mesh.extra += bytes(ctx.vertices) + bytes(ctx.tris) + bytes(ctx.tri_uvs) +
+                bytes(ctx.tri_uvs1) + bytes(ctx.tri_colors) + bytes(ctx.tri_normals);
+  for (const auto *chunks : {&ctx.direct.round_curve_chunks, &ctx.direct.flat_curve_chunks,
+                             &ctx.direct.ribbon_chunks, &ctx.direct.rfribbon_chunks})
+    for (const CurveSceneChunk &c : *chunks) {
+      add(&direct, c.scene.get());
+      direct.extra += bytes(c.runs.runs);
+    }
+  auto mib = [](size_t b) { return double(b) / (1024.0 * 1024.0); };
+  for (const Kind *k : {&mesh, &direct, &curve})
+    if (k->count)
+      std::cerr << "memory " << k->name << ": " << k->count << " scene(s), nodes "
+                << mib(k->nodes) << " MiB, leaves " << mib(k->blocks)
+                << " MiB, shading " << mib(k->shading) << " MiB, other "
+                << mib(k->extra) << " MiB\n";
+  if (!ctx.instances.empty())
+    std::cerr << "memory instances: " << ctx.instances.size() << ", placements "
+              << mib(bytes(ctx.instances)) << " MiB\n";
+}
+
 void PrintRTStats(const RenderContext &ctx) {
   std::cerr << "rt preview: 1\n";
   std::cerr << "rt loader: next\n";
@@ -10555,6 +10728,11 @@ void PrintRTStats(const RenderContext &ctx) {
   if (ctx.stats.skipped_curves > 0)
     std::cerr << "rt skipped curves: " << ctx.stats.skipped_curves
               << " (invalid data: " << ctx.stats.invalid_curve_data << ")\n";
+  size_t metadata_bytes = 0;
+  auto add = [&](const CurveSceneChunk &chunk, size_t *segments) {
+    *segments += chunk.runs.count;
+    metadata_bytes += chunk.runs.runs.capacity() * sizeof(CurveRun);
+  };
   size_t round_curve_segments = 0, flat_curve_segments = 0;
   size_t ribbon_segments = 0, rfribbon_segments = 0;
   size_t round_curve_chunks = ctx.direct.round_curve_chunks.size();
@@ -10562,18 +10740,15 @@ void PrintRTStats(const RenderContext &ctx) {
   size_t ribbon_chunks = ctx.direct.ribbon_chunks.size();
   size_t rfribbon_chunks = ctx.direct.rfribbon_chunks.size();
   for (const CurveSceneChunk &chunk : ctx.direct.round_curve_chunks)
-    round_curve_segments += chunk.info.size();
+    add(chunk, &round_curve_segments);
   for (const CurveSceneChunk &chunk : ctx.direct.flat_curve_chunks)
-    flat_curve_segments += chunk.info.size();
+    add(chunk, &flat_curve_segments);
   for (const CurveSceneChunk &chunk : ctx.direct.ribbon_chunks)
-    ribbon_segments += chunk.info.size();
+    add(chunk, &ribbon_segments);
   for (const CurveSceneChunk &chunk : ctx.direct.rfribbon_chunks)
-    rfribbon_segments += chunk.info.size();
+    add(chunk, &rfribbon_segments);
   if (round_curve_chunks != 0 || flat_curve_chunks != 0 ||
       ribbon_chunks != 0 || rfribbon_chunks != 0) {
-    const size_t metadata_bytes =
-        (round_curve_segments + flat_curve_segments + ribbon_segments +
-         rfribbon_segments) * sizeof(TriInfo);
     std::cerr << "rt native curve chunks: round " << round_curve_chunks
               << " (" << round_curve_segments << " segments), flat "
               << flat_curve_chunks << " (" << flat_curve_segments
@@ -10594,7 +10769,10 @@ void PrintRTStats(const RenderContext &ctx) {
   std::cerr << "memory cap: " << MemBudget::GiB(MemBudget::Get().Cap()) << "\n";
   std::cerr << "tracked buffer peak: "
             << MemBudget::GiB(MemBudget::Get().PeakTracked()) << "\n";
-  std::cerr << "process RSS: " << MemBudget::GiB(MemBudget::ProcessRSS()) << "\n";
+  std::cerr << "process RSS: "
+            << MemBudget::GiB(MemBudget::ProcessRSS(ctx.opt.host_services.get()))
+            << "\n";
+  PrintMemoryBreakdown(ctx);
   // Keep the public -stats fields aligned with the schema-aware renderer. The
   // core path owns the same IblCache representation, so these are exact cache
   // sizes rather than estimates.

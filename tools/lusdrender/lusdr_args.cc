@@ -276,6 +276,13 @@ void PrintUsage(const char *prog) {
       << "                         non-district overlays; 0=off, default 2000000).\n"
       << "  -lodContainer <name>   Namespace prim whose children are LOD districts\n"
       << "                         (default mp_wz_island_geo, the Caldera layout).\n"
+      << "  -memProfile speed|balanced|compact|auto\n"
+      << "                         Curve memory against render time (default\n"
+      << "                         balanced). speed keeps a second copy of the\n"
+      << "                         segments for shading; compact stores round cubic\n"
+      << "                         curves as control points and makes the segments\n"
+      << "                         for each ray; auto takes the fastest one that\n"
+      << "                         fits -maxMem.\n"
       << "  -largeSceneProfile off|auto|caldera|island|alab\n"
       << "                         Resolve a Vulkan large-scene preset over existing\n"
       << "                         backend/LOD/memory knobs. Explicit CLI flags win;\n"
@@ -1235,6 +1242,19 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
         return false;
       }
       opt->variant_overrides[s.substr(0, eq)] = s.substr(eq + 1);
+    }
+    OPT_MATCH(a == "-memProfile" || a == "--memProfile") {
+      const char *v = need_value(a.c_str());
+      const std::string p = v ? v : "";
+      using P = Options::MemProfile;
+      if (p == "speed") opt->mem_profile = P::Speed;
+      else if (p == "balanced") opt->mem_profile = P::Balanced;
+      else if (p == "compact") opt->mem_profile = P::Compact;
+      else if (p == "auto") opt->mem_profile = P::Auto;
+      else {
+        std::cerr << "-memProfile must be speed, balanced, compact, or auto.\n";
+        return false;
+      }
     }
     OPT_MATCH(a == "-largeSceneProfile" || a == "--largeSceneProfile" ||
                a == "-large-scene-profile" || a == "--large-scene-profile") {

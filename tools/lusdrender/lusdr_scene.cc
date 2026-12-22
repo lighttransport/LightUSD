@@ -263,7 +263,6 @@ void AppendLinearCurveStrands(const std::vector<lusdr::value::point3f> &points,
                               std::vector<float> *curve_radii,
                               std::vector<uint32_t> *first,
                               std::vector<uint32_t> *count,
-                              std::vector<TriInfo> *info,
                               Bounds *bounds) {
   size_t cursor = 0;
   for (int c : counts) {
@@ -282,23 +281,6 @@ void AppendLinearCurveStrands(const std::vector<lusdr::value::point3f> &points,
       curve_radii->push_back(std::max(1.0e-5f, radius * ApproxScale(world)));
       Expand(bounds, p);
     }
-    if (info) {
-      for (int i = 0; i + 1 < c; i++) {
-        TriInfo ti;
-        const size_t point_base = size_t(first->back()) + size_t(i);
-        Vec3 p0{(*curve_points)[point_base * 3 + 0],
-                (*curve_points)[point_base * 3 + 1],
-                (*curve_points)[point_base * 3 + 2]};
-        Vec3 p1{(*curve_points)[(point_base + 1) * 3 + 0],
-                (*curve_points)[(point_base + 1) * 3 + 1],
-                (*curve_points)[(point_base + 1) * 3 + 2]};
-        ti.p0 = p0;
-        ti.p1 = p1;
-        ti.p2 = Add(p0, Vec3{0.0f, 1.0f, 0.0f});
-        ti.base_color = kCurveColor;
-        info->push_back(ti);
-      }
-    }
     cursor += size_t(c);
   }
 }
@@ -311,7 +293,6 @@ void AppendLinearCurveStrands(const float *points, size_t point_count,
                               std::vector<float> *curve_radii,
                               std::vector<uint32_t> *first,
                               std::vector<uint32_t> *count,
-                              std::vector<TriInfo> *info,
                               Bounds *bounds) {
   if (!points || point_count == 0) return;
   size_t cursor = 0;
@@ -332,27 +313,6 @@ void AppendLinearCurveStrands(const float *points, size_t point_count,
       curve_radii->push_back(std::max(1.0e-5f, radius * ApproxScale(world)));
       Expand(bounds, p);
     }
-    // Per-segment TriInfo: only for the DirectScene curve path (info != null).
-    // The instanced curve BLAS passes info == null and derives its slim per-
-    // segment endpoints straight from curve_points (kCurveColor is the material),
-    // skipping this 120 B/segment intermediate entirely.
-    if (info) {
-      for (int i = 0; i + 1 < c; i++) {
-        TriInfo ti;
-        size_t point_base = size_t(first->back()) + size_t(i);
-        Vec3 p0{(*curve_points)[point_base * 3 + 0],
-                (*curve_points)[point_base * 3 + 1],
-                (*curve_points)[point_base * 3 + 2]};
-        Vec3 p1{(*curve_points)[(point_base + 1) * 3 + 0],
-                (*curve_points)[(point_base + 1) * 3 + 1],
-                (*curve_points)[(point_base + 1) * 3 + 2]};
-        ti.p0 = p0;
-        ti.p1 = p1;
-        ti.p2 = Add(p0, Vec3{0.0f, 1.0f, 0.0f});
-        ti.base_color = kCurveColor;
-        info->push_back(ti);
-      }
-    }
     cursor += size_t(c);
   }
 }
@@ -367,7 +327,6 @@ void AppendHermiteCurveStrands(const float *points, const float *tangents,
                                std::vector<float> *curve_radii,
                                std::vector<uint32_t> *first,
                                std::vector<uint32_t> *count,
-                               std::vector<TriInfo> *info,
                                Bounds *bounds) {
   if (!points || !tangents || point_count == 0 || !curve_points ||
       !curve_radii || !first || !count) {
@@ -416,21 +375,6 @@ void AppendHermiteCurveStrands(const float *points, const float *tangents,
     }
     const size_t last = cursor + size_t(c) - 1;
     append_sample(points + last * 3, width_at(last));
-    if (info) {
-      const size_t base = size_t(first->back());
-      for (size_t i = 0; i + 1 < size_t(count->back()); ++i) {
-        TriInfo ti;
-        ti.p0 = Vec3{(*curve_points)[(base + i) * 3 + 0],
-                     (*curve_points)[(base + i) * 3 + 1],
-                     (*curve_points)[(base + i) * 3 + 2]};
-        ti.p1 = Vec3{(*curve_points)[(base + i + 1) * 3 + 0],
-                     (*curve_points)[(base + i + 1) * 3 + 1],
-                     (*curve_points)[(base + i + 1) * 3 + 2]};
-        ti.p2 = Add(ti.p0, Vec3{0.0f, 1.0f, 0.0f});
-        ti.base_color = kCurveColor;
-        info->push_back(ti);
-      }
-    }
     cursor += size_t(c);
   }
 }

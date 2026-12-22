@@ -745,6 +745,10 @@ struct Options {
   size_t gpu_material_path_triangles{1000000};
   size_t triangle_chunk{262144};
   size_t curve_chunk{0};
+  // -memProfile: what curve data is kept and what is made again per ray.
+  // Auto becomes one of the others once the curves are counted.
+  enum class MemProfile { Speed, Balanced, Compact, Auto };
+  MemProfile mem_profile{MemProfile::Balanced};
   RibbonMode ribbon_mode{RibbonMode::Quad};
   size_t gaussian_max{0};
   size_t gaussian_chunk{262144};
@@ -1082,12 +1086,66 @@ struct EllipseSceneChunk {
   size_t count{0};
 };
 
+// Shading data of consecutive curve segments, from segment `first` up to the
+// next run. All segments of one authored curve share it, so a scene with 100M
+// segments stores one record per curve instead of a full TriInfo per segment.
+struct CurveRun {
+  uint32_t first{0};
+  uint32_t capture_prim_id{0};
+  uint32_t capture_material_id{0};
+  Vec3 base_color;
+};
+
+struct CurveRuns {
+  std::vector<CurveRun> runs;  // ascending `first`; the first run starts at 0
+  size_t count{0};             // segments covered
+
+  // Append `n` segments, extending the last run when nothing changes.
+  void Append(const CurveRun &r, size_t n) {
+    if (n == 0) return;
+    if (runs.empty() || runs.back().capture_prim_id != r.capture_prim_id ||
+        runs.back().capture_material_id != r.capture_material_id ||
+        runs.back().base_color.x != r.base_color.x ||
+        runs.back().base_color.y != r.base_color.y ||
+        runs.back().base_color.z != r.base_color.z) {
+      runs.push_back(r);
+      runs.back().first = uint32_t(count);
+    }
+    count += n;
+  }
+  const CurveRun *Find(size_t segment) const {
+    if (segment >= count) return nullptr;
+    auto it = std::upper_bound(
+        runs.begin(), runs.end(), segment,
+        [](size_t v, const CurveRun &r) { return v < size_t(r.first); });
+    return it == runs.begin() ? nullptr : &*(it - 1);
+  }
+  // Runs of [begin, begin + n), rebased to 0. Empty when out of range.
+  CurveRuns Slice(size_t begin, size_t n) const {
+    CurveRuns out;
+    if (begin > count || n > count - begin || n == 0) return out;
+    size_t i = size_t(Find(begin) - runs.data());
+    for (size_t at = begin; at < begin + n; ++i) {
+      const size_t next = i + 1 < runs.size() ? size_t(runs[i + 1].first) : count;
+      const size_t end = std::min(next, begin + n);
+      out.Append(runs[i], end - at);
+      at = end;
+    }
+    out.runs.shrink_to_fit();
+    return out;
+  }
+  void Clear() {
+    std::vector<CurveRun>().swap(runs);
+    count = 0;
+  }
+};
+
 struct CurveSceneChunk {
   std::unique_ptr<lrt_tri_scene, void (*)(lrt_tri_scene *)> scene{nullptr,
                                                                   lrt_tri_scene_free};
-  // LightRT segment ids are local to this chunk; keep their shading metadata
-  // beside the bounded scene instead of retaining one global curve stream.
-  std::vector<TriInfo> info;
+  // LightRT segment ids are local to this chunk; so are the runs. Segment end
+  // points come from the scene (lrt_tri_curve_segment).
+  CurveRuns runs;
   size_t first{0};
   size_t count{0};
 };
@@ -1127,6 +1185,16 @@ struct DirectScene {
   // (TRI_PRIM_RFRIBBON) chunks, built from BasisCurves spans.
   std::vector<CurveSceneChunk> ribbon_chunks;
   std::vector<CurveSceneChunk> rfribbon_chunks;
+  // One tree over all four chunk lists (identity instances); an instance id is
+  // the chunk's index in curve_chunk_refs. Null with few chunks.
+  enum class CurveChunkKind : uint8_t { Segments, Ribbon, RayFacingRibbon };
+  struct CurveChunkRef { const CurveSceneChunk *chunk; CurveChunkKind kind; };
+  std::vector<CurveChunkRef> curve_chunk_refs;
+  std::unique_ptr<lrt_tlas, void (*)(lrt_tlas *)> curve_tlas{nullptr, lrt_tlas_free};
+  void ClearCurveTree() {
+    curve_tlas.reset();
+    curve_chunk_refs.clear();
+  }
   std::unique_ptr<lrt_tri_scene, void (*)(lrt_tri_scene *)> bez_curves{nullptr,
                                                                        lrt_tri_scene_free};
   std::unique_ptr<lrt_tri_scene, void (*)(lrt_tri_scene *)> tets{nullptr,
@@ -1261,16 +1329,10 @@ struct Blas {
   // When non-empty, tri_colors is freed and the hit indexes this by lrt_tri_get_slot.
   ByteVec tri_colors_slot;
   FloatVec tri_normals; // 9 floats/tri (per-corner authored normals) or empty
-  // Curve BLAS (is_curve): the scene is a LightRT round-hair scene. Per segment
-  // we keep only the local-space endpoints (curve_seg, 6 floats: p0 p1) + a
-  // material id into mat_table (curve_seg_mat) -- the material is shared by all of
-  // a curve job's segments, so storing one TriMat instead of a 120 B TriInfo per
-  // segment cuts a 3M-segment hair BLAS ~360 -> ~84 MB. p2 (a normal helper) is
-  // synthetic (p0 + +Y) and the geometric normal is recomputed at hit, matching
-  // the old full-TriInfo path byte-for-byte.
+  // Curve BLAS (is_curve): the scene is a LightRT round-hair scene. Segment end
+  // points come from it (lrt_tri_curve_segment) and all segments share
+  // mat_table[0].
   bool is_curve{false};
-  std::vector<float> curve_seg;         // 6 floats/segment: p0.xyz p1.xyz
-  std::vector<uint32_t> curve_seg_mat;  // mat_id into mat_table, per segment
   lrt_tri_scene *scene{nullptr};
 
   Blas() = default;
@@ -1291,8 +1353,6 @@ struct Blas {
       tri_colors_slot = std::move(o.tri_colors_slot);
       tri_normals = std::move(o.tri_normals);
       is_curve = o.is_curve;
-      curve_seg = std::move(o.curve_seg);
-      curve_seg_mat = std::move(o.curve_seg_mat);
       if (scene) lrt_tri_scene_free(scene);
       scene = o.scene;
       o.scene = nullptr;
