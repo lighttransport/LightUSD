@@ -320,6 +320,16 @@ if(LIGHTUSD_BUILD_TESTS AND NOT TARGET test_subdiv_patch)
   endif()
   add_test(NAME core_test_subdiv_patch COMMAND test_subdiv_patch ${_tsd_patch_args})
   set_tests_properties(core_test_subdiv_patch PROPERTIES LABELS "subd" TIMEOUT 900)
+
+  # tsd against exact whole-mesh refinements generated in Lean.
+  add_executable(test_subdiv_lean_vectors
+      "${CMAKE_CURRENT_LIST_DIR}/../../tests/feat/subdiv/test-subdiv-lean-vectors.cc"
+      $<TARGET_OBJECTS:lightusd_subdiv_objects>)
+  target_compile_features(test_subdiv_lean_vectors PRIVATE cxx_std_17)
+  target_include_directories(test_subdiv_lean_vectors PRIVATE "${CMAKE_CURRENT_LIST_DIR}/..")
+  add_test(NAME core_test_subdiv_lean_vectors COMMAND test_subdiv_lean_vectors
+      "${CMAKE_CURRENT_LIST_DIR}/../../tests/feat/subdiv/tsd_lean_vectors.txt")
+  set_tests_properties(core_test_subdiv_lean_vectors PROPERTIES LABELS "subd" TIMEOUT 120)
 endif()
 
 # Optional: Build test

@@ -5524,6 +5524,73 @@ def Mesh "M"
   std::cout << "  triangulation with out-of-range indices passed!\n";
 }
 
+// Varying primvars of pinned cubics, with the USD schema's n values per curve
+// and with the max(n - 4, 0) + 2 values Storm reads. Two curves of different
+// length: the second one must start at its own first value.
+void TestPinnedCurveVaryingCounts() {
+  std::cout << "Testing pinned curve varying counts...\n";
+  const char* head = R"(#usda 1.0
+def BasisCurves "C"
+{
+    uniform token type = "cubic"
+    uniform token wrap = "pinned"
+    int[] curveVertexCounts = [6, 4]
+    point3f[] points = [(0, 0, 0), (0, 1, 0), (0, 2, 0), (0, 3, 0), (0, 4, 0), (0, 5, 0),
+                        (3, 0, 0), (3, 1, 0), (3, 2, 0), (3, 3, 0)]
+)";
+  struct Data { const char* scalars; const char* tuples; };
+  const Data schema = {"1, 2, 3, 4, 5, 6, 11, 12, 13, 14",
+                       "(1,0,0), (2,0,0), (3,0,0), (4,0,0), (5,0,0), (6,0,0), "
+                       "(11,0,0), (12,0,0), (13,0,0), (14,0,0)"};
+  const Data storm = {"1, 3, 4, 6, 11, 14",
+                      "(1,0,0), (3,0,0), (4,0,0), (6,0,0), (11,0,0), (14,0,0)"};
+  for (const char* basis : {"bspline", "catmullRom"}) {
+    for (const Data& d : {schema, storm}) {
+      std::string usda = std::string(head) + "    uniform token basis = \"" + basis + "\"\n";
+      const std::string meta = " ( interpolation = \"varying\" )\n";
+      usda += std::string("    float[] widths = [") + d.scalars + "]" + meta;
+      usda += std::string("    float[] primvars:displayOpacity = [") + d.scalars + "]" + meta;
+      usda += std::string("    color3f[] primvars:displayColor = [") + d.tuples + "]" + meta;
+      usda += std::string("    normal3f[] normals = [") + d.tuples + "]" + meta + "}\n";
+      LoadResult lr = LoadUSDAFromString(usda.c_str(), usda.size());
+      assert(lr.success);
+      ConverterConfig cfg;
+      cfg.curves.retain_control_points = true;
+      RenderSceneConverter conv(cfg);
+      ConvertResult res = conv.Convert(lr.stage);
+      assert(res.success);
+      assert(res.scene.curves.size() == 1);
+      const RenderCurves& c = res.scene.curves[0];
+      assert(c.widths_interp == Interpolation::Varying);
+      assert(c.colors_interp == Interpolation::Varying);
+      assert(c.opacities_interp == Interpolation::Varying);
+      assert(c.normals_interp == Interpolation::Varying);
+      const bool bspline = std::string(basis) == "bspline";
+      const size_t ends = bspline ? 8 : 6;  // span ends of the first curve
+      assert(c.widths.size() == ends + (bspline ? 6 : 4));
+      const float first[] = {1, 1, 2, 3, 4, 5, 6, 6}, second[] = {11, 11, 12, 13, 14, 14};
+      const float sfirst[] = {1, 1, 1, 3, 4, 6, 6, 6}, ssecond[] = {11, 11, 11, 14, 14, 14};
+      const bool is_storm = d.scalars == storm.scalars;
+      const size_t lead = bspline ? 0 : 1;
+      for (size_t i = 0; i < c.widths.size(); ++i) {
+        const float want = i < ends ? (is_storm ? sfirst : first)[i + lead]
+                                    : (is_storm ? ssecond : second)[i - ends + lead];
+        assert(c.widths[i] == want);
+        assert(c.opacities[i] == want);
+        assert(c.colors[i * 3] == want);
+        assert(c.normals[i * 3] == want);
+      }
+      // Tessellated widths run from the first to the last value of each curve.
+      const size_t split = c.tessellated_vertex_counts[0];
+      assert(std::fabs(c.tessellated_widths[0] - 1) < 1e-5f);
+      assert(std::fabs(c.tessellated_widths[split - 1] - 6) < 1e-5f);
+      assert(std::fabs(c.tessellated_widths[split] - 11) < 1e-5f);
+      assert(std::fabs(c.tessellated_widths[c.tessellated_widths.size() - 1] - 14) < 1e-5f);
+    }
+  }
+  std::cout << "  pinned curve varying counts passed!\n";
+}
+
 void TestRenderConverterCurves() {
   std::cout << "Testing RenderConverter curves...\n";
 
@@ -10569,6 +10636,7 @@ int main() {
   TestPhysicsAnnotations();
   TestPhysicsAnnotationsInstances();
   TestFindPrimsUnderInstances();
+  TestPinnedCurveVaryingCounts();
   TestRenderConverterCurves();
   TestConverterMemoryBudget();
   TestLightLinkCollectionRanges();

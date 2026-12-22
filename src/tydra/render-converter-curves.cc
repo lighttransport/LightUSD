@@ -3,6 +3,7 @@
 //
 // Tydra - Curves and instancers conversion
 
+#include "curve-varying.hh"
 #include "render-converter-internal.hh"
 #include "layer/layer.hh"
 #include "render-converter-clip.hh"
@@ -464,6 +465,33 @@ bool RenderSceneConverter::Impl::ConvertCurves(const UsdPrim& prim,
   size_t varying_total = 0;
   for (const CurveTessPlan& plan : plans) varying_total += plan.varying_count;
 
+  // Bring a varying array to varying_total tuples (one per span end). False
+  // when its size does not fit the curves; `owned` keeps remapped data alive.
+  const bool remap_varying = !out->is_nurbs && !out->is_hermite &&
+      out->type == CurveType::Cubic && out->wrap == CurveWrap::Pinned &&
+      out->basis != CurveBasis::Bezier;
+  auto resolve_varying = [&](ValueArrayRead<float>* values, size_t dim,
+                             std::vector<float>* owned) -> bool {
+    const size_t elems = values->size() / dim;
+    if (!remap_varying) return elems == varying_total;
+    std::vector<uint32_t> map;
+    if (!BuildPinnedVaryingMap(counts.begin(), ncurves,
+                               out->basis == CurveBasis::BSpline, elems, &map))
+      return false;
+    *owned = GatherTuples(values->view.data, dim, map);
+    values->view.data = owned->data();
+    values->view.size = owned->size();
+    return true;
+  };
+  auto authored_interp = [&](const char* name) -> std::string {
+    if (const auto* spec = prim.GetPrimSpec())
+      if (const auto* meta = spec->property_meta(name))
+        if (meta->authored & ::lightusd::PropMeta::kInterpolation)
+          return meta->interpolation;
+    return std::string();
+  };
+  std::vector<float> owned_normals, owned_widths, owned_colors, owned_opacities;
+
   ValueArrayRead<float> normals;
   ValueArrayRead<int32_t> normal_indices;
   std::string normal_name = prim.GetPropertyValue("primvars:normals") ? "primvars:normals" : "normals";
@@ -473,6 +501,27 @@ bool RenderSceneConverter::Impl::ConvertCurves(const UsdPrim& prim,
     if (const auto* meta = spec->property_meta(normal_name))
       if (!meta->interpolation.empty()) normal_interp=meta->interpolation;
   ReadIntArray(prim,(normal_name+":indices").c_str(),evaluation,&normal_indices);
+  if (have_normals && remap_varying && normal_interp=="varying" && normals.size()%3==0) {
+    // Resolve the indices first; the span-end map addresses resolved tuples.
+    std::vector<float> flat;
+    if (!normal_indices.empty()) {
+      std::vector<uint32_t> index;
+      for (size_t i=0;i<normal_indices.size();++i) {
+        if (normal_indices[i]<0 || size_t(normal_indices[i])>=normals.size()/3) {
+          SetLastError("Invalid curve normals indices");return false;
+        }
+        index.push_back(uint32_t(normal_indices[i]));
+      }
+      flat = GatherTuples(normals.view.data, 3, index);
+      normals.view.data = flat.data();
+      normals.view.size = flat.size();
+      normal_indices.view.data = nullptr;
+      normal_indices.view.size = 0;
+    }
+    if (!resolve_varying(&normals, 3, &owned_normals)) {
+      SetLastError("Invalid curve normals interpolation/count");return false;
+    }
+  }
   const size_t normal_tuples=normal_indices.empty()?normals.size()/3:normal_indices.size();
   if (have_normals && (normals.size()%3 ||
       (normal_interp=="constant"?normal_tuples!=1:
@@ -505,13 +554,18 @@ bool RenderSceneConverter::Impl::ConvertCurves(const UsdPrim& prim,
   }
 
   //
-  // widths (classified by element count; default schema interp is vertex).
+  // widths (authored varying when the count fits, else classified by element
+  // count; default schema interp is vertex).
   //
   ValueArrayRead<float> widths;
   if (ReadFloatArray(prim, "widths", evaluation, &widths) &&
       !widths.empty()) {
     const size_t m = widths.view.size;
-    if (m == 1) {
+    if (m != 1 && authored_interp("widths") == "varying" &&
+        resolve_varying(&widths, 1, &owned_widths)) {
+      out->widths.append_exact(widths.view.data, widths.view.size);
+      out->widths_interp = Interpolation::Varying;
+    } else if (m == 1) {
       out->widths.append_exact(widths.view.data, m);
       out->widths_interp = Interpolation::Constant;
     } else if (m == ncurves) {
@@ -520,8 +574,8 @@ bool RenderSceneConverter::Impl::ConvertCurves(const UsdPrim& prim,
     } else if (m == total_cp) {
       out->widths.append_exact(widths.view.data, m);
       out->widths_interp = Interpolation::Vertex;
-    } else if (m == varying_total) {
-      out->widths.append_exact(widths.view.data, m);
+    } else if (resolve_varying(&widths, 1, &owned_widths)) {
+      out->widths.append_exact(widths.view.data, widths.view.size);
       out->widths_interp = Interpolation::Varying;
     } else {
       AddConversionWarning(out->prim_path, "Curves '" + out->prim_path +
@@ -546,7 +600,9 @@ bool RenderSceneConverter::Impl::ConvertCurves(const UsdPrim& prim,
       }
     }
     Interpolation interp = ParsePrimvarInterp(interp_tok);
-    const size_t elems = colors.view.size / 3;
+    size_t elems = colors.view.size / 3;
+    if (interp == Interpolation::Varying && resolve_varying(&colors, 3, &owned_colors))
+      elems = varying_total;
     auto expected = [&](Interpolation it) -> size_t {
       switch (it) {
         case Interpolation::Constant: return 1;
@@ -561,8 +617,10 @@ bool RenderSceneConverter::Impl::ConvertCurves(const UsdPrim& prim,
       if (elems == 1) interp = Interpolation::Constant;
       else if (elems == total_cp) interp = Interpolation::Vertex;
       else if (elems == ncurves) interp = Interpolation::Uniform;
-      else if (elems == varying_total) interp = Interpolation::Varying;
-      else {
+      else if (resolve_varying(&colors, 3, &owned_colors)) {
+        elems = varying_total;
+        interp = Interpolation::Varying;
+      } else {
         AddConversionWarning(out->prim_path,
             "Curves '" + out->prim_path +
             "': ignoring displayColor with mismatched element count");
@@ -590,7 +648,10 @@ bool RenderSceneConverter::Impl::ConvertCurves(const UsdPrim& prim,
       }
     }
     Interpolation interp = ParsePrimvarInterp(interp_tok);
-    const size_t elems = opacities.view.size;
+    size_t elems = opacities.view.size;
+    if (interp == Interpolation::Varying &&
+        resolve_varying(&opacities, 1, &owned_opacities))
+      elems = varying_total;
     auto expected = [&](Interpolation it) -> size_t {
       switch (it) {
         case Interpolation::Constant: return 1;
@@ -604,7 +665,10 @@ bool RenderSceneConverter::Impl::ConvertCurves(const UsdPrim& prim,
       if (elems == 1) interp = Interpolation::Constant;
       else if (elems == total_cp) interp = Interpolation::Vertex;
       else if (elems == ncurves) interp = Interpolation::Uniform;
-      else if (elems == varying_total) interp = Interpolation::Varying;
+      else if (resolve_varying(&opacities, 1, &owned_opacities)) {
+        elems = varying_total;
+        interp = Interpolation::Varying;
+      }
     }
     if (elems == expected(interp)) {
       out->opacities.append_exact(opacities.view.data, elems);

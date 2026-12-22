@@ -43,6 +43,27 @@ list(APPEND LIGHTUI_SOURCES
     src/image.c            # pulls in third_party/wuffs-v0.4.c
 )
 
+# image.c compiles wuffs into itself, and lusdquicklook also links lightusd's
+# image loader (lightusd_preview_images), which has its own copy. Make this one
+# private: static functions, and other names for the symbols wuffs keeps global
+# (messages, sizeof__*, *__initialize, *__alloc).
+set(_wuffs_c ${LIGHTUI_DIR}/third_party/wuffs-v0.4.c)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_wuffs_c})
+file(STRINGS ${_wuffs_c} _wuffs_lines REGEX "^(const char wuffs_[a-z0-9_]+\\[\\]|(sizeof__)?wuffs_[a-z0-9_]+\\()")
+set(_wuffs_renames "")
+foreach(_line IN LISTS _wuffs_lines)
+  string(REGEX MATCH "(sizeof__)?wuffs_[a-z0-9_]+" _name "${_line}")
+  string(APPEND _wuffs_renames "#define ${_name} lui_${_name}\n")
+endforeach()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/lui_wuffs_prefix.h CONTENT "${_wuffs_renames}")
+if(MSVC)
+  set(_wuffs_include "/FI${CMAKE_CURRENT_BINARY_DIR}/lui_wuffs_prefix.h")
+else()
+  set(_wuffs_include -include ${CMAKE_CURRENT_BINARY_DIR}/lui_wuffs_prefix.h)
+endif()
+set_property(SOURCE src/image.c APPEND PROPERTY COMPILE_OPTIONS ${_wuffs_include})
+set_property(SOURCE src/image.c APPEND PROPERTY COMPILE_DEFINITIONS WUFFS_CONFIG__STATIC_FUNCTIONS)
+
 # ---- widgets lusdquicklook uses ---------------------------------------------
 # Kept deliberately short. Adding a widget = add its .c here; the headers for
 # every upstream widget are present under include/lightui/ regardless.

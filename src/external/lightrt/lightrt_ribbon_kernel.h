@@ -294,6 +294,230 @@ LRT_RIBBON_FN float lrt_ribbon_tube_hit(const float *p0, const float *p1, const 
   return hit ? bt : -1.0f;
 }
 
+/* Range of a piece [a, b] of the tube axis, in the ray's frame (the ray is the
+ * z axis). A surface point with axis parameter w lies on the ray at s only if
+ *
+ *   q(w) = r^2 - x^2 - y^2 >= 0   and   s = z(w) -+ sqrt(q(w)),
+ *   k(w) +- z'(w) sqrt(q(w)) = 0,  k = x x' + y y'
+ *
+ * (upper sign: the near side). Bernstein coefficients bound z, q, k and z' on
+ * the piece, so it can be left out when it stays more than r to one side of the
+ * ray, when q < 0, when z - sqrt(q) is behind the
+ * best hit, or when neither side's equation can vanish. LightRT.Ribbon.FirstHit
+ * proves that these tests never leave out a hit.
+ * Returns 0 when the piece is left out, else the sides that may be hit (1 near,
+ * 2 far). *lb: lower bound of s, *zlb: on the far side. */
+LRT_RIBBON_FN int lrt_rib_piece(const float cx[3][3], float r0, float dr, float a, float b,
+                                float best, float eps, float *lb, float *zlb) {
+  const float h = 0.5f * (b - a);
+  float p[3][3]; /* control points of the piece: p[axis][k] */
+  for (int i = 0; i < 3; ++i) {
+    p[i][0] = cx[i][0] + (cx[i][1] + cx[i][2] * a) * a;
+    p[i][1] = p[i][0] + (cx[i][1] + 2.0f * cx[i][2] * a) * h;
+    p[i][2] = cx[i][0] + (cx[i][1] + cx[i][2] * b) * b;
+  }
+  const float ra = r0 + a * dr, rb = r0 + b * dr, rm = ra > rb ? ra : rb;
+  {
+    /* all control points beyond r on one side of the ray, seen along the chord */
+    const float nx = p[1][0] - p[1][2], ny = p[0][2] - p[0][0];
+    const float s0 = nx * p[0][0] + ny * p[1][0], s1 = nx * p[0][1] + ny * p[1][1];
+    const float sm = fabsf(s0) < fabsf(s1) ? fabsf(s0) : fabsf(s1), re = rm + eps;
+    if (s0 * s1 > 0.0f && sm * sm > 1.00001f * re * re * (nx * nx + ny * ny)) return 0;
+  }
+  const float x00 = p[0][0] * p[0][0] + p[1][0] * p[1][0], x01 = p[0][0] * p[0][1] + p[1][0] * p[1][1],
+              x02 = p[0][0] * p[0][2] + p[1][0] * p[1][2], x11 = p[0][1] * p[0][1] + p[1][1] * p[1][1],
+              x12 = p[0][1] * p[0][2] + p[1][1] * p[1][2], x22 = p[0][2] * p[0][2] + p[1][2] * p[1][2];
+  const float q[5] = {ra * ra - x00, 0.5f * ra * (ra + rb) - x01,
+                      (ra * ra + 4.0f * ra * rb + rb * rb - 2.0f * x02 - 4.0f * x11) / 6.0f,
+                      0.5f * rb * (ra + rb) - x12, rb * rb - x22};
+  float qlo = q[0], qhi = q[0];
+  for (int i = 1; i < 5; ++i) {
+    qlo = q[i] < qlo ? q[i] : qlo;
+    qhi = q[i] > qhi ? q[i] : qhi;
+  }
+  const float em = eps * rm;
+  qhi += em;
+  qlo -= em;
+  if (qhi < 0.0f) return 0;
+  const float hhi = sqrtf(qhi), hlo = qlo > 0.0f ? sqrtf(qlo) : 0.0f;
+  float zlo = p[2][0] < p[2][1] ? p[2][0] : p[2][1];
+  zlo = p[2][2] < zlo ? p[2][2] : zlo;
+  *zlb = zlo - eps;
+  *lb = zlo - hhi - eps;
+  if (*lb >= best) return 0;
+  /* k and z' on the piece, both times (b - a) / 2 */
+  const float k[4] = {x01 - x00, (x02 - x01 + 2.0f * (x11 - x01)) / 3.0f,
+                      (2.0f * (x12 - x11) + x12 - x02) / 3.0f, x22 - x12};
+  float klo = k[0], khi = k[0];
+  for (int i = 1; i < 4; ++i) {
+    klo = k[i] < klo ? k[i] : klo;
+    khi = k[i] > khi ? k[i] : khi;
+  }
+  klo -= em;
+  khi += em;
+  const float d0 = p[2][1] - p[2][0], d1 = p[2][2] - p[2][1];
+  const float dlo = (d0 < d1 ? d0 : d1) - eps, dhi = (d0 > d1 ? d0 : d1) + eps;
+  const float glo = dlo * (dlo < 0.0f ? hhi : hlo), ghi = dhi * (dhi > 0.0f ? hhi : hlo);
+  const int near_side = klo + glo <= 0.0f && khi + ghi >= 0.0f;
+  /* The surface is entered on the far side only where the radius grows along
+   * the ray. */
+  const int far_side = (dr > 0.0f ? dhi > 0.0f : dr < 0.0f && dlo < 0.0f) && *zlb < best && klo - ghi <= 0.0f && khi - glo >= 0.0f;
+  return near_side + 2 * far_side;
+}
+
+/* Same contract as lrt_ribbon_tube_hit, by subdivision of the axis, nearest piece first: pieces are dropped only by lrt_rib_piece. A piece that is nearly straight is solved by
+ * Newton, once for each side that may be hit; when that does not end on the
+ * surface inside the piece, the piece is split further. */
+#define LRT_RIBBON_MAX_DEPTH 12
+LRT_RIBBON_FN float lrt_ribbon_tube_first(const float *p0, const float *p1, const float *p2, float r0,
+                                          float r1, const float *org, const float *dir, float tmin,
+                                          float tmax, float *uhit) {
+  const float dd = lrt_rib_dot(dir, dir);
+  const float dlen = sqrtf(dd);
+  if (!(dlen > 1e-20f)) return -1.0f;
+  float B[3][3], c[3][3], cx[3][3], O[3];
+  for (int a = 0; a < 3; ++a) B[2][a] = dir[a] / dlen;
+  {
+    /* orthonormal basis (Duff et al. 2017) */
+    const float sg = B[2][2] < 0.0f ? -1.0f : 1.0f, ka = -1.0f / (sg + B[2][2]),
+                kb = B[2][0] * B[2][1] * ka;
+    B[0][0] = 1.0f + sg * B[2][0] * B[2][0] * ka;
+    B[0][1] = sg * kb;
+    B[0][2] = -sg * B[2][0];
+    B[1][0] = kb;
+    B[1][1] = sg + B[2][1] * B[2][1] * ka;
+    B[1][2] = -B[2][1];
+  }
+  float pm[3];
+  for (int a = 0; a < 3; ++a) pm[a] = 0.25f * p0[a] + 0.5f * p1[a] + 0.25f * p2[a] - org[a];
+  float tref = lrt_rib_dot(pm, dir) / dd;
+  if (!(tref > 0.0f)) tref = 0.0f;
+  float mag = 0.0f;
+  for (int a = 0; a < 3; ++a) {
+    O[a] = org[a] + tref * dir[a];
+    c[0][a] = p0[a] - O[a];
+    c[1][a] = 2.0f * (p1[a] - p0[a]);
+    c[2][a] = p0[a] - 2.0f * p1[a] + p2[a];
+  }
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      cx[i][j] = lrt_rib_dot(B[i], c[j]);
+      mag = fabsf(cx[i][j]) > mag ? fabsf(cx[i][j]) : mag;
+    }
+  const float dr = r1 - r0, rmax = r0 > r1 ? r0 : r1;
+  if (!(rmax > 0.0f)) return -1.0f;
+  const float eps = 1e-6f * (mag + rmax);
+  const float c2l = sqrtf(cx[0][2] * cx[0][2] + cx[1][2] * cx[1][2] + cx[2][2] * cx[2][2]);
+  const float smin = (tmin - tref) * dlen;
+  const float oz = -tref * dlen; /* the ray origin on the z axis */
+  float best = (tmax - tref) * dlen;
+  int hit = 0;
+  for (int i = 0; i < 2; ++i) { /* end spheres */
+    const float u = (float)i, r = i ? r1 : r0;
+    const float x = i ? cx[0][0] + cx[0][1] + cx[0][2] : cx[0][0],
+                y = i ? cx[1][0] + cx[1][1] + cx[1][2] : cx[1][0],
+                z = i ? cx[2][0] + cx[2][1] + cx[2][2] : cx[2][0];
+    const float q = r * r - x * x - y * y;
+    if (!(r > 0.0f && q >= 0.0f)) continue;
+    const float s = z - sqrtf(q), ez = oz - z;
+    if (!(s >= smin && s < best) || x * x + y * y + ez * ez <= 1.0004f * r * r) continue;
+    best = s;
+    *uhit = u;
+    hit = 1;
+  }
+  int sm[LRT_RIBBON_MAX_DEPTH + 2];
+  float sa[LRT_RIBBON_MAX_DEPTH + 2], sb[LRT_RIBBON_MAX_DEPTH + 2], sl[LRT_RIBBON_MAX_DEPTH + 2],
+      sz[LRT_RIBBON_MAX_DEPTH + 2];
+  int sp = 0;
+  sa[0] = 0.0f;
+  sb[0] = 1.0f;
+  sm[0] = lrt_rib_piece(cx, r0, dr, 0.0f, 1.0f, best, eps, &sl[0], &sz[0]);
+  if (sm[0]) sp = 1;
+  while (sp > 0) {
+    --sp;
+    const float a = sa[sp], b = sb[sp], h = b - a, m = 0.5f * (a + b);
+    if (sl[sp] >= best) continue;
+    const float rm = r0 + m * dr;
+    const int last = h <= 1.5f / (float)(1 << LRT_RIBBON_MAX_DEPTH);
+    if (last || c2l * h * h <= 0.4f * rm) {
+      /* start on the cylinder around the tangent at m */
+      const float X = cx[0][0] + (cx[0][1] + cx[0][2] * m) * m, Y = cx[1][0] + (cx[1][1] + cx[1][2] * m) * m,
+                  Z = cx[2][0] + (cx[2][1] + cx[2][2] * m) * m;
+      const float tx = cx[0][1] + 2.0f * cx[0][2] * m, ty = cx[1][1] + 2.0f * cx[1][2] * m,
+                  tz = cx[2][1] + 2.0f * cx[2][2] * m;
+      const float th2 = tx * tx + ty * ty;
+      float wn = m, wo = 0.0f, sn = Z, so = 0.0f; /* axis nearest the ray, half chord */
+      if (th2 > 1e-12f * (th2 + tz * tz)) {
+        /* w where the axis passes the ray, then back along the tangent */
+        const float dw = -(X * tx + Y * ty) / th2, ox = X + tx * dw, oy = Y + ty * dw;
+        const float q = rm * rm - ox * ox - oy * oy, tl2 = th2 + tz * tz;
+        const float hh = q > 0.0f ? sqrtf(q * tl2 / th2) : 0.0f;
+        sn = Z + tz * dw;
+        so = hh;
+        wn = m + dw;
+        wo = hh * tz / tl2;
+      }
+      int open = sm[sp]; /* sides still to be solved */
+      for (int side = 1; side <= 2; ++side) {
+        if (!(open & side)) continue;
+        if (side == 2 && sz[sp] >= best) {
+          open &= ~side;
+          continue;
+        }
+        float s = side == 1 ? sn - so : sn + so, w = side == 1 ? wn - wo : wn + wo;
+        w = w < a ? a : (w > b ? b : w);
+        int state = 0; /* 1: on the surface */
+        for (int it = 0; it < 6; ++it) {
+          const float ex = -(cx[0][0] + (cx[0][1] + cx[0][2] * w) * w),
+                      ey = -(cx[1][0] + (cx[1][1] + cx[1][2] * w) * w),
+                      ez = s - (cx[2][0] + (cx[2][1] + cx[2][2] * w) * w);
+          const float ux = cx[0][1] + 2.0f * cx[0][2] * w, uy = cx[1][1] + 2.0f * cx[1][2] * w,
+                      uz = cx[2][1] + 2.0f * cx[2][2] * w;
+          const float rw = r0 + w * dr, e2 = ex * ex + ey * ey + ez * ez, u2 = ux * ux + uy * uy + uz * uz;
+          const float f1 = e2 - rw * rw, f2 = ex * ux + ey * uy + ez * uz;
+          const float den = u2 - 2.0f * (ex * cx[0][2] + ey * cx[1][2] + ez * cx[2][2]);
+          if (fabsf(f1) <= 2e-4f * rw * rw && f2 * f2 <= 1e-7f * rw * rw * u2) {
+            /* entering: normal e - (r r' / den) C' against the ray */
+            if (ez * den - rw * dr * uz <= 0.0f || last) state = 1;
+            break;
+          }
+          const float j12 = -2.0f * f2 - 2.0f * rw * dr, det = -2.0f * ez * den - j12 * uz;
+          if (!(fabsf(det) > 1e-30f)) break;
+          s -= (-f1 * den - j12 * f2) / det;
+          w -= (2.0f * ez * f2 - uz * f1) / det;
+          if (!(w > a - h && w < b + h)) break;
+        }
+        if (state && w >= 0.0f && w <= 1.0f) {
+          const float ex = cx[0][0] + (cx[0][1] + cx[0][2] * w) * w, ey = cx[1][0] + (cx[1][1] + cx[1][2] * w) * w,
+                      ez = cx[2][0] + (cx[2][1] + cx[2][2] * w) * w - oz, rw = r0 + w * dr;
+          if (s >= smin && s < best && ex * ex + ey * ey + ez * ez > 1.0004f * rw * rw) {
+            best = s;
+            *uhit = w;
+            hit = 1;
+          }
+          if (w >= a - 1e-6f && w <= b + 1e-6f) open &= ~side;
+        }
+      }
+      if (!open) continue;
+      if (last) continue;
+    }
+    float l0, l1, z0, z1;
+    const int k0 = lrt_rib_piece(cx, r0, dr, a, m, best, eps, &l0, &z0),
+              k1 = lrt_rib_piece(cx, r0, dr, m, b, best, eps, &l1, &z1);
+    const int swap = k0 && k1 && l0 < l1; /* nearer piece on top */
+    for (int i = 0; i < 2; ++i) {
+      const int right = swap ? i == 0 : i == 1;
+      if (!(right ? k1 : k0)) continue;
+      sm[sp] = right ? k1 : k0;
+      sa[sp] = right ? m : a;
+      sb[sp] = right ? b : m;
+      sz[sp] = right ? z1 : z0;
+      sl[sp++] = right ? l1 : l0;
+    }
+  }
+  return hit ? tref + best / dlen : -1.0f;
+}
+
 /* First hit of the strip with tmin <= t < tmax; returns t, *u and *v, or a
  * negative value. The ray meets the strip where C(u) - O is coplanar with dir
  * and w(u): det(C(u) - O, dir, w(u)) = 0, a cubic in u; n = dir x w recovers

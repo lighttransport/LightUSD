@@ -96,7 +96,11 @@ static void ray_at(const Seg *g, double scale, double dist, double spread, float
   }
 }
 
-static void test_tube(double scale, double taper, int n) {
+typedef float (*tube_fn)(const float *, const float *, const float *, float, float, const float *,
+                         const float *, float, float, float *);
+
+/* exact: no hit may be lost or come from a farther part of the tube. */
+static void test_tube(tube_fn fn, int exact, double scale, double taper, int n) {
   long hits = 0, mism = 0, bad_t = 0, bad_n = 0, sharp = 0;
   double worst_n = 0;
   for (int it = 0; it < n; ++it) {
@@ -108,8 +112,7 @@ static void test_tube(double scale, double taper, int n) {
     float mag = 0;
     for (int a = 0; a < 3; ++a) mag = fabsf(o[a]) > mag ? fabsf(o[a]) : mag;
     float len = sqrtf(lrt_rib_dot(d, d));
-    float t = lrt_ribbon_tube_hit(p[0], p[1], p[2], (float)g.r0, (float)g.r1, o, d,
-                                  lrt_ribbon_tmin(mag, len), 1e30f, &u);
+    float t = fn(p[0], p[1], p[2], (float)g.r0, (float)g.r1, o, d, lrt_ribbon_tmin(mag, len), 1e30f, &u);
     /* reference: sphere-trace-like march to the first sign change */
     double s = 0, w = 0, P[3], D[3], O[3];
     for (int a = 0; a < 3; ++a) { D[a] = d[a] / (double)len; O[a] = o[a]; }
@@ -172,10 +175,11 @@ static void test_tube(double scale, double taper, int n) {
     worst_n = err > worst_n ? err : worst_n;
     if (err > 2e-2) bad_n++;
   }
-  printf("tube  scale %-7g taper %.1f: %d rays, %ld hits, hit/miss mismatch %ld, |dt| bad %ld, "
+  printf("%s scale %-7g taper %.1f: %d rays, %ld hits, hit/miss mismatch %ld, |dt| bad %ld, "
          "normal bad %ld (worst %.2e rad), grazing %ld\n",
-         scale, taper, n, hits, mism, bad_t, bad_n, worst_n, sharp);
+         exact ? "first" : "tube ", scale, taper, n, hits, mism, bad_t, bad_n, worst_n, sharp);
   expect(hits > n / 4, "tube: too few hits to be meaningful");
+  if (exact) expect(mism == 0 && bad_t == 0, "tube_first: wrong part of the tube");
   expect(mism <= n / 1000 && bad_t <= n / 500 && bad_n <= n / 500, "tube vs reference");
 }
 
@@ -244,8 +248,10 @@ static void test_box(double dist, int n) {
 int main(void) {
   const double scales[4] = {1, 1e-4, 1e-2, 1e3};
   for (int i = 0; i < 4; ++i) {
-    test_tube(scales[i], 0.0, 12000);
-    test_tube(scales[i], 0.6, 12000);
+    test_tube(lrt_ribbon_tube_hit, 0, scales[i], 0.0, 12000);
+    test_tube(lrt_ribbon_tube_hit, 0, scales[i], 0.6, 12000);
+    test_tube(lrt_ribbon_tube_first, 1, scales[i], 0.0, 12000);
+    test_tube(lrt_ribbon_tube_first, 1, scales[i], 0.6, 12000);
     test_strip(scales[i], 40000);
   }
   test_box(2, 200000);
