@@ -390,6 +390,47 @@ static int CheckBsplineVectors(const char *path) {
   return (n == 0 || fails) ? 1 : 0;
 }
 
+// 6x6 grid with infinitely sharp creases: "line" (straight across), "bend" (an L
+// whose bend is also a sharp corner), "cross" (four creases meeting). Every face
+// is regular on its own side of the crease, so no end cap is needed, except for
+// the three faces around the outside of the bend. "side" puts
+// an irregular vertex next to the crease: only that side may need end caps.
+Mesh InfiniteCreaseGrid(const char *kind) {
+  Mesh m = corpus::QuadGrid(6, 6, (std::string("infcrease_") + kind).c_str());
+  auto id = [](int i, int j) { return int32_t(7 * j + i); };
+  auto run = [&](int i, int j, int di, int dj, int n) {
+    for (int k = 0; k <= n; k++) m.crease_indices.push_back(id(i + k * di, j + k * dj));
+    m.crease_lengths.push_back(n + 1);
+    m.crease_sharpnesses.push_back(10.0f);
+  };
+  const std::string k = kind;
+  if (k == "line" || k == "cross" || k == "side") run(3, 0, 0, 1, 6);
+  if (k == "cross") run(0, 3, 1, 0, 6);
+  if (k == "bend") {
+    run(3, 0, 0, 1, 3);
+    run(3, 3, 1, 0, 3);
+    m.corner_indices.push_back(id(3, 3));
+    m.corner_sharpnesses.push_back(10.0f);
+  }
+  if (k == "side") {  // split the quad at (1, 2) into two triangles
+    std::vector<uint32_t> c, v;
+    size_t at = 0;
+    for (size_t f = 0; f < m.face_vertex_counts.size(); f++, at += 4) {
+      const uint32_t *q = &m.face_vertex_indices[at];
+      if (f == 6 * 2 + 1) {
+        c.insert(c.end(), {3, 3});
+        v.insert(v.end(), {q[0], q[1], q[2], q[0], q[2], q[3]});
+      } else {
+        c.push_back(4);
+        v.insert(v.end(), q, q + 4);
+      }
+    }
+    m.face_vertex_counts = c;
+    m.face_vertex_indices = v;
+  }
+  return m;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -400,7 +441,9 @@ int main(int argc, char **argv) {
   for (Mesh m : {corpus::Cube(), corpus::QuadGrid(5, 4, "grid5x4"), corpus::QuadTorus(8, 6),
                  corpus::NGons(), corpus::MixedDegree(), corpus::CreasedCube(2.5f, "crease2.5"),
                  corpus::CreasedCube(10.0f, "crease_inf"), corpus::PerEdgeCreasedCube(),
-                 corpus::CorneredGrid(), corpus::CubeWithHoles()}) {
+                 corpus::CorneredGrid(), corpus::CubeWithHoles(),
+                 InfiniteCreaseGrid("line"), InfiniteCreaseGrid("bend"), InfiniteCreaseGrid("cross"),
+                 InfiniteCreaseGrid("side")}) {
     Shape s;
     corpus::Jitter(&m);
     s.mesh = std::move(m);
@@ -461,6 +504,22 @@ int main(int argc, char **argv) {
       std::printf("%-28s iso %d: %6zu patches (reg %u bnd %u cor %u cap %u) corner %.1e exact %.1e cap %.1e\n",
                   sh.mesh.name.c_str(), iso, pt.info.size(), pt.num_by_type[0], pt.num_by_type[1],
                   pt.num_by_type[2], pt.num_by_type[3], st.corner_max, st.exact_max, st.cap_max);
+      if (sh.mesh.name == "infcrease_bend")
+        for (const tsd::PatchInfo &pi : pt.info)
+          CHECK(pi.depth == 0 || pi.base_face == 14 || pi.base_face == 20 || pi.base_face == 21,
+                "%s iso %d: regular face %u was refined", sh.mesh.name.c_str(), iso, pi.base_face);
+      if (sh.mesh.name == "infcrease_line" || sh.mesh.name == "infcrease_cross")
+        CHECK(pt.num_by_type[3] == 0 && pt.info.size() == 36,
+              "%s iso %d: %u end caps, %zu patches", sh.mesh.name.c_str(), iso, pt.num_by_type[3],
+              pt.info.size());
+      // Faces right of the crease do not see the triangles on its left.
+      if (sh.mesh.name == "infcrease_side")
+        for (const tsd::PatchInfo &pi : pt.info) {
+          const uint32_t col = pi.base_face > 13 ? (pi.base_face - 1) % 6 : pi.base_face % 6;
+          CHECK(col < 3 || (pi.depth == 0 && pi.type != tsd::PatchType::EndCap),
+                "%s iso %d: face %u right of the crease was refined", sh.mesh.name.c_str(), iso,
+                pi.base_face);
+        }
       CHECK(st.corner_max < 1e-5, "%s iso %d: patch corner off the limit surface (%.3g)",
             sh.mesh.name.c_str(), iso, st.corner_max);
       CHECK(st.exact_max < 1e-5, "%s iso %d: exact patch deviates (%.3g)", sh.mesh.name.c_str(),

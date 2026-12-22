@@ -1,0 +1,31 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "vk/shaders/ribbon_kernel.glsl"
+// Runs the ribbon functions on the cases of test_lightrt_ribbon_vk.c.
+// in[28 i ..] = p0 p1 p2 r0 r1 w0 w1 org dir tmin tmax mag kind(0 tube, 1 strip)
+// out[8 i ..] = t u v normal[3] ribTmin 0
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer In { float in_[]; };
+layout(binding = 1, std430) writeonly buffer Out { float out_[]; };
+layout(push_constant) uniform Push { uint count, pad0, pad1, pad2; } pc;
+vec3 v3(uint b) { return vec3(in_[b], in_[b + 1u], in_[b + 2u]); }
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= pc.count) return;
+  uint b = i * 28u;
+  vec3 p0 = v3(b), p1 = v3(b + 3u), p2 = v3(b + 6u), w0 = v3(b + 11u), w1 = v3(b + 14u);
+  vec3 org = v3(b + 17u), dir = v3(b + 20u), P, n = vec3(0.0);
+  float r0 = in_[b + 9u], r1 = in_[b + 10u], tmin = in_[b + 23u], tmax = in_[b + 24u];
+  float t, u = 0.0, v = 0.0;
+  if (in_[b + 26u] == 0.0) {
+    t = ribTubeHit(p0, p1, p2, r0, r1, org, dir, tmin, tmax, u, P);
+    if (t > 0.0) n = ribTubeNormal(p0, p1, p2, r0, r1, P, u);
+  } else {
+    t = ribStripHit(p0, p1, p2, w0, w1, org, dir, tmin, tmax, u, v);
+    if (t > 0.0) n = ribStripNormal(p0, p1, p2, w0, w1, dir, u);
+  }
+  uint o = i * 8u;
+  out_[o] = t; out_[o + 1u] = u; out_[o + 2u] = v;
+  out_[o + 3u] = n.x; out_[o + 4u] = n.y; out_[o + 5u] = n.z;
+  out_[o + 6u] = ribTmin(in_[b + 25u], length(dir)); out_[o + 7u] = 0.0;
+}

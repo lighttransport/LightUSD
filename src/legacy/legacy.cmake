@@ -2654,7 +2654,7 @@ if(LIGHTUSD_BUILD_TESTS)
       ${OpenSubdiv_ROOT}/opensubdiv/far/error.cpp
       ${OpenSubdiv_ROOT}/opensubdiv/far/topologyDescriptor.cpp
       ${OpenSubdiv_ROOT}/opensubdiv/far/topologyRefiner.cpp
-      ${OpenSubdiv_ROOT}/opensubdiv/far/topologyRefinerthe large reference scene.cpp)
+      ${OpenSubdiv_ROOT}/opensubdiv/far/topologyRefinerFactory.cpp)
     target_include_directories(tsd_osd_ref SYSTEM PUBLIC ${OpenSubdiv_ROOT})
     target_compile_features(tsd_osd_ref PUBLIC cxx_std_14)
     set_target_properties(tsd_osd_ref PROPERTIES POSITION_INDEPENDENT_CODE ON)

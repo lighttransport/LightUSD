@@ -10,6 +10,18 @@ depends on.
 
 ## Last re-sync
 
+2026-12-22 (second): from lightrt branch `tsd-proofs` (on top of
+`subd-clip-soundness`, not yet merged upstream):
+- `vk/shaders/ribbon_kernel.glsl`: the GLSL port of `lightrt_ribbon_kernel.h`,
+  moved out of lusdview's `raytrace.comp`, which includes it. Change both files
+  together: `check_ribbon_glsl.py` compares their constants and
+  `test_ribbon_vk.c` + `ribbon_vk_test.{comp,spv.h}` their results on a device
+  (upstream `tests/`; ctests `lightrt-ribbon-glsl-constants`, `lightrt-ribbon-vk`).
+- `lightrt_ribbon_kernel.h` gained `lrt_ribbon_tube_first`, not used by a renderer.
+The proofs about LightUSD's tinysubdiv (`src/tsd`) and the generator of
+`tests/feat/subdiv/tsd_lean_vectors.txt` are upstream in `formal/LightRT/Tsd/`,
+`formal/rocq/tsd/` and `formal/TsdVec.lean`.
+
 2026-12-22: subd clip and ribbon fixes, from lightrt branch
 `subd-clip-soundness` (based on `main` @ `637b689`, not yet merged upstream):
 - `lightrt_subd_kernel.h`, `vk/shaders/subd_kernel.glsl`,
@@ -17,7 +29,7 @@ depends on.
   union of the rows' ranges lost hits on twisted patches), leaf depth is checked
   against the ray interval again, wider clip band.
 - `lightrt_ribbon_kernel.h` (new): ribbon intersectors shared by lusdview's
-  CUDA/HIP programs and the CPU tests; `vk/shaders/raytrace.comp` mirrors it.
+  CUDA/HIP programs and the CPU tests.
   `test_ribbon_kernel.c` is upstream `tests/test_lightrt_ribbon_kernel.c`.
 - `lightrt_c_tri.c` `tri_poly_roots_01`: scale-invariant (ribbons at small
   scales lost their hits); `test_ribbon.c` gained the scale test.
