@@ -176,7 +176,7 @@ own nested payloads. The loader reports the number of deferred payloads.
 | `-maxMem <GiB>` | memory cap override (automatic policy reserves 2 GiB on the 32 GiB target) |
 | `-texMaxSize <N>` | longest texture edge cap; derived automatically from the host/VRAM budget unless explicitly set |
 | `-texBudgetMb <N>` | decoded texture residency budget; derived automatically from the host/VRAM budget unless explicitly set |
-| `-memProfile speed\|balanced\|compact\|auto` | curve memory against render time, default `balanced`; see [Curve memory](#curve-memory) |
+| `-memProfile speed\|balanced\|compact\|auto` | curve memory against render time, default `compact`; see [Curve memory](#curve-memory) |
 | `-stats` | print mesh/triangle/memory/timing stats, the memory of each kind of geometry and the process size after each build step |
 
 The opt-in CPU subsurface random walk uses a closed, consistently oriented
@@ -382,15 +382,15 @@ Curve point arrays use the same lazy view reader before conversion to the
 native LightRT strand representation, so ordinary uncompressed USDC curves do
 not hold both a source float array and a second temporary float copy.
 Non-instanced round/flat curve strands are also split into bounded native BVHs;
-`-curveChunk N` sets the segment limit (default 262,144; `-memProfile compact`
-counts cubic spans instead). The CPU integrator traces four or more chunks
+`-curveChunk N` sets the segment limit (default 262,144; cubic
+spans with the default `-memProfile compact`). The CPU integrator traces four or more chunks
 through one tree over them, and Vulkan tessellates each chunk independently
 when it needs its triangle upload fallback.
 HermiteCurves use their authored `tangents` for cubic tessellation in both the
 direct scene and instanced curve-BLAS paths; `-hermiteSegments N` selects
 the samples per span (default 8, capped at 1024). Cubic BasisCurves are refined
 the same way in the direct, instanced and GPU paths; when hair needs too much
-memory, use `-memProfile compact` or lower it. Invalid or missing tangents
+memory, lower it. Invalid or missing tangents
 fall back to the authored control polygon with a diagnostic warning.
 The round-curve triangle fallback is shared by Vulkan, HIP/ROCm, and D3D11 and
 is paged through the LightRT tessellator in the same bounded triangle chunks;
@@ -404,8 +404,8 @@ analytic curve API is available.
 | Profile | Stored | Per 8-segment cubic span |
 | --- | --- | --- |
 | `speed` | segments, plus a second copy for shading | about 1,060 B |
-| `balanced` (default) | each curve point once; segments refer to them | about 270 B |
-| `compact` | control points; the segments are made again for each ray | about 55-65 B |
+| `balanced` | each curve point once; segments refer to them | about 270 B |
+| `compact` (default) | control points; the segments are made again for each ray | about 55-65 B |
 
 `speed` and `balanced` give the same image; views full of Moana Island's hair
 render up to about 20% faster with `speed`. `compact` covers round `bspline`,
@@ -679,8 +679,8 @@ assembled `island.usda` (all 20 elements + XGen + curves + DomeLight) renders
 directly from raw USD: **5.69 B effective triangles** (22.8 M instances, 56.6 M
 unique) in **1 m 33 s / 25.9 GB** (`-maxMem`). See the doc's analysis and
 follow-ups. That run predates cubic curve refinement: with 8 segments for each
-span (154.8 M segments) the scene peaks at **19.1 GB**, or **15.4 GB** with
-`-memProfile compact`, in about 9 minutes on 16 cores.
+span (154.8 M segments) the scene peaks at **15.4 GB**, or **19.1 GB** with
+`-memProfile balanced`, in about 9 minutes on 16 cores.
 
 Flat and instanced Vulkan ray-query capture also accept `--aov depth`,
 `--aov geometricNormal`, and `--aov shadingNormal` with one sample per pixel

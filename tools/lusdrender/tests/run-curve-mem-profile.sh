@@ -123,10 +123,10 @@ def case(job):
     name = "-".join([*kind, widths, colors] + ["short"] * short + ["inst"] * inst)
     usd = "%s/%s.usda" % (tmp, name)
     scene(usd, kind, widths, colors, short, inst)
-    ref = render(usd, "ref")
+    ref = render(usd, "ref", "-memProfile", "balanced")
     cover = sum(ref[i:i + 3] != ref[:3] for i in range(0, len(ref), 3))
     bad = [] if cover > 200 else ["coverage"]
-    chunks = render(usd, "chunks", "-curveChunk", "1")
+    chunks = render(usd, "chunks", "-memProfile", "balanced", "-curveChunk", "1")
     if render(usd, "speed", "-memProfile", "speed") != ref: bad.append("speed")
     if render(usd, "speed-chunks", "-memProfile", "speed", "-curveChunk", "1") != chunks: bad.append("speed-chunks")
     # The two ends of a closed curve are hit at the same distance: which one wins
@@ -140,7 +140,7 @@ def case(job):
         # one prim per curve has nothing to misplace
         one = usd[:-5] + "-one.usda"
         scene(one, kind, widths, colors, short, inst, split=True)
-        d.append(diff(ref, render(one, "ref")))
+        d.append(diff(ref, render(one, "ref", "-memProfile", "balanced")))
         if d[-1] > limit: bad.append("colours")
     return name, cover, d, bad
 
@@ -163,6 +163,9 @@ with open(big, "w") as f:
             'def Camera "Cam"\n{\n    double3 xformOp:translate = (0, 0, 10)\n    uniform token[] xformOpOrder = ["xformOp:translate"]\n}\n' %
             (n, ", ".join("(%.5f, %.5f, 0)" % (2 * math.sin(i * 0.37), 2 * math.cos(i * 0.053)) for i in range(n))))
 def cap(profile): return run(big, tmp + "/big-%s.png" % profile, "-hermiteSegments", "1024", "-stats", "-maxMem", "0.45", "-memProfile", profile)
+r = run(big, tmp + "/default.png", "-stats")
+if r.returncode or "memory profile: compact," not in r.stderr:
+    failed += 1; print("FAIL: the default is not compact\n" + r.stderr[-800:])
 for profile, ok, words in (("balanced", False, "use -memProfile compact"), ("speed", False, "use -memProfile balanced"),
                            ("compact", True, "memory profile: compact,"), ("auto", True, "memory profile: compact (auto)")):
     r = cap(profile)

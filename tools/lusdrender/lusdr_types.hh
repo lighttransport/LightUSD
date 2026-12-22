@@ -748,7 +748,7 @@ struct Options {
   // -memProfile: what curve data is kept and what is made again per ray.
   // Auto becomes one of the others once the curves are counted.
   enum class MemProfile { Speed, Balanced, Compact, Auto };
-  MemProfile mem_profile{MemProfile::Balanced};
+  MemProfile mem_profile{MemProfile::Compact};
   RibbonMode ribbon_mode{RibbonMode::Quad};
   size_t gaussian_max{0};
   size_t gaussian_chunk{262144};

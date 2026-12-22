@@ -278,7 +278,7 @@ void PrintUsage(const char *prog) {
       << "                         (default mp_wz_island_geo, the Caldera layout).\n"
       << "  -memProfile speed|balanced|compact|auto\n"
       << "                         Curve memory against render time (default\n"
-      << "                         balanced). speed keeps a second copy of the\n"
+      << "                         compact). speed keeps a second copy of the\n"
       << "                         segments for shading; compact stores round cubic\n"
       << "                         curves as control points and makes the segments\n"
       << "                         for each ray; auto takes the fastest one that\n"
