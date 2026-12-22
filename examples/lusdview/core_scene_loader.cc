@@ -7826,6 +7826,35 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   // the mesh UV layout. Caching by path alone made later meshes reuse the first
   // mesh's routing; opacity maps then sampled unrelated coordinates (most visibly
   // on transparent lenses).
+  int displayColorFallbackMaterial = -1;
+  auto displayColorMaterial = [&]() -> int {
+    if (displayColorFallbackMaterial >= 0) {
+      return displayColorFallbackMaterial;
+    }
+    DrawMaterialCPU pass = draw->materials[0];
+    pass.name = "displayColorFallback";
+    pass.displayName = pass.name;
+    pass.baseColor[0] = pass.baseColor[1] = pass.baseColor[2] = 1.0f;
+    // Storm/usdview gives unbound displayColor geometry a visible dielectric
+    // highlight. The generic default material's 0.5 roughness makes large DCC
+    // displayColor scenes look uniformly matte, even though authored Preview
+    // Surface materials already retain their own roughness/specular controls.
+    // Apply a moderately glossy neutral fallback only to this unbound path.
+    pass.metallic = 0.0f;
+    pass.roughness = 0.32f;
+    pass.ior = 1.5f;
+    pass.useSpecularWorkflow = false;
+    pass.specularColor[0] = pass.specularColor[1] = pass.specularColor[2] = 1.0f;
+    // This is a neutral multiplier, not an authored surface shader. Leaving
+    // hasLightRtOpenPBR false makes every backend use the compact white
+    // material times displayColor; marking it as a full OpenPBR block caused
+    // the raster shaders to take the synthetic evaluator path and turn an
+    // otherwise unlit displayColor mesh black.
+    pass.hasLightRtOpenPBR = false;
+    displayColorFallbackMaterial = static_cast<int>(draw->materials.size());
+    draw->materials.push_back(std::move(pass));
+    return displayColorFallbackMaterial;
+  };
   auto resolveMaterialPath = [&](const std::string& mpath,
                                  const std::string& uv0Name,
                                  const std::string& uv1Name) -> int {
@@ -9018,11 +9047,13 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
       dc.ctrlPoints = controlPoints;
       dc.ctrlWidths = widths;
       dc.ctrlColors = colors;
+      dc.ctrlOpacities = opacities;
       dc.ctrlType = curveInfo.type;
       dc.ctrlBasis = curveInfo.basis;
       dc.ctrlWrap = curveInfo.wrap;
       dc.ctrlWidthsInterp = curveInfo.widths_interpolation;
       dc.ctrlColorsInterp = curveInfo.colors_interpolation;
+      dc.ctrlOpacitiesInterp = curveInfo.opacities_interpolation;
       // Authored normals make the curve an oriented flat ribbon. A failed
       // read leaves it round.
       std::vector<float> normals;
@@ -9043,6 +9074,9 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     dc.opacities = haveTessellation && !tessellatedOpacities.empty()
                        ? std::move(tessellatedOpacities)
                        : std::move(opacities);
+    // Unbound displayColor curves shade like unbound displayColor meshes.
+    if (dc.materialId == 0 && !dc.colors.empty())
+      dc.materialId = displayColorMaterial();
     // DrawCurvesCPU is the contiguous compatibility carrier consumed by the
     // existing GL/Vulkan/RT paths. Drop the public conversion scene now that
     // its buffers have been copied, before later carriers add memory pressure.
@@ -9363,7 +9397,6 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   // (material, opacity) pair. Lets a mesh's `displayOpacity` render through the
   // existing material alpha without mutating a material other meshes share.
   std::map<std::pair<int, int>, int> matAlphaVariants;
-  int displayColorFallbackMaterial = -1;
   std::unordered_map<int, int> displayColorVariants;
   size_t varyingOpacityMeshes = 0;
   // Back-purpose bindings are usually authored on an ancestor. Cache the
@@ -9384,34 +9417,6 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
         PublicBoundMaterialPath(stage_owner.get(), parentPath, "back");
     backMaterialByParent.emplace(parentPath, value);
     return value;
-  };
-  auto displayColorMaterial = [&]() -> int {
-    if (displayColorFallbackMaterial >= 0) {
-      return displayColorFallbackMaterial;
-    }
-    DrawMaterialCPU pass = draw->materials[0];
-    pass.name = "displayColorFallback";
-    pass.displayName = pass.name;
-    pass.baseColor[0] = pass.baseColor[1] = pass.baseColor[2] = 1.0f;
-    // Storm/usdview gives unbound displayColor geometry a visible dielectric
-    // highlight. The generic default material's 0.5 roughness makes large DCC
-    // displayColor scenes look uniformly matte, even though authored Preview
-    // Surface materials already retain their own roughness/specular controls.
-    // Apply a moderately glossy neutral fallback only to this unbound path.
-    pass.metallic = 0.0f;
-    pass.roughness = 0.32f;
-    pass.ior = 1.5f;
-    pass.useSpecularWorkflow = false;
-    pass.specularColor[0] = pass.specularColor[1] = pass.specularColor[2] = 1.0f;
-    // This is a neutral multiplier, not an authored surface shader. Leaving
-    // hasLightRtOpenPBR false makes every backend use the compact white
-    // material times displayColor; marking it as a full OpenPBR block caused
-    // the raster shaders to take the synthetic evaluator path and turn an
-    // otherwise unlit displayColor mesh black.
-    pass.hasLightRtOpenPBR = false;
-    displayColorFallbackMaterial = static_cast<int>(draw->materials.size());
-    draw->materials.push_back(std::move(pass));
-    return displayColorFallbackMaterial;
   };
   auto materialWithDisplayColor = [&](int base) {
     if (base < 0 || static_cast<size_t>(base) >= draw->materials.size() ||

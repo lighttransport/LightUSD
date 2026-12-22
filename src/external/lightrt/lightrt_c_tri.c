@@ -4351,13 +4351,17 @@ static float tri_poly_deriv(const float *c, int deg, float u) {
  * safeguarded Newton-bisection. */
 static int tri_poly_roots_01(const float *c_in, int deg, float roots[4]) {
     float c[5];
-    for (int j = 0; j <= deg; j++) c[j] = c_in[j];
-    /* Normalize/trim: drop leading coefficients negligible against the rest. */
+    /* Scale to max |c| = 1: the tolerances below are then relative, so short
+     * segments (coefficients of order length^2) keep their roots. */
+    float cmax = 0.0f;
+    for (int j = 0; j <= deg; j++) cmax = fmaxf(cmax, fabsf(c_in[j]));
+    if (!(cmax > 0.0f)) return 0;
+    for (int j = 0; j <= deg; j++) c[j] = c_in[j] / cmax;
+    /* Trim: drop leading coefficients negligible against the rest. */
     while (deg > 0) {
         float s = 0.0f;
         for (int j = 0; j < deg; j++) s += fabsf(c[j]);
-        float scale = fmaxf(1.0f, s);
-        if (fabsf(c[deg]) > 1e-7f * scale) break;
+        if (fabsf(c[deg]) > 1e-7f * s) break;
         deg--;
     }
     if (deg == 0) return 0;

@@ -242,53 +242,43 @@ bool subd_hull_range(float y[4], out vec2 rng) {
   return true;
 }
 
+// Hull of all 16 points vs the band |y| <= tol (see lrt_subd_clip_range).
 bool subd_clip_range(int dir, float tol, out vec2 outr) {
   outr = vec2(0.0);
-  float t0 = 1.0, t1 = 0.0;
-  for (int a = 0; a < 4; ++a) {
-    float y[4], ylo[4], yhi[4];
-    vec2 rng;
-    bool inside = true;
-    for (int b = 0; b < 4; ++b) {
+  float lo[4], hi[4];
+  for (int b = 0; b < 4; ++b) {
+    float mn = 0.0, mx = 0.0;
+    for (int a = 0; a < 4; ++a) {
       int i = dir == 0 ? b : a;
       int j = dir == 0 ? a : b;
-      y[b] = g_tp[(4 * j + i) * 3 + 1];
-      precise float lo_ = y[b] + tol;
-      precise float hi_ = y[b] - tol;
-      ylo[b] = lo_;
-      yhi[b] = hi_;
-      if (abs(y[b]) > tol) inside = false;
+      float y = g_tp[(4 * j + i) * 3 + 1];
+      if (a == 0 || y < mn) mn = y;
+      if (a == 0 || y > mx) mx = y;
     }
-    bool got = false;
-    float r0 = 1.0, r1 = 0.0;
-    if (subd_hull_range(ylo, rng)) {
-      r0 = rng[0] < r0 ? rng[0] : r0;
-      r1 = rng[1] > r1 ? rng[1] : r1;
-      got = true;
-    }
-    if (subd_hull_range(yhi, rng)) {
-      r0 = rng[0] < r0 ? rng[0] : r0;
-      r1 = rng[1] > r1 ? rng[1] : r1;
-      got = true;
-    }
-    if (inside) {
-      r0 = 0.0;
-      r1 = 1.0;
-    } else if (got) {
-      if (abs(y[0]) <= tol) r0 = 0.0;
-      if (abs(y[3]) <= tol) r1 = 1.0;
-    } else {
-      if (abs(y[0]) <= tol || abs(y[3]) <= tol) {
-        r0 = abs(y[0]) <= tol ? 0.0 : 1.0;
-        r1 = abs(y[3]) <= tol ? 1.0 : 0.0;
-        if (r0 > r1) return false;
-      } else {
-        return false;
-      }
-    }
-    t0 = r0 < t0 ? r0 : t0;
-    t1 = r1 > t1 ? r1 : t1;
+    precise float l = mn - tol;
+    precise float h = mx + tol;
+    lo[b] = l;
+    hi[b] = h;
   }
+  vec2 rng;
+  float t0 = 2.0, t1 = -1.0;
+  if (subd_hull_range(lo, rng)) {
+    t0 = rng[0];
+    t1 = rng[1];
+  }
+  if (subd_hull_range(hi, rng)) {
+    t0 = rng[0] < t0 ? rng[0] : t0;
+    t1 = rng[1] > t1 ? rng[1] : t1;
+  }
+  if (lo[0] <= 0.0 && hi[0] >= 0.0) {
+    t0 = 0.0;
+    t1 = t1 < 0.0 ? 0.0 : t1;
+  }
+  if (lo[3] <= 0.0 && hi[3] >= 0.0) {
+    t1 = 1.0;
+    t0 = t0 > 1.0 ? 1.0 : t0;
+  }
+  if (t0 > t1) return false;
   outr = vec2(t0, t1);
   return true;
 }
@@ -380,6 +370,7 @@ bool subd_leaf(float u0, float u1, float v0, float v1, float zmin, float zmax,
                subd_prm prm, int level, inout subd_res res) {
   bool hit = false;
   float bu = 0.0, bv = 0.0;
+  float zfar = zmax;
   const float third = 1.0 / 3.0;
   for (int j = 0; j < 3; ++j) {
     for (int i = 0; i < 3; ++i) {
@@ -399,7 +390,10 @@ bool subd_leaf(float u0, float u1, float v0, float v1, float zmin, float zmax,
     res.fail |= subd_edge_bits(u0, u1, v0, v1);
     return false;
   }
-  res.t = subd_eval_mp_z(bu, bv);
+  float tz = subd_eval_mp_z(bu, bv);
+  // The cubic's depth can leave the interval the bilinear root was in.
+  if (tz < zmin || tz > zfar) return false;
+  res.t = tz;
   res.u = subd_lerp(u0, u1, bu);
   res.v = subd_lerp(v0, v1, bv);
   res.level = level;
@@ -442,7 +436,7 @@ bool subd_clip(float zmin, float zmax, subd_prm prm, inout subd_res res) {
   st[0] = subd_entry(0.0, 1.0, 0.0, 1.0, 0, 0);
   sp = 1;
   bool hit = false;
-  precise float tol = 0.25 * m_eps;
+  precise float tol = 0.5 * m_eps;
   while (sp > 0) {
     subd_entry e = st[--sp];
     subd_crop_src_to_mp(e.u0, e.u1, e.v0, e.v1);

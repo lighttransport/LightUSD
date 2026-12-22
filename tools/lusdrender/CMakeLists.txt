@@ -27,13 +27,17 @@ if(NOT TARGET lightusd_gpu_rt_common)
                  ${LIGHTUSD_GPU_RT_KERNEL_TXT})
     set(LIGHTUSD_GPU_RT_SUBD_HDR
         ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_subd_kernel.h)
+    set(LIGHTUSD_GPU_RT_RIBBON_HDR
+        ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_ribbon_kernel.h)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-                 ${LIGHTUSD_GPU_RT_SUBD_HDR})
+                 ${LIGHTUSD_GPU_RT_SUBD_HDR} ${LIGHTUSD_GPU_RT_RIBBON_HDR})
     file(READ ${LIGHTUSD_GPU_RT_KERNEL_TXT} LIGHTUSD_GPU_RT_KERNEL_CONTENT)
     file(READ ${LIGHTUSD_GPU_RT_SUBD_HDR} LIGHTUSD_GPU_RT_SUBD_CONTENT)
+    file(READ ${LIGHTUSD_GPU_RT_RIBBON_HDR} LIGHTUSD_GPU_RT_RIBBON_CONTENT)
     file(WRITE ${LIGHTUSD_GPU_RT_KERNEL_DIR}/raytracer_kernel.inc
       "const char* kKernelSrc = R\"CUDA(${LIGHTUSD_GPU_RT_KERNEL_CONTENT})CUDA\";\n"
-      "const char* kSubdKernelHdr = R\"SUBD(${LIGHTUSD_GPU_RT_SUBD_CONTENT})SUBD\";\n")
+      "const char* kSubdKernelHdr = R\"SUBD(${LIGHTUSD_GPU_RT_SUBD_CONTENT})SUBD\";\n"
+      "const char* kRibbonKernelHdr = R\"SUBD(${LIGHTUSD_GPU_RT_RIBBON_CONTENT})SUBD\";\n")
   endif()
 
   include(${PROJECT_SOURCE_DIR}/cmake/lightusd-ptex.cmake)
@@ -502,6 +506,17 @@ if(LIGHTUSD_BUILD_TESTS)
     ${PROJECT_SOURCE_DIR}/src/external/lightrt/test_ribbon.c)
   target_link_libraries(test_lightrt_ribbon PRIVATE lightrt_c)
   set_target_properties(test_lightrt_ribbon PROPERTIES C_STANDARD 11)
+  # The ribbon kernel shared with the CUDA/HIP programs, against brute force.
+  add_executable(test_lightrt_ribbon_kernel
+    ${PROJECT_SOURCE_DIR}/src/external/lightrt/test_ribbon_kernel.c)
+  target_include_directories(test_lightrt_ribbon_kernel PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/external/lightrt)
+  if(NOT MSVC)
+    target_link_libraries(test_lightrt_ribbon_kernel PRIVATE m)
+  endif()
+  set_target_properties(test_lightrt_ribbon_kernel PROPERTIES C_STANDARD 11)
+  add_test(NAME lightrt-ribbon-kernel COMMAND test_lightrt_ribbon_kernel)
+  set_tests_properties(lightrt-ribbon-kernel PROPERTIES TIMEOUT 120 LABELS "lightrt")
   add_test(NAME lightrt-ribbon COMMAND test_lightrt_ribbon)
   set_tests_properties(lightrt-ribbon PROPERTIES TIMEOUT 300
                        LABELS "lightrt;ribbon;cpu")

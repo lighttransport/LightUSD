@@ -208,12 +208,13 @@ bool CompileHipStage(const char* source, const char* sourceName, const char* sta
 #else
   const bool subdDirect = g_hipSubdDirect;
 #endif
-  const char* subdHdr[1] = {nullptr};
-  const char* subdHdrName[1] = {"lightrt_subd_kernel.h"};
+  const char* subdHdr[2] = {nullptr, nullptr};
+  const char* subdHdrName[2] = {"lightrt_subd_kernel.h", "lightrt_ribbon_kernel.h"};
 #if !defined(_MSC_VER)
   subdHdr[0] = kSubdKernelHdr;
+  subdHdr[1] = kRibbonKernelHdr;
 #endif
-  if (hiprtcCreateProgram(&prog, source, sourceName, subdDirect ? 1 : 0,
+  if (hiprtcCreateProgram(&prog, source, sourceName, subdDirect ? 2 : 0,
                           subdDirect ? subdHdr : nullptr,
                           subdDirect ? subdHdrName : nullptr) != HIPRTC_SUCCESS) {
     if (err) *err = std::string("hiprtcCreateProgram failed for ") + sourceName;

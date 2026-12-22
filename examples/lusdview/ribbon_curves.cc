@@ -94,7 +94,10 @@ void SplitToQuadratics(const Span& s, int depth, std::vector<Span>* out) {
     third2 += d * d;
     chord2 += (p3[a] - p0[a]) * (p3[a] - p0[a]);
   }
-  const float err = std::sqrt(3.0f) / 36.0f * std::sqrt(third2);
+  // Largest distance, at equal parameters, between the cubic and the two
+  // quadratics below: |third difference| / 54 (LightRT formal/LightRT/Ribbon/
+  // Split.lean split_error).
+  const float err = std::sqrt(third2) / 54.0f;
   const float rAvg = 0.25f * (s.w0 + s.w1);
   const float tol = std::max(0.05f * std::max(rAvg, 1.0e-5f),
                              2.0e-3f * std::sqrt(chord2));
@@ -152,7 +155,6 @@ bool BuildRibbonSegments(const DrawCurvesCPU& c, RibbonSegments* out) {
       m[8] * (m[1] * m[6] - m[2] * m[5]);
   const float scale = std::cbrt(std::fabs(det)) > 0.0f ? std::cbrt(std::fabs(det)) : 1.0f;
   const std::vector<float>& W = c.ctrlWidths;
-  const std::vector<float>& C = c.ctrlColors;
   const std::vector<float>& N = c.ctrlNormals;
   const uint8_t type = c.ctrlType, basis = c.ctrlBasis, wrap = c.ctrlWrap;
   // Normals transform by the inverse transpose; the cofactor matrix is
@@ -170,14 +172,6 @@ bool BuildRibbonSegments(const DrawCurvesCPU& c, RibbonSegments* out) {
     const size_t n = c.ctrlCounts[ci];
     if (cursor + n > npts) break;
     const size_t spans = SpanCount(type, basis, wrap, n);
-    float color[3] = {0.5f, 0.5f, 0.5f};
-    if (C.size() == 3) {
-      for (int a = 0; a < 3; ++a) color[a] = C[a];
-    } else if (C.size() == c.ctrlCounts.size() * 3) {
-      for (int a = 0; a < 3; ++a) color[a] = C[ci * 3 + a];
-    } else if (C.size() >= (cursor + 1) * 3) {
-      for (int a = 0; a < 3; ++a) color[a] = C[cursor * 3 + a];
-    }
     for (size_t sp = 0; sp < spans; ++sp) {
       Span span;
       size_t idx[4];
@@ -222,47 +216,60 @@ bool BuildRibbonSegments(const DrawCurvesCPU& c, RibbonSegments* out) {
           w[a] = m[a] * span.p[j][0] + m[4 + a] * span.p[j][1] + m[8 + a] * span.p[j][2] + m[12 + a];
         for (int a = 0; a < 3; ++a) span.p[j][a] = w[a];
       }
-      auto widthAt = [&](float t) -> float {
-        if (W.empty()) return 0.02f;
-        if (c.ctrlWidthsInterp == kConstant || W.size() == 1) return W[0];
-        if (c.ctrlWidthsInterp == kUniform) return W[std::min(ci, W.size() - 1)];
-        if (c.ctrlWidthsInterp == kVarying) {
-          const size_t i0 = std::min(varyingCursor + sp, W.size() - 1);
-          const size_t i1 = std::min(varyingCursor + sp + 1, W.size() - 1);
-          return W[i0] * (1 - t) + W[i1] * t;
+      // Primvar V (dim floats per element, `interp` elements) at the span
+      // parameter t. False when V is empty.
+      auto evalAt = [&](const std::vector<float>& V, uint8_t interp, size_t dim, float t,
+                        float* o) -> bool {
+        const size_t count = V.size() / dim;
+        for (size_t a = 0; a < dim; ++a) o[a] = 0.0f;
+        if (count == 0) return false;
+        auto tuple = [&](size_t i, float wgt) {
+          const size_t k = std::min(i, count - 1);
+          for (size_t a = 0; a < dim; ++a) o[a] += wgt * V[k * dim + a];
+        };
+        if (interp == kConstant || count == 1) {
+          tuple(0, 1.0f);
+        } else if (interp == kUniform) {
+          tuple(ci, 1.0f);
+        } else if (interp == kVarying || interp == kFaceVarying) {
+          const size_t nv = VaryingCount(type, wrap, n, spans);
+          tuple(varyingCursor + sp, 1.0f - t);
+          tuple(varyingCursor + (wrap == kPeriodic ? (sp + 1) % nv : sp + 1), t);
+        } else if (type == kLinear) {
+          tuple(cursor + idx[0], 1.0f - t);
+          tuple(cursor + idx[3], t);
+        } else {
+          float wv[4];
+          BasisWeights(basis, t, wv);
+          for (int k = 0; k < 4; ++k) tuple(cursor + idx[k], wv[k]);
         }
-        float wv[4];
-        BasisWeights(type == kLinear ? kBezier : basis, t, wv);
-        float acc = 0;
-        for (int k = 0; k < 4; ++k) acc += wv[k] * W[std::min(cursor + idx[k], W.size() - 1)];
-        return acc;
+        return true;
+      };
+      auto widthAt = [&](float t) -> float {
+        float w;
+        return evalAt(W, c.ctrlWidthsInterp, 1, t, &w) ? w : 0.02f;
       };
       span.w0 = widthAt(0.0f) * scale;
       span.w1 = widthAt(1.0f) * scale;
       const size_t first = quads.size();
       SplitToQuadratics(span, 0, &quads);
+      for (size_t q = first; q < quads.size(); ++q) {
+        for (int e = 0; e < 2; ++e) {
+          const float t = e ? quads[q].t1 : quads[q].t0;
+          float col[3], op;
+          if (!evalAt(c.ctrlColors, c.ctrlColorsInterp, 3, t, col))
+            col[0] = col[1] = col[2] = 0.5f;
+          if (!evalAt(c.ctrlOpacities, c.ctrlOpacitiesInterp, 1, t, &op)) op = 1.0f;
+          for (int a = 0; a < 3; ++a) out->color.push_back(std::max(0.0f, col[a]));
+          out->opacity.push_back(std::min(std::max(op, 0.0f), 1.0f));
+        }
+      }
       if (!oriented) continue;
       // World-space authored normal at the span parameter t (same element
       // classes as the widths; normalized, 0 when degenerate).
       auto normalAt = [&](float t, float o[3]) {
-        float acc[3] = {0.0f, 0.0f, 0.0f};
-        auto tuple = [&](size_t i, float wgt) {
-          const size_t k = std::min(i, N.size() / 3 - 1);
-          for (int a = 0; a < 3; ++a) acc[a] += wgt * N[k * 3 + a];
-        };
-        if (c.ctrlNormalsInterp == kConstant || N.size() == 3) {
-          tuple(0, 1.0f);
-        } else if (c.ctrlNormalsInterp == kUniform) {
-          tuple(ci, 1.0f);
-        } else if (c.ctrlNormalsInterp == kVarying) {
-          const size_t nv = VaryingCount(type, wrap, n, spans);
-          tuple(varyingCursor + sp, 1.0f - t);
-          tuple(varyingCursor + (wrap == kPeriodic ? (sp + 1) % nv : sp + 1), t);
-        } else {
-          float wv[4];
-          BasisWeights(type == kLinear ? kBezier : basis, t, wv);
-          for (int k = 0; k < 4; ++k) tuple(cursor + idx[k], wv[k]);
-        }
+        float acc[3];
+        evalAt(N, c.ctrlNormalsInterp, 3, t, acc);
         for (int a = 0; a < 3; ++a)
           o[a] = nm[a] * acc[0] + nm[3 + a] * acc[1] + nm[6 + a] * acc[2];
         const float l = std::sqrt(o[0] * o[0] + o[1] * o[1] + o[2] * o[2]);
@@ -297,8 +304,6 @@ bool BuildRibbonSegments(const DrawCurvesCPU& c, RibbonSegments* out) {
         out->seg.push_back(std::max(1.0e-5f, 0.5f * q.w0));
         out->seg.push_back(std::max(1.0e-5f, 0.5f * q.w1));
       }
-      out->color.insert(out->color.end(), color, color + 3);
-      out->opacity.push_back(1.0f);
     }
     quads.clear();
     cursor += n;

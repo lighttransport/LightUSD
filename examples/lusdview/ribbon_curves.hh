@@ -24,8 +24,8 @@ struct RibbonSegments {
   // 11 floats per segment, or 15 when oriented (DrawRibbonCPU layout), world space
   std::vector<float> seg;
   bool oriented{false};        // authored normals: flat oriented ribbons
-  std::vector<float> color;    // rgb per segment (displayColor, or 0.5 grey)
-  std::vector<float> opacity;  // per segment
+  std::vector<float> color;    // rgb at u = 0 and 1 of each segment (displayColor, or 0.5 grey)
+  std::vector<float> opacity;  // at u = 0 and 1 of each segment (displayOpacity, or 1)
 };
 
 // Appends the world-space segments of `curves` (its ctrl* data and world

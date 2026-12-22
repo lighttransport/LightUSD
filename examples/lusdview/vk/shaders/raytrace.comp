@@ -1625,265 +1625,235 @@ bool subdLeafHit(uint64_t addr, uint leaf, vec3 org, vec3 dir, float tmin, float
   return got;
 }
 
-// ---- --ribbon-curves: round quadratic ribbons --------------------------------
-// A word blob of kind 1 (subd_words.hh BuildRibbonWords): 11 floats per
-// segment (p0 p1 p2 r0 r1); AABB leaf k is segment k = proxy triangle k.
-// Ray-facing closest-point roots (LightRT tri_rfribbon_isect_one, root finder
-// unrolled for degree <= 3) seed a swept-sphere surface: Newton from each root
-// (local cylinder) and each end (sphere). Mirrors raytracer_kernel_src.txt
-// luRibbonHit.
-float ribPoly3(float c[4], float u) { return ((c[3] * u + c[2]) * u + c[1]) * u + c[0]; }
-float ribPolyD3(float c[4], float u) { return (3.0 * c[3] * u + 2.0 * c[2]) * u + c[1]; }
-int ribTrim(inout float c[4], int deg) {
+// ---- --ribbon-curves: quadratic ribbon segments ------------------------------
+// A word blob of kind 1 (subd_words.hh BuildRibbonWords) holds 11 floats per
+// segment (p0 p1 p2 r0 r1: round tubes), kind 2 holds 15 (p0 p1 p2 w0 w1: flat
+// strips from authored curve normals); AABB leaf k is segment k = proxy
+// triangle k. Mirrors LightRT's lightrt_ribbon_kernel.h, which HIP and CUDA
+// include directly; keep both in step.
+float ribF(uint i) { return uintBitsToFloat(g_subdBuf.w[i]); }
+vec3 ribF3(uint i) { return vec3(ribF(i), ribF(i + 1u), ribF(i + 2u)); }
+// lrt_ribbon_tmin
+float ribTmin(vec3 org, float len) {
+  vec3 ao = abs(org);
+  float mag = max(ribF(12u), max(ao.x, max(ao.y, ao.z)));
+  return max(1e-4 * min(mag, 1.0), 4e-6 * mag) / len;
+}
+float ribPoly3(vec4 c, float u) { return ((c.w * u + c.z) * u + c.y) * u + c.x; }
+int ribTrim(vec4 c, int deg) {
   while (deg > 0) {
     float s = 0.0;
     for (int j = 0; j < deg; ++j) s += abs(c[j]);
-    if (abs(c[deg]) > 1e-7 * max(1.0, s)) break;
+    if (abs(c[deg]) > 1e-7 * s) break;
     --deg;
   }
   return deg;
 }
-int ribRoots2(float c[4], int deg, inout float roots[3]) {
+int ribRoots2(vec4 c, int deg, inout float roots[3]) {
   if (deg <= 0) return 0;
   if (deg == 1) {
-    if (c[1] == 0.0) return 0;
-    float x = -c[0] / c[1];
+    float x = -c.x / c.y;
     if (!(x >= 0.0 && x <= 1.0)) return 0;
     roots[0] = x;
     return 1;
   }
-  float disc = c[1] * c[1] - 4.0 * c[2] * c[0];
+  float disc = c.y * c.y - 4.0 * c.z * c.x;
   if (!(disc >= 0.0)) return 0;
   float sq = sqrt(disc);
-  float q = -0.5 * (c[1] + (c[1] < 0.0 ? -sq : sq));
-  float r0, r1;
-  if (q != 0.0) { r0 = q / c[2]; r1 = c[0] / q; } else { r0 = -c[1] / (2.0 * c[2]); r1 = r0; }
+  float q = -0.5 * (c.y + (c.y < 0.0 ? -sq : sq));
+  float r0 = 0.0, r1 = 0.0;
+  if (q != 0.0) { r0 = q / c.z; r1 = c.x / q; }
   if (r0 > r1) { float tm = r0; r0 = r1; r1 = tm; }
   int n = 0;
   if (r0 >= 0.0 && r0 <= 1.0) roots[n++] = r0;
-  if (r1 >= 0.0 && r1 <= 1.0 && (n == 0 || r1 - roots[n - 1] > 1e-6)) roots[n++] = r1;
+  if (r1 >= 0.0 && r1 <= 1.0 && (n == 0 || r1 - roots[max(n - 1, 0)] > 1e-6)) roots[n++] = r1;
   return n;
 }
-int ribRoots3(float cin[4], inout float roots[3]) {
-  float c[4] = cin;
+int ribRoots3(vec4 c, inout float roots[3]) {
+  vec4 ac = abs(c);
+  float scl = max(max(ac.x, ac.y), max(ac.z, ac.w));
+  if (!(scl > 0.0)) return 0;
+  c /= scl;
   int deg = ribTrim(c, 3);
   if (deg <= 2) return ribRoots2(c, deg, roots);
-  float dc[4] = float[4](c[1], 2.0 * c[2], 3.0 * c[3], 0.0);
-  int dd = ribTrim(dc, 2);
+  vec4 dc = vec4(c.y, 2.0 * c.z, 3.0 * c.w, 0.0);
   float crit[3];
-  int ncrit = ribRoots2(dc, dd, crit);
-  float scl = 1.0;
-  for (int j = 0; j <= 3; ++j) scl = max(scl, abs(c[j]));
+  int ncrit = ribRoots2(dc, ribTrim(dc, 2), crit);
   int n = 0;
   float a = 0.0;
-  for (int i = 0; i <= ncrit; ++i) {
-    float b = (i == ncrit) ? 1.0 : crit[i];
+  for (int i = 0; i <= ncrit && n < 3; ++i) {
+    float b = 1.0;
+    if (i < ncrit) b = crit[i];
     if (!(b > a)) continue;
     float fa = ribPoly3(c, a), fb = ribPoly3(c, b);
     if (fa == 0.0) {
-      if (n < 3) roots[n++] = a;
+      roots[n++] = a;
     } else if (fa * fb <= 0.0) {
       float lo = a, hi = b, x = 0.5 * (a + b);
-      for (int it = 0; it < 16; ++it) {
-        float f = ribPoly3(c, x), df = ribPolyD3(c, x);
-        if (abs(f) <= 1e-6 * scl) break;
+      for (int it = 0; it < 24; ++it) {
+        float f = ribPoly3(c, x), df = (dc.z * x + dc.y) * x + dc.x;
+        if (f == 0.0) break;
         if ((f < 0.0) == (fa < 0.0)) lo = x; else hi = x;
-        float xn = 0.0;
+        float xn = lo;
         if (df != 0.0) xn = x - f / df;
         if (!(xn > lo && xn < hi)) xn = 0.5 * (lo + hi);
+        float dx = abs(xn - x);
         x = xn;
-        if (hi - lo <= 1e-6) { x = 0.5 * (lo + hi); break; }
+        if (dx <= 1e-7 || hi - lo <= 1e-7) break;
       }
-      if (n < 3) roots[n++] = x;
+      roots[n++] = x;
     }
     if (i == ncrit && fb == 0.0 && n < 3) roots[n++] = b;
     a = b;
-    if (n >= 3) break;
-  }
-  for (int i = 1; i < n; ++i) {
-    float k = roots[i];
-    int j = i - 1;
-    while (j >= 0 && roots[j] > k) { roots[j + 1] = roots[j]; --j; }
-    roots[j + 1] = k;
   }
   int m = 0;
   for (int i = 0; i < n; ++i) {
-    if (m > 0 && roots[i] - roots[m - 1] <= 1e-6) continue;
+    if (m > 0 && roots[i] - roots[max(m - 1, 0)] <= 1e-6) continue;
     roots[m++] = roots[i];
   }
   return m;
 }
-float ribF(uint i) { return uintBitsToFloat(g_subdBuf.w[i]); }
-// Segment `seg` of the bound blob; object-space ray (dir need not be unit,
-// t in units of dir). Returns the hit t (else -1) with the object-space hit
-// point and unit normal.
+bool ribNoRoot(vec4 c) {
+  vec4 b = vec4(c.x, c.x + c.y / 3.0, c.x + 2.0 * c.y / 3.0 + c.z / 3.0, c.x + c.y + c.z + c.w);
+  return all(greaterThan(b, vec4(0.0))) || all(lessThan(b, vec4(0.0)));
+}
+
+// lrt_ribbon_tube_hit + lrt_ribbon_tube_normal: object space, dir need not be
+// unit (t in units of dir). Returns t (else -1), the segment parameter and the
+// hit point and unit normal.
 float ribbonHit(uint seg, vec3 org, vec3 dir, float tmin, float tmax,
-                out vec3 hitP, out vec3 hitN) {
-  hitP = vec3(0.0); hitN = vec3(0.0, 0.0, 1.0);
+                out float hitU, out vec3 hitP, out vec3 hitN) {
+  hitU = 0.0; hitP = vec3(0.0); hitN = vec3(0.0, 0.0, 1.0);
   uint so = g_subdBuf.w[0] + seg * 11u;
-  vec3 p0 = vec3(ribF(so), ribF(so + 1u), ribF(so + 2u));
-  vec3 p1 = vec3(ribF(so + 3u), ribF(so + 4u), ribF(so + 5u));
-  vec3 p2 = vec3(ribF(so + 6u), ribF(so + 7u), ribF(so + 8u));
-  float r0 = ribF(so + 9u), r1 = ribF(so + 10u);
-  float dd = dot(dir, dir);
-  float dlen = sqrt(dd);
+  vec3 p0 = ribF3(so), p1 = ribF3(so + 3u), p2 = ribF3(so + 6u);
+  float r0 = ribF(so + 9u), r1 = ribF(so + 10u), dr = r1 - r0;
+  float dd = dot(dir, dir), dlen = sqrt(dd);
   if (!(dlen > 1e-20)) return -1.0;
+  tmin = max(tmin, ribTmin(org, dlen));
   vec3 D = dir / dlen;
-  vec3 ax = abs(D.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
-  vec3 e1 = cross(D, ax);
-  float el = length(e1);
-  if (!(el > 1e-20)) return -1.0;
-  e1 /= el;
-  vec3 e2 = cross(D, e1);
-  vec3 c0 = p0, c1 = 2.0 * (p1 - p0), c2 = p0 - 2.0 * p1 + p2;
-  vec3 pm = 0.25 * p0 + 0.5 * p1 + 0.25 * p2;
-  float tref = dot(pm - org, dir) / dd;
+  vec3 c1 = 2.0 * (p1 - p0), c2 = p0 - 2.0 * p1 + p2;
+  float tref = dot(0.25 * p0 + 0.5 * p1 + 0.25 * p2 - org, dir) / dd;
   if (!(tref > 0.0)) tref = 0.0;
   vec3 O = org + tref * dir;
-  vec3 m0 = c0 - O;
-  float a0x = dot(m0, e1), a0y = dot(m0, e2);
-  float a1x = dot(c1, e1), a1y = dot(c1, e2);
-  float a2x = dot(c2, e1), a2y = dot(c2, e2);
-  float g[4];
-  g[0] = a0x * a1x + a0y * a1y;
-  g[1] = 2.0 * (a0x * a2x + a0y * a2y) + a1x * a1x + a1y * a1y;
-  g[2] = 3.0 * (a1x * a2x + a1y * a2y);
-  g[3] = 2.0 * (a2x * a2x + a2y * a2y);
-  float gb0 = g[0], gb1 = g[0] + g[1] / 3.0, gb2 = g[0] + 2.0 * g[1] / 3.0 + g[2] / 3.0,
-        gb3 = g[0] + g[1] + g[2] + g[3];
-  bool noRoot = (gb0 > 0.0 && gb1 > 0.0 && gb2 > 0.0 && gb3 > 0.0) ||
-                (gb0 < 0.0 && gb1 < 0.0 && gb2 < 0.0 && gb3 < 0.0);
+  vec3 m0 = p0 - O;
+  float d0 = dot(m0, D), d1 = dot(c1, D), d2 = dot(c2, D);
+  vec3 q0 = m0 - d0 * D, q1 = c1 - d1 * D, q2 = c2 - d2 * D;
+  vec4 g = vec4(dot(q0, q1), 2.0 * dot(q0, q2) + dot(q1, q1), 3.0 * dot(q1, q2),
+                2.0 * dot(q2, q2));
   float roots[3];
-  int nr = noRoot ? 0 : ribRoots3(g, roots);
+  int nr = ribNoRoot(g) ? 0 : ribRoots3(g, roots);
   bool hit = false;
   float bt = tmax;
   for (int i = 0; i < nr + 2; ++i) {
     bool cap = i >= nr;
-    float u = cap ? float(i - nr) : roots[i];
-    float x0 = a0x + a1x * u + a2x * u * u, x1 = a0y + a1y * u + a2y * u * u;
-    float r = r0 + u * (r1 - r0);
+    float u = float(i - nr);
+    if (!cap) u = roots[i];
+    float r = r0 + u * dr;
     if (!(r > 0.0)) continue;
-    float x2 = x0 * x0 + x1 * x1;
+    vec3 x = q0 + (q1 + q2 * u) * u;
+    float x2 = dot(x, x);
     if (!(x2 <= r * r)) continue;
-    float h = sqrt(max(0.0, r * r - x2));
-    vec3 C = c0 + c1 * u + c2 * (u * u);
-    float sc = dot(C - O, D);
+    float h = sqrt(r * r - x2), sc = d0 + (d1 + d2 * u) * u;
+    vec3 C = m0 + (c1 + c2 * u) * u, ctr = C;  // relative to O
     float s0 = sc - h, w0 = u;
-    vec3 fallCtr = C;
-    bool fallOk = cap;
+    bool fall = cap;
     if (!cap) {
-      vec3 Cp = c1 + 2.0 * c2 * u;
-      float cl = length(Cp);
+      vec3 T = c1 + 2.0 * c2 * u;
+      float cl = length(T);
       if (!(cl > 1e-20)) continue;
-      vec3 T = Cp / cl;
+      T /= cl;
       float ct = dot(T, D), st = sqrt(max(0.0, 1.0 - ct * ct));
       if (st > 1e-3) {
         s0 = sc - h / st;
-        float axo = dot(O + D * s0 - C, T);
+        float axo = dot(D * s0 - C, T);
         w0 = u + axo / cl;
-        fallCtr = C + T * axo;
-        fallOk = w0 >= 0.0 && w0 <= 1.0;
+        ctr = C + T * axo;
+        fall = w0 >= 0.0 && w0 <= 1.0;
       }
     }
-    float sN = s0, wN = clamp(w0, 0.0, 1.0);
-    for (int it = 0; it < 4; ++it) {
-      vec3 Pw = O + D * sN;
-      vec3 Cw = c0 + c1 * wN + c2 * (wN * wN);
-      vec3 C1 = c1 + 2.0 * c2 * wN;
-      vec3 e = Pw - Cw;
-      float rw = r0 + wN * (r1 - r0), dr = r1 - r0;
-      float f1 = dot(e, e) - rw * rw, f2 = dot(e, C1);
-      float j11 = 2.0 * dot(e, D), j12 = -2.0 * dot(e, C1) - 2.0 * rw * dr;
-      float j21 = dot(D, C1), j22 = -dot(C1, C1) + dot(e, 2.0 * c2);
+    float s = s0, w = clamp(w0, 0.0, 1.0);
+    for (int it = 0; it < 8; ++it) {
+      vec3 e = D * s - (m0 + (c1 + c2 * w) * w), t1 = c1 + 2.0 * c2 * w;
+      float rw = r0 + w * dr, f1 = dot(e, e) - rw * rw, f2 = dot(e, t1);
+      float j11 = 2.0 * dot(e, D), j12 = -2.0 * f2 - 2.0 * rw * dr;
+      float j21 = dot(D, t1), j22 = 2.0 * dot(e, c2) - dot(t1, t1);
       float det = j11 * j22 - j12 * j21;
       if (!(abs(det) > 1e-30)) break;
-      sN -= (f1 * j22 - j12 * f2) / det;
-      wN -= (j11 * f2 - j21 * f1) / det;
+      float ds = (f1 * j22 - j12 * f2) / det;
+      s -= ds;
+      w -= (j11 * f2 - j21 * f1) / det;
+      if (abs(ds) <= 1e-5 * r) break;
     }
-    float depth = 0.0;
-    vec3 ctr = vec3(0.0);
+    float sh = s0, uh = w0;
     bool ok = false;
-    if (wN >= 0.0 && wN <= 1.0) {
-      vec3 Cw = c0 + c1 * wN + c2 * (wN * wN);
-      vec3 e = O + D * sN - Cw;
-      float rw = r0 + wN * (r1 - r0);
-      if (abs(length(e) - rw) <= 1e-3 * rw && dot(e, D) <= 0.0) {
-        depth = sc - sN; ctr = Cw; ok = true;
+    if (w >= 0.0 && w <= 1.0) {
+      vec3 e = D * s - (m0 + (c1 + c2 * w) * w), t1 = c1 + 2.0 * c2 * w;
+      float rw = r0 + w * dr, tl = length(t1);
+      if (abs(length(e) - rw) <= 1e-3 * rw && abs(dot(e, t1)) <= 1e-2 * rw * tl) {
+        float den = tl * tl - 2.0 * dot(e, c2);
+        float k = den > 1e-3 * tl * tl ? rw * dr / den : 0.0;
+        if (dot(e - k * t1, D) <= 0.0) {
+          ok = true; sh = s; uh = w; ctr = D * s - e;
+        }
       }
     }
-    if (!ok) {
-      if (!fallOk) continue;
-      depth = sc - s0; ctr = fallCtr;
-    }
-    float t = tref + (sc - depth) / dlen;
+    if (!ok && !fall) continue;
+    float t = tref + sh / dlen;
     if (!(t >= tmin && t < bt)) continue;
-    // A ray leaving this capsule piece (shadow / bounce rays) does not hit it
-    // again: the pieces of a chain overlap slightly at joints.
-    vec3 q = org - ctr;
+    // A ray leaving this piece's surface does not hit it again.
+    vec3 q = org - O - ctr;
     if (dot(q, q) <= 1.0004 * r * r) continue;
-    vec3 P = O + D * (sc - depth);
-    bt = t; hitP = P; hitN = P - ctr; hit = true;
+    bt = t; hitU = uh; hitP = O + D * sh; hit = true;
   }
   if (!hit) return -1.0;
-  hitN = normalize(hitN);
+  vec3 e = hitP - (p0 + (c1 + c2 * hitU) * hitU), t1 = c1 + 2.0 * c2 * hitU;
+  if (hitU > 0.0 && hitU < 1.0) {
+    float tt = dot(t1, t1), den = tt - 2.0 * dot(e, c2);
+    if (den > 1e-3 * tt) e -= (r0 + hitU * dr) * dr / den * t1;
+  }
+  hitN = dot(e, e) > 0.0 ? normalize(e) : hitN;
   return bt;
 }
 
-// Oriented segment `seg` of a kind-2 blob (15 floats: p0 p1 p2 w0 w1): the
-// flat strip C(u) + v w(u), v in [-1, 1] (authored curve normals). Port of
-// LightRT tri_ribbon_isect_one; mirrors luOrientedRibbonHit in
-// raytracer_kernel_src.txt. hitN: the strip normal C'(u) x w(u), facing the ray.
+// lrt_ribbon_strip_hit + lrt_ribbon_strip_normal (hitN faces the ray).
 float orientedRibbonHit(uint seg, vec3 org, vec3 dir, float tmin, float tmax,
-                        out vec3 hitP, out vec3 hitN) {
-  hitP = vec3(0.0); hitN = vec3(0.0, 0.0, 1.0);
+                        out float hitU, out vec3 hitP, out vec3 hitN) {
+  hitU = 0.0; hitP = vec3(0.0); hitN = vec3(0.0, 0.0, 1.0);
   uint so = g_subdBuf.w[0] + seg * 15u;
-  vec3 p0 = vec3(ribF(so), ribF(so + 1u), ribF(so + 2u));
-  vec3 p1 = vec3(ribF(so + 3u), ribF(so + 4u), ribF(so + 5u));
-  vec3 p2 = vec3(ribF(so + 6u), ribF(so + 7u), ribF(so + 8u));
-  vec3 w0 = vec3(ribF(so + 9u), ribF(so + 10u), ribF(so + 11u));
-  vec3 dw = vec3(ribF(so + 12u), ribF(so + 13u), ribF(so + 14u)) - w0;
-  vec3 c0 = p0, c1 = 2.0 * (p1 - p0), c2 = p0 - 2.0 * p1 + p2;
-  vec3 pm = 0.25 * p0 + 0.5 * p1 + 0.25 * p2;
+  vec3 p0 = ribF3(so), p1 = ribF3(so + 3u), p2 = ribF3(so + 6u);
+  vec3 w0 = ribF3(so + 9u), dw = ribF3(so + 12u) - w0;
+  vec3 c1 = 2.0 * (p1 - p0), c2 = p0 - 2.0 * p1 + p2;
   float dd = dot(dir, dir);
   if (!(dd > 1e-20)) return -1.0;
-  float tref = dot(pm - org, dir) / dd;
+  tmin = max(tmin, ribTmin(org, sqrt(dd)));
+  float tref = dot(0.25 * p0 + 0.5 * p1 + 0.25 * p2 - org, dir) / dd;
   if (!(tref > 0.0)) tref = 0.0;
-  vec3 O = org + tref * dir;
-  vec3 q0 = cross(c0 - O, dir), q1 = cross(c1, dir), q2 = cross(c2, dir);
-  float k[4];
-  k[0] = dot(q0, w0);
-  k[1] = dot(q1, w0) + dot(q0, dw);
-  k[2] = dot(q2, w0) + dot(q1, dw);
-  k[3] = dot(q2, dw);
-  float b0 = k[0], b1 = k[0] + k[1] / 3.0, b2 = k[0] + 2.0 * k[1] / 3.0 + k[2] / 3.0,
-        b3 = k[0] + k[1] + k[2] + k[3];
-  if ((b0 > 0.0 && b1 > 0.0 && b2 > 0.0 && b3 > 0.0) ||
-      (b0 < 0.0 && b1 < 0.0 && b2 < 0.0 && b3 < 0.0)) return -1.0;
+  vec3 m0 = p0 - (org + tref * dir);
+  vec3 q0 = cross(m0, dir), q1 = cross(c1, dir), q2 = cross(c2, dir);
+  vec4 k = vec4(dot(q0, w0), dot(q1, w0) + dot(q0, dw), dot(q2, w0) + dot(q1, dw), dot(q2, dw));
+  if (ribNoRoot(k)) return -1.0;
   float roots[3];
   int nr = ribRoots3(k, roots);
-  bool hit = false; float bt = tmax, bu = 0.0;
+  bool hit = false;
+  float bt = tmax;
   for (int i = 0; i < nr; ++i) {
     float u = roots[i];
-    vec3 C = c0 + c1 * u + c2 * u * u;
-    vec3 w = w0 + dw * u;
+    vec3 Co = m0 + (c1 + c2 * u) * u, w = w0 + dw * u;
     vec3 n = cross(dir, w);
     float den = dot(n, n);
-    if (!(den > 1e-20)) continue;
-    vec3 Co = C - O;
-    float sN = dot(cross(Co, w), n) / den;
-    float vs = dot(cross(Co, dir), n) / den;
-    float t = tref + sN;
-    if (!(vs >= -1.0 && vs <= 1.0)) continue;
-    if (!(t >= max(tmin, 1e-4) && t < bt)) continue;
-    bt = t; bu = u; hit = true;
+    if (!(den > 1e-12 * dd * dot(w, w))) continue;
+    float t = tref + dot(cross(Co, w), n) / den;
+    float v = dot(cross(Co, dir), n) / den;
+    if (!(v >= -1.0 && v <= 1.0)) continue;
+    if (!(t >= tmin && t < bt)) continue;
+    bt = t; hitU = u; hit = true;
   }
   if (!hit) return -1.0;
-  vec3 n = cross(c1 + 2.0 * c2 * bu, w0 + dw * bu);
-  if (!(dot(n, n) > 1e-30)) n = -dir;
+  vec3 n = cross(c1 + 2.0 * c2 * hitU, w0 + dw * hitU);
+  if (!(dot(n, n) > 0.0)) n = -dir;
   n = normalize(n);
-  if (dot(n, dir) > 0.0) n = -n;
+  hitN = dot(n, dir) > 0.0 ? -n : n;
   hitP = org + bt * dir;
-  hitN = n;
   return bt;
 }
 
@@ -1966,10 +1936,13 @@ bool subdCandidate(uint iid, uint leaf, vec3 org, vec3 dir, float tmin, float tm
   subdBind(md.subdAddr);
   if (g_subdBuf.w[19] == 1u || g_subdBuf.w[19] == 2u) {  // --ribbon-curves (2: oriented)
     uint seg = g_subdBuf.w[g_subdBuf.w[2] + leaf * 2u];
-    float t = g_subdBuf.w[19] == 2u ? orientedRibbonHit(seg, org, dir, tmin, tmax, sc.rp, sc.rn)
-                                    : ribbonHit(seg, org, dir, tmin, tmax, sc.rp, sc.rn);
+    float u;
+    float t = g_subdBuf.w[19] == 2u
+                  ? orientedRibbonHit(seg, org, dir, tmin, tmax, u, sc.rp, sc.rn)
+                  : ribbonHit(seg, org, dir, tmin, tmax, u, sc.rp, sc.rn);
     if (!(t > 0.0)) return false;
-    sc.t = t; sc.prim = int(seg); sc.bc = vec2(1.0 / 3.0); sc.front = true;
+    // Proxy vertices 0 and 2 carry the attributes of the segment ends.
+    sc.t = t; sc.prim = int(seg); sc.bc = vec2(0.0, u); sc.front = true;
     sc.patchId = kRibbonPatch;
     return true;
   }

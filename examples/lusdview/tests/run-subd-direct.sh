@@ -9,7 +9,11 @@
 # the Vulkan raster pass (the per-patch limit-surface grid);
 # skips without a HIP device.
 #
-# Also run via ctest: `ctest -R 'lusdview-(vk|hip|cuda)-subd-direct'`.
+# SUBD_SCENE=twist: a strip twisted by 80 degrees per row (its patches' control
+# rows cross a ray in opposite directions) seen along its axis, instead of the
+# cube. Besides matching level 5 it must have no holes.
+#
+# Also run via ctest: `ctest -R 'lusdview-(vk|hip|cuda)-subd-(direct|twist)'`.
 set -uo pipefail
 SKIP=77
 
@@ -71,6 +75,34 @@ def Camera "Cam"
 }
 USD
 
+PATCHES=288
+SUBD_SCENE="${SUBD_SCENE:-cube}"
+if [ "$SUBD_SCENE" = twist ]; then
+  python3 - "$ASSET" <<'PY'
+import math, re, sys
+src = open(sys.argv[1]).read()
+cam = src[src.index("def Camera"):]
+cam = re.sub(r"\( \(0.7071.*\) \)", "( (0.99, 0, -0.14, 0), (-0.02, 0.99, -0.139, 0), "
+             "(0.1386, 0.1405, 0.9803, 0), (0.42, 0.42, 3.0, 1) )", cam)
+R, C = 7, 4
+pts = []
+for r in range(R):
+    a = math.radians(80) * r
+    for c in range(C):
+        x = -0.75 + 1.5 * c / (C - 1)
+        pts.append((x * math.cos(a), x * math.sin(a), 0.9 - 0.3 * r))
+idx = [i for r in range(R - 1) for c in range(C - 1)
+       for i in (r * C + c, r * C + c + 1, (r + 1) * C + c + 1, (r + 1) * C + c)]
+with open(sys.argv[1], "w") as f:
+    f.write('#usda 1.0\n(\n    upAxis = "Y"\n)\ndef Mesh "Twist"\n{\n')
+    f.write("    int[] faceVertexCounts = %s\n" % ([4] * (len(idx) // 4)))
+    f.write("    int[] faceVertexIndices = %s\n" % idx)
+    f.write("    point3f[] points = [%s]\n" % ", ".join("(%.6f, %.6f, %.6f)" % p for p in pts))
+    f.write('    bool doubleSided = true\n    uniform token subdivisionScheme = "catmullClark"\n}\n' + cam)
+PY
+  PATCHES='[0-9]*'
+fi
+
 render() {
   # $1 = output, rest = lusdview flags
   local out="$1"; shift
@@ -87,7 +119,7 @@ if [ "$SUBD_BACKEND" = vk ]; then
     echo "SKIP: no hardware Vulkan ray query in this environment"
     exit $SKIP
   fi
-  uploaded="vk: --subd-direct: 288 patches"
+  uploaded="vk: --subd-direct: $PATCHES patches"
 elif [ "$SUBD_BACKEND" = raster ]; then
   if [ ! -s "$TMP/direct.ppm" ]; then
     echo "SKIP: no Vulkan device in this environment"
@@ -99,16 +131,16 @@ elif [ "$SUBD_BACKEND" = cuda ]; then
     echo "SKIP: no CUDA device or runtime in this environment"
     exit $SKIP
   fi
-  uploaded="CUDA --subd-direct: 1 meshes, 288 patch boxes"
+  uploaded="CUDA --subd-direct: 1 meshes, $PATCHES patch boxes"
 else
   if ! grep -q "HIP RT wrote" <<< "$log"; then
     echo "SKIP: no HIP device or runtime in this environment"
     exit $SKIP
   fi
-  uploaded="HIP --subd-direct: 1 meshes, 288 patch boxes"
+  uploaded="HIP --subd-direct: 1 meshes, $PATCHES patch boxes"
 fi
 if ! grep -q "$uploaded" <<< "$log"; then
-  echo "FAIL: the cube's 288 limit-surface patches were not uploaded"
+  echo "FAIL: the limit-surface patches were not uploaded"
   exit 1
 fi
 for level in 5 0; do
@@ -119,7 +151,7 @@ for level in 5 0; do
   fi
 done
 
-python3 - "$TMP/direct.ppm" "$TMP/level5.ppm" "$TMP/level0.ppm" <<'PY'
+python3 - "$TMP/direct.ppm" "$TMP/level5.ppm" "$TMP/level0.ppm" "$SUBD_SCENE" <<'PY'
 import sys
 
 def read_ppm(path):
@@ -157,6 +189,15 @@ total = w * h
 d_ref, d_cage = differing(direct, ref), differing(cage, ref)
 print("direct vs level 5: %d of %d pixels differ; cage vs level 5: %d" %
       (d_ref, total, d_cage))
+# Holes: background where the reference is covered in a 3x3 neighbourhood.
+bg = ref[0:3]
+def at(im, x, y): return im[3 * (y * w + x):3 * (y * w + x) + 3]
+holes = sum(1 for y in range(1, h - 1) for x in range(1, w - 1)
+            if at(direct, x, y) == bg and
+            all(at(ref, x + i, y + j) != bg for i in (-1, 0, 1) for j in (-1, 0, 1)))
+print("holes: %d" % holes)
+if holes:
+    raise SystemExit("FAIL: the direct surface has holes")
 # The limit surface and a level-5 refinement differ only along silhouettes.
 if d_ref > total * 0.005:
     raise SystemExit("FAIL: direct limit surface does not match level 5")
