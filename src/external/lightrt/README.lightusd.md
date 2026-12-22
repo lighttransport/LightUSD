@@ -10,8 +10,8 @@ depends on.
 
 ## Last re-sync
 
-2026-12-22 (second): from lightrt branch `tsd-proofs` (on top of
-`subd-clip-soundness`, not yet merged upstream):
+2026-12-22 (second): ribbon GLSL and first-hit tube solver, now in lightrt
+`main` @ `4eb0578` (lighttransport/lightrt#13, merged through #14):
 - `vk/shaders/ribbon_kernel.glsl`: the GLSL port of `lightrt_ribbon_kernel.h`,
   moved out of lusdview's `raytrace.comp`, which includes it. Change both files
   together: `check_ribbon_glsl.py` compares their constants and
@@ -22,8 +22,8 @@ The proofs about LightUSD's tinysubdiv (`src/tsd`) and the generator of
 `tests/feat/subdiv/tsd_lean_vectors.txt` are upstream in `formal/LightRT/Tsd/`,
 `formal/rocq/tsd/` and `formal/TsdVec.lean`.
 
-2026-12-22: subd clip and ribbon fixes, from lightrt branch
-`subd-clip-soundness` (based on `main` @ `637b689`, not yet merged upstream):
+2026-12-22: subd clip and ribbon fixes, now in lightrt `main` @ `c142690`
+(merge of lighttransport/lightrt#12):
 - `lightrt_subd_kernel.h`, `vk/shaders/subd_kernel.glsl`,
   `subd_trace{,_rtx}.spv.h`: the clip range is the hull of all 16 points (the
   union of the rows' ranges lost hits on twisted patches), leaf depth is checked
@@ -45,8 +45,8 @@ applied to upstream `main`. `test_ribbon.c` is upstream
 only in the include path and usage line. Ribbon fixes go to both copies.
 
 2026-12-20: subdivision-surface direct ray tracing (`lrt_subd`, JCGT 4(1) 2015
-Bezier clipping) vendored from lightrt working tree (branch
-`lightbsdf-walk-gpu-precision`, not yet committed upstream):
+Bezier clipping) vendored from lightrt, now in upstream `main`
+(`715666d`, merged with lighttransport/lightrt#10):
 `lightrt_c_subd.{c,h}`, `lightrt_subd_kernel.h` (portable C11 kernel, also the
 HIP/CUDA device code), `lightrt_c_subd_gpu.{h,cu}` (HIP + CUDA from one source),
 `vk/shaders/subd_{kernel.glsl,trace.comp}` + `subd_trace{,_rtx}.spv.h`
