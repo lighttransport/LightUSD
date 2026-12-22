@@ -1,5 +1,6 @@
-/* Render-time cubic spans (lrt_cubic_curve_scene_build) against the same curves
- * stored as round-linear segments, and compacted shading against the default. */
+/* Render-time cubic spans (lrt_cubic_curve_scene_build) and shared strand points
+ * (lrt_roundcurve_shared_scene_build) against the same curves stored as
+ * round-linear segments, and compacted shading against the default. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,6 +69,7 @@ static void run(int basis, unsigned n, int span_radii, int threads) {
     lrt_tri_build_options o;
     memset(&o, 0, sizeof(o));
     o.num_threads = (unsigned)threads;
+    if (n == 5) o.quality = LRT_TRI_BUILD_FAST;
     lrt_hair_strands h;
     memset(&h, 0, sizeof(h));
     h.points = pts; h.radius = pr; h.strand_first = sf; h.strand_count = sc;
@@ -80,15 +82,27 @@ static void run(int basis, unsigned n, int span_radii, int threads) {
     lrt_result err = LRT_RESULT_OK;
     lrt_tri_scene *a = lrt_roundcurve_scene_build(&h, &o, &err);
     lrt_tri_scene *b = lrt_cubic_curve_scene_build(&c, &o, &err);
-    CHECK(a && b, "build failed (%d)", (int)err);
-    if (!a || !b) return;
+    lrt_tri_scene *e = lrt_roundcurve_shared_scene_build(&h, &o, &err);
+    CHECK(a && b && e, "build failed (%d)", (int)err);
+    if (!a || !b || !e) return;
     unsigned hits = 0, far = 0;
     for (int i = 0; i < RAYS; i++) {
         lrt_ray r;
-        const float *aim = &pts[(size_t)(rnd(0, 0.9999f) * (float)np) * 3];
+        const size_t ip = (size_t)(rnd(0, 0.9999f) * (float)np);
+        const float *aim = &pts[ip * 3];
         for (int k = 0; k < 3; k++) {
             r.org[k] = i % 3 ? rnd(-3, 3) : rnd(-1, 1);
             r.dir[k] = aim[k] + rnd(-0.03f, 0.03f) - r.org[k];
+        }
+        if (i % 4 == 1) {
+            /* along the outline, where skipping segments too eagerly shows */
+            const float d[3] = {aim[0] - r.org[0], aim[1] - r.org[1], aim[2] - r.org[2]};
+            const float x[3] = {rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)};
+            const float g[3] = {x[1] * d[2] - x[2] * d[1], x[2] * d[0] - x[0] * d[2],
+                                x[0] * d[1] - x[1] * d[0]};
+            const float l = sqrtf(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+            const float reach = pr[ip] * rnd(0.98f, 1.002f) / (l > 0.0f ? l : 1.0f);
+            for (int k = 0; k < 3; k++) r.dir[k] = d[k] + g[k] * reach;
         }
         r.tmin = 0.0f; r.tmax = i % 5 ? 1e30f : 1.0f;
         lrt_hit x, y;
@@ -96,6 +110,13 @@ static void run(int basis, unsigned n, int span_radii, int threads) {
         CHECK(hx == hy, "basis %d n %u: hit %d vs %d", basis, n, hx, hy);
         CHECK(lrt_tri_occluded1(a, &r) == lrt_tri_occluded1(b, &r), "occlusion differs");
         CHECK(lrt_tri_occluded1(b, &r) == hy, "occlusion and closest hit disagree");
+        /* shared points: the same tree, so the very same hit */
+        lrt_hit z;
+        const int hz = lrt_tri_intersect1(e, &r, &z);
+        CHECK(hz == hx && lrt_tri_occluded1(e, &r) == hx, "shared points: hit %d vs %d", hz, hx);
+        CHECK(!hx || (z.t == x.t && z.u == x.u && z.prim_id == x.prim_id),
+              "shared points: segment %u t %.9g vs %u %.9g", z.prim_id, (double)z.t,
+              x.prim_id, (double)x.t);
         if (!hx || !hy) continue;
         hits++;
         CHECK(x.t == y.t, "basis %d n %u: t %.9g vs %.9g", basis, n, (double)x.t, (double)y.t);
@@ -110,9 +131,9 @@ static void run(int basis, unsigned n, int span_radii, int threads) {
     lrt_tri_scene *d = lrt_roundcurve_scene_build(&h, &o, &err);
     CHECK(d && lrt_tri_scene_compact_shading(d) == LRT_RESULT_OK, "compact shading failed");
     for (unsigned i = 0; d && i < (unsigned)(ns * n); i++) {
-        float v[3][8], f[3][12] = {{0}};
-        lrt_tri_scene *sc3[3] = {a, b, d};
-        for (int k = 0; k < 3; k++) {
+        float v[4][8], f[4][12] = {{0}};
+        lrt_tri_scene *sc3[4] = {a, b, d, e};
+        for (int k = 0; k < 4; k++) {
             CHECK(lrt_tri_curve_segment(sc3[k], i, v[k], v[k] + 3, v[k] + 6, v[k] + 7) ==
                       LRT_RESULT_OK, "no segment %u", i);
             CHECK(lrt_tri_curve_frame(sc3[k], i, 0.3f, f[k], f[k] + 3, f[k] + 6) ==
@@ -120,21 +141,28 @@ static void run(int basis, unsigned n, int span_radii, int threads) {
         }
         CHECK(!memcmp(v[0], v[1], sizeof(v[0])), "segment %u differs", i);
         CHECK(!memcmp(v[0], v[2], sizeof(v[0])), "compacted segment %u differs", i);
+        CHECK(!memcmp(v[0], v[3], sizeof(v[0])) && !memcmp(f[0], f[3], 9 * sizeof(float)),
+              "shared-point segment %u differs", i);
         CHECK(!memcmp(f[0], f[1], 9 * sizeof(float)) && !memcmp(f[0], f[2], 9 * sizeof(float)),
               "frame %u differs", i);
     }
     const unsigned over = (unsigned)(ns * n);
     float t0[3], t1[3];
     CHECK(lrt_tri_curve_segment(b, over, t0, t1, NULL, NULL) != LRT_RESULT_OK, "id past the end");
+    CHECK(lrt_tri_curve_segment(e, over, t0, t1, NULL, NULL) != LRT_RESULT_OK, "id past the end");
+    CHECK(lrt_tri_curve_tessellate_bound(a, 6) == lrt_tri_curve_tessellate_bound(e, 6),
+          "tessellation bound differs");
     CHECK(lrt_tri_curve_tessellate_bound(a, 6) == lrt_tri_curve_tessellate_bound(b, 6),
           "tessellation bound differs");
-    size_t ma[3], mb[3];
+    size_t ma[3], mb[3], me[3];
+    lrt_tri_scene_memory(e, &me[0], &me[1], &me[2]);
     lrt_tri_scene_memory(a, &ma[0], &ma[1], &ma[2]);
     lrt_tri_scene_memory(b, &mb[0], &mb[1], &mb[2]);
     if (basis == LRT_CUBIC_BSPLINE && n == 8)
-        printf("  %u-segment spans: %zu -> %zu bytes per span\n", n,
-               (ma[0] + ma[1] + ma[2]) / ns, (mb[0] + mb[1] + mb[2]) / ns);
-    lrt_tri_scene_free(a); lrt_tri_scene_free(b); lrt_tri_scene_free(d);
+        printf("  %u-segment spans, bytes per span: %zu stored, %zu shared points, %zu control points\n",
+               n, (ma[0] + ma[1] + ma[2]) / ns, (me[0] + me[1] + me[2]) / ns,
+               (mb[0] + mb[1] + mb[2]) / ns);
+    lrt_tri_scene_free(a); lrt_tri_scene_free(b); lrt_tri_scene_free(d); lrt_tri_scene_free(e);
     /* bad input */
     c.span_flags = (const unsigned char *)memset(flags, 0, ns);
     CHECK(!lrt_cubic_curve_scene_build(&c, &o, &err), "accepted strands without ends");
@@ -142,7 +170,7 @@ static void run(int basis, unsigned n, int span_radii, int threads) {
 }
 
 int main(void) {
-    const unsigned ns[] = {1, 2, 3, 4, 5, 8, 13};
+    const unsigned ns[] = {1, 2, 3, 4, 5, 8, 13, 40};
     for (int basis = 0; basis < 3; basis++)
         for (size_t i = 0; i < sizeof(ns) / sizeof(ns[0]); i++)
             for (int m = 0; m < 2; m++) run(basis, ns[i], m, 1 + (int)(i % 3));

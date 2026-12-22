@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "core/minijson.hh"
+#include "crate/crate-data-source.hh"
 #include <cstdlib>
 #include <memory>
 
@@ -6017,9 +6018,11 @@ static void SplitSpanToQuadratics(const CurveSpan &span, bool oriented,
   SplitSpanToQuadratics(r, oriented, tol, depth + 1, out);
 }
 
-static void ReportPhaseRSS(const RenderContext &ctx, const char *phase);
+static void FinishPhase(const RenderContext &ctx, const char *phase);
 
 static constexpr size_t kCurveBuildBytesPerSegment = 400;
+// Default -curveChunk: segments (or cubic spans) in one curve scene.
+static constexpr size_t kDirectCurveChunk = 262144, kInstancedCurveChunk = size_t(1) << 20;
 
 static const char *MemProfileName(Options::MemProfile p) {
   return p == Options::MemProfile::Speed     ? "speed"
@@ -6049,13 +6052,18 @@ static bool CurveBuildFits(const Options &opt, size_t prims) {
   return false;
 }
 
-// Segments a set of curve prims will be cut into, from curveVertexCounts alone.
-// `cubic_spans` are the spans -memProfile compact stores as control points;
-// `cubic_segments` is their part of `segments`.
+// Pieces a set of curve prims will be cut into, from curveVertexCounts alone:
+// round segments (cubic_segments of them in cubic_spans, which -memProfile
+// compact stores as control points), flat curve segments and ribbon pieces.
 struct CurveCensus {
-  uint64_t segments{0}, cubic_spans{0}, cubic_segments{0};
+  uint64_t segments{0}, cubic_spans{0}, cubic_segments{0}, flat_segments{0}, ribbons{0};
+  // Most pieces of one curve, which is never split between scenes: stored, and
+  // with -memProfile compact.
+  uint64_t longest{0}, longest_compact{0};
+  uint64_t chunk{0};  // pieces per scene build
 
-  void Add(const lightusd::UsdPrim &prim, double time, unsigned samples) {
+  // `instanced` curves are drawn round whatever they author.
+  void Add(const lightusd::UsdPrim &prim, double time, const Options &opt, bool instanced) {
     const std::string &type = prim.GetTypeName();
     if (type != "BasisCurves" && type != "HermiteCurves" && type != "NurbsCurves") return;
     auto token = [&](const char *name, const char *fallback) {
@@ -6063,28 +6071,51 @@ struct CurveCensus {
       const auto t = v ? v->as_token() : nullptr;
       return t ? std::string(*t) : std::string(fallback);
     };
-    const bool cubic = type == "BasisCurves" && token("type", "cubic") == "cubic";
-    const bool flat = prim.GetPropertyValue("normals") != nullptr;
+    chunk = std::max<uint64_t>(chunk, opt.curve_chunk ? opt.curve_chunk
+                                      : instanced     ? kInstancedCurveChunk
+                                                      : kDirectCurveChunk);
+    const unsigned samples = opt.hermite_segments;
+    const bool curves = type == "BasisCurves";
+    const bool cubic = curves && token("type", "cubic") == "cubic";
+    const bool flat = !instanced && (prim.GetPropertyValue("normals") != nullptr ||
+                                     (curves && opt.usdrecord_look));
+    const bool ribbon = flat && curves && opt.ribbon_mode != RibbonMode::Flat;
     const std::string basis = token("basis", "bezier"), wrap = token("wrap", "nonperiodic");
     for (int32_t c : ReadIntArrayLazy(prim, "curveVertexCounts", time)) {
       if (c < 2) continue;
-      if (!cubic) {
-        segments += uint64_t(c - 1) * (type == "HermiteCurves" ? samples : 1u);
-        continue;
-      }
-      const uint64_t spans = RibbonSpanCount("cubic", basis, wrap, size_t(c));
-      segments += spans * samples;
-      if (!flat) {
-        cubic_spans += spans;
-        cubic_segments += spans * samples;
+      const uint64_t spans = cubic ? RibbonSpanCount("cubic", basis, wrap, size_t(c))
+                                   : uint64_t(c - 1);
+      const uint64_t segs = spans * (cubic || type == "HermiteCurves" ? samples : 1u);
+      longest = std::max(longest, segs);
+      longest_compact = std::max(longest_compact, cubic && !flat ? spans : segs);
+      if (ribbon) {
+        // Quadratic pieces depend on the shape; Island's fronds need 1.6 a span.
+        ribbons += spans * (cubic && opt.ribbon_mode == RibbonMode::Quad ? 2u : 1u);
+      } else if (flat) {
+        flat_segments += segs;
+      } else {
+        segments += segs;
+        if (cubic) {
+          cubic_spans += spans;
+          cubic_segments += segs;
+        }
       }
     }
   }
-  // Retained bytes: tree, leaves and shading data, as measured on Island's hair.
+  uint64_t Pieces() const { return segments + flat_segments + ribbons; }
+  // Retained bytes: tree, leaves and shading data, as measured on Island.
   uint64_t Bytes(Options::MemProfile p) const {
+    const uint64_t other = flat_segments * 70 + ribbons * 110;
     if (p == Options::MemProfile::Compact)
-      return cubic_spans * 64 + (segments - cubic_segments) * 110;
-    return segments * (p == Options::MemProfile::Speed ? 140 : 110);
+      return cubic_spans * 64 + (segments - cubic_segments) * 36 + other;
+    return segments * (p == Options::MemProfile::Speed ? 135 : 36) + other;
+  }
+  // Scratch of the largest single scene build (see CurveBuildFits).
+  uint64_t Scratch(Options::MemProfile p) const {
+    const bool compact = p == Options::MemProfile::Compact;
+    const uint64_t total = compact ? Pieces() - cubic_segments + cubic_spans : Pieces();
+    return std::max(std::min(total, chunk), compact ? longest_compact : longest) *
+           kCurveBuildBytesPerSegment;
   }
 };
 
@@ -6097,7 +6128,8 @@ static bool PlanCurveMemory(RenderContext &ctx, const CurveCensus &census) {
     // The fastest profile whose curves leave half of the free budget to the rest.
     opt.mem_profile = P::Compact;
     for (P p : {P::Speed, P::Balanced})
-      if (!MemBudget::Get().WouldExceed(size_t(census.Bytes(p) * 2), nullptr)) {
+      if (!MemBudget::Get().WouldExceed(
+              size_t(census.Bytes(p) * 2 + census.Scratch(p)), nullptr)) {
         opt.mem_profile = p;
         break;
       }
@@ -6105,10 +6137,13 @@ static bool PlanCurveMemory(RenderContext &ctx, const CurveCensus &census) {
   const uint64_t bytes = census.Bytes(opt.mem_profile);
   if (opt.stats)
     std::cerr << "memory profile: " << MemProfileName(opt.mem_profile)
-              << (automatic ? " (auto)" : "") << ", " << census.segments
+              << (automatic ? " (auto)" : "") << ", " << census.Pieces()
               << " curve segment(s), about " << MemBudget::GiB(size_t(bytes)) << "\n";
   std::string why;
-  if (census.segments == 0 || !MemBudget::Get().WouldExceed(size_t(bytes), &why)) return true;
+  if (census.Pieces() == 0 ||
+      !MemBudget::Get().WouldExceed(
+          size_t(bytes + census.Scratch(opt.mem_profile)), &why))
+    return true;
   PrintCurveMemoryAdvice(opt, why);
   return false;
 }
@@ -6136,7 +6171,7 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
     s.npoints = radii.size();
     return s;
   };
-  size_t chunk_segments = ctx.opt.curve_chunk ? ctx.opt.curve_chunk : size_t(262144);
+  size_t chunk_segments = ctx.opt.curve_chunk ? ctx.opt.curve_chunk : kDirectCurveChunk;
   const bool keep_shading = ctx.opt.mem_profile == Options::MemProfile::Speed;
   const bool compact = ctx.opt.mem_profile == Options::MemProfile::Compact;
 
@@ -6215,7 +6250,9 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
       run_offset += segs;
       if (!CurveBuildFits(ctx.opt, segs)) return false;
       chunk.scene.reset(flat ? lrt_flatcurve_scene_build(&hs, &build_opts, &lrt_err)
-                             : lrt_roundcurve_scene_build(&hs, &build_opts, &lrt_err));
+                             : keep_shading
+                                   ? lrt_roundcurve_scene_build(&hs, &build_opts, &lrt_err)
+                                   : lrt_roundcurve_shared_scene_build(&hs, &build_opts, &lrt_err));
       if (!chunk.scene) {
         std::cerr << "Failed to build LightRT " << label << " curve chunk ["
                   << chunk.first << ", " << (chunk.first + chunk.count)
@@ -7624,7 +7661,7 @@ bool BuildCurveBlas(const lightusd::Stage &stage,
   if (extra_blas) {
     // Keep the larger historical prototype default, but let the same knob used
     // by direct curves tighten prototype BLAS residency for constrained hosts.
-    split_segments = opt.curve_chunk ? opt.curve_chunk : size_t(1) << 20;
+    split_segments = opt.curve_chunk ? opt.curve_chunk : kInstancedCurveChunk;
 
   }
   std::vector<float> batch_points, batch_radii;
@@ -7662,10 +7699,10 @@ bool BuildCurveBlas(const lightusd::Stage &stage,
     hair.nstrands = batch_first.size();
     hair.npoints = batch_points.size() / 3;
     lrt_result result = LRT_RESULT_OK;
-    dst->scene = lrt_roundcurve_scene_build(&hair, &build_opts, &result);
+    dst->scene = opt.mem_profile == Options::MemProfile::Speed
+                     ? lrt_roundcurve_scene_build(&hair, &build_opts, &result)
+                     : lrt_roundcurve_shared_scene_build(&hair, &build_opts, &result);
     if (!dst->scene) return false;
-    if (opt.mem_profile != Options::MemProfile::Speed)
-      (void)lrt_tri_scene_compact_shading(dst->scene);
     batch_points.clear();
     batch_radii.clear();
     batch_first.clear();
@@ -8315,19 +8352,19 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   // Curves (BasisCurves/HermiteCurves/NurbsCurves, plus any baked from curve-prototype
   // instancers) build into ctx.direct as LightRT hair scenes; RenderImage traces
   // them via the DirectScene path in both the flat and TLAS render modes.
-  ReportPhaseRSS(ctx, "scene load");
+  FinishPhase(ctx, "scene load");
   if (!curve_jobs.empty() || !curve_inst.protos.empty()) {
     CurveCensus census;
-    for (const CurveJobCore &j : curve_jobs) census.Add(j.prim, time, opt.hermite_segments);
+    for (const CurveJobCore &j : curve_jobs) census.Add(j.prim, time, opt, false);
     for (const ProtoBuildReq &p : curve_inst.protos) {
       std::vector<CurveJobCore> jobs;
       CollectProtoCurves(ctx.stage, p.path, p.purpose, time, &jobs);
-      for (const CurveJobCore &j : jobs) census.Add(j.prim, time, opt.hermite_segments);
+      for (const CurveJobCore &j : jobs) census.Add(j.prim, time, opt, true);
     }
     if (!PlanCurveMemory(ctx, census)) return false;
   }
   if (!BuildCoreCurves(ctx, curve_jobs, time)) return false;
-  ReportPhaseRSS(ctx, "direct curves");
+  FinishPhase(ctx, "direct curves");
   ctx.stats.curve_strands = 0;
   for (const CurveJobCore &cj : curve_jobs)
     if (IsCurvePrimCore(cj.prim)) ++ctx.stats.curve_strands;
@@ -8708,7 +8745,7 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   ctx.stream_seconds =
       std::chrono::duration<double>(stream_t1 - stream_t0).count();
 
-  ReportPhaseRSS(ctx, "prototype geometry");
+  FinishPhase(ctx, "prototype geometry");
 
   // Guard the BLAS builds (LightRT allocates outside our pool): the build adds
   // ~kBvhBytesPerTri per UNIQUE triangle (prototypes stored once).
@@ -9235,7 +9272,7 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   ctx.stats.meshes = base_job_count + instances.size();
 
   lrt_result terr = LRT_RESULT_OK;
-  ReportPhaseRSS(ctx, "instance placement");
+  FinishPhase(ctx, "instance placement");
   ctx.tlas = lrt_tlas_build(blas_ptrs.data(), blas_ptrs.size(),
                             lrt_insts.data(), lrt_insts.size(), &build_opts,
                             &terr);
@@ -10638,11 +10675,21 @@ double RenderFrameTo(RenderContext &ctx, const std::string &path) {
 }
 
 // Resident memory after a load/build step (-stats).
-static void ReportPhaseRSS(const RenderContext &ctx, const char *phase) {
-  if (ctx.opt.stats)
-    std::cerr << "rss after " << phase << ": "
-              << MemBudget::GiB(MemBudget::ProcessRSS(ctx.opt.host_services.get()))
-              << "\n";
+static void FinishPhase(const RenderContext &ctx, const char *phase) {
+  // Pages of mapped scene files count towards the process size and -maxMem.
+  // This step is done with them; anything read again comes from the file cache.
+  lightusd::CrateDataSource::DiscardAllMapped();
+  if (!ctx.opt.stats) return;
+  std::cerr << "rss after " << phase << ": "
+            << MemBudget::GiB(MemBudget::ProcessRSS(ctx.opt.host_services.get()));
+#if defined(__linux__)
+  std::ifstream status("/proc/self/status");
+  for (std::string line; std::getline(status, line);)
+    if (line.rfind("RssFile:", 0) == 0)
+      std::cerr << ", of which mapped files "
+                << MemBudget::GiB(size_t(std::strtoull(line.c_str() + 8, nullptr, 10)) * 1024);
+#endif
+  std::cerr << "\n";
 }
 
 // Where the retained memory is, by owner (-stats).

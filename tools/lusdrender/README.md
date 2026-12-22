@@ -404,17 +404,18 @@ analytic curve API is available.
 | Profile | Stored | Per 8-segment cubic span |
 | --- | --- | --- |
 | `speed` | segments, plus a second copy for shading | about 1,060 B |
-| `balanced` (default) | segments | about 830 B |
+| `balanced` (default) | each curve point once; segments refer to them | about 270 B |
 | `compact` | control points; the segments are made again for each ray | about 55-65 B |
 
-`speed` and `balanced` give the same image, and `speed` was not measurably
-faster on Moana Island's hair. `compact` covers round `bspline`, `catmullRom`
-and `bezier` BasisCurves, drawn directly or instanced; ribbons, Hermite, linear
-and NURBS curves are stored as in `balanced`. Its hits differ by rounding: at
-most 78 of 168,000 pixels changed on an Island element. It builds about twice as
-fast and hair-filled views render about 3-4 times slower. `auto` takes the
-fastest profile whose curves are estimated to need less than half of what
-`-maxMem` leaves.
+`speed` and `balanced` give the same image; views full of Moana Island's hair
+render up to about 20% faster with `speed`. `compact` covers round `bspline`,
+`catmullRom` and `bezier` BasisCurves, drawn directly or instanced; ribbons,
+Hermite, linear and NURBS curves are stored as in `balanced`. Ribbons take about
+90 B per piece in both. `compact` differs by rounding: at most 78 of 168,000
+pixels changed on an Island element. It builds about twice as fast, and tracing
+hair takes about 1.3 times the CPU time of `balanced`. `auto` takes the fastest
+profile whose curves are estimated to need less than half of what `-maxMem`
+leaves.
 
 `-maxMem` is checked against an estimate from `curveVertexCounts` before any
 curve is built, and again before each chunk. A build that does not fit stops and
@@ -678,7 +679,7 @@ assembled `island.usda` (all 20 elements + XGen + curves + DomeLight) renders
 directly from raw USD: **5.69 B effective triangles** (22.8 M instances, 56.6 M
 unique) in **1 m 33 s / 25.9 GB** (`-maxMem`). See the doc's analysis and
 follow-ups. That run predates cubic curve refinement: with 8 segments for each
-span (154.8 M segments) the scene peaks at **31.1 GB**, or **17.4 GB** with
+span (154.8 M segments) the scene peaks at **19.1 GB**, or **15.4 GB** with
 `-memProfile compact`, in about 9 minutes on 16 cores.
 
 Flat and instanced Vulkan ray-query capture also accept `--aov depth`,

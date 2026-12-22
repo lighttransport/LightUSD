@@ -579,6 +579,14 @@ lrt_result lrt_tri_curve_segment(const lrt_tri_scene *s, uint32_t prim_id,
                                  float p0[3], float p1[3], float *r0,
                                  float *r1);
 
+/* lrt_roundcurve_scene_build with every strand point stored once (about 33
+ * bytes per segment instead of 105 to 130): a leaf holds point indices and a
+ * ray gathers the points. Same tree, hits and segment ids. The lrt_tri_curve_*
+ * functions work; lrt_curve_refit, serialization and the GPU backends do not. */
+lrt_tri_scene *lrt_roundcurve_shared_scene_build(const lrt_hair_strands *strands,
+                                                 const lrt_tri_build_options *opts,
+                                                 lrt_result *err);
+
 /* Round cubic curves stored as control points: every ray that reaches a span
  * makes its segments again, so a span costs about 40 to 60 bytes whatever
  * `segments` is. Hits are those of lrt_roundcurve_scene_build on the same
