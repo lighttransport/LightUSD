@@ -7,6 +7,9 @@
 #   reverse  every curve authored back to front
 #   storm    pinned cubics: the n - 2 varying values Storm reads vs. the same
 #            values written out to the n of the USD schema
+#   inst     round curves as a PointInstancer prototype vs. drawn directly
+#   const    one constant width vs. the same width on every point, also for
+#            HermiteCurves, directly and instanced
 set -uo pipefail
 SKIP=77
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -62,7 +65,7 @@ def reverse(kind, a, varying=False):
         return [a[(len(a) - 2 - e) % len(a)] for e in range(len(a))]
     return [a[0]] + a[:0:-1]
 
-def scene(path, kind, interp, oriented, split=False, rev=False, storm=None):
+def scene(path, kind, interp, oriented, split=False, rev=False, storm=None, inst=False, wide=None):
     curves = []
     for c, n in enumerate(counts(kind)):
         m = n if interp == "vertex" else varying_count(kind, n)
@@ -83,18 +86,29 @@ def scene(path, kind, interp, oriented, split=False, rev=False, storm=None):
     v3 = lambda a: ", ".join("(%.7f, %.7f, %.7f)" % p for p in a)
     with open(path, "w") as f:
         f.write('#usda 1.0\n(\n    upAxis = "Y"\n)\n')
+        if inst:
+            f.write('def PointInstancer "I"\n{\n    point3f[] positions = [(0, 0, 0)]\n    int[] protoIndices = [0]\n'
+                    '    rel prototypes = [</I/P>]\n    def Xform "P"\n    {\n')
         for g, cs in enumerate(groups):
-            f.write('def BasisCurves "C%d"\n{\n' % g)
-            f.write('    uniform token type = "%s"\n    uniform token basis = "%s"\n'
-                    '    uniform token wrap = "%s"\n' % kind)
+            f.write('def %s "C%d"\n{\n' % ("HermiteCurves" if kind[0] == "hermite" else "BasisCurves", g))
+            if kind[0] == "hermite":
+                f.write("    vector3f[] tangents = [%s]\n" % v3([(-0.6, -0.5, 0.0) if rev else (0.6, 0.5, 0.0) for c in cs for p in c[0]]))
+            else:
+                f.write('    uniform token type = "%s"\n    uniform token basis = "%s"\n'
+                        '    uniform token wrap = "%s"\n' % kind)
             f.write("    int[] curveVertexCounts = %s\n" % [len(c[0]) for c in cs])
             f.write("    point3f[] points = [%s]\n" % v3([p for c in cs for p in c[0]]))
-            f.write('    float[] widths = [%s] ( interpolation = "%s" )\n' %
+            if wide:
+                n = sum(len(c[0]) for c in cs)
+                f.write('    float[] widths = [%s] ( interpolation = "%s" )\n' %
+                        (", ".join(["0.25"] * (1 if wide == "constant" else n)), wide))
+            else: f.write('    float[] widths = [%s] ( interpolation = "%s" )\n' %
                     (", ".join("%.7f" % w for c in cs for w in c[1]), interp))
             if oriented:
                 f.write('    normal3f[] normals = [%s] ( interpolation = "%s" )\n' %
                         (v3([p for c in cs for p in c[2]]), interp))
             f.write("}\n")
+        if inst: f.write("    }\n}\n")
         # Fixed view: auto-framing pads by each prim's widest curve.
         f.write('def Camera "Cam"\n{\n    float focalLength = 50\n    float horizontalAperture = 45\n'
                 '    float verticalAperture = 18\n    float2 clippingRange = (0.1, 100)\n'
@@ -140,12 +154,20 @@ def case(job):
         return sum(max(abs(a[i + k] - b[3][i + k]) for k in range(3)) > 24 for i in range(0, len(a), c))
     res = {"split": diff(render(name + "-split", kind, interp, oriented, split=True)),
            "reverse": diff(render(name + "-rev", kind, interp, oriented, rev=True))}
+    if not oriented:
+        res["inst"] = diff(render(name + "-inst", kind, interp, oriented, inst=True))
+    if not oriented and interp == "vertex":
+        wide = [render(name + "-" + w + str(i), kind, interp, oriented, inst=i, wide=w)[3]
+                for i in (False, True) for w in ("constant", "vertex")]
+        res["const"] = diff((0, 0, 0, wide[0]), wide[1])
+        res["const inst"] = max(diff((0, 0, 0, w), wide[1]) for w in wide[2:])
     if kind[2] == "pinned" and interp == "varying":
         s = render(name + "-storm", kind, interp, oriented, storm="storm")
         res["storm"] = diff(s, render(name + "-schema", kind, interp, oriented, storm="schema")[3])
     return name, cover, res
 
 jobs = [(k, i, o) for k in KINDS for i in ("vertex", "varying") for o in (False, True)]
+jobs.append((("hermite", "", ""), "vertex", False))
 bad = 0
 with ThreadPoolExecutor(4) as ex:
     for name, cover, res in ex.map(case, jobs):

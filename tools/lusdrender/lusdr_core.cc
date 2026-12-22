@@ -5418,12 +5418,13 @@ static size_t RibbonSpanCount(const std::string &type, const std::string &basis,
                               const std::string &wrap, size_t n);
 
 // Refine cubic BasisCurves (bspline / catmullRom / bezier) into polylines with
-// 8 samples per span, and close periodic linear ones. Widths follow the control
-// points (vertex) or the span ends (varying). Returns false when the control
+// `cubic_samples` segments per span, and close periodic linear ones. Widths
+// follow the control points (vertex) or the span ends (varying). Returns false
+// when the control
 // points already are the polyline, or for unsupported curves.
 static bool RefineBasisCurvesCore(const lightusd::UsdPrim &prim, const float *pts,
                                   size_t npts, const std::vector<int> &counts,
-                                  std::vector<float> widths,
+                                  std::vector<float> widths, unsigned cubic_samples,
                                   std::vector<float> *out_pts,
                                   std::vector<int> *out_counts,
                                   std::vector<float> *out_widths) {
@@ -5452,7 +5453,7 @@ static bool RefineBasisCurvesCore(const lightusd::UsdPrim &prim, const float *pt
                                                basis == "bspline", widths.size(), &map))
       widths = lightusd::tydra::GatherTuples(widths.data(), 1, map);
   }
-  const int samples = type == "linear" ? 1 : 8;
+  const int samples = type == "linear" ? 1 : int(std::max(1u, cubic_samples));
   const size_t step = type == "linear" || basis != "bezier" ? 1 : 3;
   size_t cursor = 0;
   size_t varying_cursor = 0;
@@ -5513,6 +5514,31 @@ static bool RefineBasisCurvesCore(const lightusd::UsdPrim &prim, const float *pt
     varying_cursor += nvarying;
   }
   return !out_counts->empty();
+}
+
+// Strands of a curve prim without usable tangents: refined BasisCurves, else the
+// control polygon. counts becomes the points per emitted polyline.
+static void AppendCurvePolylines(const lightusd::UsdPrim &prim, const float *pts,
+                                 size_t npts, std::vector<int> *counts,
+                                 std::vector<float> widths, unsigned cubic_samples,
+                                 const matrix4d &world,
+                                 std::vector<float> *curve_points,
+                                 std::vector<float> *curve_radii,
+                                 std::vector<uint32_t> *first,
+                                 std::vector<uint32_t> *count,
+                                 std::vector<TriInfo> *info, Bounds *bounds) {
+  if (widths.size() == 1) widths.assign(npts, widths[0]);
+  std::vector<float> refined_points, refined_widths;
+  std::vector<int> refined_counts;
+  if (RefineBasisCurvesCore(prim, pts, npts, *counts, widths, cubic_samples,
+                            &refined_points, &refined_counts, &refined_widths)) {
+    pts = refined_points.data();
+    npts = refined_points.size() / 3;
+    *counts = std::move(refined_counts);
+    widths = std::move(refined_widths);
+  }
+  AppendLinearCurveStrands(pts, npts, *counts, widths, world, curve_points,
+                           curve_radii, first, count, info, bounds);
 }
 
 // One cubic Bezier span of a BasisCurves prim, in world space.
@@ -6269,27 +6295,11 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
       if (hermite && have_tangents && !tangents.empty())
         std::cerr << "WARN: HermiteCurves '" << job.prim.GetPath().str()
                   << "' tangents do not match points; using control polygon.\n";
-      // Cubic BasisCurves are refined to polylines (8 samples per span), closed
-      // linear ones get their closing segment;
-      // constant widths are expanded per point.
-      const float *src = point_source.view.begin();
-      size_t src_n = point_source.view.size() / 3;
-      std::vector<float> refined_points;
-      std::vector<int> refined_counts;
-      std::vector<float> refined_widths;
-      if (widths.size() == 1) widths.assign(src_n, widths[0]);
-      if (RefineBasisCurvesCore(job.prim, src, src_n, counts, widths,
-                                &refined_points, &refined_counts,
-                                &refined_widths)) {
-        src = refined_points.data();
-        src_n = refined_points.size() / 3;
-        counts = refined_counts;
-        widths = refined_widths;
-      }
-      AppendLinearCurveStrands(src, src_n, counts, widths,
-                               job.world, &curve_points, &curve_radii,
-                               &curve_first, &curve_count, &curve_info,
-                               &ctx.bounds);
+      AppendCurvePolylines(job.prim, point_source.view.begin(),
+                           point_source.view.size() / 3, &counts, widths,
+                           ctx.opt.hermite_segments, job.world, &curve_points,
+                           &curve_radii, &curve_first, &curve_count, &curve_info,
+                           &ctx.bounds);
     }
     {
       // primvars:displayColor (constant / uniform per curve / first vertex)
@@ -6422,7 +6432,7 @@ bool BuildCoreFlatCurveMeshes(
       total_points += static_cast<size_t>(count);
     }
     if (!valid || total_points != point_source.view.size() / 3) continue;
-    const std::vector<int> counts(counts32.begin(), counts32.end());
+    std::vector<int> counts(counts32.begin(), counts32.end());
     const std::vector<float> widths =
         ReadFloatArrayLazy(job.prim, "widths", time);
     std::vector<float> curve_points, curve_radii;
@@ -6438,15 +6448,17 @@ bool BuildCoreFlatCurveMeshes(
             opt.hermite_segments, job.world, &curve_points,
             &curve_radii, &strand_first, &strand_count, nullptr, nullptr);
       } else {
-        AppendLinearCurveStrands(
-            point_source.view.begin(), point_source.view.size() / 3, counts,
-            widths, job.world, &curve_points, &curve_radii, &strand_first,
+        AppendCurvePolylines(
+              job.prim, point_source.view.begin(),
+              point_source.view.size() / 3, &counts, widths, opt.hermite_segments,
+              job.world, &curve_points, &curve_radii, &strand_first,
             &strand_count, nullptr, nullptr);
       }
     } else {
-      AppendLinearCurveStrands(
-          point_source.view.begin(), point_source.view.size() / 3, counts,
-          widths, job.world, &curve_points, &curve_radii, &strand_first,
+      AppendCurvePolylines(
+              job.prim, point_source.view.begin(),
+              point_source.view.size() / 3, &counts, widths, opt.hermite_segments,
+              job.world, &curve_points, &curve_radii, &strand_first,
           &strand_count, nullptr, nullptr);
     }
     for (size_t strand = 0; strand < strand_first.size(); ++strand) {
@@ -7380,14 +7392,16 @@ bool BuildCurveBlasUnbounded(const lightusd::Stage &stage,
             opt.hermite_segments, job.world, &pts, &radii,
             &first, &count, /*info=*/nullptr, &proto_bounds);
       } else {
-        AppendLinearCurveStrands(point_source.view.begin(),
-                                 point_source.view.size() / 3, c, w, job.world,
+        AppendCurvePolylines(
+              job.prim, point_source.view.begin(),
+              point_source.view.size() / 3, &c, w, opt.hermite_segments, job.world,
                                  &pts, &radii, &first, &count, /*info=*/nullptr,
                                  &proto_bounds);
       }
     } else {
-      AppendLinearCurveStrands(point_source.view.begin(),
-                               point_source.view.size() / 3, c, w, job.world,
+      AppendCurvePolylines(
+              job.prim, point_source.view.begin(),
+              point_source.view.size() / 3, &c, w, opt.hermite_segments, job.world,
                                &pts, &radii, &first, &count, /*info=*/nullptr,
                                &proto_bounds);
     }
@@ -7593,7 +7607,7 @@ bool BuildCurveBlas(const lightusd::Stage &stage,
     const std::vector<int32_t> c32 =
         ReadIntArrayLazy(job.prim, "curveVertexCounts", time);
     if (c32.empty()) continue;
-    const std::vector<int> counts(c32.begin(), c32.end());
+    std::vector<int> counts(c32.begin(), c32.end());
     const std::vector<float> widths =
         ReadFloatArrayLazy(job.prim, "widths", time);
     // Materialize at most this source prim plus one bounded batch.  This is
@@ -7613,15 +7627,17 @@ bool BuildCurveBlas(const lightusd::Stage &stage,
             &prim_radii, &prim_first, &prim_count, /*info=*/nullptr,
             &prototype_bounds);
       } else {
-        AppendLinearCurveStrands(
-            point_source.view.begin(), point_source.view.size() / 3, counts,
-            widths, job.world, &prim_points, &prim_radii, &prim_first,
+        AppendCurvePolylines(
+              job.prim, point_source.view.begin(),
+              point_source.view.size() / 3, &counts, widths, opt.hermite_segments,
+              job.world, &prim_points, &prim_radii, &prim_first,
             &prim_count, /*info=*/nullptr, &prototype_bounds);
       }
     } else {
-      AppendLinearCurveStrands(
-          point_source.view.begin(), point_source.view.size() / 3, counts,
-          widths, job.world, &prim_points, &prim_radii, &prim_first,
+      AppendCurvePolylines(
+              job.prim, point_source.view.begin(),
+              point_source.view.size() / 3, &counts, widths, opt.hermite_segments,
+              job.world, &prim_points, &prim_radii, &prim_first,
           &prim_count, /*info=*/nullptr, &prototype_bounds);
     }
     for (size_t s = 0; s < prim_first.size(); ++s) {
