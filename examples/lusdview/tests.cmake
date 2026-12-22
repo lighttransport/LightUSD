@@ -96,6 +96,24 @@ if(LUSDVIEW_REGISTER_TESTS)
                        SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;hip;rt")
 
   add_test(
+    NAME lusdview-raster-subd-direct
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" SUBD_BACKEND=raster
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-subd-direct.sh"
+    )
+  set_tests_properties(lusdview-raster-subd-direct PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;vulkan")
+
+  add_test(
+    NAME lusdview-cuda-subd-direct
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" SUBD_BACKEND=cuda
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-subd-direct.sh"
+    )
+  set_tests_properties(lusdview-cuda-subd-direct PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
+
+  add_test(
     NAME lusdview-vk-ribbon-curves
     COMMAND ${CMAKE_COMMAND} -E env
             "LUSDVIEW=$<TARGET_FILE:lusdview>"
@@ -112,6 +130,42 @@ if(LUSDVIEW_REGISTER_TESTS)
     )
   set_tests_properties(lusdview-hip-ribbon-curves PROPERTIES
                        SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;hip;rt")
+
+  add_test(
+    NAME lusdview-cuda-ribbon-curves
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" RIBBON_BACKEND=cuda
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-ribbon-curves.sh"
+    )
+  set_tests_properties(lusdview-cuda-ribbon-curves PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
+
+  add_test(
+    NAME lusdview-vk-oriented-ribbons
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" RIBBON_MODE=oriented
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-ribbon-curves.sh"
+    )
+  set_tests_properties(lusdview-vk-oriented-ribbons PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;vulkan;rt")
+
+  add_test(
+    NAME lusdview-hip-oriented-ribbons
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" RIBBON_MODE=oriented RIBBON_BACKEND=hip
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-ribbon-curves.sh"
+    )
+  set_tests_properties(lusdview-hip-oriented-ribbons PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;hip;rt")
+
+  add_test(
+    NAME lusdview-cuda-oriented-ribbons
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" RIBBON_MODE=oriented RIBBON_BACKEND=cuda
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-ribbon-curves.sh"
+    )
+  set_tests_properties(lusdview-cuda-oriented-ribbons PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
 
   add_test(
     NAME lusdview-vk-curve-tubes
@@ -1568,6 +1622,15 @@ if(LUSDVIEW_REGISTER_TESTS)
     )
   set_tests_properties(lusdview-incremental-layer-reload
                        PROPERTIES LABELS "lusdview" SKIP_RETURN_CODE 77 TIMEOUT 90)
+
+  add_test(
+    NAME lusdview-incremental-subd-reload
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>"
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-incremental-subd-reload.sh"
+    )
+  set_tests_properties(lusdview-incremental-subd-reload
+                       PROPERTIES LABELS "lusdview;vulkan" SKIP_RETURN_CODE 77 TIMEOUT 120)
 
   if(LUSDVIEW_XVFB_RUN)
     add_test(

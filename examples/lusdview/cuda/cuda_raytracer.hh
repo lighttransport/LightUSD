@@ -53,6 +53,14 @@ class CudaRayTracer {
   bool selectDevice(int index, std::string* err);
   int deviceIndex() const { return device_; }
   bool initialized() const { return ctx_ != nullptr; }
+  // --subd-direct / --ribbon-curves: trace catmullClark limit surfaces and
+  // BasisCurves analytically (kernel LU_SUBD_DIRECT, LightRT's patch kernel
+  // as an NVRTC header), as the HIP backend does. Set before init(): it
+  // selects the compiled programs. OptiX has no patch leaves, so these keep
+  // the shared kernels (no OptiX transport, no WF2 hardware traversal).
+  void setSubdDirect(bool on);
+  void setRibbonCurves(bool on);
+  bool subdDirect() const { return subdDirect_; }
   bool optixAvailable() const {
 #if defined(LUSDVIEW_HAVE_OPTIX)
     return optixRuntime_.attached();
@@ -281,6 +289,16 @@ class CudaRayTracer {
   int pointChunkCount_{0};
   // --gsplat-kernel cycles (pointCount_ < 0 selects the kernel path).
   bool gsplatCycles_{false}, gsplatSrgb_{false}, gsActive_{false};
+  // --subd-direct / --ribbon-curves: HostScene::subdWords/subdBoxes/subdMeshes
+  // (module globals luSubdWords/luSubdBoxes/luSubdMeshes/luSubdMeshCount).
+  bool subdDirect_{false};
+  bool ribbonCurves_{false};
+  uintptr_t dSubdWords_{0}, dSubdBoxes_{0}, dSubdMeshes_{0};
+  int subdMeshCount_{0};
+  float subdEpsCone_{-1.0f};  // last value written to luSubdEpsCone
+  bool writeSubdGlobals(std::string* err);
+  bool writeSubdEpsCone(const float invViewProj[16], const float camPos[3], int w,
+                        std::string* err);
   float gsSegCenter_{-1.0f}, gsSegWidth_{1.0f};  // app shutter segment
   bool sceneAllLevelSetVolumes_{true};
   int numVols_{0};           // UsdVol: volume count

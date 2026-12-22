@@ -7,12 +7,14 @@
 # RIBBON_BACKEND=vk (default): the Vulkan ray-query path; skips (77) without a
 # hardware ray-query device. RIBBON_BACKEND=hip: the HIP path; skips without
 # a HIP device.
-# RIBBON_BACKEND=cuda: the CUDA path; tubes mode only (no analytic ribbons
-# there yet); skips without a CUDA device.
+# RIBBON_BACKEND=cuda: the CUDA path (shared kernels); skips without a CUDA
+# device.
 # RIBBON_MODE=tubes: render without --ribbon-curves (the triangle-tube RT
 # proxy) against the same reference, so curves cannot go missing from RT.
+# RIBBON_MODE=oriented: the loops carry authored normals, so --ribbon-curves
+# traces them as flat oriented strips; the reference is a strip mesh.
 #
-# Also run via ctest: `ctest -R 'lusdview-(vk|hip)-ribbon-curves'`.
+# Also run via ctest: `ctest -R 'lusdview-(vk|hip|cuda)-ribbon-curves'`.
 set -uo pipefail
 SKIP=77
 
@@ -23,9 +25,9 @@ LUSDVIEW_RENDER_TIMEOUT="${LUSDVIEW_RENDER_TIMEOUT:-240s}"
 RIBBON_BACKEND="${RIBBON_BACKEND:-vk}"
 RIBBON_MODE="${RIBBON_MODE:-ribbon}"
 case "$RIBBON_MODE" in
-  ribbon) MODE_FLAGS=(--ribbon-curves) ;;
+  ribbon|oriented) MODE_FLAGS=(--ribbon-curves) ;;
   tubes) MODE_FLAGS=() ;;
-  *) echo "FAIL: RIBBON_MODE must be ribbon or tubes"; exit 1 ;;
+  *) echo "FAIL: RIBBON_MODE must be ribbon, oriented or tubes"; exit 1 ;;
 esac
 case "$RIBBON_BACKEND" in
   vk) BACKEND_FLAGS=(--rt) ;;
@@ -34,10 +36,6 @@ case "$RIBBON_BACKEND" in
   *) echo "FAIL: RIBBON_BACKEND must be vk, hip or cuda"; exit 1 ;;
 esac
 
-if [ "$RIBBON_BACKEND" = cuda ] && [ "$RIBBON_MODE" != tubes ]; then
-  echo "FAIL: the CUDA path has no --ribbon-curves; use RIBBON_MODE=tubes"
-  exit 1
-fi
 if [ ! -x "$LUSDVIEW" ]; then
   echo "SKIP: lusdview binary not found at $LUSDVIEW (set LUSDVIEW=...)"
   exit $SKIP
@@ -56,8 +54,10 @@ echo '{"window_size":{"width":320,"height":320}}' > "$CONFIG"
 # Two periodic cubic B-spline loops (constant width 0.16): as BasisCurves, and
 # as a swept-circle tube mesh sampled from the same spline with radial
 # (exact) vertex normals.
-python3 - "$TMP/curves.usda" "$TMP/tubes.usda" <<'PY'
+python3 - "$TMP/curves.usda" "$TMP/tubes.usda" "$RIBBON_MODE" <<'PY'
 import math, sys
+
+ORIENTED = sys.argv[3] == "oriented"
 
 R = 0.08
 CAM = '''def Camera "Cam"
@@ -79,6 +79,21 @@ def loop(k, cx, cy, cz, rad, amp, n=10):
     return pts
 
 loops = [loop(3, 0.0, 0.25, 0.0, 1.0, 0.25), loop(2, 0.2, -0.35, 0.1, 0.6, 0.2, 8)]
+
+def ctrl_normals(P):
+    # Authored per-vertex normals: toward the camera (+y, +z), tilted outward
+    # by a varying amount so the strip twists along each loop.
+    out = []
+    n = len(P)
+    for i, p in enumerate(P):
+        a = 2 * math.pi * i / n
+        tilt = 0.6 * math.sin(2 * a)
+        v = (tilt * math.cos(a), 1.0, 0.5 + tilt * math.sin(a))
+        l = math.sqrt(sum(c * c for c in v))
+        out.append(tuple(c / l for c in v))
+    return out
+
+nloops = [ctrl_normals(P) for P in loops]
 
 def bspline(P, s):
     # Uniform periodic cubic B-spline at s in [0, n).
@@ -103,12 +118,39 @@ with open(sys.argv[1], "w") as f:
     f.write('    int[] curveVertexCounts = [%s]\n' % ", ".join(str(len(l)) for l in loops))
     f.write('    point3f[] points = [%s]\n' % ", ".join(
         "(%.6f, %.6f, %.6f)" % p for l in loops for p in l))
-    f.write('    float[] widths = [%.6f] (interpolation = "constant")\n}\n' % (2 * R))
+    f.write('    float[] widths = [%.6f] (interpolation = "constant")\n' % (2 * R))
+    if ORIENTED:
+        f.write('    normal3f[] normals = [%s] (interpolation = "vertex")\n' % ", ".join(
+            "(%.6f, %.6f, %.6f)" % p for l in nloops for p in l))
+    f.write('}\n')
     f.write(CAM)
 
 M, K = 64, 48  # samples per span, around the tube
 pts, nrms, counts, idx = [], [], [], []
-for P in loops:
+for P, NP in zip(loops, nloops):
+    if ORIENTED:
+        # Flat strip C(s) +- R b(s), b = normalize(N(s) x T(s)), N the
+        # authored normals evaluated with the curve basis; shaded with the
+        # strip normal T x b turned toward N (the camera side).
+        n = len(P)
+        N = n * M
+        C = [bspline(P, n * j / N) for j in range(N)]
+        base = len(pts)
+        for j in range(N):
+            T = unit(sub(C[(j + 1) % N], C[j - 1]))
+            Nj = unit(bspline(NP, n * j / N))
+            b = unit(cross(Nj, T))
+            sn = unit(cross(T, b))
+            if dot(sn, Nj) < 0:
+                sn = (-sn[0], -sn[1], -sn[2])
+            for e in (-1.0, 1.0):
+                pts.append(tuple(C[j][x] + e * R * b[x] for x in range(3)))
+                nrms.append(sn)
+        for j in range(N):
+            j1 = (j + 1) % N
+            counts.append(4)
+            idx += [base + 2 * j, base + 2 * j + 1, base + 2 * j1 + 1, base + 2 * j1]
+        continue
     n = len(P)
     N = n * M
     C = [bspline(P, n * j / N) for j in range(N)]
@@ -162,12 +204,13 @@ if [ "$RIBBON_BACKEND" = vk ]; then
     exit $SKIP
   fi
   uploaded="vk: --ribbon-curves: '/Loops'"
+  [ "$RIBBON_MODE" = oriented ] && uploaded="vk: --ribbon-curves: '/Loops' [0-9]* oriented segments"
 elif [ "$RIBBON_BACKEND" = cuda ]; then
   if ! grep -q "CUDA RT wrote" <<< "$log"; then
     echo "SKIP: no CUDA device or runtime in this environment"
     exit $SKIP
   fi
-  uploaded=""
+  uploaded="CUDA --ribbon-curves: "
 else
   if ! grep -q "HIP RT wrote" <<< "$log"; then
     echo "SKIP: no HIP device or runtime in this environment"
@@ -175,7 +218,7 @@ else
   fi
   uploaded="analytic ribbon segments (--ribbon-curves)"
 fi
-if [ "$RIBBON_MODE" = ribbon ] && ! grep -q "$uploaded" <<< "$log"; then
+if [ "$RIBBON_MODE" != tubes ] && ! grep -q "$uploaded" <<< "$log"; then
   echo "FAIL: the loops were not uploaded as analytic ribbons"
   exit 1
 fi

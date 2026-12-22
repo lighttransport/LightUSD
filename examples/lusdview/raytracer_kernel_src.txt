@@ -1539,6 +1539,67 @@ __device__ __noinline__ float luRibbonHit(LU_DEV const unsigned* W, unsigned seg
   return bt;
 }
 
+// One oriented ribbon segment (blob kind 2: 15 floats p0 p1 p2 w0 w1): the
+// flat strip S(u,v) = C(u) + v w(u), v in [-1,1], w linear (authored curve
+// normals). Port of LightRT tri_ribbon_isect_one: the ray meets the strip
+// where (C(u) - O) is coplanar with d and w(u), a cubic in u; each root is
+// recovered to (t, v) through n = d x w. Returns t (> 0) with the strip
+// normal (C'(u) x w(u), facing the ray) packed into bu/bv, else -1.
+// Mirrors vk/shaders/raytrace.comp.
+__device__ __noinline__ float luOrientedRibbonHit(LU_DEV const unsigned* W, unsigned seg, F3 o,
+                                                  F3 d, float tmax, float* bu, float* bv){
+  const unsigned so=W[0]+seg*15u;
+  float c0[3], c1[3], c2[3], w0[3], dw[3], pm[3];
+  for (int a=0;a<3;++a){
+    const float p0=luSubdF(W,so+a), p1=luSubdF(W,so+3u+a), p2=luSubdF(W,so+6u+a);
+    w0[a]=luSubdF(W,so+9u+a); dw[a]=luSubdF(W,so+12u+a)-w0[a];
+    c0[a]=p0; c1[a]=2.f*(p1-p0); c2[a]=p0-2.f*p1+p2;
+    pm[a]=0.25f*p0+0.5f*p1+0.25f*p2;
+  }
+  const F3 D=d;
+  const float dd=dot3(D,D);
+  if (!(dd>1e-20f)) return -1.f;
+  float tref=((pm[0]-o.x)*D.x+(pm[1]-o.y)*D.y+(pm[2]-o.z)*D.z)/dd;
+  if (!(tref>0.f)) tref=0.f;
+  const F3 O=add(o,scale(D,tref));
+  const F3 m0=mk(c0[0]-O.x,c0[1]-O.y,c0[2]-O.z);
+  const F3 q0=cross3(m0,D), q1=cross3(mk(c1[0],c1[1],c1[2]),D), q2=cross3(mk(c2[0],c2[1],c2[2]),D);
+  const F3 W0=mk(w0[0],w0[1],w0[2]), DW=mk(dw[0],dw[1],dw[2]);
+  float k[4];
+  k[0]=dot3(q0,W0);
+  k[1]=dot3(q1,W0)+dot3(q0,DW);
+  k[2]=dot3(q2,W0)+dot3(q1,DW);
+  k[3]=dot3(q2,DW);
+  const float b0=k[0], b1=k[0]+k[1]/3.f, b2=k[0]+2.f*k[1]/3.f+k[2]/3.f, b3=k[0]+k[1]+k[2]+k[3];
+  if ((b0>0.f&&b1>0.f&&b2>0.f&&b3>0.f)||(b0<0.f&&b1<0.f&&b2<0.f&&b3<0.f)) return -1.f;
+  float roots[3];
+  const int nr=luRibRoots3(k,roots);
+  bool hit=false; float bt=tmax, bu_=0.f;
+  for (int i=0;i<nr;++i){
+    const float u=roots[i];
+    const F3 C=mk(c0[0]+c1[0]*u+c2[0]*u*u, c0[1]+c1[1]*u+c2[1]*u*u, c0[2]+c1[2]*u+c2[2]*u*u);
+    const F3 w=add(W0,scale(DW,u));
+    const F3 n=cross3(D,w);
+    const float den=dot3(n,n);
+    if (!(den>1e-20f)) continue;
+    const F3 Co=sub(C,O);
+    const float sN=dot3(cross3(Co,w),n)/den;
+    const float vs=dot3(cross3(Co,D),n)/den;
+    const float t=tref+sN;
+    if (!(vs>=-1.f && vs<=1.f)) continue;
+    if (!(t>=1e-4f && t<bt)) continue;
+    bt=t; bu_=u; hit=true;
+  }
+  if (!hit) return -1.f;
+  const F3 T=mk(c1[0]+2.f*c2[0]*bu_, c1[1]+2.f*c2[1]*bu_, c1[2]+2.f*c2[2]*bu_);
+  F3 n=cross3(T,add(W0,scale(DW,bu_)));
+  if (!(dot3(n,n)>1e-30f)) n=scale(D,-1.f);
+  n=norm3(n);
+  if (dot3(n,D)>0.f) n=scale(n,-1.f);
+  luRibOctEnc(n,bu,bv);
+  return bt;
+}
+
 // One patch box: Bezier clipping of the patch cropped to the box's
 // rectangle, in object space (d need not be unit; t in units of d).
 // Returns t (> 0) and the cage hit, else -1.
@@ -1547,8 +1608,9 @@ __device__ __noinline__ float luSubdBoxHit(int box, F3 o, F3 d, float tmax, bool
   LU_DEV const unsigned* B=luSubdBoxes+(size_t)box*4u;
   LU_DEV const unsigned* W=luSubdWords+B[0];
   const unsigned pid=B[1], code=B[2];
-  if (W[19]==1u){  // --ribbon-curves segment
-    const float t=luRibbonHit(W,pid,o,d,tmax,bu,bv);
+  if (W[19]==1u || W[19]==2u){  // --ribbon-curves segment (2: oriented)
+    const float t=W[19]==2u ? luOrientedRibbonHit(W,pid,o,d,tmax,bu,bv)
+                            : luRibbonHit(W,pid,o,d,tmax,bu,bv);
     if (!(t>0.f)) return -1.f;
     *hitTri=(int)(B[3]+pid);
     return t;
@@ -1630,7 +1692,7 @@ __device__ __noinline__ bool luSubdSurface(int tri, float b1, float b2, LU_DEV c
   if (mi<0) return false;
   LU_DEV const unsigned* M=luSubdMeshes+mi*4;
   LU_DEV const unsigned* W=luSubdWords+M[2];
-  if (W[19]==1u){  // ribbon: the hit normal rides in the barycentrics
+  if (W[19]==1u || W[19]==2u){  // ribbon: the hit normal rides in the barycentrics
     *nObj=luRibOctDec(b1,b2);
     if (pObj) *pObj=mk(__int_as_float(0x7fc00000),0.f,0.f);  // no position
     return true;

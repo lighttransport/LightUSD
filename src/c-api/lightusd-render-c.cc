@@ -2469,6 +2469,9 @@ lightusd_status lightusd_render_curves_buffer(lightusd_render_scene* scene,
       return ViewFromChunked(scene, curves.tessellated_opacities,
                              CacheKey(13, curves_id, 0, kind),
                              LIGHTUSD_COMP_FLOAT32, 1, out);
+    case LIGHTUSD_CURVES_BUF_NORMALS:
+      return ViewFromChunked(scene, curves.normals, CacheKey(13, curves_id, 0, kind),
+                             LIGHTUSD_COMP_FLOAT32, 3, out);
     default:
       return Fail(LIGHTUSD_ERR_INVALID_ARG, "unknown curves buffer kind");
   }
@@ -2493,6 +2496,7 @@ lightusd_status lightusd_render_curves_get_info(
   out->widths_interpolation = static_cast<uint8_t>(curves.widths_interp);
   out->colors_interpolation = static_cast<uint8_t>(curves.colors_interp);
   out->opacities_interpolation = static_cast<uint8_t>(curves.opacities_interp);
+  out->normals_interpolation = static_cast<uint8_t>(curves.normals_interp);
   return LIGHTUSD_OK;
 }
 

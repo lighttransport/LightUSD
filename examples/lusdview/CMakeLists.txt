@@ -205,6 +205,7 @@ set(LIGHTUSD_GPU_RT_COMMON_SOURCES
     rt_bvh.cc
     rt_scene_build.cc
     subd_words.cc
+    subd_raster.cc
     ribbon_curves.cc
     sw_bvh_scene.cc
     cuda/cuda_raytracer.cc
@@ -456,6 +457,7 @@ if(LIGHTUSD_BUILD_TESTS)
       lighting_ies.cc
       rt_scene_build.cc
       subd_words.cc
+      subd_raster.cc
       ribbon_curves.cc
       rt_bvh.cc
       texture_tools.cc

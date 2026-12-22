@@ -3414,6 +3414,8 @@ void App::drainProgressiveLoad() {
     metadata.ctrlPoints = source.ctrlPoints;
     metadata.ctrlWidths = source.ctrlWidths;
     metadata.ctrlColors = source.ctrlColors;
+    metadata.ctrlNormals = source.ctrlNormals;
+    metadata.ctrlNormalsInterp = source.ctrlNormalsInterp;
     metadata.ctrlType = source.ctrlType;
     metadata.ctrlBasis = source.ctrlBasis;
     metadata.ctrlWrap = source.ctrlWrap;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // See ribbon_curves.hh. Mirrors ExtractBasisCurveSpans / SplitSpanToQuadratics
-// in tools/lusdrender/lusdr_core.cc (ray-facing kind: no normals).
+// in tools/lusdrender/lusdr_core.cc (ray-facing kind, and the oriented kind
+// when normals are authored).
 
 #include "ribbon_curves.hh"
 
@@ -20,6 +21,8 @@ enum : uint8_t { kConstant = 0, kUniform = 1, kVertex = 2, kFaceVarying = 3, kVa
 struct Span {
   float p[4][3];
   float w0, w1;  // world-space widths at the span ends
+  float t0{0.0f}, t1{1.0f};  // the piece's range of the source span's parameter
+  float b0[3]{}, b1[3]{};    // oriented: half-width bitangents at the ends
 };
 
 void BasisWeights(uint8_t basis, float t, float w[4]) {
@@ -114,6 +117,7 @@ void SplitToQuadratics(const Span& s, int depth, std::vector<Span>* out) {
     const float wm = 0.5f * (s.w0 + s.w1);
     l.w1 = wm;
     r.w0 = wm;
+    l.t1 = r.t0 = 0.5f * (s.t0 + s.t1);
     out->push_back(l);
     out->push_back(r);
     return;
@@ -130,6 +134,7 @@ void SplitToQuadratics(const Span& s, int depth, std::vector<Span>* out) {
   const float wm = 0.5f * (s.w0 + s.w1);
   l.w1 = wm;
   r.w0 = wm;
+  l.t1 = r.t0 = 0.5f * (s.t0 + s.t1);
   SplitToQuadratics(l, depth + 1, out);
   SplitToQuadratics(r, depth + 1, out);
 }
@@ -148,7 +153,17 @@ bool BuildRibbonSegments(const DrawCurvesCPU& c, RibbonSegments* out) {
   const float scale = std::cbrt(std::fabs(det)) > 0.0f ? std::cbrt(std::fabs(det)) : 1.0f;
   const std::vector<float>& W = c.ctrlWidths;
   const std::vector<float>& C = c.ctrlColors;
+  const std::vector<float>& N = c.ctrlNormals;
   const uint8_t type = c.ctrlType, basis = c.ctrlBasis, wrap = c.ctrlWrap;
+  // Normals transform by the inverse transpose; the cofactor matrix is
+  // proportional to it, and only the direction matters.
+  const float nm[9] = {m[5] * m[10] - m[6] * m[9], m[6] * m[8] - m[4] * m[10],
+                       m[4] * m[9] - m[5] * m[8],  m[2] * m[9] - m[1] * m[10],
+                       m[0] * m[10] - m[2] * m[8], m[1] * m[8] - m[0] * m[9],
+                       m[1] * m[6] - m[2] * m[5],  m[2] * m[4] - m[0] * m[6],
+                       m[0] * m[5] - m[1] * m[4]};
+  const bool oriented = N.size() >= 3;
+  out->oriented = oriented;
   size_t cursor = 0, varyingCursor = 0;
   std::vector<Span> quads;
   for (size_t ci = 0; ci < c.ctrlCounts.size(); ++ci) {
@@ -224,13 +239,64 @@ bool BuildRibbonSegments(const DrawCurvesCPU& c, RibbonSegments* out) {
       };
       span.w0 = widthAt(0.0f) * scale;
       span.w1 = widthAt(1.0f) * scale;
+      const size_t first = quads.size();
       SplitToQuadratics(span, 0, &quads);
+      if (!oriented) continue;
+      // World-space authored normal at the span parameter t (same element
+      // classes as the widths; normalized, 0 when degenerate).
+      auto normalAt = [&](float t, float o[3]) {
+        float acc[3] = {0.0f, 0.0f, 0.0f};
+        auto tuple = [&](size_t i, float wgt) {
+          const size_t k = std::min(i, N.size() / 3 - 1);
+          for (int a = 0; a < 3; ++a) acc[a] += wgt * N[k * 3 + a];
+        };
+        if (c.ctrlNormalsInterp == kConstant || N.size() == 3) {
+          tuple(0, 1.0f);
+        } else if (c.ctrlNormalsInterp == kUniform) {
+          tuple(ci, 1.0f);
+        } else if (c.ctrlNormalsInterp == kVarying) {
+          const size_t nv = VaryingCount(type, wrap, n, spans);
+          tuple(varyingCursor + sp, 1.0f - t);
+          tuple(varyingCursor + (wrap == kPeriodic ? (sp + 1) % nv : sp + 1), t);
+        } else {
+          float wv[4];
+          BasisWeights(type == kLinear ? kBezier : basis, t, wv);
+          for (int k = 0; k < 4; ++k) tuple(cursor + idx[k], wv[k]);
+        }
+        for (int a = 0; a < 3; ++a)
+          o[a] = nm[a] * acc[0] + nm[3 + a] * acc[1] + nm[6 + a] * acc[2];
+        const float l = std::sqrt(o[0] * o[0] + o[1] * o[1] + o[2] * o[2]);
+        for (int a = 0; a < 3; ++a) o[a] = l > 1e-20f ? o[a] / l : 0.0f;
+      };
+      // Each quadratic's half-width bitangents at its ends: r normalize(N x T)
+      // (the quadratic's end tangents are continuous across pieces, so the
+      // strip is too).
+      for (size_t q = first; q < quads.size(); ++q) {
+        Span& s = quads[q];
+        for (int e = 0; e < 2; ++e) {
+          float nrm[3], tan[3];
+          normalAt(e ? s.t1 : s.t0, nrm);
+          for (int a = 0; a < 3; ++a)
+            tan[a] = e ? s.p[2][a] - s.p[1][a] : s.p[1][a] - s.p[0][a];
+          float b[3] = {nrm[1] * tan[2] - nrm[2] * tan[1], nrm[2] * tan[0] - nrm[0] * tan[2],
+                        nrm[0] * tan[1] - nrm[1] * tan[0]};
+          const float l = std::sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
+          const float r = std::max(1.0e-5f, 0.5f * (e ? s.w1 : s.w0));
+          float* dst = e ? s.b1 : s.b0;
+          for (int a = 0; a < 3; ++a) dst[a] = l > 1e-20f ? b[a] / l * r : 0.0f;
+        }
+      }
     }
     for (const Span& q : quads) {
       for (int j = 0; j < 3; ++j)
         for (int a = 0; a < 3; ++a) out->seg.push_back(q.p[j][a]);
-      out->seg.push_back(std::max(1.0e-5f, 0.5f * q.w0));
-      out->seg.push_back(std::max(1.0e-5f, 0.5f * q.w1));
+      if (oriented) {
+        out->seg.insert(out->seg.end(), q.b0, q.b0 + 3);
+        out->seg.insert(out->seg.end(), q.b1, q.b1 + 3);
+      } else {
+        out->seg.push_back(std::max(1.0e-5f, 0.5f * q.w0));
+        out->seg.push_back(std::max(1.0e-5f, 0.5f * q.w1));
+      }
       out->color.insert(out->color.end(), color, color + 3);
       out->opacity.push_back(1.0f);
     }

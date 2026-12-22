@@ -465,6 +465,12 @@ IncrementalSceneUpdatePlan PlanIncrementalSceneUpdate(
     }
     if (incoming.uploadedVertexFingerprint !=
         resident.uploadedVertexFingerprint) {
+      // --subd-direct: the slot's patches (and a backend's raster grid) are
+      // derived from the points, so an in-place vertex write cannot update it.
+      if (!incoming.subd.empty() || !resident.subd.empty()) {
+        plan.replacementUpdates.push_back(i);
+        continue;
+      }
       plan.vertexUpdates.push_back(i);
     }
     if (std::memcmp(incoming.world, resident.world,
