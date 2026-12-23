@@ -1,7 +1,5 @@
 Upstream: https://github.com/syoyo/tinyvdb
-Commit:   e52e6bb969c71f8dc0325ea5972ddc32cd213b61 (branch main; includes
-          portable flood-fill popcount, Windows inline fixes, and portable
-          sparse-mesher bit scans)
+Commit:   78cdfe27 (branch main)
 Files:    the src/ subset needed by tvdb_mesh_to_level_set,
           tvdb_level_set_to_tet_mesh / tvdb_sdf_to_tet_mesh,
           tvdb_grid_volume_to_mesh, the volume access used by usdVol
@@ -40,10 +38,10 @@ Local:    CPU SDF allocation-aware entry points are local: tinyvdb_work.h plus
           shared scan cap (tool_scan_guard) instead of wrapping 32 * max_cells
           on 32-bit targets, and its merge admits exactly 32 * max_cells scans
           like the serial path.
-Update:   Vendored upstream source files now match main at e52e6bb, except
-          for the LightUSD I/O adaptations and CPU changes described above.
-          The upstream delta since 9217101 adds portable popcount/ctz helpers
-          and compiler-specific NanoVDB force-inline handling. The selected
+Update:   Synced from e52e6bb by a three-way merge. The delta adds unsigned
+          distance grids and feature adjacency to the mesh conversion, ops and
+          sparse tools; its new scratch memory was converted to the operation
+          allocator (tvdb_work_*) like the rest of these files. The selected
           source closure is unchanged, so cmake/lightusd-tinyvdb.cmake needs no
           source-list update. Recheck the dependency closure when syncing later
           revisions (link a probe calling the entry points above).

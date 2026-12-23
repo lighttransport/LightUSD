@@ -89,6 +89,11 @@ typedef struct {
   const char* grid_name; /* NULL selects "surface" */
   tvdb_mesh_level_set_eval_fn evaluate; /* NULL: CPU distances and windings */
   void* evaluate_user;
+  /* If true, compute unsigned closest-face distances on both sides within
+   * exterior_width (OpenVDB UNSIGNED_DISTANCE_FIELD). interior_width and sign
+   * are ignored. Active values are in [0, exterior_width); the grid class is
+   * "unknown" and no interior flood fill runs. */
+  bool unsigned_distance;
 } tvdb_mesh_level_set_options_t;
 typedef struct {
   size_t seed_voxels, candidate_voxels, active_voxels;
@@ -96,13 +101,17 @@ typedef struct {
 } tvdb_mesh_level_set_result_t;
 /* Narrow-band level set of a triangle mesh, without a dense bounding-box
  * array. Voxels near every face are seeded by sampling the faces at half the
- * voxel size, then dilated to cover the band. Unsigned distances are exact
+ * voxel size, then dilated to cover the band. Distances are exact
  * closest-face distances (BVH); the sign is inside where the generalized
  * winding number's magnitude exceeds 0.5, so open, self-intersecting,
- * inconsistently oriented and inside-out meshes still get a consistent sign. The result is a standard float
- * 5/4/3 tree with a uniform-scale transform, class "level set", background
- * exterior_width, interior tiles flood-filled to -interior_width and pruned.
- * Active values satisfy -interior_width < value < exterior_width. Output is
+ * inconsistently oriented and inside-out meshes still get a consistent sign.
+ * With unsigned_distance the distance stays positive on both sides and no
+ * winding sign is evaluated. The result is a standard float
+ * 5/4/3 tree with a uniform-scale transform, class "level set" ("unknown"
+ * for unsigned), background exterior_width, interior tiles flood-filled to
+ * -interior_width (not for unsigned) and pruned.
+ * Active values satisfy -interior_width < value < exterior_width (0 <= value
+ * < exterior_width for unsigned). Output is
  * independent of the pool's worker count; NULL pool selects up to eight
  * workers for large jobs. The mesh must have finite vertices and in-range
  * faces. Replaces an initialized owning out; failure preserves out. */

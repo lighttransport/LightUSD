@@ -1884,6 +1884,7 @@ typedef struct {
   const tvdb_winding_t* wn;
   double h;
   float max_band;
+  int unsigned_distance;
   atomic_int bad;
 } tool_level_set_job;
 static void tool_level_set_range(size_t begin, size_t end, void* user) {
@@ -1901,7 +1902,7 @@ static void tool_level_set_range(size_t begin, size_t end, void* user) {
      * both widths, neither sign can retain this candidate; flood fill later
      * determines the inactive interior. Preserve that exact float boundary. */
     const float stored_d = (float)d;
-    if (stored_d >= job->max_band) {
+    if (stored_d >= job->max_band || job->unsigned_distance) {
       job->distance[i] = stored_d;
       job->winding[i] = 0.0;
       continue;
@@ -1957,6 +1958,8 @@ tvdb_status_t tvdb_mesh_to_level_set_with_allocator(const tvdb_triangle_mesh* me
   const double h = options->voxel_size, inv_h = 1.0 / h;
   const float outside = options->exterior_width,
               inside = options->interior_width;
+  const int unsigned_distance = options->unsigned_distance != 0;
+  const float band_width = unsigned_distance ? outside : fmaxf(outside, inside);
   const size_t limit = tool_limit(options->max_voxels);
   tool_bricks bricks = {0};
   bricks.allocator = wa;
@@ -2036,8 +2039,7 @@ tvdb_status_t tvdb_mesh_to_level_set_with_allocator(const tvdb_triangle_mesh* me
   {
     /* Dilate by enough 6-neighbor layers to reach every voxel within the
      * band (Euclidean distance <= L1 distance / sqrt(3)). */
-    const double layers =
-        ceil(sqrt(3.0) * fmax(outside, inside) * inv_h) + 2;
+    const double layers = ceil(sqrt(3.0) * band_width * inv_h) + 2;
     if (!isfinite(layers) || layers > (double)limit) {
       st = tvdb_tree_error(err, TVDB_ERROR_INVALID_ARGUMENT,
                            "mesh level set band exceeds the voxel budget");
@@ -2121,16 +2123,19 @@ tvdb_status_t tvdb_mesh_to_level_set_with_allocator(const tvdb_triangle_mesh* me
     if (cpu_voxels) {
       st = tvdb_mesh_sdf_create_with_allocator(mesh, &query, err, wa);
       if (st != TVDB_OK) goto done;
-      st = tvdb_winding_create_with_allocator(mesh,
-                               options->sign == TVDB_LEVEL_SET_SIGN_WINDING_EXACT
-                                   ? TVDB_WINDING_EXACT
-                                   : TVDB_WINDING_FAST,
-                               &wn, err, wa);
-      if (st != TVDB_OK) goto done;
+      if (!unsigned_distance) {
+        st = tvdb_winding_create_with_allocator(mesh,
+                                 options->sign == TVDB_LEVEL_SET_SIGN_WINDING_EXACT
+                                     ? TVDB_WINDING_EXACT
+                                     : TVDB_WINDING_FAST,
+                                 &wn, err, wa);
+        if (st != TVDB_OK) goto done;
+      }
     }
     tool_level_set_job job = {.ijk = ijk, .distance = distance, .winding = winding,
                               .query = query, .wn = wn, .h = h,
-                              .max_band = fmaxf(outside, inside)};
+                              .max_band = band_width,
+                              .unsigned_distance = unsigned_distance};
     atomic_init(&job.bad, 0);
     if (cpu_voxels && options->evaluate) {
       for (size_t i = 0; i < total; ++i)
@@ -2155,15 +2160,15 @@ tvdb_status_t tvdb_mesh_to_level_set_with_allocator(const tvdb_triangle_mesh* me
   /* Candidates are unique, so the band is appended without hashing; the tree
    * build sorts it, so the grid is independent of candidate order. */
   for (size_t i = 0; i < total; ++i) {
-    if (!isfinite(distance[i]) || !isfinite(winding[i])) {
+    if (!isfinite(distance[i]) || (!unsigned_distance && !isfinite(winding[i]))) {
       st = tvdb_tree_error(err, TVDB_ERROR_INVALID_DATA,
                            "mesh level set distance arithmetic failed");
       goto done;
     }
     /* |w| > 1/2: inside-out closed meshes (winding -1) still read inside. */
-    const int negative = fabs(winding[i]) > 0.5;
+    const int negative = !unsigned_distance && fabs(winding[i]) > 0.5;
     const float d = distance[i];
-    if (d >= (negative ? inside : outside)) continue;
+    if (d >= (unsigned_distance ? outside : (negative ? inside : outside))) continue;
     if (band.count == band.capacity) {
       const size_t n = band.capacity ? 2 * band.capacity : 1024;
       size_t bytes;
@@ -2180,7 +2185,7 @@ tvdb_status_t tvdb_mesh_to_level_set_with_allocator(const tvdb_triangle_mesh* me
     memset(t, 0, sizeof(*t));
     memcpy(t->c, ijk + 3 * i, sizeof(t->c));
     /* No negative zero: voxels on the surface read +0 for either sign. */
-    t->value = negative && d > 0 ? -d : d;
+    t->value = (negative && d > 0) ? -d : d;
     t->active = 1;
     if (d > report.max_distance) report.max_distance = d;
   }
@@ -2202,13 +2207,15 @@ tvdb_status_t tvdb_mesh_to_level_set_with_allocator(const tvdb_triangle_mesh* me
     stub.transform = transform;
     st = tool_build_with_allocator(&stub, &band, outside, &transform, &generated, err, wa);
   }
-  if (st == TVDB_OK) st = tool_set_string(&generated, "class", "level set", err);
+  if (st == TVDB_OK)
+    st = tool_set_string(&generated, "class", unsigned_distance ? "unknown" : "level set", err);
   /* OpenVDB keeps the grid name as metadata too; its tools display that. */
   if (st == TVDB_OK)
     st = tool_set_string(&generated, "name", stub.descriptor.grid_name, err);
-  if (st == TVDB_OK)
+  if (st == TVDB_OK && !unsigned_distance)
     st = tvdb_grid_signed_flood_fill_with_allocator(&generated, outside, -inside, &filled, err, wa);
-  if (st == TVDB_OK) st = tvdb_grid_prune_with_allocator(&filled, &pruned, err, wa);
+  if (st == TVDB_OK)
+    st = tvdb_grid_prune_with_allocator(unsigned_distance ? &generated : &filled, &pruned, err, wa);
   if (st == TVDB_OK) {
     tvdb_grid_destroy_owned(out);
     *out = pruned;

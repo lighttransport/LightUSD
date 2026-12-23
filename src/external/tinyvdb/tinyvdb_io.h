@@ -203,7 +203,6 @@ typedef struct tvdb_header {
     uint32_t minor_version;
     uint32_t compression_flags;
     int      has_grid_offsets;
-    int      half_precision;
     char     uuid[37]; /* 36 chars + NUL */
     uint64_t offset_to_data;
 } tvdb_header_t;
@@ -849,26 +848,50 @@ static float tvdb__half_to_float(uint16_t h) {
     return result;
 }
 
+/* Round-to-nearest-even right shift (ties to even). `k > 32` always rounds
+   the (at most 24-bit) input down to zero. */
+static uint32_t tvdb__shr_rne(uint32_t x, unsigned k) {
+    uint32_t q, rem, half;
+    if (k == 0) return x;
+    /* For k >= 32 the RNE shift cannot keep a bit (x < 2^24 and
+       half = 2^(k-1) >= 2^31 >= x), and k == 32 used to run `x >> 32`,
+       which is undefined for a 32-bit type. */
+    if (k >= 32) return 0;
+    q = x >> k;
+    rem = x & ((UINT32_C(1) << k) - 1u);
+    half = UINT32_C(1) << (k - 1);
+    if (rem > half || (rem == half && (q & 1u))) ++q;
+    return q;
+}
+
+/* Demote float to half with round-to-nearest-even, preserving NaN (quiet)
+   and the sign of zero. This matches the F16C path
+   (`_mm256_cvtps_ph(..., _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC)`) and
+   OpenVDB's truncateRealToHalf, so scalar and SIMD builds write identical
+   bytes. */
 static uint16_t tvdb__float_to_half(float f) {
     uint32_t u;
     memcpy(&u, &f, 4);
     uint32_t sign = (u >> 31) & 1u;
-    int32_t  exp  = (int32_t)((u >> 23) & 0xffu) - 127 + 15;
+    uint32_t e = (u >> 23) & 0xffu;
     uint32_t mant = u & 0x7fffffu;
-    uint16_t h;
-    if (exp <= 0) {
-        if (exp < -10) { h = (uint16_t)(sign << 15); }
-        else {
-            mant |= 0x800000u;
-            uint32_t shift = (uint32_t)(1 - exp);
-            h = (uint16_t)((sign << 15) | (mant >> (13 + shift)));
-        }
-    } else if (exp >= 31) {
-        h = (uint16_t)((sign << 15) | 0x7c00u); /* Inf */
-    } else {
-        h = (uint16_t)((sign << 15) | ((uint32_t)exp << 10) | (mant >> 13));
+    uint16_t sign_bit = (uint16_t)(sign << 15);
+    if (e == 0xffu) {
+        if (mant == 0) return (uint16_t)(sign_bit | 0x7c00u); /* Inf */
+        return (uint16_t)(sign_bit | 0x7e00u | (mant >> 13)); /* NaN */
     }
-    return h;
+    if (e >= 143u) return (uint16_t)(sign_bit | 0x7c00u); /* overflow -> Inf */
+    if (e >= 113u) {
+        uint32_t h = tvdb__shr_rne(0x800000u | mant, 13);
+        uint32_t eh = e - 112u;
+        if (h >= 0x800u) return (uint16_t)(sign_bit | ((eh + 1u) << 10));
+        return (uint16_t)(sign_bit | (eh << 10) | (h & 0x3ffu));
+    }
+    {
+        /* Subnormal half (or zero): value in units of 2^-24. */
+        uint32_t h = tvdb__shr_rne(0x800000u | mant, 126u - e);
+        return (uint16_t)(sign_bit | (h & 0x7ffu));
+    }
 }
 
 #if defined(TINYVDB_SIMD) && defined(__F16C__) && defined(__AVX2__)
@@ -956,6 +979,8 @@ size_t tvdb_value_type_size(tvdb_value_type_t type) {
     }
 }
 
+
+
 /* ========================================================================== */
 /*  Stream reader                                                             */
 /* ========================================================================== */
@@ -964,6 +989,7 @@ typedef struct tvdb__sr {
     const uint8_t *data;
     uint64_t       length;
     uint64_t       pos;
+    uint64_t       limit;
     int            swap_endian;
 } tvdb__sr_t;
 
@@ -972,7 +998,21 @@ static void tvdb__sr_init(tvdb__sr_t *sr, const uint8_t *data, uint64_t length,
     sr->data = data;
     sr->length = length;
     sr->pos = 0;
+    sr->limit = length;
     sr->swap_endian = swap_endian;
+}
+
+static uint64_t tvdb__sr_remaining(const tvdb__sr_t *sr) {
+    return sr->limit - sr->pos;
+}
+
+/* Mask buffers are fixed by log2dim: (1 << (3*log2dim)) bits. Reject a
+   claimed buffer when the remaining bytes below `limit` (the grid's
+   end_byte_offset) cannot hold it. */
+static int tvdb__mask_budget_ok(const tvdb__sr_t *sr, int32_t log2dim) {
+    uint64_t bits = (uint64_t)1 << (3 * (uint32_t)log2dim);
+    uint64_t bytes = (bits + 7) / 8;
+    return bytes <= tvdb__sr_remaining(sr);
 }
 
 static int tvdb__sr_seek_set(tvdb__sr_t *sr, uint64_t offset) {
@@ -989,14 +1029,14 @@ static int tvdb__sr_seek_cur(tvdb__sr_t *sr, int64_t offset) {
 }
 
 static int tvdb__sr_read(tvdb__sr_t *sr, size_t n, uint8_t *dst) {
-    if (sr->pos + n > sr->length) return 0;
+    if (sr->pos + n > sr->limit) return 0;
     memcpy(dst, sr->data + sr->pos, n);
     sr->pos += n;
     return 1;
 }
 
 static int tvdb__sr_read_u8(tvdb__sr_t *sr, uint8_t *out) {
-    if (sr->pos + 1 > sr->length) return 0;
+    if (sr->pos + 1 > sr->limit) return 0;
     *out = sr->data[sr->pos++];
     return 1;
 }
@@ -1006,7 +1046,7 @@ static int tvdb__sr_read_i8(tvdb__sr_t *sr, int8_t *out) {
 }
 
 static int tvdb__sr_read_u16(tvdb__sr_t *sr, uint16_t *out) {
-    if (sr->pos + 2 > sr->length) return 0;
+    if (sr->pos + 2 > sr->limit) return 0;
     memcpy(out, sr->data + sr->pos, 2);
     if (sr->swap_endian) tvdb__swap2(out);
     sr->pos += 2;
@@ -1014,7 +1054,7 @@ static int tvdb__sr_read_u16(tvdb__sr_t *sr, uint16_t *out) {
 }
 
 static int tvdb__sr_read_u32(tvdb__sr_t *sr, uint32_t *out) {
-    if (sr->pos + 4 > sr->length) return 0;
+    if (sr->pos + 4 > sr->limit) return 0;
     memcpy(out, sr->data + sr->pos, 4);
     if (sr->swap_endian) tvdb__swap4(out);
     sr->pos += 4;
@@ -1026,7 +1066,7 @@ static int tvdb__sr_read_i32(tvdb__sr_t *sr, int32_t *out) {
 }
 
 static int tvdb__sr_read_u64(tvdb__sr_t *sr, uint64_t *out) {
-    if (sr->pos + 8 > sr->length) return 0;
+    if (sr->pos + 8 > sr->limit) return 0;
     memcpy(out, sr->data + sr->pos, 8);
     if (sr->swap_endian) tvdb__swap8(out);
     sr->pos += 8;
@@ -1067,7 +1107,7 @@ static tvdb_status_t tvdb__sr_read_cstring(tvdb__sr_t *sr, tvdb_allocator_t *a,
     uint32_t len = 0;
     *out = NULL;
     if (!tvdb__sr_read_u32(sr, &len)) return TVDB_ERROR_INVALID_DATA;
-    if ((uint64_t)len > sr->length - sr->pos) return TVDB_ERROR_INVALID_DATA;
+    if ((uint64_t)len > sr->limit - sr->pos) return TVDB_ERROR_INVALID_DATA;
     if (len && memchr(sr->data + sr->pos, 0, len)) return TVDB_ERROR_INVALID_DATA;
     *out = tvdb__strndup(a, (const char *)(sr->data + sr->pos), len);
     if (!*out) return TVDB_ERROR_OUT_OF_MEMORY;
@@ -1434,7 +1474,7 @@ static int tvdb__metadata_push(tvdb_metadata_t *m, tvdb_meta_entry_t *e) {
 static tvdb_status_t tvdb__meta_string(tvdb__sr_t *sr, tvdb_allocator_t *a,
                                       char **out, size_t *length) {
     uint32_t n;
-    if (!tvdb__sr_read_u32(sr, &n) || n > sr->length - sr->pos ||
+    if (!tvdb__sr_read_u32(sr, &n) || n > sr->limit - sr->pos ||
         (uint64_t)n + 1 > SIZE_MAX) return TVDB_ERROR_INVALID_DATA;
     /* Names have no stored allocation length and must be C strings. */
     if (!length && memchr(sr->data + sr->pos, 0, n)) return TVDB_ERROR_INVALID_DATA;
@@ -1470,7 +1510,7 @@ static tvdb_status_t tvdb__read_meta(tvdb__sr_t *sr, tvdb_metadata_t *meta,
             int32_t size;
             st = TVDB_ERROR_INVALID_DATA;
             if (!tvdb__sr_read_i32(sr, &size) || size < 0 ||
-                (uint64_t)size > sr->length - sr->pos) goto fail;
+                (uint64_t)size > sr->limit - sr->pos) goto fail;
             tvdb_value_type_t type = TVDB_VALUE_NULL;
             if (!strcmp(entry.type_name,"bool")) type = TVDB_VALUE_BOOL;
             else if (!strcmp(entry.type_name,"float")) type = TVDB_VALUE_FLOAT;
@@ -1660,22 +1700,45 @@ static tvdb_status_t tvdb__parse_grid_type(const char *grid_type,
     layout->levels[0].log2dim    = 0;
     layout->num_levels = 1;
 
-    /* Parse dimensions (e.g. "5_4_3") */
-    while (*p && layout->num_levels < TVDB_MAX_TREE_DEPTH) {
+    /* Parse dimensions (e.g. "5_4_3"). Each token must be 1-2 digits in the
+       range 0..10, separated by single '_' and the string must end after the
+       last token; trailing junk is rejected (it used to parse as zero-dim
+       levels up to the depth cap). */
+    while (*p != '\0') {
+        if (layout->num_levels >= TVDB_MAX_TREE_DEPTH) {
+            tvdb__set_error(err, TVDB_ERROR_UNSUPPORTED_GRID_TYPE,
+                            "tree too deep (max 8 levels)");
+            return TVDB_ERROR_UNSUPPORTED_GRID_TYPE;
+        }
+        if (*p < '0' || *p > '9') {
+            tvdb__set_error(err, TVDB_ERROR_UNSUPPORTED_GRID_TYPE,
+                            "malformed token in grid type (expected digits)");
+            return TVDB_ERROR_UNSUPPORTED_GRID_TYPE;
+        }
         int dim = 0;
         while (*p >= '0' && *p <= '9') {
             /* Saturate instead of overflowing; anything > 10 is rejected. */
             if (dim <= 10) dim = dim * 10 + (*p - '0');
             p++;
         }
-        if (*p == '_') p++;
-
-        /* Reject log2dim >= 10 to prevent undefined behavior in
-           1 << (3 * log2dim). Standard OpenVDB uses 3, 4, 5. */
-        if (dim < 0 || dim > 10) {
+        if (dim > 10) {
             tvdb__set_error(err, TVDB_ERROR_UNSUPPORTED_GRID_TYPE,
                             "log2dim out of range (max 10)");
             return TVDB_ERROR_UNSUPPORTED_GRID_TYPE;
+        }
+        /* '_' separator required between tokens; a trailing '_' is junk. */
+        if (*p != '\0') {
+            if (*p != '_') {
+                tvdb__set_error(err, TVDB_ERROR_UNSUPPORTED_GRID_TYPE,
+                                "trailing junk in grid type");
+                return TVDB_ERROR_UNSUPPORTED_GRID_TYPE;
+            }
+            p++;
+            if (*p == '\0') {
+                tvdb__set_error(err, TVDB_ERROR_UNSUPPORTED_GRID_TYPE,
+                                "grid type ends with a separator");
+                return TVDB_ERROR_UNSUPPORTED_GRID_TYPE;
+            }
         }
 
         int level = layout->num_levels;
@@ -2135,7 +2198,7 @@ static tvdb_status_t tvdb__read_and_decompress(
         } else {
             /* Guard a corrupt/oversized compressed length against the bytes
                actually remaining in the stream, before allocating. */
-            if ((uint64_t)num_compressed > sr->length - sr->pos) {
+            if ((uint64_t)num_compressed > sr->limit - sr->pos) {
                 tvdb__set_error(err, TVDB_ERROR_INVALID_DATA,
                                 "Compressed size exceeds remaining data");
                 return TVDB_ERROR_INVALID_DATA;
@@ -2309,6 +2372,11 @@ static tvdb_status_t tvdb__read_mask_values(
     if (per_node_flag == TVDB_MASK_AND_NO_INACTIVE_VALS ||
         per_node_flag == TVDB_MASK_AND_ONE_INACTIVE_VAL ||
         per_node_flag == TVDB_MASK_AND_TWO_INACTIVE_VALS) {
+        if (!tvdb__mask_budget_ok(sr, value_mask->log2dim)) {
+            tvdb__set_error(err, TVDB_ERROR_INVALID_DATA,
+                            "selection mask exceeds remaining data");
+            return TVDB_ERROR_INVALID_DATA;
+        }
         if (!tvdb__nodemask_alloc(&selection_mask, value_mask->log2dim,
                                   alloc)) {
             tvdb__nodemask_destroy(&selection_mask);
@@ -2519,7 +2587,7 @@ static tvdb_status_t tvdb__read_root_topology(
        looping: each tile needs an origin, a value and an active byte, each
        child at least its origin. */
     {
-        uint64_t remaining = sr->length - sr->pos;
+        uint64_t remaining = sr->limit - sr->pos;
         uint64_t tile_bytes = 12u + (uint64_t)tvdb_value_type_size(vt) + 1u;
         uint64_t tiles_total = (uint64_t)root->num_tiles * tile_bytes;
         if (tiles_total > remaining ||
@@ -2635,6 +2703,11 @@ static tvdb_status_t tvdb__read_internal_topology(
     int32_t log2dim = tree->layout.levels[level].log2dim;
     tvdb_value_type_t vt = tree->layout.levels[level].value_type;
 
+    if (!tvdb__mask_budget_ok(sr, log2dim)) {
+        tvdb__set_error(err, TVDB_ERROR_INVALID_DATA,
+                        "internal node masks exceed remaining data");
+        return TVDB_ERROR_INVALID_DATA;
+    }
     /* Read child mask and value mask */
     if (!tvdb__nodemask_alloc(&inode->child_mask, log2dim, a) ||
         !tvdb__nodemask_alloc(&inode->value_mask, log2dim, a)) {
@@ -2752,6 +2825,11 @@ static tvdb_status_t tvdb__read_leaf_topology(
     tvdb_leaf_node_t *leaf = &node->u.leaf;
     int32_t log2dim = tree->layout.levels[level].log2dim;
 
+    if (!tvdb__mask_budget_ok(sr, log2dim)) {
+        tvdb__set_error(err, TVDB_ERROR_INVALID_DATA,
+                        "leaf mask exceeds remaining data");
+        return TVDB_ERROR_INVALID_DATA;
+    }
     if (!tvdb__nodemask_alloc(&leaf->value_mask, log2dim, tree->alloc)) {
         tvdb__set_error(err, TVDB_ERROR_OUT_OF_MEMORY, "OOM");
         return TVDB_ERROR_OUT_OF_MEMORY;
@@ -2943,7 +3021,7 @@ static tvdb_status_t tvdb__read_leaf_buffer(
 
         if (leaf->num_point_indices > 0) {
             if (leaf->num_point_indices > (uint64_t)(SIZE_MAX / sizeof(int32_t)) ||
-                leaf->num_point_indices > (sr->length - sr->pos) / sizeof(int32_t)) {
+                leaf->num_point_indices > (sr->limit - sr->pos) / sizeof(int32_t)) {
                 tvdb__set_error(err, TVDB_ERROR_INVALID_DATA,
                                 "PointIndex leaf index count too large");
                 return TVDB_ERROR_INVALID_DATA;
@@ -2970,7 +3048,7 @@ static tvdb_status_t tvdb__read_leaf_buffer(
         leaf->point_aux_data_size = (uint64_t)aux_bytes_i64;
         if (leaf->point_aux_data_size > 0) {
             if (leaf->point_aux_data_size > (uint64_t)SIZE_MAX ||
-                leaf->point_aux_data_size > sr->length - sr->pos) {
+                leaf->point_aux_data_size > sr->limit - sr->pos) {
                 tvdb__set_error(err, TVDB_ERROR_INVALID_DATA,
                                 "PointIndex leaf aux payload too large");
                 return TVDB_ERROR_INVALID_DATA;
@@ -3121,8 +3199,16 @@ static tvdb_status_t tvdb__read_grid(tvdb__sr_t *sr, tvdb_grid_t *grid,
                                      int header_only,
                                      tvdb_error_t *err) {
     tvdb__scratch_t scratch = { NULL, 0 };
+    /* Bound tree reads by the grid's end_byte_offset: an inflated descriptor
+       cannot force reads past the grid's declared data. */
+    uint64_t saved_limit = sr->limit;
+    if (grid->descriptor.end_byte_offset != 0 &&
+        grid->descriptor.end_byte_offset <= sr->length) {
+        sr->limit = grid->descriptor.end_byte_offset;
+    }
     tvdb_status_t st = tvdb__read_grid_inner(sr, grid, header, &scratch, alloc,
                                              header_only, err);
+    sr->limit = saved_limit;
     if (scratch.data) tvdb__free(alloc, scratch.data, scratch.size);
     return st;
 }
@@ -3165,7 +3251,13 @@ static tvdb_status_t tvdb__read_grid_inner(tvdb__sr_t *sr, tvdb_grid_t *grid,
 
     if (header_only) return TVDB_OK;
 
-    /* Check for grid instances */
+    /* Check for grid instances. tinyvdb deliberately does not resolve an
+       instance grid to its parent: the grid owns its tree (no shared/ref-counted
+       tree), and silently deep-copying the parent's tree here would duplicate
+       unbounded buffers in every file that declares an instance. The instance
+       grid carries its own metadata, transform and descriptor
+       (instance_parent_name) and NO tree: consumers must not open its voxel
+       data. Round-trips through the writer preserve the instance entry. */
     if (grid->descriptor.instance_parent_name &&
         grid->descriptor.instance_parent_name[0] != '\0') {
         /* Instance grid — skip tree data */
@@ -3288,6 +3380,11 @@ static tvdb_status_t tvdb__read_header(tvdb__sr_t *sr, tvdb_header_t *header,
     if (header->file_version < TVDB_FILE_VERSION_SELECTIVE_COMPRESSION) {
         tvdb__set_error(err, TVDB_ERROR_UNSUPPORTED_VERSION,
                         "VDB file version < 220 not supported");
+        return TVDB_ERROR_UNSUPPORTED_VERSION;
+    }
+    if (header->file_version > TVDB_FILE_VERSION_HALF_GRID) {
+        tvdb__set_error(err, TVDB_ERROR_UNSUPPORTED_VERSION,
+                        "VDB file version > 225 not supported");
         return TVDB_ERROR_UNSUPPORTED_VERSION;
     }
 
@@ -3429,9 +3526,12 @@ static tvdb_status_t tvdb__file_parse(tvdb_file_t *file, tvdb_error_t *err) {
                                             &file->grids[i].descriptor,
                                             &file->alloc, err);
             if (st != TVDB_OK) goto fail;
-            /* Validate grid offsets */
+            /* Validate grid offsets: tinyvdb writes grid == block < end,
+               and OpenVDB's header guarantees grid <= block <= end. */
             tvdb_grid_descriptor_t *gd = &file->grids[i].descriptor;
-            if (gd->grid_byte_offset > gd->end_byte_offset ||
+            if (gd->grid_byte_offset > gd->block_byte_offset ||
+                gd->block_byte_offset > gd->end_byte_offset ||
+                gd->grid_byte_offset > gd->end_byte_offset ||
                 gd->end_byte_offset > file->file_data.data_len ||
                 !tvdb__sr_seek_set(&sr, gd->end_byte_offset)) {
                 tvdb__set_error(err, TVDB_ERROR_INVALID_DATA,
@@ -4339,19 +4439,49 @@ static tvdb_status_t tvdb__write_node_topology(
 /*  Write tree buffers                                                        */
 /* ========================================================================== */
 
+/* Voxel span of `level` .. last: product of dims of the levels from `lv`
+   on. The root sits at level 0, so span(0) is the whole tree. Returns -1
+   if the span does not fit in int64 (layouts are validated at parse time
+   to log2dim <= 10 and depth <= 8, so this is a defensive guard). */
+static int64_t tvdb__level_span(const tvdb_grid_layout_t *layout, int lv) {
+    int64_t span = 1;
+    for (int i = lv; i < layout->num_levels; ++i) {
+        int L = layout->levels[i].log2dim;
+        if (L < 0 || span > (INT64_MAX >> L)) return -1;
+        span <<= L;
+    }
+    return span;
+}
+
+/* Decode the (sx, sy, sz) slot coordinates packed by
+   slot = (sx << 2L) | (sy << L) | sz (L = parent log2dim). */
+static void tvdb__slot_coords(int32_t slot, int32_t log2dim, int32_t out[3]) {
+    int32_t L = log2dim;
+    int32_t mask = (1 << L) - 1;
+    out[0] = (slot >> (2 * L)) & mask;
+    out[1] = (slot >> L) & mask;
+    out[2] = slot & mask;
+}
+
 static tvdb_status_t tvdb__write_node_buffer(
     const tvdb_tree_t *tree, tvdb__sw_t *sw, size_t node_idx, int level,
+    const int32_t node_origin[3],
     tvdb_value_t background, uint32_t compression_flags,
     int half_precision, tvdb_error_t *err);
 
 static tvdb_status_t tvdb__write_root_buffer(
     const tvdb_tree_t *tree, tvdb__sw_t *sw, size_t node_idx, int level,
+    const int32_t node_origin[3],
     tvdb_value_t background, uint32_t compression_flags,
     int half_precision, tvdb_error_t *err) {
+    (void)node_origin; /* the root itself has no serialized origin */
     const tvdb_root_node_t *root = &tree->nodes[node_idx].u.root;
     for (uint32_t i = 0; i < root->num_children; i++) {
+        /* Root children carry explicit origins (x, y, z) in the file and in
+           the in-memory tree (root->child_origins); thread them down. */
+        const int32_t *child_origin = root->child_origins + (size_t)i * 3;
         tvdb_status_t st = tvdb__write_node_buffer(
-            tree, sw, root->child_indices[i], level + 1,
+            tree, sw, root->child_indices[i], level + 1, child_origin,
             background, compression_flags, half_precision, err);
         if (st != TVDB_OK) return st;
     }
@@ -4360,14 +4490,39 @@ static tvdb_status_t tvdb__write_root_buffer(
 
 static tvdb_status_t tvdb__write_internal_buffer(
     const tvdb_tree_t *tree, tvdb__sw_t *sw, size_t node_idx, int level,
+    const int32_t node_origin[3],
     tvdb_value_t background, uint32_t compression_flags,
     int half_precision, tvdb_error_t *err) {
     const tvdb_internal_node_t *inode = &tree->nodes[node_idx].u.internal;
+    int32_t L = tree->layout.levels[level].log2dim;
+    int64_t child_span64 = tvdb__level_span(&tree->layout, level + 1);
+    if (child_span64 <= 0) {
+        tvdb__set_error(err, TVDB_ERROR_INVALID_DATA, "invalid tree layout span");
+        return TVDB_ERROR_INVALID_DATA;
+    }
+    int64_t child_span = child_span64;
     size_t child_n = 0;
     for (int32_t i = 0; i < inode->child_mask.bitsize; i++) {
         if (tvdb__nodemask_is_on(&inode->child_mask, i)) {
+            /* Origin is implicit in the child-mask slot (OpenVDB packing
+               slot = (sx << 2L) | (sy << L) | sz); decode it so bool-leaf
+               buffers emit the true origin rather than {0,0,0}. */
+            int32_t coord[3];
+            tvdb__slot_coords(i, L, coord);
+            int64_t co0 = (int64_t)node_origin[0] + coord[0] * child_span;
+            int64_t co1 = (int64_t)node_origin[1] + coord[1] * child_span;
+            int64_t co2 = (int64_t)node_origin[2] + coord[2] * child_span;
+            if (co0 < INT32_MIN || co0 > INT32_MAX ||
+                co1 < INT32_MIN || co1 > INT32_MAX ||
+                co2 < INT32_MIN || co2 > INT32_MAX) {
+                tvdb__set_error(err, TVDB_ERROR_INVALID_DATA,
+                                "internal node child origin out of range");
+                return TVDB_ERROR_INVALID_DATA;
+            }
+            int32_t child_origin[3] = { (int32_t)co0, (int32_t)co1, (int32_t)co2 };
             tvdb_status_t st = tvdb__write_node_buffer(
                 tree, sw, inode->child_indices[child_n], level + 1,
+                child_origin,
                 background, compression_flags, half_precision, err);
             if (st != TVDB_OK) return st;
             child_n++;
@@ -4378,6 +4533,7 @@ static tvdb_status_t tvdb__write_internal_buffer(
 
 static tvdb_status_t tvdb__write_leaf_buffer(
     const tvdb_tree_t *tree, tvdb__sw_t *sw, size_t node_idx, int level,
+    const int32_t node_origin[3],
     tvdb_value_t background, uint32_t compression_flags,
     int half_precision, tvdb_error_t *err) {
     const tvdb_leaf_node_t *leaf = &tree->nodes[node_idx].u.leaf;
@@ -4396,15 +4552,13 @@ static tvdb_status_t tvdb__write_leaf_buffer(
     /* BOOL leaves: OpenVDB's LeafNode<bool>::writeBuffers writes
        value_mask + mOrigin (12 bytes) + bit-packed data buffer.
        The value mask is written above; emit the origin and the packed
-       data here. The origin is recoverable from the tree node's origin
-       field; if not populated, write zeros (round-trip through tinyvdb
-       still works because we recompute coordinates from tree topology). */
+       data here. The origin is threaded down from the tree topology:
+       root children carry explicit origins, internal children decode from
+       their child-mask slot, and this leaf is at the requested origin. */
     if (vt == TVDB_VALUE_BOOL) {
-        const tvdb_tree_node_t *node = &tree->nodes[node_idx];
-        int32_t origin[3] = { node->origin[0], node->origin[1], node->origin[2] };
-        tvdb__sw_write_i32(sw, origin[0]);
-        tvdb__sw_write_i32(sw, origin[1]);
-        tvdb__sw_write_i32(sw, origin[2]);
+        tvdb__sw_write_i32(sw, node_origin[0]);
+        tvdb__sw_write_i32(sw, node_origin[1]);
+        tvdb__sw_write_i32(sw, node_origin[2]);
         if (tree->is_mask_grid) return TVDB_OK; /* the mask is the buffer */
         size_t packed_bytes = (num_values + 7) / 8;
         uint8_t *packed = (uint8_t *)tvdb__alloc(sw->alloc, packed_bytes);
@@ -4453,20 +4607,24 @@ static tvdb_status_t tvdb__write_leaf_buffer(
 
 static tvdb_status_t tvdb__write_node_buffer(
     const tvdb_tree_t *tree, tvdb__sw_t *sw, size_t node_idx, int level,
+    const int32_t node_origin[3],
     tvdb_value_t background, uint32_t compression_flags,
     int half_precision, tvdb_error_t *err) {
     tvdb_node_type_t nt = tree->nodes[node_idx].type;
     switch (nt) {
         case TVDB_NODE_ROOT:
             return tvdb__write_root_buffer(tree, sw, node_idx, level,
+                                           node_origin,
                                            background, compression_flags,
                                            half_precision, err);
         case TVDB_NODE_INTERNAL:
             return tvdb__write_internal_buffer(tree, sw, node_idx, level,
+                                               node_origin,
                                                background, compression_flags,
                                                half_precision, err);
         case TVDB_NODE_LEAF:
             return tvdb__write_leaf_buffer(tree, sw, node_idx, level,
+                                           node_origin,
                                            background, compression_flags,
                                            half_precision, err);
         default:
@@ -4706,8 +4864,10 @@ static tvdb_status_t tvdb__write_grid(
     if (st != TVDB_OK) return st;
 
     /* Write buffers */
+    const int32_t zero_origin[3] = { 0, 0, 0 };
     st = tvdb__write_node_buffer(
-        &grid->tree, sw, 0, 0, background, compression_flags, half, err);
+        &grid->tree, sw, 0, 0, zero_origin, background, compression_flags,
+        half, err);
     return st;
 }
 
