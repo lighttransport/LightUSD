@@ -240,6 +240,17 @@ python3 examples/lusdview/render-motion.py \
   helices and strands) need a new scene build for each pose, as do poses far
   outside the first one; raster views and the other ray tracers still show the
   pose of the load time; not in MSVC builds.
+- **Streamlines and other curves with values (`--cuda --curve-color-by PRIMVAR`)**:
+  colours Points and round BasisCurves by a primvar (`speed` or `primvars:speed`; a
+  number or a vector's length, per point, curve or prim) through a colormap at the
+  hit (`--curve-range MIN,MAX`, `--curve-colormap viridis|plasma|turbo|coolwarm|gray`).
+  `--curve-clip MIN,MAX` shows only the parts within a range of `--curve-clip-by`,
+  another primvar if need be: colour by speed, clip by time. `--curve-trail LENGTH`
+  shows the last stretch up to the time code. Curves are cut where the value crosses
+  the limit, with round ends. All of this is also under View > Curve values, and takes
+  effect in the next frame without a new tree. Curves with values are traced as with
+  `--moving-curves`, whether they move or not. NaN is grey, and hidden by a clip.
+  Limits: values are those of the load time; values per point need linear curves.
 - Gaussian splat point carriers use analytic ellipses on Vulkan ray query and
   CUDA/HIP. Their BVH metadata is chunked; when point records exceed
   the configured GPU budget, one point/BVH chunk is uploaded and traced at a

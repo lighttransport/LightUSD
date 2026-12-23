@@ -1444,6 +1444,13 @@ struct DrawLightCPU {
 // authored normals) needs a new scene build.
 enum class CarrierMotion : uint8_t { None, Round, Rebuild };
 
+// --curve-color-by, --curve-clip-by: a value per element, per curve or for the
+// whole carrier (empty: it has none).
+struct CurveScalars {
+  std::vector<float> color, clip;
+  bool still{false};  // nothing moves: the carrier is in the tree only for these
+};
+
 struct DrawPointsCPU {
   std::string name;
   std::string absPath;
@@ -1457,6 +1464,7 @@ struct DrawPointsCPU {
   // normals/major_axes are optional and parallel to points.
   bool gaussian{false};
   CarrierMotion motion{CarrierMotion::None};
+  CurveScalars scalars;
   size_t firstElement{0};  // of the prim's arrays (large prims are split)
   bool previewAlbedo{false};  // Converted previews bake color, not scene lighting.
   std::vector<float> ellipseRadii;
@@ -1486,6 +1494,7 @@ struct DrawPointsCPU {
 
 struct DrawCurvesCPU {
   CarrierMotion motion{CarrierMotion::None};
+  CurveScalars scalars;
   bool linearPoints{false};        // linear and open: `points` is the authored attribute
   uint32_t tessellationSegments{0};
   std::string name;

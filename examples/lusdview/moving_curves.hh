@@ -47,6 +47,34 @@ struct MovingCurveLayout {
   bool empty() const { return segmentCount == 0; }
 };
 
+// How the scalars of the curves show (CurveScalars). Only launch parameters: a
+// change takes effect in the next frame, with the same trees.
+struct CurveDisplay {
+  int colormap{0};
+  bool haveRange{false};  // else the range of the data
+  float range[2]{0.0f, 1.0f};
+  bool clip{false};  // show what lies within clipRange
+  float clipRange[2]{0.0f, 1.0f};
+  float trail{0.0f};  // > 0: show values from (time code - trail) to the time code
+  bool operator==(const CurveDisplay& o) const {
+    return colormap == o.colormap && haveRange == o.haveRange && range[0] == o.range[0] &&
+           range[1] == o.range[1] && clip == o.clip && clipRange[0] == o.clipRange[0] &&
+           clipRange[1] == o.clipRange[1] && trail == o.trail;
+  }
+};
+constexpr int kCurveColormaps = 5;
+extern const char* const kCurveColormapNames[kCurveColormaps];
+constexpr int kCurveColormapSize = 256;
+// Linear rgb and a padding float for each entry.
+void FillCurveColormap(int colormap, float* rgbx);
+
+// One value per packed point; empty when no carrier has any. NaN: no data
+// (grey, and hidden by a clip). Infinity: the carrier has no values at all and
+// keeps its colour, unclipped. range: of the finite values.
+void PackCurveScalars(const DrawScene& scene, const MovingCurveLayout& layout, bool clip,
+                      std::vector<float>* values, float range[2]);
+
+// Whether anything moves (still carriers do not).
 bool SceneHasMovingCurves(const DrawScene& scene);
 
 // Packs world positions and radii (4 floats per point, layout.pointCount points)

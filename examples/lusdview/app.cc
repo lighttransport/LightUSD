@@ -5421,6 +5421,19 @@ void App::poseDrawForCuda(double time) {
     UpdateCoreMovingCarriers(animatedStage(), &draw_, time, loadOpts_.allowParentRelativePaths);
 }
 
+void App::syncCurveDisplay() {
+  Gui::CurveData& data = gui_.curveData();
+  for (int k = 0; k < 2; ++k) {
+    const float* range = cudaTracer_.curveRange(k == 1);
+    data.has[k] = range != nullptr;
+    if (range) std::copy(range, range + 2, data.range[k]);
+  }
+  if (cudaTracer_.curveDisplay() == data.display) return;
+  if (cudaTraceFuture_.valid()) cudaTraceFuture_.wait();  // it reads the settings
+  cudaTracer_.setCurveDisplay(data.display);
+  cudaPathAccum_.invalidate();
+}
+
 bool App::reposeCudaScene(double time, std::string* err) {
   static const bool kNoCudaRefit = std::getenv("LUSDVIEW_NO_CUDA_BVH_REFIT") != nullptr;
   const auto started = std::chrono::steady_clock::now();
@@ -6613,6 +6626,7 @@ bool App::renderCudaViewport() {
   std::vector<uint8_t> rgba;
   std::vector<float> linear;
   std::string cerr;
+  syncCurveDisplay();
   ExternalPathAccumulation& accum = cudaPathAccum_;
   bool sameAccum = accum.valid && accum.width == w && accum.height == h &&
       accum.renderMode == rmode && accum.focusDistance == cameraLens_.focusDistance &&
@@ -9512,6 +9526,7 @@ int App::run(const std::string& initialFile, int maxFrames,
       std::vector<float> motionAccum;
       uint32_t totalPathSamples = 0;
       bool traced = true;
+      syncCurveDisplay();
       for (uint32_t sampleIndex = 0; sampleIndex < cudaMotionSamples;
            ++sampleIndex) {
         const double sampleTime = cudaMotion.sampleTime(sampleIndex);

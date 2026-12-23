@@ -5564,7 +5564,7 @@ bool UpdateCoreMovingCarriers(const lightusd_stage* stage, DrawScene* draw,
   PosePoints points;
   std::vector<float> widths;
   for (DrawPointsCPU& p : draw->points) {
-    if (p.motion == CarrierMotion::None) continue;
+    if (p.motion == CarrierMotion::None || p.scalars.still) continue;
     const lightusd_prim prim = lightusd_stage_prim_at_path(stage, p.absPath.c_str());
     if (!lightusd_prim_is_valid(prim)) continue;
     if (read != p.absPath) {
@@ -5586,7 +5586,7 @@ bool UpdateCoreMovingCarriers(const lightusd_stage* stage, DrawScene* draw,
     changed = true;
   }
   for (DrawCurvesCPU& c : draw->curves) {
-    if (c.motion == CarrierMotion::None) continue;
+    if (c.motion == CarrierMotion::None || c.scalars.still) continue;
     const lightusd_prim prim = lightusd_stage_prim_at_path(stage, c.absPath.c_str());
     if (!lightusd_prim_is_valid(prim)) continue;
     // Other sizes (single-point strands were dropped, widths per strand are
@@ -8582,6 +8582,45 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     return rec.animated_world || lightusd_attr_timesample_count(prim, "points") > 1 ||
            lightusd_attr_timesample_count(prim, "widths") > 1;
   };
+  // The values of a carrier's scalar primvar; vectors give their length.
+  auto readScalars = [&](const std::string& path, const std::string& name, std::vector<float>* out) {
+    if (name.empty()) return;
+    const std::string property = name.find(':') == std::string::npos ? "primvars:" + name : name;
+    const lightusd_prim prim = lightusd_stage_prim_at_path(stage_owner.get(), path.c_str());
+    lightusd::api::Value value;
+    lightusd_value_view view{};
+    if (lightusd_attr_eval_ex(stage_owner.get(), prim, property.c_str(), time, 1, 0, value.put()) != LIGHTUSD_OK ||
+        lightusd_value_get_view(value.get(), &view) != LIGHTUSD_OK || !view.data || view.is_block)
+      return;  // it has none
+    const bool dbl = view.storage == LIGHTUSD_COMP_FLOAT64, flt = view.storage == LIGHTUSD_COMP_FLOAT32,
+               i32 = view.storage == LIGHTUSD_COMP_INT32;
+    const size_t comps = std::max<size_t>(view.components, 1);
+    if (!dbl && !flt && !i32) {
+      draw->skipped.push_back("'" + path + "': " + property + " is not float, double or int");
+      return;
+    }
+    const auto* bytes = static_cast<const unsigned char*>(view.data);
+    out->resize(view.nbytes / (dbl ? 8 : 4) / comps);
+    for (size_t i = 0; i < out->size(); ++i) {
+      double sum = 0.0, v = 0.0;
+      for (size_t c = 0; c < comps; ++c) {
+        const size_t at = i * comps + c;
+        if (dbl) {
+          std::memcpy(&v, bytes + at * 8, 8);
+        } else if (flt) {
+          float f;
+          std::memcpy(&f, bytes + at * 4, 4);
+          v = f;
+        } else {
+          int32_t n;
+          std::memcpy(&n, bytes + at * 4, 4);
+          v = n;
+        }
+        sum += v * v;
+      }
+      (*out)[i] = static_cast<float>(comps == 1 ? v : std::sqrt(sum));
+    }
+  };
   auto addCarrierBounds = [&](const double world[16],
                               const std::vector<float>& points,
                               const std::vector<float>& widths,
@@ -8981,6 +9020,14 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
                                  : size_t(64) * 1024;
     const int materialId = resolveMaterialPath(
         rec.material_path, std::string(), std::string());
+    CurveScalars pointScalars;
+    if (opts.movingCurves) {
+      readScalars(rec.path, opts.curveColorBy, &pointScalars.color);
+      readScalars(rec.path, opts.curveClipBy, &pointScalars.clip);
+      for (const std::vector<float>* s : {&pointScalars.color, &pointScalars.clip})
+        if (s->size() > 1 && s->size() != n)
+          draw->skipped.push_back("Points '" + rec.path + "': the scalar does not have one value per point");
+    }
     size_t emitted = 0;
     for (size_t first = 0; first < n; first += chunkSize) {
       const size_t last = std::min(n, first + chunkSize);
@@ -9025,7 +9072,22 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
       addCarrierBounds(rec.world, dp.points, dp.widths, dp.aabbMin,
                        dp.aabbMax);
       dp.firstElement = first;
-      if (opts.movingCurves && carrierMoves(rec)) dp.motion = CarrierMotion::Round;
+      if (opts.movingCurves) {
+        const auto part = [&](const std::vector<float>& all, std::vector<float>* to) {
+          if (all.size() == n)
+            to->assign(all.begin() + static_cast<std::ptrdiff_t>(first), all.begin() + static_cast<std::ptrdiff_t>(last));
+          else if (all.size() == 1)
+            *to = all;
+        };
+        part(pointScalars.color, &dp.scalars.color);
+        part(pointScalars.clip, &dp.scalars.clip);
+        dp.scalars.still = !carrierMoves(rec);
+        if (!dp.scalars.still || !dp.scalars.color.empty() || !dp.scalars.clip.empty())
+          dp.motion = CarrierMotion::Round;
+        // The colormap takes the place of a bound material; unbound Points shade as
+        // with displayColor.
+        if (!dp.scalars.color.empty() && dp.materialId != 0) dp.materialId = displayColorMaterial();
+      }
       emitted += last - first;
       draw->points.push_back(std::move(dp));
       publishAvailableNonMeshes();
@@ -9236,6 +9298,8 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
         dc.ctrlNormalsInterp = curveInfo.normals_interpolation;
       }
     }
+    const std::vector<uint32_t> authoredCounts =
+        opts.curveColorBy.empty() && opts.curveClipBy.empty() ? std::vector<uint32_t>() : controlCounts;
     dc.vertexCounts = haveTessellation ? std::move(tessellatedCounts)
                                        : std::move(controlCounts);
     dc.points = haveTessellation ? std::move(tessellatedPoints)
@@ -9319,9 +9383,41 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     for (int e = 0; e < 16; ++e) dc.world[e] = float(rec.world[e]);  // as points
     addCarrierBounds(rec.world, dc.points, dc.widths, dc.aabbMin, dc.aabbMax);
     // (A strand subset has no counterpart in the arrays of another time.)
-    if (opts.movingCurves && dc.tessellationSegments && carrierMoves(rec)) {
-      dc.motion = lightusd_prim_has_property(publicPrim, "normals") ? CarrierMotion::Rebuild
-                                                                   : CarrierMotion::Round;
+    if (opts.movingCurves && dc.tessellationSegments) {
+      const bool flat = lightusd_prim_has_property(publicPrim, "normals");
+      // A value per point is kept for linear strands only: others were tessellated.
+      const auto read = [&](const std::string& name, std::vector<float>* to) {
+        std::vector<float> all;
+        readScalars(rec.path, name, &all);
+        const size_t strands = authoredCounts.size();
+        size_t points = 0;
+        for (uint32_t c : authoredCounts) points += c;
+        const bool perPoint = all.size() == points && dc.linearPoints, perStrand = all.size() == strands;
+        if (all.size() == 1) {
+          *to = all;
+        } else if (perPoint || perStrand) {
+          size_t at = 0;  // strands of a single point may have been dropped
+          const bool dropped = dc.vertexCounts.size() != strands;
+          for (size_t k = 0; k < strands; at += authoredCounts[k++]) {
+            if (dropped && authoredCounts[k] < 2) continue;
+            if (!perPoint) { to->push_back(all[k]); continue; }
+            const auto from = all.begin() + static_cast<std::ptrdiff_t>(at);
+            to->insert(to->end(), from, from + static_cast<std::ptrdiff_t>(authoredCounts[k]));
+          }
+          if (to->size() != (perPoint ? dc.points.size() / 3 : dc.vertexCounts.size())) to->clear();
+        }
+        if (!all.empty() && to->empty())
+          draw->skipped.push_back("Curves '" + rec.path + "': " + name +
+                                  " needs one value per curve, or one per point of linear curves");
+      };
+      if (!flat) {
+        read(opts.curveColorBy, &dc.scalars.color);
+        read(opts.curveClipBy, &dc.scalars.clip);
+      }
+      dc.scalars.still = !carrierMoves(rec);
+      if (!dc.scalars.still) dc.motion = flat ? CarrierMotion::Rebuild : CarrierMotion::Round;
+      else if (!dc.scalars.color.empty() || !dc.scalars.clip.empty()) dc.motion = CarrierMotion::Round;
+      if (!dc.scalars.color.empty()) dc.materialId = displayColorMaterial();
     }
     draw->curves.push_back(std::move(dc));
     publishAvailableNonMeshes();

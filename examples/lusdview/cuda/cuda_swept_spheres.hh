@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "moving_curves.hh"
 
@@ -21,8 +22,11 @@ class CudaSweptSpheres {
 
   // All calls need the tracer's context to be current.
   // cuDevice: a CUdevice; triOffset, instance: those of the hits.
-  bool create(const MovingCurveLayout& layout, int cuDevice, int triOffset, int instance,
-              std::string* err);
+  // clipValues: PackCurveScalars, or empty.
+  bool create(const MovingCurveLayout& layout, const std::vector<float>& clipValues, int cuDevice,
+              int triOffset, int instance, std::string* err);
+  // Shows only the parts of the curves with values in [lo, hi], from the next trace on.
+  void setClip(bool on, float lo, float hi);
   // Takes the pose: 4 floats per point, on the device and in host memory. Refits
   // the tree, or builds it once the points have drifted apart. Waits for it.
   bool pose(uint64_t devicePoints, const float* points, std::string* err);

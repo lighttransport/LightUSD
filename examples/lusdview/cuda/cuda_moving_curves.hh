@@ -31,6 +31,10 @@ class CudaMovingCurves {
   void destroy();         // the scene's buffers
   void releaseProgram();  // before the context goes away
 
+  // Rays see only the parts of the curves whose value (4 bytes per point, on the
+  // device) lies in [lo, hi]. values 0: everything.
+  void setClip(uint64_t values, float lo, float hi);
+
   bool active() const;
   size_t deviceBytes() const;
   // The kernel globals luCv (cv_view) and luCvSegs.

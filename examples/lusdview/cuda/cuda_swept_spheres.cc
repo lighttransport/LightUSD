@@ -92,7 +92,7 @@ struct Buffer {
   CUdeviceptr cuda{0};
 };
 
-struct Push { uint32_t w, h; int32_t triOffset, inst; uint32_t shadows; };
+struct Push { uint32_t w, h; int32_t triOffset, inst; uint32_t shadows, clip; float lo, hi; };
 
 }  // namespace
 
@@ -119,7 +119,7 @@ struct CudaSweptSpheres::Impl {
   uint32_t points{0}, segments{0};
   Push push{};
   uint32_t lights{0};
-  Buffer pts, first, instances, rays, hits, blasMemory, tlasMemory, scratch;
+  Buffer pts, first, clip, instances, rays, hits, blasMemory, tlasMemory, scratch;
   VkAccelerationStructureKHR blas{VK_NULL_HANDLE}, tlas{VK_NULL_HANDLE};
   VkDeviceAddress blasAddress{0};
   uint32_t scratchAlign{256};
@@ -236,15 +236,15 @@ struct CudaSweptSpheres::Impl {
   }
 
   bool program() {
-    VkDescriptorSetLayoutBinding b[5] = {};
-    for (uint32_t i = 0; i < 5; ++i)
+    VkDescriptorSetLayoutBinding b[6] = {};
+    for (uint32_t i = 0; i < 6; ++i)
       b[i] = {i, i ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1,
               VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 5;
+    li.bindingCount = 6;
     li.pBindings = b;
     VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1},
-                                     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4}};
+                                     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 1, 2, sizes};
     if (!vk(vkCreateDescriptorSetLayout(device, &li, nullptr, &setLayout), "set layout") ||
         !vk(vkCreateDescriptorPool(device, &pi, nullptr, &descriptors), "descriptor pool"))
@@ -405,7 +405,7 @@ struct CudaSweptSpheres::Impl {
     return vk(vkCreateAccelerationStructureKHR(device, &ci, nullptr, as), "acceleration structure");
   }
 
-  bool scene(const MovingCurveLayout& l) {
+  bool scene(const MovingCurveLayout& l, const std::vector<float>& clipValues) {
     points = l.pointCount;
     segments = l.segmentCount;
     std::vector<uint32_t> index;
@@ -418,6 +418,9 @@ struct CudaSweptSpheres::Impl {
     if (!make(&pts, VkDeviceSize(points) * 16, input, true) ||
         !make(&first, VkDeviceSize(segments) * 4, input, true) ||
         !cu(cuMemcpyHtoD(first.cuda, index.data(), index.size() * 4), "segment upload") ||
+        !make(&clip, std::max<VkDeviceSize>(VkDeviceSize(clipValues.size()) * 4, 16), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true) ||
+        (!clipValues.empty() &&
+         !cu(cuMemcpyHtoD(clip.cuda, clipValues.data(), clipValues.size() * 4), "clip value upload")) ||
         !make(&instances, sizeof(VkAccelerationStructureInstanceKHR), input, false, true))
       return false;
     Build bottom, top;
@@ -487,10 +490,11 @@ struct CudaSweptSpheres::Impl {
 
   void bind() {
     VkWriteDescriptorSetAccelerationStructureKHR as{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR, nullptr, 1, &tlas};
-    const VkDescriptorBufferInfo b[4] = {{rays.buffer, 0, VK_WHOLE_SIZE}, {hits.buffer, 0, VK_WHOLE_SIZE},
-                                         {pts.buffer, 0, VK_WHOLE_SIZE}, {first.buffer, 0, VK_WHOLE_SIZE}};
-    VkWriteDescriptorSet w[5] = {};
-    for (uint32_t i = 0; i < 5; ++i) {
+    const VkDescriptorBufferInfo b[5] = {{rays.buffer, 0, VK_WHOLE_SIZE}, {hits.buffer, 0, VK_WHOLE_SIZE},
+                                         {pts.buffer, 0, VK_WHOLE_SIZE}, {first.buffer, 0, VK_WHOLE_SIZE},
+                                         {clip.buffer, 0, VK_WHOLE_SIZE}};
+    VkWriteDescriptorSet w[6] = {};
+    for (uint32_t i = 0; i < 6; ++i) {
       w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
       w[i].pNext = i ? nullptr : &as;
       w[i].dstSet = set;
@@ -499,7 +503,7 @@ struct CudaSweptSpheres::Impl {
       w[i].descriptorType = i ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
       w[i].pBufferInfo = i ? &b[i - 1] : nullptr;
     }
-    vkUpdateDescriptorSets(device, 5, w, 0, nullptr);
+    vkUpdateDescriptorSets(device, 6, w, 0, nullptr);
     bound = true;
   }
 
@@ -510,7 +514,7 @@ struct CudaSweptSpheres::Impl {
     if (blas) vkDestroyAccelerationStructureKHR(device, blas, nullptr);
     if (tlas) vkDestroyAccelerationStructureKHR(device, tlas, nullptr);
     blas = tlas = VK_NULL_HANDLE;
-    for (Buffer* b : {&pts, &first, &instances, &rays, &hits, &blasMemory, &tlasMemory, &scratch}) release(b);
+    for (Buffer* b : {&pts, &first, &clip, &instances, &rays, &hits, &blasMemory, &tlasMemory, &scratch}) release(b);
   }
 
   void close_() {
@@ -536,15 +540,21 @@ struct CudaSweptSpheres::Impl {
 CudaSweptSpheres::CudaSweptSpheres() : impl_(new Impl()) {}
 CudaSweptSpheres::~CudaSweptSpheres() = default;  // the owner releases while its context lives
 
-bool CudaSweptSpheres::create(const MovingCurveLayout& layout, int cuDevice, int triOffset, int instance,
-                              std::string* err) {
+bool CudaSweptSpheres::create(const MovingCurveLayout& layout, const std::vector<float>& clipValues, int cuDevice,
+                              int triOffset, int instance, std::string* err) {
   Impl& m = *impl_;
   m.freeScene();
-  m.push = {0, 0, triOffset, instance};
-  if (m.open(cuDevice) && m.scene(layout)) return true;
+  m.push = {0, 0, triOffset, instance, 0, 0, 0.0f, 0.0f};
+  if (m.open(cuDevice) && m.scene(layout, clipValues)) return true;
   if (m.unavailable) m.close_(); else m.freeScene();
   if (err) *err = m.error;
   return false;
+}
+
+void CudaSweptSpheres::setClip(bool on, float lo, float hi) {
+  impl_->push.clip = on ? 1u : 0u;
+  impl_->push.lo = lo;
+  impl_->push.hi = hi;
 }
 
 bool CudaSweptSpheres::pose(uint64_t devicePoints, const float* points, std::string* err) {
@@ -602,7 +612,7 @@ bool CudaSweptSpheres::trace(bool shadows, std::string* err) {
 bool CudaSweptSpheres::active() const { return impl_->ready; }
 size_t CudaSweptSpheres::deviceBytes() const {
   const Impl& m = *impl_;
-  return size_t(m.pts.size + m.first.size + m.rays.size + m.hits.size + m.blasMemory.size + m.tlasMemory.size +
+  return size_t(m.pts.size + m.first.size + m.clip.size + m.rays.size + m.hits.size + m.blasMemory.size + m.tlasMemory.size +
                 m.scratch.size);
 }
 void CudaSweptSpheres::destroy() { impl_->freeScene(); }
@@ -616,7 +626,8 @@ namespace lusdview {
 struct CudaSweptSpheres::Impl {};
 CudaSweptSpheres::CudaSweptSpheres() = default;
 CudaSweptSpheres::~CudaSweptSpheres() = default;
-bool CudaSweptSpheres::create(const MovingCurveLayout&, int, int, int, std::string* err) {
+void CudaSweptSpheres::setClip(bool, float, float) {}
+bool CudaSweptSpheres::create(const MovingCurveLayout&, const std::vector<float>&, int, int, int, std::string* err) {
   if (err) *err = "not in this build";
   return false;
 }

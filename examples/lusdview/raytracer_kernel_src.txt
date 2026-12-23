@@ -1369,9 +1369,31 @@ __device__ __noinline__ F3 luRibbonNormal(LU_DEV const unsigned* W, unsigned seg
 // moving curves; the tree inside it is LightRT's (lightrt_c_cuda_curves_*.h),
 // rebuilt on the device for every pose. Segment k is proxy triangle k.
 #define LRT_CUDA_CURVE_SPHERES
+#if defined(LU_CURVE_SCALARS)
+#define LRT_CUDA_CURVE_CLIP
+#endif
 #include "lightrt_c_cuda_curves_trace.h"
 __device__ cv_view luCv;
 __device__ const unsigned* luCvSegs;  // segment -> its first point
+#if defined(LU_CURVE_SCALARS)
+// --curve-color-by: a value per point, looked up in a colormap at the hit.
+struct LuCurveColor { const float* values; const float4* map; float lo,scale; int first,count; };
+__device__ LuCurveColor luCurveColors;  // first, count: the curves' triangles
+__device__ __noinline__ F3 luCurveColor(int tri, float u, F3 c){
+  const unsigned seg=(unsigned)(tri-luCurveColors.first);
+  if (!luCurveColors.values || seg>=(unsigned)luCurveColors.count) return c;
+  const unsigned p=luCvSegs[seg];
+  const float a=luCurveColors.values[p], b=luCurveColors.values[p+1u];
+  const unsigned A=__float_as_uint(a)&0x7fffffffu, B=__float_as_uint(b)&0x7fffffffu;
+  if (A>0x7f800000u || B>0x7f800000u) return mk(0.2f,0.2f,0.2f);  // no data
+  if (A==0x7f800000u) return c;                                    // not this carrier
+  const float x=fminf(fmaxf((a+(b-a)*u-luCurveColors.lo)*luCurveColors.scale,0.f),1.f)*255.f;
+  const int k=x<254.f?(int)x:254;
+  const float4 m=luCurveColors.map[k], n=luCurveColors.map[k+1];
+  const float f=x-(float)k;
+  return mk(m.x+(n.x-m.x)*f,m.y+(n.y-m.y)*f,m.z+(n.z-m.z)*f);
+}
+#endif
 // The primary programs (LU_STAGE_PRIMARY) leave each pixel's camera ray hit
 // here, and trace() of the preview program shades it. Null: trace() traces it.
 struct LuPrimaryHit { float t,bu,bv; int tri,inst; };
@@ -3258,6 +3280,9 @@ __device__ LU_PT_PHASE PtMat ptResolveMaterial(
   if(cols) m.base=mk(cols[tri*12]*w0+cols[tri*12+4]*bu+cols[tri*12+8]*bv,
                      cols[tri*12+1]*w0+cols[tri*12+5]*bu+cols[tri*12+9]*bv,
                      cols[tri*12+2]*w0+cols[tri*12+6]*bu+cols[tri*12+10]*bv);
+#if defined(LU_CURVE_SCALARS)
+  m.base=luCurveColor(tri,bv,m.base);
+#endif
   float u=0.f,v=0.f,u1=0.f,v1=0.f;
   if(uvs){LU_DEV const float* q=&uvs[tri*6];u=q[0]*w0+q[2]*bu+q[4]*bv;v=q[1]*w0+q[3]*bu+q[5]*bv;}
   u1=u;v1=v;if(uvs1){LU_DEV const float* q=&uvs1[tri*6];u1=q[0]*w0+q[2]*bu+q[4]*bv;v1=q[1]*w0+q[3]*bu+q[5]*bv;}
@@ -4412,6 +4437,9 @@ __device__ __noinline__ F3 approxPrimaryLayer(
                                 textures, numTextures);
       emission = mk(fmaxf(g.x, 0.f), fmaxf(g.y, 0.f), fmaxf(g.z, 0.f));
     }
+#if defined(LU_CURVE_SCALARS)
+    base = luCurveColor(ht, bv, base);
+#endif
     if (insts) {
       base = mk(base.x * insts[hitInst].tint[0],
                 base.y * insts[hitInst].tint[1],
@@ -5033,6 +5061,9 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
     }
     LU_DEV const float* cv=&cols[ht*12];
     F3 base=mk(cv[0]*w0+cv[4]*bu+cv[8]*bv, cv[1]*w0+cv[5]*bu+cv[9]*bv, cv[2]*w0+cv[6]*bu+cv[10]*bv);
+#if defined(LU_CURVE_SCALARS)
+    base=luCurveColor(ht,bv,base);
+#endif
     float vertexOpacity=cv[3]*w0+cv[7]*bu+cv[11]*bv;
     base=mk(base.x*I->tint[0], base.y*I->tint[1], base.z*I->tint[2]);  // per-instance tint
     LU_DEV const float* uvh=&uvs[ht*6];

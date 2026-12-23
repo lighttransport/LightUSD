@@ -11,7 +11,83 @@ layout(set = 0, binding = 1, std430) readonly buffer Rays { Ray rays[]; };
 layout(set = 0, binding = 2, std430) writeonly buffer Hits { uint hits[]; };  // t, bu, bv, tri, inst
 layout(set = 0, binding = 3, std430) readonly buffer Points { vec4 pts[]; };
 layout(set = 0, binding = 4, std430) readonly buffer First { uint first[]; };
-layout(push_constant) uniform C { uint w, h; int triOffset, inst; uint shadows; };
+// --curve-clip-by: a value per point; NaN hides, infinity always shows.
+layout(set = 0, binding = 5, std430) readonly buffer Clip { float values[]; };
+layout(push_constant) uniform C { uint w, h; int triOffset, inst; uint shadows, clip; float lo, hi; };
+
+// The part [u.x, u.y] of a segment that shows, as cv_visible of LightRT.
+bool visible(uint seg, out vec2 u) {
+  const float a = values[first[seg]], b = values[first[seg] + 1u];
+  const uint A = floatBitsToUint(a) & 0x7fffffffu, B = floatBitsToUint(b) & 0x7fffffffu;
+  u = vec2(0.0, 1.0);
+  if (A > 0x7f800000u || B > 0x7f800000u) return false;
+  if (A == 0x7f800000u || (min(a, b) >= lo && max(a, b) <= hi)) return true;
+  if (max(a, b) <= lo || min(a, b) >= hi) return false;
+  const float s = (lo - a) / (b - a), e = (hi - a) / (b - a);
+  u = vec2(max(min(s, e), 0.0), min(max(s, e), 1.0));
+  return u.x <= u.y;
+}
+void widen(float b, float c, float dd, inout vec2 t) {  // roots of dd t^2 + 2 b t + c
+  const float h = b * b - dd * c;
+  if (h >= 0.0) t = vec2(min(t.x, (-b - sqrt(h)) / dd), max(t.y, (-b + sqrt(h)) / dd));
+}
+// Where the ray is inside the balls a, b and the cone between them: they are
+// convex together, so that is one interval. False: nowhere from tmin on.
+bool solveCut(vec3 o, vec3 d, vec4 a, vec4 b, float tmin, out float hit) {
+  const float dd = dot(d, d), mid = dot(0.5 * (a.xyz + b.xyz) - o, d) / dd;
+  const vec3 oa = o + mid * d - a.xyz, ob = o + mid * d - b.xyz, ba = b.xyz - a.xyz;
+  vec2 t = vec2(1e30, -1e30);
+  widen(dot(oa, d), dot(oa, oa) - a.w * a.w, dd, t);
+  widen(dot(ob, d), dot(ob, ob) - b.w * b.w, dd, t);
+  const float m0 = dot(ba, ba), rr = a.w - b.w, d2 = m0 - rr * rr;
+  if (d2 > 0.0) {
+    const float m1 = dot(ba, oa), m2 = dot(ba, d), m3 = dot(d, oa), m5 = dot(oa, oa);
+    const float k2 = d2 * dd - m2 * m2, k1 = d2 * m3 - m1 * m2 + m2 * rr * a.w;
+    const float k0 = d2 * m5 - m1 * m1 + 2.0 * m1 * rr * a.w - m0 * a.w * a.w, h = k1 * k1 - k0 * k2;
+    if (h >= 0.0 && k2 != 0.0)
+      for (int i = 0; i < 2; ++i) {
+        const float x = (-k1 + (i == 0 ? -sqrt(h) : sqrt(h))) / k2, y = m1 - a.w * rr + x * m2;
+        if (y > 0.0 && y < d2) t = vec2(min(t.x, x), max(t.y, x));
+      }
+  }
+  hit = mid + (mid + t.x >= tmin ? t.x : t.y);
+  return t.x <= t.y && hit >= tmin;
+}
+// The closest visible hit (any: some hit), or -1.
+int traceClipped(vec3 o, float tmin, vec3 d, float tmax, bool any, out float t) {
+  rayQueryEXT q;
+  t = tmax;
+  int best = -1;
+  rayQueryInitializeEXT(q, scene, gl_RayFlagsNoOpaqueEXT | (any ? gl_RayFlagsTerminateOnFirstHitEXT : 0u), 0xFF, o,
+                        tmin, d, tmax);
+  while (rayQueryProceedEXT(q)) {
+    const uint seg = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, false));
+    vec2 u;
+    if (visible(seg, u) && u == vec2(0.0, 1.0)) {
+      rayQueryConfirmIntersectionEXT(q);
+      continue;
+    }
+    // A segment cut short, or hidden. The hardware gives the ball where two
+    // segments meet to one of them, so the neighbours that show get a turn too.
+    for (int k = -1; k <= 1; ++k) {
+      const uint n = uint(int(seg) + k);
+      if (n >= uint(first.length()) || int(first[n]) != int(first[seg]) + k || !visible(n, u)) continue;
+      const vec4 a = pts[first[n]], b = pts[first[n] + 1u];
+      float x;
+      if (solveCut(o, d, mix(a, b, u.x), mix(a, b, u.y), tmin, x) && x < t) {
+        t = x;
+        best = int(n);
+        if (any) return best;
+      }
+    }
+  }
+  if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT &&
+      rayQueryGetIntersectionTEXT(q, true) < t) {
+    t = rayQueryGetIntersectionTEXT(q, true);
+    best = rayQueryGetIntersectionPrimitiveIndexEXT(q, true);
+  }
+  return best;
+}
 
 void main() {
   if (gl_GlobalInvocationID.x >= w || gl_GlobalInvocationID.y >= h) return;
@@ -21,7 +97,10 @@ void main() {
     const uint ray = gl_WorkGroupID.z * w * h + at;
     const vec4 so = rays[ray].o, sd = rays[ray].d;
     uint blocked = 0u;
-    if (sd.w > so.w) {
+    float t;
+    if (clip != 0u) {
+      if (sd.w > so.w && traceClipped(so.xyz, so.w, sd.xyz, sd.w, true, t) >= 0) blocked = 1u;
+    } else if (sd.w > so.w) {
       rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0xFF, so.xyz,
                             so.w, sd.xyz, sd.w);
       while (rayQueryProceedEXT(q)) {}
@@ -31,14 +110,20 @@ void main() {
     return;
   }
   const vec3 o = rays[at].o.xyz, d = rays[at].d.xyz;
-  rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT, 0xFF, o, rays[at].o.w, d, 1e30);
-  while (rayQueryProceedEXT(q)) {}
   float t = 1e30, u = 0.0;
   uint solve = 0u;
-  int tri = -1, hitInst = -1;
-  if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
-    const int seg = rayQueryGetIntersectionPrimitiveIndexEXT(q, true);
-    t = rayQueryGetIntersectionTEXT(q, true);
+  int seg = -1, tri = -1, hitInst = -1;
+  if (clip != 0u) {
+    seg = traceClipped(o, rays[at].o.w, d, 1e30, false, t);
+  } else {
+    rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT, 0xFF, o, rays[at].o.w, d, 1e30);
+    while (rayQueryProceedEXT(q)) {}
+    if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+      seg = rayQueryGetIntersectionPrimitiveIndexEXT(q, true);
+      t = rayQueryGetIntersectionTEXT(q, true);
+    }
+  }
+  if (seg >= 0) {
     const vec3 a = pts[first[seg]].xyz, ab = pts[first[seg] + 1u].xyz - a;
     // The hardware's t is too coarse to start the next ray from where the ray
     // grazes the curve: the shading solves this segment again (luPrimaryLoad).

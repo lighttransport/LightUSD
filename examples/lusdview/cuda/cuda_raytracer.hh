@@ -118,6 +118,13 @@ class CudaRayTracer {
              uint32_t purposeVisibleMask = 0x3u,
              GsplatGpuData* packedSplats = nullptr);
   bool refit(const DrawScene& scene, std::string* err);
+  // Compiles for curves with values; before the kernels are compiled.
+  void setCurveScalars(bool on);
+  // For the next trace; not while one runs on another thread.
+  void setCurveDisplay(const CurveDisplay& display) { curveDisplay_ = display; }
+  const CurveDisplay& curveDisplay() const { return curveDisplay_; }
+  // Range of the scene's colour (or clip) values; null: it has none.
+  const float* curveRange(bool clip) const { return dCurveValues_[clip] ? curveRange_[clip] : nullptr; }
   bool canRefit() const { return retained_ != nullptr && refitMap_.valid; }
   bool updateMaterialConstants(int materialId,
                                const DrawMaterialCPU& material,
@@ -173,7 +180,7 @@ class CudaRayTracer {
   bool sceneLean_{false};              // nothing that LU_LEAN programs leave out
   int shadowLights_{0};                // lights that cast shadows
   void loadPrimaryPrograms(bool rest, bool rays, bool shadows);
-  void createSweptSpheres(int triOffset);
+  void createSweptSpheres(int triOffset, const std::vector<float>& clipValues);
   void poseSweptSpheres();
   void freePrimaryPrograms();
   // Compiles `stage` with `defines` as `name`, or takes it from the disk cache.
@@ -326,6 +333,14 @@ class CudaRayTracer {
   bool movingCurves_{false};
   CudaMovingCurves moving_;
   CudaSweptSpheres swept_;
+  // --curve-color-by, --curve-clip-by
+  CurveDisplay curveDisplay_;
+  float curveRange_[2][2]{{0.0f, 1.0f}, {0.0f, 1.0f}};  // of the colour and the clip values
+  uintptr_t dCurveValues_[2]{0, 0};
+  uintptr_t dCurveMap_{0};
+  int curveMapLoaded_{-1};
+  int curveFirstTri_{0};
+  bool applyCurveDisplay(float timeCode, std::string* err);
   MovingCurveLayout movingLayout_;
   uint32_t movingPurposeMask_{0};
   uintptr_t dSubdWords_{0}, dSubdBoxes_{0}, dSubdMeshes_{0};

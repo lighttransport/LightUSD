@@ -19,6 +19,7 @@
 #include "lightusd-render-c.h"
 #include "preview_cache.hh"
 #include "load_control.hh"
+#include "moving_curves.hh"
 
 
 namespace lusdview {
@@ -158,6 +159,10 @@ struct LoadOptions {
   // --moving-curves: Points and BasisCurves with time samples follow the
   // timeline in the CUDA ray tracer (moving_curves.hh).
   bool movingCurves{false};
+  // --curve-color-by, --curve-clip-by: primvars of Points and BasisCurves, which
+  // then count as moving curves even when nothing moves. Empty: off.
+  std::string curveColorBy, curveClipBy;
+  CurveDisplay curveDisplay;
   std::map<std::string, int> subdivisionPrimLevels;
   // Variant selection overrides: key = prim full path, value = map of
   // variantSet name -> variant name. Applied before composition so variant

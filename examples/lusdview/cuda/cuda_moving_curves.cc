@@ -187,6 +187,11 @@ void CudaMovingCurves::releaseProgram() {
   if (impl_->module) cuModuleUnload(impl_->module);
   impl_->module = nullptr;
 }
+void CudaMovingCurves::setClip(uint64_t values, float lo, float hi) {
+  impl_->build.v.clip = reinterpret_cast<void*>(static_cast<uintptr_t>(values));
+  impl_->build.v.clip_lo = lo;
+  impl_->build.v.clip_hi = hi;
+}
 bool CudaMovingCurves::active() const { return impl_->ready; }
 size_t CudaMovingCurves::deviceBytes() const { return impl_->bytes; }
 const void* CudaMovingCurves::view(size_t* bytes) const {

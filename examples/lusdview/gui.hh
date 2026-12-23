@@ -47,6 +47,14 @@ class Gui {
   void setCompareContext(unsigned long long generation, bool threaded) { compareGeneration_=generation; compareThreaded_=threaded; }
   ~Gui();  // joins the per-instance cull worker
 
+  // Curves with values (--curve-color-by, --curve-clip-by) in the CUDA tracer.
+  struct CurveData {
+    CurveDisplay display;
+    bool has[2]{false, false};  // colour values, clip values
+    float range[2][2]{{0.0f, 1.0f}, {0.0f, 1.0f}};
+  };
+  CurveData& curveData() { return curveData_; }
+
   struct LoadStatus {
     bool active{false};
     std::string path;
@@ -808,6 +816,7 @@ class Gui {
   bool showLights_{false};
   bool showCameras_{false};
   bool showExtent_{false};
+  CurveData curveData_;
   bool showPrimLabels_{false};
   bool showPurposeDefault_{true};
   bool showPurposeRender_{true};

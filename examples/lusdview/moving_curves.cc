@@ -20,15 +20,16 @@ struct Source {
   const float* world;
   const std::vector<float>*points, *widths, *colors, *opacities;
   int materialId;
+  const CurveScalars* scalars;
 };
 
 Source SourceOf(const DrawScene& scene, const MovingCurveLayout::Carrier& c) {
   if (c.balls) {
     const DrawPointsCPU& p = scene.points[c.index];
-    return {p.world, &p.points, &p.widths, &p.colors, &p.opacities, p.materialId};
+    return {p.world, &p.points, &p.widths, &p.colors, &p.opacities, p.materialId, &p.scalars};
   }
   const DrawCurvesCPU& p = scene.curves[c.index];
-  return {p.world, &p.points, &p.widths, &p.colors, &p.opacities, p.materialId};
+  return {p.world, &p.points, &p.widths, &p.colors, &p.opacities, p.materialId, &p.scalars};
 }
 
 // Carriers and runs of the visible moving carriers.
@@ -85,11 +86,79 @@ size_t Pick(size_t values, size_t elements, size_t element, size_t curve) {
 
 }  // namespace
 
+const char* const kCurveColormapNames[kCurveColormaps] = {"viridis", "plasma", "turbo", "coolwarm", "gray"};
+
+void FillCurveColormap(int colormap, float* rgbx) {
+  // sRGB, evenly spaced (sampled from matplotlib's maps).
+  static const uint32_t kMaps[kCurveColormaps][17] = {
+      {0x440154, 0x48186a, 0x472d7b, 0x424086, 0x3b528b, 0x33638d, 0x2c728e, 0x26828e, 0x21918c,
+       0x1fa088, 0x28ae80, 0x3fbc73, 0x5ec962, 0x84d44b, 0xaddc30, 0xd8e219, 0xfde725},
+      {0x0d0887, 0x310597, 0x4c02a1, 0x6600a7, 0x7e03a8, 0x9511a1, 0xaa2395, 0xbc3587, 0xcc4778,
+       0xda5a6a, 0xe66c5c, 0xf0804e, 0xf89540, 0xfdac33, 0xfdc527, 0xf8df25, 0xf0f921},
+      {0x30123b, 0x4040a2, 0x466be3, 0x4294ff, 0x28bceb, 0x18ddc2, 0x32f298, 0x6dfe62, 0xa4fc3c,
+       0xcdec34, 0xeecf3a, 0xfdac34, 0xfb7e21, 0xeb500e, 0xd02f05, 0xa91601, 0x7a0403},
+      {0x3b4cc0, 0x4e68d8, 0x6282ea, 0x779af7, 0x8db0fe, 0xa3c2fe, 0xb9d0f9, 0xccd9ed, 0xdddcdc,
+       0xecd3c5, 0xf5c4ac, 0xf7b093, 0xf4987a, 0xeb7d62, 0xdd5f4b, 0xca3b37, 0xb40426},
+      {0x000000, 0x101010, 0x202020, 0x303030, 0x404040, 0x505050, 0x606060, 0x707070, 0x808080,
+       0x8f8f8f, 0x9f9f9f, 0xafafaf, 0xbfbfbf, 0xcfcfcf, 0xdfdfdf, 0xefefef, 0xffffff}};
+  const uint32_t* map = kMaps[std::min(std::max(colormap, 0), kCurveColormaps - 1)];
+  for (int i = 0; i < kCurveColormapSize; ++i, rgbx += 4) {
+    const float x = 16.0f * float(i) / float(kCurveColormapSize - 1);
+    const int k = std::min(static_cast<int>(x), 15);
+    for (int a = 0; a < 3; ++a) {
+      const int shift = 16 - 8 * a;
+      const float c0 = float((map[k] >> shift) & 255u), c1 = float((map[k + 1] >> shift) & 255u);
+      const float v = (c0 + (c1 - c0) * (x - float(k))) / 255.0f;
+      rgbx[a] = v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
+    }
+    rgbx[3] = 0.0f;
+  }
+}
+
+void PackCurveScalars(const DrawScene& scene, const MovingCurveLayout& layout, bool clip,
+                      std::vector<float>* values, float range[2]) {
+  constexpr float kMax = std::numeric_limits<float>::max();
+  const auto of = [&](const MovingCurveLayout::Carrier& c) -> const std::vector<float>& {
+    const CurveScalars& s = *SourceOf(scene, c).scalars;
+    return clip ? s.clip : s.color;
+  };
+  values->clear();
+  range[0] = 0.0f;
+  range[1] = 1.0f;
+  if (std::none_of(layout.carriers.begin(), layout.carriers.end(),
+                   [&](const MovingCurveLayout::Carrier& c) { return !of(c).empty(); }))
+    return;
+  values->assign(layout.pointCount, std::numeric_limits<float>::infinity());
+  float lo = kMax, hi = -kMax;
+  for (const MovingCurveRun& run : layout.runs) {
+    const MovingCurveLayout::Carrier& carrier = layout.carriers[run.carrier];
+    const std::vector<float>& from = of(carrier);
+    if (from.empty()) continue;
+    float* o = values->data() + run.at;
+    for (uint32_t i = 0; i < run.count; ++i) {
+      const size_t e = size_t(run.first) + i;
+      float v = from[Pick(from.size(), carrier.elements, e, carrier.balls ? e : run.curve)];
+      if (!std::isnan(v)) {
+        v = std::min(std::max(v, -kMax), kMax);
+        if (std::fabs(v) < kMax) {
+          lo = std::min(lo, v);
+          hi = std::max(hi, v);
+        }
+      }
+      for (int k = 0; k < (carrier.balls ? 2 : 1); ++k) *o++ = v;
+    }
+  }
+  if (lo <= hi) {
+    range[0] = lo;
+    range[1] = hi;
+  }
+}
+
 bool SceneHasMovingCurves(const DrawScene& scene) {
   for (const DrawCurvesCPU& c : scene.curves)
-    if (c.motion != CarrierMotion::None) return true;
+    if (c.motion != CarrierMotion::None && !c.scalars.still) return true;
   for (const DrawPointsCPU& p : scene.points)
-    if (p.motion != CarrierMotion::None) return true;
+    if (p.motion != CarrierMotion::None && !p.scalars.still) return true;
   return false;
 }
 

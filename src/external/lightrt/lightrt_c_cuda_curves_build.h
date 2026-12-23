@@ -450,6 +450,8 @@ enum { CV_REFIT, CV_SEGMENTS, CV_BOUNDS, CV_BOUNDS_ALL, CV_KEYS, CV_SORT_COUNT, 
 struct lrt_cv_view {
     void *nodes, *leaves, *pts, *start, *rank;
     uint32_t npts, root;
+    void *clip;
+    float clip_lo, clip_hi;
 };
 struct lrt_cv_counts { /* cv_counts */
     uint32_t level[LRT_CV_LEVELS + 1u], blocks, bins;

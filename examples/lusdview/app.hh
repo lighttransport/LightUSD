@@ -193,6 +193,8 @@ class App
       cudaTracer_.setSubdDirect(o.subdDirect);
       cudaTracer_.setRibbonCurves(o.ribbonCurves);
       cudaTracer_.setMovingCurves(o.movingCurves);
+      cudaTracer_.setCurveScalars(!o.curveColorBy.empty() || !o.curveClipBy.empty());
+      gui_.curveData().display = o.curveDisplay;
     }
   }
   const LoadOptions& loadOptions() const { return loadOpts_; }
@@ -528,6 +530,7 @@ class App
   // The same in the built CUDA scene: by refit or curve update where possible,
   // else by a new build.
   bool reposeCudaScene(double time, std::string* err);
+  void syncCurveDisplay();  // the GUI's settings into the CUDA tracer, before a trace
   bool cudaMovingCurves() const {
     return loadOpts_.movingCurves && SceneHasMovingCurves(draw_);
   }

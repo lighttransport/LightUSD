@@ -2,6 +2,8 @@
  * lightrt_c_cuda_curves_trace.h: tracing the trees of lightrt_c_cuda_curves.cu.
  * Also compiled by NVRTC (lusdview --moving-curves), so no other includes.
  * With LRT_CUDA_CURVE_SPHERES a segment without length is a ball.
+ * With LRT_CUDA_CURVE_CLIP and cv_view::clip only the parts of the curves show
+ * whose value lies in [clip_lo, clip_hi]; a cut end is round.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -28,6 +30,8 @@ struct cv_view {
     const float4 *pts;
     const uint32_t *start, *rank;
     uint32_t npts, root;
+    const float *clip; /* one value per point: NaN hides, infinity always shows; or null */
+    float clip_lo, clip_hi;
 };
 
 __device__ __forceinline__ bool cv_starts(const cv_view &v, uint32_t i) {
@@ -41,10 +45,43 @@ __device__ __forceinline__ uint32_t cv_prim(const cv_view &v, uint32_t i) {
     return i + 1u - n;
 }
 
+#ifdef LRT_CUDA_CURVE_CLIP
+/* The part [u0, u1] of the segment at point i that shows; false: none. */
+__device__ __forceinline__ bool cv_visible(const cv_view &v, uint32_t i, float *u0, float *u1) {
+    const float a = v.clip[i], b = v.clip[i + 1u];
+    const uint32_t A = __float_as_uint(a) & 0x7FFFFFFFu, B = __float_as_uint(b) & 0x7FFFFFFFu;
+    *u0 = 0.0f;
+    *u1 = 1.0f;
+    if (A > 0x7F800000u || B > 0x7F800000u) return false;
+    if (A == 0x7F800000u) return true;
+    const float lo = fminf(a, b), hi = fmaxf(a, b);
+    if (lo >= v.clip_lo && hi <= v.clip_hi) return true;
+    if (hi <= v.clip_lo || lo >= v.clip_hi) return false; /* so a < b or a > b */
+    const float s = (v.clip_lo - a) / (b - a), e = (v.clip_hi - a) / (b - a);
+    *u0 = fmaxf(fminf(s, e), 0.0f);
+    *u1 = fminf(fmaxf(s, e), 1.0f);
+    return *u0 <= *u1;
+}
+__device__ __forceinline__ float4 cv_lerp(const float4 &a, const float4 &b, float u) {
+    return make_float4(a.x + u * (b.x - a.x), a.y + u * (b.y - a.y), a.z + u * (b.z - a.z), a.w + u * (b.w - a.w));
+}
+#endif
+
 /* The segment that begins at point i; rcp_dd = 1 / dot(d, d). */
 __device__ __forceinline__ bool cv_segment(const cv_view &v, uint32_t i, const float3 &o, const float3 &d,
                                            float rcp_dd, float tmin, float best_t, float *t, float *u) {
+#ifdef LRT_CUDA_CURVE_CLIP
+    float u0 = 0.0f, u1 = 1.0f;
+    if (v.clip && !cv_visible(v, i, &u0, &u1)) return false;
+    float4 a = v.pts[i], b = v.pts[i + 1u];
+    {
+        const float4 whole = a;
+        if (u0 > 0.0f) a = cv_lerp(whole, b, u0);
+        if (u1 < 1.0f) b = cv_lerp(whole, b, u1);
+    }
+#else
     const float4 a = v.pts[i], b = v.pts[i + 1u];
+#endif
 #ifdef LRT_CUDA_CURVE_SPHERES
     if (a.x == b.x && a.y == b.y && a.z == b.z) { /* no length: a ball */
         const float3 A = make_float3(a.x - o.x, a.y - o.y, a.z - o.z);
@@ -54,7 +91,11 @@ __device__ __forceinline__ bool cv_segment(const cv_view &v, uint32_t i, const f
         if (!(q >= 0.0f)) return false;
         const float h = sqrtf(q * rcp_dd);
         *t = m - h >= tmin ? m - h : m + h;
+#ifdef LRT_CUDA_CURVE_CLIP
+        *u = u0;
+#else
         *u = 0.0f;
+#endif
         return *t >= tmin && *t < best_t;
     }
 #endif
@@ -83,15 +124,28 @@ __device__ __forceinline__ bool cv_segment(const cv_view &v, uint32_t i, const f
     const float p0[3] = {a.x, a.y, a.z}, p1[3] = {b.x, b.y, b.z};
     float pL[3] = {none[0], none[1], none[2]}, pR[3] = {none[0], none[1], none[2]};
     float rL = 0.0f, rR = 0.0f;
-    if (!cv_starts(v, i)) {
+    bool left = !cv_starts(v, i), right = i + 2u < v.npts && !cv_starts(v, i + 2u);
+#ifdef LRT_CUDA_CURVE_CLIP
+    if (v.clip) { /* a cut end, or one whose neighbour is cut, is round */
+        float s = 0.0f, e = 1.0f;
+        left = left && u0 == 0.0f && cv_visible(v, i - 1u, &s, &e) && s == 0.0f && e == 1.0f;
+        right = right && u1 == 1.0f && cv_visible(v, i + 1u, &s, &e) && s == 0.0f && e == 1.0f;
+    }
+#endif
+    if (left) {
         const float4 q = v.pts[i - 1u];
         pL[0] = q.x; pL[1] = q.y; pL[2] = q.z; rL = q.w;
     }
-    if (i + 2u < v.npts && !cv_starts(v, i + 2u)) {
+    if (right) {
         const float4 q = v.pts[i + 2u];
         pR[0] = q.x; pR[1] = q.y; pR[2] = q.z; rR = q.w;
     }
-    return hp_rlc_one(o.x, o.y, o.z, d.x, d.y, d.z, p0, a.w, p1, b.w, pL, rL, pR, rR, tmin, best_t, t, u);
+    if (!hp_rlc_one(o.x, o.y, o.z, d.x, d.y, d.z, p0, a.w, p1, b.w, pL, rL, pR, rR, tmin, best_t, t, u))
+        return false;
+#ifdef LRT_CUDA_CURVE_CLIP
+    *u = u0 + *u * (u1 - u0);
+#endif
+    return true;
 }
 
 /* The outward normal at p, a hit at u of the segment that begins at point i. */
