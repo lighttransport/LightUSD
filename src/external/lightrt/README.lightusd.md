@@ -17,6 +17,8 @@ the two changes below:
   `benchmark/curves/cuda_refit.cu`; `cuda_refit check` runs its hit tests. Uses
   `lrt_tri_curve_shared_data`. `lightrt_c_cuda_rlc.h` holds the curve test it
   shares with `lightrt_c_cuda.cu`.
+  `lightrt_c_cuda_curves_{trace,build}.h` hold its kernels and the order they run
+  in; lusdview compiles the same headers with NVRTC.
 - `lrt_tri_curve_cover`: the round curves that cover part of a ray's footprint,
   nearest first. Boxes grow by the footprint while the tree is walked.
 - `tri_cubic_view_span` also tests a box turned along the span (same hits, 1.2 to
