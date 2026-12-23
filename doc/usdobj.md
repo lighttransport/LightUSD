@@ -99,7 +99,7 @@ for an OBJ mesh used in a robot asset comes from the URDF/MJCF description.
 ## Subdivision tags (`t` lines)
 
 The OpenSubdiv `t` tags of tinyobjloader's
-[subd-obj.md](https://github.com/tinyobjloader/tinyobjloader/blob/release/subd-obj.md)
+[subd-obj.md](https://github.com/tinyobjloader/tinyobjloader/blob/release/doc/subd-obj.md)
 are checked by the vendored `tobj_subd` (the C reference of that spec's Lean
 model) against each shape's faces as written. A shape with accepted tags is
 imported with compact topology (one point per source position), so tag vertex
@@ -218,7 +218,7 @@ MTL bump/displacement/sheen/anisotropy data as non-executable layer metadata.
 
 `.mtl` files may carry a MaterialX node graph in `mtlx_*` lines
 (tinyobjloader's
-[mtlx-mtl.md](https://github.com/tinyobjloader/tinyobjloader/blob/release/mtlx-mtl.md)),
+[mtlx-mtl.md](https://github.com/tinyobjloader/tinyobjloader/blob/release/doc/mtlx-mtl.md)),
 checked by the vendored `tobj_mtlx`. Such a material gets, besides its
 PreviewSurface, a MaterialX network: `<Material>/MtlxSurface`
 (`ND_<category>_surfaceshader`) fed by `<Material>/NodeGraphs`, with one Shader
@@ -305,7 +305,7 @@ during OBJ parsing because the skeleton is supplied separately.
 ### Skeletons: `skel_*` lines
 
 tinyobjloader's
-[skel-obj.md](https://github.com/tinyobjloader/tinyobjloader/blob/release/skel-obj.md)
+[skel-obj.md](https://github.com/tinyobjloader/tinyobjloader/blob/release/doc/skel-obj.md)
 gives the `vw` joint ids a skeleton:
 
 ```obj
