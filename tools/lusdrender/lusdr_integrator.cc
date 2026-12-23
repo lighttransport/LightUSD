@@ -462,21 +462,23 @@ bool Occluded(lrt_tri_scene *scene, const std::vector<FlatTri> &tris,
   if (g_subd_direct_scene && SubdDirectOccluded(tris, ray, purpose_mask)) return true;
   if (direct) {
     if (direct->spheres && lrt_tri_occluded1(direct->spheres.get(), &ray)) return true;
+    if (direct->curve_tlas &&
+        lrt_tlas_occluded1(direct->curve_tlas.get(), &ray, 0xffffffffu)) return true;
     if (direct->has_round_curves()) {
       if (direct->round_curves &&
           lrt_tri_occluded1(direct->round_curves.get(), &ray)) return true;
-      for (const CurveSceneChunk &chunk : direct->round_curve_chunks)
+      if (!direct->curve_tlas) for (const CurveSceneChunk &chunk : direct->round_curve_chunks)
         if (lrt_tri_occluded1(chunk.scene.get(), &ray)) return true;
     }
     if (direct->has_flat_curves()) {
       if (direct->flat_curves &&
           lrt_tri_occluded1(direct->flat_curves.get(), &ray)) return true;
-      for (const CurveSceneChunk &chunk : direct->flat_curve_chunks)
+      if (!direct->curve_tlas) for (const CurveSceneChunk &chunk : direct->flat_curve_chunks)
         if (lrt_tri_occluded1(chunk.scene.get(), &ray)) return true;
     }
-    for (const CurveSceneChunk &chunk : direct->ribbon_chunks)
+    if (!direct->curve_tlas) for (const CurveSceneChunk &chunk : direct->ribbon_chunks)
       if (chunk.scene && lrt_tri_occluded1(chunk.scene.get(), &ray)) return true;
-    for (const CurveSceneChunk &chunk : direct->rfribbon_chunks)
+    if (!direct->curve_tlas) for (const CurveSceneChunk &chunk : direct->rfribbon_chunks)
       if (chunk.scene && lrt_tri_occluded1(chunk.scene.get(), &ray)) return true;
     if (direct->points && lrt_tri_occluded1(direct->points.get(), &ray)) return true;
     if (direct->bez_curves &&
@@ -1296,18 +1298,10 @@ bool IntersectDirectScene(const DirectScene *direct, const Vec3 &ray_org,
       best->unlit = true;
     }
   }
-  auto test_scene = [&](lrt_tri_scene *scene, const std::vector<TriInfo> &info,
-                        size_t first, size_t count, bool sphere,
-                        bool face_viewer = false) {
-    if (!scene) return;
-    lrt_hit h;
-    if (!lrt_tri_intersect1(scene, &ray, &h) || h.prim_id == LRT_TRI_NO_HIT ||
-        size_t(h.prim_id) >= count || h.t >= best->t) {
-      return;
-    }
-    const TriInfo &ti = info[first + size_t(h.prim_id)];
-    Vec3 p = Add(ray_org, Mul(ray_dir, h.t));
-    best->t = h.t;
+  auto shade_hit = [&](const TriInfo &ti, float t_hit, bool sphere,
+                       bool face_viewer) {
+    Vec3 p = Add(ray_org, Mul(ray_dir, t_hit));
+    best->t = t_hit;
     if (sphere) {
       Vec3 c = ti.p0;
       best->n = Normalize(Sub(p, c));
@@ -1339,13 +1333,43 @@ bool IntersectDirectScene(const DirectScene *direct, const Vec3 &ray_org,
     best->capture_prim_id = ti.capture_prim_id;
     best->capture_material_id = ti.capture_material_id;
   };
+  auto test_scene = [&](lrt_tri_scene *scene, const std::vector<TriInfo> &info,
+                        size_t first, size_t count, bool sphere,
+                        bool face_viewer = false) {
+    if (!scene) return;
+    lrt_hit h;
+    if (!lrt_tri_intersect1(scene, &ray, &h) || h.prim_id == LRT_TRI_NO_HIT ||
+        size_t(h.prim_id) >= count || h.t >= best->t) {
+      return;
+    }
+    shade_hit(info[first + size_t(h.prim_id)], h.t, sphere, face_viewer);
+  };
   test_scene(direct->spheres.get(), direct->sphere_info, 0,
              direct->sphere_info.size(), true);
   const bool ribbons = direct->curves_face_viewer;
+  auto shade_curve_chunk = [&](const CurveSceneChunk &chunk, const lrt_hit &h) {
+      float a[3], b[3];
+      const CurveRun *run = chunk.runs.Find(size_t(h.prim_id));
+      if (!run || lrt_tri_curve_segment(chunk.scene.get(), h.prim_id, a, b,
+                                        nullptr, nullptr) != LRT_RESULT_OK)
+        return;
+      TriInfo ti;
+      ti.p0 = Vec3{a[0], a[1], a[2]};
+      ti.p1 = Vec3{b[0], b[1], b[2]};
+      ti.p2 = Add(ti.p0, Vec3{0.0f, 1.0f, 0.0f});
+      ti.base_color = run->base_color;
+      ti.capture_prim_id = run->capture_prim_id;
+      ti.capture_material_id = run->capture_material_id;
+      shade_hit(ti, h.t, false, ribbons);
+  };
   auto test_curve_chunks = [&](const std::vector<CurveSceneChunk> &chunks) {
-    for (const CurveSceneChunk &chunk : chunks)
-      test_scene(chunk.scene.get(), chunk.info, 0, chunk.info.size(), false,
-                 ribbons);
+    if (direct->curve_tlas) return;
+    for (const CurveSceneChunk &chunk : chunks) {
+      lrt_hit h;
+      if (chunk.scene && lrt_tri_intersect1(chunk.scene.get(), &ray, &h) &&
+          h.prim_id != LRT_TRI_NO_HIT && h.t < best->t)
+        shade_curve_chunk(chunk, h);
+    }
   };
   test_scene(direct->round_curves.get(), direct->round_curve_info, 0,
              direct->round_curve_info.size(), false, ribbons);
@@ -1355,20 +1379,14 @@ bool IntersectDirectScene(const DirectScene *direct, const Vec3 &ray_org,
   test_curve_chunks(direct->flat_curve_chunks);
   // Analytic ruled ribbons: the hit reports (u,v) on the ribbon, so the
   // shading frame comes from the ribbon surface rather than the chord quad.
-  auto test_ribbon_chunks = [&](const std::vector<CurveSceneChunk> &chunks,
+  auto shade_ribbon_chunk = [&](const CurveSceneChunk &chunk, const lrt_hit &h,
                                 bool ray_facing) {
-    for (const CurveSceneChunk &chunk : chunks) {
-      if (!chunk.scene) continue;
-      lrt_hit h;
-      if (!lrt_tri_intersect1(chunk.scene.get(), &ray, &h) ||
-          h.prim_id == LRT_TRI_NO_HIT || size_t(h.prim_id) >= chunk.info.size() ||
-          h.t >= best->t)
-        continue;
+      if (size_t(h.prim_id) >= chunk.runs.count) return;
       float P[3], Ng[3], dPdu[3], dPdv[3];
       if (lrt_tri_ribbon_frame(chunk.scene.get(), h.prim_id, h.u, h.v, P, Ng,
                               dPdu, dPdv) != LRT_RESULT_OK)
-        continue;
-      const TriInfo &ti = chunk.info[size_t(h.prim_id)];
+        return;
+      const CurveRun &run = *chunk.runs.Find(size_t(h.prim_id));
       const Vec3 v = Normalize(Mul(ray_dir, -1.0f));
       Vec3 n{Ng[0], Ng[1], Ng[2]};
       if (ray_facing) {
@@ -1380,14 +1398,40 @@ bool IntersectDirectScene(const DirectScene *direct, const Vec3 &ray_org,
       if (Dot(n, v) < 0.0f) n = Mul(n, -1.0f);
       best->t = h.t;
       best->n = n;
-      best->base_color = ti.base_color;
-      best->emission = ti.emission;
+      best->base_color = run.base_color;
+      best->emission = Vec3{0.0f, 0.0f, 0.0f};
       best->hit = true;
       best->unlit = false;
-      best->capture_prim_id = ti.capture_prim_id;
-      best->capture_material_id = ti.capture_material_id;
+      best->capture_prim_id = run.capture_prim_id;
+      best->capture_material_id = run.capture_material_id;
+  };
+  auto test_ribbon_chunks = [&](const std::vector<CurveSceneChunk> &chunks,
+                                bool ray_facing) {
+    if (direct->curve_tlas) return;
+    for (const CurveSceneChunk &chunk : chunks) {
+      lrt_hit h;
+      if (chunk.scene && lrt_tri_intersect1(chunk.scene.get(), &ray, &h) &&
+          h.prim_id != LRT_TRI_NO_HIT && h.t < best->t)
+        shade_ribbon_chunk(chunk, h, ray_facing);
     }
   };
+  if (direct->curve_tlas) {
+    lrt_ray cr = ray;
+    cr.tmax = std::min(tmax, best->t);
+    lrt_tlas_hit th;
+    if (lrt_tlas_intersect1(direct->curve_tlas.get(), &cr, 0xffffffffu, &th) &&
+        th.prim_id != LRT_TRI_NO_HIT &&
+        size_t(th.inst_id) < direct->curve_chunk_refs.size() && th.t < best->t) {
+      const DirectScene::CurveChunkRef &ref = direct->curve_chunk_refs[th.inst_id];
+      lrt_hit h;
+      h.t = th.t; h.u = th.u; h.v = th.v; h.prim_id = th.prim_id;
+      if (ref.kind == DirectScene::CurveChunkKind::Segments)
+        shade_curve_chunk(*ref.chunk, h);
+      else
+        shade_ribbon_chunk(*ref.chunk, h,
+                           ref.kind == DirectScene::CurveChunkKind::RayFacingRibbon);
+    }
+  }
   test_ribbon_chunks(direct->ribbon_chunks, false);
   test_ribbon_chunks(direct->rfribbon_chunks, true);
   test_scene(direct->points.get(), direct->point_info, 0,
@@ -1694,19 +1738,19 @@ bool ResolveTLASHit(const lrt_tlas_hit &th, const std::vector<Blas> &blas,
   // Curve BLAS: resolve the segment's local TriInfo, transform endpoints to world
   // (no UVs/textures for curves — matches the DirectScene curve path).
   if (b.is_curve) {
-    const size_t si = size_t(th.prim_id);
-    if (si * 6 + 5 >= b.curve_seg.size() || si >= b.curve_seg_mat.size())
+    float a0[3], a1[3];
+    if (lrt_tri_curve_segment(b.scene, th.prim_id, a0, a1, nullptr, nullptr) !=
+        LRT_RESULT_OK)
       return false;
-    const float *sg = &b.curve_seg[si * 6];
-    const Vec3 p0{sg[0], sg[1], sg[2]};
-    const Vec3 p1{sg[3], sg[4], sg[5]};
+    const Vec3 p0{a0[0], a0[1], a0[2]};
+    const Vec3 p1{a1[0], a1[1], a1[2]};
     // p2 is the synthetic normal helper AppendLinearCurveStrands used (p0 + +Y);
     // recomputed here instead of stored, so the hit normal is byte-identical.
     const Vec3 p2 = Add(p0, Vec3{0.0f, 1.0f, 0.0f});
     Vec3 wp0 = TransformPointO2W(inst.o2w, p0);
     Vec3 wp1 = TransformPointO2W(inst.o2w, p1);
     Vec3 wp2 = TransformPointO2W(inst.o2w, p2);
-    const uint32_t mid = b.curve_seg_mat[si];
+    const uint32_t mid = 0;
     *out = CombineTriMat(mid < b.mat_table.size() ? b.mat_table[mid] : TriMat{});
     if (out_openpbr && mid < b.mat_table.size()) {
       const TriMat &mat = b.mat_table[mid];
@@ -1733,7 +1777,13 @@ bool ResolveTLASHit(const lrt_tlas_hit &th, const std::vector<Blas> &blas,
   // hit indexes by the leaf slot (cache-coherent) instead of prim_id; otherwise
   // the prim_id-ordered array is used. Same 12 bytes either way.
   const uint8_t *cc = nullptr;
-  if (!b.tri_colors_slot.empty()) {
+  uint32_t cv[3], packed_cc[3];
+  const bool packed = !b.corner_index.empty();
+  if (packed) b.CornerIndices(size_t(th.prim_id), cv);
+  if (packed && !b.corner_colors.empty()) {
+    for (int k = 0; k < 3; ++k) packed_cc[k] = b.corner_colors[cv[k]];
+    cc = reinterpret_cast<const uint8_t *>(packed_cc);
+  } else if (!b.tri_colors_slot.empty()) {
     const uint32_t slot = lrt_tri_get_slot(b.scene, th.prim_id);
     if (slot != LRT_TRI_NO_HIT && size_t(slot) * 12 + 11 < b.tri_colors_slot.size())
       cc = &b.tri_colors_slot[size_t(slot) * 12];
@@ -1784,8 +1834,14 @@ bool ResolveTLASHit(const lrt_tlas_hit &th, const std::vector<Blas> &blas,
   if (geometric_normal) *geometric_normal = out->n;
   // Smooth shading: interpolate per-corner authored normals (local) and transform
   // by the instance, falling back to the geometric normal above.
-  if (size_t(th.prim_id) * 9 + 8 < b.tri_normals.size()) {
-    const float *nn = &b.tri_normals[size_t(th.prim_id) * 9];
+  if (packed || size_t(th.prim_id) * 9 + 8 < b.tri_normals.size()) {
+    float packed_nn[9];
+    const float *nn = packed_nn;
+    if (packed)
+      for (int k = 0; k < 3; ++k)
+        std::memcpy(packed_nn + 3 * k, &b.corner_normals[size_t(cv[k]) * 3], 3 * sizeof(float));
+    else
+      nn = &b.tri_normals[size_t(th.prim_id) * 9];
     const float w1 = th.u, w2 = th.v, w0 = 1.0f - w1 - w2;
     Vec3 ln{w0 * nn[0] + w1 * nn[3] + w2 * nn[6],
             w0 * nn[1] + w1 * nn[4] + w2 * nn[7],

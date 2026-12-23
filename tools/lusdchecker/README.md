@@ -79,6 +79,12 @@ runs both checkers over the fixture corpus and fails on missing or unexpected
 findings. It runs in ctest as `lusdchecker_vs_usdchecker` and skips when the
 reference is unavailable.
 
+Of the OpenUSD builds next to the repository (`../OpenUSD/dist*`), it uses the one
+that registers most of the validators in `reference-errors.json`, because an older
+build misses findings that newer ones report. Pass `--usdchecker` to choose one.
+Findings that only appear because the reference cannot resolve MaterialX are
+skipped and counted.
+
 ## Current scope
 
 Validation is performed on the authored layer by default. `--composed`

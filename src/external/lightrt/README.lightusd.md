@@ -10,6 +10,46 @@ depends on.
 
 ## Last re-sync
 
+2026-12-23 (third): ribbon refit, now in lightrt `main` @ `554da10` (merge of
+lighttransport/lightrt#18):
+- Refitting a ribbon scene after `lrt_tri_scene_compact_shading` keeps its leaf
+  index, as `lrt_curve_refit` does; `lrt_tri_ribbon_frame` failed for every
+  segment before (`test_ribbon.c`, upstream `tests/test_lightrt_c_ribbon.c`).
+
+2026-12-23 (second): ribbon leaves and centroids, now in lightrt `main` @
+`cf6efcc` (merge of lighttransport/lightrt#17):
+- Ribbon leaves are written one named vector at a time (`TRI_SET_LANE3`), not by
+  indexing across neighbouring arrays, which UBSan reports.
+- The instance tree is built without a centroid array (`tri_cen` computes it from
+  the box): 12 bytes per instance less at the build's peak, same tree.
+
+2026-12-23: instance trees over borrowed placements, now in lightrt `main` @
+`cf6efcc` (lighttransport/lightrt#16, merged through #17):
+- `lrt_tlas_build_placements`: refers to the caller's 52-byte placements rather
+  than keeping 120 bytes per instance; same hits as `lrt_tlas_build`.
+  `lrt_tlas_memory`.
+- The build frees its bounds before the collapse, and computes the
+  `LRT_TRI_LEAF_BOX_EXACT` margins without storing them per instance.
+- Instance tree traversal tests four child boxes at once and inverts placements
+  with SSE4 (`tlas_node_hits`, `tlas_local_ray`; scalar elsewhere), with the same
+  operations in the same order: bit-identical hits.
+- Each build has its own parallel-binning buffer. It was one static buffer, so
+  scenes built at the same time on several application threads corrupted each
+  other's split choices (upstream test: `test_concurrent_builds`).
+`test_tlas_placements.c` is upstream `tests/test_lightrt_c_tlas_placements.c`.
+
+2026-12-22 (third): curve memory, now in lightrt `main` @ `f23a624` (merge of
+lighttransport/lightrt#15):
+- `lrt_cubic_curve_scene_build`: round cubic spans stored as control points,
+  segments made for each ray (`TRI_PRIM_CUBICSPAN`); `lrt_cubic_weights`. Only
+  segments the ray can reach are tested (`tri_cubic_reach`), with the same hits.
+- `lrt_tri_scene_compact_shading`: a 4-byte leaf index instead of the second
+  copy of curve and ribbon segments.
+- `lrt_roundcurve_shared_scene_build`: round segments with each strand point
+  stored once (`TRI_PRIM_RLSHARED`), same tree and hits.
+- `lrt_tri_curve_segment`, `lrt_tri_scene_memory`.
+`test_cubic_curves.c` is upstream `tests/test_lightrt_c_cubic_curves.c`.
+
 2026-12-22 (second): ribbon GLSL and first-hit tube solver, now in lightrt
 `main` @ `4eb0578` (lighttransport/lightrt#13, merged through #14):
 - `vk/shaders/ribbon_kernel.glsl`: the GLSL port of `lightrt_ribbon_kernel.h`,

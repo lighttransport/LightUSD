@@ -892,6 +892,30 @@ static void test_refit(void) {
                      kind);
             check(bad == 0, msg);
         }
+        /* The same on a scene with compacted shading: the frames follow. */
+        lrt_tri_scene *small = build_kind(kind, &k0);
+        const int compacted =
+            small && lrt_tri_scene_compact_shading(small) == LRT_RESULT_OK &&
+            refit_kind(kind, small, &k1) == LRT_RESULT_OK;
+        snprintf(msg, sizeof(msg), "kind %d: compact then refit", kind);
+        check(compacted, msg);
+        if (fresh && compacted) {
+            int bad = 0;
+            for (uint32_t i = 0; i < 3; ++i) {
+                float a[4][3], b[4][3];
+                memset(a, 0, sizeof(a));
+                memset(b, 0, sizeof(b));
+                if (lrt_tri_ribbon_frame(small, i, 0.3f, 0.2f, a[0], a[1], a[2],
+                                         a[3]) != LRT_RESULT_OK ||
+                    lrt_tri_ribbon_frame(fresh, i, 0.3f, 0.2f, b[0], b[1], b[2],
+                                         b[3]) != LRT_RESULT_OK ||
+                    memcmp(a, b, sizeof(a)) != 0)
+                    bad++;
+            }
+            snprintf(msg, sizeof(msg), "kind %d: compact refit frames", kind);
+            check(bad == 0, msg);
+        }
+        lrt_tri_scene_free(small);
         lrt_tri_scene_free(fresh);
         lrt_tri_scene_free(sc);
         unpack_free(&k0);

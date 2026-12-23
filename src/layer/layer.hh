@@ -15,6 +15,7 @@
 #include <map>
 #include <set>
 #include <unordered_map>
+#include <utility>
 
 namespace lightusd {
 // Runtime ownership for dependencies produced by foreign-format readers.
@@ -182,7 +183,7 @@ public:
   /// Defer the path index: finalize() then leaves it unbuilt and the first
   /// path lookup (prim_at_path / index_at_path / the mutators) builds it,
   /// thread-safely. For a composed stage that is only written out, the
-  /// 10M-entry string map is never built. Default off: ordinary layers keep
+  /// 10M-entry table is never built. Default off: ordinary layers keep
   /// the eager index (their lookups run inside parallel compose workers).
   void set_lazy_path_index(bool lazy) { lazy_path_index_ = lazy; }
   void set_instance_holder_links(bool enabled) {
@@ -344,7 +345,46 @@ private:
 
   std::vector<PrimSpec> prims_;
   std::vector<uint32_t> root_indices_;
-  std::unordered_map<std::string, uint32_t> path_to_index_;
+
+  // Prim path -> index in prims_: open addressing over 8-byte slots. The keys
+  // are the prims' own paths, so an entry must be erased before its prim's path
+  // changes.
+  class PathIndex {
+   public:
+    static constexpr uint32_t kNone = UINT32_MAX;
+    PathIndex() = default;
+    PathIndex(PathIndex&& other) noexcept { *this = std::move(other); }
+    PathIndex& operator=(PathIndex&& other) noexcept {
+      slots_ = std::move(other.slots_);
+      count_ = std::exchange(other.count_, 0);
+      used_ = std::exchange(other.used_, 0);
+      other.slots_.clear();
+      return *this;
+    }
+    bool empty() const { return count_ == 0; }
+    size_t bytes() const { return slots_.capacity() * sizeof(Slot); }
+    void clear();
+    void reserve(size_t count);
+    uint32_t find(const std::vector<PrimSpec>& prims,
+                  const std::string& path) const;
+    // Index prims[index] under its path, replacing an earlier entry for it.
+    void assign(const std::vector<PrimSpec>& prims, uint32_t index);
+    void erase(const std::vector<PrimSpec>& prims, const std::string& path);
+
+   private:
+    struct Slot {
+      uint32_t index;  // kNone: never used; kErased: skip
+      uint32_t tag;    // hash bits, to avoid most path comparisons
+    };
+    static constexpr uint32_t kErased = UINT32_MAX - 1;
+    size_t locate(const std::vector<PrimSpec>& prims, const std::string& path,
+                  size_t hash) const;
+    void rehash(const std::vector<PrimSpec>& prims, size_t count);
+    std::vector<Slot> slots_;  // size: 0 or a power of two
+    size_t count_ = 0;         // live entries
+    size_t used_ = 0;          // live + erased
+  };
+  PathIndex path_to_index_;
   LayerMeta meta_;
   bool finalized_ = false;
   bool lazy_path_index_ = false;

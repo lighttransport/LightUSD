@@ -104,6 +104,21 @@ static inline __m128 _mm_cmpneq_ps(__m128 a, __m128 b) {
 }
 static inline float _mm_cvtss_f32(__m128 a) { return vgetq_lane_f32(a, 0); }
 
+/* ---- transpose (rows in place) ---- */
+#define _MM_TRANSPOSE4_PS(r0, r1, r2, r3)                                      \
+    do {                                                                       \
+        const float32x4x2_t lrt_t01 = vtrnq_f32((r0), (r1));                   \
+        const float32x4x2_t lrt_t23 = vtrnq_f32((r2), (r3));                   \
+        (r0) = vcombine_f32(vget_low_f32(lrt_t01.val[0]),                      \
+                            vget_low_f32(lrt_t23.val[0]));                     \
+        (r1) = vcombine_f32(vget_low_f32(lrt_t01.val[1]),                      \
+                            vget_low_f32(lrt_t23.val[1]));                     \
+        (r2) = vcombine_f32(vget_high_f32(lrt_t01.val[0]),                     \
+                            vget_high_f32(lrt_t23.val[0]));                    \
+        (r3) = vcombine_f32(vget_high_f32(lrt_t01.val[1]),                     \
+                            vget_high_f32(lrt_t23.val[1]));                    \
+    } while (0)
+
 /* ---- blend / movemask ---- */
 static inline __m128 _mm_blendv_ps(__m128 a, __m128 b, __m128 mask) {
     /* select b where mask lane set, a otherwise */

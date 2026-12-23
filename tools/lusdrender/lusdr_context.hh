@@ -4,6 +4,7 @@
 // as the monolith is split into per-module .cc files).
 #pragma once
 
+#include <chrono>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -89,6 +90,10 @@ struct RenderContext {
   // static, authored non-time-sampled geometry can be dropped from the
   // composed Stage. Animated scenes retain it for per-frame re-streaming.
   bool geometry_animated{false};
+  // Set by a run that renders one time and exits: nothing extracts geometry or
+  // materials again, so their scene data is dropped once consumed.
+  bool single_frame{false};
+  std::chrono::steady_clock::time_point created{std::chrono::steady_clock::now()};
   FlatFrameCache flat_frame;  // -frames reuse (flat path only)
   size_t released_static_geometry_bytes{0};
   double load_seconds{0.0}, stream_seconds{0.0}, bvh_seconds{0.0};
@@ -165,8 +170,10 @@ void SetIblBackendEnvmap(bool enabled);
 void SetIblStorm(bool enabled);
 
 
+// `lookup_only`: the caller reads single pixels (Pixel, SampleEnv), so a half-float
+// file may be kept packed, without `pixels`.
 bool LoadEnvImageFromFile(const std::string &path, const Vec3 &scale,
-                          EnvImage *out);
+                          EnvImage *out, bool lookup_only = false);
 bool LoadBackPlateImage(const std::string &color_path,
                         const std::string &alpha_path,
                         const std::string &depth_path,
@@ -330,7 +337,10 @@ bool LoadProgress(float progress, void *);
 
 // ---- core-loader / driver (defined in lusdrender.cc for now) ----
 bool BuildRenderContext(const Options &opt, RenderContext &ctx);
-bool ExtractAndBuildBVH(RenderContext &ctx, double time);
+// `scene_collected`, if set, runs once the walk of the stage is over and before
+// any geometry is built.
+bool ExtractAndBuildBVH(RenderContext &ctx, double time,
+                        const std::function<void()> &scene_collected = {});
 bool RefreshVolumesCore(RenderContext &ctx, double time);
 bool BuildCoreGaussianEllipses(const lightusd::Stage &stage,
                                RenderContext &ctx, double time,
@@ -789,7 +799,6 @@ void AppendLinearCurveStrands(const std::vector<lusdr::value::point3f> &points,
                               std::vector<float> *curve_radii,
                               std::vector<uint32_t> *first,
                               std::vector<uint32_t> *count,
-                              std::vector<TriInfo> *info,
                               Bounds *bounds);
 void AppendLinearCurveStrands(const float *points, size_t point_count,
                               const std::vector<int> &counts,
@@ -799,7 +808,6 @@ void AppendLinearCurveStrands(const float *points, size_t point_count,
                               std::vector<float> *curve_radii,
                               std::vector<uint32_t> *first,
                               std::vector<uint32_t> *count,
-                              std::vector<TriInfo> *info,
                               Bounds *bounds);
 void AppendHermiteCurveStrands(const float *points, const float *tangents,
                                size_t point_count,
@@ -811,7 +819,6 @@ void AppendHermiteCurveStrands(const float *points, const float *tangents,
                                std::vector<float> *curve_radii,
                                std::vector<uint32_t> *first,
                                std::vector<uint32_t> *count,
-                               std::vector<TriInfo> *info,
                                Bounds *bounds);
 void MergeStats(RTPreviewStats *dst, const RTPreviewStats &src);
 void MergeBounds(Bounds *dst, const Bounds &src);

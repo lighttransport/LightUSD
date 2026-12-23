@@ -592,7 +592,9 @@ enum {
     TRI_PRIM_TRIMNURBS = 15, /* trimmed NURBS (rbez leaf + scene trim loops) */
     TRI_PRIM_RIBBON = 16, /* oriented quadratic ribbon leaves (lrt_ribbon4) */
     TRI_PRIM_RFRIBBON = 17, /* ray-facing quadratic ribbon (lrt_rfribbon4) */
-    TRI_PRIM_RIBBON3 = 18 /* oriented cubic ribbon leaves (lrt_ribbon3_4) */
+    TRI_PRIM_RIBBON3 = 18, /* oriented cubic ribbon leaves (lrt_ribbon3_4) */
+    TRI_PRIM_CUBICSPAN = 19, /* round cubic spans, segments made per ray (4 ids) */
+    TRI_PRIM_RLSHARED = 20 /* round-linear segments of shared points (4 ids) */
 };
 
 /* Built-in SDF shapes (lrt_sdf_shape in the header). Evaluated on-device too;
@@ -628,6 +630,16 @@ typedef struct tri_rlcseg {
     float pR[3], rR;
     uint32_t prim;
 } tri_rlcseg;
+
+static const float tri_zero3[3] = {0.0f, 0.0f, 0.0f};
+/* Write a vector to one lane of a leaf block's `m`x, `m`y and `m`z arrays. */
+#define TRI_SET_LANE3(blk, m, lane, v)  \
+    do {                                \
+        const float *v3_ = (v);         \
+        (blk)->m##x[lane] = v3_[0];     \
+        (blk)->m##y[lane] = v3_[1];     \
+        (blk)->m##z[lane] = v3_[2];     \
+    } while (0)
 
 /* Build-time ruled-ribbon segments. The oriented kinds carry the half-width
  * bitangents w0/w1 at u=0/u=1; the ray-facing kind carries the two radii. */
@@ -707,6 +719,28 @@ struct lrt_tri_scene {
      * (and not restored by deserialize/mmap, which omits this aux data). */
     float *shade_cps;      /* per-prim CPs: 12 bilinear / 48 bezpatch / 64 rbez */
     float *shade_dom;      /* 4/prim (umin,umax,vmin,vmax); NURBS only, else NULL */
+    /* Curve/ribbon scenes after lrt_tri_scene_compact_shading: shade_cps is
+     * NULL and prim_id p's data is read from its leaf, shade_slot[p] =
+     * block * 4 + lane (LRT_TRI_NO_HIT: unused id). */
+    uint32_t *shade_slot;
+    /* TRI_PRIM_CUBICSPAN: shared control points (xyz radius), the packed first
+     * control point + TRI_CUBIC_* flags of each span, the radii at its two ends
+     * (NULL: from the control points), and the basis weights of the cubic_n + 1
+     * points of a span, 4 per point for each of the three bases. */
+    float *cubic_cps;
+    /* TRI_PRIM_RLSHARED: strand points (xyz radius), one bit per point set at
+     * the first point of a strand, and the strands begun before every 512th
+     * point. A leaf id is the index of a segment's first point; segment ids
+     * leave out the last point of each strand (tri_shared_prim). */
+    float *line_pts;
+    uint32_t *line_start;
+    uint32_t *line_rank;
+    uint32_t line_npts;
+    uint32_t *cubic_first;
+    float *cubic_rad;
+    float *cubic_w;
+    uint32_t cubic_n, cubic_npts;
+    float cubic_min_r;
     uint32_t shade_nprims; /* number of surface prims (prim_id range) */
     uint8_t shade_stride;  /* floats per prim in shade_cps */
     /* Serialization / mmap ownership (Workstream E). */
@@ -906,7 +940,7 @@ typedef struct tri_build_ctx {
     size_t ntris;
     float *plo;      /* 3*ntris */
     float *phi;      /* 3*ntris */
-    float *cen;      /* 3*ntris */
+    float *cen;      /* 3*ntris; NULL = the middle of plo/phi (tri_cen) */
     uint32_t *indices;
     tri_bnode *bnodes;  /* shared arena */
     uint32_t node_next; /* this worker's allocation cursor */
@@ -945,6 +979,12 @@ typedef struct tri_build_ctx {
     uint32_t block_stride;   /* leaf block stride override (0 = default 160) */
     int emit_kind;           /* TRI_PRIM_* */
 } tri_build_ctx;
+
+/* Centroid of primitive p on axis a. */
+static inline float tri_cen(const tri_build_ctx *c, uint32_t p, int a) {
+    const size_t i = (size_t)p * 3 + (size_t)a;
+    return c->cen ? c->cen[i] : 0.5f * (c->plo[i] + c->phi[i]);
+}
 
 /* ------------------------------------------------------------------------- */
 /* Helpers.                                                                  */
@@ -1168,10 +1208,9 @@ static void tri_bin_chunk(void *arg, unsigned chunk, uint32_t begin,
         uint32_t p = c->indices[j->first + i];
         const float *pl = &c->plo[(size_t)p * 3];
         const float *ph = &c->phi[(size_t)p * 3];
-        const float *pc = &c->cen[(size_t)p * 3];
         for (int a = 0; a < 3; a++) {
             if (!j->axis_ok[a]) continue;
-            uint32_t b = (uint32_t)((pc[a] - j->amin[a]) * j->ascale[a]);
+            uint32_t b = (uint32_t)((tri_cen(c, p, a) - j->amin[a]) * j->ascale[a]);
             if (b >= TRI_NUM_BINS) b = TRI_NUM_BINS - 1;
             tri_box_expand(bins[a][b].lo, bins[a][b].hi, pl, ph);
             bins[a][b].count++;
@@ -1199,7 +1238,7 @@ static void tri_part_count(void *arg, unsigned chunk, uint32_t begin,
     uint32_t nl = 0;
     for (uint32_t i = begin; i < end; i++) {
         uint32_t p = c->indices[j->first + i];
-        nl += c->cen[(size_t)p * 3 + j->axis] < j->pos;
+        nl += tri_cen(c, p, j->axis) < j->pos;
     }
     j->nleft[chunk] = nl;
 }
@@ -1213,7 +1252,7 @@ static void tri_part_scatter(void *arg, unsigned chunk, uint32_t begin,
     uint32_t ro = j->mid + j->right_off[chunk];
     for (uint32_t i = begin; i < end; i++) {
         uint32_t p = c->indices[j->first + i];
-        if (c->cen[(size_t)p * 3 + j->axis] < j->pos) {
+        if (tri_cen(c, p, j->axis) < j->pos) {
             out[lo++] = p;
         } else {
             out[ro++] = p;
@@ -1338,7 +1377,7 @@ static uint32_t tri_partition(tri_build_ctx *c, uint32_t first, uint32_t num,
     uint32_t mid = 0;
     for (uint32_t i = 0; i < num; i++) {
         uint32_t p = c->indices[first + i];
-        if (c->cen[(size_t)p * 3 + axis] < pos) {
+        if (tri_cen(c, p, axis) < pos) {
             uint32_t tmp = c->indices[first + i];
             c->indices[first + i] = c->indices[first + mid];
             c->indices[first + mid] = tmp;
@@ -1362,7 +1401,6 @@ static uint32_t tri_build_node(tri_build_ctx *c, uint32_t first, uint32_t num,
 
     const float *plo = c->plo;
     const float *phi = c->phi;
-    const float *cen = c->cen;
     uint32_t *indices = c->indices;
 
     /* Node bounds + centroid bounds in one pass. */
@@ -1373,7 +1411,7 @@ static uint32_t tri_build_node(tri_build_ctx *c, uint32_t first, uint32_t num,
         uint32_t p = indices[first + i];
         tri_box_expand(nlo, nhi, &plo[(size_t)p * 3], &phi[(size_t)p * 3]);
         for (int a = 0; a < 3; a++) {
-            float ce = cen[(size_t)p * 3 + a];
+            float ce = tri_cen(c, p, a);
             clo[a] = tri_minf(clo[a], ce);
             chi[a] = tri_maxf(chi[a], ce);
         }
@@ -1419,12 +1457,14 @@ static uint32_t tri_build_node(tri_build_ctx *c, uint32_t first, uint32_t num,
         }
 
 #if LRT_TRI_HAS_THREADS
-        if (c->par_threads > 1 && num >= TRI_PAR_NODE_MIN) {
+        /* One set per build: an application can build scenes concurrently. */
+        tri_bin(*chunk_bins)[3][TRI_NUM_BINS] = NULL;
+        if (c->par_threads > 1 && num >= TRI_PAR_NODE_MIN)
+            chunk_bins = (tri_bin(*)[3][TRI_NUM_BINS])malloc(
+                TRI_PAR_NODE_THREADS * sizeof(*chunk_bins));
+        if (chunk_bins) {
             unsigned threads = c->par_threads;
             if (threads > TRI_PAR_NODE_THREADS) threads = TRI_PAR_NODE_THREADS;
-            /* only reached from the single-threaded frontier expansion
-             * (worker contexts run with par_threads == 0) */
-            static tri_bin chunk_bins[TRI_PAR_MAX_THREADS][3][TRI_NUM_BINS];
             tri_bin_job j = {c, first, amin, ascale, axis_ok, chunk_bins};
             tri_parallel_for(num, threads, tri_bin_chunk, &j);
             for (unsigned t = 0; t < threads; t++) {
@@ -1437,6 +1477,7 @@ static uint32_t tri_build_node(tri_build_ctx *c, uint32_t first, uint32_t num,
                     }
                 }
             }
+            free(chunk_bins);
         } else
 #endif
         {
@@ -1444,10 +1485,9 @@ static uint32_t tri_build_node(tri_build_ctx *c, uint32_t first, uint32_t num,
                 uint32_t p = indices[first + i];
                 const float *pl = &plo[(size_t)p * 3];
                 const float *ph = &phi[(size_t)p * 3];
-                const float *pc = &cen[(size_t)p * 3];
                 for (int a = 0; a < 3; a++) {
                     if (!axis_ok[a]) continue;
-                    uint32_t b = (uint32_t)((pc[a] - amin[a]) * ascale[a]);
+                    uint32_t b = (uint32_t)((tri_cen(c, p, a) - amin[a]) * ascale[a]);
                     if (b >= TRI_NUM_BINS) b = TRI_NUM_BINS - 1;
                     tri_box_expand(bins[a][b].lo, bins[a][b].hi, pl, ph);
                     bins[a][b].count++;
@@ -2933,6 +2973,25 @@ static uint32_t tri_emit_leaf(tri_collapse_ctx *cc, const tri_bnode *bn) {
             (double)count;
         return TRI_MAKE_LEAF_REF(first_block, nblocks);
     }
+    if (bc->emit_kind == TRI_PRIM_CUBICSPAN ||
+        bc->emit_kind == TRI_PRIM_RLSHARED) { /* ids only (BVH4) */
+        for (uint32_t b = 0; b < nblocks; b++) {
+            uint32_t *blk =
+                (uint32_t *)tri_block_ptr(s->blocks, s->block_count, s->block_stride);
+            s->block_count++;
+            for (uint32_t lane = 0; lane < 4u; lane++) {
+                uint32_t k = b * 4u + lane;
+                blk[lane] = k >= count ? LRT_TRI_NO_HIT
+                            : bc->rlcsegs ? bc->rlcsegs[bc->indices[bn->a + k]].prim
+                                          : bc->indices[bn->a + k];
+            }
+        }
+        cc->leaf_count++;
+        cc->sah_leaf +=
+            (double)(tri_surface_area(bn->lo, bn->hi) / cc->root_area) *
+            (double)count;
+        return TRI_MAKE_LEAF_REF(first_block, nblocks);
+    }
     if (bc->emit_kind == TRI_PRIM_RLCURVE) { /* round-linear curve leaves (BVH4) */
         for (uint32_t b = 0; b < nblocks; b++) {
             lrt_rlc4 *blk =
@@ -3063,22 +3122,18 @@ static uint32_t tri_emit_leaf(tri_collapse_ctx *cc, const tri_bnode *bn) {
                 uint32_t k = b * 4u + lane;
                 if (k < count) {
                     const tri_ribseg *rs = &bc->ribsegs[bc->indices[bn->a + k]];
-                    for (int a = 0; a < 3; a++) {
-                        (&blk->p0x[a * 4])[lane] = rs->p0[a];
-                        (&blk->p1x[a * 4])[lane] = rs->p1[a];
-                        (&blk->p2x[a * 4])[lane] = rs->p2[a];
-                        (&blk->w0x[a * 4])[lane] = rs->w0[a];
-                        (&blk->w1x[a * 4])[lane] = rs->w1[a];
-                    }
+                    TRI_SET_LANE3(blk, p0, lane, rs->p0);
+                    TRI_SET_LANE3(blk, p1, lane, rs->p1);
+                    TRI_SET_LANE3(blk, p2, lane, rs->p2);
+                    TRI_SET_LANE3(blk, w0, lane, rs->w0);
+                    TRI_SET_LANE3(blk, w1, lane, rs->w1);
                     blk->prim[lane] = rs->prim;
                 } else {
-                    for (int a = 0; a < 3; a++) {
-                        (&blk->p0x[a * 4])[lane] = 0.0f;
-                        (&blk->p1x[a * 4])[lane] = 0.0f;
-                        (&blk->p2x[a * 4])[lane] = 0.0f;
-                        (&blk->w0x[a * 4])[lane] = 0.0f;
-                        (&blk->w1x[a * 4])[lane] = 0.0f;
-                    }
+                    TRI_SET_LANE3(blk, p0, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, p1, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, p2, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, w0, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, w1, lane, tri_zero3);
                     blk->prim[lane] = LRT_TRI_NO_HIT;
                 }
             }
@@ -3098,20 +3153,16 @@ static uint32_t tri_emit_leaf(tri_collapse_ctx *cc, const tri_bnode *bn) {
                 uint32_t k = b * 4u + lane;
                 if (k < count) {
                     const tri_rfribseg *rs = &bc->rfribsegs[bc->indices[bn->a + k]];
-                    for (int a = 0; a < 3; a++) {
-                        (&blk->p0x[a * 4])[lane] = rs->p0[a];
-                        (&blk->p1x[a * 4])[lane] = rs->p1[a];
-                        (&blk->p2x[a * 4])[lane] = rs->p2[a];
-                    }
+                    TRI_SET_LANE3(blk, p0, lane, rs->p0);
+                    TRI_SET_LANE3(blk, p1, lane, rs->p1);
+                    TRI_SET_LANE3(blk, p2, lane, rs->p2);
                     blk->r0[lane] = rs->r0;
                     blk->r1[lane] = rs->r1;
                     blk->prim[lane] = rs->prim;
                 } else {
-                    for (int a = 0; a < 3; a++) {
-                        (&blk->p0x[a * 4])[lane] = 0.0f;
-                        (&blk->p1x[a * 4])[lane] = 0.0f;
-                        (&blk->p2x[a * 4])[lane] = 0.0f;
-                    }
+                    TRI_SET_LANE3(blk, p0, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, p1, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, p2, lane, tri_zero3);
                     blk->r0[lane] = blk->r1[lane] = 0.0f;
                     blk->prim[lane] = LRT_TRI_NO_HIT;
                 }
@@ -3132,24 +3183,20 @@ static uint32_t tri_emit_leaf(tri_collapse_ctx *cc, const tri_bnode *bn) {
                 uint32_t k = b * 4u + lane;
                 if (k < count) {
                     const tri_rib3seg *rs = &bc->rib3segs[bc->indices[bn->a + k]];
-                    for (int a = 0; a < 3; a++) {
-                        (&blk->p0x[a * 4])[lane] = rs->p0[a];
-                        (&blk->p1x[a * 4])[lane] = rs->p1[a];
-                        (&blk->p2x[a * 4])[lane] = rs->p2[a];
-                        (&blk->p3x[a * 4])[lane] = rs->p3[a];
-                        (&blk->w0x[a * 4])[lane] = rs->w0[a];
-                        (&blk->w1x[a * 4])[lane] = rs->w1[a];
-                    }
+                    TRI_SET_LANE3(blk, p0, lane, rs->p0);
+                    TRI_SET_LANE3(blk, p1, lane, rs->p1);
+                    TRI_SET_LANE3(blk, p2, lane, rs->p2);
+                    TRI_SET_LANE3(blk, p3, lane, rs->p3);
+                    TRI_SET_LANE3(blk, w0, lane, rs->w0);
+                    TRI_SET_LANE3(blk, w1, lane, rs->w1);
                     blk->prim[lane] = rs->prim;
                 } else {
-                    for (int a = 0; a < 3; a++) {
-                        (&blk->p0x[a * 4])[lane] = 0.0f;
-                        (&blk->p1x[a * 4])[lane] = 0.0f;
-                        (&blk->p2x[a * 4])[lane] = 0.0f;
-                        (&blk->p3x[a * 4])[lane] = 0.0f;
-                        (&blk->w0x[a * 4])[lane] = 0.0f;
-                        (&blk->w1x[a * 4])[lane] = 0.0f;
-                    }
+                    TRI_SET_LANE3(blk, p0, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, p1, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, p2, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, p3, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, w0, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, w1, lane, tri_zero3);
                     blk->prim[lane] = LRT_TRI_NO_HIT;
                 }
             }
@@ -4196,6 +4243,320 @@ static inline void tri_rlc4_isect(const lrt_rlc4 *blk, const tri_ray_ctx *rc,
             *best_u = u;
             *best_prim = blk->prim[lane];
         }
+    }
+}
+
+/* ---- Round-linear segments of shared strand points ----------------------- */
+static inline size_t tri_shared_words(uint32_t npts) { return ((size_t)npts + 31u) / 32u; }
+static inline size_t tri_shared_blocks(uint32_t npts) { return ((size_t)npts + 511u) / 512u; }
+static inline uint32_t tri_popcount32(uint32_t x) {
+    x -= (x >> 1) & 0x55555555u;
+    x = (x & 0x33333333u) + ((x >> 2) & 0x33333333u);
+    return (((x + (x >> 4)) & 0x0F0F0F0Fu) * 0x01010101u) >> 24;
+}
+static inline int tri_shared_starts(const lrt_tri_scene *s, uint32_t point) {
+    return (int)((s->line_start[point >> 5] >> (point & 31u)) & 1u);
+}
+/* Segment id of the segment that begins at a point: each strand before it used
+ * one point more than it has segments. */
+static uint32_t tri_shared_prim(const lrt_tri_scene *s, uint32_t point) {
+    uint32_t n = s->line_rank[point >> 9];
+    for (uint32_t w = (point >> 9) * 16u; w < point >> 5; w++)
+        n += tri_popcount32(s->line_start[w]);
+    n += tri_popcount32(s->line_start[point >> 5] & (0xFFFFFFFFu >> (31u - (point & 31u))));
+    return point + 1u - n;
+}
+/* The other way round: tri_shared_prim never decreases, and the last point of a
+ * strand gets the id of the next strand's first segment, so take the last point
+ * with this id. */
+static uint32_t tri_shared_point(const lrt_tri_scene *s, uint32_t prim) {
+    uint32_t lo = prim, hi = s->line_npts - 1u;
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo + 1u) / 2u;
+        if (tri_shared_prim(s, mid) <= prim) lo = mid;
+        else hi = mid - 1u;
+    }
+    return lo;
+}
+
+static inline void tri_shared4_isect(const lrt_tri_scene *s, const uint32_t *ids,
+                                     const tri_ray_ctx *rc, float *best_t,
+                                     float *best_u, uint32_t *best_prim) {
+    for (int lane = 0; lane < 4 && ids[lane] != LRT_TRI_NO_HIT; lane++) {
+        static const float none[4] = {TRI_INF_F, TRI_INF_F, TRI_INF_F, 0.0f};
+        const uint32_t i = ids[lane];
+        const float *p0 = &s->line_pts[(size_t)i * 4u], *p1 = p0 + 4;
+        const float *l = tri_shared_starts(s, i) ? none : p0 - 4;
+        const float *h = i + 2u >= s->line_npts || tri_shared_starts(s, i + 2u) ? none : p0 + 8;
+        float t, u;
+        if (tri_rlc_isect_one(rc, *best_t, p0, p0[3], p1, p1[3], l, l[3], h, h[3], &t, &u)) {
+            *best_t = t;
+            *best_u = u;
+            *best_prim = i;
+        }
+    }
+}
+
+/* ---- Round cubic spans whose segments are made at render time ------------- *
+ * cubic_first[span] = first control point | flags. Point k (0..n) of a span is
+ * the basis-weighted sum of its four control points; segment k joins points k
+ * and k + 1 and meets the segments before and after it as in a round-linear
+ * strand, across spans too. */
+#define TRI_CUBIC_CP_MASK 0x07FFFFFFu
+#define TRI_CUBIC_BASIS_SHIFT 27
+#define TRI_CUBIC_START 0x20000000u
+#define TRI_CUBIC_END 0x40000000u
+
+static inline void tri_cubic_point(const lrt_tri_scene *s, uint32_t span,
+                                   uint32_t k, float q[4]) {
+    const uint32_t f = s->cubic_first[span];
+    const float *c = &s->cubic_cps[(size_t)(f & TRI_CUBIC_CP_MASK) * 4u];
+    const uint32_t basis = (f >> TRI_CUBIC_BASIS_SHIFT) & 3u;
+    const float *w = &s->cubic_w[((size_t)basis * (s->cubic_n + 1u) + k) * 4u];
+#if LRT_TRI_HAS_SSE4
+    __m128 p = _mm_mul_ps(_mm_set1_ps(w[0]), _mm_loadu_ps(c));
+    p = _mm_add_ps(p, _mm_mul_ps(_mm_set1_ps(w[1]), _mm_loadu_ps(c + 4)));
+    p = _mm_add_ps(p, _mm_mul_ps(_mm_set1_ps(w[2]), _mm_loadu_ps(c + 8)));
+    p = _mm_add_ps(p, _mm_mul_ps(_mm_set1_ps(w[3]), _mm_loadu_ps(c + 12)));
+    _mm_storeu_ps(q, p);
+#else
+    for (int a = 0; a < 4; a++)
+        q[a] = w[0] * c[a] + w[1] * c[4 + a] + w[2] * c[8 + a] + w[3] * c[12 + a];
+#endif
+    if (s->cubic_rad) {
+        const float t = (float)k / (float)s->cubic_n;
+        q[3] = s->cubic_rad[(size_t)span * 2u] * (1.0f - t) +
+               s->cubic_rad[(size_t)span * 2u + 1u] * t;
+    }
+    if (!(q[3] > s->cubic_min_r)) q[3] = s->cubic_min_r;
+}
+
+/* The point before a span's first one / after its last one; x = +INF at the
+ * end of a strand. */
+static inline void tri_cubic_before(const lrt_tri_scene *s, uint32_t span, float q[4]) {
+    if (s->cubic_first[span] & TRI_CUBIC_START) {
+        q[0] = q[1] = q[2] = TRI_INF_F;
+        q[3] = 0.0f;
+    } else {
+        tri_cubic_point(s, span - 1u, s->cubic_n - 1u, q);
+    }
+}
+static inline void tri_cubic_after(const lrt_tri_scene *s, uint32_t span, float q[4]) {
+    if (s->cubic_first[span] & TRI_CUBIC_END) {
+        q[0] = q[1] = q[2] = TRI_INF_F;
+        q[3] = 0.0f;
+    } else {
+        tri_cubic_point(s, span + 1u, 1u, q);
+    }
+}
+
+/* Point k of a span, or its strand's point before (k = -1) or after (k = n + 1). */
+static inline void tri_cubic_strand_point(const lrt_tri_scene *s, uint32_t span,
+                                          int64_t k, float q[4]) {
+    if (k < 0) tri_cubic_before(s, span, q);
+    else if (k > (int64_t)s->cubic_n) tri_cubic_after(s, span, q);
+    else tri_cubic_point(s, span, (uint32_t)k, q);
+}
+
+/* Which segments of a span can a ray reach? Seen along the ray the curve is
+ * planar and the ray is the origin: a segment is out of reach when its box or
+ * its line stays further away than its radius. The test only skips work, so it
+ * errs towards keeping a segment. The reach is the largest radius plus
+ *   0.002 x the span's extent: tri_rlc_isect decides on a discriminant whose
+ *     rounding moves the silhouette by up to a few 1e-7 L^2 / r, and
+ *   4e-6 x the coordinates, for the rounding of both computations.
+ * All comparisons are written so that a NaN keeps the segment. */
+typedef struct tri_cubic_ray {
+    float org[3];
+    float u[3], v[3], w[3]; /* across the ray (unit), and along it (in t) */
+    float org_l1, rcp_len;
+    int ready; /* set up at the first curve leaf */
+} tri_cubic_ray;
+
+static void tri_cubic_ray_setup(const tri_ray_ctx *rc, tri_cubic_ray *cr) {
+    const float *d = rc->dir;
+    const float dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    const float rl = 1.0f / sqrtf(dd);
+    const float n[3] = {d[0] * rl, d[1] * rl, d[2] * rl};
+    /* u = the axis least along the ray, made orthogonal */
+    int m = 0;
+    for (int a = 1; a < 3; a++)
+        if (fabsf(n[a]) < fabsf(n[m])) m = a;
+    float u[3] = {-n[0] * n[m], -n[1] * n[m], -n[2] * n[m]};
+    u[m] += 1.0f;
+    const float ul = 1.0f / sqrtf(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+    for (int a = 0; a < 3; a++) {
+        cr->org[a] = rc->org[a];
+        cr->u[a] = u[a] * ul;
+        cr->w[a] = n[a] * rl;
+    }
+    cr->v[0] = n[1] * cr->u[2] - n[2] * cr->u[1];
+    cr->v[1] = n[2] * cr->u[0] - n[0] * cr->u[2];
+    cr->v[2] = n[0] * cr->u[1] - n[1] * cr->u[0];
+    cr->org_l1 = fabsf(rc->org[0]) + fabsf(rc->org[1]) + fabsf(rc->org[2]);
+    cr->rcp_len = rl;
+    cr->ready = 1;
+}
+
+#define TRI_CUBIC_GROUP 32u /* segments per mask */
+/* Weights again as one row per control point, padded for 4-wide loads. */
+static inline size_t tri_cubic_row(uint32_t n) { return (((size_t)n + 1u + 3u) & ~(size_t)3u) + 4u; }
+static inline size_t tri_cubic_w_floats(uint32_t n) {
+    return ((size_t)n + 1u) * 12u + tri_cubic_row(n) * 12u;
+}
+
+/* The span seen along the ray; 0 if no segment can be hit in [tmin, best_t). */
+typedef struct tri_cubic_view {
+    float u[4], v[4], reach;
+    const float *rows; /* 4 rows of weights */
+} tri_cubic_view;
+
+static inline int tri_cubic_view_span(const lrt_tri_scene *s, uint32_t span,
+                                      const tri_cubic_ray *cr, float tmin,
+                                      float best_t, tri_cubic_view *cv) {
+    const uint32_t f = s->cubic_first[span];
+    const float *c = &s->cubic_cps[(size_t)(f & TRI_CUBIC_CP_MASK) * 4u];
+    const uint32_t basis = (f >> TRI_CUBIC_BASIS_SHIFT) & 3u, n = s->cubic_n;
+    float lo[3], hi[3], rad;
+#if LRT_TRI_HAS_SSE4
+    __m128 x = _mm_loadu_ps(c), y = _mm_loadu_ps(c + 4), z = _mm_loadu_ps(c + 8),
+           q = _mm_loadu_ps(c + 12);
+    _MM_TRANSPOSE4_PS(x, y, z, q);
+    x = _mm_sub_ps(x, _mm_set1_ps(cr->org[0]));
+    y = _mm_sub_ps(y, _mm_set1_ps(cr->org[1]));
+    z = _mm_sub_ps(z, _mm_set1_ps(cr->org[2]));
+    __m128 o[4];
+    const float *ax[3] = {cr->u, cr->v, cr->w};
+    for (int a = 0; a < 3; a++)
+        o[a] = _mm_add_ps(_mm_add_ps(_mm_mul_ps(x, _mm_set1_ps(ax[a][0])),
+                                     _mm_mul_ps(y, _mm_set1_ps(ax[a][1]))),
+                          _mm_mul_ps(z, _mm_set1_ps(ax[a][2])));
+    o[3] = _mm_and_ps(q, _mm_castsi128_ps(_mm_set1_epi32(0x7FFFFFFF)));
+    _mm_storeu_ps(cv->u, o[0]);
+    _mm_storeu_ps(cv->v, o[1]);
+    _MM_TRANSPOSE4_PS(o[0], o[1], o[2], o[3]);
+    _Alignas(16) float l4[4], h4[4];
+    _mm_store_ps(l4, _mm_min_ps(_mm_min_ps(o[0], o[1]), _mm_min_ps(o[2], o[3])));
+    _mm_store_ps(h4, _mm_max_ps(_mm_max_ps(o[0], o[1]), _mm_max_ps(o[2], o[3])));
+    for (int a = 0; a < 3; a++) { lo[a] = l4[a]; hi[a] = h4[a]; }
+    rad = h4[3];
+#else
+    rad = 0.0f;
+    for (int i = 0; i < 4; i++) {
+        const float d[3] = {c[i * 4] - cr->org[0], c[i * 4 + 1] - cr->org[1],
+                            c[i * 4 + 2] - cr->org[2]};
+        const float o[3] = {d[0] * cr->u[0] + d[1] * cr->u[1] + d[2] * cr->u[2],
+                            d[0] * cr->v[0] + d[1] * cr->v[1] + d[2] * cr->v[2],
+                            d[0] * cr->w[0] + d[1] * cr->w[1] + d[2] * cr->w[2]};
+        cv->u[i] = o[0];
+        cv->v[i] = o[1];
+        for (int a = 0; a < 3; a++) {
+            lo[a] = i ? tri_minf(lo[a], o[a]) : o[a];
+            hi[a] = i ? tri_maxf(hi[a], o[a]) : o[a];
+        }
+        rad = tri_maxf(rad, fabsf(c[i * 4 + 3]));
+    }
+#endif
+    if (s->cubic_rad)
+        rad = tri_maxf(fabsf(s->cubic_rad[(size_t)span * 2u]),
+                       fabsf(s->cubic_rad[(size_t)span * 2u + 1u]));
+    else
+        rad *= 1.25f; /* Catmull-Rom weights: absolute sum at most 1.25 */
+    rad = tri_maxf(rad, s->cubic_min_r);
+    const float eu = hi[0] - lo[0], ev = hi[1] - lo[1], ew = hi[2] - lo[2];
+    const float len = tri_maxf(fabsf(lo[2]), fabsf(hi[2])) + ew;
+    const float dd = 1.0f / cr->rcp_len; /* t to distance */
+    cv->reach = 1.001f * rad + 0.002f * (eu + ev + ew * dd) +
+                4e-6f * (cr->org_l1 + len * dd + fabsf(lo[0]) + fabsf(lo[1]) + eu + ev);
+    /* Catmull-Rom leaves the hull by at most 1/8 of its extent. */
+    const float x8 = basis == (uint32_t)LRT_CUBIC_CATMULL_ROM ? 0.126f : 0.0f;
+    const float g = cv->reach;
+    if (lo[0] - x8 * eu > g || hi[0] + x8 * eu < -g || lo[1] - x8 * ev > g ||
+        hi[1] + x8 * ev < -g || lo[2] - x8 * ew - g * cr->rcp_len > best_t ||
+        hi[2] + x8 * ew + g * cr->rcp_len < tmin)
+        return 0;
+    cv->rows = s->cubic_w + ((size_t)n + 1u) * 12u + (size_t)basis * 4u * tri_cubic_row(n);
+    return 1;
+}
+
+/* Bit i: segment g + i of the span may be hit. */
+static inline uint32_t tri_cubic_reach(const tri_cubic_view *cv, uint32_t n,
+                                       uint32_t g) {
+    const uint32_t cnt = n - g < TRI_CUBIC_GROUP ? n - g : TRI_CUBIC_GROUP;
+    const size_t row = tri_cubic_row(n);
+    const float *w0 = cv->rows + g, *w1 = w0 + row, *w2 = w1 + row, *w3 = w2 + row;
+    float pu[TRI_CUBIC_GROUP + 4u], pv[TRI_CUBIC_GROUP + 4u];
+    uint32_t mask = 0;
+#if LRT_TRI_HAS_SSE4
+    const __m128 u0 = _mm_set1_ps(cv->u[0]), u1 = _mm_set1_ps(cv->u[1]),
+                 u2 = _mm_set1_ps(cv->u[2]), u3 = _mm_set1_ps(cv->u[3]),
+                 v0 = _mm_set1_ps(cv->v[0]), v1 = _mm_set1_ps(cv->v[1]),
+                 v2 = _mm_set1_ps(cv->v[2]), v3 = _mm_set1_ps(cv->v[3]);
+    for (uint32_t k = 0; k < cnt + 4u; k += 4u) {
+        const __m128 a = _mm_loadu_ps(w0 + k), b = _mm_loadu_ps(w1 + k),
+                     c = _mm_loadu_ps(w2 + k), d = _mm_loadu_ps(w3 + k);
+        _mm_storeu_ps(pu + k, _mm_add_ps(_mm_add_ps(_mm_mul_ps(a, u0), _mm_mul_ps(b, u1)),
+                                         _mm_add_ps(_mm_mul_ps(c, u2), _mm_mul_ps(d, u3))));
+        _mm_storeu_ps(pv + k, _mm_add_ps(_mm_add_ps(_mm_mul_ps(a, v0), _mm_mul_ps(b, v1)),
+                                         _mm_add_ps(_mm_mul_ps(c, v2), _mm_mul_ps(d, v3))));
+    }
+    const __m128 R = _mm_set1_ps(cv->reach), NR = _mm_set1_ps(-cv->reach),
+                 RR = _mm_mul_ps(R, R);
+    for (uint32_t k = 0; k < cnt; k += 4u) {
+        const __m128 a = _mm_loadu_ps(pu + k), c = _mm_loadu_ps(pv + k),
+                     b = _mm_loadu_ps(pu + k + 1u), d = _mm_loadu_ps(pv + k + 1u);
+        const __m128 du = _mm_sub_ps(b, a), dv = _mm_sub_ps(d, c);
+        const __m128 cr = _mm_sub_ps(_mm_mul_ps(a, dv), _mm_mul_ps(c, du));
+        __m128 out = _mm_or_ps(_mm_cmpgt_ps(_mm_min_ps(a, b), R),
+                               _mm_cmplt_ps(_mm_max_ps(a, b), NR));
+        out = _mm_or_ps(out, _mm_or_ps(_mm_cmpgt_ps(_mm_min_ps(c, d), R),
+                                       _mm_cmplt_ps(_mm_max_ps(c, d), NR)));
+        out = _mm_or_ps(out, _mm_cmpgt_ps(
+                                 _mm_mul_ps(cr, cr),
+                                 _mm_mul_ps(RR, _mm_add_ps(_mm_mul_ps(du, du),
+                                                           _mm_mul_ps(dv, dv)))));
+        mask |= (uint32_t)(_mm_movemask_ps(out) ^ 15) << k;
+    }
+#else
+    for (uint32_t k = 0; k <= cnt; k++) {
+        pu[k] = w0[k] * cv->u[0] + w1[k] * cv->u[1] + w2[k] * cv->u[2] + w3[k] * cv->u[3];
+        pv[k] = w0[k] * cv->v[0] + w1[k] * cv->v[1] + w2[k] * cv->v[2] + w3[k] * cv->v[3];
+    }
+    const float R = cv->reach;
+    for (uint32_t k = 0; k < cnt; k++) {
+        const float a = pu[k], b = pu[k + 1u], c = pv[k], d = pv[k + 1u];
+        const float du = b - a, dv = d - c, cr = a * dv - c * du;
+        const int out = (a > R && b > R) || (a < -R && b < -R) || (c > R && d > R) ||
+                        (c < -R && d < -R) || cr * cr > R * R * (du * du + dv * dv);
+        mask |= (uint32_t)!out << k;
+    }
+#endif
+    return cnt < 32u ? mask & ((1u << cnt) - 1u) : mask;
+}
+
+static inline void tri_cubic_leaf_isect(const lrt_tri_scene *s, const uint32_t *ids,
+                                        uint32_t nblk, const tri_ray_ctx *rc,
+                                        const tri_cubic_ray *cr, float *best_t,
+                                        float *best_u, uint32_t *best_prim) {
+    const uint32_t n = s->cubic_n;
+    tri_cubic_view cv;
+    for (uint32_t i = 0; i < nblk * 4u; i++) {
+        if (ids[i] == LRT_TRI_NO_HIT ||
+            !tri_cubic_view_span(s, ids[i], cr, rc->tmin, *best_t, &cv))
+            continue;
+        for (uint32_t g = 0; g < n; g += TRI_CUBIC_GROUP)
+            for (uint32_t m = tri_cubic_reach(&cv, n, g); m; m &= m - 1u) {
+                const uint32_t k = g + (uint32_t)lrt_ctz(m);
+                float q[4][4], t, u;
+                for (int a = 0; a < 4; a++)
+                    tri_cubic_strand_point(s, ids[i], (int64_t)k + a - 1, q[a]);
+                if (tri_rlc_isect_one(rc, *best_t, q[1], q[1][3], q[2], q[2][3], q[0],
+                                      q[0][3], q[3], q[3][3], &t, &u)) {
+                    *best_t = t;
+                    *best_u = u;
+                    *best_prim = ids[i] * n + k;
+                }
+            }
     }
 }
 
@@ -6729,6 +7090,8 @@ static int tri_intersect_scalar(const lrt_tri_scene *s, const lrt_ray *ray,
                                 lrt_hit *hit) {
     tri_ray_ctx rc;
     tri_ray_setup(ray, &rc);
+    tri_cubic_ray cr;
+    cr.ready = 0;
 #ifdef LRT_TRI_EXACT_NEAREST
     tri_exn_ctx xc;
     tri_exn_setup(s, &rc, &xc);
@@ -6756,6 +7119,20 @@ static int tri_intersect_scalar(const lrt_tri_scene *s, const lrt_ray *ray,
                     tri_crv4_isect(&blocks[blk0 + b], &rc, &best_t, &best_u,
                                    &best_prim);
                 }
+                continue;
+            }
+            if (s->prim_kind == TRI_PRIM_RLSHARED) {
+                const uint32_t *ids = (const uint32_t *)s->blocks + (size_t)blk0 * 4u;
+                for (uint32_t b = 0; b < nblk; b++)
+                    tri_shared4_isect(s, ids + b * 4u, &rc, &best_t, &best_u,
+                                      &best_prim);
+                continue;
+            }
+            if (s->prim_kind == TRI_PRIM_CUBICSPAN) {
+                const uint32_t *ids = (const uint32_t *)s->blocks + (size_t)blk0 * 4u;
+                if (!cr.ready) tri_cubic_ray_setup(&rc, &cr);
+                tri_cubic_leaf_isect(s, ids, nblk, &rc, &cr, &best_t, &best_u,
+                                     &best_prim);
                 continue;
             }
             if (s->prim_kind == TRI_PRIM_RLCURVE) {
@@ -6994,6 +7371,8 @@ static int tri_intersect_scalar(const lrt_tri_scene *s, const lrt_ray *ray,
         }
     }
 
+    if (s->line_pts && best_prim != LRT_TRI_NO_HIT)
+        best_prim = tri_shared_prim(s, best_prim);
     if (hit) {
         hit->t = best_prim != LRT_TRI_NO_HIT ? best_t : 0.0f;
         hit->u = best_u;
@@ -7006,6 +7385,8 @@ static int tri_intersect_scalar(const lrt_tri_scene *s, const lrt_ray *ray,
 static int tri_occluded_scalar(const lrt_tri_scene *s, const lrt_ray *ray) {
     tri_ray_ctx rc;
     tri_ray_setup(ray, &rc);
+    tri_cubic_ray cr;
+    cr.ready = 0;
     const float t_max = ray->tmax;
     const int width = s->layout;
 
@@ -7026,6 +7407,25 @@ static int tri_occluded_scalar(const lrt_tri_scene *s, const lrt_ray *ray) {
                     tri_crv4_isect(&blocks[blk0 + b], &rc, &t, &u, &prim);
                     if (prim != LRT_TRI_NO_HIT) return 1;
                 }
+                continue;
+            }
+            if (s->prim_kind == TRI_PRIM_RLSHARED) {
+                const uint32_t *ids = (const uint32_t *)s->blocks + (size_t)blk0 * 4u;
+                for (uint32_t b = 0; b < nblk; b++) {
+                    float t = t_max, u = 0.0f;
+                    uint32_t prim = LRT_TRI_NO_HIT;
+                    tri_shared4_isect(s, ids + b * 4u, &rc, &t, &u, &prim);
+                    if (prim != LRT_TRI_NO_HIT) return 1;
+                }
+                continue;
+            }
+            if (s->prim_kind == TRI_PRIM_CUBICSPAN) {
+                const uint32_t *ids = (const uint32_t *)s->blocks + (size_t)blk0 * 4u;
+                if (!cr.ready) tri_cubic_ray_setup(&rc, &cr);
+                float t = t_max, u = 0.0f;
+                uint32_t prim = LRT_TRI_NO_HIT;
+                tri_cubic_leaf_isect(s, ids, nblk, &rc, &cr, &t, &u, &prim);
+                if (prim != LRT_TRI_NO_HIT) return 1;
                 continue;
             }
             if (s->prim_kind == TRI_PRIM_RLCURVE) {
@@ -8358,11 +8758,103 @@ static inline void tri_rlc4_isect_sse(const lrt_rlc4 *blk,
     }
 }
 
+/* Up to four round-linear segments given as points (xyz radius): the one
+ * before, both ends, the one after. */
+static inline void tri_rlc_points4_isect_sse(__m128 l[4], __m128 a[4], __m128 b[4],
+                                             __m128 h[4], const uint32_t ids[4],
+                                             const tri_sse_ctx *sc, float *best_t,
+                                             float *best_u, uint32_t *best_prim) {
+    _MM_TRANSPOSE4_PS(l[0], l[1], l[2], l[3]);
+    _MM_TRANSPOSE4_PS(a[0], a[1], a[2], a[3]);
+    _MM_TRANSPOSE4_PS(b[0], b[1], b[2], b[3]);
+    _MM_TRANSPOSE4_PS(h[0], h[1], h[2], h[3]);
+    lrt_rlc4 blk;
+    _mm_storeu_ps(blk.p0x, a[0]); _mm_storeu_ps(blk.p0y, a[1]);
+    _mm_storeu_ps(blk.p0z, a[2]); _mm_storeu_ps(blk.r0, a[3]);
+    _mm_storeu_ps(blk.p1x, b[0]); _mm_storeu_ps(blk.p1y, b[1]);
+    _mm_storeu_ps(blk.p1z, b[2]); _mm_storeu_ps(blk.r1, b[3]);
+    _mm_storeu_ps(blk.pLx, l[0]); _mm_storeu_ps(blk.pLy, l[1]);
+    _mm_storeu_ps(blk.pLz, l[2]); _mm_storeu_ps(blk.rL, l[3]);
+    _mm_storeu_ps(blk.pRx, h[0]); _mm_storeu_ps(blk.pRy, h[1]);
+    _mm_storeu_ps(blk.pRz, h[2]); _mm_storeu_ps(blk.rR, h[3]);
+    memcpy(blk.prim, ids, sizeof(blk.prim));
+    tri_rlc4_isect_sse(&blk, sc, best_t, best_u, best_prim);
+}
+
+/* One leaf of render-time cubic spans: the segments in reach, in order, go
+ * through the round-linear test four at a time. */
+static void tri_cubic_leaf_isect_sse(const lrt_tri_scene *s, const uint32_t *ids,
+                                     uint32_t nblk, const tri_ray_ctx *rc,
+                                     const tri_cubic_ray *cr, const tri_sse_ctx *sc,
+                                     float *best_t, float *best_u,
+                                     uint32_t *best_prim) {
+    const uint32_t n = s->cubic_n;
+    __m128 p[4][4]; /* [before, start, end, after][lane] */
+    uint32_t prim[4];
+    int np = 0;
+    tri_cubic_view cv;
+    for (uint32_t i = 0; i < nblk * 4u; i++) {
+        if (ids[i] == LRT_TRI_NO_HIT ||
+            !tri_cubic_view_span(s, ids[i], cr, rc->tmin, *best_t, &cv))
+            continue;
+        for (uint32_t g = 0; g < n; g += TRI_CUBIC_GROUP)
+            for (uint32_t m = tri_cubic_reach(&cv, n, g); m; m &= m - 1u) {
+                const uint32_t k = g + (uint32_t)lrt_ctz(m), id = ids[i] * n + k;
+                _Alignas(16) float q[4];
+                int a = 0;
+                if (np > 0 && prim[np - 1] + 1u == id && k > 0u)
+                    for (; a < 3; a++) p[a][np] = p[a + 1][np - 1];
+                for (; a < 4; a++) {
+                    tri_cubic_strand_point(s, ids[i], (int64_t)k + a - 1, q);
+                    p[a][np] = _mm_load_ps(q);
+                }
+                prim[np++] = id;
+                if (np == 4) {
+                    tri_rlc_points4_isect_sse(p[0], p[1], p[2], p[3], prim, sc,
+                                              best_t, best_u, best_prim);
+                    np = 0;
+                }
+            }
+    }
+    if (!np) return;
+    for (int k = np; k < 4; k++) {
+        for (int a = 0; a < 4; a++) p[a][k] = p[a][0];
+        prim[k] = LRT_TRI_NO_HIT;
+    }
+    tri_rlc_points4_isect_sse(p[0], p[1], p[2], p[3], prim, sc, best_t, best_u, best_prim);
+}
+
+/* One leaf of shared-point segments: gather the four points of each lane. */
+static inline void tri_shared4_isect_sse(const lrt_tri_scene *s,
+                                         const uint32_t *ids,
+                                         const tri_sse_ctx *sc, float *best_t,
+                                         float *best_u, uint32_t *best_prim) {
+    const __m128 none = _mm_setr_ps(TRI_INF_F, TRI_INF_F, TRI_INF_F, 0.0f);
+    __m128 l[4], a[4], b[4], h[4];
+    for (int lane = 0; lane < 4; lane++) {
+        const uint32_t i = ids[lane];
+        if (i == LRT_TRI_NO_HIT) {
+            a[lane] = b[lane] = _mm_setzero_ps();
+            l[lane] = h[lane] = none;
+            continue;
+        }
+        const float *p = &s->line_pts[(size_t)i * 4u];
+        a[lane] = _mm_loadu_ps(p);
+        b[lane] = _mm_loadu_ps(p + 4);
+        l[lane] = tri_shared_starts(s, i) ? none : _mm_loadu_ps(p - 4);
+        h[lane] = i + 2u >= s->line_npts || tri_shared_starts(s, i + 2u)
+                      ? none : _mm_loadu_ps(p + 8);
+    }
+    tri_rlc_points4_isect_sse(l, a, b, h, ids, sc, best_t, best_u, best_prim);
+}
+
 /* ---- Round-linear curve traversal: SSE node tests + 4-wide cone leaves ---- */
 static int tri_rlcurve_intersect_bvh4(const lrt_tri_scene *s, const lrt_ray *ray,
                                       lrt_hit *hit) {
     tri_ray_ctx rc;
     tri_ray_setup(ray, &rc);
+    tri_cubic_ray cr;
+    cr.ready = 0;
     tri_sse_ctx sc;
     tri_sse_setup(&rc, &sc);
 
@@ -8382,6 +8874,20 @@ static int tri_rlcurve_intersect_bvh4(const lrt_tri_scene *s, const lrt_ray *ray
         if (TRI_REF_IS_LEAF(e.ref)) {
             uint32_t blk0 = TRI_REF_BLOCK(e.ref);
             uint32_t nblk = TRI_REF_NBLOCKS(e.ref);
+            if (s->line_pts) {
+                const uint32_t *ids = (const uint32_t *)s->blocks + (size_t)blk0 * 4u;
+                for (uint32_t b = 0; b < nblk; b++)
+                    tri_shared4_isect_sse(s, ids + b * 4u, &sc, &best_t, &best_u,
+                                          &best_prim);
+                continue;
+            }
+            if (s->cubic_cps) {
+                const uint32_t *ids = (const uint32_t *)s->blocks + (size_t)blk0 * 4u;
+                if (!cr.ready) tri_cubic_ray_setup(&rc, &cr);
+                tri_cubic_leaf_isect_sse(s, ids, nblk, &rc, &cr, &sc, &best_t,
+                                         &best_u, &best_prim);
+                continue;
+            }
             const lrt_rlc4 *blocks = (const lrt_rlc4 *)s->blocks;
             for (uint32_t b = 0; b < nblk; b++) {
                 tri_rlc4_isect_sse(&blocks[blk0 + b], &sc, &best_t, &best_u,
@@ -8405,6 +8911,8 @@ static int tri_rlcurve_intersect_bvh4(const lrt_tri_scene *s, const lrt_ray *ray
         }
     }
 
+    if (s->line_pts && best_prim != LRT_TRI_NO_HIT)
+        best_prim = tri_shared_prim(s, best_prim);
     if (hit) {
         hit->t = best_prim != LRT_TRI_NO_HIT ? best_t : 0.0f;
         hit->u = best_u;
@@ -8417,6 +8925,8 @@ static int tri_rlcurve_intersect_bvh4(const lrt_tri_scene *s, const lrt_ray *ray
 static int tri_rlcurve_occluded_bvh4(const lrt_tri_scene *s, const lrt_ray *ray) {
     tri_ray_ctx rc;
     tri_ray_setup(ray, &rc);
+    tri_cubic_ray cr;
+    cr.ready = 0;
     tri_sse_ctx sc;
     tri_sse_setup(&rc, &sc);
     __m128 tmax4 = _mm_set1_ps(ray->tmax);
@@ -8432,10 +8942,20 @@ static int tri_rlcurve_occluded_bvh4(const lrt_tri_scene *s, const lrt_ray *ray)
             uint32_t blk0 = TRI_REF_BLOCK(ref);
             uint32_t nblk = TRI_REF_NBLOCKS(ref);
             const lrt_rlc4 *blocks = (const lrt_rlc4 *)s->blocks;
+            if (s->cubic_cps && !cr.ready) tri_cubic_ray_setup(&rc, &cr);
             for (uint32_t b = 0; b < nblk; b++) {
                 float t = t_max, u = 0.0f;
                 uint32_t prim = LRT_TRI_NO_HIT;
-                tri_rlc4_isect_sse(&blocks[blk0 + b], &sc, &t, &u, &prim);
+                if (s->line_pts)
+                    tri_shared4_isect_sse(s, (const uint32_t *)s->blocks +
+                                                 (size_t)(blk0 + b) * 4u,
+                                          &sc, &t, &u, &prim);
+                else if (s->cubic_cps)
+                    tri_cubic_leaf_isect_sse(s, (const uint32_t *)s->blocks +
+                                                    (size_t)(blk0 + b) * 4u,
+                                             1u, &rc, &cr, &sc, &t, &u, &prim);
+                else
+                    tri_rlc4_isect_sse(&blocks[blk0 + b], &sc, &t, &u, &prim);
                 if (prim != LRT_TRI_NO_HIT) return 1;
             }
             continue;
@@ -12953,10 +13473,60 @@ void lrt_tri_scene_free(lrt_tri_scene *s) {
     free(s->trim_pts);
     free(s->shade_cps);
     free(s->shade_dom);
+    free(s->shade_slot);
+    free(s->line_pts);
+    free(s->line_start);
+    free(s->line_rank);
+    free(s->cubic_cps);
+    free(s->cubic_first);
+    free(s->cubic_rad);
+    free(s->cubic_w);
 #ifdef LRT_TRI_WATERTIGHT_TRI
     if (s->wblk != (float *)s->blocks) free(s->wblk);
 #endif
     free(s);
+}
+
+void lrt_tri_scene_memory(const lrt_tri_scene *s, size_t *nodes, size_t *blocks,
+                          size_t *shading) {
+    size_t n = 0, b = 0, d = 0;
+    if (s) {
+        if (!s->mem_mapped) {
+            size_t node = s->nodes4    ? sizeof(lrt_bvh4_node)
+                          : s->nodes8  ? sizeof(lrt_bvh8_node)
+                          : s->nodes8q ? sizeof(lrt_bvh8q_node)
+                          : s->nodes8q4 ? sizeof(lrt_bvh8q4_node)
+                          : s->nodes16  ? sizeof(lrt_bvh16_node)
+                                        : 0;
+            n = (size_t)s->node_count * node;
+            b = (size_t)s->block_count *
+                (s->block_stride ? (size_t)s->block_stride
+                                 : tri_block_size(s->layout == 4 ? 4 : 8));
+        }
+#ifdef LRT_TRI_WATERTIGHT_TRI
+        if (s->wblk && s->wblk != (float *)s->blocks)
+            b += (size_t)s->block_count * 10u * sizeof(float) *
+                 (size_t)(s->layout == 4 ? 4 : s->layout == 16 ? 16 : 8);
+#endif
+        if (s->prim2slot) d += (size_t)s->original_ntris * sizeof(uint32_t);
+        if (s->shade_cps)
+            d += (size_t)s->shade_nprims * s->shade_stride * sizeof(float);
+        if (s->shade_dom) d += (size_t)s->shade_nprims * 4u * sizeof(float);
+        if (s->shade_slot) d += (size_t)s->shade_nprims * sizeof(uint32_t);
+        if (s->line_pts)
+            b += (size_t)s->line_npts * 4u * sizeof(float) +
+                 tri_shared_words(s->line_npts) * sizeof(uint32_t) +
+                 tri_shared_blocks(s->line_npts) * sizeof(uint32_t);
+        if (s->cubic_cps) {
+            const size_t nspans = s->shade_nprims / s->cubic_n;
+            b += (size_t)s->cubic_npts * 4u * sizeof(float) +
+                 nspans * sizeof(uint32_t) +
+                 (s->cubic_rad ? nspans * 2u * sizeof(float) : 0u);
+        }
+    }
+    if (nodes) *nodes = n;
+    if (blocks) *blocks = b;
+    if (shading) *shading = d;
 }
 
 int lrt_tri_intersect1(const lrt_tri_scene *s, const lrt_ray *ray, lrt_hit *hit) {
@@ -12985,12 +13555,14 @@ int lrt_tri_intersect1(const lrt_tri_scene *s, const lrt_ray *ray, lrt_hit *hit)
 #if LRT_TRI_NEON_SHIM
     /* The round-linear curve leaf (Embree CSG port, blendv/movemask-heavy) is
      * measured slower as NEON than scalar on A64FX, so use the scalar path. */
-    if (s->prim_kind == TRI_PRIM_RLCURVE)
+    if (s->prim_kind == TRI_PRIM_RLCURVE || s->prim_kind == TRI_PRIM_CUBICSPAN ||
+        s->prim_kind == TRI_PRIM_RLSHARED)
         return tri_intersect_scalar(s, ray, hit);
 #endif
 #if LRT_TRI_HAS_SSE4
     if (s->curve) return tri_curve_intersect_bvh4(s, ray, hit);
-    if (s->prim_kind == TRI_PRIM_RLCURVE)
+    if (s->prim_kind == TRI_PRIM_RLCURVE || s->prim_kind == TRI_PRIM_CUBICSPAN ||
+        s->prim_kind == TRI_PRIM_RLSHARED)
         return tri_rlcurve_intersect_bvh4(s, ray, hit);
     if (s->prim_kind == TRI_PRIM_POINT)
         return tri_point_intersect_bvh4(s, ray, hit);
@@ -13233,11 +13805,13 @@ int lrt_tri_occluded1(const lrt_tri_scene *s, const lrt_ray *ray) {
         s->prim_kind == TRI_PRIM_RIBBON3)
         return tri_occluded_scalar(s, ray);
 #if LRT_TRI_NEON_SHIM
-    if (s->prim_kind == TRI_PRIM_RLCURVE) return tri_occluded_scalar(s, ray);
+    if (s->prim_kind == TRI_PRIM_RLCURVE || s->prim_kind == TRI_PRIM_CUBICSPAN ||
+        s->prim_kind == TRI_PRIM_RLSHARED) return tri_occluded_scalar(s, ray);
 #endif
 #if LRT_TRI_HAS_SSE4
     if (s->curve) return tri_curve_occluded_bvh4(s, ray);
-    if (s->prim_kind == TRI_PRIM_RLCURVE)
+    if (s->prim_kind == TRI_PRIM_RLCURVE || s->prim_kind == TRI_PRIM_CUBICSPAN ||
+        s->prim_kind == TRI_PRIM_RLSHARED)
         return tri_rlcurve_occluded_bvh4(s, ray);
     if (s->prim_kind == TRI_PRIM_POINT)
         return tri_point_occluded_bvh4(s, ray);
@@ -14196,9 +14770,9 @@ lrt_tri_scene *lrt_curve_scene_build(const float *segments, const float *radii,
  * consecutive strand points, capped by end spheres, with CSG joint clipping
  * against the strand neighbors. No sub-segment subdivision (segments are short);
  * each leaf primitive is a full segment and reports its global index. */
-lrt_tri_scene *lrt_roundcurve_scene_build(const lrt_hair_strands *strands,
-                                          const lrt_tri_build_options *opts,
-                                          lrt_result *err) {
+static lrt_tri_scene *tri_roundcurve_build(const lrt_hair_strands *strands,
+                                           const lrt_tri_build_options *opts,
+                                           lrt_result *err, int shared) {
     tri_set_err(err, LRT_RESULT_OK);
     if (!strands || !strands->points || !strands->strand_first ||
         !strands->strand_count || strands->nstrands == 0 ||
@@ -14223,7 +14797,7 @@ lrt_tri_scene *lrt_roundcurve_scene_build(const lrt_hair_strands *strands,
     if (max_leaf > TRI_MAX_LEAF) max_leaf = TRI_MAX_LEAF;
 
     /* Pass 1: count segments + range-check the strand offsets. */
-    size_t nseg = 0;
+    size_t nseg = 0, nshared = 0; /* nshared: points of the strands used */
     for (size_t i = 0; i < strands->nstrands; i++) {
         uint32_t first = sf[i], cnt = scnt[i];
         if (cnt < 2) continue;
@@ -14232,12 +14806,13 @@ lrt_tri_scene *lrt_roundcurve_scene_build(const lrt_hair_strands *strands,
             return NULL;
         }
         nseg += (size_t)(cnt - 1u);
+        nshared += cnt;
     }
     if (nseg == 0) {
         tri_set_err(err, LRT_RESULT_INVALID_ARGUMENT);
         return NULL;
     }
-    if (nseg > 0x07FFFFFFu) {
+    if (nseg > 0x07FFFFFFu || (shared && nshared > 0x7FFFFFFFu)) {
         tri_set_err(err, LRT_RESULT_OUT_OF_MEMORY);
         return NULL;
     }
@@ -14257,7 +14832,7 @@ lrt_tri_scene *lrt_roundcurve_scene_build(const lrt_hair_strands *strands,
      * a much smaller frontier. Same closest hits, so renders are byte-identical. */
     bc.quality = (o.quality == LRT_TRI_BUILD_FAST) ? LRT_TRI_BUILD_FAST
                                                    : LRT_TRI_BUILD_DEFAULT;
-    bc.emit_kind = TRI_PRIM_RLCURVE;
+    bc.emit_kind = shared ? TRI_PRIM_RLSHARED : TRI_PRIM_RLCURVE;
     bc.plo = (float *)malloc(nseg * 3 * sizeof(float));
     bc.phi = (float *)malloc(nseg * 3 * sizeof(float));
     bc.cen = (float *)malloc(nseg * 3 * sizeof(float));
@@ -14266,7 +14841,18 @@ lrt_tri_scene *lrt_roundcurve_scene_build(const lrt_hair_strands *strands,
     bc.node_next = 0;
     bc.node_end = bnode_cap;
     bc.bnodes = (tri_bnode *)malloc((size_t)bnode_cap * sizeof(tri_bnode));
-    if (!segs || !bc.plo || !bc.phi || !bc.cen || !bc.indices || !bc.bnodes) {
+    float *line_pts = NULL;
+    uint32_t *line_start = NULL, *line_rank = NULL;
+    if (shared) {
+        line_pts = (float *)malloc(nshared * 4u * sizeof(float));
+        line_start = (uint32_t *)calloc(tri_shared_words((uint32_t)nshared), sizeof(uint32_t));
+        line_rank = (uint32_t *)malloc(tri_shared_blocks((uint32_t)nshared) * sizeof(uint32_t));
+    }
+    const int shared_oom = shared && (!line_pts || !line_start || !line_rank);
+    if (shared_oom || !segs || !bc.plo || !bc.phi || !bc.cen || !bc.indices || !bc.bnodes) {
+        free(line_pts);
+        free(line_start);
+        free(line_rank);
         free(segs);
         free(bc.plo);
         free(bc.phi);
@@ -14281,10 +14867,17 @@ lrt_tri_scene *lrt_roundcurve_scene_build(const lrt_hair_strands *strands,
      * Neighbor px == +INF marks a strand endpoint (no joint to clip against). */
     const float INF = TRI_INF_F;
     int bad_input = 0;
-    size_t w = 0;
+    size_t w = 0, q = 0; /* q: first shared point of the strand */
     for (size_t i = 0; i < strands->nstrands; i++) {
         uint32_t first = sf[i], cnt = scnt[i];
         if (cnt < 2) continue;
+        if (shared) {
+            line_start[q >> 5] |= 1u << (q & 31u);
+            for (uint32_t j = 0; j < cnt; j++) {
+                memcpy(&line_pts[(q + j) * 4u], &P[((size_t)first + j) * 3u], 3u * sizeof(float));
+                line_pts[(q + j) * 4u + 3u] = R ? R[first + j] : CR;
+            }
+        }
         for (uint32_t j = 0; j + 1u < cnt; j++, w++) {
             tri_rlcseg *rs = &segs[w];
             uint32_t i0 = first + j, i1 = first + j + 1u;
@@ -14312,7 +14905,7 @@ lrt_tri_scene *lrt_roundcurve_scene_build(const lrt_hair_strands *strands,
                 rs->pR[0] = rs->pR[1] = rs->pR[2] = INF;
                 rs->rR = 0.0f;
             }
-            rs->prim = (uint32_t)w;
+            rs->prim = shared ? (uint32_t)(q + j) : (uint32_t)w;
 
             for (int a = 0; a < 3; a++) {
                 if (!isfinite(rs->p0[a]) || !isfinite(rs->p1[a])) bad_input = 1;
@@ -14329,8 +14922,16 @@ lrt_tri_scene *lrt_roundcurve_scene_build(const lrt_hair_strands *strands,
             }
             bc.indices[w] = (uint32_t)w;
         }
+        q += cnt;
+    }
+    for (uint32_t k = 0, n = 0; shared && k < (uint32_t)nshared; k += 32u) {
+        if (k % 512u == 0u) line_rank[k / 512u] = n;
+        n += tri_popcount32(line_start[k / 32u]);
     }
     if (bad_input) {
+        free(line_pts);
+        free(line_start);
+        free(line_rank);
         free(segs);
         free(bc.plo);
         free(bc.phi);
@@ -14358,6 +14959,9 @@ lrt_tri_scene *lrt_roundcurve_scene_build(const lrt_hair_strands *strands,
         if (!lbvh_keys || !lbvh_tmp) {
             free(lbvh_keys);
             free(lbvh_tmp);
+            free(line_pts);
+            free(line_start);
+            free(line_rank);
             free(segs);
             free(bc.plo);
             free(bc.phi);
@@ -14396,13 +15000,19 @@ lrt_tri_scene *lrt_roundcurve_scene_build(const lrt_hair_strands *strands,
     if (!bc.failed) {
         s->layout = 4;
         s->curve = 0; /* dispatched via prim_kind, not the legacy curve flag */
-        s->prim_kind = TRI_PRIM_RLCURVE;
-        s->block_stride = (uint32_t)sizeof(lrt_rlc4);
+        s->prim_kind = bc.emit_kind;
+        s->block_stride = shared ? 4u * (uint32_t)sizeof(uint32_t) : (uint32_t)sizeof(lrt_rlc4);
+        s->line_pts = line_pts; /* owned by the scene from here on */
+        s->line_start = line_start;
+        s->line_rank = line_rank;
+        s->line_npts = (uint32_t)nshared;
+        line_pts = NULL;
+        line_start = line_rank = NULL;
         uint32_t node_cap, block_cap;
         tri_collapse_caps(&bc, 4, b_root, &node_cap, &block_cap);
         s->nodes4 = (lrt_bvh4_node *)tri_aligned_alloc(
             64, (size_t)node_cap * sizeof(lrt_bvh4_node));
-        s->blocks = tri_aligned_alloc(64, (size_t)block_cap * sizeof(lrt_rlc4));
+        s->blocks = tri_aligned_alloc(64, (size_t)block_cap * s->block_stride);
         if (!s->nodes4 || !s->blocks) {
             bc.failed = 1;
         } else {
@@ -14433,7 +15043,7 @@ lrt_tri_scene *lrt_roundcurve_scene_build(const lrt_hair_strands *strands,
                 s->stats.max_depth = cc.max_depth;
                 s->stats.memory_bytes =
                     (size_t)s->node_count * sizeof(lrt_bvh4_node) +
-                    (size_t)s->block_count * sizeof(lrt_rlc4);
+                    (size_t)s->block_count * s->block_stride;
                 s->stats.sah_cost = (float)(TRI_TRAV_COST * cc.sah_inner +
                                             TRI_ISECT_COST * cc.sah_leaf);
             }
@@ -14448,12 +15058,16 @@ lrt_tri_scene *lrt_roundcurve_scene_build(const lrt_hair_strands *strands,
     free(bc.bnodes);
     free(bc.par_scratch);
 
+    free(line_pts);
+    free(line_start);
+    free(line_rank);
     if (bc.failed) {
         lrt_tri_scene_free(s);
         tri_set_err(err, LRT_RESULT_OUT_OF_MEMORY);
         return NULL;
     }
-    tri_build_shade_data(s); /* per-segment p0/r0/p1/r1 from the rlc leaves */
+    if (shared) s->shade_nprims = (uint32_t)nseg;
+    else tri_build_shade_data(s); /* per-segment p0/r0/p1/r1 from the rlc leaves */
 
 #if LRT_TRI_NEON_SHIM
     s->kernel_name = "rlcurve-bvh4/scalar"; /* NEON leaf slower here; uses scalar */
@@ -14463,6 +15077,18 @@ lrt_tri_scene *lrt_roundcurve_scene_build(const lrt_hair_strands *strands,
     s->kernel_name = "rlcurve-bvh4/scalar";
 #endif
     return s;
+}
+
+lrt_tri_scene *lrt_roundcurve_scene_build(const lrt_hair_strands *strands,
+                                          const lrt_tri_build_options *opts,
+                                          lrt_result *err) {
+    return tri_roundcurve_build(strands, opts, err, 0);
+}
+
+lrt_tri_scene *lrt_roundcurve_shared_scene_build(const lrt_hair_strands *strands,
+                                                 const lrt_tri_build_options *opts,
+                                                 lrt_result *err) {
+    return tri_roundcurve_build(strands, opts, err, 1);
 }
 
 /* aabb-scene scratch helpers (defined with the custom-geometry builders below) */
@@ -15076,16 +15702,16 @@ static lrt_tri_scene *tri_finish_aabb_build(tri_build_ctx *bc, size_t nprims,
 
 /* Allocate the build scratch (plo/phi/cen/indices/bnodes) for an nprims AABB
  * scene. Returns 0 on success (fields set in *bc), 1 on OOM (nothing leaked). */
-static int tri_alloc_aabb_scratch(tri_build_ctx *bc, size_t nprims) {
+static int tri_alloc_boxes_scratch(tri_build_ctx *bc, size_t nprims, int centroids) {
     bc->plo = (float *)malloc(nprims * 3 * sizeof(float));
     bc->phi = (float *)malloc(nprims * 3 * sizeof(float));
-    bc->cen = (float *)malloc(nprims * 3 * sizeof(float));
+    bc->cen = centroids ? (float *)malloc(nprims * 3 * sizeof(float)) : NULL;
     bc->indices = (uint32_t *)malloc(nprims * sizeof(uint32_t));
     uint32_t bnode_cap = (uint32_t)(2 * nprims) + 512u;
     bc->node_next = 0;
     bc->node_end = bnode_cap;
     bc->bnodes = (tri_bnode *)malloc((size_t)bnode_cap * sizeof(tri_bnode));
-    if (!bc->plo || !bc->phi || !bc->cen || !bc->indices || !bc->bnodes) {
+    if (!bc->plo || !bc->phi || (centroids && !bc->cen) || !bc->indices || !bc->bnodes) {
         free(bc->plo);
         free(bc->phi);
         free(bc->cen);
@@ -15094,6 +15720,10 @@ static int tri_alloc_aabb_scratch(tri_build_ctx *bc, size_t nprims) {
         return 1;
     }
     return 0;
+}
+
+static int tri_alloc_aabb_scratch(tri_build_ctx *bc, size_t nprims) {
+    return tri_alloc_boxes_scratch(bc, nprims, 1);
 }
 
 static void tri_free_aabb_scratch(tri_build_ctx *bc) {
@@ -15229,6 +15859,236 @@ lrt_tri_scene *lrt_sphere_scene_build(const float *spheres, size_t nprims,
     return s;
 }
 
+int lrt_cubic_weights(int basis, float t, float w[4]) {
+    const float t2 = t * t, t3 = t2 * t, it = 1 - t;
+    switch (basis) {
+        case LRT_CUBIC_BSPLINE:
+            w[0] = it * it * it / 6; w[1] = (3 * t3 - 6 * t2 + 4) / 6;
+            w[2] = (-3 * t3 + 3 * t2 + 3 * t + 1) / 6; w[3] = t3 / 6;
+            return 1;
+        case LRT_CUBIC_CATMULL_ROM:
+            w[0] = 0.5f * (-t3 + 2 * t2 - t); w[1] = 0.5f * (3 * t3 - 5 * t2 + 2);
+            w[2] = 0.5f * (-3 * t3 + 4 * t2 + t); w[3] = 0.5f * (t3 - t2);
+            return 1;
+        case LRT_CUBIC_BEZIER:
+            w[0] = it * it * it; w[1] = 3 * it * it * t; w[2] = 3 * it * t2;
+            w[3] = t3;
+            return 1;
+        default: return 0;
+    }
+}
+
+lrt_tri_scene *lrt_cubic_curve_scene_build(const lrt_cubic_curves *c,
+                                           const lrt_tri_build_options *opts,
+                                           lrt_result *err) {
+    tri_set_err(err, LRT_RESULT_OK);
+    if (!c || !c->points || !c->span_first || !c->span_flags ||
+        c->nspans == 0 || c->segments == 0 || c->npoints < 4 ||
+        c->npoints > TRI_CUBIC_CP_MASK || !lrt_cubic_weights(c->basis, 0.0f, (float[4]){0}) ||
+        c->nspans > 0x07FFFFFFu / c->segments) {
+        tri_set_err(err, LRT_RESULT_INVALID_ARGUMENT);
+        return NULL;
+    }
+    const uint32_t ns = (uint32_t)c->nspans, n = c->segments;
+    int bad = 0;
+    for (uint32_t i = 0; i < ns; i++) {
+        /* a strand starts exactly where the previous one ended */
+        const int start = (c->span_flags[i] & LRT_CUBIC_START) != 0;
+        const int prev_end = i == 0 || (c->span_flags[i - 1] & LRT_CUBIC_END);
+        if ((size_t)c->span_first[i] + 4u > c->npoints || start != (prev_end != 0))
+            bad = 1;
+    }
+    if (bad || !(c->span_flags[ns - 1] & LRT_CUBIC_END)) {
+        tri_set_err(err, LRT_RESULT_INVALID_ARGUMENT);
+        return NULL;
+    }
+    for (size_t i = 0; i < c->npoints * 4u; i++)
+        if (!isfinite(c->points[i])) bad = 1;
+    for (size_t i = 0; c->span_radii && i < (size_t)ns * 2u; i++)
+        if (!isfinite(c->span_radii[i])) bad = 1;
+    if (bad || !isfinite(c->min_radius) || !(c->min_radius > 0.0f)) {
+        tri_set_err(err, LRT_RESULT_INVALID_BOUNDS);
+        return NULL;
+    }
+
+    /* Owned curve data, in a scratch scene the evaluator can read. */
+    lrt_tri_scene d;
+    memset(&d, 0, sizeof(d));
+    d.cubic_n = n;
+    d.cubic_npts = (uint32_t)c->npoints;
+    d.cubic_min_r = c->min_radius;
+    d.cubic_cps = (float *)malloc(c->npoints * 4u * sizeof(float));
+    d.cubic_first = (uint32_t *)malloc((size_t)ns * sizeof(uint32_t));
+    d.cubic_w = (float *)calloc(tri_cubic_w_floats(n), sizeof(float));
+    if (c->span_radii)
+        d.cubic_rad = (float *)malloc((size_t)ns * 2u * sizeof(float));
+    tri_build_ctx bc;
+    memset(&bc, 0, sizeof(bc));
+    int failed = !d.cubic_cps || !d.cubic_first || !d.cubic_w ||
+                 (c->span_radii && !d.cubic_rad);
+    lrt_tri_scene *s = NULL;
+    if (!failed) failed = tri_alloc_aabb_scratch(&bc, ns);
+    if (!failed) {
+        memcpy(d.cubic_cps, c->points, c->npoints * 4u * sizeof(float));
+        if (d.cubic_rad)
+            memcpy(d.cubic_rad, c->span_radii, (size_t)ns * 2u * sizeof(float));
+        for (uint32_t i = 0; i < ns; i++)
+            d.cubic_first[i] =
+                c->span_first[i] | (uint32_t)c->basis << TRI_CUBIC_BASIS_SHIFT |
+                (c->span_flags[i] & LRT_CUBIC_START ? TRI_CUBIC_START : 0u) |
+                (c->span_flags[i] & LRT_CUBIC_END ? TRI_CUBIC_END : 0u);
+        for (int b = 0; b < 3; b++)
+            for (uint32_t k = 0; k <= n; k++)
+                lrt_cubic_weights(b, (float)k / (float)n,
+                                  &d.cubic_w[((size_t)b * (n + 1u) + k) * 4u]);
+        for (size_t b = 0; b < 3u; b++)
+            for (size_t k = 0; k <= n; k++)
+                for (size_t a = 0; a < 4u; a++)
+                    d.cubic_w[((size_t)n + 1u) * 12u + (b * 4u + a) * tri_cubic_row(n) + k] =
+                        d.cubic_w[(b * (n + 1u) + k) * 4u + a];
+        /* Same box per segment as a stored round-linear segment's. */
+        for (uint32_t i = 0; i < ns; i++) {
+            float lo[3], hi[3];
+            for (uint32_t k = 0; k <= n; k++) {
+                float q[4];
+                tri_cubic_point(&d, i, k, q);
+                for (int a = 0; a < 3; a++) {
+                    const float l = tri_box_sub(q[a], q[3]), h = tri_box_add(q[a], q[3]);
+                    lo[a] = k ? tri_minf(lo[a], l) : l;
+                    hi[a] = k ? tri_maxf(hi[a], h) : h;
+                }
+            }
+            for (int a = 0; a < 3; a++) {
+                if (!isfinite(lo[a]) || !isfinite(hi[a])) bad = 1;
+                bc.plo[(size_t)i * 3u + a] = lo[a];
+                bc.phi[(size_t)i * 3u + a] = hi[a];
+                bc.cen[(size_t)i * 3u + a] = 0.5f * (lo[a] + hi[a]);
+            }
+            bc.indices[i] = i;
+        }
+        bc.ntris = ns;
+        bc.block_shift = 2u;
+        bc.quality = LRT_TRI_BUILD_DEFAULT;
+        bc.emit_kind = TRI_PRIM_CUBICSPAN;
+        bc.block_stride = 4u * (uint32_t)sizeof(uint32_t);
+        /* A span costs about cubic_n segment tests, so keep leaves small. */
+        bc.max_leaf = opts && opts->max_leaf_size ? opts->max_leaf_size : 4u;
+        if (bc.max_leaf > TRI_MAX_LEAF) bc.max_leaf = TRI_MAX_LEAF;
+        if (!bad)
+            s = tri_finish_aabb_build(&bc, ns, TRI_PRIM_CUBICSPAN,
+                                      opts && opts->num_threads ? opts->num_threads : 1u,
+                                      err);
+        tri_free_aabb_scratch(&bc);
+    }
+    if (!s) {
+        free(d.cubic_cps);
+        free(d.cubic_first);
+        free(d.cubic_rad);
+        free(d.cubic_w);
+        if (failed) tri_set_err(err, LRT_RESULT_OUT_OF_MEMORY);
+        else if (bad) tri_set_err(err, LRT_RESULT_INVALID_BOUNDS);
+        return NULL;
+    }
+    s->cubic_cps = d.cubic_cps;
+    s->cubic_first = d.cubic_first;
+    s->cubic_rad = d.cubic_rad;
+    s->cubic_w = d.cubic_w;
+    s->cubic_n = n;
+    s->cubic_npts = d.cubic_npts;
+    s->cubic_min_r = d.cubic_min_r;
+    s->shade_nprims = ns * n;
+#if LRT_TRI_HAS_SSE4 && !LRT_TRI_NEON_SHIM
+    s->kernel_name = "cubic-span-bvh4/" LRT_SIMD4_SUFFIX;
+#else
+    s->kernel_name = "cubic-span-bvh4/scalar";
+#endif
+    return s;
+}
+
+/* Copy one leaf lane's control data into o (the shade_cps record of its kind)
+ * and, for NURBS, its parameter domain into d. */
+static void tri_shade_decode(int kind, const void *blk, int lane, float *o,
+                             float *d) {
+    switch (kind) {
+        case TRI_PRIM_BILINEAR: {
+            const lrt_quad4 *q = (const lrt_quad4 *)blk;
+            o[0] = q->x0[lane]; o[1] = q->y0[lane]; o[2] = q->z0[lane];
+            o[3] = q->x1[lane]; o[4] = q->y1[lane]; o[5] = q->z1[lane];
+            o[6] = q->x2[lane]; o[7] = q->y2[lane]; o[8] = q->z2[lane];
+            o[9] = q->x3[lane]; o[10] = q->y3[lane]; o[11] = q->z3[lane];
+        } break;
+        case TRI_PRIM_BEZPATCH: {
+            const lrt_bezpatch4 *bp = (const lrt_bezpatch4 *)blk;
+            for (int c = 0; c < 48; c++) o[c] = bp->cp[c][lane];
+        } break;
+        case TRI_PRIM_RBEZPATCH:
+        case TRI_PRIM_TRIMNURBS: {
+            const lrt_rbezpatch4 *rp = (const lrt_rbezpatch4 *)blk;
+            for (int c = 0; c < 64; c++) o[c] = rp->cp[c][lane];
+            for (int c = 0; d && c < 4; c++) d[c] = rp->dom[c][lane];
+        } break;
+        case TRI_PRIM_RLCURVE: {
+            const lrt_rlc4 *rl = (const lrt_rlc4 *)blk;
+            o[0] = rl->p0x[lane]; o[1] = rl->p0y[lane];
+            o[2] = rl->p0z[lane]; o[3] = rl->r0[lane];
+            o[4] = rl->p1x[lane]; o[5] = rl->p1y[lane];
+            o[6] = rl->p1z[lane]; o[7] = rl->r1[lane];
+        } break;
+        case TRI_PRIM_FLATCURVE: {
+            const lrt_flat4 *fl = (const lrt_flat4 *)blk;
+            o[0] = fl->p0x[lane]; o[1] = fl->p0y[lane];
+            o[2] = fl->p0z[lane]; o[3] = fl->r0[lane];
+            o[4] = fl->p1x[lane]; o[5] = fl->p1y[lane];
+            o[6] = fl->p1z[lane]; o[7] = fl->r1[lane];
+        } break;
+        case TRI_PRIM_RIBBON: {
+            const lrt_ribbon4 *rb = (const lrt_ribbon4 *)blk;
+            static const size_t off[5] = {
+                offsetof(lrt_ribbon4, p0x), offsetof(lrt_ribbon4, p1x),
+                offsetof(lrt_ribbon4, p2x), offsetof(lrt_ribbon4, w0x),
+                offsetof(lrt_ribbon4, w1x)};
+            for (int c = 0; c < 5; c++) {
+                const float *src = (const float *)(
+                    (const char *)rb + off[c]);
+                for (int a = 0; a < 3; a++)
+                    o[c * 3 + a] = src[a * 4 + lane];
+            }
+        } break;
+        case TRI_PRIM_RFRIBBON: {
+            const lrt_rfribbon4 *rf = (const lrt_rfribbon4 *)blk;
+            static const size_t off[3] = {
+                offsetof(lrt_rfribbon4, p0x),
+                offsetof(lrt_rfribbon4, p1x),
+                offsetof(lrt_rfribbon4, p2x)};
+            for (int c = 0; c < 3; c++) {
+                const float *src = (const float *)(
+                    (const char *)rf + off[c]);
+                for (int a = 0; a < 3; a++)
+                    o[c * 3 + a] = src[a * 4 + lane];
+            }
+            o[9] = rf->r0[lane];
+            o[10] = rf->r1[lane];
+        } break;
+        case TRI_PRIM_RIBBON3: {
+            const lrt_ribbon3_4 *rb = (const lrt_ribbon3_4 *)blk;
+            static const size_t off[6] = {
+                offsetof(lrt_ribbon3_4, p0x),
+                offsetof(lrt_ribbon3_4, p1x),
+                offsetof(lrt_ribbon3_4, p2x),
+                offsetof(lrt_ribbon3_4, p3x),
+                offsetof(lrt_ribbon3_4, w0x),
+                offsetof(lrt_ribbon3_4, w1x)};
+            for (int c = 0; c < 6; c++) {
+                const float *src = (const float *)(
+                    (const char *)rb + off[c]);
+                for (int a = 0; a < 3; a++)
+                    o[c * 3 + a] = src[a * 4 + lane];
+            }
+        } break;
+        default: break;
+    }
+}
+
 /* Rebuild the post-hit shade arrays (per-prim_id control points + NURBS domain)
  * by scattering each leaf block's stored control points into prim_id order. The
  * leaf blocks are the intersector's own source of truth, so the result is
@@ -15239,7 +16099,9 @@ lrt_tri_scene *lrt_sphere_scene_build(const float *spheres, size_t nprims,
  * prim[4] is the final 16 bytes of every such leaf (pinned by _Static_asserts).
  * Idempotent; a no-op for other kinds or when shade data already exists. */
 static void tri_build_shade_data(lrt_tri_scene *s) {
-    if (!s || s->shade_cps || !s->blocks || s->block_count == 0) return;
+    if (!s || s->shade_cps || s->shade_slot || !s->blocks ||
+        s->block_count == 0)
+        return;
     uint8_t stride;
     int has_dom = 0;
     switch (s->prim_kind) {
@@ -15287,91 +16149,67 @@ static void tri_build_shade_data(lrt_tri_scene *s) {
             uint32_t p = prim[lane];
             if (p == LRT_TRI_NO_HIT) continue;
             float *o = &cps[(size_t)p * stride];
-            switch (s->prim_kind) {
-                case TRI_PRIM_BILINEAR: {
-                    const lrt_quad4 *q = (const lrt_quad4 *)blk;
-                    o[0] = q->x0[lane]; o[1] = q->y0[lane]; o[2] = q->z0[lane];
-                    o[3] = q->x1[lane]; o[4] = q->y1[lane]; o[5] = q->z1[lane];
-                    o[6] = q->x2[lane]; o[7] = q->y2[lane]; o[8] = q->z2[lane];
-                    o[9] = q->x3[lane]; o[10] = q->y3[lane]; o[11] = q->z3[lane];
-                } break;
-                case TRI_PRIM_BEZPATCH: {
-                    const lrt_bezpatch4 *bp = (const lrt_bezpatch4 *)blk;
-                    for (int c = 0; c < 48; c++) o[c] = bp->cp[c][lane];
-                } break;
-                case TRI_PRIM_RBEZPATCH:
-                case TRI_PRIM_TRIMNURBS: {
-                    const lrt_rbezpatch4 *rp = (const lrt_rbezpatch4 *)blk;
-                    for (int c = 0; c < 64; c++) o[c] = rp->cp[c][lane];
-                    float *d = &dom[(size_t)p * 4];
-                    for (int c = 0; c < 4; c++) d[c] = rp->dom[c][lane];
-                } break;
-                case TRI_PRIM_RLCURVE: {
-                    const lrt_rlc4 *rl = (const lrt_rlc4 *)blk;
-                    o[0] = rl->p0x[lane]; o[1] = rl->p0y[lane];
-                    o[2] = rl->p0z[lane]; o[3] = rl->r0[lane];
-                    o[4] = rl->p1x[lane]; o[5] = rl->p1y[lane];
-                    o[6] = rl->p1z[lane]; o[7] = rl->r1[lane];
-                } break;
-                case TRI_PRIM_FLATCURVE: {
-                    const lrt_flat4 *fl = (const lrt_flat4 *)blk;
-                    o[0] = fl->p0x[lane]; o[1] = fl->p0y[lane];
-                    o[2] = fl->p0z[lane]; o[3] = fl->r0[lane];
-                    o[4] = fl->p1x[lane]; o[5] = fl->p1y[lane];
-                    o[6] = fl->p1z[lane]; o[7] = fl->r1[lane];
-                } break;
-                case TRI_PRIM_RIBBON: {
-                    const lrt_ribbon4 *rb = (const lrt_ribbon4 *)blk;
-                    static const size_t off[5] = {
-                        offsetof(lrt_ribbon4, p0x), offsetof(lrt_ribbon4, p1x),
-                        offsetof(lrt_ribbon4, p2x), offsetof(lrt_ribbon4, w0x),
-                        offsetof(lrt_ribbon4, w1x)};
-                    for (int c = 0; c < 5; c++) {
-                        const float *src = (const float *)(
-                            (const char *)rb + off[c]);
-                        for (int a = 0; a < 3; a++)
-                            o[c * 3 + a] = src[a * 4 + lane];
-                    }
-                } break;
-                case TRI_PRIM_RFRIBBON: {
-                    const lrt_rfribbon4 *rf = (const lrt_rfribbon4 *)blk;
-                    static const size_t off[3] = {
-                        offsetof(lrt_rfribbon4, p0x),
-                        offsetof(lrt_rfribbon4, p1x),
-                        offsetof(lrt_rfribbon4, p2x)};
-                    for (int c = 0; c < 3; c++) {
-                        const float *src = (const float *)(
-                            (const char *)rf + off[c]);
-                        for (int a = 0; a < 3; a++)
-                            o[c * 3 + a] = src[a * 4 + lane];
-                    }
-                    o[9] = rf->r0[lane];
-                    o[10] = rf->r1[lane];
-                } break;
-                case TRI_PRIM_RIBBON3: {
-                    const lrt_ribbon3_4 *rb = (const lrt_ribbon3_4 *)blk;
-                    static const size_t off[6] = {
-                        offsetof(lrt_ribbon3_4, p0x),
-                        offsetof(lrt_ribbon3_4, p1x),
-                        offsetof(lrt_ribbon3_4, p2x),
-                        offsetof(lrt_ribbon3_4, p3x),
-                        offsetof(lrt_ribbon3_4, w0x),
-                        offsetof(lrt_ribbon3_4, w1x)};
-                    for (int c = 0; c < 6; c++) {
-                        const float *src = (const float *)(
-                            (const char *)rb + off[c]);
-                        for (int a = 0; a < 3; a++)
-                            o[c * 3 + a] = src[a * 4 + lane];
-                    }
-                } break;
-                default: break;
-            }
+            tri_shade_decode(s->prim_kind, blk, lane, o,
+                             dom ? &dom[(size_t)p * 4] : NULL);
         }
     }
     s->shade_cps = cps;
     s->shade_dom = dom;
     s->shade_nprims = nprims;
     s->shade_stride = stride;
+}
+
+static int tri_has_shade(const lrt_tri_scene *s) {
+    return s->shade_cps || s->shade_slot || s->cubic_cps || s->line_pts;
+}
+
+static int tri_kind_compact_shading(int k) {
+    return k == TRI_PRIM_RLCURVE || k == TRI_PRIM_FLATCURVE ||
+           k == TRI_PRIM_RIBBON || k == TRI_PRIM_RFRIBBON ||
+           k == TRI_PRIM_RIBBON3;
+}
+
+lrt_result lrt_tri_scene_compact_shading(lrt_tri_scene *s) {
+    if (!s || !tri_kind_compact_shading(s->prim_kind))
+        return LRT_RESULT_INVALID_ARGUMENT;
+    if (s->shade_slot) return LRT_RESULT_OK;
+    if (!s->shade_cps) return LRT_RESULT_UNSUPPORTED;
+    uint32_t *slot = (uint32_t *)malloc((size_t)s->shade_nprims * sizeof(uint32_t));
+    if (!slot) return LRT_RESULT_OUT_OF_MEMORY;
+    for (uint32_t p = 0; p < s->shade_nprims; p++) slot[p] = LRT_TRI_NO_HIT;
+    const size_t prim_off = (size_t)s->block_stride - 4u * sizeof(uint32_t);
+    for (uint32_t b = 0; b < s->block_count; b++) {
+        const uint32_t *prim = (const uint32_t *)((const char *)s->blocks +
+                                                  (size_t)b * s->block_stride +
+                                                  prim_off);
+        for (uint32_t lane = 0; lane < 4u; lane++)
+            if (prim[lane] < s->shade_nprims) slot[prim[lane]] = b * 4u + lane;
+    }
+    free(s->shade_cps);
+    s->shade_cps = NULL;
+    s->shade_slot = slot;
+    return LRT_RESULT_OK;
+}
+
+/* prim_id's control data: the shade_cps record, or decoded into buf (at least
+ * 18 floats) from the leaf of a compacted scene. NULL when unavailable. */
+static const float *tri_shade_cp(const lrt_tri_scene *s, uint32_t prim_id,
+                                 float buf[18]) {
+    if (prim_id >= s->shade_nprims) return NULL;
+    if (s->shade_cps) return &s->shade_cps[(size_t)prim_id * s->shade_stride];
+    if (s->line_pts) /* two points are p0 r0 p1 r1 */
+        return &s->line_pts[(size_t)tri_shared_point(s, prim_id) * 4u];
+    if (s->cubic_cps) {
+        tri_cubic_point(s, prim_id / s->cubic_n, prim_id % s->cubic_n, buf);
+        tri_cubic_point(s, prim_id / s->cubic_n, prim_id % s->cubic_n + 1u, buf + 4);
+        return buf;
+    }
+    if (!s->shade_slot || s->shade_slot[prim_id] == LRT_TRI_NO_HIT) return NULL;
+    const uint32_t slot = s->shade_slot[prim_id];
+    tri_shade_decode(s->prim_kind,
+                     (const char *)s->blocks + (size_t)(slot >> 2) * s->block_stride,
+                     (int)(slot & 3u), buf, NULL);
+    return buf;
 }
 
 /* Shared builder for the 4-point primitives (planar quad / solid tetra). quads =
@@ -16018,14 +16856,16 @@ lrt_result lrt_tri_curve_frame(const lrt_tri_scene *s, uint32_t prim_id, float u
     /* Only the linear curves report a clean global segment parameter u. The
      * cubic-Bezier path pre-subdivides at build time and reports u local to the
      * unrecorded sub-arc, so it cannot be reconstructed here. */
-    if (k != TRI_PRIM_RLCURVE && k != TRI_PRIM_FLATCURVE)
+    if (k != TRI_PRIM_RLCURVE && k != TRI_PRIM_FLATCURVE &&
+        k != TRI_PRIM_CUBICSPAN && k != TRI_PRIM_RLSHARED)
         return LRT_RESULT_INVALID_ARGUMENT;
-    if (!s->shade_cps) return LRT_RESULT_UNSUPPORTED;
-    if (prim_id >= s->shade_nprims) return LRT_RESULT_INVALID_ARGUMENT;
+    if (!tri_has_shade(s)) return LRT_RESULT_UNSUPPORTED;
 
     /* linear segment (stride 8: p0[3] r0 p1[3] r1): C/r interpolate p0->p1, the
      * tangent is the chord. */
-    const float *cp = &s->shade_cps[(size_t)prim_id * s->shade_stride];
+    float shade_buf[18];
+    const float *cp = tri_shade_cp(s, prim_id, shade_buf);
+    if (!cp) return LRT_RESULT_INVALID_ARGUMENT;
     const float *p0 = cp, *p1 = cp + 4;
     float r0 = cp[3], r1 = cp[7];
     float C[3], T[3], r;
@@ -16041,6 +16881,25 @@ lrt_result lrt_tri_curve_frame(const lrt_tri_scene *s, uint32_t prim_id, float u
         T_out[0] = T[0]; T_out[1] = T[1]; T_out[2] = T[2];
     }
     if (r_out) *r_out = r;
+    return LRT_RESULT_OK;
+}
+
+lrt_result lrt_tri_curve_segment(const lrt_tri_scene *s, uint32_t prim_id,
+                                 float p0[3], float p1[3], float *r0,
+                                 float *r1) {
+    if (!s || (s->prim_kind != TRI_PRIM_RLCURVE &&
+               s->prim_kind != TRI_PRIM_CUBICSPAN &&
+               s->prim_kind != TRI_PRIM_RLSHARED &&
+               s->prim_kind != TRI_PRIM_FLATCURVE))
+        return LRT_RESULT_INVALID_ARGUMENT;
+    if (!tri_has_shade(s)) return LRT_RESULT_UNSUPPORTED;
+    float shade_buf[18];
+    const float *cp = tri_shade_cp(s, prim_id, shade_buf);
+    if (!cp) return LRT_RESULT_INVALID_ARGUMENT;
+    if (p0) memcpy(p0, cp, 3 * sizeof(float));
+    if (p1) memcpy(p1, cp + 4, 3 * sizeof(float));
+    if (r0) *r0 = cp[3];
+    if (r1) *r1 = cp[7];
     return LRT_RESULT_OK;
 }
 
@@ -16060,9 +16919,10 @@ lrt_result lrt_tri_ribbon_frame(const lrt_tri_scene *s, uint32_t prim_id,
     if (k != TRI_PRIM_RIBBON && k != TRI_PRIM_RFRIBBON &&
         k != TRI_PRIM_RIBBON3)
         return LRT_RESULT_INVALID_ARGUMENT;
-    if (!s->shade_cps) return LRT_RESULT_UNSUPPORTED;
-    if (prim_id >= s->shade_nprims) return LRT_RESULT_INVALID_ARGUMENT;
-    const float *cp = &s->shade_cps[(size_t)prim_id * s->shade_stride];
+    if (!tri_has_shade(s)) return LRT_RESULT_UNSUPPORTED;
+    float shade_buf[18];
+    const float *cp = tri_shade_cp(s, prim_id, shade_buf);
+    if (!cp) return LRT_RESULT_INVALID_ARGUMENT;
 
     float P[3], dPdu[3], dPdv[3], Ng[3];
     if (k == TRI_PRIM_RIBBON || k == TRI_PRIM_RIBBON3) {
@@ -16377,7 +17237,10 @@ lrt_result lrt_tri_surface_project(const lrt_tri_scene *s, uint32_t prim_id,
 }
 
 size_t lrt_tri_curve_tessellate_bound(const lrt_tri_scene *s, uint32_t nsides) {
-    if (!s || nsides < 3 || !s->shade_cps || s->prim_kind != TRI_PRIM_RLCURVE)
+    if (!s || nsides < 3 ||
+        (!tri_has_shade(s)) ||
+        (s->prim_kind != TRI_PRIM_RLCURVE && s->prim_kind != TRI_PRIM_CUBICSPAN &&
+         s->prim_kind != TRI_PRIM_RLSHARED))
         return 0;
     return (size_t)s->shade_nprims * nsides * 2u;
 }
@@ -16391,12 +17254,16 @@ static lrt_result lrt_tri_curve_tessellate_range_impl(
     /* Round-linear only: each segment is a well-defined tapered tube. Flat
      * curves are view-dependent ribbons (no static mesh) and the Bezier hit u is
      * sub-arc-local — both rejected. */
-    if (s->prim_kind != TRI_PRIM_RLCURVE) return LRT_RESULT_INVALID_ARGUMENT;
-    if (!s->shade_cps) return LRT_RESULT_UNSUPPORTED;
+    if (s->prim_kind != TRI_PRIM_RLCURVE && s->prim_kind != TRI_PRIM_CUBICSPAN &&
+         s->prim_kind != TRI_PRIM_RLSHARED)
+        return LRT_RESULT_INVALID_ARGUMENT;
+    if (!tri_has_shade(s)) return LRT_RESULT_UNSUPPORTED;
     const float k2pi = 6.28318530717958648f;
     size_t written = 0, total = 0;
     for (uint32_t p = 0; p < s->shade_nprims; p++) {
-        const float *cp = &s->shade_cps[(size_t)p * 8];
+        float shade_buf[18];
+        const float *cp = tri_shade_cp(s, p, shade_buf);
+        if (!cp) continue;
         float p0[3] = {cp[0], cp[1], cp[2]}, r0 = cp[3];
         float p1[3] = {cp[4], cp[5], cp[6]}, r1 = cp[7];
         float ax[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
@@ -18225,11 +19092,13 @@ lrt_result lrt_curve_refit(lrt_tri_scene *s, const lrt_hair_strands *strands) {
     free(segs);
 
     /* Refresh the per-segment shade cache, then recompute node bounds. */
-    free(s->shade_cps);
-    s->shade_cps = NULL;
-    s->shade_nprims = 0;
-    s->shade_stride = 0;
-    tri_build_shade_data(s);
+    if (!s->shade_slot) { /* a compacted scene reads the updated leaves */
+        free(s->shade_cps);
+        s->shade_cps = NULL;
+        s->shade_nprims = 0;
+        s->shade_stride = 0;
+        tri_build_shade_data(s);
+    }
     return tri_refit_propagate(s);
 }
 
@@ -18257,43 +19126,39 @@ static lrt_result tri_ribbon_refit_common(lrt_tri_scene *s, int kind,
             const float *v = &vals[(size_t)pid * (size_t)stride];
             if (kind == TRI_PRIM_RIBBON) {
                 lrt_ribbon4 *b = (lrt_ribbon4 *)blk;
-                for (int a = 0; a < 3; a++) {
-                    (&b->p0x[a * 4])[lane] = v[0 + a];
-                    (&b->p1x[a * 4])[lane] = v[3 + a];
-                    (&b->p2x[a * 4])[lane] = v[6 + a];
-                    (&b->w0x[a * 4])[lane] = v[9 + a];
-                    (&b->w1x[a * 4])[lane] = v[12 + a];
-                }
+                TRI_SET_LANE3(b, p0, lane, v);
+                TRI_SET_LANE3(b, p1, lane, v + 3);
+                TRI_SET_LANE3(b, p2, lane, v + 6);
+                TRI_SET_LANE3(b, w0, lane, v + 9);
+                TRI_SET_LANE3(b, w1, lane, v + 12);
             } else if (kind == TRI_PRIM_RFRIBBON) {
                 lrt_rfribbon4 *b = (lrt_rfribbon4 *)blk;
-                for (int a = 0; a < 3; a++) {
-                    (&b->p0x[a * 4])[lane] = v[0 + a];
-                    (&b->p1x[a * 4])[lane] = v[3 + a];
-                    (&b->p2x[a * 4])[lane] = v[6 + a];
-                }
+                TRI_SET_LANE3(b, p0, lane, v);
+                TRI_SET_LANE3(b, p1, lane, v + 3);
+                TRI_SET_LANE3(b, p2, lane, v + 6);
                 b->r0[lane] = v[9];
                 b->r1[lane] = v[10];
             } else {
                 lrt_ribbon3_4 *b = (lrt_ribbon3_4 *)blk;
-                for (int a = 0; a < 3; a++) {
-                    (&b->p0x[a * 4])[lane] = v[0 + a];
-                    (&b->p1x[a * 4])[lane] = v[3 + a];
-                    (&b->p2x[a * 4])[lane] = v[6 + a];
-                    (&b->p3x[a * 4])[lane] = v[9 + a];
-                    (&b->w0x[a * 4])[lane] = v[12 + a];
-                    (&b->w1x[a * 4])[lane] = v[15 + a];
-                }
+                TRI_SET_LANE3(b, p0, lane, v);
+                TRI_SET_LANE3(b, p1, lane, v + 3);
+                TRI_SET_LANE3(b, p2, lane, v + 6);
+                TRI_SET_LANE3(b, p3, lane, v + 9);
+                TRI_SET_LANE3(b, w0, lane, v + 12);
+                TRI_SET_LANE3(b, w1, lane, v + 15);
             }
         }
     }
     /* Refresh the per-prim shade cache, then recompute node bounds. */
-    free(s->shade_cps);
-    free(s->shade_dom);
-    s->shade_cps = NULL;
-    s->shade_dom = NULL;
-    s->shade_nprims = 0;
-    s->shade_stride = 0;
-    tri_build_shade_data(s);
+    if (!s->shade_slot) { /* a compacted scene reads the updated leaves */
+        free(s->shade_cps);
+        free(s->shade_dom);
+        s->shade_cps = NULL;
+        s->shade_dom = NULL;
+        s->shade_nprims = 0;
+        s->shade_stride = 0;
+        tri_build_shade_data(s);
+    }
     return tri_refit_propagate(s);
 }
 
@@ -18374,10 +19239,6 @@ typedef struct lrt_instance_int {
     float obj2world[12];
     float world2obj[12];
     uint32_t blas_id, instance_id, mask, degenerate;
-    /* LEAF_BOX_EXACT: margin coefficients (TwoLevel.world_near_obj). The world
-     * ray point at s is within alpha*(|o|_1 + |s| |d|_1) + beta of obj2world
-     * applied to the BLAS's rounded object-space ray point. */
-    float alpha, beta;
 } lrt_instance_int;
 
 struct lrt_tlas {
@@ -18386,7 +19247,8 @@ struct lrt_tlas {
     uint32_t root;
     uint32_t *inst_refs;
     uint32_t inst_ref_count, inst_ref_cap;
-    lrt_instance_int *insts;
+    lrt_instance_int *insts;       /* NULL when built over placements */
+    const lrt_placement *places;   /* borrowed */
     size_t ninsts;
     lrt_tri_scene **blas; /* owned copy of the pointer array (scenes not owned) */
     size_t nblas;
@@ -18397,6 +19259,9 @@ struct lrt_tlas {
 };
 
 /* out = inverse of the 3x4 affine m (row-major). Returns 0 if (near-)singular. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline)) /* one rounding for stored and on-the-fly inverses */
+#endif
 static int tlas_affine_invert(const float m[12], float out[12]) {
     float a = m[0], b = m[1], c = m[2], d = m[4], e = m[5], f = m[6], g = m[8],
           h = m[9], i = m[10];
@@ -18695,15 +19560,151 @@ static uint32_t tlas_collapse(tlas_collapse_ctx *cc, uint32_t b_idx) {
     return TRI_MAKE_NODE_REF(node_idx);
 }
 
+/* Instance i; one built over placements is put together in tmp, with its
+ * inverse (made by the code that fills t->insts, so the hits are the same). */
+static inline const lrt_instance_int *tlas_inst(const lrt_tlas *t, uint32_t i,
+                                                lrt_instance_int *tmp) {
+    if (t->insts) return &t->insts[i];
+    const lrt_placement *p = &t->places[i];
+    tmp->blas_id = p->blas_id;
+    tmp->instance_id = i;
+    tmp->mask = 0xFFFFFFFFu;
+    tmp->degenerate = tlas_affine_invert(p->obj2world, tmp->world2obj) ? 0u : 1u;
+    return tmp;
+}
+
+#if LRT_TRI_HAS_SSE4 && !LRT_TRI_NEON_SHIM && !defined(__FMA__)
+#define TLAS_SIMD_INVERT 1 /* no FMA: contraction would round differently */
+/* a.yxx * b.zzy - a.zzy * b.yxx: the three minors of rows a and b. */
+static inline __m128 tlas_minors(__m128 a, __m128 b) {
+    return _mm_sub_ps(_mm_mul_ps(_mm_shuffle_ps(a, a, _MM_SHUFFLE(3, 0, 0, 1)),
+                                 _mm_shuffle_ps(b, b, _MM_SHUFFLE(3, 1, 2, 2))),
+                      _mm_mul_ps(_mm_shuffle_ps(a, a, _MM_SHUFFLE(3, 1, 2, 2)),
+                                 _mm_shuffle_ps(b, b, _MM_SHUFFLE(3, 0, 0, 1))));
+}
+#else
+#define TLAS_SIMD_INVERT 0
+#endif
+
+/* The ray in instance i's object space (q->org and q->dir; tmin and tmax are the
+ * caller's), its BLAS and its reported id. Returns 0 if the ray skips the
+ * instance. The SIMD form is tlas_affine_invert and the two transforms with the
+ * same operations in the same order, so stored and borrowed instances see
+ * bit-identical rays. */
+static inline int tlas_local_ray(const lrt_tlas *t, uint32_t i, uint32_t ray_mask,
+                                 const lrt_ray *ray, lrt_ray *q, uint32_t *blas_id,
+                                 uint32_t *instance_id) {
+#if TLAS_SIMD_INVERT
+    if (!t->insts) {
+        if (!ray_mask) return 0;
+        const lrt_placement *p = &t->places[i];
+        const float *m = p->obj2world;
+        const __m128 r0 = _mm_loadu_ps(m), r1 = _mm_loadu_ps(m + 4),
+                     r2 = _mm_loadu_ps(m + 8);
+        __m128 c0 = tlas_minors(r1, r2);
+        float k[4];
+        _mm_storeu_ps(k, c0);
+        const float det = m[0] * k[0] - m[1] * k[1] + m[2] * k[2];
+        if (!(fabsf(det) > 1e-20f)) return 0;
+        const __m128 inv = _mm_set1_ps(1.0f / det);
+        const __m128 pnp = _mm_setr_ps(0.0f, -0.0f, 0.0f, 0.0f);
+        const __m128 npn = _mm_setr_ps(-0.0f, 0.0f, -0.0f, 0.0f);
+        const __m128 neg = _mm_set1_ps(-0.0f);
+        c0 = _mm_mul_ps(_mm_xor_ps(c0, pnp), inv);
+        const __m128 c1 = _mm_mul_ps(_mm_xor_ps(tlas_minors(r0, r2), npn), inv);
+        const __m128 c2 = _mm_mul_ps(_mm_xor_ps(tlas_minors(r0, r1), pnp), inv);
+        const __m128 c3 = _mm_xor_ps(
+            _mm_add_ps(_mm_add_ps(_mm_mul_ps(c0, _mm_set1_ps(m[3])),
+                                  _mm_mul_ps(c1, _mm_set1_ps(m[7]))),
+                       _mm_mul_ps(c2, _mm_set1_ps(m[11]))),
+            neg);
+        float o[4], d[4];
+        _mm_storeu_ps(o, _mm_add_ps(
+            _mm_add_ps(_mm_add_ps(_mm_mul_ps(c0, _mm_set1_ps(ray->org[0])),
+                                  _mm_mul_ps(c1, _mm_set1_ps(ray->org[1]))),
+                       _mm_mul_ps(c2, _mm_set1_ps(ray->org[2]))),
+            c3));
+        _mm_storeu_ps(d, _mm_add_ps(
+            _mm_add_ps(_mm_mul_ps(c0, _mm_set1_ps(ray->dir[0])),
+                       _mm_mul_ps(c1, _mm_set1_ps(ray->dir[1]))),
+            _mm_mul_ps(c2, _mm_set1_ps(ray->dir[2]))));
+        for (int a = 0; a < 3; a++) {
+            q->org[a] = o[a];
+            q->dir[a] = d[a];
+        }
+        *blas_id = p->blas_id;
+        *instance_id = i;
+        return 1;
+    }
+#endif
+    lrt_instance_int tmp;
+    const lrt_instance_int *in = tlas_inst(t, i, &tmp);
+    if (in->degenerate || !(in->mask & ray_mask)) return 0;
+    tlas_xform_point(in->world2obj, ray->org, q->org);
+    tlas_xform_vec(in->world2obj, ray->dir, q->dir);
+    *blas_id = in->blas_id;
+    *instance_id = in->instance_id;
+    return 1;
+}
+
+/* One ray against a node's child boxes: hit mask, entry distances in tnear. oL
+ * and oH are the origins for the low and high planes. */
+static inline unsigned tlas_node_hits(const lrt_bvh4_node *n, const tri_ray_ctx *rc,
+                                      const float oL[3], const float oH[3],
+                                      float t_best, float tnear[4]) {
+#if LRT_TRI_HAS_SSE4
+#ifdef LRT_TRI_SLAB_ROBUST
+    const float *invd = rc->sinv;
+#else
+    const float *invd = rc->invd;
+#endif
+    const __m128 ix = _mm_set1_ps(invd[0]), iy = _mm_set1_ps(invd[1]),
+                 iz = _mm_set1_ps(invd[2]);
+    const __m128 tlx = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(n->lo_x), _mm_set1_ps(oL[0])), ix);
+    const __m128 thx = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(n->hi_x), _mm_set1_ps(oH[0])), ix);
+    const __m128 tly = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(n->lo_y), _mm_set1_ps(oL[1])), iy);
+    const __m128 thy = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(n->hi_y), _mm_set1_ps(oH[1])), iy);
+    const __m128 tlz = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(n->lo_z), _mm_set1_ps(oL[2])), iz);
+    const __m128 thz = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(n->hi_z), _mm_set1_ps(oH[2])), iz);
+    const __m128 tn = _mm_max_ps(
+        _mm_max_ps(TRI_SLAB_TN_PS(tlx, thx), TRI_SLAB_TN_PS(tly, thy)),
+        _mm_max_ps(TRI_SLAB_TN_PS(tlz, thz), _mm_set1_ps(rc->tmin)));
+    __m128 tf = _mm_min_ps(_mm_min_ps(_mm_max_ps(tlx, thx), _mm_max_ps(tly, thy)),
+                           _mm_min_ps(_mm_max_ps(tlz, thz), _mm_set1_ps(t_best)));
+#ifdef LRT_TRI_SLAB_INFLATE
+    tf = _mm_mul_ps(tf, _mm_set1_ps(TRI_SLAB_K));
+#endif
+    _mm_storeu_ps(tnear, tn);
+    return (unsigned)_mm_movemask_ps(_mm_cmple_ps(tn, tf)) & ((1u << n->nchildren) - 1u);
+#else
+    unsigned hits = 0;
+    for (int i = 0; i < (int)n->nchildren; i++) {
+#ifdef LRT_TRI_LEAF_BOX_EXACT
+        if (tlas_slab_dil(n, i, rc, oL, oH, t_best, &tnear[i])) hits |= 1u << i;
+#else
+        (void)oL;
+        (void)oH;
+        if (tri_slab_scalar(n->lo_x, n->lo_y, n->lo_z, n->hi_x, n->hi_y, n->hi_z, i, rc,
+                            t_best, &tnear[i]))
+            hits |= 1u << i;
+#endif
+    }
+    return hits;
+#endif
+}
+
 /* (Re)build the TLAS BVH over the instances' current world AABBs. Frees any
  * existing nodes/inst_refs first. Returns 0 on success. */
 /* Compute world-space AABBs for instances [begin, end) into bc->plo/phi/cen.
  * Each instance writes only its own [i*3, i*3+3) slots, so chunks are
- * independent. */
-static void tlas_bounds_chunk(const lrt_tlas *t, tri_build_ctx *bc,
-                              uint32_t begin, uint32_t end) {
+ * independent. Returns the chunk's largest margin coefficient alpha. */
+static float tlas_bounds_chunk(const lrt_tlas *t, tri_build_ctx *bc,
+                               uint32_t begin, uint32_t end) {
+    float alpha_max = 0.0f; /* LEAF_BOX_EXACT: over these instances */
     for (uint32_t i = begin; i < end; i++) {
-        const lrt_instance_int *in = &t->insts[i];
+        lrt_instance_int tmp;
+        const lrt_instance_int *in = tlas_inst(t, i, &tmp);
+        const float *o2w = t->insts ? in->obj2world : t->places[i].obj2world;
         float wlo[3], whi[3];
         const lrt_tri_scene *bl = t->blas[in->blas_id];
         if (in->degenerate) {
@@ -18714,34 +19715,41 @@ static void tlas_bounds_chunk(const lrt_tlas *t, tri_build_ctx *bc,
                 whi[a] = 0.0f;
             }
         } else {
-            tlas_transform_aabb(in->obj2world, bl->root_lo, bl->root_hi, wlo, whi);
+            tlas_transform_aabb(o2w, bl->root_lo, bl->root_hi, wlo, whi);
 #ifdef LRT_TRI_LEAF_BOX_EXACT
+            float alpha, beta; /* needed for the boxes only, so not stored */
+            tlas_instance_margin(o2w, in->world2obj, &alpha, &beta);
+            if (alpha > alpha_max) alpha_max = alpha;
             for (int a = 0; a < 3; a++) {
-                wlo[a] = tri_d2f_down((double)wlo[a] - (double)in->beta);
-                whi[a] = -tri_d2f_down(-((double)whi[a] + (double)in->beta));
+                wlo[a] = tri_d2f_down((double)wlo[a] - (double)beta);
+                whi[a] = -tri_d2f_down(-((double)whi[a] + (double)beta));
             }
 #endif
         }
         for (int a = 0; a < 3; a++) {
             bc->plo[(size_t)i * 3 + a] = wlo[a];
             bc->phi[(size_t)i * 3 + a] = whi[a];
-            bc->cen[(size_t)i * 3 + a] = 0.5f * (wlo[a] + whi[a]);
         }
         bc->indices[i] = i;
     }
+    return alpha_max;
 }
 
 #if LRT_TRI_HAS_THREADS
 typedef struct tlas_bounds_job {
     const lrt_tlas *t;
     tri_build_ctx *bc;
+    atomic_uint alpha_bits; /* of the largest alpha: floats >= 0 sort as integers */
 } tlas_bounds_job;
 
 static void tlas_bounds_pfor(void *arg, unsigned chunk, uint32_t begin,
                              uint32_t end) {
     (void)chunk;
     tlas_bounds_job *j = (tlas_bounds_job *)arg;
-    tlas_bounds_chunk(j->t, j->bc, begin, end);
+    const float alpha = tlas_bounds_chunk(j->t, j->bc, begin, end);
+    unsigned bits, cur = atomic_load(&j->alpha_bits);
+    memcpy(&bits, &alpha, sizeof(bits));
+    while (bits > cur && !atomic_compare_exchange_weak(&j->alpha_bits, &cur, bits)) {}
 }
 #endif
 
@@ -18753,23 +19761,26 @@ static int tlas_rebuild(lrt_tlas *t, unsigned num_threads) {
     bc.max_leaf = 4u;
     bc.block_shift = 2u;
     bc.quality = LRT_TRI_BUILD_DEFAULT;
-    if (tri_alloc_aabb_scratch(&bc, ninsts)) return 1;
+    if (tri_alloc_boxes_scratch(&bc, ninsts, 0)) return 1;
+    float alpha_max = 0.0f;
 #if LRT_TRI_HAS_THREADS
     if (num_threads > 1 && ninsts >= 4096) {
         tlas_bounds_job j;
         j.t = t;
         j.bc = &bc;
+        atomic_init(&j.alpha_bits, 0u);
         tri_parallel_for((uint32_t)ninsts, num_threads, tlas_bounds_pfor, &j);
+        const unsigned bits = atomic_load(&j.alpha_bits);
+        memcpy(&alpha_max, &bits, sizeof(alpha_max));
     } else
 #endif
     {
-        tlas_bounds_chunk(t, &bc, 0u, (uint32_t)ninsts);
+        alpha_max = tlas_bounds_chunk(t, &bc, 0u, (uint32_t)ninsts);
     }
 #ifdef LRT_TRI_LEAF_BOX_EXACT
-    t->alpha_max = 0.0f;
+    t->alpha_max = alpha_max;
     t->root_r[0] = t->root_r[1] = t->root_r[2] = 0.0f;
     for (size_t i = 0; i < ninsts; i++) {
-        if (t->insts[i].alpha > t->alpha_max) t->alpha_max = t->insts[i].alpha;
         for (int a = 0; a < 3; a++) {
             float r = fabsf(bc.plo[i * 3 + a]);
             if (fabsf(bc.phi[i * 3 + a]) > r) r = fabsf(bc.phi[i * 3 + a]);
@@ -18786,6 +19797,14 @@ static int tlas_rebuild(lrt_tlas *t, unsigned num_threads) {
 #endif
     uint32_t b_root = tri_build_binary(&bc, num_threads);
 
+    /* The collapse reads bnodes and indices only: 32 bytes per instance less
+     * while it adds the final nodes. */
+    free(bc.plo);
+    free(bc.phi);
+    free(bc.cen);
+    free(bc.par_scratch);
+    bc.plo = bc.phi = bc.cen = NULL;
+    bc.par_scratch = NULL;
     tri_aligned_free(t->nodes);
     free(t->inst_refs);
     t->nodes = NULL;
@@ -18842,11 +19861,6 @@ static int tlas_fill_chunk(lrt_tlas *t, const lrt_instance *insts,
         in->instance_id = insts[i].instance_id;
         in->mask = insts[i].mask;
         in->degenerate = tlas_affine_invert(in->obj2world, in->world2obj) ? 0u : 1u;
-#ifdef LRT_TRI_LEAF_BOX_EXACT
-        in->alpha = in->beta = 0.0f;
-        if (!in->degenerate)
-            tlas_instance_margin(in->obj2world, in->world2obj, &in->alpha, &in->beta);
-#endif
     }
     return bad;
 }
@@ -18927,6 +19941,43 @@ lrt_tlas *lrt_tlas_build(lrt_tri_scene *const *blas, size_t nblas,
     return t;
 }
 
+lrt_tlas *lrt_tlas_build_placements(lrt_tri_scene *const *blas, size_t nblas,
+                                    const lrt_placement *placements, size_t n,
+                                    const lrt_tri_build_options *opts,
+                                    lrt_result *err) {
+    tri_set_err(err, LRT_RESULT_OK);
+    int bad = !blas || nblas == 0 || !placements || n == 0 || n > 0x07FFFFFFu;
+    for (size_t i = 0; !bad && i < n; i++)
+        bad = placements[i].blas_id >= nblas || !blas[placements[i].blas_id];
+    if (bad) {
+        tri_set_err(err, LRT_RESULT_INVALID_ARGUMENT);
+        return NULL;
+    }
+    lrt_tlas *t = (lrt_tlas *)calloc(1, sizeof(lrt_tlas));
+    if (t) {
+        t->nblas = nblas;
+        t->ninsts = n;
+        t->places = placements;
+        t->blas = (lrt_tri_scene **)malloc(nblas * sizeof(lrt_tri_scene *));
+        if (t->blas) memcpy(t->blas, blas, nblas * sizeof(lrt_tri_scene *));
+    }
+    if (!t || !t->blas ||
+        tlas_rebuild(t, opts && opts->num_threads ? opts->num_threads : 1u)) {
+        lrt_tlas_free(t);
+        tri_set_err(err, LRT_RESULT_OUT_OF_MEMORY);
+        return NULL;
+    }
+    return t;
+}
+
+void lrt_tlas_memory(const lrt_tlas *t, size_t *nodes, size_t *instances) {
+    if (nodes) *nodes = t ? (size_t)t->node_count * sizeof(lrt_bvh4_node) : 0;
+    if (instances)
+        *instances = t ? (size_t)t->inst_ref_count * sizeof(uint32_t) +
+                             (t->insts ? t->ninsts * sizeof(lrt_instance_int) : 0u)
+                       : 0;
+}
+
 void lrt_tlas_free(lrt_tlas *t) {
     if (!t) return;
     tri_aligned_free(t->nodes);
@@ -18938,7 +19989,7 @@ void lrt_tlas_free(lrt_tlas *t) {
 
 lrt_result lrt_tlas_refit(lrt_tlas *t, const lrt_instance *insts,
                           size_t ninsts) {
-    if (!t || !insts || ninsts != t->ninsts) return LRT_RESULT_INVALID_ARGUMENT;
+    if (!t || !t->insts || !insts || ninsts != t->ninsts) return LRT_RESULT_INVALID_ARGUMENT;
     if (tlas_fill_instances(t, insts, ninsts, 1u)) return LRT_RESULT_INVALID_ARGUMENT;
     return tlas_rebuild(t, 1u) ? LRT_RESULT_OUT_OF_MEMORY : LRT_RESULT_OK;
 }
@@ -18956,6 +20007,8 @@ int lrt_tlas_intersect1(const lrt_tlas *t, const lrt_ray *ray, uint32_t ray_mask
     tlas_dil_setup(t, ray, &dl);
     float dL[3], dH[3], dm_best = ray->tmax;
     tlas_dil_origins(&dl, ray, ray->tmax, dL, dH);
+#else
+    const float *dL = rc.org, *dH = rc.org;
 #endif
     float best_t = ray->tmax, best_u = 0.0f, best_v = 0.0f;
     uint32_t best_prim = LRT_TRI_NO_HIT, best_inst = LRT_TRI_NO_HIT;
@@ -18970,29 +20023,28 @@ int lrt_tlas_intersect1(const lrt_tlas *t, const lrt_ray *ray, uint32_t ray_mask
         if (TRI_REF_IS_LEAF(e.ref)) {
             uint32_t first = TRI_REF_BLOCK(e.ref), count = TRI_REF_NBLOCKS(e.ref);
             for (uint32_t k = 0; k < count; k++) {
-                const lrt_instance_int *in = &t->insts[t->inst_refs[first + k]];
-                if (in->degenerate || !(in->mask & ray_mask)) continue;
                 lrt_ray q;
-                tlas_xform_point(in->world2obj, ray->org, q.org);
-                tlas_xform_vec(in->world2obj, ray->dir, q.dir);
+                uint32_t blas_id, instance_id;
+                if (!tlas_local_ray(t, t->inst_refs[first + k], ray_mask, ray, &q, &blas_id,
+                                    &instance_id))
+                    continue;
                 q.tmin = ray->tmin;
                 q.tmax = best_t;
                 lrt_hit lh;
-                if (lrt_tri_intersect1(t->blas[in->blas_id], &q, &lh) &&
+                if (lrt_tri_intersect1(t->blas[blas_id], &q, &lh) &&
                     lh.t < best_t) {
                     best_t = lh.t;
                     best_u = lh.u;
                     best_v = lh.v;
                     best_prim = lh.prim_id;
-                    best_inst = in->instance_id;
+                    best_inst = instance_id;
                 }
             }
             continue;
         }
         const lrt_bvh4_node *n = &t->nodes[TRI_REF_NODE(e.ref)];
-        int nchildren = (int)n->nchildren;
         uint32_t hit_ref[4];
-        float hit_tnear[4];
+        float hit_tnear[4], child_tnear[4];
 #ifdef LRT_TRI_LEAF_BOX_EXACT
         if (best_t != dm_best) {
             tlas_dil_origins(&dl, ray, best_t, dL, dH);
@@ -19000,23 +20052,17 @@ int lrt_tlas_intersect1(const lrt_tlas *t, const lrt_ray *ray, uint32_t ray_mask
         }
 #endif
         int nhit = 0;
-        for (int i = 0; i < nchildren; i++) {
-            float tnear;
-#ifdef LRT_TRI_LEAF_BOX_EXACT
-            if (tlas_slab_dil(n, i, &rc, dL, dH, best_t, &tnear)) {
-#else
-            if (tri_slab_scalar(n->lo_x, n->lo_y, n->lo_z, n->hi_x, n->hi_y,
-                                n->hi_z, i, &rc, best_t, &tnear)) {
-#endif
-                int j = nhit++;
-                while (j > 0 && hit_tnear[j - 1] > tnear) {
-                    hit_tnear[j] = hit_tnear[j - 1];
-                    hit_ref[j] = hit_ref[j - 1];
-                    j--;
-                }
-                hit_tnear[j] = tnear;
-                hit_ref[j] = n->child[i];
+        for (unsigned hits = tlas_node_hits(n, &rc, dL, dH, best_t, child_tnear); hits;
+             hits &= hits - 1u) {
+            int i = lrt_ctz(hits), j = nhit++;
+            float tnear = child_tnear[i];
+            while (j > 0 && hit_tnear[j - 1] > tnear) {
+                hit_tnear[j] = hit_tnear[j - 1];
+                hit_ref[j] = hit_ref[j - 1];
+                j--;
             }
+            hit_tnear[j] = tnear;
+            hit_ref[j] = n->child[i];
         }
         for (int i = nhit - 1; i >= 0; i--) {
             stack[sp].ref = hit_ref[i];
@@ -19043,6 +20089,8 @@ int lrt_tlas_occluded1(const lrt_tlas *t, const lrt_ray *ray, uint32_t ray_mask)
     tlas_dil_setup(t, ray, &dl);
     float dL[3], dH[3];
     tlas_dil_origins(&dl, ray, ray->tmax, dL, dH);
+#else
+    const float *dL = rc.org, *dH = rc.org;
 #endif
     const float t_max = ray->tmax;
     uint32_t stack[TRI_STACK_SIZE];
@@ -19053,30 +20101,22 @@ int lrt_tlas_occluded1(const lrt_tlas *t, const lrt_ray *ray, uint32_t ray_mask)
         if (TRI_REF_IS_LEAF(ref)) {
             uint32_t first = TRI_REF_BLOCK(ref), count = TRI_REF_NBLOCKS(ref);
             for (uint32_t k = 0; k < count; k++) {
-                const lrt_instance_int *in = &t->insts[t->inst_refs[first + k]];
-                if (in->degenerate || !(in->mask & ray_mask)) continue;
                 lrt_ray q;
-                tlas_xform_point(in->world2obj, ray->org, q.org);
-                tlas_xform_vec(in->world2obj, ray->dir, q.dir);
+                uint32_t blas_id, instance_id;
+                if (!tlas_local_ray(t, t->inst_refs[first + k], ray_mask, ray, &q, &blas_id,
+                                    &instance_id))
+                    continue;
                 q.tmin = ray->tmin;
                 q.tmax = t_max;
-                if (lrt_tri_occluded1(t->blas[in->blas_id], &q)) return 1;
+                if (lrt_tri_occluded1(t->blas[blas_id], &q)) return 1;
             }
             continue;
         }
         const lrt_bvh4_node *n = &t->nodes[TRI_REF_NODE(ref)];
-        int nchildren = (int)n->nchildren;
-        for (int i = 0; i < nchildren; i++) {
-            float tnear;
-#ifdef LRT_TRI_LEAF_BOX_EXACT
-            if (tlas_slab_dil(n, i, &rc, dL, dH, t_max, &tnear)) {
-#else
-            if (tri_slab_scalar(n->lo_x, n->lo_y, n->lo_z, n->hi_x, n->hi_y,
-                                n->hi_z, i, &rc, t_max, &tnear)) {
-#endif
-                if (sp < TRI_STACK_SIZE) stack[sp++] = n->child[i];
-            }
-        }
+        float tnear[4];
+        for (unsigned hits = tlas_node_hits(n, &rc, dL, dH, t_max, tnear); hits;
+             hits &= hits - 1u)
+            if (sp < TRI_STACK_SIZE) stack[sp++] = n->child[lrt_ctz(hits)];
     }
     return 0;
 }

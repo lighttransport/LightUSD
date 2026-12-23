@@ -572,6 +572,62 @@ lrt_result lrt_tri_surface_normal(const lrt_tri_scene *s, uint32_t prim_id,
                                   float Ng_out[3], float dPdu_out[3],
                                   float dPdv_out[3]);
 
+/* End points and radii of segment prim_id of a round-linear or flat-linear
+ * curve scene, exactly as given to the builder (padded radii excluded). Any
+ * output may be NULL. INVALID_ARGUMENT for other scene kinds or ids. */
+lrt_result lrt_tri_curve_segment(const lrt_tri_scene *s, uint32_t prim_id,
+                                 float p0[3], float p1[3], float *r0,
+                                 float *r1);
+
+/* lrt_roundcurve_scene_build with every strand point stored once (about 33
+ * bytes per segment instead of 105 to 130): a leaf holds point indices and a
+ * ray gathers the points. Same tree, hits and segment ids. The lrt_tri_curve_*
+ * functions work; lrt_curve_refit, serialization and the GPU backends do not. */
+lrt_tri_scene *lrt_roundcurve_shared_scene_build(const lrt_hair_strands *strands,
+                                                 const lrt_tri_build_options *opts,
+                                                 lrt_result *err);
+
+/* Round cubic curves stored as control points: every ray that reaches a span
+ * makes its segments again, so a span costs about 40 to 60 bytes whatever
+ * `segments` is. Hits are those of lrt_roundcurve_scene_build on the same
+ * polyline: prim_id = span * segments + segment, u along the segment. The
+ * lrt_tri_curve_* functions work; serialization and the GPU backends do not. */
+enum { LRT_CUBIC_BSPLINE = 0, LRT_CUBIC_CATMULL_ROM = 1, LRT_CUBIC_BEZIER = 2 };
+enum { LRT_CUBIC_START = 1, LRT_CUBIC_END = 2 }; /* first/last span of a strand */
+
+typedef struct lrt_cubic_curves {
+    const float *points;        /* 4 per control point: x y z radius */
+    size_t npoints;
+    const uint32_t *span_first; /* first of a span's four control points */
+    const uint8_t *span_flags;  /* LRT_CUBIC_START | LRT_CUBIC_END */
+    const float *span_radii;    /* 2 per span: radius at its ends, linear between;
+                                 * NULL = interpolate the control point radii */
+    size_t nspans;              /* spans of one strand are consecutive */
+    int basis;                  /* LRT_CUBIC_* */
+    uint32_t segments;          /* per span */
+    float min_radius;           /* > 0; smaller radii are raised to it */
+} lrt_cubic_curves;
+
+lrt_tri_scene *lrt_cubic_curve_scene_build(const lrt_cubic_curves *curves,
+                                           const lrt_tri_build_options *opts,
+                                           lrt_result *err);
+
+/* Weights of a span's four control points at t in [0,1]; 0 = unknown basis. */
+int lrt_cubic_weights(int basis, float t, float w[4]);
+
+/* Curve and ribbon scenes keep each segment twice: in its leaf, and in prim_id
+ * order for lrt_tri_curve_frame, lrt_tri_curve_segment, lrt_tri_ribbon_frame
+ * and the tessellator. This replaces the second copy (32 to 72 bytes) with a
+ * 4-byte leaf index; those functions then read the leaf and return the same
+ * values. Call it once, before the scene is shared between threads.
+ * lrt_tri_surface_shade_data reports no data afterwards. */
+lrt_result lrt_tri_scene_compact_shading(lrt_tri_scene *s);
+
+/* Heap bytes held by a scene: BVH nodes, leaf blocks, and per-primitive data
+ * kept for shading (control points, id maps). Any output may be NULL. */
+void lrt_tri_scene_memory(const lrt_tri_scene *s, size_t *nodes, size_t *blocks,
+                          size_t *shading);
+
 /* Post-hit centerline frame for the LINEAR curve primitives (round-linear and
  * flat/ribbon). Given a hit's prim_id (segment index) and u in [0,1] along that
  * segment, returns the centerline point C(u), the (unnormalized) tangent
@@ -982,6 +1038,22 @@ typedef struct lrt_tlas_hit {
 lrt_tlas *lrt_tlas_build(lrt_tri_scene *const *blas, size_t nblas,
                          const lrt_instance *insts, size_t ninsts,
                          const lrt_tri_build_options *opts, lrt_result *err);
+
+/* The same tree over placements that the TLAS refers to but does not copy: they
+ * must outlive it unchanged. An instance takes these 52 bytes instead of 52 +
+ * 120; its inverse is made when a ray reaches it. Hits equal lrt_tlas_build's
+ * with instance_id = index and every mask bit set. lrt_tlas_refit is not
+ * supported. */
+typedef struct lrt_placement {
+    uint32_t blas_id;
+    float obj2world[12]; /* row-major 3x4 affine object->world */
+} lrt_placement;
+lrt_tlas *lrt_tlas_build_placements(lrt_tri_scene *const *blas, size_t nblas,
+                                    const lrt_placement *placements, size_t n,
+                                    const lrt_tri_build_options *opts,
+                                    lrt_result *err);
+/* Bytes the TLAS itself keeps (not borrowed placements, not the BLASes). */
+void lrt_tlas_memory(const lrt_tlas *t, size_t *nodes, size_t *instances);
 void lrt_tlas_free(lrt_tlas *t);
 
 /* Closest hit / any hit. ray_mask is ANDed with each instance mask (pass
