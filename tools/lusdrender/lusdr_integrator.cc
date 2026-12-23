@@ -4960,12 +4960,12 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
             return Vec3{0, 0, 0};
           }
           float primary_hit_t = ray_camera.zfar;
-          auto shade = [&](const Vec3 &org, float *primary_hit_t) {
+          auto shade = [&](const Vec3 &from, float *hit_t_out) {
             return Shade(scene, direct, tris, mats, lights, ibl, ray_camera, opt,
-                            org, dir, textures, tri_uvs, tri_uvs1, tlas, blas,
+                            from, dir, textures, tri_uvs, tri_uvs1, tlas, blas,
                             instances, rd, 0, tri_colors, tri_normals,
                             openpbr_mats,
-                            false, triangle_chunks, primary_hit_t,
+                            false, triangle_chunks, hit_t_out,
                             opt.diagnostic_emission ? &diagnostic_exhausted : nullptr,
                             (opt.path_trace && opt.mtlx_runtime) || opt.cpu_subsurface_random_walk ?
                                 Mix64(uint64_t(opt.path_trace_seed) ^
