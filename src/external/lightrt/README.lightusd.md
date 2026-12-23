@@ -14,6 +14,9 @@ depends on.
 the two changes below:
 - `lrt_tri_curve_cover`: the round curves that cover part of a ray's footprint,
   nearest first. Boxes grow by the footprint while the tree is walked.
+- `tri_cubic_view_span` also tests a box turned along the span (same hits, 1.2 to
+  1.5 times less work). Oriented child bounds in the nodes were tried as well and
+  dropped: 2 to 5% on segment scenes, nothing on cubic spans.
 `test_curve_cover.c` is to go to upstream `tests/test_lightrt_c_curve_cover.c`.
 
 2026-12-23: instance trees over borrowed placements, NOT yet in lightrt `main`;

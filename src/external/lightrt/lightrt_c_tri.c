@@ -4473,6 +4473,22 @@ static inline int tri_cubic_view_span(const lrt_tri_scene *s, uint32_t span,
         hi[1] + x8 * ev < -g || lo[2] - x8 * ew - g * cr->rcp_len > best_t ||
         hi[2] + x8 * ew + g * cr->rcp_len < tmin)
         return 0;
+    /* The same test in a box turned along the span: a diagonal strand fills
+     * little of the box above. Not normalised: both sides are scaled by |c|. */
+    {
+        const float cx = cv->u[3] - cv->u[0], cy = cv->v[3] - cv->v[0];
+        const float gc = 1.0001f * g * sqrtf(cx * cx + cy * cy);
+        float dl = 0.0f, dh = 0.0f, ll = 0.0f, lh = 0.0f;
+        for (int i = 0; i < 4; i++) {
+            const float d = cv->u[i] * cy - cv->v[i] * cx, l = cv->u[i] * cx + cv->v[i] * cy;
+            dl = i ? tri_minf(dl, d) : d;
+            dh = i ? tri_maxf(dh, d) : d;
+            ll = i ? tri_minf(ll, l) : l;
+            lh = i ? tri_maxf(lh, l) : l;
+        }
+        const float xd = x8 * (dh - dl), xl = x8 * (lh - ll);
+        if (dl - xd > gc || dh + xd < -gc || ll - xl > gc || lh + xl < -gc) return 0;
+    }
     cv->rows = s->cubic_w + ((size_t)n + 1u) * 12u + (size_t)basis * 4u * tri_cubic_row(n);
     return 1;
 }
