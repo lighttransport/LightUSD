@@ -613,6 +613,16 @@ struct EnvImage {
   int width{0};
   int height{0};
   std::vector<Vec3> pixels;
+  // The same pixels as stored in a half-float file: RGB and the scale already
+  // applied to `pixels`. DropFloatPixels leaves only these (6 bytes per pixel,
+  // not 12), and Pixel() returns the same values from either.
+  std::vector<uint16_t> half;
+  Vec3 half_scale{1.0f, 1.0f, 1.0f};
+  size_t PixelCount() const { return pixels.empty() ? half.size() / 3 : pixels.size(); }
+  Vec3 Pixel(size_t i) const;
+  void DropFloatPixels() {
+    if (!half.empty() && half.size() == pixels.size() * 3) std::vector<Vec3>().swap(pixels);
+  }
   // Storm-matched dome maps (-usdrecordLook): bilinear lookups, and on the
   // first prefiltered level the GL lod scale (lod = roughness * levels).
   bool bilinear{false};
@@ -1329,6 +1339,22 @@ struct Blas {
   // When non-empty, tri_colors is freed and the hit indexes this by lrt_tri_get_slot.
   ByteVec tri_colors_slot;
   FloatVec tri_normals; // 9 floats/tri (per-corner authored normals) or empty
+  // tri_normals and tri_colors with each distinct corner stored once
+  // (PackBlasCorners, which frees them): 3 floats and, if there were colors, one
+  // RGBA8 word per corner value, and 3 indices per triangle. The indices are
+  // words, or 21 bits each in two words when there are few enough values.
+  FloatVec corner_normals;
+  IdxVec corner_colors;
+  IdxVec corner_index;
+  bool corner_index21{false};
+  void CornerIndices(size_t tri, uint32_t v[3]) const {
+    if (corner_index21) {
+      const uint64_t w = uint64_t(corner_index[tri * 2]) | uint64_t(corner_index[tri * 2 + 1]) << 32;
+      for (int k = 0; k < 3; ++k) v[k] = uint32_t(w >> (21 * k)) & 0x1fffffu;
+    } else {
+      for (int k = 0; k < 3; ++k) v[k] = corner_index[tri * 3 + size_t(k)];
+    }
+  }
   // Curve BLAS (is_curve): the scene is a LightRT round-hair scene. Segment end
   // points come from it (lrt_tri_curve_segment) and all segments share
   // mat_table[0].
@@ -1352,6 +1378,10 @@ struct Blas {
       tri_colors = std::move(o.tri_colors);
       tri_colors_slot = std::move(o.tri_colors_slot);
       tri_normals = std::move(o.tri_normals);
+      corner_normals = std::move(o.corner_normals);
+      corner_colors = std::move(o.corner_colors);
+      corner_index = std::move(o.corner_index);
+      corner_index21 = o.corner_index21;
       is_curve = o.is_curve;
       if (scene) lrt_tri_scene_free(scene);
       scene = o.scene;

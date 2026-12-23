@@ -19235,10 +19235,6 @@ typedef struct lrt_instance_int {
     float obj2world[12];
     float world2obj[12];
     uint32_t blas_id, instance_id, mask, degenerate;
-    /* LEAF_BOX_EXACT: margin coefficients (TwoLevel.world_near_obj). The world
-     * ray point at s is within alpha*(|o|_1 + |s| |d|_1) + beta of obj2world
-     * applied to the BLAS's rounded object-space ray point. */
-    float alpha, beta;
 } lrt_instance_int;
 
 struct lrt_tlas {
@@ -19247,7 +19243,8 @@ struct lrt_tlas {
     uint32_t root;
     uint32_t *inst_refs;
     uint32_t inst_ref_count, inst_ref_cap;
-    lrt_instance_int *insts;
+    lrt_instance_int *insts;       /* NULL when built over placements */
+    const lrt_placement *places;   /* borrowed */
     size_t ninsts;
     lrt_tri_scene **blas; /* owned copy of the pointer array (scenes not owned) */
     size_t nblas;
@@ -19258,6 +19255,9 @@ struct lrt_tlas {
 };
 
 /* out = inverse of the 3x4 affine m (row-major). Returns 0 if (near-)singular. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline)) /* one rounding for stored and on-the-fly inverses */
+#endif
 static int tlas_affine_invert(const float m[12], float out[12]) {
     float a = m[0], b = m[1], c = m[2], d = m[4], e = m[5], f = m[6], g = m[8],
           h = m[9], i = m[10];
@@ -19556,15 +19556,31 @@ static uint32_t tlas_collapse(tlas_collapse_ctx *cc, uint32_t b_idx) {
     return TRI_MAKE_NODE_REF(node_idx);
 }
 
+/* Instance i; one built over placements is put together in tmp, with its
+ * inverse (made by the code that fills t->insts, so the hits are the same). */
+static inline const lrt_instance_int *tlas_inst(const lrt_tlas *t, uint32_t i,
+                                                lrt_instance_int *tmp) {
+    if (t->insts) return &t->insts[i];
+    const lrt_placement *p = &t->places[i];
+    tmp->blas_id = p->blas_id;
+    tmp->instance_id = i;
+    tmp->mask = 0xFFFFFFFFu;
+    tmp->degenerate = tlas_affine_invert(p->obj2world, tmp->world2obj) ? 0u : 1u;
+    return tmp;
+}
+
 /* (Re)build the TLAS BVH over the instances' current world AABBs. Frees any
  * existing nodes/inst_refs first. Returns 0 on success. */
 /* Compute world-space AABBs for instances [begin, end) into bc->plo/phi/cen.
  * Each instance writes only its own [i*3, i*3+3) slots, so chunks are
- * independent. */
-static void tlas_bounds_chunk(const lrt_tlas *t, tri_build_ctx *bc,
-                              uint32_t begin, uint32_t end) {
+ * independent. Returns the chunk's largest margin coefficient alpha. */
+static float tlas_bounds_chunk(const lrt_tlas *t, tri_build_ctx *bc,
+                               uint32_t begin, uint32_t end) {
+    float alpha_max = 0.0f; /* LEAF_BOX_EXACT: over these instances */
     for (uint32_t i = begin; i < end; i++) {
-        const lrt_instance_int *in = &t->insts[i];
+        lrt_instance_int tmp;
+        const lrt_instance_int *in = tlas_inst(t, i, &tmp);
+        const float *o2w = t->insts ? in->obj2world : t->places[i].obj2world;
         float wlo[3], whi[3];
         const lrt_tri_scene *bl = t->blas[in->blas_id];
         if (in->degenerate) {
@@ -19575,11 +19591,14 @@ static void tlas_bounds_chunk(const lrt_tlas *t, tri_build_ctx *bc,
                 whi[a] = 0.0f;
             }
         } else {
-            tlas_transform_aabb(in->obj2world, bl->root_lo, bl->root_hi, wlo, whi);
+            tlas_transform_aabb(o2w, bl->root_lo, bl->root_hi, wlo, whi);
 #ifdef LRT_TRI_LEAF_BOX_EXACT
+            float alpha, beta; /* needed for the boxes only, so not stored */
+            tlas_instance_margin(o2w, in->world2obj, &alpha, &beta);
+            if (alpha > alpha_max) alpha_max = alpha;
             for (int a = 0; a < 3; a++) {
-                wlo[a] = tri_d2f_down((double)wlo[a] - (double)in->beta);
-                whi[a] = -tri_d2f_down(-((double)whi[a] + (double)in->beta));
+                wlo[a] = tri_d2f_down((double)wlo[a] - (double)beta);
+                whi[a] = -tri_d2f_down(-((double)whi[a] + (double)beta));
             }
 #endif
         }
@@ -19590,19 +19609,24 @@ static void tlas_bounds_chunk(const lrt_tlas *t, tri_build_ctx *bc,
         }
         bc->indices[i] = i;
     }
+    return alpha_max;
 }
 
 #if LRT_TRI_HAS_THREADS
 typedef struct tlas_bounds_job {
     const lrt_tlas *t;
     tri_build_ctx *bc;
+    atomic_uint alpha_bits; /* of the largest alpha: floats >= 0 sort as integers */
 } tlas_bounds_job;
 
 static void tlas_bounds_pfor(void *arg, unsigned chunk, uint32_t begin,
                              uint32_t end) {
     (void)chunk;
     tlas_bounds_job *j = (tlas_bounds_job *)arg;
-    tlas_bounds_chunk(j->t, j->bc, begin, end);
+    const float alpha = tlas_bounds_chunk(j->t, j->bc, begin, end);
+    unsigned bits, cur = atomic_load(&j->alpha_bits);
+    memcpy(&bits, &alpha, sizeof(bits));
+    while (bits > cur && !atomic_compare_exchange_weak(&j->alpha_bits, &cur, bits)) {}
 }
 #endif
 
@@ -19615,22 +19639,25 @@ static int tlas_rebuild(lrt_tlas *t, unsigned num_threads) {
     bc.block_shift = 2u;
     bc.quality = LRT_TRI_BUILD_DEFAULT;
     if (tri_alloc_aabb_scratch(&bc, ninsts)) return 1;
+    float alpha_max = 0.0f;
 #if LRT_TRI_HAS_THREADS
     if (num_threads > 1 && ninsts >= 4096) {
         tlas_bounds_job j;
         j.t = t;
         j.bc = &bc;
+        atomic_init(&j.alpha_bits, 0u);
         tri_parallel_for((uint32_t)ninsts, num_threads, tlas_bounds_pfor, &j);
+        const unsigned bits = atomic_load(&j.alpha_bits);
+        memcpy(&alpha_max, &bits, sizeof(alpha_max));
     } else
 #endif
     {
-        tlas_bounds_chunk(t, &bc, 0u, (uint32_t)ninsts);
+        alpha_max = tlas_bounds_chunk(t, &bc, 0u, (uint32_t)ninsts);
     }
 #ifdef LRT_TRI_LEAF_BOX_EXACT
-    t->alpha_max = 0.0f;
+    t->alpha_max = alpha_max;
     t->root_r[0] = t->root_r[1] = t->root_r[2] = 0.0f;
     for (size_t i = 0; i < ninsts; i++) {
-        if (t->insts[i].alpha > t->alpha_max) t->alpha_max = t->insts[i].alpha;
         for (int a = 0; a < 3; a++) {
             float r = fabsf(bc.plo[i * 3 + a]);
             if (fabsf(bc.phi[i * 3 + a]) > r) r = fabsf(bc.phi[i * 3 + a]);
@@ -19647,6 +19674,14 @@ static int tlas_rebuild(lrt_tlas *t, unsigned num_threads) {
 #endif
     uint32_t b_root = tri_build_binary(&bc, num_threads);
 
+    /* The collapse reads bnodes and indices only: 44 bytes per instance less
+     * while it adds the final nodes. */
+    free(bc.plo);
+    free(bc.phi);
+    free(bc.cen);
+    free(bc.par_scratch);
+    bc.plo = bc.phi = bc.cen = NULL;
+    bc.par_scratch = NULL;
     tri_aligned_free(t->nodes);
     free(t->inst_refs);
     t->nodes = NULL;
@@ -19703,11 +19738,6 @@ static int tlas_fill_chunk(lrt_tlas *t, const lrt_instance *insts,
         in->instance_id = insts[i].instance_id;
         in->mask = insts[i].mask;
         in->degenerate = tlas_affine_invert(in->obj2world, in->world2obj) ? 0u : 1u;
-#ifdef LRT_TRI_LEAF_BOX_EXACT
-        in->alpha = in->beta = 0.0f;
-        if (!in->degenerate)
-            tlas_instance_margin(in->obj2world, in->world2obj, &in->alpha, &in->beta);
-#endif
     }
     return bad;
 }
@@ -19788,6 +19818,43 @@ lrt_tlas *lrt_tlas_build(lrt_tri_scene *const *blas, size_t nblas,
     return t;
 }
 
+lrt_tlas *lrt_tlas_build_placements(lrt_tri_scene *const *blas, size_t nblas,
+                                    const lrt_placement *placements, size_t n,
+                                    const lrt_tri_build_options *opts,
+                                    lrt_result *err) {
+    tri_set_err(err, LRT_RESULT_OK);
+    int bad = !blas || nblas == 0 || !placements || n == 0 || n > 0x07FFFFFFu;
+    for (size_t i = 0; !bad && i < n; i++)
+        bad = placements[i].blas_id >= nblas || !blas[placements[i].blas_id];
+    if (bad) {
+        tri_set_err(err, LRT_RESULT_INVALID_ARGUMENT);
+        return NULL;
+    }
+    lrt_tlas *t = (lrt_tlas *)calloc(1, sizeof(lrt_tlas));
+    if (t) {
+        t->nblas = nblas;
+        t->ninsts = n;
+        t->places = placements;
+        t->blas = (lrt_tri_scene **)malloc(nblas * sizeof(lrt_tri_scene *));
+        if (t->blas) memcpy(t->blas, blas, nblas * sizeof(lrt_tri_scene *));
+    }
+    if (!t || !t->blas ||
+        tlas_rebuild(t, opts && opts->num_threads ? opts->num_threads : 1u)) {
+        lrt_tlas_free(t);
+        tri_set_err(err, LRT_RESULT_OUT_OF_MEMORY);
+        return NULL;
+    }
+    return t;
+}
+
+void lrt_tlas_memory(const lrt_tlas *t, size_t *nodes, size_t *instances) {
+    if (nodes) *nodes = t ? (size_t)t->node_count * sizeof(lrt_bvh4_node) : 0;
+    if (instances)
+        *instances = t ? (size_t)t->inst_ref_count * sizeof(uint32_t) +
+                             (t->insts ? t->ninsts * sizeof(lrt_instance_int) : 0u)
+                       : 0;
+}
+
 void lrt_tlas_free(lrt_tlas *t) {
     if (!t) return;
     tri_aligned_free(t->nodes);
@@ -19799,7 +19866,7 @@ void lrt_tlas_free(lrt_tlas *t) {
 
 lrt_result lrt_tlas_refit(lrt_tlas *t, const lrt_instance *insts,
                           size_t ninsts) {
-    if (!t || !insts || ninsts != t->ninsts) return LRT_RESULT_INVALID_ARGUMENT;
+    if (!t || !t->insts || !insts || ninsts != t->ninsts) return LRT_RESULT_INVALID_ARGUMENT;
     if (tlas_fill_instances(t, insts, ninsts, 1u)) return LRT_RESULT_INVALID_ARGUMENT;
     return tlas_rebuild(t, 1u) ? LRT_RESULT_OUT_OF_MEMORY : LRT_RESULT_OK;
 }
@@ -19831,7 +19898,8 @@ int lrt_tlas_intersect1(const lrt_tlas *t, const lrt_ray *ray, uint32_t ray_mask
         if (TRI_REF_IS_LEAF(e.ref)) {
             uint32_t first = TRI_REF_BLOCK(e.ref), count = TRI_REF_NBLOCKS(e.ref);
             for (uint32_t k = 0; k < count; k++) {
-                const lrt_instance_int *in = &t->insts[t->inst_refs[first + k]];
+                lrt_instance_int tmp;
+                const lrt_instance_int *in = tlas_inst(t, t->inst_refs[first + k], &tmp);
                 if (in->degenerate || !(in->mask & ray_mask)) continue;
                 lrt_ray q;
                 tlas_xform_point(in->world2obj, ray->org, q.org);
@@ -19914,7 +19982,8 @@ int lrt_tlas_occluded1(const lrt_tlas *t, const lrt_ray *ray, uint32_t ray_mask)
         if (TRI_REF_IS_LEAF(ref)) {
             uint32_t first = TRI_REF_BLOCK(ref), count = TRI_REF_NBLOCKS(ref);
             for (uint32_t k = 0; k < count; k++) {
-                const lrt_instance_int *in = &t->insts[t->inst_refs[first + k]];
+                lrt_instance_int tmp;
+                const lrt_instance_int *in = tlas_inst(t, t->inst_refs[first + k], &tmp);
                 if (in->degenerate || !(in->mask & ray_mask)) continue;
                 lrt_ray q;
                 tlas_xform_point(in->world2obj, ray->org, q.org);

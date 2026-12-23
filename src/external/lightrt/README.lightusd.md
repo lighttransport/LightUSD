@@ -10,6 +10,15 @@ depends on.
 
 ## Last re-sync
 
+2026-12-23: instance trees over borrowed placements, NOT yet in lightrt `main`;
+goes on top of the curve memory change below:
+- `lrt_tlas_build_placements`: refers to the caller's 52-byte placements rather
+  than keeping 120 bytes per instance; same hits as `lrt_tlas_build`.
+  `lrt_tlas_memory`.
+- The build frees its bounds before the collapse, and computes the
+  `LRT_TRI_LEAF_BOX_EXACT` margins without storing them per instance.
+`test_tlas_placements.c` is upstream `tests/test_lightrt_c_tlas_placements.c`.
+
 2026-12-22 (third): curve memory, NOT yet in lightrt `main`. Written here first;
 the same change applies to upstream `main` @ `1b17600`:
 - `lrt_cubic_curve_scene_build`: round cubic spans stored as control points,

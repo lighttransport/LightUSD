@@ -55,8 +55,15 @@ void LatlongUV(const Vec3 &dir, float *u, float *v) {
   if (v) *v = theta / kPi;
 }
 
+Vec3 EnvImage::Pixel(size_t i) const {
+  if (!pixels.empty()) return pixels[i];
+  const uint16_t *h = &half[i * 3];
+  return Vec3{lu_half_to_float(h[0]) * half_scale.x, lu_half_to_float(h[1]) * half_scale.y,
+              lu_half_to_float(h[2]) * half_scale.z};
+}
+
 Vec3 SampleEnvNearest(const EnvImage &img, float u, float v) {
-  if (img.width <= 0 || img.height <= 0 || img.pixels.empty()) {
+  if (img.width <= 0 || img.height <= 0 || img.PixelCount() == 0) {
     return Vec3{0.0f, 0.0f, 0.0f};
   }
   if (!std::isfinite(u) || !std::isfinite(v)) return Vec3{0, 0, 0};
@@ -65,12 +72,12 @@ Vec3 SampleEnvNearest(const EnvImage &img, float u, float v) {
   int x = int(std::floor(u * float(img.width))) % img.width;
   int y = std::min(img.height - 1, int(std::floor(v * float(img.height))));
   const size_t index = size_t(y) * size_t(img.width) + size_t(x);
-  return index < img.pixels.size() ? img.pixels[index] : Vec3{0, 0, 0};
+  return index < img.PixelCount() ? img.Pixel(index) : Vec3{0, 0, 0};
 }
 
 // GL_LINEAR on a lat-long: wraps in u, clamps in v.
 static Vec3 SampleEnvBilinear(const EnvImage &img, float u, float v) {
-  if (img.width <= 0 || img.height <= 0 || img.pixels.empty()) {
+  if (img.width <= 0 || img.height <= 0 || img.PixelCount() == 0) {
     return Vec3{0.0f, 0.0f, 0.0f};
   }
   if (!std::isfinite(u) || !std::isfinite(v)) return Vec3{0, 0, 0};
@@ -81,7 +88,7 @@ static Vec3 SampleEnvBilinear(const EnvImage &img, float u, float v) {
   auto at = [&](int x, int y) {
     x = ((x % img.width) + img.width) % img.width;
     y = std::min(img.height - 1, std::max(0, y));
-    return img.pixels[size_t(y) * size_t(img.width) + size_t(x)];
+    return img.Pixel(size_t(y) * size_t(img.width) + size_t(x));
   };
   return Lerp(Lerp(at(x0, y0), at(x0 + 1, y0), tx),
               Lerp(at(x0, y0 + 1), at(x0 + 1, y0 + 1), tx), ty);
@@ -706,6 +713,13 @@ bool LoadEnvImageFromFile(const std::string &path, const Vec3 &scale,
   e.width = img.width;
   e.height = img.height;
   e.pixels.resize(n);
+  if (floating && stride == 2) {
+    e.half.resize(n * 3);
+    e.half_scale = scale;
+    for (size_t i = 0; i < n; ++i)
+      for (size_t c = 0; c < 3; ++c)
+        std::memcpy(&e.half[i * 3 + c], img.data.data() + (i * ch + (ch >= 3 ? c : 0)) * 2, 2);
+  }
   for (size_t i = 0; i < n; ++i) {
     const size_t index = i * ch;
     const float r = read_channel(index);
@@ -800,7 +814,7 @@ bool LoadBackPlateImage(const std::string &color_path,
 // mips are small (64x32 and below), so a nearest lookup showed every texel row
 // as a ring in glossy reflections; Storm filters its prefiltered maps linearly.
 Vec3 SampleEnvBilinear(const EnvImage &img, const Vec3 &dir) {
-  if (img.width <= 0 || img.height <= 0 || img.pixels.empty())
+  if (img.width <= 0 || img.height <= 0 || img.PixelCount() == 0)
     return Vec3{0.0f, 0.0f, 0.0f};
   float u = 0.0f, v = 0.0f;
   LatlongUV(dir, &u, &v);
@@ -814,7 +828,7 @@ Vec3 SampleEnvBilinear(const EnvImage &img, const Vec3 &dir) {
     if (x < 0) x += img.width;
     y = y < 0 ? 0 : (y >= img.height ? img.height - 1 : y);
     const size_t i = size_t(y) * size_t(img.width) + size_t(x);
-    return i < img.pixels.size() ? img.pixels[i] : Vec3{0, 0, 0};
+    return i < img.PixelCount() ? img.Pixel(i) : Vec3{0, 0, 0};
   };
   return Lerp(Lerp(at(x0, y0), at(x0 + 1, y0), tx),
               Lerp(at(x0, y0 + 1), at(x0 + 1, y0 + 1), tx), ty);

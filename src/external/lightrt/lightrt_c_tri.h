@@ -1038,6 +1038,22 @@ typedef struct lrt_tlas_hit {
 lrt_tlas *lrt_tlas_build(lrt_tri_scene *const *blas, size_t nblas,
                          const lrt_instance *insts, size_t ninsts,
                          const lrt_tri_build_options *opts, lrt_result *err);
+
+/* The same tree over placements that the TLAS refers to but does not copy: they
+ * must outlive it unchanged. An instance takes these 52 bytes instead of 52 +
+ * 120; its inverse is made when a ray reaches it. Hits equal lrt_tlas_build's
+ * with instance_id = index and every mask bit set. lrt_tlas_refit is not
+ * supported. */
+typedef struct lrt_placement {
+    uint32_t blas_id;
+    float obj2world[12]; /* row-major 3x4 affine object->world */
+} lrt_placement;
+lrt_tlas *lrt_tlas_build_placements(lrt_tri_scene *const *blas, size_t nblas,
+                                    const lrt_placement *placements, size_t n,
+                                    const lrt_tri_build_options *opts,
+                                    lrt_result *err);
+/* Bytes the TLAS itself keeps (not borrowed placements, not the BLASes). */
+void lrt_tlas_memory(const lrt_tlas *t, size_t *nodes, size_t *instances);
 void lrt_tlas_free(lrt_tlas *t);
 
 /* Closest hit / any hit. ray_mask is ANDed with each instance mask (pass

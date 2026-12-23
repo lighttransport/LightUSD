@@ -517,6 +517,13 @@ if(LIGHTUSD_BUILD_TESTS)
   endif()
   add_test(NAME lightrt-cubic-curves COMMAND test_lightrt_cubic_curves)
   set_tests_properties(lightrt-cubic-curves PROPERTIES TIMEOUT 120 LABELS "lightrt")
+  # Borrowed instance placements against copied instances.
+  add_executable(test_lightrt_tlas_placements
+    ${PROJECT_SOURCE_DIR}/src/external/lightrt/test_tlas_placements.c)
+  target_link_libraries(test_lightrt_tlas_placements PRIVATE lightrt_c)
+  set_target_properties(test_lightrt_tlas_placements PROPERTIES C_STANDARD 11)
+  add_test(NAME lightrt-tlas-placements COMMAND test_lightrt_tlas_placements)
+  set_tests_properties(lightrt-tlas-placements PROPERTIES TIMEOUT 120 LABELS "lightrt")
   # The ribbon kernel shared with the CUDA/HIP programs, against brute force.
   add_executable(test_lightrt_ribbon_kernel
     ${PROJECT_SOURCE_DIR}/src/external/lightrt/test_ribbon_kernel.c)

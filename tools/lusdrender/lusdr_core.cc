@@ -8280,6 +8280,94 @@ static bool StreamFlatJobs(RenderContext &ctx, const std::vector<MeshJobCore> &j
                         o.job_tri_counts, o.job_bounds);
 }
 
+// Replace the per-corner normals (36 bytes per triangle) and colors (12) of a
+// BLAS by a table of the distinct corners and three indices per triangle. The
+// values are kept bit for bit. Meshes share most corners between triangles, which
+// leaves 16 to 20 bytes; a BLAS that would not get smaller stays as it is.
+static void PackBlasCorners(Blas *b) {
+  const size_t nt = b->tris.size(), nc = nt * 3;
+  if (b->is_curve || nt == 0 || b->tri_normals.size() != nt * 9 || nc >= 0xffffffffu) return;
+  const bool colors = b->tri_colors.size() == nt * 12;
+  struct Corner {
+    uint32_t w[4];  // normal bits, color
+  };
+  auto corner = [&](size_t i) {
+    Corner c{};
+    std::memcpy(c.w, &b->tri_normals[i * 3], 12);
+    if (colors) std::memcpy(&c.w[3], &b->tri_colors[i * 4], 4);
+    return c;
+  };
+  auto hash = [](const Corner &c) {
+    uint64_t h = 0;
+    for (uint32_t w : c.w) {
+      h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+      h ^= h >> 29;
+    }
+    return size_t(h);
+  };
+  constexpr uint32_t kEmpty = 0xffffffffu;
+  // Bytes: 48 (36 without colors) per triangle now; 12 for indices (at most) and
+  // 16 (12) per distinct corner after. Stop where that no longer saves anything.
+  const size_t limit = nt * 2;
+  try {
+    std::vector<Corner> values;
+    values.reserve(nt / 2 + 16);
+    size_t cap = 64;
+    while (cap < nt) cap *= 2;
+    std::vector<uint32_t> table(cap, kEmpty);
+    IdxVec index(nc);
+    for (size_t i = 0; i < nc; ++i) {
+      const Corner c = corner(i);
+      size_t at = hash(c) & (cap - 1);
+      while (table[at] != kEmpty && std::memcmp(&values[table[at]], &c, sizeof(c)) != 0)
+        at = (at + 1) & (cap - 1);
+      if (table[at] != kEmpty) {
+        index[i] = table[at];
+        continue;
+      }
+      if (values.size() >= limit) return;
+      index[i] = table[at] = uint32_t(values.size());
+      values.push_back(c);
+      if (values.size() * 3 > cap * 2) {
+        cap *= 2;
+        table.assign(cap, kEmpty);
+        for (size_t v = 0; v < values.size(); ++v) {
+          size_t to = hash(values[v]) & (cap - 1);
+          while (table[to] != kEmpty) to = (to + 1) & (cap - 1);
+          table[to] = uint32_t(v);
+        }
+      }
+    }
+    std::vector<uint32_t>().swap(table);
+    const size_t nv = values.size();
+    const bool small = nv <= (size_t(1) << 21);
+    if (small) {
+      IdxVec packed(nt * 2);
+      for (size_t t = 0; t < nt; ++t) {
+        const uint64_t w = uint64_t(index[t * 3]) | uint64_t(index[t * 3 + 1]) << 21 |
+                           uint64_t(index[t * 3 + 2]) << 42;
+        packed[t * 2] = uint32_t(w);
+        packed[t * 2 + 1] = uint32_t(w >> 32);
+      }
+      index.swap(packed);
+    }
+    FloatVec normals(nv * 3);
+    IdxVec rgba(colors ? nv : 0);
+    for (size_t v = 0; v < nv; ++v) {
+      std::memcpy(&normals[v * 3], values[v].w, 12);
+      if (colors) rgba[v] = values[v].w[3];
+    }
+    b->corner_normals.swap(normals);
+    b->corner_colors.swap(rgba);
+    b->corner_index.swap(index);
+    b->corner_index21 = small;
+    FloatVec().swap(b->tri_normals);
+    if (colors) ByteVec().swap(b->tri_colors);
+  } catch (const std::bad_alloc &) {
+    // Over -maxMem while packing: the arrays as streamed still work.
+  }
+}
+
 bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   const Options &opt = ctx.opt;
   ctx.flat_frame = FlatFrameCache();
@@ -8663,6 +8751,8 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
               &ctx.mtlx_geomprop_requests, &ctx.blas[b].tri_geomprops,
               &ctx.blas[b].tri_geomprops_valid))
         gstream_ok.store(false, std::memory_order_relaxed);
+      else if (!opt.coherent_colors)  // which reorders tri_colors itself
+        PackBlasCorners(&ctx.blas[b]);
     }
   };
   const unsigned gthreads = std::min<unsigned>(
@@ -8711,6 +8801,8 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
     // Do not retain the authored job records while the remaining prototypes
     // build; this is significant for subset-heavy composed scenes.
     std::vector<MeshJobCore>().swap(proto_jobs[i]);
+    // Before the next prototype and the BVH builds add to it.
+    if (stream_ok && !opt.coherent_colors) PackBlasCorners(&ctx.blas[b]);
   }
   if (!stream_ok) {
     std::cerr << "Aborting: triangle stream exceeded memory cap "
@@ -8935,6 +9027,8 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
     }
   }
 
+  FinishPhase(ctx, "geometry BVHs");
+
   // Flatten nested instancing into the single level a TLAS expresses. A prototype
   // whose subtree contains instancers contributed nested placements (in that
   // prototype's local space, `proto_nested[blas-1]`). Each top-level placement of
@@ -8992,8 +9086,10 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
       };
 
       std::vector<InstanceRT> expanded;
-      expanded.reserve(instances.size());
       size_t addedM = 0;
+      size_t max_curve_split = 1;
+      for (const std::vector<uint32_t> &sub : curve_proto_blas)
+        max_curve_split = std::max(max_curve_split, sub.size());
       // Guard the expanded instance arrays against the process memory cap before
       // materializing them (build() is memoized, so this pre-pass is cheap and the
       // expansion loop below reuses the cached flat[]/flatC[]). Nested instancing can
@@ -9016,6 +9112,10 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
                     << ".\n  Raise -maxMem or restrict with -mask.\n";
           return false;
         }
+        // Room for the base groups and curves too: the list below is finished in
+        // place, without a second copy of tens of millions of placements.
+        expanded.reserve(projM + n_base_groups + projC * max_curve_split);
+        curve_inst.instances.reserve(projC);
       }
       for (const InstanceRT &it : instances) {
         expanded.push_back(it);  // the prototype's own base at its outer transform
@@ -9083,44 +9183,41 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   // prototype placement. instance_id indexes ctx.instances (resolved back to
   // blas_id + transform at shade time).
   //
-  // For Island-scale scenes this is tens of millions of instances. The per-
-  // instance fill (two 3x4 copies + an 8-corner bounds expand) is independent,
-  // so it runs in parallel: a validity mask is filled in parallel, an exclusive
-  // scan assigns each kept instance its output slot (preserving the serial
-  // base->instances->curves order, hence identical instance_id), then the
-  // InstanceRT/lrt_instance arrays are scattered in parallel with per-thread
-  // bounds and triangle-count reductions. Output is byte-identical to the serial
-  // fill (indexed writes + min/max + integer sums are all order-invariant).
+  // For Island-scale scenes this is tens of millions of instances, so validity,
+  // bounds and triangle counts are gathered in parallel (order does not matter to
+  // any of them); the order base -> instances -> curves fixes the instance ids.
   static const float kIdentO2W[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-  std::vector<lrt_instance> lrt_insts;
   const size_t n_inst_src = instances.size();
-  // Expand curve placements: one TLAS instance per sub-BLAS of each curve
-  // instance's prototype (split prototypes have several), all at the instance's
-  // transform. (curve_inst.instances persists, so o2w pointers stay valid.)
-  std::vector<std::pair<uint32_t, const float *>> curve_placements;
+  // One TLAS instance per sub-BLAS of each curve instance's prototype (split
+  // prototypes have several), all at the instance's transform.
+  size_t n_curve_src = 0;
   for (const CurveInstanceRT &ci : curve_inst.instances)
-    for (uint32_t bid : curve_proto_blas[ci.curve_proto_idx])
-      curve_placements.push_back({bid, ci.o2w});
-  const size_t n_curve_src = curve_placements.size();
+    n_curve_src += curve_proto_blas[ci.curve_proto_idx].size();
   const size_t n_src = n_base_groups + n_inst_src + n_curve_src;
-  // Resolve a source index [0, n_src) to its (blas_id, o2w) without materializing
-  // a unified array: [0, G) = base groups (at identity), [G, G+nI) = native
-  // instances, the remainder = instanced curve sub-BLAS placements.
+  // The list is finished in the array the instances are in already: base groups
+  // (at identity) moved in front, curve placements appended.
+  std::vector<InstanceRT> placed = std::move(instances);
+  placed.resize(n_src);
+  if (n_inst_src && n_base_groups)
+    std::memmove(static_cast<void *>(placed.data() + n_base_groups), placed.data(),
+                 n_inst_src * sizeof(InstanceRT));
+  for (size_t g = 0; g < n_base_groups; ++g) {
+    placed[g].blas_id = base_blas_id(g);
+    std::memcpy(placed[g].o2w, kIdentO2W, sizeof(kIdentO2W));
+  }
+  {
+    size_t at = n_base_groups + n_inst_src;
+    for (const CurveInstanceRT &ci : curve_inst.instances)
+      for (uint32_t bid : curve_proto_blas[ci.curve_proto_idx]) {
+        placed[at].blas_id = bid;
+        std::memcpy(placed[at++].o2w, ci.o2w, sizeof(ci.o2w));
+      }
+  }
+  ctx.stats.curve_instances = curve_inst.instances.size();
+  std::vector<CurveInstanceRT>().swap(curve_inst.instances);
   auto src_at = [&](size_t i, uint32_t *blas_id, const float **o2w) {
-    if (i < n_base_groups) {
-      *blas_id = base_blas_id(i);
-      *o2w = kIdentO2W;
-      return;
-    }
-    i -= n_base_groups;
-    if (i < n_inst_src) {
-      *blas_id = instances[i].blas_id;
-      *o2w = instances[i].o2w;
-      return;
-    }
-    i -= n_inst_src;
-    *blas_id = curve_placements[i].first;
-    *o2w = curve_placements[i].second;
+    *blas_id = placed[i].blas_id;
+    *o2w = placed[i].o2w;
   };
   auto blas_ok = [&](uint32_t blas_id) {
     return blas_id < ctx.blas.size() && ctx.blas[blas_id].scene;
@@ -9203,16 +9300,6 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
                 << " mesh instances)\n";
   }
 
-  // Exclusive scan -> output slot per kept instance (cheap, ~tens of ms at 22M).
-  std::vector<uint32_t> slot(n_src);
-  uint32_t kept = 0;
-  for (size_t i = 0; i < n_src; ++i) {
-    slot[i] = kept;
-    kept += valid[i];
-  }
-  ctx.instances.resize(kept);
-  lrt_insts.resize(kept);
-
   std::vector<Bounds> tls_bounds(ai_threads ? ai_threads : 1);
   std::vector<uint64_t> tls_tris(ai_threads ? ai_threads : 1, 0);
   run_range([&](unsigned tid, size_t b, size_t e) {
@@ -9232,16 +9319,10 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
         o = proxy_o2w;
         bid = rt_lod_box_blas;
       }
-      const uint32_t id = slot[i];
-      InstanceRT &inst = ctx.instances[id];
-      inst.blas_id = bid;
-      std::memcpy(inst.o2w, o, sizeof(inst.o2w));
-      lrt_instance &li = lrt_insts[id];
-      std::memset(&li, 0, sizeof(li));
-      li.blas_id = bid;
-      std::memcpy(li.obj2world, o, sizeof(li.obj2world));
-      li.instance_id = id;
-      li.mask = 0xffffffffu;
+      if (o == proxy_o2w) {
+        placed[i].blas_id = bid;
+        std::memcpy(placed[i].o2w, o, sizeof(placed[i].o2w));
+      }
       ExpandBoundsByTransformedO2W(&lb, local_bounds[bid], o);
       lt += uint64_t(ctx.blas[bid].tris.size());
     }
@@ -9256,26 +9337,35 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   }
   ctx.stats.triangles = 0;
   for (uint64_t v : tls_tris) ctx.stats.triangles += v;
+  // Close the gaps of dropped placements, in order.
+  size_t kept = 0;
+  for (size_t i = 0; i < n_src; ++i)
+    if (valid[i]) {
+      if (kept != i) placed[kept] = placed[i];
+      ++kept;
+    }
+  placed.resize(kept);
+  ctx.instances = std::move(placed);
   std::vector<uint8_t>().swap(valid);
-  std::vector<uint32_t>().swap(slot);
-  ctx.stats.curve_instances = curve_inst.instances.size();
-  // The collection-side instance lists are now fully copied into ctx.instances +
-  // lrt_insts; free them before lrt_tlas_build allocates the (peak) TLAS nodes.
-  std::vector<InstanceRT>().swap(instances);
-  std::vector<CurveInstanceRT>().swap(curve_inst.instances);
 
-  if (lrt_insts.empty()) {
+  if (ctx.instances.empty()) {
     if (HasVolumePrim(ctx.stage)) return true;
     std::cerr << "RT preview (next) found no renderable Mesh triangles.\n";
     return false;
   }
-  ctx.stats.meshes = base_job_count + instances.size();
+  ctx.stats.meshes = base_job_count;
 
   lrt_result terr = LRT_RESULT_OK;
   FinishPhase(ctx, "instance placement");
-  ctx.tlas = lrt_tlas_build(blas_ptrs.data(), blas_ptrs.size(),
-                            lrt_insts.data(), lrt_insts.size(), &build_opts,
-                            &terr);
+  // The TLAS reads ctx.instances itself; they stay as they are while it lives.
+  static_assert(sizeof(InstanceRT) == sizeof(lrt_placement) &&
+                    offsetof(InstanceRT, o2w) == offsetof(lrt_placement, obj2world),
+                "InstanceRT is an lrt_placement");
+  ctx.tlas = lrt_tlas_build_placements(
+      blas_ptrs.data(), blas_ptrs.size(),
+      reinterpret_cast<const lrt_placement *>(ctx.instances.data()),
+      ctx.instances.size(), &build_opts, &terr);
+  FinishPhase(ctx, "instance tree");
   const auto bvh_t1 = std::chrono::steady_clock::now();
   if (!ctx.tlas) {
     std::cerr << "Failed to build LightRT TLAS (err=" << int(terr) << ").\n";
@@ -9729,6 +9819,7 @@ bool BuildCoreIbl(const lightusd::Stage &stage, const Options &opt,
   }
   const bool textured = !env_path.empty();
   if (!BuildIblFromEnv(std::move(env), ibl)) return false;
+  ibl->env.DropFloatPixels();  // only looked up from here on
   ibl->textured = textured;
   ibl->rotated = rotated;
   ibl->rx = rx;
@@ -10392,14 +10483,6 @@ bool BuildRenderContext(const Options &opt, RenderContext &ctx) {
   const double init_time = ctx.opt.default_time
                                ? std::numeric_limits<double>::quiet_NaN()
                                : ctx.opt.timecode;
-  if (!ExtractAndBuildBVH(ctx, init_time)) return false;
-
-  ctx.geometry_bounds = ctx.bounds;
-  if (!RefreshVolumesCore(ctx, init_time)) return false;
-
-  ResolveCameraCore(ctx);
-  ResolveBackPlateCore(ctx);
-
   // Image-based lighting: an explicit --env override wins, else the first
   // UsdLuxDomeLight's texture (scaled by intensity*color). Camera-light-only
   // comparisons suppress authored lighting, including a stage DomeLight, but
@@ -10412,6 +10495,17 @@ bool BuildRenderContext(const Options &opt, RenderContext &ctx) {
     std::cerr << "ibl: " << ctx.ibl.env.width << "x" << ctx.ibl.env.height
               << " (" << (ctx.opt.env_file.empty() ? "DomeLight" : "--env") << ")\n";
   }
+  // (Before the geometry: decoding and filtering a large map needs several times
+  // its final size for a moment, and this is where memory use is lowest.)
+
+  if (!ExtractAndBuildBVH(ctx, init_time)) return false;
+
+  ctx.geometry_bounds = ctx.bounds;
+  if (!RefreshVolumesCore(ctx, init_time)) return false;
+
+  ResolveCameraCore(ctx);
+  ResolveBackPlateCore(ctx);
+
   // Finite UsdLux lights (Rect/Sphere/Disk/Cylinder/Distant) -> ctx.lights, so the
   // shading path lights interiors that the dome can't reach (e.g. ALab's shot rig).
   ctx.lights = LightCache{};
@@ -10684,10 +10778,14 @@ static void FinishPhase(const RenderContext &ctx, const char *phase) {
             << MemBudget::GiB(MemBudget::ProcessRSS(ctx.opt.host_services.get()));
 #if defined(__linux__)
   std::ifstream status("/proc/self/status");
-  for (std::string line; std::getline(status, line);)
-    if (line.rfind("RssFile:", 0) == 0)
-      std::cerr << ", of which mapped files "
-                << MemBudget::GiB(size_t(std::strtoull(line.c_str() + 8, nullptr, 10)) * 1024);
+  for (std::string line; std::getline(status, line);) {
+    const char *what = line.rfind("RssFile:", 0) == 0  ? ", of which mapped files "
+                       : line.rfind("VmHWM:", 0) == 0 ? ", peak so far "
+                                                       : nullptr;
+    if (what)
+      std::cerr << what
+                << MemBudget::GiB(size_t(std::strtoull(line.c_str() + line.find(':') + 1, nullptr, 10)) * 1024);
+  }
 #endif
   std::cerr << "\n";
 }
@@ -10711,7 +10809,8 @@ static void PrintMemoryBreakdown(const RenderContext &ctx) {
                 bytes(b.tris) + bytes(b.tri_uvs) + bytes(b.tri_uvs1) +
                 bytes(b.tri_geomprops) + bytes(b.tri_geomprops_valid) +
                 bytes(b.tri_colors) + bytes(b.tri_colors_slot) +
-                bytes(b.tri_normals) + bytes(b.mat_table);
+                bytes(b.tri_normals) + bytes(b.mat_table) + bytes(b.corner_normals) +
+                bytes(b.corner_colors) + bytes(b.corner_index);
   }
   add(&mesh, ctx.scene);
   for (const TriangleSceneChunk &c : ctx.triangle_chunks) add(&mesh, c.scene.get());
@@ -10730,9 +10829,29 @@ static void PrintMemoryBreakdown(const RenderContext &ctx) {
                 << mib(k->nodes) << " MiB, leaves " << mib(k->blocks)
                 << " MiB, shading " << mib(k->shading) << " MiB, other "
                 << mib(k->extra) << " MiB\n";
-  if (!ctx.instances.empty())
+  if (mesh.count) {
+    size_t soup = bytes(ctx.vertices), tris = bytes(ctx.tris), uvs = bytes(ctx.tri_uvs) + bytes(ctx.tri_uvs1),
+           colors = bytes(ctx.tri_colors), normals = bytes(ctx.tri_normals), props = 0, corners = 0;
+    for (const Blas &b : ctx.blas) {
+      soup += bytes(b.vertices) + bytes(b.uverts) + bytes(b.indices);
+      tris += bytes(b.tris) + bytes(b.mat_table);
+      uvs += bytes(b.tri_uvs) + bytes(b.tri_uvs1);
+      colors += bytes(b.tri_colors) + bytes(b.tri_colors_slot) + bytes(b.corner_colors);
+      normals += bytes(b.tri_normals) + bytes(b.corner_normals);
+      corners += bytes(b.corner_index);
+      props += bytes(b.tri_geomprops) + bytes(b.tri_geomprops_valid);
+    }
+    std::cerr << "memory mesh other: vertices " << mib(soup) << " MiB, materials " << mib(tris)
+              << " MiB, uvs " << mib(uvs) << " MiB, colors " << mib(colors) << " MiB, normals "
+              << mib(normals) << " MiB, corner indices " << mib(corners) << " MiB, geomprops " << mib(props) << " MiB\n";
+  }
+  if (!ctx.instances.empty()) {
+    size_t nodes = 0, insts = 0;
+    lrt_tlas_memory(ctx.tlas, &nodes, &insts);
     std::cerr << "memory instances: " << ctx.instances.size() << ", placements "
-              << mib(bytes(ctx.instances)) << " MiB\n";
+              << mib(ctx.instances.size() * sizeof(InstanceRT)) << " MiB, tree " << mib(nodes) << " MiB, other "
+              << mib(insts) << " MiB\n";
+  }
 }
 
 void PrintRTStats(const RenderContext &ctx) {
