@@ -233,6 +233,9 @@ python3 examples/lusdview/render-motion.py \
   per segment, and 56 per pixel with one light, 36 more for each other light
   (`LUSDVIEW_CUDA_SWEPT_SPHERES=0`: off). Ambient occlusion, soft shadow and rays
   through transparent surfaces stay on CUDA, which builds its tree only for them.
+  Scenes without textures, material graphs, splats and volumes shade in a smaller
+  build of the preview program (`LUSDVIEW_CUDA_LEAN=0`: off), which takes half the GPU
+  time or less.
   Limits: colours stay those of the load time; curves with `normals` (cartoon
   helices and strands) need a new scene build for each pose, as do poses far
   outside the first one; raster views and the other ray tracers still show the

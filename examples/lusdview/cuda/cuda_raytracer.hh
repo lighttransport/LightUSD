@@ -162,14 +162,15 @@ class CudaRayTracer {
   // The camera rays of --moving-curves previews: CUmodules and CUfunctions of
   // primary_curves, primary_rest and, for hardware swept spheres in place of the
   // first, primary_rays. The first null: trace() traces them.
-  void* primaryModules_[4] = {nullptr, nullptr, nullptr, nullptr};
-  void* primaryKernels_[4] = {nullptr, nullptr, nullptr, nullptr};
+  void* primaryModules_[6] = {};
+  void* primaryKernels_[6] = {};
   uintptr_t dPrimary_{0};  // LuPrimaryHit (20 bytes) per pixel
   size_t primaryCap_{0};
   int primaryCurves_[2] = {-1, -1};  // the curves' patch box and instance
   std::vector<int> primaryMaterials_;  // the curves' materials
   bool primaryRest_{false};            // the scene has other geometry
   bool sceneTransmits_{false};         // materials that rays pass through
+  bool sceneLean_{false};              // nothing that LU_LEAN programs leave out
   int shadowLights_{0};                // lights that cast shadows
   void loadPrimaryPrograms(bool rest, bool rays, bool shadows);
   void createSweptSpheres(int triOffset);

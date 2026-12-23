@@ -4823,6 +4823,15 @@ extern "C" __global__ void primary_rest(LU_TRACE_KPARAMS){
 // A pt_wf2_* program (LU_WF2_ONLY) holds its one kernel: trace() is an
 // unused device function there, so the compiler drops it with its callees.
 // The same holds for the primary programs (LU_STAGE_PRIMARY).
+// LU_LEAN: trace() in the shaded mode for scenes without textures, material
+// graphs, splats and volumes, where it needs no rays of its own: other programs
+// have traced the camera and shadow rays and nothing is transparent. What that
+// excludes is left out, so that more threads fit on the GPU; the image is the same.
+#if defined(LU_LEAN)
+#define LU_RENDER_MODE 0
+#else
+#define LU_RENDER_MODE ((int)(cam.clear[3]+0.5f))
+#endif
 // LU_STAGE_SHADOW is trace() up to its shadow rays, which it writes: what does
 // not lead to a ray is dead code there.
 #if defined(LU_WF2_ONLY) || defined(LU_STAGE_PRIMARY)
@@ -4835,6 +4844,9 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
   int px=blockIdx.x*blockDim.x+threadIdx.x;
   int py=blockIdx.y*blockDim.y+threadIdx.y;
   if (px>=W||py>=H) return;
+#if defined(LU_LEAN)
+  numTextures=0; numVols=0; pointCount=0; pointChunkCount=0; matGraph=0;
+#endif
 #if defined(LU_STAGE_SHADOW)
   for (int li=0,slot=0; li<numLights; ++li)
     if (luCastsShadow(&lightParams[li*80])) luPrimaryRays[(size_t)(slot++)*W*H+py*W+px].tmax=-1.f;
@@ -4912,18 +4924,26 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
 #if defined(LU_MOVING_CURVES)
   if (luPrimary) {
     const LuPrimaryHit h=luPrimaryLoad((size_t)py*W+px,insts,o,d);
+#if defined(LU_STAGE_SHADOW)
+    luPrimary[(size_t)py*W+px]=h;  // solved, for trace()
+#endif
     t=h.t; bu=h.bu; bv=h.bv; ht=h.tri; hitInst=h.inst;
   } else
 #endif
+#if defined(LU_LEAN)
+  { ht=-1; hitInst=-1; }
+#else
   if (tris && tlas && insts) {
     t=traverseCutout( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)o,d,1e30f,&ht,&bu,&bv,
                      &hitInst LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph)
                      LU_SAL(numMats) LU_SAL(matTex)
                      LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1),-1,false);
   } else { ht=-1; hitInst=-1; }
+#endif
   int pointHit = -1;
   float pointWeight = 0.f;
   const bool cyclesSplats = pointCount < 0;
+#if !defined(LU_LEAN)
   float pointT = 1e30f;
   if (cyclesSplats) {
     pointT = gsTraceCycles(pointCenters, (LU_DEV const unsigned*)pointRadii, pointOrder,
@@ -4953,11 +4973,12 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
     pointHit = -1;
     pointWeight = 0.f;
   }
+#endif
 #if defined(LU_STAGE_SHADOW)
   if (ht<0) return;
   const int rmodePre=0;
 #else
-  int rmodePre=(int)(cam.clear[3]+0.5f);
+  int rmodePre=LU_RENDER_MODE;
 #endif
   // Dome env background on miss (shaded mode only): sample the dome's latlong
   // envmap scaled by its effectiveColor. Packed light record: [0]=type,
@@ -5032,7 +5053,7 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
     float uve2x=uvh[4]-uvh[0], uve2y=uvh[5]-uvh[1];
     float uvArea2=fabsf(uve1x*uve2y-uve1y*uve2x);
     float uvFootprint=sqrtf(uvArea2/fmaxf(screenArea2,1e-8f));
-    const bool backHit =
+    const bool backHit = backMats && backMats[ht]>=0 &&
         dot3(cross3(sub(wp1,wp0),sub(wp2,wp0)), d) > 0.f;
     int mid=(backHit && backMats && backMats[ht]>=0) ? backMats[ht] : mats[ht];
     int baseTex=-1, metallicTex=-1, roughnessTex=-1, normalTex=-1;
@@ -5042,6 +5063,9 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
       baseTex=matTex[mid*LIGHTUSD_GPU_MATERIAL_TEX_SLOTS+0]; metallicTex=matTex[mid*LIGHTUSD_GPU_MATERIAL_TEX_SLOTS+1];
       roughnessTex=matTex[mid*LIGHTUSD_GPU_MATERIAL_TEX_SLOTS+2]; normalTex=matTex[mid*LIGHTUSD_GPU_MATERIAL_TEX_SLOTS+3];
       emissiveTex=matTex[mid*LIGHTUSD_GPU_MATERIAL_TEX_SLOTS+4]; opacityTex=matTex[mid*LIGHTUSD_GPU_MATERIAL_TEX_SLOTS+5];
+#if defined(LU_LEAN)
+      baseTex=metallicTex=roughnessTex=normalTex=emissiveTex=opacityTex=-1;
+#endif
       if (matTexParam) tp=&matTexParam[mid*LIGHTUSD_GPU_MATERIAL_TEX_PARAM_FLOATS];
     }
     LU_DEV const float* lrt = (matLightRt && mid>=0 && mid<numMats &&
@@ -5159,6 +5183,9 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
       coatColorTex=matTex[mid*LIGHTUSD_GPU_MATERIAL_TEX_SLOTS+8]; coatRoughTex=matTex[mid*LIGHTUSD_GPU_MATERIAL_TEX_SLOTS+9];
       specularColorTex=matTex[mid*LIGHTUSD_GPU_MATERIAL_TEX_SLOTS+10];
       coatNormalTex=matTex[mid*LIGHTUSD_GPU_MATERIAL_TEX_SLOTS+11];
+#if defined(LU_LEAN)
+      occlusionTex=coatWeightTex=coatColorTex=coatRoughTex=specularColorTex=coatNormalTex=-1;
+#endif
     }
     float occluu=uu,occlvv=vv2,cwuu=uu,cwvv=vv2;
     float ccuu=uu,ccvv=vv2,cruu=uu,crvv=vv2;
@@ -5543,12 +5570,14 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
         if (curveShadow || (luShadowHits && !luShadowRest)) { sht=-1; shadow=curveShadow?0.f:1.f; }
         else {
 #endif
+#if !defined(LU_LEAN)
         float st=traverseCutout( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)so,Ll,
                     fmaxf(maxT-2e-3f,1e-3f),&sht,&sbu,&sbv,&shi LU_SAL(cols) LU_SAL(mats)
                     LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam)
                     LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1),li,
                     (lflags&(1<<6))!=0);
         if (sht>=0 && st<maxT-2e-3f) shadow=0.f;
+#endif
 #if defined(LU_MOVING_CURVES)
         }
 #endif
@@ -5636,12 +5665,14 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
                  scale(sheenColor,fminf(fmaxf(sheenWeight,0.f),1.f)*0.025f)),em);
     // Render mode (clear[3]): 1=wireframe, 2=shading normal, 3=material-id,
     // 4=geometric normal, 5=uv set 0, 6=depth (t/depthScale in lightDir[3]).
-    int rmode=(int)(cam.clear[3]+0.5f);
+    int rmode=LU_RENDER_MODE;
     if (rmode==0) {
       F3 bg=mk(cam.clear[0],cam.clear[1],cam.clear[2]);
       if (alphaMode > 0.5f && alphaMode < 1.5f && materialOpacity <= 0.f) {
         outc=bg;
-      } else if (transmission > 0.f && materialOpacity >= 0.999f) {
+      }
+#if !defined(LU_LEAN)
+      else if (transmission > 0.f && materialOpacity >= 0.999f) {
         F3 refractedOrigin=o, refractedDir=d;
         F3 refracted=primaryLayerRefractedColor(
             ht,bu,bv,hitInst LU_SAL(tris) LU_SAL(nrms) LU_SAL(insts) LU_SAL(mats) LU_SAL(matLightRt) LU_SAL(numMats) LU_SAL(tlas) LU_SAL(blas)
@@ -5721,6 +5752,7 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
                           throughColor.y*throughput.y,
                           throughColor.z*throughput.z));
       }
+#endif
     }
     if (rmode==1){
       // Original-polygon wireframe with screen-space analytic AA (usdview look):

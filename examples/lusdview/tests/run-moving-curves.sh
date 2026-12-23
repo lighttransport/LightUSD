@@ -11,6 +11,7 @@
 #  3. The primary ray programs must give the image of the preview program alone
 #     (LUSDVIEW_CUDA_PRIMARY=0): with a mesh, without one, over shutter samples.
 #     Curves whose material cuts holes must not use them.
+#     Plain scenes shade in a lean build of the preview program, textured ones not.
 #  4. Hardware swept spheres, where the GPU has them, change next to nothing.
 # Skips (77) without a CUDA device. Also: `ctest -R lusdview-cuda-moving-curves`.
 set -uo pipefail
@@ -238,6 +239,40 @@ def Mesh "Pane" (
     rel material:binding = </Glass>
 }
 ''')
+# A textured triangle: the lean programs know no textures.
+import struct, zlib
+def chunk(k, d): return struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
+open(out + "/tex.png", "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0)) +
+    chunk(b"IDAT", zlib.compress(b"\0\xff\0\0\0\0\xff\0\0\0\xff\xff\xff\0")) + chunk(b"IEND", b""))
+open(out + "/textured.usda", "w").write(animated((0, 0)) + '''def Material "Tex"
+{
+    token outputs:surface.connect = </Tex/S.outputs:surface>
+    def Shader "S"
+    {
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor.connect = </Tex/T.outputs:rgb>
+        token outputs:surface
+    }
+    def Shader "T"
+    {
+        uniform token info:id = "UsdUVTexture"
+        asset inputs:file = @./tex.png@
+        float2 inputs:st = (0.25, 0.75)
+        float3 outputs:rgb
+    }
+}
+def Mesh "Card" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{
+    uniform token subdivisionScheme = "none"
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    point3f[] points = [(-0.8, -0.9, 1), (0.9, -0.9, 1), (0, 1.1, 1)]
+    texCoord2f[] primvars:st = [(0, 0), (1, 0), (0.5, 1)] (interpolation = "vertex")
+    rel material:binding = </Tex>
+}
+''')
 open(out + "/lit.usda", "w").write(animated((0, 0)) + LIGHTS)
 open(out + "/litonly.usda", "w").write(only[:back] + LIGHTS[:LIGHTS.index("def Mesh")] +
                                       only[only.index('def Points "Balls"', back):])
@@ -283,6 +318,10 @@ same shutter blur.usda --time 1 --pt-motion-segments 2 --mode shaded
 same cut cut.usda --time 2.5 --mode shaded
 grep -q "primary-curves program" "$TMP/cut-new.ppm.log" && fail "cut curves use the primary programs" cut-new.ppm
 cmp -s "$TMP/cut-new.ppm" "$TMP/mixed-new.ppm" && fail "the strands are not cut away" cut-new.ppm
+same textured textured.usda --time 2.5 --mode shaded
+grep -q "preview-lean program" "$TMP/mixed-new.ppm.log" || fail "a plain scene has no lean program" mixed-new.ppm
+grep -q "lean program" "$TMP/textured-new.ppm.log" && fail "a textured scene uses the lean program" textured-new.ppm
+cmp -s "$TMP/textured-new.ppm" "$TMP/mixed-new.ppm" && fail "the textured card is not there" textured-new.ppm
 same lights lit.usda --time 2.5 --mode shaded
 same lights-only litonly.usda --time 2.5 --mode shaded
 same occlusion still.usda --time 2.5 --mode ao
@@ -299,7 +338,7 @@ near() {
   render "$name-hw.ppm" "$@" || fail "$name, swept spheres" "$name-hw.ppm"
   grep -q "rays on hardware swept spheres" "$TMP/$name-hw.ppm.log" ||
     fail "$name: the swept spheres went away" "$name-hw.ppm"
-  case "$name" in lights*) grep -q "shadow-rays program" "$TMP/$name-hw.ppm.log" || fail "$name: CUDA traced the shadow rays" "$name-hw.ppm";; esac
+  case "$name" in lights*) grep -qE "shadow-rays(-lean)? program" "$TMP/$name-hw.ppm.log" || fail "$name: CUDA traced the shadow rays" "$name-hw.ppm";; esac
   grep -q "CUDA traces the rays" "$TMP/$name-hw.ppm.log" && fail "$name: swept spheres gave up" "$name-hw.ppm"
   python3 - "$TMP/$name-hw.ppm" "$TMP/$name-new.ppm" "$name" <<'PY' || exit 1
 import sys
@@ -315,6 +354,15 @@ if grep -q "rays on hardware swept spheres" "$TMP/still.ppm.log"; then
   near shutter blur.usda --time 1 --pt-motion-segments 2 --mode shaded
   near lights lit.usda --time 2.5 --mode shaded
   near lights-only litonly.usda --time 2.5 --mode shaded
+  LUSDVIEW_CUDA_LEAN=0 render full.ppm litonly.usda --time 2.5 --mode shaded || fail "without lean programs" full.ppm
+  grep -q "shadow-rays program" "$TMP/full.ppm.log" || fail "without lean programs, no shadow-rays" full.ppm
+  python3 - "$TMP/lights-only-hw.ppm" "$TMP/full.ppm" <<'PY' || exit 1
+import sys
+a, b = (open(p, "rb").read()[-320 * 320 * 3:] for p in sys.argv[1:3])
+diff = max(abs(x - y) for x, y in zip(a, b))
+print("lean programs: at most %d/255 apart" % diff)
+if diff > 1: raise SystemExit("FAIL: the lean programs change the image")
+PY
   near occlusion still.usda --time 2.5 --mode ao  # rays that need the curves' own tree
   near glass glass.usda --time 2.5 --mode shaded
 else

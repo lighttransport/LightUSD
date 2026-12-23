@@ -1205,16 +1205,20 @@ void CudaRayTracer::loadPrimaryPrograms(bool rest, bool rays, bool shadows) {
     freePrimaryPrograms();
     return;
   }
-  static constexpr struct { const char *name, *define, *entry; } kPrograms[4] = {
+  static constexpr struct { const char *name, *define, *entry; } kPrograms[6] = {
       {"primary-curves", "-DLU_STAGE_PRIMARY=1", "primary_curves"},
       {"primary-rest", "-DLU_STAGE_PRIMARY=2", "primary_rest"},
       {"primary-rays", "-DLU_STAGE_PRIMARY=3", "primary_rays"},
-      {"shadow-rays", "-DLU_STAGE_SHADOW", "shadow_rays"}};
-  for (int k = 0; k < 4; ++k) {
-    if (primaryKernels_[k] || (k == 1 && !rest) || (k == 2 && !rays) || (k == 3 && !shadows)) continue;
+      {"shadow-rays", "-DLU_STAGE_SHADOW", "shadow_rays"},
+      {"shadow-rays-lean", "-DLU_STAGE_SHADOW", "shadow_rays"},
+      {"preview-lean", "-DLU_STAGE_PREVIEW", "trace"}};
+  const bool wanted[6] = {true, rest, rays, shadows && !sceneLean_, shadows && sceneLean_, sceneLean_};
+  for (int k = 0; k < 6; ++k) {
+    if (primaryKernels_[k] || !wanted[k]) continue;
     bool cached = false;
     CUmodule module = reinterpret_cast<CUmodule>(loadStageProgram(
-        kPrograms[k].name, "primary", kPrograms[k].define, {}, &cached, std::string()));
+        kPrograms[k].name, "primary", kPrograms[k].define,
+        k >= 4 ? std::vector<std::string>{"-DLU_LEAN"} : std::vector<std::string>{}, &cached, std::string()));
     CUfunction function = nullptr;
     if (!module || cuModuleGetFunction(&function, module, kPrograms[k].entry) != CUDA_SUCCESS) {
       if (module) cuModuleUnload(module);
@@ -1255,7 +1259,7 @@ void CudaRayTracer::poseSweptSpheres() {
 }
 
 void CudaRayTracer::freePrimaryPrograms() {
-  for (int k = 0; k < 4; ++k) {
+  for (int k = 0; k < 6; ++k) {
     if (primaryModules_[k]) {
       cuCtxSynchronize();
       cuModuleUnload(reinterpret_cast<CUmodule>(primaryModules_[k]));
@@ -1313,12 +1317,16 @@ bool CudaRayTracer::preparePrimary(int w, int h, bool use, int lights, bool skip
   const struct { const char* name; const void* value; size_t size; } shadow[] = {
       {"luShadowHits", &blocked, sizeof(blocked)}, {"luShadowRest", &rest, sizeof(rest)},
       {"luSkipCurves", &skipCurves, sizeof(skipCurves)}};
-  for (const auto& g : shadow) {
-    if (cuModuleGetGlobal(&previewVar, &bytes, reinterpret_cast<CUmodule>(module_), g.name) != CUDA_SUCCESS ||
-        bytes != g.size)
-      return false;
-    CU_OK(cuMemcpyHtoD(previewVar, g.value, g.size), g.name);
-  }
+  for (void* m : {module_, primaryModules_[5]})
+    for (const auto& g : shadow) {
+      if (!m) continue;
+      if (cuModuleGetGlobal(&previewVar, &bytes, reinterpret_cast<CUmodule>(m), g.name) != CUDA_SUCCESS ||
+          bytes != g.size) {
+        if (m == module_) return false;
+        continue;  // the lean program does not use it
+      }
+      CU_OK(cuMemcpyHtoD(previewVar, g.value, g.size), g.name);
+    }
   return true;
 }
 
@@ -1532,8 +1540,8 @@ bool CudaRayTracer::writeSubdGlobals(std::string* err) {
                             static_cast<uint64_t>(dSubdBoxes_),
                             static_cast<uint64_t>(dSubdMeshes_)};
   const char* names[3] = {"luSubdWords", "luSubdBoxes", "luSubdMeshes"};
-  std::vector<void*> mods{module_, pathModule_, primaryModules_[0],
-                          primaryModules_[1], primaryModules_[2], primaryModules_[3]};
+  std::vector<void*> mods{module_, pathModule_};
+  mods.insert(mods.end(), std::begin(primaryModules_), std::end(primaryModules_));
   for (void* m : wfModules_) mods.push_back(m);
   for (void* m : mods) {
     if (!m) continue;
@@ -1582,8 +1590,8 @@ bool CudaRayTracer::writeSubdEpsCone(const float invViewProj[16], const float ca
   const float dx = d1[0] - d0[0], dy = d1[1] - d0[1], dz = d1[2] - d0[2];
   float cone = 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz);
   if (!(cone > 0.0f && cone < 1.0f)) cone = 0.0f;
-  std::vector<void*> mods{module_, pathModule_, primaryModules_[0],
-                          primaryModules_[1], primaryModules_[2], primaryModules_[3]};
+  std::vector<void*> mods{module_, pathModule_};
+  mods.insert(mods.end(), std::begin(primaryModules_), std::end(primaryModules_));
   for (void* m : wfModules_) mods.push_back(m);
   for (void* m : mods) {
     if (!m) continue;
@@ -2135,6 +2143,12 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
       for (int i = 0; i < hs.numMats; ++i)
         sceneTransmits_ = sceneTransmits_ || MaterialTransmits(&hs.matLightRt[size_t(i) * kLightRtOpenPBRFloats]);
       for (const Inst& i : hs.instances) sceneTransmits_ = sceneTransmits_ || i.tint[3] < 1.0f;
+      const char* lean = std::getenv("LUSDVIEW_CUDA_LEAN");
+      sceneLean_ = !(lean && std::atoi(lean) == 0) && hs.numVols == 0 && pointCount_ == 0 &&
+                   std::all_of(hs.matTex.begin(), hs.matTex.end(), [](int t) { return t < 0; });
+      for (size_t m = 0; m < hs.matGraph.size(); m += kRtMaterialGraphFloats)
+        for (int route = 1; route <= kRtMaterialGraphOutputCount; ++route)
+          sceneLean_ = sceneLean_ && hs.matGraph[m + size_t(route)] < 0.0f;
       loadPrimaryPrograms(primaryRest_, swept_.active(),
                           swept_.active() && shadowLights_ > 0 && shadowLights_ <= kMaxSweptShadowLights);
     }
@@ -2909,7 +2923,7 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
   // through transparent surfaces, and the shadows of too many lights.
   const bool swept = primary && swept_.active() && primaryKernels_[2];
   const bool noTree = swept && !sceneTransmits_ && renderMode != 24 && renderMode != 27 && renderMode != 28 &&
-                      (!shadowLights_ || primaryKernels_[3]);
+                      (!shadowLights_ || primaryKernels_[3] || primaryKernels_[4]);
   const int sweptShadows = noTree ? shadowLights_ : 0;
   if (movingCurves_ && moving_.active() && !noTree && !moving_.tree(err)) return false;
   if (movingCurves_ && !preparePrimary(w, h, primary, sweptShadows, noTree, err)) {
@@ -3316,7 +3330,7 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
       for (int step = 0; primary && step < 3; ++step) {
         const bool hardware = swept && swept_.active() && step != 1;
         if (step == 2 && !(hardware && sweptShadows)) continue;
-        void* k = primaryKernels_[step == 2 ? 3 : step ? 1 : (hardware ? 2 : 0)];
+        void* k = primaryKernels_[step == 2 ? (sceneLean_ ? 4 : 3) : step ? 1 : (hardware ? 2 : 0)];
         if (k)
           CU_OK(cuLaunchKernel(reinterpret_cast<CUfunction>(k), gx, gy, 1, 8, 8, 1, 0,
                                reinterpret_cast<CUstream>(stream_), args, nullptr),
@@ -3329,8 +3343,10 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
         if (!moving_.tree(err) || !preparePrimary(w, h, true, 0, false, err)) return false;
         step = -1;  // from the start, without the hardware
       }
-      CU_OK(cuLaunchKernel(reinterpret_cast<CUfunction>(StageKernel(cam)), gx, gy, 1, 8, 8, 1, 0,
-                           reinterpret_cast<CUstream>(stream_), args, nullptr),
+      const bool lean = primary && primaryKernels_[5] && renderMode == 0 && !sceneTransmits_ &&
+                        (!shadowLights_ || (sweptShadows && swept_.active() && !primaryRest_));
+      CU_OK(cuLaunchKernel(reinterpret_cast<CUfunction>(lean ? primaryKernels_[5] : StageKernel(cam)), gx, gy, 1,
+                           8, 8, 1, 0, reinterpret_cast<CUstream>(stream_), args, nullptr),
             "cuLaunchKernel");
     }
     if (batched && s == 0) {
