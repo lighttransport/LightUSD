@@ -1233,6 +1233,10 @@ __device__ __noinline__ bool sampleGeometryLight(LU_DEV const float* lp LU_SPL(L
   return true;
 }
 
+// Exit distances of the slab tests are widened by the rounding of their terms
+// (Ize 2013), so a ray along the common side of two boxes can't miss both.
+#define LU_SLAB_PAD 1.0000004f
+
 // slab test; returns true if [0,tmax] overlaps the node AABB along the ray.
 __device__ bool hitAabb(LU_DEV const Node* nd, F3 o, F3 inv, float tmax){
   float t1=(nd->bmin[0]-o.x)*inv.x, t2=(nd->bmax[0]-o.x)*inv.x;
@@ -1241,7 +1245,7 @@ __device__ bool hitAabb(LU_DEV const Node* nd, F3 o, F3 inv, float tmax){
   tmin=fmaxf(tmin,fminf(t1,t2)); tmx=fminf(tmx,fmaxf(t1,t2));
   t1=(nd->bmin[2]-o.z)*inv.z; t2=(nd->bmax[2]-o.z)*inv.z;
   tmin=fmaxf(tmin,fminf(t1,t2)); tmx=fminf(tmx,fmaxf(t1,t2));
-  return tmx>=fmaxf(tmin,0.f) && tmin<tmax;
+  return tmx*LU_SLAB_PAD>=fmaxf(tmin,0.f) && tmin<tmax;
 }
 
 #if defined(LU_SUBD_DIRECT)
@@ -1587,19 +1591,35 @@ __device__ __noinline__ bool luSubdSurface(int tri, float b1, float b2, LU_DEV c
 }
 #endif
 
-// Moller-Trumbore. Returns t (>0) on hit and the barycentrics, else -1.
+// Watertight ray/triangle test after Woop, Benthin and Wald 2013. Returns t (>0)
+// on hit and the barycentrics, else -1. Vertices are sheared so that the ray is
+// the z axis: x and y then depend on the vertex alone, not on the triangle that
+// uses it. The side of an edge is a comparison of two products, which rounding
+// can turn into a tie but never reverse, and ties count as inside: a ray can't
+// miss all triangles around an edge or a vertex. (Comparisons, as the sign of a
+// difference could be that of a contracted, differently rounded one.)
 __device__ float triHit(LU_DEV const float* tv, F3 o, F3 d, LU_TH float* bu, LU_TH float* bv){
-  F3 p0=mk(tv[0],tv[1],tv[2]), p1=mk(tv[3],tv[4],tv[5]), p2=mk(tv[6],tv[7],tv[8]);
-  F3 e1=sub(p1,p0), e2=sub(p2,p0);
-  F3 pv=cross3(d,e2); float det=dot3(e1,pv);
-  if (fabsf(det)<1e-12f) return -1.f;
-  float inv=1.f/det;
-  F3 tv0=sub(o,p0); float u=dot3(tv0,pv)*inv;
-  if (u<0.f||u>1.f) return -1.f;
-  F3 qv=cross3(tv0,e1); float v=dot3(d,qv)*inv;
-  if (v<0.f||u+v>1.f) return -1.f;
-  float t=dot3(e2,qv)*inv;
-  if (t<=1e-4f) return -1.f;
+  F3 a=mk(tv[0]-o.x,tv[1]-o.y,tv[2]-o.z), b=mk(tv[3]-o.x,tv[4]-o.y,tv[5]-o.z), c=mk(tv[6]-o.x,tv[7]-o.y,tv[8]-o.z);
+  // The ray's largest component becomes z.
+  const float dx=fabsf(d.x), dy=fabsf(d.y), dz=fabsf(d.z);
+  if (dx>dy && dx>dz){
+    a=mk(a.y,a.z,a.x); b=mk(b.y,b.z,b.x); c=mk(c.y,c.z,c.x); d=mk(d.y,d.z,d.x);
+  } else if (dy>dz){
+    a=mk(a.z,a.x,a.y); b=mk(b.z,b.x,b.y); c=mk(c.z,c.x,c.y); d=mk(d.z,d.x,d.y);
+  }
+  const float iz=1.f/d.z, sx=-d.x*iz, sy=-d.y*iz;
+  const float ax=fmaf(sx,a.z,a.x), ay=fmaf(sy,a.z,a.y);
+  const float bx=fmaf(sx,b.z,b.x), by=fmaf(sy,b.z,b.y);
+  const float cx=fmaf(sx,c.z,c.x), cy=fmaf(sy,c.z,c.y);
+  const float u0=cx*by, u1=cy*bx, v0=ax*cy, v1=ay*cx, w0=bx*ay, w1=by*ax;
+  if (!((u0>=u1 && v0>=v1 && w0>=w1) || (u0<=u1 && v0<=v1 && w0<=w1))) return -1.f;
+  // Weights of a, b, c.
+  const float wa=u0-u1, wb=v0-v1, wc=w0-w1, det=wa+wb+wc;
+  if (det==0.f) return -1.f;
+  const float inv=1.f/det;
+  const float u=fminf(fmaxf(wb*inv,0.f),1.f), v=fminf(fmaxf(wc*inv,0.f),1.f);
+  const float t=(wa*a.z+wb*b.z+wc*c.z)*inv*iz;
+  if (!(t>1e-4f)) return -1.f;
   *bu=u; *bv=v; return t;
 }
 
@@ -1612,7 +1632,7 @@ __device__ __forceinline__ float boxEntry(LU_DEV const Node* nd, F3 o, F3 inv, f
   tmin=fmaxf(tmin,fminf(t1,t2)); tmx=fminf(tmx,fmaxf(t1,t2));
   t1=(nd->bmin[2]-o.z)*inv.z; t2=(nd->bmax[2]-o.z)*inv.z;
   tmin=fmaxf(tmin,fminf(t1,t2)); tmx=fminf(tmx,fmaxf(t1,t2));
-  return (tmx>=fmaxf(tmin,0.f) && tmin<tmax) ? fmaxf(tmin,0.f) : -1.f;
+  return (tmx*LU_SLAB_PAD>=fmaxf(tmin,0.f) && tmin<tmax) ? fmaxf(tmin,0.f) : -1.f;
 }
 
 
@@ -1635,14 +1655,14 @@ __device__ __forceinline__ void wideEntry(LU_DEV const WNode* n, F3 o, F3 inv, f
   tmin=fmaxf(tmin,fminf(t1,t2)); tmx=fminf(tmx,fmaxf(t1,t2));
   t1=(c.x-o.z)*inv.z; t2=(c.y-o.z)*inv.z;
   tmin=fmaxf(tmin,fminf(t1,t2)); tmx=fminf(tmx,fmaxf(t1,t2));
-  *tl=(tmx>=fmaxf(tmin,0.f) && tmin<tmax) ? fmaxf(tmin,0.f) : -1.f;
+  *tl=(tmx*LU_SLAB_PAD>=fmaxf(tmin,0.f) && tmin<tmax) ? fmaxf(tmin,0.f) : -1.f;
   t1=(b.x-o.x)*inv.x; t2=(b.y-o.x)*inv.x;
   tmin=fminf(t1,t2); tmx=fmaxf(t1,t2);
   t1=(b.z-o.y)*inv.y; t2=(b.w-o.y)*inv.y;
   tmin=fmaxf(tmin,fminf(t1,t2)); tmx=fminf(tmx,fmaxf(t1,t2));
   t1=(c.z-o.z)*inv.z; t2=(c.w-o.z)*inv.z;
   tmin=fmaxf(tmin,fminf(t1,t2)); tmx=fminf(tmx,fmaxf(t1,t2));
-  *tr=(tmx>=fmaxf(tmin,0.f) && tmin<tmax) ? fmaxf(tmin,0.f) : -1.f;
+  *tr=(tmx*LU_SLAB_PAD>=fmaxf(tmin,0.f) && tmin<tmax) ? fmaxf(tmin,0.f) : -1.f;
   *l=d.x; *r=d.y;
 }
 #endif

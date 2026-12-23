@@ -176,6 +176,24 @@ if(LUSDVIEW_REGISTER_TESTS)
                        SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
 
   add_test(
+    NAME lusdview-cuda-watertight
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" WATERTIGHT_BACKEND=cuda
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-watertight.sh"
+    )
+  set_tests_properties(lusdview-cuda-watertight PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
+
+  add_test(
+    NAME lusdview-vk-swbvh-watertight
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" WATERTIGHT_BACKEND=swbvh
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-watertight.sh"
+    )
+  set_tests_properties(lusdview-vk-swbvh-watertight PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;vulkan;rt")
+
+  add_test(
     NAME lusdview-vk-oriented-ribbons
     COMMAND ${CMAKE_COMMAND} -E env
             "LUSDVIEW=$<TARGET_FILE:lusdview>" RIBBON_MODE=oriented

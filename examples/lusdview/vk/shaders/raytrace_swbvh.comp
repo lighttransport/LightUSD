@@ -215,8 +215,9 @@ bool boxHit(vec3 bmin, vec3 bmax, vec3 o, vec3 inv, float best) {
   vec3 a = (bmin - o) * inv;
   vec3 b = (bmax - o) * inv;
   vec3 lo = min(a, b), hi = max(a, b);
+  // Exits widened by the rounding of their terms (Ize 2013), as LU_SLAB_PAD.
   return max(max(lo.x, lo.y), max(lo.z, 0.0)) <=
-         min(min(hi.x, hi.y), min(hi.z, best));
+         min(min(min(hi.x, hi.y), hi.z) * 1.0000004, best);
 }
 
 vec3 xformPoint(mat3x4 m, vec3 p) {
@@ -1102,6 +1103,31 @@ vec3 swBarycentric(vec3 p, vec3 v0, vec3 e1, vec3 e2) {
   return vec3(1.0 - b1 - b2, b1, b2);
 }
 
+// Watertight ray/triangle test (Woop, Benthin and Wald 2013); a, b, c are the
+// vertices relative to the ray origin. See triHit in raytracer_kernel_src.txt:
+// each vertex is projected alike for all its triangles, and the comparison of
+// two rounded products is never reversed, only tied, which counts as inside.
+bool triHitSW(vec3 a, vec3 b, vec3 c, vec3 d, out float t, out float u, out float v) {
+  t = 0.0; u = 0.0; v = 0.0;
+  vec3 ad = abs(d);
+  if (ad.x > ad.y && ad.x > ad.z) { a = a.yzx; b = b.yzx; c = c.yzx; d = d.yzx; }
+  else if (ad.y > ad.z) { a = a.zxy; b = b.zxy; c = c.zxy; d = d.zxy; }
+  precise float iz = 1.0 / d.z;
+  precise vec2 s = d.xy * iz;
+  precise vec2 pa = a.xy - s * a.z, pb = b.xy - s * b.z, pc = c.xy - s * c.z;
+  precise vec3 p = vec3(pc.x * pb.y, pa.x * pc.y, pb.x * pa.y);
+  precise vec3 q = vec3(pc.y * pb.x, pa.y * pc.x, pb.y * pa.x);
+  if (!(all(greaterThanEqual(p, q)) || all(lessThanEqual(p, q)))) return false;
+  vec3 w = p - q;
+  float det = w.x + w.y + w.z;
+  if (det == 0.0) return false;
+  w /= det;
+  t = (w.x * a.z + w.y * b.z + w.z * c.z) * iz;
+  u = clamp(w.y, 0.0, 1.0);
+  v = clamp(w.z, 0.0, 1.0);
+  return true;
+}
+
 // Two-level (TLAS -> per-instance BLAS) closest-hit triangle trace. Merged
 // stack of tagged entries: `inst < 0` means "this is a TLAS node, ray in
 // world space"; else "this is a BLAS node of instance `inst`, ray in that
@@ -1166,25 +1192,15 @@ bool traceClosestSWRange(vec3 o, vec3 d, float minT, float maxT,
           vec3 v0 = vec3(tris[tri * 9 + 0], tris[tri * 9 + 1], tris[tri * 9 + 2]);
           vec3 v1 = vec3(tris[tri * 9 + 3], tris[tri * 9 + 4], tris[tri * 9 + 5]);
           vec3 v2 = vec3(tris[tri * 9 + 6], tris[tri * 9 + 7], tris[tri * 9 + 8]);
-          vec3 e1 = v1 - v0, e2 = v2 - v0;
-          vec3 pvec = cross(od, e2);
-          float det = dot(e1, pvec);
-          if (abs(det) < 1e-9) continue;
-          float invDet = 1.0 / det;
-          vec3 tvec = oo - v0;
-          float u = dot(tvec, pvec) * invDet;
-          if (u < 0.0 || u > 1.0) continue;
-          vec3 qvec = cross(tvec, e1);
-          float v = dot(od, qvec) * invDet;
-          if (v < 0.0 || u + v > 1.0) continue;
-          float tObj = dot(e2, qvec) * invDet;
+          float tObj, u, v;
+          if (!triHitSW(v0 - oo, v1 - oo, v2 - oo, od, tObj, u, v)) continue;
           if (tObj < minT * odLen || tObj >= bestObj) continue;
           bestObj = tObj;
           hitT = tObj / max(odLen, 1e-12);
           hitInst = instIdx;
           hitTri = tri;
           hitBc = vec2(u, v);
-          hitFront = det > 0.0;
+          hitFront = dot(od, cross(v1 - v0, v2 - v0)) < 0.0;
         }
       } else {
         if (sp + 2 <= 64) {

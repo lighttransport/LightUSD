@@ -203,7 +203,7 @@ fail() { grep -vE "^\s*$" "$TMP/$2.log" | tail -15; echo "FAIL: $1"; exit 1; }
 
 render still.ppm still.usda --time 2.5 --mode normals
 grep -q "CUDA RT wrote" "$TMP/still.ppm.log" || {
-  grep -qE "CUDA ray tracing unavailable" "$TMP/still.ppm.log" && { echo "SKIP: no CUDA device or runtime"; exit $SKIP; }
+  ! grep -qi "compile failed" "$TMP/still.ppm.log" && grep -qE "CUDA ray tracing unavailable" "$TMP/still.ppm.log" && { echo "SKIP: no CUDA device or runtime"; exit $SKIP; }
   fail "no image" still.ppm; }
 grep -q "CUDA --moving-curves: 28 segments" "$TMP/still.ppm.log" || fail "the carriers are not in the moving tree" still.ppm
 render mesh.ppm mesh.usda --mode normals || fail "mesh reference" mesh.ppm
