@@ -731,6 +731,8 @@ inline bool IsMaterialXAov(CaptureAov aov) {
 }
 enum class MaterialDiagnostic { None, Roughness, Metallic };
 
+struct TracedVolumes;  // lusdr_volume.hh
+
 struct Options {
   std::shared_ptr<const lightusd::HostServices> host_services;
   // Per-render controls. Zero selects the documented automatic limit.
@@ -1018,6 +1020,22 @@ struct Options {
   // --energy-mode: 0 reference (default), 1 conservative certified glass R/T scale.
   int energy_mode{0};
   bool layering_graph{false};  // --layering graph (bsdf_set_layering_graph)
+  // --volume-render: usdVol fog on sparse brick trees by null-collision path
+  // tracing (Path), or the dense preview march. Auto: Path for -cuda with
+  // --path-trace, else Dense.
+  enum class VolumeRender { Auto, Dense, Path };
+  VolumeRender volume_render{VolumeRender::Auto};
+  int volume_budget_mb{1024};   // --volume-budget-mb: brick trees of all volumes
+  int volume_max_events{64};    // --volume-events: scattering events per path
+  std::shared_ptr<const TracedVolumes> traced_volumes;  // set by the loader
+  bool TraceVolumes() const {
+    return volume_render == VolumeRender::Path ||
+#ifndef LUSDR_NO_VOLUME_PATH
+           (volume_render == VolumeRender::Auto && cuda && path_trace);
+#else
+           false;
+#endif
+  }
 };
 
 struct DirectShape {

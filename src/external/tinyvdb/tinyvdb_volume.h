@@ -126,6 +126,9 @@ tvdb_status_t tvdb_volume_sample_index(const tvdb_volume_sampler_t *sampler,
 /* One voxel's stored value and activity. */
 void tvdb_volume_sampler_get(const tvdb_volume_sampler_t *sampler, const int32_t ijk[3],
                              float *value, int *active);
+/* A value from tvdb_tree_lookup (either bytes or v is set) as 1 or 3 floats. */
+void tvdb_volume_value(tvdb_value_type_t type, const uint8_t *bytes, const tvdb_value_t *v,
+                       float out[3]);
 
 #ifdef __cplusplus
 }

@@ -1,6 +1,10 @@
 #include "optix_launch_abi.hh"
 // SPDX-License-Identifier: Apache-2.0
 #include "cuda_raytracer.hh"
+#ifdef LUSD_LIGHT_VOLUME_HOST
+#include <type_traits>
+#include "external/lightrt/mtlxrender/vdb_volume.h"
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -259,13 +263,15 @@ uint64_t HashBytes(uint64_t hash, const void* data, size_t size) {
   return hash;
 }
 
-std::string CacheKey(int nvrtcMajor, int nvrtcMinor, int compileArch) {
+std::string CacheKey(int nvrtcMajor, int nvrtcMinor, int compileArch,
+                     const std::string& prefix) {
   // Increment when the host/kernel launch ABI or packed GPU records change.
   // The source hash normally invalidates PTX, but an explicit schema keeps a
   // loadable kernel compiled against an older argument/record contract from
   // surviving an ABI migration through copied or otherwise stale caches.
   constexpr const char* kCacheSchema = "lusdview-cuda-ptx-v2";
   uint64_t hash = UINT64_C(14695981039346656037);
+  hash = HashBytes(hash, prefix.data(), prefix.size());
   hash = HashBytes(hash, kKernelSrc, std::strlen(kKernelSrc));
   const std::string settings = std::string(kCacheSchema) + ":" +
       std::to_string(nvrtcMajor) + "." +
@@ -345,6 +351,8 @@ void CudaRayTracer::freeRuntime() {
 #endif
   if (ctx_) {
     freeScene();
+    for (uintptr_t p : dLightVolumes_) cuMemFree(static_cast<CUdeviceptr>(p));
+    dLightVolumes_.clear();
     if (stream_) cuStreamDestroy(reinterpret_cast<CUstream>(stream_));
     if (hostOut_) cuMemFreeHost(hostOut_);
     if (module_) cuModuleUnload(reinterpret_cast<CUmodule>(module_));
@@ -404,6 +412,56 @@ bool CudaRayTracer::selectDevice(int index, std::string* err) {
       *err += "; restoring previous CUDA device also failed: " + restoreError;
   }
   return false;
+}
+
+bool CudaRayTracer::uploadLightVolumes(std::string* err) {
+#ifdef LUSD_LIGHT_VOLUME_HOST
+  if (!lightVolumes_ || !dLightVolumes_.empty()) return true;
+  struct { LvScene s; LvLanes lanes[LV_MAX]; int maxEvents; } g;  // LusdVolumes
+  const VdbVolumes& v = *static_cast<const VdbVolumes*>(lightVolumes_);
+  std::memset(&g, 0, sizeof(g));
+  g.s = v.lv;
+  std::memcpy(g.lanes, lightVolumeLanes_, sizeof(g.lanes));
+  g.maxEvents = lightVolumeEvents_;
+  bool ok = true;
+  const auto up = [&](auto*& p, size_t bytes) {
+    if (!p || !bytes || !ok) return;
+    CUdeviceptr d = 0;
+    ok = cuMemAlloc(&d, bytes) == CUDA_SUCCESS;
+    if (!ok) return;
+    dLightVolumes_.push_back(static_cast<uintptr_t>(d));
+    ok = cuMemcpyHtoD(d, p, bytes) == CUDA_SUCCESS;
+    p = reinterpret_cast<std::remove_reference_t<decltype(p)>>(static_cast<uintptr_t>(d));
+  };
+  for (int i = 0; i < v.nfield; ++i) {
+    const auto& q = v.field[i];
+    // q.f points into v.lv; the same field of the copy.
+    auto* f = reinterpret_cast<LvField*>(reinterpret_cast<char*>(&g.s) +
+                                         (reinterpret_cast<const char*>(q.f) -
+                                          reinterpret_cast<const char*>(&v.lv)));
+    const size_t value = q.f->g.bits / 8u;
+    up(f->g.top, size_t(q.tops) * 4);
+    up(f->g.top_max, size_t(q.tops) * 4);
+    up(f->g.child, size_t(q.nodes) * 4096 * 4);
+    up(f->g.child_max, size_t(q.nodes) * 4096 * 4);
+    up(f->g.data, size_t(q.bricks) * TVDB_BRICKS_VALUES * value);
+    if (value < 4) up(f->g.range, size_t(q.bricks) * 2 * 4);
+  }
+  up(g.s.bb, size_t(g.s.bb_n) * 3 * 4);
+  CUdeviceptr at = 0;
+  size_t size = 0;
+  if (!ok || cuModuleGetGlobal(&at, &size, reinterpret_cast<CUmodule>(module_), "g_vol") != CUDA_SUCCESS ||
+      size != sizeof(g) || cuMemcpyHtoD(at, &g, sizeof(g)) != CUDA_SUCCESS) {
+    if (err) *err = ok ? "light volume records do not match the kernel"
+                       : "out of GPU memory for the volumes; lower --volume-budget-mb";
+    return false;
+  }
+  return true;
+#else
+  if (!lightVolumes_) return true;
+  if (err) *err = "built without volume path tracing";
+  return false;
+#endif
 }
 
 void CudaRayTracer::freeScene() {
@@ -546,13 +604,17 @@ bool CudaRayTracer::init(std::string* err) {
   }
   compileArch_ = compileArch;
 
+  // With media, the kernel is compiled after the text of their tracker.
+  const std::string volumePrefix =
+      lightVolumeSource_ ? "#define LUSD_LIGHT_VOLUME 1\n" + std::string(lightVolumeSource_) + "\n"
+                         : std::string();
   const std::string cacheDirectory =
       cacheDirectory_.empty() ? DefaultCudaCacheDirectory() : cacheDirectory_;
   const std::string cachePath =
       cacheDirectory.empty()
           ? std::string()
           : JoinCachePath(cacheDirectory,
-                          CacheKey(nvrtcMajor, nvrtcMinor, compileArch));
+                          CacheKey(nvrtcMajor, nvrtcMinor, compileArch, volumePrefix));
   auto loadModule = [&](const std::string& ptx) -> bool {
     CUmodule mod = nullptr;
     if (cuModuleLoadData(&mod, ptx.c_str()) != CUDA_SUCCESS) return false;
@@ -583,8 +645,14 @@ bool CudaRayTracer::init(std::string* err) {
 
   // Compile the kernel only after a validated persistent-cache miss.
   nvrtcProgram prog;
-  if (nvrtcCreateProgram(&prog, kKernelSrc, "trace.cu", 0, nullptr, nullptr) !=
-      NVRTC_SUCCESS) {
+  const std::string volumeKernel = volumePrefix.empty() ? std::string() : volumePrefix + kKernelSrc;
+  const char* headerNames[] = {"math.h", "stdint.h", "tinyvdb_bricks_device.h"};
+  const char* headers[] = {
+      "\n", "typedef unsigned int uint32_t;\ntypedef unsigned long long uint64_t;\n", "\n"};
+  if (nvrtcCreateProgram(&prog, volumePrefix.empty() ? kKernelSrc : volumeKernel.c_str(),
+                         "trace.cu", volumePrefix.empty() ? 0 : 3,
+                         volumePrefix.empty() ? nullptr : headers,
+                         volumePrefix.empty() ? nullptr : headerNames) != NVRTC_SUCCESS) {
     if (err) *err = "nvrtcCreateProgram failed";
     freeRuntime();
     return false;
@@ -713,6 +781,7 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
                           float displacementScale, BuildProgress* progress,
                           bool retainForRefit,
                           uint32_t purposeVisibleMask, GsplatGpuData* packedSplats) {
+  if (!uploadLightVolumes(err)) return false;
   previewAlbedo_=std::any_of(scene.points.begin(),scene.points.end(),[](const DrawPointsCPU& points){return points.previewAlbedo;});
 
   if (!ctx_) { if (err) *err = "CUDA not initialized"; return false; }
@@ -1605,7 +1674,7 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
 #if defined(LUSDVIEW_HAVE_OPTIX)
   optixReady = optixIasHandle_ && dOptixSbt_ && optixRuntime_.pipelineReady();
 #endif
-  if (rtBackend_ == CudaRtBackend::SoftwareBvh) {
+  if (rtBackend_ == CudaRtBackend::SoftwareBvh || lightVolumes_) {
     optixFallbackReason_ = "software BVH explicitly selected";
   } else if (rtBackend_ == CudaRtBackend::Auto) {
     if (sceneHasMaterialGraphs_) {
@@ -1622,10 +1691,11 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
                                  : optixStatus_;
     }
   }
-  const bool useOptix = rtBackend_ == CudaRtBackend::Optix ||
-                        (rtBackend_ == CudaRtBackend::Auto && optixCompatible &&
-                         optixReady && pointCount_ == 0 &&
-                         (numVols_ == 0 || sceneAllLevelSetVolumes_));
+  const bool useOptix = !lightVolumes_ &&
+                        (rtBackend_ == CudaRtBackend::Optix ||
+                         (rtBackend_ == CudaRtBackend::Auto && optixCompatible &&
+                          optixReady && pointCount_ == 0 &&
+                          (numVols_ == 0 || sceneAllLevelSetVolumes_)));
   if (useOptix) {
 #if defined(LUSDVIEW_HAVE_OPTIX)
     if (!optixIasHandle_ || !dOptixSbt_ || !optixRuntime_.pipelineReady()) {

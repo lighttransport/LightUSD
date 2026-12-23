@@ -3,6 +3,7 @@
 //
 // lusdrender: CPU preview raytrace renderer for USD scenes.
 //
+#include "lusdr_volume.hh"
 #include "lusdr_host.hh"
 #include <algorithm>
 #include <atomic>
@@ -2912,6 +2913,19 @@ static int LusdrenderMain(int argc, char **argv) {
     GSplatCyclesScene splats;
     const bool have_splats =
         mixed_gpu && BuildGSplatCyclesScene(stage, opt.timecode, &splats);
+    if (opt.TraceVolumes()) {
+      if (!LoadTracedVolumes(stage, opt.timecode, DirName(opt.input), opt, &opt.traced_volumes))
+        return EXIT_FAILURE;
+      if (opt.traced_volumes && geos.empty() && !native_gaussian) {
+        // The shared scene needs a mesh: one triangle without area.
+        RTPreviewStats::MeshGeometry nothing;
+        const float at = opt.traced_volumes->volumes.bmin[0];
+        nothing.positions.assign(9, at);
+        nothing.indices = {0, 1, 2};
+        geos.push_back(std::move(nothing));
+        base_colors.push_back(Vec3{0.0f, 0.0f, 0.0f});
+      }
+    }
     if (geos.empty() && !native_gaussian && !gpu_flat_bounds.valid && !have_splats) {
       std::cerr << "WARN: No renderable geometry found; writing blank image.\n";
       return WriteBlankImage(opt, opt.height > 0 ? opt.height : 540)
@@ -2944,6 +2958,7 @@ static int LusdrenderMain(int argc, char **argv) {
       }
     }
     if (native_gaussian && gaussian_ctx.bounds.valid) bounds = gaussian_ctx.bounds;
+    if (opt.traced_volumes) ExpandBoundsByTracedVolumes(*opt.traced_volumes, &bounds);
     bounds.valid = true;
     // Resolve the camera the SAME way the CPU -rtPreview path does
     // (ResolveCameraCore): a named camera, else the USD record camera for

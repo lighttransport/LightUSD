@@ -24,6 +24,8 @@
 #include "texture_tools.hh"
 #include "lightrt_mtlx_bridge.hh"
 #include "light3d/math.h"
+#include "lusdr_volume.hh"
+#include <type_traits>
 #include "lusdr_camera.hh"
 #include "lusdr_gsplat_cycles.hh"
 #include "image-writer.hh"
@@ -724,6 +726,24 @@ bool RunSharedRT(const char *backend, const Options &opt,
   if(opt.scene_preview_albedo)scene.lights.clear();
   Tracer tracer;
   std::string err;
+#ifdef HAVE_CUDA_RT
+  if constexpr (std::is_same_v<Tracer, lusdview::CudaRayTracer>) {
+    if (const TracedVolumes* v = opt.traced_volumes.get()) {
+      tracer.setLightVolumes(&v->volumes, v->lanes, v->max_events, LightVolumeKernelSource());
+      Bounds b;
+      if (scene.hasBounds) {
+        b.lo = Vec3{scene.aabbMin[0], scene.aabbMin[1], scene.aabbMin[2]};
+        b.hi = Vec3{scene.aabbMax[0], scene.aabbMax[1], scene.aabbMax[2]};
+        b.valid = true;
+      }
+      ExpandBoundsByTracedVolumes(*v, &b);
+      const float lo[3] = {b.lo.x, b.lo.y, b.lo.z}, hi[3] = {b.hi.x, b.hi.y, b.hi.z};
+      std::copy(lo, lo + 3, scene.aabbMin);
+      std::copy(hi, hi + 3, scene.aabbMax);
+      scene.hasBounds = true;
+    }
+  }
+#endif
   if (!tracer.init(&err)) {
     std::cerr << backend << " RT unavailable: " << err << "\n";
     return false;

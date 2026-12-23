@@ -13,6 +13,7 @@
 
 static MtlxType parse_type(const char *t) {
     if (!t) return MV_NONE;
+    if (!strcmp(t, "spectrum8") || !strcmp(t, "spectrum_curve")) return MV_SPECTRUM;
     if (!strcmp(t, "float")) return MV_FLOAT;
     if (!strcmp(t, "color3")) return MV_COLOR3;
     if (!strcmp(t, "color4")) return MV_COLOR4;
@@ -54,7 +55,7 @@ static void parse_value(const char *s, MtlxType type, MtlxValue *out) {
     memset(out, 0, sizeof(*out));
     out->type = type;
     if (!s) return;
-    if (type == MV_STRING || type == MV_FILENAME) {
+    if (type == MV_STRING || type == MV_FILENAME || type == MV_SPECTRUM) {
         out->s = strdup(s);
         return;
     }

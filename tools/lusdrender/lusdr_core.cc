@@ -53,6 +53,7 @@
 #include "lusdr_generated.hh"
 #include "lusdr_rt_lod.hh"
 #include "lightrt_mtlx_bridge.hh"
+#include "lusdr_volume.hh"
 #include "usdlux_color.hh"
 
 namespace lusdr {
@@ -4527,7 +4528,7 @@ class SparseFieldSampler final : public VolumeSparseSampler {
   lightusd::tydra::vol::ResolvedField field_;
 };
 
-static void RetainMaterialXFields(const lightusd::Stage& stage, const lightusd::UsdPrim& volume,
+void RetainMaterialXFields(const lightusd::Stage& stage, const lightusd::UsdPrim& volume,
                                   double time, const std::string& base_dir,
                                   lightusd::tydra::vol::FieldCache& cache,
                                   lightusd::tydra::RenderVolume* out) {
@@ -4893,7 +4894,8 @@ static void CollectVolumesCore(const lightusd::Stage &stage,
                         size_t max_density_bytes, size_t *density_bytes_used,
                         bool sparse_level_sets,
                         const std::shared_ptr<lightusd::tydra::vol::FieldCache> &cache,
-                        bool retain_materialx_fields) {
+                        bool retain_materialx_fields,
+                        const std::set<std::string> *traced) {
   struct Item {
     lightusd::UsdPrim prim;
     matrix4d parent_world;
@@ -4904,6 +4906,8 @@ static void CollectVolumesCore(const lightusd::Stage &stage,
     const Item item = std::move(stack.back());
     stack.pop_back();
     matrix4d child_world{};
+    // A path-traced volume needs no dense copy (a Volume has no geometry below).
+    if (traced && traced->count(item.prim.GetPath().str())) continue;
     if (!CollectVolumesNode(stage, item.prim, item.parent_world, time, baseDir,
         out, max_density_bytes, density_bytes_used, sparse_level_sets, cache,
         retain_materialx_fields, &child_world))
@@ -9262,6 +9266,10 @@ bool RefreshVolumesCore(RenderContext &ctx, double time) {
   // origin.
   ctx.volumes.clear();
   ctx.bounds = ctx.geometry_bounds;
+  ctx.opt.traced_volumes.reset();
+  if (ctx.opt.TraceVolumes() &&
+      !LoadTracedVolumes(ctx.stage, time, DirName(ctx.opt.input), ctx.opt, &ctx.opt.traced_volumes))
+    return false;
   const size_t volume_budget_bytes = std::max<size_t>(
       size_t(64) << 20,
       std::min<size_t>(size_t(512) << 20,
@@ -9289,8 +9297,10 @@ bool RefreshVolumesCore(RenderContext &ctx, double time) {
     CollectVolumesCore(ctx.stage, root, matrix4d::identity(), time,
                        DirName(ctx.opt.input), &ctx.volumes, volume_budget_bytes,
                        &volume_density_bytes, sparse_cpu, volume_cache,
-                       !ctx.opt.volume_mtlx_file.empty());
-  if (!ctx.opt.volume_mtlx_file.empty()) {
+                       !ctx.opt.volume_mtlx_file.empty(),
+                       ctx.opt.traced_volumes ? &ctx.opt.traced_volumes->prims : nullptr);
+  if (ctx.opt.traced_volumes) ExpandBoundsByTracedVolumes(*ctx.opt.traced_volumes, &ctx.bounds);
+  if (!ctx.opt.volume_mtlx_file.empty() && !(ctx.volumes.empty() && ctx.opt.traced_volumes)) {
     std::unique_ptr<lu_mtlx_document, decltype(&lu_mtlx_document_destroy)> document(
         lu_mtlx_document_create(), &lu_mtlx_document_destroy);
     if (!document ||
@@ -9661,7 +9671,7 @@ static bool WriteCapturePrimMap(const RenderContext& ctx, const std::string& pat
   check_info(ctx.direct.flat_curve_info);
   check_info(ctx.direct.point_info);
   if (ctx.direct.bez_curves || ctx.stats.curve_instances ||
-      !ctx.volumes.empty())
+      !ctx.volumes.empty() || ctx.opt.traced_volumes)
     valid = false;
   if (!valid) {
     std::cerr << "primId capture requires named source meshes without ID collisions (instanced curves/volumes are unsupported)\n";
@@ -9800,7 +9810,8 @@ double RenderFrameTo(RenderContext &ctx, const std::string &path) {
     return -1;
   }
   const auto t1 = std::chrono::steady_clock::now();
-  const bool linear_color_pfm = ctx.opt.mtlx_runtime && ctx.opt.path_trace &&
+  const bool linear_color_pfm =
+      ((ctx.opt.mtlx_runtime && ctx.opt.path_trace) || ctx.opt.traced_volumes) &&
       path.size() >= 4 && path.substr(path.size()-4) == ".pfm";
   if (ctx.opt.aov != CaptureAov::Color || linear_color_pfm) {
     if (path.size() < 4 || path.substr(path.size() - 4) != ".pfm") {

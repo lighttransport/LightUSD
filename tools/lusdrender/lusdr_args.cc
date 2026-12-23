@@ -105,7 +105,12 @@ void PrintUsage(const char *prog) {
       << "                        throughput on transmission (double Fresnel; diagnostic\n"
       << "                        for comparison with OSL/MaterialX; CPU MaterialX BSDF).\n"
       << "  --mtlx-mipmaps        Build MaterialX texture mips for per-hit filtering.\n"
-      << "  --volume-mtlx FILE --volume-mtlx-look NAME  Apply a MaterialX look to CPU volumes.\n"
+      << "  --volume-mtlx FILE --volume-mtlx-look NAME  Apply a MaterialX look to volumes.\n"
+      << "  --volume-render path|dense  Path trace UsdVol fog on sparse grids, or march dense copies\n"
+      << "                         (path: CPU defaults to -materialShading lightrt-bsdf, -ambient 0, linear .exr)\n"
+      << "                         (default: path with -cuda --path-trace, else dense).\n"
+      << "  --volume-budget-mb N   Memory for the sparse grids (default 1024; coarser values when over).\n"
+      << "  --volume-events N      Scattering events per path (default 64).\n"
       << "  -h, -help              Show this help.\n"
       << "  --scene-preview       Convert/cache a bounded preview before rendering.\n"
       << "  --preview-kind gaussian|points|volume (default gaussian).\n"
@@ -520,6 +525,23 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
       const char *v = need_value(a.c_str());
       if (!v || !*v) return false;
       opt->volume_mtlx_file = v;
+    }
+    OPT_MATCH(a == "--volume-render") {
+      const char *v = need_value(a.c_str());
+      if (v && !std::strcmp(v, "path")) opt->volume_render = Options::VolumeRender::Path;
+      else if (v && !std::strcmp(v, "dense")) opt->volume_render = Options::VolumeRender::Dense;
+      else { std::cerr << "--volume-render must be path or dense.\n"; return false; }
+    }
+    OPT_MATCH(a == "--volume-budget-mb" || a == "--volume-events") {
+      const char *v = need_value(a.c_str());
+      char *end = nullptr;
+      const long n = v ? std::strtol(v, &end, 10) : 0;
+      const bool events = a == "--volume-events";
+      if (!v || end == v || *end || n < 1 || n > (events ? 256 : 1 << 20)) {
+        std::cerr << a << (events ? " requires a number in [1, 256].\n" : " requires a size in MB.\n");
+        return false;
+      }
+      (events ? opt->volume_max_events : opt->volume_budget_mb) = int(n);
     }
     OPT_MATCH(a == "--volume-mtlx-look") {
       const char *v = need_value(a.c_str());
@@ -1586,9 +1608,27 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
   }
   if (!opt->volume_mtlx_file.empty() &&
       (opt->vulkan || opt->vulkan_rt || opt->vulkan_instanced ||
-       opt->use_d3d || opt->hip || opt->cuda)) {
-    std::cerr << "MaterialX volume looks currently require the CPU renderer.\n";
+       opt->use_d3d || opt->hip || (opt->cuda && !opt->TraceVolumes()))) {
+    std::cerr << "MaterialX volume looks need the CPU renderer, or -cuda with --path-trace.\n";
     return false;
+  }
+  if (opt->volume_render == Options::VolumeRender::Path) {
+    if (opt->vulkan || opt->vulkan_rt || opt->vulkan_instanced || opt->use_d3d || opt->hip ||
+        opt->metal_raster || (opt->cuda && !opt->path_trace)) {
+      std::cerr << "--volume-render path needs the CPU renderer, or -cuda with --path-trace.\n";
+      return false;
+    }
+    if (opt->msaa > 0 || opt->aov != CaptureAov::Color || !opt->mtlx_file.empty()) {
+      std::cerr << "--volume-render path needs a USD color render without -msaa.\n";
+      return false;
+    }
+    // Surfaces must see the same light as the volumes: a normalized BSDF and
+    // no ad-hoc ambient term, as with --gsplat-kernel cycles.
+    if (!opt->cuda) {
+      if (!opt->material_shading_explicit)
+        opt->material_shading = Options::MaterialShading::LightRtBsdf;
+      if (!opt->ambient_explicit) opt->ambient = 0.0f;
+    }
   }
   if (!opt->volume_mtlx_file.empty() &&
       (!opt->mtlx_file.empty() || opt->diagnostic_emission || opt->aov != CaptureAov::Color)) {

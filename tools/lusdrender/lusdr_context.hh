@@ -331,6 +331,14 @@ bool LoadProgress(float progress, void *);
 bool BuildRenderContext(const Options &opt, RenderContext &ctx);
 bool ExtractAndBuildBVH(RenderContext &ctx, double time);
 bool RefreshVolumesCore(RenderContext &ctx, double time);
+// Resolves every field:* binding of a Volume prim into out->fields.
+void RetainMaterialXFields(const lightusd::Stage &stage, const lightusd::UsdPrim &volume,
+                           double time, const std::string &base_dir,
+                           lightusd::tydra::vol::FieldCache &cache,
+                           lightusd::tydra::RenderVolume *out);
+// The constants of a volume shader the dense preview understands.
+void ResolveVolumeMaterialCore(const lightusd::Stage &stage, const lightusd::UsdPrim &volume,
+                               VolumeData *out);
 bool BuildCoreGaussianEllipses(const lightusd::Stage &stage,
                                RenderContext &ctx, double time,
                                bool defer_gpu_bvh = false);

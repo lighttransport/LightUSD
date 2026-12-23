@@ -2376,6 +2376,9 @@ static void apply_normal_input(ShadeContext *ctx, const MtlxNode *n, const char 
     }
 }
 
+void mtlx_eval_begin(ShadeContext *ctx) { memset(ctx->memo_done, 0, (size_t)ctx->doc->nnode); }
+MtlxValue mtlx_eval_input(ShadeContext *ctx, const MtlxInput *in) { return eval_input(ctx, in); }
+
 int mtlx_eval_surface(ShadeContext *ctx, int surface_node, OpenPBRParams *out) {
     openpbr_defaults(out);
     out->normal = v3_normalize(ctx->Ns);

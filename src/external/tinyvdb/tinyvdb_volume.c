@@ -620,6 +620,10 @@ static void vol_get(const tvdb_volume_sampler_t *s, tvdb_tree_accessor *acc, con
   else vol_from_value(v, tmp);
   for (int k = 0; k < s->comps; ++k) value[k] = tmp[k];
 }
+void tvdb_volume_value(tvdb_value_type_t type, const uint8_t *bytes, const tvdb_value_t *v, float out[3]) {
+  if (bytes) vol_from_bytes(type, bytes, out);
+  else vol_from_value(v, out);
+}
 void tvdb_volume_sampler_get(const tvdb_volume_sampler_t *s, const int32_t ijk[3], float *value,
                              int *active) {
   vol_get(s, NULL, ijk, value, active);

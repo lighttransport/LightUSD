@@ -9,6 +9,7 @@ option(LIGHTUSD_TINYVDB_GPU
 if(NOT TARGET lightusd_tinyvdb)
   set(_lusd_tinyvdb_dir "${_lusd_tinyvdb_root}/external/tinyvdb")
   add_library(lightusd_tinyvdb STATIC
+    "${_lusd_tinyvdb_dir}/tinyvdb_bricks.c"
     "${_lusd_tinyvdb_dir}/tinyvdb_io.c"
     "${_lusd_tinyvdb_dir}/tinyvdb_lifecycle.c"
     "${_lusd_tinyvdb_dir}/tinyvdb_mesh.c"

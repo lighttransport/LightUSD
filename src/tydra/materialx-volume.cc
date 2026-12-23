@@ -231,7 +231,9 @@ std::unique_ptr<MtlxVolumeEvaluator> MtlxConverter::CreateVolumeEvaluator(
       : mtlx_find_material(doc.get(), material_name.c_str());
   if (material < 0 || doc->mats[material].volume_node < 0 ||
       doc->mats[material].volume_node >= doc->nnode ||
-      std::strcmp(doc->nodes[doc->mats[material].volume_node].category, "volume") != 0) {
+      (std::strcmp(doc->nodes[doc->mats[material].volume_node].category, "volume") != 0 &&
+       // LightVolume: traced by lusdrender --volume-render path, not evaluated here.
+       std::strncmp(doc->nodes[doc->mats[material].volume_node].category, "light_volume", 12) != 0)) {
     error_ = "MaterialX volume material or shader not found: " + material_name;
     return nullptr;
   }
@@ -391,7 +393,9 @@ bool MtlxVolumeEvaluator::Evaluate(const MtlxVolumeContext& input,
   context.memo_done = impl_->done.data();
   MtlxVolumeParams volume{};
   if (mtlx_eval_volume(&context, impl_->node, &volume)) {
-    impl_->error = "Unsupported or invalid MaterialX volume graph";
+    impl_->error = std::strncmp(impl_->doc->nodes[impl_->node].category, "light_volume", 12)
+        ? "Unsupported or invalid MaterialX volume graph"
+        : "light_volume shaders need the volume path tracer (lusdrender --volume-render path)";
     return false;
   }
   if (geomprop.invalid) {

@@ -1,5 +1,5 @@
 Upstream: https://github.com/syoyo/tinyvdb
-Commit:   78cdfe27 (branch main)
+Commit:   f4320639 (branch main)
 Files:    the src/ subset needed by tvdb_mesh_to_level_set,
           tvdb_level_set_to_tet_mesh / tvdb_sdf_to_tet_mesh,
           tvdb_grid_volume_to_mesh, the volume access used by usdVol
@@ -10,7 +10,7 @@ Files:    the src/ subset needed by tvdb_mesh_to_level_set,
           tet_graded, thread,
           to_nanovdb (+ third_party/nanovdb/PNanoVDB.h, Apache-2.0, OpenVDB
           contributors), tree, tree_internal, volume, winding, tvdb_memory,
-          lifecycle; and
+          lifecycle, bricks(.h, .c, _device.h: sparse brick trees for tracing); and
           gpu_compute(.h, .c, _internal.h), nanovdb_device.h (+ generated string),
           built only with
           LIGHTUSD_TINYVDB_GPU.

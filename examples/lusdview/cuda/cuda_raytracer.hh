@@ -85,6 +85,16 @@ class CudaRayTracer {
   // Override the platform lusdview CUDA-kernel cache directory. An empty path
   // keeps the platform default (for example ~/.cache/lusdview/cuda on Linux).
   void setCacheDirectory(const std::string& path) { cacheDirectory_ = path; }
+  // UsdVol media for the path tracer: `volumes` is a VdbVolumes and `lanes` its
+  // LvLanes[LV_MAX] (lightrt/mtlxrender), `source` the text of
+  // tinyvdb_bricks_device.h and light_volume.h. Call before init(); all three
+  // are borrowed until build() returns. Only in builds with
+  // LUSD_LIGHT_VOLUME_HOST (lusdrender).
+  void setLightVolumes(const void* volumes, const void* lanes, int maxEvents,
+                       const char* source) {
+    lightVolumes_ = volumes; lightVolumeLanes_ = lanes;
+    lightVolumeEvents_ = maxEvents; lightVolumeSource_ = source;
+  }
   void setTextureBudgetBytes(size_t bytes) { textureBudgetBytes_ = bytes; }
   void setRtBackend(CudaRtBackend backend) { rtBackend_ = backend; }
   CudaRtBackend rtBackend() const { return rtBackend_; }
@@ -139,6 +149,12 @@ class CudaRayTracer {
   bool previewAlbedo_{false};
   void freeScene();
   void freeRuntime();
+  bool uploadLightVolumes(std::string* err);
+  const void* lightVolumes_{nullptr};
+  const void* lightVolumeLanes_{nullptr};
+  const char* lightVolumeSource_{nullptr};
+  int lightVolumeEvents_{0};
+  std::vector<uintptr_t> dLightVolumes_;
 
   // Opaque CUDA handles (void* to avoid leaking cuew/driver types into the header).
   void* ctx_{nullptr};       // CUcontext

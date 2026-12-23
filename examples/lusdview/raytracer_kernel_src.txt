@@ -1573,6 +1573,73 @@ __device__ unsigned gsPointSeed(F3 p, unsigned salt) {
                hashU(__float_as_uint(p.z) ^ salt)));
 }
 
+#ifdef LUSD_LIGHT_VOLUME
+// UsdVol media on brick trees (light_volume.h precedes this source). Set by
+// CudaRayTracer; every other kernel build is unchanged.
+struct LusdVolumes { LvScene s; LvLanes lanes[LV_MAX]; int maxEvents; };
+__constant__ LusdVolumes g_vol;
+__device__ F3 lvShadow(F3 p,F3 d,float maxT,LvRng* rng){
+  const float o[3]={p.x,p.y,p.z},w[3]={d.x,d.y,d.z};float T[3];
+  lv_transmittance(&g_vol.s,g_vol.lanes,o,w,maxT,T,rng);
+  return mk(T[0],T[1],T[2]);
+}
+// One light sample for a point in a medium: the emitter sampling of the surface
+// code below, without its cosine. `e` is radiance over density.
+__device__ bool lvSampleLight(const float* lightParams,int numLights,const float* tris,
+    const Inst* insts,const int* mats,const float* matPbr,int numMats,F3 p,unsigned& seed,
+    F3* dir,float* dist,F3* e,int* light,int* flags){
+  // Half by power, half evenly: a sun next to a large lamp has a tiny share of
+  // the power, which would make it very noisy.
+  float power=0.f;int byPower=-1,evenly=-1,lights=0;
+  for(int c=0;c<numLights;++c){
+    const float* cp=&lightParams[c*80];
+    float w=ptLum(mk(cp[12],cp[13],cp[14]))*(cp[23]>1e-7f?cp[23]:1.f);
+    if((int)(cp[0]+.5f)==6||!(w>1e-8f))continue;
+    power+=w;++lights;
+    if(byPower<0||rndf(seed)<w/power)byPower=c;
+    if(evenly<0||rndf(seed)*(float)lights<1.f)evenly=c;
+  }
+  if(!lights)return false;
+  const int li=rndf(seed)<.5f?byPower:evenly;
+  const float* lp=&lightParams[li*80];int lt=(int)(lp[0]+.5f);
+  float selectPdf=.5f*ptLum(mk(lp[12],lp[13],lp[14]))*(lp[23]>1e-7f?lp[23]:1.f)/power+.5f/(float)lights;
+  F3 ld,emission=mk(lp[12],lp[13],lp[14]);
+  float maxT=1e30f,att=1.f,emitterCos=1.f,geometryArea=1.f,shape=1.f;
+  if(lt==5){
+    ld=scale(norm3(mk(lp[8],lp[9],lp[10])),-1.f);
+    float limit=cosf(fminf(fmaxf(lp[11],0.f),360.f)*.00872664626f);
+    if(limit<1.f){
+      F3 tangent,bitangent;ptBasis(ld,&tangent,&bitangent);
+      float z=1.f-rndf(seed)*(1.f-limit),phi=6.28318530718f*rndf(seed),r=sqrtf(fmaxf(0.f,1.f-z*z));
+      ld=add(scale(ld,z),add(scale(tangent,r*cosf(phi)),scale(bitangent,r*sinf(phi))));
+      att=limit>=0.f?2.f/(1.f+limit):2.f*(1.f-limit)/(1.f+limit*limit);
+    }
+  }else{
+    F3 q,geometryNormal=mk(0.f,0.f,0.f);
+    if(lt==7){if(!sampleGeometryLight(lp,tris,insts,mats,matPbr,numMats,seed,&q,&geometryNormal,&emission,&geometryArea))return false;}
+    else q=sampleLightPosition(lp,lt==8?3:lt,seed);
+    F3 v=sub(q,p);float d2=fmaxf(dot3(v,v),1e-6f);maxT=sqrtf(d2);ld=scale(v,1.f/maxT);att=1.f/d2;
+    F3 center=mk(lp[4],lp[5],lp[6]),axisZ=norm3(mk(lp[48],lp[49],lp[50])),back=scale(ld,-1.f);
+    if(lt==1)emitterCos=dot3(norm3(sub(q,center)),back);
+    else if(lt==2||lt==3)emitterCos=dot3(norm3(mk(lp[8],lp[9],lp[10])),back);
+    else if(lt==8)emitterCos=fabsf(dot3(axisZ,back));
+    else if(lt==4){
+      F3 axis=norm3(mk(lp[40],lp[41],lp[42])),fromCenter=sub(q,center);
+      emitterCos=dot3(norm3(sub(fromCenter,scale(axis,dot3(fromCenter,axis)))),back);
+    }else if(lt==7)emitterCos=dot3(geometryNormal,back);
+    if(lt==8){F3 env=domeShRadiance(lightParams,numLights,back);if(dot3(env,env)>1e-10f)emission=env;}
+  }
+  *flags=(int)(lp[1]+.5f);
+  int lflags=*flags;
+  if((lflags&4)!=0&&lt!=5){float cc=dot3(norm3(mk(lp[8],lp[9],lp[10])),scale(ld,-1.f));float angle=fminf(fmaxf(lp[24],0.f),180.f)*.01745329252f,soft=fminf(fmaxf(lp[25],0.f),1.f),outer=cosf(angle),inner=cosf(angle*(1.f-soft)),u=fminf(fmaxf((cc-outer)/fmaxf(inner-outer,1e-5f),0.f),1.f);shape=u*u*(3.f-2.f*u)*powf(fmaxf(cc,0.f),fmaxf(lp[26],0.f));}
+  shape*=iesFactor(lp,scale(ld,-1.f));
+  if(!(emitterCos>0.f&&shape>0.f))return false;
+  float areaFactor=lt==7?geometryArea:((lt>=1&&lt<=4)?fmaxf(lp[23],1e-7f):1.f);
+  *dir=ld;*dist=maxT;*light=li;
+  *e=scale(emission,att*areaFactor*emitterCos*shape/fmaxf(selectPdf,1e-8f));
+  return true;
+}
+#endif
 __device__ F3 productionPath(
     const float* tris,const float* nrms,const float* cols,const int* mats,
     const int* backMats,const float* matPbr,const float* matLightRt,
@@ -1597,6 +1664,9 @@ __device__ F3 productionPath(
       lightParams,numLights,clear,texels,textures,numTextures);
   const float environmentWeightMax=ptEnvironmentWeightMax(lightParams,numLights);
   float mediumIor[8]={1.f,1.f,1.f,1.f,1.f,1.f,1.f,1.f};F3 mediumSigma[8]={};F3 mediumSigmaS[8]={};F3 mediumEmission[8]={};float mediumG[8]={};int mediumInstance[8]={-1,-1,-1,-1,-1,-1,-1,-1};int mediumDepth=0,heroChannel=-1;
+#ifdef LUSD_LIGHT_VOLUME
+  LvRng lvRng;lv_seed(&lvRng,seed,hashU(seed^0x51f15ebdu));int lvEvents=0;
+#endif
   for(int bounce=0;bounce<maxDepth;++bounce){
     int tri=-1,ii=-1;float bu=0.f,bv=0.f;
     // --gsplat-kernel cycles: emission-only splats on camera/bounce rays; a
@@ -1609,6 +1679,54 @@ __device__ F3 productionPath(
       cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,
       texels,textures,numTextures,uvs,uvs1,-1,false);
     F3 lightEmission;float lightT;
+#ifdef LUSD_LIGHT_VOLUME
+    // Media fill the space outside glass and skin.
+    if(!inSubsurface&&mediumDepth==0){
+      float end=(tri<0||ii<0)?(gsId>=0?gsT:1e30f):t;
+      if(bounce>0&&previousDelta&&ptDeltaAreaLight(lightParams,numLights,ro,rd,t,previousLightMask,&lightEmission,&lightT))
+        end=fminf(end,lightT);
+      const float o[3]={ro.x,ro.y,ro.z},d[3]={rd.x,rd.y,rd.z},nm[3]={0.f,0.f,0.f};
+      float T[3]={beta.x,beta.y,beta.z},glow[3]={0.f,0.f,0.f},at=0.f;int which=0;
+      const int event=lv_track(&g_vol.s,g_vol.lanes,nm,o,d,end,T,glow,&lvRng,&at,&which);
+      L=add(L,mk(glow[0],glow[1],glow[2]));beta=mk(T[0],T[1],T[2]);
+      if(event==LV_END||(event==LV_SCATTER&&lvEvents>=g_vol.maxEvents))break;
+      if(event==LV_SCATTER){
+        const LvVolume* medium=&g_vol.s.v[which];
+        ro=add(ro,scale(rd,at));++lvEvents;
+        F3 ld,e;float dist;int li=0,lf=0;
+        if(lightParams&&numLights>0&&lvSampleLight(lightParams,numLights,tris,insts,mats,matPbr,numMats,ro,seed,&ld,&dist,&e,&li,&lf)){
+          int st=-1,si=-1;float su=0.f,sv=0.f;const bool casts=(lf&2)!=0;
+          const float reach=fmaxf(dist-2e-4f,1e-4f);
+          if(casts)traverseCutout(tlas,insts,blas,tris,ro,ld,reach,&st,&su,&sv,&si,cols,mats,backMats,
+              matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,li,(lf&(1<<6))!=0);
+          if(st<0){
+            F3 c=scale(ptMul(beta,e),lv_phase(medium,dot3(rd,ld)));
+            if(casts)c=ptMul(c,lvShadow(ro,ld,reach,&lvRng));
+            L=add(L,c);
+          }
+        }
+        float envPdf=0.f;
+        ld=ptSampleEnvironment(lightParams,numLights,clear,seed,&envPdf,texels,textures,numTextures,environmentWeightTotal,environmentWeightMax);
+        {
+          int st=-1,si=-1;float su=0.f,sv=0.f;
+          traverseCutout(tlas,insts,blas,tris,ro,ld,1e30f,&st,&su,&sv,&si,cols,mats,backMats,
+              matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,-1,false);
+          if(st<0&&envPdf>0.f){
+            const float phase=lv_phase(medium,dot3(rd,ld));
+            F3 c=ptMul(ptMul(beta,lvShadow(ro,ld,1e30f,&lvRng)),ptEnvironment(lightParams,numLights,ld,clear,texels,textures,numTextures));
+            L=add(L,scale(c,phase*ptPowerHeuristic(envPdf,phase)/envPdf));
+          }
+        }
+        const float u0=lv_rnd(&lvRng),u1=lv_rnd(&lvRng),u2=lv_rnd(&lvRng);float w[3];
+        previousBsdfPdf=lv_phase_sample(medium,d,u0,u1,u2,w);
+        rd=norm3(mk(w[0],w[1],w[2]));previousDelta=false;previousLightMask=0xffffffffu;
+        previousEnvironmentPdf=ptEnvironmentPdf(lightParams,numLights,clear,rd,texels,textures,numTextures,environmentWeightTotal);
+        const float m=ptMax(beta);
+        if(m<.5f){if(!(rndf(seed)<2.f*m))break;beta=scale(beta,.5f/m);}
+        --bounce;continue;
+      }
+    }
+#endif
     if(bounce>0&&previousDelta&&!inSubsurface&&
        (mediumDepth==0||ptMax(mediumSigmaS[mediumDepth])<=1e-6f)&&ptDeltaAreaLight(
         lightParams,numLights,ro,rd,t,previousLightMask,&lightEmission,&lightT)){
@@ -1623,7 +1741,11 @@ __device__ F3 productionPath(
     }
     if((tri<0||ii<0)&&gsId>=0){L=add(L,ptMul(beta,gsRadiance(gsS,gsF,gsId,rd,gsChunks,gsTime)));break;}
     if(tri<0||ii<0){
-      if(!inSubsurface){float mis=previousDelta?1.f:ptPowerHeuristic(previousBsdfPdf,previousEnvironmentPdf);L=add(L,scale(ptMul(beta,ptEnvironment(lightParams,numLights,rd,clear,texels,textures,numTextures,bounce==0)),mis));}
+      if(!inSubsurface){float mis=previousDelta?1.f:ptPowerHeuristic(previousBsdfPdf,previousEnvironmentPdf);L=add(L,scale(ptMul(beta,ptEnvironment(lightParams,numLights,rd,clear,texels,textures,numTextures,bounce==0
+#ifdef LUSD_LIGHT_VOLUME
+        &&lvEvents==0
+#endif
+        )),mis));}
       break;
     }
     if(!inSubsurface&&mediumDepth>0){F3 sigma=mediumSigma[mediumDepth];float majorant=ptMax(sigma);float flight=majorant>1e-6f?-logf(fmaxf(1e-7f,1.f-rndf(seed)))/majorant:1e30f;float segment=fminf(flight,t);F3 tr=mk(expf(-sigma.x*segment),expf(-sigma.y*segment),expf(-sigma.z*segment));F3 integral=mk(sigma.x>1e-6f?(1.f-tr.x)/sigma.x:segment,sigma.y>1e-6f?(1.f-tr.y)/sigma.y:segment,sigma.z>1e-6f?(1.f-tr.z)/sigma.z:segment);L=add(L,ptMul(beta,ptMul(mediumEmission[mediumDepth],integral)));beta=ptMul(beta,tr);if(flight<t&&ptMax(mediumSigmaS[mediumDepth])>1e-6f){beta=ptMul(beta,scale(mediumSigmaS[mediumDepth],1.f/fmaxf(majorant,1e-6f)));ro=add(ro,scale(rd,flight));rd=ptSampleHg(rd,mediumG[mediumDepth],seed);previousDelta=false;previousBsdfPdf=1.f/(4.f*3.14159265359f);continue;}}
@@ -1763,6 +1885,9 @@ __device__ F3 productionPath(
             F3 dc=scale(m.base,(1.f-m.metal)*(1.f-m.transmission)*(1.f-m.subsurface));F3 sc=scale(m.sheenColor,m.sheenWeight*(1.f-m.metal)*(1.f-m.transmission));float cr=(m.coatIor-1.f)/(m.coatIor+1.f);F3 coatF0=scale(m.coatColor,cr*cr);float ignored=0.f;F3 brdf=ptEvaluateReflection(m,n,coatN,v,ld,dc,f0,sc,coatF0,m.coatWeight,0.f,0.f,0.f,&ignored);
             float areaFactor=lt==7?geometryArea:((lt>=1&&lt<=4)?fmaxf(lp[23],1e-7f):1.f);
             F3 E=scale(lightEmission,att*areaFactor*emitterCos*shape*nl/fmaxf(selectPdf,1e-8f));
+#ifdef LUSD_LIGHT_VOLUME
+            if((lflags&2)!=0)E=ptMul(E,lvShadow(p,ld,fmaxf(maxT-2e-4f,1e-4f),&lvRng));
+#endif
             L=add(L,ptMul(beta,ptMul(brdf,E)));
           }
         }
@@ -1820,6 +1945,9 @@ __device__ F3 productionPath(
                          1e30f,gsPointSeed(p,0x51ed27u+(unsigned)bounce),gsTime)>0.f){
         float mis=ptPowerHeuristic(envPdf,reflectionPdf);
         F3 c=ptMul(ptMul(beta,reflection),ptEnvironment(lightParams,numLights,envDir,clear,texels,textures,numTextures));
+#ifdef LUSD_LIGHT_VOLUME
+        c=ptMul(c,lvShadow(p,envDir,1e30f,&lvRng));
+#endif
         L=add(L,scale(c,envNl*mis/envPdf));}
       }
     }

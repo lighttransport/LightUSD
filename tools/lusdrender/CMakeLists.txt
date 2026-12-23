@@ -176,6 +176,7 @@ add_library(lusdrender_obj OBJECT
   lusdr_mcp.cc
   lusdr_stream.cc
   lusdr_core.cc
+  lusdr_volume.cc
   lusdr_lod.cc
   lusdr_scene.cc
   lusdr_rt_lod.cc
@@ -251,6 +252,38 @@ if(LIGHTUSD_WITH_TEXTOOLS)
   target_compile_definitions(lusdrender_obj PRIVATE LUSDR_WITH_TEXTOOLS)
 endif()
 
+# UsdVol fog on sparse brick trees (lusdr_volume.cc): LightRT's volume kernel
+# and its .vdb / MaterialX loader. The kernel's text also goes to NVRTC.
+set(_lusdr_mtlxr ${PROJECT_SOURCE_DIR}/src/external/lightrt/mtlxrender)
+# The loader uses POSIX threads and GNU C; MSVC builds do without the path.
+if(NOT MSVC)
+add_library(lusdrender_volume STATIC
+  ${_lusdr_mtlxr}/vdb_volume.c ${_lusdr_mtlxr}/vdb_material.c ${_lusdr_mtlxr}/spectrum_parse.c
+  ${_lusdr_mtlxr}/spectrum_fit.c)
+target_compile_features(lusdrender_volume PRIVATE c_std_11)
+set_target_properties(lusdrender_volume PROPERTIES C_EXTENSIONS ON)
+target_include_directories(lusdrender_volume PUBLIC ${_lusdr_mtlxr})
+target_link_libraries(lusdrender_volume PUBLIC lightusd_tinyvdb tydra)
+target_compile_options(lusdrender_volume PRIVATE -w)
+target_link_libraries(lusdrender_obj lusdrender_volume)
+else()
+  target_compile_definitions(lusdrender_obj PRIVATE LUSDR_NO_VOLUME_PATH)
+  target_include_directories(lusdrender_obj PRIVATE
+    ${_lusdr_mtlxr} ${PROJECT_SOURCE_DIR}/src/external/tinyvdb)
+endif()
+if(TARGET lightusd_gpu_rt_common AND NOT MSVC)
+  target_compile_definitions(lightusd_gpu_rt_common PRIVATE LUSD_LIGHT_VOLUME_HOST)
+  target_include_directories(lightusd_gpu_rt_common PRIVATE ${PROJECT_SOURCE_DIR}/src/external/tinyvdb)
+endif()
+set(_lusdr_volume_inc "")
+foreach(_h ${PROJECT_SOURCE_DIR}/src/external/tinyvdb/tinyvdb_bricks_device.h ${_lusdr_mtlxr}/light_volume.h)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_h})
+  file(READ ${_h} _text)
+  string(APPEND _lusdr_volume_inc "R\"LVSRC(${_text})LVSRC\"\n")
+endforeach()
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/lusdr_volume_kernel.inc "${_lusdr_volume_inc}")
+target_include_directories(lusdrender_obj PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
+
 # Core loader + tydra; the shared image code comes from lightusd_preview_images.
 target_link_libraries(lusdrender_obj lightusd_core tydra)
 
@@ -312,6 +345,7 @@ set(LUSDRENDER_CXX_SOURCES
   lusdr_mcp.cc
   lusdr_stream.cc
   lusdr_core.cc
+  lusdr_volume.cc
   lusdr_lod.cc
   lusdr_scene.cc
   lusdr_rt_lod.cc
@@ -1059,6 +1093,14 @@ if(LIGHTUSD_BUILD_TESTS)
               "$<TARGET_FILE:lusdrender>")
     set_tests_properties(tool-lusdrender-materialx-volume-cpu PROPERTIES
                          TIMEOUT 180 SKIP_RETURN_CODE 77
+                         LABELS "lusdrender;cpu;volume;materialx")
+    # Needs LRT_VDB_SAMPLES (the OpenVDB sample files); skipped without.
+    add_test(NAME tool-lusdrender-volume-path-cpu
+      COMMAND ${LUSDR_PYTHON}
+              ${PROJECT_SOURCE_DIR}/tools/lusdrender/check_volume_path.py
+              "$<TARGET_FILE:lusdrender>")
+    set_tests_properties(tool-lusdrender-volume-path-cpu PROPERTIES
+                         TIMEOUT 300 SKIP_RETURN_CODE 77
                          LABELS "lusdrender;cpu;volume;materialx")
     add_test(
       NAME tool-lusdrender-smoke

@@ -303,3 +303,8 @@ upstream provenance intact.
 - 2026-11-14: `mtlxrender/{mtlx_doc.c,mtlx_eval.c,mtlx_eval.h}` matches
   LightRT `4a7c3c0` for nonnegative geometry indices and an indexed texcoord
   callback, with UV0 fallback when the renderer cannot sample the requested set.
+- 2026-12-23: Added LightRT's sparse volume path tracing (local LightRT `main` after
+  `941fcdd`): `mtlxrender/{light_volume.h,vdb_volume.*,vdb_material.*}` and the spectral
+  files they include (`spectral.h`, `spectral_color.h`, `spectral_*.inc`, `spectrum_*`),
+  unchanged. `mtlx_doc` reads spectrum inputs (`MV_SPECTRUM`) and `mtlx_eval` has
+  `mtlx_eval_begin` and `mtlx_eval_input`, both as in LightRT.

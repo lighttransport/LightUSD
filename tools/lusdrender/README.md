@@ -360,6 +360,39 @@ The resolved field cache and per-worker texture caches have bounded budgets;
 the latter share `-texBudgetMb` among bound volumes and workers, or 256 MiB
 when that option is unset. This path does not support GPU backends.
 
+### Path-traced volumes
+
+`--volume-render path` traces fog volumes without a dense copy: each field stays a sparse
+tree of 8³ bricks (LightRT's `light_volume.h`), light scatters any number of times, and the
+result is unbiased apart from the limits below. It runs on the CPU and, with
+`-cuda --path-trace`, on the GPU, where it is the default. Level sets are still surfaces.
+
+```
+lusdrender smoke.usda smoke.exr --volume-render path -samples 256
+lusdrender smoke.usda smoke.png -cuda --path-trace --pt-samples 1024 --linear-output smoke.exr
+```
+
+- **Materials:** a UsdShade network whose volume shader is `ND_light_volume_volumeshader`,
+  `ND_light_volume_spectral_volumeshader` or `ND_volume_volumeshader`, or a MaterialX look
+  with `--volume-mtlx FILE --volume-mtlx-look NAME`. Fields are read by `geompropvalue`
+  nodes under the names of the `field:*` relationships. Fire needs `light_volume` with
+  `soot` and `temperature`. Without a MaterialX shader the constants of the preview are used
+  (density, albedo, emission); a temperature field alone does not glow.
+- **Memory:** `--volume-budget-mb N` (default 1024) limits the grids of all volumes. Over
+  it, values are stored in 16 or 8 bits, then at half the resolution, with a message.
+- **Defaults on the CPU:** surfaces use `-materialShading lightrt-bsdf` and `-ambient 0`,
+  so that they see the same light as the volumes, and `.exr` and `.pfm` are linear.
+- `--volume-events N` (default 64) ends a path after N scattering events.
+
+Limits: at most 8 volumes; all fields of a volume in one file under one transform; rendering
+is in RGB, also for spectral materials; no motion blur; no light linking for volumes. On the
+CPU, surfaces cast shadows into volumes and the reverse (grey, also from coloured smoke), but
+surfaces do not show volumes in reflections or through glass, nor receive light scattered by
+them; the CUDA path tracer does all of these, except that volumes inside glass are skipped. A small bright sun in a dome texture is noisy on the CPU, which finds the dome only by
+scattering; use a `DistantLight`. MSVC builds and the other GPU backends have only the dense
+preview. `check_volume_path.py` checks all this on the OpenVDB sample files
+(`LRT_VDB_SAMPLES`).
+
 For a strict GPU CI gate covering Vulkan ray query on both configured physical
 devices, CUDA on NVIDIA, and HIP on AMD, run:
 

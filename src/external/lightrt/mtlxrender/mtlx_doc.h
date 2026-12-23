@@ -12,7 +12,8 @@
 typedef enum {
     MV_NONE = 0, MV_FLOAT, MV_COLOR3, MV_COLOR4,
     MV_VEC2, MV_VEC3, MV_VEC4, MV_MATRIX33, MV_MATRIX44,
-    MV_INT, MV_BOOL, MV_STRING, MV_FILENAME
+    MV_INT, MV_BOOL, MV_STRING, MV_FILENAME,
+    MV_SPECTRUM /* spectrum8 / spectrum_curve (EXT-004): the literal text is kept in `s` */
 } MtlxType;
 
 typedef struct {
