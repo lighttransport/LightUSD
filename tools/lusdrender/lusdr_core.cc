@@ -6022,7 +6022,8 @@ static bool ExtractBasisCurveSpans(
 
 // The direction of a span at one end. Control points that coincide with the end
 // (p2 = p3 in a quadratic piece) give none, so the next one is tried.
-static void SpanEndTangent(const CurveSpan &span, int end, float tan[3]) {
+// False: the span is a single point.
+static bool SpanEndTangent(const CurveSpan &span, int end, float tan[3]) {
   const float *c0 = span.p[0], *c1 = span.p[3];
   auto len2 = [](const float *v) { return v[0] * v[0] + v[1] * v[1] + v[2] * v[2]; };
   const float chord[3] = {c1[0] - c0[0], c1[1] - c0[1], c1[2] - c0[2]};
@@ -6030,8 +6031,9 @@ static void SpanEndTangent(const CurveSpan &span, int end, float tan[3]) {
     const float *t0 = end == 0 ? c0 : span.p[3 - k];
     const float *t1 = end == 0 ? span.p[k] : c1;
     for (int a = 0; a < 3; ++a) tan[a] = t1[a] - t0[a];
-    if (len2(tan) > 1e-8f * len2(chord)) return;
+    if (len2(tan) > 1e-8f * len2(chord)) return true;
   }
+  return false;
 }
 
 // Split a cubic span into quadratic pieces until the cubic-to-quadratic error
@@ -6058,9 +6060,12 @@ static void SplitSpanToQuadratics(const CurveSpan &span, bool oriented,
                       span.n0[2] * span.n1[2];
     accept = dot >= std::cos(30.0f * 3.14159265358979323846f / 180.0f);
   }
-  if (accept && oriented && r_avg > 0.25f * chord) {
+  float coord = 0;
+  for (int a = 0; a < 3; ++a) coord = std::max({coord, std::fabs(p0[a]), std::fabs(p3[a])});
+  if (accept && oriented && r_avg > 0.25f * chord && chord > 4e-6f * coord) {
     // The width vector is interpolated straight across a piece, so a wide one
-    // narrows by 1 - cos(half its bend) in the middle.
+    // narrows by 1 - cos(half its bend) in the middle. Not for spans of a few
+    // float steps: rounding would decide the directions of their halves.
     float t0[3], t1[3];
     SpanEndTangent(span, 0, t0);
     SpanEndTangent(span, 1, t1);
@@ -6561,6 +6566,10 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
             SplitSpanToQuadratics(span, oriented, 0.02f, 0, &pieces);
           }
           for (const CurveSpan &pc : pieces) {
+            float tangent[2][3];
+            if (oriented && (!SpanEndTangent(pc, 0, tangent[0]) ||
+                             !SpanEndTangent(pc, 1, tangent[1])))
+              continue;  // a point: covers nothing and has no width direction
             CurveRun run;
             size_t ci = 0;
             if (colors.size() == counts.size() * 3) ci = std::min(pc.curve, counts.size() - 1);
@@ -6586,8 +6595,7 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
               for (int end = 0; end < 2; ++end) {
                 // Shared with the next piece: with the chord, wide ribbons
                 // crack open at the joints.
-                float tan[3];
-                SpanEndTangent(pc, end, tan);
+                const float *tan = tangent[end];
                 const float *nn = end == 0 ? pc.n0 : pc.n1;
                 float wv[3] = {tan[1] * nn[2] - tan[2] * nn[1],
                                tan[2] * nn[0] - tan[0] * nn[2],

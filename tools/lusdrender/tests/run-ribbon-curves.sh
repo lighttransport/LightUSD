@@ -150,4 +150,41 @@ EOF
   done
 fi
 
+# 8. Short wide ribbons far from the origin: split pieces must not shrink to a
+# point there (no direction, so a NaN width and no scene).
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "$TMP/far.usda" <<'EOF'
+import math, sys
+points, count = [], 200
+for i in range(count):
+    s = 0.0005 * (1 + i % 20)
+    a, x, y = i * 0.7, 5000 + 0.1 * (i % 20), 5000 + 0.1 * (i // 20)
+    for u, v in ((1, 0), (1, 0.5523), (0.5523, 1), (0, 1)):
+        points.append((x + s * (u * math.cos(a) - v * math.sin(a)),
+                       y + s * (u * math.sin(a) + v * math.cos(a)), 0))
+points += [(5001, 5002, 0)] * 4  # a curve without length covers nothing
+open(sys.argv[1], "w").write(f"""#usda 1.0
+def Camera "Cam" {{
+    token projection = "orthographic"
+    float horizontalAperture = 20
+    float verticalAperture = 20
+    float2 clippingRange = (0.1, 100)
+    double3 xformOp:translate = (5001, 5000.5, 5)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}}
+def BasisCurves "Far" {{
+    uniform token type = "cubic"
+    uniform token basis = "bezier"
+    int[] curveVertexCounts = {[4] * (count + 1)}
+    point3f[] points = {points}
+    normal3f[] normals = [(0, 0, 1)] (interpolation = "constant")
+    float[] widths = [0.05] (interpolation = "constant")
+}}
+""")
+EOF
+  "$LUSDRENDER" "$TMP/far.usda" "$TMP/far.png" -rtPreview -camera Cam -width 200 -height 200 \
+    -samples 1 -ribbonMode quad >"$TMP/far.log" 2>&1 || {
+    cat "$TMP/far.log"; echo "FAIL: short ribbons far from the origin"; exit 1; }
+fi
+
 echo "PASS: BasisCurves reach the analytic ruled-ribbon kernels"
