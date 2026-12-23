@@ -192,6 +192,55 @@ def BasisCurves "Strands" (
 {
     rel material:binding = </Cut>'''))
 open(out + "/mesh.usda", "w").write(mesh(2.5))
+# Shadows: of curves on the mesh and each other, and of a mesh on the curves.
+LIGHTS = '''def DistantLight "Sun"
+{
+    float inputs:intensity = 2
+    bool inputs:shadow:enable = 1
+    double3 xformOp:rotateXYZ = (-50, 25, 0)
+    uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+}
+def SphereLight "Bulb"
+{
+    float inputs:radius = 0.05
+    float inputs:intensity = 300
+    bool inputs:shadow:enable = 1
+    double3 xformOp:translate = (-1.5, 1, 2)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}
+def Mesh "Blocker"
+{
+    uniform token subdivisionScheme = "none"
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    point3f[] points = [(-0.6, 0.7, 0.9), (0.3, 0.7, 0.9), (-0.2, 0.9, 0.2)]
+}
+'''
+# Balls seen through a pane.
+open(out + "/glass.usda", "w").write(animated((0, 0)) + '''def Material "Glass"
+{
+    token outputs:surface.connect = </Glass/S.outputs:surface>
+    def Shader "S"
+    {
+        uniform token info:id = "UsdPreviewSurface"
+        float inputs:opacity = 0.3
+        token outputs:surface
+    }
+}
+def Mesh "Pane" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{
+    uniform token subdivisionScheme = "none"
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    point3f[] points = [(-0.8, -0.9, 1), (0.9, -0.9, 1), (0, 1.1, 1)]
+    rel material:binding = </Glass>
+}
+''')
+open(out + "/lit.usda", "w").write(animated((0, 0)) + LIGHTS)
+open(out + "/litonly.usda", "w").write(only[:back] + LIGHTS[:LIGHTS.index("def Mesh")] +
+                                      only[only.index('def Points "Balls"', back):])
 PY
 
 render() {  # $1 = image, $2 = asset, rest = lusdview flags
@@ -234,28 +283,40 @@ same shutter blur.usda --time 1 --pt-motion-segments 2 --mode shaded
 same cut cut.usda --time 2.5 --mode shaded
 grep -q "primary-curves program" "$TMP/cut-new.ppm.log" && fail "cut curves use the primary programs" cut-new.ppm
 cmp -s "$TMP/cut-new.ppm" "$TMP/mixed-new.ppm" && fail "the strands are not cut away" cut-new.ppm
+same lights lit.usda --time 2.5 --mode shaded
+same lights-only litonly.usda --time 2.5 --mode shaded
+same occlusion still.usda --time 2.5 --mode ao
+same glass glass.usda --time 2.5 --mode shaded
+sed 's/shadow:enable = 1/shadow:enable = 0/' "$TMP/lit.usda" > "$TMP/unshadowed.usda"
+render unshadowed.ppm unshadowed.usda --time 2.5 --mode shaded || fail "without shadows" unshadowed.ppm
+cmp -s "$TMP/unshadowed.ppm" "$TMP/lights-new.ppm" && fail "the lights cast no shadows" lights-new.ppm
 echo "primary programs: same images"
 
 # Hardware swept spheres, where the GPU has them, against those programs. The
-# two intersections round differently, so a few pixels on outlines may differ.
+# two intersections round differently, so a pixel on an outline may differ.
 near() {
   local name="$1"; shift
   render "$name-hw.ppm" "$@" || fail "$name, swept spheres" "$name-hw.ppm"
-  grep -q "camera rays on hardware swept spheres" "$TMP/$name-hw.ppm.log" ||
+  grep -q "rays on hardware swept spheres" "$TMP/$name-hw.ppm.log" ||
     fail "$name: the swept spheres went away" "$name-hw.ppm"
-  grep -q "CUDA traces the camera rays" "$TMP/$name-hw.ppm.log" && fail "$name: swept spheres gave up" "$name-hw.ppm"
+  case "$name" in lights*) grep -q "shadow-rays program" "$TMP/$name-hw.ppm.log" || fail "$name: CUDA traced the shadow rays" "$name-hw.ppm";; esac
+  grep -q "CUDA traces the rays" "$TMP/$name-hw.ppm.log" && fail "$name: swept spheres gave up" "$name-hw.ppm"
   python3 - "$TMP/$name-hw.ppm" "$TMP/$name-new.ppm" "$name" <<'PY' || exit 1
 import sys
 a, b = (open(p, "rb").read()[-320 * 320 * 3:] for p in sys.argv[1:3])
 diff = sum(max(abs(a[i + k] - b[i + k]) for k in range(3)) > 24 for i in range(0, len(a), 3))
 print("swept spheres, %s: %d pixels differ (>24/255)" % (sys.argv[3], diff))
-if diff > 20: raise SystemExit("FAIL: swept spheres change the image")
+if diff > 2: raise SystemExit("FAIL: swept spheres change the image")
 PY
 }
-if grep -q "camera rays on hardware swept spheres" "$TMP/still.ppm.log"; then
+if grep -q "rays on hardware swept spheres" "$TMP/still.ppm.log"; then
   near mixed still.usda --time 2.5 --mode shaded
   near only only.usda --time 2.5 --mode shaded
   near shutter blur.usda --time 1 --pt-motion-segments 2 --mode shaded
+  near lights lit.usda --time 2.5 --mode shaded
+  near lights-only litonly.usda --time 2.5 --mode shaded
+  near occlusion still.usda --time 2.5 --mode ao  # rays that need the curves' own tree
+  near glass glass.usda --time 2.5 --mode shaded
 else
   echo "swept spheres: not on this GPU, skipped"
 fi

@@ -54,6 +54,7 @@ struct CudaMovingCurves::Impl {
   void* staging{nullptr};
   size_t bytes{0};
   bool ready{false};
+  bool built{false};  // the tree is that of the pose
 
   bool compile(int arch, std::string* err) {
     if (module) return true;
@@ -108,7 +109,7 @@ struct CudaMovingCurves::Impl {
     staging = nullptr;
     build = lrt_cv_build{};
     bytes = 0;
-    ready = false;
+    ready = built = false;
   }
 };
 
@@ -144,23 +145,26 @@ bool CudaMovingCurves::create(const MovingCurveLayout& layout, int compileArch, 
 
 float* CudaMovingCurves::staging() const { return static_cast<float*>(impl_->staging); }
 
-bool CudaMovingCurves::rebuild(std::string* err) {
-  if (buildTree(err)) return true;
-  if (impl_->stream) cuStreamSynchronize(impl_->stream);  // the upload still reads staging()
-  return false;
+bool CudaMovingCurves::pose(std::string* err) {
+  Impl& m = *impl_;
+  m.built = false;
+  if (!m.ready) {
+    if (err) *err = "CUDA moving curves: no scene";
+    return false;
+  }
+  return Check(cuMemcpyHtoDAsync(Dev(m.build.v.pts), m.staging, size_t(m.build.v.npts) * 16, m.stream),
+               "point upload", err) &&
+         Check(cuStreamSynchronize(m.stream), "point upload", err);
 }
 
-// A tree that is built has been waited for.
-bool CudaMovingCurves::buildTree(std::string* err) {
+bool CudaMovingCurves::tree(std::string* err) {
   Impl& m = *impl_;
+  if (m.ready && m.built) return true;
   if (!m.ready) {
     if (err) *err = "CUDA moving curves: no scene";
     return false;
   }
   Launcher launch{m.kernels, m.stream};
-  if (!Check(cuMemcpyHtoDAsync(Dev(m.build.v.pts), m.staging, size_t(m.build.v.npts) * 16, m.stream),
-             "point upload", err))
-    return false;
   const int sorted = lrt_cv_launch_sort(m.build, launch);
   if (sorted < 0) return Check(launch.result, "sort", err);
   for (const bool byArea : {true, false}) {
@@ -170,7 +174,7 @@ bool CudaMovingCurves::buildTree(std::string* err) {
     if (!Check(cuStreamSynchronize(m.stream), "build", err) ||
         !Check(cuMemcpyDtoH(&got, Dev(m.build.counts), sizeof(got)), "readback", err))
       return false;
-    if (lrt_cv_tree_ok(m.build, got)) return true;
+    if (lrt_cv_tree_ok(m.build, got)) return m.built = true;
   }
   if (err) *err = "CUDA moving curves: the tree does not fit";
   m.ready = false;

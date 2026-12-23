@@ -92,7 +92,7 @@ struct Buffer {
   CUdeviceptr cuda{0};
 };
 
-struct Push { uint32_t w, h; int32_t triOffset, inst; };
+struct Push { uint32_t w, h; int32_t triOffset, inst; uint32_t shadows; };
 
 }  // namespace
 
@@ -118,6 +118,7 @@ struct CudaSweptSpheres::Impl {
 
   uint32_t points{0}, segments{0};
   Push push{};
+  uint32_t lights{0};
   Buffer pts, first, instances, rays, hits, blasMemory, tlasMemory, scratch;
   VkAccelerationStructureKHR blas{VK_NULL_HANDLE}, tlas{VK_NULL_HANDLE};
   VkDeviceAddress blasAddress{0};
@@ -559,13 +560,15 @@ bool CudaSweptSpheres::pose(uint64_t devicePoints, const float* points, std::str
   return m.ready;
 }
 
-bool CudaSweptSpheres::frame(int w, int h, uint64_t* rays, uint64_t* hits, std::string* err) {
+bool CudaSweptSpheres::frame(int w, int h, int lights, uint64_t* rays, uint64_t* hits, std::string* err) {
   Impl& m = *impl_;
   const VkDeviceSize pixels = VkDeviceSize(w) * VkDeviceSize(h);
-  if (m.ready && m.rays.size < pixels * 32) {
+  const VkDeviceSize rayBytes = pixels * 32 * VkDeviceSize(std::max(lights, 1));
+  const VkDeviceSize hitBytes = pixels * (20 + 4 * VkDeviceSize(lights));
+  if (m.ready && (m.rays.size < rayBytes || m.hits.size < hitBytes)) {
     m.bound = false;
-    m.ready = m.make(&m.rays, pixels * 32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true) &&
-              m.make(&m.hits, pixels * 20, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
+    m.ready = m.make(&m.rays, rayBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true) &&
+              m.make(&m.hits, hitBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
   }
   if (!m.ready) {
     if (err) *err = m.error;
@@ -574,19 +577,21 @@ bool CudaSweptSpheres::frame(int w, int h, uint64_t* rays, uint64_t* hits, std::
   if (!m.bound) m.bind();
   m.push.w = static_cast<uint32_t>(w);
   m.push.h = static_cast<uint32_t>(h);
+  m.lights = static_cast<uint32_t>(lights);
   *rays = static_cast<uint64_t>(m.rays.cuda);
   *hits = static_cast<uint64_t>(m.hits.cuda);
   return true;
 }
 
-bool CudaSweptSpheres::trace(std::string* err) {
+bool CudaSweptSpheres::trace(bool shadows, std::string* err) {
   Impl& m = *impl_;
+  m.push.shadows = shadows ? 1u : 0u;
   bool ok = m.ready && m.begin();
   if (ok) {
     m.vkCmdBindPipeline(m.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m.pipeline);
     m.vkCmdBindDescriptorSets(m.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m.layout, 0, 1, &m.set, 0, nullptr);
     m.vkCmdPushConstants(m.cmd, m.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(m.push), &m.push);
-    m.vkCmdDispatch(m.cmd, (m.push.w + 7) / 8, (m.push.h + 7) / 8, 1);
+    m.vkCmdDispatch(m.cmd, (m.push.w + 7) / 8, (m.push.h + 7) / 8, shadows ? m.lights : 1u);
     ok = m.submit();
   }
   m.ready = ok;
@@ -616,8 +621,8 @@ bool CudaSweptSpheres::create(const MovingCurveLayout&, int, int, int, std::stri
   return false;
 }
 bool CudaSweptSpheres::pose(uint64_t, const float*, std::string*) { return false; }
-bool CudaSweptSpheres::frame(int, int, uint64_t*, uint64_t*, std::string*) { return false; }
-bool CudaSweptSpheres::trace(std::string*) { return false; }
+bool CudaSweptSpheres::frame(int, int, int, uint64_t*, uint64_t*, std::string*) { return false; }
+bool CudaSweptSpheres::trace(bool, std::string*) { return false; }
 bool CudaSweptSpheres::active() const { return false; }
 size_t CudaSweptSpheres::deviceBytes() const { return 0; }
 void CudaSweptSpheres::destroy() {}

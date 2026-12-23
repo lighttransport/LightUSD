@@ -162,13 +162,16 @@ class CudaRayTracer {
   // The camera rays of --moving-curves previews: CUmodules and CUfunctions of
   // primary_curves, primary_rest and, for hardware swept spheres in place of the
   // first, primary_rays. The first null: trace() traces them.
-  void* primaryModules_[3] = {nullptr, nullptr, nullptr};
-  void* primaryKernels_[3] = {nullptr, nullptr, nullptr};
+  void* primaryModules_[4] = {nullptr, nullptr, nullptr, nullptr};
+  void* primaryKernels_[4] = {nullptr, nullptr, nullptr, nullptr};
   uintptr_t dPrimary_{0};  // LuPrimaryHit (20 bytes) per pixel
   size_t primaryCap_{0};
   int primaryCurves_[2] = {-1, -1};  // the curves' patch box and instance
   std::vector<int> primaryMaterials_;  // the curves' materials
-  void loadPrimaryPrograms(bool rest, bool rays);
+  bool primaryRest_{false};            // the scene has other geometry
+  bool sceneTransmits_{false};         // materials that rays pass through
+  int shadowLights_{0};                // lights that cast shadows
+  void loadPrimaryPrograms(bool rest, bool rays, bool shadows);
   void createSweptSpheres(int triOffset);
   void poseSweptSpheres();
   void freePrimaryPrograms();
@@ -176,7 +179,9 @@ class CudaRayTracer {
   void* loadStageProgram(const char* name, const char* stageName, const char* stageDefine,
                          const std::vector<std::string>& defines, bool* cachedOut,
                          const std::string& sourcePrefix);
-  bool preparePrimary(int w, int h, bool use, std::string* err);  // the frame's hit buffer
+  // The frame's hit buffer; lights: whose shadow rays the swept spheres trace;
+  // skip: no ray of the frame may walk the curves' tree.
+  bool preparePrimary(int w, int h, bool use, int lights, bool skip, std::string* err);
   void* pathModule_{nullptr};  // CUmodule (path-tracing stage)
   void* pathKernel_{nullptr};  // CUfunction (trace, path-tracing stage)
   // pt_wf2_* stage programs (kWf2Stages, stages 2-7).

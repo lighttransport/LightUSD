@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Camera rays of lusdview --cuda --moving-curves on the hardware linear swept
+// Camera and shadow rays of lusdview --cuda --moving-curves on the hardware linear swept
 // spheres of NVIDIA RTX 50 GPUs (VK_NV_ray_tracing_linear_swept_spheres).
 // CUDA writes the rays and shades the hits; Vulkan, on the same GPU and memory,
 // traces them. Linux only; elsewhere, or without the extension, create() fails
@@ -26,10 +26,12 @@ class CudaSweptSpheres {
   // Takes the pose: 4 floats per point, on the device and in host memory. Refits
   // the tree, or builds it once the points have drifted apart. Waits for it.
   bool pose(uint64_t devicePoints, const float* points, std::string* err);
-  // Buffers for a frame, as CUDA addresses: rays (8 floats) and hits (20 bytes).
-  bool frame(int w, int h, uint64_t* rays, uint64_t* hits, std::string* err);
-  // Traces the frame's rays. The caller has waited for the kernel that wrote them.
-  bool trace(std::string* err);
+  // Buffers for a frame, as CUDA addresses: rays (8 floats) and hits (20 bytes,
+  // then 4 per light and pixel). lights: those that cast shadows.
+  bool frame(int w, int h, int lights, uint64_t* rays, uint64_t* hits, std::string* err);
+  // Traces the frame's camera rays, or the shadow rays of all its lights. The
+  // caller has waited for the kernel that wrote them.
+  bool trace(bool shadows, std::string* err);
 
   bool active() const;       // a pose is ready to be traced
   size_t deviceBytes() const;

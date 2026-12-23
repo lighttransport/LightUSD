@@ -1375,11 +1375,31 @@ __device__ const unsigned* luCvSegs;  // segment -> its first point
 // The primary programs (LU_STAGE_PRIMARY) leave each pixel's camera ray hit
 // here, and trace() of the preview program shades it. Null: trace() traces it.
 struct LuPrimaryHit { float t,bu,bv; int tri,inst; };
-__device__ LuPrimaryHit* luPrimary;
-__device__ int luPrimaryCurves[2];  // the curves' patch box and instance
-struct LuPrimaryRay { float o[3],tmin,d[3],pad; };  // in the curves' space
-__device__ LuPrimaryRay* luPrimaryRays;
 __device__ inline float3 luF3(F3 v){ return make_float3(v.x,v.y,v.z); }
+__device__ LuPrimaryHit* luPrimary;
+// Swept spheres leave 1<<31 | segment in bu, and a t that is not exact.
+__device__ __noinline__ LuPrimaryHit luPrimaryLoad(size_t at, const Inst* insts, F3 o, F3 d){
+  LuPrimaryHit h=luPrimary[at];
+  const unsigned solve=__float_as_uint(h.bu);
+  if (h.tri>=0 && (solve>>31)) {
+    h.bu=0.f;
+    const F3 oo=xfPt(insts[h.inst].w2o,o), od=xfDir(insts[h.inst].w2o,d);
+    float t,u;
+    if (cv_segment(luCv,luCvSegs[solve&0x7fffffffu],luF3(oo),luF3(od),1.f/dot3(od,od),0.5f*h.t,1e30f,&t,&u)) {
+      h.t=t; h.bv=u;
+    }
+  }
+  return h;
+}
+__device__ int luPrimaryCurves[2];  // the curves' patch box and instance
+struct LuPrimaryRay { float o[3],tmin,d[3],tmax; };  // in the curves' space
+__device__ LuPrimaryRay* luPrimaryRays;
+// Shadow rays on swept spheres: one ray per pixel and light that casts shadows,
+// light after light, written by shadow_rays (LU_STAGE_SHADOW). trace() reads
+// here whether the curves block them (null: it traces them itself).
+__device__ const unsigned* luShadowHits;
+__device__ int luShadowRest;  // there is other geometry to test
+__device__ int luSkipCurves;  // the tree is not up to date: no ray may walk it
 __device__ inline float luMovingTmin(const unsigned* W, F3 o, F3 d){
   const float mag=fmaxf(luSubdF(W,12),fmaxf(fabsf(o.x),fmaxf(fabsf(o.y),fabsf(o.z))));
   return lrt_ribbon_tmin(mag,sqrtf(dot3(d,d)));
@@ -1415,6 +1435,7 @@ __device__ __noinline__ float luSubdBoxHit(int box, F3 o, F3 d, float tmax, bool
   if (W[19]==3u) return -1.f;  // primary_curves traced them
 #elif defined(LU_MOVING_CURVES)
   if (W[19]==3u){
+    if (luSkipCurves) return -1.f;
     int seg;
     const float t=luMovingHit(W,o,d,tmax,anyHit,&seg,bv);
     if (!(t>0.f)) return -1.f;
@@ -4750,6 +4771,9 @@ __device__ __forceinline__ unsigned luPathSeed(int px,int py,int sampleIdx,int p
     LU_DEV const GeomPropDesc* geomProps, \
     LU_DEV const float* geomPropValues, \
     int geomPropCount
+__device__ inline bool luCastsShadow(LU_DEV const float* lp){
+  return (int)(lp[0]+0.5f)!=6 && (((int)(lp[1]+0.5f))&2)!=0;
+}
 // The camera rays of the preview with moving curves, as two programs of one
 // kernel each. The first (LU_STAGE_PRIMARY=1) holds nothing but the walk of the
 // curves' tree: few registers, so many threads wait on it at once. In a
@@ -4785,7 +4809,7 @@ extern "C" __global__ void primary_rest(LU_TRACE_KPARAMS){
   const int inst=luPrimaryCurves[1];
   const F3 oo=xfPt(insts[inst].w2o,o), od=xfDir(insts[inst].w2o,d);
   const float tmin=luMovingTmin(luSubdWords+luSubdBoxes[(size_t)luPrimaryCurves[0]*4u],oo,od);
-  luPrimaryRays[(size_t)py*W+px]=LuPrimaryRay{{oo.x,oo.y,oo.z},tmin,{od.x,od.y,od.z},0.f};
+  luPrimaryRays[(size_t)py*W+px]=LuPrimaryRay{{oo.x,oo.y,oo.z},tmin,{od.x,od.y,od.z},1e30f};
 #else
   LuPrimaryHit h;
   const float t=traverseCutout( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)o,d,luPrimary[(size_t)py*W+px].t,&h.tri,&h.bu,&h.bv,
@@ -4799,14 +4823,22 @@ extern "C" __global__ void primary_rest(LU_TRACE_KPARAMS){
 // A pt_wf2_* program (LU_WF2_ONLY) holds its one kernel: trace() is an
 // unused device function there, so the compiler drops it with its callees.
 // The same holds for the primary programs (LU_STAGE_PRIMARY).
+// LU_STAGE_SHADOW is trace() up to its shadow rays, which it writes: what does
+// not lead to a ray is dead code there.
 #if defined(LU_WF2_ONLY) || defined(LU_STAGE_PRIMARY)
 static __device__ __noinline__ void luWf2UnusedTrace(LU_TRACE_KPARAMS){
+#elif defined(LU_STAGE_SHADOW)
+extern "C" __global__ void shadow_rays(LU_TRACE_KPARAMS){
 #else
 extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
 #endif
   int px=blockIdx.x*blockDim.x+threadIdx.x;
   int py=blockIdx.y*blockDim.y+threadIdx.y;
   if (px>=W||py>=H) return;
+#if defined(LU_STAGE_SHADOW)
+  for (int li=0,slot=0; li<numLights; ++li)
+    if (luCastsShadow(&lightParams[li*80])) luPrimaryRays[(size_t)(slot++)*W*H+py*W+px].tmax=-1.f;
+#endif
   float gsTime=luSplatTime(&cam,px,py,W,sampleIdx,pointCount,pointChunkCount);
   // Sub-pixel jitter for supersampled AA rides the spare sceneMin.w/sceneExtent.w
   // lanes (0 for the 1-spp / center-sample case, so unchanged then).
@@ -4879,7 +4911,7 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
   float t=1e30f;
 #if defined(LU_MOVING_CURVES)
   if (luPrimary) {
-    const LuPrimaryHit h=luPrimary[(size_t)py*W+px];
+    const LuPrimaryHit h=luPrimaryLoad((size_t)py*W+px,insts,o,d);
     t=h.t; bu=h.bu; bv=h.bv; ht=h.tri; hitInst=h.inst;
   } else
 #endif
@@ -4921,7 +4953,12 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
     pointHit = -1;
     pointWeight = 0.f;
   }
+#if defined(LU_STAGE_SHADOW)
+  if (ht<0) return;
+  const int rmodePre=0;
+#else
   int rmodePre=(int)(cam.clear[3]+0.5f);
+#endif
   // Dome env background on miss (shaded mode only): sample the dome's latlong
   // envmap scaled by its effectiveColor. Packed light record: [0]=type,
   // [1]=flags (bit 4 = envmap mapped), [2]=texture id, [16..18]=effectiveColor.
@@ -5434,10 +5471,17 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
     bool hadDirect=false;
     nv=fmaxf(dot3(Ns,V),1e-4f);
     float directionalRoughness=roughness;
+#if defined(LU_MOVING_CURVES)
+    int shadowSlots=0;
+#endif
     for (int li=0; lightParams && li<numLights; ++li) {
       LU_DEV const float* lp=&lightParams[li*80];
       int lt=(int)(lp[0]+0.5f);
       if (lt==6) continue;
+#if defined(LU_MOVING_CURVES)
+      const int shadowSlot=shadowSlots;
+      if (luCastsShadow(lp)) ++shadowSlots;
+#endif
       hadDirect=true;
       int lflags=(int)(lp[1]+0.5f);
       bool directLinked=li<32 ? ((insts[hitInst].directLightMask&(1u<<li))!=0)
@@ -5484,12 +5528,30 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
       if ((lflags&2)!=0) {
         int sht,shi; float sbu,sbv;
         F3 so=add(hit,scale(Ns,1e-3f));
+#if defined(LU_STAGE_SHADOW)
+        const Inst* C=&insts[luPrimaryCurves[1]];
+        if (li<32 ? (C->shadowLightMask&(1u<<li))!=0 : (lflags&(1<<6))!=0) {
+          const F3 oo=xfPt(C->w2o,so), od=xfDir(C->w2o,Ll);
+          luPrimaryRays[(size_t)shadowSlot*W*H+py*W+px]=LuPrimaryRay{{oo.x,oo.y,oo.z},
+              luMovingTmin(luSubdWords+luSubdBoxes[(size_t)luPrimaryCurves[0]*4u],oo,od),
+              {od.x,od.y,od.z},maxT-2e-3f};
+        }
+        continue;
+#endif
+#if defined(LU_MOVING_CURVES)
+        const bool curveShadow=luShadowHits && luShadowHits[(size_t)shadowSlot*W*H+py*W+px]!=0u;
+        if (curveShadow || (luShadowHits && !luShadowRest)) { sht=-1; shadow=curveShadow?0.f:1.f; }
+        else {
+#endif
         float st=traverseCutout( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)so,Ll,
                     fmaxf(maxT-2e-3f,1e-3f),&sht,&sbu,&sbv,&shi LU_SAL(cols) LU_SAL(mats)
                     LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph) LU_SAL(numMats) LU_SAL(matTex) LU_SAL(matTexParam)
                     LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1),li,
                     (lflags&(1<<6))!=0);
         if (sht>=0 && st<maxT-2e-3f) shadow=0.f;
+#if defined(LU_MOVING_CURVES)
+        }
+#endif
         if (shadow>0.f && cyclesSplats)
           shadow*=gsShadowK(pointCenters,(LU_DEV const unsigned*)pointRadii,pointOrder,
                             pointChunkCount,so,Ll,fmaxf(maxT-2e-3f,1e-3f),
@@ -5542,6 +5604,9 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
                    (lt==7?geometryArea:1.f));
       direct3=add(direct3,mk(brdf.x*rad.x,brdf.y*rad.y,brdf.z*rad.z));
     }
+#if defined(LU_STAGE_SHADOW)
+    return;
+#endif
     if (!hadDirect) {
       F3 Ll=norm3(mk(cam.lightDir[0],cam.lightDir[1],cam.lightDir[2]));
       float nl=fmaxf(dot3(Ns,Ll),0.f); F3 Hh=norm3(add(Ll,V));

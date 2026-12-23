@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // lusdview --moving-curves on CUDA: the points of all moving carriers on the
-// device, and a tree over them that is built there for every pose.
+// device, and a tree over them that is built there for a pose once rays need it.
 #pragma once
 
 #include <cstddef>
@@ -23,8 +23,11 @@ class CudaMovingCurves {
   // Page-locked memory for a pose, layout.pointCount * 4 floats: the device
   // copies straight from it. Null before create().
   float* staging() const;
-  // Builds the tree of the pose in staging(). Waits for it.
-  bool rebuild(std::string* err);
+  // Uploads the pose in staging(). Waits for it.
+  bool pose(std::string* err);
+  // Builds the pose's tree unless it is there. Waits for it. Shading needs only
+  // the points; rays need the tree.
+  bool tree(std::string* err);
   void destroy();         // the scene's buffers
   void releaseProgram();  // before the context goes away
 
@@ -41,7 +44,6 @@ class CudaMovingCurves {
   static constexpr int kHeaders = 2;
 
  private:
-  bool buildTree(std::string* err);
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
