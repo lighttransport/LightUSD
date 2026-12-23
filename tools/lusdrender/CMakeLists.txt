@@ -517,6 +517,38 @@ if(LIGHTUSD_BUILD_TESTS)
   set_target_properties(test_lightrt_ribbon_kernel PROPERTIES C_STANDARD 11)
   add_test(NAME lightrt-ribbon-kernel COMMAND test_lightrt_ribbon_kernel)
   set_tests_properties(lightrt-ribbon-kernel PROPERTIES TIMEOUT 120 LABELS "lightrt")
+  # Its GLSL port: the same constants, and the same results on a Vulkan device.
+  # With a glslang the current source is run, else the checked-in SPIR-V.
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME lightrt-ribbon-glsl-constants
+      COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/src/external/lightrt/check_ribbon_glsl.py
+              ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_ribbon_kernel.h
+              ${PROJECT_SOURCE_DIR}/src/external/lightrt/vk/shaders/ribbon_kernel.glsl)
+    set_tests_properties(lightrt-ribbon-glsl-constants PROPERTIES LABELS "lightrt;ribbon;cpu")
+  endif()
+  if(TARGET lightrt_c_vk AND NOT WIN32)
+    set(_lrt_dir ${PROJECT_SOURCE_DIR}/src/external/lightrt)
+    add_executable(test_lightrt_ribbon_vk ${_lrt_dir}/test_ribbon_vk.c ${_lrt_dir}/lightrt_vkew.c)
+    target_include_directories(test_lightrt_ribbon_vk PRIVATE ${_lrt_dir})
+    set_property(SOURCE ${_lrt_dir}/test_ribbon_vk.c
+                 APPEND PROPERTY COMPILE_OPTIONS ${vkew_force_include})
+    set_target_properties(test_lightrt_ribbon_vk PROPERTIES C_STANDARD 11)
+    target_link_libraries(test_lightrt_ribbon_vk PRIVATE lightrt_c ${CMAKE_DL_LIBS} m)
+    find_program(LIGHTUSD_GLSLANG_VALIDATOR glslangValidator)
+    set(_ribbon_spv)
+    if(LIGHTUSD_GLSLANG_VALIDATOR)
+      set(_ribbon_spv ${CMAKE_CURRENT_BINARY_DIR}/ribbon_vk_test.spv)
+      add_custom_command(TARGET test_lightrt_ribbon_vk POST_BUILD
+        COMMAND ${LIGHTUSD_GLSLANG_VALIDATOR} -V --target-env vulkan1.2 -I${_lrt_dir}
+                -o ${_ribbon_spv} ${_lrt_dir}/ribbon_vk_test.comp)
+      set_property(TARGET test_lightrt_ribbon_vk APPEND PROPERTY LINK_DEPENDS
+        ${_lrt_dir}/vk/shaders/ribbon_kernel.glsl ${_lrt_dir}/ribbon_vk_test.comp)
+    endif()
+    add_test(NAME lightrt-ribbon-vk COMMAND test_lightrt_ribbon_vk ${_ribbon_spv})
+    set_tests_properties(lightrt-ribbon-vk PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120
+                         LABELS "lightrt;ribbon;vulkan;gpu")
+  endif()
   add_test(NAME lightrt-ribbon COMMAND test_lightrt_ribbon)
   set_tests_properties(lightrt-ribbon PROPERTIES TIMEOUT 300
                        LABELS "lightrt;ribbon;cpu")
@@ -1370,6 +1402,7 @@ if(LIGHTUSD_BUILD_TESTS)
         opacity-texture-alpha
         payload-mask
         ribbon-curves
+        curve-primvar-counts
         purpose-filtering
         purpose-visibility
         shaped-area-lights

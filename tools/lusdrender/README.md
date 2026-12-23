@@ -386,7 +386,9 @@ integrator checks every chunk, and Vulkan tessellates each chunk independently
 when it needs its triangle upload fallback.
 HermiteCurves use their authored `tangents` for cubic tessellation in both the
 direct scene and instanced curve-BLAS paths; `-hermiteSegments N` selects
-the samples per span (default 8, capped at 1024). Invalid or missing tangents
+the samples per span (default 8, capped at 1024). Cubic BasisCurves are refined
+the same way in the direct, instanced and GPU paths; lower it when instanced hair
+needs too much memory. Invalid or missing tangents
 fall back to the authored control polygon with a diagnostic warning.
 The round-curve triangle fallback is shared by Vulkan, HIP/ROCm, and D3D11 and
 is paged through the LightRT tessellator in the same bounded triangle chunks;
@@ -683,7 +685,7 @@ All counts below must be positive when provided; omitted flags retain defaults.
 | `-curveChunk N` | 262144 direct segments or 1048576 prototype segments |
 | `-gaussianChunk N` | 262144 splats per chunk |
 | `-gaussianMax N` | No diagnostic splat cap unless supplied |
-| `-hermiteSegments N` | 8, range 1..1024 |
+| `-hermiteSegments N` | 8, range 1..1024; Hermite and cubic curves |
 | `-instChunkTris N` | 8388608 triangles per prototype BLAS |
 | `-instBatchTris N` | 16000000 triangles per instanced build batch |
 | `-instBudget N` | 16000000 instances, or 64000000 for streaming |

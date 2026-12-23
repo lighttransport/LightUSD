@@ -4,7 +4,8 @@
 // tinysubdiv: feature-adaptive bicubic patch table (BuildPatchTable).
 //
 // Driver. Level 0 is the whole base mesh: faces whose four corners are
-// regular are emitted as exact B-spline patches. The remaining (irregular,
+// regular are emitted as exact B-spline patches; an infinitely sharp crease
+// counts as a boundary for the faces on either side. The remaining (irregular,
 // non-hole) base faces are processed in blocks. A block is refined one level
 // at a time on a submesh holding only the still-irregular ("active") faces and
 // a 2-ring halo of the current level: the children of an active face and
@@ -219,36 +220,80 @@ Result Extract(const Level &in, const std::vector<uint8_t> &keep, Level *out,
 
 // ---- classification --------------------------------------------------------
 
-enum class VKind : uint8_t { Irregular, Smooth, Boundary, Corner };
+// Nothing crosses an infinitely sharp crease: points on it only depend on the
+// crease, points beside it only on their own side. Each side is therefore a
+// boundary (LightRT formal/LightRT/Tsd/Regular.lean), and "hard" edges are the
+// mesh boundary and these creases alike.
+bool IsHardEdge(const Level &L, uint32_t e) {
+  return L.topo.IsBoundaryEdge(e) || (!L.es.empty() && IsInfinitelySharp(L.es[e]));
+}
 
-VKind ClassifyVertex(const Level &L, uint32_t v) {
+// Face across edge m of face f, or kInvalidIndex at a hard edge.
+uint32_t NeighborAcross(const Level &L, uint32_t f, uint32_t m) {
   const Topology &t = L.topo;
-  const uint32_t nf = t.vert_face_offsets[v + 1] - t.vert_face_offsets[v];
-  const uint32_t ne = t.vert_edge_offsets[v + 1] - t.vert_edge_offsets[v];
-  for (uint32_t i = t.vert_face_offsets[v]; i < t.vert_face_offsets[v + 1]; i++) {
-    const uint32_t f = t.vert_faces[i];
-    if (t.face_offsets[f + 1] - t.face_offsets[f] != 4) {
-      return VKind::Irregular;
-    }
+  const uint32_t e = t.face_edges[t.face_offsets[f] + m];
+  if (IsHardEdge(L, e)) {
+    return kInvalidIndex;
   }
+  const uint32_t of = t.edge_faces[2 * e];
+  return of == f ? t.edge_faces[2 * e + 1] : of;
+}
+
+// Whether the surface of quad f near its corner m is that of a regular grid,
+// given which of the two edges of f at that corner are hard.
+bool IsRegularCorner(const Level &L, uint32_t f, uint32_t m, bool in_hard, bool out_hard) {
+  const Topology &t = L.topo;
+  const uint32_t v = L.fvi[t.face_offsets[f] + m];
   const float vs = L.vs.empty() ? 0.0f : L.vs[v];
-  // interior edges must be smooth; boundary edges are infinitely sharp
+  uint32_t sharp = 0, hard = 0;
   for (uint32_t i = t.vert_edge_offsets[v]; i < t.vert_edge_offsets[v + 1]; i++) {
     const uint32_t e = t.vert_edges[i];
-    if (!t.IsBoundaryEdge(e) && IsSharp(L.es[e])) {
-      return VKind::Irregular;
+    if (IsHardEdge(L, e)) {
+      hard++;
+      sharp++;
+    } else if (!L.es.empty() && IsSharp(L.es[e])) {
+      sharp++;
     }
   }
-  if (!t.vert_is_boundary[v]) {
-    return (nf == 4 && ne == 4 && !IsSharp(vs)) ? VKind::Smooth : VKind::Irregular;
+  auto is_quad = [&](uint32_t g) { return t.face_offsets[g + 1] - t.face_offsets[g] == 4; };
+  if (in_hard && out_hard) {
+    // f alone between two hard edges: v must stay put at every level
+    return IsInfinitelySharp(vs) || hard >= 3;
   }
-  if (nf == 2 && ne == 3 && !IsSharp(vs)) {
-    return VKind::Boundary;
+  if (IsSharp(vs)) {
+    return false;
   }
-  if (nf == 1 && ne == 2 && IsInfinitelySharp(vs)) {
-    return VKind::Corner;
+  if (in_hard || out_hard) {
+    // crease rule at v, and one more quad up to the other hard edge
+    if (sharp != 2 || hard != 2) {
+      return false;
+    }
+    const uint32_t em = out_hard ? ((m + 3) & 3) : m;  // the edge of f that is not hard
+    const uint32_t e = t.face_edges[t.face_offsets[f] + em];
+    const uint32_t g = NeighborAcross(L, f, em);
+    if (g == kInvalidIndex || !is_quad(g)) {
+      return false;
+    }
+    const uint32_t gb = t.face_offsets[g];
+    for (uint32_t k = 0; k < 4; k++) {
+      if (L.fvi[gb + k] == v) {
+        const uint32_t a = t.face_edges[gb + k], b = t.face_edges[gb + ((k + 3) & 3)];
+        return IsHardEdge(L, a == e ? b : a);
+      }
+    }
+    return false;
   }
-  return VKind::Irregular;
+  // smooth vertex of valence 4 among quads
+  if (sharp != 0 || t.vert_edge_offsets[v + 1] - t.vert_edge_offsets[v] != 4 ||
+      t.vert_face_offsets[v + 1] - t.vert_face_offsets[v] != 4) {
+    return false;
+  }
+  for (uint32_t i = t.vert_face_offsets[v]; i < t.vert_face_offsets[v + 1]; i++) {
+    if (!is_quad(t.vert_faces[i])) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // Returns the patch type of face f, or false when irregular.
@@ -258,38 +303,30 @@ bool ClassifyFace(const Level &L, uint32_t f, PatchType *type) {
   if (t.face_offsets[f + 1] - b != 4) {
     return false;
   }
-  bool be[4];
-  int nbe = 0;
+  bool he[4];
+  int nhe = 0;
   for (int m = 0; m < 4; m++) {
-    be[m] = t.IsBoundaryEdge(t.face_edges[b + m]);
-    nbe += be[m] ? 1 : 0;
+    he[m] = IsHardEdge(L, t.face_edges[b + m]);
+    nhe += he[m] ? 1 : 0;
   }
-  for (int m = 0; m < 4; m++) {
-    const VKind k = ClassifyVertex(L, L.fvi[b + m]);
-    const bool in_edge = be[(m + 3) & 3];  // edge m-1 ends at corner m
-    const bool out_edge = be[m];           // edge m starts at corner m
-    VKind want = VKind::Smooth;
-    if (in_edge && out_edge) {
-      want = VKind::Corner;
-    } else if (in_edge || out_edge) {
-      want = VKind::Boundary;
-    }
-    if (k != want) {
+  for (uint32_t m = 0; m < 4; m++) {
+    // edge m-1 ends at corner m, edge m starts there
+    if (!IsRegularCorner(L, f, m, he[(m + 3) & 3], he[m])) {
       return false;
     }
   }
-  *type = nbe == 0 ? PatchType::Regular
-                   : (nbe == 1 ? PatchType::Boundary : PatchType::Corner);
+  *type = nhe == 0 ? PatchType::Regular
+                   : (nhe == 1 ? PatchType::Boundary : PatchType::Corner);
   return true;
 }
 
 // Other face across the edge x->y of the current face; returns its four
 // vertices starting at y ([y, x, x2, x3]: x2 adjacent to x, x3 to y), or
-// false at a boundary.
+// false at a hard edge.
 bool Across(const Level &L, uint32_t x, uint32_t y, uint32_t cur, uint32_t q[4]) {
   const Topology &t = L.topo;
   const uint32_t e = FindEdge(t, x, y);
-  if (e == kInvalidIndex) {
+  if (e == kInvalidIndex || IsHardEdge(L, e)) {
     return false;
   }
   uint32_t of = t.edge_faces[2 * e];
@@ -315,19 +352,8 @@ bool Across(const Level &L, uint32_t x, uint32_t y, uint32_t cur, uint32_t q[4])
   return false;
 }
 
-// Face across the edge (x, y) of face f (any orientation), or kInvalidIndex.
-uint32_t NeighborAcross(const Level &L, uint32_t f, uint32_t m) {
-  const Topology &t = L.topo;
-  const uint32_t e = t.face_edges[t.face_offsets[f] + m];
-  uint32_t of = t.edge_faces[2 * e];
-  if (of == f) {
-    of = t.edge_faces[2 * e + 1];
-  }
-  return of;
-}
-
 // 4x4 control grid of a regular face (point (i,j) at G[(4j+i)*3]), phantom
-// rows/columns mirrored across boundary edges.
+// rows/columns mirrored across hard edges.
 void GatherGrid(const Level &L, uint32_t f, float *G) {
   const uint32_t b = L.topo.face_offsets[f];
   const uint32_t c[4] = {L.fvi[b], L.fvi[b + 1], L.fvi[b + 2], L.fvi[b + 3]};
@@ -391,7 +417,7 @@ void GatherGrid(const Level &L, uint32_t f, float *G) {
   const Topology &t = L.topo;
   bool be[4];
   for (int m = 0; m < 4; m++) {
-    be[m] = t.IsBoundaryEdge(t.face_edges[b + uint32_t(m)]);
+    be[m] = IsHardEdge(L, t.face_edges[b + uint32_t(m)]);
   }
   if (!have[0]) {
     if (be[0]) mirror(0, 4, 8); else mirror(0, 1, 2);

@@ -250,6 +250,11 @@ Vec3 EvalNurbsPatchPoint(const std::vector<lusdr::value::point3f> &points,
 // Fixed base color for unmaterialed curve geometry (the `core` path doesn't
 // resolve curve displayColor yet). One value for every hair segment.
 
+// Width of a point: one value is a constant width, a missing one 0.01.
+static float WidthAt(const std::vector<float> &widths, size_t i) {
+  return i < widths.size() ? widths[i] : widths.size() == 1 ? widths[0] : 0.01f;
+}
+
 void AppendLinearCurveStrands(const std::vector<lusdr::value::point3f> &points,
                               const std::vector<int> &counts,
                               const std::vector<float> &widths,
@@ -272,7 +277,7 @@ void AppendLinearCurveStrands(const std::vector<lusdr::value::point3f> &points,
       const size_t idx = cursor + size_t(i);
       Vec3 p = TransformPoint(world, FromPoint3(points[idx]));
       const float radius =
-          0.5f * ((idx < widths.size()) ? widths[idx] : 0.01f);
+          0.5f * WidthAt(widths, idx);
       curve_points->insert(curve_points->end(), {p.x, p.y, p.z});
       curve_radii->push_back(std::max(1.0e-5f, radius * ApproxScale(world)));
       Expand(bounds, p);
@@ -322,7 +327,7 @@ void AppendLinearCurveStrands(const float *points, size_t point_count,
       Vec3 p = TransformPoint(
           world, Vec3{points[idx * 3 + 0], points[idx * 3 + 1],
                       points[idx * 3 + 2]});
-      float radius = 0.5f * ((idx < widths.size()) ? widths[idx] : 0.01f);
+      float radius = 0.5f * WidthAt(widths, idx);
       curve_points->insert(curve_points->end(), {p.x, p.y, p.z});
       curve_radii->push_back(std::max(1.0e-5f, radius * ApproxScale(world)));
       Expand(bounds, p);
@@ -371,7 +376,7 @@ void AppendHermiteCurveStrands(const float *points, const float *tangents,
   const unsigned samples = std::max(1u, tessellation_segments);
   size_t cursor = 0;
   auto width_at = [&](size_t index) {
-    return index < widths.size() ? widths[index] : 0.01f;
+    return WidthAt(widths, index);
   };
   auto append_sample = [&](const float p[3], float width) {
     const Vec3 world_p = TransformPoint(world, Vec3{p[0], p[1], p[2]});
