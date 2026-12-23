@@ -6118,10 +6118,13 @@ static void PrintCurveMemoryAdvice(const Options &opt, const std::string &why) {
 // stored segment or cubic span), so a scene over the cap stops here and not in
 // the kernel. Hold the result while the scene is built: scenes built at the same
 // time share the memory that is left.
-static BuildGate g_curve_build_gate;
+static BuildGate &CurveBuildGate() {
+  static BuildGate *const gate = new BuildGate;  // never destroyed: no exit-time order
+  return *gate;
+}
 static BuildGate::Slot ReserveCurveBuild(const Options &opt, size_t prims) {
   std::string why;
-  BuildGate::Slot slot = g_curve_build_gate.Enter(
+  BuildGate::Slot slot = CurveBuildGate().Enter(
       prims * kCurveBuildBytesPerSegment,
       [&](size_t bytes) { return !MemBudget::Get().WouldExceed(bytes, &why); });
   if (!slot) PrintCurveMemoryAdvice(opt, why);
