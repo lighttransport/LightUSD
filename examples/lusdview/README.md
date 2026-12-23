@@ -224,6 +224,9 @@ python3 examples/lusdview/render-motion.py \
   with time samples follow the timeline as balls and round tubes, for instance a
   PDB trajectory (`doc/usdpdb.md`). They share one BVH that is rebuilt on the GPU
   for every pose (`moving_curves.hh`, LightRT `lightrt_c_cuda_curves_*.h`).
+  Camera rays of the preview modes run as small programs of their own, with the
+  same image, 1.4 (with a mesh behind) to 3.3 times faster at 1M segments
+  (`LUSDVIEW_CUDA_PRIMARY=0`: off).
   Limits: colours stay those of the load time; curves with `normals` (cartoon
   helices and strands) need a new scene build for each pose, as do poses far
   outside the first one; raster views and the other ray tracers still show the

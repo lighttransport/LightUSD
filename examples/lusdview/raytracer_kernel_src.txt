@@ -1368,6 +1368,11 @@ __device__ __noinline__ F3 luRibbonNormal(LU_DEV const unsigned* W, unsigned seg
 #include "lightrt_c_cuda_curves_trace.h"
 __device__ cv_view luCv;
 __device__ const unsigned* luCvSegs;  // segment -> its first point
+// The primary programs (LU_STAGE_PRIMARY) leave each pixel's camera ray hit
+// here, and trace() of the preview program shades it. Null: trace() traces it.
+struct LuPrimaryHit { float t,bu,bv; int tri,inst; };
+__device__ LuPrimaryHit* luPrimary;
+__device__ int luPrimaryCurves[2];  // the curves' patch box and instance
 __device__ inline float3 luF3(F3 v){ return make_float3(v.x,v.y,v.z); }
 __device__ inline float luMovingTmin(const unsigned* W, F3 o, F3 d){
   const float mag=fmaxf(luSubdF(W,12),fmaxf(fabsf(o.x),fmaxf(fabsf(o.y),fabsf(o.z))));
@@ -1400,7 +1405,9 @@ __device__ __noinline__ float luSubdBoxHit(int box, F3 o, F3 d, float tmax, bool
     *hitTri=(int)(B[3]+pid);
     return t;
   }
-#if defined(LU_MOVING_CURVES)
+#if defined(LU_STAGE_PRIMARY)
+  if (W[19]==3u) return -1.f;  // primary_curves traced them
+#elif defined(LU_MOVING_CURVES)
   if (W[19]==3u){
     int seg;
     const float t=luMovingHit(W,o,d,tmax,anyHit,&seg,bv);
@@ -4721,9 +4728,47 @@ __device__ __forceinline__ unsigned luPathSeed(int px,int py,int sampleIdx,int p
     LU_DEV const GeomPropDesc* geomProps, \
     LU_DEV const float* geomPropValues, \
     int geomPropCount
+// The camera rays of the preview with moving curves, as two programs of one
+// kernel each. The first (LU_STAGE_PRIMARY=1) holds nothing but the walk of the
+// curves' tree: few registers, so many threads wait on it at once. In a
+// program with the general traversal the same walk took 3 times as long. The
+// second, for scenes with other geometry, traces that up to the curve hit.
+// Together the hit of trace(); not for curves whose material cuts holes.
+#if defined(LU_STAGE_PRIMARY)
+#if LU_STAGE_PRIMARY == 1
+extern "C" __global__ void primary_curves(LU_TRACE_KPARAMS){
+#else
+extern "C" __global__ void primary_rest(LU_TRACE_KPARAMS){
+#endif
+  const int px=blockIdx.x*blockDim.x+threadIdx.x, py=blockIdx.y*blockDim.y+threadIdx.y;
+  if (px>=W||py>=H) return;
+  F3 o,d;
+  luCameraRay(&cam,px,py,W,H,cam.sceneMin[3],cam.sceneExtent[3],sampleIdx,&o,&d);
+#if LU_STAGE_PRIMARY == 1
+  LuPrimaryHit h={1e30f,0.f,0.f,-1,-1};
+  const unsigned* B=luSubdBoxes+(size_t)luPrimaryCurves[0]*4u;
+  const int inst=luPrimaryCurves[1];
+  const F3 oo=xfPt(insts[inst].w2o,o), od=xfDir(insts[inst].w2o,d);
+  const cv_view cv=luCv;
+  uint32_t p;
+  if (cv_trace<false>(cv,luF3(oo),luF3(od),luMovingTmin(luSubdWords+B[0],oo,od),h.t,h.bv,p)) {
+    h.tri=(int)(B[3]+cv_prim(cv,p)); h.inst=inst;
+  }
+  luPrimary[(size_t)py*W+px]=h;
+#else
+  LuPrimaryHit h;
+  const float t=traverseCutout( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)o,d,luPrimary[(size_t)py*W+px].t,&h.tri,&h.bu,&h.bv,
+                     &h.inst LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph)
+                     LU_SAL(numMats) LU_SAL(matTex)
+                     LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures) LU_SAL(uvs) LU_SAL(uvs1),-1,false);
+  if (h.tri>=0) { h.t=t; luPrimary[(size_t)py*W+px]=h; }
+#endif
+}
+#endif
 // A pt_wf2_* program (LU_WF2_ONLY) holds its one kernel: trace() is an
 // unused device function there, so the compiler drops it with its callees.
-#if defined(LU_WF2_ONLY)
+// The same holds for the primary programs (LU_STAGE_PRIMARY).
+#if defined(LU_WF2_ONLY) || defined(LU_STAGE_PRIMARY)
 static __device__ __noinline__ void luWf2UnusedTrace(LU_TRACE_KPARAMS){
 #else
 extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
@@ -4801,6 +4846,12 @@ extern "C" __global__ void LU_TRACE_ATTR trace(LU_TRACE_KPARAMS){
   F3 outc = mk(cam.clear[0],cam.clear[1],cam.clear[2]);
   int ht, hitInst; float bu,bv;
   float t=1e30f;
+#if defined(LU_MOVING_CURVES)
+  if (luPrimary) {
+    const LuPrimaryHit h=luPrimary[(size_t)py*W+px];
+    t=h.t; bu=h.bu; bv=h.bv; ht=h.tri; hitInst=h.inst;
+  } else
+#endif
   if (tris && tlas && insts) {
     t=traverseCutout( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)o,d,1e30f,&ht,&bu,&bv,
                      &hitInst LU_SAL(cols) LU_SAL(mats) LU_SAL(backMats) LU_SAL(matPbr) LU_SAL(matLightRt) LU_SAL(matGraph)

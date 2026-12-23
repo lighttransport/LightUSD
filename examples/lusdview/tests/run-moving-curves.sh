@@ -6,6 +6,9 @@
 #     An invisible prim must not show.
 #  2. Two shutter samples, the second of which only updates the curves, must
 #     average to the two poses rendered on their own.
+#  3. The primary ray programs must give the image of the preview program alone
+#     (LUSDVIEW_CUDA_PRIMARY=0): with a mesh, without one, over shutter samples.
+#     Curves whose material cuts holes must not use them.
 # Skips (77) without a CUDA device. Also: `ctest -R lusdview-cuda-moving-curves`.
 set -uo pipefail
 SKIP=77
@@ -147,6 +150,28 @@ def mesh(t):
 
 open(out + "/still.usda", "w").write(animated((0, 0)))
 open(out + "/blur.usda", "w").write(animated((0, 4)))
+only = animated((0, 0))
+back = only.index('def Mesh "Back"')
+open(out + "/only.usda", "w").write(only[:back] + only[only.index('def Points "Balls"', back):])
+# The strands are cut away; the balls keep the default material.
+open(out + "/cut.usda", "w").write(animated((0, 0)).replace(
+    'def BasisCurves "Strands"\n{',
+    '''def Material "Cut"
+{
+    token outputs:surface.connect = </Cut/S.outputs:surface>
+    def Shader "S"
+    {
+        uniform token info:id = "UsdPreviewSurface"
+        float inputs:opacity = 0.2
+        float inputs:opacityThreshold = 0.5
+        token outputs:surface
+    }
+}
+def BasisCurves "Strands" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{
+    rel material:binding = </Cut>'''))
 open(out + "/mesh.usda", "w").write(mesh(2.5))
 PY
 
@@ -168,6 +193,24 @@ render blur.ppm blur.usda --time 1 --pt-motion-segments 2 --mode normals || fail
 render at2.ppm still.usda --time 2 --mode normals || fail "pose at 2" at2.ppm
 render at4.ppm still.usda --time 4 --mode normals || fail "pose at 4" at4.ppm
 grep -q "new scene build" "$TMP/blur.ppm.log" && fail "the second pose was not an update" blur.ppm
+
+same() {  # $1 = name, rest = asset and flags: with and without the primary programs
+  local name="$1"; shift
+  render "$name-new.ppm" "$@" || fail "$name" "$name-new.ppm"
+  LUSDVIEW_CUDA_PRIMARY=0 render "$name-old.ppm" "$@" || fail "$name, preview program" "$name-old.ppm"
+  grep -q "primary-curves program" "$TMP/$name-old.ppm.log" && fail "LUSDVIEW_CUDA_PRIMARY=0 is ignored" "$name-old.ppm"
+  cmp -s "$TMP/$name-new.ppm" "$TMP/$name-old.ppm" || fail "$name: the primary programs change the image" "$name-new.ppm"
+}
+same mixed still.usda --time 2.5 --mode shaded
+grep -q "primary-rest program" "$TMP/mixed-new.ppm.log" || fail "no primary-rest program" mixed-new.ppm
+same only only.usda --time 2.5 --mode shaded
+grep -q "primary-curves program" "$TMP/only-new.ppm.log" || fail "no primary-curves program" only-new.ppm
+grep -q "primary-rest program" "$TMP/only-new.ppm.log" && fail "the scene has nothing for primary-rest" only-new.ppm
+same shutter blur.usda --time 1 --pt-motion-segments 2 --mode shaded
+same cut cut.usda --time 2.5 --mode shaded
+grep -q "primary-curves program" "$TMP/cut-new.ppm.log" && fail "cut curves use the primary programs" cut-new.ppm
+cmp -s "$TMP/cut-new.ppm" "$TMP/mixed-new.ppm" && fail "the strands are not cut away" cut-new.ppm
+echo "primary programs: same images"
 
 python3 - "$TMP" <<'PY'
 import sys

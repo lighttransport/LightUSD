@@ -158,6 +158,21 @@ class CudaRayTracer {
   void* greenCtx_{nullptr};  // CUgreenCtx when the SM count is limited
   void* module_{nullptr};    // CUmodule
   void* kernel_{nullptr};    // CUfunction (trace, preview stage)
+  // The camera rays of --moving-curves previews: CUmodules and CUfunctions of
+  // primary_curves and primary_rest. The first null: trace() traces them.
+  void* primaryModules_[2] = {nullptr, nullptr};
+  void* primaryKernels_[2] = {nullptr, nullptr};
+  uintptr_t dPrimary_{0};  // LuPrimaryHit (20 bytes) per pixel
+  size_t primaryCap_{0};
+  int primaryCurves_[2] = {-1, -1};  // the curves' patch box and instance
+  std::vector<int> primaryMaterials_;  // the curves' materials
+  void loadPrimaryPrograms(bool rest);
+  void freePrimaryPrograms();
+  // Compiles `stage` with `defines` as `name`, or takes it from the disk cache.
+  void* loadStageProgram(const char* name, const char* stageName, const char* stageDefine,
+                         const std::vector<std::string>& defines, bool* cachedOut,
+                         const std::string& sourcePrefix);
+  bool preparePrimary(int w, int h, bool use, std::string* err);  // the frame's hit buffer
   void* pathModule_{nullptr};  // CUmodule (path-tracing stage)
   void* pathKernel_{nullptr};  // CUfunction (trace, path-tracing stage)
   // pt_wf2_* stage programs (kWf2Stages, stages 2-7).
