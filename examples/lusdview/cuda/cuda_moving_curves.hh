@@ -18,11 +18,13 @@ class CudaMovingCurves {
   ~CudaMovingCurves();
 
   // All calls need the tracer's context to be current.
-  // Compiles the build kernels (once), allocates and builds the first tree.
-  bool create(const MovingCurveLayout& layout, const float* points, int compileArch, void* stream,
-              std::string* err);
-  // A new pose: layout.pointCount * 4 floats. Waits for the tree.
-  bool rebuild(const float* points, std::string* err);
+  // Compiles the build kernels (once) and allocates.
+  bool create(const MovingCurveLayout& layout, int compileArch, void* stream, std::string* err);
+  // Page-locked memory for a pose, layout.pointCount * 4 floats: the device
+  // copies straight from it. Null before create().
+  float* staging() const;
+  // Builds the tree of the pose in staging(). Waits for it.
+  bool rebuild(std::string* err);
   void destroy();         // the scene's buffers
   void releaseProgram();  // before the context goes away
 
@@ -38,6 +40,7 @@ class CudaMovingCurves {
   static constexpr int kHeaders = 2;
 
  private:
+  bool buildTree(std::string* err);
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };

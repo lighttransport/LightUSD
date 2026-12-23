@@ -51,6 +51,7 @@ struct CudaMovingCurves::Impl {
   CUfunction kernels[CV_KERNELS]{};
   CUstream stream{nullptr};
   lrt_cv_build build{};
+  void* staging{nullptr};
   size_t bytes{0};
   bool ready{false};
 
@@ -103,6 +104,8 @@ struct CudaMovingCurves::Impl {
     for (void** p : to) if (*p) cuMemFree(Dev(*p));
     if (build.v.start) cuMemFree(Dev(build.v.start));
     if (build.v.rank) cuMemFree(Dev(build.v.rank));
+    if (staging) cuMemFreeHost(staging);
+    staging = nullptr;
     build = lrt_cv_build{};
     bytes = 0;
     ready = false;
@@ -112,8 +115,8 @@ struct CudaMovingCurves::Impl {
 CudaMovingCurves::CudaMovingCurves() : impl_(new Impl()) {}
 CudaMovingCurves::~CudaMovingCurves() = default;  // the owner destroys while its context lives
 
-bool CudaMovingCurves::create(const MovingCurveLayout& layout, const float* points, int compileArch,
-                              void* stream, std::string* err) {
+bool CudaMovingCurves::create(const MovingCurveLayout& layout, int compileArch, void* stream,
+                              std::string* err) {
   Impl& m = *impl_;
   m.free();
   if (layout.segmentCount < 2 || !m.compile(compileArch, err)) return false;
@@ -127,6 +130,7 @@ bool CudaMovingCurves::create(const MovingCurveLayout& layout, const float* poin
   ok = ok && m.alloc(&m.build.v.start, startBytes, err) && m.alloc(&m.build.v.rank, rankBytes, err) &&
        Check(cuMemcpyHtoD(Dev(m.build.v.start), layout.startBits.data(), startBytes), "upload", err) &&
        Check(cuMemcpyHtoD(Dev(m.build.v.rank), layout.ranks.data(), rankBytes), "upload", err);
+  ok = ok && Check(cuMemAllocHost(&m.staging, size_t(layout.pointCount) * 16), "host allocation", err);
   m.build.v.npts = layout.pointCount;
   m.build.v.root = 0;
   if (ok) {
@@ -134,20 +138,27 @@ bool CudaMovingCurves::create(const MovingCurveLayout& layout, const float* poin
     ok = lrt_cv_launch_segments(m.build, launch) || Check(launch.result, "segments", err);
   }
   m.ready = ok;
-  if (ok) ok = rebuild(points, err);
   if (!ok) m.free();
   return ok;
 }
 
-bool CudaMovingCurves::rebuild(const float* points, std::string* err) {
+float* CudaMovingCurves::staging() const { return static_cast<float*>(impl_->staging); }
+
+bool CudaMovingCurves::rebuild(std::string* err) {
+  if (buildTree(err)) return true;
+  if (impl_->stream) cuStreamSynchronize(impl_->stream);  // the upload still reads staging()
+  return false;
+}
+
+// A tree that is built has been waited for.
+bool CudaMovingCurves::buildTree(std::string* err) {
   Impl& m = *impl_;
   if (!m.ready) {
     if (err) *err = "CUDA moving curves: no scene";
     return false;
   }
   Launcher launch{m.kernels, m.stream};
-  // Pageable memory: the driver has taken its copy when the call returns.
-  if (!Check(cuMemcpyHtoDAsync(Dev(m.build.v.pts), points, size_t(m.build.v.npts) * 16, m.stream),
+  if (!Check(cuMemcpyHtoDAsync(Dev(m.build.v.pts), m.staging, size_t(m.build.v.npts) * 16, m.stream),
              "point upload", err))
     return false;
   const int sorted = lrt_cv_launch_sort(m.build, launch);

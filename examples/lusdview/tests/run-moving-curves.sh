@@ -6,6 +6,8 @@
 #     An invisible prim must not show.
 #  2. Two shutter samples, the second of which only updates the curves, must
 #     average to the two poses rendered on their own.
+#     Once on time samples; once between them, with atoms, strands and a carrier
+#     that needs the curve conversion (a strand of one point, widths per strand).
 #  3. The primary ray programs must give the image of the preview program alone
 #     (LUSDVIEW_CUDA_PRIMARY=0): with a mesh, without one, over shutter samples.
 #     Curves whose material cuts holes must not use them.
@@ -64,11 +66,12 @@ def Camera "Cam"
     double3 xformOp:translate = (0, 0, 3.4)
     uniform token[] xformOpOrder = ["xformOp:translate"]
 }
-def Mesh "Back"
+def Mesh "Back"  # one triangle: camera rays can slip through a seam
 {
-    int[] faceVertexCounts = [4]
-    int[] faceVertexIndices = [0, 1, 2, 3]
-    point3f[] points = [(-3, -3, -1), (3, -3, -1), (3, 3, -1), (-3, 3, -1)]
+    uniform token subdivisionScheme = "none"
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    point3f[] points = [(-9, -3, -1), (9, -3, -1), (0, 9, -1)]
     color3f[] primvars:displayColor = [(0.2, 0.3, 0.6)]
 }
 ''' % shutter
@@ -150,6 +153,21 @@ def mesh(t):
 
 open(out + "/still.usda", "w").write(animated((0, 0)))
 open(out + "/blur.usda", "w").write(animated((0, 4)))
+def odd(shutter):
+    s = animated(shutter)
+    poses = ["%d: %s" % (t, vec([(-1.3, 0.35, 0.3 + 0.02 * t), (0.1 * t - 0.3, 0.3, 0.3), (0.2, 0.3 + 0.05 * t, 0.4),
+                                 (0.5, 0.35, 0.3), (1.3, 0.35 - 0.08 * t, 0.3)])) for t in range(7)]
+    return s + '''def BasisCurves "Odd"
+{
+    uniform token type = "linear"
+    int[] curveVertexCounts = [2, 1, 2]
+    point3f[] points.timeSamples = { %s }
+    float[] widths.timeSamples = { %s } (interpolation = "uniform")
+    color3f[] primvars:displayColor = [(0.9, 0.8, 0.1)]
+}
+''' % (", ".join(poses), ", ".join("%d: [%g, 0.1, %g]" % (t, 0.06 + 0.01 * t, 0.14 - 0.01 * t) for t in range(7)))
+open(out + "/odd.usda", "w").write(odd((0, 0)))
+open(out + "/oddblur.usda", "w").write(odd((0, 3)))
 only = animated((0, 0))
 back = only.index('def Mesh "Back"')
 open(out + "/only.usda", "w").write(only[:back] + only[only.index('def Points "Balls"', back):])
@@ -192,7 +210,12 @@ render mesh.ppm mesh.usda --mode normals || fail "mesh reference" mesh.ppm
 render blur.ppm blur.usda --time 1 --pt-motion-segments 2 --mode normals || fail "blur" blur.ppm
 render at2.ppm still.usda --time 2 --mode normals || fail "pose at 2" at2.ppm
 render at4.ppm still.usda --time 4 --mode normals || fail "pose at 4" at4.ppm
-grep -q "new scene build" "$TMP/blur.ppm.log" && fail "the second pose was not an update" blur.ppm
+render oddblur.ppm oddblur.usda --time 1 --pt-motion-segments 2 --mode normals || fail "blur between samples" oddblur.ppm
+render odd2.ppm odd.usda --time 1.75 --mode normals || fail "pose at 1.75" odd2.ppm
+render odd4.ppm odd.usda --time 3.25 --mode normals || fail "pose at 3.25" odd4.ppm
+for b in blur oddblur; do
+  grep -q "new scene build" "$TMP/$b.ppm.log" && fail "the second pose was not an update" $b.ppm
+done
 
 same() {  # $1 = name, rest = asset and flags: with and without the primary programs
   local name="$1"; shift
@@ -228,15 +251,16 @@ diff = sum(max(abs(a[i + k] - b[i + k]) for k in range(3)) > 24 for i in px)
 print("pose vs mesh: %d of %d covered pixels differ (>24/255)" % (diff, covered))
 if covered < 8000 or diff > 0.03 * covered: raise SystemExit("FAIL: the pose does not match the mesh")
 
-m, p, q = ppm("blur.ppm"), ppm("at2.ppm"), ppm("at4.ppm")
 def lin(v):
     v /= 255.0
     return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
 def enc(v):
     return 255.0 * (12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055)
-moved = sum(p[i:i + 3] != q[i:i + 3] for i in px)
-bad = sum(any(abs(enc(0.5 * (lin(p[i + k]) + lin(q[i + k]))) - m[i + k]) > 2 for k in range(3)) for i in px)
-print("shutter: %d pixels moved, %d are not the mean of the two poses" % (moved, bad))
-if moved < 5000 or bad > 20: raise SystemExit("FAIL: the updated pose does not match its own render")
+for what, names in (("on samples", ("blur", "at2", "at4")), ("between samples", ("oddblur", "odd2", "odd4"))):
+    m, p, q = (ppm(n + ".ppm") for n in names)
+    moved = sum(p[i:i + 3] != q[i:i + 3] for i in px)
+    bad = sum(any(abs(enc(0.5 * (lin(p[i + k]) + lin(q[i + k]))) - m[i + k]) > 2 for k in range(3)) for i in px)
+    print("shutter %s: %d pixels moved, %d are not the mean of the two poses" % (what, moved, bad))
+    if moved < 5000 or bad > 20: raise SystemExit("FAIL: the updated pose does not match its own render")
 print("PASS")
 PY

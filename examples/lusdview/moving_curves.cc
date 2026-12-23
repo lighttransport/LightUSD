@@ -4,57 +4,83 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <thread>
+#include <mutex>
+
+#include "skinning.hh"  // DeformParallelFor
 
 namespace lusdview {
 namespace {
-
-// One strand of the shared tree; CollectStrands gives their order.
-struct Strand {
-  const float* world;
-  const std::vector<float>* points;
-  const std::vector<float>* widths;
-  const std::vector<float>* colors;
-  const std::vector<float>* opacities;
-  size_t first, count;  // elements of `points`
-  size_t curve;         // which curve of the carrier
-  bool ball;            // one point, stored twice
-  int materialId;
-  size_t stored() const { return ball ? 2 : count; }
-};
 
 bool Visible(const std::string& purpose, uint32_t mask) {
   return ((mask >> PurposeId(purpose)) & 1u) != 0u;
 }
 
-std::vector<Strand> CollectStrands(const DrawScene& scene, uint32_t mask) {
-  std::vector<Strand> out;
-  for (const DrawCurvesCPU& c : scene.curves) {
-    if (c.motion != CarrierMotion::Round || !Visible(c.purpose, mask)) continue;
+// The arrays of a carrier.
+struct Source {
+  const float* world;
+  const std::vector<float>*points, *widths, *colors, *opacities;
+  int materialId;
+};
+
+Source SourceOf(const DrawScene& scene, const MovingCurveLayout::Carrier& c) {
+  if (c.balls) {
+    const DrawPointsCPU& p = scene.points[c.index];
+    return {p.world, &p.points, &p.widths, &p.colors, &p.opacities, p.materialId};
+  }
+  const DrawCurvesCPU& p = scene.curves[c.index];
+  return {p.world, &p.points, &p.widths, &p.colors, &p.opacities, p.materialId};
+}
+
+// Carriers and runs of the visible moving carriers.
+void CollectRuns(const DrawScene& scene, uint32_t mask, MovingCurveLayout* out) {
+  constexpr size_t kLimit = 0x08000000u;  // points a tree can hold
+  constexpr uint32_t kBalls = 1024;       // per run, to share the packing out
+  size_t at = 0;
+  for (size_t c = 0; c < scene.curves.size(); ++c) {
+    const DrawCurvesCPU& src = scene.curves[c];
+    if (src.motion != CarrierMotion::Round || !Visible(src.purpose, mask)) continue;
+    const size_t elements = src.points.size() / 3;
+    if (elements >= kLimit) { at = kLimit; break; }
+    const uint32_t carrier = static_cast<uint32_t>(out->carriers.size());
+    out->carriers.push_back({static_cast<uint32_t>(c), static_cast<uint32_t>(elements), false});
     size_t first = 0;
-    for (size_t k = 0; k < c.vertexCounts.size(); ++k) {
-      const size_t n = c.vertexCounts[k];
-      if (first + n > c.points.size() / 3) break;
-      if (n >= 2)
-        out.push_back({c.world, &c.points, &c.widths, &c.colors, &c.opacities, first, n, k, false,
-                       c.materialId});
+    for (size_t k = 0; k < src.vertexCounts.size() && at < kLimit; ++k) {
+      const size_t n = src.vertexCounts[k];
+      if (first + n > elements) break;
+      if (n >= 2) {
+        out->runs.push_back({carrier, static_cast<uint32_t>(first), static_cast<uint32_t>(n),
+                             static_cast<uint32_t>(k), static_cast<uint32_t>(at)});
+        at += n;
+      }
       first += n;
     }
   }
-  for (const DrawPointsCPU& p : scene.points) {
-    if (p.motion != CarrierMotion::Round || !Visible(p.purpose, mask)) continue;
-    for (size_t i = 0; i < p.points.size() / 3; ++i)
-      out.push_back({p.world, &p.points, &p.widths, &p.colors, &p.opacities, i, 1, i, true,
-                     p.materialId});
+  for (size_t c = 0; c < scene.points.size() && at < kLimit; ++c) {
+    const DrawPointsCPU& src = scene.points[c];
+    if (src.motion != CarrierMotion::Round || !Visible(src.purpose, mask)) continue;
+    const size_t elements = src.points.size() / 3;
+    if (elements >= kLimit) { at = kLimit; break; }
+    const uint32_t carrier = static_cast<uint32_t>(out->carriers.size());
+    out->carriers.push_back({static_cast<uint32_t>(c), static_cast<uint32_t>(elements), true});
+    for (uint32_t i = 0; i < elements && at < kLimit; i += kBalls) {
+      const uint32_t n = std::min(kBalls, static_cast<uint32_t>(elements) - i);
+      out->runs.push_back({carrier, i, n, 0, static_cast<uint32_t>(at)});
+      at += size_t(n) * 2;
+    }
   }
-  if (out.size() == 1 && out[0].stored() == 2) out.push_back(out[0]);  // a tree needs two segments
-  return out;
+  if (at == 2) {  // a tree needs two segments
+    out->runs.push_back(out->runs[0]);
+    out->runs.back().at = 2;
+    at = 4;
+  }
+  if (at >= kLimit) at = 0;
+  out->pointCount = static_cast<uint32_t>(at);
 }
 
-// Element of a constant, per-point or per-curve array.
-size_t Pick(size_t values, const Strand& s, size_t i) {
-  if (values == s.points->size() / 3) return s.first + i;
-  return s.curve < values && values > 1 ? s.curve : 0;
+// Element of a constant, per-point or per-curve array of `values` items.
+size_t Pick(size_t values, size_t elements, size_t element, size_t curve) {
+  if (values == elements) return element;
+  return curve < values && values > 1 ? curve : 0;
 }
 
 }  // namespace
@@ -67,78 +93,83 @@ bool SceneHasMovingCurves(const DrawScene& scene) {
   return false;
 }
 
-bool PackMovingPoints(const DrawScene& scene, uint32_t mask, std::vector<float>* points,
-                      float bounds[6], const MovingCurveLayout* expected) {
-  const std::vector<Strand> strands = CollectStrands(scene, mask);
-  std::vector<size_t> at(strands.size() + 1, 0);
-  for (size_t s = 0; s < strands.size(); ++s) at[s + 1] = at[s] + strands[s].stored();
-  if (strands.empty() || at.back() >= 0x08000000u) return false;
-  if (expected) {  // same number of strands, each beginning where one began
-    if (at.back() != expected->pointCount ||
-        strands.size() != expected->pointCount - expected->segmentCount)
-      return false;
-    for (size_t s = 0; s < strands.size(); ++s)
-      if (!((expected->startBits[at[s] >> 5] >> (at[s] & 31u)) & 1u)) return false;
+bool PackMovingPoints(const DrawScene& scene, const MovingCurveLayout& layout,
+                      float* points, float bounds[6]) {
+  struct Prepared { Source src; float scale; };
+  std::vector<Prepared> carriers;
+  for (const MovingCurveLayout::Carrier& c : layout.carriers) {
+    if (c.index >= (c.balls ? scene.points.size() : scene.curves.size())) return false;
+    const Source src = SourceOf(scene, c);
+    if (src.points->size() / 3 != c.elements) return false;
+    const float* m = src.world;
+    const float det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) +
+                      m[8] * (m[1] * m[6] - m[2] * m[5]);
+    carriers.push_back({src, std::cbrt(std::fabs(det))});
   }
-  points->resize(at.back() * 4);
-  const size_t jobs = std::min<size_t>(
-      {8, std::max(1u, std::thread::hardware_concurrency()), at.back() / 65536 + 1});
-  std::vector<float> boxes(jobs * 6);
-  auto pack = [&](size_t job) {
-    float* b = &boxes[job * 6];
-    std::fill(b, b + 3, std::numeric_limits<float>::max());
-    std::fill(b + 3, b + 6, -std::numeric_limits<float>::max());
-    const float* world = nullptr;
-    float scale = 1.0f;
-    for (size_t s = strands.size() * job / jobs; s < strands.size() * (job + 1) / jobs; ++s) {
-      const Strand& t = strands[s];
-      const float* m = t.world;
-      if (m != world) {
-        world = m;
-        const float det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) +
-                          m[8] * (m[1] * m[6] - m[2] * m[5]);
-        scale = std::cbrt(std::fabs(det));
-      }
-      for (size_t i = 0; i < t.stored(); ++i) {
-        const size_t e = t.ball ? 0 : i;
-        const float* p = &(*t.points)[(t.first + e) * 3];
-        const float w = t.widths->empty() ? 1.0f : (*t.widths)[Pick(t.widths->size(), t, e)];
-        float* o = &(*points)[(at[s] + i) * 4];
-        o[3] = std::max(1.0e-6f, 0.5f * std::fabs(w) * scale);
-        for (int a = 0; a < 3; ++a) {
-          o[a] = m[a] * p[0] + m[4 + a] * p[1] + m[8 + a] * p[2] + m[12 + a];
-          b[a] = std::min(b[a], o[a] - o[3]);
-          b[3 + a] = std::max(b[3 + a], o[a] + o[3]);
-          if (!std::isfinite(o[a]) || !std::isfinite(o[3])) b[0] = std::numeric_limits<float>::quiet_NaN();
-        }
-      }
-    }
-  };
-  std::vector<std::thread> workers;
-  for (size_t j = 1; j < jobs; ++j) workers.emplace_back(pack, j);
-  pack(0);
-  for (std::thread& w : workers) w.join();
-  bool finite = true;
   for (int a = 0; a < 3; ++a) {
     bounds[a] = std::numeric_limits<float>::max();
     bounds[3 + a] = -std::numeric_limits<float>::max();
-    for (size_t j = 0; j < jobs; ++j) {
-      finite = finite && !std::isnan(boxes[j * 6]);
-      bounds[a] = std::min(bounds[a], boxes[j * 6 + a]);
-      bounds[3 + a] = std::max(bounds[3 + a], boxes[j * 6 + 3 + a]);
-    }
   }
+  bool finite = true;
+  std::mutex merge;
+  auto pack = [&](size_t begin, size_t end) {
+    float lo[3], hi[3], bad = 0.0f;
+    std::fill(lo, lo + 3, std::numeric_limits<float>::max());
+    std::fill(hi, hi + 3, -std::numeric_limits<float>::max());
+    const auto from = [&](size_t point) {
+      return std::lower_bound(layout.runs.begin(), layout.runs.end(), point,
+                              [](const MovingCurveRun& r, size_t at) { return r.at < at; });
+    };
+    const auto last = from(end);
+    for (auto it = from(begin); it != last; ++it) {
+      const MovingCurveRun& run = *it;
+      const Prepared& c = carriers[run.carrier];
+      const bool balls = layout.carriers[run.carrier].balls;
+      const size_t elements = layout.carriers[run.carrier].elements;
+      const float* m = c.src.world;
+      const float* p = c.src.points->data() + size_t(run.first) * 3;
+      const float* widths = c.src.widths->data();
+      const size_t widthCount = c.src.widths->size();
+      float* o = points + size_t(run.at) * 4;
+      for (uint32_t i = 0; i < run.count; ++i, p += 3) {
+        const size_t e = size_t(run.first) + i;
+        const float w = widthCount ? widths[Pick(widthCount, elements, e, balls ? e : run.curve)] : 1.0f;
+        const float radius = std::max(1.0e-6f, 0.5f * std::fabs(w) * c.scale);
+        float q[3];
+        for (int a = 0; a < 3; ++a) {
+          q[a] = m[a] * p[0] + m[4 + a] * p[1] + m[8 + a] * p[2] + m[12 + a];
+          lo[a] = std::min(lo[a], q[a] - radius);
+          hi[a] = std::max(hi[a], q[a] + radius);
+          bad += (q[a] - q[a]) + (radius - radius);  // NaN once a value is not finite
+        }
+        for (int k = 0; k < (balls ? 2 : 1); ++k, o += 4) {
+          o[0] = q[0]; o[1] = q[1]; o[2] = q[2]; o[3] = radius;
+        }
+      }
+    }
+    const std::lock_guard<std::mutex> lock(merge);
+    finite = finite && bad == 0.0f;
+    for (int a = 0; a < 3; ++a) {
+      bounds[a] = std::min(bounds[a], lo[a]);
+      bounds[3 + a] = std::max(bounds[3 + a], hi[a]);
+    }
+  };
+  // A thread packs the runs that begin in its range of points.
+  DeformParallelFor(layout.pointCount, kPosePointsPerThread, pack);
   return finite;
 }
 
 bool BuildMovingCurves(const DrawScene& scene, uint32_t mask, MovingCurveLayout* layout,
                        DrawMeshCPU* mesh) {
   *layout = MovingCurveLayout{};
-  std::vector<float> pts;
+  CollectRuns(scene, mask, layout);
+  const size_t n = layout->pointCount;
+  std::vector<float> pts(n * 4);
   float box[6];
-  if (!PackMovingPoints(scene, mask, &pts, box)) return false;
-  const size_t n = pts.size() / 4;
-  layout->pointCount = static_cast<uint32_t>(n);
+  if (!n || !PackMovingPoints(scene, *layout, pts.data(), box)) {
+    *layout = MovingCurveLayout{};
+    return false;
+  }
   layout->startBits.assign((n + 31) / 32, 0u);
   layout->ranks.assign((n + 511) / 512, 0u);
   // Room to move: a pose outside this box needs a new scene build.
@@ -152,40 +183,49 @@ bool BuildMovingCurves(const DrawScene& scene, uint32_t mask, MovingCurveLayout*
   mesh->name = "moving curves";
   for (int i = 0; i < 16; ++i) mesh->world[i] = mesh->skinGeomBind[i] = (i % 5 == 0) ? 1.0f : 0.0f;
   mesh->doubleSided = true;
-  const std::vector<Strand> strands = CollectStrands(scene, mask);
-  const size_t nseg = n - strands.size();
+  size_t strands = 0;
+  for (const MovingCurveRun& run : layout->runs)
+    strands += layout->carriers[run.carrier].balls ? run.count : 1;
+  const size_t nseg = n - strands;
   mesh->vertices.reserve(nseg * 3);
   mesh->indices.reserve(nseg * 3);
   mesh->vertexColors.reserve(nseg * 9);
   mesh->vertexAlpha.reserve(nseg * 3);
-  size_t at = 0;
-  for (const Strand& s : strands) {
-    if (mesh->submeshes.empty() || mesh->submeshes.back().materialId != s.materialId) {
+  for (const MovingCurveRun& run : layout->runs) {
+    const MovingCurveLayout::Carrier& carrier = layout->carriers[run.carrier];
+    const Source src = SourceOf(scene, carrier);
+    if (mesh->submeshes.empty() || mesh->submeshes.back().materialId != src.materialId) {
       DrawSubmesh sub;
       sub.indexOffset = static_cast<uint32_t>(mesh->indices.size());
-      sub.materialId = s.materialId;
+      sub.materialId = src.materialId;
       mesh->submeshes.push_back(sub);
     }
-    layout->startBits[at >> 5] |= 1u << (at & 31u);
-    for (size_t i = 0; i + 1 < s.stored(); ++i) {
-      // A hit at u reads the triangle with the weights (1 - u, 0, u).
+    // Segment i of the run runs from point `from` on. A hit at u reads the
+    // triangle with the weights (1 - u, 0, u).
+    const uint32_t segments = carrier.balls ? run.count : run.count - 1;
+    for (uint32_t i = 0; i < segments; ++i) {
+      const size_t from = size_t(run.at) + (carrier.balls ? size_t(i) * 2 : i);
+      if (carrier.balls || i == 0) layout->startBits[from >> 5] |= 1u << (from & 31u);
       for (int v = 0; v < 3; ++v) {
-        const size_t e = s.ball || v < 2 ? i : i + 1;
-        const float* p = &pts[(at + (v < 2 ? i : i + 1)) * 4];
+        const size_t e = size_t(run.first) + i + (carrier.balls || v < 2 ? 0 : 1);
+        const size_t curve = carrier.balls ? e : run.curve;
+        const float* p = &pts[(from + (v < 2 ? 0 : 1)) * 4];
         DrawVertex dv{};
         dv.px = p[0]; dv.py = p[1]; dv.pz = p[2];
         dv.nz = 1.0f;
         mesh->vertices.push_back(dv);
-        const size_t c = Pick(s.colors->size() / 3, s, e) * 3;
+        const size_t c = Pick(src.colors->size() / 3, carrier.elements, e, curve) * 3;
         for (int a = 0; a < 3; ++a)
-          mesh->vertexColors.push_back(s.colors->size() >= 3 ? std::max(0.0f, (*s.colors)[c + a]) : 0.5f);
+          mesh->vertexColors.push_back(
+              src.colors->size() >= 3 ? std::max(0.0f, (*src.colors)[c + a]) : 0.5f);
         mesh->vertexAlpha.push_back(
-            s.opacities->empty() ? 1.0f : (*s.opacities)[Pick(s.opacities->size(), s, e)]);
+            src.opacities->empty()
+                ? 1.0f
+                : (*src.opacities)[Pick(src.opacities->size(), carrier.elements, e, curve)]);
         mesh->indices.push_back(static_cast<uint32_t>(mesh->indices.size()));
       }
       mesh->submeshes.back().indexCount += 3;
     }
-    at += s.stored();
   }
   uint32_t strandsSoFar = 0;
   for (size_t w = 0; w < layout->startBits.size(); ++w) {

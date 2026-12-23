@@ -1486,7 +1486,7 @@ struct DrawPointsCPU {
 
 struct DrawCurvesCPU {
   CarrierMotion motion{CarrierMotion::None};
-  bool linearPoints{false};        // `points` is the authored attribute
+  bool linearPoints{false};        // linear and open: `points` is the authored attribute
   uint32_t tessellationSegments{0};
   std::string name;
   std::string absPath;

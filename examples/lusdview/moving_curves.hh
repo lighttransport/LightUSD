@@ -17,8 +17,28 @@
 
 namespace lusdview {
 
+// Threads beyond one per this many points gained nothing (measured at 1M points).
+constexpr size_t kPosePointsPerThread = 131072;
+
+// One strand, or neighbouring points of a Points carrier as balls (each stored
+// twice: a segment without length).
+struct MovingCurveRun {
+  uint32_t carrier;  // index into MovingCurveLayout::carriers
+  uint32_t first;    // element of the carrier's points
+  uint32_t count;    // elements
+  uint32_t curve;    // which curve of the carrier
+  uint32_t at;       // first point in the packed array
+};
+
 // Constant while the scene lives; the positions are packed for every pose.
 struct MovingCurveLayout {
+  struct Carrier {
+    uint32_t index;  // of DrawScene::points or curves
+    uint32_t elements;
+    bool balls;
+  };
+  std::vector<Carrier> carriers;
+  std::vector<MovingCurveRun> runs;
   uint32_t pointCount{0};
   std::vector<uint32_t> startBits;  // one bit per point: the first of a strand
   std::vector<uint32_t> ranks;      // strands begun before every 512th point
@@ -29,12 +49,11 @@ struct MovingCurveLayout {
 
 bool SceneHasMovingCurves(const DrawScene& scene);
 
-// World positions and radii (4 floats per point) of the visible moving carriers,
-// and their bounds. Returns false when there are none, a value is not finite or
-// the strands are not those of `expected`.
-bool PackMovingPoints(const DrawScene& scene, uint32_t purposeVisibleMask,
-                      std::vector<float>* points, float bounds[6],
-                      const MovingCurveLayout* expected = nullptr);
+// Packs world positions and radii (4 floats per point, layout.pointCount points)
+// of the pose in `scene`, and their bounds. Returns false when a value is not
+// finite or the carriers are not those of the layout.
+bool PackMovingPoints(const DrawScene& scene, const MovingCurveLayout& layout,
+                      float* points, float bounds[6]);
 
 // The layout and proxy mesh (DrawMeshCPU::movingSegments) of the current pose.
 bool BuildMovingCurves(const DrawScene& scene, uint32_t purposeVisibleMask,

@@ -5431,12 +5431,13 @@ bool App::reposeCudaScene(double time, std::string* err) {
   if (!kNoCudaRefit && !moving && cudaTracer_.canRefit() && cudaTracer_.refit(draw_, err)) return true;
   if (moving && !sceneIsCoreDeformable() && !SceneHasAnimatedWorlds(draw_)) {
     std::string why;
-    if (cudaTracer_.updateMovingCurves(draw_, &why)) {
+    double packMs = 0.0;
+    if (cudaTracer_.updateMovingCurves(draw_, &why, &packMs)) {
       const std::chrono::duration<double, std::milli> read = posed - started,
           update = std::chrono::steady_clock::now() - posed;
       if (loadOpts_.timing)
-        LOGI("CUDA --moving-curves: time %g read in %.1f ms, packed and rebuilt in %.1f ms", time,
-             read.count(), update.count());
+        LOGI("CUDA --moving-curves: time %g read in %.1f ms, packed in %.1f ms, uploaded and "
+             "rebuilt in %.1f ms", time, read.count(), packMs, update.count() - packMs);
       return true;
     }
     static std::string logged;  // playback would repeat it for every frame

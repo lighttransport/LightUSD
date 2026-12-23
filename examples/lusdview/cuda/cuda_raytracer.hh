@@ -65,7 +65,7 @@ class CudaRayTracer {
   // --moving-curves: before init(), like the two above. updateMovingCurves
   // re-poses only them; false (with a reason) when the scene must be built anew.
   void setMovingCurves(bool on);
-  bool updateMovingCurves(const DrawScene& scene, std::string* err);
+  bool updateMovingCurves(const DrawScene& scene, std::string* err, double* packMs = nullptr);
   bool optixAvailable() const {
 #if defined(LUSDVIEW_HAVE_OPTIX)
     return optixRuntime_.attached();
@@ -317,7 +317,6 @@ class CudaRayTracer {
   CudaMovingCurves moving_;
   MovingCurveLayout movingLayout_;
   uint32_t movingPurposeMask_{0};
-  std::vector<float> movingPoints_;
   uintptr_t dSubdWords_{0}, dSubdBoxes_{0}, dSubdMeshes_{0};
   int subdMeshCount_{0};
   float subdEpsCone_{-1.0f};  // last value written to luSubdEpsCone

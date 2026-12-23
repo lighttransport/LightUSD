@@ -1436,7 +1436,7 @@ void CudaRayTracer::setMovingCurves(bool on) {
   g_cudaSubdDirect = subdDirect_ || ribbonCurves_ || movingCurves_;
 }
 
-bool CudaRayTracer::updateMovingCurves(const DrawScene& scene, std::string* err) {
+bool CudaRayTracer::updateMovingCurves(const DrawScene& scene, std::string* err, double* packMs) {
   if (!ctx_ || !moving_.active()) {
     if (err) *err = "no moving curves in the built scene";
     return false;
@@ -1447,17 +1447,20 @@ bool CudaRayTracer::updateMovingCurves(const DrawScene& scene, std::string* err)
       return false;
     }
   float box[6];
-  if (!PackMovingPoints(scene, movingPurposeMask_, &movingPoints_, box, &movingLayout_)) {
+  const auto started = std::chrono::steady_clock::now();
+  if (!PackMovingPoints(scene, movingLayout_, moving_.staging(), box)) {
     if (err) *err = "the strands changed or a position is not finite";
     return false;
   }
+  if (packMs)
+    *packMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
   for (int a = 0; a < 3; ++a)
     if (box[a] < movingLayout_.box[a] || box[3 + a] > movingLayout_.box[3 + a]) {
       if (err) *err = "the curves left their box";
       return false;
     }
   CU_OK(cuCtxSetCurrent(reinterpret_cast<CUcontext>(ctx_)), "cuCtxSetCurrent(moving curves)");
-  return moving_.rebuild(movingPoints_.data(), err);
+  return moving_.rebuild(err);
 }
 
 // alphaMode mask, as the kernels' cutoutAllowsHit.
@@ -2030,8 +2033,8 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
   if (movingCurves_ && !movingLayout_.empty()) {
     float box[6];
     movingPurposeMask_ = purposeVisibleMask;
-    if (!PackMovingPoints(scene, purposeVisibleMask, &movingPoints_, box, &movingLayout_) ||
-        !moving_.create(movingLayout_, movingPoints_.data(), compileArch_, stream_, err)) {
+    if (!moving_.create(movingLayout_, compileArch_, stream_, err) ||
+        !PackMovingPoints(scene, movingLayout_, moving_.staging(), box) || !moving_.rebuild(err)) {
       if (err && err->empty()) *err = "CUDA: cannot pack the moving curves";
       freeScene();
       return false;

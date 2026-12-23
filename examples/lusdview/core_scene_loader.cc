@@ -70,6 +70,8 @@
 #include "tydra/texture-util.hh"       // tydra::ResizeImage (UDIM tile normalize)
 #include "image-loader.hh"             // DomeLight envmap decode (IBL bake)
 #include "mesh_build.hh"               // UpdatePreviewLight
+#include "moving_curves.hh"            // kPosePointsPerThread
+#include "skinning.hh"                 // DeformParallelFor
 #include "preview_cache.hh"
 #include "displacement_bake.hh"        // Ptex-aware coarse geometry bake
 #include "lightrt_mtlx_bridge.hh"      // BakeLightRtOpenPBR (core material bake)
@@ -5487,6 +5489,65 @@ bool UpdateCoreAnimatedMeshWorlds(const lightusd_stage* stage, DrawScene* draw,
   return changed;
 }
 
+namespace {
+// The points of a prim at a time, taken from the time samples themselves, which
+// for a crate file are views of the mapped file: no copies in between, and
+// interpolated into the caller's array on several threads. The result
+// is that of lightusd_attr_eval_ex (linear), also used for all other cases.
+class PosePoints {
+ public:
+  bool read(const lightusd_stage* stage, lightusd_prim prim, const std::string& path, double time) {
+    a_ = b_ = nullptr;
+    size_ = 0;
+    if (!lightusd_prim_has_value_clips(prim)) {
+      times_.resize(lightusd_attr_timesample_times(prim, "points", nullptr, 0));
+      lightusd_attr_timesample_times(prim, "points", times_.data(), times_.size());
+      const size_t hi = static_cast<size_t>(
+          std::upper_bound(times_.begin(), times_.end(), time) - times_.begin());
+      const size_t lo = hi ? hi - 1 : 0;  // held before the first and after the last
+      const bool between = hi > 0 && hi < times_.size() && times_[lo] < time;
+      lightusd_value_view a{}, b{};
+      // Points are never compressed in a crate, so these are not decoded.
+      if (!times_.empty() && sample(prim, lo, &a) &&
+          (!between || (sample(prim, hi, &b) && a.nbytes == b.nbytes))) {
+        a_ = static_cast<const float*>(a.data);
+        size_ = a.nbytes / sizeof(float);
+        if (between) {
+          b_ = static_cast<const float*>(b.data);
+          t_ = static_cast<float>((time - times_[lo]) / (times_[hi] - times_[lo]));
+        }
+        return true;
+      }
+    }
+    if (!ReadPublicFloatArray(stage, path, "points", time, &own_)) return false;
+    a_ = own_.data();
+    size_ = own_.size();
+    return true;
+  }
+  size_t size() const { return size_; }
+  void copy(size_t first, size_t count, float* out) const {
+    DeformParallelFor(count, kPosePointsPerThread * 3, [&](size_t begin, size_t end) {
+      const float *a = a_ + first, *b = b_ ? b_ + first : nullptr;
+      if (!b) std::copy(a + begin, a + end, out + begin);
+      else for (size_t i = begin; i < end; ++i) out[i] = a[i] + t_ * (b[i] - a[i]);  // lu_lerp_fn
+    });
+  }
+
+ private:
+  static bool sample(lightusd_prim prim, size_t index, lightusd_value_view* view) {
+    return lightusd_attr_timesample_at(prim, "points", index, nullptr, view) == LIGHTUSD_OK &&
+           view->is_array && !view->is_block && view->storage == LIGHTUSD_COMP_FLOAT32 &&
+           view->components == 3 && view->data && view->nbytes % (3 * sizeof(float)) == 0 &&
+           reinterpret_cast<uintptr_t>(view->data) % alignof(float) == 0;
+  }
+  std::vector<double> times_;
+  std::vector<float> own_;
+  const float *a_{nullptr}, *b_{nullptr};
+  size_t size_{0};
+  float t_{0.0f};
+};
+}  // namespace
+
 bool UpdateCoreMovingCarriers(const lightusd_stage* stage, DrawScene* draw,
                               double time, bool allowParentPaths) {
   if (!stage || !draw) return false;
@@ -5496,21 +5557,27 @@ bool UpdateCoreMovingCarriers(const lightusd_stage* stage, DrawScene* draw,
     if (lightusd_prim_world_transform(stage, prim, time, world) != LIGHTUSD_OK) return;
     for (int i = 0; i < 16; ++i) out[i] = static_cast<float>(world[i]);
   };
+  auto animated = [](lightusd_prim prim, const char* name) {
+    return lightusd_attr_has_timesamples(prim, name) || lightusd_prim_has_value_clips(prim);
+  };
   std::string read;  // the prim whose arrays are held (split prims are adjacent)
-  std::vector<float> points, widths;
+  PosePoints points;
+  std::vector<float> widths;
   for (DrawPointsCPU& p : draw->points) {
     if (p.motion == CarrierMotion::None) continue;
     const lightusd_prim prim = lightusd_stage_prim_at_path(stage, p.absPath.c_str());
     if (!lightusd_prim_is_valid(prim)) continue;
     if (read != p.absPath) {
-      if (!ReadPublicFloatArray(stage, p.absPath, "points", time, &points)) continue;
-      if (!ReadPublicFloatArray(stage, p.absPath, "widths", time, &widths)) widths.clear();
+      if (!points.read(stage, prim, p.absPath, time)) continue;
+      if (!animated(prim, "widths") ||
+          !ReadPublicFloatArray(stage, p.absPath, "widths", time, &widths))
+        widths.clear();
       read = p.absPath;
     }
     const size_t count = p.points.size() / 3, first = p.firstElement;
     // A pose with fewer points keeps the others where they were.
     const size_t have = points.size() / 3 > first ? std::min(count, points.size() / 3 - first) : 0;
-    std::copy_n(points.begin() + static_cast<std::ptrdiff_t>(have ? first * 3 : 0), have * 3, p.points.begin());
+    if (have) points.copy(first * 3, have * 3, p.points.data());
     if (widths.size() * 3 == points.size() && p.widths.size() == count && have == count)
       std::copy_n(widths.begin() + static_cast<std::ptrdiff_t>(first), count, p.widths.begin());
     else if (widths.size() == 1 && p.widths.size() == 1)
@@ -5522,13 +5589,15 @@ bool UpdateCoreMovingCarriers(const lightusd_stage* stage, DrawScene* draw,
     if (c.motion == CarrierMotion::None) continue;
     const lightusd_prim prim = lightusd_stage_prim_at_path(stage, c.absPath.c_str());
     if (!lightusd_prim_is_valid(prim)) continue;
-    if (c.linearPoints) {
-      if (ReadPublicFloatArray(stage, c.absPath, "points", time, &points) &&
-          points.size() == c.points.size())
-        c.points.swap(points);
-      if (ReadPublicFloatArray(stage, c.absPath, "widths", time, &widths) &&
-          widths.size() == c.widths.size())
-        c.widths.swap(widths);
+    // Other sizes (single-point strands were dropped, widths per strand are
+    // stored per point) need the conversion.
+    const bool newWidths = c.linearPoints && animated(prim, "widths");
+    if (c.linearPoints && points.read(stage, prim, c.absPath, time) &&
+        points.size() == c.points.size() &&
+        (!newWidths || (ReadPublicFloatArray(stage, c.absPath, "widths", time, &widths) &&
+                        widths.size() == c.widths.size()))) {
+      points.copy(0, points.size(), c.points.data());
+      if (newWidths) c.widths.swap(widths);
     } else {
       lightusd::api::RenderScene scene;
       if (lightusd_render_convert_curves_ex(
@@ -9143,7 +9212,6 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
                               "': public curve buffers are unavailable");
       continue;
     }
-    const size_t controlPointValues = controlPoints.size();
     const bool haveTessellation = curveInfo.tessellated_point_count > 0 &&
                                   !tessellatedPoints.empty();
     if (opts.ribbonCurves && !curveInfo.is_nurbs && !curveInfo.is_hermite &&
@@ -9187,8 +9255,9 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     // its buffers have been copied, before later carriers add memory pressure.
     curveScene.reset();
     dc.tessellationSegments = cfg.curves.tessellation_segments;
+    // Linear strands that are not closed keep the authored points.
     dc.linearPoints = !curveInfo.is_nurbs && !curveInfo.is_hermite &&
-                      dc.points.size() == controlPointValues && curveInfo.type == 0;
+                      curveInfo.type == 0 && curveInfo.wrap == 0;
     if (dc.points.empty()) {
       draw->skipped.push_back("Curves '" + rec.path + "': empty centerline");
       continue;
