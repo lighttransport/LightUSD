@@ -99,4 +99,55 @@ for model in hair.usda lusdview-curves-ribbons.usda; do
     "$model did not build ray-facing ribbon segments"
 done
 
+# 7. A wide ribbon bent into a quarter ring, face on: the pieces must share their
+# end tangents, or it cracks open at the joints and covers less than the ring.
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "$TMP/ring.usda" <<'EOF'
+import sys
+k = 0.5522847
+open(sys.argv[1], "w").write(f"""#usda 1.0
+(
+    defaultPrim = "W"
+)
+def Xform "W" {{
+    def Camera "Cam" {{
+        token projection = "orthographic"
+        float horizontalAperture = 20
+        float verticalAperture = 20
+        float2 clippingRange = (0.1, 100)
+        double3 xformOp:translate = (0.8, 0.8, 5)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }}
+    def BasisCurves "Ring" {{
+        uniform token type = "cubic"
+        uniform token basis = "bezier"
+        int[] curveVertexCounts = [4]
+        point3f[] points = [(1, 0, 0), (1, {k}, 0), ({k}, 1, 0), (0, 1, 0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1)] (interpolation = "varying")
+        float[] widths = [0.8] (interpolation = "constant")
+        color3f[] primvars:displayColor = [(1, 1, 1)] (interpolation = "constant")
+    }}
+}}
+""")
+EOF
+  # Not cubic mode: it keeps one piece per span, however bent.
+  for mode in quad; do
+    "$LUSDRENDER" "$TMP/ring.usda" "$TMP/ring-$mode.png" -rtPreview -camera Cam \
+      -width 400 -height 400 -samples 1 -ribbonMode $mode >"$TMP/ring.log" 2>&1 || {
+      cat "$TMP/ring.log"; echo "FAIL: ring render"; exit 1; }
+    python3 - "$REPO_ROOT/benchmark/curves" "$TMP/ring-$mode.png" $mode <<'EOF' || exit 1
+import math, sys
+sys.path.insert(0, sys.argv[1])
+import imageio_png
+img = imageio_png.read(sys.argv[2])
+covered = sum(1 for row in img for px in row if max(px[:3]) > 0)
+ring = math.pi / 4 * (1.4 ** 2 - 0.6 ** 2) * 200 ** 2
+part = covered / ring
+print(f"ring, {sys.argv[3]}: {100 * part:.2f}% of the exact area")
+if not 0.99 < part < 1.01:
+    sys.exit("FAIL: the ribbon does not cover the ring")
+EOF
+  done
+fi
+
 echo "PASS: BasisCurves reach the analytic ruled-ribbon kernels"
