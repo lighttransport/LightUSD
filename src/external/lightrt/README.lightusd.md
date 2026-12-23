@@ -10,6 +10,18 @@ depends on.
 
 ## Last re-sync
 
+2026-12-22 (third): curve memory, NOT yet in lightrt `main`. Written here first;
+the same change applies to upstream `main` @ `1b17600`:
+- `lrt_cubic_curve_scene_build`: round cubic spans stored as control points,
+  segments made for each ray (`TRI_PRIM_CUBICSPAN`); `lrt_cubic_weights`. Only
+  segments the ray can reach are tested (`tri_cubic_reach`), with the same hits.
+- `lrt_tri_scene_compact_shading`: a 4-byte leaf index instead of the second
+  copy of curve and ribbon segments.
+- `lrt_roundcurve_shared_scene_build`: round segments with each strand point
+  stored once (`TRI_PRIM_RLSHARED`), same tree and hits.
+- `lrt_tri_curve_segment`, `lrt_tri_scene_memory`.
+`test_cubic_curves.c` is upstream `tests/test_lightrt_c_cubic_curves.c`.
+
 2026-12-22 (second): ribbon GLSL and first-hit tube solver, now in lightrt
 `main` @ `4eb0578` (lighttransport/lightrt#13, merged through #14):
 - `vk/shaders/ribbon_kernel.glsl`: the GLSL port of `lightrt_ribbon_kernel.h`,

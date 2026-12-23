@@ -843,6 +843,7 @@ bool AppendGpuRoundCurves(
     }
     return true;
   };
+  direct.ClearCurveTree();
   if (!append(direct.round_curves.get())) return false;
   direct.round_curves.reset();
   for (CurveSceneChunk &chunk : direct.round_curve_chunks) {
@@ -850,7 +851,7 @@ bool AppendGpuRoundCurves(
     // The GPU fallback has consumed this native BVH; retaining it alongside
     // the tessellated source geometry needlessly doubles the curve peak.
     chunk.scene.reset();
-    chunk.info.clear();
+    chunk.runs.Clear();
   }
   direct.round_curve_chunks.clear();
   return true;

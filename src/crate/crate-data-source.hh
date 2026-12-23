@@ -173,6 +173,11 @@ class CrateDataSource : public LazyArraySource {
   CrateVersion version() const override { return version_; }
   void DiscardRange(uint64_t offset, uint64_t length) const override;
 
+  /// Drop the resident pages of every file mapped by MmapFile() in this
+  /// process. The mappings are read-only: pages come back from the file on the
+  /// next access, also when another thread is reading them now.
+  static void DiscardAllMapped();
+
   bool ReadBytes(uint64_t offset, size_t length, void* dst) const override;
 
   /// Read `[offset, offset+length)` from the retained snapshot. Only valid for

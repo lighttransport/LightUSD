@@ -301,6 +301,28 @@ std::shared_ptr<CrateDataSource> CrateDataSource::Adopt(std::string&& bytes,
   return ds;
 }
 
+#if defined(LIGHTUSD_HAVE_MMAP)
+namespace {
+// Live MmapFile() sources. Never destroyed: a source may outlive static objects.
+struct MappedSources {
+  std::mutex mutex;
+  std::vector<const CrateDataSource*> list;
+};
+MappedSources& LiveMappedSources() {
+  static MappedSources* sources = new MappedSources();
+  return *sources;
+}
+}  // namespace
+#endif
+
+void CrateDataSource::DiscardAllMapped() {
+#if defined(LIGHTUSD_HAVE_MMAP)
+  MappedSources& live = LiveMappedSources();
+  std::lock_guard<std::mutex> lock(live.mutex);
+  for (const CrateDataSource* s : live.list) s->DiscardRange(0, s->mmap_size_);
+#endif
+}
+
 std::shared_ptr<CrateDataSource> CrateDataSource::MmapFile(
     const std::string& filename) {
 #if defined(LIGHTUSD_HAVE_MMAP)
@@ -320,6 +342,11 @@ std::shared_ptr<CrateDataSource> CrateDataSource::MmapFile(
   ds->mmap_size_ = len;
   ds->mmap_base_ = reinterpret_cast<const uint8_t*>(addr);
   ds->mmap_path_ = filename;
+  {
+    MappedSources& live = LiveMappedSources();
+    std::lock_guard<std::mutex> lock(live.mutex);
+    live.list.push_back(ds.get());
+  }
   return ds;
 #else
   (void)filename;
@@ -509,6 +536,15 @@ bool CrateDataSource::MappedFileShrank(size_t* current_size) const {
 CrateDataSource::~CrateDataSource() {
 #if defined(LIGHTUSD_HAVE_MMAP)
   if (mmap_addr_) {
+    {
+      MappedSources& live = LiveMappedSources();
+      std::lock_guard<std::mutex> lock(live.mutex);
+      auto it = std::find(live.list.begin(), live.list.end(), this);
+      if (it != live.list.end()) {
+        *it = live.list.back();
+        live.list.pop_back();
+      }
+    }
     ::munmap(mmap_addr_, mmap_size_);
     mmap_addr_ = nullptr;
   }
