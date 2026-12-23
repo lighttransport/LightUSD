@@ -10,6 +10,12 @@ depends on.
 
 ## Last re-sync
 
+2026-12-23 (second): curve coverage, NOT yet in lightrt `main`; goes on top of
+the two changes below:
+- `lrt_tri_curve_cover`: the round curves that cover part of a ray's footprint,
+  nearest first. Boxes grow by the footprint while the tree is walked.
+`test_curve_cover.c` is to go to upstream `tests/test_lightrt_c_curve_cover.c`.
+
 2026-12-23: instance trees over borrowed placements, NOT yet in lightrt `main`;
 goes on top of the curve memory change below:
 - `lrt_tlas_build_placements`: refers to the caller's 52-byte placements rather

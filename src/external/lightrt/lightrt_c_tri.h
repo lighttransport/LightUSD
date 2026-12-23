@@ -874,6 +874,28 @@ size_t lrt_tri_query_frustum(const lrt_tri_scene *s, const lrt_frustum *f,
 size_t lrt_tri_intersect_n(const lrt_tri_scene *s, const lrt_ray *ray,
                            lrt_hit *out, size_t max_hits);
 
+/* Round curves seen by a ray that has a width: the parts of its footprint they
+ * cover, nearest first. The footprint's half size is radius + spread * t (for a
+ * pixel: half its size), at most max_radius (0 = no limit): far away a pixel
+ * holds more strands than are worth listing, and some 16 curve radii are
+ * enough of it when the rays are jittered. One entry per strand that passes, with the part of
+ * the footprint it covers in (0, 1]; prim_id and u name the strand's nearest
+ * point to the ray, t is where the ray passes it, also when the ray itself
+ * misses the curve. Blend front to back:
+ *   colour += left * coverage * shade; left *= 1 - coverage.
+ * The list ends once `opaque` of the footprint is covered (e.g. 0.99; 0 = never);
+ * that changes a blend by at most 2 (1 - opaque).
+ * For scenes of lrt_roundcurve_scene_build, lrt_roundcurve_shared_scene_build
+ * and lrt_cubic_curve_scene_build; others return 0. Thread-safe. */
+typedef struct lrt_curve_cover {
+    float t, u;
+    float coverage;
+    uint32_t prim_id;
+} lrt_curve_cover;
+size_t lrt_tri_curve_cover(const lrt_tri_scene *s, const lrt_ray *ray,
+                           float radius, float spread, float max_radius,
+                           float opaque, lrt_curve_cover *out, size_t max_out);
+
 /* lrt_tri_intersect_n limited to the closest hit's window: the hits with
  * t <= t0 + max(|t0| * rel_window, min_window), t0 the closest hit, sorted as
  * lrt_tri_intersect_n sorts them (the same list, cut at that limit). Traversal

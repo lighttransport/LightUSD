@@ -1254,10 +1254,25 @@ static bool OccludedGsplat(const DirectScene *direct, const Vec3 &p,
                                     &h) != 0;
 }
 
+// -curveFilter: what the next IntersectDirectScene of this thread does with
+// the round curves. That call resets it, so only the primary ray is affected
+// (shadow rays do not come here).
+struct CurveLayer {
+  enum class Mode { All, Without, Only };
+  Mode mode{Mode::All};
+  const CurveSceneChunk *chunk{nullptr};  // Only: this hit and nothing else
+  lrt_hit hit{};
+};
+static thread_local CurveLayer g_curve_layer;
+
 bool IntersectDirectScene(const DirectScene *direct, const Vec3 &ray_org,
                           const Vec3 &ray_dir, float tmin, float tmax,
                           DirectHit *best) {
   if (!direct || !best) return false;
+  const CurveLayer layer = g_curve_layer;
+  g_curve_layer = CurveLayer{};
+  const bool only = layer.mode == CurveLayer::Mode::Only;
+  const bool curve_tlas = direct->curve_tlas && layer.mode == CurveLayer::Mode::All;
   lrt_ray ray;
   ray.org[0] = ray_org.x;
   ray.org[1] = ray_org.y;
@@ -1267,7 +1282,7 @@ bool IntersectDirectScene(const DirectScene *direct, const Vec3 &ray_org,
   ray.dir[1] = ray_dir.y;
   ray.dir[2] = ray_dir.z;
   ray.tmax = tmax;
-  if (direct->gsplat_scene && direct->gsplat_tracer) {
+  if (!only && direct->gsplat_scene && direct->gsplat_tracer) {
     lrt_ray gr = ray;
     gr.tmax = std::min(tmax, best->t);
     lrt_hit h;
@@ -1336,7 +1351,7 @@ bool IntersectDirectScene(const DirectScene *direct, const Vec3 &ray_org,
   auto test_scene = [&](lrt_tri_scene *scene, const std::vector<TriInfo> &info,
                         size_t first, size_t count, bool sphere,
                         bool face_viewer = false) {
-    if (!scene) return;
+    if (!scene || only) return;
     lrt_hit h;
     if (!lrt_tri_intersect1(scene, &ray, &h) || h.prim_id == LRT_TRI_NO_HIT ||
         size_t(h.prim_id) >= count || h.t >= best->t) {
@@ -1362,8 +1377,12 @@ bool IntersectDirectScene(const DirectScene *direct, const Vec3 &ray_org,
       ti.capture_material_id = run->capture_material_id;
       shade_hit(ti, h.t, false, ribbons);
   };
+  if (only) {
+    shade_curve_chunk(*layer.chunk, layer.hit);
+    return best->hit;
+  }
   auto test_curve_chunks = [&](const std::vector<CurveSceneChunk> &chunks) {
-    if (direct->curve_tlas) return;
+    if (curve_tlas) return;
     for (const CurveSceneChunk &chunk : chunks) {
       lrt_hit h;
       if (chunk.scene && lrt_tri_intersect1(chunk.scene.get(), &ray, &h) &&
@@ -1373,7 +1392,7 @@ bool IntersectDirectScene(const DirectScene *direct, const Vec3 &ray_org,
   };
   test_scene(direct->round_curves.get(), direct->round_curve_info, 0,
              direct->round_curve_info.size(), false, ribbons);
-  test_curve_chunks(direct->round_curve_chunks);
+  if (layer.mode == CurveLayer::Mode::All) test_curve_chunks(direct->round_curve_chunks);
   test_scene(direct->flat_curves.get(), direct->flat_curve_info, 0,
              direct->flat_curve_info.size(), false, ribbons);
   test_curve_chunks(direct->flat_curve_chunks);
@@ -1407,7 +1426,7 @@ bool IntersectDirectScene(const DirectScene *direct, const Vec3 &ray_org,
   };
   auto test_ribbon_chunks = [&](const std::vector<CurveSceneChunk> &chunks,
                                 bool ray_facing) {
-    if (direct->curve_tlas) return;
+    if (curve_tlas) return;
     for (const CurveSceneChunk &chunk : chunks) {
       lrt_hit h;
       if (chunk.scene && lrt_tri_intersect1(chunk.scene.get(), &ray, &h) &&
@@ -1415,7 +1434,7 @@ bool IntersectDirectScene(const DirectScene *direct, const Vec3 &ray_org,
         shade_ribbon_chunk(chunk, h, ray_facing);
     }
   };
-  if (direct->curve_tlas) {
+  if (curve_tlas) {
     lrt_ray cr = ray;
     cr.tmax = std::min(tmax, best->t);
     lrt_tlas_hit th;
@@ -2336,7 +2355,9 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
   std::vector<lusdview::MaterialXGeomPropValue> materialx_geomprop_values;
   Vec3 hit_geometric_normal{0, 0, 0}, hit_shading_normal{0, 0, 0};
   const lightusd::tydra::LightRtOpenPBRParams *hit_openpbr = nullptr;
-  if (tlas) {
+  if (g_curve_layer.mode == CurveLayer::Mode::Only) {
+    // -curveFilter: the hit is known, see IntersectDirectScene.
+  } else if (tlas) {
     lrt_tlas_hit th;
     if (lrt_tlas_intersect1(tlas, &ray, 0xffffffffu, &th) && blas && instances &&
         ResolveTLASHit(th, *blas, *instances, textures, ray_org, ray_dir, rd,
@@ -3847,6 +3868,90 @@ static bool RayAABBVol(const Vec3 &o, const Vec3 &d, const Vec3 &bmin,
 // limit of this preview path), and they replace the background only when they
 // are in front of the scene geometry along the primary ray.
 
+// One strand over part of the pixel (-curveFilter).
+struct CurveLayerHit {
+  lrt_curve_cover cover;
+  const CurveSceneChunk *chunk;
+};
+using CurveLayers = std::vector<CurveLayerHit>;
+
+// Blends the round curves in front of `surface_t` over `surf`, nearest first,
+// by the part of the pixel each covers (lrt_tri_curve_cover). `shade(org, &t)`
+// is the primary Shade call. The radiance is not weighted by *cover.
+template <class ShadeFn>
+static Vec3 BlendCurveLayers(const DirectScene &direct, const Vec3 &org, const Vec3 &dir,
+                             const RayDiff &rd, float tmin, float surface_t, float scale,
+                             float max_radius,
+                             const Vec3 &surf, const ShadeFn &shade, CurveLayers *layers,
+                             float *cover) {
+  constexpr float kOpaque = 0.995f;       // what is behind is not looked for
+  constexpr float kShadeWeight = 0.08f;   // layers up to this much share one shade
+  constexpr size_t kMax = 256;
+  *cover = 0.0f;
+  lrt_ray ray{{org.x, org.y, org.z}, tmin, {dir.x, dir.y, dir.z}, surface_t};
+  const float radius =
+      0.5f * scale * (Length(Sub(rd.ox, org)) + Length(Sub(rd.oy, org)));
+  const float spread =
+      0.5f * scale * (Length(Sub(rd.dx, dir)) + Length(Sub(rd.dy, dir)));
+  layers->clear();
+  lrt_curve_cover found[kMax];
+  for (const CurveSceneChunk &chunk : direct.round_curve_chunks) {
+    if (!chunk.scene) continue;
+    const size_t n = lrt_tri_curve_cover(chunk.scene.get(), &ray, radius, spread,
+                                         max_radius, kOpaque, found, kMax);
+    for (size_t i = 0; i < n; ++i) layers->push_back({found[i], &chunk});
+  }
+  if (layers->empty()) return surf;
+  std::stable_sort(layers->begin(), layers->end(),
+                   [](const CurveLayerHit &a, const CurveLayerHit &b) {
+                     return a.cover.t < b.cover.t;
+                   });
+  Vec3 sum{0.0f, 0.0f, 0.0f}, last{0.0f, 0.0f, 0.0f};
+  float left = 1.0f, pending = 0.0f;
+  for (const CurveLayerHit &l : *layers) {
+    pending += left * l.cover.coverage;
+    left *= 1.0f - l.cover.coverage;
+    if (left <= 1.0f - kOpaque) {
+      pending += left;
+      left = 0.0f;
+    }
+    if (pending >= kShadeWeight || left <= 0.0f || &l == &layers->back()) {
+      float a[3], b[3], r0, r1;
+      if (lrt_tri_curve_segment(l.chunk->scene.get(), l.cover.prim_id, a, b, &r0, &r1) !=
+          LRT_RESULT_OK)
+        break;
+      // Move the ray sideways onto the curve where it passes beside it.
+      const float u = l.cover.u, r = r0 + u * (r1 - r0);
+      const Vec3 axis{a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1]),
+                      a[2] + u * (b[2] - a[2])};
+      const Vec3 off = Sub(axis, Add(org, Mul(dir, l.cover.t)));
+      const float d = Length(off), inside = std::min(d, 0.7f * r);
+      const Vec3 at = d > 0.0f ? Add(org, Mul(off, (d - inside) / d)) : org;
+      g_curve_layer.mode = CurveLayer::Mode::Only;
+      g_curve_layer.chunk = l.chunk;
+      // From the axis to the surface along the ray, longer on a slanted strand;
+      // a little further out, or the strand shadows itself.
+      const Vec3 tangent{b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+      const float len = Length(tangent) * Length(dir);
+      const float sine = len > 0.0f ? Length(Cross(tangent, dir)) / len : 1.0f;
+      g_curve_layer.hit.t = std::max(
+          tmin, l.cover.t - 1.01f * std::sqrt(r * r - inside * inside) /
+                                (std::max(sine, 0.05f) * Length(dir)));
+      g_curve_layer.hit.u = u;
+      g_curve_layer.hit.v = 0.0f;
+      g_curve_layer.hit.prim_id = l.cover.prim_id;
+      float t = l.cover.t;
+      last = shade(at, &t);
+      g_curve_layer = CurveLayer{};
+      sum = Add(sum, Mul(last, pending));
+      pending = 0.0f;
+      if (left <= 0.0f) break;
+    }
+  }
+  *cover = 1.0f - left;
+  return Add(sum, Mul(surf, left));
+}
+
 static bool TraceLevelSetSurface(const VolumeData &vd, const Vec3 &o,
                                  const Vec3 &d, float t0, float t1,
                                  float *t_hit, size_t *work = nullptr) {
@@ -4693,6 +4798,30 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
       if (boundary) subsurface_boundaries.meshes.emplace(key, std::move(boundary));
     }
   }
+  const bool curve_filter = opt.curve_filter && !data_aov && opt.msaa <= 0 && direct &&
+                            !direct->round_curve_chunks.empty();
+  if (opt.curve_filter && opt.msaa > 0)
+    std::cerr << "warning: -curveFilter does nothing with -msaa.\n";
+  // Half a pixel, less when more samples share it: the image then converges to
+  // the unfiltered one.
+  const float curve_filter_scale = 0.5f / std::sqrt(float(spp));
+  // ... and at most 16 mean curve radii.
+  float curve_filter_max = 0.0f;
+  if (curve_filter) {
+    double sum = 0.0;
+    size_t n = 0;
+    for (const CurveSceneChunk &chunk : direct->round_curve_chunks) {
+      const size_t count = chunk.runs.count;
+      for (size_t i = 0; chunk.scene && i < 64 && count; ++i) {
+        float a[3], b[3], r0, r1;
+        if (lrt_tri_curve_segment(chunk.scene.get(), uint32_t(count * i / 64), a, b, &r0,
+                                  &r1) != LRT_RESULT_OK) continue;
+        sum += 0.5 * (double(r0) + double(r1));
+        ++n;
+      }
+    }
+    if (n) curve_filter_max = float(16.0 * sum / double(n));
+  }
   std::atomic<bool> diagnostic_exhausted{false};
   std::atomic<bool> materialx_error{false};
   std::atomic<bool> volume_material_error{false};
@@ -4736,11 +4865,13 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
         }
       }
     }
+    CurveLayers curve_layers;
     for (int y = next_row.fetch_add(1, std::memory_order_relaxed); y < img.height;
          y = next_row.fetch_add(1, std::memory_order_relaxed)) {
       for (int x = 0; x < img.width; x++) {
         Vec3 color{0.0f, 0.0f, 0.0f};
-        int covered = 0;  // samples whose primary ray hit a surface
+        float covered = 0.0f;  // samples whose primary ray hit a surface
+        float curve_cover = 0.0f;  // -curveFilter: of the last sample
         // -msaa per-surface: the centre's surface (mat_id) while its samples
         // are queried; a sample on a coincident layer of it reports
         // kSameLayerTri.
@@ -4829,11 +4960,12 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
             return Vec3{0, 0, 0};
           }
           float primary_hit_t = ray_camera.zfar;
-          Vec3 surf = Shade(scene, direct, tris, mats, lights, ibl, ray_camera, opt,
+          auto shade = [&](const Vec3 &org, float *primary_hit_t) {
+            return Shade(scene, direct, tris, mats, lights, ibl, ray_camera, opt,
                             org, dir, textures, tri_uvs, tri_uvs1, tlas, blas,
                             instances, rd, 0, tri_colors, tri_normals,
                             openpbr_mats,
-                            false, triangle_chunks, &primary_hit_t,
+                            false, triangle_chunks, primary_hit_t,
                             opt.diagnostic_emission ? &diagnostic_exhausted : nullptr,
                             (opt.path_trace && opt.mtlx_runtime) || opt.cpu_subsurface_random_walk ?
                                 Mix64(uint64_t(opt.path_trace_seed) ^
@@ -4843,6 +4975,9 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
                             geomprop_requests, tri_geomprops,
                             tri_geomprops_valid,
                             opt.cpu_subsurface_random_walk ? &subsurface_boundaries : nullptr);
+          };
+          if (curve_filter) g_curve_layer.mode = CurveLayer::Mode::Without;
+          Vec3 surf = shade(org, &primary_hit_t);
           if (!data_aov && backplates) {
             for (const BackPlateImage &backplate : *backplates) {
               if (!backplate.valid()) continue;
@@ -4869,6 +5004,14 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
                                     &volume_material_error, ibl, scene, tris, direct,
                                     tlas, triangle_chunks, opt);
           }
+          if (curve_filter)
+            surf = BlendCurveLayers(*direct, org, dir, rd, ray_camera.znear, primary_hit_t,
+                                    curve_filter_scale, curve_filter_max,
+                                    // a miss adds nothing to a transparent background
+                                    opt.transparent_background && primary_hit_t >= ray_camera.zfar
+                                        ? Vec3{0, 0, 0} : surf,
+                                    shade, &curve_layers,
+                                    &curve_cover);
           *hit_t = primary_hit_t;
           *hit = primary_hit_t < ray_camera.zfar;
           return surf;
@@ -4981,8 +5124,8 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
             SubdSetPrimarySample(-1);
             // usdrecord clears to (0,0,0,0): with a transparent background a
             // miss adds nothing and the pixel is premultiplied by coverage.
-            if (!hit && opt.transparent_background) continue;
-            if (hit) ++covered;
+            if (!hit && opt.transparent_background && curve_cover <= 0.0f) continue;
+            covered += hit ? 1.0f : curve_cover;
             color = Add(color, surf);
           }
         }

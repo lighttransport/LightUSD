@@ -517,6 +517,13 @@ if(LIGHTUSD_BUILD_TESTS)
   endif()
   add_test(NAME lightrt-cubic-curves COMMAND test_lightrt_cubic_curves)
   set_tests_properties(lightrt-cubic-curves PROPERTIES TIMEOUT 120 LABELS "lightrt")
+  # Curve coverage of a ray footprint against supersampled hits.
+  add_executable(test_lightrt_curve_cover
+    ${PROJECT_SOURCE_DIR}/src/external/lightrt/test_curve_cover.c)
+  target_link_libraries(test_lightrt_curve_cover PRIVATE lightrt_c)
+  set_target_properties(test_lightrt_curve_cover PROPERTIES C_STANDARD 11)
+  add_test(NAME lightrt-curve-cover COMMAND test_lightrt_curve_cover)
+  set_tests_properties(lightrt-curve-cover PROPERTIES TIMEOUT 120 LABELS "lightrt")
   # Borrowed instance placements against copied instances.
   add_executable(test_lightrt_tlas_placements
     ${PROJECT_SOURCE_DIR}/src/external/lightrt/test_tlas_placements.c)
@@ -1422,6 +1429,7 @@ if(LIGHTUSD_BUILD_TESTS)
         ribbon-curves
         curve-primvar-counts
         curve-mem-profile
+        curve-filter
         purpose-filtering
         purpose-visibility
         shaped-area-lights

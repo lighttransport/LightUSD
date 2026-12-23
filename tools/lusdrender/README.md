@@ -177,6 +177,7 @@ own nested payloads. The loader reports the number of deferred payloads.
 | `-texMaxSize <N>` | longest texture edge cap; derived automatically from the host/VRAM budget unless explicitly set |
 | `-texBudgetMb <N>` | decoded texture residency budget; derived automatically from the host/VRAM budget unless explicitly set |
 | `-memProfile speed\|balanced\|compact\|auto` | curve memory against render time, default `compact`; see [Curve memory](#curve-memory) |
+| `-curveFilter` | smooth round curves at few samples (CPU); see [Curve filtering](#curve-filtering) |
 | `-stats` | print mesh/triangle/memory/timing stats, the memory of each kind of geometry and the process size after each build step |
 
 The opt-in CPU subsurface random walk uses a closed, consistently oriented
@@ -420,6 +421,29 @@ leaves.
 `-maxMem` is checked against an estimate from `curveVertexCounts` before any
 curve is built, and again before each chunk. A build that does not fit stops and
 names the next smaller profile.
+
+### Curve filtering
+
+A strand thinner than a pixel is hit by few rays, so hair is noisy until many
+`-samples` are taken. `-curveFilter` gives the primary rays a width, after
+"Distance aware ray tracing for curves" (Nakamaru, Matsuoka and Fujita, 2012):
+every round curve near a ray covers part of the pixel, and the strands are
+blended front to back. RMS error against 400 samples (256x256,
+`benchmark/curves`), and user-space instructions without loading:
+
+| View | 1 plain | 1 filtered | 4 plain | 16 plain | Work: 1 filtered / 4 plain / 16 plain |
+| --- | --- | --- | --- | --- | --- |
+| hair, close | 0.120 | 0.052 | 0.055 | 0.023 | 18.7 / 18.7 / 74.8 G |
+| hair, whole head | 0.050 | 0.019 | 0.028 | 0.014 | 8.0 / 4.1 / 16.4 G |
+| hair, far away | 0.0082 | 0.0037 | 0.0047 | 0.0022 | 0.45 / 0.80 / 3.2 G |
+| 1M-segment streamlines | 0.138 | 0.040 | 0.077 | 0.032 | 14.5 / 10.2 / 40.6 G |
+
+So it is worth it for previews and for views from afar; close up, more plain
+samples do as well for the same time. With more samples the filter narrows and
+the image converges to the plain one, but for a small error left by treating
+overlapping strands as independent. Only round curves drawn directly are
+filtered, not instanced ones, ribbons or shadow rays; `-msaa`, AOVs and the GPU
+backends ignore it.
 
 ## Composition, instancing, memory
 
