@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Compact storage must return exactly what was stored: the packed environment
 // map (EnvImage) and the per-run triangle materials (TriStoreRuns).
+#include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <thread>
 #include <cstdio>
 #include <cstring>
 #include <random>
 #include <vector>
 
+#include "build_gate.hh"
 #include "lusdr_types.hh"
 
 namespace {
@@ -84,9 +88,35 @@ void TestRuns() {
   Check(ok && at == expected.size(), "runs cover everything once, merged");
 }
 
+// Four builds of 100 bytes with room for 250: never more than two at once, all
+// admitted; one of 300 does not fit even alone.
+void TestGate() {
+  lusdr::BuildGate gate;
+  auto fits = [](size_t n) { return n <= 250; };
+  std::atomic<int> running{0}, most{0}, admitted{0};
+  std::vector<std::thread> pool;
+  for (int t = 0; t < 4; ++t)
+    pool.emplace_back([&] {
+      const auto slot = gate.Enter(100, fits);
+      if (!slot) return;
+      ++admitted;
+      const int now = ++running;
+      int seen = most;
+      while (now > seen && !most.compare_exchange_weak(seen, now)) {}
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      --running;
+    });
+  for (std::thread &t : pool) t.join();
+  Check(admitted == 4, "builds wait for room");
+  Check(most <= 2, "builds share the limit");
+  Check(!gate.Enter(300, fits), "a build that never fits is refused");
+  Check(bool(gate.Enter(250, fits)), "slots are returned");
+}
+
 }  // namespace
 
 int main() {
+  TestGate();
   for (unsigned spread : {0u, 1u, 6u, 200u, 900u, 5000u, 40000u, 65535u})
     TestEnv(37, 21, spread, spread > 20000 ? 0 : 0x3800);
   TestEnv(8, 8, 65535, 0);

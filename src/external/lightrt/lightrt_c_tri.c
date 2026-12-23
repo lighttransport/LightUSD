@@ -19150,13 +19150,15 @@ static lrt_result tri_ribbon_refit_common(lrt_tri_scene *s, int kind,
         }
     }
     /* Refresh the per-prim shade cache, then recompute node bounds. */
-    free(s->shade_cps);
-    free(s->shade_dom);
-    s->shade_cps = NULL;
-    s->shade_dom = NULL;
-    s->shade_nprims = 0;
-    s->shade_stride = 0;
-    tri_build_shade_data(s);
+    if (!s->shade_slot) { /* a compacted scene reads the updated leaves */
+        free(s->shade_cps);
+        free(s->shade_dom);
+        s->shade_cps = NULL;
+        s->shade_dom = NULL;
+        s->shade_nprims = 0;
+        s->shade_stride = 0;
+        tri_build_shade_data(s);
+    }
     return tri_refit_propagate(s);
 }
 

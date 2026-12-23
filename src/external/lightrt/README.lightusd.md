@@ -10,6 +10,11 @@ depends on.
 
 ## Last re-sync
 
+2026-12-23 (third): NOT yet in lightrt `main`.
+- Refitting a ribbon scene after `lrt_tri_scene_compact_shading` keeps its leaf
+  index, as `lrt_curve_refit` does; `lrt_tri_ribbon_frame` failed for every
+  segment before (`test_ribbon.c`, upstream `tests/test_lightrt_c_ribbon.c`).
+
 2026-12-23 (second): ribbon leaves and centroids, now in lightrt `main` @
 `cf6efcc` (merge of lighttransport/lightrt#17):
 - Ribbon leaves are written one named vector at a time (`TRI_SET_LANE3`), not by

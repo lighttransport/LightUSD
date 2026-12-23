@@ -245,6 +245,33 @@ def main():
             '    def Camera "Camera"', '    ' + duplicate_volume + 'def Camera "Camera"'))
         if red == image or coincident != red:
             raise RuntimeError('coincident level-set depth ordering failed')
+        # An instanced mesh (out of view) takes the two-level path, which frees
+        # consumed scene data before volumes are read: the material must survive.
+        # Its colour here comes from a shader outside the material.
+        shared = colored.replace(
+            'color3f inputs:scatter_color = (1, 0, 0)',
+            'color3f inputs:scatter_color.connect = </World/Shared.outputs:out>').replace(
+            '    def Camera "Camera"', '''    def Shader "Shared" {
+        uniform token info:id = "ND_constant_color3"
+        color3f outputs:out = (1, 0, 0)
+    }
+    def Camera "Camera"''')
+        for name, content in (('instanced', colored), ('instanced-shared', shared)):
+            expected = render_colored(name + '-flat', content)
+            instanced = render_colored(name, content.replace(
+            '    def Camera "Camera"', '''    def PointInstancer "Far" {
+        point3f[] positions = [(0, 0, 5000), (10, 0, 5000)]
+        int[] protoIndices = [0, 0]
+        rel prototypes = [</World/Far/P>]
+        def Mesh "P" {
+            point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+            int[] faceVertexCounts = [3]
+            int[] faceVertexIndices = [0, 1, 2]
+        }
+    }
+    def Camera "Camera"'''))
+            if instanced != expected or expected == image:
+                raise RuntimeError(f'{name}: a volume beside instances lost its material')
         if icosahedron.is_file():
             asset_animation = scene(asset.resolve().as_posix(), 0, True).replace(
                 f'asset filePath = @{asset.resolve().as_posix()}@',

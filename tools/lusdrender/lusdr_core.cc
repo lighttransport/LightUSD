@@ -52,6 +52,7 @@
 #include "tydra/vol/volume-field.hh"
 #include "usdVol.hh"
 #include "lusdr_gsplat_cycles.hh"
+#include "build_gate.hh"
 #include "lusdr_context.hh"
 #include "lusdr_subd.hh"
 #include "lusdr_generated.hh"
@@ -6115,12 +6116,16 @@ static void PrintCurveMemoryAdvice(const Options &opt, const std::string &why) {
 // LightRT allocates outside the tracked pool: check the process size before
 // every curve scene (its scratch is about kCurveBuildBytesPerSegment for each
 // stored segment or cubic span), so a scene over the cap stops here and not in
-// the kernel.
-static bool CurveBuildFits(const Options &opt, size_t prims) {
+// the kernel. Hold the result while the scene is built: scenes built at the same
+// time share the memory that is left.
+static BuildGate g_curve_build_gate;
+static BuildGate::Slot ReserveCurveBuild(const Options &opt, size_t prims) {
   std::string why;
-  if (!MemBudget::Get().WouldExceed(prims * kCurveBuildBytesPerSegment, &why)) return true;
-  PrintCurveMemoryAdvice(opt, why);
-  return false;
+  BuildGate::Slot slot = g_curve_build_gate.Enter(
+      prims * kCurveBuildBytesPerSegment,
+      [&](size_t bytes) { return !MemBudget::Get().WouldExceed(bytes, &why); });
+  if (!slot) PrintCurveMemoryAdvice(opt, why);
+  return slot;
 }
 
 // Pieces a set of curve prims will be cut into, from curveVertexCounts alone:
@@ -6181,7 +6186,7 @@ struct CurveCensus {
       return cubic_spans * 64 + (segments - cubic_segments) * 36 + other;
     return segments * (p == Options::MemProfile::Speed ? 135 : 36) + other;
   }
-  // Scratch of the largest single scene build (see CurveBuildFits).
+  // Scratch of the largest single scene build (see ReserveCurveBuild).
   uint64_t Scratch(Options::MemProfile p) const {
     const bool compact = p == Options::MemProfile::Compact;
     const uint64_t total = compact ? Pieces() - cubic_segments + cubic_spans : Pieces();
@@ -6257,7 +6262,8 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
       size_t s1 = s0 + 1;
       while (s1 < strands && c.strand_span[s1 + 1] - c.strand_span[s0] <= chunk_segments) ++s1;
       const size_t a = c.strand_span[s0], count = c.strand_span[s1] - a;
-      if (!CurveBuildFits(ctx.opt, count)) return false;
+      const BuildGate::Slot slot = ReserveCurveBuild(ctx.opt, count);
+      if (!slot) return false;
       CurveSceneChunk chunk;
       chunk.first = chunks->empty() ? 0 : chunks->back().first + chunks->back().count;
       chunk.count = count * n;
@@ -6323,7 +6329,8 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
         return false;
       }
       run_offset += segs;
-      if (!CurveBuildFits(ctx.opt, segs)) return false;
+      const BuildGate::Slot slot = ReserveCurveBuild(ctx.opt, segs);
+      if (!slot) return false;
       chunk.scene.reset(flat ? lrt_flatcurve_scene_build(&hs, &build_opts, &lrt_err)
                              : keep_shading
                                    ? lrt_roundcurve_scene_build(&hs, &build_opts, &lrt_err)
@@ -6368,7 +6375,8 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
       chunk.first = start;
       chunk.count = count;
       chunk.runs = runs.Slice(start, count);
-      if (!CurveBuildFits(ctx.opt, count)) return false;
+      const BuildGate::Slot slot = ReserveCurveBuild(ctx.opt, count);
+      if (!slot) return false;
       lrt_result err = LRT_RESULT_OK;
       if (oriented && cubic) {
         lrt_ribbon3_segments segs;
@@ -7825,7 +7833,8 @@ bool BuildCurveBlas(const lightusd::Stage &stage,
   };
   auto flush = [&]() -> bool {
     if (batch_first.empty()) return true;
-    if (!CurveBuildFits(opt, batch_segments)) return false;
+    const BuildGate::Slot slot = ReserveCurveBuild(opt, batch_segments);
+    if (!slot) return false;
     Blas *dst = next_blas();
     if (!dst) return false;
     lrt_hair_strands hair;
@@ -7912,7 +7921,8 @@ bool BuildCurveBlas(const lightusd::Stage &stage,
         size_t s1 = s0 + 1;
         while (s1 < strands && cubic.strand_span[s1 + 1] - cubic.strand_span[s0] <= split_segments)
           ++s1;
-        if (!CurveBuildFits(opt, cubic.strand_span[s1] - cubic.strand_span[s0])) return false;
+        const BuildGate::Slot slot = ReserveCurveBuild(opt, cubic.strand_span[s1] - cubic.strand_span[s0]);
+        if (!slot) return false;
         lrt_result err = LRT_RESULT_OK;
         Blas *dst = next_blas();
         dst->scene = BuildCubicScene(cubic, s0, s1, opt.hermite_segments, build_opts, &err);
@@ -8350,6 +8360,24 @@ static bool HasVolumePrim(const lightusd::Stage &stage) {
   return false;
 }
 
+// The material `path`, everything below it, and what those prims connect to.
+static void CollectMaterialPrims(const lightusd::Stage &stage, const std::string &path,
+                                 std::unordered_set<const lightusd::PrimSpec *> *out) {
+  std::vector<lightusd::UsdPrim> stack{stage.GetPrimAtPath(path)};
+  while (!stack.empty()) {
+    const lightusd::UsdPrim prim = std::move(stack.back());
+    stack.pop_back();
+    const lightusd::PrimSpec *spec = prim.IsValid() ? prim.GetPrimSpec() : nullptr;
+    if (!spec || !out->insert(spec).second) continue;
+    for (const lightusd::UsdPrim &child : prim.GetChildren()) stack.push_back(child);
+    if (!spec->has_connections()) continue;
+    for (const std::string &name : prim.GetPropertyNames())
+      if (const std::vector<lightusd::Path> *targets = spec->connection(name))
+        for (const lightusd::Path &target : *targets)
+          stack.push_back(stage.GetPrimAtPath(target.prim_path()));
+  }
+}
+
 // Drop the properties of geometry and material prims, which extraction has
 // consumed. Later readers (lights, volumes, cameras, render settings, id maps)
 // need the transforms above them, and paths and types, which stay.
@@ -8357,15 +8385,21 @@ static void ReleaseConsumedPrims(lightusd::Stage *stage) {
   const lightusd::Layer *layer = stage->GetRootLayer();
   if (!layer) return;
   bool keep_shaders = false;  // a light input may be connected to one
+  std::unordered_set<const lightusd::PrimSpec *> kept;  // volumes read theirs later
   for (const lightusd::PrimSpec &prim : layer->prims()) {
     const std::string &type = prim.type_name();
+    if (type == "Volume") {
+      const std::string material =
+          lightusd::GetInheritedBoundMaterialPath(*stage, prim.path().str());
+      if (!material.empty()) CollectMaterialPrims(*stage, material, &kept);
+    }
     if (type.size() >= 5 && type.compare(type.size() - 5, 5, "Light") == 0 &&
         prim.has_connections())
       keep_shaders = true;
   }
   stage->ReleasePrimProperties([&](const lightusd::PrimSpec &prim) {
     const std::string &type = prim.type_name();
-    if (type == "Material" || type == "Shader") return !keep_shaders;
+    if (type == "Material" || type == "Shader") return !keep_shaders && !kept.count(&prim);
     if (type != "Mesh" && type != "BasisCurves") return false;
     for (uint32_t child : prim.child_indices()) {
       const lightusd::PrimSpec *c = layer->prim(child);
@@ -8630,6 +8664,24 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time,
   // instancers) build into ctx.direct as LightRT hair scenes; RenderImage traces
   // them via the DirectScene path in both the flat and TLAS render modes.
   FinishPhase(ctx, "scene load");
+  // proto_nested[i] = prototype i's nested-instance placements (prototype-local,
+  // referencing other prototype BLASes). `protos` GROWS here as nested prototypes
+  // are queued, so iterate by index and copy path/purpose first: collecting can
+  // reallocate `protos`. Done before any curve is built, so that the memory
+  // check below knows the curves of nested prototypes too.
+  std::vector<std::vector<InstanceRT>> proto_nested;
+  std::vector<std::vector<CurveInstanceRT>> proto_nested_curves;
+  for (size_t i = 0; i < protos.size(); ++i) {
+    const std::string ppath = protos[i].path;
+    const lusdr::Purpose ppurpose = protos[i].purpose;
+    std::vector<InstanceRT> nested;
+    std::vector<CurveInstanceRT> nested_curves;
+    CollectProtoMeshNesting(ctx.stage, ppath, ppurpose, time, opt.mask, &nested,
+                            &nested_curves, &proto_ids, &protos, &curve_inst,
+                            &ctx.stats, &proto_holders);
+    proto_nested.push_back(std::move(nested));
+    proto_nested_curves.push_back(std::move(nested_curves));
+  }
   if (!curve_jobs.empty() || !curve_inst.protos.empty()) {
     CurveCensus census;
     for (const CurveJobCore &j : curve_jobs) census.Add(j.prim, time, opt, false);
@@ -8801,32 +8853,10 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time,
   // placed by a TLAS. Geometry is stored once per prototype.
   // -------------------------------------------------------------------------
   ctx.use_tlas = true;
-  // proto_jobs[i] = prototype i's base meshes; proto_nested[i] = its nested-instance
-  // placements (prototype-local, referencing other prototype BLASes). `protos` GROWS
-  // here as nested prototypes are queued, so iterate by index and extend the
-  // parallel arrays. Copy path/purpose to locals first: collecting nesting can
-  // reallocate `protos`, dangling a `protos[i]` reference mid-call.
-  std::vector<std::vector<MeshJobCore>> proto_jobs;
-  std::vector<std::vector<InstanceRT>> proto_nested;
-  std::vector<std::vector<CurveInstanceRT>> proto_nested_curves;
-  for (size_t i = 0; i < protos.size(); ++i) {
-    const std::string ppath = protos[i].path;
-    const lusdr::Purpose ppurpose = protos[i].purpose;
-    std::vector<MeshJobCore> jobs;
-    std::vector<InstanceRT> nested;
-    std::vector<CurveInstanceRT> nested_curves;
-    CollectProtoJobs(ctx.stage, ppath, ppurpose, time, &jobs);
-    CollectProtoMeshNesting(ctx.stage, ppath, ppurpose, time, opt.mask, &nested,
-                            &nested_curves, &proto_ids, &protos, &curve_inst,
-                            &ctx.stats, &proto_holders);
-    if (proto_jobs.size() < protos.size()) proto_jobs.resize(protos.size());
-    if (proto_nested.size() < protos.size()) proto_nested.resize(protos.size());
-    if (proto_nested_curves.size() < protos.size())
-      proto_nested_curves.resize(protos.size());
-    proto_jobs[i] = std::move(jobs);
-    proto_nested[i] = std::move(nested);
-    proto_nested_curves[i] = std::move(nested_curves);
-  }
+  // Prototype i's own meshes.
+  std::vector<std::vector<MeshJobCore>> proto_jobs(protos.size());
+  for (size_t i = 0; i < protos.size(); ++i)
+    CollectProtoJobs(ctx.stage, protos[i].path, protos[i].purpose, time, &proto_jobs[i]);
   // Material resolution over base + every prototype's meshes (shared cache).
   {
     TextureCache tc;
