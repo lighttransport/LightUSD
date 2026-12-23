@@ -319,7 +319,7 @@ ShutterMotionPlan MakeShutterMotionPlan(
       draw.meshes.begin(), draw.meshes.end(), [](const DrawMeshCPU& mesh) {
         return mesh.animatedWorld || !mesh.jointIdx.empty() ||
                !mesh.morphDeltaHalf.empty();
-      });
+      }) || SceneHasMovingCurves(draw);
   if (!cameraName.empty()) {
     CoreCameraPose openPose, closePose;
     const bool haveOpen = FindCoreCamera(stage, cameraName,
@@ -3380,6 +3380,7 @@ void App::drainProgressiveLoad() {
 
   ProgressiveSceneEvent event;
   auto retainPointMetadata = [](const DrawPointsCPU& source) {
+    if (source.motion != CarrierMotion::None) return source;  // --moving-curves re-poses it
     DrawPointsCPU metadata;
     metadata.name = source.name;
     metadata.absPath = source.absPath;
@@ -3394,6 +3395,7 @@ void App::drainProgressiveLoad() {
     return metadata;
   };
   auto retainCurveMetadata = [](const DrawCurvesCPU& source) {
+    if (source.motion != CarrierMotion::None) return source;  // --moving-curves re-poses it
     DrawCurvesCPU metadata;
     metadata.name = source.name;
     metadata.absPath = source.absPath;
@@ -5410,6 +5412,41 @@ void App::restoreCoreDrawRestPose() {
   coreTracerPosedTime_ = std::numeric_limits<double>::quiet_NaN();
 }
 
+void App::poseDrawForCuda(double time) {
+  if (!coreStageSnapshot_) return;
+  if (sceneIsCoreDeformable()) restoreCoreDrawRestPose();
+  UpdateCoreAnimatedMeshWorlds(animatedStage(), &draw_, time);
+  if (sceneIsCoreDeformable()) poseCoreDrawForTracer(time);
+  if (cudaMovingCurves())
+    UpdateCoreMovingCarriers(animatedStage(), &draw_, time, loadOpts_.allowParentRelativePaths);
+}
+
+bool App::reposeCudaScene(double time, std::string* err) {
+  static const bool kNoCudaRefit = std::getenv("LUSDVIEW_NO_CUDA_BVH_REFIT") != nullptr;
+  const auto started = std::chrono::steady_clock::now();
+  poseDrawForCuda(time);
+  const auto posed = std::chrono::steady_clock::now();
+  coreTracerPosedTime_ = time;
+  const bool moving = cudaMovingCurves();
+  if (!kNoCudaRefit && !moving && cudaTracer_.canRefit() && cudaTracer_.refit(draw_, err)) return true;
+  if (moving && !sceneIsCoreDeformable() && !SceneHasAnimatedWorlds(draw_)) {
+    std::string why;
+    if (cudaTracer_.updateMovingCurves(draw_, &why)) {
+      const std::chrono::duration<double, std::milli> read = posed - started,
+          update = std::chrono::steady_clock::now() - posed;
+      if (loadOpts_.timing)
+        LOGI("CUDA --moving-curves: time %g read in %.1f ms, packed and rebuilt in %.1f ms", time,
+             read.count(), update.count());
+      return true;
+    }
+    static std::string logged;  // playback would repeat it for every frame
+    if (why != logged) LOGI("CUDA --moving-curves: new scene build at time %g: %s", time, why.c_str());
+    logged = why;
+  }
+  return cudaTracer_.build(draw_, cudaMaxTris_, rtMaxInstances_, err, gui_.displacementScale(),
+                           nullptr, !kNoCudaRefit && !moving, gui_.purposeVisibleMask());
+}
+
 bool App::poseCoreDrawForTracer(double time) {
   if (!sceneIsCoreDeformable()) return false;
   if (coreRestVerts_.empty()) {
@@ -6506,8 +6543,8 @@ bool App::renderCudaViewport() {
       const uint32_t purposeMask = gui_.purposeVisibleMask();
       poseCoreDrawForTracer(animTime_);  // on the main thread, before the worker reads draw_
       ensureRtTexturePayloads();         // ditto: re-decode raster-released texture payloads
-      const bool retainForRefit =
-          sceneIsCoreDeformable() || SceneHasAnimatedWorlds(draw_);
+      const bool retainForRefit = !cudaMovingCurves() &&
+          (sceneIsCoreDeformable() || SceneHasAnimatedWorlds(draw_));
       cudaBuildThread_ = std::thread([this, dispScale, purposeMask,
                                       retainForRefit] {
         std::string e;
@@ -6538,27 +6575,14 @@ bool App::renderCudaViewport() {
   }
 
   const bool cudaSceneDynamic =
-      sceneIsCoreDeformable() || SceneHasAnimatedWorlds(draw_);
+      sceneIsCoreDeformable() || SceneHasAnimatedWorlds(draw_) || cudaMovingCurves();
   if (cudaSceneDynamic &&
       (!pathTrace_.enabled || !cameraShutter_.enabled()) &&
       animTime_ != coreTracerPosedTime_) {
+    std::string e;
     if (coreStageSnapshot_) {
-      if (sceneIsCoreDeformable()) restoreCoreDrawRestPose();
-      UpdateCoreAnimatedMeshWorlds(animatedStage(), &draw_, animTime_);
-      if (sceneIsCoreDeformable()) poseCoreDrawForTracer(animTime_);
-      std::string e;
-      const float dispScale = gui_.displacementScale();
-      static const bool kNoCudaRefit =
-          std::getenv("LUSDVIEW_NO_CUDA_BVH_REFIT") != nullptr;
-      if (!kNoCudaRefit && cudaTracer_.canRefit() &&
-          cudaTracer_.refit(draw_, &e)) {
-        cudaPathAccum_.invalidate();
-      } else if (!cudaTracer_.build(draw_, cudaMaxTris_, rtMaxInstances_, &e,
-                                    dispScale, nullptr, !kNoCudaRefit,
-                                    gui_.purposeVisibleMask())) {
-        LOGW("CUDA re-pose rebuild failed: %s", e.c_str());
-      }
-      coreTracerPosedTime_ = animTime_;
+      if (!reposeCudaScene(animTime_, &e)) LOGW("CUDA re-pose rebuild failed: %s", e.c_str());
+      cudaPathAccum_.invalidate();
     }
   }
 
@@ -6645,13 +6669,9 @@ bool App::renderCudaViewport() {
   const float cudaTraceExposure = cudaTraceCamera.exposure();
   if (pathTrace_.enabled && cameraShutter_.enabled() && cudaSceneDynamic &&
       cudaCameraSample.time != coreTracerPosedTime_ && coreStageSnapshot_) {
-    if (sceneIsCoreDeformable()) restoreCoreDrawRestPose();
-    UpdateCoreAnimatedMeshWorlds(animatedStage(), &draw_,
-                                 cudaCameraSample.time);
-    if (sceneIsCoreDeformable()) poseCoreDrawForTracer(cudaCameraSample.time);
     std::string refitError;
-    if (!cudaTracer_.refit(draw_, &refitError)) {
-      LOGW("CUDA shutter-pose refit failed: %s", refitError.c_str());
+    if (!reposeCudaScene(cudaCameraSample.time, &refitError)) {
+      LOGW("CUDA shutter pose failed: %s", refitError.c_str());
       accum.invalidate();
     } else {
       accum.noteSceneShutterSegment(
@@ -9421,9 +9441,7 @@ int App::run(const std::string& initialFile, int maxFrames,
     const uint32_t cudaMotionSamples = cudaMotion.sampleCount;
     const double cudaFirstTime = cudaMotion.sampleTime(0);
     if (coreStageSnapshot_) {
-      restoreCoreDrawRestPose();
-      UpdateCoreAnimatedMeshWorlds(animatedStage(), &draw_, cudaFirstTime);
-      poseCoreDrawForTracer(cudaFirstTime);
+      poseDrawForCuda(cudaFirstTime);
     }
     ensureRtTexturePayloads();  // raster frames may have released them
     auto buildCudaScene = [&]() {
@@ -9498,10 +9516,14 @@ int App::run(const std::string& initialFile, int maxFrames,
         const double sampleTime = cudaMotion.sampleTime(sampleIndex);
         setGsplatSegment(cudaMotion.frameTime, sampleTime, cudaMotionSamples);
         if (sampleIndex > 0) {
-          restoreCoreDrawRestPose();
-          UpdateCoreAnimatedMeshWorlds(animatedStage(), &draw_, sampleTime);
-          poseCoreDrawForTracer(sampleTime);
-          if (!buildCudaScene()) {
+          bool posed;
+          if (cudaMovingCurves()) {
+            posed = reposeCudaScene(sampleTime, &cerr);
+          } else {
+            poseDrawForCuda(sampleTime);
+            posed = buildCudaScene();
+          }
+          if (!posed) {
             LOGW("CUDA ray tracing build failed at shutter time %.6f: %s",
                  sampleTime, cerr.c_str());
             traced = false;

@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "moving_curves.hh"
 #include "gpu_scene.hh"  // DrawScene
 #include "rt_bvh.hh"     // Node
 #include <memory>
@@ -189,11 +190,14 @@ std::vector<DrawMeshCPU> BuildNonMeshRtProxyMeshes(const DrawScene& scene,
                                                   bool skipGaussianPoints = false,
                                                   // Leave curves with control data
                                                   // out (--ribbon-curves).
-                                                  bool skipRibbonCurves = false);
+                                                  bool skipRibbonCurves = false,
+                                                  // Leave CarrierMotion::Round carriers out.
+                                                  bool skipMoving = false);
 
 // --ribbon-curves: one proxy mesh per curve prim with control data, one
 // triangle per analytic ribbon segment (DrawMeshCPU::ribbon), world space.
-std::vector<DrawMeshCPU> BuildRibbonProxyMeshes(const DrawScene& scene);
+std::vector<DrawMeshCPU> BuildRibbonProxyMeshes(const DrawScene& scene,
+                                                bool skipMoving = false);
 
 // Fully-built host scene, device-upload ready. Arrays mirror the kernel inputs.
 struct HostScene {
@@ -314,7 +318,10 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
                     bool subdDirect = false,
                     // Trace curves with control data (--ribbon-curves) as
                     // analytic ribbons (DrawMeshCPU::ribbon proxies).
-                    bool ribbonCurves = false);
+                    bool ribbonCurves = false,
+                    // Trace moving round carriers over a tree of their own
+                    // (moving_curves.hh); receives its layout.
+                    MovingCurveLayout* movingCurves = nullptr);
 
 // Re-pose `hs` in place from `scene`'s CURRENT vertex data: rewrite tris/nrms
 // in the recorded leaf order, then refit every BLAS/TLAS node bound over the

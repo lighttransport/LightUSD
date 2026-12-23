@@ -168,6 +168,14 @@ if(LUSDVIEW_REGISTER_TESTS)
                        SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
 
   add_test(
+    NAME lusdview-cuda-moving-curves
+    COMMAND ${CMAKE_COMMAND} -E env "LUSDVIEW=$<TARGET_FILE:lusdview>"
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-moving-curves.sh"
+    )
+  set_tests_properties(lusdview-cuda-moving-curves PROPERTIES
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
+
+  add_test(
     NAME lusdview-vk-oriented-ribbons
     COMMAND ${CMAKE_COMMAND} -E env
             "LUSDVIEW=$<TARGET_FILE:lusdview>" RIBBON_MODE=oriented

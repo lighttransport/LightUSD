@@ -220,6 +220,14 @@ python3 examples/lusdview/render-motion.py \
   legacy carriers use compact analytic splats (`max-tris / 8` samples) instead
   of materializing all triangle proxies. Viewport click-picking for these carriers
   remains a roadmap item; mesh picking is unchanged.
+- **Moving Points and curves (`--cuda --moving-curves`)**: Points and BasisCurves
+  with time samples follow the timeline as balls and round tubes, for instance a
+  PDB trajectory (`doc/usdpdb.md`). They share one BVH that is rebuilt on the GPU
+  for every pose (`moving_curves.hh`, LightRT `lightrt_c_cuda_curves_*.h`).
+  Limits: colours stay those of the load time; curves with `normals` (cartoon
+  helices and strands) need a new scene build for each pose, as do poses far
+  outside the first one; raster views and the other ray tracers still show the
+  pose of the load time; not in MSVC builds.
 - Gaussian splat point carriers use analytic ellipses on Vulkan ray query and
   CUDA/HIP. Their BVH metadata is chunked; when point records exceed
   the configured GPU budget, one point/BVH chunk is uploaded and traced at a

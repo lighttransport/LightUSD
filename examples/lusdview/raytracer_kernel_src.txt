@@ -1360,6 +1360,31 @@ __device__ __noinline__ F3 luRibbonNormal(LU_DEV const unsigned* W, unsigned seg
   return mk(n[0],n[1],n[2]);
 }
 
+#if defined(LU_MOVING_CURVES)
+// ---- --moving-curves (CUDA): one blob of kind 3 with one box stands for all
+// moving curves; the tree inside it is LightRT's (lightrt_c_cuda_curves_*.h),
+// rebuilt on the device for every pose. Segment k is proxy triangle k.
+#define LRT_CUDA_CURVE_SPHERES
+#include "lightrt_c_cuda_curves_trace.h"
+__device__ cv_view luCv;
+__device__ const unsigned* luCvSegs;  // segment -> its first point
+__device__ inline float3 luF3(F3 v){ return make_float3(v.x,v.y,v.z); }
+__device__ inline float luMovingTmin(const unsigned* W, F3 o, F3 d){
+  const float mag=fmaxf(luSubdF(W,12),fmaxf(fabsf(o.x),fmaxf(fabsf(o.y),fabsf(o.z))));
+  return lrt_ribbon_tmin(mag,sqrtf(dot3(d,d)));
+}
+__device__ __noinline__ float luMovingHit(const unsigned* W, F3 o, F3 d, float tmax, bool anyHit,
+                                          int* seg, float* u){
+  const float tmin=luMovingTmin(W,o,d);
+  const cv_view cv=luCv;  // not through the global: its pointers would be read at each node
+  uint32_t p;
+  const bool hit=anyHit ? cv_trace<true>(cv,luF3(o),luF3(d),tmin,tmax,*u,p)
+                        : cv_trace<false>(cv,luF3(o),luF3(d),tmin,tmax,*u,p);
+  if (!hit) return -1.f;
+  *seg=(int)cv_prim(cv,p);
+  return tmax;
+}
+#endif
 // One patch box: Bezier clipping of the patch cropped to the box's
 // rectangle, in object space (d need not be unit; t in units of d).
 // Returns t (> 0) and the cage hit, else -1.
@@ -1375,6 +1400,16 @@ __device__ __noinline__ float luSubdBoxHit(int box, F3 o, F3 d, float tmax, bool
     *hitTri=(int)(B[3]+pid);
     return t;
   }
+#if defined(LU_MOVING_CURVES)
+  if (W[19]==3u){
+    int seg;
+    const float t=luMovingHit(W,o,d,tmax,anyHit,&seg,bv);
+    if (!(t>0.f)) return -1.f;
+    *bu=0.f;
+    *hitTri=(int)B[3]+seg;
+    return t;
+  }
+#endif
   const float su=1.f/float(1u<<(code&7u)), sv=1.f/float(1u<<((code>>10)&7u));
   const float u0=float((code>>3)&127u)*su, v0=float((code>>13)&127u)*sv;
   const float len=sqrtf(d.x*d.x+d.y*d.y+d.z*d.z);
@@ -1464,6 +1499,22 @@ __device__ __noinline__ bool luSubdSurface(int tri, float b1, float b2, LU_DEV c
     *nObj=luRibbonNormal(W,seg,b2,pHit,dir);
     return true;
   }
+#if defined(LU_MOVING_CURVES)
+  if (W[19]==3u){
+    const unsigned p=luCvSegs[(unsigned)tri-M[0]];
+    if (pObj){
+      float t, u;
+      const float3 o=luF3(pHit), d=luF3(dir);
+      if (cv_segment(luCv,p,o,d,1.f/dot3(dir,dir),luMovingTmin(W,pHit,dir),1e30f,&t,&u)){
+        pHit=add(pHit,scale(dir,t)); b2=u;
+      }
+      *pObj=pHit;
+    }
+    const float3 n=cv_normal(luCv,p,b2,luF3(pHit));
+    *nObj=mk(n.x,n.y,n.z);
+    return true;
+  }
+#endif
   const unsigned lt=(unsigned)tri-M[0];
   const unsigned face=W[W[1]+lt], sl=W[W[7]+lt];
   const unsigned fp0=W[W[16]+face], fp1=W[W[16]+face+1u];

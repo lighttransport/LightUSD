@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+# lusdview --moving-curves (CUDA): animated Points and BasisCurves, traced over a
+# tree rebuilt on the GPU for each pose.
+#  1. A pose between two time samples must match a mesh of the same balls and
+#     tubes (normals view).
+#     An invisible prim must not show.
+#  2. Two shutter samples, the second of which only updates the curves, must
+#     average to the two poses rendered on their own.
+# Skips (77) without a CUDA device. Also: `ctest -R lusdview-cuda-moving-curves`.
+set -uo pipefail
+SKIP=77
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LUSDVIEW="${LUSDVIEW:-$SCRIPT_DIR/../../../build/lusdview}"
+[ -x "$LUSDVIEW" ] || { echo "SKIP: lusdview binary not found at $LUSDVIEW"; exit $SKIP; }
+command -v python3 >/dev/null 2>&1 || { echo "SKIP: python3 is required"; exit $SKIP; }
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+echo '{}' > "$TMP/config.json"
+
+python3 - "$TMP" <<'PY'
+import math, sys
+out = sys.argv[1]
+
+def balls(t):  # center, radius
+    return [((-1.2 + 0.4 * i + 0.1 * t * (i % 3 - 1), 0.75 + 0.12 * t * (-1) ** i, 0.1 * (i % 2)),
+             0.09 + 0.012 * i) for i in range(7)]
+
+def strands(t):  # linear strands, a tapered one last
+    s = [[(-1.3 + 0.3 * j, -0.2 - 0.35 * k + 0.2 * math.sin(j + 0.8 * t + k), 0.15 * math.cos(j + k)) for j in range(9 - k)]
+         for k in range(3)]
+    return s
+
+RADII = [[0.05] * 9, [0.03] * 8, [0.02 + 0.01 * j for j in range(7)]]
+
+def lerp(a, b, u):
+    return tuple(x + (y - x) * u for x, y in zip(a, b))
+
+def pose(t):  # what USD interpolates between whole time codes
+    k, u = int(math.floor(t)), t - math.floor(t)
+    return ([(lerp(a[0], b[0], u), a[1]) for a, b in zip(balls(k), balls(k + 1))],
+            [[lerp(p, q, u) for p, q in zip(a, b)] for a, b in zip(strands(k), strands(k + 1))])
+
+def vec(ps):
+    return "[%s]" % ", ".join("(%.7g, %.7g, %.7g)" % tuple(p) for p in ps)
+
+def head(shutter):
+    return '''#usda 1.0
+(
+    upAxis = "Y"
+    startTimeCode = 0
+    endTimeCode = 6
+)
+def Camera "Cam"
+{
+    float focalLength = 35
+    float horizontalAperture = 36
+    float verticalAperture = 36
+    float2 clippingRange = (0.01, 100)
+    double shutter:open = %g
+    double shutter:close = %g
+    double3 xformOp:translate = (0, 0, 3.4)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}
+def Mesh "Back"
+{
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+    point3f[] points = [(-3, -3, -1), (3, -3, -1), (3, 3, -1), (-3, 3, -1)]
+    color3f[] primvars:displayColor = [(0.2, 0.3, 0.6)]
+}
+''' % shutter
+
+def animated(shutter):
+    samples = lambda f: "{ %s }" % ", ".join("%d: %s" % (t, vec(f(t))) for t in range(7))
+    s = head(shutter)
+    s += '''def Points "Balls"
+{
+    point3f[] points.timeSamples = %s
+    float[] widths = [%s] (interpolation = "vertex")
+    color3f[] primvars:displayColor = [(0.8, 0.2, 0.1)]
+}
+def BasisCurves "Strands"
+{
+    uniform token type = "linear"
+    int[] curveVertexCounts = [9, 8, 7]
+    point3f[] points.timeSamples = %s
+    float[] widths = [%s] (interpolation = "vertex")
+    color3f[] primvars:displayColor = [(0.1, 0.7, 0.2)]
+}
+''' % (samples(lambda t: [b[0] for b in balls(t)]), ", ".join("%.7g" % (2 * b[1]) for b in balls(0)),
+       samples(lambda t: [p for s in strands(t) for p in s]),
+       ", ".join("%.7g" % (2 * r) for s in RADII for r in s))
+    s += '''def Xform "Hidden"
+{
+    token visibility = "invisible"
+    def Points "Balls"
+    {
+        point3f[] points.timeSamples = { 0: [(0, 0, 1)], 6: [(0, 0.1, 1)] }
+        float[] widths = [1] (interpolation = "constant")
+    }
+}
+'''
+    return s
+
+def mesh(t):
+    pts, nrm, idx = [], [], []
+    def grid(rows, n):  # rows of rings
+        base = len(pts)
+        for row in rows:
+            for p, d in row:
+                pts.append(p); nrm.append(d)
+        for i in range(len(rows) - 1):
+            for k in range(n):
+                a, b = base + i * n, base + (i + 1) * n
+                idx.extend((a + k, a + (k + 1) % n, b + (k + 1) % n, b + k))
+    def ball(c, r, n=48, m=24):
+        grid([[(tuple(c[a] + r * d[a] for a in range(3)), d) for d in
+               [(math.sin(th) * math.cos(ph), math.cos(th), math.sin(th) * math.sin(ph))
+                for ph in [2 * math.pi * k / n for k in range(n)]]]
+              for th in [math.pi * i / m for i in range(m + 1)]], n)
+    def tube(p, r, q, s, n=48):  # touches both balls
+        d = [q[a] - p[a] for a in range(3)]
+        l = math.sqrt(sum(x * x for x in d)); d = [x / l for x in d]
+        ref = (0, 1, 0) if abs(d[1]) < 0.9 else (1, 0, 0)
+        e = [d[1] * ref[2] - d[2] * ref[1], d[2] * ref[0] - d[0] * ref[2], d[0] * ref[1] - d[1] * ref[0]]
+        el = math.sqrt(sum(x * x for x in e)); e = [x / el for x in e]
+        f = [d[1] * e[2] - d[2] * e[1], d[2] * e[0] - d[0] * e[2], d[0] * e[1] - d[1] * e[0]]
+        sn = (r - s) / l; cs = math.sqrt(1 - sn * sn)
+        ring = [tuple(cs * (math.cos(a) * e[x] + math.sin(a) * f[x]) + sn * d[x] for x in range(3))
+                for a in [2 * math.pi * k / n for k in range(n)]]
+        grid([[(tuple(c[x] + w * v[x] for x in range(3)), v) for v in ring] for c, w in ((p, r), (q, s))], n)
+    bs, ss = pose(t)
+    for c, r in bs: ball(c, r)
+    for s, rad in zip(ss, RADII):
+        for p, r in zip(s, rad): ball(p, r)
+        for j in range(len(s) - 1): tube(s[j], rad[j], s[j + 1], rad[j + 1])
+    return head((0, 0)) + '''def Mesh "Reference"
+{
+    uniform bool doubleSided = 1
+    uniform token subdivisionScheme = "none"
+    int[] faceVertexCounts = [%s]
+    int[] faceVertexIndices = [%s]
+    point3f[] points = %s
+    normal3f[] normals = %s (interpolation = "vertex")
+}
+''' % (", ".join(["4"] * (len(idx) // 4)), ", ".join(map(str, idx)), vec(pts), vec(nrm))
+
+open(out + "/still.usda", "w").write(animated((0, 0)))
+open(out + "/blur.usda", "w").write(animated((0, 4)))
+open(out + "/mesh.usda", "w").write(mesh(2.5))
+PY
+
+render() {  # $1 = image, $2 = asset, rest = lusdview flags
+  local image="$1" asset="$2"; shift 2
+  timeout --kill-after=5s "${LUSDVIEW_RENDER_TIMEOUT:-240s}" env -u DISPLAY -u WAYLAND_DISPLAY \
+    "$LUSDVIEW" --config "$TMP/config.json" --headless --cuda --frames 2 --size 320x320 --no-grid \
+    --camera /Cam --moving-curves "$@" --screenshot "$TMP/$image" "$TMP/$asset" > "$TMP/$image.log" 2>&1
+}
+fail() { grep -vE "^\s*$" "$TMP/$2.log" | tail -15; echo "FAIL: $1"; exit 1; }
+
+render still.ppm still.usda --time 2.5 --mode normals
+grep -q "CUDA RT wrote" "$TMP/still.ppm.log" || {
+  grep -qE "CUDA ray tracing unavailable" "$TMP/still.ppm.log" && { echo "SKIP: no CUDA device or runtime"; exit $SKIP; }
+  fail "no image" still.ppm; }
+grep -q "CUDA --moving-curves: 28 segments" "$TMP/still.ppm.log" || fail "the carriers are not in the moving tree" still.ppm
+render mesh.ppm mesh.usda --mode normals || fail "mesh reference" mesh.ppm
+render blur.ppm blur.usda --time 1 --pt-motion-segments 2 --mode normals || fail "blur" blur.ppm
+render at2.ppm still.usda --time 2 --mode normals || fail "pose at 2" at2.ppm
+render at4.ppm still.usda --time 4 --mode normals || fail "pose at 4" at4.ppm
+grep -q "new scene build" "$TMP/blur.ppm.log" && fail "the second pose was not an update" blur.ppm
+
+python3 - "$TMP" <<'PY'
+import sys
+def ppm(name):
+    data = open(sys.argv[1] + "/" + name, "rb").read()
+    parts = data.split(None, 4)
+    if parts[0] != b"P6": raise SystemExit("FAIL: %s is not a binary PPM" % name)
+    return data[-int(parts[1]) * int(parts[2]) * 3:]
+
+a, b = ppm("still.ppm"), ppm("mesh.ppm")
+px = range(0, len(a), 3)
+bg = b[0:3]
+covered = sum(b[i:i + 3] != bg for i in px)
+diff = sum(max(abs(a[i + k] - b[i + k]) for k in range(3)) > 24 for i in px)
+print("pose vs mesh: %d of %d covered pixels differ (>24/255)" % (diff, covered))
+if covered < 8000 or diff > 0.03 * covered: raise SystemExit("FAIL: the pose does not match the mesh")
+
+m, p, q = ppm("blur.ppm"), ppm("at2.ppm"), ppm("at4.ppm")
+def lin(v):
+    v /= 255.0
+    return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+def enc(v):
+    return 255.0 * (12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055)
+moved = sum(p[i:i + 3] != q[i:i + 3] for i in px)
+bad = sum(any(abs(enc(0.5 * (lin(p[i + k]) + lin(q[i + k]))) - m[i + k]) > 2 for k in range(3)) for i in px)
+print("shutter: %d pixels moved, %d are not the mean of the two poses" % (moved, bad))
+if moved < 5000 or bad > 20: raise SystemExit("FAIL: the updated pose does not match its own render")
+print("PASS")
+PY

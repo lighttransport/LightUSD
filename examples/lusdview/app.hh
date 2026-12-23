@@ -192,6 +192,7 @@ class App
     if (!cudaTracer_.initialized()) {
       cudaTracer_.setSubdDirect(o.subdDirect);
       cudaTracer_.setRibbonCurves(o.ribbonCurves);
+      cudaTracer_.setMovingCurves(o.movingCurves);
     }
   }
   const LoadOptions& loadOptions() const { return loadOpts_; }
@@ -522,6 +523,14 @@ class App
   // they cannot be fed the way Vulkan RT is. Restores the retained rest pose
   // first, so it is idempotent across time codes. True when draw_ now holds `time`.
   bool poseCoreDrawForTracer(double time);
+  // Everything animated in draw_ at `time`, --moving-curves carriers included.
+  void poseDrawForCuda(double time);
+  // The same in the built CUDA scene: by refit or curve update where possible,
+  // else by a new build.
+  bool reposeCudaScene(double time, std::string* err);
+  bool cudaMovingCurves() const {
+    return loadOpts_.movingCurves && SceneHasMovingCurves(draw_);
+  }
   // Undo poseCoreDrawForTracer: put draw_ back to the retained rest pose and
   // clear coreTracerPosedTime_. Call whenever no draw_-posing tracer
   // (CUDA/HIP/CPU RT) owns draw_ any more, so the rest-pose invariant every

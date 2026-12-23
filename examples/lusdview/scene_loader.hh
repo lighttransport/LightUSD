@@ -155,6 +155,9 @@ struct LoadOptions {
   // --ribbon-curves: keep BasisCurves control data (DrawCurvesCPU ctrl*) so
   // the ray tracers can trace them as analytic ribbons.
   bool ribbonCurves{false};
+  // --moving-curves: Points and BasisCurves with time samples follow the
+  // timeline in the CUDA ray tracer (moving_curves.hh).
+  bool movingCurves{false};
   std::map<std::string, int> subdivisionPrimLevels;
   // Variant selection overrides: key = prim full path, value = map of
   // variantSet name -> variant name. Applied before composition so variant

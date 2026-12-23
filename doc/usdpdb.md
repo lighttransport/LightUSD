@@ -8,6 +8,7 @@ mmCIF is not read yet. Build option: `LIGHTUSD_WITH_USDPDB` (on by default).
 lusdpdb 1ubq.pdb -o 1ubq.usdc                                   # cartoon
 lusdpdb 1crn.pdb -o 1crn.usda -style ballstick -complete        # with hydrogens
 lusdrender 1ubq.pdb out.png -rtPreview                          # no conversion
+lusdview --cuda --moving-curves --play md.usdc                  # plays the MODELs
 ```
 
 ## What is written
@@ -19,6 +20,9 @@ Units are Angstrom (`metersPerUnit = 1e-10`). The default prim is `/Molecule`.
 | `Cartoon/{Coil,Helix,Strand}` | Catmull-Rom curves through the CA (or P) atoms: round tubes, and ribbons whose `normals` follow the C=O. Strands are smoothed and end in an arrow |
 | `Polymer`, `Ligands`, `Water` | `Atoms` (Points, a quarter of the van der Waals radius) and `Bonds` (two half curves per bond, in the colours of its ends) |
 | `SpaceFill/Atoms` | All atoms at their van der Waals radius |
+
+Balls, sticks and coils play fastest: helices and strands are ribbons, which
+`lusdview --moving-curves` can only follow with a new scene build per frame.
 
 `-style` only sets `visibility`; all prims are always there. By default the
 cartoon and the ligands show, or balls and sticks when there is no chain to

@@ -164,6 +164,11 @@ static const char* kKernelSrc = GetEmbeddedKernelSource().c_str();
 // --subd-direct / --ribbon-curves (CudaRayTracer::setSubdDirect): programs
 // compiled with LU_SUBD_DIRECT and LightRT's patch kernel as an NVRTC header.
 bool g_cudaSubdDirect = false;
+bool g_cudaMovingCurves = false;  // LU_MOVING_CURVES, implies the above
+// The preview program is large, and at its natural register count few threads fit
+// on the GPU, while the tree of moving curves mostly waits for memory. Bounding the
+// registers made 1M segments trace 2.2 times as fast (8, 20 and 24 gain less).
+constexpr char kMovingPreviewFlag[] = "-DLU_TRACE_MIN_BLOCKS=16";
 
 // raytracer_kernel_src.txt also serves as the source of C++ raw-string chunks:
 // three `)CUDA" ... R"CUDA(` boundaries keep each MSVC literal below C2026's
@@ -325,6 +330,11 @@ std::string CacheKey(int nvrtcMajor, int nvrtcMinor, int compileArch,
     hash = HashBytes(hash, kSubdKernelHdr, std::strlen(kSubdKernelHdr));
     hash = HashBytes(hash, kRibbonKernelHdr, std::strlen(kRibbonKernelHdr));
 #endif
+    if (g_cudaMovingCurves) hash = HashBytes(hash, kMovingPreviewFlag, sizeof(kMovingPreviewFlag));
+    for (int i = 0; g_cudaMovingCurves && i < CudaMovingCurves::kHeaders; ++i) {
+      const char* text = CudaMovingCurves::headers()[i];
+      hash = HashBytes(hash, text, std::strlen(text) + 1);
+    }
   }
   char hex[17] = {};
   std::snprintf(hex, sizeof(hex), "%016llx",
@@ -449,13 +459,16 @@ bool CompileKernelStage(const char* source, const char* sourceName,
   nvrtcProgram prog = nullptr;
 #if defined(_MSC_VER)
   const bool subdDirect = false;  // the patch kernel header is not embedded
-  const char* subdHdr[2] = {nullptr, nullptr};
+  const char* subdHdr[4] = {};
 #else
   const bool subdDirect = g_cudaSubdDirect;
-  const char* subdHdr[2] = {kSubdKernelHdr, kRibbonKernelHdr};
+  const char* subdHdr[4] = {kSubdKernelHdr, kRibbonKernelHdr, CudaMovingCurves::headers()[0],
+                            CudaMovingCurves::headers()[1]};
 #endif
-  const char* subdHdrName[2] = {"lightrt_subd_kernel.h", "lightrt_ribbon_kernel.h"};
-  if (nvrtcCreateProgram(&prog, source, sourceName, subdDirect ? 2 : 0,
+  const char* subdHdrName[4] = {"lightrt_subd_kernel.h", "lightrt_ribbon_kernel.h",
+                                CudaMovingCurves::headerNames()[0],
+                                CudaMovingCurves::headerNames()[1]};
+  if (nvrtcCreateProgram(&prog, source, sourceName, !subdDirect ? 0 : g_cudaMovingCurves ? 4 : 2,
                          subdDirect ? subdHdr : nullptr,
                          subdDirect ? subdHdrName : nullptr) !=
       NVRTC_SUCCESS) {
@@ -475,6 +488,15 @@ bool CompileKernelStage(const char* source, const char* sourceName,
   for (const std::string& f : ExtraCompileFlags()) opts.push_back(f.c_str());
   for (const std::string& d : defines) opts.push_back(d.c_str());
   if (subdDirect) opts.push_back("-DLU_SUBD_DIRECT");
+  if (subdDirect && g_cudaMovingCurves) {
+    opts.push_back("-DLU_MOVING_CURVES");
+    const auto& extra = ExtraCompileFlags();
+    if (std::strcmp(stage.name, "preview") == 0 &&
+        std::none_of(extra.begin(), extra.end(), [](const std::string& f) {
+          return f.find("LU_TRACE_MIN_BLOCKS") != std::string::npos;
+        }))
+      opts.push_back(kMovingPreviewFlag);
+  }
   if (nvrtcCompileProgram(prog, static_cast<int>(opts.size()), opts.data()) != NVRTC_SUCCESS) {
     size_t logSize = 0;
     nvrtcGetProgramLogSize(prog, &logSize);
@@ -650,6 +672,7 @@ void CudaRayTracer::freeRuntime() {
 #endif
   if (ctx_) {
     freeScene();
+    moving_.releaseProgram();
     if (stream_) cuStreamDestroy(reinterpret_cast<CUstream>(stream_));
     if (hostOut_) cuMemFreeHost(hostOut_);
     if (module_) cuModuleUnload(reinterpret_cast<CUmodule>(module_));
@@ -743,6 +766,7 @@ void CudaRayTracer::freeScene() {
   F(dTexels_); F(dTextures_); F(dUV_); F(dUV1_); F(dInfl_); F(dFace_); F(dDomW_); F(dDomJoint_);
   F(dBlasNodes_); F(dTlasNodes_); F(dInstances_); F(dOut_); F(dAccum_);
   F(dSubdWords_); F(dSubdBoxes_); F(dSubdMeshes_);
+  moving_.destroy();
   subdMeshCount_ = 0;
   subdEpsCone_ = -1.0f;
   for (uintptr_t gas : dOptixGases_) {
@@ -1289,7 +1313,7 @@ void CudaRayTracer::setSubdDirect(bool on) {
   if (ctx_ && on != subdDirect_)
     LOGW("CUDA: --subd-direct must be set before the kernels are compiled");
   subdDirect_ = on;
-  g_cudaSubdDirect = subdDirect_ || ribbonCurves_;
+  g_cudaSubdDirect = subdDirect_ || ribbonCurves_ || movingCurves_;
 }
 
 // --ribbon-curves rides on the same tagged-leaf machinery (LU_SUBD_DIRECT
@@ -1298,7 +1322,43 @@ void CudaRayTracer::setRibbonCurves(bool on) {
   if (ctx_ && on != ribbonCurves_)
     LOGW("CUDA: --ribbon-curves must be set before the kernels are compiled");
   ribbonCurves_ = on;
-  g_cudaSubdDirect = subdDirect_ || ribbonCurves_;
+  g_cudaSubdDirect = subdDirect_ || ribbonCurves_ || movingCurves_;
+}
+
+void CudaRayTracer::setMovingCurves(bool on) {
+#if defined(_MSC_VER)
+  if (on) LOGW("CUDA: --moving-curves is not available in MSVC builds");
+  on = false;
+#endif
+  if (ctx_ && on != movingCurves_)
+    LOGW("CUDA: --moving-curves must be set before the kernels are compiled");
+  movingCurves_ = on;
+  g_cudaMovingCurves = on;
+  g_cudaSubdDirect = subdDirect_ || ribbonCurves_ || movingCurves_;
+}
+
+bool CudaRayTracer::updateMovingCurves(const DrawScene& scene, std::string* err) {
+  if (!ctx_ || !moving_.active()) {
+    if (err) *err = "no moving curves in the built scene";
+    return false;
+  }
+  for (const DrawCurvesCPU& c : scene.curves)
+    if (c.motion == CarrierMotion::Rebuild) {
+      if (err) *err = "curves with normals move";
+      return false;
+    }
+  float box[6];
+  if (!PackMovingPoints(scene, movingPurposeMask_, &movingPoints_, box, &movingLayout_)) {
+    if (err) *err = "the strands changed or a position is not finite";
+    return false;
+  }
+  for (int a = 0; a < 3; ++a)
+    if (box[a] < movingLayout_.box[a] || box[3 + a] > movingLayout_.box[3 + a]) {
+      if (err) *err = "the curves left their box";
+      return false;
+    }
+  CU_OK(cuCtxSetCurrent(reinterpret_cast<CUcontext>(ctx_)), "cuCtxSetCurrent(moving curves)");
+  return moving_.rebuild(movingPoints_.data(), err);
 }
 
 // The scene's patch arrays -> every program's luSubd* module globals (a
@@ -1322,7 +1382,15 @@ bool CudaRayTracer::writeSubdGlobals(std::string* err) {
       CU_OK(cuMemcpyHtoD(var, &ptrs[k], sizeof(uint64_t)), "cuMemcpyHtoD(subd globals)");
     }
     CUdeviceptr var = 0;
-    size_t bytes = 0;
+    size_t bytes = 0, viewBytes = 0;
+    const void* view = moving_.view(&viewBytes);
+    const uint64_t segs = moving_.segments();
+    if (moving_.active() && cuModuleGetGlobal(&var, &bytes, mod, "luCv") == CUDA_SUCCESS &&
+        bytes == viewBytes)
+      CU_OK(cuMemcpyHtoD(var, view, viewBytes), "cuMemcpyHtoD(moving curves)");
+    if (moving_.active() && cuModuleGetGlobal(&var, &bytes, mod, "luCvSegs") == CUDA_SUCCESS &&
+        bytes == sizeof(segs))
+      CU_OK(cuMemcpyHtoD(var, &segs, sizeof(segs)), "cuMemcpyHtoD(moving curves)");
     if (cuModuleGetGlobal(&var, &bytes, mod, "luSubdMeshCount") == CUDA_SUCCESS &&
         bytes == sizeof(int))
       CU_OK(cuMemcpyHtoD(var, &subdMeshCount_, sizeof(int)), "cuMemcpyHtoD(subd count)");
@@ -1707,7 +1775,8 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
                       textureBudgetBytes_, nullptr,
                       purposeVisibleMask,
                       /*nativePointCarriers=*/true, /*skipGaussianPoints=*/false,
-                      /*wideTexels=*/true, subdDirect_, ribbonCurves_)) {
+                      /*wideTexels=*/true, subdDirect_, ribbonCurves_,
+                      movingCurves_ ? &movingLayout_ : nullptr)) {
     if (err) *err = "CUDA: " + *err;
     retained_.reset();
     refitMap_ = RefitMap{};
@@ -1851,6 +1920,18 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
     if (!up(wideTlas.data(), wideTlas.size() * sizeof(WNode), &dTlasNodes_)) return false;
     if (!up(wideInsts.data(), wideInsts.size() * sizeof(Inst), &dInstances_)) return false;
   }
+  if (movingCurves_ && !movingLayout_.empty()) {
+    float box[6];
+    movingPurposeMask_ = purposeVisibleMask;
+    if (!PackMovingPoints(scene, purposeVisibleMask, &movingPoints_, box, &movingLayout_) ||
+        !moving_.create(movingLayout_, movingPoints_.data(), compileArch_, stream_, err)) {
+      if (err && err->empty()) *err = "CUDA: cannot pack the moving curves";
+      freeScene();
+      return false;
+    }
+    LOGI("CUDA --moving-curves: %u segments, %.1f MiB", movingLayout_.segmentCount,
+         double(moving_.deviceBytes()) / 1048576.0);
+  }
   if (!hs.subdMeshes.empty()) {
     if (!up(hs.subdWords.data(), hs.subdWords.size() * sizeof(uint32_t), &dSubdWords_) ||
         !up(hs.subdBoxes.data(), hs.subdBoxes.size() * sizeof(uint32_t), &dSubdBoxes_) ||
@@ -1859,7 +1940,8 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
     subdMeshCount_ = static_cast<int>(hs.subdMeshes.size() / 4);
     LOGI("CUDA %s: %d meshes, %zu patch boxes, %.1f MiB",
          subdDirect_ && ribbonCurves_ ? "--subd-direct/--ribbon-curves"
-         : subdDirect_ ? "--subd-direct" : "--ribbon-curves", subdMeshCount_,
+         : subdDirect_ ? "--subd-direct" : ribbonCurves_ ? "--ribbon-curves" : "--moving-curves",
+         subdMeshCount_,
          hs.subdBoxes.size() / 4,
          double((hs.subdWords.size() + hs.subdBoxes.size() + hs.subdMeshes.size()) * 4) /
              1048576.0);
@@ -2443,7 +2525,7 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
   cuCtxSetCurrent(reinterpret_cast<CUcontext>(ctx_));
   // Every frame: programs can be recompiled (WF2 specialization, live
   // reload) after the scene upload, and the clip tolerance follows the view.
-  if ((subdDirect_ || ribbonCurves_) && subdMeshCount_ > 0 &&
+  if ((subdDirect_ || ribbonCurves_ || movingCurves_) && subdMeshCount_ > 0 &&
       (!writeSubdGlobals(err) || !writeSubdEpsCone(invViewProj, camPos, w, err)))
     return false;
 #if defined(LUSDVIEW_HAVE_OPTIX)
@@ -2653,8 +2735,8 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
   // through LUSDVIEW_CUDA_WF2_HWRT=1, and --cuda-rt-backend optix still
   // forces this separate renderer.
   const bool useOptix = rtBackend_ == CudaRtBackend::Optix;
-  if (useOptix && (subdDirect_ || ribbonCurves_)) {
-    if (err) *err = "--cuda-rt-backend optix cannot trace --subd-direct / --ribbon-curves "
+  if (useOptix && (subdDirect_ || ribbonCurves_ || movingCurves_)) {
+    if (err) *err = "--cuda-rt-backend optix cannot trace --subd-direct / --ribbon-curves / --moving-curves "
                     "(no patch leaves in OptiX); use auto or software";
     return false;
   }

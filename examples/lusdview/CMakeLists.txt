@@ -188,6 +188,8 @@ if(NOT MSVC)
        "const char* kKernelSrc = R\"CUDA(${LUSDVIEW_KERNEL_SRC_CONTENT})CUDA\";\n"
        "const char* kSubdKernelHdr = R\"SUBD(${LUSDVIEW_SUBD_KERNEL_CONTENT})SUBD\";\n"
        "const char* kRibbonKernelHdr = R\"SUBD(${LUSDVIEW_RIBBON_KERNEL_CONTENT})SUBD\";\n")
+  include(${CMAKE_CURRENT_SOURCE_DIR}/cuda/moving_curves_kernel.cmake)
+  lusdview_write_curves_kernel(${CMAKE_CURRENT_BINARY_DIR}/generated)
 endif()
 
 if(MSVC)
@@ -212,8 +214,10 @@ set(LIGHTUSD_GPU_RT_COMMON_SOURCES
     subd_words.cc
     subd_raster.cc
     ribbon_curves.cc
+    moving_curves.cc
     sw_bvh_scene.cc
     cuda/cuda_raytracer.cc
+    cuda/cuda_moving_curves.cc
     hip/hip_raytracer.cc
     ${COMMON_DIR}/light3d/math.cpp
     ${COMMON_DIR}/cuew/cuew.c
@@ -464,6 +468,7 @@ if(LIGHTUSD_BUILD_TESTS)
       subd_words.cc
       subd_raster.cc
       ribbon_curves.cc
+      moving_curves.cc
       rt_bvh.cc
       texture_tools.cc
       ptex_atlas.cc

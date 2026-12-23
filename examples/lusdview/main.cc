@@ -450,6 +450,7 @@ int main(int argc, char** argv) {
   bool subdDirect = false;
   int subdIsolation = 4;
   bool ribbonCurves = false;
+  bool movingCurves = false;
   bool subdivisionAutoMaxExplicit = false;
   std::map<std::string, int> subdivisionPrimLevels;
   std::optional<double> timeCode;         // --time T: evaluate the scene at this
@@ -818,6 +819,8 @@ int main(int argc, char** argv) {
       subdDirect = true;
     } if (std::strcmp(argv[i], "--ribbon-curves") == 0) {
       ribbonCurves = true;
+    } if (std::strcmp(argv[i], "--moving-curves") == 0) {
+      movingCurves = true;
     } if (std::strcmp(argv[i], "--subd-isolation") == 0 && (i + 1) < argc) {
       subdIsolation = std::clamp(std::atoi(argv[++i]), 1, 8);
     } if (std::strcmp(argv[i], "--subdivision-auto") == 0) {
@@ -1556,6 +1559,9 @@ int main(int argc, char** argv) {
           "  --ribbon-curves  Ray trace BasisCurves as analytic ray-facing ribbons "
           "(quadratic Bezier segments) instead of tessellated tubes/overlays. "
           "Vulkan ray query (--rt) and HIP (--hip).\n"
+          "  --moving-curves  Points and BasisCurves with time samples follow the "
+          "timeline as balls and round tubes, over a tree rebuilt on the GPU for "
+          "each frame. CUDA (--cuda) only; displayColor stays that of the load time.\n"
           "  --subdivision-auto  Estimate per-prim subdivision levels from the "
           "auto-fit camera screen coverage and re-convert once. Explicit "
           "--subdivision-prim overrides win.\n"
@@ -2281,6 +2287,9 @@ int main(int argc, char** argv) {
     lo.subdDirect = subdDirect;
     lo.subdIsolation = subdIsolation;
     lo.ribbonCurves = ribbonCurves;
+    lo.movingCurves = movingCurves && wantCuda;
+    if (movingCurves && !wantCuda)
+      LOGW("--moving-curves: needs the CUDA ray tracer (--cuda); ignored");
     if (subdDirect && !wantRt && !wantPathTrace && !wantHip && !wantCuda)
       LOGW("--subd-direct: limit surfaces are ray traced (Vulkan ray query, HIP, CUDA); "
            "rasterized views show the control cage (add --rt, --hip or --cuda)");

@@ -5487,6 +5487,77 @@ bool UpdateCoreAnimatedMeshWorlds(const lightusd_stage* stage, DrawScene* draw,
   return changed;
 }
 
+bool UpdateCoreMovingCarriers(const lightusd_stage* stage, DrawScene* draw,
+                              double time, bool allowParentPaths) {
+  if (!stage || !draw) return false;
+  bool changed = false;
+  auto updateWorld = [&](lightusd_prim prim, float out[16]) {
+    double world[16];
+    if (lightusd_prim_world_transform(stage, prim, time, world) != LIGHTUSD_OK) return;
+    for (int i = 0; i < 16; ++i) out[i] = static_cast<float>(world[i]);
+  };
+  std::string read;  // the prim whose arrays are held (split prims are adjacent)
+  std::vector<float> points, widths;
+  for (DrawPointsCPU& p : draw->points) {
+    if (p.motion == CarrierMotion::None) continue;
+    const lightusd_prim prim = lightusd_stage_prim_at_path(stage, p.absPath.c_str());
+    if (!lightusd_prim_is_valid(prim)) continue;
+    if (read != p.absPath) {
+      if (!ReadPublicFloatArray(stage, p.absPath, "points", time, &points)) continue;
+      if (!ReadPublicFloatArray(stage, p.absPath, "widths", time, &widths)) widths.clear();
+      read = p.absPath;
+    }
+    const size_t count = p.points.size() / 3, first = p.firstElement;
+    // A pose with fewer points keeps the others where they were.
+    const size_t have = points.size() / 3 > first ? std::min(count, points.size() / 3 - first) : 0;
+    std::copy_n(points.begin() + static_cast<std::ptrdiff_t>(have ? first * 3 : 0), have * 3, p.points.begin());
+    if (widths.size() * 3 == points.size() && p.widths.size() == count && have == count)
+      std::copy_n(widths.begin() + static_cast<std::ptrdiff_t>(first), count, p.widths.begin());
+    else if (widths.size() == 1 && p.widths.size() == 1)
+      p.widths = widths;
+    updateWorld(prim, p.world);
+    changed = true;
+  }
+  for (DrawCurvesCPU& c : draw->curves) {
+    if (c.motion == CarrierMotion::None) continue;
+    const lightusd_prim prim = lightusd_stage_prim_at_path(stage, c.absPath.c_str());
+    if (!lightusd_prim_is_valid(prim)) continue;
+    if (c.linearPoints) {
+      if (ReadPublicFloatArray(stage, c.absPath, "points", time, &points) &&
+          points.size() == c.points.size())
+        c.points.swap(points);
+      if (ReadPublicFloatArray(stage, c.absPath, "widths", time, &widths) &&
+          widths.size() == c.widths.size())
+        c.widths.swap(widths);
+    } else {
+      lightusd::api::RenderScene scene;
+      if (lightusd_render_convert_curves_ex(
+              stage, prim, time, c.tessellationSegments, nullptr, 0,
+              allowParentPaths ? 1 : 0,
+              c.hasControl() ? LIGHTUSD_CURVES_CONVERT_RETAIN_CONTROL_POINTS : 0u,
+              scene.put()) != LIGHTUSD_OK)
+        continue;
+      auto copy = [&](uint8_t kind, std::vector<float>* out) {
+        lightusd_buffer_view view{};
+        if (lightusd_render_curves_buffer(scene.get(), 0, kind, &view) == LIGHTUSD_OK &&
+            view.component_type == LIGHTUSD_COMP_FLOAT32 && view.data &&
+            view.nbytes == out->size() * sizeof(float))
+          std::memcpy(out->data(), view.data, view.nbytes);
+      };
+      copy(LIGHTUSD_CURVES_BUF_TESSELLATED_POINTS, &c.points);
+      copy(LIGHTUSD_CURVES_BUF_TESSELLATED_WIDTHS, &c.widths);
+      if (c.hasControl()) {
+        copy(LIGHTUSD_CURVES_BUF_POINTS, &c.ctrlPoints);
+        copy(LIGHTUSD_CURVES_BUF_WIDTHS, &c.ctrlWidths);
+        copy(LIGHTUSD_CURVES_BUF_NORMALS, &c.ctrlNormals);
+      }
+    }
+    updateWorld(prim, c.world);
+    changed = true;
+  }
+  return changed;
+}
+
 bool FindCoreCamera(const lightusd_stage* stage, const std::string& name,
                     double time, CoreCameraPose* out) {
   if (!stage || !out) return false;
@@ -8349,6 +8420,32 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     if (err) *err = "core: public render-prim catalog copy failed";
     return false;
   }
+  // The catalog lists invisible prims too.
+  std::unordered_map<std::string, bool> hiddenPaths;
+  auto hidden = [&](lightusd_prim prim) {
+    std::vector<std::string> path;
+    bool result = false;
+    for (; lightusd_prim_is_valid(prim); prim = lightusd_prim_parent(prim)) {
+      path.push_back(PublicString(lightusd_prim_path(prim)));
+      const auto known = hiddenPaths.find(path.back());
+      if (known != hiddenPaths.end()) { result = known->second; break; }
+      lightusd::api::Value visibility;
+      lightusd_sv value{};
+      if (lightusd_prim_has_property(prim, "visibility") &&
+          lightusd_attr_eval(stage_owner.get(), prim, "visibility", time, visibility.put()) == LIGHTUSD_OK &&
+          lightusd::api::ValueString(visibility, &value) == LIGHTUSD_OK &&
+          PublicString(value) == "invisible") { result = true; break; }
+    }
+    for (const std::string& p : path) hiddenPaths[p] = result;
+    return result;
+  };
+  for (std::vector<PublicRenderRecord>* records : {&extracted.points, &extracted.curves})
+    records->erase(std::remove_if(records->begin(), records->end(),
+                                  [&](const PublicRenderRecord& rec) {
+                                    return hidden(lightusd_stage_prim_at_path(
+                                        stage_owner.get(), rec.path.c_str()));
+                                  }),
+                   records->end());
   struct PublicFloatArray {
     std::unique_ptr<lightusd_render_float_array,
                     decltype(&lightusd_render_float_array_destroy)> owner{
@@ -8411,6 +8508,11 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
          std::chrono::duration<double>(renderTraversalAt - pointInstancesAt)
              .count());
 
+  auto carrierMoves = [&](const PublicRenderRecord& rec) {
+    const lightusd_prim prim = lightusd_stage_prim_at_path(stage_owner.get(), rec.path.c_str());
+    return rec.animated_world || lightusd_attr_timesample_count(prim, "points") > 1 ||
+           lightusd_attr_timesample_count(prim, "widths") > 1;
+  };
   auto addCarrierBounds = [&](const double world[16],
                               const std::vector<float>& points,
                               const std::vector<float>& widths,
@@ -8853,6 +8955,8 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
       for (int e = 0; e < 16; ++e) dp.world[e] = float(rec.world[e]);
       addCarrierBounds(rec.world, dp.points, dp.widths, dp.aabbMin,
                        dp.aabbMax);
+      dp.firstElement = first;
+      if (opts.movingCurves && carrierMoves(rec)) dp.motion = CarrierMotion::Round;
       emitted += last - first;
       draw->points.push_back(std::move(dp));
       publishAvailableNonMeshes();
@@ -9039,6 +9143,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
                               "': public curve buffers are unavailable");
       continue;
     }
+    const size_t controlPointValues = controlPoints.size();
     const bool haveTessellation = curveInfo.tessellated_point_count > 0 &&
                                   !tessellatedPoints.empty();
     if (opts.ribbonCurves && !curveInfo.is_nurbs && !curveInfo.is_hermite &&
@@ -9081,6 +9186,9 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     // existing GL/Vulkan/RT paths. Drop the public conversion scene now that
     // its buffers have been copied, before later carriers add memory pressure.
     curveScene.reset();
+    dc.tessellationSegments = cfg.curves.tessellation_segments;
+    dc.linearPoints = !curveInfo.is_nurbs && !curveInfo.is_hermite &&
+                      dc.points.size() == controlPointValues && curveInfo.type == 0;
     if (dc.points.empty()) {
       draw->skipped.push_back("Curves '" + rec.path + "': empty centerline");
       continue;
@@ -9141,6 +9249,11 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     curveStrandsRetained += dc.vertexCounts.size();
     for (int e = 0; e < 16; ++e) dc.world[e] = float(rec.world[e]);  // as points
     addCarrierBounds(rec.world, dc.points, dc.widths, dc.aabbMin, dc.aabbMax);
+    // (A strand subset has no counterpart in the arrays of another time.)
+    if (opts.movingCurves && dc.tessellationSegments && carrierMoves(rec)) {
+      dc.motion = lightusd_prim_has_property(publicPrim, "normals") ? CarrierMotion::Rebuild
+                                                                   : CarrierMotion::Round;
+    }
     draw->curves.push_back(std::move(dc));
     publishAvailableNonMeshes();
     if (opts.maxMemoryBytes > 0 && session->IsComposed()) {

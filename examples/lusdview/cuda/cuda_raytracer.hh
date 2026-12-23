@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "cuda/cuda_moving_curves.hh"
 #include "gpu_scene.hh"
 #include "renderer.hh"
 #include "rt_camera.hh"
@@ -61,6 +62,10 @@ class CudaRayTracer {
   void setSubdDirect(bool on);
   void setRibbonCurves(bool on);
   bool subdDirect() const { return subdDirect_; }
+  // --moving-curves: before init(), like the two above. updateMovingCurves
+  // re-poses only them; false (with a reason) when the scene must be built anew.
+  void setMovingCurves(bool on);
+  bool updateMovingCurves(const DrawScene& scene, std::string* err);
   bool optixAvailable() const {
 #if defined(LUSDVIEW_HAVE_OPTIX)
     return optixRuntime_.attached();
@@ -293,6 +298,11 @@ class CudaRayTracer {
   // (module globals luSubdWords/luSubdBoxes/luSubdMeshes/luSubdMeshCount).
   bool subdDirect_{false};
   bool ribbonCurves_{false};
+  bool movingCurves_{false};
+  CudaMovingCurves moving_;
+  MovingCurveLayout movingLayout_;
+  uint32_t movingPurposeMask_{0};
+  std::vector<float> movingPoints_;
   uintptr_t dSubdWords_{0}, dSubdBoxes_{0}, dSubdMeshes_{0};
   int subdMeshCount_{0};
   float subdEpsCone_{-1.0f};  // last value written to luSubdEpsCone
