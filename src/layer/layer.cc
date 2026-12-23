@@ -291,6 +291,7 @@ bool Layer::splice_fragments(const std::vector<Layer*>& fragments,
     while (f < nf && insert_before[f] == i) {
       for (PrimSpec& p : fragments[f]->prims_) out.push_back(std::move(p));
       fragments[f]->prims_.clear();
+      fragments[f]->path_to_index_.clear();
       fragments[f]->root_indices_.clear();
       ++f;
     }
@@ -301,13 +302,84 @@ bool Layer::splice_fragments(const std::vector<Layer*>& fragments,
   return true;
 }
 
+void Layer::PathIndex::clear() {
+  slots_.clear();
+  count_ = used_ = 0;
+}
+
+// The slot holding `path`, or the unused slot that ends its probe sequence.
+// slots_ is never empty here nor full.
+size_t Layer::PathIndex::locate(const std::vector<PrimSpec>& prims,
+                                const std::string& path, size_t hash) const {
+  const size_t mask = slots_.size() - 1;
+  const uint32_t tag = static_cast<uint32_t>(uint64_t(hash) >> 32);
+  for (size_t s = hash & mask;; s = (s + 1) & mask) {
+    const Slot& slot = slots_[s];
+    if (slot.index == kNone) return s;
+    if (slot.index != kErased && slot.tag == tag &&
+        prims[slot.index].path().str() == path) {
+      return s;
+    }
+  }
+}
+
+void Layer::PathIndex::rehash(const std::vector<PrimSpec>& prims,
+                              size_t count) {
+  size_t capacity = 16;
+  while (capacity / 4 * 3 < count) capacity *= 2;  // at most 3/4 full
+  std::vector<Slot> old = std::move(slots_);
+  slots_.assign(capacity, Slot{kNone, 0});
+  const std::hash<std::string> hasher;
+  for (const Slot& slot : old) {
+    if (slot.index == kNone || slot.index == kErased) continue;
+    size_t s = hasher(prims[slot.index].path().str()) & (capacity - 1);
+    while (slots_[s].index != kNone) s = (s + 1) & (capacity - 1);
+    slots_[s] = slot;
+  }
+  used_ = count_;
+}
+
+void Layer::PathIndex::reserve(size_t count) {
+  if (count_ == 0 && count > 0) {
+    slots_.clear();
+    rehash({}, count);
+  }
+}
+
+uint32_t Layer::PathIndex::find(const std::vector<PrimSpec>& prims,
+                                const std::string& path) const {
+  if (count_ == 0) return kNone;
+  return slots_[locate(prims, path, std::hash<std::string>()(path))].index;
+}
+
+void Layer::PathIndex::assign(const std::vector<PrimSpec>& prims,
+                              uint32_t index) {
+  if (used_ + 1 > slots_.size() / 4 * 3) rehash(prims, (count_ + 1) * 2);
+  const std::string& path = prims[index].path().str();
+  const size_t hash = std::hash<std::string>()(path);
+  Slot& slot = slots_[locate(prims, path, hash)];
+  if (slot.index == kNone) {
+    ++count_;
+    ++used_;
+  }
+  slot = Slot{index, static_cast<uint32_t>(uint64_t(hash) >> 32)};
+}
+
+void Layer::PathIndex::erase(const std::vector<PrimSpec>& prims,
+                             const std::string& path) {
+  if (count_ == 0) return;
+  Slot& slot = slots_[locate(prims, path, std::hash<std::string>()(path))];
+  if (slot.index == kNone) return;
+  slot.index = kErased;
+  --count_;
+}
+
 void Layer::build_path_index() {
   path_to_index_.clear();
   path_to_index_.reserve(prims_.size());
   for (size_t i = 0; i < prims_.size(); ++i) {
-    const std::string& path_str = prims_[i].path().str();
-    if (!path_str.empty()) {
-      path_to_index_[path_str] = static_cast<uint32_t>(i);
+    if (!prims_[i].path().str().empty()) {
+      path_to_index_.assign(prims_, static_cast<uint32_t>(i));
     }
   }
   path_index_dirty_.store(false, std::memory_order_release);
@@ -336,9 +408,8 @@ void Layer::sort_prims_by_path() {
   path_to_index_.reserve(prims_.size());
   for (size_t i = 0; i < prims_.size(); ++i) {
     prims_[i].clear_child_indices();
-    const std::string& path_str = prims_[i].path().str();
-    if (!path_str.empty()) {
-      path_to_index_[path_str] = static_cast<uint32_t>(i);
+    if (!prims_[i].path().str().empty()) {
+      path_to_index_.assign(prims_, static_cast<uint32_t>(i));
     }
   }
 
@@ -352,9 +423,9 @@ void Layer::sort_prims_by_path() {
       continue;
     }
     const std::string parent_path = path_str.substr(0, slash);
-    auto parent_it = path_to_index_.find(parent_path);
-    if (parent_it != path_to_index_.end()) {
-      prims_[parent_it->second].add_child_index(static_cast<uint32_t>(i));
+    const uint32_t parent = path_to_index_.find(prims_, parent_path);
+    if (parent != PathIndex::kNone) {
+      prims_[parent].add_child_index(static_cast<uint32_t>(i));
     }
   }
 }
@@ -472,14 +543,14 @@ uint32_t Layer::define_prim_at_path(const std::string& path,
     cur_path += name;
     const bool is_leaf = (next == path.size());
 
-    auto it = path_to_index_.find(cur_path);
-    if (it != path_to_index_.end()) {
-      index = it->second;
+    const uint32_t found = path_to_index_.find(prims_, cur_path);
+    if (found != PathIndex::kNone) {
+      index = found;
     } else {
       PrimSpec spec(name);  // typeless def for intermediate ancestors
       spec.set_path(Path(cur_path));
       index = add_prim(std::move(spec));  // may reallocate prims_
-      path_to_index_[cur_path] = index;
+      path_to_index_.assign(prims_, index);
       if (parent_index == UINT32_MAX) {
         add_root(index);
       } else {
@@ -505,9 +576,8 @@ bool Layer::remove_prim_at_path(const std::string& path) {
   if (path_to_index_.empty() && !prims_.empty()) {
     build_path_index();
   }
-  auto it = path_to_index_.find(path);
-  if (it == path_to_index_.end()) return false;
-  const uint32_t index = it->second;
+  const uint32_t index = path_to_index_.find(prims_, path);
+  if (index == PathIndex::kNone) return false;
 
   // Unlink from parent (or the root list).
   size_t slash = path.find_last_of('/');
@@ -516,11 +586,9 @@ bool Layer::remove_prim_at_path(const std::string& path) {
     if (rit != root_indices_.end()) root_indices_.erase(rit);
   } else {
     const std::string parent_path = path.substr(0, slash);
-    auto pit = path_to_index_.find(parent_path);
-    if (pit != path_to_index_.end()) {
-      if (PrimSpec* parent = prim(pit->second)) {
-        parent->remove_child_index(index);
-      }
+    // (kNone is out of range, so prim() returns null for it.)
+    if (PrimSpec* parent = prim(path_to_index_.find(prims_, parent_path))) {
+      parent->remove_child_index(index);
     }
   }
 
@@ -532,7 +600,7 @@ bool Layer::remove_prim_at_path(const std::string& path) {
     stack.pop_back();
     const PrimSpec* p = prim(cur);
     if (!p) continue;
-    path_to_index_.erase(p->path().str());
+    path_to_index_.erase(prims_, p->path().str());
     for (uint32_t child : p->child_indices()) {
       stack.push_back(child);
     }
@@ -547,15 +615,14 @@ bool Layer::rename_prim_at_path(const std::string& path,
   if (path_to_index_.empty() && !prims_.empty()) {
     build_path_index();
   }
-  auto it = path_to_index_.find(path);
-  if (it == path_to_index_.end()) return false;
-  const uint32_t index = it->second;
+  const uint32_t index = path_to_index_.find(prims_, path);
+  if (index == PathIndex::kNone) return false;
   const size_t slash = path.find_last_of('/');
   const std::string parent_path = path.substr(0, slash);
   const std::string new_path =
       (slash == 0 ? std::string("/") : parent_path + "/") + new_name;
   if (new_path == path) return true;
-  if (path_to_index_.count(new_path)) return false;  // sibling collision
+  if (path_to_index_.find(prims_, new_path) != PathIndex::kNone) return false;  // sibling collision
 
   // Rewrite the renamed prim and every descendant: their paths all share the
   // old prefix, which is replaced by the new one.
@@ -567,9 +634,9 @@ bool Layer::rename_prim_at_path(const std::string& path,
     if (!p) continue;
     const std::string old_str = p->path().str();
     const std::string new_str = new_path + old_str.substr(path.size());
-    path_to_index_.erase(old_str);
+    path_to_index_.erase(prims_, old_str);
     p->set_path(Path(new_str));
-    path_to_index_[new_str] = cur;
+    path_to_index_.assign(prims_, cur);
     for (uint32_t child : p->child_indices()) stack.push_back(child);
   }
   prim(index)->set_name(new_name);
@@ -579,7 +646,7 @@ bool Layer::rename_prim_at_path(const std::string& path,
 void Layer::release_prims() {
   std::vector<PrimSpec>().swap(prims_);
   std::vector<uint32_t>().swap(root_indices_);
-  std::unordered_map<std::string, uint32_t>().swap(path_to_index_);
+  path_to_index_ = PathIndex();
 }
 
 void Layer::finalize() {
@@ -645,22 +712,17 @@ const PrimSpec* Layer::prim_at_path(const Path& path) const {
 
 const PrimSpec* Layer::prim_at_path(const std::string& path) const {
   ensure_path_index();
-  auto it = path_to_index_.find(path);
-  if (it == path_to_index_.end()) return nullptr;
-  return prim(it->second);
+  return prim(path_to_index_.find(prims_, path));  // null for kNone
 }
 
 PrimSpec* Layer::prim_at_path_mutable(const std::string& path) {
   ensure_path_index();
-  auto it = path_to_index_.find(path);
-  if (it == path_to_index_.end()) return nullptr;
-  return prim(it->second);
+  return prim(path_to_index_.find(prims_, path));  // null for kNone
 }
 
 uint32_t Layer::index_at_path(const std::string& path) const {
   ensure_path_index();
-  auto it = path_to_index_.find(path);
-  return it == path_to_index_.end() ? UINT32_MAX : it->second;
+  return path_to_index_.find(prims_, path);
 }
 
 PrimSpec* Layer::prim_mutable(uint32_t index) {
@@ -732,10 +794,7 @@ size_t Layer::memory_usage() const {
     }
 
     add(safe::saturating_mul(layer->root_indices_.capacity(), sizeof(uint32_t)));
-    for (const auto& kv : layer->path_to_index_) {
-      add(kv.first.capacity());
-      add(sizeof(uint32_t) + sizeof(void*) * 2);  // Rough hash map overhead
-    }
+    add(layer->path_to_index_.bytes());
 
     // Metadata. JSON import/export budgets must include retained dictionaries,
     // numeric arrays, ordering, and decodable extension payloads.

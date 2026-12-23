@@ -17,6 +17,12 @@ goes on top of the curve memory change below:
   `lrt_tlas_memory`.
 - The build frees its bounds before the collapse, and computes the
   `LRT_TRI_LEAF_BOX_EXACT` margins without storing them per instance.
+- Instance tree traversal tests four child boxes at once and inverts placements
+  with SSE4 (`tlas_node_hits`, `tlas_local_ray`; scalar elsewhere), with the same
+  operations in the same order: bit-identical hits.
+- Each build has its own parallel-binning buffer. It was one static buffer, so
+  scenes built at the same time on several application threads corrupted each
+  other's split choices (upstream test: `test_concurrent_builds`).
 `test_tlas_placements.c` is upstream `tests/test_lightrt_c_tlas_placements.c`.
 
 2026-12-22 (third): curve memory, NOT yet in lightrt `main`. Written here first;

@@ -681,6 +681,11 @@ elseif(LIGHTUSD_WITH_ALLOCATOR)
         message(STATUS "core: no jemalloc/tcmalloc/mimalloc found (install libjemalloc-dev for faster compose); using system malloc")
     endif()
 endif()
+# The tools in sibling directories (lusdzconvert, lusdquicklook, lusdrender) name
+# this variable too.
+if(NOT CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+    set(LIGHTUSD_ALLOCATOR_LIB "${LIGHTUSD_ALLOCATOR_LIB}" PARENT_SCOPE)
+endif()
 
 # Optional: Create test executables.
 #

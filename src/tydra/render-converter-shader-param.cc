@@ -55,6 +55,10 @@ const std::vector<::lightusd::Path>* PrimaryDataInputConnection(
     if (connections && !connections->empty()) return connections;
   }
 
+  // Listing the property names is costly, and most nodes (textures, constants)
+  // have no connection at all.
+  if (!spec->has_connections()) return nullptr;
+
   auto is_factor_input = [](const std::string& name) {
     return name == "inputs:mix" || name == "inputs:amount" ||
            name == "inputs:weight" || name == "inputs:factor" ||
@@ -230,11 +234,14 @@ bool IsColorShaderInput(const UsdPrim& prim, const std::string& attr_name,
       }
     }
   }
-  static const std::set<std::string> kColorInputs = {
+  static constexpr const char* kColorInputs[] = {
       "diffuseColor", "emissiveColor", "specularColor", "base_color",
       "baseColor", "specular_color", "transmission_color",
       "subsurface_color", "sheen_color", "coat_color", "emission_color"};
-  return kColorInputs.count(param_name) != 0;
+  for (const char* name : kColorInputs) {
+    if (param_name == name) return true;
+  }
+  return false;
 }
 
 bool MaterialXConfiguredColorSpace(const UsdPrim& prim, std::string* out) {

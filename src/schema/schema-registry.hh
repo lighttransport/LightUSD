@@ -7,7 +7,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace lightusd {
@@ -35,6 +38,10 @@ class SchemaRegistry {
   const SchemaPropertyDefinition* FindProperty(
       const PrimSpec& prim, const std::string& property_name) const;
   std::vector<std::string> PropertyNames(const PrimSpec& prim) const;
+  /// PropertyNames, kept per combination of type and applied schemas (up to a
+  /// bound). Never null. Thread-safe.
+  std::shared_ptr<const std::vector<std::string>> CachedPropertyNames(
+      const PrimSpec& prim) const;
   /// Whether the identifier is in the supported schema surface. Recognition
   /// does not imply that every schema property has a registered definition.
   bool IsKnownSchema(const std::string& schema_type) const;
@@ -73,6 +80,10 @@ class SchemaRegistry {
   std::vector<SchemaPropertyDefinition> properties_;
   std::vector<std::pair<std::string, std::string>> parents_;
   std::vector<std::string> known_schemas_;
+  // Indices into properties_, ascending: definitions by exact name (keys view
+  // the definitions' own strings), and the multiple-apply templates.
+  std::unordered_map<std::string_view, std::vector<uint32_t>> by_name_;
+  std::vector<uint32_t> instance_defs_;
 };
 
 const SchemaRegistry& GetSchemaRegistry();

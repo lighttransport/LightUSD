@@ -4,6 +4,7 @@
 // LightUSD - PrimSpec Implementation
 
 #include "int64-listop.hh"
+#include "lazy-map.hh"
 #include "prim-spec.hh"
 #include "asset-anchor.hh"
 #include "prim/identifier.hh"
@@ -17,29 +18,30 @@
 
 namespace lightusd {
 
+// Most composed prims with cold data use one or two of these maps.
 struct PrimSpec::ColdData {
   std::vector<PropNameId> authored_property_names;
   bool property_names_preserved = false;
 
-    std::unordered_map<std::string, ArcListOp> rel_edits;
-    std::unordered_map<std::string, std::vector<RelationshipOpinion>>
-        rel_opinion_stacks;
-    std::unordered_map<std::string, uint16_t> rel_flags;
-    std::unordered_map<uint32_t, ArcListOp> connection_edits;
-    std::unordered_map<uint32_t, std::vector<RelationshipOpinion>>
-        connection_opinion_stacks;
-    // Raw USDA `.spline` values and unsupported defaults are keyed by property
-    // id. Sparse array edits keep a structured twin of the raw default text.
-    std::unordered_map<uint32_t, std::string> spline_sources;
-    std::unordered_map<uint32_t, std::string> raw_default_sources;
-    std::unordered_map<uint32_t, ArrayEditData> array_edits;
-  std::unordered_map<std::string, std::vector<Path>> relationships;
-  std::unordered_map<uint32_t, std::vector<Path>> connections;
+  LazyMap<std::string, ArcListOp> rel_edits;
+  LazyMap<std::string, std::vector<RelationshipOpinion>>
+      rel_opinion_stacks;
+  LazyMap<std::string, uint16_t> rel_flags;
+  LazyMap<uint32_t, ArcListOp> connection_edits;
+  LazyMap<uint32_t, std::vector<RelationshipOpinion>>
+      connection_opinion_stacks;
+  // Raw USDA `.spline` values and unsupported defaults are keyed by property
+  // id. Sparse array edits keep a structured twin of the raw default text.
+  LazyMap<uint32_t, std::string> spline_sources;
+  LazyMap<uint32_t, std::string> raw_default_sources;
+  LazyMap<uint32_t, ArrayEditData> array_edits;
+  LazyMap<std::string, std::vector<Path>> relationships;
+  LazyMap<uint32_t, std::vector<Path>> connections;
   // Fallback for declared property type names. The common case lives on
   // PropSlot::type_name_id; this map only holds names recorded before the
   // property's slot existed (adopted onto the slot when it is added) or past
   // the TypeNameTable capacity.
-  std::unordered_map<uint32_t, std::string> prop_type_names;
+  LazyMap<uint32_t, std::string> prop_type_names;
 };
 
 namespace {
@@ -558,6 +560,14 @@ void PrimSpec::release_to_skeleton() {
   meta_ = PrimMetadata();
 }
 
+void PrimSpec::release_properties() {
+  props_ = PropIndex();
+  values_.reset();
+  time_samples_.reset();
+  cold_data_.reset();
+  prop_metas_.reset();
+}
+
 void PrimSpec::release_value_payloads() {
   if (values_) values_->release_payloads();
   if (time_samples_) time_samples_->release_payloads();
@@ -980,6 +990,10 @@ const std::vector<Path>* PrimSpec::connection(PropNameId id) const {
   auto it = cold_data_->connections.find(id.id);
   if (it == cold_data_->connections.end()) return nullptr;
   return &it->second;
+}
+
+bool PrimSpec::has_connections() const {
+  return cold_data_ && !cold_data_->connections.empty();
 }
 
 void PrimSpec::remap_target_prefix(const std::string& old_prefix,
@@ -1801,11 +1815,11 @@ PropSlot* PrimSpec::property_mutable(PropNameId name_id) {
 const PropIndex& PrimSpec::properties() const { return props_; }
 const std::unordered_map<uint32_t, ArrayEditData>& PrimSpec::array_edits() const {
     static const std::unordered_map<uint32_t, ArrayEditData> kEmpty;
-    return cold_data_ ? cold_data_->array_edits : kEmpty;
+    return cold_data_ ? cold_data_->array_edits.get() : kEmpty;
   }
 const std::unordered_map<std::string, ArcListOp>& PrimSpec::relationship_edits() const {
     static const std::unordered_map<std::string, ArcListOp> kEmpty;
-    return cold_data_ ? cold_data_->rel_edits : kEmpty;
+    return cold_data_ ? cold_data_->rel_edits.get() : kEmpty;
   }
 const std::vector<uint32_t>& PrimSpec::child_indices() const { return child_indices_; }
 std::vector<uint32_t>& PrimSpec::mutable_child_indices() { return child_indices_; }
