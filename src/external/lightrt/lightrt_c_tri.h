@@ -749,6 +749,15 @@ int lrt_tri_scene_raw(const lrt_tri_scene *s, const void **nodes,
                       uint32_t *block_stride, uint32_t *root, uint32_t *layout,
                       uint32_t *prim_kind, uint32_t *point_type);
 
+/* The strand points (4 floats: xyz radius) of a scene of
+ * lrt_roundcurve_shared_scene_build, one bit per point set at the first of a
+ * strand, and the strands begun before every 512th point. A leaf entry is the
+ * index of a segment's first point; its segment id leaves out the last point of
+ * each strand before it. Returns 0, or -1 for other scenes. Outputs may be NULL. */
+int lrt_tri_curve_shared_data(const lrt_tri_scene *s, const float **points,
+                              const uint32_t **start_bits, const uint32_t **ranks,
+                              uint32_t *npoints);
+
 /* Trim loops of a trimmed-NURBS scene (nloops=0 for other kinds). loop_off has
  * nloops+1 prefix offsets into pts; npts = total (u,v) points (2 floats each). */
 int lrt_tri_scene_trim_data(const lrt_tri_scene *s, uint32_t *nloops,

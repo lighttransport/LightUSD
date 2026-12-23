@@ -18425,6 +18425,17 @@ static size_t tri_node_stride(int layout, int quantized) {
  * backends that upload in-memory scenes without the LRTS blob round-trip (e.g.
  * trimmed NURBS, whose trim side data is not in the v1 blob). Returns 0 on
  * success; mmapped/quantized-node scenes are still returned (caller checks). */
+int lrt_tri_curve_shared_data(const lrt_tri_scene *s, const float **points,
+                              const uint32_t **start_bits, const uint32_t **ranks,
+                              uint32_t *npoints) {
+    if (!s || !s->line_pts) return -1;
+    if (points) *points = s->line_pts;
+    if (start_bits) *start_bits = s->line_start;
+    if (ranks) *ranks = s->line_rank;
+    if (npoints) *npoints = s->line_npts;
+    return 0;
+}
+
 int lrt_tri_scene_raw(const lrt_tri_scene *s, const void **nodes,
                       uint32_t *node_count, uint32_t *node_stride,
                       const void **blocks, uint32_t *block_count,
