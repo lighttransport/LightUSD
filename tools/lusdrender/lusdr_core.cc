@@ -5,6 +5,7 @@
 #include "tydra/curve-varying.hh"
 #include "lusdr_thread.hh"
 #include "lusdr_host.hh"
+#include <future>
 #include <algorithm>
 #if !defined(_WIN32)
 #include <unistd.h>
@@ -5692,7 +5693,9 @@ static lrt_tri_scene *BuildCubicScene(const CubicStrands &c, size_t s0, size_t s
 }
 
 // Strands of a curve prim without usable tangents: refined BasisCurves, else the
-// control polygon. counts becomes the points per emitted polyline.
+// control polygon. counts becomes the points per emitted polyline. With a null
+// curve_points (or curve_radii) that array is not stored, and *first is unset:
+// for callers that need only the strands' counts and bounds.
 static void AppendCurvePolylines(const lightusd::UsdPrim &prim, const float *pts,
                                  size_t npts, std::vector<int> *counts,
                                  std::vector<float> widths, unsigned cubic_samples,
@@ -6626,6 +6629,7 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
     std::vector<uint32_t> curve_first, curve_count;
     CurveRuns curve_runs;
     CubicStrands cubic;
+    const std::vector<int> authored_counts = counts;
     if (compact && !flat)
       ExtractCubicStrands(job.prim, point_source.view.begin(),
                           point_source.view.size() / 3, counts, widths, job.world, &cubic);
@@ -6643,9 +6647,12 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
       if (hermite && have_tangents && !tangents.empty())
         std::cerr << "WARN: HermiteCurves '" << job.prim.GetPath().str()
                   << "' tangents do not match points; using control polygon.\n";
+      // Cubic spans are built from their control points, so the points of the
+      // polyline are not stored; its counts, radii and bounds are used below.
       AppendCurvePolylines(job.prim, point_source.view.begin(),
                            point_source.view.size() / 3, &counts, widths,
-                           ctx.opt.hermite_segments, job.world, &curve_points,
+                           ctx.opt.hermite_segments, job.world,
+                           cubic.span_first.empty() ? &curve_points : nullptr,
                            &curve_radii, &curve_first, &curve_count,
                            &out->bounds);
     }
@@ -6694,6 +6701,17 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
         cubic.span_first.size() * ctx.opt.hermite_segments == curve_runs.count) {
       if (!build_cubic_chunks(cubic, curve_runs, &out->round)) return false;
       return true;
+    }
+    if (!cubic.span_first.empty()) {  // the polyline is needed after all
+      counts = authored_counts;
+      curve_radii.clear();
+      curve_first.clear();
+      curve_count.clear();
+      AppendCurvePolylines(job.prim, point_source.view.begin(),
+                           point_source.view.size() / 3, &counts, widths,
+                           ctx.opt.hermite_segments, job.world, &curve_points,
+                           &curve_radii, &curve_first, &curve_count,
+                           &out->bounds);
     }
     if (!build_curve_chunks(
             curve_points, curve_radii, curve_first, curve_count,
@@ -7847,6 +7865,7 @@ bool BuildCurveBlas(const lightusd::Stage &stage,
     std::vector<float> prim_points, prim_radii;
     std::vector<uint32_t> prim_first, prim_count;
     CubicStrands cubic;
+    const std::vector<int> authored_counts = counts;
     if (compact)
       ExtractCubicStrands(job.prim, point_source.view.begin(),
                           point_source.view.size() / 3, counts, widths, job.world, &cubic);
@@ -7869,11 +7888,23 @@ bool BuildCurveBlas(const lightusd::Stage &stage,
             &prim_count, &prototype_bounds);
       }
     } else {
-      AppendCurvePolylines(
-              job.prim, point_source.view.begin(),
-              point_source.view.size() / 3, &counts, widths, opt.hermite_segments,
-              job.world, &prim_points, &prim_radii, &prim_first,
-          &prim_count, &prototype_bounds);
+      auto expand = [&](bool store) {
+        counts = authored_counts;
+        prim_first.clear();
+        prim_count.clear();
+        AppendCurvePolylines(job.prim, point_source.view.begin(),
+                             point_source.view.size() / 3, &counts, widths,
+                             opt.hermite_segments, job.world,
+                             store ? &prim_points : nullptr,
+                             store ? &prim_radii : nullptr, &prim_first,
+                             &prim_count, &prototype_bounds);
+      };
+      // The cubic spans are built from their control points; the polyline gives
+      // the bounds only.
+      expand(cubic.span_first.empty());
+      if (!cubic.span_first.empty() &&
+          cubic.strand_span.size() != prim_first.size() + 1)
+        expand(true);
     }
     if (!cubic.span_first.empty() && cubic.strand_span.size() == prim_first.size() + 1) {
       const size_t strands = prim_first.size();
@@ -8524,7 +8555,8 @@ static void PackBlasCorners(Blas *b) {
   }
 }
 
-bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
+bool ExtractAndBuildBVH(RenderContext &ctx, double time,
+                        const std::function<void()> &scene_collected) {
   const Options &opt = ctx.opt;
   ctx.flat_frame = FlatFrameCache();
   ctx.frame_time = time;
@@ -8585,6 +8617,7 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
                       &instances, &proto_ids, &protos, &curve_jobs, &curve_inst,
                       &ctx.stats, &proto_holders);
   }
+  if (scene_collected) scene_collected();
   if (opt.gsplat_cycles) {
     // Cycles splat kernel in a mixed scene: no disc carriers; the splats are
     // traced stochastically on every ray by the CPU integrator.
@@ -8935,12 +8968,12 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   std::vector<std::vector<size_t>>().swap(base_group_idx);
   bool stream_ok = gstream_ok.load();
   // Each mesh prototype (local space) -> blas[blas_id].
-  for (size_t i = 0; stream_ok && i < protos.size(); ++i) {
+  auto stream_proto = [&](size_t i, int threads) {
     const uint32_t b = protos[i].blas_id;
     RTPreviewStats discard;
-    stream_ok = StreamMeshJobs(proto_jobs[i], opt.purpose_mask, &ctx.stage,
+    const bool ok = StreamMeshJobs(proto_jobs[i], opt.purpose_mask, &ctx.stage,
                                time, want_uvs, opt.mtlx_runtime != nullptr,
-                               /*purpose_cull=*/true, opt.threads,
+                               /*purpose_cull=*/true, threads,
                                &ctx.blas[b].vertices, &ctx.blas[b].tris,
                                &ctx.blas[b].tri_uvs, &local_bounds[b], &discard,
                                &ctx.blas[b].mat_table,
@@ -8964,8 +8997,42 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
     // build; this is significant for subset-heavy composed scenes.
     std::vector<MeshJobCore>().swap(proto_jobs[i]);
     // Before the next prototype and the BVH builds add to it.
-    if (stream_ok && !opt.coherent_colors) PackBlasCorners(&ctx.blas[b]);
+    if (ok && !opt.coherent_colors) PackBlasCorners(&ctx.blas[b]);
+    return ok;
+  };
+  // Small prototypes run side by side, one thread each: starting a team of
+  // threads per prototype costs more than their few meshes. Large ones follow
+  // one at a time, so that their working buffers never add up.
+  constexpr size_t kSmallProtoTris = size_t(1) << 17;
+  const int refine_shift = 2 * std::min(std::max(g_subdivision_level, 0), 8);
+  std::vector<size_t> small_protos, large_protos;
+  for (size_t i = 0; i < protos.size(); ++i) {
+    size_t triangles = 0;
+    for (const MeshJobCore &job : proto_jobs[i]) {
+      triangles += EstimateTrisForJob(job.prim, time) << refine_shift;
+      if (triangles > kSmallProtoTris) break;
+    }
+    (triangles > kSmallProtoTris ? large_protos : small_protos).push_back(i);
   }
+  if (stream_ok) {
+    std::atomic<size_t> next{0};
+    std::atomic<bool> ok{true};
+    auto worker = [&] {
+      for (;;) {
+        const size_t at = next.fetch_add(1, std::memory_order_relaxed);
+        if (at >= small_protos.size() || !ok.load(std::memory_order_relaxed)) break;
+        if (!stream_proto(small_protos[at], 1)) ok.store(false, std::memory_order_relaxed);
+      }
+    };
+    const size_t count = std::min<size_t>(WorkerThreadCount(opt.threads), small_protos.size());
+    std::vector<std::thread> pool;
+    for (size_t t = 1; t < count; ++t) pool.emplace_back(worker);
+    worker();
+    for (std::thread &t : pool) t.join();
+    stream_ok = ok.load();
+  }
+  for (size_t at = 0; stream_ok && at < large_protos.size(); ++at)
+    stream_ok = stream_proto(large_protos[at], opt.threads);
   if (!stream_ok) {
     std::cerr << "Aborting: triangle stream exceeded memory cap "
               << MemBudget::GiB(MemBudget::Get().Cap())
@@ -10669,18 +10736,37 @@ bool BuildRenderContext(const Options &opt, RenderContext &ctx) {
   // UsdLuxDomeLight's texture (scaled by intensity*color). Camera-light-only
   // comparisons suppress authored lighting, including a stage DomeLight, but
   // retain an explicitly requested --env.
+  // Done before any geometry is built: decoding and filtering a large map needs
+  // several times its final size for a moment, and memory use is lowest here. It
+  // runs beside the walk that collects the scene; both only read the stage.
+  const auto read_policy = WorkerThreadCount(ctx.opt.threads) > 1
+                               ? std::launch::async
+                               : std::launch::deferred;
+  std::future<void> ibl;
   if (!ctx.opt.reference_camera_light || !ctx.opt.env_file.empty()) {
-    BuildCoreIbl(ctx.stage, ctx.opt, DirName(ctx.opt.input), init_time,
-                  &ctx.ibl);
+    ibl = std::async(read_policy, [&ctx, init_time] {
+      BuildCoreIbl(ctx.stage, ctx.opt, DirName(ctx.opt.input), init_time, &ctx.ibl);
+    });
   }
-  if (ctx.opt.stats && ctx.ibl.valid) {
-    std::cerr << "ibl: " << ctx.ibl.env.width << "x" << ctx.ibl.env.height
-              << " (" << (ctx.opt.env_file.empty() ? "DomeLight" : "--env") << ")\n";
+  // Finite UsdLux lights (Rect/Sphere/Disk/Cylinder/Distant) -> ctx.lights, so the
+  // shading path lights interiors that the dome can't reach (e.g. ALab's shot rig).
+  ctx.lights = LightCache{};
+  std::future<void> lights;
+  if (!ctx.opt.reference_camera_light) {
+    lights = std::async(read_policy, [&ctx, init_time] {
+      for (const lightusd::UsdPrim &root : ctx.stage.GetRootPrims())
+        CollectLightsCore(ctx.stage, root, matrix4d::identity(), init_time, &ctx.lights);
+    });
   }
-  // (Before the geometry: decoding and filtering a large map needs several times
-  // its final size for a moment, and this is where memory use is lowest.)
-
-  if (!ExtractAndBuildBVH(ctx, init_time)) return false;
+  auto scene_collected = [&] {
+    if (ibl.valid()) ibl.get();
+    if (lights.valid()) lights.get();
+    if (ctx.opt.stats && ctx.ibl.valid) {
+      std::cerr << "ibl: " << ctx.ibl.env.width << "x" << ctx.ibl.env.height
+                << " (" << (ctx.opt.env_file.empty() ? "DomeLight" : "--env") << ")\n";
+    }
+  };
+  if (!ExtractAndBuildBVH(ctx, init_time, scene_collected)) return false;
 
   ctx.geometry_bounds = ctx.bounds;
   if (!RefreshVolumesCore(ctx, init_time)) return false;
@@ -10688,20 +10774,12 @@ bool BuildRenderContext(const Options &opt, RenderContext &ctx) {
   ResolveCameraCore(ctx);
   ResolveBackPlateCore(ctx);
 
-  // Finite UsdLux lights (Rect/Sphere/Disk/Cylinder/Distant) -> ctx.lights, so the
-  // shading path lights interiors that the dome can't reach (e.g. ALab's shot rig).
-  ctx.lights = LightCache{};
-  if (!ctx.opt.reference_camera_light) {
-    for (const lightusd::UsdPrim &root : ctx.stage.GetRootPrims())
-      CollectLightsCore(ctx.stage, root, matrix4d::identity(), init_time,
-                        &ctx.lights);
-    if (ctx.opt.distant_solid_angle) {
-      for (PreviewLight &light : ctx.lights.finite) {
-        if (light.kind != PreviewLight::Kind::Distant) continue;
-        const float scale = light.solid_angle_scale * ctx.opt.distant_scale;
-        light.radiance = Mul(light.radiance, scale);
-        light.power *= scale;
-      }
+  if (!ctx.opt.reference_camera_light && ctx.opt.distant_solid_angle) {
+    for (PreviewLight &light : ctx.lights.finite) {
+      if (light.kind != PreviewLight::Kind::Distant) continue;
+      const float scale = light.solid_angle_scale * ctx.opt.distant_scale;
+      light.radiance = Mul(light.radiance, scale);
+      light.power *= scale;
     }
   }
   // RenderImage owns the reference-camera light so it can apply the same

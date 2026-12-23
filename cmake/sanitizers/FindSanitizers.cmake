@@ -58,6 +58,11 @@ function(add_sanitizers ...)
         SANITIZE_UNDEFINED))
         return()
     endif ()
+    # Every target already has the flags (whole-program.cmake). Adding
+    # -fsanitize=undefined again would turn the vptr check back on.
+    if (SANITIZE_WHOLE_PROGRAM_ACTIVE)
+        return()
+    endif ()
 
     foreach (TARGET ${ARGV})
         # Check if this target will be compiled by exactly one compiler. Other-

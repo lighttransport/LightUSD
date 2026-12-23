@@ -103,20 +103,25 @@ print(f'window painted: {len(colors)} distinct colours')
 PY
 fi
 
-# A converged previewer must go idle, not spin. Sample CPU time over a window
-# and require it to stay small.
-read -r _ _ _ _ _ _ _ _ _ _ _ _ _ ut1 st1 _ < "/proc/$APP/stat"
-sleep 3
+# A converged previewer must go idle, not spin. How long the image takes to
+# converge depends on the machine and its load, so sample until one 3 s window
+# stays under ~35% of a core; a busy-wait sits at ~100% in every window.
+cpu_ticks() {
+  read -r _ _ _ _ _ _ _ _ _ _ _ _ _ ut st _ < "/proc/$APP/stat" \
+    || fail "the app exited while idle"
+  echo $((ut + st))
+}
 if [ -r "/proc/$APP/stat" ]; then
-  read -r _ _ _ _ _ _ _ _ _ _ _ _ _ ut2 st2 _ < "/proc/$APP/stat"
-  ticks=$(( (ut2 + st2) - (ut1 + st1) ))
   hz="$(getconf CLK_TCK 2>/dev/null || echo 100)"
-  # Allow up to ~35% of one core over the sample: the image may still be
-  # refining. A busy-wait would sit at ~100%.
   limit=$(( 3 * hz * 35 / 100 ))
-  if [ "$ticks" -gt "$limit" ]; then
-    fail "idle CPU use too high: ${ticks} ticks over 3s (limit ${limit})"
-  fi
+  idle=0
+  for _ in $(seq 20); do
+    before=$(cpu_ticks)
+    sleep 3
+    ticks=$(( $(cpu_ticks) - before ))
+    if [ "$ticks" -le "$limit" ]; then idle=1; break; fi
+  done
+  [ "$idle" = 1 ] || fail "never went idle: still ${ticks} ticks over 3s after 60s (limit ${limit})"
   echo "idle CPU: ok (${ticks} ticks over 3s)"
 fi
 

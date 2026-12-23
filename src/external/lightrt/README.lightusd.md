@@ -10,6 +10,12 @@ depends on.
 
 ## Last re-sync
 
+2026-12-23 (second): NOT yet in lightrt `main`.
+- Ribbon leaves are written one named vector at a time (`TRI_SET_LANE3`), not by
+  indexing across neighbouring arrays, which UBSan reports.
+- The instance tree is built without a centroid array (`tri_cen` computes it from
+  the box): 12 bytes per instance less at the build's peak, same tree.
+
 2026-12-23: instance trees over borrowed placements, NOT yet in lightrt `main`;
 goes on top of the curve memory change below:
 - `lrt_tlas_build_placements`: refers to the caller's 52-byte placements rather

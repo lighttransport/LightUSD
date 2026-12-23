@@ -295,22 +295,27 @@ void AppendLinearCurveStrands(const float *points, size_t point_count,
                               std::vector<uint32_t> *count,
                               Bounds *bounds) {
   if (!points || point_count == 0) return;
+  if (curve_points && curve_points->empty()) curve_points->reserve(point_count * 3);
+  if (curve_radii && curve_radii->empty()) curve_radii->reserve(point_count);
+  const float radius_scale = ApproxScale(world);
   size_t cursor = 0;
   for (int c : counts) {
     if (c < 2 || cursor + size_t(c) > point_count) {
       cursor += size_t(std::max(0, c));
       continue;
     }
-    first->push_back(uint32_t(curve_points->size() / 3));
+    first->push_back(curve_points ? uint32_t(curve_points->size() / 3) : 0u);
     count->push_back(uint32_t(c));
     for (int i = 0; i < c; i++) {
       size_t idx = cursor + size_t(i);
       Vec3 p = TransformPoint(
           world, Vec3{points[idx * 3 + 0], points[idx * 3 + 1],
                       points[idx * 3 + 2]});
-      float radius = 0.5f * WidthAt(widths, idx);
-      curve_points->insert(curve_points->end(), {p.x, p.y, p.z});
-      curve_radii->push_back(std::max(1.0e-5f, radius * ApproxScale(world)));
+      if (curve_points) curve_points->insert(curve_points->end(), {p.x, p.y, p.z});
+      if (curve_radii) {
+        const float radius = 0.5f * WidthAt(widths, idx);
+        curve_radii->push_back(std::max(1.0e-5f, radius * radius_scale));
+      }
       Expand(bounds, p);
     }
     cursor += size_t(c);

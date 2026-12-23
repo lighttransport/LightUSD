@@ -36,12 +36,47 @@ def run(command, timeout, retries=0):
     return p, ANSI.sub('', p.stdout + '\n' + p.stderr)
 
 
-def reference_has_materialx(usdchecker):
-    """True when the reference build carries the usdMtlx plugin (MaterialX shader ids and
-    .mtlx references resolve). Without it the reference reports findings that depend on the
-    reference build, not on the input; those are skipped and counted."""
-    root = Path(usdchecker).resolve().parents[1]
-    return any(root.glob('plugin/usd/usdMtlx*')) or any(root.glob('lib/**/usdMtlx*'))
+MATERIALX_PROBE = """#usda 1.0
+def Shader "Probe"
+{
+    uniform token info:id = "ND_standard_surface_surfaceshader"
+}
+"""
+
+
+def reference_has_materialx(usdchecker, directory, timeout):
+    """True when the reference build resolves MaterialX shader ids and .mtlx references.
+    Without it the reference reports findings that depend on the reference build, not on the
+    input; those are skipped and counted. An installed usdMtlx plugin is not proof: it may
+    fail to load, or lack the MaterialX libraries, so ask the build itself."""
+    probe = directory/'materialx-probe.usda'
+    probe.write_text(MATERIALX_PROBE)
+    _, text = run([usdchecker, '--skipVariants', str(probe)], timeout, retries=2)
+    probe.unlink()
+    return "'ND_standard_surface_surfaceshader'" not in text
+
+
+def registered_validators(usdchecker, timeout):
+    """The reference's return code, output, and registered validator names."""
+    p, text = run([usdchecker, '--dumpRules'], timeout)
+    return p, text, set(re.findall(r'^\[([^\]]+)\]:', text, re.M))
+
+
+def find_reference(mapped_validators, timeout):
+    """Of the OpenUSD builds next to the repository, the one that registers most of the
+    mapped validators: an older build misses findings that newer ones report, which would
+    look like LightUSD errors. Else the usdchecker on PATH."""
+    best, best_count = None, 0
+    for parent in (ROOT.parent/'OpenUSD', ROOT/'ref', ROOT.parents[1]/'OpenUSD'):
+        for candidate in sorted(parent.glob('dist*/bin/usdchecker')):
+            try:
+                _, _, names = registered_validators(str(candidate), timeout)
+            except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                continue
+            if len(names & mapped_validators) > best_count:
+                best, best_count = str(candidate), len(names & mapped_validators)
+        if best: return best
+    return shutil.which('usdchecker')
 
 
 def environment_only(error, message, has_materialx):
@@ -145,10 +180,8 @@ def main():
     p.add_argument('--generated-only', action='store_true')
     a = p.parse_args()
     if not a.usdchecker:
-        # An OpenUSD build next to the repository (../OpenUSD/dist) first.
-        candidates = [ROOT.parent/'OpenUSD/dist/bin/usdchecker', ROOT/'ref/dist/bin/usdchecker',
-                      ROOT.parents[1]/'OpenUSD/dist/bin/usdchecker']
-        a.usdchecker = next((str(c) for c in candidates if c.is_file()), shutil.which('usdchecker'))
+        mapped = json.loads((ROOT/'tools/lusdchecker/reference-errors.json').read_text())['errors']
+        a.usdchecker = find_reference({key.rsplit('.', 1)[0] for key in mapped}, a.timeout)
     if not a.usdchecker or not Path(a.usdchecker).is_file():
         if a.require_reference: p.error('reference usdchecker is required')
         print('SKIP: reference usdchecker unavailable'); return 0
@@ -164,12 +197,11 @@ def check(a, generated):
         for rule in row['rules']:
             validators_by_rule[rule].add(error.rsplit('.', 1)[0])
     only, known = load_exceptions(ROOT/'tests/checker-parity-exceptions.json', validators_by_rule)
-    reference, inventory_text = run([a.usdchecker, '--dumpRules'], a.timeout)
+    reference, inventory_text, inventory = registered_validators(a.usdchecker, a.timeout)
     if reference.returncode:
         if not a.require_reference and re.search(r"No module named '?pxr", inventory_text):
             print('SKIP: reference usdchecker cannot import pxr'); return 0
         raise RuntimeError('reference rule inventory failed: ' + inventory_text)
-    inventory = set(re.findall(r'^\[([^\]]+)\]:', inventory_text, re.M))
     mapped_validators = {key.rsplit('.', 1)[0] for key in mapping}
     vendor = sorted(v for v in inventory if vendor_only(v))
     inventory -= set(vendor)
@@ -184,7 +216,7 @@ def check(a, generated):
     fixtures += generate(generated)
     if not fixtures: raise RuntimeError('empty fixture corpus')
     failures, observed, checked, newer_syntax = [], set(), 0, []
-    has_materialx, env_skipped = reference_has_materialx(a.usdchecker), []
+    has_materialx, env_skipped = reference_has_materialx(a.usdchecker, generated, a.timeout), []
     apple_system_checker = (
         sys.platform == 'darwin'
         and Path(a.usdchecker).resolve() == Path('/usr/bin/usdchecker')
@@ -258,6 +290,11 @@ def check(a, generated):
                'skippedReferenceEnvironment': env_skipped,
                'skippedVendorValidators': vendor, **reverse_skips}
     if a.report: a.report.write_text(json.dumps(summary, indent=2)+'\n')
+    missing_validators = sorted(v for v in mapped_validators - inventory if not vendor_only(v))
+    print(f'Reference: {a.usdchecker}')
+    if missing_validators:
+        print('Validators this reference does not register (older OpenUSD than the mapping?): '
+              + ', '.join(missing_validators))
     print(f'Checker parity: {checked} fixtures, {len(inventory)} validators, {len(observed)} observed error IDs, {len(failures)} failures')
     if newer_syntax:
         print(f'Skipped {len(newer_syntax)} fixture(s) using syntax the reference cannot parse: ' + ', '.join(newer_syntax))
