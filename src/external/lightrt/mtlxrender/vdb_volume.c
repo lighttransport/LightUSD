@@ -20,6 +20,7 @@ const char vdb_usage[] =
     "                         2200 if none reaches 500)\n"
     "  --vdb-soot-exponent a  soot absorption ~ wavelength^-a (default 1)\n"
     "  --vdb-emission <s>     factor on the emission (default 1; 2000 K has luminance 1)\n"
+    "  --vdb-lamp 0|1         1 (default): sample what glows as a light; 0: only rays that meet it find it\n"
     "  --vdb-grid <name>      density grid; --vdb-temperature-grid <name>\n"
     "  --vdb-mtlx <file.mtlx>  its light_volume or volume shader instead of the options above, but\n"
     "                         --vdb-density scales it; --vdb-material <name> if there are several\n"
@@ -29,6 +30,7 @@ const char vdb_usage[] =
 void vdb_spec_defaults(VdbSpec *s) {
     memset(s, 0, sizeof *s);
     s->density_scale = s->emission = s->scale = s->soot_exponent = 1.0f;
+    s->lamp = 1;
     for (int c = 0; c < 3; c++) { s->color[c] = 1.0f; s->albedo[c] = 0.9f; }
 }
 
@@ -56,6 +58,11 @@ int vdb_option(int argc, char **argv, int i, VdbSpec *specs, int *n) {
     if (!strcmp(a, "--vdb-mtlx") || !strcmp(a, "--vdb-material")) {
         const size_t cap = a[7] == 't' ? sizeof s->mtlx : sizeof s->material;
         if ((size_t)snprintf(a[7] == 't' ? s->mtlx : s->material, cap, "%s", v) >= cap) { fprintf(stderr, "%s: too long\n", a); return -1; }
+        return 2;
+    }
+    if (!strcmp(a, "--vdb-lamp")) {
+        if (strcmp(v, "0") && strcmp(v, "1")) { fprintf(stderr, "%s: 0 or 1\n", a); return -1; }
+        s->lamp = v[0] == '1';
         return 2;
     }
     if (!strcmp(a, "--vdb-density")) f = &s->density_scale;
@@ -87,7 +94,7 @@ int vdb_option(int argc, char **argv, int i, VdbSpec *specs, int *n) {
 
 #define VDB_BB_N 481
 #define VDB_BB_STEP 25.0f
-typedef struct { tvdb_bricks b[3 * LV_MAX]; int n; float bb[3 * VDB_BB_N]; } Own;
+typedef struct { tvdb_bricks b[3 * LV_MAX]; int n; float bb[3 * VDB_BB_N]; LvFlame *flame; float *dens[2 * LV_MAX]; double size[2 * LV_MAX]; int ndens; } Own;
 
 int vdb_spec_grid(const VdbSpec *s, const void *file, const char *name) {
     const tvdb_file_t *f = (const tvdb_file_t *)file;
@@ -193,6 +200,7 @@ static int load_field(Own *own, tvdb_file_t *f, const VdbField *in, const VdbMat
         const double off = m[3] - q[0] * sp->move[0] - q[1] * sp->move[1] - q[2] * sp->move[2];
         for (int j = 0; j < 4; j++) out->w2i[4 * r + j] = (float)(q[0] * inv[j] + q[1] * inv[4 + j] + q[2] * inv[8 + j] + (j == 3 ? off : 0.0));
     }
+    for (int j = 0; j < 12; j++) out->i2w[j] = (float)w[j / 4][j % 4];
     for (int j = 0; j < 3; j++) x = fmin(x, sqrt(w[0][j] * w[0][j] + w[1][j] * w[1][j] + w[2][j] * w[2][j]));
     v->voxel = v->voxel > 0.0f ? fminf(v->voxel, (float)x) : (float)x;
     for (int q = 0; q < 8; q++)
@@ -248,6 +256,143 @@ static int option_part(const VdbSpec *sp, const tvdb_file_t *f, VdbPart *p) {
 }
 
 static int same_grid(const VdbField *a, const VdbField *b) { return a->kind == VDB_FIELD_GRID && b->kind == VDB_FIELD_GRID && a->grid == b->grid; }
+
+/* The light of a cell of child b, n voxels wide from voxel lo on: the mean of its corners, by luminance. */
+static double cell_light(const VdbVolumes *v, int k, int soot, const LvField *f, const int lo[3], int n, const tvdb_bricks_cell *b) {
+    const LvVolume *q = &v->lv.v[k];
+    double sum = 0.0;
+    for (int i = 0; i < (n + 1) * (n + 1) * (n + 1); i++) {
+        const int c[3] = {i % (n + 1), i / (n + 1) % (n + 1), i / ((n + 1) * (n + 1))};
+        const float a = b->brick == TVDB_BRICKS_NONE ? b->bound : tvdb_bricks_value(&f->g, b->brick, (uint32_t)((lo[0] & 7) + c[0] + 9 * ((lo[1] & 7) + c[1] + 9 * ((lo[2] & 7) + c[2]))));
+        if (!(a > 0.0f)) continue;
+        float B[3];
+        if (soot) {
+            float t = a;
+            if (!q->temp_is_soot) {
+                float p[3];
+                for (int r = 0; r < 3; r++) p[r] = f->i2w[4 * r] * (float)(lo[0] + c[0]) + f->i2w[4 * r + 1] * (float)(lo[1] + c[1]) + f->i2w[4 * r + 2] * (float)(lo[2] + c[2]) + f->i2w[4 * r + 3];
+                t = lv_present(&q->temp) ? lv_field_at(&q->temp, p) : 0.0f;
+            }
+            lv_blackbody(&v->lv, NULL, q->t_off + q->t_scale * t, B);
+            for (int j = 0; j < 3; j++) B[j] *= lv_soot(q, a) * v->ks[k] * q->bb;
+        } else for (int j = 0; j < 3; j++) B[j] = a * v->rgb[k][2][j];
+        sum += 0.2126 * B[0] + 0.7152 * B[1] + 0.0722 * B[2];
+    }
+    return sum / ((n + 1) * (n + 1) * (n + 1));
+}
+
+/* The share of the light from the middle of a cell that gets out of all volumes, over 14 directions. */
+static double escape(const VdbVolumes *v, const LvLanes *L, const LvField *f, const int lo[3], int n) {
+    float o[3];
+    double sum = 0.0;
+    const float h = 0.5f * (float)n;
+    for (int r = 0; r < 3; r++) o[r] = f->i2w[4 * r] * ((float)lo[0] + h) + f->i2w[4 * r + 1] * ((float)lo[1] + h) + f->i2w[4 * r + 2] * ((float)lo[2] + h) + f->i2w[4 * r + 3];
+    for (int k = 0; k < 14; k++) {
+        const float c = 0.57735027f;
+        float d[3] = {k & 1 ? c : -c, k & 2 ? c : -c, k & 4 ? c : -c}, T[3];
+        if (k >= 8) for (int r = 0; r < 3; r++) d[r] = r == (k - 8) / 2 ? (k & 1 ? 1.0f : -1.0f) : 0.0f;
+        lv_march_transmittance(&v->lv, L, o, d, 1e30f, 1e30f, T); /* one step per brick */
+        sum += 0.2126 * T[0] + 0.7152 * T[1] + 0.0722 * T[2];
+    }
+    return sum / 14.0;
+}
+
+/* The field of volume k (soot, or the density) if it glows, its nodes, and how many of their children are not empty. */
+static LvField *glows(VdbVolumes *v, int k, int soot, uint32_t lamps, size_t *nodes, size_t *full) {
+    LvVolume *q = &v->lv.v[k];
+    LvField *f = soot ? &q->soot : &q->rho;
+    if (!(lamps >> k & 1u) || !lv_present(f)) return NULL;
+    if (soot ? !(v->ks[k] * q->bb > 0.0f) : !(lv_max3(v->rgb[k][2]) > 0.0f)) return NULL;
+    for (int i = 0; i < v->nfield; i++) if (v->field[i].f == f) *nodes = v->field[i].nodes;
+    *full = 0;
+    for (size_t i = 0; i < 4096 * *nodes; i++) *full += f->g.child_max[i] > 0.0f;
+    return f;
+}
+
+/* The cells that glow, for lv_flame_sample. They are as fine as limit bytes allow. */
+static int flames(VdbVolumes *v, Own *own, uint32_t lamps, size_t limit) {
+    size_t cap = 0, n = 0, nodes = 0, full = 0, bytes = 0;
+    LvLanes L[LV_MAX];
+    vdb_lanes(v, NULL, L);
+    for (int k = 0; k < 2 * v->lv.n; k++) if (glows(v, k / 2, k & 1, lamps, &nodes, &full)) cap += full;
+    if (!cap) return 0;
+    int cells = 4;
+    while (cells > 1 && cap * (size_t)(cells * cells * cells) * (sizeof(float) + sizeof(LvFlame)) > limit) cells /= 2;
+    const int wide = 8 / cells;
+    cap *= (size_t)(cells * cells * cells);
+    if (!(own->flame = (LvFlame *)malloc(cap * sizeof *own->flame))) return 1;
+    for (int k = 0; k < 2 * v->lv.n; k++) {
+        LvField *f = glows(v, k / 2, k & 1, lamps, &nodes, &full);
+        if (!f) continue;
+        const size_t base = n;
+        const float *m = f->i2w;
+        const double size = wide * wide * wide * fabs((double)m[0] * ((double)m[5] * m[10] - (double)m[6] * m[9]) - (double)m[1] * ((double)m[4] * m[10] - (double)m[6] * m[8]) +
+                                                      (double)m[2] * ((double)m[4] * m[9] - (double)m[5] * m[8]));
+        const size_t group = (size_t)(cells * cells * cells), first = 4096 * nodes / group;
+        float *dens = first + full < 1u << 24 ? (float *)calloc((first + full) * group + 1, sizeof *dens) : NULL;
+        if (!dens) return 1;
+        own->dens[own->ndens++] = dens;
+        f->dens = dens;
+        f->cells = cells;
+        size_t next = first;
+        const int nt = f->g.dim[0] * f->g.dim[1] * f->g.dim[2];
+        for (int t = 0; t < nt; t++) {
+            const uint32_t node = f->g.top[t];
+            if (node == TVDB_BRICKS_NONE || !(f->g.top_max[t] > 0.0f)) continue;
+            for (int c = 0; c < 4096; c++) {
+                if (!(f->g.child_max[4096u * node + (uint32_t)c] > 0.0f)) continue;
+                dens[4096u * node + (uint32_t)c] = (float)next++;
+                for (int j = 0; j < cells * cells * cells; j++) {
+                    LvFlame *w = &own->flame[n++];
+                    w->lo[0] = 128 * (t % f->g.dim[0]) + 8 * (c & 15) + wide * (j % cells);
+                    w->lo[1] = 128 * (t / f->g.dim[0] % f->g.dim[1]) + 8 * (c >> 4 & 15) + wide * (j / cells % cells);
+                    w->lo[2] = 128 * (t / (f->g.dim[0] * f->g.dim[1])) + 8 * (c >> 8) + wide * (j / (cells * cells));
+                    w->src = (uint32_t)k;
+                }
+            }
+        }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 256)
+#endif
+        for (long i = (long)base; i < (long)n; i++) {
+            LvFlame *w = &own->flame[i];
+            tvdb_bricks_cell c;
+            tvdb_bricks_find(&f->g, w->lo, &c);
+            w->cdf = (float)(cell_light(v, k / 2, k & 1, f, w->lo, wide, &c) * size);
+            if (!(w->cdf < 1e30f)) w->cdf = 0.0f;
+            if (w->cdf > 0.0f) w->cdf *= (float)fmax(escape(v, L, f, w->lo, wide), 0.01);
+        }
+        size_t kept = base;
+        for (size_t i = base; i < n; i++) if (own->flame[i].cdf > 0.0f) own->flame[kept++] = own->flame[i];
+        n = kept;
+        for (int i = 0; i < v->nfield; i++) if (v->field[i].f == f) v->field[i].cells = next * group;
+        bytes += next * group * sizeof(float);
+        own->size[k] = size;
+    }
+    /* the table in steps of the random numbers, 2^-24, and the density from it, so that both agree exactly */
+    double total = 0.0, sum = 0.0;
+    for (size_t i = 0; i < n; i++) total += own->flame[i].cdf;
+    size_t kept = 0;
+    float prev = 0.0f;
+    for (size_t i = 0; i < n; i++) {
+        LvFlame w = own->flame[i];
+        LvField *f = w.src & 1u ? &v->lv.v[w.src >> 1].soot : &v->lv.v[w.src >> 1].rho;
+        sum += w.cdf;
+        w.cdf = i + 1 < n ? (float)(rint(sum / total * 16777216.0) / 16777216.0) : 1.0f;
+        if (!(w.cdf > prev)) continue; /* rays find this one */
+        const int j[3] = {(w.lo[0] & 7) / wide, (w.lo[1] & 7) / wide, (w.lo[2] & 7) / wide};
+        float *dens = (float *)f->dens;
+        const size_t at = (((size_t)dens[lv_group(f, w.lo)] * (size_t)cells + (size_t)j[2]) * (size_t)cells + (size_t)j[1]) * (size_t)cells + (size_t)j[0];
+        dens[at] = (float)((w.cdf - prev) / own->size[w.src]);
+        prev = w.cdf;
+        own->flame[kept++] = w;
+    }
+    v->lv.flame = own->flame;
+    v->lv.nflame = (uint32_t)kept;
+    v->bytes += bytes + kept * sizeof(LvFlame);
+    if (kept) fprintf(stderr, "vdb: %zu cells of %d^3 voxels glow, %.1f MB\n", kept, wide, (double)(bytes + kept * sizeof(LvFlame)) / 1048576);
+    return 0;
+}
 
 int vdb_volumes_load(VdbVolumes *v, const VdbSpec *specs, int n, size_t budget) {
     memset(v, 0, sizeof *v);
@@ -339,12 +484,20 @@ int vdb_volumes_load(VdbVolumes *v, const VdbSpec *specs, int n, size_t budget) 
     v->lv.bb = own->bb; /* a spectral renderer sets this to NULL */
     v->lv.bb_n = VDB_BB_N;
     v->lv.bb_step = VDB_BB_STEP;
+    uint32_t lamps = 0;
+    for (int i = 0; i < n; i++)
+        for (int k = first[i]; k < first[i] + count[i]; k++) if (specs[i].lamp) lamps |= 1u << k;
+    if (flames(v, own, lamps, budget && budget < 512u << 20 ? budget / 8 : 64u << 20)) { vdb_volumes_free(v); return 1; }
     return 0;
 }
 
 void vdb_volumes_free(VdbVolumes *v) {
     Own *own = (Own *)v->own;
-    if (own) for (int i = 0; i < own->n; i++) tvdb_bricks_free(&own->b[i]);
+    if (own) {
+        for (int i = 0; i < own->n; i++) tvdb_bricks_free(&own->b[i]);
+        for (int i = 0; i < own->ndens; i++) free(own->dens[i]);
+        free(own->flame);
+    }
     free(own);
     memset(v, 0, sizeof *v);
 }

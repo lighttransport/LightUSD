@@ -111,6 +111,7 @@ void PrintUsage(const char *prog) {
       << "                         (default: path with -cuda --path-trace, else dense).\n"
       << "  --volume-budget-mb N   Memory for the sparse grids (default 1024; coarser values when over).\n"
       << "  --volume-events N      Scattering events per path (default 64).\n"
+      << "  --volume-lamp 0|1      Sample flames as lights (default 1).\n"
       << "  -h, -help              Show this help.\n"
       << "  --scene-preview       Convert/cache a bounded preview before rendering.\n"
       << "  --preview-kind gaussian|points|volume (default gaussian).\n"
@@ -542,6 +543,14 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
         return false;
       }
       (events ? opt->volume_max_events : opt->volume_budget_mb) = int(n);
+    }
+    OPT_MATCH(a == "--volume-lamp") {
+      const char *v = need_value(a.c_str());
+      if (!v || (std::string(v) != "0" && std::string(v) != "1")) {
+        std::cerr << a << " requires 0 or 1.\n";
+        return false;
+      }
+      opt->volume_lamp = *v == '1';
     }
     OPT_MATCH(a == "--volume-mtlx-look") {
       const char *v = need_value(a.c_str());

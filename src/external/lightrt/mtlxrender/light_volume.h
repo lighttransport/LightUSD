@@ -1,5 +1,5 @@
 /* light_volume.h - LightVolume (EXT-007): absorbing, scattering and emitting media on sparse
- * grids, for the CPU and CUDA path tracers.
+ * grids, for the CPU and CUDA path tracers; spectral_pt/vk/spt_volume.glsl is its GLSL port.
  *
  * A volume is a density grid times spectral coefficients, plus an optional field of hot soot (its
  * own grid) that absorbs and emits as a black body. All volumes along a ray are followed at once:
@@ -14,6 +14,13 @@
  * used, so no lane's weight is unbounded where another absorbs (Kutz et al. 2017, Miller et al.
  * 2019).
  * lv_transmittance: ratio tracking.
+ * lv_flame_sample: a point of what glows (soot, or a density with its own emission), a cell of a
+ * brick in proportion to its light and a uniform point in it, for light sampling. A point is found
+ * that way with density dens(cell) r^2 per solid angle and length, and by a ray that meets it with density
+ * pdf k, k the bound of its field's extinction, about the rate of tentative collisions there. The
+ * sample is returned as radiance e / k at density dens(cell) r^2 / k, so that the caller weights it
+ * against pdf like any other light; lv_track gives what rays collect the rest of the weight. Any k
+ * that both compute alike keeps the sum exact.
  *
  * Coefficients are per world unit, ray directions have unit length. */
 #ifndef LIGHT_VOLUME_H_
@@ -38,6 +45,10 @@
 typedef struct {
     tvdb_bricks_view g;
     float w2i[12]; /* world to the grid's index space, 3x4 */
+    float i2w[12];
+    const float *dens; /* the density per world volume of flame samples; null: none. First, for each child of the
+                        * nodes, which group of cells^3 values is its own, 0: none; then the groups, x fastest */
+    int cells;         /* 1, 2 or 4 per axis of a child, a brick or a constant */
 } LvField;
 
 typedef struct {
@@ -56,9 +67,13 @@ typedef struct {
     float ks[3];        /* soot absorption */
 } LvLanes;
 
+typedef struct { float cdf; int lo[3]; uint32_t src; } LvFlame; /* a cell that glows, from voxel lo on; src: 2 volume + (1: soot, 0: density) */
+
 typedef struct {
     LvVolume v[LV_MAX];
     int n;
+    uint32_t nflame;
+    const LvFlame *flame;
     /* emitted radiance of a black body: spectral when bb is 0, else a table of 3 values per
      * bb_step kelvin (RGB rendering) */
     const float *bb;
@@ -83,6 +98,10 @@ LV_FN void lv_seed(LvRng *r, uint32_t a, uint32_t b) {
     r->state += (((uint64_t)a) << 32) ^ 0x853c49e6748fea9bull;
     lv_u32(r);
 }
+
+/* The optical depth at the majorant to the next tentative collision. It is drawn once and spent across
+ * cells, so that a cell more or less, by rounding at a face, does not shift the random numbers. */
+LV_FN float lv_free_path(LvRng *r) { return -logf(1.0f - lv_rnd(r)); }
 
 LV_FN float lv_max3(const float a[3]) { return fmaxf(a[0], fmaxf(a[1], a[2])); }
 
@@ -197,6 +216,10 @@ LV_FN int lv_begin(const LvScene *s, const float o[3], const float d[3], float t
     }
     return *t0 < *t1;
 }
+/* A density's part of the majorant. */
+LV_FN float lv_rate(const LvLanes *L, float a) {
+    return a * fmaxf(lv_max3(L->st), lv_max3(L->em) > 0.0f ? 1e-3f * lv_max3(L->em) : 0.0f);
+}
 /* Majorant of the extinction of every lane on [t, *end). */
 LV_FN float lv_majorant(const LvScene *s, const LvLanes *L, LvState *w, float t, float *end) {
     float M = 0.0f;
@@ -204,7 +227,7 @@ LV_FN float lv_majorant(const LvScene *s, const LvLanes *L, LvState *w, float t,
         const LvVolume *v = &s->v[i];
         const float a = lv_walk_bound(&v->rho, &w->rho[i], t, end);
         const float b = lv_walk_bound(&v->soot, &w->soot[i], t, end);
-        if (a > 0.0f) M += a * fmaxf(lv_max3(L[i].st), lv_max3(L[i].em) > 0.0f ? 1e-3f * lv_max3(L[i].em) : 0.0f);
+        if (a > 0.0f) M += lv_rate(&L[i], a);
         if (b > 0.0f) M += lv_soot(v, b) * lv_max3(L[i].ks);
     }
     return M * (1.0f + 1e-6f);
@@ -223,31 +246,60 @@ LV_FN int lv_roulette(float T[3], LvRng *r) {
 #define LV_SCATTER 1 /* it scatters at *t in volume *vol */
 #define LV_END 2     /* absorbed */
 
+/* Where dens has the group number of the child that holds voxel lo; NONE in a node without children. */
+LV_FN uint32_t lv_group(const LvField *f, const int lo[3]) {
+    const uint32_t node = f->g.top[(lo[0] >> 7) + f->g.dim[0] * ((lo[1] >> 7) + f->g.dim[1] * (lo[2] >> 7))];
+    if (node == TVDB_BRICKS_NONE) return node;
+    return node * 4096u + (uint32_t)((lo[0] >> 3 & 15) + 16 * ((lo[1] >> 3 & 15) + 16 * (lo[2] >> 3 & 15)));
+}
+/* The flame samples' density in cell i of the child that holds voxel lo. */
+LV_FN float lv_flame_density(const LvField *f, const int lo[3], const int i[3]) {
+    const uint32_t k = lv_group(f, lo), n = (uint32_t)f->cells;
+    if (k == TVDB_BRICKS_NONE) return 0.0f;
+    const uint32_t g = (uint32_t)f->dens[k];
+    return g ? f->dens[((g * n + (uint32_t)i[2]) * n + (uint32_t)i[1]) * n + (uint32_t)i[0]] : 0.0f;
+}
+/* The weight of light that a ray collects where a flame sample could have found it. */
+LV_FN float lv_flame_weight(const LvField *f, const LvWalk *w, float k, float pf, float r) {
+    if (!(pf > 0.0f) || !f->dens) return 1.0f;
+    int i[3];
+    for (int a = 0; a < 3; a++) {
+        const int x = (int)((w->o[a] + r * w->d[a] - (float)w->c.lo[a]) * 0.125f * (float)f->cells);
+        i[a] = x < 0 ? 0 : x >= f->cells ? f->cells - 1 : x;
+    }
+    const float q = pf * lv_flame_density(f, w->c.lo, i) * r * r / k;
+    return 1.0f / (1.0f + q * q);
+}
+
 /* Follows the ray from o to o + tmax d. T: the path's throughput, updated; add: emitted light
- * collected on the way, throughput included. */
+ * collected on the way, throughput included. pf: at o a flame was sampled with probability P and the
+ * ray's direction with density pdf: P / pdf; 0: only the ray finds flames. */
 LV_FN int lv_track(const LvScene *s, const LvLanes *L, const float nm[3], const float o[3], const float d[3],
-                   float tmax, float T[3], float add[3], LvRng *r, float *t_out, int *vol) {
+                   float tmax, float pf, float T[3], float add[3], LvRng *r, float *t_out, int *vol) {
     LvState w;
     float t, t1;
     if (!lv_begin(s, o, d, tmax, &w, &t, &t1)) return LV_PASS;
+    float tau = lv_free_path(r);
     for (uint32_t it = 0u; t < t1 && it < (1u << 22); it++) {
         float end = t1;
         const float M = lv_majorant(s, L, &w, t, &end);
         if (!(end > t)) end = nextafterf(t, 3.0e38f);
         if (!(M > 0.0f)) { t = end; continue; }
-        t -= logf(1.0f - lv_rnd(r)) / M;
-        if (!(t < end)) { t = end; continue; }
+        if (!(t + tau / M < end)) { tau = fmaxf(tau - M * (end - t), 0.0f); t = end; continue; }
+        t += tau / M;
+        tau = lv_free_path(r);
         float st[3] = {0.0f, 0.0f, 0.0f}, ss[3] = {0.0f, 0.0f, 0.0f}, sv[LV_MAX];
         for (int i = 0; i < s->n; i++) {
             const LvVolume *v = &s->v[i];
             const float a = lv_walk_value(&v->rho, &w.rho[i], t);
             float b = lv_walk_value(&v->soot, &w.soot[i], t);
             sv[i] = 0.0f;
+            const float wa = a > 0.0f && lv_max3(L[i].em) > 0.0f ? lv_flame_weight(&v->rho, &w.rho[i], lv_rate(&L[i], w.rho[i].c.bound), pf, t) : 1.0f;
             for (int j = 0; j < 3; j++) {
                 st[j] += a * L[i].st[j];
                 ss[j] += a * L[i].ss[j];
                 sv[i] += T[j] * a * L[i].ss[j];
-                add[j] += T[j] * a * L[i].em[j] / M;
+                add[j] += wa * T[j] * a * L[i].em[j] / M;
             }
             if (b > 0.0f && lv_max3(L[i].ks) > 0.0f) {
                 float k = b, B[3];
@@ -257,9 +309,10 @@ LV_FN int lv_track(const LvScene *s, const LvLanes *L, const float nm[3], const 
                 }
                 b = lv_soot(v, b);
                 lv_blackbody(s, nm, v->t_off + v->t_scale * k, B);
+                const float wb = lv_flame_weight(&v->soot, &w.soot[i], lv_soot(v, w.soot[i].c.bound) * lv_max3(L[i].ks), pf, t);
                 for (int j = 0; j < 3; j++) {
                     st[j] += b * L[i].ks[j];
-                    add[j] += T[j] * b * L[i].ks[j] * v->bb * B[j] / M;
+                    add[j] += wb * T[j] * b * L[i].ks[j] * v->bb * B[j] / M;
                 }
             }
         }
@@ -294,6 +347,57 @@ LV_FN int lv_track(const LvScene *s, const LvLanes *L, const float nm[3], const 
     return LV_PASS;
 }
 
+/* A point that glows, seen from o: u[0] chooses the cell, u[1..3] where in it. wi and *dist lead
+ * to it; e and *pdf: radiance and density as of a lamp in direction wi. 0: nothing glows there. */
+LV_FN int lv_flame_sample(const LvScene *s, const LvLanes *L, const float nm[3], const float o[3], const float u[4],
+                          float wi[3], float *dist, float e[3], float *pdf) {
+    if (!s->nflame) return 0;
+    uint32_t a = 0u, b = s->nflame - 1u;
+    while (a < b) {
+        const uint32_t m = (a + b) / 2u;
+        if (s->flame[m].cdf <= u[0]) a = m + 1u; else b = m;
+    }
+    const LvFlame *c = &s->flame[a];
+    const LvVolume *v = &s->v[c->src >> 1];
+    const LvLanes *l = &L[c->src >> 1];
+    const int soot = (int)(c->src & 1u);
+    const LvField *f = soot ? &v->soot : &v->rho;
+    float x[3], p[3];
+    int i[3];
+    for (int j = 0; j < 3; j++) {
+        x[j] = (float)c->lo[j] + 8.0f / (float)f->cells * u[1 + j];
+        i[j] = (c->lo[j] & 7) * f->cells / 8;
+        if (!(x[j] >= f->g.box_lo[j] && x[j] <= f->g.box_hi[j])) return 0;
+    }
+    float d2 = 0.0f;
+    for (int j = 0; j < 3; j++) {
+        p[j] = f->i2w[4 * j] * x[0] + f->i2w[4 * j + 1] * x[1] + f->i2w[4 * j + 2] * x[2] + f->i2w[4 * j + 3];
+        wi[j] = p[j] - o[j];
+        d2 += wi[j] * wi[j];
+    }
+    if (!(d2 > 0.0f)) return 0;
+    *dist = sqrtf(d2);
+    for (int j = 0; j < 3; j++) wi[j] /= *dist;
+    tvdb_bricks_cell w;
+    tvdb_bricks_find(&f->g, c->lo, &w);
+    const float value = tvdb_bricks_eval(&f->g, &w, x);
+    float k;
+    if (soot) {
+        float B[3];
+        const float kelvin = v->temp_is_soot ? value : lv_present(&v->temp) ? lv_field_at(&v->temp, p) : 0.0f, y = lv_soot(v, value);
+        lv_blackbody(s, nm, v->t_off + v->t_scale * kelvin, B);
+        for (int j = 0; j < 3; j++) e[j] = y * l->ks[j] * v->bb * B[j];
+        k = lv_soot(v, w.bound) * lv_max3(l->ks);
+    } else {
+        for (int j = 0; j < 3; j++) e[j] = value * l->em[j];
+        k = lv_rate(l, w.bound);
+    }
+    if (!(k > 0.0f) || !(e[0] + e[1] + e[2] > 0.0f)) return 0;
+    for (int j = 0; j < 3; j++) e[j] /= k;
+    *pdf = lv_flame_density(f, c->lo, i) * d2 / k;
+    return *pdf > 0.0f;
+}
+
 /* An unbiased estimate of the transmittance from o to o + tmax d. */
 LV_FN void lv_transmittance(const LvScene *s, const LvLanes *L, const float o[3], const float d[3], float tmax,
                             float T[3], LvRng *r) {
@@ -301,13 +405,15 @@ LV_FN void lv_transmittance(const LvScene *s, const LvLanes *L, const float o[3]
     float t, t1;
     T[0] = T[1] = T[2] = 1.0f;
     if (!lv_begin(s, o, d, tmax, &w, &t, &t1)) return;
+    float tau = lv_free_path(r);
     for (uint32_t it = 0u; t < t1 && it < (1u << 22); it++) {
         float end = t1;
         const float M = lv_majorant(s, L, &w, t, &end);
         if (!(end > t)) end = nextafterf(t, 3.0e38f);
         if (!(M > 0.0f)) { t = end; continue; }
-        t -= logf(1.0f - lv_rnd(r)) / M;
-        if (!(t < end)) { t = end; continue; }
+        if (!(t + tau / M < end)) { tau = fmaxf(tau - M * (end - t), 0.0f); t = end; continue; }
+        t += tau / M;
+        tau = lv_free_path(r);
         float st[3] = {0.0f, 0.0f, 0.0f};
         for (int i = 0; i < s->n; i++) {
             const float a = lv_walk_value(&s->v[i].rho, &w.rho[i], t);

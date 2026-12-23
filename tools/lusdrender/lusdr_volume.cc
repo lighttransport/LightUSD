@@ -351,6 +351,7 @@ bool LoadTracedVolumes(const lightusd::Stage& stage, double time, const std::str
   for (size_t i = 0; i < found.size(); ++i) {
     VdbSpec& s = specs[i];
     vdb_spec_defaults(&s);
+    s.lamp = opt.volume_lamp;
     const Found& f = found[i];
     bool fits = copy(s.path, sizeof(s.path), f.volume.fields.front().field.request.file_path) &&
                 copy(s.material, sizeof(s.material), f.material);

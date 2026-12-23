@@ -21,6 +21,7 @@ typedef struct {
     float fire;           /* soot absorption per world unit where the temperature grid is highest; 0: none */
     float soot_exponent;  /* absorption ~ wavelength^-exponent */
     float emission;       /* factor on the black body's radiance */
+    int lamp;             /* sample what glows as a light (1); 0: only rays that meet it find it */
     float kelvin;         /* temperature of the grid's largest value; 0: the values are kelvin, or 2200 if none reaches 500 */
     float scale, move[3]; /* world = move + scale * (the file's world) */
     int center;           /* move is where the middle of the volume goes */
@@ -42,7 +43,7 @@ typedef struct VdbVolumes {
     float bmin[3], bmax[3];
     float voxel; /* smallest voxel size, world units */
     size_t bytes;
-    struct { LvField *f; size_t tops, nodes, bricks; } field[3 * LV_MAX]; /* the grids in lv, for copying them to a GPU */
+    struct { LvField *f; size_t tops, nodes, bricks, cells; } field[3 * LV_MAX]; /* the grids in lv, for copying them to a GPU */
     int nfield;
     void *own;
 } VdbVolumes;

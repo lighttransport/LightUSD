@@ -383,13 +383,19 @@ lusdrender smoke.usda smoke.png -cuda --path-trace --pt-samples 1024 --linear-ou
 - **Defaults on the CPU:** surfaces use `-materialShading lightrt-bsdf` and `-ambient 0`,
   so that they see the same light as the volumes, and `.exr` and `.pfm` are linear.
 - `--volume-events N` (default 64) ends a path after N scattering events.
+- **Fire as a light:** surfaces and smoke sample the flames like lamps. `--volume-lamp 0`
+  leaves them to rays that meet them by chance: the same light, but noisier (3 to 10 times on
+  a floor beside `fire.vdb`).
+- **Surfaces on the CPU** show volumes in reflections and through glass and receive the light
+  that volumes scatter or emit. Their bounce rays follow `--pt-max-depth` (default 6); glass
+  and facing mirrors need more. A dome image is sampled by brightness.
 
 Limits: at most 8 volumes; all fields of a volume in one file under one transform; rendering
-is in RGB, also for spectral materials; no motion blur; no light linking for volumes. On the
-CPU, surfaces cast shadows into volumes and the reverse (grey, also from coloured smoke), but
-surfaces do not show volumes in reflections or through glass, nor receive light scattered by
-them; the CUDA path tracer does all of these, except that volumes inside glass are skipped. A small bright sun in a dome texture is noisy on the CPU, which finds the dome only by
-scattering; use a `DistantLight`. MSVC builds and the other GPU backends have only the dense
+is in RGB, also for spectral materials; no motion blur; no light linking for volumes. Volumes
+inside glass are not traced by the CUDA path tracer. Light that a small lamp or the sun sends
+onto a surface by way of a mirror or glass is found only by chance and is noisy. A preview
+surface with an opacity below 1 is blended on the CPU, but is glass to the CUDA path tracer.
+MSVC builds and the other GPU backends have only the dense
 preview. `check_volume_path.py` checks all this on the OpenVDB sample files
 (`LRT_VDB_SAMPLES`).
 

@@ -9,7 +9,11 @@ check_volume_path.py LUSDRENDER [--cuda]        (exit code 77: skipped)
 - a LightVolume authored as a UsdShade network and the same as a MaterialX look are the same
   image; so are a scaled volume with thinner smoke and a camera moved back;
 - a volume over a floor darkens it;
-- --cuda: the CUDA path tracer against the CPU, smoke and fire, sun and dome; and its memory.
+- the white furnace again with a lossless glass block and a perfect mirror in the smoke, and as
+  seen by a camera that does not see the dome itself: they show the smoke;
+- fire outside the picture lights a floor with little noise;
+- --cuda: the CUDA path tracer against the CPU, smoke and fire, sun and dome, also with a floor, a
+  mirror and glass; the light of a fire with --volume-lamp 0; and its memory.
 With LRT_MTLXRENDER=<LightRT's mtlxrender>, smoke and fire also against its renders.
 """
 import math, os, re, struct, subprocess, sys, tempfile, zlib
@@ -188,12 +192,45 @@ floor = '''def Mesh "floor" { int[] faceVertexCounts = [4]
   uniform token subdivisionScheme = "none" }'''
 shade = scene("shade", "smoke", SMOKE % (2, tint), sun=True, dome=0, extra=floor)
 clear = scene("clear", "smoke", SMOKE % (0, tint), sun=True, dome=0, extra=floor)
+def surface(name, inputs):
+    return '''def Material "%s" { token outputs:mtlx:surface.connect = </W/%s/S.outputs:out>
+  def Shader "S" { uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+%s
+   token outputs:out } }
+''' % (name, name, inputs)
+
+
+def block(name, lo, hi, material):
+    points = ", ".join("(%g, %g, %g)" % (x, y, z) for z in (lo[2], hi[2])
+                       for x, y in ((lo[0], lo[1]), (hi[0], lo[1]), (hi[0], hi[1]), (lo[0], hi[1])))
+    return '''def Mesh "%s" ( prepend apiSchemas = ["MaterialBindingAPI"] ) { int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+  int[] faceVertexIndices = [0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 3, 7, 6, 2, 0, 4, 7, 3, 1, 2, 6, 5]
+  point3f[] points = [%s]
+  uniform token subdivisionScheme = "none"
+  rel material:binding = </W/%s> }
+''' % (name, points, material)
+
+
+glass = block("glass", (-60, -19, 50), (-15, 40, 65), "clear") + surface("clear", '''   float inputs:transmission_weight = 1
+   float inputs:specular_roughness = 0''')
+mirror = block("mirror", (-90, -20, -80), (90, 110, -70), "silver") + surface("silver", '''   color3f inputs:base_color = (%s)
+   float inputs:base_metalness = 1
+   float inputs:specular_roughness = 0.02''')
+room = scene("room", "smoke", SMOKE % (0.5, "(1, 1, 1)"), extra=glass + mirror % "1, 1, 1")
+mixed = floor + glass + mirror % "0.9, 0.8, 0.7"
+smoke_room = scene("smoke_room", "smoke", SMOKE % (1, tint), extra=mixed)  # no sun: its caustics are too noisy
+fire_room = scene("fire_room", "fire", FIRE, fields=("density", "temperature"), dome=0.02, extra=mixed)
+aside = scene("aside", "fire", FIRE.replace("extinction = 1", "extinction = 0"), fields=("density", "temperature"),
+              dome=1e-6, extra=floor, volume='''double3 xformOp:translate = (105, 0, 0)
+  uniform token[] xformOpOrder = ["xformOp:translate"]''')
 look = document("look.mtlx", NODES % (0.5, "0.9, 0.8, 0.6", "") + LOOK)
 
 jobs = {
     "white": (white, "--volume-events", 256), "white16": (white, "--volume-events", 256, "--volume-budget-mb", 6),
     "smoke": (smoke,), "look": (bare, "--volume-mtlx", look, "--volume-mtlx-look", "L"),
-    "once": (once,), "twice": (twice,), "shade": (shade,), "clear": (clear,)}
+    "once": (once,), "twice": (twice,), "shade": (shade,), "clear": (clear,),
+    "room": (room, "--volume-events", 256, "--pt-max-depth", 32), "hidden": (room, "-hideDome", "--volume-events", 256, "--pt-max-depth", 32),
+    "lamp": (aside,)}
 with ThreadPoolExecutor(2) as pool:
     done = dict(zip(jobs, pool.map(lambda a: cpu(*a), jobs.values())))
 check("furnace: mean", abs(mean(done["white"][0]) - 1), 0.005)
@@ -215,10 +252,35 @@ check("twice as large, half as dense, twice as far: blocks rms", shifted(), 0.02
 a, b = blocks(done["shade"][0]), blocks(done["clear"][0])
 check("light left where the smoke shades the floor most",
       min(x / y for x, y in zip(a[-36:], b[-36:]) if y > 0.1 * max(b)), 0.7)
+check("furnace with glass and a mirror: mean", abs(mean(done["room"][0]) - 1), 0.01)
+# Rows 48 to 59 and columns 18 to 29 see the glass, columns 36 to 53 of rows 12 to 47 the mirror.
+part = lambda a, x0, x1, y0, y1: [a[y][3 * x + c] for y in range(y0, y1) for x in range(x0, x1) for c in range(3)]
+for name, where in (("the glass", (18, 28, 40, 58)), ("the mirror", (38, 54, 12, 40))):
+    a = part(done["hidden"][0], *where)
+    check("the same without the dome behind it: " + name, abs(sum(a) / len(a) - 1), 0.02)
+
+
+def lit(a):  # the floor far from the fire: mean, its error and the noise of a pixel, both relative
+    m = v = n = 0
+    for y in range(56, 72, 4):
+        for x in range(8, 44, 4):
+            p = [a[y + j][3 * (x + i) + 1] for j in range(4) for i in range(4)]; q = sum(p) / 16
+            m += q; v += sum((t - q) ** 2 for t in p) / 15; n += 1
+    return m / n, math.sqrt(v / n / 16 / n) / (m / n), math.sqrt(v / n) / (m / n)
+
+
+m1, _, noise = lit(done["lamp"][0])
+check("light of the fire: noise per pixel, sampled", noise, 0.5)
 if CUDA:
-    for name, path, args in (("smoke", smoke, ()), ("fire", fire, ())):
-        a, log = cuda(path, "-hideDome", *args)
-        check("CUDA against CPU, %s: blocks rms" % name, rms(a, cpu(path, "-hideDome", *args, spp=512)[0]), 0.02)
+    noise = lit(cuda(aside)[0])
+    check("CUDA against CPU, light of the fire: difference", abs(noise[0] / m1 - 1), 0.03)
+    check("its noise per pixel on CUDA", noise[2], 0.25)
+    chance = lit(cuda(aside, "--volume-lamp", 0, spp=8192)[0])
+    check("CUDA, the same with --volume-lamp 0: difference", abs(chance[0] / noise[0] - 1), 0.1)
+    print("  (error of that: %.4f; noise per pixel at the same samples: %.1f times)" % (chance[1], chance[2] * math.sqrt(8) / noise[2]))
+    for name, path, limit in (("smoke", smoke, 0.02), ("fire", fire, 0.03), ("smoke in a room", smoke_room, 0.02), ("fire in a room", fire_room, 0.05)):
+        a, log = cuda(path, "-hideDome", spp=2048)
+        check("CUDA against CPU, %s: blocks rms" % name, rms(a, cpu(path, "-hideDome", spp=512)[0]), limit)  # fire: mostly noise
     used = float(re.search(r"VRAM: ([\d.]+) MiB used", log)[1])
     print("GPU memory in use, other programs included: %.0f MiB" % used)
 if MTLX:

@@ -1583,6 +1583,13 @@ __device__ F3 lvShadow(F3 p,F3 d,float maxT,LvRng* rng){
   lv_transmittance(&g_vol.s,g_vol.lanes,o,w,maxT,T,rng);
   return mk(T[0],T[1],T[2]);
 }
+// A flame seen from p (lv_flame_sample): radiance and density, as of a lamp.
+__device__ bool lvSampleFlame(F3 p,LvRng* rng,F3* dir,float* dist,F3* e,float* pdf){
+  const float o[3]={p.x,p.y,p.z},nm[3]={0.f,0.f,0.f};
+  const float u0=lv_rnd(rng),u1=lv_rnd(rng),u2=lv_rnd(rng),u3=lv_rnd(rng),u[4]={u0,u1,u2,u3};float w[3],c[3];
+  if(!lv_flame_sample(&g_vol.s,g_vol.lanes,nm,o,u,w,dist,c,pdf))return false;
+  *dir=mk(w[0],w[1],w[2]);*e=mk(c[0],c[1],c[2]);return true;
+}
 // One light sample for a point in a medium: the emitter sampling of the surface
 // code below, without its cosine. `e` is radiance over density.
 __device__ bool lvSampleLight(const float* lightParams,int numLights,const float* tris,
@@ -1666,6 +1673,8 @@ __device__ F3 productionPath(
   float mediumIor[8]={1.f,1.f,1.f,1.f,1.f,1.f,1.f,1.f};F3 mediumSigma[8]={};F3 mediumSigmaS[8]={};F3 mediumEmission[8]={};float mediumG[8]={};int mediumInstance[8]={-1,-1,-1,-1,-1,-1,-1,-1};int mediumDepth=0,heroChannel=-1;
 #ifdef LUSD_LIGHT_VOLUME
   LvRng lvRng;lv_seed(&lvRng,seed,hashU(seed^0x51f15ebdu));int lvEvents=0;
+  // The density of the ray's direction if a flame was sampled where it starts, else 0.
+  float flamePdf=0.f;
 #endif
   for(int bounce=0;bounce<maxDepth;++bounce){
     int tri=-1,ii=-1;float bu=0.f,bv=0.f;
@@ -1687,7 +1696,7 @@ __device__ F3 productionPath(
         end=fminf(end,lightT);
       const float o[3]={ro.x,ro.y,ro.z},d[3]={rd.x,rd.y,rd.z},nm[3]={0.f,0.f,0.f};
       float T[3]={beta.x,beta.y,beta.z},glow[3]={0.f,0.f,0.f},at=0.f;int which=0;
-      const int event=lv_track(&g_vol.s,g_vol.lanes,nm,o,d,end,T,glow,&lvRng,&at,&which);
+      const int event=lv_track(&g_vol.s,g_vol.lanes,nm,o,d,end,flamePdf>0.f?1.f/flamePdf:0.f,T,glow,&lvRng,&at,&which);
       L=add(L,mk(glow[0],glow[1],glow[2]));beta=mk(T[0],T[1],T[2]);
       if(event==LV_END||(event==LV_SCATTER&&lvEvents>=g_vol.maxEvents))break;
       if(event==LV_SCATTER){
@@ -1705,6 +1714,16 @@ __device__ F3 productionPath(
             L=add(L,c);
           }
         }
+        float flameLight=0.f;
+        if(lvSampleFlame(ro,&lvRng,&ld,&dist,&e,&flameLight)){
+          int st=-1,si=-1;float su=0.f,sv=0.f;
+          traverseCutout(tlas,insts,blas,tris,ro,ld,dist,&st,&su,&sv,&si,cols,mats,backMats,
+              matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,-1,false);
+          if(st<0){
+            const float phase=lv_phase(medium,dot3(rd,ld));
+            L=add(L,scale(ptMul(ptMul(beta,lvShadow(ro,ld,dist,&lvRng)),e),phase*ptPowerHeuristic(flameLight,phase)/flameLight));
+          }
+        }
         float envPdf=0.f;
         ld=ptSampleEnvironment(lightParams,numLights,clear,seed,&envPdf,texels,textures,numTextures,environmentWeightTotal,environmentWeightMax);
         {
@@ -1719,7 +1738,7 @@ __device__ F3 productionPath(
         }
         const float u0=lv_rnd(&lvRng),u1=lv_rnd(&lvRng),u2=lv_rnd(&lvRng);float w[3];
         previousBsdfPdf=lv_phase_sample(medium,d,u0,u1,u2,w);
-        rd=norm3(mk(w[0],w[1],w[2]));previousDelta=false;previousLightMask=0xffffffffu;
+        rd=norm3(mk(w[0],w[1],w[2]));previousDelta=false;previousLightMask=0xffffffffu;flamePdf=g_vol.s.nflame?previousBsdfPdf:0.f;
         previousEnvironmentPdf=ptEnvironmentPdf(lightParams,numLights,clear,rd,texels,textures,numTextures,environmentWeightTotal);
         const float m=ptMax(beta);
         if(m<.5f){if(!(rndf(seed)<2.f*m))break;beta=scale(beta,.5f/m);}
@@ -1767,7 +1786,11 @@ __device__ F3 productionPath(
     PtMat m=ptResolveMaterial(tri,bu,bv,ii,front,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,insts,n,p,scale(rd,-1.f),graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount);
     if(m.alphaMode>1.5f&&m.opacity<1.f&&m.implicitGlass<.5f&&
        transparentEvents<16&&rndf(seed)>=m.opacity){
-      ro=add(ro,scale(rd,t+1e-4f));++transparentEvents;--bounce;continue;
+      ro=add(ro,scale(rd,t+1e-4f));++transparentEvents;--bounce;
+#ifdef LUSD_LIGHT_VOLUME
+      flamePdf=0.f; // light samples stop here, so only rays find the flames behind
+#endif
+      continue;
     }
     // Production paths use the authored interpolated shading normal and the
     // same semantic/MaterialX tangent-space normal routes as preview shading.
@@ -1951,6 +1974,26 @@ __device__ F3 productionPath(
         L=add(L,scale(c,envNl*mis/envPdf));}
       }
     }
+#ifdef LUSD_LIGHT_VOLUME
+    // Flames, on the viewer's side of surfaces outside glass.
+    const bool flames=g_vol.s.nflame&&!dielectricDelta&&mediumDepth==0;
+    if(flames){
+      F3 fd,fe;float dist=0.f,lightPdf=0.f;
+      if(lvSampleFlame(p,&lvRng,&fd,&dist,&fe,&lightPdf)){
+        const float nl=dot3(n,fd);
+        if(nl>0.f&&dot3(geomN,fd)>0.f){
+          float pdf=0.f;const F3 f=ptEvaluateReflection(m,n,coatN,scale(rd,-1.f),fd,diffuseC,f0,sheenC,coatF0,m.coatWeight,
+              diffuseP,glossyP,coatP,&pdf);
+          int st=-1,si=-1;float su=0.f,sv=0.f;
+          traverseCutout(tlas,insts,blas,tris,add(p,scale(geomN,1e-4f)),fd,dist,&st,&su,&sv,&si,cols,mats,backMats,
+              matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,-1,false);
+          if(st<0&&gsShadowK(gsS,gsN,gsC,gsChunks,add(p,scale(n,1e-4f)),fd,dist,gsPointSeed(p,0x2f1a3eu+(unsigned)bounce),gsTime)>0.f)
+            L=add(L,scale(ptMul(ptMul(beta,ptMul(f,fe)),lvShadow(p,fd,dist,&lvRng)),nl*ptPowerHeuristic(lightPdf,pdf)/lightPdf));
+        }
+      }
+    }
+    flamePdf=0.f;
+#endif
     float xi=rndf(seed)*sum;F3 nd,w;float side=1.f;bool reflectionSample=false;
     if((xi-=wt)<0.f){
       ++transmissionEvents;
@@ -1978,6 +2021,9 @@ __device__ F3 productionPath(
     }
     if(reflectionSample){if(dot3(geomN,nd)<=0.f)break;float mixturePdf=0.f;F3 reflection=ptEvaluateReflection(m,n,coatN,scale(rd,-1.f),nd,
         diffuseC,f0,sheenC,coatF0,m.coatWeight,diffuseP,glossyP,coatP,&mixturePdf);float nl=fmaxf(dot3(n,nd),0.f);if(mixturePdf<=1e-8f||nl<=0.f)break;w=scale(reflection,nl/mixturePdf);previousBsdfPdf=mixturePdf;previousEnvironmentPdf=ptEnvironmentPdf(lightParams,numLights,clear,nd,texels,textures,numTextures,environmentWeightTotal);
+#ifdef LUSD_LIGHT_VOLUME
+      if(flames)flamePdf=mixturePdf;
+#endif
     }else{previousBsdfPdf=0.f;previousEnvironmentPdf=0.f;}
     beta=ptMul(beta,w);if(ptMax(beta)<1e-5f)break;
     bool transmissionRoulette=false;

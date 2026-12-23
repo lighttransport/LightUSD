@@ -308,3 +308,6 @@ upstream provenance intact.
   files they include (`spectral.h`, `spectral_color.h`, `spectral_*.inc`, `spectrum_*`),
   unchanged. `mtlx_doc` reads spectrum inputs (`MV_SPECTRUM`) and `mtlx_eval` has
   `mtlx_eval_begin` and `mtlx_eval_input`, both as in LightRT.
+- 2026-12-24: `mtlxrender/{light_volume.h,vdb_volume.*}` match LightRT `3b4cc71`: flames are
+  sampled like lamps (`LvFlame`, `lv_flame_sample`; `lv_track` takes the weight of the light
+  that a ray finds by itself).

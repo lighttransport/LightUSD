@@ -446,8 +446,10 @@ bool CudaRayTracer::uploadLightVolumes(std::string* err) {
     up(f->g.child_max, size_t(q.nodes) * 4096 * 4);
     up(f->g.data, size_t(q.bricks) * TVDB_BRICKS_VALUES * value);
     if (value < 4) up(f->g.range, size_t(q.bricks) * 2 * 4);
+    up(f->dens, size_t(q.cells) * 4);
   }
   up(g.s.bb, size_t(g.s.bb_n) * 3 * 4);
+  up(g.s.flame, size_t(g.s.nflame) * sizeof(LvFlame));
   CUdeviceptr at = 0;
   size_t size = 0;
   if (!ok || cuModuleGetGlobal(&at, &size, reinterpret_cast<CUmodule>(module_), "g_vol") != CUDA_SUCCESS ||

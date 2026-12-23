@@ -1027,6 +1027,7 @@ struct Options {
   VolumeRender volume_render{VolumeRender::Auto};
   int volume_budget_mb{1024};   // --volume-budget-mb: brick trees of all volumes
   int volume_max_events{64};    // --volume-events: scattering events per path
+  bool volume_lamp{true};       // --volume-lamp: sample flames as lights
   std::shared_ptr<const TracedVolumes> traced_volumes;  // set by the loader
   bool TraceVolumes() const {
     return volume_render == VolumeRender::Path ||

@@ -54,6 +54,15 @@ void SetCullSingleSidedBackFaces(bool cull) {
   g_cull_single_sided_back_faces.store(cull, std::memory_order_relaxed);
 }
 
+// Among path-traced volumes, rays that bounced or scattered see both sides of
+// single-sided surfaces, as shadow rays do: light must find the way out of
+// glass, and a light sample and the ray it is weighted against must be stopped
+// by the same surfaces.
+static thread_local bool t_see_back_faces = false;
+static bool CullBackFaces() {
+  return g_cull_single_sided_back_faces.load(std::memory_order_relaxed) && !t_see_back_faces;
+}
+
 namespace {
 // Relative depth window for coincident surfaces (usdrecord sidedness mode).
 // Hits within it count as the same depth and are chosen deterministically: a
@@ -140,8 +149,7 @@ bool IntersectVisibleTriangles(lrt_tri_scene *scene,
   tri_count = std::min(tri_count, tris.size() - tri_first);
   static constexpr size_t kMaxHits = 64;
   lrt_ray query = ray;
-  const bool cull_back_faces =
-      g_cull_single_sided_back_faces.load(std::memory_order_relaxed);
+  const bool cull_back_faces = CullBackFaces();
   // Usually the closest hit is visible and wins (up to coincident hits in its
   // window). Ask for exactly that span first: the same sorted list as the full
   // query, cut at the window, so the traversal prunes early. If the closest hit
@@ -238,7 +246,7 @@ bool IntersectVisibleTriangleChunks(
   bool best_back = false;
   float best_t = ray.tmax;
   const bool prefer_front =
-      !g_cull_single_sided_back_faces.load(std::memory_order_relaxed);
+      !CullBackFaces();
   for (const TriangleSceneChunk &chunk : chunks) {
     if (!chunk.scene || chunk.first >= tris.size() || chunk.count == 0) continue;
     lrt_ray query = ray;
@@ -2076,6 +2084,7 @@ struct ShadeChildRequest {
   RayDiff rd;
   int depth = 0;
   bool indirect = false;
+  bool inside = false;  // in glass
   uint64_t path_seed = 0;
   bool want_hit = false;
   float hit_init = 0.0f;
@@ -2107,26 +2116,120 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
            const ByteVec* tri_geomprops_valid,
            const SubsurfaceBoundaries *subsurface_boundaries);
 
-// While a path-traced volume image is shaded, volumes also darken the light
-// samples of surfaces: a shadow ray is blocked with the probability that the
-// volume stops it. That is right on average for grey volumes; a coloured one
-// casts a grey shadow of the same mean.
-struct VolumeShadow {
+// The dome's texture as a light: a cell in proportion to its luminance and
+// solid angle, and a uniform point in it. Empty without a textured dome; then
+// only rays that miss everything find the dome.
+struct DomeSampler {
+  const IblCache *ibl = nullptr;
+  int w = 0, h = 0;
+  std::vector<float> cdf;  // w * h
+
+  explicit DomeSampler(const IblCache *cache) {
+    if (!cache || !cache->valid || !cache->textured) return;
+    const EnvImage &e = cache->env;
+    if (e.width <= 0 || e.height <= 0 || e.pixels.size() < size_t(e.width) * size_t(e.height)) return;
+    w = std::min(e.width, 1024);
+    h = std::min(e.height, 512);
+    std::vector<double> sum(size_t(w) * size_t(h), 0.0);
+    for (int y = 0; y < e.height; ++y) {
+      const int cy = int(int64_t(y) * h / e.height);
+      const double area = std::sin((y + 0.5) * 3.14159265358979 / e.height);
+      for (int x = 0; x < e.width; ++x) {
+        const Vec3 &c = e.pixels[size_t(y) * size_t(e.width) + size_t(x)];
+        const double l = 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
+        if (l > 0.0 && std::isfinite(l)) sum[size_t(cy) * size_t(w) + size_t(int64_t(x) * w / e.width)] += l * area;
+      }
+    }
+    double total = 0.0, at = 0.0;
+    for (double v : sum) total += v;
+    if (!(total > 0.0)) return;
+    // In steps of the random numbers, so that the density is exact.
+    cdf.resize(sum.size());
+    for (size_t i = 0; i < sum.size(); ++i) {
+      at += sum[i];
+      cdf[i] = i + 1 < sum.size() ? float(std::rint(at / total * 16777216.0) / 16777216.0) : 1.0f;
+    }
+    ibl = cache;
+  }
+  explicit operator bool() const { return ibl != nullptr; }
+  float CellPdf(size_t i, float v) const {  // per solid angle
+    constexpr float kPi = 3.14159265358979323846f;
+    const float sine = std::sin(v * kPi);
+    return sine > 0.0f ? (cdf[i] - (i ? cdf[i - 1] : 0.0f)) * float(w) * float(h) / (2.0f * kPi * kPi * sine) : 0.0f;
+  }
+  float Pdf(const Vec3 &dir) const {
+    constexpr float kPi = 3.14159265358979323846f;
+    const Vec3 d = Normalize(EnvDir(*ibl, dir));
+    const float u = 0.5f - std::atan2(d.x, d.z) / (2.0f * kPi), v = std::acos(std::clamp(d.y, -1.0f, 1.0f)) / kPi;
+    const int x = std::clamp(int(u * float(w)), 0, w - 1), y = std::clamp(int(v * float(h)), 0, h - 1);
+    return CellPdf(size_t(y) * size_t(w) + size_t(x), v);
+  }
+  bool Sample(LvRng *rng, Vec3 *dir, Vec3 *radiance, float *pdf) const {
+    constexpr float kPi = 3.14159265358979323846f;
+    const float u0 = lv_rnd(rng), u1 = lv_rnd(rng), u2 = lv_rnd(rng);
+    const size_t i = std::min(size_t(std::upper_bound(cdf.begin(), cdf.end(), u0) - cdf.begin()), cdf.size() - 1);
+    const float u = (float(i % size_t(w)) + u1) / float(w), v = (float(i / size_t(w)) + u2) / float(h);
+    *pdf = CellPdf(i, v);
+    if (!(*pdf > 0.0f)) return false;
+    const float phi = (0.5f - u) * 2.0f * kPi, sine = std::sin(v * kPi);
+    const Vec3 d{sine * std::sin(phi), std::cos(v * kPi), sine * std::cos(phi)};
+    *radiance = SampleEnv(ibl->env, d);
+    *dir = ibl->rotated ? Add(Add(Mul(ibl->rx, d.x), Mul(ibl->ry, d.y)), Mul(ibl->rz, d.z)) : d;
+    return true;
+  }
+};
+
+// A ray that goes on from a surface, or from the camera, through the volumes.
+struct VolumeRay {
+  Vec3 org, dir;
+  CameraFrame camera;
+  RayDiff rd;
+  int depth = 0;
+  bool indirect = false;
+  uint64_t seed = 0;
+  bool inside = false;  // in glass, where no volume reaches
+  float pdf = 0.0f;     // of dir, if flames and the dome were sampled at org too; else 0
+};
+
+// While an image with path-traced volumes is shaded, every ray that leaves a
+// surface goes through them: `radiance` returns what arrives along a ray and
+// how far it got. Null otherwise, and then nothing here has any effect.
+struct VolumeTrace {
   const TracedVolumes *volumes = nullptr;
-  LvRng *rng = nullptr;
+  const DomeSampler *dome = nullptr;
+  LvRng *rng = nullptr;  // light samples of surfaces and what they pass through
+  std::function<Vec3(const VolumeRay &, float *)> radiance;
+  float surface_t = 0.0f;  // distance to the surface that Shade shaded last, see-through or not
 };
-static thread_local VolumeShadow g_volume_shadow;
-struct VolumeShadowScope {
-  VolumeShadowScope(const TracedVolumes *v, LvRng *rng) { g_volume_shadow = {v, rng}; }
-  ~VolumeShadowScope() { g_volume_shadow = {}; }
+static thread_local VolumeTrace *g_volume_trace = nullptr;
+struct VolumeTraceScope {
+  explicit VolumeTraceScope(VolumeTrace *t) { g_volume_trace = t; }
+  ~VolumeTraceScope() { g_volume_trace = nullptr; }
 };
-static bool VolumeBlocks(const Vec3 &p, const Vec3 &l, float max_t) {
-  const VolumeShadow &v = g_volume_shadow;
-  if (!v.volumes) return false;
+// What the volumes let through on the way to a light.
+static Vec3 VolumeTint(const Vec3 &p, const Vec3 &l, float max_t) {
+  const VolumeTrace *v = g_volume_trace;
+  if (!v) return Vec3{1.0f, 1.0f, 1.0f};
   const float o[3] = {p.x, p.y, p.z}, d[3] = {l.x, l.y, l.z};
   float T[3];
-  lv_transmittance(&v.volumes->volumes.lv, v.volumes->lanes, o, d, max_t, T, v.rng);
-  return lv_rnd(v.rng) * 3.0f >= T[0] + T[1] + T[2];
+  lv_transmittance(&v->volumes->volumes.lv, v->volumes->lanes, o, d, max_t, T, v->rng);
+  return Vec3{T[0], T[1], T[2]};
+}
+// The same for the subsurface walk, which follows one colour channel: the
+// light is blocked with the probability that the volume stops it.
+static bool VolumeBlocks(const Vec3 &p, const Vec3 &l, float max_t) {
+  if (!g_volume_trace) return false;
+  const Vec3 T = VolumeTint(p, l, max_t);
+  return lv_rnd(g_volume_trace->rng) * 3.0f >= T.x + T.y + T.z;
+}
+static bool SampleFlame(const TracedVolumes &v, const Vec3 &p, LvRng *rng, Vec3 *wi, float *dist, Vec3 *e, float *pdf) {
+  const float o[3] = {p.x, p.y, p.z}, nm[3] = {0.0f, 0.0f, 0.0f};
+  const float u0 = lv_rnd(rng), u1 = lv_rnd(rng), u2 = lv_rnd(rng), u3 = lv_rnd(rng), u[4] = {u0, u1, u2, u3};
+  float w[3], c[3];
+  if (!lv_flame_sample(&v.volumes.lv, v.lanes, nm, o, u, w, dist, c, pdf)) return false;
+  *wi = Vec3{w[0], w[1], w[2]};
+  *e = Vec3{c[0], c[1], c[2]};
+  return true;
 }
 
 // Lobe-weight AOVs; out of line so ShadeLevel's frame does not carry an
@@ -2685,6 +2788,7 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
       return Vec3{id, id, id};
     }
   }
+  VolumeTrace *const volume = g_volume_trace;
   const Vec3 p = Add(ray_org, Mul(ray_dir, hit_t));
   // MaterialX-runtime material of this hit (~10 KB): on the heap, and only
   // when the runtime evaluates one, to keep ShadeLevel's frame small.
@@ -2844,8 +2948,11 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
     req->path_seed=Mix64(rng.state);
     req->want_hit=true;
     req->hit_init=next_camera.zfar;
+    req->inside=sample.transmission && sample.crossed && Dot(hit_geometric_normal, wi)<0.0f;
+    if (!sample.transmission && tri_openpbr->transmission>0.0f && !tri_openpbr->geometryThinWalled &&
+        Dot(hit_geometric_normal, wi)<0.0f) req->inside=true;  // reflected inside glass
     req->finish=[emission=tri.emission, throughput, medium,
-                 crossed=sample.transmission && sample.crossed,
+                 crossed=sample.transmission && sample.crossed && (!volume || req->inside),
                  zfar=next_camera.zfar](const Vec3 &child, float next_hit) {
       Vec3 incoming=child;
       if (crossed && next_hit<zfar) {
@@ -2936,8 +3043,7 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
     return (tlas ? OccludedTLAS(tlas, op, on, ol, omax)
                  : Occluded(scene, tris, op, on, ol, omax, direct,
                             opt.purpose_mask, triangle_chunks)) ||
-           OccludedGsplat(direct, op, on, ol, omax) ||
-           VolumeBlocks(op, ol, omax);
+           OccludedGsplat(direct, op, on, ol, omax);
   };
   float surface_share = 1.0f;
   Vec3 subsurface_light{};
@@ -2955,7 +3061,9 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
       const Vec3 entry = Add(p, Mul(ray_dir, correction));
       subsurface_light = WalkSubsurface(boundary->second.get(), *tri_openpbr,
           lights, ibl, entry, ray_dir, Mix64(path_seed ^ uint64_t(depth)),
-          opt.shadows, occluded);
+          opt.shadows, [&](const Vec3 &op, const Vec3 &on, const Vec3 &ol, float omax) {
+            return occluded(op, on, ol, omax) || VolumeBlocks(op, ol, omax);
+          });
       surface_share = 1.0f - tri_openpbr->subsurface;
       surface_only =
           std::make_unique<lightusd::tydra::LightRtOpenPBRParams>(*tri_openpbr);
@@ -3053,12 +3161,18 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
                            : tri.emission;
   const Vec3 ambient_diffuse =
       Mul(tri.base_color, opt.ambient * tri.occlusion);
+  // Among path-traced volumes a bounce ray brings all the light that is not
+  // sampled, the dome's included: the prefiltered dome below knows no volumes.
+  const bool volume_bounce =
+      volume && opt.material_shading == Options::MaterialShading::LightRtBsdf &&
+      !(opt.reference_camera_light_add && tri.is_preview_surface) && !opt.usdrecord_look &&
+      static_cast<unsigned>(depth + 1) < std::max(1u, std::min(opt.path_trace_max_depth, 64u));
   Vec3 c = Add(ambient_diffuse, emitted);
   c_diffuse = Add(c_diffuse, ambient_diffuse);
   // Storm: an untextured DomeLight lights only the fallback material.
   const bool storm_skip_dome = opt.usdrecord_look && tri.is_preview_surface &&
                                !(ibl && ibl->valid && ibl->textured);
-  if (ibl && ibl->valid && !storm_skip_dome) {
+  if (ibl && ibl->valid && !storm_skip_dome && !volume_bounce) {
     // The block below reads the same OpenPBRParams up to four times; build it
     // once, in the per-thread scratch (no shading recursion inside the block).
     auto ibl_params = [&]() -> const OpenPBRParams & {
@@ -3267,7 +3381,7 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
       float cc_spec = 0.04f * cc_a + cc_b;
       c = Add(c, Mul(cc_env, cc_spec * tri.clearcoat));
     }
-  } else if (lights.has_dome && !storm_skip_dome) {
+  } else if (lights.has_dome && !storm_skip_dome && !volume_bounce) {
     const Vec3 dome_diffuse = Mul(Mul(tri.base_color, lights.env_color), 0.25f);
     c_diffuse = Add(c_diffuse, dome_diffuse);
     c = Add(c, dome_diffuse);
@@ -3324,19 +3438,22 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
     return pdf;
   };
 
+  const Vec3 facing = Dot(hit_geometric_normal, ray_dir) > 0.0f ? Mul(hit_geometric_normal, -1.0f)
+                                                                : hit_geometric_normal;
   auto sample_bsdf_bounce = [&]() -> Vec3 {
     const unsigned max_depth =
         std::max(1u, std::min(opt.path_trace_max_depth, 64u));
     // Storm (-usdrecordLook) rasterizes: no surface sees another surface.
     if (!bsdf_mode || reference_preview || opt.usdrecord_look ||
-        depth >= 2 || static_cast<unsigned>(depth + 1) >= max_depth ||
-        tri.opacity < 0.999f) {
+        (depth >= 2 && !volume_bounce) || static_cast<unsigned>(depth + 1) >= max_depth ||
+        (tri.opacity < 0.999f && !volume_bounce)) {
       return Vec3{0.0f, 0.0f, 0.0f};
     }
     pcg32 rng = MakeBsdfRng(ray_org, ray_dir, depth);
     BsdfSample sample{};
     VolumeMedium bounce_medium{};
-    if (!SampleBsdfForMaterial(tri, n, tri_openpbr, view, &rng, &sample,
+    // tri.n tells glass entered from glass left.
+    if (!SampleBsdfForMaterial(tri, volume_bounce ? tri.n : n, tri_openpbr, view, &rng, &sample,
                                &bounce_medium) ||
         sample.pdf <= 0.0f || !v3_is_finite(sample.throughput)) {
       return Vec3{0.0f, 0.0f, 0.0f};
@@ -3355,18 +3472,37 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
     RayDiff bounce_rd;
     bounce_rd.valid = false;
     float bounce_hit_t = bounce_camera.zfar;
-    Vec3 bounce = Shade(scene, direct, tris, mats, lights, ibl, bounce_camera,
+    Vec3 bounce;
+    bool inside = true;
+    if (volume_bounce) {
+      VolumeRay next;
+      next.org = bounce_org;
+      next.dir = wi;
+      next.camera = bounce_camera;
+      next.depth = depth + 1;
+      next.indirect = true;
+      next.seed = Mix64(path_seed + 1u);
+      // Behind a surface that transmits, unless it is thin.
+      inside = tri_openpbr && tri_openpbr->transmission > 0.0f && !tri_openpbr->geometryThinWalled &&
+               Dot(hit_geometric_normal, wi) < 0.0f;
+      next.inside = inside;
+      if (!inside && !sample.specular && !sample.transmission && Dot(n, wi) > 0.0f && Dot(facing, wi) > 0.0f)
+        next.pdf = sample.pdf;
+      bounce = volume->radiance(next, &bounce_hit_t);
+    } else {
+      bounce = Shade(scene, direct, tris, mats, lights, ibl, bounce_camera,
                         opt, bounce_org, wi, textures, tri_uvs, tri_uvs1, tlas,
                         blas, instances, bounce_rd, depth + 1, tri_colors,
                         tri_normals, openpbr_mats, /*indirect=*/true,
                         triangle_chunks, &bounce_hit_t, diagnostic_exhausted,
                         path_seed, materialx_error, geomprop_requests,
                         tri_geomprops, tri_geomprops_valid, subsurface_boundaries);
+    }
     // OpenPBR transmission_depth defines a homogeneous interior medium. Apply
     // Beer-Lambert extinction over the actual continuation-ray distance instead
     // of tinting only at the interface; this makes thick glass absorb more than
     // thin glass and keeps transmission_color physically meaningful.
-    if (sample.transmission && sample.crossed &&
+    if (sample.transmission && sample.crossed && inside &&
         bounce_hit_t < bounce_camera.zfar) {
       const VolumeMedium &medium = bounce_medium;
       bounce.x *= std::exp(-medium.sigma_t.x * bounce_hit_t);
@@ -3391,12 +3527,50 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
           occluded(p, n, wi, std::max(0.0f, hit_dist - 1.0e-3f))) {
         continue;
       }
+      if (opt.shadows && light.shadow_enable) L = Mul(L, VolumeTint(p, wi, hit_dist));
       const float w = sample.specular ? 1.0f : PowerHeuristic(sample.pdf, pdf_l);
       out = Add(out, Vec3{throughput.x * L.x * w, throughput.y * L.y * w,
                           throughput.z * L.z * w});
     }
+    // What see-through surfaces blend is their diffuse part.
+    if (volume_bounce && tri.opacity < 0.999f && !sample.specular && !sample.transmission) {
+      float pdf = 0.0f;
+      v3 fd, fs;
+      EvalBsdfLobesForMaterial(tri, n, tri_openpbr, view, wi, &fd, &fs, &pdf);
+      const auto share = [](float d, float s) { return d > 0.0f ? d / (d + std::max(s, 0.0f)) : 0.0f; };
+      c_diffuse = Add(c_diffuse, Vec3{out.x * share(fd.x, fs.x), out.y * share(fd.y, fs.y),
+                                      out.z * share(fd.z, fs.z)});
+    }
     return out;
   };
+  // Flames, and the dome if a bounce ray looks for it, seen from the surface.
+  auto volume_lights = [&]() {
+    if (!volume) return;
+    const auto add = [&](const Vec3 &wi, float max_t, const Vec3 &radiance, float pdf) {
+      const float ndotl = Dot(n, wi);
+      if (!(ndotl > 0.0f) || !(Dot(facing, wi) > 0.0f) || occluded(p, n, wi, max_t)) return;
+      const Vec3 e = Mul(radiance, VolumeTint(p, wi, max_t));
+      if (!bsdf_mode) {
+        Vec3 diffuse;
+        c = Add(c, EvalMaterialDirect(tri, n, view, wi, Mul(e, 1.0f / pdf), opt, tri_openpbr, &diffuse));
+        c_diffuse = Add(c_diffuse, diffuse);
+        return;
+      }
+      float pdf_b = 0.0f;
+      v3 fd, fs;
+      EvalBsdfLobesForMaterial(tri, n, tri_openpbr, view, wi, &fd, &fs, &pdf_b);
+      const Vec3 diffuse = FromMtlxV3(fd), f = Add(diffuse, FromMtlxV3(fs));
+      if (!FiniteColor(f)) return;
+      const float k = (volume_bounce ? PowerHeuristic(pdf, pdf_b) : 1.0f) * ndotl / pdf;
+      c_diffuse = Add(c_diffuse, Mul(Mul(diffuse, e), k));
+      c = Add(c, Mul(Mul(f, e), k));
+    };
+    Vec3 wi, e;
+    float dist = 0.0f, pdf = 0.0f;
+    if (SampleFlame(*volume->volumes, p, volume->rng, &wi, &dist, &e, &pdf)) add(wi, dist, e, pdf);
+    if (volume_bounce && *volume->dome && volume->dome->Sample(volume->rng, &wi, &e, &pdf)) add(wi, 1.0e30f, e, pdf);
+  };
+  volume_lights();
   if (lights.finite.empty() && lights.mesh.empty() && !lights.has_dome &&
       (!ibl || !ibl->valid)) {
     Vec3 l = Normalize(Sub(camera.origin, p));
@@ -3405,8 +3579,9 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
          !occluded(p, n, l,
                    std::max(0.0f, Length(Sub(camera.origin, p)) - 1.0e-3f)))) {
       Vec3 direct_diffuse;
-      c = Add(c, EvalMaterialDirect(tri, n, view, l, Vec3{1.0f, 1.0f, 1.0f},
-                                    opt, tri_openpbr, &direct_diffuse));
+      const Vec3 tint = opt.shadows ? VolumeTint(p, l, Length(Sub(camera.origin, p)))
+                                    : Vec3{1.0f, 1.0f, 1.0f};
+      c = Add(c, EvalMaterialDirect(tri, n, view, l, tint, opt, tri_openpbr, &direct_diffuse));
       c_diffuse = Add(c_diffuse, direct_diffuse);
     }
     c = Add(c, sample_bsdf_bounce());
@@ -3426,7 +3601,7 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
   // pdf_l ~ pdf_b). Light sampling is the sole estimator there, weight 1.
   const bool bsdf_partner_runs =
       opt.material_shading == Options::MaterialShading::LightRtBsdf &&
-      depth < 2 && tri.opacity >= 0.999f;
+      (volume_bounce || (depth < 2 && tri.opacity >= 0.999f));
   auto nee_light = [&](const PreviewLight &light, pcg32 *rng) {
     LightSample ls;
     const float u1 = pcg32_f(rng);
@@ -3441,6 +3616,7 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
         occluded(p, n, ls.wi, std::max(0.0f, ls.dist - 1.0e-3f))) {
       return;
     }
+    if (opt.shadows && light.shadow_enable) ls.radiance = Mul(ls.radiance, VolumeTint(p, ls.wi, ls.dist));
     float pdf_b = 0.0f;
     v3 fd, fs;
     EvalBsdfLobesForMaterial(tri, n, tri_openpbr, view, ls.wi, &fd, &fs, &pdf_b);
@@ -3498,6 +3674,7 @@ static Vec3 ShadeLevel(lrt_tri_scene *scene, const DirectScene *direct,
     if (opt.shadows && light.shadow_enable && occluded(p, n, l, max_t)) {
       return;
     }
+    if (opt.shadows && light.shadow_enable) radiance = Mul(radiance, VolumeTint(p, l, max_t));
     Vec3 direct_diffuse;
     c = Add(c, EvalMaterialDirect(tri, n, view, l, radiance, opt,
                                   tri_openpbr, &direct_diffuse));
@@ -3585,6 +3762,26 @@ static Vec3 Shade(lrt_tri_scene *scene, const DirectScene *direct,
                        diagnostic_exhausted, cur_seed, materialx_error,
                        geomprop_requests, tri_geomprops, tri_geomprops_valid,
                        subsurface_boundaries, &req);
+    if (VolumeTrace *volume = g_volume_trace; volume && opt.aov == CaptureAov::Color) {
+      // What lies behind is seen through the volumes, too.
+      const float at = cur_hit ? *cur_hit : 0.0f;
+      if (req.pending) {
+        VolumeRay next;
+        next.org = req.org;
+        next.dir = req.dir;
+        next.camera = req.camera;
+        next.rd = req.rd;
+        next.depth = req.depth;
+        next.indirect = req.indirect;
+        next.seed = req.path_seed;
+        next.inside = req.inside;
+        float child_hit = req.hit_init;
+        const Vec3 child = volume->radiance(next, &child_hit);
+        color = req.finish(child, child_hit);
+      }
+      volume->surface_t = at;
+      break;
+    }
     if (!req.pending) break;
     chain.push_back(std::make_unique<Continuation>());
     Continuation &k = *chain.back();
@@ -4465,65 +4662,76 @@ bool SampleVolumeLight(const LightCache &lights, const Vec3 &p, LvRng *rng, Vec3
   return true;
 }
 
-// One path from the camera through the volumes (light_volume.h). `surface`
-// shades what a ray hits, direct and indirect light included, and returns its
-// distance or a miss; `blocked` is the opaque visibility of a stretch. Phase
-// sampling finds the environment, light sampling everything else.
-Vec3 VolumePath(const TracedVolumes &traced, Vec3 org, Vec3 dir, LvRng *rng, const LightCache &lights,
-                bool shadows, const std::function<bool(const Vec3 &, const Vec3 &, float)> &blocked,
-                const std::function<Vec3(const Vec3 &, const Vec3 &, bool, float *)> &surface,
-                float *first_t) {
+// What arrives along a ray through the volumes (light_volume.h). `surface`
+// shades what the ray hits, whose own rays come back here, or returns the
+// dome; `blocked` is the opaque visibility of a stretch. *first_t: the
+// distance to the first event.
+Vec3 VolumePath(const VolumeTrace &trace, VolumeRay ray, LvRng *rng, const LightCache &lights, bool shadows,
+                const std::function<bool(const Vec3 &, const Vec3 &, float)> &blocked,
+                const std::function<Vec3(const VolumeRay &, float *, float *)> &surface, float *first_t) {
+  float hit = 1.0e30f;
+  if (ray.inside) return surface(ray, &hit, first_t);
+  const TracedVolumes &traced = *trace.volumes;
   const LvScene &s = traced.volumes.lv;
   const float nm[3] = {0.0f, 0.0f, 0.0f};
   float T[3] = {1.0f, 1.0f, 1.0f}, rad[3] = {0.0f, 0.0f, 0.0f};
+  const auto add_light = [&](const Vec3 &e, float w) {
+    rad[0] += T[0] * w * e.x;
+    rad[1] += T[1] * w * e.y;
+    rad[2] += T[2] * w * e.z;
+  };
   for (int event = 0; ; ++event) {
-    const float o[3] = {org.x, org.y, org.z}, d[3] = {dir.x, dir.y, dir.z};
+    const float o[3] = {ray.org.x, ray.org.y, ray.org.z}, d[3] = {ray.dir.x, ray.dir.y, ray.dir.z};
+    const float pf = s.nflame && ray.pdf > 0.0f ? 1.0f / ray.pdf : 0.0f;
     const LvRng before = *rng;
     const float T0[3] = {T[0], T[1], T[2]};
     float add[3] = {0.0f, 0.0f, 0.0f}, t = 0.0f;
     int k = 0;
     // First as if nothing were in the way. Only if that is not what happens
     // is the surface needed; the same random numbers then lead up to it.
-    int e = lv_track(&s, traced.lanes, nm, o, d, 1.0e30f, T, add, rng, &t, &k);
-    if (e != LV_SCATTER || blocked(org, dir, t)) {
-      float hit = 1.0e30f;
-      const Vec3 c = surface(org, dir, event > 0, &hit);
-      if (event == 0) *first_t = hit;
+    int e = lv_track(&s, traced.lanes, nm, o, d, 1.0e30f, pf, T, add, rng, &t, &k);
+    if (e != LV_SCATTER || blocked(ray.org, ray.dir, t)) {
+      float seen = 1.0e30f;
+      hit = 1.0e30f;
+      const Vec3 c = surface(ray, &hit, &seen);
+      if (event == 0) *first_t = seen;
       *rng = before;
       for (int j = 0; j < 3; ++j) { T[j] = T0[j]; add[j] = 0.0f; }
-      e = lv_track(&s, traced.lanes, nm, o, d, hit, T, add, rng, &t, &k);
-      if (e == LV_PASS) {
-        rad[0] += T[0] * c.x;
-        rad[1] += T[1] * c.y;
-        rad[2] += T[2] * c.z;
-      }
+      e = lv_track(&s, traced.lanes, nm, o, d, hit, pf, T, add, rng, &t, &k);
+      if (e == LV_PASS) add_light(c, 1.0f);
     }
     for (int j = 0; j < 3; ++j) rad[j] += add[j];
     if (e != LV_SCATTER || event >= traced.max_events) break;
     if (event == 0) *first_t = t;
-    org = Add(org, Mul(dir, t));
+    ray.org = Add(ray.org, Mul(ray.dir, t));
+    ray.camera.znear = 0.0f;
+    const auto through = [&](const Vec3 &wi, float max_t) {
+      float tr[3];
+      const float p[3] = {ray.org.x, ray.org.y, ray.org.z}, w[3] = {wi.x, wi.y, wi.z};
+      lv_transmittance(&s, traced.lanes, p, w, max_t, tr, rng);
+      return Vec3{tr[0], tr[1], tr[2]};
+    };
     Vec3 wi, light;
-    float max_t = 0.0f;
+    float max_t = 0.0f, pdf = 0.0f;
     bool casts = true;
-    if (SampleVolumeLight(lights, org, rng, &wi, &light, &max_t, &casts)) {
-      const float phase = lv_phase(&s.v[k], Dot(dir, wi));
-      float through[3] = {1.0f, 1.0f, 1.0f};
-      bool lit = true;
-      if (shadows && casts) {
-        lit = !blocked(org, wi, max_t);
-        const float p[3] = {org.x, org.y, org.z}, w[3] = {wi.x, wi.y, wi.z};
-        if (lit) lv_transmittance(&s, traced.lanes, p, w, max_t, through, rng);
-      }
-      if (lit) {
-        rad[0] += T[0] * phase * through[0] * light.x;
-        rad[1] += T[1] * phase * through[1] * light.y;
-        rad[2] += T[2] * phase * through[2] * light.z;
-      }
+    if (SampleVolumeLight(lights, ray.org, rng, &wi, &light, &max_t, &casts)) {
+      const float phase = lv_phase(&s.v[k], Dot(ray.dir, wi));
+      if (!shadows || !casts) add_light(light, phase);
+      else if (!blocked(ray.org, wi, max_t)) add_light(Mul(light, through(wi, max_t)), phase);
+    }
+    if (SampleFlame(traced, ray.org, rng, &wi, &max_t, &light, &pdf) && !blocked(ray.org, wi, max_t)) {
+      const float phase = lv_phase(&s.v[k], Dot(ray.dir, wi));
+      add_light(Mul(light, through(wi, max_t)), phase * PowerHeuristic(pdf, phase) / pdf);
+    }
+    if (*trace.dome && trace.dome->Sample(rng, &wi, &light, &pdf) && !blocked(ray.org, wi, 1.0e30f)) {
+      const float phase = lv_phase(&s.v[k], Dot(ray.dir, wi));
+      add_light(Mul(light, through(wi, 1.0e30f)), phase * PowerHeuristic(pdf, phase) / pdf);
     }
     const float u0 = lv_rnd(rng), u1 = lv_rnd(rng), u2 = lv_rnd(rng);
     float w[3];
-    lv_phase_sample(&s.v[k], d, u0, u1, u2, w);
-    dir = Normalize(Vec3{w[0], w[1], w[2]});
+    ray.pdf = lv_phase_sample(&s.v[k], d, u0, u1, u2, w);
+    ray.dir = Normalize(Vec3{w[0], w[1], w[2]});
+    ray.indirect = true;
     const float m = lv_max3(T);
     if (m < 0.5f) {  // roulette; white media keep their paths
       if (!(lv_rnd(rng) < 2.0f * m)) break;
@@ -4712,6 +4920,7 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
       if (boundary) subsurface_boundaries.meshes.emplace(key, std::move(boundary));
     }
   }
+  const DomeSampler dome_sampler(opt.traced_volumes ? ibl : nullptr);
   std::atomic<bool> diagnostic_exhausted{false};
   std::atomic<bool> materialx_error{false};
   std::atomic<bool> volume_material_error{false};
@@ -4840,17 +5049,19 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
             return Vec3{0, 0, 0};
           }
           float primary_hit_t = ray_camera.zfar;
-          const auto shade = [&](const Vec3 &from, const Vec3 &along, bool indirect, float *t) {
-            return Shade(scene, direct, tris, mats, lights, ibl, ray_camera, opt,
+          const uint64_t sample_seed = (opt.path_trace && opt.mtlx_runtime) || opt.cpu_subsurface_random_walk ?
+              Mix64(uint64_t(opt.path_trace_seed) ^
+                    Mix64(uint64_t(y)*uint64_t(img.width)+uint64_t(x)) ^
+                    Mix64(uint64_t(s)+0x9e3779b97f4a7c15ULL)) : 0;
+          const auto shade = [&](const Vec3 &from, const Vec3 &along, const CameraFrame &from_camera,
+                                 const RayDiff &diff, int depth, bool indirect, uint64_t seed, float *t) {
+            return Shade(scene, direct, tris, mats, lights, ibl, from_camera, opt,
                             from, along, textures, tri_uvs, tri_uvs1, tlas, blas,
-                            instances, rd, 0, tri_colors, tri_normals,
+                            instances, diff, depth, tri_colors, tri_normals,
                             openpbr_mats,
                             indirect, triangle_chunks, t,
                             opt.diagnostic_emission ? &diagnostic_exhausted : nullptr,
-                            (opt.path_trace && opt.mtlx_runtime) || opt.cpu_subsurface_random_walk ?
-                                Mix64(uint64_t(opt.path_trace_seed) ^
-                                      Mix64(uint64_t(y)*uint64_t(img.width)+uint64_t(x)) ^
-                                      Mix64(uint64_t(s)+0x9e3779b97f4a7c15ULL)) : 0,
+                            seed,
                             opt.mtlx_runtime ? &materialx_error : nullptr,
                             geomprop_requests, tri_geomprops,
                             tri_geomprops_valid,
@@ -4858,34 +5069,62 @@ lightusd::Image RenderImage(lrt_tri_scene *scene, const DirectScene *direct,
           };
           Vec3 surf;
           if (opt.traced_volumes) {
-            LvRng rng, shadow_rng;
+            LvRng rng, light_rng;
             lv_seed(&rng, uint32_t(y) * uint32_t(img.width) + uint32_t(x),
                     uint32_t(s) ^ (opt.path_trace_seed << 16));
-            lv_seed(&shadow_rng, uint32_t(y) * uint32_t(img.width) + uint32_t(x),
+            lv_seed(&light_rng, uint32_t(y) * uint32_t(img.width) + uint32_t(x),
                     ~(uint32_t(s) ^ (opt.path_trace_seed << 16)));
-            const VolumeShadowScope scope(opt.traced_volumes.get(), &shadow_rng);
-            surf = VolumePath(
-                *opt.traced_volumes, org, Normalize(dir), &rng, lights, opt.shadows,
-                [&](const Vec3 &from, const Vec3 &along, float t) {
-                  return (tlas ? OccludedTLAS(tlas, from, along, along, t)
-                               : Occluded(scene, tris, from, along, along, t, direct,
-                                          opt.purpose_mask, triangle_chunks)) ||
-                         OccludedGsplat(direct, from, along, along, t);
-                },
-                [&](const Vec3 &from, const Vec3 &along, bool indirect, float *t) {
-                  *t = ray_camera.zfar;
-                  Vec3 c = shade(from, along, indirect, t);
-                  if (*t < ray_camera.zfar) return c;
-                  *t = 1.0e30f;
-                  if (indirect && ibl && ibl->valid)
-                    c = Add(opt.bg, SampleEnv(ibl->env, EnvDir(*ibl, along)));
-                  else if (indirect && lights.has_dome)
-                    c = Add(opt.bg, lights.env_color);
-                  return c;
-                },
-                &primary_hit_t);
+            VolumeTrace trace;
+            const auto path = [&](const VolumeRay &ray, LvRng *numbers, float *first) {
+              return VolumePath(
+                  trace, ray, numbers, lights, opt.shadows,
+                  [&](const Vec3 &from, const Vec3 &along, float t) {
+                    return (tlas ? OccludedTLAS(tlas, from, along, along, t)
+                                 : Occluded(scene, tris, from, along, along, t, direct,
+                                            opt.purpose_mask, triangle_chunks)) ||
+                           OccludedGsplat(direct, from, along, along, t);
+                  },
+                  [&](const VolumeRay &r, float *at, float *seen) {
+                    *seen = r.camera.zfar;
+                    const bool both_sides = t_see_back_faces;
+                    t_see_back_faces = r.indirect;
+                    Vec3 c = shade(r.org, r.dir, r.camera, r.rd, r.depth, r.indirect, r.seed, seen);
+                    t_see_back_faces = both_sides;
+                    *at = data_aov ? *seen : trace.surface_t;
+                    if (*at < r.camera.zfar) return c;
+                    *at = *seen = 1.0e30f;
+                    if (r.indirect && ibl && ibl->valid) {
+                      const float w = r.pdf > 0.0f && dome_sampler
+                                          ? PowerHeuristic(r.pdf, dome_sampler.Pdf(r.dir)) : 1.0f;
+                      c = Add(opt.bg, Mul(SampleEnv(ibl->env, EnvDir(*ibl, r.dir)), w));
+                    } else if (r.indirect && lights.has_dome) {
+                      c = Add(opt.bg, lights.env_color);
+                    }
+                    return c;
+                  },
+                  first);
+            };
+            trace.volumes = opt.traced_volumes.get();
+            trace.dome = &dome_sampler;
+            trace.rng = &light_rng;
+            // A ray from a surface draws its own numbers: those of the path
+            // that led there are used a second time, up to that surface.
+            trace.radiance = [&](const VolumeRay &ray, float *first) {
+              const uint32_t a = lv_u32(&light_rng), b = lv_u32(&light_rng);
+              LvRng numbers;
+              lv_seed(&numbers, a, b);
+              return path(ray, &numbers, first);
+            };
+            const VolumeTraceScope scope(&trace);
+            VolumeRay ray;
+            ray.org = org;
+            ray.dir = Normalize(dir);
+            ray.camera = ray_camera;
+            ray.rd = rd;
+            ray.seed = sample_seed;
+            surf = path(ray, &rng, &primary_hit_t);
           } else {
-            surf = shade(org, dir, false, &primary_hit_t);
+            surf = shade(org, dir, ray_camera, rd, 0, false, sample_seed, &primary_hit_t);
           }
           if (!data_aov && backplates) {
             for (const BackPlateImage &backplate : *backplates) {
