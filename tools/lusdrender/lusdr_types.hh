@@ -614,15 +614,25 @@ struct EnvImage {
   int height{0};
   std::vector<Vec3> pixels;
   // The same pixels as stored in a half-float file: RGB and the scale already
-  // applied to `pixels`. DropFloatPixels leaves only these (6 bytes per pixel,
-  // not 12), and Pixel() returns the same values from either.
+  // applied to `pixels`. DropFloatPixels leaves only these, packed: per 8x8 tile
+  // and channel, the smallest value and each pixel's offset from it in as many
+  // bits as the tile needs. Lossless; Pixel() returns the same values either way.
   std::vector<uint16_t> half;
   Vec3 half_scale{1.0f, 1.0f, 1.0f};
-  size_t PixelCount() const { return pixels.empty() ? half.size() / 3 : pixels.size(); }
-  Vec3 Pixel(size_t i) const;
-  void DropFloatPixels() {
-    if (!half.empty() && half.size() == pixels.size() * 3) std::vector<Vec3>().swap(pixels);
+  struct HalfTile {
+    uint32_t first;  // in packed_bits
+    uint16_t low[3];
+    uint8_t bits[3];
+  };
+  std::vector<HalfTile> packed_tiles;
+  std::vector<uint64_t> packed_bits;
+  size_t PixelCount() const {
+    return packed_tiles.empty() ? pixels.size() : size_t(width) * size_t(height);
   }
+  Vec3 Pixel(size_t i) const;
+  void DropFloatPixels();
+  // Fill the packed form from width * height half-float pixels.
+  void PackHalf(const uint8_t *data, size_t channels);
   // Storm-matched dome maps (-usdrecordLook): bilinear lookups, and on the
   // first prefiltered level the GL lod scale (lod = roughness * levels).
   bool bilinear{false};
@@ -1325,7 +1335,7 @@ struct Blas {
   // Both are freed after the BVH build (positions live in the de-indexed leaf).
   FloatVec uverts;
   IdxVec indices;
-  TriStoreVec tris;   // local p0/p1/p2/n/purpose + mat_id (into mat_table)
+  TriStoreRuns tris;   // local p0/p1/p2/n/purpose + mat_id (into mat_table)
   std::vector<TriMat> mat_table;  // one entry per source mesh-job
   std::vector<lightusd::tydra::LightRtOpenPBRParams> openpbr_table;
   FloatVec tri_uvs;   // 6 floats/tri (parallel to tris) or empty
@@ -1563,7 +1573,11 @@ struct MeshJobCore {
   std::shared_ptr<ResolvedMat> back_material;
 };
 
+struct ConvertedMaterial;  // lusdr_core.cc
+
 struct TextureCache {
+  // Materials converted ahead of time, by path; each is taken by its first use.
+  std::unordered_map<std::string, std::shared_ptr<ConvertedMaterial>> converted;
   std::vector<Texture> *textures{nullptr};
   std::unordered_map<std::string, int32_t> by_key;
   std::string base_dir;  // directory of the input file, for relative paths

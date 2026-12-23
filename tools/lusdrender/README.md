@@ -703,8 +703,10 @@ assembled `island.usda` (all 20 elements + XGen + curves + DomeLight) renders
 directly from raw USD: **5.69 B effective triangles** (22.8 M instances, 56.6 M
 unique) in **1 m 33 s / 25.9 GB** (`-maxMem`). See the doc's analysis and
 follow-ups. That run predates cubic curve refinement: with 8 segments for each
-span (154.8 M segments) the scene peaks at **11.6 GB**, or **15.3 GB** with
-`-memProfile balanced`, in about 9 minutes on 16 cores.
+span (154.8 M segments) the scene peaks at **9.3 GB**, or **13.0 GB** with
+`-memProfile balanced`, in about 2.5 minutes on a shared 16-core machine. A
+single-frame run frees the scene data of meshes, curves and materials once the
+geometry is built; `-frames`, MCP and streaming sessions keep it.
 
 Flat and instanced Vulkan ray-query capture also accept `--aov depth`,
 `--aov geometricNormal`, and `--aov shadingNormal` with one sample per pixel

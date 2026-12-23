@@ -206,7 +206,14 @@ add_library(lusdrender_obj OBJECT
 )
 
 add_executable(lusdrender lusdrender_main.cc)
-target_link_libraries(lusdrender lusdrender_obj)
+# The allocator of the core CLI tools (src/CMakeLists.txt). glibc spends much of
+# a parallel geometry load growing and trimming per-thread heaps under the
+# process-wide memory lock.
+if(SANITIZE_ADDRESS OR SANITIZE_MEMORY OR SANITIZE_THREAD OR SANITIZE_UNDEFINED)
+  target_link_libraries(lusdrender lusdrender_obj)
+else()
+  target_link_libraries(lusdrender ${LIGHTUSD_ALLOCATOR_LIB} lusdrender_obj)
+endif()
 # Host executables (lusdr_host.hh) include the host header and core headers.
 target_include_directories(lusdrender_obj INTERFACE
   ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/src)
@@ -642,6 +649,11 @@ if(LIGHTUSD_BUILD_TESTS)
   # Host API: an asset translator renders exactly like the equivalent USD.
   add_executable(lusdrender-host-translator tests/host_translator_main.cc)
   target_link_libraries(lusdrender-host-translator lusdrender_obj)
+
+  add_executable(lusdrender-storage tests/storage_test.cc)
+  target_link_libraries(lusdrender-storage lusdrender_obj)
+  add_test(NAME tool-lusdrender-storage COMMAND $<TARGET_FILE:lusdrender-storage>)
+  set_tests_properties(tool-lusdrender-storage PROPERTIES LABELS "lusdrender;cpu")
 
   add_executable(lusdrender-texture-addressing check_texture_addressing.cc)
   target_compile_features(lusdrender-texture-addressing PRIVATE cxx_std_17)

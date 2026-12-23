@@ -6,6 +6,7 @@
 #include <iostream>
 #include <cassert>
 #include <cmath>
+#include <map>
 #if defined(LIGHTUSD_ENABLE_THREAD)
 #include <thread>
 #include <vector>
@@ -751,8 +752,85 @@ void test_authored_property_order_survives_lookup_sort_and_clone() {
   assert((attributes.authored_property_names() == std::vector<std::string>{"z", "a"}));
 }
 
+// The path index stores prim numbers only and compares against the prims' own
+// paths: check it against a plain map through removals, renames and re-adds.
+void test_path_index_follows_edits() {
+  Layer layer;
+  LayerBuilder builder(layer);
+  std::map<std::string, std::string> expected;  // path -> type
+  for (int i = 0; i < 40; ++i) {
+    const std::string parent = "P" + std::to_string(i);
+    builder.begin_prim(parent, "Xform");
+    expected["/" + parent] = "Xform";
+    for (int j = 0; j < 25; ++j) {
+      const std::string child = "C" + std::to_string(j);
+      builder.begin_prim(child, j % 2 ? "Mesh" : "Scope");
+      builder.end_prim();
+      expected["/" + parent + "/" + child] = j % 2 ? "Mesh" : "Scope";
+    }
+    builder.end_prim();
+  }
+  builder.finalize();
+  auto check = [&]() {
+    for (const auto& e : expected) {
+      const PrimSpec* prim = layer.prim_at_path(e.first);
+      assert(prim && prim->path().str() == e.first);
+      assert(prim->type_name() == e.second);
+    }
+    assert(!layer.prim_at_path("/P0/none") && !layer.prim_at_path(""));
+  };
+  check();
+  for (int i = 0; i < 40; i += 3) {
+    const std::string gone = "/P" + std::to_string(i) + "/C4";
+    assert(layer.remove_prim_at_path(gone));
+    expected.erase(gone);
+    assert(!layer.prim_at_path(gone));
+    const std::string from = "/P" + std::to_string(i);
+    assert(layer.rename_prim_at_path(from + "/C5", "C4"));  // reuse the path
+    expected.erase(from + "/C5");
+    expected[from + "/C4"] = "Mesh";
+    assert(!layer.prim_at_path(from + "/C5"));
+    assert(layer.rename_prim_at_path(from, "Q" + std::to_string(i)));
+    std::map<std::string, std::string> moved;
+    for (auto it = expected.lower_bound(from); it != expected.end();) {
+      if (it->first == from || it->first.compare(0, from.size() + 1, from + "/") == 0) {
+        moved["/Q" + std::to_string(i) + it->first.substr(from.size())] = it->second;
+        it = expected.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    expected.insert(moved.begin(), moved.end());
+    assert(!layer.prim_at_path(from));
+  }
+  check();
+  Layer other(std::move(layer));
+  assert(other.prim_at_path("/Q0/C4") && !other.prim_at_path("/P0"));
+}
+
+void test_cold_maps_allocate_on_write_and_copy() {
+  PrimSpec prim("P");
+  assert(!prim.has_connections());
+  prim.add_property("inputs:a", Value(int32_t(1)));
+  prim.set_relationship_targets("rel", {Path("/T")});
+  assert(!prim.has_connections());  // cold data exists, its other maps do not
+  prim.set_connection_targets("inputs:a", {Path("/S.outputs:x")});
+  prim.finalize_properties();
+  assert(prim.has_connections());
+  PrimSpec copy = prim.Clone();
+  copy.set_connection_targets("inputs:b", {Path("/S.outputs:y")});
+  assert(copy.connection("inputs:a") && copy.connection("inputs:b"));
+  assert(!prim.connection("inputs:b"));
+  prim.release_properties();
+  assert(!prim.has_connections() && !prim.property_value("inputs:a"));
+  assert(!prim.relationship("rel") && copy.relationship("rel"));
+}
+
 int main() {
   std::cout << "=== Layer/PrimSpec Tests ===" << std::endl;
+
+  test_path_index_follows_edits();
+  test_cold_maps_allocate_on_write_and_copy();
 
   test_authored_property_order_survives_lookup_sort_and_clone();
   test_prop_name_table();

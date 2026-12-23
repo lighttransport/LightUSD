@@ -1443,12 +1443,14 @@ static uint32_t tri_build_node(tri_build_ctx *c, uint32_t first, uint32_t num,
         }
 
 #if LRT_TRI_HAS_THREADS
-        if (c->par_threads > 1 && num >= TRI_PAR_NODE_MIN) {
+        /* One set per build: an application can build scenes concurrently. */
+        tri_bin(*chunk_bins)[3][TRI_NUM_BINS] = NULL;
+        if (c->par_threads > 1 && num >= TRI_PAR_NODE_MIN)
+            chunk_bins = (tri_bin(*)[3][TRI_NUM_BINS])malloc(
+                TRI_PAR_NODE_THREADS * sizeof(*chunk_bins));
+        if (chunk_bins) {
             unsigned threads = c->par_threads;
             if (threads > TRI_PAR_NODE_THREADS) threads = TRI_PAR_NODE_THREADS;
-            /* only reached from the single-threaded frontier expansion
-             * (worker contexts run with par_threads == 0) */
-            static tri_bin chunk_bins[TRI_PAR_MAX_THREADS][3][TRI_NUM_BINS];
             tri_bin_job j = {c, first, amin, ascale, axis_ok, chunk_bins};
             tri_parallel_for(num, threads, tri_bin_chunk, &j);
             for (unsigned t = 0; t < threads; t++) {
@@ -1461,6 +1463,7 @@ static uint32_t tri_build_node(tri_build_ctx *c, uint32_t first, uint32_t num,
                     }
                 }
             }
+            free(chunk_bins);
         } else
 #endif
         {
@@ -19914,6 +19917,126 @@ static inline const lrt_instance_int *tlas_inst(const lrt_tlas *t, uint32_t i,
     return tmp;
 }
 
+#if LRT_TRI_HAS_SSE4 && !LRT_TRI_NEON_SHIM && !defined(__FMA__)
+#define TLAS_SIMD_INVERT 1 /* no FMA: contraction would round differently */
+/* a.yxx * b.zzy - a.zzy * b.yxx: the three minors of rows a and b. */
+static inline __m128 tlas_minors(__m128 a, __m128 b) {
+    return _mm_sub_ps(_mm_mul_ps(_mm_shuffle_ps(a, a, _MM_SHUFFLE(3, 0, 0, 1)),
+                                 _mm_shuffle_ps(b, b, _MM_SHUFFLE(3, 1, 2, 2))),
+                      _mm_mul_ps(_mm_shuffle_ps(a, a, _MM_SHUFFLE(3, 1, 2, 2)),
+                                 _mm_shuffle_ps(b, b, _MM_SHUFFLE(3, 0, 0, 1))));
+}
+#else
+#define TLAS_SIMD_INVERT 0
+#endif
+
+/* The ray in instance i's object space (q->org and q->dir; tmin and tmax are the
+ * caller's), its BLAS and its reported id. Returns 0 if the ray skips the
+ * instance. The SIMD form is tlas_affine_invert and the two transforms with the
+ * same operations in the same order, so stored and borrowed instances see
+ * bit-identical rays. */
+static inline int tlas_local_ray(const lrt_tlas *t, uint32_t i, uint32_t ray_mask,
+                                 const lrt_ray *ray, lrt_ray *q, uint32_t *blas_id,
+                                 uint32_t *instance_id) {
+#if TLAS_SIMD_INVERT
+    if (!t->insts) {
+        if (!ray_mask) return 0;
+        const lrt_placement *p = &t->places[i];
+        const float *m = p->obj2world;
+        const __m128 r0 = _mm_loadu_ps(m), r1 = _mm_loadu_ps(m + 4),
+                     r2 = _mm_loadu_ps(m + 8);
+        __m128 c0 = tlas_minors(r1, r2);
+        float k[4];
+        _mm_storeu_ps(k, c0);
+        const float det = m[0] * k[0] - m[1] * k[1] + m[2] * k[2];
+        if (!(fabsf(det) > 1e-20f)) return 0;
+        const __m128 inv = _mm_set1_ps(1.0f / det);
+        const __m128 pnp = _mm_setr_ps(0.0f, -0.0f, 0.0f, 0.0f);
+        const __m128 npn = _mm_setr_ps(-0.0f, 0.0f, -0.0f, 0.0f);
+        const __m128 neg = _mm_set1_ps(-0.0f);
+        c0 = _mm_mul_ps(_mm_xor_ps(c0, pnp), inv);
+        const __m128 c1 = _mm_mul_ps(_mm_xor_ps(tlas_minors(r0, r2), npn), inv);
+        const __m128 c2 = _mm_mul_ps(_mm_xor_ps(tlas_minors(r0, r1), pnp), inv);
+        const __m128 c3 = _mm_xor_ps(
+            _mm_add_ps(_mm_add_ps(_mm_mul_ps(c0, _mm_set1_ps(m[3])),
+                                  _mm_mul_ps(c1, _mm_set1_ps(m[7]))),
+                       _mm_mul_ps(c2, _mm_set1_ps(m[11]))),
+            neg);
+        float o[4], d[4];
+        _mm_storeu_ps(o, _mm_add_ps(
+            _mm_add_ps(_mm_add_ps(_mm_mul_ps(c0, _mm_set1_ps(ray->org[0])),
+                                  _mm_mul_ps(c1, _mm_set1_ps(ray->org[1]))),
+                       _mm_mul_ps(c2, _mm_set1_ps(ray->org[2]))),
+            c3));
+        _mm_storeu_ps(d, _mm_add_ps(
+            _mm_add_ps(_mm_mul_ps(c0, _mm_set1_ps(ray->dir[0])),
+                       _mm_mul_ps(c1, _mm_set1_ps(ray->dir[1]))),
+            _mm_mul_ps(c2, _mm_set1_ps(ray->dir[2]))));
+        for (int a = 0; a < 3; a++) {
+            q->org[a] = o[a];
+            q->dir[a] = d[a];
+        }
+        *blas_id = p->blas_id;
+        *instance_id = i;
+        return 1;
+    }
+#endif
+    lrt_instance_int tmp;
+    const lrt_instance_int *in = tlas_inst(t, i, &tmp);
+    if (in->degenerate || !(in->mask & ray_mask)) return 0;
+    tlas_xform_point(in->world2obj, ray->org, q->org);
+    tlas_xform_vec(in->world2obj, ray->dir, q->dir);
+    *blas_id = in->blas_id;
+    *instance_id = in->instance_id;
+    return 1;
+}
+
+/* One ray against a node's child boxes: hit mask, entry distances in tnear. oL
+ * and oH are the origins for the low and high planes. */
+static inline unsigned tlas_node_hits(const lrt_bvh4_node *n, const tri_ray_ctx *rc,
+                                      const float oL[3], const float oH[3],
+                                      float t_best, float tnear[4]) {
+#if LRT_TRI_HAS_SSE4
+#ifdef LRT_TRI_SLAB_ROBUST
+    const float *invd = rc->sinv;
+#else
+    const float *invd = rc->invd;
+#endif
+    const __m128 ix = _mm_set1_ps(invd[0]), iy = _mm_set1_ps(invd[1]),
+                 iz = _mm_set1_ps(invd[2]);
+    const __m128 tlx = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(n->lo_x), _mm_set1_ps(oL[0])), ix);
+    const __m128 thx = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(n->hi_x), _mm_set1_ps(oH[0])), ix);
+    const __m128 tly = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(n->lo_y), _mm_set1_ps(oL[1])), iy);
+    const __m128 thy = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(n->hi_y), _mm_set1_ps(oH[1])), iy);
+    const __m128 tlz = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(n->lo_z), _mm_set1_ps(oL[2])), iz);
+    const __m128 thz = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(n->hi_z), _mm_set1_ps(oH[2])), iz);
+    const __m128 tn = _mm_max_ps(
+        _mm_max_ps(TRI_SLAB_TN_PS(tlx, thx), TRI_SLAB_TN_PS(tly, thy)),
+        _mm_max_ps(TRI_SLAB_TN_PS(tlz, thz), _mm_set1_ps(rc->tmin)));
+    __m128 tf = _mm_min_ps(_mm_min_ps(_mm_max_ps(tlx, thx), _mm_max_ps(tly, thy)),
+                           _mm_min_ps(_mm_max_ps(tlz, thz), _mm_set1_ps(t_best)));
+#ifdef LRT_TRI_SLAB_INFLATE
+    tf = _mm_mul_ps(tf, _mm_set1_ps(TRI_SLAB_K));
+#endif
+    _mm_storeu_ps(tnear, tn);
+    return (unsigned)_mm_movemask_ps(_mm_cmple_ps(tn, tf)) & ((1u << n->nchildren) - 1u);
+#else
+    unsigned hits = 0;
+    for (int i = 0; i < (int)n->nchildren; i++) {
+#ifdef LRT_TRI_LEAF_BOX_EXACT
+        if (tlas_slab_dil(n, i, rc, oL, oH, t_best, &tnear[i])) hits |= 1u << i;
+#else
+        (void)oL;
+        (void)oH;
+        if (tri_slab_scalar(n->lo_x, n->lo_y, n->lo_z, n->hi_x, n->hi_y, n->hi_z, i, rc,
+                            t_best, &tnear[i]))
+            hits |= 1u << i;
+#endif
+    }
+    return hits;
+#endif
+}
+
 /* (Re)build the TLAS BVH over the instances' current world AABBs. Frees any
  * existing nodes/inst_refs first. Returns 0 on success. */
 /* Compute world-space AABBs for instances [begin, end) into bc->plo/phi/cen.
@@ -20229,6 +20352,8 @@ int lrt_tlas_intersect1(const lrt_tlas *t, const lrt_ray *ray, uint32_t ray_mask
     tlas_dil_setup(t, ray, &dl);
     float dL[3], dH[3], dm_best = ray->tmax;
     tlas_dil_origins(&dl, ray, ray->tmax, dL, dH);
+#else
+    const float *dL = rc.org, *dH = rc.org;
 #endif
     float best_t = ray->tmax, best_u = 0.0f, best_v = 0.0f;
     uint32_t best_prim = LRT_TRI_NO_HIT, best_inst = LRT_TRI_NO_HIT;
@@ -20243,30 +20368,28 @@ int lrt_tlas_intersect1(const lrt_tlas *t, const lrt_ray *ray, uint32_t ray_mask
         if (TRI_REF_IS_LEAF(e.ref)) {
             uint32_t first = TRI_REF_BLOCK(e.ref), count = TRI_REF_NBLOCKS(e.ref);
             for (uint32_t k = 0; k < count; k++) {
-                lrt_instance_int tmp;
-                const lrt_instance_int *in = tlas_inst(t, t->inst_refs[first + k], &tmp);
-                if (in->degenerate || !(in->mask & ray_mask)) continue;
                 lrt_ray q;
-                tlas_xform_point(in->world2obj, ray->org, q.org);
-                tlas_xform_vec(in->world2obj, ray->dir, q.dir);
+                uint32_t blas_id, instance_id;
+                if (!tlas_local_ray(t, t->inst_refs[first + k], ray_mask, ray, &q, &blas_id,
+                                    &instance_id))
+                    continue;
                 q.tmin = ray->tmin;
                 q.tmax = best_t;
                 lrt_hit lh;
-                if (lrt_tri_intersect1(t->blas[in->blas_id], &q, &lh) &&
+                if (lrt_tri_intersect1(t->blas[blas_id], &q, &lh) &&
                     lh.t < best_t) {
                     best_t = lh.t;
                     best_u = lh.u;
                     best_v = lh.v;
                     best_prim = lh.prim_id;
-                    best_inst = in->instance_id;
+                    best_inst = instance_id;
                 }
             }
             continue;
         }
         const lrt_bvh4_node *n = &t->nodes[TRI_REF_NODE(e.ref)];
-        int nchildren = (int)n->nchildren;
         uint32_t hit_ref[4];
-        float hit_tnear[4];
+        float hit_tnear[4], child_tnear[4];
 #ifdef LRT_TRI_LEAF_BOX_EXACT
         if (best_t != dm_best) {
             tlas_dil_origins(&dl, ray, best_t, dL, dH);
@@ -20274,23 +20397,17 @@ int lrt_tlas_intersect1(const lrt_tlas *t, const lrt_ray *ray, uint32_t ray_mask
         }
 #endif
         int nhit = 0;
-        for (int i = 0; i < nchildren; i++) {
-            float tnear;
-#ifdef LRT_TRI_LEAF_BOX_EXACT
-            if (tlas_slab_dil(n, i, &rc, dL, dH, best_t, &tnear)) {
-#else
-            if (tri_slab_scalar(n->lo_x, n->lo_y, n->lo_z, n->hi_x, n->hi_y,
-                                n->hi_z, i, &rc, best_t, &tnear)) {
-#endif
-                int j = nhit++;
-                while (j > 0 && hit_tnear[j - 1] > tnear) {
-                    hit_tnear[j] = hit_tnear[j - 1];
-                    hit_ref[j] = hit_ref[j - 1];
-                    j--;
-                }
-                hit_tnear[j] = tnear;
-                hit_ref[j] = n->child[i];
+        for (unsigned hits = tlas_node_hits(n, &rc, dL, dH, best_t, child_tnear); hits;
+             hits &= hits - 1u) {
+            int i = lrt_ctz(hits), j = nhit++;
+            float tnear = child_tnear[i];
+            while (j > 0 && hit_tnear[j - 1] > tnear) {
+                hit_tnear[j] = hit_tnear[j - 1];
+                hit_ref[j] = hit_ref[j - 1];
+                j--;
             }
+            hit_tnear[j] = tnear;
+            hit_ref[j] = n->child[i];
         }
         for (int i = nhit - 1; i >= 0; i--) {
             stack[sp].ref = hit_ref[i];
@@ -20317,6 +20434,8 @@ int lrt_tlas_occluded1(const lrt_tlas *t, const lrt_ray *ray, uint32_t ray_mask)
     tlas_dil_setup(t, ray, &dl);
     float dL[3], dH[3];
     tlas_dil_origins(&dl, ray, ray->tmax, dL, dH);
+#else
+    const float *dL = rc.org, *dH = rc.org;
 #endif
     const float t_max = ray->tmax;
     uint32_t stack[TRI_STACK_SIZE];
@@ -20327,31 +20446,22 @@ int lrt_tlas_occluded1(const lrt_tlas *t, const lrt_ray *ray, uint32_t ray_mask)
         if (TRI_REF_IS_LEAF(ref)) {
             uint32_t first = TRI_REF_BLOCK(ref), count = TRI_REF_NBLOCKS(ref);
             for (uint32_t k = 0; k < count; k++) {
-                lrt_instance_int tmp;
-                const lrt_instance_int *in = tlas_inst(t, t->inst_refs[first + k], &tmp);
-                if (in->degenerate || !(in->mask & ray_mask)) continue;
                 lrt_ray q;
-                tlas_xform_point(in->world2obj, ray->org, q.org);
-                tlas_xform_vec(in->world2obj, ray->dir, q.dir);
+                uint32_t blas_id, instance_id;
+                if (!tlas_local_ray(t, t->inst_refs[first + k], ray_mask, ray, &q, &blas_id,
+                                    &instance_id))
+                    continue;
                 q.tmin = ray->tmin;
                 q.tmax = t_max;
-                if (lrt_tri_occluded1(t->blas[in->blas_id], &q)) return 1;
+                if (lrt_tri_occluded1(t->blas[blas_id], &q)) return 1;
             }
             continue;
         }
         const lrt_bvh4_node *n = &t->nodes[TRI_REF_NODE(ref)];
-        int nchildren = (int)n->nchildren;
-        for (int i = 0; i < nchildren; i++) {
-            float tnear;
-#ifdef LRT_TRI_LEAF_BOX_EXACT
-            if (tlas_slab_dil(n, i, &rc, dL, dH, t_max, &tnear)) {
-#else
-            if (tri_slab_scalar(n->lo_x, n->lo_y, n->lo_z, n->hi_x, n->hi_y,
-                                n->hi_z, i, &rc, t_max, &tnear)) {
-#endif
-                if (sp < TRI_STACK_SIZE) stack[sp++] = n->child[i];
-            }
-        }
+        float tnear[4];
+        for (unsigned hits = tlas_node_hits(n, &rc, dL, dH, t_max, tnear); hits;
+             hits &= hits - 1u)
+            if (sp < TRI_STACK_SIZE) stack[sp++] = n->child[lrt_ctz(hits)];
     }
     return 0;
 }
