@@ -150,6 +150,13 @@ size_t lrt_cuda_curves_memory(const lrt_cuda_curves *c); /* bytes */
  * until lrt_cuda_curves_wait or a trace returns, and is best page-locked. */
 int lrt_cuda_curves_refit(lrt_cuda_engine *e, lrt_cuda_curves *c, const float *points,
                           uint32_t npoints, int on_device, lrt_result *err);
+/* As a refit, but with a new tree built on the device: for when strands have
+ * drifted past each other and a refitted tree traces slowly. Waits for the
+ * result. The first call allocates about 130 bytes per segment more. On failure
+ * (LRT_RESULT_BUILD_LIMIT: tree too deep or too large for its buffers) upload a
+ * new scene before tracing again. */
+int lrt_cuda_curves_rebuild(lrt_cuda_engine *e, lrt_cuda_curves *c, const float *points,
+                            uint32_t npoints, int on_device, lrt_result *err);
 int lrt_cuda_curves_wait(lrt_cuda_engine *e, lrt_result *err);
 
 /* Closest hits; returns the number of rays that hit, or -1. */

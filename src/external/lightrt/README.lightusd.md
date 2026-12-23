@@ -12,6 +12,11 @@ depends on.
 
 2026-12-23 (second): curve coverage, NOT yet in lightrt `main`; goes on top of
 the two changes below:
+- `lightrt_c_cuda_curves.cu` (`lrt_cuda_curves_*`): moving round curves on CUDA,
+  with a refit and a full tree build (H-PLOC) on the device. Built by hand, see
+  `benchmark/curves/cuda_refit.cu`; `cuda_refit check` runs its hit tests. Uses
+  `lrt_tri_curve_shared_data`. `lightrt_c_cuda_rlc.h` holds the curve test it
+  shares with `lightrt_c_cuda.cu`.
 - `lrt_tri_curve_cover`: the round curves that cover part of a ray's footprint,
   nearest first. Boxes grow by the footprint while the tree is walked.
 - `tri_cubic_view_span` also tests a box turned along the span (same hits, 1.2 to
