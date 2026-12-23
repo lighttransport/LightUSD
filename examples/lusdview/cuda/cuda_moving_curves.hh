@@ -33,6 +33,7 @@ class CudaMovingCurves {
   // The kernel globals luCv (cv_view) and luCvSegs.
   const void* view(size_t* bytes) const;
   uint64_t segments() const;
+  uint64_t points() const;  // 4 floats per point, of the last pose
 
   // Headers of the trace programs (NVRTC).
   static const char* const* headers();

@@ -58,6 +58,7 @@ if(NOT TARGET lightusd_gpu_rt_common)
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/moving_curves.cc
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/cuda/cuda_raytracer.cc
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/cuda/cuda_moving_curves.cc
+    ${LIGHTUSD_GPU_RT_VIEW_DIR}/cuda/cuda_swept_spheres.cc
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/hip/hip_raytracer.cc
     ${LIGHTUSD_GPU_RT_COMMON_DIR}/light3d/math.cpp
     ${LIGHTUSD_GPU_RT_COMMON_DIR}/cuew/cuew.c

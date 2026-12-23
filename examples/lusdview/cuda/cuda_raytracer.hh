@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "cuda/cuda_moving_curves.hh"
+#include "cuda/cuda_swept_spheres.hh"
 #include "gpu_scene.hh"
 #include "renderer.hh"
 #include "rt_camera.hh"
@@ -159,14 +160,17 @@ class CudaRayTracer {
   void* module_{nullptr};    // CUmodule
   void* kernel_{nullptr};    // CUfunction (trace, preview stage)
   // The camera rays of --moving-curves previews: CUmodules and CUfunctions of
-  // primary_curves and primary_rest. The first null: trace() traces them.
-  void* primaryModules_[2] = {nullptr, nullptr};
-  void* primaryKernels_[2] = {nullptr, nullptr};
+  // primary_curves, primary_rest and, for hardware swept spheres in place of the
+  // first, primary_rays. The first null: trace() traces them.
+  void* primaryModules_[3] = {nullptr, nullptr, nullptr};
+  void* primaryKernels_[3] = {nullptr, nullptr, nullptr};
   uintptr_t dPrimary_{0};  // LuPrimaryHit (20 bytes) per pixel
   size_t primaryCap_{0};
   int primaryCurves_[2] = {-1, -1};  // the curves' patch box and instance
   std::vector<int> primaryMaterials_;  // the curves' materials
-  void loadPrimaryPrograms(bool rest);
+  void loadPrimaryPrograms(bool rest, bool rays);
+  void createSweptSpheres(int triOffset);
+  void poseSweptSpheres();
   void freePrimaryPrograms();
   // Compiles `stage` with `defines` as `name`, or takes it from the disk cache.
   void* loadStageProgram(const char* name, const char* stageName, const char* stageDefine,
@@ -315,6 +319,7 @@ class CudaRayTracer {
   bool ribbonCurves_{false};
   bool movingCurves_{false};
   CudaMovingCurves moving_;
+  CudaSweptSpheres swept_;
   MovingCurveLayout movingLayout_;
   uint32_t movingPurposeMask_{0};
   uintptr_t dSubdWords_{0}, dSubdBoxes_{0}, dSubdMeshes_{0};

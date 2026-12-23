@@ -227,6 +227,10 @@ python3 examples/lusdview/render-motion.py \
   Camera rays of the preview modes run as small programs of their own, with the
   same image, 1.4 (with a mesh behind) to 3.3 times faster at 1M segments
   (`LUSDVIEW_CUDA_PRIMARY=0`: off).
+  On NVIDIA GPUs with linear swept spheres (RTX 50, Linux) Vulkan traces those rays
+  in hardware instead: 9 ms, not 89, for 1M segments at 1080p on a shared RTX 5060 Ti.
+  A few pixels on outlines may differ, and it takes about 120 MB more at that size
+  (`LUSDVIEW_CUDA_SWEPT_SPHERES=0`: off). Shadow and other rays stay on CUDA.
   Limits: colours stay those of the load time; curves with `normals` (cartoon
   helices and strands) need a new scene build for each pose, as do poses far
   outside the first one; raster views and the other ray tracers still show the

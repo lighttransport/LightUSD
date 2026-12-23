@@ -190,6 +190,7 @@ const void* CudaMovingCurves::view(size_t* bytes) const {
   return &impl_->build.v;
 }
 uint64_t CudaMovingCurves::segments() const { return Dev(impl_->build.segs); }
+uint64_t CudaMovingCurves::points() const { return Dev(impl_->build.v.pts); }
 const char* const* CudaMovingCurves::headers() { return kHeaderText; }
 const char* const* CudaMovingCurves::headerNames() { return kHeaderName; }
 

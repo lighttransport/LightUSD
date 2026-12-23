@@ -11,6 +11,7 @@
 #  3. The primary ray programs must give the image of the preview program alone
 #     (LUSDVIEW_CUDA_PRIMARY=0): with a mesh, without one, over shutter samples.
 #     Curves whose material cuts holes must not use them.
+#  4. Hardware swept spheres, where the GPU has them, change next to nothing.
 # Skips (77) without a CUDA device. Also: `ctest -R lusdview-cuda-moving-curves`.
 set -uo pipefail
 SKIP=77
@@ -219,7 +220,7 @@ done
 
 same() {  # $1 = name, rest = asset and flags: with and without the primary programs
   local name="$1"; shift
-  render "$name-new.ppm" "$@" || fail "$name" "$name-new.ppm"
+  LUSDVIEW_CUDA_SWEPT_SPHERES=0 render "$name-new.ppm" "$@" || fail "$name" "$name-new.ppm"
   LUSDVIEW_CUDA_PRIMARY=0 render "$name-old.ppm" "$@" || fail "$name, preview program" "$name-old.ppm"
   grep -q "primary-curves program" "$TMP/$name-old.ppm.log" && fail "LUSDVIEW_CUDA_PRIMARY=0 is ignored" "$name-old.ppm"
   cmp -s "$TMP/$name-new.ppm" "$TMP/$name-old.ppm" || fail "$name: the primary programs change the image" "$name-new.ppm"
@@ -234,6 +235,30 @@ same cut cut.usda --time 2.5 --mode shaded
 grep -q "primary-curves program" "$TMP/cut-new.ppm.log" && fail "cut curves use the primary programs" cut-new.ppm
 cmp -s "$TMP/cut-new.ppm" "$TMP/mixed-new.ppm" && fail "the strands are not cut away" cut-new.ppm
 echo "primary programs: same images"
+
+# Hardware swept spheres, where the GPU has them, against those programs. The
+# two intersections round differently, so a few pixels on outlines may differ.
+near() {
+  local name="$1"; shift
+  render "$name-hw.ppm" "$@" || fail "$name, swept spheres" "$name-hw.ppm"
+  grep -q "camera rays on hardware swept spheres" "$TMP/$name-hw.ppm.log" ||
+    fail "$name: the swept spheres went away" "$name-hw.ppm"
+  grep -q "CUDA traces the camera rays" "$TMP/$name-hw.ppm.log" && fail "$name: swept spheres gave up" "$name-hw.ppm"
+  python3 - "$TMP/$name-hw.ppm" "$TMP/$name-new.ppm" "$name" <<'PY' || exit 1
+import sys
+a, b = (open(p, "rb").read()[-320 * 320 * 3:] for p in sys.argv[1:3])
+diff = sum(max(abs(a[i + k] - b[i + k]) for k in range(3)) > 24 for i in range(0, len(a), 3))
+print("swept spheres, %s: %d pixels differ (>24/255)" % (sys.argv[3], diff))
+if diff > 20: raise SystemExit("FAIL: swept spheres change the image")
+PY
+}
+if grep -q "camera rays on hardware swept spheres" "$TMP/still.ppm.log"; then
+  near mixed still.usda --time 2.5 --mode shaded
+  near only only.usda --time 2.5 --mode shaded
+  near shutter blur.usda --time 1 --pt-motion-segments 2 --mode shaded
+else
+  echo "swept spheres: not on this GPU, skipped"
+fi
 
 python3 - "$TMP" <<'PY'
 import sys

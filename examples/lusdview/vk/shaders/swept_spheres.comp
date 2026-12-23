@@ -1,0 +1,38 @@
+// Camera rays of lusdview --cuda --moving-curves on hardware linear swept
+// spheres (cuda/cuda_swept_spheres.cc). CUDA's primary_rays kernel writes the
+// rays; the hits are the LuPrimaryHit of raytracer_kernel_src.txt.
+#version 460
+#extension GL_EXT_ray_query : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform accelerationStructureEXT scene;
+struct Ray { vec4 o, d; };  // o.w: tmin
+layout(set = 0, binding = 1, std430) readonly buffer Rays { Ray rays[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Hits { uint hits[]; };  // t, bu, bv, tri, inst
+layout(set = 0, binding = 3, std430) readonly buffer Points { vec4 pts[]; };
+layout(set = 0, binding = 4, std430) readonly buffer First { uint first[]; };
+layout(push_constant) uniform C { uint w, h; int triOffset, inst; };
+
+void main() {
+  if (gl_GlobalInvocationID.x >= w || gl_GlobalInvocationID.y >= h) return;
+  const uint at = gl_GlobalInvocationID.y * w + gl_GlobalInvocationID.x;
+  const vec3 o = rays[at].o.xyz, d = rays[at].d.xyz;
+  rayQueryEXT q;
+  rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT, 0xFF, o, rays[at].o.w, d, 1e30);
+  while (rayQueryProceedEXT(q)) {}
+  float t = 1e30, u = 0.0;
+  int tri = -1, hitInst = -1;
+  if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+    const int seg = rayQueryGetIntersectionPrimitiveIndexEXT(q, true);
+    t = rayQueryGetIntersectionTEXT(q, true);
+    const vec3 a = pts[first[seg]].xyz, ab = pts[first[seg] + 1u].xyz - a;
+    // The shading solves the segment again; this is its start and fallback.
+    u = clamp(dot(o + t * d - a, ab) / max(dot(ab, ab), 1e-30), 0.0, 1.0);
+    tri = triOffset + seg;
+    hitInst = inst;
+  }
+  hits[at * 5u] = floatBitsToUint(t);
+  hits[at * 5u + 1u] = 0u;
+  hits[at * 5u + 2u] = floatBitsToUint(u);
+  hits[at * 5u + 3u] = uint(tri);
+  hits[at * 5u + 4u] = uint(hitInst);
+}

@@ -218,6 +218,7 @@ set(LIGHTUSD_GPU_RT_COMMON_SOURCES
     sw_bvh_scene.cc
     cuda/cuda_raytracer.cc
     cuda/cuda_moving_curves.cc
+    cuda/cuda_swept_spheres.cc
     hip/hip_raytracer.cc
     ${COMMON_DIR}/light3d/math.cpp
     ${COMMON_DIR}/cuew/cuew.c
@@ -297,6 +298,12 @@ if(MSVC)
                  ${CMAKE_CURRENT_SOURCE_DIR}/raytracer_kernel_resource.rc)
 endif()
 target_compile_features(lightusd_gpu_rt_common PUBLIC cxx_std_17)
+# cuda_swept_spheres.cc loads Vulkan by itself; it needs only these headers.
+target_include_directories(lightusd_gpu_rt_common PRIVATE
+    ${COMMON_DIR}/vulkan-headers/include ${CMAKE_CURRENT_SOURCE_DIR}/vk/shaders/embedded)
+if(UNIX)
+  target_link_libraries(lightusd_gpu_rt_common PUBLIC ${CMAKE_DL_LIBS})
+endif()
 target_include_directories(lightusd_gpu_rt_common PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${PROJECT_SOURCE_DIR}/src

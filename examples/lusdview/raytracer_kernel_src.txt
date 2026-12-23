@@ -1377,6 +1377,8 @@ __device__ const unsigned* luCvSegs;  // segment -> its first point
 struct LuPrimaryHit { float t,bu,bv; int tri,inst; };
 __device__ LuPrimaryHit* luPrimary;
 __device__ int luPrimaryCurves[2];  // the curves' patch box and instance
+struct LuPrimaryRay { float o[3],tmin,d[3],pad; };  // in the curves' space
+__device__ LuPrimaryRay* luPrimaryRays;
 __device__ inline float3 luF3(F3 v){ return make_float3(v.x,v.y,v.z); }
 __device__ inline float luMovingTmin(const unsigned* W, F3 o, F3 d){
   const float mag=fmaxf(luSubdF(W,12),fmaxf(fabsf(o.x),fmaxf(fabsf(o.y),fabsf(o.z))));
@@ -4754,9 +4756,13 @@ __device__ __forceinline__ unsigned luPathSeed(int px,int py,int sampleIdx,int p
 // program with the general traversal the same walk took 3 times as long. The
 // second, for scenes with other geometry, traces that up to the curve hit.
 // Together the hit of trace(); not for curves whose material cuts holes.
+// Where the GPU has linear swept spheres, LU_STAGE_PRIMARY=3 takes the place of
+// the first: it only writes the rays, and Vulkan traces them (cuda_swept_spheres).
 #if defined(LU_STAGE_PRIMARY)
 #if LU_STAGE_PRIMARY == 1
 extern "C" __global__ void primary_curves(LU_TRACE_KPARAMS){
+#elif LU_STAGE_PRIMARY == 3
+extern "C" __global__ void primary_rays(LU_TRACE_KPARAMS){
 #else
 extern "C" __global__ void primary_rest(LU_TRACE_KPARAMS){
 #endif
@@ -4775,6 +4781,11 @@ extern "C" __global__ void primary_rest(LU_TRACE_KPARAMS){
     h.tri=(int)(B[3]+cv_prim(cv,p)); h.inst=inst;
   }
   luPrimary[(size_t)py*W+px]=h;
+#elif LU_STAGE_PRIMARY == 3
+  const int inst=luPrimaryCurves[1];
+  const F3 oo=xfPt(insts[inst].w2o,o), od=xfDir(insts[inst].w2o,d);
+  const float tmin=luMovingTmin(luSubdWords+luSubdBoxes[(size_t)luPrimaryCurves[0]*4u],oo,od);
+  luPrimaryRays[(size_t)py*W+px]=LuPrimaryRay{{oo.x,oo.y,oo.z},tmin,{od.x,od.y,od.z},0.f};
 #else
   LuPrimaryHit h;
   const float t=traverseCutout( LU_SAC(tlas) LU_SAC(insts) LU_SAC(blas) LU_SAC(tris)o,d,luPrimary[(size_t)py*W+px].t,&h.tri,&h.bu,&h.bv,
