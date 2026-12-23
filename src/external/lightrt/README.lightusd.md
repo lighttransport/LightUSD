@@ -10,7 +10,8 @@ depends on.
 
 ## Last re-sync
 
-2026-12-23 (third): NOT yet in lightrt `main`.
+2026-12-23 (third): ribbon refit, now in lightrt `main` @ `554da10` (merge of
+lighttransport/lightrt#18):
 - Refitting a ribbon scene after `lrt_tri_scene_compact_shading` keeps its leaf
   index, as `lrt_curve_refit` does; `lrt_tri_ribbon_frame` failed for every
   segment before (`test_ribbon.c`, upstream `tests/test_lightrt_c_ribbon.c`).
