@@ -14,6 +14,16 @@
 
 #include "external/jsonhpp/nlohmann/json.hpp"
 
+// Closure lowering is driven by authored topology and takes minutes to compile
+// optimized; it runs only while importing MaterialX graphs. Only this file's own
+// code is left unoptimized: with -O0 for the whole file, the linker could pick
+// its std::string/std::vector copies for the entire program.
+#if defined(__clang__)
+#pragma clang optimize off
+#elif defined(__GNUC__)
+#pragma GCC optimize("O0")
+#endif
+
 namespace lusdview {
 
 namespace {

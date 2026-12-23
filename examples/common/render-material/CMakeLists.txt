@@ -32,12 +32,6 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(lightusd_render_material PRIVATE
     $<$<COMPILE_LANGUAGE:C>:-w>)
 endif()
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  # Closure lowering is driven by authored topology and takes much longer to
-  # compile at -O1. It runs only while importing MaterialX graphs.
-  set_source_files_properties(lightrt_mtlx_graph_compile.cc PROPERTIES
-    COMPILE_OPTIONS "$<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-O0>")
-endif()
 
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS raster_surface.shader)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/raster_surface.shader" shader)

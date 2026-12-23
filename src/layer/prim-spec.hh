@@ -244,6 +244,9 @@ public:
   /// Drop everything but the name, path and child indices (a deferred-fill
   /// writer's release after encoding; the path string is left in place).
   void release_to_skeleton();
+  /// Drop properties, connections, relationships and time samples. The name, path,
+  /// type, metadata and child indices stay.
+  void release_properties();
 
   // ============================================================
   // TimeSamples (stored separately for efficiency)
@@ -430,6 +433,8 @@ public:
   /// Get connection targets for an attribute (nullptr if none)
   const std::vector<Path>* connection(const std::string& prop_name) const;
   const std::vector<Path>* connection(PropNameId name_id) const;
+  /// False when connection() returns nullptr for every attribute.
+  bool has_connections() const;
 
   /// Rewrite relationship + connection target paths that lie WITHIN `old_prefix`
   /// (== it, or a descendant `old_prefix/...`) to the corresponding path under

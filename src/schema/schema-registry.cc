@@ -14,6 +14,9 @@
 #include <map>
 #include <set>
 #include <string_view>
+#if defined(LIGHTUSD_ENABLE_THREAD)
+#include <shared_mutex>
+#endif
 
 namespace lightusd {
 
@@ -450,10 +453,37 @@ SchemaRegistry::SchemaRegistry() {
       declare(property.schema, property.name, property.type);
     }
   }
+
+  // properties_ is final from here on.
+  for (size_t i = 0; i < properties_.size(); ++i) {
+    const SchemaPropertyDefinition& def = properties_[i];
+    if (def.instance_marker_pos == std::string::npos) {
+      by_name_[def.name].push_back(static_cast<uint32_t>(i));
+    } else {
+      instance_defs_.push_back(static_cast<uint32_t>(i));
+    }
+  }
 }
 
 const SchemaPropertyDefinition* SchemaRegistry::FindProperty(
     const PrimSpec& prim, const std::string& property_name) const {
+  // Definitions that can carry this name, in registration order. Most lookups
+  // (custom attributes, primvars) have none and end here.
+  std::vector<uint32_t> candidates;
+  const auto named = by_name_.find(property_name);
+  if (named != by_name_.end()) candidates = named->second;
+  const size_t exact_count = candidates.size();
+  for (const uint32_t i : instance_defs_) {
+    const SchemaPropertyDefinition& def = properties_[i];
+    if (property_name.compare(0, def.instance_marker_pos, def.name, 0,
+                              def.instance_marker_pos) == 0) {
+      candidates.push_back(i);
+    }
+  }
+  if (candidates.empty()) return nullptr;
+  std::inplace_merge(candidates.begin(), candidates.begin() + exact_count,
+                     candidates.end());
+
   // Ancestry chain as POINTERS into strings the registry (or the prim) already
   // owns. This used to build a std::vector<std::string> and copy every type
   // name into it on every call; FindProperty is called for essentially every
@@ -493,7 +523,8 @@ const SchemaPropertyDefinition* SchemaRegistry::FindProperty(
   const auto applied = AppliedSchemas(prim);
   const SchemaPropertyDefinition* best = nullptr;
   int best_rank = 0;
-  for (const SchemaPropertyDefinition& def : properties_) {
+  for (const uint32_t i : candidates) {
+    const SchemaPropertyDefinition& def = properties_[i];
     if (!MatchDefinitionName(applied, def, property_name)) continue;
     int rank = chain_rank(def.schema_type);
     if (rank == 0) return &def;
@@ -553,6 +584,36 @@ std::vector<std::string> SchemaRegistry::PropertyNames(
     }
   }
   return result;
+}
+
+std::shared_ptr<const std::vector<std::string>>
+SchemaRegistry::CachedPropertyNames(const PrimSpec& prim) const {
+  using Names = std::shared_ptr<const std::vector<std::string>>;
+  std::string key = prim.type_name();
+  for (const std::string& applied : prim.meta().apiSchemas()) {
+    key += '\n';
+    key += applied;
+  }
+  // Instance names come from the file, so the number of keys is bounded here.
+  constexpr size_t kMaxEntries = 4096;
+  static std::unordered_map<std::string, Names> cache;
+#if defined(LIGHTUSD_ENABLE_THREAD)
+  static std::shared_mutex mutex;
+  {
+    std::shared_lock<std::shared_mutex> lock(mutex);
+    const auto it = cache.find(key);
+    if (it != cache.end()) return it->second;
+  }
+#else
+  const auto it = cache.find(key);
+  if (it != cache.end()) return it->second;
+#endif
+  Names names = std::make_shared<const std::vector<std::string>>(PropertyNames(prim));
+#if defined(LIGHTUSD_ENABLE_THREAD)
+  std::unique_lock<std::shared_mutex> lock(mutex);
+#endif
+  if (cache.size() < kMaxEntries) cache.emplace(std::move(key), names);
+  return names;
 }
 
 bool SchemaRegistry::InheritsFrom(const std::string& schema_type,

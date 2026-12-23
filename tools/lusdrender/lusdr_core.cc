@@ -3197,6 +3197,72 @@ void ApplyLightRtOpenPBRParamsToJob(
   job->ior = p.specularIor > 0.0f ? p.specularIor : 1.5f;
 }
 
+struct ConvertedMaterial {
+  lightusd::tydra::RenderMaterial material;
+  lightusd::tydra::RenderScene scene;  // its textures and images
+  bool ok{false};
+  std::string error;
+};
+
+// Reads the stage only and shares nothing: safe to call from several threads.
+static std::shared_ptr<ConvertedMaterial> ConvertMaterialCore(
+    const lightusd::Stage &stage, const lightusd::UsdPrim &mat,
+    const Options *options) {
+  lightusd::tydra::ConverterConfig config;
+  config.material.load_textures = false;
+  config.material.allow_missing_textures = true;
+  config.material.mtlx_image_default_raw = options && options->usdrecord_look;
+  if (options) config.time_code = options->timecode;
+  lightusd::tydra::RenderSceneConverter converter(config);
+  auto out = std::make_shared<ConvertedMaterial>();
+  out->ok = converter.ConvertMaterial(stage, mat, &out->material, &out->scene);
+  if (!out->ok) out->error = converter.GetLastError();
+  return out;
+}
+
+// Convert the materials `jobs` will ask for, in parallel. Resolution itself stays
+// serial and in job order, so texture ids and diagnostics do not depend on this.
+static void ConvertMaterialsAhead(
+    const lightusd::Stage &stage,
+    const std::vector<const std::vector<MeshJobCore> *> &jobs, int threads,
+    TextureCache *tc) {
+  if (!tc->options ||
+      tc->options->material_resolver == Options::MaterialResolver::Legacy)
+    return;
+  std::vector<const MeshJobCore *> all;
+  for (const auto *list : jobs)
+    for (const MeshJobCore &job : *list) all.push_back(&job);
+  const unsigned nthreads =
+      std::min<unsigned>(WorkerThreadCount(threads), unsigned(all.size()));
+  if (nthreads < 2) return;
+  auto run = [&](size_t count, const std::function<void(size_t)> &fn) {
+    std::atomic<size_t> next{0};
+    auto worker = [&]() {
+      for (size_t i; (i = next.fetch_add(1)) < count;) fn(i);
+    };
+    std::vector<std::unique_ptr<StackThread>> pool;
+    for (unsigned t = 0; t < std::min<size_t>(nthreads, count); ++t)
+      pool.push_back(std::make_unique<StackThread>(worker));
+    for (auto &th : pool) th->join();
+  };
+  std::vector<std::string> bound(all.size());
+  run(all.size(), [&](size_t i) {
+    const lightusd::UsdPrim &prim =
+        all[i]->bind_prim.IsValid() ? all[i]->bind_prim : all[i]->prim;
+    bound[i] = lightusd::GetInheritedBoundMaterialPath(stage, prim.GetPath().str());
+  });
+  std::sort(bound.begin(), bound.end());
+  bound.erase(std::unique(bound.begin(), bound.end()), bound.end());
+  std::vector<std::shared_ptr<ConvertedMaterial>> converted(bound.size());
+  run(bound.size(), [&](size_t i) {
+    if (bound[i].empty()) return;
+    const lightusd::UsdPrim mat = stage.GetPrimAtPath(bound[i]);
+    if (mat.IsValid()) converted[i] = ConvertMaterialCore(stage, mat, tc->options);
+  });
+  for (size_t i = 0; i < bound.size(); ++i)
+    if (converted[i]) tc->converted[bound[i]] = std::move(converted[i]);
+}
+
 bool ResolveMeshMaterialTydraCore(const lightusd::Stage &stage,
                                   const lightusd::UsdPrim &mesh,
                                   TextureCache &tc, MeshJobCore *job,
@@ -3222,16 +3288,18 @@ bool ResolveMeshMaterialTydraCore(const lightusd::Stage &stage,
     return true;
   }
 
-  lightusd::tydra::ConverterConfig config;
-  config.material.load_textures = false;
-  config.material.allow_missing_textures = true;
-  config.material.mtlx_image_default_raw = tc.options && tc.options->usdrecord_look;
-  if (tc.options) config.time_code = tc.options->timecode;
-  lightusd::tydra::RenderSceneConverter converter(config);
-  lightusd::tydra::RenderScene scratch;
-  lightusd::tydra::RenderMaterial rm;
-  if (!converter.ConvertMaterial(stage, mat, &rm, &scratch)) {
-    if (err) *err = converter.GetLastError();
+  std::shared_ptr<ConvertedMaterial> converted;
+  const auto ahead = tc.converted.find(bindPath);
+  if (ahead != tc.converted.end()) {
+    converted = std::move(ahead->second);
+    tc.converted.erase(ahead);
+  } else {
+    converted = ConvertMaterialCore(stage, mat, tc.options);
+  }
+  lightusd::tydra::RenderScene &scratch = converted->scene;
+  lightusd::tydra::RenderMaterial &rm = converted->material;
+  if (!converted->ok) {
+    if (err) *err = converted->error;
     return false;
   }
   // An unknown surface implementation is still a usable per-material degraded
@@ -6155,8 +6223,10 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
   std::memset(&build_opts, 0, sizeof(build_opts));
   build_opts.quality = ctx.opt.quality;
   build_opts.layout = LRT_TRI_LAYOUT_AUTO;
-  build_opts.num_threads = WorkerThreadCount(ctx.opt.threads);
-  lrt_result lrt_err = LRT_RESULT_OK;
+  // Prims are independent: a few are built at a time, sharing the threads.
+  const unsigned threads = std::max(1, int(WorkerThreadCount(ctx.opt.threads)));
+  const unsigned parallel = std::min<unsigned>({4u, threads, unsigned(jobs.size())});
+  build_opts.num_threads = std::max(1u, threads / parallel);
   auto make_strands = [](const std::vector<float> &pts,
                          const std::vector<float> &radii,
                          const std::vector<uint32_t> &first,
@@ -6176,14 +6246,15 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
   const bool compact = ctx.opt.mem_profile == Options::MemProfile::Compact;
 
   // Round cubic strands kept as control points; the chunk limit counts spans.
-  auto build_cubic_chunks = [&](const CubicStrands &c, const CurveRuns &runs) -> bool {
+  auto build_cubic_chunks = [&](const CubicStrands &c, const CurveRuns &runs,
+                                std::vector<CurveSceneChunk> *chunks) -> bool {
+    lrt_result lrt_err = LRT_RESULT_OK;
     const size_t n = ctx.opt.hermite_segments, strands = c.strand_span.size() - 1;
     for (size_t s0 = 0; s0 < strands;) {
       size_t s1 = s0 + 1;
       while (s1 < strands && c.strand_span[s1 + 1] - c.strand_span[s0] <= chunk_segments) ++s1;
       const size_t a = c.strand_span[s0], count = c.strand_span[s1] - a;
       if (!CurveBuildFits(ctx.opt, count)) return false;
-      auto *chunks = &ctx.direct.round_curve_chunks;
       CurveSceneChunk chunk;
       chunk.first = chunks->empty() ? 0 : chunks->back().first + chunks->back().count;
       chunk.count = count * n;
@@ -6207,6 +6278,7 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
                                 const CurveRuns &runs,
                                 std::vector<CurveSceneChunk> *chunks,
                                 bool flat, const char *label) -> bool {
+    lrt_result lrt_err = LRT_RESULT_OK;
     size_t run_offset = 0;
     for (size_t s = 0; s < strand_first.size();) {
       size_t segs = 0;
@@ -6344,7 +6416,7 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
   // accumulated every transformed point/radius in scene-wide vectors before
   // splitting them, which defeated the chunk limit for scenes with many large
   // curve prims. Each local carrier is released after its LightRT chunks are
-  // built, so peak memory is bounded by one source prim plus one chunk.
+  // built, so peak memory is bounded by the few source prims built at a time.
   // Points prims: one LightRT point cloud (spheres; ray-facing discs under
   // -usdrecordLook, as Storm's refined sprites).
   std::vector<float> point_centers, point_radii;
@@ -6388,19 +6460,28 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
       }
       continue;
     }
+  }
+
+  struct PrimCurves {
+    std::vector<CurveSceneChunk> round, flat, ribbon, rfribbon;
+    Bounds bounds;
+    size_t skipped{0}, invalid{0};
+  };
+  auto build_prim = [&](const CurveJobCore &job, PrimCurves *out) -> bool {
+    if (job.prim.GetTypeName() == "Points") return true;
     CurvePointViewCore point_source;
     if (!ReadCurvePointViewCore(job.prim, time, ctx.clip_stage_loader,
                                 &point_source)) {
-      ++ctx.stats.skipped_curves;
-      ++ctx.stats.invalid_curve_data;
-      continue;
+      ++out->skipped;
+      ++out->invalid;
+      return true;
     }
     std::vector<int32_t> counts32 =
         ReadIntArrayLazy(job.prim, "curveVertexCounts", time);
     if (counts32.empty()) {
-      ++ctx.stats.skipped_curves;
-      ++ctx.stats.invalid_curve_data;
-      continue;
+      ++out->skipped;
+      ++out->invalid;
+      return true;
     }
     size_t total_points = 0;
     bool counts_valid = true;
@@ -6414,9 +6495,9 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
       total_points += static_cast<size_t>(value);
     }
     if (!counts_valid || total_points != point_source.view.size() / 3) {
-      ++ctx.stats.skipped_curves;
-      ++ctx.stats.invalid_curve_data;
-      continue;
+      ++out->skipped;
+      ++out->invalid;
+      return true;
     }
     std::vector<int> counts(counts32.begin(), counts32.end());
     std::vector<float> widths = ReadFloatArrayLazy(job.prim, "widths", time);
@@ -6427,7 +6508,7 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
                               job.prim.GetTypeName() == "BasisCurves";
     const bool flat =
         job.prim.GetPropertyValue("normals") != nullptr || storm_ribbon;
-    if (flat && !include_flat) continue;
+    if (flat && !include_flat) return true;
     // Analytic ruled ribbons: cubic/linear BasisCurves with the ribbon kernel
     // enabled. Authored normals select the oriented kernel, otherwise the
     // ray-facing one (unoriented curves under -usdrecordLook).
@@ -6530,15 +6611,15 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
             }
           }
         }
-        if (runs.count == 0) continue;
+        if (runs.count == 0) return true;
         const bool oriented = spans[0].has_normals;
         const bool cubic_emit = oriented && cubic_mode;
         if (!build_ribbon_chunks(q0, q1, q2, q3, wv0, wv1, rv0, rv1, runs,
                                 oriented, cubic_emit,
-                                oriented ? &ctx.direct.ribbon_chunks
-                                         : &ctx.direct.rfribbon_chunks))
+                                oriented ? &out->ribbon
+                                         : &out->rfribbon))
           return false;
-        continue;
+        return true;
       }
     }
     std::vector<float> curve_points, curve_radii;
@@ -6557,7 +6638,7 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
           point_source.view.begin(), tangents.begin(),
           point_source.view.size() / 3, counts, widths,
           ctx.opt.hermite_segments, job.world, &curve_points,
-          &curve_radii, &curve_first, &curve_count, &ctx.bounds);
+          &curve_radii, &curve_first, &curve_count, &out->bounds);
     } else {
       if (hermite && have_tangents && !tangents.empty())
         std::cerr << "WARN: HermiteCurves '" << job.prim.GetPath().str()
@@ -6566,7 +6647,7 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
                            point_source.view.size() / 3, &counts, widths,
                            ctx.opt.hermite_segments, job.world, &curve_points,
                            &curve_radii, &curve_first, &curve_count,
-                           &ctx.bounds);
+                           &out->bounds);
     }
     {
       // primvars:displayColor (constant / uniform per curve / first vertex)
@@ -6593,8 +6674,8 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
       // per authored curve, vertex colours use the authored first vertex.
     }
     if (curve_first.empty()) {
-      ++ctx.stats.skipped_curves;
-      continue;
+      ++out->skipped;
+      return true;
     }
     // UsdGeomCurves::ComputeExtent: the authored control points padded by
     // the largest half-width (cubic curves stay inside their hull).
@@ -6605,22 +6686,59 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
       for (size_t i = 0; i < total_points; ++i) {
         const Vec3 p = TransformPoint(job.world,
                                       Vec3{cp[i * 3], cp[i * 3 + 1], cp[i * 3 + 2]});
-        Expand(&ctx.bounds, Sub(p, Vec3{max_r, max_r, max_r}));
-        Expand(&ctx.bounds, Add(p, Vec3{max_r, max_r, max_r}));
+        Expand(&out->bounds, Sub(p, Vec3{max_r, max_r, max_r}));
+        Expand(&out->bounds, Add(p, Vec3{max_r, max_r, max_r}));
       }
     }
     if (!cubic.span_first.empty() &&
         cubic.span_first.size() * ctx.opt.hermite_segments == curve_runs.count) {
-      if (!build_cubic_chunks(cubic, curve_runs)) return false;
-      continue;
+      if (!build_cubic_chunks(cubic, curve_runs, &out->round)) return false;
+      return true;
     }
     if (!build_curve_chunks(
             curve_points, curve_radii, curve_first, curve_count,
             curve_runs,
-            flat ? &ctx.direct.flat_curve_chunks
-                 : &ctx.direct.round_curve_chunks,
+            flat ? &out->flat
+                 : &out->round,
             flat, flat ? "flat" : "round"))
       return false;
+    return true;
+  };
+  std::vector<PrimCurves> built(jobs.size());
+  std::atomic<size_t> next_job{0};
+  std::atomic<bool> failed{false};
+  auto worker = [&]() {
+    for (size_t i; !failed && (i = next_job.fetch_add(1)) < jobs.size();)
+      if (!build_prim(jobs[i], &built[i])) failed = true;
+  };
+  {
+    std::vector<std::unique_ptr<StackThread>> pool;
+    for (unsigned t = 1; t < parallel; ++t)
+      pool.push_back(std::make_unique<StackThread>(worker));
+    worker();
+    for (auto &th : pool) th->join();
+  }
+  if (failed) return false;
+  // In prim order. Round and flat chunks number their segments across the scene.
+  auto append = [](std::vector<CurveSceneChunk> *all, std::vector<CurveSceneChunk> *add,
+                   bool across) {
+    const size_t base = across && !all->empty() ? all->back().first + all->back().count : 0;
+    for (CurveSceneChunk &chunk : *add) {
+      chunk.first += base;
+      all->push_back(std::move(chunk));
+    }
+  };
+  for (PrimCurves &prim : built) {
+    append(&ctx.direct.round_curve_chunks, &prim.round, true);
+    append(&ctx.direct.flat_curve_chunks, &prim.flat, true);
+    append(&ctx.direct.ribbon_chunks, &prim.ribbon, false);
+    append(&ctx.direct.rfribbon_chunks, &prim.rfribbon, false);
+    if (prim.bounds.valid) {
+      Expand(&ctx.bounds, prim.bounds.lo);
+      Expand(&ctx.bounds, prim.bounds.hi);
+    }
+    ctx.stats.skipped_curves += prim.skipped;
+    ctx.stats.invalid_curve_data += prim.invalid;
   }
   ctx.direct.curves_face_viewer = ctx.opt.usdrecord_look;
   {
@@ -6650,6 +6768,8 @@ bool BuildCoreCurves(RenderContext &ctx, const std::vector<CurveJobCore> &jobs,
   }
   if (!point_info.empty()) {
     ctx.direct.points_as_discs = ctx.opt.usdrecord_look;
+    lrt_result lrt_err = LRT_RESULT_OK;
+    build_opts.num_threads = threads;
     ctx.direct.points.reset(lrt_points_scene_build(
         point_centers.data(), point_radii.data(), nullptr,
         ctx.direct.points_as_discs ? LRT_POINT_DISC : LRT_POINT_SPHERE,
@@ -7959,9 +8079,13 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
   std::atomic<bool> oom{false};
   const size_t njobs = jobs.size();
   const size_t chunk = std::max<size_t>(size_t(nthreads) * 2u, 1u);
+  // The weights come from a walk of the whole stage: only for jobs that use them.
+  const bool any_blend = std::any_of(jobs.begin(), jobs.end(), [](const MeshJobCore &job) {
+    return job.prim.GetRelationship("skel:blendShapeTargets") != nullptr;
+  });
   const std::unordered_map<std::string, float> blend_weights =
-      stage ? GatherBlendShapeWeightsCore(*stage, time)
-            : std::unordered_map<std::string, float>();
+      stage && any_blend ? GatherBlendShapeWeightsCore(*stage, time)
+                         : std::unordered_map<std::string, float>();
   try {
     for (size_t cstart = 0;
          cstart < njobs && !oom.load(std::memory_order_relaxed);
@@ -8087,6 +8211,7 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
         } else if (out_vertices) {
           out_vertices->insert(out_vertices->end(), r.v.begin(), r.v.end());
         }
+        uint32_t job_mat = 0;
         // Slim store: assign each of this job's triangles a global material id and
         // append the job's material to the shared table (one entry per job). Both
         // the instanced (TriStore) and flat (FlatTri) slim records carry a mat_id.
@@ -8107,11 +8232,17 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
             }
             out_mat_table->push_back(r.mat);
             if (r.has_back) out_mat_table->push_back(r.back_mat);
-            for (auto &ts : r.t) ts.mat_id = mid;
+            if constexpr (std::is_same<typename TVec::value_type, FlatTri>::value)
+              for (auto &ts : r.t) ts.mat_id = mid;
+            else
+              job_mat = mid;
           }
         }
         if (capture_subd && r.subd.active) SubdAccumAppend(&r.subd, out_tris->size());
-        out_tris->insert(out_tris->end(), r.t.begin(), r.t.end());
+        if constexpr (std::is_same<typename TVec::value_type, TriStore>::value)
+          out_tris->Append(TriStore{job_mat}, r.t.size());
+        else
+          out_tris->insert(out_tris->end(), r.t.begin(), r.t.end());
         if (want_uvs)
           out_tri_uvs->insert(out_tri_uvs->end(), r.uv.begin(), r.uv.end());
         if (want_uvs && out_tri_uvs1)
@@ -8134,7 +8265,7 @@ bool StreamMeshJobs(const std::vector<MeshJobCore> &jobs, uint32_t purpose_mask,
         if (out_job_tri_counts) out_job_tri_counts->push_back(r.t.size());
         if (out_job_bounds) out_job_bounds->push_back(r.b);
         FVec().swap(r.v);
-        TVec().swap(r.t);
+        r.t = TVec();
         FVec().swap(r.uv);
         FVec().swap(r.geomprops);
         ByteVec().swap(r.geomprops_valid);
@@ -8186,6 +8317,31 @@ static bool HasVolumePrim(const lightusd::Stage &stage) {
   for (const auto &root : stage.GetRootPrims())
     if (HasVolumePrim(root)) return true;
   return false;
+}
+
+// Drop the properties of geometry and material prims, which extraction has
+// consumed. Later readers (lights, volumes, cameras, render settings, id maps)
+// need the transforms above them, and paths and types, which stay.
+static void ReleaseConsumedPrims(lightusd::Stage *stage) {
+  const lightusd::Layer *layer = stage->GetRootLayer();
+  if (!layer) return;
+  bool keep_shaders = false;  // a light input may be connected to one
+  for (const lightusd::PrimSpec &prim : layer->prims()) {
+    const std::string &type = prim.type_name();
+    if (type.size() >= 5 && type.compare(type.size() - 5, 5, "Light") == 0 &&
+        prim.has_connections())
+      keep_shaders = true;
+  }
+  stage->ReleasePrimProperties([&](const lightusd::PrimSpec &prim) {
+    const std::string &type = prim.type_name();
+    if (type == "Material" || type == "Shader") return !keep_shaders;
+    if (type != "Mesh" && type != "BasisCurves") return false;
+    for (uint32_t child : prim.child_indices()) {
+      const lightusd::PrimSpec *c = layer->prim(child);
+      if (!c || c->type_name() != "GeomSubset") return false;
+    }
+    return true;
+  });
 }
 
 // A mesh job whose streamed triangles can change over time without its world
@@ -8278,6 +8434,94 @@ static bool StreamFlatJobs(RenderContext &ctx, const std::vector<MeshJobCore> &j
                             opt.mtlx_runtime.get(), 1),
                         &ctx.mtlx_geomprop_requests, o.geomprops, o.geomprops_valid,
                         o.job_tri_counts, o.job_bounds);
+}
+
+// Replace the per-corner normals (36 bytes per triangle) and colors (12) of a
+// BLAS by a table of the distinct corners and three indices per triangle. The
+// values are kept bit for bit. Meshes share most corners between triangles, which
+// leaves 16 to 20 bytes; a BLAS that would not get smaller stays as it is.
+static void PackBlasCorners(Blas *b) {
+  const size_t nt = b->tris.size(), nc = nt * 3;
+  if (b->is_curve || nt == 0 || b->tri_normals.size() != nt * 9 || nc >= 0xffffffffu) return;
+  const bool colors = b->tri_colors.size() == nt * 12;
+  struct Corner {
+    uint32_t w[4];  // normal bits, color
+  };
+  auto corner = [&](size_t i) {
+    Corner c{};
+    std::memcpy(c.w, &b->tri_normals[i * 3], 12);
+    if (colors) std::memcpy(&c.w[3], &b->tri_colors[i * 4], 4);
+    return c;
+  };
+  auto hash = [](const Corner &c) {
+    uint64_t h = 0;
+    for (uint32_t w : c.w) {
+      h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+      h ^= h >> 29;
+    }
+    return size_t(h);
+  };
+  constexpr uint32_t kEmpty = 0xffffffffu;
+  // Bytes: 48 (36 without colors) per triangle now; 12 for indices (at most) and
+  // 16 (12) per distinct corner after. Stop where that no longer saves anything.
+  const size_t limit = nt * 2;
+  try {
+    std::vector<Corner> values;
+    values.reserve(nt / 2 + 16);
+    size_t cap = 64;
+    while (cap < nt) cap *= 2;
+    std::vector<uint32_t> table(cap, kEmpty);
+    IdxVec index(nc);
+    for (size_t i = 0; i < nc; ++i) {
+      const Corner c = corner(i);
+      size_t at = hash(c) & (cap - 1);
+      while (table[at] != kEmpty && std::memcmp(&values[table[at]], &c, sizeof(c)) != 0)
+        at = (at + 1) & (cap - 1);
+      if (table[at] != kEmpty) {
+        index[i] = table[at];
+        continue;
+      }
+      if (values.size() >= limit) return;
+      index[i] = table[at] = uint32_t(values.size());
+      values.push_back(c);
+      if (values.size() * 3 > cap * 2) {
+        cap *= 2;
+        table.assign(cap, kEmpty);
+        for (size_t v = 0; v < values.size(); ++v) {
+          size_t to = hash(values[v]) & (cap - 1);
+          while (table[to] != kEmpty) to = (to + 1) & (cap - 1);
+          table[to] = uint32_t(v);
+        }
+      }
+    }
+    std::vector<uint32_t>().swap(table);
+    const size_t nv = values.size();
+    const bool small = nv <= (size_t(1) << 21);
+    if (small) {
+      IdxVec packed(nt * 2);
+      for (size_t t = 0; t < nt; ++t) {
+        const uint64_t w = uint64_t(index[t * 3]) | uint64_t(index[t * 3 + 1]) << 21 |
+                           uint64_t(index[t * 3 + 2]) << 42;
+        packed[t * 2] = uint32_t(w);
+        packed[t * 2 + 1] = uint32_t(w >> 32);
+      }
+      index.swap(packed);
+    }
+    FloatVec normals(nv * 3);
+    IdxVec rgba(colors ? nv : 0);
+    for (size_t v = 0; v < nv; ++v) {
+      std::memcpy(&normals[v * 3], values[v].w, 12);
+      if (colors) rgba[v] = values[v].w[3];
+    }
+    b->corner_normals.swap(normals);
+    b->corner_colors.swap(rgba);
+    b->corner_index.swap(index);
+    b->corner_index21 = small;
+    FloatVec().swap(b->tri_normals);
+    if (colors) ByteVec().swap(b->tri_colors);
+  } catch (const std::bad_alloc &) {
+    // Over -maxMem while packing: the arrays as streamed still work.
+  }
 }
 
 bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
@@ -8418,6 +8662,7 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
       // per subset BEFORE resolution, so each job resolves its own material.
       ExpandGeomSubsetJobsCore(ctx.stage, time, &base_jobs);
       ctx.stats.meshes = base_jobs.size();
+      ConvertMaterialsAhead(ctx.stage, {&base_jobs}, opt.threads, &tc);
       for (MeshJobCore &job : base_jobs) {
         ResolveMeshMaterialCached(ctx.stage, job.prim, tc, mat_cache, &job);
       }
@@ -8566,11 +8811,16 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
     // Per-face GeomSubset materials: split subset-bound meshes (base and
     // prototype alike) into one job per subset before resolution.
     ExpandGeomSubsetJobsCore(ctx.stage, time, &base_jobs);
+    std::vector<const std::vector<MeshJobCore> *> all_jobs{&base_jobs};
+    for (std::vector<MeshJobCore> &pj : proto_jobs) {
+      ExpandGeomSubsetJobsCore(ctx.stage, time, &pj);
+      all_jobs.push_back(&pj);
+    }
+    ConvertMaterialsAhead(ctx.stage, all_jobs, opt.threads, &tc);
     for (MeshJobCore &job : base_jobs) {
       ResolveMeshMaterialCached(ctx.stage, job.prim, tc, mat_cache, &job);
     }
     for (std::vector<MeshJobCore> &pj : proto_jobs) {
-      ExpandGeomSubsetJobsCore(ctx.stage, time, &pj);
       for (MeshJobCore &job : pj) {
         ResolveMeshMaterialCached(ctx.stage, job.prim, tc, mat_cache, &job);
       }
@@ -8663,6 +8913,8 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
               &ctx.mtlx_geomprop_requests, &ctx.blas[b].tri_geomprops,
               &ctx.blas[b].tri_geomprops_valid))
         gstream_ok.store(false, std::memory_order_relaxed);
+      else if (!opt.coherent_colors)  // which reorders tri_colors itself
+        PackBlasCorners(&ctx.blas[b]);
     }
   };
   const unsigned gthreads = std::min<unsigned>(
@@ -8711,6 +8963,8 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
     // Do not retain the authored job records while the remaining prototypes
     // build; this is significant for subset-heavy composed scenes.
     std::vector<MeshJobCore>().swap(proto_jobs[i]);
+    // Before the next prototype and the BVH builds add to it.
+    if (stream_ok && !opt.coherent_colors) PackBlasCorners(&ctx.blas[b]);
   }
   if (!stream_ok) {
     std::cerr << "Aborting: triangle stream exceeded memory cap "
@@ -8745,6 +8999,7 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   ctx.stream_seconds =
       std::chrono::duration<double>(stream_t1 - stream_t0).count();
 
+  if (ctx.single_frame) ReleaseConsumedPrims(&ctx.stage);
   FinishPhase(ctx, "prototype geometry");
 
   // Guard the BLAS builds (LightRT allocates outside our pool): the build adds
@@ -8935,6 +9190,8 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
     }
   }
 
+  FinishPhase(ctx, "geometry BVHs");
+
   // Flatten nested instancing into the single level a TLAS expresses. A prototype
   // whose subtree contains instancers contributed nested placements (in that
   // prototype's local space, `proto_nested[blas-1]`). Each top-level placement of
@@ -8992,8 +9249,10 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
       };
 
       std::vector<InstanceRT> expanded;
-      expanded.reserve(instances.size());
       size_t addedM = 0;
+      size_t max_curve_split = 1;
+      for (const std::vector<uint32_t> &sub : curve_proto_blas)
+        max_curve_split = std::max(max_curve_split, sub.size());
       // Guard the expanded instance arrays against the process memory cap before
       // materializing them (build() is memoized, so this pre-pass is cheap and the
       // expansion loop below reuses the cached flat[]/flatC[]). Nested instancing can
@@ -9016,6 +9275,10 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
                     << ".\n  Raise -maxMem or restrict with -mask.\n";
           return false;
         }
+        // Room for the base groups and curves too: the list below is finished in
+        // place, without a second copy of tens of millions of placements.
+        expanded.reserve(projM + n_base_groups + projC * max_curve_split);
+        curve_inst.instances.reserve(projC);
       }
       for (const InstanceRT &it : instances) {
         expanded.push_back(it);  // the prototype's own base at its outer transform
@@ -9056,7 +9319,7 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
     box.vertices.reserve(36 * 3);
     for (int i = 0; i < 36; ++i)
       for (int k = 0; k < 3; ++k) box.vertices.push_back(kC[kI[i]][k]);
-    box.tris.resize(12);  // TriStore{mat_id=0}; geometry lives in the lrt scene
+    box.tris.Append(TriStore{0}, 12);  // geometry lives in the lrt scene
     box.mat_table.resize(1);  // one default-grey TriMat
     lrt_result be = LRT_RESULT_OK;
     box.scene = lrt_tri_scene_build(box.vertices.data(), 12, &build_opts, &be);
@@ -9083,44 +9346,41 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   // prototype placement. instance_id indexes ctx.instances (resolved back to
   // blas_id + transform at shade time).
   //
-  // For Island-scale scenes this is tens of millions of instances. The per-
-  // instance fill (two 3x4 copies + an 8-corner bounds expand) is independent,
-  // so it runs in parallel: a validity mask is filled in parallel, an exclusive
-  // scan assigns each kept instance its output slot (preserving the serial
-  // base->instances->curves order, hence identical instance_id), then the
-  // InstanceRT/lrt_instance arrays are scattered in parallel with per-thread
-  // bounds and triangle-count reductions. Output is byte-identical to the serial
-  // fill (indexed writes + min/max + integer sums are all order-invariant).
+  // For Island-scale scenes this is tens of millions of instances, so validity,
+  // bounds and triangle counts are gathered in parallel (order does not matter to
+  // any of them); the order base -> instances -> curves fixes the instance ids.
   static const float kIdentO2W[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-  std::vector<lrt_instance> lrt_insts;
   const size_t n_inst_src = instances.size();
-  // Expand curve placements: one TLAS instance per sub-BLAS of each curve
-  // instance's prototype (split prototypes have several), all at the instance's
-  // transform. (curve_inst.instances persists, so o2w pointers stay valid.)
-  std::vector<std::pair<uint32_t, const float *>> curve_placements;
+  // One TLAS instance per sub-BLAS of each curve instance's prototype (split
+  // prototypes have several), all at the instance's transform.
+  size_t n_curve_src = 0;
   for (const CurveInstanceRT &ci : curve_inst.instances)
-    for (uint32_t bid : curve_proto_blas[ci.curve_proto_idx])
-      curve_placements.push_back({bid, ci.o2w});
-  const size_t n_curve_src = curve_placements.size();
+    n_curve_src += curve_proto_blas[ci.curve_proto_idx].size();
   const size_t n_src = n_base_groups + n_inst_src + n_curve_src;
-  // Resolve a source index [0, n_src) to its (blas_id, o2w) without materializing
-  // a unified array: [0, G) = base groups (at identity), [G, G+nI) = native
-  // instances, the remainder = instanced curve sub-BLAS placements.
+  // The list is finished in the array the instances are in already: base groups
+  // (at identity) moved in front, curve placements appended.
+  std::vector<InstanceRT> placed = std::move(instances);
+  placed.resize(n_src);
+  if (n_inst_src && n_base_groups)
+    std::memmove(static_cast<void *>(placed.data() + n_base_groups), placed.data(),
+                 n_inst_src * sizeof(InstanceRT));
+  for (size_t g = 0; g < n_base_groups; ++g) {
+    placed[g].blas_id = base_blas_id(g);
+    std::memcpy(placed[g].o2w, kIdentO2W, sizeof(kIdentO2W));
+  }
+  {
+    size_t at = n_base_groups + n_inst_src;
+    for (const CurveInstanceRT &ci : curve_inst.instances)
+      for (uint32_t bid : curve_proto_blas[ci.curve_proto_idx]) {
+        placed[at].blas_id = bid;
+        std::memcpy(placed[at++].o2w, ci.o2w, sizeof(ci.o2w));
+      }
+  }
+  ctx.stats.curve_instances = curve_inst.instances.size();
+  std::vector<CurveInstanceRT>().swap(curve_inst.instances);
   auto src_at = [&](size_t i, uint32_t *blas_id, const float **o2w) {
-    if (i < n_base_groups) {
-      *blas_id = base_blas_id(i);
-      *o2w = kIdentO2W;
-      return;
-    }
-    i -= n_base_groups;
-    if (i < n_inst_src) {
-      *blas_id = instances[i].blas_id;
-      *o2w = instances[i].o2w;
-      return;
-    }
-    i -= n_inst_src;
-    *blas_id = curve_placements[i].first;
-    *o2w = curve_placements[i].second;
+    *blas_id = placed[i].blas_id;
+    *o2w = placed[i].o2w;
   };
   auto blas_ok = [&](uint32_t blas_id) {
     return blas_id < ctx.blas.size() && ctx.blas[blas_id].scene;
@@ -9203,16 +9463,6 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
                 << " mesh instances)\n";
   }
 
-  // Exclusive scan -> output slot per kept instance (cheap, ~tens of ms at 22M).
-  std::vector<uint32_t> slot(n_src);
-  uint32_t kept = 0;
-  for (size_t i = 0; i < n_src; ++i) {
-    slot[i] = kept;
-    kept += valid[i];
-  }
-  ctx.instances.resize(kept);
-  lrt_insts.resize(kept);
-
   std::vector<Bounds> tls_bounds(ai_threads ? ai_threads : 1);
   std::vector<uint64_t> tls_tris(ai_threads ? ai_threads : 1, 0);
   run_range([&](unsigned tid, size_t b, size_t e) {
@@ -9232,16 +9482,10 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
         o = proxy_o2w;
         bid = rt_lod_box_blas;
       }
-      const uint32_t id = slot[i];
-      InstanceRT &inst = ctx.instances[id];
-      inst.blas_id = bid;
-      std::memcpy(inst.o2w, o, sizeof(inst.o2w));
-      lrt_instance &li = lrt_insts[id];
-      std::memset(&li, 0, sizeof(li));
-      li.blas_id = bid;
-      std::memcpy(li.obj2world, o, sizeof(li.obj2world));
-      li.instance_id = id;
-      li.mask = 0xffffffffu;
+      if (o == proxy_o2w) {
+        placed[i].blas_id = bid;
+        std::memcpy(placed[i].o2w, o, sizeof(placed[i].o2w));
+      }
       ExpandBoundsByTransformedO2W(&lb, local_bounds[bid], o);
       lt += uint64_t(ctx.blas[bid].tris.size());
     }
@@ -9256,26 +9500,35 @@ bool ExtractAndBuildBVH(RenderContext &ctx, double time) {
   }
   ctx.stats.triangles = 0;
   for (uint64_t v : tls_tris) ctx.stats.triangles += v;
+  // Close the gaps of dropped placements, in order.
+  size_t kept = 0;
+  for (size_t i = 0; i < n_src; ++i)
+    if (valid[i]) {
+      if (kept != i) placed[kept] = placed[i];
+      ++kept;
+    }
+  placed.resize(kept);
+  ctx.instances = std::move(placed);
   std::vector<uint8_t>().swap(valid);
-  std::vector<uint32_t>().swap(slot);
-  ctx.stats.curve_instances = curve_inst.instances.size();
-  // The collection-side instance lists are now fully copied into ctx.instances +
-  // lrt_insts; free them before lrt_tlas_build allocates the (peak) TLAS nodes.
-  std::vector<InstanceRT>().swap(instances);
-  std::vector<CurveInstanceRT>().swap(curve_inst.instances);
 
-  if (lrt_insts.empty()) {
+  if (ctx.instances.empty()) {
     if (HasVolumePrim(ctx.stage)) return true;
     std::cerr << "RT preview (next) found no renderable Mesh triangles.\n";
     return false;
   }
-  ctx.stats.meshes = base_job_count + instances.size();
+  ctx.stats.meshes = base_job_count;
 
   lrt_result terr = LRT_RESULT_OK;
   FinishPhase(ctx, "instance placement");
-  ctx.tlas = lrt_tlas_build(blas_ptrs.data(), blas_ptrs.size(),
-                            lrt_insts.data(), lrt_insts.size(), &build_opts,
-                            &terr);
+  // The TLAS reads ctx.instances itself; they stay as they are while it lives.
+  static_assert(sizeof(InstanceRT) == sizeof(lrt_placement) &&
+                    offsetof(InstanceRT, o2w) == offsetof(lrt_placement, obj2world),
+                "InstanceRT is an lrt_placement");
+  ctx.tlas = lrt_tlas_build_placements(
+      blas_ptrs.data(), blas_ptrs.size(),
+      reinterpret_cast<const lrt_placement *>(ctx.instances.data()),
+      ctx.instances.size(), &build_opts, &terr);
+  FinishPhase(ctx, "instance tree");
   const auto bvh_t1 = std::chrono::steady_clock::now();
   if (!ctx.tlas) {
     std::cerr << "Failed to build LightRT TLAS (err=" << int(terr) << ").\n";
@@ -9340,15 +9593,34 @@ void CollectMeshLightsCore(RenderContext &ctx) {
   // means), so every emissive prototype triangle is emitted once per instance,
   // transformed to world. The prototype's vertex soup is freed after its BVH is
   // built, so the positions come back out of the leaves (lrt_tri_get_verts).
-  for (const InstanceRT &inst : ctx.instances) {
+  // Emitters are found once per prototype: a scene can place billions of
+  // triangles and have no emissive one.
+  std::vector<std::vector<uint32_t>> emitters(ctx.blas.size());
+  bool any_emitter = false;
+  for (size_t bi = 0; bi < ctx.blas.size(); ++bi) {
+    const Blas &b = ctx.blas[bi];
+    if (b.is_curve || !b.scene || !lrt_tri_scene_has_verts(b.scene)) continue;
+    std::vector<uint8_t> emits(b.mat_table.size());
+    bool any = false;
+    for (size_t m = 0; m < emits.size(); ++m) {
+      emits[m] = b.mat_table[m].area_light &&
+                 !(Luminance(b.mat_table[m].emission) <= 1.0e-6f);
+      any = any || emits[m];
+    }
+    if (!any) continue;
+    b.tris.ForEachRun([&](uint32_t mid, size_t first, size_t end) {
+      if (mid >= emits.size() || !emits[mid]) return;
+      for (size_t t = first; t < end; ++t) emitters[bi].push_back(uint32_t(t));
+    });
+    any_emitter = any_emitter || !emitters[bi].empty();
+  }
+  const size_t emitting_instances = any_emitter ? ctx.instances.size() : 0;
+  for (size_t ii = 0; ii < emitting_instances; ++ii) {
+    const InstanceRT &inst = ctx.instances[ii];
     if (inst.blas_id >= ctx.blas.size()) continue;
     const Blas &b = ctx.blas[inst.blas_id];
-    if (b.is_curve || !b.scene || !lrt_tri_scene_has_verts(b.scene)) continue;
-    for (size_t t = 0; t < b.tris.size(); ++t) {
-      const uint32_t mid = b.tris[t].mat_id;
-      if (mid >= b.mat_table.size()) continue;
-      const TriMat &m = b.mat_table[mid];
-      if (!m.area_light || Luminance(m.emission) <= 1.0e-6f) continue;
+    for (const uint32_t t : emitters[inst.blas_id]) {
+      const TriMat &m = b.mat_table[b.tris[t].mat_id];
       float v0[3], v1[3], v2[3];
       if (!lrt_tri_get_verts(b.scene, uint32_t(t), v0, v1, v2)) continue;
       const Vec3 p0 = TransformPointO2W(inst.o2w, Vec3{v0[0], v0[1], v0[2]});
@@ -9724,11 +9996,12 @@ bool BuildCoreIbl(const lightusd::Stage &stage, const Options &opt,
         path = base_dir + "/" + path;
       }
     }
-    if (!LoadEnvImageFromFile(path, scale, &env)) return false;
+    if (!LoadEnvImageFromFile(path, scale, &env, probe_format == 0)) return false;
     env = RemapProbeToLatlong(std::move(env), probe_format);
   }
   const bool textured = !env_path.empty();
   if (!BuildIblFromEnv(std::move(env), ibl)) return false;
+  ibl->env.DropFloatPixels();  // only looked up from here on
   ibl->textured = textured;
   ibl->rotated = rotated;
   ibl->rx = rx;
@@ -10392,14 +10665,6 @@ bool BuildRenderContext(const Options &opt, RenderContext &ctx) {
   const double init_time = ctx.opt.default_time
                                ? std::numeric_limits<double>::quiet_NaN()
                                : ctx.opt.timecode;
-  if (!ExtractAndBuildBVH(ctx, init_time)) return false;
-
-  ctx.geometry_bounds = ctx.bounds;
-  if (!RefreshVolumesCore(ctx, init_time)) return false;
-
-  ResolveCameraCore(ctx);
-  ResolveBackPlateCore(ctx);
-
   // Image-based lighting: an explicit --env override wins, else the first
   // UsdLuxDomeLight's texture (scaled by intensity*color). Camera-light-only
   // comparisons suppress authored lighting, including a stage DomeLight, but
@@ -10412,6 +10677,17 @@ bool BuildRenderContext(const Options &opt, RenderContext &ctx) {
     std::cerr << "ibl: " << ctx.ibl.env.width << "x" << ctx.ibl.env.height
               << " (" << (ctx.opt.env_file.empty() ? "DomeLight" : "--env") << ")\n";
   }
+  // (Before the geometry: decoding and filtering a large map needs several times
+  // its final size for a moment, and this is where memory use is lowest.)
+
+  if (!ExtractAndBuildBVH(ctx, init_time)) return false;
+
+  ctx.geometry_bounds = ctx.bounds;
+  if (!RefreshVolumesCore(ctx, init_time)) return false;
+
+  ResolveCameraCore(ctx);
+  ResolveBackPlateCore(ctx);
+
   // Finite UsdLux lights (Rect/Sphere/Disk/Cylinder/Distant) -> ctx.lights, so the
   // shading path lights interiors that the dome can't reach (e.g. ALab's shot rig).
   ctx.lights = LightCache{};
@@ -10680,14 +10956,22 @@ static void FinishPhase(const RenderContext &ctx, const char *phase) {
   // This step is done with them; anything read again comes from the file cache.
   lightusd::CrateDataSource::DiscardAllMapped();
   if (!ctx.opt.stats) return;
-  std::cerr << "rss after " << phase << ": "
+  const std::chrono::duration<double> elapsed =
+      std::chrono::steady_clock::now() - ctx.created;
+  char at[32];
+  std::snprintf(at, sizeof(at), "%.1f s", elapsed.count());
+  std::cerr << "at " << at << ", rss after " << phase << ": "
             << MemBudget::GiB(MemBudget::ProcessRSS(ctx.opt.host_services.get()));
 #if defined(__linux__)
   std::ifstream status("/proc/self/status");
-  for (std::string line; std::getline(status, line);)
-    if (line.rfind("RssFile:", 0) == 0)
-      std::cerr << ", of which mapped files "
-                << MemBudget::GiB(size_t(std::strtoull(line.c_str() + 8, nullptr, 10)) * 1024);
+  for (std::string line; std::getline(status, line);) {
+    const char *what = line.rfind("RssFile:", 0) == 0  ? ", of which mapped files "
+                       : line.rfind("VmHWM:", 0) == 0 ? ", peak so far "
+                                                       : nullptr;
+    if (what)
+      std::cerr << what
+                << MemBudget::GiB(size_t(std::strtoull(line.c_str() + line.find(':') + 1, nullptr, 10)) * 1024);
+  }
 #endif
   std::cerr << "\n";
 }
@@ -10708,10 +10992,11 @@ static void PrintMemoryBreakdown(const RenderContext &ctx) {
     Kind *k = b.is_curve ? &curve : &mesh;
     add(k, b.scene);
     k->extra += bytes(b.vertices) + bytes(b.uverts) + bytes(b.indices) +
-                bytes(b.tris) + bytes(b.tri_uvs) + bytes(b.tri_uvs1) +
+                b.tris.bytes() + bytes(b.tri_uvs) + bytes(b.tri_uvs1) +
                 bytes(b.tri_geomprops) + bytes(b.tri_geomprops_valid) +
                 bytes(b.tri_colors) + bytes(b.tri_colors_slot) +
-                bytes(b.tri_normals) + bytes(b.mat_table);
+                bytes(b.tri_normals) + bytes(b.mat_table) + bytes(b.corner_normals) +
+                bytes(b.corner_colors) + bytes(b.corner_index);
   }
   add(&mesh, ctx.scene);
   for (const TriangleSceneChunk &c : ctx.triangle_chunks) add(&mesh, c.scene.get());
@@ -10730,9 +11015,29 @@ static void PrintMemoryBreakdown(const RenderContext &ctx) {
                 << mib(k->nodes) << " MiB, leaves " << mib(k->blocks)
                 << " MiB, shading " << mib(k->shading) << " MiB, other "
                 << mib(k->extra) << " MiB\n";
-  if (!ctx.instances.empty())
+  if (mesh.count) {
+    size_t soup = bytes(ctx.vertices), tris = bytes(ctx.tris), uvs = bytes(ctx.tri_uvs) + bytes(ctx.tri_uvs1),
+           colors = bytes(ctx.tri_colors), normals = bytes(ctx.tri_normals), props = 0, corners = 0;
+    for (const Blas &b : ctx.blas) {
+      soup += bytes(b.vertices) + bytes(b.uverts) + bytes(b.indices);
+      tris += b.tris.bytes() + bytes(b.mat_table);
+      uvs += bytes(b.tri_uvs) + bytes(b.tri_uvs1);
+      colors += bytes(b.tri_colors) + bytes(b.tri_colors_slot) + bytes(b.corner_colors);
+      normals += bytes(b.tri_normals) + bytes(b.corner_normals);
+      corners += bytes(b.corner_index);
+      props += bytes(b.tri_geomprops) + bytes(b.tri_geomprops_valid);
+    }
+    std::cerr << "memory mesh other: vertices " << mib(soup) << " MiB, materials " << mib(tris)
+              << " MiB, uvs " << mib(uvs) << " MiB, colors " << mib(colors) << " MiB, normals "
+              << mib(normals) << " MiB, corner indices " << mib(corners) << " MiB, geomprops " << mib(props) << " MiB\n";
+  }
+  if (!ctx.instances.empty()) {
+    size_t nodes = 0, insts = 0;
+    lrt_tlas_memory(ctx.tlas, &nodes, &insts);
     std::cerr << "memory instances: " << ctx.instances.size() << ", placements "
-              << mib(bytes(ctx.instances)) << " MiB\n";
+              << mib(ctx.instances.size() * sizeof(InstanceRT)) << " MiB, tree " << mib(nodes) << " MiB, other "
+              << mib(insts) << " MiB\n";
+  }
 }
 
 void PrintRTStats(const RenderContext &ctx) {
@@ -11078,6 +11383,7 @@ int RunRTPreviewCore(const Options &opt) {
     return EXIT_FAILURE;
   }
   RenderContext ctx;
+  ctx.single_frame = opt.frames.empty();
   if (!BuildRenderContext(opt, ctx)) return EXIT_FAILURE;
   PrintLoadSummaryCore(ctx);
   if (opt.stats) PrintRTStats(ctx);

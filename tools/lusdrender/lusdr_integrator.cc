@@ -1777,7 +1777,13 @@ bool ResolveTLASHit(const lrt_tlas_hit &th, const std::vector<Blas> &blas,
   // hit indexes by the leaf slot (cache-coherent) instead of prim_id; otherwise
   // the prim_id-ordered array is used. Same 12 bytes either way.
   const uint8_t *cc = nullptr;
-  if (!b.tri_colors_slot.empty()) {
+  uint32_t cv[3], packed_cc[3];
+  const bool packed = !b.corner_index.empty();
+  if (packed) b.CornerIndices(size_t(th.prim_id), cv);
+  if (packed && !b.corner_colors.empty()) {
+    for (int k = 0; k < 3; ++k) packed_cc[k] = b.corner_colors[cv[k]];
+    cc = reinterpret_cast<const uint8_t *>(packed_cc);
+  } else if (!b.tri_colors_slot.empty()) {
     const uint32_t slot = lrt_tri_get_slot(b.scene, th.prim_id);
     if (slot != LRT_TRI_NO_HIT && size_t(slot) * 12 + 11 < b.tri_colors_slot.size())
       cc = &b.tri_colors_slot[size_t(slot) * 12];
@@ -1828,8 +1834,14 @@ bool ResolveTLASHit(const lrt_tlas_hit &th, const std::vector<Blas> &blas,
   if (geometric_normal) *geometric_normal = out->n;
   // Smooth shading: interpolate per-corner authored normals (local) and transform
   // by the instance, falling back to the geometric normal above.
-  if (size_t(th.prim_id) * 9 + 8 < b.tri_normals.size()) {
-    const float *nn = &b.tri_normals[size_t(th.prim_id) * 9];
+  if (packed || size_t(th.prim_id) * 9 + 8 < b.tri_normals.size()) {
+    float packed_nn[9];
+    const float *nn = packed_nn;
+    if (packed)
+      for (int k = 0; k < 3; ++k)
+        std::memcpy(packed_nn + 3 * k, &b.corner_normals[size_t(cv[k]) * 3], 3 * sizeof(float));
+    else
+      nn = &b.tri_normals[size_t(th.prim_id) * 9];
     const float w1 = th.u, w2 = th.v, w0 = 1.0f - w1 - w2;
     Vec3 ln{w0 * nn[0] + w1 * nn[3] + w2 * nn[6],
             w0 * nn[1] + w1 * nn[4] + w2 * nn[7],

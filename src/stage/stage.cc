@@ -480,8 +480,8 @@ std::vector<std::string> UsdPrim::GetPropertyNames() const {
       }
     }
   }
-  for (const std::string& built_in :
-       GetSchemaRegistry().PropertyNames(*source)) {
+  const auto schema_names = GetSchemaRegistry().CachedPropertyNames(*source);
+  for (const std::string& built_in : *schema_names) {
     if (seen.insert(built_in).second) {
       names.push_back(built_in);
     }
@@ -1388,6 +1388,19 @@ Stage::StaticGeometryReleaseStats Stage::ReleaseStaticGeometryArraysForPrim(
   PrimSpec* mutable_prim = root_layer_->prim_mutable(prim.GetIndex());
   if (!mutable_prim || mutable_prim != prim.GetPrimSpec()) return {};
   return ReleasePrimStaticGeometryArrays(mutable_prim, min_array_elements);
+}
+
+size_t Stage::ReleasePrimProperties(
+    const std::function<bool(const PrimSpec&)>& consumed) {
+  size_t released = 0;
+  if (!root_layer_) return released;
+  for (size_t i = 0; i < root_layer_->prim_count(); ++i) {
+    PrimSpec* prim = root_layer_->prim_mutable(static_cast<uint32_t>(i));
+    if (!prim || !consumed(*prim)) continue;
+    prim->release_properties();
+    ++released;
+  }
+  return released;
 }
 
 // ============================================================
