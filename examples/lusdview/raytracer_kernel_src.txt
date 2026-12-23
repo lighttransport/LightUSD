@@ -468,21 +468,30 @@ __device__ F3 decodeRgbe(const unsigned char* p){
   return mk(((float)p[0]+.5f)*s,((float)p[1]+.5f)*s,
             ((float)p[2]+.5f)*s);
 }
+__device__ F3 domeTexel(const unsigned char* p,int rgbe,int srgb){
+  if(rgbe)return decodeRgbe(p);
+  F3 c=mk(p[0]*(1.f/255.f),p[1]*(1.f/255.f),p[2]*(1.f/255.f));
+  return srgb?mk(srgbToLinear(c.x),srgbToLinear(c.y),srgbToLinear(c.z)):c;
+}
+// A latlong image: texels are areas with the value at their centre, the columns
+// go around. CachePackedDomeTextureProposal does the same on the host.
 __device__ F3 sampleDomeEnv(const unsigned char* texels,const TexDesc* tex,
                             int numTex,int id,float u,float v,int rgbe){
-  if (!rgbe) return sampleTexRGB(texels,tex,numTex,id,u,v);
-  if (!texels||!tex||id<0||id>=numTex) return mk(0.f,0.f,0.f);
+  if (!texels||!tex||id<0||id>=numTex) return rgbe?mk(0.f,0.f,0.f):mk(1.f,1.f,1.f);
   TexDesc td=tex[id];
-  if(td.width<=0||td.height<=0) return mk(0.f,0.f,0.f);
-  u=wrapCoord(u,td.wrapS);v=wrapCoord(v,td.wrapT);
-  float fx=u*(float)(td.width-1),fy=v*(float)(td.height-1);
+  if(!rgbe&&td.isUdim) return sampleTexRGB(texels,tex,numTex,id,u,v);
+  if(td.width<=0||td.height<=0) return rgbe?mk(0.f,0.f,0.f):mk(1.f,1.f,1.f);
+  float fx=(u-floorf(u))*(float)td.width-.5f,fy=v*(float)td.height-.5f;
   int x0=(int)floorf(fx),y0=(int)floorf(fy);
-  int x1=x0+1<td.width?x0+1:x0,y1=y0+1<td.height?y0+1:y0;
-  float tx=fx-floorf(fx),ty=fy-floorf(fy);
-  F3 a=decodeRgbe(texels+td.offset+(y0*td.width+x0)*4);
-  F3 b=decodeRgbe(texels+td.offset+(y0*td.width+x1)*4);
-  F3 c=decodeRgbe(texels+td.offset+(y1*td.width+x0)*4);
-  F3 e=decodeRgbe(texels+td.offset+(y1*td.width+x1)*4);
+  float tx=fx-(float)x0,ty=fy-(float)y0;
+  int x1=x0+1<td.width?x0+1:0,y1=y0+1<td.height?y0+1:td.height-1;
+  if(x0<0)x0=td.width-1;
+  if(y0<0)y0=0;else if(y0>=td.height)y0=td.height-1;
+  const unsigned char* q=texels+td.offset;
+  F3 a=domeTexel(q+(y0*td.width+x0)*4,rgbe,td.srgb);
+  F3 b=domeTexel(q+(y0*td.width+x1)*4,rgbe,td.srgb);
+  F3 c=domeTexel(q+(y1*td.width+x0)*4,rgbe,td.srgb);
+  F3 e=domeTexel(q+(y1*td.width+x1)*4,rgbe,td.srgb);
   F3 ab=add(a,scale(sub(b,a),tx)),ce=add(c,scale(sub(e,c),tx));
   return add(ab,scale(sub(ce,ab),ty));
 }
@@ -1024,6 +1033,8 @@ struct PtMat {
   F3 transmissionScatter, volumeAlbedo, volumeEmission;
   float transmissionScatterG, volumeDensity;
   float opacity, authoredOpacity, alphaMode, implicitGlass;
+  float transparent; // UsdPreviewSurface opacityMode "transparent": opacity fades only the diffuse part
+  float cover;       // what is left of the diffuse part
 };
 
 __device__ F3 ptMul(F3 a,F3 b){return mk(a.x*b.x,a.y*b.y,a.z*b.z);}
@@ -1185,7 +1196,7 @@ __device__ PtMat ptResolveMaterial(
     F3 graphNormal,F3 graphPosition,F3 graphViewDirection,
     float graphSceneTime,float graphSceneFrame,
     const GeomPropDesc* geomProps,const float* geomPropValues,
-    int geomPropCount){
+    int geomPropCount,bool blend){
 #define evalMaterialXGraphUv(graph_,mid_,route_,u_,v_,u1_,v1_,face_,texels_,textures_,numTextures_) \
   evalMaterialXGraphUv(graph_,mid_,route_,u_,v_,u1_,v1_,face_,texels_,textures_,numTextures_,graphNormal,graphPosition,graphViewDirection,graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,tri)
   PtMat m; m.base=mk(.6f,.6f,.6f);m.emission=mk(0.f,0.f,0.f);
@@ -1200,7 +1211,7 @@ __device__ PtMat ptResolveMaterial(
   m.thinFilmWeight=0.f;m.thinFilmThickness=0.f;m.thinFilmIor=1.5f;
   m.dispersion=0.f;m.dispersionAbbe=0.f;m.transmissionDepth=0.f;m.thinWalled=0.f;
   m.transmissionScatter=mk(0.f,0.f,0.f);m.transmissionScatterG=0.f;m.volumeAlbedo=mk(1.f,1.f,1.f);m.volumeEmission=mk(0.f,0.f,0.f);m.volumeDensity=0.f;
-  m.opacity=1.f;m.authoredOpacity=1.f;m.alphaMode=0.f;m.implicitGlass=0.f;
+  m.opacity=1.f;m.authoredOpacity=1.f;m.alphaMode=0.f;m.implicitGlass=0.f;m.transparent=0.f;m.cover=1.f;
   int mid=mats?mats[tri]:-1;
   if(!front&&backMats&&backMats[tri]>=0)mid=backMats[tri];
   float w0=1.f-bu-bv;
@@ -1213,7 +1224,7 @@ __device__ PtMat ptResolveMaterial(
   if(mid>=0&&mid<numMats){
     if(matPbr){m.metal=fminf(fmaxf(matPbr[mid*6],0.f),1.f);m.rough=fminf(fmaxf(matPbr[mid*6+1],.02f),1.f);m.emission=mk(matPbr[mid*6+2],matPbr[mid*6+3],matPbr[mid*6+4]);}
     if(matLightRt){const float* p=&matLightRt[mid*LIGHTUSD_GPU_OPENPBR_FLOATS];if(p[51]>.5f){
-      m.base=scale(mk(p[0],p[1],p[2]),p[3]);m.specularColor=mk(p[4],p[5],p[6]);m.specularWeight=fminf(fmaxf(p[7],0.f),1.f);m.transmissionColor=mk(p[8],p[9],p[10]);m.transmission=fminf(fmaxf(p[11],0.f),1.f);m.transmissionScatter=mk(fmaxf(p[12],0.f),fmaxf(p[13],0.f),fmaxf(p[14],0.f));m.transmissionDepth=fmaxf(p[15],0.f);m.opacity=fminf(fmaxf(p[39],0.f),1.f);m.authoredOpacity=m.opacity;m.alphaMode=p[54];m.thinWalled=p[71]>=.5f?1.f:0.f;
+      m.base=scale(mk(p[0],p[1],p[2]),p[3]);m.specularColor=mk(p[4],p[5],p[6]);m.specularWeight=fminf(fmaxf(p[7],0.f),1.f);m.transmissionColor=mk(p[8],p[9],p[10]);m.transmission=fminf(fmaxf(p[11],0.f),1.f);m.transmissionScatter=mk(fmaxf(p[12],0.f),fmaxf(p[13],0.f),fmaxf(p[14],0.f));m.transmissionDepth=fmaxf(p[15],0.f);m.opacity=fminf(fmaxf(p[39],0.f),1.f);m.authoredOpacity=m.opacity;m.alphaMode=p[54];m.transparent=p[56];m.thinWalled=p[71]>=.5f?1.f:0.f;
       m.subsurfaceColor=mk(p[16],p[17],p[18]);m.subsurface=fminf(fmaxf(p[19],0.f),1.f);m.radius=scale(mk(fmaxf(p[20],1e-5f),fmaxf(p[21],1e-5f),fmaxf(p[22],1e-5f)),fmaxf(p[23],1e-5f));m.coatColor=mk(p[24],p[25],p[26]);m.coatWeight=fminf(fmaxf(p[27],0.f),1.f);m.sheenColor=mk(p[28],p[29],p[30]);m.sheenWeight=fminf(fmaxf(p[31],0.f),1.f);m.ior=fmaxf(p[43],1.0001f);m.coatRoughness=fminf(fmaxf(p[44],.02f),1.f);m.coatIor=fmaxf(p[45],1.0001f);m.sheenRoughness=fminf(fmaxf(p[46],.02f),1.f);m.transmissionScatterG=fminf(fmaxf(p[47],-.95f),.95f);m.subsurfaceAnisotropy=fminf(fmaxf(p[63],-.95f),.95f);m.subsurfaceScatterAnisotropy=fminf(fmaxf(p[64],-.95f),.95f);m.anisotropy=fminf(fmaxf(p[57]+.5f*p[59],-.95f),.95f);m.anisotropyRotation=p[58];m.coatAnisotropy=fminf(fmaxf(p[65]+.5f*p[69],-.95f),.95f);m.coatRotation=p[66];m.coatAffectColor=fminf(fmaxf(p[67],0.f),1.f);m.coatAffectRoughness=fminf(fmaxf(p[68],0.f),1.f);m.coatDarkening=fminf(fmaxf(p[70],0.f),1.f);m.thinFilmWeight=fminf(fmaxf(p[48],0.f),1.f);m.thinFilmThickness=fmaxf(p[49],0.f)*1e-3f;m.thinFilmIor=fmaxf(p[50],1.f);m.dispersion=fmaxf(p[60]*p[62],0.f);m.dispersionAbbe=fmaxf(p[61],0.f);m.volumeAlbedo=mk(fmaxf(p[72],0.f),fmaxf(p[73],0.f),fmaxf(p[74],0.f));m.volumeDensity=fmaxf(p[75],0.f);m.volumeEmission=scale(mk(fmaxf(p[76],0.f),fmaxf(p[77],0.f),fmaxf(p[78],0.f)),fmaxf(p[79],0.f));m.emission=scale(mk(p[32],p[33],p[34]),fmaxf(p[35],0.f));}}
     if(matTex){int tid=matTex[mid*LIGHTUSD_GPU_MATERIAL_TEX_SLOTS];F4 q=sampleMaterialTexture(texels,textures,numTextures,tid,u,v,(unsigned)tri,0.f,mk4(1.f,1.f,1.f,1.f));m.base=mk(m.base.x*q.x,m.base.y*q.y,m.base.z*q.z);m.opacity*=q.w;int opacityTid=matTex[mid*LIGHTUSD_GPU_MATERIAL_TEX_SLOTS+5];if(opacityTid>=0){F4 oq=sampleMaterialTexture(texels,textures,numTextures,opacityTid,u,v,(unsigned)tri,0.f,mk4(1.f,1.f,1.f,1.f));const float* tp=matTexParam?&matTexParam[mid*LIGHTUSD_GPU_MATERIAL_TEX_PARAM_FLOATS]:0;int ch=tp?(int)(tp[66]+.5f):0;float sample=ch==1?oq.y:(ch==2?oq.z:(ch==3?oq.w:oq.x));m.opacity*=sample*(tp?tp[67]:1.f)+(tp?tp[68]:0.f);}}
     if(matGraph){int gb=mid*1395;if(matGraph[gb+1]>=0.f){F4 q=evalMaterialXGraphUv(matGraph,mid,0,u,v,u1,v1,tri,texels,textures,numTextures);m.base=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+2]>=0.f)m.metal=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,1,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f),1.f);if(matGraph[gb+3]>=0.f)m.rough=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,2,u,v,u1,v1,tri,texels,textures,numTextures).x,.02f),1.f);if(matGraph[gb+4]>=0.f)m.opacity=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,3,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f),1.f);if(matGraph[gb+7]>=0.f)m.subsurface=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,6,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f),1.f);if(matGraph[gb+8]>=0.f){F4 q=evalMaterialXGraphUv(matGraph,mid,7,u,v,u1,v1,tri,texels,textures,numTextures);m.subsurfaceColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+9]>=0.f){F4 q=evalMaterialXGraphUv(matGraph,mid,8,u,v,u1,v1,tri,texels,textures,numTextures);m.radius=mk(fmaxf(q.x,1e-5f),fmaxf(q.y,1e-5f),fmaxf(q.z,1e-5f));}if(matGraph[gb+10]>=0.f)m.specularWeight=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,9,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f),1.f);if(matGraph[gb+11]>=0.f){F4 q=evalMaterialXGraphUv(matGraph,mid,10,u,v,u1,v1,tri,texels,textures,numTextures);m.specularColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+12]>=0.f)m.transmission=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,11,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f),1.f);if(matGraph[gb+13]>=0.f){F4 q=evalMaterialXGraphUv(matGraph,mid,12,u,v,u1,v1,tri,texels,textures,numTextures);m.transmissionColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+14]>=0.f)m.coatWeight=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,13,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f),1.f);if(matGraph[gb+15]>=0.f){F4 q=evalMaterialXGraphUv(matGraph,mid,14,u,v,u1,v1,tri,texels,textures,numTextures);m.coatColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+16]>=0.f)m.coatRoughness=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,15,u,v,u1,v1,tri,texels,textures,numTextures).x,.02f),1.f);if(matGraph[gb+17]>=0.f)m.sheenWeight=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,16,u,v,u1,v1,tri,texels,textures,numTextures).x,0.f),1.f);if(matGraph[gb+18]>=0.f){F4 q=evalMaterialXGraphUv(matGraph,mid,17,u,v,u1,v1,tri,texels,textures,numTextures);m.sheenColor=mk(fmaxf(q.x,0.f),fmaxf(q.y,0.f),fmaxf(q.z,0.f));}if(matGraph[gb+19]>=0.f)m.sheenRoughness=fminf(fmaxf(evalMaterialXGraphUv(matGraph,mid,18,u,v,u1,v1,tri,texels,textures,numTextures).x,.02f),1.f);if(matGraph[gb+20]>=0.f)m.ior=fmaxf(evalMaterialXGraphUv(matGraph,mid,19,u,v,u1,v1,tri,texels,textures,numTextures).x,1.0001f);}
@@ -1278,6 +1289,7 @@ __device__ PtMat ptResolveMaterial(
   }
   if(insts){m.base=ptMul(m.base,mk(insts[hitInst].tint[0],insts[hitInst].tint[1],insts[hitInst].tint[2]));m.opacity*=insts[hitInst].tint[3];}
   m.opacity=fminf(fmaxf(m.opacity,0.f),1.f);
+  if(blend)return m;
   // Shared blend atlases commonly paint opaque regions and translucent glass
   // into one texture. Texture variation must not turn an authored-opaque
   // material into coverage noise or dielectric transmission.
@@ -1659,7 +1671,7 @@ __device__ F3 productionPath(
     const GeomPropDesc* geomProps,const float* geomPropValues,
     int geomPropCount,
     const float* gsS,const unsigned* gsN,const int* gsC,const float* gsF,
-    int gsChunks,float gsTime){
+    int gsChunks,float gsTime,bool blend){
   F3 L=mk(0.f,0.f,0.f),beta=mk(1.f,1.f,1.f);
   int subsurfaceEvents=0,transparentEvents=0,transmissionEvents=0;
   bool inSubsurface=false;
@@ -1783,14 +1795,24 @@ __device__ F3 productionPath(
     F3 p0=xfPt(insts[ii].o2w,mk(tv[0],tv[1],tv[2]));F3 p1=xfPt(insts[ii].o2w,mk(tv[3],tv[4],tv[5]));F3 p2=xfPt(insts[ii].o2w,mk(tv[6],tv[7],tv[8]));
     F3 gn=norm3(cross3(sub(p1,p0),sub(p2,p0)));bool front=dot3(gn,rd)<0.f;
     F3 n=front?gn:scale(gn,-1.f);F3 geomN=n;
-    PtMat m=ptResolveMaterial(tri,bu,bv,ii,front,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,insts,n,p,scale(rd,-1.f),graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount);
+    PtMat m=ptResolveMaterial(tri,bu,bv,ii,front,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,insts,n,p,scale(rd,-1.f),graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,blend);
     if(m.alphaMode>1.5f&&m.opacity<1.f&&m.implicitGlass<.5f&&
-       transparentEvents<16&&rndf(seed)>=m.opacity){
+       transparentEvents<16){
+     // The chance to stop here is the opacity. Highlights of a transparent
+     // preview surface do not fade, so it stops more often, at less weight.
+     float hit=m.opacity;
+     if(blend&&m.transparent>.5f){hit+=(1.f-hit)*(.25f+.25f*m.metal);m.cover=m.opacity;}
+     if(rndf(seed)>=hit){
+      beta=scale(beta,(1.f-m.opacity)/(1.f-hit));
       ro=add(ro,scale(rd,t+1e-4f));++transparentEvents;--bounce;
+      // Shadow rays end at this surface, so only this ray finds the light behind.
+      if(blend)previousDelta=true;
 #ifdef LUSD_LIGHT_VOLUME
-      flamePdf=0.f; // light samples stop here, so only rays find the flames behind
+      flamePdf=0.f;
 #endif
       continue;
+     }
+     if(hit>m.opacity)beta=scale(beta,1.f/hit);
     }
     // Production paths use the authored interpolated shading normal and the
     // same semantic/MaterialX tangent-space normal routes as preview shading.
@@ -1905,7 +1927,7 @@ __device__ F3 productionPath(
                      dielectric.y+(m.base.y-dielectric.y)*m.metal,
                      dielectric.z+(m.base.z-dielectric.z)*m.metal);
             f0=applyThinFilm(f0,fmaxf(dot3(n,v),0.f),m.thinFilmWeight,m.thinFilmThickness,m.thinFilmIor);
-            F3 dc=scale(m.base,(1.f-m.metal)*(1.f-m.transmission)*(1.f-m.subsurface));F3 sc=scale(m.sheenColor,m.sheenWeight*(1.f-m.metal)*(1.f-m.transmission));float cr=(m.coatIor-1.f)/(m.coatIor+1.f);F3 coatF0=scale(m.coatColor,cr*cr);float ignored=0.f;F3 brdf=ptEvaluateReflection(m,n,coatN,v,ld,dc,f0,sc,coatF0,m.coatWeight,0.f,0.f,0.f,&ignored);
+            F3 dc=scale(m.base,m.cover*(1.f-m.metal)*(1.f-m.transmission)*(1.f-m.subsurface));F3 sc=scale(m.sheenColor,m.sheenWeight*(1.f-m.metal)*(1.f-m.transmission));float cr=(m.coatIor-1.f)/(m.coatIor+1.f);F3 coatF0=scale(m.coatColor,cr*cr);float ignored=0.f;F3 brdf=ptEvaluateReflection(m,n,coatN,v,ld,dc,f0,sc,coatF0,m.coatWeight,0.f,0.f,0.f,&ignored);
             float areaFactor=lt==7?geometryArea:((lt>=1&&lt<=4)?fmaxf(lp[23],1e-7f):1.f);
             F3 E=scale(lightEmission,att*areaFactor*emitterCos*shape*nl/fmaxf(selectPdf,1e-8f));
 #ifdef LUSD_LIGHT_VOLUME
@@ -1922,11 +1944,11 @@ __device__ F3 productionPath(
              dielectric.y+(m.base.y-dielectric.y)*m.metal,
              dielectric.z+(m.base.z-dielectric.z)*m.metal);
     f0=applyThinFilm(f0,fmaxf(dot3(n,scale(rd,-1.f)),0.f),m.thinFilmWeight,m.thinFilmThickness,m.thinFilmIor);
-    F3 diffuseC=scale(m.base,(1.f-m.metal)*(1.f-m.transmission)*(1.f-m.subsurface));
+    F3 diffuseC=scale(m.base,m.cover*(1.f-m.metal)*(1.f-m.transmission)*(1.f-m.subsurface));
     F3 sheenC=scale(m.sheenColor,m.sheenWeight*(1.f-m.metal)*(1.f-m.transmission));
     F3 interfaceTransmission=m.transmissionDepth>0.f?mk(1.f,1.f,1.f):m.transmissionColor;F3 transmissionC=scale(interfaceTransmission,m.transmission*(1.f-m.metal));
     bool exiting=(mediumDepth>0&&mediumInstance[mediumDepth]==ii)||(!front&&mediumDepth==0);float interfaceEtaI=exiting&&mediumDepth==0?m.ior:mediumIor[mediumDepth],interfaceEtaT=exiting?mediumIor[mediumDepth>0?mediumDepth-1:0]:m.ior;float interfaceFr=fresnelDielectric(fmaxf(dot3(n,scale(rd,-1.f)),0.f),interfaceEtaI,interfaceEtaT),interfaceScale=interfaceFr/fmaxf(df0,1e-6f);F3 interfaceF=mk(fminf(fmaxf(f0.x*interfaceScale,0.f),1.f),fminf(fmaxf(f0.y*interfaceScale,0.f),1.f),fminf(fmaxf(f0.z*interfaceScale,0.f),1.f));transmissionC=mk(transmissionC.x*(1.f-interfaceF.x),transmissionC.y*(1.f-interfaceF.y),transmissionC.z*(1.f-interfaceF.z));
-    float subsurfaceEntry=(subsurfaceEvents<maxSubsurfaceEvents?m.subsurface:0.f)*
+    float subsurfaceEntry=m.cover*(subsurfaceEvents<maxSubsurfaceEvents?m.subsurface:0.f)*
                           (1.f-m.metal)*(1.f-m.transmission);
     F3 subsurfaceC=ptMul(mk(1.f-interfaceF.x,1.f-interfaceF.y,1.f-interfaceF.z),
                          mk(subsurfaceEntry,subsurfaceEntry,subsurfaceEntry));
@@ -2376,7 +2398,7 @@ extern "C" __global__ void trace(const float* tris, const float* nrms,
         maxDepth>0?maxDepth:1,rrDepth,(int)fmaxf(cam.pathLimits[0],1.f),
         cam.context[0],cam.context[1],geomProps,geomPropValues,geomPropCount,
         pointCount<0?pointCenters:nullptr,(const unsigned*)pointRadii,pointOrder,
-        pointMajor,pointCount<0?pointChunkCount:0,gsTime);
+        pointMajor,pointCount<0?pointChunkCount:0,gsTime,cam.context[2]<-.5f);
     float volumeDepth=1e30f;
     if(numVols>0 && tris && tlas && insts){
       int vh=-1,vi=-1;float vu=0.f,vv=0.f;

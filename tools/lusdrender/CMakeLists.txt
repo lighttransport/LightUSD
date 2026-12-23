@@ -1094,6 +1094,15 @@ if(LIGHTUSD_BUILD_TESTS)
     set_tests_properties(tool-lusdrender-materialx-volume-cpu PROPERTIES
                          TIMEOUT 180 SKIP_RETURN_CODE 77
                          LABELS "lusdrender;cpu;volume;materialx")
+    # Skipped without a CUDA device.
+    add_test(NAME tool-lusdrender-path-surfaces-cuda
+      COMMAND ${LUSDR_PYTHON}
+              ${PROJECT_SOURCE_DIR}/tools/lusdrender/check_cuda_path_surfaces.py
+              "$<TARGET_FILE:lusdrender>"
+              ${CMAKE_BINARY_DIR}/tools/lusdrender/path-surfaces-cuda)
+    set_tests_properties(tool-lusdrender-path-surfaces-cuda PROPERTIES
+                         TIMEOUT 300 SKIP_RETURN_CODE 77
+                         LABELS "lusdrender;gpu;cuda;material;regression")
     # Needs LRT_VDB_SAMPLES (the OpenVDB sample files); skipped without.
     add_test(NAME tool-lusdrender-volume-path-cpu
       COMMAND ${LUSDR_PYTHON}

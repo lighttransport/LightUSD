@@ -35,7 +35,7 @@ struct Cam {
   float vp[16];        // world->clip (wireframe edge projection)
   float lens[4];       // focus distance, aperture radius, enabled, reserved
   float pathLimits[4]; // SSS events, volume events, motion segments, variance
-  float context[4];    // MaterialX time, frame, reserved, reserved
+  float context[4];    // MaterialX time, frame, preview albedo or -1: paths blend by opacity, segment
 };
 
 // Trace kernel source, shared with the CUDA backend (compiled at runtime by
@@ -706,6 +706,7 @@ bool HipRayTracer::trace(const float invViewProj[16], const float viewProj[16],
     cam.pathLimits[1] = static_cast<float>(pathTrace->maxVolumeEvents);
     cam.pathLimits[2] = static_cast<float>(pathTrace->motionSegments);
     cam.pathLimits[3] = pathTrace->varianceThreshold;
+    if (!pathTrace->previewGlass) cam.context[2] = -1.0f;
   }
   void* dT = reinterpret_cast<void*>(dTris_), *dN = reinterpret_cast<void*>(dNrms_),
         *dC = reinterpret_cast<void*>(dCols_), *dG = reinterpret_cast<void*>(dGeo_),

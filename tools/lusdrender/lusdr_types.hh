@@ -985,6 +985,8 @@ struct Options {
   uint32_t path_trace_max_subsurface_events{16};
   uint32_t path_trace_max_volume_events{16};
   float path_trace_variance{0.02f};
+  // --pt-opacity glass: CUDA/HIP read translucent preview surfaces as glass.
+  bool path_trace_preview_glass{false};
   // -vkInstanced: on -vkr, build a TRUE two-level GPU TLAS (one BLAS per
   // prototype, one instance per placement) instead of flattening instances into
   // one world-space BLAS. Stores instanced geometry ONCE on the device (memory

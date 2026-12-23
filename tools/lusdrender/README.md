@@ -116,6 +116,7 @@ Common flags:
 | `-vkDevice N` | Select a Vulkan physical-device index for explicit multi-GPU validation (`-1`/omitted means automatic selection) |
 | `-cuda` / `-hip` | Headless RT using the GUI-free lusdview core, including packed MaterialX/OpenPBR preview shading |
 | `--path-trace` | Production path tracing on `-vkr`/`-cuda`/`-hip`; tune with `--pt-quality`, `--pt-samples`, `--pt-max-depth`, and `--pt-rr-depth` |
+| `--pt-opacity blend\|glass` | `-cuda --path-trace`: what a `UsdPreviewSurface` with an opacity below 1 is. `blend` (default) follows `opacityMode`: `transparent` fades the diffuse part and keeps the highlights, `presence` fades all; light samples stop at such a surface. `glass` reads an opacity from 0.125 as refracting glass, as assets such as ALab expect and as `-vkr` and lusdview still do |
 | `-largeSceneProfile caldera\|island\|alab` | Vulkan large-scene preset over backend/LOD/shared memory policy; explicit flags win |
 | `-w N -height N` | image size (`-height` omitted → from camera aspect) |
 | `-autoframe` | usdrecord-style auto camera framing |
@@ -393,8 +394,7 @@ lusdrender smoke.usda smoke.png -cuda --path-trace --pt-samples 1024 --linear-ou
 Limits: at most 8 volumes; all fields of a volume in one file under one transform; rendering
 is in RGB, also for spectral materials; no motion blur; no light linking for volumes. Volumes
 inside glass are not traced by the CUDA path tracer. Light that a small lamp or the sun sends
-onto a surface by way of a mirror or glass is found only by chance and is noisy. A preview
-surface with an opacity below 1 is blended on the CPU, but is glass to the CUDA path tracer.
+onto a surface by way of a mirror or glass is found only by chance and is noisy.
 MSVC builds and the other GPU backends have only the dense
 preview. `check_volume_path.py` checks all this on the OpenVDB sample files
 (`LRT_VDB_SAMPLES`).

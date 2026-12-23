@@ -539,10 +539,10 @@ static void CachePackedDomeTextureProposal(const HostScene& scene, float* p) {
     u -= std::floor(u);
     float v = std::acos(std::max(-1.0f, std::min(1.0f, ey))) *
               0.31830988618f;
-    const float fx = u * (td.width - 1), fy = v * (td.height - 1);
-    const int x = static_cast<int>(fx), y = static_cast<int>(fy);
-    const int x1 = std::min(x + 1, td.width - 1);
-    const int y1 = std::min(y + 1, td.height - 1);
+    // As sampleDomeEnv in raytracer_kernel_src.txt; texel() wraps x and clamps y.
+    const float fx = u * td.width - 0.5f, fy = v * td.height - 0.5f;
+    const int x = static_cast<int>(std::floor(fx)), y = static_cast<int>(std::floor(fy));
+    const int x1 = x + 1, y1 = y + 1;
     const float tx = fx - x, ty = fy - y;
     const auto filtered = [&](int channel) {
       const float a = texel(x, y, channel) * (1.0f - tx) + texel(x1, y, channel) * tx;

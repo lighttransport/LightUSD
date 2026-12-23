@@ -809,6 +809,7 @@ bool RunSharedRT(const char *backend, const Options &opt,
   path_trace.maxSubsurfaceEvents = opt.path_trace_max_subsurface_events;
   path_trace.maxVolumeEvents = opt.path_trace_max_volume_events;
   path_trace.varianceThreshold = opt.path_trace_variance;
+  path_trace.previewGlass = opt.path_trace_preview_glass;
   path_trace.sanitize();
   const int spp = path_trace.enabled && path_trace.targetSamples > 0
                       ? static_cast<int>(path_trace.targetSamples)

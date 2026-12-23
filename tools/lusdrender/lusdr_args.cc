@@ -368,6 +368,8 @@ void PrintUsage(const char *prog) {
       << "  --pt-rr-depth <N>     Russian-roulette start depth.\n"
       << "  --pt-seed <N>         Deterministic path-trace and subsurface seed.\n"
       << "  --cpu-subsurface <surface|random-walk>  CPU LightRT BSDF subsurface mode.\n"
+      << "  --pt-opacity blend|glass  UsdPreviewSurface opacity below 1 with -cuda --path-trace:\n"
+      << "                        blend with what is behind (default), or a glass surface.\n"
       << "  --pt-variance <f>     Relative convergence threshold (0 disables).\n"
       << "  -texMaxSize <N>       Downsize loaded textures whose longest edge exceeds N\n"
       << "                         (auto-bounded unless explicitly set).\n"
@@ -1498,6 +1500,16 @@ bool ParseArgs(int argc, char **argv, Options *opt) {
         opt->path_trace_rr_depth = static_cast<uint32_t>(parsed);
       else
         opt->path_trace_seed = static_cast<uint32_t>(parsed);
+    }
+    OPT_MATCH(a == "-pt-opacity" || a == "--pt-opacity") {
+      const char *v = need_value(a.c_str());
+      if (!v) return false;
+      const std::string mode = v;
+      if (mode != "blend" && mode != "glass") {
+        std::cerr << "--pt-opacity must be blend or glass.\n";
+        return false;
+      }
+      opt->path_trace_preview_glass = mode == "glass";
     }
     OPT_MATCH(a == "-pt-variance" || a == "--pt-variance") {
       const char *v = need_value(a.c_str());
