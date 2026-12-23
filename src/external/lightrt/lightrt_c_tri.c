@@ -631,6 +631,16 @@ typedef struct tri_rlcseg {
     uint32_t prim;
 } tri_rlcseg;
 
+static const float tri_zero3[3] = {0.0f, 0.0f, 0.0f};
+/* Write a vector to one lane of a leaf block's `m`x, `m`y and `m`z arrays. */
+#define TRI_SET_LANE3(blk, m, lane, v)  \
+    do {                                \
+        const float *v3_ = (v);         \
+        (blk)->m##x[lane] = v3_[0];     \
+        (blk)->m##y[lane] = v3_[1];     \
+        (blk)->m##z[lane] = v3_[2];     \
+    } while (0)
+
 /* Build-time ruled-ribbon segments. The oriented kinds carry the half-width
  * bitangents w0/w1 at u=0/u=1; the ray-facing kind carries the two radii. */
 typedef struct tri_ribseg {
@@ -930,7 +940,7 @@ typedef struct tri_build_ctx {
     size_t ntris;
     float *plo;      /* 3*ntris */
     float *phi;      /* 3*ntris */
-    float *cen;      /* 3*ntris */
+    float *cen;      /* 3*ntris; NULL = the middle of plo/phi (tri_cen) */
     uint32_t *indices;
     tri_bnode *bnodes;  /* shared arena */
     uint32_t node_next; /* this worker's allocation cursor */
@@ -969,6 +979,12 @@ typedef struct tri_build_ctx {
     uint32_t block_stride;   /* leaf block stride override (0 = default 160) */
     int emit_kind;           /* TRI_PRIM_* */
 } tri_build_ctx;
+
+/* Centroid of primitive p on axis a. */
+static inline float tri_cen(const tri_build_ctx *c, uint32_t p, int a) {
+    const size_t i = (size_t)p * 3 + (size_t)a;
+    return c->cen ? c->cen[i] : 0.5f * (c->plo[i] + c->phi[i]);
+}
 
 /* ------------------------------------------------------------------------- */
 /* Helpers.                                                                  */
@@ -1192,10 +1208,9 @@ static void tri_bin_chunk(void *arg, unsigned chunk, uint32_t begin,
         uint32_t p = c->indices[j->first + i];
         const float *pl = &c->plo[(size_t)p * 3];
         const float *ph = &c->phi[(size_t)p * 3];
-        const float *pc = &c->cen[(size_t)p * 3];
         for (int a = 0; a < 3; a++) {
             if (!j->axis_ok[a]) continue;
-            uint32_t b = (uint32_t)((pc[a] - j->amin[a]) * j->ascale[a]);
+            uint32_t b = (uint32_t)((tri_cen(c, p, a) - j->amin[a]) * j->ascale[a]);
             if (b >= TRI_NUM_BINS) b = TRI_NUM_BINS - 1;
             tri_box_expand(bins[a][b].lo, bins[a][b].hi, pl, ph);
             bins[a][b].count++;
@@ -1223,7 +1238,7 @@ static void tri_part_count(void *arg, unsigned chunk, uint32_t begin,
     uint32_t nl = 0;
     for (uint32_t i = begin; i < end; i++) {
         uint32_t p = c->indices[j->first + i];
-        nl += c->cen[(size_t)p * 3 + j->axis] < j->pos;
+        nl += tri_cen(c, p, j->axis) < j->pos;
     }
     j->nleft[chunk] = nl;
 }
@@ -1237,7 +1252,7 @@ static void tri_part_scatter(void *arg, unsigned chunk, uint32_t begin,
     uint32_t ro = j->mid + j->right_off[chunk];
     for (uint32_t i = begin; i < end; i++) {
         uint32_t p = c->indices[j->first + i];
-        if (c->cen[(size_t)p * 3 + j->axis] < j->pos) {
+        if (tri_cen(c, p, j->axis) < j->pos) {
             out[lo++] = p;
         } else {
             out[ro++] = p;
@@ -1362,7 +1377,7 @@ static uint32_t tri_partition(tri_build_ctx *c, uint32_t first, uint32_t num,
     uint32_t mid = 0;
     for (uint32_t i = 0; i < num; i++) {
         uint32_t p = c->indices[first + i];
-        if (c->cen[(size_t)p * 3 + axis] < pos) {
+        if (tri_cen(c, p, axis) < pos) {
             uint32_t tmp = c->indices[first + i];
             c->indices[first + i] = c->indices[first + mid];
             c->indices[first + mid] = tmp;
@@ -1386,7 +1401,6 @@ static uint32_t tri_build_node(tri_build_ctx *c, uint32_t first, uint32_t num,
 
     const float *plo = c->plo;
     const float *phi = c->phi;
-    const float *cen = c->cen;
     uint32_t *indices = c->indices;
 
     /* Node bounds + centroid bounds in one pass. */
@@ -1397,7 +1411,7 @@ static uint32_t tri_build_node(tri_build_ctx *c, uint32_t first, uint32_t num,
         uint32_t p = indices[first + i];
         tri_box_expand(nlo, nhi, &plo[(size_t)p * 3], &phi[(size_t)p * 3]);
         for (int a = 0; a < 3; a++) {
-            float ce = cen[(size_t)p * 3 + a];
+            float ce = tri_cen(c, p, a);
             clo[a] = tri_minf(clo[a], ce);
             chi[a] = tri_maxf(chi[a], ce);
         }
@@ -1471,10 +1485,9 @@ static uint32_t tri_build_node(tri_build_ctx *c, uint32_t first, uint32_t num,
                 uint32_t p = indices[first + i];
                 const float *pl = &plo[(size_t)p * 3];
                 const float *ph = &phi[(size_t)p * 3];
-                const float *pc = &cen[(size_t)p * 3];
                 for (int a = 0; a < 3; a++) {
                     if (!axis_ok[a]) continue;
-                    uint32_t b = (uint32_t)((pc[a] - amin[a]) * ascale[a]);
+                    uint32_t b = (uint32_t)((tri_cen(c, p, a) - amin[a]) * ascale[a]);
                     if (b >= TRI_NUM_BINS) b = TRI_NUM_BINS - 1;
                     tri_box_expand(bins[a][b].lo, bins[a][b].hi, pl, ph);
                     bins[a][b].count++;
@@ -3109,22 +3122,18 @@ static uint32_t tri_emit_leaf(tri_collapse_ctx *cc, const tri_bnode *bn) {
                 uint32_t k = b * 4u + lane;
                 if (k < count) {
                     const tri_ribseg *rs = &bc->ribsegs[bc->indices[bn->a + k]];
-                    for (int a = 0; a < 3; a++) {
-                        (&blk->p0x[a * 4])[lane] = rs->p0[a];
-                        (&blk->p1x[a * 4])[lane] = rs->p1[a];
-                        (&blk->p2x[a * 4])[lane] = rs->p2[a];
-                        (&blk->w0x[a * 4])[lane] = rs->w0[a];
-                        (&blk->w1x[a * 4])[lane] = rs->w1[a];
-                    }
+                    TRI_SET_LANE3(blk, p0, lane, rs->p0);
+                    TRI_SET_LANE3(blk, p1, lane, rs->p1);
+                    TRI_SET_LANE3(blk, p2, lane, rs->p2);
+                    TRI_SET_LANE3(blk, w0, lane, rs->w0);
+                    TRI_SET_LANE3(blk, w1, lane, rs->w1);
                     blk->prim[lane] = rs->prim;
                 } else {
-                    for (int a = 0; a < 3; a++) {
-                        (&blk->p0x[a * 4])[lane] = 0.0f;
-                        (&blk->p1x[a * 4])[lane] = 0.0f;
-                        (&blk->p2x[a * 4])[lane] = 0.0f;
-                        (&blk->w0x[a * 4])[lane] = 0.0f;
-                        (&blk->w1x[a * 4])[lane] = 0.0f;
-                    }
+                    TRI_SET_LANE3(blk, p0, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, p1, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, p2, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, w0, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, w1, lane, tri_zero3);
                     blk->prim[lane] = LRT_TRI_NO_HIT;
                 }
             }
@@ -3144,20 +3153,16 @@ static uint32_t tri_emit_leaf(tri_collapse_ctx *cc, const tri_bnode *bn) {
                 uint32_t k = b * 4u + lane;
                 if (k < count) {
                     const tri_rfribseg *rs = &bc->rfribsegs[bc->indices[bn->a + k]];
-                    for (int a = 0; a < 3; a++) {
-                        (&blk->p0x[a * 4])[lane] = rs->p0[a];
-                        (&blk->p1x[a * 4])[lane] = rs->p1[a];
-                        (&blk->p2x[a * 4])[lane] = rs->p2[a];
-                    }
+                    TRI_SET_LANE3(blk, p0, lane, rs->p0);
+                    TRI_SET_LANE3(blk, p1, lane, rs->p1);
+                    TRI_SET_LANE3(blk, p2, lane, rs->p2);
                     blk->r0[lane] = rs->r0;
                     blk->r1[lane] = rs->r1;
                     blk->prim[lane] = rs->prim;
                 } else {
-                    for (int a = 0; a < 3; a++) {
-                        (&blk->p0x[a * 4])[lane] = 0.0f;
-                        (&blk->p1x[a * 4])[lane] = 0.0f;
-                        (&blk->p2x[a * 4])[lane] = 0.0f;
-                    }
+                    TRI_SET_LANE3(blk, p0, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, p1, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, p2, lane, tri_zero3);
                     blk->r0[lane] = blk->r1[lane] = 0.0f;
                     blk->prim[lane] = LRT_TRI_NO_HIT;
                 }
@@ -3178,24 +3183,20 @@ static uint32_t tri_emit_leaf(tri_collapse_ctx *cc, const tri_bnode *bn) {
                 uint32_t k = b * 4u + lane;
                 if (k < count) {
                     const tri_rib3seg *rs = &bc->rib3segs[bc->indices[bn->a + k]];
-                    for (int a = 0; a < 3; a++) {
-                        (&blk->p0x[a * 4])[lane] = rs->p0[a];
-                        (&blk->p1x[a * 4])[lane] = rs->p1[a];
-                        (&blk->p2x[a * 4])[lane] = rs->p2[a];
-                        (&blk->p3x[a * 4])[lane] = rs->p3[a];
-                        (&blk->w0x[a * 4])[lane] = rs->w0[a];
-                        (&blk->w1x[a * 4])[lane] = rs->w1[a];
-                    }
+                    TRI_SET_LANE3(blk, p0, lane, rs->p0);
+                    TRI_SET_LANE3(blk, p1, lane, rs->p1);
+                    TRI_SET_LANE3(blk, p2, lane, rs->p2);
+                    TRI_SET_LANE3(blk, p3, lane, rs->p3);
+                    TRI_SET_LANE3(blk, w0, lane, rs->w0);
+                    TRI_SET_LANE3(blk, w1, lane, rs->w1);
                     blk->prim[lane] = rs->prim;
                 } else {
-                    for (int a = 0; a < 3; a++) {
-                        (&blk->p0x[a * 4])[lane] = 0.0f;
-                        (&blk->p1x[a * 4])[lane] = 0.0f;
-                        (&blk->p2x[a * 4])[lane] = 0.0f;
-                        (&blk->p3x[a * 4])[lane] = 0.0f;
-                        (&blk->w0x[a * 4])[lane] = 0.0f;
-                        (&blk->w1x[a * 4])[lane] = 0.0f;
-                    }
+                    TRI_SET_LANE3(blk, p0, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, p1, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, p2, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, p3, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, w0, lane, tri_zero3);
+                    TRI_SET_LANE3(blk, w1, lane, tri_zero3);
                     blk->prim[lane] = LRT_TRI_NO_HIT;
                 }
             }
@@ -16046,16 +16047,16 @@ static lrt_tri_scene *tri_finish_aabb_build(tri_build_ctx *bc, size_t nprims,
 
 /* Allocate the build scratch (plo/phi/cen/indices/bnodes) for an nprims AABB
  * scene. Returns 0 on success (fields set in *bc), 1 on OOM (nothing leaked). */
-static int tri_alloc_aabb_scratch(tri_build_ctx *bc, size_t nprims) {
+static int tri_alloc_boxes_scratch(tri_build_ctx *bc, size_t nprims, int centroids) {
     bc->plo = (float *)malloc(nprims * 3 * sizeof(float));
     bc->phi = (float *)malloc(nprims * 3 * sizeof(float));
-    bc->cen = (float *)malloc(nprims * 3 * sizeof(float));
+    bc->cen = centroids ? (float *)malloc(nprims * 3 * sizeof(float)) : NULL;
     bc->indices = (uint32_t *)malloc(nprims * sizeof(uint32_t));
     uint32_t bnode_cap = (uint32_t)(2 * nprims) + 512u;
     bc->node_next = 0;
     bc->node_end = bnode_cap;
     bc->bnodes = (tri_bnode *)malloc((size_t)bnode_cap * sizeof(tri_bnode));
-    if (!bc->plo || !bc->phi || !bc->cen || !bc->indices || !bc->bnodes) {
+    if (!bc->plo || !bc->phi || (centroids && !bc->cen) || !bc->indices || !bc->bnodes) {
         free(bc->plo);
         free(bc->phi);
         free(bc->cen);
@@ -16064,6 +16065,10 @@ static int tri_alloc_aabb_scratch(tri_build_ctx *bc, size_t nprims) {
         return 1;
     }
     return 0;
+}
+
+static int tri_alloc_aabb_scratch(tri_build_ctx *bc, size_t nprims) {
+    return tri_alloc_boxes_scratch(bc, nprims, 1);
 }
 
 static void tri_free_aabb_scratch(tri_build_ctx *bc) {
@@ -19477,43 +19482,39 @@ static lrt_result tri_ribbon_refit_common(lrt_tri_scene *s, int kind,
             const float *v = &vals[(size_t)pid * (size_t)stride];
             if (kind == TRI_PRIM_RIBBON) {
                 lrt_ribbon4 *b = (lrt_ribbon4 *)blk;
-                for (int a = 0; a < 3; a++) {
-                    (&b->p0x[a * 4])[lane] = v[0 + a];
-                    (&b->p1x[a * 4])[lane] = v[3 + a];
-                    (&b->p2x[a * 4])[lane] = v[6 + a];
-                    (&b->w0x[a * 4])[lane] = v[9 + a];
-                    (&b->w1x[a * 4])[lane] = v[12 + a];
-                }
+                TRI_SET_LANE3(b, p0, lane, v);
+                TRI_SET_LANE3(b, p1, lane, v + 3);
+                TRI_SET_LANE3(b, p2, lane, v + 6);
+                TRI_SET_LANE3(b, w0, lane, v + 9);
+                TRI_SET_LANE3(b, w1, lane, v + 12);
             } else if (kind == TRI_PRIM_RFRIBBON) {
                 lrt_rfribbon4 *b = (lrt_rfribbon4 *)blk;
-                for (int a = 0; a < 3; a++) {
-                    (&b->p0x[a * 4])[lane] = v[0 + a];
-                    (&b->p1x[a * 4])[lane] = v[3 + a];
-                    (&b->p2x[a * 4])[lane] = v[6 + a];
-                }
+                TRI_SET_LANE3(b, p0, lane, v);
+                TRI_SET_LANE3(b, p1, lane, v + 3);
+                TRI_SET_LANE3(b, p2, lane, v + 6);
                 b->r0[lane] = v[9];
                 b->r1[lane] = v[10];
             } else {
                 lrt_ribbon3_4 *b = (lrt_ribbon3_4 *)blk;
-                for (int a = 0; a < 3; a++) {
-                    (&b->p0x[a * 4])[lane] = v[0 + a];
-                    (&b->p1x[a * 4])[lane] = v[3 + a];
-                    (&b->p2x[a * 4])[lane] = v[6 + a];
-                    (&b->p3x[a * 4])[lane] = v[9 + a];
-                    (&b->w0x[a * 4])[lane] = v[12 + a];
-                    (&b->w1x[a * 4])[lane] = v[15 + a];
-                }
+                TRI_SET_LANE3(b, p0, lane, v);
+                TRI_SET_LANE3(b, p1, lane, v + 3);
+                TRI_SET_LANE3(b, p2, lane, v + 6);
+                TRI_SET_LANE3(b, p3, lane, v + 9);
+                TRI_SET_LANE3(b, w0, lane, v + 12);
+                TRI_SET_LANE3(b, w1, lane, v + 15);
             }
         }
     }
     /* Refresh the per-prim shade cache, then recompute node bounds. */
-    free(s->shade_cps);
-    free(s->shade_dom);
-    s->shade_cps = NULL;
-    s->shade_dom = NULL;
-    s->shade_nprims = 0;
-    s->shade_stride = 0;
-    tri_build_shade_data(s);
+    if (!s->shade_slot) { /* a compacted scene reads the updated leaves */
+        free(s->shade_cps);
+        free(s->shade_dom);
+        s->shade_cps = NULL;
+        s->shade_dom = NULL;
+        s->shade_nprims = 0;
+        s->shade_stride = 0;
+        tri_build_shade_data(s);
+    }
     return tri_refit_propagate(s);
 }
 
@@ -20084,7 +20085,6 @@ static float tlas_bounds_chunk(const lrt_tlas *t, tri_build_ctx *bc,
         for (int a = 0; a < 3; a++) {
             bc->plo[(size_t)i * 3 + a] = wlo[a];
             bc->phi[(size_t)i * 3 + a] = whi[a];
-            bc->cen[(size_t)i * 3 + a] = 0.5f * (wlo[a] + whi[a]);
         }
         bc->indices[i] = i;
     }
@@ -20117,7 +20117,7 @@ static int tlas_rebuild(lrt_tlas *t, unsigned num_threads) {
     bc.max_leaf = 4u;
     bc.block_shift = 2u;
     bc.quality = LRT_TRI_BUILD_DEFAULT;
-    if (tri_alloc_aabb_scratch(&bc, ninsts)) return 1;
+    if (tri_alloc_boxes_scratch(&bc, ninsts, 0)) return 1;
     float alpha_max = 0.0f;
 #if LRT_TRI_HAS_THREADS
     if (num_threads > 1 && ninsts >= 4096) {
@@ -20153,7 +20153,7 @@ static int tlas_rebuild(lrt_tlas *t, unsigned num_threads) {
 #endif
     uint32_t b_root = tri_build_binary(&bc, num_threads);
 
-    /* The collapse reads bnodes and indices only: 44 bytes per instance less
+    /* The collapse reads bnodes and indices only: 32 bytes per instance less
      * while it adds the final nodes. */
     free(bc.plo);
     free(bc.phi);

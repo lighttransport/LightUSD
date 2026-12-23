@@ -337,7 +337,10 @@ bool LoadProgress(float progress, void *);
 
 // ---- core-loader / driver (defined in lusdrender.cc for now) ----
 bool BuildRenderContext(const Options &opt, RenderContext &ctx);
-bool ExtractAndBuildBVH(RenderContext &ctx, double time);
+// `scene_collected`, if set, runs once the walk of the stage is over and before
+// any geometry is built.
+bool ExtractAndBuildBVH(RenderContext &ctx, double time,
+                        const std::function<void()> &scene_collected = {});
 bool RefreshVolumesCore(RenderContext &ctx, double time);
 bool BuildCoreGaussianEllipses(const lightusd::Stage &stage,
                                RenderContext &ctx, double time,

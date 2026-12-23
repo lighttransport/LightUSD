@@ -10,8 +10,8 @@ depends on.
 
 ## Last re-sync
 
-2026-12-23 (second): curve coverage, NOT yet in lightrt `main`; goes on top of
-the two changes below:
+2026-12-23 (fourth): curve coverage, NOT yet in lightrt `main`; goes on top of
+the changes below:
 - `lightrt_c_cuda_curves.cu` (`lrt_cuda_curves_*`): moving round curves on CUDA,
   with a refit and a full tree build (H-PLOC) on the device. Built by hand, see
   `benchmark/curves/cuda_refit.cu`; `cuda_refit check` runs its hit tests. Uses
@@ -26,8 +26,21 @@ the two changes below:
   dropped: 2 to 5% on segment scenes, nothing on cubic spans.
 `test_curve_cover.c` is to go to upstream `tests/test_lightrt_c_curve_cover.c`.
 
-2026-12-23: instance trees over borrowed placements, NOT yet in lightrt `main`;
-goes on top of the curve memory change below:
+2026-12-23 (third): ribbon refit, now in lightrt `main` @ `554da10` (merge of
+lighttransport/lightrt#18):
+- Refitting a ribbon scene after `lrt_tri_scene_compact_shading` keeps its leaf
+  index, as `lrt_curve_refit` does; `lrt_tri_ribbon_frame` failed for every
+  segment before (`test_ribbon.c`, upstream `tests/test_lightrt_c_ribbon.c`).
+
+2026-12-23 (second): ribbon leaves and centroids, now in lightrt `main` @
+`cf6efcc` (merge of lighttransport/lightrt#17):
+- Ribbon leaves are written one named vector at a time (`TRI_SET_LANE3`), not by
+  indexing across neighbouring arrays, which UBSan reports.
+- The instance tree is built without a centroid array (`tri_cen` computes it from
+  the box): 12 bytes per instance less at the build's peak, same tree.
+
+2026-12-23: instance trees over borrowed placements, now in lightrt `main` @
+`cf6efcc` (lighttransport/lightrt#16, merged through #17):
 - `lrt_tlas_build_placements`: refers to the caller's 52-byte placements rather
   than keeping 120 bytes per instance; same hits as `lrt_tlas_build`.
   `lrt_tlas_memory`.
@@ -41,8 +54,8 @@ goes on top of the curve memory change below:
   other's split choices (upstream test: `test_concurrent_builds`).
 `test_tlas_placements.c` is upstream `tests/test_lightrt_c_tlas_placements.c`.
 
-2026-12-22 (third): curve memory, NOT yet in lightrt `main`. Written here first;
-the same change applies to upstream `main` @ `1b17600`:
+2026-12-22 (third): curve memory, now in lightrt `main` @ `f23a624` (merge of
+lighttransport/lightrt#15):
 - `lrt_cubic_curve_scene_build`: round cubic spans stored as control points,
   segments made for each ray (`TRI_PRIM_CUBICSPAN`); `lrt_cubic_weights`. Only
   segments the ray can reach are tested (`tri_cubic_reach`), with the same hits.

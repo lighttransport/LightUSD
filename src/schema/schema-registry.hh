@@ -81,9 +81,14 @@ class SchemaRegistry {
   std::vector<std::pair<std::string, std::string>> parents_;
   std::vector<std::string> known_schemas_;
   // Indices into properties_, ascending: definitions by exact name (keys view
-  // the definitions' own strings), and the multiple-apply templates.
+  // the definitions' own strings), and the multiple-apply templates by what
+  // precedes the instance name (many templates share a few prefixes).
   std::unordered_map<std::string_view, std::vector<uint32_t>> by_name_;
-  std::vector<uint32_t> instance_defs_;
+  struct InstancePrefix {
+    std::string text;                // the name up to __INSTANCE__
+    std::vector<uint32_t> defs;
+  };
+  std::vector<InstancePrefix> instance_prefixes_;
 };
 
 const SchemaRegistry& GetSchemaRegistry();

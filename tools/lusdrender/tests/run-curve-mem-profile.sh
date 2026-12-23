@@ -172,6 +172,18 @@ for profile, ok, words in (("balanced", False, "use -memProfile compact"), ("spe
     good = (r.returncode == 0) == ok and words in r.stderr
     failed += not good
     print("-maxMem with %-9s %s%s" % (profile, "renders" if r.returncode == 0 else "stops", "" if good else "  FAIL\n" + r.stderr[-800:]))
+# The same curve, only in a prototype nested in another prototype.
+nested = tmp + "/nested.usda"
+with open(big) as f: text = f.read()
+curve, camera = text[len("#usda 1.0\n"):].split("def Camera", 1)
+inst = ('def PointInstancer "%s"\n{\n    point3f[] positions = [(0, 0, 0)]\n    int[] protoIndices = [0]\n'
+        '    rel prototypes = [<%s>]\n    def Xform "P"\n    {\n%s    }\n}\n')
+with open(nested, "w") as f:
+    f.write("#usda 1.0\n" + inst % ("Outer", "/Outer/P", inst % ("Inner", "/Outer/P/Inner/P", curve)) +
+            "def Camera" + camera)
+r = run(nested, tmp + "/nested.png", "-hermiteSegments", "1024", "-stats", "-maxMem", "0.45", "-memProfile", "auto")
+if r.returncode or "memory profile: compact (auto), 5120000 curve" not in r.stderr:
+    failed += 1; print("FAIL: auto misses nested curves\n" + r.stderr[-800:])
 if run(big, tmp + "/x.png", "-memProfile", "tiny").returncode == 0:
     failed += 1; print("FAIL: accepted an unknown profile")
 if failed: raise SystemExit("FAIL: %d case(s)" % failed)

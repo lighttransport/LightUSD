@@ -460,7 +460,12 @@ SchemaRegistry::SchemaRegistry() {
     if (def.instance_marker_pos == std::string::npos) {
       by_name_[def.name].push_back(static_cast<uint32_t>(i));
     } else {
-      instance_defs_.push_back(static_cast<uint32_t>(i));
+      const std::string prefix = def.name.substr(0, def.instance_marker_pos);
+      auto it = std::find_if(instance_prefixes_.begin(), instance_prefixes_.end(),
+                             [&](const InstancePrefix& p) { return p.text == prefix; });
+      if (it == instance_prefixes_.end())
+        it = instance_prefixes_.insert(it, InstancePrefix{prefix, {}});
+      it->defs.push_back(static_cast<uint32_t>(i));
     }
   }
 }
@@ -472,17 +477,12 @@ const SchemaPropertyDefinition* SchemaRegistry::FindProperty(
   std::vector<uint32_t> candidates;
   const auto named = by_name_.find(property_name);
   if (named != by_name_.end()) candidates = named->second;
-  const size_t exact_count = candidates.size();
-  for (const uint32_t i : instance_defs_) {
-    const SchemaPropertyDefinition& def = properties_[i];
-    if (property_name.compare(0, def.instance_marker_pos, def.name, 0,
-                              def.instance_marker_pos) == 0) {
-      candidates.push_back(i);
-    }
+  for (const InstancePrefix& prefix : instance_prefixes_) {
+    if (property_name.compare(0, prefix.text.size(), prefix.text) == 0)
+      candidates.insert(candidates.end(), prefix.defs.begin(), prefix.defs.end());
   }
   if (candidates.empty()) return nullptr;
-  std::inplace_merge(candidates.begin(), candidates.begin() + exact_count,
-                     candidates.end());
+  std::sort(candidates.begin(), candidates.end());
 
   // Ancestry chain as POINTERS into strings the registry (or the prim) already
   // owns. This used to build a std::vector<std::string> and copy every type
