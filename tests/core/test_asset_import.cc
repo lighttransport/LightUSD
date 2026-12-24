@@ -69,6 +69,15 @@ struct Imported {
         if (v.value<std::string>("name", "") == name) return v;
     return none;
   }
+  // Shape of a link, `kind` being "visuals" or "collisions".
+  const Value& Shape(const std::string& link, const char* kind, const std::string& name) const {
+    static const Value none;
+    const Value* list = Named("links", link).find(kind);
+    if (list && list->is_array())
+      for (const Value& v : *list)
+        if (v.value<std::string>("name", "") == name) return v;
+    return none;
+  }
 };
 
 using Files = std::map<std::string, std::string>;
@@ -98,10 +107,99 @@ static Imported Load(const Files& files, const std::string& main, const char* pr
   return out;
 }
 
+static Imported LoadMJCF(const std::string& body, const char* profile = "newton",
+                         bool tessellate = false) {
+  return Load({{"m.xml", "<mujoco>" + body + "</mujoco>"}}, "m.xml", profile, tessellate);
+}
+
 static double At(const Value& array, size_t i) {
   return array.is_array() && i < array.size() ? array[i].get<double>() : std::nan("");
 }
 static bool Close(double a, double b, double eps = 1e-5) { return std::abs(a - b) <= eps; }
+// Column `c` of a column-major 4x4 matrix.
+static bool Column(const Value& m, size_t c, double x, double y, double z, double eps = 1e-5) {
+  return Close(At(m, 4 * c), x, eps) && Close(At(m, 4 * c + 1), y, eps) && Close(At(m, 4 * c + 2), z, eps);
+}
+static bool Color(const Value& shape, double r, double g, double b) {
+  const Value& c = shape["rgba"];
+  return Close(At(c, 0), r) && Close(At(c, 1), g) && Close(At(c, 2), b);
+}
+static const char* kTriangleObj = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n";
+
+// Expected values were read from MuJoCo 3.17 (compiled models) and its source.
+static void TestMjcfDefaultsAndAttach() {
+  // Every top-level <default> writes into the same main class.
+  Imported m = LoadMJCF(
+      "<default><geom rgba='1 0 0 1' density='50'/><joint damping='7'/></default>"
+      "<default><default class='q'><geom rgba='0 0 1 1'/></default></default><worldbody>"
+      "<body name='b'><joint name='j'/><geom name='g' size='.1'/><geom name='q' class='q' size='.1'/>"
+      "</body></worldbody>");
+  CHECK(m.ok);
+  CHECK(Color(m.Shape("b", "collisions", "g"), 1, 0, 0));
+  CHECK(Color(m.Shape("b", "collisions", "q"), 0, 0, 1));
+  CHECK(Close(m.Shape("b", "collisions", "q")["mjc"]["density"].get<double>(), 50));
+  CHECK(Close(m.Named("joints", "j")["dynamics"]["damping"].get<double>(), 7));
+
+  Files files;
+  files["p.xml"] =
+      "<mujoco><compiler angle='radian'/><default><geom density='50'/></default>"
+      "<asset><model name='k' file='sub/k.xml'/></asset><worldbody><body name='p'>"
+      "<geom name='pg' size='.1'/><attach model='k' prefix='x_'/></body></worldbody></mujoco>";
+  files["sub/k.xml"] =
+      "<mujoco><compiler eulerseq='ZYX' meshdir='meshes'/>"
+      "<default><geom rgba='0 1 0 1' contype='0' conaffinity='0'/><motor ctrlrange='-3 3'/>"
+      "<default class='c'><geom rgba='0 0 1 1'/></default></default>"
+      "<asset><mesh file='part.obj'/><model name='g' file='g.xml'/></asset>"
+      "<worldbody><geom name='wg' size='.1'/>"
+      "<body name='kb' euler='10 20 30'><joint name='kj'/><geom name='kg' size='.1'/>"
+      "<geom name='kc' class='c' size='.1'/><geom name='km' type='mesh' mesh='part'/><site name='s1'/>"
+      "<site name='s2'/><attach model='g' body='gb' prefix='y_'/></body></worldbody>"
+      "<equality><weld name='w' body1='world' body2='kb'/></equality>"
+      "<actuator><motor name='km' joint='kj'/><motor name='kp' jointinparent='kj'/></actuator>"
+      "<sensor><actuatorpos name='a' actuator='km'/>"
+      "<framepos name='f' objtype='site' objname='s1' reftype='site' refname='s2'/></sensor></mujoco>";
+  files["sub/g.xml"] =
+      "<mujoco><worldbody><body name='gb'><geom name='gg' size='.1'/></body></worldbody></mujoco>";
+  files["sub/meshes/part.obj"] = kTriangleObj;
+  m = Load(files, "p.xml");
+  if (!m.ok) std::cerr << m.error << "\n";
+  CHECK(m.ok);
+  // The child's main defaults stay with the child, the parent's with the parent.
+  CHECK(Color(m.Shape("p", "collisions", "pg"), .5, .5, .5));
+  CHECK(Close(m.Shape("p", "collisions", "pg")["mjc"]["density"].get<double>(), 50));
+  CHECK(Color(m.Shape("x_kb", "visuals", "x_kg"), 0, 1, 0));
+  CHECK(!m.Shape("x_kb", "visuals", "x_kg")["mjc"].contains("density"));
+  CHECK(Color(m.Shape("x_kb", "visuals", "x_kc"), 0, 0, 1));
+  CHECK(Color(m.Shape("x_y_gb", "collisions", "x_y_gg"), .5, .5, .5));  // nested attach
+  CHECK(!m.Shape("x_y_gb", "collisions", "x_y_gg")["mjc"].contains("density"));
+  // Without `body` the child's whole world is attached; its unnamed mesh asset
+  // is known by its prefixed file stem.
+  CHECK(Color(m.Shape("p", "visuals", "x_wg"), 0, 1, 0));
+  CHECK(m.Shape("x_kb", "visuals", "x_km").is_object());
+  // Quaternion (0.944, 0.269, 0.145, 0.128): the child's own euler sequence.
+  const double w = 0.943714, x = 0.268536, y = 0.144878, z = 0.127679;
+  CHECK(Column(m.Named("links", "x_kb")["matrix"], 0, 1 - 2 * (y * y + z * z), 2 * (x * y + w * z),
+               2 * (x * z - w * y), 1e-3));
+  // References follow their prefixed targets; the world body keeps its name.
+  CHECK(m.Named("sensors", "x_a")["objname"].get<std::string>() == "x_km");
+  CHECK(m.Named("sensors", "x_f")["refname"].get<std::string>() == "x_s2");
+  CHECK(m.Named("equalities", "x_w")["body2"].get<std::string>() == "x_kb");
+  CHECK(Close(At(m.Named("mjcActuators", "x_km")["ctrlRange"], 1), 3));
+
+  // A model that attaches itself fails instead of recursing.
+  CHECK(!Load({{"p.xml", "<mujoco><asset><model name='p' file='p.xml'/></asset><worldbody>"
+                         "<attach model='p' prefix='a'/></worldbody></mujoco>"}}, "p.xml").ok);
+
+  // Asset paths are joined once, for relative sources too.
+  Files dirs;
+  dirs["dir/r.xml"] =
+      "<mujoco><compiler meshdir='meshes'/><asset><mesh name='a' file='a.obj'/></asset><worldbody>"
+      "<body name='b'><geom name='g' type='mesh' mesh='a'/></body></worldbody></mujoco>";
+  dirs["dir/meshes/a.obj"] = kTriangleObj;
+  m = Load(dirs, "dir/r.xml");
+  CHECK(m.ok && m.Shape("b", "collisions", "g").is_object());
+}
+
 static std::string Dae(const std::string& primitives, const std::string& nodes,
                        const std::string& scene) {
   return "<COLLADA><asset><up_axis>Z_UP</up_axis></asset><library_geometries><geometry id='g'><mesh>"
@@ -180,6 +278,7 @@ static void TestDae() {
 }
 
 int main() {
+  TestMjcfDefaultsAndAttach();
   TestDae();
   auto* stage = Import("v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n",
                        LIGHTUSD_IMPORT_OBJ);

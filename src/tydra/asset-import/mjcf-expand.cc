@@ -14,15 +14,40 @@ namespace mjcf_detail {
 // expansion) so the rest of the pipeline sees one flat model. Used by
 // iit_softfoot/scene.xml (the only menagerie model using <attach>).
 
+// Attributes that refer to a kinematic or model element by name, for <attach>
+// prefixes and <replicate> suffixes.
+const std::set<std::string>& ElementRefAttrs() {
+  static const std::set<std::string> s = {
+      "joint",  "joint1",   "joint2",  "jointinparent", "site",       "site1",
+      "site2",  "refsite",  "sidesite", "slidersite",   "cranksite",  "tendon",
+      "tendon1", "tendon2", "body",    "body1",         "body2",      "subtree1",
+      "subtree2", "geom",   "geom1",   "geom2",         "actuator",   "camera",
+      "objname", "refname", "target"};
+  return s;
+}
+
 // Attributes whose value is a name or a reference to one (prefixed on attach).
 const std::set<std::string>& AttachRefAttrs() {
-  static const std::set<std::string> s = {
-      "name",   "class",   "childclass", "material", "mesh",
-      "hfield", "texture", "joint",      "joint1",   "joint2",
-      "site",   "site1",   "site2",      "refsite",  "sidesite",
-      "tendon", "tendon1", "tendon2",    "body",     "body1",
-      "body2",  "geom",    "geom1",      "geom2",    "objname"};
+  static const std::set<std::string> s = [] {
+    std::set<std::string> all = ElementRefAttrs();
+    all.insert({"name", "class", "childclass", "material", "mesh", "hfield", "texture"});
+    return all;
+  }();
   return s;
+}
+
+// References that <attach> does not prefix: the world body keeps its name, and
+// `jointinparent` next to a `joint` is a flag (see MjcfJointInParent).
+bool KeepsNameOnAttach(const pugi::xml_node& node, const std::string& key) {
+  const std::string value = node.attribute(key.c_str()).value();
+  if (key == "jointinparent") return HasAttr(node, "joint") && (value == "true" || value == "false");
+  if (value != "world") return false;
+  if (key == "objname" || key == "refname") {
+    const std::string type = Attr(node, key == "objname" ? "objtype" : "reftype");
+    return type == "body" || type == "xbody";
+  }
+  return key == "body" || key == "body1" || key == "body2" || key == "subtree1" ||
+         key == "subtree2" || key == "target";
 }
 
 void PrefixAttachNode(pugi::xml_node node, const std::string& prefix,
@@ -30,7 +55,7 @@ void PrefixAttachNode(pugi::xml_node node, const std::string& prefix,
   for (pugi::xml_attribute a : node.attributes()) {
     if (AttachRefAttrs().count(a.name())) {
       const std::string v = a.value();
-      if (!v.empty()) a.set_value((prefix + v).c_str());
+      if (!v.empty() && !KeepsNameOnAttach(node, a.name())) a.set_value((prefix + v).c_str());
     }
   }
   if (angle_scale != 1.0) {
@@ -98,21 +123,91 @@ void CollectAttachNodes(pugi::xml_node n, std::vector<pugi::xml_node>* out) {
   }
 }
 
-// First <body> named `name` below `n`, in preorder (explicit stack).
-pugi::xml_node FindBodyByName(pugi::xml_node n, const std::string& name) {
+// First <body> or <frame> (`tag`) named `name` below `n`, in preorder (explicit
+// stack).
+pugi::xml_node FindAttachSource(pugi::xml_node n, const char* tag, const std::string& name) {
   std::vector<pugi::xml_node> stack;
-  const auto push_bodies = [&](pugi::xml_node parent) {
-    for (pugi::xml_node b = parent.last_child(); b; b = b.previous_sibling())
-      if (std::string(b.name()) == "body") stack.push_back(b);
+  const auto push_containers = [&](pugi::xml_node parent) {
+    for (pugi::xml_node b = parent.last_child(); b; b = b.previous_sibling()) {
+      const std::string kind = b.name();
+      if (kind == "body" || kind == "frame") stack.push_back(b);
+    }
   };
-  push_bodies(n);
+  push_containers(n);
   while (!stack.empty()) {
     const pugi::xml_node b = stack.back();
     stack.pop_back();
-    if (std::string(b.attribute("name").as_string()) == name) return b;
-    push_bodies(b);
+    if (std::string(b.name()) == tag && std::string(b.attribute("name").as_string()) == name)
+      return b;
+    push_containers(b);
   }
   return pugi::xml_node();
+}
+
+// Unnamed file assets are known by their file stem (MuJoCo's NameFromFile);
+// spell the name out so that it is prefixed like the references to it.
+void NameFileAssets(pugi::xml_node root) {
+  for (pugi::xml_node asset : root.children("asset"))
+    for (const char* tag : {"mesh", "hfield", "skin", "texture"})
+      for (pugi::xml_node a : asset.children(tag)) {
+        const std::string file = Attr(a, "file");
+        if (file.empty() || !Attr(a, "name").empty()) continue;
+        SetNodeAttr(a, "name", fs::path(file).stem().string().c_str());
+      }
+}
+
+// Rewrite euler angles of the document as quaternions, for a model whose
+// <compiler eulerseq> does not apply where its elements are copied to.
+void ConvertEulerToQuat(pugi::xml_node root, const Context& ctx) {
+  std::vector<pugi::xml_node> stack{root};
+  while (!stack.empty()) {
+    pugi::xml_node n = stack.back();
+    stack.pop_back();
+    const std::string euler = Attr(n, "euler");
+    if (!euler.empty()) {
+      const Quat q = OrientationQuat("", "", euler, "", "", ctx);
+      char buf[200];
+      std::snprintf(buf, sizeof(buf), "%.17g %.17g %.17g %.17g", q[0], q[1], q[2], q[3]);
+      n.remove_attribute("euler");
+      if (!n.attribute("quat")) n.append_attribute("quat").set_value(buf);
+    }
+    for (pugi::xml_node c = n.first_child(); c; c = c.next_sibling()) stack.push_back(c);
+  }
+}
+
+// Detach a model's main default class from the one of the model it is copied
+// into: its top-level <default> sections become the separate class `main`
+// (kIsolatedDefault), and every element that would use the main class names
+// it. Elements already carry their inlined attributes; this keeps the parent's
+// main class from filling in the rest. `prefixed_main` is the name an explicit
+// class="main" has by now.
+void IsolateMainDefault(pugi::xml_node root, const std::string& main,
+                        const std::string& prefixed_main) {
+  std::set<std::string> main_names{prefixed_main};
+  bool authored = false;
+  for (pugi::xml_node d : root.children("default")) authored |= !d.attribute(kIsolatedDefault);
+  if (!authored) root.append_child("default");
+  for (pugi::xml_node d : root.children("default")) {
+    if (d.attribute(kIsolatedDefault)) continue;  // of a nested attached model
+    if (!Attr(d, "class").empty()) main_names.insert(Attr(d, "class"));
+    SetNodeAttr(d, "class", main.c_str());
+    d.append_attribute(kIsolatedDefault).set_value("true");
+  }
+  std::vector<std::pair<pugi::xml_node, std::string>> stack;
+  for (pugi::xml_node section : root.children())
+    if (std::string(section.name()) != "default")
+      for (pugi::xml_node e : section.children()) stack.emplace_back(e, main);
+  while (!stack.empty()) {
+    pugi::xml_node node = stack.back().first;
+    std::string inherited = std::move(stack.back().second);
+    stack.pop_back();
+    if (node.type() != pugi::node_element) continue;
+    for (const char* key : {"class", "childclass"})
+      if (main_names.count(Attr(node, key))) SetNodeAttr(node, key, main.c_str());
+    if (!node.attribute("class")) node.append_attribute("class").set_value(inherited.c_str());
+    if (node.attribute("childclass")) inherited = Attr(node, "childclass");
+    for (pugi::xml_node c : node.children()) stack.emplace_back(c, inherited);
+  }
 }
 
 bool ChargeExpansion(size_t elements, const char* what, std::string* err) {
@@ -136,19 +231,23 @@ size_t CountElements(pugi::xml_node node) {
   return count;
 }
 
-bool ExpandAttachments(pugi::xml_node root, const fs::path& base_dir,
-                       std::string* err) {
+namespace {
+// `open` holds the model files being expanded (outermost first), so a model
+// that attaches itself is an error and the nesting depth is bounded.
+bool ExpandAttachmentsIn(pugi::xml_node root, const fs::path& base_dir, std::set<fs::path>* open,
+                         std::string* err) {
   std::map<std::string, fs::path> models;
   for (pugi::xml_node asset : root.children("asset")) {
     for (pugi::xml_node m : asset.children("model")) {
       const std::string name = m.attribute("name").as_string();
       const std::string file = m.attribute("file").as_string();
       if (!name.empty() && !file.empty()) {
+        const fs::path path = m.attribute(kResolvedAsset) ? fs::path(file) : base_dir / file;
         std::error_code wc_ec;
         models[name] = ::lightusd::NativeIOEnabled() &&
             !active_reader->options.read && !active_reader->options.open
-            ? fs::weakly_canonical(base_dir / file, wc_ec)
-            : (base_dir / file).lexically_normal();
+            ? fs::weakly_canonical(path, wc_ec)
+            : path.lexically_normal();
       }
     }
   }
@@ -157,19 +256,45 @@ bool ExpandAttachments(pugi::xml_node root, const fs::path& base_dir,
   if (attaches.empty()) return true;
 
   bool parent_radian = false;
+  std::string parent_eulerseq = "xyz";
   if (pugi::xml_node comp = root.child("compiler")) {
     parent_radian =
         ToLower(comp.attribute("angle").as_string("degree")) == "radian";
+    if (!Attr(comp, "eulerseq").empty()) parent_eulerseq = Attr(comp, "eulerseq");
   }
+  // Class names in use, to pick a free one for each child's main class.
+  std::set<std::string> used_classes{"main"};
+  const auto collect_classes = [&](pugi::xml_node model) {
+    std::vector<pugi::xml_node> stack;
+    for (pugi::xml_node d : model.children("default")) stack.push_back(d);
+    while (!stack.empty()) {
+      const pugi::xml_node d = stack.back();
+      stack.pop_back();
+      used_classes.insert(Attr(d, "class"));
+      for (pugi::xml_node c : d.children("default")) stack.push_back(c);
+    }
+  };
+  collect_classes(root);
 
   for (pugi::xml_node attach : attaches) {
     const std::string model_name = attach.attribute("model").as_string();
-    const std::string body_name = attach.attribute("body").as_string();
+    // A body, a frame, or without either the contents of the child's world.
+    const char* source_tag = attach.attribute("body")    ? "body"
+                             : attach.attribute("frame") ? "frame"
+                                                         : nullptr;
+    const std::string source_name = source_tag ? Attr(attach, source_tag) : std::string();
     const std::string prefix = attach.attribute("prefix").as_string();
     const auto it = models.find(model_name);
     if (it == models.end()) {
       active_reader->Warn("<attach> references unknown model: " + model_name);
       continue;
+    }
+    if (open->size() >= kMaxIncludeNesting || !open->insert(it->second).second) {
+      if (err)
+        *err = (open->count(it->second) ? "Recursive MJCF <attach>: "
+                                        : "MJCF <attach> models are nested too deeply: ") +
+               it->second.string();
+      return false;
     }
     std::string child_xml;
     if (!ReadFile(it->second, &child_xml, err)) return false;
@@ -185,74 +310,91 @@ bool ExpandAttachments(pugi::xml_node root, const fs::path& base_dir,
       return false;
     }
     pugi::xml_node child_root = child_doc.child("mujoco");
-    if (!child_root) continue;
+    if (!child_root) {
+      open->erase(it->second);
+      continue;
+    }
     if (!ChargeExpansion(CountElements(child_root), "<attach>", err)) return false;
+    // Models the child attaches itself.
+    if (!ExpandAttachmentsIn(child_root, it->second.parent_path(), open, err)) return false;
+    open->erase(it->second);
 
-    const fs::path child_dir = it->second.parent_path();
-    std::string child_meshdir;
+    Context child_ctx;
     bool child_radian = false;
     if (pugi::xml_node cc = child_root.child("compiler")) {
-      child_meshdir = cc.attribute("meshdir").as_string();
-      if (child_meshdir.empty())
-        child_meshdir = cc.attribute("assetdir").as_string();
       child_radian =
           ToLower(cc.attribute("angle").as_string("degree")) == "radian";
+      if (!Attr(cc, "eulerseq").empty()) child_ctx.eulerseq = Attr(cc, "eulerseq");
     }
+    if (child_radian) child_ctx.angle_to_rad = 1.0;
     const double angle_scale = child_radian == parent_radian ? 1.0
                                : child_radian ? 57.295779513082323
                                               : 0.017453292519943295;
 
-    // Make the child's mesh/hfield file paths absolute so they still resolve
-    // after the assets are merged into the (differently-rooted) parent model.
-    for (pugi::xml_node asset : child_root.children("asset")) {
-      for (const char* tag : {"mesh", "hfield", "skin"}) {
-        for (pugi::xml_node a : asset.children(tag)) {
-          pugi::xml_attribute f = a.attribute("file");
-          if (f && !std::string(f.value()).empty() &&
-              fs::path(f.value()).is_relative()) {
-            std::error_code wc_ec;
-            const fs::path abs = ::lightusd::NativeIOEnabled() &&
-                !active_reader->options.read && !active_reader->options.open
-                ? fs::weakly_canonical(child_dir / child_meshdir / f.value(), wc_ec)
-                : (child_dir / child_meshdir / f.value()).lexically_normal();
-            f.set_value(abs.string().c_str());
-          }
-        }
+    // Asset file names were anchored to the child's directories by
+    // ExpandIncludes, so they still resolve from the parent model.
+    NameFileAssets(child_root);
+    InlineMJCFDefaults(child_root);
+    if (child_ctx.eulerseq != parent_eulerseq) {
+      // A <replicate euler> is a step repeated by the child's own sequence.
+      if (!ExpandCableComposites(child_root, child_ctx, err) ||
+          !ExpandReplicates(child_root, child_ctx, err))
+        return false;
+      ConvertEulerToQuat(child_root, child_ctx);
+    }
+    PrefixAttachSubtree(child_root, prefix, angle_scale);
+    collect_classes(child_root);
+    std::string main_class = prefix + "main";
+    while (!used_classes.insert(main_class).second) main_class += "_";
+    IsolateMainDefault(child_root, main_class, prefix + "main");
+
+    std::vector<pugi::xml_node> sources;
+    for (pugi::xml_node wb : child_root.children("worldbody")) {
+      if (!source_tag) {
+        for (pugi::xml_node c : wb.children()) sources.push_back(c);
+      } else if (sources.empty()) {
+        if (const auto found = FindAttachSource(wb, source_tag, prefix + source_name))
+          sources.push_back(found);
       }
     }
-
-    InlineMJCFDefaults(child_root);
-    PrefixAttachSubtree(child_root, prefix, angle_scale);
-
-    pugi::xml_node found;
-    for (pugi::xml_node wb : child_root.children("worldbody")) {
-      found = FindBodyByName(wb, prefix + body_name);
-      if (found) break;
-    }
-    if (!found) {
-      active_reader->Warn("<attach> body " + body_name +
+    if (sources.empty() && source_tag) {
+      active_reader->Warn("<attach> " + std::string(source_tag) + " " + source_name +
                           " not found in model " + model_name);
       continue;
     }
 
     pugi::xml_node parent = attach.parent();
-    parent.insert_copy_before(found, attach);
+    for (pugi::xml_node source : sources) {
+      pugi::xml_node copy = parent.insert_copy_before(source, attach);
+      // The class context the copy leaves behind.
+      const std::string kind = source.name();
+      if ((kind == "body" || kind == "frame" || kind == "replicate") && !copy.attribute("childclass"))
+        copy.append_attribute("childclass").set_value(Attr(source, "class").c_str());
+    }
     parent.remove_child(attach);
 
     // Merge the child's model-level sections (prefixed) into the parent.
-    for (const char* sec : {"default", "asset", "tendon", "actuator", "sensor",
+    for (pugi::xml_node d : child_root.children("default")) root.append_copy(d);
+    for (const char* sec : {"asset", "tendon", "actuator", "sensor",
                             "equality", "contact", "keyframe"}) {
       pugi::xml_node child_sec = child_root.child(sec);
       if (!child_sec) continue;
       pugi::xml_node main_sec = root.child(sec);
       if (!main_sec) main_sec = root.append_child(sec);
       for (pugi::xml_node c : child_sec.children()) {
-        if (std::string(c.name()) == "model") continue;  // don't recurse models
+        if (std::string(c.name()) == "model") continue;  // expanded above
         main_sec.append_copy(c);
       }
     }
   }
   return true;
+}
+}  // namespace
+
+bool ExpandAttachments(pugi::xml_node root, const fs::path& base_dir,
+                       std::string* err) {
+  std::set<fs::path> open;
+  return ExpandAttachmentsIn(root, base_dir, &open, err);
 }
 
 // --- MJCF <frame> flattening -----------------------------------------------
@@ -557,11 +699,7 @@ bool ExpandCableComposites(pugi::xml_node root, const Context& ctx, std::string*
 // replicated name (tendons, actuators, sensors, equalities, contacts) are
 // replicated and renamed with each copy.
 bool ExpandReplicates(pugi::xml_node root, const Context& ctx, std::string* err) {
-  static const char* const kRefs[] = {
-      "site",   "joint",   "body",    "geom",     "tendon",   "body1",
-      "body2",  "joint1",  "joint2",  "site1",    "site2",    "geom1",
-      "geom2",  "objname", "refname", "target",   "sidesite", "actuator",
-      "jointinparent",     "slidersite",          "cranksite"};
+  const std::set<std::string>& refs = ElementRefAttrs();
   // Every node of a subtree (including its root), explicit stack.
   const auto for_subtree = [](pugi::xml_node top, const std::function<void(pugi::xml_node)>& fn) {
     std::vector<pugi::xml_node> stack{top};
@@ -613,16 +751,16 @@ bool ExpandReplicates(pugi::xml_node root, const Context& ctx, std::string* err)
       for_subtree(top, [&](pugi::xml_node n) {
         if (own_names)
           if (auto a = n.attribute("name")) a.set_value((std::string(a.value()) + sfx).c_str());
-        for (const char* key : kRefs)
-          if (auto a = n.attribute(key))
+        for (const std::string& key : refs)
+          if (auto a = n.attribute(key.c_str()))
             if (names.count(a.value())) a.set_value((std::string(a.value()) + sfx).c_str());
       });
     };
     auto references = [&](pugi::xml_node n) {
       bool found = false;
       for_subtree(n, [&](pugi::xml_node m) {
-        for (const char* key : kRefs)
-          if (auto a = m.attribute(key)) found |= names.count(a.value()) > 0;
+        for (const std::string& key : refs)
+          if (auto a = m.attribute(key.c_str())) found |= names.count(a.value()) > 0;
       });
       return found;
     };
@@ -832,7 +970,7 @@ void InlineMJCFDefaults(pugi::xml_node root) {
         classes[name] = inherited;
         // The top-level <default> is MuJoCo's implicit class "main", whether
         // or not it is named; unclassed elements use it.
-        if (std::string(node.parent().name()) != "default") {
+        if (std::string(node.parent().name()) != "default" && !node.attribute(kIsolatedDefault)) {
           classes[""] = inherited;
           classes["main"] = inherited;
         }
@@ -842,7 +980,9 @@ void InlineMJCFDefaults(pugi::xml_node root) {
           pending.emplace_back(*it, inherited);
       };
   for (auto node : root.children("default")) {
-    pending.emplace_back(node, Elements{});
+    // Every top-level section writes into the same main class.
+    const auto main = classes.find(node.attribute(kIsolatedDefault) ? Attr(node, "class") : "main");
+    pending.emplace_back(node, main == classes.end() ? Elements{} : main->second);
     while (!pending.empty()) {
       auto item = std::move(pending.back());
       pending.pop_back();

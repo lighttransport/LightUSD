@@ -140,7 +140,7 @@ void AddMujocoMaterialsJson(const pugi::xml_node& root,
     }
     if (tname.empty() || tfile.empty()) continue;
     tex_files[tname] =
-        ResolveMeshPath(base_dir, tex_dir, tfile).string();
+        ResolveAssetPath(t_node, base_dir, tex_dir).string();
   }
   for (const auto& m_node : Children(asset, "material")) {
     const std::string name = Attr(m_node, "name");
@@ -312,7 +312,7 @@ bool AddMujocoSkinsJson(const pugi::xml_node& root, const fs::path& base_dir, Js
         return fail("unknown skin file type " + file);
       std::vector<uint8_t> bytes;
       std::string resolved, why;
-      if (!active_reader->Read(ResolveMeshPath(base_dir, mesh_dir, file).string(),
+      if (!active_reader->Read(ResolveAssetPath(node, base_dir, mesh_dir).string(),
                                active_reader->root_source, &bytes, &resolved, &why))
         return fail(why);
       if (!ParseSKN(bytes, &skin, &why)) return fail(why);

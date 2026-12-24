@@ -73,8 +73,23 @@ void WalkDefault(const pugi::xml_node& top, Defaults* d) {
     std::string type, name;
   };
   std::deque<State> states;  // stable addresses: children read their parent's
-  const State none;
-  std::vector<std::pair<pugi::xml_node, const State*>> stack{{top, &none}};
+  // Every top-level section writes into the same main class (an attached
+  // model's section into that model's own).
+  const bool isolated = static_cast<bool>(top.attribute(kIsolatedDefault));
+  State initial;
+  if (!isolated) {
+    initial.geom = d->root_geom;
+    initial.joint = d->root_joint;
+    initial.actuator = d->root_actuator;
+    initial.type = d->root_actuator_type;
+  } else if (d->geom.count(Attr(top, "class"))) {
+    const std::string cls = Attr(top, "class");
+    initial.geom = d->geom[cls];
+    initial.joint = d->joint[cls];
+    initial.actuator = d->actuator[cls];
+    initial.type = d->actuator_type[cls];
+  }
+  std::vector<std::pair<pugi::xml_node, const State*>> stack{{top, &initial}};
   while (!stack.empty()) {
     const pugi::xml_node node = stack.back().first;
     const State& parent = *stack.back().second;
@@ -106,7 +121,7 @@ void WalkDefault(const pugi::xml_node& top, Defaults* d) {
       d->joint[cls] = st.joint;
       d->actuator[cls] = st.actuator;
       d->actuator_type[cls] = st.type;
-      d->actuator_parent[cls] = parent.name;
+      if (node != top || !isolated) d->actuator_parent[cls] = parent.name;
     }
     const auto children = Children(node, "default");
     for (auto it = children.rbegin(); it != children.rend(); ++it) stack.push_back({*it, &st});
@@ -177,6 +192,19 @@ void AddGeomPhysicsAttrs(const pugi::xml_node& geom_node, const AttrMap& cls,
   for (const char* key : {"mass", "density"})
     if (HasEff(geom_node, cls, key))
       (*geom_json)["mjc"][key] = EffDouble(geom_node, cls, key, 0.0);
+}
+
+fs::path ResolveAssetPath(const pugi::xml_node& node, const fs::path& base_dir,
+                          const fs::path& asset_dir) {
+  const std::string file = Attr(node, "file");
+  if (!node.attribute(kResolvedAsset)) return ResolveMeshPath(base_dir, asset_dir, file);
+  const fs::path path(file);
+  if (path.is_absolute() || active_reader->options.read || active_reader->options.open ||
+      !::lightusd::NativeIOEnabled())
+    return path;
+  std::error_code ec;
+  const fs::path absolute = fs::absolute(path, ec);
+  return ec ? path : absolute;
 }
 
 fs::path ResolveMeshPath(const fs::path& base_dir, const fs::path& mesh_dir,

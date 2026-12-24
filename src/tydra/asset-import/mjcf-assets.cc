@@ -81,7 +81,7 @@ std::map<std::string, MeshAsset> CollectMujocoAssets(const pugi::xml_node& root,
       std::string name = Attr(mesh_node, "name");
       if (name.empty()) name = fs::path(file).stem().string();
       MeshAsset asset;
-      asset.path = ResolveMeshPath(base_dir, mesh_dir, file);
+      asset.path = ResolveAssetPath(mesh_node, base_dir, mesh_dir);
       asset.scale = ParseDouble3(Attr(mesh_node, "scale"), {{1.0, 1.0, 1.0}});
       if (HasAttr(mesh_node, "refpos")) {
         asset.refpos = ParseDouble3(Attr(mesh_node, "refpos"), {{0, 0, 0}});
@@ -139,7 +139,7 @@ std::map<std::string, HFieldAsset> CollectMujocoHFields(
       for (size_t i = 0; i < 4 && i < sz.size(); ++i) hf.size[i] = sz[i];
 
       if (!file.empty()) {
-        const fs::path path = ResolveMeshPath(base_dir, mesh_dir, file);
+        const fs::path path = ResolveAssetPath(hf_node, base_dir, mesh_dir);
         int w = 0, h = 0, comp = 0;
         std::vector<uint8_t> png;
         std::string resolved, why;

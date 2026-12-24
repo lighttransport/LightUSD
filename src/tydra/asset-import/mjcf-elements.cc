@@ -329,7 +329,8 @@ AttrMap MjcfShortcutSource(const Defaults& d, std::string cls, const std::string
     }
     if (root) return {};
     const auto parent = d.actuator_parent.find(cls);
-    cls = parent == d.actuator_parent.end() ? std::string() : parent->second;
+    if (parent == d.actuator_parent.end()) return {};  // an attached model's main class
+    cls = parent->second;
   }
   return {};
 }

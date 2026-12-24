@@ -403,6 +403,8 @@ bool ExpandIncludes(const std::string& xml, const fs::path& base_dir,
         }
         item.attribute("file").set_value(
             candidate.lexically_normal().generic_string().c_str());
+        if (!item.attribute(kResolvedAsset))
+          item.append_attribute(kResolvedAsset).set_value("true");
         item.remove_attribute("_lightusd_asset_base");
         item.remove_attribute("_lightusd_asset_dir");
       }
