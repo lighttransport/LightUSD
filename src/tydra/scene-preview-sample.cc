@@ -264,8 +264,10 @@ size_t Build::first_receiver(const Ancestors& ancestors, bool* drawn) const {
   size_t first = 0;
   *drawn = true;
   for (size_t i = 0; i < ancestors.size(); ++i) {
-    if (point_prototypes.count(ancestors[i].first)) *drawn = false;
-    if (hidden_prototypes.count(ancestors[i].first)) {
+    // A point prototype is drawn by its instancer only, also when both are
+    // inside another prototype.
+    if (point_prototypes.count(ancestors[i].first) ||
+        hidden_prototypes.count(ancestors[i].first)) {
       *drawn = false;
       first = i;
     }
