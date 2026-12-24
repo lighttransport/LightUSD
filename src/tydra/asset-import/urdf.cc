@@ -674,10 +674,26 @@ bool BuildURDF(const pugi::xml_node& root, const std::string& source,
         }
         return true;
       };
+  // Names in use, so that each unnamed material gets one of its own.
+  std::set<std::string> material_names;
+  for (auto m : root.children("material")) material_names.insert(Attr(m, "name"));
+  for (const auto& entry : nodes)
+    for (const char* kind : {"visual", "collision"})
+      for (auto geom : entry.second.children(kind))
+        material_names.insert(Attr(geom.child("material"), "name"));
+  std::map<std::string, size_t> generated_names;  // fallback -> suffixes tried
   auto material = [&](pugi::xml_node node,
                       const std::string& fallback) -> std::string {
-    std::string name = Attr(node, "name", fallback);
+    std::string name = Attr(node, "name");
     if (!node.child("color") && !node.child("texture")) return name;
+    if (name.empty()) {
+      name = fallback;
+      size_t& tried = generated_names[fallback];
+      if (tried) name += "_" + std::to_string(tried);
+      while (!material_names.insert(name).second)
+        name = fallback + "_" + std::to_string(++tried);
+      ++tried;
+    }
     Json m{{"name", name}};
     if (auto c = node.child("color"))
       m["rgba"] = Array(ParseDoubles(Attr(c, "rgba")));
@@ -885,7 +901,6 @@ bool BuildURDF(const pugi::xml_node& root, const std::string& source,
         act.child("mechanicalReduction").text().as_double(1.0);
     actuators.push_back(std::move(a));
   }
-  for (auto& m : *active_materials) materials.push_back(m);
   *payload = Json{{"name", Attr(root, "name", "robot")},
                   {"upAxis", opts.up_axis}, {"profile", opts.profile},
                   {"layout", opts.layout}, {"sourceFormat", "urdf"},

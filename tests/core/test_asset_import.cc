@@ -262,6 +262,23 @@ static void TestMjcfAssets() {
   CHECK(m.Named("materials", "w")["texture"].get<std::string>() == "wood.png");
   CHECK(m.Named("materials", "lay")["texture"].get<std::string>().find("builtin_t") != std::string::npos);
   CHECK(m.warnings.find("role `normal`") != std::string::npos);
+
+  // Authored materials keep any name next to a mesh file's.
+  files.clear();
+  files["a.obj"] = std::string("mtllib a.mtl\nusemtl red\n") + kTriangleObj;
+  files["a.mtl"] = "newmtl red\nKd 1 0 0\n";
+  files["m.xml"] =
+      "<mujoco><asset><mesh name='a' file='a.obj'/><material name='obj_red' rgba='1 0 0 1'/>"
+      "<material name='obj_0_red' rgba='0 0 1 1'/></asset><worldbody><body name='b'>"
+      "<geom name='s' size='.1' material='obj_red'/><geom name='g' type='mesh' mesh='a'/></body>"
+      "</worldbody></mujoco>";
+  m = Load(files, "m.xml");
+  CHECK(m.ok);
+  CHECK(m.payload["materials"].size() == 3);
+  CHECK(m.Named("materials", "obj_red").is_object());
+  CHECK(Close(At(m.Named("materials", "obj_0_red")["rgba"], 2), 1));
+  const Value& g = m.Shape("b", "collisions", "g")["geometry"];
+  CHECK(g["materialNames"][g["materialIndices"][0].get<size_t>()].get<std::string>() == "obj_0_red_");
 }
 
 static void TestMjcfShapes() {
@@ -409,12 +426,62 @@ static void TestDae() {
   }
 }
 
+static void TestUrdfMaterialsAndObjTags() {
+  const std::string shape = "<geometry><sphere radius='.1'/></geometry>";
+  Imported m = Load({{"r.urdf", "<robot name='r'><link name='a'>"
+      "<visual name='x'>" + shape + "<material name=''><color rgba='1 0 0 1'/></material></visual>"
+      "<visual name='y'>" + shape + "<material><color rgba='0 1 0 1'/></material></visual>"
+      "<visual name='z'>" + shape + "<material><color rgba='0 0 1 1'/></material></visual>"
+      "<visual name='n'>" + shape + "<material name='a_material_1'><color rgba='1 1 1 1'/></material></visual>"
+      "</link></robot>"}}, "r.urdf");
+  CHECK(m.ok);
+  const auto bound = [&](const char* visual, size_t channel) {
+    const std::string name = m.Shape("a", "visuals", visual).value<std::string>("material", "");
+    const Value& rgba = m.Named("materials", name)["rgba"];
+    double sum = At(rgba, 0) + At(rgba, 1) + At(rgba, 2);
+    return !name.empty() && Close(At(rgba, channel), 1) && Close(sum, 1);
+  };
+  CHECK(bound("x", 0) && bound("y", 1) && bound("z", 2));
+
+  // Subdivision tags need the index tables; other imports expand the corners.
+  const std::string obj =
+      "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n"
+      "vn 0 0 1\nf 1/4/1 2/3/1 3/2/1\nf 1/4/1 3/2/1 4/1/1\n";
+  for (const char* tag : {"", "t scheme 0/0/1 catmark\n"}) {
+    const std::string text = obj + tag;
+    for (const char* kind : {"obj", "mjcf", "urdf"}) {
+      Value geometry;
+      if (std::string(kind) == "obj") {
+        m = Load({{"a.obj", text}}, "a.obj");
+        geometry = m.Named("links", "Geometry")["visuals"][0]["geometry"];
+      } else if (std::string(kind) == "mjcf") {
+        m = Load({{"a.obj", text}, {"m.xml", "<mujoco><asset><mesh name='a' file='a.obj'/></asset><worldbody>"
+            "<body name='b'><geom name='g' type='mesh' mesh='a' contype='0' conaffinity='0' mass='1'/></body>"
+            "</worldbody></mujoco>"}}, "m.xml");
+        geometry = m.Shape("b", "visuals", "g")["geometry"];
+      } else {
+        m = Load({{"a.obj", text}, {"r.urdf", "<robot name='r'><link name='l'><visual><geometry>"
+            "<mesh filename='a.obj'/></geometry></visual></link></robot>"}}, "r.urdf");
+        geometry = m.Named("links", "l")["visuals"][0]["geometry"];
+      }
+      CHECK(m.ok);
+      const size_t points = geometry["positions"].size() / 3;
+      CHECK(points == 4 && geometry["normals"].size() == 12 && geometry["uvs"].size() == 8);
+      for (size_t i = 0; i < points; ++i)  // the corner at the origin has vt 4
+        if (Close(At(geometry["positions"], 3 * i), 0) && Close(At(geometry["positions"], 3 * i + 1), 0))
+          CHECK(Close(At(geometry["uvs"], 2 * i), 0) && Close(At(geometry["uvs"], 2 * i + 1), 1));
+      CHECK((m.warnings.find("subdivision tags") != std::string::npos) == (*tag != 0));
+    }
+  }
+}
+
 int main() {
   TestMjcfDefaultsAndAttach();
   TestMjcfAssets();
   TestMjcfShapes();
   TestMjcfElements();
   TestDae();
+  TestUrdfMaterialsAndObjTags();
   auto* stage = Import("v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n",
                        LIGHTUSD_IMPORT_OBJ);
   auto mesh = lightusd_stage_prim_at_path(stage, "/World/Links/Geometry/mesh");
