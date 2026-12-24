@@ -44,6 +44,11 @@
     std::string set_name;
     std::string layer_id;
     ArcChain chain;
+    // For a set nested in an option of `spec`: the set, its nesting depth and
+    // the enclosing selections. Null for the prim's own sets.
+    const PrimVariantSetData *nested = nullptr;
+    int vdepth = 0;
+    std::string selection;
   };
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop

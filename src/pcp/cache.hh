@@ -302,7 +302,8 @@ class Cache {
   void Invalidate(const Path &prim_path);
 
   /// Drop every cached index that read from `resolved_layer_id`, then drop the
-  /// layer from the registry.
+  /// layer from the registry. The next composition through an arc reads it
+  /// again; use ReloadLayer for the root layer and its sublayers.
   void InvalidateLayer(const std::string &resolved_layer_id);
 
   /// Re-read a resolved layer and invalidate all composition state that may

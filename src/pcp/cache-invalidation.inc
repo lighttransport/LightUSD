@@ -13,7 +13,9 @@
   void Invalidate(const Path &prim_path) ;
 
   // Assumes api_mu_ is already held (called by LoadPayload / UnloadPayload).
-  void Invalidate_locked(const Path &prim_path) ;
+  // `site_changed`: the authored opinions there changed, not only a selection
+  // or payload rule of the composed prim.
+  void Invalidate_locked(const Path &prim_path, bool site_changed = false);
 
   void InvalidateLayer(const std::string &layer_id) ;
 

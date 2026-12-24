@@ -700,7 +700,8 @@ void Cache::Impl::ProcessImpliedNodeStep(const std::shared_ptr<ArcCall> &a,
   const auto &node = a->chain[node_index];
         const uint32_t as = node.first;
         const uint32_t ancestor_map_idx = node.second;
-        if (as == arc_stack_idx || !seen_node.insert(node).second) return;
+        if (as == arc_stack_idx ||
+            !seen_node.emplace(node.first, node.second).second) return;
         const std::string implied_site =
             Mapping(ancestor_map_idx).ReverseApply(root_implied_site);
         const std::vector<SpecRef>& implied_specs = Specs(as, implied_site);
@@ -769,6 +770,9 @@ void Cache::Impl::ProcessImpliedNodeStep(const std::shared_ptr<ArcCall> &a,
         Src implied = arc_src;
         implied.stack_idx = as;
         implied.implied_anchor = as;  // composes at stack `as`'s position
+        // The opinion is authored in `as`: neither the offsets nor the
+        // timeCodesPerSecond of the arcs below that stack apply to it.
+        implied.set_offset(node.offset);
         if (implied_site != arc_site) {
           implied.site = implied_site;
           // Implied specs live at implied_site and compose onto the SAME
@@ -835,7 +839,7 @@ void Cache::Impl::ProcessImpliedNodeStep(const std::shared_ptr<ArcCall> &a,
             expanded.map_idx = InternMapping(NamespaceMapping::Compose(
                 Mapping(implied.map_idx), Mapping(target_src.map_idx)));
             expanded.set_offset(implied.offset().Compose(target_src.offset()));
-            const ArcChain ichain{{as, expanded.map_idx}};
+            const ArcChain ichain{{as, expanded.map_idx, expanded.offset()}};
             ArcEmitExpand(std::move(expanded), frame, ichain, a->target,
                           a->spec_out, a->sels, a->warn, a->err);
           });
@@ -877,7 +881,8 @@ void Cache::Impl::ProcessImpliedRootStep(const std::shared_ptr<ArcCall> &a) {
         implied.implied_anchor = arc_stack_idx;
         implied.map_idx = InternMapping(NamespaceMapping{
             root_implied_site, Mapping(src.map_idx).Apply(src.site)});
-        const ArcChain ichain{{arc_stack_idx, implied.map_idx}};
+        const ArcChain ichain{
+            {arc_stack_idx, implied.map_idx, implied.offset()}};
         ArcEmitExpand(std::move(implied), frame, ichain, target, spec_out, sels,
                       warn, err);
       } else if (root_implied_site != arc_site &&
@@ -1074,7 +1079,7 @@ void Cache::Impl::ProcessArcTargetsStep(const std::shared_ptr<ArcCall> &a) {
       // mapping) that a class arc must be implied in.
       ArcChain child_chain = chain;
       if (s.stack_idx != src.stack_idx) {
-        child_chain.emplace_back(s.stack_idx, s.map_idx);
+        child_chain.emplace_back(s.stack_idx, s.map_idx, s.offset());
       }
       s.set_arc_chain(std::make_shared<const ArcChain>(child_chain));
 
@@ -1146,7 +1151,8 @@ void Cache::Impl::ProcessClassSupplementStep(const std::shared_ptr<ArcCall> &a) 
           internal.intra_stack = true;
           s.map_idx = InternMapping(NamespaceMapping::Compose(
               internal, Mapping(composed_src.map_idx)));
-          s.set_offset(src.offset().Compose(composed_src.offset()));
+          // `composed_src` comes from the stage namespace: its offset already
+          // is the whole way to stage time.
           s.arc_kind = kind;
           s.ancestral = false;  // reached via this prim's own arc
           target->push_back(std::move(s));

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2024-Present Light Transport Entertainment Inc.
+#include "layer/asset-anchor.hh"
 #include "layer/int64-listop.hh"
 #include <algorithm>
 #include <unordered_set>
@@ -481,6 +482,30 @@ void Cache::Impl::ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out) {
       }
     };
 
+    // A relative asset path anchors to the layer that AUTHORED it, but a
+    // composed prim has one anchor (see asset-anchor.hh). It is that of the
+    // strongest source with an asset path of its own; until one is seen, that
+    // of the strongest source. Returns true for a source whose asset paths
+    // have to be resolved before they are merged under another anchor.
+    bool anchor_used = false;
+    const auto adopt_anchor = [&](uint32_t id, bool has_assets) {
+      if (id == 0) return false;
+      if (out->asset_anchor_id() == 0 || (has_assets && !anchor_used))
+        out->set_asset_anchor_id(id);
+      const bool other = has_assets && out->asset_anchor_id() != id;
+      anchor_used = anchor_used || has_assets;
+      return other;
+    };
+    // `./x` always means the authoring layer's directory; a bare `x` may also
+    // be found on a search path, so it is only made absolute when it is there.
+    const auto rebase_asset = [&](const std::string &asset, uint32_t id) {
+      const std::string path = ResolveAssetAnchorPath(asset, id);
+      if (asset[0] != '.' && resolver->ResolvePath(path, "", false).empty())
+        return asset;
+      return path;
+    };
+    std::vector<std::unique_ptr<PrimSpec>> rebased_specs;
+
     // Pass 1 (strong->weak): compose opinions.
     for (const Src &s : srcs) {
       // Variant source: graft the selected variant's inline opinions
@@ -513,9 +538,27 @@ void Cache::Impl::ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out) {
           out->meta().kind() = s.variant->kind;
           out->meta().setKindAuthored();
         }
+        uint32_t host_anchor = 0;
+        for (const SpecRef &host : Specs(s.stack_idx, s.site)) {
+          host_anchor = host.spec->asset_anchor_id();
+          if (host_anchor != 0) break;
+        }
+        const bool rebase = adopt_anchor(
+            host_anchor,
+            std::any_of(s.variant->properties.begin(),
+                        s.variant->properties.end(), [](const auto &pr) {
+                          return bool(pr.value.as_asset_path());
+                        }));
         for (const auto &pr : s.variant->properties) {
           const PropSlot *ts = out->property(pr.name);
-          if (!ts) {
+          const auto asset = pr.value.as_asset_path();
+          if (rebase && asset && !asset->empty() && (!ts || ts->value_offset == UINT32_MAX)) {
+            const Value path = Value::MakeAssetPath(
+                rebase_asset(std::string(*asset), host_anchor));
+            if (!ts) out->add_property(pr.name, path, pr.flags);
+            else out->fill_property_value_if_absent(
+                     GetPropNameTable().intern(pr.name), path);
+          } else if (!ts) {
             out->add_property(pr.name, pr.value, pr.flags);
           } else if (ts->value_offset == UINT32_MAX) {
             // Field-level fill-absent (see CopyLocalOpinions): a variant default
@@ -696,13 +739,26 @@ void Cache::Impl::ComposeOpinions(const std::vector<Src> &srcs, PrimSpec *out) {
           // `over` never contributes a defining specifier.
         }
 
-        // A relative asset path anchors to the layer that AUTHORED it, and this
-        // loop runs strong->weak, so the strongest source carrying an anchor is
-        // the one whose opinions (and asset paths) win. Without this the
-        // flattened prim loses its authoring layer and `@../tex/foo.png@` gets
-        // resolved against the stage root. See asset-anchor.hh.
-        if (out->asset_anchor_id() == 0 && spec->asset_anchor_id() != 0) {
-          out->set_asset_anchor_id(spec->asset_anchor_id());
+        const auto &slots = spec->properties().slots();
+        const bool has_assets =
+            spec->meta().clips().is_dictionary() ||
+            std::any_of(slots.begin(), slots.end(), [](const PropSlot &slot) {
+              return slot.value_type == static_cast<uint16_t>(TypeId::AssetPath);
+            });
+        if (adopt_anchor(spec->asset_anchor_id(), has_assets)) {
+          rebased_specs.push_back(std::make_unique<PrimSpec>(spec->Clone()));
+          PrimSpec &rebased = *rebased_specs.back();
+          rebased.remap_asset_paths({}, true);
+          for (const PropSlot &slot : slots) {
+            const Value *value = spec->property_value(slot.name_id);
+            if (!value) continue;
+            const auto asset = value->as_asset_path();
+            if (asset && !asset->empty() && (*asset)[0] != '.')
+              rebased.set_property_value(
+                  slot.name_id, Value::MakeAssetPath(rebase_asset(
+                                    std::string(*asset), spec->asset_anchor_id())));
+          }
+          spec = rebased_specs.back().get();
         }
 
         // Remap relationship/connection TARGET paths from this arc's
@@ -976,8 +1032,10 @@ auto Cache::Impl::ComposedActive(const std::vector<Src> &srcs) -> bool {
     for (const Src &s : srcs) {
       if (s.variant) {
         if (!s.variant->active) return false;
-        continue;  // variant active=true is not an authored opinion
+        if (s.variant->active_authored) return true;
+        continue;
       }
+      if (s.suppress_site_specs) continue;  // relocation-source opinions
       const std::vector<SpecRef> &specs = SpecsFor(s);
       for (const SpecRef &sr : specs) {
         if (sr.spec->meta().active_authored) return sr.spec->meta().active;

@@ -320,6 +320,7 @@ auto Cache::Impl::IsInstanceableSources(const std::vector<Src> &srcs) const -> b
     }
     if (!has_contributing_arc) return false;
     for (const Src &s : srcs) {
+      if (s.suppress_site_specs) continue;  // relocation-source opinions
       for (const SpecRef &sr : SpecsFor(s)) {
         const PrimMetadata &m = sr.spec->meta();
         // `instanceable = true` is always an authored opinion (the field
@@ -355,7 +356,7 @@ auto Cache::Impl::ComputeInstanceKeyImpl(const std::vector<Src> &srcs) const -> 
       // relocate -- so this asks whether ANY of them starts at this site.)
       if (!Mapping(s.map_idx).MapsFrom(s.site) || SpecsFor(s).empty()) continue;
       key += ArcTypeName(s.arc_kind);
-      key += "|" + layer_stacks[s.stack_idx].identifier + "|" + s.site;
+      key += "|" + layer_stacks[s.stack_idx].cache_key + "|" + s.site;
       if (s.variant) key += "|v:" + s.variant->name;
       // A non-identity layer offset bakes different sample times, so instances
       // with different offsets must not share a prototype.
@@ -828,7 +829,7 @@ auto Cache::Impl::MergeSources(Impl &w, size_t seed_stack_count, size_t seed_poo
       for (const ArcChain *c : fr.chains) {
         ArcChain remapped;
         remapped.reserve(c->size());
-        for (const auto &node : *c) remapped.emplace_back(rs(node.first), rm(node.second));
+        for (const auto &node : *c) remapped.emplace_back(rs(node.first), rm(node.second), node.offset);
         built_chains[t].emplace_back(
             c, std::make_shared<const ArcChain>(std::move(remapped)));
       }

@@ -766,6 +766,11 @@ if(LIGHTUSD_BUILD_TESTS)
     target_compile_definitions(test_pcp PRIVATE
         LIGHTUSD_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
 
+    add_executable(test_pcp_regressions
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_pcp_regressions.cc
+    )
+    target_link_libraries(test_pcp_regressions PRIVATE lightusd_core)
+
     add_executable(test_instance_group
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_instance_group.cc
     )
@@ -2129,6 +2134,8 @@ if(LIGHTUSD_BUILD_TESTS)
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME core_test_pcp COMMAND test_pcp
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_test(NAME core_test_pcp_regressions COMMAND test_pcp_regressions
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME core_test_pcp_parallel COMMAND test_pcp_parallel
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME core_test_instance_group COMMAND test_instance_group
@@ -2246,6 +2253,7 @@ if(LIGHTUSD_BUILD_TESTS)
         core_test_layer
         core_test_stage
         core_test_pcp
+        core_test_pcp_regressions
         core_test_pcp_parallel
         core_test_instance_group
         core_test_array_edit_write

@@ -1196,8 +1196,7 @@ bool Cache::Impl::ParallelStructureWalk(Layer *out,
     std::priority_queue<int32_t, std::vector<int32_t>, decltype(later)> queue(later);
     std::mutex mu;
     std::condition_variable cv;
-    std::atomic<size_t> busy{0};
-    bool closed = false;         // top phase finished
+    // Set once the commit is over: until then its re-walks can add tasks.
     bool stop = false;
     std::atomic<int> idle{0};
     std::atomic<int> queued{0};
@@ -1262,14 +1261,13 @@ bool Cache::Impl::ParallelStructureWalk(Layer *out,
             std::unique_lock<std::mutex> lk(mu);
             idle.fetch_add(1);
             cv.wait(lk, [&] {
-              return stop || !queue.empty() || (closed && busy == 0);
+              return stop || !queue.empty();
             });
             idle.fetch_sub(1);
-            if (stop || queue.empty()) break;
+            if (stop) break;
             id = queue.top();
             queue.pop();
             queued.fetch_sub(1);
-            ++busy;
             // (deque growth may move its block map: index under the lock;
             // the element itself never moves)
             cur = &recs[static_cast<size_t>(id)];
@@ -1294,10 +1292,6 @@ bool Cache::Impl::ParallelStructureWalk(Layer *out,
           if (commit_waiting.load(std::memory_order_seq_cst)) {
             std::lock_guard<std::mutex> lk(cmu);
             ccv.notify_one();
-          }
-          if (busy.fetch_sub(1) == 1) {  // lets idle workers see the end
-            std::lock_guard<std::mutex> lk(mu);
-            cv.notify_all();
           }
         }
         SpecReadOnlyTLS() = nullptr;
@@ -1324,12 +1318,6 @@ bool Cache::Impl::ParallelStructureWalk(Layer *out,
       }
       SpecReadOnlyTLS() = nullptr;
     }
-    {
-      std::lock_guard<std::mutex> lk(mu);
-      closed = true;
-    }
-    cv.notify_all();
-
     WalkCommitCtx ctx;
     // The commit appends about one entry per cached source set (the warm
     // cached ~one per composed prim): reserve once instead of doubling
@@ -3137,10 +3125,11 @@ auto Cache::Impl::DropIndex(const std::string &key) -> void {
 
 auto Cache::Impl::Invalidate(const Path &prim_path) -> void {
     LIGHTUSD_PCP_LOCK(api_mu_);
-    Invalidate_locked(prim_path);
+    Invalidate_locked(prim_path, /*site_changed=*/true);
   }
 
-auto Cache::Impl::Invalidate_locked(const Path &prim_path) -> void {
+auto Cache::Impl::Invalidate_locked(const Path &prim_path,
+                                    bool site_changed) -> void {
     const std::string base = prim_path.str();
     std::set<std::string> to_drop;
 
@@ -3157,27 +3146,26 @@ auto Cache::Impl::Invalidate_locked(const Path &prim_path) -> void {
     }
     for (const std::string &k : to_drop) DropIndex(k);
 
-    // sources_cache + deferred state may have descendants not in index_cache.
-    // Stack-qualified intermediate keys ("@N:/path" / "!N:/path") are not prim
-    // paths, so IsPathAtOrUnder never matches them; drop them all (they are
-    // cheap to recompute and a stale relocate-source / arc-target expansion
-    // under the invalidated subtree would otherwise survive).
+    // Lazily composed prims record no dependencies: when the opinions at `base`
+    // changed, any of them can hold sources that came through an arc to it. A
+    // variant selection or payload rule is scoped to the composed path, so it
+    // reaches only the prims at/under it. Stack-qualified intermediate keys
+    // ("@N:/path" / "!N:/path") are cheap to recompute and always dropped.
     sources_cache.erase_if([&](const std::string &k) {
       const bool qualified = !k.empty() && (k[0] == '@' || k[0] == '!');
-      return qualified || IsPathAtOrUnder(k, base);
+      return site_changed || qualified || IsPathAtOrUnder(k, base);
     });
     for (auto it = deferred_payload_prims.begin();
          it != deferred_payload_prims.end();) {
       if (IsPathAtOrUnder(*it, base)) it = deferred_payload_prims.erase(it);
       else ++it;
     }
-    // Phase 10: drop lazily-composed specs at/under the path.
     for (auto it = composed_cache_.begin(); it != composed_cache_.end();) {
-      if (IsPathAtOrUnder(it->first, base)) it = composed_cache_.erase(it);
+      if (site_changed || IsPathAtOrUnder(it->first, base)) it = composed_cache_.erase(it);
       else ++it;
     }
     for (auto it = composed_children_.begin(); it != composed_children_.end();) {
-      if (IsPathAtOrUnder(it->first, base)) it = composed_children_.erase(it);
+      if (site_changed || IsPathAtOrUnder(it->first, base)) it = composed_children_.erase(it);
       else ++it;
     }
     // Diagnostics are a per-edit-cycle log: an invalidation begins a fresh
@@ -3211,6 +3199,15 @@ auto Cache::Impl::InvalidateLayer(const std::string &layer_id) -> void {
     composed_children_.clear();
     issues_.clear();  // fresh diagnostics for the recomposition.
     reg_->Drop(layer_id);
+    // The stacks holding the old layer stay (other entries refer to them by
+    // index), but the next arc that asks for one builds it anew. The root
+    // stack is entry 0 and is replaced by ReloadLayer only.
+    for (auto it = stack_by_id.begin(); it != stack_by_id.end();) {
+      const auto &ids = layer_stacks[it->second].layer_identifiers;
+      const bool holds = it->second != 0 &&
+                         std::find(ids.begin(), ids.end(), layer_id) != ids.end();
+      it = holds ? stack_by_id.erase(it) : std::next(it);
+    }
   }
 
 auto Cache::Impl::ReloadLayer(const std::string &layer_id, std::string *warn,
@@ -3263,6 +3260,14 @@ auto Cache::Impl::ReloadLayer(const std::string &layer_id, std::string *warn,
     // replacement succeeds. Preload atomically replaces the registry entry.
     reg_->Preload(layer_id, replacement);
 
+    // The replacement can still fail to open (a missing sublayer with
+    // error_when_asset_not_found): keep composing the old stacks then.
+    const std::shared_ptr<Layer> old_root = root_layer;
+    std::shared_ptr<Layer> old_layer;
+    for (const LayerStack &stack : layer_stacks) {
+      for (size_t i = 0; i < stack.layers.size() && !old_layer; ++i)
+        if (stack.layer_identifiers[i] == layer_id) old_layer = stack.layers[i];
+    }
     if (layer_id == root_identifier) root_layer = replacement;
 
     // PrimIndex and Src objects retain layer-stack indices and pointers into
@@ -3286,12 +3291,20 @@ auto Cache::Impl::ReloadLayer(const std::string &layer_id, std::string *warn,
     prototype_of.clear();
     instances_by_prototype.clear();
     issues_.clear();
+    auto old_stacks = std::move(layer_stacks);
+    auto old_stack_ids = std::move(stack_by_id);
     layer_stacks.clear();
     stack_by_id.clear();
 
-    const uint32_t root_stack =
-        InternLayerStack(root_layer, root_identifier, warn, err);
-    return root_stack != UINT32_MAX;
+    if (InternLayerStack(root_layer, root_identifier, warn, err) !=
+        kInvalidStack) {
+      return true;
+    }
+    layer_stacks = std::move(old_stacks);
+    stack_by_id = std::move(old_stack_ids);
+    root_layer = old_root;
+    if (old_layer) reg_->Preload(layer_id, std::move(old_layer));
+    return false;
   }
 
 auto Cache::Impl::LoadPayload(const Path &prim_path, bool with_descendants,
