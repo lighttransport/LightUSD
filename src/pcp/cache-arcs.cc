@@ -131,8 +131,10 @@ void Cache::Impl::ProcessDeferredVariants(std::vector<Src> *main_list,
 
         const auto splice = [&](std::vector<Src> *dst, size_t pos,
                                 std::vector<Src> *tmp) {
-          if (tmp->empty()) return;
           if (pos > dst->size()) pos = dst->size();
+          // An empty graft still has to run the retargeting below: a nested
+          // deferred set recorded during it points into `tmp`, which dies at
+          // the end of this iteration, even when nothing was added to `tmp`.
           const size_t n = tmp->size();
           // Shift positions of EXISTING entries in the destination list first,
           // then retarget entries recorded during this graft (they point into
@@ -789,7 +791,9 @@ void Cache::Impl::ExpandMergedTailStep(const std::shared_ptr<ExpandCall> &c,
 
 std::vector<Src> Cache::Impl::ExpandList(const std::vector<Src> &base,
                               const std::string &root_prim_path,
-                              std::string *warn, std::string *err) {
+                              std::string *warn, std::string *err,
+                              const std::map<std::string, std::string>
+                                  *stronger_selections) {
     std::vector<Src> main;
     std::vector<Src> spec;  // specialize-derived: globally weakest
     // Variant selections accumulated across the prim's sources (cross-source).
@@ -805,6 +809,9 @@ std::vector<Src> Cache::Impl::ExpandList(const std::vector<Src> &base,
     const auto scoped = options.variant_overrides_by_path.find(root_prim_path);
     if (scoped != options.variant_overrides_by_path.end()) {
       for (const auto &ov : scoped->second) sels[ov.first] = ov.second;
+    }
+    if (stronger_selections) {
+      for (const auto &sel : *stronger_selections) sels[sel.first] = sel.second;
     }
     // An ancestor variant's opinions on this child precede the child's own
     // references/payloads, but follow its direct inherits and variants. Expand

@@ -3,7 +3,10 @@
 #include "cache-internal.hh"
 
 #include "phase-faults.hh"
+#include <iterator>
 #include <queue>
+#include <string_view>
+#include <tuple>
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
 #include <immintrin.h>  // _mm_pause
 #elif defined(_MSC_VER) && defined(_M_ARM64)
@@ -1839,6 +1842,7 @@ auto Cache::Impl::BuildStage(Stage *stage, std::string *warn, std::string *err,
     // Every layer the composed namespace needs is loaded by now; anything the
     // prefetch still has queued was not reached (e.g. arcs on inactive prims).
     StopArcLayerPrefetch(&prefetch, warn);
+    AdoptWarmDeferredPayloads();
 #endif
     if (trimmer_) {
       // The arc-layer prefetch loads every arc target it finds, including
@@ -2665,6 +2669,51 @@ auto Cache::Impl::WarmSubtree(WarmTask root, WarmShared *shared,
 #endif
 
 #if defined(LIGHTUSD_ENABLE_THREAD)
+auto Cache::Impl::AdoptWorkerIssues(std::vector<CompositionIssue> found) -> void {
+    // Which worker resolves a prim, and whether two of them re-derive a shared
+    // ancestor, depends on timing: sort and drop repeats so the result does not.
+    const auto key = [](const CompositionIssue &i) {
+      return std::tie(i.code, i.site, i.message);
+    };
+    const auto less = [&](const CompositionIssue &a, const CompositionIssue &b) {
+      return key(a) < key(b);
+    };
+    std::vector<CompositionIssue> known(issues_);
+    std::sort(known.begin(), known.end(), less);
+    std::sort(found.begin(), found.end(), less);
+    found.erase(std::unique(found.begin(), found.end(),
+                            [&](const CompositionIssue &a,
+                                const CompositionIssue &b) {
+                              return key(a) == key(b);
+                            }),
+                found.end());
+    for (CompositionIssue &issue : found) {
+      if (!std::binary_search(known.begin(), known.end(), issue, less))
+        issues_.push_back(std::move(issue));
+    }
+  }
+
+auto Cache::Impl::AdoptWarmDeferredPayloads() -> void {
+    // The warm pass may descend an instance before it sees the group's first
+    // member. The stage has no prims below such an instance, so a payload
+    // deferred there is not one of the stage's.
+    const auto below_instance = [&](const std::string &path) {
+      for (size_t slash = path.rfind('/');
+           slash != std::string::npos && slash != 0;
+           slash = path.rfind('/', slash - 1)) {
+        const std::string_view ancestor(path.data(), slash);
+        const auto it = prototype_of.find(ancestor);
+        if (it != prototype_of.end() && it->second.proto != std::string(ancestor))
+          return true;
+      }
+      return false;
+    };
+    for (const std::string &path : warm_deferred_payloads_) {
+      if (!below_instance(path)) deferred_payload_prims.insert(path);
+    }
+    warm_deferred_payloads_.clear();
+  }
+
 auto Cache::Impl::ParallelWarmSources(const std::vector<std::string> &root_names, int nt,
                           std::string *warn, std::string *err) -> void {
     using PWClock = std::chrono::steady_clock;
@@ -2852,6 +2901,7 @@ auto Cache::Impl::ParallelWarmSources(const std::vector<std::string> &root_names
       }
       destroy_cv.notify_one();
     };
+    std::vector<CompositionIssue> worker_issues;
     for (int t = 0; t < W; ++t) {
       worker_delta_entries += workers[static_cast<size_t>(t)]->sources_cache.size();
       const auto m0 = PWClock::now();
@@ -2864,6 +2914,11 @@ auto Cache::Impl::ParallelWarmSources(const std::vector<std::string> &root_names
       }
       if (warn) *warn += wwarn[static_cast<size_t>(t)];
       if (err) *err += werr[static_cast<size_t>(t)];
+      Impl &wk = *workers[static_cast<size_t>(t)];
+      std::move(wk.issues_.begin(), wk.issues_.end(),
+                std::back_inserter(worker_issues));
+      warm_deferred_payloads_.insert(wk.deferred_payload_prims.begin(),
+                                     wk.deferred_payload_prims.end());
       hand_off(std::move(workers[static_cast<size_t>(t)]));
       if (prof) {
         destroy_ns += static_cast<uint64_t>(
@@ -2877,6 +2932,7 @@ auto Cache::Impl::ParallelWarmSources(const std::vector<std::string> &root_names
     }
     destroy_cv.notify_one();
     destroyer.join();
+    AdoptWorkerIssues(std::move(worker_issues));
     if (prof) {
       auto ms = [](PWClock::time_point a, PWClock::time_point b) {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(b - a)

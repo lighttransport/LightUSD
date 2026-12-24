@@ -92,6 +92,38 @@
   bool AncestorAuthorsVariantSet(uint32_t stack,
                                  const std::string &path) const;
 
+  // The layer offset authored on `arc`; an invalid one is reported and
+  // replaced by the identity.
+  LayerOffset ParseArcOffset(const CompositionArc &arc,
+                             const std::string &arc_site, std::string *err);
+
+  // The offset from `src`'s layer stack to stage time at the composed prim
+  // `composed_path`, whose site in that stack is `site`. It differs from
+  // src.offset() when `src` was itself copied through an internal arc.
+  LayerOffset StackOffsetAt(const Src &src, const std::string &site,
+                            const std::string &composed_path,
+                            std::string *warn, std::string *err);
+
+  static std::shared_ptr<const Value> OverlayExpressionVariables(
+      const std::shared_ptr<const Value> &weaker,
+      const std::shared_ptr<const Value> &stronger);
+
+  // Would `sels` choose other variants than the ones `target` (the cached
+  // sources of `target_path`) was expanded with?
+  bool SelectionsChangeTarget(const std::vector<Src> &target,
+                              const std::string &target_path,
+                              const std::map<std::string, std::string> &sels);
+
+  // Expand the composed prim `target_path` again with `sels` stronger than its
+  // own selections, on behalf of an internal arc at `destination`. The result
+  // is in the same form as SourcesForPath(target_path) and is not cached.
+  // Returns false when that expansion is already running (an arc cycle).
+  bool ExpandTargetWithSelections(
+      const std::string &target_path, const std::string &destination,
+      const std::map<std::string, std::string> &sels, std::vector<Src> *out,
+      std::string *warn, std::string *err);
+  std::set<std::string> reselect_in_progress_;
+
   void ProcessArc(const Src &src, const CompositionArc &arc_in, ArcType kind,
                   const ExpansionFrame *frame, std::vector<Src> *out,
                   std::vector<Src> *spec_out,
@@ -227,9 +259,10 @@
   void ProcessArcTargetsStep(const std::shared_ptr<ArcCall> &a);
   void ProcessClassSupplementStep(const std::shared_ptr<ArcCall> &a);
 
-  std::vector<Src> ExpandList(const std::vector<Src> &base,
-                              const std::string &root_prim_path,
-                              std::string *warn, std::string *err);
+  std::vector<Src> ExpandList(
+      const std::vector<Src> &base, const std::string &root_prim_path,
+      std::string *warn, std::string *err,
+      const std::map<std::string, std::string> *stronger_selections = nullptr);
 
   // --- relocates ------------------------------------------------------------
 
@@ -434,6 +467,10 @@
   // child's own arcs. Cached per (stack, path).
   const std::vector<Src> &SourcesForSite(uint32_t stack, const Path &path,
                                          std::string *warn, std::string *err);
+
+  // The unexpanded sources a root-level prim of `stack` starts from.
+  std::vector<Src> RootPrimBaseSources(uint32_t stack, const Path &path,
+                                       std::string *warn, std::string *err);
 
   // --- value resolution ---------------------------------------------------
 
