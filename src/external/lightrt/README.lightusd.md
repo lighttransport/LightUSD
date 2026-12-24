@@ -10,8 +10,8 @@ depends on.
 
 ## Last re-sync
 
-2026-12-23 (fourth): curve coverage, NOT yet in lightrt `main`; goes on top of
-the changes below:
+2026-12-23 (fourth): curve coverage and moving curves on CUDA, now in lightrt
+`main` @ `9cfeddc` (merge of lighttransport/lightrt#19):
 - `lightrt_c_cuda_curves.cu` (`lrt_cuda_curves_*`): moving round curves on CUDA,
   with a refit and a full tree build (H-PLOC) on the device. Built by hand, see
   `benchmark/curves/cuda_refit.cu`; `cuda_refit check` runs its hit tests. Uses
@@ -24,7 +24,8 @@ the changes below:
 - `tri_cubic_view_span` also tests a box turned along the span (same hits, 1.2 to
   1.5 times less work). Oriented child bounds in the nodes were tried as well and
   dropped: 2 to 5% on segment scenes, nothing on cubic spans.
-`test_curve_cover.c` is to go to upstream `tests/test_lightrt_c_curve_cover.c`.
+`test_curve_cover.c` is upstream `tests/test_lightrt_c_curve_cover.c`. Upstream
+also has the scenes of `cuda_refit check` as `tests/test_lightrt_c_cuda_curves.c`.
 
 2026-12-23 (third): ribbon refit, now in lightrt `main` @ `554da10` (merge of
 lighttransport/lightrt#18):
