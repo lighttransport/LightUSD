@@ -205,6 +205,21 @@ if(LUSDVIEW_REGISTER_TESTS)
   set_tests_properties(lusdview-cuda-watertight PROPERTIES
                        SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;cuda;rt")
 
+  # Hardware triangle tests, hardware boxes only, all in software. One at a time,
+  # as the GPU may be shared.
+  foreach(_hwbvh 8 4 0)
+  add_test(
+    NAME lusdview-hip-watertight-hwbvh${_hwbvh}
+    COMMAND ${CMAKE_COMMAND} -E env
+            "LUSDVIEW=$<TARGET_FILE:lusdview>" WATERTIGHT_BACKEND=hip
+            LUSDVIEW_HIP_HWBVH=${_hwbvh}
+            ${LIGHTUSD_BASH_CMD} "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-watertight.sh"
+    )
+  set_tests_properties(lusdview-hip-watertight-hwbvh${_hwbvh} PROPERTIES
+                       RESOURCE_LOCK lightusd_gpu_device
+                       SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS "lusdview;hip;rt")
+  endforeach()
+
   add_test(
     NAME lusdview-vk-swbvh-watertight
     COMMAND ${CMAKE_COMMAND} -E env
