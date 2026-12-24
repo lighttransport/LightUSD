@@ -154,6 +154,13 @@ struct CellGrid {
 struct Material {
   RenderScene scene;
   RenderMaterial value;
+  // The base color is a primvar reader of displayColor.
+  bool reads_display_color = false;
+};
+// How a mesh's displayColor combines with its material (Build::display_tint).
+struct DisplayTint {
+  bool authored = true;  // use the mesh's displayColor when it has one
+  float fallback = .5f;  // otherwise this gray
 };
 struct GeometryBatch;
 // Output of one mesh sampled off the main thread (see Build::drain_meshes).
@@ -175,6 +182,17 @@ struct Build {
   std::set<std::string> dependencies;
   std::set<std::string> prototypes;
   std::set<std::string> point_prototypes;
+  // Native instances that also carry the prototype the other instances share.
+  std::set<std::string> native_roots;
+  // Prototype roots whose own location draws nothing: the native instance that
+  // carries the shared prototype is invisible or has a singular transform.
+  std::set<std::string> hidden_prototypes;
+  // Prototype roots sampled relative to themselves (singular world matrix).
+  std::set<std::string> singular_prototypes;
+  using Ancestors = std::vector<std::pair<std::string, std::array<double, 16>>>;
+  // First enclosing prototype that receives geometry below `ancestors`; *drawn
+  // tells whether that geometry is also visible in place.
+  size_t first_receiver(const Ancestors& ancestors, bool* drawn) const;
   std::map<std::string, std::string> native_prototypes;
   std::map<std::string, std::array<double, 16>> point_prototype_local;
   // Placement targets never traversed as prototypes (pruned, inactive or
@@ -275,6 +293,8 @@ struct Build {
   bool finish_placements();
   void prepare_material(const usd::Stage&, const usd::UsdPrim&);
   std::string binding(usd::UsdPrim) const;
+  DisplayTint display_tint(const std::string& material) const;
+  // Material base color and opacity; white without a material base color.
   std::array<float, 4> shade(const std::string&, const RenderMesh&, size_t,
                              const float*);
 };
@@ -298,6 +318,13 @@ struct GeometryBatch {
   bool flush();
 };
 uint64_t Hash(const std::string&);
+// `stop_at`: prototype roots, `native_roots`: the native ones, see the
+// definition.
+bool Visible(usd::UsdPrim prim, double time,
+             const std::set<std::string>* stop_at = nullptr,
+             const std::set<std::string>* native_roots = nullptr);
+// False for GeomSubsets of another family (selection sets and the like).
+bool IsMaterialSubset(const usd::UsdPrim&);
 std::array<double, 16> Identity();
 bool Inverse(const double*, double*);
 void Multiply(const double*, const double*, double*);

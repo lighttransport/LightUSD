@@ -275,8 +275,19 @@ ScenePreviewLods BuildScenePreviewLods(const ScenePreviewResult& result,
     const auto type = prim.GetTypeName();
     if (type != "ParticleField" && type != "ParticleField3DGaussianSplat" &&
         type != "Mesh") {
-      if (type == "Camera" || type.find("Light") != std::string::npos)
-        extras.extras.push_back(prim.GetPrimSpec()->Clone());
+      if (type == "Camera" || type.find("Light") != std::string::npos) {
+        auto copy = prim.GetPrimSpec()->Clone();
+        // Baked light assets live beside the preview root, one level up.
+        for (const char* name :
+             {"inputs:texture:file", "inputs:shaping:ies:file"}) {
+          const auto* value = copy.property_value(name);
+          const std::string file =
+              value ? std::string(value->as_asset_path()) : "";
+          if (!file.empty() && fs::path(file).is_relative())
+            copy.upsert_property(name, usd::Value::MakeAssetPath("../" + file));
+        }
+        extras.extras.push_back(std::move(copy));
+      }
       return true;
     }
     const std::string name = "Tile_" + std::to_string(index++);

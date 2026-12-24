@@ -16,6 +16,7 @@
 #include "layer/asset-anchor.hh"
 #include "layer/prim-spec.hh"
 #include "schema/geom-point-instancer.hh"
+#include "schema/usd-shade.hh"
 #include "scene-preview-internal.hh"
 
 namespace lightusd {
@@ -76,29 +77,45 @@ float Attribute(const FloatChunked& data, Interpolation mode, uint32_t vertex,
   return i < data.size() / components ? data[i * components + channel]
                                       : fallback;
 }
+}  // namespace
 // `stop_at`: prototype roots. Visibility/purpose above a prototype root do
 // not apply to it (PointInstancer prototypes are commonly kept under an
 // invisible scope; the instancer still draws them). Inactive and class
-// ancestors still exclude it.
+// ancestors still exclude it. A root in `native_roots` is also an ordinary
+// instance: its own state places that one instance and says nothing about the
+// contents, which the other instances share.
 bool Visible(usd::UsdPrim prim, double time,
-             const std::set<std::string>* stop_at = nullptr) {
+             const std::set<std::string>* stop_at,
+             const std::set<std::string>* native_roots) {
   bool above_root = false;
   for (size_t depth = 0; prim && depth < 1024;
        ++depth, prim = prim.GetParent()) {
+    const std::string path = stop_at ? prim.GetPath().str() : "";
+    if (native_roots && depth && !above_root && native_roots->count(path))
+      return true;
     if (!prim.GetMeta().active ||
         prim.GetSpecifier() == usd::PrimSpecifier::Class)
       return false;
     if (!above_root) {
       const auto visibility = prim.GetValueAtTime("visibility", time);
-      const auto purpose = prim.GetPropertyValue("purpose");
+      // Not GetPropertyValue(): it gives an instance the opinion of the prim
+      // that carries its prototype.
+      const auto purpose = prim.GetValueAtTime("purpose", time);
       if (visibility && visibility->as_token() == "invisible") return false;
       if (purpose && purpose->as_token() == "guide") return false;
-      if (stop_at && stop_at->count(prim.GetPath().str())) above_root = true;
+      if (stop_at && stop_at->count(path) &&
+          !(native_roots && native_roots->count(path)))
+        above_root = true;
     }
   }
   return true;
 }
-}  // namespace
+bool IsMaterialSubset(const usd::UsdPrim& prim) {
+  if (prim.GetTypeName() != "GeomSubset") return false;
+  const auto* family = prim.GetPropertyValue("familyName");
+  const std::string name = family ? std::string(family->as_token()) : "";
+  return name.empty() || name == "materialBind";
+}
 std::array<double, 16> Identity() {
   return {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 }
@@ -243,15 +260,27 @@ bool Build::place(const Sample& s, const Key& k, uint64_t rank) {
   }
   return true;
 }
+size_t Build::first_receiver(const Ancestors& ancestors, bool* drawn) const {
+  size_t first = 0;
+  *drawn = true;
+  for (size_t i = 0; i < ancestors.size(); ++i) {
+    if (point_prototypes.count(ancestors[i].first)) *drawn = false;
+    if (hidden_prototypes.count(ancestors[i].first)) {
+      *drawn = false;
+      first = i;
+    }
+  }
+  return first;
+}
 bool Build::emit(
     const Sample& s,
     const std::vector<std::pair<std::string, std::array<double, 16>>>&
         ancestors) {
-  bool prototype_only = false;
-  for (const auto& a : ancestors)
-    prototype_only = prototype_only || point_prototypes.count(a.first) != 0;
-  if (!prototype_only && !insert(s)) return false;
-  for (const auto& a : ancestors) {
+  bool drawn = true;
+  const size_t first = first_receiver(ancestors, &drawn);
+  if (drawn && !insert(s)) return false;
+  for (size_t i = first; i < ancestors.size(); ++i) {
+    const auto& a = ancestors[i];
     auto& buffer = prototype_buffers[a.first];
     buffer.push_back(Transform(s, a.second.data()));
     if (buffer.size() >= 256 && !flush_prototype(a.first)) return false;
@@ -313,12 +342,31 @@ void Build::prepare_material(const usd::Stage& stage,
     if (result.warning.size() < 16384)
       result.warning += "Preview material fallback: " + path + "\n";
   }
+  // Follow the base color to a displayColor primvar reader. The converted
+  // parameter keeps only the reader's fallback.
+  std::string source = usd::ComputeTerminalSource(stage, prim, {});
+  for (const char* input : {"inputs:diffuseColor", "inputs:base_color"}) {
+    std::string port = input;
+    auto shader = stage.GetPrimAtPath(usd::Path(source).prim_path());
+    for (int hop = 0; shader && hop < 16; ++hop) {
+      if (usd::GetPrimvarReaderVarname(stage, shader) == "displayColor") {
+        m.reads_display_color = true;
+        return;
+      }
+      const auto* spec = shader.GetPrimSpec();
+      const auto* target = spec ? spec->connection(port) : nullptr;
+      if (!target || target->empty()) break;
+      port = target->front().property_name();
+      shader = stage.GetPrimAtPath(target->front().prim_path());
+    }
+  }
 }
 std::string Build::binding(usd::UsdPrim prim) const {
   std::string selected;
   for (size_t depth = 0; prim && depth < 1024;
        ++depth, prim = prim.GetParent()) {
-    for (const char* name : {"material:binding:preview", "material:binding"}) {
+    for (const char* name : {"material:binding:preview", "material:binding",
+                             "material:binding:full"}) {
       const auto* target = prim.GetRelationship(name);
       if (!target || target->empty()) continue;
       const std::string path = target->front().str();
@@ -333,6 +381,65 @@ std::string Build::binding(usd::UsdPrim prim) const {
   }
   return selected;
 }
+namespace {
+// Light filters are lights by type name only: they emit nothing.
+bool IsFilterType(const std::string& type) {
+  return type.find("LightFilter") != std::string::npos;
+}
+// Portable filters fold into the cached light's effective intensity and color,
+// so an exported cache lights the same way without the filter prims. `copy`
+// then drops the relationships: whoever reads the cache must not fold them
+// again. Unless `last`, a filter that is not on `stage` (another batch) leaves
+// the light untouched for a later call.
+void FoldLightFilters(const usd::Stage& stage, const usd::UsdPrim& prim,
+                      double time, bool last, usd::PrimSpec* copy,
+                      std::string* warning) {
+  constexpr const char* relations[] = {"light:filters", "filters"};
+  if (!last)
+    for (const char* relation : relations)
+      if (const auto* targets = prim.GetRelationship(relation))
+        for (const auto& target : *targets)
+          if (!stage.GetPrimAtPath(target)) return;
+  auto warn = [&](const std::string& text) {
+    if (warning->size() < 16384) *warning += text + "\n";
+  };
+  std::vector<LightFilter> filters;
+  for (const char* relation : relations) {
+    const auto* targets = prim.GetRelationship(relation);
+    if (!targets) continue;
+    for (const auto& target : *targets) {
+      const auto filter_prim = stage.GetPrimAtPath(target);
+      if (!filter_prim) {
+        warn("Preview light filter missing: " + target.str());
+        continue;
+      }
+      LightFilter filter;
+      std::string filter_error;
+      if (!ParseLightFilter(stage, filter_prim, time, &filter,
+                            &filter_error)) {
+        warn("Preview light filter '" + target.str() + "': " + filter_error);
+        continue;
+      }
+      filters.push_back(std::move(filter));
+    }
+    if (!filters.empty()) break;
+  }
+  for (const char* relation : relations) copy->remove_relationship(relation);
+  if (filters.empty()) return;
+  float intensity = 1.0f;
+  std::array<float, 3> color{1.0f, 1.0f, 1.0f};
+  if (const auto* value = prim.GetValueAtTime("inputs:intensity", time))
+    if (const float* authored = value->as_float()) intensity = *authored;
+  if (const auto* value = prim.GetValueAtTime("inputs:color", time)) {
+    const auto channels = value->as_float_array();
+    if (channels.size() >= 3) color = {channels[0], channels[1], channels[2]};
+  }
+  ApplyLightFilters(filters, &intensity, &color);
+  copy->upsert_property("inputs:intensity", usd::Value(intensity));
+  copy->upsert_property("inputs:color", usd::Value::MakeColor3f(
+                                            color[0], color[1], color[2]));
+}
+}  // namespace
 bool Build::plan(usd::pcp::ComposedBatch& batch) {
   if (!batch.layer) return true;
   usd::Stage stage;
@@ -404,7 +511,8 @@ bool Build::plan(usd::pcp::ComposedBatch& batch) {
         else if (const auto* v = prim.GetValueAtTime(name, opts.time_code)) {
           if (v->type_id() == usd::TypeId::AssetPath) {
             if ((name == "inputs:texture:file" &&
-                 (type == "DomeLight" || type == "RectLight")) ||
+                 (type == "DomeLight" || type == "DomeLight_1" ||
+                  type == "RectLight")) ||
                 name == "inputs:shaping:ies:file") {
               std::string file = v->as_asset_path();
               if (!file.empty()) {
@@ -437,53 +545,9 @@ bool Build::plan(usd::pcp::ComposedBatch& batch) {
         if (const auto* targets = prim.GetRelationship(name))
           copy.set_relationship_targets(name, *targets);
       }
-      // Portable filters fold into the cached light's effective intensity and
-      // color, so an exported cache lights the same way without the filter
-      // prims (relationships are not carried into the cache root).
-      std::vector<LightFilter> filters;
-      for (const char* relation : {"light:filters", "filters"}) {
-        const auto* targets = prim.GetRelationship(relation);
-        if (!targets) continue;
-        for (const auto& target : *targets) {
-          const auto filter_prim = stage.GetPrimAtPath(target);
-          if (!filter_prim) {
-            if (result.warning.size() < 16384)
-              result.warning +=
-                  "Preview light filter missing: " + target.str() + "\n";
-            continue;
-          }
-          LightFilter filter;
-          std::string filter_error;
-          if (!ParseLightFilter(stage, filter_prim, opts.time_code, &filter,
-                                &filter_error)) {
-            if (result.warning.size() < 16384)
-              result.warning += "Preview light filter '" + target.str() +
-                                "': " + filter_error + "\n";
-            continue;
-          }
-          filters.push_back(std::move(filter));
-        }
-        if (!filters.empty()) break;
-      }
-      if (!filters.empty()) {
-        float intensity = 1.0f;
-        std::array<float, 3> color{1.0f, 1.0f, 1.0f};
-        if (const auto* value =
-                prim.GetValueAtTime("inputs:intensity", opts.time_code))
-          if (const float* authored = value->as_float())
-            intensity = *authored;
-        if (const auto* value =
-                prim.GetValueAtTime("inputs:color", opts.time_code)) {
-          const auto channels = value->as_float_array();
-          if (channels.size() >= 3)
-            color = {channels[0], channels[1], channels[2]};
-        }
-        ApplyLightFilters(filters, &intensity, &color);
-        copy.upsert_property("inputs:intensity", usd::Value(intensity));
-        copy.upsert_property(
-            "inputs:color",
-            usd::Value::MakeColor3f(color[0], color[1], color[2]));
-      }
+      if (!IsFilterType(type))
+        FoldLightFilters(stage, prim, opts.time_code, false, &copy,
+                         &result.warning);
       for (const char* field : {"xformOp:transform", "xformOpOrder"})
         if (const auto* value = source.property_value(field))
           copy.upsert_property(field, *value);
@@ -554,6 +618,9 @@ bool Build::finish_plan() {
     prototypes.insert(resolved);
   }
   point_prototypes.swap(canonical);
+  native_roots.clear();
+  for (const auto& item : native_prototypes)
+    if (!point_prototypes.count(item.second)) native_roots.insert(item.second);
   usd::Layer catalog;
   catalog.meta() = meta;
   usd::LayerBuilder builder(catalog);
@@ -614,8 +681,11 @@ bool Build::finish_extras() {
     if ((type != "Camera" && type.find("Light") == std::string::npos) ||
         !Visible(prim, opts.time_code))
       return true;
+    if (IsFilterType(type)) return true;
     auto copy = prim.GetPrimSpec()->Clone();
     copy.set_path(prim.GetPath());
+    // Filters that were in another batch than their light.
+    FoldLightFilters(stage, prim, opts.time_code, true, &copy, &result.warning);
     copy.clear_child_indices();
     copy.meta().instance_prototype().clear();
     for (const char* name :
@@ -627,18 +697,28 @@ bool Build::finish_extras() {
     auto world = Identity();
     usd::ComputeWorldTransform(stage, prim, world.data(), opts.time_code);
     copy.upsert_property("xformOp:transform", usd::Value::MakeMatrix4d(world.data()));
+    // World space: extras keep their nesting, so a parent must not apply again.
     copy.upsert_property("xformOpOrder", usd::Value::MakeTokenArray(
-        std::vector<std::string>{"xformOp:transform"}));
+        std::vector<std::string>{"!resetXformStack!", "xformOp:transform"}));
     extras.push_back(std::move(copy));
     return true;
   });
   return ok;
 }
 
+DisplayTint Build::display_tint(const std::string& path) const {
+  const auto found = materials.find(path);
+  if (found == materials.end()) return {};
+  const Material& m = found->second;
+  if (m.reads_display_color || (!m.value.preview_surface && !m.value.openpbr))
+    return {};
+  // The fallback surface of an unsupported material is a neutral multiplier.
+  return {m.value.default_fallback, 1.f};
+}
 std::array<float, 4> Build::shade(const std::string& path,
                                   const RenderMesh& mesh, size_t face,
                                   const float* uv) {
-  std::array<float, 4> value = {.5f, .5f, .5f, 1};
+  std::array<float, 4> value = {1, 1, 1, 1};
   auto found = materials.find(path);
   if (found == materials.end()) return value;
   Material& m = found->second;
@@ -651,6 +731,7 @@ std::array<float, 4> Build::shade(const std::string& path,
     color = &m.value.openpbr->base_color;
     opacity = &m.value.openpbr->opacity;
   }
+  if (m.reads_display_color) color = nullptr;
   auto param = [&](const ShaderParam& p, bool is_color) {
     std::array<float, 4> out = {p.value.x, p.value.y, p.value.z, p.value.w};
     if (p.texture_id < 0 ||
@@ -836,9 +917,9 @@ bool Build::mesh(
     ++result.source_meshes;
   if (source_capture || (opts.region_enabled && !ancestors.empty())) {
     if (!source_mesh(stage, prim, geometry, world, ancestors)) return false;
-    for (const auto& ancestor : ancestors)
-      if (opts.region_enabled && point_prototypes.count(ancestor.first))
-        return true;
+    bool drawn = true;
+    first_receiver(ancestors, &drawn);
+    if (opts.region_enabled && !drawn) return true;
   }
   if (cell_size <= 0) {
     double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
@@ -865,17 +946,24 @@ bool Build::mesh(
       std::min(size_t(65536), std::max(size_t(64), max_cells / 64));
   const size_t stride =
       std::max(size_t(1), (triangles + per_mesh - 1) / per_mesh);
-  std::vector<std::pair<std::string, std::set<int32_t>>> subsets;
+  const DisplayTint tint = display_tint(material);
+  struct Subset {
+    std::string material;
+    DisplayTint tint;
+    std::set<int32_t> faces;
+  };
+  std::vector<Subset> subsets;
   usd::AttributeEval eval(&stage);
   eval.SetTime(opts.time_code);
   for (const auto& child : prim.GetChildren())
-    if (child.GetTypeName() == "GeomSubset") {
+    if (IsMaterialSubset(child)) {
       auto values = eval.Eval(child, "indices");
       if (!values.success) continue;
       const auto indices = values.value.view().as_int_array();
       std::set<int32_t> faces;
       for (size_t k = 0; k < indices.size(); ++k) faces.insert(indices[k]);
-      subsets.emplace_back(binding(child), std::move(faces));
+      const std::string bound = binding(child);
+      subsets.push_back({bound, display_tint(bound), std::move(faces)});
     }
   const SampleTransform transform(world);
   size_t face = 0;
@@ -969,6 +1057,14 @@ bool Build::mesh(
     }
     const size_t corners = opts.region_enabled ? polygon.size() : triangle.size();
     const Weight* weights = opts.region_enabled ? polygon.data() : triangle.data();
+    const std::string* face_material = &material;
+    const DisplayTint* face_tint = &tint;
+    for (const auto& subset : subsets)
+      if (subset.faces.count(static_cast<int32_t>(face))) {
+        face_material = &subset.material;
+        face_tint = &subset.tint;
+        break;
+      }
     struct VertexAttributes {
       float normal[3], color[3], uv[2], opacity;
     };
@@ -979,8 +1075,11 @@ bool Build::mesh(
         attr.normal[k] = Attribute(geometry.normals, geometry.normals_interp,
                                    vi[c], ci[c], uint32_t(face), 3, k,
                                    float(normal[k] / twice_area));
-        attr.color[k] = Attribute(geometry.colors, geometry.colors_interp,
-                                  vi[c], ci[c], uint32_t(face), 3, k, 1);
+        attr.color[k] =
+            face_tint->authored
+                ? Attribute(geometry.colors, geometry.colors_interp, vi[c],
+                            ci[c], uint32_t(face), 3, k, face_tint->fallback)
+                : face_tint->fallback;
       }
       for (size_t k = 0; k < 2; ++k)
         attr.uv[k] = Attribute(geometry.texcoords_0, geometry.texcoords_0_interp,
@@ -988,12 +1087,6 @@ bool Build::mesh(
       attr.opacity = Attribute(geometry.opacities, geometry.opacities_interp,
                                vi[c], ci[c], uint32_t(face), 1, 0, 1);
     }
-    const std::string* face_material = &material;
-    for (const auto& subset : subsets)
-      if (subset.second.count(static_cast<int32_t>(face))) {
-        face_material = &subset.first;
-        break;
-      }
     for (size_t patch = 1; patch + 1 < corners; ++patch) {
       const Weight patch_weights[] = {weights[0], weights[patch], weights[patch + 1]};
       double patch_points[3][3] = {};
@@ -1057,6 +1150,9 @@ bool Build::mesh(
         const float radius =
             float(std::sqrt(area * stride / (3.141592653589793 * count)) * 1.5 *
                   transform.scale);
+        // Scaled to nothing: insert() drops these on the CPU path, but one
+        // such record would invalidate the whole dispatch.
+        if (!std::isfinite(radius) || radius <= 0) continue;
         if (!queue_geometry(vertices, texcoords, count, radius, *face_material, face,
                             ancestors, world + 12))
           return false;
@@ -1207,11 +1303,32 @@ bool Build::consume(usd::pcp::ComposedBatch& batch) {
   mesh_jobs.clear();
   const bool parallel = parallel_meshes();
   if (!result.error.empty()) return false;
+  // World matrix, or the matrix relative to the innermost enclosing prototype
+  // root that has no usable world matrix.
+  auto place_prim = [&](const usd::UsdPrim& prim) {
+    auto matrix = Identity();
+    const std::string* root = nullptr;
+    if (!singular_prototypes.empty())
+      for (const auto& a : ancestors)
+        if (singular_prototypes.count(a.first)) root = &a.first;
+    if (!root) {
+      usd::ComputeWorldTransform(stage, prim, matrix.data(), opts.time_code);
+      return matrix;
+    }
+    for (usd::UsdPrim p = prim; p && p.GetPath().str() != *root;
+         p = p.GetParent()) {
+      auto local = Identity();
+      usd::ComputeLocalTransform(p, local.data(), opts.time_code);
+      Multiply(local.data(), matrix.data(), matrix.data());
+      if (usd::HasResetXformStack(p)) break;
+    }
+    return matrix;
+  };
   for (size_t i = 0; i < prims.size(); ++i) {
-    if (i < batch.repeated.size() && batch.repeated[i]) continue;
+    const bool repeated = i < batch.repeated.size() && batch.repeated[i];
     usd::UsdPrim prim(&prims[i], layer, static_cast<uint32_t>(i));
     const std::string path = prim.GetPath().str();
-    ++result.source_prims;
+    if (!repeated) ++result.source_prims;
     while (!ancestors.empty() && !Prefix(path, ancestors.back().first)) {
       if (parallel) {
         // Deferred jobs may still emit into this prototype; flush after them.
@@ -1226,6 +1343,9 @@ bool Build::consume(usd::pcp::ComposedBatch& batch) {
     const auto& proto = prim.GetMeta().instance_prototype();
     const bool native_instance = !proto.empty() && proto != path;
     const bool proto_root = prototypes.count(path) != 0;
+    // An earlier batch produced this prim. A prototype root still encloses the
+    // rest of its subtree, which this batch continues.
+    if (repeated && (!proto_root || native_instance)) continue;
     const bool renderable = type == "Mesh" || type == "Cube" ||
                             type == "Sphere" || type == "Cylinder" ||
                             type == "Cone" || type == "Capsule" ||
@@ -1234,9 +1354,12 @@ bool Build::consume(usd::pcp::ComposedBatch& batch) {
         type != "PointInstancer" && type != "Camera" &&
         type.find("Light") == std::string::npos)
       continue;
-    if (!Visible(prim, opts.time_code, &prototypes)) continue;
-    auto world = Identity();
-    usd::ComputeWorldTransform(stage, prim, world.data(), opts.time_code);
+    const bool visible =
+        Visible(prim, opts.time_code, &prototypes, &native_roots);
+    // The first native instance also carries the prototype of the others.
+    const bool native_root = native_roots.count(path) != 0;
+    if (!visible && !native_root) continue;
+    auto world = place_prim(prim);
     if (renderable && !native_instance && !proto_root && parallel) {
       mesh_jobs.push_back({static_cast<uint32_t>(i), world, ancestors});
       if (mesh_jobs.size() >= 4096 && !drain_meshes(stage)) return false;
@@ -1244,16 +1367,24 @@ bool Build::consume(usd::pcp::ComposedBatch& batch) {
     }
     if (proto_root && !native_instance) {
       auto inv = Identity();
-      if (!Inverse(world.data(), inv.data())) {
-        result.error = "singular preview prototype transform: " + path;
-        return false;
+      const bool singular = !Inverse(world.data(), inv.data());
+      if (singular) {
+        inv = Identity();
+        singular_prototypes.insert(path);
+        // Place the carrying instance like any other singular instance.
+        if (native_root && visible && !repeated &&
+            !queue_placement(path, world.data(), ancestors))
+          return false;
       }
+      if (singular || (native_root && !visible)) hidden_prototypes.insert(path);
       if (point_prototypes.count(path)) {
         auto local = Identity();
         usd::ComputeLocalTransform(prim, local.data(), opts.time_code);
         point_prototype_local[path] = local;
       }
       ancestors.emplace_back(path, inv);
+      if (repeated) continue;  // Keep the samples already spilled.
+      if (singular) world = place_prim(prim);
       std::ofstream create(prototype_file(path), std::ios::binary);
       if (!create) {
         result.error = "cannot create preview prototype spill";

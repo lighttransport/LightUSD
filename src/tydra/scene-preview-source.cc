@@ -112,7 +112,7 @@ bool Build::source_mesh(
   usd::AttributeEval eval(&stage);
   eval.SetTime(opts.time_code);
   for (const auto& child : prim.GetChildren())
-    if (child.GetTypeName() == "GeomSubset") {
+    if (IsMaterialSubset(child)) {
       auto values = eval.Eval(child, "indices");
       if (!values.success) continue;
       const auto indices = values.value.view().as_int_array();
@@ -127,11 +127,11 @@ bool Build::source_mesh(
     Chunk chunk;
   };
   std::vector<Destination> destinations;
-  auto targets = ancestors;
-  bool physical = true;
-  for (const auto& a : ancestors)
-    if (point_prototypes.count(a.first)) physical = false;
-  if (source_capture && physical) targets.emplace_back("", Identity());
+  bool drawn = true;
+  const size_t first = first_receiver(ancestors, &drawn);
+  Ancestors targets(ancestors.begin() + static_cast<ptrdiff_t>(first),
+                    ancestors.end());
+  if (source_capture && drawn) targets.emplace_back("", Identity());
   for (const auto& ancestor : targets) {
     Destination d;
     d.id = ancestor.first.empty() ? 0 : Hash(ancestor.first);
@@ -171,6 +171,7 @@ bool Build::source_mesh(
                .first;
       source_material_paths.push_back(material);
     }
+    const DisplayTint tint = display_tint(material);
     Triangle triangle;
     triangle.material = id->second;
     triangle.face = static_cast<uint32_t>(face);
@@ -205,8 +206,10 @@ bool Build::source_mesh(
         vertex.value.p[k] = p[c][k];
         vertex.value.n[k] = Attr(mesh.normals, mesh.normals_interp, vi[c],
                                  ci[c], uint32_t(face), 3, k, normal[k]);
-        vertex.value.color[k] = Attr(mesh.colors, mesh.colors_interp, vi[c],
-                                     ci[c], uint32_t(face), 3, k, 1);
+        vertex.value.color[k] =
+            tint.authored ? Attr(mesh.colors, mesh.colors_interp, vi[c], ci[c],
+                                 uint32_t(face), 3, k, tint.fallback)
+                          : tint.fallback;
       }
       for (size_t k = 0; k < 2; ++k)
         vertex.uv[k] = Attr(mesh.texcoords_0, mesh.texcoords_0_interp, vi[c],
@@ -254,11 +257,11 @@ bool Build::source_placement(
         ancestors) {
   const uint64_t id = Hash(key);
   if (ancestors.empty() && !source_capture) return source_replay(id, world);
-  auto targets = ancestors;
-  bool physical = true;
-  for (const auto& a : ancestors)
-    if (point_prototypes.count(a.first)) physical = false;
-  if (source_capture && physical) targets.emplace_back("", Identity());
+  bool drawn = true;
+  const size_t first = first_receiver(ancestors, &drawn);
+  Ancestors targets(ancestors.begin() + static_cast<ptrdiff_t>(first),
+                    ancestors.end());
+  if (source_capture && drawn) targets.emplace_back("", Identity());
   for (const auto& parent : targets) {
     Link link;
     link.child = id;
@@ -283,8 +286,7 @@ bool Build::source_placement(
       }
     }
   }
-  for (const auto& parent : ancestors)
-    if (point_prototypes.count(parent.first)) return true;
+  if (!drawn) return true;
   return !opts.region_enabled || source_replay(id, world);
 }
 // Replays a source prototype and, depth first in link order, the prototypes

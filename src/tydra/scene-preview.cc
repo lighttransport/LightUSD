@@ -20,8 +20,10 @@ namespace preview_impl = preview_detail;
 namespace fs = std::filesystem;
 using json = nlohmann::json;
 namespace {
-// Invalidate previews sampled before inactiveIds metadata affected visibility.
-constexpr int kVersion = 4;
+// Bump when the sampled geometry, colors, lights or cameras of an entry change
+// meaning; it also names the entry and its source index. 5: shared prototypes,
+// displayColor and material binding rules, world-space extras, folded filters.
+constexpr int kVersion = 5;
 // Cells the renderer budget allows, scaled by the preset.
 size_t CellBudget(const ScenePreviewOptions& o) {
   // Conservative common cost: records + both upload copies + BVH build and

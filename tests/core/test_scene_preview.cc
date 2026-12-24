@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -7,15 +8,18 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../../src/pcp/cache.hh"
+#include "eval/xform-eval.hh"
 #include "resolver/asset-resolver.hh"
 #include "schema/usd-vol.hh"
 #include "stage/stage.hh"
 #include "tydra/scene-preview.hh"
 #include "tydra/texture-cache.hh"
 #include "tydra/vol/volume-field.hh"
+#include "writer/usdz-writer.hh"
 
 namespace fs = std::filesystem;
 namespace usd = lightusd;
@@ -78,6 +82,36 @@ size_t ParticleCount(const std::string& file, double* minimum = nullptr,
   });
   return count;
 }
+std::vector<float> Particles(const std::string& file, const char* name) {
+  std::vector<float> out;
+  auto stage = Load(file);
+  stage.Traverse([&](const usd::UsdPrim& prim) {
+    if (usd::IsParticleField(prim)) {
+      const auto values = prim.GetPropertyValue(name)->view().as_float_array();
+      for (size_t i = 0; i < values.size(); ++i) out.push_back(values[i]);
+    }
+    return true;
+  });
+  return out;
+}
+// Samples whose x coordinate lies within `reach` of `x`.
+size_t CountNear(const std::string& file, double x, double reach = 2) {
+  const auto p = Particles(file, "positions");
+  size_t count = 0;
+  for (size_t i = 0; i + 2 < p.size(); i += 3)
+    if (std::abs(p[i] - x) < reach) ++count;
+  return count;
+}
+std::string Moved(const std::string& name, double x, const std::string& body,
+                  const std::string& extra = "") {
+  return "def Xform \"" + name + "\" {\n double3 xformOp:translate = (" +
+         std::to_string(x) +
+         ", 0, 0)\n uniform token[] xformOpOrder = [\"xformOp:translate\"]\n" +
+         extra + body + "}\n";
+}
+// Only a stage with an arc is composed in batches.
+const char* const kArc =
+    "class \"Base\" {}\ndef Scope \"Arc\" (\n inherits = </Base>\n) {}\n";
 struct Fixture {
   fs::path folder;
   usd::AssetResolver resolver;
@@ -100,7 +134,310 @@ struct Fixture {
     Require(result.success, name + ": " + result.error);
     return result;
   }
+  // Mean linear color of the samples.
+  std::array<double, 3> color(const std::string& name,
+                              const std::string& body) {
+    const auto result = convert(name, body);
+    const auto c = Particles(result.usd_path,
+                             "radiance:sphericalHarmonicsCoefficients");
+    Require(c.size() >= 3, name + ": color coefficients");
+    std::array<double, 3> mean{};
+    for (size_t i = 0; i < c.size(); ++i)
+      mean[i % 3] += (.5 + .2820947918 * c[i]) * 3 / double(c.size());
+    return mean;
+  }
 };
+bool Same(const std::array<double, 3>& a, double r, double g, double b) {
+  return std::abs(a[0] - r) < 1e-3 && std::abs(a[1] - g) < 1e-3 &&
+         std::abs(a[2] - b) < 1e-3;
+}
+void TestPrototypes(const fs::path& scratch) {
+  Fixture f(scratch);
+  // One prototype split over several batches.
+  const std::string split =
+      "def PointInstancer \"PI\" {\n rel prototypes = [</Protos/P>]\n int[] "
+      "protoIndices = [0, 0]\n point3f[] positions = [(100,0,0), "
+      "(200,0,0)]\n}\ndef Xform \"Protos\" {\n def Xform \"P\" {\n" +
+      Moved("M1", 0, Quad("Surface")) + Moved("M2", 5, Quad("Surface")) +
+      Moved("M3", 10, Quad("Surface")) + "}\n}\n" + kArc;
+  const auto whole = f.convert("split-whole.usda", split);
+  f.options.batch_roots = 1;
+  f.options.batch_prims = 1;
+  const auto parts = f.convert("split-parts.usda", split);
+  for (double x : {100., 105., 110., 200., 205., 210.})
+    Require(CountNear(parts.usd_path, x) > 0 &&
+                CountNear(parts.usd_path, x) == CountNear(whole.usd_path, x),
+            "a prototype split over batches keeps every mesh");
+  Require(CountNear(parts.usd_path, 5, 20) == 0,
+          "a split prototype is not drawn at its own location");
+  {
+    // The source index is split the same way; refinement reads it back.
+    td::ScenePreviewLodCamera camera;
+    camera.eye = {105, 0, .2};
+    camera.near_plane = .001;
+    const auto fine = td::RefineScenePreview(f.file("split-parts.usda"), parts,
+                                             f.options, camera, 640, 480);
+    Require(fine.success, "refine a split prototype: " + fine.error);
+    Require(CountNear(fine.usd_path, 105) > CountNear(parts.usd_path, 105) &&
+                CountNear(fine.usd_path, 5, 20) == 0,
+            "a split prototype refines in place");
+  }
+  f.options.batch_roots = 0;
+  f.options.batch_prims = td::ScenePreviewOptions().batch_prims;
+
+  // The first instance also carries the prototype; its own state is its own.
+  Write(f.folder / "asset.usda",
+        "#usda 1.0\ndef Xform \"Asset\" {\n" + Quad("Surface") +
+            "def Xform \"Inner\" (references=@part.usda@</Part>\n"
+            "instanceable=true) {\n double3 xformOp:translate=(0,20,0)\n "
+            "uniform token[] xformOpOrder=[\"xformOp:translate\"]\n}\n}\n");
+  Write(f.folder / "part.usda",
+        "#usda 1.0\ndef Xform \"Part\" {\n" + Quad("Surface") + "}\n");
+  auto instance = [](const std::string& name, const std::string& xform) {
+    return "def Xform \"" + name +
+           "\" (references=@asset.usda@</Asset>\ninstanceable=true) {\n" +
+           xform + "}\n";
+  };
+  auto at = [](double x) {
+    return "double3 xformOp:translate=(" + std::to_string(x) +
+           ",0,0)\nuniform token[] xformOpOrder=[\"xformOp:translate\"]\n";
+  };
+  const std::string others = instance("I2", at(50)) + instance("I3", at(100));
+  const auto reference =
+      f.convert("inst-visible.usda", instance("I1", at(0)) + others);
+  const size_t expected = CountNear(reference.usd_path, 50);
+  Require(expected > 0 && CountNear(reference.usd_path, 0) > 0,
+          "visible instance reference");
+  {
+    // The fast preset refines instances without a source index.
+    auto options = f.options;
+    options.source_index = false;
+    options.cache_directory = f.file("cache-fast");  // holds no index to reuse
+    const auto fast = td::ConvertScenePreview(f.file("inst-visible.usda"),
+                                              f.resolver, options);
+    Require(fast.success, "convert without an index: " + fast.error);
+    td::ScenePreviewLodCamera camera;
+    camera.eye = {50, 0, .2};
+    camera.near_plane = .001;
+    const auto fine = td::RefineScenePreview(f.file("inst-visible.usda"), fast,
+                                             options, camera, 640, 480);
+    Require(fine.success, "refine instances without an index: " + fine.error);
+    Require(CountNear(fine.usd_path, 50) > expected,
+            "refined instance without an index");
+  }
+  const std::string invisible = "token visibility = \"invisible\"\n";
+  const std::string first[] = {
+      instance("I1", at(0) + invisible),
+      "def Scope \"Hidden\" {\n" + invisible + instance("I1", at(0)) + "}\n",
+      instance("I1", "uniform token purpose = \"guide\"\n" + at(0)),
+      instance("I1",
+               "double3 xformOp:scale=(0,0,0)\nuniform token[] "
+               "xformOpOrder=[\"xformOp:scale\"]\n")};
+  for (size_t i = 0; i < 4; ++i) {
+    const std::string name = "inst-first-" + std::to_string(i) + ".usda";
+    const auto hidden = f.convert(name, first[i] + others);
+    Require(CountNear(hidden.usd_path, 50) > 0 &&
+                CountNear(hidden.usd_path, 50) ==
+                    CountNear(hidden.usd_path, 100),
+            name + ": other instances stay");
+    Require(CountNear(hidden.usd_path, 0) == 0, name + ": first one is hidden");
+    Require(hidden.warning.empty(), name + ": " + hidden.warning);
+    // The regional pass reads its own spill; the fast preset has no index.
+    for (bool index : {true, false}) {
+      auto options = f.options;
+      options.source_index = index;
+      auto base = hidden;
+      if (!index) {
+        options.cache_directory = f.file("cache-fast");
+        base = td::ConvertScenePreview(f.file(name), f.resolver, options);
+        Require(base.success, name + ": " + base.error);
+      }
+      td::ScenePreviewLodCamera camera;
+      camera.eye = {50, 0, .2};
+      camera.near_plane = .001;
+      const auto fine = td::RefineScenePreview(f.file(name), base, options,
+                                               camera, 640, 480);
+      Require(fine.success, name + ": " + fine.error);
+      Require(CountNear(fine.usd_path, 50) > CountNear(hidden.usd_path, 50) &&
+                  CountNear(fine.usd_path, 0) == 0,
+              name + ": refined instance");
+    }
+  }
+}
+void TestColors(const fs::path& scratch) {
+  Fixture f(scratch);
+  auto quad = [](const std::string& body) {
+    std::string mesh = Quad("Surface");
+    mesh.insert(mesh.rfind('}'), body);
+    return mesh;
+  };
+  auto material = [](const std::string& name, const std::string& color) {
+    const std::string path = "/" + name;
+    return "def Material \"" + name + "\" {\n token outputs:surface.connect=<" +
+           path + "/S.outputs:surface>\n def Shader \"S\" {\n uniform token "
+           "info:id=\"UsdPreviewSurface\"\n color3f inputs:diffuseColor" +
+           color + "\n token outputs:surface\n}\n}\n";
+  };
+  const std::string display = "color3f[] primvars:displayColor=[(.8,.4,.2)]\n";
+  Require(Same(f.color("unbound.usda", quad(display)), .8, .4, .2),
+          "displayColor of an unbound mesh");
+  Require(Same(f.color("plain.usda", quad("")), .5, .5, .5),
+          "gray without any color");
+  Require(Same(f.color("bound.usda",
+                       quad(display + "rel material:binding=</W>\n") +
+                           material("W", "=(1,1,1)")),
+               1, 1, 1),
+          "a material replaces displayColor");
+  Require(Same(f.color("reader.usda",
+                       quad(display + "rel material:binding=</R>\n") +
+                           material("R", ".connect=</Reader.outputs:result>") +
+                           "def Shader \"Reader\" {\n uniform token info:id="
+                           "\"UsdPrimvarReader_float3\"\n string "
+                           "inputs:varname=\"displayColor\"\n float3 "
+                           "outputs:result\n}\n"),
+               .8, .4, .2),
+          "a material that reads displayColor");
+  Require(Same(f.color("full.usda",
+                       quad("rel material:binding:full=</Red>\n") +
+                           material("Red", "=(1,0,0)")),
+               1, 0, 0),
+          "full-purpose material binding");
+  const std::string subset =
+      "def GeomSubset \"A\" {\n uniform token elementType=\"face\"\n int[] "
+      "indices=[0]\n uniform token familyName=\"selection\"\n}\n"
+      "def GeomSubset \"B\" {\n uniform token elementType=\"face\"\n int[] "
+      "indices=[0]\n uniform token familyName=\"materialBind\"\n rel "
+      "material:binding=</Blue>\n}\n";
+  Require(Same(f.color("subset.usda",
+                       quad("rel material:binding=</Red>\n" + subset) +
+                           material("Red", "=(1,0,0)") +
+                           material("Blue", "=(0,0,1)")),
+               0, 0, 1),
+          "selection subsets do not bind materials");
+}
+void TestLights(const fs::path& scratch) {
+  Fixture f(scratch);
+  const std::string lights = R"USD(
+def Camera "Cam" {
+ double3 xformOp:translate = (0,0,10)
+ uniform token[] xformOpOrder = ["xformOp:translate"]
+ def SphereLight "Key" {
+  float inputs:intensity = 8
+  rel light:filters = </Cam/Key/Dim>
+  double3 xformOp:translate = (1,0,0)
+  uniform token[] xformOpOrder = ["xformOp:translate"]
+  def LightFilter "Dim" {
+   uniform token lightusd:filter:kind = "intensity"
+   float lightusd:filter:intensity = 0.5
+  }
+ }
+}
+)USD";
+  // Batches of one prim put the light and its filter apart when they can.
+  for (int split = 0; split < 2; ++split) {
+    f.options.batch_prims = split ? 1 : 100000;
+    f.options.batch_roots = split ? 1 : 0;
+    for (auto kind :
+         {td::ScenePreviewKind::Gaussian, td::ScenePreviewKind::Points}) {
+      f.options.kind = kind;
+      const auto cached = f.convert("lights-" + std::to_string(split) + ".usda",
+                                    Quad("Surface") + lights + kArc);
+      auto stage = Load(cached.usd_path);
+      const auto key = stage.GetPrimAtPath(usd::Path("/Cam/Key"));
+      Require(bool(key), "nested light is kept");
+      const auto* intensity = key.GetPropertyValue("inputs:intensity");
+      Require(intensity && intensity->as_float() &&
+                  *intensity->as_float() == 4,
+              "a light filter is folded once");
+      Require(!key.GetRelationship("light:filters") &&
+                  !stage.GetPrimAtPath(usd::Path("/Cam/Key/Dim")),
+              "a folded light filter is not cached");
+      double world[16];
+      usd::ComputeWorldTransform(stage, key, world);
+      Require(world[12] == 1 && world[13] == 0 && world[14] == 10,
+              "nested light keeps its world position");
+    }
+  }
+  f.options.kind = td::ScenePreviewKind::Gaussian;
+  Write(f.folder / "env.ppm", std::string("P6\n1 1\n255\n") + "\xff\xff\xff");
+  const std::string ies =
+      "IESNA:LM-63-2002\nTILT=NONE\n1 -1 1 2 1 1 2 0 0 0\n1 1 0\n0 "
+      "180\n0\n4 4\n";
+  Write(f.folder / "lamp.ies", ies);
+  const std::string assets =
+      "def DomeLight_1 \"Sky\" { asset inputs:texture:file=@env.ppm@\n}\n"
+      "def SphereLight \"Lamp\" { asset inputs:shaping:ies:file=@lamp.ies@\n}\n";
+  const auto dome = f.convert("assets.usda", Quad("Surface") + assets);
+  Require(dome.warning.empty(), "DomeLight_1 texture: " + dome.warning);
+  const auto lods = td::BuildScenePreviewLods(dome, f.options);
+  Require(lods.success, lods.error);
+  for (const std::string& root : {dome.usd_path, lods.root_path}) {
+    auto stage = Load(root);
+    for (const auto& item :
+         {std::make_pair("/Sky", "inputs:texture:file"),
+          std::make_pair("/Lamp", "inputs:shaping:ies:file")}) {
+      const auto prim = stage.GetPrimAtPath(usd::Path(item.first));
+      const auto* value = prim ? prim.GetPropertyValue(item.second) : nullptr;
+      const std::string name =
+          value ? std::string(value->as_asset_path()) : std::string();
+      Require(!name.empty() && fs::path(name).is_relative() &&
+                  fs::is_regular_file(fs::path(root).parent_path() / name),
+              root + ": baked light asset '" + name + "'");
+    }
+  }
+  // Refreshing was the base conversion's job.
+  auto refresh = f.options;
+  refresh.refresh = true;
+  td::ScenePreviewLodCamera far_camera;
+  far_camera.eye = {0, 0, 1000};
+  const auto same = td::RefineScenePreview(f.file("assets.usda"), dome, refresh,
+                                           far_camera, 64, 48);
+  Require(same.success && fs::is_regular_file(lods.root_path),
+          "refinement keeps the LOD root of a refreshed preview");
+
+  // An external TILT file is a dependency, also while it is missing.
+  std::string tilted = ies;
+  tilted.replace(tilted.find("NONE"), 4, "lamp.tlt");
+  Write(f.folder / "lamp.ies", tilted);
+  const auto missing = f.convert("assets.usda", Quad("Surface") + assets);
+  Require(missing.warning.find("IES unavailable") != std::string::npos,
+          "missing TILT file warns");
+  Write(f.folder / "lamp.tlt", "1 2 0 90 1 .5");
+  const auto added =
+      td::ConvertScenePreview(f.file("assets.usda"), f.resolver, f.options);
+  Require(added.success && !added.cache_hit && added.warning.empty(),
+          "added TILT file updates the preview");
+  Write(f.folder / "lamp.tlt", "1 3 0 45 90 1 .75 .5");
+  const auto edited =
+      td::ConvertScenePreview(f.file("assets.usda"), f.resolver, f.options);
+  Require(edited.success && !edited.cache_hit,
+          "edited TILT file updates the preview");
+
+  // The same profile, with its TILT file, from inside a package.
+  auto bytes = [](const std::string& text) {
+    return std::vector<uint8_t>(text.begin(), text.end());
+  };
+  const std::string root = "#usda 1.0\n" + Quad("Surface") +
+                           "def SphereLight \"Lamp\" { asset "
+                           "inputs:shaping:ies:file=@ies/lamp.ies@\n}\n";
+  std::vector<uint8_t> archive;
+  const auto packed = usd::WriteUSDZFromUSDAAndAssetsToMemory(
+      archive, reinterpret_cast<const uint8_t*>(root.data()), root.size(),
+      {{"ies/lamp.ies", bytes(tilted)}, {"ies/lamp.tlt", bytes("1 2 0 90 1 .5")}});
+  Require(packed.success, packed.error);
+  Write(f.folder / "packed.usdz", std::string(archive.begin(), archive.end()));
+  const auto package =
+      td::ConvertScenePreview(f.file("packed.usdz"), f.resolver, f.options);
+  Require(package.success && package.warning.empty(),
+          "packaged IES profile: " + package.error + package.warning);
+  Require(td::ConvertScenePreview(f.file("packed.usdz"), f.resolver, f.options)
+              .cache_hit,
+          "a packaged IES profile keeps the preview reusable");
+  auto stage = Load(package.usd_path);
+  const auto lamp = stage.GetPrimAtPath(usd::Path("/Lamp"));
+  Require(lamp && lamp.GetPropertyValue("inputs:shaping:ies:file"),
+          "packaged IES profile is baked");
+}
 void TestBudgets(const fs::path& scratch) {
   Fixture f(scratch);
   // A ground plane across the origin next to small detail.
@@ -243,6 +580,9 @@ int main() {
       fs::remove_all(p, e);
     }
   } cleanup{scratch};
+  TestPrototypes(scratch);
+  TestColors(scratch);
+  TestLights(scratch);
   TestBudgets(scratch);
   usd::AssetResolver resolver;
   td::ScenePreviewOptions options;
@@ -326,14 +666,14 @@ int main() {
   const fs::path inactive_manifest = fs::path(inactive_preview.usd_path).parent_path() /
                                       "manifest.json";
   std::string legacy_manifest = Read(inactive_manifest);
-  const auto version = legacy_manifest.find("\"version\": 4");
+  const auto version = legacy_manifest.find("\"version\": 5");
   Require(version != std::string::npos, "current visibility-aware cache version");
-  legacy_manifest.replace(version, 12, "\"version\": 3");
+  legacy_manifest.replace(version, 12, "\"version\": 4");
   Write(inactive_manifest, legacy_manifest);
   const auto rebuilt_inactive = td::ConvertScenePreview(inactive_source.string(), resolver,
                                                         inactive_options);
   Require(rebuilt_inactive.success && !rebuilt_inactive.cache_hit,
-          "pre-inactiveIds preview cache is rebuilt");
+          "preview cache of an older version is rebuilt");
 
   auto refresh_samples = options;
   refresh_samples.kind = td::ScenePreviewKind::Gaussian;
