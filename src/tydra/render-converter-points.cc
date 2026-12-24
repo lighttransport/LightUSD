@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <vector>
 
 namespace lightusd {
 namespace tydra {
@@ -124,9 +125,17 @@ bool RenderSceneConverter::Impl::ConvertPoints(const Stage& stage,
   }
 
   ValueArrayRead<float> colors;
+  ValueArrayRead<int32_t> color_indices;
+  std::vector<float> owned_colors;
+  ReadIntArray(prim, "primvars:displayColor:indices", config_.time_code,
+               &color_indices);
   if (ReadFloatArray(prim, "primvars:displayColor", config_.time_code,
                      &colors) &&
-      !colors.empty()) {
+      !colors.empty() &&
+      !ExpandPrimvarIndices(color_indices, 3, &colors, &owned_colors)) {
+    AddWarning("Points '" + out->prim_path +
+               "': ignoring displayColor with out-of-range indices");
+  } else if (!colors.empty()) {
     std::string interp_tok;
     if (const ::lightusd::PrimSpec* spec = prim.GetPrimSpec()) {
       if (const ::lightusd::PropMeta* pm =
@@ -160,9 +169,17 @@ bool RenderSceneConverter::Impl::ConvertPoints(const Stage& stage,
   }
 
   ValueArrayRead<float> opacities;
+  ValueArrayRead<int32_t> opacity_indices;
+  std::vector<float> owned_opacities;
+  ReadIntArray(prim, "primvars:displayOpacity:indices", config_.time_code,
+               &opacity_indices);
   if (ReadFloatArray(prim, "primvars:displayOpacity", config_.time_code,
                      &opacities) &&
-      !opacities.empty()) {
+      !opacities.empty() &&
+      !ExpandPrimvarIndices(opacity_indices, 1, &opacities, &owned_opacities)) {
+    AddWarning("Points '" + out->prim_path +
+               "': ignoring displayOpacity with out-of-range indices");
+  } else if (!opacities.empty()) {
     std::string interp_tok;
     if (const ::lightusd::PrimSpec* spec = prim.GetPrimSpec()) {
       if (const ::lightusd::PropMeta* pm =

@@ -255,6 +255,13 @@ bool ReadMeshFloatAttribute(const ::lightusd::UsdPrim& prim,
                             size_t corner_count, MeshFloatAttribute* out,
                             size_t face_count = 0);
 
+// Resolves an indexed primvar: `values` (tuples of `components` floats) becomes
+// one tuple per index, stored in `owned`. Empty `indices` leave `values` as is.
+// False on an out-of-range index.
+bool ExpandPrimvarIndices(const ValueArrayRead<int32_t>& indices,
+                          size_t components, ValueArrayRead<float>* values,
+                          std::vector<float>* owned);
+
 bool ReadFloatArray(const ::lightusd::UsdPrim& prim, const char* name,
                     double time, ValueArrayRead<float>* out);
 // Full evaluation, including clip precedence. The returned array owns any

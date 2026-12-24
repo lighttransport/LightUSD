@@ -83,7 +83,7 @@ struct RenderCurves {
   FloatChunked tessellated_points;  // xyz interleaved
   // Authored curve normals evaluated with the curve basis; normalize at use.
   FloatChunked tessellated_normals;
-  // Per-tessellated-point widths (linearly interpolated along the curve).
+  // Per-tessellated-point widths (vertex widths follow the curve basis).
   // Empty when widths are absent or constant (use widths[0] instead).
   FloatChunked tessellated_widths;
   // Per-tessellated-point display colors. Empty when displayColor is absent.
