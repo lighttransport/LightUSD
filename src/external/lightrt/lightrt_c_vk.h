@@ -244,6 +244,7 @@ typedef struct lrt_vk_material_path_desc {
      * 10, a second uv set (uv2). 0 keeps the historical 8-float layout. */
     uint32_t vertex_stride_floats;
     const uint32_t *indices;
+    /* Material of each triangle. Top bit: camera rays see it only from the front. */
     const uint32_t *triangle_materials;
     uint32_t ntris;
     const float *materials;

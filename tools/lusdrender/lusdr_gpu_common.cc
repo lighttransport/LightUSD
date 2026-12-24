@@ -90,6 +90,7 @@ bool BuildGpuTriScene(const std::vector<Vec3> &base_colors,
     std::vector<uint32_t>().swap(out->flat_ptex);
     std::vector<Vec3>().swap(out->base_colors);
     std::vector<uint32_t>().swap(out->material_ids);
+    std::vector<uint8_t>().swap(out->single_sided);
     std::vector<float>().swap(out->tri_uvs);
     std::vector<float>().swap(out->tri_uvs1);
     std::vector<Vec3>().swap(out->normals);
@@ -215,6 +216,7 @@ bool BuildGpuTriScene(const std::vector<Vec3> &base_colors,
         out->vn2.push_back(vnorm(i2));
       }
       out->material_ids.push_back(g.source_material_id==UINT32_MAX?static_cast<uint32_t>(mesh_idx):g.source_material_id);
+      out->single_sided.push_back(g.double_sided ? 0 : 1);
       const bool perVertexUv = g.uvs.size() == size_t(nv) * 2u;
       const bool perVertexUv1 = g.uvs1.size() == size_t(nv) * 2u;
       const uint32_t uv_idx[3] = {i0, i1, i2};

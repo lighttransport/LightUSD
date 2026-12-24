@@ -2637,6 +2637,20 @@ static int LusdrenderMain(int argc, char **argv) {
         }
         }
 
+        // A mirroring transform reverses the winding in world space; flip it
+        // back so that a face keeps its authored front, as the CPU path does.
+        // The geometricNormal diagnostic reports the winding as transformed.
+        const auto &wm = job.world.m;
+        if (opt.aov != CaptureAov::GeometricNormal &&
+            wm[0][0] * (wm[1][1] * wm[2][2] - wm[1][2] * wm[2][1]) -
+                wm[0][1] * (wm[1][0] * wm[2][2] - wm[1][2] * wm[2][0]) +
+                wm[0][2] * (wm[1][0] * wm[2][1] - wm[1][1] * wm[2][0]) < 0.0) {
+          for (size_t i = 0; i + 2 < geo.indices.size(); i += 3)
+            std::swap(geo.indices[i + 1], geo.indices[i + 2]);
+          for (uint32_t &ref : geo.ptex_tri)
+            if (ref != kPtexTriInvalid) ref ^= 2u;  // winding swapped
+        }
+
         // Gprim doubleSided defaults to false. Preserve two-sided back-material
         // jobs; the separate back material requires both faces to be traceable.
         geo.double_sided = job.back_material != nullptr;

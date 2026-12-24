@@ -10,7 +10,7 @@ check_gpu_path_surfaces.py LUSDRENDER OUTDIR -cuda|-vkr      (exit code 77: no s
   "transparent" and "presence"; at opacity 0 presence is invisible and transparent metal is not;
 - a floor under a see-through roof gets the light that the roof lets through;
 - the camera sees the dome with -enableDomeLightVisibility, right way round, and not without;
-- -cuda: the camera looks through back faces of a single-sided mesh, light does not;
+- the camera looks through back faces of a single-sided mesh, light does not;
 - -cuda --pt-opacity glass still makes glass of it.
 """
 import math, os, subprocess, sys
@@ -157,17 +157,25 @@ for name, i, j in (("left", 4, 24), ("right", 43, 24), ("top", 24, 4), ("bottom"
     check("image dome behind the scene, %s, across" % name, a[j][i][0], 0.2 + 0.6 * (u * W - 0.5) / W, 0.008)
     check("image dome behind the scene, %s, down" % name, a[j][i][1], 0.2 + 0.6 * (v * H - 0.5) / H, 0.008)
 
+BACK = "[(-3, 3, -5), (3, 3, -5), (3, -3, -5), (-3, -3, -5)]"
+red = paint(1, colour="(0, 0, 0)", extra="   color3f inputs:emissiveColor = (0.2, 0.2, 0.2)")
+see = lambda points, sides: mean(render(dome() + GLOW + quad("c", points, red, sides), AHEAD))
+front, through = see(CARD, 1), see(BACK, 0)
+check("single-sided card from the front", see(CARD, 0), front, 0.01)
+check("double-sided card from the back", see(BACK, 1), front, 0.01)
+check("single-sided card from the back: what is behind", through, glow, 0.01)
+MIRROR = "double3 xformOp:scale = (-1, 1, 1)\n  uniform token[] xformOpOrder = [\"xformOp:scale\"]\n  uniform bool doubleSided"
+def turned(points, extra):
+    card = quad("c", points, red, 0).replace("uniform bool doubleSided", extra)
+    return mean(render(dome() + GLOW + card, AHEAD))
+LEFT = "uniform token orientation = \"leftHanded\"\n  uniform bool doubleSided"
+for what, extra, points, want in (("mirrored", MIRROR, CARD, front), ("mirrored, from the back", MIRROR, BACK, glow),
+                                  ("left-handed", LEFT, BACK, front), ("left-handed, from the back", LEFT, CARD, glow)):
+    check("single-sided card, " + what, turned(points, extra), want, 0.01)
+roof = lambda points, sides: mean(render(dome() + quad("f", FLOOR, dark) + quad("r", points, paint(1, colour="(0, 0, 0)"), sides), DOWN, spp=256), **ALL)
+LID = "[(-900, 10, -900), (900, 10, -900), (900, 10, 900), (-900, 10, 900)]"; DIL = "[(-900, 10, 900), (900, 10, 900), (900, 10, -900), (-900, 10, -900)]"
+for points in (LID, DIL): check("a single-sided lid keeps light out", roof(points, 0), roof(points, 1), 0.002)
 if GPU == "-cuda":
-    BACK = "[(-3, 3, -5), (3, 3, -5), (3, -3, -5), (-3, -3, -5)]"
-    red = paint(1, colour="(0, 0, 0)", extra="   color3f inputs:emissiveColor = (0.2, 0.2, 0.2)")
-    see = lambda points, sides: mean(render(dome() + GLOW + quad("c", points, red, sides), AHEAD))
-    front, through = see(CARD, 1), see(BACK, 0)
-    check("single-sided card from the front", see(CARD, 0), front, 0.01)
-    check("double-sided card from the back", see(BACK, 1), front, 0.01)
-    check("single-sided card from the back: what is behind", through, glow, 0.01)
-    roof = lambda points, sides: mean(render(dome() + quad("f", FLOOR, dark) + quad("r", points, paint(1, colour="(0, 0, 0)"), sides), DOWN, spp=256), **ALL)
-    LID = "[(-900, 10, -900), (900, 10, -900), (900, 10, 900), (-900, 10, 900)]"; DIL = "[(-900, 10, 900), (900, 10, 900), (900, 10, -900), (-900, 10, -900)]"
-    for points in (LID, DIL): check("a single-sided lid keeps light out", roof(points, 0), roof(points, 1), 0.002)
     g = mean(render(dome() + quad("c", CARD, paint(0.5)), AHEAD, "--pt-opacity", "glass"))
     check("--pt-opacity glass: a clear pane under an even sky", g, 1, 0.1)
 print("FAILED: %d" % bad if bad else "all path-traced surface checks passed")

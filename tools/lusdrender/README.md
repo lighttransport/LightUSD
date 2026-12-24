@@ -509,9 +509,9 @@ analytic curve API is available.
   half-float OpenEXR maps in reflections and refractions. Like OpenUSD's
   FrameRecorder, the dome illuminates the scene with the camera backdrop
   hidden unless `-enableDomeLightVisibility` is given. `-gpuNoDome` disables
-  dome lighting. `-cuda` and `-hip` hide the back faces of meshes that are not
-  `doubleSided` from the camera, as the CPU does; light samples and bounced rays
-  still meet both sides. `-vkr` shows them. The finite lights honor
+  dome lighting. `-cuda`, `-hip` and `-vkr` hide the back faces of meshes that
+  are not `doubleSided` from the camera, as the CPU does; light samples and
+  bounced rays still meet both sides. The finite lights honor
   `inputs:shadow:enable` and use a luminance-normalized temperature tint when
   `inputs:enableColorTemperature` is authored.
 * **Memory cap** — the shared automatic host policy caps the target at 32 GiB

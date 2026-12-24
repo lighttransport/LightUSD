@@ -29,6 +29,7 @@ struct GpuTriScene {
   uint32_t ntris = 0;
   std::vector<Vec3> base_colors;    // per-triangle base color
   std::vector<uint32_t> material_ids;  // source mesh/material per triangle
+  std::vector<uint8_t> single_sided;   // per triangle: USD doubleSided = false
   std::vector<float> tri_uvs;          // six floats per triangle
   // Second UV set, six floats per triangle parallel to tri_uvs; empty unless
   // some mesh carries one (a material lane reads it, see uv_set_bits).

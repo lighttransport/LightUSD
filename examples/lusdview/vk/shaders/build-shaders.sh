@@ -44,11 +44,18 @@ mkdir -p "$OUT"
 # --- raster shaders (mesh / line) ------------------------------------------
 # --vn <sym> emits 'static const uint32_t <sym>[] = {...}', matching the names
 # vk_renderer.cc includes (mesh_vert.spv.h -> mesh_vert_spv, etc.).
-for sh in mesh.vert mesh.frag wire.vert wire_inst.vert wire.frag environment.vert environment.frag shadow.frag mesh_tess.vert mesh_tess.tesc mesh_tess.tese mesh_inst.vert mesh_inst.frag shadow_inst.frag line.vert line.frag line_depth.frag volume.vert volume.frag nonmesh.vert nonmesh.frag; do
+for sh in mesh.vert mesh.frag wire.vert wire_inst.vert wire.frag environment.vert environment.frag shadow.frag mesh_tess.vert mesh_tess.tesc mesh_tess.tese mesh_inst.frag shadow_inst.frag line.vert line.frag line_depth.frag volume.vert volume.frag nonmesh.vert nonmesh.frag; do
   sym="${sh/./_}"          # mesh.vert -> mesh_vert
   echo "==> $sh -> embedded/${sym}.spv.h (${sym}_spv)"
   "$GLSLANG" -V --vn "${sym}_spv" -o "$OUT/${sym}.spv.h" "$HERE/$sh"
 done
+
+# Buffer references are core in Vulkan 1.2 only. For an older target glslang
+# declares SPV_EXT_physical_storage_buffer, which needs a device extension that
+# the renderer does not enable.
+echo "==> mesh_inst.vert -> embedded/mesh_inst_vert.spv.h"
+"$GLSLANG" -V --target-env vulkan1.2 --vn mesh_inst_vert_spv \
+  -o "$OUT/mesh_inst_vert.spv.h" "$HERE/mesh_inst.vert"
 
 # mesh.vert (static-batch variant): same shader without the joint/weight/
 # influence/morph vertex streams (see LUSDVIEW_STATIC_BATCH in mesh.vert).

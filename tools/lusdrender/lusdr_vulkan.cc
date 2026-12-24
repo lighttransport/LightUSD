@@ -252,7 +252,11 @@ bool RunMaterialXPath(lrt_vk_engine *vk, lrt_vk_rtx_scene *rtx,
   desc.vertex_stride_floats = 10u;
   desc.nverts = static_cast<uint32_t>(geometry.flat_attrs.size() / 10u);
   desc.indices = geometry.flat_idx.data();
-  desc.triangle_materials = geometry.material_ids.data();
+  // As on the CPU, the camera sees single-sided meshes only from the front.
+  std::vector<uint32_t> triangle_materials = geometry.material_ids;
+  for (size_t i = 0; i < triangle_materials.size(); ++i)
+    if (geometry.single_sided[i]) triangle_materials[i] |= 0x80000000u;
+  desc.triangle_materials = triangle_materials.data();
   desc.ntris = geometry.ntris; desc.materials = materials.data();
   desc.nmaterials = static_cast<uint32_t>(material_count);
   desc.material_stride_floats = lusdview::kLightRtOpenPBRFloats;

@@ -72,7 +72,8 @@ Vulkan (`lightrt_c_vk.c`):
 - `vk/shaders/trace_materialx_path.comp`: `domeTexture()` reads an image dome
   texel by texel, wrapping in longitude, so that lookups match the sampled
   cells. The general sampler stretches the image from edge to edge and does not
-  blend across the seam. Regenerate `trace_materialx_path.spv.h` and
+  blend across the seam. The top bit of a triangle's material marks a
+  single-sided one, which camera rays see only from the front. Regenerate `trace_materialx_path.spv.h` and
   `trace_materialx_gsplat_path.spv.h` after changing it.
 
 lightusd-only files (no upstream counterpart — never overwrite):

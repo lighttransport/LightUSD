@@ -10,6 +10,8 @@ layout(local_size_x = 64) in;
 layout(binding=0) uniform accelerationStructureEXT scene;
 layout(binding=1, scalar) readonly buffer Vertices { float vertices[]; };
 layout(binding=2, scalar) readonly buffer Indices { uint indices[]; };
+// Material of each triangle; the top bit marks one that camera rays see only
+// from the front (a single-sided mesh).
 layout(binding=3, scalar) readonly buffer TriMaterials { uint triMaterials[]; };
 layout(binding=4, scalar) readonly buffer Materials { float materials[]; };
 layout(binding=5, scalar) readonly buffer Graphs { float graphs[]; };
@@ -313,10 +315,27 @@ void evalGraphAll(uint matId, vec2 uv, vec2 uvb, vec3 normal, vec3 position,
 }
 
 struct Hit { float t; uint prim; vec2 bary; vec3 p; vec3 n; vec3 ng; vec3 tangent; vec3 tangentb; vec2 uv; vec2 uvb; uint mat; };
-bool traceClosest(vec3 o, vec3 d, float tmin, float tmax, out Hit h) {
+bool culledBack(uint prim, vec3 d) {
+  if((triMaterials[prim]&0x80000000u)==0u)return false;
+  uint i0=indices[prim*3u]*10u,i1=indices[prim*3u+1u]*10u,i2=indices[prim*3u+2u]*10u;
+  vec3 p0=vec3(vertices[i0],vertices[i0+1u],vertices[i0+2u]);
+  vec3 n=cross(vec3(vertices[i1],vertices[i1+1u],vertices[i1+2u])-p0,
+               vec3(vertices[i2],vertices[i2+1u],vertices[i2+2u])-p0);
+  return dot(n,d)>0.0;
+}
+// cullBack: look through the back faces of single-sided meshes.
+bool traceClosest(vec3 o, vec3 d, float tmin, float tmax, bool cullBack, out Hit h) {
   if(abs(pc.camera.w)>0.0)tmax=min(tmax,abs(pc.camera.w));
   rayQueryEXT q; rayQueryInitializeEXT(q,scene,gl_RayFlagsOpaqueEXT,0xff,o,tmin,d,tmax);
   while(rayQueryProceedEXT(q)){}
+  if(cullBack&&rayQueryGetIntersectionTypeEXT(q,true)!=gl_RayQueryCommittedIntersectionNoneEXT
+     &&culledBack(rayQueryGetIntersectionPrimitiveIndexEXT(q,true),d)){
+    // Testing every candidate is slower, so do it only behind a culled face.
+    rayQueryInitializeEXT(q,scene,gl_RayFlagsNoOpaqueEXT,0xff,o,tmin,d,tmax);
+    while(rayQueryProceedEXT(q))
+      if(rayQueryGetIntersectionTypeEXT(q,false)==gl_RayQueryCandidateIntersectionTriangleEXT
+         &&!culledBack(rayQueryGetIntersectionPrimitiveIndexEXT(q,false),d))rayQueryConfirmIntersectionEXT(q);
+  }
   if(rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionNoneEXT) return false;
   h.t=rayQueryGetIntersectionTEXT(q,true); h.prim=rayQueryGetIntersectionPrimitiveIndexEXT(q,true);
   h.bary=rayQueryGetIntersectionBarycentricsEXT(q,true);
@@ -341,7 +360,7 @@ bool traceClosest(vec3 o, vec3 d, float tmin, float tmax, out Hit h) {
   // Tangent basis of the second UV set, for a normal map that samples it.
   vec2 dwuv1=uw1-uw0,dwuv2=uw2-uw0;float detb=dwuv1.x*dwuv2.y-dwuv1.y*dwuv2.x;
   h.tangentb=abs(detb)>1e-8?normalize(((p1-p0)*dwuv2.y-(p2-p0)*dwuv1.y)/detb):h.tangent;
-  h.mat=min(triMaterials[h.prim],max(pc.path.z,1u)-1u); return true;
+  h.mat=min(triMaterials[h.prim]&0x7fffffffu,max(pc.path.z,1u)-1u); return true;
 }
 
 vec3 cosineHemisphere(vec3 n, inout uint seed){ float r=sqrt(rnd(seed)),a=2.0*PI*rnd(seed); vec3 t=normalize(abs(n.z)<0.9?cross(n,vec3(0,0,1)):cross(n,vec3(0,1,0))); vec3 b=cross(n,t); return normalize(t*(r*cos(a))+b*(r*sin(a))+n*sqrt(max(0.0,1.0-r*r))); }
@@ -594,7 +613,7 @@ void main(){
     for(uint depth=0u;depth<max(pc.frame.w,1u);++depth){
       Hit h;
       float limit = depth == 0u ? primaryRemaining : 1e30;
-      bool meshHit = traceClosest(o,d,1e-4,limit,h);
+      bool meshHit = traceClosest(o,d,1e-4,limit,depth==0u,h);
 #ifdef LRT_PATH_GSPLAT
       if (gsChunkCount() > 0u) {
         int splat;
@@ -603,7 +622,7 @@ void main(){
       }
 #endif
       if(!meshHit){float mis=previousDelta?1.0:powerHeuristic(previousPdf,environmentPdf());radiance+=beta*environmentRadiance(d,depth==0u)*mis;break;}setPtexHit(h);if(depth==0u)updatePtexFootprint(o,d,vec2(px));
-      if(mediumIor>1.0001){float sigmaT=max(mediumExt.r,max(mediumExt.g,mediumExt.b)),scatterT=sigmaT>1e-6?-log(max(1.0-rnd(seed),1e-6))/sigmaT:1e30,segment=min(scatterT,h.t);vec3 transmittance=exp(-mediumExt*segment);radiance+=beta*mediumEmission*(vec3(1)-transmittance)/max(mediumExt,vec3(1e-6));beta*=transmittance;if(scatterT<h.t&&max(mediumSigmaS.r,max(mediumSigmaS.g,mediumSigmaS.b))>1e-6){vec3 sp=o+d*scatterT;beta*=mediumSigmaS/max(sigmaT,1e-6);if(pc.path.w>0u){float selectionPdf;uint li=sampleLightIndex(seed,selectionPdf);vec3 l,lr;float lightT,lightConditional;bool useLightMis;int targetTri;if(sampleDirectLight(li,sp,seed,l,lr,lightT,lightConditional,useLightMis,targetTri)){Hit sh;bool blocked=lightCastsShadow(li)&&traceClosest(sp+l*1e-4,l,1e-4,lightT,sh),visible=!blocked||(targetTri>=0&&sh.prim==uint(targetTri));if(visible){float phase=hgPhase(dot(d,l),mediumG),lightPdf=lightConditional*selectionPdf,mis=useLightMis?powerHeuristic(lightPdf,phase):1.0;radiance+=beta*lr*phase*mis/max(lightPdf,1e-8);}}}float phasePdf;d=sampleHg(d,mediumG,seed,phasePdf);o=sp+d*1e-4;previousPdf=phasePdf;previousDelta=false;continue;}}
+      if(mediumIor>1.0001){float sigmaT=max(mediumExt.r,max(mediumExt.g,mediumExt.b)),scatterT=sigmaT>1e-6?-log(max(1.0-rnd(seed),1e-6))/sigmaT:1e30,segment=min(scatterT,h.t);vec3 transmittance=exp(-mediumExt*segment);radiance+=beta*mediumEmission*(vec3(1)-transmittance)/max(mediumExt,vec3(1e-6));beta*=transmittance;if(scatterT<h.t&&max(mediumSigmaS.r,max(mediumSigmaS.g,mediumSigmaS.b))>1e-6){vec3 sp=o+d*scatterT;beta*=mediumSigmaS/max(sigmaT,1e-6);if(pc.path.w>0u){float selectionPdf;uint li=sampleLightIndex(seed,selectionPdf);vec3 l,lr;float lightT,lightConditional;bool useLightMis;int targetTri;if(sampleDirectLight(li,sp,seed,l,lr,lightT,lightConditional,useLightMis,targetTri)){Hit sh;bool blocked=lightCastsShadow(li)&&traceClosest(sp+l*1e-4,l,1e-4,lightT,false,sh),visible=!blocked||(targetTri>=0&&sh.prim==uint(targetTri));if(visible){float phase=hgPhase(dot(d,l),mediumG),lightPdf=lightConditional*selectionPdf,mis=useLightMis?powerHeuristic(lightPdf,phase):1.0;radiance+=beta*lr*phase*mis/max(lightPdf,1e-8);}}}float phasePdf;d=sampleHg(d,mediumG,seed,phasePdf);o=sp+d*1e-4;previousPdf=phasePdf;previousDelta=false;continue;}}
       bool front=dot(h.ng,-d)>=0.0;
       if(!front)h.ng=-h.ng;
       if(dot(h.n,h.ng)<0.0)h.n=-h.n;
@@ -761,7 +780,7 @@ void main(){
         else if(pc.context.w<3.5) radiance=vec3(opacity);
         else if(pc.context.w<4.5||pc.context.w<5.5){
           // Continuation diagnostics: what the ray hits *behind* this surface.
-          Hit h2; bool hit2=traceClosest(h.p+d*1e-4,d,1e-4,1e30,h2);
+          Hit h2; bool hit2=traceClosest(h.p+d*1e-4,d,1e-4,1e30,false,h2);
           radiance=pc.context.w<4.5?vec3(hit2?float(h2.mat)/64.0:1.0)
                   :vec3(hit2?min(h2.t/100.0,1.0):1.0);
         }
@@ -832,7 +851,7 @@ void main(){
       // the (already exact) emissive.
       vec3 dbgDiffuseLit=vec3(0.0),dbgSpecLit=vec3(0.0);
       uint deltaCount=pc.path.w>0u?deltaLightCount():0u;for(uint dk=0u;pc.path.w>0u&&dk<=deltaCount;++dk){float selectionPdf=1.0;uint li=0u;if(dk<deltaCount)li=deltaLightIndex(dk);else{li=sampleStochIndex(seed,selectionPdf);if(selectionPdf<=0.0)break;}vec3 l,lr;float lightT,conditionalPdf;bool useLightMis;int targetTri;if(sampleDirectLight(li,h.p,seed,l,lr,lightT,conditionalPdf,useLightMis,targetTri)){float nl=max(dot(h.n,l),0.0);Hit sh;// The host marks the UsdAppUtilsFrameRecorder camera light
-        bool blocked=lightCastsShadow(li)&&traceClosest(h.p+h.ng*1e-4,l,1e-4,lightT,sh);bool visible=!blocked||(targetTri>=0&&sh.prim==uint(targetTri));
+        bool blocked=lightCastsShadow(li)&&traceClosest(h.p+h.ng*1e-4,l,1e-4,lightT,false,sh);bool visible=!blocked||(targetTri>=0&&sh.prim==uint(targetTri));
 #ifdef LRT_PATH_GSPLAT
         if (visible && lightCastsShadow(li) && gsChunkCount() > 0u) {
           int splat;
