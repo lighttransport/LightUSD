@@ -574,14 +574,22 @@ bool RenderSceneConverter::Impl::ExtractShaderParam(const Stage& stage,
             resolved_tile = config_.asset_resolver->Resolve(
                 tile_asset, authored_anchor.empty() ? std::string()
                                                     : (::lightusd::AssetResolver::IsPackagePath(authored_anchor) ? authored_anchor : authored_anchor + "/"));
-          } else if (!config_.asset_base_dir.empty()) {
+          } else if (!config_.asset_base_dir.empty() ||
+                     !authored_anchor.empty() ||
+                     ::lightusd::AssetResolver::IsAbsolutePath(tile_asset)) {
             ::lightusd::AssetResolver local_resolver;
-            local_resolver.SetWorkingDirectory(config_.asset_base_dir);
+            if (!config_.asset_base_dir.empty()) {
+              local_resolver.SetWorkingDirectory(config_.asset_base_dir);
+            }
             if (!authored_anchor.empty()) {
               resolved_tile = local_resolver.Resolve(tile_asset,
                                                      (::lightusd::AssetResolver::IsPackagePath(authored_anchor) ? authored_anchor : authored_anchor + "/"));
             }
-            if (!resolved_tile.exists) {
+            // Without a base directory a relative path must not be tried against
+            // the process working directory.
+            if (!resolved_tile.exists &&
+                (!config_.asset_base_dir.empty() ||
+                 ::lightusd::AssetResolver::IsAbsolutePath(tile_asset))) {
               resolved_tile = local_resolver.Resolve(tile_asset);
             }
           }

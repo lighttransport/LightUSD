@@ -556,11 +556,21 @@ bool PackChannels(const std::vector<Image> &inputs, const ChannelPackSpec &spec,
 
 namespace {
 
+// 8-bit gray+alpha or RGBA with at least one sample below full alpha.
+bool HasTransparentPixels(const Image &img) {
+  if (img.bpp != 8 || (img.channels != 2 && img.channels != 4)) return false;
+  const size_t channels = size_t(img.channels);
+  for (size_t i = channels - 1; i < img.data.size(); i += channels) {
+    if (img.data[i] != 255) return true;
+  }
+  return false;
+}
+
 // Encode one texture at a given dimension cap (Size strategy) or JPEG quality
 // (Quality strategy). Returns the encoded bytes + final ext/dims.
 bool EncodeFitTexture(const FitTextureInput &in, const FitTextureOptions &opts,
-                      FitStrategy strategy, int dimCap, int quality,
-                      FitTextureOutput *out) {
+                      FitStrategy strategy, bool transparent, int dimCap,
+                      int quality, FitTextureOutput *out) {
   // Validate source image data size.
   size_t expected;
   if (!safe::mul3(size_t(in.image.width), size_t(in.image.height), size_t(in.image.channels), &expected)) {
@@ -571,6 +581,7 @@ bool EncodeFitTexture(const FitTextureInput &in, const FitTextureOptions &opts,
   }
 
   Image img = in.image;
+  bool resized_image = false;
 
   // Apply a longest-edge cap when requested.
   if (dimCap > 0) {
@@ -583,6 +594,7 @@ bool EncodeFitTexture(const FitTextureInput &in, const FitTextureOptions &opts,
       std::string rerr;
       if (ResizeImage(img, nw, nh, &resized, ResizeFilter::Auto, &rerr)) {
         img = std::move(resized);
+        resized_image = true;
       }
       // If resize fails, continue with original (best-effort).
     }
@@ -593,7 +605,8 @@ bool EncodeFitTexture(const FitTextureInput &in, const FitTextureOptions &opts,
 
   std::string ext;
   std::string format;
-  if(strategy==FitStrategy::Quality || in.ext=="jpg" || in.ext=="jpeg") {
+  // JPEG has no alpha channel: a cutout or glass mask stays PNG.
+  if((strategy==FitStrategy::Quality && !transparent) || in.ext=="jpg" || in.ext=="jpeg") {
     wopt.format=image::WriteImageFormat::JPEG;wopt.jpeg_quality=quality;
     format="jpeg";ext="jpg";
   } else if(in.ext=="exr" || in.ext=="hdr") {
@@ -613,6 +626,13 @@ bool EncodeFitTexture(const FitTextureInput &in, const FitTextureOptions &opts,
   out->width = img.width;
   out->height = img.height;
   out->changed = true;
+  if (transparent && !resized_image && in.ext == ext &&
+      !in.original_bytes.empty() &&
+      in.original_bytes.size() <= out->bytes.size()) {
+    // Same pixels in the same lossless format: keep the smaller original.
+    out->bytes = in.original_bytes;
+    out->changed = false;
+  }
   return true;
 }
 
@@ -628,8 +648,36 @@ bool FitTexturesToBudget(const std::vector<FitTextureInput> &inputs,
   }
   out->assign(inputs.size(), FitTextureOutput{});
 
+  // Nothing to do when the originals already fit and no dimension cap applies.
+  if (opts.target_total_bytes > 0) {
+    size_t original_total = 0;
+    bool keep = true;
+    for (const FitTextureInput &in : inputs) {
+      const bool capped =
+          in.reencodable && opts.start_max_size > 0 &&
+          (std::max)(in.image.width, in.image.height) > opts.start_max_size;
+      if (capped || in.original_bytes.empty() ||
+          !safe::add(original_total, in.original_bytes.size(),
+                     &original_total)) {
+        keep = false;
+        break;
+      }
+    }
+    if (keep && original_total <= opts.target_total_bytes) {
+      for (size_t i = 0; i < inputs.size(); i++) {
+        (*out)[i].bytes = inputs[i].original_bytes;
+        (*out)[i].ext = inputs[i].ext;
+        (*out)[i].width = inputs[i].image.width;
+        (*out)[i].height = inputs[i].image.height;
+        (*out)[i].changed = false;
+      }
+      return true;
+    }
+  }
+
   // Indices of textures we can shrink, and the fixed overhead of the rest.
   std::vector<size_t> idx;
+  std::vector<bool> transparent;  // parallel to idx; Quality strategy only
   size_t fixed = 0;
   int maxOrigDim = 1;
   for (size_t i = 0; i < inputs.size(); i++) {
@@ -644,6 +692,13 @@ bool FitTexturesToBudget(const std::vector<FitTextureInput> &inputs,
     if (in.reencodable && (is8 || isFloatExr) && in.image.width > 0 &&
         in.image.height > 0) {
       idx.push_back(i);
+      transparent.push_back(opts.strategy == FitStrategy::Quality &&
+                            HasTransparentPixels(in.image));
+      if (transparent.back() && warn) {
+        (*warn) += "Texture " + std::to_string(i) +
+                   " has transparency, which JPEG cannot store; keeping it as "
+                   "PNG.\n";
+      }
       maxOrigDim = (std::max)(maxOrigDim, (std::max)(in.image.width, in.image.height));
     } else {
       // Keep original bytes; count as fixed overhead.
@@ -671,8 +726,8 @@ bool FitTexturesToBudget(const std::vector<FitTextureInput> &inputs,
   auto encodeAll = [&](int dimCap, int quality, size_t *total) -> bool {
     size_t sum = 0;
     for (size_t k = 0; k < idx.size(); k++) {
-      if (!EncodeFitTexture(inputs[idx[k]], opts, opts.strategy, dimCap, quality,
-                            &probe[k])) {
+      if (!EncodeFitTexture(inputs[idx[k]], opts, opts.strategy, transparent[k],
+                            dimCap, quality, &probe[k])) {
         return false;
       }
       if (!safe::add(sum, probe[k].bytes.size(), &sum)) {

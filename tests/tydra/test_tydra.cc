@@ -45,6 +45,11 @@
 #include "tydra/render-session.hh"
 #include "tydra/resource-budget.hh"
 #include "tydra/texture-cache.hh"
+#include "tydra/texture-util.hh"
+#include "image-loader.hh"
+#include "image-writer.hh"
+#include "reader/usdz-reader.hh"
+#include "writer/usdz-writer.hh"
 #include "../../../src/tydra/urdf-to-usd.hh"
 #include "../../../src/pcp/cache.hh"
 #include "load-usd.hh"
@@ -10625,6 +10630,61 @@ static void TestRealtimePbrPacksOpenPBRExtras() {
   assert(p.coatAffectColor == 0.21f && p.coatAffectRoughness == 0.22f);
 }
 
+static void TestMtlxImageTexcoords() {
+  const ConvertResult result = ConvertMaterialStage(
+      "#usda 1.0\n" +
+      OpenPBRMaterial("Tiled",
+                      "float inputs:specular_roughness.connect = "
+                      "</Tiled/I.outputs:out>",
+                      R"(def Shader "I" {
+        uniform token info:id = "ND_tiledimage_float"
+        asset inputs:file = @a.png@
+        float2 inputs:uvtiling = (4, 4)
+        float2 inputs:uvoffset = (0.5, 0.25)
+        float2 inputs:realworldimagesize = (2, 1)
+        float2 inputs:texcoord.connect = </Tiled/Mul.outputs:out>
+        float outputs:out
+      }
+      def Shader "Mul" {
+        uniform token info:id = "ND_multiply_vector2"
+        float2 inputs:in1.connect = </Tiled/UV.outputs:out>
+        float2 inputs:in2 = (3, 5)
+        float2 outputs:out
+      }
+      def Shader "UV" {
+        uniform token info:id = "ND_geompropvalue_vector2"
+        string inputs:geomprop = "st1"
+        float2 outputs:out
+      })") +
+      OpenPBRMaterial("Reader",
+                      "float inputs:specular_roughness.connect = "
+                      "</Reader/I.outputs:out>",
+                      R"(def Shader "I" {
+        uniform token info:id = "ND_image_float"
+        asset inputs:file = @b.png@
+        float2 inputs:texcoord.connect = </Reader/UV.outputs:result>
+        float outputs:out
+      }
+      def Shader "UV" {
+        uniform token info:id = "UsdPrimvarReader_float2"
+        string inputs:varname = "uvA"
+        float2 outputs:result
+      })"));
+  auto texture_of = [&](const char* path) -> const RenderTexture& {
+    const ShaderParam& p = MaterialAt(result, path).openpbr->specular_roughness;
+    assert(p.is_texture());
+    return result.scene.textures[size_t(p.texture_id)];
+  };
+  // (uv * (3,5) * uvtiling - uvoffset) / realworldimagesize
+  const RenderTexture& tiled = texture_of("/Tiled");
+  assert(tiled.has_transform2d);
+  assert(tiled.scale.x == 6 && tiled.scale.y == 20);
+  assert(tiled.offset.x == -0.25f && tiled.offset.y == -0.25f);
+  assert(tiled.uv_primvar == "st1");
+  assert(texture_of("/Reader").uv_primvar == "uvA");
+  assert(!texture_of("/Reader").has_transform2d);
+}
+
 static void TestMtlxGraphInterfaceValue() {
   const ConvertResult result = ConvertMaterialStage(R"(#usda 1.0
 def Material "M" {
@@ -10738,6 +10798,217 @@ def Material "M" {
   assert(texture.scale_value.x == 2.0f && texture.bias.x == -1.0f);
 }
 
+static void TestUdimAtlasIdentity() {
+  // Two UDIM sets must keep two atlases through the per-material image merge.
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / "tydra_udim_atlas_identity";
+  for (const char* set : {"a", "b"}) {
+    std::filesystem::create_directories(dir / set);
+    for (const char* tile : {"1001", "1002"})
+      std::ofstream(dir / set / (std::string("t.") + tile + ".png")) << "x";
+  }
+  std::string usda = "#usda 1.0\n";
+  for (const char* name : {"a", "b"}) {
+    const std::string n = name;
+    usda += "def Material \"" + n + "\" {\n token outputs:surface.connect = </" +
+            n + "/S.outputs:surface>\n def Shader \"S\" {\n"
+            " uniform token info:id = \"UsdPreviewSurface\"\n"
+            " color3f inputs:diffuseColor.connect = </" + n +
+            "/T.outputs:rgb>\n token outputs:surface\n }\n def Shader \"T\" {\n"
+            " uniform token info:id = \"UsdUVTexture\"\n asset inputs:file = @" +
+            n + "/t.<UDIM>.png@\n color3f outputs:rgb\n }\n}\n";
+  }
+  ConverterConfig config;
+  config.asset_base_dir = dir.string();
+  config.material.combine_udim_tiles = true;
+  config.material.custom_texture_loader = [](const std::string& path,
+                                             TextureImage* out) {
+    std::string p = path;
+    for (char& c : p) if (c == '\\') c = '/';
+    const uint8_t fill = p.find("/a/t.") != std::string::npos ? 10 : 200;
+    out->width = out->height = 1;
+    out->channels = 4;
+    for (int i = 0; i < 4; ++i) out->data.push_back(fill);
+    out->color_space = ColorSpace::sRGB;
+    return true;
+  };
+  const ConvertResult result = ConvertMaterialStage(usda, &config);
+  auto first_pixel = [&](const char* path) {
+    const ShaderParam& p =
+        MaterialAt(result, path).preview_surface->diffuse_color;
+    assert(p.is_texture());
+    const RenderTexture& t = result.scene.textures[size_t(p.texture_id)];
+    const TextureImage& image = result.scene.images[size_t(t.image_id)];
+    assert(image.width == 2 && image.height == 1);
+    return image.data[0];
+  };
+  assert(first_pixel("/a") == 10);
+  assert(first_pixel("/b") == 200);
+  std::error_code ignored;
+  std::filesystem::remove_all(dir, ignored);
+}
+
+static void TestUdimWithoutBaseDirectory() {
+  // The authoring layer's directory, or an absolute path, is enough.
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / "tydra_udim_no_base";
+  std::filesystem::create_directories(dir / "look" / "tex");
+  for (const char* tile : {"1001", "1002"})
+    std::ofstream(dir / "look" / "tex" / (std::string("a.") + tile + ".png"))
+        << "x";
+  auto look = [](const std::string& file) {
+    return R"(#usda 1.0
+(defaultPrim = "M")
+def Material "M" {
+  token outputs:surface.connect = </M/S.outputs:surface>
+  def Shader "S" {
+    uniform token info:id = "UsdPreviewSurface"
+    color3f inputs:diffuseColor.connect = </M/T.outputs:rgb>
+    token outputs:surface
+  }
+  def Shader "T" {
+    uniform token info:id = "UsdUVTexture"
+    asset inputs:file = @)" + file + R"(@
+    color3f outputs:rgb
+  }
+})";
+  };
+  std::ofstream(dir / "look" / "mat.usda") << look("./tex/a.<UDIM>.png");
+  std::ofstream(dir / "root.usda")
+      << "#usda 1.0\ndef \"M\" (references = @./look/mat.usda@) {}\n";
+  auto tiles = [](const Stage& stage) {
+    ConverterConfig config;
+    config.material.load_textures = false;
+    RenderSceneConverter converter(config);
+    const ConvertResult result = converter.Convert(stage);
+    assert(result.success);
+    const ShaderParam& p =
+        MaterialAt(result, "/M").preview_surface->diffuse_color;
+    assert(p.is_texture());
+    const RenderTexture& t = result.scene.textures[size_t(p.texture_id)];
+    if (!t.is_udim) return size_t(0);
+    return result.scene.udim_textures[size_t(t.udim_texture_id)].tiles.size();
+  };
+  Stage stage;
+  std::string warning, error;
+  assert(LoadUSDComposed((dir / "root.usda").string(), &stage, &warning, &error));
+  assert(tiles(stage) == 2);
+  LoadResult absolute = LoadUSDAFromString(
+      look((dir / "look" / "tex" / "a.<UDIM>.png").generic_string()));
+  assert(absolute.success);
+  assert(tiles(absolute.stage) == 2);
+  // A relative path with nothing to resolve against stays unresolved.
+  LoadResult loose = LoadUSDAFromString(look("./tex/a.<UDIM>.png"));
+  assert(loose.success);
+  assert(tiles(loose.stage) == 0);
+  std::error_code ignored;
+  std::filesystem::remove_all(dir, ignored);
+}
+
+static std::vector<uint8_t> EncodeSolid(uint8_t value, int size,
+                                        image::WriteImageFormat format) {
+  Image img;
+  img.width = img.height = size;
+  img.channels = 3;
+  img.bpp = 8;
+  img.data.assign(size_t(size) * size_t(size) * 3, value);
+  image::WriteOption option;
+  option.format = format;
+  auto encoded = image::WriteImageToMemory(img, option);
+  assert(encoded);
+  return *encoded;
+}
+
+static void TestUsdzClosestEntryWins() {
+  assert(UsdzEntryMatchRank("b/t.png", "b/t.png") >
+         UsdzEntryMatchRank("x/b/t.png", "b/t.png"));
+  assert(UsdzEntryMatchRank("x/b/t.png", "b/t.png") >
+         UsdzEntryMatchRank("a/t.png", "b/t.png"));
+  std::map<std::string, std::vector<uint8_t>> assets;
+  assets["a/diffuse.png"] = EncodeSolid(10, 1, image::WriteImageFormat::PNG);
+  assets["b/diffuse.png"] = EncodeSolid(200, 1, image::WriteImageFormat::PNG);
+  assets["p/c/diffuse.png"] = EncodeSolid(90, 1, image::WriteImageFormat::PNG);
+  const std::string root = "#usda 1.0\n";
+  std::vector<uint8_t> bytes;
+  assert(WriteUSDZFromUSDAAndAssetsToMemory(
+             bytes, reinterpret_cast<const uint8_t*>(root.data()), root.size(),
+             assets).success);
+  USDZReader reader;
+  assert(reader.Open(bytes.data(), bytes.size()));
+  TextureDecodeOptions options;
+  options.usdz = &reader;
+  TextureDecoder decoder(options);
+  const std::pair<const char*, int> cases[] = {
+      {"b/diffuse.png", 200}, {"a/diffuse.png", 10}, {"c/diffuse.png", 90},
+      {"elsewhere/diffuse.png", 10}};
+  for (const auto& c : cases) {
+    DecodedImage image;
+    assert(decoder.Decode(c.first, false, &image));
+    assert(image.pixels[0] == c.second);
+  }
+  std::vector<uint8_t> raw;
+  assert(decoder.ReadAssetBytes("b/diffuse.png", &raw));
+  assert(raw == assets["b/diffuse.png"]);
+}
+
+static void TestFitTexturesKeepsAlphaAndFittingOriginals() {
+  FitTextureInput cutout;
+  cutout.ext = "png";
+  cutout.image.width = cutout.image.height = 64;
+  cutout.image.channels = 4;
+  cutout.image.bpp = 8;
+  for (int i = 0; i < 64 * 64; ++i) {
+    for (int c = 0; c < 3; ++c)
+      cutout.image.data.push_back(uint8_t((i * (c + 3)) % 251));
+    cutout.image.data.push_back(i % 2 ? 255 : 0);
+  }
+  image::WriteOption png;
+  png.format = image::WriteImageFormat::PNG;
+  auto encoded = image::WriteImageToMemory(cutout.image, png);
+  assert(encoded);
+  cutout.original_bytes = *encoded;
+
+  FitTextureInput solid = cutout;
+  for (size_t i = 3; i < solid.image.data.size(); i += 4)
+    solid.image.data[i] = 255;
+  encoded = image::WriteImageToMemory(solid.image, png);
+  assert(encoded);
+  solid.original_bytes = *encoded;
+
+  FitTextureOptions options;
+  options.strategy = FitStrategy::Quality;
+  options.target_total_bytes = 64;  // forces a re-encode
+  std::vector<FitTextureOutput> out;
+  std::string warn, err;
+  assert(FitTexturesToBudget({cutout, solid}, options, &out, &warn, &err));
+  assert(out[0].ext == "png");
+  assert(warn.find("transparency") != std::string::npos);
+  auto decoded = image::LoadImageFromMemory(out[0].bytes.data(),
+                                            out[0].bytes.size(), "o.png");
+  assert(decoded && decoded->image.channels == 4);
+  assert(decoded->image.data[3] == 0 && decoded->image.data[7] == 255);
+  assert(out[1].ext == "jpg");  // opaque alpha carries nothing
+
+  // Originals that already fit come back untouched ...
+  for (FitStrategy strategy : {FitStrategy::Size, FitStrategy::Quality}) {
+    options.strategy = strategy;
+    options.target_total_bytes =
+        cutout.original_bytes.size() + solid.original_bytes.size();
+    options.start_max_size = 0;
+    warn.clear();
+    assert(FitTexturesToBudget({cutout, solid}, options, &out, &warn, &err));
+    assert(warn.empty());
+    assert(!out[0].changed && out[0].bytes == cutout.original_bytes);
+    assert(!out[1].changed && out[1].bytes == solid.original_bytes);
+    // ... unless a dimension cap applies.
+    options.start_max_size = 32;
+    options.min_texture_size = 16;
+    options.target_total_bytes = size_t(1) << 20;
+    assert(FitTexturesToBudget({cutout, solid}, options, &out, &warn, &err));
+    assert(out[0].width == 32 && out[1].width == 32);
+  }
+}
+
 ef Material "All" {}
 def Material "Full" {}
 def Material "Preview" {}
@@ -10762,10 +11033,15 @@ static void TestMaterialTextureRegressions() {
   TestNodeGraphInterfaceEndpoint();
   TestStandardSurfaceDefaultsAndInputs();
   TestRealtimePbrPacksOpenPBRExtras();
+  TestMtlxImageTexcoords();
   TestMtlxGraphInterfaceValue();
   TestTexturedTransmissionBlends();
   TestNodeGraphTerminalPriority();
   TestPxrDisneyDisplacement();
+  TestUdimAtlasIdentity();
+  TestUdimWithoutBaseDirectory();
+  TestUsdzClosestEntryWins();
+  TestFitTexturesKeepsAlphaAndFittingOriginals();
   std::cout << "  material and texture regressions: PASSED\n";
 }
 

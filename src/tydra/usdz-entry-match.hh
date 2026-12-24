@@ -7,8 +7,10 @@
 // texture decoder (which drags in the image and Ptex readers).
 #pragma once
 
+#include <cstddef>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace lightusd {
 namespace tydra {
@@ -48,17 +50,42 @@ inline UsdzStrSlice UsdzNormalizeAsset(const std::string& asset) {
 /// INVARIANT: every one of those tiers implies the basenames are equal. That
 /// is what lets TextureDecoder prefilter candidate entries by basename without
 /// changing which entry wins.
-inline bool UsdzEntryMatches(const std::string& entry,
-                             const std::string& asset) {
+///
+/// Returns 3 for an exact match, 2 for a path suffix, 1 for the basename only
+/// and 0 for no match.
+inline int UsdzEntryMatchRank(const std::string& entry,
+                              const std::string& asset) {
   const UsdzStrSlice a = UsdzNormalizeAsset(asset);
   const UsdzStrSlice e{entry.data(), entry.size()};
-  if (e.equals(a)) return true;
+  if (e.equals(a)) return 3;
   if (e.size > a.size &&
       std::memcmp(e.data + e.size - a.size, a.data, a.size) == 0 &&
       e.data[e.size - a.size - 1] == '/') {
-    return true;
+    return 2;
   }
-  return UsdzBaseName(e).equals(UsdzBaseName(a));
+  return UsdzBaseName(e).equals(UsdzBaseName(a)) ? 1 : 0;
+}
+
+inline bool UsdzEntryMatches(const std::string& entry,
+                             const std::string& asset) {
+  return UsdzEntryMatchRank(entry, asset) != 0;
+}
+
+/// Best entry for `asset` among `candidates` (indices into the archive, in
+/// entry order): the closest tier wins, then the earliest entry. False when
+/// none matches. `Archive` needs EntryName(index).
+template <typename Archive>
+bool FindBestUsdzEntry(const Archive& archive,
+                       const std::vector<size_t>& candidates,
+                       const std::string& asset, size_t* index) {
+  int best = 0;
+  for (size_t i : candidates) {
+    const int rank = UsdzEntryMatchRank(archive.EntryName(i), asset);
+    if (rank <= best) continue;
+    best = rank;
+    *index = i;
+  }
+  return best != 0;
 }
 
 /// Basename of an asset path as a map key (leading "./" stripped), matching
