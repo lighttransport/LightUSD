@@ -263,6 +263,12 @@ python3 examples/lusdview/render-motion.py \
   within 1/1024). Strands stay whole, so transparent tubes have no seams; balls all
   stay. At 0.25 pixels a view of 1M streamline segments of 3 to 8 pixels kept 20% of
   them, and its image changed less than by moving the camera a quarter of a pixel.
+  Hair of 60k strands (5.3M segments, `benchmark/curves/gen_scenes.py`) kept 22% of them
+  close up, 11% with the whole head in view and 5% far away. Against 1024 samples per
+  pixel, 16 samples had an rms error of 0.026, 0.032 and 0.031, and 0.022, 0.031 and
+  0.030 with all segments.
+  Leaving out whole strands and widening the others was tried and dropped: it traces no
+  faster, and self-shadowing is lost, so that far hair gets up to 40% too bright.
   This saves GPU memory first of all: 50M segments took 1.8 instead of 4.6 GB at the
   highest. Opaque curves trace about as fast as before, transparent ones 20 to 35%
   faster. When the camera has moved by a quarter of its distance to the curves (among
