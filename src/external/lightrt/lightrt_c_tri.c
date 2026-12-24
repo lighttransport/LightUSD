@@ -957,6 +957,9 @@ typedef struct tri_build_ctx {
      * index-aligned with the sorted indices[]. NULL for SAH builds. */
     const uint64_t *lbvh_keys;
     uint32_t lbvh_leaf; /* LBVH leaf size (fixed; no SAH leaf decision) */
+    int lbvh_chunked;   /* LBVH leaves are exact Morton-order chunks of lbvh_leaf
+                         * prims (triangle scenes): every block is full except
+                         * the last leaf, removing leaf padding lanes. */
     /* Alternative leaf sources (NULL for triangle/curve builds). emit_kind
      * selects the tri_emit_leaf branch. */
     const float *user_aabbs; /* 6*nprims: lo.xyz hi.xyz (TRI_PRIM_USER) */
@@ -1666,6 +1669,20 @@ static uint32_t tri_lbvh_find_split(const uint64_t *keys, uint32_t first,
     return hi;
 }
 
+/* Split a chunk-aligned LBVH range [first, first+num) at the highest differing
+ * Morton bit, rounded to a chunk boundary. first is a multiple of lbvh_leaf. */
+static uint32_t tri_lbvh_chunk_split(const tri_build_ctx *c, uint32_t first,
+                                     uint32_t num) {
+    const uint32_t leaf = c->lbvh_leaf ? c->lbvh_leaf : 1u;
+    const uint32_t first_chunk = first / leaf;
+    const uint32_t nchunks = (num + leaf - 1u) / leaf;
+    uint32_t mid = tri_lbvh_find_split(c->lbvh_keys, first, num);
+    uint32_t chunk = (first + mid) / leaf;
+    if (chunk <= first_chunk) chunk = first_chunk + 1u;
+    if (chunk >= first_chunk + nchunks) chunk = first_chunk + nchunks - 1u;
+    return chunk * leaf - first;
+}
+
 /* Build a subtree over the Morton-sorted range [first, first+num); returns
  * the node index and writes the subtree bounds to lo_out/hi_out. */
 static uint32_t tri_lbvh_range(tri_build_ctx *c, uint32_t first, uint32_t num,
@@ -1695,7 +1712,9 @@ static uint32_t tri_lbvh_range(tri_build_ctx *c, uint32_t first, uint32_t num,
         return node_idx;
     }
 
-    uint32_t mid = tri_lbvh_find_split(c->lbvh_keys, first, num);
+    uint32_t mid = c->lbvh_chunked
+                       ? tri_lbvh_chunk_split(c, first, num)
+                       : tri_lbvh_find_split(c->lbvh_keys, first, num);
     float llo[3], lhi[3], rlo[3], rhi[3];
     uint32_t left = tri_lbvh_range(c, first, mid, llo, lhi);
     uint32_t right = tri_lbvh_range(c, first + mid, num - mid, rlo, rhi);
@@ -1987,7 +2006,10 @@ static uint32_t tri_build_lbvh(tri_build_ctx *c, unsigned num_threads) {
             *task.parent_slot = node_idx;
             fixup[nfix++] = node_idx;
 
-            uint32_t mid = tri_lbvh_find_split(c->lbvh_keys, task.first, task.num);
+            uint32_t mid = c->lbvh_chunked
+                               ? tri_lbvh_chunk_split(c, task.first, task.num)
+                               : tri_lbvh_find_split(c->lbvh_keys, task.first,
+                                                     task.num);
             tasks[big] = (tri_build_task){task.first, mid, task.depth + 1,
                                           &node->a};
             tasks[ntasks++] = (tri_build_task){task.first + mid, task.num - mid,
@@ -13159,6 +13181,10 @@ static lrt_tri_scene *tri_scene_build_impl(const float *vertices, size_t ntris,
         uint32_t bw = 1u << bc.block_shift;
         bc.lbvh_leaf = 2u * bw;
         if (bc.lbvh_leaf > max_leaf) bc.lbvh_leaf = max_leaf;
+        /* Triangle fast builds use fixed-size leaves: every leaf fills its
+         * leaf blocks (two blocks of bw lanes) except the final one, instead
+         * of carrying padding lanes from arbitrary binary-split sizes. */
+        bc.lbvh_chunked = 1;
     }
 
     /* --- Binary build (parallel when num_threads > 1; HQ/SBVH is serial). */
