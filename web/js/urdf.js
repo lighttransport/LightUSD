@@ -2142,24 +2142,31 @@ function parseMujocoInertial(bodyNode) {
   return inertial;
 }
 
-// MuJoCo capsule/cylinder fromto="x1 y1 z1 x2 y2 z2": the geom spans p1->p2 with
-// radius=size[0]; pos/quat are ignored when fromto is present. Returns the local
-// center, segment length, and the rotation aligning the +Y axis (three.js
-// cylinder axis) to the segment direction.
+// Rotation taking +Z to `dir`, about X when they are opposite (as MuJoCo does).
+function quatFromZ(dir) {
+  if (dir.z < -0.999999) return new THREE.Quaternion(1, 0, 0, 0);
+  return new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
+}
+
+// MuJoCo capsule/cylinder fromto="x1 y1 z1 x2 y2 z2": the geom spans the two
+// points with radius=size[0]; pos/quat are ignored when fromto is present.
+// Returns the local center, segment length, and the rotations aligning +Z (the
+// geom axis) and +Y (three.js cylinder axis) to the segment. As in MuJoCo, +Z
+// points from the second point to the first.
 function mujocoFromto(attrs) {
   const ft = parseNumbers(attrs?.fromto, []);
   if (ft.length < 6) return null;
   const p1 = new THREE.Vector3(ft[0], ft[1], ft[2]);
   const p2 = new THREE.Vector3(ft[3], ft[4], ft[5]);
-  const dir = p2.clone().sub(p1);
+  const dir = p1.clone().sub(p2);
   const length = dir.length() || 1e-6;
-  const ndir = dir.clone().normalize();
+  const quatZ = quatFromZ(dir.normalize());
   return {
     center: p1.clone().add(p2).multiplyScalar(0.5),
     length,
-    dir: ndir,
-    quatY: new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), ndir),
-    quatZ: new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), ndir)
+    quatY: quatZ.clone().multiply(
+      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2)),
+    quatZ
   };
 }
 
@@ -2196,7 +2203,7 @@ function shapePayloadForMujocoGeom(geomAttrs, originMatrix, fallbackName) {
   }
 
   if (geomType === 'cylinder' || geomType === 'capsule') {
-    // fromto: bake the segment midpoint + Z->direction into the matrix and use
+    // fromto: bake the segment midpoint + Z rotation into the matrix and use
     // the segment length as height (pos/quat ignored when fromto is present).
     const ft = mujocoFromto(attrs);
     const matrix = ft

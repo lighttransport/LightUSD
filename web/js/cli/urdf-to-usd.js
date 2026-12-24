@@ -1313,6 +1313,28 @@ function parseMujocoInertial(bodyNode) {
   return inertial;
 }
 
+// Placement of a cylinder/capsule given by fromto="x1 y1 z1 x2 y2 z2": centered
+// between the points, with local Z from the second point to the first as in
+// MuJoCo. pos/quat are ignored. Null without fromto.
+function mujocoFromto(attrs) {
+  const ft = parseNumbers(attrs.fromto, []);
+  if (ft.length < 6) return null;
+  const p1 = new THREE.Vector3(ft[0], ft[1], ft[2]);
+  const p2 = new THREE.Vector3(ft[3], ft[4], ft[5]);
+  const dir = p1.clone().sub(p2);
+  const length = dir.length() || 1;
+  dir.normalize();
+  // Opposite to +Z: rotate about X (as MuJoCo does).
+  const quatZ = dir.z < -0.999999
+    ? new THREE.Quaternion(1, 0, 0, 0)
+    : new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
+  const center = p1.add(p2).multiplyScalar(0.5);
+  return {
+    length,
+    matrix: new THREE.Matrix4().compose(center, quatZ, new THREE.Vector3(1, 1, 1))
+  };
+}
+
 function shapePayloadForMujocoGeom(geomNode, originMatrix, fallbackName, bodyWorld = new THREE.Matrix4()) {
   const geomType = geomNode.attrs.type || (geomNode.attrs.mesh ? 'mesh' : 'sphere');
   if (geomType === 'mesh') return null;
@@ -1357,23 +1379,12 @@ function shapePayloadForMujocoGeom(geomNode, originMatrix, fallbackName, bodyWor
   }
 
   if (geomType === 'cylinder' || geomType === 'capsule') {
-    const fromto = parseNumbers(geomNode.attrs.fromto, []);
-    let matrix = new THREE.Matrix4().copy(originMatrix);
-    let height = size[1] ? size[1] * 2 : 1;
-    if (fromto.length >= 6) {
-      // fromto spans p1->p2 (pos/quat ignored): center at the midpoint and
-      // orient the cylinder's Z axis along the segment.
-      const p1 = new THREE.Vector3(fromto[0], fromto[1], fromto[2]);
-      const p2 = new THREE.Vector3(fromto[3], fromto[4], fromto[5]);
-      const dir = p2.clone().sub(p1);
-      height = dir.length() || 1;
-      const center = p1.clone().add(p2).multiplyScalar(0.5);
-      const quatZ = new THREE.Quaternion().setFromUnitVectors(
-        new THREE.Vector3(0, 0, 1), dir.clone().normalize());
-      // fromto replaces the geom's pose but is still placed in body world space.
-      matrix = new THREE.Matrix4().copy(bodyWorld).multiply(
-        new THREE.Matrix4().compose(center, quatZ, new THREE.Vector3(1, 1, 1)));
-    }
+    const segment = mujocoFromto(geomNode.attrs);
+    // fromto replaces the geom's pose but is still placed in body world space.
+    const matrix = segment
+      ? new THREE.Matrix4().copy(bodyWorld).multiply(segment.matrix)
+      : new THREE.Matrix4().copy(originMatrix);
+    const height = segment ? segment.length : (size[1] ? size[1] * 2 : 1);
     return [{
       name: fallbackName,
       matrix: matrixToUSDArray(matrix),
@@ -2044,11 +2055,15 @@ async function mujocoGeomPayloads(geomNode, meshAssets, hfields, meshRefs, fallb
   }
   if (geomType === 'cylinder' || geomType === 'capsule') {
     const radius = size[0] || 0.5;
-    const length = size[1] ? size[1] * 2 : 1;
+    const segment = mujocoFromto(geomNode.attrs);
+    const length = segment ? segment.length : (size[1] ? size[1] * 2 : 1);
+    const placement = segment
+      ? new THREE.Matrix4().copy(bodyWorld).multiply(segment.matrix)
+      : new THREE.Matrix4().copy(originMatrix);
     const yToZ = new THREE.Matrix4().makeRotationX(Math.PI / 2);
     return collectMeshPayloads(
       primitiveObjectFromGeometry(new THREE.CylinderGeometry(radius, radius, length, 24, 1), fallbackName),
-      new THREE.Matrix4().copy(originMatrix).multiply(yToZ),
+      placement.multiply(yToZ),
       fallbackName
     );
   }
@@ -2713,6 +2728,7 @@ export {
   buildPayload,
   expandMujocoIncludes,
   findDynamicRootLinkCandidates,
+  meshBuffers,
   verifyUSDA,
   parseArgs,
   resolveMujocoMeshFile

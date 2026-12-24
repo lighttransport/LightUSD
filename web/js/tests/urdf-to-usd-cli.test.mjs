@@ -9,6 +9,7 @@ import { parseIndexedMujocoOBJ } from '../src/mjcf-indexed-obj.js';
 import {
   buildMujocoPayload,
   expandMujocoIncludes,
+  meshBuffers,
   parseArgs,
   verifyUSDA
 } from '../cli/urdf-to-usd.js';
@@ -621,6 +622,38 @@ await testAsync('MJCF <option>/<flag>/<compiler> -> mjcScene payload', async () 
     assert.equal(payload.mjcScene.compiler.angle, 'radian');
     assert.equal(payload.mjcScene.compiler.autolimits, true);
     assert.equal(payload.mjcScene.compiler.boundmass, 0.0001);
+  });
+});
+
+await testAsync('MJCF fromto places visible and hidden shapes as MuJoCo does', async () => {
+  await withTempDir(async (dir) => {
+    const shapes = {
+      x: { fromto: '0 0 0 2 0 0', center: [1, 0, 0], z: [-1, 0, 0] },
+      up: { fromto: '0 0 0 0 0 2', center: [0, 0, 1], z: [0, 0, -1] },
+      down: { fromto: '0 0 2 0 0 0', center: [0, 0, 1], z: [0, 0, 1] }
+    };
+    const geoms = Object.entries(shapes).flatMap(([name, { fromto }]) => ['cylinder', 'capsule'].map((type) =>
+      `<geom name="v_${type}_${name}" type="${type}" fromto="${fromto}" size="0.1"/>`
+      + `<geom name="c_${type}_${name}" type="${type}" fromto="${fromto}" size="0.1" group="3"/>`));
+    const xml = `<mujoco><worldbody><body name="b">${geoms.join('')}</body></worldbody></mujoco>`;
+    const { payload } = await buildMujocoPayload(xml, { assetDirs: [dir], upAxis: 'Z' }, dir);
+    const near = (actual, expected, what) => expected.forEach((v, i) =>
+      assert.ok(Math.abs(actual[i] - v) < 1e-9, `${what}: ${actual} != ${expected}`));
+    const [link] = payload.links;
+    for (const [name, { center, z }] of Object.entries(shapes)) {
+      for (const type of ['cylinder', 'capsule']) {
+        const hidden = link.collisions.find((s) => s.name === `c_${type}_${name}`);
+        near(hidden.matrix.slice(12, 15), center, `${type} ${name} center`);
+        near(hidden.matrix.slice(8, 11), z, `${type} ${name} axis`);
+        assert.equal(hidden.shape.height, 2);
+        // The display mesh has its axis along Y.
+        const visible = link.visuals.find((s) => s.name === `v_${type}_${name}`);
+        near(visible.matrix.slice(12, 15), center, `visible ${type} ${name} center`);
+        near(visible.matrix.slice(4, 7), z, `visible ${type} ${name} axis`);
+        const ys = [...meshBuffers.get(visible.meshRef).positions].filter((_, i) => i % 3 === 1);
+        near([Math.max(...ys) - Math.min(...ys)], [2], `visible ${type} ${name} length`);
+      }
+    }
   });
 });
 
