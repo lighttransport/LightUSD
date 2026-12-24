@@ -767,10 +767,17 @@ float swTexChannel(vec4 value, int channel) {
        : channel == 3 ? value.a : value.r;
 }
 
-float swOpacityAtHit(int iid, int tri, vec2 bc, out float alphaMode) {
+int swPtMaterial(int tri, bool front) {
+  if (tri < 0 || tri >= int(triMat.length())) return -1;
+  if (!front && tri < int(triBackMat.length()) && triBackMat[tri] >= 0)
+    return triBackMat[tri];
+  return triMat[tri];
+}
+
+float swOpacityAtHit(int iid, int tri, vec2 bc, bool front, out float alphaMode) {
   swGeomPropTri = tri;
   swGeomPropBc = bc;
-  int mid = triMat[tri];
+  int mid = swPtMaterial(tri, front);
   alphaMode = 0.0;
   if (mid < 0 || mid >= int(matRows.length() / 3u)) {
     alphaMode = insts[iid].tint.a < 1.0 ? 2.0 : 0.0;
@@ -839,10 +846,10 @@ float swOpacityAtHit(int iid, int tri, vec2 bc, out float alphaMode) {
 // use their resolved albedo/emission as a stable underlay. This still gives
 // correct front-to-back coverage and makes stacked cutouts/blends visible
 // without duplicating the large direct-lighting block in a second function.
-vec3 swApproxLayerColor(int iid, int tri, vec2 bc) {
+vec3 swApproxLayerColor(int iid, int tri, vec2 bc, bool front) {
   swGeomPropTri = tri;
   swGeomPropBc = bc;
-  int mid = triMat[tri];
+  int mid = swPtMaterial(tri, front);
   vec3 base = vec3(0.6);
   vec3 tint = insts[iid].tint.rgb;
   vec3 emission = vec3(0.0);
@@ -1009,8 +1016,8 @@ vec3 swApproxLayerColor(int iid, int tri, vec2 bc) {
   return base * tint * 0.35 + emission;
 }
 
-vec3 swLayerTransmissionTint(int iid, int tri) {
-  int mid = triMat[tri];
+vec3 swLayerTransmissionTint(int iid, int tri, bool front) {
+  int mid = swPtMaterial(tri, front);
   if (mid < 0 || mid >= int(lrtRows.length() / 20u)) return vec3(1.0);
   float weight = clamp(lrt(mid, 2u).w, 0.0, 1.0);
   float depth = max(lrt(mid, 3u).w, 0.0);
@@ -1090,7 +1097,9 @@ vec3 swBarycentric(vec3 p, vec3 v0, vec3 e1, vec3 e2) {
 // instancing (unlike points) needs an object-space descent. No near/far
 // child ordering (same as the point-BVH precedent): correctness over
 // traversal speed for this first pass.
-bool traceClosestSWRange(vec3 o, vec3 d, float minT, float maxT,
+// `cullBack` is for rays that came straight from the camera: they look through
+// the back faces of single-sided meshes (instId bit 30, kInstCullBack).
+bool traceClosestSWRange(vec3 o, vec3 d, float minT, float maxT, bool cullBack,
                          out int hitInst, out int hitTri, out vec2 hitBc,
                          out bool hitFront, out float hitT) {
   hitInst = -1; hitTri = -1; hitBc = vec2(0.0); hitFront = true; hitT = maxT;
@@ -1128,6 +1137,7 @@ bool traceClosestSWRange(vec3 o, vec3 d, float minT, float maxT,
       }
     } else {
       Inst inst = insts[instIdx];
+      bool cull = cullBack && (inst.instId & (1 << 30)) != 0;
       vec3 oo = xformPoint(inst.w2o, o);
       vec3 od = xformDir(inst.w2o, d);
       float odLen = length(od);
@@ -1149,7 +1159,7 @@ bool traceClosestSWRange(vec3 o, vec3 d, float minT, float maxT,
           vec3 e1 = v1 - v0, e2 = v2 - v0;
           vec3 pvec = cross(od, e2);
           float det = dot(e1, pvec);
-          if (abs(det) < 1e-9) continue;
+          if (abs(det) < 1e-9 || (cull && det < 0.0)) continue;
           float invDet = 1.0 / det;
           vec3 tvec = oo - v0;
           float u = dot(tvec, pvec) * invDet;
@@ -1179,16 +1189,16 @@ bool traceClosestSWRange(vec3 o, vec3 d, float minT, float maxT,
 
 bool traceClosestSW(vec3 o, vec3 d, out int hitInst, out int hitTri,
                     out vec2 hitBc, out bool hitFront, out float hitT) {
-  return traceClosestSWRange(o, d, 1e-4, 1e30, hitInst, hitTri, hitBc,
+  return traceClosestSWRange(o, d, 1e-4, 1e30, false, hitInst, hitTri, hitBc,
                              hitFront, hitT);
 }
 
-float swLayerTransmissionWeight(int iid, int tri, vec2 bc) {
-  int mid = triMat[tri];
+float swLayerTransmissionWeight(int iid, int tri, vec2 bc, bool front) {
+  int mid = swPtMaterial(tri, front);
   if (mid < 0 || mid >= int(lrtRows.length() / 20u)) return 0.0;
   float transmission = clamp(lrt(mid, 2u).w, 0.0, 1.0);
   float alphaMode = 0.0;
-  float opacity = swOpacityAtHit(iid, tri, bc, alphaMode);
+  float opacity = swOpacityAtHit(iid, tri, bc, front, alphaMode);
   float ior = max(lrt(mid, 10u).w, 1.0);
   float authoredOpacity = lrt(mid, 12u).w > 0.5
                               ? lrt(mid, 9u).w : mat(mid, 0u).a;
@@ -1212,7 +1222,7 @@ vec3 swLayerRefractedColor(int iid, int tri, vec2 bc, bool front,
   vec2 currentBc = bc;
   bool currentFront = front;
   for (int bounce = 0; bounce < 3; ++bounce) {
-    int mid = triMat[currentTri];
+    int mid = swPtMaterial(currentTri, currentFront);
     if (mid < 0 || mid >= int(lrtRows.length() / 20u)) return vec3(0.0);
     float w0 = 1.0 - currentBc.x - currentBc.y;
     vec3 p0 = xformPoint(insts[currentIid].o2w,
@@ -1230,12 +1240,12 @@ vec3 swLayerRefractedColor(int iid, int tri, vec2 bc, bool front,
     float ior = max(lrt(mid, 10u).w, 1.0);
     vec3 refrDir = refract(currentDir, N, currentFront ? 1.0 / ior : ior);
     if (dot(refrDir, refrDir) < 1.0e-8) refrDir = reflect(currentDir, N);
-    throughput *= swLayerTransmissionTint(currentIid, currentTri);
+    throughput *= swLayerTransmissionTint(currentIid, currentTri, currentFront);
     walkOrigin = hit + refrDir * 1.0e-3;
     walkDir = refrDir;
     int nextIid, nextTri; vec2 nextBc; bool nextFront; float nextT;
     if (!traceClosestSWRange(hit + refrDir * 1.0e-3, refrDir, 1.0e-3,
-                             1.0e30, nextIid, nextTri, nextBc, nextFront,
+                             1.0e30, false, nextIid, nextTri, nextBc, nextFront,
                              nextT))
       return throughput * swDomeBackground(refrDir, vec3(0.0), false);
     currentDir = refrDir;
@@ -1245,7 +1255,7 @@ vec3 swLayerRefractedColor(int iid, int tri, vec2 bc, bool front,
     currentFront = nextFront;
     if (bounce == 2)
       return throughput * swApproxLayerColor(currentIid, currentTri,
-                                              currentBc);
+                                              currentBc, currentFront);
   }
   return throughput * swDomeBackground(currentDir, vec3(0.0), false);
 }
@@ -1277,22 +1287,16 @@ vec2 swPtUv(int mid, int slot, vec2 uv0, vec2 uv1) {
   return swMaterialUvSets(mid, slot, uv0, uv1);
 }
 
-int swPtMaterial(int tri, bool front) {
-  if (tri < 0 || tri >= int(triMat.length())) return -1;
-  if (!front && tri < int(triBackMat.length()) && triBackMat[tri] >= 0)
-    return triBackMat[tri];
-  return triMat[tri];
-}
-
-bool swTraceAccepted(vec3 o, vec3 d, float minT, float maxT,
+bool swTraceAccepted(vec3 o, vec3 d, float minT, float maxT, bool cullBack,
                      out int iid, out int tri, out vec2 bc, out bool front,
                      out float hitT) {
   float cursor = minT;
   [[dont_unroll]] for (int pass = 0; pass < 32; ++pass) {
-    if (!traceClosestSWRange(o, d, cursor, maxT, iid, tri, bc, front, hitT))
+    if (!traceClosestSWRange(o, d, cursor, maxT, cullBack, iid, tri, bc, front,
+                             hitT))
       return false;
     float mode = 0.0;
-    float alpha = swOpacityAtHit(iid, tri, bc, mode);
+    float alpha = swOpacityAtHit(iid, tri, bc, front, mode);
     if (!(mode > 0.5 && mode < 1.5 && alpha <= 0.0)) return true;
     cursor = hitT + 1.0e-4;
   }
@@ -1582,7 +1586,7 @@ void swResolvePtSurface(int iid, int tri, vec2 bc, bool front,
     if (dot(mapped, s.ng) > 0.0 && dot(mapped, viewDir) > 1.0e-6) s.coatN = mapped;
   }
   float resolvedMode = 0.0;
-  float resolvedOpacity = swOpacityAtHit(iid, tri, bc, resolvedMode);
+  float resolvedOpacity = swOpacityAtHit(iid, tri, bc, front, resolvedMode);
   float authoredOpacity = lrt(mid, 12u).w > 0.5
                               ? lrt(mid, 9u).w : mat(mid, 0u).a;
   s.cover = 1.0;
@@ -1847,14 +1851,14 @@ vec3 swPtVisibility(SwPtSurface s, vec3 direction, float maxT,
   [[dont_unroll]] for (int pass = 0; pass < 32; ++pass) {
     int ii, tri; vec2 bc; bool front; float t;
     if (!traceClosestSWRange(s.p + s.ng * 1.0e-4, direction, cursor,
-                             maxT, ii, tri, bc, front, t)) return visibility;
+                             maxT, false, ii, tri, bc, front, t)) return visibility;
     bool linked = lightIndex < 32u
         ? (insts[ii].shadowLightMask & (1u << lightIndex)) != 0u
         : (flags & (1 << 6)) != 0;
     cursor = t + 1.0e-4;
     if (!linked) continue;
     float mode = 0.0;
-    float alpha = swOpacityAtHit(ii, tri, bc, mode);
+    float alpha = swOpacityAtHit(ii, tri, bc, front, mode);
     if (mode > 0.5 && mode < 1.5 && alpha <= 0.0) continue;
     // Environment sampling (lightIndex 32) must treat transmissive hits as occluders: the BSDF path already carries the
     // light through the refraction, so passing it here counts it twice (rough glass furnace 1.0137 -> 0.9959).
@@ -2010,7 +2014,7 @@ vec3 swProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
   }
   [[dont_unroll]] for (uint bounce = 0u; bounce < maxDepth; ++bounce) {
     int iid, tri; vec2 bc; bool front; float hitT;
-    bool meshHit = swTraceAccepted(ro, rd, 1.0e-4, 1.0e30, iid, tri, bc, front, hitT);
+    bool meshHit = swTraceAccepted(ro, rd, 1.0e-4, 1.0e30, bounce == 0u, iid, tri, bc, front, hitT);
     if (!inSubsurface && gsChunkCount() > 0u) {
       int splat;
       traceCyclesSplats(ro, rd, meshHit ? hitT : 1e30, seed ^ bounce, splat);
@@ -2038,12 +2042,12 @@ vec3 swProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
     }
     float cover = 1.0;
     if (!inSubsurface && transparentEvents < 16u) {
-      int alphaMid = triMat[tri];
+      int alphaMid = swPtMaterial(tri, front);
       float alphaMode = alphaMid >= 0
           ? mat(alphaMid, 1u).z
           : (insts[iid].tint.a < 1.0 ? 2.0 : 0.0);
       if (alphaMode > 1.5) {
-        float opacity = swOpacityAtHit(iid, tri, bc, alphaMode);
+        float opacity = swOpacityAtHit(iid, tri, bc, front, alphaMode);
         float explicitTransmission = alphaMid >= 0
             ? clamp(lrt(alphaMid, 2u).w, 0.0, 1.0) : 0.0;
         float materialIor = alphaMid >= 0
@@ -2306,12 +2310,12 @@ void main() {
   [[dont_unroll]] for (int pass = 0; pass < 32; ++pass) {
     int candidateInst, candidateTri; vec2 candidateBc; bool candidateFront;
     float candidateT;
-    if (!traceClosestSWRange(origin, dir, primaryCursor, 1e30,
+    if (!traceClosestSWRange(origin, dir, primaryCursor, 1e30, true,
                              candidateInst, candidateTri, candidateBc,
                              candidateFront, candidateT)) break;
     float candidateMode = 0.0;
     float candidateAlpha = swOpacityAtHit(candidateInst, candidateTri,
-                                          candidateBc, candidateMode);
+                                          candidateBc, candidateFront, candidateMode);
     primaryCursor = candidateT + 1e-3;
     if (candidateMode > 0.5 && candidateMode < 1.5 && candidateAlpha <= 0.0)
       continue;
@@ -2363,7 +2367,7 @@ void main() {
             vec2(uvs1[hitTri * 6 + 4], uvs1[hitTri * 6 + 5]) * hitBc.y;
     }
 
-    int mid = triMat[hitTri];
+    int mid = swPtMaterial(hitTri, hitFront);
     vec3 base = vec3(0.6);
     float alpha = 1.0;
     float alphaMode = 0.0;
@@ -2822,7 +2826,7 @@ void main() {
           int shadowInst, shadowTri; vec2 shadowBc; bool shadowFront;
           float shadowT;
           bool blocked = traceClosestSWRange(
-              shadowOrigin, L, cursor, max(maxShadowT - 2e-3, cursor),
+              shadowOrigin, L, cursor, max(maxShadowT - 2e-3, cursor), false,
               shadowInst, shadowTri, shadowBc, shadowFront, shadowT);
           if (!blocked || shadowT >= maxShadowT - 2e-3) break;
           bool shadowLinked = li < 32u
@@ -2831,7 +2835,7 @@ void main() {
           cursor = shadowT + 1e-3;
           if (!shadowLinked) continue;
           float shadowMode = 0.0;
-          float opacity = swOpacityAtHit(shadowInst, shadowTri, shadowBc,
+          float opacity = swOpacityAtHit(shadowInst, shadowTri, shadowBc, shadowFront,
                                          shadowMode);
           if (shadowMode > 1.5 && opacity < 1.0 && blendLayers < 8) {
             visibility *= 1.0 - opacity;
@@ -2936,7 +2940,7 @@ void main() {
     outc = direct + ambient + emissive;
     if (renderMode == 0) {
       float resolvedHitMode = 0.0;
-      float resolvedHitAlpha = swOpacityAtHit(hitInst, hitTri, hitBc,
+      float resolvedHitAlpha = swOpacityAtHit(hitInst, hitTri, hitBc, hitFront,
                                               resolvedHitMode);
       if (resolvedHitMode > 0.5 && resolvedHitMode < 1.5) {
         outc = resolvedHitAlpha > 0.0 ? outc : bgc;
@@ -2950,10 +2954,10 @@ void main() {
         int layerCount = 1;
         float topMode = 0.0;
         layerColor[0] = outc;
-        layerAlpha[0] = swOpacityAtHit(hitInst, hitTri, hitBc, topMode);
-        layerTint[0] = swLayerTransmissionTint(hitInst, hitTri);
+        layerAlpha[0] = swOpacityAtHit(hitInst, hitTri, hitBc, hitFront, topMode);
+        layerTint[0] = swLayerTransmissionTint(hitInst, hitTri, hitFront);
         float topTransmission = swLayerTransmissionWeight(hitInst, hitTri,
-                                                          hitBc);
+                                                          hitBc, hitFront);
         vec3 refractedOrigin, refractedDir;
         vec3 topRefract = swLayerRefractedColor(hitInst, hitTri, hitBc,
                                                 hitFront, origin, dir,
@@ -2970,20 +2974,20 @@ void main() {
         vec3 tailColor = bgc;
         [[dont_unroll]] for (int pass = 1; pass < 8; ++pass) {
           int li, lt; vec2 lb; bool lf; float ldist;
-          if (!traceClosestSWRange(walkOrigin, walkDir, cursor, 1e30,
+          if (!traceClosestSWRange(walkOrigin, walkDir, cursor, 1e30, walkDir == dir,
                                    li, lt, lb, lf, ldist)) break;
           walkOrigin += walkDir * (ldist + 1e-3);
           cursor = 1e-3;
           float lm = 0.0;
-          float la = swOpacityAtHit(li, lt, lb, lm);
+          float la = swOpacityAtHit(li, lt, lb, lf, lm);
           if (lm > 0.5 && lm < 1.5 && la <= 0.0) continue;
-          layerColor[layerCount] = swApproxLayerColor(li, lt, lb);
+          layerColor[layerCount] = swApproxLayerColor(li, lt, lb, lf);
           layerAlpha[layerCount] = la;
-          layerTint[layerCount] = swLayerTransmissionTint(li, lt);
+          layerTint[layerCount] = swLayerTransmissionTint(li, lt, lf);
           // Carry the refracted direction through each transparent
           // intermediate interface. Without this, stacked glass layers are
           // shaded on a straight ray even though the top interface bent it.
-          if (swLayerTransmissionWeight(li, lt, lb) > 0.0) {
+          if (swLayerTransmissionWeight(li, lt, lb, lf) > 0.0) {
             vec3 nextOrigin, nextDir;
             swLayerRefractedColor(li, lt, lb, lf, walkOrigin, walkDir,
                                   nextOrigin, nextDir);
@@ -2999,13 +3003,13 @@ void main() {
         // clear color through an arbitrarily deep transparent stack.
         if (layerCount == 8) {
           int ti, tt; vec2 tb; bool tf; float td;
-          if (traceClosestSWRange(walkOrigin, walkDir, cursor, 1e30,
+          if (traceClosestSWRange(walkOrigin, walkDir, cursor, 1e30, walkDir == dir,
                                   ti, tt, tb, tf, td)) {
             float tm = 0.0;
-            float ta = swOpacityAtHit(ti, tt, tb, tm);
+            float ta = swOpacityAtHit(ti, tt, tb, tf, tm);
             if (!(tm > 0.5 && tm < 1.5 && ta <= 0.0)) {
               opaqueTail = true;
-              tailColor = swApproxLayerColor(ti, tt, tb);
+              tailColor = swApproxLayerColor(ti, tt, tb, tf);
             }
           }
         }

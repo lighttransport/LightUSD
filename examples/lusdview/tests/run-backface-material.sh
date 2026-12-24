@@ -107,12 +107,11 @@ def Xform "World" {
 }
 USDA
 
-# A handedness-changing object transform reverses which authored side the same
-# camera observes. Keep a second fixture so every backend proves that its
-# front/back decision follows transformed triangle winding, not merely the
-# untransformed index order. The back-blue material is blended while all front
-# materials are opaque, which also exercises different alpha-pass classes on
-# the two complementary draws.
+# A mirroring transform flips the effective orientation of a USD gprim, so the
+# authored front stays the front, although the transformed winding is reversed.
+# Keep a second fixture to prove that on every backend. The back-blue material
+# is blended while all front materials are opaque, which also exercises
+# different alpha-pass classes on the two complementary draws.
 sed '/def Mesh "Panels"/a\    double3 xformOp:scale = (-1, 1, 1)\
     uniform token[] xformOpOrder = ["xformOp:scale"]' \
   "$OUT/backface.usda" > "$OUT/backface_mirrored.usda"
@@ -252,10 +251,7 @@ PY
       echo "FAIL: malformed $backend/$camera screenshot"; exit 1; }
     echo "$backend $fixture $camera: red=$red green=$green blue=$blue yellow=$yellow"
     expect_front=0
-    if { [ "$fixture" = normal ] && [ "$camera" = Front ]; } ||
-       { [ "$fixture" = mirrored ] && [ "$camera" = Back ]; }; then
-      expect_front=1
-    fi
+    [ "$camera" = Front ] && expect_front=1
     if [ "$expect_front" -eq 1 ]; then
       if [ "$red" -lt 100 ] || [ "$green" -lt 100 ]; then
         echo "FAIL: $backend front bindings did not render both face groups"

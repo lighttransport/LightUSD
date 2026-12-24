@@ -30,8 +30,10 @@ N = len(CARDS)
 MODES = {"cpu": []}
 VULKAN = {
     "compute": ["-vk"], "compute chunks": ["-vk", "-gpuTriangleChunk", "4"],
+    "preview": ["-vkr"], "path tracer": ["-vkr", "--path-trace"],
     "chunks": ["-vkr", "-gpuTriangleChunk", "4"], "fallback": ["-vkr", "-forceVkrFallback"],
-    "instanced": ["-vkInstanced"], "wide": ["-vkInstanced", "-forceWide"], "stream": ["-vkInstancedStream"],
+    "instanced": ["-vkInstanced"], "wide": ["-vkInstanced", "-forceWide"],
+    "split prototypes": ["-vkInstanced", "-instChunkTris", "1"], "stream": ["-vkInstancedStream"],
 }
 
 
@@ -71,20 +73,16 @@ def material(name, colour):
    token outputs:surface }} }}"""
 
 
-def main():
-    binary, out = os.path.abspath(sys.argv[1]), Path(sys.argv[2]).resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    vulkan = sys.argv[3:] == ["vulkan"]
+def scenes(projection="perspective"):
+    """The cards as plain meshes and as native instances: name, text of the stage."""
     plain = "".join(f'\n def Xform "M{k}" {{{place(k, 0)}{body(c)} }}' for k, c in enumerate(CARDS))
     shared = "".join(f'\n class Xform "P{k}" {{{body(c)} }}'
                      + "".join(f'\n def Xform "I{k}_{y}" ( instanceable = true'
                                f'\n  prepend references = </W/P{k}> ) {{{place(k, y)} }}' for y in (0, 2))
                      for k, c in enumerate(CARDS))  # twice: a single use is drawn as a plain mesh
     # The same view: USD apertures of an orthographic camera are tenths of a scene unit.
-    cameras = {"perspective": (N + 1) * 2.5, "orthographic": (N + 1) * 10}
-    bad = 0
-    for projection, aperture in cameras.items():
-        head = f"""#usda 1.0
+    aperture = (N + 1) * (2.5 if projection == "perspective" else 10)
+    head = f"""#usda 1.0
 ( defaultPrim = "W"
   upAxis = "Y" )
 def Xform "W" {{
@@ -93,9 +91,28 @@ def Xform "W" {{
   float horizontalAperture = {aperture}
   float verticalAperture = {aperture}
   float2 clippingRange = (0.1, 1000) }}""" + material("red", RED) + material("green", GREEN)
-        for name, scene in (("plain", plain), ("instanced", shared)):
+    return [(name, head + body + "\n}\n") for name, body in (("plain", plain), ("instanced", shared))]
+
+
+def shown(png):
+    """Which colour each card shows."""
+    w, h, pixels = read_png_rgba(png)
+    for k in range(N):
+        at = (h // 2 * w + int((k + 1) / (N + 1) * w)) * 4
+        # Lit with a colour of its own: the background and the shading are grey at most.
+        red, green = pixels[at], pixels[at + 1]
+        yield RED if red > green + 40 else GREEN if green > red + 40 else NONE
+
+
+def main():
+    binary, out = os.path.abspath(sys.argv[1]), Path(sys.argv[2]).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    vulkan = sys.argv[3:] == ["vulkan"]
+    bad = 0
+    for projection in ("perspective", "orthographic"):
+        for name, scene in scenes(projection):
             usd = out / f"{name}-{projection}.usda"
-            usd.write_text(head + scene + "\n}\n")
+            usd.write_text(scene)
             for mode, flags in (VULKAN if vulkan else MODES).items():
                 label = f"{mode}, {name}, {projection}"
                 png = out / f"{name}-{projection}-{mode.replace(' ', '-')}.png"
@@ -110,14 +127,8 @@ def Xform "W" {{
                         print("SKIP: no Vulkan device with ray query")
                         sys.exit(77)
                     sys.exit(f"{label}: no image\n{run.stderr[-600:]}")
-                w, h, pixels = read_png_rgba(png)
-                for k, card in enumerate(CARDS):
-                    at = (h // 2 * w + int((k + 1) / (N + 1) * w)) * 4
-                    # Lit with a colour of its own: the background and the shading are grey at most.
-                    red, green = pixels[at], pixels[at + 1]
-                    seen = RED if red > green + 40 else GREEN if green > red + 40 else NONE
-                    # The Vulkan modes shade both sides with the front material.
-                    if seen != card[4] and not (vulkan and card[3] and seen != NONE):
+                for k, (card, seen) in enumerate(zip(CARDS, shown(png))):
+                    if seen != card[4]:
                         bad += 1
                         print(f"FAIL {label}: card {k} {card[:4]} shows {seen}, not {card[4]}")
     print("FAILED" if bad else "plain and instanced cards show the right sides")

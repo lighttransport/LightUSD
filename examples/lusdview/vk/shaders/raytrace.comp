@@ -1612,7 +1612,10 @@ float materialOpacityAtHit(uint iid, int prim, vec2 bc, bool frontFace,
 // Find the nearest accepted triangle in all TLAS chunks. Keeping this in one
 // helper lets primary rays advance past transparent layers without duplicating
 // the candidate-confirmation rules used by the first-hit path.
-bool traceAcceptedPrimary(vec3 o, vec3 d, float minT, float maxT,
+// `rayFlags` is kCameraRay for rays that came straight from the camera: they
+// look through the back faces of single-sided meshes.
+const uint kCameraRay = gl_RayFlagsCullBackFacingTrianglesEXT;
+bool traceAcceptedPrimary(vec3 o, vec3 d, float minT, float maxT, uint rayFlags,
                           out uint outIid, out int outPrim, out vec2 outBc,
                           out bool outFront, out mat4x3 outO2w,
                           out float outT) {
@@ -1620,7 +1623,7 @@ bool traceAcceptedPrimary(vec3 o, vec3 d, float minT, float maxT,
   float best = maxT;
   for (uint ti = 0u; ti < tlasChunkCount(); ++ti) {
     rayQueryEXT rq;
-    rayQueryInitializeEXT(rq, TLAS[ti], 0u, 0xFF, o, minT, d, best);
+    rayQueryInitializeEXT(rq, TLAS[ti], rayFlags, 0xFF, o, minT, d, best);
     while (rayQueryProceedEXT(rq)) {
       if (rayQueryGetIntersectionTypeEXT(rq, false) !=
           gl_RayQueryCandidateIntersectionTriangleEXT) continue;
@@ -1924,7 +1927,7 @@ vec3 primaryLayerRefractedColor(uint iid, int prim, vec2 bc, bool front,
     walkDir = refrDir;
     uint nextIid; int nextPrim; vec2 nextBc; bool nextFront;
     mat4x3 nextO2w; float nextT;
-    if (!traceAcceptedPrimary(refrOrigin, refrDir, 1.0e-3, 1.0e30,
+    if (!traceAcceptedPrimary(refrOrigin, refrDir, 1.0e-3, 1.0e30, 0u,
                               nextIid, nextPrim, nextBc, nextFront, nextO2w,
                               nextT))
       return throughput * textureLod(uEnvCube, refrDir, 0.0).rgb;
@@ -2688,7 +2691,7 @@ vec3 ptShadowVisibility(PtSurface s, vec3 direction, float maxT,
   [[dont_unroll]] for (int pass = 0; pass < 32; ++pass) {
     uint iid = 0u; int prim = -1; vec2 bc = vec2(0.0); bool front = true;
     mat4x3 o2w; float hitT = maxT;
-    if (!traceAcceptedPrimary(origin, direction, cursor, maxT, iid, prim, bc,
+    if (!traceAcceptedPrimary(origin, direction, cursor, maxT, 0u, iid, prim, bc,
                               front, o2w, hitT))
       return visibility;
     cursor = hitT + 1.0e-4;
@@ -2865,7 +2868,8 @@ vec3 traceProductionPath(vec3 ro, vec3 rd, uint seed, uint maxDepth,
     if (gsplatCyclesMode() && !inSubsurface)
       gsT = traceCyclesSplats(ro, rd, 1.0e30,
                               hashU(floatBitsToUint(rnd(seed)) ^ bounce), gsId);
-    bool hitSurface = traceAcceptedPrimary(ro, rd, 1.0e-4, gsId >= 0 ? gsT : 1.0e30, iid, prim, bc,
+    bool hitSurface = traceAcceptedPrimary(ro, rd, 1.0e-4, gsId >= 0 ? gsT : 1.0e30,
+                                           bounce == 0u ? kCameraRay : 0u, iid, prim, bc,
                                            front, o2w, hitT);
     if (!hitSurface) hitT = gsId >= 0 ? gsT : 1.0e30;
     vec3 lightEmission; float lightT;
@@ -3310,7 +3314,7 @@ void main() {
   bool triangleFront = true;
   mat4x3 triangleO2w;
   float triangleT = primaryT;
-  if (traceAcceptedPrimary(origin, dir, 1e-3, primaryT,
+  if (traceAcceptedPrimary(origin, dir, 1e-3, primaryT, kCameraRay,
                            triangleIid, trianglePrim, triangleBc,
                            triangleFront, triangleO2w, triangleT)) {
     primaryHit = true;
@@ -4675,6 +4679,7 @@ void main() {
         [[dont_unroll]] for (int pass = 1; pass < 8; ++pass) {
           uint liid; int lprim; vec2 lbc; bool lfront; mat4x3 lo2w; float lt;
           if (!traceAcceptedPrimary(walkOrigin, walkDir, cursor, 1e30,
+                                    walkDir == dir ? kCameraRay : 0u,
                                     liid, lprim, lbc, lfront, lo2w, lt))
             break;
           walkOrigin += walkDir * (lt + 1e-3);
@@ -4706,6 +4711,7 @@ void main() {
         if (layerCount == 8) {
           uint tiid; int tprim; vec2 tbc; bool tfront; mat4x3 to2w; float tt;
           if (traceAcceptedPrimary(walkOrigin, walkDir, cursor, 1e30,
+                                    walkDir == dir ? kCameraRay : 0u,
                                    tiid, tprim, tbc, tfront, to2w, tt)) {
             opaqueTail = true;
             tailColor = approximatePrimaryLayerColor(

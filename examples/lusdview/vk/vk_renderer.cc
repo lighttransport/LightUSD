@@ -9515,6 +9515,7 @@ void VulkanRenderer::appendMesh(const DrawMeshCPU& sm) {
   }
   gm.geometricNormal = sm.geometricNormal;  // also feeds the RT MeshDesc + AOV flags
   gm.doubleSided = sm.doubleSided;
+  gm.showsBackFaces = sm.showsBackFaces();
   gm.hasVertexOpacity = sm.vertexAlpha.size() == sm.vertices.size();
   gm.purposeId = PurposeId(sm.purpose);
   gm.kindId = sm.kindId;
@@ -11863,7 +11864,11 @@ void VulkanRenderer::rebuildTlas() {
     VkAccelerationStructureInstanceKHR inst{};
     inst.instanceCustomIndex = s.meshId & 0xFFFFFFu;
     inst.mask = 0xFF;
-    inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+    // Camera rays cull back faces; the driver judges the facing in the
+    // prototype's space, so a mirroring instance keeps the authored front.
+    inst.flags = proxy || meshes_[s.meshId].showsBackFaces
+                     ? VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR
+                     : 0;
     inst.accelerationStructureReference = blasRef;
     setRow3x4(inst, s.xform);
     insts.push_back(inst);

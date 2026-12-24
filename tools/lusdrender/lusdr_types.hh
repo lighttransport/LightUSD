@@ -1488,6 +1488,8 @@ struct TextureCache {
 };
 
 struct ResolvedMat {
+  // What the GPU paths show from behind; null: the same material.
+  std::shared_ptr<ResolvedMat> back_material;
   FallbackMaterial fallback_material{FallbackMaterial::None};
   std::string uv_primvar;
   std::string uv_primvar1;

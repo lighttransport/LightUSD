@@ -458,7 +458,9 @@ extern "C" __global__ void __raygen__lusdview() {
     unsigned int gnx = 0u, gny = 0u, gnz = 0u;
     optixTrace(lusdviewOptixLaunchParams.traversable, origin, direction,
                1.0e-4f, 1.0e16f, 0.0f, OptixVisibilityMask(255),
-               OPTIX_RAY_FLAG_NONE, 0, 1, 0, triangle, hitT, nx, ny, nz,
+               depth == 0u ? OPTIX_RAY_FLAG_CULL_BACK_FACING_TRIANGLES
+                           : OPTIX_RAY_FLAG_NONE,
+               0, 1, 0, triangle, hitT, nx, ny, nz,
                front, instance, baryU, baryV, gnx, gny, gnz);
     if (triangle == 0u) {
       radiance = add3(radiance, mul3(throughput, environmentColor(direction)));

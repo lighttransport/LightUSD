@@ -97,6 +97,9 @@ struct GpuInstProto {
   std::vector<Vec3> normals;         // per-tri flat face normal (prototype space)
   std::vector<Vec3> vn0, vn1, vn2;   // per-tri vertex normals (prototype space)
   Vec3 base_color{0.5f, 0.5f, 0.5f};
+  // The constants of a back material; its textures are not sampled here.
+  bool has_back{false};
+  Vec3 back_color{0, 0, 0}, back_emission{0, 0, 0};
   // Ptex base-colour lane: per-triangle face reference (parallel to idx/3) and
   // the resolved lazy texture id. Empty/-1 when the prototype's material does
   // not bind a Ptex base colour. The instanced path uses mip 0; the chunked and

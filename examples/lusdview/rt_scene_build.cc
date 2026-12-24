@@ -1904,8 +1904,8 @@ bool BuildHostScene(const DrawScene& scene, size_t maxTris, size_t maxInstances,
     I.tint[2] = s.tint[2]; I.tint[3] = s.tint[3];
     I.blasRoot = s.blasRoot;
     I.instId = static_cast<int>(i);
-    if (scene.cullSingleSided && size_t(s.meshIndex) < scene.meshes.size() &&
-        !scene.meshes[s.meshIndex].doubleSided)
+    if (size_t(s.meshIndex) < scene.meshes.size() &&
+        !scene.meshes[s.meshIndex].showsBackFaces())
       I.instId |= kInstCullBack;
     I.directLightMask = RtLightCollectionMaskForMesh(
         scene.lights, s.meshIndex, false);

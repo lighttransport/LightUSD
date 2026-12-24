@@ -3404,7 +3404,7 @@ int lrt_vk_rtx_scene_render_materialx_path(
     pixels = d->width * d->height; memset(b, 0, sizeof(b));
     sizes[0]=(size_t)d->nverts*(d->vertex_stride_floats?d->vertex_stride_floats:8u)*sizeof(float); data[0]=d->vertices;
     sizes[1]=(size_t)d->ntris*3u*sizeof(uint32_t); data[1]=d->indices;
-    sizes[2]=(size_t)d->ntris*sizeof(uint32_t); data[2]=d->triangle_materials;
+    sizes[2]=((size_t)d->ntris+(d->has_back_materials?d->nmaterials:0u))*sizeof(uint32_t); data[2]=d->triangle_materials;
     sizes[3]=(size_t)d->nmaterials*d->material_stride_floats*sizeof(float); data[3]=d->materials;
     sizes[4]=(size_t)d->nmaterials*d->graph_stride_floats*sizeof(float); data[4]=d->graphs;
     sizes[5]=(size_t)d->ntexels*sizeof(uint32_t); data[5]=d->texels;

@@ -1163,6 +1163,8 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
                     sizeof(instanceInputs[i].transform));
         instanceInputs[i].instanceId =
             static_cast<uint32_t>(hs.instances[i].instId & ~kInstCullBack);
+        instanceInputs[i].cullBack =
+            (hs.instances[i].instId & kInstCullBack) != 0;
         instanceInputs[i].sbtOffset = prototype;
         instanceInputs[i].traversable = optixGasHandles_[prototype];
       }
@@ -1408,6 +1410,8 @@ bool CudaRayTracer::refit(const DrawScene& scene, std::string* err) {
                     sizeof(instanceInputs[i].transform));
         instanceInputs[i].instanceId =
             static_cast<uint32_t>(hs.instances[i].instId & ~kInstCullBack);
+        instanceInputs[i].cullBack =
+            (hs.instances[i].instId & kInstCullBack) != 0;
         instanceInputs[i].sbtOffset = prototype;
         instanceInputs[i].traversable = optixGasHandles_[prototype];
       }

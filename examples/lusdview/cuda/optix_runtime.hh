@@ -17,6 +17,7 @@ struct OptixInstanceInput {
   float transform[12]{};
   uint32_t instanceId{0};
   uint32_t sbtOffset{0};
+  bool cullBack{false};  // camera rays look through its back faces
   uint64_t traversable{0};
 };
 

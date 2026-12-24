@@ -116,8 +116,55 @@ int CpuRayTracer::SrcForInstancePrim(int inst, uint32_t prim) const {
   return prim < map.size() ? map[prim] : -1;
 }
 
+namespace {
+bool BackFacing(const float v[9], const float dir[3]) {
+  const float a[3] = {v[3] - v[0], v[4] - v[1], v[5] - v[2]};
+  const float b[3] = {v[6] - v[0], v[7] - v[1], v[8] - v[2]};
+  return (a[1] * b[2] - a[2] * b[1]) * dir[0] +
+             (a[2] * b[0] - a[0] * b[2]) * dir[1] +
+             (a[0] * b[1] - a[1] * b[0]) * dir[2] > 0.0f;
+}
+
+// Closest hit in one instance that is not on the back of a triangle. The ray
+// is in the prototype's space, so a mirroring instance keeps its front.
+int FrontInstanceHit(void* user, uint32_t instanceId, uint32_t,
+                     const lrt_tri_scene* scene, const lrt_ray* ray,
+                     lrt_hit* hit) {
+  const HostScene& hs = *static_cast<const HostScene*>(user);
+  if (instanceId >= hs.instances.size() ||
+      !(hs.instances[instanceId].instId & kInstCullBack))
+    return lrt_tri_intersect1(scene, ray, hit);
+  constexpr size_t kMaxHits = 64;
+  lrt_hit hits[kMaxHits];
+  lrt_ray query = *ray;
+  while (query.tmin < query.tmax) {
+    const size_t n = lrt_tri_intersect_n(scene, &query, hits, kMaxHits);
+    for (size_t i = 0; i < n; ++i) {
+      float v[9];
+      if (lrt_tri_get_verts(scene, hits[i].prim_id, v, v + 3, v + 6) &&
+          BackFacing(v, ray->dir))
+        continue;
+      *hit = hits[i];
+      return 1;
+    }
+    if (n < kMaxHits) return 0;
+    query.tmin = std::nextafter(hits[n - 1].t, query.tmax);
+  }
+  return 0;
+}
+}  // namespace
+
+bool CpuRayTracer::HitsBack(int src, const float w2o[12],
+                            const float dir[3]) const {
+  float local[3];
+  for (int r = 0; r < 3; ++r)
+    local[r] = w2o[r * 4] * dir[0] + w2o[r * 4 + 1] * dir[1] +
+               w2o[r * 4 + 2] * dir[2];
+  return BackFacing(&hs_.tris[static_cast<size_t>(src) * 9], local);
+}
+
 bool CpuRayTracer::Intersect(const lrt_ray& ray, float* t, float* u, float* v,
-                             int* inst, int* src) const {
+                             int* inst, int* src, bool cameraRay) const {
   if (!tlas_) return false;
   lrt_tlas_hit h{};
   if (!lrt_tlas_intersect1(tlas_, &ray, 0xFFFFFFFFu, &h)) return false;
@@ -126,6 +173,20 @@ bool CpuRayTracer::Intersect(const lrt_ray& ray, float* t, float* u, float* v,
   *v = h.v;
   *inst = static_cast<int>(h.inst_id);
   *src = SrcForInstancePrim(*inst, h.prim_id);
+  if (*src < 0) return false;
+  // Look through the back of a single-sided mesh. Few rays meet one first, so
+  // only those run the slower query.
+  if (cameraRay && (hs_.instances[*inst].instId & kInstCullBack) &&
+      HitsBack(*src, hs_.instances[*inst].w2o, ray.dir)) {
+    if (!lrt_tlas_intersect1_with(tlas_, &ray, 0xFFFFFFFFu, FrontInstanceHit,
+                                  const_cast<HostScene*>(&hs_), &h))
+      return false;
+    *t = h.t;
+    *u = h.u;
+    *v = h.v;
+    *inst = static_cast<int>(h.inst_id);
+    *src = SrcForInstancePrim(*inst, h.prim_id);
+  }
   return *src >= 0;
 }
 
@@ -2231,7 +2292,7 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
         lrt_hit hit{};
         int hitInst = -1, hitSrc = -1;
         const bool flatHit = Intersect(ray, &hit.t, &hit.u, &hit.v, &hitInst,
-                                       &hitSrc);
+                                       &hitSrc, /*cameraRay=*/true);
         if (flatHit) hit.prim_id = static_cast<uint32_t>(hitSrc);
         if (!gsplats_.empty()) {
           namespace gs = lightusd::gsplat;
@@ -3347,7 +3408,7 @@ bool CpuRayTracer::traceSingle(const float invViewProj[16],
                 float nextT = 0.0f, nextU = 0.0f, nextV = 0.0f;
                 int nextInst = -1, nextSrc = -1;
                 if (!Intersect(nextRay, &nextT, &nextU, &nextV, &nextInst,
-                               &nextSrc))
+                               &nextSrc, std::equal(walkDir, walkDir + 3, dir)))
                   break;
                 const int nextTri = nextSrc;
                 const float layerAlpha =

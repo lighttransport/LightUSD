@@ -353,6 +353,7 @@ class VulkanRenderer final : public Renderer {
     VkDescriptorSet deformDesc{VK_NULL_HANDLE};
     bool geometricNormal{false};            // no authored normals -> geometric face normal
     bool doubleSided{false};                // double-sided AOV flag
+    bool showsBackFaces{false};             // camera rays do not cull it
     bool hasVertexOpacity{false};           // preserve two-sided varying-opacity folds
     int purposeId{0};                       // purpose AOV: 0=default/1=render/2=proxy/3=guide
     int kindId{0};                          // kind AOV: 0=none/1=component/2=group/3=assembly/4=subcomponent

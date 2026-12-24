@@ -341,16 +341,8 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
     scene->textures.push_back(std::move(dst));
   }
 
-  scene->materials.reserve(geos.size());
-  scene->meshes.reserve(geos.size());
-  for (size_t mi = 0; mi < geos.size(); ++mi) {
-    const auto &src = geos[mi];
-    if (src.positions.size() % 3u != 0u || src.indices.size() % 3u != 0u)
-      return false;
-    const size_t nv = src.positions.size() / 3u;
-    const Vec3 color = mi < base_colors.size()
-                           ? base_colors[mi]
-                           : Vec3{0.5f, 0.5f, 0.5f};
+  const auto convert_material = [&](size_t mi, const Vec3 &color,
+                                    const ResolvedMat *resolved) {
     lusdview::DrawMaterialCPU mat;
     mat.name = "lusdrender_material_" + std::to_string(mi);
     // MaterialX image paths are relative to the containing USD layer. The
@@ -360,8 +352,8 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
     mat.baseColor[0] = color.x;
     mat.baseColor[1] = color.y;
     mat.baseColor[2] = color.z;
-    if (mi < materials.size()) {
-      const ResolvedMat &material_src = materials[mi];
+    if (resolved) {
+      const ResolvedMat &material_src = *resolved;
       mat.baseColor[0] = material_src.base_color.x;
       mat.baseColor[1] = material_src.base_color.y;
       mat.baseColor[2] = material_src.base_color.z;
@@ -546,8 +538,7 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
       }
     }
     lusdview::RouteSemanticTextures(&mat);
-    if (mi < materials.size() &&
-        materials[mi].tex_id_is_coat_color_fallback) {
+    if (resolved && resolved->tex_id_is_coat_color_fallback) {
       // Keep the CPU preview's coat-image-as-base fallback in raster shading.
       // RouteSemanticTextures can install an equivalent graph route at output
       // 0; overriding it here lets the ordinary base-color sampler consume the
@@ -555,7 +546,20 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
       mat.materialXGraph.output[0] = -1;
     }
     if (!mat.hasLightRtOpenPBR) lusdview::BakeRealtimePbrMaterial(&mat);
-    scene->materials.push_back(std::move(mat));
+    return mat;
+  };
+  scene->materials.reserve(geos.size());
+  scene->meshes.reserve(geos.size());
+  for (size_t mi = 0; mi < geos.size(); ++mi) {
+    const auto &src = geos[mi];
+    if (src.positions.size() % 3u != 0u || src.indices.size() % 3u != 0u)
+      return false;
+    const size_t nv = src.positions.size() / 3u;
+    const Vec3 color = mi < base_colors.size()
+                           ? base_colors[mi]
+                           : Vec3{0.5f, 0.5f, 0.5f};
+    scene->materials.push_back(convert_material(
+        mi, color, mi < materials.size() ? &materials[mi] : nullptr));
 
     lusdview::DrawMeshCPU mesh;
     mesh.name = "lusdrender_mesh_" + std::to_string(mi);
@@ -639,6 +643,15 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
     scene->meshes.push_back(std::move(mesh));
   }
   if (scene->meshes.empty()) return false;
+  // Back materials follow the fronts, so that material i stays that of mesh i.
+  for (size_t mi = 0; mi < std::min(scene->meshes.size(), materials.size()); ++mi) {
+    const ResolvedMat *back = materials[mi].back_material.get();
+    if (!back) continue;
+    scene->meshes[mi].submeshes[0].backfaceMaterialId =
+        static_cast<int>(scene->materials.size());
+    scene->materials.push_back(
+        convert_material(scene->materials.size(), back->base_color, back));
+  }
   if (scene->lights.empty()) {
     PreviewLight preview;
     preview.kind = PreviewLight::Kind::Distant;
@@ -691,7 +704,6 @@ bool RunSharedRT(const char *backend, const Options &opt,
     std::cerr << backend << " RT scene conversion failed.\n";
     return false;
   }
-  scene.cullSingleSided = true;  // as on the CPU
   if (ellipses && !ellipses->empty()) {
     if (scene.materials.empty()) scene.materials.emplace_back();
     if (!scene.hasBounds) {

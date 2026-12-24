@@ -62,8 +62,10 @@ class CpuRayTracer {
   // Resolve a TLAS hit to the source triangle it came from, and trace one
   // world-space ray through the instance TLAS.
   int SrcForInstancePrim(int inst, uint32_t prim) const;
+  // A camera ray looks through the back faces of single-sided meshes.
   bool Intersect(const lrt_ray& ray, float* t, float* u, float* v, int* inst,
-                 int* src) const;
+                 int* src, bool cameraRay = false) const;
+  bool HitsBack(int src, const float w2o[12], const float dir[3]) const;
 
   bool updateMaterialConstants(int materialId,
                                const DrawMaterialCPU& material,

@@ -1144,6 +1144,19 @@ if(LUSDVIEW_REGISTER_TESTS)
                            PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 360
                                       LABELS "lusdview;rt;material;${backend}")
     endforeach()
+    foreach(backend vk cuda cpu)
+      add_test(
+        NAME lusdview-back-faces-${backend}
+        COMMAND ${CMAKE_COMMAND} -E env LUSDVIEW_RT_FORCE_SW=1
+                ${LUSDR_PYTHON}
+                "${PROJECT_SOURCE_DIR}/tests/lusdview/check-back-faces.py"
+                "$<TARGET_FILE:lusdview>"
+                "${CMAKE_BINARY_DIR}/Testing/lusdview-back-faces-${backend}" ${backend}
+        )
+      set_tests_properties(lusdview-back-faces-${backend}
+                           PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 360
+                                      LABELS "lusdview;rt;material;${backend}")
+    endforeach()
     add_test(
       NAME lusdview-mcp-live-reload-vulkan
       COMMAND ${LUSDR_PYTHON}

@@ -1862,6 +1862,13 @@ void TransformDrawVertices(const double world[16], DrawMeshCPU* mesh) {
       v.nx = v.ny = v.nz = 0.0f;
     }
   }
+  // A mirroring transform turns the triangles around; keep the authored front.
+  const float det = m[0] * (m[5] * m[10] - m[6] * m[9]) -
+                    m[1] * (m[4] * m[10] - m[6] * m[8]) +
+                    m[2] * (m[4] * m[9] - m[5] * m[8]);
+  if (det < 0.0f)
+    for (size_t i = 0; i + 2 < mesh->indices.size(); i += 3)
+      std::swap(mesh->indices[i + 1], mesh->indices[i + 2]);
 }
 
 struct Bounds {
@@ -2011,6 +2018,19 @@ std::string PublicBoundMaterialPath(const lightusd_stage* stage,
       lightusd_prim_bound_material_path(stage, prim, purpose, path.put()) !=
           LIGHTUSD_OK) return {};
   return PublicString(lightusd_string_view(path.get()));
+}
+
+// The material authored for the back of a prim, on it or an ancestor. The
+// general lookup would fall back to the all-purpose binding.
+std::string BackMaterialPath(const lightusd_stage* stage,
+                             const std::string& primPath) {
+  if (!stage) return {};
+  for (lightusd_prim prim = lightusd_stage_prim_at_path(stage, primPath.c_str());
+       lightusd_prim_is_valid(prim); prim = lightusd_prim_parent(prim))
+    if (lightusd_rel_target_count(prim, "material:binding:back") != 0)
+      return PublicBoundMaterialPath(
+          stage, PublicString(lightusd_prim_path(prim)), "back");
+  return {};
 }
 
 std::string PublicMaterialShaderPath(const lightusd_stage* stage,
@@ -3343,6 +3363,12 @@ void EmitInstancedProto(const lightusd_stage* stageHandle,
                                           renderMesh.texcoords_1_name);
         if (protoMat > 0) {
           for (DrawSubmesh& sub : dm.submeshes) sub.materialId = protoMat;
+          // Cutout cards need both sides, as in the batching pass.
+          const DrawMaterialCPU& material =
+              draw->materials[static_cast<size_t>(protoMat)];
+          if (material.alphaMode == static_cast<int>(AlphaMode::Mask) &&
+              material.opacityTex >= 0)
+            dm.doubleSided = true;
           if (MaterialUsesPtex(*draw, protoMat) &&
               !ExpandPtexCorners(renderMesh, &dm)) {
             LOGW("Ptex material on '%s' requires unsupported non-quad or "
@@ -3350,6 +3376,13 @@ void EmitInstancedProto(const lightusd_stage* stageHandle,
                  meshPath.c_str());
           }
         }
+      }
+      const std::string back = BackMaterialPath(stageHandle, meshPath);
+      if (!back.empty()) {
+        const int backMat = (*resolveMat)(back, renderMesh.texcoords_0_name,
+                                          renderMesh.texcoords_1_name);
+        if (backMat > 0)
+          for (DrawSubmesh& sub : dm.submeshes) sub.backfaceMaterialId = backMat;
       }
     }
 

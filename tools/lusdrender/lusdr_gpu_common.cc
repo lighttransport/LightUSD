@@ -700,8 +700,19 @@ bool ShadeAndWriteImageInstanced(
           const GpuInstProto &pr = s.protos[pl.proto];
           if (local >= pr.ntris) continue;
 
-          Vec3 bc = pr.base_color;
-          if (local < pr.ptex_tri.size() && pr.ptex_tex_id >= 0 &&
+          Vec3 bc = pr.base_color, emission{0, 0, 0};
+          const uint32_t i0=pr.idx[size_t(local)*3],i1=pr.idx[size_t(local)*3+1],i2=pr.idx[size_t(local)*3+2];
+          const auto point=[&](uint32_t i){return Vec3{pr.verts[size_t(i)*3],pr.verts[size_t(i)*3+1],pr.verts[size_t(i)*3+2]};};
+          const Vec3 face=Cross(Sub(point(i1),point(i0)),Sub(point(i2),point(i0)));
+          const lrt_ray &ray = rays[base + size_t(sp)];
+          const bool back =
+              pr.has_back && Dot(xform_n(pl.n2w, face),
+                                 Vec3{ray.dir[0], ray.dir[1], ray.dir[2]}) > 0.0f;
+          if (back) {
+            bc = pr.back_color;
+            emission = pr.back_emission;
+          }
+          if (!back && local < pr.ptex_tri.size() && pr.ptex_tex_id >= 0 &&
               size_t(pr.ptex_tex_id) < textures.size()) {
             const Texture &ptex = textures[size_t(pr.ptex_tex_id)];
             Vec3 ptex_color;
@@ -728,9 +739,7 @@ bool ShadeAndWriteImageInstanced(
             }
           }
           // Smooth normal in prototype space, then transform to world.
-          const uint32_t i0=pr.idx[size_t(local)*3],i1=pr.idx[size_t(local)*3+1],i2=pr.idx[size_t(local)*3+2];
-          const auto point=[&](uint32_t i){return Vec3{pr.verts[size_t(i)*3],pr.verts[size_t(i)*3+1],pr.verts[size_t(i)*3+2]};};
-          Vec3 Nobj=Normalize(Cross(Sub(point(i1),point(i0)),Sub(point(i2),point(i0))));
+          Vec3 Nobj=Normalize(face);
           const float w0 = 1.0f - hit.u - hit.v, w1 = hit.u, w2 = hit.v;
           if(local<pr.vn0.size() && local<pr.vn1.size() && local<pr.vn2.size()) {
             Vec3 sn = Add(Add(Mul(pr.vn0[local], w0), Mul(pr.vn1[local], w1)),
@@ -746,7 +755,7 @@ bool ShadeAndWriteImageInstanced(
           float key = std::max(0.0f, Dot(N, light));
           float head = std::max(0.0f, Dot(N, V));
           float lit = ambient + 0.8f * key + 0.35f * head;
-          color = Add(color, Mul(bc, lit));
+          color = Add(color, Add(Mul(bc, lit), emission));
         }
         color = Mul(color, 1.0f / float(spp));
         size_t pi = (size_t(y) * size_t(w) + size_t(x)) * 4;
@@ -978,6 +987,22 @@ bool SampleGpuPtexScalar(const Texture &texture,
 
 }  // namespace
 
+namespace {
+// The material a ray sees at a hit: of the back when it comes from behind.
+const ResolvedMat *HitMaterial(const GpuTriScene &s,
+                               const std::vector<ResolvedMat> *materials,
+                               const lrt_hit &hit, const lrt_ray &ray) {
+  if (!materials || hit.prim_id >= s.material_ids.size() ||
+      s.material_ids[hit.prim_id] >= materials->size())
+    return nullptr;
+  const ResolvedMat &front = (*materials)[s.material_ids[hit.prim_id]];
+  if (!front.back_material || hit.prim_id >= s.normals.size() ||
+      Dot(s.normals[hit.prim_id], Vec3{ray.dir[0], ray.dir[1], ray.dir[2]}) <= 0.0f)
+    return &front;
+  return front.back_material.get();
+}
+}  // namespace
+
 bool ShadeAndWriteImage(const Options &opt, const GpuTriScene &s,
                         const std::vector<lrt_ray> &rays,
                         const std::vector<lrt_hit> &hits, int w, int h, int spp,
@@ -1030,9 +1055,8 @@ bool ShadeAndWriteImage(const Options &opt, const GpuTriScene &s,
         Vec3 emission{0, 0, 0};
         float opacity = 1.0f;
         bool attenuate_emission = true;
-        if (materials && hit.prim_id < s.material_ids.size() &&
-            s.material_ids[hit.prim_id] < materials->size()) {
-          const auto& material = (*materials)[s.material_ids[hit.prim_id]];
+        if (const ResolvedMat *found = HitMaterial(s, materials, hit, ray)) {
+          const ResolvedMat &material = *found;
           emission = material.emission;
           const bool material_diagnostic =
               opt.diagnostic_material != MaterialDiagnostic::None;
@@ -1234,9 +1258,8 @@ bool ShadeAndWriteImage(const Options &opt, const GpuTriScene &s,
         const size_t pixel = indices[i];
         float opacity = 1.0f;
         bool presence = true;
-        if (hit.prim_id != LRT_TRI_NO_HIT && hit.prim_id < s.material_ids.size() &&
-            s.material_ids[hit.prim_id] < materials->size()) {
-          const ResolvedMat &mat = (*materials)[s.material_ids[hit.prim_id]];
+        if (const ResolvedMat *found = HitMaterial(s, materials, hit, ray)) {
+          const ResolvedMat &mat = *found;
           opacity = mat.opacity;
           presence = mat.opacity_presence || mat.opacity_threshold > 0.0f;
           if (textures && mat.opacity_tex.id >= 0 &&
@@ -1333,9 +1356,7 @@ bool ShadeAndWriteImage(const Options &opt, const GpuTriScene &s,
             const ResolvedMat *mat = nullptr;
             Vec3 emission{0,0,0};
             float roughness = 0.55f, metallic = 0.0f;
-            if (materials && hit.prim_id < s.material_ids.size() &&
-                s.material_ids[hit.prim_id] < materials->size()) {
-              mat = &(*materials)[s.material_ids[hit.prim_id]];
+            if ((mat = HitMaterial(s, materials, hit, rays[ray_index]))) {
               bc = mat->base_color;
               emission=mat->emission;
               const bool have_uv=hit.prim_id*6u+5u<s.tri_uvs.size();

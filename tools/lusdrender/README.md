@@ -513,7 +513,9 @@ analytic curve API is available.
   are not `doubleSided` from the camera, as the CPU does; light samples and
   bounced rays still meet both sides. The modes that shade on the host (`-vk`,
   `-vkInstanced`, `-vkInstancedStream`, Direct3D, and `-vkr` in chunks) hide
-  them, too. The finite lights honor
+  them, too. A back material (`material:binding:back`) shows from behind;
+  `-vkInstanced` and `-vkInstancedStream` shade it with its constant colour and
+  emission, not its textures. The finite lights honor
   `inputs:shadow:enable` and use a luminance-normalized temperature tint when
   `inputs:enableColorTemperature` is authored.
 * **Memory cap** — the shared automatic host policy caps the target at 32 GiB

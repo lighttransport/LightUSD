@@ -1478,9 +1478,19 @@ static bool ExtractProtoGeo(
   if (!IsCurvePrimCore(prim)) {
     const lightusd::Value* sides = prim.GetPropertyValue("doubleSided");
     const bool* both = sides ? sides->as_bool() : nullptr;
-    out->double_sided = (both && *both) ||
-        !lightusd::GetInheritedBoundMaterialPathForPurpose(
-             stage, prim.GetPath().str(), "back").empty();
+    out->double_sided = both && *both;
+    if (!lightusd::GetInheritedBoundMaterialPathForPurpose(
+             stage, prim.GetPath().str(), "back").empty()) {
+      out->double_sided = true;
+      MeshJobCore resolved;
+      resolved.prim = prim;
+      ResolveMeshMaterialCached(stage, prim, tc, material_cache, &resolved);
+      if (resolved.back_material) {
+        out->has_back = true;
+        out->back_color = resolved.back_material->base_color;
+        out->back_emission = resolved.back_material->emission;
+      }
+    }
   }
 
   out->base_color = Vec3{0.5f, 0.5f, 0.5f};
@@ -1510,6 +1520,10 @@ static void ChunkProto(const GpuInstProto& src, uint32_t chunk,
     GpuInstProto sub;
     sub.base_color = src.base_color;
     sub.ptex_tex_id = src.ptex_tex_id;
+    sub.double_sided = src.double_sided;
+    sub.has_back = src.has_back;
+    sub.back_color = src.back_color;
+    sub.back_emission = src.back_emission;
     sub.ntris = t1 - t0;
     sub.idx.reserve(size_t(t1 - t0) * 3);
     std::unordered_map<uint32_t, uint32_t> remap;
@@ -2763,6 +2777,12 @@ static int LusdrenderMain(int argc, char **argv) {
         base_colors.push_back(bc);
         ResolvedMat resolved;
         resolved.fallback_material = job.fallback_material;
+        if (job.back_material) {
+          resolved.back_material = std::make_shared<ResolvedMat>(*job.back_material);
+          resolved.back_material->openpbr.opacityTransparent =
+              !job.back_material->opacity_presence &&
+              job.back_material->opacity_threshold <= 0.0f;
+        }
         // Preserve the same material * constant displayColor composition used
         // by the CPU/GPU flat path. Per-vertex displayColor needs a parallel
         // streaming attribute; the constant form can be folded losslessly.

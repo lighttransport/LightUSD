@@ -256,6 +256,19 @@ bool RunMaterialXPath(lrt_vk_engine *vk, lrt_vk_rtx_scene *rtx,
   std::vector<uint32_t> triangle_materials = geometry.material_ids;
   for (size_t i = 0; i < triangle_materials.size(); ++i)
     if (geometry.single_sided[i]) triangle_materials[i] |= 0x80000000u;
+  // Then the back material of each material.
+  for (const lusdview::DrawMeshCPU &mesh : scene.meshes) {
+    for (const lusdview::DrawSubmesh &sub : mesh.submeshes) {
+      if (sub.materialId < 0 || sub.backfaceMaterialId < 0) continue;
+      if (!desc.has_back_materials) {
+        desc.has_back_materials = 1u;
+        for (size_t i = 0; i < material_count; ++i)
+          triangle_materials.push_back(uint32_t(i));
+      }
+      triangle_materials[geometry.material_ids.size() + size_t(sub.materialId)] =
+          uint32_t(sub.backfaceMaterialId);
+    }
+  }
   desc.triangle_materials = triangle_materials.data();
   desc.ntris = geometry.ntris; desc.materials = materials.data();
   desc.nmaterials = static_cast<uint32_t>(material_count);

@@ -277,6 +277,13 @@ struct DrawMeshCPU {
   int boneLo{-1};
   int boneHi{-1};
   bool doubleSided{false};
+  // Camera rays look through the back faces of other meshes. A back material
+  // is there to be seen.
+  bool showsBackFaces() const {
+    for (const DrawSubmesh& s : submeshes)
+      if (s.backfaceMaterialId >= 0) return true;
+    return doubleSided;
+  }
   int kindId{0};  // USD model kind AOV (resolved up ancestors); see KindId()
   // Optional 2nd texcoord set (2 floats/vertex, parallel to `vertices`); empty =
   // none. Drives the UV-set-1 (multi-UV) debug AOV. V is flipped like uv set 0.
@@ -1367,8 +1374,6 @@ struct DrawScene {
   std::vector<DrawVolumeCPU> volumes;  // UsdVol volumes (OpenVDB)
   std::vector<DrawLightCPU> lights;    // USD light parameters for later shading
   std::vector<DrawCameraCPU> cameras;  // USD camera records for loader-equivalence testing
-  // CUDA and HIP: the camera looks through back faces of meshes that are not doubleSided.
-  bool cullSingleSided{false};
   bool hasPreviewLight{false};
   // A single derived key light used by today's simple preview shaders. Full
   // multi-light evaluation will consume DrawLightCPU directly later.

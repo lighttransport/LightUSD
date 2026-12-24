@@ -503,7 +503,9 @@ bool OptixRuntime::packInstances(
     native[i].instanceId = instances[i].instanceId;
     native[i].sbtOffset = instances[i].sbtOffset;
     native[i].visibilityMask = 0xffu;
-    native[i].flags = OPTIX_INSTANCE_FLAG_NONE;
+    native[i].flags = instances[i].cullBack
+        ? OPTIX_INSTANCE_FLAG_NONE
+        : OPTIX_INSTANCE_FLAG_DISABLE_TRIANGLE_FACE_CULLING;
     native[i].traversableHandle =
         static_cast<OptixTraversableHandle>(instances[i].traversable);
   }

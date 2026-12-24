@@ -714,11 +714,18 @@ __device__ float triHit(const float* tv, F3 o, F3 d, float* bu, float* bv){
   *bu=u; *bv=v; return t;
 }
 
+// Whether a ray meets the back of a triangle, both in the prototype's space: a
+// mirroring instance keeps the authored front.
+__device__ bool backFacing(const float* tv, F3 d){
+  F3 p0=mk(tv[0],tv[1],tv[2]), p1=mk(tv[3],tv[4],tv[5]), p2=mk(tv[6],tv[7],tv[8]);
+  return dot3(cross3(sub(p1,p0),sub(p2,p0)),d)>0.f;
+}
+
 // Traverse one prototype's BLAS subtree (rooted at `root`) for the nearest hit in
 // OBJECT space. leaf `left` is already a GLOBAL tri id (rebased at concat time).
 __device__ float traverseBLAS(const Node* nodes, const float* tris, int root, F3 o,
                               F3 d, float tmax, int* hitTri, float* bu, float* bv,
-                              bool anyHit){
+                              bool anyHit, bool cullBack=false){
   F3 inv = mk(1.f/d.x, 1.f/d.y, 1.f/d.z);
   int stack[64]; int sp=0; stack[sp++]=root;
   float best=tmax; *hitTri=-1;
@@ -728,6 +735,7 @@ __device__ float traverseBLAS(const Node* nodes, const float* tris, int root, F3
     if (nd->count>0){
       for (int i=0;i<nd->count;i++){
         int ti=nd->left+i;
+        if (cullBack && backFacing(&tris[ti*9],d)) continue;
         float u,v; float t=triHit(&tris[ti*9],o,d,&u,&v);
         if (t>0.f && t<best){ best=t; *hitTri=ti; *bu=u; *bv=v; if (anyHit) return best; }
       }
@@ -745,7 +753,7 @@ __device__ float traverseBLAS(const Node* nodes, const float* tris, int root, F3
 __device__ float traverseTLAS(const Node* tlas, const Inst* insts, const Node* blas,
                               const float* tris, F3 ow, F3 dw, float tmax,
                               int* hitTri, float* bu, float* bv, int* hitInst,
-                              bool anyHit){
+                              bool anyHit, bool cullBack=false){
   F3 invW = mk(1.f/dw.x, 1.f/dw.y, 1.f/dw.z);
   int stack[48]; int sp=0; stack[sp++]=0;
   float best=tmax; *hitTri=-1; *hitInst=-1;
@@ -757,7 +765,8 @@ __device__ float traverseTLAS(const Node* tlas, const Inst* insts, const Node* b
         const Inst* I=&insts[nd->left+i];
         F3 oo=xfPt(I->w2o,ow), dd=xfDir(I->w2o,dw);  // un-normalized dd: t matches
         int lt; float lu,lv;
-        float t=traverseBLAS(blas,tris,I->blasRoot,oo,dd,best,&lt,&lu,&lv,anyHit);
+        float t=traverseBLAS(blas,tris,I->blasRoot,oo,dd,best,&lt,&lu,&lv,anyHit,
+                             cullBack && (I->instId&(1<<30)));
         if (lt>=0 && t<best){ best=t; *hitTri=lt; *bu=lu; *bv=lv; *hitInst=nd->left+i;
                               if (anyHit) return best; }
       }
@@ -937,12 +946,7 @@ __device__ bool cutoutAllowsHit(
     const float* uvs1, const Inst* insts) {
   int mid=mats[ht];
   if (backMats && backMats[ht]>=0) {
-    const float* tv=&tris[ht*9];
-    const Inst* I=&insts[hitInst];
-    F3 p0=xfPt(I->o2w,mk(tv[0],tv[1],tv[2]));
-    F3 p1=xfPt(I->o2w,mk(tv[3],tv[4],tv[5]));
-    F3 p2=xfPt(I->o2w,mk(tv[6],tv[7],tv[8]));
-    if (dot3(cross3(sub(p1,p0),sub(p2,p0)),rayDir)>0.f) mid=backMats[ht];
+    if (backFacing(&tris[ht*9],xfDir(insts[hitInst].w2o,rayDir))) mid=backMats[ht];
   }
   if (mid<0 || mid>=numMats || !matLightRt) return true;
   const float* lrt=&matLightRt[mid*LIGHTUSD_GPU_OPENPBR_FLOATS];
@@ -1002,20 +1006,13 @@ __device__ float traverseCutout(
   for (int pass=0; pass<64 && base<tmax; ++pass){
     F3 ro=add(o,scale(d,base));
     float t=traverseTLAS(tlas,insts,blas,tris,ro,d,tmax-base,
-                         ht,bu,bv,hitInst,false);
+                         ht,bu,bv,hitInst,false,cullBack);
     if (*ht<0) return tmax;
     if (shadowLight >= 0) {
       bool linked = shadowLight < 32
           ? ((insts[*hitInst].shadowLightMask & (1u << shadowLight)) != 0)
           : shadowLinksAll;
       if (!linked) { base += t + 1e-4f; continue; }
-    }
-    if (cullBack && (insts[*hitInst].instId&(1<<30))) {
-      const float* tv=&tris[*ht*9]; const Inst* I=&insts[*hitInst];
-      F3 p0=xfPt(I->o2w,mk(tv[0],tv[1],tv[2]));
-      F3 p1=xfPt(I->o2w,mk(tv[3],tv[4],tv[5]));
-      F3 p2=xfPt(I->o2w,mk(tv[6],tv[7],tv[8]));
-      if (dot3(cross3(sub(p1,p0),sub(p2,p0)),d)>0.f) { base+=t+1e-4f; continue; }
     }
     if (cutoutAllowsHit(*ht,*bu,*bv,*hitInst,cols,tris,d,mats,backMats,
                         matPbr,matLightRt,matGraph,
@@ -1807,8 +1804,8 @@ __device__ F3 productionPath(
     }
     F3 p=add(ro,scale(rd,t));const float* tv=&tris[tri*9];
     F3 p0=xfPt(insts[ii].o2w,mk(tv[0],tv[1],tv[2]));F3 p1=xfPt(insts[ii].o2w,mk(tv[3],tv[4],tv[5]));F3 p2=xfPt(insts[ii].o2w,mk(tv[6],tv[7],tv[8]));
-    F3 gn=norm3(cross3(sub(p1,p0),sub(p2,p0)));bool front=dot3(gn,rd)<0.f;
-    F3 n=front?gn:scale(gn,-1.f);F3 geomN=n;
+    F3 gn=norm3(cross3(sub(p1,p0),sub(p2,p0)));bool front=!backFacing(tv,xfDir(insts[ii].w2o,rd));
+    F3 n=dot3(gn,rd)<0.f?gn:scale(gn,-1.f);F3 geomN=n;
     PtMat m=ptResolveMaterial(tri,bu,bv,ii,front,cols,mats,backMats,matPbr,matLightRt,matGraph,numMats,matTex,matTexParam,texels,textures,numTextures,uvs,uvs1,insts,n,p,scale(rd,-1.f),graphSceneTime,graphSceneFrame,geomProps,geomPropValues,geomPropCount,blend);
     if(m.alphaMode>1.5f&&m.opacity<1.f&&m.implicitGlass<.5f&&
        transparentEvents<16){
@@ -2546,8 +2543,7 @@ extern "C" __global__ void trace(const float* tris, const float* nrms,
     float uve2x=uvh[4]-uvh[0], uve2y=uvh[5]-uvh[1];
     float uvArea2=fabsf(uve1x*uve2y-uve1y*uve2x);
     float uvFootprint=sqrtf(uvArea2/fmaxf(screenArea2,1e-8f));
-    const bool backHit =
-        dot3(cross3(sub(wp1,wp0),sub(wp2,wp0)), d) > 0.f;
+    const bool backHit = backFacing(&tris[ht*9],xfDir(I->w2o,d));
     int mid=(backHit && backMats && backMats[ht]>=0) ? backMats[ht] : mats[ht];
     int baseTex=-1, metallicTex=-1, roughnessTex=-1, normalTex=-1;
     int emissiveTex=-1, opacityTex=-1;
