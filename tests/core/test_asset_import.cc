@@ -10,10 +10,13 @@
 #if defined(__linux__)
 #include <pthread.h>
 #endif
+#include <map>
 #include <string>
+#include <vector>
 
 #include "c-api/lightusd-import-c.h"
 #include "core/minijson.hh"
+#include "tydra/asset-import/import.hh"
 
 static lightusd::minijson::Value Report(lightusd_stage* stage) {
   lightusd_string* text = nullptr;
@@ -37,7 +40,147 @@ static lightusd_stage* Import(const char* text, uint32_t format) {
   assert(status == LIGHTUSD_OK && stage);
   return stage;
 }
+
+// Importer payload checks. A failure is reported and the rest still run.
+static int g_failures = 0;
+#define CHECK(c)                                              \
+  do {                                                        \
+    if (!(c)) {                                               \
+      std::cerr << __FILE__ << ":" << __LINE__ << ": " #c "\n"; \
+      ++g_failures;                                           \
+    }                                                         \
+  } while (0)
+
+using lightusd::minijson::Value;
+namespace import_asset = lightusd::tydra::import_asset;
+
+struct Imported {
+  bool ok = false;
+  std::string error;
+  Value payload;
+  std::string warnings;
+
+  // Element of payload[section] by name (null when missing).
+  const Value& Named(const char* section, const std::string& name) const {
+    static const Value none;
+    const Value* list = payload.find(section);
+    if (list && list->is_array())
+      for (const Value& v : *list)
+        if (v.value<std::string>("name", "") == name) return v;
+    return none;
+  }
+};
+
+using Files = std::map<std::string, std::string>;
+
+// Import `main` from an in-memory file set through a read hook.
+static Imported Load(const Files& files, const std::string& main, const char* profile = "newton",
+                     bool tessellate = false) {
+  import_asset::Options options;
+  options.profile = profile;
+  options.tessellate_collision_shapes = tessellate;
+  options.read = [&files](const std::string& name, const std::string&, std::vector<uint8_t>* data,
+                          std::string* resolved, std::string* err) {
+    const auto found = files.find(name);
+    if (found == files.end()) {
+      if (err) *err = "no such file: " + name;
+      return false;
+    }
+    data->assign(found->second.begin(), found->second.end());
+    *resolved = name;
+    return true;
+  };
+  import_asset::Result result;
+  Imported out;
+  out.ok = import_asset::BuildPayload(files.at(main), main, options, &result, &out.error);
+  out.payload = std::move(result.payload);
+  out.warnings = result.warnings;
+  return out;
+}
+
+static double At(const Value& array, size_t i) {
+  return array.is_array() && i < array.size() ? array[i].get<double>() : std::nan("");
+}
+static bool Close(double a, double b, double eps = 1e-5) { return std::abs(a - b) <= eps; }
+static std::string Dae(const std::string& primitives, const std::string& nodes,
+                       const std::string& scene) {
+  return "<COLLADA><asset><up_axis>Z_UP</up_axis></asset><library_geometries><geometry id='g'><mesh>"
+         "<source id='p'><float_array>0 0 0 1 0 3 0 1 0</float_array><technique_common><accessor stride='3'/>"
+         "</technique_common></source>"
+         "<source id='n'><float_array>-0.948683298 0 0.316227766</float_array><technique_common>"
+         "<accessor stride='3'/></technique_common></source>"
+         "<source id='t'><float_array>0.25 0.5</float_array><technique_common><accessor stride='2'/>"
+         "</technique_common></source>"
+         "<vertices id='v'><input semantic='POSITION' source='#p'/></vertices>" + primitives +
+         "</mesh></geometry></library_geometries><library_nodes>" + nodes + "</library_nodes>"
+         "<library_visual_scenes><visual_scene id='s'>" + scene + "</visual_scene></library_visual_scenes>"
+         "<scene><instance_visual_scene url='#s'/></scene></COLLADA>";
+}
+
+static Imported LoadDae(const std::string& dae) {
+  return Load({{"r.urdf", "<robot name='r'><link name='l'><visual name='v'><geometry><mesh filename='a.dae'/>"
+                          "</geometry></visual></link></robot>"}, {"a.dae", dae}}, "r.urdf");
+}
+
+static void TestDae() {
+  const std::string full =
+      "<triangles><input semantic='VERTEX' source='#v' offset='0'/><input semantic='NORMAL' source='#n' "
+      "offset='1'/><input semantic='TEXCOORD' source='#t' offset='2'/><p>0 0 0 1 0 0 2 0 0</p></triangles>";
+  const std::string plain =
+      "<triangles><input semantic='VERTEX' source='#v' offset='0'/><p>0 1 2</p></triangles>";
+  const std::string instance = "<instance_geometry url='#g'/>";
+  // Each node instances the next twice: 2^60 paths to an empty node.
+  std::string nodes;
+  for (int i = 0; i < 60; ++i) {
+    const std::string next = "<instance_node url='#n" + std::to_string(i + 1) + "'/>";
+    nodes += "<node id='n" + std::to_string(i) + "'>" + next + next + "</node>";
+  }
+  nodes += "<node id='n60'/>";
+  Imported bomb = LoadDae(Dae(full, nodes, "<node>" + instance + "<instance_node url='#n0'/></node>"));
+  CHECK(!bomb.ok && bomb.error.find("instances exceed") != std::string::npos);
+  // A <vertices> that names itself as its source.
+  CHECK(!LoadDae(Dae("<vertices id='w'><input semantic='POSITION' source='#w'/></vertices><triangles>"
+                     "<input semantic='VERTEX' source='#w'/><p>0 1 2</p></triangles>", "",
+                     "<node>" + instance + "</node>")).ok);
+  CHECK(!LoadDae(Dae(full, "<node id='c'><instance_node url='#c'/></node>",
+                     "<node>" + instance + "<instance_node url='#c'/></node>")).ok);
+
+  // Normals follow a non-uniform scale by the inverse transpose.
+  const auto geometry = [](const Imported& m) -> const Value& {
+    return m.Named("links", "l")["visuals"][0]["geometry"];
+  };
+  // (-3, 0, 1) / sqrt(10) on the plane z = 3x; scaled by 3 in z: z = 9x.
+  Imported m = LoadDae(Dae(full, "", "<node><scale>1 1 3</scale>" + instance + "</node>"));
+  CHECK(m.ok);
+  CHECK(Close(At(geometry(m)["normals"], 0), -9 / std::sqrt(82.0)) &&
+        Close(At(geometry(m)["normals"], 2), 1 / std::sqrt(82.0)));
+  // A mirrored part keeps its winding in line with its normals.
+  m = LoadDae(Dae(full, "", "<node><scale>-1 1 1</scale>" + instance + "</node>"));
+  CHECK(m.ok);
+  {
+    const Value &p = geometry(m)["positions"], &i = geometry(m)["indices"], &n = geometry(m)["normals"];
+    double v[3][3], dot = 0;
+    for (size_t k = 0; k < 3; ++k)
+      for (size_t c = 0; c < 3; ++c) v[k][c] = At(p, 3 * i[k].get<size_t>() + c);
+    for (size_t c = 0; c < 3; ++c) {
+      const size_t a = (c + 1) % 3, b = (c + 2) % 3;
+      dot += At(n, c) * ((v[1][a] - v[0][a]) * (v[2][b] - v[0][b]) - (v[1][b] - v[0][b]) * (v[2][a] - v[0][a]));
+    }
+    CHECK(dot > 0);
+  }
+  // Parts with and without UVs and normals in one mesh.
+  for (const std::string& both : {full + plain, plain + full}) {
+    m = LoadDae(Dae(both, "", "<node>" + instance + "</node>"));
+    CHECK(m.ok);
+    const Value &uvs = geometry(m)["uvs"], &normals = geometry(m)["normals"];
+    const size_t textured = both.compare(0, full.size(), full) == 0 ? 0 : 3, bare = 3 - textured;
+    CHECK(uvs.size() == 12 && Close(At(uvs, 2 * textured), .25) && Close(At(uvs, 2 * bare), 0));
+    CHECK(normals.size() == 18 && Close(At(normals, 3 * bare), -3 / std::sqrt(10.0)));
+  }
+}
+
 int main() {
+  TestDae();
   auto* stage = Import("v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n",
                        LIGHTUSD_IMPORT_OBJ);
   auto mesh = lightusd_stage_prim_at_path(stage, "/World/Links/Geometry/mesh");
@@ -630,5 +773,9 @@ int main() {
     assert(job.status == LIGHTUSD_OK);
   }
 #endif
+  if (g_failures) {
+    std::cerr << g_failures << " importer check(s) failed\n";
+    return 1;
+  }
   std::cout << "Native import C API tests passed\n";
 }

@@ -79,6 +79,16 @@ struct Source {
   size_t stride = 0;
 };
 
+// One scene node, read once however often it is instanced.
+struct SceneNode {
+  struct Child {
+    pugi::xml_node element, target;  // <instance_geometry>/<instance_node>/<node>
+    bool geometry = false;
+  };
+  Matrix local = Identity();
+  std::vector<Child> children;
+};
+
 struct Reader2 {
   Reader& reader;
   const std::string& source;
@@ -88,6 +98,40 @@ struct Reader2 {
   OBJ* obj;
   double unit = 1.0;
   std::string* err;
+  std::map<const void*, SceneNode> scene_nodes{};
+  std::map<const void*, size_t> text_sizes{};
+  size_t node_visits = 0;
+  size_t geometry_work = 0;
+  bool missing_normals = false;
+
+  // Instancing can repeat a geometry any number of times. Bounds the text read
+  // again per instance (primitives and material bindings, not the sources,
+  // which are cached); the memory charged for indices grows faster than this.
+  bool Reread(pugi::xml_node node, bool primitives_only) {
+    const auto added = text_sizes.emplace(node.internal_object(), 1);
+    if (added.second) {
+      size_t& total = added.first->second;
+      std::vector<pugi::xml_node> stack;
+      if (primitives_only) {
+        for (auto child : node.children())
+          if (std::string(child.name()) != "source") stack.push_back(child);
+      } else {
+        stack.push_back(node);
+      }
+      while (!stack.empty()) {
+        const pugi::xml_node n = stack.back();
+        stack.pop_back();
+        total += 1 + std::char_traits<char>::length(n.value());
+        for (auto a : n.attributes()) total += 1 + std::char_traits<char>::length(a.value());
+        for (auto child : n.children()) stack.push_back(child);
+      }
+    }
+    const size_t amount = added.first->second;
+    if (amount > reader.options.max_memory - std::min(geometry_work, reader.options.max_memory))
+      return Fail("COLLADA geometry instances exceed the import budget");
+    geometry_work += amount;
+    return true;
+  }
 
   bool Fail(const std::string& message) {
     if (err) *err = message + ": " + source;
@@ -105,11 +149,29 @@ struct Reader2 {
     pugi::xml_node src = node->second;
     // <vertices> indirection: its POSITION input names the real source.
     if (std::string(src.name()) == "vertices") {
+      pugi::xml_node position;
       for (auto input : src.children("input"))
-        if (std::string(input.attribute("semantic").as_string()) == "POSITION")
-          return LoadSource(Id(input.attribute("source").as_string()), out);
-      return Fail("COLLADA <vertices> has no POSITION input");
+        if (std::string(input.attribute("semantic").as_string()) == "POSITION") {
+          position = input;
+          break;
+        }
+      if (!position) return Fail("COLLADA <vertices> has no POSITION input");
+      const std::string real = Id(position.attribute("source").as_string());
+      found = sources.find(real);
+      if (found != sources.end()) {
+        *out = &found->second;
+        return true;
+      }
+      node = ids.find(real);
+      // One level only: a <vertices> naming another could form a cycle.
+      if (node == ids.end() || std::string(node->second.name()) == "vertices")
+        return Fail("COLLADA source `" + real + "` not found");
+      return LoadFloatArray(real, node->second, out);
     }
+    return LoadFloatArray(id, src, out);
+  }
+
+  bool LoadFloatArray(const std::string& id, pugi::xml_node src, const Source** out) {
     auto array = src.child("float_array");
     auto accessor = src.child("technique_common").child("accessor");
     Source s;
@@ -194,6 +256,7 @@ struct Reader2 {
                       "` is not a mesh; skipped", "dae.geometry_unsupported", source);
       return true;
     }
+    if (!Reread(body, true)) return false;
     for (auto prim : body.children()) {
       const std::string kind = prim.name();
       if (kind != "triangles" && kind != "polylist" && kind != "polygons") {
@@ -246,7 +309,19 @@ struct Reader2 {
       const int32_t material =
           Material(symbol != bindings.end() ? symbol->second : prim.attribute("material").as_string());
       size_t corner = 0;
-      const double nm[9] = {m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]};
+      // Normals transform by the inverse transpose: the cofactor matrix over
+      // the determinant, whose sign alone matters before normalizing.
+      double nm[9] = {m[5] * m[10] - m[6] * m[9], m[6] * m[8] - m[4] * m[10], m[4] * m[9] - m[5] * m[8],
+                      m[2] * m[9] - m[1] * m[10], m[0] * m[10] - m[2] * m[8], m[1] * m[8] - m[0] * m[9],
+                      m[1] * m[6] - m[2] * m[5], m[2] * m[4] - m[0] * m[6], m[0] * m[5] - m[1] * m[4]};
+      const bool mirrored = m[0] * nm[0] + m[1] * nm[1] + m[2] * nm[2] < 0;
+      if (mirrored)
+        for (double& x : nm) x = -x;
+      // Primitives of one mesh may differ in their inputs. Corners without
+      // UVs get (0, 0), corners without normals their face normal (at the end).
+      if (nrm) mesh->normals.resize(mesh->positions.size(), 0.0f);
+      else missing_normals = true;
+      if (uv) mesh->uvs.resize(mesh->positions.size() / 3 * 2, 0.0f);
       auto emit = [&](size_t c) -> bool {
         const size_t base = c * stride;
         if (base + stride > p.size()) return false;
@@ -281,7 +356,8 @@ struct Reader2 {
         }
         // Fan-triangulate each face; one corner per output vertex.
         for (uint32_t k = 1; k + 1 < count; ++k) {
-          for (size_t c : {corner, corner + k, corner + k + 1}) {
+          // A mirroring transform turns the winding around; keep it facing out.
+          for (size_t c : {corner, corner + k + (mirrored ? 1 : 0), corner + k + (mirrored ? 0 : 1)}) {
             if (mesh->positions.size() / 3 >= size_t(INT32_MAX) || !emit(c))
               return Fail("COLLADA primitive index out of range");
             mesh->indices.push_back(static_cast<int32_t>(mesh->positions.size() / 3 - 1));
@@ -294,8 +370,12 @@ struct Reader2 {
     return true;
   }
 
-  bool Node(pugi::xml_node node, Matrix m, size_t depth, Mesh* mesh) {
-    if (depth > reader.options.max_depth) return Fail("COLLADA node hierarchy too deep");
+  // Local transform and the children to visit, parsed at the first visit.
+  const SceneNode& Scene(pugi::xml_node node) {
+    const auto known = scene_nodes.find(node.internal_object());
+    if (known != scene_nodes.end()) return known->second;
+    SceneNode& out = scene_nodes[node.internal_object()];
+    Matrix& m = out.local;
     for (auto child : node.children()) {
       const std::string kind = child.name();
       std::vector<double> v;
@@ -323,25 +403,78 @@ struct Reader2 {
                       0,                 0,                 0,                 1};
           m = Multiply(m, t);
         }
+      } else if (kind == "node") {
+        out.children.push_back({child, child, false});
+      } else if (kind == "instance_geometry" || kind == "instance_node") {
+        const auto target = ids.find(Id(child.attribute("url").as_string()));
+        if (target != ids.end())
+          out.children.push_back({child, target->second, kind == "instance_geometry"});
       }
     }
-    for (auto child : node.children()) {
-      const std::string kind = child.name();
-      if (kind == "instance_geometry") {
-        auto geometry = ids.find(Id(child.attribute("url").as_string()));
-        if (geometry == ids.end()) continue;
-        std::map<std::string, std::string> bindings;
-        for (auto bound : child.child("bind_material").child("technique_common").children("instance_material"))
-          bindings[bound.attribute("symbol").as_string()] = Id(bound.attribute("target").as_string());
-        if (!Geometry(geometry->second, m, bindings, mesh)) return false;
-      } else if (kind == "node") {
-        if (!Node(child, m, depth + 1, mesh)) return false;
-      } else if (kind == "instance_node") {
-        auto target = ids.find(Id(child.attribute("url").as_string()));
-        if (target != ids.end() && !Node(target->second, m, depth + 1, mesh)) return false;
+    return out;
+  }
+
+  // The node hierarchy in document order, with an explicit stack. Instanced
+  // nodes are visited once per path to them, so the visits are bounded.
+  bool Node(pugi::xml_node root, Mesh* mesh) {
+    constexpr size_t kMaxNodeVisits = 1000000;
+    struct Frame {
+      pugi::xml_node node;
+      const SceneNode* scene;
+      Matrix world;
+      size_t next = 0;
+    };
+    std::vector<Frame> stack;
+    const auto push = [&](pugi::xml_node node, const Matrix& parent) {
+      if (stack.size() > reader.options.max_depth) return Fail("COLLADA node hierarchy too deep");
+      for (const Frame& open : stack)
+        if (open.node == node) return Fail("COLLADA <instance_node> cycle");
+      const SceneNode& scene = Scene(node);
+      stack.push_back({node, &scene, Multiply(parent, scene.local)});
+      return true;
+    };
+    if (!push(root, Identity())) return false;
+    while (!stack.empty()) {
+      if (stack.back().next == stack.back().scene->children.size()) {
+        stack.pop_back();
+        continue;
       }
+      if (++node_visits > kMaxNodeVisits) return Fail("COLLADA node instances exceed the limit");
+      const SceneNode::Child& child = stack.back().scene->children[stack.back().next++];
+      const Matrix world = stack.back().world;  // push() may move the stack
+      if (!child.geometry) {
+        if (!push(child.target, world)) return false;
+        continue;
+      }
+      if (!Reread(child.element, false)) return false;
+      std::map<std::string, std::string> bindings;
+      for (auto bound : child.element.child("bind_material").child("technique_common").children("instance_material"))
+        bindings[bound.attribute("symbol").as_string()] = Id(bound.attribute("target").as_string());
+      if (!Geometry(child.target, world, bindings, mesh)) return false;
     }
     return true;
+  }
+
+  // Fill in what primitives without normals or UVs left out of a mesh whose
+  // other primitives have them (corners are never shared between triangles).
+  void CompleteInputs(Mesh* mesh) const {
+    if (!mesh->uvs.empty()) mesh->uvs.resize(mesh->positions.size() / 3 * 2, 0.0f);
+    if (mesh->normals.empty() || !missing_normals) return;
+    mesh->normals.resize(mesh->positions.size(), 0.0f);
+    for (size_t t = 0; t + 9 <= mesh->positions.size(); t += 9) {
+      const float* p = &mesh->positions[t];
+      const double e1[3] = {double(p[3]) - p[0], double(p[4]) - p[1], double(p[5]) - p[2]};
+      const double e2[3] = {double(p[6]) - p[0], double(p[7]) - p[1], double(p[8]) - p[2]};
+      const double n[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2],
+                           e1[0] * e2[1] - e1[1] * e2[0]};
+      const double len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+      if (!(len > 0)) continue;
+      for (size_t corner = 0; corner < 3; ++corner) {
+        float* out = &mesh->normals[t + 3 * corner];
+        if (out[0] != 0 || out[1] != 0 || out[2] != 0) continue;
+        for (int k = 0; k < 3; ++k) out[k] = static_cast<float>(n[k] / len);
+      }
+    }
   }
 };
 
@@ -395,7 +528,7 @@ bool ReadDAE(std::string_view text, const std::string& source, Reader& reader,
   auto scene = r.ids.find(scene_url);
   bool ok = true;
   if (scene != r.ids.end()) {
-    ok = r.Node(scene->second, Identity(), 0, &mesh);
+    ok = r.Node(scene->second, &mesh);
   } else {
     // No scene: every geometry once, untransformed.
     for (auto geometry : root.child("library_geometries").children("geometry"))
@@ -406,8 +539,7 @@ bool ReadDAE(std::string_view text, const std::string& source, Reader& reader,
     if (err) *err = "COLLADA document contains no triangles: " + source;
     return false;
   }
-  if (mesh.normals.size() != mesh.positions.size()) mesh.normals.clear();
-  if (mesh.uvs.size() / 2 != mesh.positions.size() / 3) mesh.uvs.clear();
+  r.CompleteInputs(&mesh);
   obj->meshes.push_back(std::move(mesh));
   return true;
 }
