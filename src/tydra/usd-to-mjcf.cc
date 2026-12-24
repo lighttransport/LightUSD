@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <map>
 #include <set>
 #include <sstream>
@@ -149,6 +150,28 @@ Pose Decompose(const Mat& a) {
   return p;
 }
 
+// The frame of a rigid body: `world` without its scale, which goes to *scale.
+// MJCF bodies are rigid, so the scale belongs to what they hold.
+Mat RigidFrame(const Mat& world, double* scale) {
+  const Pose p = Decompose(world);
+  bool unit = true;
+  for (int i = 0; i < 3; ++i) {
+    scale[i] = p.scale[i];
+    unit = unit && std::fabs(p.scale[i] - 1) < 1e-6;
+  }
+  if (unit) {
+    scale[0] = scale[1] = scale[2] = 1;
+    return world;
+  }
+  Mat r = Identity();
+  for (int row = 0; row < 3; ++row) {
+    const double axis[3] = {row == 0 ? 1.0 : 0.0, row == 1 ? 1.0 : 0.0, row == 2 ? 1.0 : 0.0};
+    QRotate(p.quat, axis, r.m + row * 4);
+    r.m[12 + row] = p.pos[row];
+  }
+  return r;
+}
+
 // ---------------------------------------------------------------- stage model
 struct Joint {
   UsdPrim prim;
@@ -161,7 +184,8 @@ struct Joint {
 struct Body {
   UsdPrim prim;
   std::string name;
-  Mat world = Identity();
+  Mat world = Identity();       // rigid: without `scale`
+  double scale[3] = {1, 1, 1};  // of the prim, for the points authored in its space
   std::vector<int> incoming;  // joint indices; several when MJCF joints are stacked on one body
   std::vector<int> children;  // body indices
   std::vector<UsdPrim> geoms;
@@ -178,6 +202,13 @@ class Exporter {
       if (err) *err = "stage has no PhysicsRigidBodyAPI bodies or colliders";
       return false;
     }
+    // Everything is written in stage units, which MuJoCo accepts as long as
+    // they are consistent; only its default density assumes meters.
+    default_density_ = DefaultDensity(stage_, 1000);
+    if (default_density_ != 1000)
+      Warn(std::string(stage_.GetMeta().metersPerUnit_set ? "the stage is not in meters and kilograms"
+                                                           : "metersPerUnit is not authored, which means centimeters") +
+           "; the MJCF keeps the stage units (lengths, masses and gravity)");
     BuildTree();
     Emit();
     return true;
@@ -205,10 +236,15 @@ class Exporter {
     return it == names_.end() ? std::string() : it->second;
   }
 
-  static bool HasApi(const UsdPrim& p, const char* api) { return p.HasAPI(api); }
+  // HasAPI knows registered schemas only; NewtonMimicAPI, for one, is not.
+  static bool HasApi(const UsdPrim& p, const char* api) {
+    if (p.HasAPI(api)) return true;
+    const std::vector<std::string> applied = p.GetAppliedSchemas();
+    return std::find(applied.begin(), applied.end(), api) != applied.end();
+  }
 
   static bool IsJointType(const std::string& t) {
-    return t.size() > 12 && t.compare(0, 7, "Physics") == 0 &&
+    return t.size() >= 12 && t.compare(0, 7, "Physics") == 0 &&
            t.compare(t.size() - 5, 5, "Joint") == 0;
   }
 
@@ -269,15 +305,17 @@ class Exporter {
       for (const std::string& api : p.GetAppliedSchemas())
         if (api.compare(0, 18, "LusdAffordanceAPI:") == 0) affordance_prims_.push_back({p, api.substr(18)});
       if (HasApi(p, "MjcEqualityConnectAPI") || HasApi(p, "MjcEqualityWeldAPI") ||
-          HasApi(p, "MjcEqualityJointAPI") || HasApi(p, "MjcEqualityTendonAPI"))
+          HasApi(p, "MjcEqualityJointAPI") || HasApi(p, "MjcEqualityTendonAPI") || HasApi(p, "NewtonMimicAPI"))
         equalities_.push_back(p);
       if (HasApi(p, "PhysicsRigidBodyAPI")) {
         Body b;
         b.prim = p;
         b.name = Assign(&used_body_, p);
-        b.world = World(p);
+        b.world = RigidFrame(World(p), b.scale);
         body_index_[p.GetPath().str()] = static_cast<int>(bodies_.size());
         bodies_.push_back(std::move(b));
+        // A rigid body may itself be the shape (a Cube with PhysicsRigidBodyAPI).
+        if (IsGeomType(t)) bodies_.back().geoms.push_back(p);
       } else if (IsJointType(t)) {
         joints.push_back(p);
       } else if (IsGeomType(t)) {
@@ -305,6 +343,11 @@ class Exporter {
     for (const UsdPrim& j : joints) {
       // Loop-closing joints that implement a connect/weld equality are constraints, not tree edges.
       if (HasApi(j, "MjcEqualityConnectAPI") || HasApi(j, "MjcEqualityWeldAPI")) continue;
+      bool enabled = true;
+      if (GetBool(j, "physics:jointEnabled", &enabled) && !enabled) {
+        Warn("joint " + SourceName(j) + " is disabled (physics:jointEnabled = false); not exported");
+        continue;
+      }
       Joint jt;
       jt.prim = j;
       jt.type = j.GetTypeName().substr(7, j.GetTypeName().size() - 12);
@@ -423,11 +466,24 @@ class Exporter {
     Line(1, compiler + "/>");
     if (!scene_) return;
     std::string option = "<option";
-    double g[3] = {0, 0, -9.81}, dir[3];
-    double mag = 9.81;
-    if (Vec(Prop(scene_, "physics:gravityDirection"), 3, dir)) {
-      GetNum(scene_, "physics:gravityMagnitude", &mag);
-      for (int i = 0; i < 3; ++i) g[i] = dir[i] * mag;
+    // UsdPhysics fallbacks: a zero direction is the stage's down axis, and a
+    // negative (or infinite) magnitude is Earth gravity in stage units.
+    const StageMeta& meta = stage_.GetMeta();
+    double dir[3] = {0, 0, 0};
+    double mag = -1;
+    const bool has_dir = Vec(Prop(scene_, "physics:gravityDirection"), 3, dir);
+    const bool has_mag = GetNum(scene_, "physics:gravityMagnitude", &mag);
+    if (has_dir || has_mag) {
+      double length = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+      if (!(length > 0) || !std::isfinite(length)) {
+        dir[0] = dir[1] = dir[2] = 0;
+        const std::string up = meta.upAxis;
+        dir[up == "Z" ? 2 : up == "X" ? 0 : 1] = -1;
+        length = 1;
+      }
+      if (!(mag >= 0) || !std::isfinite(mag)) mag = meta.metersPerUnit > 0 ? 9.81 / meta.metersPerUnit : 9.81;
+      double g[3];
+      for (int i = 0; i < 3; ++i) g[i] = std::fabs(length - 1) > 1e-6 ? dir[i] / length * mag : dir[i] * mag;
       option += " gravity=\"" + Join(g, 3) + "\"";
     }
     if (GetNum(scene_, "mjc:option:timestep", &v)) option += " timestep=\"" + F(v) + "\"";
@@ -499,6 +555,13 @@ class Exporter {
     std::string body_attrs;
     double gravcomp = 0;
     if (GetNum(b.prim, "mjc:gravcomp", &gravcomp) && gravcomp != 0) body_attrs += " gravcomp=\"" + F(gravcomp) + "\"";
+    bool kinematic = false;
+    if (GetBool(b.prim, "physics:kinematicEnabled", &kinematic) && kinematic) {
+      const bool jointed = std::any_of(b.incoming.begin(), b.incoming.end(),
+                                       [this](int j) { return joints_[j].type != "Fixed"; });
+      if (!parent && !jointed) body_attrs += " mocap=\"true\"";
+      else Warn("body " + b.name + " is kinematic but not a jointless child of the world; it cannot be a mocap body");
+    }
     Line(depth, "<body name=\"" + XmlEscape(b.name) + "\"" + PoseAttrs(pose) + body_attrs + ">");
     EmitInertial(depth + 1, b);
     EmitJoint(depth + 1, b);
@@ -519,7 +582,7 @@ class Exporter {
     double com[3] = {0, 0, 0}, di[3] = {0, 0, 0}, q[4] = {1, 0, 0, 0};
     double v3[3];
     if (Vec(Prop(b.prim, "physics:centerOfMass"), 3, v3) && std::isfinite(v3[0]) && std::isfinite(v3[1]) && std::isfinite(v3[2]))
-      for (int i = 0; i < 3; ++i) com[i] = v3[i];
+      for (int i = 0; i < 3; ++i) com[i] = v3[i] * b.scale[i];
     const bool have_inertia = Vec(Prop(b.prim, "physics:diagonalInertia"), 3, di) && di[0] >= 0 && di[1] >= 0 && di[2] >= 0 &&
                               di[0] + di[1] + di[2] > 0;
     if (!have_inertia) {
@@ -560,8 +623,60 @@ class Exporter {
     for (int ji : b.incoming) EmitOneJoint(depth, joints_[ji]);
   }
 
+  // `p` (3 components, in the space of the body prim) in the body's rigid frame.
+  static void ScalePoint(const Body& b, double* p) {
+    for (int i = 0; i < 3; ++i) p[i] *= b.scale[i];
+  }
+
+  // A generic (D6) joint: one MJCF joint per free axis of the joint frame.
+  void EmitGenericJoint(int depth, const Joint& j) {
+    static const char* const kDof[6] = {"transX", "transY", "transZ", "rotX", "rotY", "rotZ"};
+    double pos[3] = {0, 0, 0}, rot[4] = {1, 0, 0, 0};
+    Vec(Prop(j.prim, "physics:localPos1"), 3, pos);
+    if (j.child >= 0) ScalePoint(bodies_[j.child], pos);
+    Vec(Prop(j.prim, "physics:localRot1"), 4, rot);
+    const Quat q = QNormalized({rot[0], rot[1], rot[2], rot[3]});
+    double lo[6], hi[6];
+    std::vector<int> open;
+    for (int d = 0; d < 6; ++d) {
+      lo[d] = -std::numeric_limits<double>::infinity();
+      hi[d] = std::numeric_limits<double>::infinity();
+      if (HasApi(j.prim, (std::string("PhysicsLimitAPI:") + kDof[d]).c_str())) {
+        GetAuthoredNum(j.prim, (std::string("limit:") + kDof[d] + ":physics:low").c_str(), &lo[d]);
+        GetAuthoredNum(j.prim, (std::string("limit:") + kDof[d] + ":physics:high").c_str(), &hi[d]);
+      }
+      if (lo[d] <= hi[d]) open.push_back(d);  // low > high locks the axis
+    }
+    for (int d : open) {
+      const bool angular = d >= 3;
+      double a[3] = {0, 0, 0}, w[3];
+      a[d % 3] = 1;
+      QRotate(q, a, w);
+      std::string name = j.name;
+      if (open.size() > 1) {
+        const std::string base = j.name + "_" + kDof[d];
+        name = base;
+        for (int n = 1; !used_joint_.insert(name).second; ++n) name = base + "_" + std::to_string(n);
+      }
+      std::string s = "<joint name=\"" + XmlEscape(name) + "\" type=\"" + (angular ? "hinge" : "slide") + "\"";
+      if (std::fabs(pos[0]) + std::fabs(pos[1]) + std::fabs(pos[2]) > 0) s += " pos=\"" + Join(pos, 3) + "\"";
+      s += " axis=\"" + Join(w, 3, true) + "\"";
+      if (std::isfinite(lo[d]) && std::isfinite(hi[d])) {
+        const double unit = angular ? kPi / 180.0 : 1.0;
+        s += " limited=\"true\" range=\"" + F(lo[d] * unit) + " " + F(hi[d] * unit) + "\"";
+      } else {
+        if (std::isfinite(lo[d]) || std::isfinite(hi[d]))
+          Warn("joint " + j.name + ": one-sided limit on " + kDof[d] + " is not exported");
+        s += " limited=\"false\"";
+      }
+      Line(depth, s + "/>");
+      ++emitted_joints_;
+    }
+  }
+
   void EmitOneJoint(int depth, const Joint& j) {
     if (j.type == "Fixed") return;  // a body with no joint is welded to its parent
+    if (j.type.empty()) return EmitGenericJoint(depth, j);
     const char* kind = nullptr;
     if (j.type == "Revolute") kind = "hinge";
     else if (j.type == "Prismatic") kind = "slide";
@@ -573,6 +688,7 @@ class Exporter {
     // Anchor and axis in the child body frame.
     double pos[3] = {0, 0, 0}, rot[4] = {1, 0, 0, 0};
     Vec(Prop(j.prim, "physics:localPos1"), 3, pos);
+    if (j.child >= 0) ScalePoint(bodies_[j.child], pos);
     Vec(Prop(j.prim, "physics:localRot1"), 4, rot);
     const Quat q = QNormalized({rot[0], rot[1], rot[2], rot[3]});
     std::string s = "<joint name=\"" + XmlEscape(j.name) + "\" type=\"" + kind + "\"";
@@ -587,6 +703,11 @@ class Exporter {
     }
     double lo = 0, hi = 0;
     const bool has_lo = GetNum(j.prim, "physics:lowerLimit", &lo), has_hi = GetNum(j.prim, "physics:upperLimit", &hi);
+    // UsdPhysics: a lower limit above the upper one locks the axis.
+    if (std::strcmp(kind, "ball") != 0 && has_lo && has_hi && lo > hi) {
+      Warn("joint " + j.name + ": its axis is locked (lowerLimit > upperLimit); the body is welded");
+      return;
+    }
     if (std::strcmp(kind, "ball") == 0) {
       double cone = 0;
       if (GetNum(j.prim, "physics:coneAngle0Limit", &cone) && cone > 0) s += " range=\"0 " + F(cone * kPi / 180.0) + "\"";
@@ -653,10 +774,15 @@ class Exporter {
       obj += buf;
     }
     size_t at = 0;
-    const bool flip = scale[0] * scale[1] * scale[2] < 0;
+    bool any_face = false;
+    const bool flip = (scale[0] * scale[1] * scale[2] < 0) != (GetTok(prim, "orientation") == "leftHanded");
     for (double c : counts) {
-      const size_t n = static_cast<size_t>(c);
+      const size_t n = phys::FaceCount(c);
       if (n < 3 || at + n > idx.size()) { at += n; continue; }
+      bool in_range = true;
+      for (size_t k = 0; k < n; ++k) in_range = in_range && phys::FaceIndex(idx[at + k]) < pts.size() / 3;
+      if (!in_range) { at += n; continue; }
+      any_face = true;
       for (size_t k = 1; k + 1 < n; ++k) {
         const size_t a = static_cast<size_t>(idx[at]) + 1, b = static_cast<size_t>(idx[at + k]) + 1,
                      d = static_cast<size_t>(idx[at + k + 1]) + 1;
@@ -665,6 +791,7 @@ class Exporter {
       }
       at += n;
     }
+    if (!any_face) return {};
     // Visual-only meshes never contribute inertia; "shell" lets MuJoCo accept open or flat meshes that have no volume.
     std::string inertia = GetTok(prim, "mjc:inertia");
     if (!HasApi(prim, "PhysicsCollisionAPI") && (inertia.empty() || inertia == "legacy")) inertia = "shell";
@@ -763,7 +890,8 @@ class Exporter {
     // A geom's own mass or density (MJCF geom mass/density, authored by the importer as PhysicsMassAPI on the shape)
     // decides the inertia MuJoCo computes for a body without an <inertial>.
     if (GetNum(g, "physics:mass", &v) && v > 0) s += " mass=\"" + F(v) + "\"";
-    else if (GetNum(g, "physics:density", &v) && v >= 0) s += " density=\"" + F(v) + "\"";
+    else if (GetAuthoredNum(g, "physics:density", &v) && v >= 0) s += " density=\"" + F(v) + "\"";
+    else if (default_density_ != 1000) s += " density=\"" + F(default_density_) + "\"";
     Line(depth, s + "/>");
     ++emitted_geoms_;
   }
@@ -921,10 +1049,15 @@ class Exporter {
       }
       lines.push_back(s + "/>");
     }
+    std::set<std::pair<std::string, std::string>> excluded;
     for (const Body& b : bodies_) {
       for (const std::string& target : Targets(b.prim, "physics:filteredPairs")) {
-        const std::string other = NameFor(target);
-        if (other.empty()) continue;
+        // MJCF excludes bodies: a filtered shape stands for the body that has it.
+        const UsdPrim p = stage_.GetPrimAtPath(Path(target));
+        if (!p) continue;
+        const int owner = AffordanceOwner(p);
+        const std::string other = owner < 0 ? std::string("world") : bodies_[owner].name;
+        if (other == b.name || !excluded.insert(std::minmax(b.name, other)).second) continue;
         lines.push_back("<exclude body1=\"" + XmlEscape(b.name) + "\" body2=\"" + XmlEscape(other) + "\"/>");
       }
     }
@@ -956,7 +1089,7 @@ class Exporter {
     std::vector<std::string> lines;
     for (const UsdPrim& e : equalities_) {
       const bool connect = HasApi(e, "MjcEqualityConnectAPI"), weld = HasApi(e, "MjcEqualityWeldAPI"),
-                 joint_eq = HasApi(e, "MjcEqualityJointAPI");
+                 joint_eq = HasApi(e, "MjcEqualityJointAPI") || HasApi(e, "NewtonMimicAPI");
       std::string s;
       bool active = true;
       if (joint_eq) {
@@ -1013,6 +1146,13 @@ class Exporter {
           double p0[3] = {0, 0, 0}, p1[3] = {0, 0, 0}, r0[4] = {1, 0, 0, 0}, r1[4] = {1, 0, 0, 0};
           Vec(Prop(e, "physics:localPos0"), 3, p0);
           Vec(Prop(e, "physics:localPos1"), 3, p1);
+          const auto scale_anchor = [this](const auto& targets, double* p) {
+            if (targets.empty()) return;
+            auto it = body_index_.find(targets.front());
+            if (it != body_index_.end()) ScalePoint(bodies_[it->second], p);
+          };
+          scale_anchor(t0, p0);
+          scale_anchor(t1, p1);
           Vec(Prop(e, "physics:localRot0"), 4, r0);
           Vec(Prop(e, "physics:localRot1"), 4, r1);
           if (t0.empty()) {  // body0 is the world: body1 is the only body
@@ -1312,6 +1452,7 @@ class Exporter {
   MjcfExportOptions opt_;
   MjcfExportResult* out_;
   UsdPrim scene_;
+  double default_density_ = 1000;  // of geoms without one, in stage units
   bool source_radians_ = false;  // mjc:compiler:angle = "radian" on the PhysicsScene
   std::vector<Body> bodies_;
   std::vector<Joint> joints_;

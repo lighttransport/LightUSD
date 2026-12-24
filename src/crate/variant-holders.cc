@@ -99,13 +99,18 @@ void MergeContentRootInto(const PrimSpec& src, PrimSpec* dst) {
   // Prim metadata the option's "__self__" root may carry.
   const PrimMetadata& sm = src.meta();
   if (!sm.kind().empty()) dst->meta().kind() = sm.kind();
-  if (!sm.apiSchemas().empty()) dst->meta().apiSchemas() = sm.apiSchemas();
   if (sm.customData().is_dictionary()) {
     dst->meta().customData() = sm.customData();
   }
   // Preserve the less common authored metadata and property opinions too.
   // The option's own metadata is already on dst and remains stronger.
   Compositor::CopyLocalOpinions(*dst, src);
+  // As authored: the merge above resolves the edits to a plain list.
+  if (sm.apiSchemasAuthored() || !sm.apiSchemas().empty()) {
+    dst->meta().apiSchemas() = sm.apiSchemas();
+    dst->meta().apiSchemasQualifier() = sm.apiSchemasQualifier();
+    dst->meta().apiSchemaEdits() = sm.apiSchemaEdits();
+  }
   if (const ArcListOps* edits = sm.arc_edits()) dst->meta().ensure_arc_edits() = *edits;
   for (const PropSlot& slot : src.properties().slots()) {
     if (const ArcListOp* edit = src.connection_edit(slot.name_id))
@@ -153,6 +158,7 @@ uint32_t AppendVariantHolder(Layer* out, const std::string& owner_path,
   holder.meta().payloads = vd.payloads;
   holder.meta().inherits = vd.inherits;
   holder.meta().specializes = vd.specializes;
+  if (vd.arc_edits) holder.meta().ensure_arc_edits() = *vd.arc_edits;
   if (!vd.variantSelections.empty()) {
     holder.meta().variantSelections() = vd.variantSelections;
   }
@@ -177,8 +183,26 @@ uint32_t AppendVariantHolder(Layer* out, const std::string& owner_path,
   uint32_t holder_idx = UINT32_MAX;
   if (vd.content) {
     const Layer& content = *vd.content;
-    for (size_t i = 0; i < content.prim_count(); ++i) {
-      const PrimSpec* cp = content.prim(static_cast<uint32_t>(i));
+    // Authored child order is kept in the child links; a layer read from USDC
+    // stores its prims in path order. Prims no link reaches follow.
+    std::vector<uint32_t> order, stack;
+    std::vector<uint8_t> seen(content.prim_count(), uint8_t{0});
+    const uint32_t self = content.index_at_path("/__self__");
+    if (self != UINT32_MAX) stack.push_back(self);
+    while (!stack.empty()) {
+      const uint32_t at = stack.back();
+      stack.pop_back();
+      if (at >= seen.size() || seen[at]) continue;
+      seen[at] = 1;
+      order.push_back(at);
+      const std::vector<const PrimSpec*> children = content.children(at);
+      for (auto it = children.rbegin(); it != children.rend(); ++it)
+        if (*it) stack.push_back(content.index_at_path((*it)->path().str()));
+    }
+    for (uint32_t i = 0; i < seen.size(); ++i)
+      if (!seen[i]) order.push_back(i);
+    for (const uint32_t i : order) {
+      const PrimSpec* cp = content.prim(i);
       if (!cp) continue;
       const std::string& cpath = cp->path().str();
       if (cpath == "/__self__") {

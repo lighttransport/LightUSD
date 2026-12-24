@@ -169,9 +169,8 @@ tydra::import_asset::Options MayaOptions(const LayerLoadOptions& options) {
 
 
 std::string ToLowerExt(const std::string &path) {
-  std::string p = path;
-  size_t bracket = p.find('[');
-  if (bracket != std::string::npos) p.resize(bracket);
+  std::string p = path, package, entry;
+  if (AssetResolver::ParsePackagePath(path, &package, &entry)) p = package;
   auto dot = p.find_last_of('.');
   if (dot == std::string::npos) return "";
   std::string ext = p.substr(dot + 1);
@@ -405,6 +404,20 @@ std::shared_ptr<Layer> LoadLayerFromUSDZEntry(USDZReader &reader,
     return layer;
   }
 
+  if (LooksLikeMtlxXML(data, size) || IsPLYIdentifier(entry) ||
+      IsMdlIdentifier(entry)
+#if defined(LIGHTUSD_WITH_USDFBX)
+      || IsFBXIdentifier(entry)
+#endif
+#if defined(LIGHTUSD_WITH_USDMAYA)
+      || IsMayaIdentifier(entry)
+#endif
+  ) {
+    auto layer = LoadLayerFromMemory(label, data, size, warn, err, options);
+    StampPackageAssetAnchor(layer.get(), label);
+    return layer;
+  }
+
   if (err) *err += "Unsupported USDZ layer entry format: " + label + "\n";
   return nullptr;
 }
@@ -449,7 +462,7 @@ void StampAssetAnchor(Layer *layer, const std::string &resolved_path) {
   const size_t slash = resolved_path.find_last_of("/\\");
   if (slash == std::string::npos) return;  // bare filename: cwd, nothing to add
 
-  const uint32_t id = InternAssetAnchor(resolved_path.substr(0, slash));
+  const uint32_t id = InternAssetAnchor(AssetAnchorDirectory(resolved_path));
   if (id == 0) return;
   for (size_t i = 0; i < layer->prim_count(); ++i) {
     if (PrimSpec *ps = layer->prim_mutable(static_cast<uint32_t>(i))) {
@@ -1176,11 +1189,9 @@ std::shared_ptr<Layer> LoadLayerFromMemory(const std::string &key,
   if (size >= 4 && std::memcmp(data, "PK\x03\x04", 4) == 0) {
     // A package-path key ("pkg.usdz[entry]") selects a specific entry;
     // otherwise the first .usdc (then .usda) entry is the root layer.
-    std::string entry_name;
-    if (AssetResolver::IsPackagePath(key)) {
-      std::string package_file;
-      AssetResolver::ParsePackagePath(key, &package_file, &entry_name);
-    }
+    std::string entry_name, package_label = key;
+    if (AssetResolver::IsPackagePath(key))
+      AssetResolver::ParsePackagePath(key, &package_label, &entry_name);
     USDZReadOptions zopts;
     zopts.max_archive_size = options.max_memory;
     zopts.max_entry_size = options.max_memory;
@@ -1194,7 +1205,8 @@ std::shared_ptr<Layer> LoadLayerFromMemory(const std::string &key,
       }
       return nullptr;
     }
-    return LoadLayerFromUSDZEntry(reader, key, entry_name, options, warn, err);
+    return LoadLayerFromUSDZEntry(reader, package_label, entry_name, options,
+                                  warn, err);
   }
 
   if (LooksLikeMtlxXML(data, size)) {

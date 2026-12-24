@@ -85,12 +85,34 @@ bool AsciiParser::Impl::ParseVariantSetBodyInto(
 // The option's `( ... )` metadata block; out of line so its locals are not
 // part of ParseVariantOption's frame, which recurses per nesting level.
 LIGHTUSD_PARSER_NOINLINE bool AsciiParser::Impl::ParseVariantOptionMetadata(
-    PrimVariantData* out,
+    PrimVariantData* out, std::unique_ptr<Layer>& content_layer,
+    std::unique_ptr<LayerBuilder>& content_builder,
     std::vector<std::pair<std::string, std::string>>* pending_selections_out) {
   std::vector<std::pair<std::string, std::string>>& pending_selections =
       *pending_selections_out;
   lexer_->next();
+  // Authored text of the entries the inline option fields do not model. They
+  // are ordinary prim metadata of the option's content root.
+  std::string content_metadata;
+  ArcListOps arc_edits;
+  bool keep_arc_edits = false;
   while (!Check(TokenType::CloseParen) && !AtEnd()) {
+    if (Match(TokenType::Semicolon)) continue;
+    lexer_->peek();
+    const size_t entry_start = lexer_->token_start();
+    // Skip the entry's value and queue the whole entry for the content root.
+    auto queue_entry = [&]() {
+      if (!SkipValueLike()) return false;
+      lexer_->peek();
+      content_metadata.append(lexer_->input_data() + entry_start,
+                              lexer_->token_start() - entry_start);
+      content_metadata += '\n';
+      return true;
+    };
+    if (Check(TokenType::String)) {  // a bare string is the comment
+      if (!queue_entry()) return false;
+      continue;
+    }
     // Arc list-op qualifier. It changes how the parsed items are applied
     // below: `delete` must REMOVE matching arcs (treating it as an append
     // composed the deleted asset), `prepend` inserts at the front,
@@ -113,10 +135,26 @@ LIGHTUSD_PARSER_NOINLINE bool AsciiParser::Impl::ParseVariantOptionMetadata(
 
     std::string key;
     if (!lexer_->expect(TokenType::Identifier, key)) {
-      if (!AtEnd()) lexer_->next();
+      AddError("Expected metadata key in variant option");
+      return false;
+    }
+    if (!Match(TokenType::Equals)) {
+      AddError("Expected '=' after variant option metadata key");
+      return false;
+    }
+
+    static const std::unordered_set<std::string> kContentKeys = {
+        "apiSchemas",   "assetInfo",   "clips",       "clipSets",
+        "comment",      "customData",  "displayGroupOrder",
+        "displayName",  "inactiveIds", "instanceable",
+        "permission",   "relocates",   "sdrMetadata", "uiHints"};
+    if (kContentKeys.count(key)) {
+      if (!queue_entry()) {
+        AddError("Malformed value for variant option metadata " + key);
+        return false;
+      }
       continue;
     }
-    if (!Match(TokenType::Equals)) break;
 
     if (key == "active") {
       ParseResult result = ParseValue(*lexer_, TypeId::Bool);
@@ -138,35 +176,7 @@ LIGHTUSD_PARSER_NOINLINE bool AsciiParser::Impl::ParseVariantOptionMetadata(
       if (lexer_->expect(TokenType::String, v)) out->kind = v;
     } else if (key == "variants" || key == "variantSelection") {
       // Same grammar as prim-level `variants = { string set = "sel" }`.
-      if (Match(TokenType::OpenBrace)) {
-        while (!Check(TokenType::CloseBrace) && !AtEnd()) {
-          std::string set_name;
-          if (Check(TokenType::String)) {
-            lexer_->expect(TokenType::String, set_name);
-          } else if (Check(TokenType::Identifier)) {
-            std::string first;
-            lexer_->expect(TokenType::Identifier, first);
-            if (!Check(TokenType::Equals) &&
-                (Check(TokenType::Identifier) || Check(TokenType::String))) {
-              if (Check(TokenType::String)) {
-                lexer_->expect(TokenType::String, set_name);
-              } else {
-                lexer_->expect(TokenType::Identifier, set_name);
-              }
-            } else {
-              set_name = first;
-            }
-          } else {
-            break;
-          }
-          if (!Match(TokenType::Equals)) break;
-          std::string sel_name;
-          if (!lexer_->expect(TokenType::String, sel_name)) break;
-          pending_selections.emplace_back(set_name, sel_name);
-          Match(TokenType::Comma);
-        }
-        Match(TokenType::CloseBrace);
-      }
+      if (!ParseVariantSelections(&pending_selections)) return false;
     } else if (key == "variantSets") {
       // Same list-op model as prim-level `variantSets`
       // (PrimMetadata::variantSetNameEdits); a raw-text unknownMeta entry
@@ -218,6 +228,28 @@ LIGHTUSD_PARSER_NOINLINE bool AsciiParser::Impl::ParseVariantOptionMetadata(
           : key == "payload"    ? &out->payloads
           : key == "inherits"   ? &out->inherits
                                 : &out->specializes;
+      ArcListOp& edit = key == "references" ? arc_edits.references
+                        : key == "payload"  ? arc_edits.payloads
+                        : key == "inherits" ? arc_edits.inherits
+                                            : arc_edits.specializes;
+      auto record_edit = [&](const std::vector<std::string>& items) {
+        if (arc_op != ArcOp::Prepend) keep_arc_edits = true;
+        if (arc_op == ArcOp::Bare) {
+          edit = ArcListOp();
+          edit.authored = true;
+          return;
+        }
+        edit.authored = true;
+        edit.is_explicit = false;
+        std::vector<std::string>& sublist =
+            arc_op == ArcOp::Prepend  ? edit.prepended
+            : arc_op == ArcOp::Delete ? edit.deleted
+            : arc_op == ArcOp::Reorder ? edit.ordered
+            : add_spelling             ? edit.added
+                                       : edit.appended;
+        sublist.insert(sublist.end(), items.begin(), items.end());
+      };
+      if (arc_op == ArcOp::Bare) target->clear();  // an explicit list replaces
       auto apply_arc = [&](std::string ref) {
         switch (arc_op) {
           case ArcOp::Delete:
@@ -237,9 +269,11 @@ LIGHTUSD_PARSER_NOINLINE bool AsciiParser::Impl::ParseVariantOptionMetadata(
       };
       if (Check(TokenType::None)) {
         lexer_->next();
-        if (arc_op == ArcOp::Bare || arc_op == ArcOp::Delete) {
-          target->clear();  // explicit `= None` clears the list
+        if (arc_op != ArcOp::Bare) {
+          AddError("None is only valid for an explicit composition-arc list");
+          return false;
         }
+        record_edit({});
       } else if (Match(TokenType::OpenBracket)) {
         // For prepend, preserve authored order: collect then insert.
         std::vector<std::string> items;
@@ -249,7 +283,11 @@ LIGHTUSD_PARSER_NOINLINE bool AsciiParser::Impl::ParseVariantOptionMetadata(
           items.push_back(std::move(ref));
           Match(TokenType::Comma);
         }
-        Match(TokenType::CloseBracket);
+        if (!Match(TokenType::CloseBracket)) {
+          AddError("Malformed " + key + " list in variant option");
+          return false;
+        }
+        record_edit(items);
         if (arc_op == ArcOp::Prepend) {
           target->insert(target->begin(),
                          std::make_move_iterator(items.begin()),
@@ -269,7 +307,13 @@ LIGHTUSD_PARSER_NOINLINE bool AsciiParser::Impl::ParseVariantOptionMetadata(
         }
       } else {
         std::string ref;
-        if (ReadArcRef(&ref)) apply_arc(std::move(ref));
+        if (!ReadArcRef(&ref)) {
+          AddError("Expected an asset or prim path for " + key +
+                   " in variant option");
+          return false;
+        }
+        record_edit({ref});
+        apply_arc(std::move(ref));
       }
     } else {
       // Unknown (unmodeled) variant-option metadata: consume the value
@@ -282,7 +326,7 @@ LIGHTUSD_PARSER_NOINLINE bool AsciiParser::Impl::ParseVariantOptionMetadata(
       if (Check(TokenType::OpenParen)) SkipValueLike();
       if (skipped) {
         lexer_->peek();  // the following token's start bounds the value
-        size_t vend = lexer_->token_start();
+        size_t vend = lexer_->previous_token_end();
         const char* base = lexer_->input_data();
         while (vend > vstart &&
                (base[vend - 1] == ' ' || base[vend - 1] == '\t' ||
@@ -304,258 +348,153 @@ LIGHTUSD_PARSER_NOINLINE bool AsciiParser::Impl::ParseVariantOptionMetadata(
       }
     }
   }
-  Match(TokenType::CloseParen);
+  if (!Match(TokenType::CloseParen)) {
+    AddError("Unterminated variant option metadata");
+    return false;
+  }
+  if (keep_arc_edits)
+    out->arc_edits = std::make_shared<const ArcListOps>(std::move(arc_edits));
+  if (content_metadata.empty()) return true;
+  content_metadata = "(\n" + content_metadata + ")";
+  auto lexer = std::make_unique<Lexer>(content_metadata.data(),
+                                       content_metadata.size());
+  lexer_.swap(lexer);
+  const bool ok = ParseOnVariantContent(content_layer, content_builder,
+                                        [&]() { return ParseMetadataBlock(); });
+  lexer_.swap(lexer);
+  return ok;
+}
+
+template <typename Fn>
+bool AsciiParser::Impl::ParseOnVariantContent(
+    std::unique_ptr<Layer>& content_layer,
+    std::unique_ptr<LayerBuilder>& content_builder, Fn&& parse) {
+  if (!content_layer) {
+    content_layer = std::make_unique<Layer>();
+    content_builder = std::make_unique<LayerBuilder>(*content_layer);
+    content_builder->begin_prim("__self__", "", PrimSpecifier::Over);
+  }
+  layer_.swap(content_layer);
+  builder_.swap(content_builder);
+  const bool ok = parse();
+  builder_.swap(content_builder);
+  layer_.swap(content_layer);
+  return ok;
+}
+
+bool AsciiParser::Impl::ParseInlineVariantProperty(PrimVariantData* out) {
+  uint16_t flags = 0;
+  while (true) {
+    if (Match(TokenType::Custom)) {
+      flags |= PropSlot::kFlagCustom;
+    } else if (Match(TokenType::Uniform)) {
+      flags |= PropSlot::kFlagUniform | PropSlot::kFlagVariabilityAuthored;
+    } else {
+      break;
+    }
+  }
+  std::string name;
+  auto record_name = [&]() {
+    std::vector<std::string>& names = out->authoredPropertyNames;
+    if (std::find(names.begin(), names.end(), name) == names.end())
+      names.push_back(name);
+  };
+  if (Match(TokenType::Rel)) {
+    if (!ParseNamespacedName(&name, "relationship name")) return false;
+    record_name();
+    std::vector<Path> targets;
+    auto read_target = [&]() {
+      std::string target;
+      if (!Check(TokenType::PathRef) ||
+          !lexer_->expect(TokenType::PathRef, target)) return false;
+      targets.emplace_back(ResolveTarget("/__self__", target));
+      return true;
+    };
+    if (!Match(TokenType::Equals)) return false;
+    if (Match(TokenType::OpenBracket)) {
+      while (!Check(TokenType::CloseBracket)) {
+        if (!read_target()) return false;
+        if (!Match(TokenType::Comma)) break;
+      }
+      if (!Match(TokenType::CloseBracket)) return false;
+    } else if (!read_target()) {
+      return false;
+    }
+    if (Check(TokenType::OpenParen)) return false;
+    out->relationships[name] = std::move(targets);
+    if (flags) out->relationshipFlags[name] = flags;
+    return true;
+  }
+  std::string type_name;
+  if (!Check(TokenType::Identifier) ||
+      !lexer_->expect(TokenType::Identifier, type_name)) return false;
+  bool is_array = false;
+  if (Match(TokenType::OpenBracket)) {
+    if (!Match(TokenType::CloseBracket)) return false;
+    is_array = true;
+    flags |= PropSlot::kFlagArray;
+  }
+  if (!ParseNamespacedName(&name, "attribute name")) return false;
+  record_name();
+  bool unused = false;
+  const TypeId type_id = ParseTypeName(type_name, unused);
+  if (type_id == TypeId::Invalid || !Match(TokenType::Equals)) return false;
+  const Token& first = lexer_->peek();
+  if (is_array && first.type == TokenType::Identifier && first.value == "edit")
+    return false;
+  ParseResult result;
+  if (is_array) {
+    ParseArrayContext array_ctx;
+    array_ctx.source = source_;
+    array_ctx.enable_usda_lazy_arrays = options_.enable_usda_lazy_arrays;
+    array_ctx.max_usda_lazy_array_elements =
+        options_.max_usda_lazy_array_elements;
+    array_ctx.num_threads = options_.num_threads;
+    result = ParseArrayValue(*lexer_, type_id, array_ctx);
+  } else {
+    result = ParseValue(*lexer_, type_id);
+  }
+  if (!result.success || Check(TokenType::OpenParen)) return false;
+  out->properties.push_back({name, std::move(result.value), flags});
   return true;
 }
 
-// One property of a variant option body (`[custom|uniform|varying] <type>
-// <name> ...`, or a qualified relationship). Out of line: these locals would
-// otherwise sit in ParseVariantOption's frame at every nesting level.
+// One property of a variant option body. Plain statements go to the option's
+// inline fields; everything else (metadata, time samples, connections, splines,
+// declarations, and malformed input, for its error) is parsed like any other
+// property, on the content root. Out of line: these locals would otherwise sit
+// in ParseVariantOption's frame at every nesting level.
 LIGHTUSD_PARSER_NOINLINE AsciiParser::Impl::VariantOptionStep
 AsciiParser::Impl::ParseVariantOptionProperty(
     PrimVariantData* out, std::unique_ptr<Layer>& content_layer,
     std::unique_ptr<LayerBuilder>& content_builder) {
-    uint16_t vflags = 0;
-    while (true) {
-      TokenType tt = lexer_->peek_view().type;
-      if (tt == TokenType::Custom) {
-        vflags |= PropSlot::kFlagCustom;
-        lexer_->next();
-      } else if (tt == TokenType::Uniform) {
-        vflags |= PropSlot::kFlagUniform |
-                  PropSlot::kFlagVariabilityAuthored;
-        lexer_->next();
-      } else if (tt == TokenType::Varying) {
-        vflags |= PropSlot::kFlagVarying |
-                  PropSlot::kFlagVariabilityAuthored;
-        lexer_->next();
-      } else {
-        break;
-      }
-    }
-    // Qualified relationship: `custom rel x = </t>` / `uniform rel ...`.
-    if (Check(TokenType::Rel)) {
-      lexer_->next();
-      std::string rel_name;
-      if (!ParseNamespacedName(&rel_name, "relationship name")) {
-        AddError("Failed to parse relationship name in variant option");
-        return VariantOptionStep::kFail;
-      }
-      if (std::find(out->authoredPropertyNames.begin(),
-                  out->authoredPropertyNames.end(), rel_name) ==
-        out->authoredPropertyNames.end())
-        out->authoredPropertyNames.push_back(rel_name);
-      SkipPropertyMetadata();
-      if (Match(TokenType::Equals)) {
-        if (Check(TokenType::None)) {
-          lexer_->next();
-          out->relationships[rel_name];  // explicit target-less block
-        } else if (Check(TokenType::OpenBracket)) {
-          lexer_->next();
-          while (!Check(TokenType::CloseBracket) && !AtEnd()) {
-            std::string target;
-            if (lexer_->expect(TokenType::PathRef, target)) {
-              out->relationships[rel_name].push_back(Path(target));
-            }
-            Match(TokenType::Comma);
-          }
-          Match(TokenType::CloseBracket);
-        } else if (Check(TokenType::PathRef)) {
-          std::string target;
-          lexer_->expect(TokenType::PathRef, target);
-          out->relationships[rel_name].push_back(Path(target));
-        }
-      } else {
-        out->relationships[rel_name];  // declaration without targets
-      }
-      SkipPropertyMetadata();
-      out->relationshipFlags[rel_name] = vflags;
-      return VariantOptionStep::kNext;
-    }
-    std::string type_name;
-    if (!lexer_->expect(TokenType::Identifier, type_name)) {
-      AddError("Expected attribute type name in variant option body");
-      return VariantOptionStep::kFail;
-    }
-    bool is_array = false;
-    if (Check(TokenType::OpenBracket)) {
-      lexer_->next();
-      Match(TokenType::CloseBracket);
-      is_array = true;
-    }
-    if (is_array) vflags |= PropSlot::kFlagArray;
-    std::string prop_name;
-    if (!ParseNamespacedName(&prop_name, "attribute name")) return VariantOptionStep::kBreak;
-    if (std::find(out->authoredPropertyNames.begin(),
-                  out->authoredPropertyNames.end(), prop_name) ==
-        out->authoredPropertyNames.end())
-      out->authoredPropertyNames.push_back(prop_name);
-    SkipPropertyMetadata();
-    if (Check(TokenType::Dot)) {
-      lexer_->next();
-      const Token& suffix_tok = lexer_->peek();
-      if (suffix_tok.type == TokenType::TimeSamples) {
-        // `<type> <name>.timeSamples = {...}` inside a variant option.
-        // VariantProperty cannot carry samples; route them into the
-        // content sub-layer's "__self__" prim (the compositor grafts its
-        // opinions onto the host prim on selection).
-        lexer_->next();
-        if (Match(TokenType::Equals)) {
-          bool suffix_array = false;
-          TypeId tid = ParseTypeName(type_name, suffix_array);
-          const bool arr = is_array || suffix_array;
-          if (!content_layer) {
-            content_layer.reset(new Layer());
-            content_builder.reset(new LayerBuilder(*content_layer));
-            content_builder->begin_prim("__self__", "", PrimSpecifier::Over);
-          }
-          std::unique_ptr<Layer> host_layer = std::move(layer_);
-          std::unique_ptr<LayerBuilder> host_builder = std::move(builder_);
-          layer_ = std::move(content_layer);
-          builder_ = std::move(content_builder);
-          if (PrimSpec* self = builder_->current()) {
-            const PropNameId id = GetPropNameTable().intern(prop_name);
-            if (!self->property(id)) self->add_property_slot(
-                id, tid, vflags | PropSlot::kFlagTimeSampled);
-            self->set_property_type_name(prop_name,
-                type_name + (arr && type_name.find("[]") == std::string::npos ? "[]" : ""));
-          }
-          bool ok = ParseTimeSamples(prop_name, tid, arr);
-          content_layer = std::move(layer_);
-          content_builder = std::move(builder_);
-          layer_ = std::move(host_layer);
-          builder_ = std::move(host_builder);
-          if (!ok) return VariantOptionStep::kFail;
-        }
-        SkipPropertyMetadata();
-      } else if (suffix_tok.type == TokenType::Identifier &&
-                 suffix_tok.value == "connect") {
-        // `<type> <name>.connect = </target>` inside a variant option:
-        // record the connection on the content "__self__" prim (grafted
-        // onto the host on selection).
-        lexer_->next();
-        if (Match(TokenType::Equals)) {
-          if (!content_layer) {
-            content_layer.reset(new Layer());
-            content_builder.reset(new LayerBuilder(*content_layer));
-            content_builder->begin_prim("__self__", "", PrimSpecifier::Over);
-          }
-          PrimSpec* self = content_builder->current();
-          auto add_conn = [&](const std::string& t) {
-            if (self) {
-              self->add_connection(prop_name, Path(t));
-              PropNameId pid = GetPropNameTable().intern(prop_name);
-              if (!self->property(pid)) {
-                bool sa = false;
-                TypeId tid = ParseTypeName(type_name, sa);
-                uint16_t cflags = PropSlot::kFlagConnection | vflags;
-                if (is_array || sa) cflags |= PropSlot::kFlagArray;
-                self->add_property_slot(pid, tid, cflags);
-                self->set_property_type_name(
-                    prop_name, (is_array || sa) ? type_name + "[]"
-                                                : type_name);
-              }
-            }
-          };
-          if (Check(TokenType::None)) {
-            lexer_->next();
-          } else if (Match(TokenType::OpenBracket)) {
-            while (!Check(TokenType::CloseBracket) && !AtEnd()) {
-              std::string t;
-              if (lexer_->expect(TokenType::PathRef, t)) add_conn(t);
-              Match(TokenType::Comma);
-            }
-            Match(TokenType::CloseBracket);
-          } else {
-            std::string t;
-            if (lexer_->expect(TokenType::PathRef, t)) add_conn(t);
-          }
-        }
-        SkipPropertyMetadata();
-      } else {
-        // Other suffixed statements: skip.
-        if (!AtEnd()) lexer_->next();
-        if (Match(TokenType::Equals)) {
-          SkipValueLike();
-          while (Check(TokenType::PathRef)) lexer_->next();
-        }
-        SkipPropertyMetadata();
-      }
-    } else if (Match(TokenType::Equals)) {
-      // ParseTypeName's second parameter is an OUT param (detects a "[]"
-      // suffix embedded in the type NAME) — do not pass `is_array` itself
-      // or the `[]` tokens scanned above get clobbered to false and every
-      // array-valued variant property is silently dropped.
-      bool suffix_array = false;
-      TypeId tid = ParseTypeName(type_name, suffix_array);
-      if (suffix_array && !is_array) {
-        is_array = true;
-        vflags |= PropSlot::kFlagArray;
-      }
-      if (tid == TypeId::Invalid) {
-        if (!SkipValueLike()) return VariantOptionStep::kBreak;
-        out->properties.push_back({prop_name, Value(), vflags});
-      } else {
-        ParseResult result;
-        ParseArrayContext array_ctx;
-        array_ctx.source = source_;
-        array_ctx.enable_usda_lazy_arrays = options_.enable_usda_lazy_arrays;
-        array_ctx.max_usda_lazy_array_elements =
-            options_.max_usda_lazy_array_elements;
-        array_ctx.num_threads = options_.num_threads;
-        if (is_array) {
-          result = ParseArrayValue(*lexer_, tid, array_ctx);
-        } else {
-          result = ParseValue(*lexer_, tid);
-        }
-        if (result.success) {
-          if (Check(TokenType::OpenParen)) {
-            // Trailing property metadata (`( interpolation = "constant" )`):
-            // VariantProperty cannot carry PropMeta, so author value + meta
-            // on the content "__self__" prim instead — both graft onto the
-            // host prim on selection (CopyLocalOpinions merges PropMeta),
-            // and the writer emits __self__ properties back into the body.
-            if (!content_layer) {
-              content_layer.reset(new Layer());
-              content_builder.reset(new LayerBuilder(*content_layer));
-              content_builder->begin_prim("__self__", "",
-                                          PrimSpecifier::Over);
-            }
-            PrimSpec* self = content_builder->current();
-            if (self) {
-              self->add_property(prop_name, std::move(result.value), vflags);
-              const bool has_sfx =
-                  type_name.size() >= 2 &&
-                  type_name.compare(type_name.size() - 2, 2, "[]") == 0;
-              self->set_property_type_name(
-                  prop_name,
-                  (is_array && !has_sfx) ? type_name + "[]" : type_name);
-              std::unique_ptr<Layer> host_layer = std::move(layer_);
-              std::unique_ptr<LayerBuilder> host_builder = std::move(builder_);
-              layer_ = std::move(content_layer);
-              builder_ = std::move(content_builder);
-              ParsePropertyMetadata(prop_name);
-              content_layer = std::move(layer_);
-              content_builder = std::move(builder_);
-              layer_ = std::move(host_layer);
-              builder_ = std::move(host_builder);
-            } else {
-              out->properties.push_back(
-                  {prop_name, std::move(result.value), vflags});
-            }
-          } else {
-            out->properties.push_back(
-                {prop_name, std::move(result.value), vflags});
-          }
-        }
-      }
-      SkipPropertyMetadata();
-    }
-  return VariantOptionStep::kNext;
+  lexer_->peek();
+  const Lexer::SavedState start = lexer_->save_state();
+  const size_t error_count = errors_.size();
+  if (ParseInlineVariantProperty(out)) return VariantOptionStep::kNext;
+  errors_.erase(errors_.begin() + static_cast<std::ptrdiff_t>(error_count),
+                errors_.end());
+  lexer_->restore_state(start);
+  const bool ok = ParseOnVariantContent(content_layer, content_builder, [&]() {
+    return Check(TokenType::Rel) ? ParseRelationship() : ParseAttribute();
+  });
+  return ok ? VariantOptionStep::kNext : VariantOptionStep::kFail;
 }
 
 bool AsciiParser::Impl::ParseVariantOption(PrimVariantData* out, int depth) {
   if (!out) return false;
+
+  struct HostScope {
+    std::string& current;
+    std::string saved;
+    ~HostScope() { current = std::move(saved); }
+  } host_scope{content_host_path_, content_host_path_};
+  if (const PrimSpec* host = builder_->current()) {
+    std::string path = host->path().str();
+    if (!content_host_path_.empty() && path.compare(0, 9, "/__self__") == 0)
+      path = content_host_path_ + path.substr(9);
+    content_host_path_ = path + "/{}";
+  }
 
   if (!lexer_->expect(TokenType::String, out->name)) {
     AddError("Expected variant option name");
@@ -568,23 +507,17 @@ bool AsciiParser::Impl::ParseVariantOption(PrimVariantData* out, int depth) {
   // them to out->variantSets afterwards.
   std::vector<std::pair<std::string, std::string>> pending_selections;
 
+  std::unique_ptr<Layer> content_layer;
+  std::unique_ptr<LayerBuilder> content_builder;
   if (Check(TokenType::OpenParen)) {
-    if (!ParseVariantOptionMetadata(out, &pending_selections)) return false;
+    if (!ParseVariantOptionMetadata(out, content_layer, content_builder,
+                                    &pending_selections)) return false;
   }
 
   if (!Match(TokenType::OpenBrace)) {
     AddError("Expected '{' for variant option body");
     return false;
   }
-
-  std::unique_ptr<Layer> content_layer;
-  std::unique_ptr<LayerBuilder> content_builder;
-  auto ensure_content = [&]() {
-    if (content_layer) return;
-    content_layer = std::make_unique<Layer>();
-    content_builder = std::make_unique<LayerBuilder>(*content_layer);
-    content_builder->begin_prim("__self__", "", PrimSpecifier::Over);
-  };
 
   while (!Check(TokenType::CloseBrace) && !AtEnd()) {
     const Token& tok = lexer_->peek();
@@ -601,80 +534,59 @@ bool AsciiParser::Impl::ParseVariantOption(PrimVariantData* out, int depth) {
         default: break;
       }
       lexer_->next();
-      ensure_content();
-      // Resolve relative targets in the host's namespace, never in the
-      // synthetic layer's /__self__ namespace.
-      const PrimSpec* owner = builder_->current();
-      PrimSpec* self = content_builder->current();
-      if (owner) self->set_path(owner->path());
-      layer_.swap(content_layer);
-      builder_.swap(content_builder);
-      const bool ok = Check(TokenType::Rel) ? ParseRelationship(op, false)
-                                            : ParseAttribute(op, false);
-      builder_.swap(content_builder);
-      layer_.swap(content_layer);
-      self->set_path(Path("/__self__"));
+      const bool ok = ParseOnVariantContent(
+          content_layer, content_builder, [&]() {
+            if (Check(TokenType::Rel)) return ParseRelationship(op, false);
+            if (op != PrimSpec::RelationshipListOp::Reorder)
+              return ParseAttribute(op, false);
+            std::string what;
+            if (!lexer_->expect(TokenType::Identifier, what)) return false;
+            PrimMetadata& meta = builder_->current()->meta();
+            if (what == "nameChildren" || what == "primChildren") {
+              if (!ParseOrderList(&meta.editPrimOrder())) return false;
+              meta.setPrimOrderAuthored();
+              return true;
+            }
+            if (what == "properties" || what == "propertyChildren") {
+              if (!ParseOrderList(&meta.editPropertyOrder())) return false;
+              meta.setPropertyOrderAuthored();
+              return true;
+            }
+            return ParseAttribute(op, false, what);
+          });
       if (!ok) return false;
     } else if (tok.type == TokenType::Def || tok.type == TokenType::Over ||
         tok.type == TokenType::Class) {
-      ensure_content();
-      std::unique_ptr<Layer> host_layer = std::move(layer_);
-      std::unique_ptr<LayerBuilder> host_builder = std::move(builder_);
-      layer_ = std::move(content_layer);
-      builder_ = std::move(content_builder);
-      bool ok = ParsePrim();
-      content_layer = std::move(layer_);
-      content_builder = std::move(builder_);
-      layer_ = std::move(host_layer);
-      builder_ = std::move(host_builder);
-      if (!ok) return false;
-    } else if (tok.type == TokenType::Rel) {
-      lexer_->next();
-      std::string rel_name;
-      if (!ParseNamespacedName(&rel_name, "relationship name")) break;
-      if (std::find(out->authoredPropertyNames.begin(),
-                    out->authoredPropertyNames.end(), rel_name) ==
-          out->authoredPropertyNames.end())
-        out->authoredPropertyNames.push_back(rel_name);
-      SkipPropertyMetadata();
-      if (Match(TokenType::Equals)) {
-        if (Check(TokenType::None)) {
-          lexer_->next();
-          out->relationships[rel_name];  // explicit target-less block
-        } else if (Check(TokenType::OpenBracket)) {
-          lexer_->next();
-          while (!Check(TokenType::CloseBracket) && !AtEnd()) {
-            std::string target;
-            if (lexer_->expect(TokenType::PathRef, target)) {
-              out->relationships[rel_name].push_back(Path(target));
-            }
-            Match(TokenType::Comma);
-          }
-          Match(TokenType::CloseBracket);
-        } else if (Check(TokenType::PathRef)) {
-          std::string target;
-          lexer_->expect(TokenType::PathRef, target);
-          out->relationships[rel_name].push_back(Path(target));
-        }
-      } else {
-        out->relationships[rel_name];  // declaration without targets
+      // Children keep /__self__-relative paths: the host's final path is known
+      // only once the option is selected.
+      if (!content_layer) {
+        content_layer = std::make_unique<Layer>();
+        content_builder = std::make_unique<LayerBuilder>(*content_layer);
+        content_builder->begin_prim("__self__", "", PrimSpecifier::Over);
       }
-      SkipPropertyMetadata();
+      layer_.swap(content_layer);
+      builder_.swap(content_builder);
+      const bool ok = ParsePrim();
+      builder_.swap(content_builder);
+      layer_.swap(content_layer);
+      if (!ok) return false;
     } else if (tok.type == TokenType::Identifier && tok.value == "variantSet") {
       lexer_->next();
       std::string nested_vs_name;
-      if (!lexer_->expect(TokenType::String, nested_vs_name)) break;
-      if (!Match(TokenType::Equals)) break;
+      if (!lexer_->expect(TokenType::String, nested_vs_name) ||
+          !Match(TokenType::Equals)) {
+        AddError("Expected 'variantSet \"name\" = {' in variant option");
+        return false;
+      }
       if (!ParseVariantSetBodyInto(nested_vs_name, out->variantSets, depth + 1)) {
         return false;
       }
     } else if (tok.type == TokenType::Custom || tok.type == TokenType::Uniform ||
-               tok.type == TokenType::Varying ||
+               tok.type == TokenType::Varying || tok.type == TokenType::Rel ||
                tok.type == TokenType::Identifier) {
       const VariantOptionStep step =
           ParseVariantOptionProperty(out, content_layer, content_builder);
       if (step == VariantOptionStep::kFail) return false;
-      if (step == VariantOptionStep::kBreak) break;
     } else {
       lexer_->next();
     }

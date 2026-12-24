@@ -803,7 +803,7 @@ CompositionArc Compositor::ParseReference(const std::string& ref_str) {
 
   // Check for asset path
   if (!str.empty() && str[0] == '@') {
-    size_t end = str.find('@', 1);
+    const size_t end = ArcAssetEnd(str);
     if (end != std::string::npos) {
       arc.asset_path = str.substr(1, end - 1);
       str = str.substr(end + 1);

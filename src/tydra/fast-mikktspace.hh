@@ -193,6 +193,18 @@ struct VertexKeyHash {
   }
 };
 
+// Vertex equality for the weld tables. Compares bits, like the hash above: a
+// float compare never matches NaN, so equal NaN vertices would share one hash
+// and walk past each other in every probe (quadratic time).
+static inline bool SameVertexBits(const value::float3 *positions,
+                                  const value::float3 *normals,
+                                  const value::float2 *texcoords, size_t a,
+                                  size_t b) {
+  return std::memcmp(&positions[a], &positions[b], sizeof(float) * 3) == 0 &&
+         std::memcmp(&normals[a], &normals[b], sizeof(float) * 3) == 0 &&
+         std::memcmp(&texcoords[a], &texcoords[b], sizeof(float) * 2) == 0;
+}
+
 // ---------------------------------------------------------------------------
 // Edge hash for O(1) neighbor lookup
 // ---------------------------------------------------------------------------
@@ -400,14 +412,8 @@ inline bool ComputeTangentsFastMikkTSpace(
         if (table[idx].hash == h) {
           // Check actual equality
           int ofvi = table[idx].fvi;
-          if (positions[fvi][0] == positions[ofvi][0] &&
-              positions[fvi][1] == positions[ofvi][1] &&
-              positions[fvi][2] == positions[ofvi][2] &&
-              normals[fvi][0] == normals[ofvi][0] &&
-              normals[fvi][1] == normals[ofvi][1] &&
-              normals[fvi][2] == normals[ofvi][2] &&
-              texcoords[fvi][0] == texcoords[ofvi][0] &&
-              texcoords[fvi][1] == texcoords[ofvi][1]) {
+          if (SameVertexBits(positions, normals, texcoords, size_t(fvi),
+                             size_t(ofvi))) {
             triList[i] = table[idx].weldId;
             break;
           }
@@ -1025,14 +1031,7 @@ inline bool ComputeTangentsHybrid(
         }
         if (table[idx].hash == h) {
           int o = table[idx].fvi;
-          if (positions[i][0] == positions[o][0] &&
-              positions[i][1] == positions[o][1] &&
-              positions[i][2] == positions[o][2] &&
-              normals[i][0] == normals[o][0] &&
-              normals[i][1] == normals[o][1] &&
-              normals[i][2] == normals[o][2] &&
-              texcoords[i][0] == texcoords[o][0] &&
-              texcoords[i][1] == texcoords[o][1] &&
+          if (SameVertexBits(positions, normals, texcoords, i, size_t(o)) &&
               orientSign[i] == orientSign[o]) {
             weldGroup[i] = table[idx].groupId;
             break;

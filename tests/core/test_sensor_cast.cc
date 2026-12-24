@@ -32,6 +32,12 @@ def Xform "World"
         double3 xformOp:translate = (5, 0, 0)
         uniform token[] xformOpOrder = ["xformOp:translate"]
     }
+    def Mesh "malformed"
+    {
+        int[] faceVertexCounts = [-3, 3]
+        int[] faceVertexIndices = [0, -1, 9]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+    }
     def Sphere "ball"
     {
         double radius = 1
@@ -66,6 +72,26 @@ def Xform "World"
         point3f[] points = [(-5, -5, 3), (5, -5, 3), (5, 5, 3), (-5, 5, 3)]
         int[] faceVertexCounts = [4]
         int[] faceVertexIndices = [0, 1, 2, 3]
+    }
+    def Xform "hidden_parent"
+    {
+        token visibility = "invisible"
+        def Mesh "below"
+        {
+            point3f[] points = [(-5, -5, 4), (5, -5, 4), (5, 5, 4), (-5, 5, 4)]
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+        }
+    }
+    def Xform "guide_parent"
+    {
+        uniform token purpose = "guide"
+        def Mesh "below"
+        {
+            point3f[] points = [(-5, -5, 5), (5, -5, 5), (5, 5, 5), (-5, 5, 5)]
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+        }
     }
     def Xform "sensor"
     {

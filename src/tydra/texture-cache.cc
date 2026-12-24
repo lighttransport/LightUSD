@@ -93,10 +93,8 @@ bool LoadSourceImage(const TextureDecodeOptions& opt, const std::string& asset,
     return true;
   }
   if (opt.usdz && usdz_candidates) {
-    // Candidates are in entry order, so the first match is the same entry the
-    // full scan used to pick.
-    for (size_t i : *usdz_candidates) {
-      if (!UsdzEntryMatches(opt.usdz->EntryName(i), asset)) continue;
+    size_t i = 0;
+    if (FindBestUsdzEntry(*opt.usdz, *usdz_candidates, asset, &i)) {
       if (!SourceImageWithinLimit(opt, opt.usdz->EntryData(i),
                                   opt.usdz->EntrySize(i),
                                   opt.usdz->EntryName(i))) {
@@ -161,8 +159,8 @@ bool ReadSourceBytes(const TextureDecodeOptions& opt, const std::string& asset,
   if (::lightusd::AssetResolver::IsPackagePath(asset))
     return ReadExplicitPackageBytes(opt, asset, out);
   if (opt.usdz && usdz_candidates) {
-    for (size_t i : *usdz_candidates) {
-      if (!UsdzEntryMatches(opt.usdz->EntryName(i), asset)) continue;
+    size_t i = 0;
+    if (FindBestUsdzEntry(*opt.usdz, *usdz_candidates, asset, &i)) {
       const uint8_t* p = opt.usdz->EntryData(i);
       const size_t n = opt.usdz->EntrySize(i);
       if (!p || !n ||

@@ -371,17 +371,18 @@ FN V illumination(DATA_ARG V p,V normal,V ray,float cell,uint medium,uint seed,u
         }
       }
       // Photometric shaping: resampled 32x16 candela table in the light's
-      // local frame, bilinear in vertical angle and azimuth (wrapped).
+      // local frame, bilinear in vertical angle and azimuth (wrapped). It is
+      // indexed by emission direction (light to point) at bin centers.
       uint ies=inData[l+32u];
       if(ies!=0u){
         V lx=rv(DATA_PASS ies),ly=rv(DATA_PASS ies+3u),lz=rv(DATA_PASS ies+6u);
-        V shaped=v(dotv(dir,lx),dotv(dir,ly),dotv(dir,lz));
+        V shaped=v(-dotv(dir,lx),-dotv(dir,ly),-dotv(dir,lz));
         float theta=acos(max(-1.0f,min(1.0f,-shaped.z)));
         float phi=atan2(shaped.y,shaped.x);if(phi<0.0f)phi+=6.283185307179586f;
-        float fv=theta*.3183098861837907f*31.0f;
+        float fv=max(0.0f,min(31.0f,theta*10.185916357881302f-.5f));
         int v0=int(floor(fv)),v1=min(v0+1,31);float tv=fv-float(v0);
-        float fh=phi*2.5464790894703255f;
-        int h0=int(floor(fh));if(h0>15)h0=0;int h1=(h0+1)&15;
+        float fh=phi*2.5464790894703255f-.5f;
+        int h0=(int(floor(fh))+16)&15;int h1=(h0+1)&15;
         float th=fh-floor(fh);
         uint row0=ies+9u+uint(v0)*16u,row1=ies+9u+uint(v1)*16u;
         float a0=rf(DATA_PASS row0+uint(h0)),a1=rf(DATA_PASS row0+uint(h1));

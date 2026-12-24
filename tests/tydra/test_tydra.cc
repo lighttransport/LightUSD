@@ -28,6 +28,7 @@
 #include <limits>
 #include <unordered_set>
 #include <atomic>
+#include <chrono>
 #include <thread>
 
 #include "tydra/chunked-array.hh"
@@ -43,8 +44,14 @@
 #include "tinyvdb_io.h"
 #include "tydra/usdz-entry-match.hh"
 #include "tydra/render-session.hh"
+#include "../../../src/stage/change-set-internal.hh"
 #include "tydra/resource-budget.hh"
 #include "tydra/texture-cache.hh"
+#include "tydra/texture-util.hh"
+#include "image-loader.hh"
+#include "image-writer.hh"
+#include "reader/usdz-reader.hh"
+#include "writer/usdz-writer.hh"
 #include "../../../src/tydra/urdf-to-usd.hh"
 #include "../../../src/pcp/cache.hh"
 #include "load-usd.hh"
@@ -210,14 +217,14 @@ def Scope "M" {
   };
   for (const Case& test : cases) {
     MtlxConstantValue value;
-    std::set<std::string> visiting;
+    MtlxEvalState visiting;
     const UsdPrim node = stage.GetPrimAtPath(test.path);
     if (!EvalMtlxConstantNode(stage, node, 0.0, "", &value, &visiting, 0)) {
       std::cerr << "MaterialX constant evaluation failed for " << test.path
                 << "\n";
       for (const char* input : {"in", "amount"}) {
         MtlxConstantValue debug;
-        std::set<std::string> input_visiting;
+        MtlxEvalState input_visiting;
         const bool ok = EvalMtlxInput(stage, node, input, 0.0, "", &debug,
                                       &input_visiting, 0);
         std::cerr << input << ": " << ok << " components=" << debug.components
@@ -232,13 +239,13 @@ def Scope "M" {
     }
   }
   MtlxConstantValue unresolved_value;
-  std::set<std::string> unresolved_visiting;
+  MtlxEvalState unresolved_visiting;
   assert(!EvalMtlxConstantNode(stage, stage.GetPrimAtPath("/M/RangeUnresolved"),
                                0.0, "", &unresolved_value, &unresolved_visiting, 0));
-  unresolved_visiting.clear();
+  unresolved_visiting = MtlxEvalState();
   assert(!EvalMtlxConstantNode(stage, stage.GetPrimAtPath("/M/PlaceUnresolved"),
                                0.0, "", &unresolved_value, &unresolved_visiting, 0));
-  unresolved_visiting.clear();
+  unresolved_visiting = MtlxEvalState();
   assert(!EvalMtlxConstantNode(stage, stage.GetPrimAtPath("/M/ColorCorrectUnresolved"),
                                0.0, "", &unresolved_value, &unresolved_visiting, 0));
 }
@@ -433,7 +440,7 @@ void TestMtlxBooleanConditionals() {
       {"gt", 1}, {"gt_eq", 0}, {"ge", 1}, {"ge_low", 0},
       {"eq", 1}, {"eq_no", 0}, {"eq_bool", 0}, {"eq_near", 0}};
   for (const auto& c : cases) {
-    MtlxConstantValue actual; std::set<std::string> visiting;
+    MtlxConstantValue actual; MtlxEvalState visiting;
     assert(EvalMtlxConstantNode(stage, stage.GetPrimAtPath(std::string("/M/") + c.first),
                                 0.0, "", &actual, &visiting, 0));
     assert(actual.components == 1 && actual.value[0] == c.second);
@@ -466,7 +473,7 @@ void TestMtlxLineClassification() {
   assert(LoadUSDFromMemory(reinterpret_cast<const uint8_t*>(usda.data()),
                            usda.size(), &stage, &warning, &error));
   for (const auto& c : {std::pair<const char*, float>{"line", 1}, {"negative", 0}}) {
-    MtlxConstantValue actual; std::set<std::string> visiting;
+    MtlxConstantValue actual; MtlxEvalState visiting;
     assert(EvalMtlxConstantNode(stage, stage.GetPrimAtPath(std::string("/M/") + c.first),
                                 0.0, "", &actual, &visiting, 0));
     assert(actual.components == 1 && actual.value[0] == c.second);
@@ -537,7 +544,7 @@ void TestMtlxConstantEvaluatorLeanVectors() {
   for (const LeanMtlxEvalApproxVector* vector : selected) {
     const std::string path = "/M/V" + std::to_string(vector->id);
     MtlxConstantValue actual;
-    std::set<std::string> visiting;
+    MtlxEvalState visiting;
     if (!EvalMtlxConstantNode(stage, stage.GetPrimAtPath(path), 0.0, "",
                               &actual, &visiting, 0)) {
       std::cerr << "LightUSD constant evaluator rejected Lean vector "
@@ -10359,6 +10366,869 @@ static void TestAuthoredPlaneTextureDomain() {
   }
 }
 
+// ---- Material and texture conversion regressions ----
+
+static ConvertResult ConvertMaterialStage(
+    const std::string& usda, const ConverterConfig* custom = nullptr) {
+  LoadResult loaded = LoadUSDAFromString(usda);
+  if (!loaded.success) std::cerr << loaded.error_summary << "\n";
+  assert(loaded.success);
+  ConverterConfig config;
+  config.material.load_textures = false;
+  if (custom) config = *custom;
+  RenderSceneConverter converter(config);
+  ConvertResult result = converter.Convert(loaded.stage);
+  assert(result.success);
+  return result;
+}
+
+static const RenderMaterial& MaterialAt(const ConvertResult& result,
+                                        const std::string& path) {
+  const auto it = result.scene.material_by_path.find(path);
+  assert(it != result.scene.material_by_path.end());
+  return result.scene.materials[static_cast<size_t>(it->second)];
+}
+
+static bool Near3(const ShaderParam& p, float x, float y, float z,
+                  float tolerance = 1.0e-4f) {
+  return std::fabs(p.value.x - x) < tolerance &&
+         std::fabs(p.value.y - y) < tolerance &&
+         std::fabs(p.value.z - z) < tolerance;
+}
+
+static bool Near1(const ShaderParam& p, float x) {
+  return std::fabs(p.value.x - x) < 1.0e-4f;
+}
+
+// An OpenPBR material `name` whose surface shader and utility nodes are `body`.
+static std::string OpenPBRMaterial(const std::string& name,
+                                   const std::string& inputs,
+                                   const std::string& nodes,
+                                   const std::string& interface_inputs = "") {
+  return "def Material \"" + name + "\" {\n" + interface_inputs +
+         "\n token outputs:mtlx:surface.connect = </" + name +
+         "/S.outputs:out>\n def Shader \"S\" {\n"
+         "  uniform token info:id = \"ND_open_pbr_surface_surfaceshader\"\n" +
+         inputs + "\n  token outputs:out\n }\n" + nodes + "\n}\n";
+}
+
+static void TestMtlxHueOutOfRange() {
+  // hue is a file value: nothing may index the HSV sector table with it.
+  std::string usda = "#usda 1.0\n";
+  const char* hues[] = {"-1", "-0.75", "7.25", "inf", "-inf", "nan", "1e30"};
+  for (size_t i = 0; i < 7; ++i) {
+    const std::string n = std::to_string(i);
+    usda += OpenPBRMaterial(
+        "Adjust" + n, "color3f inputs:base_color.connect = </Adjust" + n +
+                          "/N.outputs:out>",
+        std::string("def Shader \"N\" {\n uniform token info:id = "
+                    "\"ND_hsv_adjust_color3\"\n color3f inputs:in = (1,0.2,0)\n"
+                    " float inputs:hue = ") + hues[i] +
+            "\n float inputs:saturation = 1\n float inputs:value = 1\n"
+            " float inputs:fac = 1\n color3f outputs:out\n}");
+    usda += OpenPBRMaterial(
+        "ToRgb" + n, "color3f inputs:base_color.connect = </ToRgb" + n +
+                         "/N.outputs:out>",
+        std::string("def Shader \"N\" {\n uniform token info:id = "
+                    "\"ND_hsvtorgb_color3\"\n color3f inputs:in = (") +
+            hues[i] + ",1,1)\n color3f outputs:out\n}");
+  }
+  const ConvertResult result = ConvertMaterialStage(usda);
+  for (size_t i = 0; i < 7; ++i) {
+    for (const char* kind : {"/Adjust", "/ToRgb"}) {
+      const auto& p =
+          MaterialAt(result, kind + std::to_string(i)).openpbr->base_color;
+      for (float v : {p.value.x, p.value.y, p.value.z})
+        assert(v >= 0.0f && v <= 1.0f);
+      // A valid HSV conversion with value 1 always has a channel at 1.
+      assert(std::max({p.value.x, p.value.y, p.value.z}) > 0.99f);
+    }
+  }
+  // hue 7.25 is 0.25: chartreuse.
+  assert(Near3(MaterialAt(result, "/ToRgb2").openpbr->base_color, 0.5f, 1, 0));
+}
+
+static void TestMtlxSharedNodeChain() {
+  // Every node reads the previous one through five inputs. Evaluation must be
+  // linear in the node count, not 5^depth.
+  std::string nodes =
+      "def Shader \"N0\" {\n uniform token info:id = \"ND_constant_float\"\n"
+      " float inputs:value = 0.25\n float outputs:out\n}\n";
+  for (int i = 1; i <= 20; ++i) {
+    nodes += "def Shader \"N" + std::to_string(i) +
+             "\" {\n uniform token info:id = \"ND_remap_float\"\n";
+    for (const char* input : {"in", "inlow", "inhigh", "outlow", "outhigh"})
+      nodes += std::string(" float inputs:") + input + ".connect = </Chain/N" +
+               std::to_string(i - 1) + ".outputs:out>\n";
+    nodes += " float outputs:out\n}\n";
+  }
+  const ConvertResult result = ConvertMaterialStage(
+      "#usda 1.0\n" +
+      OpenPBRMaterial("Chain",
+                      "float inputs:specular_roughness.connect = "
+                      "</Chain/N20.outputs:out>",
+                      nodes));
+  assert(MaterialAt(result, "/Chain").openpbr);
+}
+
+static void TestMtlxConstantFoldingInputs() {
+  const ConvertResult result = ConvertMaterialStage(
+      "#usda 1.0\n" +
+      // A scalar converted to a color fills every channel.
+      OpenPBRMaterial("Convert",
+                      "color3f inputs:base_color.connect = "
+                      "</Convert/N.outputs:out>",
+                      R"(def Shader "N" {
+        uniform token info:id = "ND_convert_float_color3"
+        float inputs:in = 0.5
+        color3f outputs:out
+      })") +
+      // Interface inputs are operands like any other.
+      OpenPBRMaterial("Interface",
+                      "color3f inputs:base_color.connect = "
+                      "</Interface/N.outputs:out>",
+                      R"(def Shader "N" {
+        uniform token info:id = "ND_multiply_color3"
+        color3f inputs:in1.connect = </Interface.inputs:color>
+        color3f inputs:in2 = (0.5, 0.5, 0.5)
+        color3f outputs:out
+      })", "color3f inputs:color = (0.8, 0.4, 0.2)") +
+      // Unauthored inputs take their nodedef defaults (inlow 0, inhigh 1).
+      OpenPBRMaterial("Defaults",
+                      "float inputs:specular_roughness.connect = "
+                      "</Defaults/N.outputs:out>\n"
+                      "float inputs:coat_weight.connect = "
+                      "</Defaults/M.outputs:out>",
+                      R"(def Shader "N" {
+        uniform token info:id = "ND_remap_float"
+        float inputs:in = 0.5
+        float inputs:outlow = 0.6
+        float inputs:outhigh = 0.8
+        float outputs:out
+      }
+      def Shader "M" {
+        uniform token info:id = "ND_multiply_float"
+        float inputs:in1 = 0.35
+        float outputs:out
+      })"));
+  assert(Near3(MaterialAt(result, "/Convert").openpbr->base_color, 0.5f, 0.5f,
+               0.5f));
+  assert(Near3(MaterialAt(result, "/Interface").openpbr->base_color, 0.4f, 0.2f,
+               0.1f));
+  assert(Near1(MaterialAt(result, "/Defaults").openpbr->specular_roughness,
+               0.7f));
+  assert(Near1(MaterialAt(result, "/Defaults").openpbr->coat_weight, 0.35f));
+}
+
+static void TestNodeGraphInterfaceEndpoint() {
+  // A constant interface input is not a stand-in for its connected siblings.
+  const ConvertResult result = ConvertMaterialStage(R"(#usda 1.0
+def Material "M" {
+  color3f inputs:tint = (0.9, 0.1, 0.1)
+  token outputs:surface.connect = </M/G.outputs:surface>
+  def NodeGraph "G" {
+    color3f inputs:acolor.connect = </M.inputs:tint>
+    float inputs:rough = 0.3
+    token outputs:surface.connect = </M/G/S.outputs:surface>
+    def Shader "S" {
+      uniform token info:id = "UsdPreviewSurface"
+      color3f inputs:diffuseColor.connect = </M/G.inputs:acolor>
+      float inputs:roughness.connect = </M/G.inputs:rough>
+      token outputs:surface
+    }
+  }
+})");
+  const RenderMaterial& material = MaterialAt(result, "/M");
+  assert(material.preview_surface);
+  assert(Near1(material.preview_surface->roughness, 0.3f));
+  assert(Near3(material.preview_surface->diffuse_color, 0.9f, 0.1f, 0.1f));
+}
+
+static void TestStandardSurfaceDefaultsAndInputs() {
+  const ConvertResult result = ConvertMaterialStage(R"(#usda 1.0
+def Material "Plain" {
+  token outputs:mtlx:surface.connect = </Plain/S.outputs:out>
+  def Shader "S" {
+    uniform token info:id = "ND_standard_surface_surfaceshader"
+    color3f inputs:base_color = (0.1, 0.2, 0.3)
+    token outputs:out
+  }
+}
+def Material "Full" {
+  token outputs:mtlx:surface.connect = </Full/S.outputs:out>
+  def Shader "S" {
+    uniform token info:id = "ND_standard_surface_surfaceshader"
+    float inputs:transmission = 1
+    bool inputs:thin_walled = true
+    float inputs:coat_affect_color = 0.9
+    float inputs:coat_affect_roughness = 0.8
+    float inputs:coat_anisotropy = 0.7
+    float inputs:coat_rotation = 0.6
+    float inputs:subsurface_anisotropy = 0.5
+    color3f inputs:transmission_scatter = (0.1, 0.2, 0.3)
+    float inputs:transmission_scatter_anisotropy = 0.4
+    vector3f inputs:normal.connect = </Full/N.outputs:out>
+    token outputs:out
+  }
+  def Shader "N" {
+    uniform token info:id = "ND_normalmap_float"
+    vector3f inputs:in.connect = </Full/I.outputs:out>
+    float inputs:scale = 0.25
+    vector3f outputs:out
+  }
+  def Shader "I" {
+    uniform token info:id = "ND_image_vector3"
+    asset inputs:file = @n.png@
+    vector3f outputs:out
+  }
+})");
+  const OpenPBRSurfaceShader& plain = *MaterialAt(result, "/Plain").openpbr;
+  assert(Near1(plain.specular_roughness, 0.2f));
+  assert(Near1(plain.coat_roughness, 0.1f));
+  assert(Near3(plain.subsurface_color, 1, 1, 1));
+  assert(plain.thin_walled.value.x == 0.0f);
+  const OpenPBRSurfaceShader& full = *MaterialAt(result, "/Full").openpbr;
+  assert(full.thin_walled.value.x == 1.0f);
+  assert(Near1(full.coat_affect_color, 0.9f));
+  assert(Near1(full.coat_affect_roughness, 0.8f));
+  assert(Near1(full.coat_anisotropy, 0.7f));
+  assert(Near1(full.coat_rotation, 0.6f));
+  assert(Near1(full.subsurface_anisotropy, 0.5f));
+  assert(Near3(full.transmission_scatter, 0.1f, 0.2f, 0.3f));
+  assert(Near1(full.transmission_scatter_anisotropy, 0.4f));
+  assert(full.normal.is_texture());
+  assert(std::fabs(full.normal_map_scale - 0.25f) < 1.0e-6f);
+}
+
+static void TestRealtimePbrPacksOpenPBRExtras() {
+  RenderMaterial material;
+  material.shader_type = RenderMaterial::ShaderType::OpenPBR;
+  material.openpbr = std::make_unique<OpenPBRSurfaceShader>();
+  OpenPBRSurfaceShader& s = *material.openpbr;
+  s.specular_anisotropy.value.x = 0.11f;
+  s.specular_roughness_anisotropy.value.x = 0.8f;
+  s.specular_rotation.value.x = 0.13f;
+  s.transmission_scatter.value = {0.1f, 0.2f, 0.3f, 1.0f};
+  s.transmission_scatter_anisotropy.value.x = 0.14f;
+  s.transmission_dispersion.value.x = 0.15f;
+  s.transmission_dispersion_scale.value.x = 0.16f;
+  s.coat_anisotropy.value.x = 0.17f;
+  s.coat_roughness_anisotropy.value.x = 0.18f;
+  s.coat_rotation.value.x = 0.19f;
+  s.coat_affect_color.value.x = 0.21f;
+  s.coat_affect_roughness.value.x = 0.22f;
+  RealtimePbrMaterial p;
+  assert(BuildRealtimePbrMaterial(material, &p));
+  assert(p.specularAnisotropy == 0.11f);
+  assert(p.specularRoughnessAnisotropy == 0.8f);
+  assert(p.specularRotation == 0.13f);
+  assert(p.transmissionScatter[0] == 0.1f && p.transmissionScatter[1] == 0.2f &&
+         p.transmissionScatter[2] == 0.3f);
+  assert(p.transmissionScatterAnisotropy == 0.14f);
+  assert(p.transmissionDispersion == 0.15f);
+  assert(p.transmissionDispersionScale == 0.16f);
+  assert(p.coatAnisotropy == 0.17f && p.coatRoughnessAnisotropy == 0.18f);
+  assert(p.coatRotation == 0.19f);
+  assert(p.coatAffectColor == 0.21f && p.coatAffectRoughness == 0.22f);
+}
+
+static void TestMtlxDocumentScalarsAndPreviewInputs() {
+  MtlxConverter converter;
+  RenderMaterial scalars;
+  assert(converter.ConvertToRenderMaterial(R"(<materialx version="1.38">
+    <constant name="c" type="float"><input name="value" type="float" value="0.9"/></constant>
+    <standard_surface name="s" type="surfaceshader">
+      <input name="specular_roughness" type="float" nodename="c"/>
+      <input name="metalness" type="float" nodename="c"/>
+    </standard_surface>
+    <surfacematerial name="M"><input name="surfaceshader" type="surfaceshader" nodename="s"/></surfacematerial>
+  </materialx>)", "M", &scalars));
+  assert(Near1(scalars.preview_surface->roughness, 0.9f));
+  assert(Near1(scalars.preview_surface->metallic, 0.9f));
+  assert(scalars.alpha_mode == RenderMaterial::AlphaMode::Opaque);
+
+  auto preview = [&](const char* inputs) {
+    RenderMaterial out;
+    assert(converter.ConvertToRenderMaterial(
+        std::string(R"(<materialx version="1.38">
+      <UsdPreviewSurface name="s" type="surfaceshader">)") + inputs +
+            R"(</UsdPreviewSurface>
+      <surfacematerial name="M"><input name="surfaceshader" type="surfaceshader" nodename="s"/></surfacematerial>
+    </materialx>)", "M", &out));
+    assert(out.preview_surface);
+    return out;
+  };
+  const RenderMaterial blend = preview(R"(
+      <input name="emissiveColor" type="color3" value="5, 5, 5"/>
+      <input name="useSpecularWorkflow" type="integer" value="1"/>
+      <input name="specularColor" type="color3" value="0.2, 0.3, 0.4"/>
+      <input name="clearcoat" type="float" value="1"/>
+      <input name="clearcoatRoughness" type="float" value="0.3"/>
+      <input name="displacement" type="float" value="0.6"/>
+      <input name="occlusion" type="float" value="0.7"/>
+      <input name="opacity" type="float" value="0.5"/>)");
+  const PreviewSurfaceShader& s = *blend.preview_surface;
+  assert(Near3(s.emissive_color, 5, 5, 5));
+  assert(s.use_specular_workflow);
+  assert(Near3(s.specular_color, 0.2f, 0.3f, 0.4f));
+  assert(Near1(s.clearcoat, 1) && Near1(s.clearcoat_roughness, 0.3f));
+  assert(Near1(s.displacement, 0.6f) && Near1(s.occlusion, 0.7f));
+  assert(blend.alpha_mode == RenderMaterial::AlphaMode::Blend);
+  const RenderMaterial mask = preview(R"(
+      <input name="opacity" type="float" value="0.5"/>
+      <input name="opacityThreshold" type="float" value="0.25"/>)");
+  assert(mask.alpha_mode == RenderMaterial::AlphaMode::Mask);
+  assert(mask.alpha_cutoff == 0.25f);
+  assert(Near1(mask.preview_surface->opacity_threshold, 0.25f));
+}
+
+static void TestMtlxLookTextures() {
+  const std::string mtlx = R"(<materialx version="1.38">
+    <tiledimage name="wood" type="color3">
+      <input name="file" type="filename" value="tex/wood.png" colorspace="srgb_texture"/>
+      <input name="uvtiling" type="vector2" value="4, 2"/>
+      <input name="uvoffset" type="vector2" value="0.5, 0"/>
+      <input name="uaddressmode" type="string" value="mirror"/>
+    </tiledimage>
+    <image name="rough" type="float"><input name="file" type="filename" value="tex/rough.png"/></image>
+    <image name="bump" type="vector3"><input name="file" type="filename" value="tex/n.png"/></image>
+    <normalmap name="nmap" type="vector3"><input name="in" type="vector3" nodename="bump"/></normalmap>
+    <standard_surface name="s" type="surfaceshader">
+      <input name="base" type="float" value="0.5"/>
+      <input name="base_color" type="color3" nodename="wood"/>
+      <input name="specular_roughness" type="float" nodename="rough"/>
+      <input name="normal" type="vector3" nodename="nmap"/>
+    </standard_surface>
+    <surfacematerial name="M"><input name="surfaceshader" type="surfaceshader" nodename="s"/></surfacematerial>
+    <look name="L"><materialassign name="a" geom="/Mesh" material="M"/></look>
+  </materialx>)";
+  MtlxConverter converter;
+  RenderScene scene;
+  scene.meshes.resize(1);
+  scene.meshes[0].prim_path = "/Mesh";
+  scene.images.push_back(TextureImage());
+  scene.textures.push_back(RenderTexture());
+  assert(converter.ApplyLookToRenderScene(mtlx, "L", &scene, "assets/m.mtlx"));
+  assert(converter.GetWarning().empty());
+  assert(scene.materials.size() == 1);
+  assert(scene.textures.size() == 4 && scene.images.size() == 4);
+  const PreviewSurfaceShader& s = *scene.materials[0].preview_surface;
+  auto texture_of = [&](const ShaderParam& p) -> const RenderTexture& {
+    assert(p.texture_id >= 1 && size_t(p.texture_id) < scene.textures.size());
+    return scene.textures[size_t(p.texture_id)];
+  };
+  auto image_of = [&](const RenderTexture& t) -> const TextureImage& {
+    assert(t.image_id >= 1 && size_t(t.image_id) < scene.images.size());
+    return scene.images[size_t(t.image_id)];
+  };
+  auto slashes = [](std::string path) {
+    for (char& c : path) if (c == '\\') c = '/';
+    return path;
+  };
+  const RenderTexture& color = texture_of(s.diffuse_color);
+  assert(color.asset_path == "tex/wood.png");
+  assert(slashes(image_of(color).resolved_path) == "assets/tex/wood.png");
+  assert(image_of(color).color_space == ColorSpace::sRGB);
+  assert(color.wrap_s == WrapMode::Mirror && color.wrap_t == WrapMode::Repeat);
+  assert(color.has_transform2d);
+  assert(color.scale.x == 4 && color.scale.y == 2);
+  assert(color.offset.x == -0.5f && color.offset.y == 0);
+  assert(color.scale_value.x == 0.5f);  // standard_surface base weight
+  assert(color.output_channel == RenderTexture::Channel::RGB);
+  assert(color.color_transform_valid && !color.source_color_is_data);
+  const RenderTexture& rough = texture_of(s.roughness);
+  assert(image_of(rough).color_space == ColorSpace::Raw);
+  assert(rough.output_channel == RenderTexture::Channel::R);
+  const RenderTexture& normal = texture_of(s.normal);
+  assert(normal.scale_value.x == 2 && normal.bias.x == -1);
+
+  // Without a scene there is nothing to bind to: hand the textures back, or
+  // say that they were dropped.
+  RenderMaterial material;
+  std::map<std::string, MtlxTextureData> textures;
+  assert(converter.ConvertToRenderMaterial(mtlx, "M", &material, "", &textures));
+  assert(textures.size() == 3 && textures.count("diffuseColor"));
+  assert(converter.GetWarning().empty());
+  assert(converter.ConvertToRenderMaterial(mtlx, "M", &material));
+  assert(converter.GetWarning().find("diffuseColor") != std::string::npos);
+}
+
+static void TestMtlxImageTexcoords() {
+  const ConvertResult result = ConvertMaterialStage(
+      "#usda 1.0\n" +
+      OpenPBRMaterial("Tiled",
+                      "float inputs:specular_roughness.connect = "
+                      "</Tiled/I.outputs:out>",
+                      R"(def Shader "I" {
+        uniform token info:id = "ND_tiledimage_float"
+        asset inputs:file = @a.png@
+        float2 inputs:uvtiling = (4, 4)
+        float2 inputs:uvoffset = (0.5, 0.25)
+        float2 inputs:realworldimagesize = (2, 1)
+        float2 inputs:texcoord.connect = </Tiled/Mul.outputs:out>
+        float outputs:out
+      }
+      def Shader "Mul" {
+        uniform token info:id = "ND_multiply_vector2"
+        float2 inputs:in1.connect = </Tiled/UV.outputs:out>
+        float2 inputs:in2 = (3, 5)
+        float2 outputs:out
+      }
+      def Shader "UV" {
+        uniform token info:id = "ND_geompropvalue_vector2"
+        string inputs:geomprop = "st1"
+        float2 outputs:out
+      })") +
+      OpenPBRMaterial("Reader",
+                      "float inputs:specular_roughness.connect = "
+                      "</Reader/I.outputs:out>",
+                      R"(def Shader "I" {
+        uniform token info:id = "ND_image_float"
+        asset inputs:file = @b.png@
+        float2 inputs:texcoord.connect = </Reader/UV.outputs:result>
+        float outputs:out
+      }
+      def Shader "UV" {
+        uniform token info:id = "UsdPrimvarReader_float2"
+        string inputs:varname = "uvA"
+        float2 outputs:result
+      })"));
+  auto texture_of = [&](const char* path) -> const RenderTexture& {
+    const ShaderParam& p = MaterialAt(result, path).openpbr->specular_roughness;
+    assert(p.is_texture());
+    return result.scene.textures[size_t(p.texture_id)];
+  };
+  // (uv * (3,5) * uvtiling - uvoffset) / realworldimagesize
+  const RenderTexture& tiled = texture_of("/Tiled");
+  assert(tiled.has_transform2d);
+  assert(tiled.scale.x == 6 && tiled.scale.y == 20);
+  assert(tiled.offset.x == -0.25f && tiled.offset.y == -0.25f);
+  assert(tiled.uv_primvar == "st1");
+  assert(texture_of("/Reader").uv_primvar == "uvA");
+  assert(!texture_of("/Reader").has_transform2d);
+}
+
+static void TestMtlxGraphInterfaceValue() {
+  const ConvertResult result = ConvertMaterialStage(R"(#usda 1.0
+def Material "M" {
+  color3f inputs:shared = (0, 0.5, 0)
+  token outputs:mtlx:surface.connect = </M/S.outputs:out>
+  def Shader "S" {
+    uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+    color3f inputs:base_color.connect = </M/G.outputs:out>
+    token outputs:out
+  }
+  def NodeGraph "G" {
+    color3f inputs:tint = (1, 0, 0)
+    color3f inputs:shared.connect = </M.inputs:shared>
+    color3f outputs:out.connect = </M/G/Mul.outputs:out>
+    def Shader "Mul" {
+      uniform token info:id = "ND_multiply_color3"
+      color3f inputs:in1.connect = </M/G.inputs:shared>
+      color3f inputs:in2.connect = </M/G.inputs:tint>
+      color3f outputs:out
+    }
+  }
+})");
+  const std::string& json = MaterialAt(result, "/M").openpbr->nodegraph_json;
+  assert(json.find("{\"name\":\"in2\",\"value\":[1,0,0]") != std::string::npos);
+  assert(json.find("{\"name\":\"in1\",\"value\":[0,0.5,0]") !=
+         std::string::npos);
+  assert(json.find("inputs:") == std::string::npos);
+}
+
+static void TestTexturedTransmissionBlends() {
+  const char* shaders[][3] = {
+      {"Pbr", "ND_open_pbr_surface_surfaceshader", "transmission_weight"},
+      {"Std", "ND_standard_surface_surfaceshader", "transmission"},
+      {"Unlit", "ND_surface_unlit_surfaceshader", "transmission"}};
+  std::string usda = "#usda 1.0\n";
+  for (const auto& s : shaders) {
+    const std::string name = s[0];
+    usda += "def Material \"" + name +
+            "\" {\n token outputs:mtlx:surface.connect = </" + name +
+            "/S.outputs:out>\n def Shader \"S\" {\n uniform token info:id = \"" +
+            s[1] + "\"\n float inputs:" + s[2] + ".connect = </" + name +
+            "/I.outputs:out>\n token outputs:out\n }\n def Shader \"I\" {\n"
+            " uniform token info:id = \"ND_image_float\"\n"
+            " asset inputs:file = @t.png@\n float outputs:out\n }\n}\n";
+  }
+  const ConvertResult result = ConvertMaterialStage(usda);
+  for (const auto& s : shaders) {
+    const RenderMaterial& m = MaterialAt(result, std::string("/") + s[0]);
+    assert(m.openpbr && m.openpbr->transmission_weight.is_texture());
+    assert(m.alpha_mode == RenderMaterial::AlphaMode::Blend);
+  }
+}
+
+static void TestNodeGraphTerminalPriority() {
+  const ConvertResult result = ConvertMaterialStage(R"(#usda 1.0
+def Material "M" {
+  token outputs:surface.connect = </M/P.outputs:surface>
+  token outputs:mtlx:surface.connect = </M/G.outputs:surface>
+  def Shader "P" {
+    uniform token info:id = "UsdPreviewSurface"
+    token outputs:surface
+  }
+  def NodeGraph "G" {
+    token outputs:surface.connect = </M/G/S.outputs:out>
+    def Shader "S" {
+      uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+      color3f inputs:base_color = (1, 0, 0)
+      token outputs:out
+    }
+  }
+})");
+  const RenderMaterial& material = MaterialAt(result, "/M");
+  assert(material.shader_type == RenderMaterial::ShaderType::OpenPBR);
+  assert(Near3(material.openpbr->base_color, 1, 0, 0));
+}
+
+static void TestPxrDisneyDisplacement() {
+  const ConvertResult result = ConvertMaterialStage(R"(#usda 1.0
+def Material "M" {
+  token outputs:ri:surface.connect = </M/D.outputs:bxdf_out>
+  token outputs:ri:displacement.connect = </M/Disp.outputs:displace_out>
+  def Shader "D" {
+    uniform token info:id = "PxrDisneyBsdf"
+    token outputs:bxdf_out
+  }
+  def Shader "Disp" {
+    uniform token info:id = "PxrDisplace"
+    float inputs:dispAmount = 2
+    float inputs:dispScalar.connect = </M/T.outputs:resultF>
+    token outputs:displace_out
+  }
+  def Shader "T" {
+    uniform token info:id = "PxrDispTransform"
+    int inputs:dispRemapMode = 2
+    float inputs:dispCenter = 0.5
+    float inputs:dispScalar.connect = </M/X.outputs:resultR>
+    float outputs:resultF
+  }
+  def Shader "X" {
+    uniform token info:id = "PxrPtexture"
+    asset inputs:filename = @d.ptx@
+    float outputs:resultR
+  }
+})");
+  const RenderMaterial& material = MaterialAt(result, "/M");
+  assert(material.openpbr && material.has_displacement);
+  const ShaderParam& p = material.openpbr->displacement;
+  assert(p.is_texture());
+  const RenderTexture& texture = result.scene.textures[size_t(p.texture_id)];
+  assert(texture.asset_path == "d.ptx");
+  assert(texture.scale_value.x == 2.0f && texture.bias.x == -1.0f);
+}
+
+static void TestUdimAtlasIdentity() {
+  // Two UDIM sets must keep two atlases through the per-material image merge.
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / "tydra_udim_atlas_identity";
+  for (const char* set : {"a", "b"}) {
+    std::filesystem::create_directories(dir / set);
+    for (const char* tile : {"1001", "1002"})
+      std::ofstream(dir / set / (std::string("t.") + tile + ".png")) << "x";
+  }
+  std::string usda = "#usda 1.0\n";
+  for (const char* name : {"a", "b"}) {
+    const std::string n = name;
+    usda += "def Material \"" + n + "\" {\n token outputs:surface.connect = </" +
+            n + "/S.outputs:surface>\n def Shader \"S\" {\n"
+            " uniform token info:id = \"UsdPreviewSurface\"\n"
+            " color3f inputs:diffuseColor.connect = </" + n +
+            "/T.outputs:rgb>\n token outputs:surface\n }\n def Shader \"T\" {\n"
+            " uniform token info:id = \"UsdUVTexture\"\n asset inputs:file = @" +
+            n + "/t.<UDIM>.png@\n color3f outputs:rgb\n }\n}\n";
+  }
+  ConverterConfig config;
+  config.asset_base_dir = dir.string();
+  config.material.combine_udim_tiles = true;
+  config.material.custom_texture_loader = [](const std::string& path,
+                                             TextureImage* out) {
+    std::string p = path;
+    for (char& c : p) if (c == '\\') c = '/';
+    const uint8_t fill = p.find("/a/t.") != std::string::npos ? 10 : 200;
+    out->width = out->height = 1;
+    out->channels = 4;
+    for (int i = 0; i < 4; ++i) out->data.push_back(fill);
+    out->color_space = ColorSpace::sRGB;
+    return true;
+  };
+  const ConvertResult result = ConvertMaterialStage(usda, &config);
+  auto first_pixel = [&](const char* path) {
+    const ShaderParam& p =
+        MaterialAt(result, path).preview_surface->diffuse_color;
+    assert(p.is_texture());
+    const RenderTexture& t = result.scene.textures[size_t(p.texture_id)];
+    const TextureImage& image = result.scene.images[size_t(t.image_id)];
+    assert(image.width == 2 && image.height == 1);
+    return image.data[0];
+  };
+  assert(first_pixel("/a") == 10);
+  assert(first_pixel("/b") == 200);
+  std::error_code ignored;
+  std::filesystem::remove_all(dir, ignored);
+}
+
+static void TestUdimWithoutBaseDirectory() {
+  // The authoring layer's directory, or an absolute path, is enough.
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / "tydra_udim_no_base";
+  std::filesystem::create_directories(dir / "look" / "tex");
+  for (const char* tile : {"1001", "1002"})
+    std::ofstream(dir / "look" / "tex" / (std::string("a.") + tile + ".png"))
+        << "x";
+  auto look = [](const std::string& file) {
+    return R"(#usda 1.0
+(defaultPrim = "M")
+def Material "M" {
+  token outputs:surface.connect = </M/S.outputs:surface>
+  def Shader "S" {
+    uniform token info:id = "UsdPreviewSurface"
+    color3f inputs:diffuseColor.connect = </M/T.outputs:rgb>
+    token outputs:surface
+  }
+  def Shader "T" {
+    uniform token info:id = "UsdUVTexture"
+    asset inputs:file = @)" + file + R"(@
+    color3f outputs:rgb
+  }
+})";
+  };
+  std::ofstream(dir / "look" / "mat.usda") << look("./tex/a.<UDIM>.png");
+  std::ofstream(dir / "root.usda")
+      << "#usda 1.0\ndef \"M\" (references = @./look/mat.usda@) {}\n";
+  auto tiles = [](const Stage& stage) {
+    ConverterConfig config;
+    config.material.load_textures = false;
+    RenderSceneConverter converter(config);
+    const ConvertResult result = converter.Convert(stage);
+    assert(result.success);
+    const ShaderParam& p =
+        MaterialAt(result, "/M").preview_surface->diffuse_color;
+    assert(p.is_texture());
+    const RenderTexture& t = result.scene.textures[size_t(p.texture_id)];
+    if (!t.is_udim) return size_t(0);
+    return result.scene.udim_textures[size_t(t.udim_texture_id)].tiles.size();
+  };
+  Stage stage;
+  std::string warning, error;
+  assert(LoadUSDComposed((dir / "root.usda").string(), &stage, &warning, &error));
+  assert(tiles(stage) == 2);
+  LoadResult absolute = LoadUSDAFromString(
+      look((dir / "look" / "tex" / "a.<UDIM>.png").generic_string()));
+  assert(absolute.success);
+  assert(tiles(absolute.stage) == 2);
+  // A relative path with nothing to resolve against stays unresolved.
+  LoadResult loose = LoadUSDAFromString(look("./tex/a.<UDIM>.png"));
+  assert(loose.success);
+  assert(tiles(loose.stage) == 0);
+  std::error_code ignored;
+  std::filesystem::remove_all(dir, ignored);
+}
+
+static std::vector<uint8_t> EncodeSolid(uint8_t value, int size,
+                                        image::WriteImageFormat format) {
+  Image img;
+  img.width = img.height = size;
+  img.channels = 3;
+  img.bpp = 8;
+  img.data.assign(size_t(size) * size_t(size) * 3, value);
+  image::WriteOption option;
+  option.format = format;
+  auto encoded = image::WriteImageToMemory(img, option);
+  assert(encoded);
+  return *encoded;
+}
+
+static void TestUsdzClosestEntryWins() {
+  assert(UsdzEntryMatchRank("b/t.png", "b/t.png") >
+         UsdzEntryMatchRank("x/b/t.png", "b/t.png"));
+  assert(UsdzEntryMatchRank("x/b/t.png", "b/t.png") >
+         UsdzEntryMatchRank("a/t.png", "b/t.png"));
+  std::map<std::string, std::vector<uint8_t>> assets;
+  assets["a/diffuse.png"] = EncodeSolid(10, 1, image::WriteImageFormat::PNG);
+  assets["b/diffuse.png"] = EncodeSolid(200, 1, image::WriteImageFormat::PNG);
+  assets["p/c/diffuse.png"] = EncodeSolid(90, 1, image::WriteImageFormat::PNG);
+  const std::string root = "#usda 1.0\n";
+  std::vector<uint8_t> bytes;
+  assert(WriteUSDZFromUSDAAndAssetsToMemory(
+             bytes, reinterpret_cast<const uint8_t*>(root.data()), root.size(),
+             assets).success);
+  USDZReader reader;
+  assert(reader.Open(bytes.data(), bytes.size()));
+  TextureDecodeOptions options;
+  options.usdz = &reader;
+  TextureDecoder decoder(options);
+  const std::pair<const char*, int> cases[] = {
+      {"b/diffuse.png", 200}, {"a/diffuse.png", 10}, {"c/diffuse.png", 90},
+      {"elsewhere/diffuse.png", 10}};
+  for (const auto& c : cases) {
+    DecodedImage image;
+    assert(decoder.Decode(c.first, false, &image));
+    assert(image.pixels[0] == c.second);
+  }
+  std::vector<uint8_t> raw;
+  assert(decoder.ReadAssetBytes("b/diffuse.png", &raw));
+  assert(raw == assets["b/diffuse.png"]);
+}
+
+static void TestFitTexturesKeepsAlphaAndFittingOriginals() {
+  FitTextureInput cutout;
+  cutout.ext = "png";
+  cutout.image.width = cutout.image.height = 64;
+  cutout.image.channels = 4;
+  cutout.image.bpp = 8;
+  for (int i = 0; i < 64 * 64; ++i) {
+    for (int c = 0; c < 3; ++c)
+      cutout.image.data.push_back(uint8_t((i * (c + 3)) % 251));
+    cutout.image.data.push_back(i % 2 ? 255 : 0);
+  }
+  image::WriteOption png;
+  png.format = image::WriteImageFormat::PNG;
+  auto encoded = image::WriteImageToMemory(cutout.image, png);
+  assert(encoded);
+  cutout.original_bytes = *encoded;
+
+  FitTextureInput solid = cutout;
+  for (size_t i = 3; i < solid.image.data.size(); i += 4)
+    solid.image.data[i] = 255;
+  encoded = image::WriteImageToMemory(solid.image, png);
+  assert(encoded);
+  solid.original_bytes = *encoded;
+
+  FitTextureOptions options;
+  options.strategy = FitStrategy::Quality;
+  options.target_total_bytes = 64;  // forces a re-encode
+  std::vector<FitTextureOutput> out;
+  std::string warn, err;
+  assert(FitTexturesToBudget({cutout, solid}, options, &out, &warn, &err));
+  assert(out[0].ext == "png");
+  assert(warn.find("transparency") != std::string::npos);
+  auto decoded = image::LoadImageFromMemory(out[0].bytes.data(),
+                                            out[0].bytes.size(), "o.png");
+  assert(decoded && decoded->image.channels == 4);
+  assert(decoded->image.data[3] == 0 && decoded->image.data[7] == 255);
+  assert(out[1].ext == "jpg");  // opaque alpha carries nothing
+
+  // Originals that already fit come back untouched ...
+  for (FitStrategy strategy : {FitStrategy::Size, FitStrategy::Quality}) {
+    options.strategy = strategy;
+    options.target_total_bytes =
+        cutout.original_bytes.size() + solid.original_bytes.size();
+    options.start_max_size = 0;
+    warn.clear();
+    assert(FitTexturesToBudget({cutout, solid}, options, &out, &warn, &err));
+    assert(warn.empty());
+    assert(!out[0].changed && out[0].bytes == cutout.original_bytes);
+    assert(!out[1].changed && out[1].bytes == solid.original_bytes);
+    // ... unless a dimension cap applies.
+    options.start_max_size = 32;
+    options.min_texture_size = 16;
+    options.target_total_bytes = size_t(1) << 20;
+    assert(FitTexturesToBudget({cutout, solid}, options, &out, &warn, &err));
+    assert(out[0].width == 32 && out[1].width == 32);
+  }
+}
+
+static void TestSubsetBindingPurpose() {
+  const char* usda = R"(#usda 1.0
+def Mesh "Mesh" {
+  int[] faceVertexCounts = [3, 3]
+  int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+  point3f[] points = [(0,0,0), (1,0,0), (1,1,0), (0,1,0)]
+  def GeomSubset "Part" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+    uniform token elementType = "face"
+    uniform token familyName = "materialBind"
+    int[] indices = [1]
+    rel material:binding = </All>
+    rel material:binding:full = </Full>
+    rel material:binding:preview = </Preview>
+  }
+}
+def Material "All" {}
+def Material "Full" {}
+def Material "Preview" {}
+)";
+  for (const char* purpose : {"full", "preview"}) {
+    ConverterConfig config;
+    config.material.binding_purpose = purpose;
+    const ConvertResult result = ConvertMaterialStage(usda, &config);
+    assert(result.scene.meshes.size() == 1);
+    assert(result.scene.meshes[0].material_subsets.size() == 1);
+    const int32_t id = result.scene.meshes[0].material_subsets[0].material_id;
+    const char* expected =
+        std::string(purpose) == "full" ? "/Full" : "/Preview";
+    assert(id == result.scene.material_by_path.find(expected)->second);
+  }
+}
+
+static void TestPlaneTextureDomainAllAxes() {
+  // Corner i of UsdGeomPlane's quad (UsdImagingGeneratePlaneMeshPoints for
+  // width 4, length 2) carries st[i].
+  const float corners[3][4][3] = {
+      {{0, 1, 2}, {0, -1, 2}, {0, -1, -2}, {0, 1, -2}},
+      {{-2, 0, 1}, {2, 0, 1}, {2, 0, -1}, {-2, 0, -1}},
+      {{2, 1, 0}, {-2, 1, 0}, {-2, -1, 0}, {2, -1, 0}}};
+  const char* axes[] = {"X", "Y", "Z"};
+  for (int a = 0; a < 3; ++a) {
+    auto loaded = LoadUSDAFromString(std::string(R"(#usda 1.0
+def Plane "Plane" {
+  uniform token axis = ")") + axes[a] + R"("
+  double width = 4
+  double length = 2
+  texCoord2f[] primvars:st = [(0,0),(8,0),(8,8),(0,8)] (interpolation = "vertex")
+})");
+    assert(loaded.success);
+    ConverterConfig config;
+    config.mesh.triangulate = false;
+    RenderSceneConverter converter(config);
+    RenderMesh mesh;
+    assert(converter.ConvertRenderableMesh(
+        loaded.stage, loaded.stage.GetPrimAtPath("/Plane"), &mesh));
+    assert(mesh.face_vertex_indices.size() == 4);
+    assert(mesh.texcoords_0.size() == 8);
+    const float st[4][2] = {{0, 0}, {8, 0}, {8, 8}, {0, 8}};
+    for (size_t corner = 0; corner < 4; ++corner) {
+      const size_t index = mesh.face_vertex_indices[corner];
+      int canonical = -1;
+      for (int i = 0; i < 4; ++i) {
+        if (std::fabs(mesh.points[index * 3] - corners[a][i][0]) < 1e-5f &&
+            std::fabs(mesh.points[index * 3 + 1] - corners[a][i][1]) < 1e-5f &&
+            std::fabs(mesh.points[index * 3 + 2] - corners[a][i][2]) < 1e-5f)
+          canonical = i;
+      }
+      assert(canonical >= 0);
+      assert(mesh.texcoords_0[corner * 2] == st[canonical][0]);
+      assert(mesh.texcoords_0[corner * 2 + 1] == st[canonical][1]);
+    }
+  }
+}
+
+static void TestMaterialTextureRegressions() {
+  TestMtlxHueOutOfRange();
+  TestMtlxSharedNodeChain();
+  TestMtlxConstantFoldingInputs();
+  TestNodeGraphInterfaceEndpoint();
+  TestStandardSurfaceDefaultsAndInputs();
+  TestRealtimePbrPacksOpenPBRExtras();
+  TestMtlxDocumentScalarsAndPreviewInputs();
+  TestMtlxLookTextures();
+  TestMtlxImageTexcoords();
+  TestMtlxGraphInterfaceValue();
+  TestTexturedTransmissionBlends();
+  TestNodeGraphTerminalPriority();
+  TestPxrDisneyDisplacement();
+  TestUdimAtlasIdentity();
+  TestUdimWithoutBaseDirectory();
+  TestUsdzClosestEntryWins();
+  TestFitTexturesKeepsAlphaAndFittingOriginals();
+  TestSubsetBindingPurpose();
+  TestPlaneTextureDomainAllAxes();
+  std::cout << "  material and texture regressions: PASSED\n";
+}
+
 static void TestGeneratedSmoothNormals() {
   using namespace lightusd::tydra;
   auto painted = LoadUSDAFromString(R"(#usda 1.0
@@ -10533,6 +11403,648 @@ def Xform "World" {
   assert(packed.thinFilmThicknessNm == 500.0f);
 }
 
+//
+// Scene-conversion regressions: geometry, streaming parity and RenderSession.
+//
+
+ConvertResult ConvertText(const std::string& usda,
+                          const ConverterConfig& config = {}) {
+  LoadResult loaded = LoadUSDAFromString(usda);
+  assert(loaded.success);
+  RenderSceneConverter converter(config);
+  ConvertResult result = converter.Convert(loaded.stage);
+  assert(result.success);
+  return result;
+}
+
+bool Near(double a, double b, double eps = 1.0e-4) {
+  return std::fabs(a - b) <= eps;
+}
+
+bool HasMessage(const std::vector<std::string>& messages, const char* needle) {
+  for (const std::string& message : messages) {
+    if (message.find(needle) != std::string::npos) return true;
+  }
+  return false;
+}
+
+// Time codes where adding 1.0 is a no-op must not hang the sampler.
+void TestValueClipHugeTimeCodes() {
+  std::cout << "Testing value clips with huge time codes...\n";
+  ConvertText(R"(#usda 1.0
+def Xform "Root" (
+    clips = {
+        dictionary default = {
+            double2[] active = [(1e17, 0)]
+            asset[] assetPaths = [@missing_clip.usda@]
+            string primPath = "/Root"
+            double2[] times = [(1e17, 0), (1.0000000000000006e17, 2)]
+        }
+    }
+)
+{
+}
+)");
+}
+
+void TestCurveEvaluation() {
+  std::cout << "Testing curve evaluation...\n";
+  // Quarter circle: a rational quadratic. Without weights it is a parabola.
+  ConvertResult arc = ConvertText(R"(#usda 1.0
+def NurbsCurves "Arc" {
+    int[] curveVertexCounts = [3]
+    point3f[] points = [(1, 0, 0), (1, 1, 0), (0, 1, 0)]
+    int[] order = [3]
+    double[] knots = [0, 0, 0, 1, 1, 1]
+    double2[] ranges = [(0, 1)]
+    double[] pointWeights = [1, 0.70710678118, 1]
+    normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1)]
+}
+)");
+  assert(arc.scene.curves.size() == 1);
+  const RenderCurves& circle = arc.scene.curves[0];
+  assert(circle.tessellated_point_count() > 2);
+  for (size_t i = 0; i < circle.tessellated_point_count(); ++i) {
+    const double x = circle.tessellated_points[i * 3];
+    const double y = circle.tessellated_points[i * 3 + 1];
+    assert(Near(std::sqrt(x * x + y * y), 1.0));
+  }
+  assert(circle.tessellated_normals.size() == circle.tessellated_points.size());
+
+  // A Bezier span: widths follow the same basis as the points. With x equal to
+  // the width at every control point they must agree along the curve.
+  ConvertResult bezier = ConvertText(R"(#usda 1.0
+def BasisCurves "C" {
+    uniform token type = "cubic"
+    uniform token basis = "bezier"
+    int[] curveVertexCounts = [4]
+    point3f[] points = [(1, 0, 0), (1, 1, 0), (1, 2, 0), (5, 3, 0)]
+    float[] widths = [1, 1, 1, 5] (interpolation = "vertex")
+    color3f[] primvars:displayColor = [(1, 0, 0), (0, 0, 1)] (
+        interpolation = "vertex"
+    )
+    int[] primvars:displayColor:indices = [0, 0, 1, 1]
+}
+def BasisCurves "BadNormals" {
+    uniform token type = "linear"
+    int[] curveVertexCounts = [2]
+    point3f[] points = [(0, 0, 0), (1, 0, 0)]
+    normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)]
+}
+)");
+  assert(bezier.scene.curves.size() == 2);
+  const RenderCurves& curve = bezier.scene.curves[0];
+  const size_t count = curve.tessellated_point_count();
+  assert(count > 2 && curve.tessellated_widths.size() == count);
+  for (size_t i = 0; i < count; ++i) {
+    assert(Near(curve.tessellated_widths[i], curve.tessellated_points[i * 3]));
+  }
+  assert(curve.colors.size() == 12);
+  assert(Near(curve.colors[3], 1.0) && Near(curve.colors[8], 1.0));
+  assert(bezier.scene.curves[1].normals.empty());
+  assert(bezier.scene.curves[1].tessellated_point_count() == 2);
+}
+
+void TestIndexedPointsColors() {
+  std::cout << "Testing indexed point colors...\n";
+  ConvertResult result = ConvertText(R"(#usda 1.0
+def Points "P" {
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (2, 0, 0)]
+    color3f[] primvars:displayColor = [(1, 0, 0), (0, 1, 0)] (
+        interpolation = "vertex"
+    )
+    int[] primvars:displayColor:indices = [1, 0, 1]
+    float[] primvars:displayOpacity = [0.25, 0.5] (interpolation = "vertex")
+    int[] primvars:displayOpacity:indices = [0, 1, 1]
+}
+)");
+  assert(result.scene.points.size() == 1);
+  const RenderPoints& points = result.scene.points[0];
+  assert(points.colors.size() == 9 && points.opacities.size() == 3);
+  assert(Near(points.colors[0], 0) && Near(points.colors[1], 1));
+  assert(Near(points.colors[3], 1) && Near(points.colors[7], 1));
+  assert(Near(points.opacities[0], 0.25) && Near(points.opacities[2], 0.5));
+}
+
+void TestCapsuleHasNoInnerFaces() {
+  std::cout << "Testing capsule surface...\n";
+  ConvertResult result = ConvertText(R"(#usda 1.0
+def Capsule "C" {
+    double radius = 1
+    double height = 4
+    uniform token axis = "Y"
+}
+)");
+  assert(result.scene.meshes.size() == 1);
+  const RenderMesh& mesh = result.scene.meshes[0];
+  // Every face centre lies on the surface; the stray cone ran from the pole
+  // back to the equator, through the inside.
+  for (size_t t = 0; t + 2 < mesh.triangulated_indices.size(); t += 3) {
+    double c[3] = {0, 0, 0};
+    for (size_t k = 0; k < 3; ++k) {
+      for (size_t a = 0; a < 3; ++a) {
+        c[a] += mesh.points[mesh.triangulated_indices[t + k] * 3 + a] / 3.0;
+      }
+    }
+    const double y = std::max(0.0, std::fabs(c[1]) - 2.0);
+    assert(std::sqrt(c[0] * c[0] + y * y + c[2] * c[2]) > 0.9);
+  }
+}
+
+void TestTimeSampledRenderInputs() {
+  std::cout << "Testing time-sampled primvars, camera and visibility...\n";
+  ConverterConfig config;
+  config.time_code = 10.0;
+  ConvertResult result = ConvertText(R"(#usda 1.0
+def Mesh "M" {
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+    token visibility.timeSamples = { 0: "inherited", 10: "invisible" }
+    texCoord2f[] primvars:st = [(0, 0), (0, 0), (0, 0)] (
+        interpolation = "vertex"
+    )
+    texCoord2f[] primvars:st.timeSamples = {
+        0: [(0, 0), (0, 0), (0, 0)],
+        10: [(0.5, 0), (0.5, 0), (0.5, 0)],
+    }
+}
+def Camera "Cam" {
+    float focalLength.timeSamples = { 0: 20, 10: 80 }
+    float2 clippingRange.timeSamples = { 0: (1, 10), 10: (2, 20) }
+}
+)", config);
+  const RenderMesh& mesh = result.scene.meshes[0];
+  assert(mesh.texcoords_0.size() == 6 && Near(mesh.texcoords_0[0], 0.5));
+  assert(!result.scene.nodes[size_t(result.scene.node_by_path["/M"])].visible);
+  assert(result.scene.cameras.size() == 1);
+  assert(Near(result.scene.cameras[0].focal_length, 80.0));
+  assert(Near(result.scene.cameras[0].near_clip, 2.0));
+}
+
+void TestDroppedFaceKeepsPrimvars() {
+  std::cout << "Testing primvars of a mesh with a bad face...\n";
+  ConvertResult result = ConvertText(R"(#usda 1.0
+def Mesh "M" {
+    int[] faceVertexCounts = [3, 3, 3]
+    int[] faceVertexIndices = [0, 1, 2, 0, 1, 99, 0, 2, 3]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+    normal3f[] normals = [(0, 0, 1), (0, 1, 0), (1, 0, 0)] (
+        interpolation = "uniform"
+    )
+    texCoord2f[] primvars:st = [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0),
+        (6, 0), (7, 0), (8, 0)] (interpolation = "faceVarying")
+    int[] primvars:tag = [10, 11, 12] (interpolation = "uniform")
+}
+)");
+  const RenderMesh& mesh = result.scene.meshes[0];
+  assert(mesh.face_count() == 2);
+  assert(mesh.texcoords_0.size() == 12);
+  assert(Near(mesh.texcoords_0[4], 2) && Near(mesh.texcoords_0[6], 6));
+  assert(mesh.normals.size() == 6 && Near(mesh.normals[3], 1));
+  assert(mesh.primvars.size() == 1);
+  assert(mesh.primvars[0].int_data.size() == 2);
+  assert(mesh.primvars[0].int_data[1] == 12);
+}
+
+void TestSubdividedPrimvarsAndSubsets() {
+  std::cout << "Testing subdivided primvars and subsets...\n";
+  ConverterConfig config;
+  config.mesh.subdivision_level = 1;
+  ConvertResult result = ConvertText(R"(#usda 1.0
+def Mesh "M" {
+    uniform token subdivisionScheme = "bilinear"
+    int[] faceVertexCounts = [4, 4]
+    int[] faceVertexIndices = [0, 1, 4, 3, 1, 2, 5, 4]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (2, 0, 0), (0, 1, 0), (1, 1, 0),
+        (2, 1, 0)]
+    float[] primvars:heat = [0, 1, 2, 0, 1, 2] (interpolation = "vertex")
+    int[] primvars:tag = [7, 8] (interpolation = "uniform")
+    int[] primvars:vid = [0, 1, 2, 3, 4, 5] (interpolation = "vertex")
+    def GeomSubset "Right" {
+        uniform token elementType = "face"
+        uniform token familyName = "materialBind"
+        int[] indices = [1]
+        rel material:binding = </Mat>
+    }
+}
+def Material "Mat" {}
+)", config);
+  const RenderMesh& mesh = result.scene.meshes[0];
+  assert(mesh.face_count() == 8);
+  const VertexAttribute* heat = nullptr;
+  const VertexAttribute* tag = nullptr;
+  for (const VertexAttribute& attr : mesh.primvars) {
+    if (attr.name.find("heat") != std::string::npos) heat = &attr;
+    if (attr.name.find("tag") != std::string::npos) tag = &attr;
+    assert(attr.name.find("vid") == std::string::npos);
+  }
+  assert(HasMessage(result.warnings, "cannot be subdivided"));
+  assert(heat && heat->element_count() == mesh.point_count());
+  for (size_t i = 0; i < mesh.point_count(); ++i) {
+    assert(Near(heat->float_data[i], mesh.points[i * 3]));
+  }
+  assert(tag && tag->indices.size() == mesh.face_count());
+
+  // The subset covers exactly the triangles right of x = 1.
+  std::vector<uint8_t> bound(mesh.triangulated_indices.size() / 3, 0);
+  for (const RenderMesh::MaterialSubset& subset : mesh.material_subsets) {
+    for (uint32_t f = 0; f < subset.face_count; ++f) {
+      bound[subset.face_start + f] = subset.material_id >= 0;
+    }
+  }
+  for (size_t t = 0; t < bound.size(); ++t) {
+    double x = 0;
+    for (size_t k = 0; k < 3; ++k) {
+      x += mesh.points[mesh.triangulated_indices[t * 3 + k] * 3] / 3.0;
+    }
+    assert((x > 1.0) == (bound[t] != 0));
+  }
+}
+
+void TestTangentScratchAndNaN() {
+  std::cout << "Testing tangent scratch budget and NaN input...\n";
+  // Many small meshes whose tangent scratch only fits one at a time.
+  const size_t side = 32;
+  std::string grid = "    int[] faceVertexCounts = [";
+  for (size_t i = 0; i < side * side; ++i) grid += i ? ", 4" : "4";
+  grid += "]\n    int[] faceVertexIndices = [";
+  for (size_t y = 0; y < side; ++y) {
+    for (size_t x = 0; x < side; ++x) {
+      const size_t v = y * (side + 1) + x;
+      if (v) grid += ", ";
+      grid += std::to_string(v) + ", " + std::to_string(v + 1) + ", " +
+              std::to_string(v + side + 2) + ", " + std::to_string(v + side + 1);
+    }
+  }
+  std::string positions, uvs;
+  for (size_t y = 0; y <= side; ++y) {
+    for (size_t x = 0; x <= side; ++x) {
+      if (!uvs.empty()) { positions += ", "; uvs += ", "; }
+      const std::string xy = std::to_string(x) + ", " + std::to_string(y);
+      positions += "(" + xy + ", 0)";
+      uvs += "(" + xy + ")";
+    }
+  }
+  grid += "]\n    point3f[] points = [" + positions +
+          "]\n    texCoord2f[] primvars:st = [" + uvs +
+          "] (interpolation = \"vertex\")\n}\n";
+  std::string usda = "#usda 1.0\n";
+  const size_t mesh_count = 12;
+  for (size_t m = 0; m < mesh_count; ++m) {
+    usda += "def Mesh \"M" + std::to_string(m) + "\" {\n" + grid;
+  }
+  ConverterConfig config;
+  config.execution.max_threads = 1;
+  config.mesh.compute_tangents = true;
+  config.limits.max_resident_bytes = size_t(3) << 20;
+  ConvertResult result = ConvertText(usda, config);
+  assert(result.scene.meshes.size() == mesh_count);
+  for (const RenderMesh& mesh : result.scene.meshes) {
+    assert(!mesh.tangents.empty());
+  }
+
+  // Identical NaN vertices used to walk one hash chain per insert.
+  RenderMesh broken;
+  broken.prim_path = "/Broken";
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  for (uint32_t i = 0; i < 180000; ++i) {
+    for (size_t c = 0; c < 3; ++c) broken.points.push_back(nan);
+    for (size_t c = 0; c < 3; ++c) broken.normals.push_back(c == 2 ? 1.0f : 0.0f);
+    for (size_t c = 0; c < 2; ++c) broken.texcoords_0.push_back(0.0f);
+    broken.face_vertex_indices.push_back(i);
+    if (i % 3 == 0) broken.face_vertex_counts.push_back(3);
+  }
+  broken.normals_interp = Interpolation::Vertex;
+  broken.texcoords_0_interp = Interpolation::Vertex;
+  ConverterConfig tangent_config;
+  tangent_config.mesh.compute_tangents = true;
+  RenderSceneConverter converter(tangent_config);
+  const auto start = std::chrono::steady_clock::now();
+  assert(converter.TriangulateMesh(&broken));
+  converter.ComputeVertexTangents(&broken);
+  assert(std::chrono::steady_clock::now() - start < std::chrono::seconds(5));
+}
+
+void TestMemoryBudgetReportsSkippedMeshes() {
+  std::cout << "Testing diagnostics of meshes over the memory budget...\n";
+  std::string usda = "#usda 1.0\n";
+  auto add_mesh = [&usda](const std::string& name, size_t count) {
+    usda += "def Mesh \"" + name + "\" {\n int[] faceVertexCounts = [3]\n"
+            " int[] faceVertexIndices = [0, 1, 2]\n point3f[] points = [";
+    for (size_t i = 0; i < count; ++i) usda += i ? ", (1, 2, 3)" : "(0, 0, 0)";
+    usda += "]\n}\n";
+  };
+  add_mesh("Small", 3);
+  add_mesh("Huge", 100000);
+  add_mesh("Last", 3);
+  ConverterConfig config;
+  config.execution.max_threads = 1;
+  config.limits.max_resident_bytes = size_t(1) << 20;
+  LoadResult loaded = LoadUSDAFromString(usda);
+  assert(loaded.success);
+  RenderSceneConverter converter(config);
+  ConvertResult result = converter.Convert(loaded.stage);
+  size_t reported = 0;
+  for (const auto& diagnostic : result.scene.conversion_diagnostics) {
+    if (diagnostic.prim_path == "/Huge" || diagnostic.prim_path == "/Last") {
+      ++reported;
+    }
+  }
+  assert(reported == 2);
+}
+
+void TestPointInstancerExpansion() {
+  std::cout << "Testing nested and mirrored point instances...\n";
+  const std::string quad = R"(
+            uniform bool doubleSided = 1
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+            point3f[] points = [(0, 0, 0), (1, 0, 1), (1, 1, 1), (0, 1, 0)]
+            normal3f[] normals = [(-0.70710678, 0, 0.70710678)] (
+                interpolation = "constant"
+            )
+)";
+  ConverterConfig config;
+  config.point_instancer.build_instance_draws = true;
+  ConvertResult nested = ConvertText(R"(#usda 1.0
+def PointInstancer "Outer" {
+    int[] protoIndices = [0, 0]
+    point3f[] positions = [(0, 0, 0), (100, 0, 0)]
+    rel prototypes = </Outer/Protos/Cluster>
+    def Scope "Protos" {
+        def Xform "Cluster" {
+            def PointInstancer "Inner" {
+                int[] protoIndices = [0, 0, 0]
+                point3f[] positions = [(0, 0, 0), (10, 0, 0), (20, 0, 0)]
+                rel prototypes = </Outer/Protos/Cluster/Inner/Q>
+                def Mesh "Q" {)" + quad + R"(                }
+            }
+        }
+    }
+}
+)", config);
+  int32_t outer = nested.scene.point_instancer_by_path["/Outer"];
+  std::multiset<int> offsets;
+  for (const RenderPointInstanceDraw& draw : nested.scene.point_instance_draws) {
+    if (draw.point_instancer_id == outer) {
+      offsets.insert(int(std::lround(draw.transform.m[12])));
+    }
+  }
+  assert((offsets == std::multiset<int>{0, 10, 20, 100, 110, 120}));
+
+  config.point_instancer.duplicate_meshes = true;
+  ConvertResult mirrored = ConvertText(R"(#usda 1.0
+def PointInstancer "I" {
+    int[] protoIndices = [0]
+    point3f[] positions = [(0, 0, 0)]
+    float3[] scales = [(-2, 1, 1)]
+    rel prototypes = </I/Q>
+    def Mesh "Q" {)" + quad + R"(    }
+}
+)", config);
+  assert(mirrored.scene.point_instance_draws.size() == 1);
+  const RenderMesh* clone = mirrored.scene.get_mesh(
+      mirrored.scene.point_instance_draws[0].expanded_mesh_id);
+  assert(clone && clone->double_sided);
+  assert(!clone->face_triangle_offsets.empty());
+  // Geometric normal of the clone's first triangle vs. its shading normal.
+  double p[3][3];
+  for (size_t k = 0; k < 3; ++k) {
+    for (size_t a = 0; a < 3; ++a) {
+      p[k][a] = clone->points[clone->triangulated_indices[k] * 3 + a];
+    }
+  }
+  double u[3], v[3], n[3];
+  for (size_t a = 0; a < 3; ++a) {
+    u[a] = p[1][a] - p[0][a];
+    v[a] = p[2][a] - p[0][a];
+  }
+  n[0] = u[1] * v[2] - u[2] * v[1];
+  n[1] = u[2] * v[0] - u[0] * v[2];
+  n[2] = u[0] * v[1] - u[1] * v[0];
+  const double length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+  double cosine = 0;
+  for (size_t a = 0; a < 3; ++a) cosine += n[a] / length * clone->normals[a];
+  assert(Near(cosine, 1.0));
+}
+
+const char* const kSkinnedScene = R"(#usda 1.0
+def SkelRoot "Char" (prepend apiSchemas = ["SkelBindingAPI"]) {
+    rel skel:animationSource = </Char/Walk>
+    def Skeleton "Skel" {
+        uniform token[] joints = ["A", "A/B"]
+        uniform matrix4d[] bindTransforms = [
+            ((1,0,0,0),(0,1,0,0),(0,0,1,0),(0,0,0,1)),
+            ((1,0,0,0),(0,1,0,0),(0,0,1,0),(0,3,0,1))]
+        uniform matrix4d[] restTransforms = [
+            ((1,0,0,0),(0,1,0,0),(0,0,1,0),(0,0,0,1)),
+            ((1,0,0,0),(0,1,0,0),(0,0,1,0),(0,3,0,1))]
+    }
+    def SkelAnimation "Idle" {
+        uniform token[] joints = ["A", "A/B"]
+        float3[] translations.timeSamples = { 0: [(9,0,0),(9,0,0)], 1: [(8,0,0),(8,0,0)] }
+        quatf[] rotations = [(1,0,0,0), (1,0,0,0)]
+        half3[] scales = [(1,1,1), (1,1,1)]
+    }
+    def SkelAnimation "Walk" {
+        uniform token[] joints = ["A", "A/B"]
+        float3[] translations.timeSamples = { 0: [(0,0,0),(0,0,0)], 1: [(1,0,0),(1,0,0)] }
+        quatf[] rotations = [(1,0,0,0), (1,0,0,0)]
+        half3[] scales = [(1,1,1), (1,1,1)]
+    }
+    def Mesh "Body" (prepend apiSchemas = ["SkelBindingAPI", "MaterialBindingAPI"]) {
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        rel skel:skeleton = </Char/Skel>
+        rel material:binding = </Mat>
+        uniform token[] skel:joints = ["A/B", "A"]
+        int[] primvars:skel:jointIndices = [0, 1, 0] (elementSize = 1 interpolation = "vertex")
+        float[] primvars:skel:jointWeights = [1, 1, 1] (elementSize = 1 interpolation = "vertex")
+        texCoord2f[] primvars:detail = [(0.25, 0), (0.25, 0), (0.25, 0)] (interpolation = "vertex")
+    }
+}
+def SphereLight "Lamp" (prepend apiSchemas = ["CollectionAPI:lightLink"]) {
+    uniform bool collection:lightLink:includeRoot = 0
+    rel collection:lightLink:includes = </Char/Body>
+}
+def Material "Mat" {
+    token outputs:surface.connect = </Mat/S.outputs:surface>
+    def Shader "S" {
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor.connect = </Mat/T.outputs:rgb>
+        token outputs:surface
+    }
+    def Shader "T" {
+        uniform token info:id = "UsdUVTexture"
+        asset inputs:file = @missing.png@
+        float2 inputs:st.connect = </Mat/R.outputs:result>
+        float3 outputs:rgb
+    }
+    def Shader "R" {
+        uniform token info:id = "UsdPrimvarReader_float2"
+        string inputs:varname = "detail"
+        float2 outputs:result
+    }
+}
+)";
+
+// Convert and ConvertToSink must finish skins, lights and UV sets alike.
+void CheckSkinnedScene(const RenderScene& scene) {
+  assert(scene.skeletons.size() == 1);
+  assert(scene.skeletons[0].animation_source_path == "/Char/Walk");
+  const int32_t animation = scene.skeletons[0].animation_id;
+  assert(animation >= 0);
+  assert(scene.animations[size_t(animation)].prim_path == "/Char/Walk");
+  for (const AnimationClip& clip : scene.animations) {
+    if (clip.prim_path != "/Char/Idle") continue;
+    for (const AnimationChannel& channel : clip.channels) {
+      assert(channel.target_skeleton < 0);
+    }
+  }
+  assert(scene.meshes.size() == 1);
+  const RenderMesh& mesh = scene.meshes[0];
+  assert(mesh.skin && mesh.skin->skeleton_id == 0);
+  assert(mesh.skin->joint_indices[0] == 1);
+  assert(mesh.skin->joint_indices[1] == 0);
+  assert(scene.lights.size() == 1 && !scene.lights[0].light_links_all);
+  assert(scene.lights[0].light_link_mesh_indices == std::vector<int32_t>{0});
+  assert(mesh.texcoords_0.size() == 6 && Near(mesh.texcoords_0[0], 0.25));
+}
+
+void TestStreamingFinalizationParity() {
+  std::cout << "Testing skinned scene through Convert and ConvertToSink...\n";
+  CheckSkinnedScene(ConvertText(kSkinnedScene).scene);
+  LoadResult loaded = LoadUSDAFromString(kSkinnedScene);
+  assert(loaded.success);
+  RenderSceneConverter converter;
+  RetainedStreamSink sink;
+  assert(converter.ConvertToSink(loaded.stage, &sink).success);
+  CheckSkinnedScene(sink.scene);
+}
+
+// Applies two revisions of a scene with the change set the library derives.
+class SessionPair {
+ public:
+  explicit SessionPair(const std::string& first,
+                       const ConverterConfig& config = {})
+      : session(config) {
+    current = Snapshot(first, 1);
+    assert(session.Initialize(current, &sink));
+  }
+  RenderUpdateResult Update(const std::string& text) {
+    StageSnapshot next = Snapshot(text, current.revision + 1);
+    const StageChangeSet changes = change_set_detail::BuildStageChangeSet(
+        current.stage.get(), *next.stage, current.revision, next.revision);
+    const RenderUpdateResult result = session.Apply(next, changes, &sink);
+    if (result) current = next;
+    return result;
+  }
+  RecordingSceneUpdateSink sink;
+  RenderSession session;
+  StageSnapshot current;
+
+ private:
+  static StageSnapshot Snapshot(const std::string& text, uint64_t revision) {
+    LoadResult loaded = LoadUSDAFromString(text);
+    assert(loaded.success);
+    StageSnapshot out;
+    out.revision = revision;
+    out.stage.reset(new Stage(std::move(loaded.stage)));
+    return out;
+  }
+};
+
+void TestRenderSessionMissedEdits() {
+  std::cout << "Testing RenderSession edits that were ignored...\n";
+  auto bound = [](const std::string& material, const std::string& extra,
+                  const std::string& mesh_props) {
+    return "#usda 1.0\n" + extra +
+           "def Material \"MatA\" {}\ndef Material \"MatB\" {}\n"
+           "def Mesh \"M\" {\n int[] faceVertexCounts = [3]\n"
+           " int[] faceVertexIndices = [0, 1, 2]\n"
+           " point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]\n" +
+           mesh_props + " rel material:binding = </" + material + ">\n}\n";
+  };
+  auto material_path = [](const SessionPair& pair) {
+    const RenderSceneSnapshot snap = pair.session.GetSnapshot();
+    return snap->materials[size_t(snap->meshes[0].material_id)].prim_path;
+  };
+  {
+    SessionPair pair(bound("MatA", "", ""));
+    assert(pair.Update(bound("MatB", "", "")));
+    assert(material_path(pair) == "/MatB");
+    assert(pair.sink.mesh_upserts == 1);
+    assert(pair.Update(bound("MatB", "", " uniform bool doubleSided = 1\n")));
+    assert(pair.session.GetSnapshot()->meshes[0].double_sided);
+    assert(pair.sink.mesh_upserts == 1);
+  }
+  {
+    // A new material in front renumbers the one the untouched mesh uses.
+    SessionPair pair(bound("MatB", "", ""));
+    const int32_t before = pair.session.GetSnapshot()->meshes[0].material_id;
+    assert(pair.Update(bound("MatB", "def Material \"First\" {}\n", "")));
+    const int32_t after = pair.session.GetSnapshot()->meshes[0].material_id;
+    assert(before != after);
+    assert(material_path(pair) == "/MatB");
+    assert(pair.sink.mesh_upserts == 1);
+    // Nothing is renumbered when the material goes behind.
+    assert(pair.Update(bound("MatB", "def Material \"First\" {}\n", "") +
+                       "def Material \"Last\" {}\n"));
+    assert(pair.sink.mesh_upserts == 0);
+  }
+  {
+    auto smoke = [](const std::string& file) {
+      return "#usda 1.0\ndef Volume \"V\" {\n rel field:density = </Field>\n}\n"
+             "def OpenVDBAsset \"Field\" {\n asset filePath = @" + file +
+             "@\n token fieldName = \"density\"\n}\n";
+    };
+    SessionPair pair(smoke("smoke_a.vdb"));
+    assert(pair.Update(smoke("smoke_b.vdb")));
+    const RenderSceneSnapshot snap = pair.session.GetSnapshot();
+    assert(snap->volumes.size() == 1);
+    // Neither file exists; the warning names the one that was looked for.
+    assert(HasMessage(snap->volumes[0].warnings, "smoke_b"));
+  }
+}
+
+void TestRenderSessionManyMeshPatches() {
+  std::cout << "Testing many RenderSession mesh patches...\n";
+  auto source = [](int step) {
+    std::string text = "#usda 1.0\ndef Mesh \"M\" {\n int[] faceVertexCounts = [";
+    for (int i = 0; i < 2000; ++i) text += i ? ", 5" : "5";
+    text += "]\n int[] faceVertexIndices = [";
+    for (int i = 0; i < 2000; ++i) text += i ? ", 0, 1, 2, 3, 4" : "0, 1, 2, 3, 4";
+    text += "]\n point3f[] points = [(" + std::to_string(step) +
+            ", 0, 0), (1, 0, 0), (2, 1, 0), (1, 2, 0), (0, 1, 0)]\n}\n";
+    return text;
+  };
+  ConverterConfig config;
+  config.limits.max_resident_bytes = size_t(1) << 20;
+  SessionPair pair(source(0), config);
+  for (int step = 1; step <= 20; ++step) {
+    assert(pair.Update(source(step)));
+    assert(Near(pair.sink.mesh_x["/M"], step));
+  }
+}
+
+void RunSceneConversionRegressions() {
+  TestValueClipHugeTimeCodes();
+  TestCurveEvaluation();
+  TestIndexedPointsColors();
+  TestCapsuleHasNoInnerFaces();
+  TestTimeSampledRenderInputs();
+  TestDroppedFaceKeepsPrimvars();
+  TestSubdividedPrimvarsAndSubsets();
+  TestTangentScratchAndNaN();
+  TestMemoryBudgetReportsSkippedMeshes();
+  TestPointInstancerExpansion();
+  TestStreamingFinalizationParity();
+  TestRenderSessionMissedEdits();
+  TestRenderSessionManyMeshPatches();
+}
+
 int main() {
   TestOpenPBRDefaultParameters();
   {
@@ -10567,6 +12079,7 @@ int main() {
   TestMtlxLineClassification();
   TestMtlxConstantEvaluatorLeanVectors();
   TestAuthoredPlaneTextureDomain();
+  TestMaterialTextureRegressions();
   TestGeneratedSmoothNormals();
   TestGroupedIndexedMeshNormals();
   TestEmptyMeshNormalSelectors();
@@ -10676,6 +12189,7 @@ int main() {
   TestLevelSetFieldMesh();
   TestFieldFallbackAndDenseBox();
   TestLevelSetGridChoice();
+  RunSceneConversionRegressions();
 
   std::cout << "\n=== All Tydra tests PASSED ===\n";
   return 0;

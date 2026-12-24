@@ -30,3 +30,27 @@ The shared C++ API is `lightusd::WriteLayerToJSON(const Layer&)`, declared in
 `writer/layer-json.hh` and returning `nonstd::expected<std::string, std::string>`.
 It exports layer and prim metadata, authored attributes, relationships and
 variants with the same traversal/output limits as the core WASM API.
+
+Layer JSON records beyond the basic prim and property fields:
+
+- `metas` on a prim: `active`, `hidden`, `instanceable`, `kind`, `doc`,
+  `comment`, `displayName`, `permission`, `customData`, `assetInfo`,
+  `sdrMetadata`, `clips`, `relocates`, `primOrder`, `propertyOrder`,
+  `displayGroupOrder`, and the list edits `apiSchemas` and `clipSets` as
+  `[{"op": "prepend", "items": [...]}]`. Unmodeled metadata is kept in
+  `unregisteredMetas` (USDA text) and `extensionFields` (typed values).
+- `variantSetOptions` on a prim: `[{"name": set, "options": [...]}]`. An option
+  has the fields of a prim, including `children` and nested sets.
+- `listEdits` on a relationship and `connectionEdits` on an attribute: every
+  list edit. The older `listEditQual` and `targets` fields hold only the first.
+- `metadata` and `default` on a relationship; `variability`, `metadata` and
+  `spline` on a declared-only attribute; `spline` on other attributes.
+- `<field>Types` next to a metadata dictionary: the USD types of scalars that
+  JSON cannot tell apart, for example `"customDataTypes": {"n": "int"}`.
+  Values without a hint, or edited so that the hint no longer fits, read back as
+  the nearest JSON type. Other types use `{"type": ..., "value": ...}` records,
+  with `text` when the value has non-finite numbers. So does a dictionary that
+  has both a `type` and a `value` key.
+
+Content that has no encoding, or nesting beyond 1024 JSON levels, is an export
+error.

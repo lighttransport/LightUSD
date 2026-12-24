@@ -257,6 +257,7 @@ StreamConvertResult RenderSceneConverter::Impl::ConvertToSink(Stage& stage,
   for (const RenderPrimRecord& rec : extracted.skeletons) {
     Skeleton skeleton;
     if (ConvertSkeleton(rec.prim, &skeleton)) {
+      InheritSkeletonAnimationSource(stage, rec.prim, &skeleton);
       const int32_t id = static_cast<int32_t>(catalog.skeletons.size());
       catalog.skeletons.push_back(std::move(skeleton));
       AssignNodeDataId(&catalog, rec.path, id);
@@ -363,23 +364,36 @@ StreamConvertResult RenderSceneConverter::Impl::ConvertToSink(Stage& stage,
     }
     const int32_t id = static_cast<int32_t>(catalog.point_instancers.size());
     catalog.point_instancer_by_path[instancer.prim_path] = id;
-    ResolvePointInstancerPrototypeBindings(&catalog, &instancer);
-    if (config_.point_instancer.build_instance_draws ||
-        config_.point_instancer.duplicate_meshes) {
-      AppendPointInstanceDraws(id, &instancer, &catalog);
-    }
     catalog.point_instancers.push_back(std::move(instancer));
     AssignNodeDataId(&catalog, rec.path, id);
   }
+  ResolvePointInstancers(&catalog);
   AssignPointInstanceDrawMaterials(&catalog);
+  // Needs only the mesh paths, which the placeholders carry.
+  ResolveLightLinking(stage, &catalog);
 
+  // What the per-mesh steps below need from the catalog after it moved to the
+  // sink.
   RenderScene binding_catalog;
   binding_catalog.material_by_path = catalog.material_by_path;
-  std::unordered_map<std::string, int32_t> skeleton_by_path;
-  skeleton_by_path.reserve(extracted.skeletons.size());
-  skeleton_by_path.max_load_factor(0.7f);
-  for (size_t i = 0; i < catalog.skeletons.size(); ++i) {
-    skeleton_by_path[catalog.skeletons[i].prim_path] = static_cast<int32_t>(i);
+  const SkinBindingResolver skin_bindings(catalog.skeletons);
+  // Material-driven UV selection is a no-op when every texture reads the
+  // preferred UV set, so the materials are only copied when one does not.
+  const std::string preferred_uv = config_.mesh.uv_primvar_names.empty()
+                                       ? std::string("st")
+                                       : config_.mesh.uv_primvar_names.front();
+  const bool promote_uvs = std::any_of(
+      catalog.textures.begin(), catalog.textures.end(),
+      [&preferred_uv](const RenderTexture& texture) {
+        return !texture.uv_primvar.empty() &&
+               texture.uv_primvar != preferred_uv;
+      });
+  if (promote_uvs) {
+    binding_catalog.materials = catalog.materials;
+    binding_catalog.textures.resize(catalog.textures.size());
+    for (size_t i = 0; i < catalog.textures.size(); ++i) {
+      binding_catalog.textures[i].uv_primvar = catalog.textures[i].uv_primvar;
+    }
   }
 
   if (catalog.memory_usage() > config_.limits.max_resident_bytes) {
@@ -463,11 +477,14 @@ StreamConvertResult RenderSceneConverter::Impl::ConvertToSink(Stage& stage,
       ReleaseSourceMeshStaticArrays(stage, prim);
     }
     AssignMeshMaterialBinding(stage, binding_catalog, &mesh);
-    if (mesh.skin) {
-      const auto skeleton = skeleton_by_path.find(mesh.skin->skeleton_path);
-      if (skeleton != skeleton_by_path.end()) {
-        mesh.skin->skeleton_id = skeleton->second;
-      }
+    skin_bindings.Resolve(
+        &mesh, [this](std::string msg) { AddWarning(std::move(msg)); });
+    if (promote_uvs) {
+      binding_catalog.meshes.clear();
+      binding_catalog.meshes.push_back(std::move(mesh));
+      PromoteMaterialUVPrimvars(&binding_catalog, &warnings_);
+      mesh = std::move(binding_catalog.meshes.back());
+      binding_catalog.meshes.clear();
     }
     mesh.compact();
     if (!sink->AddMesh(static_cast<int32_t>(i), std::move(mesh))) {

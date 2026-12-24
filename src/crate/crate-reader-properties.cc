@@ -23,6 +23,18 @@ bool CrateReader::Impl::DecodePropMetaField(std::string_view name,
   auto tok_or_str = [&](std::string& dst, uint32_t bit) -> bool {
     Value v;
     if (!UnpackValue(rep, v)) return true;  // known field, bad value: eat it
+    if (rep.type_id() == CrateTypeId::UnregisteredValue) {
+      // A field OpenUSD does not know: the value is USDA source text.
+      if (auto text = v.as_string()) {
+        Lexer lexer(text->data(), text->size());
+        if (lexer.peek().type == TokenType::String) {
+          std::string unquoted = lexer.peek().value;
+          lexer.next();
+          if (lexer.peek().type == TokenType::Eof)
+            v = Value(std::move(unquoted));
+        }
+      }
+    }
     if (auto s = v.as_token()) { dst = *s; pm.authored |= bit; }
     else if (auto s = v.as_string()) { dst = *s; pm.authored |= bit; }
     return true;
@@ -392,31 +404,37 @@ bool CrateReader::Impl::CollectPropertyRecords(
       // via the declared typeName — the value itself is stored as its base type
       // (Vec2f, Vec3f, ...). Re-tag so the in-memory Value matches what the
       // usda parser produces for the same authoring.
-      if (ai.has_default && !ai.type_name.empty()) {
+      if (!ai.type_name.empty() && (ai.has_default || !ai.time_samples.empty())) {
         std::string base = ai.type_name;
-        if (base.size() >= 2 && base.compare(base.size() - 2, 2, "[]") == 0) {
-          base.resize(base.size() - 2);
-        }
-        TypeId declared = GetTypeIdFromName(base.c_str());
+        const bool array = base.size() >= 2 &&
+                           base.compare(base.size() - 2, 2, "[]") == 0;
+        if (array) base.resize(base.size() - 2);
+        const TypeId declared = GetTypeIdFromName(base.c_str());
+        const bool unsigned_vector = declared == TypeId::UInt2 ||
+                                     declared == TypeId::UInt3 ||
+                                     declared == TypeId::UInt4;
         // OpenUSD stores unsigned vectors as UnregisteredValue source text.
         // Decode that spelling using the same checked parser as USDA.
-        if (declared == TypeId::UInt2 || declared == TypeId::UInt3 ||
-            declared == TypeId::UInt4) {
-          if (auto text = ai.default_value.as_string()) {
-            Lexer lexer(text->data(), text->size());
-            const bool array = ai.type_name.size() >= 2 &&
-                ai.type_name.compare(ai.type_name.size() - 2, 2, "[]") == 0;
-            ParseResult parsed = array ? ParseArrayValue(lexer, declared)
-                                       : ParseValue(lexer, declared);
-            if (parsed.success && lexer.peek().type == TokenType::Eof) {
-              ai.default_value = std::move(parsed.value);
-            } else {
-              AddWarning("Invalid unsigned vector value on " + prim_path +
-                         "." + ai.name);
+        auto to_declared = [&](Value* value) {
+          if (unsigned_vector) {
+            if (auto text = value->as_string()) {
+              Lexer lexer(text->data(), text->size());
+              ParseResult parsed = array ? ParseArrayValue(lexer, declared)
+                                         : ParseValue(lexer, declared);
+              if (parsed.success && lexer.peek().type == TokenType::Eof) {
+                *value = std::move(parsed.value);
+              } else {
+                AddWarning("Invalid unsigned vector value on " + prim_path +
+                           "." + ai.name);
+              }
             }
           }
+          value->retag_role(declared);
+        };
+        if (declared != TypeId::Invalid) {
+          if (ai.has_default) to_declared(&ai.default_value);
+          for (auto& sample : ai.time_samples) to_declared(&sample.second);
         }
-        if (declared != TypeId::Invalid) ai.default_value.retag_role(declared);
       }
       const uint32_t owner = owning_entry(prim_path, spec.path_index.value);
       if (owner != UINT32_MAX) attr_out.emplace_back(owner, std::move(ai));

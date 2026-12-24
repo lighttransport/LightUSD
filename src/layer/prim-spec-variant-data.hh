@@ -13,6 +13,7 @@ struct PrimVariantData;
 struct PrimVariantSetData;
 class Layer;  // for PrimVariantData::content (variant subtree)
 struct Int64ListOpStack;
+struct ArcListOps;
 
 /// Generic decodable extension field retained from USDC. Unregistered fields
 /// use Crate's recursive UnregisteredValue wrapper and must be re-encoded with
@@ -96,6 +97,10 @@ struct PrimVariantData {
   std::vector<std::string> payloads;
   std::vector<std::string> inherits;
   std::vector<std::string> specializes;
+  // Authored list-op qualifiers of those arcs, set only when some arc field is
+  // not a plain `prepend`. Composition reads the effective lists above; the
+  // writers use this to restate the edit.
+  std::shared_ptr<const ArcListOps> arc_edits;
   // Variant selections authored on this option. These may target a sibling
   // variant set on the host prim, not only a set nested inside this option.
   std::vector<std::pair<std::string, std::string>> variantSelections;

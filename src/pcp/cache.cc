@@ -3,7 +3,10 @@
 #include "cache-internal.hh"
 
 #include "phase-faults.hh"
+#include <iterator>
 #include <queue>
+#include <string_view>
+#include <tuple>
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
 #include <immintrin.h>  // _mm_pause
 #elif defined(_MSC_VER) && defined(_M_ARM64)
@@ -1193,8 +1196,7 @@ bool Cache::Impl::ParallelStructureWalk(Layer *out,
     std::priority_queue<int32_t, std::vector<int32_t>, decltype(later)> queue(later);
     std::mutex mu;
     std::condition_variable cv;
-    std::atomic<size_t> busy{0};
-    bool closed = false;         // top phase finished
+    // Set once the commit is over: until then its re-walks can add tasks.
     bool stop = false;
     std::atomic<int> idle{0};
     std::atomic<int> queued{0};
@@ -1259,14 +1261,13 @@ bool Cache::Impl::ParallelStructureWalk(Layer *out,
             std::unique_lock<std::mutex> lk(mu);
             idle.fetch_add(1);
             cv.wait(lk, [&] {
-              return stop || !queue.empty() || (closed && busy == 0);
+              return stop || !queue.empty();
             });
             idle.fetch_sub(1);
-            if (stop || queue.empty()) break;
+            if (stop) break;
             id = queue.top();
             queue.pop();
             queued.fetch_sub(1);
-            ++busy;
             // (deque growth may move its block map: index under the lock;
             // the element itself never moves)
             cur = &recs[static_cast<size_t>(id)];
@@ -1291,10 +1292,6 @@ bool Cache::Impl::ParallelStructureWalk(Layer *out,
           if (commit_waiting.load(std::memory_order_seq_cst)) {
             std::lock_guard<std::mutex> lk(cmu);
             ccv.notify_one();
-          }
-          if (busy.fetch_sub(1) == 1) {  // lets idle workers see the end
-            std::lock_guard<std::mutex> lk(mu);
-            cv.notify_all();
           }
         }
         SpecReadOnlyTLS() = nullptr;
@@ -1321,12 +1318,6 @@ bool Cache::Impl::ParallelStructureWalk(Layer *out,
       }
       SpecReadOnlyTLS() = nullptr;
     }
-    {
-      std::lock_guard<std::mutex> lk(mu);
-      closed = true;
-    }
-    cv.notify_all();
-
     WalkCommitCtx ctx;
     // The commit appends about one entry per cached source set (the warm
     // cached ~one per composed prim): reserve once instead of doubling
@@ -1839,6 +1830,7 @@ auto Cache::Impl::BuildStage(Stage *stage, std::string *warn, std::string *err,
     // Every layer the composed namespace needs is loaded by now; anything the
     // prefetch still has queued was not reached (e.g. arcs on inactive prims).
     StopArcLayerPrefetch(&prefetch, warn);
+    AdoptWarmDeferredPayloads();
 #endif
     if (trimmer_) {
       // The arc-layer prefetch loads every arc target it finds, including
@@ -2665,6 +2657,51 @@ auto Cache::Impl::WarmSubtree(WarmTask root, WarmShared *shared,
 #endif
 
 #if defined(LIGHTUSD_ENABLE_THREAD)
+auto Cache::Impl::AdoptWorkerIssues(std::vector<CompositionIssue> found) -> void {
+    // Which worker resolves a prim, and whether two of them re-derive a shared
+    // ancestor, depends on timing: sort and drop repeats so the result does not.
+    const auto key = [](const CompositionIssue &i) {
+      return std::tie(i.code, i.site, i.message);
+    };
+    const auto less = [&](const CompositionIssue &a, const CompositionIssue &b) {
+      return key(a) < key(b);
+    };
+    std::vector<CompositionIssue> known(issues_);
+    std::sort(known.begin(), known.end(), less);
+    std::sort(found.begin(), found.end(), less);
+    found.erase(std::unique(found.begin(), found.end(),
+                            [&](const CompositionIssue &a,
+                                const CompositionIssue &b) {
+                              return key(a) == key(b);
+                            }),
+                found.end());
+    for (CompositionIssue &issue : found) {
+      if (!std::binary_search(known.begin(), known.end(), issue, less))
+        issues_.push_back(std::move(issue));
+    }
+  }
+
+auto Cache::Impl::AdoptWarmDeferredPayloads() -> void {
+    // The warm pass may descend an instance before it sees the group's first
+    // member. The stage has no prims below such an instance, so a payload
+    // deferred there is not one of the stage's.
+    const auto below_instance = [&](const std::string &path) {
+      for (size_t slash = path.rfind('/');
+           slash != std::string::npos && slash != 0;
+           slash = path.rfind('/', slash - 1)) {
+        const std::string_view ancestor(path.data(), slash);
+        const auto it = prototype_of.find(ancestor);
+        if (it != prototype_of.end() && it->second.proto != std::string(ancestor))
+          return true;
+      }
+      return false;
+    };
+    for (const std::string &path : warm_deferred_payloads_) {
+      if (!below_instance(path)) deferred_payload_prims.insert(path);
+    }
+    warm_deferred_payloads_.clear();
+  }
+
 auto Cache::Impl::ParallelWarmSources(const std::vector<std::string> &root_names, int nt,
                           std::string *warn, std::string *err) -> void {
     using PWClock = std::chrono::steady_clock;
@@ -2764,6 +2801,7 @@ auto Cache::Impl::ParallelWarmSources(const std::vector<std::string> &root_names
       wp->layer_stacks = layer_stacks;
       wp->stack_by_id = stack_by_id;
       wp->source_seed_cache = &sources_cache;
+      wp->deferred_payload_seed_ = &deferred_payload_prims;
       wp->nm_pool_.clear();
       wp->nm_seed_ = &nm_pool_;
       wp->nm_seed_count_ = seed_pool_count;
@@ -2852,6 +2890,7 @@ auto Cache::Impl::ParallelWarmSources(const std::vector<std::string> &root_names
       }
       destroy_cv.notify_one();
     };
+    std::vector<CompositionIssue> worker_issues;
     for (int t = 0; t < W; ++t) {
       worker_delta_entries += workers[static_cast<size_t>(t)]->sources_cache.size();
       const auto m0 = PWClock::now();
@@ -2864,6 +2903,11 @@ auto Cache::Impl::ParallelWarmSources(const std::vector<std::string> &root_names
       }
       if (warn) *warn += wwarn[static_cast<size_t>(t)];
       if (err) *err += werr[static_cast<size_t>(t)];
+      Impl &wk = *workers[static_cast<size_t>(t)];
+      std::move(wk.issues_.begin(), wk.issues_.end(),
+                std::back_inserter(worker_issues));
+      warm_deferred_payloads_.insert(wk.deferred_payload_prims.begin(),
+                                     wk.deferred_payload_prims.end());
       hand_off(std::move(workers[static_cast<size_t>(t)]));
       if (prof) {
         destroy_ns += static_cast<uint64_t>(
@@ -2877,6 +2921,7 @@ auto Cache::Impl::ParallelWarmSources(const std::vector<std::string> &root_names
     }
     destroy_cv.notify_one();
     destroyer.join();
+    AdoptWorkerIssues(std::move(worker_issues));
     if (prof) {
       auto ms = [](PWClock::time_point a, PWClock::time_point b) {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(b - a)
@@ -3080,10 +3125,11 @@ auto Cache::Impl::DropIndex(const std::string &key) -> void {
 
 auto Cache::Impl::Invalidate(const Path &prim_path) -> void {
     LIGHTUSD_PCP_LOCK(api_mu_);
-    Invalidate_locked(prim_path);
+    Invalidate_locked(prim_path, /*site_changed=*/true);
   }
 
-auto Cache::Impl::Invalidate_locked(const Path &prim_path) -> void {
+auto Cache::Impl::Invalidate_locked(const Path &prim_path,
+                                    bool site_changed) -> void {
     const std::string base = prim_path.str();
     std::set<std::string> to_drop;
 
@@ -3100,27 +3146,26 @@ auto Cache::Impl::Invalidate_locked(const Path &prim_path) -> void {
     }
     for (const std::string &k : to_drop) DropIndex(k);
 
-    // sources_cache + deferred state may have descendants not in index_cache.
-    // Stack-qualified intermediate keys ("@N:/path" / "!N:/path") are not prim
-    // paths, so IsPathAtOrUnder never matches them; drop them all (they are
-    // cheap to recompute and a stale relocate-source / arc-target expansion
-    // under the invalidated subtree would otherwise survive).
+    // Lazily composed prims record no dependencies: when the opinions at `base`
+    // changed, any of them can hold sources that came through an arc to it. A
+    // variant selection or payload rule is scoped to the composed path, so it
+    // reaches only the prims at/under it. Stack-qualified intermediate keys
+    // ("@N:/path" / "!N:/path") are cheap to recompute and always dropped.
     sources_cache.erase_if([&](const std::string &k) {
       const bool qualified = !k.empty() && (k[0] == '@' || k[0] == '!');
-      return qualified || IsPathAtOrUnder(k, base);
+      return site_changed || qualified || IsPathAtOrUnder(k, base);
     });
     for (auto it = deferred_payload_prims.begin();
          it != deferred_payload_prims.end();) {
       if (IsPathAtOrUnder(*it, base)) it = deferred_payload_prims.erase(it);
       else ++it;
     }
-    // Phase 10: drop lazily-composed specs at/under the path.
     for (auto it = composed_cache_.begin(); it != composed_cache_.end();) {
-      if (IsPathAtOrUnder(it->first, base)) it = composed_cache_.erase(it);
+      if (site_changed || IsPathAtOrUnder(it->first, base)) it = composed_cache_.erase(it);
       else ++it;
     }
     for (auto it = composed_children_.begin(); it != composed_children_.end();) {
-      if (IsPathAtOrUnder(it->first, base)) it = composed_children_.erase(it);
+      if (site_changed || IsPathAtOrUnder(it->first, base)) it = composed_children_.erase(it);
       else ++it;
     }
     // Diagnostics are a per-edit-cycle log: an invalidation begins a fresh
@@ -3154,6 +3199,15 @@ auto Cache::Impl::InvalidateLayer(const std::string &layer_id) -> void {
     composed_children_.clear();
     issues_.clear();  // fresh diagnostics for the recomposition.
     reg_->Drop(layer_id);
+    // The stacks holding the old layer stay (other entries refer to them by
+    // index), but the next arc that asks for one builds it anew. The root
+    // stack is entry 0 and is replaced by ReloadLayer only.
+    for (auto it = stack_by_id.begin(); it != stack_by_id.end();) {
+      const auto &ids = layer_stacks[it->second].layer_identifiers;
+      const bool holds = it->second != 0 &&
+                         std::find(ids.begin(), ids.end(), layer_id) != ids.end();
+      it = holds ? stack_by_id.erase(it) : std::next(it);
+    }
   }
 
 auto Cache::Impl::ReloadLayer(const std::string &layer_id, std::string *warn,
@@ -3206,6 +3260,14 @@ auto Cache::Impl::ReloadLayer(const std::string &layer_id, std::string *warn,
     // replacement succeeds. Preload atomically replaces the registry entry.
     reg_->Preload(layer_id, replacement);
 
+    // The replacement can still fail to open (a missing sublayer with
+    // error_when_asset_not_found): keep composing the old stacks then.
+    const std::shared_ptr<Layer> old_root = root_layer;
+    std::shared_ptr<Layer> old_layer;
+    for (const LayerStack &stack : layer_stacks) {
+      for (size_t i = 0; i < stack.layers.size() && !old_layer; ++i)
+        if (stack.layer_identifiers[i] == layer_id) old_layer = stack.layers[i];
+    }
     if (layer_id == root_identifier) root_layer = replacement;
 
     // PrimIndex and Src objects retain layer-stack indices and pointers into
@@ -3229,12 +3291,20 @@ auto Cache::Impl::ReloadLayer(const std::string &layer_id, std::string *warn,
     prototype_of.clear();
     instances_by_prototype.clear();
     issues_.clear();
+    auto old_stacks = std::move(layer_stacks);
+    auto old_stack_ids = std::move(stack_by_id);
     layer_stacks.clear();
     stack_by_id.clear();
 
-    const uint32_t root_stack =
-        InternLayerStack(root_layer, root_identifier, warn, err);
-    return root_stack != UINT32_MAX;
+    if (InternLayerStack(root_layer, root_identifier, warn, err) !=
+        kInvalidStack) {
+      return true;
+    }
+    layer_stacks = std::move(old_stacks);
+    stack_by_id = std::move(old_stack_ids);
+    root_layer = old_root;
+    if (old_layer) reg_->Preload(layer_id, std::move(old_layer));
+    return false;
   }
 
 auto Cache::Impl::LoadPayload(const Path &prim_path, bool with_descendants,

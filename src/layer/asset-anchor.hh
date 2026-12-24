@@ -30,6 +30,10 @@
 namespace lightusd {
 class Layer;
 
+/// The directory of `identifier`, as an anchor. A directory whose name looks
+/// like a package path ("shot[1]") keeps a trailing '/' to tell them apart.
+std::string AssetAnchorDirectory(const std::string& identifier);
+
 /// Intern an anchor directory or package-layer identifier and return its id.
 /// The empty string maps to 0
 /// ("no anchor" -- the consumer falls back to its default base directory).

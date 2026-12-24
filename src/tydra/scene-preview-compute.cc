@@ -16,6 +16,7 @@
 #include "../pcp/cache.hh"
 #include "resolver/asset-resolver.hh"
 #include "render-converter.hh"
+#include "scene-preview-internal.hh"
 #include "scene-preview-photometry.hh"
 #include "texture-cache.hh"
 #include "tydra/vol/volume-field.hh"
@@ -179,7 +180,8 @@ bool ValidatePreviewDispatch(const std::vector<uint32_t>& data, size_t count,
     return fail();
   // Scalar-volume header: receiver prim count for light/shadow linking. Geometry
   // and voxel-conversion buffers reuse this index as payload.
-  if (data[47] > 4096) return fail();
+  // Every receiver is a volume of this buffer, so its size is the only limit.
+  if (data[47] > data[3]) return fail("receiver count");
   for (size_t i : {size_t(4), size_t(8), size_t(12), size_t(16), size_t(20)})
     for (size_t k = 0; k < 3; ++k)
       if (!std::isfinite(scalar(i + k))) return fail();
@@ -357,8 +359,9 @@ bool PreviewVolumeRenderer::load(const ScenePreviewResult& result,
   if (!impl_->compute) return false;
   usd::Stage stage;
   usd::AssetResolver resolver;
-  usd::pcp::CompositionOptions options;
+  usd::pcp::CompositionOptions options = result.source_composition;
   options.num_threads = 1;
+  const double time = result.source_time_code;
   std::string warning;
   if (!usd::pcp::ComposeStageFromFile(result.usd_path, resolver, &stage,
                                       options, &warning, error))
@@ -385,17 +388,36 @@ bool PreviewVolumeRenderer::load(const ScenePreviewResult& result,
   };
   std::vector<LightSource> lights;
   RenderSceneConverter converter;
+  converter.SetTimeCode(time);
+  // Look every ancestor up by path: the parent of an instance proxy at the
+  // instance root is the prim that carries the prototype, not the instance.
+  auto visible = [&](const usd::UsdPrim& prim) {
+    std::string path = prim.GetPath().str();
+    while (path.size() > 1) {
+      const std::set<std::string> only_this{path};
+      const auto at = stage.GetPrimAtPath(usd::Path(path));
+      if (!at || !preview_detail::Visible(at, time, &only_this)) return false;
+      path.resize(path.rfind('/'));
+    }
+    return true;
+  };
+  // GetPropertyValue() alone adds the schema and prototype fallbacks.
+  auto value_at = [&](const usd::UsdPrim& prim, const char* name) {
+    const auto* value = prim.GetValueAtTime(name, time);
+    return value && !value->is_block() ? value : prim.GetPropertyValue(name);
+  };
   // Lights below native instances belong to every instance: visit instance proxies.
   stage.TraverseInstanceProxies([&](const usd::UsdPrim& prim) {
-    if (prim.GetTypeName().find("Light") != std::string::npos) {
+    if (prim.GetTypeName().find("Light") != std::string::npos &&
+        visible(prim)) {
       RenderLight light;
       if (converter.ConvertLight(stage, prim, &light)) {
         double world[16];
-        usd::ComputeWorldTransform(stage, prim, world);
+        usd::ComputeWorldTransform(stage, prim, world, time);
         for (size_t k = 0; k < 16; ++k) light.transform.m[k] = float(world[k]);
         LightSource item;
         item.value = std::move(light);
-        if (const auto* asset = prim.GetPropertyValue("inputs:texture:file"))
+        if (const auto* asset = value_at(prim, "inputs:texture:file"))
           if (asset->as_asset_path()) {
             const auto* spec = prim.GetPrimSpec();
             const auto anchor =
@@ -452,9 +474,9 @@ bool PreviewVolumeRenderer::load(const ScenePreviewResult& result,
         lights.push_back(std::move(item));
       }
     }
-    if (prim.GetTypeName() != "OpenVDBAsset") return true;
-    auto* name = prim.GetPropertyValue("fieldName");
-    auto* path = prim.GetPropertyValue("filePath");
+    if (prim.GetTypeName() != "OpenVDBAsset" || !visible(prim)) return true;
+    auto* name = value_at(prim, "fieldName");
+    auto* path = value_at(prim, "filePath");
     if (!name || !path || !path->as_asset_path()) return true;
     const std::string field = name->as_token();
     if (field != "surface" && field != "density") return true;
@@ -491,7 +513,7 @@ bool PreviewVolumeRenderer::load(const ScenePreviewResult& result,
           prim_ids.emplace(parent, static_cast<uint32_t>(prim_ids.size() + 1))
               .first->second;
 
-      usd::ComputeWorldTransform(stage, prim, selected.world.data());
+      usd::ComputeWorldTransform(stage, prim, selected.world.data(), time);
       fields[parent] = std::move(selected);
     }
     return true;
@@ -810,7 +832,11 @@ bool PreviewVolumeRenderer::load(const ScenePreviewResult& result,
   }
   // Light/shadow linking masks. Ids are 1-based, so a 32-bit word covers ids
   // 1..31 and one trailing word covers the remainder. A zero pointer means the
-  // light links everything.
+  // light links everything. A target covers the volumes at and below it.
+  // Converted previews replace the source prims by tiles, so their links cannot
+  // be mapped back: such a light reaches everything rather than nothing.
+  const bool converted = std::any_of(
+      files.begin(), files.end(), [](const Field& f) { return !f.independent; });
   const uint32_t prim_count = static_cast<uint32_t>(prim_ids.size());
   data[47] = prim_count;
   const size_t link_words = (size_t(prim_count) + 32u) / 32u;
@@ -822,11 +848,19 @@ bool PreviewVolumeRenderer::load(const ScenePreviewResult& result,
         const auto& links = which == 0 ? item.light_links : item.shadow_links;
         if (links.empty()) continue;
         std::vector<uint32_t> mask(link_words, 0);
-        for (const auto& target : links) {
-          const auto found = prim_ids.find(target);
-          if (found == prim_ids.end()) continue;
-          mask[found->second >> 5] |= 1u << (found->second & 31u);
-        }
+        bool mapped = false;
+        for (const auto& target : links)
+          for (auto it = prim_ids.lower_bound(target);
+               it != prim_ids.end() &&
+               it->first.compare(0, target.size(), target) == 0;
+               ++it) {
+            if (it->first.size() > target.size() && target != "/" &&
+                it->first[target.size()] != '/')
+              continue;  // A sibling that shares the prefix.
+            mask[it->second >> 5] |= 1u << (it->second & 31u);
+            mapped = true;
+          }
+        if (!mapped && converted) continue;
         if (data.size() + link_words > UINT32_MAX ||
             uint64_t(data.size() + link_words) * 4 > budget - reserve) {
           *error = "light link masks exceed preview budget";

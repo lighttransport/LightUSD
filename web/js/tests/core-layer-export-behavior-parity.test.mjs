@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {loadWasm} from '../src/usdzconvert.js';
+import {legacyFields} from './layer-json-contract.mjs';
 
 const TEST_NAME = 'core-layer-export-behavior-parity.test.mjs';
 const wasm64 = process.env.LIGHTUSD_WASM64 === '1';
@@ -118,14 +119,18 @@ const materialBytes = fixture('tests/usda/c-core-material-queries.usda');
       walk(json.primSpecs);
       return dropped;
     };
-    const coreJSON = JSON.parse(document.exportJSON().text);
+    const coreFull = JSON.parse(document.exportJSON().text);
+    assert.deepEqual(coreFull.primSpecs.World.children.Material.metas?.apiSchemas,
+      [{op: 'prepend', items: ['MaterialXConfigAPI']}], 'core adds prim metadata');
+    const coreJSON = legacyFields(coreFull);
     assert.equal(dropValueConnections(coreJSON), 2, 'value+connection attributes keep connections');
     assert.equal(dropValueConnections(JSON.parse(loader.layerToJSON())), 0);
     assert.deepEqual(coreJSON, JSON.parse(loader.layerToJSON()), 'layerToJSON');
     exercised.set('layerToJSON', 'delta');
     // Both products emit the same document for either embed/array mode.
     for (const [embed, mode] of [[false, 'base64'], [true, 'buffer']]) {
-      const coreOptioned = JSON.parse(document.exportJSONWithOptions(embed, mode).text);
+      const coreOptioned = legacyFields(
+        JSON.parse(document.exportJSONWithOptions(embed, mode).text));
       dropValueConnections(coreOptioned);
       assert.deepEqual(coreOptioned, JSON.parse(loader.layerToJSONWithOptions(embed, mode)),
         `layerToJSONWithOptions ${embed}/${mode}`);

@@ -238,13 +238,16 @@
     // element is an offset into the record's stem (a property's element is
     // its name), flags share one byte, and every array is released as soon
     // as the next step no longer reads it.
-    enum : uint8_t { kEncoded = 1, kProp = 2, kRoot = 4, kSibling = 8 };
+    // kTargetAttr: `.e` below a relationship target (`/A.r[/B].e`). OpenUSD
+    // writes such an element with its dot and not as a prim property.
+    enum : uint8_t { kEncoded = 1, kProp = 2, kRoot = 4, kSibling = 8,
+                     kTargetAttr = 32 };
     std::vector<uint32_t> parent(N, kNoNode);
     std::vector<uint32_t> elem_off(N, 0);
     std::vector<uint8_t> flags(N, uint8_t{0});
     auto elem_of = [&](size_t i) -> std::string_view {
       const PathRec& r = paths_[i];
-      if (flags[i] & kProp) return r.name();
+      if (flags[i] & (kProp | kTargetAttr)) return r.name();
       return std::string_view(r.stem()).substr(elem_off[i]);
     };
     // Parent/element per record: FindPath is a read-only probe, so slices run
@@ -262,7 +265,8 @@
         flags[i] = kEncoded;
         ++count;
         if (!r.name().empty()) {
-          flags[i] |= kProp;
+          flags[i] |= !r.stem().empty() && r.stem().back() == ']'
+                          ? kTargetAttr : kProp;
           if (!r.stem().empty()) {
             if (r.stem() != cached_prop_stem || cached_prop_parent == kNoNode) {
               cached_prop_parent = FindPath(r.stem());
@@ -276,6 +280,14 @@
         }
         if (r.stem() == "/") {
           flags[i] |= kRoot;
+          continue;
+        }
+        const size_t target = TargetElemPos(r.stem());
+        if (target != std::string_view::npos) {
+          elem_off[i] = static_cast<uint32_t>(target);
+          parent[i] = FindPath(r.stem().substr(0, target));
+          if (parent[i] == kNoNode)
+            parent_miss.store(true, std::memory_order_relaxed);
           continue;
         }
         const size_t sl = r.stem().rfind('/');
@@ -553,7 +565,9 @@
         const uint32_t node = order[k];
         const bool root = (flags[node] & kRoot) != 0;
         const std::string_view tok_text = root ? std::string_view() : elem_of(node);
-        auto it = token_to_index_.find(tok_text);
+        auto it = (flags[node] & kTargetAttr)
+                      ? token_to_index_.find("." + std::string(tok_text))
+                      : token_to_index_.find(tok_text);
         if (it == token_to_index_.end()) {
           token_miss.store(true, std::memory_order_relaxed);
           return;

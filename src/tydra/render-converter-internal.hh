@@ -113,6 +113,9 @@ class RenderSceneConverter::Impl {
   /// Lazily create the shared default material (MaterialConfig::
   /// assign_default_material); returns its id.
   int32_t GetOrCreateDefaultMaterial(RenderScene* scene);
+  // Resolves the prototypes of every converted PointInstancer and, when
+  // configured, expands their draws. Runs once all of them are in the scene.
+  void ResolvePointInstancers(RenderScene* scene);
   void AssignPointInstanceDrawMaterials(RenderScene* scene);
   void DuplicatePointInstanceMeshes(RenderScene* scene);
 
@@ -125,9 +128,20 @@ class RenderSceneConverter::Impl {
   bool ExtractMeshTopology(const UsdPrim& prim, RenderMesh* mesh);
   /// Drop faces with out-of-range (or negative) indices and truncate counts
   /// that overrun the index buffer; appends a warning when anything changed.
-  void SanitizeMeshTopology(RenderMesh* mesh);
+  /// `repair` (optional) then says how authored per-face / per-corner data maps
+  /// onto the repaired topology.
+  struct TopologyRepair {
+    bool active = false;           // the topology was changed
+    size_t authored_faces = 0;
+    size_t authored_corners = 0;   // authored faceVertexIndices count
+    size_t authored_count_sum = 0; // authored faceVertexCounts total
+    std::vector<uint32_t> kept_faces;    // authored index of each kept face
+    std::vector<uint32_t> kept_corners;  // authored index of each kept corner
+  };
+  void SanitizeMeshTopology(RenderMesh* mesh, TopologyRepair* repair = nullptr);
   bool ExtractMeshPrimvars(const UsdPrim& prim, RenderMesh* mesh,
-                           bool custom_only = false);
+                           bool custom_only = false,
+                           const TopologyRepair* repair = nullptr);
 
   // Triangulation
   bool TriangulateFan(const uint32_t* face_vertex_counts, size_t face_count,
@@ -181,6 +195,11 @@ class RenderSceneConverter::Impl {
   /// Cumulative per-operation memory guard for expensive phases. Chunked
   /// geometry has an additional exact per-conversion allocation budget.
   bool BudgetWouldExceed(size_t estimate, const char* phase);
+  /// True when `bytes` of memory that is freed again before returning does not
+  /// fit next to the accounted bytes. Neither charges nor latches the budget.
+  bool ScratchWouldExceed(size_t bytes);
+  /// max_resident_bytes, tightened by max_in_flight_bytes when that is set.
+  size_t OperationByteLimit() const;
   void ResetOperationState();
   size_t budget_accounted_bytes_ = 0;
   bool budget_exceeded_ = false;

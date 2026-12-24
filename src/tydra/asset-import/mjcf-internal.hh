@@ -159,6 +159,14 @@ constexpr char kPluginMeshPrefix[] = "mjcf-plugin-mesh:";
 // Marks a <geom type="sdf"> after it is rewritten to a mesh geom.
 constexpr char kSdfGeomMarker[] = "lightusd-sdf";
 
+// Marks an asset whose `file` ExpandIncludes already anchored to its
+// document and asset directories (see ResolveAssetPath).
+constexpr char kResolvedAsset[] = "_lightusd_resolved";
+
+// Marks the top-level <default> of an attached model: a class of its own that
+// neither inherits from nor contributes to the main class.
+constexpr char kIsolatedDefault[] = "_lightusd_isolated";
+
 
 // Mesh assets parsed ahead of use by worker threads with private readers.
 // Only a load whose side effects were reads, budget charges, warnings and
@@ -324,6 +332,10 @@ bool LoadBinarySTL(const fs::path& filename, bool smoothnormal, Mesh* mesh,
 bool ClipPolygon(const std::vector<float>& pos, const int32_t* poly, size_t n,
                  std::vector<int32_t>* tri, size_t* work = nullptr, bool* exhausted = nullptr);
 bool TriangulateLikeMuJoCo(Mesh* mesh);
+bool ConvexHullMesh(const std::vector<float>& vertices, bool smoothnormal, Mesh* mesh,
+                    std::string* why);
+bool BuildInlineMesh(const pugi::xml_node& node, const std::string& name, Mesh* mesh,
+                     std::string* why);
 bool LoadOBJ(const fs::path& filename, bool smoothnormal, Mesh* mesh, std::string* err);
 void PreloadJobs(const std::vector<std::pair<PreloadKey, PreloadJob>>& jobs);
 void PreloadMeshFiles(const std::vector<PreloadKey>& keys);
@@ -366,6 +378,9 @@ void AddGeomPhysicsAttrs(const pugi::xml_node& geom_node, const AttrMap& cls,
 fs::path CompilerAssetDir(const pugi::xml_node& root, const fs::path& base_dir, const char* kind);
 fs::path ResolveMeshPath(const fs::path& base_dir, const fs::path& mesh_dir,
                          const std::string& file);
+// The file of an <asset> element, whether or not it is anchored already.
+fs::path ResolveAssetPath(const pugi::xml_node& node, const fs::path& base_dir,
+                          const fs::path& asset_dir);
 std::map<std::string, MeshAsset> CollectMujocoAssets(const pugi::xml_node& root,
                                                      const fs::path& base_dir);
 void NormalizeHField(std::vector<float>* data);
@@ -377,8 +392,10 @@ bool MeshTriangles(const Mesh& mesh, std::vector<int32_t>* tri);
 bool FitMeshGeom(const pugi::xml_node& geom_node, const AttrMap& cls,
                  const std::map<std::string, MeshAsset>& assets,
                  const std::string& type, MeshFit* fit, std::string* err);
+bool FromtoFrame(const std::vector<double>& fromto, double* half_length,
+                 std::vector<double>* frame);
 void ApplyFromtoFrame(const pugi::xml_node& geom_node, const AttrMap& cls,
-                      const std::vector<double>& body_world, size_t axis,
+                      const std::vector<double>& body_world,
                       std::array<double, 3>* size, std::vector<double>* matrix);
 bool BuildGeomPayload(const pugi::xml_node& geom_node, const AttrMap& cls,
                       const std::string& cls_name,
@@ -420,6 +437,7 @@ void AddJointFromNode(const pugi::xml_node& joint_node, const AttrMap& jcls,
                       const std::string& child_name,
                       const std::vector<double>& origin_matrix,
                       const std::array<double, 3>& origin_pos, Json* joints);
+bool MjcfJointInParent(const pugi::xml_node& node);
 bool ExpandMjcfActuator(const pugi::xml_node& node, const std::string& type,
                         Json* a);
 AttrMap MjcfShortcutSource(const Defaults& d, std::string cls, const std::string& kind);
@@ -496,13 +514,19 @@ bool VisitMujocoBody(const pugi::xml_node& body_node,
                      const std::map<std::string, HFieldAsset>& hfields,
                      const Options& opts, const Context& ctx, Json* links,
                      Json* joints, Stats* stats, std::string* err);
+const std::set<std::string>& ElementRefAttrs();
 const std::set<std::string>& AttachRefAttrs();
+bool KeepsNameOnAttach(const pugi::xml_node& node, const std::string& key);
 void PrefixAttachNode(pugi::xml_node node, const std::string& prefix,
                       double angle_scale);
 void PrefixAttachSubtree(pugi::xml_node node, const std::string& prefix,
                          double angle_scale);
 void CollectAttachNodes(pugi::xml_node n, std::vector<pugi::xml_node>* out);
-pugi::xml_node FindBodyByName(pugi::xml_node n, const std::string& name);
+pugi::xml_node FindAttachSource(pugi::xml_node n, const char* tag, const std::string& name);
+void NameFileAssets(pugi::xml_node root);
+void ConvertEulerToQuat(pugi::xml_node root, const Context& ctx);
+void IsolateMainDefault(pugi::xml_node root, const std::string& main,
+                        const std::string& prefixed_main);
 bool ChargeExpansion(size_t elements, const char* what, std::string* err);
 size_t CountElements(pugi::xml_node node);
 bool ExpandAttachments(pugi::xml_node root, const fs::path& base_dir,

@@ -36,6 +36,16 @@ static bool ConvertPayloadLayer(
                     "` (expected legacy, newton or openusd)";
     return false;
   }
+  {
+    std::set<std::string> used;
+    const Json &materials = payload.Array("materials");
+    for (size_t i = 0; i < materials.size(); ++i) {
+      const std::string source =
+          JsonString(materials[i], "name", "material_" + std::to_string(i));
+      if (!profile.material_names.count(source))
+        profile.material_names[source] = ChildName(Sanitize(source, "material"), &used);
+    }
+  }
   ProfileScope profile_scope(profile);
   // The openusd profile keeps MjcPhysics records (tendons, MjcActuator,
   // keyframes, sensors, contact pairs) but has no schema for Newton-only

@@ -310,7 +310,18 @@ class Exporter {
         for (size_t i = 1; i < uv.size(); i += 2) uv[i] = 1.f - uv[i];
         for (size_t i = 0; i < normals.size(); i += 3) {
           const double length = std::sqrt(double(normals[i]) * normals[i] + double(normals[i+1]) * normals[i+1] + double(normals[i+2]) * normals[i+2]);
-          if (length <= 0 || !std::isfinite(length)) { result.error = "invalid normal: " + mesh.prim_path; return false; }
+          if (length <= 0 || !std::isfinite(length)) {
+            // The triangle's own normal (+Z for one without area).
+            const float *p = &positions[i / 9 * 9];
+            const double u[3] = {double(p[3]) - p[0], double(p[4]) - p[1], double(p[5]) - p[2]};
+            const double v[3] = {double(p[6]) - p[0], double(p[7]) - p[1], double(p[8]) - p[2]};
+            const double n[3] = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
+            const double area = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+            const bool usable = area > 0 && std::isfinite(area);
+            for (size_t c = 0; c < 3; ++c) normals[i+c] = usable ? float(n[c] / area) : c == 2 ? 1.f : 0.f;
+            Loss(mesh.prim_path, "invalid normals replaced by face normals");
+            continue;
+          }
           for (size_t c = 0; c < 3; ++c) normals[i+c] = float(normals[i+c] / length);
         }
         std::vector<uint32_t> indices;

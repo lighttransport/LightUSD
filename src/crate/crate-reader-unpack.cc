@@ -332,7 +332,8 @@ bool CrateReader::Impl::DecodeSplineToText(ValueRep rep, std::string* out) {
     }
     for (SplineKnot& knot : sd.knots) {
       if (knot.time == knot_time) {
-        knot.custom_data_source = PrintValue(dict_value);
+        if (!PrintDictionaryBounded(dict_value, PrintOptions(),
+                                    &knot.custom_data_source)) return false;
         break;
       }
     }

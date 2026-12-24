@@ -270,9 +270,10 @@ Mesh MakeBoxMesh(const std::array<double, 3>& half) {
       {{x, y, z}},
       {{-x, y, z}},
   }};
-  const int faces[12][3] = {{0, 1, 2}, {0, 2, 3}, {4, 6, 5}, {4, 7, 6},
-                            {0, 4, 5}, {0, 5, 1}, {1, 5, 6}, {1, 6, 2},
-                            {2, 6, 7}, {2, 7, 3}, {3, 7, 4}, {3, 4, 0}};
+  // Counter-clockwise seen from outside.
+  const int faces[12][3] = {{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7},
+                            {0, 5, 4}, {0, 1, 5}, {1, 6, 5}, {1, 2, 6},
+                            {2, 7, 6}, {2, 3, 7}, {3, 4, 7}, {3, 0, 4}};
   for (const auto& f : faces) AppendTri(&mesh, v[f[0]], v[f[1]], v[f[2]]);
   return mesh;
 }
@@ -353,8 +354,8 @@ Mesh MakeCylinderMesh(double radius, double half_length, int slices) {
                                    static_cast<float>(r * std::sin(a1)), -h}};
     const std::array<float, 3> p2{{p0[0], p0[1], h}};
     const std::array<float, 3> p3{{p1[0], p1[1], h}};
-    AppendTri(&mesh, p0, p2, p1);
-    AppendTri(&mesh, p1, p2, p3);
+    AppendTri(&mesh, p0, p1, p2);
+    AppendTri(&mesh, p1, p3, p2);
     AppendTri(&mesh, bottom, p1, p0);
     AppendTri(&mesh, top, p2, p3);
   }

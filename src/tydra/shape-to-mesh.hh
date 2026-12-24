@@ -744,8 +744,11 @@ inline void GenerateCapsuleMesh(
   // Build quad faces for all sections
   // Each hemisphere and the cylinder section keep a duplicate boundary ring
   // so their normals/UV seams remain independent. Connect every adjacent pair.
+  // The exception is the top pole (ring halfSegs): the next ring is the
+  // cylinder's upper edge, and joining them would put a cone inside the cap.
   int totalRings = 2 * halfSegs + hs + 2;
   for (int j = 0; j < totalRings; ++j) {
+    if (j == halfSegs) continue;
     // The top hemisphere advances toward +Y, but the cylinder and bottom
     // hemisphere advance toward -Y. The same corner order therefore gives
     // those latter sections inward-facing quads. Normalize each section here

@@ -75,6 +75,13 @@ const std::vector<::lightusd::Path>* PrimaryDataInputConnection(
   return nullptr;
 }
 
+// A NodeGraph or Material property without a connection is the end of the
+// chain: it is an interface input (or an unconnected output), and its sibling
+// interface inputs have nothing to do with it.
+bool IsInterfaceContainer(const UsdPrim& prim) {
+  return ::lightusd::IsNodeGraph(prim) || ::lightusd::IsMaterial(prim);
+}
+
 bool ResolveConnectedEndpoint(const Stage& stage,
                               const std::string& connection_path,
                               double time_code,
@@ -98,7 +105,7 @@ bool ResolveConnectedEndpoint(const Stage& stage,
     const ::lightusd::PrimSpec* spec = prim.GetPrimSpec();
     const std::vector<::lightusd::Path>* connections =
         spec ? spec->connection(prop_name) : nullptr;
-    if (!connections || connections->empty()) {
+    if ((!connections || connections->empty()) && !IsInterfaceContainer(prim)) {
       connections = PrimaryDataInputConnection(prim);
     }
     if (!connections || connections->empty()) {
@@ -183,6 +190,8 @@ RenderTexture::Channel ChannelFromConnection(
   return RenderTexture::Channel::RGBA;
 }
 
+}  // namespace
+
 WrapMode ParseWrapMode(const std::string& token) {
   // UsdUVTexture uses repeat/clamp/mirror/black, while MaterialX image nodes
   // call the equivalent modes periodic/clamp/mirror/constant. Keep the
@@ -197,6 +206,8 @@ WrapMode ParseWrapMode(const std::string& token) {
   // NOT repeat, which visibly tiles textures authored to clamp.
   return WrapMode::Clamp;
 }
+
+namespace {
 
 ColorSpace ParseColorSpace(const std::string& token) {
   if (token == "raw" || token == "Raw" || token == "none" ||
@@ -383,7 +394,7 @@ bool FindConnectedUtilityScalar(const Stage& stage, const UsdPrim& shader,
     const ::lightusd::PrimSpec* spec = node.GetPrimSpec();
     const std::vector<::lightusd::Path>* connections =
         spec ? spec->connection(prop_name) : nullptr;
-    if (!connections || connections->empty()) {
+    if ((!connections || connections->empty()) && !IsInterfaceContainer(node)) {
       connections = PrimaryDataInputConnection(node);
     }
     if (!connections || connections->empty()) return false;
@@ -432,9 +443,9 @@ bool RenderSceneConverter::Impl::ExtractShaderParam(const Stage& stage,
     (void)MaterialXConfiguredColorSpace(evaluation_context,
                                         &evaluation_space);
     MtlxConstantValue evaluated;
-    std::set<std::string> visiting;
+    MtlxEvalState eval_state;
     if (EvalMtlxConstantConnection(stage, connection_path, config_.time_code,
-                                   evaluation_space, &evaluated, &visiting,
+                                   evaluation_space, &evaluated, &eval_state,
                                    0)) {
       if (evaluated.components >= 3) {
         SetParamFloat3(out, evaluated.value[0], evaluated.value[1],
@@ -567,14 +578,22 @@ bool RenderSceneConverter::Impl::ExtractShaderParam(const Stage& stage,
             resolved_tile = config_.asset_resolver->Resolve(
                 tile_asset, authored_anchor.empty() ? std::string()
                                                     : (::lightusd::AssetResolver::IsPackagePath(authored_anchor) ? authored_anchor : authored_anchor + "/"));
-          } else if (!config_.asset_base_dir.empty()) {
+          } else if (!config_.asset_base_dir.empty() ||
+                     !authored_anchor.empty() ||
+                     ::lightusd::AssetResolver::IsAbsolutePath(tile_asset)) {
             ::lightusd::AssetResolver local_resolver;
-            local_resolver.SetWorkingDirectory(config_.asset_base_dir);
+            if (!config_.asset_base_dir.empty()) {
+              local_resolver.SetWorkingDirectory(config_.asset_base_dir);
+            }
             if (!authored_anchor.empty()) {
               resolved_tile = local_resolver.Resolve(tile_asset,
                                                      (::lightusd::AssetResolver::IsPackagePath(authored_anchor) ? authored_anchor : authored_anchor + "/"));
             }
-            if (!resolved_tile.exists) {
+            // Without a base directory a relative path must not be tried against
+            // the process working directory.
+            if (!resolved_tile.exists &&
+                (!config_.asset_base_dir.empty() ||
+                 ::lightusd::AssetResolver::IsAbsolutePath(tile_asset))) {
               resolved_tile = local_resolver.Resolve(tile_asset);
             }
           }

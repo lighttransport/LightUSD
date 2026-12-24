@@ -116,6 +116,7 @@ struct MtlxPreviewSurfaceData {
   std::string metallic_texture;
   std::string roughness_texture;
   std::string emissive_texture;
+  std::string opacity_texture;
   std::string occlusion_texture;
 };
 
@@ -127,6 +128,12 @@ struct MtlxTextureData {
   std::string filtertype = "linear";        // closest, linear, cubic
   float default_value[4] = {0.0f, 0.0f, 0.0f, 1.0f};
   std::string colorspace = "srgb_texture";
+  // <tiledimage> placement: uv * uv_scale + uv_offset.
+  float uv_scale[2] = {1.0f, 1.0f};
+  float uv_offset[2] = {0.0f, 0.0f};
+  // Applied to the sampled value: value * scale + bias.
+  float scale[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+  float bias[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 };
 
 /// MaterialX node graph representation
@@ -275,11 +282,15 @@ public:
   /// @param mtlx_content MaterialX XML content (string)
   /// @param material_name Name of material to convert (empty = first material)
   /// @param out Output render material
+  /// @param out_textures Textures the material reads, keyed by the
+  ///        UsdPreviewSurface input they drive ("diffuseColor", ...). The
+  ///        material's texture ids stay -1: there is no scene to index. When
+  ///        null, textures are reported in GetWarning().
   /// @return true on success
-  bool ConvertToRenderMaterial(const std::string& mtlx_content,
-                                const std::string& material_name,
-                                RenderMaterial* out,
-                                const std::string& anchor_path = "");
+  bool ConvertToRenderMaterial(
+      const std::string& mtlx_content, const std::string& material_name,
+      RenderMaterial* out, const std::string& anchor_path = "",
+      std::map<std::string, MtlxTextureData>* out_textures = nullptr);
 
   /// Convert MaterialX file to RenderMaterial
   bool ConvertFileToRenderMaterial(const std::string& filename,
@@ -324,6 +335,9 @@ public:
   /// path followed by the subset name as their geometry path. Volume graphs
   /// are retained on RenderVolume for a consumer to evaluate; renderers that
   /// use only legacy volume constants do not automatically render them.
+  /// Textures read by the assigned materials are added to scene->textures and
+  /// scene->images; relative files resolve beside anchor_path, and image
+  /// pixels are not loaded.
   /// On failure the scene is unchanged.
   bool ApplyLookToRenderScene(const std::string& mtlx_content,
                               const std::string& look_name,

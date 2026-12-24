@@ -58,11 +58,81 @@ bool FormatJSONMetadataUSDValue(const minijson::Value& encoded, bool tuple,
   return true;
 }
 
+namespace {
+bool IsStringBacked(tn::TypeId type) {
+  return type == tn::TypeId::String || type == tn::TypeId::Token ||
+         type == tn::TypeId::AssetPath || type == tn::TypeId::PathExpression;
+}
+
+bool IsIntegerType(tn::TypeId type) {
+  return type == tn::TypeId::Int || type == tn::TypeId::UInt ||
+         type == tn::TypeId::Int64 || type == tn::TypeId::UInt64 ||
+         type == tn::TypeId::UChar;
+}
+
+// The payload of a typed record (or of a scalar with a type hint), read as
+// `type`. Text goes into the value directly: JSON and USD escapes differ.
+bool ParseTypedPayload(const minijson::Value& payload, tn::TypeId type,
+                       bool is_array, tn::Value* out) {
+  if (IsStringBacked(type)) {
+    if (!is_array) {
+      if (!payload.is_string()) return false;
+      *out = tn::Value::MakeStringLike(payload.get_string(), type);
+      return true;
+    }
+    if (!payload.is_array()) return false;
+    std::vector<std::string> items;
+    items.reserve(payload.size());
+    for (const minijson::Value& item : payload) {
+      if (!item.is_string()) return false;
+      items.push_back(item.get_string());
+    }
+    *out = tn::Value::MakeStringLikeArray(items, type);
+    return true;
+  }
+  std::string text;
+  const bool compound = tn::GetComponentCount(type) > 1;
+  if (is_array) {
+    if (!payload.is_array()) return false;
+    text.push_back('[');
+    bool first = true;
+    for (const minijson::Value& item : payload) {
+      if (!first) text.append(", ");
+      first = false;
+      if (!FormatJSONMetadataUSDValue(item, compound, &text)) return false;
+    }
+    text.push_back(']');
+  } else if (!FormatJSONMetadataUSDValue(payload, compound, &text)) {
+    return false;
+  }
+  tn::Lexer lexer(text.data(), text.size());
+  tn::ParseResult parsed = is_array ? tn::ParseArrayValue(lexer, type)
+                                    : tn::ParseValue(lexer, type);
+  if (!parsed.success || lexer.peek().type != tn::TokenType::Eof) return false;
+  *out = std::move(parsed.value);
+  return true;
+}
+}  // namespace
+
 bool ParseLayerJSONMetadataValue(const minijson::Value& encoded,
                                 tn::Value* out, size_t depth,
-                                size_t* value_count) {
+                                size_t* value_count,
+                                const minijson::Value* types) {
   if (!out || !value_count || depth > 64 || ++*value_count > 1000000)
     return false;
+  // A type hint applies while the value still fits it; an edited value falls
+  // back to its plain JSON meaning.
+  if (types && types->is_string() &&
+      (encoded.is_number() || encoded.is_string())) {
+    bool hint_array = false;
+    const tn::TypeId hint = tn::ParseTypeName(types->get_string(), hint_array);
+    if (hint != tn::TypeId::Invalid && !hint_array &&
+        IsStringBacked(hint) == encoded.is_string() &&
+        ParseTypedPayload(encoded, hint, false, out) &&
+        // USD parsing would truncate a fraction or an out-of-range integer.
+        (!IsIntegerType(hint) || ValueJSON(*out).dump() == encoded.dump()))
+      return true;
+  }
   if (encoded.is_boolean()) {
     *out = tn::Value(encoded.get_bool());
     return true;
@@ -119,28 +189,13 @@ bool ParseLayerJSONMetadataValue(const minijson::Value& encoded,
       *out = tn::Value::MakeDictionary(std::move(dict));
       return true;
     }
-    std::string text;
-    const bool compound = tn::GetComponentCount(type) > 1;
-    if (is_array) {
-      const minijson::Value& items = encoded["value"];
-      if (!items.is_array()) return false;
-      text.push_back('[');
-      bool first = true;
-      for (const minijson::Value& item : items) {
-        if (!first) text.append(", ");
-        first = false;
-        if (!FormatJSONMetadataUSDValue(item, compound, &text)) return false;
-      }
-      text.push_back(']');
-    } else if (!FormatJSONMetadataUSDValue(encoded["value"], compound, &text)) {
-      return false;
+    // Canonical USD text accompanies payloads that JSON cannot express.
+    if (encoded["text"].is_string()) {
+      bool text_array = false;
+      return ParseLayerJSONValue(encoded["text"], type_name, out, &text_array,
+                                 nullptr);
     }
-    tn::Lexer lexer(text.data(), text.size());
-    tn::ParseResult parsed = is_array ? tn::ParseArrayValue(lexer, type)
-                                      : tn::ParseValue(lexer, type);
-    if (!parsed.success || lexer.peek().type != tn::TokenType::Eof) return false;
-    *out = std::move(parsed.value);
-    return true;
+    return ParseTypedPayload(encoded["value"], type, is_array, out);
   }
   if (!encoded.is_object()) return false;
   tn::Dict dict;
@@ -148,8 +203,10 @@ bool ParseLayerJSONMetadataValue(const minijson::Value& encoded,
   if (!items) return false;
   for (const auto& item : *items) {
     tn::Value value;
+    const minijson::Value* member_types =
+        types && types->is_object() ? types->find(item.key) : nullptr;
     if (!ParseLayerJSONMetadataValue(item.value(), &value, depth + 1,
-                                     value_count)) return false;
+                                     value_count, member_types)) return false;
     dict.set(item.key, std::move(value));
   }
   *out = tn::Value::MakeDictionary(std::move(dict));
@@ -168,11 +225,20 @@ minijson::Value LayerMetadataPayloadJSON(tn::ValueView value) {
     const float* floats = nullptr;
     const double* doubles = nullptr;
     const int32_t* ints = nullptr;
+    const uint32_t* uints = nullptr;
     float half_lanes[4] = {};
     switch (value.type_id()) {
       case tn::TypeId::Int2: ints = value.as_int2(); break;
       case tn::TypeId::Int3: ints = value.as_int3(); break;
       case tn::TypeId::Int4: ints = value.as_int4(); break;
+      case tn::TypeId::UInt2:
+      case tn::TypeId::UInt3:
+      case tn::TypeId::UInt4:
+        uints = static_cast<const uint32_t*>(value.raw_data()); break;
+      case tn::TypeId::Texcoord3f:
+        floats = static_cast<const float*>(value.raw_data()); break;
+      case tn::TypeId::Texcoord3d:
+        doubles = static_cast<const double*>(value.raw_data()); break;
       case tn::TypeId::Half2:
       case tn::TypeId::Texcoord2h:
         if (value.to_float2(half_lanes)) floats = half_lanes;
@@ -196,11 +262,13 @@ minijson::Value LayerMetadataPayloadJSON(tn::ValueView value) {
       case tn::TypeId::Matrix3d: doubles = value.as_matrix3d(); break;
       default: break;
     }
-    if (floats || doubles || ints) {
+    if (floats || doubles || ints || uints) {
       flat = minijson::Value::array();
       for (size_t i = 0; i < tn::GetComponentCount(value.type_id()); ++i) {
         if (ints) {
           flat.push_back(ints[i]);
+        } else if (uints) {
+          flat.push_back(uints[i]);
         } else {
           const double number = floats ? floats[i] : doubles[i];
           flat.push_back(std::isfinite(number)
@@ -246,43 +314,123 @@ minijson::Value LayerMetadataPayloadJSON(tn::ValueView value) {
   return value.is_array() ? grouped : grouped[0];
 }
 
-minijson::Value LayerTypedMetadataValueJSON(tn::ValueView value) {
-  minijson::Value out = minijson::Value::object();
-  out["type"] = tn::PrintTypeName(value.type_id(), value.is_array());
+namespace {
+constexpr size_t kMaxMetadataDepth = 64;  // the importer's limit
+
+bool ContainsNull(const minijson::Value& value) {
+  if (value.is_null()) return true;
+  if (!value.is_array()) return false;
+  for (const minijson::Value& item : value) {
+    if (ContainsNull(item)) return true;  // at most matrix rows deep
+  }
+  return false;
+}
+
+bool FailMetadata(const char* message, std::string* error) {
+  if (error) *error = message;
+  return false;
+}
+
+// Does the plain JSON form of a scalar read back as another USD type?
+bool NeedsTypeHint(tn::ValueView value) {
+  switch (value.type_id()) {
+    case tn::TypeId::Bool:
+    case tn::TypeId::String:
+    case tn::TypeId::UInt64:
+      return false;
+    case tn::TypeId::Int64:
+      return !value.as_int64() || *value.as_int64() >= 0;
+    case tn::TypeId::Double:
+      return !value.as_double() ||
+             std::floor(*value.as_double()) == *value.as_double();
+    default:
+      return true;
+  }
+}
+
+bool EncodeTypedMetadata(tn::ValueView value, size_t depth,
+                         minijson::Value* out, std::string* error) {
+  if (depth > kMaxMetadataDepth)
+    return FailMetadata("metadata dictionary nesting is too deep", error);
+  const std::string type_name =
+      tn::PrintTypeName(value.type_id(), value.is_array());
+  *out = minijson::Value::object();
+  (*out)["type"] = type_name;
   if (auto dict = value.as_dictionary()) {
     minijson::Value members = minijson::Value::object();
-    for (const auto& entry : dict->entries())
-      members[entry.first] = LayerTypedMetadataValueJSON(entry.second);
-    out["value"] = std::move(members);
-  } else if (auto asset = value.as_asset_path()) {
+    for (const auto& entry : dict->entries()) {
+      if (!EncodeTypedMetadata(entry.second, depth + 1, &members[entry.first],
+                               error)) return false;
+    }
+    (*out)["value"] = std::move(members);
+    return true;
+  }
+  if (auto asset = value.as_asset_path()) {
     minijson::Value path = minijson::Value::object();
     path["assetPath"] = *asset;
     path["resolvedPath"] = "";
-    out["value"] = std::move(path);
-  } else {
-    out["value"] = LayerMetadataPayloadJSON(value);
+    (*out)["value"] = std::move(path);
+    return true;
   }
-  return out;
+  minijson::Value payload = LayerMetadataPayloadJSON(value);
+  if (ContainsNull(payload)) {
+    // Non-finite numbers are null in JSON; state the value as USD text too.
+    const std::string text = tn::PrintValue(value);
+    tn::Value parsed;
+    bool parsed_array = false;
+    if (value.is_empty() || value.is_block() ||
+        !ParseLayerJSONValue(text, type_name, &parsed, &parsed_array, nullptr) ||
+        parsed.type_id() != value.type_id() || parsed_array != value.is_array())
+      return FailMetadata(("no encoding for a metadata value of type '" +
+                           type_name + "'").c_str(), error);
+    (*out)["text"] = text;
+  }
+  (*out)["value"] = std::move(payload);
+  return true;
 }
 
-minijson::Value LayerMetadataValueJSON(tn::ValueView value) {
+bool EncodeMetadata(tn::ValueView value, size_t depth, minijson::Value* out,
+                    minijson::Value* types, std::string* error) {
+  if (depth > kMaxMetadataDepth)
+    return FailMetadata("metadata dictionary nesting is too deep", error);
+  *types = minijson::Value();
   if (auto dictionary = value.as_dictionary()) {
-    if (dictionary->typed_json_wrapper())
-      return LayerTypedMetadataValueJSON(value);
-    minijson::Value out = minijson::Value::object();
-    for (const auto& entry : dictionary->entries())
-      out[entry.first] = LayerMetadataValueJSON(entry.second);
-    return out;
+    // A plain object holding both keys would read back as a typed record.
+    if (dictionary->typed_json_wrapper() ||
+        (dictionary->find("type") && dictionary->find("value")))
+      return EncodeTypedMetadata(value, depth, out, error);
+    *out = minijson::Value::object();
+    for (const auto& entry : dictionary->entries()) {
+      minijson::Value member_types;
+      if (!EncodeMetadata(entry.second, depth + 1, &(*out)[entry.first],
+                          &member_types, error)) return false;
+      if (!member_types.is_null())
+        (*types)[entry.first] = std::move(member_types);
+    }
+    return true;
   }
-  if (value.is_array() || tn::GetComponentCount(value.type_id()) > 1 ||
-      value.type_id() == tn::TypeId::TimeCode ||
-      value.type_id() == tn::TypeId::Half) {
-    minijson::Value out = minijson::Value::object();
-    out["type"] = tn::PrintTypeName(value.type_id(), value.is_array());
-    out["value"] = LayerMetadataPayloadJSON(value);
-    return out;
+  if (!value.is_array() && tn::GetComponentCount(value.type_id()) <= 1 &&
+      value.type_id() != tn::TypeId::TimeCode &&
+      value.type_id() != tn::TypeId::Half) {
+    *out = ValueJSON(value);
+    if (!out->is_null()) {
+      if (NeedsTypeHint(value))
+        *types = tn::PrintTypeName(value.type_id(), false);
+      return true;
+    }
   }
-  return ValueJSON(value);
+  return EncodeTypedMetadata(value, depth, out, error);
+}
+}  // namespace
+
+bool EncodeLayerMetadataValue(tn::ValueView value, minijson::Value* out,
+                              minijson::Value* types, std::string* error) {
+  return EncodeMetadata(value, 0, out, types, error);
+}
+
+bool EncodeLayerTypedValue(tn::ValueView value, minijson::Value* out,
+                           std::string* error) {
+  return EncodeTypedMetadata(value, 0, out, error);
 }
 
 size_t MetadataValueEntryCount(tn::ValueView value) {

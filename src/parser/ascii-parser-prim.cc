@@ -52,7 +52,7 @@ bool ParseArrayEditText(Lexer& lexer, TypeId elem_type,
     const ParseResult r = ParseValue(lexer, elem_type);
     if (!r.success) return false;
     lexer.peek();
-    size_t vend = lexer.token_start();
+    size_t vend = lexer.previous_token_end();
     const char* base = lexer.input_data();
     while (vend > start &&
            (base[vend - 1] == ' ' || base[vend - 1] == '\t' ||
@@ -189,28 +189,34 @@ bool ParseArrayEditText(Lexer& lexer, TypeId elem_type,
   return true;
 }
 
-namespace {
-
 // Resolve a relative prim/property path (../Sibling, ./Child, Child.attr,
 // .prop, ..) against the owning prim's absolute path. Crate files never
 // hold relative paths, and downstream lookups are absolute-only — resolve
 // at parse time (pxr does the same when building SdfPaths).
-std::string ResolveRelativeTargetPath(const ::lightusd::PrimSpec* prim,
-                                      const std::string& target) {
-  if (target.empty() || target[0] == '/' || !prim) return target;
-  std::string base = prim->path().str();
-  // Variant-option content parses into an internal layer rooted at
-  // /__self__; the final host path is unknown until composition, so keep
-  // the authored relative form (GraftSubtree remaps it on selection) —
-  // resolving here would leak the sentinel into written layers.
-  if (base.rfind("/__self__", 0) == 0) return target;
+//
+// Variant option content parses into its own layer under /__self__. Its host
+// path is content_host_path_, where every enclosing option is a "/{}"
+// component. Like pxr, `..` counts an option as one level when it is left from
+// a child prim, but not when the target is authored on the option itself.
+std::string AsciiParser::Impl::ResolveTarget(const std::string& prim_path,
+                                             const std::string& target) const {
+  if (target.empty() || target[0] == '/' || prim_path.empty()) return target;
+  constexpr size_t kSelfLen = sizeof("/__self__") - 1;
+  std::string base = prim_path;
+  const bool in_option =
+      !content_host_path_.empty() &&
+      prim_path.compare(0, kSelfLen, "/__self__") == 0 &&
+      (prim_path.size() == kSelfLen || prim_path[kSelfLen] == '/');
+  if (in_option) base = content_host_path_ + prim_path.substr(kSelfLen);
+  while (base.size() >= 3 && base.compare(base.size() - 3, 3, "/{}") == 0)
+    base.resize(base.size() - 3);
+  std::string rest = target;
   // ".prop" / "." anchor forms: a leading dot NOT followed by '.' or '/'
   // names a property of the anchor prim itself.
-  if (target[0] == '.') {
-    if (target.size() == 1) return base;                      // "."
-    if (target[1] != '.' && target[1] != '/') return base + target;  // ".prop"
+  if (rest[0] == '.' && (rest.size() == 1 || (rest[1] != '.' && rest[1] != '/'))) {
+    base += rest.size() == 1 ? std::string() : rest;
+    rest.clear();
   }
-  std::string rest = target;
   while (!rest.empty()) {
     const bool bare_up = (rest == "..");
     if (bare_up || rest.rfind("../", 0) == 0) {
@@ -226,12 +232,12 @@ std::string ResolveRelativeTargetPath(const ::lightusd::PrimSpec* prim,
       break;
     }
   }
-  if (rest.empty()) return base;
-  if (base.empty() || base == "/") return "/" + rest;
-  return base + "/" + rest;
+  if (!rest.empty()) base += (base == "/" ? "" : "/") + rest;
+  for (size_t at = base.find("/{}"); at != std::string::npos;
+       at = base.find("/{}", at))
+    base.erase(at, 3);
+  return base;
 }
-
-}  // namespace
 
 bool AsciiParser::Impl::ParsePrim() {
   if (depth_ >= options_.max_depth) {
@@ -474,6 +480,10 @@ bool AsciiParser::Impl::ParsePrimContents() {
       continue;
     }
 
+    if (options_.strict_aousd_conformance) {
+      AddError("Unexpected token in prim body: " + tok.value);
+      return false;
+    }
     AddWarning("Skipping unknown token: " + tok.value);
     lexer_->next();
     need_sep = true;
@@ -611,7 +621,7 @@ bool AsciiParser::Impl::ParseAttribute(
         return false;
       }
       lexer_->peek();
-      size_t vend = lexer_->token_start();
+      size_t vend = lexer_->previous_token_end();
       const char* base = lexer_->input_data();
       while (vend > vstart &&
              (base[vend - 1] == ' ' || base[vend - 1] == '\t' ||
@@ -750,22 +760,16 @@ bool AsciiParser::Impl::ParseAttribute(
         lexer_->next();
         authored_empty = true;
       } else if (Check(TokenType::OpenBracket)) {
-        lexer_->next();
-        while (!Check(TokenType::CloseBracket) && !AtEnd()) {
-          std::string p;
-          if (lexer_->expect(TokenType::PathRef, p) && cur) {
-            targets.emplace_back(ResolveRelativeTargetPath(cur, p));
-          }
-          Match(TokenType::Comma);
-        }
-        Match(TokenType::CloseBracket);
+        if (!ParseTargetList("connection targets",
+                             cur ? cur->path().str() : std::string(), &targets))
+          return false;
       } else {
         std::string path;
         if (!lexer_->expect(TokenType::PathRef, path)) {
           AddError("Expected path for connection");
           return false;
         }
-        if (cur) targets.emplace_back(ResolveRelativeTargetPath(cur, path));
+        if (cur) targets.emplace_back(ResolveTarget(cur->path().str(), path));
       }
       if (cur) {
         if (explicit_connection) {
@@ -830,7 +834,7 @@ bool AsciiParser::Impl::ParseAttribute(
         return false;
       }
       lexer_->peek();
-      size_t vend = lexer_->token_start();
+      size_t vend = lexer_->previous_token_end();
       const char* base = lexer_->input_data();
       while (vend > vstart &&
              (base[vend - 1] == ' ' || base[vend - 1] == '\t' ||
@@ -956,23 +960,18 @@ bool AsciiParser::Impl::ParseRelationship(PrimSpec::RelationshipListOp op,
   const bool value_block = Check(TokenType::None);
   const ::lightusd::PrimSpec* owner = builder_->current();
   if (Check(TokenType::OpenBracket)) {
-    lexer_->next();
-    while (!Check(TokenType::CloseBracket) && !AtEnd()) {
-      std::string target;
-      if (lexer_->expect(TokenType::PathRef, target)) {
-        targets.emplace_back(ResolveRelativeTargetPath(owner, target));
-      }
-      if (!Check(TokenType::CloseBracket)) {
-        Match(TokenType::Comma);
-      }
-    }
-    Match(TokenType::CloseBracket);
+    if (!ParseTargetList("relationship targets",
+                         owner ? owner->path().str() : std::string(), &targets))
+      return false;
   } else if (Check(TokenType::PathRef)) {
     std::string target;
     lexer_->expect(TokenType::PathRef, target);
-    targets.emplace_back(ResolveRelativeTargetPath(owner, target));
+    targets.emplace_back(ResolveTarget(owner->path().str(), target));
   } else if (Check(TokenType::None)) {
     lexer_->next();
+  } else {
+    AddError("Expected a path for relationship `" + rel_name + "`");
+    return false;
   }
 
   if (PrimSpec* prim = builder_->current()) {

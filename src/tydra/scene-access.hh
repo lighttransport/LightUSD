@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include <functional>
+#include <memory>
 
 #include "stage/stage.hh"
 #include "types/value.hh"
@@ -205,9 +206,18 @@ struct Primvar {
   ::lightusd::ValueArrayView<const int32_t> indices() const {
     return indices_view;
   }
+
+  /// Storage behind `value` / `indices_view` when they were evaluated from time
+  /// samples (null when they point into the stage).
+  std::shared_ptr<const Value> sampled_value;
+  std::shared_ptr<const Value> sampled_indices;
 };
 
+/// Default values only: a primvar that authors nothing but time samples is not
+/// listed.
 std::vector<Primvar> GetPrimvars(const UsdPrim& prim);
+/// Values and indices evaluated at `time` (NaN = default values).
+std::vector<Primvar> GetPrimvars(const UsdPrim& prim, double time);
 Primvar GetPrimvar(const UsdPrim& prim, const std::string& name);
 
 //

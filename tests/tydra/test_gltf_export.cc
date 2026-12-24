@@ -65,8 +65,47 @@ static int TestWeld() {
   return 0;
 }
 
+// Zero authored normals take the triangle's normal; the change is reported.
+static int TestZeroNormals() {
+  namespace r = lightusd::tydra;
+  r::RenderScene scene;
+  scene.meters_per_unit = 1;
+  scene.up_axis = r::RenderScene::UpAxis::Y;
+  scene.meshes.emplace_back();
+  auto& mesh = scene.meshes.back();
+  mesh.name = "T"; mesh.prim_path = "/T";
+  for (float f : {0.f,0.f,0.f, 0.f,1.f,0.f, 0.f,0.f,1.f}) mesh.points.push_back(f);
+  for (uint32_t i : {0u, 1u, 2u}) mesh.triangulated_indices.push_back(i);
+  mesh.is_triangulated = true;
+  for (int i = 0; i < 9; ++i) mesh.normals.push_back(0.f);
+  mesh.normals_interp = r::Interpolation::FaceVarying;
+  scene.nodes.emplace_back();
+  scene.nodes[0].name = "T";
+  scene.nodes[0].type = r::NodeType::Mesh;
+  scene.nodes[0].data_id = 0;
+  scene.root_nodes.push_back(0);
+  r::GltfExportOptions options;
+  options.weld_vertices = false;
+  const auto result = r::ExportGLB(scene, options);
+  CHECK(result.success && !result.losses.empty());
+  const auto doc = GlbJson(result.glb);
+  int64_t accessor = -1, view = -1, offset = 0, json_size = 0;
+  CHECK(doc["meshes"][size_t(0)]["primitives"][size_t(0)]["attributes"]["NORMAL"].as_int64(&accessor));
+  CHECK(doc["accessors"][size_t(accessor)]["bufferView"].as_int64(&view));
+  doc["bufferViews"][size_t(view)]["byteOffset"].as_int64(&offset);
+  uint32_t length = 0;
+  std::memcpy(&length, result.glb.data() + 12, 4);
+  json_size = 20 + int64_t(length) + 8;
+  float n[9];
+  CHECK(size_t(json_size + offset) + sizeof(n) <= result.glb.size());
+  std::memcpy(n, result.glb.data() + json_size + offset, sizeof(n));
+  for (int i = 0; i < 3; ++i) CHECK(n[i * 3] == 1.f && n[i * 3 + 1] == 0.f && n[i * 3 + 2] == 0.f);
+  return 0;
+}
+
 int main() {
   if (TestWeld()) return 1;
+  if (TestZeroNormals()) return 1;
   namespace r = lightusd::tydra;
   r::RenderScene scene;
   scene.meters_per_unit = 1;

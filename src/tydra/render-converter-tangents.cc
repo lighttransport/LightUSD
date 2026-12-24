@@ -69,11 +69,13 @@ bool RenderSceneConverter::Impl::ComputeVertexTangents(RenderMesh* mesh) {
     probe_overflow =
         !safe::mul(tri_corner_count, kMikkBytesPerCorner, &probe_bytes);
   }
-  // ProbeAlloc only asks "can this ONE block be allocated"; the cumulative
-  // guard additionally refuses when the scene as a whole is at the cap.
+  // ProbeAlloc only asks "can this ONE block be allocated"; the scratch guard
+  // additionally refuses when it does not fit next to what the scene already
+  // holds. The scratch is freed on return, so it is not charged to the
+  // operation (the kept tangents are, by the chunk allocation budget).
   if (probe_overflow ||
       !ProbeAlloc(probe_bytes) ||
-      BudgetWouldExceed(probe_bytes, "tangent generation")) {
+      ScratchWouldExceed(probe_bytes)) {
     AddWarning("Out of memory computing tangents for mesh '" +
                         mesh->prim_path + "'; tangents skipped");
     return false;
@@ -199,6 +201,21 @@ bool RenderSceneConverter::Impl::ComputeVertexTangents(RenderMesh* mesh) {
     const size_t uv2 = uvidx * 2;
     if (uv2 + 1 >= mesh->texcoords_0.size()) return false;
     fv_uvs[c] = {mesh->texcoords_0[uv2 + 0], mesh->texcoords_0[uv2 + 1]};
+
+    // The reference implementation welds with float compares, which is
+    // quadratic for repeated NaN vertices.
+    if (config_.mesh.tangent_method ==
+            MeshConfig::TangentComputationMethod::MikkTSpace &&
+        !(std::isfinite(fv_positions[c][0]) &&
+          std::isfinite(fv_positions[c][1]) &&
+          std::isfinite(fv_positions[c][2]) &&
+          std::isfinite(fv_normals[c][0]) && std::isfinite(fv_normals[c][1]) &&
+          std::isfinite(fv_normals[c][2]) && std::isfinite(fv_uvs[c][0]) &&
+          std::isfinite(fv_uvs[c][1]))) {
+      AddWarning("Mesh '" + mesh->prim_path +
+                 "' has non-finite positions, normals or UVs; tangents skipped");
+      return false;
+    }
   }
 
   std::vector<value::float3> fv_tangents;

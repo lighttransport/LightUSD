@@ -2917,6 +2917,16 @@ bool LoadRenderTexture(const lightusd::tydra::RenderScene &scene,
   if (tex.image_id >= 0 && size_t(tex.image_id) < scene.images.size()) {
     asset = scene.images[size_t(tex.image_id)].resolved_path;
   }
+  // The image of a sparse UDIM texture is its first tile. Keep the pattern,
+  // beside that tile, so every tile is loaded.
+  if (IsUdimPattern(tex.asset_path) && !IsUdimPattern(asset)) {
+    const std::string dir =
+        lightusd::AssetResolver::IsAbsolutePath(tex.asset_path)
+            ? std::string() : lightusd::io::GetBaseDir(asset);
+    asset = dir.empty() ? tex.asset_path
+                        : lightusd::io::JoinPath(
+                              dir, lightusd::io::GetBaseFilename(tex.asset_path));
+  }
   if (asset.empty()) asset = tex.asset_path;
   if (asset.empty()) return false;
   Vec3 scale{tex.scale_value.x, tex.scale_value.y, tex.scale_value.z};

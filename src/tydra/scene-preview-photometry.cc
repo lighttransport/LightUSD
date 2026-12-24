@@ -3,6 +3,9 @@
 // described by ANSI/IES LM-63; this implementation does not embed third-party
 // parser code. See doc/preview-lighting-goal.md for reference documentation.
 #include "core/native-io.hh"
+#include "layer/asset-anchor.hh"
+#include "reader/usdz-reader.hh"
+#include "resolver/asset-resolver.hh"
 #include "scene-preview-photometry.hh"
 
 #include <algorithm>
@@ -247,10 +250,29 @@ float Table(const PreviewIesProfile& p, float vertical, float horizontal) {
                   p.candela[h1 * nv + v1] * fv;
   return a * (1 - fh) + b * fh;
 }
+bool ReadPackaged(const std::string& path, std::string* text,
+                  std::string* error) {
+  std::string package, entry;
+  ::lightusd::USDZReader reader;
+  if (!::lightusd::AssetResolver::ParsePackagePath(path, &package, &entry) ||
+      !reader.OpenFile(package))
+    return Error(error, "cannot open IES/TILT package");
+  for (size_t i = 0; i < reader.NumEntries(); ++i) {
+    if (reader.EntryName(i) != entry) continue;
+    if (reader.EntrySize(i) > max_bytes)
+      return Error(error, "IES/TILT asset exceeds 4 MiB limit");
+    text->assign(reinterpret_cast<const char*>(reader.EntryData(i)),
+                 reader.EntrySize(i));
+    return true;
+  }
+  return Error(error, "cannot open IES/TILT asset");
+}
 bool Read(const std::string& path, std::string* text, std::string* error) {
   if (!::lightusd::NativeIOAvailable(error)) return false;
 
   std::ifstream file(path, std::ios::binary | std::ios::ate);
+  if (!file && ::lightusd::AssetResolver::IsPackagePath(path))
+    return ReadPackaged(path, text, error);
   if (!file) return Error(error, "cannot open IES/TILT asset");
   const auto size = file.tellg();
   if (size < 0 || static_cast<uint64_t>(size) > max_bytes)
@@ -388,17 +410,24 @@ bool LoadPreviewIes(const std::string& path, PreviewIesProfile* profile,
                     std::string* error,
                     std::vector<std::string>* dependencies) {
   std::string text;
-  if (!Read(path, &text, error)) return false;
+  // Record files before reading them: a missing one is a dependency too.
   if (dependencies) dependencies->push_back(path);
+  if (!Read(path, &text, error)) return false;
   return ParsePreviewIes(
       text, profile, error,
       [&](const std::string& name, std::string* data, std::string* e) {
-        const auto file = (std::filesystem::path(path).parent_path() / name)
-                              .lexically_normal()
-                              .string();
-        if (!Read(file, data, e)) return false;
+        std::string file;
+        if (::lightusd::AssetResolver::IsPackagePath(path))
+          file = ::lightusd::ResolveAssetAnchorPath(
+              name, ::lightusd::InternAssetAnchor(path));
+        else
+          file = (std::filesystem::path(path).parent_path() / name)
+                     .lexically_normal()
+                     .string();
+        if (file.empty())
+          return Error(e, "IES TILT asset escapes its package");
         if (dependencies) dependencies->push_back(file);
-        return true;
+        return Read(file, data, e);
       });
 }
 bool WritePreviewIes(const std::string& path, const PreviewIesProfile& p,

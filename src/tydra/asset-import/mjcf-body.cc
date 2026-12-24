@@ -239,13 +239,14 @@ bool GeomMassProperties(const pugi::xml_node& geom_node, const AttrMap& cls,
     size = fit.size;
     frame = MultiplyMatrix(frame, fit.frame);
   } else if (fromto.size() >= 6 && type != "sphere") {
-    const std::array<double, 3> dir{{fromto[3] - fromto[0], fromto[4] - fromto[1],
-                                     fromto[5] - fromto[2]}};
-    const double half = 0.5 * std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
-    size[type == "capsule" || type == "cylinder" ? 1 : 2] = half;
-    frame = MatrixFromPosQuat({{0.5 * (fromto[0] + fromto[3]), 0.5 * (fromto[1] + fromto[4]),
-                                0.5 * (fromto[2] + fromto[5])}},
-                              QuatFromTwoVecs({{0.0, 0.0, 1.0}}, dir));
+    double half = 0;
+    FromtoFrame(fromto, &half, &frame);
+    if (type == "capsule" || type == "cylinder") {
+      size[1] = half;
+    } else {
+      size[1] = size[0];
+      size[2] = half;
+    }
   }
   double unit[3];
   if (!PrimitiveMassProperties(type, size, shell, &volume, unit) || !(volume > 1e-15))

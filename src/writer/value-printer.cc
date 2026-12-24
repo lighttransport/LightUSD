@@ -1116,6 +1116,9 @@ void PrintValue(StreamWriter& out, const Value& value, const PrintOptions& opts)
   }
   std::string tmp;
   PrintValueInto(tmp, value, opts);
+  // The elements could not be decoded (a corrupt lazy block): "[]" would
+  // silently replace them.
+  if (tmp == "[]" && ArrayElementCount(value) != 0) out.fail();
   out.write(tmp);
 }
 
@@ -1233,7 +1236,8 @@ bool PrintArrayRangeToStream(StreamWriter& os, const Value& value,
                       [&](int32_t v) { out.append_int(v); });
       return done();
     }
-    case TypeId::UInt: {
+    case TypeId::UInt:
+    case TypeId::UChar: {
       ArrayScratch<uint32_t> scratch;
       ArrayView<uint32_t> view;
       if (!GetUIntArrayView(value, &scratch, &view)) return false;
@@ -1259,7 +1263,8 @@ bool PrintArrayRangeToStream(StreamWriter& os, const Value& value,
     }
     default: {
       const TypeId component = GetComponentType(type_id);
-      const bool dbl = (component == TypeId::Double) || type_id == TypeId::Double;
+      const bool dbl = (component == TypeId::Double) ||
+                       type_id == TypeId::Double || type_id == TypeId::TimeCode;
       // Half-backed types widen to float via as_float_array (see IsChunkableType).
       const bool half = (component == TypeId::Half) || type_id == TypeId::Half;
       const bool flt = (component == TypeId::Float) || type_id == TypeId::Float ||
@@ -1301,20 +1306,7 @@ std::string PrintDictionaryIndented(DictView  d, const PrintOptions& opts,
   // Keys that aren't valid identifiers (spaces, punctuation, leading digit,
   // namespace separators included; keywords are allowed) must be quoted or the output is
   // unparseable.
-  auto key_text = [](const std::string& k) -> std::string {
-    auto ident = [](const std::string& v) {
-      if (v.empty()) return false;
-      auto head = [](char c) {
-        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
-      };
-      if (!head(v[0])) return false;
-      for (char c : v) {
-        if (!head(c) && !(c >= '0' && c <= '9')) return false;
-      }
-      return true;
-    };
-    return ident(k) ? k : EscapeUSDAString(k);
-  };
+  const auto& key_text = DictKeyText;
 
   struct Frame {
     DictView  dict{nullptr};
@@ -1398,6 +1390,21 @@ std::string PrintAttributeValue(const std::string& type_name, const std::string&
   s += " = ";
   PrintValueInto(s, value, opts);
   return s;
+}
+
+std::string DictKeyText(const std::string& k) {
+  auto ident = [](const std::string& v) {
+    if (v.empty()) return false;
+    auto head = [](char c) {
+      return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    };
+    if (!head(v[0])) return false;
+    for (char c : v) {
+      if (!head(c) && !(c >= '0' && c <= '9')) return false;
+    }
+    return true;
+  };
+  return ident(k) ? k : EscapeUSDAString(k);
 }
 
 }  // namespace lightusd

@@ -1380,6 +1380,9 @@ bool CrateReader::Impl::ReadPaths() {
     node_off[i] = total_bytes;
     total_bytes += plen[i] + (is_prop_node(i) ? 1 : 0);
   }
+  // A chain of nested nodes repeats its prefix in every path, so a small
+  // section can expand quadratically.
+  if (!CheckByteAllocation(total_bytes, "Path table")) return false;
   paths_.resize_blob(static_cast<size_t>(total_bytes));
 
   timer.lap("lengths");
@@ -1441,6 +1444,32 @@ bool CrateReader::Impl::ReadPaths() {
 #endif
   if (!filled) fill_range(0, order.size());
   timer.lap("fill");
+
+  // Relationship target elements (`[/A/x]`) and what is below them do not join
+  // with '/': store the plain text, `/A.r[/A/x].foo`.
+  {
+    std::vector<uint8_t> below_target;
+    for (const uint32_t i : order) {
+      const std::string_view elem = element_view(i);
+      const uint32_t par = parent_of[i];
+      if (par == kNoParent) continue;
+      const bool target = !elem.empty() && elem.front() == '[';
+      if (!target && (below_target.empty() || !below_target[par])) continue;
+      if (below_target.empty()) below_target.assign(n, uint8_t{0});
+      std::string text = paths_.str(path_indices[par]);
+      if (!text.empty() && text.front() == '.') {
+        text.erase(0, 1);
+        const size_t slash = text.rfind('/');
+        if (slash != std::string::npos) text[slash] = '.';
+      }
+      if (!target && (elem.empty() || elem.front() != '.')) text += '.';
+      text.append(elem.data(), elem.size());
+      total_bytes += text.size();
+      if (!CheckByteAllocation(total_bytes, "Path table")) return false;
+      paths_.set(path_indices[i], text);
+      below_target[i] = 1;
+    }
+  }
 
   for (const CrateSpec& spec : specs_) {
     if (spec.path_index.value >= paths_.size()) {

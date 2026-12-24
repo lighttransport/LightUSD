@@ -285,7 +285,13 @@ bool ParseIntTuple(Lexer& lexer, int32_t* out, size_t count) {
       }
       out[i] = static_cast<int32_t>(coerced);
     } else {
-      out[i] = DecimalToI32(tok.value);
+      int64_t wide = 0;
+      if (!value_parser_detail::DecimalToI64Checked(tok.value, &wide) ||
+          wide < INT32_MIN || wide > INT32_MAX) {
+        lexer.set_error("Integer out of range in tuple");
+        return false;
+      }
+      out[i] = static_cast<int32_t>(wide);
     }
     lexer.consume();
 
@@ -318,7 +324,13 @@ bool ParseUIntTuple(Lexer& lexer, uint32_t* out, size_t count) {
       }
       out[i] = static_cast<uint32_t>(coerced);
     } else {
-      out[i] = DecimalToU32(tok.value);
+      int64_t wide = 0;
+      if (!value_parser_detail::DecimalToI64Checked(tok.value, &wide) ||
+          wide < 0 || wide > int64_t(UINT32_MAX)) {
+        lexer.set_error("Unsigned integer out of range in tuple");
+        return false;
+      }
+      out[i] = static_cast<uint32_t>(wide);
     }
     lexer.consume();
 

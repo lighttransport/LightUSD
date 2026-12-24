@@ -5,6 +5,7 @@
 // (not GetToken/GetBool) to avoid clashing with scene-access.hh's stricter
 // token-only reader.
 #pragma once
+#include <cmath>
 #include <string>
 
 #include "stage/stage.hh"
@@ -38,6 +39,19 @@ inline bool GetPropBool(const ::lightusd::UsdPrim& prim,
   if (!result) return false;
   *out = *result;
   return true;
+}
+
+// Value of a small (scalar / tuple) property at `time`: interpolated time
+// samples, else the default or schema fallback. NaN reads the default. Empty
+// when there is no value. Returns a copy; use the array readers for arrays.
+inline ::lightusd::Value GetPropValueAt(const ::lightusd::UsdPrim& prim,
+                                        const std::string& name, double time) {
+  if (!std::isnan(time) && prim.HasTimeSamples(name)) {
+    ::lightusd::Value value = prim.GetInterpolatedValue(name, time);
+    if (!value.is_empty()) return value;
+  }
+  const ::lightusd::Value* value = prim.GetPropertyValue(name);
+  return value ? *value : ::lightusd::Value();
 }
 
 }  // namespace tydra

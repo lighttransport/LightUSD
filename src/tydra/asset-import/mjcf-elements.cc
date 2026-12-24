@@ -136,6 +136,15 @@ void AddJointFromNode(const pugi::xml_node& joint_node, const AttrMap& jcls,
   joints->push_back(joint);
 }
 
+// `jointinparent` names the joint to drive in the parent frame. Next to a
+// `joint` it is also accepted as a flag, as this library's MJCF export
+// writes it.
+bool MjcfJointInParent(const pugi::xml_node& node) {
+  const std::string value = Attr(node, "jointinparent");
+  if (value.empty()) return false;
+  return !HasAttr(node, "joint") || value != "false";
+}
+
 // MuJoCo's compiler expansion of actuator shortcuts into the generic
 // gain/bias/dynamics model (mjs_setToMotor/Position/... in user_api). USD
 // MjcActuator prims carry only the expanded form; Newton maps position/velocity
@@ -254,8 +263,7 @@ bool ExpandMjcfActuator(const pugi::xml_node& node, const std::string& type,
   if (HasAttr(node, "cranklength")) (*a)["crankLength"] = num("cranklength", 0.0);
   if (HasAttr(node, "refsite")) (*a)["refSite"] = Attr(node, "refsite");
   if (HasAttr(node, "slidersite")) (*a)["sliderSite"] = Attr(node, "slidersite");
-  if (HasAttr(node, "jointinparent"))
-    (*a)["jointInParent"] = MjcBoolAttr(Attr(node, "jointinparent"));
+  if (HasAttr(node, "jointinparent")) (*a)["jointInParent"] = MjcfJointInParent(node);
   return true;
 }
 
@@ -329,7 +337,8 @@ AttrMap MjcfShortcutSource(const Defaults& d, std::string cls, const std::string
     }
     if (root) return {};
     const auto parent = d.actuator_parent.find(cls);
-    cls = parent == d.actuator_parent.end() ? std::string() : parent->second;
+    if (parent == d.actuator_parent.end()) return {};  // an attached model's main class
+    cls = parent->second;
   }
   return {};
 }
@@ -385,9 +394,14 @@ void AddMujocoActuatorsJson(const pugi::xml_node& root, Json* actuators,
             act_node.append_attribute(entry.first.c_str()).set_value(entry.second.c_str());
       }
     }
-    const std::string joint = Attr(act_node, "joint");
+    std::string joint = Attr(act_node, "joint");
+    const std::string in_parent = Attr(act_node, "jointinparent");
+    if (!in_parent.empty() && (joint.empty() || (in_parent != "true" && in_parent != "false")))
+      joint = in_parent;
     const std::string tendon = Attr(act_node, "tendon");
-    const std::string site = Attr(act_node, "site");
+    // A slider-crank's target is its crank site; `slidersite` tells it from a
+    // plain site transmission.
+    const std::string site = Attr(act_node, "site", Attr(act_node, "cranksite"));
     const std::string body = Attr(act_node, "body");
     if (!legacy && mjc_actuators && type != "plugin") {
       Json a = Json::object();
@@ -433,7 +447,8 @@ void AddMujocoActuatorsJson(const pugi::xml_node& root, Json* actuators,
     const bool is_mjc =
         (type == "muscle" || type == "general" || type == "adhesion" ||
          type == "cylinder" || type == "intvelocity" || type == "damper" ||
-         type == "plugin" || !tendon.empty() || !site.empty() || !body.empty());
+         type == "plugin" || !tendon.empty() || !site.empty() || !body.empty() ||
+         MjcfJointInParent(act_node));
     if (is_mjc && mjc_actuators) {
       const std::string fallback_target =
           !joint.empty()
@@ -486,6 +501,9 @@ void AddMujocoActuatorsJson(const pugi::xml_node& root, Json* actuators,
       if (HasAttr(act_node, "group")) a["group"] = ToInt32(ParseDoubleAttr(act_node, "group", 0.0), "group");
       if (HasAttr(act_node, "actdim")) a["actDim"] = ToInt32(ParseDoubleAttr(act_node, "actdim", -1.0), "actdim");
       if (HasAttr(act_node, "actearly")) a["actEarly"] = MjcBoolAttr(Attr(act_node, "actearly"));
+      if (HasAttr(act_node, "jointinparent")) a["jointInParent"] = MjcfJointInParent(act_node);
+      if (HasAttr(act_node, "cranklength")) a["crankLength"] = ParseDoubleAttr(act_node, "cranklength", 0.0);
+      if (HasAttr(act_node, "slidersite")) a["sliderSite"] = Attr(act_node, "slidersite");
       mjc_actuators->push_back(std::move(a));
       if (stats) stats->actuators++;
       continue;
@@ -666,19 +684,14 @@ void CollectMujocoSitesJson(const pugi::xml_node& top,
       std::vector<double> site_frame = PoseMatrix(s_node, ctx);
       std::vector<double> size = ParseDoubles(Attr(s_node, "size"));
       const std::string site_type = ToLower(Attr(s_node, "type"));
-      // A capsule, cylinder or box site can be given as a segment: its frame is the midpoint with local Z along
-      // the segment, and the last half-size is half the segment length (MuJoCo's `fromto`).
-      const auto fromto = ParseDoubles(Attr(s_node, "fromto"));
-      if (fromto.size() >= 6 && (site_type == "capsule" || site_type == "cylinder" || site_type == "box")) {
-        const std::array<double, 3> dir{{fromto[3] - fromto[0], fromto[4] - fromto[1], fromto[5] - fromto[2]}};
-        const double half = 0.5 * std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
-        site_frame = MatrixFromPosQuat({{0.5 * (fromto[0] + fromto[3]), 0.5 * (fromto[1] + fromto[4]),
-                                         0.5 * (fromto[2] + fromto[5])}},
-                                       QuatFromTwoVecs({{0.0, 0.0, 1.0}}, dir));
-        const size_t at = site_type == "box" ? 2 : 1;
-        if (size.empty()) size.push_back(0.005);
-        while (size.size() <= at) size.push_back(size[0]);
-        size[at] = half;
+      // A capsule, cylinder, box or ellipsoid site can be given as a segment, as geoms can: the last half-size is
+      // half the segment length, and a box or ellipsoid is as wide as it is deep.
+      const bool flat = site_type == "box" || site_type == "ellipsoid";
+      double half = 0.0;
+      if ((flat || site_type == "capsule" || site_type == "cylinder") &&
+          FromtoFrame(ParseDoubles(Attr(s_node, "fromto")), &half, &site_frame)) {
+        const double radius = size.empty() ? 0.005 : size[0];
+        size = flat ? std::vector<double>{radius, radius, half} : std::vector<double>{radius, half};
       }
       const std::vector<double> site_world = MultiplyMatrix(body_world, site_frame);
       Json site = {{"name", name}, {"matrix", Array(site_world)},
@@ -726,6 +739,22 @@ void AddMujocoSensorsJson(const pugi::xml_node& root, Json* sensors,
           break;
         }
       }
+    }
+    // Sensors between two objects name them by kind.
+    if (type == "distance" || type == "normal" || type == "fromto" || type == "contact") {
+      const auto pick = [&](const char* suffix, const char* type_key, const char* name_key) {
+        if (s.contains(type_key)) return;
+        for (const auto& entry : {std::make_pair("body", "body"), std::make_pair("subtree", "xbody"),
+                                  std::make_pair("geom", "geom")}) {
+          const std::string attr = std::string(entry.first) + suffix;
+          if (!HasAttr(s_node, attr)) continue;
+          s[type_key] = entry.second;
+          s[name_key] = Attr(s_node, attr);
+          return;
+        }
+      };
+      pick("1", "objtype", "objname");
+      pick("2", "reftype", "refname");
     }
     if (HasAttr(s_node, "reftype")) s["reftype"] = Attr(s_node, "reftype");
     if (HasAttr(s_node, "refname")) s["refname"] = Attr(s_node, "refname");
@@ -892,8 +921,13 @@ void AddMujocoEqualityJson(const pugi::xml_node& root, Json* equalities,
       const auto poly = ParseDoubles(Attr(e_node, "polycoef"));
       if (!poly.empty()) eq["polycoef"] = Array(poly);
     } else {
-      eq["body1"] = Attr(e_node, "body1");
-      if (HasAttr(e_node, "body2")) eq["body2"] = Attr(e_node, "body2");
+      // An empty body is the world, as when body2 is not given.
+      const std::string body1 = Attr(e_node, "body1");
+      eq["body1"] = body1 == "world" ? std::string() : body1;
+      if (HasAttr(e_node, "body2")) {
+        const std::string body2 = Attr(e_node, "body2");
+        eq["body2"] = body2 == "world" ? std::string() : body2;
+      }
       const auto anchor = ParseDoubles(Attr(e_node, "anchor"));
       if (!anchor.empty()) eq["anchor"] = Array(anchor);
       if (kind == "weld" && HasAttr(e_node, "torquescale"))

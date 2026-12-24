@@ -141,6 +141,7 @@ private:
   };
   PathShard path_shards_[kPathShards];
   std::deque<std::string> path_owned_;  // copies of transient path strings
+  std::atomic<bool> has_target_paths_{false};  // some path has a `[...]` element
 
   // Fields and fieldsets
   // The two FIELDS columns are compressed independently. Retaining them in

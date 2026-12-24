@@ -116,12 +116,14 @@ float SampleChannelLinear(const float* vals, size_t count, float u01,
 
 constexpr int kMaxNurbsDegree = 9;
 
-// NURBS curve point at parameter u via de Boor's algorithm.
+// Value of a NURBS curve's per-control-point channel (`dim` <= 3 floats, e.g.
+// its points) at parameter u via de Boor's algorithm. `weights` (one per
+// control point, may be null) makes the curve rational.
 // `knots` must have ncv + degree + 1 non-decreasing entries; u should lie in
 // [knots[degree], knots[ncv]].
-bool DeBoorEval(const float* cvs, size_t ncv, const float* knots, int degree,
-                float u, float out[3]) {
-  if (degree < 1 || degree > kMaxNurbsDegree ||
+bool DeBoorEval(const float* cvs, size_t dim, const float* weights, size_t ncv,
+                const float* knots, int degree, float u, float* out) {
+  if (degree < 1 || degree > kMaxNurbsDegree || dim < 1 || dim > 3 ||
       ncv < static_cast<size_t>(degree) + 1) {
     return false;
   }
@@ -130,14 +132,21 @@ bool DeBoorEval(const float* cvs, size_t ncv, const float* knots, int degree,
   if (u >= knots[n + 1]) {
     k = n;
   } else if (u > knots[degree]) {
-    while (k < n && !(u >= knots[k] && u < knots[k + 1])) ++k;
+    // Last knot <= u. Binary search: this runs once per sample, and a linear
+    // scan makes a long curve quadratic.
+    k = static_cast<int>(std::upper_bound(knots + degree, knots + n + 1, u) -
+                         knots) - 1;
+    k = std::min(std::max(k, degree), n);
   }
-  float d[kMaxNurbsDegree + 1][3];
+  const size_t comps = dim + (weights ? 1 : 0);
+  float d[kMaxNurbsDegree + 1][4];
   for (int j = 0; j <= degree; ++j) {
     const size_t idx = static_cast<size_t>(j + k - degree);
-    d[j][0] = cvs[idx * 3 + 0];
-    d[j][1] = cvs[idx * 3 + 1];
-    d[j][2] = cvs[idx * 3 + 2];
+    const float w = weights ? weights[idx] : 1.0f;
+    for (size_t c = 0; c < dim; ++c) {
+      d[j][c] = weights ? cvs[idx * dim + c] * w : cvs[idx * dim + c];
+    }
+    if (weights) d[j][dim] = w;
   }
   for (int r = 1; r <= degree; ++r) {
     for (int j = degree; j >= r; --j) {
@@ -148,14 +157,16 @@ bool DeBoorEval(const float* cvs, size_t ncv, const float* knots, int degree,
         alpha = (u - tj) / denom;
         alpha = std::min(std::max(alpha, 0.0f), 1.0f);
       }
-      d[j][0] = (1.0f - alpha) * d[j - 1][0] + alpha * d[j][0];
-      d[j][1] = (1.0f - alpha) * d[j - 1][1] + alpha * d[j][1];
-      d[j][2] = (1.0f - alpha) * d[j - 1][2] + alpha * d[j][2];
+      for (size_t c = 0; c < comps; ++c) {
+        d[j][c] = (1.0f - alpha) * d[j - 1][c] + alpha * d[j][c];
+      }
     }
   }
-  out[0] = d[degree][0];
-  out[1] = d[degree][1];
-  out[2] = d[degree][2];
+  const float w = weights ? d[degree][dim] : 1.0f;
+  const bool divide = weights && std::fabs(w) > 1e-12f;
+  for (size_t c = 0; c < dim; ++c) {
+    out[c] = divide ? d[degree][c] / w : d[degree][c];
+  }
   return true;
 }
 
@@ -288,6 +299,7 @@ bool RenderSceneConverter::Impl::ConvertCurves(const UsdPrim& prim,
   std::vector<int32_t> nurbs_order;
   std::vector<float> nurbs_knots;
   std::vector<float> nurbs_ranges;  // 2 floats per curve, optional
+  std::vector<float> nurbs_weights;  // 1 float per control point, optional
   std::vector<float> hermite_tangents;
   bool nurbs_data_ok = true;
   if (out->is_nurbs) {
@@ -299,6 +311,16 @@ bool RenderSceneConverter::Impl::ConvertCurves(const UsdPrim& prim,
       nurbs_data_ok = false;
     }
     ReadFloatsFlexible(prim, "ranges", config_.time_code, &nurbs_ranges);
+    if (ReadFloatsFlexible(prim, "pointWeights", config_.time_code,
+                           &nurbs_weights) &&
+        (nurbs_weights.size() != total_cp ||
+         !std::all_of(nurbs_weights.begin(), nurbs_weights.end(),
+                      [](float w) { return std::isfinite(w); }))) {
+      AddConversionWarning(out->prim_path, "NurbsCurves '" + out->prim_path +
+                          "': ignoring pointWeights (one finite weight per "
+                          "control point expected)");
+      nurbs_weights.clear();
+    }
   } else if (out->is_hermite) {
     if (!ReadFloatsFlexible(prim, "tangents", config_.time_code,
                             &hermite_tangents) ||
@@ -374,7 +396,7 @@ bool RenderSceneConverter::Impl::ConvertCurves(const UsdPrim& prim,
       const float* kn = nurbs_knots.data() + knot_offset;
       bool monotonic = true;
       for (size_t i = 1; i < knot_count; ++i) {
-        if (kn[i] < kn[i - 1]) {
+        if (!(kn[i] >= kn[i - 1])) {  // also rejects NaN
           monotonic = false;
           break;
         }
@@ -495,49 +517,46 @@ bool RenderSceneConverter::Impl::ConvertCurves(const UsdPrim& prim,
   ValueArrayRead<float> normals;
   ValueArrayRead<int32_t> normal_indices;
   std::string normal_name = prim.GetPropertyValue("primvars:normals") ? "primvars:normals" : "normals";
-  const bool have_normals = ReadFloatArray(prim, normal_name.c_str(), evaluation, &normals) && !normals.empty();
+  bool have_normals = ReadFloatArray(prim, normal_name.c_str(), evaluation, &normals) && !normals.empty();
   std::string normal_interp = "vertex";
   if (const auto* spec = prim.GetPrimSpec())
     if (const auto* meta = spec->property_meta(normal_name))
       if (!meta->interpolation.empty()) normal_interp=meta->interpolation;
   ReadIntArray(prim,(normal_name+":indices").c_str(),evaluation,&normal_indices);
-  if (have_normals && remap_varying && normal_interp=="varying" && normals.size()%3==0) {
-    // Resolve the indices first; the span-end map addresses resolved tuples.
+  if (have_normals) {
+    // Unusable normals are dropped, like widths and colors: the curve itself
+    // is still valid.
     std::vector<float> flat;
-    if (!normal_indices.empty()) {
-      std::vector<uint32_t> index;
-      for (size_t i=0;i<normal_indices.size();++i) {
-        if (normal_indices[i]<0 || size_t(normal_indices[i])>=normals.size()/3) {
-          SetLastError("Invalid curve normals indices");return false;
-        }
-        index.push_back(uint32_t(normal_indices[i]));
+    const char* problem = nullptr;
+    if (normals.size() % 3 != 0) {
+      problem = "a partial element";
+    } else if (!ExpandPrimvarIndices(normal_indices, 3, &normals, &flat)) {
+      problem = "out-of-range indices";
+    } else {
+      // The span-end map addresses resolved tuples.
+      const bool varying = normal_interp == "varying";
+      const bool resolved =
+          !varying || resolve_varying(&normals, 3, &owned_normals);
+      const size_t expected = normal_interp == "constant"  ? 1
+                              : normal_interp == "uniform" ? ncurves
+                              : normal_interp == "vertex"  ? total_cp
+                              : varying                    ? varying_total
+                                                           : 0;
+      if (!resolved || normals.size() / 3 != expected) {
+        problem = "mismatched interpolation/count";
+      } else if (!std::all_of(normals.begin(), normals.end(),
+                              [](float v) { return std::isfinite(v); })) {
+        problem = "non-finite values";
       }
-      flat = GatherTuples(normals.view.data, 3, index);
-      normals.view.data = flat.data();
-      normals.view.size = flat.size();
-      normal_indices.view.data = nullptr;
-      normal_indices.view.size = 0;
     }
-    if (!resolve_varying(&normals, 3, &owned_normals)) {
-      SetLastError("Invalid curve normals interpolation/count");return false;
+    if (problem) {
+      AddConversionWarning(out->prim_path, "Curves '" + out->prim_path +
+                          "': ignoring normals with " + problem);
+      have_normals = false;
+    } else if (normals.view.data == flat.data()) {
+      owned_normals = std::move(flat);  // keeps the storage (and view) alive
     }
   }
-  const size_t normal_tuples=normal_indices.empty()?normals.size()/3:normal_indices.size();
-  if (have_normals && (normals.size()%3 ||
-      (normal_interp=="constant"?normal_tuples!=1:
-       normal_interp=="uniform"?normal_tuples!=ncurves:
-       normal_interp=="vertex"?normal_tuples!=total_cp:
-       normal_interp=="varying"?normal_tuples!=varying_total:true))) {
-    SetLastError("Invalid curve normals interpolation/count");return false;
-  }
-  auto normal_component = [&](size_t tuple,size_t component,float* value) {
-    if(!normal_indices.empty()) {
-      if(tuple>=normal_indices.size() || normal_indices[tuple]<0)return false;
-      tuple=size_t(normal_indices[tuple]);
-    }
-    if(tuple>=normals.size()/3)return false;
-    *value=normals[tuple*3+component];return std::isfinite(*value);
-  };
   if (have_normals && config_.curves.retain_control_points) {
     // Keep the authored normals (indices resolved) for analytic oriented
     // ribbons, which evaluate them with the curve basis themselves.
@@ -545,12 +564,7 @@ bool RenderSceneConverter::Impl::ConvertCurves(const UsdPrim& prim,
                           normal_interp=="uniform" ? Interpolation::Uniform :
                           normal_interp=="varying" ? Interpolation::Varying :
                           Interpolation::Vertex;
-    for (size_t tuple=0; tuple<normal_tuples; ++tuple) {
-      float n[3]={};
-      for (size_t component=0; component<3; ++component)
-        if(!normal_component(tuple,component,&n[component])) return false;
-      out->normals.append_exact(n,3);
-    }
+    out->normals.append_exact(normals.view.data, normals.view.size);
   }
 
   //
@@ -587,9 +601,19 @@ bool RenderSceneConverter::Impl::ConvertCurves(const UsdPrim& prim,
   // displayColor (control data only; rgb).
   //
   ValueArrayRead<float> colors;
-  if (ReadFloatArray(prim, "primvars:displayColor", config_.time_code,
-                     &colors) &&
-      !colors.empty() && (colors.view.size % 3) == 0) {
+  ValueArrayRead<int32_t> color_indices;
+  std::vector<float> expanded_colors;
+  ReadIntArray(prim, "primvars:displayColor:indices", config_.time_code,
+               &color_indices);
+  if (!ReadFloatArray(prim, "primvars:displayColor", config_.time_code,
+                      &colors) ||
+      colors.empty() || (colors.view.size % 3) != 0) {
+    // Absent or unusable: no color.
+  } else if (!ExpandPrimvarIndices(color_indices, 3, &colors,
+                                   &expanded_colors)) {
+    AddConversionWarning(out->prim_path, "Curves '" + out->prim_path +
+                        "': ignoring displayColor with out-of-range indices");
+  } else {
     std::string interp_tok = "constant";
     if (const ::lightusd::PrimSpec* spec = prim.GetPrimSpec()) {
       if (const ::lightusd::PropMeta* pm =
@@ -636,8 +660,18 @@ bool RenderSceneConverter::Impl::ConvertCurves(const UsdPrim& prim,
   // displayOpacity follows the same constant/uniform/vertex/varying rules as
   // displayColor and is resampled onto the tessellated centerline below.
   ValueArrayRead<float> opacities;
-  if (ReadFloatArray(prim, "primvars:displayOpacity", config_.time_code,
-                     &opacities) && !opacities.empty()) {
+  ValueArrayRead<int32_t> opacity_indices;
+  std::vector<float> expanded_opacities;
+  ReadIntArray(prim, "primvars:displayOpacity:indices", config_.time_code,
+               &opacity_indices);
+  if (!ReadFloatArray(prim, "primvars:displayOpacity", config_.time_code,
+                      &opacities) || opacities.empty()) {
+    // Absent: opaque.
+  } else if (!ExpandPrimvarIndices(opacity_indices, 1, &opacities,
+                                   &expanded_opacities)) {
+    AddConversionWarning(out->prim_path, "Curves '" + out->prim_path +
+                        "': ignoring displayOpacity with out-of-range indices");
+  } else {
     std::string interp_tok = "constant";
     if (const ::lightusd::PrimSpec* spec = prim.GetPrimSpec()) {
       if (const ::lightusd::PropMeta* pm =
@@ -696,6 +730,8 @@ bool RenderSceneConverter::Impl::ConvertCurves(const UsdPrim& prim,
     const CurveTessPlan& plan = plans[ci];
     const uint32_t n = plan.n;
     const float* cv = points.view.data + cp_offset * 3;
+    const float* curve_weights =
+        nurbs_weights.empty() ? nullptr : nurbs_weights.data() + cp_offset;
     emitted.clear();
 
     if (plan.linear) {
@@ -744,7 +780,7 @@ bool RenderSceneConverter::Impl::ConvertCurves(const UsdPrim& prim,
                           (static_cast<float>(k) /
                            static_cast<float>(nsamples - 1));
         float p[3] = {0.0f, 0.0f, 0.0f};
-        DeBoorEval(cv, n, kn, plan.degree, u, p);
+        DeBoorEval(cv, 3, curve_weights, n, kn, plan.degree, u, p);
         emitted.push_back(p[0]);
         emitted.push_back(p[1]);
         emitted.push_back(p[2]);
@@ -810,136 +846,93 @@ bool RenderSceneConverter::Impl::ConvertCurves(const UsdPrim& prim,
         static_cast<uint32_t>(emit_count));
     out->tessellated_points.append_exact(emitted.data(), emitted.size());
 
-    if (have_normals) {
-      for(size_t k=0;k<emit_count;++k) {
-        float normal[3]={};
-        const float u=emit_count>1?float(k)/float(emit_count-1):0;
-        for(size_t component=0;component<3;++component) {
-          if(normal_interp=="constant" || normal_interp=="uniform") {
-            if(!normal_component(normal_interp=="constant"?0:ci,component,&normal[component]))return false;
-          } else if(normal_interp=="vertex" && !plan.linear && !out->is_nurbs && !out->is_hermite) {
-            const size_t sample=plan.periodic && k+1==emit_count?0:k;
-            const uint32_t span=std::min(uint32_t(sample/segs),plan.nsegs-1);
-            const float t=float(sample-size_t(span)*segs)/float(segs);
-            float weights[4];EvalCubicBasisWeights(out->basis,t,weights);
-            const uint32_t step=out->basis==CurveBasis::Bezier?3u:1u;
-            const int dup=plan.pinned?(out->basis==CurveBasis::BSpline?2:1):0;
-            for(int c=0;c<4;++c) {
-              int index=int(span*step)+c-dup;
-              if(plan.periodic)index%=int(n);else index=std::max(0,std::min(int(n)-1,index));
-              float value=0;if(!normal_component(cp_offset+size_t(index),component,&value))return false;
-              normal[component]+=weights[c]*value;
-            }
-          } else {
-            if(out->is_nurbs && normal_interp=="vertex") {
-              SetLastError("NURBS vertex normals interpolation unsupported");return false;
-            }
-            const size_t count=normal_interp=="vertex"?n:plan.varying_count;
-            const size_t base=normal_interp=="vertex"?cp_offset:var_offset;
-            const float index=u*float(plan.periodic?count:count-1);
-            const size_t lo=std::min(size_t(index),count-1);
-            const size_t hi=plan.periodic?(lo+1)%count:std::min(lo+1,count-1);
-            float a=0,b=0;if(!normal_component(base+lo,component,&a)||!normal_component(base+hi,component,&b))return false;
-            normal[component]=a+(b-a)*(index-float(lo));
-          }
+    // Per-control-point channels follow the curve basis, like the points.
+    // Everything else is linear in the curve parameter.
+    const bool basis_channels = !plan.linear && !out->is_hermite;
+    auto eval_vertex_channel = [&](const float* vals, size_t dim, size_t k,
+                                   float* value) {
+      if (out->is_nurbs) {
+        const float u = plan.u0 + (plan.u1 - plan.u0) *
+                                      (static_cast<float>(k) /
+                                       static_cast<float>(emit_count - 1));
+        DeBoorEval(vals, dim, curve_weights, n,
+                   nurbs_knots.data() + plan.knot_offset, plan.degree, u,
+                   value);
+        return;
+      }
+      const size_t sample = plan.periodic && k + 1 == emit_count ? 0 : k;
+      const uint32_t span = std::min(uint32_t(sample / segs), plan.nsegs - 1);
+      const float t = float(sample - size_t(span) * segs) / float(segs);
+      float basis_weights[4];
+      EvalCubicBasisWeights(out->basis, t, basis_weights);
+      const uint32_t step = out->basis == CurveBasis::Bezier ? 3u : 1u;
+      const int dup =
+          plan.pinned ? (out->basis == CurveBasis::BSpline ? 2 : 1) : 0;
+      for (size_t c = 0; c < dim; ++c) value[c] = 0.0f;
+      for (int p = 0; p < 4; ++p) {
+        int index = int(span * step) + p - dup;
+        if (plan.periodic) index %= int(n);
+        else index = std::max(0, std::min(int(n) - 1, index));
+        for (size_t c = 0; c < dim; ++c) {
+          value[c] += basis_weights[p] * vals[size_t(index) * dim + c];
         }
-        out->tessellated_normals.append_exact(normal,3);
       }
-    }
-
-    if (emit_widths) {
-      const float* wvals = nullptr;
-      size_t wcount = 0;
-      switch (out->widths_interp) {
-        case Interpolation::Uniform:
-          wvals = widths.view.data + ci;
-          wcount = 1;
+    };
+    // Resamples a channel of `dim` floats onto the emitted points.
+    auto emit_channel = [&](const float* vals, Interpolation interp, size_t dim,
+                            FloatChunked* dst) {
+      size_t count = 1;
+      switch (interp) {
+        case Interpolation::Constant: break;
+        case Interpolation::Uniform: vals += ci * dim; break;
+        case Interpolation::Varying:
+          vals += var_offset * dim;
+          count = plan.varying_count;
           break;
         case Interpolation::Vertex:
-          wvals = widths.view.data + cp_offset;
-          wcount = n;
+          vals += cp_offset * dim;
+          count = n;
           break;
-        case Interpolation::Varying:
-          wvals = widths.view.data + var_offset;
-          wcount = plan.varying_count;
-          break;
-        default: break;
+        case Interpolation::FaceVarying: return;
       }
+      const bool basis =
+          interp == Interpolation::Vertex && basis_channels && emit_count > 1;
       for (size_t k = 0; k < emit_count; ++k) {
-        const float u01 =
-            emit_count > 1
-                ? static_cast<float>(k) / static_cast<float>(emit_count - 1)
-                : 0.0f;
-        out->tessellated_widths.push_back(
-            SampleChannelLinear(wvals, wcount, u01, plan.periodic));
-      }
-    }
-
-    if (emit_colors) {
-      const float* cvals = nullptr;
-      size_t ccount = 0;
-      switch (out->colors_interp) {
-        case Interpolation::Constant:
-          cvals = colors.view.data;
-          ccount = 1;
-          break;
-        case Interpolation::Uniform:
-          cvals = colors.view.data + ci * 3;
-          ccount = 1;
-          break;
-        case Interpolation::Vertex:
-          cvals = colors.view.data + cp_offset * 3;
-          ccount = n;
-          break;
-        case Interpolation::Varying:
-          cvals = colors.view.data + var_offset * 3;
-          ccount = plan.varying_count;
-          break;
-        case Interpolation::FaceVarying:
-          break;
-      }
-      if (cvals && ccount > 0) {
-        for (size_t k = 0; k < emit_count; ++k) {
+        float value[3] = {0.0f, 0.0f, 0.0f};
+        if (basis) {
+          eval_vertex_channel(vals, dim, k, value);
+          // Catmull-Rom can overshoot; a width is never negative.
+          if (dst == &out->tessellated_widths) {
+            value[0] = std::max(value[0], 0.0f);
+          }
+        } else {
           const float u01 =
               emit_count > 1
                   ? static_cast<float>(k) / static_cast<float>(emit_count - 1)
                   : 0.0f;
-          for (size_t component = 0; component < 3; ++component) {
-            out->tessellated_colors.push_back(SampleChannelLinear(
-                cvals, ccount, u01, plan.periodic, 3, component));
+          for (size_t c = 0; c < dim; ++c) {
+            value[c] =
+                SampleChannelLinear(vals, count, u01, plan.periodic, dim, c);
           }
         }
+        for (size_t c = 0; c < dim; ++c) dst->push_back(value[c]);
       }
+    };
+    if (have_normals) {
+      emit_channel(normals.view.data, ParsePrimvarInterp(normal_interp), 3,
+                   &out->tessellated_normals);
     }
-
+    if (emit_widths) {
+      emit_channel(widths.view.data, out->widths_interp, 1,
+                   &out->tessellated_widths);
+    }
+    if (emit_colors) {
+      emit_channel(colors.view.data, out->colors_interp, 3,
+                   &out->tessellated_colors);
+    }
     if (emit_opacities) {
-      const float* ovals = nullptr;
-      size_t ocount = 0;
-      switch (out->opacities_interp) {
-        case Interpolation::Uniform:
-          ovals = opacities.view.data + ci;
-          ocount = 1;
-          break;
-        case Interpolation::Vertex:
-          ovals = opacities.view.data + cp_offset;
-          ocount = n;
-          break;
-        case Interpolation::Varying:
-          ovals = opacities.view.data + var_offset;
-          ocount = plan.varying_count;
-          break;
-        default: break;
-      }
-      if (ovals && ocount > 0) {
-        for (size_t k = 0; k < emit_count; ++k) {
-          const float u01 = emit_count > 1
-                                ? static_cast<float>(k) /
-                                      static_cast<float>(emit_count - 1)
-                                : 0.0f;
-          out->tessellated_opacities.push_back(
-              SampleChannelLinear(ovals, ocount, u01, plan.periodic));
-        }
-      }
+      emit_channel(opacities.view.data, out->opacities_interp, 1,
+                   &out->tessellated_opacities);
     }
 
     cp_offset += n;

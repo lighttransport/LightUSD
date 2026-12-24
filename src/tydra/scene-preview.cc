@@ -20,8 +20,23 @@ namespace preview_impl = preview_detail;
 namespace fs = std::filesystem;
 using json = nlohmann::json;
 namespace {
-// Invalidate previews sampled before inactiveIds metadata affected visibility.
-constexpr int kVersion = 4;
+// Bump when the sampled geometry, colors, lights or cameras of an entry change
+// meaning; it also names the entry and its source index. 5: shared prototypes,
+// displayColor and material binding rules, world-space extras, folded filters.
+constexpr int kVersion = 5;
+// Cells the renderer budget allows, scaled by the preset.
+size_t CellBudget(const ScenePreviewOptions& o) {
+  // Conservative common cost: records + both upload copies + BVH build and
+  // traversal/sort scratch. Keep half a GiB for context, shaders and targets.
+  const uint64_t reserve =
+      std::min(o.gpu_budget_bytes / 2, uint64_t(512) << 20);
+  size_t cells = static_cast<size_t>(std::min(
+      (o.gpu_budget_bytes - reserve) / 1024, o.host_budget_bytes / 1024));
+  if (o.cell_budget_scale > 0 && std::isfinite(o.cell_budget_scale))
+    cells = static_cast<size_t>(std::min(double(cells) * o.cell_budget_scale,
+                                         double(o.host_budget_bytes / 1024)));
+  return std::max(size_t(1), cells);
+}
 void SortOutputs(json& outputs) {
   std::sort(outputs.begin(), outputs.end(), [](const json& a, const json& b) {
     return a.at("path").get_ref<const std::string&>() <
@@ -497,6 +512,7 @@ ScenePreviewResult ConvertScenePreview(
         !composer.Run([&](auto& batch) { return build.plan(batch); },
                       &result.warning, &result.error))
       return finish();
+    if (!build.finish_extras()) return finish();
     build.material_specs.clear();
     ::lightusd::Stage old;
     ::lightusd::pcp::CompositionOptions read;
@@ -565,9 +581,11 @@ ScenePreviewResult ConvertScenePreview(
 
     } else {
       build.source_capture = options.source_index;
-      build.source_directory = work / "source-index";
-      if (build.source_capture)
+      // Without an index, a regional pass spills to the prototype scratch.
+      if (build.source_capture) {
+        build.source_directory = work / "source-index";
         fs::create_directories(build.source_directory, ec);
+      }
       if (ec) {
         result.error = "cannot create source geometry index";
         return finish();
@@ -660,11 +678,7 @@ ScenePreviewResult ConvertScenePreview(
     result.refined_samples = build.cells.size();
   if (!options.base_preview_path.empty() &&
       options.kind == ScenePreviewKind::Gaussian) {
-    const uint64_t reserve =
-        std::min(options.gpu_budget_bytes / 2, uint64_t(512) << 20);
-    build.max_cells = static_cast<size_t>(std::max(
-        uint64_t(1), std::min((options.gpu_budget_bytes - reserve) / 1024,
-                              options.host_budget_bytes / 1024)));
+    build.max_cells = CellBudget(options);
     ::lightusd::Stage base;
     ::lightusd::pcp::CompositionOptions read;
     read.num_threads = 1;
@@ -687,9 +701,12 @@ ScenePreviewResult ConvertScenePreview(
     });
     if (!result.error.empty()) return finish();
     const size_t capacity =
-        std::max(size_t(1), build.max_cells - build.cells.size());
+        build.max_cells > build.cells.size()
+            ? build.max_cells - build.cells.size()
+            : 1;
     double background_cell = build.cell_size;
-    while (outside.size() > capacity) {
+    // Six directions never merge: insert() handles what is left at the limit.
+    while (outside.size() > capacity && background_cell < 1e300) {
       background_cell *= 2;
       std::map<std::array<int64_t, 4>, preview_impl::Sample> coarse;
       for (auto sample : outside) {
@@ -790,7 +807,11 @@ ScenePreviewResult RefineScenePreview(const std::string& source,
       pixel_error <= 0 || camera.focal_pixels <= 0)
     return base;
   ::lightusd::AssetResolver resolver;
-  auto canonical_options = options;
+  // The base conversion already refreshed the entry. Refreshing it again would
+  // delete the LOD directory the caller holds and convert the source each time.
+  auto current = options;
+  current.refresh = false;
+  auto canonical_options = current;
   canonical_options.kind = ScenePreviewKind::Gaussian;
   const auto canonical =
       ConvertScenePreview(source, resolver, canonical_options);
@@ -849,7 +870,7 @@ ScenePreviewResult RefineScenePreview(const std::string& source,
   const double desired = pixel_error * (camera.orthographic ? 1 : depth) /
                          (1.75 * camera.focal_pixels);
   if (desired >= local_cell * .8) return base;
-  auto fine = options;
+  auto fine = current;
   fine.resolution = 0;
   fine.region_enabled = true;
   fine.sampling_cell_size = std::max(1e-9, std::min(local_cell * .5, desired));
@@ -929,17 +950,7 @@ Build::Build(const ScenePreviewOptions& o, ScenePreviewResult& r, fs::path d)
         return t;
       }()) {
   cell_size = o.sampling_cell_size;
-  // Conservative common cost: records + both upload copies + BVH build and
-  // traversal/sort scratch. Keep half a GiB for context, shaders and targets.
-  const uint64_t reserve =
-      std::min(o.gpu_budget_bytes / 2, uint64_t(512) << 20);
-  max_cells = static_cast<size_t>(std::min(
-      (o.gpu_budget_bytes - reserve) / 1024, o.host_budget_bytes / 1024));
-  if (o.cell_budget_scale > 0 && std::isfinite(o.cell_budget_scale))
-    max_cells = static_cast<size_t>(std::min(
-        double(max_cells) * o.cell_budget_scale,
-        double(o.host_budget_bytes / 1024)));
-  max_cells = std::max(size_t(1), max_cells);
+  max_cells = CellBudget(o);
   if (o.region_enabled && o.kind == ScenePreviewKind::Gaussian &&
       !o.base_preview_path.empty()) {
     const auto manifest =

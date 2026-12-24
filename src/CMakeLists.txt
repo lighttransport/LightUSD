@@ -125,6 +125,7 @@ set(LIGHTUSD_CORE_SOURCES
     parser/extension-field.cc
     usdz/material-optimize.cc
     usdz/geometry-optimize.cc
+    core/replacing-output-file.cc
     writer/usda-writer.cc
     writer/usda-writer-print.cc
     writer/usdc-writer.cc
@@ -766,6 +767,11 @@ if(LIGHTUSD_BUILD_TESTS)
     target_compile_definitions(test_pcp PRIVATE
         LIGHTUSD_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
 
+    add_executable(test_pcp_regressions
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_pcp_regressions.cc
+    )
+    target_link_libraries(test_pcp_regressions PRIVATE lightusd_core)
+
     add_executable(test_instance_group
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_instance_group.cc
     )
@@ -1033,6 +1039,25 @@ if(LIGHTUSD_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_crate_limits.cc
     )
     target_link_libraries(test_crate_limits PRIVATE lightusd_core)
+    add_executable(test_usd_io
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_usd_io.cc
+    )
+    target_link_libraries(test_usd_io PRIVATE lightusd_core)
+    add_executable(test_data_loss
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_data_loss.cc
+    )
+    target_link_libraries(test_data_loss PRIVATE lightusd_core)
+    # The importer is part of the WASM binding; it builds natively as well.
+    add_executable(test_layer_json
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_layer_json.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/../web/binding-core-assets.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/../web/binding-core-layer.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/../web/binding-core-layer-json-export.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/../web/binding-core-layer-json-import.cc
+    )
+    target_include_directories(test_layer_json PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/c-api)
+    target_link_libraries(test_layer_json PRIVATE lightusd_c lightusd_core)
     add_executable(test_spill_array
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/core/test_spill_array.cc
     )
@@ -2129,6 +2154,8 @@ if(LIGHTUSD_BUILD_TESTS)
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME core_test_pcp COMMAND test_pcp
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_test(NAME core_test_pcp_regressions COMMAND test_pcp_regressions
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME core_test_pcp_parallel COMMAND test_pcp_parallel
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME core_test_instance_group COMMAND test_instance_group
@@ -2182,6 +2209,12 @@ if(LIGHTUSD_BUILD_TESTS)
     add_test(NAME core_test_usdc_malformed COMMAND test_usdc_malformed
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME core_test_crate_limits COMMAND test_crate_limits
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_test(NAME core_test_usd_io COMMAND test_usd_io
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_test(NAME core_test_data_loss COMMAND test_data_loss
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    add_test(NAME core_test_layer_json COMMAND test_layer_json
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME core_test_spill_array COMMAND test_spill_array
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
@@ -2246,6 +2279,7 @@ if(LIGHTUSD_BUILD_TESTS)
         core_test_layer
         core_test_stage
         core_test_pcp
+        core_test_pcp_regressions
         core_test_pcp_parallel
         core_test_instance_group
         core_test_array_edit_write
@@ -2268,6 +2302,9 @@ if(LIGHTUSD_BUILD_TESTS)
         core_test_crash_regressions
         core_test_usdc_malformed
          core_test_crate_limits
+         core_test_usd_io
+         core_test_data_loss
+         core_test_layer_json
          core_test_spill_array
          core_test_load_rules
          core_test_path_expression_c_core

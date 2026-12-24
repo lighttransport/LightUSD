@@ -11,6 +11,58 @@ namespace lightusd {
 namespace tydra {
 namespace import_asset {
 namespace mjcf_detail {
+// <mesh vertex face normal texcoord>: geometry written in the model itself.
+// Without faces the mesh is the convex hull of its vertices.
+bool BuildInlineMesh(const pugi::xml_node& node, const std::string& name, Mesh* mesh,
+                     std::string* why) {
+  // Parsed numbers take at most four times the text ("0 " -> a double).
+  size_t text = 0;
+  for (const char* key : {"vertex", "face", "normal", "texcoord"}) text += Attr(node, key).size();
+  if (!active_reader->ChargeArray(text, 8, why)) return false;
+  const auto floats = [&](const char* key) {
+    const auto values = ParseDoubles(Attr(node, key));
+    return std::vector<float>(values.begin(), values.end());
+  };
+  const std::vector<float> vertices = floats("vertex");
+  if (vertices.size() % 3 || vertices.size() < 12) {
+    *why = "vertex must hold at least 4 vertices of 3 numbers";
+    return false;
+  }
+  if (!AllFinite(vertices)) {
+    *why = "vertex holds non-finite values";
+    return false;
+  }
+  const size_t count = vertices.size() / 3;
+  mesh->name = name;
+  const bool smooth = Attr(node, "smoothnormal") == "true";
+  const std::vector<double> face = ParseDoubles(Attr(node, "face"));
+  if (face.empty()) return ConvexHullMesh(vertices, smooth, mesh, why);
+  if (face.size() % 3) {
+    *why = "face must hold 3 vertex indices per triangle";
+    return false;
+  }
+  for (double v : face) {
+    if (!(v >= 0 && v < double(count)) || v != std::floor(v)) {
+      *why = "face index out of range";
+      return false;
+    }
+    mesh->indices.push_back(static_cast<int32_t>(v));
+  }
+  mesh->positions = vertices;
+  mesh->normals = floats("normal");
+  mesh->uvs = floats("texcoord");
+  if (!AllFinite(mesh->normals) || !AllFinite(mesh->uvs) ||
+      (!mesh->normals.empty() && mesh->normals.size() != 3 * count) ||
+      (!mesh->uvs.empty() && mesh->uvs.size() != 2 * count)) {
+    *why = "normal and texcoord must hold one finite entry per vertex";
+    return false;
+  }
+  if (mesh->normals.empty()) ComputeMujocoVertexNormals(mesh, smooth);
+  // MuJoCo's V runs down the image, USD's up.
+  for (size_t i = 1; i < mesh->uvs.size(); i += 2) mesh->uvs[i] = 1.0f - mesh->uvs[i];
+  return true;
+}
+
 std::map<std::string, MeshAsset> CollectMujocoAssets(const pugi::xml_node& root,
                                                      const fs::path& base_dir) {
   std::map<std::string, MeshAsset> assets;
@@ -77,11 +129,24 @@ std::map<std::string, MeshAsset> CollectMujocoAssets(const pugi::xml_node& root,
         }
         continue;
       }
-      if (file.empty()) continue;
       std::string name = Attr(mesh_node, "name");
+      const bool inline_data = file.empty() && !name.empty() && HasAttr(mesh_node, "vertex") &&
+                               active_plugin_meshes;
+      if (file.empty() && !inline_data) continue;
       if (name.empty()) name = fs::path(file).stem().string();
       MeshAsset asset;
-      asset.path = ResolveMeshPath(base_dir, mesh_dir, file);
+      if (inline_data) {
+        Mesh mesh;
+        std::string why;
+        if (!BuildInlineMesh(mesh_node, name, &mesh, &why)) {
+          active_reader->failure = "MJCF mesh `" + name + "`: " + why;
+          return {};
+        }
+        asset.path = kPluginMeshPrefix + name;
+        (*active_plugin_meshes)[asset.path.string()] = std::move(mesh);
+      } else {
+        asset.path = ResolveAssetPath(mesh_node, base_dir, mesh_dir);
+      }
       asset.scale = ParseDouble3(Attr(mesh_node, "scale"), {{1.0, 1.0, 1.0}});
       if (HasAttr(mesh_node, "refpos")) {
         asset.refpos = ParseDouble3(Attr(mesh_node, "refpos"), {{0, 0, 0}});
@@ -120,7 +185,7 @@ void NormalizeHField(std::vector<float>* data) {
 
 // Collect <asset><hfield> declarations. File-based fields decode a (grayscale)
 // PNG with rows reversed (MuJoCo stores row 0 at the -y edge); inline fields
-// read nrow/ncol/elevation. All are normalized to [0,1].
+// read nrow/ncol/elevation (rows reversed too). All are normalized to [0,1].
 std::map<std::string, HFieldAsset> CollectMujocoHFields(
     const pugi::xml_node& root, const fs::path& base_dir) {
   std::map<std::string, HFieldAsset> hfields;
@@ -139,7 +204,7 @@ std::map<std::string, HFieldAsset> CollectMujocoHFields(
       for (size_t i = 0; i < 4 && i < sz.size(); ++i) hf.size[i] = sz[i];
 
       if (!file.empty()) {
-        const fs::path path = ResolveMeshPath(base_dir, mesh_dir, file);
+        const fs::path path = ResolveAssetPath(hf_node, base_dir, mesh_dir);
         int w = 0, h = 0, comp = 0;
         std::vector<uint8_t> png;
         std::string resolved, why;
@@ -178,9 +243,24 @@ std::map<std::string, HFieldAsset> CollectMujocoHFields(
         hf.ncol = ToInt32(ParseDoubleAttr(hf_node, "ncol", 0.0), "ncol");
         const std::vector<double> elev =
             ParseDoubles(Attr(hf_node, "elevation"));
-        if (hf.nrow > 0 && hf.ncol > 0 &&
-            elev.size() == static_cast<size_t>(hf.nrow) * hf.ncol) {
-          hf.data.assign(elev.begin(), elev.end());
+        if (hf.nrow > 0 && hf.ncol > 0) {
+          const size_t rows = static_cast<size_t>(hf.nrow), cols = static_cast<size_t>(hf.ncol);
+          std::string why;
+          if (rows > active_reader->options.max_memory / cols ||
+              !active_reader->ChargeArray(rows * cols, sizeof(float), &why)) {
+            why = "Heightfield dimensions exceed memory budget";
+          } else if (!elev.empty() && elev.size() != rows * cols) {
+            why = "MJCF hfield `" + name + "`: elevation must hold nrow*ncol values";
+          }
+          if (!why.empty()) {
+            active_reader->failure = why;
+            return {};
+          }
+          // Without elevations the terrain is flat, to be filled in at run
+          // time. The text runs top to bottom: its first row is the +y edge.
+          hf.data.assign(rows * cols, 0.0f);
+          for (size_t i = 0; i < elev.size(); ++i)
+            hf.data[(rows - 1 - i / cols) * cols + i % cols] = static_cast<float>(elev[i]);
         }
       }
       if (hf.nrow > 0 && hf.ncol > 0 && !hf.data.empty()) {

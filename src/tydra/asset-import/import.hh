@@ -190,6 +190,9 @@ struct Reader {
   std::string volumetric_device;  // options.volumetric_device once resolved
   std::map<std::string, MeshBuffer> meshes;
   bool obj_indexed = false;  // set by the OBJ scene import (obj_topology)
+  // Whether the consumer reads Mesh::normal_indices/uv_indices and subd; other
+  // imports get one normal and UV per point.
+  bool obj_index_tables = false;
   struct TextureRequest {
     std::string resolved;   // authored/resolved identifier for USD output
     std::string canonical;  // retained-payload cache key (alias target)
@@ -343,9 +346,11 @@ bool ReadOBJ(std::string_view text, const std::string& source, Reader& reader,
 bool ReadDAE(std::string_view text, const std::string& source, Reader& reader,
              OBJ* obj, std::string* err);
 // Typed geometry path for large OBJ inputs; Result carries only materials/assets.
+// Without `index_tables` meshes have one normal and UV per point and no
+// subdivision tags, for callers that only read those.
 bool BuildOBJScene(std::string_view text, const std::string& source,
                    const Options& options, OBJ* obj, Result* result,
-                   std::string* err);
+                   std::string* err, bool index_tables = true);
 bool BuildOBJPayload(std::string_view text, const std::string& source,
                      const Options& options, Result* result, std::string* err);
 bool BuildOBJPayloadFile(const std::string& filename, const Options& options,

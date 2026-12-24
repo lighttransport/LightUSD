@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <map>
 
 #include "crate/crate-writer.hh"
@@ -85,6 +86,7 @@ static bool TryWriteVolume(Build& build, usd::Layer& root,
   struct Brick {
     std::array<int64_t, 3> key;
     double cell;
+    std::array<double, 3> base;  // world position of brick key 0
     std::vector<size_t> samples;
   };
   std::vector<Brick> bricks;
@@ -109,17 +111,42 @@ static bool TryWriteVolume(Build& build, usd::Layer& root,
   double finest_cell = 1e300;
   for (const auto& band : bands) {
     double cell = std::ldexp(build.cell_size, band.first);
+    bool anchored = false;
+    std::array<double, 3> base{}, minimum;
+    minimum.fill(1e300);
+    double extent = 0;
+    for (size_t k = 0; k < 3; ++k) {
+      double maximum = -1e300;
+      for (size_t i : band.second) {
+        minimum[k] = std::min(minimum[k], samples[i].p[k]);
+        maximum = std::max(maximum, samples[i].p[k]);
+      }
+      extent = std::max(extent, maximum - minimum[k]);
+    }
     std::map<std::array<int64_t, 3>, std::vector<size_t>> spatial;
     for (;;) {
       spatial.clear();
+      if (!std::isfinite(cell) ||
+          cell > double(std::numeric_limits<float>::max()) / dim) {
+        build.result.error = "volume preview extent exceeds the voxel range";
+        return false;
+      }
       for (size_t i : band.second) {
         std::array<int64_t, 3> key{};
         for (size_t k = 0; k < 3; ++k)
           key[k] =
-              static_cast<int64_t>(std::floor(samples[i].p[k] / (cell * side)));
+              static_cast<int64_t>(
+                  std::floor((samples[i].p[k] - base[k]) / (cell * side)));
         spatial[key].push_back(i);
       }
       if (spatial.size() <= budgets[band.first]) break;
+      // World-aligned bricks split samples around the origin at every size.
+      // Once one brick can hold the whole band, start it at the band instead.
+      if (!anchored && cell * side > extent) {
+        anchored = true;
+        base = minimum;
+        continue;
+      }
       if (build.opts.resolution) {
         build.result.error =
             "volume preview resolution exceeds the GPU brick budget";
@@ -129,7 +156,7 @@ static bool TryWriteVolume(Build& build, usd::Layer& root,
     }
     finest_cell = std::min(finest_cell, cell);
     for (auto& item : spatial)
-      bricks.push_back({item.first, cell, std::move(item.second)});
+      bricks.push_back({item.first, cell, base, std::move(item.second)});
   }
   usd::LayerBuilder builder(root);
   builder.begin_prim("ScenePreview", "Xform");
@@ -147,7 +174,8 @@ static bool TryWriteVolume(Build& build, usd::Layer& root,
     if (!build.check("volume", index)) return false;
     double origin[3];
     for (int k = 0; k < 3; ++k)
-      origin[k] = (brick.key[size_t(k)] * side - halo) * cell;
+      origin[k] = brick.base[size_t(k)] +
+                  (brick.key[size_t(k)] * side - halo) * cell;
     const size_t count = size_t(dim) * dim * dim;
     std::vector<float> sdf(count, static_cast<float>(3 * cell));
     std::vector<float> albedo(count * 3, 0.5f);

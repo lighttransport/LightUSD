@@ -41,8 +41,10 @@ std::string AbsolutizeDir(const std::string& dir, const std::string& base) {
   if (dir.empty() || base.empty() || IsAbsoluteDir(dir) ||
       !AssetResolver::GetIdentifierScheme(dir).empty())
     return dir;
-  return ToUsdSeparators(
+  std::string joined = ToUsdSeparators(
       AssetResolver::NormalizePath(AssetResolver::JoinPath(base, dir)));
+  if (dir.back() == '/' && AssetResolver::IsPackagePath(joined)) joined += '/';
+  return joined;
 }
 
 struct AnchorTable {
@@ -85,6 +87,12 @@ const std::string& AssetAnchorPath(uint32_t id) {
   return t.paths[id];
 }
 
+std::string AssetAnchorDirectory(const std::string& identifier) {
+  std::string dir = AssetResolver::GetDirectory(identifier);
+  if (AssetResolver::IsPackagePath(dir)) dir += '/';
+  return dir;
+}
+
 std::string ResolveAssetAnchorPath(const std::string& asset, uint32_t id) {
   if (asset.empty() || AssetResolver::IsAbsolutePath(asset) ||
       !AssetResolver::GetIdentifierScheme(asset).empty())
@@ -113,7 +121,7 @@ void StampLayerAssetAnchor(Layer* layer, const std::string& identifier,
   const uint32_t id =
       InternAssetAnchor(AssetResolver::IsPackagePath(identifier)
                             ? identifier
-                            : AssetResolver::GetDirectory(identifier));
+                            : AssetAnchorDirectory(identifier));
   std::vector<Layer*> pending{layer};
   std::unordered_set<Layer*> visited;
   while (!pending.empty()) {

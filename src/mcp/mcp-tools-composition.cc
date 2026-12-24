@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "layer/arc-reference.hh"
+#include "writer/dtoa.hh"
 #include "c-stage-bridge.hh"
 #include "mcp-tools.hh"
 #include "mcp-util.hh"
@@ -48,12 +50,8 @@ json ArcToJSON(const std::string& arc, const char* qualifier) {
   std::string asset, prim;
   double offset = 0.0, scale = 1.0;
   size_t i = 0;
-  if (arc.compare(0, 3, "@@@") == 0) {
-    const size_t e = arc.find("@@@", 3);
-    asset = arc.substr(3, e == std::string::npos ? std::string::npos : e - 3);
-    i = e == std::string::npos ? arc.size() : e + 3;
-  } else if (!arc.empty() && arc[0] == '@') {
-    const size_t e = arc.find('@', 1);
+  if (!arc.empty() && arc[0] == '@') {
+    const size_t e = ::lightusd::ArcAssetEnd(arc);
     asset = arc.substr(1, e == std::string::npos ? std::string::npos : e - 1);
     i = e == std::string::npos ? arc.size() : e + 1;
   }
@@ -148,7 +146,7 @@ bool AddArc(Context& ctx, const json& args, json& result, std::string& err,
   if (!prim_path.empty()) text += "<" + prim_path + ">";
   if ((arc == Arc::Reference || arc == Arc::Payload) &&
       (offset != 0.0 || scale != 1.0)) {
-    text += "?layerOffset=" + std::to_string(offset) + ":" + std::to_string(scale);
+    text += "?layerOffset=" + ::lightusd::dtos(offset) + ":" + ::lightusd::dtos(scale);
   }
   ::lightusd::PrimMetadata& m = spec->meta();
   const ::lightusd::ArcListOp* edits = ArcEdits(m, arc);

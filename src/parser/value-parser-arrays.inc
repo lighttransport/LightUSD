@@ -71,8 +71,12 @@ struct SliceParser {
     while (p < end) {
       if (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
         ++p;
-      } else if (*p == '#') {
+      } else if (*p == '#' || (*p == '/' && end - p > 1 && p[1] == '/')) {
         while (p < end && *p != '\n') ++p;
+      } else if (*p == '/' && end - p > 1 && p[1] == '*') {
+        p += 2;
+        while (p < end && !(*p == '*' && end - p > 1 && p[1] == '/')) ++p;
+        p = end - p > 1 ? p + 2 : end;
       } else {
         break;
       }
@@ -106,16 +110,22 @@ struct SliceParser {
     return p == end;
   }
 
+  // Out of range is no syntax error: the value is the nearest one, 0 or inf,
+  // as for a scalar.
+  static bool Converted(std::errc ec) {
+    return ec == std::errc{} || ec == std::errc::result_out_of_range;
+  }
+
   bool parse_float(float* out) {
     skip_ws();
     auto r = fast_float::from_chars(p, end, *out);
-    if (r.ec == std::errc{} && r.ptr != p) { p = r.ptr; return true; }
+    if (Converted(r.ec) && r.ptr != p) { p = r.ptr; return true; }
     // Accept a leading '+' (fast_float's `general` format rejects it), to match
     // the scalar FastFloatParse path. The writer never emits one, so this only widens
     // accepted hand-authored input -- byte-identical on all oracles.
     if (p < end && *p == '+') {
       r = fast_float::from_chars(p + 1, end, *out);
-      if (r.ec == std::errc{} && r.ptr != p + 1) { p = r.ptr; return true; }
+      if (Converted(r.ec) && r.ptr != p + 1) { p = r.ptr; return true; }
     }
     return false;
   }
@@ -123,10 +133,10 @@ struct SliceParser {
   bool parse_double(double* out) {
     skip_ws();
     auto r = fast_float::from_chars(p, end, *out);
-    if (r.ec == std::errc{} && r.ptr != p) { p = r.ptr; return true; }
+    if (Converted(r.ec) && r.ptr != p) { p = r.ptr; return true; }
     if (p < end && *p == '+') {
       r = fast_float::from_chars(p + 1, end, *out);
-      if (r.ec == std::errc{} && r.ptr != p + 1) { p = r.ptr; return true; }
+      if (Converted(r.ec) && r.ptr != p + 1) { p = r.ptr; return true; }
     }
     return false;
   }
@@ -223,13 +233,13 @@ struct SliceParser {
 
   bool parse_bool(bool* out) {
     skip_ws();
-    if (end - p >= 4 && std::memcmp(p, "true", 4) == 0 &&
+    if (end - p >= 4 && (*p == 't' || *p == 'T') && std::memcmp(p + 1, "rue", 3) == 0 &&
         (p + 4 == end || !SliceIsIdentifierContinue(*(p + 4)))) {
       p += 4;
       *out = true;
       return true;
     }
-    if (end - p >= 5 && std::memcmp(p, "false", 5) == 0 &&
+    if (end - p >= 5 && (*p == 'f' || *p == 'F') && std::memcmp(p + 1, "alse", 4) == 0 &&
         (p + 5 == end || !SliceIsIdentifierContinue(*(p + 5)))) {
       p += 5;
       *out = false;
@@ -310,37 +320,7 @@ struct SliceParser {
             out->push_back(static_cast<char>(v & 0xff));
             break;
           }
-          case 'u':
-          case 'U': {
-            // \uXXXX / \UXXXXXXXX -> UTF-8 (matches the scalar lexer decode)
-            const int want = (esc == 'u') ? 4 : 8;
-            uint32_t cp = 0;
-            int n = 0;
-            while (n < want && p < end && lu_lex_hex_val(*p) >= 0) {
-              cp = cp * 16 + static_cast<uint32_t>(lu_lex_hex_val(*p));
-              ++p;
-              ++n;
-            }
-            if (n != want) {
-              out->push_back('\\');
-              out->push_back(esc);
-            } else if (cp < 0x80) {
-              out->push_back(static_cast<char>(cp));
-            } else if (cp < 0x800) {
-              out->push_back(static_cast<char>(0xC0 | (cp >> 6)));
-              out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-            } else if (cp < 0x10000) {
-              out->push_back(static_cast<char>(0xE0 | (cp >> 12)));
-              out->push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-              out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-            } else {
-              out->push_back(static_cast<char>(0xF0 | (cp >> 18)));
-              out->push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-              out->push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-              out->push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-            }
-            break;
-          }
+          // `\u` is no USD escape: it reads as `u`, as in a scalar string.
           default: out->push_back(esc); break;
         }
       } else {

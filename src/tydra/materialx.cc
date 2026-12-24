@@ -6,6 +6,9 @@
 #include "core/native-io.hh"
 #include "materialx.hh"
 #include "render-converter.hh"
+#include "render-converter-shader-param.hh"
+#include "core/color-transform.hh"
+#include "resolver/asset-resolver.hh"
 #include "c/lightusd-mtlx.h"
 #include "schema/usd-shade.hh"
 #include <cmath>
@@ -167,6 +170,7 @@ MtlxElemPtr MtlxInput(MtlxElemPtr node, const char* name) {
 struct MtlxInputValue {
   lu_mtlx_value_type type = LU_MTLX_VALUE_NONE;
   float f = 0.0f;
+  int i = 0;  // integer or boolean
   std::vector<float> floats;
   std::string s;
 };
@@ -177,6 +181,7 @@ MtlxInputValue GetMtlxInputValue(MtlxElemPtr input) {
   if (!input || !lu_mtlx_input_value(input, &v)) return out;
   out.type = v.type;
   out.f = v.f;
+  out.i = v.type == LU_MTLX_VALUE_BOOL ? v.b : v.i;
   if (v.type == LU_MTLX_VALUE_FLOATS) out.floats.assign(v.floats, v.floats + v.nfloats);
   if (v.type == LU_MTLX_VALUE_STRING) out.s = v.s;
   lu_mtlx_value_free(&v);
@@ -236,6 +241,23 @@ bool TextureDataFromNodeInfo(const MtlxNodeInfo& info, MtlxTextureData* out) {
 
   if (!info.colorspace.empty()) out->colorspace = info.colorspace;
 
+  if (info.category == "tiledimage") {
+    // stdlib nodegraph: (texcoord * uvtiling - uvoffset) / realworldimagesize
+    // * realworldtilesize.
+    auto pair_input = [&info](const char* name, size_t i, float fallback) {
+      const auto found = info.input_vectors.find(name);
+      return found != info.input_vectors.end() && i < found->second.size()
+                 ? found->second[i] : fallback;
+    };
+    for (size_t i = 0; i < 2; ++i) {
+      const float image_size = pair_input("realworldimagesize", i, 1.0f);
+      const float unit = std::abs(image_size) > 1.0e-8f
+          ? pair_input("realworldtilesize", i, 1.0f) / image_size : 0.0f;
+      out->uv_scale[i] = pair_input("uvtiling", i, 1.0f) * unit;
+      out->uv_offset[i] = 0.0f - pair_input("uvoffset", i, 0.0f) * unit;
+    }
+  }
+
   auto vit = info.input_vectors.find("default");
   if (vit == info.input_vectors.end()) vit = info.input_vectors.find("defaultvalue");
   if (vit != info.input_vectors.end()) {
@@ -268,6 +290,10 @@ MtlxEvalValue ValueFromInput(MtlxElemPtr input) {
     out.valid = true;
     out.vector = value.floats;
     out.scalar = value.floats.empty() ? 0.0f : value.floats[0];
+  } else if (value.type == LU_MTLX_VALUE_INT || value.type == LU_MTLX_VALUE_BOOL) {
+    out.valid = true;
+    out.scalar = static_cast<float>(value.i);
+    out.vector = {out.scalar, out.scalar, out.scalar};
   }
   return out;
 }
@@ -391,9 +417,17 @@ MtlxEvalValue EvalMtlxNode(const lu_mtlx_document* doc,
   const std::string category = lu_mtlx_elem_category(node);
   if (category == "image" || category == "tiledimage") {
     MtlxNodeInfo info = BuildNodeInfo(node);
-    out.valid = true;
+    // The nearest colorspace attribute applies: on the file input, on the
+    // node, then on the document. Only color3/color4 values are managed.
+    const std::string file_space = MtlxGet(MtlxInput(node, "file"), "colorspace");
+    if (!file_space.empty()) info.colorspace = file_space;
+    if (info.colorspace.empty()) {
+      const char* document_space = lu_mtlx_document_colorspace(doc);
+      if (document_space) info.colorspace = document_space;
+    }
+    if (info.type != "color3" && info.type != "color4") info.colorspace = "raw";
     out.is_texture = true;
-    TextureDataFromNodeInfo(info, &out.texture);
+    out.valid = TextureDataFromNodeInfo(info, &out.texture);
   } else if (category == "constant") {
     out = EvalInputOrConnection(doc, MtlxInput(node, "value"), visiting, depth + 1);
   } else if (category == "add" || category == "subtract" ||
@@ -437,12 +471,99 @@ bool ApplyEvalToNodeInfoInput(const std::string& input_name,
     return true;
   }
 
-  if (!value.vector.empty()) {
-    node_info->input_vectors[input_name] = value.vector;
-  } else {
-    node_info->input_floats[input_name] = value.scalar;
-  }
+  // A constant fills both lanes; the reader picks the one its input type uses.
+  node_info->input_floats[input_name] = value.scalar;
+  if (!value.vector.empty()) node_info->input_vectors[input_name] = value.vector;
   return true;
+}
+
+// ---- Texture binding ----
+
+ShaderParam* PreviewSurfaceInput(PreviewSurfaceShader* s, const std::string& name) {
+  if (name == "diffuseColor") return &s->diffuse_color;
+  if (name == "emissiveColor") return &s->emissive_color;
+  if (name == "specularColor") return &s->specular_color;
+  if (name == "metallic") return &s->metallic;
+  if (name == "roughness") return &s->roughness;
+  if (name == "clearcoat") return &s->clearcoat;
+  if (name == "clearcoatRoughness") return &s->clearcoat_roughness;
+  if (name == "opacity") return &s->opacity;
+  if (name == "opacityThreshold") return &s->opacity_threshold;
+  if (name == "ior") return &s->ior;
+  if (name == "normal") return &s->normal;
+  if (name == "displacement") return &s->displacement;
+  if (name == "occlusion") return &s->occlusion;
+  return nullptr;
+}
+
+// UsdPreviewSurface input driven by a standard_surface input, following
+// ConvertStandardSurface. Null: the preview model has no such input.
+const char* PreviewInputOfStandardSurface(const std::string& name) {
+  if (name == "base_color") return "diffuseColor";
+  if (name == "metalness") return "metallic";
+  if (name == "specular_roughness") return "roughness";
+  if (name == "specular_IOR") return "ior";
+  if (name == "coat") return "clearcoat";
+  if (name == "coat_roughness") return "clearcoatRoughness";
+  if (name == "emission_color") return "emissiveColor";
+  if (name == "opacity") return "opacity";
+  if (name == "normal") return "normal";
+  return nullptr;
+}
+
+// A normal map stores [0,1]; UsdPreviewSurface's normal is in [-1,1].
+void SetNormalMapRange(MtlxTextureData* texture) {
+  for (int i = 0; i < 3; ++i) {
+    texture->scale[i] = 2.0f;
+    texture->bias[i] = -1.0f;
+  }
+}
+
+std::string ResolveMtlxTextureFile(const std::string& file, const std::string& anchor_path) {
+  const size_t slash = anchor_path.find_last_of("/\\");
+  if (slash == std::string::npos || lightusd::AssetResolver::IsAbsolutePath(file) ||
+      file.find("://") != std::string::npos) {
+    return file;
+  }
+  return lightusd::AssetResolver::NormalizePath(
+      lightusd::AssetResolver::JoinPath(anchor_path.substr(0, slash + 1), file));
+}
+
+RenderTexture BuildMtlxRenderTexture(const std::string& input, const MtlxTextureData& data,
+                                     const std::string& working_color_space) {
+  RenderTexture texture;
+  texture.name = input;
+  texture.asset_path = data.file;
+  texture.wrap_s = shader_param_detail::ParseWrapMode(data.uaddressmode);
+  texture.wrap_t = shader_param_detail::ParseWrapMode(data.vaddressmode);
+  texture.scale = Float2(data.uv_scale[0], data.uv_scale[1]);
+  texture.offset = Float2(data.uv_offset[0], data.uv_offset[1]);
+  texture.tx_scale = texture.scale;
+  texture.tx_translation = texture.offset;
+  texture.has_transform2d = data.uv_scale[0] != 1.0f || data.uv_scale[1] != 1.0f ||
+                            data.uv_offset[0] != 0.0f || data.uv_offset[1] != 0.0f;
+  texture.scale_value = Float4(data.scale[0], data.scale[1], data.scale[2], data.scale[3]);
+  texture.bias = Float4(data.bias[0], data.bias[1], data.bias[2], data.bias[3]);
+  const bool three_channels = input == "diffuseColor" || input == "emissiveColor" ||
+                              input == "specularColor" || input == "normal";
+  texture.output_channel = three_channels ? RenderTexture::Channel::RGB
+                                          : RenderTexture::Channel::R;
+  texture.source_color_space = data.colorspace;
+  texture.target_color_space = working_color_space;
+  lightusd::color::ColorSpaceDesc source, display;
+  lightusd::color::ColorTransform transform;
+  if (lightusd::color::GetBuiltinColorSpace(data.colorspace, &source) &&
+      lightusd::color::GetBuiltinColorSpace("lin_rec709_scene", &display) &&
+      lightusd::color::BuildColorTransform(source, display, &transform)) {
+    texture.color_transform_valid = true;
+    texture.color_transform_bypass = transform.bypass;
+    texture.source_color_is_data =
+        transform.source.kind == lightusd::color::ColorSpaceKind::Data;
+    texture.source_gamma = transform.source.gamma;
+    texture.source_linear_bias = transform.source.linear_bias;
+    std::copy(transform.matrix, transform.matrix + 9, texture.source_to_display_linear);
+  }
+  return texture;
 }
 
 }  // namespace
@@ -450,11 +571,19 @@ bool ApplyEvalToNodeInfoInput(const std::string& input_name,
 bool MtlxConverter::ConvertToRenderMaterial(const std::string& mtlx_content,
                                              const std::string& material_name,
                                              RenderMaterial* out,
-                                             const std::string& anchor_path) {
+                                             const std::string& anchor_path,
+                                             std::map<std::string, MtlxTextureData>* out_textures) {
+  warning_.clear();
+  if (out_textures) out_textures->clear();
   if (!out) {
     error_ = "Output material is null";
     return false;
   }
+  const auto warn = [this](const std::string& message) {
+    if (!warning_.empty()) warning_ += "\n";
+    warning_ += message;
+  };
+  std::map<std::string, MtlxTextureData> textures;  // by UsdPreviewSurface input
 
   // Parse MaterialX document
   std::string parse_error;
@@ -522,13 +651,14 @@ bool MtlxConverter::ConvertToRenderMaterial(const std::string& mtlx_content,
   if (category == "standard_surface") {
     StandardSurfaceData ss_data;
     MtlxNodeInfo node_info = BuildNodeInfo(shader_node);
-    std::map<std::string, MtlxTextureData> textures;
+    std::map<std::string, MtlxTextureData> ss_textures;
 
     for (MtlxElemPtr input : MtlxChildren(shader_node, LU_MTLX_CHILD_INPUTS)) {
       if (!MtlxGet(input, "nodename").empty() || !MtlxGet(input, "nodegraph").empty()) {
         std::set<std::string> visiting;
         MtlxEvalValue value = EvalInputOrConnection(doc, input, &visiting, 0);
-        ApplyEvalToNodeInfoInput(MtlxGet(input, "name"), value, &node_info, &textures);
+        if (!ApplyEvalToNodeInfoInput(MtlxGet(input, "name"), value, &node_info, &ss_textures))
+          warn("MaterialX input not evaluated, using its default: " + MtlxGet(input, "name"));
       }
     }
 
@@ -542,50 +672,72 @@ bool MtlxConverter::ConvertToRenderMaterial(const std::string& mtlx_content,
       return false;
     }
 
+    for (const auto& item : ss_textures) {
+      const char* preview_input = PreviewInputOfStandardSurface(item.first);
+      if (!preview_input) {
+        warn("MaterialX texture has no UsdPreviewSurface counterpart: " + item.first);
+        continue;
+      }
+      MtlxTextureData texture = item.second;
+      // Weights that ConvertStandardSurface folds into the constant color.
+      const float weight = item.first == "base_color" ? ss_data.base
+          : (item.first == "emission_color" ? ss_data.emission : 1.0f);
+      if (item.first == "emission_color" && !(weight > 0.0f)) continue;
+      for (int i = 0; i < 3; ++i) texture.scale[i] = weight;
+      if (item.first == "normal") SetNormalMapRange(&texture);
+      textures[preview_input] = std::move(texture);
+    }
+
     // Populate render material
     PopulateRenderMaterial(ps_data, textures, out);
 
   } else if (category == "UsdPreviewSurface") {
     // Already UsdPreviewSurface - direct conversion
     MtlxPreviewSurfaceData ps_data;
-    std::map<std::string, MtlxTextureData> textures;
+    // UsdPreviewSurface specularColor falls back to black.
+    std::fill(ps_data.specular_color, ps_data.specular_color + 3, 0.0f);
 
     for (MtlxElemPtr input : MtlxChildren(shader_node, LU_MTLX_CHILD_INPUTS)) {
       std::string input_name = MtlxGet(input, "name");
-      const MtlxInputValue value = GetMtlxInputValue(input);
       const std::string input_nodename = MtlxGet(input, "nodename");
       MtlxEvalValue eval_value;
       if (!input_nodename.empty() || !MtlxGet(input, "nodegraph").empty()) {
         std::set<std::string> visiting;
         eval_value = EvalInputOrConnection(doc, input, &visiting, 0);
-        if (eval_value.is_texture) {
-          textures[input_name] = eval_value.texture;
+        if (!eval_value.valid) {
+          warn("MaterialX input not evaluated, using its default: " + input_name);
+        } else if (eval_value.is_texture) {
+          MtlxTextureData& texture = textures[input_name];
+          texture = eval_value.texture;
+          if (input_name == "normal") SetNormalMapRange(&texture);
         }
+      } else {
+        eval_value = ValueFromInput(input);
       }
+      const bool constant = eval_value.valid && !eval_value.is_texture;
+      auto read3 = [&](float* dst) {
+        if (!constant) return;
+        for (size_t i = 0; i < 3; ++i) dst[i] = ComponentOr(eval_value, i, dst[i]);
+      };
+      auto read1 = [&](float* dst) {
+        if (constant) *dst = eval_value.scalar;
+      };
 
-      if (input_name == "diffuseColor") {
-        if (eval_value.valid && !eval_value.is_texture) {
-          ps_data.diffuse_color[0] = ComponentOr(eval_value, 0, ps_data.diffuse_color[0]);
-          ps_data.diffuse_color[1] = ComponentOr(eval_value, 1, ps_data.diffuse_color[1]);
-          ps_data.diffuse_color[2] = ComponentOr(eval_value, 2, ps_data.diffuse_color[2]);
-        } else if (value.type == LU_MTLX_VALUE_FLOATS && value.floats.size() >= 3) {
-          ps_data.diffuse_color[0] = value.floats[0];
-          ps_data.diffuse_color[1] = value.floats[1];
-          ps_data.diffuse_color[2] = value.floats[2];
-        }
-      } else if (input_name == "metallic") {
-        if (eval_value.valid && !eval_value.is_texture) ps_data.metallic = eval_value.scalar;
-        else if (value.type == LU_MTLX_VALUE_FLOAT) ps_data.metallic = value.f;
-      } else if (input_name == "roughness") {
-        if (eval_value.valid && !eval_value.is_texture) ps_data.roughness = eval_value.scalar;
-        else if (value.type == LU_MTLX_VALUE_FLOAT) ps_data.roughness = value.f;
-      } else if (input_name == "opacity") {
-        if (eval_value.valid && !eval_value.is_texture) ps_data.opacity = eval_value.scalar;
-        else if (value.type == LU_MTLX_VALUE_FLOAT) ps_data.opacity = value.f;
-      } else if (input_name == "ior") {
-        if (eval_value.valid && !eval_value.is_texture) ps_data.ior = eval_value.scalar;
-        else if (value.type == LU_MTLX_VALUE_FLOAT) ps_data.ior = value.f;
-      }
+      if (input_name == "diffuseColor") read3(ps_data.diffuse_color);
+      else if (input_name == "emissiveColor") read3(ps_data.emissive_color);
+      else if (input_name == "specularColor") read3(ps_data.specular_color);
+      else if (input_name == "normal") read3(ps_data.normal);
+      else if (input_name == "metallic") read1(&ps_data.metallic);
+      else if (input_name == "roughness") read1(&ps_data.roughness);
+      else if (input_name == "clearcoat") read1(&ps_data.clearcoat);
+      else if (input_name == "clearcoatRoughness") read1(&ps_data.clearcoat_roughness);
+      else if (input_name == "opacity") read1(&ps_data.opacity);
+      else if (input_name == "opacityThreshold") read1(&ps_data.opacity_threshold);
+      else if (input_name == "ior") read1(&ps_data.ior);
+      else if (input_name == "displacement") read1(&ps_data.displacement);
+      else if (input_name == "occlusion") read1(&ps_data.occlusion);
+      else if (input_name == "useSpecularWorkflow" && constant)
+        ps_data.use_specular_workflow = eval_value.scalar != 0.0f;
 
       // Texture connections
       if (!input_nodename.empty()) {
@@ -604,13 +756,20 @@ bool MtlxConverter::ConvertToRenderMaterial(const std::string& mtlx_content,
     PopulateRenderMaterial(ps_data, textures, out);
 
   } else {
-    warning_ = "Unknown shader category: " + category + ", using defaults";
+    warn("Unknown shader category: " + category + ", using defaults");
     // Set basic defaults using PreviewSurface
     out->shader_type = RenderMaterial::ShaderType::PreviewSurface;
     out->preview_surface = std::make_unique<PreviewSurfaceShader>();
     SetShaderParam(out->preview_surface->diffuse_color, 0.5f, 0.5f, 0.5f);
   }
 
+  if (out_textures) {
+    *out_textures = std::move(textures);
+  } else if (!textures.empty()) {
+    std::string names;
+    for (const auto& item : textures) names += (names.empty() ? "" : ", ") + item.first;
+    warn("Material '" + out->name + "' reads textures that are not bound: " + names);
+  }
   return true;
 }
 
@@ -619,6 +778,7 @@ bool MtlxConverter::ApplyLookToRenderScene(const std::string& mtlx_content,
                                             RenderScene* scene,
                                             const std::string& anchor_path) {
   error_.clear();
+  warning_.clear();
   if (!scene) {
     error_ = "Output scene is null";
     return false;
@@ -649,6 +809,42 @@ bool MtlxConverter::ApplyLookToRenderScene(const std::string& mtlx_content,
   }
 
   std::vector<RenderMaterial> new_materials;
+  // Appended to the scene only once the whole look has converted. Ids stored
+  // in the new materials already include the current scene sizes.
+  std::vector<RenderTexture> new_textures;
+  std::vector<TextureImage> new_images;
+  std::string warnings;
+  const auto bind_textures = [&](const std::map<std::string, MtlxTextureData>& textures,
+                                 RenderMaterial* material) {
+    if (!material->preview_surface) return;
+    for (const auto& item : textures) {
+      ShaderParam* param = PreviewSurfaceInput(material->preview_surface.get(), item.first);
+      if (!param) continue;
+      const std::string resolved = ResolveMtlxTextureFile(item.second.file, anchor_path);
+      ColorSpace color_space = ParseMtlxColorSpace(item.second.colorspace);
+      if (color_space == ColorSpace::Unknown) color_space = ColorSpace::sRGB;
+      size_t image_id = 0;
+      const size_t image_count = scene->images.size() + new_images.size();
+      for (; image_id < image_count; ++image_id) {
+        const TextureImage& image = image_id < scene->images.size()
+            ? scene->images[image_id] : new_images[image_id - scene->images.size()];
+        if (image.resolved_path == resolved && image.color_space == color_space) break;
+      }
+      if (image_id == image_count) {
+        TextureImage image;
+        image.name = item.second.file;
+        image.resolved_path = resolved;
+        image.asset_identifier = item.second.file;
+        image.color_space = color_space;
+        new_images.push_back(std::move(image));
+      }
+      RenderTexture texture =
+          BuildMtlxRenderTexture(item.first, item.second, scene->working_color_space);
+      texture.image_id = static_cast<int32_t>(image_id);
+      param->texture_id = static_cast<int32_t>(scene->textures.size() + new_textures.size());
+      new_textures.push_back(std::move(texture));
+    }
+  };
   std::map<std::string, size_t> material_indices;
   std::vector<std::pair<int32_t*, size_t>> bindings;
   std::vector<std::pair<size_t, size_t>> mesh_bindings;
@@ -665,8 +861,11 @@ bool MtlxConverter::ApplyLookToRenderScene(const std::string& mtlx_content,
     auto found = material_indices.find(name);
     if (found == material_indices.end()) {
       RenderMaterial material;
-      if (!ConvertToRenderMaterial(mtlx_content, name, &material, anchor_path))
+      std::map<std::string, MtlxTextureData> textures;
+      if (!ConvertToRenderMaterial(mtlx_content, name, &material, anchor_path, &textures))
         return false;
+      if (!warning_.empty()) warnings += (warnings.empty() ? "" : "\n") + warning_;
+      bind_textures(textures, &material);
       const size_t index = new_materials.size();
       new_materials.push_back(std::move(material));
       found = material_indices.emplace(name, index).first;
@@ -723,12 +922,19 @@ bool MtlxConverter::ApplyLookToRenderScene(const std::string& mtlx_content,
     volume_bindings.emplace_back(&volume, found->second);
   }
   const size_t base = scene->materials.size();
-  if (base + new_materials.size() > static_cast<size_t>(INT32_MAX)) {
+  if (base + new_materials.size() > static_cast<size_t>(INT32_MAX) ||
+      scene->textures.size() + new_textures.size() > static_cast<size_t>(INT32_MAX) ||
+      scene->images.size() + new_images.size() > static_cast<size_t>(INT32_MAX)) {
     error_ = "Too many render materials";
     return false;
   }
   for (RenderMaterial& material : new_materials)
     scene->materials.push_back(std::move(material));
+  for (RenderTexture& texture : new_textures)
+    scene->textures.push_back(std::move(texture));
+  for (TextureImage& image : new_images)
+    scene->images.push_back(std::move(image));
+  warning_ = std::move(warnings);
   for (const auto& binding : bindings)
     *binding.first = static_cast<int32_t>(base + binding.second);
   for (const auto& binding : volume_bindings) {
@@ -960,7 +1166,7 @@ bool MtlxConverter::ConvertStandardSurface(const StandardSurfaceData& ss,
   out->metallic_texture = ss.metalness_texture;
   out->roughness_texture = ss.specular_roughness_texture;
   out->emissive_texture = ss.emission_texture;
-  out->occlusion_texture = ss.opacity_texture;
+  out->opacity_texture = ss.opacity_texture;
 
   return true;
 }
@@ -1102,7 +1308,7 @@ bool MtlxConverter::ParseTextureNode(const MtlxNodeInfo& node,
 
 void MtlxConverter::PopulateRenderMaterial(
     const MtlxPreviewSurfaceData& data,
-    const std::map<std::string, MtlxTextureData>& /* textures */,
+    const std::map<std::string, MtlxTextureData>& textures,
     RenderMaterial* out) {
 
   out->shader_type = RenderMaterial::ShaderType::PreviewSurface;
@@ -1122,15 +1328,27 @@ void MtlxConverter::PopulateRenderMaterial(
   SetShaderParam(out->preview_surface->clearcoat, data.clearcoat);
   SetShaderParam(out->preview_surface->clearcoat_roughness, data.clearcoat_roughness);
   SetShaderParam(out->preview_surface->opacity, data.opacity);
+  SetShaderParam(out->preview_surface->opacity_threshold, data.opacity_threshold);
   SetShaderParam(out->preview_surface->ior, data.ior);
+  SetShaderParam(out->preview_surface->displacement, data.displacement);
+  SetShaderParam(out->preview_surface->occlusion, data.occlusion);
 
   SetShaderParam(out->preview_surface->normal,
                  data.normal[0], data.normal[1], data.normal[2]);
 
   out->preview_surface->use_specular_workflow = data.use_specular_workflow;
 
-  // Note: Texture indices would need to be set up by the caller
-  // based on the texture data and asset loading
+  // Same rule as RenderSceneConverter::ConvertMaterial.
+  constexpr float kAlphaEpsilon = 1.0e-6f;
+  out->alpha_mode = RenderMaterial::AlphaMode::Opaque;
+  if (textures.count("opacity") || data.opacity < 1.0f - kAlphaEpsilon)
+    out->alpha_mode = RenderMaterial::AlphaMode::Blend;
+  if (data.opacity_threshold > kAlphaEpsilon) {
+    out->alpha_mode = RenderMaterial::AlphaMode::Mask;
+    out->alpha_cutoff = data.opacity_threshold;
+  }
+
+  // Texture ids are the caller's job: only it has a scene to add them to.
 }
 
 // ============================================================

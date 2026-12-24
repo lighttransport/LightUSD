@@ -454,6 +454,7 @@ void CopyVariantDataShallow(const PrimVariantData& src, PrimVariantData* dst) {
   dst->payloads = src.payloads;
   dst->inherits = src.inherits;
   dst->specializes = src.specializes;
+  dst->arc_edits = src.arc_edits;
   dst->variantSelections = src.variantSelections;
   dst->variantSetNameEdits = src.variantSetNameEdits;
   dst->unknownMeta = src.unknownMeta;

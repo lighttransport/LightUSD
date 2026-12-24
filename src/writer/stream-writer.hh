@@ -74,6 +74,8 @@ class StreamWriter {
     return ok_;
   }
   bool good() const { return ok_; }
+  // A value could not be formatted: report the output as failed.
+  void fail() { ok_ = false; }
   uint64_t bytes_written() const { return total_; }
 
  private:

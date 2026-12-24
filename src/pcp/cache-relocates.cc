@@ -641,6 +641,30 @@ const std::vector<Src> &Cache::Impl::SourcesForPath(const Path &path, std::strin
     return SourcesForSite(0, path, warn, err);
   }
 
+std::vector<Src> Cache::Impl::RootPrimBaseSources(uint32_t stack,
+                                                  const Path &path,
+                                                  std::string *warn,
+                                                  std::string *err) {
+    // A relocate may move a prim to a NEW ROOT PRIM: its content comes from
+    // the source site, while opinions authored at the new root name (an
+    // `over` in the root layer) still compose on top.
+    std::vector<Src> base;
+    const StackRelocates &rel = layer_stacks[stack].relocates;
+    const StackRelocates::Arrival *arrival = rel.ArrivalOf("/", path.name());
+    Src s;
+    s.stack_idx = stack;
+    s.site = path.str();
+    s.map_idx = InternMapping(WithStackRelocates(stack, NamespaceMapping{}));
+    s.set_expression_variables(std::make_shared<const Value>(
+        layer_stacks[stack].expression_variables));
+    if (arrival) {
+      AddRelocatedSources(s, *arrival, path.str(), &base, warn, err);
+    } else {
+      base.push_back(std::move(s));
+    }
+    return base;
+  }
+
 const std::vector<Src> &Cache::Impl::SourcesForSite(uint32_t stack, const Path &path,
                                          std::string *warn, std::string *err) {
     const std::string key = SourcesKey(stack, path.str());
@@ -682,22 +706,7 @@ const std::vector<Src> &Cache::Impl::SourcesForSite(uint32_t stack, const Path &
       const bool parent_is_root =
           parent.is_root() || parent.empty() || parent.str() == "/";
       if (parent_is_root) {
-        // A relocate may move a prim to a NEW ROOT PRIM: its content comes from
-        // the source site, while opinions authored at the new root name (an
-        // `over` in the root layer) still compose on top.
-        const StackRelocates &rel = layer_stacks[stack].relocates;
-        const StackRelocates::Arrival *arrival = rel.ArrivalOf("/", p.name());
-        Src s;
-        s.stack_idx = stack;
-        s.site = p.str();
-        s.map_idx = InternMapping(WithStackRelocates(stack, NamespaceMapping{}));
-        s.set_expression_variables(std::make_shared<const Value>(
-            layer_stacks[stack].expression_variables));
-        if (arrival) {
-          AddRelocatedSources(s, *arrival, p.str(), &base, warn, err);
-        } else {
-          base.push_back(std::move(s));
-        }
+        base = RootPrimBaseSources(stack, p, warn, err);
       } else {
         // The parent's sources were produced by the previous iteration; only
         // the topmost ancestor needs the cached parent looked up.
