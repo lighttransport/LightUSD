@@ -10630,6 +10630,127 @@ static void TestRealtimePbrPacksOpenPBRExtras() {
   assert(p.coatAffectColor == 0.21f && p.coatAffectRoughness == 0.22f);
 }
 
+static void TestMtlxDocumentScalarsAndPreviewInputs() {
+  MtlxConverter converter;
+  RenderMaterial scalars;
+  assert(converter.ConvertToRenderMaterial(R"(<materialx version="1.38">
+    <constant name="c" type="float"><input name="value" type="float" value="0.9"/></constant>
+    <standard_surface name="s" type="surfaceshader">
+      <input name="specular_roughness" type="float" nodename="c"/>
+      <input name="metalness" type="float" nodename="c"/>
+    </standard_surface>
+    <surfacematerial name="M"><input name="surfaceshader" type="surfaceshader" nodename="s"/></surfacematerial>
+  </materialx>)", "M", &scalars));
+  assert(Near1(scalars.preview_surface->roughness, 0.9f));
+  assert(Near1(scalars.preview_surface->metallic, 0.9f));
+  assert(scalars.alpha_mode == RenderMaterial::AlphaMode::Opaque);
+
+  auto preview = [&](const char* inputs) {
+    RenderMaterial out;
+    assert(converter.ConvertToRenderMaterial(
+        std::string(R"(<materialx version="1.38">
+      <UsdPreviewSurface name="s" type="surfaceshader">)") + inputs +
+            R"(</UsdPreviewSurface>
+      <surfacematerial name="M"><input name="surfaceshader" type="surfaceshader" nodename="s"/></surfacematerial>
+    </materialx>)", "M", &out));
+    assert(out.preview_surface);
+    return out;
+  };
+  const RenderMaterial blend = preview(R"(
+      <input name="emissiveColor" type="color3" value="5, 5, 5"/>
+      <input name="useSpecularWorkflow" type="integer" value="1"/>
+      <input name="specularColor" type="color3" value="0.2, 0.3, 0.4"/>
+      <input name="clearcoat" type="float" value="1"/>
+      <input name="clearcoatRoughness" type="float" value="0.3"/>
+      <input name="displacement" type="float" value="0.6"/>
+      <input name="occlusion" type="float" value="0.7"/>
+      <input name="opacity" type="float" value="0.5"/>)");
+  const PreviewSurfaceShader& s = *blend.preview_surface;
+  assert(Near3(s.emissive_color, 5, 5, 5));
+  assert(s.use_specular_workflow);
+  assert(Near3(s.specular_color, 0.2f, 0.3f, 0.4f));
+  assert(Near1(s.clearcoat, 1) && Near1(s.clearcoat_roughness, 0.3f));
+  assert(Near1(s.displacement, 0.6f) && Near1(s.occlusion, 0.7f));
+  assert(blend.alpha_mode == RenderMaterial::AlphaMode::Blend);
+  const RenderMaterial mask = preview(R"(
+      <input name="opacity" type="float" value="0.5"/>
+      <input name="opacityThreshold" type="float" value="0.25"/>)");
+  assert(mask.alpha_mode == RenderMaterial::AlphaMode::Mask);
+  assert(mask.alpha_cutoff == 0.25f);
+  assert(Near1(mask.preview_surface->opacity_threshold, 0.25f));
+}
+
+static void TestMtlxLookTextures() {
+  const std::string mtlx = R"(<materialx version="1.38">
+    <tiledimage name="wood" type="color3">
+      <input name="file" type="filename" value="tex/wood.png" colorspace="srgb_texture"/>
+      <input name="uvtiling" type="vector2" value="4, 2"/>
+      <input name="uvoffset" type="vector2" value="0.5, 0"/>
+      <input name="uaddressmode" type="string" value="mirror"/>
+    </tiledimage>
+    <image name="rough" type="float"><input name="file" type="filename" value="tex/rough.png"/></image>
+    <image name="bump" type="vector3"><input name="file" type="filename" value="tex/n.png"/></image>
+    <normalmap name="nmap" type="vector3"><input name="in" type="vector3" nodename="bump"/></normalmap>
+    <standard_surface name="s" type="surfaceshader">
+      <input name="base" type="float" value="0.5"/>
+      <input name="base_color" type="color3" nodename="wood"/>
+      <input name="specular_roughness" type="float" nodename="rough"/>
+      <input name="normal" type="vector3" nodename="nmap"/>
+    </standard_surface>
+    <surfacematerial name="M"><input name="surfaceshader" type="surfaceshader" nodename="s"/></surfacematerial>
+    <look name="L"><materialassign name="a" geom="/Mesh" material="M"/></look>
+  </materialx>)";
+  MtlxConverter converter;
+  RenderScene scene;
+  scene.meshes.resize(1);
+  scene.meshes[0].prim_path = "/Mesh";
+  scene.images.push_back(TextureImage());
+  scene.textures.push_back(RenderTexture());
+  assert(converter.ApplyLookToRenderScene(mtlx, "L", &scene, "assets/m.mtlx"));
+  assert(converter.GetWarning().empty());
+  assert(scene.materials.size() == 1);
+  assert(scene.textures.size() == 4 && scene.images.size() == 4);
+  const PreviewSurfaceShader& s = *scene.materials[0].preview_surface;
+  auto texture_of = [&](const ShaderParam& p) -> const RenderTexture& {
+    assert(p.texture_id >= 1 && size_t(p.texture_id) < scene.textures.size());
+    return scene.textures[size_t(p.texture_id)];
+  };
+  auto image_of = [&](const RenderTexture& t) -> const TextureImage& {
+    assert(t.image_id >= 1 && size_t(t.image_id) < scene.images.size());
+    return scene.images[size_t(t.image_id)];
+  };
+  auto slashes = [](std::string path) {
+    for (char& c : path) if (c == '\\') c = '/';
+    return path;
+  };
+  const RenderTexture& color = texture_of(s.diffuse_color);
+  assert(color.asset_path == "tex/wood.png");
+  assert(slashes(image_of(color).resolved_path) == "assets/tex/wood.png");
+  assert(image_of(color).color_space == ColorSpace::sRGB);
+  assert(color.wrap_s == WrapMode::Mirror && color.wrap_t == WrapMode::Repeat);
+  assert(color.has_transform2d);
+  assert(color.scale.x == 4 && color.scale.y == 2);
+  assert(color.offset.x == -0.5f && color.offset.y == 0);
+  assert(color.scale_value.x == 0.5f);  // standard_surface base weight
+  assert(color.output_channel == RenderTexture::Channel::RGB);
+  assert(color.color_transform_valid && !color.source_color_is_data);
+  const RenderTexture& rough = texture_of(s.roughness);
+  assert(image_of(rough).color_space == ColorSpace::Raw);
+  assert(rough.output_channel == RenderTexture::Channel::R);
+  const RenderTexture& normal = texture_of(s.normal);
+  assert(normal.scale_value.x == 2 && normal.bias.x == -1);
+
+  // Without a scene there is nothing to bind to: hand the textures back, or
+  // say that they were dropped.
+  RenderMaterial material;
+  std::map<std::string, MtlxTextureData> textures;
+  assert(converter.ConvertToRenderMaterial(mtlx, "M", &material, "", &textures));
+  assert(textures.size() == 3 && textures.count("diffuseColor"));
+  assert(converter.GetWarning().empty());
+  assert(converter.ConvertToRenderMaterial(mtlx, "M", &material));
+  assert(converter.GetWarning().find("diffuseColor") != std::string::npos);
+}
+
 static void TestMtlxImageTexcoords() {
   const ConvertResult result = ConvertMaterialStage(
       "#usda 1.0\n" +
@@ -11033,6 +11154,8 @@ static void TestMaterialTextureRegressions() {
   TestNodeGraphInterfaceEndpoint();
   TestStandardSurfaceDefaultsAndInputs();
   TestRealtimePbrPacksOpenPBRExtras();
+  TestMtlxDocumentScalarsAndPreviewInputs();
+  TestMtlxLookTextures();
   TestMtlxImageTexcoords();
   TestMtlxGraphInterfaceValue();
   TestTexturedTransmissionBlends();

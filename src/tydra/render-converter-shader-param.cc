@@ -190,6 +190,8 @@ RenderTexture::Channel ChannelFromConnection(
   return RenderTexture::Channel::RGBA;
 }
 
+}  // namespace
+
 WrapMode ParseWrapMode(const std::string& token) {
   // UsdUVTexture uses repeat/clamp/mirror/black, while MaterialX image nodes
   // call the equivalent modes periodic/clamp/mirror/constant. Keep the
@@ -204,6 +206,8 @@ WrapMode ParseWrapMode(const std::string& token) {
   // NOT repeat, which visibly tiles textures authored to clamp.
   return WrapMode::Clamp;
 }
+
+namespace {
 
 ColorSpace ParseColorSpace(const std::string& token) {
   if (token == "raw" || token == "Raw" || token == "none" ||
