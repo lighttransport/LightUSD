@@ -7995,6 +7995,30 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     draw->materials.push_back(std::move(pass));
     return displayColorFallbackMaterial;
   };
+  // --moving-curves: the material of a carrier with these opacities (none: 1). With
+  // values to colour by, the colormap takes the place of its colour, not its opacity.
+  std::unordered_map<int, int> blendedMaterials;
+  auto movingCarrierMaterial = [&](int base, bool byValue, std::vector<float>* opacities) -> int {
+    if (base < 0 || static_cast<size_t>(base) >= draw->materials.size()) return base;
+    if (byValue) {
+      const DrawMaterialCPU& authored = draw->materials[static_cast<size_t>(base)];
+      if (authored.alphaMode == static_cast<int>(AlphaMode::Blend) && authored.alpha < 1.0f) {
+        if (opacities->empty()) opacities->push_back(1.0f);
+        for (float& a : *opacities) a *= std::max(authored.alpha, 0.0f);
+      }
+      if (base != 0) base = displayColorMaterial();
+    }
+    if (draw->materials[static_cast<size_t>(base)].alphaMode != static_cast<int>(AlphaMode::Opaque) ||
+        std::none_of(opacities->begin(), opacities->end(), [](float a) { return a < 1.0f; }))
+      return base;
+    const auto it = blendedMaterials.find(base);
+    if (it != blendedMaterials.end()) return it->second;
+    DrawMaterialCPU variant = draw->materials[static_cast<size_t>(base)];
+    variant.alphaMode = static_cast<int>(AlphaMode::Blend);
+    const int idx = static_cast<int>(draw->materials.size());
+    draw->materials.push_back(std::move(variant));
+    return blendedMaterials[base] = idx;
+  };
   auto resolveMaterialPath = [&](const std::string& mpath,
                                  const std::string& uv0Name,
                                  const std::string& uv1Name) -> int {
@@ -9084,9 +9108,8 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
         dp.scalars.still = !carrierMoves(rec);
         if (!dp.scalars.still || !dp.scalars.color.empty() || !dp.scalars.clip.empty())
           dp.motion = CarrierMotion::Round;
-        // The colormap takes the place of a bound material; unbound Points shade as
-        // with displayColor.
-        if (!dp.scalars.color.empty() && dp.materialId != 0) dp.materialId = displayColorMaterial();
+        if (dp.motion == CarrierMotion::Round)
+          dp.materialId = movingCarrierMaterial(dp.materialId, !dp.scalars.color.empty(), &dp.opacities);
       }
       emitted += last - first;
       draw->points.push_back(std::move(dp));
@@ -9417,7 +9440,10 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
       dc.scalars.still = !carrierMoves(rec);
       if (!dc.scalars.still) dc.motion = flat ? CarrierMotion::Rebuild : CarrierMotion::Round;
       else if (!dc.scalars.color.empty() || !dc.scalars.clip.empty()) dc.motion = CarrierMotion::Round;
-      if (!dc.scalars.color.empty()) dc.materialId = displayColorMaterial();
+      if (dc.motion == CarrierMotion::Round) {
+        dc.materialId = movingCarrierMaterial(dc.materialId, !dc.scalars.color.empty(), &dc.opacities);
+        if (!dc.scalars.color.empty() && dc.materialId == 0) dc.materialId = displayColorMaterial();
+      }
     }
     draw->curves.push_back(std::move(dc));
     publishAvailableNonMeshes();

@@ -72,16 +72,23 @@ int traceClipped(vec3 o, float tmin, vec3 d, float tmax, bool any, out float t) 
       continue;
     }
     // A segment cut short, or hidden. The hardware gives the ball where two
-    // segments meet to one of them, so the neighbours that show get a turn too.
-    for (int k = -1; k <= 1; ++k) {
-      const uint n = uint(int(seg) + k);
-      if (n >= uint(first.length()) || int(first[n]) != int(first[seg]) + k || !visible(n, u)) continue;
-      const vec4 a = pts[first[n]], b = pts[first[n] + 1u];
-      float x;
-      if (solveCut(o, d, mix(a, b, u.x), mix(a, b, u.y), tmin, x) && x < t) {
-        t = x;
-        best = int(n);
-        if (any) return best;
+    // segments meet to one of them, so the neighbours that show get a turn too. So
+    // do cut ones up to 2 radii along the strand: their round end can stick out here.
+    for (int side = -1; side <= 1; side += 2) {
+      float along = 0.0;
+      const float reach = 2.0 * max(pts[first[seg]].w, pts[first[seg] + 1u].w);
+      for (int k = side < 0 ? 0 : 1; k < 64 && (k <= 1 || along < reach); ++k) {
+        const uint n = uint(int(seg) + side * k);
+        if (n >= uint(first.length()) || int(first[n]) != int(first[seg]) + side * k) break;
+        const vec4 a = pts[first[n]], b = pts[first[n] + 1u];
+        if (k > 0) along += distance(a.xyz, b.xyz);
+        if (!visible(n, u) || (k > 1 && u == vec2(0.0, 1.0))) continue;
+        float x;
+        if (solveCut(o, d, mix(a, b, u.x), mix(a, b, u.y), tmin, x) && x < t) {
+          t = x;
+          best = int(n);
+          if (any) return best;
+        }
       }
     }
   }

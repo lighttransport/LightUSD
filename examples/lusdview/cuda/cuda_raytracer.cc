@@ -1649,6 +1649,9 @@ bool CudaRayTracer::writeSubdGlobals(std::string* err) {
       CU_OK(cuMemcpyHtoD(var, &segs, sizeof(segs)), "cuMemcpyHtoD(moving curves)");
     if (cuModuleGetGlobal(&var, &bytes, mod, "luCurveRecords") == CUDA_SUCCESS && bytes == sizeof(attributes))
       CU_OK(cuMemcpyHtoD(var, &attributes, sizeof(attributes)), "cuMemcpyHtoD(curve records)");
+    const int transmits = sceneTransmits_ || sceneMaybeCutouts_ ? 1 : 0;
+    if (cuModuleGetGlobal(&var, &bytes, mod, "luCurvesTransmit") == CUDA_SUCCESS && bytes == sizeof(transmits))
+      CU_OK(cuMemcpyHtoD(var, &transmits, sizeof(transmits)), "cuMemcpyHtoD(curves transmit)");
     if (cuModuleGetGlobal(&var, &bytes, mod, "luCurveColors") == CUDA_SUCCESS && bytes == sizeof(color))
       CU_OK(cuMemcpyHtoD(var, &color, sizeof(color)), "cuMemcpyHtoD(curve colours)");
     if (cuModuleGetGlobal(&var, &bytes, mod, "luSubdMeshCount") == CUDA_SUCCESS &&
@@ -2224,6 +2227,10 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
       if (hs.prototypes[hs.instancePrototype[i]].triOffset ==
           hs.subdBoxes[size_t(primaryCurves_[0]) * 4 + 3])
         primaryCurves_[1] = static_cast<int>(i);
+    sceneTransmits_ = false;
+    for (int i = 0; i < hs.numMats; ++i)
+      sceneTransmits_ = sceneTransmits_ || MaterialTransmits(&hs.matLightRt[size_t(i) * kLightRtOpenPBRFloats]);
+    for (const Inst& i : hs.instances) sceneTransmits_ = sceneTransmits_ || i.tint[3] < 1.0f;
     // The primary programs do not test the curves for cutouts.
     primaryMaterials_.clear();
     bool cut = primaryCurves_[1] < 0;
@@ -2249,10 +2256,6 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
         const float* l = &hs.lightParams[size_t(i) * 80];
         shadowLights_ += int(l[0] + 0.5f) != 6 && (int(l[1] + 0.5f) & 2);
       }
-      sceneTransmits_ = false;
-      for (int i = 0; i < hs.numMats; ++i)
-        sceneTransmits_ = sceneTransmits_ || MaterialTransmits(&hs.matLightRt[size_t(i) * kLightRtOpenPBRFloats]);
-      for (const Inst& i : hs.instances) sceneTransmits_ = sceneTransmits_ || i.tint[3] < 1.0f;
       const char* lean = std::getenv("LUSDVIEW_CUDA_LEAN");
       sceneLean_ = !(lean && std::atoi(lean) == 0) && hs.numVols == 0 && pointCount_ == 0 &&
                    std::all_of(hs.matTex.begin(), hs.matTex.end(), [](int t) { return t < 0; });

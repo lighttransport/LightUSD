@@ -1406,6 +1406,61 @@ __device__ __noinline__ F4 luCurvePointColor(int tri, int ta, float u, F4 c){
   return mk4(luHalf(a[0])+(luHalf(a[4])-luHalf(a[0]))*u, luHalf(a[1])+(luHalf(a[5])-luHalf(a[1]))*u,
              luHalf(a[2])+(luHalf(a[6])-luHalf(a[2]))*u, luHalf(a[3])+(luHalf(a[7])-luHalf(a[3]))*u);
 }
+// Transparent curves show the outside of each strand only.
+__device__ int luCurvesTransmit;  // some surface of the scene is not opaque
+// Distance from p to the round cone of the balls a, b; negative inside.
+__device__ inline float luRoundConeDistance(float4 a, float4 b, F3 p){
+  const F3 pa=mk(p.x-a.x,p.y-a.y,p.z-a.z), pb=mk(p.x-b.x,p.y-b.y,p.z-b.z), ab=mk(b.x-a.x,b.y-a.y,b.z-a.z);
+  const float da=sqrtf(dot3(pa,pa))-a.w, db=sqrtf(dot3(pb,pb))-b.w;
+  const float l=sqrtf(dot3(ab,ab)), dr=a.w-b.w;
+  if (!(l>fabsf(dr))) return fminf(da,db);  // one ball holds the other
+  const float s=dr/l, c=sqrtf(fmaxf(1.f-s*s,0.f)), y=dot3(pa,ab)/l;
+  const float x=sqrtf(fmaxf(dot3(pa,pa)-y*y,0.f)), foot=y*c-x*s;
+  return foot<=0.f ? da : foot>=l*c ? db : x*c+y*s-a.w;
+}
+// Whether p, in the curves' space and on the surface of the segment that `tri`
+// names, is inside another part of its strand: up to 16 radii along it on both
+// sides. The segments next to it clip it already, unless --curve-clip cuts them.
+__device__ __noinline__ bool luCurveBuried(int tri, F3 p){
+  const unsigned seg=(unsigned)(tri-luCurveRecords.first);
+  if (seg>=(unsigned)luCurveRecords.count) return false;
+  const cv_view v=luCv;
+  const unsigned at=luCvSegs[seg];
+  const float r=fmaxf(v.pts[at].w,v.pts[at+1u].w);
+  const float slack=1e-3f*r+2e-6f*(fabsf(p.x)+fabsf(p.y)+fabsf(p.z));
+  for (int side=0;side<2;++side){
+    unsigned i=at;
+    float along=0.f;
+    for (int k=0;k<64 && along<16.f*r;++k){
+      if (side==0){ if (cv_starts(v,i)) break; --i; }
+      else { ++i; if (i+1u>=v.npts || cv_starts(v,i+1u)) break; }
+      float4 a=v.pts[i], b=v.pts[i+1u];
+      const F3 ab=mk(b.x-a.x,b.y-a.y,b.z-a.z);
+      along+=sqrtf(dot3(ab,ab));
+#if defined(LRT_CUDA_CURVE_CLIP)
+      if (v.clip){
+        float u0,u1;
+        if (!cv_visible(v,i,&u0,&u1)) continue;
+        const float4 whole=a;
+        a=cv_lerp(whole,b,u0); b=cv_lerp(whole,b,u1);
+      }
+#endif
+      if (luRoundConeDistance(a,b,p)<-slack) return true;
+    }
+  }
+  return false;
+}
+__device__ __forceinline__ bool luIsCurve(int tri){
+  return (unsigned)(tri-luCurveRecords.first)<(unsigned)luCurveRecords.count;
+}
+// How far behind a hit the ray goes on: thin curves are thinner than usual steps.
+__device__ __noinline__ float luHitStep(int tri, const Inst* I, F3 d){
+  const unsigned seg=(unsigned)(tri-luCurveRecords.first);
+  if (seg>=(unsigned)luCurveRecords.count) return 1e-4f;
+  const F3 dd=xfDir(I->w2o,d);
+  const float r=luCv.pts[luCvSegs[seg]].w;
+  return fminf(1e-4f,0.01f*r/fmaxf(sqrtf(dot3(dd,dd)),1e-20f));
+}
 #if defined(LU_CURVE_SCALARS)
 // --curve-color-by: a value per point, looked up in a colormap at the hit.
 struct LuCurveColor { const float* values; const float4* map; float lo,scale; int first,count; };
@@ -2564,6 +2619,10 @@ R"CUDA(  float t0=fmaxf(tmin,0.f);
 #if !defined(LU_MOVING_CURVES)
 #define luTri(tri) (tri)
 #define luFaceId(tri,face) (face)
+#define luCurvesTransmit 0
+#define luCurveBuried(tri,p) false
+#define luIsCurve(tri) false
+#define luHitStep(tri,I,d) 1e-4f
 #endif
 // Vertex colour and opacity of a hit; ta: luTri(tri).
 __device__ __forceinline__ F4 luVertexColor(int tri, int ta, float bu, float bv, LU_DEV const float* cols){
@@ -2649,11 +2708,15 @@ __device__ __noinline__ float traverseCutout(
     LU_SPL(LU_DEV const TexDesc* textures) LU_SPL(int numTextures) LU_SPL(LU_DEV const float* uvs)
     LU_SPL(LU_DEV const float* uvs1), int shadowLight, bool shadowLinksAll) { LU_PTL(LU_DEV const BNode* tlas,tlas) LU_PTL(LU_DEV const Inst* insts,insts) LU_PTL(LU_DEV const BNode* blas,blas) LU_PTL(LU_DEV const float* tris,tris) LU_PTL(LU_DEV const float* cols,cols) LU_PTL(LU_DEV const int* mats,mats) LU_PTL(LU_DEV const int* backMats,backMats) LU_PTL(LU_DEV const float* matPbr,matPbr) LU_PTL(LU_DEV const float* matLightRt,matLightRt) LU_PTL(LU_DEV const float* matGraph,matGraph) LU_PTL(int numMats,numMats) LU_PTL(LU_DEV const int* matTex,matTex) LU_PTL(LU_DEV const float* matTexParam,matTexParam) LU_PTL(LU_DEV const unsigned char* texels,texels) LU_PTL(LU_DEV const TexDesc* textures,textures) LU_PTL(int numTextures,numTextures) LU_PTL(LU_DEV const float* uvs,uvs) LU_PTL(LU_DEV const float* uvs1,uvs1) 
   float base=0.f;
-  for (int pass=0; pass<64 && base<tmax; ++pass){
+  for (int pass=0; pass<(luCurvesTransmit?256:64) && base<tmax; ++pass){
     F3 ro=add(o,scale(d,base));
     float t=traverseTLAS(tlas,insts,blas,tris,ro,d,tmax-base,
                          ht,bu,bv,hitInst,false);
     if (*ht<0) return tmax;
+    if (luCurvesTransmit && luCurveBuried(*ht,xfPt(insts[*hitInst].w2o,add(ro,scale(d,t))))) {
+      base+=t+luHitStep(*ht,&insts[*hitInst],d);
+      continue;
+    }
     if (shadowLight >= 0) {
       bool linked = shadowLight < 32
           ? ((insts[*hitInst].shadowLightMask & (1u << shadowLight)) != 0)
@@ -4004,6 +4067,10 @@ __device__ __noinline__ int ptPathIntersect(LU_TH PtPath* S LU_PT_PARAMS,float g
 __device__ LU_PT_PHASE int ptPathMaterial(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_PT_PARAMS,float gsTime){LU_PT_LOCALS 
     int tri=S->hitTri,ii=S->hitInst;const int ta=luTri(tri);float bu=S->hitU,bv=S->hitV,t=S->hitT;
     F3 p=add(S->ro,scale(S->rd,t));LU_DEV const float* tv=&tris[ta*9];
+    // transparentEvents: surfaces passed, and in steps of 256 those inside a strand.
+    if(luCurvesTransmit&&S->transparentEvents<(256<<8)&&luCurveBuried(tri,xfPt(insts[ii].w2o,p))){
+      S->ro=add(p,scale(S->rd,luHitStep(tri,&insts[ii],S->rd)));S->transparentEvents+=256;--S->bounce;return 0;
+    }
     F3 p0=xfPt(insts[ii].o2w,mk(tv[0],tv[1],tv[2]));F3 p1=xfPt(insts[ii].o2w,mk(tv[3],tv[4],tv[5]));F3 p2=xfPt(insts[ii].o2w,mk(tv[6],tv[7],tv[8]));
     F3 gn=norm3(cross3(sub(p1,p0),sub(p2,p0)));
     bool subdHit=false;
@@ -4021,8 +4088,8 @@ __device__ LU_PT_PHASE int ptPathMaterial(LU_TH PtPath* S,LU_TH PtShadeIn* X LU_
       m.volumeDensity=0.f;m.opacity=1.f;m.authoredOpacity=1.f;m.implicitGlass=0.f;m.coatDarkening=0.f;
     }
     if(m.alphaMode>1.5f&&m.opacity<1.f&&m.implicitGlass<.5f&&
-       S->transparentEvents<16&&rndf(&S->seed)>=m.opacity){
-      S->ro=add(S->ro,scale(S->rd,t+1e-4f));++S->transparentEvents;--S->bounce;return 0;
+       (S->transparentEvents&255)<(luIsCurve(tri)?64:16)&&rndf(&S->seed)>=m.opacity){
+      S->ro=add(S->ro,scale(S->rd,t+luHitStep(tri,&insts[ii],S->rd)));++S->transparentEvents;--S->bounce;return 0;
     }
     // Production paths use the authored interpolated shading normal and the
     // same semantic/MaterialX tangent-space normal routes as preview shading.
@@ -5773,11 +5840,12 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
                         throughColor.y*(1.f-topTransmission)+topRefr.y*topTransmission,
                         throughColor.z*(1.f-topTransmission)+topRefr.z*topTransmission);
         F3 walkOrigin=o, walkDir=d;
-        float cursor=t+1.0e-4f;
+        float cursor=t+luHitStep(ht,I,d);
+        int layers=luIsCurve(ht)?63:7;  // tubes have two each, and many in a row
         if (topTransmission > 0.f) {
           walkOrigin=refractedOrigin; walkDir=refractedDir; cursor=1.0e-4f;
         }
-        for (int layer=0; layer<7 &&
+        for (int layer=0; layer<layers &&
              (throughput.x+throughput.y+throughput.z)>0.009f; ++layer) {
           int nht=-1, ninst=-1; float nbu=0.f, nbv=0.f;
           F3 no=add(walkOrigin,scale(walkDir,cursor));
@@ -5787,6 +5855,7 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
                                   LU_SAL(matTexParam) LU_SAL(texels) LU_SAL(textures) LU_SAL(numTextures)
                                   LU_SAL(uvs) LU_SAL(uvs1),-1,false);
           if (nht<0 || ninst<0 || nt>=1.0e29f) break;
+          if (luIsCurve(nht)) layers=63;
           const int nha=luTri(nht);
           int nmid=mats[nha];
           float na=1.f;
@@ -5818,8 +5887,8 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
           throughput=mk(throughput.x*ltint.x*(1.f-na),
                         throughput.y*ltint.y*(1.f-na),
                         throughput.z*ltint.z*(1.f-na));
-          walkOrigin=add(no,scale(walkDir,nt+1.0e-4f));
-          cursor=1.0e-4f;
+          walkOrigin=add(no,scale(walkDir,nt));
+          cursor=luHitStep(nht,&insts[ninst],walkDir);
           if (nam>0.5f && nam<1.5f) break;
         }
         outc=add(accum,mk(throughColor.x*throughput.x,

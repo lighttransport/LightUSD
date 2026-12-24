@@ -254,7 +254,15 @@ python3 examples/lusdview/render-motion.py \
   the limit, with round ends. All of this is also under View > Curve values, and takes
   effect in the next frame without a new tree. Curves with values are traced as with
   `--moving-curves`, whether they move or not. NaN is grey, and hidden by a clip.
+  The material's opacity and `displayOpacity` stay in effect.
   Limits: values are those of the load time; values per point need linear curves.
+- **Transparent Points and curves (`--moving-curves`)** show the outside of each
+  strand only: a ray sees a tube twice, however short its segments and wherever it is
+  cut. The preview goes on through up to 63 such surfaces. Those behind the first
+  one have flat shading, as with meshes, and shadows are those of opaque curves.
+  CUDA traces all but the camera rays, so this is slow: 1.3 s of GPU time for 1M
+  segments with an opacity of 0.3 at 1080p on 8 of the 36 SMs of an RTX 5060 Ti.
+  With `--path-trace`, `--pt-denoise off` keeps thin transparent tubes sharp.
 - Gaussian splat point carriers use analytic ellipses on Vulkan ray query and
   CUDA/HIP. Their BVH metadata is chunked; when point records exceed
   the configured GPU budget, one point/BVH chunk is uploaded and traced at a
