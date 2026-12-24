@@ -28,6 +28,7 @@
 #include <limits>
 #include <unordered_set>
 #include <atomic>
+#include <chrono>
 #include <thread>
 
 #include "tydra/chunked-array.hh"
@@ -43,6 +44,7 @@
 #include "tinyvdb_io.h"
 #include "tydra/usdz-entry-match.hh"
 #include "tydra/render-session.hh"
+#include "../../../src/stage/change-set-internal.hh"
 #include "tydra/resource-budget.hh"
 #include "tydra/texture-cache.hh"
 #include "tydra/texture-util.hh"
@@ -11401,6 +11403,648 @@ def Xform "World" {
   assert(packed.thinFilmThicknessNm == 500.0f);
 }
 
+//
+// Scene-conversion regressions: geometry, streaming parity and RenderSession.
+//
+
+ConvertResult ConvertText(const std::string& usda,
+                          const ConverterConfig& config = {}) {
+  LoadResult loaded = LoadUSDAFromString(usda);
+  assert(loaded.success);
+  RenderSceneConverter converter(config);
+  ConvertResult result = converter.Convert(loaded.stage);
+  assert(result.success);
+  return result;
+}
+
+bool Near(double a, double b, double eps = 1.0e-4) {
+  return std::fabs(a - b) <= eps;
+}
+
+bool HasMessage(const std::vector<std::string>& messages, const char* needle) {
+  for (const std::string& message : messages) {
+    if (message.find(needle) != std::string::npos) return true;
+  }
+  return false;
+}
+
+// Time codes where adding 1.0 is a no-op must not hang the sampler.
+void TestValueClipHugeTimeCodes() {
+  std::cout << "Testing value clips with huge time codes...\n";
+  ConvertText(R"(#usda 1.0
+def Xform "Root" (
+    clips = {
+        dictionary default = {
+            double2[] active = [(1e17, 0)]
+            asset[] assetPaths = [@missing_clip.usda@]
+            string primPath = "/Root"
+            double2[] times = [(1e17, 0), (1.0000000000000006e17, 2)]
+        }
+    }
+)
+{
+}
+)");
+}
+
+void TestCurveEvaluation() {
+  std::cout << "Testing curve evaluation...\n";
+  // Quarter circle: a rational quadratic. Without weights it is a parabola.
+  ConvertResult arc = ConvertText(R"(#usda 1.0
+def NurbsCurves "Arc" {
+    int[] curveVertexCounts = [3]
+    point3f[] points = [(1, 0, 0), (1, 1, 0), (0, 1, 0)]
+    int[] order = [3]
+    double[] knots = [0, 0, 0, 1, 1, 1]
+    double2[] ranges = [(0, 1)]
+    double[] pointWeights = [1, 0.70710678118, 1]
+    normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1)]
+}
+)");
+  assert(arc.scene.curves.size() == 1);
+  const RenderCurves& circle = arc.scene.curves[0];
+  assert(circle.tessellated_point_count() > 2);
+  for (size_t i = 0; i < circle.tessellated_point_count(); ++i) {
+    const double x = circle.tessellated_points[i * 3];
+    const double y = circle.tessellated_points[i * 3 + 1];
+    assert(Near(std::sqrt(x * x + y * y), 1.0));
+  }
+  assert(circle.tessellated_normals.size() == circle.tessellated_points.size());
+
+  // A Bezier span: widths follow the same basis as the points. With x equal to
+  // the width at every control point they must agree along the curve.
+  ConvertResult bezier = ConvertText(R"(#usda 1.0
+def BasisCurves "C" {
+    uniform token type = "cubic"
+    uniform token basis = "bezier"
+    int[] curveVertexCounts = [4]
+    point3f[] points = [(1, 0, 0), (1, 1, 0), (1, 2, 0), (5, 3, 0)]
+    float[] widths = [1, 1, 1, 5] (interpolation = "vertex")
+    color3f[] primvars:displayColor = [(1, 0, 0), (0, 0, 1)] (
+        interpolation = "vertex"
+    )
+    int[] primvars:displayColor:indices = [0, 0, 1, 1]
+}
+def BasisCurves "BadNormals" {
+    uniform token type = "linear"
+    int[] curveVertexCounts = [2]
+    point3f[] points = [(0, 0, 0), (1, 0, 0)]
+    normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)]
+}
+)");
+  assert(bezier.scene.curves.size() == 2);
+  const RenderCurves& curve = bezier.scene.curves[0];
+  const size_t count = curve.tessellated_point_count();
+  assert(count > 2 && curve.tessellated_widths.size() == count);
+  for (size_t i = 0; i < count; ++i) {
+    assert(Near(curve.tessellated_widths[i], curve.tessellated_points[i * 3]));
+  }
+  assert(curve.colors.size() == 12);
+  assert(Near(curve.colors[3], 1.0) && Near(curve.colors[8], 1.0));
+  assert(bezier.scene.curves[1].normals.empty());
+  assert(bezier.scene.curves[1].tessellated_point_count() == 2);
+}
+
+void TestIndexedPointsColors() {
+  std::cout << "Testing indexed point colors...\n";
+  ConvertResult result = ConvertText(R"(#usda 1.0
+def Points "P" {
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (2, 0, 0)]
+    color3f[] primvars:displayColor = [(1, 0, 0), (0, 1, 0)] (
+        interpolation = "vertex"
+    )
+    int[] primvars:displayColor:indices = [1, 0, 1]
+    float[] primvars:displayOpacity = [0.25, 0.5] (interpolation = "vertex")
+    int[] primvars:displayOpacity:indices = [0, 1, 1]
+}
+)");
+  assert(result.scene.points.size() == 1);
+  const RenderPoints& points = result.scene.points[0];
+  assert(points.colors.size() == 9 && points.opacities.size() == 3);
+  assert(Near(points.colors[0], 0) && Near(points.colors[1], 1));
+  assert(Near(points.colors[3], 1) && Near(points.colors[7], 1));
+  assert(Near(points.opacities[0], 0.25) && Near(points.opacities[2], 0.5));
+}
+
+void TestCapsuleHasNoInnerFaces() {
+  std::cout << "Testing capsule surface...\n";
+  ConvertResult result = ConvertText(R"(#usda 1.0
+def Capsule "C" {
+    double radius = 1
+    double height = 4
+    uniform token axis = "Y"
+}
+)");
+  assert(result.scene.meshes.size() == 1);
+  const RenderMesh& mesh = result.scene.meshes[0];
+  // Every face centre lies on the surface; the stray cone ran from the pole
+  // back to the equator, through the inside.
+  for (size_t t = 0; t + 2 < mesh.triangulated_indices.size(); t += 3) {
+    double c[3] = {0, 0, 0};
+    for (size_t k = 0; k < 3; ++k) {
+      for (size_t a = 0; a < 3; ++a) {
+        c[a] += mesh.points[mesh.triangulated_indices[t + k] * 3 + a] / 3.0;
+      }
+    }
+    const double y = std::max(0.0, std::fabs(c[1]) - 2.0);
+    assert(std::sqrt(c[0] * c[0] + y * y + c[2] * c[2]) > 0.9);
+  }
+}
+
+void TestTimeSampledRenderInputs() {
+  std::cout << "Testing time-sampled primvars, camera and visibility...\n";
+  ConverterConfig config;
+  config.time_code = 10.0;
+  ConvertResult result = ConvertText(R"(#usda 1.0
+def Mesh "M" {
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+    token visibility.timeSamples = { 0: "inherited", 10: "invisible" }
+    texCoord2f[] primvars:st = [(0, 0), (0, 0), (0, 0)] (
+        interpolation = "vertex"
+    )
+    texCoord2f[] primvars:st.timeSamples = {
+        0: [(0, 0), (0, 0), (0, 0)],
+        10: [(0.5, 0), (0.5, 0), (0.5, 0)],
+    }
+}
+def Camera "Cam" {
+    float focalLength.timeSamples = { 0: 20, 10: 80 }
+    float2 clippingRange.timeSamples = { 0: (1, 10), 10: (2, 20) }
+}
+)", config);
+  const RenderMesh& mesh = result.scene.meshes[0];
+  assert(mesh.texcoords_0.size() == 6 && Near(mesh.texcoords_0[0], 0.5));
+  assert(!result.scene.nodes[size_t(result.scene.node_by_path["/M"])].visible);
+  assert(result.scene.cameras.size() == 1);
+  assert(Near(result.scene.cameras[0].focal_length, 80.0));
+  assert(Near(result.scene.cameras[0].near_clip, 2.0));
+}
+
+void TestDroppedFaceKeepsPrimvars() {
+  std::cout << "Testing primvars of a mesh with a bad face...\n";
+  ConvertResult result = ConvertText(R"(#usda 1.0
+def Mesh "M" {
+    int[] faceVertexCounts = [3, 3, 3]
+    int[] faceVertexIndices = [0, 1, 2, 0, 1, 99, 0, 2, 3]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+    normal3f[] normals = [(0, 0, 1), (0, 1, 0), (1, 0, 0)] (
+        interpolation = "uniform"
+    )
+    texCoord2f[] primvars:st = [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0),
+        (6, 0), (7, 0), (8, 0)] (interpolation = "faceVarying")
+    int[] primvars:tag = [10, 11, 12] (interpolation = "uniform")
+}
+)");
+  const RenderMesh& mesh = result.scene.meshes[0];
+  assert(mesh.face_count() == 2);
+  assert(mesh.texcoords_0.size() == 12);
+  assert(Near(mesh.texcoords_0[4], 2) && Near(mesh.texcoords_0[6], 6));
+  assert(mesh.normals.size() == 6 && Near(mesh.normals[3], 1));
+  assert(mesh.primvars.size() == 1);
+  assert(mesh.primvars[0].int_data.size() == 2);
+  assert(mesh.primvars[0].int_data[1] == 12);
+}
+
+void TestSubdividedPrimvarsAndSubsets() {
+  std::cout << "Testing subdivided primvars and subsets...\n";
+  ConverterConfig config;
+  config.mesh.subdivision_level = 1;
+  ConvertResult result = ConvertText(R"(#usda 1.0
+def Mesh "M" {
+    uniform token subdivisionScheme = "bilinear"
+    int[] faceVertexCounts = [4, 4]
+    int[] faceVertexIndices = [0, 1, 4, 3, 1, 2, 5, 4]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (2, 0, 0), (0, 1, 0), (1, 1, 0),
+        (2, 1, 0)]
+    float[] primvars:heat = [0, 1, 2, 0, 1, 2] (interpolation = "vertex")
+    int[] primvars:tag = [7, 8] (interpolation = "uniform")
+    int[] primvars:vid = [0, 1, 2, 3, 4, 5] (interpolation = "vertex")
+    def GeomSubset "Right" {
+        uniform token elementType = "face"
+        uniform token familyName = "materialBind"
+        int[] indices = [1]
+        rel material:binding = </Mat>
+    }
+}
+def Material "Mat" {}
+)", config);
+  const RenderMesh& mesh = result.scene.meshes[0];
+  assert(mesh.face_count() == 8);
+  const VertexAttribute* heat = nullptr;
+  const VertexAttribute* tag = nullptr;
+  for (const VertexAttribute& attr : mesh.primvars) {
+    if (attr.name.find("heat") != std::string::npos) heat = &attr;
+    if (attr.name.find("tag") != std::string::npos) tag = &attr;
+    assert(attr.name.find("vid") == std::string::npos);
+  }
+  assert(HasMessage(result.warnings, "cannot be subdivided"));
+  assert(heat && heat->element_count() == mesh.point_count());
+  for (size_t i = 0; i < mesh.point_count(); ++i) {
+    assert(Near(heat->float_data[i], mesh.points[i * 3]));
+  }
+  assert(tag && tag->indices.size() == mesh.face_count());
+
+  // The subset covers exactly the triangles right of x = 1.
+  std::vector<uint8_t> bound(mesh.triangulated_indices.size() / 3, 0);
+  for (const RenderMesh::MaterialSubset& subset : mesh.material_subsets) {
+    for (uint32_t f = 0; f < subset.face_count; ++f) {
+      bound[subset.face_start + f] = subset.material_id >= 0;
+    }
+  }
+  for (size_t t = 0; t < bound.size(); ++t) {
+    double x = 0;
+    for (size_t k = 0; k < 3; ++k) {
+      x += mesh.points[mesh.triangulated_indices[t * 3 + k] * 3] / 3.0;
+    }
+    assert((x > 1.0) == (bound[t] != 0));
+  }
+}
+
+void TestTangentScratchAndNaN() {
+  std::cout << "Testing tangent scratch budget and NaN input...\n";
+  // Many small meshes whose tangent scratch only fits one at a time.
+  const size_t side = 32;
+  std::string grid = "    int[] faceVertexCounts = [";
+  for (size_t i = 0; i < side * side; ++i) grid += i ? ", 4" : "4";
+  grid += "]\n    int[] faceVertexIndices = [";
+  for (size_t y = 0; y < side; ++y) {
+    for (size_t x = 0; x < side; ++x) {
+      const size_t v = y * (side + 1) + x;
+      if (v) grid += ", ";
+      grid += std::to_string(v) + ", " + std::to_string(v + 1) + ", " +
+              std::to_string(v + side + 2) + ", " + std::to_string(v + side + 1);
+    }
+  }
+  std::string positions, uvs;
+  for (size_t y = 0; y <= side; ++y) {
+    for (size_t x = 0; x <= side; ++x) {
+      if (!uvs.empty()) { positions += ", "; uvs += ", "; }
+      const std::string xy = std::to_string(x) + ", " + std::to_string(y);
+      positions += "(" + xy + ", 0)";
+      uvs += "(" + xy + ")";
+    }
+  }
+  grid += "]\n    point3f[] points = [" + positions +
+          "]\n    texCoord2f[] primvars:st = [" + uvs +
+          "] (interpolation = \"vertex\")\n}\n";
+  std::string usda = "#usda 1.0\n";
+  const size_t mesh_count = 12;
+  for (size_t m = 0; m < mesh_count; ++m) {
+    usda += "def Mesh \"M" + std::to_string(m) + "\" {\n" + grid;
+  }
+  ConverterConfig config;
+  config.execution.max_threads = 1;
+  config.mesh.compute_tangents = true;
+  config.limits.max_resident_bytes = size_t(3) << 20;
+  ConvertResult result = ConvertText(usda, config);
+  assert(result.scene.meshes.size() == mesh_count);
+  for (const RenderMesh& mesh : result.scene.meshes) {
+    assert(!mesh.tangents.empty());
+  }
+
+  // Identical NaN vertices used to walk one hash chain per insert.
+  RenderMesh broken;
+  broken.prim_path = "/Broken";
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  for (uint32_t i = 0; i < 180000; ++i) {
+    for (size_t c = 0; c < 3; ++c) broken.points.push_back(nan);
+    for (size_t c = 0; c < 3; ++c) broken.normals.push_back(c == 2 ? 1.0f : 0.0f);
+    for (size_t c = 0; c < 2; ++c) broken.texcoords_0.push_back(0.0f);
+    broken.face_vertex_indices.push_back(i);
+    if (i % 3 == 0) broken.face_vertex_counts.push_back(3);
+  }
+  broken.normals_interp = Interpolation::Vertex;
+  broken.texcoords_0_interp = Interpolation::Vertex;
+  ConverterConfig tangent_config;
+  tangent_config.mesh.compute_tangents = true;
+  RenderSceneConverter converter(tangent_config);
+  const auto start = std::chrono::steady_clock::now();
+  assert(converter.TriangulateMesh(&broken));
+  converter.ComputeVertexTangents(&broken);
+  assert(std::chrono::steady_clock::now() - start < std::chrono::seconds(5));
+}
+
+void TestMemoryBudgetReportsSkippedMeshes() {
+  std::cout << "Testing diagnostics of meshes over the memory budget...\n";
+  std::string usda = "#usda 1.0\n";
+  auto add_mesh = [&usda](const std::string& name, size_t count) {
+    usda += "def Mesh \"" + name + "\" {\n int[] faceVertexCounts = [3]\n"
+            " int[] faceVertexIndices = [0, 1, 2]\n point3f[] points = [";
+    for (size_t i = 0; i < count; ++i) usda += i ? ", (1, 2, 3)" : "(0, 0, 0)";
+    usda += "]\n}\n";
+  };
+  add_mesh("Small", 3);
+  add_mesh("Huge", 100000);
+  add_mesh("Last", 3);
+  ConverterConfig config;
+  config.execution.max_threads = 1;
+  config.limits.max_resident_bytes = size_t(1) << 20;
+  LoadResult loaded = LoadUSDAFromString(usda);
+  assert(loaded.success);
+  RenderSceneConverter converter(config);
+  ConvertResult result = converter.Convert(loaded.stage);
+  size_t reported = 0;
+  for (const auto& diagnostic : result.scene.conversion_diagnostics) {
+    if (diagnostic.prim_path == "/Huge" || diagnostic.prim_path == "/Last") {
+      ++reported;
+    }
+  }
+  assert(reported == 2);
+}
+
+void TestPointInstancerExpansion() {
+  std::cout << "Testing nested and mirrored point instances...\n";
+  const std::string quad = R"(
+            uniform bool doubleSided = 1
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+            point3f[] points = [(0, 0, 0), (1, 0, 1), (1, 1, 1), (0, 1, 0)]
+            normal3f[] normals = [(-0.70710678, 0, 0.70710678)] (
+                interpolation = "constant"
+            )
+)";
+  ConverterConfig config;
+  config.point_instancer.build_instance_draws = true;
+  ConvertResult nested = ConvertText(R"(#usda 1.0
+def PointInstancer "Outer" {
+    int[] protoIndices = [0, 0]
+    point3f[] positions = [(0, 0, 0), (100, 0, 0)]
+    rel prototypes = </Outer/Protos/Cluster>
+    def Scope "Protos" {
+        def Xform "Cluster" {
+            def PointInstancer "Inner" {
+                int[] protoIndices = [0, 0, 0]
+                point3f[] positions = [(0, 0, 0), (10, 0, 0), (20, 0, 0)]
+                rel prototypes = </Outer/Protos/Cluster/Inner/Q>
+                def Mesh "Q" {)" + quad + R"(                }
+            }
+        }
+    }
+}
+)", config);
+  int32_t outer = nested.scene.point_instancer_by_path["/Outer"];
+  std::multiset<int> offsets;
+  for (const RenderPointInstanceDraw& draw : nested.scene.point_instance_draws) {
+    if (draw.point_instancer_id == outer) {
+      offsets.insert(int(std::lround(draw.transform.m[12])));
+    }
+  }
+  assert((offsets == std::multiset<int>{0, 10, 20, 100, 110, 120}));
+
+  config.point_instancer.duplicate_meshes = true;
+  ConvertResult mirrored = ConvertText(R"(#usda 1.0
+def PointInstancer "I" {
+    int[] protoIndices = [0]
+    point3f[] positions = [(0, 0, 0)]
+    float3[] scales = [(-2, 1, 1)]
+    rel prototypes = </I/Q>
+    def Mesh "Q" {)" + quad + R"(    }
+}
+)", config);
+  assert(mirrored.scene.point_instance_draws.size() == 1);
+  const RenderMesh* clone = mirrored.scene.get_mesh(
+      mirrored.scene.point_instance_draws[0].expanded_mesh_id);
+  assert(clone && clone->double_sided);
+  assert(!clone->face_triangle_offsets.empty());
+  // Geometric normal of the clone's first triangle vs. its shading normal.
+  double p[3][3];
+  for (size_t k = 0; k < 3; ++k) {
+    for (size_t a = 0; a < 3; ++a) {
+      p[k][a] = clone->points[clone->triangulated_indices[k] * 3 + a];
+    }
+  }
+  double u[3], v[3], n[3];
+  for (size_t a = 0; a < 3; ++a) {
+    u[a] = p[1][a] - p[0][a];
+    v[a] = p[2][a] - p[0][a];
+  }
+  n[0] = u[1] * v[2] - u[2] * v[1];
+  n[1] = u[2] * v[0] - u[0] * v[2];
+  n[2] = u[0] * v[1] - u[1] * v[0];
+  const double length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+  double cosine = 0;
+  for (size_t a = 0; a < 3; ++a) cosine += n[a] / length * clone->normals[a];
+  assert(Near(cosine, 1.0));
+}
+
+const char* const kSkinnedScene = R"(#usda 1.0
+def SkelRoot "Char" (prepend apiSchemas = ["SkelBindingAPI"]) {
+    rel skel:animationSource = </Char/Walk>
+    def Skeleton "Skel" {
+        uniform token[] joints = ["A", "A/B"]
+        uniform matrix4d[] bindTransforms = [
+            ((1,0,0,0),(0,1,0,0),(0,0,1,0),(0,0,0,1)),
+            ((1,0,0,0),(0,1,0,0),(0,0,1,0),(0,3,0,1))]
+        uniform matrix4d[] restTransforms = [
+            ((1,0,0,0),(0,1,0,0),(0,0,1,0),(0,0,0,1)),
+            ((1,0,0,0),(0,1,0,0),(0,0,1,0),(0,3,0,1))]
+    }
+    def SkelAnimation "Idle" {
+        uniform token[] joints = ["A", "A/B"]
+        float3[] translations.timeSamples = { 0: [(9,0,0),(9,0,0)], 1: [(8,0,0),(8,0,0)] }
+        quatf[] rotations = [(1,0,0,0), (1,0,0,0)]
+        half3[] scales = [(1,1,1), (1,1,1)]
+    }
+    def SkelAnimation "Walk" {
+        uniform token[] joints = ["A", "A/B"]
+        float3[] translations.timeSamples = { 0: [(0,0,0),(0,0,0)], 1: [(1,0,0),(1,0,0)] }
+        quatf[] rotations = [(1,0,0,0), (1,0,0,0)]
+        half3[] scales = [(1,1,1), (1,1,1)]
+    }
+    def Mesh "Body" (prepend apiSchemas = ["SkelBindingAPI", "MaterialBindingAPI"]) {
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        rel skel:skeleton = </Char/Skel>
+        rel material:binding = </Mat>
+        uniform token[] skel:joints = ["A/B", "A"]
+        int[] primvars:skel:jointIndices = [0, 1, 0] (elementSize = 1 interpolation = "vertex")
+        float[] primvars:skel:jointWeights = [1, 1, 1] (elementSize = 1 interpolation = "vertex")
+        texCoord2f[] primvars:detail = [(0.25, 0), (0.25, 0), (0.25, 0)] (interpolation = "vertex")
+    }
+}
+def SphereLight "Lamp" (prepend apiSchemas = ["CollectionAPI:lightLink"]) {
+    uniform bool collection:lightLink:includeRoot = 0
+    rel collection:lightLink:includes = </Char/Body>
+}
+def Material "Mat" {
+    token outputs:surface.connect = </Mat/S.outputs:surface>
+    def Shader "S" {
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor.connect = </Mat/T.outputs:rgb>
+        token outputs:surface
+    }
+    def Shader "T" {
+        uniform token info:id = "UsdUVTexture"
+        asset inputs:file = @missing.png@
+        float2 inputs:st.connect = </Mat/R.outputs:result>
+        float3 outputs:rgb
+    }
+    def Shader "R" {
+        uniform token info:id = "UsdPrimvarReader_float2"
+        string inputs:varname = "detail"
+        float2 outputs:result
+    }
+}
+)";
+
+// Convert and ConvertToSink must finish skins, lights and UV sets alike.
+void CheckSkinnedScene(const RenderScene& scene) {
+  assert(scene.skeletons.size() == 1);
+  assert(scene.skeletons[0].animation_source_path == "/Char/Walk");
+  const int32_t animation = scene.skeletons[0].animation_id;
+  assert(animation >= 0);
+  assert(scene.animations[size_t(animation)].prim_path == "/Char/Walk");
+  for (const AnimationClip& clip : scene.animations) {
+    if (clip.prim_path != "/Char/Idle") continue;
+    for (const AnimationChannel& channel : clip.channels) {
+      assert(channel.target_skeleton < 0);
+    }
+  }
+  assert(scene.meshes.size() == 1);
+  const RenderMesh& mesh = scene.meshes[0];
+  assert(mesh.skin && mesh.skin->skeleton_id == 0);
+  assert(mesh.skin->joint_indices[0] == 1);
+  assert(mesh.skin->joint_indices[1] == 0);
+  assert(scene.lights.size() == 1 && !scene.lights[0].light_links_all);
+  assert(scene.lights[0].light_link_mesh_indices == std::vector<int32_t>{0});
+  assert(mesh.texcoords_0.size() == 6 && Near(mesh.texcoords_0[0], 0.25));
+}
+
+void TestStreamingFinalizationParity() {
+  std::cout << "Testing skinned scene through Convert and ConvertToSink...\n";
+  CheckSkinnedScene(ConvertText(kSkinnedScene).scene);
+  LoadResult loaded = LoadUSDAFromString(kSkinnedScene);
+  assert(loaded.success);
+  RenderSceneConverter converter;
+  RetainedStreamSink sink;
+  assert(converter.ConvertToSink(loaded.stage, &sink).success);
+  CheckSkinnedScene(sink.scene);
+}
+
+// Applies two revisions of a scene with the change set the library derives.
+class SessionPair {
+ public:
+  explicit SessionPair(const std::string& first,
+                       const ConverterConfig& config = {})
+      : session(config) {
+    current = Snapshot(first, 1);
+    assert(session.Initialize(current, &sink));
+  }
+  RenderUpdateResult Update(const std::string& text) {
+    StageSnapshot next = Snapshot(text, current.revision + 1);
+    const StageChangeSet changes = change_set_detail::BuildStageChangeSet(
+        current.stage.get(), *next.stage, current.revision, next.revision);
+    const RenderUpdateResult result = session.Apply(next, changes, &sink);
+    if (result) current = next;
+    return result;
+  }
+  RecordingSceneUpdateSink sink;
+  RenderSession session;
+  StageSnapshot current;
+
+ private:
+  static StageSnapshot Snapshot(const std::string& text, uint64_t revision) {
+    LoadResult loaded = LoadUSDAFromString(text);
+    assert(loaded.success);
+    StageSnapshot out;
+    out.revision = revision;
+    out.stage.reset(new Stage(std::move(loaded.stage)));
+    return out;
+  }
+};
+
+void TestRenderSessionMissedEdits() {
+  std::cout << "Testing RenderSession edits that were ignored...\n";
+  auto bound = [](const std::string& material, const std::string& extra,
+                  const std::string& mesh_props) {
+    return "#usda 1.0\n" + extra +
+           "def Material \"MatA\" {}\ndef Material \"MatB\" {}\n"
+           "def Mesh \"M\" {\n int[] faceVertexCounts = [3]\n"
+           " int[] faceVertexIndices = [0, 1, 2]\n"
+           " point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]\n" +
+           mesh_props + " rel material:binding = </" + material + ">\n}\n";
+  };
+  auto material_path = [](const SessionPair& pair) {
+    const RenderSceneSnapshot snap = pair.session.GetSnapshot();
+    return snap->materials[size_t(snap->meshes[0].material_id)].prim_path;
+  };
+  {
+    SessionPair pair(bound("MatA", "", ""));
+    assert(pair.Update(bound("MatB", "", "")));
+    assert(material_path(pair) == "/MatB");
+    assert(pair.sink.mesh_upserts == 1);
+    assert(pair.Update(bound("MatB", "", " uniform bool doubleSided = 1\n")));
+    assert(pair.session.GetSnapshot()->meshes[0].double_sided);
+    assert(pair.sink.mesh_upserts == 1);
+  }
+  {
+    // A new material in front renumbers the one the untouched mesh uses.
+    SessionPair pair(bound("MatB", "", ""));
+    const int32_t before = pair.session.GetSnapshot()->meshes[0].material_id;
+    assert(pair.Update(bound("MatB", "def Material \"First\" {}\n", "")));
+    const int32_t after = pair.session.GetSnapshot()->meshes[0].material_id;
+    assert(before != after);
+    assert(material_path(pair) == "/MatB");
+    assert(pair.sink.mesh_upserts == 1);
+    // Nothing is renumbered when the material goes behind.
+    assert(pair.Update(bound("MatB", "def Material \"First\" {}\n", "") +
+                       "def Material \"Last\" {}\n"));
+    assert(pair.sink.mesh_upserts == 0);
+  }
+  {
+    auto smoke = [](const std::string& file) {
+      return "#usda 1.0\ndef Volume \"V\" {\n rel field:density = </Field>\n}\n"
+             "def OpenVDBAsset \"Field\" {\n asset filePath = @" + file +
+             "@\n token fieldName = \"density\"\n}\n";
+    };
+    SessionPair pair(smoke("smoke_a.vdb"));
+    assert(pair.Update(smoke("smoke_b.vdb")));
+    const RenderSceneSnapshot snap = pair.session.GetSnapshot();
+    assert(snap->volumes.size() == 1);
+    // Neither file exists; the warning names the one that was looked for.
+    assert(HasMessage(snap->volumes[0].warnings, "smoke_b"));
+  }
+}
+
+void TestRenderSessionManyMeshPatches() {
+  std::cout << "Testing many RenderSession mesh patches...\n";
+  auto source = [](int step) {
+    std::string text = "#usda 1.0\ndef Mesh \"M\" {\n int[] faceVertexCounts = [";
+    for (int i = 0; i < 2000; ++i) text += i ? ", 5" : "5";
+    text += "]\n int[] faceVertexIndices = [";
+    for (int i = 0; i < 2000; ++i) text += i ? ", 0, 1, 2, 3, 4" : "0, 1, 2, 3, 4";
+    text += "]\n point3f[] points = [(" + std::to_string(step) +
+            ", 0, 0), (1, 0, 0), (2, 1, 0), (1, 2, 0), (0, 1, 0)]\n}\n";
+    return text;
+  };
+  ConverterConfig config;
+  config.limits.max_resident_bytes = size_t(1) << 20;
+  SessionPair pair(source(0), config);
+  for (int step = 1; step <= 20; ++step) {
+    assert(pair.Update(source(step)));
+    assert(Near(pair.sink.mesh_x["/M"], step));
+  }
+}
+
+void RunSceneConversionRegressions() {
+  TestValueClipHugeTimeCodes();
+  TestCurveEvaluation();
+  TestIndexedPointsColors();
+  TestCapsuleHasNoInnerFaces();
+  TestTimeSampledRenderInputs();
+  TestDroppedFaceKeepsPrimvars();
+  TestSubdividedPrimvarsAndSubsets();
+  TestTangentScratchAndNaN();
+  TestMemoryBudgetReportsSkippedMeshes();
+  TestPointInstancerExpansion();
+  TestStreamingFinalizationParity();
+  TestRenderSessionMissedEdits();
+  TestRenderSessionManyMeshPatches();
+}
+
 int main() {
   TestOpenPBRDefaultParameters();
   {
@@ -11545,6 +12189,7 @@ int main() {
   TestLevelSetFieldMesh();
   TestFieldFallbackAndDenseBox();
   TestLevelSetGridChoice();
+  RunSceneConversionRegressions();
 
   std::cout << "\n=== All Tydra tests PASSED ===\n";
   return 0;
