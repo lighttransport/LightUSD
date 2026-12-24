@@ -49,14 +49,10 @@ def Xform "W" {
  def Material "grey" { token outputs:surface.connect = </W/grey/S.outputs:surface>
   def Shader "S" { uniform token info:id = "UsdPreviewSurface"
    color3f inputs:diffuseColor = (0.8, 0.8, 0.8)
-   token outputs:surface } }
- def Material "black" { token outputs:surface.connect = </W/black/S.outputs:surface>
-  def Shader "S" { uniform token info:id = "UsdPreviewSurface"
-   color3f inputs:diffuseColor = (0, 0, 0)
    token outputs:surface } }''' + quad(
         "ground", "[0, 1, 2, 3]", "[(-3, 0, 3), (3, 0, 3), (3, 0, -3), (-3, 0, -3)]", "grey"
     ) + quad("card", winding, "[(-0.5, 1.5, -0.5), (0.5, 1.5, -0.5), (0.5, 1.5, 0.5), (-0.5, 1.5, 0.5)]",
-             "black") + (f'''
+             "grey") + (f'''
  def GeometryLight "l" {{ rel geometry = </W/card>
   float inputs:intensity = {light} }}''') + "\n}\n"
 

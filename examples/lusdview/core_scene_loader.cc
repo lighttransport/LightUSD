@@ -9444,6 +9444,29 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   // below for every mesh. This is deliberately a structural predicate rather
   // than a scene/profile special case; any authored feature falls back to the
   // full path.
+  // A GeometryLight finds its mesh by path among the draws, so that mesh must
+  // not be merged into another's draw.
+  std::unordered_set<std::string> lightMeshes;
+  {
+    std::vector<lightusd_prim> stack;
+    for (size_t i = 0; i < lightusd_stage_root_prim_count(stage_owner.get()); ++i)
+      stack.push_back(lightusd_stage_root_prim(stage_owner.get(), i));
+    while (!stack.empty()) {
+      const lightusd_prim p = stack.back();
+      stack.pop_back();
+      if (!lightusd_prim_is_valid(p)) continue;
+      if (PublicString(lightusd_prim_type_name(p)) == "GeometryLight") {
+        const char* rel = lightusd_prim_has_relationship(p, "inputs:geometry")
+                              ? "inputs:geometry"
+                              : "geometry";
+        if (lightusd_rel_target_count(p, rel) > 0)
+          lightMeshes.insert(PublicString(lightusd_rel_target(p, rel, 0)));
+      }
+      for (size_t i = 0; i < lightusd_prim_child_count(p); ++i)
+        stack.push_back(lightusd_prim_child(p, i));
+    }
+  }
+
   auto appendPlainStatic = [&](const std::string& purpose, bool proxyFallback,
                                const DrawMeshCPU& source,
                                const tydn::RenderMesh& sourceMesh,
@@ -10201,7 +10224,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
         loc.jointIdx.empty() && loc.jointWt.empty() &&
         loc.influenceOffsetCount.empty() && loc.influenceTexels.empty() &&
         loc.morphOffsetCount.empty() && loc.morphDeltaHalf.empty() &&
-        loc.instanceCount() == 0;
+        loc.instanceCount() == 0 && !lightMeshes.count(meshRecord.path);
     if (debugBatch) {
       if (loc.instanceCount() > 0) ++dbgInstanced;
       if (m.has_skin()) ++dbgSkin;
@@ -10550,8 +10573,11 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     // prims with the same material collapses their depths and makes their
     // submesh order depend on scene traversal instead.
     const int sourceBatchIsolationId =
-        morphBatchId != 0 ? morphBatchId
-                          : (needsBlendSortIsolation ? ++nextMorphBatchId : 0);
+        morphBatchId != 0
+            ? morphBatchId
+            : (needsBlendSortIsolation || lightMeshes.count(meshPath)
+                   ? ++nextMorphBatchId
+                   : 0);
     if (needsPtex && !ExpandPtexCorners(m, &loc)) {
       LOGW("Ptex material on '%s' requires unsupported non-quad or mismatched "
            "topology; using texture fallback",
