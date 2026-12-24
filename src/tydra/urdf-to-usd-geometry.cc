@@ -370,7 +370,7 @@ void AddCollisionAPIs(tn::PrimSpec *prim, bool mesh_collision,
   const std::string material = JsonString(src, "material");
   if (!material.empty()) {
     AddAPI(prim, "MaterialBindingAPI");
-    SetRel(prim, "material:binding", {"/World/Materials/" + Sanitize(material, "material")});
+    SetRel(prim, "material:binding", {"/World/Materials/" + MaterialPrimName(material)});
   }
 }
 
@@ -610,8 +610,8 @@ bool AddMeshFromJson(tn::Layer *layer, const std::string &link_path,
       AddAPI(subset, "MaterialBindingAPI");
       SetRel(subset, "material:binding",
              {"/World/Materials/" +
-              Sanitize(material_names[static_cast<size_t>(entry.first)],
-                       "material")});
+              MaterialPrimName(
+                  material_names[static_cast<size_t>(entry.first)])});
     }
     if (!faces.empty())
       SetToken(prim, "subsetFamily:materialBind:familyType", "nonOverlapping",
@@ -671,7 +671,7 @@ bool AddMeshFromJson(tn::Layer *layer, const std::string &link_path,
   if (!material.empty()) {
     AddAPI(prim, "MaterialBindingAPI");
     SetRel(prim, "material:binding",
-           {"/World/Materials/" + Sanitize(material, "material")});
+           {"/World/Materials/" + MaterialPrimName(material)});
   }
   if (render_only) return true;
   if (mjcf_source) {
@@ -783,7 +783,7 @@ bool AddNativeCollisionShapeFromJson(tn::Layer *layer,
     const std::string material = JsonString(shape_json, "material");
     if (!material.empty()) {
       AddAPI(prim, "MaterialBindingAPI");
-      SetRel(prim, "material:binding", {"/World/Materials/" + Sanitize(material, "material")});
+      SetRel(prim, "material:binding", {"/World/Materials/" + MaterialPrimName(material)});
     }
     SetDisplayColorFromRGBA(prim, shape_json);
   }

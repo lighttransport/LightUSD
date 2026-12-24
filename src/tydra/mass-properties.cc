@@ -326,7 +326,16 @@ class Generator {
 
     double body_density = 0;
     const bool body_has_density = GetNum(body, "physics:density", &body_density) && body_density > 0;
-    const Mat body_world = World(body);
+    // The body frame is rigid: its scale applies to the shapes, and points in
+    // the space of the prim (the center of mass) are divided by it.
+    Mat body_world = World(body);
+    double body_scale[3];
+    for (int i = 0; i < 3; ++i) {
+      double* row = body_world.m + i * 4;
+      const double n = std::sqrt(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]);
+      body_scale[i] = std::fabs(n - 1) < 1e-6 || !(n > 0) ? 1 : n;
+      for (int c = 0; c < 3; ++c) row[c] /= body_scale[i];
+    }
     Mat inv;
     if (!Invert(body_world, &inv)) {
       out_->warnings.push_back(r.path + ": singular body transform; skipped");
@@ -342,12 +351,16 @@ class Generator {
           out_->warnings.push_back(s.GetPath().str() + ": mesh is empty or has no volume; ignored");
         continue;
       }
-      double density = body_has_density ? body_density : opt_.default_density, v = 0;
+      double density = body_has_density ? body_density : DefaultDensity(stage_, opt_.default_density), v = 0;
       // A disabled collider's own MassAPI is ignored; only all_shapes gets such a shape here.
       const bool mass_ignored = s.HasAPI("PhysicsCollisionAPI") && !Enabled(s, "physics:collisionEnabled");
       if (!mass_ignored && GetNum(s, "physics:mass", &v) && v > 0) density = v / m.V;
-      else if (!mass_ignored && GetNum(s, "physics:density", &v)) density = v;  // 0: the shape carries no mass
+      else if (!mass_ignored && GetAuthoredNum(s, "physics:density", &v)) density = v;  // 0: the shape carries no mass
       if (!(density > 0)) continue;
+      if (!body_has_density && !stage_.GetMeta().metersPerUnit_set && !units_reported_) {
+        units_reported_ = true;
+        out_->warnings.push_back("metersPerUnit is not authored: the default density assumes centimeters");
+      }
       if (open) {
         r.approximate = true;
         out_->warnings.push_back(s.GetPath().str() + ": mesh is not watertight; mass properties are approximate");
@@ -366,6 +379,8 @@ class Generator {
     for (int i = 0; i < 3; ++i) com[i] = total.m1[i] / total.V;
     // inertia about the reported center of mass (an authored one is kept)
     const bool keep_com = has_com && !opt_.overwrite;
+    if (keep_com)
+      for (int i = 0; i < 3; ++i) com_a[i] *= body_scale[i];
     const double* at = keep_com ? com_a : com;
     double S[9];
     for (int i = 0; i < 3; ++i)
@@ -378,7 +393,7 @@ class Generator {
     double e[3], vec[9];
     Jacobi(I, e, vec);
     for (int i = 0; i < 3; ++i) {
-      r.com[i] = at[i];
+      r.com[i] = at[i] / body_scale[i];
       r.diagonal_inertia[i] = e[i];
     }
     QuatFromRot(vec, r.principal_axes);
@@ -391,6 +406,7 @@ class Generator {
   const Stage& stage_;
   const MassPropertiesOptions& opt_;
   MassPropertiesResult* out_;
+  bool units_reported_ = false;
   std::unordered_map<std::string, size_t> index_;
 };
 

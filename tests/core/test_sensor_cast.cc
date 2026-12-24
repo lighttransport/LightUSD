@@ -73,6 +73,26 @@ def Xform "World"
         int[] faceVertexCounts = [4]
         int[] faceVertexIndices = [0, 1, 2, 3]
     }
+    def Xform "hidden_parent"
+    {
+        token visibility = "invisible"
+        def Mesh "below"
+        {
+            point3f[] points = [(-5, -5, 4), (5, -5, 4), (5, 5, 4), (-5, 5, 4)]
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+        }
+    }
+    def Xform "guide_parent"
+    {
+        uniform token purpose = "guide"
+        def Mesh "below"
+        {
+            point3f[] points = [(-5, -5, 5), (5, -5, 5), (5, 5, 5), (-5, 5, 5)]
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+        }
+    }
     def Xform "sensor"
     {
     }

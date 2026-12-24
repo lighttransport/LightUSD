@@ -188,9 +188,137 @@ def Mesh "outside" (prepend apiSchemas = ["PhysicsCollisionAPI"])
   Check(Has(r.xml, "type=\"box\" size=\"1 2 3\""), "a body that is a Cube keeps its scaled shape", r.xml);
   Check(r.meshes.size() == 1, "only the mesh with a valid face is written", std::to_string(r.meshes.size()));
 }
+
+std::string ExportText(const char* name, const std::string& body, lightusd::tydra::MjcfExportResult* r) {
+  const std::string path = std::string("test_usd_to_mjcf_") + name + ".usda";
+  { std::ofstream(path, std::ios::binary) << "#usda 1.0\n" << body; }
+  lightusd::Stage stage;
+  std::string warn, err;
+  Check(lightusd::LoadUSDComposed(path, &stage, &warn, &err), "load", name + (": " + err));
+  Check(lightusd::tydra::ExportMjcf(stage, {}, r, &err), "export", name + (": " + err));
+  return r->xml;
+}
+
+const char* kSi = "(\n    upAxis = \"Z\"\n    metersPerUnit = 1\n)\n";
+
+void TestBodyScaleAndUnits() {
+  lightusd::tydra::MjcfExportResult r;
+  std::string xml = ExportText("scale", std::string(kSi) + R"(
+def Xform "a" (prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"])
+{
+    float physics:mass = 1
+    point3f physics:centerOfMass = (1, 0, 0)
+    float3 physics:diagonalInertia = (1, 1, 1)
+    double3 xformOp:scale = (0.1, 0.1, 0.1)
+    uniform token[] xformOpOrder = ["xformOp:scale"]
+    def Cube "c" (prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMassAPI"])
+    {
+        double size = 1
+        double3 xformOp:translate = (2, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
+)", &r);
+  Check(Has(xml, "size=\"0.05 0.05 0.05\" pos=\"0.2 0 0\""), "body scale reaches the shape", xml);
+  Check(Has(xml, "<inertial pos=\"0.1 0 0\""), "body scale reaches the center of mass", xml);
+  Check(!Has(xml, "density="), "no density is invented", xml);
+  xml = ExportText("cm", R"((
+    upAxis = "Z"
+    metersPerUnit = 0.01
+)
+def Cube "c" (prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsCollisionAPI"]) { double size = 10; }
+)", &r);
+  Check(Has(xml, "density=\"0.001\"") && !r.warnings.empty(), "default density in stage units", xml);
+}
+
+void TestJoints() {
+  lightusd::tydra::MjcfExportResult r;
+  const std::string body = " (prepend apiSchemas = [\"PhysicsRigidBodyAPI\", \"PhysicsCollisionAPI\"]) { double radius = 1; }\n";
+  std::string bodies;
+  for (const char* n : {"a", "b", "c", "d", "e"}) bodies += std::string("def Sphere \"") + n + "\"" + body;
+  const std::string xml = ExportText("joints", std::string(kSi) + bodies + R"(
+def PhysicsJoint "planar" (prepend apiSchemas = ["PhysicsLimitAPI:transX", "PhysicsLimitAPI:rotY", "PhysicsLimitAPI:rotZ", "PhysicsLimitAPI:transY"])
+{
+    rel physics:body0 = </a>
+    rel physics:body1 = </b>
+    float limit:transX:physics:low = 1
+    float limit:transX:physics:high = -1
+    float limit:rotY:physics:low = 1
+    float limit:rotY:physics:high = -1
+    float limit:rotZ:physics:low = 1
+    float limit:rotZ:physics:high = -1
+    float limit:transY:physics:low = -2
+    float limit:transY:physics:high = 3
+}
+def PhysicsRevoluteJoint "off"
+{
+    rel physics:body0 = </a>
+    rel physics:body1 = </c>
+    bool physics:jointEnabled = false
+}
+def PhysicsRevoluteJoint "locked"
+{
+    rel physics:body0 = </a>
+    rel physics:body1 = </d>
+    float physics:lowerLimit = 1
+    float physics:upperLimit = -1
+}
+def PhysicsRevoluteJoint "lead"
+{
+    rel physics:body0 = </b>
+    rel physics:body1 = </e>
+}
+)", &r);
+  Check(Has(xml, "name=\"planar_transY\" type=\"slide\" axis=\"0 1 0\" limited=\"true\" range=\"-2 3\"") &&
+            Has(xml, "name=\"planar_transZ\" type=\"slide\"") && Has(xml, "name=\"planar_rotX\" type=\"hinge\"") &&
+            !Has(xml, "planar_transX"), "generic joint", xml);
+  Check(!Has(xml, "name=\"off\"") && Has(xml, "name=\"c_free\""), "disabled joint", xml);
+  Check(!Has(xml, "name=\"locked\"") && !Has(xml, "name=\"d_free\""), "locked axis welds", xml);
+  Check(r.warnings.size() >= 2, "both are reported", std::to_string(r.warnings.size()));
+}
+
+void TestMimicExcludeMocapWinding() {
+  lightusd::tydra::MjcfExportResult r;
+  const std::string xml = ExportText("misc", std::string(kSi) + R"(
+def Cube "floor" (prepend apiSchemas = ["PhysicsCollisionAPI"]) { }
+def Sphere "hand" (prepend apiSchemas = ["PhysicsRigidBodyAPI"]) { bool physics:kinematicEnabled = true; }
+def Sphere "ball" (prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsFilteredPairsAPI"])
+{
+    rel physics:filteredPairs = [</floor>, </floor>]
+}
+def Xform "l1" (prepend apiSchemas = ["PhysicsRigidBodyAPI"])
+{
+    def Mesh "m" (prepend apiSchemas = ["PhysicsCollisionAPI"])
+    {
+        uniform token orientation = "leftHanded"
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+        int[] faceVertexCounts = [3, 3, 3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 3, 1, 0, 2, 3, 1, 3, 2]
+    }
+}
+def Sphere "l2" (prepend apiSchemas = ["PhysicsRigidBodyAPI"]) { }
+def PhysicsRevoluteJoint "j1" { rel physics:body1 = </l1>; }
+def PhysicsRevoluteJoint "j2" (prepend apiSchemas = ["NewtonMimicAPI"])
+{
+    rel physics:body1 = </l2>
+    rel newton:mimicJoint = </j1>
+    float newton:mimicCoef0 = 180
+    float newton:mimicCoef1 = 2
+}
+)", &r);
+  Check(Has(xml, "<joint joint1=\"j2\" joint2=\"j1\" polycoef=\"3.141592654 2 0 0 0\""), "mimic joint", xml);
+  const size_t first = xml.find("<exclude ");
+  Check(Has(xml, "<exclude body1=\"ball\" body2=\"world\"/>") && xml.find("<exclude ", first + 1) == std::string::npos,
+        "one exclude against the world body", xml);
+  Check(Has(xml, "<body name=\"hand\" mocap=\"true\">"), "mocap flag", xml);
+  Check(r.meshes.size() == 1 && Has(r.meshes[0].second, "f 1 3 2"), "left-handed winding", r.meshes.empty() ? "" : r.meshes[0].second);
+}
 }  // namespace
 
 int main() {
+  TestBodyScaleAndUnits();
+  TestJoints();
+  TestMimicExcludeMocapWinding();
   TestFallbacksAndMalformedMeshes();
   const char* path = "test_usd_to_mjcf_stage.usda";
   {

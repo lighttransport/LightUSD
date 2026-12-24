@@ -390,7 +390,7 @@ static void prepare_contacts(TydraPhysWorld *world) {
       TydraPhysVec3 vrel = relative_velocity(ba, bb, cc->r_a, cc->r_b);
       float vrel_n = tp_v3_dot(vrel, c->normal);
       if (vrel_n < -1.0f) {
-        cc->bias -= c->combined_restitution * vrel_n; /* makes bias more negative */
+        cc->bias += c->combined_restitution * vrel_n; /* makes bias more negative */
       }
     }
 
@@ -632,9 +632,10 @@ static void solve_hinge_joint(TydraPhysWorld *world, TydraPhysJoint *j) {
   TydraPhysVec3 perp1, perp2;
   compute_tangent_basis(hinge_axis_a, &perp1, &perp2);
 
-  /* Angular error: hinge_axis_b should align with hinge_axis_a */
-  float ang_err1 = tp_v3_dot(hinge_axis_b, perp1);
-  float ang_err2 = tp_v3_dot(hinge_axis_b, perp2);
+  /* Rotation of A relative to B that keeps the hinge axes apart */
+  TydraPhysVec3 tilt = tp_v3_cross(hinge_axis_b, hinge_axis_a);
+  float ang_err1 = tp_v3_dot(tilt, perp1);
+  float ang_err2 = tp_v3_dot(tilt, perp2);
 
   solve_angular_constraint(ba, bb, perp1, ang_err1, &j->lambda_accum[3]);
   solve_angular_constraint(ba, bb, perp2, ang_err2, &j->lambda_accum[4]);
@@ -664,11 +665,11 @@ static void solve_hinge_joint(TydraPhysWorld *world, TydraPhysJoint *j) {
 
       if (angle < j->lower_limit) {
         float err = angle - j->lower_limit;
-        solve_angular_constraint(ba, bb, hinge_axis_a, err,
+        solve_angular_constraint(ba, bb, hinge_axis_a, -err,
                                  &j->lambda_accum[5]);
       } else if (angle > j->upper_limit) {
         float err = angle - j->upper_limit;
-        solve_angular_constraint(ba, bb, hinge_axis_a, err,
+        solve_angular_constraint(ba, bb, hinge_axis_a, -err,
                                  &j->lambda_accum[5]);
       }
     }
@@ -714,9 +715,9 @@ static void solve_slider_joint(TydraPhysWorld *world, TydraPhysJoint *j) {
   TydraPhysVec3 world_y = tp_q_rotate(ba->xform.rotation, tp_v3(0, 1, 0));
   TydraPhysVec3 world_z = tp_q_rotate(ba->xform.rotation, tp_v3(0, 0, 1));
 
-  solve_angular_constraint(ba, bb, world_x, ang_err.x, &j->lambda_accum[2]);
-  solve_angular_constraint(ba, bb, world_y, ang_err.y, &j->lambda_accum[3]);
-  solve_angular_constraint(ba, bb, world_z, ang_err.z, &j->lambda_accum[4]);
+  solve_angular_constraint(ba, bb, world_x, -ang_err.x, &j->lambda_accum[2]);
+  solve_angular_constraint(ba, bb, world_y, -ang_err.y, &j->lambda_accum[3]);
+  solve_angular_constraint(ba, bb, world_z, -ang_err.z, &j->lambda_accum[4]);
 
   /* Translation limit along slide axis */
   if (j->limit_enabled) {
@@ -724,11 +725,11 @@ static void solve_slider_joint(TydraPhysWorld *world, TydraPhysJoint *j) {
 
     if (slide_dist < j->lower_limit) {
       float err = slide_dist - j->lower_limit;
-      solve_position_constraint(ba, bb, r_a, r_b, slide_axis, err,
+      solve_position_constraint(ba, bb, r_a, r_b, slide_axis, -err,
                                 &j->lambda_accum[5]);
     } else if (slide_dist > j->upper_limit) {
       float err = slide_dist - j->upper_limit;
-      solve_position_constraint(ba, bb, r_a, r_b, slide_axis, err,
+      solve_position_constraint(ba, bb, r_a, r_b, slide_axis, -err,
                                 &j->lambda_accum[5]);
     }
   }
@@ -766,9 +767,9 @@ static void solve_fixed_joint(TydraPhysWorld *world, TydraPhysJoint *j) {
   TydraPhysVec3 world_y = tp_q_rotate(ba->xform.rotation, tp_v3(0, 1, 0));
   TydraPhysVec3 world_z = tp_q_rotate(ba->xform.rotation, tp_v3(0, 0, 1));
 
-  solve_angular_constraint(ba, bb, world_x, ang_err.x, &j->lambda_accum[3]);
-  solve_angular_constraint(ba, bb, world_y, ang_err.y, &j->lambda_accum[4]);
-  solve_angular_constraint(ba, bb, world_z, ang_err.z, &j->lambda_accum[5]);
+  solve_angular_constraint(ba, bb, world_x, -ang_err.x, &j->lambda_accum[3]);
+  solve_angular_constraint(ba, bb, world_y, -ang_err.y, &j->lambda_accum[4]);
+  solve_angular_constraint(ba, bb, world_z, -ang_err.z, &j->lambda_accum[5]);
 }
 
 /* Solve a distance joint (1 constraint) */

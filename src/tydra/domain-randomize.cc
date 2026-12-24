@@ -129,7 +129,9 @@ bool RandomizePhysics(const Stage& stage, const RandomizeSpec& spec, RandomizeRe
   auto add_scalar = [&](const UsdPrim& p, const std::string& attr, const char* group, double lo_clamp = 0, double hi_clamp = 0) {
     const Value* v = Prop(p, attr.c_str());
     double base;
-    if (!Num(v, &base) || base == 0) return;  // a zero (unset or disabled) value has nothing to scale
+    // A schema fallback is not a value of the asset.
+    if (!p.HasAuthoredProperty(attr) || !Num(v, &base) || !std::isfinite(base)) return;
+    if (base == 0) return;  // a zero (unset or disabled) value has nothing to scale
     Entry en;
     en.path = p.GetPath().str();
     en.attr = attr;
@@ -154,7 +156,7 @@ bool RandomizePhysics(const Stage& stage, const RandomizeSpec& spec, RandomizeRe
       add_scalar(p, "physics:density", "mass");
       double d[3];
       const Value* iv = Prop(p, "physics:diagonalInertia");
-      if (Vec(iv, 3, d)) {
+      if (p.HasAuthoredProperty("physics:diagonalInertia") && Vec(iv, 3, d)) {
         Entry en;
         en.path = p.GetPath().str();
         en.attr = "physics:diagonalInertia";

@@ -218,6 +218,12 @@ std::string ChildName(const std::string &name, std::set<std::string> *siblings) 
   return out;
 }
 
+std::string MaterialPrimName(const std::string &source) {
+  const NameMap &names = ActiveProfile().material_names;
+  const auto found = names.find(source);
+  return found != names.end() ? found->second : Sanitize(source, "material");
+}
+
 void AppendWarn(std::string *warn, const std::string &message) {
   if (warn) *warn += message;
 }

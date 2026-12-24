@@ -47,11 +47,12 @@ const char* kBoxMesh = R"(def Mesh "m" (prepend apiSchemas = ["PhysicsCollisionA
 )";
 
 lightusd::tydra::MassPropertiesResult Run(const std::string& prims, lightusd::tydra::MassPropertiesOptions opt = {},
-                                          std::string* usda_out = nullptr) {
+                                          std::string* usda_out = nullptr,
+                                          const char* units = "    metersPerUnit = 1\n") {
   const char* path = "test_mass_properties_stage.usda";
   {
     std::ofstream f(path, std::ios::binary);
-    f << "#usda 1.0\n(\n    defaultPrim = \"W\"\n    upAxis = \"Z\"\n)\ndef Xform \"W\"\n{\n" << prims << "}\n";
+    f << "#usda 1.0\n(\n    defaultPrim = \"W\"\n    upAxis = \"Z\"\n" << units << ")\ndef Xform \"W\"\n{\n" << prims << "}\n";
   }
   lightusd::Stage stage;
   std::string warn, err;
@@ -87,6 +88,22 @@ int main() {
     Check(Near(b.mass, 8.0), "cube mass", Num(b.mass));
     ExpectInertia(b, 8 * 0.04 / 6, 8 * 0.04 / 6, 8 * 0.04 / 6, "cube inertia");
     Check(std::fabs(b.com[0]) < 1e-12 && b.write_mass && b.write_inertia, "cube com and writes");
+  }
+  {  // the default density is in kg/m^3; without metersPerUnit a stage is in centimeters, as in OpenUSD
+    const std::string box = Body("b", "", Shape("Cube", "c", "    double size = 10\n"));
+    for (const char* units : {"    metersPerUnit = 0.01\n", ""}) {
+      const auto r = Run(box, {}, nullptr, units);
+      Check(r.bodies.size() == 1 && Near(r.bodies[0].mass, 1.0), "default density of a stage in cm",
+            r.bodies.empty() ? "" : Num(r.bodies[0].mass));
+      Check(r.warnings.empty() == (*units != 0), "assumed units are reported");
+    }
+  }
+  {  // the scale of the body applies to its shapes; the center of mass is in the body's space
+    const std::string box = "        def Cube \"c\" (prepend apiSchemas = [\"PhysicsCollisionAPI\", \"PhysicsMassAPI\"])\n        {\n"
+        "            double size = 1\n            double3 xformOp:translate = (2, 0, 0)\n            uniform token[] xformOpOrder = [\"xformOp:translate\"]\n        }\n";
+    auto r = Run(Body("b", "        double3 xformOp:scale = (0.1, 0.1, 0.1)\n        uniform token[] xformOpOrder = [\"xformOp:scale\"]\n", box));
+    Check(r.bodies.size() == 1 && Near(r.bodies[0].mass, 1.0), "scaled body mass, MassAPI without a density", r.bodies.empty() ? "" : Num(r.bodies[0].mass));
+    if (r.bodies.size() == 1) Check(Near(r.bodies[0].com[0], 2.0), "scaled body com", Num(r.bodies[0].com[0]));
   }
   {  // a negative face count is skipped, the rest of the mesh still counts
     std::string mesh = kBoxMesh;

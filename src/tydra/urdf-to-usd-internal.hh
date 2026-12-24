@@ -33,12 +33,16 @@ struct Profile {
   bool newton = false;  // Newton 1.8 parity APIs (NewtonJointAPI, ...)
   bool engine = true;   // author Newton/PhysX/LightUSD extension data
   bool mjc = true;      // author MjcPhysics (mjc:*) data
+  NameMap material_names;  // see MaterialPrimName
   // openusd: MjcPhysics is the only extension namespace, so data the newton
   // profile keeps in newton:* is authored under its mjc:* equivalent.
   bool MjcOnly() const { return !engine && mjc; }
 };
 bool ParseProfile(const std::string &name, Profile *out);
 const Profile &ActiveProfile();
+// Prim name of the payload material `source`. Names that only differ in
+// characters USD does not allow get different prims.
+std::string MaterialPrimName(const std::string &source);
 // While alive, AddMeshFromJson moves meshRef buffers out of the caller's map
 // (ConvertURDFPayloadToUSDStageConsuming): each is authored once.
 class MeshBufferConsumption {

@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <map>
 #include <string>
@@ -643,9 +644,51 @@ void TestUrdfDefaults() {
   assert(!layer->prim_at_path("/World/Sites"));
 }
 
+void Require(bool ok, const char *what) {
+  if (ok) return;
+  std::cerr << "FAIL: " << what << "\n";
+  std::exit(1);
+}
+
+// Names that differ only in characters USD does not allow keep their own prim.
+void TestMaterialNameCollision() {
+  Stage stage;
+  std::string warn, err;
+  Require(lightusd::tydra::ConvertURDFJsonToUSDStage(R"JSON({
+    "materials": [{"name": "a-b", "color": [1, 0, 0, 1]}, {"name": "a_b", "color": [0, 1, 0, 1]}],
+    "links": [{"name": "base", "visuals": [
+      {"name": "x", "material": "a-b", "geometry": {"positions": [0,0,0, 1,0,0, 0,1,0]}},
+      {"name": "y", "material": "a_b", "geometry": {"positions": [0,0,0, 1,0,0, 0,1,0]}}]}]
+  })JSON", &stage, &warn, &err), "convert colliding materials");
+  const Layer *layer = stage.GetRootLayer();
+  const auto target = [&](const char *path) {
+    const PrimSpec *prim = layer->prim_at_path(path);
+    Require(prim != nullptr, path);
+    const auto *rel = prim->relationship("material:binding");
+    Require(rel && rel->size() == 1, "one binding");
+    return (*rel)[0].str();
+  };
+  const std::string x = target("/World/Links/base/x"), y = target("/World/Links/base/y");
+  Require(x != y && layer->prim_at_path(x) && layer->prim_at_path(y), "distinct material prims");
+}
+
+// Out-of-range indices are reported, not followed.
+void TestDeformableIndices() {
+  for (const char *elements : {"[0, 1, 99]", "[0, 1, -1]"}) {
+    Stage stage;
+    std::string warn, err;
+    const std::string json = std::string(R"JSON({"profile": "newton", "links": [{"name": "base"}], "deformables": [
+      {"name": "cloth", "dim": 2, "points": [[0,0,0],[1,0,0],[0,1,0]], "elements": )JSON") + elements + "}]}";
+    Require(lightusd::tydra::ConvertURDFJsonToUSDStage(json, &stage, &warn, &err), "convert flex");
+    Require(warn.find("Skipping flex `cloth`") != std::string::npos, "bad flex index is reported");
+  }
+}
+
 }  // namespace
 
 int main() {
+  TestMaterialNameCollision();
+  TestDeformableIndices();
   std::cout << "Testing next URDF/MJCF JSON -> USD converter...\n";
   Stage stage;
   std::string warn, err;

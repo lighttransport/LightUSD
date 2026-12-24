@@ -33,10 +33,15 @@ void Normalize(double* v) {
   if (l > 0) for (int i = 0; i < 3; ++i) v[i] /= l;
 }
 
+// Both are inherited: one invisible ancestor hides a prim, and the nearest
+// authored purpose applies.
 bool Skip(const UsdPrim& p) {
-  const std::string purpose = GetTok(p, "purpose");
-  if (purpose == "guide" || purpose == "proxy") return true;
-  return GetTok(p, "visibility") == "invisible";
+  std::string purpose;
+  for (UsdPrim a = p; a; a = a.GetParent()) {
+    if (GetTok(a, "visibility") == "invisible") return true;
+    if (purpose.empty() && a.HasAuthoredProperty("purpose")) purpose = GetTok(a, "purpose");
+  }
+  return purpose == "guide" || purpose == "proxy";
 }
 
 std::string LabelOf(const UsdPrim& prim) {
@@ -495,7 +500,8 @@ bool RenderCameraImages(const Stage& stage, const std::string& camera_path, cons
   const double off_x = ortho ? h_off / 10 : h_off / focal, off_y = ortho ? v_off / 10 : v_off / focal;
   // An authored clippingRange limits z-depth. USD's fallback (near = 1) is not applied: it would cut close objects.
   double clip[2] = {1e-9, 1e30};
-  if (const Value* cr = Prop(cam, "clippingRange")) {
+  const Value* cr = cam.HasAuthoredProperty("clippingRange") ? Prop(cam, "clippingRange") : nullptr;
+  if (cr) {
     if (!Vec(cr, 2, clip) || !(clip[0] >= 0) || !(clip[1] > clip[0])) { *err = "invalid clippingRange"; return false; }
     clip[0] = std::max(clip[0], 1e-9);
   }
