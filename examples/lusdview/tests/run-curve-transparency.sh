@@ -140,6 +140,33 @@ quads("four", 4, .1)
 quads("row2", 2, .05)
 quads("row8", 8, .05)
 quads("row24", 1, 1 - .95 ** 24)
+# Strands crossing each other, coloured per point, by displayColor and by the material, under a light.
+def bundle(name, seed, n, color):
+    p, r = [], []
+    for _ in range(n):
+        a, b = rng.uniform(-1, 1, (2, 3))
+        k = np.linspace(0, 1, 12)[:, None]
+        p.append(a + (b - a) * k + .1 * np.sin(9 * k + rng.uniform(0, 6, 3)))
+        r.append(np.full(12, rng.uniform(.02, .07)))
+    P, R = np.concatenate(p), np.concatenate(r)
+    return '''def BasisCurves "%s" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+  rel material:binding = </M>
+  uniform token type = "linear"
+  int[] curveVertexCounts = [%s]
+  point3f[] points = [%s]
+  float[] widths = [%s] (interpolation = "vertex")
+  float[] primvars:s = [%s] (interpolation = "vertex")
+%s}
+''' % (name, ", ".join(["12"] * n), ", ".join("(%.5g, %.5g, %.5g)" % tuple(q) for q in P), ", ".join("%.5g" % (2 * v) for v in R), ", ".join(["1"] * n * 12), color(n * 12))
+vertex = lambda n: "  color3f[] primvars:displayColor = [%s] (interpolation = \"vertex\")\n  float[] primvars:displayOpacity = [%s] (interpolation = \"vertex\")\n" % (
+    ", ".join("(%.3f, %.3f, %.3f)" % tuple(c) for c in rng.uniform(0, 1, (n, 3))), ", ".join("%.3f" % v for v in rng.uniform(.3, 1, n)))
+light = '''def DistantLight "L" {
+  float inputs:intensity = 3
+  float3 xformOp:rotateXYZ = (-40, 30, 0)
+  uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+}
+'''
+scene("bundle", bundle("A", 1, 30, vertex) + bundle("B", 2, 30, lambda n: "  color3f[] primvars:displayColor = [(0.1, 0.8, 0.2)]\n") + bundle("C", 3, 20, lambda n: "") + light, .4)
 PY
 
 render first.ppm two.usda --mode shaded || {
@@ -147,12 +174,21 @@ render first.ppm two.usda --mode shaded || {
   fail "no image" first.ppm; }
 for q in two four row2 row8 row24; do render $q.ppm $q.usda --mode shaded || fail "$q" $q.ppm; done
 clip() { case "$1" in cut) echo 0.6,2.3;; cutfine) echo 7.4,30.7;; *) echo 0,1000;; esac; }
-for hw in 0 1; do
+for hw in 0 1; do (
   export LUSDVIEW_CUDA_SWEPT_SPHERES=$hw
   for k in zigzag coil rough taper cut cutfine row; do
-    render $k$hw.ppm $k.usda --curve-clip-by s --curve-clip "$(clip $k)" --mode shaded || fail "$k" $k$hw.ppm
+    render $k$hw.ppm $k.usda --curve-clip-by s --curve-clip "$(clip $k)" --mode shaded || exit 1
   done
+  for k in zigzag coil rough; do render plain-$k$hw.ppm $k.usda --curve-clip-by s --mode shaded || exit 1; done
+  render bundle$hw.ppm bundle.usda --curve-clip-by s --mode shaded ) &
+  jobs[$hw]=$!
 done
+# Still curves are tubes of the curve tracer only with --curve-clip-by or --curve-color-by.
+for hw in 0 1; do wait ${jobs[$hw]} || fail "an image, hardware=$hw"; done
+grep -q "moving-curves: clip values" "$TMP/bundle0.ppm.log" || fail "the curves are not traced as curves" bundle0.ppm
+if grep -q "shadow rays on hardware swept spheres" "$TMP/bundle1.ppm.log"; then
+  grep -q "through transparent curves on hardware" "$TMP/bundle1.ppm.log" || fail "the swept spheres do not trace the layers" bundle1.ppm
+fi
 for k in two zigzag cut; do
   render pt-$k.ppm $k.usda --curve-clip-by s --curve-clip "$(clip $k)" --path-trace --rt-samples 256 --pt-denoise off || fail "path traced $k" pt-$k.ppm
 done
@@ -173,8 +209,14 @@ for hw in "01":
         red, n = image(kind + hw)[..., 0], np.load("%s/%s.npy" % (tmp, kind))
         seen = sum(int((n == c).sum()) for c in want if c)
         wrong = sum(int((abs(red[n == c] - v) > 2).sum()) for c, v in want.items())
+        if kind in ("zigzag", "coil", "rough"):  # and without a clip
+            wrong = max(wrong, sum(int((abs(image("plain-" + kind + hw)[..., 0][n == c] - v) > 2).sum()) for c, v in want.items()))
         print("%s, hardware=%s: %d of %d pixels with another number of surfaces" % (kind, hw, wrong, seen))
         if seen < 500 or wrong > .006 * seen: bad.append(kind)
+a, b = image("bundle0"), image("bundle1")
+d, seen = abs(a - b).max(2), int((abs(a - a[0, 0]).max(2) > 4).sum())
+print("colours and light: %d of %d pixels differ between CUDA and the hardware, by %d at most" % ((d > 4).sum(), seen, d.max()))
+if seen < 4000 or (d > 4).sum() > .01 * seen: bad.append("colours")
 def light(f, where):
     v = image(f)[..., 0][where] / 255
     return np.where(v <= .04045, v / 12.92, ((v + .055) / 1.055) ** 2.4).mean()

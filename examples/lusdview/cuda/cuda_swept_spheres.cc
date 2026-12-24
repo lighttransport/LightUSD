@@ -95,7 +95,8 @@ struct Buffer {
   CUdeviceptr cuda{0};
 };
 
-struct Push { uint32_t w, h; int32_t triOffset, inst; uint32_t shadows, clip; float lo, hi; uint32_t chunk; };
+constexpr uint32_t kBindings = 11;  // of swept_spheres.comp
+struct Push { uint32_t w, h; int32_t triOffset, inst; uint32_t shadows, clip; float lo, hi; uint32_t chunk, byValue; float mapLo, mapScale; };
 
 }  // namespace
 
@@ -115,7 +116,7 @@ struct CudaSweptSpheres::Impl {
   VkDescriptorPool descriptors{VK_NULL_HANDLE};
   VkDescriptorSet set{VK_NULL_HANDLE};
   VkPipelineLayout layout{VK_NULL_HANDLE};
-  VkPipeline pipeline{VK_NULL_HANDLE};
+  VkPipeline pipeline[2]{};  // [1]: with LAYERS, made when needed
   std::string error;
   bool unavailable{false};  // no use in trying again
 
@@ -123,6 +124,8 @@ struct CudaSweptSpheres::Impl {
   Push push{};
   uint32_t lights{0};
   Buffer pts, first, clip, instances, rays, hits, tlasMemory, scratch;
+  Buffer records, colors, values, colormap, layers;
+  bool layered{false}, layerFrame{false}, valuesAreClip{false};
   // Curves that move are one tree; the others one per `chunk` segments, each built
   // and compacted before the next, for less memory at a time.
   struct Tree {
@@ -246,15 +249,15 @@ struct CudaSweptSpheres::Impl {
   }
 
   bool program() {
-    VkDescriptorSetLayoutBinding b[6] = {};
-    for (uint32_t i = 0; i < 6; ++i)
+    VkDescriptorSetLayoutBinding b[kBindings] = {};
+    for (uint32_t i = 0; i < kBindings; ++i)
       b[i] = {i, i ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1,
               VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 6;
+    li.bindingCount = kBindings;
     li.pBindings = b;
     VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1},
-                                     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5}};
+                                     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kBindings - 1}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 1, 2, sizes};
     if (!vk(vkCreateDescriptorSetLayout(device, &li, nullptr, &setLayout), "set layout") ||
         !vk(vkCreateDescriptorPool(device, &pi, nullptr, &descriptors), "descriptor pool"))
@@ -262,21 +265,27 @@ struct CudaSweptSpheres::Impl {
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, descriptors, 1, &setLayout};
     VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Push)};
     VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &setLayout, 1, &range};
+    return vk(vkAllocateDescriptorSets(device, &ai, &set), "descriptor set") &&
+           vk(vkCreatePipelineLayout(device, &pl, nullptr, &layout), "pipeline layout") && makePipeline(false);
+  }
+  bool makePipeline(bool withLayers) {
+    if (pipeline[withLayers]) return true;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     mi.codeSize = sizeof(swept_spheres_comp_spv);
     mi.pCode = swept_spheres_comp_spv;
     VkShaderModule module = VK_NULL_HANDLE;
-    if (!vk(vkAllocateDescriptorSets(device, &ai, &set), "descriptor set") ||
-        !vk(vkCreatePipelineLayout(device, &pl, nullptr, &layout), "pipeline layout") ||
-        !vk(vkCreateShaderModule(device, &mi, nullptr, &module), "shader"))
-      return false;
+    if (!vk(vkCreateShaderModule(device, &mi, nullptr, &module), "shader")) return false;
+    const VkBool32 on = withLayers ? VK_TRUE : VK_FALSE;
+    const VkSpecializationMapEntry entry{0, 0, sizeof(on)};
+    const VkSpecializationInfo special{1, &entry, sizeof(on), &on};
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     ci.stage.module = module;
     ci.stage.pName = "main";
+    ci.stage.pSpecializationInfo = &special;
     ci.layout = layout;
-    const VkResult r = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &pipeline);
+    const VkResult r = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &pipeline[withLayers]);
     vkDestroyShaderModule(device, module, nullptr);
     return vk(r, "pipeline");
   }
@@ -578,11 +587,12 @@ struct CudaSweptSpheres::Impl {
 
   void bind() {
     VkWriteDescriptorSetAccelerationStructureKHR as{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR, nullptr, 1, &tlas};
-    const VkDescriptorBufferInfo b[5] = {{rays.buffer, 0, VK_WHOLE_SIZE}, {hits.buffer, 0, VK_WHOLE_SIZE},
-                                         {pts.buffer, 0, VK_WHOLE_SIZE}, {first.buffer, 0, VK_WHOLE_SIZE},
-                                         {clip.buffer, 0, VK_WHOLE_SIZE}};
-    VkWriteDescriptorSet w[6] = {};
-    for (uint32_t i = 0; i < 6; ++i) {
+    // The last five are only read or written with layers; the clip values stand in.
+    const Buffer* of[kBindings - 1] = {&rays, &hits, &pts, &first, &clip, &records, &colors, &values, &colormap, &layers};
+    VkDescriptorBufferInfo b[kBindings - 1];
+    for (uint32_t i = 0; i + 1 < kBindings; ++i) b[i] = {(of[i]->buffer ? of[i] : &clip)->buffer, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet w[kBindings] = {};
+    for (uint32_t i = 0; i < kBindings; ++i) {
       w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
       w[i].pNext = i ? nullptr : &as;
       w[i].dstSet = set;
@@ -591,22 +601,24 @@ struct CudaSweptSpheres::Impl {
       w[i].descriptorType = i ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
       w[i].pBufferInfo = i ? &b[i - 1] : nullptr;
     }
-    vkUpdateDescriptorSets(device, 6, w, 0, nullptr);
+    vkUpdateDescriptorSets(device, kBindings, w, 0, nullptr);
     bound = true;
   }
 
   void freeScene() {
-    ready = built = bound = false;
+    ready = built = bound = layered = layerFrame = valuesAreClip = false;
     if (!device || !vkDeviceWaitIdle || !vkDestroyAccelerationStructureKHR) return;
     vkDeviceWaitIdle(device);
     freeTrees();
-    for (Buffer* b : {&pts, &first, &clip, &instances, &rays, &hits}) release(b);
+    for (Buffer* b : {&pts, &first, &clip, &instances, &rays, &hits, &records, &colors, &values, &colormap, &layers})
+      release(b);
   }
 
   void close_() {
     freeScene();
     if (device && vkDestroyDevice) {
-      if (pipeline) vkDestroyPipeline(device, pipeline, nullptr);
+      for (VkPipeline p : pipeline)
+        if (p) vkDestroyPipeline(device, p, nullptr);
       if (layout) vkDestroyPipelineLayout(device, layout, nullptr);
       if (descriptors) vkDestroyDescriptorPool(device, descriptors, nullptr);
       if (setLayout) vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
@@ -630,7 +642,7 @@ bool CudaSweptSpheres::create(const MovingCurveLayout& layout, const std::vector
                               int cuDevice, int triOffset, int instance, std::string* err) {
   Impl& m = *impl_;
   m.freeScene();
-  m.push = {0, 0, triOffset, instance, 0, 0, 0.0f, 0.0f, 0};
+  m.push = {0, 0, triOffset, instance, 0, 0, 0.0f, 0.0f, 0, 0, 0.0f, 0.0f};
   if (m.open(cuDevice) && m.scene(layout, clipValues, devicePoints)) return true;
   if (m.unavailable) m.close_(); else m.freeScene();
   if (err) *err = m.error;
@@ -665,7 +677,7 @@ bool CudaSweptSpheres::pose(uint64_t devicePoints, const float* points, std::str
   return m.ready;
 }
 
-bool CudaSweptSpheres::frame(int w, int h, int lights, uint64_t* rays, uint64_t* hits, std::string* err) {
+bool CudaSweptSpheres::frame(int w, int h, int lights, bool layers, uint64_t* rays, uint64_t* hits, std::string* err) {
   Impl& m = *impl_;
   const VkDeviceSize pixels = VkDeviceSize(w) * VkDeviceSize(h);
   const VkDeviceSize rayBytes = pixels * 32 * VkDeviceSize(std::max(lights, 1));
@@ -674,6 +686,11 @@ bool CudaSweptSpheres::frame(int w, int h, int lights, uint64_t* rays, uint64_t*
     m.bound = false;
     m.ready = m.make(&m.rays, rayBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true) &&
               m.make(&m.hits, hitBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
+  }
+  m.layerFrame = layers && m.layered;
+  if (m.ready && m.layerFrame && m.layers.size < pixels * 16) {
+    m.bound = false;
+    m.ready = m.make(&m.layers, pixels * 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
   }
   if (!m.ready) {
     if (err) *err = m.error;
@@ -693,7 +710,7 @@ bool CudaSweptSpheres::trace(bool shadows, std::string* err) {
   m.push.shadows = shadows ? 1u : 0u;
   bool ok = m.ready && m.begin();
   if (ok) {
-    m.vkCmdBindPipeline(m.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m.pipeline);
+    m.vkCmdBindPipeline(m.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m.pipeline[m.layerFrame && !shadows]);
     m.vkCmdBindDescriptorSets(m.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m.layout, 0, 1, &m.set, 0, nullptr);
     m.vkCmdPushConstants(m.cmd, m.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(m.push), &m.push);
     m.vkCmdDispatch(m.cmd, (m.push.w + 7) / 8, (m.push.h + 7) / 8, shadows ? m.lights : 1u);
@@ -704,13 +721,54 @@ bool CudaSweptSpheres::trace(bool shadows, std::string* err) {
   return ok;
 }
 
+bool CudaSweptSpheres::createLayers(const std::vector<LayerRecord>& records, uint64_t colors, size_t colorBytes,
+                                    uint64_t values, size_t valueBytes, std::string* err) {
+  Impl& m = *impl_;
+  const VkBufferUsageFlags use = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+  m.bound = false;
+  m.valuesAreClip = values && values == m.clip.cuda;
+  m.layered = m.ready && !records.empty() && m.makePipeline(true) &&
+              m.make(&m.records, records.size() * sizeof(LayerRecord), use, true) &&
+              m.cu(cuMemcpyHtoD(m.records.cuda, records.data(), records.size() * sizeof(LayerRecord)), "layer records") &&
+              m.make(&m.colormap, kCurveColormapSize * 16, use, true) &&
+              (!colorBytes || (m.make(&m.colors, colorBytes, use, true) &&
+                               m.cu(cuMemcpyDtoD(m.colors.cuda, static_cast<CUdeviceptr>(colors), colorBytes), "layer colours"))) &&
+              (!values || m.valuesAreClip ||
+               (m.make(&m.values, valueBytes, use, true) &&
+                m.cu(cuMemcpyDtoD(m.values.cuda, static_cast<CUdeviceptr>(values), valueBytes), "layer values"))) &&
+              m.cu(cuCtxSynchronize(), "cuCtxSynchronize");
+  m.push.byValue = values ? 1u : 0u;
+  if (m.layered) return true;
+  if (err) *err = m.error;
+  for (Buffer* b : {&m.records, &m.colors, &m.values, &m.colormap}) m.release(b);
+  return false;
+}
+bool CudaSweptSpheres::setLayerRecords(const std::vector<LayerRecord>& records) {
+  Impl& m = *impl_;
+  return m.layered && records.size() * sizeof(LayerRecord) == m.records.size &&
+         m.cu(cuMemcpyHtoD(m.records.cuda, records.data(), records.size() * sizeof(LayerRecord)), "layer records") &&
+         m.cu(cuCtxSynchronize(), "cuCtxSynchronize");
+}
+bool CudaSweptSpheres::setColormap(const float* rgbx, float lo, float scale) {
+  Impl& m = *impl_;
+  m.push.mapLo = lo;
+  m.push.mapScale = scale;
+  return !rgbx || !m.layered || (m.cu(cuMemcpyHtoD(m.colormap.cuda, rgbx, kCurveColormapSize * 16), "colormap") &&
+                                 m.cu(cuCtxSynchronize(), "cuCtxSynchronize"));
+}
+bool CudaSweptSpheres::hasLayers() const { return impl_->layered; }
+uint64_t CudaSweptSpheres::layerColors() const { return impl_->colors.cuda; }
+uint64_t CudaSweptSpheres::layerValues() const { return impl_->valuesAreClip ? impl_->clip.cuda : impl_->values.cuda; }
+uint64_t CudaSweptSpheres::layers() const { return impl_->layerFrame ? impl_->layers.cuda : 0; }
+
 uint64_t CudaSweptSpheres::points() const { return impl_->pts.cuda; }
 uint64_t CudaSweptSpheres::segments() const { return impl_->first.cuda; }
 uint64_t CudaSweptSpheres::clipValues() const { return impl_->clip.cuda; }
 bool CudaSweptSpheres::active() const { return impl_->ready; }
 size_t CudaSweptSpheres::deviceBytes() const {
   const Impl& m = *impl_;
-  VkDeviceSize sum = m.pts.size + m.first.size + m.clip.size + m.rays.size + m.hits.size + m.tlasMemory.size + m.scratch.size;
+  VkDeviceSize sum = m.pts.size + m.first.size + m.clip.size + m.rays.size + m.hits.size + m.tlasMemory.size + m.scratch.size +
+                     m.records.size + m.colors.size + m.values.size + m.colormap.size + m.layers.size;
   for (const Impl::Tree& t : m.trees) sum += t.memory.size;
   return size_t(sum);
 }
@@ -731,8 +789,17 @@ bool CudaSweptSpheres::create(const MovingCurveLayout&, const std::vector<float>
   return false;
 }
 bool CudaSweptSpheres::pose(uint64_t, const float*, std::string*) { return false; }
-bool CudaSweptSpheres::frame(int, int, int, uint64_t*, uint64_t*, std::string*) { return false; }
+bool CudaSweptSpheres::frame(int, int, int, bool, uint64_t*, uint64_t*, std::string*) { return false; }
 bool CudaSweptSpheres::trace(bool, std::string*) { return false; }
+bool CudaSweptSpheres::createLayers(const std::vector<LayerRecord>&, uint64_t, size_t, uint64_t, size_t, std::string*) {
+  return false;
+}
+bool CudaSweptSpheres::setLayerRecords(const std::vector<LayerRecord>&) { return false; }
+bool CudaSweptSpheres::setColormap(const float*, float, float) { return false; }
+bool CudaSweptSpheres::hasLayers() const { return false; }
+uint64_t CudaSweptSpheres::layerColors() const { return 0; }
+uint64_t CudaSweptSpheres::layerValues() const { return 0; }
+uint64_t CudaSweptSpheres::layers() const { return 0; }
 uint64_t CudaSweptSpheres::points() const { return 0; }
 uint64_t CudaSweptSpheres::segments() const { return 0; }
 uint64_t CudaSweptSpheres::clipValues() const { return 0; }

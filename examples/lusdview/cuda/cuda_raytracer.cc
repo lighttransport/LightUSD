@@ -780,7 +780,12 @@ void CudaRayTracer::freeScene() {
     dCurveValues_[k] = 0;
     curveValuesOwned_[k] = false;
   }
-  F(dCurveMap_); F(dCurveRecords_); F(dCurveColors_);
+  F(dCurveMap_); F(dCurveRecords_);
+  if (curveColorsOwned_) F(dCurveColors_);
+  dCurveColors_ = 0;
+  curveColorsOwned_ = false;
+  layerRecords_.clear();
+  layerMaterials_.clear();
   curveMapLoaded_ = -1;
   moving_.destroy();
   swept_.destroy();
@@ -1276,6 +1281,63 @@ void CudaRayTracer::createSweptSpheres(int triOffset, const std::vector<float>& 
          double(swept_.deviceBytes()) / 1048576.0);
 }
 
+// The constants of approxPrimaryLayer, for the shader. False: these layers need the
+// CUDA kernel, as rays are bent or tinted.
+bool CudaRayTracer::setLayerMaterial(CudaSweptSpheres::LayerRecord* r, const float* pbr, const float* base,
+                                     const float* lightRt) const {
+  const bool openPbr = lightRt[51] > 0.5f;
+  for (int c = 0; c < 3; ++c) {
+    r->tint[c] = 0.35f * layerTint_[c] * (openPbr ? lightRt[c] * lightRt[3] : base[c]);
+    r->glow[c] = pbr[2 + c];
+  }
+  r->tint[3] = layerTint_[3] * (openPbr ? lightRt[39] : pbr[5]);
+  r->passes = lightRt[54] > 1.5f ? 1u : 0u;
+  return !(lightRt[11] > 0.0f) && !(lightRt[60] * lightRt[62] > 0.0f) && !(lightRt[54] > 0.5f && lightRt[54] < 1.5f);
+}
+
+void CudaRayTracer::createSweptLayers(const HostScene& hs, size_t colorBytes, size_t valueBytes) {
+  layerRecords_.clear();
+  layerMaterials_.clear();
+  if (!swept_.active() || !sceneTransmits_ || !sceneLean_ || primaryRest_) return;
+  std::copy(hs.instances[size_t(primaryCurves_[1])].tint, hs.instances[size_t(primaryCurves_[1])].tint + 4, layerTint_);
+  bool ok = true;
+  for (size_t k = 0; ok && k < movingLayout_.records.size(); ++k) {
+    const size_t t = size_t(curveFirstTri_) + k;
+    const int m = hs.mat[t];
+    CudaSweptSpheres::LayerRecord r{};
+    r.segment = movingLayout_.records[k].firstSegment;
+    r.colors = movingLayout_.records[k].colorOffset;
+    std::copy(&hs.cols[t * 12], &hs.cols[t * 12] + 4, r.color);
+    ok = m >= 0 && m < hs.numMats && (hs.backMat.empty() || hs.backMat[t] < 0 || hs.backMat[t] == m) &&
+         setLayerMaterial(&r, &hs.matPbr[size_t(m) * 6], &hs.matBase[size_t(m) * 3],
+                          &hs.matLightRt[size_t(m) * kLightRtOpenPBRFloats]);
+    layerRecords_.push_back(r);
+    layerMaterials_.push_back(m);
+  }
+  std::string why = "a material that bends or tints rays";
+  if (!ok || !swept_.createLayers(layerRecords_, static_cast<uint64_t>(dCurveColors_), colorBytes,
+                                  static_cast<uint64_t>(dCurveValues_[0]), dCurveValues_[0] ? valueBytes : 0, &why)) {
+    LOGI("CUDA --moving-curves: CUDA traces the rays through transparent curves: %s", why.c_str());
+    layerRecords_.clear();
+    layerMaterials_.clear();
+    return;
+  }
+  // One copy of the colours and values for both.
+  if (colorBytes) {
+    if (curveColorsOwned_) cuMemFree(static_cast<CUdeviceptr>(dCurveColors_));
+    curveColorsOwned_ = false;
+    dCurveColors_ = static_cast<uintptr_t>(swept_.layerColors());
+    curveBytes_ -= colorBytes;
+  }
+  if (dCurveValues_[0] && curveValuesOwned_[0]) {
+    cuMemFree(static_cast<CUdeviceptr>(dCurveValues_[0]));
+    curveValuesOwned_[0] = false;
+    dCurveValues_[0] = static_cast<uintptr_t>(swept_.layerValues());
+    curveBytes_ -= valueBytes;
+  }
+  LOGI("CUDA --moving-curves: rays through transparent curves on hardware swept spheres");
+}
+
 void CudaRayTracer::poseSweptSpheres() {
   std::string why;
   if (!swept_.pose(moving_.points(), moving_.staging(), &why))
@@ -1294,7 +1356,8 @@ void CudaRayTracer::freePrimaryPrograms() {
 
 // Points luPrimary of all programs at the frame's hit buffer (use), or the
 // preview program's at null, so that trace() traces its own camera rays.
-bool CudaRayTracer::preparePrimary(int w, int h, bool use, int lights, bool skip, std::string* err) {
+bool CudaRayTracer::preparePrimary(int w, int h, bool use, int lights, bool skip, bool layers,
+                                   std::string* err) {
   CUdeviceptr previewVar = 0, primaryVar = 0;
   size_t bytes = 0;
   if (!module_ || cuModuleGetGlobal(&previewVar, &bytes, reinterpret_cast<CUmodule>(module_),
@@ -1304,7 +1367,7 @@ bool CudaRayTracer::preparePrimary(int w, int h, bool use, int lights, bool skip
   if (use) {
     const size_t need = size_t(w) * size_t(h) * 20u;  // LuPrimaryHit
     std::string why;
-    if (swept_.active() && primaryKernels_[2] && !swept_.frame(w, h, lights, &rays, &hits, &why)) {
+    if (swept_.active() && primaryKernels_[2] && !swept_.frame(w, h, lights, layers, &rays, &hits, &why)) {
       LOGW("CUDA --moving-curves: %s; CUDA traces the rays", why.c_str());
       hits = rays = 0;
     }
@@ -1338,9 +1401,10 @@ bool CudaRayTracer::preparePrimary(int w, int h, bool use, int lights, bool skip
   CU_OK(cuMemcpyHtoD(previewVar, &hits, sizeof(hits)), "cuMemcpyHtoD(luPrimary)");
   const uint64_t blocked = rays && lights ? hits + size_t(w) * size_t(h) * 20u : 0;
   const int skipCurves = rays && skip, rest = primaryRest_;
+  const uint64_t behind = rays && layers ? swept_.layers() : 0;
   const struct { const char* name; const void* value; size_t size; } shadow[] = {
       {"luShadowHits", &blocked, sizeof(blocked)}, {"luShadowRest", &rest, sizeof(rest)},
-      {"luSkipCurves", &skipCurves, sizeof(skipCurves)}};
+      {"luSkipCurves", &skipCurves, sizeof(skipCurves)}, {"luLayers", &behind, sizeof(behind)}};
   for (void* m : {module_, primaryModules_[5]})
     for (const auto& g : shadow) {
       if (!m) continue;
@@ -1544,6 +1608,10 @@ bool CudaRayTracer::applyCurveDisplay(float timeCode, std::string* err) {
       dCurveMap_ = static_cast<uintptr_t>(p);
     }
     CU_OK(cuMemcpyHtoD(static_cast<CUdeviceptr>(dCurveMap_), map.data(), map.size() * 4), "cuMemcpyHtoD(colormap)");
+    if (swept_.hasLayers() && !swept_.setColormap(map.data(), 0.0f, 0.0f)) {
+      if (err) *err = "CUDA: colormap of the swept spheres";
+      return false;
+    }
     curveMapLoaded_ = c.colormap;
   }
   return true;
@@ -1613,6 +1681,7 @@ bool CudaRayTracer::writeSubdGlobals(std::string* err) {
   color.map = static_cast<uint64_t>(dCurveMap_);
   color.lo = range[0];
   color.scale = range[1] != range[0] ? 1.0f / (range[1] - range[0]) : 0.0f;
+  swept_.setColormap(nullptr, color.lo, color.scale);
   color.first = curveFirstTri_;
   color.count = static_cast<int>(movingLayout_.segmentCount);
   struct { uint64_t records, colors; int first, count, recordCount; } attributes{};  // LuCurveRecords
@@ -2198,6 +2267,8 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
             &dCurveRecords_) ||
         !up(movingLayout_.colors.data(), movingLayout_.colors.size() * 2, &dCurveColors_))
       return false;
+    curveColorsOwned_ = true;
+    const size_t colorBytes = movingLayout_.colors.size() * 2;
     curveBytes_ = movingLayout_.records.size() * sizeof(MovingCurveLayout::Record) + movingLayout_.colors.size() * 2;
     std::vector<uint16_t>().swap(movingLayout_.colors);
     std::vector<float> clipValues, colorValues;
@@ -2264,6 +2335,7 @@ bool CudaRayTracer::build(const DrawScene& scene, size_t maxTris,
           sceneLean_ = sceneLean_ && hs.matGraph[m + size_t(route)] < 0.0f;
       loadPrimaryPrograms(primaryRest_, swept_.active(),
                           swept_.active() && shadowLights_ > 0 && shadowLights_ <= kMaxSweptShadowLights);
+      createSweptLayers(hs, colorBytes, colorValues.size() * sizeof(float));
     }
   }
   if (moving_.active()) {
@@ -2715,6 +2787,17 @@ bool CudaRayTracer::updateMaterialConstants(
   CU_OK(cuMemcpyHtoD(lightRtDst, lightRt, sizeof(lightRt)),
         "material OpenPBR upload");
   sceneTransmits_ = sceneTransmits_ || MaterialTransmits(lightRt);
+  bool layersOk = true, layersChanged = false;
+  for (size_t k = 0; k < layerRecords_.size(); ++k)
+    if (layerMaterials_[k] == materialId) {
+      layersOk = setLayerMaterial(&layerRecords_[k], pbr, base, lightRt) && layersOk;
+      layersChanged = true;
+    }
+  // From here on CUDA traces them, if the shader cannot.
+  if (layersChanged && (!layersOk || !swept_.setLayerRecords(layerRecords_))) {
+    layerRecords_.clear();
+    layerMaterials_.clear();
+  }
   // The primary programs do not test the curves for cutouts.
   if (MaterialCutsHoles(lightRt) &&
       std::find(primaryMaterials_.begin(), primaryMaterials_.end(), materialId) !=
@@ -3042,13 +3125,17 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
                        StageKernel(cam) == kernel_;
   // On swept spheres, the curves' own tree is only for the rays that stay on
   // CUDA: ambient occlusion (24), traversal cost (27) and soft shadow (28), those
-  // through transparent surfaces, and the shadows of too many lights.
+  // through transparent surfaces unless the shader can shade them (createSweptLayers),
+  // and the shadows of too many lights.
   const bool swept = primary && swept_.active() && primaryKernels_[2];
-  const bool noTree = swept && !sceneTransmits_ && renderMode != 24 && renderMode != 27 && renderMode != 28 &&
-                      (!shadowLights_ || primaryKernels_[3] || primaryKernels_[4]);
+  const bool shadowsFit = !shadowLights_ || primaryKernels_[3] || primaryKernels_[4];
+  const bool sweptLayers = swept && sceneTransmits_ && renderMode == 0 && !layerRecords_.empty() && primaryKernels_[5] &&
+                           shadowsFit;
+  const bool noTree = swept && (!sceneTransmits_ || sweptLayers) && renderMode != 24 && renderMode != 27 && renderMode != 28 &&
+                      shadowsFit;
   const int sweptShadows = noTree ? shadowLights_ : 0;
   if (movingCurves_ && moving_.active() && !noTree && !buildCurveTree(err)) return false;
-  if (movingCurves_ && !preparePrimary(w, h, primary, sweptShadows, noTree, err)) {
+  if (movingCurves_ && !preparePrimary(w, h, primary, sweptShadows, noTree, sweptLayers, err)) {
     if (err && err->empty()) *err = "CUDA: the primary ray program does not fit the preview program";
     return false;
   }
@@ -3462,10 +3549,11 @@ bool CudaRayTracer::trace(const float invViewProj[16], const float viewProj[16],
         std::string why;
         if (swept_.trace(step == 2, &why)) continue;
         LOGW("CUDA --moving-curves: %s; CUDA traces the rays", why.c_str());
-        if (!buildCurveTree(err) || !preparePrimary(w, h, true, 0, false, err)) return false;
+        if (!buildCurveTree(err) || !preparePrimary(w, h, true, 0, false, false, err)) return false;
         step = -1;  // from the start, without the hardware
       }
-      const bool lean = primary && primaryKernels_[5] && renderMode == 0 && !sceneTransmits_ &&
+      const bool lean = primary && primaryKernels_[5] && renderMode == 0 &&
+                        (!sceneTransmits_ || (sweptLayers && swept_.active())) &&
                         (!shadowLights_ || (sweptShadows && swept_.active() && !primaryRest_));
       CU_OK(cuLaunchKernel(reinterpret_cast<CUfunction>(lean ? primaryKernels_[5] : StageKernel(cam)), gx, gy, 1,
                            8, 8, 1, 0, reinterpret_cast<CUstream>(stream_), args, nullptr),

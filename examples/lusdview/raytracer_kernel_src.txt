@@ -1507,6 +1507,9 @@ __device__ LuPrimaryRay* luPrimaryRays;
 // here whether the curves block them (null: it traces them itself).
 __device__ const unsigned* luShadowHits;
 __device__ int luShadowRest;  // there is other geometry to test
+// What the swept spheres found behind each pixel's first surface: its light, and in w
+// how much of the background shows. Null: trace() goes on through it itself.
+__device__ const float4* luLayers;
 __device__ int luSkipCurves;  // the tree is not up to date: no ray may walk it
 __device__ inline float luMovingTmin(const unsigned* W, F3 o, F3 d){
   const float mag=fmaxf(luSubdF(W,12),fmaxf(fabsf(o.x),fmaxf(fabsf(o.y),fabsf(o.z))));
@@ -4548,8 +4551,11 @@ __device__ __noinline__ F3 approxPrimaryLayer(
                                 textures, numTextures);
       emission = mk(fmaxf(g.x, 0.f), fmaxf(g.y, 0.f), fmaxf(g.z, 0.f));
     }
-#if defined(LU_CURVE_SCALARS)
-    base = luCurveColor(ht, bv, base);
+#if defined(LU_MOVING_CURVES)
+    if (luIsCurve(ht)) {  // swept_spheres.comp has the same shading
+      const F4 c = luVertexColor(ht, ha, bu, bv, cols);
+      base = mk(base.x * c.x, base.y * c.y, base.z * c.z);
+    }
 #endif
     if (insts) {
       base = mk(base.x * insts[hitInst].tint[0],
@@ -5813,6 +5819,12 @@ R"CUDA(          float su=0.5f-atan2f(Re.x,Re.z)*0.15915494f;
       if (alphaMode > 0.5f && alphaMode < 1.5f && materialOpacity <= 0.f) {
         outc=bg;
       }
+#if defined(LU_MOVING_CURVES)
+      else if (luLayers && alphaMode > 1.5f && materialOpacity < 1.f) {
+        const float4 l=luLayers[(size_t)py*W+px];
+        outc=add(scale(outc,materialOpacity),add(mk(l.x,l.y,l.z),scale(bg,l.w)));
+      }
+#endif
 #if !defined(LU_LEAN)
       else if (transmission > 0.f && materialOpacity >= 0.999f) {
         F3 refractedOrigin=o, refractedDir=d;

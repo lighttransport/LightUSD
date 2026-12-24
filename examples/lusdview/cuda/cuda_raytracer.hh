@@ -182,6 +182,13 @@ class CudaRayTracer {
   void loadPrimaryPrograms(bool rest, bool rays, bool shadows);
   void createSweptSpheres(int triOffset, const std::vector<float>& clipValues);
   void poseSweptSpheres();
+  // Rays through transparent curves on the swept spheres too. Per carrier the constants
+  // of its layers and its material; layerColors_ holds colour and opacity.
+  void createSweptLayers(const HostScene& hs, size_t colorBytes, size_t valueBytes);
+  bool setLayerMaterial(CudaSweptSpheres::LayerRecord* r, const float* pbr, const float* base, const float* lightRt) const;
+  std::vector<CudaSweptSpheres::LayerRecord> layerRecords_;
+  std::vector<int> layerMaterials_;
+  float layerTint_[4] = {1, 1, 1, 1};  // of the curves' instance
   void freePrimaryPrograms();
   // Compiles `stage` with `defines` as `name`, or takes it from the disk cache.
   void* loadStageProgram(const char* name, const char* stageName, const char* stageDefine,
@@ -189,7 +196,8 @@ class CudaRayTracer {
                          const std::string& sourcePrefix);
   // The frame's hit buffer; lights: whose shadow rays the swept spheres trace;
   // skip: no ray of the frame may walk the curves' tree.
-  bool preparePrimary(int w, int h, bool use, int lights, bool skip, std::string* err);
+  // layers: the rays go on through transparent curves.
+  bool preparePrimary(int w, int h, bool use, int lights, bool skip, bool layers, std::string* err);
   void* pathModule_{nullptr};  // CUmodule (path-tracing stage)
   void* pathKernel_{nullptr};  // CUfunction (trace, path-tracing stage)
   // pt_wf2_* stage programs (kWf2Stages, stages 2-7).
@@ -339,6 +347,7 @@ class CudaRayTracer {
   uintptr_t dCurveValues_[2]{0, 0};
   bool curveValuesOwned_[2]{false, false};  // else another's buffer
   uintptr_t dCurveRecords_{0}, dCurveColors_{0};
+  bool curveColorsOwned_{false};
   uintptr_t dCurveMap_{0};
   size_t curveBytes_{0};  // of the records, colours and values
   int curveMapLoaded_{-1};
