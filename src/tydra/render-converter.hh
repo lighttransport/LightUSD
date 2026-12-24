@@ -346,6 +346,12 @@ class RenderSceneConverter {
   bool ConvertBoundsProxy(const UsdPrim& prim, const Float3& minimum,
                           const Float3& maximum, RenderMesh* out);
 
+  /// Starts a new operation for the individual methods below: clears the
+  /// accumulated memory estimate and warnings, as Convert and ConvertToSink do
+  /// on entry. A converter reused for many small edits must call it per edit,
+  /// or their estimates add up to the memory limit.
+  void BeginOperation();
+
   // Individual conversion methods (for custom pipelines)
   bool ConvertRenderableMesh(const Stage& stage, const UsdPrim& prim,
                              RenderMesh* out);

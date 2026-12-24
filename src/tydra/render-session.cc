@@ -56,7 +56,8 @@ bool PathRelated(const std::string& key, const std::string& changed) {
     return value == root ||
            (value.size() > root.size() &&
             value.compare(0, root.size(), root) == 0 &&
-            value[root.size()] == '/');
+            // '.': clones made for a PointInstancer ("/M.pointInstance[0]").
+            (value[root.size()] == '/' || value[root.size()] == '.'));
   };
   return under(key, changed) || under(changed, key);
 }
@@ -79,6 +80,10 @@ bool KindAffected(RenderResourceKind kind,
     case RenderResourceKind::Mesh:
     case RenderResourceKind::Points:
     case RenderResourceKind::Curves:
+      // Material bindings are authored on the gprim, an ancestor or a
+      // GeomSubset.
+      if (::lightusd::HasStageChange(flags, Flag::Material)) return true;
+      [[fallthrough]];
     case RenderResourceKind::PointInstancer:
       return ::lightusd::HasStageChange(flags, Flag::Topology) ||
              ::lightusd::HasStageChange(flags, Flag::Primvar) ||
@@ -105,6 +110,126 @@ bool KindAffected(RenderResourceKind kind,
              ::lightusd::HasStageChange(flags, Flag::Topology);
   }
   return true;
+}
+
+// Resources name each other by array index, and a full reconversion may
+// renumber the arrays. True when `a` and `b` hold the same indices.
+bool SameReferences(const SceneNode& a, const SceneNode& b) {
+  return a.data_id == b.data_id && a.parent_id == b.parent_id &&
+         a.children == b.children;
+}
+bool SameReferences(const RenderMesh& a, const RenderMesh& b) {
+  if (a.material_id != b.material_id ||
+      a.material_subsets.size() != b.material_subsets.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < a.material_subsets.size(); ++i) {
+    if (a.material_subsets[i].material_id != b.material_subsets[i].material_id)
+      return false;
+  }
+  return (a.skin ? a.skin->skeleton_id : -1) ==
+         (b.skin ? b.skin->skeleton_id : -1);
+}
+bool SameReferences(const RenderPoints& a, const RenderPoints& b) {
+  return a.material_id == b.material_id;
+}
+bool SameReferences(const RenderCurves& a, const RenderCurves& b) {
+  return a.material_id == b.material_id;
+}
+bool SameReferences(const RenderPointInstancer& a,
+                    const RenderPointInstancer& b) {
+  return a.prototype_node_ids == b.prototype_node_ids &&
+         a.prototype_mesh_ids == b.prototype_mesh_ids &&
+         a.draw_start == b.draw_start && a.draw_count == b.draw_count;
+}
+bool SameReferences(const RenderTexture& a, const RenderTexture& b) {
+  return a.image_id == b.image_id && a.udim_texture_id == b.udim_texture_id;
+}
+bool SameReferences(const RenderLight& a, const RenderLight& b) {
+  if (a.type != b.type ||
+      a.light_link_mesh_indices != b.light_link_mesh_indices ||
+      a.shadow_link_mesh_indices != b.shadow_link_mesh_indices) {
+    return false;
+  }
+  return a.type != LightType::Dome ||
+         a.params.dome.texture_id == b.params.dome.texture_id;
+}
+bool SameReferences(const AnimationClip& a, const AnimationClip& b) {
+  if (a.channels.size() != b.channels.size()) return false;
+  for (size_t i = 0; i < a.channels.size(); ++i) {
+    if (a.channels[i].target_node != b.channels[i].target_node ||
+        a.channels[i].target_skeleton != b.channels[i].target_skeleton) {
+      return false;
+    }
+  }
+  return true;
+}
+bool SameReferences(const Skeleton& a, const Skeleton& b) {
+  return a.animation_id == b.animation_id;
+}
+bool SameReferences(const TextureImage&, const TextureImage&) { return true; }
+bool SameReferences(const RenderCamera&, const RenderCamera&) { return true; }
+// Compared through the texture table instead; see ReferenceTracker.
+bool SameReferences(const RenderMaterial&, const RenderMaterial&) {
+  return true;
+}
+
+// Finds the resources whose indices differ from the previously sent scene.
+template <typename T, typename KeyFn>
+class ReferenceTracker {
+ public:
+  // `previous` may be null (nothing was sent yet). `renumbered` marks every
+  // resource as changed.
+  ReferenceTracker(const std::vector<T>* previous, bool renumbered,
+                   KeyFn key_fn)
+      : previous_(previous), renumbered_(renumbered), key_fn_(key_fn) {}
+
+  bool Changed(const std::string& key, size_t index, const T& value) {
+    if (renumbered_ || !previous_) return true;
+    // Most resources keep their position, so the map is rarely built.
+    if (index < previous_->size() &&
+        key_fn_((*previous_)[index], index) == key) {
+      return !SameReferences((*previous_)[index], value);
+    }
+    if (by_key_.empty()) {
+      std::unordered_map<std::string, size_t> occurrences;
+      by_key_.reserve(previous_->size());
+      for (size_t i = 0; i < previous_->size(); ++i) {
+        std::string old_key = key_fn_((*previous_)[i], i);
+        const size_t occurrence = occurrences[old_key]++;
+        if (occurrence != 0) old_key += "#" + std::to_string(occurrence);
+        by_key_.emplace(std::move(old_key), i);
+      }
+    }
+    const auto found = by_key_.find(key);
+    return found == by_key_.end() ||
+           !SameReferences((*previous_)[found->second], value);
+  }
+
+ private:
+  const std::vector<T>* previous_;
+  bool renumbered_;
+  KeyFn key_fn_;
+  std::unordered_map<std::string, size_t> by_key_;
+};
+
+template <typename T, typename KeyFn>
+ReferenceTracker<T, KeyFn> TrackReferences(const std::vector<T>* previous,
+                                           bool renumbered, KeyFn key_fn) {
+  return ReferenceTracker<T, KeyFn>(previous, renumbered, key_fn);
+}
+
+// True when a texture index of `previous` means another texture in `next`.
+// Materials hold too many texture slots to compare one by one, so all of them
+// are sent again then.
+bool TexturesRenumbered(const RenderScene* previous, const RenderScene& next) {
+  if (!previous) return true;
+  if (previous->textures.size() > next.textures.size()) return true;
+  for (size_t i = 0; i < previous->textures.size(); ++i) {
+    if (previous->textures[i].prim_path != next.textures[i].prim_path)
+      return true;
+  }
+  return false;
 }
 
 }  // namespace
@@ -164,10 +289,43 @@ struct RenderSession::Impl {
     return changes.stage_metadata_changed && kind == RenderResourceKind::Node;
   }
 
-  bool HasRenderEffect(const ::lightusd::StageChangeSet& changes) const {
+  // Volumes and particle fields reach the sink through UpdateCatalog only and
+  // have no RenderResourceKind; any edit to their inputs matters.
+  bool TouchesVolumetrics(const ::lightusd::Stage& stage,
+                          const std::string& changed) const {
+    // By type first: a field that failed to resolve is not in the scene.
+    const ::lightusd::UsdPrim prim = stage.GetPrimAtPath(changed);
+    if (prim) {
+      const std::string& type = prim.GetTypeName();
+      if (type == "Volume" || type == "OpenVDBAsset" ||
+          type == "Field3DAsset" || type.compare(0, 13, "ParticleField") == 0) {
+        return true;
+      }
+    }
+    if (!scene) return false;
+    for (const RenderVolume& volume : scene->volumes) {
+      if (PathRelated(volume.prim_path, changed) ||
+          (!volume.material_path.empty() &&
+           PathRelated(volume.material_path, changed))) {
+        return true;
+      }
+      for (const RenderVolumeField& field : volume.fields) {
+        const std::string& field_prim = field.field.request.field_prim;
+        if (!field_prim.empty() && PathRelated(field_prim, changed)) return true;
+      }
+    }
+    for (const RenderParticleField& particles : scene->particle_fields) {
+      if (PathRelated(particles.prim_path, changed)) return true;
+    }
+    return false;
+  }
+
+  bool HasRenderEffect(const ::lightusd::Stage& stage,
+                       const ::lightusd::StageChangeSet& changes) const {
     if (changes.full_resync) return true;
     if (changes.stage_metadata_changed) return true;
     for (const auto& change : changes.prims) {
+      if (TouchesVolumetrics(stage, change.path.str())) return true;
       if (::lightusd::HasStageChange(
               change.flags, ::lightusd::StageChangeFlag::Resync)) {
         return true;
@@ -197,6 +355,10 @@ struct RenderSession::Impl {
     for (const auto& change : changes.prims) {
       const uint32_t flags = static_cast<uint32_t>(change.flags);
       if (flags == 0 || (flags & ~allowed) != 0) return false;
+      // Skinning and morph bindings are resolved against the whole scene.
+      for (const std::string& property : change.properties) {
+        if (property.find("skel:") != std::string::npos) return false;
+      }
       const std::string path = change.path.str();
       bool found = false;
       for (size_t i = 0; i < scene->meshes.size(); ++i) {
@@ -273,12 +435,14 @@ struct RenderSession::Impl {
 
   template <typename T, typename KeyFn, typename EmitFn>
   bool EmitVector(RenderResourceKind kind, const std::vector<T>& values,
+                  const std::vector<T>* previous, bool renumbered,
                   const ::lightusd::StageChangeSet& changes,
                   KeyFn key_fn, EmitFn emit,
                   IdMap* next_keys, size_t* upserts,
                   RenderId* candidate_next_id,
                   bool* candidate_exhausted) {
     std::unordered_map<std::string, size_t> occurrences;
+    auto references = TrackReferences(previous, renumbered, key_fn);
     for (size_t i = 0; i < values.size(); ++i) {
       std::string key = key_fn(values[i], i);
       const size_t occurrence = occurrences[key]++;
@@ -288,7 +452,8 @@ struct RenderSession::Impl {
       const RenderId id = IdFor(kind, key, next_keys, candidate_next_id,
                                 candidate_exhausted);
       if (id == kInvalidRenderId) return false;
-      if (IsAffected(kind, key, changes)) {
+      if (IsAffected(kind, key, changes) ||
+          references.Changed(key, i, values[i])) {
         if (!emit(id, values[i])) return false;
         ++*upserts;
       }
@@ -331,7 +496,8 @@ struct RenderSession::Impl {
     // any render-affecting data (for example an edit batch that resolves to the
     // already-authored value). Preserve the sink's revision protocol without
     // paying for a complete Stage -> RenderScene conversion.
-    if (revision != 0 && (changes.empty() || !HasRenderEffect(changes))) {
+    if (revision != 0 &&
+        (changes.empty() || !HasRenderEffect(*snapshot.stage, changes))) {
       return ApplyNoOp(snapshot, sink, publish, prepared_scene, prepared_ids,
                        prepared_next_id);
     }
@@ -342,6 +508,7 @@ struct RenderSession::Impl {
     if (mesh_patch) {
       committed.reset(new (std::nothrow) RenderScene(*scene));
       if (committed) {
+        converter.BeginOperation();
         for (size_t index : patched_meshes) {
           const std::string path = committed->meshes[index].prim_path;
           const ::lightusd::UsdPrim prim =
@@ -425,8 +592,14 @@ struct RenderSession::Impl {
     RenderId candidate_next_id = next_id;
     bool candidate_exhausted = false;
     bool ok = true;
+    const RenderScene* previous = scene.get();
+    const bool textures_renumbered = TexturesRenumbered(previous, next);
 #define EMIT_VECTOR(KIND, MEMBER, KEY, METHOD)                                  \
-    ok = ok && EmitVector(RenderResourceKind::KIND, next.MEMBER, changes,       \
+    ok = ok && EmitVector(RenderResourceKind::KIND, next.MEMBER,                \
+      previous ? &previous->MEMBER : nullptr,                                   \
+      RenderResourceKind::KIND == RenderResourceKind::Material &&               \
+          textures_renumbered,                                                  \
+      changes,                                                                  \
       [](const auto& value, size_t index) {                                     \
         return KeyOrIndex(value.KEY, index, #KIND ":");                        \
       },                                                                        \
@@ -650,9 +823,15 @@ RenderUpdateResult RenderSession::Commit(PreparedRenderUpdate&& prepared,
 
   size_t upserts = 0;
   bool ok = true;
+  const RenderScene* previous = impl_->scene.get();
+  const bool textures_renumbered =
+      TexturesRenumbered(previous, *candidate.scene);
   auto emit_vector = [&](RenderResourceKind kind, const auto& values,
-                         auto key_fn, auto emit) {
+                         const auto* previous_values, auto key_fn, auto emit) {
     std::unordered_map<std::string, size_t> occurrences;
+    auto references = TrackReferences(
+        previous_values,
+        kind == RenderResourceKind::Material && textures_renumbered, key_fn);
     const auto ids_it = candidate.ids.find(kind);
     if (ids_it == candidate.ids.end() && !values.empty()) return false;
     for (size_t i = 0; i < values.size(); ++i) {
@@ -661,7 +840,8 @@ RenderUpdateResult RenderSession::Commit(PreparedRenderUpdate&& prepared,
       if (occurrence != 0) key += "#" + std::to_string(occurrence);
       const auto found = ids_it->second.find(key);
       if (found == ids_it->second.end()) return false;
-      if (impl_->IsAffected(kind, key, candidate.changes)) {
+      if (impl_->IsAffected(kind, key, candidate.changes) ||
+          references.Changed(key, i, values[i])) {
         if (!emit(found->second, values[i])) return false;
         ++upserts;
       }
@@ -670,6 +850,7 @@ RenderUpdateResult RenderSession::Commit(PreparedRenderUpdate&& prepared,
   };
 #define EMIT_PREPARED(KIND, MEMBER, KEY, METHOD)                              \
   ok = ok && emit_vector(RenderResourceKind::KIND, candidate.scene->MEMBER,   \
+    previous ? &previous->MEMBER : nullptr,                                    \
     [](const auto& value, size_t index) {                                     \
       return KeyOrIndex(value.KEY, index, #KIND ":");                       \
     },                                                                         \
