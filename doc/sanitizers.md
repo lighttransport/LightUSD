@@ -35,6 +35,13 @@ cmake -S . -B build_clang21_m32_asan -G Ninja \
 cmake --build build_clang21_m32_asan --target lusdcat unit-test-lightusd
 ```
 
+`SANITIZE_ADDRESS` and `SANITIZE_UNDEFINED` instrument the core library and the
+tools that opt in. Add `-DSANITIZE_WHOLE_PROGRAM=ON` to include every target,
+such as Tydra and the vendored C code (LightRT, image codecs). `SANITIZE_THREAD`
+always does this: with part of a program uninstrumented, ThreadSanitizer misses
+races and reports false ones. On Linux it also links a pthread-based version of
+C11 `threads.h`, which LightRT uses and ThreadSanitizer does not intercept.
+
 ### Known i386 `lusdcat` Limit
 
 `lusdcat` is too large for the i386 ASan runtime/allocator address-space layout.
@@ -119,9 +126,7 @@ with the actual i386 ASan validation workload.
 
 ```bash
 cmake -B build_tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-      -DCMAKE_CXX_FLAGS=-fsanitize=thread \
-      -DCMAKE_C_FLAGS=-fsanitize=thread \
-      -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread \
+      -DSANITIZE_THREAD=ON \
       -DLIGHTUSD_ENABLE_THREAD=ON \
       -DLIGHTUSD_BUILD_EXAMPLES=ON -DLIGHTUSD_WITH_TYDRA=ON
 cmake --build build_tsan -j

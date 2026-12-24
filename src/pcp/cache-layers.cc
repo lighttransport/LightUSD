@@ -3,6 +3,7 @@
 #include "cache-internal.hh"
 #include "layer/asset-anchor.hh"
 #include "prim/relocate-path.hh"
+#include "writer/value-printer.hh"
 namespace lightusd {
 namespace pcp {
 
@@ -38,21 +39,20 @@ void Cache::Impl::AppendExpressionVarsFingerprint(ValueView vars,
       *out += '\x1f';
       *out += entry.first;
       *out += '=';
-      const ValueView v = entry.second;
-      if (auto s = v.as_string()) *out += *s;
-      else if (auto s = v.as_token()) *out += *s;
-      else if (auto s = v.as_asset_path()) *out += *s;
-      else if (const bool *b = v.as_bool()) *out += *b ? '1' : '0';
-      else if (const int32_t *i = v.as_int()) *out += IntToStr(*i);
-      else if (const int64_t *i = v.as_int64()) *out += IntToStr(*i);
-      else if (const uint32_t *u = v.as_uint()) *out += UIntToStr(*u);
-      else if (v.is_dictionary()) {
+      const Value v = entry.second;
+      if (v.is_dictionary()) {
         *out += '{';
-        AppendExpressionVarsFingerprint(v, out, depth + 1);
+        AppendExpressionVarsFingerprint(v.view(), out, depth + 1);
         *out += '}';
       } else {
-        *out += '?';
+        // Type and length keep "1", 1 and true, and values holding a
+        // separator, apart.
+        const std::string text = PrintValue(v);
         *out += UIntToStr(static_cast<uint32_t>(v.type_id()));
+        *out += ':';
+        *out += UIntToStr(text.size());
+        *out += ':';
+        *out += text;
       }
     }
   }

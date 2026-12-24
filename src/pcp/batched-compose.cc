@@ -38,7 +38,8 @@ struct BatchedComposeAccess {
                                            std::shared_ptr<Layer> root_layer,
                                            const std::string &root_identifier,
                                            const CompositionOptions &options,
-                                           LayerRegistry *registry) {
+                                           LayerRegistry *registry,
+                                           std::string *messages) {
     Cache cache;
     Cache::Impl *im = cache.impl_.get();
     im->reg_ = registry;
@@ -59,6 +60,8 @@ struct BatchedComposeAccess {
                                                "build root layer stack")
                                  : err);
     }
+    // A stack that opened without one of its sublayers.
+    *messages += warn + err;
     return cache;
   }
 };
@@ -296,8 +299,10 @@ void BatchedComposeAccess::ReleaseKeptSources(BatchedComposer &composer) {
 }
 
 bool BatchedComposer::Impl::Discover(std::string *warn, std::string *err) {
+  std::string open_messages;
   auto opened = BatchedComposeAccess::Open(*resolver, root, root_identifier,
-                                           options, &registry);
+                                           options, &registry, &open_messages);
+  Report(open_messages, warn);
   if (!opened) {
     if (err) *err += opened.error() + "\n";
     return false;
@@ -405,8 +410,15 @@ bool BatchedComposer::Impl::ComposeBatch(
   CompositionOptions build_options = options;
   // The batch's Cache dies right after its BuildStage.
   build_options.release_build_sources = true;
+#if defined(LIGHTUSD_DEFERRED_FILL)
+  // A deferred filler would outlive that Cache.
+  build_options.defer_opinion_fill = false;
+#endif
+  std::string open_messages;
   auto opened = BatchedComposeAccess::Open(*resolver, root, root_identifier,
-                                           build_options, &registry);
+                                           build_options, &registry,
+                                           &open_messages);
+  Report(open_messages, warn);
   if (!opened) {
     if (err) *err += opened.error() + "\n";
     return false;
@@ -865,7 +877,15 @@ bool BatchedComposer::Open(const std::string &filename, AssetResolver &resolver,
   d.resolver = &resolver;
   d.options = options;
   d.batch_options = batch_options;
-  d.root_identifier = filename;
+  ResolverScopedCache scope(&resolver);
+  const auto resolved =
+      resolver.Resolve(filename, "", !options.strict_aousd_conformance);
+  if (!resolved.exists || resolved.resolved_path.empty()) {
+    if (err) *err += "asset resolver could not resolve root: " + filename + "\n";
+    return false;
+  }
+  d.root_identifier = resolved.resolved_path;
+  d.registry.SetLayerLoader(options.layer_loader);
   if (!batch_options.source_snapshot_directory.empty() &&
       !d.registry.EnableSourceSnapshots(batch_options.source_snapshot_directory,
                                        batch_options.source_snapshot_bytes, err))
@@ -882,7 +902,17 @@ bool BatchedComposer::Open(const std::string &filename, AssetResolver &resolver,
   lopts.parse_num_threads = options.usda_parse_options.num_threads;
   if (options.strict_aousd_conformance)
     lopts.usda_parse_options.strict_aousd_conformance = true;
-  d.root = LoadLayerFromFile(filename, warn, err, lopts);
+  {
+    // Not the shared registry: its layers are released between batches.
+    LayerRegistry root_registry;
+    root_registry.SetLayerLoader(options.layer_loader);
+    d.root = root_registry.GetOrLoad(resolver, filename, "", warn, err, lopts);
+  }
+  // An asset reader that only serves the referenced layers.
+  if (!d.root && !options.layer_loader &&
+      resolver.NeedsResolverRead(d.root_identifier) &&
+      resolver.NativeFilesystemEnabled())
+    d.root = LoadLayerFromFile(filename, warn, err, lopts);
   if (!d.root) return false;
   // ExtractedPrototypes numbers its prototypes over the whole stage, so it
   // composes in one piece (as does a layer with nothing to compose).
@@ -1087,7 +1117,7 @@ bool FlattenToUSDCFileBatched(const std::string &filename,
                                  batch.full_children);
       },
       warn, err);
-  res = writer.FinishBatched();
+  res = writer.FinishBatched(/*complete=*/ran);
   return ran && res.success;
 }
 

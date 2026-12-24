@@ -644,16 +644,21 @@ vec3 kindColor(int k) {
 }
 
 vec4 sampleUdim(sampler2DArray tex, int slot, vec2 uv, vec4 missing) {
-    ivec2 tile = ivec2(floor(uv));
+    // UDIM tile rows count up in USD's v. lusdview's texcoords are flipped
+    // (v = 1 - v_usd, images top row first): row floor(1 - v), in-tile
+    // v + row. LUT entries offset by 1000 mark USD's v (row floor(v)).
+    bool usdRows = texelFetch(uUdimLutAtlas, ivec2(0, slot), 0).r >= 999;
+    ivec2 tile = ivec2(floor(uv.x), floor(usdRows ? uv.y : 1.0 - uv.y));
     int idx = tile.x + tile.y * 10;
-    if (idx < 0 || idx >= 100) {
+    if (tile.x < 0 || tile.x > 9 || idx < 0 || idx >= 100) {
         return missing;
     }
-    int layer = texelFetch(uUdimLutAtlas, ivec2(idx, slot), 0).r;
+    int layer = texelFetch(uUdimLutAtlas, ivec2(idx, slot), 0).r - (usdRows ? 1000 : 0);
     if (layer < 0) {
         return missing;
     }
-    return texture(tex, vec3(fract(uv), float(layer)));
+    float tv = usdRows ? uv.y - float(tile.y) : uv.y + float(tile.y);
+    return texture(tex, vec3(uv.x - float(tile.x), tv, float(layer)));
 }
 
 vec4 sampleRoutedUdim(int route, int slot, vec2 uv, vec4 missing) {
@@ -788,6 +793,12 @@ void evalMaterialXGraph(vec2 uv) {
                 values[i] = vec4(q * cos(angle) + cross(axis, q) * sin(angle) +
                                   axis * dot(axis, q) * (1.0 - cos(angle)), c.w);
             }
+            else if (op == 69) {
+                // rotate2d, counterclockwise (matches the path tracers).
+                float r = radians(b.x);
+                values[i] = vec4(a.x * cos(r) - a.y * sin(r),
+                                 a.x * sin(r) + a.y * cos(r), a.zw);
+            }
             else if (op == 39) {
                 vec2 t = a.xy * uGraphNode4[i].yz +
                          vec2(uGraphNode4[i].w, uGraphNode5[i].x);
@@ -797,6 +808,7 @@ void evalMaterialXGraph(vec2 uv) {
             }
             else if (op == 44) values[i] = vec4(a.x, b.x, c.x, 1.0);
             else if (op == 45) values[i] = vec4(a[clamp(int(round(b.x)), 0, 3)]);
+            else if (op == 46) values[i] = a;  // convert
             else if (op == 53) {
                 for (int lane = 0; lane < 4; ++lane) {
                     int source = clamp(int(round(b[lane])), 0, 5);
@@ -1834,6 +1846,7 @@ uniform bool uHasShadowMap;
 uniform int uShadowLightSlot;
 uniform mat4 uShadowViewProj;
 uniform sampler2D uShadowMap;
+)glsl" R"glsl(
 uniform bool uHasPointShadowMap;
 uniform vec3 uPointShadowLightPos;
 uniform mat4 uPointShadowViewProj[6];
@@ -2094,6 +2107,7 @@ void main() {
         vec4 lc = uLightColorDiffuse[li];
         vec4 ss = uLightSpecularShape[li];
         int lightType = int(pt.w + 0.5);
+)glsl" R"glsl(
         int sampleCount = (lightType == 2 || lightType == 3 ||
                            lightType == 4 || lightType == 7 ||
                            lightType == 8) ? 8 : 1;

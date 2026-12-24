@@ -16,6 +16,10 @@ bool AsciiParser::Impl::ParseTimeSamples(const std::string& prop_name,
     return false;
   }
 
+  if (type_id == TypeId::Invalid && !Check(TokenType::CloseBrace))
+    AddWarning("Time samples of `" + prop_name +
+               "` dropped: unsupported attribute type");
+
   while (!Check(TokenType::CloseBrace) && !AtEnd()) {
     // Numeric keys use the same conversion as ParseDouble, without building
     // a temporary Value for every sample. Special spellings take that path.

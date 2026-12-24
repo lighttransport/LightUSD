@@ -8,6 +8,7 @@
 #include "prim/path.hh"
 #include <cstring>
 #include <cmath>
+#include <limits>
 #include <string_view>
 #include <unordered_map>
 
@@ -534,7 +535,30 @@ std::vector<GeomSubset> GetGeomSubsets(const UsdPrim& mesh_prim) {
 // Primvar access
 //
 
+namespace {
+
+// GetAttribute() at `time`. A sampled value is owned by `*hold`; anything else
+// stays a view into the stage, so static primvars cost no copy.
+const Value* PrimvarValueAt(const UsdPrim& prim, const std::string& name,
+                            double time, std::shared_ptr<const Value>* hold) {
+  if (!std::isnan(time) && prim.HasTimeSamples(name)) {
+    Value sampled = prim.GetInterpolatedValue(name, time);
+    if (sampled.is_block()) return nullptr;
+    if (!sampled.is_empty()) {
+      *hold = std::make_shared<const Value>(std::move(sampled));
+      return hold->get();
+    }
+  }
+  return GetAttribute(prim, name);
+}
+
+}  // namespace
+
 std::vector<Primvar> GetPrimvars(const UsdPrim& prim) {
+  return GetPrimvars(prim, std::numeric_limits<double>::quiet_NaN());
+}
+
+std::vector<Primvar> GetPrimvars(const UsdPrim& prim, double time) {
   std::vector<Primvar> result;
   if (!prim.IsValid()) return result;
 
@@ -544,7 +568,7 @@ std::vector<Primvar> GetPrimvars(const UsdPrim& prim) {
     if (name.find("primvars:") == 0 && name.find(":indices") == std::string::npos) {
       Primvar pv;
       pv.name = name.substr(9);  // Remove "primvars:" prefix
-      pv.value = GetAttribute(prim, name);
+      pv.value = PrimvarValueAt(prim, name, time, &pv.sampled_value);
       if (pv.value) {
         pv.type_id = pv.value->type_id();
 
@@ -568,7 +592,8 @@ std::vector<Primvar> GetPrimvars(const UsdPrim& prim) {
 
         // Get indices if present (view, not a copy -- see Primvar::indices_view)
         std::string indices_attr = name + ":indices";
-        if (const Value* iv = GetAttribute(prim, indices_attr)) {
+        if (const Value* iv = PrimvarValueAt(prim, indices_attr, time,
+                                             &pv.sampled_indices)) {
           pv.indices_view = iv->as_int_array();
         }
 

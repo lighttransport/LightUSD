@@ -54,6 +54,8 @@ void BakeSkinInflate(Json *geometry, const std::vector<Matrix4> &skinning, doubl
   const size_t nvert = points.size() / 3;
   const size_t k = nvert ? joints.size() / nvert : 0;
   if (!k || joints.size() != nvert * k || weights.size() != joints.size()) return;
+  for (const int32_t f : faces)
+    if (f < 0 || size_t(f) >= nvert) return;
   std::vector<double> posed(points.size(), 0.0), blend(9 * nvert, 0.0);
   for (size_t v = 0; v < nvert; ++v)
     for (size_t j = 0; j < k; ++j) {
@@ -120,10 +122,17 @@ void AddDeformablesFromJson(tn::Layer *layer, const Json &items,
     std::vector<float> points;
     if (const Json *pts = JsonArray(d, "points"))
       for (const Json &p : *pts)
-        for (size_t k = 0; k < 3 && p.is_array() && k < p.size(); ++k)
-          points.push_back(static_cast<float>(p[k].get<double>()));
+        for (size_t k = 0; k < 3; ++k)
+          points.push_back(p.is_array() && k < p.size() && p[k].is_number()
+                               ? static_cast<float>(p[k].get<double>()) : 0.0f);
     const size_t npnt = points.size() / 3;
     std::vector<int32_t> elements = JsonInts(d, "elements");
+    if (std::any_of(elements.begin(), elements.end(), [npnt](int32_t e) {
+          return e < 0 || size_t(e) >= npnt;
+        })) {
+      AppendWarn(warn, "Skipping flex `" + name + "`: an element index is out of range.\n");
+      continue;
+    }
     const double radius = Number(d, "radius", 0.005);
     const double mass = Number(d, "mass", 1.0);
     const double young = Number(d, "young", 0.0);

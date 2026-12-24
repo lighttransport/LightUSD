@@ -1052,6 +1052,26 @@ bool ReadMeshFloatAttribute(const ::lightusd::UsdPrim& prim,
   return true;
 }
 
+bool ExpandPrimvarIndices(const ValueArrayRead<int32_t>& indices,
+                          size_t components, ValueArrayRead<float>* values,
+                          std::vector<float>* owned) {
+  if (!components || !values || !owned) return false;
+  if (indices.empty()) return true;
+  const size_t tuples = values->size() / components;
+  for (int32_t index : indices) {
+    if (index < 0 || size_t(index) >= tuples) return false;
+  }
+  owned->clear();
+  owned->reserve(indices.size() * components);
+  for (int32_t index : indices) {
+    const float* tuple = values->view.data + size_t(index) * components;
+    owned->insert(owned->end(), tuple, tuple + components);
+  }
+  values->view.data = owned->data();
+  values->view.size = owned->size();
+  return true;
+}
+
 bool ReadIntArray(const ::lightusd::UsdPrim& prim, const char* name,
                   const ::lightusd::EvalOptions& options,
                   ValueArrayRead<int32_t>* out) {

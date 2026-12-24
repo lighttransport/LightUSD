@@ -44,6 +44,7 @@ set(LIGHTUSD_PIPELINE_SOURCES
     layer/prim-spec.cc
     layer/prim-spec-storage.cc
     layer/layer.cc
+    layer/layer-stitch.cc
     stage/stage.cc
     crate/crate-format.cc
     crate/crate-data-source.cc

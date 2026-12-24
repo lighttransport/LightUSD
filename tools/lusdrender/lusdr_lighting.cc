@@ -55,8 +55,109 @@ void LatlongUV(const Vec3 &dir, float *u, float *v) {
   if (v) *v = theta / kPi;
 }
 
+Vec3 EnvImage::Pixel(size_t i) const {
+  if (!pixels.empty()) return pixels[i];
+  const size_t x = i % size_t(width), y = i / size_t(width);
+  const HalfTile &tile = packed_tiles[(y / 8) * ((size_t(width) + 7) / 8) + x / 8];
+  const size_t at = (y % 8) * 8 + x % 8;
+  const uint64_t *words = packed_bits.data() + tile.first;
+  uint16_t h[3];
+  for (int c = 0; c < 3; ++c) {
+    const size_t bits = tile.bits[c], bit = at * bits;
+    uint64_t v = 0;
+    if (bits) {
+      v = words[bit / 64] >> (bit % 64);
+      if (bit % 64 + bits > 64) v |= words[bit / 64 + 1] << (64 - bit % 64);
+      v &= (uint64_t(1) << bits) - 1;
+      words += bits;  // 64 pixels: one word per bit
+    }
+    h[c] = uint16_t(tile.low[c] + v);
+  }
+  return Vec3{lu_half_to_float(h[0]) * half_scale.x, lu_half_to_float(h[1]) * half_scale.y,
+              lu_half_to_float(h[2]) * half_scale.z};
+}
+
+// Tile rows are packed on several threads, then joined in order.
+void EnvImage::PackHalf(const uint8_t *data, size_t channels) {
+  const size_t w = size_t(width), h = size_t(height), rows = (h + 7) / 8;
+  struct Row {
+    std::vector<HalfTile> tiles;
+    std::vector<uint64_t> bits;
+  };
+  std::vector<Row> packed(rows);
+  auto pack_row = [&](size_t row) {
+    Row &out = packed[row];
+    out.tiles.reserve((w + 7) / 8);
+    const size_t y0 = row * 8, y1 = std::min(h, y0 + 8);
+    for (size_t x0 = 0; x0 < w; x0 += 8) {
+      const size_t x1 = std::min(w, x0 + 8);
+      HalfTile tile;
+      tile.first = uint32_t(out.bits.size());
+      for (size_t c = 0; c < 3; ++c) {
+        uint16_t v[64];
+        uint16_t lo = 0xffff, hi = 0;
+        for (size_t y = y0; y < y1; ++y)
+          for (size_t x = x0; x < x1; ++x) {
+            uint16_t &code = v[(y - y0) * 8 + (x - x0)];
+            std::memcpy(&code, data + ((y * w + x) * channels + (channels >= 3 ? c : 0)) * 2, 2);
+            lo = std::min(lo, code);
+            hi = std::max(hi, code);
+          }
+        size_t bits = 0;
+        while ((unsigned(hi - lo) >> bits) != 0) ++bits;
+        tile.low[c] = lo;
+        tile.bits[c] = uint8_t(bits);
+        const size_t base = out.bits.size();
+        out.bits.resize(base + bits);
+        for (size_t y = y0; bits && y < y1; ++y)
+          for (size_t x = x0; x < x1; ++x) {
+            const size_t at = (y - y0) * 8 + (x - x0), bit = at * bits;
+            const uint64_t d = uint64_t(v[at] - lo);
+            out.bits[base + bit / 64] |= d << (bit % 64);
+            if (bit % 64 + bits > 64) out.bits[base + bit / 64 + 1] |= d >> (64 - bit % 64);
+          }
+      }
+      out.tiles.push_back(tile);
+    }
+  };
+  std::atomic<size_t> next{0};
+  auto worker = [&]() {
+    for (size_t row; (row = next.fetch_add(1)) < rows;) pack_row(row);
+  };
+  std::vector<std::thread> pool;
+  const size_t threads = w * h < (size_t(1) << 20) ? 1 : std::min<size_t>(8, std::max(1u, std::thread::hardware_concurrency()));
+  for (size_t t = 1; t < threads; ++t) pool.emplace_back(worker);
+  worker();
+  for (std::thread &t : pool) t.join();
+
+  size_t words = 0;
+  for (const Row &row : packed) words += row.bits.size();
+  packed_tiles.clear();
+  packed_bits.clear();
+  packed_tiles.reserve(rows * ((w + 7) / 8));
+  packed_bits.reserve(words);
+  for (Row &row : packed) {
+    const uint32_t base = uint32_t(packed_bits.size());
+    for (HalfTile &tile : row.tiles) {
+      tile.first += base;
+      packed_tiles.push_back(tile);
+    }
+    packed_bits.insert(packed_bits.end(), row.bits.begin(), row.bits.end());
+    row = Row();
+  }
+}
+
+void EnvImage::DropFloatPixels() {
+  if (half.empty() || half.size() != pixels.size() * 3 ||
+      pixels.size() != size_t(width) * size_t(height))
+    return;
+  std::vector<Vec3>().swap(pixels);
+  PackHalf(reinterpret_cast<const uint8_t *>(half.data()), 3);
+  std::vector<uint16_t>().swap(half);
+}
+
 Vec3 SampleEnvNearest(const EnvImage &img, float u, float v) {
-  if (img.width <= 0 || img.height <= 0 || img.pixels.empty()) {
+  if (img.width <= 0 || img.height <= 0 || img.PixelCount() == 0) {
     return Vec3{0.0f, 0.0f, 0.0f};
   }
   if (!std::isfinite(u) || !std::isfinite(v)) return Vec3{0, 0, 0};
@@ -65,12 +166,12 @@ Vec3 SampleEnvNearest(const EnvImage &img, float u, float v) {
   int x = int(std::floor(u * float(img.width))) % img.width;
   int y = std::min(img.height - 1, int(std::floor(v * float(img.height))));
   const size_t index = size_t(y) * size_t(img.width) + size_t(x);
-  return index < img.pixels.size() ? img.pixels[index] : Vec3{0, 0, 0};
+  return index < img.PixelCount() ? img.Pixel(index) : Vec3{0, 0, 0};
 }
 
 // GL_LINEAR on a lat-long: wraps in u, clamps in v.
 static Vec3 SampleEnvBilinear(const EnvImage &img, float u, float v) {
-  if (img.width <= 0 || img.height <= 0 || img.pixels.empty()) {
+  if (img.width <= 0 || img.height <= 0 || img.PixelCount() == 0) {
     return Vec3{0.0f, 0.0f, 0.0f};
   }
   if (!std::isfinite(u) || !std::isfinite(v)) return Vec3{0, 0, 0};
@@ -81,7 +182,7 @@ static Vec3 SampleEnvBilinear(const EnvImage &img, float u, float v) {
   auto at = [&](int x, int y) {
     x = ((x % img.width) + img.width) % img.width;
     y = std::min(img.height - 1, std::max(0, y));
-    return img.pixels[size_t(y) * size_t(img.width) + size_t(x)];
+    return img.Pixel(size_t(y) * size_t(img.width) + size_t(x));
   };
   return Lerp(Lerp(at(x0, y0), at(x0 + 1, y0), tx),
               Lerp(at(x0, y0 + 1), at(x0 + 1, y0 + 1), tx), ty);
@@ -634,7 +735,7 @@ static bool BuildIblStorm(EnvImage &&env, IblCache *ibl) {
 }
 
 bool BuildIblFromEnv(EnvImage &&env, IblCache *ibl) {
-  if (!ibl || env.width <= 0 || env.height <= 0 || env.pixels.empty()) {
+  if (!ibl || env.width <= 0 || env.height <= 0 || env.PixelCount() == 0) {
     return false;
   }
   if (g_ibl_storm) return BuildIblStorm(std::move(env), ibl);
@@ -663,7 +764,7 @@ bool BuildIblFromEnv(EnvImage &&env, IblCache *ibl) {
 
 // Decode a latlong map to scene-linear RGB, scaled by the dome's emission.
 bool LoadEnvImageFromFile(const std::string &path, const Vec3 &scale,
-                          EnvImage *out) {
+                          EnvImage *out, bool lookup_only) {
   auto res = lightusd::image::LoadImageFromFile(path);
   if (!res) {
     std::cerr << "WARN: failed to load environment map: " << path << "\n";
@@ -705,7 +806,20 @@ bool LoadEnvImageFromFile(const std::string &path, const Vec3 &scale,
   EnvImage e;
   e.width = img.width;
   e.height = img.height;
+  if (lookup_only && floating && stride == 2 && !g_ibl_envmap_backend && !g_ibl_storm) {
+    e.half_scale = scale;
+    e.PackHalf(img.data.data(), ch);
+    *out = std::move(e);
+    return true;
+  }
   e.pixels.resize(n);
+  if (floating && stride == 2) {
+    e.half.resize(n * 3);
+    e.half_scale = scale;
+    for (size_t i = 0; i < n; ++i)
+      for (size_t c = 0; c < 3; ++c)
+        std::memcpy(&e.half[i * 3 + c], img.data.data() + (i * ch + (ch >= 3 ? c : 0)) * 2, 2);
+  }
   for (size_t i = 0; i < n; ++i) {
     const size_t index = i * ch;
     const float r = read_channel(index);
@@ -800,7 +914,7 @@ bool LoadBackPlateImage(const std::string &color_path,
 // mips are small (64x32 and below), so a nearest lookup showed every texel row
 // as a ring in glossy reflections; Storm filters its prefiltered maps linearly.
 Vec3 SampleEnvBilinear(const EnvImage &img, const Vec3 &dir) {
-  if (img.width <= 0 || img.height <= 0 || img.pixels.empty())
+  if (img.width <= 0 || img.height <= 0 || img.PixelCount() == 0)
     return Vec3{0.0f, 0.0f, 0.0f};
   float u = 0.0f, v = 0.0f;
   LatlongUV(dir, &u, &v);
@@ -814,7 +928,7 @@ Vec3 SampleEnvBilinear(const EnvImage &img, const Vec3 &dir) {
     if (x < 0) x += img.width;
     y = y < 0 ? 0 : (y >= img.height ? img.height - 1 : y);
     const size_t i = size_t(y) * size_t(img.width) + size_t(x);
-    return i < img.pixels.size() ? img.pixels[i] : Vec3{0, 0, 0};
+    return i < img.PixelCount() ? img.Pixel(i) : Vec3{0, 0, 0};
   };
   return Lerp(Lerp(at(x0, y0), at(x0 + 1, y0), tx),
               Lerp(at(x0, y0 + 1), at(x0 + 1, y0 + 1), tx), ty);

@@ -613,6 +613,26 @@ struct EnvImage {
   int width{0};
   int height{0};
   std::vector<Vec3> pixels;
+  // The same pixels as stored in a half-float file: RGB and the scale already
+  // applied to `pixels`. DropFloatPixels leaves only these, packed: per 8x8 tile
+  // and channel, the smallest value and each pixel's offset from it in as many
+  // bits as the tile needs. Lossless; Pixel() returns the same values either way.
+  std::vector<uint16_t> half;
+  Vec3 half_scale{1.0f, 1.0f, 1.0f};
+  struct HalfTile {
+    uint32_t first;  // in packed_bits
+    uint16_t low[3];
+    uint8_t bits[3];
+  };
+  std::vector<HalfTile> packed_tiles;
+  std::vector<uint64_t> packed_bits;
+  size_t PixelCount() const {
+    return packed_tiles.empty() ? pixels.size() : size_t(width) * size_t(height);
+  }
+  Vec3 Pixel(size_t i) const;
+  void DropFloatPixels();
+  // Fill the packed form from width * height half-float pixels.
+  void PackHalf(const uint8_t *data, size_t channels);
   // Storm-matched dome maps (-usdrecordLook): bilinear lookups, and on the
   // first prefiltered level the GL lod scale (lod = roughness * levels).
   bool bilinear{false};
@@ -733,6 +753,11 @@ enum class MaterialDiagnostic { None, Roughness, Metallic };
 
 struct TracedVolumes;  // lusdr_volume.hh
 
+// Analytic ribbon kernel selection for BasisCurves: quadratic split + oriented
+// quadratic kernel (the default), the oriented cubic kernel (no split), or the
+// legacy flat/ray-facing linear path.
+enum class RibbonMode { Quad, Cubic, Flat };
+
 struct Options {
   std::shared_ptr<const lightusd::HostServices> host_services;
   // Per-render controls. Zero selects the documented automatic limit.
@@ -742,6 +767,12 @@ struct Options {
   size_t gpu_material_path_triangles{1000000};
   size_t triangle_chunk{262144};
   size_t curve_chunk{0};
+  // -memProfile: what curve data is kept and what is made again per ray.
+  // Auto becomes one of the others once the curves are counted.
+  enum class MemProfile { Speed, Balanced, Compact, Auto };
+  MemProfile mem_profile{MemProfile::Compact};
+  RibbonMode ribbon_mode{RibbonMode::Quad};
+  bool curve_filter{false};  // -curveFilter
   size_t gaussian_max{0};
   size_t gaussian_chunk{262144};
   unsigned hermite_segments{8};
@@ -860,6 +891,16 @@ struct Options {
   lrt_tri_quality quality{LRT_TRI_BUILD_FAST};
   int threads{0};
   int subdivision_level{0};
+  // -subd direct: trace catmullClark limit surfaces (Bezier patches) on the
+  // flat CPU path instead of refining; -subdIsolation sets the feature-adaptive
+  // isolation depth.
+  bool subd_direct{false};
+  int subd_isolation{4};
+  int subd_crease_isolation{0};  // 0 = subd_isolation
+  // -subd direct with -hip/-cuda/-vk/-vkr: GPU for the patch primary rays
+  // (0 none, 1 HIP, 2 CUDA, 3 Vulkan compute, 4 Vulkan ray query); shading
+  // stays on the CPU path.
+  int subd_gpu{0};
   // Icosphere subdivision level for generated USD Sphere prims (0..6).
   int sphere_subdivisions{4};
   bool openusd_sphere{false};
@@ -1087,12 +1128,66 @@ struct EllipseSceneChunk {
   size_t count{0};
 };
 
+// Shading data of consecutive curve segments, from segment `first` up to the
+// next run. All segments of one authored curve share it, so a scene with 100M
+// segments stores one record per curve instead of a full TriInfo per segment.
+struct CurveRun {
+  uint32_t first{0};
+  uint32_t capture_prim_id{0};
+  uint32_t capture_material_id{0};
+  Vec3 base_color;
+};
+
+struct CurveRuns {
+  std::vector<CurveRun> runs;  // ascending `first`; the first run starts at 0
+  size_t count{0};             // segments covered
+
+  // Append `n` segments, extending the last run when nothing changes.
+  void Append(const CurveRun &r, size_t n) {
+    if (n == 0) return;
+    if (runs.empty() || runs.back().capture_prim_id != r.capture_prim_id ||
+        runs.back().capture_material_id != r.capture_material_id ||
+        runs.back().base_color.x != r.base_color.x ||
+        runs.back().base_color.y != r.base_color.y ||
+        runs.back().base_color.z != r.base_color.z) {
+      runs.push_back(r);
+      runs.back().first = uint32_t(count);
+    }
+    count += n;
+  }
+  const CurveRun *Find(size_t segment) const {
+    if (segment >= count) return nullptr;
+    auto it = std::upper_bound(
+        runs.begin(), runs.end(), segment,
+        [](size_t v, const CurveRun &r) { return v < size_t(r.first); });
+    return it == runs.begin() ? nullptr : &*(it - 1);
+  }
+  // Runs of [begin, begin + n), rebased to 0. Empty when out of range.
+  CurveRuns Slice(size_t begin, size_t n) const {
+    CurveRuns out;
+    if (begin > count || n > count - begin || n == 0) return out;
+    size_t i = size_t(Find(begin) - runs.data());
+    for (size_t at = begin; at < begin + n; ++i) {
+      const size_t next = i + 1 < runs.size() ? size_t(runs[i + 1].first) : count;
+      const size_t end = std::min(next, begin + n);
+      out.Append(runs[i], end - at);
+      at = end;
+    }
+    out.runs.shrink_to_fit();
+    return out;
+  }
+  void Clear() {
+    std::vector<CurveRun>().swap(runs);
+    count = 0;
+  }
+};
+
 struct CurveSceneChunk {
   std::unique_ptr<lrt_tri_scene, void (*)(lrt_tri_scene *)> scene{nullptr,
                                                                   lrt_tri_scene_free};
-  // LightRT segment ids are local to this chunk; keep their shading metadata
-  // beside the bounded scene instead of retaining one global curve stream.
-  std::vector<TriInfo> info;
+  // LightRT segment ids are local to this chunk; so are the runs. Segment end
+  // points come from the scene (lrt_tri_curve_segment).
+  CurveRuns runs;
   size_t first{0};
   size_t count{0};
 };
@@ -1128,6 +1223,20 @@ struct DirectScene {
   std::vector<EllipseSceneChunk> ellipse_chunks;
   std::vector<CurveSceneChunk> round_curve_chunks;
   std::vector<CurveSceneChunk> flat_curve_chunks;
+  // Analytic ruled ribbons: oriented (TRI_PRIM_RIBBON/RIBBON3) and ray-facing
+  // (TRI_PRIM_RFRIBBON) chunks, built from BasisCurves spans.
+  std::vector<CurveSceneChunk> ribbon_chunks;
+  std::vector<CurveSceneChunk> rfribbon_chunks;
+  // One tree over all four chunk lists (identity instances); an instance id is
+  // the chunk's index in curve_chunk_refs. Null with few chunks.
+  enum class CurveChunkKind : uint8_t { Segments, Ribbon, RayFacingRibbon };
+  struct CurveChunkRef { const CurveSceneChunk *chunk; CurveChunkKind kind; };
+  std::vector<CurveChunkRef> curve_chunk_refs;
+  std::unique_ptr<lrt_tlas, void (*)(lrt_tlas *)> curve_tlas{nullptr, lrt_tlas_free};
+  void ClearCurveTree() {
+    curve_tlas.reset();
+    curve_chunk_refs.clear();
+  }
   std::unique_ptr<lrt_tri_scene, void (*)(lrt_tri_scene *)> bez_curves{nullptr,
                                                                        lrt_tri_scene_free};
   std::unique_ptr<lrt_tri_scene, void (*)(lrt_tri_scene *)> tets{nullptr,
@@ -1163,6 +1272,9 @@ struct DirectScene {
     return round_curves || !round_curve_chunks.empty();
   }
   bool has_flat_curves() const { return flat_curves || !flat_curve_chunks.empty(); }
+  bool has_ribbons() const {
+    return !ribbon_chunks.empty() || !rfribbon_chunks.empty();
+  }
 };
 
 struct RTPreviewStats {
@@ -1245,7 +1357,7 @@ struct Blas {
   // Both are freed after the BVH build (positions live in the de-indexed leaf).
   FloatVec uverts;
   IdxVec indices;
-  TriStoreVec tris;   // local p0/p1/p2/n/purpose + mat_id (into mat_table)
+  TriStoreRuns tris;   // local p0/p1/p2/n/purpose + mat_id (into mat_table)
   std::vector<TriMat> mat_table;  // one entry per source mesh-job
   std::vector<lightusd::tydra::LightRtOpenPBRParams> openpbr_table;
   FloatVec tri_uvs;   // 6 floats/tri (parallel to tris) or empty
@@ -1260,16 +1372,26 @@ struct Blas {
   // When non-empty, tri_colors is freed and the hit indexes this by lrt_tri_get_slot.
   ByteVec tri_colors_slot;
   FloatVec tri_normals; // 9 floats/tri (per-corner authored normals) or empty
-  // Curve BLAS (is_curve): the scene is a LightRT round-hair scene. Per segment
-  // we keep only the local-space endpoints (curve_seg, 6 floats: p0 p1) + a
-  // material id into mat_table (curve_seg_mat) -- the material is shared by all of
-  // a curve job's segments, so storing one TriMat instead of a 120 B TriInfo per
-  // segment cuts a 3M-segment hair BLAS ~360 -> ~84 MB. p2 (a normal helper) is
-  // synthetic (p0 + +Y) and the geometric normal is recomputed at hit, matching
-  // the old full-TriInfo path byte-for-byte.
+  // tri_normals and tri_colors with each distinct corner stored once
+  // (PackBlasCorners, which frees them): 3 floats and, if there were colors, one
+  // RGBA8 word per corner value, and 3 indices per triangle. The indices are
+  // words, or 21 bits each in two words when there are few enough values.
+  FloatVec corner_normals;
+  IdxVec corner_colors;
+  IdxVec corner_index;
+  bool corner_index21{false};
+  void CornerIndices(size_t tri, uint32_t v[3]) const {
+    if (corner_index21) {
+      const uint64_t w = uint64_t(corner_index[tri * 2]) | uint64_t(corner_index[tri * 2 + 1]) << 32;
+      for (int k = 0; k < 3; ++k) v[k] = uint32_t(w >> (21 * k)) & 0x1fffffu;
+    } else {
+      for (int k = 0; k < 3; ++k) v[k] = corner_index[tri * 3 + size_t(k)];
+    }
+  }
+  // Curve BLAS (is_curve): the scene is a LightRT round-hair scene. Segment end
+  // points come from it (lrt_tri_curve_segment) and all segments share
+  // mat_table[0].
   bool is_curve{false};
-  std::vector<float> curve_seg;         // 6 floats/segment: p0.xyz p1.xyz
-  std::vector<uint32_t> curve_seg_mat;  // mat_id into mat_table, per segment
   lrt_tri_scene *scene{nullptr};
 
   Blas() = default;
@@ -1289,9 +1411,11 @@ struct Blas {
       tri_colors = std::move(o.tri_colors);
       tri_colors_slot = std::move(o.tri_colors_slot);
       tri_normals = std::move(o.tri_normals);
+      corner_normals = std::move(o.corner_normals);
+      corner_colors = std::move(o.corner_colors);
+      corner_index = std::move(o.corner_index);
+      corner_index21 = o.corner_index21;
       is_curve = o.is_curve;
-      curve_seg = std::move(o.curve_seg);
-      curve_seg_mat = std::move(o.curve_seg_mat);
       if (scene) lrt_tri_scene_free(scene);
       scene = o.scene;
       o.scene = nullptr;
@@ -1471,7 +1595,11 @@ struct MeshJobCore {
   std::shared_ptr<ResolvedMat> back_material;
 };
 
+struct ConvertedMaterial;  // lusdr_core.cc
+
 struct TextureCache {
+  // Materials converted ahead of time, by path; each is taken by its first use.
+  std::unordered_map<std::string, std::shared_ptr<ConvertedMaterial>> converted;
   std::vector<Texture> *textures{nullptr};
   std::unordered_map<std::string, int32_t> by_key;
   std::string base_dir;  // directory of the input file, for relative paths

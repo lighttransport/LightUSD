@@ -55,6 +55,8 @@ class VulkanRenderer final : public Renderer {
     gsplatCycles_ = cycles;
     gsplatSrgb_ = srgb;
   }
+  void setSubdDirect(bool enabled) override { subdDirect_ = enabled; }
+  void setRibbonCurves(bool enabled) override { ribbonCurves_ = enabled; }
   void setGsplatShutterSegment(float center, float width) override {
     gsSegCenter_ = center;
     gsSegWidth_ = width;
@@ -208,7 +210,8 @@ class VulkanRenderer final : public Renderer {
                            ? tlas_ != VK_NULL_HANDLE
                            : (rtTechnique_ == RtTechnique::kComputeBvh &&
                               ((swTlasNodeCount_ > 0u && swInstCount_ > 0u) || swGsCount_ > 0));
-    return ready ? rtAccumFrame_ + 1u : 0u;
+    // Mid-sample (banded path dispatch) rtAccumFrame_ is still in progress.
+    return ready ? rtAccumFrame_ + (swPathBand_ == 0u ? 1u : 0u) : 0u;
   }
   uint32_t rayTracingTlasChunks() const override { return rtTlasChunkCount_; }
   double rayTracingInitializationMs() const override { return rtInitMs_; }
@@ -332,6 +335,24 @@ class VulkanRenderer final : public Renderer {
     VkBuffer triMatBuf{VK_NULL_HANDLE};
     VkDeviceMemory triMatMem{VK_NULL_HANDLE};
     VkDeviceAddress triMatAddr{0};
+    // --subd-direct (vk_subd.cc): one word buffer with the limit-surface
+    // patches, their BVH leaves and the patch -> cage-triangle mapping
+    // (MeshDesc.subdAddr), plus one procedural AABB per leaf for the BLAS.
+    // subdLeafCount > 0 makes buildBlas build an AABB BLAS instead of the
+    // triangle one.
+    VkBuffer subdBuf{VK_NULL_HANDLE};
+    VkDeviceMemory subdMem{VK_NULL_HANDLE};
+    VkDeviceAddress subdAddr{0};
+    VkBuffer subdAabbBuf{VK_NULL_HANDLE};
+    VkDeviceMemory subdAabbMem{VK_NULL_HANDLE};
+    VkDeviceAddress subdAabbAddr{0};
+    uint32_t subdLeafCount{0};
+    uint32_t subdPatchCount{0};
+    // --subd-direct with a raster grid (subd_raster.hh): this entry holds the
+    // tessellated limit surface that raster passes draw, plus the patch
+    // buffers above; subdCages_[rtCage] holds the control cage whose
+    // vertex/index/face/material buffers ray hits are reported on.
+    int rtCage{-1};
     VkDeviceAddress jointAddr{0};            // RT skin-weights AOV (joint ids)
     VkDeviceAddress weightAddr{0};           // RT skin-weights AOV (weights)
     VkBuffer geomPropDescBuf{VK_NULL_HANDLE};
@@ -509,6 +530,7 @@ class VulkanRenderer final : public Renderer {
   // (LUSDVIEW_HAVE_SWRT_SHADER) -- otherwise a no-op, so --rt keeps its
   // current rasterization fallback until that shader exists.
   void detectSwRtSupport();
+  void applyRadvComputeBvhWorkaround();
   // Flattens the current scene via rt_scene_build.cc's BuildHostScene() and
   // uploads the triangle SoA + BVH (BLAS/TLAS) + instance arrays as SSBOs.
   // Pure host-side + buffer upload, no shader dependency -- always compiled,
@@ -542,6 +564,15 @@ class VulkanRenderer final : public Renderer {
   bool meshHasAlphaMask(const VkMeshGPU& m) const;
   bool meshHasBoundMaterial(const VkMeshGPU& m) const;
   void buildBlas(VkMeshGPU& m);
+  // --subd-direct (vk_subd.cc)
+  bool createSubdBuffers(VkMeshGPU& m, const DrawSubdCPU& subd);
+  // --ribbon-curves: analytic ribbon segments of a curve prim (vk_subd.cc).
+  bool createRibbonBuffers(VkMeshGPU& m, const DrawRibbonCPU& ribbon);
+  void appendRibbonProxy(const DrawCurvesCPU& curves);
+  // Curves without --ribbon-curves: triangle-tube proxy for RT (vk_subd.cc).
+  bool appendCurveTubeProxy(const DrawCurvesCPU& curves);
+  void destroySubdBuffers(VkMeshGPU& m);
+  void buildSubdBlas(VkMeshGPU& m);
   void refitBlas(VkMeshGPU& m);         // MODE_UPDATE in-place rebuild (dynamic BLAS)
   void buildBoxBlas();                  // shared unit-cube BLAS for LOD box proxies
   void initBoxProxyRaster();            // static box geometry for raster LOD proxies
@@ -925,6 +956,7 @@ class VulkanRenderer final : public Renderer {
     uint32_t lightMask{0xffffffffu};
     uint32_t shadowMask{0xffffffffu};
     bool translucent{false};
+    bool rtRibbon{false};  // has an RT proxy (ribbons or tubes): skipped while rtActive_
   };
   VkPipeline nativeCarrierPipeline_{VK_NULL_HANDLE};
   VkPipeline oitNativeCarrierPipeline_{VK_NULL_HANDLE};
@@ -1333,6 +1365,22 @@ class VulkanRenderer final : public Renderer {
   std::vector<int> pendingMaterialConstants_;
   std::vector<DrawTextureCPU> rtTexturesCpu_;
   std::vector<DrawLightCPU> rtLightsCpu_;
+  // Ray tracers read Ptex face rects from the CPU texture table, but streamed
+  // Ptex pages only reach the raster image. rtTexturesForTracing() returns
+  // rtTexturesCpu_, or (when a streamed Ptex texture exists) a cached copy
+  // with those atlases rebuilt fully resident plus matching GPU images.
+  const std::vector<DrawTextureCPU>& rtTexturesForTracing();
+  VkImageView rtPtexView(size_t slot) const;
+  void destroyRtResidentPtex();
+  struct RtResidentPtex {
+    size_t slot{0};
+    VkImage img{VK_NULL_HANDLE};
+    VkDeviceMemory mem{VK_NULL_HANDLE};
+    VkImageView view{VK_NULL_HANDLE};
+  };
+  std::vector<DrawTextureCPU> rtResidentTextures_;
+  std::vector<RtResidentPtex> rtResidentPtex_;
+  std::vector<uintptr_t> rtResidentKey_;
 
   // Last frame parameters (copied; caller's pointers are transient)
   bool hasParams_{false};
@@ -1505,6 +1553,20 @@ class VulkanRenderer final : public Renderer {
   uint32_t rtPointChunkCount_{0};
   // --gsplat-kernel cycles: the point buffers hold the LightRT splat encoding.
   bool gsplatCycles_{false}, gsplatSrgb_{false}, rtGsplatCycles_{false};
+  bool subdDirect_{false};  // --subd-direct (see setSubdDirect)
+  // Control cages of the meshes_ entries drawn as raster grids (VkMeshGPU::
+  // rtCage); RT-only, never drawn. inSubdSplit_ guards appendMesh's recursion.
+  std::vector<VkMeshGPU> subdCages_;
+  bool inSubdSplit_{false};
+  bool ribbonCurves_{false};  // --ribbon-curves (see setRibbonCurves)
+  // Curve proxy meshes for RT, world space, outside meshes_ (which stays 1:1
+  // with the DrawScene): --ribbon-curves segments (one triangle per segment,
+  // AABB BLAS, subdLeafCount > 0) or triangle tubes (plain BLAS). In the TLAS
+  // their descriptors follow the box-proxy slot.
+  std::vector<VkMeshGPU> ribbonMeshes_;
+  // Per nativeCurves_ entry: 1 = traced (ribbons or tubes), so the raster
+  // carrier overlay skips it while ray tracing.
+  std::vector<uint8_t> nativeCurveRibbon_;
   uint32_t rtGsplatKeys_{1};  // motion keys per splat in the point buffers
   float gsSegCenter_{-1.0f}, gsSegWidth_{1.0f};  // app shutter segment
   // True when analytic Gaussian point buffers do not fit the current Vulkan
@@ -1534,6 +1596,7 @@ class VulkanRenderer final : public Renderer {
   VkDeviceMemory accumImageMem_{VK_NULL_HANDLE};
   VkImageView accumImageView_{VK_NULL_HANDLE};
   uint32_t rtAccumFrame_{0};        // current accumulated sample index (0 = reset)
+  uint32_t swPathBand_{0};          // next band of a banded compute-BVH path sample
   float lastRtPV_[16]{};            // proj*view of the last traced frame
   int lastRtMode_{-1};              // render mode of the last traced frame
   uint64_t rtAccumGen_{0};          // bumped on geometry / viewport invalidation

@@ -80,6 +80,7 @@ bool PackChannels(const std::vector<Image> &inputs, const ChannelPackSpec &spec,
 /// Lever used to shrink textures to meet a total-size budget.
 /// Size    : reduce texture dimensions (preserve each texture's format).
 /// Quality : transcode to JPEG and reduce JPEG quality (smaller than PNG).
+///           Images with transparent pixels stay PNG, with a warning.
 ///
 enum class FitStrategy { Size, Quality };
 
@@ -119,6 +120,8 @@ struct FitTextureOptions {
 /// the lever (dimension cap for Size, JPEG quality for Quality) and returns the
 /// encoded result per input. If the budget cannot be met even at the lever's
 /// floor, the floor is used (best effort) and a message is appended to `warn`.
+/// When the original bytes already fit and `start_max_size` shrinks nothing,
+/// they are returned as they are with `changed` = false.
 ///
 /// @return true on success (outputs produced). `err` is filled on hard failure.
 ///

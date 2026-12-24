@@ -220,6 +220,72 @@ python3 examples/lusdview/render-motion.py \
   legacy carriers use compact analytic splats (`max-tris / 8` samples) instead
   of materializing all triangle proxies. Viewport click-picking for these carriers
   remains a roadmap item; mesh picking is unchanged.
+- **Moving Points and curves (`--cuda --moving-curves`)**: Points and BasisCurves
+  with time samples follow the timeline as balls and round tubes, for instance a
+  PDB trajectory (`doc/usdpdb.md`). They share one BVH that is rebuilt on the GPU
+  for every pose (`moving_curves.hh`, LightRT `lightrt_c_cuda_curves_*.h`).
+  Camera rays of the preview modes run as small programs of their own, with the
+  same image, 1.4 (with a mesh behind) to 3.3 times faster at 1M segments
+  (`LUSDVIEW_CUDA_PRIMARY=0`: off).
+  On NVIDIA GPUs with linear swept spheres (RTX 50, Linux) Vulkan traces those rays
+  and the shadow rays of up to 4 lights in hardware: 1M segments with one light at
+  1080p took 78 instead of 490 ms on a shared RTX 5060 Ti
+  (`LUSDVIEW_CUDA_SWEPT_SPHERES=0`: off). Ambient occlusion, soft shadow and rays
+  through transparent surfaces stay on CUDA, which builds its tree only for them.
+  Scenes without textures, material graphs, splats and volumes shade in a smaller
+  build of the preview program (`LUSDVIEW_CUDA_LEAN=0`: off), which takes half the GPU
+  time or less.
+  GPU memory, traced in hardware: about 75 bytes per segment when nothing moves and
+  130 when it does, 8 more per point if colours vary and 4 for each primvar of values,
+  and 56 per pixel with one light, 36 more for each other light. 50M still segments
+  with values took 4.6 GB with everything else at the highest, while loading. The tree
+  of CUDA's own rays takes about 130 bytes per segment more to build.
+  Limits: colours stay those of the load time; curves with `normals` (cartoon
+  helices and strands) need a new scene build for each pose, as do poses far
+  outside the first one; raster views and the other ray tracers still show the
+  pose of the load time; not in MSVC builds.
+- **Streamlines and other curves with values (`--cuda --curve-color-by PRIMVAR`)**:
+  colours Points and round BasisCurves by a primvar (`speed` or `primvars:speed`; a
+  number or a vector's length, per point, curve or prim) through a colormap at the
+  hit (`--curve-range MIN,MAX`, `--curve-colormap viridis|plasma|turbo|coolwarm|gray`).
+  `--curve-clip MIN,MAX` shows only the parts within a range of `--curve-clip-by`,
+  another primvar if need be: colour by speed, clip by time. `--curve-trail LENGTH`
+  shows the last stretch up to the time code. Curves are cut where the value crosses
+  the limit, with round ends. All of this is also under View > Curve values, and takes
+  effect in the next frame without a new tree. Curves with values are traced as with
+  `--moving-curves`, whether they move or not. NaN is grey, and hidden by a clip.
+  The material's opacity and `displayOpacity` stay in effect.
+  Limits: values are those of the load time; values per point need linear curves.
+- **Level of detail for curves (`--cuda --curve-lod PIXELS`)**: Points and round
+  BasisCurves that do not move are traced as with `--moving-curves`, but with only the
+  points along each curve that the view needs: surfaces stay within `PIXELS` of where
+  they were, and values and colours within 1/256 of their range (values of a clip
+  within 1/1024). Strands stay whole, so transparent tubes have no seams; balls all
+  stay. At 0.25 pixels a view of 1M streamline segments of 3 to 8 pixels kept 20% of
+  them, and its image changed less than by moving the camera a quarter of a pixel.
+  Hair of 60k strands (5.3M segments, `benchmark/curves/gen_scenes.py`) kept 22% of them
+  close up, 11% with the whole head in view and 5% far away. Against 1024 samples per
+  pixel, 16 samples had an rms error of 0.026, 0.032 and 0.031, and 0.022, 0.031 and
+  0.030 with all segments.
+  Leaving out whole strands and widening the others was tried and dropped: it traces no
+  faster, and self-shadowing is lost, so that far hair gets up to 40% too bright.
+  This saves GPU memory first of all: 50M segments took 1.8 instead of 4.6 GB at the
+  highest. Opaque curves trace about as fast as before, transparent ones 20 to 35%
+  faster. When the camera has moved by a quarter of its distance to the curves (among
+  them: by 2% of their extent) or zooms in, the points are chosen anew and the tree is
+  rebuilt: about 40 ms for 1M segments, 1 s for 50M, in which the view stands still.
+  Limits: all points stay in host memory; if any curve or point moves, all keep their
+  points.
+- **Transparent Points and curves (`--moving-curves`)** show the outside of each
+  strand only: a ray sees a tube twice, however short its segments and wherever it is
+  cut. The preview goes on through up to 63 such surfaces. Those behind the first
+  one have flat shading, as with meshes, and shadows are those of opaque curves.
+  On swept spheres the hardware traces these surfaces too: about 63 ms of GPU time
+  for 1M segments with an opacity of 0.3 at 1080p on an RTX 5060 Ti (CUDA on 8 of its
+  36 SMs) instead of 1.3 s, and 80 ms instead of 670 with a mesh among them that hides
+  a part. CUDA traces them in scenes with transparent meshes, volumes, splats or more than 4 lights
+  with shadows, and if a curve's material has textures, a graph or transmission.
+  With `--path-trace`, `--pt-denoise off` keeps thin transparent tubes sharp.
 - Gaussian splat point carriers use analytic ellipses on Vulkan ray query and
   CUDA/HIP. Their BVH metadata is chunked; when point records exceed
   the configured GPU budget, one point/BVH chunk is uploaded and traced at a

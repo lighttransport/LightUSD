@@ -172,9 +172,24 @@ if(NOT MSVC)
   # ordinary `cmake --build` can silently keep compiling/loading stale PTX.
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
                ${LUSDVIEW_KERNEL_SRC_TXT})
+  # --subd-direct: the HIP program includes LightRT's Bezier-clipping kernel
+  # (passed to hiprtc as the header "lightrt_subd_kernel.h").
+  set(LUSDVIEW_SUBD_KERNEL_HDR
+      ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_subd_kernel.h)
+  # --ribbon-curves: likewise the ribbon intersectors.
+  set(LUSDVIEW_RIBBON_KERNEL_HDR
+      ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_ribbon_kernel.h)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+               ${LUSDVIEW_SUBD_KERNEL_HDR} ${LUSDVIEW_RIBBON_KERNEL_HDR})
   file(READ ${LUSDVIEW_KERNEL_SRC_TXT} LUSDVIEW_KERNEL_SRC_CONTENT)
+  file(READ ${LUSDVIEW_SUBD_KERNEL_HDR} LUSDVIEW_SUBD_KERNEL_CONTENT)
+  file(READ ${LUSDVIEW_RIBBON_KERNEL_HDR} LUSDVIEW_RIBBON_KERNEL_CONTENT)
   file(WRITE ${LUSDVIEW_KERNEL_INC_GEN}
-       "const char* kKernelSrc = R\"CUDA(${LUSDVIEW_KERNEL_SRC_CONTENT})CUDA\";\n")
+       "const char* kKernelSrc = R\"CUDA(${LUSDVIEW_KERNEL_SRC_CONTENT})CUDA\";\n"
+       "const char* kSubdKernelHdr = R\"SUBD(${LUSDVIEW_SUBD_KERNEL_CONTENT})SUBD\";\n"
+       "const char* kRibbonKernelHdr = R\"SUBD(${LUSDVIEW_RIBBON_KERNEL_CONTENT})SUBD\";\n")
+  include(${CMAKE_CURRENT_SOURCE_DIR}/cuda/moving_curves_kernel.cmake)
+  lusdview_write_curves_kernel(${CMAKE_CURRENT_BINARY_DIR}/generated)
 endif()
 
 if(MSVC)
@@ -196,7 +211,14 @@ set(LIGHTUSD_GPU_RT_COMMON_SOURCES
     displacement_bake.cc
     rt_bvh.cc
     rt_scene_build.cc
+    subd_words.cc
+    subd_raster.cc
+    ribbon_curves.cc
+    moving_curves.cc
+    sw_bvh_scene.cc
     cuda/cuda_raytracer.cc
+    cuda/cuda_moving_curves.cc
+    cuda/cuda_swept_spheres.cc
     hip/hip_raytracer.cc
     ${COMMON_DIR}/light3d/math.cpp
     ${COMMON_DIR}/cuew/cuew.c
@@ -231,12 +253,57 @@ if(LUSDVIEW_HAVE_OPTIX)
   list(APPEND LIGHTUSD_GPU_RT_COMMON_SOURCES cuda/optix_runtime.cc)
 endif()
 if(MSVC)
-  list(APPEND LIGHTUSD_GPU_RT_COMMON_SOURCES
-       kernel_resource.cc raytracer_kernel_resource.rc)
+  list(APPEND LIGHTUSD_GPU_RT_COMMON_SOURCES kernel_resource.cc)
 endif()
 
+# Apple: run the HIP/CUDA path-tracing kernel on Metal. metal/metal_hip_shim.mm
+# serves the hipew entry points with Metal (MSL runtime compile of the same
+# kernel source), so `--hip` / `--metal-rt` path-traces on Apple GPUs.
+if(APPLE)
+  option(LUSDVIEW_WITH_METAL_RT "Path-trace the HIP kernel on Metal (Apple)" ON)
+endif()
+if(APPLE AND LUSDVIEW_WITH_METAL_RT)
+  list(APPEND LIGHTUSD_GPU_RT_COMMON_SOURCES metal/metal_hip_shim.mm)
+  set_source_files_properties(metal/metal_hip_shim.mm PROPERTIES
+      COMPILE_OPTIONS "-fobjc-arc")
+endif()
+# OpenCL: the same kernel through any OpenCL GPU driver, selected at runtime
+# (--opencl-rt / LUSDVIEW_RT_API=opencl). The ICD loader is opened at runtime.
+# Slang kernel toolchain (doc/d3d12-slang-plan.md, M0): opt-in, builds and
+# validates the Slang kernels only; nothing links them yet.
+option(LUSDVIEW_WITH_SLANG "Build the Slang RT kernels (needs slangc)" OFF)
+if(LUSDVIEW_WITH_SLANG)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/slang/slang.cmake)
+endif()
+option(LUSDVIEW_WITH_OPENCL_RT "Path-trace the HIP kernel on OpenCL (runtime-selected)" ON)
+if(LUSDVIEW_WITH_OPENCL_RT)
+  list(APPEND LIGHTUSD_GPU_RT_COMMON_SOURCES opencl/opencl_hip_shim.cc)
+endif()
 add_library(lightusd_gpu_rt_common STATIC ${LIGHTUSD_GPU_RT_COMMON_SOURCES})
+if(LUSDVIEW_WITH_OPENCL_RT)
+  target_compile_definitions(lightusd_gpu_rt_common PRIVATE LUSDVIEW_WITH_OPENCL_RT=1)
+  if(NOT WIN32)
+    target_link_libraries(lightusd_gpu_rt_common PUBLIC ${CMAKE_DL_LIBS})
+  endif()
+endif()
+if(APPLE AND LUSDVIEW_WITH_METAL_RT)
+  target_compile_definitions(lightusd_gpu_rt_common PRIVATE LUSDVIEW_WITH_METAL_RT=1)
+  target_link_libraries(lightusd_gpu_rt_common PUBLIC
+      "-framework Metal" "-framework Foundation")
+endif()
+if(MSVC)
+  # The linker drops resources compiled into a static library, so the kernel
+  # source resource must be compiled into each executable that links this one.
+  target_sources(lightusd_gpu_rt_common INTERFACE
+                 ${CMAKE_CURRENT_SOURCE_DIR}/raytracer_kernel_resource.rc)
+endif()
 target_compile_features(lightusd_gpu_rt_common PUBLIC cxx_std_17)
+# cuda_swept_spheres.cc loads Vulkan by itself; it needs only these headers.
+target_include_directories(lightusd_gpu_rt_common PRIVATE
+    ${COMMON_DIR}/vulkan-headers/include ${CMAKE_CURRENT_SOURCE_DIR}/vk/shaders/embedded)
+if(UNIX)
+  target_link_libraries(lightusd_gpu_rt_common PUBLIC ${CMAKE_DL_LIBS})
+endif()
 target_include_directories(lightusd_gpu_rt_common PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${PROJECT_SOURCE_DIR}/src
@@ -298,6 +365,7 @@ function(lusdview_set_warning_flags target)
         -Wno-c++98-compat -Wno-c++98-compat-pedantic
         -Wno-documentation -Wno-documentation-unknown-command
         -Wno-unused-member-function -Wno-switch-enum -Wno-exit-time-destructors
+        -Wno-global-constructors
         -Wno-sign-conversion -Wno-float-equal -Wno-old-style-cast
         -Wno-double-promotion -Wno-missing-prototypes
         -Wno-covered-switch-default -Wno-zero-as-null-pointer-constant
@@ -382,10 +450,48 @@ if(LIGHTUSD_BUILD_TESTS)
   target_link_libraries(lusdview_ptex_atlas_test PRIVATE
       tydra lightusd_core lightusd_preview_images)
 
+  add_executable(lusdview_bvh_test tests/bvh_test.cc rt_bvh.cc)
+  target_compile_features(lusdview_bvh_test PRIVATE cxx_std_17)
+  lusdview_set_warning_flags(lusdview_bvh_test)
+  target_include_directories(lusdview_bvh_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  add_test(NAME lusdview_bvh COMMAND lusdview_bvh_test)
+
+  add_executable(lusdview_curve_lod_test tests/curve_lod_test.cc moving_curves.cc)
+  target_compile_features(lusdview_curve_lod_test PRIVATE cxx_std_17)
+  lusdview_set_warning_flags(lusdview_curve_lod_test)
+  target_include_directories(lusdview_curve_lod_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}
+      ${PROJECT_SOURCE_DIR}/src
+      ${PROJECT_SOURCE_DIR}/src/external
+      ${COMMON_DIR}
+      ${COMMON_DIR}/render-material)
+  if(UNIX AND NOT APPLE)
+    find_package(Threads REQUIRED)
+    target_link_libraries(lusdview_curve_lod_test PRIVATE Threads::Threads)
+  endif()
+  add_test(NAME lusdview_curve_lod COMMAND lusdview_curve_lod_test)
+
+  add_executable(lusdview_mtlx_graph_opt_test
+      tests/mtlx_graph_opt_test.cc
+      ${COMMON_DIR}/render-material/mtlx_graph_opt.cc)
+  target_compile_features(lusdview_mtlx_graph_opt_test PRIVATE cxx_std_17)
+  lusdview_set_warning_flags(lusdview_mtlx_graph_opt_test)
+  target_include_directories(lusdview_mtlx_graph_opt_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}
+      ${PROJECT_SOURCE_DIR}/src
+      ${PROJECT_SOURCE_DIR}/src/external
+      ${COMMON_DIR}
+      ${COMMON_DIR}/render-material)
+  add_test(NAME lusdview_mtlx_graph_opt COMMAND lusdview_mtlx_graph_opt_test)
+
   add_executable(lusdview_lightrt_bridge_test
       tests/lightrt_bridge_test.cc
       lighting_ies.cc
       rt_scene_build.cc
+      subd_words.cc
+      subd_raster.cc
+      ribbon_curves.cc
+      moving_curves.cc
       rt_bvh.cc
       texture_tools.cc
       ptex_atlas.cc
@@ -834,6 +940,9 @@ option(LUSDVIEW_ENABLE_GL_THREAD
 if(LUSDVIEW_WITH_VULKAN)
   include(${CMAKE_CURRENT_SOURCE_DIR}/vk/vulkan.cmake)
 endif()
+if(WIN32 AND LUSDVIEW_WITH_SLANG AND LUSDVIEW_SLANG_HAVE_DXIL)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/d3d12/d3d12.cmake)
+endif()
 
 # ---------------------------------------------------------------------------
 # Native file dialog (optional)
@@ -939,7 +1048,7 @@ endif()
 # ---------------------------------------------------------------------------
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   set(LUSDVIEW_CXX_FLAGS
-      "-Weverything -Wno-poison-system-directories -Wno-padded -Wno-c++98-compat -Wno-c++98-compat-pedantic -Wno-documentation -Wno-documentation-unknown-command -Wno-unused-member-function -Wno-switch-enum -Wno-exit-time-destructors -Wno-sign-conversion -Wno-float-equal -Wno-old-style-cast -Wno-double-promotion -Wno-missing-prototypes -Wno-covered-switch-default -Wno-zero-as-null-pointer-constant -Wno-nrvo -Wno-weak-vtables -Wno-reserved-macro-identifier -Wno-reserved-identifier -Wno-tautological-unsigned-zero-compare -Wno-unknown-warning-option -Wno-undef -Wno-implicit-int-float-conversion -Wno-implicit-float-conversion -Wno-shorten-64-to-32 -Wno-ms-bitfield-padding -Wno-mismatched-tags"
+      "-Weverything -Wno-poison-system-directories -Wno-padded -Wno-c++98-compat -Wno-c++98-compat-pedantic -Wno-documentation -Wno-documentation-unknown-command -Wno-unused-member-function -Wno-switch-enum -Wno-exit-time-destructors -Wno-global-constructors -Wno-sign-conversion -Wno-float-equal -Wno-old-style-cast -Wno-double-promotion -Wno-missing-prototypes -Wno-covered-switch-default -Wno-zero-as-null-pointer-constant -Wno-nrvo -Wno-weak-vtables -Wno-reserved-macro-identifier -Wno-reserved-identifier -Wno-tautological-unsigned-zero-compare -Wno-unknown-warning-option -Wno-undef -Wno-implicit-int-float-conversion -Wno-implicit-float-conversion -Wno-shorten-64-to-32 -Wno-ms-bitfield-padding -Wno-mismatched-tags"
   )
   if(${CMAKE_CXX_COMPILER_VERSION} VERSION_GREATER 16)
     set(LUSDVIEW_CXX_FLAGS "${LUSDVIEW_CXX_FLAGS} -Wno-unsafe-buffer-usage")
@@ -983,4 +1092,33 @@ set_target_properties(${EXAMPLE_TARGET} PROPERTIES
 
 if(LIGHTUSD_BUILD_TESTS)
   include(${CMAKE_CURRENT_LIST_DIR}/tests.cmake)
+endif()
+
+# macOS is outside the Linux/Windows lusdview test matrix: register the
+# watertight checks for the two Apple GPU path tracers here.
+if(APPLE AND LIGHTUSD_BUILD_TESTS)
+  if(LUSDVIEW_WITH_METAL_RT)
+    add_test(
+      NAME lusdview-metal-watertight
+      COMMAND ${CMAKE_COMMAND} -E env
+              "LUSDVIEW=$<TARGET_FILE:lusdview>" WATERTIGHT_BACKEND=metal
+              ${LIGHTUSD_BASH_CMD}
+              "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-watertight.sh"
+    )
+    set_tests_properties(lusdview-metal-watertight PROPERTIES
+                         SKIP_RETURN_CODE 77 TIMEOUT 900
+                         LABELS "lusdview;metal;rt")
+  endif()
+  if(LUSDVIEW_WITH_OPENCL_RT)
+    add_test(
+      NAME lusdview-opencl-watertight
+      COMMAND ${CMAKE_COMMAND} -E env
+              "LUSDVIEW=$<TARGET_FILE:lusdview>" WATERTIGHT_BACKEND=opencl
+              ${LIGHTUSD_BASH_CMD}
+              "${PROJECT_SOURCE_DIR}/examples/lusdview/tests/run-watertight.sh"
+    )
+    set_tests_properties(lusdview-opencl-watertight PROPERTIES
+                         SKIP_RETURN_CODE 77 TIMEOUT 900
+                         LABELS "lusdview;gpu;opencl;rt")
+  endif()
 endif()

@@ -626,6 +626,12 @@ bool ReadOBJ(std::string_view text, const std::string& source, Reader& reader,
         reader.Warn("OBJ subdivision tags of '" + mesh.name + "' rejected (" +
                         (sd.num_errors ? sd.errors[0] : "invalid") + "); mesh is not subdivided",
                     "obj.subd_invalid", source);
+      else if (!reader.obj_index_tables) {
+        reader.Warn("OBJ subdivision tags of '" + mesh.name +
+                        "' are not kept by this import; mesh is not subdivided",
+                    "obj.subd_dropped", source);
+        use_subd = false;
+      }
     }
     size_t off = 0;
     bool uv_complete = true;
@@ -910,7 +916,7 @@ bool ReadOBJ(std::string_view text, const std::string& source, Reader& reader,
 
 bool BuildOBJScene(std::string_view text, const std::string& source,
                    const Options& options, OBJ* obj, Result* result,
-                   std::string* err) {
+                   std::string* err, bool index_tables) {
   Options effective = options;
   ImportSession session(&effective, source, "obj", err);
   effective.report->format = "obj";
@@ -930,6 +936,7 @@ bool BuildOBJScene(std::string_view text, const std::string& source,
   reader.root_source = source;
   reader.allow_unanchored = !source.empty();
   reader.obj_indexed = options.obj_topology == "indexed";
+  reader.obj_index_tables = index_tables;
   *obj = OBJ{};
   if (!reader.Charge(text.size(), err) ||
       !ReadOBJ(text, source, reader, false, obj, err)) return false;
@@ -965,7 +972,8 @@ bool BuildOBJPayload(std::string_view text, const std::string& source,
   effective.obj_topology = "expanded";
   ImportSession session(&effective, source, "obj", err);
   OBJ obj;
-  if (!BuildOBJScene(text, source, effective, &obj, result, err)) return false;
+  if (!BuildOBJScene(text, source, effective, &obj, result, err, /* index_tables = */ false))
+    return false;
   // The next reader bypasses this compatibility bridge. Bound its scalar JSON
   // nodes as well, so legacy/CLI imports cannot silently amplify a small input.
   Reader conversion_budget(effective);

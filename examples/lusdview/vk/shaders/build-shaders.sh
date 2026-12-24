@@ -221,6 +221,16 @@ trap - EXIT
 cleanup_raytrace_tmp
 trap - EXIT
 
+# Needs GL_EXT_ray_query; an older glslang keeps the committed file.
+if "$GLSLANG" -V --target-env vulkan1.2 --vn swept_spheres_comp_spv \
+      -o "$OUT/swept_spheres_comp.spv.h.new" "$HERE/swept_spheres.comp" >/dev/null 2>&1; then
+  mv "$OUT/swept_spheres_comp.spv.h.new" "$OUT/swept_spheres_comp.spv.h"
+  echo "==> swept_spheres.comp -> embedded/swept_spheres_comp.spv.h"
+else
+  rm -f "$OUT/swept_spheres_comp.spv.h.new"
+  echo "==> WARNING: '$GLSLANG' cannot compile swept_spheres.comp; its header is unchanged"
+fi
+
 # --- compute-BVH ray-tracing fallback (optional, no hardware RT needed) ----
 # Milestone-1 debug shader (see raytrace_swbvh.comp): needs only baseline
 # Vulkan compute + storage buffers, no GL_EXT_ray_query/SPIR-V 1.4, so this

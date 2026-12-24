@@ -51,6 +51,16 @@ class OptixRuntime {
                       std::vector<uint8_t>* packed, uint32_t* missOffset,
                       uint32_t* hitOffset, uint32_t* hitStride,
                       std::string* err) const;
+  // The WF2 traversal raygen records (closest, shadow): two packed SBT
+  // record headers of OPTIX_SBT_RECORD_HEADER_SIZE bytes each.
+  bool packWf2Raygen(std::vector<uint8_t>* packed, std::string* err) const;
+  static size_t sbtRecordHeaderBytes();
+  // optixLaunch of `raygenRecord` over width x 1, with the preview SBT's
+  // miss and hit records.
+  bool launchRaygen(uintptr_t cudaStream, uintptr_t launchParams, size_t launchParamsBytes,
+                    uintptr_t raygenRecord, uintptr_t sbtRecords, uint32_t missOffset,
+                    uint32_t hitOffset, uint32_t hitStride, uint32_t hitCount,
+                    unsigned int width, std::string* err) const;
   bool launchPreview(uintptr_t cudaStream, uintptr_t launchParams,
                      size_t launchParamsBytes, uintptr_t sbtRecords,
                      uint32_t missOffset, uint32_t hitOffset,

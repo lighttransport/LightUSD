@@ -42,25 +42,11 @@ inline std::string FormatArcRef(const std::string& arc) {
   if (!body.empty() && body[0] == '<') {
     out = body;
   } else if (!body.empty() && body[0] == '@') {
-    size_t close = body.find('@', 1);
-    std::string asset =
-        (close != std::string::npos) ? body.substr(1, close - 1) : "";
-    std::string rest =
-        (close != std::string::npos) ? body.substr(close + 1) : "";
-    if (asset.find('@') != std::string::npos || rest.find('@') == 0) {
-      const size_t lt = body.find('<');
-      const size_t last_at =
-          (lt == std::string::npos ? body : body.substr(0, lt)).rfind('@');
-      if (last_at != std::string::npos && last_at > 0) {
-        asset = body.substr(1, last_at - 1);
-        rest = body.substr(last_at + 1);
-        out = FormatAssetPathForUsda(asset) + rest;
-      } else {
-        out = FormatAssetPathForUsda(body);
-      }
-    } else {
-      out = body;
-    }
+    const size_t close = ArcAssetEnd(body);
+    out = close == std::string::npos
+              ? FormatAssetPathForUsda(body)
+              : FormatAssetPathForUsda(body.substr(1, close - 1)) +
+                    body.substr(close + 1);
   } else {
     out = FormatAssetPathForUsda(body);
   }

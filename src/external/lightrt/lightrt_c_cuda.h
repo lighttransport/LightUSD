@@ -133,6 +133,44 @@ int lrt_cuda_scene_trace_ex(lrt_cuda_engine *e, lrt_cuda_scene *s,
                            lrt_cuda_trace_mode mode, const lrt_ray *rays,
                            uint32_t n, lrt_hit *out, lrt_result *err);
 
+/* --- Moving round curves ---------------------------------------------------
+ *
+ * A scene of lrt_roundcurve_shared_scene_build on the device: every strand point
+ * once, leaves of point indices. A refit uploads the points and recomputes the
+ * boxes, nothing else. Same hits and segment ids as the CPU scene. */
+typedef struct lrt_cuda_curves lrt_cuda_curves;
+lrt_cuda_curves *lrt_cuda_curves_upload(lrt_cuda_engine *e, const lrt_tri_scene *s,
+                                        lrt_result *err);
+void lrt_cuda_curves_free(lrt_cuda_engine *e, lrt_cuda_curves *c);
+size_t lrt_cuda_curves_memory(const lrt_cuda_curves *c); /* bytes */
+
+/* New positions and radii: npoints * 4 floats (xyz radius) in the order of
+ * lrt_tri_curve_shared_data, and as many. `on_device`: points is device memory.
+ * Runs on the engine's stream without waiting; host memory must stay unchanged
+ * until lrt_cuda_curves_wait or a trace returns, and is best page-locked. */
+int lrt_cuda_curves_refit(lrt_cuda_engine *e, lrt_cuda_curves *c, const float *points,
+                          uint32_t npoints, int on_device, lrt_result *err);
+/* As a refit, but with a new tree built on the device: for when strands have
+ * drifted past each other and a refitted tree traces slowly. Waits for the
+ * result. The first call allocates about 130 bytes per segment more. On failure
+ * (LRT_RESULT_BUILD_LIMIT: tree too deep or too large for its buffers) upload a
+ * new scene before tracing again. */
+int lrt_cuda_curves_rebuild(lrt_cuda_engine *e, lrt_cuda_curves *c, const float *points,
+                            uint32_t npoints, int on_device, lrt_result *err);
+int lrt_cuda_curves_wait(lrt_cuda_engine *e, lrt_result *err);
+
+/* Closest hits; returns the number of rays that hit, or -1. */
+int lrt_cuda_curves_trace(lrt_cuda_engine *e, lrt_cuda_curves *c, const lrt_ray *rays,
+                          uint32_t n, lrt_hit *out, lrt_result *err);
+
+/* A shaded test frame made on the device: a pinhole camera at `eye` looking along
+ * -z with the given half height at unit distance, one light with shadow rays when
+ * `shadow`. width * height packed RGBA8 into `rgba` (NULL: left on the device).
+ * Waits for the result. For measuring, not a renderer. */
+int lrt_cuda_curves_frame(lrt_cuda_engine *e, lrt_cuda_curves *c, const float eye[3],
+                          float half_height, uint32_t width, uint32_t height, int shadow,
+                          uint32_t *rgba, lrt_result *err);
+
 /* --- One-shot convenience (upload + trace + free) ------------------------- */
 int lrt_cuda_trace_scene(lrt_cuda_engine *e, const lrt_tri_scene *s,
                         const lrt_ray *rays, uint32_t n, lrt_hit *out,

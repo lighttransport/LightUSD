@@ -277,6 +277,10 @@ bool DecomposeMesh(const std::vector<float>& points, const std::vector<int>& cou
   Piece whole;
   size_t at = 0;
   const size_t nv = points.size() / 3;
+  if (nv == 0) {
+    *err = "mesh has no points";
+    return false;
+  }
   for (int c : counts) {
     if (c >= 3 && at + static_cast<size_t>(c) <= indices.size()) {
       auto P = [&](size_t k) {

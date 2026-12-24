@@ -1,0 +1,15 @@
+{
+  "comment": "Base scenes are gold, plastic, glass, bubblegum (StandardShaderBall example_material variants; converted by `render_parity.py prepare`). Variants below are created on the node on first use (variants.py); add your own with `render_parity.py variant NAME --material M --set input=v`.",
+  "variants": {
+    "bg_rs0":   {"material": "bubblegum", "set": ["subsurface_radius_scale=0,0,0"],
+                 "why": "all radii zero: must equal plain diffuse (compare vs bg_diffuse)"},
+    "bg_ronly": {"material": "bubblegum", "set": ["subsurface_radius_scale=1,0,0"], "why": "red-channel walk only"},
+    "bg_bonly": {"material": "bubblegum", "set": ["subsurface_radius_scale=0,0,0.068"], "why": "blue-channel walk only (short mfp)"},
+    "bg_diffuse": {"material": "bubblegum", "set": ["subsurface_weight=0", "base_color=1,0.22,0.493", "base_weight=1"],
+                   "why": "subsurface replaced by a diffuse of the same colour"},
+    "bg_spec":  {"material": "bubblegum", "set": ["subsurface_weight=0", "base_weight=0"],
+                 "why": "specular layer alone over a black base"},
+    "gold_rough": {"material": "gold", "set": ["specular_roughness=0.3"], "why": "isolate near-mirror MIS / fireflies"},
+    "glass_white": {"material": "glass", "set": ["transmission_color=1,1,1"], "why": "transmission tint convention"}
+  }
+}

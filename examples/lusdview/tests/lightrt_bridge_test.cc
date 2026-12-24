@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <cstdlib>
 #include "lightrt_mtlx_bridge.hh"
 #include "rt_scene_build.hh"
 #include "tydra/materialx.hh"
@@ -64,6 +65,14 @@ std::string MaterialTextureDir() {
 }  // namespace
 
 int main() {
+  // These cases check the lowered/packed graph structure node by node; the
+  // host graph optimizer (folding, merging) has its own test
+  // (mtlx_graph_opt_test.cc), so keep it out of the way here.
+#if defined(_WIN32)
+  _putenv_s("LUSDVIEW_GRAPH_OPT", "0");
+#else
+  setenv("LUSDVIEW_GRAPH_OPT", "0", 1);
+#endif
   {
     lusdview::DrawMaterialCPU indexedUv;
     indexedUv.materialXNodeGraphJson = R"json({"nodegraph":{"nodes":[
@@ -2118,10 +2127,10 @@ int main() {
     "nodegraph": {"nodes": [
       {"name":"st", "category":"texcoord1", "type":"vector2"},
       {"name":"place", "category":"place2d", "type":"vector2",
-       "inputs":[{"name":"in", "nodename":"st"},
+       "inputs":[{"name":"texcoord", "nodename":"st"},
                   {"name":"scale", "value":[2.0,3.0]},
                   {"name":"offset", "value":[0.1,0.2]},
-                  {"name":"rotation", "value":30.0}]},
+                  {"name":"rotate", "value":30.0}]},
       {"name":"img", "category":"image", "type":"color3",
        "inputs":[{"name":"file", "type":"filename", "value":"x.png",
                     "colorspace":"lin_ap1_scene"},
@@ -2132,33 +2141,61 @@ int main() {
                      "output":"base"}]
   })json";
   std::string placedError;
-  if (!lusdview::CompileMaterialXGraphRuntime(&placedImageMat, &placedError) ||
-      placedImageMat.materialXGraph.nodes.size() != 3 ||
-      placedImageMat.materialXGraph.nodes[1].op !=
-          lusdview::MaterialXGraphOpCPU::Transform2D ||
-      placedImageMat.materialXGraph.nodes[0].value[2][2] != 1.0f ||
-      placedImageMat.materialXGraph.nodes[2].colorSpaceToken !=
-          "lin_ap1_scene" ||
-      placedImageMat.materialXGraph.nodes[2].value[2][3] != 1.0f) {
+  // place2d lowers to graph math (V flip, (in - pivot) / scale, rotate2d,
+  // - offset, + pivot, flip back); the image then reads its UV from that
+  // chain on input 1 (value[2][3] selects it), never from the hit UV.
+  const bool placedCompiled =
+      lusdview::CompileMaterialXGraphRuntime(&placedImageMat, &placedError);
+  const auto& placedNodes = placedImageMat.materialXGraph.nodes;
+  bool placedRotates = false;
+  // The rotate amount reaches rotate2d as amount * -1 (the graph runs in
+  // flipped V, which mirrors the rotation); the optimizer folds it later.
+  for (const auto& node : placedNodes) {
+    const int amount = node.input[1];
+    placedRotates |= node.op == lusdview::MaterialXGraphOpCPU::Rotate2D &&
+                     amount >= 0 && amount < static_cast<int>(placedNodes.size()) &&
+                     placedNodes[size_t(amount)].op == lusdview::MaterialXGraphOpCPU::Multiply &&
+                     placedNodes[size_t(amount)].value[0][0] == 30.0f &&
+                     placedNodes[size_t(amount)].value[1][0] == -1.0f;
+  }
+  if (!placedCompiled || placedNodes.size() < 5 || !placedRotates ||
+      placedNodes.front().op != lusdview::MaterialXGraphOpCPU::Texcoord ||
+      placedNodes.front().value[2][2] != 1.0f ||
+      placedNodes.back().op != lusdview::MaterialXGraphOpCPU::Image ||
+      placedNodes.back().input[1] != static_cast<int>(placedNodes.size()) - 2 ||
+      placedNodes.back().colorSpaceToken != "lin_ap1_scene" ||
+      placedNodes.back().value[2][3] != 1.0f) {
     std::fprintf(stderr, "MaterialX placed image graph failed: %s\n",
                  placedError.c_str());
+    for (size_t i = 0; i < placedNodes.size(); ++i)
+      std::fprintf(stderr, "  node %zu: op %d inputs %d %d %d value1 %g uvsel %g\n", i,
+                   static_cast<int>(placedNodes[i].op), placedNodes[i].input[0],
+                   placedNodes[i].input[1], placedNodes[i].input[2],
+                   placedNodes[i].value[1][0], placedNodes[i].value[2][3]);
     return 1;
   }
   std::vector<float> placedPack(lusdview::kRtMaterialGraphFloats, 0.0f);
   lusdview::PackMaterialXGraphRuntime(placedImageMat, placedPack.data());
-  const size_t placedNode = lusdview::kRtMaterialGraphHeaderFloats +
-                            2 * lusdview::kRtMaterialGraphNodeFloats;
-  const size_t placedTransform = lusdview::kRtMaterialGraphHeaderFloats +
-                                 lusdview::kRtMaterialGraphNodeFloats;
-  if (placedPack[placedNode] !=
-          static_cast<float>(lusdview::MaterialXGraphOpCPU::Image) ||
+  // The packer may fold/reorder; find the image and rotate2d nodes.
+  size_t placedNode = 0;
+  bool placedPackRotates = false;
+  for (int n = 0; n < lusdview::kRtMaterialGraphMaxNodes; ++n) {
+    const size_t at = lusdview::kRtMaterialGraphHeaderFloats +
+                      size_t(n) * lusdview::kRtMaterialGraphNodeFloats;
+    if (placedPack[at] == static_cast<float>(lusdview::MaterialXGraphOpCPU::Image))
+      placedNode = at;
+    placedPackRotates |=
+        placedPack[at] == static_cast<float>(lusdview::MaterialXGraphOpCPU::Rotate2D);
+  }
+  const float placedUvNode = placedNode ? placedPack[placedNode + 2] : -1.0f;
+  if (!placedNode || !placedPackRotates ||
+      placedUvNode < 0.0f ||
+      placedUvNode >= float((placedNode - lusdview::kRtMaterialGraphHeaderFloats) /
+                            lusdview::kRtMaterialGraphNodeFloats) ||
       placedPack[placedNode + 15] != 1.0f ||
-      placedPack[placedNode + 2] != 1.0f ||
       !Near(placedPack[placedNode + 4], 0.2f) ||
       !Near(placedPack[placedNode + 5], 0.3f) ||
-      !Near(placedPack[placedNode + 6], 0.4f) ||
-      placedPack[placedNode + 12] != 1.0f ||
-      !Near(placedPack[placedTransform + 15], 30.0f)) {
+      !Near(placedPack[placedNode + 6], 0.4f)) {
     std::fprintf(stderr, "MaterialX placed image graph packing failed\n");
     return 1;
   }
@@ -2417,6 +2454,47 @@ int main() {
       std::fprintf(stderr, "override texture cap not honored\n");
       return 1;
     }
+    // The 256-entry table matches the per-texel conversion it replaced, for
+    // every correction code and source encoding, on all 256 values.
+    lusdview::DrawTextureCPU ramp;
+    ramp.image.width = 256; ramp.image.height = 1; ramp.image.channels = 4;
+    ramp.image.data.resize(256u * 4u);
+    for (int v = 0; v < 256; ++v)
+      for (int c = 0; c < 4; ++c)
+        ramp.image.data[size_t(v) * 4u + size_t(c)] = uint8_t(c == 3 ? 255 - v : (v + 85 * c) & 255);
+    for (int srgb = 0; srgb < 2; ++srgb)
+      for (int corr = 1; corr <= 12; ++corr) {
+        ramp.srgb = srgb != 0;
+        lusdview::DrawTextureCPU got;
+        if (!lusdview::MaterialXBuildTransferOverrideTexture(ramp, corr, 1u << 20, &got)) {
+          std::fprintf(stderr, "override table: code %d not converted\n", corr);
+          return 1;
+        }
+        for (int v = 0; v < 256; ++v) {
+          float rgb[3];
+          for (int c = 0; c < 3; ++c) {
+            const float raw = ramp.image.data[size_t(v) * 4u + size_t(c)] / 255.0f;
+            rgb[c] = ramp.srgb ? (raw <= 0.04045f ? raw / 12.92f
+                                                  : std::pow((raw + 0.055f) / 1.055f, 2.4f))
+                               : raw;
+          }
+          lusdview::MaterialXGraphCorrectSampleTransfer(rgb, corr);
+          for (int c = 0; c < 4; ++c) {
+            uint8_t want = ramp.image.data[size_t(v) * 4u + size_t(c)];
+            if (c < 3) {
+              const float x = std::min(1.0f, std::max(0.0f, rgb[c]));
+              want = uint8_t((x <= 0.0031308f ? 12.92f * x
+                                              : 1.055f * std::pow(x, 1.0f / 2.4f) - 0.055f) *
+                                 255.0f + 0.5f);
+            }
+            if (got.image.data[size_t(v) * 4u + size_t(c)] != want) {
+              std::fprintf(stderr, "override table: code %d srgb %d value %d ch %d: %d != %d\n",
+                           corr, srgb, v, c, got.image.data[size_t(v) * 4u + size_t(c)], want);
+              return 1;
+            }
+          }
+        }
+      }
   }
 
   lusdview::DrawMaterialCPU fixedIdGraphMat;
@@ -2658,13 +2736,114 @@ int main() {
     std::fprintf(stderr, "shared RT identical-texture deduplication is incorrect\n");
     return 1;
   }
+  // Wide texels (CUDA/HIP): a 16-bit source keeps its unorm16 texels and sRGB
+  // flag at level 0, mips are linear half; HDR is half throughout, unclamped.
+  {
+    auto halfAt = [](const lusdview::HostTextureTable& t, size_t byte) {
+      return uint16_t(t.texels[byte] | (t.texels[byte + 1] << 8));
+    };
+    lusdview::DrawTextureCPU tex16 = mipTexture;
+    tex16.mipImages.clear();
+    tex16.image.width = tex16.image.height = 2;
+    tex16.image.data.assign(2 * 2 * 4, 1);
+    tex16.srgb = true;
+    tex16.rgba16 = {0, 0, 0, 65535, 65535, 65535, 65535, 65535,
+                    0, 0, 0, 65535, 65535, 65535, 65535, 65535};
+    lusdview::DrawTextureCPU hdr = tex16;
+    hdr.rgba16.clear();
+    hdr.isHDR = true;
+    hdr.hdrRGB.assign(2 * 2 * 3, 4.0f);
+    hdr.image.data.assign(2 * 2 * 4, 255);
+    lusdview::DrawMaterialCPU twoMaterial = mipMaterial;
+    twoMaterial.baseColorTex = 1;
+    lusdview::HostTextureTable wide;
+    lusdview::BuildHostTextureTable({tex16, hdr}, {mipMaterial, twoMaterial},
+                                    &wide, nullptr, 0, /*wideTexels=*/true);
+    const int fmt16 = lusdview::kTexFmtRgba16 << 4;
+    const int fmtHalf = lusdview::kTexFmtRgba16F << 4;
+    if (wide.textures.size() != 4 || wide.texels.size() != 2 * 40 ||
+        wide.textures[0].srgb != (fmt16 | 1) ||
+        wide.textures[1].srgb != fmtHalf || wide.textures[1].width != 1 ||
+        wide.textures[0].mipCount != 2 || wide.textures[0].firstMip != 1 ||
+        halfAt(wide, 8) != 65535 ||                       // texel 1 red, unorm16
+        halfAt(wide, 32) != 0x3800 ||                     // mip: mean of 0 and 1
+        halfAt(wide, 38) != 0x3c00 ||                     // mip alpha 1.0
+        wide.textures[2].srgb != fmtHalf ||
+        halfAt(wide, size_t(wide.textures[2].offset)) != 0x4400 ||  // 4.0
+        halfAt(wide, size_t(wide.textures[3].offset)) != 0x4400) {
+      std::fprintf(stderr, "shared RT wide (HDR/16-bit) texel packing is incorrect\n");
+      return 1;
+    }
+    lusdview::HostTextureTable narrow;
+    lusdview::BuildHostTextureTable({tex16}, {mipMaterial}, &narrow);
+    if (narrow.textures.empty() || narrow.textures[0].srgb != 1 ||
+        narrow.texels.size() != 2 * 2 * 4) {
+      std::fprintf(stderr, "8-bit RT texture packing changed without wideTexels\n");
+      return 1;
+    }
+  }
+  // The same image bound as sRGB colour and as linear data shares its texels:
+  // a second descriptor chain (own sRGB flag and mip links), no second copy.
+  lusdview::DrawTextureCPU srgbTexture = mipTexture;
+  srgbTexture.srgb = true;
+  lusdview::DrawTextureCPU linearTexture = mipTexture;
+  linearTexture.srgb = false;
+  linearTexture.wrapS = 2;
+  lusdview::HostTextureTable aliasTable;
+  lusdview::BuildHostTextureTable({srgbTexture, linearTexture},
+                                  {mipMaterial, duplicateMaterial},
+                                  &aliasTable);
+  if (aliasTable.textures.size() != 6 || aliasTable.texels.size() != 84 ||
+      aliasTable.sourceToTable.size() != 2 ||
+      aliasTable.sourceToTable[0] != 0 || aliasTable.sourceToTable[1] != 3 ||
+      aliasTable.textures[0].srgb != 1 || aliasTable.textures[3].srgb != 0 ||
+      aliasTable.textures[3].wrapS != 2 ||
+      aliasTable.textures[3].offset != aliasTable.textures[0].offset ||
+      aliasTable.textures[4].offset != aliasTable.textures[1].offset ||
+      aliasTable.textures[5].offset != aliasTable.textures[2].offset ||
+      aliasTable.textures[3].firstMip != 4 ||
+      aliasTable.textures[4].firstMip != 5 ||
+      aliasTable.textures[5].firstMip != -1 ||
+      aliasTable.textures[5].srgb != 0) {
+    std::fprintf(stderr, "shared RT texel aliasing across sampling state is incorrect\n");
+    return 1;
+  }
+  // Over the byte budget the texture is packed from a lower mip level (here
+  // 2x2 + 1x1 = 20 bytes <= 32) ...
   lusdview::HostTextureTable budgetTable;
   lusdview::BuildHostTextureTable({mipTexture}, {mipMaterial}, &budgetTable,
                                   nullptr, 32);
-  if (!budgetTable.textures.empty() || !budgetTable.texels.empty() ||
+  if (budgetTable.textures.size() != 2 || budgetTable.texels.size() != 20 ||
       budgetTable.sourceToTable.size() != 1 ||
-      budgetTable.sourceToTable[0] != -1 || budgetTable.matTex.empty() ||
-      budgetTable.matTex[0] != -1) {
+      budgetTable.sourceToTable[0] != 0 || budgetTable.matTex.empty() ||
+      budgetTable.matTex[0] != 0 || budgetTable.textures[0].width != 2 ||
+      budgetTable.textures[0].mipCount != 2 ||
+      budgetTable.textures[0].firstMip != 1 ||
+      budgetTable.textures[1].width != 1 || budgetTable.texels[0] != 128 ||
+      budgetTable.texels[16] != 64) {
+    std::fprintf(stderr, "shared RT texture byte budget level skip is incorrect\n");
+    return 1;
+  }
+  // ... and past its stored mips by box reduction; one that cannot fit even
+  // at 1x1 is still rejected.
+  lusdview::DrawTextureCPU noMipTexture = mipTexture;
+  noMipTexture.mipImages.clear();
+  lusdview::HostTextureTable reducedTable;
+  lusdview::BuildHostTextureTable({noMipTexture}, {mipMaterial}, &reducedTable,
+                                  nullptr, 16);
+  if (reducedTable.textures.size() != 1 || reducedTable.texels.size() != 16 ||
+      reducedTable.textures[0].width != 2 || reducedTable.textures[0].height != 2 ||
+      reducedTable.texels[0] != 255) {
+    std::fprintf(stderr, "shared RT texture byte budget box reduction is incorrect\n");
+    return 1;
+  }
+  lusdview::HostTextureTable rejectTable;
+  lusdview::BuildHostTextureTable({mipTexture}, {mipMaterial}, &rejectTable,
+                                  nullptr, 2);
+  if (!rejectTable.textures.empty() || !rejectTable.texels.empty() ||
+      rejectTable.sourceToTable.size() != 1 ||
+      rejectTable.sourceToTable[0] != -1 || rejectTable.matTex.empty() ||
+      rejectTable.matTex[0] != -1) {
     std::fprintf(stderr, "shared RT texture byte budget is incorrect\n");
     return 1;
   }

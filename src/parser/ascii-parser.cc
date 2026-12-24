@@ -11,6 +11,7 @@
 #include "strfmt.hh"
 #include "usda-lazy-source.hh"
 #include "value-parser.hh"
+#include "writer/dtoa.hh"
 #include "writer/value-printer.hh"
 #include "external/fast_float/include/fast_float/fast_float.h"
 
@@ -788,7 +789,7 @@ bool AsciiParser::Impl::ReadArcRef(std::string* out) {
       scl = 1.0;
     }
     if (off != 0.0 || scl != 1.0) {
-      ref += "?layerOffset=" + std::to_string(off) + ":" + std::to_string(scl);
+      ref += "?layerOffset=" + dtos(off) + ":" + dtos(scl);
     }
     if (!custom_data.empty()) ref += '\x1f' + custom_data;
   }
@@ -1068,8 +1069,9 @@ bool AsciiParser::Impl::ParseMetadataBlock() {
           }
           if (prim) {
             std::string absolute_source, absolute_target;
-            if (!ResolveRelocatePath(src, prim->path().str(), &absolute_source) ||
-                !ResolveRelocatePath(dst, prim->path().str(), &absolute_target)) return false;
+            const std::string anchor = ResolveTarget(prim->path().str(), ".");
+            if (!ResolveRelocatePath(src, anchor, &absolute_source) ||
+                !ResolveRelocatePath(dst, anchor, &absolute_target)) return false;
             prim->meta().relocates().emplace_back(std::move(absolute_source), std::move(absolute_target));
           }
           Match(TokenType::Comma);
@@ -1114,31 +1116,7 @@ bool AsciiParser::Impl::ParseMetadataBlock() {
     } else if (key == "apiSchemas") {
       prim->meta().setApiSchemasAuthored();
       std::vector<std::string> schemas;
-      if (Check(TokenType::None)) {
-        lexer_->next();
-      } else if (Match(TokenType::OpenBracket)) {
-        while (!Check(TokenType::CloseBracket) && !AtEnd()) {
-          // Schema names are authored as quoted strings (`"PhysicsRigidBodyAPI"`);
-          // accept bare identifiers too. expect() consumes even on mismatch, so
-          // Check the token type first.
-          std::string schema;
-          if (Check(TokenType::String)
-                  ? lexer_->expect(TokenType::String, schema)
-                  : lexer_->expect(TokenType::Identifier, schema)) {
-            schemas.push_back(schema);
-          }
-          Match(TokenType::Comma);
-        }
-        Match(TokenType::CloseBracket);
-      } else if (Check(TokenType::String)) {
-        // Non-bracketed single value (`prepend apiSchemas = "FooAPI"`): must
-        // be consumed here, or the metadata loop's bare-string rule assigns
-        // it to the prim DOC (double corruption).
-        std::string schema;
-        if (lexer_->expect(TokenType::String, schema)) {
-          schemas.push_back(schema);
-        }
-      }
+      if (!ParseNameList("apiSchemas", &schemas)) return false;
       StringListOps& edits = prim->meta().apiSchemaEdits();
       edits.authored = true;
       if (arc_qual != ArcQual::Explicit && edits.is_explicit) {
@@ -1272,27 +1250,7 @@ bool AsciiParser::Impl::ParseMetadataBlock() {
       }
     } else if (key == "clipSets") {
       std::vector<std::string> names;
-      if (Check(TokenType::None)) {
-        lexer_->next();
-      } else if (Match(TokenType::OpenBracket)) {
-        while (!Check(TokenType::CloseBracket) && !AtEnd()) {
-          std::string name;
-          if (Check(TokenType::String)
-                  ? lexer_->expect(TokenType::String, name)
-                  : lexer_->expect(TokenType::Identifier, name)) {
-            names.push_back(name);
-          }
-          Match(TokenType::Comma);
-        }
-        Match(TokenType::CloseBracket);
-      } else {
-        std::string name;
-        if (Check(TokenType::String)
-                ? lexer_->expect(TokenType::String, name)
-                : lexer_->expect(TokenType::Identifier, name)) {
-          names.push_back(name);
-        }
-      }
+      if (!ParseNameList("clipSets", &names)) return false;
 
       StringListOps& edits = prim->meta().clipSetEdits();
       edits.authored = true;
@@ -1335,31 +1293,7 @@ bool AsciiParser::Impl::ParseMetadataBlock() {
       // variantSets = ["setName1", "setName2"]  OR a single bare string
       // (`add variantSets = "shadingVariant"`). Declarations only; no body here.
       std::vector<std::string> authored_names;
-      auto add_vs = [&](const std::string& vs_name) {
-        authored_names.push_back(vs_name);
-      };
-      if (Match(TokenType::OpenBracket)) {
-        while (!Check(TokenType::CloseBracket) && !AtEnd()) {
-          // expect() consumes even on mismatch, so dispatch on the peeked type
-          // (the old `expect(String) || expect(Identifier)` dropped identifier
-          // names by consuming them in the failed String branch).
-          std::string vs_name;
-          if (Check(TokenType::String)
-                  ? lexer_->expect(TokenType::String, vs_name)
-                  : lexer_->expect(TokenType::Identifier, vs_name)) {
-            add_vs(vs_name);
-          }
-          Match(TokenType::Comma);
-        }
-        Match(TokenType::CloseBracket);
-      } else {
-        std::string vs_name;
-        if (Check(TokenType::String)
-                ? lexer_->expect(TokenType::String, vs_name)
-                : lexer_->expect(TokenType::Identifier, vs_name)) {
-          add_vs(vs_name);
-        }
-      }
+      if (!ParseNameList("variantSets", &authored_names)) return false;
 
       StringListOps& edits = prim->meta().variantSetNameEdits();
       edits.authored = true;
@@ -1441,40 +1375,14 @@ bool AsciiParser::Impl::ParseMetadataBlock() {
       // supports a selection per set; record them all in variantSelections()
       // (keeping the legacy single field set to the first for back-compat).
       if (prim) prim->meta().setVariantSelectionsAuthored();
-      if (Match(TokenType::OpenBrace)) {
-        while (!Check(TokenType::CloseBrace) && !AtEnd()) {
-          // Optional leading type name ("string"); the key may be a quoted
-          // string or a bare identifier.
-          std::string set_name;
-          if (Check(TokenType::String)) {
-            lexer_->expect(TokenType::String, set_name);
-          } else if (Check(TokenType::Identifier)) {
-            std::string first;
-            lexer_->expect(TokenType::Identifier, first);
-            // `string set = ...` -> first is the type name, read the real key.
-            if (!Check(TokenType::Equals) &&
-                (Check(TokenType::Identifier) || Check(TokenType::String))) {
-              if (Check(TokenType::String)) {
-                lexer_->expect(TokenType::String, set_name);
-              } else {
-                lexer_->expect(TokenType::Identifier, set_name);
-              }
-            } else {
-              set_name = first;
-            }
-          } else {
-            break;
-          }
-          if (!Match(TokenType::Equals)) break;
-          std::string sel_name;
-          if (!lexer_->expect(TokenType::String, sel_name)) break;
-          prim->meta().variantSelections().emplace_back(set_name, sel_name);
-          if (prim->meta().variantSelection.empty()) {
-            prim->meta().variantSelection = set_name + "=" + sel_name;
-          }
-          Match(TokenType::Comma);
+      std::vector<std::pair<std::string, std::string>> selections;
+      if (!ParseVariantSelections(&selections)) return false;
+      if (prim) {
+        for (auto& sel : selections) {
+          if (prim->meta().variantSelection.empty())
+            prim->meta().variantSelection = sel.first + "=" + sel.second;
+          prim->meta().variantSelections().push_back(std::move(sel));
         }
-        Match(TokenType::CloseBrace);
       }
     } else {
       // Unknown (unmodeled) metadata: consume the value structurally, but
@@ -1486,7 +1394,7 @@ bool AsciiParser::Impl::ParseMetadataBlock() {
       const bool skipped = SkipValueLike();
       if (skipped) {
         lexer_->peek();  // scan the FOLLOWING token; its start bounds the value
-        size_t vend = lexer_->token_start();
+        size_t vend = lexer_->previous_token_end();
         const char* base = lexer_->input_data();
         while (vend > vstart &&
                (base[vend - 1] == ' ' || base[vend - 1] == '\t' ||

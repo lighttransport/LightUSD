@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "render-converter-internal.hh"
+#include "render-converter-assembly.hh"
 #include "schema/geom-point-instancer.hh"
 #include "tangent-quantize.hh"
 #include <algorithm>
@@ -152,5 +153,56 @@ bool RenderSceneConverter::Impl::ConvertPointInstancer(const UsdPrim& prim,
   out->valid = data.valid;
   out->validation_error = std::move(data.validation_error);
   return true;
+}
+
+void RenderSceneConverter::Impl::ResolvePointInstancers(RenderScene* scene) {
+  if (!scene) return;
+  NestedInstanceLimit nested_limit;
+  nested_limit.remaining = config_.limits.max_render_records;
+  const size_t max_draws =
+      OperationByteLimit() / sizeof(RenderPointInstanceDraw);
+  for (size_t id = 0; id < scene->point_instancers.size(); ++id) {
+    RenderPointInstancer& instancer = scene->point_instancers[id];
+    if (!instancer.valid) {
+      AddWarning("Invalid PointInstancer data at " + instancer.prim_path +
+                 ": " + instancer.validation_error);
+    }
+    nested_limit.exceeded = false;
+    nested_limit.unsupported = false;
+    ResolvePointInstancerPrototypeBindings(scene, &instancer, &nested_limit);
+    if (nested_limit.exceeded) {
+      AddConversionWarning(instancer.prim_path,
+          "PointInstancer '" + instancer.prim_path +
+          "': nested instance limit reached; some nested instances are "
+          "missing");
+    }
+    if (nested_limit.unsupported) {
+      AddConversionWarning(instancer.prim_path,
+          "PointInstancer '" + instancer.prim_path +
+          "': a nested PointInstancer was skipped (cyclic, or converted "
+          "without instance transforms)");
+    }
+    for (size_t proto_i = 0; proto_i < instancer.prototype_paths.size();
+         ++proto_i) {
+      if (proto_i >= instancer.prototype_node_ids.size() ||
+          instancer.prototype_node_ids[proto_i] < 0) {
+        AddWarning("Unresolved PointInstancer prototype at " +
+                   instancer.prim_path + ": " +
+                   instancer.prototype_paths[proto_i]);
+      } else if (instancer.prototype_mesh_count(proto_i) == 0) {
+        AddWarning("PointInstancer prototype has no meshes at " +
+                   instancer.prim_path + ": " +
+                   instancer.prototype_paths[proto_i]);
+      }
+    }
+    if ((config_.point_instancer.build_instance_draws ||
+         config_.point_instancer.duplicate_meshes) &&
+        !AppendPointInstanceDraws(static_cast<int32_t>(id), &instancer, scene,
+                                  max_draws)) {
+      AddConversionWarning(instancer.prim_path,
+          "PointInstancer '" + instancer.prim_path +
+          "': memory limit reached while expanding instance draws");
+    }
+  }
 }
 }}  // namespace lightusd::tydra

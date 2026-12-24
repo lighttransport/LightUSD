@@ -88,6 +88,8 @@ GeometryInfo RenderSceneConverter::GetGeometryInfo(const UsdPrim& prim, Geometry
   return impl_->GetGeometryInfo(prim, kind, id);
 }
 
+void RenderSceneConverter::BeginOperation() { impl_->ResetOperationState(); }
+
 bool RenderSceneConverter::ConvertExtentProxy(const UsdPrim& prim, RenderMesh* out) {
   return impl_->ConvertExtentProxy(prim, out);
 }

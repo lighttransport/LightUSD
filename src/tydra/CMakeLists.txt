@@ -303,6 +303,35 @@ target_sources(tydra PRIVATE
     $<TARGET_OBJECTS:lightusd_ptex_objects>
     $<TARGET_OBJECTS:lightusd_subdiv_objects>)
 
+if(LIGHTUSD_BUILD_TESTS AND NOT TARGET test_subdiv_patch)
+  # tsd feature-adaptive patch table vs tsd's limit surface; the OpenSubdiv
+  # regression shapes join the corpus when OpenSubdiv_ROOT names a checkout.
+  add_executable(test_subdiv_patch
+      "${CMAKE_CURRENT_LIST_DIR}/../../tests/feat/subdiv/test-subdiv-patch.cc"
+      $<TARGET_OBJECTS:lightusd_subdiv_objects>)
+  target_compile_features(test_subdiv_patch PRIVATE cxx_std_17)
+  target_include_directories(test_subdiv_patch PRIVATE "${CMAKE_CURRENT_LIST_DIR}/.."
+      "${CMAKE_CURRENT_LIST_DIR}/../../tests/feat/subdiv")
+  target_compile_definitions(test_subdiv_patch PRIVATE
+      LIGHTUSD_TSD_BSPLINE_VECTORS="${CMAKE_CURRENT_LIST_DIR}/../../tests/feat/subdiv/bspline_lean_vectors.txt")
+  set(_tsd_patch_args)
+  if(OpenSubdiv_ROOT AND EXISTS "${OpenSubdiv_ROOT}/regression/shapes")
+    set(_tsd_patch_args "${OpenSubdiv_ROOT}/regression/shapes")
+  endif()
+  add_test(NAME core_test_subdiv_patch COMMAND test_subdiv_patch ${_tsd_patch_args})
+  set_tests_properties(core_test_subdiv_patch PROPERTIES LABELS "subd" TIMEOUT 900)
+
+  # tsd against exact whole-mesh refinements generated in Lean.
+  add_executable(test_subdiv_lean_vectors
+      "${CMAKE_CURRENT_LIST_DIR}/../../tests/feat/subdiv/test-subdiv-lean-vectors.cc"
+      $<TARGET_OBJECTS:lightusd_subdiv_objects>)
+  target_compile_features(test_subdiv_lean_vectors PRIVATE cxx_std_17)
+  target_include_directories(test_subdiv_lean_vectors PRIVATE "${CMAKE_CURRENT_LIST_DIR}/..")
+  add_test(NAME core_test_subdiv_lean_vectors COMMAND test_subdiv_lean_vectors
+      "${CMAKE_CURRENT_LIST_DIR}/../../tests/feat/subdiv/tsd_lean_vectors.txt")
+  set_tests_properties(core_test_subdiv_lean_vectors PROPERTIES LABELS "subd" TIMEOUT 120)
+endif()
+
 # Optional: Build test
 option(LIGHTUSD_TYDRA_BUILD_TESTS "Build tests for Tydra" OFF)
 

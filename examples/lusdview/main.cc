@@ -337,6 +337,7 @@ int main(int argc, char** argv) {
       lusdview::TransparencyMode::Auto;
   bool transparencyExplicit = false;
   bool vkDeviceExplicit = false;
+  bool wantD3D12 = false;     // --d3d12: D3D12 compute path tracer (Windows)
   bool lusdrenderCapture = false;           // --capture-backend lusdrender
   std::vector<std::string> lusdrenderArgs;  // --lusdrender-arg ARG (repeatable)
   bool wantCuda = false;      // --cuda: CUDA BVH ray-traced screenshot (cuew runtime)
@@ -447,6 +448,21 @@ int main(int argc, char** argv) {
   bool asyncTextureDecode = false;
   bool subdivisionAutoExplicit = false;
   int subdivisionAutoMaxLevel = 3;
+  bool subdDirect = false;
+  int subdIsolation = 4;
+  bool ribbonCurves = false;
+  bool movingCurves = false;
+  std::string curveColorBy, curveClipBy;
+  lusdview::CurveDisplay curveDisplay;
+  float curveLod = 0.0f;
+  bool curveFlagsOk = true;
+  const auto parseRange = [&](const char* text, float range[2]) {  // MIN,MAX
+    char* end = nullptr;
+    range[0] = std::strtof(text, &end);
+    const char* second = end;
+    if (end != text && *end == ',') range[1] = std::strtof(++second, &end);
+    curveFlagsOk = curveFlagsOk && end != second && second != text && !*end && range[0] <= range[1];
+  };
   bool subdivisionAutoMaxExplicit = false;
   std::map<std::string, int> subdivisionPrimLevels;
   std::optional<double> timeCode;         // --time T: evaluate the scene at this
@@ -811,6 +827,36 @@ int main(int argc, char** argv) {
       subdivisionLevel = std::max(0, std::atoi(argv[++i]));
     } if (std::strncmp(argv[i], "--subdivision-level=", 20) == 0) {
       subdivisionLevel = std::max(0, std::atoi(argv[i] + 20));
+    } if (std::strcmp(argv[i], "--subd-direct") == 0) {
+      subdDirect = true;
+    } if (std::strcmp(argv[i], "--ribbon-curves") == 0) {
+      ribbonCurves = true;
+    } if (std::strcmp(argv[i], "--moving-curves") == 0) {
+      movingCurves = true;
+    } if (std::strcmp(argv[i], "--curve-color-by") == 0 && (i + 1) < argc) {
+      curveColorBy = argv[++i];
+    } if (std::strcmp(argv[i], "--curve-clip-by") == 0 && (i + 1) < argc) {
+      curveClipBy = argv[++i];
+    } if (std::strcmp(argv[i], "--curve-range") == 0 && (i + 1) < argc) {
+      parseRange(argv[++i], curveDisplay.range);
+      curveDisplay.haveRange = true;
+    } if (std::strcmp(argv[i], "--curve-clip") == 0 && (i + 1) < argc) {
+      parseRange(argv[++i], curveDisplay.clipRange);
+      curveDisplay.clip = true;
+    } if (std::strcmp(argv[i], "--curve-trail") == 0 && (i + 1) < argc) {
+      curveDisplay.trail = std::strtof(argv[++i], nullptr);
+      curveFlagsOk = curveFlagsOk && curveDisplay.trail > 0.0f;
+    } if (std::strcmp(argv[i], "--curve-lod") == 0 && (i + 1) < argc) {
+      curveLod = std::strtof(argv[++i], nullptr);
+      curveFlagsOk = curveFlagsOk && curveLod >= 0.0f && curveLod <= 1000.0f;
+    } if (std::strcmp(argv[i], "--curve-colormap") == 0 && (i + 1) < argc) {
+      ++i;
+      curveDisplay.colormap = -1;
+      for (int k = 0; k < lusdview::kCurveColormaps; ++k)
+        if (std::strcmp(argv[i], lusdview::kCurveColormapNames[k]) == 0) curveDisplay.colormap = k;
+      curveFlagsOk = curveFlagsOk && curveDisplay.colormap >= 0;
+    } if (std::strcmp(argv[i], "--subd-isolation") == 0 && (i + 1) < argc) {
+      subdIsolation = std::clamp(std::atoi(argv[++i]), 1, 8);
     } if (std::strcmp(argv[i], "--subdivision-auto") == 0) {
       subdivisionAuto = true;
       subdivisionAutoExplicit = true;
@@ -1093,6 +1139,8 @@ int main(int argc, char** argv) {
         LOGE("--focus-distance must be a finite positive number"); return 1;
       }
       focusDistanceOverride = v;
+    } if (std::strcmp(argv[i], "--d3d12") == 0) {
+      wantD3D12 = true;
     } if (std::strcmp(argv[i], "--cuda") == 0) {
       wantCuda = true;
     } if (std::strcmp(argv[i], "--optix") == 0) {
@@ -1151,13 +1199,24 @@ int main(int argc, char** argv) {
         LOGE("--cuda-cache-dir requires a non-empty path");
         return 1;
       }
-    } if (std::strcmp(argv[i], "--hip") == 0) {
+    } if (std::strcmp(argv[i], "--opencl-rt") == 0) {
+      // The HIP backend's host code on OpenCL (opencl/opencl_hip_shim.cc).
+#if defined(_WIN32)
+      _putenv_s("LUSDVIEW_RT_API", "opencl");
+#else
+      setenv("LUSDVIEW_RT_API", "opencl", 1);
+#endif
+      wantHip = true;
+    } if (std::strcmp(argv[i], "--hip") == 0 ||
+               std::strcmp(argv[i], "--metal-rt") == 0) {
+      // --metal-rt: the HIP backend, served by Metal on Apple builds
+      // (LUSDVIEW_WITH_METAL_RT, metal/metal_hip_shim.mm).
       wantHip = true;
     } if (std::strcmp(argv[i], "--capture-backend") == 0 && (i + 1) < argc) {
-      const std::string backend = argv[++i];
-      if (backend == "lusdrender") {
+      const std::string captureBackend = argv[++i];
+      if (captureBackend == "lusdrender") {
         lusdrenderCapture = true;
-      } else if (backend != "viewer") {
+      } else if (captureBackend != "viewer") {
         std::fprintf(stderr, "--capture-backend: expected viewer or lusdrender\n");
         return 2;
       }
@@ -1378,6 +1437,8 @@ int main(int argc, char** argv) {
           "  --preview-volume-headlight / --preview-volume-no-shadows  Lighting controls.\n"
           "  --preview-no-source-refine  Keep the initial cached samples.\n"
           "  --preview-volume-carrier  Use cached isosurface meshes.\n"
+          "  --d3d12       Path-trace the headless screenshot on D3D12 (Windows;\n"
+          "                native Slang compute-BVH kernel, software BVH).\n"
           "  --cuda        Ray-trace the screenshot on CUDA (driver API + NVRTC "
           "loaded at runtime via cuew; falls back if no CUDA device).\n"
           "  --cuda-rt-backend MODE  CUDA traversal: auto, optix, or software.\n"
@@ -1531,6 +1592,31 @@ int main(int argc, char** argv) {
           "subdivisionScheme is not none.\n"
           "  --subdivision-prim /Prim/Path=N  Override subdivision level for one "
           "mesh prim. Repeatable; ':' is also accepted as the separator.\n"
+          "  --subd-direct  Ray trace catmullClark meshes as their limit surface "
+          "(bicubic Bezier patches, Bezier clipping) instead of refining them. "
+          "Vulkan ray query (--rt) and HIP (--hip); other renderers show the control "
+          "cage.\n"
+          "  --subd-isolation N  Feature isolation depth for --subd-direct, 1..8 "
+          "(default 4).\n"
+          "  --ribbon-curves  Ray trace BasisCurves as analytic ray-facing ribbons "
+          "(quadratic Bezier segments) instead of tessellated tubes/overlays. "
+          "Vulkan ray query (--rt) and HIP (--hip).\n"
+          "  --moving-curves  Points and BasisCurves with time samples follow the "
+          "timeline as balls and round tubes, over a tree rebuilt on the GPU for "
+          "each frame. CUDA (--cuda) only; displayColor stays that of the load time.\n"
+          "  --curve-color-by PRIMVAR  Colour Points and round BasisCurves (balls and tubes "
+          "as with --moving-curves, which it implies; also ones that do not move) by a "
+          "primvar: a number, or a vector's length, for each point, curve or prim.\n"
+          "  --curve-range MIN,MAX  Values at the ends of the colormap (default: of the data).\n"
+          "  --curve-colormap viridis|plasma|turbo|coolwarm|gray  (default viridis).\n"
+          "  --curve-clip-by PRIMVAR  The primvar --curve-clip and --curve-trail go by "
+          "(default: that of --curve-color-by).\n"
+          "  --curve-clip MIN,MAX  Show only the parts of the curves with values in the range.\n"
+          "  --curve-trail LENGTH  Show only values from LENGTH before the time code up to it, "
+          "for instance of a particle's time along its path.\n"
+          "  --curve-lod PIXELS  Trace Points and round BasisCurves that do not move with "
+          "fewer points along each curve, chosen for the camera, so that surfaces stay "
+          "within PIXELS (0.25 is hard to see) of where they were. Implies --moving-curves.\n"
           "  --subdivision-auto  Estimate per-prim subdivision levels from the "
           "auto-fit camera screen coverage and re-convert once. Explicit "
           "--subdivision-prim overrides win.\n"
@@ -1596,6 +1682,18 @@ int main(int argc, char** argv) {
       return 0;
     } else if (i == argumentIndex && argv[i][0] != '-') {
       file = argv[i];
+    }
+  }
+
+  // Asset paths in the scene resolve against its directory; with a relative
+  // scene path that directory was relative too and textures silently went
+  // missing when lusdview ran from another folder. Anchor local files here.
+  if (!file.empty() && file.find("://") == std::string::npos) {
+    std::error_code ec;
+    const std::filesystem::path p(file);
+    if (p.is_relative() && std::filesystem::exists(p, ec)) {
+      const std::filesystem::path abs = std::filesystem::absolute(p, ec);
+      if (!ec) file = abs.lexically_normal().string();
     }
   }
 
@@ -2207,6 +2305,17 @@ int main(int argc, char** argv) {
     lo.textureBudgetExplicit = textureBudgetExplicit;
     lo.textureCompressionExplicit = textureCompressionExplicit;
     lo.textureMipsExplicit = mipsExplicit;
+    // A run whose frames are path traced by CUDA/HIP samples RGBA8 texels: the
+    // RT texture table decodes block-compressed textures back to RGBA8, so CPU
+    // compression would only cost load time (an hour for 268 4K textures). Such
+    // a run keeps textures uncompressed unless --texture-compress asks; the RT
+    // table fits its budget by packing from a lower mip level instead.
+    // Interactive sessions keep the raster-driven choice.
+    if (wantPathTrace && (wantCuda || wantHip) && maxFrames >= 0 &&
+        !textureCompressionExplicit) {
+      lo.textureOptions.compression = lusdview::TextureCompressionMode::Off;
+      lo.textureCompressionExplicit = true;
+    }
     if (effectiveProfile == LargeSceneProfile::ProceduralHeavy && !headless &&
         maxFrames < 0) {
       // An explicit --texture-fit outranks a profile's implicit texture cap
@@ -2231,6 +2340,28 @@ int main(int argc, char** argv) {
     }
     lo.subdivisionLevel = std::max(0, subdivisionLevel.value_or(2));
     lo.subdivisionAuto = subdivisionAuto;
+    lo.subdDirect = subdDirect;
+    lo.subdIsolation = subdIsolation;
+    lo.ribbonCurves = ribbonCurves;
+    if (!curveFlagsOk) {
+      LOGE("bad value for --curve-range, --curve-clip, --curve-trail, --curve-lod or --curve-colormap");
+      return 2;
+    }
+    const bool curveClips = curveDisplay.clip || curveDisplay.trail > 0.0f;
+    if (curveClipBy.empty()) curveClipBy = curveColorBy;
+    if (curveClips && curveClipBy.empty())
+      LOGW("--curve-clip, --curve-trail: need --curve-clip-by or --curve-color-by; ignored");
+    movingCurves = movingCurves || !curveColorBy.empty() || !curveClipBy.empty() || curveLod > 0.0f;
+    lo.curveLod = curveLod;
+    lo.curveColorBy = curveColorBy;
+    lo.curveClipBy = curveClipBy;
+    lo.curveDisplay = curveDisplay;
+    lo.movingCurves = movingCurves && wantCuda;
+    if (movingCurves && !wantCuda)
+      LOGW("--moving-curves: needs the CUDA ray tracer (--cuda); ignored");
+    if (subdDirect && !wantRt && !wantPathTrace && !wantHip && !wantCuda)
+      LOGW("--subd-direct: limit surfaces are ray traced (Vulkan ray query, HIP, CUDA); "
+           "rasterized views show the control cage (add --rt, --hip or --cuda)");
     lo.subdivisionAutoMaxLevel =
         std::max(0, std::min(10, subdivisionAutoMaxLevel));
     for (const auto& kv : subdivisionPrimLevels) {
@@ -2326,10 +2457,11 @@ int main(int argc, char** argv) {
   }
   app.setLusdrenderCapture(lusdrenderCapture, lusdrenderArgs);
   app.setCudaRt(wantCuda);
+  app.setD3D12Rt(wantD3D12);
   app.setCudaRtBackend(cudaRtBackend);
   app.setCudaCacheDir(cudaCacheDir);
   app.setHipRt(wantHip);
-  if (gsplatCycles && !wantCpuRt && !wantRt && !wantCuda && !wantHip) {
+  if (gsplatCycles && !wantCpuRt && !wantRt && !wantCuda && !wantHip && !wantD3D12) {
     // The Cycles splat kernel runs in the ray tracers (CPU, Vulkan --rt,
     // --cuda, --hip); raster has no equivalent, so default to the CPU one.
     LOGW("--gsplat-kernel cycles: no ray tracer requested; using --cpu-rt");

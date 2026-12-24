@@ -11,21 +11,18 @@ namespace lightusd { namespace tydra {
 using ::lightusd::Stage; using ::lightusd::UsdPrim; using ::lightusd::Value;
 namespace {
 
-bool GetFloat(const UsdPrim& prim, const char* name, float* out) {
+bool GetDouble(const UsdPrim& prim, const char* name, double time, double* out) {
   if (!out) return false;
-  const Value* value = prim.GetPropertyValue(name);
-  if (!value) return false;
-  if (const float* result = value->as_float()) { *out = *result; return true; }
-  if (const double* result = value->as_double()) { *out = static_cast<float>(*result); return true; }
+  const Value value = GetPropValueAt(prim, name, time);
+  if (const double* result = value.as_double()) { *out = *result; return true; }
+  if (const float* result = value.as_float()) { *out = *result; return true; }
   return false;
 }
-bool GetDouble(const UsdPrim& prim, const char* name, double* out) {
-  if (!out) return false;
-  const Value* value = prim.GetPropertyValue(name);
-  if (!value) return false;
-  if (const double* result = value->as_double()) { *out = *result; return true; }
-  if (const float* result = value->as_float()) { *out = *result; return true; }
-  return false;
+bool GetFloat(const UsdPrim& prim, const char* name, double time, float* out) {
+  double value = 0.0;
+  if (!out || !GetDouble(prim, name, time, &value)) return false;
+  *out = static_cast<float>(value);
+  return true;
 }
 
 }  // namespace
@@ -41,37 +38,38 @@ bool RenderSceneConverter::Impl::ConvertCamera(const Stage& stage,
   out->name = prim.GetName();
   out->prim_path = prim.GetPath().str();
 
+  const double time = config_.time_code;
+
   // Projection type
   std::string projection;
-  GetPropToken(prim, "projection", &projection);
+  const Value projection_value = GetPropValueAt(prim, "projection", time);
+  if (auto token = projection_value.as_token()) projection = *token;
+  else if (auto text = projection_value.as_string()) projection = *text;
   out->type = (projection == "orthographic") ?
               CameraType::Orthographic : CameraType::Perspective;
 
   // Lens parameters
-  GetFloat(prim, "focalLength", &out->focal_length);
-  GetFloat(prim, "horizontalAperture", &out->horizontal_aperture);
-  GetFloat(prim, "verticalAperture", &out->vertical_aperture);
-  GetFloat(prim, "horizontalApertureOffset",
+  GetFloat(prim, "focalLength", time, &out->focal_length);
+  GetFloat(prim, "horizontalAperture", time, &out->horizontal_aperture);
+  GetFloat(prim, "verticalAperture", time, &out->vertical_aperture);
+  GetFloat(prim, "horizontalApertureOffset", time,
            &out->horizontal_aperture_offset);
-  GetFloat(prim, "verticalApertureOffset", &out->vertical_aperture_offset);
+  GetFloat(prim, "verticalApertureOffset", time, &out->vertical_aperture_offset);
 
   // Clipping
   float clip_range[2] = {0.1f, 10000.0f};
-  const Value* clip_val = prim.GetPropertyValue("clippingRange");
-  if (clip_val) {
-    const float* cr = clip_val->as_float2();
-    if (cr) {
-      clip_range[0] = cr[0];
-      clip_range[1] = cr[1];
-    }
+  const Value clip_val = GetPropValueAt(prim, "clippingRange", time);
+  if (const float* cr = clip_val.as_float2()) {
+    clip_range[0] = cr[0];
+    clip_range[1] = cr[1];
   }
   out->near_clip = clip_range[0];
   out->far_clip = clip_range[1];
 
   // Depth of field / exposure
-  GetFloat(prim, "focusDistance", &out->focus_distance);
-  GetFloat(prim, "fStop", &out->fstop);
-  GetFloat(prim, "exposure", &out->exposure);
+  GetFloat(prim, "focusDistance", time, &out->focus_distance);
+  GetFloat(prim, "fStop", time, &out->fstop);
+  GetFloat(prim, "exposure", time, &out->exposure);
 
   std::string stereo_role;
   if (GetPropToken(prim, "stereoRole", &stereo_role)) {
@@ -81,20 +79,18 @@ bool RenderSceneConverter::Impl::ConvertCamera(const Stage& stage,
       out->stereo_role = RenderCamera::StereoRole::Right;
     }
   }
-  if (const Value* planes = GetAttribute(prim, "clippingPlanes")) {
-    if (auto values = planes->as_float_array()) {
-      out->clipping_planes.reserve(values->size() / 4);
-      for (size_t i = 0; i + 3 < values->size(); i += 4) {
-        out->clipping_planes.emplace_back(
-            (*values)[i], (*values)[i + 1], (*values)[i + 2],
-            (*values)[i + 3]);
-      }
+  ValueArrayRead<float> planes;
+  if (ReadFloatArray(prim, "clippingPlanes", time, &planes)) {
+    out->clipping_planes.reserve(planes.size() / 4);
+    for (size_t i = 0; i + 3 < planes.size(); i += 4) {
+      out->clipping_planes.emplace_back(planes[i], planes[i + 1],
+                                        planes[i + 2], planes[i + 3]);
     }
   }
 
   // Motion-blur shutter interval
-  GetDouble(prim, "shutter:open", &out->shutter_open);
-  GetDouble(prim, "shutter:close", &out->shutter_close);
+  GetDouble(prim, "shutter:open", time, &out->shutter_open);
+  GetDouble(prim, "shutter:close", time, &out->shutter_close);
 
   // BackPlateAPI is a multiple-apply schema. Preserve every applied instance
   // in authored order; image decoding/compositing belongs to the backend.

@@ -284,6 +284,15 @@ void ComputeVertexLimitNormals(const Topology &topo, const uint32_t *fvi,
                                const float *positions, const Options &options,
                                std::vector<float> *out_normals);
 
+// Closed-form limit positions (xyz per vertex) of a self-consistent level;
+// shared by SnapToLimit and the patch table's end-cap fitting. `dst` holds
+// topo.num_points*3 floats and must not alias `src`.
+void ComputeVertexLimitPositions(const Topology &topo, const uint32_t *fvi,
+                                 const std::vector<float> &edge_sharp,
+                                 const std::vector<float> &vert_sharp,
+                                 const float *src, const Options &options,
+                                 float *dst);
+
 // --- Overflow-safe sizing ----------------------------------------------------
 
 // a + b with overflow check against 2^32-1; returns false on overflow.

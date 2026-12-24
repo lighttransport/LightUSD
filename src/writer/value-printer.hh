@@ -86,6 +86,10 @@ std::string PrintTypeName(TypeId type_id, bool is_array = false);
 /// form `@@@path@@@` (with `\@@@` escaping) when the path itself contains '@'.
 std::string FormatAssetPathForUsda(const std::string& path);
 
+/// `key` as a dictionary key or variant set name: quoted unless it is a plain
+/// identifier.
+std::string DictKeyText(const std::string& key);
+
 /// Print a Value to USDA attribute declaration format
 /// e.g., "float3 points = (1, 2, 3)"
 std::string PrintAttributeValue(const std::string& type_name, const std::string& attr_name,

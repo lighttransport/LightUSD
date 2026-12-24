@@ -102,6 +102,10 @@ bool BuildMujocoPayload(const std::string& xml, const fs::path& input_filename,
     return false;
   }
   const auto hfields = CollectMujocoHFields(root, input_filename.parent_path());
+  if (!active_reader->failure.empty()) {
+    if (err) *err = active_reader->failure;
+    return false;
+  }
   // MuJoCo merges every <worldbody> block (the local one plus any pulled in via
   // <include>) into a single world; visit them all, not just the first.
   const auto worldbodies = Children(root, "worldbody");
@@ -292,7 +296,6 @@ bool BuildMujocoPayload(const std::string& xml, const fs::path& input_filename,
   AddMujocoKeyframesJson(root, &keyframes, stats);
   Json skybox = Json::object();
   AddMujocoMaterialsJson(root, input_filename.parent_path(), &materials, &skybox, stats);
-  for (auto& mat : *active_materials) materials.push_back(mat);
   AddMujocoSensorsJson(root, &sensors, stats);
   AddMujocoContactPairsJson(root, &contact_pairs, stats);
   Json custom = Json::object();
@@ -471,14 +474,22 @@ bool BuildPayload(const std::string& text, const std::string& source,
     if (err) *err = reader.failure;
     return false;
   }
-  // Geometry index tables refer to the shared OBJ material prefix.
+  // Geometry index tables refer to the mesh files' materials by position, so
+  // those come first; the model's own materials, bound by name, keep theirs.
   if (format != "obj" && !obj_materials.empty()) {
+    Json authored = Json::array();
+    if (result->payload.contains("materials")) authored = std::move(result->payload["materials"]);
+    std::set<std::string> names;
+    for (const Json& m : authored) names.insert(m["name"].get<std::string>());
     Json ordered = Json::array();
-    for (auto& m : obj_materials)
-      if (!m.is_null()) ordered.push_back(m);
-    for (auto& m : result->payload["materials"])
-      if (m["name"].get<std::string>().rfind("obj_", 0) != 0)
-        ordered.push_back(std::move(m));
+    for (auto& m : obj_materials) {
+      if (m.is_null()) continue;
+      std::string name = m["name"].get<std::string>();
+      while (!names.insert(name).second) name += "_";
+      m["name"] = name;
+      ordered.push_back(std::move(m));
+    }
+    for (auto& m : authored) ordered.push_back(std::move(m));
     result->payload["materials"] = std::move(ordered);
   }
   Json material_names = Json::array();

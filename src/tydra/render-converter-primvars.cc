@@ -51,12 +51,25 @@ uint32_t PrimvarToFloats(const Value& v, std::vector<float>* scratch,
   return 0;
 }
 
+// The tuples of `values` that survived a topology repair.
+template <typename T>
+std::vector<T> KeepTuples(::lightusd::ValueArrayView<const T> values,
+                          size_t stride, const std::vector<uint32_t>& kept) {
+  std::vector<T> out;
+  out.reserve(kept.size() * stride);
+  for (uint32_t k : kept) {
+    const T* tuple = values.data() + size_t(k) * stride;
+    out.insert(out.end(), tuple, tuple + stride);
+  }
+  return out;
+}
+
 }  // namespace
 
-bool RenderSceneConverter::Impl::ExtractMeshPrimvars(const UsdPrim& prim,
-                                                     RenderMesh* mesh,
-                                                     bool custom_only) {
-  std::vector<Primvar> primvars = GetPrimvars(prim);
+bool RenderSceneConverter::Impl::ExtractMeshPrimvars(
+    const UsdPrim& prim, RenderMesh* mesh, bool custom_only,
+    const TopologyRepair* repair) {
+  std::vector<Primvar> primvars = GetPrimvars(prim, config_.time_code);
 
   // The primary UV set is the first configured name this mesh actually authors.
   // Without the fallback, a Blender-exported "UVMap" mesh reads as having no UVs
@@ -121,8 +134,12 @@ bool RenderSceneConverter::Impl::ExtractMeshPrimvars(const UsdPrim& prim,
   }
 
   const size_t npoints = mesh->point_count();
-  const size_t nfaces = mesh->face_count();
-  const size_t ncorners = mesh->face_vertex_indices.size();
+  // Authored counts: after a topology repair the primvars still have the
+  // authored length, and the dropped faces' values are removed below.
+  const bool repaired = repair && repair->active;
+  const size_t nfaces = repaired ? repair->authored_faces : mesh->face_count();
+  const size_t ncorners = repaired ? repair->authored_corners
+                                   : mesh->face_vertex_indices.size();
 
   auto expected_elems = [&](Interpolation it) -> size_t {
     switch (it) {
@@ -133,6 +150,19 @@ bool RenderSceneConverter::Impl::ExtractMeshPrimvars(const UsdPrim& prim,
       case Interpolation::Varying:
       default: return npoints;
     }
+  };
+
+  auto count_matches = [&](Interpolation it, size_t elems) -> bool {
+    return elems == expected_elems(it) ||
+           (repaired && it == Interpolation::FaceVarying &&
+            elems == repair->authored_count_sum);
+  };
+  // Authored elements to keep, or null when all of them apply.
+  auto kept_elems = [&](Interpolation it) -> const std::vector<uint32_t>* {
+    if (!repaired) return nullptr;
+    if (it == Interpolation::FaceVarying) return &repair->kept_corners;
+    if (it == Interpolation::Uniform) return &repair->kept_faces;
+    return nullptr;
   };
 
   // Expand an indexed primvar to direct form; false on any out-of-range index.
@@ -170,8 +200,14 @@ bool RenderSceneConverter::Impl::ExtractMeshPrimvars(const UsdPrim& prim,
       }
       const Interpolation ni = ParsePrimvarInterp(interp_tok);
       const size_t elems = normals.view.size / 3;
-      if (elems == expected_elems(ni)) {
-        mesh->normals.append_exact(normals.view.data, normals.view.size);
+      if (count_matches(ni, elems)) {
+        if (const std::vector<uint32_t>* kept = kept_elems(ni)) {
+          const std::vector<float> values = KeepTuples<float>(
+              {normals.view.data, normals.view.size}, 3, *kept);
+          mesh->normals.append_exact(values.data(), values.size());
+        } else {
+          mesh->normals.append_exact(normals.view.data, normals.view.size);
+        }
         mesh->normals_interp = ni;
       } else {
         AddWarning("Mesh '" + mesh->prim_path +
@@ -181,6 +217,19 @@ bool RenderSceneConverter::Impl::ExtractMeshPrimvars(const UsdPrim& prim,
       }
     }
   }
+
+  // Drops the index entries of removed faces from a generic primvar.
+  auto keep_indices = [&](VertexAttribute* attr) {
+    if (attr->indices.empty() ||
+        !count_matches(attr->interpolation, attr->indices.size())) {
+      return;
+    }
+    const std::vector<uint32_t>* kept = kept_elems(attr->interpolation);
+    if (!kept) return;
+    const std::vector<uint32_t> authored = attr->indices.flatten();
+    attr->indices.clear();
+    for (uint32_t k : *kept) attr->indices.push_back(authored[k]);
+  };
 
   for (Primvar& pv : primvars) {
     if (!pv.value) continue;
@@ -210,7 +259,9 @@ bool RenderSceneConverter::Impl::ExtractMeshPrimvars(const UsdPrim& prim,
     auto resolve_interp = [&](size_t elems) -> Interpolation {
       if (!pv.interpolation_authored && elems > 1) {
         if (elems == npoints) return Interpolation::Vertex;
-        if (elems == ncorners) return Interpolation::FaceVarying;
+        if (count_matches(Interpolation::FaceVarying, elems)) {
+          return Interpolation::FaceVarying;
+        }
         if (elems == nfaces) return Interpolation::Uniform;
       }
       return ParsePrimvarInterp(pv.interpolation);
@@ -227,6 +278,14 @@ bool RenderSceneConverter::Impl::ExtractMeshPrimvars(const UsdPrim& prim,
       attr.interpolation = resolve_interp(
           pv.indices().empty() ? ia->size() : pv.indices().size());
       attr.int_data.append_exact(ia->data(), ia->size());
+      if (pv.indices().empty() &&
+          count_matches(attr.interpolation, ia->size())) {
+        if (const auto* kept = kept_elems(attr.interpolation)) {
+          const std::vector<int32_t> values = KeepTuples<int32_t>(*ia, 1, *kept);
+          attr.int_data.clear();
+          attr.int_data.append_exact(values.data(), values.size());
+        }
+      }
       bool idx_ok = true;
       for (int32_t raw : pv.indices()) {
         if (raw < 0 || static_cast<size_t>(raw) >= ia->size()) {
@@ -240,6 +299,7 @@ bool RenderSceneConverter::Impl::ExtractMeshPrimvars(const UsdPrim& prim,
                             pv.name + "' has out-of-range indices; dropped");
         continue;
       }
+      keep_indices(&attr);
       mesh->primvars.push_back(std::move(attr));
       continue;
     }
@@ -290,11 +350,16 @@ bool RenderSceneConverter::Impl::ExtractMeshPrimvars(const UsdPrim& prim,
       // Size must match the declared interpolation or a consumer indexes OOB.
       const size_t elems = fdata->size() / comps;
       const Interpolation interp = resolve_interp(elems);
-      if (elems != expected_elems(interp)) {
+      if (!count_matches(interp, elems)) {
         AddWarning(
             "Mesh '" + mesh->prim_path + "': primvar '" + pv.name +
             "' element count does not match its interpolation; dropped");
         continue;
+      }
+      if (const std::vector<uint32_t>* kept = kept_elems(interp)) {
+        std::vector<float> values = KeepTuples<float>(*fdata, comps, *kept);
+        data = std::move(values);
+        fdata = data;
       }
       if (is_uv0 && comps == 2) {
         mesh->texcoords_0.append_exact(fdata->data(), fdata->size());
@@ -356,7 +421,16 @@ bool RenderSceneConverter::Impl::ExtractMeshPrimvars(const UsdPrim& prim,
         comps != 9 && comps != 16) continue;
     attr.interpolation = resolve_interp(
         pv.indices().empty() ? (fdata->size() / comps) : pv.indices().size());
-    attr.float_data.append_exact(fdata->data(), fdata->size());
+    if (const auto* kept = pv.indices().empty() &&
+                                   count_matches(attr.interpolation,
+                                                 fdata->size() / comps)
+                               ? kept_elems(attr.interpolation)
+                               : nullptr) {
+      const std::vector<float> values = KeepTuples<float>(*fdata, comps, *kept);
+      attr.float_data.append_exact(values.data(), values.size());
+    } else {
+      attr.float_data.append_exact(fdata->data(), fdata->size());
+    }
     bool idx_ok = true;
     const size_t elems = fdata->size() / comps;
     for (int32_t raw : pv.indices()) {
@@ -371,6 +445,7 @@ bool RenderSceneConverter::Impl::ExtractMeshPrimvars(const UsdPrim& prim,
                           pv.name + "' has out-of-range indices; dropped");
       continue;
     }
+    keep_indices(&attr);
     mesh->primvars.push_back(std::move(attr));
   }
 

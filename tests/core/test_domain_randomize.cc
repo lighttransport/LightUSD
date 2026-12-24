@@ -39,6 +39,12 @@ def Xform "World"
         float physics:mass = 2
         float3 physics:diagonalInertia = (0.1, 0.2, 0.4)
     }
+    def Xform "unset" (prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"])
+    {
+    }
+    def Material "bare" (prepend apiSchemas = ["PhysicsMaterialAPI"])
+    {
+    }
     def Xform "z" (prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"])
     {
         float physics:mass = 0

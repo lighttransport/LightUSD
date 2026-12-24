@@ -25,9 +25,21 @@ if(NOT TARGET lightusd_gpu_rt_common)
     set(LIGHTUSD_GPU_RT_KERNEL_TXT ${LIGHTUSD_GPU_RT_VIEW_DIR}/raytracer_kernel_src.txt)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
                  ${LIGHTUSD_GPU_RT_KERNEL_TXT})
+    set(LIGHTUSD_GPU_RT_SUBD_HDR
+        ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_subd_kernel.h)
+    set(LIGHTUSD_GPU_RT_RIBBON_HDR
+        ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_ribbon_kernel.h)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                 ${LIGHTUSD_GPU_RT_SUBD_HDR} ${LIGHTUSD_GPU_RT_RIBBON_HDR})
     file(READ ${LIGHTUSD_GPU_RT_KERNEL_TXT} LIGHTUSD_GPU_RT_KERNEL_CONTENT)
+    file(READ ${LIGHTUSD_GPU_RT_SUBD_HDR} LIGHTUSD_GPU_RT_SUBD_CONTENT)
+    file(READ ${LIGHTUSD_GPU_RT_RIBBON_HDR} LIGHTUSD_GPU_RT_RIBBON_CONTENT)
     file(WRITE ${LIGHTUSD_GPU_RT_KERNEL_DIR}/raytracer_kernel.inc
-      "const char* kKernelSrc = R\"CUDA(${LIGHTUSD_GPU_RT_KERNEL_CONTENT})CUDA\";\n")
+      "const char* kKernelSrc = R\"CUDA(${LIGHTUSD_GPU_RT_KERNEL_CONTENT})CUDA\";\n"
+      "const char* kSubdKernelHdr = R\"SUBD(${LIGHTUSD_GPU_RT_SUBD_CONTENT})SUBD\";\n"
+      "const char* kRibbonKernelHdr = R\"SUBD(${LIGHTUSD_GPU_RT_RIBBON_CONTENT})SUBD\";\n")
+    include(${LIGHTUSD_GPU_RT_VIEW_DIR}/cuda/moving_curves_kernel.cmake)
+    lusdview_write_curves_kernel(${LIGHTUSD_GPU_RT_KERNEL_DIR})
   endif()
 
   include(${PROJECT_SOURCE_DIR}/cmake/lightusd-ptex.cmake)
@@ -41,7 +53,12 @@ if(NOT TARGET lightusd_gpu_rt_common)
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/displacement_bake.cc
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/rt_bvh.cc
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/rt_scene_build.cc
+    ${LIGHTUSD_GPU_RT_VIEW_DIR}/subd_words.cc
+    ${LIGHTUSD_GPU_RT_VIEW_DIR}/ribbon_curves.cc
+    ${LIGHTUSD_GPU_RT_VIEW_DIR}/moving_curves.cc
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/cuda/cuda_raytracer.cc
+    ${LIGHTUSD_GPU_RT_VIEW_DIR}/cuda/cuda_moving_curves.cc
+    ${LIGHTUSD_GPU_RT_VIEW_DIR}/cuda/cuda_swept_spheres.cc
     ${LIGHTUSD_GPU_RT_VIEW_DIR}/hip/hip_raytracer.cc
     ${LIGHTUSD_GPU_RT_COMMON_DIR}/light3d/math.cpp
     ${LIGHTUSD_GPU_RT_COMMON_DIR}/cuew/cuew.c
@@ -110,6 +127,9 @@ add_library(lightrt_c STATIC
   ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_c_tri.h
   ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_c_gsplat.c
   ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_c_gsplat.h
+  ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_c_subd.c
+  ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_c_subd.h
+  ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_subd_kernel.h
   ${PROJECT_SOURCE_DIR}/src/external/lightrt/mtlxrender/bsdf.c
   ${PROJECT_SOURCE_DIR}/src/external/lightrt/mtlxrender/certified_bsdf.c
   ${PROJECT_SOURCE_DIR}/src/external/lightrt/mtlxrender/bsdf.h
@@ -177,6 +197,8 @@ add_library(lusdrender_obj OBJECT
   lusdr_stream.cc
   lusdr_core.cc
   lusdr_volume.cc
+  lusdr_subd.cc
+  lusdr_subd_gpu.cc
   lusdr_lod.cc
   lusdr_scene.cc
   lusdr_rt_lod.cc
@@ -190,7 +212,14 @@ add_library(lusdrender_obj OBJECT
 )
 
 add_executable(lusdrender lusdrender_main.cc)
-target_link_libraries(lusdrender lusdrender_obj)
+# The allocator of the core CLI tools (src/CMakeLists.txt). glibc spends much of
+# a parallel geometry load growing and trimming per-thread heaps under the
+# process-wide memory lock.
+if(SANITIZE_ADDRESS OR SANITIZE_MEMORY OR SANITIZE_THREAD OR SANITIZE_UNDEFINED)
+  target_link_libraries(lusdrender lusdrender_obj)
+else()
+  target_link_libraries(lusdrender ${LIGHTUSD_ALLOCATOR_LIB} lusdrender_obj)
+endif()
 # Host executables (lusdr_host.hh) include the host header and core headers.
 target_include_directories(lusdrender_obj INTERFACE
   ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/src)
@@ -346,6 +375,8 @@ set(LUSDRENDER_CXX_SOURCES
   lusdr_stream.cc
   lusdr_core.cc
   lusdr_volume.cc
+  lusdr_subd.cc
+  lusdr_subd_gpu.cc
   lusdr_lod.cc
   lusdr_scene.cc
   lusdr_rt_lod.cc
@@ -456,6 +487,25 @@ if(LUSDRENDER_WITH_VULKAN)
   target_include_directories(lusdrender_obj PRIVATE ${LIGHTRT_VK_SRC})
 endif()
 
+# -subd direct on HIP / CUDA compiles the vendored lightrt_subd_kernel.h at
+# runtime (hiprtc / nvrtc); embed it as a byte array so device and CPU kernels
+# are the same source.
+set(LUSDR_SUBD_KERNEL_HDR ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_subd_kernel.h)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${LUSDR_SUBD_KERNEL_HDR})
+file(READ ${LUSDR_SUBD_KERNEL_HDR} _lusdr_subd_hex HEX)
+string(LENGTH "${_lusdr_subd_hex}" _lusdr_subd_hexlen)
+math(EXPR _lusdr_subd_len "${_lusdr_subd_hexlen} / 2")
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _lusdr_subd_bytes "${_lusdr_subd_hex}")
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/lusdr_subd_kernel_src.h.tmp
+  "// Generated from src/external/lightrt/lightrt_subd_kernel.h; do not edit.\n"
+  "#pragma once\n#include <cstddef>\n"
+  "static const unsigned char kLusdrSubdKernelSrc[] = {${_lusdr_subd_bytes}};\n"
+  "static const size_t kLusdrSubdKernelSrcSize = ${_lusdr_subd_len};\n")
+configure_file(${CMAKE_CURRENT_BINARY_DIR}/lusdr_subd_kernel_src.h.tmp
+               ${CMAKE_CURRENT_BINARY_DIR}/lusdr_subd_kernel_src.h COPYONLY)
+target_include_directories(lusdrender_obj PRIVATE ${CMAKE_CURRENT_BINARY_DIR}
+    ${PROJECT_SOURCE_DIR}/src/external/hipew)
+
 # --- LightRT HIP/ROCm backend (optional, runtime-loaded via hipew) ----------
 # A GPU compute trace path mirroring the Vulkan one. The trace kernel is compiled
 # at runtime with hiprtc; libamdhip64 + libhiprtc are opened at runtime via hipew,
@@ -495,6 +545,84 @@ if(LIGHTUSD_BUILD_TESTS)
   add_test(NAME lightrt-gsplat COMMAND test_lightrt_gsplat)
   set_tests_properties(lightrt-gsplat PROPERTIES TIMEOUT 120
                        LABELS "lightrt;gsplat;gpu")
+
+  # Analytic ruled-ribbon primitives: bilinear equivalence, fp64 oracle, edge
+  # cases, seams, occlusion parity, serialization and refit (CPU).
+  add_executable(test_lightrt_ribbon
+    ${PROJECT_SOURCE_DIR}/src/external/lightrt/test_ribbon.c)
+  target_link_libraries(test_lightrt_ribbon PRIVATE lightrt_c)
+  set_target_properties(test_lightrt_ribbon PROPERTIES C_STANDARD 11)
+  # Render-time cubic spans against the same curves stored as segments.
+  add_executable(test_lightrt_cubic_curves
+    ${PROJECT_SOURCE_DIR}/src/external/lightrt/test_cubic_curves.c)
+  target_link_libraries(test_lightrt_cubic_curves PRIVATE lightrt_c)
+  set_target_properties(test_lightrt_cubic_curves PROPERTIES C_STANDARD 11)
+  if(NOT MSVC)
+    # The test evaluates the polyline itself: same rounding as the SSE kernel.
+    target_compile_options(test_lightrt_cubic_curves PRIVATE -ffp-contract=off)
+  endif()
+  add_test(NAME lightrt-cubic-curves COMMAND test_lightrt_cubic_curves)
+  set_tests_properties(lightrt-cubic-curves PROPERTIES TIMEOUT 120 LABELS "lightrt")
+  # Curve coverage of a ray footprint against supersampled hits.
+  add_executable(test_lightrt_curve_cover
+    ${PROJECT_SOURCE_DIR}/src/external/lightrt/test_curve_cover.c)
+  target_link_libraries(test_lightrt_curve_cover PRIVATE lightrt_c)
+  set_target_properties(test_lightrt_curve_cover PROPERTIES C_STANDARD 11)
+  add_test(NAME lightrt-curve-cover COMMAND test_lightrt_curve_cover)
+  set_tests_properties(lightrt-curve-cover PROPERTIES TIMEOUT 120 LABELS "lightrt")
+  # Borrowed instance placements against copied instances.
+  add_executable(test_lightrt_tlas_placements
+    ${PROJECT_SOURCE_DIR}/src/external/lightrt/test_tlas_placements.c)
+  target_link_libraries(test_lightrt_tlas_placements PRIVATE lightrt_c)
+  set_target_properties(test_lightrt_tlas_placements PROPERTIES C_STANDARD 11)
+  add_test(NAME lightrt-tlas-placements COMMAND test_lightrt_tlas_placements)
+  set_tests_properties(lightrt-tlas-placements PROPERTIES TIMEOUT 120 LABELS "lightrt")
+  # The ribbon kernel shared with the CUDA/HIP programs, against brute force.
+  add_executable(test_lightrt_ribbon_kernel
+    ${PROJECT_SOURCE_DIR}/src/external/lightrt/test_ribbon_kernel.c)
+  target_include_directories(test_lightrt_ribbon_kernel PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/external/lightrt)
+  if(NOT MSVC)
+    target_link_libraries(test_lightrt_ribbon_kernel PRIVATE m)
+  endif()
+  set_target_properties(test_lightrt_ribbon_kernel PROPERTIES C_STANDARD 11)
+  add_test(NAME lightrt-ribbon-kernel COMMAND test_lightrt_ribbon_kernel)
+  set_tests_properties(lightrt-ribbon-kernel PROPERTIES TIMEOUT 120 LABELS "lightrt")
+  # Its GLSL port: the same constants, and the same results on a Vulkan device.
+  # With a glslang the current source is run, else the checked-in SPIR-V.
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME lightrt-ribbon-glsl-constants
+      COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/src/external/lightrt/check_ribbon_glsl.py
+              ${PROJECT_SOURCE_DIR}/src/external/lightrt/lightrt_ribbon_kernel.h
+              ${PROJECT_SOURCE_DIR}/src/external/lightrt/vk/shaders/ribbon_kernel.glsl)
+    set_tests_properties(lightrt-ribbon-glsl-constants PROPERTIES LABELS "lightrt;ribbon;cpu")
+  endif()
+  if(TARGET lightrt_c_vk AND NOT WIN32)
+    set(_lrt_dir ${PROJECT_SOURCE_DIR}/src/external/lightrt)
+    add_executable(test_lightrt_ribbon_vk ${_lrt_dir}/test_ribbon_vk.c ${_lrt_dir}/lightrt_vkew.c)
+    target_include_directories(test_lightrt_ribbon_vk PRIVATE ${_lrt_dir})
+    set_property(SOURCE ${_lrt_dir}/test_ribbon_vk.c
+                 APPEND PROPERTY COMPILE_OPTIONS ${vkew_force_include})
+    set_target_properties(test_lightrt_ribbon_vk PROPERTIES C_STANDARD 11)
+    target_link_libraries(test_lightrt_ribbon_vk PRIVATE lightrt_c ${CMAKE_DL_LIBS} m)
+    find_program(LIGHTUSD_GLSLANG_VALIDATOR glslangValidator)
+    set(_ribbon_spv)
+    if(LIGHTUSD_GLSLANG_VALIDATOR)
+      set(_ribbon_spv ${CMAKE_CURRENT_BINARY_DIR}/ribbon_vk_test.spv)
+      add_custom_command(TARGET test_lightrt_ribbon_vk POST_BUILD
+        COMMAND ${LIGHTUSD_GLSLANG_VALIDATOR} -V --target-env vulkan1.2 -I${_lrt_dir}
+                -o ${_ribbon_spv} ${_lrt_dir}/ribbon_vk_test.comp)
+      set_property(TARGET test_lightrt_ribbon_vk APPEND PROPERTY LINK_DEPENDS
+        ${_lrt_dir}/vk/shaders/ribbon_kernel.glsl ${_lrt_dir}/ribbon_vk_test.comp)
+    endif()
+    add_test(NAME lightrt-ribbon-vk COMMAND test_lightrt_ribbon_vk ${_ribbon_spv})
+    set_tests_properties(lightrt-ribbon-vk PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120
+                         LABELS "lightrt;ribbon;vulkan;gpu")
+  endif()
+  add_test(NAME lightrt-ribbon COMMAND test_lightrt_ribbon)
+  set_tests_properties(lightrt-ribbon PROPERTIES TIMEOUT 300
+                       LABELS "lightrt;ribbon;cpu")
 endif()
 
 # The viewer defines this GUI-free target before pulling lusdrender in for its
@@ -561,6 +689,11 @@ if(LIGHTUSD_BUILD_TESTS)
   add_executable(lusdrender-host-translator tests/host_translator_main.cc)
   target_link_libraries(lusdrender-host-translator lusdrender_obj)
 
+  add_executable(lusdrender-storage tests/storage_test.cc)
+  target_link_libraries(lusdrender-storage lusdrender_obj)
+  add_test(NAME tool-lusdrender-storage COMMAND $<TARGET_FILE:lusdrender-storage>)
+  set_tests_properties(tool-lusdrender-storage PROPERTIES LABELS "lusdrender;cpu")
+
   add_executable(lusdrender-texture-addressing check_texture_addressing.cc)
   target_compile_features(lusdrender-texture-addressing PRIVATE cxx_std_17)
   target_link_libraries(lusdrender-texture-addressing PRIVATE lightusd_core)
@@ -595,7 +728,7 @@ if(LIGHTUSD_BUILD_TESTS)
     TIMEOUT 30 LABELS "lusdrender;cpu;materialx;texture")
 
   # Skinned OBJ (skeleton lines + FBX animation sidecar) at two time codes.
-  if(LIGHTUSD_WITH_UFBX)
+  if(LIGHTUSD_WITH_USDFBX)
     add_test(NAME tool-lusdrender-obj-skel
       COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/obj-skel/render_smoke.py
               $<TARGET_FILE:lusdrender> ${CMAKE_CURRENT_BINARY_DIR}/obj-skel-render)
@@ -1378,11 +1511,16 @@ if(LIGHTUSD_BUILD_TESTS)
         mtlx-usdz-udim-equivalence
         opacity-texture-alpha
         payload-mask
+        ribbon-curves
+        curve-primvar-counts
+        curve-mem-profile
+        curve-filter
         purpose-filtering
         purpose-visibility
         shaped-area-lights
         sphere-light-nee
         subdivision-schemes
+        subd-direct
         textureless-dome
         texture-value-modifiers
         texture-value-modifiers-gpu

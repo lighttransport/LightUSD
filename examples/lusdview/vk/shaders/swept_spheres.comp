@@ -1,0 +1,369 @@
+// Camera and shadow rays of lusdview --cuda --moving-curves on hardware linear swept
+// spheres (cuda/cuda_swept_spheres.cc). CUDA's primary_rays and shadow_rays
+// kernels write the rays. Hits: per pixel the LuPrimaryHit of
+// raytracer_kernel_src.txt, then per light and pixel whether something blocks it.
+#version 460
+#extension GL_EXT_ray_query : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform accelerationStructureEXT scene;
+struct Ray { vec4 o, d; };  // o.w: tmin, d.w: tmax
+layout(set = 0, binding = 1, std430) readonly buffer Rays { Ray rays[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Hits { uint hits[]; };  // t, bu, bv, tri, inst
+layout(set = 0, binding = 3, std430) readonly buffer Points { vec4 pts[]; };
+layout(set = 0, binding = 4, std430) readonly buffer First { uint first[]; };
+// --curve-clip-by: a value per point; NaN hides, infinity always shows.
+layout(set = 0, binding = 5, std430) readonly buffer Clip { float values[]; };
+layout(push_constant) uniform C { uint w, h; int triOffset, inst; uint shadows, clip; float lo, hi; uint chunk, byValue; float mapLo, mapScale; };
+// LAYERS: camera rays go on through transparent curves. What they meet behind the
+// first surface comes shaded as in approxPrimaryLayer of the CUDA kernel: per
+// pixel its light, and in w how much of the background shows.
+layout(constant_id = 0) const bool LAYERS = false;
+// A carrier's: colors is that of LuCurveRecord, mode 1 lets rays pass. The colour
+// of a layer is tint * colour + glow, its opacity tint.w * colour.w.
+struct Record { uint segment; int colors; uint mode, pad; vec4 tint, color, glow; };
+layout(set = 0, binding = 6, std430) readonly buffer Records { Record records[]; };
+layout(set = 0, binding = 7, std430) readonly buffer Colors { uvec2 colors[]; };  // 4 half floats per point
+layout(set = 0, binding = 8, std430) readonly buffer Values { float colorValues[]; };
+layout(set = 0, binding = 9, std430) readonly buffer Map { vec4 colormap[]; };
+layout(set = 0, binding = 10, std430) writeonly buffer Layers { vec4 layers[]; };
+
+// Tree k of the scene holds the segments from k * chunk on.
+#define segmentOf(q, committed) (rayQueryGetIntersectionInstanceCustomIndexEXT(q, committed) * int(chunk) + \
+                                 rayQueryGetIntersectionPrimitiveIndexEXT(q, committed))
+
+// The part [u.x, u.y] of a segment that shows, as cv_visible of LightRT.
+bool visible(uint seg, out vec2 u) {
+  const float a = values[first[seg]], b = values[first[seg] + 1u];
+  const uint A = floatBitsToUint(a) & 0x7fffffffu, B = floatBitsToUint(b) & 0x7fffffffu;
+  u = vec2(0.0, 1.0);
+  if (A > 0x7f800000u || B > 0x7f800000u) return false;
+  if (A == 0x7f800000u || (min(a, b) >= lo && max(a, b) <= hi)) return true;
+  if (max(a, b) <= lo || min(a, b) >= hi) return false;
+  const float s = (lo - a) / (b - a), e = (hi - a) / (b - a);
+  u = vec2(max(min(s, e), 0.0), min(max(s, e), 1.0));
+  return u.x <= u.y;
+}
+void widen(float b, float c, float dd, inout vec2 t) {  // roots of dd t^2 + 2 b t + c
+  const float h = b * b - dd * c;
+  if (h >= 0.0) t = vec2(min(t.x, (-b - sqrt(h)) / dd), max(t.y, (-b + sqrt(h)) / dd));
+}
+// Where the ray is inside the balls a, b and the cone between them: they are
+// convex together, so that is one interval.
+bool crossing(vec3 o, vec3 d, vec4 a, vec4 b, out vec2 hits) {
+  const float dd = dot(d, d), mid = dot(0.5 * (a.xyz + b.xyz) - o, d) / dd;
+  const vec3 oa = o + mid * d - a.xyz, ob = o + mid * d - b.xyz, ba = b.xyz - a.xyz;
+  vec2 t = vec2(1e30, -1e30);
+  widen(dot(oa, d), dot(oa, oa) - a.w * a.w, dd, t);
+  widen(dot(ob, d), dot(ob, ob) - b.w * b.w, dd, t);
+  const float m0 = dot(ba, ba), rr = a.w - b.w, d2 = m0 - rr * rr;
+  if (d2 > 0.0) {
+    const float m1 = dot(ba, oa), m2 = dot(ba, d), m3 = dot(d, oa), m5 = dot(oa, oa);
+    const float k2 = d2 * dd - m2 * m2, k1 = d2 * m3 - m1 * m2 + m2 * rr * a.w;
+    const float k0 = d2 * m5 - m1 * m1 + 2.0 * m1 * rr * a.w - m0 * a.w * a.w, h = k1 * k1 - k0 * k2;
+    if (h >= 0.0 && k2 != 0.0)
+      for (int i = 0; i < 2; ++i) {
+        const float x = (-k1 + (i == 0 ? -sqrt(h) : sqrt(h))) / k2, y = m1 - a.w * rr + x * m2;
+        if (y > 0.0 && y < d2) t = vec2(min(t.x, x), max(t.y, x));
+      }
+  }
+  hits = mid + t;
+  return t.x <= t.y;
+}
+bool solveCut(vec3 o, vec3 d, vec4 a, vec4 b, float tmin, out float hit) {
+  vec2 t;
+  const bool any = crossing(o, d, a, b, t);
+  hit = t.x >= tmin ? t.x : t.y;
+  return any && hit >= tmin;
+}
+// The closest visible hit (any: some hit), or -1.
+int traceClipped(vec3 o, float tmin, vec3 d, float tmax, bool any, out float t) {
+  rayQueryEXT q;
+  t = tmax;
+  int best = -1;
+  rayQueryInitializeEXT(q, scene, gl_RayFlagsNoOpaqueEXT | (any ? gl_RayFlagsTerminateOnFirstHitEXT : 0u), 0xFF, o,
+                        tmin, d, tmax);
+  while (rayQueryProceedEXT(q)) {
+    const uint seg = uint(segmentOf(q, false));
+    vec2 u;
+    if (visible(seg, u) && u == vec2(0.0, 1.0)) {
+      rayQueryConfirmIntersectionEXT(q);
+      continue;
+    }
+    // A segment cut short, or hidden. The hardware gives the ball where two
+    // segments meet to one of them, so the neighbours that show get a turn too. So
+    // do cut ones up to 2 radii along the strand: their round end can stick out here.
+    for (int side = -1; side <= 1; side += 2) {
+      float along = 0.0;
+      const float reach = 2.0 * max(pts[first[seg]].w, pts[first[seg] + 1u].w);
+      for (int k = side < 0 ? 0 : 1; k < 64 && (k <= 1 || along < reach); ++k) {
+        const uint n = uint(int(seg) + side * k);
+        if (n >= uint(first.length()) || int(first[n]) != int(first[seg]) + side * k) break;
+        const vec4 a = pts[first[n]], b = pts[first[n] + 1u];
+        if (k > 0) along += distance(a.xyz, b.xyz);
+        if (!visible(n, u) || (k > 1 && u == vec2(0.0, 1.0))) continue;
+        float x;
+        if (solveCut(o, d, mix(a, b, u.x), mix(a, b, u.y), tmin, x) && x < t) {
+          t = x;
+          best = int(n);
+          if (any) return best;
+        }
+      }
+    }
+  }
+  if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT &&
+      rayQueryGetIntersectionTEXT(q, true) < t) {
+    t = rayQueryGetIntersectionTEXT(q, true);
+    best = segmentOf(q, true);
+  }
+  return best;
+}
+
+// ---- LAYERS. The hardware names the segments a ray enters, nearest first, but not
+// where it leaves them. Each brings the interval of the ray inside it, joined with
+// those of the segments next to it as long as they overlap: a run. The ends of a
+// run are surfaces, unless another run of the strand covers them.
+const int QUEUE = 8, RUNS = 8;
+float queueT[QUEUE];
+int queueSeg[QUEUE];
+int queued;
+bool more;  // there are segments behind the queue's last
+struct Run { int lo, hi, segIn, segOut, state; float tin, tout, slack; };  // state 0: free, 1: ahead, 2: inside, 3: passed
+Run runs[RUNS];
+
+void gather(vec3 o, vec3 d, float tmin, float tmax) {
+  rayQueryEXT q;
+  queued = 0;
+  more = false;
+  rayQueryInitializeEXT(q, scene, gl_RayFlagsNoOpaqueEXT, 0xFF, o, tmin, d, tmax);
+  while (rayQueryProceedEXT(q)) {
+    const float t = rayQueryGetIntersectionTEXT(q, false);
+    if (queued == QUEUE) {
+      more = true;
+      if (t >= queueT[QUEUE - 1]) {
+        rayQueryConfirmIntersectionEXT(q);  // nothing behind it matters now
+        continue;
+      }
+      --queued;
+    }
+    int k = queued++;
+    for (; k > 0 && queueT[k - 1] > t; --k) {
+      queueT[k] = queueT[k - 1];
+      queueSeg[k] = queueSeg[k - 1];
+    }
+    queueT[k] = t;
+    queueSeg[k] = segmentOf(q, false);
+  }
+}
+bool sameStrand(int a, int b) {  // a <= b
+  return a >= 0 && b < first.length() && int(first[b]) - int(first[a]) == b - a;
+}
+bool inside(int seg, vec3 o, vec3 d, out vec2 t) {  // where the ray is in the visible part of seg
+  vec4 a = pts[first[seg]], b = pts[first[seg] + 1u];
+  if (clip != 0u) {
+    vec2 u;
+    if (!visible(uint(seg), u)) return false;
+    const vec4 whole = a;
+    a = mix(whole, b, u.x);
+    b = mix(whole, b, u.y);
+  }
+  return crossing(o, d, a, b, t);
+}
+// Whether the run is of seg's strand and at most 16 radii away along it.
+bool near(int seg, int run) {
+  const bool before = runs[run].hi < seg;
+  const int from = before ? runs[run].hi : seg, to = before ? seg : runs[run].lo;
+  if (to - from > 64 || !sameStrand(min(from, to), max(from, to))) return false;
+  const float reach = 16.0 * max(pts[first[seg]].w, pts[first[seg] + 1u].w);
+  float along = 0.0;
+  for (int n = from + 1; n < to && along < reach; ++n) along += distance(pts[first[n]].xyz, pts[first[n] + 1u].xyz);
+  return along < reach;
+}
+void addRun(int seg, vec3 o, vec3 d, float now) {
+  for (int k = 0; k < RUNS; ++k)
+    if (runs[k].state != 0 && seg >= runs[k].lo && seg <= runs[k].hi) return;
+  Run r;
+  vec2 t;
+  if (!inside(seg, o, d, t)) return;
+  r.lo = r.hi = r.segIn = r.segOut = seg;
+  r.tin = t.x;
+  r.tout = t.y;
+  r.slack = 0.1 * pts[first[seg]].w / length(d);
+  for (int side = 0; side < 2; ++side)
+    for (int k = 0; k < 64; ++k) {
+      const int n = side == 0 ? r.lo - 1 : r.hi + 1;
+      if (!(side == 0 ? sameStrand(n, r.lo) : sameStrand(r.hi, n)) || !inside(n, o, d, t) || t.x > r.tout || t.y < r.tin) break;
+      if (side == 0) r.lo = n; else r.hi = n;
+      if (t.x < r.tin) { r.tin = t.x; r.segIn = n; }
+      if (t.y > r.tout) { r.tout = t.y; r.segOut = n; }
+    }
+  if (r.tout <= now) return;
+  // One within another has no surface. (What it could cover, the other does.)
+  for (int k = 0; k < RUNS; ++k) {
+    if (runs[k].state == 0 || runs[k].state == 3) continue;
+    if (runs[k].tin <= r.tin && runs[k].tout >= r.tout) {
+      if (near(seg, k)) return;
+    } else if (r.tin <= runs[k].tin && r.tout >= runs[k].tout && near(seg, k)) runs[k].state = 0;
+  }
+  // The slot: a free one, else the one passed first, else the one that ends last.
+  int slot = 0;
+  for (int k = 0; k < RUNS; ++k) {
+    const bool passed = runs[slot].state == 3;
+    if (runs[slot].state != 0 && (runs[k].state == 0 || (runs[k].state == 3 && (!passed || runs[k].tout < runs[slot].tout)) ||
+                                  (runs[k].state != 3 && !passed && runs[k].tout > runs[slot].tout)))
+      slot = k;
+  }
+  r.state = r.tin > now ? 1 : 2;
+  runs[slot] = r;
+}
+// Whether another run of the strand covers this end.
+bool buried(int run, int seg, float t) {
+  for (int k = 0; k < RUNS; ++k)
+    if (k != run && runs[k].state != 0 && runs[k].tin < t && t < runs[k].tout && near(seg, k)) return true;
+  return false;
+}
+// The light and the opacity of the curve at o + t d. False: rays do not pass it.
+bool layerAt(int seg, vec3 at, out vec4 c) {
+  int lo_ = 0, hi_ = records.length() - 1;
+  while (lo_ < hi_) {
+    const int mid = (lo_ + hi_ + 1) >> 1;
+    if (records[mid].segment <= uint(seg)) lo_ = mid; else hi_ = mid - 1;
+  }
+  const uint p = first[seg];
+  const vec3 a = pts[p].xyz, ab = pts[p + 1u].xyz - a;
+  const float u = clamp(dot(at - a, ab) / max(dot(ab, ab), 1e-30), 0.0, 1.0);
+  c = records[lo_].color;
+  if (records[lo_].colors != int(0x80000000)) {
+    const uvec2 x = colors[int(p) + records[lo_].colors], y = colors[int(p) + records[lo_].colors + 1];
+    c = mix(vec4(unpackHalf2x16(x.x), unpackHalf2x16(x.y)), vec4(unpackHalf2x16(y.x), unpackHalf2x16(y.y)), u);
+  }
+  if (byValue != 0u) {  // as luCurveColor
+    const float x = colorValues[p], y = colorValues[p + 1u];
+    const uint A = floatBitsToUint(x) & 0x7fffffffu, B = floatBitsToUint(y) & 0x7fffffffu;
+    if (A > 0x7f800000u || B > 0x7f800000u) c.rgb = vec3(0.2);
+    else if (A != 0x7f800000u) {
+      const float f = clamp((x + (y - x) * u - mapLo) * mapScale, 0.0, 1.0) * 255.0;
+      const int k = min(int(f), 254);
+      c.rgb = mix(colormap[k].rgb, colormap[k + 1].rgb, f - float(k));
+    }
+  }
+  c = vec4(records[lo_].tint.rgb * c.rgb + records[lo_].glow.rgb, clamp(records[lo_].tint.w * c.w, 0.0, 1.0));
+  return records[lo_].mode != 0u;
+}
+// The first surface's segment and t, or -1; what is behind it goes to `behind`. Other
+// geometry, if any, is at tmax.
+int traceLayers(vec3 o, float tmin, vec3 d, float tmax, out float hitT, out vec4 behind) {
+  int hit = -1, next = 0, seen = 0;
+  float now = tmin;
+  hitT = 1e30;
+  behind = vec4(0.0, 0.0, 0.0, 1.0);
+  for (int k = 0; k < RUNS; ++k) runs[k].state = 0;
+  gather(o, d, tmin, tmax);
+  for (int step = 0; step < 4096; ++step) {
+    if (next == queued && more) {
+      // The next float: the queue's last must not come again.
+      gather(o, d, uintBitsToFloat(floatBitsToUint(queueT[QUEUE - 1]) + 1u), tmax);
+      next = 0;
+    }
+    const float ahead = next < queued ? queueT[next] : 1e30;
+    int run = -1;
+    float t = 1e30, slack = 0.0;
+    for (int k = 0; k < RUNS; ++k) {
+      const float e = runs[k].state == 1 ? runs[k].tin : runs[k].state == 2 ? runs[k].tout : 1e30;
+      if (e < t) { t = e; run = k; slack = runs[k].slack; }
+    }
+    // The hardware's t is coarse where rays graze a curve: what may start before this
+    // end has to be known first.
+    if (run < 0 || t >= ahead - slack) {
+      if (next >= queued) break;
+      const int seg = queueSeg[next++];
+      addRun(seg, o, d, now);
+      vec2 part;
+      if (clip != 0u && !(visible(uint(seg), part) && part == vec2(0.0, 1.0))) {
+        // The round end of a cut one can stick out here: see traceClipped.
+        const float reach = 2.0 * max(pts[first[seg]].w, pts[first[seg] + 1u].w);
+        for (int side = -1; side <= 1; side += 2) {
+          float along = 0.0;
+          for (int k = 1; k < 64 && (k <= 1 || along < reach); ++k) {
+            const int n = seg + side * k;
+            if (!(side < 0 ? sameStrand(n, seg) : sameStrand(seg, n))) break;
+            along += distance(pts[first[n]].xyz, pts[first[n] + 1u].xyz);
+            addRun(n, o, d, now);
+          }
+        }
+      }
+      continue;
+    }
+    if (t >= tmax) break;
+    const int seg = runs[run].state == 1 ? runs[run].segIn : runs[run].segOut;
+    ++runs[run].state;
+    now = t;
+    if (buried(run, seg, t)) continue;
+    vec4 c;
+    const bool passes = layerAt(seg, o + t * d, c);
+    if (hit < 0) {
+      hit = seg;
+      hitT = t;
+      behind.w = passes ? 1.0 - c.w : 0.0;
+    } else {
+      behind.rgb += c.rgb * (behind.w * c.w);
+      behind.w *= 1.0 - c.w;
+      if (++seen == 63) break;
+    }
+    if (behind.w <= 0.003) break;
+  }
+  return hit;
+}
+
+void main() {
+  if (gl_GlobalInvocationID.x >= w || gl_GlobalInvocationID.y >= h) return;
+  const uint at = gl_GlobalInvocationID.y * w + gl_GlobalInvocationID.x;
+  rayQueryEXT q;
+  if (shadows != 0u) {
+    const uint ray = gl_WorkGroupID.z * w * h + at;
+    const vec4 so = rays[ray].o, sd = rays[ray].d;
+    uint blocked = 0u;
+    float t;
+    if (clip != 0u) {
+      if (sd.w > so.w && traceClipped(so.xyz, so.w, sd.xyz, sd.w, true, t) >= 0) blocked = 1u;
+    } else if (sd.w > so.w) {
+      rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0xFF, so.xyz,
+                            so.w, sd.xyz, sd.w);
+      while (rayQueryProceedEXT(q)) {}
+      if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) blocked = 1u;
+    }
+    hits[w * h * 5u + ray] = blocked;
+    return;
+  }
+  const vec3 o = rays[at].o.xyz, d = rays[at].d.xyz;
+  float t = 1e30, u = 0.0;
+  uint solve = 0u;
+  int seg = -1, tri = -1, hitInst = -1;
+  if (LAYERS) {
+    vec4 behind;
+    seg = traceLayers(o, rays[at].o.w, d, rays[at].d.w, t, behind);
+    layers[at] = behind;
+  } else if (clip != 0u) {
+    seg = traceClipped(o, rays[at].o.w, d, 1e30, false, t);
+  } else {
+    rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT, 0xFF, o, rays[at].o.w, d, 1e30);
+    while (rayQueryProceedEXT(q)) {}
+    if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+      seg = segmentOf(q, true);
+      t = rayQueryGetIntersectionTEXT(q, true);
+    }
+  }
+  if (seg >= 0) {
+    const vec3 a = pts[first[seg]].xyz, ab = pts[first[seg] + 1u].xyz - a;
+    // The hardware's t is too coarse to start the next ray from where the ray
+    // grazes the curve: the shading solves this segment again (luPrimaryLoad).
+    solve = 0x80000000u | uint(seg);
+    u = clamp(dot(o + t * d - a, ab) / max(dot(ab, ab), 1e-30), 0.0, 1.0);
+    tri = triOffset + seg;
+    hitInst = inst;
+  }
+  hits[at * 5u] = floatBitsToUint(t);
+  hits[at * 5u + 1u] = solve;
+  hits[at * 5u + 2u] = floatBitsToUint(u);
+  hits[at * 5u + 3u] = uint(tri);
+  hits[at * 5u + 4u] = uint(hitInst);
+}

@@ -572,7 +572,48 @@ using TriVec = std::vector<TriInfo, PoolAlloc<TriInfo>>;
 // uverts array. Lets the stream hand 1x unique verts + indices to the indexed
 // LightRT build instead of a 3x-expanded soup.
 using IdxVec = std::vector<uint32_t, PoolAlloc<uint32_t>>;
-using TriStoreVec = std::vector<TriStore, PoolAlloc<TriStore>>;
+
+// One TriStore per triangle, stored as runs: every triangle of a source mesh has
+// the same material id, so a prototype needs one run per mesh, not 4 B/triangle.
+class TriStoreRuns {
+ public:
+  using value_type = TriStore;
+  size_t size() const { return count_; }
+  bool empty() const { return count_ == 0; }
+  size_t bytes() const { return runs_.capacity() * sizeof(Run); }
+  void reserve(size_t) {}
+  void Append(const TriStore &t, size_t n) {
+    if (n == 0) return;
+    if (runs_.empty() || runs_.back().tri.mat_id != t.mat_id)
+      runs_.push_back(Run{uint32_t(count_), t});
+    count_ += n;
+  }
+  void push_back(const TriStore &t) { Append(t, 1); }
+  TriStore operator[](size_t i) const {  // i < size()
+    size_t lo = 0, hi = runs_.size();    // the last run with first <= i
+    while (hi - lo > 1) {
+      const size_t mid = lo + (hi - lo) / 2;
+      if (runs_[mid].first <= i) lo = mid;
+      else hi = mid;
+    }
+    return runs_[lo].tri;
+  }
+  // fn(mat_id, first, end) for each run, in order.
+  template <class Fn>
+  void ForEachRun(Fn &&fn) const {
+    for (size_t r = 0; r < runs_.size(); ++r)
+      fn(runs_[r].tri.mat_id, size_t(runs_[r].first),
+         r + 1 < runs_.size() ? size_t(runs_[r + 1].first) : count_);
+  }
+
+ private:
+  struct Run {
+    uint32_t first;
+    TriStore tri;
+  };
+  std::vector<Run> runs_;
+  size_t count_{0};
+};
 
 inline float Dot(const Vec3 &a, const Vec3 &b) {
   return a.x * b.x + a.y * b.y + a.z * b.z;

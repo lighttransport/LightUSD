@@ -134,6 +134,24 @@ struct RenderMesh {
   // kept in the topology so uniform/faceVarying primvar alignment holds).
   std::vector<uint32_t> hole_faces;
 
+  // MeshConfig::subdivision_direct: the limit surface of the (unrefined)
+  // control cage as bicubic Bezier patches in object space. subd_bezier holds
+  // 48 floats per patch (point (i,j) at (4j+i)*3); subd_patches maps each
+  // patch to its base face and face parameter; subd_transition holds the
+  // per-patch transition-edge bits (lrt_subd crack handling).
+  struct SubdPatch {
+    uint32_t face = 0;         // base (authored, sanitized) face
+    uint16_t subface = 0xFFFF; // corner of a non-quad face, 0xFFFF: quad
+    uint8_t depth = 0;
+    uint8_t type = 0;
+    float origin[2] = {0, 0};  // face parameter = origin + u*du + v*dv
+    float du[2] = {1, 0};
+    float dv[2] = {0, 1};
+  };
+  std::vector<float> subd_bezier;
+  std::vector<SubdPatch> subd_patches;
+  std::vector<uint8_t> subd_transition;
+
   // Release the chunk-allocation slack of every chunked member (exact-size
   // tail chunks). Called once after conversion: scenes with thousands of
   // small meshes otherwise pay the 64KB minimum chunk per non-empty array.

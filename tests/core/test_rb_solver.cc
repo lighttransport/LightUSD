@@ -582,7 +582,150 @@ void rb_capacity_scratch_test() {
     TEST_CHECK(std::isfinite(world.bodies[i].xform.position.z));
 }
 
+// Every contact normal points from B to A, whatever the shape order.
+static void normal_direction_test() {
+  TydraPhysCollider shapes[4] = {make_sphere_collider(0.5f, 0), make_box_collider(0.5f, 0.5f, 0.5f, 0),
+                                 make_sphere_collider(0.5f, 0), make_sphere_collider(0.5f, 0)};
+  shapes[2].shape.type = TYDRA_PHYS_SHAPE_CAPSULE;
+  shapes[2].shape.data.capsule.radius = 0.5f;
+  shapes[2].shape.data.capsule.half_height = 0.25f;
+  shapes[3].shape.type = TYDRA_PHYS_SHAPE_CYLINDER;
+  shapes[3].shape.data.cylinder.radius = 0.5f;
+  shapes[3].shape.data.cylinder.half_height = 0.5f;
+  const TydraPhysTransform a = xform_at(0, 0, 0), b = xform_at(0.8f, 0, 0);
+  for (const TydraPhysCollider& ca : shapes)
+    for (const TydraPhysCollider& cb : shapes) {
+      // The general (GJK/EPA) path is not reliable yet for aligned cylinders.
+      if (ca.shape.type == TYDRA_PHYS_SHAPE_CYLINDER && cb.shape.type == TYDRA_PHYS_SHAPE_CYLINDER) continue;
+      TydraPhysContact c[8];
+      const int n = tydra_phys_narrow_phase(&ca, &a, &cb, &b, c, 8);
+      if (n < 1 || c[0].normal.x > -0.7f)
+        std::cerr << "pair " << ca.shape.type << "," << cb.shape.type << " n=" << n << "\n";
+      TEST_CHECK(n >= 1 && c[0].normal.x < -0.7f);
+    }
+  // Resting 0.1 deep in a ground plane, in both orders.
+  const TydraPhysCollider plane = make_plane_collider(1);
+  for (const TydraPhysCollider& s : shapes) {
+    const float rest = 0.4f;
+    const TydraPhysTransform at = xform_at(0, 0, rest), origin = xform_id();
+    TydraPhysContact c[8];
+    int n = tydra_phys_narrow_phase(&s, &at, &plane, &origin, c, 8);
+    TEST_CHECK(n >= 1 && c[0].normal.z > 0.99f && fabsf(c[0].depth - 0.1f) < 1e-3f);
+    n = tydra_phys_narrow_phase(&plane, &origin, &s, &at, c, 8);
+    TEST_CHECK(n >= 1 && c[0].normal.z < -0.99f && fabsf(c[0].depth - 0.1f) < 1e-3f);
+  }
+}
+
+// Body 0 is static, body 1 dynamic, no gravity.
+static void init_pair(TydraPhysWorld* world, TestWorldBuffers* buf, float x) {
+  init_test_world(world, buf);
+  world->gravity = tp_v3(0, 0, 0);
+  world->timestep = 1.0f / 60.0f;
+  for (int i = 0; i < 2; ++i) {
+    TydraPhysBody b;
+    tydra_phys_body_default(&b);
+    b.body_type = i ? TYDRA_PHYS_BODY_DYNAMIC : TYDRA_PHYS_BODY_STATIC;
+    b.inverse_mass = i ? 1.0f : 0.0f;
+    b.local_inv_inertia = i ? tp_v3(2.5f, 2.5f, 2.5f) : tp_v3(0, 0, 0);
+    b.xform.position = tp_v3(i ? x : 0, 0, 0);
+    b.xform.rotation = tp_q_identity();
+    b.flags = 0;
+    tydra_phys_add_body(world, &b);
+  }
+}
+
+static TydraPhysQuat turn(float x, float y, float z, float angle) {
+  TydraPhysQuat q = tp_q_identity();
+  const float s = sinf(angle / 2);
+  q.x = x * s; q.y = y * s; q.z = z * s; q.w = cosf(angle / 2);
+  return q;
+}
+
+// A joint that starts out of alignment or beyond its limit comes back (the
+// solver corrects a tenth of the error per second).
+static void joint_correction_test() {
+  struct Case { TydraPhysJointType type; TydraPhysVec3 tilt; bool limit; };
+  const Case cases[] = {{TYDRA_PHYS_JOINT_FIXED, tp_v3(0, 0, 1), false}, {TYDRA_PHYS_JOINT_SLIDER, tp_v3(0, 1, 0), false},
+                        {TYDRA_PHYS_JOINT_HINGE, tp_v3(1, 0, 0), false}, {TYDRA_PHYS_JOINT_HINGE, tp_v3(0, 1, 0), false},
+                        {TYDRA_PHYS_JOINT_HINGE, tp_v3(0, 0, 1), true}};
+  for (const Case& k : cases) {
+    TydraPhysWorld world;
+    TestWorldBuffers buf;
+    init_pair(&world, &buf, 0);
+    const float start = k.limit ? 0.6f : 0.1f;
+    world.bodies[1].xform.rotation = turn(k.tilt.x, k.tilt.y, k.tilt.z, start);
+    TydraPhysJoint j;
+    memset(&j, 0, sizeof(j));
+    j.type = k.type;
+    j.body_a = 0;
+    j.body_b = 1;
+    j.axis = tp_v3(0, 0, 1);
+    j.local_anchor_a = j.local_anchor_b = xform_id();
+    j.limit_enabled = k.limit;
+    j.lower_limit = -0.5f;
+    j.upper_limit = 0.5f;
+    tydra_phys_add_joint(&world, &j);
+    for (int i = 0; i < 3000; ++i) tydra_phys_step(&world);
+    const TydraPhysQuat q = world.bodies[1].xform.rotation;
+    const float angle = 2 * atan2f(sqrtf(q.x * q.x + q.y * q.y + q.z * q.z), fabsf(q.w));
+    if (angle > (k.limit ? 0.52f : 0.02f)) std::cerr << "joint type " << k.type << " angle " << angle << "\n";
+    TEST_CHECK(angle < (k.limit ? 0.52f : 0.02f));
+  }
+}
+
+static void slider_limit_test() {
+  TydraPhysWorld world;
+  TestWorldBuffers buf;
+  init_pair(&world, &buf, 1.5f);
+  TydraPhysJoint j;
+  memset(&j, 0, sizeof(j));
+  j.type = TYDRA_PHYS_JOINT_SLIDER;
+  j.body_a = 0;
+  j.body_b = 1;
+  j.axis = tp_v3(1, 0, 0);
+  j.local_anchor_a = j.local_anchor_b = xform_id();
+  j.limit_enabled = 1;
+  j.lower_limit = -1;
+  j.upper_limit = 1;
+  tydra_phys_add_joint(&world, &j);
+  for (int i = 0; i < 3000; ++i) tydra_phys_step(&world);
+  TEST_CHECK(world.bodies[1].xform.position.x < 1.05f && world.bodies[1].xform.position.x > 0);
+}
+
+static void separation_and_bounce_test() {
+  {  // overlapping boxes move apart
+    TydraPhysWorld world;
+    TestWorldBuffers buf;
+    init_pair(&world, &buf, 0.8f);
+    for (int i = 0; i < 2; ++i) {
+      TydraPhysCollider c = make_box_collider(0.5f, 0.5f, 0.5f, i);
+      tydra_phys_add_collider(&world, &c);
+    }
+    for (int i = 0; i < 120; ++i) tydra_phys_step(&world);
+    TEST_CHECK(world.bodies[1].xform.position.x > 0.95f);
+  }
+  {  // restitution 1 keeps the speed
+    TydraPhysWorld world;
+    TestWorldBuffers buf;
+    init_pair(&world, &buf, 0);
+    TydraPhysCollider p = make_plane_collider(0), s = make_sphere_collider(0.5f, 1);
+    p.restitution = s.restitution = 1;
+    tydra_phys_add_collider(&world, &p);
+    tydra_phys_add_collider(&world, &s);
+    world.bodies[1].xform.position = tp_v3(0, 0, 1);
+    world.bodies[1].linear_velocity = tp_v3(0, 0, -5);
+    for (int i = 0; i < 30; ++i) tydra_phys_step(&world);
+    const float v = world.bodies[1].linear_velocity.z;
+    if (!(v > 4 && v < 6)) std::cerr << "rebound speed " << v << "\n";
+    TEST_CHECK(v > 4 && v < 6);
+  }
+}
+
 int main() {
+  normal_direction_test();
+  joint_correction_test();
+  slider_limit_test();
+  separation_and_bounce_test();
   rb_capacity_scratch_test();
   rb_sphere_sphere_test();
   rb_sphere_plane_test();

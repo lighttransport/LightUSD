@@ -57,6 +57,8 @@ Reports do not claim complete detection of every unsupported input directive.
 Some conversion warnings still use the general `import.warning` or
 `import.conversion_warning` codes. Current specific codes include
 `obj.parse_error`, `obj.parser_warning`, `obj.material_unresolved`,
+`gltf.parse_error`, `gltf.unsupported_extension` and the other `gltf.*` codes
+(see [usdgltf.md](usdgltf.md#diagnostics-and-policies)),
 `import.texture_unresolved`, `import.memory_limit`, `import.input_limit`,
 `import.depth_limit`, `mjcf.element_unsupported`, `mjcf.equality_unsupported`,
 `mjcf.tendon_wrap_type` (a wrap geom that is not a sphere or cylinder) and
@@ -85,7 +87,9 @@ joint with several transmissions keeps the first) and
 frame's pose is applied, its scale is not) and `mjcf.obj_polygon_fan` (OBJ
 polygons beyond the MuJoCo-style triangulation work limit became fans) and
 `mjcf.obj_polygon_dropped` (OBJ polygons of more than 100 vertices, dropped as
-MuJoCo's decoder drops them).
+MuJoCo's decoder drops them), `mjcf.material_layer_unsupported` (a material
+`<layer>` other than the `rgb` texture) and `obj.subd_dropped` (OBJ subdivision
+tags, which only the typed OBJ import keeps).
 `import.failed` records the final failure.
 
 `counts.inferred_inertia_bodies` counts MJCF bodies whose mass properties were

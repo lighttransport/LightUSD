@@ -569,7 +569,9 @@ def Xform "World"
     assert(out.find("</World/A.outputs:o>") != std::string::npos);
     assert(out.find("</World/Sib.outputs:o>") != std::string::npos);
     assert(out.find("__self__") == std::string::npos);
-    assert(out.find("<../Sib>") != std::string::npos);
+    // Below a variant option too, where OpenUSD accepts no relative target.
+    assert(out.find("<../Sib>") == std::string::npos);
+    assert(out.find("</World/V/Sib>") != std::string::npos);
   }
 
   // M13 whitespace tolerance: multiple spaces between "#usda" and the

@@ -44,6 +44,7 @@ bool FindConnectedUtilityScalar(const Stage& stage, const UsdPrim& shader,
                                 const std::string& node_id_prefix,
                                 const std::string& node_input,
                                 double time_code, float* out);
+WrapMode ParseWrapMode(const std::string& token);
 bool CombineUDIMTileImages(RenderScene* scene,
                            const std::vector<RenderUDIMTexture::Tile>& tiles,
                            const std::string& identifier,

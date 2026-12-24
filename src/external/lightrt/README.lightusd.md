@@ -10,6 +10,117 @@ depends on.
 
 ## Last re-sync
 
+2026-12-23 (fourth): curve coverage and moving curves on CUDA, now in lightrt
+`main` @ `9cfeddc` (merge of lighttransport/lightrt#19):
+- `lightrt_c_cuda_curves.cu` (`lrt_cuda_curves_*`): moving round curves on CUDA,
+  with a refit and a full tree build (H-PLOC) on the device. Built by hand, see
+  `benchmark/curves/cuda_refit.cu`; `cuda_refit check` runs its hit tests. Uses
+  `lrt_tri_curve_shared_data`. `lightrt_c_cuda_rlc.h` holds the curve test it
+  shares with `lightrt_c_cuda.cu`.
+  `lightrt_c_cuda_curves_{trace,build}.h` hold its kernels and the order they run
+  in; lusdview compiles the same headers with NVRTC.
+- `lrt_tri_curve_cover`: the round curves that cover part of a ray's footprint,
+  nearest first. Boxes grow by the footprint while the tree is walked.
+- `tri_cubic_view_span` also tests a box turned along the span (same hits, 1.2 to
+  1.5 times less work). Oriented child bounds in the nodes were tried as well and
+  dropped: 2 to 5% on segment scenes, nothing on cubic spans.
+`test_curve_cover.c` is upstream `tests/test_lightrt_c_curve_cover.c`. Upstream
+also has the scenes of `cuda_refit check` as `tests/test_lightrt_c_cuda_curves.c`.
+
+2026-12-23 (third): ribbon refit, now in lightrt `main` @ `554da10` (merge of
+lighttransport/lightrt#18):
+- Refitting a ribbon scene after `lrt_tri_scene_compact_shading` keeps its leaf
+  index, as `lrt_curve_refit` does; `lrt_tri_ribbon_frame` failed for every
+  segment before (`test_ribbon.c`, upstream `tests/test_lightrt_c_ribbon.c`).
+
+2026-12-23 (second): ribbon leaves and centroids, now in lightrt `main` @
+`cf6efcc` (merge of lighttransport/lightrt#17):
+- Ribbon leaves are written one named vector at a time (`TRI_SET_LANE3`), not by
+  indexing across neighbouring arrays, which UBSan reports.
+- The instance tree is built without a centroid array (`tri_cen` computes it from
+  the box): 12 bytes per instance less at the build's peak, same tree.
+
+2026-12-23: instance trees over borrowed placements, now in lightrt `main` @
+`cf6efcc` (lighttransport/lightrt#16, merged through #17):
+- `lrt_tlas_build_placements`: refers to the caller's 52-byte placements rather
+  than keeping 120 bytes per instance; same hits as `lrt_tlas_build`.
+  `lrt_tlas_memory`.
+- The build frees its bounds before the collapse, and computes the
+  `LRT_TRI_LEAF_BOX_EXACT` margins without storing them per instance.
+- Instance tree traversal tests four child boxes at once and inverts placements
+  with SSE4 (`tlas_node_hits`, `tlas_local_ray`; scalar elsewhere), with the same
+  operations in the same order: bit-identical hits.
+- Each build has its own parallel-binning buffer. It was one static buffer, so
+  scenes built at the same time on several application threads corrupted each
+  other's split choices (upstream test: `test_concurrent_builds`).
+`test_tlas_placements.c` is upstream `tests/test_lightrt_c_tlas_placements.c`.
+
+2026-12-22 (third): curve memory, now in lightrt `main` @ `f23a624` (merge of
+lighttransport/lightrt#15):
+- `lrt_cubic_curve_scene_build`: round cubic spans stored as control points,
+  segments made for each ray (`TRI_PRIM_CUBICSPAN`); `lrt_cubic_weights`. Only
+  segments the ray can reach are tested (`tri_cubic_reach`), with the same hits.
+- `lrt_tri_scene_compact_shading`: a 4-byte leaf index instead of the second
+  copy of curve and ribbon segments.
+- `lrt_roundcurve_shared_scene_build`: round segments with each strand point
+  stored once (`TRI_PRIM_RLSHARED`), same tree and hits.
+- `lrt_tri_curve_segment`, `lrt_tri_scene_memory`.
+`test_cubic_curves.c` is upstream `tests/test_lightrt_c_cubic_curves.c`.
+
+2026-12-22 (second): ribbon GLSL and first-hit tube solver, now in lightrt
+`main` @ `4eb0578` (lighttransport/lightrt#13, merged through #14):
+- `vk/shaders/ribbon_kernel.glsl`: the GLSL port of `lightrt_ribbon_kernel.h`,
+  moved out of lusdview's `raytrace.comp`, which includes it. Change both files
+  together: `check_ribbon_glsl.py` compares their constants and
+  `test_ribbon_vk.c` + `ribbon_vk_test.{comp,spv.h}` their results on a device
+  (upstream `tests/`; ctests `lightrt-ribbon-glsl-constants`, `lightrt-ribbon-vk`).
+- `lightrt_ribbon_kernel.h` gained `lrt_ribbon_tube_first`, not used by a renderer.
+The proofs about LightUSD's tinysubdiv (`src/tsd`) and the generator of
+`tests/feat/subdiv/tsd_lean_vectors.txt` are upstream in `formal/LightRT/Tsd/`,
+`formal/rocq/tsd/` and `formal/TsdVec.lean`.
+
+2026-12-22: subd clip and ribbon fixes, now in lightrt `main` @ `c142690`
+(merge of lighttransport/lightrt#12):
+- `lightrt_subd_kernel.h`, `vk/shaders/subd_kernel.glsl`,
+  `subd_trace{,_rtx}.spv.h`: the clip range is the hull of all 16 points (the
+  union of the rows' ranges lost hits on twisted patches), leaf depth is checked
+  against the ray interval again, wider clip band.
+- `lightrt_ribbon_kernel.h` (new): ribbon intersectors shared by lusdview's
+  CUDA/HIP programs and the CPU tests.
+  `test_ribbon_kernel.c` is upstream `tests/test_lightrt_ribbon_kernel.c`.
+- `lightrt_c_tri.c` `tri_poly_roots_01`: scale-invariant (ribbons at small
+  scales lost their hits); `test_ribbon.c` gained the scale test.
+The proofs and Lean vectors stay upstream (`formal/`, `docs/subd-bezclip.md`,
+`docs/ribbon-kernel.md`).
+
+2026-12-21: the analytic ruled-ribbon curve kernels (bilinear, oriented,
+ray-facing and cubic ribbons in `lightrt_c_tri.{c,h}`) were written here first
+and are now upstream: lightrt `main` @ `7069d84` (merge of
+lighttransport/lightrt#11), whose diff is this copy's ribbon changes
+applied to upstream `main`. `test_ribbon.c` is upstream
+`tests/test_lightrt_c_ribbon.c` (ctest `lightrt_c_ribbon_test`), differing
+only in the include path and usage line. Ribbon fixes go to both copies.
+
+2026-12-20: subdivision-surface direct ray tracing (`lrt_subd`, JCGT 4(1) 2015
+Bezier clipping) vendored from lightrt, now in upstream `main`
+(`715666d`, merged with lighttransport/lightrt#10):
+`lightrt_c_subd.{c,h}`, `lightrt_subd_kernel.h` (portable C11 kernel, also the
+HIP/CUDA device code), `lightrt_c_subd_gpu.{h,cu}` (HIP + CUDA from one source),
+`vk/shaders/subd_{kernel.glsl,trace.comp}` + `subd_trace{,_rtx}.spv.h`
+(Vulkan compute BVH and AABB ray-query paths). The Vulkan host code
+(`lrt_vk_subd_scene_*`) was appended to lightusd's `lightrt_c_vk.{c,h}` by hand
+(the upstream diff does not apply to the forked file); `compile_shaders.sh`
+gained the two `subd_trace` lines. The kernel's hull clip range is the exact
+pairwise-crossing form (the reference `scanConvex` walk missed roots; found by
+the Lean vectors, `tests/subd_lean_vectors.txt` upstream).
+
+2026-12-10: `mtlxrender/bsdf.c` and `mtlx_eval.h` 3-way merged (base `0b7757f`)
+against lightrt `feature/mtlx-openpbr-viewer` @ `50ff8a1`: OpenPBR diffuse
+attenuation scaled by specular_weight (`602013a`), interior glass rebalance at
+all roughnesses and diffuse-only SSS-walk flag (`50ff8a1`), plus the inert
+`MTLX_BSDF_DEVICE` guards. The two conflicts (mutex block) kept lightusd's
+Windows SRWLOCK side; lightusd never builds `bsdf.c` for a device.
+
 2026-12-08 (follow-up): `lightrt_c_tri.c` matches upstream `main` @ `9b0ea41`
 (`fa22338`: FP contraction off; `9b0ea41`: `intersect_n`'s SSE node test
 mirrors the robust, inflated slab) apart from the local patches below. No

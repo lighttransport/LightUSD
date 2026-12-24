@@ -89,6 +89,21 @@ static tp_result tp_surface_alloc(const tir_allocator *a, tp_surface *s, int w,
 /* Level 0 is the authored image: a straight type-convert, no resample. */
 static void tp_copy_base(const tir_image_view *src, tp_surface *dst) {
     int x, y, c;
+    if (src->type == TIR_U8 && src->channels == dst->channels) {
+        /* 256 possible inputs: a table of the same v/255.0f quotients gives
+         * identical floats without a type switch and divide per sample. */
+        float lut[256];
+        const size_t n = (size_t)dst->width * (size_t)dst->channels;
+        const size_t sstride = src->row_stride_bytes ? src->row_stride_bytes : n;
+        size_t i;
+        for (i = 0; i < 256; ++i) lut[i] = (float)(uint8_t)i / 255.0f;
+        for (y = 0; y < dst->height; ++y) {
+            const uint8_t *srow = (const uint8_t *)src->data + (size_t)y * sstride;
+            float *drow = (float *)((uint8_t *)dst->data + (size_t)y * dst->stride);
+            for (i = 0; i < n; ++i) drow[i] = lut[srow[i]];
+        }
+        return;
+    }
     for (y = 0; y < dst->height; ++y) {
         float *drow = (float *)((uint8_t *)dst->data + (size_t)y * dst->stride);
         for (x = 0; x < dst->width; ++x)
@@ -189,6 +204,10 @@ tp_result tp_build_mips(const tir_allocator *a, const tir_image_view *faces,
         const tir_image_view *base = &faces[face];
         tir_image_view src_base = *base;
         float *base3 = NULL, *lin_base = NULL, *sq_base = NULL;
+        /* sRGB-aware FROM_PREVIOUS: the previous level's linear-light result
+         * (before re-encoding to sRGB), resampled for the next level. */
+        float *lin_prev = NULL;
+        int lin_prev_w = 0, lin_prev_h = 0;
         int srgb_aware = 0, rough_op = 0;
         float base_coverage = 0.0f;
         int do_coverage = (opt->content == TP_CONTENT_ALPHA_TESTED &&
@@ -228,6 +247,31 @@ tp_result tp_build_mips(const tir_allocator *a, const tir_image_view *faces,
                                                     (size_t)base->height * 4 *
                                                     sizeof(float));
                 if (!lin_base) { tp_dealloc(a, base3); tp_mip_chain_free(a, out); return TP_ERROR_OUT_OF_MEMORY; }
+                if (base->type == TIR_U8) {
+                    /* 8-bit input has 256 values: a table from the same
+                     * expressions gives the same floats without a powf per
+                     * texel. */
+                    float lin_lut[256], unit_lut[256];
+                    int i;
+                    for (i = 0; i < 256; ++i) {
+                        unit_lut[i] = (float)i / 255.0f;
+                        lin_lut[i] = tp_srgb_to_linear(unit_lut[i]);
+                    }
+                    const size_t stride = base->row_stride_bytes
+                                              ? base->row_stride_bytes
+                                              : (size_t)base->width * 4;
+                    for (by = 0; by < base->height; ++by) {
+                        const uint8_t *row = (const uint8_t *)base->data +
+                                             (size_t)by * stride;
+                        float *o = lin_base + (size_t)by * base->width * 4;
+                        for (bx = 0; bx < base->width; ++bx, row += 4, o += 4) {
+                            o[0] = lin_lut[row[0]];
+                            o[1] = lin_lut[row[1]];
+                            o[2] = lin_lut[row[2]];
+                            o[3] = unit_lut[row[3]];
+                        }
+                    }
+                } else
                 for (by = 0; by < base->height; ++by)
                     for (bx = 0; bx < base->width; ++bx) {
                         size_t o = ((size_t)by * base->width + bx) * 4;
@@ -236,6 +280,18 @@ tp_result tp_build_mips(const tir_allocator *a, const tir_image_view *faces,
                         lin_base[o + 2] = tp_srgb_to_linear(tp_read_sample(base, bx, by, 2));
                         lin_base[o + 3] = tp_read_sample(base, bx, by, 3);
                     }
+                /* Every level resamples lin_base, and tir would premultiply
+                 * each of its rows again per level: do it once here (the same
+                 * rgb*a) and tell tir the input is already premultiplied. */
+                if (opt->alpha == TIR_ALPHA_PREMULTIPLY) {
+                    size_t k, np = (size_t)base->width * (size_t)base->height;
+                    for (k = 0; k < np; ++k) {
+                        float al = lin_base[k * 4 + 3];
+                        lin_base[k * 4 + 0] *= al;
+                        lin_base[k * 4 + 1] *= al;
+                        lin_base[k * 4 + 2] *= al;
+                    }
+                }
             }
             if (rough_op) {
                 int bx, by, bc;
@@ -263,6 +319,7 @@ tp_result tp_build_mips(const tir_allocator *a, const tir_image_view *faces,
                 tp_dealloc(a, base3);
                 tp_dealloc(a, lin_base);
                 tp_dealloc(a, sq_base);
+                tp_dealloc(a, lin_prev);
                 tp_mip_chain_free(a, out);
                 return pr;
             }
@@ -303,10 +360,20 @@ tp_result tp_build_mips(const tir_allocator *a, const tir_image_view *faces,
                  * map it in place (Toksvig). */
                 topt.normal_length_out = rough;
 
-                if (srgb_aware) {
-                    /* Filter in linear light (forces from-base). */
+                if (srgb_aware && lin_prev) {
+                    /* Filter in linear light from the previous level. */
+                    srcv = *base;
+                    srcv.data = lin_prev;
+                    srcv.width = lin_prev_w;
+                    srcv.height = lin_prev_h;
+                    srcv.channels = channels;
+                    srcv.type = TIR_F32;
+                    srcv.row_stride_bytes = 0;
+                } else if (srgb_aware) {
+                    /* Filter in linear light from the base. */
                     srcv = *base;
                     srcv.data = lin_base;
+                    topt.input_premultiplied = (opt->alpha == TIR_ALPHA_PREMULTIPLY);
                     srcv.channels = channels;
                     srcv.type = TIR_F32;
                     srcv.row_stride_bytes = 0;
@@ -321,8 +388,28 @@ tp_result tp_build_mips(const tir_allocator *a, const tir_image_view *faces,
                 tr = tir_resize(a, &srcv, &dstv, &topt);
                 if (!TIR_OK(tr)) {
                     tp_dealloc(a, base3);
+                    tp_dealloc(a, lin_prev);
                     tp_mip_chain_free(a, out);
                     return TP_ERROR_UNSUPPORTED;
+                }
+                if (srgb_aware && opt->mip_source == TP_MIP_FROM_PREVIOUS &&
+                    level + 1 < num_levels) {
+                    /* Keep this level's raw linear result as the next source;
+                     * on allocation failure the next level falls back to
+                     * the base. */
+                    size_t nb = (size_t)w * (size_t)h * 4 * sizeof(float);
+                    float *cur = (float *)tp_alloc(a, nb);
+                    if (cur) {
+                        int yy;
+                        for (yy = 0; yy < h; ++yy)
+                            memcpy(cur + (size_t)yy * w * 4,
+                                   (uint8_t *)s->data + (size_t)yy * s->stride,
+                                   (size_t)w * 4 * sizeof(float));
+                    }
+                    tp_dealloc(a, lin_prev);
+                    lin_prev = cur;
+                    lin_prev_w = w;
+                    lin_prev_h = h;
                 }
                 if (do_coverage)
                     tp_alpha_scale_to_coverage(s, base_coverage,
@@ -402,6 +489,7 @@ tp_result tp_build_mips(const tir_allocator *a, const tir_image_view *faces,
         tp_dealloc(a, base3);
         tp_dealloc(a, lin_base);
         tp_dealloc(a, sq_base);
+        tp_dealloc(a, lin_prev);
     }
 
     /* Cube seam fixup: make face borders bit-identical per mip level, after all

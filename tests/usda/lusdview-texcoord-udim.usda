@@ -1,0 +1,167 @@
+#usda 1.0
+(
+  doc = "lusdview texcoord transform + UDIM probes: MaterialX UDIM image (A), UsdTransform2d (B), MaterialX place2d (C), UsdPreviewSurface UDIM emissive (D). See examples/lusdview/tests/check-texcoord-udim.py."
+  upAxis = "Y"
+  metersPerUnit = 1
+)
+def Camera "camera" {
+  double3 xformOp:translate = (0, 0, 9)
+  uniform token[] xformOpOrder = ["xformOp:translate"]
+  float focalLength = 35
+  float horizontalAperture = 36
+  float verticalAperture = 36
+  float2 clippingRange = (0.1, 100)
+}
+def DomeLight "env" { float inputs:intensity = 1.0 color3f inputs:color = (1, 1, 1) }
+
+def Material "MtlxUdim" {
+  token outputs:mtlx:surface.connect = </MtlxUdim/SS.outputs:out>
+  def Shader "SS" {
+    uniform token info:id = "ND_standard_surface_surfaceshader"
+    float inputs:base = 0
+    float inputs:specular = 0
+    float inputs:emission = 1
+    color3f inputs:emission_color.connect = </MtlxUdim/Img.outputs:out>
+    token outputs:out
+  }
+  def Shader "Img" {
+    uniform token info:id = "ND_image_color3"
+    asset inputs:file = @./textures/lusdview-texcoord/tex.<UDIM>.png@
+    color3f outputs:out
+  }
+}
+def Material "PsXform" {
+  token outputs:surface.connect = </PsXform/PS.outputs:surface>
+  def Shader "PS" {
+    uniform token info:id = "UsdPreviewSurface"
+    color3f inputs:diffuseColor = (0, 0, 0)
+    color3f inputs:emissiveColor.connect = </PsXform/Tex.outputs:rgb>
+    token outputs:surface
+  }
+  def Shader "St" {
+    uniform token info:id = "UsdPrimvarReader_float2"
+    string inputs:varname = "st"
+    float2 outputs:result
+  }
+  def Shader "X" {
+    uniform token info:id = "UsdTransform2d"
+    float2 inputs:in.connect = </PsXform/St.outputs:result>
+    float inputs:rotation = 90
+    float2 inputs:scale = (2, 2)
+    float2 inputs:translation = (0.25, 0)
+    float2 outputs:result
+  }
+  def Shader "Tex" {
+    uniform token info:id = "UsdUVTexture"
+    asset inputs:file = @./textures/lusdview-texcoord/quad.png@
+    float2 inputs:st.connect = </PsXform/X.outputs:result>
+    token inputs:wrapS = "repeat"
+    token inputs:wrapT = "repeat"
+    float3 outputs:rgb
+  }
+}
+def Material "MtlxPlace" {
+  token outputs:mtlx:surface.connect = </MtlxPlace/SS.outputs:out>
+  def Shader "SS" {
+    uniform token info:id = "ND_standard_surface_surfaceshader"
+    float inputs:base = 0
+    float inputs:specular = 0
+    float inputs:emission = 1
+    color3f inputs:emission_color.connect = </MtlxPlace/Img.outputs:out>
+    token outputs:out
+  }
+  def Shader "Tc" {
+    uniform token info:id = "ND_texcoord_vector2"
+    float2 outputs:out
+  }
+  def Shader "P" {
+    uniform token info:id = "ND_place2d_vector2"
+    float2 inputs:texcoord.connect = </MtlxPlace/Tc.outputs:out>
+    float inputs:rotate = 90
+    float2 inputs:scale = (0.5, 0.5)
+    float2 inputs:offset = (0.25, 0)
+    float2 outputs:out
+  }
+  def Shader "Img" {
+    uniform token info:id = "ND_image_color3"
+    asset inputs:file = @./textures/lusdview-texcoord/quad.png@
+    float2 inputs:texcoord.connect = </MtlxPlace/P.outputs:out>
+    color3f outputs:out
+  }
+}
+def Material "PsUdim" {
+  token outputs:surface.connect = </PsUdim/PS.outputs:surface>
+  def Shader "PS" {
+    uniform token info:id = "UsdPreviewSurface"
+    color3f inputs:diffuseColor = (0, 0, 0)
+    color3f inputs:emissiveColor.connect = </PsUdim/Tex.outputs:rgb>
+    token outputs:surface
+  }
+  def Shader "St" {
+    uniform token info:id = "UsdPrimvarReader_float2"
+    string inputs:varname = "st"
+    float2 outputs:result
+  }
+  def Shader "Tex" {
+    uniform token info:id = "UsdUVTexture"
+    asset inputs:file = @./textures/lusdview-texcoord/tex.<UDIM>.png@
+    float2 inputs:st.connect = </PsUdim/St.outputs:result>
+    float3 outputs:rgb
+  }
+}
+def Mesh "CardA" (
+  prepend apiSchemas = ["MaterialBindingAPI"]
+) {
+  point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+  int[] faceVertexCounts = [4]
+  int[] faceVertexIndices = [0, 1, 2, 3]
+  texCoord2f[] primvars:st = [(0, 0), (2, 0), (2, 2), (0, 2)] (interpolation = "vertex")
+  normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+  float3[] extent = [(-1, -1, 0), (1, 1, 0)]
+  uniform token subdivisionScheme = "none"
+  rel material:binding = </MtlxUdim>
+  double3 xformOp:translate = (-2.1, 1.1, 0)
+  uniform token[] xformOpOrder = ["xformOp:translate"]
+}
+def Mesh "CardB" (
+  prepend apiSchemas = ["MaterialBindingAPI"]
+) {
+  point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+  int[] faceVertexCounts = [4]
+  int[] faceVertexIndices = [0, 1, 2, 3]
+  texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = "vertex")
+  normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+  float3[] extent = [(-1, -1, 0), (1, 1, 0)]
+  uniform token subdivisionScheme = "none"
+  rel material:binding = </PsXform>
+  double3 xformOp:translate = (2.1, 1.1, 0)
+  uniform token[] xformOpOrder = ["xformOp:translate"]
+}
+def Mesh "CardC" (
+  prepend apiSchemas = ["MaterialBindingAPI"]
+) {
+  point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+  int[] faceVertexCounts = [4]
+  int[] faceVertexIndices = [0, 1, 2, 3]
+  texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = "vertex")
+  normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+  float3[] extent = [(-1, -1, 0), (1, 1, 0)]
+  uniform token subdivisionScheme = "none"
+  rel material:binding = </MtlxPlace>
+  double3 xformOp:translate = (-2.1, -1.1, 0)
+  uniform token[] xformOpOrder = ["xformOp:translate"]
+}
+def Mesh "CardD" (
+  prepend apiSchemas = ["MaterialBindingAPI"]
+) {
+  point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+  int[] faceVertexCounts = [4]
+  int[] faceVertexIndices = [0, 1, 2, 3]
+  texCoord2f[] primvars:st = [(0, 0), (2, 0), (2, 2), (0, 2)] (interpolation = "vertex")
+  normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+  float3[] extent = [(-1, -1, 0), (1, 1, 0)]
+  uniform token subdivisionScheme = "none"
+  rel material:binding = </PsUdim>
+  double3 xformOp:translate = (2.1, -1.1, 0)
+  uniform token[] xformOpOrder = ["xformOp:translate"]
+}

@@ -67,6 +67,8 @@ if [[ "${ONLY:-}" != "trace_materialx_path" ]]; then
     gen trace_ray_query_wide trace_ray_query_wide_spv trace_ray_query -DLRT_WIDE_ID
     gen shade_analytic   shade_analytic_spv   shade_analytic   # analytic sphere/box forward shading
     gen trace_gsplat     trace_gsplat_spv     trace_gsplat     # 3D Gaussian splat chunks (lightrt_c_gsplat)
+    gen subd_trace       subd_trace_spv       subd_trace       # Bezier-clip subd patches, compute BVH
+    gen subd_trace_rtx   subd_trace_rtx_spv   subd_trace -DLRT_SUBD_RTX # ... AABB ray query
 fi
 if [[ -n "${GLSLC:-}" ]]; then
     gen_glslc trace_materialx_path trace_materialx_path_spv trace_materialx_path

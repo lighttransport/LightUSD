@@ -1,4 +1,5 @@
 #include "core/native-io.hh"
+#include "core/replacing-output-file.hh"
 #include "usdz-writer.hh"
 #include "usdc-writer.hh"
 
@@ -10,6 +11,19 @@
 namespace lightusd {
 
 namespace {
+
+// A normalized relative path: no empty, `.` or `..` component, no backslash.
+bool IsArchivePath(const std::string& name) {
+  if (name.empty() || name.find('\\') != std::string::npos) return false;
+  size_t start = 0;
+  while (true) {
+    const size_t end = std::min(name.find('/', start), name.size());
+    const std::string part = name.substr(start, end - start);
+    if (part.empty() || part == "." || part == "..") return false;
+    if (end == name.size()) return true;
+    start = end + 1;
+  }
+}
 
 // ============================================================
 // CRC32 implementation (no external deps)
@@ -367,8 +381,10 @@ USDZWriteResult WriteUSDZToFile(const std::string& filename, const Stage& stage,
   write_options.crate_options.max_memory_bytes = options.max_memory_bytes;
   auto usdc_result = WriteUSDCToMemory(usdc, stage, write_options);
   if (!usdc_result.success) { result.error = usdc_result.error; return result; }
-  std::ofstream ofs(filename, std::ios::binary);
-  if (!ofs) {
+  ReplacingOutputFile output;
+  std::ofstream ofs;
+  if (!output.Prepare(filename) ||
+      !output.Open(&ofs)) {
     result.success = false;
     result.error = "Failed to open file for writing: " + filename;
     return result;
@@ -385,6 +401,12 @@ USDZWriteResult WriteUSDZToFile(const std::string& filename, const Stage& stage,
     result.error = "Write failed (disk full?) for file: " + filename;
   }
   result.bytes_written = FilePositionOrZero(ofs);
+  ofs.close();
+  if (result.success && ofs.fail()) {
+    result.success = false;
+    result.error = "Write failed (disk full?) for file: " + filename;
+  }
+  if (result.success && !output.Commit(&result.error)) result.success = false;
   return result;
 }
 
@@ -455,9 +477,8 @@ static USDZWriteResult WriteAssetRangeToSink(
   entries.push_back(std::move(root));
   for (const auto& asset : assets) {
     const std::string& name = asset.first;
-    if (name.empty() || name == "root.usdc" || name == "root.usda" ||
-        name[0] == '/' || name.find("..") != std::string::npos ||
-        name.find('\\') != std::string::npos) {
+    if (name == "root.usdc" || name == "root.usda" ||
+        !IsArchivePath(name)) {
       result.error = "Invalid USDZ asset path: " + name;
       result.bytes_written = position;
       return result;
@@ -585,8 +606,7 @@ static USDZWriteResult WriteUSDZFromRootAndAssetsToMemory(
   std::vector<CentralDirEntry> entries = {entry};
   for (const auto& asset : assets) {
     const std::string& name = asset.first;
-    if (name.empty() || name == root_name || name[0] == '/' ||
-        name.find("..") != std::string::npos || name.find('\\') != std::string::npos) {
+    if (name == root_name || !IsArchivePath(name)) {
       result.error = "Invalid USDZ asset path: " + name;
       buffer.clear();
       return result;
@@ -648,8 +668,10 @@ USDZWriteResult WriteUSDZFromUSDCToFile(const std::string& filename,
   if (!::lightusd::NativeIOEnabled()) { USDZWriteResult r; r.error = ::lightusd::NativeIOUnavailableMessage(); return r; }
 
   USDZWriteResult result;
-  std::ofstream ofs(filename, std::ios::binary);
-  if (!ofs) {
+  ReplacingOutputFile output;
+  std::ofstream ofs;
+  if (!output.Prepare(filename) ||
+      !output.Open(&ofs)) {
     result.success = false;
     result.error = "Failed to open file for writing: " + filename;
     return result;
@@ -666,6 +688,12 @@ USDZWriteResult WriteUSDZFromUSDCToFile(const std::string& filename,
     result.error = "Write failed (disk full?) for file: " + filename;
   }
   result.bytes_written = FilePositionOrZero(ofs);
+  ofs.close();
+  if (result.success && ofs.fail()) {
+    result.success = false;
+    result.error = "Write failed (disk full?) for file: " + filename;
+  }
+  if (result.success && !output.Commit(&result.error)) result.success = false;
   return result;
 }
 

@@ -103,11 +103,16 @@ struct DecodedImage {
   // LDR callers continue to use pixels above.
   bool hdr = false;
   std::vector<float> float_pixels;  // width * height * 3
+  // With TextureDecodeOptions::keep_16bit, a 16-bit integer source also keeps
+  // its full-precision texels here as RGBA16 (width * height * 4), beside the
+  // narrowed `pixels`. Dropped whenever the image is resized.
+  std::vector<uint16_t> pixels16;
   std::shared_ptr<::lightusd::TextureBudgetLease> budget_lease;
 
   bool empty() const { return hdr ? float_pixels.empty() : pixels.empty(); }
   size_t byte_size() const {
-    return hdr ? float_pixels.size() * sizeof(float) : pixels.size();
+    return (hdr ? float_pixels.size() * sizeof(float) : pixels.size()) +
+           pixels16.size() * sizeof(uint16_t);
   }
 };
 
@@ -161,6 +166,9 @@ struct TextureDecodeOptions {
   /// RGBA8 want this; a CPU sampler that honours the source channel count
   /// should turn it off rather than pay for a synthetic alpha channel.
   bool force_rgba = true;
+  /// Keep 16-bit integer sources at full precision too (DecodedImage::pixels16),
+  /// for consumers that sample them without narrowing.
+  bool keep_16bit = false;
 };
 
 /// Resolves an asset path (filesystem or .usdz entry), decodes it to RGBA8, and
@@ -177,6 +185,22 @@ class TextureDecoder {
   /// cannot be resolved or decoded; `out` is left untouched.
   bool Decode(const std::string& asset, bool srgb, DecodedImage* out,
               bool infer_srgb = false);
+
+  /// Decode() split in two so callers can decode on worker threads.
+  /// DecodeUnadmitted reads, decodes and applies the edge cap; it touches no
+  /// decoder state and is safe to call concurrently (but not on a .usdz-backed
+  /// decoder: the archive index is built lazily). Admit charges the byte budget
+  /// (shrinking the image if it does not fit) and must be called serially, in
+  /// the order the textures would have been decoded, so budget decisions match
+  /// Decode() exactly. Decode(a) == DecodeUnadmitted(a) + Admit.
+  struct Pending {
+    DecodedImage image;
+    bool srgb = false;        // resolved filter colour space
+    bool capped = false;      // the edge cap shrank it
+  };
+  bool DecodeUnadmitted(const std::string& asset, bool srgb, Pending* out,
+                        bool infer_srgb = false) const;
+  bool Admit(Pending* pending, DecodedImage* out);
 
   /// Build a round-up box-filtered linear-RGBA chain, charging all mip pixel
   /// storage to this decoder's resident budget. The output is unchanged on

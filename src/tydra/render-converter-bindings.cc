@@ -92,20 +92,42 @@ void RenderSceneConverter::Impl::AssignMeshMaterialBinding(const Stage& stage,
   // stores one entry per CONSECUTIVE run of face indices.
   UsdPrim mesh_prim = stage.GetPrimAtPath(mesh->prim_path);
   if (!mesh_prim.IsValid()) return;
+  // Pre-tessellated subdivision: refined faces grouped by their level-0 face
+  // (CSR), built when the first bound subset needs it.
+  const std::vector<uint32_t>& face_source = mesh->subdivision_face_source;
+  std::vector<uint32_t> child_offsets;
+  std::vector<uint32_t> child_faces;
+  auto group_refined_faces = [&]() {
+    if (!child_offsets.empty() || face_source.empty()) return;
+    const size_t cage_faces =
+        size_t(*std::max_element(face_source.begin(), face_source.end())) + 1;
+    child_offsets.assign(cage_faces + 1, 0);
+    for (uint32_t source : face_source) ++child_offsets[size_t(source) + 1];
+    for (size_t f = 0; f < cage_faces; ++f) {
+      child_offsets[f + 1] += child_offsets[f];
+    }
+    std::vector<uint32_t> next(child_offsets.begin(), child_offsets.end() - 1);
+    child_faces.resize(face_source.size());
+    for (size_t f = 0; f < face_source.size(); ++f) {
+      child_faces[next[face_source[f]]++] = static_cast<uint32_t>(f);
+    }
+  };
   for (const GeomSubset& sub : GetGeomSubsets(mesh_prim)) {
     if (!sub.family_name.empty() && sub.family_name != "materialBind") continue;
-    std::string sub_mat = sub.material_path;
-    if (sub_mat.empty()) {
-      UsdPrim sub_prim = stage.GetPrimAtPath(sub.path);
-      if (sub_prim.IsValid()) {
-        sub_mat = FirstValidBoundMaterialPath(
-            stage, sub_prim, config_.material.binding_purpose);
-      }
+    // sub.material_path only knows the all-purpose binding; resolve the
+    // configured purpose the same way as for the mesh.
+    std::string sub_mat;
+    const UsdPrim sub_prim = stage.GetPrimAtPath(sub.path);
+    if (sub_prim.IsValid()) {
+      sub_mat = FirstValidBoundMaterialPath(stage, sub_prim,
+                                            config_.material.binding_purpose);
     }
+    if (sub_mat.empty()) sub_mat = sub.material_path;
     if (sub_mat.empty()) continue;
     const auto mit = scene.material_by_path.find(sub_mat);
     if (mit == scene.material_by_path.end()) continue;
     const uint32_t nfaces = static_cast<uint32_t>(mesh->face_count());
+    group_refined_faces();
     // Sort + split into consecutive runs, dropping out-of-range faces.
     // Authored subset indices use the ORIGINAL face numbering; when
     // sanitization dropped faces, route them through the old->new remap
@@ -120,6 +142,15 @@ void RenderSceneConverter::Impl::AssignMeshMaterialBinding(const Stage& stage,
         const int32_t remapped = mesh->sanitize_face_remap[face];
         if (remapped < 0) continue;  // face was dropped by sanitize
         face = static_cast<uint32_t>(remapped);
+      }
+      if (!face_source.empty()) {
+        // `face` numbers the level-0 cage; bind all its refined faces.
+        if (size_t(face) + 1 >= child_offsets.size()) continue;
+        for (uint32_t c = child_offsets[face]; c < child_offsets[face + 1];
+             ++c) {
+          if (child_faces[c] < nfaces) faces.push_back(child_faces[c]);
+        }
+        continue;
       }
       if (face < nfaces) {
         faces.push_back(face);

@@ -88,6 +88,8 @@ private:
   std::unique_ptr<Layer> layer_;
   std::unique_ptr<LayerBuilder> builder_;
   size_t depth_ = 0;
+  // Host path of the variant option content being parsed (see ResolveTarget).
+  std::string content_host_path_;
   // The layer prim blocks may be dispatched into (variant bodies swap layer_
   // to a content layer; prims there always parse inline).
   Layer* dispatch_layer_ = nullptr;
@@ -137,18 +139,30 @@ private:
                              PrimSpec::RelationshipListOp::Append,
                          bool explicit_list = true, uint16_t flags = 0);
   bool ParseMetadataBlock();
+  // Absolute form of a target path authored on the prim at `prim_path`.
+  std::string ResolveTarget(const std::string& prim_path,
+                            const std::string& target) const;
   bool ParseTimeSamples(const std::string& prop_name, TypeId type_id,
                         bool is_array);
   bool ParseVariantSetBody(const std::string& variant_set_name);
   bool ParseVariantSetBodyInto(const std::string& variant_set_name,
                                std::vector<PrimVariantSetData>& target, int depth);
   bool ParseVariantOption(PrimVariantData* out, int depth);
-  enum class VariantOptionStep { kNext, kBreak, kFail };
+  enum class VariantOptionStep { kNext, kFail };
+  // Store a plain `type name = value` or `rel name = <t>` in the option's
+  // inline fields. False (input position undefined) for any other statement.
+  bool ParseInlineVariantProperty(PrimVariantData* out);
+  // Run `parse` with the option's content "/__self__" prim as current prim.
+  template <typename Fn>
+  bool ParseOnVariantContent(std::unique_ptr<Layer>& content_layer,
+                             std::unique_ptr<LayerBuilder>& content_builder,
+                             Fn&& parse);
   VariantOptionStep ParseVariantOptionProperty(
       PrimVariantData* out, std::unique_ptr<Layer>& content_layer,
       std::unique_ptr<LayerBuilder>& content_builder);
   bool ParseVariantOptionMetadata(
-      PrimVariantData* out,
+      PrimVariantData* out, std::unique_ptr<Layer>& content_layer,
+      std::unique_ptr<LayerBuilder>& content_builder,
       std::vector<std::pair<std::string, std::string>>* pending_selections);
   // Read one composition-arc reference into canonical "@asset@</prim>" /
   // "</prim>" form (with an optional `?layerOffset=off:scale` suffix). Shared by
@@ -156,6 +170,14 @@ private:
   bool ReadArcRef(std::string* out);
   bool ParseNamespacedName(std::string* out, const char* what);
   bool ParseOrderList(std::vector<std::string>* out);
+  /// One name, `[a, "b"]` or `None`. A wrong entry is an error.
+  bool ParseNameList(const char* what, std::vector<std::string>* out);
+  /// `[</a>, </b>]`, resolved against `owner`. A wrong entry is an error.
+  bool ParseTargetList(const char* what, const std::string& owner,
+                       std::vector<Path>* out);
+  /// `{ string set = "variant" ... }`.
+  bool ParseVariantSelections(
+      std::vector<std::pair<std::string, std::string>>* out);
   bool SkipBalancedBlock(TokenType open, TokenType close, size_t depth = 0);
   bool SkipValueLike();
   /// pxr and the AOUSD grammar reject an empty `[]` after a list-op

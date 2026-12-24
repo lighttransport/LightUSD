@@ -27,9 +27,15 @@ struct OptixRuntime::Impl {
   OptixDeviceContext context{nullptr};
   OptixModule module{nullptr};
   OptixProgramGroup raygen{nullptr};
+  OptixProgramGroup wf2Closest{nullptr};
+  OptixProgramGroup wf2Shadow{nullptr};
   OptixProgramGroup miss{nullptr};
   OptixProgramGroup hit{nullptr};
   OptixPipeline pipeline{nullptr};
+  // The WF2 traversal raygens in a pipeline of their own: a pipeline's
+  // stack is sized for its largest program, and the preview raygen (a whole
+  // path tracer) would size theirs.
+  OptixPipeline wf2Pipeline{nullptr};
   bool ready{false};
 };
 
@@ -165,7 +171,11 @@ void OptixRuntime::destroyPipeline() {
   if (impl_->pipeline && impl_->table.optixPipelineDestroy)
     impl_->table.optixPipelineDestroy(impl_->pipeline);
   impl_->pipeline = nullptr;
-  OptixProgramGroup* groups[] = {&impl_->hit, &impl_->miss, &impl_->raygen};
+  if (impl_->wf2Pipeline && impl_->table.optixPipelineDestroy)
+    impl_->table.optixPipelineDestroy(impl_->wf2Pipeline);
+  impl_->wf2Pipeline = nullptr;
+  OptixProgramGroup* groups[] = {&impl_->hit, &impl_->miss, &impl_->raygen,
+                                 &impl_->wf2Closest, &impl_->wf2Shadow};
   for (OptixProgramGroup* group : groups) {
     if (*group && impl_->table.optixProgramGroupDestroy)
       impl_->table.optixProgramGroupDestroy(*group);
@@ -248,20 +258,49 @@ bool OptixRuntime::createPreviewPipeline(const void* optixIr,
   result = makeGroup(OPTIX_PROGRAM_GROUP_KIND_HITGROUP,
                      "__closesthit__lusdview", &impl_->hit);
   if (result != OPTIX_SUCCESS) return fail("OptiX hit program", result);
-  const OptixProgramGroup groups[] = {impl_->raygen, impl_->miss, impl_->hit};
+  result = makeGroup(OPTIX_PROGRAM_GROUP_KIND_RAYGEN, "__raygen__wf2_closest",
+                     &impl_->wf2Closest);
+  if (result != OPTIX_SUCCESS) return fail("OptiX WF2 closest raygen", result);
+  result = makeGroup(OPTIX_PROGRAM_GROUP_KIND_RAYGEN, "__raygen__wf2_shadow",
+                     &impl_->wf2Shadow);
+  if (result != OPTIX_SUCCESS) return fail("OptiX WF2 shadow raygen", result);
+  const OptixProgramGroup groups[] = {impl_->raygen, impl_->miss, impl_->hit,
+                                      impl_->wf2Closest, impl_->wf2Shadow};
   OptixPipelineLinkOptions linkOptions{};
   linkOptions.maxTraceDepth = 1;
   linkOptions.maxTraversableGraphDepth = 2;
   logBytes = sizeof(log);
   log[0] = '\0';
   result = impl_->table.optixPipelineCreate(
-      impl_->context, &pipelineOptions, &linkOptions, groups, 3, log,
+      impl_->context, &pipelineOptions, &linkOptions, groups, 5, log,
       &logBytes, &impl_->pipeline);
   if (result != OPTIX_SUCCESS) return fail("optixPipelineCreate", result);
   result = impl_->table.optixPipelineSetStackSizeFromCallDepths(
       impl_->pipeline, 1, 0, 0, 0, 2);
   if (result != OPTIX_SUCCESS)
     return fail("optixPipelineSetStackSizeFromCallDepths", result);
+  {
+    const OptixProgramGroup wf2Groups[] = {impl_->wf2Closest, impl_->wf2Shadow, impl_->miss,
+                                           impl_->hit};
+    logBytes = sizeof(log);
+    log[0] = '\0';
+    result = impl_->table.optixPipelineCreate(impl_->context, &pipelineOptions, &linkOptions,
+                                              wf2Groups, 4, log, &logBytes,
+                                              &impl_->wf2Pipeline);
+    if (result != OPTIX_SUCCESS) return fail("optixPipelineCreate (WF2)", result);
+    // Continuation stack: the larger raygen's, plus one trace's closest hit
+    // or miss (maxTraceDepth 1); no callables.
+    OptixStackSizes sizes[4]{};
+    for (int i = 0; i < 4; ++i) {
+      result = impl_->table.optixProgramGroupGetStackSize(wf2Groups[i], &sizes[i],
+                                                          impl_->wf2Pipeline);
+      if (result != OPTIX_SUCCESS) return fail("optixProgramGroupGetStackSize", result);
+    }
+    const unsigned int css = std::max(sizes[0].cssRG, sizes[1].cssRG) +
+                             std::max(sizes[2].cssMS, sizes[3].cssCH);
+    result = impl_->table.optixPipelineSetStackSize(impl_->wf2Pipeline, 0, 0, css, 2);
+    if (result != OPTIX_SUCCESS) return fail("optixPipelineSetStackSize (WF2)", result);
+  }
   if (err) err->clear();
   return true;
 }
@@ -305,6 +344,57 @@ bool OptixRuntime::packPreviewSbt(
       return false;
     }
     std::memcpy(record + kHeader, &triangleOffsets[i], sizeof(uint64_t));
+  }
+  return true;
+}
+
+size_t OptixRuntime::sbtRecordHeaderBytes() { return OPTIX_SBT_RECORD_HEADER_SIZE; }
+
+bool OptixRuntime::packWf2Raygen(std::vector<uint8_t>* packed, std::string* err) const {
+  if (!pipelineReady() || !packed || !impl_->wf2Closest || !impl_->wf2Shadow) {
+    if (err) *err = "OptiX WF2 raygen programs are not ready";
+    return false;
+  }
+  constexpr uint32_t kHeader = OPTIX_SBT_RECORD_HEADER_SIZE;
+  packed->assign(2u * kHeader, uint8_t{0});
+  const OptixProgramGroup groups[2] = {impl_->wf2Closest, impl_->wf2Shadow};
+  for (int i = 0; i < 2; ++i) {
+    const OptixResult result =
+        impl_->table.optixSbtRecordPackHeader(groups[i], packed->data() + i * kHeader);
+    if (result != OPTIX_SUCCESS) {
+      if (err) *err = "OptiX WF2 SBT header packing failed: " +
+                      std::to_string(static_cast<int>(result));
+      packed->clear();
+      return false;
+    }
+  }
+  return true;
+}
+
+bool OptixRuntime::launchRaygen(uintptr_t cudaStream, uintptr_t launchParams,
+                                size_t launchParamsBytes, uintptr_t raygenRecord,
+                                uintptr_t sbtRecords, uint32_t missOffset, uint32_t hitOffset,
+                                uint32_t hitStride, uint32_t hitCount, unsigned int width,
+                                std::string* err) const {
+  if (!pipelineReady() || !impl_->wf2Pipeline || !launchParams || !raygenRecord ||
+      !sbtRecords || width == 0) {
+    if (err) *err = "invalid OptiX raygen launch request";
+    return false;
+  }
+  OptixShaderBindingTable sbt{};
+  sbt.raygenRecord = static_cast<CUdeviceptr>(raygenRecord);
+  sbt.missRecordBase = static_cast<CUdeviceptr>(sbtRecords + missOffset);
+  sbt.missRecordStrideInBytes = OPTIX_SBT_RECORD_HEADER_SIZE;
+  sbt.missRecordCount = 1;
+  sbt.hitgroupRecordBase = static_cast<CUdeviceptr>(sbtRecords + hitOffset);
+  sbt.hitgroupRecordStrideInBytes = hitStride;
+  sbt.hitgroupRecordCount = hitCount;
+  const OptixResult result = impl_->table.optixLaunch(
+      impl_->wf2Pipeline, reinterpret_cast<CUstream>(cudaStream),
+      static_cast<CUdeviceptr>(launchParams), launchParamsBytes, &sbt, width, 1, 1);
+  if (result != OPTIX_SUCCESS) {
+    if (err) *err = "optixLaunch (raygen) failed: " + std::to_string(static_cast<int>(result));
+    return false;
   }
   return true;
 }

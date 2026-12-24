@@ -4,6 +4,7 @@
 // as the monolith is split into per-module .cc files).
 #pragma once
 
+#include <chrono>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -89,6 +90,10 @@ struct RenderContext {
   // static, authored non-time-sampled geometry can be dropped from the
   // composed Stage. Animated scenes retain it for per-frame re-streaming.
   bool geometry_animated{false};
+  // Set by a run that renders one time and exits: nothing extracts geometry or
+  // materials again, so their scene data is dropped once consumed.
+  bool single_frame{false};
+  std::chrono::steady_clock::time_point created{std::chrono::steady_clock::now()};
   FlatFrameCache flat_frame;  // -frames reuse (flat path only)
   size_t released_static_geometry_bytes{0};
   double load_seconds{0.0}, stream_seconds{0.0}, bvh_seconds{0.0};
@@ -165,8 +170,10 @@ void SetIblBackendEnvmap(bool enabled);
 void SetIblStorm(bool enabled);
 
 
+// `lookup_only`: the caller reads single pixels (Pixel, SampleEnv), so a half-float
+// file may be kept packed, without `pixels`.
 bool LoadEnvImageFromFile(const std::string &path, const Vec3 &scale,
-                          EnvImage *out);
+                          EnvImage *out, bool lookup_only = false);
 bool LoadBackPlateImage(const std::string &color_path,
                         const std::string &alpha_path,
                         const std::string &depth_path,
@@ -238,6 +245,7 @@ int PurposeAnyHitFilter(void *user, uint32_t prim_id, float, float, float);
 // Back-face culling of single-sided triangles in the CPU visibility walk
 // (default on; -usdrecordSidedness turns it off for the whole render).
 void SetCullSingleSidedBackFaces(bool cull);
+bool CullSingleSidedBackFaces();
 // Smooth (Storm-style) normals for polygonal meshes without valid authored
 // normals; default off (flat). -usdrecordNormals turns it on.
 void SetSmoothFallbackNormals(bool smooth);
@@ -329,7 +337,10 @@ bool LoadProgress(float progress, void *);
 
 // ---- core-loader / driver (defined in lusdrender.cc for now) ----
 bool BuildRenderContext(const Options &opt, RenderContext &ctx);
-bool ExtractAndBuildBVH(RenderContext &ctx, double time);
+// `scene_collected`, if set, runs once the walk of the stage is over and before
+// any geometry is built.
+bool ExtractAndBuildBVH(RenderContext &ctx, double time,
+                        const std::function<void()> &scene_collected = {});
 bool RefreshVolumesCore(RenderContext &ctx, double time);
 // Resolves every field:* binding of a Volume prim into out->fields.
 void RetainMaterialXFields(const lightusd::Stage &stage, const lightusd::UsdPrim &volume,
@@ -452,6 +463,27 @@ matrix4d Mat4FromArray(const double d[16]);
 // -subdiv level for the CPU / GPU mesh streams (lusdr_core.cc).
 void SetPreviewSubdivisionLevel(int level);
 int PreviewSubdivisionLevel();
+// -subd direct: trace catmullClark meshes as their limit surface (tsd
+// feature-adaptive Bezier patches + lightrt Bezier clipping, JCGT 4(1) 04)
+// instead of refining them into triangles (flat CPU path).
+void SetPreviewSubdDirect(bool on, int isolation_level, int crease_isolation_level = 0);
+bool PreviewSubdDirect();
+// The traced patch set of the current flat scene (null when none). Its cage
+// triangles stay in tris[] (materials, primvars) but are degenerate in the
+// triangle BVH; a patch hit is reported as a hit of the cage triangle that
+// holds the hit's face parameter, with barycentrics in that triangle.
+struct SubdDirectScene;
+extern const SubdDirectScene *g_subd_direct_scene;
+// Replace `hit` with the closest visible patch hit in [ray.tmin, current]
+// (current = hit->t when `have` else ray.tmax). Returns whether a hit remains;
+// the patch normal of a replaced hit is kept for SubdDirectShadingNormal.
+bool SubdDirectClosest(const std::vector<FlatTri> &tris, const lrt_ray &ray,
+                       uint32_t purpose_mask, bool have, lrt_hit *hit);
+bool SubdDirectOccluded(const std::vector<FlatTri> &tris, const lrt_ray &ray,
+                        uint32_t purpose_mask);
+// Geometric normal of the last SubdDirectClosest hit on this thread when it
+// was a patch hit of triangle `prim_id` at distance t.
+bool SubdDirectHitNormal(uint32_t prim_id, float t, Vec3 *n);
 void SetPreviewSphereSubdivisions(int level, bool openusd_sphere,
                                   bool openusd_primitive_tessellation = false);
 int PreviewSphereSubdivisions();
@@ -776,7 +808,6 @@ void AppendLinearCurveStrands(const std::vector<lusdr::value::point3f> &points,
                               std::vector<float> *curve_radii,
                               std::vector<uint32_t> *first,
                               std::vector<uint32_t> *count,
-                              std::vector<TriInfo> *info,
                               Bounds *bounds);
 void AppendLinearCurveStrands(const float *points, size_t point_count,
                               const std::vector<int> &counts,
@@ -786,7 +817,6 @@ void AppendLinearCurveStrands(const float *points, size_t point_count,
                               std::vector<float> *curve_radii,
                               std::vector<uint32_t> *first,
                               std::vector<uint32_t> *count,
-                              std::vector<TriInfo> *info,
                               Bounds *bounds);
 void AppendHermiteCurveStrands(const float *points, const float *tangents,
                                size_t point_count,
@@ -798,7 +828,6 @@ void AppendHermiteCurveStrands(const float *points, const float *tangents,
                                std::vector<float> *curve_radii,
                                std::vector<uint32_t> *first,
                                std::vector<uint32_t> *count,
-                               std::vector<TriInfo> *info,
                                Bounds *bounds);
 void MergeStats(RTPreviewStats *dst, const RTPreviewStats &src);
 void MergeBounds(Bounds *dst, const Bounds &src);

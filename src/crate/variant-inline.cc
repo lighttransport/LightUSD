@@ -124,6 +124,18 @@ void InlineVariantHolders(Layer* layer) {
     value.payloads = meta.payloads.get();
     value.inherits = meta.inherits.get();
     value.specializes = meta.specializes.get();
+    if (meta.arc_edits() || !value.references.empty() ||
+        !value.payloads.empty() || !value.inherits.empty() ||
+        !value.specializes.empty()) {
+      auto edits = std::make_shared<ArcListOps>();
+      if (meta.arc_edits()) *edits = *meta.arc_edits();
+      // Without a recorded edit the list was explicit.
+      if (!value.references.empty()) edits->references.authored = true;
+      if (!value.payloads.empty()) edits->payloads.authored = true;
+      if (!value.inherits.empty()) edits->inherits.authored = true;
+      if (!value.specializes.empty()) edits->specializes.authored = true;
+      value.arc_edits = std::move(edits);
+    }
     value.variantSelections = meta.variantSelections();
     value.variantSets = meta.variantSets();
     value.variantSetNameEdits = meta.variantSetNameEdits();

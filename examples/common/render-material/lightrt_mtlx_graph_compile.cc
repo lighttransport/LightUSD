@@ -14,6 +14,16 @@
 
 #include "external/jsonhpp/nlohmann/json.hpp"
 
+// Closure lowering is driven by authored topology and takes minutes to compile
+// optimized; it runs only while importing MaterialX graphs. Only this file's own
+// code is left unoptimized: with -O0 for the whole file, the linker could pick
+// its std::string/std::vector copies for the entire program.
+#if defined(__clang__)
+#pragma clang optimize off
+#elif defined(__GNUC__)
+#pragma GCC optimize("O0")
+#endif
+
 namespace lusdview {
 
 namespace {
@@ -1239,6 +1249,115 @@ bool CompileMaterialXGraphRuntime(DrawMaterialCPU* mat, std::string* err) {
           {"inputs", nlohmann::json::array({
               nlohmann::json{{"name", "in1"}, {"value", 0.5}},
               nlohmann::json{{"name", "in2"}, {"nodename", abs2}}})}});
+      continue;
+    }
+    if (cat == "blur" && !name.empty()) {
+      // A point-sampled shading context has no neighbouring samples to
+      // filter: pass "in" through, as MaterialX's code generators do outside
+      // image-space filtering.
+      runtimeNodes.push_back(
+          {{"name", name}, {"category", "convert"}, {"type", type.empty() ? "color3" : type},
+           {"inputs", nlohmann::json::array({renamedInput(
+                          inputNamed(node, "in", {{"value", nlohmann::json::array({0, 0, 0})}}),
+                          "in")})}});
+      continue;
+    }
+    if ((cat == "transformpoint" || cat == "transformvector" ||
+         cat == "transformnormal") && !name.empty()) {
+      // Space conversions. This graph's geometric nodes (position, normal,
+      // tangent, bitangent) ignore their space input and give world space,
+      // so every space is the same frame here: pass "in" through (add zero,
+      // folded away by mtlx_graph_opt) for any fromspace/tospace.
+      runtimeNodes.push_back(
+          {{"name", name}, {"category", "add"}, {"type", type.empty() ? "vector3" : type},
+           {"inputs", nlohmann::json::array(
+                          {renamedInput(inputNamed(node, "in",
+                                                   {{"value", nlohmann::json::array({0, 0, 0})}}),
+                                        "in1"),
+                           nlohmann::json{{"name", "in2"},
+                                          {"value", nlohmann::json::array({0, 0, 0})}}})}});
+      continue;
+    }
+    if (cat == "place2d" && !name.empty()) {
+      // MaterialX place2d (stdlib NG_place2d_vector2): SRT (operationorder 0)
+      // subtracts the pivot, divides by scale, rotates (rotate2d: clockwise
+      // in USD's uv), subtracts the offset and adds the pivot back; TRS
+      // subtracts the offset before rotating and divides by scale last.
+      // Graph texcoords are flipped (v = 1 - v_usd) and this graph's
+      // rotate2d turns the other way to match, so the chain runs on USD's uv:
+      // flip in, transform, flip out, with the rotation negated for the
+      // flipped rotate2d. Constant parts fold away (mtlx_graph_opt).
+      const std::string pre = name + "__p2d_";
+      const auto arr2 = [](float x, float y) { return nlohmann::json::array({x, y}); };
+      const auto ref = [](const std::string& slot, const std::string& node) {
+        return nlohmann::json{{"name", slot}, {"nodename", node}};
+      };
+      const auto val = [](const std::string& slot, const nlohmann::json& v) {
+        return nlohmann::json{{"name", slot}, {"value", v}};
+      };
+      auto push = [&](const std::string& n, const char* category, const std::string& t,
+                      nlohmann::json inputs) {
+        runtimeNodes.push_back({{"name", n}, {"category", category}, {"type", t},
+                                {"inputs", std::move(inputs)}});
+      };
+      // USD-space input uv (texcoord defaults to 0,0 per the nodedef).
+      push(pre + "in_m", "multiply", "vector2",
+           nlohmann::json::array({renamedInput(inputNamed(node, "texcoord",
+                                                           {{"value", arr2(0, 0)}}), "in1"),
+                                  val("in2", arr2(1, -1))}));
+      push(pre + "in", "add", "vector2",
+           nlohmann::json::array({ref("in1", pre + "in_m"), val("in2", arr2(0, 1))}));
+      const nlohmann::json pivot = inputNamed(node, "pivot", {{"value", arr2(0, 0)}});
+      const nlohmann::json scale = inputNamed(node, "scale", {{"value", arr2(1, 1)}});
+      const nlohmann::json offset = inputNamed(node, "offset", {{"value", arr2(0, 0)}});
+      push(pre + "amount", "multiply", "float",
+           nlohmann::json::array({renamedInput(inputNamed(node, "rotate", {{"value", 0}}), "in1"),
+                                  val("in2", -1)}));
+      push(pre + "subpivot", "subtract", "vector2",
+           nlohmann::json::array({ref("in1", pre + "in"), renamedInput(pivot, "in2")}));
+      // One order's chain from subpivot to (before) the pivot is added back.
+      auto chain = [&](const std::string& tag, bool trs) {
+        const std::string sc = pre + tag + "scale", ro = pre + tag + "rot",
+                          of = pre + tag + "offset", ad = pre + tag + "pivot";
+        if (!trs) {
+          push(sc, "divide", "vector2",
+               nlohmann::json::array({ref("in1", pre + "subpivot"), renamedInput(scale, "in2")}));
+          push(ro, "rotate2d", "vector2",
+               nlohmann::json::array({ref("in", sc), ref("amount", pre + "amount")}));
+          push(of, "subtract", "vector2",
+               nlohmann::json::array({ref("in1", ro), renamedInput(offset, "in2")}));
+          push(ad, "add", "vector2",
+               nlohmann::json::array({ref("in1", of), renamedInput(pivot, "in2")}));
+        } else {
+          push(of, "subtract", "vector2",
+               nlohmann::json::array({ref("in1", pre + "subpivot"), renamedInput(offset, "in2")}));
+          push(ro, "rotate2d", "vector2",
+               nlohmann::json::array({ref("in", of), ref("amount", pre + "amount")}));
+          push(sc, "divide", "vector2",
+               nlohmann::json::array({ref("in1", ro), renamedInput(scale, "in2")}));
+          push(ad, "add", "vector2",
+               nlohmann::json::array({ref("in1", sc), renamedInput(pivot, "in2")}));
+        }
+        return ad;
+      };
+      const nlohmann::json order = inputNamed(node, "operationorder", {{"value", 0}});
+      std::string usdOut;
+      const auto orderValue = order.find("value");
+      if (order.find("nodename") == order.end() && orderValue != order.end() &&
+          orderValue->is_number()) {
+        usdOut = chain("", orderValue->get<float>() >= 0.5f);
+      } else {
+        // Connected order: both chains, select by it (select: in >= 0.5 ->
+        // in1, as MaterialX's switch which = 1 -> in2, the TRS chain).
+        const std::string srt = chain("srt_", false), trs = chain("trs_", true);
+        usdOut = pre + "order";
+        push(usdOut, "select", "vector2",
+             nlohmann::json::array({renamedInput(order, "in"), ref("in1", trs), ref("in2", srt)}));
+      }
+      push(pre + "out_m", "multiply", "vector2",
+           nlohmann::json::array({ref("in1", usdOut), val("in2", arr2(1, -1))}));
+      push(name, "add", "vector2",
+           nlohmann::json::array({ref("in1", pre + "out_m"), val("in2", arr2(0, 1))}));
       continue;
     }
     if (cat == "checkerboard" && !name.empty()) {

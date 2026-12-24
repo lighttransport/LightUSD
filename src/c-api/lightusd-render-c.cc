@@ -369,7 +369,8 @@ lightusd_status BuildConverterConfig(const lightusd_stage* stage,
       cfg->max_threads < 0 || cfg->triangulation_method > 1 || cfg->tangent_method > 3 ||
       cfg->material_binding_purpose > 2 ||
       cfg->discard_geometry > 1 || cfg->disable_animation > 1 ||
-      cfg->discard_instance_source_arrays > 1 || cfg->use_default_asset_resolver > 1 || cfg->_pad1 > 1 ||
+      cfg->discard_instance_source_arrays > 1 || cfg->use_default_asset_resolver > 1 || (cfg->_pad1 & 0x0Cu) != 0 ||
+      (cfg->_pad1 >> 4) > 8 ||
       (cfg->max_render_records > static_cast<uint64_t>(INT32_MAX) &&
        cfg->max_render_records != LIGHTUSD_LIMIT_UNLIMITED) ||
       !ToSizeLimit(cfg->max_resident_bytes,
@@ -395,7 +396,10 @@ lightusd_status BuildConverterConfig(const lightusd_stage* stage,
   config->animation.enabled = !cfg->disable_animation;
   config->point_instancer.retain_source_arrays = !cfg->discard_instance_source_arrays;
   config->mesh.triangulate = cfg->triangulate != 0;
-  config->strict_conversion = cfg->_pad1 != 0;
+  config->strict_conversion = (cfg->_pad1 & 1u) != 0;
+  config->mesh.subdivision_direct = (cfg->_pad1 & 2u) != 0;
+  if ((cfg->_pad1 >> 4) != 0)
+    config->mesh.subdivision_direct_isolation = cfg->_pad1 >> 4;
   config->mesh.compute_normals = cfg->compute_normals != 0;
   config->mesh.compute_tangents = cfg->compute_tangents != 0;
   config->mesh.build_vertex_indices = cfg->build_vertex_indices != 0;
@@ -834,6 +838,7 @@ const td::ShaderParam* FindParamOpenPBR(const td::OpenPBRSurfaceShader& s,
   if (n == "subsurface_color") return &s.subsurface_color;
   if (n == "subsurface_radius") return &s.subsurface_radius;
   if (n == "subsurface_scale") return &s.subsurface_scale;
+  if (n == "subsurface_anisotropy") return &s.subsurface_anisotropy;
   if (n == "coat_weight") return &s.coat_weight;
   if (n == "coat_color") return &s.coat_color;
   if (n == "coat_roughness") return &s.coat_roughness;
@@ -1195,8 +1200,19 @@ lightusd_status lightusd_render_convert_curves(
     uint32_t tessellation_segments, const char* const* asset_search_paths,
     size_t asset_search_path_count, uint8_t allow_parent_paths,
     lightusd_render_scene** out) {
+  return lightusd_render_convert_curves_ex(
+      stage, prim, time_code, tessellation_segments, asset_search_paths,
+      asset_search_path_count, allow_parent_paths, 0u, out);
+}
+
+lightusd_status lightusd_render_convert_curves_ex(
+    const lightusd_stage* stage, lightusd_prim prim, double time_code,
+    uint32_t tessellation_segments, const char* const* asset_search_paths,
+    size_t asset_search_path_count, uint8_t allow_parent_paths,
+    uint32_t flags, lightusd_render_scene** out) {
   if (out) *out = nullptr;
   if (!stage || !out || prim._owner != stage ||
+      (flags & ~LIGHTUSD_CURVES_CONVERT_RETAIN_CONTROL_POINTS) != 0u ||
       !lightusd_internal::SpecFromC(prim) || allow_parent_paths > 1 ||
       (asset_search_path_count > 0 && !asset_search_paths))
     return Fail(LIGHTUSD_ERR_INVALID_ARG, "invalid stage, prim, or output");
@@ -1205,7 +1221,8 @@ lightusd_status lightusd_render_convert_curves(
   config.time_code = time_code;
   config.curves.tessellation_segments =
       std::max<uint32_t>(1u, tessellation_segments);
-  config.curves.retain_control_points = false;
+  config.curves.retain_control_points =
+      (flags & LIGHTUSD_CURVES_CONVERT_RETAIN_CONTROL_POINTS) != 0u;
   config.asset_base_dir = stage->source_dir;
   auto resolver = std::make_shared<n::AssetResolver>();
   n::ResolverConfig resolver_config;
@@ -2334,6 +2351,20 @@ lightusd_status lightusd_render_mesh_buffer(lightusd_render_scene* scene, int32_
     case LIGHTUSD_MESH_BUF_SANITIZE_FACE_REMAP:
       return ViewFromVector(m->sanitize_face_remap,
                             LIGHTUSD_COMP_INT32, 1, out);
+    case LIGHTUSD_MESH_BUF_SUBD_BEZIER:
+      return ViewFromVector(m->subd_bezier, LIGHTUSD_COMP_FLOAT32, 48, out);
+    case LIGHTUSD_MESH_BUF_SUBD_PATCHES: {
+      static_assert(sizeof(td::RenderMesh::SubdPatch) ==
+                        sizeof(lightusd_subd_patch),
+                    "lightusd_subd_patch mirrors RenderMesh::SubdPatch");
+      lightusd_status st = ViewFromVector(m->subd_patches, LIGHTUSD_COMP_UINT8,
+                                          1, out);
+      out->components = sizeof(lightusd_subd_patch);
+      out->count = m->subd_patches.size();
+      return st;
+    }
+    case LIGHTUSD_MESH_BUF_SUBD_TRANSITION:
+      return ViewFromVector(m->subd_transition, LIGHTUSD_COMP_UINT8, 1, out);
     case LIGHTUSD_MESH_BUF_NORMALS:
       return ViewFromChunked(scene, m->normals, key, LIGHTUSD_COMP_FLOAT32, 3,
                              out);
@@ -2438,6 +2469,9 @@ lightusd_status lightusd_render_curves_buffer(lightusd_render_scene* scene,
       return ViewFromChunked(scene, curves.tessellated_opacities,
                              CacheKey(13, curves_id, 0, kind),
                              LIGHTUSD_COMP_FLOAT32, 1, out);
+    case LIGHTUSD_CURVES_BUF_NORMALS:
+      return ViewFromChunked(scene, curves.normals, CacheKey(13, curves_id, 0, kind),
+                             LIGHTUSD_COMP_FLOAT32, 3, out);
     default:
       return Fail(LIGHTUSD_ERR_INVALID_ARG, "unknown curves buffer kind");
   }
@@ -2462,6 +2496,7 @@ lightusd_status lightusd_render_curves_get_info(
   out->widths_interpolation = static_cast<uint8_t>(curves.widths_interp);
   out->colors_interpolation = static_cast<uint8_t>(curves.colors_interp);
   out->opacities_interpolation = static_cast<uint8_t>(curves.opacities_interp);
+  out->normals_interpolation = static_cast<uint8_t>(curves.normals_interp);
   return LIGHTUSD_OK;
 }
 
@@ -2661,7 +2696,16 @@ lightusd_status lightusd_render_config_set_strict(
     lightusd_render_config* cfg, uint8_t enabled) {
   if (!cfg || cfg->struct_size < sizeof(*cfg) || enabled > 1)
     return Fail(LIGHTUSD_ERR_INVALID_ARG, "invalid strict conversion config");
-  cfg->_pad1 = enabled;
+  cfg->_pad1 = static_cast<uint8_t>((cfg->_pad1 & ~1u) | enabled);
+  return LIGHTUSD_OK;
+}
+
+lightusd_status lightusd_render_config_set_subdivision_direct(
+    lightusd_render_config* cfg, uint8_t enabled, uint8_t isolation) {
+  if (!cfg || cfg->struct_size < sizeof(*cfg) || enabled > 1 || isolation > 8)
+    return Fail(LIGHTUSD_ERR_INVALID_ARG, "invalid subdivision config");
+  cfg->_pad1 = static_cast<uint8_t>((cfg->_pad1 & 1u) | (enabled << 1) |
+                                    (isolation << 4));
   return LIGHTUSD_OK;
 }
 

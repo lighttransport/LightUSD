@@ -39,10 +39,9 @@ inline bool SeekToPayload(StreamReader* r, ValueRep rep) {
   const int64_t off = rep.payload_as_offset();
   if (off < 0) return false;
   const uint64_t u = static_cast<uint64_t>(off);
-  if (u > static_cast<uint64_t>((std::numeric_limits<size_t>::max)())) {
-    return false;
-  }
-  return r->seek(static_cast<size_t>(u));
+  const size_t pos = static_cast<size_t>(u);
+  if (pos != u) return false;  // truncated: size_t is 32 bits
+  return r->seek(pos);
 }
 
 
@@ -117,7 +116,7 @@ class CrateDataSource : public LazyArraySource {
       const std::string& filename, uint64_t max_bytes,
       const std::string& temp_directory, bool* unavailable, std::string* err);
 
-  ~CrateDataSource();
+  ~CrateDataSource() override;
 
   /// Whether this source is backed by a memory mapping (vs an owned buffer).
   bool is_mmapped() const override { return mmap_base_ != nullptr; }
@@ -172,6 +171,11 @@ class CrateDataSource : public LazyArraySource {
   }
   CrateVersion version() const override { return version_; }
   void DiscardRange(uint64_t offset, uint64_t length) const override;
+
+  /// Drop the resident pages of every file mapped by MmapFile() in this
+  /// process. The mappings are read-only: pages come back from the file on the
+  /// next access, also when another thread is reading them now.
+  static void DiscardAllMapped();
 
   bool ReadBytes(uint64_t offset, size_t length, void* dst) const override;
 

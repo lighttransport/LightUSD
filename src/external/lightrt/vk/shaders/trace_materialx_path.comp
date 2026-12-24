@@ -816,7 +816,16 @@ void main(){
       }
       float diffuseOpacity=opacityTransparent?opacity:1.0;
       radiance+=beta*emission;
-      base*=1.0-0.2*clamp(coatWeight*coatDarkening,0.0,1.0);
+      // OpenPBR coat darkening (matches mtlxrender/bsdf.c and the lusdview GPU
+      // kernel): the coat's internal reflection Kcoat darkens the whole base layer by
+      // (1-K)/(1-E*K), E = the base albedo, faded by coat_weight*coat_darkening.
+      // The dielectric specular F0/F90 take the same factor below; the metal F0
+      // inherits it through base.
+      vec3 coatDarken;
+      {float cn=max(coatIor,1.0),cc=(cn-1.0)/(cn+1.0),ck=clamp(1.0-(1.0-cc*cc)/(cn*cn),0.0,0.9999);
+       vec3 ce=mix(mix(base,subsurfaceColor,subsurface),base*max(specWeight,0.0),metal);
+       coatDarken=mix(vec3(1),vec3(1.0-ck)/max(vec3(1e-4),vec3(1)-ce*ck),clamp(coatWeight*coatDarkening,0.0,1.0));
+       base*=coatDarken;}
       base*=mix(vec3(1),coatColor,clamp(coatWeight*coatAffectColor,0.0,1.0));
       rough=mix(rough,coatRough,clamp(coatWeight*coatAffectRoughness,0.0,1.0));
       // A small sky term keeps headless previews legible when a scene has no
@@ -833,13 +842,13 @@ void main(){
         vec3 SC=mix(vec3(1.0),base,metal);
         f0=mix(SC*(dielectric*dielectric),SC,metal);
       }else{
-        f0=mix(vec3(dielectric*dielectric)*specColor*specWeight,base,metal);
+        f0=mix(vec3(dielectric*dielectric)*specColor*specWeight*coatDarken,base,metal);
       }
       f0=thinFilm(f0,max(dot(h.n,-d),0.0),filmWeight,filmThickness,filmIor);
       // Storm's metal layer uses generalized Schlick with F90 = the combined
       // specular color; the dielectric layer keeps F90 = 1.
       bool preview=materials[mb+41u]>1.5;
-      vec3 f90=preview?mix(vec3(1.0),base,metal):vec3(mix(specWeight,1.0,metal));
+      vec3 f90=preview?mix(vec3(1.0),base,metal):mix(specWeight*coatDarken,vec3(1.0),metal);
       float coatF=(coatIor-1.0)/(coatIor+1.0); vec3 coatF0=coatColor*(coatF*coatF),coatEnergy=coatF0*coatWeight;
       vec3 sheen=sheenColor*sheenWeight*(0.5+0.5*sheenRough)*(1.0-metal)*(1.0-transmission)*diffuseOpacity;
       // With a non-zero transmission depth, color describes Beer absorption

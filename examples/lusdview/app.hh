@@ -182,7 +182,22 @@ class App
 
   // USD composition behavior for subsequent loads (set from CLI/config before
   // run(); payload whitelist is managed internally by recompose).
-  void setLoadOptions(const LoadOptions& o) { loadOpts_ = o; }
+  void setLoadOptions(const LoadOptions& o) {
+    loadOpts_ = o;
+    // Selects the HIP programs, so it must precede their compile (init).
+    if (!hipTracer_.initialized()) {
+      hipTracer_.setSubdDirect(o.subdDirect);
+      hipTracer_.setRibbonCurves(o.ribbonCurves);
+    }
+    if (!cudaTracer_.initialized()) {
+      cudaTracer_.setSubdDirect(o.subdDirect);
+      cudaTracer_.setRibbonCurves(o.ribbonCurves);
+      cudaTracer_.setMovingCurves(o.movingCurves);
+      cudaTracer_.setCurveScalars(!o.curveColorBy.empty() || !o.curveClipBy.empty());
+      cudaTracer_.setCurveLod(o.curveLod);
+      gui_.curveData().display = o.curveDisplay;
+    }
+  }
   const LoadOptions& loadOptions() const { return loadOpts_; }
   void setUploadBudgetMs(double ms) { uploadBudgetMs_ = ms; }
   void setQuitAfterFullUpload(bool on) { quitAfterFullUpload_ = on; }
@@ -250,6 +265,7 @@ class App
   void setHeadless(bool on) { headless_ = on; }
   // --cuda: trace the screenshot with the CUDA BVH ray tracer (cuew runtime).
   void setCudaRt(bool on) { cudaRt_ = on; }
+  void setD3D12Rt(bool on) { d3d12Rt_ = on; }
   // --capture-backend lusdrender: write --screenshot with lusdrender's CPU
   // path (in process) from this viewer's scene, camera, time and size;
   // extra lusdrender arguments (e.g. -usdrecordLook) are appended.
@@ -510,6 +526,15 @@ class App
   // they cannot be fed the way Vulkan RT is. Restores the retained rest pose
   // first, so it is idempotent across time codes. True when draw_ now holds `time`.
   bool poseCoreDrawForTracer(double time);
+  // Everything animated in draw_ at `time`, --moving-curves carriers included.
+  void poseDrawForCuda(double time);
+  // The same in the built CUDA scene: by refit or curve update where possible,
+  // else by a new build.
+  bool reposeCudaScene(double time, std::string* err);
+  void syncCurveDisplay();  // the GUI's settings into the CUDA tracer, before a trace
+  bool cudaMovingCurves() const {
+    return loadOpts_.movingCurves && SceneHasMovingCurves(draw_);
+  }
   // Undo poseCoreDrawForTracer: put draw_ back to the retained rest pose and
   // clear coreTracerPosedTime_. Call whenever no draw_-posing tracer
   // (CUDA/HIP/CPU RT) owns draw_ any more, so the rest-pose invariant every
@@ -673,6 +698,7 @@ class App
   int headlessWinW_{0};
   int headlessWinH_{0};
   bool gsplatCycles_{false}, gsplatSrgb_{false};  // --gsplat-kernel cycles
+  bool d3d12Rt_{false};   // --d3d12: D3D12 compute path tracer (headless)
   bool lusdrenderCapture_{false};
   std::vector<std::string> lusdrenderArgs_;
   int runLusdrenderCapture(const std::string& scene, const std::string& out);
@@ -792,6 +818,11 @@ class App
   // renderer_->uploadViewportImage). The raster scene upload is skipped (CPU
   // geometry is kept for the tracer), and rendering stays single-threaded.
   bool hipInteractive_{false};
+  // The scene was loaded straight into a CUDA/HIP tracer viewport, so the
+  // raster upload was skipped; uploadDeferredRasterScene() does it on the first
+  // switch to a technique that draws the raster scene.
+  bool rasterUploadDeferred_{false};
+  void uploadDeferredRasterScene();
   bool hipInteractiveBuilt_{false};  // HIP scene built lazily on the first frame
   int hipBuildAnnounceFrames_{0};    // frames rendered with the "building" overlay before kicking off the build
   std::string rtBuildNote_;          // RT build status for the progress overlay

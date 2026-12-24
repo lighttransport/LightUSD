@@ -9,6 +9,8 @@
 #include <limits>
 #include <map>
 #include <set>
+#include <string>
+#include <unordered_map>
 
 namespace lightusd { namespace tydra {
 namespace {
@@ -72,6 +74,52 @@ class Exporter {
     }
     const int id = int(document["accessors"].size());
     document["accessors"].push_back(std::move(attr)); return id;
+  }
+  // Index accessor (ELEMENT_ARRAY_BUFFER): uint16 when every index fits, else uint32.
+  int Indices(const std::vector<uint32_t>& indices, uint32_t vertex_count) {
+    if (indices.empty() || indices.size() > opt.max_output_bytes / 4) {
+      result.error = "invalid/oversized index buffer"; return -1;
+    }
+    const bool wide = vertex_count > 65535;
+    std::vector<uint8_t> bytes;
+    bytes.reserve(indices.size() * (wide ? 4 : 2));
+    for (uint32_t i : indices) {
+      if (wide) U32(bytes, i);
+      else { bytes.push_back(uint8_t(i & 0xff)); bytes.push_back(uint8_t(i >> 8)); }
+    }
+    const int view = View(bytes.data(), bytes.size());
+    if (view < 0) return -1;
+    document["bufferViews"][size_t(view)]["target"] = 34963;
+    const int id = int(document["accessors"].size());
+    document["accessors"].push_back(Json{{"bufferView", view}, {"componentType", wide ? 5125 : 5123},
+                                         {"count", uint64_t(indices.size())}, {"type", "SCALAR"}});
+    return id;
+  }
+  // Merge bit-identical vertices (all streams equal) in place; returns the index list.
+  static std::vector<uint32_t> Weld(std::vector<float>& positions, std::vector<float>& normals,
+                                    std::vector<float>& uv) {
+    const size_t n = positions.size() / 3;
+    const bool has_n = !normals.empty(), has_uv = !uv.empty();
+    std::unordered_map<std::string, uint32_t> seen;
+    seen.reserve(n);
+    std::vector<uint32_t> indices(n);
+    std::vector<float> p, nr, t;
+    p.reserve(positions.size());
+    std::string key;
+    for (size_t i = 0; i < n; ++i) {
+      key.assign(reinterpret_cast<const char*>(&positions[i * 3]), 12);
+      if (has_n) key.append(reinterpret_cast<const char*>(&normals[i * 3]), 12);
+      if (has_uv) key.append(reinterpret_cast<const char*>(&uv[i * 2]), 8);
+      auto it = seen.emplace(key, uint32_t(p.size() / 3));
+      if (it.second) {
+        p.insert(p.end(), &positions[i * 3], &positions[i * 3] + 3);
+        if (has_n) nr.insert(nr.end(), &normals[i * 3], &normals[i * 3] + 3);
+        if (has_uv) t.insert(t.end(), &uv[i * 2], &uv[i * 2] + 2);
+      }
+      indices[i] = it.first->second;
+    }
+    positions.swap(p); normals.swap(nr); uv.swap(t);
+    return indices;
   }
   int Texture(int id, const std::string& path) {
     if (id < 0 || size_t(id) >= scene.textures.size()) return -1;
@@ -262,14 +310,32 @@ class Exporter {
         for (size_t i = 1; i < uv.size(); i += 2) uv[i] = 1.f - uv[i];
         for (size_t i = 0; i < normals.size(); i += 3) {
           const double length = std::sqrt(double(normals[i]) * normals[i] + double(normals[i+1]) * normals[i+1] + double(normals[i+2]) * normals[i+2]);
-          if (length <= 0 || !std::isfinite(length)) { result.error = "invalid normal: " + mesh.prim_path; return false; }
+          if (length <= 0 || !std::isfinite(length)) {
+            // The triangle's own normal (+Z for one without area).
+            const float *p = &positions[i / 9 * 9];
+            const double u[3] = {double(p[3]) - p[0], double(p[4]) - p[1], double(p[5]) - p[2]};
+            const double v[3] = {double(p[6]) - p[0], double(p[7]) - p[1], double(p[8]) - p[2]};
+            const double n[3] = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
+            const double area = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+            const bool usable = area > 0 && std::isfinite(area);
+            for (size_t c = 0; c < 3; ++c) normals[i+c] = usable ? float(n[c] / area) : c == 2 ? 1.f : 0.f;
+            Loss(mesh.prim_path, "invalid normals replaced by face normals");
+            continue;
+          }
           for (size_t c = 0; c < 3; ++c) normals[i+c] = float(normals[i+c] / length);
         }
+        std::vector<uint32_t> indices;
+        if (opt.weld_vertices) indices = Weld(positions, normals, uv);
         Json attrs{{"POSITION", Attribute(positions, 3, true)}};
         if (!normals.empty()) attrs["NORMAL"] = Attribute(normals, 3, false);
         if (!uv.empty()) attrs["TEXCOORD_0"] = Attribute(uv, 2, false);
         if (!result.error.empty()) return false;
         Json primitive{{"attributes", attrs}, {"mode", 4}};
+        if (!indices.empty()) {
+          const int index_accessor = Indices(indices, uint32_t(positions.size() / 3));
+          if (index_accessor < 0) return false;
+          primitive["indices"] = index_accessor;
+        }
         const int material_id = MeshMaterial(group.first, mesh.double_sided);
         if (material_id >= 0) primitive["material"] = material_id;
         if (group.first >= 0 && size_t(group.first) < scene.materials.size()) {

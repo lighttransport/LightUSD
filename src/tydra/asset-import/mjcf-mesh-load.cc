@@ -418,6 +418,32 @@ static void SortPointsBySourceVertex(Mesh* mesh) {
   remap(&mesh->subd.corner_indices);
 }
 
+// The convex hull of a point set as a triangle mesh of its used vertices.
+bool ConvexHullMesh(const std::vector<float>& vertices, bool smoothnormal, Mesh* mesh,
+                    std::string* why) {
+  std::vector<int32_t> hull;
+  if (BuildConvexHull(vertices.data(), vertices.size() / 3, &hull, why) != HullStatus::Ok)
+    return false;
+  mesh->type = "Mesh";
+  std::vector<uint8_t> used(vertices.size() / 3, 0);
+  for (int32_t index : hull)
+    if (index >= 0 && size_t(index) < used.size()) used[size_t(index)] = 1;
+  std::vector<int32_t> remap(used.size(), -1);
+  for (size_t v = 0; v < used.size(); ++v) {
+    if (!used[v]) continue;
+    remap[v] = static_cast<int32_t>(mesh->positions.size() / 3);
+    mesh->positions.insert(mesh->positions.end(), &vertices[3 * v], &vertices[3 * v] + 3);
+  }
+  mesh->indices.reserve(hull.size());
+  for (int32_t index : hull) mesh->indices.push_back(remap[size_t(index)]);
+  mesh->counts.assign(hull.size() / 3, 3);
+  mesh->materials.assign(hull.size() / 3, -1);
+  // No authored normals: MuJoCo computes them from the hull faces
+  // (MakeNormal), honouring <mesh smoothnormal>.
+  ComputeMujocoVertexNormals(mesh, smoothnormal);
+  return true;
+}
+
 bool LoadOBJ(const fs::path& filename, bool smoothnormal, Mesh* mesh, std::string* err) {
   MappedAsset asset;
   std::string resolved;
@@ -449,34 +475,13 @@ bool LoadOBJ(const fs::path& filename, bool smoothnormal, Mesh* mesh, std::strin
       // convex hull when face_ is empty and copies its faces, so a point-cloud
       // OBJ is a valid mesh with the hull's volume and inertia. Match it (and
       // its diagnostics for degenerate point sets).
-      std::vector<int32_t> hull;
+      Mesh mesh;
+      mesh.name = filename.stem().string();
       std::string why;
-      const HullStatus status = BuildConvexHull(
-          obj.vertices.data(), obj.vertices.size() / 3, &hull, &why);
-      if (status != HullStatus::Ok) {
+      if (!ConvexHullMesh(obj.vertices, smoothnormal, &mesh, &why)) {
         if (err) *err = "OBJ has no faces and its vertices are " + why;
         return false;
       }
-      Mesh mesh;
-      mesh.name = filename.stem().string();
-      mesh.type = "Mesh";
-      std::vector<uint8_t> used(obj.vertices.size() / 3, 0);
-      for (int32_t index : hull)
-        if (index >= 0 && size_t(index) < used.size()) used[size_t(index)] = 1;
-      std::vector<int32_t> remap(used.size(), -1);
-      for (size_t v = 0; v < used.size(); ++v) {
-        if (!used[v]) continue;
-        remap[v] = static_cast<int32_t>(mesh.positions.size() / 3);
-        mesh.positions.insert(mesh.positions.end(), &obj.vertices[3 * v],
-                              &obj.vertices[3 * v] + 3);
-      }
-      mesh.indices.reserve(hull.size());
-      for (int32_t index : hull) mesh.indices.push_back(remap[size_t(index)]);
-      mesh.counts.assign(hull.size() / 3, 3);
-      mesh.materials.assign(hull.size() / 3, -1);
-      // No authored normals: MuJoCo computes them from the hull faces
-      // (MakeNormal), honouring <mesh smoothnormal>.
-      ComputeMujocoVertexNormals(&mesh, smoothnormal);
       active_reader->Warn("MJCF mesh " + filename.filename().string() +
                               " has no faces; converted to the convex hull of its " +
                               std::to_string(mesh.positions.size() / 3) +

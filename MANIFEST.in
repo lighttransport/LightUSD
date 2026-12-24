@@ -77,9 +77,8 @@ include tests/core/lusdcat.cc
 recursive-include src/external/tinyvdb *.c *.h
 recursive-include src/external/mimalloc *.c *.h
 recursive-include tools/lusdpreview *.cc *.hh *.h
-# FBX reader (ufbx), Tydra's MaterialX evaluator (lightrt/mtlxrender), the DNG
-# image loader and the geometry comparison tool.
-recursive-include src/external/ufbx *.c *.h LICENSE*
+# Tydra's MaterialX evaluator (lightrt/mtlxrender), the DNG image loader and
+# the geometry comparison tool.
 recursive-include src/external/lightrt/mtlxrender *.c *.h *.inc
 include src/external/lightrt/LICENSE
 include src/external/tiny_dng_loader.cc

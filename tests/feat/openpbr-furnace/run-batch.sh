@@ -89,6 +89,26 @@ if [[ ! -f "$HERE/expectations.json" || ! -d "$HERE/test_assets" ]]; then
 fi
 "$PYTHON" "$HERE/generate_scenes.py" --check || exit 1
 
+# A render device can be visible while OpenGL still runs in software. Try one
+# usdrecord capture before the whole set.
+if [[ "$CTEST" == 1 && "$skip_openusd" == 0 ]]; then
+  probe_dir="$(mktemp -d)"
+  probe_log="$("$PYTHON" "$REPO/tools/render_compare/capture_usd_assets_test_set.py" \
+    --lusdrender "$LUSDRENDER" --artifacts "$probe_dir" \
+    --assets-root "$HERE" --test-set "$HERE/test-set.json" \
+    --display-mode headless-gpu \
+    --openusd-release "${LIGHTUSD_OPENUSD_RELEASE_ROOT:-/mnt/data/work/OpenUSD/v26.11}" \
+    --openusd-dev "${LIGHTUSD_OPENUSD_DEV_ROOT:-/mnt/data/work/OpenUSD/dev}" \
+    --openusd-profiles dev --openusd-apps usdrecord --lightusd-backends cpu \
+    --scene test_assets/openpbr-furnace/strict/control/base.usda 2>&1)"
+  rm -rf "${probe_dir:?}"
+  if grep -q 'GPU capture requires a hardware OpenGL device' <<<"$probe_log"; then
+    echo "SKIP: usdrecord has no hardware OpenGL device"
+    grep -m1 'GPU capture requires a hardware OpenGL device' <<<"$probe_log"
+    exit "$SKIP"
+  fi
+fi
+
 if [[ "$SUITE" != "all" && "$SUITE" != "extended" ]]; then
   scenes=()
   while IFS= read -r scene; do

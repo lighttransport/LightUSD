@@ -309,11 +309,11 @@ bool PhysicsPreview::initialize(const lightusd_stage* input, double time,
     TydraPhysBody body;
     tydra_phys_body_default(&body);
     body.xform = pose.xform;
-    if (!Number(input, p, "physics:rigidBodyEnabled", time, 1))
+    if (Number(input, p, "physics:rigidBodyEnabled", time, 1) <= 0.0f)
       body.body_type = TYDRA_PHYS_BODY_STATIC;
-    else if (Number(input, p, "physics:kinematicEnabled", time, 0))
+    else if (Number(input, p, "physics:kinematicEnabled", time, 0) > 0.0f)
       body.body_type = TYDRA_PHYS_BODY_KINEMATIC;
-    if (Number(input, p, "physics:startsAsleep", time, 0))
+    if (Number(input, p, "physics:startsAsleep", time, 0) > 0.0f)
       body.flags |= TYDRA_PHYS_BODY_FLAG_SLEEPING;
     const float authoredMass = Number(input, p, "physics:mass", time, 0);
     const float mass = authoredMass > 0 ? authoredMass : 1;
@@ -338,7 +338,7 @@ bool PhysicsPreview::initialize(const lightusd_stage* input, double time,
     if (!(record.groups & (uint64_t(1) << LIGHTUSD_PHYSICS_COLLIDERS)))
       continue;
     const auto p = prim(record);
-    if (!Number(input, p, "physics:collisionEnabled", time, 1)) continue;
+    if (Number(input, p, "physics:collisionEnabled", time, 1) <= 0.0f) continue;
     const std::string path = PublicString(record.prim_path),
                       type = PublicString(record.type_name);
     Pose pose;
@@ -425,7 +425,8 @@ bool PhysicsPreview::initialize(const lightusd_stage* input, double time,
       col.shape.data.plane.offset = 0;
     } else if (type == "Capsule" || type == "Cylinder") {
       const auto axis = Axis(p, "Z");
-      const int longitudinal = axis.x ? 0 : axis.y ? 1 : 2;
+      const int longitudinal =
+          axis.x != 0.0f ? 0 : (axis.y != 0.0f ? 1 : 2);
       const float axial = pose.scale[longitudinal],
                   radial = std::max(pose.scale[(longitudinal + 1) % 3],
                                     pose.scale[(longitudinal + 2) % 3]);
@@ -439,9 +440,11 @@ bool PhysicsPreview::initialize(const lightusd_stage* input, double time,
         col.shape.data.cylinder = {radius * radial, height};
       }
       const auto rotation =
-          axis.x   ? tp_q_from_axis_angle(tp_v3(0, 0, 1), -1.57079632679f)
-          : axis.z ? tp_q_from_axis_angle(tp_v3(1, 0, 0), 1.57079632679f)
-                   : tp_q_identity();
+          axis.x != 0.0f
+              ? tp_q_from_axis_angle(tp_v3(0, 0, 1), -1.57079632679f)
+          : axis.z != 0.0f
+              ? tp_q_from_axis_angle(tp_v3(1, 0, 0), 1.57079632679f)
+              : tp_q_identity();
       col.local_pose.rotation = tp_q_mul(col.local_pose.rotation, rotation);
     } else
       return Fail(error, "Unsupported diagnostic collider geometry: " + type +

@@ -47,6 +47,7 @@ struct TextureCache {
     Texture *tex;
     int      ntex, cap;
     int      frozen; /* when set, texcache_get never mutates (render-safe) */
+    int      quiet;  /* when set, load failures are recorded but not logged */
     MtlxTextureReadFn read_fn;
     void *read_user;
     size_t max_decoded_bytes, decoded_bytes;
@@ -62,6 +63,10 @@ TextureCache *texcache_create(const char *base_dir) {
     tc->base_dir = strdup(base_dir ? base_dir : ".");
     if (!tc->base_dir) { free(tc); return NULL; }
     return tc;
+}
+
+void texcache_set_quiet(TextureCache *tc, int quiet) {
+    if (tc) tc->quiet = quiet ? 1 : 0;
 }
 
 void texcache_set_reader(TextureCache *tc, MtlxTextureReadFn read_fn,
@@ -232,7 +237,7 @@ int texcache_get(TextureCache *tc, const char *rel_path, int srgb) {
         px = load_searchpath(tc, tc->base_dir, rel_path, &w, &h, &comp);
         if (px && tc->limit_native) tc->decoded_bytes += (size_t)w * (size_t)h * 4;
     }
-    if (!px) { tc->load_failed = 1; fprintf(stderr, "texture: failed to load '%s' (searched from '%s')\n", rel_path, tc->base_dir); return -1; }
+    if (!px) { tc->load_failed = 1; if (!tc->quiet) fprintf(stderr, "texture: failed to load '%s' (searched from '%s')\n", rel_path, tc->base_dir); return -1; }
 
     const int id = texcache_add(tc, rel_path, srgb, px, w, h, comp);
     if (id < 0 && (tc->read_fn || tc->limit_native))

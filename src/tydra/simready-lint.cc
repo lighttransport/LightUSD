@@ -88,7 +88,7 @@ MeshData ReadMesh(const UsdPrim& prim) {
   const size_t n = m.pts.size() / 3;
   size_t at = 0;
   for (double c : counts) {
-    const size_t k = static_cast<size_t>(c);
+    const size_t k = phys::FaceCount(c);
     if (k >= 3 && at + k <= idx.size()) {
       bool ok = true;
       for (size_t i = 0; i < k; ++i) ok = ok && idx[at + i] >= 0 && static_cast<size_t>(idx[at + i]) < n;

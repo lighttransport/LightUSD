@@ -148,9 +148,9 @@ void AddCameraFromJson(Scope *scope, std::set<std::string> *used,
 
 void AddMaterialFromJson(Scope *scope, std::set<std::string> *used,
                          const Json &m, size_t index) {
-  const std::string name = Sanitize(
-      JsonString(m, "name", "material_" + std::to_string(index)), "material");
-  if (!used->insert(name).second) return;  // MJCF names are unique
+  const std::string name = MaterialPrimName(
+      JsonString(m, "name", "material_" + std::to_string(index)));
+  if (!used->insert(name).second) return;  // the same material again
   const std::string mat_path = "/World/Materials/" + name;
   tn::PrimSpec *mat = scope->Add(name, "Material");
   if (!mat) return;

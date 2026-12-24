@@ -56,6 +56,9 @@
 #include "skinning.hh"
 #include "texture_residency_policy.hh"
 #include "vchar_control_map.hh"
+#if defined(LUSDVIEW_HAVE_D3D12)
+#include "d3d12/d3d12_raytracer.hh"
+#endif
 #if defined(LUSDVIEW_WITH_LUSDRENDER)
 #include "lusdr_host.hh"
 #endif
@@ -316,7 +319,7 @@ ShutterMotionPlan MakeShutterMotionPlan(
       draw.meshes.begin(), draw.meshes.end(), [](const DrawMeshCPU& mesh) {
         return mesh.animatedWorld || !mesh.jointIdx.empty() ||
                !mesh.morphDeltaHalf.empty();
-      });
+      }) || SceneHasMovingCurves(draw);
   if (!cameraName.empty()) {
     CoreCameraPose openPose, closePose;
     const bool haveOpen = FindCoreCamera(stage, cameraName,
@@ -2899,12 +2902,18 @@ void App::applyLoaded(bool ok, bool progressive, bool alreadyUploaded) {
     PrepareRasterGeometryLightSamples(&draw_.lights, draw_.meshes);
   }
 
-  if (ok && hipInteractive_) {
-    // Windowed --hip: no raster upload (the HIP tracer renders the viewport from
-    // draw_ each frame); keep CPU geometry for the tracer build.
-    LOGI("loaded %s: %zu mesh(es), %zu tri(s)%s; HIP interactive (no raster upload)",
+  rasterUploadDeferred_ = false;
+  if (ok && (hipInteractive_ || cudaInteractive_)) {
+    // Windowed --hip / --cuda: no raster upload (the tracer renders the
+    // viewport from draw_ each frame); keep CPU geometry for the tracer build.
+    // Uploading too held every texture twice on the host whenever the GL
+    // context is software (llvmpipe keeps its textures in host memory): the
+    // 9.9 GB stress scene peaked at 40 GB with --cuda against 19 GB with --hip.
+    // A later switch to a raster technique uploads (uploadDeferredRasterScene).
+    rasterUploadDeferred_ = true;
+    LOGI("loaded %s: %zu mesh(es), %zu tri(s)%s; %s interactive (no raster upload)",
          loaded_.filepath.c_str(), draw_.meshes.size(), draw_.triangleCount,
-         draw_.truncated ? " [truncated]" : "");
+         draw_.truncated ? " [truncated]" : "", hipInteractive_ ? "HIP" : "CUDA");
   } else if (ok && alreadyUploaded) {
     renderer_->setLights(draw_.lights, draw_.meshes.size());
     LOGI("loaded %s: %zu mesh(es), %zu tri(s)%s; progressive display complete",
@@ -3371,6 +3380,7 @@ void App::drainProgressiveLoad() {
 
   ProgressiveSceneEvent event;
   auto retainPointMetadata = [](const DrawPointsCPU& source) {
+    if (source.motion != CarrierMotion::None) return source;  // --moving-curves re-poses it
     DrawPointsCPU metadata;
     metadata.name = source.name;
     metadata.absPath = source.absPath;
@@ -3385,6 +3395,7 @@ void App::drainProgressiveLoad() {
     return metadata;
   };
   auto retainCurveMetadata = [](const DrawCurvesCPU& source) {
+    if (source.motion != CarrierMotion::None) return source;  // --moving-curves re-poses it
     DrawCurvesCPU metadata;
     metadata.name = source.name;
     metadata.absPath = source.absPath;
@@ -3400,6 +3411,20 @@ void App::drainProgressiveLoad() {
     metadata.points = source.points;
     metadata.vertexCounts = source.vertexCounts;
     metadata.widths = source.widths;
+    // --ribbon-curves: the ray tracers build analytic ribbons from these.
+    metadata.ctrlCounts = source.ctrlCounts;
+    metadata.ctrlPoints = source.ctrlPoints;
+    metadata.ctrlWidths = source.ctrlWidths;
+    metadata.ctrlColors = source.ctrlColors;
+    metadata.ctrlOpacities = source.ctrlOpacities;
+    metadata.ctrlNormals = source.ctrlNormals;
+    metadata.ctrlNormalsInterp = source.ctrlNormalsInterp;
+    metadata.ctrlType = source.ctrlType;
+    metadata.ctrlBasis = source.ctrlBasis;
+    metadata.ctrlWrap = source.ctrlWrap;
+    metadata.ctrlWidthsInterp = source.ctrlWidthsInterp;
+    metadata.ctrlColorsInterp = source.ctrlColorsInterp;
+    metadata.ctrlOpacitiesInterp = source.ctrlOpacitiesInterp;
     std::memcpy(metadata.world, source.world, sizeof(metadata.world));
     std::memcpy(metadata.aabbMin, source.aabbMin, sizeof(metadata.aabbMin));
     std::memcpy(metadata.aabbMax, source.aabbMax, sizeof(metadata.aabbMax));
@@ -4290,15 +4315,9 @@ void App::startLoadAsync(const std::string& path) {
     opts.textureOptions.caps.bc5 = rc.supportsBC5;
     opts.textureOptions.caps.bc6h = rc.supportsBC6H;
   }
-  const double requestedTime = opts.timecode;
-  const bool gpuRestLoad = std::isfinite(requestedTime) && wantsGpuSkinningLoad();
-  if (gpuRestLoad) {
+  if (std::isfinite(opts.timecode) && wantsGpuSkinningLoad()) {
     opts.timecode = std::numeric_limits<double>::quiet_NaN();
   }
-  const bool rendererGpuSkinning =
-      renderer_ && renderer_->caps().supportsGpuSkinning;
-  const bool rendererExtendedGpuSkinning =
-      renderer_ && renderer_->caps().supportsExtendedGpuSkinning;
   const bool useCore = useCoreLoader_;
   bool renderThreadOwnsContext = false;
 #if defined(LUSDVIEW_ENABLE_GL_THREAD)
@@ -4354,10 +4373,8 @@ void App::startLoadAsync(const std::string& path) {
       tessQuality_,
       camDolly_,
       std::max(1, autoH)};
-  loadThread_ = std::thread([this, path, opts, lp, dp, rt, stream,
-                             autoSubdivView, requestedTime, gpuRestLoad,
-                             rendererGpuSkinning,
-                             rendererExtendedGpuSkinning]() {
+  loadThread_ = std::thread([this, path, opts, lp, dp, stream,
+                             autoSubdivView]() {
     {
       lp->ok = LoadUSDViaCore(path, opts, dp, &lp->warn, &lp->err, &loadCtrl_,
                               &pendingCoreSession_, &pendingCoreChanges_,
@@ -4833,11 +4850,11 @@ void App::stepScenePreviewLods() {
           request.options.progress =
               [cancel, last = std::chrono::steady_clock::now()](
                   const std::string& phase, uint64_t count) mutable {
-                const auto now = std::chrono::steady_clock::now();
-                if (now - last > std::chrono::seconds(5)) {
+                const auto stamp = std::chrono::steady_clock::now();
+                if (stamp - last > std::chrono::seconds(5)) {
                   LOGI("source refinement: %s %llu", phase.c_str(),
                        static_cast<unsigned long long>(count));
-                  last = now;
+                  last = stamp;
                 }
                 return !cancel->load();
               };
@@ -5387,6 +5404,55 @@ void App::restoreCoreDrawRestPose() {
   coreTracerPosedTime_ = std::numeric_limits<double>::quiet_NaN();
 }
 
+void App::poseDrawForCuda(double time) {
+  if (!coreStageSnapshot_) return;
+  if (sceneIsCoreDeformable()) restoreCoreDrawRestPose();
+  UpdateCoreAnimatedMeshWorlds(animatedStage(), &draw_, time);
+  if (sceneIsCoreDeformable()) poseCoreDrawForTracer(time);
+  if (cudaMovingCurves())
+    UpdateCoreMovingCarriers(animatedStage(), &draw_, time, loadOpts_.allowParentRelativePaths);
+}
+
+void App::syncCurveDisplay() {
+  Gui::CurveData& data = gui_.curveData();
+  for (int k = 0; k < 2; ++k) {
+    const float* range = cudaTracer_.curveRange(k == 1);
+    data.has[k] = range != nullptr;
+    if (range) std::copy(range, range + 2, data.range[k]);
+  }
+  if (cudaTracer_.curveDisplay() == data.display) return;
+  if (cudaTraceFuture_.valid()) cudaTraceFuture_.wait();  // it reads the settings
+  cudaTracer_.setCurveDisplay(data.display);
+  cudaPathAccum_.invalidate();
+}
+
+bool App::reposeCudaScene(double time, std::string* err) {
+  static const bool kNoCudaRefit = std::getenv("LUSDVIEW_NO_CUDA_BVH_REFIT") != nullptr;
+  const auto started = std::chrono::steady_clock::now();
+  poseDrawForCuda(time);
+  const auto posed = std::chrono::steady_clock::now();
+  coreTracerPosedTime_ = time;
+  const bool moving = cudaMovingCurves();
+  if (!kNoCudaRefit && !moving && cudaTracer_.canRefit() && cudaTracer_.refit(draw_, err)) return true;
+  if (moving && !sceneIsCoreDeformable() && !SceneHasAnimatedWorlds(draw_)) {
+    std::string why;
+    double packMs = 0.0;
+    if (cudaTracer_.updateMovingCurves(draw_, &why, &packMs)) {
+      const std::chrono::duration<double, std::milli> read = posed - started,
+          update = std::chrono::steady_clock::now() - posed;
+      if (loadOpts_.timing)
+        LOGI("CUDA --moving-curves: time %g read in %.1f ms, packed in %.1f ms, uploaded and "
+             "rebuilt in %.1f ms", time, read.count(), packMs, update.count() - packMs);
+      return true;
+    }
+    static std::string logged;  // playback would repeat it for every frame
+    if (why != logged) LOGI("CUDA --moving-curves: new scene build at time %g: %s", time, why.c_str());
+    logged = why;
+  }
+  return cudaTracer_.build(draw_, cudaMaxTris_, rtMaxInstances_, err, gui_.displacementScale(),
+                           nullptr, !kNoCudaRefit && !moving, gui_.purposeVisibleMask());
+}
+
 bool App::poseCoreDrawForTracer(double time) {
   if (!sceneIsCoreDeformable()) return false;
   if (coreRestVerts_.empty()) {
@@ -5821,6 +5887,8 @@ bool App::createAndInitRenderer(Backend backend, std::string* err) {
   else if (backend == Backend::Vulkan) {
     renderer_ = CreateVulkanRenderer();
     renderer_->setGsplatKernel(gsplatCycles_, gsplatSrgb_);
+    renderer_->setSubdDirect(loadOpts_.subdDirect);
+    renderer_->setRibbonCurves(loadOpts_.ribbonCurves);
   }
 #endif
 #if defined(HAVE_METAL)
@@ -5935,6 +6003,8 @@ bool App::applyTechniqueSwitch(RenderTechnique t) {
     }
     pathTrace_.enabled = targetPath;
     gui_.setPathTraceSettings(pathTrace_);
+    if (!hipInteractive_ && !cudaInteractive_ && !cpuInteractive_)
+      uploadDeferredRasterScene();
     if (targetVulkanRt) renderer_->setRayTracing(true);
     activeOverlay_ = targetOverlay;
     previousTechnique_ = activeTechnique_;
@@ -6007,6 +6077,7 @@ bool App::applyTechniqueSwitch(RenderTechnique t) {
   if (!renderer_->uploadScene(draw_, &err)) {
     LOGW("Scene re-upload failed after backend switch: %s", err.c_str());
   }
+  rasterUploadDeferred_ = false;  // the new renderer holds the scene
 
   RenderTechnique resultTechnique;
   OverlayKind resultOverlay;
@@ -6055,6 +6126,19 @@ bool App::applyTechniqueSwitch(RenderTechnique t) {
   // SIGSEGV on other drivers). Hand over the new one.
   gui_.setRenderer(renderer_.get());
   return ok;
+}
+
+void App::uploadDeferredRasterScene() {
+  if (!rasterUploadDeferred_ || !renderer_) return;
+  rasterUploadDeferred_ = false;
+  std::string err;
+  if (!renderer_->uploadScene(draw_, &err)) {
+    LOGE("scene GPU upload failed for '%s': %s", loaded_.filepath.c_str(),
+         err.empty() ? "unknown error" : err.c_str());
+    return;
+  }
+  renderer_->setLights(draw_.lights, draw_.meshes.size());
+  LOGI("raster scene uploaded on switching from the tracer viewport");
 }
 
 bool App::renderHipViewport() {
@@ -6465,8 +6549,8 @@ bool App::renderCudaViewport() {
       const uint32_t purposeMask = gui_.purposeVisibleMask();
       poseCoreDrawForTracer(animTime_);  // on the main thread, before the worker reads draw_
       ensureRtTexturePayloads();         // ditto: re-decode raster-released texture payloads
-      const bool retainForRefit =
-          sceneIsCoreDeformable() || SceneHasAnimatedWorlds(draw_);
+      const bool retainForRefit = !cudaMovingCurves() &&
+          (sceneIsCoreDeformable() || SceneHasAnimatedWorlds(draw_));
       cudaBuildThread_ = std::thread([this, dispScale, purposeMask,
                                       retainForRefit] {
         std::string e;
@@ -6497,27 +6581,14 @@ bool App::renderCudaViewport() {
   }
 
   const bool cudaSceneDynamic =
-      sceneIsCoreDeformable() || SceneHasAnimatedWorlds(draw_);
+      sceneIsCoreDeformable() || SceneHasAnimatedWorlds(draw_) || cudaMovingCurves();
   if (cudaSceneDynamic &&
       (!pathTrace_.enabled || !cameraShutter_.enabled()) &&
       animTime_ != coreTracerPosedTime_) {
+    std::string e;
     if (coreStageSnapshot_) {
-      if (sceneIsCoreDeformable()) restoreCoreDrawRestPose();
-      UpdateCoreAnimatedMeshWorlds(animatedStage(), &draw_, animTime_);
-      if (sceneIsCoreDeformable()) poseCoreDrawForTracer(animTime_);
-      std::string e;
-      const float dispScale = gui_.displacementScale();
-      static const bool kNoCudaRefit =
-          std::getenv("LUSDVIEW_NO_CUDA_BVH_REFIT") != nullptr;
-      if (!kNoCudaRefit && cudaTracer_.canRefit() &&
-          cudaTracer_.refit(draw_, &e)) {
-        cudaPathAccum_.invalidate();
-      } else if (!cudaTracer_.build(draw_, cudaMaxTris_, rtMaxInstances_, &e,
-                                    dispScale, nullptr, !kNoCudaRefit,
-                                    gui_.purposeVisibleMask())) {
-        LOGW("CUDA re-pose rebuild failed: %s", e.c_str());
-      }
-      coreTracerPosedTime_ = animTime_;
+      if (!reposeCudaScene(animTime_, &e)) LOGW("CUDA re-pose rebuild failed: %s", e.c_str());
+      cudaPathAccum_.invalidate();
     }
   }
 
@@ -6547,6 +6618,7 @@ bool App::renderCudaViewport() {
   std::vector<uint8_t> rgba;
   std::vector<float> linear;
   std::string cerr;
+  syncCurveDisplay();
   ExternalPathAccumulation& accum = cudaPathAccum_;
   bool sameAccum = accum.valid && accum.width == w && accum.height == h &&
       accum.renderMode == rmode && accum.focusDistance == cameraLens_.focusDistance &&
@@ -6604,13 +6676,9 @@ bool App::renderCudaViewport() {
   const float cudaTraceExposure = cudaTraceCamera.exposure();
   if (pathTrace_.enabled && cameraShutter_.enabled() && cudaSceneDynamic &&
       cudaCameraSample.time != coreTracerPosedTime_ && coreStageSnapshot_) {
-    if (sceneIsCoreDeformable()) restoreCoreDrawRestPose();
-    UpdateCoreAnimatedMeshWorlds(animatedStage(), &draw_,
-                                 cudaCameraSample.time);
-    if (sceneIsCoreDeformable()) poseCoreDrawForTracer(cudaCameraSample.time);
     std::string refitError;
-    if (!cudaTracer_.refit(draw_, &refitError)) {
-      LOGW("CUDA shutter-pose refit failed: %s", refitError.c_str());
+    if (!reposeCudaScene(cudaCameraSample.time, &refitError)) {
+      LOGW("CUDA shutter pose failed: %s", refitError.c_str());
       accum.invalidate();
     } else {
       accum.noteSceneShutterSegment(
@@ -7518,7 +7586,8 @@ int App::run(const std::string& initialFile, int maxFrames,
   // A headless --cuda/--hip run writes its own screenshot from the RT trace and
   // returns before the rasterized capture is used, so the raster scene upload +
   // per-frame draw are pure waste (huge on heavily-instanced scenes). Skip them.
-  rtOwnsScreenshot_ = (cudaRt_ || hipRt_ || cpuRt_ || lusdrenderCapture_) &&
+  rtOwnsScreenshot_ = (cudaRt_ || hipRt_ || cpuRt_ || d3d12Rt_ ||
+                       lusdrenderCapture_) &&
                       headless_ && !screenshot.empty();
   // Windowed --hip: the HIP tracer drives the viewport per frame (build once,
   // retrace on the orbit camera). Skip the raster scene upload (which would stall
@@ -7621,6 +7690,9 @@ int App::run(const std::string& initialFile, int maxFrames,
     else {
       renderer_ = CreateVulkanRenderer();
       renderer_->setGsplatKernel(gsplatCycles_, gsplatSrgb_);
+      renderer_->setSubdDirect(loadOpts_.subdDirect);
+      renderer_->setRibbonCurves(loadOpts_.ribbonCurves);
+    renderer_->setRibbonCurves(loadOpts_.ribbonCurves);
     }
 #endif
     if (!renderer_) {
@@ -8646,8 +8718,8 @@ int App::run(const std::string& initialFile, int maxFrames,
           LOGE("direct volume: %s", error.c_str());
           return finishRun(1);
         }
-        postGpu([this, rgba = std::move(rgba), width, height] {
-          renderer_->uploadViewportImage(rgba.data(), width, height);
+        postGpu([this, image = std::move(rgba), width, height] {
+          renderer_->uploadViewportImage(image.data(), width, height);
         });
       } else
         gui_.renderViewportScene(pkt.get());
@@ -9115,6 +9187,26 @@ int App::run(const std::string& initialFile, int maxFrames,
         return finishRun(1);
       }
       fixedFrameBudgetReached = accepted >= pathTrace_.targetSamples;
+      // LUSDVIEW_RT_TIMING=1: trace time of the accumulation, comparable to
+      // the CUDA/HIP trace timings. Measured from the first accepted sample
+      // (setup frames excluded) and scaled to the whole sample count.
+      static const bool kRtTiming = std::getenv("LUSDVIEW_RT_TIMING") != nullptr;
+      static std::chrono::steady_clock::time_point timingStart;
+      static uint32_t timingStartSamples = 0;
+      if (kRtTiming && accepted > 0 && timingStartSamples == 0) {
+        timingStart = std::chrono::steady_clock::now();
+        timingStartSamples = accepted;
+      }
+      if (kRtTiming && fixedFrameBudgetReached && accepted > timingStartSamples &&
+          timingStartSamples > 0) {
+        // Frames in flight are bounded by the swap fences, so the end time
+        // is at most a frame or two early.
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - timingStart).count();
+        const double perSample = ms / static_cast<double>(accepted - timingStartSamples);
+        std::fprintf(stderr, "[vk_rt] path trace %u spp: %.1f ms (%.2f ms/spp)\n",
+                     accepted, perSample * static_cast<double>(accepted), perSample);
+      }
       // Shutter motion is rendered as one segment per accepted sample
       // (round robin). Converging mid-cycle would weight the segments
       // unequally and skew the motion blur, so only test (and stop) after
@@ -9266,6 +9358,80 @@ int App::run(const std::string& initialFile, int maxFrames,
     reportCaptureHeight_ = height;
     return finishRun(0);
   }
+  // D3D12 compute path tracing (doc/d3d12-slang-plan.md M3): the native Slang
+  // compute-BVH kernel as DXIL on the scene Vulkan's compute-BVH host packs.
+  // Headless, path tracing only, no motion blur.
+  if (d3d12Rt_ && !screenshot.empty() && !draw_.empty()) {
+#if defined(LUSDVIEW_HAVE_D3D12)
+    std::string derr;
+    if (coreStageSnapshot_) {
+      restoreCoreDrawRestPose();
+      UpdateCoreAnimatedMeshWorlds(animatedStage(), &draw_, animTime_);
+      poseCoreDrawForTracer(animTime_);
+    }
+    ensureRtTexturePayloads();
+    D3D12RayTracer tracer;
+    tracer.setGsplatKernel(gsplatCycles_, gsplatSrgb_);
+    int w = 0, h = 0;
+    getRequestedWindowSize(&w, &h);
+    if (w <= 0 || h <= 0) { w = 1024; h = 768; }
+    if (!pathTrace_.enabled) {
+      LOGW("--d3d12 needs --path-trace");
+    } else if (!tracer.init(-1, &derr) ||
+               !tracer.build(draw_, gui_.purposeVisibleMask(), 0, &derr)) {
+      LOGW("D3D12 path tracing unavailable: %s", derr.c_str());
+    } else {
+      camera_.setAspect(static_cast<float>(w) / static_cast<float>(h));
+      const light3d::Mat4 pv = camera_.proj(true) * camera_.view();
+      const light3d::Mat4 inv = pv.inverse();
+      const light3d::Vec3 eye = camera_.eye();
+      D3D12TraceParams params{};
+      std::memcpy(params.invViewProj, inv.m, sizeof(params.invViewProj));
+      params.camPos[0] = eye.x; params.camPos[1] = eye.y; params.camPos[2] = eye.z;
+      CopyPreviewLightDir(draw_, params.lightDir);
+      const float* clear = CaptureClearColor(captureBlackBackground_, gui_.clearColorRgb());
+      for (int i = 0; i < 4; ++i) params.clearColor[i] = clear[i];
+      params.focusDistance = cameraLens_.focusDistance;
+      params.apertureRadius = cameraLens_.apertureRadius;
+      params.samples = std::max<uint32_t>(pathTrace_.targetSamples, 1u);
+      params.maxDepth = pathTrace_.maxDepth;
+      params.rrDepth = pathTrace_.russianRouletteDepth;
+      params.seed = pathTrace_.seed;
+      params.maxSubsurfaceEvents = pathTrace_.maxSubsurfaceEvents;
+      if (const char* rows = std::getenv("LUSDVIEW_RT_SW_BAND_ROWS"))
+        params.bandRows = static_cast<uint32_t>(std::max(0, std::atoi(rows)));
+      std::vector<float> linear;
+      if (!tracer.trace(params, w, h, &linear, &derr)) {
+        LOGW("D3D12 path trace failed: %s", derr.c_str());
+        return finishRun(1);
+      }
+      pathTraceRenderedSamples_ = params.samples;
+      reportCaptureWidth_ = w;
+      reportCaptureHeight_ = h;
+      std::string werr;
+      const std::vector<float> display = PreparePathDisplay(
+          linear, w, h, pathTrace_, pathTraceRenderedSamples_);
+      const std::vector<uint8_t> rgba =
+          ToneMapPathDisplay(display, w, h, camera_.exposure());
+      if (WriteScreenshotImage(screenshot, rgba, w, h, &werr))
+        LOGI("D3D12 path trace wrote %s (%dx%d, %zu tris, %s)", screenshot.c_str(),
+             w, h, tracer.triangleCount(), tracer.adapterName().c_str());
+      else
+        LOGW("D3D12 screenshot write failed: %s", werr.c_str());
+      if (!linearOutput_.empty()) {
+        if (WriteLinearExr(linearOutput_, linear, w, h, &werr))
+          LOGI("D3D12 path trace wrote linear EXR %s", linearOutput_.c_str());
+        else
+          LOGW("D3D12 linear EXR write failed: %s", werr.c_str());
+      }
+      return finishRun(0);
+    }
+    return finishRun(1);
+#else
+    LOGW("--d3d12: this build has no D3D12 tracer (Windows, LUSDVIEW_WITH_SLANG=ON)");
+    return finishRun(1);
+#endif
+  }
   // --capture-backend lusdrender: lusdrender's CPU path renders the capture.
   if (lusdrenderCapture_ && !screenshot.empty()) {
     return finishRun(runLusdrenderCapture(initialFile, screenshot));
@@ -9282,9 +9448,7 @@ int App::run(const std::string& initialFile, int maxFrames,
     const uint32_t cudaMotionSamples = cudaMotion.sampleCount;
     const double cudaFirstTime = cudaMotion.sampleTime(0);
     if (coreStageSnapshot_) {
-      restoreCoreDrawRestPose();
-      UpdateCoreAnimatedMeshWorlds(animatedStage(), &draw_, cudaFirstTime);
-      poseCoreDrawForTracer(cudaFirstTime);
+      poseDrawForCuda(cudaFirstTime);
     }
     ensureRtTexturePayloads();  // raster frames may have released them
     auto buildCudaScene = [&]() {
@@ -9354,15 +9518,22 @@ int App::run(const std::string& initialFile, int maxFrames,
       std::vector<float> motionAccum;
       uint32_t totalPathSamples = 0;
       bool traced = true;
+      syncCurveDisplay();
       for (uint32_t sampleIndex = 0; sampleIndex < cudaMotionSamples;
            ++sampleIndex) {
         const double sampleTime = cudaMotion.sampleTime(sampleIndex);
         setGsplatSegment(cudaMotion.frameTime, sampleTime, cudaMotionSamples);
         if (sampleIndex > 0) {
-          restoreCoreDrawRestPose();
-          UpdateCoreAnimatedMeshWorlds(animatedStage(), &draw_, sampleTime);
-          poseCoreDrawForTracer(sampleTime);
-          if (!buildCudaScene()) {
+          bool posed;
+          if (cudaMovingCurves()) {
+            posed = reposeCudaScene(sampleTime, &cerr);
+          } else if (!sceneIsCoreDeformable() && !SceneHasAnimatedWorlds(draw_)) {
+            posed = true;  // only the camera moves
+          } else {
+            poseDrawForCuda(sampleTime);
+            posed = buildCudaScene();
+          }
+          if (!posed) {
             LOGW("CUDA ray tracing build failed at shutter time %.6f: %s",
                  sampleTime, cerr.c_str());
             traced = false;

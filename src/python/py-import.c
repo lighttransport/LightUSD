@@ -87,9 +87,15 @@ PyObject* lightusd_import_scene(PyObject* module, PyObject* args,
     opts.format = LIGHTUSD_IMPORT_URDF;
   else if (strcmp(format, "mjcf") == 0)
     opts.format = LIGHTUSD_IMPORT_MJCF;
+  else if (strcmp(format, "gltf") == 0)
+    opts.format = LIGHTUSD_IMPORT_GLTF;
+  else if (strcmp(format, "fbx") == 0)
+    opts.format = LIGHTUSD_IMPORT_FBX;
+  else if (strcmp(format, "maya") == 0)
+    opts.format = LIGHTUSD_IMPORT_MAYA;
   else {
     PyErr_SetString(PyExc_ValueError,
-                    "import format must be auto, obj, urdf or mjcf");
+                    "import format must be auto, obj, urdf, mjcf, gltf, fbx or maya");
     return NULL;
   }
   opts.settings_json = settings;

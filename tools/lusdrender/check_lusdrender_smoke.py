@@ -975,9 +975,10 @@ def Xform "World"
         text=True,
     )
     # Analytic gprims, Points, TetMesh and NurbsPatch are tessellated; curves
-    # are native curve chunks (round + flat).
+    # are native curve chunks: round tubes, and the authored-normal (flat)
+    # curve as an oriented ribbon (the default -ribbonMode quad).
     for expected in (
-        "native curves: round 2 chunk(s), flat 1 chunk(s)",
+        "native curves: round 2 chunk(s), flat 0 chunk(s), oriented ribbon 1 chunk(s)",
         "rt curve strands: 3",
         "rt finite lights: 1",
         "rt mesh light triangles: 2",

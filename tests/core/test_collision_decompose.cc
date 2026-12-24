@@ -80,6 +80,12 @@ int main() {
   Check(DecomposeMesh(cube.pts, cube.counts, cube.idx, opt, &mc, &err), "cube", err);
   Check(mc.parts.size() == 1 && mc.hull_concavity < 1e-3, "convex mesh stays one part", std::to_string(mc.parts.size()));
 
+  Soup empty;
+  empty.counts = {3};
+  empty.idx = {0, 1, 2};
+  Check(!DecomposeMesh(empty.pts, empty.counts, empty.idx, opt, &mc, &err) && !err.empty(), "mesh without points is an error");
+  err.clear();
+
   // dumbbell: two cubes joined by a thin bar
   Soup db;
   db.Box(0, 0, 0, 1, 1, 1);

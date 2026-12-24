@@ -331,7 +331,26 @@ void TestCChangeRecords() {
 
 }  // namespace
 
+// --subd-direct: a point edit on a subd mesh rebuilds the slot (patches and
+// raster grid), and promotes the other slots' in-place writes with it.
+void TestSubdVertexEditReplaces() {
+  lusdview::DrawScene current;
+  current.meshes.push_back(MakeMesh("/A", 0.0f));
+  current.meshes.push_back(MakeMesh("/B", 2.0f));
+  current.meshes[0].subd.patches.resize(1);
+  current.meshes[0].subd.bezier.assign(48, 0.0f);
+  lusdview::DrawScene next = current;
+  next.meshes[0].vertices[0].px = 0.25f;
+  next.meshes[1].vertices[0].px = 2.25f;
+
+  const auto plan = Plan(current, &next, TransformChange(7), 7, 2);
+  CHECK(plan.compatible);
+  CHECK(plan.vertexUpdates.empty());
+  CHECK((plan.replacementUpdates == std::vector<size_t>{0, 1}));
+}
+
 int main() {
+  TestSubdVertexEditReplaces();
   TestCChangeRecords();
   TestTargetsOnlyChangedSlots();
   TestRejectsStaleOrStructuralChanges();

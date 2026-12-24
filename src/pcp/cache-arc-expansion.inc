@@ -44,6 +44,11 @@
     std::string set_name;
     std::string layer_id;
     ArcChain chain;
+    // For a set nested in an option of `spec`: the set, its nesting depth and
+    // the enclosing selections. Null for the prim's own sets.
+    const PrimVariantSetData *nested = nullptr;
+    int vdepth = 0;
+    std::string selection;
   };
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
@@ -91,6 +96,55 @@
   // Reusing the composed target instead picks up the authoritative selection.
   bool AncestorAuthorsVariantSet(uint32_t stack,
                                  const std::string &path) const;
+
+  // The layer offset authored on `arc`; an invalid one is reported and
+  // replaced by the identity.
+  LayerOffset ParseArcOffset(const CompositionArc &arc,
+                             const std::string &arc_site, std::string *err);
+
+  // The offset from `src`'s layer stack to stage time at the composed prim
+  // `composed_path`, whose site in that stack is `site`. It differs from
+  // src.offset() when `src` was itself copied through an internal arc.
+  LayerOffset StackOffsetAt(const Src &src, const std::string &site,
+                            const std::string &composed_path,
+                            std::string *warn, std::string *err);
+
+  static std::shared_ptr<const Value> OverlayExpressionVariables(
+      const std::shared_ptr<const Value> &weaker,
+      const std::shared_ptr<const Value> &stronger);
+
+  // May `sels` choose other variants than the ones `target` (cached sources of
+  // a prim) was expanded with? True when that is not known.
+  bool SelectionsChangeTarget(
+      const std::vector<Src> &target,
+      const std::map<std::string, std::string> &sels) const;
+
+  // SourcesForPath, including the sources DropInertSources removed from the
+  // cached list. Use it to derive children the stage walk does not visit.
+  std::vector<Src> WholeSourcesForPath(const Path &path, std::string *warn,
+                                       std::string *err);
+
+  // Expand the composed prim `target_path` again with `sels` stronger than its
+  // own selections, on behalf of an internal arc at `destination`. The result
+  // is in the same form as SourcesForPath(target_path) and is not cached.
+  // Returns false when that expansion is already running (an arc cycle).
+  bool ExpandTargetWithSelections(
+      const std::string &target_path, const std::string &destination,
+      const std::map<std::string, std::string> &sels, std::vector<Src> *out,
+      std::string *warn, std::string *err);
+  std::set<std::string> reselect_in_progress_;
+  // {target, destination} while a target is expanded for another prim: its
+  // payloads follow the load rules of the destination.
+  std::pair<std::string, std::string> payload_rule_alias_;
+
+  // Is a payload of the composed prim `path` known to be left unloaded? Unlike
+  // deferred_payload_prims this includes what other warm Impls found.
+  bool IsPayloadDeferred(const std::string &path) const {
+    return deferred_payload_prims.count(path) != 0 ||
+           warm_deferred_payloads_.count(path) != 0 ||
+           (deferred_payload_seed_ && deferred_payload_seed_->count(path) != 0);
+  }
+  const std::set<std::string> *deferred_payload_seed_ = nullptr;
 
   void ProcessArc(const Src &src, const CompositionArc &arc_in, ArcType kind,
                   const ExpansionFrame *frame, std::vector<Src> *out,
@@ -227,9 +281,10 @@
   void ProcessArcTargetsStep(const std::shared_ptr<ArcCall> &a);
   void ProcessClassSupplementStep(const std::shared_ptr<ArcCall> &a);
 
-  std::vector<Src> ExpandList(const std::vector<Src> &base,
-                              const std::string &root_prim_path,
-                              std::string *warn, std::string *err);
+  std::vector<Src> ExpandList(
+      const std::vector<Src> &base, const std::string &root_prim_path,
+      std::string *warn, std::string *err,
+      const std::map<std::string, std::string> *stronger_selections = nullptr);
 
   // --- relocates ------------------------------------------------------------
 
@@ -434,6 +489,10 @@
   // child's own arcs. Cached per (stack, path).
   const std::vector<Src> &SourcesForSite(uint32_t stack, const Path &path,
                                          std::string *warn, std::string *err);
+
+  // The unexpanded sources a root-level prim of `stack` starts from.
+  std::vector<Src> RootPrimBaseSources(uint32_t stack, const Path &path,
+                                       std::string *warn, std::string *err);
 
   // --- value resolution ---------------------------------------------------
 

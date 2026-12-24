@@ -117,6 +117,11 @@ int main() {
     Check(r.score >= 99 && r.bodies == 2 && r.joints == 1 && r.colliders == 2 && r.articulations == 1, "clean robot counts",
           std::to_string(r.score) + all);
   }
+  {  // a negative face count must not run away
+    SimReadyReport r;
+    Rules(Stage(kGoodHeader, Replace(Robot(kGoodBase + BoxMesh("neg", 0.1), kGoodJoint), "[4, 4", "[-3, 4, 4")), &r);
+    Check(r.bodies == 2, "negative face count", std::to_string(r.bodies));
+  }
   const std::string good = kGoodHeader;
   Expect("no upAxis", Stage("    metersPerUnit = 1\n", Robot(kGoodBase, kGoodJoint)), "simready.stage.upAxis");
   Expect("no metersPerUnit", Stage("    upAxis = \"Z\"\n", Robot(kGoodBase, kGoodJoint)), "simready.stage.metersPerUnit");

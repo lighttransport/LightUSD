@@ -84,4 +84,4 @@ tinyobjloader formal/Skel, skel-obj.md). The loader hunk (file-scope `skel_*`
 lines kept verbatim in tobj_attrib.skel_lines/num_skel_lines) is applied from
 that commit onto this patched copy. The OBJ importer checks them against the
 `vw` joint ids and authors SkelRoot/Skeleton/SkelAnimation (sidecars: .fbx via
-ufbx, USD by reference); covered by tests/obj-skel (ctest label `skel`).
+usdFBX, USD by reference); covered by tests/obj-skel (ctest label `skel`).

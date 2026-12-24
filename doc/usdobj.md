@@ -99,7 +99,7 @@ for an OBJ mesh used in a robot asset comes from the URDF/MJCF description.
 ## Subdivision tags (`t` lines)
 
 The OpenSubdiv `t` tags of tinyobjloader's
-[subd-obj.md](https://github.com/tinyobjloader/tinyobjloader/blob/release/subd-obj.md)
+[subd-obj.md](https://github.com/tinyobjloader/tinyobjloader/blob/release/doc/subd-obj.md)
 are checked by the vendored `tobj_subd` (the C reference of that spec's Lean
 model) against each shape's faces as written. A shape with accepted tags is
 imported with compact topology (one point per source position), so tag vertex
@@ -218,7 +218,7 @@ MTL bump/displacement/sheen/anisotropy data as non-executable layer metadata.
 
 `.mtl` files may carry a MaterialX node graph in `mtlx_*` lines
 (tinyobjloader's
-[mtlx-mtl.md](https://github.com/tinyobjloader/tinyobjloader/blob/release/mtlx-mtl.md)),
+[mtlx-mtl.md](https://github.com/tinyobjloader/tinyobjloader/blob/release/doc/mtlx-mtl.md)),
 checked by the vendored `tobj_mtlx`. Such a material gets, besides its
 PreviewSurface, a MaterialX network: `<Material>/MtlxSurface`
 (`ND_<category>_surfaceshader`) fed by `<Material>/NodeGraphs`, with one Shader
@@ -305,7 +305,7 @@ during OBJ parsing because the skeleton is supplied separately.
 ### Skeletons: `skel_*` lines
 
 tinyobjloader's
-[skel-obj.md](https://github.com/tinyobjloader/tinyobjloader/blob/release/skel-obj.md)
+[skel-obj.md](https://github.com/tinyobjloader/tinyobjloader/blob/release/doc/skel-obj.md)
 gives the `vw` joint ids a skeleton:
 
 ```obj
@@ -325,7 +325,7 @@ vendored `tobj_skel`. When they are accepted, the import authors:
   `skel_rest`, the sidecar's, or the bind pose relative to the parent.
 - `skel:skeleton` and normalized weights on every mesh with `vw` weights.
 - An animation:
-  - from an `.fbx` sidecar (through ufbx, see [usdfbx.md](usdfbx.md)): a
+  - from an `.fbx` sidecar (through usdFBX, see [usdfbx.md](usdfbx.md)): a
     `/World/Skel/Anim` SkelAnimation sampled per frame;
   - from a USD sidecar: `/World/Skel/Anim` *references* the sidecar's
     SkelAnimation (the named prim or the first one), and the sidecar's time
@@ -340,8 +340,9 @@ unusable sidecar drops the skeleton with a warning (`obj.skel_invalid`, or the
 reason), and the weights are imported as without skeleton lines.
 
 Tests in `tests/obj-skel` (ctest label `skel`) compare LightUSD's skinning with:
-- ufbx's (`tool-obj-skin-ufbx`, `tool-obj-skin-usd-sidecar`,
-  `tool-obj-skin-inline-rest`);
+- reference points recorded from ufbx's deformation of the FBX rig
+  (`tool-obj-skin-fbx-ref`, `tool-obj-skin-usd-sidecar`), and the rest pose
+  (`tool-obj-skin-inline-rest`);
 - OpenUSD's UsdSkel (`tool-skel-skin-pxr`, with `OPENUSD_ROOT`);
 - a lusdrender smoke test (`tool-lusdrender-obj-skel`).
 

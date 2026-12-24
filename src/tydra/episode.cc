@@ -10,6 +10,7 @@
 
 #include "stage/stage.hh"
 #include "tydra/stage-physics-util.hh"
+#include "writer/dtoa.hh"
 
 namespace lightusd {
 namespace tydra {
@@ -46,6 +47,12 @@ std::string F(double v) {
   char b[40];
   std::snprintf(b, sizeof b, "%.9g", v);
   return b;
+}
+
+// Nine digits, or all of them where nine would move the sample.
+std::string TimeCode(double v) {
+  const std::string s = F(v);
+  return std::fabs(std::strtod(s.c_str(), nullptr) - v) < 1e-6 ? s : lightusd::dtos(v);
 }
 
 }  // namespace
@@ -106,6 +113,11 @@ bool BuildEpisodeLayer(const Stage& stage, const std::string& csv, const Episode
       ch.axis = axis_of[ch.path];
       ch.degrees = ch.axis == "angular" && !opt.angles_in_degrees;
     }
+    for (const Channel& other : chans)
+      if (other.kind == ch.kind && other.comp == ch.comp && other.path == ch.path) {
+        *err = "column \"" + header[c] + "\" repeats column \"" + header[other.column] + "\"";
+        return false;
+      }
     chans.push_back(ch);
   }
 
@@ -204,8 +216,8 @@ bool BuildEpisodeLayer(const Stage& stage, const std::string& csv, const Episode
   }
 
   const double start = times.front() * opt.fps, end = times.back() * opt.fps;
-  std::string text = "#usda 1.0\n(\n    doc = \"Episode playback (usd-episode)\"\n    timeCodesPerSecond = " + F(opt.fps) + "\n    startTimeCode = " + F(start) +
-                     "\n    endTimeCode = " + F(end) + "\n)\n";
+  std::string text = "#usda 1.0\n(\n    doc = \"Episode playback (usd-episode)\"\n    timeCodesPerSecond = " + F(opt.fps) + "\n    startTimeCode = " + TimeCode(start) +
+                     "\n    endTimeCode = " + TimeCode(end) + "\n)\n";
   std::function<void(const Node&, const std::string&, int)> emit = [&](const Node& node, const std::string& name, int depth) {
     const std::string pad(static_cast<size_t>(depth) * 4, ' ');
     text += pad + "over \"" + name + "\"";
@@ -218,7 +230,7 @@ bool BuildEpisodeLayer(const Stage& stage, const std::string& csv, const Episode
     for (const auto& kv : node.series) {
       text += pad + "    " + kv.second.type + " " + kv.first + ".timeSamples = {\n";
       for (size_t i = 0; i < times.size(); ++i)
-        text += pad + "        " + F(times[i] * opt.fps) + ": " + kv.second.values[i] + (i + 1 < times.size() ? ",\n" : ",\n");
+        text += pad + "        " + TimeCode(times[i] * opt.fps) + ": " + kv.second.values[i] + (i + 1 < times.size() ? ",\n" : ",\n");
       text += pad + "    }\n";
     }
     if (node.pose) {

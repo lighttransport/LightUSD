@@ -573,16 +573,24 @@ bool RenderSceneConverter::Impl::ConvertGeomPrimitive(const UsdPrim& prim,
                                            points, face_counts, face_indices,
                                            normals, uvs, cap_axial_segments);
   } else if (type == "Plane") {
-    ::lightusd::tydra::GeneratePlaneMesh(
-        ReadDoubleProperty(prim, "width", 2.0, config_.time_code),
-        ReadDoubleProperty(prim, "length", 2.0, config_.time_code), 1, 1, points, face_counts,
-        face_indices, normals, uvs);
     std::string axis = "Z";
     GetPropToken(prim, "axis", &axis);
-    if (axis == "Z") {
-      // UsdGeomPlane's canonical quad starts at (+width,+length); the
-      // generator's face starts at (-width,+length). Remap authored tuples
-      // rather than indexing them with the generator's private vertex order.
+    double width = ReadDoubleProperty(prim, "width", 2.0, config_.time_code);
+    double length = ReadDoubleProperty(prim, "length", 2.0, config_.time_code);
+    // UsdGeomPlane: with axis X the width runs along Z and the length along Y.
+    // ApplyAxis turns the generator's width direction into Y there.
+    if (axis == "X") std::swap(width, length);
+    ::lightusd::tydra::GeneratePlaneMesh(width, length, 1, 1, points,
+                                         face_counts, face_indices, normals,
+                                         uvs);
+    {
+      // UsdGeomPlane's canonical quad does not start at the generator's first
+      // corner. Remap authored tuples rather than indexing them with the
+      // generator's private vertex order. Canonical corners (OpenUSD
+      // UsdImagingGeneratePlaneMeshPoints), W/L = half width/length:
+      //   Z: (+W,+L,0) (-W,+L,0) (-W,-L,0) (+W,-L,0)
+      //   Y: (-W,0,+L) (+W,0,+L) (+W,0,-L) (-W,0,-L)
+      //   X: (0,+L,+W) (0,-L,+W) (0,-L,-W) (0,+L,-W)
       ::lightusd::EvalOptions evaluation;
       evaluation.time = std::isnan(config_.time_code)
           ? ::lightusd::TimeQuery::Default()
@@ -591,9 +599,12 @@ bool RenderSceneConverter::Impl::ConvertGeomPrimitive(const UsdPrim& prim,
       MeshFloatAttribute authored;
       if (ReadMeshFloatAttribute(prim, "primvars:st", evaluation, 2, 4, 4,
                                  &authored)) {
-        const size_t canonical[4] = {1, 2, 3, 0};
+        static const size_t kCanonicalZ[4] = {1, 2, 3, 0};
+        static const size_t kCanonicalXY[4] = {3, 0, 1, 2};
+        const size_t* canonical = axis == "Z" ? kCanonicalZ : kCanonicalXY;
         std::vector<value::float2> remapped;
-        for (size_t i : canonical) {
+        for (size_t corner = 0; corner < 4; ++corner) {
+          const size_t i = canonical[corner];
           size_t tuple = 0;
           if (!authored.TupleIndex(i, i, 0, &tuple)) break;
           remapped.push_back({authored.values[tuple * 2],

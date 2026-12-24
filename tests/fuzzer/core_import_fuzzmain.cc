@@ -37,8 +37,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                       "fuzz.dae", reader, &obj, &err);
     return 0;
   }
-  static const uint32_t kFormats[3] = {LIGHTUSD_IMPORT_OBJ, LIGHTUSD_IMPORT_URDF,
-                                       LIGHTUSD_IMPORT_MJCF};
+  static const uint32_t kFormats[4] = {LIGHTUSD_IMPORT_OBJ, LIGHTUSD_IMPORT_URDF,
+                                       LIGHTUSD_IMPORT_MJCF, LIGHTUSD_IMPORT_GLTF};
   lightusd_import_options options;
   lightusd_import_options_init(&options);
   options.format = kFormats[selector & 3];

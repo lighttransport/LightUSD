@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <atomic>
 #include <thread>
+#include <cstdlib>
+#include <mutex>
 #include <memory>
 
 #include "mesh_build.hh"
@@ -48,8 +50,6 @@ namespace tydra = lightusd::tydra;
 using lvmath::value::matrix4d;
 
 namespace {
-
-constexpr int kInfluenceTexWidth = 1024;
 
 
 
@@ -869,6 +869,8 @@ void FinalizeDrawTextures(const TextureRuntimeOptions& opt, DrawScene* out) {
   if (!out) return;
   ClassifyTextureUsage(out);
   if (!opt.generateMips || !TexToolsAvailable()) return;
+  // The GPU compressors share one device context: one call at a time.
+  std::mutex gpuMutex;
   // Build the content-aware chain for one RGBA8 base image + its compressed
   // per-level payloads (same block format as the base level).
   auto buildOne = [&](const light3d::Image& base, const TexUsage& usage,
@@ -887,6 +889,7 @@ void FinalizeDrawTextures(const TextureRuntimeOptions& opt, DrawScene* out) {
 #if defined(LUSDVIEW_TEXTURE_GPU)
         bool gpuOK = false;
         if (opt.gpuBackend != TextureGpuBackend::Off) {
+          std::lock_guard<std::mutex> lock(gpuMutex);
           gpuOK = GpuCompressImage(opt, mip, srgb, usage.normalMap, &c) &&
                   c.format == compressed->format;
         }
@@ -947,8 +950,11 @@ void FinalizeDrawTextures(const TextureRuntimeOptions& opt, DrawScene* out) {
       std::memcpy(next.data(), dst.data.data(), dst.data.size());
 #if defined(LUSDVIEW_TEXTURE_GPU)
       DrawCompressedImageCPU level;
-      if (!GpuCompressHDRData(opt, next.data(), next.size(), nextWidth,
-                              nextHeight, &level) ||
+      std::unique_lock<std::mutex> gpuLock(gpuMutex);
+      const bool hdrOK = GpuCompressHDRData(opt, next.data(), next.size(), nextWidth,
+                                            nextHeight, &level);
+      gpuLock.unlock();
+      if (!hdrOK ||
           level.format != DrawCompressedFormat::BC6H) {
         tex.compressed.mips.clear();
         return false;
@@ -968,13 +974,15 @@ void FinalizeDrawTextures(const TextureRuntimeOptions& opt, DrawScene* out) {
     }
     return true;
   };
-  for (DrawTextureCPU& tex : out->textures) {
-    if (tex.isPtex || tex.deferredDecode) continue;
+  // One texture's chain (and its UDIM tiles'); a failure message, if any,
+  // goes to `skipped` (appended to out->skipped in texture order).
+  auto buildTexture = [&](DrawTextureCPU& tex, std::vector<std::string>* skipped) {
+    if (tex.isPtex || tex.deferredDecode) return;
     // Kept-compressed KTX2 passthrough: the compressed payload is final and
     // `image` is empty, so there is nothing to build a mip chain from (the KTX2
     // level 0 is uploaded directly; multi-level KTX2 mips are a follow-up).
-    if (tex.compressedFinal) continue;
-    if (buildHdrOne(tex)) continue;
+    if (tex.compressedFinal) return;
+    if (buildHdrOne(tex)) return;
     TexUsage usage;
     usage.srgb = tex.srgb;
     usage.normalMap = tex.isNormalMap;
@@ -999,17 +1007,44 @@ void FinalizeDrawTextures(const TextureRuntimeOptions& opt, DrawScene* out) {
           tile.mipImages.clear();
           tile.compressed.mips.clear();
         }
-        out->skipped.push_back("UDIM mip build failed: " +
-                               tex.assetIdentifier);
+        skipped->push_back("UDIM mip build failed: " + tex.assetIdentifier);
       }
     }
     if (!buildOne(tex.image, usage, tex.srgb, &tex.mipImages, &tex.compressed,
                   tex.requestedCompressed)) {
-      out->skipped.push_back("texture mip build failed: " +
-                             tex.assetIdentifier);
-      continue;
+      skipped->push_back("texture mip build failed: " + tex.assetIdentifier);
     }
+  };
+  // Textures are independent: one per worker, each worker's textools calls
+  // single-threaded (a single 4K chain kept ~1.3 of 32 cores busy).
+  // LUSDVIEW_TEXTURE_THREADS caps the workers (default: cores, at most 16;
+  // each holds one chain's float working set, ~0.3 GB for a 4K map).
+  const size_t count = out->textures.size();
+  std::vector<std::vector<std::string>> skipped(count);
+  size_t workers = std::min<size_t>(16, std::max(1u, std::thread::hardware_concurrency()));
+  if (const char* e = std::getenv("LUSDVIEW_TEXTURE_THREADS")) {
+    const long n = std::strtol(e, nullptr, 10);
+    if (n > 0) workers = static_cast<size_t>(n);
   }
+  workers = std::min(workers, count);
+  if (workers <= 1) {
+    for (size_t i = 0; i < count; ++i) buildTexture(out->textures[i], &skipped[i]);
+  } else {
+    std::atomic<size_t> next{0};
+    std::vector<std::thread> pool;
+    pool.reserve(workers);
+    for (size_t w = 0; w < workers; ++w) {
+      pool.emplace_back([&] {
+        TexToolsSetThreadBudget(1);
+        for (size_t i; (i = next.fetch_add(1)) < count;)
+          buildTexture(out->textures[i], &skipped[i]);
+        TexToolsSetThreadBudget(0);
+      });
+    }
+    for (std::thread& t : pool) t.join();
+  }
+  for (std::vector<std::string>& msgs : skipped)
+    for (std::string& m : msgs) out->skipped.push_back(std::move(m));
 }
 
 #if defined(LUSDVIEW_WITH_TEXTOOLS)

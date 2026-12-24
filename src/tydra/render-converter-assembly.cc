@@ -3,6 +3,7 @@
 #include "render-converter-assembly.hh"
 #include <limits>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 namespace lightusd { namespace tydra {
 void AssignNodeDataId(RenderScene* scene,
@@ -24,7 +25,9 @@ std::string LeafNameFromJointPath(const std::string& path) {
   return path.substr(pos + 1);
 }
 
-bool JointTokenMatches(const SkeletonJoint& joint, const std::string& token) {
+// `Joint` is SkeletonJoint or SkinBindingResolver's name-only copy.
+template <typename Joint>
+bool JointTokenMatches(const Joint& joint, const std::string& token) {
   if (token.empty()) return false;
   if (joint.path == token || joint.name == token) return true;
   if (LeafNameFromJointPath(joint.path) == token) return true;
@@ -69,31 +72,59 @@ int32_t FindJointIndex(const Skeleton& skeleton,
 }
 }  // namespace
 
+void InheritSkeletonAnimationSource(const Stage& stage, const UsdPrim& prim,
+                                    Skeleton* skeleton) {
+  if (!skeleton || !skeleton->animation_source_path.empty()) return;
+  for (UsdPrim anc = GetParent(stage, prim); anc.IsValid();
+       anc = GetParent(stage, anc)) {
+    const std::vector<::lightusd::Path>* sources =
+        anc.GetRelationship("skel:animationSource");
+    if (sources && !sources->empty()) {
+      skeleton->animation_source_path = sources->front().str();
+      return;
+    }
+    if (::lightusd::tydra::IsSkelRoot(anc)) return;
+  }
+}
+
 void ResolveSkeletalAnimationTargets(RenderScene* scene) {
   if (!scene) return;
   std::vector<JointIndexLookup> joint_lookups;
   joint_lookups.reserve(scene->skeletons.size());
-  for (const Skeleton& skeleton : scene->skeletons) {
+  std::unordered_map<std::string, std::vector<int32_t>> skeletons_by_source;
+  for (size_t si = 0; si < scene->skeletons.size(); ++si) {
+    const Skeleton& skeleton = scene->skeletons[si];
     joint_lookups.push_back(BuildJointIndexLookup(skeleton));
+    if (!skeleton.animation_source_path.empty()) {
+      skeletons_by_source[skeleton.animation_source_path].push_back(
+          static_cast<int32_t>(si));
+    }
   }
   for (size_t ai = 0; ai < scene->animations.size(); ++ai) {
     AnimationClip& clip = scene->animations[ai];
+    const int32_t animation_id = static_cast<int32_t>(ai);
+    const auto bound = skeletons_by_source.find(clip.prim_path);
     for (AnimationChannel& channel : clip.channels) {
       if (!channel.is_skeletal) continue;
 
       int32_t skeleton_id = -1;
-      for (size_t si = 0; si < scene->skeletons.size(); ++si) {
-        const Skeleton& skel = scene->skeletons[si];
-        if (!skel.animation_source_path.empty() &&
-            skel.animation_source_path == clip.prim_path) {
-          skeleton_id = static_cast<int32_t>(si);
-          break;
+      if (bound != skeletons_by_source.end()) {
+        // Several skeletons may share one animation source. The channel
+        // records the first; every one of them gets the clip.
+        skeleton_id = bound->second.front();
+        for (int32_t si : bound->second) {
+          scene->skeletons[static_cast<size_t>(si)].animation_id = animation_id;
         }
-      }
-      if (skeleton_id < 0 && !channel.joint_order.empty()) {
+      } else if (!channel.joint_order.empty()) {
+        // No skeleton names this clip. Guess by joint names, but only for a
+        // skeleton that names no source itself and has no clip yet.
         size_t best_matches = 0;
         for (size_t si = 0; si < scene->skeletons.size(); ++si) {
           const Skeleton& skel = scene->skeletons[si];
+          if (!skel.animation_source_path.empty() ||
+              (skel.animation_id >= 0 && skel.animation_id != animation_id)) {
+            continue;
+          }
           size_t matches = 0;
           for (const std::string& token : channel.joint_order) {
             if (FindJointIndex(skel, joint_lookups[si], token) >= 0) ++matches;
@@ -103,14 +134,15 @@ void ResolveSkeletalAnimationTargets(RenderScene* scene) {
             skeleton_id = static_cast<int32_t>(si);
           }
         }
+        if (skeleton_id >= 0) {
+          scene->skeletons[static_cast<size_t>(skeleton_id)].animation_id =
+              animation_id;
+        }
       }
 
       channel.target_skeleton = skeleton_id;
       channel.joint_remap.clear();
-      if (skeleton_id < 0 ||
-          static_cast<size_t>(skeleton_id) >= scene->skeletons.size()) {
-        continue;
-      }
+      if (skeleton_id < 0) continue;
       const Skeleton& skel = scene->skeletons[static_cast<size_t>(skeleton_id)];
       const JointIndexLookup& lookup =
           joint_lookups[static_cast<size_t>(skeleton_id)];
@@ -119,8 +151,81 @@ void ResolveSkeletalAnimationTargets(RenderScene* scene) {
       for (const std::string& token : channel.joint_order) {
         channel.joint_remap.push_back(FindJointIndex(skel, lookup, token));
       }
-      scene->skeletons[static_cast<size_t>(skeleton_id)].animation_id =
-          static_cast<int32_t>(ai);
+    }
+  }
+}
+
+SkinBindingResolver::SkinBindingResolver(
+    const std::vector<Skeleton>& skeletons) {
+  skeletons_.resize(skeletons.size());
+  skeleton_by_path_.reserve(skeletons.size());
+  for (size_t si = 0; si < skeletons.size(); ++si) {
+    const Skeleton& skeleton = skeletons[si];
+    Entry& entry = skeletons_[si];
+    entry.prim_path = skeleton.prim_path;
+    skeleton_by_path_[skeleton.prim_path] = static_cast<int32_t>(si);
+    entry.joints.reserve(skeleton.joints.size());
+    entry.joint_by_path.reserve(skeleton.joints.size());
+    for (size_t ji = 0; ji < skeleton.joints.size(); ++ji) {
+      const SkeletonJoint& joint = skeleton.joints[ji];
+      entry.joints.push_back({joint.path, joint.name});
+      const std::string& key = joint.path.empty() ? joint.name : joint.path;
+      if (!key.empty()) {
+        entry.joint_by_path.emplace(key, static_cast<int32_t>(ji));
+      }
+    }
+  }
+}
+
+void SkinBindingResolver::Resolve(
+    RenderMesh* mesh, const std::function<void(std::string)>& warn) const {
+  if (!mesh || !mesh->skin || mesh->skin->skeleton_path.empty()) return;
+  RenderMesh::SkinBinding& skin = *mesh->skin;
+  const auto bound = skeleton_by_path_.find(skin.skeleton_path);
+  if (bound != skeleton_by_path_.end()) skin.skeleton_id = bound->second;
+  if (skin.mesh_joint_order.empty() || skin.skeleton_id < 0 ||
+      static_cast<size_t>(skin.skeleton_id) >= skeletons_.size()) {
+    return;
+  }
+
+  // Mesh-local `skel:joints`: jointIndices index into the mesh's own
+  // (subset/permuted) joint list — remap them onto the skeleton's joint
+  // order. Unmatched tokens zero the influence weight rather than
+  // silently deforming by joint 0.
+  const Entry& skeleton = skeletons_[static_cast<size_t>(skin.skeleton_id)];
+  std::vector<int32_t> remap(skin.mesh_joint_order.size(), -1);
+  bool identity = true;
+  for (size_t k = 0; k < skin.mesh_joint_order.size(); ++k) {
+    const std::string& token = skin.mesh_joint_order[k];
+    const auto it = skeleton.joint_by_path.find(token);
+    if (it != skeleton.joint_by_path.end()) {
+      remap[k] = it->second;
+    } else {
+      for (size_t ji = 0; ji < skeleton.joints.size(); ++ji) {
+        if (JointTokenMatches(skeleton.joints[ji], token)) {
+          remap[k] = static_cast<int32_t>(ji);
+          break;
+        }
+      }
+    }
+    if (remap[k] != static_cast<int32_t>(k)) identity = false;
+    if (remap[k] < 0 && warn) {
+      warn("Mesh " + mesh->prim_path + " skel:joints token '" + token +
+           "' not found in skeleton " + skeleton.prim_path);
+    }
+  }
+  if (identity) return;
+  const size_t n = skin.joint_indices.size();
+  for (size_t k = 0; k < n; ++k) {
+    const uint16_t local = skin.joint_indices[k];
+    const int32_t target = local < remap.size() ? remap[local] : -1;
+    if (target >= 0 && target <= 65535) {
+      skin.joint_indices.mutable_at(k) = static_cast<uint16_t>(target);
+    } else {
+      skin.joint_indices.mutable_at(k) = 0;
+      if (k < skin.joint_weights.size()) {
+        skin.joint_weights.mutable_at(k) = 0.0f;
+      }
     }
   }
 }
@@ -140,54 +245,142 @@ Matrix4 MulMatrix4(const Matrix4& a, const Matrix4& b) {
   return r;
 }
 
-void CollectMeshIdsUnderNode(const RenderScene& scene,
-                             int32_t node_id,
-                             const Matrix4& parent_relative,
-                             std::vector<int32_t>* out_ids,
-                             std::vector<Matrix4>* out_transforms) {
-  if (!out_ids || !out_transforms || node_id < 0 ||
-      static_cast<size_t>(node_id) >= scene.nodes.size()) {
+// A PointInstancer being expanded and the scope it was found in (-1 = none).
+struct InstancerScope {
+  const RenderPointInstancer* instancer;
+  int32_t parent;
+};
+
+// A subtree to collect: a prototype root placed by one instance.
+struct PendingPrototype {
+  int32_t node_id;
+  Matrix4 parent;
+  int32_t scope;
+};
+
+// Queues the visible instances of the PointInstancer at `node`, found while
+// collecting `scope`.
+void QueueNestedInstances(const RenderScene& scene, const SceneNode& node,
+                          const Matrix4& relative, int32_t scope,
+                          std::vector<InstancerScope>* scopes,
+                          std::vector<PendingPrototype>* pending,
+                          NestedInstanceLimit* limit) {
+  if (node.data_id < 0 ||
+      static_cast<size_t>(node.data_id) >= scene.point_instancers.size()) {
+    return;  // failed to convert; reported there
+  }
+  const RenderPointInstancer& inner =
+      scene.point_instancers[static_cast<size_t>(node.data_id)];
+  if (!inner.valid || inner.instance_count() == 0) return;
+  bool cyclic = false;
+  for (int32_t s = scope; s >= 0; s = (*scopes)[static_cast<size_t>(s)].parent) {
+    cyclic = cyclic || (*scopes)[static_cast<size_t>(s)].instancer == &inner;
+  }
+  const size_t count = inner.proto_indices.size();
+  if (cyclic || count == 0 || inner.transforms.size() < count) {
+    limit->unsupported = true;
     return;
   }
+  if (count > limit->remaining) {
+    limit->exceeded = true;
+    return;
+  }
+  // Charged per instance, visible or not, so a scan that emits nothing is
+  // bounded as well.
+  limit->remaining -= count;
 
+  std::vector<int32_t> roots;
+  roots.reserve(inner.prototype_paths.size());
+  for (const std::string& path : inner.prototype_paths) {
+    const auto it = scene.node_by_path.find(path);
+    roots.push_back(it == scene.node_by_path.end() ? -1 : it->second);
+  }
+  scopes->push_back(InstancerScope{&inner, scope});
+  const int32_t inner_scope = static_cast<int32_t>(scopes->size() - 1);
+  // Reversed: `pending` is a stack and instance order is observable.
+  for (size_t i = count; i-- > 0;) {
+    if (i < inner.instance_visible.size() && !inner.instance_visible[i]) {
+      continue;
+    }
+    const int32_t proto = inner.proto_indices[i];
+    if (proto < 0 || static_cast<size_t>(proto) >= roots.size()) continue;
+    pending->push_back(
+        PendingPrototype{roots[static_cast<size_t>(proto)],
+                         MulMatrix4(inner.transforms[i], relative),
+                         inner_scope});
+  }
+}
+
+// `scopes` starts with the instancer that owns the prototype.
+void CollectMeshIdsUnderNode(const RenderScene& scene,
+                             int32_t node_id,
+                             const RenderPointInstancer* owner,
+                             NestedInstanceLimit* limit,
+                             std::vector<int32_t>* out_ids,
+                             std::vector<Matrix4>* out_transforms) {
   // Iterative pre-order traversal. A malformed/cyclic node graph must not
   // recurse forever or exhaust the native stack; the visited set also makes a
-  // shared subtree contribute each mesh only once.
+  // shared subtree contribute each mesh only once per placed prototype.
   struct PendingNode {
     int32_t node_id;
     Matrix4 parent;
   };
+  std::vector<InstancerScope> scopes{InstancerScope{owner, -1}};
+  std::vector<PendingPrototype> pending{
+      PendingPrototype{node_id, Matrix4::Identity(), 0}};
   std::vector<PendingNode> stack;
-  std::unordered_set<int32_t> visited;
-  stack.push_back(PendingNode{node_id, parent_relative});
 
-  while (!stack.empty()) {
-    const PendingNode pending = stack.back();
-    stack.pop_back();
-    if (pending.node_id < 0 ||
-        static_cast<size_t>(pending.node_id) >= scene.nodes.size()) {
-      continue;
-    }
-    if (!visited.insert(pending.node_id).second) continue;
+  while (!pending.empty()) {
+    const PendingPrototype prototype = pending.back();
+    pending.pop_back();
+    stack.push_back(PendingNode{prototype.node_id, prototype.parent});
+    std::unordered_set<int32_t> visited;
+    while (!stack.empty()) {
+      const PendingNode current = stack.back();
+      stack.pop_back();
+      // The queue charged one unit per nested instance, which covers its root.
+      // Charge the rest of the subtree too: it is walked once per instance.
+      if (prototype.scope > 0 && !visited.empty()) {
+        if (limit->remaining == 0) {
+          limit->exceeded = true;
+          return;
+        }
+        --limit->remaining;
+      }
+      if (current.node_id < 0 ||
+          static_cast<size_t>(current.node_id) >= scene.nodes.size()) {
+        continue;
+      }
+      if (!visited.insert(current.node_id).second) continue;
+      const SceneNode& node =
+          scene.nodes[static_cast<size_t>(current.node_id)];
+      const Matrix4 relative = MulMatrix4(node.local_transform, current.parent);
+      if (node.type == NodeType::PointInstancer) {
+        // Only its instances draw; the prims below it are prototypes.
+        QueueNestedInstances(scene, node, relative, prototype.scope, &scopes,
+                             &pending, limit);
+        continue;
+      }
+      if (node.type == NodeType::Mesh && node.data_id >= 0) {
+        out_ids->push_back(node.data_id);
+        out_transforms->push_back(relative);
+      }
 
-    const SceneNode& node = scene.nodes[static_cast<size_t>(pending.node_id)];
-    const Matrix4 relative = MulMatrix4(node.local_transform, pending.parent);
-    if (node.type == NodeType::Mesh && node.data_id >= 0) {
-      out_ids->push_back(node.data_id);
-      out_transforms->push_back(relative);
-    }
-
-    // Push in reverse so the pop order matches the recursive ascending-child
-    // order (prototype mesh/draw order is observable).
-    for (auto it = node.children.rbegin(); it != node.children.rend(); ++it) {
-      stack.push_back(PendingNode{*it, relative});
+      // Push in reverse so the pop order matches the recursive ascending-child
+      // order (prototype mesh/draw order is observable).
+      for (auto it = node.children.rbegin(); it != node.children.rend(); ++it) {
+        stack.push_back(PendingNode{*it, relative});
+      }
     }
   }
 }
 
 void ResolvePointInstancerPrototypeBindingsImpl(RenderScene* scene,
-                                                RenderPointInstancer* instancer) {
+                                                RenderPointInstancer* instancer,
+                                                NestedInstanceLimit* limit) {
   if (!scene || !instancer) return;
+  NestedInstanceLimit default_limit;
+  if (!limit) limit = &default_limit;
 
   instancer->prototype_node_ids.clear();
   instancer->prototype_mesh_offsets.clear();
@@ -204,7 +397,7 @@ void ResolvePointInstancerPrototypeBindingsImpl(RenderScene* scene,
       node_id = node_it->second;
     }
     instancer->prototype_node_ids.push_back(node_id);
-    CollectMeshIdsUnderNode(*scene, node_id, Matrix4::Identity(),
+    CollectMeshIdsUnderNode(*scene, node_id, instancer, limit,
                             &instancer->prototype_mesh_ids,
                             &instancer->prototype_mesh_transforms);
     instancer->prototype_mesh_offsets.push_back(
@@ -212,19 +405,19 @@ void ResolvePointInstancerPrototypeBindingsImpl(RenderScene* scene,
   }
 }
 
-void AppendPointInstanceDrawsImpl(int32_t instancer_id,
+bool AppendPointInstanceDrawsImpl(int32_t instancer_id,
                                   RenderPointInstancer* instancer,
-                                  RenderScene* scene) {
-  if (!scene || !instancer || instancer_id < 0) return;
+                                  RenderScene* scene, size_t max_draws) {
+  if (!scene || !instancer || instancer_id < 0) return true;
   instancer->draw_start = static_cast<uint32_t>(scene->point_instance_draws.size());
   instancer->draw_count = 0;
-  if (!instancer->valid) return;
+  if (!instancer->valid) return true;
 
   const size_t instance_count = instancer->instance_count();
   // Draw expansion consumes the source arrays. Compact-only instancers have
   // proto_indices empty but report a nonzero compact instance count; they must
   // not be indexed as if the source arrays were retained.
-  if (instancer->proto_indices.size() < instance_count) return;
+  if (instancer->proto_indices.size() < instance_count) return true;
 
   // Reserve up front: a RenderPointInstanceDraw is ~84 bytes (mostly a
   // Matrix4), so 1M instances grow ~84 MB by geometric doubling -- a ~1.5x
@@ -268,6 +461,7 @@ void AppendPointInstanceDrawsImpl(int32_t instancer_id,
       if (mesh_ref >= instancer->prototype_mesh_ids.size()) continue;
       const int32_t mesh_id = instancer->prototype_mesh_ids[mesh_ref];
       if (mesh_id < 0) continue;
+      if (scene->point_instance_draws.size() >= max_draws) return false;
 
       RenderPointInstanceDraw draw;
       draw.point_instancer_id = instancer_id;
@@ -291,15 +485,18 @@ void AppendPointInstanceDrawsImpl(int32_t instancer_id,
       ++instancer->draw_count;
     }
   }
+  return true;
 }
 }  // namespace
 void ResolvePointInstancerPrototypeBindings(RenderScene* scene,
-                                            RenderPointInstancer* instancer) {
-  ResolvePointInstancerPrototypeBindingsImpl(scene, instancer);
+                                            RenderPointInstancer* instancer,
+                                            NestedInstanceLimit* nested_limit) {
+  ResolvePointInstancerPrototypeBindingsImpl(scene, instancer, nested_limit);
 }
-void AppendPointInstanceDraws(int32_t instancer_id,
+bool AppendPointInstanceDraws(int32_t instancer_id,
                               RenderPointInstancer* instancer,
-                              RenderScene* scene) {
-  AppendPointInstanceDrawsImpl(instancer_id, instancer, scene);
+                              RenderScene* scene, size_t max_draws) {
+  return AppendPointInstanceDrawsImpl(instancer_id, instancer, scene,
+                                      max_draws);
 }
 }}  // namespace lightusd::tydra

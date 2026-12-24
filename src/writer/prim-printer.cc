@@ -87,7 +87,7 @@ void PrintProperty(StreamWriter& os, const PropSlot& slot, const PrimSpec& spec,
     emit_decl(" = ");
     PrintOptions print_opts;
     print_opts.indent = opts.indent;
-    os << PrintValue(*value, print_opts) << "\n";
+    os << (value->is_block() ? std::string("None") : PrintValue(*value, print_opts)) << "\n";
   }
 
   // Connection target(s): `<type> <name>.connect = </path>` (or `[...]`).
@@ -214,7 +214,7 @@ void PrintMetadata(StreamWriter& os, const PrimMetadata& meta, int depth,
     os << "inherits = [";
     for (size_t i = 0; i < meta.inherits.size(); ++i) {
       if (i > 0) os << ", ";
-      os << "<" << meta.inherits[i] << ">";
+      os << FormatArcRef(meta.inherits[i]);
     }
     os << "]\n";
   }
@@ -223,7 +223,7 @@ void PrintMetadata(StreamWriter& os, const PrimMetadata& meta, int depth,
     os << "specializes = [";
     for (size_t i = 0; i < meta.specializes.size(); ++i) {
       if (i > 0) os << ", ";
-      os << "<" << meta.specializes[i] << ">";
+      os << FormatArcRef(meta.specializes[i]);
     }
     os << "]\n";
   }
@@ -368,7 +368,7 @@ void PrintLayerMeta(StreamWriter& os, const LayerMeta& meta, const PrimPrintOpti
     if (!first) os << "\n";
     os << opts.indent << "subLayers = [\n";
     for (const auto& layer : meta.subLayers) {
-      os << opts.indent << opts.indent << "@" << layer << "@,\n";
+      os << opts.indent << opts.indent << FormatAssetPathForUsda(layer) << ",\n";
     }
     os << opts.indent << "]";
     first = false;

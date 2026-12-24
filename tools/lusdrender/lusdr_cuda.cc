@@ -318,6 +318,9 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
       }
     } else {
       dst.isUdim = true;
+      // USD's v with rows flipped bottom-up (or native Vulkan: flipped v,
+      // top-first rows, as lusdview): the UDIM tile row follows.
+      dst.udimUsdRows = flip_texture_rows;
       for (const Texture::UdimTile &tile : src.udim_tiles) {
         lusdview::DrawUdimTileCPU out_tile;
         out_tile.udim = static_cast<uint32_t>(tile.udim);
@@ -393,7 +396,10 @@ bool MakeDrawScene(const std::vector<Vec3> &base_colors,
       mat.specularColorTex = material_src.specular_tex_id;
       mat.ior = material_src.ior;
       mat.useSpecularWorkflow = material_src.use_specular_workflow != 0;
-      mat.hasOpenPBRSurface = material_src.has_openpbr;
+      // A PreviewSurface also gets an OpenPBR constant block, but it is not an
+      // authored OpenPBR surface: the glass-by-opacity rule still applies to it.
+      mat.hasOpenPBRSurface =
+          material_src.has_openpbr && !material_src.is_preview_surface;
       mat.hasUsdPreviewSurface = material_src.is_preview_surface;
       mat.hasLightRtOpenPBR = material_src.has_openpbr;
       mat.lightRtOpenPBR = material_src.openpbr;

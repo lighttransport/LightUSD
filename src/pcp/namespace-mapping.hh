@@ -109,6 +109,10 @@ struct LayerOffset {
   LayerOffset Compose(const LayerOffset &child) const {
     return LayerOffset{offset + scale * child.offset, scale * child.scale};
   }
+  /// The offset that undoes this one. Requires a non-zero scale.
+  LayerOffset Inverse() const {
+    return LayerOffset{-offset / scale, 1.0 / scale};
+  }
   double Apply(double t) const { return offset + scale * t; }
   bool is_identity() const { return offset == 0.0 && scale == 1.0; }
 };

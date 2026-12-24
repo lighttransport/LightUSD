@@ -39,6 +39,77 @@ inline void RtPixelJitter(int s, int spp, float* jx, float* jy) {
   *jy = radical(s, 3) - 0.5f;
 }
 
+// Path-traced samples per CUDA/HIP trace launch. The path kernel traces up to
+// kRtMaxSampleBatch samples per pixel per launch (LU_MAX_SAMPLE_BATCH in
+// raytracer_kernel_src.txt), starting a thread's next sample as soon as its
+// path ends; one sample per launch leaves most lanes idle while the warp's
+// longest path finishes. The batch is sized from a timed launch so one launch
+// takes about kRtTargetLaunchMs, well under OS GPU watchdogs.
+constexpr int kRtMaxSampleBatch = 16;
+constexpr double kRtTargetLaunchMs = 250.0;
+inline int RtSampleBatch(double msPerSample) {
+  if (!(msPerSample > 0.0)) return 1;
+  const double n = kRtTargetLaunchMs / msPerSample;
+  if (n >= kRtMaxSampleBatch) return kRtMaxSampleBatch;
+  return n < 1.0 ? 1 : static_cast<int>(n);
+}
+// The CUDA/HIP path kernel's launch-uniform phase inputs (PtScene in
+// raytracer_kernel_src.txt, LU_PT_GLOBAL): device addresses as 64-bit values,
+// written to the path module's luPtScene before a path-traced launch.
+struct RtPathScene {
+  uint64_t tris, nrms, cols, mats, backMats, matPbr, matLightRt, matGraph;
+  int32_t numMats;
+  uint64_t lightParams;
+  int32_t numLights;
+  uint64_t matTex, matTexParam, texels, textures;
+  int32_t numTextures;
+  uint64_t uvs, uvs1, blas, tlas, insts;
+  float clear[3];
+  int32_t maxDepth, rrDepth, maxSubsurfaceEvents;
+  float graphSceneTime, graphSceneFrame;
+  uint64_t geomProps, geomPropValues;
+  int32_t geomPropCount;
+  uint64_t gsS, gsN, gsC, gsF;
+  int32_t gsChunks;
+};
+// The queue wavefront's launch descriptor (LuWf2 in raytracer_kernel_src.txt;
+// pt_wf2_* kernels, CUDA and HIP): device addresses and sizes, written to
+// each WF2 program's luWf2 before a launch.
+struct RtWf2Desc {
+  uint64_t state, rec, sample, kind;
+  uint64_t qLean, qFull, qShade, qShadow, qDead;
+  uint64_t leanCount, fullCount, shadeCount, shadowCount, deadCount;
+  uint64_t stop;
+  uint64_t key, hist;
+  uint32_t cap;
+  int32_t leanOk, tilesX;
+  uint32_t drainAt;
+  uint32_t nKeys;
+  uint32_t partShift, nBuckets;
+  int32_t pad;
+};
+static_assert(sizeof(RtPathScene) == 264, "RtPathScene must match the kernel's PtScene");
+// The derived per-launch values trace() computes from its camera record
+// (clear: rgb clear colour, lens[3]: path flags, pathLimits[0]: SSS events,
+// context: MaterialX time/frame); pointCount < 0 selects the splat kernel.
+inline void RtFillPathSceneLimits(RtPathScene* ps, const float clear[4], const float lens[4],
+                                  const float pathLimits[4], const float context[4],
+                                  int pointCount, int pointChunkCount) {
+  const int ptFlags = static_cast<int>(lens[3] + 0.5f);
+  for (int k = 0; k < 3; ++k) ps->clear[k] = clear[k];
+  ps->maxDepth = (ptFlags & 255) > 0 ? (ptFlags & 255) : 1;
+  ps->rrDepth = (ptFlags >> 8) & 255;
+  ps->maxSubsurfaceEvents = static_cast<int32_t>(pathLimits[0] > 1.0f ? pathLimits[0] : 1.0f);
+  ps->graphSceneTime = context[0];
+  ps->graphSceneFrame = context[1];
+  if (pointCount >= 0) ps->gsS = 0;
+  ps->gsChunks = pointCount < 0 ? pointChunkCount : 0;
+}
+// Halton offsets (RtPixelJitter) of samples first..first+count-1, as x, y pairs.
+inline void RtSampleJitter(int first, int count, int spp, float* xy) {
+  for (int k = 0; k < count; ++k) RtPixelJitter(first + k, spp, &xy[2 * k], &xy[2 * k + 1]);
+}
+
 
 // Interleaved vertex: matches the GL330 / VK450 shader attribute layout
 //   location 0: vec3 aPosition  (offset 0)
@@ -115,6 +186,46 @@ struct MorphTargetChannelsCPU {
   std::string name;               // BlendShape name == weight key
   std::vector<float> usdWeights;  // ascending: inbetween weights..., then 1.0
   std::vector<int> channelIds;    // mesh-local channel id per usdWeights entry
+};
+
+// Direct subdivision (lusdview --subd-direct): the limit surface of a
+// catmullClark mesh as bicubic Bezier patches (object space). The mesh's
+// triangles stay the control cage: a patch hit is reported as a hit on the cage
+// triangle of the same face holding the hit's face parameter, so materials,
+// primvars and GeomSubsets work unchanged; position and normal come from the
+// patch.
+struct DrawSubdPatchCPU {
+  uint32_t face{0};           // base face (cage face index)
+  uint16_t subface{0xFFFF};   // corner of a non-quad face, 0xFFFF = quad
+  uint16_t corners{4};        // corner count of the base face
+  float origin[2]{0, 0};      // face parameter = origin + u*du + v*dv
+  float du[2]{1, 0};
+  float dv[2]{0, 1};
+};
+struct DrawSubdCPU {
+  std::vector<float> bezier;             // 48 floats per patch
+  std::vector<uint8_t> transition;       // per patch (lrt_subd crack bits)
+  std::vector<DrawSubdPatchCPU> patches;
+  // Per cage triangle (parallel to indices/3): base face, and the face-corner
+  // slot of each of its 3 vertices packed 8 bits each (slot 0xFF = unknown).
+  std::vector<uint32_t> triFace;
+  std::vector<uint32_t> triSlots;
+  bool empty() const { return patches.empty(); }
+};
+
+// --ribbon-curves: analytic ray-facing ribbons (LightRT tri_rfribbon): one
+// quadratic Bezier segment per proxy triangle (the triangle is the segment's
+// control polygon), 11 floats per segment: p0, p1, p2 (xyz), r0, r1 (half
+// widths at u = 0, 1), in the mesh's space.
+// oriented: authored normals, 15 floats per segment instead: p0, p1, p2,
+// w0, w1 (half-width bitangents at u = 0, 1; the flat strip C(u) + v w(u),
+// v in [-1, 1], LightRT tri_ribbon_isect_one).
+struct DrawRibbonCPU {
+  std::vector<float> seg;
+  bool oriented{false};
+  size_t stride() const { return oriented ? 15u : 11u; }
+  bool empty() const { return seg.empty(); }
+  size_t segments() const { return seg.size() / stride(); }
 };
 
 struct DrawMeshCPU {
@@ -202,6 +313,12 @@ struct DrawMeshCPU {
   int influenceTexHeight{0};
   int maxInfluencesPerVertex{0};
   std::vector<uint32_t> indices;  // triangulated, grouped by submesh/material
+  DrawSubdCPU subd;  // --subd-direct patches (empty = none)
+  DrawRibbonCPU ribbon;  // --ribbon-curves proxy (see DrawRibbonCPU)
+  // --moving-curves proxy (moving_curves.hh): placeholder triangles, and the
+  // box of the tree that traces them.
+  uint32_t movingSegments{0};
+  float movingBox[6]{};
   // Compact static triangle copy retained after the full CPU vertex/index data
   // is released. Viewport picking decodes these positions and intersects the
   // clicked pixel ray with actual triangles instead of treating the AABB as a
@@ -988,6 +1105,10 @@ struct DrawTextureCPU {
   // image field is a tonemapped RGBA8 fallback when a backend cannot use it.
   std::vector<float> hdrRGB;
   bool isHDR{false};
+  // Full-precision RGBA16 copy of a 16-bit integer source (same extent as
+  // `image`, which holds the narrowed RGBA8). Backends that sample 16-bit
+  // texels directly use it; everything else ignores it.
+  std::vector<uint16_t> rgba16;
   std::string assetIdentifier;  // Tydra TextureImage::asset_identifier, if known
   bool deferredDecode{false};  // slot exists; pixels arrive asynchronously
   bool inferSrgb{false};       // Resolve automatic colorspace when decoding.
@@ -1048,6 +1169,11 @@ struct DrawTextureCPU {
   bool compressedFinal{false};
   DrawCompressedImageCPU compressed;
   bool isUdim{false};
+  // Texcoord convention of the UDIM tiles' users. lusdview flips V at load
+  // (v = 1 - v_usd, images top row first): tile row floor(1 - v). A caller
+  // that keeps USD's v and stores rows bottom-up (lusdrender's CUDA and GL
+  // paths) sets this: tile row floor(v).
+  bool udimUsdRows{false};
   std::vector<DrawUdimTileCPU> udimTiles;
   std::array<int, 100> udimLayer{};
   int udimTileWidth{0};
@@ -1073,18 +1199,24 @@ struct DrawTextureCPU {
 // chain generated from `image`) filters in the override's space. Returns false
 // when the source cannot be converted (non-RGBA8 payloads, UDIM, Ptex, final
 // compressed, or larger than `maxBytes`); callers keep the per-sample fallback.
-inline bool MaterialXBuildTransferOverrideTexture(const DrawTextureCPU& src,
-                                                  int correction,
-                                                  size_t maxBytes,
-                                                  DrawTextureCPU* out) {
-  if (!out || correction == 0 || src.isUdim || src.compressedFinal ||
+inline bool MaterialXTransferOverrideEligible(const DrawTextureCPU& src,
+                                              int correction, size_t maxBytes) {
+  if (correction == 0 || src.isUdim || src.compressedFinal ||
       src.ptexMipLevels > 1 || src.image.width <= 0 || src.image.height <= 0 ||
       src.image.channels != 4) {
     return false;
   }
   const size_t count = static_cast<size_t>(src.image.width) *
                        static_cast<size_t>(src.image.height);
-  if (src.image.data.size() != count * 4u || count * 4u > maxBytes) return false;
+  return src.image.data.size() == count * 4u && count * 4u <= maxBytes;
+}
+
+// Decode, correction and encode act on each channel alone with the same
+// function, so the per-texel result is a function of one 8-bit value: a
+// 256-entry table computed by the same float operations gives the same
+// bytes as converting every texel (a 4K map was ~100M powf calls).
+inline void MaterialXTransferOverrideLut(bool srcSrgb, int correction,
+                                         uint8_t lut[256]) {
   auto decode = [](float x) {
     return x <= 0.04045f ? x / 12.92f : std::pow((x + 0.055f) / 1.055f, 2.4f);
   };
@@ -1093,22 +1225,61 @@ inline bool MaterialXBuildTransferOverrideTexture(const DrawTextureCPU& src,
     return x <= 0.0031308f ? 12.92f * x
                            : 1.055f * std::pow(x, 1.0f / 2.4f) - 0.055f;
   };
-  *out = src;
-  out->mipImages.clear();
+  for (int v = 0; v < 256; ++v) {
+    const float raw = static_cast<float>(v) / 255.0f;
+    const float x = srcSrgb ? decode(raw) : raw;
+    float rgb[3] = {x, x, x};
+    MaterialXGraphCorrectSampleTransfer(rgb, correction);
+    lut[v] = static_cast<uint8_t>(encode(rgb[0]) * 255.0f + 0.5f);
+  }
+}
+
+// Everything of the derived texture except its texels: a copy of `src`
+// without image.data (left empty), mips or 16-bit texels.
+inline void MaterialXTransferOverrideHeader(const DrawTextureCPU& src,
+                                            int correction,
+                                            DrawTextureCPU* out) {
+  DrawTextureCPU& s = const_cast<DrawTextureCPU&>(src);
+  std::vector<uint8_t> texels;
+  std::vector<uint16_t> texels16;
+  std::vector<light3d::Image> mips;
+  texels.swap(s.image.data);
+  texels16.swap(s.rgba16);
+  mips.swap(s.mipImages);
+  *out = s;
+  texels.swap(s.image.data);
+  texels16.swap(s.rgba16);
+  mips.swap(s.mipImages);
   out->srgb = true;
   out->assetIdentifier = src.assetIdentifier + "#cs" + std::to_string(correction);
-  for (size_t i = 0; i < count; ++i) {
-    float rgb[3];
-    for (int c = 0; c < 3; ++c) {
-      const float raw = src.image.data[i * 4u + static_cast<size_t>(c)] / 255.0f;
-      rgb[c] = src.srgb ? decode(raw) : raw;
-    }
-    MaterialXGraphCorrectSampleTransfer(rgb, correction);
-    for (int c = 0; c < 3; ++c) {
-      out->image.data[i * 4u + static_cast<size_t>(c)] =
-          static_cast<uint8_t>(encode(rgb[c]) * 255.0f + 0.5f);
-    }
+}
+
+// The derived texels: RGB through `lut`, alpha unchanged.
+inline void MaterialXTransferOverrideTexels(const uint8_t* src, size_t count,
+                                            const uint8_t lut[256],
+                                            uint8_t* dst) {
+  for (size_t i = 0; i < count; ++i, src += 4, dst += 4) {
+    dst[0] = lut[src[0]];
+    dst[1] = lut[src[1]];
+    dst[2] = lut[src[2]];
+    dst[3] = src[3];
   }
+}
+
+inline bool MaterialXBuildTransferOverrideTexture(const DrawTextureCPU& src,
+                                                  int correction,
+                                                  size_t maxBytes,
+                                                  DrawTextureCPU* out) {
+  if (!out || !MaterialXTransferOverrideEligible(src, correction, maxBytes))
+    return false;
+  const size_t count = static_cast<size_t>(src.image.width) *
+                       static_cast<size_t>(src.image.height);
+  uint8_t lut[256];
+  MaterialXTransferOverrideLut(src.srgb, correction, lut);
+  MaterialXTransferOverrideHeader(src, correction, out);
+  out->image.data.resize(count * 4u);
+  MaterialXTransferOverrideTexels(src.image.data.data(), count, lut,
+                                  out->image.data.data());
   return true;
 }
 
@@ -1274,6 +1445,19 @@ struct DrawLightCPU {
 // attributes instead of prematurely expanding them into camera-dependent mesh
 // proxies; raster backends consume them as billboards/ribbons and RT backends
 // build their solid proxy geometry from the same records.
+
+// --moving-curves: how a carrier with animated positions is traced. Round ones
+// go to the tree the CUDA tracer rebuilds for each pose; any other (curves with
+// authored normals) needs a new scene build.
+enum class CarrierMotion : uint8_t { None, Round, Rebuild };
+
+// --curve-color-by, --curve-clip-by: a value per element, per curve or for the
+// whole carrier (empty: it has none).
+struct CurveScalars {
+  std::vector<float> color, clip;
+  bool still{false};  // nothing moves: the carrier is in the tree only for these
+};
+
 struct DrawPointsCPU {
   std::string name;
   std::string absPath;
@@ -1286,6 +1470,9 @@ struct DrawPointsCPU {
   // Gaussian splat covariance carrier. Radii are semi-axes in local space;
   // normals/major_axes are optional and parallel to points.
   bool gaussian{false};
+  CarrierMotion motion{CarrierMotion::None};
+  CurveScalars scalars;
+  size_t firstElement{0};  // of the prim's arrays (large prims are split)
   bool previewAlbedo{false};  // Converted previews bake color, not scene lighting.
   std::vector<float> ellipseRadii;
   std::vector<float> ellipseNormals;
@@ -1313,6 +1500,10 @@ struct DrawPointsCPU {
 };
 
 struct DrawCurvesCPU {
+  CarrierMotion motion{CarrierMotion::None};
+  CurveScalars scalars;
+  bool linearPoints{false};        // linear and open: `points` is the authored attribute
+  uint32_t tessellationSegments{0};
   std::string name;
   std::string absPath;
   std::string purpose{"default"};
@@ -1325,6 +1516,22 @@ struct DrawCurvesCPU {
   float world[16]{};                    // column-major local-to-world
   float aabbMin[3]{0, 0, 0};
   float aabbMax[3]{0, 0, 0};
+  // --ribbon-curves: the authored (untessellated) BasisCurves, local space,
+  // for analytic ribbon ray tracing. Empty otherwise. type/basis/wrap and
+  // ctrlWidthsInterp use the lightusd_render_curves_info encodings (tydra
+  // CurveType/CurveBasis/CurveWrap/Interpolation).
+  std::vector<uint32_t> ctrlCounts;
+  std::vector<float> ctrlPoints;
+  std::vector<float> ctrlWidths;
+  std::vector<float> ctrlColors;  // displayColor as authored (ctrlColorsInterp)
+  std::vector<float> ctrlOpacities;  // displayOpacity as authored (ctrlOpacitiesInterp)
+  // Authored normals (ctrlNormalsInterp): the curves are oriented flat
+  // ribbons facing them. Empty: round (ray-facing) ribbons.
+  std::vector<float> ctrlNormals;
+  uint8_t ctrlType{1}, ctrlBasis{0}, ctrlWrap{0};
+  uint8_t ctrlWidthsInterp{0}, ctrlColorsInterp{0}, ctrlNormalsInterp{2};
+  uint8_t ctrlOpacitiesInterp{0};
+  bool hasControl() const { return !ctrlCounts.empty() && !ctrlPoints.empty(); }
 };
 
 struct DrawCameraCPU {

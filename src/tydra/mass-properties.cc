@@ -110,10 +110,10 @@ Moments MeshMoments(const std::vector<double>& pts, const std::vector<double>& i
   const size_t n = pts.size() / 3;
   size_t at = 0;
   for (double c : counts) {
-    const size_t k = static_cast<size_t>(c);
+    const size_t k = phys::FaceCount(c);
     if (k >= 3 && at + k <= idx.size()) {
       for (size_t i = 1; i + 1 < k; ++i) {
-        const size_t ia = static_cast<size_t>(idx[at]), ib = static_cast<size_t>(idx[at + i]), ic = static_cast<size_t>(idx[at + i + 1]);
+        const size_t ia = phys::FaceIndex(idx[at]), ib = phys::FaceIndex(idx[at + i]), ic = phys::FaceIndex(idx[at + i + 1]);
         if (ia >= n || ib >= n || ic >= n) continue;
         const double *a = &pts[3 * ia], *b = &pts[3 * ib], *d = &pts[3 * ic];
         const double det = a[0] * (b[1] * d[2] - b[2] * d[1]) - a[1] * (b[0] * d[2] - b[2] * d[0]) + a[2] * (b[0] * d[1] - b[1] * d[0]);
@@ -140,9 +140,9 @@ bool WatertightMesh(const std::vector<double>& idx, const std::vector<double>& c
   std::map<std::pair<size_t, size_t>, int> edges;
   size_t at = 0;
   for (double c : counts) {
-    const size_t k = static_cast<size_t>(c);
+    const size_t k = phys::FaceCount(c);
     if (k >= 3 && at + k <= idx.size())
-      for (size_t i = 0; i < k; ++i) ++edges[{static_cast<size_t>(idx[at + i]), static_cast<size_t>(idx[at + (i + 1) % k])}];
+      for (size_t i = 0; i < k; ++i) ++edges[{phys::FaceIndex(idx[at + i]), phys::FaceIndex(idx[at + (i + 1) % k])}];
     at += k;
   }
   if (edges.empty()) return false;
@@ -326,7 +326,16 @@ class Generator {
 
     double body_density = 0;
     const bool body_has_density = GetNum(body, "physics:density", &body_density) && body_density > 0;
-    const Mat body_world = World(body);
+    // The body frame is rigid: its scale applies to the shapes, and points in
+    // the space of the prim (the center of mass) are divided by it.
+    Mat body_world = World(body);
+    double body_scale[3];
+    for (int i = 0; i < 3; ++i) {
+      double* row = body_world.m + i * 4;
+      const double n = std::sqrt(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]);
+      body_scale[i] = std::fabs(n - 1) < 1e-6 || !(n > 0) ? 1 : n;
+      for (int c = 0; c < 3; ++c) row[c] /= body_scale[i];
+    }
     Mat inv;
     if (!Invert(body_world, &inv)) {
       out_->warnings.push_back(r.path + ": singular body transform; skipped");
@@ -342,12 +351,16 @@ class Generator {
           out_->warnings.push_back(s.GetPath().str() + ": mesh is empty or has no volume; ignored");
         continue;
       }
-      double density = body_has_density ? body_density : opt_.default_density, v = 0;
+      double density = body_has_density ? body_density : DefaultDensity(stage_, opt_.default_density), v = 0;
       // A disabled collider's own MassAPI is ignored; only all_shapes gets such a shape here.
       const bool mass_ignored = s.HasAPI("PhysicsCollisionAPI") && !Enabled(s, "physics:collisionEnabled");
       if (!mass_ignored && GetNum(s, "physics:mass", &v) && v > 0) density = v / m.V;
-      else if (!mass_ignored && GetNum(s, "physics:density", &v)) density = v;  // 0: the shape carries no mass
+      else if (!mass_ignored && GetAuthoredNum(s, "physics:density", &v)) density = v;  // 0: the shape carries no mass
       if (!(density > 0)) continue;
+      if (!body_has_density && !stage_.GetMeta().metersPerUnit_set && !units_reported_) {
+        units_reported_ = true;
+        out_->warnings.push_back("metersPerUnit is not authored: the default density assumes centimeters");
+      }
       if (open) {
         r.approximate = true;
         out_->warnings.push_back(s.GetPath().str() + ": mesh is not watertight; mass properties are approximate");
@@ -366,6 +379,8 @@ class Generator {
     for (int i = 0; i < 3; ++i) com[i] = total.m1[i] / total.V;
     // inertia about the reported center of mass (an authored one is kept)
     const bool keep_com = has_com && !opt_.overwrite;
+    if (keep_com)
+      for (int i = 0; i < 3; ++i) com_a[i] *= body_scale[i];
     const double* at = keep_com ? com_a : com;
     double S[9];
     for (int i = 0; i < 3; ++i)
@@ -378,7 +393,7 @@ class Generator {
     double e[3], vec[9];
     Jacobi(I, e, vec);
     for (int i = 0; i < 3; ++i) {
-      r.com[i] = at[i];
+      r.com[i] = at[i] / body_scale[i];
       r.diagonal_inertia[i] = e[i];
     }
     QuatFromRot(vec, r.principal_axes);
@@ -391,6 +406,7 @@ class Generator {
   const Stage& stage_;
   const MassPropertiesOptions& opt_;
   MassPropertiesResult* out_;
+  bool units_reported_ = false;
   std::unordered_map<std::string, size_t> index_;
 };
 

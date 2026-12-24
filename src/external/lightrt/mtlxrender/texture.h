@@ -19,6 +19,9 @@ typedef int (*MtlxTextureReadFn)(void *user, const char *path,
 void texcache_set_reader(TextureCache *tc, MtlxTextureReadFn read_fn,
                          void *user, size_t max_decoded_bytes);
 int texcache_had_load_failure(const TextureCache *tc);
+/* Record load failures without logging them (e.g. a caller whose base_dir
+ * cannot resolve relative paths and falls back to node defaults by design). */
+void texcache_set_quiet(TextureCache *tc, int quiet);
 /* Reset the per-evaluation failure flag without discarding cached textures. */
 void texcache_clear_load_failure(TextureCache *tc);
 /* Build mip chains on first use; reader-backed caches include them in their

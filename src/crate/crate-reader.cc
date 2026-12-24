@@ -5,6 +5,7 @@
 
 #include "crate-reader-internal.hh"
 #include "layer/array-edit.hh"
+#include "writer/dtoa.hh"
 #include "writer/value-printer.hh"
 #include "core/safe-arithmetic.hh"
 
@@ -398,8 +399,7 @@ bool CrateReader::Impl::UnpackValue(ValueRep rep, Value& out, int depth) {
       if (!asset.empty()) arc = "@" + asset + "@";
       if (!prim.empty() && prim != "/") arc += "<" + prim + ">";
       if (offset != 0.0 || scale != 1.0) {
-        arc += "?layerOffset=" + std::to_string(offset) + ":" +
-               std::to_string(scale);
+        arc += "?layerOffset=" + dtos(offset) + ":" + dtos(scale);
       }
       out = Value::MakeTokenArray({std::move(arc)});
       return true;

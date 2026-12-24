@@ -7,6 +7,19 @@
 
 namespace lightusd {
 
+// Position of the '@' that closes the asset path of a canonical arc string
+// ("@asset@<prim>?layerOffset=..."), or npos when the arc has no asset path.
+// The path may itself contain '@'. Prim paths and offsets cannot, but the
+// customData suffix can, so the closing '@' is the last one before the suffix.
+inline size_t ArcAssetEnd(const std::string& arc) {
+  if (arc.empty() || arc[0] != '@') return std::string::npos;
+  const size_t separator = arc.find('\x1f', 1);
+  const size_t close = arc.rfind('@', separator);
+  if (close != 0) return close;
+  return separator == std::string::npos ? separator
+                                        : arc.find('@', separator + 1);
+}
+
 // References retain their canonical asset/path/offset spelling. A dictionary
 // suffix belongs to the reference item itself (including list-op identity),
 // rather than a prim-wide map that would alias distinct reference items.
@@ -15,7 +28,7 @@ namespace lightusd {
 inline size_t ArcCustomDataPosition(const std::string& arc) {
   size_t start = 0;
   if (!arc.empty() && arc[0] == '@') {
-    const size_t end = arc.find('@', 1);
+    const size_t end = ArcAssetEnd(arc);
     if (end == std::string::npos) return std::string::npos;
     start = end + 1;
   }

@@ -70,9 +70,42 @@ for name, value in {
 }.items():
     require(shader, rf"^const uint\s+{name}\s*=\s*{value}u;", f"Vulkan {name}")
 
+# lusdview's Vulkan ray-query, compute-BVH and native Slang graph readers
+# name the packed layout instead of repeating its numbers.
+viewer_slang_shader = (
+    root / "examples/lusdview/slang/rt/vk/swbvh_path_shared.slang"
+).read_text(encoding="utf-8")
+for rt_shader, label in ((viewer_vk_shader, "lusdview Vulkan ray query"),
+                         (viewer_swrt_shader, "lusdview Vulkan compute BVH"),
+                         (viewer_slang_shader, "lusdview Slang")):
+    for name, value, suffix in (("GRAPH_FLOATS", 1395, "u"), ("GRAPH_HEADER", 51, "u"),
+                                ("GRAPH_NODE", 21, "u"), ("GRAPH_NODES", 64, ""),
+                                ("GRAPH_OUTPUTS", 49, "")):
+        require(rt_shader, rf"^(static )?const (uint|int)\s+{name}\s*=\s*{value}{suffix};",
+                f"{label} {name}")
+    if any(re.search(r"\b1395u\b|\+ 51u \+ uint\(", line) and
+           not re.match(r"\s*(static )?const uint GRAPH_", line)
+           for line in rt_shader.splitlines()):
+        raise SystemExit(f"GPU material ABI mismatch: {label} repeats a graph layout number")
+
 require(openpbr, r"kLightRtOpenPBRVec4s\s*=\s*20", "Tydra OpenPBR vec4 count")
 require(bridge, r"kLightRtOpenPBRFloats\s*==\s*LIGHTUSD_GPU_OPENPBR_FLOATS", "bridge OpenPBR guard")
-require(kernel, r"base\s*\+\s*LIGHTUSD_GPU_GRAPH_HEADER_FLOATS\s*\+\s*i\s*\*\s*LIGHTUSD_GPU_GRAPH_NODE_FLOATS", "CUDA/HIP graph record offset")
+require(kernel, r"base\s*\+\s*LU_GRAPH_HDR\s*\+\s*i\s*\*\s*LU_GRAPH_NODE", "CUDA/HIP graph record offset")
+# Packed rows (no LU_GRAPH_SLOTTED) use the ABI layout ...
+require(kernel, r"#define LU_GRAPH_STRIDE LIGHTUSD_GPU_GRAPH_FLOATS", "CUDA/HIP packed graph stride")
+require(kernel, r"#define LU_GRAPH_HDR LIGHTUSD_GPU_GRAPH_HEADER_FLOATS", "CUDA/HIP packed graph header")
+require(kernel, r"#define LU_GRAPH_NODE LIGHTUSD_GPU_GRAPH_NODE_FLOATS", "CUDA/HIP packed graph node")
+# ... and the slotted rows the layout of mtlx_graph_slots.hh.
+slots = (root / "examples/common/render-material/mtlx_graph_slots.hh").read_text()
+def slot_const(name):
+    m = re.search(r"%s\s*=\s*([^;]+);" % name, slots)
+    if not m:
+        raise SystemExit(f"GPU material ABI mismatch: {name} missing")
+    return int(eval(m.group(1), {}))
+for define, name in (("LU_GRAPH_STRIDE", "kSlottedGraphFloats"),
+                     ("LU_GRAPH_HDR", "kSlottedGraphHeaderFloats"),
+                     ("LU_GRAPH_NODE", "kSlottedGraphNodeFloats")):
+    require(kernel, r"#define %s %d\b" % (define, slot_const(name)), f"slotted {define}")
 require(shader, r"r\s*<\s*GRAPH_OUTPUTS", "Vulkan graph output routing")
 require(shader, r"op\s*==\s*21\)\s*value\[i\]\s*=\s*vec4\(graphs\[p\+14u\]\s*>=\s*0\.5\s*\?\s*uvb\s*:\s*uv,\s*0,\s*1\)",
         "Vulkan texcoord selects the UV set from the graph flag")

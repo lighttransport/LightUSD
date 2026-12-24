@@ -40,6 +40,13 @@ struct MeshConfig {
   // Zero disables refinement. Per-prim entries override the scene level.
   int subdivision_level = 0;
   std::unordered_map<std::string, int> subdivision_prim_levels;
+  // Direct subdivision: authored catmullClark meshes keep their control cage
+  // (subdivision_level is ignored for them) and get the limit surface as
+  // bicubic Bezier patches (RenderMesh::subd_*), for renderers that ray trace
+  // the patches instead of a tessellation. Deformed meshes are not patched.
+  bool subdivision_direct = false;
+  int subdivision_direct_isolation = 4;         // 1..8
+  int subdivision_direct_crease_isolation = 0;  // 0 = isolation
 
   // Subdivision level for generated analytic spheres. Match the legacy
   // converter default so backend switches do not expose faceted silhouettes.
@@ -338,6 +345,12 @@ class RenderSceneConverter {
   bool ConvertExtentProxy(const UsdPrim& prim, RenderMesh* out);
   bool ConvertBoundsProxy(const UsdPrim& prim, const Float3& minimum,
                           const Float3& maximum, RenderMesh* out);
+
+  /// Starts a new operation for the individual methods below: clears the
+  /// accumulated memory estimate and warnings, as Convert and ConvertToSink do
+  /// on entry. A converter reused for many small edits must call it per edit,
+  /// or their estimates add up to the memory limit.
+  void BeginOperation();
 
   // Individual conversion methods (for custom pipelines)
   bool ConvertRenderableMesh(const Stage& stage, const UsdPrim& prim,

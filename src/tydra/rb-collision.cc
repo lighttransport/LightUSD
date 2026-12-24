@@ -764,7 +764,7 @@ static int32_t box_vs_box(const TydraPhysCollider *ca,
   /* Contact: midpoint along separation axis */
   TydraPhysVec3 contact_pt = tp_v3_scale(tp_v3_add(posA, posB), 0.5f);
   contacts[0].point = contact_pt;
-  contacts[0].normal = best_axis; /* Points from B to A */
+  contacts[0].normal = tp_v3_negate(best_axis); /* best_axis is A to B */
   contacts[0].depth = min_overlap;
   (void)best_idx;
   return 1;
@@ -1380,7 +1380,7 @@ static int32_t gjk_epa_contacts(const TydraPhysCollider *ca,
     return 0;
 
   TydraPhysContact *c = &contacts[0];
-  c->normal = normal;
+  c->normal = tp_v3_negate(normal); /* EPA's normal is A to B */
   c->depth  = depth;
   c->point  = tp_v3_scale(tp_v3_add(point_a, point_b), 0.5f);
   return 1;
@@ -1465,8 +1465,10 @@ int32_t tydra_phys_narrow_phase(const TydraPhysCollider *col_a,
       num = capsule_vs_plane(ca, pwa, cb, pwb, contacts, max_contacts);
       break;
 
-    case SHAPE_PAIR(TYDRA_PHYS_SHAPE_CYLINDER, TYDRA_PHYS_SHAPE_PLANE):
-      num = cylinder_vs_plane(ca, pwa, cb, pwb, contacts, max_contacts);
+    case SHAPE_PAIR(TYDRA_PHYS_SHAPE_PLANE, TYDRA_PHYS_SHAPE_CYLINDER):
+      num = cylinder_vs_plane(cb, pwb, ca, pwa, contacts, max_contacts);
+      /* Flip normal since we swapped A/B in the call. */
+      { int k; for (k = 0; k < num; k++) contacts[k].normal = tp_v3_negate(contacts[k].normal); }
       break;
 
     default:

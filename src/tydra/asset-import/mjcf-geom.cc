@@ -172,20 +172,30 @@ scale:
   return true;
 }
 
-// MJCF fromto for box/ellipsoid: the segment sets the frame (midpoint, Z along
-// the segment) and the half-size along Z (size[axis]).
+// Frame of an MJCF fromto segment: its midpoint, with local Z pointing from
+// the second point to the first (mjCGeom/mjCSite::Compile). False without a
+// complete segment.
+bool FromtoFrame(const std::vector<double>& fromto, double* half_length,
+                 std::vector<double>* frame) {
+  if (fromto.size() < 6) return false;
+  const std::array<double, 3> dir{{fromto[0] - fromto[3], fromto[1] - fromto[4],
+                                   fromto[2] - fromto[5]}};
+  *half_length = 0.5 * std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+  *frame = MatrixFromPosQuat({{0.5 * (fromto[0] + fromto[3]), 0.5 * (fromto[1] + fromto[4]),
+                               0.5 * (fromto[2] + fromto[5])}},
+                             QuatFromTwoVecs({{0.0, 0.0, 1.0}}, dir));
+  return true;
+}
+
+// MJCF fromto for box/ellipsoid: the segment sets the frame and the half-size
+// along Z; the cross section is as wide as it is deep (size[1] = size[0]).
 void ApplyFromtoFrame(const pugi::xml_node& geom_node, const AttrMap& cls,
-                      const std::vector<double>& body_world, size_t axis,
+                      const std::vector<double>& body_world,
                       std::array<double, 3>* size, std::vector<double>* matrix) {
-  const auto fromto = ParseDoubles(Eff(geom_node, cls, "fromto"));
-  if (fromto.size() < 6) return;
-  const std::array<double, 3> dir{{fromto[3] - fromto[0], fromto[4] - fromto[1],
-                                   fromto[5] - fromto[2]}};
-  (*size)[axis] = 0.5 * std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
-  *matrix = MultiplyMatrix(
-      body_world, MatrixFromPosQuat({{0.5 * (fromto[0] + fromto[3]), 0.5 * (fromto[1] + fromto[4]),
-                                      0.5 * (fromto[2] + fromto[5])}},
-                                    QuatFromTwoVecs({{0.0, 0.0, 1.0}}, dir)));
+  std::vector<double> frame;
+  if (!FromtoFrame(ParseDoubles(Eff(geom_node, cls, "fromto")), &(*size)[2], &frame)) return;
+  (*size)[1] = (*size)[0];
+  *matrix = MultiplyMatrix(body_world, frame);
 }
 
 bool BuildGeomPayload(const pugi::xml_node& geom_node, const AttrMap& cls,
@@ -292,7 +302,7 @@ bool BuildGeomPayload(const pugi::xml_node& geom_node, const AttrMap& cls,
     }
   } else if (type == "box") {
     auto half = geom_size3({{0.05, 0.05, 0.05}});
-    ApplyFromtoFrame(geom_node, cls, body_world, 2, &half, &payload->matrix);
+    ApplyFromtoFrame(geom_node, cls, body_world, &half, &payload->matrix);
     if (native) {
       payload->shape = {{"type", "box"}};
       payload->matrix = MultiplyMatrix(payload->matrix, ScaleMatrix(half));
@@ -309,7 +319,7 @@ bool BuildGeomPayload(const pugi::xml_node& geom_node, const AttrMap& cls,
     }
   } else if (type == "ellipsoid") {
     auto radii = geom_size3({{0.05, 0.05, 0.05}});
-    ApplyFromtoFrame(geom_node, cls, body_world, 2, &radii, &payload->matrix);
+    ApplyFromtoFrame(geom_node, cls, body_world, &radii, &payload->matrix);
     const bool uniform = radii[0] == radii[1] && radii[1] == radii[2];
     if (!uniform && opts.profile != "legacy") {
       // UsdGeom has no ellipsoid and consumers ignore a nonuniformly scaled
@@ -338,22 +348,11 @@ bool BuildGeomPayload(const pugi::xml_node& geom_node, const AttrMap& cls,
     const auto size = geom_sizes();
     const double radius = size.empty() ? 0.05 : size[0];
     double half_length = size.size() >= 2 ? size[1] : radius;
-    const auto fromto = ParseDoubles(Eff(geom_node, cls, "fromto"));
-    if (fromto.size() >= 6) {
-      const std::array<double, 3> dir{{fromto[3] - fromto[0],
-                                       fromto[4] - fromto[1],
-                                       fromto[5] - fromto[2]}};
-      half_length =
-          0.5 * std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
-      // fromto fully specifies the geom frame (midpoint + Z aligned to dir),
-      // overriding the geom's own pos/quat; still placed in body world space.
-      const std::array<double, 3> center{{0.5 * (fromto[0] + fromto[3]),
-                                          0.5 * (fromto[1] + fromto[4]),
-                                          0.5 * (fromto[2] + fromto[5])}};
-      payload->matrix = MultiplyMatrix(
-          body_world,
-          MatrixFromPosQuat(center, QuatFromTwoVecs({{0.0, 0.0, 1.0}}, dir)));
-    }
+    // fromto fully specifies the geom frame, overriding the geom's own
+    // pos/quat; still placed in body world space.
+    std::vector<double> segment;
+    if (FromtoFrame(ParseDoubles(Eff(geom_node, cls, "fromto")), &half_length, &segment))
+      payload->matrix = MultiplyMatrix(body_world, segment);
     if (native) {
       payload->shape = {{"type", type},
                         {"radius", radius},
@@ -374,7 +373,12 @@ bool BuildGeomPayload(const pugi::xml_node& geom_node, const AttrMap& cls,
                         {"length", sy * 2.0},
                         {"axis", "Z"}};
     } else {
+      // A slab below z = 0, the surface of the plane (`sz` is only the
+      // spacing of MuJoCo's rendered grid).
       payload->mesh = MakeBoxMesh({{sx, sy, sz}});
+      for (size_t i = 2; i < payload->mesh.positions.size(); i += 3)
+        payload->mesh.positions[i] = payload->mesh.positions[i] > 0 ? 0.0f
+                                                                    : 2 * payload->mesh.positions[i];
     }
   } else {
     if (err) *err = "Unsupported native MJCF geom type: " + type;

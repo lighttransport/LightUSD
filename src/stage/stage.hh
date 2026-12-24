@@ -10,6 +10,7 @@
 #include "types/value.hh"
 #include <string>
 #include <vector>
+#include <functional>
 #include <memory>
 #include <type_traits>
 #include <utility>
@@ -433,6 +434,11 @@ public:
   /// O(properties) rather than rescanning the whole stage per prim.
   StaticGeometryReleaseStats ReleaseStaticGeometryArraysForPrim(
       const UsdPrim& prim, size_t min_array_elements = 256);
+  /// Drop the properties of every prim `consumed` accepts; hierarchy, types and
+  /// metadata stay. Lossy like the calls above, and values obtained from those
+  /// prims before are dangling afterwards. Returns the number of prims released.
+  size_t ReleasePrimProperties(
+      const std::function<bool(const PrimSpec&)>& consumed);
 
 private:
   std::unique_ptr<Layer> root_layer_;

@@ -305,7 +305,7 @@ bool AsciiParser::Impl::ParseStageMetadata() {
         const bool skipped = SkipValueLike();
         if (skipped) {
           lexer_->peek();  // the following token's start bounds the value
-          size_t vend = lexer_->token_start();
+          size_t vend = lexer_->previous_token_end();
           const char* base = lexer_->input_data();
           while (vend > vstart &&
                  (base[vend - 1] == ' ' || base[vend - 1] == '\t' ||

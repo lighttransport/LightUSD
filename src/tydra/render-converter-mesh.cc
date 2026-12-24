@@ -3,6 +3,7 @@
 // Tydra - Mesh conversion orchestration
 #include "render-converter-internal.hh"
 #include "render-converter-prop-read.hh"
+#include "curve-varying.hh"
 #include "core/safe-arithmetic.hh"
 #include <cstring>
 #include "schema/usd-skel.hh"
@@ -41,13 +42,14 @@ bool RenderSceneConverter::Impl::ConvertMesh(const Stage& stage, const UsdPrim& 
   // buffers (a negative index casts to ~4 billion -> segfault; an OOB index
   // hands the renderer an out-of-bounds read). Drop offending faces with a
   // warning; also truncate a counts list that overruns the index buffer.
-  SanitizeMeshTopology(out);
+  TopologyRepair repair;
+  SanitizeMeshTopology(out, &repair);
 
   // Extract render vertex attributes only when the caller retains geometry.
   // Metadata-only consumers source these arrays elsewhere; decoding/copying
   // large face-varying normals and UVs here would be pure transient overhead.
   if (config_.mesh.retain_geometry || config_.mesh.retain_custom_primvars) {
-    ExtractMeshPrimvars(prim, out, !config_.mesh.retain_geometry);
+    ExtractMeshPrimvars(prim, out, !config_.mesh.retain_geometry, &repair);
   }
 
   // Uniformly pre-tessellate authored subdivision surfaces before building
@@ -61,9 +63,13 @@ bool RenderSceneConverter::Impl::ConvertMesh(const Stage& stage, const UsdPrim& 
     subdivision_level = level_it->second;
   }
   std::string subdivision_scheme;
-  const bool subdivide = subdivision_level > 0 &&
+  const bool authored_subd =
       GetPropToken(prim, "subdivisionScheme", &subdivision_scheme) &&
       subdivision_scheme != "none";
+  // Direct (patch) subdivision replaces refinement for catmullClark meshes.
+  const bool direct_subd = config_.mesh.subdivision_direct && authored_subd &&
+                           subdivision_scheme == "catmullClark";
+  const bool subdivide = authored_subd && (subdivision_level > 0 || direct_subd);
   SkinBindingInfo sb;
   const bool has_skin_binding = GetSkinBinding(prim, &sb);
   const auto blend_shapes = GetBlendShapes(prim);
@@ -157,130 +163,226 @@ bool RenderSceneConverter::Impl::ConvertMesh(const Stage& stage, const UsdPrim& 
       mesh_view.num_holes = static_cast<uint32_t>(hole_indices.size());
     }
 
-    struct RefinedChannel {
-      FloatChunked* data;
-      Interpolation* interpolation;
-      uint32_t stride;
-      bool face_varying;
-    };
-    std::vector<RefinedChannel> channels;
-    auto add_channel = [&](FloatChunked* data, Interpolation* interpolation,
-                           uint32_t stride) {
-      if (!data->empty() && (*interpolation == Interpolation::FaceVarying ||
-                             *interpolation == Interpolation::Vertex ||
-                             *interpolation == Interpolation::Varying)) {
-        channels.push_back(
-            RefinedChannel{data, interpolation, stride,
-                           *interpolation == Interpolation::FaceVarying});
-      }
-    };
-    add_channel(&out->texcoords_0, &out->texcoords_0_interp, 2);
-    add_channel(&out->texcoords_1, &out->texcoords_1_interp, 2);
-    const uint32_t color_stride =
-        out->colors.size() == out->point_count() * 4 ||
-                out->colors.size() == indices.size() * 4
-            ? 4u
-            : 3u;
-    add_channel(&out->colors, &out->colors_interp, color_stride);
-    add_channel(&out->opacities, &out->opacities_interp, 1);
-
-    std::vector<std::vector<float>> channel_values(channels.size());
-    std::vector<::lightusd::tsd::FVarChannelView> fvar;
-    std::vector<::lightusd::tsd::VertexPrimvarView> vertex;
-    std::vector<size_t> fvar_channel;
-    std::vector<size_t> vertex_channel;
-    for (size_t i = 0; i < channels.size(); ++i) {
-      channel_values[i] = channels[i].data->flatten();
-      if (channels[i].face_varying) {
-        ::lightusd::tsd::FVarChannelView view;
-        view.values = channel_values[i].data();
-        view.num_values = static_cast<uint32_t>(channel_values[i].size() /
-                                                channels[i].stride);
-        view.stride = channels[i].stride;
-        view.interpolation = fvar_interp;
-        fvar.push_back(view);
-        fvar_channel.push_back(i);
+    if (direct_subd) {
+      ::lightusd::tsd::PatchTableOptions patch_options;
+      patch_options.isolation_level =
+          std::max(1, std::min(config_.mesh.subdivision_direct_isolation, 8));
+      patch_options.crease_isolation_level =
+          std::max(0, std::min(config_.mesh.subdivision_direct_crease_isolation, 8));
+      ::lightusd::tsd::PatchTable table;
+      std::string patch_error;
+      if (::lightusd::tsd::BuildPatchTable(mesh_view, subdiv_options, patch_options,
+                                         &table, &patch_error) ==
+          ::lightusd::tsd::Result::Success) {
+        out->subd_bezier = std::move(table.bezier);
+        out->subd_patches.resize(table.info.size());
+        out->subd_transition.resize(table.info.size());
+        for (size_t p = 0; p < table.info.size(); ++p) {
+          const ::lightusd::tsd::PatchInfo& in = table.info[p];
+          RenderMesh::SubdPatch& dst = out->subd_patches[p];
+          dst.face = in.base_face;
+          dst.subface = in.subface;
+          dst.depth = in.depth;
+          dst.type = static_cast<uint8_t>(in.type);
+          for (int k = 0; k < 2; ++k) {
+            dst.origin[k] = in.origin[k];
+            dst.du[k] = in.du[k];
+            dst.dv[k] = in.dv[k];
+          }
+          out->subd_transition[p] = in.transition;
+        }
       } else {
-        ::lightusd::tsd::VertexPrimvarView view;
-        view.values = channel_values[i].data();
-        view.stride = channels[i].stride;
-        view.varying = *channels[i].interpolation == Interpolation::Varying;
-        vertex.push_back(view);
-        vertex_channel.push_back(i);
+        AddWarning("Direct subdivision failed for '" + out->prim_path + "': " +
+                   patch_error + " (rendering the control cage)");
       }
-    }
-
-    ::lightusd::tsd::RefinedMesh refined;
-    std::string subdivision_error;
-    const ::lightusd::tsd::Result result = ::lightusd::tsd::Refine(
-        mesh_view, fvar.empty() ? nullptr : fvar.data(),
-        static_cast<uint32_t>(fvar.size()),
-        vertex.empty() ? nullptr : vertex.data(),
-        static_cast<uint32_t>(vertex.size()), subdiv_options, &refined,
-        &subdivision_error);
-    if (result == ::lightusd::tsd::Result::Success) {
-      out->subdivision_face_source = std::move(refined.face_source);
-      // tsd removed the hole faces; the refined faces have new numbers.
-      out->hole_faces.clear();
-      // Uniform primvars are one value per authored face. They are not vertex
-      // or face-varying subdivision channels, but every refined child face
-      // must inherit its level-0 face's value. Leaving the original short
-      // array in place made consumers index it with refined face ids; misses
-      // read as zero (notably turning indexed displayOpacity=1 into invisible
-      // patches on subdivided character meshes).
-      auto refine_uniform = [&](FloatChunked* data, Interpolation interp,
-                                uint32_t stride) {
-        if (!data || data->empty() || interp != Interpolation::Uniform ||
-            stride == 0 || data->size() != counts.size() * stride) {
-          return;
-        }
-        const std::vector<float> authored = data->flatten();
-        std::vector<float> expanded;
-        expanded.reserve(out->subdivision_face_source.size() * stride);
-        for (uint32_t source_face : out->subdivision_face_source) {
-          if (source_face >= counts.size()) return;
-          const size_t begin = static_cast<size_t>(source_face) * stride;
-          expanded.insert(expanded.end(), authored.begin() + begin,
-                          authored.begin() + begin + stride);
-        }
-        data->clear();
-        data->append(expanded.data(), expanded.size());
-      };
-      refine_uniform(&out->texcoords_0, out->texcoords_0_interp, 2);
-      refine_uniform(&out->texcoords_1, out->texcoords_1_interp, 2);
-      refine_uniform(&out->colors, out->colors_interp, color_stride);
-      refine_uniform(&out->opacities, out->opacities_interp, 1);
-      out->points.clear();
-      out->points.append_exact(refined.points.data(), refined.points.size());
-      out->face_vertex_counts.clear();
-      out->face_vertex_counts.append_exact(refined.face_vertex_counts.data(),
-                                           refined.face_vertex_counts.size());
-      out->face_vertex_indices.clear();
-      out->face_vertex_indices.append_exact(refined.face_vertex_indices.data(),
-                                            refined.face_vertex_indices.size());
-      for (size_t i = 0; i < refined.fvar.size(); ++i) {
-        RefinedChannel& channel = channels[fvar_channel[i]];
-        channel.data->clear();
-        channel.data->append(refined.fvar[i].data(), refined.fvar[i].size());
-        *channel.interpolation = Interpolation::FaceVarying;
-      }
-      for (size_t i = 0; i < refined.vertex_primvars.size(); ++i) {
-        RefinedChannel& channel = channels[vertex_channel[i]];
-        channel.data->clear();
-        channel.data->append(refined.vertex_primvars[i].data(),
-                             refined.vertex_primvars[i].size());
-      }
-      out->normals.clear();
-      out->tangents.clear();
-      out->triangulated_indices.clear();
-      out->triangulated_face_vertex_indices.clear();
-      out->face_triangle_offsets.clear();
-      out->is_triangulated = false;
-      ComputePointBounds(out->points, &out->bbox_min, &out->bbox_max,
-                         &out->has_bbox);
     } else {
-      AddWarning("Subdivision failed for '" + out->prim_path + "': " +
-                 subdivision_error);
+      struct RefinedChannel {
+        FloatChunked* data;
+        Interpolation* interpolation;
+        uint32_t stride;
+        bool face_varying;
+      };
+      std::vector<RefinedChannel> channels;
+      auto add_channel = [&](FloatChunked* data, Interpolation* interpolation,
+                             uint32_t stride) {
+        if (!data->empty() && (*interpolation == Interpolation::FaceVarying ||
+                               *interpolation == Interpolation::Vertex ||
+                               *interpolation == Interpolation::Varying)) {
+          channels.push_back(
+              RefinedChannel{data, interpolation, stride,
+                             *interpolation == Interpolation::FaceVarying});
+        }
+      };
+      add_channel(&out->texcoords_0, &out->texcoords_0_interp, 2);
+      add_channel(&out->texcoords_1, &out->texcoords_1_interp, 2);
+      const uint32_t color_stride =
+          out->colors.size() == out->point_count() * 4 ||
+                  out->colors.size() == indices.size() * 4
+              ? 4u
+              : 3u;
+      add_channel(&out->colors, &out->colors_interp, color_stride);
+      add_channel(&out->opacities, &out->opacities_interp, 1);
+
+      // Custom primvars go through the same refinement. Those that cannot (no
+      // interpolation rule, or a count that does not fit the cage) are dropped
+      // below rather than left at the size of the cage.
+      const size_t builtin_channels = channels.size();
+      std::vector<VertexAttribute*> custom;  // channel builtin_channels + i
+      std::vector<size_t> unrefined;         // indices into out->primvars
+      for (size_t a = 0; a < out->primvars.size(); ++a) {
+        VertexAttribute& attr = out->primvars[a];
+        if (attr.interpolation == Interpolation::Constant) continue;
+        const size_t elems = attr.has_indices() ? attr.indices.size()
+                                                : attr.element_count();
+        if (attr.interpolation == Interpolation::Uniform) {
+          if (elems != counts.size()) unrefined.push_back(a);
+          continue;
+        }
+        const uint32_t stride = attr.format == VertexFormat::Float  ? 1u
+                                : attr.format == VertexFormat::Vec2 ? 2u
+                                : attr.format == VertexFormat::Vec3 ? 3u
+                                : attr.format == VertexFormat::Vec4 ? 4u
+                                                                    : 0u;
+        const bool face_varying =
+            attr.interpolation == Interpolation::FaceVarying;
+        if (stride == 0 ||
+            elems != (face_varying ? indices.size() : out->point_count())) {
+          unrefined.push_back(a);
+          continue;
+        }
+        channels.push_back(RefinedChannel{&attr.float_data,
+                                          &attr.interpolation, stride,
+                                          face_varying});
+        custom.push_back(&attr);
+      }
+
+      std::vector<std::vector<float>> channel_values(channels.size());
+      std::vector<::lightusd::tsd::FVarChannelView> fvar;
+      std::vector<::lightusd::tsd::VertexPrimvarView> vertex;
+      std::vector<size_t> fvar_channel;
+      std::vector<size_t> vertex_channel;
+      for (size_t i = 0; i < channels.size(); ++i) {
+        channel_values[i] = channels[i].data->flatten();
+        if (i >= builtin_channels && custom[i - builtin_channels]->has_indices()) {
+          // Validated by ExtractMeshPrimvars.
+          channel_values[i] =
+              GatherTuples(channel_values[i].data(), channels[i].stride,
+                           custom[i - builtin_channels]->indices.flatten());
+        }
+        if (channels[i].face_varying) {
+          ::lightusd::tsd::FVarChannelView view;
+          view.values = channel_values[i].data();
+          view.num_values = static_cast<uint32_t>(channel_values[i].size() /
+                                                  channels[i].stride);
+          view.stride = channels[i].stride;
+          view.interpolation = fvar_interp;
+          fvar.push_back(view);
+          fvar_channel.push_back(i);
+        } else {
+          ::lightusd::tsd::VertexPrimvarView view;
+          view.values = channel_values[i].data();
+          view.stride = channels[i].stride;
+          view.varying = *channels[i].interpolation == Interpolation::Varying;
+          vertex.push_back(view);
+          vertex_channel.push_back(i);
+        }
+      }
+
+      ::lightusd::tsd::RefinedMesh refined;
+      std::string subdivision_error;
+      const ::lightusd::tsd::Result result = ::lightusd::tsd::Refine(
+          mesh_view, fvar.empty() ? nullptr : fvar.data(),
+          static_cast<uint32_t>(fvar.size()),
+          vertex.empty() ? nullptr : vertex.data(),
+          static_cast<uint32_t>(vertex.size()), subdiv_options, &refined,
+          &subdivision_error);
+      if (result == ::lightusd::tsd::Result::Success) {
+        out->subdivision_face_source = std::move(refined.face_source);
+        // tsd removed the hole faces; the refined faces have new numbers.
+        out->hole_faces.clear();
+        // Uniform primvars are one value per authored face. They are not vertex
+        // or face-varying subdivision channels, but every refined child face
+        // must inherit its level-0 face's value. Leaving the original short
+        // array in place made consumers index it with refined face ids; misses
+        // read as zero (notably turning indexed displayOpacity=1 into invisible
+        // patches on subdivided character meshes).
+        auto refine_uniform = [&](FloatChunked* data, Interpolation interp,
+                                  uint32_t stride) {
+          if (!data || data->empty() || interp != Interpolation::Uniform ||
+              stride == 0 || data->size() != counts.size() * stride) {
+            return;
+          }
+          const std::vector<float> authored = data->flatten();
+          std::vector<float> expanded;
+          expanded.reserve(out->subdivision_face_source.size() * stride);
+          for (uint32_t source_face : out->subdivision_face_source) {
+            if (source_face >= counts.size()) return;
+            const size_t begin = static_cast<size_t>(source_face) * stride;
+            expanded.insert(expanded.end(), authored.begin() + begin,
+                            authored.begin() + begin + stride);
+          }
+          data->clear();
+          data->append(expanded.data(), expanded.size());
+        };
+        refine_uniform(&out->texcoords_0, out->texcoords_0_interp, 2);
+        refine_uniform(&out->texcoords_1, out->texcoords_1_interp, 2);
+        refine_uniform(&out->colors, out->colors_interp, color_stride);
+        refine_uniform(&out->opacities, out->opacities_interp, 1);
+        // Custom uniform primvars keep their values and select them per refined
+        // face through the index channel, whatever their format.
+        for (VertexAttribute& attr : out->primvars) {
+          if (attr.interpolation != Interpolation::Uniform) continue;
+          const std::vector<uint32_t> authored = attr.indices.flatten();
+          if ((authored.empty() ? attr.element_count() : authored.size()) !=
+              counts.size()) {
+            continue;  // dropped below
+          }
+          attr.indices.clear();
+          for (uint32_t face : out->subdivision_face_source) {
+            attr.indices.push_back(authored.empty() ? face : authored[face]);
+          }
+        }
+        out->points.clear();
+        out->points.append_exact(refined.points.data(), refined.points.size());
+        out->face_vertex_counts.clear();
+        out->face_vertex_counts.append_exact(refined.face_vertex_counts.data(),
+                                             refined.face_vertex_counts.size());
+        out->face_vertex_indices.clear();
+        out->face_vertex_indices.append_exact(refined.face_vertex_indices.data(),
+                                              refined.face_vertex_indices.size());
+        for (size_t i = 0; i < refined.fvar.size(); ++i) {
+          RefinedChannel& channel = channels[fvar_channel[i]];
+          channel.data->clear();
+          channel.data->append(refined.fvar[i].data(), refined.fvar[i].size());
+          *channel.interpolation = Interpolation::FaceVarying;
+        }
+        for (size_t i = 0; i < refined.vertex_primvars.size(); ++i) {
+          RefinedChannel& channel = channels[vertex_channel[i]];
+          channel.data->clear();
+          channel.data->append(refined.vertex_primvars[i].data(),
+                               refined.vertex_primvars[i].size());
+        }
+        for (VertexAttribute* attr : custom) attr->indices.clear();
+        // Last: this invalidates the attribute pointers above.
+        for (size_t u = unrefined.size(); u-- > 0;) {
+          const auto dropped = out->primvars.begin() +
+                               static_cast<std::ptrdiff_t>(unrefined[u]);
+          AddWarning("Mesh '" + out->prim_path + "': primvar '" +
+                     dropped->name + "' cannot be subdivided; dropped");
+          out->primvars.erase(dropped);
+        }
+        out->normals.clear();
+        out->tangents.clear();
+        out->triangulated_indices.clear();
+        out->triangulated_face_vertex_indices.clear();
+        out->face_triangle_offsets.clear();
+        out->is_triangulated = false;
+        ComputePointBounds(out->points, &out->bbox_min, &out->bbox_max,
+                           &out->has_bbox);
+      } else {
+        AddWarning("Subdivision failed for '" + out->prim_path + "': " +
+                   subdivision_error);
+      }
     }
   } else if (subdivide && deformed) {
     AddWarning("Subdivision skipped for deformed mesh '" + out->prim_path +

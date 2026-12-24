@@ -1052,6 +1052,28 @@ void Gui::drawDockspaceAndMenu() {
         if (ImGui::MenuItem("Scale", "R", tScale)) xformMode_ = TransformMode::Scale;
         ImGui::EndMenu();
       }
+      if ((curveData_.has[0] || curveData_.has[1]) && ImGui::BeginMenu("Curve values")) {
+        CurveDisplay& c = curveData_.display;
+        if (curveData_.has[0]) {
+          const float* data = curveData_.range[0];
+          if (!c.haveRange) std::copy(data, data + 2, c.range);
+          ImGui::Combo("Colormap", &c.colormap, kCurveColormapNames, kCurveColormaps);
+          if (ImGui::DragFloatRange2("Range", &c.range[0], &c.range[1],
+                                     std::max((data[1] - data[0]) * 0.005f, 1e-6f), 0.0f, 0.0f, "%.4g"))
+            c.haveRange = true;
+          if (ImGui::MenuItem("Range of the data", nullptr, !c.haveRange, c.haveRange)) c.haveRange = false;
+        }
+        if (curveData_.has[1]) {
+          const float* data = curveData_.range[1];
+          if (ImGui::Checkbox("Clip", &c.clip) && c.clip && c.clipRange[0] == 0.0f && c.clipRange[1] == 1.0f)
+            std::copy(data, data + 2, c.clipRange);
+          if (c.clip)
+            ImGui::DragFloatRange2("Show", &c.clipRange[0], &c.clipRange[1],
+                                   std::max((data[1] - data[0]) * 0.005f, 1e-6f), data[0], data[1], "%.4g");
+          ImGui::SliderFloat("Trail", &c.trail, 0.0f, std::max(data[1] - data[0], 1e-6f), "%.4g");
+        }
+        ImGui::EndMenu();
+      }
       ImGui::SetNextItemWidth(80.0f);
       ImGui::SliderFloat("Tessellation", &tessQuality_, 0.25f, 4.0f, "%.2f");
       ImGui::Separator();
@@ -5439,15 +5461,15 @@ int Gui::pickMeshSingle(
         wrapCoord(xf.m00 * u + xf.m01 * v + xf.tx, dm.opacitySample.wrapS);
     const float sv =
         wrapCoord(xf.m10 * u + xf.m11 * v + xf.ty, dm.opacitySample.wrapT);
-    const int px =
+    const int texX =
         std::min(img.width - 1, std::max(0, static_cast<int>(su * img.width)));
-    const int py = std::min(img.height - 1,
-                            std::max(0, static_cast<int>(sv * img.height)));
+    const int texY = std::min(img.height - 1,
+                              std::max(0, static_cast<int>(sv * img.height)));
     const int channel =
         std::max(0, std::min(dm.opacityChannel, img.channels - 1));
     const size_t texel =
-        (static_cast<size_t>(py) * static_cast<size_t>(img.width) +
-         static_cast<size_t>(px)) *
+        (static_cast<size_t>(texY) * static_cast<size_t>(img.width) +
+         static_cast<size_t>(texX)) *
             static_cast<size_t>(img.channels) +
         static_cast<size_t>(channel);
     if (texel >= img.data.size()) return false;
@@ -5459,7 +5481,7 @@ int Gui::pickMeshSingle(
                    "uv=(%.4f %.4f) px=(%d %d) ch=%d texel=%d alpha=%.3f "
                    "cutoff=%.2f reject=%d\n",
                    m.absPath.c_str(), matId, dm.alphaMode, dm.opacityTex,
-                   dm.opacitySample.uvSet, su, sv, px, py, channel,
+                   dm.opacitySample.uvSet, su, sv, texX, texY, channel,
                    static_cast<int>(img.data[texel]), alpha, dm.alphaCutoff,
                    alpha < dm.alphaCutoff ? 1 : 0);
     }
@@ -5739,13 +5761,13 @@ int Gui::pickMeshSingle(
     light3d::Vec3 localRd{rd.x, rd.y, rd.z};
     {
       const light3d::Mat4 invW = W.inverse();
-      const float* m = invW.m;
-      localRo = light3d::Vec3{m[0] * ro.x + m[4] * ro.y + m[8] * ro.z + m[12],
-                             m[1] * ro.x + m[5] * ro.y + m[9] * ro.z + m[13],
-                             m[2] * ro.x + m[6] * ro.y + m[10] * ro.z + m[14]};
-      localRd = light3d::Vec3{m[0] * rd.x + m[4] * rd.y + m[8] * rd.z,
-                              m[1] * rd.x + m[5] * rd.y + m[9] * rd.z,
-                              m[2] * rd.x + m[6] * rd.y + m[10] * rd.z};
+      const float* inv = invW.m;
+      localRo = light3d::Vec3{inv[0] * ro.x + inv[4] * ro.y + inv[8] * ro.z + inv[12],
+                             inv[1] * ro.x + inv[5] * ro.y + inv[9] * ro.z + inv[13],
+                             inv[2] * ro.x + inv[6] * ro.y + inv[10] * ro.z + inv[14]};
+      localRd = light3d::Vec3{inv[0] * rd.x + inv[4] * rd.y + inv[8] * rd.z,
+                              inv[1] * rd.x + inv[5] * rd.y + inv[9] * rd.z,
+                              inv[2] * rd.x + inv[6] * rd.y + inv[10] * rd.z};
     }
     auto hitRunBox = [&](const float* box, float tMax) {
       const float idx = (localRd.x != 0.0f) ? 1.0f / localRd.x : 1e30f;

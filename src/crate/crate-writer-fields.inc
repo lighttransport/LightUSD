@@ -377,8 +377,8 @@
         CrateField f;
         f.token_index.value = FieldToken(kTokPermission);
         f.value_rep = ValueRep::Make(
-            CrateTypeId::Token, InternToken(prim.meta().permission()), false,
-            true);
+            CrateTypeId::Permission, prim.meta().permission() == "private" ? 1 : 0,
+            false, true);
         fieldset.push_back(WFieldCount());
         WPushField(f);
       }
@@ -836,6 +836,15 @@
         f.token_index.value = InternToken("comment");
         uint32_t str_idx = InternString(layer.meta().comment);
         f.value_rep = ValueRep::Make(CrateTypeId::String, str_idx, false, true);
+        fieldset.push_back(WFieldCount());
+        WPushField(f);
+      }
+
+      if (layer.meta().hasOwnedSubLayers_set) {
+        CrateField f;
+        f.token_index.value = InternToken("hasOwnedSubLayers");
+        f.value_rep = ValueRep::Make(
+            CrateTypeId::Bool, layer.meta().hasOwnedSubLayers ? 1 : 0, false, true);
         fieldset.push_back(WFieldCount());
         WPushField(f);
       }

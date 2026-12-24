@@ -27,6 +27,13 @@ inline bool Num(const Value* v, double* out) {
   return false;
 }
 
+// A face vertex count or index read as double: a negative (malformed) value
+// becomes 0 for a count, so the face is skipped, and out of range for an index.
+inline size_t FaceCount(double v) { return v > 0 ? static_cast<size_t>(v) : 0; }
+inline size_t FaceIndex(double v) {
+  return v >= 0 ? static_cast<size_t>(v) : static_cast<size_t>(-1);
+}
+
 // 2..4 component vectors, quaternions (w, x, y, z) included.
 inline bool Vec(const Value* v, size_t n, double* out) {
   if (!v) return false;
@@ -56,6 +63,11 @@ inline const Value* Prop(const UsdPrim& p, const char* name) { return p.GetPrope
 
 inline bool GetNum(const UsdPrim& p, const char* name, double* out) { return Num(Prop(p, name), out); }
 
+/// The number authored on `p`; false for a schema fallback.
+inline bool GetAuthoredNum(const UsdPrim& p, const char* name, double* out) {
+  return p.HasAuthoredProperty(name) && GetNum(p, name, out);
+}
+
 inline std::string GetTok(const UsdPrim& p, const char* name) {
   const Value* v = Prop(p, name);
   if (!v) return {};
@@ -69,6 +81,15 @@ inline bool GetBool(const UsdPrim& p, const char* name, bool* out) {
   if (!v) return false;
   if (const bool* b = v->as_bool()) return *out = *b, true;
   return false;
+}
+
+/// `si` (kg/m^3) in the units of the stage.
+inline double DefaultDensity(const Stage& stage, double si) {
+  const StageMeta& meta = stage.GetMeta();
+  const double meters = meta.metersPerUnit, kilograms = meta.kilogramsPerUnit;
+  if (!(meters > 0) || !(kilograms > 0) || !std::isfinite(meters) || !std::isfinite(kilograms)) return si;
+  if (meters == 1 && kilograms == 1) return si;
+  return si * meters * meters * meters / kilograms;
 }
 
 /// True when `path` lies below a native instance. Such a prim is visited by Stage::TraverseInstanceProxies, but

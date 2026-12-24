@@ -23,6 +23,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <condition_variable>
+#include <deque>
 #include <future>
 #include <iomanip>
 #include <limits>
@@ -68,6 +70,8 @@
 #include "tydra/texture-util.hh"       // tydra::ResizeImage (UDIM tile normalize)
 #include "image-loader.hh"             // DomeLight envmap decode (IBL bake)
 #include "mesh_build.hh"               // UpdatePreviewLight
+#include "moving_curves.hh"            // kPosePointsPerThread
+#include "skinning.hh"                 // DeformParallelFor
 #include "preview_cache.hh"
 #include "displacement_bake.hh"        // Ptex-aware coarse geometry bake
 #include "lightrt_mtlx_bridge.hh"      // BakeLightRtOpenPBR (core material bake)
@@ -438,12 +442,6 @@ inline matrix4d Mat4dFromArray(const double d[16]) {
   for (int i = 0; i < 4; ++i)
     for (int j = 0; j < 4; ++j) m.m[i][j] = d[i * 4 + j];
   return m;
-}
-
-inline void RowMatrixToColumnMajor(const double src[16], float dst[16]) {
-  for (int row = 0; row < 4; ++row)
-    for (int col = 0; col < 4; ++col)
-      dst[col * 4 + row] = static_cast<float>(src[row * 4 + col]);
 }
 
 inline void TransformRowPoint(const double m[16], float x, float y, float z,
@@ -1401,6 +1399,64 @@ bool FillFlatGeometry(const tydn::RenderMesh& m, DrawMeshCPU* dm,
   }
 
   if (dm->vertices.empty()) return false;
+
+  // --subd-direct: carry the limit-surface patches plus, per cage triangle,
+  // its base face and the face-corner slot of each vertex, so a patch hit can
+  // be mapped back onto the cage triangle that holds its face parameter.
+  dm->subd = DrawSubdCPU();
+  if (!m.subd_patches.empty() &&
+      (!haveCornerMap || m.subd_bezier.size() != m.subd_patches.size() * 48 ||
+       faceOffsets.size() != m.face_vertex_counts.size() + 1)) {
+    LOGW("--subd-direct: %s: patch table does not match the cage (corner map "
+         "%d, bezier %zu/%zu, face offsets %zu/%zu); tracing the cage",
+         m.prim_path.c_str(), int(haveCornerMap), m.subd_bezier.size(),
+         m.subd_patches.size() * 48, faceOffsets.size(),
+         m.face_vertex_counts.size() + 1);
+  }
+  if (!m.subd_patches.empty() && haveCornerMap &&
+      m.subd_bezier.size() == m.subd_patches.size() * 48 &&
+      faceOffsets.size() == m.face_vertex_counts.size() + 1) {
+    const size_t ntri = ncorners / 3;
+    DrawSubdCPU& sd = dm->subd;
+    sd.triFace.resize(ntri);
+    sd.triSlots.resize(ntri);
+    for (size_t t = 0; t < ntri; ++t) {
+      const uint32_t c0 = m.triangulated_face_vertex_indices[t * 3];
+      const auto it = std::upper_bound(faceOffsets.begin(), faceOffsets.end(), c0);
+      const uint32_t f =
+          it == faceOffsets.begin() ? 0u
+                                    : static_cast<uint32_t>(it - faceOffsets.begin() - 1);
+      uint32_t slots = 0;
+      for (int k = 0; k < 3; ++k) {
+        const uint32_t cid = m.triangulated_face_vertex_indices[t * 3 + k];
+        const uint32_t slot = (f + 1 < faceOffsets.size() && cid >= faceOffsets[f] &&
+                               cid < faceOffsets[f + 1])
+                                  ? cid - faceOffsets[f]
+                                  : 0xFFu;
+        slots |= std::min<uint32_t>(slot, 0xFFu) << (8 * k);
+      }
+      sd.triFace[t] = f;
+      sd.triSlots[t] = slots;
+    }
+    sd.bezier = m.subd_bezier;
+    sd.transition = m.subd_transition;
+    sd.patches.resize(m.subd_patches.size());
+    for (size_t p = 0; p < m.subd_patches.size(); ++p) {
+      const auto& in = m.subd_patches[p];
+      DrawSubdPatchCPU& out = sd.patches[p];
+      out.face = in.face;
+      out.subface = in.subface;
+      out.corners = static_cast<uint16_t>(
+          in.face < m.face_vertex_counts.size()
+              ? std::min<uint32_t>(m.face_vertex_counts[in.face], 0xFFFFu)
+              : 0u);
+      for (int k = 0; k < 2; ++k) {
+        out.origin[k] = in.origin[k];
+        out.du[k] = in.du[k];
+        out.dv[k] = in.dv[k];
+      }
+    }
+  }
   dm->submeshes.push_back(
       DrawSubmesh{0, static_cast<uint32_t>(dm->indices.size()), 0});
 
@@ -1752,15 +1808,15 @@ bool ExpandPtexCorners(const tydn::RenderMesh& source, DrawMeshCPU* mesh) {
     const size_t refinedFace = size_t(authored) / 4u;
     const float su0 = faceU0[refinedFace], sv0 = faceV0[refinedFace];
     const float su1 = faceU1[refinedFace], sv1 = faceV1[refinedFace];
-    const float corners[4][2] = {
+    const float faceCorners[4][2] = {
         {su0, sv1}, {su1, sv1}, {su1, sv0}, {su0, sv0}};
     expanded.indices.push_back(static_cast<uint32_t>(i));
     expanded.vertices.push_back(mesh->vertices[old]);
     // Ptex materials use intrinsic face coordinates, not an authored primvar.
     // Isolated Ptex batches therefore carry these in the ordinary UV0 lane so
     // every existing raster and RT interpolation path sees the same values.
-    expanded.vertices.back().u = corners[ordinal][0];
-    expanded.vertices.back().v = corners[ordinal][1];
+    expanded.vertices.back().u = faceCorners[ordinal][0];
+    expanded.vertices.back().v = faceCorners[ordinal][1];
     newToOld.push_back(old);
     if (hasColor) {
       for (size_t k = 0; k < 3; ++k)
@@ -1847,11 +1903,34 @@ bool ExpandPtexCorners(const tydn::RenderMesh& source, DrawMeshCPU* mesh) {
 void TransformDrawVertices(const double world[16], DrawMeshCPU* mesh) {
   float m[16];
   for (int k = 0; k < 16; ++k) m[k] = static_cast<float>(world[k]);
+  // Normals transform by the inverse transpose of the linear part: with
+  // columns a, b, c that is (b x c, c x a, a x b) / det. The 1/|det| scale
+  // drops out in the normalization below; its sign keeps mirrored
+  // transforms' normals on the correct side.
+  float nm[9];
+  {
+    const double a[3] = {world[0], world[1], world[2]};
+    const double b[3] = {world[4], world[5], world[6]};
+    const double c[3] = {world[8], world[9], world[10]};
+    const double bc[3] = {b[1] * c[2] - b[2] * c[1], b[2] * c[0] - b[0] * c[2],
+                          b[0] * c[1] - b[1] * c[0]};
+    const double ca[3] = {c[1] * a[2] - c[2] * a[1], c[2] * a[0] - c[0] * a[2],
+                          c[0] * a[1] - c[1] * a[0]};
+    const double ab[3] = {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
+                          a[0] * b[1] - a[1] * b[0]};
+    const double det = a[0] * bc[0] + a[1] * bc[1] + a[2] * bc[2];
+    const double sgn = det < 0.0 ? -1.0 : 1.0;
+    for (int k = 0; k < 3; ++k) {
+      nm[k] = static_cast<float>(sgn * bc[k]);
+      nm[3 + k] = static_cast<float>(sgn * ca[k]);
+      nm[6 + k] = static_cast<float>(sgn * ab[k]);
+    }
+  }
   for (DrawVertex& v : mesh->vertices) {
     float wp[3], wn[3];
     for (int c = 0; c < 3; ++c) {
       wp[c] = v.px * m[c] + v.py * m[4 + c] + v.pz * m[8 + c] + m[12 + c];
-      wn[c] = v.nx * m[c] + v.ny * m[4 + c] + v.nz * m[8 + c];
+      wn[c] = v.nx * nm[c] + v.ny * nm[3 + c] + v.nz * nm[6 + c];
     }
     v.px = wp[0]; v.py = wp[1]; v.pz = wp[2];
     const float nl =
@@ -1861,6 +1940,17 @@ void TransformDrawVertices(const double world[16], DrawMeshCPU* mesh) {
     } else {
       v.nx = v.ny = v.nz = 0.0f;
     }
+  }
+  // --subd-direct patches live in the same space as the vertices; Bezier
+  // patches are affine-invariant, so moving the control points moves the
+  // limit surface exactly.
+  std::vector<float>& cp = mesh->subd.bezier;
+  for (size_t i = 0; i + 2 < cp.size(); i += 3) {
+    float wp[3];
+    for (int c = 0; c < 3; ++c)
+      wp[c] = cp[i] * m[c] + cp[i + 1] * m[4 + c] + cp[i + 2] * m[8 + c] +
+              m[12 + c];
+    cp[i] = wp[0]; cp[i + 1] = wp[1]; cp[i + 2] = wp[2];
   }
   // A mirroring transform turns the triangles around; keep the authored front.
   const float det = m[0] * (m[5] * m[10] - m[6] * m[9]) -
@@ -3719,7 +3809,163 @@ struct CoreTexCache {
   bool ptexBudgetWarned = false;
   bool deferOrdinary = false;
   LoadControl* progress = nullptr;
+
+  // Parallel ordinary-texture decode. A miss reserves its draw slot at once
+  // and hands the read + decode to a worker; results are settled -- budget
+  // charged, pixels moved into the slot -- strictly in request order, before
+  // anything reads pixels or the decoder's budget changes. Budget decisions
+  // and slot indices are therefore exactly those of a serial decode.
+  struct Pool {
+    explicit Pool(unsigned n) {
+      for (unsigned i = 0; i < n; ++i)
+        threads.emplace_back([this] {
+          for (;;) {
+            std::function<void()> job;
+            {
+              std::unique_lock<std::mutex> lock(mu);
+              cv.wait(lock, [this] { return stop || !jobs.empty(); });
+              if (jobs.empty()) return;
+              job = std::move(jobs.front());
+              jobs.pop_front();
+            }
+            job();
+          }
+        });
+    }
+    ~Pool() {
+      { std::lock_guard<std::mutex> lock(mu); stop = true; }
+      cv.notify_all();
+      for (std::thread& t : threads) t.join();
+    }
+    void submit(std::function<void()> job) {
+      { std::lock_guard<std::mutex> lock(mu); jobs.push_back(std::move(job)); }
+      cv.notify_one();
+    }
+    std::mutex mu;
+    std::condition_variable cv;
+    std::deque<std::function<void()>> jobs;
+    std::vector<std::thread> threads;
+    bool stop = false;
+  };
+  struct PendingDecode {
+    int idx = -1;
+    bool srgb = false;
+    bool inferSrgb = false;
+    std::string asset;
+    uint64_t headerBytes = 0;  // RGBA8 bytes at the file's own size
+    std::vector<std::tuple<int, int, size_t>> derived;  // MaterialX overrides
+    std::shared_ptr<std::pair<bool, tydn::TextureDecoder::Pending>> result;
+    std::future<void> done;
+  };
+  // MaterialX transfer-override textures being built on the pool. Their
+  // slots are only read once settled; the source texels they read stay put
+  // (a vector's buffer survives the textures vector reallocating).
+  struct DerivedBuild {
+    int id = -1;
+    std::shared_ptr<DrawTextureCPU> tex;
+    std::future<void> done;
+  };
+  std::unique_ptr<Pool> pool;
+  std::deque<PendingDecode> pending;
+  std::vector<DerivedBuild> derivedBuilds;
+  DrawScene* draw = nullptr;
 };
+
+void TonemapHDRToRGBA8(const std::vector<float>& rgb, uint32_t width,
+                       uint32_t height, light3d::Image* out);
+
+// Settle queued decodes, oldest first, until texture `upTo` (or all, -1) is
+// final. A decode that fails here (a file whose header read fine but whose
+// body did not) leaves its slot empty: the slot index was already handed out.
+void SettleCoreTextures(CoreTexCache& tc, int upTo = -1) {
+  while (!tc.pending.empty() &&
+         (upTo < 0 || tc.pending.front().idx <= upTo)) {
+    CoreTexCache::PendingDecode p = std::move(tc.pending.front());
+    tc.pending.pop_front();
+    p.done.wait();
+    DrawTextureCPU& dt = tc.draw->textures[static_cast<size_t>(p.idx)];
+    tydn::DecodedImage img;
+    bool srgb = p.srgb;
+    if (p.result->first && tc.decoder->Admit(&p.result->second, &img)) {
+      dt.image.width = static_cast<int>(img.width);
+      dt.image.height = static_cast<int>(img.height);
+      dt.image.channels = 4;
+      if (img.hdr) {
+        dt.hdrRGB = std::move(img.float_pixels);
+        TonemapHDRToRGBA8(dt.hdrRGB, img.width, img.height, &dt.image);
+      } else {
+        if (p.inferSrgb) srgb = img.srgb;
+        dt.image.data = std::move(img.pixels);
+        dt.rgba16 = std::move(img.pixels16);
+      }
+    } else {
+      LOGW("core: texture '%s' failed to decode", p.asset.c_str());
+    }
+    dt.isHDR = !dt.hdrRGB.empty();
+    dt.srgb = srgb;
+    for (const auto& [derivedId, correction, maxBytes] : p.derived) {
+      const DrawTextureCPU& src = tc.draw->textures[static_cast<size_t>(p.idx)];
+      if (!MaterialXTransferOverrideEligible(src, correction, maxBytes))
+        continue;
+      // Copying and converting a large texture is memory-bound: run it on
+      // the pool and install it when settled.
+      CoreTexCache::DerivedBuild b;
+      b.id = derivedId;
+      b.tex = std::make_shared<DrawTextureCPU>();
+      MaterialXTransferOverrideHeader(src, correction, b.tex.get());
+      const size_t count = static_cast<size_t>(src.image.width) *
+                           static_cast<size_t>(src.image.height);
+      auto task = std::make_shared<std::packaged_task<void()>>(
+          [tex = b.tex, from = src.image.data.data(), count,
+           srcSrgb = src.srgb, transferCorrection = correction] {
+            uint8_t lut[256];
+            MaterialXTransferOverrideLut(srcSrgb, transferCorrection, lut);
+            tex->image.data.resize(count * 4u);
+            MaterialXTransferOverrideTexels(from, count, lut,
+                                            tex->image.data.data());
+          });
+      b.done = task->get_future();
+      if (tc.pool) tc.pool->submit([task] { (*task)(); });
+      else (*task)();
+      tc.derivedBuilds.push_back(std::move(b));
+    }
+    if (tc.progress) tc.progress->texturesDone.fetch_add(1);
+  }
+  // Install finished override textures up to `upTo` (all when -1).
+  auto& builds = tc.derivedBuilds;
+  for (auto it = builds.begin(); it != builds.end();) {
+    if (upTo >= 0 && it->id > upTo) { ++it; continue; }
+    it->done.wait();
+    tc.draw->textures[static_cast<size_t>(it->id)] = std::move(*it->tex);
+    it = builds.erase(it);
+  }
+}
+
+// The graph bake's view of the queue above.
+MaterialXPendingTextures CorePendingTextureHooks(CoreTexCache& tc) {
+  MaterialXPendingTextures hooks;
+  auto find = [&tc](int id) -> CoreTexCache::PendingDecode* {
+    for (CoreTexCache::PendingDecode& p : tc.pending)
+      if (p.idx == id) return &p;
+    return nullptr;
+  };
+  hooks.pendingBytes = [&tc, find](int id) -> long long {
+    CoreTexCache::PendingDecode* p = find(id);
+    if (!p) return -1;
+    if (p->inferSrgb) {  // its colour space is only known once decoded
+      SettleCoreTextures(tc, id);
+      return -1;
+    }
+    return static_cast<long long>(p->headerBytes);
+  };
+  hooks.settle = [&tc](int id) { SettleCoreTextures(tc, id); };
+  hooks.deferDerived = [find](int derivedId, int src, int correction,
+                              size_t maxBytes) {
+    if (CoreTexCache::PendingDecode* p = find(src))
+      p->derived.emplace_back(derivedId, correction, maxBytes);
+  };
+  return hooks;
+}
 
 // ".ktx2" suffix (case-insensitive).
 bool EndsWithKtx2(const std::string& s) {
@@ -3777,8 +4023,10 @@ void TonemapHDRToRGBA8(const std::vector<float>& rgb, uint32_t width,
 bool DecodeCoreImage(CoreTexCache& tc, const std::string& asset,
                      bool srgb, light3d::Image* out,
                      std::vector<float>* hdrRGB = nullptr,
-                     bool* inferredSrgb = nullptr) {
+                     bool* inferredSrgb = nullptr,
+                     std::vector<uint16_t>* rgba16 = nullptr) {
   if (!tc.decoder || asset.empty()) return false;
+  SettleCoreTextures(tc);  // keep budget charges in request order
   tydn::DecodedImage img;
   if (!tc.decoder->Decode(asset, srgb, &img, inferredSrgb != nullptr)) return false;
   if (img.hdr) {
@@ -3787,6 +4035,7 @@ bool DecodeCoreImage(CoreTexCache& tc, const std::string& asset,
     return !out->data.empty();
   }
   if (inferredSrgb) *inferredSrgb = img.srgb;
+  if (rgba16) *rgba16 = std::move(img.pixels16);
   out->width = static_cast<int>(img.width);
   out->height = static_cast<int>(img.height);
   out->channels = 4;
@@ -3808,6 +4057,7 @@ bool DecodeDeferredDrawTextureImpl(const DrawTextureCPU& placeholder,
                          ? static_cast<uint32_t>(runtime.maxTextureSize)
                          : 0u;
   options.budget_bytes = budgetBytes;
+  options.keep_16bit = true;
   tydn::TextureDecoder decoder(options);
   tydn::DecodedImage image;
   if (!decoder.Decode(placeholder.assetIdentifier, placeholder.srgb, &image,
@@ -3826,6 +4076,7 @@ bool DecodeDeferredDrawTextureImpl(const DrawTextureCPU& placeholder,
   } else {
     if (placeholder.inferSrgb) decoded->srgb = image.srgb;
     decoded->image.data = std::move(image.pixels);
+    decoded->rgba16 = std::move(image.pixels16);
     decoded->hdrRGB.clear();
     decoded->isHDR = false;
   }
@@ -3841,6 +4092,7 @@ bool DecodeDeferredDrawTextureImpl(const DrawTextureCPU& placeholder,
 bool DecodeCorePtexFallback(CoreTexCache& tc, const std::string& asset,
                             bool srgb, light3d::Image* out) {
   if (!tc.decoder) return false;
+  SettleCoreTextures(tc);
   tydn::DecodedImage img;
   if (!tc.decoder->DecodePtexFace(asset, 0, 0, srgb, &img)) return false;
   out->width = static_cast<int>(img.width);
@@ -4190,8 +4442,41 @@ int LoadCoreTexture(CoreTexCache& tc, DrawScene* draw,
     }
   }
 #endif
+  if (!built && tc.pool && tc.draw == draw &&
+      !::lightusd::AssetResolver::IsPackagePath(asset)) {
+    // Only files whose header reads go async: a missing or unreadable file
+    // stays on the serial path below and is negative-cached exactly as before.
+    const std::string path =
+        lightusd::io::IsAbsPath(asset) || tc.decoder->options().base_dir.empty()
+            ? asset
+            : tc.decoder->options().base_dir + "/" + asset;
+    if (auto info = lightusd::image::GetImageInfoFromFile(path)) {
+      CoreTexCache::PendingDecode p;
+      p.headerBytes = uint64_t(info.value().width) * info.value().height * 4u;
+      p.srgb = srgb;
+      p.inferSrgb = inferSrgb;
+      p.asset = asset;
+      p.result = std::make_shared<std::pair<bool, tydn::TextureDecoder::Pending>>();
+      auto task = std::make_shared<std::packaged_task<void()>>(
+          [dec = tc.decoder.get(), asset, srgb, inferSrgb, r = p.result] {
+            r->first = dec->DecodeUnadmitted(asset, srgb, &r->second, inferSrgb);
+          });
+      p.done = task->get_future();
+      tc.pool->submit([task] { (*task)(); });
+      dt.assetIdentifier = asset;
+      dt.srgb = srgb;
+      dt.wrapS = CoreWrapToDraw(rt.wrap_s);
+      dt.wrapT = CoreWrapToDraw(rt.wrap_t);
+      const int idx = static_cast<int>(draw->textures.size());
+      p.idx = idx;
+      draw->textures.push_back(std::move(dt));
+      tc.pending.push_back(std::move(p));
+      tc.byKey[key] = idx;
+      return idx;
+    }
+  }
   if (!built && !DecodeCoreImage(tc, asset, srgb, &dt.image, &dt.hdrRGB,
-                                inferSrgb ? &srgb : nullptr)) {
+                                inferSrgb ? &srgb : nullptr, &dt.rgba16)) {
     tc.byKey[key] = -1;  // negative-cache the miss
     if (tc.progress) tc.progress->texturesDone.fetch_add(1);
     return -1;
@@ -4225,10 +4510,19 @@ void FillCoreSample(const tydn::RenderTexture& rt, DrawTexSampleCPU* smp,
                     const std::string& uv0Name = std::string(),
                     const std::string& uv1Name = std::string()) {
   smp->uvSet = ResolveUvSet(rt, uv0Name, uv1Name);
+  // UsdTransform2d in USD's uv: rotate(in * scale) + translation (rotation
+  // counterclockwise). The renderers' texcoords are flipped (v' = 1 - v, see
+  // the V flip above), so apply it conjugated by the flip F(u, v) = (u, 1 - v):
+  // F M F negates the off-diagonal terms and moves the translation. Applied
+  // to v' directly, a rotation turned the wrong way and a v translation moved
+  // the wrong way (scales alone came out right).
   const float c = std::cos(rt.rotation), s = std::sin(rt.rotation);
-  smp->uv.m00 = c * rt.scale.x; smp->uv.m01 = -s * rt.scale.y;
-  smp->uv.m10 = s * rt.scale.x; smp->uv.m11 =  c * rt.scale.y;
-  smp->uv.tx = rt.offset.x; smp->uv.ty = rt.offset.y;
+  const float a00 = c * rt.scale.x, a01 = -s * rt.scale.y;
+  const float a10 = s * rt.scale.x, a11 = c * rt.scale.y;
+  smp->uv.m00 = a00; smp->uv.m01 = -a01;
+  smp->uv.m10 = -a10; smp->uv.m11 = a11;
+  smp->uv.tx = rt.offset.x + a01;
+  smp->uv.ty = 1.0f - a11 - rt.offset.y;
   smp->scale[0] = rt.scale_value.x; smp->scale[1] = rt.scale_value.y;
   smp->scale[2] = rt.scale_value.z; smp->scale[3] = rt.scale_value.w;
   smp->bias[0] = rt.bias.x; smp->bias[1] = rt.bias.y;
@@ -4399,6 +4693,7 @@ bool CopyPublicMaterial(const lightusd_stage* stage, const std::string& path,
     LUSDVIEW_READ_OPENPBR_PARAM(subsurface_color);
     LUSDVIEW_READ_OPENPBR_PARAM(subsurface_radius);
     LUSDVIEW_READ_OPENPBR_PARAM(subsurface_scale);
+    LUSDVIEW_READ_OPENPBR_PARAM(subsurface_anisotropy);
     LUSDVIEW_READ_OPENPBR_PARAM(coat_weight);
     LUSDVIEW_READ_OPENPBR_PARAM(coat_color);
     LUSDVIEW_READ_OPENPBR_PARAM(coat_roughness);
@@ -4572,6 +4867,16 @@ int BuildCoreMaterial(const lightusd_stage* stageHandle,
   auto colorSlot = [&](const tydn::ShaderParam& sp, bool srgb, int* texField,
                        DrawTexSampleCPU* smp, float* neutralize3) {
     if (sp.texture_id < 0) return;
+    // An authored raw/sRGB sourceColorSpace wins over the slot's colour
+    // default; empty/"auto" keeps it (the loader infers from the file).
+    if (static_cast<size_t>(sp.texture_id) < scratch.textures.size()) {
+      const std::string& cs =
+          scratch.textures[static_cast<size_t>(sp.texture_id)].source_color_space;
+      // Other named spaces keep the slot default: the MaterialX transfer
+      // correction handles them relative to it.
+      if (cs == "raw") srgb = false;
+      else if (cs == "sRGB" || cs == "srgb") srgb = true;
+    }
     int t = LoadCoreTexture(texCache, draw, scratch, sp.texture_id, srgb);
     if (t < 0) return;
     *texField = t;
@@ -4680,6 +4985,7 @@ int BuildCoreMaterial(const lightusd_stage* stageHandle,
     dm.opacityTex = t;
     dm.opacityChannel = channel;
     if (jpegOpacityCoverage) {
+      SettleCoreTextures(texCache, t);
       jpegOpacityCoverage =
           static_cast<size_t>(t) < draw->textures.size() &&
           looksLikeBinaryCoverage(draw->textures[static_cast<size_t>(t)].image,
@@ -5145,7 +5451,12 @@ int BuildCoreMaterial(const lightusd_stage* stageHandle,
     dm.occlusion = rm.preview_surface->occlusion.value.x;
   }
 
-  BakeMaterialXGraphTextures(&dm, draw);
+  if (texCache.pool) {
+    const MaterialXPendingTextures hooks = CorePendingTextureHooks(texCache);
+    BakeMaterialXGraphTextures(&dm, draw, false, &hooks);
+  } else {
+    BakeMaterialXGraphTextures(&dm, draw);
+  }
   DiagnoseUnsupportedRealtimeLobes(dm, draw);
   if (std::getenv("LUSDVIEW_DEBUG_MATERIALS")) {
     LOGI("core material '%s': shader=%s alpha=%.4f mode=%d opacityTex=%d "
@@ -5201,6 +5512,144 @@ bool UpdateCoreAnimatedMeshWorlds(const lightusd_stage* stage, DrawScene* draw,
       }
     }
     changed = changed || matrixChanged;
+  }
+  return changed;
+}
+
+namespace {
+// The points of a prim at a time, taken from the time samples themselves, which
+// for a crate file are views of the mapped file: no copies in between, and
+// interpolated into the caller's array on several threads. The result
+// is that of lightusd_attr_eval_ex (linear), also used for all other cases.
+class PosePoints {
+ public:
+  bool read(const lightusd_stage* stage, lightusd_prim prim, const std::string& path, double time) {
+    a_ = b_ = nullptr;
+    size_ = 0;
+    if (!lightusd_prim_has_value_clips(prim)) {
+      times_.resize(lightusd_attr_timesample_times(prim, "points", nullptr, 0));
+      lightusd_attr_timesample_times(prim, "points", times_.data(), times_.size());
+      const size_t hi = static_cast<size_t>(
+          std::upper_bound(times_.begin(), times_.end(), time) - times_.begin());
+      const size_t lo = hi ? hi - 1 : 0;  // held before the first and after the last
+      const bool between = hi > 0 && hi < times_.size() && times_[lo] < time;
+      lightusd_value_view a{}, b{};
+      // Points are never compressed in a crate, so these are not decoded.
+      if (!times_.empty() && sample(prim, lo, &a) &&
+          (!between || (sample(prim, hi, &b) && a.nbytes == b.nbytes))) {
+        a_ = static_cast<const float*>(a.data);
+        size_ = a.nbytes / sizeof(float);
+        if (between) {
+          b_ = static_cast<const float*>(b.data);
+          t_ = static_cast<float>((time - times_[lo]) / (times_[hi] - times_[lo]));
+        }
+        return true;
+      }
+    }
+    if (!ReadPublicFloatArray(stage, path, "points", time, &own_)) return false;
+    a_ = own_.data();
+    size_ = own_.size();
+    return true;
+  }
+  size_t size() const { return size_; }
+  void copy(size_t first, size_t count, float* out) const {
+    DeformParallelFor(count, kPosePointsPerThread * 3, [&](size_t begin, size_t end) {
+      const float *a = a_ + first, *b = b_ ? b_ + first : nullptr;
+      if (!b) std::copy(a + begin, a + end, out + begin);
+      else for (size_t i = begin; i < end; ++i) out[i] = a[i] + t_ * (b[i] - a[i]);  // lu_lerp_fn
+    });
+  }
+
+ private:
+  static bool sample(lightusd_prim prim, size_t index, lightusd_value_view* view) {
+    return lightusd_attr_timesample_at(prim, "points", index, nullptr, view) == LIGHTUSD_OK &&
+           view->is_array && !view->is_block && view->storage == LIGHTUSD_COMP_FLOAT32 &&
+           view->components == 3 && view->data && view->nbytes % (3 * sizeof(float)) == 0 &&
+           reinterpret_cast<uintptr_t>(view->data) % alignof(float) == 0;
+  }
+  std::vector<double> times_;
+  std::vector<float> own_;
+  const float *a_{nullptr}, *b_{nullptr};
+  size_t size_{0};
+  float t_{0.0f};
+};
+}  // namespace
+
+bool UpdateCoreMovingCarriers(const lightusd_stage* stage, DrawScene* draw,
+                              double time, bool allowParentPaths) {
+  if (!stage || !draw) return false;
+  bool changed = false;
+  auto updateWorld = [&](lightusd_prim prim, float out[16]) {
+    double world[16];
+    if (lightusd_prim_world_transform(stage, prim, time, world) != LIGHTUSD_OK) return;
+    for (int i = 0; i < 16; ++i) out[i] = static_cast<float>(world[i]);
+  };
+  auto animated = [](lightusd_prim prim, const char* name) {
+    return lightusd_attr_has_timesamples(prim, name) || lightusd_prim_has_value_clips(prim);
+  };
+  std::string read;  // the prim whose arrays are held (split prims are adjacent)
+  PosePoints points;
+  std::vector<float> widths;
+  for (DrawPointsCPU& p : draw->points) {
+    if (p.motion == CarrierMotion::None || p.scalars.still) continue;
+    const lightusd_prim prim = lightusd_stage_prim_at_path(stage, p.absPath.c_str());
+    if (!lightusd_prim_is_valid(prim)) continue;
+    if (read != p.absPath) {
+      if (!points.read(stage, prim, p.absPath, time)) continue;
+      if (!animated(prim, "widths") ||
+          !ReadPublicFloatArray(stage, p.absPath, "widths", time, &widths))
+        widths.clear();
+      read = p.absPath;
+    }
+    const size_t count = p.points.size() / 3, first = p.firstElement;
+    // A pose with fewer points keeps the others where they were.
+    const size_t have = points.size() / 3 > first ? std::min(count, points.size() / 3 - first) : 0;
+    if (have) points.copy(first * 3, have * 3, p.points.data());
+    if (widths.size() * 3 == points.size() && p.widths.size() == count && have == count)
+      std::copy_n(widths.begin() + static_cast<std::ptrdiff_t>(first), count, p.widths.begin());
+    else if (widths.size() == 1 && p.widths.size() == 1)
+      p.widths = widths;
+    updateWorld(prim, p.world);
+    changed = true;
+  }
+  for (DrawCurvesCPU& c : draw->curves) {
+    if (c.motion == CarrierMotion::None || c.scalars.still) continue;
+    const lightusd_prim prim = lightusd_stage_prim_at_path(stage, c.absPath.c_str());
+    if (!lightusd_prim_is_valid(prim)) continue;
+    // Other sizes (single-point strands were dropped, widths per strand are
+    // stored per point) need the conversion.
+    const bool newWidths = c.linearPoints && animated(prim, "widths");
+    if (c.linearPoints && points.read(stage, prim, c.absPath, time) &&
+        points.size() == c.points.size() &&
+        (!newWidths || (ReadPublicFloatArray(stage, c.absPath, "widths", time, &widths) &&
+                        widths.size() == c.widths.size()))) {
+      points.copy(0, points.size(), c.points.data());
+      if (newWidths) c.widths.swap(widths);
+    } else {
+      lightusd::api::RenderScene scene;
+      if (lightusd_render_convert_curves_ex(
+              stage, prim, time, c.tessellationSegments, nullptr, 0,
+              allowParentPaths ? 1 : 0,
+              c.hasControl() ? LIGHTUSD_CURVES_CONVERT_RETAIN_CONTROL_POINTS : 0u,
+              scene.put()) != LIGHTUSD_OK)
+        continue;
+      auto copy = [&](uint8_t kind, std::vector<float>* out) {
+        lightusd_buffer_view view{};
+        if (lightusd_render_curves_buffer(scene.get(), 0, kind, &view) == LIGHTUSD_OK &&
+            view.component_type == LIGHTUSD_COMP_FLOAT32 && view.data &&
+            view.nbytes == out->size() * sizeof(float))
+          std::memcpy(out->data(), view.data, view.nbytes);
+      };
+      copy(LIGHTUSD_CURVES_BUF_TESSELLATED_POINTS, &c.points);
+      copy(LIGHTUSD_CURVES_BUF_TESSELLATED_WIDTHS, &c.widths);
+      if (c.hasControl()) {
+        copy(LIGHTUSD_CURVES_BUF_POINTS, &c.ctrlPoints);
+        copy(LIGHTUSD_CURVES_BUF_WIDTHS, &c.ctrlWidths);
+        copy(LIGHTUSD_CURVES_BUF_NORMALS, &c.ctrlNormals);
+      }
+    }
+    updateWorld(prim, c.world);
+    changed = true;
   }
   return changed;
 }
@@ -7388,6 +7837,8 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   tydn::ConverterConfig cfg;
   cfg.material.binding_purpose = opts.materialPurpose;
   cfg.mesh.subdivision_level = std::max(0, opts.subdivisionLevel);
+  cfg.mesh.subdivision_direct = opts.subdDirect;
+  cfg.mesh.subdivision_direct_isolation = opts.subdIsolation;
   cfg.mesh.subdivision_prim_levels.insert(opts.subdivisionPrimLevels.begin(),
                                           opts.subdivisionPrimLevels.end());
   cfg.mesh.triangulate = true;
@@ -7402,7 +7853,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   // The viewer consumes tessellated polylines and immediately copies them
   // into bounded DrawCurvesCPU carriers; retaining the authored control-point
   // stream here would add another full curve-array allocation.
-  cfg.curves.retain_control_points = false;
+  cfg.curves.retain_control_points = opts.ribbonCurves;  // ribbons need them
   // Keep the converter from decoding texture pixels: it records RenderTexture
   // metadata (asset path, wrap, scale/bias, channel) regardless, and we decode
   // the pixels ourselves in LoadCoreTexture (base dir / .usdz aware).
@@ -7483,6 +7934,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   // budget soft: over-subscribe rather than drop, so the failure mode is
   // "blurrier", never "missing".
   texOpts.min_edge = opts.textureFitThresholdBytes > 0 ? 64u : 0u;
+  texOpts.keep_16bit = true;  // CUDA/HIP sample 16-bit sources unnarrowed
   lightusd::USDZReader usdzArchive;
   if (path.size() >= 5 && path.compare(path.size() - 5, 5, ".usdz") == 0 &&
       usdzArchive.OpenFile(path)) {
@@ -7491,6 +7943,19 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   texCache.decoder = std::make_unique<tydn::TextureDecoder>(texOpts);
   texCache.deferOrdinary = opts.asyncTextureDecode &&
                            !opts.forceTextureDecode && !texOpts.usdz;
+  {
+    // Decode ordinary textures on workers while materials keep resolving.
+    // Not for .usdz (the archive index is built lazily, unsynchronized) nor a
+    // hard byte budget (a texture it rejects would already own a slot).
+    unsigned threads = std::min(16u, std::max(1u, std::thread::hardware_concurrency()));
+    if (const char* env = std::getenv("LUSDVIEW_TEXTURE_THREADS"))
+      threads = static_cast<unsigned>(std::max(1, std::atoi(env)));
+    const bool hardBudget = texOpts.budget_bytes > 0 && texOpts.min_edge == 0;
+    if (!texCache.deferOrdinary && !texOpts.usdz && !hardBudget && threads > 1) {
+      texCache.pool = std::make_unique<CoreTexCache::Pool>(threads);
+      texCache.draw = draw;
+    }
+  }
 
   // Resolve a material prim path to a DrawScene material index (cached by path).
   // Unbound / unconvertible -> 0 (default gray material).
@@ -7528,6 +7993,59 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   // the mesh UV layout. Caching by path alone made later meshes reuse the first
   // mesh's routing; opacity maps then sampled unrelated coordinates (most visibly
   // on transparent lenses).
+  int displayColorFallbackMaterial = -1;
+  auto displayColorMaterial = [&]() -> int {
+    if (displayColorFallbackMaterial >= 0) {
+      return displayColorFallbackMaterial;
+    }
+    DrawMaterialCPU pass = draw->materials[0];
+    pass.name = "displayColorFallback";
+    pass.displayName = pass.name;
+    pass.baseColor[0] = pass.baseColor[1] = pass.baseColor[2] = 1.0f;
+    // Storm/usdview gives unbound displayColor geometry a visible dielectric
+    // highlight. The generic default material's 0.5 roughness makes large DCC
+    // displayColor scenes look uniformly matte, even though authored Preview
+    // Surface materials already retain their own roughness/specular controls.
+    // Apply a moderately glossy neutral fallback only to this unbound path.
+    pass.metallic = 0.0f;
+    pass.roughness = 0.32f;
+    pass.ior = 1.5f;
+    pass.useSpecularWorkflow = false;
+    pass.specularColor[0] = pass.specularColor[1] = pass.specularColor[2] = 1.0f;
+    // This is a neutral multiplier, not an authored surface shader. Leaving
+    // hasLightRtOpenPBR false makes every backend use the compact white
+    // material times displayColor; marking it as a full OpenPBR block caused
+    // the raster shaders to take the synthetic evaluator path and turn an
+    // otherwise unlit displayColor mesh black.
+    pass.hasLightRtOpenPBR = false;
+    displayColorFallbackMaterial = static_cast<int>(draw->materials.size());
+    draw->materials.push_back(std::move(pass));
+    return displayColorFallbackMaterial;
+  };
+  // --moving-curves: the material of a carrier with these opacities (none: 1). With
+  // values to colour by, the colormap takes the place of its colour, not its opacity.
+  std::unordered_map<int, int> blendedMaterials;
+  auto movingCarrierMaterial = [&](int base, bool byValue, std::vector<float>* opacities) -> int {
+    if (base < 0 || static_cast<size_t>(base) >= draw->materials.size()) return base;
+    if (byValue) {
+      const DrawMaterialCPU& authored = draw->materials[static_cast<size_t>(base)];
+      if (authored.alphaMode == static_cast<int>(AlphaMode::Blend) && authored.alpha < 1.0f) {
+        if (opacities->empty()) opacities->push_back(1.0f);
+        for (float& a : *opacities) a *= std::max(authored.alpha, 0.0f);
+      }
+      if (base != 0) base = displayColorMaterial();
+    }
+    if (draw->materials[static_cast<size_t>(base)].alphaMode != static_cast<int>(AlphaMode::Opaque) ||
+        std::none_of(opacities->begin(), opacities->end(), [](float a) { return a < 1.0f; }))
+      return base;
+    const auto it = blendedMaterials.find(base);
+    if (it != blendedMaterials.end()) return it->second;
+    DrawMaterialCPU variant = draw->materials[static_cast<size_t>(base)];
+    variant.alphaMode = static_cast<int>(AlphaMode::Blend);
+    const int idx = static_cast<int>(draw->materials.size());
+    draw->materials.push_back(std::move(variant));
+    return blendedMaterials[base] = idx;
+  };
   auto resolveMaterialPath = [&](const std::string& mpath,
                                  const std::string& uv0Name,
                                  const std::string& uv1Name) -> int {
@@ -7670,6 +8188,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   };
   auto publishAvailableTextures = [&]() {
     if (!stream || !streamOk) return;
+    SettleCoreTextures(texCache);
     if (streamedMaterialCount != draw->materials.size() ||
         streamedTextureCount != draw->textures.size()) {
       streamOk = stream->pushResources(
@@ -8021,6 +8540,32 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     if (err) *err = "core: public render-prim catalog copy failed";
     return false;
   }
+  // The catalog lists invisible prims too.
+  std::unordered_map<std::string, bool> hiddenPaths;
+  auto hidden = [&](lightusd_prim prim) {
+    std::vector<std::string> primPath;
+    bool result = false;
+    for (; lightusd_prim_is_valid(prim); prim = lightusd_prim_parent(prim)) {
+      primPath.push_back(PublicString(lightusd_prim_path(prim)));
+      const auto known = hiddenPaths.find(primPath.back());
+      if (known != hiddenPaths.end()) { result = known->second; break; }
+      lightusd::api::Value visibility;
+      lightusd_sv value{};
+      if (lightusd_prim_has_property(prim, "visibility") &&
+          lightusd_attr_eval(stage_owner.get(), prim, "visibility", time, visibility.put()) == LIGHTUSD_OK &&
+          lightusd::api::ValueString(visibility, &value) == LIGHTUSD_OK &&
+          PublicString(value) == "invisible") { result = true; break; }
+    }
+    for (const std::string& p : primPath) hiddenPaths[p] = result;
+    return result;
+  };
+  for (std::vector<PublicRenderRecord>* records : {&extracted.points, &extracted.curves})
+    records->erase(std::remove_if(records->begin(), records->end(),
+                                  [&](const PublicRenderRecord& rec) {
+                                    return hidden(lightusd_stage_prim_at_path(
+                                        stage_owner.get(), rec.path.c_str()));
+                                  }),
+                   records->end());
   struct PublicFloatArray {
     std::unique_ptr<lightusd_render_float_array,
                     decltype(&lightusd_render_float_array_destroy)> owner{
@@ -8083,6 +8628,50 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
          std::chrono::duration<double>(renderTraversalAt - pointInstancesAt)
              .count());
 
+  auto carrierMoves = [&](const PublicRenderRecord& rec) {
+    const lightusd_prim prim = lightusd_stage_prim_at_path(stage_owner.get(), rec.path.c_str());
+    return rec.animated_world || lightusd_attr_timesample_count(prim, "points") > 1 ||
+           lightusd_attr_timesample_count(prim, "widths") > 1;
+  };
+  // The values of a carrier's scalar primvar; vectors give their length.
+  auto readScalars = [&](const std::string& primPath, const std::string& name, std::vector<float>* out) {
+    if (name.empty()) return;
+    const std::string property = name.find(':') == std::string::npos ? "primvars:" + name : name;
+    const lightusd_prim prim = lightusd_stage_prim_at_path(stage_owner.get(), primPath.c_str());
+    lightusd::api::Value value;
+    lightusd_value_view view{};
+    if (lightusd_attr_eval_ex(stage_owner.get(), prim, property.c_str(), time, 1, 0, value.put()) != LIGHTUSD_OK ||
+        lightusd_value_get_view(value.get(), &view) != LIGHTUSD_OK || !view.data || view.is_block)
+      return;  // it has none
+    const bool dbl = view.storage == LIGHTUSD_COMP_FLOAT64, flt = view.storage == LIGHTUSD_COMP_FLOAT32,
+               i32 = view.storage == LIGHTUSD_COMP_INT32;
+    const size_t comps = std::max<size_t>(view.components, 1);
+    if (!dbl && !flt && !i32) {
+      draw->skipped.push_back("'" + primPath + "': " + property + " is not float, double or int");
+      return;
+    }
+    const auto* bytes = static_cast<const unsigned char*>(view.data);
+    out->resize(view.nbytes / (dbl ? 8 : 4) / comps);
+    for (size_t i = 0; i < out->size(); ++i) {
+      double sum = 0.0, v = 0.0;
+      for (size_t c = 0; c < comps; ++c) {
+        const size_t at = i * comps + c;
+        if (dbl) {
+          std::memcpy(&v, bytes + at * 8, 8);
+        } else if (flt) {
+          float f;
+          std::memcpy(&f, bytes + at * 4, 4);
+          v = f;
+        } else {
+          int32_t n;
+          std::memcpy(&n, bytes + at * 4, 4);
+          v = n;
+        }
+        sum += v * v;
+      }
+      (*out)[i] = static_cast<float>(comps == 1 ? v : std::sqrt(sum));
+    }
+  };
   auto addCarrierBounds = [&](const double world[16],
                               const std::vector<float>& points,
                               const std::vector<float>& widths,
@@ -8482,6 +9071,14 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
                                  : size_t(64) * 1024;
     const int materialId = resolveMaterialPath(
         rec.material_path, std::string(), std::string());
+    CurveScalars pointScalars;
+    if (opts.movingCurves) {
+      readScalars(rec.path, opts.curveColorBy, &pointScalars.color);
+      readScalars(rec.path, opts.curveClipBy, &pointScalars.clip);
+      for (const std::vector<float>* s : {&pointScalars.color, &pointScalars.clip})
+        if (s->size() > 1 && s->size() != n)
+          draw->skipped.push_back("Points '" + rec.path + "': the scalar does not have one value per point");
+    }
     size_t emitted = 0;
     for (size_t first = 0; first < n; first += chunkSize) {
       const size_t last = std::min(n, first + chunkSize);
@@ -8525,6 +9122,22 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
       for (int e = 0; e < 16; ++e) dp.world[e] = float(rec.world[e]);
       addCarrierBounds(rec.world, dp.points, dp.widths, dp.aabbMin,
                        dp.aabbMax);
+      dp.firstElement = first;
+      if (opts.movingCurves) {
+        const auto part = [&](const std::vector<float>& all, std::vector<float>* to) {
+          if (all.size() == n)
+            to->assign(all.begin() + static_cast<std::ptrdiff_t>(first), all.begin() + static_cast<std::ptrdiff_t>(last));
+          else if (all.size() == 1)
+            *to = all;
+        };
+        part(pointScalars.color, &dp.scalars.color);
+        part(pointScalars.clip, &dp.scalars.clip);
+        dp.scalars.still = !carrierMoves(rec);
+        if (!dp.scalars.still || !dp.scalars.color.empty() || !dp.scalars.clip.empty() || opts.curveLod > 0.0f)
+          dp.motion = CarrierMotion::Round;
+        if (dp.motion == CarrierMotion::Round)
+          dp.materialId = movingCarrierMaterial(dp.materialId, !dp.scalars.color.empty(), &dp.opacities);
+      }
       emitted += last - first;
       draw->points.push_back(std::move(dp));
       publishAvailableNonMeshes();
@@ -8557,10 +9170,12 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     if (!result) return LIGHTUSD_ERR_INVALID_ARG;
     const lightusd_prim prim = lightusd_stage_prim_at_path(
         stage_owner.get(), curvePath.c_str());
-    return lightusd_render_convert_curves(
+    return lightusd_render_convert_curves_ex(
         stage_owner.get(), prim, time, cfg.curves.tessellation_segments,
         clipSearchPaths.data(), clipSearchPaths.size(),
-        opts.allowParentRelativePaths ? 1 : 0, result->put());
+        opts.allowParentRelativePaths ? 1 : 0,
+        opts.ribbonCurves ? LIGHTUSD_CURVES_CONVERT_RETAIN_CONTROL_POINTS : 0u,
+        result->put());
   };
   auto readCurveFloats = [](lightusd_render_scene* scene, int32_t curveId,
                             uint8_t kind, std::vector<float>* out) {
@@ -8711,6 +9326,30 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     }
     const bool haveTessellation = curveInfo.tessellated_point_count > 0 &&
                                   !tessellatedPoints.empty();
+    if (opts.ribbonCurves && !curveInfo.is_nurbs && !curveInfo.is_hermite &&
+        !controlPoints.empty() && !controlCounts.empty()) {
+      dc.ctrlCounts = controlCounts;
+      dc.ctrlPoints = controlPoints;
+      dc.ctrlWidths = widths;
+      dc.ctrlColors = colors;
+      dc.ctrlOpacities = opacities;
+      dc.ctrlType = curveInfo.type;
+      dc.ctrlBasis = curveInfo.basis;
+      dc.ctrlWrap = curveInfo.wrap;
+      dc.ctrlWidthsInterp = curveInfo.widths_interpolation;
+      dc.ctrlColorsInterp = curveInfo.colors_interpolation;
+      dc.ctrlOpacitiesInterp = curveInfo.opacities_interpolation;
+      // Authored normals make the curve an oriented flat ribbon. A failed
+      // read leaves it round.
+      std::vector<float> normals;
+      if (readCurveFloats(curveScene.get(), 0, LIGHTUSD_CURVES_BUF_NORMALS, &normals) &&
+          normals.size() >= 3) {
+        dc.ctrlNormals = std::move(normals);
+        dc.ctrlNormalsInterp = curveInfo.normals_interpolation;
+      }
+    }
+    const std::vector<uint32_t> authoredCounts =
+        opts.curveColorBy.empty() && opts.curveClipBy.empty() ? std::vector<uint32_t>() : controlCounts;
     dc.vertexCounts = haveTessellation ? std::move(tessellatedCounts)
                                        : std::move(controlCounts);
     dc.points = haveTessellation ? std::move(tessellatedPoints)
@@ -8722,10 +9361,17 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     dc.opacities = haveTessellation && !tessellatedOpacities.empty()
                        ? std::move(tessellatedOpacities)
                        : std::move(opacities);
+    // Unbound displayColor curves shade like unbound displayColor meshes.
+    if (dc.materialId == 0 && !dc.colors.empty())
+      dc.materialId = displayColorMaterial();
     // DrawCurvesCPU is the contiguous compatibility carrier consumed by the
     // existing GL/Vulkan/RT paths. Drop the public conversion scene now that
     // its buffers have been copied, before later carriers add memory pressure.
     curveScene.reset();
+    dc.tessellationSegments = cfg.curves.tessellation_segments;
+    // Linear strands that are not closed keep the authored points.
+    dc.linearPoints = !curveInfo.is_nurbs && !curveInfo.is_hermite &&
+                      curveInfo.type == 0 && curveInfo.wrap == 0;
     if (dc.points.empty()) {
       draw->skipped.push_back("Curves '" + rec.path + "': empty centerline");
       continue;
@@ -8764,7 +9410,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
                             source.begin() + (begin + count) * comps);
           }
         };
-        DrawCurvesCPU sampled;
+        DrawCurvesCPU sampled;  // (strand subsampling drops ribbon control data)
         sampled.name = dc.name;
         sampled.absPath = dc.absPath;
         sampled.purpose = dc.purpose;
@@ -8786,6 +9432,47 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     curveStrandsRetained += dc.vertexCounts.size();
     for (int e = 0; e < 16; ++e) dc.world[e] = float(rec.world[e]);  // as points
     addCarrierBounds(rec.world, dc.points, dc.widths, dc.aabbMin, dc.aabbMax);
+    // (A strand subset has no counterpart in the arrays of another time.)
+    if (opts.movingCurves && dc.tessellationSegments) {
+      const bool flat = lightusd_prim_has_property(publicPrim, "normals");
+      // A value per point is kept for linear strands only: others were tessellated.
+      const auto read = [&](const std::string& name, std::vector<float>* to) {
+        std::vector<float> all;
+        readScalars(rec.path, name, &all);
+        const size_t strands = authoredCounts.size();
+        size_t points = 0;
+        for (uint32_t c : authoredCounts) points += c;
+        const bool perPoint = all.size() == points && dc.linearPoints, perStrand = all.size() == strands;
+        if (all.size() == 1) {
+          *to = all;
+        } else if (perPoint || perStrand) {
+          size_t at = 0;  // strands of a single point may have been dropped
+          const bool dropped = dc.vertexCounts.size() != strands;
+          for (size_t k = 0; k < strands; at += authoredCounts[k++]) {
+            if (dropped && authoredCounts[k] < 2) continue;
+            if (!perPoint) { to->push_back(all[k]); continue; }
+            const auto from = all.begin() + static_cast<std::ptrdiff_t>(at);
+            to->insert(to->end(), from, from + static_cast<std::ptrdiff_t>(authoredCounts[k]));
+          }
+          if (to->size() != (perPoint ? dc.points.size() / 3 : dc.vertexCounts.size())) to->clear();
+        }
+        if (!all.empty() && to->empty())
+          draw->skipped.push_back("Curves '" + rec.path + "': " + name +
+                                  " needs one value per curve, or one per point of linear curves");
+      };
+      if (!flat) {
+        read(opts.curveColorBy, &dc.scalars.color);
+        read(opts.curveClipBy, &dc.scalars.clip);
+      }
+      dc.scalars.still = !carrierMoves(rec);
+      if (!dc.scalars.still) dc.motion = flat ? CarrierMotion::Rebuild : CarrierMotion::Round;
+      else if (!dc.scalars.color.empty() || !dc.scalars.clip.empty() || (opts.curveLod > 0.0f && !flat))
+        dc.motion = CarrierMotion::Round;
+      if (dc.motion == CarrierMotion::Round) {
+        dc.materialId = movingCarrierMaterial(dc.materialId, !dc.scalars.color.empty(), &dc.opacities);
+        if (!dc.scalars.color.empty() && dc.materialId == 0) dc.materialId = displayColorMaterial();
+      }
+    }
     draw->curves.push_back(std::move(dc));
     publishAvailableNonMeshes();
     if (opts.maxMemoryBytes > 0 && session->IsComposed()) {
@@ -9042,7 +9729,6 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   // (material, opacity) pair. Lets a mesh's `displayOpacity` render through the
   // existing material alpha without mutating a material other meshes share.
   std::map<std::pair<int, int>, int> matAlphaVariants;
-  int displayColorFallbackMaterial = -1;
   std::unordered_map<int, int> displayColorVariants;
   size_t varyingOpacityMeshes = 0;
   // Back-purpose bindings are usually authored on an ancestor. Cache the
@@ -9063,34 +9749,6 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
         PublicBoundMaterialPath(stage_owner.get(), parentPath, "back");
     backMaterialByParent.emplace(parentPath, value);
     return value;
-  };
-  auto displayColorMaterial = [&]() -> int {
-    if (displayColorFallbackMaterial >= 0) {
-      return displayColorFallbackMaterial;
-    }
-    DrawMaterialCPU pass = draw->materials[0];
-    pass.name = "displayColorFallback";
-    pass.displayName = pass.name;
-    pass.baseColor[0] = pass.baseColor[1] = pass.baseColor[2] = 1.0f;
-    // Storm/usdview gives unbound displayColor geometry a visible dielectric
-    // highlight. The generic default material's 0.5 roughness makes large DCC
-    // displayColor scenes look uniformly matte, even though authored Preview
-    // Surface materials already retain their own roughness/specular controls.
-    // Apply a moderately glossy neutral fallback only to this unbound path.
-    pass.metallic = 0.0f;
-    pass.roughness = 0.32f;
-    pass.ior = 1.5f;
-    pass.useSpecularWorkflow = false;
-    pass.specularColor[0] = pass.specularColor[1] = pass.specularColor[2] = 1.0f;
-    // This is a neutral multiplier, not an authored surface shader. Leaving
-    // hasLightRtOpenPBR false makes every backend use the compact white
-    // material times displayColor; marking it as a full OpenPBR block caused
-    // the raster shaders to take the synthetic evaluator path and turn an
-    // otherwise unlit displayColor mesh black.
-    pass.hasLightRtOpenPBR = false;
-    displayColorFallbackMaterial = static_cast<int>(draw->materials.size());
-    draw->materials.push_back(std::move(pass));
-    return displayColorFallbackMaterial;
   };
   auto materialWithDisplayColor = [&](int base) {
     if (base < 0 || static_cast<size_t>(base) >= draw->materials.size() ||
@@ -9878,6 +10536,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     // entirely. Floor it well above zero instead.
     const size_t kFloor = 64ull * 1024ull * 1024ull;
     if (remaining < kFloor) remaining = kFloor;
+    SettleCoreTextures(texCache);  // charges made under the old limit
     texCache.decoder->SetBudgetBytes(uint64_t(remaining));
     if (timing) {
       LOGI("core timing: texture-fit budget %.1f MiB -> %.1f MiB after %.1f MiB "
@@ -10224,6 +10883,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
         loc.jointIdx.empty() && loc.jointWt.empty() &&
         loc.influenceOffsetCount.empty() && loc.influenceTexels.empty() &&
         loc.morphOffsetCount.empty() && loc.morphDeltaHalf.empty() &&
+        loc.subd.empty() &&  // patches need their own BLAS
         loc.instanceCount() == 0 && !lightMeshes.count(meshRecord.path);
     if (debugBatch) {
       if (loc.instanceCount() > 0) ++dbgInstanced;
@@ -10487,6 +11147,7 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
           dm.opacityTex >= 0 &&
           static_cast<size_t>(dm.opacityTex) < draw->textures.size() &&
           dm.opacitySample.uvSet == 0) {
+        SettleCoreTextures(texCache, dm.opacityTex);
         const DrawTextureCPU& tex =
             draw->textures[static_cast<size_t>(dm.opacityTex)];
         std::string asset = tex.assetIdentifier;
@@ -10572,10 +11233,13 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
     // sorted-alpha pass orders DrawMeshes by camera depth; batching two Blend
     // prims with the same material collapses their depths and makes their
     // submesh order depend on scene traversal instead.
+    // --subd-direct patches index this mesh's own triangles, so a patch mesh
+    // gets a batch of its own (see the single-material path below).
     const int sourceBatchIsolationId =
         morphBatchId != 0
             ? morphBatchId
-            : (needsBlendSortIsolation || lightMeshes.count(meshPath)
+            : (needsBlendSortIsolation || !loc.subd.empty() ||
+                       lightMeshes.count(meshPath)
                    ? ++nextMorphBatchId
                    : 0);
     if (needsPtex && !ExpandPtexCorners(m, &loc)) {
@@ -10699,6 +11363,45 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
       batchSetupSeconds +=
           std::chrono::duration<double>(BatchClock::now() - setupStart).count();
     }
+    // --subd-direct with per-face materials: the patches map onto this mesh's
+    // own triangles, so keep the mesh whole (its isolated batch) instead of
+    // routing triangles to per-material batches. Order the triangles by
+    // material -- permuting every per-triangle array alike -- so each material
+    // is one contiguous submesh run.
+    std::vector<std::pair<uint32_t, MaterialPair>> subdMatRuns;  // (first tri, mats)
+    if (!triMat.empty() && !loc.subd.empty()) {
+      const size_t ntri = loc.indices.size() / 3;
+      if (triMat.size() == ntri && loc.subd.triFace.size() == ntri &&
+          loc.subd.triSlots.size() == ntri) {
+        std::vector<uint32_t> order(ntri);
+        for (size_t t = 0; t < ntri; ++t) order[t] = static_cast<uint32_t>(t);
+        std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
+          return triMat[a] < triMat[b];
+        });
+        auto permute = [&](auto* v, size_t stride) {
+          if (v->size() != ntri * stride) return;
+          auto src = *v;
+          for (size_t t = 0; t < ntri; ++t)
+            for (size_t k = 0; k < stride; ++k)
+              (*v)[t * stride + k] = src[size_t(order[t]) * stride + k];
+        };
+        permute(&loc.indices, 3);
+        permute(&loc.sourceFaceId, 1);
+        permute(&loc.subd.triFace, 1);
+        permute(&loc.subd.triSlots, 1);
+        for (size_t t = 0; t < ntri; ++t) {
+          const MaterialPair& mp = triMat[order[t]];
+          if (subdMatRuns.empty() || subdMatRuns.back().second != mp)
+            subdMatRuns.emplace_back(static_cast<uint32_t>(t), mp);
+        }
+        triMat.clear();  // single-material path, one submesh per run
+      } else {
+        LOGW("--subd-direct: '%s': per-face materials do not match its "
+             "triangles; tracing the control cage",
+             meshPath.c_str());
+        loc.subd = DrawSubdCPU();
+      }
+    }
     if (triMat.empty()) {
       // --- Single-material fast path: append the whole mesh to one batch. ---
       // A Ptex file's face ids are local to one source mesh. Isolate that mesh
@@ -10721,6 +11424,10 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
       }
       b.matId = wholeMat;
       b.backMatId = wholeBackMat;
+      // Isolated above: this mesh is the batch's first and only geometry, so
+      // its triangle numbering, which the patches reference, carries over.
+      if (!loc.subd.empty() && b.dm.vertices.empty())
+        b.dm.subd = std::move(loc.subd);
       // Geometry-property descriptors only; the per-vertex values are appended
       // with the vertices so a batch that already holds geometry stays parallel.
       if (hasGeomProps && b.dm.geomProps.empty()) {
@@ -10982,10 +11689,22 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
         uint32_t* dst = b.dm.indices.data() + logicalIndexOffset;
         for (size_t i = 0; i < indexCount; ++i) dst[i] = vbase + loc.indices[i];
       }
-      appendLogicalSubmesh(
-          &b, logicalIndexOffset,
-          static_cast<uint32_t>(b.dm.indices.size()) - logicalIndexOffset,
-          wholeMat, wholeBackMat);
+      if (subdMatRuns.empty()) {
+        appendLogicalSubmesh(
+            &b, logicalIndexOffset,
+            static_cast<uint32_t>(b.dm.indices.size()) - logicalIndexOffset,
+            wholeMat, wholeBackMat);
+      } else {
+        const uint32_t ntri = static_cast<uint32_t>(indexCount / 3);
+        for (size_t r = 0; r < subdMatRuns.size(); ++r) {
+          const uint32_t t0 = subdMatRuns[r].first;
+          const uint32_t t1 =
+              r + 1 < subdMatRuns.size() ? subdMatRuns[r + 1].first : ntri;
+          appendLogicalSubmesh(&b, logicalIndexOffset + t0 * 3, (t1 - t0) * 3,
+                               subdMatRuns[r].second.first,
+                               subdMatRuns[r].second.second);
+        }
+      }
       const uint32_t faceBase = needsPtex ? 0u : b.nextFaceId;
       for (uint32_t face : loc.sourceFaceId)
         b.dm.sourceFaceId.push_back(faceBase + face);
@@ -11448,6 +12167,8 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   GatherCoreCameras(stage_owner.get(), time, opts.viewCamera, &texCache, draw,
                     &draw->cameras);
 
+  SettleCoreTextures(texCache);
+  texCache.pool.reset();
   LOGI("core: '%s' -> %zu draws (%zu guide, %zu proxy, %zu render), %lld instances, "
        "%zu unique tris (%lld effective), %zu materials, %zu textures, "
        "%zu cameras, instXform VRAM ~%.2f GB, up=%s%s",
@@ -11682,17 +12403,18 @@ bool LoadUSDViaCore(const std::string& path, const LoadOptions& opts,
   }
   if (timeBatch) {
     std::fprintf(stderr,
-                 "[batch] loop=%.3fs wait=%.3fs stage=%.3fs plain=%.3fs "
-                 "mat=%.3fs skin=%.3fs morph=%.3fs append=%.3fs bounds=%.3fs "
-                 "flush=%.3fs other=%.3fs\n",
+                 "[batch] loop=%.3fs wait=%.3fs stage=%.3fs setup=%.3fs "
+                 "plain=%.3fs mat=%.3fs skin=%.3fs morph=%.3fs append=%.3fs "
+                 "bounds=%.3fs flush=%.3fs other=%.3fs\n",
                  batchLoopSeconds, parallelConvertSeconds, batchStageSeconds,
-                 batchPlainSeconds, batchMaterialSeconds, batchSkinSeconds,
-                 batchMorphSeconds, batchAppendSeconds, batchBoundsSeconds,
-                 batchFlushSeconds,
+                 batchSetupSeconds, batchPlainSeconds, batchMaterialSeconds,
+                 batchSkinSeconds, batchMorphSeconds, batchAppendSeconds,
+                 batchBoundsSeconds, batchFlushSeconds,
                  batchLoopSeconds - parallelConvertSeconds - batchStageSeconds -
-                     batchPlainSeconds - batchMaterialSeconds -
-                     batchSkinSeconds - batchMorphSeconds -
-                     batchAppendSeconds - batchBoundsSeconds);
+                     batchSetupSeconds - batchPlainSeconds -
+                     batchMaterialSeconds - batchSkinSeconds -
+                     batchMorphSeconds - batchAppendSeconds -
+                     batchBoundsSeconds);
   }
   if (std::getenv("LUSDVIEW_TIME_SKIN")) {
     LOGI("skin joint table: %ld hits, %ld misses",

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
- * Native OBJ/URDF/MJCF import. Link lightusd_render_c (or the shared C ABI).
+ * Native OBJ/URDF/MJCF/glTF/FBX/Maya import. Link lightusd_render_c (or the shared C ABI).
  * Returned stages have the ordinary lightusd_stage ownership contract.
  */
 #ifndef LIGHTUSD_IMPORT_C_H_
@@ -13,7 +13,25 @@ typedef enum lightusd_import_format {
   LIGHTUSD_IMPORT_AUTO = 0,
   LIGHTUSD_IMPORT_OBJ = 1,
   LIGHTUSD_IMPORT_URDF = 2,
-  LIGHTUSD_IMPORT_MJCF = 3
+  LIGHTUSD_IMPORT_MJCF = 3,
+  /* glTF 2.0 (.gltf / .glb). AUTO picks it by extension or the GLB magic.
+   * Y-up unless settings_json sets up_axis "Z" explicitly (then /World is
+   * rotated +90 degrees about X). See doc/usdgltf.md. */
+  LIGHTUSD_IMPORT_GLTF = 4,
+  /* Binary (6.x/7.x, incl. 64-bit offsets) or ASCII (6.x/7.x) FBX. AUTO
+   * selects it by the ".fbx" extension or the "Kaydara FBX Binary" magic.
+   * Embedded textures are retained with the stage; external ones are read
+   * through the resolver. Shared geometry becomes instanceable references
+   * and further animation stacks a "take" variant set: compose (flatten) the
+   * stage to resolve them. NURBS/line geometry, volume lights, skipped
+   * animation layers, 6.x takes and unsupported material inputs are reported
+   * per unsupported_policy (import report features "fbx.*"). */
+  LIGHTUSD_IMPORT_FBX = 5,
+  /* Maya ASCII (.ma) or Maya Binary (.mb). AUTO selects it by extension,
+   * the "//Maya ASCII" header or the FOR4/FOR8 "Maya" IFF header. The DAG,
+   * polygon meshes (smooth preview -> catmullClark, creases), cameras,
+   * lights and basic materials are imported; see doc/usdmaya.md. */
+  LIGHTUSD_IMPORT_MAYA = 6
 } lightusd_import_format;
 typedef struct lightusd_import_options {
   uint32_t struct_size;
@@ -23,7 +41,7 @@ typedef struct lightusd_import_options {
   uint32_t max_depth;  /* XML/include depth in [1, 1024]; default 64. */
   uint32_t _reserved;
   lightusd_asset_resolver* resolver;
-  /* Optional UTF-8 JSON object: up_axis (Z/Y), allow_missing (bool),
+  /* Optional UTF-8 JSON object: up_axis (Z/Y; glTF defaults to Y), allow_missing (bool),
    * tessellate_collision_shapes (bool), unsupported_policy (warn/error/preserve),
    * asset_dirs (string[]),
    * packages (object mapping URDF package names to directories).

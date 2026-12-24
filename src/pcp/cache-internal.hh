@@ -45,7 +45,14 @@ namespace cache_detail {
 // namespaces, so the chain must survive the re-rooting a child prim does; an
 // INTERMEDIATE stack's opinion on the class path is otherwise lost (bug69932).
 // Shared, so propagating it to a whole subtree costs one refcount.
-using ArcChain = std::vector<std::pair<uint32_t, uint32_t>>;
+struct ArcChainNode {
+  uint32_t first = 0;   // layer stack
+  uint32_t second = 0;  // map_idx it was entered through
+  LayerOffset offset;   // the stack's time in stage time
+  ArcChainNode(uint32_t stack, uint32_t map, const LayerOffset &o)
+      : first(stack), second(map), offset(o) {}
+};
+using ArcChain = std::vector<ArcChainNode>;
 
 // One resolved spec: a PrimSpec + its owning layer (identity). File scope (was
 // Cache::Impl::SpecRef) so Src can cache a pointer to a Specs() result.
@@ -326,6 +333,10 @@ struct Src {
   // Relocated content has already expanded this site's arcs. Child derivation
   // creates a fresh source, whose own arcs still need expansion.
   bool arcs_expanded = false;
+  // On the first source of a cached list: DropInertSources removed some, so
+  // the list no longer yields every child source. A copy may keep the flag;
+  // that only costs a re-derivation (see WholeSourcesForPath).
+  bool inert_dropped = false;
   // Known emptiness of Specs(stack_idx, site); see SpecState.
   SpecState spec_state;
   // Memoized Specs(stack_idx, site) result for this exact (stack_idx, site), so

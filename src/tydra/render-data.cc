@@ -223,6 +223,7 @@ size_t RenderPoints::memory_usage() const {
 
 void RenderCurves::compact() {
   points.shrink_to_fit();
+  normals.shrink_to_fit();
   widths.shrink_to_fit();
   colors.shrink_to_fit();
   opacities.shrink_to_fit();
@@ -234,7 +235,7 @@ void RenderCurves::compact() {
 }
 
 bool RenderCurves::has_alloc_failure() const {
-  return points.alloc_failed() || widths.alloc_failed() ||
+  return points.alloc_failed() || normals.alloc_failed() || widths.alloc_failed() ||
          colors.alloc_failed() || opacities.alloc_failed() ||
          tessellated_points.alloc_failed() || tessellated_normals.alloc_failed() ||
          tessellated_widths.alloc_failed() ||
@@ -248,6 +249,7 @@ size_t RenderCurves::memory_usage() const {
   AddBytes(&total, prim_path.capacity());
   AddBytes(&total, VectorBytes(curve_vertex_counts));
   AddBytes(&total, points.memory_usage());
+  AddBytes(&total, normals.memory_usage());
   AddBytes(&total, widths.memory_usage());
   AddBytes(&total, colors.memory_usage());
   AddBytes(&total, opacities.memory_usage());

@@ -48,7 +48,9 @@ void EncodeDomeLatlong(const float* equirectRgb, int width, int height,
 }  // namespace lusdview
 
 #if defined(LUSDVIEW_WITH_TEXTOOLS)
+#include <cstdlib>
 #include <cstring>
+#include <array>
 #include <thread>
 #include <vector>
 
@@ -68,7 +70,10 @@ namespace lusdview {
 
 namespace {
 
+thread_local int tThreadBudget = 0;
+
 int TexToolsThreads() {
+  if (tThreadBudget > 0) return tThreadBudget;
   const unsigned hw = std::thread::hardware_concurrency();
   return static_cast<int>(hw > 8 ? 8 : hw);
 }
@@ -86,15 +91,13 @@ float LinearToSrgb(float c) {
 }
 
 const float* SrgbDecodeLut() {
-  static float lut[256];
-  static bool init = false;
-  if (!init) {
-    for (int i = 0; i < 256; ++i) {
-      lut[i] = SrgbToLinear(static_cast<float>(i) / 255.0f);
-    }
-    init = true;
-  }
-  return lut;
+  // Initialized once, thread-safe: texture workers call this concurrently.
+  static const std::array<float, 256> lut = [] {
+    std::array<float, 256> t{};
+    for (int i = 0; i < 256; ++i) t[size_t(i)] = SrgbToLinear(static_cast<float>(i) / 255.0f);
+    return t;
+  }();
+  return lut.data();
 }
 
 bool ValidRGBA8(const light3d::Image& img) {
@@ -106,6 +109,8 @@ bool ValidRGBA8(const light3d::Image& img) {
 }  // namespace
 
 bool TexToolsAvailable() { return true; }
+
+void TexToolsSetThreadBudget(int threads) { tThreadBudget = threads > 0 ? threads : 0; }
 
 bool TexToolsResizeRGBA8(light3d::Image* img, int dstW, int dstH, bool srgb,
                          std::string* err) {
@@ -461,6 +466,14 @@ bool TexToolsBuildMips(const light3d::Image& base, const TexUsage& usage,
     opt.channel_op[c] = static_cast<tp_channel_op>(usage.channelOp[c]);
   }
   opt.threads = TexToolsThreads();
+  // Each level is built from the previous one (about 2x faster chains,
+  // slightly softer deep levels); LUSDVIEW_MIP_FROM_PREVIOUS=0 builds every
+  // level from the base instead.
+  static const bool kMipFromPrevious = [] {
+    const char* e = std::getenv("LUSDVIEW_MIP_FROM_PREVIOUS");
+    return !(e && std::strcmp(e, "0") == 0);
+  }();
+  if (kMipFromPrevious) opt.mip_source = TP_MIP_FROM_PREVIOUS;
 
   tir_image_view baseView{const_cast<uint8_t*>(base.data.data()), base.width,
                           base.height, 4, TIR_U8, 0};
@@ -811,6 +824,8 @@ bool TexToolsBuildMips(const light3d::Image&, const TexUsage&,
                        std::vector<light3d::Image>*) {
   return false;
 }
+
+void TexToolsSetThreadBudget(int) {}
 
 bool TexToolsBuildDomeIbl(const float* rgb, int width, int height,
                           bool highQuality, DomeIblCPU* out) {

@@ -17,6 +17,8 @@
 #include <string>
 #include <vector>
 
+#include "cuda/cuda_moving_curves.hh"
+#include "cuda/cuda_swept_spheres.hh"
 #include "gpu_scene.hh"
 #include "renderer.hh"
 #include "rt_camera.hh"
@@ -53,6 +55,18 @@ class CudaRayTracer {
   bool selectDevice(int index, std::string* err);
   int deviceIndex() const { return device_; }
   bool initialized() const { return ctx_ != nullptr; }
+  // --subd-direct / --ribbon-curves: trace catmullClark limit surfaces and
+  // BasisCurves analytically (kernel LU_SUBD_DIRECT, LightRT's patch kernel
+  // as an NVRTC header), as the HIP backend does. Set before init(): it
+  // selects the compiled programs. OptiX has no patch leaves, so these keep
+  // the shared kernels (no OptiX transport, no WF2 hardware traversal).
+  void setSubdDirect(bool on);
+  void setRibbonCurves(bool on);
+  bool subdDirect() const { return subdDirect_; }
+  // --moving-curves: before init(), like the two above. updateMovingCurves
+  // re-poses only them; false (with a reason) when the scene must be built anew.
+  void setMovingCurves(bool on);
+  bool updateMovingCurves(const DrawScene& scene, std::string* err, double* packMs = nullptr);
   bool optixAvailable() const {
 #if defined(LUSDVIEW_HAVE_OPTIX)
     return optixRuntime_.attached();
@@ -114,6 +128,16 @@ class CudaRayTracer {
              uint32_t purposeVisibleMask = 0x3u,
              GsplatGpuData* packedSplats = nullptr);
   bool refit(const DrawScene& scene, std::string* err);
+  // Compiles for curves with values; before the kernels are compiled.
+  void setCurveScalars(bool on);
+  // --curve-lod: curves that do not move get fewer points, so that their surface
+  // stays within this many pixels of where it was. 0: off. Before the scene build.
+  void setCurveLod(float pixels) { curveLod_ = pixels; }
+  // For the next trace; not while one runs on another thread.
+  void setCurveDisplay(const CurveDisplay& display) { curveDisplay_ = display; }
+  const CurveDisplay& curveDisplay() const { return curveDisplay_; }
+  // Range of the scene's colour (or clip) values; null: it has none.
+  const float* curveRange(bool clip) const { return dCurveValues_[clip] ? curveRange_[clip] : nullptr; }
   bool canRefit() const { return retained_ != nullptr && refitMap_.valid; }
   bool updateMaterialConstants(int materialId,
                                const DrawMaterialCPU& material,
@@ -158,12 +182,110 @@ class CudaRayTracer {
 
   // Opaque CUDA handles (void* to avoid leaking cuew/driver types into the header).
   void* ctx_{nullptr};       // CUcontext
+  void* greenCtx_{nullptr};  // CUgreenCtx when the SM count is limited
   void* module_{nullptr};    // CUmodule
-  void* kernel_{nullptr};    // CUfunction (trace)
+  void* kernel_{nullptr};    // CUfunction (trace, preview stage)
+  // The camera rays of --moving-curves previews: CUmodules and CUfunctions of
+  // primary_curves, primary_rest and, for hardware swept spheres in place of the
+  // first, primary_rays. The first null: trace() traces them.
+  void* primaryModules_[6] = {};
+  void* primaryKernels_[6] = {};
+  uintptr_t dPrimary_{0};  // LuPrimaryHit (20 bytes) per pixel
+  size_t primaryCap_{0};
+  int primaryCurves_[2] = {-1, -1};  // the curves' patch box and instance
+  std::vector<int> primaryMaterials_;  // the curves' materials
+  bool primaryRest_{false};            // the scene has other geometry
+  bool sceneTransmits_{false};         // materials that rays pass through
+  bool sceneLean_{false};              // nothing that LU_LEAN programs leave out
+  int shadowLights_{0};                // lights that cast shadows
+  void loadPrimaryPrograms(bool rest, bool rays, bool shadows);
+  void createSweptSpheres(int triOffset, const std::vector<float>& clipValues);
+  void poseSweptSpheres();
+  // Rays through transparent curves on the swept spheres too. Per carrier the constants
+  // of its layers and its material; layerColors_ holds colour and opacity.
+  void createSweptLayers(const HostScene& hs);
+  bool uploadSweptLayers(std::string* why);
+  bool setLayerMaterial(CudaSweptSpheres::LayerRecord* r, const float* pbr, const float* base, const float* lightRt) const;
+  std::vector<CudaSweptSpheres::LayerRecord> layerRecords_;
+  std::vector<int> layerMaterials_;
+  // Whether all but the curves is opaque or has holes: then it ends the layers.
+  static bool RestIsOpaque(const HostScene& hs, size_t curvesFirst, size_t curvesCount, int curvesInstance);
+  float layerTint_[4] = {1, 1, 1, 1};  // of the curves' instance
+  void freePrimaryPrograms();
+  // Compiles `stage` with `defines` as `name`, or takes it from the disk cache.
+  void* loadStageProgram(const char* name, const char* stageName, const char* stageDefine,
+                         const std::vector<std::string>& defines, bool* cachedOut,
+                         const std::string& sourcePrefix);
+  // The frame's hit buffer; lights: whose shadow rays the swept spheres trace;
+  // skip: no ray of the frame may walk the curves' tree.
+  // layers: the rays go on through transparent curves.
+  bool preparePrimary(int w, int h, bool use, int lights, bool skip, bool layers, std::string* err);
+  void* pathModule_{nullptr};  // CUmodule (path-tracing stage)
+  void* pathKernel_{nullptr};  // CUfunction (trace, path-tracing stage)
+  // pt_wf2_* stage programs (kWf2Stages, stages 2-7).
+  void* wfModules_[6]{};  // CUmodule
+  bool sceneMaybeCutouts_{true};  // a mask-mode or back-face material: cutout tests
+  // Queue-driven wavefront (pt_wf2_*, default; LUSDVIEW_CUDA_WF2=0: off): its descriptor
+  // (kernel LuWf2) and one buffer for state, shadow records and queues.
+  using Wf2Desc = RtWf2Desc;
+  // init, intersect, shade, shadow, intersect_lean, shadow (no cutouts), regen
+  static constexpr int kWf2Kernels = 7;
+  void* wf2Compact_{nullptr};  // pt_wf2_compact
+  void* wf2Drain_{nullptr};
+  void* wf2Gate_{nullptr};       // pt_wf2_gate
+  // Hardware traversal for WF2 (OptiX): pt_wf2_intersect_hw finishes the lean
+  // intersect after __raygen__wf2_closest; the raygen programs' SBT records
+  // and launch parameters; the state offsets they use (luWf2HwOffsets).
+  void* wf2Hw_{nullptr};
+  uint32_t wf2HwOffsets_[8]{};
+  uintptr_t dOptixWf2Raygen_{0};
+  uintptr_t dOptixWf2Params_{0};
+  bool sceneShadowLinked_{false};  // an instance not linked to every light
+  bool wf2HwLogged_{false};
+  bool wf2HardwareReady() const;
+  void* wf2Sort_[3]{};           // pt_wf2_hist, pt_wf2_scan, pt_wf2_scatter
+  int graphMaterials_{0};        // materials with a graph route
+  uint32_t graphOps_[4]{};       // graph ops the scene uses (bit op)
+  uint32_t shadeOps_[4]{~0u, ~0u, ~0u, ~0u};  // ops of the loaded shade program
+  bool liveSource_{false};       // kernels were live-reloaded from a file
+  int graphSlots_{1};            // most value slots a scene graph needs
+  int shadeSlots_{0};
+  std::string graphShapeSrc_;     // generated LU_GRAPH_SHAPES prefix (mtlx_graph_shapes.hh)
+  uint64_t graphShapeKey_{0};
+  uint64_t shadeShapeKey_{0};
+  bool travUnified_[6]{};        // wfModules_[k] built with LU_TRAV_UNIFIED=1
+  bool regenNoVolumes_{false};   // wfModules_[5] built with LU_NO_VOLUMES            // LU_GRAPH_SLOTS of the loaded shade program
+  void specializeWf2Shade();
+  void specializeWf2Traversal();
+  void specializeWf2Regen();
+  bool respecializeWf2(int stage, const char* name, const std::vector<std::string>& defines,
+                       bool* cached, const std::string& sourcePrefix = std::string());
+  unsigned* wf2HostStop_{nullptr};  // pinned: stop flags read back per chunk
+  void* wf2Events_[2]{};
+  unsigned wf2DrainThreads_{0};  // live paths at or under which pt_wf2_drain takes over
+  void* wf2Kernels_[kWf2Kernels]{};
+  uint64_t wf2Vars_[kWf2Kernels]{};       // luWf2 in each kernel's module
+  uint64_t wf2SceneVars_[kWf2Kernels]{};  // luPtScene in each kernel's module
+  size_t wf2SceneBytes_{0};
+  uint64_t wf2Buffer_{0};
+  size_t wf2BufferBytes_{0};
+  unsigned wf2StateWords_{0};
+  bool wf2Ready_{false};
+  void bindWf2();
+  bool launchWf2(int w, int h, void** args, std::string* err);
+  // The stage program a frame launches: path tracing (cam.lens[3] path flag
+  // and no clear pass) or preview. Mirrors the branch at the top of trace().
+  template <class CamT> void* StageKernel(const CamT& cam) const {
+    const int flags = static_cast<int>(cam.lens[3] + 0.5f);
+    const bool path = (flags & 0x800000) != 0 &&
+                      static_cast<int>(cam.clear[3] + 0.5f) == 0;
+    return path && pathKernel_ ? pathKernel_ : kernel_;
+  }
   void* stream_{nullptr};    // non-default CUstream for trace + readback
   void* hostOut_{nullptr};   // page-locked RGBA readback buffer
   size_t hostOutCap_{0};
   int device_{0};
+  int deviceArch_ = 0;  // sm_XX of the device, for nvJitLink SASS
   int compileArch_{0};
   uint64_t kernelGeneration_{0};
   double lastKernelCompileMs_{0.0};
@@ -234,6 +356,46 @@ class CudaRayTracer {
   int pointChunkCount_{0};
   // --gsplat-kernel cycles (pointCount_ < 0 selects the kernel path).
   bool gsplatCycles_{false}, gsplatSrgb_{false}, gsActive_{false};
+  // --subd-direct / --ribbon-curves: HostScene::subdWords/subdBoxes/subdMeshes
+  // (module globals luSubdWords/luSubdBoxes/luSubdMeshes/luSubdMeshCount).
+  bool subdDirect_{false};
+  bool ribbonCurves_{false};
+  bool movingCurves_{false};
+  CudaMovingCurves moving_;
+  CudaSweptSpheres swept_;
+  // --curve-color-by, --curve-clip-by
+  CurveDisplay curveDisplay_;
+  float curveRange_[2][2]{{0.0f, 1.0f}, {0.0f, 1.0f}};  // of the colour and the clip values
+  uintptr_t dCurveValues_[2]{0, 0};
+  bool curveValuesOwned_[2]{false, false};  // else another's buffer
+  uintptr_t dCurveRecords_{0}, dCurveColors_{0};
+  bool curveColorsOwned_{false};
+  uintptr_t dCurveMap_{0};
+  size_t curveBytes_{0};  // of the records, colours and values
+  int curveMapLoaded_{-1};
+  int curveFirstTri_{0};
+  bool applyCurveDisplay(float timeCode, std::string* err);
+  MovingCurveLayout movingLayout_;  // of the curves on the device
+  float curveLod_{0.0f};
+  CurveSource curveFull_;  // with curveLod_: all points
+  CurveView curveView_;    // that movingLayout_ is for
+  bool curveViewSet_{false};
+  bool curvesSwept_{false};  // swept spheres traced them when the scene was built
+  size_t curveColorBytes_{0};
+  void freeCurves();
+  void logCurveBytes() const;
+  CurveSource simplifiedCurves(const CurveView& view) const;
+  bool uploadCurves(const DrawScene* scene, const std::vector<float>& points, const std::vector<float> values[2],
+                    std::string* err);
+  bool updateCurveLod(const float invViewProj[16], const float camPos[3], int w, int h, std::string* err);
+  uint32_t movingPurposeMask_{0};
+  uintptr_t dSubdWords_{0}, dSubdBoxes_{0}, dSubdMeshes_{0};
+  int subdMeshCount_{0};
+  float subdEpsCone_{-1.0f};  // last value written to luSubdEpsCone
+  bool writeSubdGlobals(std::string* err);
+  bool buildCurveTree(std::string* err);
+  bool writeSubdEpsCone(const float invViewProj[16], const float camPos[3], int w,
+                        std::string* err);
   float gsSegCenter_{-1.0f}, gsSegWidth_{1.0f};  // app shutter segment
   bool sceneAllLevelSetVolumes_{true};
   int numVols_{0};           // UsdVol: volume count

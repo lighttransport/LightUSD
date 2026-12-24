@@ -5,7 +5,11 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
+#if defined(__linux__)
+#include <unistd.h>
+#endif
 using namespace lightusd;
 static int failures;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); ++failures; } } while (0)
@@ -127,7 +131,42 @@ static void Test(size_t payload_bytes) {
     } else CHECK(a->advice == 0 && b->advice == 0);
   }
 }
+
+// DiscardAllMapped drops the pages of live mappings only, and they read back.
+static void TestDiscardAllMapped() {
+#if defined(__linux__)
+  const std::string path = "/tmp/lightusd-residency-" + std::to_string(::getpid());
+  std::vector<uint8_t> data(size_t(8) << 20);
+  for (size_t i = 0; i < data.size(); ++i) data[i] = uint8_t(i * 131 >> 7);
+  std::FILE* f = std::fopen(path.c_str(), "wb");
+  CHECK(f && std::fwrite(data.data(), 1, data.size(), f) == data.size());
+  if (f) std::fclose(f);
+  auto a = CrateDataSource::MmapFile(path), b = CrateDataSource::MmapFile(path);
+  std::remove(path.c_str());
+  CHECK(a && b);
+  if (!a || !b) return;
+  auto mapped_kb = [] {  // pages of a tmpfs file count as RssShmem
+    long total = 0, kb = 0;
+    char line[256];
+    std::FILE* st = std::fopen("/proc/self/status", "r");
+    while (st && std::fgets(line, sizeof(line), st))
+      if (std::sscanf(line, "RssFile: %ld", &kb) == 1 ||
+          std::sscanf(line, "RssShmem: %ld", &kb) == 1)
+        total += kb;
+    if (st) std::fclose(st);
+    return total;
+  };
+  b.reset();  // must leave the list: its range is unmapped
+  CHECK(std::memcmp(a->base(), data.data(), data.size()) == 0);
+  const long before = mapped_kb();
+  CrateDataSource::DiscardAllMapped();
+  CHECK(before - mapped_kb() >= 7 * 1024);
+  CHECK(std::memcmp(a->base(), data.data(), data.size()) == 0);
+#endif
+}
+
 int main() {
+  TestDiscardAllMapped();
   Test(size_t(31) << 20);  // one-shot XXH3 and its streaming equivalent
   Test(size_t(32) << 20);  // existing composite digest threshold (+count header)
   std::printf("stream residency failures: %d\n", failures);

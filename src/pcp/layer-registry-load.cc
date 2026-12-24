@@ -8,8 +8,14 @@
 #if defined(LIGHTUSD_WITH_USDOBJ)
 #include "reader/obj-reader.hh"
 #endif
-#if defined(LIGHTUSD_WITH_UFBX)
+#if defined(LIGHTUSD_WITH_USDFBX)
 #include "reader/fbx-reader.hh"
+#endif
+#if defined(LIGHTUSD_WITH_USDMAYA)
+#include "reader/maya-reader.hh"
+#endif
+#if defined(LIGHTUSD_WITH_GLTF)
+#include "reader/gltf-reader.hh"
 #endif
 #include "core-util.hh"
 #include "safe-file-size.hh"
@@ -21,6 +27,9 @@
 #include "reader/usdc-reader.hh"
 #include "reader/usdz-reader.hh"
 #include "reader/ply-reader.hh"
+#if defined(LIGHTUSD_WITH_USDPDB)
+#include "reader/pdb-reader.hh"
+#endif
 #include "c/lightusd-mtlx.h"
 #include "external/filesystem/include/ghc/filesystem.hpp"
 
@@ -99,6 +108,18 @@ bool IsPLYIdentifier(const std::string& key) {
       AssetResolver::ParsePackagePath(key, &package, &entry) ? entry : key,
       ".ply");
 }
+#if defined(LIGHTUSD_WITH_USDPDB)
+PDBOptions PDBLoadOptions(const LayerLoadOptions& options) {
+  PDBOptions pdb;
+  pdb.max_input_bytes = options.max_memory;
+  return pdb;
+}
+bool IsPDBIdentifier(const std::string& key) {
+  std::string package, entry;
+  const std::string& name = AssetResolver::ParsePackagePath(key, &package, &entry) ? entry : key;
+  return EndsWithNoCase(name, ".pdb") || EndsWithNoCase(name, ".ent");
+}
+#endif
 #if defined(LIGHTUSD_WITH_USDOBJ)
 tydra::import_asset::Options OBJOptions(const LayerLoadOptions& options) {
   tydra::import_asset::Options obj;
@@ -116,18 +137,40 @@ bool IsOBJIdentifier(const std::string& key) {
   return EndsWithNoCase(AssetResolver::ParsePackagePath(key, &package, &entry) ? entry : key, ".obj");
 }
 #endif
-#if defined(LIGHTUSD_WITH_UFBX)
+#if defined(LIGHTUSD_WITH_GLTF)
+tydra::import_asset::Options GLTFOptions(const LayerLoadOptions& options) {
+  auto gltf = OBJOptions(options);
+  gltf.format = "gltf";
+  gltf.up_axis = "Y";  // glTF's own axes
+  return gltf;
+}
+bool IsGLTFKey(const std::string& key) {
+  std::string package, entry;
+  return IsGLTFIdentifier(AssetResolver::ParsePackagePath(key, &package, &entry) ? entry : key);
+}
+#endif
+#if defined(LIGHTUSD_WITH_USDFBX)
 bool IsFBXIdentifier(const std::string& key) {
   std::string package, entry;
   return EndsWithNoCase(AssetResolver::ParsePackagePath(key, &package, &entry) ? entry : key, ".fbx");
 }
 #endif
+#if defined(LIGHTUSD_WITH_USDMAYA)
+bool IsMayaIdentifier(const std::string& key) {
+  std::string package, entry;
+  return IsMayaExtension(AssetResolver::ParsePackagePath(key, &package, &entry) ? entry : key);
+}
+tydra::import_asset::Options MayaOptions(const LayerLoadOptions& options) {
+  auto maya = OBJOptions(options);
+  maya.format = "maya";
+  return maya;
+}
+#endif
 
 
 std::string ToLowerExt(const std::string &path) {
-  std::string p = path;
-  size_t bracket = p.find('[');
-  if (bracket != std::string::npos) p.resize(bracket);
+  std::string p = path, package, entry;
+  if (AssetResolver::ParsePackagePath(path, &package, &entry)) p = package;
   auto dot = p.find_last_of('.');
   if (dot == std::string::npos) return "";
   std::string ext = p.substr(dot + 1);
@@ -251,7 +294,13 @@ std::shared_ptr<Layer> LoadLayerFromUSDZEntry(USDZReader &reader,
 
   const std::string label = package_label + "[" + reader.EntryName(static_cast<size_t>(idx)) + "]";
 #if defined(LIGHTUSD_WITH_USDOBJ)
-  if (EndsWithNoCase(reader.EntryName(static_cast<size_t>(idx)), ".obj")) {
+  const bool entry_obj = EndsWithNoCase(reader.EntryName(static_cast<size_t>(idx)), ".obj");
+#if defined(LIGHTUSD_WITH_GLTF)
+  const bool entry_gltf = IsGLTFIdentifier(reader.EntryName(static_cast<size_t>(idx)));
+#else
+  const bool entry_gltf = false;
+#endif
+  if (entry_obj || entry_gltf) {
     auto obj_options = OBJOptions(options);
     auto resolve_entry = [&reader, &package_label](
         const std::string& name, const std::string& anchor, size_t* index,
@@ -305,6 +354,13 @@ std::shared_ptr<Layer> LoadLayerFromUSDZEntry(USDZReader &reader,
       };
       return true;
     };
+#if defined(LIGHTUSD_WITH_GLTF)
+    if (entry_gltf) {
+      obj_options.format = "gltf";
+      obj_options.up_axis = "Y";
+      return LoadGLTFLayerFromMemory(label, data, size, obj_options, warn, err);
+    }
+#endif
     return LoadOBJLayerFromMemory(label, data, size, obj_options, warn, err);
   }
 #endif
@@ -344,6 +400,20 @@ std::shared_ptr<Layer> LoadLayerFromUSDZEntry(USDZReader &reader,
     auto layer = ConvertLoadedUSDA(
         LoadUSDAFromString(reinterpret_cast<const char *>(data), size, lopts),
         label, warn, err);
+    StampPackageAssetAnchor(layer.get(), label);
+    return layer;
+  }
+
+  if (LooksLikeMtlxXML(data, size) || IsPLYIdentifier(entry) ||
+      IsMdlIdentifier(entry)
+#if defined(LIGHTUSD_WITH_USDFBX)
+      || IsFBXIdentifier(entry)
+#endif
+#if defined(LIGHTUSD_WITH_USDMAYA)
+      || IsMayaIdentifier(entry)
+#endif
+  ) {
+    auto layer = LoadLayerFromMemory(label, data, size, warn, err, options);
     StampPackageAssetAnchor(layer.get(), label);
     return layer;
   }
@@ -392,7 +462,7 @@ void StampAssetAnchor(Layer *layer, const std::string &resolved_path) {
   const size_t slash = resolved_path.find_last_of("/\\");
   if (slash == std::string::npos) return;  // bare filename: cwd, nothing to add
 
-  const uint32_t id = InternAssetAnchor(resolved_path.substr(0, slash));
+  const uint32_t id = InternAssetAnchor(AssetAnchorDirectory(resolved_path));
   if (id == 0) return;
   for (size_t i = 0; i < layer->prim_count(); ++i) {
     if (PrimSpec *ps = layer->prim_mutable(static_cast<uint32_t>(i))) {
@@ -488,13 +558,25 @@ std::shared_ptr<Layer> LoadLayerFromFileUnstamped(
 
   std::string ext = ToLowerExt(resolved_path);
   if (ext == "ply") return LoadPLYLayerFromFile(resolved_path, warn, err);
+#if defined(LIGHTUSD_WITH_USDPDB)
+  if (ext == "pdb" || ext == "ent")
+    return LoadPDBLayerFromFile(resolved_path, warn, err, PDBLoadOptions(options));
+#endif
 #if defined(LIGHTUSD_WITH_USDOBJ)
   if (ext == "obj")
     return LoadOBJLayerFromFile(resolved_path, OBJOptions(options), warn, err);
 #endif
-#if defined(LIGHTUSD_WITH_UFBX)
+#if defined(LIGHTUSD_WITH_GLTF)
+  if (ext == "gltf" || ext == "glb")
+    return LoadGLTFLayerFromFile(resolved_path, GLTFOptions(options), warn, err);
+#endif
+#if defined(LIGHTUSD_WITH_USDFBX)
   if (ext == "fbx")
     return LoadFBXLayerFromFile(resolved_path, OBJOptions(options), warn, err);
+#endif
+#if defined(LIGHTUSD_WITH_USDMAYA)
+  if (ext == "ma" || ext == "mb")
+    return LoadMayaLayerFromFile(resolved_path, MayaOptions(options), warn, err);
 #endif
 
   // `.usd` is ambiguous (USDA text OR crate binary). Disambiguate by the crate
@@ -1107,11 +1189,9 @@ std::shared_ptr<Layer> LoadLayerFromMemory(const std::string &key,
   if (size >= 4 && std::memcmp(data, "PK\x03\x04", 4) == 0) {
     // A package-path key ("pkg.usdz[entry]") selects a specific entry;
     // otherwise the first .usdc (then .usda) entry is the root layer.
-    std::string entry_name;
-    if (AssetResolver::IsPackagePath(key)) {
-      std::string package_file;
-      AssetResolver::ParsePackagePath(key, &package_file, &entry_name);
-    }
+    std::string entry_name, package_label = key;
+    if (AssetResolver::IsPackagePath(key))
+      AssetResolver::ParsePackagePath(key, &package_label, &entry_name);
     USDZReadOptions zopts;
     zopts.max_archive_size = options.max_memory;
     zopts.max_entry_size = options.max_memory;
@@ -1125,7 +1205,8 @@ std::shared_ptr<Layer> LoadLayerFromMemory(const std::string &key,
       }
       return nullptr;
     }
-    return LoadLayerFromUSDZEntry(reader, key, entry_name, options, warn, err);
+    return LoadLayerFromUSDZEntry(reader, package_label, entry_name, options,
+                                  warn, err);
   }
 
   if (LooksLikeMtlxXML(data, size)) {
@@ -1133,13 +1214,25 @@ std::shared_ptr<Layer> LoadLayerFromMemory(const std::string &key,
   }
   if (IsPLYIdentifier(key))
     return LoadPLYLayerFromMemory(key, data, size, warn, err);
+#if defined(LIGHTUSD_WITH_USDPDB)
+  if (IsPDBIdentifier(key))
+    return LoadPDBLayerFromMemory(key, data, size, warn, err, PDBLoadOptions(options));
+#endif
 #if defined(LIGHTUSD_WITH_USDOBJ)
   if (IsOBJIdentifier(key))
     return LoadOBJLayerFromMemory(key, data, size, OBJOptions(options), warn, err);
 #endif
-#if defined(LIGHTUSD_WITH_UFBX)
+#if defined(LIGHTUSD_WITH_USDFBX)
   if (IsFBXIdentifier(key))
     return LoadFBXLayerFromMemory(key, data, size, OBJOptions(options), warn, err);
+#endif
+#if defined(LIGHTUSD_WITH_USDMAYA)
+  if (IsMayaIdentifier(key))
+    return LoadMayaLayerFromMemory(key, data, size, MayaOptions(options), warn, err);
+#endif
+#if defined(LIGHTUSD_WITH_GLTF)
+  if (IsGLTFKey(key) || IsGLBData(data, size))
+    return LoadGLTFLayerFromMemory(key, data, size, GLTFOptions(options), warn, err);
 #endif
 
   LoadOptions lopts;
@@ -1161,13 +1254,28 @@ std::shared_ptr<Layer> LoadLayerFromMemoryOwned(const std::string &key,
   if (IsPLYIdentifier(key) || IsMdlIdentifier(key))
     return LoadLayerFromMemory(key, reinterpret_cast<const uint8_t*>(data.data()),
                                 data.size(), warn, err, options);
+#if defined(LIGHTUSD_WITH_USDPDB)
+  if (IsPDBIdentifier(key))
+    return LoadLayerFromMemory(key, reinterpret_cast<const uint8_t*>(data.data()),
+                                data.size(), warn, err, options);
+#endif
 #if defined(LIGHTUSD_WITH_USDOBJ)
   if (IsOBJIdentifier(key))
     return LoadLayerFromMemory(key, reinterpret_cast<const uint8_t*>(data.data()),
                                 data.size(), warn, err, options);
 #endif
-#if defined(LIGHTUSD_WITH_UFBX)
+#if defined(LIGHTUSD_WITH_USDFBX)
   if (IsFBXIdentifier(key))
+    return LoadLayerFromMemory(key, reinterpret_cast<const uint8_t*>(data.data()),
+                                data.size(), warn, err, options);
+#endif
+#if defined(LIGHTUSD_WITH_USDMAYA)
+  if (IsMayaIdentifier(key))
+    return LoadLayerFromMemory(key, reinterpret_cast<const uint8_t*>(data.data()),
+                                data.size(), warn, err, options);
+#endif
+#if defined(LIGHTUSD_WITH_GLTF)
+  if (IsGLTFKey(key))
     return LoadLayerFromMemory(key, reinterpret_cast<const uint8_t*>(data.data()),
                                 data.size(), warn, err, options);
 #endif

@@ -38,6 +38,27 @@ StageChangeFlag ClassifyPropertyChange(const Stage& stage,
       property == "ids") {
     flags |= StageChangeFlag::Topology;
   }
+  static const char* const kGeometryProperties[] = {
+      // Gprim / Mesh / subdivision
+      "doubleSided", "orientation", "subdivisionScheme",
+      "interpolateBoundary", "faceVaryingLinearInterpolation",
+      "triangleSubdivisionRule", "holeIndices", "cornerIndices",
+      "cornerSharpnesses", "creaseIndices", "creaseLengths",
+      "creaseSharpnesses", "tetVertexIndices", "surfaceFaceVertexIndices",
+      // Analytic shapes
+      "radius", "radiusTop", "radiusBottom", "height", "size", "width",
+      "length", "axis",
+      // Curves and patches
+      "type", "basis", "wrap", "order", "knots", "ranges", "pointWeights",
+      "uVertexCount", "vVertexCount", "uOrder", "vOrder", "uKnots", "vKnots",
+      "uForm", "vForm", "uRange", "vRange"};
+  for (const char* name : kGeometryProperties) {
+    if (property == name) flags |= StageChangeFlag::Topology;
+  }
+  if (property.compare(0, 5, "skel:") == 0 ||
+      property.compare(0, 10, "trimCurve:") == 0) {
+    flags |= StageChangeFlag::Topology;
+  }
   if (property == "invisibleIds") flags |= StageChangeFlag::Visibility;
   if (contains(property, "primvars:") || property == "normals" ||
       property == "widths" || property == "displayColor" ||
@@ -72,6 +93,10 @@ StageChangeFlag ClassifyPropertyChange(const Stage& stage,
     if (contains(type, "Light") || type == "DomeLight") {
       flags |= StageChangeFlag::Light;
     }
+    if (type == "GeomSubset" || type == "Skeleton" || type == "BlendShape") {
+      flags |= StageChangeFlag::Topology;
+    }
+    if (type == "SkelAnimation") flags |= StageChangeFlag::Animation;
     if (type == "Material" || type == "Shader" || type == "NodeGraph") {
       flags |= StageChangeFlag::Material;
     }

@@ -883,6 +883,11 @@
       // block (a count=0 block makes pxr/legacy readers reject it). The next
       // reader also treats payload==0 as an empty array.
       if (count == 0) {
+        if (val.array_size() != 0) {
+          WSetError(std::string("Cannot encode a ") + GetTypeName(type_id) +
+                    "[] value: its data is unavailable or has no USDC form");
+          return ValueRep::Make(CrateTypeId::Invalid, 0, false, false);
+        }
         return ValueRep::Make(crate_type, 0, true, false);
       }
 

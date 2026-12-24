@@ -120,7 +120,11 @@ bool Build::bake_lights() {
     dependencies.insert(input);
     PreviewIesProfile profile;
     std::string error;
-    if (!LoadPreviewIes(input, &profile, &error)) {
+    // Includes an external TILT file, which the profile's own stamp misses.
+    std::vector<std::string> files;
+    const bool loaded = LoadPreviewIes(input, &profile, &error, &files);
+    dependencies.insert(files.begin(), files.end());
+    if (!loaded) {
       extra.remove_property("inputs:shaping:ies:file");
       if (result.warning.size() < 16384)
         result.warning += "Preview light IES unavailable: " + input + " (" +

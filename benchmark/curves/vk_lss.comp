@@ -1,0 +1,70 @@
+// Frame kernel of vk_lss.cc: k_cv_frame of lightrt_c_cuda_curves.cu on ray
+// queries. BOXES=1: AABBs and a capsule test here; else linear swept spheres.
+#version 460
+#extension GL_EXT_ray_query : require
+#if !BOXES
+#extension GL_NV_linear_swept_spheres : require
+#endif
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform accelerationStructureEXT scene;
+layout(set = 0, binding = 1, std430) readonly buffer P { vec4 pts[]; };
+layout(set = 0, binding = 2, std430) readonly buffer I { uint first[]; };
+layout(set = 0, binding = 3, std430) writeonly buffer O { uint rgba[]; };
+layout(push_constant) uniform C { vec3 eye; float halfHeight; uint w, h, row, shadow; };
+
+#if BOXES
+// Capsule of the wider radius; the scene's radii are constant.
+float capsule(vec3 o, vec3 d, vec4 a, vec4 b) {
+  const float r = max(a.w, b.w);
+  const float shift = dot(a.xyz - o, d);  // origin near the segment, for precision
+  o += shift * d;
+  const vec3 ba = b.xyz - a.xyz, oa = o - a.xyz;
+  const float baba = dot(ba, ba), bard = dot(ba, d), baoa = dot(ba, oa), rdoa = dot(d, oa), oaoa = dot(oa, oa);
+  const float A = baba - bard * bard, B = baba * rdoa - baoa * bard, C = baba * oaoa - baoa * baoa - r * r * baba;
+  float h = B * B - A * C;
+  if (h < 0.0) return -1.0;
+  const float t = (-B - sqrt(h)) / A, y = baoa + t * bard;
+  if (y > 0.0 && y < baba) return t + shift;
+  const vec3 oc = y <= 0.0 ? oa : o - b.xyz;
+  const float q = dot(d, oc);
+  h = q * q - dot(oc, oc) + r * r;
+  return h > 0.0 ? -q - sqrt(h) + shift : -1.0;
+}
+#endif
+
+bool traceRay(uint flags, vec3 o, vec3 d, out float t, out uint prim) {
+  rayQueryEXT q;
+  rayQueryInitializeEXT(q, scene, flags | gl_RayFlagsOpaqueEXT, 0xFF, o, 0.0, d, 1e30);
+  while (rayQueryProceedEXT(q)) {
+#if BOXES
+    const uint i = first[rayQueryGetIntersectionPrimitiveIndexEXT(q, false)];
+    const float s = capsule(o, d, pts[i], pts[i + 1u]);
+    if (s > 0.0 && s < rayQueryGetIntersectionTEXT(q, true)) rayQueryGenerateIntersectionEXT(q, s);
+#endif
+  }
+  if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return false;
+  t = rayQueryGetIntersectionTEXT(q, true);
+  prim = rayQueryGetIntersectionPrimitiveIndexEXT(q, true);
+  return true;
+}
+
+void main() {
+  const uvec2 px = uvec2(gl_GlobalInvocationID.x, gl_GlobalInvocationID.y + row);
+  if (px.x >= w || px.y >= h) return;
+  const vec3 d = normalize(vec3((px.x + 0.5 - 0.5 * w) * 2.0 * halfHeight / h,
+                                (0.5 * h - px.y - 0.5) * 2.0 * halfHeight / h, -1.0));
+  float t, ts;
+  uint p, ps, res = 0xFF000000u;
+  if (traceRay(0u, eye, d, t, p)) {
+    const vec4 a = pts[first[p]], b = pts[first[p] + 1u];
+    const vec3 q = eye + t * d, ab = b.xyz - a.xyz;
+    const float u = clamp(dot(q - a.xyz, ab) / dot(ab, ab), 0.0, 1.0);
+    const vec3 n = normalize(q - mix(a.xyz, b.xyz, u)), l = vec3(0.4264, 0.6396, 0.6396);
+    float shade = max(dot(n, l), 0.0);
+    if (shadow != 0u && shade > 0.0 &&
+        traceRay(gl_RayFlagsTerminateOnFirstHitEXT, q + n * (0.02 * max(a.w, b.w) + 1e-5 * t), l, ts, ps))
+      shade = 0.0;
+    res |= uint(255.0 * sqrt(0.05 + 0.95 * shade)) * 0x10101u;
+  }
+  rgba[px.y * w + px.x] = res;
+}

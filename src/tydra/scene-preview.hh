@@ -81,6 +81,10 @@ struct ScenePreviewResult {
   bool success = false;
   bool cache_hit = false;
   std::string usd_path;
+  // How to compose and read usd_path. The defaults suit a converted cache,
+  // which has both baked in; a native volume source keeps the caller's.
+  ::lightusd::pcp::CompositionOptions source_composition;
+  double source_time_code = 0;
   // Volume proxies also cache a colored isosurface carrier for existing
   // triangle renderers. usd_path remains the portable UsdVol representation.
   std::string render_usd_path;

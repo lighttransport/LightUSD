@@ -1,0 +1,149 @@
+; FBX 7.4.0 project file
+; Hand-written LightUSD test fixture (Apache-2.0): material conventions.
+; Three polygons with a Maya Standard Surface material (base weight,
+; emission, opacity color, coat, IOR, transmission; normal, metalness and
+; opacity maps), a Maya Stingray PBS material (emissive intensity, AO and
+; emissive maps) and a Phong material with a TransparentColor *
+; TransparencyFactor transparency, a bump map (not connected), a
+; transparency map (alpha -> opacity), a duplicate transparency map and a
+; specular map (unmapped). Textures reference checker.png.
+; ----------------------------------------------------
+
+FBXHeaderExtension:  {
+	FBXHeaderVersion: 1003
+	FBXVersion: 7400
+	Creator: "LightUSD hand-written fixture"
+}
+GlobalSettings:  {
+	Version: 1000
+	Properties70:  {
+		P: "UnitScaleFactor", "double", "Number", "",100
+	}
+}
+Objects:  {
+	Geometry: 1000, "Geometry::tris", "Mesh" {
+		Vertices: *15 {
+			a: 0,0,0,1,0,0,1,1,0,0,1,0,2,0,0
+		}
+		PolygonVertexIndex: *9 {
+			a: 0,1,-3,0,2,-4,1,4,-3
+		}
+		LayerElementUV: 0 {
+			Name: "map1"
+			MappingInformationType: "ByControlPoint"
+			ReferenceInformationType: "Direct"
+			UV: *10 {
+				a: 0,0,1,0,1,1,0,1,1,0
+			}
+		}
+		LayerElementMaterial: 0 {
+			MappingInformationType: "ByPolygon"
+			ReferenceInformationType: "IndexToDirect"
+			Materials: *3 {
+				a: 0,1,2
+			}
+		}
+	}
+	Model: 2000, "Model::tris", "Mesh" {
+	}
+	Material: 3000, "Material::surface", "" {
+		ShadingModel: "unknown"
+		Properties70:  {
+			P: "Maya|base", "Number", "", "A",0.5
+			P: "Maya|baseColor", "Color", "", "A",1,0,0
+			P: "Maya|metalness", "Number", "", "A",0.7
+			P: "Maya|specularRoughness", "Number", "", "A",0.3
+			P: "Maya|emission", "Number", "", "A",2
+			P: "Maya|emissionColor", "Color", "", "A",0,1,0
+			P: "Maya|opacity", "Color", "", "A",0.5,0.5,0.5
+			P: "Maya|coat", "Number", "", "A",0.4
+			P: "Maya|coatRoughness", "Number", "", "A",0.2
+			P: "Maya|specularIOR", "Number", "", "A",1.33
+			P: "Maya|transmission", "Number", "", "A",0.5
+		}
+	}
+	Material: 3001, "Material::stingray", "" {
+		ShadingModel: "unknown"
+		Properties70:  {
+			P: "Maya|base_color", "Vector3D", "Vector", "",0,0,1
+			P: "Maya|emissive", "Vector3D", "Vector", "",1,1,0
+			P: "Maya|emissive_intensity", "Number", "", "A",0.5
+		}
+	}
+	Material: 3002, "Material::phong", "" {
+		ShadingModel: "phong"
+		Properties70:  {
+			P: "DiffuseColor", "Color", "", "A",0.2,0.4,0.6
+			P: "TransparentColor", "Color", "", "A",1,1,1
+			P: "TransparencyFactor", "Number", "", "A",0.25
+			P: "ShininessExponent", "Number", "", "A",20
+		}
+	}
+	Texture: 6000, "Texture::t6000", "" {
+		Type: "TextureVideoClip"
+		FileName: "/nonexistent/checker.png"
+		RelativeFilename: "checker.png"
+	}
+	Texture: 6001, "Texture::t6001", "" {
+		Type: "TextureVideoClip"
+		FileName: "/nonexistent/checker.png"
+		RelativeFilename: "checker.png"
+	}
+	Texture: 6002, "Texture::t6002", "" {
+		Type: "TextureVideoClip"
+		FileName: "/nonexistent/checker.png"
+		RelativeFilename: "checker.png"
+	}
+	Texture: 6003, "Texture::t6003", "" {
+		Type: "TextureVideoClip"
+		FileName: "/nonexistent/checker.png"
+		RelativeFilename: "checker.png"
+	}
+	Texture: 6004, "Texture::t6004", "" {
+		Type: "TextureVideoClip"
+		FileName: "/nonexistent/checker.png"
+		RelativeFilename: "checker.png"
+	}
+	Texture: 6005, "Texture::t6005", "" {
+		Type: "TextureVideoClip"
+		FileName: "/nonexistent/checker.png"
+		RelativeFilename: "checker.png"
+	}
+	Texture: 6006, "Texture::t6006", "" {
+		Type: "TextureVideoClip"
+		FileName: "/nonexistent/checker.png"
+		RelativeFilename: "checker.png"
+	}
+	Texture: 6007, "Texture::t6007", "" {
+		Type: "TextureVideoClip"
+		FileName: "/nonexistent/checker.png"
+		RelativeFilename: "checker.png"
+	}
+	Texture: 6008, "Texture::t6008", "" {
+		Type: "TextureVideoClip"
+		FileName: "/nonexistent/checker.png"
+		RelativeFilename: "checker.png"
+	}
+	Texture: 6009, "Texture::t6009", "" {
+		Type: "TextureVideoClip"
+		FileName: "/nonexistent/checker.png"
+		RelativeFilename: "checker.png"
+	}
+}
+Connections:  {
+	C: "OO",2000,0
+	C: "OO",1000,2000
+	C: "OO",3000,2000
+	C: "OO",3001,2000
+	C: "OO",3002,2000
+	C: "OP",6000,3000, "Maya|normalCamera"
+	C: "OP",6001,3000, "Maya|metalness"
+	C: "OP",6002,3000, "Maya|opacity"
+	C: "OP",6003,3001, "Maya|TEX_ao_map"
+	C: "OP",6004,3001, "Maya|TEX_emissive_map"
+	C: "OP",6005,3002, "Bump"
+	C: "OP",6006,3002, "TransparentColor"
+	C: "OP",6007,3002, "EmissiveColor"
+	C: "OP",6008,3002, "SpecularColor"
+	C: "OP",6009,3002, "TransparencyFactor"
+}

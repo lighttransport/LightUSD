@@ -201,11 +201,7 @@ option(LIGHTUSD_ENABLE_NLOHMANN_JSON_COMPAT
 option(LIGHTUSD_WITH_USD_TO_GLTF "Build with USD to glTF example" ON)
 option(LIGHTUSD_WITH_USDOBJ "Build with usdObj support(import wavefront .obj)"
        ON)
-# usdFbx (an OpenFBX stub) was retired: .fbx layers are read through ufbx
-# (LIGHTUSD_WITH_UFBX, src/reader/fbx-reader.cc).
-if(LIGHTUSD_WITH_USDFBX)
-  message(WARNING "LIGHTUSD_WITH_USDFBX is retired and ignored; FBX import uses ufbx (LIGHTUSD_WITH_UFBX)")
-endif()
+# FBX import (LIGHTUSD_WITH_USDFBX) is part of the core library (src/reader/fbx).
 option(LIGHTUSD_WITH_USDVOX
        "Build with usdVox support(import MagicaVoxel .vox)" ON)
 option(LIGHTUSD_WITH_USDVOL
@@ -2643,6 +2639,13 @@ if(LIGHTUSD_BUILD_TESTS)
   target_link_libraries(feat-subdiv PRIVATE ${LIGHTUSD_LEGACY_TARGET_STATIC})
   target_include_directories(feat-subdiv PRIVATE ${PROJECT_SOURCE_DIR}/src)
 
+  # Feature-adaptive patch table (direct ray tracing) against tsd's limit
+  # surface; OpenSubdiv regression shapes are added when OpenSubdiv_ROOT is set.
+  add_executable(feat-subdiv-patch tests/feat/subdiv/test-subdiv-patch.cc)
+  add_sanitizers(feat-subdiv-patch)
+  target_link_libraries(feat-subdiv-patch PRIVATE ${LIGHTUSD_LEGACY_TARGET_STATIC})
+  target_include_directories(feat-subdiv-patch PRIVATE ${PROJECT_SOURCE_DIR}/src)
+
   # Opt-in: verify tsd against an OpenSubdiv source checkout.
   # The required sdc/vtr/far sources are compiled directly from
   # ${OpenSubdiv_ROOT}; no pre-built OpenSubdiv needed.
@@ -2665,7 +2668,7 @@ if(LIGHTUSD_BUILD_TESTS)
       ${OpenSubdiv_ROOT}/opensubdiv/far/error.cpp
       ${OpenSubdiv_ROOT}/opensubdiv/far/topologyDescriptor.cpp
       ${OpenSubdiv_ROOT}/opensubdiv/far/topologyRefiner.cpp
-      ${OpenSubdiv_ROOT}/opensubdiv/far/topologyRefinerthe large reference scene.cpp)
+      ${OpenSubdiv_ROOT}/opensubdiv/far/topologyRefinerFactory.cpp)
     target_include_directories(tsd_osd_ref SYSTEM PUBLIC ${OpenSubdiv_ROOT})
     target_compile_features(tsd_osd_ref PUBLIC cxx_std_14)
     set_target_properties(tsd_osd_ref PROPERTIES POSITION_INDEPENDENT_CODE ON)

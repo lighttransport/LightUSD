@@ -129,6 +129,16 @@ if(SANITIZE_UNDEFINED)
   set(CMAKE_EXE_LINKER_FLAGS
       "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=undefined")
 endif()
+# add_sanitizers() covers only the targets that call it. That is not enough for
+# ThreadSanitizer: it misses races in the other libraries, and reports false
+# ones when their synchronization is not instrumented.
+option(SANITIZE_WHOLE_PROGRAM
+       "Instrument every target, vendored C included (always on with SANITIZE_THREAD)"
+       OFF)
+if((SANITIZE_THREAD OR SANITIZE_WHOLE_PROGRAM) AND
+   CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  include(${PROJECT_SOURCE_DIR}/cmake/sanitizers/whole-program.cmake)
+endif()
 option(LIGHTUSD_BUILD_TESTS "Build tests" OFF)
 option(LIGHTUSD_BUILD_EXAMPLES "Build examples" OFF)
 if(NOT DEFINED LIGHTUSD_BUILD_LUSDCAT)
@@ -239,6 +249,9 @@ endif()
 if(LIGHTUSD_BUILD_TOOLS)
   add_subdirectory(tools/lusdchecker)
   add_subdirectory(tools/lusddeps)
+  if(LIGHTUSD_WITH_USDPDB)
+    add_subdirectory(tools/lusdpdb)
+  endif()
   add_subdirectory(tools/lusddumpcrate)
   add_subdirectory(tools/lusddiff)
   add_subdirectory(tools/lusdzconvert)

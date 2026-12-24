@@ -476,3 +476,780 @@ content but parses much slower than the sublayered entry; prefer
   natural middle-scale regression for the per-frame view-dependent LOD path.
 * Use **`--core`** for both: it gives correct Z-up + robust framing on
   Kitchen_set and preserves the point-instanced foliage on Moore Lane.
+
+# Part 3 — MaterialX shading vs Blender Cycles / EEVEE (2026-12-14)
+
+`tools/render-parity/bench.py` times lusdview against Blender 5.3 Cycles and
+EEVEE on one host (RX 9070 XT, `HSA_CU_MASK=0:0-31`; Cycles on HIP).
+Scenes: `graph` (built by `make_graph_scene.py`: 9 spheres + ground, each a
+Blender procedural graph; lusdview renders the MaterialX export, Blender the
+`.blend`) and the StandardShaderBall `gold` / `bubblegum` parity scenes.
+512², 128 spp, depth 8, no denoise/adaptive. Times are the render alone:
+lusdview the summed per-pass GPU time (`LUSDVIEW_RT_TIMING`), Cycles its own
+`render_time` from the EXR header (scene sync excluded), EEVEE the warm
+`render()` call. Min of 3 runs; the GPU was shared with another process, so
+medians are noisy (Cycles gold/bubblegum medians ~2x the min).
+
+| scene | lusdview HIP (base) | lusdview HIP (after) | Cycles HIP | EEVEE |
+|---|---|---|---|---|
+| graph | 5321 ms | **3745 ms** | 2490 ms | 671 ms |
+| graph, graphs disabled (`LUSDVIEW_GRAPH_DISABLE=1`) | — | 2936 ms | — | — |
+| gold | 11032 ms | — | 10310 ms | 1153 ms |
+| bubblegum | 27548 ms | — | 26950 ms | 1224 ms |
+
+First-render overhead: Cycles 13–91 s (kernel load + sync), EEVEE 3–10 s
+(shader compile; its optimized pass lands on run 2), lusdview hiprtc
+0.1 s warm / ~16 s cold.
+
+Changes measured ("after"), all bit-identical to base on HIP:
+- **One graph evaluation per shading point** (Cycles SVM evaluates a shader
+  once): `ptResolveMaterial` called the interpreter once per connected route,
+  each re-running the whole graph. `evalMaterialXGraphRoutes` (CUDA/HIP/
+  OpenCL/Metal megakernel), `swEvalMaterialXGraphNodes` (Slang) and a
+  per-invocation value cache in `raytrace.comp` (Vulkan GLSL). Graph cost on
+  `graph`: 2.39 s → 0.81 s.
+- **Host graph optimizer** (`mtlx_graph_opt.cc`, after Cycles
+  `ShaderGraph::clean` / `constant_fold`): forwarding-node bypass, exact
+  constant folding, constant-select resolution, node merging; 10–25 % fewer
+  nodes on the Blender export. `LUSDVIEW_GRAPH_OPT=0` disables it.
+
+Remaining gap to Cycles on `graph` (1.5x) is mostly outside the graph: with
+graphs disabled lusdview already takes 2.94 s. On the constant-material
+scenes lusdview and Cycles are at parity.
+
+Reproduce: `python3 tools/render-parity/bench.py --scenes graph,gold,bubblegum`.
+
+## CUDA queue wavefront (WF2) default vs Cycles CUDA (2026-12-15)
+
+RTX 5060 Ti node, 512², 64 spp, 8 bounces, no denoise/adaptive sampling,
+matched Russian roulette; `bench.py --renderers lusdview-cuda,lusdview-cuda-mk,cycles
+--cycles-device CUDA --repeat 3` (stress: repeat 1, `--vram-budget 4`). ms per
+sample, min of repeats. The GPU was shared with another long-running compute
+process, which penalises WF2's many short launches more than one megakernel.
+
+| scene | lusdview WF2 (default) | lusdview megakernel | Cycles CUDA | VRAM MiB WF2 / MK / Cycles |
+|---|---|---|---|---|
+| graph | 17.6 | 15.0 | 13.3 | 518 / 328 / 854 |
+| gold | 50.5 | 67.7 | 45.9 | 872 / 682 / 1468 |
+| bubblegum | 79.2 | 144.5 | 117.2 | 872 / 682 / 1500 |
+| stress (full, 4 GB budget) | 28.0 | — | 17.8 | 3974 / — / 7056 |
+
+- WF2 beats Cycles on bubblegum (1.5×) and is within 10% on gold; graph and
+  stress remain 1.3× and 1.6× behind.
+- Against the megakernel, WF2 wins on gold, bubblegum and stress (stress was
+  74.3 ms/spp on the megakernel) but loses on graph here. Kernel-time
+  sums (nsys/ncu, 16 spp) put WF2 ahead on graph too (11.2 vs 14.8); the wall
+  gap is launch latency under contention.
+- WF2 costs ~190 MiB of path-state queues at 512²; lusdview still uses
+  roughly half of Cycles' VRAM.
+
+### WF2 without per-iteration host waits (2026-12-15)
+
+The WF2 loop used to read the intersect queue sizes back to the host and wait
+for them after every bounce. On a shared GPU each wait emptied the stream and
+gave the time slice away. Now `pt_wf2_gate` decides on the GPU when the drain
+takes over, every later kernel returns at once, and the host queues
+iterations in chunks of 4, reading the stop flag of the previous chunk while
+the next one runs. Images are bit-identical at a fixed sample batch
+(`LUSDVIEW_RT_SAMPLE_BATCH=8`; with the adaptive batch the faster launches
+pick other batch sizes, which changes per-launch camera jitter).
+
+Same node and settings as above (`cuab2.sh`, 512², 64 spp, interleaved, min of 3;
+GPU still shared):
+
+| scene | WF2 before | WF2 now | megakernel |
+|---|---|---|---|
+| graph | 17.6 | 15.1 | 15.1 |
+| gold | 49.5 | 45.8 | 68.0 |
+| bubblegum | 77.0 | 72.2 | 144.1 |
+| stress512 | 28.0 | 25.3 | — |
+
+Within an iteration, the gap between kernels is now 0.4 µs (median, nsys).
+The remaining idle time (about 10% of the graph render) falls between kernels
+where the other process's time slices land; the megakernel absorbs the same
+slices inside its kernel.
+
+### WF2 shade: material sort and per-scene graph ops (2026-12-15)
+
+- The shade queue is sorted by the hit's material inside partitions of the
+  slot array (as Cycles' sort partitions): warp-aggregated count, one-block
+  scan, scatter. On by default when two or more materials run graphs
+  (`LUSDVIEW_CUDA_WF2_SORT=0/1` forces it). A whole-image sort made shade
+  3.4× slower on gold: its word-major state loads stopped coalescing.
+- At scene build the shade program is recompiled with only the graph ops the
+  scene uses (`LU_GOPS_0..3`, cached per op set; 4–7 s cold, then cached;
+  `LUSDVIEW_CUDA_WF2_SPECIALIZE=0` keeps the all-ops program).
+
+RTX 5060 Ti, 512², 16 spp, fixed batch 8, ms/spp, bit-identical images:
+
+| scene | before | after |
+|---|---|---|
+| stress512 | 26.6 | 25.5 |
+| graph | 16.4 | 15.4 |
+| gold | 46.5 | 45.7 |
+| bubblegum | 72.0 | 70.2 |
+
+On stress512 the sort lifts shade's active threads per warp from 7.6 to
+22.3 and cuts interpreter instructions 4×, but shade time drops only ~5%:
+at 255 registers (16% occupancy) it is bound by memory latency, i.e. the
+path-state loads (~20% of stall samples) and the graph node fields read
+from global memory (~15%). Closing the rest of the gap to Cycles needs a smaller
+shade footprint (compact graph bytecode, fewer state words), not
+scheduling.
+
+Full stress scene (4K textures, `--vram-budget 4`, 64 spp, bench.py, one run):
+lusdview WF2 24.7 ms/spp (was 28.0; peak VRAM 3976 MiB) against Cycles CUDA 17.8
+(7056 MiB). The gap went from 1.6× to 1.4×.
+
+### Slotted graph values (2026-12-15)
+
+The CUDA/HIP interpreter used `values[node]` (64 F4s, 1 KB per thread), and
+`ptResolveMaterial` copied every route into `gr[49]` (784 B). Now
+`SlotMaterialGraph` (`mtlx_graph_slots.cc`) gives each node a
+liveness-allocated slot on the host. It also resolves the bump source and keeps
+`values[node]` for ramp, flake and matrix graphs. Routes are read straight
+from the slots. The specialized shade program sizes `values[]` to the
+scene's most slots (stress512 6, graph 3, gold/bubblegum 2). The shade stack
+went from ~4.3 KB to 912 B. Images are bit-identical.
+
+RTX 5060 Ti, 512², 16 spp, fixed batch 8, ms/spp:
+
+| scene | before | after |
+|---|---|---|
+| stress512 | 25.6 | 23.0 |
+| graph | 15.4 | 13.6 |
+| gold | 45.8 | 38.6 |
+| bubblegum | 70.3 | 62.9 |
+
+Full stress scene after slotting (bench.py, 64 spp, `--vram-budget 4`, one run):
+lusdview WF2 21.75 ms/spp (peak 3946 MiB) against Cycles CUDA 17.8 (7056 MiB):
+the gap is now 1.2×.
+
+### Integer node records and switch dispatch (2026-12-15)
+
+The slotted rows now use aligned 24-float node records. The op word and the
+input slots are exact integers read with one `float4` load (no `floorf`), and
+each unconnected input's constant is one `float4`. The interpreter dispatches
+with `switch(op)` (123 case labels) instead of a 99-branch `if` chain. Both
+changes are bit-identical and measured neutral on the RTX 5060 Ti (stress512 23.0/23.2,
+graph 13.7/13.6, gold 38.8/38.9, bubblegum 62.7/62.7 ms/spp, before/after).
+Decoding and dispatch are not the shade kernel's cost. It stays at 255
+registers with a 912 B stack, bound by memory latency on path state and
+texture reads.
+
+### Lean shade state (CUDA) and HIP check (2026-12-15)
+
+- CUDA WF2 shade now moves only the path-state words it uses: the camera ray
+  and splat fields never, the subsurface walk state only while in a walk.
+  RTX 5060 Ti 16 spp ms/spp: stress512 23.1 → 21.8, graph 13.6 → 12.7, gold 39.1 →
+  36.9, bubblegum 62.9 → 61.3. Images differ only in multiply-add rounding
+  (bit-identical with `--fmad=false`).
+- HIP (RX 9070 XT, 32 CUs via `HSA_CU_MASK`, megakernel, 512², 64 spp, best of 3,
+  ms/pass): the slotted graph values and the removed route copy, against
+  602d95540. Images are bit-identical.
+
+| scene | before | after |
+|---|---|---|
+| graph | 11.5 | 10.2 |
+| gold | 45.8 | 44.3 |
+| bubblegum | 106.6 | 98.0 |
+| stress512 | 28.0 | 24.5 |
+
+### Full stress vs Cycles after the CUDA host-memory fix (2026-12-16)
+
+RTX 5060 Ti (GPU shared with another process), 512², 64 spp, `--vram-budget 4`,
+one run each. lusdview CUDA WF2 includes the lean shade state; its host RSS
+peak is now 19.6 GB (was 40 GB and OOM-killed: the windowed CUDA viewport
+also uploaded the scene to the software GL host).
+
+| renderer | ms/spp | peak VRAM |
+|---|---|---|
+| lusdview CUDA | 20.93 | 3946 MiB |
+| Cycles CUDA | 18.59 | 7056 MiB |
+
+### Shade split into material + light kernels: rejected (2026-12-16)
+
+Tried `pt_wf2_material` (arrive, miss, graph/texture material resolve, an
+84-word hand-off record) then `pt_wf2_light` (lights, environment, BSDF).
+Both halves still compiled to 255 registers (material: 1088 B stack, 636 B
+spills), since each still moves the whole path state. RTX 5060 Ti 16 spp ms/spp,
+unsplit -> split: stress512 22.0 -> 27.4, graph 13.1 -> 18.7, gold 37.1 ->
+54.1, bubblegum 61.8 -> 80.4. Not committed.
+
+nsys per-kernel GPU time (16 spp, unsplit) shows shade is not the stress
+bottleneck: stress512 shadow 98 ms, intersect_lean 84, shade 51, regen 29,
+drain 23 of 293 ms. Traversal (shadow + intersect) is 62%.
+
+### Compact BVH2 traversal (2026-12-16)
+
+The CUDA and HIP kernels walk a compact BVH2 (both child boxes in one
+64-byte node, leaves encoded in the child refs), converted from the
+existing trees at upload. CUDA WF2 also uses the one-loop two-level walk
+for shadow rays always and for closest hit with >= 64 instances
+(`LUSDVIEW_CUDA_TRAV_UNIFIED=0/1` forces it). Images are bit-identical
+to the previous build on graph, gold, bubblegum and stress512 (CUDA and
+HIP).
+
+GPU kernel time, RTX 5060 Ti (shared with another GPU process), 512²,
+16 spp, `LUSDVIEW_RT_SAMPLE_BATCH=8`, ms:
+
+| scene | before | after |
+|---|---|---|
+| stress512 | 291 | 238–243 |
+| bubblegum | 915–1058 | 783–829 |
+| gold | 514 | 484–506 |
+| graph | 152 | 143–148 |
+
+stress512 per kernel: shadow 105 → 59–66, lean intersect 80 → 50.
+
+HIP, RX 9070 XT (32 CUs), megakernel, 64 spp, ms/pass: graph 10.1 → 9.4,
+gold 42.3 → 37.9, bubblegum 95.2 → 88.2, stress512 24.3 → 19.9.
+
+Full stress scene, `bench.py` (512², 64 spp, 8 bounces, 4 GB budget):
+
+| renderer | ms/spp | peak VRAM |
+|---|---|---|
+| lusdview CUDA | 17.33 | 3930 MiB |
+| Cycles CUDA | 18.44 | 7056 MiB |
+
+#### Unified traversal on HIP (RX 9070 XT, 32 CUs, megakernel, 64 spp, ms/pass, 2 runs)
+
+| scene | two-loop | unified (all rays) | unified (shadow only) |
+|---|---|---|---|
+| graph | 9.0–9.4 | 9.9–10.5 | 9.6–10.0 |
+| gold | 37.8–39.0 | 47.2–47.9 | 42.7–43.3 |
+| bubblegum | 86.9–89.9 | 106.5–109.5 | 95.9–97.1 |
+| stress512 | 19.2–20.0 | 20.4–20.8 | 20.1–21.5 |
+
+Images are identical in every case. Both variants are slower on HIP, so HIP
+keeps the two-loop walk; `LUSDVIEW_HIP_COMPILE_FLAGS=-DLU_TRAV_UNIFIED=1`
+or `-DLU_TRAV_UNIFIED_SHADOW=1` opts in.
+
+#### Why unified traversal is slower on HIP (profiled 2026-12-16)
+
+The HIP phase profiler (`LUSDVIEW_HIP_PHASE_PROFILE=1`) now also counts the
+occlusion walk: BLAS node reads, triangle tests, and loop trips by kind.
+Gold, 64 spp:
+
+| shadow walk | BLAS nodes | tris | loop trips | instance entries | exits | clk/call |
+|---|---|---|---|---|---|---|
+| two-loop | 1.68e9 | 1.03e9 | 2.88e9 | 1.00e9 | — | 6131 |
+| unified, before | 1.68e9 | 1.03e9 | 4.80e9 | 1.00e9 | 0.93e9 | 9174 |
+| unified, after | 1.68e9 | 1.03e9 | ~3.0e9 | 0.20e9 | 0.12e9 | — |
+
+The nodes, triangles and register use (120 VGPRs, same spills) are the same.
+The unified loop spent two extra trips per instance a ray reached: one for
+the instance and one for the exit marker. Most of those instances are
+rejected by their root node's children. It now tests the root's children in
+the instance trip and enters (stacking the exit marker) only on a hit. Images
+are unchanged, CUDA is neutral.
+
+HIP after the fix (64 spp, ms/pass, 3 runs):
+
+| scene | two-loop | unified shadow | unified all |
+|---|---|---|---|
+| graph | 9.2–9.9 | 9.3–10.0 | 9.8–10.0 |
+| gold | 38.5–38.9 | 40.4–41.1 | 44.4–45.5 |
+| bubblegum | 85.7–90.2 | 90.8–95.0 | 101.8–108.8 |
+| stress512 | 19.6–20.0 | 19.8–20.0 | 19.9–20.8 |
+
+Unified shadow went from +9..12% to +2..6% slower. The rest is the cost of
+each trip through the unified loop's branches on a wave, so HIP keeps the
+two-loop walk.
+
+### SAH instance BVH (2026-12-16)
+
+The TLAS was a median split with up to 4 instances per leaf. It is now a
+binned SAH build with one instance per leaf (`LUSDVIEW_TLAS_MEDIAN=1` keeps
+the median build; scenes over 2^20 instances use it). Images are unchanged.
+On gold the HIP closest-hit walk read 1.26e9 BLAS nodes instead of 2.19e9.
+
+| HIP, 64 spp, ms/pass | median | SAH |
+|---|---|---|
+| graph | 9.0–9.6 | 8.8–9.0 |
+| gold | 36.6–38.6 | 34.7–36.9 |
+| bubblegum | 85–89 | 82–85 |
+| stress512 | 18.7–19.5 | 17.5–17.7 |
+
+CUDA WF2 GPU time: shadow −12..22%, total −1..5%.
+
+### Lighter `pt_wf2_regen` (CUDA, 2026-12-16)
+
+ncu had `pt_wf2_regen` at 254 registers and memory-bound. Two causes:
+
+- The volume compositing in `ptPathFinish` sized its registers even with no
+  volumes. Regen is recompiled with `LU_NO_VOLUMES` for such scenes.
+- Every new path evaluated the environment weight total, a per-scene
+  constant. `pt_wf2_init` now computes it once per launch.
+
+| CUDA GPU time, 16 spp, ms | before | after |
+|---|---|---|
+| graph | 142–144 (regen 43) | 131–133 (regen 15) |
+| gold | 472 (regen 74–77) | 458 (regen 66) |
+| bubblegum | 763–764 (regen 85) | 755 (regen 76) |
+| stress512 | 231–234 (regen 38–41) | 208–214 (regen 19–24) |
+
+Images identical.
+
+### Queue wavefront on HIP: ported, not adopted (2026-12-16)
+
+The WF2 schedule now runs on HIP (`LUSDVIEW_HIP_WF2=1`): the same
+programs, queues and chunked host loop as CUDA, with the warp ops
+(`__match_any_sync` and friends) as wave32 equivalents. Images match the
+megakernel up to rounding (gold: max 1.6e-4, mean relative 5e-8; the split
+programs contract multiply-adds differently). It is 2x slower, so HIP keeps
+the megakernel by default.
+
+RX 9070 XT, 32 CUs, 512², 16 spp at a batch of 8, ms/pass, best of 2–3
+runs (the GPU is shared with another process):
+
+| scene | megakernel | WF2 |
+|---|---|---|
+| graph | 9.4 | 18.2 |
+| gold | 35.9 | 68.0 |
+| stress512 | 17.6 | 32.6 |
+
+Per-kernel GPU time (`LUSDVIEW_HIP_WF2_PROFILE=1`), gold, 8 samples, best
+run: shade 186–217, intersect lean 70–78, shadow 53–84, intersect 22–55,
+drain 19–40, compact 17–27, sort 18 ms. The kernels alone (about 420 ms,
+52 ms/spp) cost more than the whole megakernel (36 ms/spp), so this is not
+launch overhead.
+
+Why CUDA and HIP differ: the CUDA megakernel ran at 255 registers and very
+low occupancy, which splitting fixed. The HIP megakernel is already tuned
+(`amdgpu_waves_per_eu(12)`, 120 VGPRs plus scratch). The WF2 shade program
+inlines the path phases to keep the state in registers. On HIP that leaves
+one large function at 192 VGPRs that spills 563 of them.
+
+Tried on gold:
+
+- **`__launch_bounds__(64)`:** frees up to 256 VGPRs, but occupancy drops.
+  Shade took 452 ms and the full intersect 480 ms, against 218 and 36.
+  Kept as `-DLU_WF2_HIP_B64=1`, off.
+- **Phases out of line in shade:** `-DLU_PT_PHASE_NOINLINE`, no gain.
+- **Waves-per-EU hints for the WF2 kernels:** `-DLU_WF2_WAVES_PER_EU=8`
+  or `12`, no gain; 12 made shade slower.
+
+Also fixed for HIP: `pt_wf2_drain` now carries the megakernel's waves-per-EU
+attribute. It shares trace's out-of-line phases, and without the attribute
+the path program's `trace` grew from 120 to 184 VGPRs.
+
+### WF2 traversal on the RT cores (OptiX), opt-in (2026-12-16)
+
+`LUSDVIEW_CUDA_WF2_HWRT=1` (a build with OptiX: `-DLIGHTUSD_LUSDVIEW_OPTIX=ON
+-DOptiX_ROOT=<optix-dev v9.1.0>`) moves two of WF2's traversals onto the RT
+cores, through OptiX over the scene's IAS:
+
+- **Closest hits of the lean intersect queue:** `__raygen__wf2_closest`
+  writes each hit into the path state, then `pt_wf2_intersect_hw` does the
+  rest of `pt_wf2_intersect_lean`.
+- **Plain shadow rays:** `__raygen__wf2_shadow`, terminating on the first
+  hit.
+
+Scenes with cutouts keep the software kernels, and so do shadow rays in
+scenes with shadow linking. Subsurface walks and the drain tail also stay in
+software. The raygens run in a pipeline of their own, so the preview
+raygen's stack does not size theirs.
+
+Correctness, 16 spp:
+
+- **Shadow visibility:** identical to the software walk (gold differs in
+  the same pixels with and without hardware shadows).
+- **Closest hits:** differ in rounding (OptiX's watertight triangle test), so
+  images differ per pixel but agree statistically. Stress512: image means
+  117.459 and 117.461, 32x32 block means within 0.4/255. Gold: mean
+  relative difference 1.8e-4.
+- **Default path:** byte-identical to the previous build.
+
+GPU time per kernel with `ncu` (RTX 5060 Ti, 512², 1 spp, each kernel
+isolated, so the other process on the GPU does not count):
+
+| gold, 1 spp, ms | software | OptiX |
+|---|---|---|
+| lean intersect | 2.40 | — |
+| shadow | 2.70 | — |
+| OptiX launches (34) | — | 1.19 |
+| `pt_wf2_intersect_hw` | — | 0.26 |
+| shade | 4.67 | 4.72 |
+| render total | 11.10 | 7.59 |
+
+The two traversals cost 1.45 ms instead of 5.10 (3.5x less), and the render
+uses 32% less GPU time. Building the acceleration structures takes 2.15 ms
+once per scene.
+
+| stress512, 1 spp, ms | software | OptiX |
+|---|---|---|
+| lean intersect | 1.27 | — |
+| shadow | 1.15 | — |
+| OptiX launches (18) | — | 0.76 |
+| `pt_wf2_intersect_hw` | — | 0.10 |
+| shade | 1.38 | 1.38 |
+| drain | 1.36 | 1.39 |
+| render total | 5.84 | 4.31 |
+
+On stress512 traversal goes from 2.42 to 0.86 ms (2.8x less) and the render
+from 5.84 to 4.31 (26% less). The drain tail, still software, is now a third
+of the render. Building the acceleration structures for its 257 meshes takes
+92.7 ms, plus 2.9 ms of compaction, once per scene.
+
+Wall time on the RTX 5060 Ti is the opposite: 64 spp ms/spp, best of 3, software
+against OptiX: graph 11.1 vs 26.5, gold 40.1 vs 65.8, bubblegum 55.0 vs 85.9,
+stress512 19.3 vs 39.2. That GPU is shared with another process at 99%.
+After each OptiX launch the GPU sits idle for our process for about 3 ms:
+222 gaps over 0.5 ms with OptiX against 103 without (nsys, gold, 16 spp).
+The software run's gaps come only at the chunk boundaries' stop-flag
+copies. Each OptiX launch apparently yields the time slice to the other
+context. On a GPU of its own that cost should not exist, but this machine
+cannot show it, so the switch stays off by default until a measurement on
+an idle GPU.
+
+VRAM: the GAS and IAS are built whenever an OptiX build attaches to the
+device, beside the software BVH, which the drain and full intersect still
+use.
+
+### HIP BLAS walk on the RDNA ray accelerators (2026-12-16)
+
+HIP now tests BLAS boxes with `image_bvh64_intersect_ray` (RDNA2 and later)
+over a 4-wide copy of each compact BLAS (`rt_bvh.hh` `HwBox4Node`, 128 B: four
+child codes and boxes, grown by about 4 ulps so the hardware never rejects a
+child the software test enters). The hardware returns the entered children
+nearest first; leaves still use the software `triHit`, so hits are the same
+triangles with the same t/u/v, and only which of two equally distant
+triangles wins can change. The TLAS stays in software. On by default for
+the preview and path programs; `LUSDVIEW_HIP_HWBVH=0` turns it off, and
+other AMD targets compile the software walk.
+
+Probed on gfx1201: the descriptor needs the size field opened to the whole
+VA range (`0x8000ffff` in dword 3); its triangle mode returns t·den and den
+but not both barycentrics, so triangles stay in software.
+
+9070 XT, half the GPU, megakernel, 512², 64 spp, ms per pass, best of 4
+interleaved runs (the GPU is shared with another process):
+
+| scene | software | hardware boxes |
+|---|---|---|
+| graph | 9.4 | 9.0 |
+| gold | 35.3 | 32.0 |
+| bubblegum | 71.5 | 69.8 |
+| stress512 | 17.3 | 16.4 |
+
+Images: graph byte-identical; gold, bubblegum and stress512 differ in under
+0.01% of pixels (ties), max 0.0026 on stress512.
+
+### Full stress scene, CUDA WF2 vs Cycles (2026-12-16, `8972826fd`)
+
+RTX 5060 Ti (shared with another process), 512², 64 spp, 4 GB VRAM
+budget, one run each, default software traversal:
+
+| renderer | ms/spp | first render | peak VRAM |
+|---|---|---|---|
+| lusdview CUDA (WF2) | 16.32 | 7.1 s | 4078 MiB |
+| Cycles CUDA | 18.28 | 15.2 s | 7056 MiB |
+
+lusdview is 1.12x faster than Cycles (17.33 ms/spp at `f736fbdb3`; the SAH
+TLAS and lighter regen since). This binary is built with OptiX, which
+builds the GAS/IAS at upload even with LUSDVIEW_CUDA_WF2_HWRT off: that is
+the extra ~150 MiB over the earlier 3930 MiB and most of the 7.1 s first
+render.
+
+OptiX builds now create the GAS/IAS only when something can trace them:
+`LUSDVIEW_CUDA_WF2_HWRT=1`, `--optix`, or `Auto` on a scene the OptiX
+preview transport supports (no MaterialX graphs, no points, level-set
+volumes only). stress512, 16 spp, lusdview process VRAM: 2048 -> 1920 MiB
+by default (image byte-identical), 2048 MiB with `HWRT=1`.
+
+Full stress rerun with that change (`d01422376`), same settings: lusdview
+CUDA 16.26 ms/spp, peak 3948 MiB, first render under 0.1 s; Cycles CUDA
+18.28 ms/spp, 7056 MiB, 16.8 s first render.
+
+### Status: HIP/CUDA path tracer settled (2026-12-16)
+
+Full stress scene (RTX 5060 Ti, 512², 64 spp): lusdview CUDA 16.26
+ms/spp in 3948 MiB, Cycles CUDA 18.28 ms/spp in 7056 MiB. The campaign
+started at 74.3 ms/spp (4.1x behind Cycles).
+
+**Defaults**
+
+| | CUDA | HIP |
+|---|---|---|
+| path tracer | queue wavefront (WF2) | megakernel |
+| BLAS boxes | software, compact BVH2 | RDNA ray accelerators (4-wide box nodes), RDNA2+ |
+| TLAS | binned SAH, one instance per leaf | same |
+| unified one-loop walk | shadow rays; closest hit at 64+ instances | off |
+| shade program | specialized per scene (graph ops, value slots) | — |
+| OptiX GAS/IAS | built only when something traces them | — |
+
+**Opt-in and diagnostic switches kept**
+
+- `LUSDVIEW_CUDA_WF2=0`: the CUDA megakernel instead of WF2.
+- `LUSDVIEW_CUDA_WF2_HWRT=1`: WF2 closest-hit and plain shadow rays on the
+  RT cores (OptiX build). 3.5x less traversal GPU time on gold, but slower in
+  wall time on a GPU shared with another process; needs an idle-GPU
+  measurement before it can be the default.
+- `LUSDVIEW_CUDA_WF2_SORT`, `LUSDVIEW_CUDA_WF2_SPECIALIZE`,
+  `LUSDVIEW_CUDA_TRAV_UNIFIED`: force the per-scene choices.
+- `LUSDVIEW_HIP_WF2=1`: HIP queue wavefront (2x slower than the megakernel).
+- `LUSDVIEW_HIP_HWBVH=0`: HIP software BLAS walk; `=4`: 4-wide hardware
+  box nodes with software triangle tests (the default off RDNA4).
+- `LUSDVIEW_HIP_COMPILE_FLAGS=-DLU_TRAV_UNIFIED_SHADOW=1` / `-DLU_TRAV_UNIFIED=1`:
+  HIP unified walk (2-6% / 15-20% slower).
+- `LUSDVIEW_RT_SAMPLE_BATCH=<n>`: fixed sample batch (comparable images,
+  profiling); `LUSDVIEW_HIP_PHASE_PROFILE=1`, `LUSDVIEW_HIP_WF2_PROFILE=1`:
+  where the time goes.
+
+Removed in this clean-up, all measured as losses or neutral: the HIP WF2
+`__launch_bounds__(64)` and waves-per-EU hints, the out-of-line phase
+switch for the shade program, and the per-walk split of the HIP hardware
+BVH switch. Images are byte-identical before and after (CUDA and HIP,
+gold and stress512).
+
+**Remaining optimization, roughly by expected gain**
+
+1. *Idle-GPU measurement of OptiX WF2 (CUDA).* The RT cores cut traversal
+   GPU time 2.8-3.5x (render GPU time -26 to -32%); every wall-time loss
+   seen came from yielding to the other GPU process after each OptiX launch. If it holds
+   on an idle GPU, make HWRT the default and compare against Cycles on
+   OptiX, which is the fair match then.
+2. *Drain tail on the RT cores (CUDA).* With HWRT the software drain is a
+   third of stress512's GPU time. It runs the megakernel step, which can't
+   call `optixTrace`; options are an OptiX-module drain (the path step
+   compiled into the OptiX program) or a cheaper drain trigger.
+3. *Shade kernel (both).* Still 255 registers on CUDA, waiting on memory
+   (path state ~20%, graph node reads ~15%). Splitting it lost 25-46%; what
+   is left is per-material specialization of the graph (constant folding
+   into code), not data layout.
+4. *HIP hardware triangles.* gfx12's box-node instruction returns t but not
+   both barycentrics in the BVH4 triangle mode, so triangles stay in
+   software. The RDNA4 BVH8 / dual-ray forms
+   (`image_bvh8_intersect_ray`, `image_bvh_dual_intersect_ray`) were not
+   tried; their node format needs RADV's gfx12 layout.
+5. *HIP queue wavefront.* 2x slower than the megakernel: the shade kernel
+   hits the 192-VGPR limit and spills, and raising it halves occupancy. Only
+   worth revisiting with a much smaller shade kernel (item 3).
+6. *Scene load.* Done (below): 880 -> 172 s on the full stress scene. What
+   is left: ~75 s of USD read and PNG decode before the texture pass, and
+   17 s of geometry assembly in rt_scene_build.
+7. *Smaller items (<10% each).* 16-byte aligned triangle loads (+78 MiB on
+   stress), precomputed triangle edges (changes rounding), spatial-split
+   BVH.
+
+### Faster scene load: transfer-override table and parallel mips (2026-12-16)
+
+Full stress scene (96 4K PNGs, 273 textures, 6.5M tris), HIP, this machine
+(32 cores), wall time from start to the first trace:
+
+| build | load | texture pass | peak RSS |
+|---|---|---|---|
+| before | 880 s | 756 s | — |
+| 256-entry transfer table | (same pass, now mip-bound) | | |
+| + one texture per worker | 172 s | 64 s | 22.4 GB |
+
+- `MaterialXBuildTransferOverrideTexture` (textures with an explicit
+  MaterialX colorspace) ran six `powf` per texel, single-threaded. Decode,
+  correction and encode act on each 8-bit channel alone, so a 256-entry
+  table computed by the same float operations gives the same bytes
+  (`lightrt_bridge_test` checks all codes, both encodings, all values).
+- `FinalizeDrawTextures` built mip chains one texture at a time; textools'
+  own threads kept only ~1.3 of 32 cores busy. Textures now run one per
+  worker (cores, at most 16; `LUSDVIEW_TEXTURE_THREADS` caps), each worker's
+  textools calls single-threaded (`TexToolsSetThreadBudget`), GPU compressor
+  calls serialized, failure messages kept in texture order.
+
+Renders are byte-identical (stress512, bubblegum, full stress at 1 spp).
+The serial build's peak RSS on the CUDA host was 19.6 GB (CUDA); the workers' float
+working sets add up to ~0.3 GB each.
+
+### Parallel PNG decode, mip sRGB table, wide HDR/16-bit texels (2026-12-16)
+
+Same scene and machine, both builds run back to back under the same load:
+
+| build | load | material discovery | texture pass | peak RSS |
+|---|---|---|---|---|
+| previous (`d27db0226`) | 154 s | 72 s | 53 s | 22.4 GB |
+| this | 92 s | 17 s | 44.5 s | 24.1 GB |
+
+- **Parallel decode.** Material discovery decoded each texture where a
+  material first asked for it, serially (~0.9 s per 4K PNG). A miss now
+  reserves its draw slot and hands read + decode to a worker pool
+  (`LUSDVIEW_TEXTURE_THREADS`); results are settled in request order before
+  anything reads pixels or the decoder budget changes, so slot ids and budget
+  decisions are exactly the serial ones. `TextureDecoder::Decode` is split
+  into `DecodeUnadmitted` (thread-safe) + `Admit` (serial budget charge). Not
+  used for `.usdz` or a hard `--texture-budget-mb` (a rejected texture would
+  already own a slot); files whose header doesn't read stay serial. MaterialX
+  colorspace-override copies of a pending texture get their slot at once and
+  are built when the source settles (`MaterialXPendingTextures`).
+- **sRGB table in textools mips.** The sRGB-aware mip builder linearized every
+  base texel with `powf`; 8-bit input has 256 values, so a table from the same
+  expressions gives the same floats.
+- Renders are byte-identical (full stress, stress512, graph). Peak RSS rises
+  ~1.7 GB from decodes in flight.
+
+**Wide texels (CUDA/HIP).** The RT texture table stored everything as RGBA8:
+HDR textures were clamped to 1 and sRGB-encoded on the CPU, 16-bit PNGs were
+narrowed at decode. Now (`wideTexels`, CUDA and HIP only; other backends keep
+RGBA8):
+
+- HDR: half floats, linear, unclamped; 16-bit: the source unorm16 texels with
+  their sRGB flag. The kernel converts at fetch (`sampleTexLevelWide`; format
+  in `TexDesc::srgb` bits 4..7, layout unchanged).
+- Mips are box-filtered in linear light and stored as half (HDR textures had
+  no RT mips before).
+- The decoder keeps a 16-bit copy (`TextureDecodeOptions::keep_16bit`,
+  `DrawTextureCPU::rgba16`), dropped if the image is resized.
+
+8-bit-only scenes are byte-identical with unchanged speed (HIP and CUDA).
+Gold and bubblegum (ACEScg EXR walls/floor) change by 0.2% mean, max 0.004 /
+0.037, and run 2-3% slower on CUDA (8-byte texels, trilinear over the new
+mips). A 16-bit PNG emissive test reads 300/65535 where the old path read the
+rounded 1/255.
+
+### Faster mip chains (2026-12-17)
+
+Full stress scene load, HIP, this machine, wall time to the first image:
+
+| build | load |
+|---|---|
+| before (`38280c75a` + mesh-build reserves) | 87.2 s |
+| exact mip speedups (`351db28cb`) | 76.7–77.8 s |
+| + `LUSDVIEW_MIP_FROM_PREVIOUS=1` | 68.0 s |
+
+- **Exact speedups (default):** sRGB colour chains filter every level from
+  the full linear base. The 8-bit base now converts through a table, the
+  linear base is premultiplied once instead of per level
+  (`tir_options.input_premultiplied`), and border windows use SSE2 across
+  the four channels. Mips and images are byte-identical.
+- **From-previous mips (default since 2026-12-17; `LUSDVIEW_MIP_FROM_PREVIOUS=0`
+  builds every level from the base):** builds each level from the previous
+  one (sRGB chains still filter in linear light). Chains build about 1.85x
+  faster; level 1 is identical and deeper levels differ by about 0.003 on
+  average (0–1 scale). No lusdview test depends on the exact mip pixels
+  (the full suite with it forced on failed only the known gsplat and
+  unbuildable lusdrender tests), so no references changed.
+
+### Compiled material-graph shapes, CUDA WF2 (2026-12-17)
+
+The WF2 shade program can compile each distinct graph *shape* (node count,
+op words, input slots; constants and textures still come from the rows) as
+a template instantiation with constant ops, so the op dispatch folds away.
+`LUSDVIEW_GRAPH_SHAPES=N` caps the shapes (default 32, 0 = off); a scene
+with more keeps the interpreter. Images are byte-identical (graph, gold,
+bubblegum, stress512).
+
+| ncu, 1 spp, RTX 5060 Ti | shade off | shade on | frame off | frame on |
+|---|---|---|---|---|
+| graph scene (few shapes) | 1.24 ms | 1.13 ms | 3.44 ms | 3.30 ms |
+| stress512, cap 256 (>128 shapes) | 1.48 ms | 1.38 ms | 6.07 ms | 5.84 ms |
+
+stress512 gives almost every material its own graph structure, so at the
+default cap it keeps the interpreter: compiling all its shapes took 15 min
+for -4% frame time. First compile of gold's shade program: 5.3 -> 9.9 s
+(cached afterwards). Upper bound measured on HIP by skipping graph
+evaluation entirely: 20-25% (graph, stress512).
+
+### RDNA4 hardware triangle test: probe (2026-12-17)
+
+`tools/render-parity/probes/rdna4_bvh8_triangle_probe.hip` builds one GFX12
+primitive node by hand (uncompressed: 52-bit header, nine full floats, ids
+at the indices midpoint, a 29-bit pair descriptor at the end of the 128-byte
+node; layout from Mesa RADV `src/amd/vulkan/bvh/README.md` and `encode.h`)
+and intersects it with `__builtin_amdgcn_image_bvh8_intersect_ray` using
+RADV's descriptor (IJ return, pointer flags, compressed/wide-sort/instance
+enable). On the RX 9070 XT, 4096 random rays agree with a software
+Moller-Trumbore test on every hit/miss, max |dt| 1.2e-6, |du|/|dv| 3e-7.
+The result carries t, both barycentrics, the primitive id and a back-face
+bit for each triangle of a pair (unlike the 4-wide instruction).
+
+### RDNA4 hardware triangle tests: BVH8 BLAS walk (2026-12-17)
+
+On RDNA4 (gfx12) the HIP BLAS walks now use `image_bvh8_intersect_ray`
+over BVH8 nodes (`AppendHwBvh8` in `rt_bvh.cc`): box nodes with up to
+eight 12-bit quantized children, and compressed primitive nodes holding up
+to eight triangle pairs, so triangles are tested in hardware too. The TLAS
+runs on the hardware too (below). This is the default on gfx12; `LUSDVIEW_HIP_HWBVH=4` keeps the
+4-wide box nodes, which other GPUs use.
+
+RX 9070 XT (`HSA_CU_MASK=0:0-31`), 512x512, 16 spp, sample batch 8, best of
+4 interleaved runs, ms/pass:
+
+| scene | 4-wide boxes | BVH8 boxes + triangles |
+|---|---|---|
+| gold | 37.3 | 34.9 (-6%) |
+| bubblegum | 77.7 | 75.3 (-3%) |
+| graph | 9.4 | 9.3 (-1%) |
+| stress512 | 16.7 | 14.7 (-12%) |
+| full stress (one run each) | 16.7 | 14.4 (-14%) |
+
+Images match the software triangle test to rounding, not byte for byte:
+image means agree within 2e-4, and 0.01-1.2% of pixels differ by more than
+5% (paths that diverge after a slightly different hit point). The hardware
+walk applies the software test's `t > 1e-4` self-intersection epsilon;
+without it, subsurface walks re-hit their own surface (bubblegum's mean
+shifted 0.5%).
+
+Memory: the first version stored one triangle pair with full-float
+vertices per 128-byte node, about 4x the 4-wide box nodes (540 MiB vs
+130 MiB on the stress scenes). Primitive nodes now use the compressed
+layout RADV's encoder writes (`encode_triangles_gfx12.comp`): the pairs of
+one box node share as few nodes as fit, with up to 15 deduplicated
+vertices stored as per-axis payloads under a common prefix, and triangle
+ids as a base plus low-bit payloads. A box child names its pair through
+the pair index in its node pointer. Images are byte-identical to the
+uncompressed nodes.
+
+| scene | uncompressed | compressed |
+|---|---|---|
+| gold | 169,057 nodes, 20.6 MiB | 73,107 nodes, 8.9 MiB |
+| graph | 23,706 nodes, 2.9 MiB | 10,444 nodes, 1.3 MiB |
+| stress512 / full stress | 4,425,906 nodes, 540.3 MiB | 1,918,113 nodes, 234.1 MiB |
+
+Compression costs no speed. Against the 4-wide box nodes (best of 4
+interleaved, a less loaded machine than the table above): gold 33.1 ->
+31.2 (-6%), bubblegum 68.5 -> 62.3 (-9%), graph 8.6 -> 8.2 (-5%),
+stress512 15.3 -> 13.5 ms/pass (-12%), against -6/-3/-1/-12% for the
+uncompressed nodes.
+
+### RDNA4 hardware top level: instance nodes (2026-12-17)
+
+The TLAS now runs on the ray accelerators too (`AppendHwTlas8` in
+`rt_bvh.cc`): BVH8 box nodes over GFX12 instance nodes (256 bytes: the
+world-to-object matrix, row-major 3x4; the instance index as 24-bit user
+data; one child box covering the BLAS in object space), in the same node
+buffer as the BLAS nodes. At an instance node the hardware returns the
+object-space ray, or 0xffffffff in dword 7 when the ray misses the
+instance's object-space box, and the walk continues into that instance's
+BLAS on one shared stack; draining back to the TLAS entries restores the
+world ray. Shadow rays check each instance's light mask before entering.
+`LUSDVIEW_HIP_HWTLAS=0` keeps the software TLAS walk.
+
+RX 9070 XT, 16 spp, best of 4 interleaved, ms/pass:
+
+| scene | software TLAS | hardware TLAS |
+|---|---|---|
+| gold | 32.1 | 28.4 (-12%) |
+| bubblegum | 67.5 | 63.5 (-6%) |
+| graph | 8.3 | 8.1 (-2%) |
+| stress512 | 13.5 | 12.8 (-5%) |
+
+Images: graph and stress512 byte-identical; gold and bubblegum differ only
+by rounding (no pixel by 1% or more), from the hardware's ray transform. A
+device probe with 300 randomly rotated, scaled and translated instances of
+two BLASes matched brute force on 20000 rays.
+
+### RDNA4 hardware traversal stack (2026-12-17, opt-in)
+
+`LUSDVIEW_HIP_HWSTACK=1` runs the BVH8 walks on RDNA4's LDS stack
+instruction (`ds_bvh_stack_push8_pop1_rtn`): one instruction pushes a box
+node's children nearest first and returns the next node, an all-skip
+vector (`0xfffffff9`) only pops, and an empty stack returns `0xfffffffe`.
+Pushing past the ring sets bit 30 of the returned address and older
+entries are lost; the walk then redoes the ray on the register stack from
+its best hit so far. Probed on the RX 9070 XT; the stack needs LDS reserved
+in the kernel, or pops return nothing.
+
+Images are byte-identical to the register stack. Speed, 6 interleaved
+rounds, median ms/pass (register -> LDS): gold 30.3 -> 30.1, bubblegum
+64.0 -> 62.8, graph 8.1 -> 8.1, stress512 12.8 -> 12.6, all within this
+machine's noise. Deeper stacks are much slower (gold: 16 entries 27.8,
+32 entries 41.8, 64 entries 89.4 ms/pass), presumably because the LDS per
+64-thread block limits occupancy. So the register stack stays the default.

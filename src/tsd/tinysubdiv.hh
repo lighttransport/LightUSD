@@ -375,6 +375,86 @@ Result RefineAdaptive(const MeshView &base_mesh, const AdaptiveOptions &options,
                       AdaptiveMarkFn mark, void *mark_user, AdaptiveMesh *out,
                       std::string *err);
 
+// ---------------------------------------------------------------------------
+// Feature-adaptive bicubic patch table (Catmull-Clark only).
+//
+// Represents the limit surface as bicubic Bezier patches for direct ray
+// tracing (Bezier clipping, JCGT 4(1) 2015) without tessellation:
+//   - faces whose corners are regular (interior valence 4, regular boundary
+//     valence 3 / corner valence 2 under edgeAndCorner, no crease or corner
+//     sharpness at the corners, all incident faces quads) become exact bicubic
+//     B-spline patches (boundaries by mirrored phantom points), converted to
+//     Bezier with the bireversal-invariant formulas;
+//   - the others are subdivided (feature-adaptive: only the irregular faces
+//     and a 2-ring halo are refined each level) until regular or until
+//     `isolation_level`; faces still irregular there become end caps:
+//     Bezier patches fitted to the limit surface (corners interpolated,
+//     edges and interior least-squares fitted on a 5x5 grid of limit
+//     positions two levels finer), standing in for the paper's
+//     averaged-Gregory end caps.
+// All USD subdivision semantics of Refine apply (creases incl. semi-sharp
+// decay and chaikin, corners, holes, interpolateBoundary).
+//
+// Patch (u, v) maps to the parameter of its base face: for a quad base face,
+// (s, t) with corner 0 at (0,0), corner 1 at (1,0), corner 3 at (0,1); for a
+// non-quad face, the quad sub-face `subface` = k (the level-1 child at corner
+// k: corner 0 = base vertex k, corner 1 = midpoint of edge k, corner 2 = face
+// center, corner 3 = midpoint of edge k-1). (s, t) = origin + u*du + v*dv.
+// ---------------------------------------------------------------------------
+
+enum class PatchType : uint8_t { Regular = 0, Boundary = 1, Corner = 2, EndCap = 3 };
+
+// Transition-edge bits (edges shared with a patch of another depth or kind).
+constexpr uint8_t kPatchEdgeU0 = 1;  // u == 0
+constexpr uint8_t kPatchEdgeU1 = 2;  // u == 1
+constexpr uint8_t kPatchEdgeV0 = 4;  // v == 0
+constexpr uint8_t kPatchEdgeV1 = 8;  // v == 1
+
+struct PatchInfo {
+  uint32_t base_face = 0;
+  uint16_t subface = 0xFFFF;  // corner of a non-quad base face, 0xFFFF: quad
+  uint8_t depth = 0;          // isolation level the patch was emitted at
+  PatchType type = PatchType::Regular;
+  uint8_t transition = 0;     // kPatchEdge* bits
+  float origin[2] = {0, 0};
+  float du[2] = {1, 0};
+  float dv[2] = {0, 1};
+};
+
+struct PatchTableOptions {
+  int32_t isolation_level = 3;          // 1..8
+  // Semi-sharp creases/corners are exact once their sharpness has decayed to
+  // zero; they are isolated up to min(ceil(sharpness), crease_isolation_level)
+  // (when larger than isolation_level), beyond which they become fitted end
+  // caps. Each extra level doubles the patches along every crease edge.
+  // 0 = isolation_level (no extra crease isolation).
+  int32_t crease_isolation_level = 0;   // 0 or 1..8
+  uint32_t block_faces = 1024;          // irregular base faces per work block
+  uint32_t max_patches = 64u << 20;     // -> Result::LimitExceeded
+  // Optional: run blocks in parallel (results are identical to serial).
+  ParallelForFn parallel_for = nullptr;
+  void *parallel_for_user = nullptr;
+};
+
+struct PatchTable {
+  std::vector<float> bezier;      // 48 floats per patch: point (i,j) at (4j+i)*3
+  std::vector<PatchInfo> info;    // per patch
+  uint32_t num_by_type[4] = {0, 0, 0, 0};
+};
+
+Result BuildPatchTable(const MeshView &mesh, const Options &options,
+                       const PatchTableOptions &patch_options, PatchTable *out,
+                       std::string *err);
+
+// Position and partials of a bicubic Bezier patch (48 floats) at (u, v).
+// Any output may be null.
+void EvaluateBezierPatch(const float *cp, float u, float v, float *P,
+                         float *dPdu, float *dPdv);
+
+// Bireversal-invariant uniform bicubic B-spline -> Bezier conversion of a
+// 4x4 control grid G (point (i,j) at (4j+i)*3) into 48 floats.
+void BsplineToBezier(const float *G, float *bezier);
+
 }  // namespace tsd
 }  // namespace lightusd
 

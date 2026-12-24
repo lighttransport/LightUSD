@@ -12,7 +12,8 @@
 
 namespace lightusd { namespace tydra {
 
-void RenderSceneConverter::Impl::SanitizeMeshTopology(RenderMesh* mesh) {
+void RenderSceneConverter::Impl::SanitizeMeshTopology(
+    RenderMesh* mesh, TopologyRepair* repair) {
   const uint32_t point_count = static_cast<uint32_t>(mesh->point_count());
   const size_t index_count = mesh->face_vertex_indices.size();
 
@@ -38,6 +39,15 @@ void RenderSceneConverter::Impl::SanitizeMeshTopology(RenderMesh* mesh) {
   std::vector<int32_t> face_remap(mesh->face_vertex_counts.size(), -1);
   counts.reserve(mesh->face_vertex_counts.size());
   indices.reserve(index_count);
+  if (repair) {
+    repair->active = true;
+    repair->authored_faces = mesh->face_vertex_counts.size();
+    repair->authored_corners = index_count;
+    repair->authored_count_sum = 0;
+    for (uint32_t c : mesh->face_vertex_counts) repair->authored_count_sum += c;
+    repair->kept_faces.reserve(mesh->face_vertex_counts.size());
+    repair->kept_corners.reserve(index_count);
+  }
   size_t offset = 0;
   size_t dropped = 0;
   size_t authored_face = 0;
@@ -59,8 +69,14 @@ void RenderSceneConverter::Impl::SanitizeMeshTopology(RenderMesh* mesh) {
     if (face_ok) {
       face_remap[authored_face] = static_cast<int32_t>(counts.size());
       counts.push_back(c);
+      if (repair) {
+        repair->kept_faces.push_back(static_cast<uint32_t>(authored_face));
+      }
       for (uint32_t i = 0; i < c; ++i) {
         indices.push_back(mesh->face_vertex_indices[offset + i]);
+        if (repair) {
+          repair->kept_corners.push_back(static_cast<uint32_t>(offset + i));
+        }
       }
     } else {
       ++dropped;

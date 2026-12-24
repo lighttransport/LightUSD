@@ -108,6 +108,13 @@ bool CombineUDIMTileImages(RenderScene* scene,
   TextureImage combined;
   combined.name = first->name;
   combined.asset_identifier = identifier;
+  // Images are merged across materials by (resolved_path, color_space), so an
+  // atlas needs a key of its own: the pattern beside its first tile plus the
+  // tiles it holds. It is not a file; the pixels are embedded.
+  combined.resolved_path = first->resolved_path + "#udim";
+  for (const auto& tile : tiles) {
+    combined.resolved_path += "," + std::to_string(tile.udim);
+  }
   combined.width = width;
   combined.height = height;
   combined.channels = 4;
@@ -240,12 +247,42 @@ void TraceTextureStChain(const Stage& stage, const UsdPrim& texture_prim,
 // nodes into that model. Walking from the image towards the texcoord reader:
 //   texture_uv = S * uv + T  (S/T are updated per deeper node).
 void TraceMtlxTexcoordChain(const Stage& stage, const UsdPrim& texture_prim,
-                            TextureNodeData* out) {
+                            double time_code, TextureNodeData* out) {
   UsdPrim cur = texture_prim;
   std::string prop = "inputs:texcoord";
   double S[2] = {1.0, 1.0};
   double T[2] = {0.0, 0.0};
   bool transformed = false;
+
+  std::string texture_id;
+  GetToken(texture_prim, "info:id", &texture_id);
+  if (texture_id == "tiledimage" || texture_id.rfind("ND_tiledimage_", 0) == 0) {
+    // stdlib tiledimage: (texcoord * uvtiling - uvoffset) / realworldimagesize
+    // * realworldtilesize. The constants may come from interface inputs.
+    ::lightusd::AttributeEval eval(&stage);
+    eval.SetTime(time_code);
+    float tiling[2] = {1.0f, 1.0f}, offset[2] = {0.0f, 0.0f};
+    float image_size[2] = {1.0f, 1.0f}, tile_size[2] = {1.0f, 1.0f};
+    const bool have_tiling =
+        eval.EvalFloat2(texture_prim, "inputs:uvtiling", tiling);
+    const bool have_offset =
+        eval.EvalFloat2(texture_prim, "inputs:uvoffset", offset);
+    const bool have_image =
+        eval.EvalFloat2(texture_prim, "inputs:realworldimagesize", image_size);
+    const bool have_tile =
+        eval.EvalFloat2(texture_prim, "inputs:realworldtilesize", tile_size);
+    if (have_tiling || have_offset || have_image || have_tile) {
+      for (int i = 0; i < 2; ++i) {
+        const double unit =
+            std::fabs(image_size[i]) > 1.0e-8f
+                ? double(tile_size[i]) / double(image_size[i])
+                : 0.0;
+        S[i] = double(tiling[i]) * unit;
+        T[i] = -double(offset[i]) * unit;
+      }
+      transformed = true;
+    }
+  }
   for (int hop = 0; hop < 8 && cur.IsValid(); ++hop) {
     const ::lightusd::PrimSpec* spec = cur.GetPrimSpec();
     const std::vector<::lightusd::Path>* conns =
@@ -301,6 +338,26 @@ void TraceMtlxTexcoordChain(const Stage& stage, const UsdPrim& texture_prim,
         transformed = true;
       }
     } else if (id.rfind("ND_texcoord", 0) == 0 || id == "texcoord") {
+      break;
+    } else if (id == "ND_geompropvalue_vector2" ||
+               id.rfind("UsdPrimvarReader_float2", 0) == 0 ||
+               id == "ND_UsdPrimvarReader_vector2") {
+      // A named UV set. usdMtlx writes the MaterialX reader's name as a string.
+      if (id == "ND_geompropvalue_vector2") {
+        ::lightusd::AttributeEval eval(&stage);
+        eval.SetTime(time_code);
+        std::optional<std::string> name = eval.EvalString(np, "inputs:geomprop");
+        if (!name) name = eval.EvalToken(np, "inputs:geomprop");
+        if (name) out->uv_primvar = *name;
+      } else if (id == "ND_UsdPrimvarReader_vector2") {
+        ::lightusd::AttributeEval eval(&stage);
+        eval.SetTime(time_code);
+        std::optional<std::string> name = eval.EvalString(np, "inputs:varname");
+        if (!name) name = eval.EvalToken(np, "inputs:varname");
+        if (name) out->uv_primvar = *name;
+      } else {
+        out->uv_primvar = ::lightusd::GetPrimvarReaderVarname(stage, np);
+      }
       break;
     } else {
       // Unknown utility node: fall back to the semantic texture route rather
@@ -494,7 +551,7 @@ bool ExtractTextureNodeData(const Stage& stage,
                    eval.EvalString(texture_prim, "inputs:colorspace")) {
       if (!cs->empty()) out->source_color_space = *cs;
     }
-    TraceMtlxTexcoordChain(stage, texture_prim, out);
+    TraceMtlxTexcoordChain(stage, texture_prim, time_code, out);
   }
   apply_file_metadata(fileOwner, fileAttribute);
   // Follow the interface connection to the prim that authors the value; its

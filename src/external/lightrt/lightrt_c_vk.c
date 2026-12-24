@@ -13,6 +13,7 @@
  */
 #include "lightrt_c_vk.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,9 @@
 #include "vk/shaders/trace_materialx_path.spv.h"
 #include "vk/shaders/trace_gsplat.spv.h"     /* trace_gsplat_spv[]    */
 #include "lightrt_c_gsplat.h"
+#include "vk/shaders/subd_trace.spv.h"      /* subd_trace_spv[]      */
+#include "vk/shaders/subd_trace_rtx.spv.h"  /* subd_trace_rtx_spv[]  */
+#include "lightrt_c_subd.h"
 
 /* Host-read sync flags not declared in lightrt_vkew.h. */
 #ifndef VK_PIPELINE_STAGE_HOST_BIT
@@ -115,6 +119,8 @@ struct lrt_vk_engine {
     vk_pipeline build_pipe; /* build_morton: no spec constants */
     vk_pipeline rtx_pipe;   /* trace_ray_query: AS + 2 SSBO bindings */
     vk_pipeline rtx_pipe_wide; /* trace_ray_query_wide: 5-word hits (inst,prim) */
+    vk_pipeline subd_pipe;     /* subd_trace: Bezier-clip patches, compute BVH */
+    vk_pipeline subd_rtx_pipe; /* subd_trace -DLRT_SUBD_RTX: AABB ray query     */
     vk_pipeline shade_pipe; /* shade_analytic: 3 SSBO bindings + push */
     vk_pipeline material_gsplat_path_pipe;
     vk_pipeline material_path_pipe; /* TLAS + packed MaterialX/path buffers */
@@ -771,6 +777,8 @@ void lrt_vk_engine_destroy(lrt_vk_engine *e) {
         vk_pipeline_destroy(e, &e->build_pipe);
         vk_pipeline_destroy(e, &e->rtx_pipe);
         vk_pipeline_destroy(e, &e->rtx_pipe_wide);
+        vk_pipeline_destroy(e, &e->subd_pipe);
+        vk_pipeline_destroy(e, &e->subd_rtx_pipe);
         vk_pipeline_destroy(e, &e->shade_pipe);
         vk_pipeline_destroy(e, &e->material_gsplat_path_pipe);
         vk_pipeline_destroy(e, &e->material_path_pipe);
@@ -3724,4 +3732,315 @@ int lrt_vk_gsplat_trace_time(lrt_vk_engine *e, const struct lrt_gsplat_scene *s,
         if (out[i].prim_id != LRT_TRI_NO_HIT) hits++;
     if (err) *err = LRT_RESULT_OK;
     return hits;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Subdivision surfaces: direct ray tracing of bicubic Bezier patches         */
+/* (lrt_subd, Bezier clipping). Compute path traverses the lrt_subd BVH image; */
+/* the ray-query path builds one procedural AABB per BVH leaf and runs the     */
+/* same clip routine per candidate (vk/shaders/subd_trace.comp).               */
+/* ------------------------------------------------------------------------- */
+
+typedef struct subd_push {
+    uint32_t n;
+    int32_t any_hit;
+    float eps0, eps_cone, uv_margin;
+    int32_t max_level;
+    float root_abs;
+    uint32_t has_wcp;
+} subd_push;
+
+struct lrt_vk_subd_scene {
+    int rtx;
+    vk_buffer nodes, refs, patches, wcp, leaves;
+    vk_accel blas, tlas;
+    float eps, eps_cone, uv_margin, root_abs;
+    int max_level, has_wcp;
+};
+
+static int subd_upload(lrt_vk_engine *e, const void *src, size_t bytes,
+                       vk_buffer *out) {
+    if (bytes == 0) {
+        static const uint32_t zero[4] = {0, 0, 0, 0};
+        src = zero;
+        bytes = sizeof(zero);
+    }
+    if (vk_buffer_create_device_filled(e, (VkDeviceSize)bytes, src, bytes, out))
+        return 1;
+    return vk_buffer_create(e, (VkDeviceSize)bytes, out) &&
+           vk_buffer_write(e, out, src, bytes);
+}
+
+static vk_pipeline *subd_get_pipeline(lrt_vk_engine *e, int rtx) {
+    vk_pipeline *p = rtx ? &e->subd_rtx_pipe : &e->subd_pipe;
+    if (p->valid) return p;
+    VkDescriptorType types[7];
+    for (int i = 0; i < 7; i++) types[i] = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    if (rtx) types[0] = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+    int ok = rtx ? vk_pipeline_build(e, subd_trace_rtx_spv, sizeof(subd_trace_rtx_spv), 7,
+                                     types, (uint32_t)sizeof(subd_push), NULL, p)
+                 : vk_pipeline_build(e, subd_trace_spv, sizeof(subd_trace_spv), 6, types,
+                                     (uint32_t)sizeof(subd_push), NULL, p);
+    return ok ? p : NULL;
+}
+
+lrt_vk_subd_scene *lrt_vk_subd_scene_build(lrt_vk_engine *e, const lrt_subd_scene *s,
+                                           int rtx, lrt_result *err) {
+    if (!e || !s) {
+        if (err) *err = LRT_RESULT_INVALID_ARGUMENT;
+        return NULL;
+    }
+    if (rtx && (!(e->caps & LRT_VK_CAP_RAY_QUERY) || !vkCreateAccelerationStructureKHR)) {
+        vk_set_err(e, "ray query not available");
+        if (err) *err = LRT_RESULT_UNSUPPORTED;
+        return NULL;
+    }
+    lrt_subd_image img;
+    lrt_subd_scene_image(s, &img);
+    lrt_vk_subd_scene *g = (lrt_vk_subd_scene *)calloc(1, sizeof(*g));
+    if (!g) {
+        if (err) *err = LRT_RESULT_OUT_OF_MEMORY;
+        return NULL;
+    }
+    g->rtx = rtx;
+    g->eps = img.eps;
+    g->eps_cone = img.eps_cone;
+    g->uv_margin = img.uv_margin;
+    g->max_level = (int)img.max_clip_level;
+    float a = 0.0f;
+    for (int c = 0; c < 3; c++) {
+        float x = fabsf(img.bmin[c]), y = fabsf(img.bmax[c]);
+        a = x > a ? x : a;
+        a = y > a ? y : a;
+    }
+    g->root_abs = a;
+    g->has_wcp = img.transition != NULL;
+    int ok = 0;
+    uint32_t *wcp_words = NULL;
+    float *aabbs = NULL;
+    uint32_t *leaves = NULL;
+    vk_buffer abuf, instbuf;
+    memset(&abuf, 0, sizeof(abuf));
+    memset(&instbuf, 0, sizeof(instbuf));
+    do {
+        size_t wn = ((size_t)img.num_patches + 3u) / 4u;
+        wcp_words = (uint32_t *)calloc(wn ? wn : 1, 4);
+        if (!wcp_words) break;
+        if (img.transition) memcpy(wcp_words, img.transition, img.num_patches);
+        if (!subd_upload(e, img.refs, (size_t)img.num_refs * 4u, &g->refs)) break;
+        if (!subd_upload(e, img.patches, (size_t)img.num_patches * 48u * 4u, &g->patches))
+            break;
+        if (!subd_upload(e, wcp_words, wn * 4u, &g->wcp)) break;
+        if (!rtx) {
+            if (!subd_upload(e, img.nodes, (size_t)img.num_nodes * 32u, &g->nodes)) break;
+            ok = 1;
+            break;
+        }
+        /* one AABB per BVH leaf (leaf bounds are already conservative) */
+        const uint32_t *nw = (const uint32_t *)img.nodes;
+        uint32_t nleaf = 0;
+        for (uint32_t i = 0; i < img.num_nodes; i++)
+            if (nw[i * 8u + 7u] != 0u) nleaf++;
+        if (!nleaf) break;
+        aabbs = (float *)malloc((size_t)nleaf * 6u * sizeof(float));
+        leaves = (uint32_t *)malloc((size_t)nleaf * 2u * sizeof(uint32_t));
+        if (!aabbs || !leaves) break;
+        uint32_t k = 0;
+        for (uint32_t i = 0; i < img.num_nodes; i++) {
+            const float *nf = (const float *)&nw[i * 8u];
+            if (nw[i * 8u + 7u] == 0u) continue;
+            aabbs[k * 6 + 0] = nf[0];
+            aabbs[k * 6 + 1] = nf[1];
+            aabbs[k * 6 + 2] = nf[2];
+            aabbs[k * 6 + 3] = nf[4];
+            aabbs[k * 6 + 4] = nf[5];
+            aabbs[k * 6 + 5] = nf[6];
+            leaves[k * 2 + 0] = nw[i * 8u + 3u];
+            leaves[k * 2 + 1] = nw[i * 8u + 7u];
+            k++;
+        }
+        if (!subd_upload(e, leaves, (size_t)nleaf * 8u, &g->leaves)) break;
+        VkDeviceSize ab = (VkDeviceSize)nleaf * 24u;
+        if (!vk_buffer_create_ex(
+                e, ab, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,
+                1, 1, &abuf) ||
+            !vk_buffer_write(e, &abuf, aabbs, (size_t)ab))
+            break;
+        VkAccelerationStructureGeometryKHR geom;
+        memset(&geom, 0, sizeof(geom));
+        geom.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+        geom.geometryType = VK_GEOMETRY_TYPE_AABBS_KHR;
+        geom.flags = VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR;
+        geom.geometry.aabbs.sType =
+            VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_AABBS_DATA_KHR;
+        geom.geometry.aabbs.data.deviceAddress = vk_device_address(e, &abuf);
+        geom.geometry.aabbs.stride = 24u;
+        if (!vk_build_accel(e, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, &geom,
+                            nleaf, 0u, 0u, &g->blas))
+            break;
+        VkAccelerationStructureInstanceKHR inst;
+        memset(&inst, 0, sizeof(inst));
+        inst.transform.matrix[0][0] = 1.0f;
+        inst.transform.matrix[1][1] = 1.0f;
+        inst.transform.matrix[2][2] = 1.0f;
+        inst.mask = 0xFFu;
+        inst.accelerationStructureReference = g->blas.address;
+        if (!vk_buffer_create_ex(
+                e, sizeof(inst),
+                VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, 1, 1,
+                &instbuf) ||
+            !vk_buffer_write(e, &instbuf, &inst, sizeof(inst)))
+            break;
+        VkAccelerationStructureGeometryKHR igeom;
+        memset(&igeom, 0, sizeof(igeom));
+        igeom.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+        igeom.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+        igeom.geometry.instances.sType =
+            VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+        igeom.geometry.instances.arrayOfPointers = VK_FALSE;
+        igeom.geometry.instances.data.deviceAddress = vk_device_address(e, &instbuf);
+        if (!vk_build_accel(e, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, &igeom, 1u,
+                            0u, 0u, &g->tlas))
+            break;
+        ok = 1;
+    } while (0);
+    free(wcp_words);
+    free(aabbs);
+    free(leaves);
+    vk_buffer_destroy(e, &abuf);
+    vk_buffer_destroy(e, &instbuf);
+    if (!ok) {
+        lrt_vk_subd_scene_free(e, g);
+        if (err) *err = LRT_RESULT_OUT_OF_MEMORY;
+        return NULL;
+    }
+    if (err) *err = LRT_RESULT_OK;
+    return g;
+}
+
+int lrt_vk_subd_scene_trace(lrt_vk_engine *e, lrt_vk_subd_scene *g, const void *rays,
+                            uint32_t n, int any_hit, float eps, void *hits,
+                            lrt_result *err) {
+    if (!e || !g || (n && (!rays || !hits))) {
+        if (err) *err = LRT_RESULT_INVALID_ARGUMENT;
+        return -1;
+    }
+    if (n == 0) {
+        if (err) *err = LRT_RESULT_OK;
+        return 0;
+    }
+    vk_pipeline *p = subd_get_pipeline(e, g->rtx);
+    if (!p) {
+        if (err) *err = LRT_RESULT_UNSUPPORTED;
+        return -1;
+    }
+    vk_buffer rb, hb;
+    memset(&rb, 0, sizeof(rb));
+    memset(&hb, 0, sizeof(hb));
+    int ok = 0;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    do {
+        if (!vk_buffer_create(e, (VkDeviceSize)n * 32u, &rb) ||
+            !vk_buffer_write(e, &rb, rays, (size_t)n * 32u))
+            break;
+        if (!vk_buffer_create(e, (VkDeviceSize)n * 16u, &hb)) break;
+        VkDescriptorSet set;
+        if (!g->rtx) {
+            vk_buffer bufs[6] = {g->nodes, g->refs, g->patches, g->wcp, rb, hb};
+            if (!vk_descriptors_bind(e, p->dsl, bufs, 6, &pool, &set)) break;
+        } else {
+            VkDescriptorPoolSize ps[2];
+            ps[0].type = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+            ps[0].descriptorCount = 1;
+            ps[1].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            ps[1].descriptorCount = 6;
+            VkDescriptorPoolCreateInfo dpci;
+            memset(&dpci, 0, sizeof(dpci));
+            dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+            dpci.maxSets = 1;
+            dpci.poolSizeCount = 2;
+            dpci.pPoolSizes = ps;
+            if (vkCreateDescriptorPool(e->device, &dpci, NULL, &pool) != VK_SUCCESS) {
+                pool = VK_NULL_HANDLE;
+                vk_set_err(e, "vkCreateDescriptorPool(subd rtx)");
+                break;
+            }
+            VkDescriptorSetAllocateInfo dsai;
+            memset(&dsai, 0, sizeof(dsai));
+            dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            dsai.descriptorPool = pool;
+            dsai.descriptorSetCount = 1;
+            dsai.pSetLayouts = &p->dsl;
+            if (vkAllocateDescriptorSets(e->device, &dsai, &set) != VK_SUCCESS) {
+                vk_set_err(e, "vkAllocateDescriptorSets(subd rtx)");
+                break;
+            }
+            VkWriteDescriptorSetAccelerationStructureKHR asw;
+            memset(&asw, 0, sizeof(asw));
+            asw.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
+            asw.accelerationStructureCount = 1;
+            asw.pAccelerationStructures = &g->tlas.as;
+            const vk_buffer *bl[7] = {NULL, &g->refs, &g->patches, &g->wcp, &rb, &hb,
+                                      &g->leaves};
+            VkDescriptorBufferInfo bi[7];
+            VkWriteDescriptorSet w[7];
+            memset(w, 0, sizeof(w));
+            for (uint32_t i = 0; i < 7; i++) {
+                w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                w[i].dstSet = set;
+                w[i].dstBinding = i;
+                w[i].descriptorCount = 1;
+                if (i == 0) {
+                    w[i].pNext = &asw;
+                    w[i].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+                    continue;
+                }
+                bi[i].buffer = bl[i]->buf;
+                bi[i].offset = 0;
+                bi[i].range = VK_WHOLE_SIZE;
+                w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                w[i].pBufferInfo = &bi[i];
+            }
+            vkUpdateDescriptorSets(e->device, 7, w, 0, NULL);
+        }
+        subd_push pc;
+        pc.any_hit = any_hit;
+        pc.eps0 = eps > 0.0f ? eps : g->eps;
+        pc.eps_cone = g->eps_cone;
+        pc.uv_margin = g->uv_margin;
+        pc.max_level = g->max_level;
+        pc.root_abs = g->root_abs;
+        pc.has_wcp = (uint32_t)g->has_wcp;
+        /* dispatch in slices under the 65535-group limit */
+        const uint32_t slice = 65535u * 64u;
+        int dok;
+        if (n > slice) {
+            vk_set_err(e, "subd trace: too many rays per call (max 4194240)");
+            break;
+        }
+        pc.n = n;
+        dok = vk_dispatch(e, p, set, &pc, (uint32_t)sizeof(pc), (n + 63u) / 64u);
+        if (!dok) break;
+        if (!vk_buffer_read(e, &hb, hits, (size_t)n * 16u)) break;
+        ok = 1;
+    } while (0);
+    if (pool) vkDestroyDescriptorPool(e->device, pool, NULL);
+    vk_buffer_destroy(e, &rb);
+    vk_buffer_destroy(e, &hb);
+    if (err) *err = ok ? LRT_RESULT_OK : LRT_RESULT_UNSUPPORTED;
+    return ok ? 0 : -1;
+}
+
+void lrt_vk_subd_scene_free(lrt_vk_engine *e, lrt_vk_subd_scene *g) {
+    if (!g) return;
+    if (e) {
+        vk_accel_destroy(e, &g->tlas);
+        vk_accel_destroy(e, &g->blas);
+        vk_buffer_destroy(e, &g->nodes);
+        vk_buffer_destroy(e, &g->refs);
+        vk_buffer_destroy(e, &g->patches);
+        vk_buffer_destroy(e, &g->wcp);
+        vk_buffer_destroy(e, &g->leaves);
+    }
+    free(g);
 }

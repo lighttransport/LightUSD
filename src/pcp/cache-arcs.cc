@@ -64,12 +64,14 @@ void Cache::Impl::ProcessDeferredVariants(std::vector<Src> *main_list,
       bool applied_any = false;
       for (size_t ei = 0; ei < deferred_variants_.size(); ++ei) {
         if (!owned(deferred_variants_[ei])) continue;
-        const PrimVariantSetData *vss = nullptr;
-        for (const PrimVariantSetData &v :
-             deferred_variants_[ei].spec->meta().variantSets()) {
-          if (v.name == deferred_variants_[ei].set_name) {
-            vss = &v;
-            break;
+        const PrimVariantSetData *vss = deferred_variants_[ei].nested;
+        if (!vss) {
+          for (const PrimVariantSetData &v :
+               deferred_variants_[ei].spec->meta().variantSets()) {
+            if (v.name == deferred_variants_[ei].set_name) {
+              vss = &v;
+              break;
+            }
           }
         }
         std::string chosen;
@@ -109,20 +111,20 @@ void Cache::Impl::ProcessDeferredVariants(std::vector<Src> *main_list,
           for (const auto &op : vd->variantSelections) {
             sels->emplace(op.first, op.second);
           }
-          ApplyVariantOption(e.src, nullptr, e.set_name, vd, *e.spec, 0,
+          ApplyVariantOption(e.src, nullptr, e.set_name, vd, *e.spec, e.vdepth,
                              e.layer_id, &tmp_main, &tmp_spec, sels, e.chain,
-                             warn, err);
+                             warn, err, e.selection);
         }
         // Crate-holder representation of the same set.
         const std::string holder =
             e.src.site + "/{" + e.set_name + "=" + chosen + "}";
-        if (!Specs(e.src.stack_idx, holder).empty()) {
+        if (!e.nested && !Specs(e.src.stack_idx, holder).empty()) {
           Src vsrc;
           vsrc.stack_idx = e.src.stack_idx;
           vsrc.site = holder;
           vsrc.map_idx = InternMapping(NamespaceMapping::Compose(
               Mapping(e.src.map_idx), NamespaceMapping{holder, e.src.site}));
-          vsrc.set_offset(e.src.offset());
+          vsrc.set_context(e.src.context());
           vsrc.arc_kind = ArcType::Variant;
           vsrc.implied_anchor = e.src.implied_anchor;
           ExpandArcs(vsrc, nullptr, &tmp_main, &tmp_spec, sels, e.chain, warn,
@@ -131,8 +133,10 @@ void Cache::Impl::ProcessDeferredVariants(std::vector<Src> *main_list,
 
         const auto splice = [&](std::vector<Src> *dst, size_t pos,
                                 std::vector<Src> *tmp) {
-          if (tmp->empty()) return;
           if (pos > dst->size()) pos = dst->size();
+          // An empty graft still has to run the retargeting below: a nested
+          // deferred set recorded during it points into `tmp`, which dies at
+          // the end of this iteration, even when nothing was added to `tmp`.
           const size_t n = tmp->size();
           // Shift positions of EXISTING entries in the destination list first,
           // then retarget entries recorded during this graft (they point into
@@ -258,9 +262,12 @@ void Cache::Impl::ApplyVariantOptionStep(const std::shared_ptr<VariantCall> &v) 
     vsrc.site = "/__self__";
     vsrc.map_idx = InternMapping(NamespaceMapping::Compose(
         Mapping(src.map_idx), NamespaceMapping{"/__self__", src.site}));
-    vsrc.set_offset(src.offset());
+    // The option's arcs see the host's expression variables, arc chain and
+    // cycle trail as well as its time offset.
+    vsrc.set_context(src.context());
+    vsrc.implied_anchor = src.implied_anchor;
     vsrc.arc_kind = ArcType::Variant;
-    v->option_chain.emplace_back(cstack, vsrc.map_idx);
+    v->option_chain.emplace_back(cstack, vsrc.map_idx, vsrc.offset());
     ArcEmitExpand(std::move(vsrc), v->frame, v->chain, v->out, v->spec_out,
                   v->sels, v->warn, v->err);
   }
@@ -334,11 +341,23 @@ void Cache::Impl::ApplyVariantOptionStep(const std::shared_ptr<VariantCall> &v) 
           auto nsit = v->sels->find(nvs.name);
           if (nsit != v->sels->end()) chosen = nsit->second;
           if (chosen.empty()) chosen = nvs.selected;
+          if (chosen.empty()) {
+            if (const std::string *fallback = FallbackSelection(nvs))
+              chosen = *fallback;
+          }
           if (options.variant_observer) {
             options.variant_observer(Mapping(v->src.map_idx).Apply(v->src.site),
                                      nvs, chosen);
           }
-          if (chosen.empty()) return;
+          if (chosen.empty()) {
+            // Selected at a weaker site, if at all: see ExpandVariantsStep.
+            DeferredVariant d{v->out, v->spec_out, v->out->size(),
+                              v->spec_out->size(), v->src, v->owner, nvs.name,
+                              v->layer_id, v->chain, &nvs, v->vdepth + 1,
+                              v->selection};
+            deferred_variants_.push_back(std::move(d));
+            return;
+          }
           for (const PrimVariantData &nvd : nvs.variants) {
             if (nvd.name == chosen) {
               auto nested = MakeVariantCall(
@@ -640,7 +659,8 @@ void Cache::Impl::ExpandVariantsStep(const std::shared_ptr<ExpandCall> &c,
             if (c->sels->count(vss.name) || FallbackSelection(vss)) continue;
             deferred_variants_.push_back(DeferredVariant{
                 c->out, c->spec_out, c->out->size(), c->spec_out->size(),
-                c->src, spec, vss.name, sr->layer_id(), c->chain});
+                c->src, spec, vss.name, sr->layer_id(), c->chain, nullptr, 0,
+                std::string()});
           }
         });
 
@@ -668,7 +688,8 @@ void Cache::Impl::ExpandVariantsStep(const std::shared_ptr<ExpandCall> &c,
             vsrc.map_idx = InternMapping(NamespaceMapping::Compose(
                 Mapping(src.map_idx), NamespaceMapping{holder, src.site}));
             vsrc.site = std::move(holder);
-            vsrc.set_offset(src.offset());
+            vsrc.set_context(src.context());
+            vsrc.implied_anchor = src.implied_anchor;
             vsrc.arc_kind = ArcType::Variant;
             ArcEmitExpand(std::move(vsrc), c->frame, c->chain, c->out,
                           c->spec_out, c->sels, c->warn, c->err);
@@ -789,7 +810,9 @@ void Cache::Impl::ExpandMergedTailStep(const std::shared_ptr<ExpandCall> &c,
 
 std::vector<Src> Cache::Impl::ExpandList(const std::vector<Src> &base,
                               const std::string &root_prim_path,
-                              std::string *warn, std::string *err) {
+                              std::string *warn, std::string *err,
+                              const std::map<std::string, std::string>
+                                  *stronger_selections) {
     std::vector<Src> main;
     std::vector<Src> spec;  // specialize-derived: globally weakest
     // Variant selections accumulated across the prim's sources (cross-source).
@@ -805,6 +828,9 @@ std::vector<Src> Cache::Impl::ExpandList(const std::vector<Src> &base,
     const auto scoped = options.variant_overrides_by_path.find(root_prim_path);
     if (scoped != options.variant_overrides_by_path.end()) {
       for (const auto &ov : scoped->second) sels[ov.first] = ov.second;
+    }
+    if (stronger_selections) {
+      for (const auto &sel : *stronger_selections) sels[sel.first] = sel.second;
     }
     // An ancestor variant's opinions on this child precede the child's own
     // references/payloads, but follow its direct inherits and variants. Expand
@@ -884,11 +910,11 @@ std::vector<Src> Cache::Impl::ExpandList(const std::vector<Src> &base,
       ArcChain &chain = call->chain;
       if (s.arc_chain()) chain = *s.arc_chain();
       if (chain.empty() || chain.front().first != 0) {
-        chain.insert(chain.begin(), {0u, 0u});
+        chain.insert(chain.begin(), {0u, 0u, LayerOffset{}});
       }
       if (chain.back().first != s.stack_idx ||
           chain.back().second != s.map_idx) {
-        chain.emplace_back(s.stack_idx, s.map_idx);
+        chain.emplace_back(s.stack_idx, s.map_idx, s.offset());
       }
       // Re-seed the cycle-detection frame from the persisted arc-site trail:
       // the live frame chain reset when the BuildStage walk cached this source

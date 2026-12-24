@@ -4,6 +4,8 @@
 // lusdrender: CPU preview raytrace renderer for USD scenes.
 //
 #include "lusdr_volume.hh"
+#include "lusdr_subd.hh"
+#include "lusdr_subd_gpu.hh"
 #include "lusdr_host.hh"
 #include <algorithm>
 #include <atomic>
@@ -842,6 +844,7 @@ bool AppendGpuRoundCurves(
     }
     return true;
   };
+  direct.ClearCurveTree();
   if (!append(direct.round_curves.get())) return false;
   direct.round_curves.reset();
   for (CurveSceneChunk &chunk : direct.round_curve_chunks) {
@@ -849,7 +852,7 @@ bool AppendGpuRoundCurves(
     // The GPU fallback has consumed this native BVH; retaining it alongside
     // the tessellated source geometry needlessly doubles the curve peak.
     chunk.scene.reset();
-    chunk.info.clear();
+    chunk.runs.Clear();
   }
   direct.round_curve_chunks.clear();
   return true;
@@ -2088,6 +2091,19 @@ static int LusdrenderMain(int argc, char **argv) {
   SetIblBackendEnvmap(opt.ibl_envmap);
   SetIblStorm(opt.usdrecord_look && !opt.ibl_envmap);
   SetPreviewSubdivisionLevel(opt.subdivision_level);
+  SetPreviewSubdDirect(opt.subd_direct, opt.subd_isolation, opt.subd_crease_isolation);
+  {
+    const SubdGpuBackend kSubdGpu[] = {SubdGpuBackend::None, SubdGpuBackend::Hip,
+                                       SubdGpuBackend::Cuda, SubdGpuBackend::Vulkan,
+                                       SubdGpuBackend::VulkanRtx};
+    const SubdGpuBackend b = kSubdGpu[std::max(0, std::min(opt.subd_gpu, 4))];
+    if (!SubdGpuBackendBuilt(b)) {
+      std::cerr << "-subd direct: " << SubdGpuBackendName(b)
+                << " was not built into lusdrender.\n";
+      return EXIT_FAILURE;
+    }
+    SetSubdGpu(b, opt.subd_gpu >= 3 ? opt.vulkan_device : -1);
+  }
   SetPreviewSphereSubdivisions(opt.sphere_subdivisions, opt.openusd_sphere,
                                opt.openusd_primitive_tessellation);
   // The application explicitly opts into host memory observations.

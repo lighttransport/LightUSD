@@ -245,11 +245,13 @@ std::string BuildCoreMaterialXGraphJson(const Stage& stage,
   // A connection may target an output on a nested NodeGraph. Chase those
   // forwarding outputs until the actual Shader output is reached; the packed
   // runtime has no graph-boundary node and should see the flattened topology.
+  // Interface inputs of a NodeGraph or the Material forward the same way.
   auto resolve_connection = [&](std::string connection) {
     for (int depth = 0; depth < 16; ++depth) {
       const UsdPrim source = stage.GetPrimAtPath(
           SourcePrimPathFromConnection(connection));
-      if (!source.IsValid() || !::lightusd::IsNodeGraph(source)) break;
+      if (!source.IsValid() || (!::lightusd::IsNodeGraph(source) &&
+                                !::lightusd::IsMaterial(source))) break;
       const std::string property = ConnectionPropertyName(connection);
       if (property.empty()) break;
       ::lightusd::AttributeEval eval(&stage);
@@ -286,8 +288,19 @@ std::string BuildCoreMaterialXGraphJson(const Stage& stage,
        << "\",\"inputs\":[";
     bool first_input = true;
     ::lightusd::AttributeEval eval(&stage);
+    auto emit_value = [&](const UsdPrim& owner, const std::string& prop) {
+      const Value* value = owner.GetPropertyValueOrEarliestTimeSample(prop);
+      if (!value) return;
+      os << ",\"value\":"; EmitCoreGraphValue(os, *value);
+      if (const ::lightusd::PrimSpec* spec = owner.GetPrimSpec()) {
+        if (const std::string* type = spec->property_type_name(prop))
+          os << ",\"type\":\"" << JsonEscape(*type) << '"';
+      }
+    };
     for (const std::string& prop : node.GetPropertyNames()) {
       if (prop.compare(0, 7, "inputs:") != 0) continue;
+      UsdPrim value_owner = node;
+      std::string value_prop = prop;
       if (!first_input) os << ',';
       first_input = false;
       os << "{\"name\":\"" << JsonEscape(prop.substr(7)) << '"';
@@ -295,23 +308,31 @@ std::string BuildCoreMaterialXGraphJson(const Stage& stage,
         const std::string connection = resolve_connection(
             eval.GetConnectionPath(node, prop));
         const std::string source_path = SourcePrimPathFromConnection(connection);
-        const auto source_name = graph_node_names.find(source_path);
-        os << ",\"nodename\":\""
-           << JsonEscape(source_name == graph_node_names.end()
-                             ? ConnectionNodeName(connection)
-                             : source_name->second)
-           << "\",\"output\":\"" << JsonEscape(ConnectionOutputName(connection)) << '"';
-      } else if (const Value* value = node.GetPropertyValueOrEarliestTimeSample(prop)) {
-        os << ",\"value\":"; EmitCoreGraphValue(os, *value);
-        if (const ::lightusd::PrimSpec* spec = node.GetPrimSpec()) {
-          if (const std::string* type = spec->property_type_name(prop))
-            os << ",\"type\":\"" << JsonEscape(*type) << '"';
+        const std::string source_prop = ConnectionPropertyName(connection);
+        const UsdPrim source = stage.GetPrimAtPath(source_path);
+        if (source.IsValid() && source_prop.compare(0, 7, "inputs:") == 0 &&
+            (::lightusd::IsNodeGraph(source) ||
+             ::lightusd::IsMaterial(source))) {
+          // The chain ends at an interface input: there is no node to name, so
+          // carry the interface's value (none = the nodedef default).
+          value_owner = source;
+          value_prop = source_prop;
+          emit_value(source, source_prop);
+        } else {
+          const auto source_name = graph_node_names.find(source_path);
+          os << ",\"nodename\":\""
+             << JsonEscape(source_name == graph_node_names.end()
+                               ? ConnectionNodeName(connection)
+                               : source_name->second)
+             << "\",\"output\":\"" << JsonEscape(ConnectionOutputName(connection)) << '"';
         }
+      } else {
+        emit_value(node, prop);
       }
       std::string color_space;
       bool color_space_authored = false;
       if (::lightusd::color_management::ComputeColorSpaceName(
-              node, prop, &color_space, &color_space_authored) &&
+              value_owner, value_prop, &color_space, &color_space_authored) &&
           color_space_authored) {
         os << ",\"colorspace\":\"" << JsonEscape(color_space) << '"';
       }
@@ -768,12 +789,6 @@ bool RenderSceneConverter::Impl::ConvertMaterial(const Stage& stage,
     return true;
   };
   if (config_.material.prefer_mdl_preview) found_shader = convert_mdl();
-  const size_t child_count = prim.GetChildCount();
-  for (size_t i = 0; i < child_count; ++i) {
-    const UsdPrim child = prim.GetChildAt(i);
-    if (!child.IsValid()) continue;
-    candidates.push_back(child);
-  }
 
   // A common UsdShade authoring pattern puts the terminal shader behind one
   // or more NodeGraph output pass-throughs.  The graph is the material's
@@ -783,34 +798,49 @@ bool RenderSceneConverter::Impl::ConvertMaterial(const Stage& stage,
   // extraction still follows the original shader connections.
   {
     std::set<std::string> visited;
-    std::function<void(const UsdPrim&, int)> append_graph_shader =
-        [&](const UsdPrim& source, int depth) {
-          if (!source.IsValid() || depth > 16 ||
-              !visited.insert(source.GetPath().str()).second) {
-            return;
-          }
-          if (!::lightusd::IsNodeGraph(source)) return;
-
-          const ::lightusd::PrimSpec* spec = source.GetPrimSpec();
-          if (!spec) return;
-          static const char* kOutputs[] = {"outputs:surface", "outputs:out"};
-          for (const char* output : kOutputs) {
-            const std::vector<::lightusd::Path>* connections =
-                spec->connection(output);
-            if (!connections || connections->empty()) continue;
-            UsdPrim target = stage.GetPrimAtPath(
-                SourcePrimPathFromConnection((*connections)[0].str()));
-            if (!target.IsValid()) continue;
-            candidates.push_back(target);
-            if (::lightusd::IsNodeGraph(target)) {
-              append_graph_shader(target, depth + 1);
-            }
-            return;
-          }
-        };
-    const size_t initial_count = candidates.size();
-    for (size_t i = 0; i < initial_count; ++i) {
-      append_graph_shader(candidates[i], 0);
+    // Prims reached by following `source`'s surface output, nearest first.
+    auto follow_graph = [&](UsdPrim source, std::vector<UsdPrim>* reached) {
+      for (int depth = 0; depth <= 16; ++depth) {
+        if (!source.IsValid() || !::lightusd::IsNodeGraph(source) ||
+            !visited.insert(source.GetPath().str()).second) {
+          return;
+        }
+        const ::lightusd::PrimSpec* spec = source.GetPrimSpec();
+        if (!spec) return;
+        UsdPrim target;
+        for (const char* output : {"outputs:surface", "outputs:out"}) {
+          const std::vector<::lightusd::Path>* connections =
+              spec->connection(output);
+          if (!connections || connections->empty()) continue;
+          target = stage.GetPrimAtPath(
+              SourcePrimPathFromConnection((*connections)[0].str()));
+          if (target.IsValid()) break;
+        }
+        if (!target.IsValid()) return;
+        reached->push_back(target);
+        source = target;
+      }
+    };
+    // The shader behind a terminal takes that terminal's priority, so an
+    // outputs:mtlx:surface graph still beats the outputs:surface fallback.
+    std::vector<UsdPrim> terminals;
+    for (const UsdPrim& candidate : candidates) {
+      terminals.push_back(candidate);
+      follow_graph(candidate, &terminals);
+    }
+    candidates = std::move(terminals);
+    // Material children are only a guess and come last.
+    const size_t first_child = candidates.size();
+    const size_t child_count = prim.GetChildCount();
+    for (size_t i = 0; i < child_count; ++i) {
+      const UsdPrim child = prim.GetChildAt(i);
+      if (child.IsValid()) candidates.push_back(child);
+    }
+    const size_t end_child = candidates.size();
+    for (size_t i = first_child; i < end_child; ++i) {
+      std::vector<UsdPrim> reached;
+      follow_graph(candidates[i], &reached);
+      candidates.insert(candidates.end(), reached.begin(), reached.end());
     }
   }
 
@@ -847,6 +877,7 @@ bool RenderSceneConverter::Impl::ConvertMaterial(const Stage& stage,
             BuildCoreMaterialXGraphJson(stage, child);
         if (out->openpbr->opacity.is_texture() ||
             out->openpbr->opacity.value.x < 1.0f - kAlphaEpsilon ||
+            out->openpbr->transmission_weight.is_texture() ||
             out->openpbr->transmission_weight.value.x > kAlphaEpsilon) {
           // Transmissive OpenPBR (glass) needs the blend path even at
           // opacity 1 (legacy marks these Translucent).
@@ -881,6 +912,7 @@ bool RenderSceneConverter::Impl::ConvertMaterial(const Stage& stage,
             BuildCoreMaterialXGraphJson(stage, child);
         if (out->openpbr->opacity.is_texture() ||
             out->openpbr->opacity.value.x < 1.0f - kAlphaEpsilon ||
+            out->openpbr->transmission_weight.is_texture() ||
             out->openpbr->transmission_weight.value.x > kAlphaEpsilon) {
           out->alpha_mode = RenderMaterial::AlphaMode::Blend;
         }
@@ -895,6 +927,7 @@ bool RenderSceneConverter::Impl::ConvertMaterial(const Stage& stage,
             BuildCoreMaterialXGraphJson(stage, child);
         if (out->openpbr->opacity.is_texture() ||
             out->openpbr->opacity.value.x < 1.0f - kAlphaEpsilon ||
+            out->openpbr->transmission_weight.is_texture() ||
             out->openpbr->transmission_weight.value.x > kAlphaEpsilon) {
           out->alpha_mode = RenderMaterial::AlphaMode::Blend;
         }
@@ -1106,14 +1139,18 @@ bool RenderSceneConverter::Impl::ConvertMaterial(const Stage& stage,
   }
 
   // Translate the production RenderMan Ptex displacement pattern used by the
-  // Island asset into the renderer-neutral PreviewSurface displacement lane:
+  // Island asset into the surface shader's displacement lane:
   //
   // PxrDisplace.dispScalar <- PxrDispTransform.dispScalar <- PxrPtexture
   // result = (texture - dispCenter) * dispAmount  (dispRemapMode == 2)
   //
   // Keep this compatibility adapter narrow and diagnosed. Unknown Pxr graphs
   // remain visible as unsupported displacement instead of being guessed.
-  if (found_shader && out->preview_surface && out->has_displacement && scene) {
+  ShaderParam* const displacement_param =
+      out->preview_surface ? &out->preview_surface->displacement
+                           : (out->openpbr ? &out->openpbr->displacement
+                                           : nullptr);
+  if (found_shader && displacement_param && out->has_displacement && scene) {
     const UsdPrim displacement =
         stage.GetPrimAtPath(out->displacement_shader_path);
     std::string displacementId;
@@ -1176,7 +1213,7 @@ bool RenderSceneConverter::Impl::ConvertMaterial(const Stage& stage,
           } else {
             scalar.value.x = (scalar.value.x - center) * amount;
           }
-          out->preview_surface->displacement = scalar;
+          *displacement_param = scalar;
         } else {
           AddWarning("Material '" + out->prim_path +
                               "' has an unreadable Pxr Ptex displacement graph");

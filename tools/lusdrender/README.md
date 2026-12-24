@@ -178,7 +178,9 @@ own nested payloads. The loader reports the number of deferred payloads.
 | `-maxMem <GiB>` | memory cap override (automatic policy reserves 2 GiB on the 32 GiB target) |
 | `-texMaxSize <N>` | longest texture edge cap; derived automatically from the host/VRAM budget unless explicitly set |
 | `-texBudgetMb <N>` | decoded texture residency budget; derived automatically from the host/VRAM budget unless explicitly set |
-| `-stats` | print mesh/triangle/memory/timing stats |
+| `-memProfile speed\|balanced\|compact\|auto` | curve memory against render time, default `compact`; see [Curve memory](#curve-memory) |
+| `-curveFilter` | smooth round curves at few samples (CPU); see [Curve filtering](#curve-filtering) |
+| `-stats` | print mesh/triangle/memory/timing stats, the memory of each kind of geometry and the process size after each build step |
 
 The opt-in CPU subsurface random walk uses a closed, consistently oriented
 OpenPBR mesh with homogeneous inputs, an index-matched interface, and distant
@@ -421,17 +423,67 @@ Curve point arrays use the same lazy view reader before conversion to the
 native LightRT strand representation, so ordinary uncompressed USDC curves do
 not hold both a source float array and a second temporary float copy.
 Non-instanced round/flat curve strands are also split into bounded native BVHs;
-`-curveChunk N` sets the segment limit (default 262,144). The CPU
-integrator checks every chunk, and Vulkan tessellates each chunk independently
+`-curveChunk N` sets the segment limit (default 262,144; cubic
+spans with the default `-memProfile compact`). The CPU integrator traces four or more chunks
+through one tree over them, and Vulkan tessellates each chunk independently
 when it needs its triangle upload fallback.
 HermiteCurves use their authored `tangents` for cubic tessellation in both the
 direct scene and instanced curve-BLAS paths; `-hermiteSegments N` selects
-the samples per span (default 8, capped at 1024). Invalid or missing tangents
+the samples per span (default 8, capped at 1024). Cubic BasisCurves are refined
+the same way in the direct, instanced and GPU paths; when hair needs too much
+memory, lower it. Invalid or missing tangents
 fall back to the authored control polygon with a diagnostic warning.
 The round-curve triangle fallback is shared by Vulkan, HIP/ROCm, and D3D11 and
 is paged through the LightRT tessellator in the same bounded triangle chunks;
 HIP-only and D3D11-only builds therefore retain curve coverage even when no
 analytic curve API is available.
+
+### Curve memory
+
+`-memProfile` sets what the CPU renderer keeps for each curve segment:
+
+| Profile | Stored | Per 8-segment cubic span |
+| --- | --- | --- |
+| `speed` | segments, plus a second copy for shading | about 1,060 B |
+| `balanced` | each curve point once; segments refer to them | about 270 B |
+| `compact` (default) | control points; the segments are made again for each ray | about 55-65 B |
+
+`speed` and `balanced` give the same image; views full of Moana Island's hair
+render up to about 20% faster with `speed`. `compact` covers round `bspline`,
+`catmullRom` and `bezier` BasisCurves, drawn directly or instanced; ribbons,
+Hermite, linear and NURBS curves are stored as in `balanced`. Ribbons take about
+90 B per piece in both. `compact` differs by rounding: at most 78 of 168,000
+pixels changed on an Island element. It builds about twice as fast, and tracing
+hair takes about 1.3 times the CPU time of `balanced`. `auto` takes the fastest
+profile whose curves are estimated to need less than half of what `-maxMem`
+leaves.
+
+`-maxMem` is checked against an estimate from `curveVertexCounts` before any
+curve is built, and again before each chunk. A build that does not fit stops and
+names the next smaller profile.
+
+### Curve filtering
+
+A strand thinner than a pixel is hit by few rays, so hair is noisy until many
+`-samples` are taken. `-curveFilter` gives the primary rays a width, after
+"Distance aware ray tracing for curves" (Nakamaru, Matsuoka and Fujita, 2012):
+every round curve near a ray covers part of the pixel, and the strands are
+blended front to back. RMS error against 400 samples (256x256,
+`benchmark/curves`), and user-space instructions without loading:
+
+| View | 1 plain | 1 filtered | 4 plain | 16 plain | Work: 1 filtered / 4 plain / 16 plain |
+| --- | --- | --- | --- | --- | --- |
+| hair, close | 0.120 | 0.052 | 0.055 | 0.023 | 18.7 / 18.7 / 74.8 G |
+| hair, whole head | 0.050 | 0.019 | 0.028 | 0.014 | 8.0 / 4.1 / 16.4 G |
+| hair, far away | 0.0082 | 0.0037 | 0.0047 | 0.0022 | 0.45 / 0.80 / 3.2 G |
+| 1M-segment streamlines | 0.138 | 0.040 | 0.077 | 0.032 | 14.5 / 10.2 / 40.6 G |
+
+So it is worth it for previews and for views from afar; close up, more plain
+samples do as well for the same time. With more samples the filter narrows and
+the image converges to the plain one, but for a small error left by treating
+overlapping strands as independent. Only round curves drawn directly are
+filtered, not instanced ones, ribbons or shadow rays; `-msaa`, AOVs and the GPU
+backends ignore it.
 
 ## Composition, instancing, memory
 
@@ -697,7 +749,11 @@ bound; the gap is architectural). The full
 assembled `island.usda` (all 20 elements + XGen + curves + DomeLight) renders
 directly from raw USD: **5.69 B effective triangles** (22.8 M instances, 56.6 M
 unique) in **1 m 33 s / 25.9 GB** (`-maxMem`). See the doc's analysis and
-follow-ups.
+follow-ups. That run predates cubic curve refinement: with 8 segments for each
+span (154.8 M segments) the scene peaks at **9.1 GB**, or **12.8 GB** with
+`-memProfile balanced`, in about 1.5 minutes on a 16-core machine. A
+single-frame run frees the scene data of meshes, curves and materials once the
+geometry is built; `-frames`, MCP and streaming sessions keep it.
 
 Flat and instanced Vulkan ray-query capture also accept `--aov depth`,
 `--aov geometricNormal`, and `--aov shadingNormal` with one sample per pixel
@@ -730,7 +786,7 @@ All counts below must be positive when provided; omitted flags retain defaults.
 | `-curveChunk N` | 262144 direct segments or 1048576 prototype segments |
 | `-gaussianChunk N` | 262144 splats per chunk |
 | `-gaussianMax N` | No diagnostic splat cap unless supplied |
-| `-hermiteSegments N` | 8, range 1..1024 |
+| `-hermiteSegments N` | 8, range 1..1024; Hermite and cubic curves |
 | `-instChunkTris N` | 8388608 triangles per prototype BLAS |
 | `-instBatchTris N` | 16000000 triangles per instanced build batch |
 | `-instBudget N` | 16000000 instances, or 64000000 for streaming |
